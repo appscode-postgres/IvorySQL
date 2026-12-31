@@ -3524,6 +3524,27 @@ plisql_finish_datums(PLiSQL_function * function)
 			function->datums[i] = plisql_Datums[i];
 	}
 
+	/*
+	 * A subprogram has only the datums that exist so far.  Its parent will
+	 * add more, and may link new RECFIELDs into the records that both use, so
+	 * give the subprogram its own copy of the head of that list.
+	 */
+	if (cur_compile_func_level > 0)
+	{
+		for (i = 0; i < function->ndatums; i++)
+		{
+			PLiSQL_datum *datum = function->datums[i];
+
+			if (datum->dtype == PLISQL_DTYPE_REC && !OidIsValid(datum->pkgoid))
+			{
+				PLiSQL_rec *rec = palloc_object(PLiSQL_rec);
+
+				memcpy(rec, datum, sizeof(PLiSQL_rec));
+				function->datums[i] = (PLiSQL_datum *) rec;
+			}
+		}
+	}
+
 	/* Always recalculate copiable_size to account for new datums being added */
 	for (i = 0; i < function->ndatums; i++)
 	{

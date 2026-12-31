@@ -2134,12 +2134,17 @@ CREATE VIEW triggers AS
              AS cardinal_number) AS action_order,
            CAST(
              CASE WHEN pg_has_role(c.relowner, 'USAGE')
-               THEN (regexp_match(pg_get_triggerdef(t.oid), E'.{35,} WHEN \\((.+)\\) EXECUTE FUNCTION'))[1]
+               THEN (CASE WHEN b.body IS NULL
+                     THEN regexp_match(pg_get_triggerdef(t.oid), E'.{35,} WHEN \\((.+)\\) EXECUTE FUNCTION')
+                     ELSE regexp_match(left(pg_get_triggerdef(t.oid), - length(b.body)), E'^.{35,}? WHEN \\((.+)\\)\\n$')
+                     END)[1]
                ELSE null END
              AS character_data) AS action_condition,
            CAST(
-             substring(pg_get_triggerdef(t.oid) from
-                       position('EXECUTE FUNCTION' in substring(pg_get_triggerdef(t.oid) from 48)) + 47)
+             CASE WHEN b.body IS NULL
+               THEN substring(pg_get_triggerdef(t.oid) from
+                              position('EXECUTE FUNCTION' in substring(pg_get_triggerdef(t.oid) from 48)) + 47)
+               ELSE b.body END
              AS character_data) AS action_statement,
            CAST(
              -- hard-wired reference to TRIGGER_TYPE_ROW
@@ -2155,7 +2160,13 @@ CREATE VIEW triggers AS
            CAST(null AS sql_identifier) AS action_reference_new_row,
            CAST(null AS time_stamp) AS created
 
-    FROM pg_namespace n, pg_class c, pg_trigger t,
+    FROM pg_namespace n, pg_class c,
+         pg_trigger t LEFT JOIN
+         -- Oracle-style triggers with a body, see pg_get_triggerdef
+         (SELECT p.oid, p.prosrc
+          FROM pg_proc p JOIN pg_language l ON p.prolang = l.oid
+          WHERE l.lanname = 'plisql' AND p.probin IS NOT NULL) AS b (oid, body)
+         ON b.oid = t.tgfoid,
          -- hard-wired refs to TRIGGER_TYPE_INSERT, TRIGGER_TYPE_DELETE,
          -- TRIGGER_TYPE_UPDATE; we intentionally omit TRIGGER_TYPE_TRUNCATE
          (VALUES (4, 'INSERT'),

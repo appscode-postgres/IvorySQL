@@ -501,6 +501,8 @@ ExecAlterObjectDependsStmt(AlterObjectDependsStmt *stmt, ObjectAddress *refAddre
 	 */
 	check_object_ownership(GetUserId(),
 						   stmt->objectType, address, stmt->object, rel);
+	if (address.classId == ProcedureRelationId)
+		CheckNotInlineTriggerFunction(address.objectId);
 
 	/*
 	 * If a relation was involved, it would have been opened and locked. We

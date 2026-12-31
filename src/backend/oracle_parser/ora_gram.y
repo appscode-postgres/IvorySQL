@@ -7328,7 +7328,7 @@ CreateTrigStmt:
 				{
 					/* TriggerAction filled in the function or the body */
 					CreateTrigStmt *n = (CreateTrigStmt *) $14;
-					char	   *end_name = n->trigname;
+					RangeVar   *end_name = n->constrrel;
 
 					n->replace = $2;
 					n->isconstraint = false;
@@ -7377,12 +7377,12 @@ CreateTrigStmt:
 					{
 						/* The name after the last END is optional. */
 						if (end_name != NULL &&
-							strcmp(end_name, n->trigname) != 0)
+							strcmp(end_name->relname, n->trigname) != 0)
 							ereport(ERROR,
 									(errcode(ERRCODE_SYNTAX_ERROR),
 									 errmsg("END identifier \"%s\" must match trigger name \"%s\"",
-											end_name, n->trigname),
-									 parser_errposition(@14)));
+											end_name->relname, n->trigname),
+									 parser_errposition(end_name->location)));
 
 						if (list_length($12) > 1)
 							ereport(ERROR,
@@ -7484,7 +7484,8 @@ TriggerAction:
 					n->body = $2;
 					n->body_location = @1;
 					/* the caller compares this with the trigger's name */
-					n->trigname = $3;
+					if ($3 != NULL)
+						n->constrrel = makeRangeVar(NULL, $3, @3);
 					$$ = (Node *) n;
 				}
 			| CALL
@@ -7785,7 +7786,7 @@ ConstraintAttributeElem:
 /*****************************************************************************
  *
  *		QUERIES (Oracle syntax, without the table):
- *				ALTER TRIGGER name { ENABLE | DISABLE | RENAME TO name }
+ *				ALTER TRIGGER name { ENABLE | DISABLE | COMPILE | RENAME TO name }
  *				DROP TRIGGER [ IF EXISTS ] name [ CASCADE | RESTRICT ]
  *
  *****************************************************************************/
@@ -7804,6 +7805,14 @@ OraTrigStmt:
 					OraTrigStmt *n = makeNode(OraTrigStmt);
 
 					n->action = ORA_TRIG_DISABLE;
+					n->trigname = $3;
+					$$ = (Node *) n;
+				}
+			| ALTER TRIGGER any_name COMPILE
+				{
+					OraTrigStmt *n = makeNode(OraTrigStmt);
+
+					n->action = ORA_TRIG_COMPILE;
 					n->trigname = $3;
 					$$ = (Node *) n;
 				}

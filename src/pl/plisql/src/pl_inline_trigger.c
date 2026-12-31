@@ -34,7 +34,6 @@
 #include "commands/ora_trigger.h"
 #include "nodes/makefuncs.h"
 #include "parser/parse_expr.h"
-#include "parser/scansup.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/formatting.h"
@@ -153,23 +152,23 @@ const char *
 plisql_trigger_record_name(PLiSQL_function *function, const char *bindname)
 {
 	PLiSQL_trigrefs *refs = function->trigrefs;
-	char	   *name;
-	const char *result = NULL;
+	const char *name;
 
 	if (refs == NULL || bindname[0] != ':')
 		return NULL;
 
-	/* The scanner does not fold the case of bind variables. */
-	name = downcase_identifier(bindname + 1, strlen(bindname + 1), false, false);
-	if (strcmp(name, refs->newname) == 0 ||
-		strcmp(bindname + 1, refs->newname) == 0)
-		result = NEW_RECORD_NAME;
-	else if (strcmp(name, refs->oldname) == 0 ||
-			 strcmp(bindname + 1, refs->oldname) == 0)
-		result = OLD_RECORD_NAME;
-	pfree(name);
+	/* The case of bind variables does not matter, unless it has to. */
+	name = bindname + 1;
+	if (strcmp(name, refs->newname) == 0)
+		return NEW_RECORD_NAME;
+	if (strcmp(name, refs->oldname) == 0)
+		return OLD_RECORD_NAME;
+	if (pg_strcasecmp(name, refs->newname) == 0)
+		return NEW_RECORD_NAME;
+	if (pg_strcasecmp(name, refs->oldname) == 0)
+		return OLD_RECORD_NAME;
 
-	return result;
+	return NULL;
 }
 
 /*

@@ -3580,6 +3580,7 @@ describeOneTableDetails(const char *schemaname,
 					bool		list_trigger;
 					const char *tgdef;
 					const char *usingpos;
+					const char *bodypos;
 					const char *tgenabled;
 					const char *tgisinternal;
 
@@ -3648,7 +3649,18 @@ describeOneTableDetails(const char *schemaname,
 					if (usingpos)
 						tgdef = usingpos + 9;
 
-					printfPQExpBuffer(&buf, "    %s", tgdef);
+					/*
+					 * The body of an Oracle-style trigger can be long: it
+					 * starts on a line of its own, show only what is before.
+					 */
+					bodypos = strchr(tgdef, '\n');
+					while (bodypos && bodypos[1] == ' ')
+						bodypos = strchr(bodypos + 1, '\n');
+					if (bodypos)
+						printfPQExpBuffer(&buf, "    %.*s BEGIN ... END",
+										  (int) (bodypos - tgdef), tgdef);
+					else
+						printfPQExpBuffer(&buf, "    %s", tgdef);
 
 					/* Visually distinguish inherited triggers */
 					if (!PQgetisnull(result, i, 4))

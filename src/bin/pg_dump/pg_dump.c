@@ -20799,6 +20799,36 @@ dumpSequenceData(Archive *fout, const TableDataInfo *tdinfo)
 }
 
 /*
+ * A dump made through the PostgreSQL port is restored in PostgreSQL mode, in
+ * which an Oracle-style trigger is a syntax error.  Switch the mode around
+ * it, in the same way as appendForceViewStmt.
+ */
+static void
+appendOracleTriggerStmt(Archive *fout, PQExpBuffer q, const char *tgdef)
+{
+	PQExpBuffer body = createPQExpBuffer();
+
+	appendPQExpBufferStr(body,
+						 "DECLARE\n"
+						 "    saved_case text := pg_catalog.current_setting('ivorysql.identifier_case_switch');\n"
+						 "    saved_mode text := pg_catalog.current_setting('ivorysql.compatible_mode');\n"
+						 "BEGIN\n"
+						 "    PERFORM pg_catalog.set_config('ivorysql.compatible_mode', 'oracle', true);\n"
+						 "    PERFORM pg_catalog.set_config('ivorysql.identifier_case_switch', 'normal', true);\n"
+						 "    EXECUTE ");
+	appendStringLiteralAH(body, tgdef, fout);
+	appendPQExpBufferStr(body, ";\n"
+						 "    PERFORM pg_catalog.set_config('ivorysql.identifier_case_switch', saved_case, true);\n"
+						 "    PERFORM pg_catalog.set_config('ivorysql.compatible_mode', saved_mode, true);\n"
+						 "END;");
+	appendPQExpBufferStr(q, "DO ");
+	appendStringLiteralAH(q, body->data, fout);
+	appendPQExpBufferStr(q, " LANGUAGE plpgsql;\n");
+
+	destroyPQExpBuffer(body);
+}
+
+/*
  * dumpTrigger
  *	  write the declaration of one user-defined table trigger
  */
@@ -20828,7 +20858,21 @@ dumpTrigger(Archive *fout, const TriggerInfo *tginfo)
 	appendPQExpBuffer(trigidentity, "%s ", fmtId(tginfo->dobj.name));
 	appendPQExpBuffer(trigidentity, "ON %s", fmtQualifiedDumpable(tbinfo));
 
-	appendPQExpBuffer(query, "%s;\n", tginfo->tgdef);
+	/*
+	 * An Oracle-style trigger ends with the END of its body instead of a
+	 * function call.  Like for a function, psql needs a slash after it.
+	 */
+	if (tginfo->tgdef[strlen(tginfo->tgdef) - 1] == ')')
+		appendPQExpBuffer(query, "%s;\n", tginfo->tgdef);
+	else if (db_mode == DB_ORACLE)
+	{
+		appendPQExpBuffer(query, "%s;\n", tginfo->tgdef);
+		if (((ArchiveHandle *) fout)->format == archNull)
+			appendPQExpBufferStr(query, "/\n");
+	}
+	else
+		appendOracleTriggerStmt(fout, query, tginfo->tgdef);
+
 	appendPQExpBuffer(delqry, "DROP TRIGGER %s;\n", trigidentity->data);
 
 	/* Triggers can depend on extensions */

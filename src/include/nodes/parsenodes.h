@@ -3437,6 +3437,7 @@ typedef enum OraTrigAction
 {
 	ORA_TRIG_ENABLE,
 	ORA_TRIG_DISABLE,
+	ORA_TRIG_COMPILE,
 	ORA_TRIG_RENAME,
 	ORA_TRIG_DROP
 } OraTrigAction;

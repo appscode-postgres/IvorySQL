@@ -82,8 +82,8 @@ static Oid	create_trigger_function(const CreateTrigStmt *stmt, Relation rel,
 static char *choose_function_name(const char *trigname, Oid nspoid);
 static void update_trigger_function(Oid funcoid, const char *newname,
 									Oid newowner, Oid newnsp);
-static void validate_trigger_function(const CreateTrigStmt *stmt, Oid funcoid,
-									  const char *queryString);
+static void validate_trigger_function(Oid funcoid, const char *queryString,
+									  int body_location);
 static void inline_trigger_error_callback(void *arg);
 static Oid	find_trigger_relation(List *names, bool missing_ok);
 
@@ -182,7 +182,7 @@ CreateInlineTrigger(const CreateTrigStmt *stmt, const char *queryString)
 	 * needs to check the references to the columns of NEW and OLD.
 	 */
 	if (check_function_bodies)
-		validate_trigger_function(stmt, funcoid, queryString);
+		validate_trigger_function(funcoid, queryString, stmt->body_location);
 
 	table_close(rel, NoLock);
 
@@ -527,11 +527,12 @@ update_trigger_function(Oid funcoid, const char *newname, Oid newowner,
 }
 
 /*
- * Compile the body, and report errors with a position in the command.
+ * Compile the body, and report errors with a position in the command, if it
+ * contains the body.
  */
 static void
-validate_trigger_function(const CreateTrigStmt *stmt, Oid funcoid,
-						  const char *queryString)
+validate_trigger_function(Oid funcoid, const char *queryString,
+						  int body_location)
 {
 	HeapTuple	langtup;
 	Oid			validator;
@@ -545,7 +546,7 @@ validate_trigger_function(const CreateTrigStmt *stmt, Oid funcoid,
 	ReleaseSysCache(langtup);
 
 	arg.queryString = queryString;
-	arg.body_location = stmt->body_location;
+	arg.body_location = body_location;
 	errcallback.callback = inline_trigger_error_callback;
 	errcallback.arg = &arg;
 	errcallback.previous = error_context_stack;
@@ -837,6 +838,24 @@ ExecOraTrigStmt(OraTrigStmt *stmt, PlannedStmt *pstmt, const char *queryString,
 
 	switch (stmt->action)
 	{
+		case ORA_TRIG_COMPILE:
+			{
+				Relation	rel;
+				Oid			funcoid;
+
+				if (!object_ownercheck(RelationRelationId, relid, GetUserId()))
+					aclcheck_error(ACLCHECK_NOT_OWNER,
+								   get_relkind_objtype(get_rel_relkind(relid)),
+								   relname);
+
+				/* There is nothing to do for the EXECUTE FUNCTION form. */
+				rel = table_open(relid, AccessShareLock);
+				funcoid = find_inline_function(rel, trigname);
+				if (OidIsValid(funcoid))
+					validate_trigger_function(funcoid, NULL, -1);
+				table_close(rel, NoLock);
+				return;
+			}
 		case ORA_TRIG_ENABLE:
 		case ORA_TRIG_DISABLE:
 			{

@@ -3588,7 +3588,7 @@ TriggerEnabled(EState *estate, ResultRelInfo *relinfo,
 		 * an Oracle-style trigger may use the tuple that this event does not
 		 * have; it is all null then.
 		 */
-		if (TRIGGER_FIRED_FOR_ROW(event))
+		if (TRIGGER_FOR_ROW(trigger->tgtype))
 		{
 			if (oldslot == NULL)
 				oldslot = ExecGetAllNullSlot(estate, relinfo);
