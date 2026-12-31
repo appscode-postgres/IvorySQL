@@ -111,6 +111,8 @@ static void show_grouping_set_keys(PlanState *planstate,
 								   Agg *aggnode, Sort *sortnode,
 								   List *context, bool useprefix,
 								   List *ancestors, ExplainState *es);
+static void show_connect_by_info(PlanState *planstate, List *ancestors,
+								 ExplainState *es);
 static void show_group_keys(GroupState *gstate, List *ancestors,
 							ExplainState *es);
 static void show_sort_group_keys(PlanState *planstate, const char *qlabel,
@@ -1736,6 +1738,9 @@ ExplainNode(PlanState *planstate, List *ancestors,
 		case T_WindowAgg:
 			pname = sname = "WindowAgg";
 			break;
+		case T_ConnectBy:
+			pname = sname = "Connect By";
+			break;
 		case T_Unique:
 			pname = sname = "Unique";
 			break;
@@ -2376,6 +2381,9 @@ ExplainNode(PlanState *planstate, List *ancestors,
 										   planstate, es);
 			show_windowagg_info(castNode(WindowAggState, planstate), es);
 			break;
+		case T_ConnectBy:
+			show_connect_by_info(planstate, ancestors, es);
+			break;
 		case T_Group:
 			show_group_keys(castNode(GroupState, planstate), ancestors, es);
 			show_upper_qual(plan->qual, "Filter", planstate, ancestors, es);
@@ -2906,6 +2914,48 @@ show_grouping_set_keys(PlanState *planstate,
 		es->indent--;
 
 	ExplainCloseGroup("Grouping Set", NULL, true, es);
+}
+
+/*
+ * Show the conditions and sort keys of a ConnectBy node.
+ */
+static void
+show_connect_by_info(PlanState *planstate, List *ancestors, ExplainState *es)
+{
+	ConnectBy  *plan = (ConnectBy *) planstate->plan;
+	bool		useprefix = (es->rtable_size > 1 || es->verbose);
+	List	   *context;
+	List	   *keys = NIL;
+	int			i = 0;
+
+	show_upper_qual(plan->startWith, "Start With", planstate, ancestors, es);
+	show_upper_qual(plan->condition,
+					plan->nocycle ? "Connect By No Cycle" : "Connect By",
+					planstate, ancestors, es);
+
+	context = set_deparse_context_plan(es->deparse_cxt, planstate->plan,
+									   ancestors);
+	foreach_ptr(Node, expr, plan->buildKeys)
+		keys = lappend(keys, deparse_expression(expr, context, useprefix, false));
+	if (keys != NIL)
+		ExplainPropertyList("Hash Key", keys, es);
+
+	keys = NIL;
+	foreach_ptr(Node, expr, plan->siblingExprs)
+	{
+		StringInfoData buf;
+
+		initStringInfo(&buf);
+		appendStringInfoString(&buf,
+							   deparse_expression(expr, context, useprefix, true));
+		show_sortorder_options(&buf, expr, plan->siblingOperators[i],
+							   plan->siblingCollations[i],
+							   plan->siblingNullsFirst[i]);
+		keys = lappend(keys, buf.data);
+		i++;
+	}
+	if (keys != NIL)
+		ExplainPropertyList("Siblings Sort Key", keys, es);
 }
 
 /*

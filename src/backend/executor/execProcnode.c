@@ -80,6 +80,7 @@
 #include "executor/nodeBitmapHeapscan.h"
 #include "executor/nodeBitmapIndexscan.h"
 #include "executor/nodeBitmapOr.h"
+#include "executor/nodeConnectBy.h"
 #include "executor/nodeCtescan.h"
 #include "executor/nodeCustom.h"
 #include "executor/nodeForeignscan.h"
@@ -344,6 +345,11 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 
 		case T_WindowAgg:
 			result = (PlanState *) ExecInitWindowAgg((WindowAgg *) node,
+													 estate, eflags);
+			break;
+
+		case T_ConnectBy:
+			result = (PlanState *) ExecInitConnectBy((ConnectBy *) node,
 													 estate, eflags);
 			break;
 
@@ -709,6 +715,10 @@ ExecEndNode(PlanState *node)
 
 		case T_WindowAggState:
 			ExecEndWindowAgg((WindowAggState *) node);
+			break;
+
+		case T_ConnectByState:
+			ExecEndConnectBy((ConnectByState *) node);
 			break;
 
 		case T_UniqueState:

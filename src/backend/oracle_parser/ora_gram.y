@@ -182,6 +182,10 @@ static void insertSelectOptions(SelectStmt *stmt,
 								WithClause *withClause,
 								ora_core_yyscan_t yyscanner);
 static Node *makeSetOp(SetOperation op, bool all, Node *larg, Node *rarg);
+static ConnectByClause *addSiblingsClause(Node *connectBy, List *siblings,
+										  int location,
+										  ora_core_yyscan_t yyscanner);
+static Node *makeConnectByOp(ConnectByOp op, Node *arg, int location);
 static Node *doNegate(Node *n, int location);
 static void doNegateFloat(Float *v);
 static Node *makeAndExpr(Node *lexpr, Node *rexpr, int location);
@@ -327,6 +331,7 @@ static bool oracleJoinOpExists(const Node *expr);
 		CreatePublicationStmt AlterPublicationStmt
 		CreateSubscriptionStmt AlterSubscriptionStmt DropSubscriptionStmt
 
+%type <node>	opt_hierarchical_clause connect_by_clause
 %type <node>	select_no_parens select_with_parens select_clause
 				simple_select values_clause values_clause_no_parens
 				PLpgSQL_Expr PLAssignStmt
@@ -447,6 +452,7 @@ static bool oracleJoinOpExists(const Node *expr);
 				oper_argtypes RuleActionList RuleActionMulti
 				opt_column_list columnList opt_name_list
 				sort_clause opt_sort_clause sortby_list index_params
+				opt_siblings_clause
 				stats_params
 				opt_include opt_c_include index_including_params
 				name_list role_list from_clause from_list opt_array_bounds
@@ -790,7 +796,7 @@ static bool oracleJoinOpExists(const Node *expr);
 	CHARACTER CHARACTERISTICS CHECK CHECKPOINT CLASS CLOSE
 	CLUSTER COALESCE COLLATE COLLATION COLUMN COLUMNS COMMENT COMMENTS COMMIT
 	COMMITTED COMPRESSION CONCURRENTLY CONDITIONAL CONFIGURATION CONFLICT
-	CONNECTION CONSTRAINT CONSTRAINTS CONSTRUCTOR CONTENT_P CONTINUE_P CONVERSION_P COPY
+	CONNECT CONNECTION CONNECT_BY_ROOT CONSTRAINT CONSTRAINTS CONSTRUCTOR CONTENT_P CONTINUE_P CONVERSION_P COPY
 	COST CREATE CROSS CSV CUBE CURRENT_P
 	CURRENT_CATALOG CURRENT_DATE CURRENT_ROLE CURRENT_SCHEMA
 	CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER CURSOR CYCLE
@@ -853,7 +859,7 @@ static bool oracleJoinOpExists(const Node *expr);
 	SAVEPOINT SCALAR SCALE SCHEMA SCHEMAS SCROLL SEARCH SECOND_P SECURITY SELECT SELF_P
 	SEQUENCE SEQUENCES
 	SERIALIZABLE SERVER SESSION SESSION_USER SET SETS SETOF SHARD SHARE SHOW
-	SIMILAR SIMPLE SKIP SMALLINT SNAPSHOT SOME SOURCE SPECIFICATION SPLIT SQL_P STABLE STANDALONE_P
+	SIBLINGS SIMILAR SIMPLE SKIP SMALLINT SNAPSHOT SOME SOURCE SPECIFICATION SPLIT SQL_P STABLE STANDALONE_P
 	START STATEMENT STATIC_P STATISTICS STDIN STDOUT STORAGE STORED STRICT_P STRING_P STRIP_P
 	SUBSCRIPTION SUBSTRING SUPPORT SYMMETRIC SYNONYM SYSDATE SYSID SYSTEM_P SYSTEM_USER
 	SYSTIMESTAMP
@@ -947,7 +953,8 @@ static bool oracleJoinOpExists(const Node *expr);
  * FORMAT_LA, NULLS_LA, WITH_LA, and WITHOUT_LA are needed to make the grammar
  * LALR(1).
  */
-%token		CONSTRUCTOR_LA FORMAT_LA MEMBER_LA NOT_LA NULLS_LA REF_LA
+%token		CONNECT_BY_ROOT_LA CONNECT_LA CONSTRUCTOR_LA FORMAT_LA MEMBER_LA
+%token		NOT_LA NULLS_LA ORDER_LA PRIOR_LA REF_LA START_LA
 			STATIC_LA WITH_LA WITHOUT_LA PACKAGE_BODY TYPE_BODY
 
 /*
@@ -5769,6 +5776,10 @@ SeqOptElem: AS SimpleTypename
 						elog(ERROR, "missing WITH keyword");
 					$$ = makeDefElem("start", (Node *) $3, @1);
 				}
+			| START_LA WITH NumericOnly
+				{
+					$$ = makeDefElem("start", (Node *) $3, @1);
+				}
 			| RESTART
 				{
 					$$ = makeDefElem("restart", NULL, @1);
@@ -8435,7 +8446,7 @@ fetch_args:	cursor_name
 					n->direction_keyword = FETCH_KEYWORD_NEXT;
 					$$ = (Node *) n;
 				}
-			| PRIOR opt_from_in cursor_name
+			| prior_keyword opt_from_in cursor_name
 				{
 					FetchStmt *n = makeNode(FetchStmt);
 
@@ -15465,8 +15476,8 @@ select_clause:
  */
 simple_select:
 			SELECT opt_all_clause opt_target_list
-			into_clause from_clause where_clause
-			group_clause having_clause window_clause
+			into_clause from_clause where_clause opt_hierarchical_clause
+			group_clause having_clause window_clause opt_siblings_clause
 				{
 					SelectStmt *n = makeNode(SelectStmt);
 
@@ -15474,16 +15485,17 @@ simple_select:
 					n->intoClause = $4;
 					n->fromClause = $5;
 					n->whereClause = $6;
-					n->groupClause = ($7)->list;
-					n->groupDistinct = ($7)->distinct;
-					n->havingClause = $8;
-					n->windowClause = $9;
+					n->connectBy = addSiblingsClause($7, $11, @11, yyscanner);
+					n->groupClause = ($8)->list;
+					n->groupDistinct = ($8)->distinct;
+					n->havingClause = $9;
+					n->windowClause = $10;
 					n->ora_join_op_exists = oracleJoinOpExists(n->whereClause);
 					$$ = (Node *) n;
 				}
 			| SELECT distinct_clause target_list
-			into_clause from_clause where_clause
-			group_clause having_clause window_clause
+			into_clause from_clause where_clause opt_hierarchical_clause
+			group_clause having_clause window_clause opt_siblings_clause
 				{
 					SelectStmt *n = makeNode(SelectStmt);
 
@@ -15492,10 +15504,11 @@ simple_select:
 					n->intoClause = $4;
 					n->fromClause = $5;
 					n->whereClause = $6;
-					n->groupClause = ($7)->list;
-					n->groupDistinct = ($7)->distinct;
-					n->havingClause = $8;
-					n->windowClause = $9;
+					n->connectBy = addSiblingsClause($7, $11, @11, yyscanner);
+					n->groupClause = ($8)->list;
+					n->groupDistinct = ($8)->distinct;
+					n->havingClause = $9;
+					n->windowClause = $10;
 					n->ora_join_op_exists = oracleJoinOpExists(n->whereClause);
 					$$ = (Node *) n;
 				}
@@ -15537,6 +15550,66 @@ simple_select:
 				{
 					$$ = makeSetOp(SETOP_EXCEPT, $3 == SET_QUANTIFIER_ALL, $1, $4);
 				}
+		;
+
+/*
+ * Oracle hierarchical query clause.  START WITH may be written before or
+ * after CONNECT BY, or left out, in which case every row is a root.
+ */
+opt_hierarchical_clause:
+			START_LA WITH a_expr connect_by_clause
+				{
+					((ConnectByClause *) $4)->startWith = $3;
+					$$ = $4;
+				}
+			| connect_by_clause
+				{
+					$$ = $1;
+				}
+			| connect_by_clause START_LA WITH a_expr
+				{
+					((ConnectByClause *) $1)->startWith = $4;
+					$$ = $1;
+				}
+			| /*EMPTY*/
+				{
+					$$ = NULL;
+				}
+		;
+
+connect_by_clause:
+			CONNECT_LA BY a_expr
+				{
+					ConnectByClause *n = makeNode(ConnectByClause);
+
+					n->condition = $3;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+			| CONNECT_LA BY NOCYCLE a_expr
+				{
+					ConnectByClause *n = makeNode(ConnectByClause);
+
+					n->condition = $4;
+					n->nocycle = true;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+		;
+
+/*
+ * ORDER SIBLINGS BY belongs to the hierarchical query itself, not to the
+ * query expression around it as a plain ORDER BY does.
+ */
+opt_siblings_clause:
+			ORDER_LA SIBLINGS BY sortby_list		{ $$ = $4; }
+			| /*EMPTY*/								{ $$ = NIL; }
+		;
+
+/* The lexer may have taken PRIOR for the operator of a hierarchical query. */
+prior_keyword:
+			PRIOR
+			| PRIOR_LA
 		;
 
 /*
@@ -18680,6 +18753,10 @@ a_expr:		c_expr									{ $$ = $1; }
 		 */
 			| '+' a_expr					%prec UMINUS
 				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "+", NULL, $2, @1); }
+			| PRIOR_LA a_expr				%prec UMINUS
+				{ $$ = makeConnectByOp(CBOP_PRIOR, $2, @1); }
+			| CONNECT_BY_ROOT_LA a_expr		%prec UMINUS
+				{ $$ = makeConnectByOp(CBOP_ROOT, $2, @1); }
 			| '-' a_expr					%prec UMINUS
 				{ $$ = doNegate($2, @1); }
 			| a_expr '+' a_expr
@@ -19211,6 +19288,10 @@ b_expr:		c_expr
 				{ $$ = makeTypeCast($1, $3, @2); }
 			| '+' b_expr					%prec UMINUS
 				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "+", NULL, $2, @1); }
+			| PRIOR_LA b_expr				%prec UMINUS
+				{ $$ = makeConnectByOp(CBOP_PRIOR, $2, @1); }
+			| CONNECT_BY_ROOT_LA b_expr		%prec UMINUS
+				{ $$ = makeConnectByOp(CBOP_ROOT, $2, @1); }
 			| '-' b_expr					%prec UMINUS
 				{ $$ = doNegate($2, @1); }
 			| b_expr '+' b_expr
@@ -22163,7 +22244,9 @@ unreserved_keyword:
 			| CONDITIONAL
 			| CONFIGURATION
 			| CONFLICT
+			| CONNECT
 			| CONNECTION
+			| CONNECT_BY_ROOT
 			| CONSTRAINTS
 			| CONSTRUCTOR
 			| CONTENT_P
@@ -22443,6 +22526,7 @@ unreserved_keyword:
 			| SHARE
 			| SHARING
 			| SHOW
+			| SIBLINGS
 			| SIMPLE
 			| SKIP
 			| SNAPSHOT
@@ -22835,7 +22919,9 @@ bare_label_keyword:
 			| CONDITIONAL
 			| CONFIGURATION
 			| CONFLICT
+			| CONNECT
 			| CONNECTION
+			| CONNECT_BY_ROOT
 			| CONSTRAINT
 			| CONSTRAINTS
 			| CONTENT_P
@@ -23191,6 +23277,7 @@ bare_label_keyword:
 			| SHARE
 			| SHARING
 			| SHOW
+			| SIBLINGS
 			| SIMILAR
 			| SIMPLE
 			| SKIP
@@ -23804,6 +23891,42 @@ makeSetOp(SetOperation op, bool all, Node *larg, Node *rarg)
 	n->all = all;
 	n->larg = (SelectStmt *) larg;
 	n->rarg = (SelectStmt *) rarg;
+	return (Node *) n;
+}
+
+/* addSiblingsClause()
+ * Attach ORDER SIBLINGS BY to the hierarchical query clause of a SELECT.
+ */
+static ConnectByClause *
+addSiblingsClause(Node *connectBy, List *siblings, int location,
+				  ora_core_yyscan_t yyscanner)
+{
+	ConnectByClause *n = (ConnectByClause *) connectBy;
+
+	if (siblings != NIL)
+	{
+		if (n == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("ORA-30929: ORDER SIBLINGS BY clause not allowed here"),
+					 errdetail("ORDER SIBLINGS BY requires a CONNECT BY clause in the same query block."),
+					 parser_errposition(location)));
+		n->siblings = siblings;
+	}
+	return n;
+}
+
+/* makeConnectByOp()
+ * Build the raw form of the PRIOR and CONNECT_BY_ROOT operators.
+ */
+static Node *
+makeConnectByOp(ConnectByOp op, Node *arg, int location)
+{
+	ConnectByExpr *n = makeNode(ConnectByExpr);
+
+	n->op = op;
+	n->arg = (Expr *) arg;
+	n->location = location;
 	return (Node *) n;
 }
 

@@ -522,6 +522,16 @@ ConnCacheKey
 ConnParams
 ConnStatusType
 ConnType
+ConnectBy
+ConnectByClause
+ConnectByExpr
+ConnectByFrame
+ConnectByOp
+ConnectByPath
+ConnectByPrior
+ConnectByRow
+ConnectBySibling
+ConnectByState
 ConnectionStateEnum
 ConnectionTiming
 ConnectionWarning
@@ -3692,6 +3702,7 @@ cmpEntriesArg
 codes_t
 collation_cache_entry
 collation_cache_hash
+collect_context
 color
 colormaprange
 compare_context
@@ -3779,6 +3790,7 @@ eval_const_expressions_context
 exec_thread_arg
 execution_state
 exit_function
+expand_context
 explain_get_index_name_hook_type
 explain_per_node_hook_type
 explain_per_plan_hook_type
@@ -3915,6 +3927,7 @@ itemIdCompact
 itemIdCompactData
 iterator
 jmp_buf
+join_condition_context
 join_path_setup_hook_type
 join_search_hook_type
 joinrel_setup_hook_type

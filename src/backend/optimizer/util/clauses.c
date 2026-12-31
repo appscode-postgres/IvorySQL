@@ -2099,7 +2099,7 @@ query_outputs_are_not_nullable(Query *query)
 	 * info.  We could get an answer by recursing to examine each leaf query,
 	 * but for the moment it doesn't seem worth the extra complication.
 	 */
-	if (query->setOperations)
+	if (query->setOperations || query->connectBy)
 		return false;
 
 	/*
@@ -5775,6 +5775,7 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 		querytree->limitOffset ||
 		querytree->limitCount ||
 		querytree->setOperations ||
+		querytree->connectBy ||
 		list_length(querytree->targetList) != 1)
 		goto fail;
 

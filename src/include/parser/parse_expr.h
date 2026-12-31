@@ -23,5 +23,6 @@ extern Node *transformColumnRefForObjectMethod(ParseState *pstate,
 											ColumnRef *cref);
 
 extern const char *ParseExprKindName(ParseExprKind exprKind);
+extern const char *ConnectByOpName(ConnectByOp op);
 
 #endif							/* PARSE_EXPR_H */

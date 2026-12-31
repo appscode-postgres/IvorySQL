@@ -82,6 +82,8 @@ typedef struct ora_base_yy_extra_type
 	char	   *lookahead_end;	/* end of current token */
 	char		lookahead_hold_char;	/* to be put back at *lookahead_end */
 	OraInsertTargetState insert_target_state;
+	int			prev_token;		/* last token returned to the grammar */
+	int			has_connect_by; /* CONNECT BY in source? -1 = not checked yet */
 
 	/*
 	 * State variables that belong to the grammar.

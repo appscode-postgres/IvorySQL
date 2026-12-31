@@ -2179,6 +2179,42 @@ typedef struct RownumExpr
 } RownumExpr;
 
 /*
+ * ConnectByExpr - pseudocolumns and operators of Oracle hierarchical queries
+ *
+ * arg is the operand of PRIOR, CONNECT_BY_ROOT and SYS_CONNECT_BY_PATH, and
+ * separator is the second argument of SYS_CONNECT_BY_PATH.  The grammar
+ * produces this node for the two operators, with an untransformed arg.
+ *
+ * The node always belongs to the query level it appears in.  The planner
+ * replaces it by a Var that refers to an output column of a ConnectBy plan
+ * node, so the executor never sees it.  CBOP_ROWNUM is made by the planner
+ * for ROWNUM in a CONNECT BY condition, where it counts the rows of the
+ * hierarchy and not those of a scan.
+ */
+typedef enum ConnectByOp
+{
+	CBOP_LEVEL,
+	CBOP_ROWNUM,
+	CBOP_ISLEAF,
+	CBOP_ISCYCLE,
+	CBOP_PRIOR,
+	CBOP_ROOT,
+	CBOP_PATH,
+} ConnectByOp;
+
+typedef struct ConnectByExpr
+{
+	Expr		xpr;
+	ConnectByOp op;
+	Expr	   *arg;
+	Expr	   *separator;
+	Oid			resulttype pg_node_attr(query_jumble_ignore);
+	int32		resulttypmod pg_node_attr(query_jumble_ignore);
+	Oid			resultcollid pg_node_attr(query_jumble_ignore);
+	ParseLoc	location;		/* token location, or -1 if unknown */
+} ConnectByExpr;
+
+/*
  * InferenceElem - an element of a unique index inference specification
  *
  * This mostly matches the structure of IndexElems, but having a dedicated

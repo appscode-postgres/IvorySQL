@@ -57,6 +57,7 @@
 #include "nodes/pathnodes.h"
 #include "optimizer/optimizer.h"
 #include "parser/parse_agg.h"
+#include "parser/parse_expr.h"
 #include "parser/parse_func.h"
 #include "parser/parse_oper.h"
 #include "parser/parse_relation.h"
@@ -6032,10 +6033,17 @@ set_deparse_plan(deparse_namespace *dpns, Plan *plan)
 		else
 			dpns->inner_plan = plan;
 	}
+	else if (IsA(plan, ConnectBy))
+	{
+		/* INNER_VAR stands for pseudocolumns, whose operands are our Vars */
+		dpns->inner_plan = plan;
+	}
 	else
 		dpns->inner_plan = innerPlan(plan);
 
-	if (IsA(plan, ModifyTable) && ((ModifyTable *) plan)->operation == CMD_INSERT)
+	if (IsA(plan, ConnectBy))
+		dpns->inner_tlist = ((ConnectBy *) plan)->pseudoTlist;
+	else if (IsA(plan, ModifyTable) && ((ModifyTable *) plan)->operation == CMD_INSERT)
 		dpns->inner_tlist = ((ModifyTable *) plan)->exclRelTlist;
 	else if (dpns->inner_plan)
 		dpns->inner_tlist = dpns->inner_plan->targetlist;
@@ -6497,8 +6505,10 @@ get_query_def(Query *query, StringInfo buf, List *parentnamespace,
 	context.resultDesc = NULL;
 	context.targetList = NIL;
 	context.windowClause = NIL;
+	/* an unqualified "level" is not a column in a hierarchical query */
 	context.varprefix = (parentnamespace != NIL ||
-						 rtable_size != 1);
+						 rtable_size != 1 ||
+						 query->connectBy != NULL);
 	context.prettyFlags = prettyFlags;
 	context.wrapColumn = wrapColumn;
 	context.indentLevel = startIndent;
@@ -7007,6 +7017,22 @@ get_basic_select_query(Query *query, deparse_context *context)
 		get_rule_expr(query->jointree->quals, context, false);
 	}
 
+	/* Add the START WITH and CONNECT BY clauses if given */
+	if (query->connectBy != NULL)
+	{
+		if (query->connectBy->startWith != NULL)
+		{
+			appendContextKeyword(context, " START WITH ",
+								 -PRETTYINDENT_STD, PRETTYINDENT_STD, 1);
+			get_rule_expr(query->connectBy->startWith, context, false);
+		}
+		appendContextKeyword(context, " CONNECT BY ",
+							 -PRETTYINDENT_STD, PRETTYINDENT_STD, 1);
+		if (query->connectBy->nocycle)
+			appendStringInfoString(buf, "NOCYCLE ");
+		get_rule_expr(query->connectBy->condition, context, false);
+	}
+
 	/* Add the GROUP BY clause if given */
 	if (query->groupClause != NULL || query->groupingSets != NULL)
 	{
@@ -7062,6 +7088,15 @@ get_basic_select_query(Query *query, deparse_context *context)
 	/* Add the WINDOW clause if needed */
 	if (query->windowClause != NIL)
 		get_rule_windowclause(query, context);
+
+	/* Add the ORDER SIBLINGS BY clause if given */
+	if (query->connectBy != NULL && query->connectBy->siblingClause != NIL)
+	{
+		appendContextKeyword(context, " ORDER SIBLINGS BY ",
+							 -PRETTYINDENT_STD, PRETTYINDENT_STD, 1);
+		get_rule_orderby(query->connectBy->siblingClause,
+						 query->connectBy->siblingTlist, false, context);
+	}
 }
 
 /* ----------
@@ -9915,6 +9950,11 @@ isSimpleNode(Node *node, Node *parentNode, int prettyFlags)
 			/* function-like: name(..) or name[..] */
 			return true;
 
+		case T_ConnectByExpr:
+			/* the operators are not, as :: and field selection bind tighter */
+			return ((ConnectByExpr *) node)->op != CBOP_PRIOR &&
+				((ConnectByExpr *) node)->op != CBOP_ROOT;
+
 			/* CASE keywords act as parentheses */
 		case T_CaseExpr:
 			return true;
@@ -11431,6 +11471,34 @@ get_rule_expr(Node *node, deparse_context *context,
 		case T_RownumExpr:
 			/* Oracle ROWNUM pseudocolumn */
 			appendStringInfoString(buf, "ROWNUM");
+			break;
+
+		case T_ConnectByExpr:
+			{
+				ConnectByExpr *cbexpr = (ConnectByExpr *) node;
+
+				appendStringInfoString(buf, ConnectByOpName(cbexpr->op));
+				if (cbexpr->op == CBOP_PATH)
+				{
+					appendStringInfoChar(buf, '(');
+					get_rule_expr((Node *) cbexpr->arg, context, false);
+					appendStringInfoString(buf, ", ");
+					get_rule_expr((Node *) cbexpr->separator, context, false);
+					appendStringInfoChar(buf, ')');
+				}
+				else if (cbexpr->arg != NULL)
+				{
+					/* These bind as tightly as a unary minus */
+					bool		need_parens = !IsA(cbexpr->arg, Var);
+
+					appendStringInfoChar(buf, ' ');
+					if (need_parens)
+						appendStringInfoChar(buf, '(');
+					get_rule_expr((Node *) cbexpr->arg, context, true);
+					if (need_parens)
+						appendStringInfoChar(buf, ')');
+				}
+			}
 			break;
 
 		case T_InferenceElem:

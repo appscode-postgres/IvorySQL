@@ -118,6 +118,8 @@ static Sort *create_sort_plan(PlannerInfo *root, SortPath *best_path, int flags)
 static IncrementalSort *create_incrementalsort_plan(PlannerInfo *root,
 													IncrementalSortPath *best_path, int flags);
 static Group *create_group_plan(PlannerInfo *root, GroupPath *best_path);
+static ConnectBy *create_connectby_plan(PlannerInfo *root,
+										ConnectByPath *best_path);
 static Unique *create_unique_plan(PlannerInfo *root, UniquePath *best_path, int flags);
 static Agg *create_agg_plan(PlannerInfo *root, AggPath *best_path);
 static Plan *create_groupingsets_plan(PlannerInfo *root, GroupingSetsPath *best_path);
@@ -524,6 +526,10 @@ create_plan_recurse(PlannerInfo *root, Path *best_path, int flags)
 			plan = (Plan *) create_setop_plan(root,
 											  (SetOpPath *) best_path,
 											  flags);
+			break;
+		case T_ConnectBy:
+			plan = (Plan *) create_connectby_plan(root,
+												  (ConnectByPath *) best_path);
 			break;
 		case T_RecursiveUnion:
 			plan = (Plan *) create_recursiveunion_plan(root,
@@ -2282,6 +2288,28 @@ create_group_plan(PlannerInfo *root, GroupPath *best_path)
 												  subplan->targetlist),
 					  subplan);
 
+	copy_generic_path_info(&plan->plan, (Path *) best_path);
+
+	return plan;
+}
+
+/*
+ * create_connectby_plan
+ *	  Create a ConnectBy plan for 'best_path' and (recursively) plans
+ *	  for its subpaths.
+ */
+static ConnectBy *
+create_connectby_plan(PlannerInfo *root, ConnectByPath *best_path)
+{
+	ConnectBy  *plan;
+	Plan	   *subplan;
+
+	/* All rows are copied, so extra columns are not welcome */
+	subplan = create_plan_recurse(root, best_path->subpath, CP_SMALL_TLIST);
+
+	plan = make_connect_by_plan(root,
+								build_path_tlist(root, &best_path->path),
+								subplan);
 	copy_generic_path_info(&plan->plan, (Path *) best_path);
 
 	return plan;

@@ -26,6 +26,7 @@ backend_sources += files(
   'nodeBitmapHeapscan.c',
   'nodeBitmapIndexscan.c',
   'nodeBitmapOr.c',
+  'nodeConnectBy.c',
   'nodeCtescan.c',
   'nodeCustom.c',
   'nodeForeignscan.c',
