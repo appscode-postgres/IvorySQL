@@ -71,11 +71,13 @@
 #include "rewrite/rewriteHandler.h"
 #include "rewrite/rewriteManip.h"
 #include "storage/lmgr.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/datum.h"
 #include "utils/ora_compatible.h"
 #include "utils/guc.h"
 #include "utils/injection_point.h"
+#include "utils/lsyscache.h"
 #include "utils/rangetypes.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
@@ -503,6 +505,87 @@ ExecInitGenerated(ResultRelInfo *resultRelInfo,
 	}
 
 	MemoryContextSwitchTo(oldContext);
+}
+
+/*
+ * Before a tuple goes into a table, remove the subscripts that PL/iSQL adds to
+ * the array of a sparse collection (see array_drop_gap).  The caller checks
+ * array_gaps_used, so that this costs nothing where no such array exists.
+ */
+void
+ExecDropArrayGaps(TupleTableSlot *slot)
+{
+	TupleDesc	tupdesc = slot->tts_tupleDescriptor;
+	int			natts = tupdesc->natts;
+	MemoryContext tmpcontext = NULL;
+	MemoryContext oldcontext = CurrentMemoryContext;
+	Datum	   *values = NULL;
+	bool	   *nulls;
+
+	slot_getallattrs(slot);
+
+	for (int i = 0; i < natts; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(tupdesc, i);
+		Datum		value = slot->tts_values[i];
+		ArrayType  *array;
+		ArrayType  *result;
+
+		if (slot->tts_isnull[i] || att->attisdropped || att->attlen != -1)
+			continue;
+
+		/* what is compressed or toasted was in a table before */
+		if (VARATT_IS_COMPRESSED(DatumGetPointer(value)) ||
+			VARATT_IS_EXTERNAL_ONDISK(DatumGetPointer(value)) ||
+			!type_is_array_domain(att->atttypid))
+			continue;
+
+		if (tmpcontext == NULL)
+			tmpcontext = AllocSetContextCreate(CurrentMemoryContext,
+											   "array gaps",
+											   ALLOCSET_SMALL_SIZES);
+		MemoryContextSwitchTo(tmpcontext);
+
+		array = DatumGetArrayTypeP(value);
+		result = array_drop_gap(array);
+		if (result != array)
+		{
+			if (values == NULL)
+			{
+				values = palloc_array(Datum, natts);
+				memcpy(values, slot->tts_values, natts * sizeof(Datum));
+			}
+			values[i] = PointerGetDatum(result);
+		}
+		MemoryContextSwitchTo(oldcontext);
+	}
+
+	if (values != NULL)
+	{
+		MemoryContextSwitchTo(tmpcontext);
+
+		/* the other values may be in the tuple that the slot gives up now */
+		nulls = palloc_array(bool, natts);
+		memcpy(nulls, slot->tts_isnull, natts * sizeof(bool));
+		for (int i = 0; i < natts; i++)
+		{
+			CompactAttribute *att = TupleDescCompactAttr(tupdesc, i);
+
+			if (!nulls[i] && values[i] == slot->tts_values[i])
+				values[i] = datumCopy(values[i], att->attbyval, att->attlen);
+		}
+
+		ExecClearTuple(slot);
+		memcpy(slot->tts_values, values, natts * sizeof(Datum));
+		memcpy(slot->tts_isnull, nulls, natts * sizeof(bool));
+		ExecStoreVirtualTuple(slot);
+		ExecMaterializeSlot(slot);
+
+		MemoryContextSwitchTo(oldcontext);
+	}
+
+	if (tmpcontext != NULL)
+		MemoryContextDelete(tmpcontext);
 }
 
 /*
@@ -1027,6 +1110,9 @@ ExecInsert(IvyModifyTableContext *context,
 			resultRelationDesc->rd_att->constr->has_generated_stored)
 			ExecComputeStoredGenerated(resultRelInfo, estate, slot,
 									   CMD_INSERT);
+
+		if (array_gaps_used)
+			ExecDropArrayGaps(slot);
 
 		/*
 		 * Check any RLS WITH CHECK policies.
@@ -2373,6 +2459,9 @@ ExecUpdatePrepareSlot(ResultRelInfo *resultRelInfo,
 		resultRelationDesc->rd_att->constr->has_generated_stored)
 		ExecComputeStoredGenerated(resultRelInfo, estate, slot,
 								   CMD_UPDATE);
+
+	if (array_gaps_used)
+		ExecDropArrayGaps(slot);
 }
 
 /*

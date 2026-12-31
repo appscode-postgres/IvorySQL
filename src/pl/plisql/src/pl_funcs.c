@@ -249,6 +249,14 @@ plisql_stmt_typename(PLiSQL_stmt * stmt)
 			return _("statement block");
 		case PLISQL_STMT_ASSIGN:
 			return _("assignment");
+		case PLISQL_STMT_COLL_ASSIGN:
+			return _("collection element assignment");
+		case PLISQL_STMT_COLL_METHOD:
+			return _("collection method");
+		case PLISQL_STMT_COLL_COPY:
+			return _("collection assignment");
+		case PLISQL_STMT_FORALL:
+			return "FORALL";
 		case PLISQL_STMT_IF:
 			return "IF";
 		case PLISQL_STMT_CASE:
@@ -405,6 +413,36 @@ plisql_statement_tree_walker_impl(PLiSQL_stmt * stmt,
 				PLiSQL_stmt_assign *astmt = (PLiSQL_stmt_assign *) stmt;
 
 				E_WALK(astmt->expr);
+				break;
+			}
+		case PLISQL_STMT_COLL_ASSIGN:
+			{
+				PLiSQL_stmt_coll_assign *castmt = (PLiSQL_stmt_coll_assign *) stmt;
+
+				E_WALK(castmt->idx);
+				E_WALK(castmt->val);
+				break;
+			}
+		case PLISQL_STMT_COLL_METHOD:
+			{
+				PLiSQL_stmt_coll_method *cmstmt = (PLiSQL_stmt_coll_method *) stmt;
+
+				if (cmstmt->arg)
+					E_WALK(cmstmt->arg);
+				if (cmstmt->arg2)
+					E_WALK(cmstmt->arg2);
+				break;
+			}
+		case PLISQL_STMT_COLL_COPY:
+			/* no expressions: both sides are datums */
+			break;
+		case PLISQL_STMT_FORALL:
+			{
+				PLiSQL_stmt_forall *fastmt = (PLiSQL_stmt_forall *) stmt;
+
+				E_WALK(fastmt->lower);
+				E_WALK(fastmt->upper);
+				S_LIST_WALK(fastmt->body);
 				break;
 			}
 		case PLISQL_STMT_IF:
@@ -854,6 +892,8 @@ static void dump_ind(void);
 static void dump_stmt(PLiSQL_stmt * stmt);
 static void dump_block(PLiSQL_stmt_block * block);
 static void dump_assign(PLiSQL_stmt_assign * stmt);
+static void dump_coll_assign(PLiSQL_stmt_coll_assign * stmt);
+static void dump_coll_method(PLiSQL_stmt_coll_method * stmt);
 static void dump_if(PLiSQL_stmt_if * stmt);
 static void dump_case(PLiSQL_stmt_case * stmt);
 static void dump_loop(PLiSQL_stmt_loop * stmt);
@@ -868,6 +908,8 @@ static void dump_return_next(PLiSQL_stmt_return_next * stmt);
 static void dump_return_query(PLiSQL_stmt_return_query * stmt);
 static void dump_raise(PLiSQL_stmt_raise * stmt);
 static void dump_assert(PLiSQL_stmt_assert * stmt);
+static void dump_bulk_targets(List *targets);
+static void dump_forall(PLiSQL_stmt_forall * stmt);
 static void dump_execsql(PLiSQL_stmt_execsql * stmt);
 static void dump_dynexecute(PLiSQL_stmt_dynexecute * stmt);
 static void dump_dynfors(PLiSQL_stmt_dynfors * stmt);
@@ -903,6 +945,21 @@ dump_stmt(PLiSQL_stmt * stmt)
 			break;
 		case PLISQL_STMT_ASSIGN:
 			dump_assign((PLiSQL_stmt_assign *) stmt);
+			break;
+		case PLISQL_STMT_COLL_ASSIGN:
+			dump_coll_assign((PLiSQL_stmt_coll_assign *) stmt);
+			break;
+		case PLISQL_STMT_COLL_METHOD:
+			dump_coll_method((PLiSQL_stmt_coll_method *) stmt);
+			break;
+		case PLISQL_STMT_COLL_COPY:
+			dump_ind();
+			printf("COLL_COPY var %d := var %d\n",
+				   ((PLiSQL_stmt_coll_copy *) stmt)->varno,
+				   ((PLiSQL_stmt_coll_copy *) stmt)->srcvarno);
+			break;
+		case PLISQL_STMT_FORALL:
+			dump_forall((PLiSQL_stmt_forall *) stmt);
 			break;
 		case PLISQL_STMT_IF:
 			dump_if((PLiSQL_stmt_if *) stmt);
@@ -1043,6 +1100,41 @@ dump_assign(PLiSQL_stmt_assign * stmt)
 	dump_ind();
 	printf("ASSIGN var %d := ", stmt->varno);
 	dump_expr(stmt->expr);
+	printf("\n");
+}
+
+static void
+dump_coll_assign(PLiSQL_stmt_coll_assign * stmt)
+{
+	dump_ind();
+	printf("COLL_ASSIGN var %d(", stmt->varno);
+	dump_expr(stmt->idx);
+	printf(")");
+	if (stmt->fieldname)
+		printf(".%s", stmt->fieldname);
+	printf(" := ");
+	dump_expr(stmt->val);
+	printf("\n");
+}
+
+static void
+dump_coll_method(PLiSQL_stmt_coll_method * stmt)
+{
+	static const char *const names[] = {"EXTEND", "TRIM", "DELETE",
+	"DELETE_AT", "DELETE_RANGE"};
+
+	dump_ind();
+	printf("COLL_METHOD var %d %s", stmt->varno, names[stmt->method]);
+	if (stmt->arg)
+	{
+		printf(" ");
+		dump_expr(stmt->arg);
+	}
+	if (stmt->arg2)
+	{
+		printf(", ");
+		dump_expr(stmt->arg2);
+	}
 	printf("\n");
 }
 
@@ -1292,6 +1384,7 @@ dump_fetch(PLiSQL_stmt_fetch * stmt)
 			printf("    target = %d %s\n",
 				   stmt->target->dno, stmt->target->refname);
 		}
+		dump_bulk_targets(stmt->bulk_targets);
 		dump_indent -= 2;
 	}
 	else
@@ -1549,6 +1642,49 @@ dump_assert(PLiSQL_stmt_assert * stmt)
 }
 
 static void
+dump_forall(PLiSQL_stmt_forall * stmt)
+{
+	dump_ind();
+	printf("FORALL %s", stmt->var->refname);
+	if (stmt->kind != PLISQL_FORALL_RANGE)
+		printf(" %s OF %d",
+			   stmt->kind == PLISQL_FORALL_INDICES ? "INDICES" : "VALUES",
+			   stmt->collvarno);
+	printf("%s\n", stmt->save_exceptions ? " SAVE EXCEPTIONS" : "");
+
+	dump_indent += 2;
+	if (stmt->lower != NULL)
+	{
+		dump_ind();
+		printf("    lower = ");
+		dump_expr(stmt->lower);
+		printf("\n");
+		dump_ind();
+		printf("    upper = ");
+		dump_expr(stmt->upper);
+		printf("\n");
+	}
+	dump_indent -= 2;
+
+	dump_stmts(stmt->body);
+}
+
+static void
+dump_bulk_targets(List *targets)
+{
+	ListCell   *lc;
+
+	if (targets == NIL)
+		return;
+
+	dump_ind();
+	printf("    BULK COLLECT INTO targets =");
+	foreach(lc, targets)
+		printf(" %d", lfirst_int(lc));
+	printf("\n");
+}
+
+static void
 dump_execsql(PLiSQL_stmt_execsql * stmt)
 {
 	dump_ind();
@@ -1564,6 +1700,7 @@ dump_execsql(PLiSQL_stmt_execsql * stmt)
 			   stmt->strict ? " STRICT" : "",
 			   stmt->target->dno, stmt->target->refname);
 	}
+	dump_bulk_targets(stmt->bulk_targets);
 	dump_indent -= 2;
 }
 
@@ -1583,6 +1720,7 @@ dump_dynexecute(PLiSQL_stmt_dynexecute * stmt)
 			   stmt->strict ? " STRICT" : "",
 			   stmt->target->dno, stmt->target->refname);
 	}
+	dump_bulk_targets(stmt->bulk_targets);
 	if (stmt->params != NIL)
 	{
 		ListCell   *lc;

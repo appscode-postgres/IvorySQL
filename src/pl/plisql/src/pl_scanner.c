@@ -130,7 +130,7 @@ static YYLTYPE plisql_yylloc
 		   ;
 
 /* Token pushback stack */
-#define MAX_PUSHBACKS 4
+#define MAX_PUSHBACKS 6
 
 static int	num_pushbacks;
 static int	pushback_token[MAX_PUSHBACKS];
@@ -387,7 +387,7 @@ plisql_yylex(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 			/*
 			 * See if it matches a variable name, except in the context where
 			 * we are at start of statement and the next token isn't
-			 * assignment or '['.  In that case, it couldn't validly be a
+			 * assignment, '[' or '('.  In that case, it couldn't validly be a
 			 * variable name, and skipping the lookup allows variable names to
 			 * be used that would conflict with plisql or core keywords that
 			 * introduce statements (e.g., "comment").  Without this special
@@ -404,9 +404,9 @@ plisql_yylex(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 			if (plisql_parse_word(paramname,
 								  aux1.lval.str,
 								  yyextra->core_yy_extra.scanbuf + aux1.lloc,
-								  (!AT_STMT_START(plisql_yytoken) ||
+								  (!AT_STMT_START(yyextra->plisql_yytoken) ||
 								   (tok2 == '=' || tok2 == COLON_EQUALS ||
-									tok2 == '[')),
+									tok2 == '[' || tok2 == '(')),
 								  &aux1.lval.wdatum,
 								  &aux1.lval.word))
 				tok1 = T_DATUM;
@@ -653,6 +653,62 @@ plisql_peek_is_word(const char *word, yyscan_t yyscanner)
 }
 
 /*
+ * plisql_strip_returning_into
+ *		Remove "INTO :1, ..." from a RETURNING clause at the end of an SQL
+ *		statement
+ *
+ * In Oracle, a dynamic statement names bind variables for what it returns, and
+ * the RETURNING INTO clause of EXECUTE IMMEDIATE supplies the targets.  The
+ * names are not significant.  Returns the string itself if there is no such
+ * clause.
+ */
+char *
+plisql_strip_returning_into(const char *str)
+{
+	ora_core_yy_extra_type extra;
+	ora_core_yyscan_t scanner;
+	ora_core_YYSTYPE lval;
+	YYLTYPE		lloc = 0;
+	char	   *result = NULL;
+	int			depth = 0;
+	int			into = -1;
+	bool		in_returning = false;
+	int			tok;
+
+	scanner = ora_scanner_init(str, &extra, &ReservedPLKeywords,
+							   ReservedPLKeywordTokens);
+	while ((tok = ora_core_yylex(&lval, &lloc, scanner)) != 0 && tok != ';')
+	{
+		if (into >= 0)
+		{
+			/* only a list of bind variables can follow INTO */
+			if (tok != ORAPARAM && tok != PARAM && tok != ',')
+				into = -1;
+		}
+		else if (tok == '(')
+			depth++;
+		else if (tok == ')')
+			depth--;
+		else if (depth == 0 && tok == IDENT &&
+				 strcmp(lval.str, "returning") == 0)
+			in_returning = true;
+		else if (depth == 0 && tok == K_INTO && in_returning)
+			into = lloc;
+	}
+	if (into >= 0)
+	{
+		result = pstrdup(str);
+		if (tok == 0)
+			result[into] = '\0';
+		else
+			memset(result + into, ' ', lloc - into);
+	}
+	ora_scanner_finish(scanner);
+
+	return result ? result : (char *) str;
+}
+
+/*
  * Peek two tokens ahead in the input stream. The first token and its
  * location in the query are returned in *tok1_p and *tok1_loc, second token
  * and its location in *tok2_p and *tok2_loc.
@@ -711,6 +767,10 @@ plisql_scan_cursor_attribute(yyscan_t yyscanner, int *endlocation)
 			kind = PLISQL_CURSOR_NOTFOUND;
 		else if (pg_strcasecmp(name.lval.str, "rowcount") == 0)
 			kind = PLISQL_CURSOR_ROWCOUNT;
+		else if (pg_strcasecmp(name.lval.str, "bulk_rowcount") == 0)
+			kind = PLISQL_CURSOR_BULK_ROWCOUNT;
+		else if (pg_strcasecmp(name.lval.str, "bulk_exceptions") == 0)
+			kind = PLISQL_CURSOR_BULK_EXCEPTIONS;
 	}
 
 	if (kind != PLISQL_CURSOR_ATTRIBUTE_NONE)

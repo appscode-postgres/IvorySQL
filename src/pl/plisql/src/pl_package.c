@@ -176,9 +176,10 @@ plisql_package_parse(ParseState *parsestate, PackageCacheItem *item, List *names
 
 		elog(ERROR, "\"%s\" is scalar variable", parse_first_name);
 	}
-	/* only row, rowtype or record, cursorvar, then name doesn't match */
+	/* only row, rowtype, colltype or record, cursorvar, then name doesn't match */
 	else if (nse->itemtype != PLISQL_NSTYPE_REC &&
 		nse->itemtype != PLISQL_NSTYPE_ROWTYPE &&
+		nse->itemtype != PLISQL_NSTYPE_TBLTYPE &&
 		list_size != name_start + 1)
 		elog(ERROR, "\"%s\" is not a row var", parse_first_name);
 
@@ -254,7 +255,8 @@ plisql_package_parse(ParseState *parsestate, PackageCacheItem *item, List *names
 				int32		rec_typmod;
 				MemoryContext oldcxt;
 
-				if (flags != PACKAGE_PARSE_TYPE)
+				/* an entry lookup may find a type (see TBLTYPE below) */
+				if (flags != PACKAGE_PARSE_TYPE && flags != PACKAGE_PARSE_ENTRY)
 					elog(ERROR, "\"%s\" is a type, not a variable", parse_first_name);
 
 				/*
@@ -292,6 +294,48 @@ plisql_package_parse(ParseState *parsestate, PackageCacheItem *item, List *names
 				value = (void *) plisql_build_datatype(RECORDOID, rec_typmod,
 													   InvalidOid, NULL);
 				MemoryContextSwitchTo(oldcxt);
+
+				if (flags == PACKAGE_PARSE_ENTRY)
+					*entry_type = PKG_TYPE;
+			}
+			break;
+		case PLISQL_NSTYPE_TBLTYPE:
+			{
+				/* TYPE ... IS TABLE OF / VARRAY declaration */
+				PLiSQL_tbl_type *tbltype =
+					(PLiSQL_tbl_type *) psource->source.datums[nse->itemno];
+				MemoryContext oldcxt;
+
+				/*
+				 * An entry lookup asks whether a name is a variable or a
+				 * type -- e.g. for "pkg.tbl_t(...)", a constructor call --
+				 * so a type is a valid answer there.
+				 */
+				if (flags != PACKAGE_PARSE_TYPE && flags != PACKAGE_PARSE_ENTRY)
+					elog(ERROR, "\"%s\" is a type, not a variable", parse_first_name);
+
+				/* A type name cannot be qualified further (see ROWTYPE above). */
+				if (list_size != name_start + 1)
+					elog(ERROR, "\"%s\" is a type and cannot be qualified further", parse_first_name);
+
+				/*
+				 * A collection type resolves to its backing array type
+				 * (elem[]); report that so a cross-package reference to
+				 * "pkg.tbl_t" behaves the same as an unqualified one
+				 * from inside the declaring package (see read_datatype()).
+				 */
+				if (basetypeid != NULL)
+					*basetypeid = tbltype->arraytypoid;
+				if (basetypmod != NULL)
+					*basetypmod = tbltype->arraytypmod;
+
+				/* Build in the package's persistent context (see ROWTYPE above). */
+				oldcxt = MemoryContextSwitchTo(psource->source.fn_cxt);
+				value = (void *) plisql_build_tbl_datatype(tbltype);
+				MemoryContextSwitchTo(oldcxt);
+
+				if (flags == PACKAGE_PARSE_ENTRY)
+					*entry_type = PKG_TYPE;
 			}
 			break;
 		case PLISQL_NSTYPE_REC:
@@ -2317,6 +2361,12 @@ plisql_parse_package_entry(const char *refname, int lineno,
 
 			pkgentry->type = PKG_VAR;
 			pkgentry->value = (void *) tmp_pkg_datum;
+
+			/* the name may have been added to a scope that has ended */
+			if (add2namespace &&
+				plisql_ns_lookup(plisql_ns_top(), false, refname, NULL, NULL,
+								 NULL) == NULL)
+				plisql_ns_additem(PLISQL_NSTYPE_VAR, tmp_pkg_datum->dno, refname);
 			return	pkgentry;
 		}
 	}
@@ -2720,6 +2770,18 @@ plisql_get_package_last_globaldno(int sqlstate_dno, int sqlerrm_dno,
 			nse->itemno == sqlerrm_dno ||
 			nse->itemno == sqlcode_dno)
 			continue;
+
+		/* nor the attributes of cursors that the initialization uses */
+		if (nse->itemtype == PLISQL_NSTYPE_VAR)
+		{
+			PLiSQL_var *var = (PLiSQL_var *) plisql_Datums[nse->itemno];
+
+			if (var->dtype == PLISQL_DTYPE_VAR &&
+				(var->cursor_attribute != PLISQL_CURSOR_ATTRIBUTE_NONE ||
+				 var == plisql_curr_compile->bulk_rowcount ||
+				 var == plisql_curr_compile->bulk_exceptions))
+				continue;
+		}
 
 		Assert(nse->itemno >= 0 && nse->itemno < plisql_nDatums);
 		lastdno =  nse->itemno;
@@ -4020,6 +4082,16 @@ plisql_package_reset_context(Oid pkg_oid)
 					else
 						pfree(DatumGetPointer(var->value));
 				}
+
+				/*
+				 * A collection variable's authoritative value is the
+				 * expanded collection beside var->value, and it was
+				 * allocated under the package context -- which this function
+				 * deliberately does not reset (see above).  So it has to be
+				 * released by hand here too, or it would survive the reset
+				 * that is supposed to have discarded it.
+				 */
+				plisql_var_collection_clear(var);
 
 				var->value = (Datum) 0;
 				var->isnull = true;

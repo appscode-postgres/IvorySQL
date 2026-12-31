@@ -474,5 +474,25 @@ DROP SCHEMA bug_schema CASCADE;
 NOTICE:  drop cascades to 2 other objects
 DETAIL:  drop cascades to function bug_schema.schema_error()
 drop cascades to function bug_schema.schema_caller()
+-- An error raised inside an exception handler ends the handler: afterwards
+-- there is no current exception.
+CREATE PROCEDURE handler_raises IS
+BEGIN
+  RAISE EXCEPTION 'first';
+EXCEPTION
+  WHEN OTHERS THEN
+    RAISE EXCEPTION 'second';
+END;
+/
+CALL handler_raises();
+ERROR:  second
+CONTEXT:  PL/iSQL function handler_raises() line 5 at RAISE
+SELECT DBMS_UTILITY.FORMAT_ERROR_STACK() IS NULL AS no_error FROM dual;
+ no_error 
+----------
+ t
+(1 row)
+
+DROP PROCEDURE handler_raises;
 RESET ivorysql.identifier_case_switch;
 RESET ivorysql.enable_case_switch;

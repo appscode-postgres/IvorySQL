@@ -505,5 +505,19 @@ END;
 CALL bug_schema.schema_caller();
 DROP SCHEMA bug_schema CASCADE;
 
+-- An error raised inside an exception handler ends the handler: afterwards
+-- there is no current exception.
+CREATE PROCEDURE handler_raises IS
+BEGIN
+  RAISE EXCEPTION 'first';
+EXCEPTION
+  WHEN OTHERS THEN
+    RAISE EXCEPTION 'second';
+END;
+/
+CALL handler_raises();
+SELECT DBMS_UTILITY.FORMAT_ERROR_STACK() IS NULL AS no_error FROM dual;
+DROP PROCEDURE handler_raises;
+
 RESET ivorysql.identifier_case_switch;
 RESET ivorysql.enable_case_switch;

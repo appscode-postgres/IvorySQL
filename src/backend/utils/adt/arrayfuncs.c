@@ -46,6 +46,12 @@
 bool		Array_nulls = true;
 
 /*
+ * Set when this session makes an array with a gap in front of its data, see
+ * array_drop_gap().
+ */
+bool		array_gaps_used = false;
+
+/*
  * Local definitions
  */
 #define ASSGN	 "="
@@ -3789,6 +3795,41 @@ deconstruct_array_builtin(const ArrayType *array,
 	}
 
 	deconstruct_array(array, elmtype, elmlen, elmbyval, elmalign, elemsp, nullsp, nelemsp);
+}
+
+/*
+ * array_drop_gap --- remove unused space between the header and the data
+ *
+ * PL/iSQL keeps the subscripts of a sparse collection there, to hand them over
+ * to another PL/iSQL function.  They must not get into a table: a stored
+ * collection has the subscripts 1 to n, and a dump would not keep them.
+ *
+ * Returns the array itself if there is no such space.
+ */
+ArrayType *
+array_drop_gap(ArrayType *array)
+{
+	int			ndim = ARR_NDIM(array);
+	Size		overhead;
+	Size		datalen;
+	ArrayType  *result;
+
+	/* such an array always has a null bitmap */
+	if (!ARR_HASNULL(array))
+		return array;
+
+	overhead = ARR_OVERHEAD_WITHNULLS(ndim, ArrayGetNItems(ndim, ARR_DIMS(array)));
+	if (ARR_DATA_OFFSET(array) <= overhead)
+		return array;
+
+	datalen = ARR_SIZE(array) - ARR_DATA_OFFSET(array);
+	result = (ArrayType *) palloc(overhead + datalen);
+	memcpy(result, array, overhead);
+	SET_VARSIZE(result, overhead + datalen);
+	result->dataoffset = overhead;
+	memcpy(ARR_DATA_PTR(result), ARR_DATA_PTR(array), datalen);
+
+	return result;
 }
 
 /*
