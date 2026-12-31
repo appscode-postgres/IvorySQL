@@ -46,6 +46,7 @@
 #include "catalog/namespace.h"
 #include "catalog/partition.h"
 #include "commands/matview.h"
+#include "commands/ora_partition.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
 #include "executor/execPartition.h"
@@ -89,6 +90,7 @@ static void ExecutePlan(QueryDesc *queryDesc,
 						uint64 numberTuples,
 						ScanDirection direction,
 						DestReceiver *dest);
+static bool CheckRelPerms(RTEPermissionInfo *perminfo);
 static bool ExecCheckPermissionsModified(Oid relOid, Oid userid,
 										 Bitmapset *modifiedCols,
 										 AclMode requiredPerms);
@@ -658,6 +660,19 @@ ExecCheckPermissions(List *rangeTable, List *rteperminfos,
  */
 bool
 ExecCheckOneRelPerms(RTEPermissionInfo *perminfo)
+{
+	RTEPermissionInfo *tableinfo;
+
+	if (CheckRelPerms(perminfo))
+		return true;
+
+	/* For "table PARTITION (...)", permissions on the table will do */
+	tableinfo = OraTablePermissionInfo(perminfo);
+	return tableinfo != NULL && CheckRelPerms(tableinfo);
+}
+
+static bool
+CheckRelPerms(RTEPermissionInfo *perminfo)
 {
 	AclMode		requiredPerms;
 	AclMode		relPerms;

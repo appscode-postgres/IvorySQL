@@ -357,6 +357,9 @@ typedef struct StdRdOptions
 	 * to freeze. 0 if disabled, -1 if unspecified.
 	 */
 	double		vacuum_max_eager_freeze_failure_rate;
+
+	int			partition_name_offset;	/* Oracle partition name, see
+										 * ora_partition.c */
 } StdRdOptions;
 
 #define HEAP_MIN_FILLFACTOR			10

@@ -521,6 +521,18 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	result = list_concat(result, cxt.alist);
 	result = list_concat(result, save_alist);
 
+	/*
+	 * If partitions are to be created along with the table, do that last, so
+	 * that they inherit all indexes and constraints made above.
+	 */
+	if (stmt->partspec && stmt->partspec->oraparts)
+	{
+		OraPartitionDefs *oraparts = stmt->partspec->oraparts;
+
+		stmt->partspec->oraparts = NULL;
+		result = lappend(result, oraparts);
+	}
+
 	return result;
 }
 
@@ -5206,9 +5218,13 @@ transformPartitionBound(ParseState *pstate, Relation parent,
 			ListCell   *cell2;
 			bool		duplicate;
 
-			value = transformPartitionBoundValue(pstate, expr,
-												 colname, coltype, coltypmod,
-												 partcollation);
+			/* The value may be transformed already, see ora_partition.c */
+			if (IsA(expr, Const))
+				value = copyObject((Const *) expr);
+			else
+				value = transformPartitionBoundValue(pstate, expr,
+													 colname, coltype, coltypmod,
+													 partcollation);
 
 			/* Don't add to the result if the value is a duplicate */
 			duplicate = false;
@@ -5286,6 +5302,15 @@ transformPartitionRangeBounds(ParseState *pstate, List *blist,
 		PartitionRangeDatum *prd = NULL;
 
 		i = foreach_current_index(lc);
+
+		/* The bound may be transformed already, see ora_partition.c */
+		if (IsA(expr, PartitionRangeDatum))
+		{
+			if (key->partattrs[i] == 0)
+				++j;
+			result = lappend(result, copyObject(expr));
+			continue;
+		}
 
 		/*
 		 * Infinite range bounds -- "minvalue" and "maxvalue" -- get passed in
@@ -5426,6 +5451,29 @@ validateInfiniteBounds(ParseState *pstate, List *blist)
 				break;
 		}
 	}
+}
+
+/*
+ * Transform a value for the keyno'th column of the partition key of "parent"
+ * (counting from 0), which can be NULL, producing a constant.
+ */
+Const *
+transformPartitionKeyValue(ParseState *pstate, Relation parent, int keyno,
+						   Node *val)
+{
+	PartitionKey key = RelationGetPartitionKey(parent);
+	char	   *colname;
+
+	if (key->partattrs[keyno] != 0)
+		colname = get_attname(RelationGetRelid(parent),
+							  key->partattrs[keyno], false);
+	else
+		colname = psprintf("%d", keyno + 1);
+
+	return transformPartitionBoundValue(pstate, val, colname,
+										get_partition_col_typid(key, keyno),
+										get_partition_col_typmod(key, keyno),
+										get_partition_col_collation(key, keyno));
 }
 
 /*

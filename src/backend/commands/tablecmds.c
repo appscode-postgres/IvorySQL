@@ -23820,14 +23820,18 @@ createTableConstraints(List **wqueue, AlteredTableInfo *tab,
  * Create a new partition (newPartName) for the partitioned table (parent_rel).
  * ownerId is determined by the partition on which the operation is performed,
  * so it is passed separately.  The new partition will inherit the access method
- * and persistence type from the parent table.
+ * and persistence type from the parent table.  "options" are its reloptions,
+ * and tablespacename is its tablespace or NULL for the default; Oracle's forms
+ * of the commands use these.
  *
  * Returns the created relation (locked in AccessExclusiveLock mode).
  */
 static Relation
 createPartitionTable(List **wqueue, RangeVar *newPartName,
-					 Relation parent_rel, Oid ownerId)
+					 Relation parent_rel, Oid ownerId,
+					 List *options, const char *tablespacename)
 {
+	Datum		reloptions;
 	Relation	newRel;
 	Oid			newRelId;
 	Oid			existingRelid;
@@ -23889,7 +23893,10 @@ createPartitionTable(List **wqueue, RangeVar *newPartName,
 	 * partitioned parent's explicit tablespace if it has one, otherwise take
 	 * default_tablespace into account, and finally use the database default.
 	 */
-	tablespaceId = parent_relform->reltablespace;
+	if (tablespacename)
+		tablespaceId = get_tablespace_oid(tablespacename, false);
+	else
+		tablespaceId = parent_relform->reltablespace;
 	if (!OidIsValid(tablespaceId))
 		tablespaceId = GetDefaultTablespace(newPartName->relpersistence, false);
 
@@ -23911,6 +23918,17 @@ createPartitionTable(List **wqueue, RangeVar *newPartName,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg("only shared relations can be placed in pg_global tablespace")));
 
+	/* The rows would lose their ROWIDs, and all get the same invalid one */
+	if (parent_rel->rd_rel->relhasrowid)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot split or merge partitions of table \"%s\", because it has ROWIDs",
+						RelationGetRelationName(parent_rel))));
+
+	reloptions = transformRelOptions((Datum) 0, options, NULL, NULL,
+									 true, false);
+	(void) heap_reloptions(RELKIND_RELATION, reloptions, true);
+
 	/* Create the relation. */
 	newRelId = heap_create_with_catalog(newPartName->relname,
 										namespaceId,
@@ -23927,7 +23945,7 @@ createPartitionTable(List **wqueue, RangeVar *newPartName,
 										false,
 										false,
 										ONCOMMIT_NOOP,
-										(Datum) 0,
+										reloptions,
 										true,
 										allowSystemTableMods,
 										true,
@@ -24511,7 +24529,8 @@ ATExecMergePartitions(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	 * model.
 	 */
 	Assert(OidIsValid(ownerId));
-	newPartRel = createPartitionTable(wqueue, cmd->name, rel, ownerId);
+	newPartRel = createPartitionTable(wqueue, cmd->name, rel, ownerId,
+									  cmd->options, cmd->tablespacename);
 
 	/*
 	 * Switch to the table owner's userid, so that any index functions are run
@@ -24947,7 +24966,8 @@ ATExecSplitPartition(List **wqueue, AlteredTableInfo *tab, Relation rel,
 		Relation	newPartRel;
 
 		newPartRel = createPartitionTable(wqueue, sps->name, rel,
-										  splitRel->rd_rel->relowner);
+										  splitRel->rd_rel->relowner,
+										  sps->options, sps->tablespacename);
 		newPartRels = lappend(newPartRels, newPartRel);
 	}
 
@@ -25007,6 +25027,50 @@ ATExecSplitPartition(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 	/* Restore the userid and security context. */
 	SetUserIdAndSecContext(save_userid, save_sec_context);
+}
+
+/*
+ * ValidateRelationForeignKeys
+ *		Check all rows of a table against the foreign keys that it has.
+ *
+ * This is for EXCHANGE PARTITION, which gives a table a new set of rows.
+ */
+void
+ValidateRelationForeignKeys(Relation rel)
+{
+	List	   *fkeys = copyObject(RelationGetFKeyList(rel));
+	List	   *own_constraints = NIL;
+
+	foreach_node(ForeignKeyCacheInfo, fk, fkeys)
+		own_constraints = lappend_oid(own_constraints, fk->conoid);
+
+	foreach_node(ForeignKeyCacheInfo, fk, fkeys)
+	{
+		HeapTuple	tup;
+		Form_pg_constraint con;
+		Relation	pkrel;
+
+		tup = SearchSysCache1(CONSTROID, ObjectIdGetDatum(fk->conoid));
+		if (!HeapTupleIsValid(tup))
+			elog(ERROR, "cache lookup failed for constraint %u", fk->conoid);
+		con = (Form_pg_constraint) GETSTRUCT(tup);
+
+		/*
+		 * A foreign key that references a partitioned table has further
+		 * constraints for each of its partitions.  Those can't be checked on
+		 * their own, only the one that references the whole table can.
+		 */
+		if (con->conenforced && con->convalidated &&
+			!list_member_oid(own_constraints, con->conparentid))
+		{
+			pkrel = table_open(con->confrelid, RowShareLock);
+			validateForeignKeyConstraint(NameStr(con->conname), rel, pkrel,
+										 con->conindid, con->oid,
+										 con->conperiod);
+			table_close(pkrel, NoLock);
+		}
+		ReleaseSysCache(tup);
+	}
 }
 
 /*

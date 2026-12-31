@@ -40,6 +40,7 @@
 #include "commands/extension.h"
 #include "commands/lockcmds.h"
 #include "commands/matview.h"
+#include "commands/ora_partition.h"
 #include "commands/policy.h"
 #include "commands/portalcmds.h"
 #include "commands/prepare.h"
@@ -165,6 +166,7 @@ ClassifyUtilityCommandAsReadOnly(Node *parsetree)
 		case T_AlterTableMoveAllStmt:
 		case T_AlterTableSpaceOptionsStmt:
 		case T_AlterTableStmt:
+		case T_OraAlterPartitionStmt:
 		case T_AlterTypeStmt:
 		case T_AlterUserMappingStmt:
 		case T_CommentStmt:
@@ -1242,6 +1244,14 @@ ProcessUtilitySlow(ParseState *pstate,
 							morestmts = expandTableLikeClause(table_rv, like);
 							stmts = list_concat(morestmts, stmts);
 						}
+						else if (IsA(stmt, OraPartitionDefs))
+						{
+							/* Create the partitions listed in Oracle style */
+							Assert(table_rv != NULL);
+							ExecOraCreatePartitions(table_rv,
+													(OraPartitionDefs *) stmt,
+													pstmt, queryString, params);
+						}
 						else
 						{
 							/*
@@ -1344,6 +1354,14 @@ ProcessUtilitySlow(ParseState *pstate,
 				}
 
 				/* ALTER TABLE stashes commands internally */
+				commandCollected = true;
+				break;
+
+			case T_OraAlterPartitionStmt:
+				ExecOraAlterPartition((OraAlterPartitionStmt *) parsetree,
+									  pstmt, queryString, params);
+
+				/* the commands that this consists of are collected singly */
 				commandCollected = true;
 				break;
 
@@ -2811,6 +2829,10 @@ CreateCommandTag(Node *parsetree)
 			tag = AlterObjectTypeCommandTag(((AlterTableStmt *) parsetree)->objtype);
 			break;
 
+		case T_OraAlterPartitionStmt:
+			tag = CMDTAG_ALTER_TABLE;
+			break;
+
 		case T_AlterDomainStmt:
 			tag = CMDTAG_ALTER_DOMAIN;
 			break;
@@ -3572,6 +3594,7 @@ GetCommandLogLevel(Node *parsetree)
 
 		case T_AlterTableMoveAllStmt:
 		case T_AlterTableStmt:
+		case T_OraAlterPartitionStmt:
 			lev = LOGSTMT_DDL;
 			break;
 

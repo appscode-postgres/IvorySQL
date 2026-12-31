@@ -596,8 +596,23 @@ static relopt_enum enumRelOpts[] =
 	{{NULL}}
 };
 
+static void validate_ora_partition_name(const char *value);
+
 static relopt_string stringRelOpts[] =
 {
+	{
+		{
+			ORA_PARTITION_NAME_OPTION,
+			"Name of this partition within its partitioned table, as used by Oracle's PARTITION clauses",
+			RELOPT_KIND_HEAP | RELOPT_KIND_PARTITIONED,
+			ShareUpdateExclusiveLock
+		},
+		0,
+		true,
+		validate_ora_partition_name,
+		NULL,
+		NULL
+	},
 	/* list terminator */
 	{{NULL}}
 };
@@ -2037,7 +2052,9 @@ default_reloptions(Datum reloptions, bool validate, relopt_kind kind)
 		{"vacuum_truncate", RELOPT_TYPE_TERNARY,
 		offsetof(StdRdOptions, vacuum_truncate)},
 		{"vacuum_max_eager_freeze_failure_rate", RELOPT_TYPE_REAL,
-		offsetof(StdRdOptions, vacuum_max_eager_freeze_failure_rate)}
+		offsetof(StdRdOptions, vacuum_max_eager_freeze_failure_rate)},
+		{ORA_PARTITION_NAME_OPTION, RELOPT_TYPE_STRING,
+		offsetof(StdRdOptions, partition_name_offset)}
 	};
 
 	return (bytea *) build_reloptions(reloptions, validate, kind,
@@ -2135,16 +2152,45 @@ build_local_reloptions(local_relopts *relopts, Datum options, bool validate)
 }
 
 /*
+ * Validate a partition name.
+ */
+static void
+validate_ora_partition_name(const char *value)
+{
+	if (value == NULL)
+		return;
+	if (value[0] == '\0' || strlen(value) >= NAMEDATALEN)
+		ereport(ERROR,
+				errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				errmsg("invalid value for \"%s\" option",
+					   ORA_PARTITION_NAME_OPTION),
+				errdetail("A partition name must have between 1 and %d bytes.",
+						  NAMEDATALEN - 1));
+}
+
+/*
  * Option parser for partitioned tables
  */
 bytea *
 partitioned_table_reloptions(Datum reloptions, bool validate)
 {
 	if (validate && reloptions)
-		ereport(ERROR,
-				errcode(ERRCODE_WRONG_OBJECT_TYPE),
-				errmsg("cannot specify storage parameters for a partitioned table"),
-				errhint("Specify storage parameters for its leaf partitions instead."));
+	{
+		/*
+		 * A partitioned table can itself be a partition, and then have a
+		 * partition name.  That's not a storage parameter really.  Nobody
+		 * looks for it in rd_options, so there is no need to return it.
+		 */
+		foreach_node(DefElem, def, untransformRelOptions(reloptions))
+		{
+			if (strcmp(def->defname, ORA_PARTITION_NAME_OPTION) != 0)
+				ereport(ERROR,
+						errcode(ERRCODE_WRONG_OBJECT_TYPE),
+						errmsg("cannot specify storage parameters for a partitioned table"),
+						errhint("Specify storage parameters for its leaf partitions instead."));
+			validate_ora_partition_name(def->arg ? defGetString(def) : "");
+		}
+	}
 	return NULL;
 }
 

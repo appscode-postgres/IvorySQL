@@ -399,6 +399,7 @@ static void dumpDatabaseConfig(Archive *AH, PQExpBuffer outbuf,
 static void dumpEncoding(Archive *AH);
 static void dumpStdStrings(Archive *AH);
 static void dumpSearchPath(Archive *AH);
+static void dumpNlsFormats(Archive *AH);
 static void binary_upgrade_set_type_oids_by_type_oid(Archive *fout,
 													 PQExpBuffer upgrade_buffer,
 													 Oid pg_type_oid,
@@ -1237,11 +1238,13 @@ main(int argc, char **argv)
 	 */
 
 	/*
-	 * First the special entries for ENCODING, STDSTRINGS, and SEARCHPATH.
+	 * First the special entries for ENCODING, STDSTRINGS, SEARCHPATH, and
+	 * NLSFORMATS.
 	 */
 	dumpEncoding(fout);
 	dumpStdStrings(fout);
 	dumpSearchPath(fout);
+	dumpNlsFormats(fout);
 
 	/* The database items are always next, unless we don't want them at all */
 	if (dopt.outputCreateDB)
@@ -1440,6 +1443,7 @@ setup_connection(Archive *AH, const char *dumpencoding,
 {
 	DumpOptions *dopt = AH->dopt;
 	PGconn	   *conn = GetConnection(AH);
+	PGresult   *res;
 
 	PQclear(ExecuteSqlQueryForSingleRow(AH, ALWAYS_SECURE_SEARCH_PATH_SQL));
 
@@ -1499,6 +1503,12 @@ setup_connection(Archive *AH, const char *dumpencoding,
 
 	/* Set the datestyle to ISO to ensure the dump's portability */
 	ExecuteSqlStatement(AH, "SET DATESTYLE = ISO");
+
+	/* The formats of Oracle's datetime types must not lose anything, either */
+	res = ExecuteSqlQuery(AH, SET_EXACT_NLS_FORMATS_SQL, PGRES_TUPLES_OK);
+	if (PQntuples(res) > 0 && AH->nlsformats == NULL)
+		AH->nlsformats = pg_strdup(SET_EXACT_NLS_FORMATS_SQL ";\n");
+	PQclear(res);
 
 	/* Likewise, avoid using sql_standard intervalstyle */
 	ExecuteSqlStatement(AH, "SET INTERVALSTYLE = POSTGRES");
@@ -3942,6 +3952,26 @@ dumpStdStrings(Archive *AH)
 							  .createStmt = qry->data));
 
 	destroyPQExpBuffer(qry);
+}
+
+/*
+ * dumpNlsFormats: put the formats of Oracle's datetime types into the archive
+ *
+ * Archives made by older versions don't have this entry.  Their values are in
+ * the formats that were the default in the source database, so pg_restore must
+ * leave the settings alone then.
+ */
+static void
+dumpNlsFormats(Archive *AH)
+{
+	if (AH->nlsformats == NULL)
+		return;
+
+	ArchiveEntry(AH, nilCatalogId, createDumpId(),
+				 ARCHIVE_OPTS(.tag = "NLSFORMATS",
+							  .description = "NLSFORMATS",
+							  .section = SECTION_PRE_DATA,
+							  .createStmt = AH->nlsformats));
 }
 
 /*
@@ -18372,9 +18402,14 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 					bool		print_default;
 					bool		print_notnull;
 
-					if (tbinfo->attidentity[j] == ATTRIBUTE_IDENTITY_DEFAULT_ON_NULL
-							|| tbinfo->attidentity[j] == ATTRIBUTE_ORA_IDENTITY_ALWAYS
-								|| tbinfo->attidentity[j] == ATTRIBUTE_ORA_IDENTITY_BY_DEFAULT)
+					/*
+					 * A partition gets the identity from its parent when it is
+					 * attached, and must not have one of its own before.
+					 */
+					if (!tbinfo->ispartition &&
+						(tbinfo->attidentity[j] == ATTRIBUTE_IDENTITY_DEFAULT_ON_NULL
+						 || tbinfo->attidentity[j] == ATTRIBUTE_ORA_IDENTITY_ALWAYS
+						 || tbinfo->attidentity[j] == ATTRIBUTE_ORA_IDENTITY_BY_DEFAULT))
 						is_ora_identity = true;
 
 					/*

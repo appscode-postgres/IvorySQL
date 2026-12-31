@@ -461,6 +461,46 @@ insert_target_token(ora_base_yy_extra_type *yyextra, int token, YYSTYPE *lvalp)
 }
 
 
+/* Can this token be the name of an Oracle partition in ora_gram.y? */
+static bool
+token_is_partition_name(int token)
+{
+	if (token == IDENT || token == UIDENT)
+		return true;
+
+	for (int i = 0; i < OraScanKeywords.num_keywords; i++)
+	{
+		if (OraScanKeywordTokens[i] == token)
+			return OraScanKeywordCategories[i] == UNRESERVED_KEYWORD;
+	}
+	return false;
+}
+
+/*
+ * Does [SUB]PARTITION followed by next_token name an Oracle partition, rather
+ * than a column called "partition"?
+ */
+static bool
+partition_follows_alter_action(int prev_token, int next_token)
+{
+	switch (prev_token)
+	{
+		case ADD_P:
+			/* ADD PARTITION [name] VALUES ..., but not ADD partition int */
+			return next_token == VALUES || token_is_partition_name(next_token);
+		case DROP:
+			/* DROP PARTITION name, but not DROP partition [CASCADE] */
+			return next_token == FOR ||
+				(next_token != CASCADE && next_token != RESTRICT &&
+				 token_is_partition_name(next_token));
+		case RENAME:
+			/* RENAME PARTITION name TO ..., but not RENAME partition TO */
+			return next_token == FOR || token_is_partition_name(next_token);
+		default:
+			return false;
+	}
+}
+
 /*
  * Intermediate filter between parser and core lexer (core_yylex in scan.l).
  *
@@ -814,8 +854,13 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 
 	set_oracle_plsql_body(yyscanner, OraBody_UNKOWN);
 
-	/* Keep a target name and its alias separate from multiword tokens. */
-	if (yyextra->insert_target_state != ORA_INSERT_TARGET_NONE && cur_token != UIDENT)
+	/*
+	 * Keep a target name and its alias separate from multiword tokens.  What
+	 * [SUB]PARTITION after the name means depends on the next token, below.
+	 */
+	if (yyextra->insert_target_state != ORA_INSERT_TARGET_NONE && cur_token != UIDENT &&
+		!(yyextra->insert_target_state == ORA_INSERT_TARGET_AFTER_NAME &&
+		  (cur_token == PARTITION || cur_token == SUBPARTITION)))
 	{
 		bool		in_target_name = yyextra->insert_target_state == ORA_INSERT_TARGET_NAME;
 
@@ -888,6 +933,12 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 			if (!source_has_connect_by(yyextra))
 				return cur_token;
 			cur_token_length = 15;
+			break;
+		case PARTITION:
+			cur_token_length = 9;
+			break;
+		case SUBPARTITION:
+			cur_token_length = 12;
 			break;
 		case '(':
 			cur_token_length = 1;
@@ -1025,6 +1076,33 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 		case CONNECT_BY_ROOT:
 			if (yyextra->prev_token != '.' && token_begins_operand(next_token))
 				cur_token = CONNECT_BY_ROOT_LA;
+			break;
+
+		case PARTITION:
+		case SUBPARTITION:
+			if (partition_follows_alter_action(yyextra->prev_token, next_token))
+				cur_token = (cur_token == PARTITION) ? PARTITION_LA : SUBPARTITION_LA;
+			else if (cur_token == PARTITION && next_token == FOR)
+			{
+				/*
+				 * PARTITION FOR (...) names a partition by a key value.  Look
+				 * at the third token, since PARTITION can also be an alias
+				 * followed by FOR UPDATE.
+				 */
+				next_token = ora_internal_yylex(yyscanner, llocp, &aux1);
+				push_back_token(yyscanner, next_token, &aux1);
+				*llocp = cur_yylloc;
+				if (next_token == '(')
+					cur_token = PARTITION_LA;
+			}
+
+			/* INSERT INTO tab PARTITION (p): no alias here */
+			if (yyextra->insert_target_state == ORA_INSERT_TARGET_AFTER_NAME &&
+				(next_token == '(' || cur_token == PARTITION_LA))
+			{
+				yyextra->insert_target_state = ORA_INSERT_TARGET_NONE;
+				return cur_token;
+			}
 			break;
 
 		case WITH:

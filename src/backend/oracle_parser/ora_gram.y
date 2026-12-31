@@ -60,6 +60,7 @@
 #include "storage/lmgr.h"
 #include "utils/date.h"
 #include "utils/datetime.h"
+#include "utils/formatting.h"
 #include "utils/guc.h"
 #include "utils/numeric.h"
 #include "utils/ora_compatible.h"
@@ -208,6 +209,12 @@ static void processCASbits(int cas_bits, int location, const char *constrType,
 			   bool *deferrable, bool *initdeferred, bool *is_enforced,
 			   bool *not_valid, bool *no_inherit, ora_core_yyscan_t yyscanner);
 static PartitionStrategy parsePartitionStrategy(char *strategy);
+static int	checkOraPartitionCount(int count, int location,
+								   ora_core_yyscan_t yyscanner);
+static Node *makeOraPartitionRef(char *name, bool subpartition, List *values,
+								 int location);
+static Node *makeOraAlterPartition(OraPartitionAction action, List *targets,
+								   List *defs, int location);
 static void preprocess_pub_all_objtype_list(List *all_objects_list,
 											List **pubobjects,
 											bool *all_tables,
@@ -807,7 +814,7 @@ static bool oracleJoinOpExists(const Node *expr);
 	DOUBLE_P DROP
 
 	EACH EDGE ELSE EMPTY_P ENABLE_P ENCODING ENCRYPTED END_P ENFORCED ENUM_P ERROR_P ESCAPE
-	EVENT EXCEPT EXCLUDE EXCLUDING EXCLUSIVE EXEC EXECUTE EXISTS EXPLAIN EXPRESSION EXTEND
+	EVENT EXCEPT EXCHANGE EXCLUDE EXCLUDING EXCLUSIVE EXEC EXECUTE EXISTS EXPLAIN EXPRESSION EXTEND
 	EXTENSION EXTERNAL
 
 	FALSE_P FAMILY FETCH FILTER FINAL_P FINALIZE FIRST_P FLOAT_P FOLLOWING FOR
@@ -828,7 +835,7 @@ static bool oracleJoinOpExists(const Node *expr);
 	KEEP KEY KEYS
 
 	LABEL LANGUAGE LARGE_P LAST_P LATERAL_P
-	LEADING LEAKPROOF LEAST LEFT LEVEL LIKE LIMIT LISTEN LOAD LOCAL
+	LEADING LEAKPROOF LEAST LEFT LESS LEVEL LIKE LIMIT LISTEN LOAD LOCAL
 	LOCALTIME LOCALTIMESTAMP LOCATION LOCK_P LOCKED LOGGED
 
 	MAP_P MAPPING MATCH MATCHED MATERIALIZED MAXVALUE MEMBER MERGE MERGE_ACTION METHOD
@@ -861,10 +868,11 @@ static bool oracleJoinOpExists(const Node *expr);
 	SERIALIZABLE SERVER SESSION SESSION_USER SET SETS SETOF SHARD SHARE SHOW
 	SIBLINGS SIMILAR SIMPLE SKIP SMALLINT SNAPSHOT SOME SOURCE SPECIFICATION SPLIT SQL_P STABLE STANDALONE_P
 	START STATEMENT STATIC_P STATISTICS STDIN STDOUT STORAGE STORED STRICT_P STRING_P STRIP_P
+	SUBPARTITION SUBPARTITIONS
 	SUBSCRIPTION SUBSTRING SUPPORT SYMMETRIC SYNONYM SYSDATE SYSID SYSTEM_P SYSTEM_USER
 	SYSTIMESTAMP
 
-	TABLE TABLES TABLESAMPLE TABLESPACE TARGET TEMP TEMPLATE TEMPORARY TEXT_P THEN
+	TABLE TABLES TABLESAMPLE TABLESPACE TARGET TEMP TEMPLATE TEMPORARY TEXT_P THAN THEN
 	TIES TIME TIMESTAMP TO TRAILING TRANSACTION TRANSFORM
 	TREAT TRIGGER TRIM TRUE_P
 	TRUNCATE TRUSTED TYPE_P TYPES_P
@@ -872,7 +880,7 @@ static bool oracleJoinOpExists(const Node *expr);
 	UESCAPE UNBOUNDED UNCONDITIONAL UNCOMMITTED UNENCRYPTED UNION UNIQUE UNKNOWN
 	UNLISTEN UNLOGGED UNTIL UNUSABLE UPDATE UPDATEXML USER USERENV USING
 
-	VACUUM VALID VALIDATE VALIDATOR VALUE_P VALUES VARCHAR VARCHAR2 VARIADIC VARYING
+	VACUUM VALID VALIDATE VALIDATION VALIDATOR VALUE_P VALUES VARCHAR VARCHAR2 VARIADIC VARYING
 	VERBOSE VERSION_P VERTEX VIEW VIEWS VIRTUAL VISIBLE VOLATILE
 
 	WAIT WHEN WHERE WHITESPACE_P WINDOW WITH WITHIN WITHOUT WORK WRAPPER WRITE
@@ -939,6 +947,17 @@ static bool oracleJoinOpExists(const Node *expr);
 
 
 %type <boolean> OptViewForce
+
+%type <node>	OptOraPartitionDefs ora_subpartition_by ora_subpartition_default
+				ora_partition_def ora_partition_def_body ora_subpartition_def
+				ora_partition_bound ora_partition_values_clause OptOraSubpartitionDefs
+				ora_partition_ext ora_partition_ref ora_partition_target
+				ora_partition_target_la ora_subpartition_ref
+				ora_partition_cmd opt_ora_merge_into opt_ora_merge_sub_into
+%type <list>	ora_partition_def_list ora_subpartition_def_list
+				ora_partition_ref_list ora_subpartition_ref_list
+				opt_ora_split_into opt_ora_split_sub_into
+%type <str>		ora_partition_name ora_opt_insert_alias
 %type <node>	ora_alter_view_cmd
 %type <list>	ora_alter_view_cmds
 
@@ -952,10 +971,15 @@ static bool oracleJoinOpExists(const Node *expr);
  * as NOT, at least with respect to their left-hand subexpression.
  * FORMAT_LA, NULLS_LA, WITH_LA, and WITHOUT_LA are needed to make the grammar
  * LALR(1).
+ *
+ * PARTITION_LA and SUBPARTITION_LA stand for PARTITION and SUBPARTITION where
+ * they introduce an Oracle partition operation, but could be mistaken for a
+ * column or an alias of that name: after ADD, DROP and RENAME, and in
+ * PARTITION FOR (...).
  */
 %token		CONNECT_BY_ROOT_LA CONNECT_LA CONSTRUCTOR_LA FORMAT_LA MEMBER_LA
-%token		NOT_LA NULLS_LA ORDER_LA PRIOR_LA REF_LA START_LA
-			STATIC_LA WITH_LA WITHOUT_LA PACKAGE_BODY TYPE_BODY
+%token		NOT_LA NULLS_LA ORDER_LA PARTITION_LA PRIOR_LA REF_LA START_LA
+			STATIC_LA SUBPARTITION_LA WITH_LA WITHOUT_LA PACKAGE_BODY TYPE_BODY
 
 /*
  * The grammar likewise thinks these tokens are keywords, but they are never
@@ -1009,6 +1033,10 @@ static bool oracleJoinOpExists(const Node *expr);
  * We need to do this for PARTITION, RANGE, ROWS, and GROUPS to support
  * opt_existing_window_name (see comment there).
  *
+ * That PARTITION and SUBPARTITION are lower than '(' also makes the parser
+ * read "FROM tab PARTITION (p)" as Oracle does, rather than as an alias named
+ * "partition" with a column alias list.
+ *
  * The frame_bound productions UNBOUNDED PRECEDING and UNBOUNDED FOLLOWING
  * are even messier: since UNBOUNDED is an unreserved keyword (per spec!),
  * there is no principled way to distinguish these from the productions
@@ -1038,7 +1066,7 @@ static bool oracleJoinOpExists(const Node *expr);
  * precedence than PATH to fix ambiguity in the json_table production.
  */
 %nonassoc	UNBOUNDED NESTED /* ideally would have same precedence as IDENT */
-%nonassoc	IDENT PARTITION RANGE ROWS GROUPS PRECEDING FOLLOWING CUBE ROLLUP
+%nonassoc	IDENT PARTITION SUBPARTITION RANGE ROWS GROUPS PRECEDING FOLLOWING CUBE ROLLUP
 			SET KEYS OBJECT_P SCALAR TO USING VALUE_P WITH WITHOUT PATH
 %left		Op OPERATOR RIGHT_ARROW '|'		/* multi-character ops and user-defined operators */
 %left		'+' '-'
@@ -2440,6 +2468,22 @@ AlterTableStmt:
 					n->missing_ok = true;
 					$$ = (Node *) n;
 				}
+		|	ALTER TABLE relation_expr ora_partition_cmd
+				{
+					OraAlterPartitionStmt *n = (OraAlterPartitionStmt *) $4;
+
+					n->relation = $3;
+					n->missing_ok = false;
+					$$ = (Node *) n;
+				}
+		|	ALTER TABLE IF_P EXISTS relation_expr ora_partition_cmd
+				{
+					OraAlterPartitionStmt *n = (OraAlterPartitionStmt *) $6;
+
+					n->relation = $5;
+					n->missing_ok = true;
+					$$ = (Node *) n;
+				}
 		|	ALTER TABLE ALL IN_P TABLESPACE name SET TABLESPACE name opt_nowait
 				{
 					AlterTableMoveAllStmt *n =
@@ -2789,6 +2833,259 @@ partition_cmd:
 					n->def = (Node *) cmd;
 					$$ = (Node *) n;
 				}
+		;
+
+/*
+ * Oracle's partition maintenance commands.  They name partitions by their
+ * partition names, which are scoped to the table, so they cannot be mixed with
+ * partition_cmd above, which names relations.
+ */
+ora_partition_cmd:
+			/* ALTER TABLE <name> ADD PARTITION <partition definition> [, ...] */
+			ADD_P PARTITION_LA ora_partition_def_body
+				{
+					$$ = makeOraAlterPartition(ORA_PART_ADD, NIL,
+											   list_make1($3), @2);
+				}
+			| ADD_P PARTITION_LA ora_partition_def_body ',' ora_partition_def_list
+				{
+					$$ = makeOraAlterPartition(ORA_PART_ADD, NIL,
+											   lcons($3, $5), @2);
+				}
+			/* ALTER TABLE <name> DROP [SUB]PARTITION <partition> */
+			| DROP ora_partition_target_la opt_ora_update_indexes
+				{
+					$$ = makeOraAlterPartition(ORA_PART_DROP,
+											   list_make1($2), NIL, @2);
+				}
+			/* ALTER TABLE <name> TRUNCATE [SUB]PARTITION <partition> */
+			| TRUNCATE ora_partition_target opt_ora_storage opt_ora_update_indexes
+				{
+					$$ = makeOraAlterPartition(ORA_PART_TRUNCATE,
+											   list_make1($2), NIL, @2);
+				}
+			/* ALTER TABLE <name> RENAME [SUB]PARTITION <partition> TO <name> */
+			| RENAME ora_partition_target_la TO ora_partition_name
+				{
+					OraAlterPartitionStmt *n = (OraAlterPartitionStmt *)
+						makeOraAlterPartition(ORA_PART_RENAME,
+											  list_make1($2), NIL, @2);
+
+					n->newname = $4;
+					$$ = (Node *) n;
+				}
+			/* ALTER TABLE <name> SPLIT [SUB]PARTITION <partition> AT|VALUES (...) */
+			| SPLIT ora_partition_target AT '(' expr_list ')'
+				opt_ora_split_into opt_ora_update_indexes
+				{
+					OraAlterPartitionStmt *n = (OraAlterPartitionStmt *)
+						makeOraAlterPartition(ORA_PART_SPLIT,
+											  list_make1($2), $7, @2);
+
+					n->splitkind = ORA_PARTBOUND_LESS_THAN;
+					n->splitvalues = $5;
+					$$ = (Node *) n;
+				}
+			| SPLIT ora_partition_target VALUES '(' expr_list ')'
+				opt_ora_split_into opt_ora_update_indexes
+				{
+					OraAlterPartitionStmt *n = (OraAlterPartitionStmt *)
+						makeOraAlterPartition(ORA_PART_SPLIT,
+											  list_make1($2), $7, @2);
+
+					n->splitkind = ORA_PARTBOUND_VALUES;
+					n->splitvalues = $5;
+					$$ = (Node *) n;
+				}
+			| SPLIT ora_subpartition_ref AT '(' expr_list ')'
+				opt_ora_split_sub_into opt_ora_update_indexes
+				{
+					OraAlterPartitionStmt *n = (OraAlterPartitionStmt *)
+						makeOraAlterPartition(ORA_PART_SPLIT,
+											  list_make1($2), $7, @2);
+
+					n->splitkind = ORA_PARTBOUND_LESS_THAN;
+					n->splitvalues = $5;
+					$$ = (Node *) n;
+				}
+			| SPLIT ora_subpartition_ref VALUES '(' expr_list ')'
+				opt_ora_split_sub_into opt_ora_update_indexes
+				{
+					OraAlterPartitionStmt *n = (OraAlterPartitionStmt *)
+						makeOraAlterPartition(ORA_PART_SPLIT,
+											  list_make1($2), $7, @2);
+
+					n->splitkind = ORA_PARTBOUND_VALUES;
+					n->splitvalues = $5;
+					$$ = (Node *) n;
+				}
+			/* ALTER TABLE <name> MERGE [SUB]PARTITIONS a, b [, ...] [INTO ...] */
+			| MERGE PARTITIONS ora_partition_ref ',' ora_partition_ref_list
+				opt_ora_merge_into opt_ora_update_indexes
+				{
+					$$ = makeOraAlterPartition(ORA_PART_MERGE, lcons($3, $5),
+											   list_make1($6), @2);
+				}
+			| MERGE SUBPARTITIONS ora_partition_name ',' ora_subpartition_ref_list
+				opt_ora_merge_sub_into opt_ora_update_indexes
+				{
+					$$ = makeOraAlterPartition(ORA_PART_MERGE,
+											   lcons(makeOraPartitionRef($3, true, NIL, @3), $5),
+											   list_make1($6), @2);
+				}
+			/* ALTER TABLE <name> EXCHANGE [SUB]PARTITION p WITH TABLE t */
+			| EXCHANGE ora_partition_target WITH TABLE qualified_name
+				opt_ora_exchange_indexes opt_ora_validation opt_ora_update_indexes
+				{
+					OraAlterPartitionStmt *n = (OraAlterPartitionStmt *)
+						makeOraAlterPartition(ORA_PART_EXCHANGE,
+											  list_make1($2), NIL, @2);
+
+					n->exchange = $5;
+					$$ = (Node *) n;
+				}
+			| EXCHANGE ora_subpartition_ref WITH TABLE qualified_name
+				opt_ora_exchange_indexes opt_ora_validation opt_ora_update_indexes
+				{
+					OraAlterPartitionStmt *n = (OraAlterPartitionStmt *)
+						makeOraAlterPartition(ORA_PART_EXCHANGE,
+											  list_make1($2), NIL, @2);
+
+					n->exchange = $5;
+					$$ = (Node *) n;
+				}
+			| TRUNCATE ora_subpartition_ref opt_ora_storage opt_ora_update_indexes
+				{
+					$$ = makeOraAlterPartition(ORA_PART_TRUNCATE,
+											   list_make1($2), NIL, @2);
+				}
+		;
+
+/*
+ * A partition name.  Column-name keywords are left out, because VALUES can
+ * directly follow PARTITION when the partition name is omitted.
+ */
+ora_partition_name:
+			IDENT									{ $$ = $1; }
+			| unreserved_keyword					{ $$ = pstrdup($1); }
+		;
+
+ora_partition_target:
+			PARTITION ora_partition_name
+				{ $$ = makeOraPartitionRef($2, false, NIL, @2); }
+			| PARTITION_LA FOR '(' expr_list ')'
+				{ $$ = makeOraPartitionRef(NULL, false, $4, @1); }
+		;
+
+ora_subpartition_ref:
+			SUBPARTITION ora_partition_name
+				{ $$ = makeOraPartitionRef($2, true, NIL, @2); }
+		;
+
+ora_partition_target_la:
+			PARTITION_LA ora_partition_name
+				{ $$ = makeOraPartitionRef($2, false, NIL, @2); }
+			| PARTITION_LA FOR '(' expr_list ')'
+				{ $$ = makeOraPartitionRef(NULL, false, $4, @1); }
+			| SUBPARTITION_LA ora_partition_name
+				{ $$ = makeOraPartitionRef($2, true, NIL, @2); }
+		;
+
+ora_partition_ref:
+			ora_partition_name
+				{ $$ = makeOraPartitionRef($1, false, NIL, @1); }
+			| FOR '(' expr_list ')'
+				{ $$ = makeOraPartitionRef(NULL, false, $3, @1); }
+		;
+
+ora_partition_ref_list:
+			ora_partition_ref								{ $$ = list_make1($1); }
+			| ora_partition_ref_list ',' ora_partition_ref	{ $$ = lappend($1, $3); }
+		;
+
+ora_subpartition_ref_list:
+			ora_partition_name
+				{ $$ = list_make1(makeOraPartitionRef($1, true, NIL, @1)); }
+			| ora_subpartition_ref_list ',' ora_partition_name
+				{ $$ = lappend($1, makeOraPartitionRef($3, true, NIL, @3)); }
+		;
+
+opt_ora_split_into:
+			INTO '(' ora_partition_def_list ')'				{ $$ = $3; }
+			| /*EMPTY*/										{ $$ = NIL; }
+		;
+
+opt_ora_split_sub_into:
+			INTO '(' ora_subpartition_def_list ')'			{ $$ = $3; }
+			| /*EMPTY*/										{ $$ = NIL; }
+		;
+
+opt_ora_merge_into:
+			INTO PARTITION ora_partition_name OptTableSpace
+				{
+					OraPartitionDef *n = makeNode(OraPartitionDef);
+
+					n->partname = $3;
+					n->tablespacename = $4;
+					n->location = @3;
+					$$ = (Node *) n;
+				}
+			| /*EMPTY*/
+				{ $$ = (Node *) makeNode(OraPartitionDef); }
+		;
+
+opt_ora_merge_sub_into:
+			INTO SUBPARTITION ora_partition_name OptTableSpace
+				{
+					OraPartitionDef *n = makeNode(OraPartitionDef);
+
+					n->partname = $3;
+					n->tablespacename = $4;
+					n->location = @3;
+					$$ = (Node *) n;
+				}
+			| /*EMPTY*/
+				{ $$ = (Node *) makeNode(OraPartitionDef); }
+		;
+
+/*
+ * The following clauses have nothing to select in PostgreSQL: indexes are
+ * always maintained, rows are always validated, and storage is always freed.
+ */
+opt_ora_update_indexes:
+			UPDATE INDEXES
+			| UPDATE GLOBAL INDEXES
+			| /*EMPTY*/
+		;
+
+opt_ora_storage:
+			DROP STORAGE
+			| REUSE STORAGE
+			| /*EMPTY*/
+		;
+
+opt_ora_exchange_indexes:
+			INCLUDING INDEXES
+			| EXCLUDING INDEXES
+			| /*EMPTY*/
+		;
+
+opt_ora_validation:
+			WITH VALIDATION
+			| WITHOUT VALIDATION
+			| /*EMPTY*/
+		;
+
+/*
+ * Oracle's partition-extended table name: "tab PARTITION (p)".
+ */
+ora_partition_ext:
+			PARTITION '(' ora_partition_name ')'
+				{ $$ = makeOraPartitionRef($3, false, NIL, @3); }
+			| SUBPARTITION '(' ora_partition_name ')'
+				{ $$ = makeOraPartitionRef($3, true, NIL, @3); }
+			| PARTITION_LA FOR '(' expr_list ')'
+				{ $$ = makeOraPartitionRef(NULL, false, $4, @1); }
 		;
 
 index_partition_cmd:
@@ -4298,6 +4595,32 @@ copy_generic_opt_arg_list_item:
 
 CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 			OptInherit OptPartitionSpec table_access_method_clause OptWith
+			OnCommitOption TABLESPACE name PartitionSpec
+				{
+					CreateStmt *n = makeNode(CreateStmt);
+
+					/* Oracle writes the segment attributes before PARTITION BY */
+					if ($9 != NULL)
+						ereport(ERROR,
+								(errcode(ERRCODE_SYNTAX_ERROR),
+								 errmsg("multiple PARTITION BY clauses are not allowed"),
+								 parser_errposition(@15)));
+					$4->relpersistence = $2;
+					n->relation = $4;
+					n->tableElts = $6;
+					n->inhRelations = $8;
+					n->partspec = $15;
+					n->ofTypename = NULL;
+					n->constraints = NIL;
+					n->accessMethod = $10;
+					n->options = $11;
+					n->oncommit = $12;
+					n->tablespacename = $14;
+					n->if_not_exists = false;
+					$$ = (Node *) n;
+				}
+		| CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
+			OptInherit OptPartitionSpec table_access_method_clause OptWith
 			OnCommitOption OptTableSpace
 				{
 					CreateStmt *n = makeNode(CreateStmt);
@@ -5310,15 +5633,235 @@ OptPartitionSpec: PartitionSpec	{ $$ = $1; }
 			| /*EMPTY*/			{ $$ = NULL; }
 		;
 
-PartitionSpec: PARTITION BY ColId '(' part_params ')'
+PartitionSpec: PARTITION BY ColId '(' part_params ')' OptOraPartitionDefs
 				{
 					PartitionSpec *n = makeNode(PartitionSpec);
 
 					n->strategy = parsePartitionStrategy($3);
 					n->partParams = $5;
+					n->oraparts = (OraPartitionDefs *) $7;
 					n->location = @1;
 
 					$$ = n;
+				}
+			| PARTITION BY SYSTEM_P PARTITIONS Iconst
+				{
+					(void) parsePartitionStrategy("system");
+					$$ = NULL;	/* not reached */
+				}
+		;
+
+/*
+ * Oracle's list of partitions, which are created together with the table.
+ */
+OptOraPartitionDefs:
+			'(' ora_partition_def_list ')'
+				{
+					OraPartitionDefs *n = makeNode(OraPartitionDefs);
+
+					n->parts = $2;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+			| PARTITIONS Iconst
+				{
+					OraPartitionDefs *n = makeNode(OraPartitionDefs);
+
+					n->count = checkOraPartitionCount($2, @2, yyscanner);
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+			| ora_subpartition_by '(' ora_partition_def_list ')'
+				{
+					OraPartitionDefs *n = (OraPartitionDefs *) $1;
+
+					n->parts = $3;
+					$$ = (Node *) n;
+				}
+			| ora_subpartition_by PARTITIONS Iconst
+				{
+					OraPartitionDefs *n = (OraPartitionDefs *) $1;
+
+					n->count = checkOraPartitionCount($3, @3, yyscanner);
+					$$ = (Node *) n;
+				}
+			| INTERVAL '(' a_expr ')'
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("interval partitioning is not supported"),
+							 errhint("Define the partitions explicitly, and add new ones with ALTER TABLE ... ADD PARTITION."),
+							 parser_errposition(@1)));
+					$$ = NULL;	/* not reached */
+				}
+			| /*EMPTY*/								{ $$ = NULL; }
+		;
+
+ora_subpartition_by:
+			SUBPARTITION BY ColId '(' part_params ')' ora_subpartition_default
+				{
+					OraPartitionDefs *n = makeNode(OraPartitionDefs);
+					PartitionSpec *sub = makeNode(PartitionSpec);
+
+					sub->strategy = parsePartitionStrategy($3);
+					sub->partParams = $5;
+					sub->location = @1;
+
+					n->subspec = sub;
+					n->subtemplate = (OraPartitionDefs *) $7;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+		;
+
+/* Subpartitions of the partitions that do not list their own */
+ora_subpartition_default:
+			SUBPARTITIONS Iconst
+				{
+					OraPartitionDefs *n = makeNode(OraPartitionDefs);
+
+					n->count = checkOraPartitionCount($2, @2, yyscanner);
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+			| SUBPARTITION TEMPLATE Iconst
+				{
+					OraPartitionDefs *n = makeNode(OraPartitionDefs);
+
+					n->count = checkOraPartitionCount($3, @3, yyscanner);
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+			| SUBPARTITION TEMPLATE '(' ora_subpartition_def_list ')'
+				{
+					OraPartitionDefs *n = makeNode(OraPartitionDefs);
+
+					n->parts = $4;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+			| /*EMPTY*/								{ $$ = NULL; }
+		;
+
+ora_partition_def_list:
+			ora_partition_def								{ $$ = list_make1($1); }
+			| ora_partition_def_list ',' ora_partition_def	{ $$ = lappend($1, $3); }
+		;
+
+ora_partition_def:
+			PARTITION ora_partition_def_body
+				{
+					$$ = $2;
+					if (((OraPartitionDef *) $$)->location < 0)
+						((OraPartitionDef *) $$)->location = @1;
+				}
+		;
+
+/* The partition name can be omitted, but then TABLESPACE must follow VALUES */
+ora_partition_def_body:
+			ora_partition_name ora_partition_bound OptTableSpace OptOraSubpartitionDefs
+				{
+					OraPartitionDef *n = (OraPartitionDef *) $2;
+
+					n->partname = $1;
+					n->tablespacename = $3;
+					n->subparts = (OraPartitionDefs *) $4;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+			| ora_partition_values_clause OptTableSpace OptOraSubpartitionDefs
+				{
+					OraPartitionDef *n = (OraPartitionDef *) $1;
+
+					n->tablespacename = $2;
+					n->subparts = (OraPartitionDefs *) $3;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+			| /*EMPTY*/
+				{
+					OraPartitionDef *n = makeNode(OraPartitionDef);
+
+					n->location = -1;
+					$$ = (Node *) n;
+				}
+		;
+
+ora_partition_bound:
+			ora_partition_values_clause				{ $$ = $1; }
+			| /*EMPTY*/
+				{ $$ = (Node *) makeNode(OraPartitionDef); }
+		;
+
+ora_partition_values_clause:
+			VALUES LESS THAN '(' expr_list ')'
+				{
+					OraPartitionDef *n = makeNode(OraPartitionDef);
+
+					n->boundkind = ORA_PARTBOUND_LESS_THAN;
+					n->values = $5;
+					$$ = (Node *) n;
+				}
+			| VALUES '(' expr_list ')'
+				{
+					OraPartitionDef *n = makeNode(OraPartitionDef);
+
+					n->boundkind = ORA_PARTBOUND_VALUES;
+					n->values = $3;
+					$$ = (Node *) n;
+				}
+		;
+
+OptOraSubpartitionDefs:
+			SUBPARTITIONS Iconst
+				{
+					OraPartitionDefs *n = makeNode(OraPartitionDefs);
+
+					n->count = checkOraPartitionCount($2, @2, yyscanner);
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+			| '(' ora_subpartition_def_list ')'
+				{
+					OraPartitionDefs *n = makeNode(OraPartitionDefs);
+
+					n->parts = $2;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+			| /*EMPTY*/								{ $$ = NULL; }
+		;
+
+ora_subpartition_def_list:
+			ora_subpartition_def							{ $$ = list_make1($1); }
+			| ora_subpartition_def_list ',' ora_subpartition_def
+				{ $$ = lappend($1, $3); }
+		;
+
+ora_subpartition_def:
+			SUBPARTITION ora_partition_name ora_partition_bound OptTableSpace
+				{
+					OraPartitionDef *n = (OraPartitionDef *) $3;
+
+					n->partname = $2;
+					n->tablespacename = $4;
+					n->location = @2;
+					$$ = (Node *) n;
+				}
+			| SUBPARTITION ora_partition_values_clause OptTableSpace
+				{
+					OraPartitionDef *n = (OraPartitionDef *) $2;
+
+					n->tablespacename = $3;
+					n->location = @2;
+					$$ = (Node *) n;
+				}
+			| SUBPARTITION
+				{
+					OraPartitionDef *n = makeNode(OraPartitionDef);
+
+					n->location = @1;
+					$$ = (Node *) n;
 				}
 		;
 
@@ -14800,6 +15343,21 @@ insert_target:
 					$1->alias = makeAlias($2, NIL);
 					$$ = $1;
 				}
+			| qualified_name ora_partition_ext
+				{ pg_yyget_extra(yyscanner)->insert_target_state = ORA_INSERT_TARGET_AFTER_NAME; }
+			ora_opt_insert_alias
+				{
+					$1->orapartition = (OraPartitionRef *) $2;
+					if ($4 != NULL)
+						$1->alias = makeAlias($4, NIL);
+					$$ = $1;
+				}
+		;
+
+ora_opt_insert_alias:
+			AS ColId								{ $$ = $2; }
+			| INSERT_TARGET_ALIAS					{ $$ = $1; }
+			| /*EMPTY*/								{ $$ = NULL; }
 		;
 
 insert_rest:
@@ -16304,6 +16862,21 @@ table_ref:	relation_expr opt_alias_clause
 					$1->alias = $2;
 					$$ = (Node *) $1;
 				}
+			| relation_expr ora_partition_ext opt_alias_clause
+				{
+					$1->orapartition = (OraPartitionRef *) $2;
+					$1->alias = $3;
+					$$ = (Node *) $1;
+				}
+			| relation_expr ora_partition_ext opt_alias_clause tablesample_clause
+				{
+					RangeTableSample *n = (RangeTableSample *) $4;
+
+					$1->orapartition = (OraPartitionRef *) $2;
+					$1->alias = $3;
+					n->relation = (Node *) $1;
+					$$ = (Node *) n;
+				}
 			| relation_expr opt_alias_clause tablesample_clause
 				{
 					RangeTableSample *n = (RangeTableSample *) $3;
@@ -16693,6 +17266,23 @@ relation_expr_opt_alias: relation_expr					%prec UMINUS
 
 					alias->aliasname = $3;
 					$1->alias = alias;
+					$$ = $1;
+				}
+			| relation_expr ora_partition_ext		%prec UMINUS
+				{
+					$1->orapartition = (OraPartitionRef *) $2;
+					$$ = $1;
+				}
+			| relation_expr ora_partition_ext ColId
+				{
+					$1->orapartition = (OraPartitionRef *) $2;
+					$1->alias = makeAlias($3, NIL);
+					$$ = $1;
+				}
+			| relation_expr ora_partition_ext AS ColId
+				{
+					$1->orapartition = (OraPartitionRef *) $2;
+					$1->alias = makeAlias($4, NIL);
 					$$ = $1;
 				}
 		;
@@ -22295,6 +22885,7 @@ unreserved_keyword:
 			| ERROR_P
 			| ESCAPE
 			| EVENT
+			| EXCHANGE
 			| EXCLUDE
 			| EXCLUDING
 			| EXCLUSIVE
@@ -22359,6 +22950,7 @@ unreserved_keyword:
 			| LARGE_P
 			| LAST_P
 			| LEAKPROOF
+			| LESS
 			| LEVEL
 			| LISTEN
 			| LOAD
@@ -22548,6 +23140,8 @@ unreserved_keyword:
 			| STRICT_P
 			| STRING_P
 			| STRIP_P
+			| SUBPARTITION
+			| SUBPARTITIONS
 			| SUBSCRIPTION
 			| SUPPORT
 			| SYNONYM
@@ -22560,6 +23154,7 @@ unreserved_keyword:
 			| TEMPLATE
 			| TEMPORARY
 			| TEXT_P
+			| THAN
 			| TIES
 			| TRANSACTION
 			| TRANSFORM
@@ -22583,6 +23178,7 @@ unreserved_keyword:
 			| VACUUM
 			| VALID
 			| VALIDATE
+			| VALIDATION
 			| VALIDATOR
 			| VALUE_P
 			| VARYING
@@ -22988,6 +23584,7 @@ bare_label_keyword:
 			| ERROR_P
 			| ESCAPE
 			| EVENT
+			| EXCHANGE
 			| EXCLUDE
 			| EXCLUDING
 			| EXCLUSIVE
@@ -23083,6 +23680,7 @@ bare_label_keyword:
 			| LEAKPROOF
 			| LEAST
 			| LEFT
+			| LESS
 			| LEVEL
 			| LIKE
 			| LISTAGG
@@ -23301,6 +23899,8 @@ bare_label_keyword:
 			| STRICT_P
 			| STRING_P
 			| STRIP_P
+			| SUBPARTITION
+			| SUBPARTITIONS
 			| SUBSCRIPTION
 			| SUBSTRING
 			| SUPPORT
@@ -23320,6 +23920,7 @@ bare_label_keyword:
 			| TEMPLATE
 			| TEMPORARY
 			| TEXT_P
+			| THAN
 			| THEN
 			| TIES
 			| TIME
@@ -23355,6 +23956,7 @@ bare_label_keyword:
 			| VACUUM
 			| VALID
 			| VALIDATE
+			| VALIDATION
 			| VALIDATOR
 			| VALUE_P
 			| VALUES
@@ -24391,12 +24993,59 @@ parsePartitionStrategy(char *strategy)
 	else if (pg_strcasecmp(strategy, "hash") == 0)
 		return PARTITION_STRATEGY_HASH;
 
+	/* Oracle has more, which have no counterpart here */
+	if (pg_strcasecmp(strategy, "reference") == 0 ||
+		pg_strcasecmp(strategy, "system") == 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("%s partitioning is not supported",
+						asc_tolower(strategy, strlen(strategy)))));
+
 	ereport(ERROR,
 			(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 			 errmsg("unrecognized partitioning strategy \"%s\"",
 					strategy)));
 	return PARTITION_STRATEGY_LIST;		/* keep compiler quiet */
 
+}
+
+/* Check the number given with PARTITIONS or SUBPARTITIONS. */
+static int
+checkOraPartitionCount(int count, int location, ora_core_yyscan_t yyscanner)
+{
+	/* Oracle's limit is 1024K - 1 */
+	if (count < 1 || count > 1048575)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("number of partitions must be between %d and %d",
+						1, 1048575),
+				 parser_errposition(location)));
+	return count;
+}
+
+static Node *
+makeOraPartitionRef(char *name, bool subpartition, List *values, int location)
+{
+	OraPartitionRef *n = makeNode(OraPartitionRef);
+
+	n->partname = name;
+	n->subpartition = subpartition;
+	n->values = values;
+	n->location = location;
+	return (Node *) n;
+}
+
+static Node *
+makeOraAlterPartition(OraPartitionAction action, List *targets, List *defs,
+					  int location)
+{
+	OraAlterPartitionStmt *n = makeNode(OraAlterPartitionStmt);
+
+	n->action = action;
+	n->targets = targets;
+	n->defs = defs;
+	n->location = location;
+	return (Node *) n;
 }
 
 /*
