@@ -807,8 +807,13 @@ ProcedureCreate(const char *procedureName,
 		recordDependencyOnNewAcl(ProcedureRelationId, retval, 0,
 								 proowner, proacl);
 
-	/* dependency on extension */
-	recordDependencyOnCurrentExtension(&myself, is_update);
+	/*
+	 * Dependency on extension.  The function with the body of an Oracle-style
+	 * trigger, which has probin, is not a member, just as the trigger is not:
+	 * the table is.  Otherwise the trigger could not be dropped.
+	 */
+	if (languageObjectId != LANG_PLISQL_OID || probin == NULL)
+		recordDependencyOnCurrentExtension(&myself, is_update);
 
 	heap_freetuple(tup);
 
