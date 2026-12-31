@@ -1,0 +1,394 @@
+--
+-- BULK COLLECT INTO
+--
+CREATE TABLE bulk_emp(id number, name varchar2(20), sal number, hired date);
+INSERT INTO bulk_emp SELECT i, 'emp' || i, i * 100, NULL FROM generate_series(1, 10) i;
+-- SELECT into one or several collections
+DECLARE
+  TYPE nt IS TABLE OF number;
+  TYPE st IS TABLE OF bulk_emp.name%TYPE;
+  TYPE at IS TABLE OF number INDEX BY PLS_INTEGER;
+  TYPE va IS VARRAY(3) OF number;
+  ids nt;
+  names st := st('old', 'values', 'are', 'gone');
+  sals at;
+  v va;
+BEGIN
+  sals(100) := 1;
+  SELECT id, name, sal BULK COLLECT INTO ids, names, sals
+    FROM bulk_emp WHERE id <= 4 ORDER BY id DESC;
+  RAISE NOTICE '% % %, rowcount %, found %', ids.count, names.count, sals.count, sql%rowcount, sql%found;
+  FOR i IN 1 .. ids.count LOOP
+    RAISE NOTICE '% % %', ids(i), names(i), sals(i);
+  END LOOP;
+  -- no row: empty collections, and no exception
+  SELECT id, name, sal BULK COLLECT INTO ids, names, sals FROM bulk_emp WHERE id > 100;
+  RAISE NOTICE '% % %, rowcount %, notfound %', ids.count, names IS NULL, sals.count, sql%rowcount, sql%notfound;
+  -- the query sees the old value of its target
+  ids := nt(3, 1, 2);
+  SELECT u * 10 BULK COLLECT INTO ids FROM unnest(ids) u ORDER BY u;
+  RAISE NOTICE '%', ids;
+  SELECT id BULK COLLECT INTO v FROM bulk_emp WHERE id < 4 ORDER BY id;
+  RAISE NOTICE '% %', v.count, v(3);
+  BEGIN
+    SELECT id BULK COLLECT INTO v FROM bulk_emp;
+  EXCEPTION
+    WHEN subscript_outside_limit THEN
+      RAISE NOTICE '% %, still %', sqlcode, sqlerrm, v.count;
+  END;
+  BEGIN
+    SELECT name BULK COLLECT INTO ids FROM bulk_emp;
+  EXCEPTION
+    WHEN value_error THEN RAISE NOTICE '% %, still %', sqlcode, sqlerrm, ids.count;
+  END;
+  -- other forms of queries
+  WITH w AS (SELECT id FROM bulk_emp WHERE id < 3)
+    SELECT id BULK COLLECT INTO ids FROM w ORDER BY id;
+  RAISE NOTICE '%', ids;
+  SELECT DISTINCT mod(id, 2) BULK COLLECT INTO ids FROM bulk_emp ORDER BY 1;
+  RAISE NOTICE '%', ids;
+  SELECT 7 BULK COLLECT INTO ids FROM dual;
+  RAISE NOTICE '%', ids;
+END;
+/
+NOTICE:  4 4 4, rowcount 4, found t
+NOTICE:  4 emp4 400
+NOTICE:  3 emp3 300
+NOTICE:  2 emp2 200
+NOTICE:  1 emp1 100
+NOTICE:  0 f 0, rowcount 0, notfound t
+NOTICE:  {10,20,30}
+NOTICE:  3 3
+NOTICE:  -6532 subscript 4 exceeds the declared VARRAY limit 3, still 3
+NOTICE:  -6502 invalid input syntax for type numeric: "emp1", still 3
+NOTICE:  {1,2}
+NOTICE:  {0,1}
+NOTICE:  {7}
+-- into a collection of records
+DECLARE
+  TYPE et IS TABLE OF bulk_emp%ROWTYPE;
+  TYPE ea IS TABLE OF bulk_emp%ROWTYPE INDEX BY BINARY_INTEGER;
+  TYPE rt IS RECORD(name varchar2(20), pay varchar2(10));
+  TYPE rnt IS TABLE OF rt;
+  CURSOR c IS SELECT name, id FROM bulk_emp ORDER BY id;
+  e et;
+  a ea;
+  r rnt;
+  total number := 0;
+BEGIN
+  SELECT * BULK COLLECT INTO e FROM bulk_emp ORDER BY id;
+  FOR i IN e.first .. e.last LOOP
+    total := total + e(i).sal;
+  END LOOP;
+  RAISE NOTICE '% % %', e.count, total, e(10).name;
+  SELECT * BULK COLLECT INTO a FROM bulk_emp WHERE id > 8 ORDER BY id;
+  RAISE NOTICE '% % %', a.count, a(1).name, a(2).sal;
+  SELECT name, sal * 2 BULK COLLECT INTO r FROM bulk_emp WHERE id < 3 ORDER BY id;
+  RAISE NOTICE '% % %', r.count, r(2).name, r(2).pay;
+  r(2).pay := r(2).pay || '$';
+  RAISE NOTICE '%', r(2).pay;
+  OPEN c;
+  FETCH c BULK COLLECT INTO r;
+  CLOSE c;
+  RAISE NOTICE '% %', r.count, r(5).name;
+  SELECT b BULK COLLECT INTO e FROM bulk_emp b WHERE id = 5;
+  RAISE NOTICE '% %', e.count, e(1).name;
+  SELECT * BULK COLLECT INTO e FROM bulk_emp WHERE false;
+  RAISE NOTICE '%', e.count;
+END;
+/
+NOTICE:  10 5500 emp10
+NOTICE:  2 emp9 1000
+NOTICE:  2 emp2 400
+NOTICE:  400$
+NOTICE:  10 emp5
+NOTICE:  1 emp5
+NOTICE:  0
+-- the number of columns has to match, even without rows
+DECLARE
+  TYPE nt IS TABLE OF number;
+  x nt;
+BEGIN
+  SELECT id, sal BULK COLLECT INTO x FROM bulk_emp WHERE false;
+END;
+/
+ERROR:  query returns 2 columns for 1 BULK COLLECT INTO collections
+CONTEXT:  PL/iSQL function inline_code_block line 5 at SQL statement
+DECLARE
+  TYPE et IS TABLE OF bulk_emp%ROWTYPE;
+  x et;
+BEGIN
+  SELECT id, sal BULK COLLECT INTO x FROM bulk_emp;
+END;
+/
+ERROR:  query returns 2 columns, but the elements of collection "x" have 4 fields
+CONTEXT:  PL/iSQL function inline_code_block line 5 at SQL statement
+-- FETCH with and without LIMIT
+DECLARE
+  CURSOR c(n number) IS SELECT id, name FROM bulk_emp WHERE id <= n ORDER BY id;
+  TYPE nt IS TABLE OF number;
+  TYPE st IS TABLE OF varchar2(20);
+  ids nt;
+  names st;
+  lim PLS_INTEGER := 2;
+  rc refcursor;
+BEGIN
+  OPEN c(5);
+  LOOP
+    FETCH c BULK COLLECT INTO ids, names LIMIT lim;
+    RAISE NOTICE '% rows, last %, notfound %, rowcount %', ids.count, ids(ids.last), c%notfound, c%rowcount;
+    EXIT WHEN c%notfound;
+  END LOOP;
+  FETCH c BULK COLLECT INTO ids, names LIMIT lim;
+  RAISE NOTICE '% rows, notfound %, rowcount %', ids.count, c%notfound, c%rowcount;
+  CLOSE c;
+  -- the last FETCH returns exactly LIMIT rows
+  OPEN c(4);
+  LOOP
+    FETCH c BULK COLLECT INTO ids, names LIMIT lim * 2 - 2;
+    RAISE NOTICE '% rows, found %', ids.count, c%found;
+    EXIT WHEN ids.count = 0;
+  END LOOP;
+  CLOSE c;
+  OPEN rc FOR SELECT id, name FROM bulk_emp WHERE id > lim + 5;
+  FETCH rc BULK COLLECT INTO ids, names;
+  RAISE NOTICE '% rows, %, notfound %', ids.count, names, rc%notfound;
+  CLOSE rc;
+  OPEN c(5);
+  BEGIN FETCH c BULK COLLECT INTO ids, names LIMIT NULL; EXCEPTION WHEN value_error THEN RAISE NOTICE '%', sqlerrm; END;
+  BEGIN FETCH c BULK COLLECT INTO ids, names LIMIT 0; EXCEPTION WHEN value_error THEN RAISE NOTICE '%', sqlerrm; END;
+  CLOSE c;
+END;
+/
+NOTICE:  2 rows, last 2, notfound f, rowcount 2
+NOTICE:  2 rows, last 4, notfound f, rowcount 4
+NOTICE:  1 rows, last 5, notfound t, rowcount 5
+NOTICE:  0 rows, notfound t, rowcount 5
+NOTICE:  2 rows, found t
+NOTICE:  2 rows, found t
+NOTICE:  0 rows, found f
+NOTICE:  3 rows, {emp8,emp9,emp10}, notfound t
+NOTICE:  LIMIT of FETCH must not be null
+NOTICE:  LIMIT of FETCH must be greater than zero
+-- EXECUTE IMMEDIATE
+DECLARE
+  TYPE nt IS TABLE OF number;
+  TYPE et IS TABLE OF bulk_emp%ROWTYPE;
+  x nt;
+  y nt;
+  e et;
+  n number := 3;
+BEGIN
+  EXECUTE IMMEDIATE 'SELECT id, sal FROM bulk_emp WHERE id < :1 ORDER BY id'
+    BULK COLLECT INTO x, y USING n;
+  RAISE NOTICE '% %, %', x, y, sql%rowcount;
+  EXECUTE IMMEDIATE 'SELECT * FROM bulk_emp WHERE id IN (:1, :2) ORDER BY id'
+    BULK COLLECT INTO e USING n, n + 1;
+  RAISE NOTICE '% %', e.count, e(2).name;
+  EXECUTE IMMEDIATE 'SELECT id FROM bulk_emp WHERE id < 0' BULK COLLECT INTO x;
+  RAISE NOTICE '%', x.count;
+  EXECUTE IMMEDIATE 'CREATE TABLE bulk_none(a int)' BULK COLLECT INTO x;
+END;
+/
+NOTICE:  {1,2} {100,200}, 2
+NOTICE:  2 emp4
+NOTICE:  0
+ERROR:  BULK COLLECT INTO used with a command that cannot return data
+CONTEXT:  PL/iSQL function inline_code_block line 17 at EXECUTE
+-- RETURNING
+DECLARE
+  TYPE nt IS TABLE OF number;
+  TYPE st IS TABLE OF varchar2(20);
+  TYPE et IS TABLE OF bulk_emp%ROWTYPE;
+  ids nt;
+  names st;
+  e et;
+  one number;
+BEGIN
+  UPDATE bulk_emp SET sal = sal + 1 WHERE id <= 3
+    RETURNING id, name BULK COLLECT INTO ids, names;
+  RAISE NOTICE '% %, %', ids, names, sql%rowcount;
+  DELETE FROM bulk_emp WHERE id > 8 RETURNING id, name, sal, hired BULK COLLECT INTO e;
+  RAISE NOTICE '% %', e.count, e(2).name;
+  INSERT INTO bulk_emp SELECT id + 50, name, sal, hired FROM bulk_emp WHERE id < 3
+    RETURNING id BULK COLLECT INTO ids;
+  RAISE NOTICE '%', ids;
+  UPDATE bulk_emp SET sal = 0 WHERE id = 1000 RETURNING id BULK COLLECT INTO ids;
+  RAISE NOTICE '% %', ids.count, sql%rowcount;
+  EXECUTE IMMEDIATE 'UPDATE bulk_emp SET sal = sal * :1 WHERE id < :2 RETURNING id, sal INTO :3, :4'
+    USING 2, 3 RETURNING BULK COLLECT INTO ids, names;
+  RAISE NOTICE '% %', ids, names;
+  EXECUTE IMMEDIATE 'DELETE FROM bulk_emp WHERE id = 51 RETURNING /* into */ sal INTO :s'
+    RETURNING INTO one;
+  RAISE NOTICE '%', one;
+  EXECUTE IMMEDIATE 'UPDATE bulk_emp SET sal = 0 WHERE id = 1000 RETURNING sal INTO :s'
+    RETURNING INTO one;
+  RAISE NOTICE '%', one;
+  EXECUTE IMMEDIATE 'UPDATE bulk_emp SET sal = 0 WHERE id < 4 RETURNING sal INTO :s'
+    RETURNING INTO one;
+END;
+/
+NOTICE:  {1,2,3} {emp1,emp2,emp3}, 3
+NOTICE:  2 emp10
+NOTICE:  {51,52}
+NOTICE:  0 0
+NOTICE:  {1,2} {202,402}
+NOTICE:  101
+NOTICE:  <NULL>
+ERROR:  query returned more than one row
+CONTEXT:  PL/iSQL function inline_code_block line 29 at EXECUTE
+-- package variables, OUT parameters, function results
+CREATE PACKAGE bulk_pkg AS
+  TYPE nt IS TABLE OF number;
+  TYPE et IS TABLE OF bulk_emp%ROWTYPE;
+  g nt;
+  FUNCTION emps(n number) RETURN et;
+  PROCEDURE ids(x OUT nt);
+END;
+/
+CREATE PACKAGE BODY bulk_pkg AS
+  FUNCTION emps(n number) RETURN et IS
+    x et;
+  BEGIN
+    SELECT * BULK COLLECT INTO x FROM bulk_emp WHERE id <= n ORDER BY id;
+    RETURN x;
+  END;
+  PROCEDURE ids(x OUT nt) IS
+  BEGIN
+    SELECT id BULK COLLECT INTO x FROM bulk_emp WHERE id < 5 ORDER BY id;
+    SELECT id BULK COLLECT INTO g FROM bulk_emp WHERE id < 3 ORDER BY id;
+  END;
+END;
+/
+DECLARE
+  e bulk_pkg.et;
+  x bulk_pkg.nt;
+BEGIN
+  e := bulk_pkg.emps(2);
+  RAISE NOTICE '% %', e.count, e(2).name;
+  bulk_pkg.ids(x);
+  RAISE NOTICE '% %', x, bulk_pkg.g;
+  SELECT id BULK COLLECT INTO bulk_pkg.g FROM bulk_emp WHERE id < 6 ORDER BY id;
+  RAISE NOTICE '% %', bulk_pkg.g.count, bulk_pkg.g(5);
+END;
+/
+NOTICE:  2 emp2
+NOTICE:  {1,2,3,4} {1,2}
+NOTICE:  5 5
+-- targets that are not possible
+DECLARE
+  n number;
+BEGIN
+  SELECT id BULK COLLECT INTO n FROM bulk_emp;
+END;
+/
+ERROR:  BULK COLLECT INTO target "n" is not a collection variable
+LINE 4:   SELECT id BULK COLLECT INTO n FROM bulk_emp;
+                                      ^
+QUERY:  DECLARE
+  n number;
+BEGIN
+  SELECT id BULK COLLECT INTO n FROM bulk_emp;
+END
+DECLARE
+  TYPE at IS TABLE OF number INDEX BY varchar2(10);
+  a at;
+BEGIN
+  SELECT id BULK COLLECT INTO a FROM bulk_emp;
+END;
+/
+ERROR:  cannot BULK COLLECT into associative array "a" indexed by strings
+LINE 5:   SELECT id BULK COLLECT INTO a FROM bulk_emp;
+                                      ^
+QUERY:  DECLARE
+  TYPE at IS TABLE OF number INDEX BY varchar2(10);
+  a at;
+BEGIN
+  SELECT id BULK COLLECT INTO a FROM bulk_emp;
+END
+DECLARE
+  TYPE nt IS TABLE OF number;
+  x CONSTANT nt := nt();
+BEGIN
+  SELECT id BULK COLLECT INTO x FROM bulk_emp;
+END;
+/
+ERROR:  variable "x" is declared CONSTANT
+LINE 5:   SELECT id BULK COLLECT INTO x FROM bulk_emp;
+                                      ^
+QUERY:  DECLARE
+  TYPE nt IS TABLE OF number;
+  x CONSTANT nt := nt();
+BEGIN
+  SELECT id BULK COLLECT INTO x FROM bulk_emp;
+END
+DECLARE
+  TYPE nt IS TABLE OF number;
+  CURSOR c IS SELECT id FROM bulk_emp;
+  x nt;
+BEGIN
+  FETCH FORWARD 5 FROM c BULK COLLECT INTO x;
+END;
+/
+ERROR:  FETCH ... BULK COLLECT INTO cannot have a direction
+LINE 6:   FETCH FORWARD 5 FROM c BULK COLLECT INTO x;
+          ^
+QUERY:  DECLARE
+  TYPE nt IS TABLE OF number;
+  CURSOR c IS SELECT id FROM bulk_emp;
+  x nt;
+BEGIN
+  FETCH FORWARD 5 FROM c BULK COLLECT INTO x;
+END
+-- the words are not reserved
+DECLARE
+  bulk int := 1;
+  collect int := 2;
+  "returning" int;
+BEGIN
+  SELECT bulk + collect INTO "returning" FROM dual;
+  RAISE NOTICE '%', "returning";
+  EXECUTE IMMEDIATE 'SELECT :1' INTO bulk USING bulk + "returning";
+  RAISE NOTICE '%', bulk;
+END;
+/
+NOTICE:  3
+NOTICE:  4
+-- hierarchical queries
+DECLARE
+  TYPE nt IS TABLE OF number;
+  TYPE st IS TABLE OF varchar2(40);
+  n nt;
+  s st;
+BEGIN
+  SELECT level, sys_connect_by_path(id, '/') BULK COLLECT INTO n, s
+    FROM bulk_emp START WITH id = 1 CONNECT BY PRIOR id + 1 = id AND level <= 3;
+  RAISE NOTICE '% %', n, s;
+END;
+/
+NOTICE:  {1,2,3} {/1,/1/2,/1/2/3}
+-- the memory of a loop is freed
+DECLARE
+  TYPE et IS TABLE OF bulk_emp%ROWTYPE;
+  TYPE va IS VARRAY(3) OF number;
+  e et;
+  v va;
+  m1 number;
+  m2 number;
+BEGIN
+  FOR i IN 1 .. 3000 LOOP
+    SELECT * BULK COLLECT INTO e FROM bulk_emp;
+    EXECUTE IMMEDIATE 'SELECT * FROM bulk_emp' BULK COLLECT INTO e;
+    BEGIN
+      SELECT id BULK COLLECT INTO v FROM bulk_emp;
+    EXCEPTION WHEN subscript_outside_limit THEN NULL;
+    END;
+    IF i = 500 THEN SELECT sum(total_bytes) INTO m1 FROM pg_backend_memory_contexts; END IF;
+  END LOOP;
+  SELECT sum(total_bytes) INTO m2 FROM pg_backend_memory_contexts;
+  RAISE NOTICE '% %', e.count, m2 - m1 < 200000;
+END;
+/
+NOTICE:  10 t
+DROP PACKAGE bulk_pkg;
+DROP TABLE bulk_emp;

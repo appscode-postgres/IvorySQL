@@ -5292,6 +5292,217 @@ exec_prepare_plan(PLiSQL_execstate * estate,
 }
 
 
+/*
+ * BULK COLLECT INTO: rows go into new collections, which replace the values of
+ * the targets when the statement is done.  Until then the query can still read
+ * the old ones.
+ */
+typedef struct PLiSQL_bulk
+{
+	MemoryContext mcontext;		/* where this lives */
+	int			ntargets;
+	PLiSQL_var **vars;
+	PLiSQL_expanded_collection **colls;
+	TupleDesc	rowdesc;		/* element type if a single target takes whole
+								 * rows, else NULL */
+}			PLiSQL_bulk;
+
+/*
+ * Start a BULK COLLECT.  Everything lives in mcontext until bulk_finish().
+ */
+static PLiSQL_bulk *
+bulk_start(PLiSQL_execstate * estate, List *targets, MemoryContext mcontext)
+{
+	MemoryContext oldcxt = MemoryContextSwitchTo(mcontext);
+	PLiSQL_bulk *bulk = palloc0_object(PLiSQL_bulk);
+	ListCell   *lc;
+
+	bulk->mcontext = mcontext;
+	bulk->vars = palloc_array(PLiSQL_var *, list_length(targets));
+	bulk->colls = palloc_array(PLiSQL_expanded_collection *,
+							   list_length(targets));
+	foreach(lc, targets)
+	{
+		PLiSQL_datum *datum = estate->datums[lfirst_int(lc)];
+		PLiSQL_var *var = (PLiSQL_var *) plisql_get_datum(estate, datum);
+		PLiSQL_coll_meta meta;
+
+		plisql_coll_meta_from_tbltype(var->datatype->tbltype, &meta);
+		if (list_length(targets) == 1 && type_is_rowtype(meta.elemtypoid))
+		{
+			TupleDesc	desc = lookup_rowtype_tupdesc_domain(meta.elemtypoid,
+															 meta.elemtypmod,
+															 false);
+
+			bulk->rowdesc = CreateTupleDescCopy(desc);
+			ReleaseTupleDesc(desc);
+		}
+		bulk->vars[bulk->ntargets] = var;
+		bulk->colls[bulk->ntargets++] = plisql_collection_new(&meta, mcontext);
+	}
+	MemoryContextSwitchTo(oldcxt);
+
+	return bulk;
+}
+
+/*
+ * Convert a row to the row type of the elements.
+ */
+static Datum
+bulk_convert_row(PLiSQL_execstate * estate, PLiSQL_bulk * bulk,
+				 HeapTuple tuple, TupleDesc tupdesc, Datum *values, bool *nulls)
+{
+	TupleDesc	rowdesc = bulk->rowdesc;
+	Datum	   *newvalues;
+	bool	   *newnulls;
+	MemoryContext oldcxt;
+	Datum		result;
+	int			j = 0;
+
+	oldcxt = MemoryContextSwitchTo(get_eval_mcontext(estate));
+	newvalues = palloc0_array(Datum, rowdesc->natts);
+	newnulls = palloc_array(bool, rowdesc->natts);
+	for (int i = 0; i < rowdesc->natts; i++)
+	{
+		Form_pg_attribute attr = TupleDescAttr(rowdesc, i);
+
+		newnulls[i] = true;
+		if (attr->attisdropped)
+			continue;
+		while (TupleDescAttr(tupdesc, j)->attisdropped)
+			j++;
+		newnulls[i] = nulls[j];
+		newvalues[i] = exec_cast_value(estate, values[j], &newnulls[i],
+									   TupleDescAttr(tupdesc, j)->atttypid,
+									   TupleDescAttr(tupdesc, j)->atttypmod,
+									   attr->atttypid, attr->atttypmod);
+		j++;
+	}
+	result = HeapTupleGetDatum(heap_form_tuple(rowdesc, newvalues, newnulls));
+	MemoryContextSwitchTo(oldcxt);
+
+	return result;
+}
+
+/*
+ * Add the rows of a tuple table to the collections.
+ */
+static void
+bulk_add_rows(PLiSQL_execstate * estate, PLiSQL_bulk * bulk,
+			  SPITupleTable *tuptab, uint64 nrows)
+{
+	TupleDesc	tupdesc;
+	MemoryContext mcontext;
+	Datum	   *values;
+	bool	   *nulls;
+	int			ncolumns = 0;
+	bool		whole_row;
+
+	if (tuptab == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("BULK COLLECT INTO used with a command that cannot return data")));
+
+	tupdesc = tuptab->tupdesc;
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		if (!TupleDescAttr(tupdesc, i)->attisdropped)
+			ncolumns++;
+	}
+
+	/* a single composite column is the element, not its first field */
+	whole_row = bulk->rowdesc != NULL &&
+		!(ncolumns == 1 &&
+		  type_is_rowtype(TupleDescAttr(tupdesc, 0)->atttypid));
+
+	if (whole_row)
+	{
+		int			nfields = 0;
+
+		for (int i = 0; i < bulk->rowdesc->natts; i++)
+		{
+			if (!TupleDescAttr(bulk->rowdesc, i)->attisdropped)
+				nfields++;
+		}
+		if (ncolumns != nfields)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("query returns %d columns, but the elements of collection \"%s\" have %d fields",
+							ncolumns, bulk->vars[0]->refname, nfields)));
+	}
+	else if (ncolumns != bulk->ntargets)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("query returns %d columns for %d BULK COLLECT INTO collections",
+						ncolumns, bulk->ntargets)));
+
+	mcontext = AllocSetContextCreate(bulk->mcontext,
+									 "PL/iSQL bulk collect",
+									 ALLOCSET_SMALL_SIZES);
+	values = MemoryContextAlloc(mcontext, tupdesc->natts * sizeof(Datum));
+	nulls = MemoryContextAlloc(mcontext, tupdesc->natts * sizeof(bool));
+
+	for (uint64 row = 0; row < nrows; row++)
+	{
+		if (row % 1024 == 0)
+			CHECK_FOR_INTERRUPTS();
+
+		heap_deform_tuple(tuptab->vals[row], tupdesc, values, nulls);
+		if (whole_row)
+			plisql_collection_append(bulk->colls[0],
+									 bulk_convert_row(estate, bulk,
+													  tuptab->vals[row],
+													  tupdesc, values, nulls),
+									 false);
+		else
+		{
+			int			col = 0;
+
+			for (int i = 0; i < bulk->ntargets; i++, col++)
+			{
+				PLiSQL_coll_meta *meta = &bulk->colls[i]->meta;
+				Form_pg_attribute attr;
+				Datum		value;
+				bool		isnull;
+
+				while (TupleDescAttr(tupdesc, col)->attisdropped)
+					col++;
+				attr = TupleDescAttr(tupdesc, col);
+				isnull = nulls[col];
+				if (meta->elemtypoid == RECORDOID && !isnull &&
+					type_is_rowtype(attr->atttypid))
+					value = coerce_to_coll_record_elem(estate, values[col],
+													   meta->elemtypmod);
+				else
+					value = exec_cast_value(estate, values[col], &isnull,
+											attr->atttypid, attr->atttypmod,
+											meta->elemtypoid, meta->elemtypmod);
+				plisql_collection_append(bulk->colls[i], value, isnull);
+			}
+		}
+		exec_eval_cleanup(estate);
+	}
+
+	MemoryContextDelete(mcontext);
+}
+
+/*
+ * Assign the collections to the targets.
+ */
+static void
+bulk_finish(PLiSQL_execstate * estate, PLiSQL_bulk * bulk)
+{
+	for (int i = 0; i < bulk->ntargets; i++)
+	{
+		PLiSQL_var *var = bulk->vars[i];
+
+		MemoryContextSetParent(bulk->colls[i]->ec_context,
+							   plisql_get_relevantContext(var->pkgoid,
+														  estate->datum_context));
+		plisql_var_collection_assign(estate, var, bulk->colls[i]);
+	}
+}
+
 /* ----------
  * exec_stmt_execsql			Execute an SQL statement (possibly with INTO).
  *
@@ -5537,7 +5748,19 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 	estate->sql_rowcount = SPI_processed;
 
 	/* Process INTO if present */
-	if (stmt->into)
+	if (stmt->bulk_targets != NIL)
+	{
+		SPITupleTable *tuptab = SPI_tuptable;
+		uint64		n = SPI_processed;
+		MemoryContext stmt_mcontext = get_stmt_mcontext(estate);
+		PLiSQL_bulk *bulk = bulk_start(estate, stmt->bulk_targets, stmt_mcontext);
+
+		bulk_add_rows(estate, bulk, tuptab, n);
+		bulk_finish(estate, bulk);
+		SPI_freetuptable(tuptab);
+		MemoryContextReset(stmt_mcontext);
+	}
+	else if (stmt->into)
 	{
 		SPITupleTable *tuptab = SPI_tuptable;
 		uint64		n = SPI_processed;
@@ -5658,6 +5881,14 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 
 	exec_eval_cleanup(estate);
 
+	if (stmt->returning)
+	{
+		MemoryContext oldcxt = MemoryContextSwitchTo(stmt_mcontext);
+
+		querystr = plisql_strip_returning_into(querystr);
+		MemoryContextSwitchTo(oldcxt);
+	}
+
 	/*
 	 * Execute the query without preparing a saved plan.
 	 */
@@ -5765,7 +5996,14 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 	estate->sql_rowcount = SPI_processed;
 
 	/* Process INTO if present */
-	if (stmt->into)
+	if (stmt->bulk_targets != NIL)
+	{
+		PLiSQL_bulk *bulk = bulk_start(estate, stmt->bulk_targets, stmt_mcontext);
+
+		bulk_add_rows(estate, bulk, SPI_tuptable, SPI_processed);
+		bulk_finish(estate, bulk);
+	}
+	else if (stmt->into)
 	{
 		SPITupleTable *tuptab = SPI_tuptable;
 		uint64		n = SPI_processed;
@@ -5813,7 +6051,7 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 		}
 		else
 		{
-			if (n > 1 && stmt->strict)
+			if (n > 1 && (stmt->strict || stmt->returning))
 			{
 				char	   *errdetail;
 
@@ -6187,12 +6425,39 @@ exec_stmt_fetch(PLiSQL_execstate * estate, PLiSQL_stmt_fetch * stmt)
 		if (isnull)
 			ereport(ERROR,
 					(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+					 stmt->bulk_targets != NIL ?
+					 errmsg("LIMIT of FETCH must not be null") :
 					 errmsg("relative or absolute cursor position is null")));
 
 		exec_eval_cleanup(estate);
 	}
 
-	if (!stmt->is_move)
+	if (stmt->bulk_targets != NIL)
+	{
+		MemoryContext stmt_mcontext = get_stmt_mcontext(estate);
+		PLiSQL_bulk *bulk;
+
+		if (stmt->expr == NULL)
+			how_many = FETCH_ALL;
+		else if (how_many < 1)
+			ereport(ERROR,
+					(errcode(ERRCODE_NUMERIC_VALUE_OUT_OF_RANGE),
+					 errmsg("LIMIT of FETCH must be greater than zero")));
+
+		SPI_scroll_cursor_fetch(portal, FETCH_FORWARD, how_many);
+		tuptab = SPI_tuptable;
+		n = SPI_processed;
+
+		bulk = bulk_start(estate, stmt->bulk_targets, stmt_mcontext);
+		bulk_add_rows(estate, bulk, tuptab, n);
+		bulk_finish(estate, bulk);
+		SPI_freetuptable(tuptab);
+		MemoryContextReset(stmt_mcontext);
+
+		/* %NOTFOUND tells whether fewer rows than asked for were there */
+		portal->lastFetchFound = (how_many != FETCH_ALL && n == how_many);
+	}
+	else if (!stmt->is_move)
 	{
 		PLiSQL_variable *target;
 

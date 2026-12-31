@@ -897,6 +897,7 @@ static void dump_return_next(PLiSQL_stmt_return_next * stmt);
 static void dump_return_query(PLiSQL_stmt_return_query * stmt);
 static void dump_raise(PLiSQL_stmt_raise * stmt);
 static void dump_assert(PLiSQL_stmt_assert * stmt);
+static void dump_bulk_targets(List *targets);
 static void dump_execsql(PLiSQL_stmt_execsql * stmt);
 static void dump_dynexecute(PLiSQL_stmt_dynexecute * stmt);
 static void dump_dynfors(PLiSQL_stmt_dynfors * stmt);
@@ -1368,6 +1369,7 @@ dump_fetch(PLiSQL_stmt_fetch * stmt)
 			printf("    target = %d %s\n",
 				   stmt->target->dno, stmt->target->refname);
 		}
+		dump_bulk_targets(stmt->bulk_targets);
 		dump_indent -= 2;
 	}
 	else
@@ -1625,6 +1627,21 @@ dump_assert(PLiSQL_stmt_assert * stmt)
 }
 
 static void
+dump_bulk_targets(List *targets)
+{
+	ListCell   *lc;
+
+	if (targets == NIL)
+		return;
+
+	dump_ind();
+	printf("    BULK COLLECT INTO targets =");
+	foreach(lc, targets)
+		printf(" %d", lfirst_int(lc));
+	printf("\n");
+}
+
+static void
 dump_execsql(PLiSQL_stmt_execsql * stmt)
 {
 	dump_ind();
@@ -1640,6 +1657,7 @@ dump_execsql(PLiSQL_stmt_execsql * stmt)
 			   stmt->strict ? " STRICT" : "",
 			   stmt->target->dno, stmt->target->refname);
 	}
+	dump_bulk_targets(stmt->bulk_targets);
 	dump_indent -= 2;
 }
 
@@ -1659,6 +1677,7 @@ dump_dynexecute(PLiSQL_stmt_dynexecute * stmt)
 			   stmt->strict ? " STRICT" : "",
 			   stmt->target->dno, stmt->target->refname);
 	}
+	dump_bulk_targets(stmt->bulk_targets);
 	if (stmt->params != NIL)
 	{
 		ListCell   *lc;

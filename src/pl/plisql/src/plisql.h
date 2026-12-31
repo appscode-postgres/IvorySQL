@@ -1079,6 +1079,8 @@ typedef struct PLiSQL_stmt_fetch
 	PLiSQL_expr *expr;			/* count, if expression */
 	bool		is_move;		/* is this a fetch or move? */
 	bool		returns_multiple_rows;	/* can return more than one row? */
+	List	   *bulk_targets;	/* dnos of BULK COLLECT INTO collections; then
+								 * "expr" is the LIMIT, if any */
 }			PLiSQL_stmt_fetch;
 
 /*
@@ -1194,6 +1196,8 @@ typedef struct PLiSQL_stmt_execsql
 	bool		into;			/* INTO supplied? */
 	bool		strict;			/* INTO STRICT flag */
 	PLiSQL_variable *target;	/* INTO target (record or row) */
+	List	   *bulk_targets;	/* dnos of BULK COLLECT INTO collections;
+								 * "into" is not set then */
 }			PLiSQL_stmt_execsql;
 
 /*
@@ -1207,7 +1211,10 @@ typedef struct PLiSQL_stmt_dynexecute
 	PLiSQL_expr *query;			/* string expression */
 	bool		into;			/* INTO supplied? */
 	bool		strict;			/* INTO STRICT flag */
+	bool		returning;		/* INTO is that of a RETURNING clause */
 	PLiSQL_variable *target;	/* INTO target (record or row) */
+	List	   *bulk_targets;	/* dnos of BULK COLLECT INTO collections;
+								 * "into" is not set then */
 	List	   *params;			/* USING expressions */
 	List	   *parammodes;		/* PROARGMODE_* of each USING expression
 								 * (EXECUTE IMMEDIATE only) */
@@ -1813,6 +1820,7 @@ extern PLiSQL_cursor_attribute_kind plisql_scan_cursor_attribute(yyscan_t yyscan
 extern void plisql_append_source_text(StringInfo buf, int startlocation,
 									  int endlocation, yyscan_t yyscanner);
 extern int	plisql_peek(yyscan_t yyscanner);
+extern char *plisql_strip_returning_into(const char *str);
 extern bool plisql_peek_is_word(const char *word, yyscan_t yyscanner);
 extern void plisql_peek2(int *tok1_p, int *tok2_p, int *tok1_loc, int *tok2_loc,
 						 yyscan_t yyscanner);

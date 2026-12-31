@@ -89,6 +89,22 @@ static	PLiSQL_expr	*read_sql_construct(int until,
 											int *endtoken,
 											YYSTYPE *yylvalp, YYLTYPE *yyllocp,
 											yyscan_t yyscanner);
+static	PLiSQL_expr	*read_sql_construct_ext(int until,
+											int until2,
+											int until3,
+											bool (*is_end) (int tok, YYSTYPE *lval, yyscan_t yyscanner),
+											const char *expected,
+											RawParseMode parsemode,
+											bool isexpression,
+											bool valid_sql,
+											int *startloc,
+											int *endtoken,
+											YYSTYPE *yylvalp, YYLTYPE *yyllocp,
+											yyscan_t yyscanner);
+static	bool			token_is_word(int tok, YYSTYPE *lval, const char *word);
+static	bool			is_dynexecute_end(int tok, YYSTYPE *lval, yyscan_t yyscanner);
+static	List			*read_bulk_targets(YYSTYPE *yylvalp, YYLTYPE *yyllocp,
+											yyscan_t yyscanner);
 static	PLiSQL_expr	*read_sql_expression(int until, const char *expected,
 											 YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
 static	PLiSQL_expr	*read_sql_expression2(int until, int until2,
@@ -3116,13 +3132,14 @@ stmt_dynexecute : K_EXECUTE
 						if (!immediate)
 							plisql_push_back_token(tok, &yylval, &yylloc, yyscanner);
 
-						expr = read_sql_construct(K_INTO, K_USING, ';',
-												  "INTO or USING or ;",
-												  RAW_PARSE_PLISQL_EXPR,
-												  true, true,
-												  NULL, &endtoken, &yylval, &yylloc, yyscanner);
+						expr = read_sql_construct_ext(K_INTO, K_USING, ';',
+													  is_dynexecute_end,
+													  "INTO or USING or ;",
+													  RAW_PARSE_PLISQL_EXPR,
+													  true, true,
+													  NULL, &endtoken, &yylval, &yylloc, yyscanner);
 
-						new = palloc_object(PLiSQL_stmt_dynexecute);
+						new = palloc0_object(PLiSQL_stmt_dynexecute);
 						new->cmd_type = PLISQL_STMT_DYNEXECUTE;
 						new->lineno = plisql_location_to_lineno(@1, yyscanner);
 						new->stmtid = ++plisql_curr_compile->nstatements;
@@ -3144,15 +3161,36 @@ stmt_dynexecute : K_EXECUTE
 						 */
 						for (;;)
 						{
+							if (immediate && !new->returning &&
+								token_is_word(endtoken, &yylval, "returning"))
+							{
+								new->returning = true;
+								endtoken = yylex(&yylval, &yylloc, yyscanner);
+								if (endtoken != K_INTO &&
+									!token_is_word(endtoken, &yylval, "bulk"))
+									yyerror(&yylloc, NULL, yyscanner,  "syntax error");
+							}
+
 							if (endtoken == K_INTO)
 							{
-								if (new->into)			/* multiple INTO */
+								if (new->into || new->bulk_targets)	/* multiple INTO */
 									yyerror(&yylloc, NULL, yyscanner,  "syntax error");
 								new->into = true;
 								read_into_target(&new->target, &new->strict, &yylval, &yylloc, yyscanner);
 								/* Oracle raises NO_DATA_FOUND or TOO_MANY_ROWS */
-								if (immediate)
+								if (immediate && !new->returning)
 									new->strict = true;
+								endtoken = yylex(&yylval, &yylloc, yyscanner);
+							}
+							else if (token_is_word(endtoken, &yylval, "bulk"))
+							{
+								if (new->into || new->bulk_targets)
+									yyerror(&yylloc, NULL, yyscanner,  "syntax error");
+								endtoken = yylex(&yylval, &yylloc, yyscanner);
+								if (!token_is_word(endtoken, &yylval, "collect") ||
+									yylex(&yylval, &yylloc, yyscanner) != K_INTO)
+									yyerror(&yylloc, NULL, yyscanner,  "syntax error");
+								new->bulk_targets = read_bulk_targets(&yylval, &yylloc, yyscanner);
 								endtoken = yylex(&yylval, &yylloc, yyscanner);
 							}
 							else if (endtoken == K_USING)
@@ -3171,11 +3209,12 @@ stmt_dynexecute : K_EXECUTE
 											outvarnos = lappend_int(outvarnos, varno);
 										new->parammodes = lappend_int(new->parammodes, mode);
 									}
-									expr = read_sql_construct(',', ';', K_INTO,
-															  ", or ; or INTO",
-															  RAW_PARSE_PLISQL_EXPR,
-															  true, true,
-															  NULL, &endtoken, &yylval, &yylloc, yyscanner);
+									expr = read_sql_construct_ext(',', ';', K_INTO,
+																  is_dynexecute_end,
+																  ", or ; or INTO",
+																  RAW_PARSE_PLISQL_EXPR,
+																  true, true,
+																  NULL, &endtoken, &yylval, &yylloc, yyscanner);
 									new->params = lappend(new->params, expr);
 								} while (endtoken == ',');
 							}
@@ -3315,6 +3354,36 @@ stmt_fetch		: K_FETCH opt_fetch_direction cursor_variable K_INTO
 
 						fetch->lineno = plisql_location_to_lineno(@1, yyscanner);
 						fetch->target	= target;
+						fetch->curvar	= $3->dno;
+						fetch->is_move	= false;
+
+						$$ = (PLiSQL_stmt *)fetch;
+					}
+				| K_FETCH opt_fetch_direction cursor_variable T_WORD T_WORD K_INTO
+					{
+						PLiSQL_stmt_fetch *fetch = $2;
+						YYSTYPE		bulk = {.word = $4};
+						YYSTYPE		collect = {.word = $5};
+						int			tok;
+
+						if (!token_is_word(T_WORD, &bulk, "bulk") ||
+							!token_is_word(T_WORD, &collect, "collect"))
+							yyerror(&@4, NULL, yyscanner, "syntax error");
+						if (fetch->direction != FETCH_FORWARD ||
+							fetch->how_many != 1 || fetch->expr != NULL)
+							ereport(ERROR,
+									(errcode(ERRCODE_SYNTAX_ERROR),
+									 errmsg("FETCH ... BULK COLLECT INTO cannot have a direction"),
+									 parser_errposition(@1)));
+
+						fetch->bulk_targets = read_bulk_targets(&yylval, &yylloc, yyscanner);
+						tok = yylex(&yylval, &yylloc, yyscanner);
+						if (token_is_word(tok, &yylval, "limit"))
+							fetch->expr = read_sql_expression(';', ";", &yylval, &yylloc, yyscanner);
+						else if (tok != ';')
+							yyerror(&yylloc, NULL, yyscanner,  "syntax error");
+
+						fetch->lineno = plisql_location_to_lineno(@1, yyscanner);
 						fetch->curvar	= $3->dno;
 						fetch->is_move	= false;
 
@@ -4075,6 +4144,74 @@ mark_expr_as_assignment_source(PLiSQL_expr *expr, PLiSQL_datum *target)
 	}
 }
 
+/*
+ * Is the token the given unquoted word?  For words of the PL/iSQL syntax that
+ * are not keywords.
+ */
+static bool
+token_is_word(int tok, YYSTYPE *lval, const char *word)
+{
+	if (tok == T_WORD)
+		return !lval->word.quoted && strcmp(lval->word.ident, word) == 0;
+	return tok_is_keyword(tok, lval, -1, word);
+}
+
+/*
+ * Does the token start a BULK COLLECT INTO or RETURNING INTO clause, which ends
+ * an expression in EXECUTE?
+ */
+static bool
+is_dynexecute_end(int tok, YYSTYPE *lval, yyscan_t yyscanner)
+{
+	if (token_is_word(tok, lval, "bulk"))
+		return plisql_peek_is_word("collect", yyscanner);
+	if (token_is_word(tok, lval, "returning"))
+		return plisql_peek(yyscanner) == K_INTO ||
+			plisql_peek_is_word("bulk", yyscanner);
+	return false;
+}
+
+/*
+ * Read the collections after BULK COLLECT INTO.  Returns a list of their datum
+ * numbers.
+ */
+static List *
+read_bulk_targets(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
+{
+	List	   *targets = NIL;
+	int			tok;
+
+	do
+	{
+		PLiSQL_var *var;
+
+		tok = yylex(yylvalp, yyllocp, yyscanner);
+		if (tok != T_DATUM)
+			current_token_is_not_variable(tok, yylvalp, yyllocp, yyscanner);
+
+		var = plisql_datum_collection(yylvalp->wdatum.datum);
+		if (var == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("BULK COLLECT INTO target \"%s\" is not a collection variable",
+							NameOfDatum(&yylvalp->wdatum)),
+					 parser_errposition(*yyllocp)));
+		if (var->datatype->tbltype->tbl_kind == PLISQL_TBL_ASSOC_STRING)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("cannot BULK COLLECT into associative array \"%s\" indexed by strings",
+							NameOfDatum(&yylvalp->wdatum)),
+					 parser_errposition(*yyllocp)));
+		check_assignable(yylvalp->wdatum.datum, *yyllocp, yyscanner);
+		targets = lappend_int(targets, yylvalp->wdatum.datum->dno);
+
+		tok = yylex(yylvalp, yyllocp, yyscanner);
+	} while (tok == ',');
+	plisql_push_back_token(tok, yylvalp, yyllocp, yyscanner);
+
+	return targets;
+}
+
 /* Convenience routine to read an expression with one possible terminator */
 static PLiSQL_expr *
 read_sql_expression(int until, const char *expected, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
@@ -4157,6 +4294,30 @@ read_sql_construct(int until,
 				   YYSTYPE *yylvalp, YYLTYPE *yyllocp,
 				   yyscan_t yyscanner)
 {
+	return read_sql_construct_ext(until, until2, until3, NULL, expected,
+								  parsemode, isexpression, valid_sql,
+								  startloc, endtoken,
+								  yylvalp, yyllocp, yyscanner);
+}
+
+/*
+ * The same with an additional function that recognizes the end of the
+ * construct, for terminators that are not PL/iSQL keywords.
+ */
+static PLiSQL_expr *
+read_sql_construct_ext(int until,
+					   int until2,
+					   int until3,
+					   bool (*is_end) (int tok, YYSTYPE *lval, yyscan_t yyscanner),
+					   const char *expected,
+					   RawParseMode parsemode,
+					   bool isexpression,
+					   bool valid_sql,
+					   int *startloc,
+					   int *endtoken,
+					   YYSTYPE *yylvalp, YYLTYPE *yyllocp,
+					   yyscan_t yyscanner)
+{
 	int			tok;
 	StringInfoData ds;
 	StringInfoData rewritten = {0};
@@ -4187,6 +4348,8 @@ read_sql_construct(int until,
 		if (tok == until2 && parenlevel == 0)
 			break;
 		if (tok == until3 && parenlevel == 0)
+			break;
+		if (is_end != NULL && parenlevel == 0 && is_end(tok, yylvalp, yyscanner))
 			break;
 		if (tok == '(' || tok == '[')
 			parenlevel++;
@@ -4616,6 +4779,8 @@ make_execsql_stmt(int firsttoken, int location, PLword *word, YYSTYPE *yylvalp, 
 	int					prev_tok;
 	bool				have_into = false;
 	bool				have_strict = false;
+	List	   *bulk_targets = NIL;
+	int			bulk_loc = -1;	/* start of "BULK COLLECT" before this token */
 	int					into_start_loc = -1;
 	int					into_end_loc = -1;
 	int			paren_depth = 0;
@@ -4727,9 +4892,22 @@ make_execsql_stmt(int firsttoken, int location, PLword *word, YYSTYPE *yylvalp, 
 			have_into = true;
 			into_start_loc = *yyllocp;
 			plisql_IdentifierLookup = IDENTIFIER_LOOKUP_NORMAL;
-			read_into_target(&target, &have_strict, yylvalp, yyllocp, yyscanner);
+			if (bulk_loc >= 0)
+			{
+				into_start_loc = bulk_loc;
+				bulk_targets = read_bulk_targets(yylvalp, yyllocp, yyscanner);
+			}
+			else
+				read_into_target(&target, &have_strict, yylvalp, yyllocp, yyscanner);
 			plisql_IdentifierLookup = IDENTIFIER_LOOKUP_EXPR;
 		}
+
+		/* remember where BULK COLLECT starts until the token after it */
+		if (token_is_word(tok, yylvalp, "bulk") &&
+			plisql_peek_is_word("collect", yyscanner))
+			bulk_loc = *yyllocp;
+		else if (!token_is_word(tok, yylvalp, "collect"))
+			bulk_loc = -1;
 	}
 
 	plisql_IdentifierLookup = save_IdentifierLookup;
@@ -4762,7 +4940,8 @@ make_execsql_stmt(int firsttoken, int location, PLword *word, YYSTYPE *yylvalp, 
 	execsql->lineno  = plisql_location_to_lineno(location, yyscanner);
 	execsql->stmtid  = ++plisql_curr_compile->nstatements;
 	execsql->sqlstmt = expr;
-	execsql->into	 = have_into;
+	execsql->into	 = have_into && bulk_targets == NIL;
+	execsql->bulk_targets = bulk_targets;
 	execsql->strict	 = have_strict;
 	execsql->target	 = target;
 

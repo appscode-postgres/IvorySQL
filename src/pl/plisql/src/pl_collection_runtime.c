@@ -39,6 +39,7 @@
 
 #include "postgres.h"
 
+#include "access/detoast.h"
 #include "common/int.h"
 #include "lib/stringinfo.h"
 #include "utils/array.h"
@@ -309,6 +310,30 @@ coll_invalidate_flat(PLiSQL_expanded_collection *coll)
 }
 
 /*
+ * Copy an element value into the collection.  A value that is stored out of
+ * line in a table has to be fetched: the collection can outlive the row, as
+ * the variables of a package outlive the transaction.
+ */
+static Datum
+coll_copy_value(PLiSQL_expanded_collection *coll, Datum value)
+{
+	MemoryContext oldcxt = MemoryContextSwitchTo(coll->ec_context);
+
+	if (coll->meta.elmlen == -1 &&
+		VARATT_IS_EXTERNAL_NON_EXPANDED(DatumGetPointer(value)))
+		value = PointerGetDatum(detoast_external_attr((struct varlena *)
+													  DatumGetPointer(value)));
+	else
+	{
+		/* datumCopy() already short-circuits the pass-by-value case */
+		value = datumCopy(value, coll->meta.elmbyval, coll->meta.elmlen);
+	}
+	MemoryContextSwitchTo(oldcxt);
+
+	return value;
+}
+
+/*
  * Store value at position pos, copying a pass-by-reference datum into
  * ec_context so the object owns every element it holds.
  */
@@ -323,12 +348,7 @@ coll_store_value(PLiSQL_expanded_collection *coll, int pos,
 	}
 	else
 	{
-		/* datumCopy() already short-circuits the pass-by-value case */
-		MemoryContext oldcxt = MemoryContextSwitchTo(coll->ec_context);
-
-		coll->entries[pos].value = datumCopy(value, coll->meta.elmbyval,
-											 coll->meta.elmlen);
-		MemoryContextSwitchTo(oldcxt);
+		coll->entries[pos].value = coll_copy_value(coll, value);
 		coll->entries[pos].isnull = false;
 	}
 }
@@ -1321,13 +1341,7 @@ plisql_collection_set_key(PLiSQL_expanded_collection *coll,
 	 * harmless: it belongs to ec_context and dies with the object.)
 	 */
 	if (!isnull)
-	{
-		/* datumCopy() already short-circuits the pass-by-value case */
-		MemoryContext oldcxt = MemoryContextSwitchTo(coll->ec_context);
-
-		value = datumCopy(value, coll->meta.elmbyval, coll->meta.elmlen);
-		MemoryContextSwitchTo(oldcxt);
-	}
+		value = coll_copy_value(coll, value);
 
 	if (!found)
 	{
@@ -1360,6 +1374,27 @@ plisql_collection_set_key(PLiSQL_expanded_collection *coll,
 	}
 
 	coll_invalidate_flat(coll);
+}
+
+/*
+ * Add an element after the last one.
+ */
+void
+plisql_collection_append(PLiSQL_expanded_collection *coll, Datum value,
+						 bool isnull)
+{
+	int32		last = coll->ec_maxindex;
+
+	Assert(coll->meta.tbl_kind != PLISQL_TBL_ASSOC_STRING);
+
+	if (coll->meta.tbl_kind == PLISQL_TBL_ASSOC_INT)
+		last = coll->nentries > 0 ? coll->entries[coll->nentries - 1].index : 0;
+	if (last == PLISQL_COLL_MAX_INDEX)
+		ereport(ERROR,
+				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				 errmsg("collection is too large")));
+
+	plisql_collection_set(coll, last + 1, value, isnull);
 }
 
 bool

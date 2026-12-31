@@ -653,6 +653,62 @@ plisql_peek_is_word(const char *word, yyscan_t yyscanner)
 }
 
 /*
+ * plisql_strip_returning_into
+ *		Remove "INTO :1, ..." from a RETURNING clause at the end of an SQL
+ *		statement
+ *
+ * In Oracle, a dynamic statement names bind variables for what it returns, and
+ * the RETURNING INTO clause of EXECUTE IMMEDIATE supplies the targets.  The
+ * names are not significant.  Returns the string itself if there is no such
+ * clause.
+ */
+char *
+plisql_strip_returning_into(const char *str)
+{
+	ora_core_yy_extra_type extra;
+	ora_core_yyscan_t scanner;
+	ora_core_YYSTYPE lval;
+	YYLTYPE		lloc = 0;
+	char	   *result = NULL;
+	int			depth = 0;
+	int			into = -1;
+	bool		in_returning = false;
+	int			tok;
+
+	scanner = ora_scanner_init(str, &extra, &ReservedPLKeywords,
+							   ReservedPLKeywordTokens);
+	while ((tok = ora_core_yylex(&lval, &lloc, scanner)) != 0 && tok != ';')
+	{
+		if (into >= 0)
+		{
+			/* only a list of bind variables can follow INTO */
+			if (tok != ORAPARAM && tok != PARAM && tok != ',')
+				into = -1;
+		}
+		else if (tok == '(')
+			depth++;
+		else if (tok == ')')
+			depth--;
+		else if (depth == 0 && tok == IDENT &&
+				 strcmp(lval.str, "returning") == 0)
+			in_returning = true;
+		else if (depth == 0 && tok == K_INTO && in_returning)
+			into = lloc;
+	}
+	if (into >= 0)
+	{
+		result = pstrdup(str);
+		if (tok == 0)
+			result[into] = '\0';
+		else
+			memset(result + into, ' ', lloc - into);
+	}
+	ora_scanner_finish(scanner);
+
+	return result ? result : (char *) str;
+}
+
+/*
  * Peek two tokens ahead in the input stream. The first token and its
  * location in the query are returned in *tok1_p and *tok1_loc, second token
  * and its location in *tok2_p and *tok2_loc.

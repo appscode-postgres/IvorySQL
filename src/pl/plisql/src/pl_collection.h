@@ -607,6 +607,10 @@ extern Datum plisql_collection_get(PLiSQL_expanded_collection *coll,
 extern void plisql_collection_set(PLiSQL_expanded_collection *coll,
 								  int32 idx, Datum value, bool isnull);
 
+/* Add an element after the last one */
+extern void plisql_collection_append(PLiSQL_expanded_collection *coll,
+									 Datum value, bool isnull);
+
 /* EXISTS(i): present-or-not.  Never raises -- not on an invalid subscript,
  * not on an atomically NULL collection. */
 extern bool plisql_collection_exists(PLiSQL_expanded_collection *coll,
