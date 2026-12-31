@@ -61,6 +61,7 @@
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
+#include "utils/ora_errnum.h"
 #include "utils/typcache.h"
 #include "parser/parse_param.h"
 
@@ -2753,7 +2754,7 @@ coerce_to_coll_record_elem(PLiSQL_execstate * estate, Datum value,
 static int
 exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 {
-	PLiSQL_var *var = (PLiSQL_var *) estate->datums[stmt->varno];
+	PLiSQL_var *var = (PLiSQL_var *) plisql_get_datum(estate, estate->datums[stmt->varno]);
 	PLiSQL_coll_meta meta;
 	int32		idx;
 	Datum		value;
@@ -2771,6 +2772,7 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 		ereport(ERROR,
 				(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
 				 errmsg("collection subscript must not be null")));
+	exec_eval_cleanup(estate);
 
 	value = exec_eval_expr(estate, stmt->val, &isnull, &valtype, &valtypmod);
 
@@ -2845,46 +2847,18 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 
 	/*
 	 * A nested table or VARRAY cannot be grown by assigning to a subscript it
-	 * does not have -- Oracle raises ORA-06533 and requires EXTEND first.
-	 *
-	 * This tightens the previous behavior, which let "t(5) := 500" on a
-	 * three-element collection silently pad the array out with NULLs.  That
-	 * was an artifact of the dense array representation rather than a
-	 * decision, and keeping it now would be worse than it was then: over
-	 * sparse storage it creates a genuine hole at 4, which the still
-	 * array-backed EXTEND/TRIM adapters would later densify away, silently
-	 * renumbering every subscript after it.  Refusing is both what Oracle
-	 * does and the only answer here that cannot quietly corrupt subscripts.
-	 *
-	 * The runtime's set() keeps its ability to create an entry at any valid
-	 * subscript -- that is the general facility, and associative arrays will
-	 * need it.  The restriction belongs to this collection kind, so it lives
-	 * here.
+	 * does not have; that takes EXTEND.  A deleted element keeps its place,
+	 * though, and assigning to it brings it back.
 	 */
-	if (!plisql_collection_exists(var->collection, idx))
-	{
-		/*
-		 * A deleted slot and a never-allocated one are both absent, but they
-		 * call for different advice.  EXTEND appends after the collection's
-		 * allocated range -- deleted elements included -- so it can never
-		 * make a deleted subscript assignable again; suggesting it there
-		 * would send the reader after something that cannot work.
-		 */
-		if (plisql_collection_was_deleted(var->collection, idx))
-			ereport(ERROR,
-					(errcode(ERRCODE_ARRAY_SUBSCRIPT_ERROR),
-					 errmsg("cannot assign to deleted element %d of collection \"%s\"",
-							idx, var->refname),
-					 errdetail("The element at that subscript was removed by DELETE and its subscript cannot be reused.")));
-
+	if (!plisql_collection_exists(var->collection, idx) &&
+		!plisql_collection_was_deleted(var->collection, idx))
 		ereport(ERROR,
-				(errcode(ERRCODE_ARRAY_SUBSCRIPT_ERROR),
+				(errcode(ERRCODE_SUBSCRIPT_BEYOND_COUNT),
 				 errmsg("subscript %d is beyond the count of collection \"%s\"",
 						idx, var->refname),
 				 errdetail("The collection has %d element(s).",
 						   plisql_collection_count(var->collection)),
 				 errhint("Use EXTEND to add elements before assigning to them.")));
-	}
 
 	if (elemdesc != NULL)
 	{
@@ -2959,9 +2933,13 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 static int
 exec_stmt_coll_method(PLiSQL_execstate * estate, PLiSQL_stmt_coll_method * stmt)
 {
-	PLiSQL_var *var = (PLiSQL_var *) estate->datums[stmt->varno];
+	PLiSQL_var *var = (PLiSQL_var *) plisql_get_datum(estate, estate->datums[stmt->varno]);
+	bool		is_delete = (stmt->method != PLISQL_COLL_METHOD_EXTEND &&
+							 stmt->method != PLISQL_COLL_METHOD_TRIM);
 	int32		n = 1;
-	bool		isnull;
+	int32		n2 = 0;
+	bool		isnull = false;
+	bool		isnull2 = false;
 
 	Assert(var->dtype == PLISQL_DTYPE_VAR || var->dtype == PLISQL_DTYPE_PROMISE);
 	Assert(var->datatype->tbltype != NULL);
@@ -2969,30 +2947,42 @@ exec_stmt_coll_method(PLiSQL_execstate * estate, PLiSQL_stmt_coll_method * stmt)
 	if (stmt->arg != NULL)
 	{
 		n = exec_eval_integer(estate, stmt->arg, &isnull);
+		exec_eval_cleanup(estate);
+	}
+	if (stmt->arg2 != NULL)
+	{
+		n2 = exec_eval_integer(estate, stmt->arg2, &isnull2);
+		exec_eval_cleanup(estate);
+	}
+
+	if (isnull || isnull2)
+	{
+		plisql_collection_check_initialized(var->collection,
+											is_delete ? "DELETE" :
+											stmt->method == PLISQL_COLL_METHOD_EXTEND ?
+											"EXTEND" : "TRIM");
+
+		/* Oracle defines DELETE with a null subscript to do nothing */
+		if (is_delete)
+			return PLISQL_RC_OK;
 		if (isnull)
-		{
-			/*
-			 * Oracle spells these differently -- a count for EXTEND/TRIM, a
-			 * subscript for DELETE -- and the message says which, because
-			 * "count must not be null" against a DELETE(i) would send the
-			 * reader looking for the wrong thing.
-			 */
-			if (stmt->method == PLISQL_COLL_METHOD_DELETE_AT)
-				ereport(ERROR,
-						(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
-						 errmsg("DELETE index must not be null")));
 			ereport(ERROR,
 					(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
 					 errmsg("%s count must not be null",
 							stmt->method == PLISQL_COLL_METHOD_EXTEND ?
 							"EXTEND" : "TRIM")));
-		}
+		ereport(ERROR,
+				(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+				 errmsg("collection subscript must not be null")));
 	}
 
 	switch (stmt->method)
 	{
 		case PLISQL_COLL_METHOD_EXTEND:
-			plisql_collection_extend(var->collection, n);
+			if (stmt->arg2 != NULL)
+				plisql_collection_extend_copy(var->collection, n, n2);
+			else
+				plisql_collection_extend(var->collection, n);
 			break;
 		case PLISQL_COLL_METHOD_TRIM:
 			plisql_collection_trim(var->collection, n);
@@ -3003,12 +2993,13 @@ exec_stmt_coll_method(PLiSQL_execstate * estate, PLiSQL_stmt_coll_method * stmt)
 		case PLISQL_COLL_METHOD_DELETE_AT:
 			plisql_collection_delete(var->collection, n);
 			break;
+		case PLISQL_COLL_METHOD_DELETE_RANGE:
+			plisql_collection_delete_range(var->collection, n, n2);
+			break;
 	}
 
 	/* See exec_stmt_coll_assign(): the elem[] cache is refreshed on demand. */
 	var->collection_flat_valid = false;
-
-	exec_eval_cleanup(estate);
 
 	return PLISQL_RC_OK;
 }
@@ -3023,8 +3014,8 @@ exec_stmt_coll_method(PLiSQL_execstate * estate, PLiSQL_stmt_coll_method * stmt)
 static int
 exec_stmt_coll_copy(PLiSQL_execstate * estate, PLiSQL_stmt_coll_copy * stmt)
 {
-	PLiSQL_var *target = (PLiSQL_var *) estate->datums[stmt->varno];
-	PLiSQL_var *src = (PLiSQL_var *) estate->datums[stmt->srcvarno];
+	PLiSQL_var *target = (PLiSQL_var *) plisql_get_datum(estate, estate->datums[stmt->varno]);
+	PLiSQL_var *src = (PLiSQL_var *) plisql_get_datum(estate, estate->datums[stmt->srcvarno]);
 	PLiSQL_expanded_collection *coll;
 
 	Assert(target->datatype->tbltype != NULL);
@@ -3250,6 +3241,7 @@ make_callstmt_target(PLiSQL_execstate * estate, PLiSQL_expr * expr)
 	row->refname = "(unnamed row)";
 	row->lineno = -1;
 	row->varnos = palloc_array(int, numargs);
+	row->is_call_args = true;
 
 	MemoryContextSwitchTo(get_eval_mcontext(estate));
 
@@ -9532,6 +9524,11 @@ exec_move_row_from_fields(PLiSQL_execstate * estate,
 									   "extra_warnings"),
 							 errhint("Make sure the query returns the exact list of columns.")));
 			}
+
+			/* only a call hands over the holes of a sparse collection */
+			if (!isnull && !row->is_call_args && type_is_array(valtype) &&
+				plisql_datum_collection((PLiSQL_datum *) var) != NULL)
+				value = plisql_collection_array_densify(value);
 
 			exec_assign_value(estate, (PLiSQL_datum *) var,
 							  value, isnull, valtype, valtypmod);

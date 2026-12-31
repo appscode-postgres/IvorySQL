@@ -43,7 +43,9 @@
  *	   plisql routine to another, package variables and cached function
  *	   state.  These MUST preserve holes.  A DELETE(2) followed by passing
  *	   the collection to another plisql function must not silently densify
- *	   it.  Use plisql_collection_get_expanded().
+ *	   it.  Use plisql_collection_get_expanded(), or, where the value has to
+ *	   have the declared type elem[], plisql_collection_flatten_sql(), whose
+ *	   result carries the subscripts of a sparse collection.
  *
  *	2. The SQL datum boundary -- assignment to a column, an argument to an
  *	   ordinary SQL function, a value crossing into generic executor code.
@@ -156,6 +158,14 @@
  */
 #include "utils/array.h"
 #include "utils/expandeddatum.h"
+
+/*
+ * SQLSTATEs of Oracle's predefined collection exceptions.  These need
+ * utils/ora_errnum.h.
+ */
+#define ERRCODE_COLLECTION_IS_NULL	errnum_to_oracle_class_sqlstate(-6531)
+#define ERRCODE_SUBSCRIPT_OUTSIDE_LIMIT errnum_to_oracle_class_sqlstate(-6532)
+#define ERRCODE_SUBSCRIPT_BEYOND_COUNT	errnum_to_oracle_class_sqlstate(-6533)
 
 /* Highest legal nested-table subscript, per Oracle */
 #define PLISQL_COLL_MAX_INDEX	2147483647
@@ -448,14 +458,21 @@ extern Datum plisql_collection_get_expanded(PLiSQL_expanded_collection *coll,
 											bool *isnull);
 
 /*
- * SQL datum boundary: densify to a flat, contiguous, 1-based elem[] and hand
- * back that varlena.  Holes are dropped and the remaining elements
- * renumbered, per the documented compatibility behavior.  Sets *isnull when
+ * The collection as a flat, contiguous, 1-based elem[].  Holes are dropped
+ * and the remaining elements renumbered, as far as anyone else can see; but
+ * the subscripts of a sparse collection go along, hidden from array code, so
+ * that plisql_collection_from_datum() restores the holes when the value is
+ * an argument or result passed between routines.  Sets *isnull when
  * coll is NULL; an initialized but empty collection flattens to an empty
  * array, which is exactly the distinction this preserves.
  */
 extern Datum plisql_collection_flatten_sql(PLiSQL_expanded_collection *coll,
 										   bool *isnull);
+
+/*
+ * Strip such hidden subscripts, for a value that came out of a query.
+ */
+extern Datum plisql_collection_array_densify(Datum value);
 
 /*
  * Read-only expanded pointer, for handing a collection to an expression that
@@ -557,13 +574,11 @@ extern Datum plisql_collection_get(PLiSQL_expanded_collection *coll,
  *
  * Deliberately permissive: assigning to a subscript that is not currently
  * present INSERTS it, including one beyond LAST and one whose element was
- * DELETEd.  That is the general facility; an associative array will need it.
+ * DELETEd.
  *
- * A nested table and a VARRAY permit neither.  Oracle raises ORA-06533 for a
- * subscript beyond the count and does not let a DELETEd subscript be reused,
- * and exec_stmt_coll_assign() enforces both before calling this -- which is
- * also where the two are told apart, since only the collection's high-water
- * mark distinguishes a deleted subscript from one never allocated.
+ * A nested table and a VARRAY permit only the latter: Oracle raises ORA-06533
+ * for a subscript beyond the allocated range, which exec_stmt_coll_assign()
+ * enforces before calling this.
  */
 extern void plisql_collection_set(PLiSQL_expanded_collection *coll,
 								  int32 idx, Datum value, bool isnull);
@@ -576,6 +591,10 @@ extern bool plisql_collection_exists(PLiSQL_expanded_collection *coll,
 /* DELETE(i): remove one index, leaving a hole.  No-op if already absent. */
 extern void plisql_collection_delete(PLiSQL_expanded_collection *coll,
 									 int32 idx);
+
+/* DELETE(m, n): remove a range of indexes */
+extern void plisql_collection_delete_range(PLiSQL_expanded_collection *coll,
+										   int32 first, int32 last);
 
 /* DELETE: remove every element */
 extern void plisql_collection_delete_all(PLiSQL_expanded_collection *coll);
@@ -608,6 +627,10 @@ extern bool plisql_collection_prior(PLiSQL_expanded_collection *coll,
  */
 extern void plisql_collection_extend(PLiSQL_expanded_collection *coll,
 									 int32 n);
+
+/* EXTEND(n, i): append n copies of element i */
+extern void plisql_collection_extend_copy(PLiSQL_expanded_collection *coll,
+										  int32 n, int32 idx);
 
 /*
  * TRIM(n): lower ec_maxindex by n and drop any PRESENT entries that fall

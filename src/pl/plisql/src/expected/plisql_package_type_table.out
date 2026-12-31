@@ -548,8 +548,6 @@ BEGIN
     t.delete(NULL);
 END;
 $$;
-ERROR:  DELETE index must not be null
-CONTEXT:  PL/iSQL function inline_code_block line 6 at collection method
 -- .EXTEND on a VARRAY enforces the declared limit
 DO $$
 DECLARE
@@ -974,8 +972,6 @@ BEGIN
     t.delete(NULL);
 END;
 $$;
-ERROR:  DELETE index must not be null
-CONTEXT:  PL/iSQL function inline_code_block line 6 at collection method
 -- .EXTEND on a VARRAY enforces the declared limit
 DO $$
 DECLARE
@@ -1491,9 +1487,9 @@ BEGIN
     t := ;
 END;
 $$;
-ERROR:  assignment source returned 0 columns
-CONTEXT:  PL/iSQL assignment "t := "
-PL/iSQL function inline_code_block line 6 at assignment
+ERROR:  missing expression at or near ";"
+LINE 6:     t := ;
+                 ^
 -- coll(i) has no named parameter to address by name; named-argument syntax
 -- must fall through to ordinary function resolution and fail cleanly rather
 -- than being redirected into a helper whose signature knows nothing about it
@@ -2058,10 +2054,7 @@ BEGIN
 END;
 $$;
 NOTICE:  extend after boundary delete: count=3 exists(3)=f exists(4)=t next(2)=4
--- Assigning into a hole is refused, and distinguishably from a subscript
--- that is merely beyond the count: EXTEND appends after the allocated
--- range, deleted elements included, so it can never make a deleted
--- subscript assignable again and must not be suggested here.
+-- Assigning to a deleted element restores it: DELETE(i) keeps its place.
 DO $$
 DECLARE
     TYPE num_tab IS TABLE OF NUMBER;
@@ -2069,13 +2062,11 @@ DECLARE
 BEGIN
     t.delete(2);
     t(2) := 5;
+    RAISE NOTICE 'count=% t(2)=%', t.count, t(2);
 END;
 $$;
-ERROR:  cannot assign to deleted element 2 of collection "t"
-DETAIL:  The element at that subscript was removed by DELETE and its subscript cannot be reused.
-CONTEXT:  PL/iSQL function inline_code_block line 7 at collection element assignment
--- the interior hole is refused above; a subscript past the end still gets
--- the EXTEND advice, because there it does work
+NOTICE:  count=3 t(2)=5
+-- a subscript past the end needs EXTEND
 DO $$
 DECLARE
     TYPE num_tab IS TABLE OF NUMBER;
@@ -2103,8 +2094,8 @@ BEGIN
 END;
 $$;
 NOTICE:  count=3 exists(2)=f t(4)=44 next(1)=3
--- a deleted LAST element is likewise not reusable, which is the case the
--- surviving entries alone could not tell from "beyond the count"
+-- the same with the last element, which the surviving entries alone could not
+-- tell from one beyond the count
 DO $$
 DECLARE
     TYPE num_tab IS TABLE OF NUMBER;
@@ -2112,11 +2103,10 @@ DECLARE
 BEGIN
     t.delete(3);
     t(3) := 5;
+    RAISE NOTICE 'count=% t(3)=%', t.count, t(3);
 END;
 $$;
-ERROR:  cannot assign to deleted element 3 of collection "t"
-DETAIL:  The element at that subscript was removed by DELETE and its subscript cannot be reused.
-CONTEXT:  PL/iSQL function inline_code_block line 7 at collection element assignment
+NOTICE:  count=3 t(3)=5
 -- DELETE(i) of an index that is not present is a no-op, including one
 -- already deleted
 DO $$

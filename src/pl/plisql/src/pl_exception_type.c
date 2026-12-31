@@ -46,6 +46,7 @@ static const OraErrnumMap ora_errnum_map[] = {
 	{-6502, ERRCODE_NUMERIC_VALUE_OUT_OF_RANGE},	/* VALUE_ERROR */
 	{-6502, ERRCODE_STRING_DATA_RIGHT_TRUNCATION},
 	{-6502, ERRCODE_INVALID_TEXT_REPRESENTATION},
+	{-6502, ERRCODE_NULL_VALUE_NOT_ALLOWED},
 	{-1722, ERRCODE_INVALID_TEXT_REPRESENTATION},	/* INVALID_NUMBER */
 	{-6511, ERRCODE_DUPLICATE_CURSOR},	/* CURSOR_ALREADY_OPEN */
 	{-6592, ERRCODE_CASE_NOT_FOUND},	/* CASE_NOT_FOUND */
@@ -221,12 +222,15 @@ plisql_predefined_exception_errnum(const char *name)
 		const char *name;
 		int			errnum;
 	}			predefined[] = {
+		{"collection_is_null", -6531},
 		{"cursor_already_open", -6511},
 		{"dup_val_on_index", -1},
 		{"invalid_cursor", -1001},
 		{"invalid_number", -1722},
 		{"program_error", -6501},
 		{"storage_error", -6500},
+		{"subscript_beyond_count", -6533},
+		{"subscript_outside_limit", -6532},
 		{"value_error", -6502},
 		{"zero_divide", -1476}
 	};

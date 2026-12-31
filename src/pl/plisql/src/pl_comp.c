@@ -1812,6 +1812,75 @@ plisql_param_ref(ParseState *pstate, ParamRef *pref)
 }
 
 /*
+ * plisql_datum_collection
+ *		The collection variable that a datum is or, for a reference to a
+ *		variable of another package, stands for; NULL for any other datum
+ */
+PLiSQL_var *
+plisql_datum_collection(PLiSQL_datum * datum)
+{
+	PLiSQL_var *var;
+
+	if (datum->dtype == PLISQL_DTYPE_PACKAGE_DATUM)
+		datum = ((PLiSQL_pkg_datum *) datum)->pkgvar;
+	if (datum->dtype != PLISQL_DTYPE_VAR)
+		return NULL;
+
+	var = (PLiSQL_var *) datum;
+	return (var->datatype != NULL && var->datatype->tbltype != NULL) ? var : NULL;
+}
+
+/*
+ * plisql_lookup_collection
+ *		Find the collection variable called name1 or, if name2 is given,
+ *		name1.name2, where name1 is a block label or a package
+ *
+ * Returns NULL if the name means something else.  The variable's datum number
+ * is stored in *dno; for a variable of another package that is the datum
+ * number of the reference to it.
+ */
+PLiSQL_var *
+plisql_lookup_collection(PLiSQL_nsitem * ns, PLiSQL_datum * *datums,
+						 const char *name1, const char *name2, int *dno)
+{
+	PLiSQL_nsitem *nse;
+	int			nnames;
+
+	nse = plisql_ns_lookup(ns, false, name1, name2, NULL, &nnames);
+	if (nse == NULL && name2 != NULL)
+	{
+		char	   *refname = psprintf("%s.%s", name1, name2);
+
+		nse = plisql_ns_lookup(ns, false, refname, NULL, NULL, NULL);
+		pfree(refname);
+		nnames = 2;
+	}
+
+	if (nse == NULL || nse->itemtype != PLISQL_NSTYPE_VAR ||
+		nnames != (name2 ? 2 : 1))
+		return NULL;
+
+	*dno = nse->itemno;
+	return plisql_datum_collection(datums[nse->itemno]);
+}
+
+bool
+plisql_is_collection_method(const char *name)
+{
+	static const char *const methods[] = {
+		"count", "delete", "exists", "extend", "first", "last", "limit",
+		"next", "prior", "trim"
+	};
+
+	for (int i = 0; i < lengthof(methods); i++)
+	{
+		if (pg_strcasecmp(name, methods[i]) == 0)
+			return true;
+	}
+	return false;
+}
+
+/*
  * Build "plisql_coll_count_internal(coll_param)", the expression behind a
  * declared collection's ".COUNT" pseudo-attribute.
  *
@@ -1836,18 +1905,15 @@ build_coll_count_expr(Node *coll_param, int location)
 }
 
 /*
- * Build "plisql_coll_first_internal(coll_param)" /
- * "plisql_coll_last_internal(coll_param)",
- * the expressions behind a declared collection's ".FIRST" / ".LAST"
- * pseudo-attributes (NULL on an empty collection, matching Oracle).
+ * Build the expression behind a declared collection's ".FIRST", ".LAST" or
+ * ".LIMIT" pseudo-attribute.
  */
 static Node *
-build_coll_bound_expr(Node *coll_param, bool is_first, int location)
+build_coll_bound_expr(Node *coll_param, Oid funcid, int location)
 {
 	FuncExpr   *bound;
 
-	bound = makeFuncExpr(is_first ? F_PLISQL_COLL_FIRST_INTERNAL :
-						 F_PLISQL_COLL_LAST_INTERNAL,
+	bound = makeFuncExpr(funcid,
 						 INT4OID, list_make1(coll_param),
 						 InvalidOid, InvalidOid, COERCE_EXPLICIT_CALL);
 	bound->location = location;
@@ -1983,43 +2049,36 @@ resolve_column_ref(ParseState *pstate, PLiSQL_expr * expr,
 	if (nse == NULL)
 	{
 		/*
-		 * Not resolvable as a block- or package-qualified reference. If
-		 * this is a bare two-part "var.METHOD" reference, and var is a
-		 * declared collection variable ("TYPE ... IS TABLE OF / VARRAY"),
-		 * recognize the argument-less pseudo-attributes COUNT/FIRST/LAST
-		 * here. ".EXISTS(i)" and "coll(i)" are function-call shaped
-		 * (followed by '(') and are handled in plisql_subprocfunc_ref
+		 * Not resolvable as a block- or package-qualified reference.  If the
+		 * last name is an argument-less method of a collection variable,
+		 * recognize it here.  "coll.EXISTS(i)" and "coll(i)" are function
+		 * calls to the parser and are handled in plisql_subprocfunc_ref()
 		 * instead, since a ColumnRef never carries call arguments.
 		 */
-		if (name2 != NULL && name3 == NULL && strcmp(name2, "*") != 0)
+		const char *method = name3 ? name3 : name2;
+		int			dno;
+
+		if (method != NULL && plisql_is_collection_method(method) &&
+			plisql_lookup_collection(expr->ns, estate->datums, name1,
+									 name3 ? name2 : NULL, &dno) != NULL)
 		{
-			PLiSQL_nsitem *varnse;
-			int			varnnames;
+			Oid			funcid = InvalidOid;
 
-			varnse = plisql_ns_lookup(expr->ns, false, name1, NULL, NULL,
-									  &varnnames);
-			/* a VAR entry can name a package datum, which has no datatype */
-			if (varnse != NULL && varnse->itemtype == PLISQL_NSTYPE_VAR &&
-				estate->datums[varnse->itemno]->dtype == PLISQL_DTYPE_VAR)
-			{
-				PLiSQL_var *var = (PLiSQL_var *) estate->datums[varnse->itemno];
+			if (pg_strcasecmp(method, "count") == 0)
+				return build_coll_count_expr(make_datum_param(expr, dno, cref->location,
+															  PLISQL_PARAM_COLLECTION_VALUE),
+											 cref->location);
+			else if (pg_strcasecmp(method, "first") == 0)
+				funcid = F_PLISQL_COLL_FIRST_INTERNAL;
+			else if (pg_strcasecmp(method, "last") == 0)
+				funcid = F_PLISQL_COLL_LAST_INTERNAL;
+			else if (pg_strcasecmp(method, "limit") == 0)
+				funcid = F_PLISQL_COLL_LIMIT_INTERNAL;
 
-				if (var->datatype != NULL && var->datatype->tbltype != NULL)
-				{
-					if (pg_strcasecmp(name2, "COUNT") == 0)
-						return build_coll_count_expr(make_datum_param(expr, varnse->itemno, cref->location,
-																		   PLISQL_PARAM_COLLECTION_VALUE),
-													 cref->location);
-					else if (pg_strcasecmp(name2, "FIRST") == 0)
-						return build_coll_bound_expr(make_datum_param(expr, varnse->itemno, cref->location,
-																		   PLISQL_PARAM_COLLECTION_VALUE),
-													 true, cref->location);
-					else if (pg_strcasecmp(name2, "LAST") == 0)
-						return build_coll_bound_expr(make_datum_param(expr, varnse->itemno, cref->location,
-																		   PLISQL_PARAM_COLLECTION_VALUE),
-													 false, cref->location);
-				}
-			}
+			if (OidIsValid(funcid))
+				return build_coll_bound_expr(make_datum_param(expr, dno, cref->location,
+															  PLISQL_PARAM_COLLECTION_VALUE),
+											 funcid, cref->location);
 		}
 		return NULL;			/* name not known to plisql */
 	}
@@ -2240,8 +2299,7 @@ make_datum_param(PLiSQL_expr * expr, int dno, int location,
 		 * Only a declared collection variable has a collection
 		 * representation to ask for.
 		 */
-		Assert(datum->dtype == PLISQL_DTYPE_VAR &&
-			   ((PLiSQL_var *) datum)->datatype->tbltype != NULL);
+		Assert(plisql_datum_collection(datum) != NULL);
 
 		param->paramtype = PLISQL_COLLECTIONOID;
 		param->paramtypmod = -1;
@@ -2640,6 +2698,26 @@ plisql_parse_tripword(char *paramname, char *word1, char *word2, char *word3,
 			PkgEntry   *entry;
 			size_t		len = strlen(word1) + strlen(word2) + strlen(word3) + 3;
 			char	   *refname = (char *) palloc0(len);
+
+			/*
+			 * pkg.coll.method: make pkg.coll known, and let the caller deal
+			 * with the method.
+			 */
+			if (plisql_is_collection_method(word3))
+			{
+				snprintf(refname, len, "%s.%s", word1, word2);
+				idents = list_make2(makeString(word1), makeString(word2));
+				entry = plisql_parse_package_entry(refname, -1, idents,
+												   true, true);
+				if (entry != NULL && entry->type == PKG_VAR &&
+					plisql_datum_collection((PLiSQL_datum *) entry->value) != NULL)
+				{
+					cword->idents = list_make3(makeString(word1),
+											   makeString(word2),
+											   makeString(word3));
+					return false;
+				}
+			}
 
 			snprintf(refname, len, "%s.%s.%s", word1, word2, word3);
 			idents = list_make3(makeString(word1),
@@ -3637,8 +3715,18 @@ plisql_parse_err_condition(char *condname)
 	}
 
 	if (!prev)
-		prev = plisql_errnum_conditions(plisql_predefined_exception_errnum(condname),
-										condname);
+	{
+		int			errnum = plisql_predefined_exception_errnum(condname);
+
+		prev = plisql_errnum_conditions(errnum, condname);
+		if (!prev && errnum != 0)
+		{
+			/* a number without a PostgreSQL counterpart */
+			prev = palloc0_object(PLiSQL_condition);
+			prev->sqlerrstate = plisql_errnum_to_sqlstate(errnum);
+			prev->condname = condname;
+		}
+	}
 
 	if (!prev)
 		ereport(ERROR,

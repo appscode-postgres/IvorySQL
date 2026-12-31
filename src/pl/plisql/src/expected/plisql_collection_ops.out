@@ -1,0 +1,423 @@
+--
+-- Collection variables: bounds, sparse and uninitialized collections, methods,
+-- predefined exceptions, transfer between routines
+--
+-- every error has the SQLCODE of Oracle
+DECLARE
+  TYPE nt IS TABLE OF number;
+  TYPE va IS VARRAY(3) OF number;
+  u nt;
+  e nt := nt();
+  x nt := nt(10, 20, 30);
+  v va := va(1, 2);
+  n number;
+BEGIN
+  BEGIN n := u.count; EXCEPTION WHEN collection_is_null THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN n := u(1); EXCEPTION WHEN collection_is_null THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN u(1) := 1; EXCEPTION WHEN collection_is_null THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN u.extend; EXCEPTION WHEN collection_is_null THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN u.delete(NULL); EXCEPTION WHEN collection_is_null THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN n := u.limit; EXCEPTION WHEN collection_is_null THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  RAISE NOTICE 'exists on an uninitialized collection: %', u.exists(1);
+  BEGIN n := e(1); EXCEPTION WHEN subscript_beyond_count THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN n := x(4); EXCEPTION WHEN subscript_beyond_count THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN x(4) := 1; EXCEPTION WHEN subscript_beyond_count THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN x.trim(4); EXCEPTION WHEN subscript_beyond_count THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN n := x(0); EXCEPTION WHEN subscript_outside_limit THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN x(-1) := 1; EXCEPTION WHEN subscript_outside_limit THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN n := v(4); EXCEPTION WHEN subscript_outside_limit THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN v.extend(2); EXCEPTION WHEN subscript_outside_limit THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN n := v(3); EXCEPTION WHEN subscript_beyond_count THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN n := x(NULL); EXCEPTION WHEN value_error THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN x(NULL) := 1; EXCEPTION WHEN value_error THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN x.extend(NULL); EXCEPTION WHEN value_error THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  BEGIN v := va(1, 2, 3, 4); EXCEPTION WHEN subscript_outside_limit THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  x.delete(2);
+  BEGIN n := x(2); EXCEPTION WHEN no_data_found THEN RAISE NOTICE '% %', sqlcode, sqlerrm; END;
+  RAISE NOTICE '% elements left', x.count;
+END;
+/
+NOTICE:  -6531 reference to uninitialized collection
+NOTICE:  -6531 reference to uninitialized collection
+NOTICE:  -6531 reference to uninitialized collection
+NOTICE:  -6531 reference to uninitialized collection
+NOTICE:  -6531 reference to uninitialized collection
+NOTICE:  -6531 reference to uninitialized collection
+NOTICE:  exists on an uninitialized collection: f
+NOTICE:  -6533 subscript 1 is outside the current collection bounds
+NOTICE:  -6533 subscript 4 is outside the current collection bounds
+NOTICE:  -6533 subscript 4 is beyond the count of collection "x"
+NOTICE:  -6533 TRIM count 4 exceeds the collection's current size 3
+NOTICE:  -6532 subscript 0 is outside the valid range for a collection
+NOTICE:  -6532 subscript -1 is outside the valid range for a collection
+NOTICE:  -6532 subscript 4 exceeds the declared VARRAY limit 3
+NOTICE:  -6532 VARRAY limit exceeded: declared 3, EXTEND would reach 4
+NOTICE:  -6533 subscript 3 is outside the current collection bounds
+NOTICE:  -6502 collection subscript must not be null
+NOTICE:  -6502 collection subscript must not be null
+NOTICE:  -6502 EXTEND count must not be null
+NOTICE:  -6532 VARRAY limit exceeded: declared 3, constructor called with 4
+NOTICE:  100 no data found at collection subscript 2
+NOTICE:  2 elements left
+-- methods, with all their arguments
+DECLARE
+  TYPE nt IS TABLE OF varchar2(10);
+  TYPE va IS VARRAY(5) OF int;
+  x nt := nt('a', 'b', 'c');
+  v va := va(1, 2);
+  PROCEDURE show(what varchar2) IS
+    i int := x.first;
+    s varchar2(200);
+  BEGIN
+    WHILE i IS NOT NULL LOOP
+      s := s || ' ' || i || '=' || nvl(x(i), 'null');
+      i := x.next(i);
+    END LOOP;
+    RAISE NOTICE '%: count % first % last %:%', what, x.count, x.first, x.last, s;
+  END;
+BEGIN
+  RAISE NOTICE 'limits % %', x.limit, v.limit;
+  x.extend;            show('extend');
+  x.extend(2);         show('extend(2)');
+  x.extend(2, 1);      show('extend(2, 1)');
+  x.extend(0);         show('extend(0)');
+  x.delete(2, 4);      show('delete(2, 4)');
+  x.delete(5, 4);      show('delete(5, 4)');
+  x.delete(NULL);      show('delete(null)');
+  x.delete(1, NULL);   show('delete(1, null)');
+  x.delete(100);       show('delete(100)');
+  x.delete(8);         show('delete(8)');
+  x.extend;            show('extend after deleting the last');
+  x(8) := 'back';      show('assigned to a deleted element');
+  x(2) := x(1);        show('and another one');
+  x.trim(2);           show('trim(2)');
+  x.trim();            show('trim()');
+  RAISE NOTICE 'next % %, prior % %', x.next(0), x.next(2), x.prior(5), x.prior(1);
+  RAISE NOTICE 'exists % % %', x.exists(1), x.exists(3), x.exists(NULL);
+  BEGIN x.extend(1, 3); EXCEPTION WHEN no_data_found THEN RAISE NOTICE '%', sqlerrm; END;
+  x.delete;            show('delete');
+  x.extend;            show('extend after delete');
+  v.extend(3, 2);
+  RAISE NOTICE 'varray % % %', v.count, v(5), v.limit;
+  BEGIN v.delete(1); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', sqlerrm; END;
+  BEGIN v.delete(1, 2); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', sqlerrm; END;
+  v.delete;
+  RAISE NOTICE 'varray %', v.count;
+END;
+/
+NOTICE:  limits <NULL> 5
+NOTICE:  extend: count 4 first 1 last 4: 1=a 2=b 3=c 4=null
+NOTICE:  extend(2): count 6 first 1 last 6: 1=a 2=b 3=c 4=null 5=null 6=null
+NOTICE:  extend(2, 1): count 8 first 1 last 8: 1=a 2=b 3=c 4=null 5=null 6=null 7=a 8=a
+NOTICE:  extend(0): count 8 first 1 last 8: 1=a 2=b 3=c 4=null 5=null 6=null 7=a 8=a
+NOTICE:  delete(2, 4): count 5 first 1 last 8: 1=a 5=null 6=null 7=a 8=a
+NOTICE:  delete(5, 4): count 5 first 1 last 8: 1=a 5=null 6=null 7=a 8=a
+NOTICE:  delete(null): count 5 first 1 last 8: 1=a 5=null 6=null 7=a 8=a
+NOTICE:  delete(1, null): count 5 first 1 last 8: 1=a 5=null 6=null 7=a 8=a
+NOTICE:  delete(100): count 5 first 1 last 8: 1=a 5=null 6=null 7=a 8=a
+NOTICE:  delete(8): count 4 first 1 last 7: 1=a 5=null 6=null 7=a
+NOTICE:  extend after deleting the last: count 5 first 1 last 9: 1=a 5=null 6=null 7=a 9=null
+NOTICE:  assigned to a deleted element: count 6 first 1 last 9: 1=a 5=null 6=null 7=a 8=back 9=null
+NOTICE:  and another one: count 7 first 1 last 9: 1=a 2=a 5=null 6=null 7=a 8=back 9=null
+NOTICE:  trim(2): count 5 first 1 last 7: 1=a 2=a 5=null 6=null 7=a
+NOTICE:  trim(): count 4 first 1 last 6: 1=a 2=a 5=null 6=null
+NOTICE:  next 1 5, prior 2 <NULL>
+NOTICE:  exists t f f
+NOTICE:  no data found at collection subscript 3
+NOTICE:  delete: count 0 first <NULL> last <NULL>:<NULL>
+NOTICE:  extend after delete: count 1 first 1 last 1: 1=null
+NOTICE:  varray 5 2 5
+NOTICE:  DELETE of an individual element is not allowed for a VARRAY
+NOTICE:  DELETE of an individual element is not allowed for a VARRAY
+NOTICE:  varray 0
+DECLARE
+  TYPE nt IS TABLE OF int;
+  x nt := nt(1);
+BEGIN
+  x.trim(1, 1);
+END;
+/
+ERROR:  wrong number of arguments in call to collection method "trim"
+LINE 5:   x.trim(1, 1);
+          ^
+QUERY:  DECLARE
+  TYPE nt IS TABLE OF int;
+  x nt := nt(1);
+BEGIN
+  x.trim(1, 1);
+END
+DECLARE
+  TYPE nt IS TABLE OF int;
+  x CONSTANT nt := nt(1);
+BEGIN
+  x.extend;
+END;
+/
+ERROR:  variable "x" is declared CONSTANT
+LINE 5:   x.extend;
+          ^
+QUERY:  DECLARE
+  TYPE nt IS TABLE OF int;
+  x CONSTANT nt := nt(1);
+BEGIN
+  x.extend;
+END
+-- subscripts and values are full expressions
+DECLARE
+  TYPE nt IS TABLE OF number;
+  x nt := nt(1, 2, 3);
+  y nt;
+  n number;
+BEGIN
+  x(x(x.first) + 1) := x(3) * (2 + x.count);
+  x(2.6) := (SELECT count(*) FROM pg_class WHERE relname = 'pg_class');
+  SELECT 5 INTO n FROM dual;
+  x(2) := x(2) + sql%rowcount;
+  y := x;
+  y(1) := 100;
+  RAISE NOTICE '% % %, %', x(1), x(2), x(3), y(1);
+  y := CASE WHEN x.count = 3 THEN x ELSE nt() END;
+  RAISE NOTICE '%', y(1);
+  <<b>>
+  DECLARE
+    z nt := nt(5);
+  BEGIN
+    b.z(1) := 6;
+    b.z.extend(2, 1);
+    RAISE NOTICE '% % %', b.z.count, b.z(3), b.z.last;
+  END;
+END;
+/
+NOTICE:  1 16 1, 100
+NOTICE:  1
+NOTICE:  3 6 3
+-- a sparse collection stays sparse when it is passed on
+CREATE PACKAGE coll_ops AS
+  TYPE nt IS TABLE OF number;
+  TYPE va IS VARRAY(3) OF varchar2(10);
+  g nt := nt(10, 20);
+  gv va := va('x');
+  c CONSTANT nt := nt(1);
+  PROCEDURE show(p nt);
+  PROCEDURE change(p IN OUT nt);
+  PROCEDURE fill(p OUT nt);
+  FUNCTION make RETURN nt;
+END;
+/
+CREATE PACKAGE BODY coll_ops AS
+  PROCEDURE show(p nt) IS
+    s varchar2(100);
+  BEGIN
+    FOR i IN nvl(p.first, 1) .. nvl(p.last, 0) LOOP
+      IF p.exists(i) THEN s := s || ' ' || i || '=' || p(i); END IF;
+    END LOOP;
+    RAISE NOTICE 'count %:%', p.count, s;
+  END;
+  PROCEDURE change(p IN OUT nt) IS
+  BEGIN
+    p.extend;
+    p(p.last) := 99;
+    p.delete(1);
+  END;
+  PROCEDURE fill(p OUT nt) IS
+  BEGIN
+    RAISE NOTICE 'OUT argument is null: %', p IS NULL;
+    p := nt(7, 8, 9);
+    p.delete(2);
+  END;
+  FUNCTION make RETURN nt IS
+    x nt := nt(1, 2, 3);
+  BEGIN
+    x.delete(3);
+    x.delete(1);
+    RETURN x;
+  END;
+END;
+/
+DECLARE
+  x coll_ops.nt := coll_ops.nt(1, 2, 3);
+BEGIN
+  x.delete(2);
+  coll_ops.show(x);
+  coll_ops.change(x);
+  coll_ops.show(x);
+  coll_ops.fill(x);
+  coll_ops.show(x);
+  x := coll_ops.make();
+  coll_ops.show(x);
+  x.extend;
+  RAISE NOTICE 'extend goes on after the deleted last element: %', x.last;
+  coll_ops.show(coll_ops.make());
+END;
+/
+NOTICE:  count 2: 1=1 3=3
+NOTICE:  count 2: 3=3 4=99
+NOTICE:  OUT argument is null: t
+NOTICE:  count 2: 1=7 3=9
+NOTICE:  count 1: 2=2
+NOTICE:  extend goes on after the deleted last element: 4
+NOTICE:  count 1: 2=2
+DECLARE
+  x coll_ops.nt := coll_ops.nt(1, 2, 3);
+BEGIN
+  x.delete(2);
+  EXECUTE IMMEDIATE 'CALL coll_ops.change(:1)' USING IN OUT x;
+  coll_ops.show(x);
+END;
+/
+NOTICE:  count 2: 3=3 4=99
+-- package variables from outside of the package
+BEGIN
+  RAISE NOTICE '% % %', coll_ops.g(2), coll_ops.g.count, coll_ops.g.exists(3);
+  coll_ops.g(1) := 11;
+  coll_ops.g.extend(2);
+  coll_ops.g(4) := coll_ops.g(1) + coll_ops.g.last;
+  coll_ops.g.delete(3);
+  RAISE NOTICE '% %', coll_ops.g.next(2), coll_ops.g.prior(4);
+  coll_ops.gv.extend;
+  coll_ops.gv(2) := 'y';
+  RAISE NOTICE '% % %', coll_ops.gv.limit, coll_ops.gv(2), coll_ops.gv.count;
+  IF true THEN
+    coll_ops.g.trim;
+  END IF;
+  coll_ops.g.trim;
+  coll_ops.show(coll_ops.g);
+END;
+/
+NOTICE:  20 2 f
+NOTICE:  4 2
+NOTICE:  3 y 2
+NOTICE:  count 2: 1=11 2=20
+DECLARE
+  x coll_ops.nt;
+BEGIN
+  x := coll_ops.g;
+  x(1) := 12;
+  coll_ops.g := x;
+  coll_ops.show(coll_ops.g);
+END;
+/
+NOTICE:  count 2: 1=12 2=20
+BEGIN
+  coll_ops.c.extend;
+END;
+/
+ERROR:  variable "c" is declared CONSTANT
+LINE 2:   coll_ops.c.extend;
+          ^
+QUERY:  BEGIN
+  coll_ops.c.extend;
+END
+BEGIN
+  coll_ops.c(1) := 5;
+END;
+/
+ERROR:  variable "c" is declared CONSTANT
+LINE 2:   coll_ops.c(1) := 5;
+          ^
+QUERY:  BEGIN
+  coll_ops.c(1) := 5;
+END
+-- IN arguments are read-only
+DECLARE
+  TYPE nt IS TABLE OF int;
+  PROCEDURE p(a nt) IS BEGIN a(1) := 5; END;
+BEGIN
+  p(nt(1));
+END;
+/
+ERROR:  expression "a" cannot be used as an assignment target
+CONTEXT:  compilation of PL/iSQL function "inline_code_block" near line 2
+DECLARE
+  TYPE nt IS TABLE OF int;
+  PROCEDURE p(a nt) IS BEGIN a.extend; END;
+BEGIN
+  p(nt(1));
+END;
+/
+ERROR:  expression "a" cannot be used as an assignment target
+CONTEXT:  compilation of PL/iSQL function "inline_code_block" near line 2
+-- a table column or query result is always dense
+CREATE TABLE coll_ops_tab(a number[]);
+DECLARE
+  x coll_ops.nt := coll_ops.nt(1, NULL, 3, 4);
+BEGIN
+  x.delete(1);
+  INSERT INTO coll_ops_tab VALUES (x);
+  SELECT a INTO x FROM coll_ops_tab;
+  RAISE NOTICE '% % %', x.count, x.first, x.last;
+  x.delete(2);
+  SELECT x INTO x FROM dual;
+  RAISE NOTICE '% % %', x.count, x.first, x.last;
+  RAISE NOTICE '%', x;
+END;
+/
+NOTICE:  3 1 3
+NOTICE:  2 1 2
+NOTICE:  {NULL,4}
+SELECT a, a[2], array_length(a, 1), array_append(a, 5::number),
+       a = ARRAY[NULL, 3, 4]::number[] AS eq
+  FROM coll_ops_tab;
+     a      | a | array_length | array_append | eq 
+------------+---+--------------+--------------+----
+ {NULL,3,4} | 3 |            3 | {NULL,3,4,5} | t
+(1 row)
+
+DROP TABLE coll_ops_tab;
+-- errors inside a loop, and an outer collection changed by a subprogram
+DECLARE
+  TYPE nt IS TABLE OF number;
+  x nt := nt();
+  n int := 0;
+  PROCEDURE remove(i int) IS BEGIN x.delete(i); END;
+BEGIN
+  FOR i IN 1 .. 1000 LOOP
+    BEGIN
+      x.extend;
+      x(i) := i;
+      IF mod(i, 10) = 0 THEN x(i + 1) := 0; END IF;
+    EXCEPTION
+      WHEN subscript_beyond_count THEN n := n + 1; remove(i);
+    END;
+  END LOOP;
+  RAISE NOTICE '% % %', x.count, n, x.last;
+END;
+/
+NOTICE:  900 100 999
+-- the memory of a loop is freed
+DECLARE
+  TYPE nt IS TABLE OF varchar2(100);
+  x nt := nt();
+  n number := 0;
+  m1 number;
+  m2 number;
+BEGIN
+  x.extend(10);
+  FOR i IN 1 .. 50000 LOOP
+    x(mod(i, 10) + 1) := 'abc' || i;
+    n := n + length(x(mod(i, 10) + 1));
+    IF x.exists(3) AND x.next(3) = 4 THEN n := n + x.count; END IF;
+    x.extend(1, 1);
+    x.trim;
+    IF i = 1000 THEN SELECT sum(total_bytes) INTO m1 FROM pg_backend_memory_contexts; END IF;
+  END LOOP;
+  SELECT sum(total_bytes) INTO m2 FROM pg_backend_memory_contexts;
+  RAISE NOTICE '% %', n, m2 - m1 < 200000;
+END;
+/
+NOTICE:  888894 t
+-- the functions behind the methods check their arguments
+CREATE TYPE coll_ops_row AS (a text, b int);
+/
+SELECT pg_catalog.plisql_row_construct_internal('coll_ops_row'::regtype, 5, 6);
+ERROR:  wrong argument types for constructing a value of type coll_ops_row
+SELECT pg_catalog.plisql_row_construct_internal(NULL, 5, 6);
+ERROR:  type with OID 0 does not exist
+SELECT pg_catalog.plisql_coll_get_internal(1, NULL, NULL::int);
+ERROR:  reference to uninitialized collection
+DETAIL:  Collection method "coll(i)" was applied to a collection that has not been initialized.
+SELECT pg_catalog.plisql_coll_limit_internal(NULL);
+ERROR:  reference to uninitialized collection
+DETAIL:  Collection method "LIMIT" was applied to a collection that has not been initialized.
+DROP TYPE coll_ops_row;
+DROP PACKAGE coll_ops;

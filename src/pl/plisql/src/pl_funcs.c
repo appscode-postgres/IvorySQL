@@ -427,6 +427,8 @@ plisql_statement_tree_walker_impl(PLiSQL_stmt * stmt,
 
 				if (cmstmt->arg)
 					E_WALK(cmstmt->arg);
+				if (cmstmt->arg2)
+					E_WALK(cmstmt->arg2);
 				break;
 			}
 		case PLISQL_STMT_COLL_COPY:
@@ -1103,7 +1105,7 @@ static void
 dump_coll_method(PLiSQL_stmt_coll_method * stmt)
 {
 	static const char *const names[] = {"EXTEND", "TRIM", "DELETE",
-	"DELETE_AT"};
+	"DELETE_AT", "DELETE_RANGE"};
 
 	dump_ind();
 	printf("COLL_METHOD var %d %s", stmt->varno, names[stmt->method]);
@@ -1111,6 +1113,11 @@ dump_coll_method(PLiSQL_stmt_coll_method * stmt)
 	{
 		printf(" ");
 		dump_expr(stmt->arg);
+	}
+	if (stmt->arg2)
+	{
+		printf(", ");
+		dump_expr(stmt->arg2);
 	}
 	printf("\n");
 }

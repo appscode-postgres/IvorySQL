@@ -130,7 +130,7 @@ static YYLTYPE plisql_yylloc
 		   ;
 
 /* Token pushback stack */
-#define MAX_PUSHBACKS 4
+#define MAX_PUSHBACKS 6
 
 static int	num_pushbacks;
 static int	pushback_token[MAX_PUSHBACKS];

@@ -17,11 +17,9 @@
  * allowed to ask for.  That belongs to the caller, because it varies by
  * collection kind:
  *
- *		set() will create an entry at any valid subscript, because an
- *		associative array will need exactly that.  A nested table may not
- *		be grown that way, so exec_stmt_coll_assign() requires the
- *		subscript to exist already and reports a deleted one differently
- *		from one that was never allocated.
+ *		set() will create an entry at any valid subscript.  A nested table
+ *		may not be grown that way, so exec_stmt_coll_assign() requires the
+ *		subscript to be one that EXTEND has allocated already.
  *
  *		delete() refuses on a VARRAY here, because "dense" is a property of
  *		the kind and the kind is recorded in meta.
@@ -46,6 +44,7 @@
 #include "utils/json.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_errnum.h"
 
 #include "pl_collection.h"
 
@@ -72,14 +71,19 @@ const ExpandedObjectMethods plisql_collection_methods =
 };
 
 /*
- * Oracle names two conditions this file raises -- COLLECTION_IS_NULL
- * (ORA-06531) and SUBSCRIPT_BEYOND_COUNT / SUBSCRIPT_OUTSIDE_LIMIT
- * (ORA-06533 / ORA-06532).  plisql has no condition names for them yet
- * (see plerrcodes.h), so they are raised under the closest SQLSTATEs and can
- * be caught by OTHERS or by SQLSTATE.  Adding the Oracle spellings to
- * plerrcodes.h is worth doing before this runtime is user-visible.
+ * Header of the subscripts that the elem[] form of a sparse collection
+ * carries between its null bitmap and its data; see coll_add_subscripts().
  */
-#define ERRCODE_COLLECTION_IS_NULL	ERRCODE_NULL_VALUE_NOT_ALLOWED
+typedef struct CollSubscripts
+{
+	uint32		magic;
+	int32		maxindex;		/* see ec_maxindex */
+	int32		index[FLEXIBLE_ARRAY_MEMBER];
+}			CollSubscripts;
+
+#define COLL_SUBSCRIPTS_MAGIC	0x7C0115C5
+#define COLL_SUBSCRIPTS_SIZE(n) \
+	MAXALIGN(offsetof(CollSubscripts, index) + (Size) (n) * sizeof(int32))
 
 /*
  * Raise if the collection was never initialized.  A NULL coll pointer is how
@@ -107,7 +111,7 @@ plisql_collection_check_subscript(const PLiSQL_coll_meta *meta, int32 idx)
 {
 	if (idx < 1)
 		ereport(ERROR,
-				(errcode(ERRCODE_ARRAY_SUBSCRIPT_ERROR),
+				(errcode(ERRCODE_SUBSCRIPT_OUTSIDE_LIMIT),
 				 errmsg("subscript %d is outside the valid range for a collection",
 						idx),
 				 errdetail("Collection subscripts start at 1.")));
@@ -115,7 +119,7 @@ plisql_collection_check_subscript(const PLiSQL_coll_meta *meta, int32 idx)
 	if (meta->tbl_kind == PLISQL_TBL_VARRAY &&
 		meta->varray_limit >= 0 && idx > meta->varray_limit)
 		ereport(ERROR,
-				(errcode(ERRCODE_ARRAY_SUBSCRIPT_ERROR),
+				(errcode(ERRCODE_SUBSCRIPT_OUTSIDE_LIMIT),
 				 errmsg("subscript %d exceeds the declared VARRAY limit %d",
 						idx, meta->varray_limit)));
 }
@@ -285,8 +289,124 @@ coll_free_value(PLiSQL_expanded_collection *coll, PLiSQL_collection_entry *entry
 }
 
 /*
- * Build the densified flat representation: present elements in ascending
- * index order, contiguous and 1-based, holes dropped.
+ * Add the subscripts of a sparse collection to its dense elem[] form.
+ *
+ * Collections travel between routines as elem[] values: arguments, results
+ * and OUT parameters.  The dense array alone would renumber the elements
+ * after a hole, so the subscripts go into the space between the array's null
+ * bitmap and its data.  ArrayType allows that: dataoffset says where the data
+ * starts, and array functions rely on it rather than recomputing the size of
+ * the header.  To everything but this file the result is a plain dense array,
+ * and any array operation yields a new array without the subscripts.
+ */
+static ArrayType *
+coll_add_subscripts(PLiSQL_expanded_collection *coll, ArrayType *dense)
+{
+	int			n = coll->nentries;
+	Size		datalen = ARR_SIZE(dense) - ARR_DATA_OFFSET(dense);
+	Size		subsoff = ARR_OVERHEAD_WITHNULLS(1, n);
+	Size		dataoff = subsoff + COLL_SUBSCRIPTS_SIZE(n);
+	ArrayType  *result;
+	uint8	   *nullbitmap;
+	CollSubscripts *subs;
+
+	if (!AllocSizeIsValid(dataoff + datalen))
+		ereport(ERROR,
+				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				 errmsg("collection is too large")));
+
+	result = (ArrayType *) MemoryContextAllocZero(coll->ec_context,
+												  dataoff + datalen);
+	SET_VARSIZE(result, dataoff + datalen);
+	result->ndim = 1;
+	result->dataoffset = dataoff;
+	result->elemtype = dense->elemtype;
+	ARR_DIMS(result)[0] = n;
+	ARR_LBOUND(result)[0] = 1;
+	nullbitmap = (uint8 *) result + sizeof(ArrayType) + 2 * sizeof(int);
+	for (int i = 0; i < n; i++)
+	{
+		if (!coll->entries[i].isnull)
+			nullbitmap[i / 8] |= 1 << (i % 8);
+	}
+
+	subs = (CollSubscripts *) ((char *) result + subsoff);
+	subs->magic = COLL_SUBSCRIPTS_MAGIC;
+	subs->maxindex = coll->ec_maxindex;
+	for (int i = 0; i < n; i++)
+		subs->index[i] = coll->entries[i].index;
+
+	memcpy(ARR_DATA_PTR(result), ARR_DATA_PTR(dense), datalen);
+	pfree(dense);
+
+	return result;
+}
+
+/*
+ * The subscripts that coll_add_subscripts() stored in an array, or NULL if it
+ * is an ordinary one.
+ */
+static CollSubscripts *
+array_get_subscripts(ArrayType *arr)
+{
+	CollSubscripts *subs;
+	int			n;
+	Size		subsoff;
+
+	if (ARR_NDIM(arr) != 1 || !ARR_HASNULL(arr))
+		return NULL;
+	n = ARR_DIMS(arr)[0];
+	subsoff = ARR_OVERHEAD_WITHNULLS(1, n);
+	if (ARR_DATA_OFFSET(arr) != subsoff + COLL_SUBSCRIPTS_SIZE(n))
+		return NULL;
+	subs = (CollSubscripts *) ((char *) arr + subsoff);
+	if (subs->magic != COLL_SUBSCRIPTS_MAGIC)
+		return NULL;
+
+	for (int i = 0; i < n; i++)
+	{
+		if (subs->index[i] < 1 || subs->index[i] > subs->maxindex ||
+			(i > 0 && subs->index[i] <= subs->index[i - 1]))
+			elog(ERROR, "invalid subscripts in sparse collection value");
+	}
+	return subs;
+}
+
+/*
+ * Return a collection's elem[] form without subscripts of a sparse
+ * collection, for a value that came out of a query.  Like Oracle, a query
+ * result is always dense.
+ */
+Datum
+plisql_collection_array_densify(Datum value)
+{
+	ArrayType  *arr;
+	ArrayType  *result;
+	Size		datalen;
+	Size		dataoff;
+
+	if (VARATT_IS_EXTERNAL_EXPANDED(DatumGetPointer(value)))
+		return value;
+
+	arr = DatumGetArrayTypeP(value);
+	if (array_get_subscripts(arr) == NULL)
+		return value;
+
+	dataoff = ARR_OVERHEAD_WITHNULLS(1, ARR_DIMS(arr)[0]);
+	datalen = ARR_SIZE(arr) - ARR_DATA_OFFSET(arr);
+	result = (ArrayType *) palloc(dataoff + datalen);
+	memcpy(result, arr, dataoff);
+	SET_VARSIZE(result, dataoff + datalen);
+	result->dataoffset = dataoff;
+	memcpy(ARR_DATA_PTR(result), ARR_DATA_PTR(arr), datalen);
+
+	return PointerGetDatum(result);
+}
+
+/*
+ * Build the flat elem[] representation: present elements in ascending index
+ * order, contiguous and 1-based.  If that loses subscripts, they are added to
+ * the array for the benefit of plisql_collection_from_datum().
  */
 static void
 coll_build_flat(PLiSQL_expanded_collection *coll)
@@ -323,6 +443,9 @@ coll_build_flat(PLiSQL_expanded_collection *coll)
 									  coll->meta.elmlen,
 									  coll->meta.elmbyval,
 									  coll->meta.elmalign);
+
+	if (coll->ec_maxindex != coll->nentries)
+		coll->fvalue = coll_add_subscripts(coll, coll->fvalue);
 
 	pfree(elems);
 	pfree(nulls);
@@ -692,6 +815,7 @@ plisql_collection_from_datum(Datum value, bool isnull,
 	Datum	   *elems;
 	bool	   *nulls;
 	int			nelems;
+	CollSubscripts *subs;
 	int32		lb;
 	int			i;
 
@@ -731,6 +855,7 @@ plisql_collection_from_datum(Datum value, bool isnull,
 		return coll;			/* initialized but empty */
 
 	lb = ARR_LBOUND(arr)[0];
+	subs = array_get_subscripts(arr);
 
 	/*
 	 * A VARRAY is dense and 1-based by definition (see the invariants on
@@ -742,6 +867,8 @@ plisql_collection_from_datum(Datum value, bool isnull,
 	 * no such invariant, so it keeps whatever origin the incoming array
 	 * carries.
 	 */
+	if (meta->tbl_kind == PLISQL_TBL_VARRAY)
+		subs = NULL;			/* a sparse nested table becomes dense */
 	if (meta->tbl_kind == PLISQL_TBL_VARRAY && lb != 1)
 		ereport(ERROR,
 				(errcode(ERRCODE_ARRAY_SUBSCRIPT_ERROR),
@@ -763,11 +890,11 @@ plisql_collection_from_datum(Datum value, bool isnull,
 	coll_enlarge(coll, nelems);
 	for (i = 0; i < nelems; i++)
 	{
-		coll->entries[i].index = lb + i;
+		coll->entries[i].index = subs ? subs->index[i] : lb + i;
 		coll_store_value(coll, i, elems[i], nulls[i]);
 	}
 	coll->nentries = nelems;
-	coll->ec_maxindex = lb + nelems - 1;
+	coll->ec_maxindex = subs ? subs->maxindex : lb + nelems - 1;
 
 	pfree(elems);
 	pfree(nulls);
@@ -840,7 +967,7 @@ plisql_collection_get(PLiSQL_expanded_collection *coll, int32 idx, bool *isnull)
 					 errdetail("The element at that subscript has been deleted.")));
 
 		ereport(ERROR,
-				(errcode(ERRCODE_ARRAY_SUBSCRIPT_ERROR),
+				(errcode(ERRCODE_SUBSCRIPT_BEYOND_COUNT),
 				 errmsg("subscript %d is outside the current collection bounds",
 						idx)));
 	}
@@ -853,14 +980,11 @@ plisql_collection_get(PLiSQL_expanded_collection *coll, int32 idx, bool *isnull)
  * Indexed assignment.
  *
  * Deliberately permissive: this creates an entry at any valid subscript,
- * including one beyond LAST and one whose element was DELETEd.  That is the
- * general facility, and an associative array will need it.
+ * including one beyond LAST and one whose element was DELETEd.
  *
- * It is NOT what a nested table or VARRAY permits, and the difference is
- * enforced by the caller rather than here -- see exec_stmt_coll_assign(),
- * which requires the subscript to already exist and distinguishes a deleted
- * one from one that was never allocated.  See "WHERE THE POLICY LIVES" at
- * the top of this file.
+ * A nested table or VARRAY permits only the latter.  That is enforced by the
+ * caller, exec_stmt_coll_assign(); see "WHERE THE POLICY LIVES" at the top of
+ * this file.
  */
 void
 plisql_collection_set(PLiSQL_expanded_collection *coll, int32 idx,
@@ -880,7 +1004,7 @@ plisql_collection_set(PLiSQL_expanded_collection *coll, int32 idx,
 			coll->meta.varray_limit >= 0 &&
 			coll->nentries + 1 > coll->meta.varray_limit)
 			ereport(ERROR,
-					(errcode(ERRCODE_ARRAY_SUBSCRIPT_ERROR),
+					(errcode(ERRCODE_SUBSCRIPT_OUTSIDE_LIMIT),
 					 errmsg("VARRAY limit exceeded: declared %d",
 							coll->meta.varray_limit)));
 	}
@@ -995,6 +1119,44 @@ plisql_collection_delete(PLiSQL_expanded_collection *coll, int32 idx)
 		memmove(&coll->entries[pos], &coll->entries[pos + 1],
 				(coll->nentries - pos - 1) * sizeof(PLiSQL_collection_entry));
 	coll->nentries--;
+
+	coll_invalidate_flat(coll);
+}
+
+/*
+ * DELETE(first, last).  Deletes nothing if first is greater than last.
+ */
+void
+plisql_collection_delete_range(PLiSQL_expanded_collection *coll,
+							   int32 first, int32 last)
+{
+	int			start;
+	int			end;
+	bool		found;
+
+	plisql_collection_check_initialized(coll, "DELETE(m, n)");
+
+	if (coll->meta.tbl_kind == PLISQL_TBL_VARRAY)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("DELETE of an individual element is not allowed for a VARRAY"),
+				 errhint("Use TRIM to remove trailing elements, or DELETE with no argument to clear the collection.")));
+
+	if (first > last)
+		return;
+
+	start = coll_search(coll, first, &found);
+	end = coll_search(coll, last, &found);
+	if (found)
+		end++;
+	if (start == end)
+		return;
+
+	for (int i = start; i < end; i++)
+		coll_free_value(coll, &coll->entries[i]);
+	memmove(&coll->entries[start], &coll->entries[end],
+			(coll->nentries - end) * sizeof(PLiSQL_collection_entry));
+	coll->nentries -= end - start;
 
 	coll_invalidate_flat(coll);
 }
@@ -1123,7 +1285,7 @@ plisql_collection_extend(PLiSQL_expanded_collection *coll, int32 n)
 		int64		reach = (int64) coll->ec_maxindex + n;
 
 		ereport(ERROR,
-				(errcode(ERRCODE_ARRAY_SUBSCRIPT_ERROR),
+				(errcode(ERRCODE_SUBSCRIPT_OUTSIDE_LIMIT),
 				 errmsg("VARRAY limit exceeded: declared %d, EXTEND would reach %d",
 						coll->meta.varray_limit,
 						(int32) Min(reach, PLISQL_COLL_MAX_INDEX))));
@@ -1131,7 +1293,7 @@ plisql_collection_extend(PLiSQL_expanded_collection *coll, int32 n)
 
 	if (coll->ec_maxindex > PLISQL_COLL_MAX_INDEX - n)
 		ereport(ERROR,
-				(errcode(ERRCODE_ARRAY_SUBSCRIPT_ERROR),
+				(errcode(ERRCODE_SUBSCRIPT_OUTSIDE_LIMIT),
 				 errmsg("EXTEND would exceed the maximum collection subscript %d",
 						PLISQL_COLL_MAX_INDEX)));
 
@@ -1162,6 +1324,24 @@ plisql_collection_extend(PLiSQL_expanded_collection *coll, int32 n)
 	coll_invalidate_flat(coll);
 }
 
+/*
+ * EXTEND(n, i): append n copies of element i.
+ */
+void
+plisql_collection_extend_copy(PLiSQL_expanded_collection *coll, int32 n,
+							  int32 idx)
+{
+	Datum		value;
+	bool		isnull;
+	int			first;
+
+	value = plisql_collection_get(coll, idx, &isnull);
+	first = coll->nentries;
+	plisql_collection_extend(coll, n);
+	for (int i = first; i < coll->nentries; i++)
+		coll_store_value(coll, i, value, isnull);
+}
+
 void
 plisql_collection_trim(PLiSQL_expanded_collection *coll, int32 n)
 {
@@ -1177,7 +1357,7 @@ plisql_collection_trim(PLiSQL_expanded_collection *coll, int32 n)
 
 	if (n > coll->ec_maxindex)
 		ereport(ERROR,
-				(errcode(ERRCODE_ARRAY_SUBSCRIPT_ERROR),
+				(errcode(ERRCODE_SUBSCRIPT_BEYOND_COUNT),
 				 errmsg("TRIM count %d exceeds the collection's current size %d",
 						n, coll->ec_maxindex)));
 

@@ -68,7 +68,8 @@ REGRESS = plisql_array plisql_call plisql_control plisql_copy plisql_domain \
 	plisql_nested_subproc2 plisql_out_parameter plisql_type_rowtype \
 	plisql_exception plisql_select_into plisql_for_loop_implicit plisql_autonomous plisql_bugs plisql_rownum \
 	plisql_package_type_record plisql_execute_immediate \
-	plisql_package_type_table plisql_composite_constructor
+	plisql_package_type_table plisql_composite_constructor \
+	plisql_collection_ops
 
 # where to find ora_gen_keywordlist.pl and subsidiary files
 TOOLSDIR = $(top_srcdir)/src/tools

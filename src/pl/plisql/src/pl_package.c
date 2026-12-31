@@ -2361,6 +2361,12 @@ plisql_parse_package_entry(const char *refname, int lineno,
 
 			pkgentry->type = PKG_VAR;
 			pkgentry->value = (void *) tmp_pkg_datum;
+
+			/* the name may have been added to a scope that has ended */
+			if (add2namespace &&
+				plisql_ns_lookup(plisql_ns_top(), false, refname, NULL, NULL,
+								 NULL) == NULL)
+				plisql_ns_additem(PLISQL_NSTYPE_VAR, tmp_pkg_datum->dno, refname);
 			return	pkgentry;
 		}
 	}

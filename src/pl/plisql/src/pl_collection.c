@@ -263,8 +263,9 @@ plisql_coll_exists_internal(PG_FUNCTION_ARGS)
 {
 	PLiSQL_expanded_collection *coll;
 
+	/* no element has a null subscript */
 	if (PG_ARGISNULL(0))
-		PG_RETURN_NULL();
+		PG_RETURN_BOOL(false);
 
 	coll = coll_arg(fcinfo, 1);
 
@@ -331,6 +332,23 @@ plisql_coll_count_internal(PG_FUNCTION_ARGS)
 	coll = coll_arg(fcinfo, 0);
 
 	PG_RETURN_INT32(plisql_collection_count(coll));
+}
+
+/*
+ * LIMIT: the declared size of a VARRAY, NULL for a nested table.
+ */
+PG_FUNCTION_INFO_V1(plisql_coll_limit_internal);
+
+Datum
+plisql_coll_limit_internal(PG_FUNCTION_ARGS)
+{
+	PLiSQL_expanded_collection *coll = coll_arg(fcinfo, 0);
+
+	plisql_collection_check_initialized(coll, "LIMIT");
+
+	if (coll->meta.tbl_kind != PLISQL_TBL_VARRAY)
+		PG_RETURN_NULL();
+	PG_RETURN_INT32(coll->meta.varray_limit);
 }
 
 PG_FUNCTION_INFO_V1(plisql_coll_first_internal);

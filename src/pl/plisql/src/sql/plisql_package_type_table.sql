@@ -1782,10 +1782,7 @@ BEGIN
 END;
 $$;
 
--- Assigning into a hole is refused, and distinguishably from a subscript
--- that is merely beyond the count: EXTEND appends after the allocated
--- range, deleted elements included, so it can never make a deleted
--- subscript assignable again and must not be suggested here.
+-- Assigning to a deleted element restores it: DELETE(i) keeps its place.
 DO $$
 DECLARE
     TYPE num_tab IS TABLE OF NUMBER;
@@ -1793,11 +1790,11 @@ DECLARE
 BEGIN
     t.delete(2);
     t(2) := 5;
+    RAISE NOTICE 'count=% t(2)=%', t.count, t(2);
 END;
 $$;
 
--- the interior hole is refused above; a subscript past the end still gets
--- the EXTEND advice, because there it does work
+-- a subscript past the end needs EXTEND
 DO $$
 DECLARE
     TYPE num_tab IS TABLE OF NUMBER;
@@ -1822,8 +1819,8 @@ BEGIN
 END;
 $$;
 
--- a deleted LAST element is likewise not reusable, which is the case the
--- surviving entries alone could not tell from "beyond the count"
+-- the same with the last element, which the surviving entries alone could not
+-- tell from one beyond the count
 DO $$
 DECLARE
     TYPE num_tab IS TABLE OF NUMBER;
@@ -1831,6 +1828,7 @@ DECLARE
 BEGIN
     t.delete(3);
     t(3) := 5;
+    RAISE NOTICE 'count=% t(3)=%', t.count, t(3);
 END;
 $$;
 

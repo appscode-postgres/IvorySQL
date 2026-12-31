@@ -529,6 +529,9 @@ typedef struct PLiSQL_row
 	int			nfields;
 	char	  **fieldnames;
 	int		   *varnos;
+
+	/* set if the row receives the OUT arguments of a call */
+	bool		is_call_args;
 }			PLiSQL_row;
 
 /*
@@ -769,7 +772,8 @@ typedef enum PLiSQL_coll_method
 	PLISQL_COLL_METHOD_EXTEND,
 	PLISQL_COLL_METHOD_TRIM,
 	PLISQL_COLL_METHOD_DELETE_ALL,
-	PLISQL_COLL_METHOD_DELETE_AT
+	PLISQL_COLL_METHOD_DELETE_AT,
+	PLISQL_COLL_METHOD_DELETE_RANGE
 }			PLiSQL_coll_method;
 
 typedef struct PLiSQL_stmt_coll_method
@@ -781,6 +785,8 @@ typedef struct PLiSQL_stmt_coll_method
 	PLiSQL_coll_method method;
 	PLiSQL_expr *arg;			/* EXTEND/TRIM count or DELETE subscript;
 								 * NULL when omitted */
+	PLiSQL_expr *arg2;			/* EXTEND's element to copy or DELETE's upper
+								 * subscript; NULL when omitted */
 }			PLiSQL_stmt_coll_method;
 
 /*
@@ -1642,6 +1648,12 @@ typedef enum PLiSQL_param_context
 
 extern Node *make_datum_param(PLiSQL_expr * expr, int dno, int location,
 							  PLiSQL_param_context context);
+extern PLiSQL_var *plisql_datum_collection(PLiSQL_datum * datum);
+extern PLiSQL_var *plisql_lookup_collection(PLiSQL_nsitem * ns,
+											PLiSQL_datum * *datums,
+											const char *name1,
+											const char *name2, int *dno);
+extern bool plisql_is_collection_method(const char *name);
 
 /*
  * Functions in pl_collection.c bridging the compiler to the collection
