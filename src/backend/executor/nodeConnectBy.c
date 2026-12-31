@@ -341,29 +341,39 @@ fetch_row(ConnectByState *node, int64 rowno)
 /*
  * Compute the hash value of a list of keys.  Returns false if one is NULL,
  * which means that there is no match, since all the operators are strict.
+ *
+ * This runs in the per-tuple context, because hash functions may leak memory.
  */
 static bool
 compute_hash(ConnectByState *node, List *keys, FmgrInfo *funcs, uint32 *hash)
 {
+	ExprContext *econtext = node->ps.ps_ExprContext;
+	MemoryContext oldcontext;
+	bool		result = true;
 	int			i = 0;
 
 	*hash = 0;
+	oldcontext = MemoryContextSwitchTo(econtext->ecxt_per_tuple_memory);
 	foreach_ptr(ExprState, key, keys)
 	{
 		Datum		value;
 		bool		isnull;
 
-		value = ExecEvalExprSwitchContext(key, node->ps.ps_ExprContext, &isnull);
+		value = ExecEvalExpr(key, econtext, &isnull);
 		if (isnull)
-			return false;
+		{
+			result = false;
+			break;
+		}
 		*hash = hash_combine(*hash,
 							 DatumGetUInt32(FunctionCall1Coll(&funcs[i],
 															  node->hash_collations[i],
 															  value)));
 		i++;
 	}
+	MemoryContextSwitchTo(oldcontext);
 	*hash = murmurhash32(*hash);
-	return true;
+	return result;
 }
 
 /*
@@ -575,7 +585,9 @@ push_frame(ConnectByState *node, int64 rowno)
 
 		if (node->depth >= node->num_loop_buckets)
 			enlarge_loop_table(node);
+		oldcontext = MemoryContextSwitchTo(econtext->ecxt_per_tuple_memory);
 		frame->loop_hash = hash_priors(node, priors, prior_nulls);
+		MemoryContextSwitchTo(oldcontext);
 		bucket = &node->loop_buckets[frame->loop_hash &
 									 (node->num_loop_buckets - 1)];
 		frame->loop_next = *bucket;
@@ -788,8 +800,11 @@ gather_children(ConnectByState *node)
 
 	if (nkeys > 0 && frame->nchildren > 0)
 	{
+		/* comparison functions may leak memory, too */
+		oldcontext = MemoryContextSwitchTo(node->sort_cxt);
 		qsort_interruptible(siblings, frame->nchildren, sizeof(ConnectBySibling),
 							compare_siblings, node);
+		MemoryContextSwitchTo(oldcontext);
 		for (int64 i = 0; i < frame->nchildren; i++)
 			frame->children[i] = siblings[i].row;
 		MemoryContextReset(node->sort_cxt);

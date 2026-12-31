@@ -37,6 +37,9 @@ SELECT level, name, PRIOR sal - sal AS diff FROM cb_emp START WITH mgr IS NULL
   CONNECT BY PRIOR id = mgr AND PRIOR dept = dept AND LEVEL <= 2 AND sal > 100;
 SELECT level, name FROM cb_emp START WITH id = 1
   CONNECT BY PRIOR id = mgr AND PRIOR (sal + 0) > sal ORDER SIBLINGS BY sal DESC, name;
+-- each sort key has a collation of its own
+SELECT level, name FROM cb_emp START WITH id = 4 CONNECT BY PRIOR id = mgr
+  ORDER SIBLINGS BY dept, name COLLATE "C" DESC, name COLLATE "POSIX";
 
 -- WHERE is applied after the hierarchy was built, except for joins
 SELECT level, name FROM cb_emp WHERE name <> 'jones' AND level > 1
@@ -178,6 +181,22 @@ SELECT a.attname FROM pg_depend d
   JOIN pg_rewrite r ON r.oid = d.objid AND d.classid = 'pg_rewrite'::regclass
   JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
   WHERE d.refobjid = 'cb_emp'::regclass AND r.ev_class = 'cb_v1'::regclass ORDER BY a.attnum;
+-- columns with the names of operators must be quoted
+CREATE VIEW cb_v4 AS SELECT "prior" - 1 AS a, -"connect_by_root" AS b, "prior" + 1 AS c
+  FROM (SELECT PRIOR id, CONNECT_BY_ROOT id FROM cb_emp START WITH id = 4 CONNECT BY PRIOR id = mgr AND level < 3) q
+  WHERE "prior" - 1 > 0;
+\d+ cb_v4
+SELECT * FROM cb_v4;
+DO $$
+BEGIN
+  EXECUTE 'CREATE OR REPLACE VIEW cb_v4 AS ' || pg_get_viewdef('cb_v4'::regclass);
+END $$ LANGUAGE plpgsql;
+SELECT * FROM cb_v4;
+DROP VIEW cb_v4;
+-- a synonym in place of the table
+CREATE SYNONYM cb_syn FOR cb_emp;
+SELECT level, cb_syn.name FROM cb_syn START WITH cb_syn.id = 2 CONNECT BY PRIOR cb_syn.id = mgr ORDER SIBLINGS BY name;
+DROP SYNONYM cb_syn;
 
 -- PL/iSQL
 CREATE FUNCTION cb_depth(root int) RETURN number IS
@@ -217,6 +236,25 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     RAISE NOTICE '% %', SQLCODE, SQLERRM;
   END;
+END;
+/
+-- bind variables are numbered in the order of the text, wherever START WITH is
+DECLARE
+  n int;
+  names varchar2(100);
+BEGIN
+  EXECUTE IMMEDIATE 'SELECT max(SYS_CONNECT_BY_PATH(name || :s, ''/'')), count(PRIOR :x) FROM cb_emp
+    WHERE id > :a START WITH id = :r CONNECT BY PRIOR id = mgr AND level < :n'
+    INTO names, n USING '!', 1, 0, 4, 3;
+  RAISE NOTICE '% %', names, n;
+  EXECUTE IMMEDIATE 'SELECT listagg(name, '','') WITHIN GROUP (ORDER BY name) FROM cb_emp
+    CONNECT BY PRIOR id = mgr AND level <= :n START WITH id = :r'
+    INTO names USING 2, 1;
+  RAISE NOTICE '%', names;
+  EXECUTE IMMEDIATE 'SELECT id FROM (SELECT id, level AS lv FROM cb_emp START WITH id = :r
+    CONNECT BY PRIOR id = mgr ORDER SIBLINGS BY id * :s) WHERE lv = :n FETCH FIRST 1 ROW ONLY'
+    INTO n USING 1, -1, 2;
+  RAISE NOTICE '%', n;
 END;
 /
 
@@ -274,6 +312,10 @@ SELECT SYS_CONNECT_BY_PATH(name, 'l') FROM cb_emp START WITH id = 2 CONNECT BY P
 SELECT id FROM cb_emp CONNECT BY PRIOR id = mgr ORDER SIBLINGS BY id ORDER BY id;
 SELECT id FROM cb_emp CONNECT BY PRIOR id = mgr ORDER SIBLINGS BY count(*);
 SELECT id FROM cb_emp CONNECT BY PRIOR id = mgr FOR UPDATE;
+CREATE VIEW cb_lock AS SELECT id, level AS lv FROM cb_emp START WITH mgr IS NULL CONNECT BY PRIOR id = mgr;
+SELECT * FROM cb_lock FOR UPDATE;
+SELECT v.id FROM cb_lock v JOIN cb_dept d ON v.id = d.id FOR UPDATE OF d;
+DROP VIEW cb_lock;
 SELECT level, count(*) FROM cb_emp CONNECT BY PRIOR id = mgr;
 
 -- more rows than fit into work_mem
@@ -295,6 +337,13 @@ INSERT INTO cb_digests SELECT cb_digest() FROM dual;
 RESET work_mem;
 RESET hash_mem_multiplier;
 SELECT count(DISTINCT d), min(split_part(d, ' ', 1)) AS nrows, min(split_part(d, ' ', 2)) AS depth FROM cb_digests;
+-- hashing must not leak memory for each row
+BEGIN;
+DECLARE cb_cur CURSOR FOR SELECT id FROM (SELECT id::number AS id, pid::number AS pid FROM cb_big)
+  START WITH pid IS NULL CONNECT BY PRIOR id = pid;
+MOVE 19000 FROM cb_cur;
+SELECT max(used_bytes) < 500000 AS ok FROM pg_backend_memory_contexts WHERE name = 'ExecutorState';
+COMMIT;
 
 --
 -- Compare random forests, with loops, NULLs and duplicate keys, with

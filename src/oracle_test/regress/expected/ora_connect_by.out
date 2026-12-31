@@ -100,6 +100,18 @@ SELECT level, name FROM cb_emp START WITH id = 1
  3     | miller
 (7 rows)
 
+-- each sort key has a collation of its own
+SELECT level, name FROM cb_emp START WITH id = 4 CONNECT BY PRIOR id = mgr
+  ORDER SIBLINGS BY dept, name COLLATE "C" DESC, name COLLATE "POSIX";
+ level | name  
+-------+-------
+ 1     | jones
+ 2     | scott
+ 3     | adams
+ 2     | ford
+ 3     | smith
+(5 rows)
+
 -- WHERE is applied after the hierarchy was built, except for joins
 SELECT level, name FROM cb_emp WHERE name <> 'jones' AND level > 1
   START WITH mgr IS NULL CONNECT BY PRIOR id = mgr ORDER SIBLINGS BY name;
@@ -678,6 +690,58 @@ SELECT a.attname FROM pg_depend d
  dept
 (5 rows)
 
+-- columns with the names of operators must be quoted
+CREATE VIEW cb_v4 AS SELECT "prior" - 1 AS a, -"connect_by_root" AS b, "prior" + 1 AS c
+  FROM (SELECT PRIOR id, CONNECT_BY_ROOT id FROM cb_emp START WITH id = 4 CONNECT BY PRIOR id = mgr AND level < 3) q
+  WHERE "prior" - 1 > 0;
+\d+ cb_v4
+                            View "public.cb_v4"
+ Column |  Type   | Collation | Nullable | Default | Storage | Description 
+--------+---------+-----------+----------+---------+---------+-------------
+ a      | integer |           |          |         | plain   | 
+ b      | integer |           |          |         | plain   | 
+ c      | integer |           |          |         | plain   | 
+View definition:
+ SELECT "prior" - 1 AS a,
+    - "connect_by_root" AS b,
+    "prior" + 1 AS c
+   FROM ( SELECT PRIOR cb_emp.id AS "prior",
+            CONNECT_BY_ROOT cb_emp.id AS "connect_by_root"
+           FROM cb_emp
+          START WITH cb_emp.id = 4
+          CONNECT BY (PRIOR cb_emp.id) = cb_emp.mgr AND LEVEL < 3::number) q
+  WHERE ("prior" - 1) > 0;
+
+SELECT * FROM cb_v4;
+ a | b  | c 
+---+----+---
+ 3 | -4 | 5
+ 3 | -4 | 5
+(2 rows)
+
+DO $$
+BEGIN
+  EXECUTE 'CREATE OR REPLACE VIEW cb_v4 AS ' || pg_get_viewdef('cb_v4'::regclass);
+END $$ LANGUAGE plpgsql;
+SELECT * FROM cb_v4;
+ a | b  | c 
+---+----+---
+ 3 | -4 | 5
+ 3 | -4 | 5
+(2 rows)
+
+DROP VIEW cb_v4;
+-- a synonym in place of the table
+CREATE SYNONYM cb_syn FOR cb_emp;
+SELECT level, cb_syn.name FROM cb_syn START WITH cb_syn.id = 2 CONNECT BY PRIOR cb_syn.id = mgr ORDER SIBLINGS BY name;
+ level | name  
+-------+-------
+ 1     | blake
+ 2     | allen
+ 2     | ward
+(3 rows)
+
+DROP SYNONYM cb_syn;
 -- PL/iSQL
 CREATE FUNCTION cb_depth(root int) RETURN number IS
   n number;
@@ -745,6 +809,28 @@ NOTICE:  max 1
 NOTICE:  max 2
 NOTICE:  max 3
 NOTICE:  -1436 ORA-01436: CONNECT BY loop in user data
+-- bind variables are numbered in the order of the text, wherever START WITH is
+DECLARE
+  n int;
+  names varchar2(100);
+BEGIN
+  EXECUTE IMMEDIATE 'SELECT max(SYS_CONNECT_BY_PATH(name || :s, ''/'')), count(PRIOR :x) FROM cb_emp
+    WHERE id > :a START WITH id = :r CONNECT BY PRIOR id = mgr AND level < :n'
+    INTO names, n USING '!', 1, 0, 4, 3;
+  RAISE NOTICE '% %', names, n;
+  EXECUTE IMMEDIATE 'SELECT listagg(name, '','') WITHIN GROUP (ORDER BY name) FROM cb_emp
+    CONNECT BY PRIOR id = mgr AND level <= :n START WITH id = :r'
+    INTO names USING 2, 1;
+  RAISE NOTICE '%', names;
+  EXECUTE IMMEDIATE 'SELECT id FROM (SELECT id, level AS lv FROM cb_emp START WITH id = :r
+    CONNECT BY PRIOR id = mgr ORDER SIBLINGS BY id * :s) WHERE lv = :n FETCH FIRST 1 ROW ONLY'
+    INTO n USING 1, -1, 2;
+  RAISE NOTICE '%', n;
+END;
+/
+NOTICE:  /jones!/scott! 2
+NOTICE:  blake,clark,jones,king
+NOTICE:  4
 -- the new words are still good as names
 CREATE TABLE cb_names (connect int, prior int, level int, siblings int, start int, connect_by_root int);
 INSERT INTO cb_names VALUES (1, 2, 3, 4, 5, 6);
@@ -860,6 +946,16 @@ SELECT id FROM cb_emp CONNECT BY PRIOR id = mgr ORDER SIBLINGS BY count(*);
 ERROR:  ORA-30929: ORDER SIBLINGS BY clause not allowed here at character 67
 SELECT id FROM cb_emp CONNECT BY PRIOR id = mgr FOR UPDATE;
 ERROR:  FOR UPDATE is not supported with CONNECT BY
+CREATE VIEW cb_lock AS SELECT id, level AS lv FROM cb_emp START WITH mgr IS NULL CONNECT BY PRIOR id = mgr;
+SELECT * FROM cb_lock FOR UPDATE;
+ERROR:  FOR UPDATE is not supported with CONNECT BY
+SELECT v.id FROM cb_lock v JOIN cb_dept d ON v.id = d.id FOR UPDATE OF d;
+ id 
+----
+ 10
+(1 row)
+
+DROP VIEW cb_lock;
 SELECT level, count(*) FROM cb_emp CONNECT BY PRIOR id = mgr;
 ERROR:  LEVEL must appear in the GROUP BY clause or be used in an aggregate function at character 8
 -- more rows than fit into work_mem
@@ -886,6 +982,18 @@ SELECT count(DISTINCT d), min(split_part(d, ' ', 1)) AS nrows, min(split_part(d,
      1 | 20000 | 5
 (1 row)
 
+-- hashing must not leak memory for each row
+BEGIN;
+DECLARE cb_cur CURSOR FOR SELECT id FROM (SELECT id::number AS id, pid::number AS pid FROM cb_big)
+  START WITH pid IS NULL CONNECT BY PRIOR id = pid;
+MOVE 19000 FROM cb_cur;
+SELECT max(used_bytes) < 500000 AS ok FROM pg_backend_memory_contexts WHERE name = 'ExecutorState';
+ ok 
+----
+ t
+(1 row)
+
+COMMIT;
 --
 -- Compare random forests, with loops, NULLs and duplicate keys, with
 -- recursive queries.

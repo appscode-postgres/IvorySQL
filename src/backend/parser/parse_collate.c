@@ -442,6 +442,16 @@ assign_collations_walker(Node *node, assign_collations_context *context)
 					exprSetCollation(node, collation);
 			}
 			break;
+		case T_ConnectByClause:
+			{
+				ConnectByClause *cb = (ConnectByClause *) node;
+
+				(void) assign_collations_walker(cb->startWith, &loccontext);
+				(void) assign_collations_walker(cb->condition, &loccontext);
+				/* the sort keys are independent of each other */
+				assign_list_collations(context->pstate, cb->siblingTlist);
+			}
+			return false;
 		case T_TargetEntry:
 			(void) expression_tree_walker(node,
 										  assign_collations_walker,
@@ -484,7 +494,6 @@ assign_collations_walker(Node *node, assign_collations_context *context)
 		case T_RangeTblRef:
 		case T_JoinExpr:
 		case T_FromExpr:
-		case T_ConnectByClause:
 		case T_OnConflictExpr:
 		case T_ForPortionOfExpr:
 		case T_SortGroupClause:

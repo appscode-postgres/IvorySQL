@@ -1629,10 +1629,17 @@ oracle_quote_identifier(const char *ident)
 		 *
 		 * Note: ScanKeywordLookup() does case-insensitive comparison, but
 		 * that's fine, since we already know we have all-lower-case.
+		 *
+		 * PRIOR and CONNECT_BY_ROOT are unreserved, but next to a CONNECT BY
+		 * clause a column with such a name could be taken for the operator:
+		 * see token_begins_operand().
 		 */
 		int			kwnum = ScanKeywordLookup(ident, &OraScanKeywords);
 
-		if (kwnum >= 0 && OraScanKeywordCategories[kwnum] != UNRESERVED_KEYWORD)
+		if (kwnum >= 0 &&
+			(OraScanKeywordCategories[kwnum] != UNRESERVED_KEYWORD ||
+			 OraScanKeywordTokens[kwnum] == PRIOR ||
+			 OraScanKeywordTokens[kwnum] == CONNECT_BY_ROOT))
 			safe = false;
 	}
 

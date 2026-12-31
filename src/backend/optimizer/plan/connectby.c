@@ -45,6 +45,7 @@
 #include "optimizer/planmain.h"
 #include "optimizer/planner.h"
 #include "optimizer/tlist.h"
+#include "parser/analyze.h"
 #include "parser/parse_expr.h"
 #include "parser/parse_relation.h"
 #include "parser/parsetree.h"
@@ -120,7 +121,15 @@ expand_connect_by(Query *parse)
 		return;
 
 	Assert(parse->commandType == CMD_SELECT);
-	Assert(parse->rowMarks == NIL);
+
+	/*
+	 * Parse analysis rejects FOR UPDATE here, but the rewriter pushes the one
+	 * of an outer query into views without a check.  preprocess_rowmarks()
+	 * would be too late, as the row marks refer to the original range table.
+	 */
+	if (parse->rowMarks != NIL)
+		CheckSelectLocking(parse,
+						   linitial_node(RowMarkClause, parse->rowMarks)->strength);
 
 	context.query = parse;
 

@@ -937,11 +937,16 @@ raw_calculate_oraparamnumbers_walker(Node *node,
 				 return true;
 			 if (WALK(stmt->whereClause))
 				 return true;		 
+			 if (WALK(stmt->connectBy))
+				 return true;
 			 if (WALK(stmt->groupClause))
 				 return true;		 
 			 if (WALK(stmt->havingClause))
 				 return true;
 			 if (WALK(stmt->windowClause))
+				 return true;
+			 /* parameters are numbered in the order of the text */
+			 if (stmt->connectBy && WALK(stmt->connectBy->siblings))
 				 return true;
 			 if (WALK(stmt->valuesLists))
 				 return true;
@@ -959,6 +964,23 @@ raw_calculate_oraparamnumbers_walker(Node *node,
 				 return true;
 		}
 			break;
+		case T_ConnectByClause:
+		{
+			ConnectByClause *cb = (ConnectByClause *) node;
+			/* START WITH may be on either side of CONNECT BY */
+			bool		start_last = exprLocation(cb->startWith) > cb->location;
+
+			if (!start_last && WALK(cb->startWith))
+				return true;
+			if (WALK(cb->condition))
+				return true;
+			if (start_last && WALK(cb->startWith))
+				return true;
+			/* ORDER SIBLINGS BY is further down: see SelectStmt */
+		}
+			break;
+		case T_ConnectByExpr:
+			return WALK(((ConnectByExpr *) node)->arg);
 		case T_InsertStmt:
 		{
 			 InsertStmt *stmt = (InsertStmt *)node;
