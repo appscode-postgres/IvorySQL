@@ -18,6 +18,7 @@
 
 #include "pl_exception_type.h"
 #include "pl_package.h"
+#include "utils/ora_errnum.h"
 #include "plisql.h"
 
 /*
@@ -75,24 +76,7 @@ static const OraErrnumMap ora_errnum_map[] = {
  * the last three, which skip '0' so that the result is never mistaken for a
  * category code such as "O1000".  This covers every number down to -1000000.
  */
-static const char sqlstate_digits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-
-static int
-errnum_to_oracle_class_sqlstate(int errnum)
-{
-	unsigned int value = (errnum < 0) ? -(unsigned int) errnum : errnum;
-	char		chars[4];
-
-	for (int i = 3; i > 0; i--)
-	{
-		chars[i] = sqlstate_digits[1 + value % 35];
-		value /= 35;
-	}
-	Assert(value < 36);
-	chars[0] = sqlstate_digits[value];
-
-	return MAKE_SQLSTATE('O', chars[0], chars[1], chars[2], chars[3]);
-}
+/* errnum_to_oracle_class_sqlstate() is in ora_errnum.h */
 
 static int
 sqlstate_digit_value(char ch)
@@ -175,39 +159,84 @@ plisql_sqlstate_to_errnum(int sqlerrstate)
 }
 
 /*
+ * plisql_errnum_conditions
+ *		Build the handler conditions that catch an Oracle error number, one
+ *		for every SQLSTATE that it maps to; NULL if it is not in the table
+ */
+PLiSQL_condition *
+plisql_errnum_conditions(int errnum, char *condname)
+{
+	PLiSQL_condition *result = NULL;
+
+	for (int i = 0; ora_errnum_map[i].errnum != 0; i++)
+	{
+		PLiSQL_condition *new;
+
+		if (ora_errnum_map[i].errnum != errnum)
+			continue;
+
+		new = palloc0_object(PLiSQL_condition);
+		new->sqlerrstate = ora_errnum_map[i].sqlerrstate;
+		new->condname = condname;
+		new->next = result;
+		result = new;
+	}
+
+	return result;
+}
+
+/*
  * plisql_exception_conditions
  *		Build the handler conditions that catch a user-defined exception
- *
- * An exception given an Oracle error number by PRAGMA EXCEPTION_INIT is
- * caught under every SQLSTATE that the number maps to.
  */
 PLiSQL_condition *
 plisql_exception_conditions(PLiSQL_exception_var *exc, char *condname)
 {
-	PLiSQL_condition *new;
-	PLiSQL_condition *prev = NULL;
+	PLiSQL_condition *result = plisql_errnum_conditions(exc->sqlcode, condname);
 
-	for (int i = 0; ora_errnum_map[i].errnum != 0; i++)
+	if (result == NULL)
 	{
-		if (ora_errnum_map[i].errnum != exc->sqlcode)
-			continue;
-
-		new = palloc_object(PLiSQL_condition);
-		new->sqlerrstate = ora_errnum_map[i].sqlerrstate;
-		new->condname = condname;
-		new->next = prev;
-		prev = new;
+		result = palloc0_object(PLiSQL_condition);
+		result->sqlerrstate = exc->sqlerrstate;
+		result->condname = condname;
+		/* without an error number, only this very exception matches */
+		result->exception_id = (exc->sqlcode == 1) ? exc->id : 0;
 	}
 
-	if (prev == NULL)
-	{
-		prev = palloc_object(PLiSQL_condition);
-		prev->sqlerrstate = exc->sqlerrstate;
-		prev->condname = condname;
-		prev->next = NULL;
-	}
+	return result;
+}
 
-	return prev;
+/*
+ * plisql_predefined_exception_errnum
+ *		Look up an exception predefined in Oracle's package STANDARD
+ *
+ * Names that are also PostgreSQL condition names (no_data_found,
+ * too_many_rows, case_not_found) are left to the PostgreSQL table.
+ */
+int
+plisql_predefined_exception_errnum(const char *name)
+{
+	static const struct
+	{
+		const char *name;
+		int			errnum;
+	}			predefined[] = {
+		{"cursor_already_open", -6511},
+		{"dup_val_on_index", -1},
+		{"invalid_cursor", -1001},
+		{"invalid_number", -1722},
+		{"program_error", -6501},
+		{"storage_error", -6500},
+		{"value_error", -6502},
+		{"zero_divide", -1476}
+	};
+
+	for (int i = 0; i < lengthof(predefined); i++)
+	{
+		if (strcmp(name, predefined[i].name) == 0)
+			return predefined[i].errnum;
+	}
+	return 0;
 }
 
 /*
@@ -220,9 +249,11 @@ plisql_exception_conditions(PLiSQL_exception_var *exc, char *condname)
 PLiSQL_exception_var *
 plisql_build_exception(const char *refname, int lineno, bool add2namespace)
 {
+	static uint64 last_exception_id = 0;
 	PLiSQL_exception_var *exc;
 
 	exc = palloc0(sizeof(PLiSQL_exception_var));
+	exc->id = ++last_exception_id;
 	exc->dtype = PLISQL_DTYPE_EXCEPTION;
 	exc->refname = pstrdup(refname);
 	exc->lineno = lineno;

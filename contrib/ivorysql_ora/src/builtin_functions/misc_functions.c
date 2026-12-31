@@ -37,6 +37,7 @@
 #include "varatt.h"
 #include "lib/stringinfo.h"
 #include "utils/builtins.h"
+#include "utils/ora_errnum.h"
 
 PG_FUNCTION_INFO_V1(uid);
 PG_FUNCTION_INFO_V1(stragg_transfn);
@@ -161,4 +162,35 @@ stragg_transfn(PG_FUNCTION_ARGS)
 	if (state)
 		PG_RETURN_POINTER(state);
 	PG_RETURN_NULL();
+}
+
+/*
+ * RAISE_APPLICATION_ERROR(error_number, message [, keep_errors])
+ *
+ * Oracle reserves -20999 .. -20000 for applications and prefixes the message
+ * with "ORA-<number>: ".  The SQLSTATE carries the number, so that PL/iSQL
+ * reports it as SQLCODE and matches it with PRAGMA EXCEPTION_INIT.
+ */
+PG_FUNCTION_INFO_V1(ora_raise_application_error);
+Datum
+ora_raise_application_error(PG_FUNCTION_ARGS)
+{
+	int			errnum = 0;
+
+	if (!PG_ARGISNULL(0))
+		errnum = DatumGetInt32(DirectFunctionCall1(numeric_int4,
+												   PG_GETARG_DATUM(0)));
+	if (errnum > -20000 || errnum < -20999)
+		ereport(ERROR,
+				(errcode(errnum_to_oracle_class_sqlstate(-21000)),
+				 errmsg("ORA-21000: error number argument to raise_application_error of %d is out of range",
+						errnum)));
+
+	ereport(ERROR,
+			(errcode(errnum_to_oracle_class_sqlstate(errnum)),
+			 errmsg_internal("ORA-%d: %s", -errnum,
+							 PG_ARGISNULL(1) ? "" :
+							 text_to_cstring(PG_GETARG_TEXT_PP(1)))));
+
+	PG_RETURN_VOID();
 }

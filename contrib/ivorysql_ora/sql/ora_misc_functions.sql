@@ -2465,29 +2465,26 @@ reset default_text_search_config;
 set ivorysql.dummy_config to dummy;
 reset ivorysql.dummy_config;
 
--- RAISE_APPLICATION_ERROR turns its arguments into an ORA-<number>: <message>
--- error, rejects numbers outside Oracle's user-defined range, and is callable
--- as a statement from Oracle-style code.
-CREATE OR REPLACE FUNCTION rae_catch(n NUMBER, m VARCHAR2)
-RETURN VARCHAR2 AS $$
+-- RAISE_APPLICATION_ERROR
+CREATE OR REPLACE PROCEDURE rae_test(n NUMBER, m VARCHAR2) IS
+  e_app EXCEPTION;
+  PRAGMA EXCEPTION_INIT(e_app, -20001);
 BEGIN
-    RAISE_APPLICATION_ERROR(n, m);
-    RETURN 'not reached';
-EXCEPTION WHEN OTHERS THEN
-    RETURN SQLERRM;
+  RAISE_APPLICATION_ERROR(n, m);
+EXCEPTION
+  WHEN e_app THEN RAISE NOTICE 'e_app: % %', SQLCODE, SQLERRM;
+  WHEN OTHERS THEN RAISE NOTICE 'others: % %', SQLCODE, SQLERRM;
 END;
-$$ LANGUAGE plisql;
-
-SELECT rae_catch(-20001, 'boom') AS caught;
-SELECT rae_catch(-20000, 'lowest allowed') AS caught_lowest;
-SELECT rae_catch(-20999, 'highest allowed') AS caught_highest;
-SELECT rae_catch(-1234, 'outside the range') AS caught_out_of_range;
-
--- unqualified statement call, exactly as Oracle writes it
-DO $$
+/
+CALL rae_test(-20001, 'boom');
+CALL rae_test(-20002, 'not e_app');
+CALL rae_test(-20000, 'first number');
+CALL rae_test(-20999, 'last number');
+CALL rae_test(-1234, 'outside the range');
+CALL rae_test(NULL, 'null number');
+CALL rae_test(-20001, NULL);
+DROP PROCEDURE rae_test(NUMBER, VARCHAR2);
 BEGIN
-    RAISE_APPLICATION_ERROR(-20042, 'uncaught');
+  RAISE_APPLICATION_ERROR(-20042, 'uncaught', TRUE);
 END;
-$$;
-
-DROP FUNCTION rae_catch(NUMBER, VARCHAR2);
+/

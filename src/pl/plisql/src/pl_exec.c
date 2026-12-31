@@ -1915,7 +1915,11 @@ exception_matches_conditions(ErrorData *edata, PLiSQL_condition * cond)
 		}
 		/* Exact match? */
 		else if (edata->sqlerrcode == sqlerrstate)
-			return true;
+		{
+			if (cond->exception_id == 0 ||
+				cond->exception_id == edata->ora_exception_id)
+				return true;
+		}
 		/* Category match? */
 		else if (ERRCODE_IS_CATEGORY(sqlerrstate) &&
 				 ERRCODE_TO_CATEGORY(edata->sqlerrcode) == sqlerrstate)
@@ -4367,6 +4371,7 @@ exec_stmt_raise(PLiSQL_execstate * estate, PLiSQL_stmt_raise * stmt)
 	 */
 	ereport(stmt->elog_level,
 			(err_code ? errcode(err_code) : 0,
+			 stmt->exception_var ? err_ora_exception_id(stmt->exception_var->id) : 0,
 			 errmsg_internal("%s", err_message),
 			 (err_detail != NULL) ? errdetail_internal("%s", err_detail) : 0,
 			 (err_hint != NULL) ? errhint("%s", err_hint) : 0,

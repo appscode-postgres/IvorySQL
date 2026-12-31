@@ -648,3 +648,106 @@ DROP PACKAGE test_exc_pkg1;
 DROP PACKAGE test_exc_pkg2;
 DROP PACKAGE test_exc_pkg3;
 DROP PROCEDURE test_standalone_exc;
+
+--
+-- Each user-defined exception is caught by its own handler only
+--
+CREATE OR REPLACE PROCEDURE exc_identity(p int) IS
+  e1 EXCEPTION;
+  e2 EXCEPTION;
+BEGIN
+  IF p = 1 THEN RAISE e1; ELSIF p = 2 THEN RAISE e2; ELSE RAISE EXCEPTION 'plain'; END IF;
+EXCEPTION
+  WHEN e1 THEN RAISE NOTICE 'e1 handler';
+  WHEN e2 THEN RAISE NOTICE 'e2 handler';
+  WHEN OTHERS THEN RAISE NOTICE 'others handler: %', SQLERRM;
+END;
+/
+CALL exc_identity(1);
+CALL exc_identity(2);
+CALL exc_identity(3);
+
+-- an exception that is not visible in the caller is caught by OTHERS, and a
+-- same-named exception of an inner block is a different exception
+DECLARE
+  e EXCEPTION;
+BEGIN
+  DECLARE
+    e EXCEPTION;
+  BEGIN
+    RAISE e;
+  END;
+EXCEPTION
+  WHEN e THEN RAISE NOTICE 'wrong: outer e';
+  WHEN OTHERS THEN RAISE NOTICE 'others';
+END;
+/
+
+-- re-raising keeps the identity
+DECLARE
+  e1 EXCEPTION;
+  e2 EXCEPTION;
+BEGIN
+  BEGIN
+    RAISE e2;
+  EXCEPTION WHEN OTHERS THEN RAISE;
+  END;
+EXCEPTION
+  WHEN e1 THEN RAISE NOTICE 'wrong: e1';
+  WHEN e2 THEN RAISE NOTICE 'e2 re-raised';
+END;
+/
+
+-- package exceptions
+CREATE OR REPLACE PACKAGE exc_id_pkg AS
+  pe1 EXCEPTION;
+  pe2 EXCEPTION;
+  PROCEDURE fail(p int);
+END;
+/
+CREATE OR REPLACE PACKAGE BODY exc_id_pkg AS
+  PROCEDURE fail(p int) IS
+  BEGIN
+    IF p = 1 THEN RAISE pe1; ELSE RAISE pe2; END IF;
+  END;
+END;
+/
+BEGIN
+  exc_id_pkg.fail(2);
+EXCEPTION
+  WHEN exc_id_pkg.pe1 THEN RAISE NOTICE 'wrong: pe1';
+  WHEN exc_id_pkg.pe2 THEN RAISE NOTICE 'pe2';
+END;
+/
+DROP PACKAGE exc_id_pkg;
+DROP PROCEDURE exc_identity(int);
+
+-- predefined exceptions
+CREATE TABLE exc_pre (a int PRIMARY KEY);
+CREATE OR REPLACE PROCEDURE exc_predefined(p int) IS
+  n int; v varchar2(2);
+BEGIN
+  CASE p
+    WHEN 1 THEN INSERT INTO exc_pre VALUES (1); INSERT INTO exc_pre VALUES (1);
+    WHEN 2 THEN n := 1 / (p - 2);
+    WHEN 3 THEN n := 'abc';
+    WHEN 4 THEN RAISE INVALID_CURSOR;
+    WHEN 5 THEN RAISE PROGRAM_ERROR;
+  END CASE;
+EXCEPTION
+  WHEN DUP_VAL_ON_INDEX THEN RAISE NOTICE 'dup_val_on_index %', SQLCODE;
+  WHEN ZERO_DIVIDE THEN RAISE NOTICE 'zero_divide %', SQLCODE;
+  WHEN VALUE_ERROR OR INVALID_NUMBER THEN RAISE NOTICE 'value_error %', SQLCODE;
+  WHEN INVALID_CURSOR THEN RAISE NOTICE 'invalid_cursor %', SQLCODE;
+  WHEN CASE_NOT_FOUND THEN RAISE NOTICE 'case_not_found %', SQLCODE;
+  WHEN OTHERS THEN RAISE NOTICE 'others %', SQLCODE;
+END;
+/
+CALL exc_predefined(1);
+CALL exc_predefined(2);
+CALL exc_predefined(3);
+CALL exc_predefined(4);
+CALL exc_predefined(5);
+CALL exc_predefined(6);
+DROP PROCEDURE exc_predefined(int);
+DROP TABLE exc_pre;

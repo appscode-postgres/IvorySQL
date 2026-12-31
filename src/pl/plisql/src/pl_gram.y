@@ -5563,7 +5563,7 @@ read_condition(char *name, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanne
 	if (strspn(sqlstatestr, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") != 5)
 		yyerror(yyllocp, NULL, yyscanner, "invalid SQLSTATE code");
 
-	new = palloc_object(PLiSQL_condition);
+	new = palloc0_object(PLiSQL_condition);
 	new->sqlerrstate =
 		MAKE_SQLSTATE(sqlstatestr[0],
 					  sqlstatestr[1],

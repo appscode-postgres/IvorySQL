@@ -56,6 +56,12 @@ typedef struct PLiSQL_exception_var
 	 */
 	int			sqlcode;		/* associated error code (default 1) */
 	int			sqlerrstate;	/* SQLSTATE raised for the exception */
+
+	/*
+	 * Identity of the declaration, unique in this session.  Exceptions that
+	 * have no error number all share P0001 and are told apart by this.
+	 */
+	uint64		id;
 } PLiSQL_exception_var;
 
 /*
@@ -82,6 +88,12 @@ extern void plisql_exception_set_sqlcode(PLiSQL_exception_var *exc, int sqlcode)
 /* Build the handler conditions that catch an exception */
 extern PLiSQL_condition *plisql_exception_conditions(PLiSQL_exception_var *exc,
 													 char *condname);
+
+/* Build the handler conditions for an Oracle error number */
+extern PLiSQL_condition *plisql_errnum_conditions(int errnum, char *condname);
+
+/* Error number of an exception predefined in package STANDARD, or 0 */
+extern int	plisql_predefined_exception_errnum(const char *name);
 
 /* Map between Oracle error numbers and SQLSTATEs */
 extern int	plisql_errnum_to_sqlstate(int errnum);

@@ -3330,6 +3330,10 @@ plisql_recognize_err_condition(const char *condname, bool allow_sqlstate)
 			return exception_label_map[i].sqlerrstate;
 	}
 
+	i = plisql_predefined_exception_errnum(condname);
+	if (i != 0)
+		return plisql_errnum_to_sqlstate(i);
+
 	ereport(ERROR,
 			(errcode(ERRCODE_UNDEFINED_OBJECT),
 			 errmsg("unrecognized exception condition \"%s\"",
@@ -3359,7 +3363,7 @@ plisql_parse_err_condition(char *condname)
 	/* Check for OTHERS */
 	if (strcmp(condname, "others") == 0)
 	{
-		new = palloc_object(PLiSQL_condition);
+		new = palloc0_object(PLiSQL_condition);
 		new->sqlerrstate = PLISQL_OTHERS;
 		new->condname = condname;
 		new->next = NULL;
@@ -3371,13 +3375,17 @@ plisql_parse_err_condition(char *condname)
 	{
 		if (strcmp(condname, exception_label_map[i].label) == 0)
 		{
-			new = palloc_object(PLiSQL_condition);
+			new = palloc0_object(PLiSQL_condition);
 			new->sqlerrstate = exception_label_map[i].sqlerrstate;
 			new->condname = condname;
 			new->next = prev;
 			prev = new;
 		}
 	}
+
+	if (!prev)
+		prev = plisql_errnum_conditions(plisql_predefined_exception_errnum(condname),
+										condname);
 
 	if (!prev)
 		ereport(ERROR,
