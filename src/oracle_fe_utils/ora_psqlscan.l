@@ -79,6 +79,8 @@ typedef int YYSTYPE;
 extern int	ora_psql_yyget_column(yyscan_t yyscanner);
 extern void ora_psql_yyset_column(int column_no, yyscan_t yyscanner);
 
+static bool trigger_body_can_start(PsqlScanState state);
+
 %}
 
 %option reentrant
@@ -1134,7 +1136,18 @@ other			.
 					 */
 
 					if (cur_state->init_idents_count == 0)
+					{
 						memset(cur_state->init_idents, 0, sizeof(cur_state->init_idents));
+						cur_state->trigger_on_seen = false;
+					}
+
+					if (cur_state->paren_depth == 0)
+					{
+						if (pg_strcasecmp(yytext, "on") == 0)
+							cur_state->trigger_on_seen = true;
+						else if (pg_strcasecmp(yytext, "execute") == 0)
+							cur_state->trigger_on_seen = false;
+					}
 
 					if (pg_strcasecmp(yytext, "create") == 0 ||
 						pg_strcasecmp(yytext, "explain") == 0 ||
@@ -1150,7 +1163,11 @@ other			.
 						if (cur_state->init_idents_count < sizeof(cur_state->init_idents))
 							cur_state->init_idents[cur_state->init_idents_count] = pg_tolower((unsigned char) yytext[0]);
 					}
-					
+					/* TRIGGER is 'g', because 't' is TYPE */
+					else if (pg_strcasecmp(yytext, "trigger") == 0 &&
+							 cur_state->init_idents_count < sizeof(cur_state->init_idents))
+						cur_state->init_idents[cur_state->init_idents_count] = 'g';
+
 					/*
 					 * If the previous token was END (expect_end_symbol ==
 					 * SEMICOLON) and this identifier is a control-flow
@@ -1205,7 +1222,22 @@ other			.
 						 /* EXPLAIN WITH FUNCTION/PROCEDURE */
 						 (cur_state->init_idents[0] == 'e' &&
 						  cur_state->init_idents[1] == 'w' &&
-						  (cur_state->init_idents[2] == 'f' || cur_state->init_idents[2] == 'p'))) &&
+						  (cur_state->init_idents[2] == 'f' || cur_state->init_idents[2] == 'p')) ||
+						 /*
+						  * CREATE TRIGGER, but only once its PL/iSQL body
+						  * starts: the form with EXECUTE FUNCTION has none
+						  * and ends with a semicolon.
+						  */
+						 (cur_state->init_idents[0] == 'c' &&
+						  (cur_state->init_idents[1] == 'g' ||
+						   (cur_state->init_idents[1] == 'o' &&
+							cur_state->init_idents[2] == 'r' &&
+							cur_state->init_idents[3] == 'g')) &&
+						  (cur_state->cancel_semicolon_terminator ||
+						   ((pg_strcasecmp(yytext, "declare") == 0 ||
+							 pg_strcasecmp(yytext, "begin") == 0 ||
+							 pg_strcasecmp(yytext, "compound") == 0) &&
+							trigger_body_can_start(cur_state))))) &&
 						cur_state->paren_depth == 0)
 					{
 						/*
@@ -1263,6 +1295,31 @@ other			.
 %%
 
 /* LCOV_EXCL_STOP */
+
+/*
+ * Can the PL/iSQL body of a trigger start at the current token?
+ *
+ * The words that start a body can also be the name of the trigger, of a column
+ * in its UPDATE OF list, of its table or of its function.  A body can only
+ * follow the name of the table, and cannot follow EXECUTE.
+ */
+static bool
+trigger_body_can_start(PsqlScanState state)
+{
+	const char *buf = state->output_buf->data;
+	int			len = state->output_buf->len;
+
+	if (!state->trigger_on_seen)
+		return false;
+
+	/* After ON or a period comes the name of the table. */
+	while (len > 0 && isspace((unsigned char) buf[len - 1]))
+		len--;
+	if (len > 0 && buf[len - 1] == '.')
+		return false;
+	return !(len > 2 && pg_strncasecmp(buf + len - 2, "on", 2) == 0 &&
+			 isspace((unsigned char) buf[len - 3]));
+}
 
 /*
  * Create a lexer working state struct.

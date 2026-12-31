@@ -45,6 +45,7 @@
 #include "catalog/pg_type.h"
 #include "catalog/pg_package.h"
 #include "commands/defrem.h"
+#include "commands/ora_trigger.h"
 #include "commands/tablespace.h"
 #include "commands/view.h"
 #include "common/keywords.h"
@@ -367,6 +368,8 @@ static char *deparse_expression_pretty(Node *expr, List *dpcontext,
 									   int prettyFlags, int startIndent);
 static char *pg_get_viewdef_worker(Oid viewoid,
 								   int prettyFlags, int wrapColumn);
+static char *get_inline_trigger_body(Oid funcid, char **newname,
+									 char **oldname);
 static char *pg_get_triggerdef_worker(Oid trigid, bool pretty);
 static int	decompile_column_index_array(Datum column_index_array, Oid relId,
 										 bool withPeriod, StringInfo buf);
@@ -931,6 +934,30 @@ pg_get_triggerdef_ext(PG_FUNCTION_ARGS)
 	PG_RETURN_TEXT_P(string_to_text(res));
 }
 
+/*
+ * If the function holds the body of an Oracle-style trigger, return the body,
+ * else NULL.  Either way, get the names of the NEW and OLD rows.
+ */
+static char *
+get_inline_trigger_body(Oid funcid, char **newname, char **oldname)
+{
+	HeapTuple	proctup;
+	char	   *result = NULL;
+
+	*newname = "new";
+	*oldname = "old";
+
+	proctup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
+	if (!HeapTupleIsValid(proctup))
+		elog(ERROR, "cache lookup failed for function %u", funcid);
+	if (GetInlineTriggerRowNames(proctup, newname, oldname))
+		result = TextDatumGetCString(SysCacheGetAttrNotNull(PROCOID, proctup,
+															Anum_pg_proc_prosrc));
+	ReleaseSysCache(proctup);
+
+	return result;
+}
+
 static char *
 pg_get_triggerdef_worker(Oid trigid, bool pretty)
 {
@@ -944,6 +971,9 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 	char	   *tgname;
 	char	   *tgoldtable;
 	char	   *tgnewtable;
+	char	   *tgoldname;
+	char	   *tgnewname;
+	char	   *tgbody;
 	Datum		value;
 	bool		isnull;
 
@@ -1073,9 +1103,15 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 		tgnewtable = NameStr(*DatumGetName(value));
 	else
 		tgnewtable = NULL;
-	if (tgoldtable != NULL || tgnewtable != NULL)
+	tgbody = get_inline_trigger_body(trigrec->tgfoid, &tgnewname, &tgoldname);
+	if (tgoldtable != NULL || tgnewtable != NULL ||
+		strcmp(tgnewname, "new") != 0 || strcmp(tgoldname, "old") != 0)
 	{
 		appendStringInfoString(&buf, "REFERENCING ");
+		if (strcmp(tgnewname, "new") != 0)
+			appendStringInfo(&buf, "NEW AS %s ", quote_identifier(tgnewname));
+		if (strcmp(tgoldname, "old") != 0)
+			appendStringInfo(&buf, "OLD AS %s ", quote_identifier(tgoldname));
 		if (tgoldtable != NULL)
 			appendStringInfo(&buf, "OLD TABLE AS %s ",
 							 quote_identifier(tgoldtable));
@@ -1113,7 +1149,7 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 		oldrte->relid = trigrec->tgrelid;
 		oldrte->relkind = relkind;
 		oldrte->rellockmode = AccessShareLock;
-		oldrte->alias = makeAlias("old", NIL);
+		oldrte->alias = makeAlias(tgoldname, NIL);
 		oldrte->eref = oldrte->alias;
 		oldrte->lateral = false;
 		oldrte->inh = false;
@@ -1124,7 +1160,7 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 		newrte->relid = trigrec->tgrelid;
 		newrte->relkind = relkind;
 		newrte->rellockmode = AccessShareLock;
-		newrte->alias = makeAlias("new", NIL);
+		newrte->alias = makeAlias(tgnewname, NIL);
 		newrte->eref = newrte->alias;
 		newrte->lateral = false;
 		newrte->inh = false;
@@ -1157,6 +1193,21 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 		get_rule_expr(qual, &context, false);
 
 		appendStringInfoString(&buf, ") ");
+	}
+
+	/*
+	 * The body of an Oracle-style trigger starts on a line of its own.  Note
+	 * that pg_dump and psql recognize it by the END that it ends with.
+	 */
+	if (tgbody != NULL)
+	{
+		buf.data[--buf.len] = '\0'; /* remove the space */
+		appendStringInfo(&buf, "\n%s", tgbody);
+
+		systable_endscan(tgscan);
+		table_close(tgrel, AccessShareLock);
+
+		return buf.data;
 	}
 
 	appendStringInfo(&buf, "EXECUTE FUNCTION %s(",
@@ -3309,6 +3360,7 @@ pg_get_functiondef(PG_FUNCTION_ARGS)
 	Datum		result;
 	HeapTuple	proctup;
 	Form_pg_proc proc;
+	Oid			trigid;
 
 	proctup = SearchSysCache1(PROCOID, funcid);
 	if (!HeapTupleIsValid(proctup))
@@ -3316,7 +3368,17 @@ pg_get_functiondef(PG_FUNCTION_ARGS)
 
 	proc = (Form_pg_proc) GETSTRUCT(proctup);
 
-	if (strcmp("plisql", get_language_name(proc->prolang, false)) == 0)
+	/* The body of an Oracle-style trigger is replaced with the trigger. */
+	if (GetInlineTriggerOfFunction(DatumGetObjectId(funcid), &trigid,
+								   NULL, NULL))
+	{
+		char	   *def = pg_get_triggerdef_worker(trigid, false);
+
+		Assert(strncmp(def, "CREATE ", 7) == 0);
+		result = PointerGetDatum(cstring_to_text(psprintf("CREATE OR REPLACE %s;\n",
+														  def + 7)));
+	}
+	else if (strcmp("plisql", get_language_name(proc->prolang, false)) == 0)
 		result = DirectFunctionCall1(ivy_get_plisql_functiondef, funcid);
 	else
 		result = DirectFunctionCall1(pg_get_functiondef_internal, funcid);

@@ -91,8 +91,25 @@ typedef enum PLiSQL_promise_type
 	PLISQL_PROMISE_TG_NARGS,
 	PLISQL_PROMISE_TG_ARGV,
 	PLISQL_PROMISE_TG_EVENT,
-	PLISQL_PROMISE_TG_TAG
+	PLISQL_PROMISE_TG_TAG,
+	/* the following exist only in Oracle-style triggers */
+	PLISQL_PROMISE_INSERTING,
+	PLISQL_PROMISE_UPDATING,
+	PLISQL_PROMISE_DELETING,
+	PLISQL_PROMISE_UPDATED_COLUMNS
 }			PLiSQL_promise_type;
+
+/*
+ * Tells whether a record is a row of an Oracle-style trigger, whose columns
+ * cannot always be changed
+ */
+typedef enum PLiSQL_trigrec_type
+{
+	PLISQL_TRIGREC_NONE = 0,	/* any other record */
+	PLISQL_TRIGREC_NEW,
+	PLISQL_TRIGREC_NEW_READONLY,	/* the event or timing forbids changes */
+	PLISQL_TRIGREC_OLD
+}			PLiSQL_trigrec_type;
 
 /*
  * Variants distinguished in PLiSQL_type structs
@@ -462,6 +479,8 @@ typedef struct PLiSQL_rec
 								 * plisql block locally, it is empty */
 
 	/* Fields below here can change at runtime */
+
+	PLiSQL_trigrec_type trigrec;	/* is this a row of a trigger? */
 
 	/* We always store record variables as "expanded" records */
 	ExpandedRecordHeader *erh;
@@ -1031,6 +1050,17 @@ typedef enum PLiSQL_trigtype
 }			PLiSQL_trigtype;
 
 /*
+ * What the body of an Oracle-style trigger can refer to
+ */
+typedef struct PLiSQL_trigrefs
+{
+	char	   *newname;		/* name of the NEW row, without the colon */
+	char	   *oldname;		/* name of the OLD row, without the colon */
+	Oid			relid;			/* table of the trigger */
+	int16		tgtype;			/* pg_trigger.tgtype */
+}			PLiSQL_trigrefs;
+
+/*
  * Complete compiled function
  */
 typedef struct PLiSQL_function
@@ -1062,6 +1092,9 @@ typedef struct PLiSQL_function
 	int			found_varno;
 	int			new_varno;
 	int			old_varno;
+
+	bool		fn_inline_trigger;	/* body of an Oracle-style trigger? */
+	PLiSQL_trigrefs *trigrefs;	/* set for that, and subprograms in it */
 
 	PLiSQL_resolve_option resolve_option;
 
@@ -1413,6 +1446,28 @@ extern void dynamic_build_func_vars(PLiSQL_function * *function);
 extern void delete_function(PLiSQL_function * func);
 
 extern void plisql_free_function(Oid funcOid);
+
+/*
+ * Functions in pl_inline_trigger.c
+ */
+extern void plisql_build_inline_trigger_vars(PLiSQL_function *function,
+											 TriggerData *trigdata,
+											 char *newname, char *oldname);
+extern const char *plisql_trigger_record_name(PLiSQL_function *function,
+											  const char *bindname);
+extern const char *plisql_check_trigger_bind(PLiSQL_function *function,
+											 const char *bindname,
+											 const char *colname,
+											 int location,
+											 yyscan_t yyscanner);
+extern char *plisql_trigger_bindname_hook(ParseState *pstate,
+										  const char *bindname);
+extern Node *plisql_trigger_funccall_hook(ParseState *pstate, FuncCall *fn);
+extern bool plisql_trigger_rec_is_readonly(PLiSQL_rec *rec);
+extern int	plisql_trigger_rec_errmsg(PLiSQL_rec *rec);
+extern bool plisql_is_trigger_predicate(PLiSQL_datum *datum);
+extern Datum plisql_trigger_updated_columns(TriggerData *trigdata);
+extern int	plisql_begin_inline_trigger(Oid funcoid);
 
 /*
  * Functions in pl_exec.c

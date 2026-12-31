@@ -1857,6 +1857,7 @@ plisql_build_subproc_function_internal(char *funcname, List *args,
 	function->extra_errors = plisql_curr_compile->extra_errors;
 
 	function->fn_is_trigger = plisql_curr_compile->fn_is_trigger;
+	function->trigrefs = plisql_curr_compile->trigrefs;
 
 	function->nstatements = 0;
 	function->requires_procedure_resowner = false;
@@ -3096,6 +3097,7 @@ plisql_dynamic_compile_subproc(FunctionCallInfo fcinfo,
 	function->extra_warnings = 0;
 	function->extra_errors = 0;
 	function->fn_is_trigger = subprocfunc->function->fn_is_trigger;
+	function->trigrefs = subprocfunc->function->trigrefs;
 
 	function->fn_prokind = subprocfunc->function->fn_prokind;
 	function->object_method_kind = subprocfunc->object_method_kind;

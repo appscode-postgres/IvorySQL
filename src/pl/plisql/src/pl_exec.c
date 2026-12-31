@@ -1214,6 +1214,11 @@ plisql_exec_trigger(PLiSQL_function * func,
 	else
 		elog(ERROR, "unrecognized trigger action: not INSERT, DELETE, or UPDATE");
 
+	/* A trigger for several events may change NEW only for some of them. */
+	if (func->fn_inline_trigger &&
+		TRIGGER_FIRED_BY_DELETE(trigdata->tg_event))
+		rec_new->trigrec = PLISQL_TRIGREC_NEW_READONLY;
+
 	/* Make transition tables visible to this SPI connection */
 	rc = SPI_register_trigger_data(trigdata);
 	Assert(rc >= 0);
@@ -1236,7 +1241,20 @@ plisql_exec_trigger(PLiSQL_function * func,
 	 */
 	estate.err_text = NULL;
 	rc = exec_toplevel_block(&estate, func->action);
-	if (rc != PLISQL_RC_RETURN)
+	if (func->fn_inline_trigger)
+	{
+		/*
+		 * An Oracle-style trigger has nothing to return.  The operation goes
+		 * on with the row as the trigger left it.
+		 */
+		PLiSQL_rec *rec = TRIGGER_FIRED_BY_DELETE(trigdata->tg_event) ?
+			rec_old : rec_new;
+
+		estate.retval = ExpandedRecordGetRODatum(rec->erh);
+		estate.retisnull = false;
+		estate.rettype = RECORDOID;
+	}
+	else if (rc != PLISQL_RC_RETURN)
 	{
 		estate.err_text = NULL;
 		ereport(ERROR,
@@ -1832,6 +1850,38 @@ plisql_fulfill_promise(PLiSQL_execstate * estate,
 			if (estate->evtrigdata == NULL)
 				elog(ERROR, "event trigger promise is not in an event trigger function");
 			assign_text_var(estate, var, GetCommandTagName(estate->evtrigdata->tag));
+			break;
+
+		case PLISQL_PROMISE_INSERTING:
+			if (estate->trigdata == NULL)
+				elog(ERROR, "trigger promise is not in a trigger function");
+			assign_simple_var(estate, var,
+							  BoolGetDatum(TRIGGER_FIRED_BY_INSERT(estate->trigdata->tg_event)),
+							  false, false);
+			break;
+
+		case PLISQL_PROMISE_UPDATING:
+			if (estate->trigdata == NULL)
+				elog(ERROR, "trigger promise is not in a trigger function");
+			assign_simple_var(estate, var,
+							  BoolGetDatum(TRIGGER_FIRED_BY_UPDATE(estate->trigdata->tg_event)),
+							  false, false);
+			break;
+
+		case PLISQL_PROMISE_DELETING:
+			if (estate->trigdata == NULL)
+				elog(ERROR, "trigger promise is not in a trigger function");
+			assign_simple_var(estate, var,
+							  BoolGetDatum(TRIGGER_FIRED_BY_DELETE(estate->trigdata->tg_event)),
+							  false, false);
+			break;
+
+		case PLISQL_PROMISE_UPDATED_COLUMNS:
+			if (estate->trigdata == NULL)
+				elog(ERROR, "trigger promise is not in a trigger function");
+			assign_simple_var(estate, var,
+							  plisql_trigger_updated_columns(estate->trigdata),
+							  false, true);
 			break;
 
 		default:
@@ -5989,6 +6039,8 @@ exec_assign_value(PLiSQL_execstate * estate,
 																 recfield->recparentno);
 				else
 					rec = (PLiSQL_rec *) (estate->datums[recfield->recparentno]);
+				if (plisql_trigger_rec_is_readonly(rec))
+					ereport(ERROR, plisql_trigger_rec_errmsg(rec));
 				erh = rec->erh;
 
 				/*
@@ -6563,6 +6615,11 @@ plisql_assign_in_global_var(PLiSQL_execstate * estate,
 	exec_eval_datum(parestate, parestate->datums[dno],
 					&typeid, &typetypmod,
 					&value, &isnull);
+
+	/* Changing the row of a trigger is as restricted as in the parent. */
+	if (parestate->datums[dno]->dtype == PLISQL_DTYPE_REC)
+		((PLiSQL_rec *) estate->datums[dno])->trigrec =
+			((PLiSQL_rec *) parestate->datums[dno])->trigrec;
 
 	/*
 	 * If it's a read/write expanded datum, convert reference to read-only.
@@ -9858,6 +9915,15 @@ exec_check_assignable(PLiSQL_execstate * estate, int dno)
 				ereport(ERROR,
 						(errcode(ERRCODE_ERROR_IN_ASSIGNMENT),
 						 errmsg("variable \"%s\" is declared CONSTANT",
+								((PLiSQL_variable *) datum)->refname)));
+			if (datum->dtype == PLISQL_DTYPE_REC &&
+				plisql_trigger_rec_is_readonly((PLiSQL_rec *) datum))
+				ereport(ERROR,
+						plisql_trigger_rec_errmsg((PLiSQL_rec *) datum));
+			if (plisql_is_trigger_predicate(datum))
+				ereport(ERROR,
+						(errcode(ERRCODE_ERROR_IN_ASSIGNMENT),
+						 errmsg("expression \"%s\" cannot be used as an assignment target",
 								((PLiSQL_variable *) datum)->refname)));
 			break;
 		case PLISQL_DTYPE_ROW:

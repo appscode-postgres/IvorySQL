@@ -580,17 +580,43 @@ static Node *
 transformIndirection(ParseState *pstate, A_Indirection *ind)
 {
 	Node	   *last_srf = pstate->p_last_srf;
-	Node	   *result = transformExprRecurse(pstate, ind->arg);
+	Node	   *result = NULL;
 	List	   *subscripts = NIL;
-	int			location = exprLocation(result);
+	int			location;
+	int			first = 0;
 	ListCell   *i;
+
+	/*
+	 * ":name.field" may refer to the field of a record variable, which the
+	 * parser hooks for a ColumnRef know how to handle.
+	 */
+	if (pstate->p_bindname_hook != NULL && IsA(ind->arg, OraParamRef) &&
+		IsA(linitial(ind->indirection), String))
+	{
+		OraParamRef *pref = (OraParamRef *) ind->arg;
+		char	   *name = pstate->p_bindname_hook(pstate, pref->name);
+
+		if (name != NULL)
+		{
+			ColumnRef  *cref = makeNode(ColumnRef);
+
+			cref->fields = list_make2(makeString(name),
+									  linitial(ind->indirection));
+			cref->location = pref->location;
+			result = transformExprRecurse(pstate, (Node *) cref);
+			first = 1;
+		}
+	}
+	if (result == NULL)
+		result = transformExprRecurse(pstate, ind->arg);
+	location = exprLocation(result);
 
 	/*
 	 * We have to split any field-selection operations apart from
 	 * subscripting.  Adjacent A_Indices nodes have to be treated as a single
 	 * multidimensional subscript operation.
 	 */
-	foreach(i, ind->indirection)
+	for_each_from(i, ind->indirection, first)
 	{
 		Node	   *n = lfirst(i);
 
@@ -1926,6 +1952,14 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 		list_length(fn->funcname) == 1 &&
 		is_oracle_name(strVal(linitial(fn->funcname)), "sys_connect_by_path"))
 		return transformConnectByPath(pstate, fn);
+
+	if (pstate->p_pre_funccall_hook != NULL)
+	{
+		Node	   *result = pstate->p_pre_funccall_hook(pstate, fn);
+
+		if (result != NULL)
+			return result;
+	}
 
 	/* Preserve padding before LIKE's pattern/escape conversion, too. */
 	oracle_like_escape = compatible_db == ORA_PARSER &&
@@ -3717,6 +3751,13 @@ transformMinMaxExpr(ParseState *pstate, MinMaxExpr *m)
 static Node *
 transformSQLValueFunction(ParseState *pstate, SQLValueFunction *svf)
 {
+	/*
+	 * In code that runs with the rights of somebody else, Oracle's USER is
+	 * still the user who logged in.
+	 */
+	if (svf->op == SVFOP_USER && pstate->p_user_is_session_user)
+		svf->op = SVFOP_SESSION_USER;
+
 	/*
 	 * All we need to do is insert the correct result type and (where needed)
 	 * validate the typmod, so we just modify the node in-place.

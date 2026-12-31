@@ -326,8 +326,35 @@ lmerge_matched:
 					break;		/* concurrent update/delete */
 				}
 
-				result = ExecUpdateAct(context, resultRelInfo, tupleid, NULL,
-										 newslot, mtstate->canSetTag, &updateCxt);
+				/* INSTEAD OF ROW UPDATE Triggers */
+				if (resultRelInfo->ri_TrigDesc &&
+					resultRelInfo->ri_TrigDesc->trig_update_instead_row)
+				{
+					/*
+					 * The condition of DELETE is about the updated row, but
+					 * for such a view it only sees the row as it was.
+					 */
+					if (ld &&
+						((MergeActionState *) lfirst(ld))->mas_action->commandType == CMD_DELETE)
+						ereport(ERROR,
+								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+								 errmsg("MERGE with a DELETE clause is not supported for view \"%s\"",
+										RelationGetRelationName(resultRelInfo->ri_RelationDesc)),
+								 errdetail("The view has an INSTEAD OF trigger.")));
+
+					if (!ExecIRUpdateTriggers(estate, resultRelInfo,
+											  oldtuple, newslot))
+						goto out;	/* "do nothing" */
+				}
+				else
+				{
+					/* checked ri_needLockTagTuple above */
+					Assert(oldtuple == NULL);
+
+					result = ExecUpdateAct(context, resultRelInfo, tupleid,
+										   NULL, newslot, mtstate->canSetTag,
+										   &updateCxt);
+				}
 				if (result == TM_Ok)
 				{
 					/* Fire row-level after update trigger */

@@ -46,6 +46,7 @@
 #include "utils/regproc.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
+#include "commands/ora_trigger.h"
 #include "commands/proclang.h"
 #include "utils/guc.h"
 #include "utils/ora_compatible.h"
@@ -459,6 +460,9 @@ ProcedureCreate(const char *procedureName,
 		if (!object_ownercheck(ProcedureRelationId, oldproc->oid, proowner))
 			aclcheck_error(ACLCHECK_NOT_OWNER, OBJECT_FUNCTION,
 						   procedureName);
+		/* Only CREATE TRIGGER, which sets probin, may replace a body */
+		if (probin == NULL)
+			CheckNotInlineTriggerFunction(oldproc->oid);
 
 		/* Not okay to change routine kind */
 		if (oldproc->prokind != prokind)
@@ -803,8 +807,13 @@ ProcedureCreate(const char *procedureName,
 		recordDependencyOnNewAcl(ProcedureRelationId, retval, 0,
 								 proowner, proacl);
 
-	/* dependency on extension */
-	recordDependencyOnCurrentExtension(&myself, is_update);
+	/*
+	 * Dependency on extension.  The function with the body of an Oracle-style
+	 * trigger, which has probin, is not a member, just as the trigger is not:
+	 * the table is.  Otherwise the trigger could not be dropped.
+	 */
+	if (languageObjectId != LANG_PLISQL_OID || probin == NULL)
+		recordDependencyOnCurrentExtension(&myself, is_update);
 
 	heap_freetuple(tup);
 

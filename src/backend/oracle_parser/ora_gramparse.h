@@ -40,7 +40,8 @@ typedef enum OraBodyStyle
 	OraBody_PACKAGEBODY,
 	OraBody_TYPEBODY,
 	OraBody_MAYBE_ANONYMOUS_BLOCK_BEGIN,
-	OraBody_MAYBE_ANONYMOUS_BLOCK_DECLARE
+	OraBody_MAYBE_ANONYMOUS_BLOCK_DECLARE,
+	OraBody_TRIGGER
 }OraBodyStyle;
 
 typedef enum OraInsertTargetState

@@ -41,6 +41,7 @@
 #include "utils/regproc.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
+#include "commands/ora_trigger.h"
 #include "commands/proclang.h"
 #include "catalog/pg_package.h"
 #include "access/table.h"
@@ -308,6 +309,8 @@ do_compile(FunctionCallInfo fcinfo,
 	Form_pg_proc procStruct = (Form_pg_proc) GETSTRUCT(procTup);
 	bool		is_dml_trigger = CALLED_AS_TRIGGER(fcinfo);
 	bool		is_event_trigger = CALLED_AS_EVENT_TRIGGER(fcinfo);
+	char	   *newname;
+	char	   *oldname;
 	yyscan_t	scanner;
 	Datum		prosrcdatum;
 	char	   *proc_source;
@@ -858,6 +861,15 @@ do_compile(FunctionCallInfo fcinfo,
 						(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
 						 errmsg("trigger functions cannot have declared arguments"),
 						 errhint("The arguments of the trigger can be accessed through TG_NARGS and TG_ARGV instead.")));
+
+			/* The body of an Oracle-style trigger has other variables. */
+			if (GetInlineTriggerRowNames(procTup, &newname, &oldname))
+			{
+				plisql_build_inline_trigger_vars(function,
+												 (TriggerData *) fcinfo->context,
+												 newname, oldname);
+				break;
+			}
 
 			/* Add the record for referencing NEW ROW */
 			rec = plisql_build_record("new", 0, NULL, RECORDOID, true);
@@ -1637,6 +1649,13 @@ plisql_parser_setup(struct ParseState *pstate, PLiSQL_expr * expr)
 	pstate->p_subprocfunc_hook = plisql_subprocfunc_ref;
 	/* no need to use p_coerce_param_hook */
 	pstate->p_ref_hook_state = expr;
+
+	if (expr->func->trigrefs != NULL)
+	{
+		pstate->p_bindname_hook = plisql_trigger_bindname_hook;
+		pstate->p_pre_funccall_hook = plisql_trigger_funccall_hook;
+		pstate->p_user_is_session_user = true;
+	}
 
 	/*
 	 * If we are currently executing a WITH-clause function, expose the WITH
@@ -3503,6 +3522,27 @@ plisql_finish_datums(PLiSQL_function * function)
 	{
 		for (i = 0; i < plisql_nDatums; i++)
 			function->datums[i] = plisql_Datums[i];
+	}
+
+	/*
+	 * A subprogram has only the datums that exist so far.  Its parent will
+	 * add more, and may link new RECFIELDs into the records that both use, so
+	 * give the subprogram its own copy of the head of that list.
+	 */
+	if (cur_compile_func_level > 0)
+	{
+		for (i = 0; i < function->ndatums; i++)
+		{
+			PLiSQL_datum *datum = function->datums[i];
+
+			if (datum->dtype == PLISQL_DTYPE_REC && !OidIsValid(datum->pkgoid))
+			{
+				PLiSQL_rec *rec = palloc_object(PLiSQL_rec);
+
+				memcpy(rec, datum, sizeof(PLiSQL_rec));
+				function->datums[i] = (PLiSQL_datum *) rec;
+			}
+		}
 	}
 
 	/* Always recalculate copiable_size to account for new datums being added */

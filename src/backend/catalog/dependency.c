@@ -1253,6 +1253,14 @@ findDependentObjects(const ObjectAddress *object,
 	pfree(dependentFuncPkgOids);
 
 	/*
+	 * Such a function can be one of the objects to delete, for example when it
+	 * is in the same schema, or is the body of a trigger of the table.  Then
+	 * its rows in pg_proc and pg_depend must not be seen as they were.
+	 */
+	if (numDependentFuncPkgOids > 0)
+		CommandCounterIncrement();
+
+	/*
 	 * Finally, we can add the target object to targetObjects.  Be careful to
 	 * include any flags that were passed back down to us from inner recursion
 	 * levels.  Record the "dependee" as being either the most important

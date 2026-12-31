@@ -462,6 +462,16 @@ SynonymCheckNewObject(const char *name, Oid namespaceId)
 }
 
 /*
+ * SynonymExists
+ *		Does this unqualified name denote a synonym, valid or not?
+ */
+bool
+SynonymExists(const char *name)
+{
+	return OidIsValid(find_synonym(NULL, name));
+}
+
+/*
  * SynonymNameIsUsed
  *		Is there any object in the schema that a synonym could stand for, or
  *		that prevents the creation of a synonym of this name?

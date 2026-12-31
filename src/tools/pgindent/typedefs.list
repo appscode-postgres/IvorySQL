@@ -1385,6 +1385,7 @@ InjectionPointEntry
 InjectionPointSharedState
 InjectionPointsCtl
 InlineCodeBlock
+InlineTriggerErrorArg
 InsertStmt
 Instrumentation
 Int128AggState
@@ -1939,6 +1940,8 @@ OraPartitionContext
 OraPartitionDef
 OraPartitionDefs
 OraPartitionRef
+OraTrigAction
+OraTrigStmt
 OuterJoinClauseInfo
 OutputPluginCallbacks
 OutputPluginOptions
@@ -2019,6 +2022,8 @@ PLAINTREE
 PLAssignStmt
 PLcword
 PLiSQL_cursor_attribute_kind
+PLiSQL_trigrec_type
+PLiSQL_trigrefs
 PLpgSQL_case_when
 PLpgSQL_condition
 PLpgSQL_datum
@@ -2204,6 +2209,7 @@ ParamPathInfo
 ParamRef
 ParamsErrorCbData
 ParentMapEntry
+ParseBindNameHook
 ParseCallbackState
 ParseExprKind
 ParseLoc
@@ -2426,6 +2432,7 @@ PostRewriteHook
 PostgresPollingStatusType
 PostingItem
 PreParseColumnRefHook
+PreParseFuncCallHook
 PredClass
 PredIterInfo
 PredIterInfoData

@@ -61,6 +61,9 @@ make_parsestate(ParseState *parentParseState)
 		/* query environment stays in context for the whole parse analysis */
 		pstate->p_queryEnv = parentParseState->p_queryEnv;
 		pstate->p_subprocfunc_hook = parentParseState->p_subprocfunc_hook;
+		pstate->p_bindname_hook = parentParseState->p_bindname_hook;
+		pstate->p_pre_funccall_hook = parentParseState->p_pre_funccall_hook;
+		pstate->p_user_is_session_user = parentParseState->p_user_is_session_user;
 		pstate->p_isVarParamState = parentParseState->p_isVarParamState;
 	}
 

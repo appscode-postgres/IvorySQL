@@ -400,6 +400,7 @@ static void dumpEncoding(Archive *AH);
 static void dumpStdStrings(Archive *AH);
 static void dumpSearchPath(Archive *AH);
 static void dumpNlsFormats(Archive *AH);
+static void addStatementSlash(Archive *fout, PQExpBuffer q);
 static void binary_upgrade_set_type_oids_by_type_oid(Archive *fout,
 													 PQExpBuffer upgrade_buffer,
 													 Oid pg_type_oid,
@@ -3972,6 +3973,31 @@ dumpNlsFormats(Archive *AH)
 							  .description = "NLSFORMATS",
 							  .section = SECTION_PRE_DATA,
 							  .createStmt = AH->nlsformats));
+}
+
+/*
+ * addStatementSlash: terminate a statement that contains PL/iSQL code
+ *
+ * In Oracle mode, psql finds the end of such a statement by a line with a
+ * slash.  The server doesn't know that slash, so it must not get into an
+ * archive, which pg_restore may send to the server.  Mark the entry instead;
+ * if pg_restore writes a script, it adds the slash at the end of the entry.
+ */
+static void
+addStatementSlash(Archive *fout, PQExpBuffer q)
+{
+	if (db_mode != DB_ORACLE)
+		return;
+
+	if (((ArchiveHandle *) fout)->format == archNull)
+		appendPQExpBufferStr(q, "/\n");
+	else if (strncmp(q->data, PLISQL_DEFN_MARK, strlen(PLISQL_DEFN_MARK)) != 0)
+	{
+		char	   *stmt = pg_strdup(q->data);
+
+		printfPQExpBuffer(q, "%s%s", PLISQL_DEFN_MARK, stmt);
+		pg_free(stmt);
+	}
 }
 
 /*
@@ -13872,9 +13898,7 @@ dumpCompositeType(Archive *fout, const TypeInfo *tyinfo)
 	{
 		appendPQExpBuffer(q, "CREATE TYPE BODY %s AS\n%s;\n",
 						  qualtypname, object_body);
-		if (((ArchiveHandle *) fout)->format == archNull &&
-			db_mode == DB_ORACLE)
-			appendPQExpBufferStr(q, "/\n");
+		addStatementSlash(fout, q);
 	}
 	appendPQExpBufferStr(q, dropped->data);
 
@@ -14307,9 +14331,7 @@ dumpPackage(Archive *fout, const PkgInfo *pkginfo)
 					package_head,
 					asPart->data);
 	/* add slash to terminate */
-	if (((ArchiveHandle *) fout)->format == archNull &&
-		db_mode == DB_ORACLE)
-		appendPQExpBufferStr(q, "/\n");
+	addStatementSlash(fout, q);
 	if (body_src != NULL && body_src[0] != '\0')
 	{
 		PQExpBuffer bodyasPart;
@@ -14326,9 +14348,7 @@ dumpPackage(Archive *fout, const PkgInfo *pkginfo)
 						package_identifier->data,
 						bodyasPart->data);
 		/* add slash to terminate */
-		if (((ArchiveHandle *) fout)->format == archNull &&
-			db_mode == DB_ORACLE)
-			appendPQExpBufferStr(q, "/\n");
+		addStatementSlash(fout, q);
 		destroyPQExpBuffer(bodyasPart);
 	}
 	append_depends_on_extension(fout, q, &pkginfo->dobj,
@@ -14811,8 +14831,7 @@ dumpFunc(Archive *fout, const FuncInfo *finfo)
 	appendPQExpBuffer(q, "\n    %s;\n", asPart->data);
 
 	/* Send a CREATE FUNCTION command to the backend using a slash in psql's Oracle mode */
-	if (((ArchiveHandle *) fout)->format == archNull && db_mode == DB_ORACLE)
-		appendPQExpBufferStr(q, "/\n");
+	addStatementSlash(fout, q);
 
 	append_depends_on_extension(fout, q, &finfo->dobj,
 								"pg_catalog.pg_proc", keyword,
@@ -20799,6 +20818,36 @@ dumpSequenceData(Archive *fout, const TableDataInfo *tdinfo)
 }
 
 /*
+ * A dump made through the PostgreSQL port is restored in PostgreSQL mode, in
+ * which the statements for an Oracle-style trigger are errors.  Switch the
+ * mode around such a statement, in the same way as appendForceViewStmt.
+ */
+static void
+appendOracleTriggerStmt(Archive *fout, PQExpBuffer q, const char *stmt)
+{
+	PQExpBuffer body = createPQExpBuffer();
+
+	appendPQExpBufferStr(body,
+						 "DECLARE\n"
+						 "    saved_case text := pg_catalog.current_setting('ivorysql.identifier_case_switch');\n"
+						 "    saved_mode text := pg_catalog.current_setting('ivorysql.compatible_mode');\n"
+						 "BEGIN\n"
+						 "    PERFORM pg_catalog.set_config('ivorysql.compatible_mode', 'oracle', true);\n"
+						 "    PERFORM pg_catalog.set_config('ivorysql.identifier_case_switch', 'normal', true);\n"
+						 "    EXECUTE ");
+	appendStringLiteralAH(body, stmt, fout);
+	appendPQExpBufferStr(body, ";\n"
+						 "    PERFORM pg_catalog.set_config('ivorysql.identifier_case_switch', saved_case, true);\n"
+						 "    PERFORM pg_catalog.set_config('ivorysql.compatible_mode', saved_mode, true);\n"
+						 "END;");
+	appendPQExpBufferStr(q, "DO ");
+	appendStringLiteralAH(q, body->data, fout);
+	appendPQExpBufferStr(q, " LANGUAGE plpgsql;\n");
+
+	destroyPQExpBuffer(body);
+}
+
+/*
  * dumpTrigger
  *	  write the declaration of one user-defined table trigger
  */
@@ -20828,7 +20877,20 @@ dumpTrigger(Archive *fout, const TriggerInfo *tginfo)
 	appendPQExpBuffer(trigidentity, "%s ", fmtId(tginfo->dobj.name));
 	appendPQExpBuffer(trigidentity, "ON %s", fmtQualifiedDumpable(tbinfo));
 
-	appendPQExpBuffer(query, "%s;\n", tginfo->tgdef);
+	/*
+	 * An Oracle-style trigger ends with the END of its body instead of a
+	 * function call.  Like for a function, psql needs a slash after it.
+	 */
+	if (tginfo->tgdef[strlen(tginfo->tgdef) - 1] == ')')
+		appendPQExpBuffer(query, "%s;\n", tginfo->tgdef);
+	else if (db_mode == DB_ORACLE)
+	{
+		appendPQExpBuffer(query, "%s;\n", tginfo->tgdef);
+		addStatementSlash(fout, query);
+	}
+	else
+		appendOracleTriggerStmt(fout, query, tginfo->tgdef);
+
 	appendPQExpBuffer(delqry, "DROP TRIGGER %s;\n", trigidentity->data);
 
 	/* Triggers can depend on extensions */
@@ -20870,6 +20932,19 @@ dumpTrigger(Archive *fout, const TriggerInfo *tginfo)
 		}
 		appendPQExpBuffer(query, " TRIGGER %s;\n",
 						  fmtId(tginfo->dobj.name));
+	}
+	else if (tginfo->tgenabled == 'D' && tbinfo->relkind == RELKIND_VIEW &&
+			 db_mode != DB_ORACLE)
+	{
+		/* Only Oracle mode can disable the trigger of a view */
+		PQExpBuffer stmt = createPQExpBuffer();
+
+		appendPQExpBuffer(stmt, "ALTER TABLE %s DISABLE",
+						  fmtQualifiedDumpable(tbinfo));
+		appendPQExpBuffer(stmt, " TRIGGER %s", fmtId(tginfo->dobj.name));
+		appendPQExpBufferChar(query, '\n');
+		appendOracleTriggerStmt(fout, query, stmt->data);
+		destroyPQExpBuffer(stmt);
 	}
 	else if (tginfo->tgenabled != 't' && tginfo->tgenabled != 'O')
 	{
