@@ -1486,6 +1486,58 @@ typedef struct SetOp
 } SetOp;
 
 /* ----------------
+ *		connect-by node
+ *
+ * Walks the hierarchy of an Oracle CONNECT BY query.  The outer subplan
+ * yields the rows that it is made of.
+ *
+ * In all expressions except pseudoTlist, OUTER_VAR refers to the current row
+ * and INNER_VAR to a virtual tuple that is described by pseudoTlist.
+ * pseudoTlist consists of ConnectByExprs; the operands of those that have one
+ * are repeated, in the same order, in priorExprs, rootExprs and pathExprs.
+ * ----------------
+ */
+typedef struct ConnectBy
+{
+	Plan		plan;
+
+	/* START WITH and CONNECT BY conditions, as implicit-AND lists */
+	List	   *startWith;
+	List	   *condition;
+
+	/* return rows whose children include an ancestor, instead of failing? */
+	bool		nocycle;
+
+	/*
+	 * Conditions "probeKey = buildKey" that are part of CONNECT BY and can be
+	 * used to find the children of a row by hashing.  All lists are empty if
+	 * there are none.
+	 */
+	List	   *buildKeys;
+	List	   *probeKeys;
+	List	   *buildHashFuncs;
+	List	   *probeHashFuncs;
+	List	   *hashCollations;
+
+	/* pseudocolumns and operators */
+	List	   *pseudoTlist;
+	List	   *priorExprs;
+	List	   *rootExprs;
+	List	   *pathExprs;
+	List	   *pathSeparators;
+
+	/* number of priorExprs that define a loop; these come first */
+	int			numLoopPriors;
+
+	/* ORDER SIBLINGS BY */
+	int			numSiblingCols;
+	List	   *siblingExprs;
+	Oid		   *siblingOperators pg_node_attr(array_size(numSiblingCols));
+	Oid		   *siblingCollations pg_node_attr(array_size(numSiblingCols));
+	bool	   *siblingNullsFirst pg_node_attr(array_size(numSiblingCols));
+} ConnectBy;
+
+/* ----------------
  *		lock-rows node
  *
  * rowMarks identifies the rels to be locked by this node; it should be

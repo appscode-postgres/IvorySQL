@@ -295,6 +295,9 @@ exprType(const Node *expr)
 			/* ROWNUM returns a numeric value */
 			type = INT8OID;
 			break;
+		case T_ConnectByExpr:
+			type = ((const ConnectByExpr *) expr)->resulttype;
+			break;
 		case T_InferenceElem:
 			{
 				const InferenceElem *n = (const InferenceElem *) expr;
@@ -341,6 +344,8 @@ exprTypmod(const Node *expr)
 			return ((const Const *) expr)->consttypmod;
 		case T_Param:
 			return ((const Param *) expr)->paramtypmod;
+		case T_ConnectByExpr:
+			return ((const ConnectByExpr *) expr)->resulttypmod;
 		case T_SubscriptingRef:
 			return ((const SubscriptingRef *) expr)->reftypmod;
 		case T_FuncExpr:
@@ -1093,6 +1098,9 @@ exprCollation(const Node *expr)
 			/* RownumExpr's result is an integer type ... */
 			coll = InvalidOid;	/* ... so it has no collation */
 			break;
+		case T_ConnectByExpr:
+			coll = ((const ConnectByExpr *) expr)->resultcollid;
+			break;
 		case T_InferenceElem:
 			coll = exprCollation((Node *) ((const InferenceElem *) expr)->expr);
 			break;
@@ -1356,6 +1364,9 @@ exprSetCollation(Node *expr, Oid collation)
 			/* RownumExpr's result is an integer type ... */
 			Assert(!OidIsValid(collation)); /* ... so never set a collation */
 			break;
+		case T_ConnectByExpr:
+			((ConnectByExpr *) expr)->resultcollid = collation;
+			break;
 		default:
 			elog(ERROR, "unrecognized node type: %d", (int) nodeTag(expr));
 			break;
@@ -1607,6 +1618,9 @@ exprLocation(const Node *expr)
 		case T_CoalesceExpr:
 			/* COALESCE keyword should always be the first thing */
 			loc = ((const CoalesceExpr *) expr)->location;
+			break;
+		case T_ConnectByExpr:
+			loc = ((const ConnectByExpr *) expr)->location;
 			break;
 		case T_MinMaxExpr:
 			/* GREATEST/LEAST keyword should always be the first thing */
@@ -2399,6 +2413,22 @@ expression_tree_walker_impl(Node *node,
 					return true;
 			}
 			break;
+		case T_ConnectByExpr:
+			if (WALK(((ConnectByExpr *) node)->arg))
+				return true;
+			return WALK(((ConnectByExpr *) node)->separator);
+		case T_ConnectByClause:
+			{
+				ConnectByClause *cb = (ConnectByClause *) node;
+
+				if (WALK(cb->startWith))
+					return true;
+				if (WALK(cb->condition))
+					return true;
+				if (WALK(cb->siblingTlist))
+					return true;
+				return WALK(cb->siblingClause);
+			}
 		case T_CoalesceExpr:
 			return WALK(((CoalesceExpr *) node)->args);
 		case T_MinMaxExpr:
@@ -2838,6 +2868,8 @@ query_tree_walker_impl(Query *query,
 	if (WALK(query->returningList))
 		return true;
 	if (WALK(query->jointree))
+		return true;
+	if (WALK(query->connectBy))
 		return true;
 	if (WALK(query->setOperations))
 		return true;
@@ -3460,6 +3492,28 @@ expression_tree_mutator_impl(Node *node,
 				return (Node *) newnode;
 			}
 			break;
+		case T_ConnectByExpr:
+			{
+				ConnectByExpr *cbexpr = (ConnectByExpr *) node;
+				ConnectByExpr *newnode;
+
+				FLATCOPY(newnode, cbexpr, ConnectByExpr);
+				MUTATE(newnode->arg, cbexpr->arg, Expr *);
+				MUTATE(newnode->separator, cbexpr->separator, Expr *);
+				return (Node *) newnode;
+			}
+		case T_ConnectByClause:
+			{
+				ConnectByClause *cb = (ConnectByClause *) node;
+				ConnectByClause *newnode;
+
+				FLATCOPY(newnode, cb, ConnectByClause);
+				MUTATE(newnode->startWith, cb->startWith, Node *);
+				MUTATE(newnode->condition, cb->condition, Node *);
+				MUTATE(newnode->siblingTlist, cb->siblingTlist, List *);
+				MUTATE(newnode->siblingClause, cb->siblingClause, List *);
+				return (Node *) newnode;
+			}
 		case T_CoalesceExpr:
 			{
 				CoalesceExpr *coalesceexpr = (CoalesceExpr *) node;
@@ -3963,6 +4017,7 @@ query_tree_mutator_impl(Query *query,
 	MUTATE(query->forPortionOf, query->forPortionOf, ForPortionOfExpr *);
 	MUTATE(query->returningList, query->returningList, List *);
 	MUTATE(query->jointree, query->jointree, FromExpr *);
+	MUTATE(query->connectBy, query->connectBy, ConnectByClause *);
 	MUTATE(query->setOperations, query->setOperations, Node *);
 	MUTATE(query->havingQual, query->havingQual, Node *);
 	MUTATE(query->limitOffset, query->limitOffset, Node *);
@@ -4246,6 +4301,19 @@ raw_expression_tree_walker_impl(Node *node,
 		case T_RowExpr:
 			/* Assume colnames isn't interesting */
 			return WALK(((RowExpr *) node)->args);
+		case T_ConnectByExpr:
+			/* no separator yet: only the operators have a raw form */
+			return WALK(((ConnectByExpr *) node)->arg);
+		case T_ConnectByClause:
+			{
+				ConnectByClause *cb = (ConnectByClause *) node;
+
+				if (WALK(cb->startWith))
+					return true;
+				if (WALK(cb->condition))
+					return true;
+				return WALK(cb->siblings);
+			}
 		case T_CoalesceExpr:
 			return WALK(((CoalesceExpr *) node)->args);
 		case T_MinMaxExpr:
@@ -4524,6 +4592,8 @@ raw_expression_tree_walker_impl(Node *node,
 				if (WALK(stmt->fromClause))
 					return true;
 				if (WALK(stmt->whereClause))
+					return true;
+				if (WALK(stmt->connectBy))
 					return true;
 				if (WALK(stmt->groupClause))
 					return true;

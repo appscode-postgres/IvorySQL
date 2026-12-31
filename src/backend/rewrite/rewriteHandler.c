@@ -550,6 +550,12 @@ rewriteRuleAction(Query *parsetree,
 						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 						 errmsg("conditional UNION/INTERSECT/EXCEPT statements are not implemented")));
 
+			/* Joining would multiply the rows that the hierarchy is built of */
+			if (sub_action->connectBy != NULL)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("conditional CONNECT BY statements are not implemented")));
+
 			sub_action->jointree->fromlist =
 				list_concat(newjointree, sub_action->jointree->fromlist);
 
@@ -2864,6 +2870,9 @@ view_query_is_auto_updatable(Query *viewquery, bool check_cols)
 
 	if (viewquery->havingQual != NULL)
 		return gettext_noop("Views containing HAVING are not automatically updatable.");
+
+	if (viewquery->connectBy != NULL)
+		return gettext_noop("Views containing CONNECT BY are not automatically updatable.");
 
 	if (viewquery->setOperations != NULL)
 		return gettext_noop("Views containing UNION, INTERSECT, or EXCEPT are not automatically updatable.");

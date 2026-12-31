@@ -48,6 +48,7 @@
 #include "utils/builtins.h"
 #include "utils/catcache.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_errnum.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
 #include "utils/ora_compatible.h"
@@ -94,6 +95,7 @@ static void setNamespaceLateralState(List *namespace,
 									 bool lateral_only, bool lateral_ok);
 static void checkExprIsVarFree(ParseState *pstate, Node *n,
 							   const char *constructName);
+static bool contain_connect_by_output(Node *node, void *context);
 static TargetEntry *findTargetlistEntrySQL92(ParseState *pstate, Node *node,
 											 List **tlist, ParseExprKind exprKind);
 static TargetEntry *findTargetlistEntrySQL99(ParseState *pstate, Node *node,
@@ -3205,6 +3207,87 @@ transformLimitClause(ParseState *pstate, Node *clause,
 				 errmsg("row count cannot be null in FETCH FIRST ... WITH TIES clause")));
 
 	return qual;
+}
+
+/*
+ * transformConnectByClause -
+ *	  transform START WITH ... CONNECT BY ... ORDER SIBLINGS BY ...
+ *
+ * targetlist is the SELECT list, which ORDER SIBLINGS BY can refer to in the
+ * same way as ORDER BY does.
+ */
+ConnectByClause *
+transformConnectByClause(ParseState *pstate, ConnectByClause *raw,
+						 List *targetlist)
+{
+	ConnectByClause *result = makeNode(ConnectByClause);
+
+	result->nocycle = raw->nocycle;
+	result->location = raw->location;
+	result->startWith = transformWhereClause(pstate, raw->startWith,
+											 EXPR_KIND_START_WITH,
+											 "START WITH");
+	result->condition = transformWhereClause(pstate, raw->condition,
+											 EXPR_KIND_CONNECT_BY,
+											 "CONNECT BY");
+
+	foreach_node(SortBy, sortby, raw->siblings)
+	{
+		List	   *tlist = list_copy(targetlist);
+		int			save_next_resno = pstate->p_next_resno;
+		TargetEntry *tle;
+
+		/*
+		 * Look the expression up like an ORDER BY item, but keep a copy in our
+		 * own list instead of adding a junk column to the SELECT list.
+		 */
+		tle = findTargetlistEntrySQL92(pstate, sortby->node, &tlist,
+									   EXPR_KIND_ORDER_BY);
+		pstate->p_next_resno = save_next_resno;
+
+		if (contain_connect_by_output((Node *) tle->expr, NULL))
+			ereport(ERROR,
+					(ora_errcode(30929),
+					 errmsg("ORA-30929: ORDER SIBLINGS BY clause not allowed here"),
+					 errdetail("ORDER SIBLINGS BY cannot use ROWNUM, CONNECT_BY_ROOT, CONNECT_BY_ISLEAF, CONNECT_BY_ISCYCLE, SYS_CONNECT_BY_PATH, or an aggregate, window or set-returning function."),
+					 parser_errposition(pstate, exprLocation(sortby->node))));
+
+		tle = makeTargetEntry(copyObject(tle->expr),
+							  list_length(result->siblingTlist) + 1,
+							  NULL, true);
+		result->siblingClause = addTargetToSortList(pstate, tle,
+													result->siblingClause,
+													result->siblingTlist,
+													sortby);
+		result->siblingTlist = lappend(result->siblingTlist, tle);
+	}
+
+	return result;
+}
+
+/*
+ * Does the expression need the finished hierarchy or a later step?
+ *
+ * Subqueries are not examined: they cannot refer to these of our level, except
+ * for aggregates, which are not possible in a query that is not aggregated.
+ */
+static bool
+contain_connect_by_output(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, RownumExpr) || IsA(node, Aggref) ||
+		IsA(node, GroupingFunc) || IsA(node, WindowFunc))
+		return true;
+	if (IsA(node, FuncExpr) && ((FuncExpr *) node)->funcretset)
+		return true;
+	if (IsA(node, OpExpr) && ((OpExpr *) node)->opretset)
+		return true;
+	if (IsA(node, ConnectByExpr) &&
+		((ConnectByExpr *) node)->op != CBOP_LEVEL &&
+		((ConnectByExpr *) node)->op != CBOP_PRIOR)
+		return true;
+	return expression_tree_walker(node, contain_connect_by_output, context);
 }
 
 /*

@@ -1260,6 +1260,14 @@ subquery_planner(PlannerGlobal *glob, Query *parse, char *plan_name,
 	root->join_domains = list_make1(makeNode(JoinDomain));
 
 	/*
+	 * Split an Oracle hierarchical query into nested queries, unless this is
+	 * already the innermost part of one.  After that it doesn't need special
+	 * treatment at this level.
+	 */
+	if (parse->connectBy)
+		expand_connect_by(parse);
+
+	/*
 	 * Transform Oracle ROWNUM predicates to LIMIT clauses EARLY, before any
 	 * subquery processing. This ensures both the main query and any subqueries
 	 * get transformed.
@@ -1478,6 +1486,19 @@ subquery_planner(PlannerGlobal *glob, Query *parse, char *plan_name,
 												EXPRKIND_LIMIT);
 		wc->endOffset = preprocess_expression(root, wc->endOffset,
 											  EXPRKIND_LIMIT);
+	}
+
+	if (parse->connectBy)
+	{
+		ConnectByClause *cb = parse->connectBy;
+
+		cb->startWith = preprocess_expression(root, cb->startWith,
+											  EXPRKIND_QUAL);
+		cb->condition = preprocess_expression(root, cb->condition,
+											  EXPRKIND_QUAL);
+		cb->siblingTlist = (List *)
+			preprocess_expression(root, (Node *) cb->siblingTlist,
+								  EXPRKIND_TARGET);
 	}
 
 	parse->limitOffset = preprocess_expression(root, parse->limitOffset,
@@ -2298,6 +2319,17 @@ grouping_planner(PlannerInfo *root, double tuple_fraction,
 		root->sort_pathkeys = make_pathkeys_for_sortclauses(root,
 															parse->sortClause,
 															root->processed_tlist);
+	}
+	else if (parse->connectBy)
+	{
+		/*
+		 * This query does nothing but build the hierarchy of a CONNECT BY
+		 * clause.  All further steps belong to the query around it.
+		 */
+		current_rel = plan_connect_by(root);
+		final_target = current_rel->cheapest_total_path->pathtarget;
+		final_target_parallel_safe = false;
+		final_targets = final_targets_contain_srfs = NIL;
 	}
 	else
 	{

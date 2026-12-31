@@ -582,6 +582,8 @@ check_agglevels_and_constraints(ParseState *pstate, Node *expr)
 			break;
 
 		case EXPR_KIND_CYCLE_MARK:
+		case EXPR_KIND_START_WITH:
+		case EXPR_KIND_CONNECT_BY:
 			errkind = true;
 			break;
 		case EXPR_KIND_FOR_PORTION:
@@ -1037,6 +1039,8 @@ transformWindowFuncCall(ParseState *pstate, WindowFunc *wfunc,
 			err = _("window functions are not allowed in column generation expressions");
 			break;
 		case EXPR_KIND_CYCLE_MARK:
+		case EXPR_KIND_START_WITH:
+		case EXPR_KIND_CONNECT_BY:
 			errkind = true;
 			break;
 		case EXPR_KIND_PROPGRAPH_PROPERTY:
@@ -1505,6 +1509,21 @@ substitute_grouped_columns_mutator(Node *node,
 					 parser_errposition(context->pstate, rexpr->location)));
 		/* If not at current level, it's from outer query - not our problem */
 		return node;
+	}
+
+	/*
+	 * Likewise for the pseudocolumns and operators of a hierarchical query.
+	 * This includes PRIOR x if only x is grouped, as it's a different value.
+	 */
+	if (IsA(node, ConnectByExpr) && context->sublevels_up == 0)
+	{
+		ConnectByExpr *cbexpr = (ConnectByExpr *) node;
+
+		ereport(ERROR,
+				(errcode(ERRCODE_GROUPING_ERROR),
+				 errmsg("%s must appear in the GROUP BY clause or be used in an aggregate function",
+						ConnectByOpName(cbexpr->op)),
+				 parser_errposition(context->pstate, cbexpr->location)));
 	}
 
 	/*

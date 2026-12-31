@@ -1807,6 +1807,7 @@ simplify_EXISTS_query(PlannerInfo *root, Query *query)
 	 */
 	if (query->commandType != CMD_SELECT ||
 		query->setOperations ||
+		query->connectBy ||
 		query->hasAggs ||
 		query->groupingSets ||
 		query->hasWindowFuncs ||
@@ -3094,6 +3095,25 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 
 		case T_Memoize:
 			finalize_primnode((Node *) ((Memoize *) plan)->param_exprs,
+							  &context);
+			break;
+
+		case T_ConnectBy:
+			finalize_primnode((Node *) ((ConnectBy *) plan)->startWith,
+							  &context);
+			finalize_primnode((Node *) ((ConnectBy *) plan)->condition,
+							  &context);
+			finalize_primnode((Node *) ((ConnectBy *) plan)->buildKeys,
+							  &context);
+			finalize_primnode((Node *) ((ConnectBy *) plan)->probeKeys,
+							  &context);
+			finalize_primnode((Node *) ((ConnectBy *) plan)->priorExprs,
+							  &context);
+			finalize_primnode((Node *) ((ConnectBy *) plan)->rootExprs,
+							  &context);
+			finalize_primnode((Node *) ((ConnectBy *) plan)->pathExprs,
+							  &context);
+			finalize_primnode((Node *) ((ConnectBy *) plan)->siblingExprs,
 							  &context);
 			break;
 

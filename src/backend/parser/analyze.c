@@ -1817,6 +1817,16 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 	if (stmt->ora_join_op_exists)
 		transformOraJoinClause(pstate, stmt);
 
+	/*
+	 * From here on, LEVEL, PRIOR etc refer to the hierarchy.  This must not be
+	 * set earlier, because joins are evaluated before the hierarchy is built.
+	 */
+	if (stmt->connectBy)
+	{
+		pstate->p_hierarchical = true;
+		pstate->p_nocycle = stmt->connectBy->nocycle;
+	}
+
 	/* transform targetlist */
 	qry->targetList = transformTargetList(pstate, stmt->targetList,
 										  EXPR_KIND_SELECT_TARGET);
@@ -1835,6 +1845,19 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 	/* transform WHERE */
 	qual = transformWhereClause(pstate, stmt->whereClause,
 								EXPR_KIND_WHERE, "WHERE");
+
+	/* transform START WITH, CONNECT BY and ORDER SIBLINGS BY */
+	if (stmt->connectBy)
+	{
+		if (stmt->sortClause && stmt->connectBy->siblings)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("ORDER BY and ORDER SIBLINGS BY cannot be used together"),
+					 parser_errposition(pstate,
+										exprLocation((Node *) stmt->sortClause))));
+		qry->connectBy = transformConnectByClause(pstate, stmt->connectBy,
+												  qry->targetList);
+	}
 
 	/* initial processing of HAVING clause is much like WHERE clause */
 	qry->havingQual = transformWhereClause(pstate, stmt->havingClause,
@@ -3925,6 +3948,13 @@ CheckSelectLocking(Query *qry, LockClauseStrength strength)
 		/*------
 		  translator: %s is a SQL row locking clause such as FOR UPDATE */
 				 errmsg("%s is not allowed with UNION/INTERSECT/EXCEPT",
+						LCS_asString(strength))));
+	if (qry->connectBy)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+		/*------
+		  translator: %s is a SQL row locking clause such as FOR UPDATE */
+				 errmsg("%s is not supported with CONNECT BY",
 						LCS_asString(strength))));
 	if (qry->distinctClause != NIL)
 		ereport(ERROR,

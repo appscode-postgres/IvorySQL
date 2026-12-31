@@ -1221,6 +1221,9 @@ pull_up_subqueries(PlannerInfo *root)
 {
 	/* Top level of jointree must always be a FromExpr */
 	Assert(IsA(root->parse->jointree, FromExpr));
+	/* plan_connect_by() expects its input to stay a subquery */
+	if (root->parse->connectBy)
+		return;
 	/* Recursion starts with no containing join nor appendrel */
 	root->parse->jointree = (FromExpr *)
 		pull_up_subqueries_recurse(root, (Node *) root->parse->jointree,
@@ -1967,6 +1970,10 @@ is_simple_subquery(PlannerInfo *root, Query *subquery, RangeTblEntry *rte,
 	 * redesign...
 	 */
 	if (subquery->setOperations)
+		return false;
+
+	/* The hierarchy of CONNECT BY must be built on its own */
+	if (subquery->connectBy)
 		return false;
 
 	/*

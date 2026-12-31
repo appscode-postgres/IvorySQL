@@ -2653,6 +2653,86 @@ typedef struct UniqueState
 } UniqueState;
 
 /* ----------------
+ *	 ConnectByState information
+ *
+ * See nodeConnectBy.c for the structs that are private to it.
+ * ----------------
+ */
+typedef struct ConnectByState
+{
+	PlanState	ps;				/* its first field is NodeTag */
+	ExprState  *start_with;
+	ExprState  *condition;
+	bool		nocycle;
+	TupleTableSlot *row_slot;	/* the row our expressions refer to */
+	TupleTableSlot *pseudo_slot;	/* pseudocolumns and operators for it */
+
+	/* rows of the subplan */
+	MemoryContext row_cxt;
+	struct ConnectByRow *rows;
+	int64		num_rows;
+	int64		max_rows;		/* allocated size of rows */
+	Size		row_mem;		/* size of the tuples in memory */
+	Size		max_row_mem;
+	struct BufFile *row_file;	/* tuples in excess of that */
+	bool		rows_loaded;
+
+	/* hash table for finding the children of a row */
+	List	   *build_keys;		/* ExprStates */
+	List	   *probe_keys;
+	FmgrInfo   *build_funcs;
+	FmgrInfo   *probe_funcs;
+	Oid		   *hash_collations;
+	int64	   *row_buckets;	/* first row in bucket, or -1 */
+	uint64		row_mask;
+
+	/* the way from the root to the current row */
+	MemoryContext walk_cxt;
+	struct ConnectByFrame *frames;	/* indexed by level, 0 is a dummy */
+	int64		depth;			/* current level, -1 before start */
+	int64		max_depth;		/* allocated size of the following arrays */
+	Datum	   *prior_values;	/* values of num_priors for each level */
+	bool	   *prior_nulls;
+	int		   *path_lens;		/* values of num_paths for each level */
+	int64	   *loop_buckets;	/* innermost level in bucket, or -1 */
+	int64		num_loop_buckets;
+	int64		num_returned;
+	bool		finished;
+
+	/* PRIOR expressions */
+	int			num_priors;
+	int			num_loop_priors;	/* the first ones define a loop */
+	ExprState **prior_exprs;
+	struct ConnectByPrior *priors;
+
+	/* CONNECT_BY_ROOT expressions, and their values for the current root */
+	MemoryContext root_cxt;
+	int			num_roots;
+	ExprState **root_exprs;
+	Datum	   *root_values;
+	bool	   *root_nulls;
+	int16	   *root_typlen;
+	bool	   *root_byval;
+
+	/* SYS_CONNECT_BY_PATH expressions, and the current paths */
+	int			num_paths;
+	ExprState **path_exprs;
+	char	  **path_separators;
+	StringInfoData *paths;
+
+	/* ORDER SIBLINGS BY */
+	MemoryContext sort_cxt;
+	int			num_sort_keys;
+	ExprState **sort_exprs;
+	SortSupport sort_keys;
+	int16	   *sort_typlen;
+	bool	   *sort_byval;
+
+	bool		need_leaf;		/* is CONNECT_BY_ISLEAF used? */
+	bool		need_cycle;		/* is CONNECT_BY_ISCYCLE used? */
+} ConnectByState;
+
+/* ----------------
  * GatherState information
  *
  *		Gather nodes launch 1 or more parallel workers, run a subplan

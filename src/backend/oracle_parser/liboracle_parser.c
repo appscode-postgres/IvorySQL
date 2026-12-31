@@ -109,6 +109,8 @@ oracle_comp_location(const void *a, const void *b)
 static bool check_uescapechar(unsigned char escape);
 static char *str_udeescape(const char *str, char escape,
 						   int position, ora_core_yyscan_t yyscanner);
+static int	ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp,
+							   ora_core_yyscan_t yyscanner);
 
 
 /*
@@ -137,6 +139,8 @@ oracle_raw_parser(const char *str, RawParseMode mode)
 	yyextra.loc_pushback = 0;
 	yyextra.lookahead_end = NULL;
 	yyextra.insert_target_state = ORA_INSERT_TARGET_NONE;
+	yyextra.prev_token = 0;
+	yyextra.has_connect_by = -1;
 
 	set_oracle_plsql_body(yyscanner, OraBody_UNKOWN);
 
@@ -320,6 +324,107 @@ token_is_col_id(int token)
 	return false;
 }
 
+/*
+ * Does the source text contain the words CONNECT BY?
+ *
+ * PRIOR, START and CONNECT_BY_ROOT are ordinary identifiers outside
+ * hierarchical queries, and START WITH is also a sequence option.  Checking
+ * the text once keeps all of them out of the way of other statements.  A
+ * match inside a literal is harmless: it only makes us look at the next token.
+ */
+static bool
+source_has_connect_by(ora_base_yy_extra_type *yyextra)
+{
+	const char *buf = yyextra->core_yy_extra.scanbuf;
+	const char *end = buf + yyextra->core_yy_extra.scanbuflen;
+
+	if (yyextra->has_connect_by >= 0)
+		return yyextra->has_connect_by > 0;
+
+	yyextra->has_connect_by = 0;
+	for (const char *p = buf; p + 10 <= end; p++)
+	{
+		const char *q;
+
+		if ((*p != 'c' && *p != 'C') || pg_strncasecmp(p, "connect", 7) != 0)
+			continue;
+
+		/*
+		 * Skip whitespace and comments.  The core scanner may have put a
+		 * temporary '\0' after the current token, so treat that as a space.
+		 */
+		q = p + 7;
+		while (q < end)
+		{
+			if (*q == '\0' || scanner_isspace(*q))
+				q++;
+			else if (q + 1 < end && q[0] == '-' && q[1] == '-')
+			{
+				while (q < end && *q != '\n' && *q != '\r')
+					q++;
+			}
+			else if (q + 1 < end && q[0] == '/' && q[1] == '*')
+			{
+				q += 2;
+				while (q + 1 < end && !(q[0] == '*' && q[1] == '/'))
+					q++;
+				q += 2;
+			}
+			else
+				break;
+		}
+
+		if (q > p + 7 && q + 2 <= end && pg_strncasecmp(q, "by", 2) == 0)
+		{
+			yyextra->has_connect_by = 1;
+			break;
+		}
+	}
+
+	return yyextra->has_connect_by > 0;
+}
+
+/*
+ * Can this token begin the operand of a prefix operator?
+ *
+ * Used to tell the operators PRIOR and CONNECT_BY_ROOT from columns that have
+ * these names.
+ */
+static bool
+token_begins_operand(int token)
+{
+	switch (token)
+	{
+		case IDENT:
+		case UIDENT:
+		case ICONST:
+		case FCONST:
+		case SCONST:
+		case USCONST:
+		case PARAM:
+		case ORAPARAM:
+		case '(':
+		case '+':
+		case '-':
+		case CASE:
+		case CAST:
+		case NULL_P:
+		case TRUE_P:
+		case FALSE_P:
+			return true;
+		default:
+			break;
+	}
+
+	for (int i = 0; i < OraScanKeywords.num_keywords; i++)
+	{
+		if (OraScanKeywordTokens[i] == token)
+			return OraScanKeywordCategories[i] == UNRESERVED_KEYWORD ||
+				OraScanKeywordCategories[i] == COL_NAME_KEYWORD;
+	}
+	return false;
+}
+
 /* Recognize a bare alias only after the name of an INSERT target. */
 static int
 insert_target_token(ora_base_yy_extra_type *yyextra, int token, YYSTYPE *lvalp)
@@ -379,6 +484,15 @@ insert_target_token(ora_base_yy_extra_type *yyextra, int token, YYSTYPE *lvalp)
  */
 int
 ora_base_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
+{
+	int			token = ora_filtered_yylex(lvalp, llocp, yyscanner);
+
+	pg_yyget_extra(yyscanner)->prev_token = token;
+	return token;
+}
+
+static int
+ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 {
 	ora_base_yy_extra_type *yyextra = pg_yyget_extra(yyscanner);
 	int			cur_token;
@@ -758,6 +872,23 @@ ora_base_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 		case STATIC_P:
 			cur_token_length = 6;
 			break;
+		case CONNECT:
+			cur_token_length = 7;
+			break;
+		case ORDER:
+			cur_token_length = 5;
+			break;
+		case START:
+		case PRIOR:
+			if (!source_has_connect_by(yyextra))
+				return cur_token;
+			cur_token_length = 5;
+			break;
+		case CONNECT_BY_ROOT:
+			if (!source_has_connect_by(yyextra))
+				return cur_token;
+			cur_token_length = 15;
+			break;
 		case '(':
 			cur_token_length = 1;
 			break;
@@ -865,6 +996,35 @@ ora_base_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 		case STATIC_P:
 			if (next_token == FUNCTION || next_token == PROCEDURE)
 				cur_token = STATIC_LA;
+			break;
+
+		case CONNECT:
+			/* CONNECT BY, as opposed to an alias or privilege name */
+			if (next_token == BY)
+				cur_token = CONNECT_LA;
+			break;
+
+		case ORDER:
+			/* ORDER SIBLINGS BY attaches at another place than ORDER BY */
+			if (next_token == SIBLINGS)
+				cur_token = ORDER_LA;
+			break;
+
+		case START:
+			/* Without this, START would be taken for a table alias */
+			if (next_token == WITH)
+				cur_token = START_LA;
+			break;
+
+		case PRIOR:
+			/* It's a column name if qualified or not followed by an operand */
+			if (yyextra->prev_token != '.' && token_begins_operand(next_token))
+				cur_token = PRIOR_LA;
+			break;
+
+		case CONNECT_BY_ROOT:
+			if (yyextra->prev_token != '.' && token_begins_operand(next_token))
+				cur_token = CONNECT_BY_ROOT_LA;
 			break;
 
 		case WITH:

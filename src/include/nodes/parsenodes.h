@@ -191,6 +191,8 @@ typedef struct Query
 	FromExpr   *jointree;		/* table join tree (FROM and WHERE clauses);
 								 * also USING clause for MERGE */
 
+	struct ConnectByClause *connectBy;	/* Oracle hierarchical query clause */
+
 	List	   *mergeActionList;	/* list of actions for MERGE (only) */
 
 	/*
@@ -2349,6 +2351,7 @@ typedef struct SelectStmt
 	List	   *targetList;		/* the target list (of ResTarget) */
 	List	   *fromClause;		/* the FROM clause */
 	Node	   *whereClause;	/* WHERE qualification */
+	struct ConnectByClause *connectBy;	/* Oracle hierarchical query clause */
 	List	   *groupClause;	/* GROUP BY clauses */
 	bool		groupDistinct;	/* Is this GROUP BY DISTINCT? */
 	bool		groupByAll;		/* Is this GROUP BY ALL? */
@@ -2389,6 +2392,33 @@ typedef struct SelectStmt
 
 	bool		ora_join_op_exists;
 } SelectStmt;
+
+
+/* ----------------------
+ *		START WITH ... CONNECT BY ... ORDER SIBLINGS BY ...
+ *
+ * Used both in raw parse trees and in Queries.  Parse analysis replaces
+ * siblings, a list of SortBy, by siblingClause, a list of SortGroupClause that
+ * refers to siblingTlist.  These sort expressions have a target list of their
+ * own because they are evaluated while the hierarchy is built, before any
+ * other part of the query sees its rows.
+ *
+ * "core" is only set by the planner: see optimizer/plan/connectby.c.
+ * ----------------------
+ */
+typedef struct ConnectByClause
+{
+	NodeTag		type;
+	Node	   *startWith;		/* START WITH condition, or NULL */
+	Node	   *condition;		/* CONNECT BY condition */
+	bool		nocycle;		/* NOCYCLE specified? */
+	List	   *siblings;		/* raw ORDER SIBLINGS BY */
+	List	   *siblingTlist;	/* expressions of ORDER SIBLINGS BY */
+	List	   *siblingClause;	/* a list of SortGroupClause's */
+	/* does this Query do nothing but build the hierarchy? */
+	bool		core pg_node_attr(query_jumble_ignore);
+	ParseLoc	location;		/* token location, or -1 if unknown */
+} ConnectByClause;
 
 
 /* ----------------------

@@ -2,6 +2,7 @@
 
 backend_sources += files(
   'analyzejoins.c',
+  'connectby.c',
   'createplan.c',
   'initsplan.c',
   'planagg.c',

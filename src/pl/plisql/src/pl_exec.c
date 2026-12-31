@@ -9460,7 +9460,8 @@ exec_simple_check_plan(PLiSQL_execstate * estate, PLiSQL_expr * expr)
 		query->sortClause ||
 		query->limitOffset ||
 		query->limitCount ||
-		query->setOperations)
+		query->setOperations ||
+		query->connectBy)
 		return;
 
 	/*

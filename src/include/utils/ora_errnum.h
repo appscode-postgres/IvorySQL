@@ -41,4 +41,7 @@ errnum_to_oracle_class_sqlstate(int errnum)
 	return MAKE_SQLSTATE('O', chars[0], chars[1], chars[2], chars[3]);
 }
 
+/* errcode() for an Oracle error number given without its sign */
+#define ora_errcode(errnum) errcode(errnum_to_oracle_class_sqlstate(errnum))
+
 #endif							/* ORA_ERRNUM_H */

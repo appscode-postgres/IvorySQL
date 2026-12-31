@@ -84,6 +84,8 @@ typedef enum ParseExprKind
 	EXPR_KIND_COPY_WHERE,		/* WHERE condition in COPY FROM */
 	EXPR_KIND_GENERATED_COLUMN, /* generation expression for a column */
 	EXPR_KIND_CYCLE_MARK,		/* cycle mark value */
+	EXPR_KIND_START_WITH,		/* START WITH condition */
+	EXPR_KIND_CONNECT_BY,		/* CONNECT BY condition */
 	EXPR_KIND_PROPGRAPH_PROPERTY,	/* derived property expression */
 } ParseExprKind;
 
@@ -267,6 +269,11 @@ struct ParseState
 	bool		p_hasTargetSRFs;
 	bool		p_hasSubLinks;
 	bool		p_hasModifyingCTE;
+
+	/* State of an Oracle hierarchical query: */
+	bool		p_hierarchical; /* this query level has CONNECT BY */
+	bool		p_nocycle;		/* ... with NOCYCLE */
+	Node	   *p_connect_by_op;	/* operator whose argument we're in */
 
 	Node	   *p_last_srf;		/* most recent set-returning func/op found */
 

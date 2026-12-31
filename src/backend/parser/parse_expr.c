@@ -40,15 +40,18 @@
 #include "parser/parse_type.h"
 #include "parser/parser.h"
 #include "utils/builtins.h"
+#include "rewrite/rewriteManip.h"
 #include "utils/date.h"
 #include "utils/guc.h"
 #include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_errnum.h"
 #include "utils/timestamp.h"
 #include "utils/ora_compatible.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
 #include "utils/xml.h"
+#include "varatt.h"
 
 
 /* GUC parameters */
@@ -73,6 +76,12 @@ static Node *transformMultiAssignRef(ParseState *pstate, MultiAssignRef *maref);
 static Node *transformCaseExpr(ParseState *pstate, CaseExpr *c);
 static Node *transformdecodeexpr(ParseState *pstate, CaseExpr *c);
 static Node *transformSubLink(ParseState *pstate, SubLink *sublink);
+static Node *transformConnectByColumn(ParseState *pstate, ColumnRef *cref);
+static Node *transformConnectByOp(ParseState *pstate, ConnectByExpr *raw);
+static Node *transformConnectByPath(ParseState *pstate, FuncCall *fn);
+static bool is_oracle_name(const char *ident, const char *name);
+static void check_connect_by_required(ParseState *pstate, const char *name,
+									  int location);
 static Node *transformArrayExpr(ParseState *pstate, A_ArrayExpr *a,
 								Oid array_type, Oid element_type, int32 typmod);
 static Node *transformRowExpr(ParseState *pstate, RowExpr *r, bool allowDefault);
@@ -340,6 +349,10 @@ transformExprRecurse(ParseState *pstate, Node *expr)
 
 		case T_FuncCall:
 			result = transformFuncCall(pstate, (FuncCall *) expr);
+			break;
+
+		case T_ConnectByExpr:
+			result = transformConnectByOp(pstate, (ConnectByExpr *) expr);
 			break;
 
 		case T_ColumnRefOrFuncCall:
@@ -764,6 +777,8 @@ transformColumnRefInternal(ParseState *pstate, ColumnRef *cref, bool missing_ok)
 		case EXPR_KIND_COPY_WHERE:
 		case EXPR_KIND_GENERATED_COLUMN:
 		case EXPR_KIND_CYCLE_MARK:
+		case EXPR_KIND_START_WITH:
+		case EXPR_KIND_CONNECT_BY:
 		case EXPR_KIND_PROPGRAPH_PROPERTY:
 			/* okay */
 			break;
@@ -791,6 +806,15 @@ transformColumnRefInternal(ParseState *pstate, ColumnRef *cref, bool missing_ok)
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg_internal("%s", err),
 				 parser_errposition(pstate, cref->location)));
+
+	/*
+	 * In a hierarchical query, unqualified LEVEL, CONNECT_BY_ISLEAF and
+	 * CONNECT_BY_ISCYCLE always are the pseudocolumns.  They are reserved
+	 * words in Oracle, so neither columns nor PL/iSQL variables can hide them.
+	 */
+	node = transformConnectByColumn(pstate, cref);
+	if (node != NULL)
+		return node;
 
 	/*
 	 * Give the PreParseColumnRefHook, if any, first shot.  If it returns
@@ -855,6 +879,13 @@ transformColumnRefInternal(ParseState *pstate, ColumnRef *cref, bool missing_ok)
 				if (compatible_db == ORA_PARSER && pg_strcasecmp(colname, "rownum") == 0)
 				{
 					RownumExpr *rexpr;
+
+					if (pstate->p_connect_by_op != NULL ||
+						pstate->p_expr_kind == EXPR_KIND_START_WITH)
+						ereport(ERROR,
+								(ora_errcode(976),
+								 errmsg("ORA-00976: ROWNUM not allowed here"),
+								 parser_errposition(pstate, cref->location)));
 
 					rexpr = makeNode(RownumExpr);
 					rexpr->location = cref->location;
@@ -1104,6 +1135,9 @@ transformColumnRefInternal(ParseState *pstate, ColumnRef *cref, bool missing_ok)
 			switch (crerr)
 			{
 				case CRERR_NO_COLUMN:
+					if (relname == NULL)
+						check_connect_by_required(pstate, colname,
+												  cref->location);
 					errorMissingColumn(pstate, relname, colname, cref->location);
 					break;
 				case CRERR_NO_RTE:
@@ -1888,6 +1922,11 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 	ListCell   *args;
 	bool		oracle_like_escape;
 
+	if (compatible_db == ORA_PARSER &&
+		list_length(fn->funcname) == 1 &&
+		is_oracle_name(strVal(linitial(fn->funcname)), "sys_connect_by_path"))
+		return transformConnectByPath(pstate, fn);
+
 	/* Preserve padding before LIKE's pattern/escape conversion, too. */
 	oracle_like_escape = compatible_db == ORA_PARSER &&
 		list_length(fn->funcname) == 2 &&
@@ -2045,6 +2084,11 @@ transformColumnRefOrFunCall(ParseState *pstate, ColumnRefOrFuncCall *cref_func)
 
 	if (node == NULL)
 	{
+		if (list_length(cref_func->cref->fields) == 1)
+			check_connect_by_required(pstate,
+									  strVal(linitial(cref_func->cref->fields)),
+									  cref_func->cref->location);
+
 		PG_TRY();
 		{
 			node = transformFuncCall(pstate, cref_func->func);
@@ -2734,6 +2778,288 @@ transformdecodeexpr(ParseState *pstate, CaseExpr *c)
 	return (Node *) newc;
 }
 
+/*
+ * Does an identifier spell one of the names that Oracle reserves?
+ *
+ * Depending on ivorysql.identifier_case_switch, unquoted names arrive here in
+ * lower or upper case.  A name in mixed case must have been quoted, and then
+ * it is an ordinary identifier.
+ */
+static bool
+is_oracle_name(const char *ident, const char *name)
+{
+	if (strcmp(ident, name) == 0)
+		return true;
+	for (; *ident && *name; ident++, name++)
+	{
+		if (*ident != pg_ascii_toupper((unsigned char) *name))
+			return false;
+	}
+	return *ident == *name;
+}
+
+/*
+ * ConnectByOpName - spelling of a hierarchical pseudocolumn or operator
+ */
+const char *
+ConnectByOpName(ConnectByOp op)
+{
+	switch (op)
+	{
+		case CBOP_LEVEL:
+			return "LEVEL";
+		case CBOP_ROWNUM:
+			return "ROWNUM";
+		case CBOP_ISLEAF:
+			return "CONNECT_BY_ISLEAF";
+		case CBOP_ISCYCLE:
+			return "CONNECT_BY_ISCYCLE";
+		case CBOP_PRIOR:
+			return "PRIOR";
+		case CBOP_ROOT:
+			return "CONNECT_BY_ROOT";
+		case CBOP_PATH:
+			return "SYS_CONNECT_BY_PATH";
+	}
+	elog(ERROR, "unrecognized ConnectByOp: %d", (int) op);
+	return NULL;				/* keep compiler quiet */
+}
+
+/*
+ * Explain a name that is unknown because the query is not hierarchical.
+ */
+static void
+check_connect_by_required(ParseState *pstate, const char *name, int location)
+{
+	if (compatible_db == ORA_PARSER &&
+		(is_oracle_name(name, "level") ||
+		 is_oracle_name(name, "prior") ||
+		 is_oracle_name(name, "connect_by_root") ||
+		 is_oracle_name(name, "connect_by_isleaf") ||
+		 is_oracle_name(name, "connect_by_iscycle")))
+		ereport(ERROR,
+				(ora_errcode(1788),
+				 errmsg("ORA-01788: CONNECT BY clause required in this query block"),
+				 errdetail("There is no column \"%s\", and the query has no CONNECT BY clause.",
+						   name),
+				 parser_errposition(pstate, location)));
+}
+
+/*
+ * Check that a hierarchical pseudocolumn or operator is used in a place where
+ * the hierarchy it refers to is known.
+ */
+static void
+check_connect_by_op(ParseState *pstate, ConnectByOp op, int location)
+{
+	bool		allowed = true;
+
+	if (!pstate->p_hierarchical)
+	{
+		if (op == CBOP_PATH)
+			ereport(ERROR,
+					(ora_errcode(30002),
+					 errmsg("ORA-30002: SYS_CONNECT_BY_PATH function not allowed here"),
+					 errdetail("The query has no CONNECT BY clause."),
+					 parser_errposition(pstate, location)));
+		ereport(ERROR,
+				(ora_errcode(1788),
+				 errmsg("ORA-01788: CONNECT BY clause required in this query block"),
+				 parser_errposition(pstate, location)));
+	}
+
+	switch (pstate->p_expr_kind)
+	{
+		case EXPR_KIND_START_WITH:
+		case EXPR_KIND_CONNECT_BY:
+			if (op == CBOP_PATH)
+				ereport(ERROR,
+						(ora_errcode(30002),
+						 errmsg("ORA-30002: SYS_CONNECT_BY_PATH function not allowed here"),
+						 parser_errposition(pstate, location)));
+			if (op == CBOP_ROOT)
+				ereport(ERROR,
+						(ora_errcode(30007),
+						 errmsg("ORA-30007: CONNECT BY ROOT operator is not supported in the START WITH or in the CONNECT BY condition"),
+						 parser_errposition(pstate, location)));
+			allowed = pstate->p_expr_kind == EXPR_KIND_CONNECT_BY &&
+				(op == CBOP_LEVEL || op == CBOP_PRIOR);
+			break;
+		case EXPR_KIND_LIMIT:
+		case EXPR_KIND_OFFSET:
+			allowed = false;
+			break;
+		default:
+			break;
+	}
+
+	/*
+	 * The path is put together when the hierarchy reaches a row, so its level
+	 * and parent are known by then.  The arguments of the other operators are
+	 * evaluated for a row on its own.
+	 */
+	if (pstate->p_connect_by_op != NULL &&
+		(castNode(ConnectByExpr, pstate->p_connect_by_op)->op != CBOP_PATH ||
+		 (op != CBOP_LEVEL && op != CBOP_PRIOR)))
+		allowed = false;
+
+	if (!allowed)
+		ereport(ERROR,
+				(ora_errcode(976),
+				 errmsg("ORA-00976: %s not allowed here", ConnectByOpName(op)),
+				 parser_errposition(pstate, location)));
+
+	if (op == CBOP_ISCYCLE && !pstate->p_nocycle)
+		ereport(ERROR,
+				(ora_errcode(30930),
+				 errmsg("ORA-30930: NOCYCLE keyword is required with CONNECT_BY_ISCYCLE pseudocolumn"),
+				 parser_errposition(pstate, location)));
+}
+
+/*
+ * Transform a reference to LEVEL, CONNECT_BY_ISLEAF or CONNECT_BY_ISCYCLE.
+ *
+ * Returns NULL if it's something else, or if the query is not hierarchical.
+ */
+static Node *
+transformConnectByColumn(ParseState *pstate, ColumnRef *cref)
+{
+	ConnectByExpr *result;
+	ConnectByOp op;
+	const char *name;
+
+	if (!pstate->p_hierarchical || list_length(cref->fields) != 1 ||
+		!IsA(linitial(cref->fields), String))
+		return NULL;
+
+	name = strVal(linitial(cref->fields));
+	if (is_oracle_name(name, "level"))
+		op = CBOP_LEVEL;
+	else if (is_oracle_name(name, "connect_by_isleaf"))
+		op = CBOP_ISLEAF;
+	else if (is_oracle_name(name, "connect_by_iscycle"))
+		op = CBOP_ISCYCLE;
+	else
+		return NULL;
+
+	check_connect_by_op(pstate, op, cref->location);
+
+	/* NUMBER as in Oracle, so that LEVEL / 2 is not an integer division */
+	result = makeNode(ConnectByExpr);
+	result->op = op;
+	result->resulttype = NUMBEROID;
+	result->resulttypmod = -1;
+	result->resultcollid = InvalidOid;
+	result->location = cref->location;
+	return (Node *) result;
+}
+
+/*
+ * Transform the argument of a hierarchical operator.
+ */
+static Node *
+transformConnectByArg(ParseState *pstate, ConnectByExpr *op, Node *arg)
+{
+	Node	   *save_op = pstate->p_connect_by_op;
+	Node	   *result;
+
+	pstate->p_connect_by_op = (Node *) op;
+	result = transformExprRecurse(pstate, arg);
+	pstate->p_connect_by_op = save_op;
+
+	if (exprType(result) == UNKNOWNOID)
+		result = coerce_type(pstate, result, UNKNOWNOID, TEXTOID, -1,
+							 COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+
+	/* The hierarchy is built before these are computed. */
+	if ((pstate->p_hasAggs && contain_aggs_of_level(result, 0)) ||
+		(pstate->p_hasWindowFuncs && contain_windowfuncs(result)) ||
+		expression_returns_set(result))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("aggregate, window and set-returning functions are not allowed in the argument of %s",
+						ConnectByOpName(op->op)),
+				 parser_errposition(pstate, exprLocation(arg))));
+
+	return result;
+}
+
+/*
+ * Transform the operators PRIOR and CONNECT_BY_ROOT.
+ */
+static Node *
+transformConnectByOp(ParseState *pstate, ConnectByExpr *raw)
+{
+	ConnectByExpr *result = makeNode(ConnectByExpr);
+	Node	   *arg;
+
+	check_connect_by_op(pstate, raw->op, raw->location);
+
+	result->op = raw->op;
+	result->location = raw->location;
+	arg = transformConnectByArg(pstate, result, (Node *) raw->arg);
+	result->arg = (Expr *) arg;
+	result->resulttype = exprType(arg);
+	result->resulttypmod = exprTypmod(arg);
+	/* resultcollid will be set by parse_collate.c */
+	return (Node *) result;
+}
+
+/*
+ * Transform SYS_CONNECT_BY_PATH(column, separator).
+ */
+static Node *
+transformConnectByPath(ParseState *pstate, FuncCall *fn)
+{
+	ConnectByExpr *result = makeNode(ConnectByExpr);
+	Node	   *arg;
+	Node	   *sep;
+
+	check_connect_by_op(pstate, CBOP_PATH, fn->location);
+
+	if (list_length(fn->args) != 2 || fn->agg_order != NIL ||
+		fn->agg_filter != NULL || fn->over != NULL || fn->agg_star ||
+		fn->agg_distinct || fn->func_variadic ||
+		IsA(linitial(fn->args), NamedArgExpr) ||
+		IsA(lsecond(fn->args), NamedArgExpr))
+		ereport(ERROR,
+				(ora_errcode(30003),
+				 errmsg("ORA-30003: illegal parameter in SYS_CONNECT_BY_PATH function"),
+				 errdetail("The function takes an expression and a constant separator."),
+				 parser_errposition(pstate, fn->location)));
+
+	result->op = CBOP_PATH;
+	result->location = fn->location;
+	result->resulttype = ORAVARCHARCHAROID;
+	result->resulttypmod = -1;
+
+	arg = transformConnectByArg(pstate, result, linitial(fn->args));
+	arg = coerce_to_target_type(pstate, arg, exprType(arg),
+								ORAVARCHARCHAROID, -1,
+								COERCION_ASSIGNMENT, COERCE_IMPLICIT_CAST, -1);
+	sep = transformConnectByArg(pstate, result, lsecond(fn->args));
+	sep = coerce_to_target_type(pstate, sep, exprType(sep),
+								ORAVARCHARCHAROID, -1,
+								COERCION_ASSIGNMENT, COERCE_IMPLICIT_CAST, -1);
+	if (sep != NULL)
+		sep = eval_const_expressions(NULL, sep);
+
+	/* '' is NULL in Oracle, but not if ivorysql.enable_emptystring_to_null is off */
+	if (arg == NULL || sep == NULL || !IsA(sep, Const) ||
+		((Const *) sep)->constisnull ||
+		VARSIZE_ANY_EXHDR(DatumGetPointer(((Const *) sep)->constvalue)) == 0)
+		ereport(ERROR,
+				(ora_errcode(30003),
+				 errmsg("ORA-30003: illegal parameter in SYS_CONNECT_BY_PATH function"),
+				 errdetail("The function takes an expression and a constant separator."),
+				 parser_errposition(pstate, fn->location)));
+
+	result->arg = (Expr *) arg;
+	result->separator = (Expr *) sep;
+	/* resultcollid will be set by parse_collate.c */
+	return (Node *) result;
+}
+
 static Node *
 transformSubLink(ParseState *pstate, SubLink *sublink)
 {
@@ -2783,6 +3109,8 @@ transformSubLink(ParseState *pstate, SubLink *sublink)
 		case EXPR_KIND_VALUES:
 		case EXPR_KIND_VALUES_SINGLE:
 		case EXPR_KIND_CYCLE_MARK:
+		case EXPR_KIND_START_WITH:
+		case EXPR_KIND_CONNECT_BY:
 			/* okay */
 			break;
 		case EXPR_KIND_CHECK_CONSTRAINT:
@@ -4311,6 +4639,10 @@ ParseExprKindName(ParseExprKind exprKind)
 			return "GENERATED AS";
 		case EXPR_KIND_CYCLE_MARK:
 			return "CYCLE";
+		case EXPR_KIND_START_WITH:
+			return "START WITH";
+		case EXPR_KIND_CONNECT_BY:
+			return "CONNECT BY";
 		case EXPR_KIND_PROPGRAPH_PROPERTY:
 			return "property definition expression";
 		case EXPR_KIND_FOR_PORTION:

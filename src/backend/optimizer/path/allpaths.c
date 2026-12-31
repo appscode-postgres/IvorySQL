@@ -4188,6 +4188,13 @@ subquery_is_pushdown_safe(Query *subquery, Query *topquery,
 	if (subquery->limitOffset != NULL || subquery->limitCount != NULL)
 		return false;
 
+	/*
+	 * The rows of a hierarchy depend on each other, so a condition can only be
+	 * applied to its result.
+	 */
+	if (subquery->connectBy != NULL)
+		return false;
+
 	/* Check point 6 */
 	if (subquery->groupClause && subquery->groupingSets)
 		return false;

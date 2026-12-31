@@ -165,6 +165,8 @@ static Node *fix_scan_expr_mutator(Node *node, fix_scan_expr_context *context);
 static bool fix_scan_expr_walker(Node *node, fix_scan_expr_context *context);
 static void set_join_references(PlannerInfo *root, Join *join, int rtoffset);
 static void set_upper_references(PlannerInfo *root, Plan *plan, int rtoffset);
+static void set_connect_by_references(PlannerInfo *root, ConnectBy *plan,
+									  int rtoffset);
 static void set_param_references(PlannerInfo *root, Plan *plan);
 static Node *convert_combining_aggrefs(Node *node, void *context);
 static void set_dummy_tlist_references(Plan *plan, int rtoffset);
@@ -914,6 +916,10 @@ set_plan_refs(PlannerInfo *root, Plan *plan, int rtoffset)
 												   NUM_EXEC_TLIST(plan));
 				break;
 			}
+
+		case T_ConnectBy:
+			set_connect_by_references(root, (ConnectBy *) plan, rtoffset);
+			break;
 
 		case T_Material:
 		case T_Sort:
@@ -2643,6 +2649,44 @@ set_upper_references(PlannerInfo *root, Plan *plan, int rtoffset)
 					   NUM_EXEC_QUAL(plan));
 
 	pfree(subplan_itlist);
+}
+
+/*
+ * set_connect_by_references
+ *	  Update the expressions of a ConnectBy plan node.
+ *
+ * Vars refer to the subplan, and ConnectByExprs to the tuple of pseudocolumns
+ * that the executor makes up, which takes the place of an inner subplan.
+ */
+static void
+set_connect_by_references(PlannerInfo *root, ConnectBy *plan, int rtoffset)
+{
+	indexed_tlist *outer_itlist = build_tlist_index(plan->plan.lefttree->targetlist);
+	indexed_tlist *pseudo_itlist = build_tlist_index(plan->pseudoTlist);
+
+#define FIX_CONNECT_BY(field, num_exec) \
+	((field) = fix_join_expr(root, (field), outer_itlist, pseudo_itlist, 0, \
+							 rtoffset, NRM_EQUAL, (num_exec)))
+
+	FIX_CONNECT_BY(plan->plan.targetlist, NUM_EXEC_TLIST(&plan->plan));
+	FIX_CONNECT_BY(plan->startWith, NUM_EXEC_TLIST(plan->plan.lefttree));
+	FIX_CONNECT_BY(plan->condition, NUM_EXEC_TLIST(&plan->plan));
+	FIX_CONNECT_BY(plan->buildKeys, NUM_EXEC_TLIST(plan->plan.lefttree));
+	FIX_CONNECT_BY(plan->probeKeys, NUM_EXEC_TLIST(&plan->plan));
+	FIX_CONNECT_BY(plan->priorExprs, NUM_EXEC_TLIST(&plan->plan));
+	FIX_CONNECT_BY(plan->rootExprs, NUM_EXEC_TLIST(&plan->plan));
+	FIX_CONNECT_BY(plan->pathExprs, NUM_EXEC_TLIST(&plan->plan));
+	FIX_CONNECT_BY(plan->siblingExprs, NUM_EXEC_TLIST(&plan->plan));
+
+#undef FIX_CONNECT_BY
+
+	/* These keep the ConnectByExprs, but EXPLAIN needs their operands. */
+	plan->pseudoTlist = (List *)
+		fix_upper_expr(root, (Node *) plan->pseudoTlist, outer_itlist,
+					   OUTER_VAR, rtoffset, NRM_EQUAL, 1);
+
+	pfree(outer_itlist);
+	pfree(pseudo_itlist);
 }
 
 /*

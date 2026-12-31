@@ -484,6 +484,7 @@ assign_collations_walker(Node *node, assign_collations_context *context)
 		case T_RangeTblRef:
 		case T_JoinExpr:
 		case T_FromExpr:
+		case T_ConnectByClause:
 		case T_OnConflictExpr:
 		case T_ForPortionOfExpr:
 		case T_SortGroupClause:
@@ -637,6 +638,15 @@ assign_collations_walker(Node *node, assign_collations_context *context)
 							assign_expr_collations(context->pstate,
 												   (Node *) wfunc->aggfilter);
 						}
+						break;
+					case T_ConnectByExpr:
+
+						/*
+						 * The separator of SYS_CONNECT_BY_PATH has no
+						 * influence on the result's collation.
+						 */
+						(void) assign_collations_walker((Node *) ((ConnectByExpr *) node)->arg,
+														&loccontext);
 						break;
 					case T_CaseExpr:
 						{

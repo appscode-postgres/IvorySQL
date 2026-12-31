@@ -14,6 +14,7 @@ include $(top_builddir)/src/Makefile.global
 
 OBJS = \
 	analyzejoins.o \
+	connectby.o \
 	createplan.o \
 	initsplan.o \
 	planagg.o \

@@ -2679,6 +2679,15 @@ typedef struct SetOpPath
 } SetOpPath;
 
 /*
+ * ConnectByPath represents the walk through the hierarchy of a CONNECT BY query
+ */
+typedef struct ConnectByPath
+{
+	Path		path;
+	Path	   *subpath;		/* path representing input source */
+} ConnectByPath;
+
+/*
  * RecursiveUnionPath represents a recursive UNION node
  */
 typedef struct RecursiveUnionPath
