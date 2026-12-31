@@ -418,6 +418,43 @@ CALL fa_twice.p();
 CALL fa_twice.p();
 DROP PACKAGE fa_twice;
 
+-- FORALL and BULK COLLECT in the body of a trigger
+CREATE TABLE fa_trig(id int, n int, s varchar2(5));
+CREATE TABLE fa_log(id int, v int CHECK (v < 100));
+CREATE TRIGGER fa_trig_t BEFORE INSERT OR UPDATE ON fa_trig FOR EACH ROW
+DECLARE
+  TYPE nt IS TABLE OF int;
+  TYPE at IS TABLE OF int INDEX BY varchar2(5);
+  ids nt := nt(1, 2, 3);
+  got nt;
+  deleting at;			-- hides the predicate
+BEGIN
+  IF inserting THEN
+    ids.delete(2);
+    FORALL i IN INDICES OF ids
+      INSERT INTO fa_log VALUES (:new.id, ids(i) + :new.n) RETURNING v BULK COLLECT INTO got;
+    deleting('key') := got(2);
+    :new.n := deleting('key') + deleting.count;
+    :new.s := deleting.first;
+  ELSIF updating('n') THEN
+    BEGIN
+      FORALL i IN 1 .. 3 SAVE EXCEPTIONS
+        INSERT INTO fa_log VALUES (:old.id, :old.n * i);
+    EXCEPTION WHEN OTHERS THEN
+      RAISE NOTICE '% % % %', sqlcode, sql%bulk_exceptions(1).error_index, :old.n, :new.n;
+    END;
+    SELECT v BULK COLLECT INTO got FROM fa_log WHERE id = :old.id ORDER BY v;
+    :new.n := got(got.last);
+  END IF;
+END;
+/
+INSERT INTO fa_trig VALUES (1, 10, NULL), (2, 40, NULL);
+SELECT * FROM fa_trig ORDER BY id;
+UPDATE fa_trig SET n = 0;
+SELECT * FROM fa_trig ORDER BY id;
+SELECT * FROM fa_log ORDER BY id, v;
+DROP TABLE fa_trig, fa_log;
+
 DROP PACKAGE fa_pkg;
 DROP PROCEDURE fa_p;
 DROP TABLE fa_t, fa_big;
