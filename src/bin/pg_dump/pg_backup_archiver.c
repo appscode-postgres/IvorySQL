@@ -4077,7 +4077,11 @@ _printTocEntry(ArchiveHandle *AH, TocEntry *te, const char *pfx)
 	}
 	else if (te->defn && strlen(te->defn) > 0)
 	{
-		ahprintf(AH, "%s\n\n", te->defn);
+		ahprintf(AH, "%s", te->defn);
+		if (!RestoringToDB(AH) &&
+			strncmp(te->defn, PLISQL_DEFN_MARK, strlen(PLISQL_DEFN_MARK)) == 0)
+			ahprintf(AH, "/\n");
+		ahprintf(AH, "\n\n");
 
 		/*
 		 * If the defn string contains multiple SQL commands, txn_size mode

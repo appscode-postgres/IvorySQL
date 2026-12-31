@@ -136,5 +136,105 @@ for my $port ($node->oraport, $node->port)
 	}
 }
 
+# A script that pg_restore makes needs the slashes that an archive cannot have.
+# That also goes for everything else that contains PL/iSQL code.
+$node->safe_psql('postgres', "CREATE DATABASE $_")
+  for qw(trg_code trg_script trg_tar);
+my $code = "$tempdir/code.sql";
+append_to_file(
+	$code, q{
+CREATE TABLE t (a int, b text);
+CREATE PROCEDURE p(x IN OUT int) IS
+BEGIN
+  x := x + 1; -- a line with a slash:
+/*
+/
+*/
+END;
+/
+CREATE PACKAGE pkg IS FUNCTION f(x int) RETURN int; END;
+/
+CREATE PACKAGE BODY pkg IS FUNCTION f(x int) RETURN int IS BEGIN RETURN 10 * x; END; END;
+/
+CREATE TYPE obj AS OBJECT (a int, MEMBER FUNCTION f RETURN int);
+/
+CREATE TYPE BODY obj AS MEMBER FUNCTION f RETURN int IS BEGIN RETURN self.a; END; END;
+/
+CREATE TRIGGER t1 BEFORE INSERT ON t FOR EACH ROW
+DECLARE
+  o obj := obj(3);
+BEGIN
+  :NEW.a := pkg.f(:NEW.a) + o.f();
+  p(:NEW.a);
+END;
+/
+CREATE TRIGGER t2 BEFORE INSERT ON t DISABLE BEGIN RAISE EXCEPTION 'disabled'; END;
+/
+});
+$node->command_ok(
+	[
+		'psql', '-X', '-v', 'ON_ERROR_STOP=1',
+		'-p', $node->oraport, '-d', 'trg_code',
+		'-f', $code
+	],
+	'create code');
+$node->command_ok(
+	[
+		'pg_dump', '-p', $node->oraport, '-Fc', '-f', "$tempdir/code.dump",
+		'-d', 'trg_code'
+	],
+	'custom dump of code');
+$node->command_ok(
+	[ 'pg_restore', '-f', "$tempdir/script.sql", "$tempdir/code.dump" ],
+	'make a script from the custom dump');
+$node->command_ok(
+	[
+		'psql', '-X', '-v', 'ON_ERROR_STOP=1',
+		'-p', $node->oraport, '-d', 'trg_script',
+		'-f', "$tempdir/script.sql"
+	],
+	'the script restores');
+$node->command_ok(
+	[
+		'pg_restore', '--exit-on-error', '-p', $node->oraport,
+		'-d', 'trg_tar', "$tempdir/code.dump"
+	],
+	'the custom dump restores');
+is( $node->safe_psql(
+		$_, q{INSERT INTO t VALUES (1, 'x'); SELECT * FROM t},
+		connect_to_oraport => 1),
+	'14|x',
+	"code works in $_") for qw(trg_script trg_tar);
+
+# An extension can create a trigger.  The table is a member of the extension,
+# and the trigger can be replaced and dropped like any other.
+mkdir "$tempdir/extension";
+append_to_file("$tempdir/extension/trg_ext.control",
+	"default_version = '1.0'\nrelocatable = true\n");
+append_to_file(
+	"$tempdir/extension/trg_ext--1.0.sql", q{
+CREATE TABLE ext_tab (a int);
+CREATE TRIGGER ext_t BEFORE INSERT ON ext_tab FOR EACH ROW BEGIN :NEW.a := 10; END;
+});
+append_to_file(
+	"$tempdir/extension/trg_ext--1.0--1.1.sql", q{
+CREATE OR REPLACE TRIGGER ext_t BEFORE INSERT ON ext_tab FOR EACH ROW BEGIN :NEW.a := 11; END;
+});
+my $ext_path = $windows_os ? ($tempdir =~ s/\\\\/\\\\\\\\/gr) : $tempdir;
+$node->append_conf('postgresql.conf',
+	"extension_control_path = '$ext_path'");
+$node->reload;
+is( $node->safe_psql(
+		'trg_code', q{CREATE EXTENSION trg_ext;
+			INSERT INTO ext_tab VALUES (1);
+			ALTER EXTENSION trg_ext UPDATE TO '1.1';
+			INSERT INTO ext_tab VALUES (2);
+			DROP TRIGGER ext_t;
+			INSERT INTO ext_tab VALUES (3);
+			SELECT * FROM ext_tab},
+		connect_to_oraport => 1),
+	"10\n11\n3",
+	'trigger made by an extension');
+
 $node->stop;
 done_testing();

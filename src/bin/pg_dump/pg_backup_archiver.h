@@ -43,6 +43,12 @@
 #define ARCHIVE_MINOR(version) (((version) >>  8) & 255)
 #define ARCHIVE_REV(version)   (((version)		) & 255)
 
+/*
+ * An entry whose definition starts with this comment contains PL/iSQL code.  A
+ * script for Oracle mode needs a slash after it, see addStatementSlash.
+ */
+#define PLISQL_DEFN_MARK "-- PL/iSQL\n"
+
 /* Historical version numbers (checked in code) */
 #define K_VERS_1_0	MAKE_ARCHIVE_VERSION(1, 0, 0)
 #define K_VERS_1_2	MAKE_ARCHIVE_VERSION(1, 2, 0)	/* Allow No ZLIB */

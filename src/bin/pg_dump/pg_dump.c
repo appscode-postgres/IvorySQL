@@ -400,6 +400,7 @@ static void dumpEncoding(Archive *AH);
 static void dumpStdStrings(Archive *AH);
 static void dumpSearchPath(Archive *AH);
 static void dumpNlsFormats(Archive *AH);
+static void addStatementSlash(Archive *fout, PQExpBuffer q);
 static void binary_upgrade_set_type_oids_by_type_oid(Archive *fout,
 													 PQExpBuffer upgrade_buffer,
 													 Oid pg_type_oid,
@@ -3972,6 +3973,31 @@ dumpNlsFormats(Archive *AH)
 							  .description = "NLSFORMATS",
 							  .section = SECTION_PRE_DATA,
 							  .createStmt = AH->nlsformats));
+}
+
+/*
+ * addStatementSlash: terminate a statement that contains PL/iSQL code
+ *
+ * In Oracle mode, psql finds the end of such a statement by a line with a
+ * slash.  The server doesn't know that slash, so it must not get into an
+ * archive, which pg_restore may send to the server.  Mark the entry instead;
+ * if pg_restore writes a script, it adds the slash at the end of the entry.
+ */
+static void
+addStatementSlash(Archive *fout, PQExpBuffer q)
+{
+	if (db_mode != DB_ORACLE)
+		return;
+
+	if (((ArchiveHandle *) fout)->format == archNull)
+		appendPQExpBufferStr(q, "/\n");
+	else if (strncmp(q->data, PLISQL_DEFN_MARK, strlen(PLISQL_DEFN_MARK)) != 0)
+	{
+		char	   *stmt = pg_strdup(q->data);
+
+		printfPQExpBuffer(q, "%s%s", PLISQL_DEFN_MARK, stmt);
+		pg_free(stmt);
+	}
 }
 
 /*
@@ -13872,9 +13898,7 @@ dumpCompositeType(Archive *fout, const TypeInfo *tyinfo)
 	{
 		appendPQExpBuffer(q, "CREATE TYPE BODY %s AS\n%s;\n",
 						  qualtypname, object_body);
-		if (((ArchiveHandle *) fout)->format == archNull &&
-			db_mode == DB_ORACLE)
-			appendPQExpBufferStr(q, "/\n");
+		addStatementSlash(fout, q);
 	}
 	appendPQExpBufferStr(q, dropped->data);
 
@@ -14307,9 +14331,7 @@ dumpPackage(Archive *fout, const PkgInfo *pkginfo)
 					package_head,
 					asPart->data);
 	/* add slash to terminate */
-	if (((ArchiveHandle *) fout)->format == archNull &&
-		db_mode == DB_ORACLE)
-		appendPQExpBufferStr(q, "/\n");
+	addStatementSlash(fout, q);
 	if (body_src != NULL && body_src[0] != '\0')
 	{
 		PQExpBuffer bodyasPart;
@@ -14326,9 +14348,7 @@ dumpPackage(Archive *fout, const PkgInfo *pkginfo)
 						package_identifier->data,
 						bodyasPart->data);
 		/* add slash to terminate */
-		if (((ArchiveHandle *) fout)->format == archNull &&
-			db_mode == DB_ORACLE)
-			appendPQExpBufferStr(q, "/\n");
+		addStatementSlash(fout, q);
 		destroyPQExpBuffer(bodyasPart);
 	}
 	append_depends_on_extension(fout, q, &pkginfo->dobj,
@@ -14811,8 +14831,7 @@ dumpFunc(Archive *fout, const FuncInfo *finfo)
 	appendPQExpBuffer(q, "\n    %s;\n", asPart->data);
 
 	/* Send a CREATE FUNCTION command to the backend using a slash in psql's Oracle mode */
-	if (((ArchiveHandle *) fout)->format == archNull && db_mode == DB_ORACLE)
-		appendPQExpBufferStr(q, "/\n");
+	addStatementSlash(fout, q);
 
 	append_depends_on_extension(fout, q, &finfo->dobj,
 								"pg_catalog.pg_proc", keyword,
@@ -20867,8 +20886,7 @@ dumpTrigger(Archive *fout, const TriggerInfo *tginfo)
 	else if (db_mode == DB_ORACLE)
 	{
 		appendPQExpBuffer(query, "%s;\n", tginfo->tgdef);
-		if (((ArchiveHandle *) fout)->format == archNull)
-			appendPQExpBufferStr(query, "/\n");
+		addStatementSlash(fout, query);
 	}
 	else
 		appendOracleTriggerStmt(fout, query, tginfo->tgdef);
