@@ -23918,6 +23918,13 @@ createPartitionTable(List **wqueue, RangeVar *newPartName,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg("only shared relations can be placed in pg_global tablespace")));
 
+	/* The rows would lose their ROWIDs, and all get the same invalid one */
+	if (parent_rel->rd_rel->relhasrowid)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot split or merge partitions of table \"%s\", because it has ROWIDs",
+						RelationGetRelationName(parent_rel))));
+
 	reloptions = transformRelOptions((Datum) 0, options, NULL, NULL,
 									 true, false);
 	(void) heap_reloptions(RELKIND_RELATION, reloptions, true);

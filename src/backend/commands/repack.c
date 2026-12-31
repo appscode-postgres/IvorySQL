@@ -201,6 +201,7 @@ static void rebuild_relation_finish_concurrent(Relation NewHeap, Relation OldHea
 											   Oid identIdx,
 											   TransactionId frozenXid,
 											   MultiXactId cutoffMulti);
+static void check_storage_subid(Relation rel);
 static void rename_toast_table(Oid toastrelid, Oid owner, bool temporary);
 static List *build_new_indexes(Relation NewHeap, Relation OldHeap, List *OldIndexes);
 static void copy_index_constraints(Relation old_index, Oid new_index_id,
@@ -1922,6 +1923,37 @@ swap_relation_files(Oid r1, Oid r2, bool target_is_pg_class,
 }
 
 /*
+ * Check that the storage of a table is not from an outer level of the current
+ * transaction.
+ *
+ * Whether storage is new is only known to the relcache, and exchanged along
+ * with the storage.  If just the subtransaction with the exchange is rolled
+ * back, that is not undone, so that the old storage of the other table would
+ * be mistaken for new.  It would then be truncated in place, and changes in it
+ * would not be WAL-logged with wal_level = minimal.
+ */
+static void
+check_storage_subid(Relation rel)
+{
+	SubTransactionId subids[] = {
+		rel->rd_createSubid,
+		rel->rd_newRelfilelocatorSubid,
+		rel->rd_firstRelfilelocatorSubid
+	};
+
+	for (int i = 0; i < lengthof(subids); i++)
+	{
+		if (subids[i] != InvalidSubTransactionId &&
+			subids[i] != GetCurrentSubTransactionId())
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("cannot exchange table \"%s\", because it was created or rewritten in the current transaction before a savepoint",
+							RelationGetRelationName(rel)),
+					 errhint("Release the savepoint first, or commit the transaction.")));
+	}
+}
+
+/*
  * Exchange the storage of two ordinary tables, which both live on, unlike in
  * the other users of swap_relation_files().  This is for Oracle's EXCHANGE
  * PARTITION.
@@ -1954,6 +1986,9 @@ exchange_table_storage(Oid r1, Oid r2)
 
 	rel1 = table_open(r1, NoLock);
 	rel2 = table_open(r2, NoLock);
+
+	check_storage_subid(rel1);
+	check_storage_subid(rel2);
 
 	TransferPredicateLocksToHeapRelation(rel1);
 	TransferPredicateLocksToHeapRelation(rel2);
