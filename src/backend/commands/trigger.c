@@ -698,7 +698,13 @@ CreateTriggerFiringOn(const CreateTrigStmt *stmt, const char *queryString,
 		funcoid = LookupFuncName(stmt->funcname, 0, NULL, false);
 		CheckNotInlineTriggerFunction(funcoid);
 	}
-	if (!isInternal)
+
+	/*
+	 * Nobody needs a privilege on a function that is the body of a trigger.
+	 * We get here with one only for that trigger itself, or for its clone,
+	 * whose table may have another owner who cannot execute the function.
+	 */
+	if (!isInternal && !GetInlineTriggerOfFunction(funcoid, NULL, NULL, NULL))
 	{
 		aclresult = object_aclcheck(ProcedureRelationId, funcoid, GetUserId(), ACL_EXECUTE);
 		if (aclresult != ACLCHECK_OK)

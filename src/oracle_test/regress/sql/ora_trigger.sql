@@ -730,6 +730,54 @@ CREATE TRIGGER t2 BEFORE UPDATE ON compound BEGIN NULL; END;
 SELECT tgname FROM pg_trigger WHERE tgrelid = 'compound'::regclass ORDER BY 1;
 DROP TABLE compound;
 
+-- Tables made with Oracle's syntax for partitions: every partition has the
+-- triggers once, whatever is done to the partitions
+CREATE VIEW part_triggers AS
+  SELECT tgrelid::regclass AS tab, tgname, tgenabled, proname
+  FROM pg_trigger JOIN pg_proc ON pg_proc.oid = tgfoid
+  WHERE tgrelid::regclass::text LIKE 'pt%' ORDER BY tgrelid::regclass::text, tgname;
+CREATE TABLE pt (id int, k int, note varchar2(20)) PARTITION BY RANGE (k)
+  (PARTITION p1 VALUES LESS THAN (10), PARTITION p2 VALUES LESS THAN (30));
+CREATE TRIGGER pt_b BEFORE INSERT OR UPDATE ON pt FOR EACH ROW
+BEGIN
+  :NEW.note := :NEW.note || '+' || :NEW.k;
+END;
+/
+CREATE TRIGGER pt_d AFTER DELETE ON pt FOR EACH ROW DISABLE BEGIN RAISE NOTICE 'deleted %', :OLD.id; END;
+/
+INSERT INTO pt VALUES (1, 5, 'a'), (2, 15, 'b'), (3, 25, 'c');
+ALTER TABLE pt ADD PARTITION p3 VALUES LESS THAN (50);
+ALTER TABLE pt SPLIT PARTITION p2 AT (20) INTO (PARTITION p2a, PARTITION p2b);
+SELECT * FROM part_triggers;
+ALTER TRIGGER pt_d ENABLE;
+ALTER TABLE pt MERGE PARTITIONS p1, p2a INTO PARTITION p1;
+SELECT * FROM part_triggers;
+-- an exchange leaves the triggers where they are, and does not fire them
+CREATE TABLE exch (id int, k int, note varchar2(20));
+CREATE TRIGGER exch_b BEFORE INSERT ON exch FOR EACH ROW BEGIN :NEW.note := 'exch'; END;
+/
+INSERT INTO exch VALUES (4, 40);
+ALTER TABLE pt EXCHANGE PARTITION p3 WITH TABLE exch;
+SELECT * FROM part_triggers WHERE tab = 'pt_p3'::regclass;
+INSERT INTO exch VALUES (5, 40, 'd');
+INSERT INTO pt PARTITION (p3) VALUES (6, 40, 'e');
+SELECT * FROM exch;
+SELECT tableoid::regclass AS tab, * FROM pt ORDER BY id;
+DELETE FROM pt PARTITION (p1);
+-- the owner of a partition needs no privilege on the function
+CREATE ROLE regress_trg_part;
+GRANT USAGE, CREATE ON SCHEMA trg TO regress_trg_part;
+ALTER TABLE pt_p1 OWNER TO regress_trg_part;
+ALTER TABLE pt SPLIT PARTITION p1 AT (10) INTO (PARTITION p1, PARTITION p2);
+SELECT relname, relowner = 'regress_trg_part'::regrole AS other_owner, count(t.oid)
+  FROM pg_class c LEFT JOIN pg_trigger t ON tgrelid = c.oid
+  WHERE relname ~ '^pt_p[123]b?$' GROUP BY 1, 2 ORDER BY 1;
+DROP TABLE pt, exch CASCADE;
+DROP VIEW part_triggers;
+SELECT proname FROM pg_proc WHERE proname LIKE 'pt__$trigger';
+REVOKE ALL ON SCHEMA trg FROM regress_trg_part;
+DROP ROLE regress_trg_part;
+
 -- Virtual generated columns have no value in a trigger
 CREATE TABLE gen (a int, s int GENERATED ALWAYS AS (a * 2) STORED, v int GENERATED ALWAYS AS (a * 3) VIRTUAL);
 CREATE TRIGGER gen_t AFTER INSERT ON gen FOR EACH ROW BEGIN RAISE NOTICE '%', :NEW.v; END;

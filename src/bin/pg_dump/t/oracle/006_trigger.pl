@@ -170,6 +170,12 @@ END;
 /
 CREATE TRIGGER t2 BEFORE INSERT ON t DISABLE BEGIN RAISE EXCEPTION 'disabled'; END;
 /
+CREATE TABLE pt (a int, b text) PARTITION BY RANGE (a)
+  (PARTITION p1 VALUES LESS THAN (10), PARTITION p2 VALUES LESS THAN (30));
+CREATE TRIGGER t3 BEFORE INSERT ON pt FOR EACH ROW BEGIN :NEW.b := 'p' || :NEW.a; END;
+/
+ALTER TABLE pt SPLIT PARTITION p2 AT (20) INTO (PARTITION p2, PARTITION p3);
+ALTER TABLE pt_p2 DISABLE TRIGGER t3;
 });
 $node->command_ok(
 	[
@@ -205,6 +211,17 @@ is( $node->safe_psql(
 		connect_to_oraport => 1),
 	'14|x',
 	"code works in $_") for qw(trg_script trg_tar);
+is( $node->safe_psql(
+		$_, q{INSERT INTO pt VALUES (1, 'x'), (11, 'x'), (21, 'x');
+			SELECT tableoid::regclass, * FROM pt ORDER BY a;
+			SELECT tgrelid::regclass, tgenabled, count(*) FROM pg_trigger
+			WHERE tgname = 't3' GROUP BY tgrelid, tgenabled ORDER BY tgrelid::regclass::text;
+			ALTER TABLE pt SPLIT PARTITION p3 AT (25) INTO (PARTITION p3, PARTITION p4);
+			SELECT count(*) FROM pg_trigger WHERE tgname = 't3'},
+		connect_to_oraport => 1),
+	"pt_p1|1|p1\npt_p2|11|x\npt_p3|21|p21\n"
+	  . "pt|O|1\npt_p1|O|1\npt_p2|D|1\npt_p3|O|1\n5",
+	"trigger on a partitioned table in $_") for qw(trg_script trg_tar);
 
 # An extension can create a trigger.  The table is a member of the extension,
 # and the trigger can be replaced and dropped like any other.
