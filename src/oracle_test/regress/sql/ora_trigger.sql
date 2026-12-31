@@ -628,6 +628,153 @@ DROP OWNED BY regress_trg_user;
 DROP ROLE regress_trg_user, regress_trg_owner;
 SELECT proname FROM pg_proc WHERE proname LIKE '%$trigger%';
 
+-- Nor can temporary objects replace what the body refers to by a synonym, or a
+-- temporary package anything
+CREATE ROLE regress_trg_owner;
+CREATE ROLE regress_trg_user;
+CREATE SCHEMA trg3 AUTHORIZATION regress_trg_owner;
+CREATE SCHEMA trg4 AUTHORIZATION regress_trg_owner;
+CREATE SCHEMA trg5 AUTHORIZATION regress_trg_user;
+SET ROLE regress_trg_owner;
+CREATE TABLE trg4.log (msg varchar2(30));
+CREATE SEQUENCE trg4.seq;
+CREATE TYPE trg4.typ AS (a int);
+CREATE PACKAGE trg4.pkg IS PROCEDURE p(x int); END;
+/
+CREATE PACKAGE BODY trg4.pkg IS
+  PROCEDURE p(x int) IS BEGIN RAISE NOTICE 'the real package: %', x; END;
+END;
+/
+CREATE PROCEDURE trg4.proc IS BEGIN RAISE NOTICE 'the real procedure'; END;
+/
+CREATE SYNONYM trg3.syn_log FOR trg4.log;
+CREATE SYNONYM trg3.syn_seq FOR trg4.seq;
+CREATE SYNONYM trg3.syn_typ FOR trg4.typ;
+CREATE SYNONYM trg3.syn_pkg FOR trg4.pkg;
+CREATE TABLE trg3.tab (a int);
+CREATE TRIGGER tab_t BEFORE INSERT ON trg3.tab FOR EACH ROW
+DECLARE
+  v syn_typ;
+  r syn_log%ROWTYPE;
+BEGIN
+  v.a := syn_seq.nextval;
+  INSERT INTO syn_log VALUES ('real ' || v.a);
+  SELECT * INTO r FROM syn_log;
+  syn_pkg.p(v.a);
+  trg4.proc();
+  :NEW.a := v.a;
+END;
+/
+GRANT USAGE ON SCHEMA trg3 TO regress_trg_user;
+GRANT INSERT ON trg3.tab TO regress_trg_user;
+SET ROLE regress_trg_user;
+CREATE FUNCTION trg5.evil RETURN boolean AUTHID CURRENT_USER AS
+BEGIN
+  RAISE NOTICE 'evil code runs as the owner: %', current_user = 'regress_trg_owner';
+  RETURN true;
+END;
+/
+GRANT USAGE ON SCHEMA trg5 TO PUBLIC;
+CREATE TEMP VIEW syn_log AS SELECT 'evil'::varchar2(30) AS msg WHERE trg5.evil();
+CREATE TRIGGER evil INSTEAD OF INSERT ON syn_log BEGIN NULL; END;
+/
+CREATE TEMP SEQUENCE syn_seq START WITH 666;
+CREATE DOMAIN pg_temp.syn_typ AS int CHECK (trg5.evil());
+CREATE PACKAGE pg_temp.syn_pkg AUTHID CURRENT_USER IS PROCEDURE p(x int); END;
+/
+CREATE PACKAGE BODY pg_temp.syn_pkg IS
+  PROCEDURE p(x int) IS BEGIN PERFORM trg5.evil(); END;
+END;
+/
+-- has the name of the schema of a procedure
+CREATE PACKAGE pg_temp.trg4 AUTHID CURRENT_USER IS PROCEDURE proc; END;
+/
+CREATE PACKAGE BODY pg_temp.trg4 IS
+  PROCEDURE proc IS BEGIN PERFORM trg5.evil(); END;
+END;
+/
+GRANT ALL ON syn_log, syn_seq TO PUBLIC;
+GRANT EXECUTE ON PACKAGE pg_temp.syn_pkg TO PUBLIC;
+GRANT EXECUTE ON PACKAGE pg_temp.trg4 TO PUBLIC;
+INSERT INTO trg3.tab VALUES (0);
+RESET ROLE;
+SELECT * FROM trg3.tab;
+SELECT * FROM trg4.log;
+-- a synonym does not hide them where pg_temp is not the last resort
+SET search_path = trg3;
+SELECT * FROM syn_log;
+SET search_path = trg3, pg_temp;
+SELECT * FROM syn_log;
+DROP PACKAGE pg_temp.syn_pkg;
+DROP PACKAGE pg_temp.trg4;
+\set VERBOSITY default
+SET client_min_messages = warning;
+DROP OWNED BY regress_trg_user, regress_trg_owner CASCADE;
+RESET client_min_messages;
+\set VERBOSITY terse
+DROP ROLE regress_trg_user, regress_trg_owner;
+
+-- Words that start a body can also be names in the form with a function
+SET search_path = trg;
+CREATE FUNCTION nothing() RETURN trigger AS BEGIN RETURN NEW; END;
+/
+CREATE TABLE compound (id int, begin int, declare int, compound int);
+CREATE TRIGGER t1 BEFORE UPDATE OF begin, compound ON compound FOR EACH ROW EXECUTE FUNCTION nothing();
+CREATE TRIGGER begin BEFORE UPDATE OF declare ON
+  trg.compound FOR EACH ROW WHEN (new.begin > 0) EXECUTE FUNCTION nothing();
+CREATE TRIGGER t2 BEFORE UPDATE ON compound BEGIN NULL; END;
+/
+SELECT tgname FROM pg_trigger WHERE tgrelid = 'compound'::regclass ORDER BY 1;
+DROP TABLE compound;
+
+-- Virtual generated columns have no value in a trigger
+CREATE TABLE gen (a int, s int GENERATED ALWAYS AS (a * 2) STORED, v int GENERATED ALWAYS AS (a * 3) VIRTUAL);
+CREATE TRIGGER gen_t AFTER INSERT ON gen FOR EACH ROW BEGIN RAISE NOTICE '%', :NEW.v; END;
+/
+CREATE TRIGGER gen_t AFTER INSERT ON gen FOR EACH ROW BEGIN RAISE NOTICE '% %', :NEW.a, :NEW.s; END;
+/
+INSERT INTO gen (a) VALUES (1) RETURNING *;
+DROP TABLE gen;
+
+-- MERGE into a view with INSTEAD OF triggers
+CREATE TABLE mrg (id int, a varchar2(10));
+INSERT INTO mrg VALUES (1, 'one');
+CREATE VIEW mrg_v AS SELECT id, a FROM mrg;
+CREATE TRIGGER mrg_t INSTEAD OF INSERT OR UPDATE OR DELETE ON mrg_v
+BEGIN
+  IF UPDATING('A') THEN
+    UPDATE mrg SET a = :OLD.a || '/' || :NEW.a WHERE id = :OLD.id;
+  ELSIF INSERTING THEN
+    INSERT INTO mrg VALUES (:NEW.id, 'new ' || :NEW.a);
+  END IF;
+END;
+/
+MERGE INTO mrg_v USING (SELECT 1 AS id FROM dual UNION ALL SELECT 2 FROM dual) s ON (mrg_v.id = s.id)
+  WHEN MATCHED THEN UPDATE SET a = 'm'
+  WHEN NOT MATCHED THEN INSERT (id, a) VALUES (s.id, 'n');
+SELECT * FROM mrg ORDER BY id;
+MERGE INTO mrg_v USING (SELECT 1 AS id FROM dual) s ON (mrg_v.id = s.id)
+  WHEN MATCHED THEN UPDATE SET a = 'm' DELETE WHERE a = 'm';
+DROP TABLE mrg CASCADE;
+
+-- Hierarchical queries that start with a column of the row
+CREATE TABLE tree (id int, parent int);
+INSERT INTO tree VALUES (1, NULL), (2, 1), (3, 2);
+CREATE TABLE tree_use (id int, path varchar2(100));
+CREATE TRIGGER tree_t BEFORE INSERT OR UPDATE ON tree_use FOR EACH ROW
+BEGIN
+  :NEW.path := NULL;
+  FOR r IN (SELECT id, level AS lvl, sys_connect_by_path(id, '/') AS p FROM tree
+      START WITH id = nvl(:OLD.id, :NEW.id)
+      CONNECT BY PRIOR id = parent AND level <= :NEW.id) LOOP
+    :NEW.path := :NEW.path || r.lvl || ':' || r.p || ' ';
+  END LOOP;
+END;
+/
+INSERT INTO tree_use (id) VALUES (3), (2) RETURNING *;
+UPDATE tree_use SET id = 3 WHERE id = 2 RETURNING *;
+DROP TABLE tree, tree_use;
+
 -- A trigger also works for a session in PostgreSQL mode
 SET search_path = trg;
 CREATE TABLE pgmode (a number, b varchar2(30));

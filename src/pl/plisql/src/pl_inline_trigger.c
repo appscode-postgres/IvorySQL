@@ -27,6 +27,7 @@
 #include "access/htup_details.h"
 #include "access/sysattr.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_attribute.h"
 #include "catalog/pg_collation.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_trigger.h"
@@ -184,6 +185,7 @@ plisql_check_trigger_bind(PLiSQL_function *function, const char *bindname,
 {
 	PLiSQL_trigrefs *refs = function->trigrefs;
 	const char *result = plisql_trigger_record_name(function, bindname);
+	AttrNumber	attnum;
 
 	if (result == NULL)
 		ereport(ERROR,
@@ -207,12 +209,22 @@ plisql_check_trigger_bind(PLiSQL_function *function, const char *bindname,
 				 errdetail("Only the columns of the row can be used, not the row as a whole."),
 				 plisql_scanner_errposition(location, yyscanner)));
 
-	if (get_attnum(refs->relid, colname) == InvalidAttrNumber)
+	attnum = get_attnum(refs->relid, colname);
+	if (attnum == InvalidAttrNumber)
 		ereport(ERROR,
 				(errcode(ERRCODE_UNDEFINED_COLUMN),
 				 errmsg("bad bind variable \"%s.%s\"", bindname + 1, colname),
 				 errdetail("Relation \"%s\" has no column \"%s\".",
 						   get_rel_name(refs->relid), colname),
+				 plisql_scanner_errposition(location, yyscanner)));
+
+	/* The rows that triggers get never contain their values. */
+	if (attnum > 0 &&
+		get_attgenerated(refs->relid, attnum) == ATTRIBUTE_GENERATED_VIRTUAL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("virtual generated column \"%s\" cannot be used in a trigger",
+						colname),
 				 plisql_scanner_errposition(location, yyscanner)));
 
 	return result;
