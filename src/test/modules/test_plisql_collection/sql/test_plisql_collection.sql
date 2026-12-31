@@ -90,13 +90,13 @@ SELECT coll_get(c, 99) FROM h;
 --
 SELECT coll_flatten(c) AS flattened FROM h;
 
--- and importing that back gives a dense collection: holes do not survive
--- boundary (2), by design
+-- but the array carries its original subscripts along, so importing it back
+-- restores the holes: a sparse collection can be passed between routines
 SELECT coll_count(f) AS count, coll_first(f) AS first, coll_last(f) AS last,
-       coll_exists(f, 2) AS hole_is_gone
+       coll_exists(f, 2) AS exists_2
 FROM (SELECT coll_roundtrip_flat(c) AS f FROM h) s;
 
--- whereas the expanded boundary preserves them
+-- as does the expanded boundary
 SELECT coll_count(e) AS count, coll_first(e) AS first, coll_last(e) AS last,
        coll_exists(e, 2) AS hole_preserved_as_absent,
        coll_exists(e, 3) AS present_preserved
