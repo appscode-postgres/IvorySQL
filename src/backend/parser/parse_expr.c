@@ -645,6 +645,24 @@ transformIndirection(ParseState *pstate, A_Indirection *ind)
 															   false);
 			subscripts = NIL;
 
+			/*
+			 * In Oracle, "f(x).COUNT" is a method of the collection that f
+			 * returns.  Do not take it for the aggregate count(f(x)), which
+			 * would be a wrong result rather than an error.
+			 */
+			if (compatible_db == ORA_PARSER && IsA(ind->arg, FuncCall) &&
+				type_is_array(exprType(result)) &&
+				(strcmp(strVal(n), "count") == 0 ||
+				 strcmp(strVal(n), "first") == 0 ||
+				 strcmp(strVal(n), "last") == 0 ||
+				 strcmp(strVal(n), "limit") == 0))
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("collection method \"%s\" is not supported for the result of a function",
+								strVal(n)),
+						 errhint("Assign the result to a collection variable first."),
+						 parser_errposition(pstate, location)));
+
 			newresult = ParseFuncOrColumn(pstate,
 										  list_make1(n),
 										  list_make1(result),

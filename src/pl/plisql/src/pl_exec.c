@@ -273,6 +273,11 @@ static HTAB *shared_cast_hash = NULL;
 			exit_action; \
 		} \
 	} \
+	else if (rc == PLISQL_RC_BULK_ERROR) \
+	{ \
+		/* on its way to an exception handler */ \
+		exit_action; \
+	} \
 	else \
 		Assert(rc == PLISQL_RC_OK)
 
@@ -314,6 +319,8 @@ static int	exec_stmt_coll_method(PLiSQL_execstate * estate,
 								  PLiSQL_stmt_coll_method * stmt);
 static int	exec_stmt_coll_copy(PLiSQL_execstate * estate,
 								PLiSQL_stmt_coll_copy * stmt);
+static int	exec_stmt_forall(PLiSQL_execstate * estate,
+							 PLiSQL_stmt_forall * stmt);
 static int	exec_stmt_perform(PLiSQL_execstate * estate,
 							  PLiSQL_stmt_perform * stmt);
 static int	exec_stmt_call(PLiSQL_execstate * estate,
@@ -2077,11 +2084,90 @@ exec_toplevel_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 	if (*plisql_plugin_ptr && (*plisql_plugin_ptr)->stmt_end)
 		((*plisql_plugin_ptr)->stmt_end) (estate, (PLiSQL_stmt *) block);
 
+	/* No handler for the error of a FORALL: now it is an ordinary one */
+	if (rc == PLISQL_RC_BULK_ERROR)
+		ReThrowError(estate->bulk_error);
+
 	estate->err_stmt = NULL;
 
 	return rc;
 }
 
+
+/*
+ * Run the exception handler of the block that matches the error, if any.
+ * Returns false if there is none, else *rc is the result of its statements.
+ */
+static bool
+exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
+					   ErrorData *edata, int *rc)
+{
+	ErrorData  *save_cur_error = estate->cur_error;
+	PLiSQL_execstate *save_exception_handling_estate = exception_handling_estate;
+	ListCell   *e;
+
+	foreach(e, block->exceptions->exc_list)
+	{
+		PLiSQL_exception *exception = (PLiSQL_exception *) lfirst(e);
+
+		if (exception_matches_conditions(edata, exception->conditions))
+		{
+			/*
+			 * Initialize the magic SQLSTATE, SQLERRM and SQLCODE
+			 * variables for the exception block; this also frees
+			 * values from any prior use of the same exception. We
+			 * needn't do this until we have found a matching
+			 * exception.
+			 */
+			PLiSQL_var *state_var;
+			PLiSQL_var *errm_var;
+			PLiSQL_var *code_var;
+
+			state_var = (PLiSQL_var *)
+				estate->datums[block->exceptions->sqlstate_varno];
+			errm_var = (PLiSQL_var *)
+				estate->datums[block->exceptions->sqlerrm_varno];
+			code_var = (PLiSQL_var *)
+				estate->datums[block->exceptions->sqlcode_varno];
+
+			assign_text_var(estate, state_var,
+							unpack_sql_state(edata->sqlerrcode));
+			assign_text_var(estate, errm_var, edata->message);
+			assign_simple_var(estate, code_var,
+							  Int32GetDatum(plisql_sqlstate_to_errnum(edata->sqlerrcode)),
+							  false, false);
+
+			/*
+			 * Also set up cur_error so the error data is accessible
+			 * inside the handler.
+			 */
+			estate->cur_error = edata;
+
+			estate->err_text = NULL;
+
+			/*
+			 * Set exception_handling_estate so that functions called
+			 * from within the exception handler (like DBMS_UTILITY
+			 * package functions) can access the exception context.
+			 */
+			exception_handling_estate = estate;
+
+			*rc = exec_stmts(estate, exception->action);
+
+			/*
+			 * Restore exception_handling_estate after handler
+			 * execution.
+			 */
+			exception_handling_estate = save_exception_handling_estate;
+
+			break;
+		}
+	}
+
+	estate->cur_error = save_cur_error;
+
+	return e != NULL;
+}
 
 /* ----------
  * exec_stmt_block			Execute a block of statements
@@ -2215,6 +2301,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 		ExprContext *old_eval_econtext = estate->eval_econtext;
 		ErrorData  *save_cur_error = estate->cur_error;
 		PLiSQL_execstate *save_exception_handling_estate = exception_handling_estate;
+		volatile bool bulk_error = false;
 		MemoryContext stmt_mcontext;
 
 		estate->err_text = gettext_noop("during statement block entry");
@@ -2248,6 +2335,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 
 			/* Run the block's statements */
 			rc = exec_stmts(estate, block->body);
+			bulk_error = (rc == PLISQL_RC_BULK_ERROR);
 
 			estate->err_text = gettext_noop("during statement block exit");
 
@@ -2285,7 +2373,9 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 		PG_CATCH();
 		{
 			ErrorData  *edata;
-			ListCell   *e;
+			int			handler_rc;
+
+			bulk_error = false;
 
 			pop_oraparam_stack(block->ora_param_stack_top_level, block->ora_param_stack_cur_level);
 
@@ -2333,81 +2423,44 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			estate->eval_tuptable = NULL;
 			exec_eval_cleanup(estate);
 
-			/* Look for a matching exception handler */
-			foreach(e, block->exceptions->exc_list)
-			{
-				PLiSQL_exception *exception = (PLiSQL_exception *) lfirst(e);
-
-				if (exception_matches_conditions(edata, exception->conditions))
-				{
-					/*
-					 * Initialize the magic SQLSTATE, SQLERRM and SQLCODE
-					 * variables for the exception block; this also frees
-					 * values from any prior use of the same exception. We
-					 * needn't do this until we have found a matching
-					 * exception.
-					 */
-					PLiSQL_var *state_var;
-					PLiSQL_var *errm_var;
-					PLiSQL_var *code_var;
-
-					state_var = (PLiSQL_var *)
-						estate->datums[block->exceptions->sqlstate_varno];
-					errm_var = (PLiSQL_var *)
-						estate->datums[block->exceptions->sqlerrm_varno];
-					code_var = (PLiSQL_var *)
-						estate->datums[block->exceptions->sqlcode_varno];
-
-					assign_text_var(estate, state_var,
-									unpack_sql_state(edata->sqlerrcode));
-					assign_text_var(estate, errm_var, edata->message);
-					assign_simple_var(estate, code_var,
-									  Int32GetDatum(plisql_sqlstate_to_errnum(edata->sqlerrcode)),
-									  false, false);
-
-					/*
-					 * Also set up cur_error so the error data is accessible
-					 * inside the handler.
-					 */
-					estate->cur_error = edata;
-
-					estate->err_text = NULL;
-
-					/*
-					 * Set exception_handling_estate so that functions called
-					 * from within the exception handler (like DBMS_UTILITY
-					 * package functions) can access the exception context.
-					 */
-					exception_handling_estate = estate;
-
-					rc = exec_stmts(estate, exception->action);
-
-					/*
-					 * Restore exception_handling_estate after handler
-					 * execution.
-					 */
-					exception_handling_estate = save_exception_handling_estate;
-
-					break;
-				}
-			}
-
 			/*
-			 * Restore previous state of cur_error, whether or not we executed
-			 * a handler.  This is needed in case an error got thrown from
-			 * some inner block's exception handler.
+			 * An error in the handler of an inner block, or in a FORALL, left
+			 * these behind.
 			 */
 			estate->cur_error = save_cur_error;
+			exception_handling_estate = save_exception_handling_estate;
+			estate->forall_bulk = NULL;
 
-			/* If no match found, re-throw the error */
-			if (e == NULL)
+			/* If no handler matches, re-throw the error */
+			if (!exec_exception_handler(estate, block, edata, &handler_rc))
 				ReThrowError(edata);
+			rc = handler_rc;
 
 			/* Restore stmt_mcontext stack and release the error data */
 			pop_stmt_mcontext(estate);
 			MemoryContextReset(stmt_mcontext);
 		}
 		PG_END_TRY();
+
+		/*
+		 * The error of a FORALL ... SAVE EXCEPTIONS gets here without an
+		 * abort: the work of the iterations without errors has to be kept,
+		 * which is what the clause is for.  The rest is as above.
+		 */
+		if (bulk_error)
+		{
+			ErrorData  *edata = estate->bulk_error;
+			int			handler_rc;
+
+			push_stmt_mcontext(estate);
+			if (exec_exception_handler(estate, block, edata, &handler_rc))
+			{
+				FreeErrorData(edata);
+				rc = handler_rc;
+			}
+			pop_stmt_mcontext(estate);
+			MemoryContextReset(stmt_mcontext);
+		}
 
 		Assert(save_cur_error == estate->cur_error);
 	}
@@ -2433,6 +2486,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 		case PLISQL_RC_OK:
 		case PLISQL_RC_RETURN:
 		case PLISQL_RC_CONTINUE:
+		case PLISQL_RC_BULK_ERROR:
 			return rc;
 
 		case PLISQL_RC_EXIT:
@@ -2508,6 +2562,10 @@ exec_stmts(PLiSQL_execstate * estate, List *stmts)
 
 			case PLISQL_STMT_COLL_COPY:
 				rc = exec_stmt_coll_copy(estate, (PLiSQL_stmt_coll_copy *) stmt);
+				break;
+
+			case PLISQL_STMT_FORALL:
+				rc = exec_stmt_forall(estate, (PLiSQL_stmt_forall *) stmt);
 				break;
 
 			case PLISQL_STMT_PERFORM:
@@ -5186,6 +5244,8 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	estate->stmt_mcontext_parent = CurrentMemoryContext;
 
 	estate->sql_rowcount = -1;
+	estate->forall_bulk = NULL;
+	estate->bulk_error = NULL;
 	estate->eval_tuptable = NULL;
 	estate->eval_processed = 0;
 	estate->eval_econtext = NULL;
@@ -5299,7 +5359,6 @@ exec_prepare_plan(PLiSQL_execstate * estate,
  */
 typedef struct PLiSQL_bulk
 {
-	MemoryContext mcontext;		/* where this lives */
 	int			ntargets;
 	PLiSQL_var **vars;
 	PLiSQL_expanded_collection **colls;
@@ -5317,7 +5376,6 @@ bulk_start(PLiSQL_execstate * estate, List *targets, MemoryContext mcontext)
 	PLiSQL_bulk *bulk = palloc0_object(PLiSQL_bulk);
 	ListCell   *lc;
 
-	bulk->mcontext = mcontext;
 	bulk->vars = palloc_array(PLiSQL_var *, list_length(targets));
 	bulk->colls = palloc_array(PLiSQL_expanded_collection *,
 							   list_length(targets));
@@ -5436,7 +5494,7 @@ bulk_add_rows(PLiSQL_execstate * estate, PLiSQL_bulk * bulk,
 				 errmsg("query returns %d columns for %d BULK COLLECT INTO collections",
 						ncolumns, bulk->ntargets)));
 
-	mcontext = AllocSetContextCreate(bulk->mcontext,
+	mcontext = AllocSetContextCreate(get_stmt_mcontext(estate),
 									 "PL/iSQL bulk collect",
 									 ALLOCSET_SMALL_SIZES);
 	values = MemoryContextAlloc(mcontext, tupdesc->natts * sizeof(Datum));
@@ -5501,6 +5559,346 @@ bulk_finish(PLiSQL_execstate * estate, PLiSQL_bulk * bulk)
 														  estate->datum_context));
 		plisql_var_collection_assign(estate, var, bulk->colls[i]);
 	}
+}
+
+/*
+ * Store the result of the statement that was just run in the targets.
+ */
+static void
+exec_bulk_collect(PLiSQL_execstate * estate, List *targets)
+{
+	SPITupleTable *tuptab = SPI_tuptable;
+	uint64		n = SPI_processed;
+	PLiSQL_bulk *bulk;
+
+	/* FORALL collects the rows of all iterations */
+	if (estate->forall_bulk != NULL)
+	{
+		bulk_add_rows(estate, estate->forall_bulk, tuptab, n);
+		return;
+	}
+
+	bulk = bulk_start(estate, targets, get_stmt_mcontext(estate));
+	bulk_add_rows(estate, bulk, tuptab, n);
+	bulk_finish(estate, bulk);
+}
+
+/*
+ * Get the variable of SQL%BULK_ROWCOUNT or SQL%BULK_EXCEPTIONS and make it
+ * empty.  Returns NULL if the function does not use it.
+ */
+static PLiSQL_var *
+reset_bulk_attribute(PLiSQL_execstate * estate, PLiSQL_var * attr)
+{
+	PLiSQL_var *var;
+
+	if (attr == NULL)
+		return NULL;
+
+	var = (PLiSQL_var *) estate->datums[attr->dno];
+	plisql_var_collection_ensure(estate, var);
+	plisql_collection_delete_all(var->collection);
+	var->collection_flat_valid = false;
+
+	return var;
+}
+
+/*
+ * Compute the values of the index of a FORALL.  Returns NULL if they are
+ * *first and the following numbers.
+ */
+static int32 *
+forall_indexes(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt,
+			   int32 *first, int64 *count)
+{
+	int32		lower = PG_INT32_MIN;
+	int32		upper = PG_INT32_MAX;
+	PLiSQL_var *var;
+	PLiSQL_expanded_collection *coll;
+	int32	   *indexes;
+	int64		n = 0;
+
+	if (stmt->lower != NULL)
+	{
+		bool		isnull;
+
+		lower = exec_eval_integer(estate, stmt->lower, &isnull);
+		exec_eval_cleanup(estate);
+		if (isnull)
+			ereport(ERROR,
+					(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+					 errmsg("lower bound of FORALL cannot be null")));
+		upper = exec_eval_integer(estate, stmt->upper, &isnull);
+		exec_eval_cleanup(estate);
+		if (isnull)
+			ereport(ERROR,
+					(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+					 errmsg("upper bound of FORALL cannot be null")));
+	}
+	if (stmt->kind == PLISQL_FORALL_RANGE)
+	{
+		*first = lower;
+		*count = Max((int64) upper - lower + 1, 0);
+		return NULL;
+	}
+
+	var = (PLiSQL_var *) plisql_get_datum(estate,
+										  estate->datums[stmt->collvarno]);
+	plisql_var_collection_ensure(estate, var);
+	coll = var->collection;
+	plisql_collection_check_initialized(coll, "FORALL");
+	if (stmt->kind == PLISQL_FORALL_VALUES && coll->nentries == 0)
+		ereport(ERROR,
+				(errcode(errnum_to_oracle_class_sqlstate(-22166)),
+				 errmsg("collection \"%s\" is empty", var->refname),
+				 errdetail("FORALL cannot use VALUES OF an empty collection.")));
+
+	/* The statement may change the collection, so this is a copy */
+	indexes = MemoryContextAllocExtended(get_stmt_mcontext(estate),
+										 sizeof(int32) * Max(coll->nentries, 1),
+										 MCXT_ALLOC_HUGE);
+	for (int i = 0; i < coll->nentries; i++)
+	{
+		PLiSQL_collection_entry *entry = &coll->entries[i];
+
+		if (stmt->kind == PLISQL_FORALL_INDICES)
+		{
+			if (entry->index >= lower && entry->index <= upper)
+				indexes[n++] = entry->index;
+			continue;
+		}
+		if (entry->isnull)
+			ereport(ERROR,
+					(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+					 errmsg("element %d of VALUES OF collection \"%s\" is null",
+							entry->index, var->refname)));
+		indexes[n++] = coll->meta.elmlen == sizeof(int16) ?
+			DatumGetInt16(entry->value) : DatumGetInt32(entry->value);
+	}
+	*count = n;
+
+	return indexes;
+}
+
+/*
+ * Run the statement of a FORALL in a subtransaction.  Returns NULL, or the
+ * error, which is in the current stmt_mcontext.
+ */
+static ErrorData *
+exec_forall_save_exceptions(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt)
+{
+	MemoryContext oldcontext = CurrentMemoryContext;
+	ResourceOwner oldowner = CurrentResourceOwner;
+	ExprContext *old_eval_econtext = estate->eval_econtext;
+	MemoryContext stmt_mcontext = get_stmt_mcontext(estate);
+	MemoryContext stmt_mcontext_parent = estate->stmt_mcontext_parent;
+	PLiSQL_bulk *bulk = estate->forall_bulk;
+	int			ncollected = bulk ? bulk->colls[0]->nentries : 0;
+	int			param_top;
+	int			param_cur;
+	ErrorData  *volatile result = NULL;
+
+	get_oraparam_level(&param_top, &param_cur);
+
+	/* See exec_stmt_block() for the reasons of the steps */
+	BeginInternalSubTransaction(NULL);
+	MemoryContextSwitchTo(oldcontext);
+
+	PG_TRY();
+	{
+		plisql_create_econtext(estate);
+		(void) exec_stmts(estate, stmt->body);
+		ReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcontext);
+		CurrentResourceOwner = oldowner;
+		estate->eval_econtext = old_eval_econtext;
+	}
+	PG_CATCH();
+	{
+		ErrorData  *edata;
+
+		pop_oraparam_stack(param_top, param_cur);
+
+		MemoryContextSwitchTo(stmt_mcontext);
+		edata = CopyErrorData();
+		FlushErrorState();
+
+		RollbackAndReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcontext);
+		CurrentResourceOwner = oldowner;
+
+		estate->stmt_mcontext_parent = stmt_mcontext_parent;
+		estate->stmt_mcontext = stmt_mcontext;
+		MemoryContextDeleteChildren(stmt_mcontext);
+		estate->eval_econtext = old_eval_econtext;
+		estate->eval_tuptable = NULL;
+		exec_eval_cleanup(estate);
+		estate->err_stmt = (PLiSQL_stmt *) stmt;
+
+		/* These two are not for programs to catch, see WHEN OTHERS */
+		if (edata->sqlerrcode == ERRCODE_QUERY_CANCELED ||
+			edata->sqlerrcode == ERRCODE_ASSERT_FAILURE)
+			ReThrowError(edata);
+
+		/* The rows it returned are gone, too */
+		for (int i = 0; bulk != NULL && i < bulk->ntargets; i++)
+			plisql_collection_truncate(bulk->colls[i], ncollected);
+		result = edata;
+	}
+	PG_END_TRY();
+
+	return result;
+}
+
+/*
+ * Add an element to SQL%BULK_EXCEPTIONS.
+ */
+static void
+add_bulk_exception(PLiSQL_execstate * estate, PLiSQL_var * var,
+				   int32 iteration, int sqlerrcode)
+{
+	PLiSQL_expanded_collection *coll = var->collection;
+	TupleDesc	desc = lookup_rowtype_tupdesc(RECORDOID, coll->meta.elemtypmod);
+	int			errnum = plisql_sqlstate_to_errnum(sqlerrcode);
+	Datum		values[2];
+	bool		nulls[2] = {false, false};
+	HeapTuple	tuple;
+
+	/* SQLCODE of NO_DATA_FOUND is 100, but its number is 1403 */
+	if (sqlerrcode == ERRCODE_NO_DATA_FOUND)
+		errnum = 1403;
+	values[0] = Int32GetDatum(iteration);
+	values[1] = Int32GetDatum(abs(errnum));
+	tuple = heap_form_tuple(desc, values, nulls);
+	ReleaseTupleDesc(desc);
+	plisql_collection_append(coll, HeapTupleGetDatum(tuple), false);
+	var->collection_flat_valid = false;
+	heap_freetuple(tuple);
+}
+
+/*
+ * Make the error of a FORALL ... SAVE EXCEPTIONS that had failures.  It is not
+ * thrown, because that would undo the iterations without errors as well.
+ */
+static void
+set_bulk_error(PLiSQL_execstate * estate, int64 nfailed, int64 count,
+			   int64 iteration, const char *message)
+{
+	MemoryContext oldcontext = CurrentMemoryContext;
+
+	PG_TRY();
+	{
+		ereport(ERROR,
+				(errcode(errnum_to_oracle_class_sqlstate(-24381)),
+				 errmsg("error(s) in array DML"),
+				 errdetail("%lld of %lld iterations failed, the first one was iteration %lld: %s",
+						   (long long) nfailed, (long long) count,
+						   (long long) iteration, message)));
+	}
+	PG_CATCH();
+	{
+		MemoryContextSwitchTo(estate->datum_context);
+		estate->bulk_error = CopyErrorData();
+		FlushErrorState();
+		MemoryContextSwitchTo(oldcontext);
+	}
+	PG_END_TRY();
+}
+
+/* ----------
+ * exec_stmt_forall			Run a DML statement for each value of an index
+ *
+ * The statement is planned once.  RETURNING BULK COLLECT collects the rows of
+ * all iterations.
+ *
+ * With SAVE EXCEPTIONS an iteration that fails is undone, and the others go
+ * on.  If there was any, the result is PLISQL_RC_BULK_ERROR.
+ * ----------
+ */
+static int
+exec_stmt_forall(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt)
+{
+	PLiSQL_var *var = (PLiSQL_var *) estate->datums[stmt->var->dno];
+	PLiSQL_stmt *body = (PLiSQL_stmt *) linitial(stmt->body);
+	List	   *bulk_targets;
+	PLiSQL_var *rowcounts;
+	PLiSQL_var *exceptions;
+	MemoryContext stmt_mcontext;
+	int32	   *indexes;
+	int32		first = 0;
+	int64		count;
+	int64		total = 0;
+	int64		nfailed = 0;
+	int64		first_failed = 0;
+	char	   *message = NULL;
+
+	/* What has to live until the end is in here; the body gets another one */
+	stmt_mcontext = get_stmt_mcontext(estate);
+
+	indexes = forall_indexes(estate, stmt, &first, &count);
+	rowcounts = reset_bulk_attribute(estate, estate->func->bulk_rowcount);
+	exceptions = reset_bulk_attribute(estate, estate->func->bulk_exceptions);
+
+	if (body->cmd_type == PLISQL_STMT_EXECSQL)
+		bulk_targets = ((PLiSQL_stmt_execsql *) body)->bulk_targets;
+	else
+		bulk_targets = ((PLiSQL_stmt_dynexecute *) body)->bulk_targets;
+	if (bulk_targets != NIL)
+		estate->forall_bulk = bulk_start(estate, bulk_targets, stmt_mcontext);
+	push_stmt_mcontext(estate);
+
+	for (int64 i = 0; i < count; i++)
+	{
+		int32		index = indexes ? indexes[i] : (int32) (first + i);
+		ErrorData  *edata = NULL;
+
+		CHECK_FOR_INTERRUPTS();
+
+		assign_simple_var(estate, var, Int32GetDatum(index), false, false);
+		if (stmt->save_exceptions)
+			edata = exec_forall_save_exceptions(estate, stmt);
+		else
+			(void) exec_stmts(estate, stmt->body);
+
+		if (edata == NULL)
+			total += estate->eval_processed;
+		estate->sql_rowcount = total;
+		if (rowcounts != NULL)
+		{
+			plisql_collection_set(rowcounts->collection, index,
+								  Int64GetDatum(edata ? 0 : estate->eval_processed),
+								  false);
+			rowcounts->collection_flat_valid = false;
+		}
+
+		if (edata != NULL)
+		{
+			if (nfailed++ == 0)
+			{
+				first_failed = i + 1;
+				message = MemoryContextStrdup(stmt_mcontext, edata->message);
+			}
+			if (exceptions != NULL)
+				add_bulk_exception(estate, exceptions, i + 1, edata->sqlerrcode);
+			MemoryContextReset(estate->stmt_mcontext);
+		}
+	}
+
+	estate->sql_rowcount = total;
+	estate->eval_processed = total;
+	exec_set_found(estate, total != 0);
+	if (estate->forall_bulk != NULL)
+	{
+		bulk_finish(estate, estate->forall_bulk);
+		estate->forall_bulk = NULL;
+	}
+	if (nfailed > 0)
+		set_bulk_error(estate, nfailed, count, first_failed, message);
+
+	pop_stmt_mcontext(estate);
+	MemoryContextReset(stmt_mcontext);
+
+	return nfailed > 0 ? PLISQL_RC_BULK_ERROR : PLISQL_RC_OK;
 }
 
 /* ----------
@@ -5751,14 +6149,10 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 	if (stmt->bulk_targets != NIL)
 	{
 		SPITupleTable *tuptab = SPI_tuptable;
-		uint64		n = SPI_processed;
-		MemoryContext stmt_mcontext = get_stmt_mcontext(estate);
-		PLiSQL_bulk *bulk = bulk_start(estate, stmt->bulk_targets, stmt_mcontext);
 
-		bulk_add_rows(estate, bulk, tuptab, n);
-		bulk_finish(estate, bulk);
+		exec_bulk_collect(estate, stmt->bulk_targets);
 		SPI_freetuptable(tuptab);
-		MemoryContextReset(stmt_mcontext);
+		MemoryContextReset(estate->stmt_mcontext);
 	}
 	else if (stmt->into)
 	{
@@ -5997,12 +6391,7 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 
 	/* Process INTO if present */
 	if (stmt->bulk_targets != NIL)
-	{
-		PLiSQL_bulk *bulk = bulk_start(estate, stmt->bulk_targets, stmt_mcontext);
-
-		bulk_add_rows(estate, bulk, SPI_tuptable, SPI_processed);
-		bulk_finish(estate, bulk);
-	}
+		exec_bulk_collect(estate, stmt->bulk_targets);
 	else if (stmt->into)
 	{
 		SPITupleTable *tuptab = SPI_tuptable;

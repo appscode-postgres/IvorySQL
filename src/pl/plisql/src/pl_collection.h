@@ -611,6 +611,10 @@ extern void plisql_collection_set(PLiSQL_expanded_collection *coll,
 extern void plisql_collection_append(PLiSQL_expanded_collection *coll,
 									 Datum value, bool isnull);
 
+/* Undo some of these calls: keep the first nkeep elements */
+extern void plisql_collection_truncate(PLiSQL_expanded_collection *coll,
+									   int nkeep);
+
 /* EXISTS(i): present-or-not.  Never raises -- not on an invalid subscript,
  * not on an atomically NULL collection. */
 extern bool plisql_collection_exists(PLiSQL_expanded_collection *coll,

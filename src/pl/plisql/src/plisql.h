@@ -158,7 +158,8 @@ typedef enum PLiSQL_stmt_type
 	PLISQL_STMT_ROLLBACK,
 	PLISQL_STMT_COLL_ASSIGN,
 	PLISQL_STMT_COLL_METHOD,
-	PLISQL_STMT_COLL_COPY
+	PLISQL_STMT_COLL_COPY,
+	PLISQL_STMT_FORALL
 }			PLiSQL_stmt_type;
 
 /*
@@ -166,7 +167,9 @@ typedef enum PLiSQL_stmt_type
  */
 enum
 {
-	PLISQL_RC_OK, PLISQL_RC_EXIT, PLISQL_RC_RETURN, PLISQL_RC_CONTINUE
+	PLISQL_RC_OK, PLISQL_RC_EXIT, PLISQL_RC_RETURN, PLISQL_RC_CONTINUE,
+	PLISQL_RC_BULK_ERROR		/* FORALL ... SAVE EXCEPTIONS had errors; see
+								 * PLiSQL_execstate.bulk_error */
 };
 
 /*
@@ -366,7 +369,9 @@ typedef enum PLiSQL_cursor_attribute_kind
 	PLISQL_CURSOR_ISOPEN,
 	PLISQL_CURSOR_FOUND,
 	PLISQL_CURSOR_NOTFOUND,
-	PLISQL_CURSOR_ROWCOUNT
+	PLISQL_CURSOR_ROWCOUNT,
+	PLISQL_CURSOR_BULK_ROWCOUNT,
+	PLISQL_CURSOR_BULK_EXCEPTIONS
 } PLiSQL_cursor_attribute_kind;
 
 /*
@@ -1084,6 +1089,34 @@ typedef struct PLiSQL_stmt_fetch
 }			PLiSQL_stmt_fetch;
 
 /*
+ * FORALL statement
+ *
+ * The index takes the values lower .. upper, or those of the subscripts or
+ * elements of a collection.
+ */
+typedef enum PLiSQL_forall_kind
+{
+	PLISQL_FORALL_RANGE,		/* lower .. upper */
+	PLISQL_FORALL_INDICES,		/* INDICES OF coll [BETWEEN lower AND upper] */
+	PLISQL_FORALL_VALUES		/* VALUES OF coll */
+}			PLiSQL_forall_kind;
+
+typedef struct PLiSQL_stmt_forall
+{
+	PLiSQL_stmt_type cmd_type;
+	int			lineno;
+	unsigned int stmtid;
+	PLiSQL_var *var;			/* the index */
+	PLiSQL_forall_kind kind;
+	PLiSQL_expr *lower;
+	PLiSQL_expr *upper;
+	int			collvarno;		/* dno of the INDICES OF or VALUES OF
+								 * collection */
+	bool		save_exceptions;
+	List	   *body;			/* the one DML statement */
+}			PLiSQL_stmt_forall;
+
+/*
  * CLOSE curvar
  */
 typedef struct PLiSQL_stmt_close
@@ -1342,6 +1375,8 @@ typedef struct PLiSQL_function
 	bool		requires_procedure_resowner;	/* contains CALL or DO? */
 	bool		has_exception_block;	/* contains BEGIN...EXCEPTION? */
 	bool		fn_is_autonomous;	/* PRAGMA AUTONOMOUS_TRANSACTION? */
+	PLiSQL_var *bulk_rowcount;	/* SQL%BULK_ROWCOUNT, or NULL if not used */
+	PLiSQL_var *bulk_exceptions;	/* SQL%BULK_EXCEPTIONS, or NULL */
 
 	/* these fields change when the function is used */
 	struct PLiSQL_execstate *cur_estate;
@@ -1440,6 +1475,15 @@ typedef struct PLiSQL_execstate
 
 	/* rows processed by the last SQL statement, for SQL%ROWCOUNT; -1 if none */
 	int64		sql_rowcount;
+
+	/* what RETURNING BULK COLLECT adds to while a FORALL is running */
+	struct PLiSQL_bulk *forall_bulk;
+
+	/*
+	 * Error of a FORALL ... SAVE EXCEPTIONS, which is on its way to a handler
+	 * as PLISQL_RC_BULK_ERROR
+	 */
+	ErrorData  *bulk_error;
 	ExprContext *eval_econtext; /* for executing simple expressions */
 
 	/* status information for error context reporting */
@@ -1689,6 +1733,7 @@ extern PLiSQL_type * plisql_parse_cwordrowtype(List *idents);
 extern PGDLLEXPORT PLiSQL_type * plisql_build_datatype(Oid typeOid, int32 typmod,
 													   Oid collation,
 													   TypeName *origtypname);
+extern PLiSQL_var *plisql_build_bulk_attribute(PLiSQL_cursor_attribute_kind kind);
 extern PLiSQL_type * plisql_build_tbl_datatype(PLiSQL_tbl_type * tbltype);
 extern bool plisql_is_pkg_collection_type(Oid typeoid, const char *typname);
 extern bool plisql_proc_returns_pkg_collection(HeapTuple procTup);

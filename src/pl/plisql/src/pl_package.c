@@ -2771,6 +2771,18 @@ plisql_get_package_last_globaldno(int sqlstate_dno, int sqlerrm_dno,
 			nse->itemno == sqlcode_dno)
 			continue;
 
+		/* nor the attributes of cursors that the initialization uses */
+		if (nse->itemtype == PLISQL_NSTYPE_VAR)
+		{
+			PLiSQL_var *var = (PLiSQL_var *) plisql_Datums[nse->itemno];
+
+			if (var->dtype == PLISQL_DTYPE_VAR &&
+				(var->cursor_attribute != PLISQL_CURSOR_ATTRIBUTE_NONE ||
+				 var == plisql_curr_compile->bulk_rowcount ||
+				 var == plisql_curr_compile->bulk_exceptions))
+				continue;
+		}
+
 		Assert(nse->itemno >= 0 && nse->itemno < plisql_nDatums);
 		lastdno =  nse->itemno;
 		break;

@@ -102,6 +102,10 @@ static	PLiSQL_expr	*read_sql_construct_ext(int until,
 											YYSTYPE *yylvalp, YYLTYPE *yyllocp,
 											yyscan_t yyscanner);
 static	bool			token_is_word(int tok, YYSTYPE *lval, const char *word);
+static	bool			is_forall_body(int tok, YYSTYPE *lval, yyscan_t yyscanner);
+static	bool			is_and(int tok, YYSTYPE *lval, yyscan_t yyscanner);
+static	PLiSQL_stmt		*read_forall_header(YYSTYPE *yylvalp, YYLTYPE *yyllocp,
+											yyscan_t yyscanner);
 static	bool			is_dynexecute_end(int tok, YYSTYPE *lval, yyscan_t yyscanner);
 static	List			*read_bulk_targets(YYSTYPE *yylvalp, YYLTYPE *yyllocp,
 											yyscan_t yyscanner);
@@ -265,6 +269,7 @@ static	PLiSQL_stmt	*try_build_collection_method_stmt(PLcword *cword, int locatio
 %type <stmt>	stmt_open stmt_fetch stmt_move stmt_close stmt_null
 %type <stmt>	stmt_commit stmt_rollback
 %type <stmt>	stmt_case stmt_foreach_a
+%type <stmt>	stmt_forall forall_header forall_body
 
 %type <list>	proc_exceptions
 %type <exception_block> exception_sect
@@ -392,6 +397,7 @@ static	PLiSQL_stmt	*try_build_collection_method_stmt(PLcword *cword, int locatio
 %token <keyword>	K_FETCH
 %token <keyword>	K_FIRST
 %token <keyword>	K_FOR
+%token <keyword>	K_FORALL
 %token <keyword>	K_FOREACH
 %token <keyword>	K_FORWARD
 %token <keyword>	K_FROM
@@ -1813,6 +1819,8 @@ proc_stmt		: pl_block ';'
 						{ $$ = $1; }
 				| stmt_for
 						{ $$ = $1; }
+				| stmt_forall
+						{ $$ = $1; }
 				| stmt_foreach_a
 						{ $$ = $1; }
 				| stmt_exit
@@ -2678,6 +2686,48 @@ for_variable	: T_DATUM
 						/* just to give a better message than "syntax error" */
 						cword_is_not_variable(&($1), @1, yyscanner);
 					}
+				;
+
+stmt_forall		: forall_header forall_body
+					{
+						PLiSQL_stmt_forall *new = (PLiSQL_stmt_forall *) $1;
+						bool		into;
+
+						if ($2->cmd_type == PLISQL_STMT_EXECSQL)
+							into = ((PLiSQL_stmt_execsql *) $2)->into;
+						else
+						{
+							PLiSQL_stmt_dynexecute *dyn = (PLiSQL_stmt_dynexecute *) $2;
+
+							into = dyn->into;
+							if (dyn->haveout)
+								ereport(ERROR,
+										(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+										 errmsg("OUT and IN OUT bind arguments are not supported in FORALL"),
+										 parser_errposition(@2)));
+						}
+						if (into)
+							ereport(ERROR,
+									(errcode(ERRCODE_SYNTAX_ERROR),
+									 errmsg("INTO in FORALL requires BULK COLLECT"),
+									 parser_errposition(@2)));
+
+						new->lineno = plisql_location_to_lineno(@1, yyscanner);
+						new->body = list_make1($2);
+						/* close namespace started in read_forall_header */
+						plisql_ns_pop();
+						$$ = (PLiSQL_stmt *) new;
+					}
+				;
+
+forall_header	: K_FORALL
+					{
+						$$ = read_forall_header(&yylval, &yylloc, yyscanner);
+					}
+				;
+
+forall_body		: stmt_execsql
+				| stmt_dynexecute
 				;
 
 stmt_foreach_a	: opt_loop_label K_FOREACH for_variable foreach_slice K_IN K_ARRAY expr_until_loop loop_body
@@ -3752,6 +3802,7 @@ unreserved_keyword	:
 				| K_EXIT
 				| K_FETCH
 				| K_FIRST
+				| K_FORALL
 				| K_FORWARD
 				| K_GET
 				| K_HINT
@@ -3871,6 +3922,7 @@ unit_name_keyword:
 				| K_EXIT
 				| K_FETCH
 				| K_FIRST
+				| K_FORALL
 				| K_FORWARD
 				| K_GET
 				| K_HINT
@@ -4094,6 +4146,31 @@ rewrite_cursor_attribute(StringInfo rewritten, int *copy_start,
 	if (kind == PLISQL_CURSOR_ATTRIBUTE_NONE)
 		return;
 
+	if (kind == PLISQL_CURSOR_BULK_ROWCOUNT ||
+		kind == PLISQL_CURSOR_BULK_EXCEPTIONS)
+	{
+		if (cursor != NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("only the implicit cursor SQL has attribute %s",
+							kind == PLISQL_CURSOR_BULK_ROWCOUNT ?
+							"%BULK_ROWCOUNT" : "%BULK_EXCEPTIONS"),
+					 parser_errposition(location)));
+
+		/* one variable per function, visible wherever it is used */
+		attr = plisql_build_bulk_attribute(kind);
+		snprintf(name, sizeof(name), "__Bulk%%Attribute_%d__", attr->dno);
+		if (plisql_ns_lookup(plisql_ns_top(), false, name, NULL, NULL, NULL) == NULL)
+			plisql_ns_additem(PLISQL_NSTYPE_VAR, attr->dno, name);
+
+		if (rewritten->data == NULL)
+			initStringInfo(rewritten);
+		plisql_append_source_text(rewritten, *copy_start, location, yyscanner);
+		appendStringInfo(rewritten, "\"%s\"", name);
+		*copy_start = *endlocation;
+		return;
+	}
+
 	do
 	{
 		snprintf(name, sizeof(name), "__Cursor%%Attribute_%d_%d__",
@@ -4146,13 +4223,15 @@ mark_expr_as_assignment_source(PLiSQL_expr *expr, PLiSQL_datum *target)
 
 /*
  * Is the token the given unquoted word?  For words of the PL/iSQL syntax that
- * are not keywords.
+ * are not reserved.
  */
 static bool
 token_is_word(int tok, YYSTYPE *lval, const char *word)
 {
 	if (tok == T_WORD)
 		return !lval->word.quoted && strcmp(lval->word.ident, word) == 0;
+	if (plisql_token_is_unreserved_keyword(tok))
+		return strcmp(lval->keyword, word) == 0;
 	return tok_is_keyword(tok, lval, -1, word);
 }
 
@@ -4169,6 +4248,157 @@ is_dynexecute_end(int tok, YYSTYPE *lval, yyscan_t yyscanner)
 		return plisql_peek(yyscanner) == K_INTO ||
 			plisql_peek_is_word("bulk", yyscanner);
 	return false;
+}
+
+/*
+ * Does the token start what follows the bounds of FORALL?
+ */
+static bool
+is_forall_body(int tok, YYSTYPE *lval, yyscan_t yyscanner)
+{
+	return tok == K_INSERT || tok == K_MERGE || tok == K_EXECUTE ||
+		token_is_word(tok, lval, "update") ||
+		token_is_word(tok, lval, "delete") ||
+		token_is_word(tok, lval, "select") ||
+		(token_is_word(tok, lval, "save") &&
+		 plisql_peek_is_word("exceptions", yyscanner));
+}
+
+static bool
+is_and(int tok, YYSTYPE *lval, yyscan_t yyscanner)
+{
+	return token_is_word(tok, lval, "and");
+}
+
+/*
+ * Read FORALL from the index to SAVE EXCEPTIONS.  This opens a namespace level
+ * for the index.
+ */
+static PLiSQL_stmt *
+read_forall_header(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
+{
+	PLiSQL_stmt_forall *new = palloc0_object(PLiSQL_stmt_forall);
+	IdentifierLookup save_lookup = plisql_IdentifierLookup;
+	const char *varname;
+	int			varloc;
+	int			tok;
+
+	new->cmd_type = PLISQL_STMT_FORALL;
+	new->stmtid = ++plisql_curr_compile->nstatements;
+	new->collvarno = -1;
+
+	/* the index is new, whatever its name means outside */
+	plisql_IdentifierLookup = IDENTIFIER_LOOKUP_DECLARE;
+	tok = yylex(yylvalp, yyllocp, yyscanner);
+	varloc = *yyllocp;
+	if (tok == T_WORD)
+		varname = yylvalp->word.ident;
+	else if (plisql_token_is_unreserved_keyword(tok))
+		varname = pstrdup(yylvalp->keyword);
+	else
+		yyerror(yyllocp, NULL, yyscanner, "syntax error");
+	if (yylex(yylvalp, yyllocp, yyscanner) != K_IN)
+		yyerror(yyllocp, NULL, yyscanner, "syntax error");
+	plisql_IdentifierLookup = save_lookup;
+
+	tok = yylex(yylvalp, yyllocp, yyscanner);
+	if (token_is_word(tok, yylvalp, "indices") &&
+		plisql_peek_is_word("of", yyscanner))
+		new->kind = PLISQL_FORALL_INDICES;
+	else if (token_is_word(tok, yylvalp, "values") &&
+			 plisql_peek_is_word("of", yyscanner))
+		new->kind = PLISQL_FORALL_VALUES;
+	else
+		new->kind = PLISQL_FORALL_RANGE;
+
+	if (new->kind == PLISQL_FORALL_RANGE)
+	{
+		plisql_push_back_token(tok, yylvalp, yyllocp, yyscanner);
+		new->lower = read_sql_expression(DOT_DOT, "..", yylvalp, yyllocp,
+										 yyscanner);
+		new->upper = read_sql_construct_ext(0, 0, 0, is_forall_body,
+											"INSERT, UPDATE, DELETE, MERGE or EXECUTE",
+											RAW_PARSE_PLISQL_EXPR, true, true,
+											NULL, &tok, yylvalp, yyllocp,
+											yyscanner);
+	}
+	else
+	{
+		PLiSQL_var *coll;
+
+		(void) yylex(yylvalp, yyllocp, yyscanner);	/* OF */
+		tok = yylex(yylvalp, yyllocp, yyscanner);
+		if (tok != T_DATUM)
+			current_token_is_not_variable(tok, yylvalp, yyllocp, yyscanner);
+		coll = plisql_datum_collection(yylvalp->wdatum.datum);
+		if (coll == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("\"%s\" is not a collection variable",
+							NameOfDatum(&yylvalp->wdatum)),
+					 parser_errposition(*yyllocp)));
+		if (coll->datatype->tbltype->tbl_kind == PLISQL_TBL_ASSOC_STRING)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("FORALL cannot use associative array \"%s\" indexed by strings",
+							NameOfDatum(&yylvalp->wdatum)),
+					 parser_errposition(*yyllocp)));
+		if (new->kind == PLISQL_FORALL_VALUES)
+		{
+			Oid			elemtype = getBaseType(coll->datatype->tbltype->elemtypoid);
+
+			if (elemtype != INT4OID && elemtype != INT2OID)
+				ereport(ERROR,
+						(errcode(ERRCODE_DATATYPE_MISMATCH),
+						 errmsg("elements of VALUES OF collection \"%s\" must be of type PLS_INTEGER",
+								NameOfDatum(&yylvalp->wdatum)),
+						 parser_errposition(*yyllocp)));
+		}
+		new->collvarno = yylvalp->wdatum.datum->dno;
+
+		tok = yylex(yylvalp, yyllocp, yyscanner);
+		if (new->kind == PLISQL_FORALL_INDICES &&
+			token_is_word(tok, yylvalp, "between"))
+		{
+			new->lower = read_sql_construct_ext(0, 0, 0, is_and, "AND",
+												RAW_PARSE_PLISQL_EXPR, true, true,
+												NULL, NULL, yylvalp, yyllocp,
+												yyscanner);
+			new->upper = read_sql_construct_ext(0, 0, 0, is_forall_body,
+												"INSERT, UPDATE, DELETE, MERGE or EXECUTE",
+												RAW_PARSE_PLISQL_EXPR, true, true,
+												NULL, &tok, yylvalp, yyllocp,
+												yyscanner);
+		}
+	}
+
+	if (token_is_word(tok, yylvalp, "save") &&
+		plisql_peek_is_word("exceptions", yyscanner))
+	{
+		new->save_exceptions = true;
+		(void) yylex(yylvalp, yyllocp, yyscanner);	/* EXCEPTIONS */
+		tok = yylex(yylvalp, yyllocp, yyscanner);
+	}
+
+	if (!is_forall_body(tok, yylvalp, yyscanner) ||
+		token_is_word(tok, yylvalp, "select") ||
+		token_is_word(tok, yylvalp, "save"))
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("FORALL requires an INSERT, UPDATE, DELETE, MERGE or EXECUTE IMMEDIATE statement"),
+				 parser_errposition(*yyllocp)));
+	plisql_push_back_token(tok, yylvalp, yyllocp, yyscanner);
+
+	/* only the statement sees the index */
+	plisql_ns_push(NULL, PLISQL_LABEL_OTHER);
+	new->var = (PLiSQL_var *)
+		plisql_build_variable(varname,
+							  plisql_location_to_lineno(varloc, yyscanner),
+							  plisql_build_datatype(INT4OID, -1, InvalidOid, NULL),
+							  true);
+	new->var->isconst = true;
+
+	return (PLiSQL_stmt *) new;
 }
 
 /*

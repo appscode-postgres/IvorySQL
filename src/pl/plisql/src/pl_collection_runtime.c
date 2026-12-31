@@ -1397,6 +1397,22 @@ plisql_collection_append(PLiSQL_expanded_collection *coll, Datum value,
 	plisql_collection_set(coll, last + 1, value, isnull);
 }
 
+/*
+ * Remove all but the first nkeep elements of a collection that was only
+ * appended to.
+ */
+void
+plisql_collection_truncate(PLiSQL_expanded_collection *coll, int nkeep)
+{
+	if (coll->nentries <= nkeep)
+		return;
+
+	while (coll->nentries > nkeep)
+		coll_free_value(coll, &coll->entries[--coll->nentries]);
+	coll->ec_maxindex = nkeep;
+	coll_invalidate_flat(coll);
+}
+
 bool
 plisql_collection_was_deleted(PLiSQL_expanded_collection *coll, int32 idx)
 {

@@ -255,6 +255,8 @@ plisql_stmt_typename(PLiSQL_stmt * stmt)
 			return _("collection method");
 		case PLISQL_STMT_COLL_COPY:
 			return _("collection assignment");
+		case PLISQL_STMT_FORALL:
+			return "FORALL";
 		case PLISQL_STMT_IF:
 			return "IF";
 		case PLISQL_STMT_CASE:
@@ -434,6 +436,15 @@ plisql_statement_tree_walker_impl(PLiSQL_stmt * stmt,
 		case PLISQL_STMT_COLL_COPY:
 			/* no expressions: both sides are datums */
 			break;
+		case PLISQL_STMT_FORALL:
+			{
+				PLiSQL_stmt_forall *fastmt = (PLiSQL_stmt_forall *) stmt;
+
+				E_WALK(fastmt->lower);
+				E_WALK(fastmt->upper);
+				S_LIST_WALK(fastmt->body);
+				break;
+			}
 		case PLISQL_STMT_IF:
 			{
 				PLiSQL_stmt_if *ifstmt = (PLiSQL_stmt_if *) stmt;
@@ -898,6 +909,7 @@ static void dump_return_query(PLiSQL_stmt_return_query * stmt);
 static void dump_raise(PLiSQL_stmt_raise * stmt);
 static void dump_assert(PLiSQL_stmt_assert * stmt);
 static void dump_bulk_targets(List *targets);
+static void dump_forall(PLiSQL_stmt_forall * stmt);
 static void dump_execsql(PLiSQL_stmt_execsql * stmt);
 static void dump_dynexecute(PLiSQL_stmt_dynexecute * stmt);
 static void dump_dynfors(PLiSQL_stmt_dynfors * stmt);
@@ -945,6 +957,9 @@ dump_stmt(PLiSQL_stmt * stmt)
 			printf("COLL_COPY var %d := var %d\n",
 				   ((PLiSQL_stmt_coll_copy *) stmt)->varno,
 				   ((PLiSQL_stmt_coll_copy *) stmt)->srcvarno);
+			break;
+		case PLISQL_STMT_FORALL:
+			dump_forall((PLiSQL_stmt_forall *) stmt);
 			break;
 		case PLISQL_STMT_IF:
 			dump_if((PLiSQL_stmt_if *) stmt);
@@ -1624,6 +1639,34 @@ dump_assert(PLiSQL_stmt_assert * stmt)
 		printf("\n");
 	}
 	dump_indent -= 2;
+}
+
+static void
+dump_forall(PLiSQL_stmt_forall * stmt)
+{
+	dump_ind();
+	printf("FORALL %s", stmt->var->refname);
+	if (stmt->kind != PLISQL_FORALL_RANGE)
+		printf(" %s OF %d",
+			   stmt->kind == PLISQL_FORALL_INDICES ? "INDICES" : "VALUES",
+			   stmt->collvarno);
+	printf("%s\n", stmt->save_exceptions ? " SAVE EXCEPTIONS" : "");
+
+	dump_indent += 2;
+	if (stmt->lower != NULL)
+	{
+		dump_ind();
+		printf("    lower = ");
+		dump_expr(stmt->lower);
+		printf("\n");
+		dump_ind();
+		printf("    upper = ");
+		dump_expr(stmt->upper);
+		printf("\n");
+	}
+	dump_indent -= 2;
+
+	dump_stmts(stmt->body);
 }
 
 static void

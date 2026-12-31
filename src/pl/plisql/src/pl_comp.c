@@ -3451,6 +3451,66 @@ plisql_build_tbl_datatype(PLiSQL_tbl_type * tbltype)
 }
 
 /*
+ * plisql_build_bulk_attribute
+ *		Get the variable of the current function behind SQL%BULK_ROWCOUNT or
+ *		SQL%BULK_EXCEPTIONS
+ *
+ * They are associative arrays that FORALL fills: "TABLE OF NUMBER(int8)
+ * INDEX BY PLS_INTEGER", and the same of a record with ERROR_INDEX and
+ * ERROR_CODE.  So their elements and methods need no code of their own.
+ */
+PLiSQL_var *
+plisql_build_bulk_attribute(PLiSQL_cursor_attribute_kind kind)
+{
+	bool		is_rowcount = (kind == PLISQL_CURSOR_BULK_ROWCOUNT);
+	PLiSQL_var **attr = is_rowcount ? &plisql_curr_compile->bulk_rowcount :
+		&plisql_curr_compile->bulk_exceptions;
+	PLiSQL_tbl_type *tbl;
+	PLiSQL_var *var;
+
+	if (*attr != NULL)
+		return *attr;
+
+	tbl = palloc0_object(PLiSQL_tbl_type);
+	tbl->row.dtype = PLISQL_DTYPE_ROW;
+	tbl->row.refname = is_rowcount ? "sql%bulk_rowcount" : "sql%bulk_exceptions";
+	tbl->tbl_kind = PLISQL_TBL_ASSOC_INT;
+	tbl->varray_limit = -1;
+	tbl->keytypoid = INT4OID;
+	tbl->keytypmod = -1;
+	if (is_rowcount)
+	{
+		tbl->elemtypoid = INT8OID;
+		tbl->elemtypmod = -1;
+		tbl->arraytypoid = INT8ARRAYOID;
+	}
+	else
+	{
+		TupleDesc	desc = CreateTemplateTupleDesc(2);
+
+		TupleDescInitEntry(desc, 1, "error_index", INT4OID, -1, 0);
+		TupleDescInitEntry(desc, 2, "error_code", INT4OID, -1, 0);
+		TupleDescFinalize(desc);
+		desc = BlessTupleDesc(desc);
+		tbl->elemtypoid = RECORDOID;
+		tbl->elemtypmod = desc->tdtypmod;
+		tbl->arraytypoid = RECORDARRAYOID;
+	}
+	tbl->arraytypmod = tbl->elemtypmod;
+	plisql_adddatum((PLiSQL_datum *) tbl);
+
+	var = (PLiSQL_var *) plisql_build_variable(tbl->row.refname, 0,
+											   plisql_build_tbl_datatype(tbl),
+											   false);
+	var->isconst = true;
+	/* like the other attributes, it belongs to the function */
+	var->pkgoid = InvalidOid;
+	*attr = var;
+
+	return var;
+}
+
+/*
  * plisql_is_pkg_collection_type
  *		May a routine's argument or result type, stored in pg_proc as the
  *		pseudo-type record[], be a package collection type?

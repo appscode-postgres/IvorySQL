@@ -387,7 +387,7 @@ plisql_yylex(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 			/*
 			 * See if it matches a variable name, except in the context where
 			 * we are at start of statement and the next token isn't
-			 * assignment or '['.  In that case, it couldn't validly be a
+			 * assignment, '[' or '('.  In that case, it couldn't validly be a
 			 * variable name, and skipping the lookup allows variable names to
 			 * be used that would conflict with plisql or core keywords that
 			 * introduce statements (e.g., "comment").  Without this special
@@ -404,9 +404,9 @@ plisql_yylex(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 			if (plisql_parse_word(paramname,
 								  aux1.lval.str,
 								  yyextra->core_yy_extra.scanbuf + aux1.lloc,
-								  (!AT_STMT_START(plisql_yytoken) ||
+								  (!AT_STMT_START(yyextra->plisql_yytoken) ||
 								   (tok2 == '=' || tok2 == COLON_EQUALS ||
-									tok2 == '[')),
+									tok2 == '[' || tok2 == '(')),
 								  &aux1.lval.wdatum,
 								  &aux1.lval.word))
 				tok1 = T_DATUM;
@@ -767,6 +767,10 @@ plisql_scan_cursor_attribute(yyscan_t yyscanner, int *endlocation)
 			kind = PLISQL_CURSOR_NOTFOUND;
 		else if (pg_strcasecmp(name.lval.str, "rowcount") == 0)
 			kind = PLISQL_CURSOR_ROWCOUNT;
+		else if (pg_strcasecmp(name.lval.str, "bulk_rowcount") == 0)
+			kind = PLISQL_CURSOR_BULK_ROWCOUNT;
+		else if (pg_strcasecmp(name.lval.str, "bulk_exceptions") == 0)
+			kind = PLISQL_CURSOR_BULK_EXCEPTIONS;
 	}
 
 	if (kind != PLISQL_CURSOR_ATTRIBUTE_NONE)
