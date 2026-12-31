@@ -1913,8 +1913,12 @@ build_coll_bound_expr(Node *coll_param, Oid funcid, int location)
 {
 	FuncExpr   *bound;
 
+	bool		is_string = (funcid == F_PLISQL_COLL_FIRST_STRING_INTERNAL ||
+							 funcid == F_PLISQL_COLL_LAST_STRING_INTERNAL);
+
 	bound = makeFuncExpr(funcid,
-						 INT4OID, list_make1(coll_param),
+						 is_string ? TEXTOID : INT4OID,
+						 list_make1(coll_param),
 						 InvalidOid, InvalidOid, COERCE_EXPLICIT_CALL);
 	bound->location = location;
 
@@ -2056,12 +2060,16 @@ resolve_column_ref(ParseState *pstate, PLiSQL_expr * expr,
 		 * instead, since a ColumnRef never carries call arguments.
 		 */
 		const char *method = name3 ? name3 : name2;
+		PLiSQL_var *var = NULL;
 		int			dno;
 
-		if (method != NULL && plisql_is_collection_method(method) &&
-			plisql_lookup_collection(expr->ns, estate->datums, name1,
-									 name3 ? name2 : NULL, &dno) != NULL)
+		if (method != NULL && plisql_is_collection_method(method))
+			var = plisql_lookup_collection(expr->ns, estate->datums, name1,
+										   name3 ? name2 : NULL, &dno);
+		if (var != NULL)
 		{
+			bool		strings = (var->datatype->tbltype->tbl_kind ==
+								   PLISQL_TBL_ASSOC_STRING);
 			Oid			funcid = InvalidOid;
 
 			if (pg_strcasecmp(method, "count") == 0)
@@ -2069,9 +2077,11 @@ resolve_column_ref(ParseState *pstate, PLiSQL_expr * expr,
 															  PLISQL_PARAM_COLLECTION_VALUE),
 											 cref->location);
 			else if (pg_strcasecmp(method, "first") == 0)
-				funcid = F_PLISQL_COLL_FIRST_INTERNAL;
+				funcid = strings ? F_PLISQL_COLL_FIRST_STRING_INTERNAL :
+					F_PLISQL_COLL_FIRST_INTERNAL;
 			else if (pg_strcasecmp(method, "last") == 0)
-				funcid = F_PLISQL_COLL_LAST_INTERNAL;
+				funcid = strings ? F_PLISQL_COLL_LAST_STRING_INTERNAL :
+					F_PLISQL_COLL_LAST_INTERNAL;
 			else if (pg_strcasecmp(method, "limit") == 0)
 				funcid = F_PLISQL_COLL_LIMIT_INTERNAL;
 

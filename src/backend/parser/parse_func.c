@@ -1431,7 +1431,9 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 		 * get_expr_result_type() resolves like any typmod-bearing RECORD
 		 * expression.
 		 */
-		if (funcid == F_PLISQL_COLL_GET_INTERNAL && rettype == RECORDOID)
+		if ((funcid == F_PLISQL_COLL_GET_INTERNAL ||
+			 funcid == F_PLISQL_COLL_GET_STRING_INTERNAL) &&
+			rettype == RECORDOID)
 		{
 			int32		elemtypmod;
 

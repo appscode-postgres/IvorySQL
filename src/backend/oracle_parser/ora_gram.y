@@ -18432,6 +18432,9 @@ GenericType:
 					if (ORA_PARSER == compatible_db &&
 						strcmp($1, "timestamptz") == 0)
 						$$ = makeTypeName("oratimestamptz");
+					else if (strcmp($1, "pls_integer") == 0 ||
+							 strcmp($1, "binary_integer") == 0)
+						$$ = SystemTypeName("int4");
 					else
 						$$ = makeTypeName($1);
 					$$->typmods = $2;

@@ -214,12 +214,6 @@ DROP FUNCTION test_local_tab();
 -- Rejections (compile-time), each with a clean error and no crash.
 --
 
--- INDEX BY (associative arrays) is not supported yet
-CREATE OR REPLACE PACKAGE test_reject_indexby AS
-    TYPE assoc_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
-END test_reject_indexby;
-/
-
 -- element NOT NULL cannot be enforced yet
 CREATE OR REPLACE PACKAGE test_reject_notnull AS
     TYPE nn_t IS TABLE OF NUMBER NOT NULL;

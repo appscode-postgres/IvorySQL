@@ -1,7 +1,8 @@
 /*-------------------------------------------------------------------------
  *
  * pl_collection_runtime.c
- *		Sparse collection runtime for Oracle nested tables and VARRAYs.
+ *		Sparse collection runtime for Oracle nested tables, VARRAYs and
+ *		associative arrays.
  *
  * Implements the interface in pl_collection.h: an expanded-datum collection
  * holding present elements in a sorted entry vector, so that DELETE(i)
@@ -17,9 +18,10 @@
  * allowed to ask for.  That belongs to the caller, because it varies by
  * collection kind:
  *
- *		set() will create an entry at any valid subscript.  A nested table
- *		may not be grown that way, so exec_stmt_coll_assign() requires the
- *		subscript to be one that EXTEND has allocated already.
+ *		set() will create an entry at any valid subscript, which is what an
+ *		associative array needs.  A nested table may not be grown that way,
+ *		so exec_stmt_coll_assign() requires the subscript to be one that
+ *		EXTEND has allocated already.
  *
  *		delete() refuses on a VARRAY here, because "dense" is a property of
  *		the kind and the kind is recorded in meta.
@@ -37,6 +39,7 @@
 
 #include "postgres.h"
 
+#include "common/int.h"
 #include "lib/stringinfo.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
@@ -61,6 +64,8 @@ static void coll_validate_flat(struct varlena *flat);
 static PLiSQL_expanded_collection *coll_from_internal_flat(struct varlena *flat,
 																   const PLiSQL_coll_meta *meta,
 																   MemoryContext parentcontext);
+static text *coll_copy_string(PLiSQL_expanded_collection *coll,
+							  const text *string);
 static PLiSQL_expanded_collection *coll_copy(PLiSQL_expanded_collection *src,
 											 MemoryContext parentcontext);
 
@@ -71,19 +76,29 @@ const ExpandedObjectMethods plisql_collection_methods =
 };
 
 /*
- * Header of the subscripts that the elem[] form of a sparse collection
- * carries between its null bitmap and its data; see coll_add_subscripts().
+ * The subscripts that the elem[] form of a collection carries between its null
+ * bitmap and its data if they are not 1 .. n; see coll_add_subscripts().
  */
 typedef struct CollSubscripts
 {
 	uint32		magic;
+	int32		tbl_kind;		/* a PLiSQL_tbl_kind value */
 	int32		maxindex;		/* see ec_maxindex */
+
+	/*
+	 * The subscripts or, for string subscripts, the end of each one in the
+	 * character data that follows this array.
+	 */
 	int32		index[FLEXIBLE_ARRAY_MEMBER];
 }			CollSubscripts;
 
 #define COLL_SUBSCRIPTS_MAGIC	0x7C0115C5
 #define COLL_SUBSCRIPTS_SIZE(n) \
-	MAXALIGN(offsetof(CollSubscripts, index) + (Size) (n) * sizeof(int32))
+	(offsetof(CollSubscripts, index) + (Size) (n) * sizeof(int32))
+
+static ArrayType *array_set_subscripts(ArrayType *arr,
+									   const CollSubscripts *subs,
+									   Size size);
 
 /*
  * Raise if the collection was never initialized.  A NULL coll pointer is how
@@ -109,6 +124,9 @@ plisql_collection_check_initialized(PLiSQL_expanded_collection *coll,
 void
 plisql_collection_check_subscript(const PLiSQL_coll_meta *meta, int32 idx)
 {
+	if (PLISQL_TBL_IS_ASSOC(meta->tbl_kind))
+		return;					/* any integer will do */
+
 	if (idx < 1)
 		ereport(ERROR,
 				(errcode(ERRCODE_SUBSCRIPT_OUTSIDE_LIMIT),
@@ -166,6 +184,52 @@ coll_search(PLiSQL_expanded_collection *coll, int32 idx, bool *found)
 	}
 
 	*found = (lo < coll->nentries && coll->entries[lo].index == idx);
+	return lo;
+}
+
+/*
+ * Compare string subscripts, in the byte order that Oracle uses by default.
+ */
+static int
+coll_compare_strings(const text *a, const text *b)
+{
+	int			la = VARSIZE_ANY_EXHDR(a);
+	int			lb = VARSIZE_ANY_EXHDR(b);
+	int			cmp = memcmp(VARDATA_ANY(a), VARDATA_ANY(b), Min(la, lb));
+
+	return cmp != 0 ? cmp : pg_cmp_s32(la, lb);
+}
+
+/*
+ * coll_search() for either kind of subscript.
+ */
+static int
+coll_search_key(PLiSQL_expanded_collection *coll, const PLiSQL_coll_key *key,
+				bool *found)
+{
+	int			lo = 0;
+	int			hi = coll->nentries;
+
+	if (coll->meta.tbl_kind != PLISQL_TBL_ASSOC_STRING)
+		return coll_search(coll, key->index, found);
+
+	/* it often is the last one or a new one after it */
+	if (hi > 0 &&
+		coll_compare_strings(coll->entries[hi - 1].string, key->string) < 0)
+		lo = hi;
+
+	while (lo < hi)
+	{
+		int			mid = lo + (hi - lo) / 2;
+
+		if (coll_compare_strings(coll->entries[mid].string, key->string) < 0)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+
+	*found = (lo < coll->nentries &&
+			  coll_compare_strings(coll->entries[lo].string, key->string) == 0);
 	return lo;
 }
 
@@ -289,7 +353,49 @@ coll_free_value(PLiSQL_expanded_collection *coll, PLiSQL_collection_entry *entry
 }
 
 /*
- * Add the subscripts of a sparse collection to its dense elem[] form.
+ * Free everything that the entries from "start" up to but not including "end"
+ * own, and close the gap.
+ */
+static void
+coll_remove_entries(PLiSQL_expanded_collection *coll, int start, int end)
+{
+	for (int i = start; i < end; i++)
+	{
+		coll_free_value(coll, &coll->entries[i]);
+		if (coll->entries[i].string != NULL)
+			pfree(coll->entries[i].string);
+	}
+	if (end < coll->nentries)
+		memmove(&coll->entries[start], &coll->entries[end],
+				(coll->nentries - end) * sizeof(PLiSQL_collection_entry));
+	coll->nentries -= end - start;
+}
+
+/*
+ * Does the elem[] form need subscripts?
+ */
+static bool
+coll_needs_subscripts(PLiSQL_expanded_collection *coll)
+{
+	int			n = coll->nentries;
+
+	if (n == 0)
+		return false;
+
+	switch (coll->meta.tbl_kind)
+	{
+		case PLISQL_TBL_ASSOC_STRING:
+			return true;
+		case PLISQL_TBL_ASSOC_INT:
+			return coll->entries[0].index != 1 || coll->entries[n - 1].index != n;
+		default:
+			return coll->ec_maxindex != n;
+	}
+}
+
+/*
+ * Add the subscripts of a sparse collection or associative array to its dense
+ * elem[] form.
  *
  * Collections travel between routines as elem[] values: arguments, results
  * and OUT parameters.  The dense array alone would renumber the elements
@@ -303,41 +409,86 @@ static ArrayType *
 coll_add_subscripts(PLiSQL_expanded_collection *coll, ArrayType *dense)
 {
 	int			n = coll->nentries;
-	Size		datalen = ARR_SIZE(dense) - ARR_DATA_OFFSET(dense);
-	Size		subsoff = ARR_OVERHEAD_WITHNULLS(1, n);
-	Size		dataoff = subsoff + COLL_SUBSCRIPTS_SIZE(n);
+	Size		size = COLL_SUBSCRIPTS_SIZE(n);
+	bool		strings = (coll->meta.tbl_kind == PLISQL_TBL_ASSOC_STRING);
 	ArrayType  *result;
-	uint8	   *nullbitmap;
 	CollSubscripts *subs;
+
+	if (strings)
+	{
+		for (int i = 0; i < n; i++)
+			size += VARSIZE_ANY_EXHDR(coll->entries[i].string);
+	}
+	if (!AllocSizeIsValid(size))
+		ereport(ERROR,
+				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				 errmsg("collection is too large")));
+
+	subs = (CollSubscripts *) palloc0(size);
+	subs->magic = COLL_SUBSCRIPTS_MAGIC;
+	subs->tbl_kind = coll->meta.tbl_kind;
+	subs->maxindex = coll->ec_maxindex;
+	if (strings)
+	{
+		char	   *chars = (char *) &subs->index[n];
+		int32		end = 0;
+
+		for (int i = 0; i < n; i++)
+		{
+			text	   *str = coll->entries[i].string;
+
+			memcpy(chars + end, VARDATA_ANY(str), VARSIZE_ANY_EXHDR(str));
+			end += VARSIZE_ANY_EXHDR(str);
+			subs->index[i] = end;
+		}
+	}
+	else
+	{
+		for (int i = 0; i < n; i++)
+			subs->index[i] = coll->entries[i].index;
+	}
+
+	result = array_set_subscripts(dense, subs, size);
+	pfree(subs);
+	pfree(dense);
+
+	return result;
+}
+
+/*
+ * Copy a one-dimensional array, with the given subscripts between its null
+ * bitmap and its data.
+ */
+static ArrayType *
+array_set_subscripts(ArrayType *arr, const CollSubscripts *subs, Size size)
+{
+	int			n = ARR_DIMS(arr)[0];
+	Size		datalen = ARR_SIZE(arr) - ARR_DATA_OFFSET(arr);
+	Size		subsoff = ARR_OVERHEAD_WITHNULLS(1, n);
+	Size		dataoff = MAXALIGN(subsoff + size);
+	ArrayType  *result;
+	uint8	   *oldbitmap = ARR_NULLBITMAP(arr);
+	uint8	   *nullbitmap;
 
 	if (!AllocSizeIsValid(dataoff + datalen))
 		ereport(ERROR,
 				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
 				 errmsg("collection is too large")));
 
-	result = (ArrayType *) MemoryContextAllocZero(coll->ec_context,
-												  dataoff + datalen);
+	result = (ArrayType *) palloc0(dataoff + datalen);
 	SET_VARSIZE(result, dataoff + datalen);
 	result->ndim = 1;
 	result->dataoffset = dataoff;
-	result->elemtype = dense->elemtype;
+	result->elemtype = ARR_ELEMTYPE(arr);
 	ARR_DIMS(result)[0] = n;
 	ARR_LBOUND(result)[0] = 1;
 	nullbitmap = (uint8 *) result + sizeof(ArrayType) + 2 * sizeof(int);
-	for (int i = 0; i < n; i++)
-	{
-		if (!coll->entries[i].isnull)
-			nullbitmap[i / 8] |= 1 << (i % 8);
-	}
-
-	subs = (CollSubscripts *) ((char *) result + subsoff);
-	subs->magic = COLL_SUBSCRIPTS_MAGIC;
-	subs->maxindex = coll->ec_maxindex;
-	for (int i = 0; i < n; i++)
-		subs->index[i] = coll->entries[i].index;
-
-	memcpy(ARR_DATA_PTR(result), ARR_DATA_PTR(dense), datalen);
-	pfree(dense);
+	if (oldbitmap != NULL)
+		memcpy(nullbitmap, oldbitmap, (n + 7) / 8);
+	else
+		memset(nullbitmap, 0xFF, (n + 7) / 8);
+	memcpy((char *) result + subsoff, subs, size);
+	memcpy(ARR_DATA_PTR(result), ARR_DATA_PTR(arr), datalen);
 
 	return result;
 }
@@ -352,12 +503,14 @@ array_get_subscripts(ArrayType *arr)
 	CollSubscripts *subs;
 	int			n;
 	Size		subsoff;
+	Size		end;
 
 	if (ARR_NDIM(arr) != 1 || !ARR_HASNULL(arr))
 		return NULL;
 	n = ARR_DIMS(arr)[0];
 	subsoff = ARR_OVERHEAD_WITHNULLS(1, n);
-	if (ARR_DATA_OFFSET(arr) != subsoff + COLL_SUBSCRIPTS_SIZE(n))
+	end = subsoff + COLL_SUBSCRIPTS_SIZE(n);
+	if (ARR_DATA_OFFSET(arr) < end)
 		return NULL;
 	subs = (CollSubscripts *) ((char *) arr + subsoff);
 	if (subs->magic != COLL_SUBSCRIPTS_MAGIC)
@@ -365,11 +518,50 @@ array_get_subscripts(ArrayType *arr)
 
 	for (int i = 0; i < n; i++)
 	{
-		if (subs->index[i] < 1 || subs->index[i] > subs->maxindex ||
-			(i > 0 && subs->index[i] <= subs->index[i - 1]))
-			elog(ERROR, "invalid subscripts in sparse collection value");
+		bool		ok;
+
+		if (subs->tbl_kind == PLISQL_TBL_ASSOC_STRING)
+			ok = subs->index[i] >= (i > 0 ? subs->index[i - 1] : 0) &&
+				(Size) subs->index[i] <= ARR_DATA_OFFSET(arr) - end;
+		else
+			ok = (i == 0 || subs->index[i] > subs->index[i - 1]) &&
+				(subs->tbl_kind == PLISQL_TBL_ASSOC_INT ||
+				 (subs->index[i] >= 1 && subs->index[i] <= subs->maxindex));
+		if (!ok)
+			elog(ERROR, "invalid subscripts in collection value");
 	}
 	return subs;
+}
+
+/*
+ * Give an array the subscripts of the one that it was converted from: a
+ * coercion of the elements to their declared length builds a plain array.
+ */
+Datum
+plisql_collection_array_keep_subscripts(Datum value, Datum original)
+{
+	ArrayType  *arr;
+	ArrayType  *orig;
+	CollSubscripts *subs;
+
+	if (VARATT_IS_EXTERNAL_EXPANDED(DatumGetPointer(original)) ||
+		DatumGetPointer(value) == DatumGetPointer(original))
+		return value;
+
+	orig = DatumGetArrayTypeP(original);
+	subs = array_get_subscripts(orig);
+	if (subs == NULL)
+		return value;
+
+	arr = DatumGetArrayTypeP(value);
+	if (array_get_subscripts(arr) != NULL)
+		return value;
+	if (ARR_NDIM(arr) != 1 || ARR_DIMS(arr)[0] != ARR_DIMS(orig)[0])
+		elog(ERROR, "converted collection has another number of elements");
+
+	return PointerGetDatum(array_set_subscripts(arr, subs,
+												ARR_DATA_OFFSET(orig) -
+												ARR_OVERHEAD_WITHNULLS(1, ARR_DIMS(orig)[0])));
 }
 
 /*
@@ -444,7 +636,7 @@ coll_build_flat(PLiSQL_expanded_collection *coll)
 									  coll->meta.elmbyval,
 									  coll->meta.elmalign);
 
-	if (coll->ec_maxindex != coll->nentries)
+	if (coll_needs_subscripts(coll))
 		coll->fvalue = coll_add_subscripts(coll, coll->fvalue);
 
 	pfree(elems);
@@ -574,7 +766,8 @@ coll_validate_flat(struct varlena *flat)
 			 hdr->nentries);
 
 	if (hdr->tbl_kind != (int32) PLISQL_TBL_NESTED_TABLE &&
-		hdr->tbl_kind != (int32) PLISQL_TBL_VARRAY)
+		hdr->tbl_kind != (int32) PLISQL_TBL_VARRAY &&
+		!PLISQL_TBL_IS_ASSOC(hdr->tbl_kind))
 		elog(ERROR, "plisql collection flat value has unrecognized kind %d",
 			 hdr->tbl_kind);
 
@@ -598,6 +791,10 @@ coll_validate_flat(struct varlena *flat)
 	if (ARR_NDIM(values) > 1)
 		elog(ERROR, "plisql collection flat value has a %d-dimensional payload",
 			 ARR_NDIM(values));
+
+	/* the values of an associative array carry its subscripts */
+	if (PLISQL_TBL_IS_ASSOC(hdr->tbl_kind))
+		return;
 
 	/* subscripts must be ascending, unique and legal */
 	indexes = (int32 *) ((char *) flat + sizeof(PLiSQL_coll_flat_header));
@@ -649,6 +846,11 @@ coll_from_internal_flat(struct varlena *flat, const PLiSQL_coll_meta *meta,
 	flatmeta.varray_limit = hdr->varray_limit;
 	coll_check_same_type(&flatmeta, meta);
 
+	if (PLISQL_TBL_IS_ASSOC(meta->tbl_kind))
+		return plisql_collection_from_datum(PointerGetDatum((char *) flat +
+															coll_flat_array_offset(hdr->nentries)),
+											false, meta, parentcontext);
+
 	coll = plisql_collection_new(meta, parentcontext);
 	coll->ec_maxindex = hdr->maxindex;
 	if (hdr->nentries == 0)
@@ -669,6 +871,7 @@ coll_from_internal_flat(struct varlena *flat, const PLiSQL_coll_meta *meta,
 	for (i = 0; i < nelems; i++)
 	{
 		coll->entries[i].index = indexes[i];
+		coll->entries[i].string = NULL;
 		coll_store_value(coll, i, elems[i], nulls[i]);
 	}
 	coll->nentries = nelems;
@@ -764,6 +967,50 @@ coll_check_same_type(const PLiSQL_coll_meta *a, const PLiSQL_coll_meta *b)
 }
 
 /*
+ * Copy a string subscript into the collection.
+ */
+static text *
+coll_copy_string(PLiSQL_expanded_collection *coll, const text *string)
+{
+	text	   *result;
+	int			len;
+
+	if (string == NULL)
+		return NULL;
+
+	len = VARSIZE_ANY_EXHDR(string);
+	result = (text *) MemoryContextAlloc(coll->ec_context, len + VARHDRSZ);
+	SET_VARSIZE(result, len + VARHDRSZ);
+	memcpy(VARDATA(result), VARDATA_ANY(string), len);
+
+	return result;
+}
+
+/*
+ * Raise if a value with the given subscripts, NULL meaning 1 .. n, cannot
+ * become a collection of the given kind.  Oracle rejects such an assignment
+ * when it compiles it.
+ */
+static void
+coll_check_subscripts_kind(const CollSubscripts *subs, char tbl_kind)
+{
+	bool		from_string = (subs && subs->tbl_kind == PLISQL_TBL_ASSOC_STRING);
+
+	if (from_string != (tbl_kind == PLISQL_TBL_ASSOC_STRING))
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 from_string ?
+				 errmsg("cannot assign an associative array indexed by strings to a collection of another type") :
+				 errmsg("cannot assign a collection without string subscripts to an associative array indexed by strings")));
+
+	if (subs && subs->tbl_kind == PLISQL_TBL_ASSOC_INT &&
+		tbl_kind != PLISQL_TBL_ASSOC_INT)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("cannot assign an associative array to a nested table or VARRAY")));
+}
+
+/*
  * Copy an expanded collection, preserving holes, into a new object under
  * parentcontext.
  *
@@ -798,6 +1045,7 @@ coll_copy(PLiSQL_expanded_collection *src, MemoryContext parentcontext)
 	for (i = 0; i < src->nentries; i++)
 	{
 		coll->entries[i].index = src->entries[i].index;
+		coll->entries[i].string = coll_copy_string(coll, src->entries[i].string);
 		coll_store_value(coll, i, src->entries[i].value, src->entries[i].isnull);
 	}
 	coll->nentries = src->nentries;
@@ -867,6 +1115,8 @@ plisql_collection_from_datum(Datum value, bool isnull,
 	 * no such invariant, so it keeps whatever origin the incoming array
 	 * carries.
 	 */
+	coll_check_subscripts_kind(subs, meta->tbl_kind);
+
 	if (meta->tbl_kind == PLISQL_TBL_VARRAY)
 		subs = NULL;			/* a sparse nested table becomes dense */
 	if (meta->tbl_kind == PLISQL_TBL_VARRAY && lb != 1)
@@ -891,10 +1141,30 @@ plisql_collection_from_datum(Datum value, bool isnull,
 	for (i = 0; i < nelems; i++)
 	{
 		coll->entries[i].index = subs ? subs->index[i] : lb + i;
+		coll->entries[i].string = NULL;
 		coll_store_value(coll, i, elems[i], nulls[i]);
 	}
+	if (meta->tbl_kind == PLISQL_TBL_ASSOC_STRING)
+	{
+		char	   *chars = (char *) &subs->index[nelems];
+
+		for (i = 0; i < nelems; i++)
+		{
+			int32		start = i > 0 ? subs->index[i - 1] : 0;
+			text	   *str = cstring_to_text_with_len(chars + start,
+													   subs->index[i] - start);
+
+			coll->entries[i].index = 0;
+			coll->entries[i].string = coll_copy_string(coll, str);
+			pfree(str);
+			if (i > 0 && coll_compare_strings(coll->entries[i - 1].string,
+											  coll->entries[i].string) >= 0)
+				elog(ERROR, "invalid subscripts in collection value");
+		}
+	}
 	coll->nentries = nelems;
-	coll->ec_maxindex = subs ? subs->maxindex : lb + nelems - 1;
+	if (!PLISQL_TBL_IS_ASSOC(meta->tbl_kind))
+		coll->ec_maxindex = subs ? subs->maxindex : lb + nelems - 1;
 
 	pfree(elems);
 	pfree(nulls);
@@ -944,15 +1214,34 @@ plisql_collection_flatten_sql(PLiSQL_expanded_collection *coll, bool *isnull)
 Datum
 plisql_collection_get(PLiSQL_expanded_collection *coll, int32 idx, bool *isnull)
 {
+	return plisql_collection_get_key(coll, &(PLiSQL_coll_key) {.index = idx},
+									 isnull);
+}
+
+Datum
+plisql_collection_get_key(PLiSQL_expanded_collection *coll,
+						  const PLiSQL_coll_key *key, bool *isnull)
+{
+	int32		idx = key->index;
 	int			pos;
 	bool		found;
 
 	plisql_collection_check_initialized(coll, "coll(i)");
 	plisql_collection_check_subscript(&coll->meta, idx);
 
-	pos = coll_search(coll, idx, &found);
+	pos = coll_search_key(coll, key, &found);
 	if (!found)
 	{
+		if (coll->meta.tbl_kind == PLISQL_TBL_ASSOC_STRING)
+			ereport(ERROR,
+					(errcode(ERRCODE_NO_DATA_FOUND),
+					 errmsg("no data found at collection subscript \"%s\"",
+							text_to_cstring(key->string))));
+		if (coll->meta.tbl_kind == PLISQL_TBL_ASSOC_INT)
+			ereport(ERROR,
+					(errcode(ERRCODE_NO_DATA_FOUND),
+					 errmsg("no data found at collection subscript %d", idx)));
+
 		/*
 		 * Oracle distinguishes these: a subscript that was allocated and
 		 * then deleted names a hole (NO_DATA_FOUND), while one that was
@@ -990,13 +1279,23 @@ void
 plisql_collection_set(PLiSQL_expanded_collection *coll, int32 idx,
 					  Datum value, bool isnull)
 {
+	plisql_collection_set_key(coll, &(PLiSQL_coll_key) {.index = idx},
+							  value, isnull);
+}
+
+void
+plisql_collection_set_key(PLiSQL_expanded_collection *coll,
+						  const PLiSQL_coll_key *key, Datum value, bool isnull)
+{
+	int32		idx = key->index;
+	text	   *string = NULL;
 	int			pos;
 	bool		found;
 
 	plisql_collection_check_initialized(coll, "coll(i) := ...");
 	plisql_collection_check_subscript(&coll->meta, idx);
 
-	pos = coll_search(coll, idx, &found);
+	pos = coll_search_key(coll, key, &found);
 
 	if (!found)
 	{
@@ -1032,13 +1331,17 @@ plisql_collection_set(PLiSQL_expanded_collection *coll, int32 idx,
 
 	if (!found)
 	{
+		if (coll->meta.tbl_kind == PLISQL_TBL_ASSOC_STRING)
+			string = coll_copy_string(coll, key->string);
 		coll_enlarge(coll, coll->nentries + 1);
 		if (pos < coll->nentries)
 			memmove(&coll->entries[pos + 1], &coll->entries[pos],
 					(coll->nentries - pos) * sizeof(PLiSQL_collection_entry));
 		coll->entries[pos].index = idx;
+		coll->entries[pos].string = string;
 		coll->nentries++;
-		if (idx > coll->ec_maxindex)
+		if (idx > coll->ec_maxindex &&
+			!PLISQL_TBL_IS_ASSOC(coll->meta.tbl_kind))
 			coll->ec_maxindex = idx;
 	}
 
@@ -1074,6 +1377,13 @@ plisql_collection_was_deleted(PLiSQL_expanded_collection *coll, int32 idx)
 bool
 plisql_collection_exists(PLiSQL_expanded_collection *coll, int32 idx)
 {
+	return plisql_collection_exists_key(coll, &(PLiSQL_coll_key) {.index = idx});
+}
+
+bool
+plisql_collection_exists_key(PLiSQL_expanded_collection *coll,
+							 const PLiSQL_coll_key *key)
+{
 	bool		found;
 
 	/*
@@ -1084,12 +1394,19 @@ plisql_collection_exists(PLiSQL_expanded_collection *coll, int32 idx)
 	if (coll == NULL)
 		return false;
 
-	(void) coll_search(coll, idx, &found);
+	(void) coll_search_key(coll, key, &found);
 	return found;
 }
 
 void
 plisql_collection_delete(PLiSQL_expanded_collection *coll, int32 idx)
+{
+	plisql_collection_delete_key(coll, &(PLiSQL_coll_key) {.index = idx});
+}
+
+void
+plisql_collection_delete_key(PLiSQL_expanded_collection *coll,
+							 const PLiSQL_coll_key *key)
 {
 	int			pos;
 	bool		found;
@@ -1107,19 +1424,13 @@ plisql_collection_delete(PLiSQL_expanded_collection *coll, int32 idx)
 				 errmsg("DELETE of an individual element is not allowed for a VARRAY"),
 				 errhint("Use TRIM to remove trailing elements, or DELETE with no argument to clear the collection.")));
 
-	plisql_collection_check_subscript(&coll->meta, idx);
+	plisql_collection_check_subscript(&coll->meta, key->index);
 
-	pos = coll_search(coll, idx, &found);
+	pos = coll_search_key(coll, key, &found);
 	if (!found)
 		return;					/* deleting an absent index is a no-op */
 
-	coll_free_value(coll, &coll->entries[pos]);
-
-	if (pos < coll->nentries - 1)
-		memmove(&coll->entries[pos], &coll->entries[pos + 1],
-				(coll->nentries - pos - 1) * sizeof(PLiSQL_collection_entry));
-	coll->nentries--;
-
+	coll_remove_entries(coll, pos, pos + 1);
 	coll_invalidate_flat(coll);
 }
 
@@ -1128,7 +1439,8 @@ plisql_collection_delete(PLiSQL_expanded_collection *coll, int32 idx)
  */
 void
 plisql_collection_delete_range(PLiSQL_expanded_collection *coll,
-							   int32 first, int32 last)
+							   const PLiSQL_coll_key *first,
+							   const PLiSQL_coll_key *last)
 {
 	int			start;
 	int			end;
@@ -1142,35 +1454,23 @@ plisql_collection_delete_range(PLiSQL_expanded_collection *coll,
 				 errmsg("DELETE of an individual element is not allowed for a VARRAY"),
 				 errhint("Use TRIM to remove trailing elements, or DELETE with no argument to clear the collection.")));
 
-	if (first > last)
-		return;
-
-	start = coll_search(coll, first, &found);
-	end = coll_search(coll, last, &found);
+	start = coll_search_key(coll, first, &found);
+	end = coll_search_key(coll, last, &found);
 	if (found)
 		end++;
-	if (start == end)
+	if (start >= end)
 		return;
 
-	for (int i = start; i < end; i++)
-		coll_free_value(coll, &coll->entries[i]);
-	memmove(&coll->entries[start], &coll->entries[end],
-			(coll->nentries - end) * sizeof(PLiSQL_collection_entry));
-	coll->nentries -= end - start;
-
+	coll_remove_entries(coll, start, end);
 	coll_invalidate_flat(coll);
 }
 
 void
 plisql_collection_delete_all(PLiSQL_expanded_collection *coll)
 {
-	int			i;
-
 	plisql_collection_check_initialized(coll, "DELETE");
 
-	for (i = 0; i < coll->nentries; i++)
-		coll_free_value(coll, &coll->entries[i]);
-	coll->nentries = 0;
+	coll_remove_entries(coll, 0, coll->nentries);
 
 	/*
 	 * Clearing the collection is not the same as punching holes in it: there
@@ -1190,33 +1490,28 @@ plisql_collection_count(PLiSQL_expanded_collection *coll)
 	return coll->nentries;
 }
 
-bool
-plisql_collection_first(PLiSQL_expanded_collection *coll, int32 *idx_out)
+/*
+ * FIRST, LAST, NEXT and PRIOR: the entry they lead to, or NULL.
+ */
+const PLiSQL_collection_entry *
+plisql_collection_first_entry(PLiSQL_expanded_collection *coll)
 {
 	plisql_collection_check_initialized(coll, "FIRST");
 
-	if (coll->nentries == 0)
-		return false;
-
-	*idx_out = coll->entries[0].index;
-	return true;
+	return coll->nentries > 0 ? &coll->entries[0] : NULL;
 }
 
-bool
-plisql_collection_last(PLiSQL_expanded_collection *coll, int32 *idx_out)
+const PLiSQL_collection_entry *
+plisql_collection_last_entry(PLiSQL_expanded_collection *coll)
 {
 	plisql_collection_check_initialized(coll, "LAST");
 
-	if (coll->nentries == 0)
-		return false;
-
-	*idx_out = coll->entries[coll->nentries - 1].index;
-	return true;
+	return coll->nentries > 0 ? &coll->entries[coll->nentries - 1] : NULL;
 }
 
-bool
-plisql_collection_next(PLiSQL_expanded_collection *coll, int32 idx,
-					   int32 *idx_out)
+const PLiSQL_collection_entry *
+plisql_collection_next_entry(PLiSQL_expanded_collection *coll,
+							 const PLiSQL_coll_key *key)
 {
 	int			pos;
 	bool		found;
@@ -1224,37 +1519,87 @@ plisql_collection_next(PLiSQL_expanded_collection *coll, int32 idx,
 	plisql_collection_check_initialized(coll, "NEXT");
 
 	/*
-	 * coll_search returns the first entry with index >= idx, so the first
-	 * entry strictly greater is that one when idx is absent, and the one
-	 * after it when idx is present.  idx itself need not be present.
+	 * The search returns the first entry with a subscript >= key, so the
+	 * first entry strictly greater is that one when key is absent, and the
+	 * one after it when key is present.  key itself need not be present.
 	 */
-	pos = coll_search(coll, idx, &found);
+	pos = coll_search_key(coll, key, &found);
 	if (found)
 		pos++;
 
-	if (pos >= coll->nentries)
-		return false;
-
-	*idx_out = coll->entries[pos].index;
-	return true;
+	return pos < coll->nentries ? &coll->entries[pos] : NULL;
 }
 
-bool
-plisql_collection_prior(PLiSQL_expanded_collection *coll, int32 idx,
-						int32 *idx_out)
+const PLiSQL_collection_entry *
+plisql_collection_prior_entry(PLiSQL_expanded_collection *coll,
+							  const PLiSQL_coll_key *key)
 {
 	int			pos;
 	bool		found;
 
 	plisql_collection_check_initialized(coll, "PRIOR");
 
-	/* the entry before the first one with index >= idx */
-	pos = coll_search(coll, idx, &found);
-	if (pos == 0)
+	/* the entry before the first one with a subscript >= key */
+	pos = coll_search_key(coll, key, &found);
+
+	return pos > 0 ? &coll->entries[pos - 1] : NULL;
+}
+
+/*
+ * The same for integer subscripts.  These return false if there is no such
+ * entry.
+ */
+static bool
+coll_entry_index(const PLiSQL_collection_entry *entry, int32 *idx_out)
+{
+	if (entry == NULL)
 		return false;
 
-	*idx_out = coll->entries[pos - 1].index;
+	*idx_out = entry->index;
 	return true;
+}
+
+bool
+plisql_collection_first(PLiSQL_expanded_collection *coll, int32 *idx_out)
+{
+	return coll_entry_index(plisql_collection_first_entry(coll), idx_out);
+}
+
+bool
+plisql_collection_last(PLiSQL_expanded_collection *coll, int32 *idx_out)
+{
+	return coll_entry_index(plisql_collection_last_entry(coll), idx_out);
+}
+
+bool
+plisql_collection_next(PLiSQL_expanded_collection *coll, int32 idx,
+					   int32 *idx_out)
+{
+	PLiSQL_coll_key key = {.index = idx};
+
+	return coll_entry_index(plisql_collection_next_entry(coll, &key), idx_out);
+}
+
+bool
+plisql_collection_prior(PLiSQL_expanded_collection *coll, int32 idx,
+						int32 *idx_out)
+{
+	PLiSQL_coll_key key = {.index = idx};
+
+	return coll_entry_index(plisql_collection_prior_entry(coll, &key), idx_out);
+}
+
+/*
+ * EXTEND and TRIM do not apply to associative arrays.
+ */
+static void
+coll_check_not_assoc(PLiSQL_expanded_collection *coll, const char *method)
+{
+	if (PLISQL_TBL_IS_ASSOC(coll->meta.tbl_kind))
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("collection method %s cannot be applied to an associative array",
+						method)));
 }
 
 void
@@ -1264,6 +1609,7 @@ plisql_collection_extend(PLiSQL_expanded_collection *coll, int32 n)
 	int			i;
 
 	plisql_collection_check_initialized(coll, "EXTEND");
+	coll_check_not_assoc(coll, "EXTEND");
 
 	if (n < 0)
 		ereport(ERROR,
@@ -1304,6 +1650,7 @@ plisql_collection_extend(PLiSQL_expanded_collection *coll, int32 n)
 	for (i = 0; i < n; i++)
 	{
 		coll->entries[coll->nentries + i].index = nextidx + i;
+		coll->entries[coll->nentries + i].string = NULL;
 		coll->entries[coll->nentries + i].value = (Datum) 0;
 		coll->entries[coll->nentries + i].isnull = true;
 	}
@@ -1349,6 +1696,7 @@ plisql_collection_trim(PLiSQL_expanded_collection *coll, int32 n)
 	int			nkeep;
 
 	plisql_collection_check_initialized(coll, "TRIM");
+	coll_check_not_assoc(coll, "TRIM");
 
 	if (n < 0)
 		ereport(ERROR,
@@ -1412,6 +1760,11 @@ plisql_collection_flat_describe(struct varlena *flat)
 	int			i;
 
 	coll_validate_flat(flat);
+
+	/* the subscripts are not of interest for debugging, so skip them */
+	if (PLISQL_TBL_IS_ASSOC(hdr->tbl_kind))
+		return psprintf("{\"kind\":\"associative array\",\"elemtype\":%u,\"count\":%d}",
+						hdr->elemtypoid, hdr->nentries);
 
 	indexes = (int32 *) ((char *) flat + sizeof(PLiSQL_coll_flat_header));
 	values = (ArrayType *) ((char *) flat + coll_flat_array_offset(hdr->nentries));

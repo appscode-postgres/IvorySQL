@@ -3577,6 +3577,13 @@ resolve_collection_constructor(ParseState *pstate, PLiSQL_tbl_type * tbltype,
 	ListCell   *lc;
 	int			i;
 
+	if (tbltype->tbl_kind == PLISQL_TBL_ASSOC_STRING && nargs > 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("constructor of associative array type \"%s\" with elements is not supported",
+						tbltype->row.refname),
+				 errhint("Assign the elements one by one.")));
+
 	if (tbltype->tbl_kind == PLISQL_TBL_VARRAY &&
 		nargs > tbltype->varray_limit)
 		ereport(ERROR,
@@ -3698,18 +3705,25 @@ resolve_collection_element(ParseState *pstate, PLiSQL_expr *expr,
 	Oid			newargtypes[3];
 	int			nnewargs;
 	const char *helper;
+	bool		strings = (var->datatype->tbltype->tbl_kind ==
+						   PLISQL_TBL_ASSOC_STRING);
+	Oid			keytype = strings ? TEXTOID : INT4OID;
 
 	if (nargs != 1)
 		return false;		/* neither form takes any other arity */
 
 	if (method == NULL)
-		helper = "plisql_coll_get_internal";
+		helper = strings ? "plisql_coll_get_string_internal" :
+			"plisql_coll_get_internal";
 	else if (pg_strcasecmp(method, "EXISTS") == 0)
-		helper = "plisql_coll_exists_internal";
+		helper = strings ? "plisql_coll_exists_string_internal" :
+			"plisql_coll_exists_internal";
 	else if (pg_strcasecmp(method, "NEXT") == 0)
-		helper = "plisql_coll_next_internal";
+		helper = strings ? "plisql_coll_next_string_internal" :
+			"plisql_coll_next_internal";
 	else if (pg_strcasecmp(method, "PRIOR") == 0)
-		helper = "plisql_coll_prior_internal";
+		helper = strings ? "plisql_coll_prior_string_internal" :
+			"plisql_coll_prior_internal";
 	else
 		return false;
 
@@ -3718,7 +3732,7 @@ resolve_collection_element(ParseState *pstate, PLiSQL_expr *expr,
 								  PLISQL_PARAM_COLLECTION_VALUE);
 
 	/*
-	 * The helpers take an int4 subscript.  Convert it the way an
+	 * The helpers take an int4 or string subscript.  Convert it the way an
 	 * assignment to an integer variable would, which is also how the
 	 * statement forms (coll(i) := v, DELETE(i)) evaluate theirs: a NUMBER
 	 * subscript is rounded, as Oracle rounds it.
@@ -3726,7 +3740,7 @@ resolve_collection_element(ParseState *pstate, PLiSQL_expr *expr,
 	subscript = coerce_to_target_type(pstate,
 									  (Node *) linitial(*fargs),
 									  argtypes[0],
-									  INT4OID, -1,
+									  keytype, -1,
 									  COERCION_PLPGSQL,
 									  COERCE_IMPLICIT_CAST,
 									  exprLocation((Node *) linitial(*fargs)));
@@ -3739,7 +3753,7 @@ resolve_collection_element(ParseState *pstate, PLiSQL_expr *expr,
 	 * cannot leave the adapter holding a freed object.
 	 */
 	newargs = list_make2(subscript, coll_param);
-	newargtypes[0] = INT4OID;
+	newargtypes[0] = keytype;
 	newargtypes[1] = PLISQL_COLLECTIONOID;
 	nnewargs = 2;
 

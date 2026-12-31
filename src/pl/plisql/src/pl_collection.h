@@ -134,9 +134,11 @@
  * subscript is in 1 .. varray_limit.  Zero and negative subscripts are not
  * valid for either.  get, set and delete raise on an invalid subscript;
  * exists returns FALSE, because Oracle's EXISTS is defined never to raise
- * (that is what makes it usable as a guard).  Associative arrays will need a
- * different key domain, which is why the check lives in the runtime behind
- * this interface rather than in the compiler.
+ * (that is what makes it usable as a guard).
+ *
+ * An associative array is indexed by any 32-bit integer or by strings.  It is
+ * never atomically null, and no subscript of it is out of bounds: reading one
+ * that does not exist is NO_DATA_FOUND, and assigning to it creates it.
  *
  * Portions Copyright (c) 2026, IvorySQL Global Development Team
  *
@@ -176,8 +178,13 @@
 typedef enum PLiSQL_tbl_kind
 {
 	PLISQL_TBL_NESTED_TABLE = 'n',	/* TYPE t IS TABLE OF elem (unbounded) */
-	PLISQL_TBL_VARRAY = 'v'		/* TYPE t IS VARRAY(n) OF elem (bounded) */
+	PLISQL_TBL_VARRAY = 'v',	/* TYPE t IS VARRAY(n) OF elem (bounded) */
+	PLISQL_TBL_ASSOC_INT = 'i', /* TYPE t IS TABLE OF elem INDEX BY integer */
+	PLISQL_TBL_ASSOC_STRING = 's'	/* TYPE t IS TABLE OF elem INDEX BY string */
 }			PLiSQL_tbl_kind;
+
+#define PLISQL_TBL_IS_ASSOC(kind) \
+	((kind) == PLISQL_TBL_ASSOC_INT || (kind) == PLISQL_TBL_ASSOC_STRING)
 
 /*
  * Static, per-declaration properties of a collection type, copied out of the
@@ -203,6 +210,15 @@ typedef struct PLiSQL_coll_meta
 }			PLiSQL_coll_meta;
 
 /*
+ * A subscript.  Which field applies depends on the kind of the collection.
+ */
+typedef struct PLiSQL_coll_key
+{
+	int32		index;
+	text	   *string;			/* for PLISQL_TBL_ASSOC_STRING */
+}			PLiSQL_coll_key;
+
+/*
  * One present element: its subscript, value and null flag kept together.
  *
  * Deliberately one array of entries rather than three parallel arrays, so
@@ -217,8 +233,9 @@ typedef struct PLiSQL_coll_meta
 typedef struct PLiSQL_collection_entry
 {
 	int32		index;
-	Datum		value;
 	bool		isnull;
+	text	   *string;			/* string subscript, else NULL */
+	Datum		value;
 }			PLiSQL_collection_entry;
 
 /*
@@ -475,6 +492,13 @@ extern Datum plisql_collection_flatten_sql(PLiSQL_expanded_collection *coll,
 extern Datum plisql_collection_array_densify(Datum value);
 
 /*
+ * Give value, converted from original to another element length, the hidden
+ * subscripts of original.
+ */
+extern Datum plisql_collection_array_keep_subscripts(Datum value,
+													 Datum original);
+
+/*
  * Read-only expanded pointer, for handing a collection to an expression that
  * must not be able to mutate it in place.
  */
@@ -594,7 +618,8 @@ extern void plisql_collection_delete(PLiSQL_expanded_collection *coll,
 
 /* DELETE(m, n): remove a range of indexes */
 extern void plisql_collection_delete_range(PLiSQL_expanded_collection *coll,
-										   int32 first, int32 last);
+										   const PLiSQL_coll_key *first,
+										   const PLiSQL_coll_key *last);
 
 /* DELETE: remove every element */
 extern void plisql_collection_delete_all(PLiSQL_expanded_collection *coll);
@@ -639,5 +664,26 @@ extern void plisql_collection_extend_copy(PLiSQL_expanded_collection *coll,
  * turned into a hole still counts toward n.
  */
 extern void plisql_collection_trim(PLiSQL_expanded_collection *coll, int32 n);
+
+/*
+ * The operations above for either kind of subscript.  The last four return the
+ * entry found or NULL; it is valid until the collection changes.
+ */
+extern Datum plisql_collection_get_key(PLiSQL_expanded_collection *coll,
+									   const PLiSQL_coll_key *key,
+									   bool *isnull);
+extern void plisql_collection_set_key(PLiSQL_expanded_collection *coll,
+									  const PLiSQL_coll_key *key,
+									  Datum value, bool isnull);
+extern bool plisql_collection_exists_key(PLiSQL_expanded_collection *coll,
+										 const PLiSQL_coll_key *key);
+extern void plisql_collection_delete_key(PLiSQL_expanded_collection *coll,
+										 const PLiSQL_coll_key *key);
+extern const PLiSQL_collection_entry *plisql_collection_first_entry(PLiSQL_expanded_collection *coll);
+extern const PLiSQL_collection_entry *plisql_collection_last_entry(PLiSQL_expanded_collection *coll);
+extern const PLiSQL_collection_entry *plisql_collection_next_entry(PLiSQL_expanded_collection *coll,
+																   const PLiSQL_coll_key *key);
+extern const PLiSQL_collection_entry *plisql_collection_prior_entry(PLiSQL_expanded_collection *coll,
+																	const PLiSQL_coll_key *key);
 
 #endif							/* PL_COLLECTION_H */

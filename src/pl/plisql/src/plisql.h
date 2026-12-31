@@ -572,6 +572,8 @@ typedef struct PLiSQL_tbl_type
 	Oid			elemcollation;	/* element collation, if any */
 	Oid			arraytypoid;	/* resolved elem[] type OID */
 	int32		arraytypmod;	/* typmod carried by the array type */
+	Oid			keytypoid;		/* subscript type of an associative array */
+	int32		keytypmod;
 }			PLiSQL_tbl_type;
 
 /*

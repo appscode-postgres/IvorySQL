@@ -228,23 +228,24 @@ coll_arg(FunctionCallInfo fcinfo, int argno)
 		plisql_collection_ref(PG_GETARG_DATUM(argno), CurrentMemoryContext);
 }
 
-PG_FUNCTION_INFO_V1(plisql_coll_get_internal);
-
-Datum
-plisql_coll_get_internal(PG_FUNCTION_ARGS)
+/*
+ * coll(i)
+ */
+static Datum
+coll_get(FunctionCallInfo fcinfo, const PLiSQL_coll_key *key)
 {
 	PLiSQL_expanded_collection *coll;
 	Datum		result;
 	bool		isnull;
 
-	if (PG_ARGISNULL(0))
+	if (key == NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
 				 errmsg("collection subscript must not be null")));
 
 	coll = coll_arg(fcinfo, 1);
 
-	result = plisql_collection_get(coll, PG_GETARG_INT32(0), &isnull);
+	result = plisql_collection_get_key(coll, key, &isnull);
 	if (isnull)
 		PG_RETURN_NULL();
 
@@ -256,70 +257,146 @@ plisql_coll_get_internal(PG_FUNCTION_ARGS)
 	PG_RETURN_DATUM(datumCopy(result, coll->meta.elmbyval, coll->meta.elmlen));
 }
 
+PG_FUNCTION_INFO_V1(plisql_coll_get_internal);
+
+Datum
+plisql_coll_get_internal(PG_FUNCTION_ARGS)
+{
+	PLiSQL_coll_key key = {0};
+
+	if (PG_ARGISNULL(0))
+		return coll_get(fcinfo, NULL);
+	key.index = PG_GETARG_INT32(0);
+	return coll_get(fcinfo, &key);
+}
+
+PG_FUNCTION_INFO_V1(plisql_coll_get_string_internal);
+
+Datum
+plisql_coll_get_string_internal(PG_FUNCTION_ARGS)
+{
+	PLiSQL_coll_key key = {0};
+
+	if (PG_ARGISNULL(0))
+		return coll_get(fcinfo, NULL);
+	key.string = PG_GETARG_TEXT_PP(0);
+	return coll_get(fcinfo, &key);
+}
+
+/*
+ * EXISTS(i).  No element has a null subscript.
+ */
 PG_FUNCTION_INFO_V1(plisql_coll_exists_internal);
 
 Datum
 plisql_coll_exists_internal(PG_FUNCTION_ARGS)
 {
-	PLiSQL_expanded_collection *coll;
+	PLiSQL_coll_key key = {0};
 
-	/* no element has a null subscript */
 	if (PG_ARGISNULL(0))
 		PG_RETURN_BOOL(false);
+	key.index = PG_GETARG_INT32(0);
+	PG_RETURN_BOOL(plisql_collection_exists_key(coll_arg(fcinfo, 1), &key));
+}
 
-	coll = coll_arg(fcinfo, 1);
+PG_FUNCTION_INFO_V1(plisql_coll_exists_string_internal);
 
-	PG_RETURN_BOOL(plisql_collection_exists(coll, PG_GETARG_INT32(0)));
+Datum
+plisql_coll_exists_string_internal(PG_FUNCTION_ARGS)
+{
+	PLiSQL_coll_key key = {0};
+
+	if (PG_ARGISNULL(0))
+		PG_RETURN_BOOL(false);
+	key.string = PG_GETARG_TEXT_PP(0);
+	PG_RETURN_BOOL(plisql_collection_exists_key(coll_arg(fcinfo, 1), &key));
 }
 
 /*
  * NEXT(i) / PRIOR(i): the nearest present subscript after / before i.
  *
- * Oracle returns NULL at the ends of the collection rather than raising, so
- * the runtime's "no such index" answer becomes SQL NULL here.  Neither
- * requires i itself to be present -- that is what makes them usable to walk
- * across holes left by DELETE(i).
+ * Oracle returns NULL at the ends of the collection rather than raising.
+ * Neither requires i itself to be present -- that is what makes them usable
+ * to walk across holes left by DELETE(i).
+ *
+ * Uninitialized takes precedence over a null subscript, matching coll(i):
+ * "t.NEXT(NULL)" on an uninitialized t must raise, not quietly answer NULL.
  */
+#define COLL_RETURN_INDEX(entry) \
+	do { \
+		const PLiSQL_collection_entry *_entry = (entry); \
+		if (_entry == NULL) \
+			PG_RETURN_NULL(); \
+		PG_RETURN_INT32(_entry->index); \
+	} while (0)
+
+/* a copy, for the same reason as in coll_get() */
+#define COLL_RETURN_STRING(entry) \
+	do { \
+		const PLiSQL_collection_entry *_entry = (entry); \
+		if (_entry == NULL) \
+			PG_RETURN_NULL(); \
+		PG_RETURN_DATUM(datumCopy(PointerGetDatum(_entry->string), false, -1)); \
+	} while (0)
+
 PG_FUNCTION_INFO_V1(plisql_coll_next_internal);
+
 Datum
 plisql_coll_next_internal(PG_FUNCTION_ARGS)
 {
-	PLiSQL_expanded_collection *coll;
-	int32		idx_out;
+	PLiSQL_expanded_collection *coll = coll_arg(fcinfo, 1);
+	PLiSQL_coll_key key = {0};
 
-	/*
-	 * Uninitialized takes precedence over a null subscript, matching
-	 * coll(i)/plisql_coll_get_internal: "t.NEXT(NULL)" on an uninitialized
-	 * t must raise, not quietly answer NULL.
-	 */
-	coll = coll_arg(fcinfo, 1);
 	plisql_collection_check_initialized(coll, "NEXT");
-
 	if (PG_ARGISNULL(0))
 		PG_RETURN_NULL();
+	key.index = PG_GETARG_INT32(0);
+	COLL_RETURN_INDEX(plisql_collection_next_entry(coll, &key));
+}
 
-	if (!plisql_collection_next(coll, PG_GETARG_INT32(0), &idx_out))
+PG_FUNCTION_INFO_V1(plisql_coll_next_string_internal);
+
+Datum
+plisql_coll_next_string_internal(PG_FUNCTION_ARGS)
+{
+	PLiSQL_expanded_collection *coll = coll_arg(fcinfo, 1);
+	PLiSQL_coll_key key = {0};
+
+	plisql_collection_check_initialized(coll, "NEXT");
+	if (PG_ARGISNULL(0))
 		PG_RETURN_NULL();
-	PG_RETURN_INT32(idx_out);
+	key.string = PG_GETARG_TEXT_PP(0);
+	COLL_RETURN_STRING(plisql_collection_next_entry(coll, &key));
 }
 
 PG_FUNCTION_INFO_V1(plisql_coll_prior_internal);
+
 Datum
 plisql_coll_prior_internal(PG_FUNCTION_ARGS)
 {
-	PLiSQL_expanded_collection *coll;
-	int32		idx_out;
+	PLiSQL_expanded_collection *coll = coll_arg(fcinfo, 1);
+	PLiSQL_coll_key key = {0};
 
-	/* See plisql_coll_next_internal(): uninitialized takes precedence. */
-	coll = coll_arg(fcinfo, 1);
 	plisql_collection_check_initialized(coll, "PRIOR");
-
 	if (PG_ARGISNULL(0))
 		PG_RETURN_NULL();
+	key.index = PG_GETARG_INT32(0);
+	COLL_RETURN_INDEX(plisql_collection_prior_entry(coll, &key));
+}
 
-	if (!plisql_collection_prior(coll, PG_GETARG_INT32(0), &idx_out))
+PG_FUNCTION_INFO_V1(plisql_coll_prior_string_internal);
+
+Datum
+plisql_coll_prior_string_internal(PG_FUNCTION_ARGS)
+{
+	PLiSQL_expanded_collection *coll = coll_arg(fcinfo, 1);
+	PLiSQL_coll_key key = {0};
+
+	plisql_collection_check_initialized(coll, "PRIOR");
+	if (PG_ARGISNULL(0))
 		PG_RETURN_NULL();
-	PG_RETURN_INT32(idx_out);
+	key.string = PG_GETARG_TEXT_PP(0);
+	COLL_RETURN_STRING(plisql_collection_prior_entry(coll, &key));
 }
 
 PG_FUNCTION_INFO_V1(plisql_coll_count_internal);
@@ -351,19 +428,23 @@ plisql_coll_limit_internal(PG_FUNCTION_ARGS)
 	PG_RETURN_INT32(coll->meta.varray_limit);
 }
 
+/*
+ * FIRST / LAST: NULL if the collection is empty.
+ */
 PG_FUNCTION_INFO_V1(plisql_coll_first_internal);
 
 Datum
 plisql_coll_first_internal(PG_FUNCTION_ARGS)
 {
-	PLiSQL_expanded_collection *coll;
-	int32		idx;
+	COLL_RETURN_INDEX(plisql_collection_first_entry(coll_arg(fcinfo, 0)));
+}
 
-	coll = coll_arg(fcinfo, 0);
+PG_FUNCTION_INFO_V1(plisql_coll_first_string_internal);
 
-	if (!plisql_collection_first(coll, &idx))
-		PG_RETURN_NULL();
-	PG_RETURN_INT32(idx);
+Datum
+plisql_coll_first_string_internal(PG_FUNCTION_ARGS)
+{
+	COLL_RETURN_STRING(plisql_collection_first_entry(coll_arg(fcinfo, 0)));
 }
 
 PG_FUNCTION_INFO_V1(plisql_coll_last_internal);
@@ -371,12 +452,13 @@ PG_FUNCTION_INFO_V1(plisql_coll_last_internal);
 Datum
 plisql_coll_last_internal(PG_FUNCTION_ARGS)
 {
-	PLiSQL_expanded_collection *coll;
-	int32		idx;
+	COLL_RETURN_INDEX(plisql_collection_last_entry(coll_arg(fcinfo, 0)));
+}
 
-	coll = coll_arg(fcinfo, 0);
+PG_FUNCTION_INFO_V1(plisql_coll_last_string_internal);
 
-	if (!plisql_collection_last(coll, &idx))
-		PG_RETURN_NULL();
-	PG_RETURN_INT32(idx);
+Datum
+plisql_coll_last_string_internal(PG_FUNCTION_ARGS)
+{
+	COLL_RETURN_STRING(plisql_collection_last_entry(coll_arg(fcinfo, 0)));
 }

@@ -494,6 +494,8 @@ static void plisql_create_econtext(PLiSQL_execstate * estate);
 static void plisql_destroy_econtext(PLiSQL_execstate * estate);
 static void assign_simple_var(PLiSQL_execstate * estate, PLiSQL_var * var,
 							  Datum newvalue, bool isnull, bool freeable);
+static void plisql_var_collection_ensure(PLiSQL_execstate * estate,
+										 PLiSQL_var * var);
 static void plisql_var_collection_flatten_sql(PLiSQL_execstate * estate,
 											  PLiSQL_var * var);
 static void plisql_var_collection_assign(PLiSQL_execstate * estate,
@@ -2742,6 +2744,47 @@ coerce_to_coll_record_elem(PLiSQL_execstate * estate, Datum value,
 	return value;
 }
 
+/*
+ * Evaluate a collection subscript, converted to the subscript type of var.
+ * Returns false if it is null.
+ *
+ * A string is copied into the statement-lifespan context, which the caller
+ * has to reset.
+ */
+static bool
+exec_eval_coll_key(PLiSQL_execstate * estate, PLiSQL_var * var,
+				   PLiSQL_expr * expr, PLiSQL_coll_key * key)
+{
+	PLiSQL_tbl_type *tbltype = var->datatype->tbltype;
+	bool		isnull;
+
+	key->index = 0;
+	key->string = NULL;
+
+	if (tbltype->tbl_kind != PLISQL_TBL_ASSOC_STRING)
+		key->index = exec_eval_integer(estate, expr, &isnull);
+	else
+	{
+		Datum		value;
+		Oid			valtype;
+		int32		valtypmod;
+
+		value = exec_eval_expr(estate, expr, &isnull, &valtype, &valtypmod);
+		value = exec_cast_value(estate, value, &isnull, valtype, valtypmod,
+								tbltype->keytypoid, tbltype->keytypmod);
+		if (!isnull)
+		{
+			MemoryContext oldcxt = MemoryContextSwitchTo(get_stmt_mcontext(estate));
+
+			key->string = DatumGetTextPCopy(value);
+			MemoryContextSwitchTo(oldcxt);
+		}
+	}
+	exec_eval_cleanup(estate);
+
+	return !isnull;
+}
+
 /* ----------
  * exec_stmt_coll_assign		"coll(i) := value"
  *
@@ -2756,7 +2799,8 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 {
 	PLiSQL_var *var = (PLiSQL_var *) plisql_get_datum(estate, estate->datums[stmt->varno]);
 	PLiSQL_coll_meta meta;
-	int32		idx;
+	PLiSQL_coll_key key;
+	bool		exists;
 	Datum		value;
 	bool		isnull;
 	Oid			valtype;
@@ -2767,12 +2811,10 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 	Assert(var->dtype == PLISQL_DTYPE_VAR || var->dtype == PLISQL_DTYPE_PROMISE);
 	Assert(var->datatype->tbltype != NULL);
 
-	idx = exec_eval_integer(estate, stmt->idx, &isnull);
-	if (isnull)
+	if (!exec_eval_coll_key(estate, var, stmt->idx, &key))
 		ereport(ERROR,
 				(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
 				 errmsg("collection subscript must not be null")));
-	exec_eval_cleanup(estate);
 
 	value = exec_eval_expr(estate, stmt->val, &isnull, &valtype, &valtypmod);
 
@@ -2786,8 +2828,9 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 	 * on an uninitialized or out-of-range v report the uninitialized/
 	 * subscript error rather than a coercion failure.
 	 */
+	plisql_var_collection_ensure(estate, var);
 	plisql_collection_check_initialized(var->collection, "coll(i) := ...");
-	plisql_collection_check_subscript(&meta, idx);
+	plisql_collection_check_subscript(&meta, key.index);
 
 	/*
 	 * Coerce to the declared element type before the collection is touched.
@@ -2850,12 +2893,13 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 	 * does not have; that takes EXTEND.  A deleted element keeps its place,
 	 * though, and assigning to it brings it back.
 	 */
-	if (!plisql_collection_exists(var->collection, idx) &&
-		!plisql_collection_was_deleted(var->collection, idx))
+	exists = plisql_collection_exists_key(var->collection, &key);
+	if (!exists && !PLISQL_TBL_IS_ASSOC(meta.tbl_kind) &&
+		!plisql_collection_was_deleted(var->collection, key.index))
 		ereport(ERROR,
 				(errcode(ERRCODE_SUBSCRIPT_BEYOND_COUNT),
 				 errmsg("subscript %d is beyond the count of collection \"%s\"",
-						idx, var->refname),
+						key.index, var->refname),
 				 errdetail("The collection has %d element(s).",
 						   plisql_collection_count(var->collection)),
 				 errhint("Use EXTEND to add elements before assigning to them.")));
@@ -2864,17 +2908,19 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 	{
 		/*
 		 * Rebuild the element with just this field replaced.  An element
-		 * that is NULL as a whole (fresh from EXTEND, say) starts from all
-		 * fields NULL, as an Oracle record element does.
+		 * that is NULL as a whole (fresh from EXTEND, say) or that does not
+		 * exist yet starts from all fields NULL, as an Oracle record element
+		 * does.
 		 */
 		MemoryContext oldcxt = MemoryContextSwitchTo(get_eval_mcontext(estate));
 		Datum	   *values = palloc_array(Datum, elemdesc->natts);
 		bool	   *nulls = palloc_array(bool, elemdesc->natts);
-		bool		elemnull;
-		Datum		elem;
+		bool		elemnull = true;
+		Datum		elem = (Datum) 0;
 		HeapTuple	tup;
 
-		elem = plisql_collection_get(var->collection, idx, &elemnull);
+		if (exists)
+			elem = plisql_collection_get_key(var->collection, &key, &elemnull);
 		if (elemnull)
 			memset(nulls, true, elemdesc->natts * sizeof(bool));
 		else
@@ -2899,7 +2945,7 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 		ReleaseTupleDesc(elemdesc);
 	}
 
-	plisql_collection_set(var->collection, idx, value, isnull);
+	plisql_collection_set_key(var->collection, &key, value, isnull);
 
 	/*
 	 * The elem[] cache in var->value no longer reflects the collection.
@@ -2910,6 +2956,8 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 	var->collection_flat_valid = false;
 
 	exec_eval_cleanup(estate);
+	if (key.string != NULL)
+		MemoryContextReset(get_stmt_mcontext(estate));
 
 	return PLISQL_RC_OK;
 }
@@ -2936,24 +2984,21 @@ exec_stmt_coll_method(PLiSQL_execstate * estate, PLiSQL_stmt_coll_method * stmt)
 	PLiSQL_var *var = (PLiSQL_var *) plisql_get_datum(estate, estate->datums[stmt->varno]);
 	bool		is_delete = (stmt->method != PLISQL_COLL_METHOD_EXTEND &&
 							 stmt->method != PLISQL_COLL_METHOD_TRIM);
-	int32		n = 1;
-	int32		n2 = 0;
+	PLiSQL_coll_key key = {.index = 1};
+	PLiSQL_coll_key key2 = {0};
 	bool		isnull = false;
 	bool		isnull2 = false;
 
 	Assert(var->dtype == PLISQL_DTYPE_VAR || var->dtype == PLISQL_DTYPE_PROMISE);
 	Assert(var->datatype->tbltype != NULL);
 
+	/* the count of EXTEND and TRIM is an integer just like a subscript */
 	if (stmt->arg != NULL)
-	{
-		n = exec_eval_integer(estate, stmt->arg, &isnull);
-		exec_eval_cleanup(estate);
-	}
+		isnull = !exec_eval_coll_key(estate, var, stmt->arg, &key);
 	if (stmt->arg2 != NULL)
-	{
-		n2 = exec_eval_integer(estate, stmt->arg2, &isnull2);
-		exec_eval_cleanup(estate);
-	}
+		isnull2 = !exec_eval_coll_key(estate, var, stmt->arg2, &key2);
+
+	plisql_var_collection_ensure(estate, var);
 
 	if (isnull || isnull2)
 	{
@@ -2980,26 +3025,29 @@ exec_stmt_coll_method(PLiSQL_execstate * estate, PLiSQL_stmt_coll_method * stmt)
 	{
 		case PLISQL_COLL_METHOD_EXTEND:
 			if (stmt->arg2 != NULL)
-				plisql_collection_extend_copy(var->collection, n, n2);
+				plisql_collection_extend_copy(var->collection, key.index, key2.index);
 			else
-				plisql_collection_extend(var->collection, n);
+				plisql_collection_extend(var->collection, key.index);
 			break;
 		case PLISQL_COLL_METHOD_TRIM:
-			plisql_collection_trim(var->collection, n);
+			plisql_collection_trim(var->collection, key.index);
 			break;
 		case PLISQL_COLL_METHOD_DELETE_ALL:
 			plisql_collection_delete_all(var->collection);
 			break;
 		case PLISQL_COLL_METHOD_DELETE_AT:
-			plisql_collection_delete(var->collection, n);
+			plisql_collection_delete_key(var->collection, &key);
 			break;
 		case PLISQL_COLL_METHOD_DELETE_RANGE:
-			plisql_collection_delete_range(var->collection, n, n2);
+			plisql_collection_delete_range(var->collection, &key, &key2);
 			break;
 	}
 
 	/* See exec_stmt_coll_assign(): the elem[] cache is refreshed on demand. */
 	var->collection_flat_valid = false;
+
+	if (key.string != NULL || key2.string != NULL)
+		MemoryContextReset(get_stmt_mcontext(estate));
 
 	return PLISQL_RC_OK;
 }
@@ -3021,6 +3069,7 @@ exec_stmt_coll_copy(PLiSQL_execstate * estate, PLiSQL_stmt_coll_copy * stmt)
 	Assert(target->datatype->tbltype != NULL);
 	Assert(src->datatype->tbltype != NULL);
 
+	plisql_var_collection_ensure(estate, src);
 	if (src->isnull)
 	{
 		if (target->notnull)
@@ -6414,6 +6463,10 @@ exec_assign_value(PLiSQL_execstate * estate,
 										   valtypmod,
 										   var->datatype->typoid,
 										   var->datatype->atttypmod);
+				if (var->datatype->tbltype != NULL && !isNull &&
+					type_is_array(valtype))
+					newvalue = plisql_collection_array_keep_subscripts(newvalue,
+																	   value);
 
 				if (isNull && var->notnull)
 					ereport(ERROR,
@@ -8450,6 +8503,7 @@ plisql_param_eval_collection_flat(ExprState *state, ExprEvalStep *op,
 	}
 	Assert(var->dtype == PLISQL_DTYPE_VAR);
 
+	plisql_var_collection_ensure(estate, var);
 	if (var->isnull)
 	{
 		*op->resvalue = (Datum) 0;
@@ -8558,6 +8612,7 @@ plisql_param_eval_collection(ExprState *state, ExprEvalStep *op,
 	 * an initialized empty one, and manufacturing an object here would erase
 	 * the distinction every collection method depends on.
 	 */
+	plisql_var_collection_ensure(estate, var);
 	if (var->isnull)
 	{
 		*op->resvalue = (Datum) 0;
@@ -11125,6 +11180,26 @@ plisql_var_collection_clear(PLiSQL_var * var)
 }
 
 /*
+ * An associative array is never atomically null: a variable that has not been
+ * assigned to is empty.  Create its collection when it is first needed.
+ */
+static void
+plisql_var_collection_ensure(PLiSQL_execstate * estate, PLiSQL_var * var)
+{
+	PLiSQL_coll_meta meta;
+
+	if (var->collection != NULL || var->datatype->tbltype == NULL ||
+		!PLISQL_TBL_IS_ASSOC(var->datatype->tbltype->tbl_kind))
+		return;
+
+	plisql_coll_meta_from_tbltype(var->datatype->tbltype, &meta);
+	plisql_var_collection_assign(estate, var,
+								 plisql_collection_new(&meta,
+													   plisql_get_relevantContext(var->pkgoid,
+																				  estate->datum_context)));
+}
+
+/*
  * Make the SQL-visible elem[] cache in var->value current.
  *
  * Call this before handing var->value to any consumer that expects the
@@ -11139,6 +11214,7 @@ plisql_var_collection_flatten_sql(PLiSQL_execstate * estate, PLiSQL_var * var)
 	Datum		flat;
 	bool		isnull;
 
+	plisql_var_collection_ensure(estate, var);
 	if (var->collection == NULL || var->collection_flat_valid)
 		return;
 

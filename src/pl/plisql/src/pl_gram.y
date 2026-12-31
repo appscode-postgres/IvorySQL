@@ -102,7 +102,7 @@ static	PLiSQL_type	*read_datatype(int tok, YYSTYPE *yylvalp, YYLTYPE *yyllocp, y
 static	void			make_tbl_type(const char *typname, int lineno,
 									   char tbl_kind, int32 varray_limit,
 									   PLiSQL_type *elemtype, bool elem_notnull,
-									   int location, yyscan_t yyscanner);
+									   PLiSQL_type *keytype, int location, yyscan_t yyscanner);
 static	PLiSQL_stmt	*make_execsql_stmt(int firsttoken, int location,
 										   PLword *word, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
 static	PLiSQL_stmt_fetch *read_fetch_direction(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
@@ -886,26 +886,14 @@ decl_statement	: K_TYPE decl_varname K_IS K_RECORD '('
 						make_tbl_type($2.name,
 									   plisql_location_to_lineno(@1, yyscanner),
 									   PLISQL_TBL_NESTED_TABLE, -1,
-									   $6, $7, @1, yyscanner);
+									   $6, $7, NULL, @1, yyscanner);
 					}
-				| K_TYPE decl_varname K_IS K_TABLE K_OF decl_datatype K_INDEX
+				| K_TYPE decl_varname K_IS K_TABLE K_OF decl_datatype decl_notnull K_INDEX K_BY decl_datatype ';'
 					{
-						/*
-						 * Associative arrays ("... INDEX BY ...") aren't
-						 * backed by a PostgreSQL array type (they can be
-						 * sparse and string-keyed), so this first cut
-						 * rejects them cleanly instead of implementing
-						 * them.  The rule deliberately ends at K_INDEX:
-						 * read_datatype() is taught to stop there, and
-						 * we never need to parse the key type to know we
-						 * can't support it yet.
-						 */
-						ereport(ERROR,
-								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-								 errmsg("associative arrays are not supported"),
-								 errdetail("\"TYPE %s IS TABLE OF ... INDEX BY ...\" cannot be used yet; use a plain nested table or a VARRAY.",
-										   $2.name),
-								 parser_errposition(@1)));
+						make_tbl_type($2.name,
+									   plisql_location_to_lineno(@1, yyscanner),
+									   PLISQL_TBL_NESTED_TABLE, -1,
+									   $6, $7, $10, @1, yyscanner);
 					}
 				| K_TYPE decl_varname K_IS K_VARRAY '(' ICONST ')' K_OF decl_datatype decl_notnull ';'
 					{
@@ -918,7 +906,7 @@ decl_statement	: K_TYPE decl_varname K_IS K_RECORD '('
 						make_tbl_type($2.name,
 									   plisql_location_to_lineno(@1, yyscanner),
 									   PLISQL_TBL_VARRAY, $6,
-									   $9, $10, @1, yyscanner);
+									   $9, $10, NULL, @1, yyscanner);
 					}
 				| decl_varname decl_const decl_datatype decl_collate decl_notnull decl_defval
 					{
@@ -4508,10 +4496,11 @@ read_datatype(int tok, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 static void
 make_tbl_type(const char *typname, int lineno, char tbl_kind,
 			   int32 varray_limit, PLiSQL_type *elemtype, bool elem_notnull,
-			   int location, yyscan_t yyscanner)
+			   PLiSQL_type *keytype, int location, yyscan_t yyscanner)
 {
 	PLiSQL_tbl_type *tbl;
 	Oid			arraytypoid;
+	Oid			keytypoid = InvalidOid;
 	const char *kindstr = (tbl_kind == PLISQL_TBL_VARRAY) ? "VARRAY" : "TABLE";
 
 	/*
@@ -4565,6 +4554,32 @@ make_tbl_type(const char *typname, int lineno, char tbl_kind,
 					 parser_errposition(location)));
 	}
 
+	/* "INDEX BY type" makes it an associative array */
+	if (keytype != NULL)
+	{
+		keytypoid = getBaseType(keytype->typoid);
+		switch (keytypoid)
+		{
+			case INT2OID:
+			case INT4OID:
+				tbl_kind = PLISQL_TBL_ASSOC_INT;
+				break;
+			case ORAVARCHARCHAROID:
+			case ORAVARCHARBYTEOID:
+			case VARCHAROID:
+			case TEXTOID:
+				tbl_kind = PLISQL_TBL_ASSOC_STRING;
+				break;
+			default:
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("associative array cannot be indexed by type %s",
+								format_type_be(keytype->typoid)),
+						 errhint("Use PLS_INTEGER, BINARY_INTEGER or VARCHAR2."),
+						 parser_errposition(location)));
+		}
+	}
+
 	tbl = palloc0(sizeof(PLiSQL_tbl_type));
 	tbl->row.dtype = PLISQL_DTYPE_ROW;
 	tbl->row.refname = pstrdup(typname);
@@ -4579,6 +4594,11 @@ make_tbl_type(const char *typname, int lineno, char tbl_kind,
 	tbl->arraytypoid = arraytypoid;
 	/* the array type inherits the element's typmod (see plisql_build_datatype_arrayof) */
 	tbl->arraytypmod = elemtype->atttypmod;
+	if (keytype != NULL)
+	{
+		tbl->keytypoid = keytypoid;
+		tbl->keytypmod = keytype->atttypmod;
+	}
 
 	plisql_adddatum((PLiSQL_datum *) tbl);
 	plisql_ns_additem(PLISQL_NSTYPE_TBLTYPE, tbl->row.dno, tbl->row.refname);
@@ -4993,6 +5013,7 @@ try_build_collection_method_stmt(PLcword *cword, int location,
 {
 	int			nidents = list_length(cword->idents);
 	char	   *name;
+	PLiSQL_var *var;
 	int			varno;
 	PLiSQL_coll_method method;
 	int			tok;
@@ -5013,11 +5034,20 @@ try_build_collection_method_stmt(PLcword *cword, int location,
 	else
 		return NULL;
 
-	if (plisql_lookup_collection(plisql_ns_top(), plisql_Datums,
-								 strVal(linitial(cword->idents)),
-								 nidents == 3 ? strVal(lsecond(cword->idents)) : NULL,
-								 &varno) == NULL)
+	var = plisql_lookup_collection(plisql_ns_top(), plisql_Datums,
+								   strVal(linitial(cword->idents)),
+								   nidents == 3 ? strVal(lsecond(cword->idents)) : NULL,
+								   &varno);
+	if (var == NULL)
 		return NULL;
+
+	if (method != PLISQL_COLL_METHOD_DELETE_ALL &&
+		PLISQL_TBL_IS_ASSOC(var->datatype->tbltype->tbl_kind))
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("collection method %s cannot be applied to an associative array",
+						method == PLISQL_COLL_METHOD_EXTEND ? "EXTEND" : "TRIM"),
+				 parser_errposition(location)));
 
 	tok = yylex(yylvalp, yyllocp, yyscanner);
 	if (tok == '(')
