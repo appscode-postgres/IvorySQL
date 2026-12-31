@@ -3879,16 +3879,22 @@ rewrite_cursor_attribute(StringInfo rewritten, int *copy_start,
 		if (plisql_peek(yyscanner) != '%')
 			return;
 		ns = plisql_ns_lookup(plisql_ns_top(), false, ident, NULL, NULL, NULL);
-		if (ns == NULL || ns->itemtype != PLISQL_NSTYPE_VAR)
+		if (ns == NULL && strcmp(ident, "sql") == 0)
+			cursor = NULL;		/* the implicit cursor */
+		else if (ns == NULL || ns->itemtype != PLISQL_NSTYPE_VAR)
 			return;
-		cursor = plisql_Datums[ns->itemno];
+		else
+			cursor = plisql_Datums[ns->itemno];
 	}
 
 	var = cursor;
-	if (var->dtype == PLISQL_DTYPE_PACKAGE_DATUM)
+	if (var == NULL)
+		 /* no variable to check */ ;
+	else if (var->dtype == PLISQL_DTYPE_PACKAGE_DATUM)
 		var = ((PLiSQL_pkg_datum *) var)->pkgvar;
-	if (var->dtype != PLISQL_DTYPE_VAR ||
-		((PLiSQL_var *) var)->datatype->typoid != REFCURSOROID)
+	if (var != NULL &&
+		(var->dtype != PLISQL_DTYPE_VAR ||
+		 ((PLiSQL_var *) var)->datatype->typoid != REFCURSOROID))
 		return;
 
 	kind = plisql_scan_cursor_attribute(yyscanner, endlocation);
@@ -3907,7 +3913,7 @@ rewrite_cursor_attribute(StringInfo rewritten, int *copy_start,
 							  true);
 	attr->isconst = true;
 	attr->cursor_attribute = kind;
-	attr->cursor_attr_dno = cursor->dno;
+	attr->cursor_attr_dno = cursor ? cursor->dno : -1;
 	/* 包过程也使用当前执行帧中的游标编号。 */
 	attr->pkgoid = InvalidOid;
 

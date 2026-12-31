@@ -4557,6 +4557,7 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	estate->stmt_mcontext = NULL;
 	estate->stmt_mcontext_parent = CurrentMemoryContext;
 
+	estate->sql_rowcount = -1;
 	estate->eval_tuptable = NULL;
 	estate->eval_processed = 0;
 	estate->eval_econtext = NULL;
@@ -4797,6 +4798,7 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 				 */
 				exec_set_found(estate, true);
 				estate->eval_processed = 1;
+				estate->sql_rowcount = 1;
 
 				return PLISQL_RC_OK;
 			}
@@ -4904,6 +4906,7 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 
 	/* All variants should save result info for GET DIAGNOSTICS */
 	estate->eval_processed = SPI_processed;
+	estate->sql_rowcount = SPI_processed;
 
 	/* Process INTO if present */
 	if (stmt->into)
@@ -5104,6 +5107,7 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 
 	/* Save result info for GET DIAGNOSTICS */
 	estate->eval_processed = SPI_processed;
+	estate->sql_rowcount = SPI_processed;
 
 	/* Process INTO if present */
 	if (stmt->into)
@@ -5983,6 +5987,19 @@ exec_eval_cursor_attribute(PLiSQL_execstate * estate, const PLiSQL_var * attr,
 {
 	PLiSQL_var *cursor;
 	Portal		portal = NULL;
+
+	/* the implicit cursor: it is closed whenever anyone can look at it */
+	if (attr->cursor_attr_dno < 0)
+	{
+		*isnull = (estate->sql_rowcount < 0 &&
+				   attr->cursor_attribute != PLISQL_CURSOR_ISOPEN);
+		if (attr->cursor_attribute == PLISQL_CURSOR_ISOPEN)
+			return BoolGetDatum(false);
+		if (attr->cursor_attribute == PLISQL_CURSOR_ROWCOUNT)
+			return Int64GetDatum(estate->sql_rowcount);
+		return BoolGetDatum((estate->sql_rowcount > 0) ==
+							(attr->cursor_attribute == PLISQL_CURSOR_FOUND));
+	}
 
 	cursor = (PLiSQL_var *) plisql_get_datum(estate,
 											 estate->datums[attr->cursor_attr_dno]);

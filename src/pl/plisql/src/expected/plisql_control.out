@@ -847,3 +847,40 @@ NOTICE:  initial open: f, rowcount: 1, cursor rowcount: 1
 NOTICE:  initial open: f, rowcount: 2, cursor rowcount: 2
 NOTICE:  loop closed cursor: t
 NOTICE:  initial open: f, rowcount: 0, cursor rowcount: 0
+-- attributes of the implicit cursor
+CREATE TABLE sqlattr (a int);
+DECLARE
+  n int;
+BEGIN
+  RAISE NOTICE 'before: % % % %', SQL%ROWCOUNT, SQL%FOUND, SQL%NOTFOUND, SQL%ISOPEN;
+  INSERT INTO sqlattr SELECT generate_series(1, 5);
+  RAISE NOTICE 'insert: % % %', SQL%ROWCOUNT, SQL%FOUND, SQL%NOTFOUND;
+  UPDATE sqlattr SET a = a + 1 WHERE a > 3;
+  -- queries inside expressions do not count
+  n := (SELECT count(*) FROM sqlattr);
+  IF SQL%ROWCOUNT = 2 THEN n := SQL%ROWCOUNT * 10; END IF;
+  RAISE NOTICE 'update: % %', sql%rowcount, n;
+  DELETE FROM sqlattr WHERE a > 100;
+  IF SQL%NOTFOUND THEN RAISE NOTICE 'nothing deleted: %', SQL%ROWCOUNT; END IF;
+  SELECT a INTO n FROM sqlattr WHERE a = 1;
+  RAISE NOTICE 'select into: %', SQL%ROWCOUNT;
+  EXECUTE 'DELETE FROM sqlattr';
+  RAISE NOTICE 'dynamic: %', SQL%ROWCOUNT;
+END;
+/
+NOTICE:  before: <NULL> <NULL> <NULL> f
+NOTICE:  insert: 5 t f
+NOTICE:  update: 2 20
+NOTICE:  nothing deleted: 0
+NOTICE:  select into: 1
+NOTICE:  dynamic: 5
+-- a variable named sql hides the implicit cursor
+DECLARE
+  sql int := 7;
+  rowcount int := 4;
+BEGIN
+  RAISE NOTICE '%', sql%rowcount;
+END;
+/
+NOTICE:  3
+DROP TABLE sqlattr;

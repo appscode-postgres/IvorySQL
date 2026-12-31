@@ -386,7 +386,7 @@ typedef struct PLiSQL_var
 
 	/* 内部只读变量按源游标编号读取当前属性值。 */
 	PLiSQL_cursor_attribute_kind cursor_attribute;
-	int			cursor_attr_dno;
+	int			cursor_attr_dno;	/* -1 for the implicit cursor, SQL */
 }			PLiSQL_var;
 
 /*
@@ -1180,6 +1180,9 @@ typedef struct PLiSQL_execstate
 	/* temporary state for results from evaluation of query or expr */
 	SPITupleTable *eval_tuptable;
 	uint64		eval_processed;
+
+	/* rows processed by the last SQL statement, for SQL%ROWCOUNT; -1 if none */
+	int64		sql_rowcount;
 	ExprContext *eval_econtext; /* for executing simple expressions */
 
 	/* status information for error context reporting */

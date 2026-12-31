@@ -626,3 +626,34 @@ begin
   close c;
 end;
 /
+
+-- attributes of the implicit cursor
+CREATE TABLE sqlattr (a int);
+DECLARE
+  n int;
+BEGIN
+  RAISE NOTICE 'before: % % % %', SQL%ROWCOUNT, SQL%FOUND, SQL%NOTFOUND, SQL%ISOPEN;
+  INSERT INTO sqlattr SELECT generate_series(1, 5);
+  RAISE NOTICE 'insert: % % %', SQL%ROWCOUNT, SQL%FOUND, SQL%NOTFOUND;
+  UPDATE sqlattr SET a = a + 1 WHERE a > 3;
+  -- queries inside expressions do not count
+  n := (SELECT count(*) FROM sqlattr);
+  IF SQL%ROWCOUNT = 2 THEN n := SQL%ROWCOUNT * 10; END IF;
+  RAISE NOTICE 'update: % %', sql%rowcount, n;
+  DELETE FROM sqlattr WHERE a > 100;
+  IF SQL%NOTFOUND THEN RAISE NOTICE 'nothing deleted: %', SQL%ROWCOUNT; END IF;
+  SELECT a INTO n FROM sqlattr WHERE a = 1;
+  RAISE NOTICE 'select into: %', SQL%ROWCOUNT;
+  EXECUTE 'DELETE FROM sqlattr';
+  RAISE NOTICE 'dynamic: %', SQL%ROWCOUNT;
+END;
+/
+-- a variable named sql hides the implicit cursor
+DECLARE
+  sql int := 7;
+  rowcount int := 4;
+BEGIN
+  RAISE NOTICE '%', sql%rowcount;
+END;
+/
+DROP TABLE sqlattr;
