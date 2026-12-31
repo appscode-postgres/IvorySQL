@@ -1657,6 +1657,9 @@ plisql_parser_setup(struct ParseState *pstate, PLiSQL_expr * expr)
 		pstate->p_user_is_session_user = true;
 	}
 
+	if (expr != NULL && expr->func != NULL && expr->func->cur_estate != NULL)
+		expr->coll_param_base = expr->func->cur_estate->ndatums;
+
 	/*
 	 * If we are currently executing a WITH-clause function, expose the WITH
 	 * function entries on this ParseState so that parse_func.c can resolve
@@ -2311,6 +2314,9 @@ make_datum_param(PLiSQL_expr * expr, int dno, int location,
 		 */
 		Assert(plisql_datum_collection(datum) != NULL);
 
+		Assert(expr->coll_param_base == estate->ndatums);
+
+		param->paramid += expr->coll_param_base;
 		param->paramtype = PLISQL_COLLECTIONOID;
 		param->paramtypmod = -1;
 		param->paramcollid = InvalidOid;
@@ -3503,8 +3509,6 @@ plisql_build_bulk_attribute(PLiSQL_cursor_attribute_kind kind)
 											   plisql_build_tbl_datatype(tbl),
 											   false);
 	var->isconst = true;
-	/* like the other attributes, it belongs to the function */
-	var->pkgoid = InvalidOid;
 	*attr = var;
 
 	return var;

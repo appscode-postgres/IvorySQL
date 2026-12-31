@@ -159,6 +159,58 @@ INSERT INTO coll_emp VALUES coll_emp_of(3);
 ERROR:  VALUES without parentheses requires a record variable or an element of a collection
 LINE 1: INSERT INTO coll_emp VALUES coll_emp_of(3);
                                     ^
+-- records with other field types than the element type
+DECLARE
+  TYPE rt IS RECORD (a int, b varchar2(20));
+  TYPE nt IS TABLE OF rt;
+  x nt := nt();
+  r record;
+BEGIN
+  x.extend(2);
+  FOR i IN 1 .. 2 LOOP
+    IF i = 1 THEN SELECT 1 AS p, 'one'::text AS q INTO r;
+    ELSE SELECT 2.0 AS p, 7 AS q INTO r;
+    END IF;
+    x(i) := r;
+    x(i).a := x(i).a + 1;
+    RAISE NOTICE '% %', x(i), x(i).b;
+  END LOOP;
+END;
+/
+NOTICE:  (2,one) one
+NOTICE:  (3,7) 7
+CREATE PACKAGE coll_forged IS
+  TYPE rt IS RECORD (a int, b varchar2(20));
+  TYPE nt IS TABLE OF rt;
+  FUNCTION f(x nt) RETURN varchar2;
+END;
+/
+CREATE PACKAGE BODY coll_forged IS
+  FUNCTION f(x nt) RETURN varchar2 IS
+    y nt := x;
+  BEGIN
+    y(1).a := 3;
+    RETURN y(1).a || y(1).b;
+  END;
+END;
+/
+SELECT coll_forged.f(ARRAY[row(1::numeric, 'q'::text)]) FROM dual;
+ f  
+----
+ 3q
+(1 row)
+
+SELECT coll_forged.f(ARRAY[row(1, 1000000)]) FROM dual;
+    f     
+----------
+ 31000000
+(1 row)
+
+SELECT coll_forged.f(ARRAY[row(1, 'q'::text, 4)]) FROM dual;
+ERROR:  record value does not match the collection element type
+DETAIL:  The record has 3 fields, but the element type has 2.
+CONTEXT:  PL/iSQL function public.coll_forged.f while storing call arguments into local variables
+DROP PACKAGE coll_forged;
 DROP FUNCTION coll_emp_of(number);
 DROP PACKAGE coll_rec;
 DROP TABLE coll_emp;

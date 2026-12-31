@@ -495,6 +495,8 @@ array_set_subscripts(ArrayType *arr, const CollSubscripts *subs, Size size)
 				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
 				 errmsg("collection is too large")));
 
+	array_gaps_used = true;
+
 	result = (ArrayType *) palloc0(dataoff + datalen);
 	SET_VARSIZE(result, dataoff + datalen);
 	result->ndim = 1;
@@ -592,27 +594,10 @@ plisql_collection_array_keep_subscripts(Datum value, Datum original)
 Datum
 plisql_collection_array_densify(Datum value)
 {
-	ArrayType  *arr;
-	ArrayType  *result;
-	Size		datalen;
-	Size		dataoff;
-
 	if (VARATT_IS_EXTERNAL_EXPANDED(DatumGetPointer(value)))
 		return value;
 
-	arr = DatumGetArrayTypeP(value);
-	if (array_get_subscripts(arr) == NULL)
-		return value;
-
-	dataoff = ARR_OVERHEAD_WITHNULLS(1, ARR_DIMS(arr)[0]);
-	datalen = ARR_SIZE(arr) - ARR_DATA_OFFSET(arr);
-	result = (ArrayType *) palloc(dataoff + datalen);
-	memcpy(result, arr, dataoff);
-	SET_VARSIZE(result, dataoff + datalen);
-	result->dataoffset = dataoff;
-	memcpy(ARR_DATA_PTR(result), ARR_DATA_PTR(arr), datalen);
-
-	return PointerGetDatum(result);
+	return PointerGetDatum(array_drop_gap(DatumGetArrayTypeP(value)));
 }
 
 /*
@@ -624,6 +609,7 @@ static void
 coll_build_flat(PLiSQL_expanded_collection *coll)
 {
 	MemoryContext oldcxt;
+	ArrayType  *flat;
 	Datum	   *elems;
 	bool	   *nulls;
 	int			dims[1];
@@ -650,14 +636,25 @@ coll_build_flat(PLiSQL_expanded_collection *coll)
 	dims[0] = coll->nentries;
 	lbs[0] = 1;
 
-	coll->fvalue = construct_md_array(elems, nulls, 1, dims, lbs,
-									  coll->meta.elemtypoid,
-									  coll->meta.elmlen,
-									  coll->meta.elmbyval,
-									  coll->meta.elmalign);
+	flat = construct_md_array(elems, nulls, 1, dims, lbs,
+							  coll->meta.elemtypoid,
+							  coll->meta.elmlen,
+							  coll->meta.elmbyval,
+							  coll->meta.elmalign);
+
+	/* It has put detoasted copies into elems, which nobody else would free */
+	if (!coll->meta.elmbyval)
+	{
+		for (i = 0; i < coll->nentries; i++)
+		{
+			if (!nulls[i] && elems[i] != coll->entries[i].value)
+				pfree(DatumGetPointer(elems[i]));
+		}
+	}
 
 	if (coll_needs_subscripts(coll))
-		coll->fvalue = coll_add_subscripts(coll, coll->fvalue);
+		flat = coll_add_subscripts(coll, flat);
+	coll->fvalue = flat;
 
 	pfree(elems);
 	pfree(nulls);
@@ -1373,6 +1370,22 @@ plisql_collection_set_key(PLiSQL_expanded_collection *coll,
 		coll->entries[pos].isnull = false;
 	}
 
+	coll_invalidate_flat(coll);
+}
+
+/*
+ * Replace the value of the entry at the given position.
+ */
+void
+plisql_collection_set_entry(PLiSQL_expanded_collection *coll, int pos,
+							Datum value)
+{
+	Assert(pos >= 0 && pos < coll->nentries);
+
+	value = coll_copy_value(coll, value);
+	coll_free_value(coll, &coll->entries[pos]);
+	coll->entries[pos].value = value;
+	coll->entries[pos].isnull = false;
 	coll_invalidate_flat(coll);
 }
 

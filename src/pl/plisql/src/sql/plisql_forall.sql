@@ -396,6 +396,28 @@ END;
 /
 SELECT a, count(*) FROM fa_big GROUP BY a ORDER BY a;
 
+
+-- the attributes of SQL in a package that is called more than once
+CREATE PACKAGE fa_twice IS
+  PROCEDURE p;
+END;
+/
+CREATE PACKAGE BODY fa_twice IS
+  PROCEDURE p IS
+  BEGIN
+    FORALL i IN 1 .. 3 SAVE EXCEPTIONS
+      INSERT INTO fa_t VALUES (900 + i, 'p', i * 500);
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE '% % % %', sqlcode, sql%bulk_rowcount(1),
+      sql%bulk_exceptions.count, sql%bulk_exceptions(1).error_index;
+    DELETE FROM fa_t WHERE id > 900;
+  END;
+END;
+/
+CALL fa_twice.p();
+CALL fa_twice.p();
+DROP PACKAGE fa_twice;
+
 DROP PACKAGE fa_pkg;
 DROP PROCEDURE fa_p;
 DROP TABLE fa_t, fa_big;

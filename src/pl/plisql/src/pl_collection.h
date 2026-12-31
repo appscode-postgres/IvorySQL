@@ -607,6 +607,10 @@ extern Datum plisql_collection_get(PLiSQL_expanded_collection *coll,
 extern void plisql_collection_set(PLiSQL_expanded_collection *coll,
 								  int32 idx, Datum value, bool isnull);
 
+/* Replace the value of the entry at a position, not a subscript */
+extern void plisql_collection_set_entry(PLiSQL_expanded_collection *coll,
+										int pos, Datum value);
+
 /* Add an element after the last one */
 extern void plisql_collection_append(PLiSQL_expanded_collection *coll,
 									 Datum value, bool isnull);

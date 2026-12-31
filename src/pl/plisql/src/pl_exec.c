@@ -2723,6 +2723,9 @@ exec_stmt_assign(PLiSQL_execstate * estate, PLiSQL_stmt_assign * stmt)
  * is formed with the element's own tupdesc, which stamps the element's
  * (type, typmod) into its header: readers find the row shape through that.
  *
+ * A value that has the shape already is returned as it is.  Only its header
+ * tells: the type that an expression declares can be that of an earlier value.
+ *
  * The result is allocated in the eval memory context.
  */
 static Datum
@@ -2746,11 +2749,25 @@ coerce_to_coll_record_elem(PLiSQL_execstate * estate, Datum value,
 	{
 		ExpandedRecordHeader *erh = (ExpandedRecordHeader *) DatumGetEOHP(value);
 
+		if (erh->er_typeid == RECORDOID && erh->er_typmod == elemtypmod)
+		{
+			MemoryContextSwitchTo(oldcxt);
+			return value;
+		}
 		srcdesc = expanded_record_get_tupdesc(erh);
 		srctup = expanded_record_get_tuple(erh);
 	}
 	else
 	{
+		HeapTupleHeader td = DatumGetHeapTupleHeader(value);
+
+		value = HeapTupleHeaderGetDatum(td);
+		if (HeapTupleHeaderGetTypeId(td) == RECORDOID &&
+			HeapTupleHeaderGetTypMod(td) == elemtypmod)
+		{
+			MemoryContextSwitchTo(oldcxt);
+			return value;
+		}
 		srcdesc = deconstruct_composite_datum(value, &tmptup);
 		release_src = true;
 		srctup = &tmptup;
@@ -2902,7 +2919,7 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 	if (stmt->fieldname == NULL)
 	{
 		if (meta.elemtypoid == RECORDOID && !isnull &&
-			type_is_rowtype(valtype) && valtypmod != meta.elemtypmod)
+			type_is_rowtype(valtype))
 			value = coerce_to_coll_record_elem(estate, value, meta.elemtypmod);
 		else
 			value = exec_cast_value(estate, value, &isnull,
@@ -5186,7 +5203,7 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	estate->paramLI->paramCompileArg = NULL;	/* not needed */
 	estate->paramLI->parserSetup = (ParserSetupHook) plisql_parser_setup;
 	estate->paramLI->parserSetupArg = NULL; /* filled during use */
-	estate->paramLI->numParams = estate->ndatums;
+	estate->paramLI->numParams = estate->ndatums * 2;	/* see PLISQL_PARAM_COLLECTION_VALUE */
 	estate->paramLI->outparamSetup = (OutParamSetupHook) plisql_out_param_setup;
 	estate->paramLI->paramnames = NULL;
 
@@ -5368,6 +5385,7 @@ typedef struct PLiSQL_bulk
 	PLiSQL_expanded_collection **colls;
 	TupleDesc	rowdesc;		/* element type if a single target takes whole
 								 * rows, else NULL */
+	Oid			rowdomain;		/* element type if it is a domain over that */
 }			PLiSQL_bulk;
 
 /*
@@ -5398,6 +5416,8 @@ bulk_start(PLiSQL_execstate * estate, List *targets, MemoryContext mcontext)
 
 			bulk->rowdesc = CreateTupleDescCopy(desc);
 			ReleaseTupleDesc(desc);
+			if (get_typtype(meta.elemtypoid) == TYPTYPE_DOMAIN)
+				bulk->rowdomain = meta.elemtypoid;
 		}
 		bulk->vars[bulk->ntargets] = var;
 		bulk->colls[bulk->ntargets++] = plisql_collection_new(&meta, mcontext);
@@ -5441,6 +5461,8 @@ bulk_convert_row(PLiSQL_execstate * estate, PLiSQL_bulk * bulk,
 		j++;
 	}
 	result = HeapTupleGetDatum(heap_form_tuple(rowdesc, newvalues, newnulls));
+	if (OidIsValid(bulk->rowdomain))
+		domain_check(result, false, bulk->rowdomain, NULL, NULL);
 	MemoryContextSwitchTo(oldcxt);
 
 	return result;
@@ -6738,7 +6760,7 @@ exec_open_cursor_query(PLiSQL_execstate *estate, PLiSQL_expr *query,
 		package_estate.ndatums = func->ndatums;
 		package_params = *estate->paramLI;
 		package_params.paramFetchArg = &package_estate;
-		package_params.numParams = package_estate.ndatums;
+		package_params.numParams = package_estate.ndatums * 2;
 		package_estate.paramLI = &package_params;
 		estate = &package_estate;
 		func->cur_estate = estate;
@@ -8704,20 +8726,53 @@ plisql_param_fetch(ParamListInfo params,
 	PLiSQL_datum *datum;
 	bool		ok = true;
 	bool		cursor_attribute;
+	bool		collection;
 	int32		prmtypmod;
 	PLiSQL_package *package = NULL;
-
-	/* paramid's are 1-based, but dnos are 0-based */
-	dno = paramid - 1;
-	Assert(dno >= 0 && dno < params->numParams);
 
 	/* fetch back the hook data */
 	estate = (PLiSQL_execstate *) params->paramFetchArg;
 	expr = (PLiSQL_expr *) params->parserSetupArg;
-	Assert(params->numParams == estate->ndatums);
+	Assert(params->numParams == estate->ndatums * 2);
+
+	/* paramid's are 1-based, but dnos are 0-based */
+	dno = paramid - 1;
+	collection = (dno >= expr->coll_param_base);
+	if (collection)
+		dno -= expr->coll_param_base;
 
 	/* now we can access the target datum */
-	datum = estate->datums[dno];
+	if (dno >= estate->ndatums)
+		datum = NULL;
+	else
+		datum = estate->datums[dno];
+
+	if (collection)
+	{
+		PLiSQL_var *var = NULL;
+
+		/*
+		 * The planner cannot do anything with a collection, and must not: it
+		 * would evaluate "coll(i)" even if coll.EXISTS(i) is false.
+		 */
+		if (datum != NULL && !speculative && bms_is_member(dno, expr->paramnos))
+			var = plisql_datum_collection(datum);
+		prm->value = (Datum) 0;
+		prm->isnull = true;
+		prm->pflags = 0;
+		prm->ptype = InvalidOid;
+		if (var != NULL)
+		{
+			var = (PLiSQL_var *) plisql_get_datum(estate, datum);
+			plisql_var_collection_ensure(estate, var);
+			if (!var->isnull)
+				prm->value = plisql_collection_get_expanded_ro(var->collection,
+															   &prm->isnull);
+			prm->ptype = PLISQL_COLLECTIONOID;
+		}
+		return prm;
+	}
+
 	cursor_attribute = (datum->dtype == PLISQL_DTYPE_VAR &&
 						((PLiSQL_var *) datum)->cursor_attribute != PLISQL_CURSOR_ATTRIBUTE_NONE);
 
@@ -8862,6 +8917,8 @@ plisql_param_compile(ParamListInfo params, Param *param,
 
 	/* paramid's are 1-based, but dnos are 0-based */
 	dno = param->paramid - 1;
+	if (param->paramtype == PLISQL_COLLECTIONOID)
+		dno -= expr->coll_param_base;
 	Assert(dno >= 0 && dno < estate->ndatums);
 
 	/* now we can access the target datum */
@@ -11908,6 +11965,16 @@ plisql_var_collection_assign(PLiSQL_execstate * estate, PLiSQL_var * var,
 							 PLiSQL_expanded_collection * coll)
 {
 	PLiSQL_expanded_collection *old = var->collection;
+	Datum		flat = (Datum) 0;
+	bool		isnull = true;
+
+	/*
+	 * Make the elem[] cache at once, for those who read var->value directly.
+	 * This can fail if the array gets too large, so it has to come before any
+	 * change of the variable.
+	 */
+	if (coll != NULL)
+		flat = plisql_collection_flatten_sql(coll, &isnull);
 
 	/*
 	 * Detach before storing anything.  assign_simple_var() drops an attached
@@ -11920,31 +11987,10 @@ plisql_var_collection_assign(PLiSQL_execstate * estate, PLiSQL_var * var,
 	var->collection = NULL;
 	var->collection_flat_valid = false;
 
-	if (coll == NULL)
+	/* freeable = false: the cache is borrowed from coll, not owned. */
+	assign_simple_var(estate, var, flat, isnull, false);
+	if (coll != NULL)
 	{
-		assign_simple_var(estate, var, (Datum) 0, true, false);
-	}
-	else
-	{
-		Datum		flat;
-		bool		isnull;
-
-		/*
-		 * Materialize the cache eagerly.  Lazily would be cheaper, but
-		 * var->value is still read directly by paths this migration has not
-		 * reached -- RETURN NEXT, OUT-parameter tuple construction, the
-		 * ordinary Param variants -- and every one of them requires a valid
-		 * elem[].  Flattening is itself cached inside the collection, so the
-		 * cost is paid once per mutation generation either way; making it
-		 * lazy is a one-line change once those readers route through
-		 * plisql_var_collection_flatten_sql().
-		 */
-		flat = plisql_collection_flatten_sql(coll, &isnull);
-		Assert(!isnull);
-
-		/* freeable = false: the cache is borrowed from coll, not owned. */
-		assign_simple_var(estate, var, flat, false, false);
-
 		var->collection = coll;
 		var->collection_flat_valid = true;
 	}
@@ -11985,6 +12031,26 @@ plisql_var_collection_import(PLiSQL_execstate * estate, PLiSQL_var * var,
 	oldcxt = MemoryContextSwitchTo(parent);
 	coll = plisql_collection_from_datum(value, false, &meta, parent);
 	MemoryContextSwitchTo(oldcxt);
+
+	/*
+	 * The elements of a record[] can have any shape, and the caller of a
+	 * routine can pass whatever it wants.
+	 */
+	if (meta.elemtypoid == RECORDOID)
+	{
+		for (int i = 0; i < coll->nentries; i++)
+		{
+			PLiSQL_collection_entry *entry = &coll->entries[i];
+			Datum		elem;
+
+			if (entry->isnull)
+				continue;
+			elem = coerce_to_coll_record_elem(estate, entry->value,
+											  meta.elemtypmod);
+			if (elem != entry->value)
+				plisql_collection_set_entry(coll, i, elem);
+		}
+	}
 
 	return coll;
 }

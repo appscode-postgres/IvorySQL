@@ -419,5 +419,95 @@ DETAIL:  Collection method "coll(i)" was applied to a collection that has not be
 SELECT pg_catalog.plisql_coll_limit_internal(NULL);
 ERROR:  reference to uninitialized collection
 DETAIL:  Collection method "LIMIT" was applied to a collection that has not been initialized.
+-- collection operations in the query of a cursor
+DECLARE
+  TYPE nt IS TABLE OF number;
+  TYPE at IS TABLE OF number INDEX BY varchar2(5);
+  x nt := nt(5, 6, 7);
+  a at;
+  CURSOR c1 IS SELECT i, x(i) AS v, x.count AS n FROM generate_series(1, 3) i WHERE x.exists(i) ORDER BY i;
+  c2 refcursor;
+  v number;
+  arr number[];
+BEGIN
+  a('k') := 9;
+  x.delete(2);
+  FOR r IN c1 LOOP RAISE NOTICE '% % %', r.i, r.v, r.n; END LOOP;
+  FOR r IN (SELECT x(1) + i AS v FROM generate_series(1, 2) i WHERE x(3) = 7) LOOP
+    RAISE NOTICE '%', r.v;
+  END LOOP;
+  OPEN c2 FOR SELECT a('k'), x FROM dual;
+  FETCH c2 INTO v, arr;
+  RAISE NOTICE '% %', v, arr;
+  CLOSE c2;
+END;
+/
+NOTICE:  1 5 2
+NOTICE:  3 7 2
+NOTICE:  6
+NOTICE:  7
+NOTICE:  9 {5,7}
+-- a table has the elements of a sparse collection, not its subscripts
+CREATE PACKAGE coll_store IS
+  TYPE nt IS TABLE OF number;
+  FUNCTION sparse RETURN nt;
+  FUNCTION show(x nt) RETURN varchar2;
+END;
+/
+CREATE PACKAGE BODY coll_store IS
+  FUNCTION sparse RETURN nt IS
+    x nt := nt(10, 20, 30);
+  BEGIN
+    x.delete(2);
+    RETURN x;
+  END;
+  FUNCTION show(x nt) RETURN varchar2 IS
+    i number := x.first;
+    r varchar2(100);
+  BEGIN
+    WHILE i IS NOT NULL LOOP
+      r := r || i || '=' || x(i) || ' ';
+      i := x.next(i);
+    END LOOP;
+    RETURN r;
+  END;
+END;
+/
+CREATE TABLE coll_stored(id int, c number[], t text, g number[] GENERATED ALWAYS AS (c) STORED);
+SELECT coll_store.show(coll_store.sparse()) FROM dual;
+    show    
+------------
+ 1=10 3=30 
+(1 row)
+
+INSERT INTO coll_stored VALUES (1, coll_store.sparse(), 'a'), (2, NULL, NULL), (3, '{1,NULL}', 'c');
+UPDATE coll_stored SET c = coll_store.sparse() WHERE id = 2;
+DECLARE
+  x coll_store.nt := coll_store.sparse();
+BEGIN
+  INSERT INTO coll_stored VALUES (4, x, 'd');
+END;
+/
+SELECT id, c, t, coll_store.show(c), coll_store.show(g) FROM coll_stored ORDER BY id;
+ id |    c     | t |    show    |    show    
+----+----------+---+------------+------------
+  1 | {10,30}  | a | 1=10 2=30  | 1=10 2=30 
+  2 | {10,30}  |   | 1=10 2=30  | 1=10 2=30 
+  3 | {1,NULL} | c | 1=1 2=     | 1=1 2= 
+  4 | {10,30}  | d | 1=10 2=30  | 1=10 2=30 
+(4 rows)
+
+CREATE TABLE coll_stored2 AS SELECT id, coll_store.sparse() AS c, t FROM coll_stored ORDER BY id;
+SELECT id, c, t, coll_store.show(c) FROM coll_stored2 ORDER BY id;
+ id |    c    | t |    show    
+----+---------+---+------------
+  1 | {10,30} | a | 1=10 2=30 
+  2 | {10,30} |   | 1=10 2=30 
+  3 | {10,30} | c | 1=10 2=30 
+  4 | {10,30} | d | 1=10 2=30 
+(4 rows)
+
+DROP TABLE coll_stored, coll_stored2;
+DROP PACKAGE coll_store;
 DROP TYPE coll_ops_row;
 DROP PACKAGE coll_ops;

@@ -125,6 +125,45 @@ SELECT coll_emp_of(3).name, coll_emp_of(4).sal + 1 AS sal FROM dual;
 SELECT coll_emp_of(3).nofield FROM dual;
 INSERT INTO coll_emp VALUES coll_emp_of(3);
 
+
+-- records with other field types than the element type
+DECLARE
+  TYPE rt IS RECORD (a int, b varchar2(20));
+  TYPE nt IS TABLE OF rt;
+  x nt := nt();
+  r record;
+BEGIN
+  x.extend(2);
+  FOR i IN 1 .. 2 LOOP
+    IF i = 1 THEN SELECT 1 AS p, 'one'::text AS q INTO r;
+    ELSE SELECT 2.0 AS p, 7 AS q INTO r;
+    END IF;
+    x(i) := r;
+    x(i).a := x(i).a + 1;
+    RAISE NOTICE '% %', x(i), x(i).b;
+  END LOOP;
+END;
+/
+CREATE PACKAGE coll_forged IS
+  TYPE rt IS RECORD (a int, b varchar2(20));
+  TYPE nt IS TABLE OF rt;
+  FUNCTION f(x nt) RETURN varchar2;
+END;
+/
+CREATE PACKAGE BODY coll_forged IS
+  FUNCTION f(x nt) RETURN varchar2 IS
+    y nt := x;
+  BEGIN
+    y(1).a := 3;
+    RETURN y(1).a || y(1).b;
+  END;
+END;
+/
+SELECT coll_forged.f(ARRAY[row(1::numeric, 'q'::text)]) FROM dual;
+SELECT coll_forged.f(ARRAY[row(1, 1000000)]) FROM dual;
+SELECT coll_forged.f(ARRAY[row(1, 'q'::text, 4)]) FROM dual;
+DROP PACKAGE coll_forged;
+
 DROP FUNCTION coll_emp_of(number);
 DROP PACKAGE coll_rec;
 DROP TABLE coll_emp;

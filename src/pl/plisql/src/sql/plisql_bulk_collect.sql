@@ -319,5 +319,24 @@ BEGIN
 END;
 /
 
+
+-- the constraints of a domain over the row type are checked
+CREATE TYPE bulk_row AS (a int, b varchar2(5));
+/
+CREATE DOMAIN bulk_dom AS bulk_row CHECK ((VALUE).a > 0);
+DECLARE
+  TYPE nt IS TABLE OF bulk_dom;
+  x nt;
+BEGIN
+  SELECT i, 'x' BULK COLLECT INTO x FROM generate_series(1, 2) i;
+  RAISE NOTICE '%', x;
+  SELECT i, 'x' BULK COLLECT INTO x FROM generate_series(-1, 2) i;
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE '% %', sqlerrm, x;
+END;
+/
+DROP DOMAIN bulk_dom;
+DROP TYPE bulk_row;
+
 DROP PACKAGE bulk_pkg;
 DROP TABLE bulk_emp;

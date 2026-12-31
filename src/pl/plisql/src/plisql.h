@@ -293,6 +293,7 @@ typedef struct PLiSQL_expr
 	 */
 	SPIPlanPtr	plan;			/* plan, or NULL if not made yet */
 	Bitmapset  *paramnos;		/* all dnos referenced by this query */
+	int			coll_param_base;	/* see PLISQL_PARAM_COLLECTION_VALUE */
 
 	/* fields for "simple expression" fast-path execution: */
 	Expr	   *expr_simple_expr;	/* NULL means not a simple expr */
@@ -1686,6 +1687,11 @@ extern bool plisql_parse_tripword(char *paramname, char *word1, char *word2,
  *		the collection runtime.  No array operator or array coercion may be
  *		applied to it -- see "THE IN-MEMORY COLLECTION IS NOT AN ARRAY TYPE"
  *		in pl_collection.h for what happens if one is.
+ *
+ *		A query can refer to a variable in both ways, and a ParamListInfo has
+ *		one value for each paramid.  So the paramid here is not the dno plus
+ *		one but that plus coll_param_base, the number of datums that the
+ *		function had when the query was parsed.
  *
  * This enum governs expression references.  The paths that do not go through
  * Param construction at all -- package variables, RETURN into a SQL-visible

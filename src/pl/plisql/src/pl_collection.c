@@ -209,6 +209,13 @@ plisql_collection_out(PG_FUNCTION_ARGS)
  * -------------------------------------------------------------------------
  */
 
+/* The last flat collection that a function was called with */
+typedef struct CollArgCache
+{
+	Datum		value;
+	PLiSQL_expanded_collection *coll;
+}			CollArgCache;
+
 /*
  * Adopt the collection behind SQL argument argno of one of the internal-type
  * adapters below, or NULL for a SQL NULL (an atomically NULL collection; the
@@ -224,8 +231,34 @@ plisql_collection_out(PG_FUNCTION_ARGS)
 static PLiSQL_expanded_collection *
 coll_arg(FunctionCallInfo fcinfo, int argno)
 {
-	return PG_ARGISNULL(argno) ? NULL :
-		plisql_collection_ref(PG_GETARG_DATUM(argno), CurrentMemoryContext);
+	Datum		value;
+	CollArgCache *cache;
+
+	if (PG_ARGISNULL(argno))
+		return NULL;
+	value = PG_GETARG_DATUM(argno);
+	if (VARATT_IS_EXTERNAL_EXPANDED(DatumGetPointer(value)))
+		return plisql_collection_ref(value, CurrentMemoryContext);
+
+	/*
+	 * The query of a cursor has a flat copy of the collection as a parameter,
+	 * which stays the same.  Expand it only once.
+	 */
+	cache = (CollArgCache *) fcinfo->flinfo->fn_extra;
+	if (cache == NULL)
+	{
+		cache = MemoryContextAllocZero(fcinfo->flinfo->fn_mcxt,
+									   sizeof(CollArgCache));
+		fcinfo->flinfo->fn_extra = cache;
+	}
+	if (cache->coll == NULL || cache->value != value)
+	{
+		plisql_collection_free(cache->coll);
+		cache->coll = NULL;
+		cache->coll = plisql_collection_ref(value, fcinfo->flinfo->fn_mcxt);
+		cache->value = value;
+	}
+	return cache->coll;
 }
 
 /*
