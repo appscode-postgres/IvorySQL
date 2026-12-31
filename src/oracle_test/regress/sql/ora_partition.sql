@@ -280,6 +280,19 @@ ALTER TABLE comp DROP SUBPARTITION p3_b;
 SELECT tab, relname, partname, bound FROM parts WHERE tab IN ('comp', 'comp_p1', 'comp_p3') ORDER BY relid;
 SELECT tableoid::regclass, * FROM comp ORDER BY id;
 
+-- a query on a subpartition keeps the partition from losing it
+BEGIN;
+SELECT count(*) FROM comp SUBPARTITION (p1_eu);
+SELECT DISTINCT mode FROM pg_locks WHERE relation = 'comp_p1'::regclass AND pid = pg_backend_pid();
+COMMIT;
+
+-- the ROWIDs would get lost
+CREATE TABLE rid (a NUMBER) PARTITION BY RANGE (a) (
+  PARTITION p1 VALUES LESS THAN (10), PARTITION p2 VALUES LESS THAN (20)) WITH ROWID;
+ALTER TABLE rid SPLIT PARTITION p1 AT (5);
+ALTER TABLE rid MERGE PARTITIONS p1, p2;
+DROP TABLE rid;
+
 -- exchange
 CREATE TABLE ref (id NUMBER PRIMARY KEY);
 INSERT INTO ref VALUES (1), (2);
@@ -323,6 +336,30 @@ ALTER TABLE exch EXCHANGE PARTITION p1 WITH TABLE exch_p2;
 ALTER TABLE exch EXCHANGE PARTITION p1 WITH TABLE parts;
 ALTER TABLE comp EXCHANGE PARTITION p1 WITH TABLE stage;
 
+-- Storage that is new in the transaction: an exchange in a subtransaction must
+-- not make the old storage look like new once it is rolled back, or TRUNCATE
+-- would not be undone.
+CREATE TABLE sub (a NUMBER) PARTITION BY RANGE (a) (PARTITION p1 VALUES LESS THAN (10));
+INSERT INTO sub VALUES (1);
+BEGIN;
+CREATE TABLE substage (a NUMBER);
+INSERT INTO substage VALUES (2);
+SAVEPOINT s;
+ALTER TABLE sub EXCHANGE PARTITION p1 WITH TABLE substage;
+ROLLBACK TO s;
+RELEASE s;
+TRUNCATE sub_p1;
+ROLLBACK;
+SELECT * FROM sub;
+BEGIN;
+CREATE TABLE substage (a NUMBER);
+INSERT INTO substage VALUES (2);
+ALTER TABLE sub EXCHANGE PARTITION p1 WITH TABLE substage;
+SELECT * FROM sub;
+ROLLBACK;
+SELECT * FROM sub;
+DROP TABLE sub;
+
 -- foreign keys that reference a partitioned table
 CREATE TABLE child (a NUMBER REFERENCES exch);
 INSERT INTO child VALUES (2);
@@ -340,6 +377,51 @@ ALTER TABLE cols DROP partition;
 ALTER TABLE cols ADD COLUMN partition text, DROP COLUMN subpartition;
 SELECT partition, less, exchange FROM cols;
 DROP TABLE cols;
+
+--
+-- Modifying a partition
+--
+-- statement-level triggers of the table would not fire
+CREATE TABLE trg (a NUMBER) PARTITION BY RANGE (a) (PARTITION p1 VALUES LESS THAN (10));
+CREATE VIEW trg_view AS SELECT * FROM trg PARTITION (p1);
+CREATE FUNCTION trg_func() RETURNS trigger LANGUAGE plpgsql AS
+  $$ BEGIN RAISE NOTICE '% %', tg_level, tg_op; RETURN new; END $$;
+/
+PREPARE trg_insert AS INSERT INTO trg PARTITION (p1) VALUES (1);
+; EXECUTE trg_insert;
+CREATE TRIGGER trg_row BEFORE INSERT ON trg FOR EACH ROW EXECUTE FUNCTION trg_func();
+; EXECUTE trg_insert;
+CREATE TRIGGER trg_stmt AFTER INSERT ON trg EXECUTE FUNCTION trg_func();
+; EXECUTE trg_insert;
+INSERT INTO trg VALUES (2);
+INSERT INTO trg PARTITION (p1) VALUES (3);
+INSERT INTO trg_view VALUES (3);
+MERGE INTO trg PARTITION (p1) t USING (SELECT 3 AS a FROM dual) s
+  ON (t.a = s.a) WHEN NOT MATCHED THEN INSERT VALUES (s.a);
+UPDATE trg PARTITION (p1) SET a = 4 WHERE a = 2;
+DELETE FROM trg PARTITION (p1) WHERE a = 4;
+ALTER TABLE trg DISABLE TRIGGER trg_stmt;
+INSERT INTO trg PARTITION (p1) VALUES (3);
+DEALLOCATE trg_insert;
+DROP TABLE trg CASCADE;
+DROP FUNCTION trg_func;
+-- an attached partition can have its columns in another order
+CREATE TABLE ord (a NUMBER, b NUMBER) PARTITION BY LIST (a) (PARTITION p1 VALUES (1));
+CREATE TABLE ord2 (b NUMBER, a NUMBER);
+ALTER TABLE ord ATTACH PARTITION ord2 FOR VALUES IN (2);
+INSERT INTO ord PARTITION (ord2) VALUES (2, 1);
+SELECT * FROM ord PARTITION (ord2);
+DROP TABLE ord;
+
+-- hierarchical query on a partition
+CREATE TABLE tree (id NUMBER, parent NUMBER) PARTITION BY RANGE (id) (
+  PARTITION p1 VALUES LESS THAN (10), PARTITION p2 VALUES LESS THAN (20));
+INSERT INTO tree VALUES (1, NULL), (2, 1), (3, 2), (11, 1);
+SELECT LEVEL, id FROM tree START WITH parent IS NULL
+  CONNECT BY PRIOR id = parent ORDER SIBLINGS BY id;
+SELECT LEVEL, id FROM tree PARTITION (p1) START WITH parent IS NULL
+  CONNECT BY PRIOR id = parent ORDER SIBLINGS BY id;
+DROP TABLE tree;
 
 --
 -- PostgreSQL's syntax still works, and both can be used together
@@ -422,6 +504,7 @@ CREATE ROLE regress_ora_part_user;
 GRANT USAGE, CREATE ON SCHEMA ora_part TO regress_ora_part_owner, regress_ora_part_user;
 SET ROLE regress_ora_part_owner;
 CREATE TABLE priv (a NUMBER) PARTITION BY RANGE (a) (PARTITION p1 VALUES LESS THAN (1));
+INSERT INTO priv VALUES (0);
 GRANT SELECT ON priv TO regress_ora_part_user;
 RESET ROLE;
 -- a new partition belongs to the owner of the table
@@ -431,16 +514,50 @@ CREATE TABLE priv_stage (a NUMBER);
 ALTER TABLE priv EXCHANGE PARTITION p1 WITH TABLE priv_stage;
 SET ROLE regress_ora_part_user;
 SELECT * FROM priv;
--- unlike in Oracle, naming a partition needs privileges on the partition
+-- privileges on the table are sufficient, but only when using its name
 SELECT * FROM priv PARTITION (p1);
+SELECT * FROM priv_p1;
+DELETE FROM priv PARTITION (p1);
+CREATE VIEW priv_view AS SELECT * FROM priv PARTITION (p1);
+SELECT * FROM priv_view;
 ALTER TABLE priv ADD PARTITION p3 VALUES LESS THAN (3);
 ALTER TABLE priv DROP PARTITION p1;
 ALTER TABLE priv TRUNCATE PARTITION p1;
 ALTER TABLE priv RENAME PARTITION p1 TO p3;
 SET ROLE regress_ora_part_owner;
 ALTER TABLE priv EXCHANGE PARTITION p1 WITH TABLE priv_stage;
+-- column privileges, with other column numbers in the partition
+CREATE TABLE privcol (a NUMBER, b NUMBER, c NUMBER) PARTITION BY LIST (a) (PARTITION p1 VALUES (1));
+CREATE TABLE privcol_p2 (dropped NUMBER, a NUMBER, b NUMBER, c NUMBER);
+ALTER TABLE privcol_p2 DROP COLUMN dropped;
+ALTER TABLE privcol ATTACH PARTITION privcol_p2 FOR VALUES IN (2);
+INSERT INTO privcol VALUES (2, 20, 200);
+GRANT SELECT (a, b), INSERT (a, b), UPDATE (b) ON privcol TO regress_ora_part_user;
+SET ROLE regress_ora_part_user;
+SELECT a, b FROM privcol PARTITION (privcol_p2);
+SELECT c FROM privcol PARTITION (privcol_p2);
+SELECT * FROM privcol PARTITION (privcol_p2);
+INSERT INTO privcol PARTITION (privcol_p2) (a, b) VALUES (2, 21);
+INSERT INTO privcol PARTITION (privcol_p2) VALUES (2, 21, 210);
+UPDATE privcol PARTITION (privcol_p2) SET b = 22 WHERE b = 21;
+UPDATE privcol PARTITION (privcol_p2) SET c = 22;
+SET ROLE regress_ora_part_owner;
+SELECT * FROM privcol ORDER BY b;
+-- row-level security of the table is not bypassed
+ALTER TABLE priv ENABLE ROW LEVEL SECURITY;
+SET ROLE regress_ora_part_user;
+SELECT * FROM priv;
+SELECT * FROM priv PARTITION (p1);
+SELECT * FROM priv_view;
+SET ROLE regress_ora_part_owner;
+ALTER TABLE priv DISABLE ROW LEVEL SECURITY;
+-- the partition no longer belongs to the table
+ALTER TABLE priv DETACH PARTITION priv_p1;
+SET ROLE regress_ora_part_user;
+SELECT * FROM priv_view;
 RESET ROLE;
-DROP TABLE priv, priv_stage;
+DROP VIEW priv_view;
+DROP TABLE priv, priv_p1, priv_stage, privcol;
 DROP OWNED BY regress_ora_part_owner, regress_ora_part_user;
 DROP ROLE regress_ora_part_owner, regress_ora_part_user;
 

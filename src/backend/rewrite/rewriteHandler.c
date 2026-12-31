@@ -26,6 +26,7 @@
 #include "access/table.h"
 #include "catalog/dependency.h"
 #include "commands/view.h"
+#include "commands/ora_partition.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
 #include "foreign/fdwapi.h"
@@ -3773,6 +3774,10 @@ rewriteTargetView(Query *parsetree, Relation view)
 	else
 		new_perminfo->checkAsUser = view->rd_rel->relowner;
 	new_perminfo->requiredPerms = view_perminfo->requiredPerms;
+	new_perminfo->oratable = base_perminfo->oratable;
+	if (OidIsValid(new_perminfo->oratable))
+		OraCheckPartitionTarget(new_perminfo->oratable,
+								new_perminfo->requiredPerms);
 
 	/*
 	 * Now for the per-column permissions bits.

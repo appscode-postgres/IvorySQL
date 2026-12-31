@@ -80,6 +80,9 @@ typedef struct OraPartitionRef
 	/* untransformed partition key values for PARTITION FOR */
 	List	   *values;
 
+	/* the table, once it has been looked up in parse analysis */
+	Oid			tableoid;
+
 	/* token location, or -1 if unknown */
 	ParseLoc	location;
 } OraPartitionRef;

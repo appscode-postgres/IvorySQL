@@ -1487,8 +1487,7 @@ parserOpenTable(ParseState *pstate, const RangeVar *relation, LOCKMODE lockmode)
 
 	/*
 	 * For "tab PARTITION (p)", look up the table first and then its
-	 * partition, which is what gets opened.  Access rights are checked on the
-	 * partition, too.
+	 * partition, which is what gets opened.
 	 */
 	if (relation->orapartition != NULL)
 	{
@@ -1671,6 +1670,8 @@ addRangeTableEntry(ParseState *pstate,
 
 	perminfo = addRTEPermissionInfo(&pstate->p_rteperminfos, rte);
 	perminfo->requiredPerms = ACL_SELECT;
+	if (relation->orapartition)
+		perminfo->oratable = relation->orapartition->tableoid;
 
 	/*
 	 * Add completed RTE to pstate's range table list, so that we know its

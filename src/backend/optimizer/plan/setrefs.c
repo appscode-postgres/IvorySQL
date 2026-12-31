@@ -3898,6 +3898,17 @@ extract_query_dependencies_walker(Node *node, PlannerInfo *context)
 					lappend_oid(context->glob->relationOids, rte->relid);
 		}
 
+		/*
+		 * For "table PARTITION (...)", the table matters as well: whether the
+		 * partition can be modified this way depends on its triggers.
+		 */
+		foreach_node(RTEPermissionInfo, perminfo, query->rteperminfos)
+		{
+			if (OidIsValid(perminfo->oratable))
+				context->glob->relationOids =
+					lappend_oid(context->glob->relationOids, perminfo->oratable);
+		}
+
 		/* And recurse into the query's subexpressions */
 		return query_tree_walker(query, extract_query_dependencies_walker,
 								 context, 0);

@@ -66,6 +66,7 @@
 #include "catalog/pg_inherits.h"
 #include "catalog/pg_opclass.h"
 #include "catalog/pg_partitioned_table.h"
+#include "catalog/pg_trigger.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
@@ -73,6 +74,7 @@
 #include "commands/repack.h"
 #include "commands/tablecmds.h"
 #include "commands/tablespace.h"
+#include "commands/trigger.h"
 #include "executor/executor.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
@@ -90,6 +92,7 @@
 #include "utils/lsyscache.h"
 #include "utils/partcache.h"
 #include "utils/rel.h"
+#include "utils/rls.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 
@@ -122,6 +125,10 @@ static OraPartition *get_partition_info(Oid relid, Oid parentid);
 static List *get_partitions(Oid tableoid, bool subpartitions);
 static OraPartition *find_partition(ParseState *pstate, Relation rel,
 									OraPartitionRef *ref);
+static void check_column_order(ParseState *pstate, Relation rel,
+							   Relation partrel, OraPartitionRef *ref);
+static Bitmapset *map_columns_to_table(Bitmapset *columns, Oid partid,
+									   Oid tableoid);
 static Oid	find_partition_for_values(ParseState *pstate, Relation rel,
 									  OraPartitionRef *ref);
 static char *choose_partition_relname(const char *tablename,
@@ -296,6 +303,9 @@ get_partition_info(Oid relid, Oid parentid)
 /*
  * Get the partitions, or all subpartitions, of a table as a list of
  * OraPartition.  The caller must have a lock on the table.
+ *
+ * To get the subpartitions, this locks the partitions that have any, so that
+ * none of the results can be dropped or detached in the meantime.
  */
 static List *
 get_partitions(Oid tableoid, bool subpartitions)
@@ -307,7 +317,10 @@ get_partitions(Oid tableoid, bool subpartitions)
 		if (subpartitions)
 		{
 			if (get_rel_relkind(relid) == RELKIND_PARTITIONED_TABLE)
+			{
+				LockRelationOid(relid, AccessShareLock);
 				result = list_concat(result, get_partitions(relid, false));
+			}
 		}
 		else
 		{
@@ -466,6 +479,39 @@ find_partition_for_values(ParseState *pstate, Relation rel,
 }
 
 /*
+ * Queries on "table PARTITION (...)" see the columns of the partition.  Make
+ * sure that these are in the same order as in the table, which need not be the
+ * case for a partition that was attached.  Otherwise, INSERT without a column
+ * list would put values into the wrong columns.
+ */
+static void
+check_column_order(ParseState *pstate, Relation rel, Relation partrel,
+				   OraPartitionRef *ref)
+{
+	TupleDesc	desc = RelationGetDescr(rel);
+	TupleDesc	partdesc = RelationGetDescr(partrel);
+	int			j = 0;
+
+	for (int i = 0; i < desc->natts; i++)
+	{
+		if (TupleDescAttr(desc, i)->attisdropped)
+			continue;
+		while (j < partdesc->natts && TupleDescAttr(partdesc, j)->attisdropped)
+			j++;
+		if (j >= partdesc->natts ||
+			namestrcmp(&TupleDescAttr(partdesc, j)->attname,
+					   NameStr(TupleDescAttr(desc, i)->attname)) != 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("partition \"%s\" cannot be used in a PARTITION clause, because its columns are in a different order than those of table \"%s\"",
+							RelationGetRelationName(partrel),
+							RelationGetRelationName(rel)),
+					 parser_errposition(pstate, ref->location)));
+		j++;
+	}
+}
+
+/*
  * Open a partition of a table for a query on "table PARTITION (...)".
  *
  * "rel" must be open and locked.  It gets closed, but remains locked, so the
@@ -476,9 +522,111 @@ OraOpenPartition(ParseState *pstate, Relation rel, OraPartitionRef *ref,
 				 LOCKMODE lockmode)
 {
 	OraPartition *part = find_partition(pstate, rel, ref);
+	Relation	partrel = table_open(part->relid, lockmode);
 
+	check_column_order(pstate, rel, partrel, ref);
+	ref->tableoid = RelationGetRelid(rel);
 	table_close(rel, NoLock);
-	return table_open(part->relid, lockmode);
+	return partrel;
+}
+
+/*
+ * Check that a partition can be modified through "table PARTITION (...)".
+ *
+ * Only the partition is the target then, so statement-level triggers of the
+ * table would not fire, although they do in Oracle.  Rather than skipping them
+ * silently, refuse that.  "perms" tells what is to be done.
+ */
+void
+OraCheckPartitionTarget(Oid tableoid, AclMode perms)
+{
+	Relation	rel = table_open(tableoid, AccessShareLock);
+	TriggerDesc *trigdesc = rel->trigdesc;
+
+	for (int i = 0; trigdesc != NULL && i < trigdesc->numtriggers; i++)
+	{
+		Trigger    *trigger = &trigdesc->triggers[i];
+
+		if (TRIGGER_FOR_ROW(trigger->tgtype) ||
+			trigger->tgenabled == TRIGGER_DISABLED)
+			continue;
+		if (((perms & ACL_INSERT) && TRIGGER_FOR_INSERT(trigger->tgtype)) ||
+			((perms & ACL_UPDATE) && TRIGGER_FOR_UPDATE(trigger->tgtype)) ||
+			((perms & ACL_DELETE) && TRIGGER_FOR_DELETE(trigger->tgtype)))
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("cannot modify table \"%s\" with a PARTITION clause, because it has statement-level trigger \"%s\"",
+							RelationGetRelationName(rel), trigger->tgname),
+					 errdetail("The trigger would not fire."),
+					 errhint("Omit the PARTITION clause.")));
+	}
+	table_close(rel, NoLock);
+}
+
+/* Translate column numbers of a partition, as in RTEPermissionInfo */
+static Bitmapset *
+map_columns_to_table(Bitmapset *columns, Oid partid, Oid tableoid)
+{
+	Bitmapset  *result = NULL;
+	int			col = -1;
+
+	while ((col = bms_next_member(columns, col)) >= 0)
+	{
+		AttrNumber	attno = col + FirstLowInvalidHeapAttributeNumber;
+
+		/* system columns and whole-row references stay the same */
+		if (attno > 0)
+			attno = get_attnum(tableoid, get_attname(partid, attno, false));
+		result = bms_add_member(result,
+								attno - FirstLowInvalidHeapAttributeNumber);
+	}
+	return result;
+}
+
+/*
+ * As in Oracle, privileges on a table are sufficient to use a partition with
+ * "table PARTITION (...)".  Get what to check on the table instead of the
+ * partition, or NULL if only privileges on the partition count.
+ *
+ * That is the case if the table doesn't let its users have all of the rows, or
+ * handles modifications in its own way, since none of this has any effect if
+ * the partition is accessed directly.  Also, this may be a view or a prepared
+ * statement, and the partition no longer belong to the table.
+ */
+RTEPermissionInfo *
+OraTablePermissionInfo(RTEPermissionInfo *perminfo)
+{
+	Oid			tableoid = perminfo->oratable;
+	RTEPermissionInfo *result;
+	HeapTuple	tuple;
+	bool		hasrules;
+
+	if (!OidIsValid(tableoid) ||
+		!get_rel_relispartition(perminfo->relid) ||
+		!list_member_oid(get_partition_ancestors(perminfo->relid), tableoid))
+		return NULL;
+
+	tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(tableoid));
+	if (!HeapTupleIsValid(tuple))
+		return NULL;
+	hasrules = ((Form_pg_class) GETSTRUCT(tuple))->relhasrules;
+	ReleaseSysCache(tuple);
+	if (hasrules ||
+		check_enable_rls(tableoid, perminfo->checkAsUser, true) == RLS_ENABLED)
+		return NULL;
+
+	result = makeNode(RTEPermissionInfo);
+	result->relid = tableoid;
+	result->inh = perminfo->inh;
+	result->requiredPerms = perminfo->requiredPerms;
+	result->checkAsUser = perminfo->checkAsUser;
+	result->selectedCols = map_columns_to_table(perminfo->selectedCols,
+												perminfo->relid, tableoid);
+	result->insertedCols = map_columns_to_table(perminfo->insertedCols,
+												perminfo->relid, tableoid);
+	result->updatedCols = map_columns_to_table(perminfo->updatedCols,
+											   perminfo->relid, tableoid);
+	return result;
 }
 
 /* ----------------------------------------------------------------

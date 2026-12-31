@@ -1507,6 +1507,9 @@ typedef struct RangeTblEntry
  * updatedCols is also used in some other places, for example, to determine
  * which triggers to fire and in FDWs to know which changed columns they need
  * to ship off.
+ *
+ * If the relation was given as "table PARTITION (...)" in Oracle mode,
+ * oratable is that table.  Permissions on it are sufficient, too.
  */
 typedef struct RTEPermissionInfo
 {
@@ -1519,6 +1522,7 @@ typedef struct RTEPermissionInfo
 	Bitmapset  *selectedCols;	/* columns needing SELECT permission */
 	Bitmapset  *insertedCols;	/* columns needing INSERT permission */
 	Bitmapset  *updatedCols;	/* columns needing UPDATE permission */
+	Oid			oratable;		/* table that has this partition, or 0 */
 } RTEPermissionInfo;
 
 /*

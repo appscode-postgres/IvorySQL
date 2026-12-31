@@ -26,6 +26,7 @@
 #include "catalog/pg_constraint.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
+#include "commands/ora_partition.h"
 #include "commands/view.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
@@ -257,6 +258,12 @@ setTargetTable(ParseState *pstate, RangeVar *relation,
 	 * markVarForSelectPriv and its callers.
 	 */
 	nsitem->p_perminfo->requiredPerms = requiredPerms;
+
+	if (relation->orapartition)
+	{
+		OraCheckPartitionTarget(relation->orapartition->tableoid, requiredPerms);
+		nsitem->p_perminfo->oratable = relation->orapartition->tableoid;
+	}
 
 	/*
 	 * If UPDATE/DELETE, add table to joinlist and namespace.
