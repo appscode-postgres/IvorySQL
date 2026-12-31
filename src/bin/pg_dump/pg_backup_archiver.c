@@ -2874,6 +2874,8 @@ ReadToc(ArchiveHandle *AH)
 			processStdStringsEntry(AH, te);
 		else if (strcmp(te->desc, "SEARCHPATH") == 0)
 			processSearchPathEntry(AH, te);
+		else if (strcmp(te->desc, "NLSFORMATS") == 0)
+			AH->public.nlsformats = pg_strdup(te->defn);
 	}
 }
 
@@ -3002,7 +3004,8 @@ _tocEntryRequired(TocEntry *te, teSection curSection, ArchiveHandle *AH)
 	/* These items are treated specially */
 	if (strcmp(te->desc, "ENCODING") == 0 ||
 		strcmp(te->desc, "STDSTRINGS") == 0 ||
-		strcmp(te->desc, "SEARCHPATH") == 0)
+		strcmp(te->desc, "SEARCHPATH") == 0 ||
+		strcmp(te->desc, "NLSFORMATS") == 0)
 		return REQ_SPECIAL;
 
 	if ((strcmp(te->desc, "STATISTICS DATA") == 0) ||
@@ -3473,8 +3476,9 @@ _doSetFixedOutputState(ArchiveHandle *AH)
 
 	ahprintf(AH, "SET ivorysql.enable_emptystring_to_NULL = off;\n");
 
-	/* The dump has datetime values in these formats */
-	ahprintf(AH, "%s;\n", SET_EXACT_NLS_FORMATS_SQL);
+	/* Select the dump-time formats of Oracle's datetime types */
+	if (AH->public.nlsformats)
+		ahprintf(AH, "%s", AH->public.nlsformats);
 
 	/*
 	 * In --transaction-size mode, we should always be in a transaction when
