@@ -2152,13 +2152,19 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 			 */
 			exception_handling_estate = estate;
 
-			*rc = exec_stmts(estate, exception->action);
-
 			/*
-			 * Restore exception_handling_estate after handler
-			 * execution.
+			 * Restore it after handler execution, even if the handler fails:
+			 * the function may be gone then.
 			 */
-			exception_handling_estate = save_exception_handling_estate;
+			PG_TRY();
+			{
+				*rc = exec_stmts(estate, exception->action);
+			}
+			PG_FINALLY();
+			{
+				exception_handling_estate = save_exception_handling_estate;
+			}
+			PG_END_TRY();
 
 			break;
 		}
@@ -2300,7 +2306,6 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 		ResourceOwner oldowner = CurrentResourceOwner;
 		ExprContext *old_eval_econtext = estate->eval_econtext;
 		ErrorData  *save_cur_error = estate->cur_error;
-		PLiSQL_execstate *save_exception_handling_estate = exception_handling_estate;
 		volatile bool bulk_error = false;
 		MemoryContext stmt_mcontext;
 
@@ -2428,7 +2433,6 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			 * these behind.
 			 */
 			estate->cur_error = save_cur_error;
-			exception_handling_estate = save_exception_handling_estate;
 			estate->forall_bulk = NULL;
 
 			/* If no handler matches, re-throw the error */
