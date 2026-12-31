@@ -273,3 +273,36 @@ CREATE PROCEDURE sys.raise_application_error(
 	keep_errors pg_catalog.bool DEFAULT false)
 AS 'MODULE_PATHNAME', 'ora_raise_application_error'
 LANGUAGE C SECURITY INVOKER;
+
+/*
+ * CONNECT BY queries often pass LEVEL, a NUMBER, to these functions, but
+ * NUMBER does not cast to INTEGER implicitly.  As with SUBSTR, take BINARY_DOUBLE:
+ * it is the preferred type of its category, so no call becomes ambiguous.
+ */
+CREATE FUNCTION sys.regexp_substr(pg_catalog.text, pg_catalog.text,
+								  pg_catalog.float8, pg_catalog.float8)
+RETURNS pg_catalog.text
+LANGUAGE SQL IMMUTABLE PARALLEL SAFE
+RETURN sys.regexp_substr($1, $2, pg_catalog.trunc($3)::pg_catalog.int4,
+						 pg_catalog.trunc($4)::pg_catalog.int4)::pg_catalog.text;
+
+CREATE FUNCTION sys.regexp_substr(pg_catalog.text, pg_catalog.text,
+								  pg_catalog.float8, pg_catalog.float8, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL IMMUTABLE PARALLEL SAFE
+RETURN sys.regexp_substr($1, $2, pg_catalog.trunc($3)::pg_catalog.int4,
+						 pg_catalog.trunc($4)::pg_catalog.int4, $5)::pg_catalog.text;
+
+CREATE FUNCTION sys.regexp_substr(pg_catalog.text, pg_catalog.text,
+								  pg_catalog.float8, pg_catalog.float8, pg_catalog.text,
+								  pg_catalog.float8)
+RETURNS pg_catalog.text
+LANGUAGE SQL IMMUTABLE PARALLEL SAFE
+RETURN sys.regexp_substr($1, $2, pg_catalog.trunc($3)::pg_catalog.int4,
+						 pg_catalog.trunc($4)::pg_catalog.int4, $5,
+						 pg_catalog.trunc($6)::pg_catalog.int4)::pg_catalog.text;
+
+CREATE FUNCTION sys.chr(pg_catalog.float8)
+RETURNS pg_catalog.text
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
+RETURN pg_catalog.chr(pg_catalog.trunc($1)::pg_catalog.int4);
