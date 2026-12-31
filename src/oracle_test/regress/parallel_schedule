@@ -216,3 +216,9 @@ test: alter_index create_index_online
 # ----------
 
 test: with_function
+
+# ----------
+# Synonyms, creates public ones and event triggers
+# ----------
+
+test: ora_synonym

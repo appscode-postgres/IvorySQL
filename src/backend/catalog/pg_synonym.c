@@ -418,6 +418,8 @@ RejectTypeSynonym(const List *names)
  *
  * Synonyms share their namespace with tables, views, sequences, routines,
  * packages and types, so refuse the name of a private synonym in the schema.
+ * That goes for PostgreSQL mode as well, for else a dump of the database could
+ * not be restored.
  *
  * The new object also takes precedence over synonyms elsewhere.  Plans and
  * functions that were built using such a synonym have to be made anew, so
@@ -445,7 +447,7 @@ SynonymCheckNewObject(const char *name, Oid namespaceId)
 		HeapTuple	tuple = &synonyms->members[i]->tuple;
 		Form_pg_synonym form = (Form_pg_synonym) GETSTRUCT(tuple);
 
-		if (form->synnamespace == namespaceId && compatible_db == ORA_PARSER)
+		if (form->synnamespace == namespaceId)
 			ereport(ERROR,
 					(errcode(ERRCODE_DUPLICATE_OBJECT),
 					 errmsg("name \"%s\" is already used by an existing object",
