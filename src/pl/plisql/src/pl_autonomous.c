@@ -171,6 +171,13 @@ plisql_mark_autonomous_transaction(PLiSQL_function *func, int location, void *yy
 				 errmsg("duplicate PRAGMA AUTONOMOUS_TRANSACTION"),
 				 plisql_scanner_errposition(location, yyscanner)));
 
+	if (func->fn_inline_trigger)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("PRAGMA AUTONOMOUS_TRANSACTION is not supported in a trigger"),
+				 errhint("Call a procedure with this pragma from the trigger."),
+				 plisql_scanner_errposition(location, yyscanner)));
+
 	/*
 	 * Don't check for dblink availability at procedure creation time.
 	 * Check it at execution time instead. This avoids crashes during

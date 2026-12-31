@@ -3363,13 +3363,16 @@ transformPLAssignStmt(ParseState *pstate, PLAssignStmt *stmt)
 	Node	   *target;
 	SelectStmtPassthrough passthru;
 	bool		save_resolve_unknowns;
+	char	   *name = NULL;
 
 	/*
 	 * First, construct a ColumnRef for the target variable.  If the target
 	 * has more than one dotted name, we have to pull the extra names out of
 	 * the indirection list.
 	 */
-	cref->fields = list_make1(makeString(stmt->name));
+	if (stmt->bindname != NULL && pstate->p_bindname_hook != NULL)
+		name = pstate->p_bindname_hook(pstate, stmt->bindname);
+	cref->fields = list_make1(makeString(name ? name : stmt->name));
 	cref->location = stmt->location;
 	if (nnames > 1)
 	{

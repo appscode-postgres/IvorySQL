@@ -50,6 +50,7 @@
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
 #include "commands/extension.h"
+#include "commands/ora_trigger.h"
 #include "commands/policy.h"
 #include "commands/publicationcmds.h"
 #include "commands/schemacmds.h"
@@ -185,6 +186,9 @@ AlterObjectRename_internal(Relation rel, Oid objectId, const char *new_name)
 	if (!HeapTupleIsValid(oldtup))
 		elog(ERROR, "cache lookup failed for object %u of catalog \"%s\"",
 			 objectId, RelationGetRelationName(rel));
+
+	if (classId == ProcedureRelationId)
+		CheckNotInlineTriggerFunction(objectId);
 
 	datum = heap_getattr(oldtup, Anum_name,
 						 RelationGetDescr(rel), &isnull);
@@ -597,6 +601,8 @@ ExecAlterObjectSchemaStmt(AlterObjectSchemaStmt *stmt,
 											 AccessExclusiveLock,
 											 false);
 				classId = address.classId;
+				if (classId == ProcedureRelationId)
+					CheckNotInlineTriggerFunction(address.objectId);
 				catalog = table_open(classId, RowExclusiveLock);
 				nspOid = LookupCreationNamespace(stmt->newschema);
 
@@ -935,6 +941,9 @@ ExecAlterOwnerStmt(AlterOwnerStmt *stmt)
 												 AccessExclusiveLock,
 												 false);
 				}
+
+				if (address.classId == ProcedureRelationId)
+					CheckNotInlineTriggerFunction(address.objectId);
 
 				AlterObjectOwner_internal(address.classId, address.objectId,
 										  newowner);

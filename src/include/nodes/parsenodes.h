@@ -2570,6 +2570,7 @@ typedef struct PLAssignStmt
 	NodeTag		type;
 
 	char	   *name;			/* initial column name */
+	char	   *bindname;		/* the same as written, if it was a :name */
 	List	   *indirection;	/* subscripts and field names, if any */
 	int			nnames;			/* number of names to use in ColumnRef */
 	SelectStmt *val;			/* the PL/pgSQL expression to assign */
@@ -3418,7 +3419,37 @@ typedef struct CreateTrigStmt
 	bool		deferrable;		/* [NOT] DEFERRABLE */
 	bool		initdeferred;	/* INITIALLY {DEFERRED|IMMEDIATE} */
 	RangeVar   *constrrel;		/* opposite relation, if RI trigger */
+	/* The remaining fields are only used for Oracle triggers with a body */
+	char	   *trigschema;		/* schema given with the name, or NULL */
+	char	   *body;			/* PL/iSQL block, or NULL if funcname is used */
+	bool		disabled;		/* DISABLE was given */
+	ParseLoc	body_location;	/* start of body, or -1 if unknown */
 } CreateTrigStmt;
+
+/* ----------------------
+ *		Oracle ALTER TRIGGER and DROP TRIGGER without a table name
+ *
+ * The table is looked up from the trigger name, and then the command is
+ * executed like the equivalent one that names the table.
+ * ----------------------
+ */
+typedef enum OraTrigAction
+{
+	ORA_TRIG_ENABLE,
+	ORA_TRIG_DISABLE,
+	ORA_TRIG_RENAME,
+	ORA_TRIG_DROP
+} OraTrigAction;
+
+typedef struct OraTrigStmt
+{
+	NodeTag		type;
+	OraTrigAction action;
+	List	   *trigname;		/* possibly schema-qualified name */
+	char	   *newname;		/* for ORA_TRIG_RENAME */
+	bool		missing_ok;		/* for ORA_TRIG_DROP: IF EXISTS */
+	DropBehavior behavior;		/* for ORA_TRIG_DROP: RESTRICT or CASCADE */
+} OraTrigStmt;
 
 /* ----------------------
  *		Create EVENT TRIGGER Statement

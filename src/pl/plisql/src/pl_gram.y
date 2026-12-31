@@ -4828,6 +4828,14 @@ make_return_stmt(int location, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yysc
 					 parser_errposition(*yyllocp)));
 		new->retvarno = constructor_self_varno;
 	}
+	else if (plisql_curr_compile->fn_inline_trigger)
+	{
+		if (yylex(yylvalp, yyllocp, yyscanner) != ';')
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("RETURN cannot have a parameter in a trigger"),
+					 parser_errposition(*yyllocp)));
+	}
 	else if (plisql_curr_compile->fn_retset)
 	{
 		if (yylex(yylvalp, yyllocp, yyscanner) != ';')
@@ -5056,6 +5064,12 @@ check_assignable(PLiSQL_datum *datum, int location, yyscan_t yyscanner)
 						 errmsg("variable \"%s\" is declared CONSTANT",
 								((PLiSQL_variable *) datum)->refname),
 						 parser_errposition(location)));
+			if (plisql_is_trigger_predicate(datum))
+				ereport(ERROR,
+						(errcode(ERRCODE_ERROR_IN_ASSIGNMENT),
+						 errmsg("expression \"%s\" cannot be used as an assignment target",
+								((PLiSQL_variable *) datum)->refname),
+						 parser_errposition(location)));
 
 			if (datum->dtype == PLISQL_DTYPE_VAR)
 			{
@@ -5079,6 +5093,10 @@ check_assignable(PLiSQL_datum *datum, int location, yyscan_t yyscanner)
 							(errcode(ERRCODE_PLPGSQL_ERROR),
 							 errmsg("expression \"%s\" cannot be used as an assignment target",
 									rec->refname)));
+				if (plisql_trigger_rec_is_readonly(rec))
+					ereport(ERROR,
+							(plisql_trigger_rec_errmsg(rec),
+							 parser_errposition(location)));
 			}
 
 			break;

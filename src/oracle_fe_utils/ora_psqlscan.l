@@ -1150,7 +1150,11 @@ other			.
 						if (cur_state->init_idents_count < sizeof(cur_state->init_idents))
 							cur_state->init_idents[cur_state->init_idents_count] = pg_tolower((unsigned char) yytext[0]);
 					}
-					
+					/* TRIGGER is 'g', because 't' is TYPE */
+					else if (pg_strcasecmp(yytext, "trigger") == 0 &&
+							 cur_state->init_idents_count < sizeof(cur_state->init_idents))
+						cur_state->init_idents[cur_state->init_idents_count] = 'g';
+
 					/*
 					 * If the previous token was END (expect_end_symbol ==
 					 * SEMICOLON) and this identifier is a control-flow
@@ -1205,7 +1209,21 @@ other			.
 						 /* EXPLAIN WITH FUNCTION/PROCEDURE */
 						 (cur_state->init_idents[0] == 'e' &&
 						  cur_state->init_idents[1] == 'w' &&
-						  (cur_state->init_idents[2] == 'f' || cur_state->init_idents[2] == 'p'))) &&
+						  (cur_state->init_idents[2] == 'f' || cur_state->init_idents[2] == 'p')) ||
+						 /*
+						  * CREATE TRIGGER, but only once its PL/iSQL body
+						  * starts: the form with EXECUTE FUNCTION has none
+						  * and ends with a semicolon.
+						  */
+						 (cur_state->init_idents[0] == 'c' &&
+						  (cur_state->init_idents[1] == 'g' ||
+						   (cur_state->init_idents[1] == 'o' &&
+							cur_state->init_idents[2] == 'r' &&
+							cur_state->init_idents[3] == 'g')) &&
+						  (cur_state->cancel_semicolon_terminator ||
+						   pg_strcasecmp(yytext, "declare") == 0 ||
+						   pg_strcasecmp(yytext, "begin") == 0 ||
+						   pg_strcasecmp(yytext, "compound") == 0))) &&
 						cur_state->paren_depth == 0)
 					{
 						/*

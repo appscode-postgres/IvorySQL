@@ -314,6 +314,7 @@ static bool oracleJoinOpExists(const Node *expr);
 		CreateSchemaStmt CreateSeqStmt CreateStmt CreateStatsStmt CreateTableSpaceStmt
 		CreateFdwStmt CreateForeignServerStmt CreateForeignTableStmt
 		CreateAssertionStmt CreateTransformStmt CreateTrigStmt CreateEventTrigStmt
+		OraTrigStmt
 		CreatePropGraphStmt AlterPropGraphStmt
 		CreateUserStmt CreateUserMappingStmt CreateRoleStmt CreatePolicyStmt
 		CreatedbStmt DeclareCursorStmt DefineStmt DeleteStmt DiscardStmt DoStmt
@@ -400,12 +401,17 @@ static bool oracleJoinOpExists(const Node *expr);
 
 %type <chr>		am_type
 
-%type <boolean> TriggerForSpec TriggerForType
+%type <ival>	TriggerForSpec
+%type <boolean> TriggerForType
 %type <ival>	TriggerActionTime
+%type <node>	TriggerAction
+%type <boolean>	TriggerBodyStart
+%type <str>		opt_trigger_end_name
+%type <defelt>	TriggerOption
 %type <list>	TriggerEvents TriggerOneEvent
 %type <node>	TriggerFuncArg
 %type <node>	TriggerWhen
-%type <str>		TransitionRelName
+%type <str>		TransitionRelName TriggerRowAlias
 %type <boolean>	TransitionRowOrTable TransitionOldOrNew
 %type <node>	TriggerTransition
 
@@ -480,7 +486,7 @@ static bool oracleJoinOpExists(const Node *expr);
 				create_generic_options alter_generic_options
 				relation_expr_list dostmt_opt_list
 				transform_element_list transform_type_list
-				TriggerTransitions TriggerReferencing
+				TriggerTransitions TriggerReferencing TriggerOptions
 				vacuum_relation_list opt_vacuum_relation_list
 				drop_option_list pub_obj_list pub_all_obj_type_list
 				pub_except_obj_list opt_pub_except_clause
@@ -623,7 +629,8 @@ static bool oracleJoinOpExists(const Node *expr);
 %type <str>		ColId ColLabel BareColLabel
 %type <str>		NonReservedWord NonReservedWord_or_Sconst
 %type <str>		var_name type_function_name param_name
-%type <str>		createdb_opt_name plassign_target
+%type <str>		createdb_opt_name
+%type <list>	plassign_target
 %type <node>	var_value zone_value
 %type <rolespec> auth_ident RoleSpec opt_granted_by
 %type <publicationobjectspec> PublicationObjSpec
@@ -1283,6 +1290,7 @@ stmt:
 			| CreateTableSpaceStmt
 			| CreateTransformStmt
 			| CreateTrigStmt
+			| OraTrigStmt
 			| CreateEventTrigStmt
 			| CreateRoleStmt
 			| CreateUserStmt
@@ -7313,27 +7321,81 @@ am_type:
  *****************************************************************************/
 
 CreateTrigStmt:
-			CREATE opt_or_replace TRIGGER name TriggerActionTime TriggerEvents ON
-			qualified_name TriggerReferencing TriggerForSpec TriggerWhen
-			EXECUTE FUNCTION_or_PROCEDURE func_name '(' TriggerFuncArgs ')'
+			CREATE opt_or_replace opt_ora_editioned TRIGGER any_name
+			TriggerActionTime TriggerEvents ON
+			qualified_name TriggerReferencing TriggerForSpec TriggerOptions
+			TriggerWhen TriggerAction
 				{
-					CreateTrigStmt *n = makeNode(CreateTrigStmt);
+					/* TriggerAction filled in the function or the body */
+					CreateTrigStmt *n = (CreateTrigStmt *) $14;
+					char	   *end_name = n->trigname;
 
 					n->replace = $2;
 					n->isconstraint = false;
-					n->trigname = $4;
-					n->relation = $8;
-					n->funcname = $14;
-					n->args = $16;
-					n->row = $10;
-					n->timing = $5;
-					n->events = intVal(linitial($6));
-					n->columns = (List *) lsecond($6);
-					n->whenClause = $11;
-					n->transitionRels = $9;
+					n->relation = $9;
+					n->row = ($11 == TRIGGER_TYPE_ROW);
+					n->timing = $6;
+					n->events = intVal(linitial($7));
+					n->columns = (List *) lsecond($7);
+					n->whenClause = $13;
+					n->transitionRels = $10;
 					n->deferrable = false;
 					n->initdeferred = false;
 					n->constrrel = NULL;
+
+					switch (list_length($5))
+					{
+						case 1:
+							n->trigname = strVal(linitial($5));
+							break;
+						case 2:
+							n->trigschema = strVal(linitial($5));
+							n->trigname = strVal(lsecond($5));
+							break;
+						default:
+							ereport(ERROR,
+									(errcode(ERRCODE_SYNTAX_ERROR),
+									 errmsg("improper qualified name (too many dotted names): %s",
+											NameListToString($5)),
+									 parser_errposition(@5)));
+					}
+
+					if (n->body == NULL)
+					{
+						if (n->trigschema != NULL)
+							ereport(ERROR,
+									(errcode(ERRCODE_SYNTAX_ERROR),
+									 errmsg("the name of a trigger that uses EXECUTE FUNCTION cannot be schema-qualified"),
+									 parser_errposition(@5)));
+						if ($12 != NIL)
+							ereport(ERROR,
+									(errcode(ERRCODE_SYNTAX_ERROR),
+									 errmsg("ENABLE and DISABLE are only allowed for a trigger with a PL/iSQL body"),
+									 parser_errposition(@12)));
+					}
+					else
+					{
+						/* The name after the last END is optional. */
+						if (end_name != NULL &&
+							strcmp(end_name, n->trigname) != 0)
+							ereport(ERROR,
+									(errcode(ERRCODE_SYNTAX_ERROR),
+									 errmsg("END identifier \"%s\" must match trigger name \"%s\"",
+											end_name, n->trigname),
+									 parser_errposition(@14)));
+
+						if (list_length($12) > 1)
+							ereport(ERROR,
+									(errcode(ERRCODE_SYNTAX_ERROR),
+									 errmsg("conflicting or redundant options"),
+									 parser_errposition(@12)));
+						if ($12 != NIL)
+							n->disabled = !defGetBoolean(linitial($12));
+
+						/* INSTEAD OF triggers are always row triggers. */
+						if (n->timing == TRIGGER_TYPE_INSTEAD && $11 == 0)
+							n->row = true;
+					}
 					$$ = (Node *) n;
 				}
 		  | CREATE opt_or_replace CONSTRAINT TRIGGER name AFTER TriggerEvents ON
@@ -7391,6 +7453,106 @@ TriggerActionTime:
 			BEFORE								{ $$ = TRIGGER_TYPE_BEFORE; }
 			| AFTER								{ $$ = TRIGGER_TYPE_AFTER; }
 			| INSTEAD OF						{ $$ = TRIGGER_TYPE_INSTEAD; }
+			| FOR
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("compound triggers are not supported"),
+							 errhint("Create one trigger for each timing point."),
+							 parser_errposition(@1)));
+					$$ = 0;		/* keep compiler quiet */
+				}
+		;
+
+/*
+ * What the trigger does: call a function, or run an Oracle-style PL/iSQL body.
+ */
+TriggerAction:
+			EXECUTE FUNCTION_or_PROCEDURE func_name '(' TriggerFuncArgs ')'
+				{
+					CreateTrigStmt *n = makeNode(CreateTrigStmt);
+
+					n->funcname = $3;
+					n->args = $5;
+					n->body_location = -1;
+					$$ = (Node *) n;
+				}
+			| TriggerBodyStart Sconst opt_trigger_end_name
+				{
+					CreateTrigStmt *n = makeNode(CreateTrigStmt);
+
+					n->body = $2;
+					n->body_location = @1;
+					/* the caller compares this with the trigger's name */
+					n->trigname = $3;
+					$$ = (Node *) n;
+				}
+			| CALL
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("CALL as the body of a trigger is not supported"),
+							 errhint("Use BEGIN ... END with the procedure call in it."),
+							 parser_errposition(@1)));
+					$$ = NULL;	/* keep compiler quiet */
+				}
+		;
+
+/* The Oracle lexer returns everything up to the last END as one Sconst. */
+TriggerBodyStart:
+			BEGIN_P
+				{
+					set_oracle_plsql_body(yyscanner, OraBody_TRIGGER);
+					set_oracle_plsql_bodystart(yyscanner, @1, 1);
+					$$ = true;
+				}
+			| DECLARE
+				{
+					set_oracle_plsql_body(yyscanner, OraBody_TRIGGER);
+					set_oracle_plsql_bodystart(yyscanner, @1, 0);
+					$$ = true;
+				}
+			| LESS_LESS any_identifier GREATER_GREATER
+				{
+					set_oracle_plsql_body(yyscanner, OraBody_TRIGGER);
+					set_oracle_plsql_bodystart(yyscanner, @1, 0);
+					$$ = true;
+				}
+		;
+
+opt_trigger_end_name:
+			ColId								{ $$ = $1; }
+			| /*EMPTY*/							{ $$ = NULL; }
+		;
+
+TriggerOptions:
+			TriggerOptions TriggerOption		{ $$ = lappend($1, $2); }
+			| /*EMPTY*/							{ $$ = NIL; }
+		;
+
+TriggerOption:
+			ENABLE_P
+				{ $$ = makeDefElem("enable", (Node *) makeBoolean(true), @1); }
+			| DISABLE_P
+				{ $$ = makeDefElem("enable", (Node *) makeBoolean(false), @1); }
+			| IDENT any_name_list
+				{
+					/* FOLLOWS and PRECEDES are not keywords */
+					if (strcmp($1, "follows") == 0 ||
+						strcmp($1, "precedes") == 0)
+						ereport(ERROR,
+								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+								 errmsg("the %s clause of CREATE TRIGGER is not supported",
+										asc_toupper($1, strlen($1))),
+								 errhint("Triggers of the same kind fire in alphabetical order of their names."),
+								 parser_errposition(@1)));
+					else
+						ereport(ERROR,
+								(errcode(ERRCODE_SYNTAX_ERROR),
+								 errmsg("syntax error at or near \"%s\"", $1),
+								 parser_errposition(@1)));
+					$$ = NULL;	/* keep compiler quiet */
+				}
 		;
 
 TriggerEvents:
@@ -7428,6 +7590,28 @@ TriggerOneEvent:
 				{ $$ = list_make2(makeInteger(TRIGGER_TYPE_UPDATE), $3); }
 			| TRUNCATE
 				{ $$ = list_make2(makeInteger(TRIGGER_TYPE_TRUNCATE), NIL); }
+			| TriggerSystemEvent
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("triggers on DDL or database events are not supported in Oracle syntax"),
+							 errhint("Use CREATE EVENT TRIGGER instead."),
+							 parser_errposition(@1)));
+					$$ = NIL;	/* keep compiler quiet */
+				}
+		;
+
+/* Oracle's DDL events; the names of database events are plain identifiers */
+TriggerSystemEvent:
+			IDENT
+			| ALTER
+			| ANALYZE
+			| COMMENT
+			| CREATE
+			| DROP
+			| GRANT
+			| RENAME
+			| REVOKE
 		;
 
 TriggerReferencing:
@@ -7450,6 +7634,32 @@ TriggerTransition:
 					n->isTable = $2;
 					$$ = (Node *) n;
 				}
+			| TransitionOldOrNew AS TransitionRelName
+				{
+					/* Oracle: names of the OLD and NEW pseudorecords */
+					TriggerTransition *n = makeNode(TriggerTransition);
+
+					n->name = $3;
+					n->isNew = $1;
+					n->isTable = false;
+					$$ = (Node *) n;
+				}
+			| TransitionOldOrNew TriggerRowAlias
+				{
+					TriggerTransition *n = makeNode(TriggerTransition);
+
+					n->name = $2;
+					n->isNew = $1;
+					n->isTable = false;
+					$$ = (Node *) n;
+				}
+		;
+
+/* Without AS, only words that cannot be taken for ROW or TABLE */
+TriggerRowAlias:
+			IDENT									{ $$ = $1; }
+			| NEW									{ $$ = pstrdup($1); }
+			| OLD									{ $$ = pstrdup($1); }
 		;
 
 TransitionOldOrNew:
@@ -7477,7 +7687,7 @@ TransitionRelName:
 TriggerForSpec:
 			FOR TriggerForOptEach TriggerForType
 				{
-					$$ = $3;
+					$$ = $3 ? TRIGGER_TYPE_ROW : -1;
 				}
 			| /* EMPTY */
 				{
@@ -7485,7 +7695,7 @@ TriggerForSpec:
 					 * If ROW/STATEMENT not specified, default to
 					 * STATEMENT, per SQL
 					 */
-					$$ = false;
+					$$ = 0;
 				}
 		;
 
@@ -7569,6 +7779,62 @@ ConstraintAttributeElem:
 			| NO INHERIT					{ $$ = CAS_NO_INHERIT; }
 			| NOT ENFORCED					{ $$ = CAS_NOT_ENFORCED; }
 			| ENFORCED						{ $$ = CAS_ENFORCED; }
+		;
+
+
+/*****************************************************************************
+ *
+ *		QUERIES (Oracle syntax, without the table):
+ *				ALTER TRIGGER name { ENABLE | DISABLE | RENAME TO name }
+ *				DROP TRIGGER [ IF EXISTS ] name [ CASCADE | RESTRICT ]
+ *
+ *****************************************************************************/
+
+OraTrigStmt:
+			ALTER TRIGGER any_name ENABLE_P
+				{
+					OraTrigStmt *n = makeNode(OraTrigStmt);
+
+					n->action = ORA_TRIG_ENABLE;
+					n->trigname = $3;
+					$$ = (Node *) n;
+				}
+			| ALTER TRIGGER any_name DISABLE_P
+				{
+					OraTrigStmt *n = makeNode(OraTrigStmt);
+
+					n->action = ORA_TRIG_DISABLE;
+					n->trigname = $3;
+					$$ = (Node *) n;
+				}
+			| ALTER TRIGGER any_name RENAME TO name
+				{
+					OraTrigStmt *n = makeNode(OraTrigStmt);
+
+					n->action = ORA_TRIG_RENAME;
+					n->trigname = $3;
+					n->newname = $6;
+					$$ = (Node *) n;
+				}
+			| DROP TRIGGER any_name opt_drop_behavior
+				{
+					OraTrigStmt *n = makeNode(OraTrigStmt);
+
+					n->action = ORA_TRIG_DROP;
+					n->trigname = $3;
+					n->behavior = $4;
+					$$ = (Node *) n;
+				}
+			| DROP TRIGGER IF_P EXISTS any_name opt_drop_behavior
+				{
+					OraTrigStmt *n = makeNode(OraTrigStmt);
+
+					n->action = ORA_TRIG_DROP;
+					n->trigname = $5;
+					n->missing_ok = true;
+					n->behavior = $6;
+					$$ = (Node *) n;
+				}
 		;
 
 
@@ -8425,6 +8691,28 @@ DropStmt:	DROP object_type_any_name IF_P EXISTS any_name_list opt_drop_behavior
 					n->concurrent = false;
 					$$ = (Node *) n;
 				}
+			| DROP TRIGGER name ON any_name opt_drop_behavior
+				{
+					DropStmt *n = makeNode(DropStmt);
+
+					n->removeType = OBJECT_TRIGGER;
+					n->objects = list_make1(lappend($5, makeString($3)));
+					n->behavior = $6;
+					n->missing_ok = false;
+					n->concurrent = false;
+					$$ = (Node *) n;
+				}
+			| DROP TRIGGER IF_P EXISTS name ON any_name opt_drop_behavior
+				{
+					DropStmt *n = makeNode(DropStmt);
+
+					n->removeType = OBJECT_TRIGGER;
+					n->objects = list_make1(lappend($7, makeString($5)));
+					n->behavior = $8;
+					n->missing_ok = true;
+					n->concurrent = false;
+					$$ = (Node *) n;
+				}
 			| DROP TYPE_P type_name_list opt_drop_behavior
 				{
 					DropStmt *n = makeNode(DropStmt);
@@ -8540,7 +8828,7 @@ drop_type_name:
 object_type_name_on_any_name:
 			POLICY									{ $$ = OBJECT_POLICY; }
 			| RULE									{ $$ = OBJECT_RULE; }
-			| TRIGGER								{ $$ = OBJECT_TRIGGER; }
+			/* triggers are listed separately, for DROP TRIGGER without ON */
 		;
 
 any_name_list:
@@ -8717,6 +9005,15 @@ CommentStmt:
 					CommentStmt *n = makeNode(CommentStmt);
 
 					n->objtype = $3;
+					n->object = (Node *) lappend($6, makeString($4));
+					n->comment = $8;
+					$$ = (Node *) n;
+				}
+			| COMMENT ON TRIGGER name ON any_name IS comment_text
+				{
+					CommentStmt *n = makeNode(CommentStmt);
+
+					n->objtype = OBJECT_TRIGGER;
 					n->object = (Node *) lappend($6, makeString($4));
 					n->comment = $8;
 					$$ = (Node *) n;
@@ -22693,7 +22990,9 @@ PLAssignStmt: plassign_target opt_indirection plassign_equals PLpgSQL_Expr
 				{
 					PLAssignStmt *n = makeNode(PLAssignStmt);
 
-					n->name = $1;
+					n->name = strVal(linitial($1));
+					if (list_length($1) > 1)
+						n->bindname = strVal(lsecond($1));
 					n->indirection = check_indirection($2, yyscanner);
 					/* nnames will be filled by calling production */
 					n->val = (SelectStmt *) $4;
@@ -22702,14 +23001,18 @@ PLAssignStmt: plassign_target opt_indirection plassign_equals PLpgSQL_Expr
 				}
 		;
 
-plassign_target: ColId				{ $$ = $1; }
-			| PARAM			{ $$ = psprintf("$%d", $1); }
+/* The name to look up; for an ORAPARAM, followed by the name as written */
+plassign_target: ColId				{ $$ = list_make1(makeString($1)); }
+			| PARAM			{ $$ = list_make1(makeString(psprintf("$%d", $1))); }
 			| ORAPARAM
 				{
+					char	   *name;
+
 					if (get_bindByName())
-						$$ = psprintf("%s", $1);
+						name = pstrdup($1);
 					else
-						$$ = psprintf("$%d", calculate_oraparamnumber($1));
+						name = psprintf("$%d", calculate_oraparamnumber($1));
+					$$ = list_make2(makeString(name), makeString($1));
 				}
 		;
 

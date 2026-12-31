@@ -50,6 +50,7 @@
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
 #include "commands/extension.h"
+#include "commands/ora_trigger.h"
 #include "commands/proclang.h"
 #include "commands/packagecmds.h"
 #include "executor/executor.h"
@@ -2272,6 +2273,8 @@ AlterFunction(ParseState *pstate, AlterFunctionStmt *stmt)
 				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
 				 errmsg("\"%s\" is an aggregate function",
 						NameListToString(stmt->func->objname))));
+
+	CheckNotInlineTriggerFunction(funcOid);
 
 	is_procedure = (procForm->prokind == PROKIND_PROCEDURE);
 

@@ -594,6 +594,11 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	int			oraparam_cur_level = -1;
 	volatile List *save_with_func_entries = NIL;
 	volatile EState *save_with_func_estate = NULL;
+	int			save_nestlevel = -1;
+
+	/* The body of an Oracle-style trigger is compiled and run in its own way */
+	if (CALLED_AS_TRIGGER(fcinfo))
+		save_nestlevel = plisql_begin_inline_trigger(fcinfo->flinfo->fn_oid);
 
 	nonatomic = fcinfo->context &&
 		IsA(fcinfo->context, CallContext) &&
@@ -715,6 +720,10 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	 */
 	if ((rc = SPI_finish()) != SPI_OK_FINISH)
 		elog(ERROR, "SPI_finish failed: %s", SPI_result_code_string(rc));
+
+	/* If an error occurs, (sub)transaction abort undoes this instead. */
+	if (save_nestlevel > 0)
+		AtEOXact_GUC(true, save_nestlevel);
 
 	return retval;
 }
@@ -1071,6 +1080,7 @@ plisql_validator(PG_FUNCTION_ARGS)
 		LOCAL_FCINFO(fake_fcinfo, 0);
 		FmgrInfo	flinfo;
 		int			rc;
+		int			save_nestlevel = -1;
 		TriggerData trigdata;
 		EventTriggerData etrigdata;
 
@@ -1094,6 +1104,7 @@ plisql_validator(PG_FUNCTION_ARGS)
 			MemSet(&trigdata, 0, sizeof(trigdata));
 			trigdata.type = T_TriggerData;
 			fake_fcinfo->context = (Node *) &trigdata;
+			save_nestlevel = plisql_begin_inline_trigger(funcoid);
 		}
 		else if (is_event_trigger)
 		{
@@ -1126,6 +1137,9 @@ plisql_validator(PG_FUNCTION_ARGS)
 		 */
 		if ((rc = SPI_finish()) != SPI_OK_FINISH)
 			elog(ERROR, "SPI_finish failed: %s", SPI_result_code_string(rc));
+
+		if (save_nestlevel > 0)
+			AtEOXact_GUC(true, save_nestlevel);
 	}
 
 	ReleaseSysCache(tuple);

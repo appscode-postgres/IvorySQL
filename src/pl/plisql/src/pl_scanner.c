@@ -216,7 +216,30 @@ plisql_yylex(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 		TokenAuxData aux2;
 
 		paramname = aux1.lval.str;
-		if (tok1 == ORAPARAM)
+		if (tok1 == ORAPARAM && plisql_curr_compile->trigrefs != NULL)
+		{
+			char	   *colname = NULL;
+
+			/* In an Oracle-style trigger, this must be a column of a row. */
+			tok2 = internal_yylex(&aux2, yyscanner);
+			if (tok2 == '.')
+			{
+				TokenAuxData aux3;
+				int			tok3 = internal_yylex(&aux3, yyscanner);
+
+				if (tok3 == IDENT)
+					colname = aux3.lval.str;
+				push_back_token(tok3, &aux3, yyscanner);
+			}
+			push_back_token(tok2, &aux2, yyscanner);
+
+			paramname = pstrdup(plisql_check_trigger_bind(plisql_curr_compile,
+														  aux1.lval.str,
+														  colname, aux1.lloc,
+														  yyscanner));
+			aux1.lval.str = paramname;
+		}
+		else if (tok1 == ORAPARAM)
 		{
 			int			num;
 
@@ -482,7 +505,7 @@ internal_yylex(TokenAuxData *auxdata, yyscan_t yyscanner)
 			auxdata->lval.str = pstrdup(yytext);
 			set_haspgparam(true);
 		}
-		else if (token == ORAPARAM)
+		else if (token == ORAPARAM && plisql_curr_compile->trigrefs == NULL)
 		{
 			calculate_oraparamnumber(auxdata->lval.str);
 		}

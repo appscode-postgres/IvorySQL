@@ -31,6 +31,7 @@
 #include "catalog/pg_proc.h"
 #include "catalog/pg_trigger.h"
 #include "catalog/pg_type.h"
+#include "commands/ora_trigger.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
 #include "executor/instrument.h"
@@ -209,6 +210,7 @@ CreateTriggerFiringOn(const CreateTrigStmt *stmt, const char *queryString,
 	Oid			existing_constraint_oid = InvalidOid;
 	bool		existing_isInternal = false;
 	bool		existing_isClone = false;
+	Oid			existing_funcoid = InvalidOid;
 
 	if (OidIsValid(relOid))
 		rel = table_open(relOid, ShareRowExclusiveLock);
@@ -692,7 +694,10 @@ CreateTriggerFiringOn(const CreateTrigStmt *stmt, const char *queryString,
 	 * Find and validate the trigger function.
 	 */
 	if (!OidIsValid(funcoid))
+	{
 		funcoid = LookupFuncName(stmt->funcname, 0, NULL, false);
+		CheckNotInlineTriggerFunction(funcoid);
+	}
 	if (!isInternal)
 	{
 		aclresult = object_aclcheck(ProcedureRelationId, funcoid, GetUserId(), ACL_EXECUTE);
@@ -743,6 +748,7 @@ CreateTriggerFiringOn(const CreateTrigStmt *stmt, const char *queryString,
 			existing_constraint_oid = oldtrigger->tgconstraint;
 			existing_isInternal = oldtrigger->tgisinternal;
 			existing_isClone = OidIsValid(oldtrigger->tgparentid);
+			existing_funcoid = oldtrigger->tgfoid;
 			trigger_exists = true;
 			/* copy the tuple to use in CatalogTupleUpdate() */
 			tuple = heap_copytuple(tuple);
@@ -1203,6 +1209,10 @@ CreateTriggerFiringOn(const CreateTrigStmt *stmt, const char *queryString,
 		MemoryContextDelete(perChildCxt);
 	}
 
+	/* The old function goes away if it only held the body of this trigger. */
+	if (trigger_exists && !in_partition && existing_funcoid != funcoid)
+		DropReplacedInlineTriggerFunction(existing_funcoid, trigoid);
+
 	/* Keep lock on target rel until end of xact */
 	table_close(rel, NoLock);
 
@@ -1645,6 +1655,9 @@ renametrig_internal(Relation tgrel, Relation targetrel, HeapTuple trigtup,
 	 * (Ideally this should happen automatically...)
 	 */
 	CacheInvalidateRelcache(targetrel);
+
+	/* The function with the body of a trigger is named after the trigger. */
+	RenameInlineTriggerFunction(tgform->tgfoid, tgform->oid, newname);
 }
 
 /*
@@ -3252,6 +3265,7 @@ ExecIRUpdateTriggers(EState *estate, ResultRelInfo *relinfo,
 		LocTriggerData.tg_trigtuple = trigtuple;
 		LocTriggerData.tg_newslot = newslot;
 		LocTriggerData.tg_newtuple = oldtuple = newtuple;
+		LocTriggerData.tg_updatedcols = ExecGetAllUpdatedCols(relinfo, estate);
 
 		LocTriggerData.tg_trigger = trigger;
 		newtuple = ExecCallTriggerFunc(&LocTriggerData,
@@ -3570,8 +3584,17 @@ TriggerEnabled(EState *estate, ResultRelInfo *relinfo,
 
 		/*
 		 * Finally evaluate the expression, making the old and/or new tuples
-		 * available as INNER_VAR/OUTER_VAR respectively.
+		 * available as INNER_VAR/OUTER_VAR respectively.  The WHEN clause of
+		 * an Oracle-style trigger may use the tuple that this event does not
+		 * have; it is all null then.
 		 */
+		if (TRIGGER_FIRED_FOR_ROW(event))
+		{
+			if (oldslot == NULL)
+				oldslot = ExecGetAllNullSlot(estate, relinfo);
+			if (newslot == NULL)
+				newslot = ExecGetAllNullSlot(estate, relinfo);
+		}
 		econtext->ecxt_innertuple = oldslot;
 		econtext->ecxt_outertuple = newslot;
 		if (!ExecQual(*predicate, econtext))

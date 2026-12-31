@@ -626,7 +626,8 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 	}
 
 	if ((yyextra->body_style == OraBody_FUNC && cur_token != SCONST) ||
-		(yyextra->body_style == OraBody_ANONYMOUS_BLOCK))
+		(yyextra->body_style == OraBody_ANONYMOUS_BLOCK) ||
+		(yyextra->body_style == OraBody_TRIGGER))
 	{
 		int beginpos = yyextra->body_start;
 		int blocklevel = yyextra->body_level;
@@ -722,6 +723,33 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 			}
 
 			cur_token = internal_yylex(yyscanner, llocp, &aux1);
+		}
+
+		if (yyextra->body_style == OraBody_TRIGGER)
+		{
+			int			endpos = aux1.lloc;
+
+			/*
+			 * The body of a trigger ends with its last END.  Leave the name
+			 * that may follow to the grammar: it is not part of the stored
+			 * body, because the trigger can be renamed.
+			 */
+			while (endpos > beginpos &&
+				   scanner_isspace(yyextra->core_yy_extra.scanbuf[endpos - 1]))
+				endpos--;
+
+			push_back_token(yyscanner, cur_token, &aux1);
+			yyextra->lookahead_end = yyextra->core_yy_extra.scanbuf +
+				aux1.lloc;
+			yyextra->lookahead_hold_char = *(yyextra->lookahead_end);
+			*(yyextra->lookahead_end) = '\0';
+
+			lvalp->core_yystype.str =
+				pnstrdup(yyextra->core_yy_extra.scanbuf + beginpos,
+						 endpos - beginpos);
+			*llocp = beginpos;
+			set_oracle_plsql_body(yyscanner, OraBody_UNKOWN);
+			return SCONST;
 		}
 
 		if ((cur_token == ';' && blocklevel == 0 &&

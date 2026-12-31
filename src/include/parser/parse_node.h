@@ -100,6 +100,11 @@ typedef Node *(*CoerceParamHook) (ParseState *pstate, Param *param,
 								  Oid targetTypeId, int32 targetTypeMod,
 								  int location);
 
+/* returns the name to use in a ColumnRef for a bind variable, or NULL */
+typedef char *(*ParseBindNameHook) (ParseState *pstate, const char *bindname);
+/* returns the replacement of a function call, or NULL to transform it */
+typedef Node *(*PreParseFuncCallHook) (ParseState *pstate, FuncCall *fn);
+
 typedef int (*ParseSubprocFuncHook) (ParseState *pstate, List *funcname,
 				List **fargs, /* return value */
 				List *fargnames,
@@ -286,11 +291,14 @@ struct ParseState
 	ParseParamRefHook p_paramref_hook;
 	CoerceParamHook p_coerce_param_hook;
 	ParseSubprocFuncHook p_subprocfunc_hook;
+	ParseBindNameHook p_bindname_hook;
+	PreParseFuncCallHook p_pre_funccall_hook;
 	void	   *p_ref_hook_state;	/* common passthrough link for above */
 	uint16	    merge_on_attr_size;
 	uint8 	   *merge_on_attrno;
 	bool 		p_isVarParamState;
 	bool		do_from_call;
+	bool		p_user_is_session_user; /* USER means SESSION_USER */
 	void	   *p_orajoin_state;	/* OraJoinState * while probing an Oracle (+)
 									 * predicate, else NULL */
 };

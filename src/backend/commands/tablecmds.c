@@ -64,6 +64,7 @@
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
 #include "commands/extension.h"
+#include "commands/ora_trigger.h"
 #include "commands/repack.h"
 #include "commands/sequence.h"
 #include "commands/tablecmds.h"
@@ -5538,8 +5539,10 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 		case AT_DisableTrig:	/* DISABLE TRIGGER variants */
 		case AT_DisableTrigAll:
 		case AT_DisableTrigUser:
+			/* Oracle also has ALTER TRIGGER ... DISABLE for views */
 			ATSimplePermissions(cmd->subtype, rel,
-								ATT_TABLE | ATT_PARTITIONED_TABLE | ATT_FOREIGN_TABLE);
+								ATT_TABLE | ATT_PARTITIONED_TABLE | ATT_FOREIGN_TABLE |
+								(compatible_db == ORA_PARSER ? ATT_VIEW : 0));
 			/* Set up recursion for phase 2; no other prep needed */
 			if (recurse)
 				cmd->recurse = true;
@@ -17595,6 +17598,10 @@ ATExecChangeOwner(Oid relationOid, Oid newOwnerId, bool recursing, LOCKMODE lock
 		if (OidIsValid(tuple_class->reltype))
 			AlterTypeOwnerInternal(tuple_class->reltype, newOwnerId);
 
+		/* Triggers with a PL/iSQL body run as the owner of the table */
+		if (tuple_class->relhastriggers)
+			AlterInlineTriggerFunctions(relationOid, newOwnerId, InvalidOid);
+
 		/*
 		 * If we are operating on a table or materialized view, also change
 		 * the ownership of any indexes and sequences that belong to the
@@ -20369,6 +20376,8 @@ AlterTableNamespaceInternal(Relation rel, Oid oldNspOid, Oid nspOid,
 					   objsMoved, AccessExclusiveLock);
 	AlterConstraintNamespaces(RelationGetRelid(rel), oldNspOid, nspOid,
 							  false, objsMoved);
+	if (rel->rd_rel->relhastriggers)
+		AlterInlineTriggerFunctions(RelationGetRelid(rel), InvalidOid, nspOid);
 
 	table_close(classRel, RowExclusiveLock);
 }

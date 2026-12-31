@@ -42,6 +42,7 @@
 #include "commands/matview.h"
 #include "commands/ora_partition.h"
 #include "commands/policy.h"
+#include "commands/ora_trigger.h"
 #include "commands/portalcmds.h"
 #include "commands/prepare.h"
 #include "commands/proclang.h"
@@ -219,6 +220,7 @@ ClassifyUtilityCommandAsReadOnly(Node *parsetree)
 		case T_GrantStmt:
 		case T_ImportForeignSchemaStmt:
 		case T_IndexStmt:
+		case T_OraTrigStmt:
 		case T_ReassignOwnedStmt:
 		case T_RefreshMatViewStmt:
 		case T_RenameStmt:
@@ -962,6 +964,12 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 
 		case T_CheckPointStmt:
 			ExecCheckpoint(pstate, (CheckPointStmt *) parsetree);
+			break;
+
+		case T_OraTrigStmt:
+			/* runs the equivalent command with the table through us again */
+			ExecOraTrigStmt((OraTrigStmt *) parsetree, pstmt, queryString,
+							context, params, queryEnv, dest);
 			break;
 
 			/*
@@ -1774,10 +1782,14 @@ ProcessUtilitySlow(ParseState *pstate,
 				break;
 
 			case T_CreateTrigStmt:
-				address = CreateTrigger((CreateTrigStmt *) parsetree,
-										queryString, InvalidOid, InvalidOid,
-										InvalidOid, InvalidOid, InvalidOid,
-										InvalidOid, NULL, false, false);
+				if (((CreateTrigStmt *) parsetree)->body != NULL)
+					address = CreateInlineTrigger((CreateTrigStmt *) parsetree,
+												  queryString);
+				else
+					address = CreateTrigger((CreateTrigStmt *) parsetree,
+											queryString, InvalidOid, InvalidOid,
+											InvalidOid, InvalidOid, InvalidOid,
+											InvalidOid, NULL, false, false);
 				break;
 
 			case T_CreatePLangStmt:
@@ -3103,6 +3115,13 @@ CreateCommandTag(Node *parsetree)
 			tag = CMDTAG_CREATE_TRIGGER;
 			break;
 
+		case T_OraTrigStmt:
+			if (((OraTrigStmt *) parsetree)->action == ORA_TRIG_DROP)
+				tag = CMDTAG_DROP_TRIGGER;
+			else
+				tag = CMDTAG_ALTER_TRIGGER;
+			break;
+
 		case T_CreateEventTrigStmt:
 			tag = CMDTAG_CREATE_EVENT_TRIGGER;
 			break;
@@ -3756,6 +3775,7 @@ GetCommandLogLevel(Node *parsetree)
 			break;
 
 		case T_CreateTrigStmt:
+		case T_OraTrigStmt:
 			lev = LOGSTMT_DDL;
 			break;
 
