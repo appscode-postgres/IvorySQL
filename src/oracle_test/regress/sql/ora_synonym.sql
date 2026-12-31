@@ -564,6 +564,29 @@ DROP SCHEMA syn_tmp;
 DROP SCHEMA syn_tmp CASCADE;
 
 --
+-- The user's objects win over system functions and types of the same name
+--
+SELECT count(*) > 0 AS log_is_a_function FROM pg_proc
+  WHERE proname = 'log' AND pronamespace = 'pg_catalog'::regnamespace;
+CREATE TABLE syn_app.log (msg varchar2(10));
+CREATE FUNCTION syn_app.lower RETURN number IS BEGIN RETURN 1; END;
+/
+CREATE SYNONYM sys_1 FOR log;
+CREATE SYNONYM sys_2 FOR lower;
+CREATE PUBLIC SYNONYM sys_3 FOR log;
+CREATE SYNONYM sys_4 FOR upper;		-- only exists in the system schemas
+CREATE SYNONYM sys_5 FOR dual;
+CREATE SYNONYM sys_6 FOR pg_catalog.log;
+CREATE SYNONYM sys_7 FOR pg_class;
+SELECT synname, synobjschema, synobjname FROM pg_synonym
+  WHERE synname LIKE 'sys__' ORDER BY synname;
+INSERT INTO sys_1 VALUES ('hello');
+SELECT * FROM sys_3;
+SELECT sys_2 FROM sys_5;
+DROP PUBLIC SYNONYM sys_3;
+DROP TABLE syn_app.log;
+
+--
 -- PostgreSQL mode knows no synonyms
 --
 SET ivorysql.compatible_mode TO pg;
