@@ -43,6 +43,7 @@
 #include "catalog/pg_language.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_type.h"
 #include "access/htup.h"
 #include "access/table.h"
@@ -288,6 +289,8 @@ CreatePackage_internal(const char *pkgname,
 			values[Anum_pg_package_pkgacl - 1] = PointerGetDatum(pkgacl);
 		else
 			nulls[Anum_pg_package_pkgacl - 1] = true;
+
+		SynonymCheckNewObject(pkgname, namespaceId);
 
 		newOid = GetNewOidWithIndex(rel, PackageObjectIndexId,
 									Anum_pg_package_oid);
@@ -999,11 +1002,13 @@ ObjectAddress
 CreateObjectTypeBody(CreateTypeBodyStmt *stmt)
 {
 	TypeName   *typeName = makeTypeNameFromNameList(stmt->typeName);
-	Oid			typeOid = typenameTypeId(NULL, typeName);
+	Oid			typeOid;
 	HeapTuple	typeTuple;
 	Form_pg_type typeForm;
 	ObjectAddress address;
 
+	RejectTypeSynonym(stmt->typeName);
+	typeOid = typenameTypeId(NULL, typeName);
 	typeTuple = SearchSysCache1(TYPEOID, ObjectIdGetDatum(typeOid));
 	if (!HeapTupleIsValid(typeTuple))
 		elog(ERROR, "cache lookup failed for type %u", typeOid);

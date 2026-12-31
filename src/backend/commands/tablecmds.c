@@ -53,6 +53,7 @@
 #include "catalog/pg_publication_rel.h"
 #include "catalog/pg_rewrite.h"
 #include "catalog/pg_statistic_ext.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_trigger.h"
 #include "catalog/pg_type.h"
@@ -1673,6 +1674,8 @@ DropErrorMsgNonExistent(RangeVar *rel, char rightkind, bool missing_ok)
 		{
 			if (!missing_ok)
 			{
+				RejectSynonym(rel->schemaname, rel->relname,
+							  SYNONYM_TARGET_RELATION, false);
 				ereport(ERROR,
 						(errcode(rentry->nonexistent_code),
 						 errmsg(rentry->nonexistent_msg, rel->relname)));
@@ -2066,7 +2069,8 @@ ExecuteTruncate(TruncateStmt *stmt)
 		LOCKMODE	lockmode = AccessExclusiveLock;
 
 		myrelid = RangeVarGetRelidExtended(rv, lockmode,
-										   0, RangeVarCallbackForTruncate,
+										   RVR_FOLLOW_SYNONYM,
+										   RangeVarCallbackForTruncate,
 										   NULL);
 
 		/* don't throw error for "TRUNCATE foo, foo" */
@@ -4387,6 +4391,7 @@ RenameConstraint(RenameStmt *stmt)
 		Relation	rel;
 		HeapTuple	tup;
 
+		RejectTypeSynonym(castNode(List, stmt->object));
 		typid = typenameTypeId(NULL, makeTypeNameFromNameList(castNode(List, stmt->object)));
 		rel = table_open(TypeRelationId, RowExclusiveLock);
 		tup = SearchSysCache1(TYPEOID, ObjectIdGetDatum(typid));
@@ -4536,6 +4541,7 @@ RenameRelationInternal(Oid myrelid, const char *newrelname, bool is_internal, bo
 				(errcode(ERRCODE_DUPLICATE_TABLE),
 				 errmsg("relation \"%s\" already exists",
 						newrelname)));
+	SynonymCheckNewObject(newrelname, namespaceId);
 
 	/*
 	 * RenameRelation is careful not to believe the caller's idea of the
@@ -20413,6 +20419,7 @@ AlterRelationNamespaceInternal(Relation classRel, Oid relOid,
 					 errmsg("relation \"%s\" already exists in schema \"%s\"",
 							NameStr(classForm->relname),
 							get_namespace_name(newNspOid))));
+		SynonymCheckNewObject(NameStr(classForm->relname), newNspOid);
 
 		/* classTup is a copy, so OK to scribble on */
 		classForm->relnamespace = newNspOid;

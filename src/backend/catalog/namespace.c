@@ -37,6 +37,7 @@
 #include "catalog/pg_opfamily.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_statistic_ext.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_ts_config.h"
 #include "catalog/pg_ts_dict.h"
 #include "catalog/pg_ts_parser.h"
@@ -439,6 +440,11 @@ spcache_insert(const char *searchPath, Oid roleid)
  *
  * flags cannot contain both RVR_NOWAIT and RVR_SKIP_LOCKED.
  *
+ * If flags contains RVR_FOLLOW_SYNONYM and there is no such relation, the
+ * name can be that of a synonym for one (in Oracle mode).  Only commands that
+ * use a relation should ask for this; one that defines, alters or drops it
+ * must be given the real name.
+ *
  * Note that if RVR_MISSING_OK and RVR_SKIP_LOCKED are both specified, a
  * return value of InvalidOid could either mean the relation is missing or it
  * could not be locked.
@@ -548,6 +554,10 @@ RangeVarGetRelidExtended(const RangeVar *relation, LOCKMODE lockmode,
 			relId = RelnameGetRelid(relation->relname);
 		}
 
+		if (!OidIsValid(relId) && (flags & RVR_FOLLOW_SYNONYM) != 0)
+			relId = ResolveSynonymRelation(relation->schemaname,
+										   relation->relname, missing_ok);
+
 		/*
 		 * Invoke caller-supplied callback, if any.
 		 *
@@ -635,6 +645,11 @@ RangeVarGetRelidExtended(const RangeVar *relation, LOCKMODE lockmode,
 	if (!OidIsValid(relId))
 	{
 		int			elevel = missing_ok ? DEBUG1 : ERROR;
+
+		/* Say so if the name is that of a synonym we don't accept here */
+		if (!missing_ok && (flags & RVR_FOLLOW_SYNONYM) == 0)
+			RejectSynonym(relation->schemaname, relation->relname,
+						  SYNONYM_TARGET_RELATION, false);
 
 		if (relation->schemaname)
 			ereport(elevel,
@@ -930,6 +945,37 @@ PkgnameGetPkgid(const char *pkgname)
 		pkgoid = get_package_pkgid(pkgname, namespaceId);
 		if (OidIsValid(pkgoid))
 			return pkgoid;
+	}
+
+	/* Not found in path */
+	return InvalidOid;
+}
+
+
+/*
+ * SynnameGetSynid
+ *		Try to resolve an unqualified name of a private synonym.
+ *		Returns OID if synonym found in search path, else InvalidOid.
+ *
+ * As for relations, the temp namespace is not special here: there are no
+ * synonyms in it.
+ */
+Oid
+SynnameGetSynid(const char *synname)
+{
+	ListCell   *l;
+
+	recomputeNamespacePath();
+
+	foreach(l, activeSearchPath)
+	{
+		Oid			synoid;
+
+		synoid = GetSysCacheOid2(SYNONYMNAMENSP, Anum_pg_synonym_oid,
+								 CStringGetDatum(synname),
+								 ObjectIdGetDatum(lfirst_oid(l)));
+		if (OidIsValid(synoid))
+			return synoid;
 	}
 
 	/* Not found in path */

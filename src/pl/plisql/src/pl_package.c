@@ -35,6 +35,7 @@
 #include "catalog/pg_package.h"
 #include "catalog/pg_package_body.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_synonym.h"
 #include "utils/syscache.h"
 #include "utils/builtins.h"
 #include "commands/packagecmds.h"
@@ -912,6 +913,32 @@ package_body_init(PLiSQL_package *source)
 
 
 /*
+ * Note in the package cache item which synonyms were followed to compile it,
+ * so that a change of them invalidates it.
+ */
+static void
+remember_used_synonyms(PackageCacheItem *item, uint64 use_count)
+{
+	int			n;
+	uint32	   *synonyms = GetSynonymsUsedSince(use_count, &n);
+	uint32	   *all;
+
+	if (n == 0)
+		return;
+
+	/* the body adds to those of the specification */
+	all = (uint32 *) MemoryContextAlloc(item->ctxt,
+										(item->nsynonyms + n) * sizeof(uint32));
+	if (item->nsynonyms > 0)
+		memcpy(all, item->synonyms, item->nsynonyms * sizeof(uint32));
+	memcpy(all + item->nsynonyms, synonyms, n * sizeof(uint32));
+	item->synonyms = all;
+	item->nsynonyms += n;
+	pfree(synonyms);
+}
+
+
+/*
  * do compile for a package body
  */
 static void
@@ -936,6 +963,8 @@ package_body_doCompile(HeapTuple pkgbodyTup,
 	yyscan_t	scanner;
 	compile_error_callback_arg cbarg;
 	PLiSQL_stmt_block *plisql_parse_result;
+	uint64		synonym_use_count = GetSynonymUseCount();
+
 	/*
 	 * Setup the scanner input and error info.  We assume that this package
 	 * cannot be invoked recursively, so there's no need to save and restore
@@ -1125,6 +1154,7 @@ package_body_doCompile(HeapTuple pkgbodyTup,
 	add_dummy_return(&psource->source);
 
 	item->cachestatus = PACKAGE_SET_BODY_FLAG(item->cachestatus);
+	remember_used_synonyms(item, synonym_use_count);
 
 	plisql_finish_datums(function);
 	plisql_finish_subproc_func(function);
@@ -1182,6 +1212,8 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 	Oid			current_user = GetUserId();
 	yyscan_t        scanner;
 	struct compile_error_callback_arg cbarg;
+	uint64		synonym_use_count = GetSynonymUseCount();
+
 	/*
 	 * Setup the scanner input and error info.  We assume that this package
 	 * cannot be invoked recursively, so there's no need to save and restore
@@ -1441,6 +1473,7 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 
 	/* set package status */
 	item->cachestatus = 0;
+	remember_used_synonyms(item, synonym_use_count);
 
 	if (OidIsValid(define_useid))
 		SetUserIdAndSecContext(save_userid, save_sec_context);
@@ -2068,6 +2101,7 @@ plisql_build_package_local_variable(const char *refname, int lineno,
 	pkg_datum->refname = pstrdup(refname);
 	pkg_datum->item = pkgvar->item;
 	pkg_datum->pkgvar = (PLiSQL_datum *) pkgvar->value;
+	pkg_datum->via_synonym = pkgvar->via_synonym;
 
 	plisql_adddatum((PLiSQL_datum *) pkg_datum);
 	if (add2namespace)
@@ -2340,6 +2374,7 @@ plisql_parse_package_entry(const char *refname, int lineno,
 	pkg_datum->refname = pstrdup(refname);
 	pkg_datum->item = pkgentry->item;
 	pkg_datum->pkgvar = (PLiSQL_datum *) pkgentry->value;
+	pkg_datum->via_synonym = pkgentry->via_synonym;
 
 	plisql_adddatum((PLiSQL_datum *) pkg_datum);
 	if (add2namespace)

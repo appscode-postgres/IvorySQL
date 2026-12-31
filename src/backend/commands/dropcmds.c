@@ -350,6 +350,17 @@ does_not_exist_skipping(ObjectType objtype, Node *object)
 				}
 				break;
 			}
+		case OBJECT_SYNONYM:
+			if (!schema_does_not_exist_skipping(castNode(List, object), &msg, &name))
+			{
+				msg = gettext_noop("synonym \"%s\" does not exist, skipping");
+				name = NameListToString(castNode(List, object));
+			}
+			break;
+		case OBJECT_PUBLIC_SYNONYM:
+			msg = gettext_noop("public synonym \"%s\" does not exist, skipping");
+			name = NameListToString(castNode(List, object));
+			break;
 		case OBJECT_PROCEDURE:
 			{
 				ObjectWithArgs *owa = castNode(ObjectWithArgs, object);

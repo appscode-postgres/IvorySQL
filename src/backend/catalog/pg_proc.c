@@ -26,6 +26,7 @@
 #include "catalog/pg_language.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_transform.h"
 #include "catalog/pg_type.h"
 #include "commands/packagecmds.h"
@@ -666,6 +667,8 @@ ProcedureCreate(const char *procedureName,
 	{
 		/* Creating a new procedure */
 		Oid			newOid;
+
+		SynonymCheckNewObject(procedureName, procNamespace);
 
 		/* First, get default permissions and set up proacl */
 		proacl = get_user_default_acl(OBJECT_FUNCTION, proowner,

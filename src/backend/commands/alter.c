@@ -38,6 +38,7 @@
 #include "catalog/pg_proc.h"
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_subscription.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_ts_config.h"
 #include "catalog/pg_ts_dict.h"
 #include "catalog/pg_ts_parser.h"
@@ -266,6 +267,7 @@ AlterObjectRename_internal(Relation rel, Oid objectId, const char *new_name)
 
 		IsThereFunctionInNamespace(new_name, proc->pronargs,
 								   &proc->proargtypes, proc->pronamespace);
+		SynonymCheckNewObject(new_name, proc->pronamespace);
 	}
 	else if (classId == PackageRelationId)
 	{
@@ -273,6 +275,7 @@ AlterObjectRename_internal(Relation rel, Oid objectId, const char *new_name)
 
 		check_package_name(package->pkgnamespace, (char *) new_name, old_name);
 		IsTherePackageInNamespace((char *) new_name, package->pkgnamespace);
+		SynonymCheckNewObject(new_name, package->pkgnamespace);
 	}
 	else if (classId == CollationRelationId)
 	{
@@ -782,6 +785,7 @@ AlterObjectNamespace_internal(Relation rel, Oid objid, Oid nspOid)
 
 		IsThereFunctionInNamespace(NameStr(proc->proname), proc->pronargs,
 								   &proc->proargtypes, nspOid);
+		SynonymCheckNewObject(NameStr(proc->proname), nspOid);
 	}
 	else if (classId == PackageRelationId)
 	{
@@ -789,6 +793,7 @@ AlterObjectNamespace_internal(Relation rel, Oid objid, Oid nspOid)
 
 		check_package_name(nspOid, NameStr(package->pkgname), NameStr(package->pkgname));
 		IsTherePackageInNamespace(NameStr(package->pkgname), nspOid);
+		SynonymCheckNewObject(NameStr(package->pkgname), nspOid);
 	}
 	else if (classId == CollationRelationId)
 	{
@@ -893,6 +898,8 @@ ExecAlterOwnerStmt(AlterOwnerStmt *stmt)
 		case OBJECT_CONVERSION:
 		case OBJECT_FUNCTION:
 		case OBJECT_PACKAGE:
+		case OBJECT_SYNONYM:
+		case OBJECT_PUBLIC_SYNONYM:
 		case OBJECT_LANGUAGE:
 		case OBJECT_LARGEOBJECT:
 		case OBJECT_OPERATOR:

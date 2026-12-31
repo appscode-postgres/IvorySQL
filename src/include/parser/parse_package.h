@@ -52,6 +52,7 @@ typedef struct PkgVar
 	Oid pkgoid;			 /* package oid */
 	PackageCacheItem *item; /* package cache item */
 	Datum value;			 /* a PLisql datum */
+	bool via_synonym;		/* found through a synonym for the package */
 } PkgVar;
 
 typedef enum
@@ -65,6 +66,7 @@ typedef struct PkgEntry
 	PkgEntryType type;
 	PackageCacheItem *item;
 	void *value;
+	bool via_synonym;		/* found through a synonym for the package */
 } PkgEntry;
 
 

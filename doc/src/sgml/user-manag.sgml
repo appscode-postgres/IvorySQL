@@ -623,6 +623,20 @@ GRANT pg_signal_backend TO admin_user;
      </listitem>
     </varlistentry>
 
+    <varlistentry id="predefined-role-pg-create-public-synonym" xreflabel="pg_create_public_synonym">
+     <term><varname>pg_create_public_synonym</varname></term>
+     <listitem>
+      <para>
+       <literal>pg_create_public_synonym</literal> allows issuing
+       <command>CREATE PUBLIC SYNONYM</command> in Oracle mode.  A public
+       synonym gives a meaning to an unqualified name that is not found in the
+       <varname>search_path</varname>, for all users and also in
+       <literal>SECURITY DEFINER</literal> functions, so grant this role only
+       to trusted users.
+      </para>
+     </listitem>
+    </varlistentry>
+
     <varlistentry id="predefined-role-pg-create-subscription" xreflabel="pg_create_subscription">
      <term><varname>pg_create_subscription</varname></term>
      <listitem>

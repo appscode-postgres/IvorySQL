@@ -841,7 +841,7 @@ static bool oracleJoinOpExists(const Node *expr);
 	PARALLEL PARAMETER PARSER PARTIAL PARTITION PARTITIONS PASSING PASSWORD PATH
 	EXTRACT PGEXTRACT PLACING PLAN PLANS POLICY PORTION
 	POSITION PRECEDING PRECISION PRESERVE PREPARE PREPARED PRIMARY
-	PRIOR PRIVILEGES PROCEDURAL PROCEDURE PROCEDURES PROGRAM PROPERTIES PROPERTY PUBLICATION
+	PRIOR PRIVILEGES PROCEDURAL PROCEDURE PROCEDURES PROGRAM PROPERTIES PROPERTY PUBLIC PUBLICATION
 
 	QUOTE QUOTES
 
@@ -855,7 +855,8 @@ static bool oracleJoinOpExists(const Node *expr);
 	SERIALIZABLE SERVER SESSION SESSION_USER SET SETS SETOF SHARD SHARE SHOW
 	SIMILAR SIMPLE SKIP SMALLINT SNAPSHOT SOME SOURCE SPECIFICATION SPLIT SQL_P STABLE STANDALONE_P
 	START STATEMENT STATIC_P STATISTICS STDIN STDOUT STORAGE STORED STRICT_P STRING_P STRIP_P
-	SUBSCRIPTION SUBSTRING SUPPORT SYMMETRIC SYSDATE SYSID SYSTEM_P SYSTEM_USER SYSTIMESTAMP
+	SUBSCRIPTION SUBSTRING SUPPORT SYMMETRIC SYNONYM SYSDATE SYSID SYSTEM_P SYSTEM_USER
+	SYSTIMESTAMP
 
 	TABLE TABLES TABLESAMPLE TABLESPACE TARGET TEMP TEMPLATE TEMPORARY TEXT_P THEN
 	TIES TIME TIMESTAMP TO TRAILING TRANSACTION TRANSFORM
@@ -914,6 +915,9 @@ static bool oracleJoinOpExists(const Node *expr);
 
 %token <keyword> LISTAGG
 
+%type <node> CreateSynonymStmt
+%type <list> synonym_target
+%type <objtype> synonym_kind
 %type <node> CreatePackageStmt CreatePackageBodyStmt AlterPackageStmt CreateTypeBodyStmt
 %type <node> package_proper_item
 %type <list> package_proper package_proper_list package_names package_names_list
@@ -1304,6 +1308,7 @@ stmt:
 			| ViewStmt
 			| WaitStmt
 			| CreatePackageStmt
+			| CreateSynonymStmt
 			| CreatePackageBodyStmt
 			| CreateTypeBodyStmt
 			| AlterPackageStmt
@@ -6089,6 +6094,16 @@ AlterExtensionContentsStmt:
 					n->object = (Node *) $6;
 					$$ = (Node *) n;
 				}
+			| ALTER EXTENSION name add_drop synonym_kind any_name
+				{
+					AlterExtensionContentsStmt *n = makeNode(AlterExtensionContentsStmt);
+
+					n->extname = $3;
+					n->action = $4;
+					n->objtype = $5;
+					n->object = (Node *) $6;
+					$$ = (Node *) n;
+				}
 			| ALTER EXTENSION name add_drop PACKAGE package_names
 				{
 					AlterExtensionContentsStmt *n = makeNode(AlterExtensionContentsStmt);
@@ -7812,6 +7827,28 @@ DropStmt:	DROP object_type_any_name IF_P EXISTS any_name_list opt_drop_behavior
 					n->concurrent = false;
 					$$ = (Node *)n;
 				}
+			| DROP synonym_kind any_name opt_synonym_force
+				{
+					DropStmt *n = makeNode(DropStmt);
+
+					n->removeType = $2;
+					n->missing_ok = false;
+					n->objects = list_make1($3);
+					n->behavior = DROP_RESTRICT;
+					n->concurrent = false;
+					$$ = (Node *) n;
+				}
+			| DROP synonym_kind IF_P EXISTS any_name opt_synonym_force
+				{
+					DropStmt *n = makeNode(DropStmt);
+
+					n->removeType = $2;
+					n->missing_ok = true;
+					n->objects = list_make1($5);
+					n->behavior = DROP_RESTRICT;
+					n->concurrent = false;
+					$$ = (Node *) n;
+				}
 			| DROP object_type_name_on_any_name name ON any_name opt_drop_behavior
 				{
 					DropStmt *n = makeNode(DropStmt);
@@ -8068,6 +8105,15 @@ CommentStmt:
 					CommentStmt *n = makeNode(CommentStmt);
 
 					n->objtype = OBJECT_FUNCTION;
+					n->object = (Node *) $4;
+					n->comment = $6;
+					$$ = (Node *) n;
+				}
+			| COMMENT ON synonym_kind any_name IS comment_text
+				{
+					CommentStmt *n = makeNode(CommentStmt);
+
+					n->objtype = $3;
 					n->object = (Node *) $4;
 					n->comment = $6;
 					$$ = (Node *) n;
@@ -10722,6 +10768,53 @@ operator_with_argtypes:
 
 /*****************************************************************************
  *
+ *		QUERY:
+ *				CREATE [ OR REPLACE ] [ PUBLIC ] SYNONYM name FOR target
+ *				DROP [ PUBLIC ] SYNONYM [ IF EXISTS ] name [ FORCE ]
+ *
+ *****************************************************************************/
+
+CreateSynonymStmt:
+			CREATE opt_or_replace opt_ora_editioned synonym_kind any_name FOR synonym_target
+				{
+					CreateSynonymStmt *n = makeNode(CreateSynonymStmt);
+
+					n->replace = $2;
+					n->is_public = ($4 == OBJECT_PUBLIC_SYNONYM);
+					n->synonym = $5;
+					n->target = $7;
+					$$ = (Node *) n;
+				}
+		;
+
+synonym_kind:
+			SYNONYM				{ $$ = OBJECT_SYNONYM; }
+			| PUBLIC SYNONYM	{ $$ = OBJECT_PUBLIC_SYNONYM; }
+		;
+
+synonym_target:
+			any_name			{ $$ = $1; }
+			| any_name Op any_name
+				{
+					/* object@dblink */
+					if (strcmp($2, "@") == 0)
+						ereport(ERROR,
+								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+								 errmsg("synonyms for objects of a remote database are not supported"),
+								 parser_errposition(@2)));
+					else
+						parser_yyerror("syntax error");
+				}
+		;
+
+/* Nothing depends on a synonym, so there is nothing to force */
+opt_synonym_force:
+			FORCE
+			| /*EMPTY*/
+		;
+
+/*****************************************************************************
+ *
  *		some package stmt
  *
  *****************************************************************************/
@@ -12628,6 +12721,15 @@ AlterOwnerStmt: ALTER AGGREGATE aggregate_with_argtypes OWNER TO RoleSpec
 					AlterOwnerStmt *n = makeNode(AlterOwnerStmt);
 
 					n->objectType = OBJECT_COLLATION;
+					n->object = (Node *) $3;
+					n->newowner = $6;
+					$$ = (Node *) n;
+				}
+			| ALTER synonym_kind any_name OWNER TO RoleSpec
+				{
+					AlterOwnerStmt *n = makeNode(AlterOwnerStmt);
+
+					n->objectType = $2;
 					n->object = (Node *) $3;
 					n->newowner = $6;
 					$$ = (Node *) n;
@@ -21825,7 +21927,7 @@ RoleId:		RoleSpec
 RoleSpec:	NonReservedWord
 				{
 					/*
-					 * "public" and "none" are not keywords, but they must
+					 * "public" and "none" are not reserved, but they must
 					 * be treated specially here.
 					 */
 					RoleSpec   *n;
@@ -22275,6 +22377,7 @@ unreserved_keyword:
 			| PROGRAM
 			| PROPERTIES
 			| PROPERTY
+			| PUBLIC
 			| PUBLICATION
 			| QUOTE
 			| QUOTES
@@ -22363,6 +22466,7 @@ unreserved_keyword:
 			| STRIP_P
 			| SUBSCRIPTION
 			| SUPPORT
+			| SYNONYM
 			| SYSID
 			| SYSTEM_P
 			| TABLES
@@ -23018,6 +23122,7 @@ bare_label_keyword:
 			| PROGRAM
 			| PROPERTIES
 			| PROPERTY
+			| PUBLIC
 			| PUBLICATION
 			| QUOTE
 			| QUOTES
@@ -23113,6 +23218,7 @@ bare_label_keyword:
 			| SUBSTRING
 			| SUPPORT
 			| SYMMETRIC
+			| SYNONYM
 			| SYSDATE
 			| SYSID
 			| SYSTEM_P

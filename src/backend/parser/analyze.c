@@ -3082,7 +3082,7 @@ transformUpdateTargetList(ParseState *pstate, List *origTlist, ForPortionOfExpr 
 				}
 				else
 				{
-					if (origTarget->name && strcmp(origTarget->name, RelationGetRelationName(pstate->p_target_relation)))
+					if (origTarget->name && strcmp(origTarget->name, pstate->p_target_nsitem->p_names->aliasname))
 					{
 						ereport(ERROR,
 								(errcode(ERRCODE_UNDEFINED_COLUMN),

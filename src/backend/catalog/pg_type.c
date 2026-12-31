@@ -25,6 +25,7 @@
 #include "catalog/pg_collation.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
 #include "commands/typecmds.h"
@@ -67,6 +68,8 @@ TypeShellMake(const char *typeName, Oid typeNamespace, Oid ownerId)
 	ObjectAddress address;
 
 	Assert(typeName);
+
+	SynonymCheckNewObject(typeName, typeNamespace);
 
 	/*
 	 * open pg_type
@@ -240,6 +243,8 @@ TypeCreate(Oid newTypeOid,
 	NameData	name;
 	int			i;
 	ObjectAddress address;
+
+	SynonymCheckNewObject(typeName, typeNamespace);
 
 	/*
 	 * We assume that the caller validated the arguments individually, but did
@@ -807,6 +812,7 @@ RenameTypeInternal(Oid typeOid, const char *newTypeName, Oid typeNamespace)
 					(errcode(ERRCODE_DUPLICATE_OBJECT),
 					 errmsg("type \"%s\" already exists", newTypeName)));
 	}
+	SynonymCheckNewObject(newTypeName, typeNamespace);
 
 	/* OK, do the rename --- tuple is a copy, so OK to scribble on it */
 	namestrcpy(&(typ->typname), newTypeName);

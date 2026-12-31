@@ -233,6 +233,11 @@ setTargetTable(ParseState *pstate, RangeVar *relation,
 										   RowExclusiveLock,
 										   relation->alias, inh, false);
 
+	/* the query refers to the target by the name of the synonym, if any */
+	if (relation->alias == NULL &&
+		strcmp(nsitem->p_names->aliasname, relation->relname) != 0)
+		nsitem->p_names->aliasname = pstrdup(relation->relname);
+
 	/* remember the RTE/nsitem as being the query target */
 	pstate->p_target_nsitem = nsitem;
 

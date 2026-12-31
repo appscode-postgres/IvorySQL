@@ -152,6 +152,7 @@ typedef struct PLiSQL_pkg_datum
 	int		 lineno;
 	PackageCacheItem *item;
 	PLiSQL_datum *pkgvar;	 /* reference to package'var */
+	bool		via_synonym;	/* package given by a synonym? */
 } PLiSQL_pkg_datum;
 
 

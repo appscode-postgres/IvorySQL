@@ -46,6 +46,7 @@
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_transform.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
 #include "commands/extension.h"
@@ -82,6 +83,71 @@
 #include "nodes/makefuncs.h"
 
 /*
+ * The type names in the signature of a PL/iSQL function are kept in the
+ * catalog and looked up again later.  Replace a synonym in there by the name
+ * of its target, so that the function does not depend on the synonym.
+ *
+ * Returns the given TypeName if there is nothing to replace.
+ */
+static TypeName *
+replace_synonym_in_typename(TypeName *typeName)
+{
+	int			nnames = list_length(typeName->names);
+	int			nused = 0;
+	SynonymTarget target;
+	PkgType    *pkgtype;
+
+	if (compatible_db != ORA_PARSER)
+		return typeName;
+
+	if (nnames >= 2 && nnames <= 3 && !typeName->row_type &&
+		(pkgtype = LookupPkgTypeByTypename(typeName->names, true)) != NULL)
+	{
+		/* see if that was found by way of a synonym */
+		if (OidIsValid(pkgtype->pkgname_startloc == 1 ?
+					   PkgnameGetPkgid(strVal(linitial(typeName->names))) :
+					   LookupPackageByNames(list_copy_head(typeName->names, 2),
+											true)) ||
+			!ResolveSynonymPackage(typeName->names, &target, &nused))
+			return typeName;
+	}
+	else if (typeName->pct_type || typeName->row_type)
+	{
+		char	   *schemaname = NULL;
+		char	   *relname;
+		Oid			relid;
+
+		/* [schema.]relation, followed by a column in case of %TYPE */
+		nused = typeName->pct_type ? nnames - 1 : nnames;
+		if (nused < 1 || nused > 2)
+			return typeName;
+		relname = strVal(list_nth(typeName->names, nused - 1));
+		if (nused == 2)
+		{
+			schemaname = strVal(linitial(typeName->names));
+			relid = get_relname_relid(relname,
+									  LookupNamespaceNoError(schemaname));
+		}
+		else
+			relid = RelnameGetRelid(relname);
+
+		if (OidIsValid(relid) ||
+			ResolveSynonym(schemaname, relname, SYNONYM_TARGET_RELATION,
+						   false, &target) != SYNONYM_RESOLVED)
+			return typeName;
+	}
+	else
+		return typeName;
+
+	typeName = copyObject(typeName);
+	typeName->names =
+		list_concat(list_make2(makeString(pstrdup(target.schemaname)),
+							   makeString(pstrdup(target.objname))),
+					list_copy_tail(typeName->names, nused));
+	return typeName;
+}
+
+/*
  *	 Examine the RETURNS clause of the CREATE FUNCTION statement
  *	 and return information about it as *prorettype_p and *returnsSet_p.
  *
@@ -109,6 +175,9 @@ compute_return_type(TypeName *returnType, Oid languageOid,
 	 * to share the same name.
 	 */
 	*rettypename = NULL;
+
+	if (languageOid == get_language_oid("plisql", true))
+		returnType = replace_synonym_in_typename(returnType);
 
 	if (languageOid == get_language_oid("plisql", true) &&
 		(pkgtype = LookupPkgTypeByTypename(returnType->names, false)) != NULL)
@@ -297,6 +366,9 @@ interpret_function_parameter_list(ParseState *pstate,
 		/* For our purposes here, a defaulted mode spec is identical to IN */
 		if (fpmode == FUNC_PARAM_DEFAULT)
 			fpmode = FUNC_PARAM_IN;
+
+		if (isplisql)
+			t = replace_synonym_in_typename(t);
 
 		/*
 		 * First, try to resolve the argument type from a package. In Oracle,

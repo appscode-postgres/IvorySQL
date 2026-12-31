@@ -92,6 +92,7 @@ typedef enum RVROption
 	RVR_MISSING_OK = 1 << 0,	/* don't error if relation doesn't exist */
 	RVR_NOWAIT = 1 << 1,		/* error if relation cannot be locked */
 	RVR_SKIP_LOCKED = 1 << 2,	/* skip if relation cannot be locked */
+	RVR_FOLLOW_SYNONYM = 1 << 3,	/* accept a synonym for a relation */
 }			RVROption;
 
 typedef void (*RangeVarGetRelidCallback) (const RangeVar *relation, Oid relId,
@@ -112,6 +113,7 @@ extern Oid	RangeVarGetAndCheckCreationNamespace(RangeVar *relation,
 extern void RangeVarAdjustRelationPersistence(RangeVar *newRelation, Oid nspid);
 extern Oid	RelnameGetRelid(const char *relname);
 extern Oid PkgnameGetPkgid(const char *pkgname);
+extern Oid SynnameGetSynid(const char *synname);
 extern bool PackageIsVisible(Oid pkgoid);
 extern bool RelationIsVisible(Oid relid);
 

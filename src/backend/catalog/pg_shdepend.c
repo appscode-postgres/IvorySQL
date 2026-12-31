@@ -41,6 +41,7 @@
 #include "catalog/pg_shdepend.h"
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_subscription.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_ts_config.h"
 #include "catalog/pg_ts_dict.h"
@@ -1709,6 +1710,7 @@ shdepReassignOwned_Owner(Form_pg_shdepend sdepForm, Oid newrole)
 		case OperatorClassRelationId:
 		case ExtensionRelationId:
 		case StatisticExtRelationId:
+		case SynonymRelationId:
 		case TableSpaceRelationId:
 		case DatabaseRelationId:
 		case TSConfigRelationId:

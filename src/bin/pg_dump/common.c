@@ -125,6 +125,9 @@ getSchemaData(Archive *fout, int *numTablesPtr)
 	{
 		pg_log_info("reading user-defined packages");
 		getPackages(fout, &numPkgs);
+
+		pg_log_info("reading synonyms");
+		getSynonyms(fout);
 	}
 
 	/*

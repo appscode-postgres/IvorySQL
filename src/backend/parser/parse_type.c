@@ -17,6 +17,7 @@
 
 #include "access/htup_details.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_type.h"
 #include "lib/stringinfo.h"
 #include "nodes/makefuncs.h"
@@ -32,6 +33,9 @@
 #include "catalog/pg_class.h"
 #include "access/table.h"
 
+static Oid	lookup_type_synonym(ParseState *pstate, const char *schemaname,
+								const char *typname, int location,
+								bool missing_ok);
 static int32 typenameTypeMod(ParseState *pstate, const TypeName *typeName,
 							 Type typ);
 
@@ -149,7 +153,10 @@ LookupTypeNameExtended(ParseState *pstate,
 		 * concurrent DDL.  But taking a lock would carry a performance
 		 * penalty and would also require a permissions check.
 		 */
-		relid = RangeVarGetRelid(rel, NoLock, missing_ok);
+		relid = RangeVarGetRelidExtended(rel, NoLock,
+										 RVR_FOLLOW_SYNONYM |
+										 (missing_ok ? RVR_MISSING_OK : 0),
+										 NULL, NULL);
 		attnum = get_attnum(relid, field);
 		if (attnum == InvalidAttrNumber)
 		{
@@ -186,7 +193,10 @@ LookupTypeNameExtended(ParseState *pstate,
 		DeconstructQualifiedName(typeName->names, &schema_name, &relname);
 		rel = makeRangeVar(schema_name, relname, typeName->location);
 
-		relid = RangeVarGetRelid(rel, NoLock, missing_ok);
+		relid = RangeVarGetRelidExtended(rel, NoLock,
+										 RVR_FOLLOW_SYNONYM |
+										 (missing_ok ? RVR_MISSING_OK : 0),
+										 NULL, NULL);
 
 		if (OidIsValid(relid))
 			typoid = get_rel_type_id(relid);
@@ -226,6 +236,10 @@ LookupTypeNameExtended(ParseState *pstate,
 			typoid = TypenameGetTypidExtended(typname, temp_ok);
 		}
 
+		if (!OidIsValid(typoid) && compatible_db == ORA_PARSER)
+			typoid = lookup_type_synonym(pstate, schemaname, typname,
+										 typeName->location, missing_ok);
+
 		/* If an array reference, return the array type instead */
 		if (typeName->arrayBounds != NIL)
 			typoid = get_array_type(typoid);
@@ -248,6 +262,25 @@ LookupTypeNameExtended(ParseState *pstate,
 		*typmod_p = typmod;
 
 	return (Type) tup;
+}
+
+/*
+ * Find the type that a synonym stands for, if there is such a synonym.
+ */
+static Oid
+lookup_type_synonym(ParseState *pstate, const char *schemaname,
+					const char *typname, int location, bool missing_ok)
+{
+	SynonymTarget target;
+	SynonymResult result;
+	ParseCallbackState pcbstate;
+
+	setup_parser_errposition_callback(&pcbstate, pstate, location);
+	result = ResolveSynonym(schemaname, typname, SYNONYM_TARGET_TYPE,
+							missing_ok, &target);
+	cancel_parser_errposition_callback(&pcbstate);
+
+	return (result == SYNONYM_RESOLVED) ? target.objectId : InvalidOid;
 }
 
 /*
@@ -995,7 +1028,10 @@ LookupOraTypeNameExtended(ParseState *pstate,
 		 * concurrent DDL.  But taking a lock would carry a performance
 		 * penalty and would also require a permissions check.
 		 */
-		relid = RangeVarGetRelid(rel, NoLock, missing_ok);
+		relid = RangeVarGetRelidExtended(rel, NoLock,
+										 RVR_FOLLOW_SYNONYM |
+										 (missing_ok ? RVR_MISSING_OK : 0),
+										 NULL, NULL);
 		attnum = get_attnum(relid, field);
 		if (attnum == InvalidAttrNumber)
 		{
@@ -1026,7 +1062,10 @@ LookupOraTypeNameExtended(ParseState *pstate,
 		DeconstructQualifiedName(typeName->names, &schema_name, &relname);
 		rel = makeRangeVar(schema_name, relname, typeName->location);
 
-		relid = RangeVarGetRelid(rel, NoLock, missing_ok);
+		relid = RangeVarGetRelidExtended(rel, NoLock,
+										 RVR_FOLLOW_SYNONYM |
+										 (missing_ok ? RVR_MISSING_OK : 0),
+										 NULL, NULL);
 
 		if (OidIsValid(relid))
 			typoid = get_rel_type_id(relid);
@@ -1066,6 +1105,10 @@ LookupOraTypeNameExtended(ParseState *pstate,
 			/* Unqualified type name, so search in the search path */
 			typoid = TypenameGetTypidExtended(typname, temp_ok);
 		}
+
+		if (!OidIsValid(typoid) && compatible_db == ORA_PARSER)
+			typoid = lookup_type_synonym(pstate, schemaname, typname,
+										 typeName->location, missing_ok);
 
 		/* If this is an array reference, return the array type instead */
 		if (typeName->arrayBounds != NIL)

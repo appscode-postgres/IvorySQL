@@ -2538,6 +2538,8 @@ typedef enum ObjectType
 	OBJECT_VIEW,
 	OBJECT_PACKAGE,
 	OBJECT_PACKAGE_BODY,
+	OBJECT_SYNONYM,				/* private synonym */
+	OBJECT_PUBLIC_SYNONYM,
 } ObjectType;
 
 /* ----------------------
@@ -4853,5 +4855,18 @@ typedef struct AlterPackageStmt
 	bool					editable;
 	List					*parameters;
 } AlterPackageStmt;
+
+/* ----------------------
+ *		Create Synonym Statement
+ * ----------------------
+ */
+typedef struct CreateSynonymStmt
+{
+	NodeTag		type;
+	bool		replace;		/* T => replace if already exists */
+	bool		is_public;		/* PUBLIC synonym? */
+	List	   *synonym;		/* name of the synonym (list of String) */
+	List	   *target;			/* name of its target (list of String) */
+} CreateSynonymStmt;
 
 #endif							/* PARSENODES_H */

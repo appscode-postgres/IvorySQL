@@ -360,6 +360,7 @@ BuildPackageCache(void)
 	/* register invalid cache */
 	CacheRegisterSyscacheCallback(PKGBODYOID, InvalidatePackageCacheCallback, (Datum) 0);
 	CacheRegisterSyscacheCallback(PKGOID, InvalidatePackageCacheCallback, (Datum) 0);
+	CacheRegisterSyscacheCallback(SYNONYMOID, InvalidatePackageCacheCallback, (Datum) 0);
 
 	/* Switch to correct memory context. */
 	oldcontext = MemoryContextSwitchTo(PackageCacheContext);
@@ -395,6 +396,24 @@ InvalidatePackageCacheCallback(Datum arg,
 	hash_seq_init(&status, PackageCache);
 	while ((entry = (PackageCacheEntry *) hash_seq_search(&status)) != NULL)
 	{
+		/*
+		 * We don't know if a synonym was used in the specification or in the
+		 * body.
+		 */
+		if (cacheid == SYNONYMOID)
+		{
+			for (int i = 0; i < entry->item->nsynonyms; i++)
+			{
+				if (hashvalue == 0 || entry->item->synonyms[i] == hashvalue)
+				{
+					entry->item->cachestatus |=
+						PACKAGE_SPECIFICATION_UPDATE_FLAG | PACKAGE_BODY_UPDATE_FLAG;
+					break;
+				}
+			}
+			continue;
+		}
+
 		invalid = false;
 
 		if (hashvalue == 0)

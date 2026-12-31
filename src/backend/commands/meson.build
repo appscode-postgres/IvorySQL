@@ -47,6 +47,7 @@ backend_sources += files(
   'sequence_xlog.c',
   'statscmds.c',
   'subscriptioncmds.c',
+  'synonymcmds.c',
   'tablecmds.c',
   'tablespace.c',
   'trigger.c',
