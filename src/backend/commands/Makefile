@@ -43,6 +43,7 @@ OBJS = \
 	lockcmds.o \
 	matview.o \
 	opclasscmds.o \
+	ora_partition.o \
 	operatorcmds.o \
 	policy.o \
 	portalcmds.o \

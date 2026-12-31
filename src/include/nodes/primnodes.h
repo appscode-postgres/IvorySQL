@@ -64,6 +64,27 @@ typedef enum OnCommitAction
 } OnCommitAction;
 
 /*
+ * OraPartitionRef - reference to a partition of a table by the name that it
+ * has within that table, or by a partition key value, as in Oracle
+ */
+typedef struct OraPartitionRef
+{
+	NodeTag		type;
+
+	/* partition name, or NULL for PARTITION FOR (values) */
+	char	   *partname;
+
+	/* is it the name of a subpartition? */
+	bool		subpartition;
+
+	/* untransformed partition key values for PARTITION FOR */
+	List	   *values;
+
+	/* token location, or -1 if unknown */
+	ParseLoc	location;
+} OraPartitionRef;
+
+/*
  * RangeVar - range variable, used in FROM clauses
  *
  * Also used to represent table names in utility statements; there, the alias
@@ -92,6 +113,9 @@ typedef struct RangeVar
 
 	/* table alias & optional column aliases */
 	Alias	   *alias;
+
+	/* if set, only this partition of the relation is meant */
+	OraPartitionRef *orapartition;
 
 	/* token location, or -1 if unknown */
 	ParseLoc	location;

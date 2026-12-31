@@ -229,11 +229,15 @@ setTargetTable(ParseState *pstate, RangeVar *relation,
 	}
 
 	/*
-	 * Now build an RTE and a ParseNamespaceItem.
+	 * Now build an RTE and a ParseNamespaceItem.  If the target is given as a
+	 * partition of a table, it is known by the name of that table.
 	 */
 	nsitem = addRangeTableEntryForRelation(pstate, pstate->p_target_relation,
 										   RowExclusiveLock,
-										   relation->alias, inh, false);
+										   relation->orapartition && !relation->alias ?
+										   makeAlias(relation->relname, NIL) :
+										   relation->alias,
+										   inh, false);
 
 	/* the query refers to the target by the name of the synonym, if any */
 	if (relation->alias == NULL &&
@@ -1176,6 +1180,10 @@ getNSItemForSpecialRelationTypes(ParseState *pstate, RangeVar *rv)
 	 * if it is a qualified name, it can't be a CTE or tuplestore reference
 	 */
 	if (rv->schemaname)
+		return NULL;
+
+	/* nor can it be one if a partition is given */
+	if (rv->orapartition)
 		return NULL;
 
 	cte = scanNameSpaceForCTE(pstate, rv->relname, &levelsup);

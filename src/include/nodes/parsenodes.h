@@ -956,8 +956,54 @@ typedef struct PartitionSpec
 	NodeTag		type;
 	PartitionStrategy strategy;
 	List	   *partParams;		/* List of PartitionElems */
+	struct OraPartitionDefs *oraparts;	/* partitions to create along with the
+										 * table (Oracle mode), or NULL */
 	ParseLoc	location;		/* token location, or -1 if unknown */
 } PartitionSpec;
+
+/* Form of an Oracle partition bound */
+typedef enum OraPartitionBoundKind
+{
+	ORA_PARTBOUND_NONE,			/* none given, as for hash partitions */
+	ORA_PARTBOUND_LESS_THAN,	/* VALUES LESS THAN (...) */
+	ORA_PARTBOUND_VALUES,		/* VALUES (...) */
+} OraPartitionBoundKind;
+
+/*
+ * OraPartitionDef - definition of one partition or subpartition in Oracle's
+ * CREATE TABLE and ALTER TABLE
+ */
+typedef struct OraPartitionDef
+{
+	NodeTag		type;
+	char	   *partname;		/* partition name, or NULL to generate one */
+	OraPartitionBoundKind boundkind;
+	List	   *values;			/* untransformed bound expressions */
+	char	   *tablespacename; /* tablespace, or NULL */
+	struct OraPartitionDefs *subparts;	/* own subpartitions, or NULL */
+	ParseLoc	location;		/* token location, or -1 if unknown */
+} OraPartitionDef;
+
+/*
+ * OraPartitionDefs - the partitions of a table, or the subpartitions of a
+ * partition
+ *
+ * transformCreateStmt() moves this node from the PartitionSpec to the end of
+ * the list of statements that make up the CREATE TABLE, as the partitions can
+ * only be created once the table exists.
+ */
+typedef struct OraPartitionDefs
+{
+	NodeTag		type;
+	List	   *parts;			/* list of OraPartitionDef, or NIL */
+	int			count;			/* if parts is NIL, number of partitions */
+	PartitionSpec *subspec;		/* SUBPARTITION BY, or NULL */
+	struct OraPartitionDefs *subtemplate;	/* subpartitions of the partitions
+											 * that don't list any, or NULL */
+	char	   *tablename;		/* name to derive relation names from; set
+								 * once the definitions are complete */
+	ParseLoc	location;		/* token location, or -1 if unknown */
+} OraPartitionDefs;
 
 /*
  * PartitionBoundSpec - a partition bound specification
@@ -1019,6 +1065,8 @@ typedef struct SinglePartitionSpec
 
 	RangeVar   *name;			/* name of partition */
 	PartitionBoundSpec *bound;	/* FOR VALUES, if attaching */
+	List	   *options;		/* reloptions, only set internally */
+	char	   *tablespacename; /* tablespace, only set internally */
 } SinglePartitionSpec;
 
 /*
@@ -1044,7 +1092,41 @@ typedef struct PartitionCmd
 	List	   *partlist;
 
 	bool		concurrent;
+
+	/* reloptions and tablespace of a merged partition, only set internally */
+	List	   *options;
+	char	   *tablespacename;
 } PartitionCmd;
+
+/* Oracle's partition maintenance operations */
+typedef enum OraPartitionAction
+{
+	ORA_PART_ADD,
+	ORA_PART_DROP,
+	ORA_PART_TRUNCATE,
+	ORA_PART_RENAME,
+	ORA_PART_SPLIT,
+	ORA_PART_MERGE,
+	ORA_PART_EXCHANGE,
+} OraPartitionAction;
+
+/*
+ * OraAlterPartitionStmt - ALTER TABLE ... { ADD | DROP | ... } PARTITION
+ */
+typedef struct OraAlterPartitionStmt
+{
+	NodeTag		type;
+	OraPartitionAction action;
+	RangeVar   *relation;		/* partitioned table */
+	bool		missing_ok;		/* skip error if table is missing? */
+	List	   *targets;		/* affected partitions: OraPartitionRef */
+	List	   *defs;			/* new partitions: OraPartitionDef */
+	OraPartitionBoundKind splitkind;	/* SPLIT AT or SPLIT VALUES */
+	List	   *splitvalues;	/* the values given there */
+	char	   *newname;		/* new name, for RENAME */
+	RangeVar   *exchange;		/* other table, for EXCHANGE */
+	ParseLoc	location;		/* token location, or -1 if unknown */
+} OraAlterPartitionStmt;
 
 /*
  * Nodes for graph pattern

@@ -22,6 +22,7 @@
 #include "catalog/heap.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_synonym.h"
+#include "commands/ora_partition.h"
 #include "commands/view.h"
 #include "funcapi.h"
 #include "nodes/makefuncs.h"
@@ -1483,6 +1484,20 @@ parserOpenTable(ParseState *pstate, const RangeVar *relation, LOCKMODE lockmode)
 {
 	Relation	rel;
 	ParseCallbackState pcbstate;
+
+	/*
+	 * For "tab PARTITION (p)", look up the table first and then its
+	 * partition, which is what gets opened.  Access rights are checked on the
+	 * partition, too.
+	 */
+	if (relation->orapartition != NULL)
+	{
+		RangeVar   *tablerv = copyObject(relation);
+
+		tablerv->orapartition = NULL;
+		rel = parserOpenTable(pstate, tablerv, AccessShareLock);
+		return OraOpenPartition(pstate, rel, relation->orapartition, lockmode);
+	}
 
 	setup_parser_errposition_callback(&pcbstate, pstate, relation->location);
 	rel = table_openrv_extended(relation, lockmode, true);

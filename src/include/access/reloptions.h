@@ -24,6 +24,12 @@
 #include "access/tupdesc.h"
 #include "nodes/pg_list.h"
 
+/*
+ * Reloption that holds the Oracle partition name of a table partition.  See
+ * ora_partition.c.
+ */
+#define ORA_PARTITION_NAME_OPTION	"partition_name"
+
 /* types supported by reloptions */
 typedef enum relopt_type
 {

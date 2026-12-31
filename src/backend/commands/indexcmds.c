@@ -1117,7 +1117,9 @@ DefineIndex(ParseState *pstate,
 				/* translator: first %s is UNIQUE, PRIMARY KEY, etc */
 						 errdetail("%s constraint on table \"%s\" lacks column \"%s\" which is part of the partition key.",
 								   constraint_type, RelationGetRelationName(rel),
-								   NameStr(att->attname))));
+								   NameStr(att->attname)),
+						 compatible_db == ORA_PARSER ?
+						 errhint("Unlike Oracle's global indexes, a unique index on a partitioned table cannot span partitions. Add the partitioning columns to the constraint, or do not partition the table.") : 0));
 			}
 		}
 	}
