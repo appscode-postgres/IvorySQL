@@ -901,6 +901,24 @@ RangeVarAdjustRelationPersistence(RangeVar *newRelation, Oid nspid)
 }
 
 /*
+ * SynonymHidesTempObject
+ *		Does a synonym take precedence over an object in this schema?
+ *
+ * Synonyms are tried after all schemas in the search path.  But pg_temp at the
+ * end of search_path means that temporary objects come last, so that nobody
+ * can use one to replace an object that a security definer function refers to.
+ * That has to include the objects that it refers to by a synonym.
+ */
+static bool
+SynonymHidesTempObject(const char *name, Oid namespaceId)
+{
+	return compatible_db == ORA_PARSER &&
+		namespaceId == myTempNamespace &&
+		namespaceId == llast_oid(activeSearchPath) &&
+		SynonymExists(name);
+}
+
+/*
  * RelnameGetRelid
  *		Try to resolve an unqualified relation name.
  *		Returns OID if relation found in search path, else InvalidOid.
@@ -919,7 +937,8 @@ RelnameGetRelid(const char *relname)
 
 		relid = get_relname_relid(relname, namespaceId);
 		if (OidIsValid(relid))
-			return relid;
+			return SynonymHidesTempObject(relname, namespaceId) ?
+				InvalidOid : relid;
 	}
 
 	/* Not found in path */
@@ -929,6 +948,10 @@ RelnameGetRelid(const char *relname)
 /*
  * like RelnameGetRelid
  * we get package oid according to its name
+ *
+ * As for functions, a package in the temp namespace is only found by its
+ * qualified name: its routines must not take the place of those that a
+ * security definer function means to call.
  */
 Oid
 PkgnameGetPkgid(const char *pkgname)
@@ -941,6 +964,9 @@ PkgnameGetPkgid(const char *pkgname)
 	foreach(l, activeSearchPath)
 	{
 		Oid 		namespaceId = lfirst_oid(l);
+
+		if (namespaceId == myTempNamespace)
+			continue;			/* do not look in temp namespace */
 
 		pkgoid = get_package_pkgid(pkgname, namespaceId);
 		if (OidIsValid(pkgoid))
@@ -1025,6 +1051,9 @@ PackageIsVisible(Oid pkgoid)
 		foreach(l, activeSearchPath)
 		{
 			Oid 		namespaceId = lfirst_oid(l);
+
+			if (namespaceId == myTempNamespace)
+				continue;		/* PkgnameGetPkgid ignores it */
 
 			if (namespaceId == pkgnamespace)
 			{
@@ -1165,7 +1194,8 @@ TypenameGetTypidExtended(const char *typname, bool temp_ok)
 								PointerGetDatum(typname),
 								ObjectIdGetDatum(namespaceId));
 		if (OidIsValid(typid))
-			return typid;
+			return SynonymHidesTempObject(typname, namespaceId) ?
+				InvalidOid : typid;
 	}
 
 	/* Not found in path */

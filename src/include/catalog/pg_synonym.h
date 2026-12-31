@@ -106,6 +106,7 @@ extern bool RejectSynonym(const char *schemaname, const char *name,
 extern void RejectTypeSynonym(const List *names);
 
 extern void SynonymCheckNewObject(const char *name, Oid namespaceId);
+extern bool SynonymExists(const char *name);
 extern bool SynonymNameIsUsed(const char *name, Oid namespaceId);
 extern Oid	get_synonym_oid(const List *names, bool is_public,
 							bool missing_ok);
