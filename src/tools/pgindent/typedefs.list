@@ -1931,6 +1931,14 @@ OprInfo
 OprProofCacheEntry
 OprProofCacheKey
 OrArgIndexMatch
+OraAlterPartitionStmt
+OraPartition
+OraPartitionAction
+OraPartitionBoundKind
+OraPartitionContext
+OraPartitionDef
+OraPartitionDefs
+OraPartitionRef
 OuterJoinClauseInfo
 OutputPluginCallbacks
 OutputPluginOptions

@@ -1,0 +1,1160 @@
+--
+-- Oracle partitioned tables
+--
+CREATE SCHEMA ora_part;
+SET search_path = ora_part, public;
+SET datestyle = 'ISO, YMD';
+-- shows the partitions of a table with their Oracle names and bounds
+CREATE VIEW ora_part.parts AS
+  SELECT i.inhparent::regclass::text AS tab, c.relname,
+         (SELECT option_value FROM pg_options_to_table(c.reloptions)
+          WHERE option_name = 'partition_name') AS partname,
+         pg_get_expr(c.relpartbound, c.oid) AS bound, c.oid AS relid
+  FROM pg_class c JOIN pg_inherits i ON i.inhrelid = c.oid
+  WHERE c.relkind IN ('r', 'p') AND c.relispartition;
+--
+-- Range partitions
+--
+CREATE TABLE sales (id NUMBER, d DATE, amount NUMBER(10,2))
+PARTITION BY RANGE (d) (
+  PARTITION p2023 VALUES LESS THAN (TO_DATE('2024-01-01', 'YYYY-MM-DD')),
+  PARTITION p2024 VALUES LESS THAN (DATE '2025-01-01'),
+  PARTITION p2025 VALUES LESS THAN (DATE '2025-01-01' + 365),
+  PARTITION pmax VALUES LESS THAN (MAXVALUE)
+);
+SELECT tab, relname, partname, bound FROM parts WHERE tab = 'sales' ORDER BY relid;
+  tab  |   relname   | partname |                      bound                       
+-------+-------------+----------+--------------------------------------------------
+ sales | sales_p2023 | p2023    | FOR VALUES FROM (MINVALUE) TO ('2024-01-01')
+ sales | sales_p2024 | p2024    | FOR VALUES FROM ('2024-01-01') TO ('2025-01-01')
+ sales | sales_p2025 | p2025    | FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')
+ sales | sales_pmax  | pmax     | DEFAULT
+(4 rows)
+
+-- a value equal to the bound goes to the next partition, NULL to MAXVALUE
+INSERT INTO sales VALUES
+  (1, DATE '2023-05-05', 10), (2, DATE '2024-01-01', 20),
+  (3, DATE '2024-12-31', 30), (4, DATE '2025-01-01', 40),
+  (5, DATE '2099-01-01', 50), (6, NULL, 60);
+SELECT tableoid::regclass, * FROM sales ORDER BY id;
+  tableoid   | id |     d      | amount 
+-------------+----+------------+--------
+ sales_p2023 | 1  | 2023-05-05 | 10
+ sales_p2024 | 2  | 2024-01-01 | 20
+ sales_p2024 | 3  | 2024-12-31 | 30
+ sales_p2025 | 4  | 2025-01-01 | 40
+ sales_pmax  | 5  | 2099-01-01 | 50
+ sales_pmax  | 6  |            | 60
+(6 rows)
+
+-- pruning
+EXPLAIN (COSTS OFF) SELECT * FROM sales WHERE d = DATE '2024-06-01';
+             QUERY PLAN             
+------------------------------------
+ Seq Scan on sales_p2024 sales
+   Filter: (d = '2024-06-01'::date)
+(2 rows)
+
+EXPLAIN (COSTS OFF) SELECT * FROM sales WHERE d < DATE '2024-06-01';
+                QUERY PLAN                
+------------------------------------------
+ Append
+   ->  Seq Scan on sales_p2023 sales_1
+         Filter: (d < '2024-06-01'::date)
+   ->  Seq Scan on sales_p2024 sales_2
+         Filter: (d < '2024-06-01'::date)
+(5 rows)
+
+EXPLAIN (COSTS OFF) SELECT * FROM sales WHERE d IS NULL;
+          QUERY PLAN          
+------------------------------
+ Seq Scan on sales_pmax sales
+   Filter: (d IS NULL)
+(2 rows)
+
+-- the partition extension clause
+SELECT * FROM sales PARTITION (p2024) ORDER BY id;
+ id |     d      | amount 
+----+------------+--------
+ 2  | 2024-01-01 | 20
+ 3  | 2024-12-31 | 30
+(2 rows)
+
+SELECT s.id FROM sales PARTITION (p2024) s WHERE s.amount > 20;
+ id 
+----
+ 3
+(1 row)
+
+SELECT * FROM sales PARTITION FOR (DATE '2023-12-31');
+ id |     d      | amount 
+----+------------+--------
+ 1  | 2023-05-05 | 10
+(1 row)
+
+SELECT * FROM sales PARTITION FOR (NULL) ORDER BY id;
+ id |     d      | amount 
+----+------------+--------
+ 5  | 2099-01-01 | 50
+ 6  |            | 60
+(2 rows)
+
+SELECT a.id, b.id FROM sales PARTITION (p2023) a, sales PARTITION (p2025) b;
+ id | id 
+----+----
+ 1  | 4
+(1 row)
+
+INSERT INTO sales PARTITION (p2023) VALUES (7, DATE '2022-01-01', 70);
+INSERT INTO sales PARTITION (p2023) (id, d) VALUES (8, DATE '2024-01-01');
+ERROR:  new row for relation "sales_p2023" violates partition constraint
+DETAIL:  Failing row contains (8, 2024-01-01, null).
+UPDATE sales PARTITION (p2023) SET amount = amount + 1;
+UPDATE sales PARTITION (p2023) SET d = DATE '2024-02-02' WHERE id = 7;
+ERROR:  new row for relation "sales_p2023" violates partition constraint
+DETAIL:  Failing row contains (7, 2024-02-02, 71).
+DELETE FROM sales PARTITION (p2023) WHERE id = 7;
+MERGE INTO sales PARTITION (p2024) t USING (SELECT 2 AS id FROM dual) s
+  ON (t.id = s.id) WHEN MATCHED THEN UPDATE SET amount = 0;
+SELECT * FROM sales ORDER BY id;
+ id |     d      | amount 
+----+------------+--------
+ 1  | 2023-05-05 | 11
+ 2  | 2024-01-01 | 0
+ 3  | 2024-12-31 | 30
+ 4  | 2025-01-01 | 40
+ 5  | 2099-01-01 | 50
+ 6  |            | 60
+(6 rows)
+
+SELECT * FROM sales PARTITION (nope);
+ERROR:  partition "nope" of table "sales" does not exist
+LINE 1: SELECT * FROM sales PARTITION (nope);
+                                       ^
+SELECT * FROM sales SUBPARTITION (p2024);
+ERROR:  subpartition "p2024" of table "sales" does not exist
+LINE 1: SELECT * FROM sales SUBPARTITION (p2024);
+                                          ^
+SELECT * FROM parts PARTITION (p2024);
+ERROR:  table "parts" is not partitioned
+LINE 1: SELECT * FROM parts PARTITION (p2024);
+                                       ^
+WITH sales AS (SELECT 1 AS one FROM dual) SELECT * FROM sales;
+ one 
+-----
+   1
+(1 row)
+
+-- "partition" is still a name
+SELECT partition.id FROM sales partition WHERE partition.id = 1;
+ id 
+----
+ 1
+(1 row)
+
+SELECT partition.a FROM sales AS partition (a, b) WHERE a = 1;
+ a 
+---
+ 1
+(1 row)
+
+SELECT id AS partition FROM sales WHERE id = 1 FOR UPDATE;
+ partition 
+-----------
+ 1
+(1 row)
+
+-- several key columns, where NULL is in no partition
+CREATE TABLE multi (y NUMBER, m NUMBER) PARTITION BY RANGE (y, m) (
+  PARTITION h1 VALUES LESS THAN (2025, 3 + 4),
+  PARTITION h2 VALUES LESS THAN (2025, MAXVALUE),
+  PARTITION rest VALUES LESS THAN (MAXVALUE, MAXVALUE)
+);
+SELECT tab, relname, partname, bound FROM parts WHERE tab = 'multi' ORDER BY relid;
+  tab  |  relname   | partname |                           bound                            
+-------+------------+----------+------------------------------------------------------------
+ multi | multi_h1   | h1       | FOR VALUES FROM (MINVALUE, MINVALUE) TO ('2025', '7')
+ multi | multi_h2   | h2       | FOR VALUES FROM ('2025', '7') TO ('2025', MAXVALUE)
+ multi | multi_rest | rest     | FOR VALUES FROM ('2025', MAXVALUE) TO (MAXVALUE, MAXVALUE)
+(3 rows)
+
+INSERT INTO multi VALUES (2024, 12), (2025, 6), (2025, 7), (2026, 1);
+SELECT tableoid::regclass, * FROM multi ORDER BY y, m;
+  tableoid  |  y   | m  
+------------+------+----
+ multi_h1   | 2024 | 12
+ multi_h1   | 2025 | 6
+ multi_h2   | 2025 | 7
+ multi_rest | 2026 | 1
+(4 rows)
+
+SELECT * FROM multi PARTITION FOR (2025, 11);
+  y   | m 
+------+---
+ 2025 | 7
+(1 row)
+
+INSERT INTO multi VALUES (2025, NULL);
+ERROR:  no partition of relation "multi" found for row
+DETAIL:  Partition key of the failing row contains (y, m) = (2025, null).
+INSERT INTO multi VALUES (NULL, 1);
+ERROR:  no partition of relation "multi" found for row
+DETAIL:  Partition key of the failing row contains (y, m) = (null, 1).
+-- without MAXVALUE, there is no place for higher values and NULL
+CREATE TABLE nomax (a NUMBER) PARTITION BY RANGE (a) (
+  PARTITION p1 VALUES LESS THAN (10));
+INSERT INTO nomax VALUES (10);
+ERROR:  no partition of relation "nomax" found for row
+DETAIL:  Partition key of the failing row contains (a) = (10).
+INSERT INTO nomax VALUES (NULL);
+ERROR:  no partition of relation "nomax" found for row
+DETAIL:  Partition key of the failing row contains (a) = (null).
+SELECT * FROM nomax PARTITION FOR (10);
+ERROR:  table "nomax" has no partition for the specified key value
+LINE 1: SELECT * FROM nomax PARTITION FOR (10);
+                            ^
+-- errors
+CREATE TABLE e (a NUMBER) PARTITION BY RANGE (a) (
+  PARTITION p1 VALUES LESS THAN (10), PARTITION p2 VALUES LESS THAN (10));
+ERROR:  partition bound of partition "p1" is too high
+LINE 2:   PARTITION p1 VALUES LESS THAN (10), PARTITION p2 VALUES LE...
+                                                        ^
+DETAIL:  It must be lower than the bound of the next partition, "p2".
+CREATE TABLE e (a NUMBER) PARTITION BY RANGE (a) (
+  PARTITION p1 VALUES LESS THAN (MAXVALUE), PARTITION p2 VALUES LESS THAN (10));
+ERROR:  partition bound of partition "p1" is too high
+LINE 2: ...RTITION p1 VALUES LESS THAN (MAXVALUE), PARTITION p2 VALUES ...
+                                                             ^
+DETAIL:  It must be lower than the bound of the next partition, "p2".
+CREATE TABLE e (a NUMBER) PARTITION BY RANGE (a) (
+  PARTITION p1 VALUES LESS THAN (1), PARTITION p1 VALUES LESS THAN (2));
+ERROR:  duplicate partition name "p1"
+LINE 2:   PARTITION p1 VALUES LESS THAN (1), PARTITION p1 VALUES LES...
+                                                       ^
+CREATE TABLE e (a NUMBER) PARTITION BY RANGE (a) (PARTITION p1 VALUES LESS THAN (1, 2));
+ERROR:  partition bound must have exactly one value per partitioning column
+LINE 1: ...LE e (a NUMBER) PARTITION BY RANGE (a) (PARTITION p1 VALUES ...
+                                                             ^
+CREATE TABLE e (a NUMBER) PARTITION BY RANGE (a) (PARTITION p1 VALUES LESS THAN (NULL));
+ERROR:  cannot specify NULL in range bound
+CREATE TABLE e (a NUMBER) PARTITION BY RANGE (a) (PARTITION p1 VALUES LESS THAN (a));
+ERROR:  cannot use column reference in partition bound expression
+LINE 1: ... PARTITION BY RANGE (a) (PARTITION p1 VALUES LESS THAN (a));
+                                                                   ^
+CREATE TABLE e (a NUMBER) PARTITION BY RANGE (a) (PARTITION p1 VALUES (1));
+ERROR:  range partitions must be defined with VALUES LESS THAN (...)
+LINE 1: ...LE e (a NUMBER) PARTITION BY RANGE (a) (PARTITION p1 VALUES ...
+                                                             ^
+CREATE TABLE e (a NUMBER) PARTITION BY RANGE (a) (PARTITION p1);
+ERROR:  range partitions must be defined with VALUES LESS THAN (...)
+LINE 1: ...TE TABLE e (a NUMBER) PARTITION BY RANGE (a) (PARTITION p1);
+                                                                   ^
+CREATE TABLE e (a NUMBER) PARTITION BY RANGE (a) PARTITIONS 3;
+ERROR:  only hash partitions can be specified by their number
+LINE 1: CREATE TABLE e (a NUMBER) PARTITION BY RANGE (a) PARTITIONS ...
+                                                         ^
+CREATE TABLE e (a NUMBER) PARTITION BY RANGE (b) (PARTITION p1 VALUES LESS THAN (1));
+ERROR:  column "b" named in partition key does not exist
+LINE 1: CREATE TABLE e (a NUMBER) PARTITION BY RANGE (b) (PARTITION ...
+                                                      ^
+CREATE TABLE e (a NUMBER) PARTITION BY RANGE (a) (
+  PARTITION p1 VALUES LESS THAN (1) (SUBPARTITION s1));
+ERROR:  cannot define subpartitions, because table "e" is not partitioned by a composite method
+LINE 2:   PARTITION p1 VALUES LESS THAN (1) (SUBPARTITION s1));
+                                            ^
+CREATE TABLE e (a NUMBER) PARTITION BY RANGE (a) (
+  PARTITION p1 VALUES LESS THAN (1) PCTFREE 10);
+ERROR:  syntax error at or near "PCTFREE"
+LINE 2:   PARTITION p1 VALUES LESS THAN (1) PCTFREE 10);
+                                            ^
+CREATE TEMPORARY TABLE e (a NUMBER) PARTITION BY RANGE (a) (
+  PARTITION p1 VALUES LESS THAN (1));
+ERROR:  temporary tables cannot be created with a list of partitions
+LINE 1: CREATE TEMPORARY TABLE e (a NUMBER) PARTITION BY RANGE (a) (
+                                                                   ^
+CREATE TABLE e (d DATE) PARTITION BY RANGE (d)
+  INTERVAL (NUMTOYMINTERVAL(1, 'MONTH'))
+  (PARTITION p1 VALUES LESS THAN (DATE '2025-01-01'));
+ERROR:  interval partitioning is not supported
+LINE 2:   INTERVAL (NUMTOYMINTERVAL(1, 'MONTH'))
+          ^
+HINT:  Define the partitions explicitly, and add new ones with ALTER TABLE ... ADD PARTITION.
+CREATE TABLE e (a NUMBER) PARTITION BY REFERENCE (fk);
+ERROR:  reference partitioning is not supported
+CREATE TABLE e (a NUMBER) PARTITION BY SYSTEM (PARTITION p1, PARTITION p2);
+ERROR:  system partitioning is not supported
+CREATE TABLE e (a NUMBER PRIMARY KEY, b NUMBER) PARTITION BY RANGE (b) (
+  PARTITION p1 VALUES LESS THAN (1));
+ERROR:  PRIMARY KEY constraint on partitioned table must include all partitioning columns
+DETAIL:  PRIMARY KEY constraint on table "e" lacks column "b" which is part of the partition key.
+HINT:  Unlike Oracle's global indexes, a unique index on a partitioned table cannot span partitions. Add the partitioning columns to the constraint, or do not partition the table.
+--
+-- List partitions
+--
+CREATE TABLE cust (id NUMBER, country VARCHAR2(10)) PARTITION BY LIST (country) (
+  PARTITION p_eu VALUES ('DE', 'FR'),
+  PARTITION p_null VALUES (NULL),
+  PARTITION p_other VALUES (DEFAULT)
+);
+SELECT tab, relname, partname, bound FROM parts WHERE tab = 'cust' ORDER BY relid;
+ tab  |   relname    | partname |           bound            
+------+--------------+----------+----------------------------
+ cust | cust_p_eu    | p_eu     | FOR VALUES IN ('DE', 'FR')
+ cust | cust_p_null  | p_null   | FOR VALUES IN (NULL)
+ cust | cust_p_other | p_other  | DEFAULT
+(3 rows)
+
+INSERT INTO cust VALUES (1, 'DE'), (2, 'FR'), (3, NULL), (4, 'US'), (5, '');
+SELECT tableoid::regclass, * FROM cust ORDER BY id;
+   tableoid   | id | country 
+--------------+----+---------
+ cust_p_eu    | 1  | DE
+ cust_p_eu    | 2  | FR
+ cust_p_null  | 3  | 
+ cust_p_other | 4  | US
+ cust_p_null  | 5  | 
+(5 rows)
+
+EXPLAIN (COSTS OFF) SELECT * FROM cust WHERE country = 'FR';
+              QUERY PLAN              
+--------------------------------------
+ Seq Scan on cust_p_eu cust
+   Filter: (country = 'FR'::varchar2)
+(2 rows)
+
+SELECT * FROM cust PARTITION FOR ('CA');
+ id | country 
+----+---------
+ 4  | US
+(1 row)
+
+CREATE TABLE e (a NUMBER) PARTITION BY LIST (a) (
+  PARTITION p1 VALUES (DEFAULT), PARTITION p2 VALUES (1));
+ERROR:  DEFAULT partition must be last partition specified
+LINE 2:   PARTITION p1 VALUES (DEFAULT), PARTITION p2 VALUES (1));
+                    ^
+CREATE TABLE e (a NUMBER) PARTITION BY LIST (a) (
+  PARTITION p1 VALUES (1), PARTITION p2 VALUES (2, 1));
+ERROR:  partition "e_p2" would overlap partition "e_p1"
+LINE 2:   PARTITION p1 VALUES (1), PARTITION p2 VALUES (2, 1));
+                                                           ^
+CREATE TABLE e (a NUMBER) PARTITION BY LIST (a) (PARTITION p1 VALUES LESS THAN (1));
+ERROR:  list partitions must be defined with VALUES (...)
+LINE 1: ...BLE e (a NUMBER) PARTITION BY LIST (a) (PARTITION p1 VALUES ...
+                                                             ^
+--
+-- Hash partitions
+--
+CREATE TABLE hash1 (a NUMBER) PARTITION BY HASH (a) PARTITIONS 4;
+CREATE TABLE hash2 (a NUMBER, b DATE) PARTITION BY HASH (a, b) (
+  PARTITION h1, PARTITION h2, PARTITION);
+SELECT tab, relname, partname, bound FROM parts WHERE tab LIKE 'hash%' ORDER BY relid;
+  tab  |   relname    | partname |                  bound                   
+-------+--------------+----------+------------------------------------------
+ hash1 | hash1_sys_p1 | sys_p1   | FOR VALUES WITH (modulus 4, remainder 0)
+ hash1 | hash1_sys_p2 | sys_p2   | FOR VALUES WITH (modulus 4, remainder 1)
+ hash1 | hash1_sys_p3 | sys_p3   | FOR VALUES WITH (modulus 4, remainder 2)
+ hash1 | hash1_sys_p4 | sys_p4   | FOR VALUES WITH (modulus 4, remainder 3)
+ hash2 | hash2_h1     | h1       | FOR VALUES WITH (modulus 3, remainder 0)
+ hash2 | hash2_h2     | h2       | FOR VALUES WITH (modulus 3, remainder 1)
+ hash2 | hash2_sys_p1 | sys_p1   | FOR VALUES WITH (modulus 3, remainder 2)
+(7 rows)
+
+INSERT INTO hash1 SELECT i FROM generate_series(1, 100) i;
+INSERT INTO hash1 VALUES (NULL);
+SELECT count(*), count(DISTINCT tableoid) FROM hash1;
+ count | count 
+-------+-------
+   101 |     4
+(1 row)
+
+SELECT * FROM hash1 PARTITION FOR (42) WHERE a = 42;
+ a  
+----
+ 42
+(1 row)
+
+CREATE TABLE e (a NUMBER) PARTITION BY HASH (a) PARTITIONS 0;
+ERROR:  number of partitions must be between 1 and 1048575
+LINE 1: ...REATE TABLE e (a NUMBER) PARTITION BY HASH (a) PARTITIONS 0;
+                                                                     ^
+CREATE TABLE e (a NUMBER) PARTITION BY HASH (a) (PARTITION p1 VALUES (1));
+ERROR:  VALUES cannot be specified for hash partitions
+LINE 1: ...BLE e (a NUMBER) PARTITION BY HASH (a) (PARTITION p1 VALUES ...
+                                                             ^
+ALTER TABLE hash1 ADD PARTITION p5;
+ERROR:  cannot add a partition to hash-partitioned table "hash1"
+DETAIL:  The number of hash partitions is fixed when the table is created.
+ALTER TABLE hash1 DROP PARTITION sys_p1;
+ERROR:  cannot drop partition "sys_p1", because it is a hash partition
+DETAIL:  Only range and list partitions can be dropped.
+ALTER TABLE hash1 SPLIT PARTITION sys_p1 AT (1);
+ERROR:  cannot split partition "sys_p1", because it is a hash partition
+ALTER TABLE hash1 MERGE PARTITIONS sys_p1, sys_p2;
+ERROR:  cannot merge partition "sys_p1", because it is a hash partition
+--
+-- Subpartitions
+--
+CREATE TABLE comp (id NUMBER, d DATE, country VARCHAR2(10))
+PARTITION BY RANGE (d) SUBPARTITION BY LIST (country)
+SUBPARTITION TEMPLATE (
+  SUBPARTITION eu VALUES ('DE', 'FR'),
+  SUBPARTITION other VALUES (DEFAULT))
+( PARTITION p1 VALUES LESS THAN (DATE '2025-01-01'),
+  PARTITION p2 VALUES LESS THAN (DATE '2026-01-01') (
+    SUBPARTITION p2_de VALUES ('DE'),
+    SUBPARTITION p2_rest VALUES (DEFAULT)),
+  PARTITION p3 VALUES LESS THAN (MAXVALUE));
+CREATE TABLE comp2 (a NUMBER, b NUMBER)
+PARTITION BY LIST (a) SUBPARTITION BY HASH (b) SUBPARTITIONS 2
+( PARTITION p1 VALUES (1),
+  PARTITION p2 VALUES (2) SUBPARTITIONS 1,
+  PARTITION p3 VALUES (3) (SUBPARTITION s1, SUBPARTITION s2));
+CREATE TABLE comp3 (a NUMBER, b NUMBER)
+PARTITION BY HASH (a) SUBPARTITION BY RANGE (b) (
+  PARTITION p1 (SUBPARTITION r1 VALUES LESS THAN (10),
+                SUBPARTITION r2 VALUES LESS THAN (20)),
+  PARTITION p2);
+SELECT tab, relname, partname, bound FROM parts WHERE tab LIKE 'comp%' ORDER BY relid;
+   tab    |     relname     | partname  |                      bound                       
+----------+-----------------+-----------+--------------------------------------------------
+ comp     | comp_p1         | p1        | FOR VALUES FROM (MINVALUE) TO ('2025-01-01')
+ comp_p1  | comp_p1_eu      | p1_eu     | FOR VALUES IN ('DE', 'FR')
+ comp_p1  | comp_p1_other   | p1_other  | DEFAULT
+ comp     | comp_p2         | p2        | FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')
+ comp_p2  | comp_p2_de      | p2_de     | FOR VALUES IN ('DE')
+ comp_p2  | comp_p2_rest    | p2_rest   | DEFAULT
+ comp     | comp_p3         | p3        | DEFAULT
+ comp_p3  | comp_p3_eu      | p3_eu     | FOR VALUES IN ('DE', 'FR')
+ comp_p3  | comp_p3_other   | p3_other  | DEFAULT
+ comp2    | comp2_p1        | p1        | FOR VALUES IN ('1')
+ comp2_p1 | comp2_sys_subp1 | sys_subp1 | FOR VALUES WITH (modulus 2, remainder 0)
+ comp2_p1 | comp2_sys_subp2 | sys_subp2 | FOR VALUES WITH (modulus 2, remainder 1)
+ comp2    | comp2_p2        | p2        | FOR VALUES IN ('2')
+ comp2_p2 | comp2_sys_subp3 | sys_subp3 | FOR VALUES WITH (modulus 1, remainder 0)
+ comp2    | comp2_p3        | p3        | FOR VALUES IN ('3')
+ comp2_p3 | comp2_s1        | s1        | FOR VALUES WITH (modulus 2, remainder 0)
+ comp2_p3 | comp2_s2        | s2        | FOR VALUES WITH (modulus 2, remainder 1)
+ comp3    | comp3_p1        | p1        | FOR VALUES WITH (modulus 2, remainder 0)
+ comp3_p1 | comp3_r1        | r1        | FOR VALUES FROM (MINVALUE) TO ('10')
+ comp3_p1 | comp3_r2        | r2        | FOR VALUES FROM ('10') TO ('20')
+ comp3    | comp3_p2        | p2        | FOR VALUES WITH (modulus 2, remainder 1)
+ comp3_p2 | comp3_sys_subp1 | sys_subp1 | DEFAULT
+(22 rows)
+
+INSERT INTO comp VALUES
+  (1, DATE '2024-01-01', 'DE'), (2, DATE '2025-01-01', 'DE'),
+  (3, DATE '2025-01-01', 'FR'), (4, NULL, NULL);
+SELECT tableoid::regclass, * FROM comp ORDER BY id;
+   tableoid    | id |     d      | country 
+---------------+----+------------+---------
+ comp_p1_eu    | 1  | 2024-01-01 | DE
+ comp_p2_de    | 2  | 2025-01-01 | DE
+ comp_p2_rest  | 3  | 2025-01-01 | FR
+ comp_p3_other | 4  |            | 
+(4 rows)
+
+SELECT * FROM comp PARTITION (p2) ORDER BY id;
+ id |     d      | country 
+----+------------+---------
+ 2  | 2025-01-01 | DE
+ 3  | 2025-01-01 | FR
+(2 rows)
+
+SELECT * FROM comp SUBPARTITION (p2_rest);
+ id |     d      | country 
+----+------------+---------
+ 3  | 2025-01-01 | FR
+(1 row)
+
+EXPLAIN (COSTS OFF) SELECT * FROM comp WHERE d = DATE '2025-06-01' AND country = 'DE';
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Seq Scan on comp_p2_de comp
+   Filter: ((d = '2025-06-01'::date) AND (country = 'DE'::varchar2))
+(2 rows)
+
+CREATE TABLE e (a NUMBER, b NUMBER) PARTITION BY RANGE (a) SUBPARTITION BY HASH (b) (
+  PARTITION p1 VALUES LESS THAN (1) (SUBPARTITION s),
+  PARTITION p2 VALUES LESS THAN (2) (SUBPARTITION s));
+ERROR:  duplicate subpartition name "s"
+LINE 3:   PARTITION p2 VALUES LESS THAN (2) (SUBPARTITION s));
+                                                          ^
+--
+-- ALTER TABLE ... PARTITION
+--
+CREATE INDEX sales_id ON sales (id);
+CREATE TABLE rng (a NUMBER, b VARCHAR2(10)) PARTITION BY RANGE (a) (
+  PARTITION p1 VALUES LESS THAN (10), PARTITION p2 VALUES LESS THAN (20));
+CREATE INDEX rng_b ON rng (b);
+ALTER TABLE rng ADD PARTITION p3 VALUES LESS THAN (30);
+ALTER TABLE rng ADD PARTITION p2 VALUES LESS THAN (40);
+ERROR:  partition "p2" of table "rng" already exists
+LINE 1: ALTER TABLE rng ADD PARTITION p2 VALUES LESS THAN (40);
+                                      ^
+ALTER TABLE rng ADD PARTITION p4 VALUES LESS THAN (30);
+ERROR:  partition bound must collate higher than that of the last partition
+LINE 1: ALTER TABLE rng ADD PARTITION p4 VALUES LESS THAN (30);
+                                      ^
+ALTER TABLE rng ADD PARTITION p4 VALUES LESS THAN (40),
+                    PARTITION pm VALUES LESS THAN (MAXVALUE);
+ALTER TABLE rng ADD PARTITION p5 VALUES LESS THAN (50);
+ERROR:  partition bound must collate higher than that of the last partition
+DETAIL:  The last partition, "pm", has the bound MAXVALUE.
+HINT:  Use ALTER TABLE ... SPLIT PARTITION on the last partition.
+INSERT INTO rng SELECT i, 'r' || i FROM generate_series(5, 55, 10) i;
+INSERT INTO rng VALUES (NULL, 'null');
+-- the range of a dropped partition goes to the next one
+ALTER TABLE rng DROP PARTITION p2;
+INSERT INTO rng VALUES (15, 'new');
+SELECT tableoid::regclass, * FROM rng ORDER BY a;
+ tableoid | a  |  b   
+----------+----+------
+ rng_p1   | 5  | r5
+ rng_p3   | 15 | new
+ rng_p3   | 25 | r25
+ rng_p4   | 35 | r35
+ rng_pm   | 45 | r45
+ rng_pm   | 55 | r55
+ rng_pm   |    | null
+(7 rows)
+
+SELECT tab, relname, partname, bound FROM parts WHERE tab = 'rng' ORDER BY relid;
+ tab | relname | partname |                bound                 
+-----+---------+----------+--------------------------------------
+ rng | rng_p1  | p1       | FOR VALUES FROM (MINVALUE) TO ('10')
+ rng | rng_p3  | p3       | FOR VALUES FROM ('10') TO ('30')
+ rng | rng_p4  | p4       | FOR VALUES FROM ('30') TO ('40')
+ rng | rng_pm  | pm       | DEFAULT
+(4 rows)
+
+ALTER TABLE rng DROP PARTITION p4 UPDATE GLOBAL INDEXES;
+INSERT INTO rng VALUES (35, 'new');
+SELECT * FROM rng PARTITION (pm) ORDER BY a;
+ a  |  b   
+----+------
+ 35 | new
+ 45 | r45
+ 55 | r55
+    | null
+(4 rows)
+
+-- split
+ALTER TABLE rng SPLIT PARTITION pm AT (40) INTO (PARTITION p4, PARTITION pm);
+ALTER TABLE rng SPLIT PARTITION p3 AT (20);
+ALTER TABLE rng SPLIT PARTITION p4 AT (30);
+ERROR:  partition "p4" cannot be split along the specified bound
+LINE 1: ALTER TABLE rng SPLIT PARTITION p4 AT (30);
+                              ^
+DETAIL:  The bound must be inside of the range of the partition.
+ALTER TABLE rng SPLIT PARTITION p4 AT (40);
+ERROR:  partition "p4" cannot be split along the specified bound
+LINE 1: ALTER TABLE rng SPLIT PARTITION p4 AT (40);
+                              ^
+DETAIL:  The bound must be inside of the range of the partition.
+ALTER TABLE rng SPLIT PARTITION p4 VALUES (35);
+ERROR:  a range partition must be split with SPLIT PARTITION ... AT (...)
+LINE 1: ALTER TABLE rng SPLIT PARTITION p4 VALUES (35);
+                              ^
+ALTER TABLE rng SPLIT PARTITION p4 AT (35) INTO (PARTITION x, PARTITION p1);
+ERROR:  partition "p1" of table "rng" already exists
+LINE 1: ...SPLIT PARTITION p4 AT (35) INTO (PARTITION x, PARTITION p1);
+                                                                   ^
+SELECT tableoid::regclass, * FROM rng ORDER BY a;
+  tableoid  | a  |  b   
+------------+----+------
+ rng_p1     | 5  | r5
+ rng_sys_p1 | 15 | new
+ rng_sys_p2 | 25 | r25
+ rng_p4     | 35 | new
+ rng_pm     | 45 | r45
+ rng_pm     | 55 | r55
+ rng_pm     |    | null
+(7 rows)
+
+SELECT tab, relname, partname, bound FROM parts WHERE tab = 'rng' ORDER BY relid;
+ tab |  relname   | partname |                bound                 
+-----+------------+----------+--------------------------------------
+ rng | rng_p1     | p1       | FOR VALUES FROM (MINVALUE) TO ('10')
+ rng | rng_p4     | p4       | FOR VALUES FROM ('30') TO ('40')
+ rng | rng_pm     | pm       | DEFAULT
+ rng | rng_sys_p1 | sys_p1   | FOR VALUES FROM ('10') TO ('20')
+ rng | rng_sys_p2 | sys_p2   | FOR VALUES FROM ('20') TO ('30')
+(5 rows)
+
+-- merge
+ALTER TABLE rng MERGE PARTITIONS p1, p4;
+ERROR:  partitions being merged are not adjacent
+DETAIL:  Partition "sys_p1" is between them.
+ALTER TABLE rng MERGE PARTITIONS p1, p1;
+ERROR:  cannot merge partition "p1" with itself
+ALTER TABLE rng MERGE PARTITIONS sys_p1, sys_p2 INTO PARTITION p2;
+ALTER TABLE rng MERGE PARTITIONS p4, pm INTO PARTITION pm;
+SELECT tableoid::regclass, * FROM rng ORDER BY a;
+ tableoid | a  |  b   
+----------+----+------
+ rng_p1   | 5  | r5
+ rng_p2   | 15 | new
+ rng_p2   | 25 | r25
+ rng_pm   | 35 | new
+ rng_pm   | 45 | r45
+ rng_pm   | 55 | r55
+ rng_pm   |    | null
+(7 rows)
+
+-- rename: the relation follows, but its own name doesn't matter
+ALTER TABLE rng RENAME PARTITION p2 TO p1;
+ERROR:  partition "p1" of table "rng" already exists
+ALTER TABLE rng RENAME PARTITION p2 TO "Two";
+SELECT * FROM rng PARTITION ("Two") ORDER BY a;
+ a  |  b  
+----+-----
+ 15 | new
+ 25 | r25
+(2 rows)
+
+ALTER TABLE rng RENAME TO rng2;
+ALTER TABLE rng_p1 RENAME TO something_else;
+SELECT * FROM rng2 PARTITION (p1);
+ a | b  
+---+----
+ 5 | r5
+(1 row)
+
+SELECT tab, relname, partname FROM parts WHERE tab = 'rng2' ORDER BY relid;
+ tab  |    relname     | partname 
+------+----------------+----------
+ rng2 | something_else | p1
+ rng2 | rng_Two        | Two
+ rng2 | rng_pm         | pm
+(3 rows)
+
+-- truncate
+ALTER TABLE rng2 TRUNCATE PARTITION p1 DROP STORAGE UPDATE INDEXES;
+SELECT count(*) FROM rng2 PARTITION (p1);
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM rng2;
+ count 
+-------
+     6
+(1 row)
+
+-- each partition has got the index
+SELECT count(*) FROM pg_index WHERE indrelid IN (SELECT relid FROM parts WHERE tab = 'rng2');
+ count 
+-------
+     3
+(1 row)
+
+ALTER TABLE rng2 DROP PARTITION p1;
+ALTER TABLE rng2 DROP PARTITION "Two";
+ALTER TABLE rng2 DROP PARTITION pm;
+ERROR:  cannot drop the only partition of a partitioned table
+HINT:  Use DROP TABLE to drop the table.
+ALTER TABLE rng2 DROP PARTITION nope;
+ERROR:  partition "nope" of table "rng2" does not exist
+LINE 1: ALTER TABLE rng2 DROP PARTITION nope;
+                                        ^
+ALTER TABLE parts DROP PARTITION p1;
+ERROR:  table "parts" is not partitioned
+ALTER TABLE IF EXISTS nope DROP PARTITION p1;
+NOTICE:  relation "nope" does not exist, skipping
+-- list partitions
+ALTER TABLE cust ADD PARTITION p_us VALUES ('US');
+ERROR:  cannot add a partition when the DEFAULT partition "p_other" exists
+HINT:  Use ALTER TABLE ... SPLIT PARTITION on the DEFAULT partition.
+ALTER TABLE cust SPLIT PARTITION p_other VALUES ('US', 'CA')
+  INTO (PARTITION p_na, PARTITION p_other);
+ALTER TABLE cust SPLIT PARTITION p_other VALUES ('DE') INTO (PARTITION x, PARTITION y);
+ERROR:  partition "cust_x" would overlap partition "cust_p_eu"
+LINE 1: ALTER TABLE cust SPLIT PARTITION p_other VALUES ('DE') INTO ...
+                                                         ^
+ALTER TABLE cust SPLIT PARTITION p_na VALUES ('US', 'MX');
+ERROR:  a specified value does not belong to partition "p_na"
+LINE 1: ALTER TABLE cust SPLIT PARTITION p_na VALUES ('US', 'MX');
+                               ^
+ALTER TABLE cust SPLIT PARTITION p_na VALUES ('US', 'CA');
+ERROR:  cannot split partition "p_na" by all of its values
+LINE 1: ALTER TABLE cust SPLIT PARTITION p_na VALUES ('US', 'CA');
+                               ^
+ALTER TABLE cust SPLIT PARTITION p_na AT ('US');
+ERROR:  a list partition must be split with SPLIT PARTITION ... VALUES (...)
+LINE 1: ALTER TABLE cust SPLIT PARTITION p_na AT ('US');
+                               ^
+ALTER TABLE cust MERGE PARTITIONS p_eu, p_null INTO PARTITION p_eu;
+ALTER TABLE cust DROP PARTITION p_other;
+ALTER TABLE cust ADD PARTITION p_asia VALUES ('JP', 'CN');
+SELECT tab, relname, partname, bound FROM parts WHERE tab = 'cust' ORDER BY relid;
+ tab  |   relname   | partname |              bound               
+------+-------------+----------+----------------------------------
+ cust | cust_p_na   | p_na     | FOR VALUES IN ('US', 'CA')
+ cust | cust_p_eu   | p_eu     | FOR VALUES IN ('DE', 'FR', NULL)
+ cust | cust_p_asia | p_asia   | FOR VALUES IN ('JP', 'CN')
+(3 rows)
+
+SELECT tableoid::regclass, * FROM cust ORDER BY id;
+ tableoid  | id | country 
+-----------+----+---------
+ cust_p_eu | 1  | DE
+ cust_p_eu | 2  | FR
+ cust_p_eu | 3  | 
+ cust_p_na | 4  | US
+ cust_p_eu | 5  | 
+(5 rows)
+
+-- subpartitions
+ALTER TABLE comp SPLIT PARTITION p3 AT (DATE '2027-01-01');
+ERROR:  cannot split or merge partition "p3", because it has subpartitions
+ALTER TABLE comp MERGE PARTITIONS p1, p2;
+ERROR:  cannot split or merge partition "p1", because it has subpartitions
+ALTER TABLE comp DROP PARTITION p3;
+ALTER TABLE comp ADD PARTITION p3 VALUES LESS THAN (DATE '2027-01-01');
+ERROR:  subpartitions must be specified for a new partition of composite-partitioned table "comp"
+LINE 1: ALTER TABLE comp ADD PARTITION p3 VALUES LESS THAN (DATE '20...
+                                       ^
+DETAIL:  The subpartition template of the table is not stored.
+ALTER TABLE comp ADD PARTITION p3 VALUES LESS THAN (DATE '2027-01-01') (
+  SUBPARTITION p3_a VALUES ('DE'), SUBPARTITION p3_b VALUES (DEFAULT));
+ALTER TABLE comp DROP PARTITION p2;
+INSERT INTO comp VALUES (2, DATE '2025-01-01', 'DE'), (3, DATE '2025-01-01', 'FR');
+ALTER TABLE comp SPLIT SUBPARTITION p3_b VALUES ('FR')
+  INTO (SUBPARTITION p3_fr, SUBPARTITION p3_b);
+ALTER TABLE comp MERGE SUBPARTITIONS p3_a, p3_fr INTO SUBPARTITION p3_eu;
+ALTER TABLE comp RENAME SUBPARTITION p3_eu TO p3_e;
+ALTER TABLE comp TRUNCATE SUBPARTITION p1_eu;
+ALTER TABLE comp DROP SUBPARTITION p3_b;
+SELECT tab, relname, partname, bound FROM parts WHERE tab IN ('comp', 'comp_p1', 'comp_p3') ORDER BY relid;
+   tab   |    relname    | partname |                      bound                       
+---------+---------------+----------+--------------------------------------------------
+ comp    | comp_p1       | p1       | FOR VALUES FROM (MINVALUE) TO ('2025-01-01')
+ comp_p1 | comp_p1_eu    | p1_eu    | FOR VALUES IN ('DE', 'FR')
+ comp_p1 | comp_p1_other | p1_other | DEFAULT
+ comp    | comp_p3       | p3       | FOR VALUES FROM ('2025-01-01') TO ('2027-01-01')
+ comp_p3 | comp_p3_e     | p3_e     | FOR VALUES IN ('DE', 'FR')
+(5 rows)
+
+SELECT tableoid::regclass, * FROM comp ORDER BY id;
+ tableoid  | id |     d      | country 
+-----------+----+------------+---------
+ comp_p3_e | 2  | 2025-01-01 | DE
+ comp_p3_e | 3  | 2025-01-01 | FR
+(2 rows)
+
+-- exchange
+CREATE TABLE ref (id NUMBER PRIMARY KEY);
+INSERT INTO ref VALUES (1), (2);
+CREATE TABLE exch (a NUMBER, r NUMBER REFERENCES ref, t VARCHAR2(4000) NOT NULL,
+                   PRIMARY KEY (a), CHECK (a > 0))
+PARTITION BY RANGE (a) (
+  PARTITION p1 VALUES LESS THAN (10), PARTITION p2 VALUES LESS THAN (20));
+CREATE TABLE stage (a NUMBER, r NUMBER, t VARCHAR2(4000));
+CREATE INDEX stage_t ON stage (r);
+INSERT INTO exch VALUES (1, 1, 'part'), (11, 1, 'other');
+INSERT INTO stage VALUES (2, 2, (SELECT string_agg(md5(i::text), '') FROM generate_series(1, 100) i));
+ALTER TABLE exch EXCHANGE PARTITION p1 WITH TABLE stage INCLUDING INDEXES WITH VALIDATION;
+SELECT tableoid::regclass, a, r, length(t) FROM exch ORDER BY a;
+ tableoid | a  | r | length 
+----------+----+---+--------
+ exch_p1  | 2  | 2 |   3200
+ exch_p2  | 11 | 1 |      5
+(2 rows)
+
+SELECT a, r, t FROM stage;
+ a | r |  t   
+---+---+------
+ 1 | 1 | part
+(1 row)
+
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+EXPLAIN (COSTS OFF) SELECT a FROM stage WHERE r = 1;
+            QUERY PLAN             
+-----------------------------------
+ Index Scan using stage_t on stage
+   Index Cond: (r = '1'::number)
+(2 rows)
+
+SELECT a FROM stage WHERE r = 1;
+ a 
+---
+ 1
+(1 row)
+
+SELECT a FROM exch WHERE a = 2;
+ a 
+---
+ 2
+(1 row)
+
+SELECT a FROM exch WHERE a = 1;
+ a 
+---
+(0 rows)
+
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+-- the rows must satisfy the constraints, even if told otherwise
+UPDATE stage SET a = 15;
+ALTER TABLE exch EXCHANGE PARTITION p1 WITH TABLE stage WITHOUT VALIDATION;
+ERROR:  all rows in table "stage" must qualify for the specified partition
+UPDATE stage SET a = -1;
+ALTER TABLE exch EXCHANGE PARTITION p1 WITH TABLE stage;
+ERROR:  new row for relation "exch_p1" violates check constraint "exch_a_check"
+DETAIL:  Failing row contains (-1, 1, part).
+UPDATE stage SET a = 1, r = 3;
+ALTER TABLE exch EXCHANGE PARTITION p1 WITH TABLE stage;
+ERROR:  insert or update on table "exch_p1" violates foreign key constraint "exch_r_fkey"
+DETAIL:  Key (r)=(3) is not present in table "ref".
+UPDATE stage SET r = 1, t = NULL;
+ALTER TABLE exch EXCHANGE PARTITION p1 WITH TABLE stage;
+ERROR:  null value in column "t" of relation "exch_p1" violates not-null constraint
+DETAIL:  Failing row contains (1, 1, null).
+UPDATE stage SET t = 'x';
+INSERT INTO stage SELECT * FROM stage;
+ALTER TABLE exch EXCHANGE PARTITION p1 WITH TABLE stage;
+ERROR:  could not create unique index "exch_p1_pkey"
+DETAIL:  Key (a)=(1) is duplicated.
+SELECT tableoid::regclass, a, r, length(t) FROM exch ORDER BY a;
+ tableoid | a  | r | length 
+----------+----+---+--------
+ exch_p1  | 2  | 2 |   3200
+ exch_p2  | 11 | 1 |      5
+(2 rows)
+
+-- unsuitable tables
+CREATE TABLE stage2 (a NUMBER, r VARCHAR2(10), t VARCHAR2(4000));
+ALTER TABLE exch EXCHANGE PARTITION p1 WITH TABLE stage2;
+ERROR:  column type or size mismatch in EXCHANGE PARTITION
+DETAIL:  Column 2 of table "exch_p1" differs from that of table "stage2".
+ALTER TABLE exch EXCHANGE PARTITION p1 WITH TABLE ref;
+ERROR:  tables in EXCHANGE PARTITION must have the same number of columns
+DETAIL:  Columns that were dropped count, too.
+ALTER TABLE exch EXCHANGE PARTITION p1 WITH TABLE exch_p2;
+ERROR:  table "exch_p2" in EXCHANGE PARTITION must not be a partition or part of an inheritance tree
+ALTER TABLE exch EXCHANGE PARTITION p1 WITH TABLE parts;
+ERROR:  "parts" is not an ordinary table
+ALTER TABLE comp EXCHANGE PARTITION p1 WITH TABLE stage;
+ERROR:  cannot exchange partition "p1", because it has subpartitions
+-- foreign keys that reference a partitioned table
+CREATE TABLE child (a NUMBER REFERENCES exch);
+INSERT INTO child VALUES (2);
+INSERT INTO child VALUES (3);
+ERROR:  insert or update on table "child" violates foreign key constraint "child_a_fkey"
+DETAIL:  Key (a)=(3) is not present in table "exch".
+ALTER TABLE exch DROP PARTITION p1;
+ERROR:  removing partition "exch_p1" violates foreign key constraint "child_a_fkey_1"
+DETAIL:  Key (a)=(2) is still referenced from table "child".
+ALTER TABLE exch TRUNCATE PARTITION p1;
+ERROR:  cannot truncate a table referenced in a foreign key constraint
+DETAIL:  Table "child" references "exch_p1".
+HINT:  Truncate table "child" at the same time, or use TRUNCATE ... CASCADE.
+ALTER TABLE exch EXCHANGE PARTITION p1 WITH TABLE stage;
+ERROR:  cannot exchange table "exch_p1", because it is referenced in a foreign key constraint
+DROP TABLE child;
+-- columns named "partition"
+CREATE TABLE cols (partition NUMBER, subpartition NUMBER, less NUMBER, exchange NUMBER);
+ALTER TABLE cols RENAME partition TO partition2;
+ALTER TABLE cols ADD partition VARCHAR2(10);
+ALTER TABLE cols DROP partition;
+ALTER TABLE cols ADD COLUMN partition text, DROP COLUMN subpartition;
+SELECT partition, less, exchange FROM cols;
+ partition | less | exchange 
+-----------+------+----------
+(0 rows)
+
+DROP TABLE cols;
+--
+-- PostgreSQL's syntax still works, and both can be used together
+--
+CREATE TABLE pg (a int, b text) PARTITION BY RANGE (a);
+CREATE TABLE pg1 PARTITION OF pg FOR VALUES FROM (0) TO (10);
+CREATE TABLE pg2 PARTITION OF pg FOR VALUES FROM (10) TO (20) WITH (partition_name = 'second');
+CREATE TABLE pg3 PARTITION OF pg FOR VALUES FROM (20) TO (30) WITH (partition_name = 'second');
+CREATE TABLE pg4 PARTITION OF pg FOR VALUES FROM (30) TO (40) WITH (partition_name = '');
+ERROR:  invalid value for "partition_name" option
+DETAIL:  A partition name must have between 1 and 63 bytes.
+INSERT INTO pg VALUES (1), (11), (21);
+SELECT * FROM pg PARTITION (pg1);
+ a | b 
+---+---
+ 1 | 
+(1 row)
+
+SELECT * FROM pg PARTITION (second);
+ERROR:  partition name "second" of table "pg" is ambiguous
+LINE 1: SELECT * FROM pg PARTITION (second);
+                                    ^
+DETAIL:  Both "pg2" and "pg3" have this partition name.
+HINT:  Use ALTER TABLE ... SET (partition_name = ...) on one of them.
+ALTER TABLE pg3 SET (partition_name = 'third');
+SELECT * FROM pg PARTITION (second);
+ a  | b 
+----+---
+ 11 | 
+(1 row)
+
+ALTER TABLE pg SPLIT PARTITION pg1 INTO
+  (PARTITION pg1a FOR VALUES FROM (0) TO (5), PARTITION pg1b FOR VALUES FROM (5) TO (10));
+ALTER TABLE pg MERGE PARTITIONS (pg1a, pg1b) INTO pg1;
+ALTER TABLE pg DETACH PARTITION pg1;
+ALTER TABLE pg ATTACH PARTITION pg1 FOR VALUES FROM (0) TO (10);
+ALTER TABLE pg ADD PARTITION fourth VALUES LESS THAN (40);
+SELECT tab, relname, partname, bound FROM parts WHERE tab = 'pg' ORDER BY relname COLLATE "C";
+ tab |  relname  | partname |            bound             
+-----+-----------+----------+------------------------------
+ pg  | pg1       |          | FOR VALUES FROM (0) TO (10)
+ pg  | pg2       | second   | FOR VALUES FROM (10) TO (20)
+ pg  | pg3       | third    | FOR VALUES FROM (20) TO (30)
+ pg  | pg_fourth | fourth   | FOR VALUES FROM (30) TO (40)
+(4 rows)
+
+--
+-- Names that are long or taken
+--
+CREATE TABLE long_table_name_long_table_name_long_table_name (a NUMBER)
+PARTITION BY RANGE (a) (
+  PARTITION long_partition_name_long_partition_name_1 VALUES LESS THAN (1),
+  PARTITION long_partition_name_long_partition_name_2 VALUES LESS THAN (2));
+CREATE TABLE taken_p1 (a NUMBER);
+CREATE TABLE taken (a NUMBER) PARTITION BY LIST (a) (
+  PARTITION p1 VALUES (1), PARTITION "p 2" VALUES (2), PARTITION VALUES (3));
+SELECT tab, relname, partname, bound FROM parts
+  WHERE tab LIKE 'long%' OR tab = 'taken' ORDER BY relid;
+                       tab                       |                             relname                             |                 partname                  |                bound                
+-------------------------------------------------+-----------------------------------------------------------------+-------------------------------------------+-------------------------------------
+ long_table_name_long_table_name_long_table_name | long_table_name_long_table_name_long_partition_name_long_partit | long_partition_name_long_partition_name_1 | FOR VALUES FROM (MINVALUE) TO ('1')
+ long_table_name_long_table_name_long_table_name | long_table_name_long_table_nam_long_partition_name_long_parti_1 | long_partition_name_long_partition_name_2 | FOR VALUES FROM ('1') TO ('2')
+ taken                                           | taken_p1_1                                                      | p1                                        | FOR VALUES IN ('1')
+ taken                                           | taken_p 2                                                       | p 2                                       | FOR VALUES IN ('2')
+ taken                                           | taken_sys_p1                                                    | sys_p1                                    | FOR VALUES IN ('3')
+(5 rows)
+
+INSERT INTO long_table_name_long_table_name_long_table_name VALUES (0), (1);
+SELECT * FROM long_table_name_long_table_name_long_table_name
+  PARTITION (long_partition_name_long_partition_name_2);
+ a 
+---
+ 1
+(1 row)
+
+--
+-- Synonyms
+--
+CREATE SYNONYM syn FOR sales;
+SELECT syn.id FROM syn PARTITION (p2024) ORDER BY syn.id;
+ id 
+----
+ 2
+ 3
+(2 rows)
+
+UPDATE syn PARTITION (p2024) SET amount = 1 WHERE syn.id = 2;
+SELECT * FROM syn PARTITION (nope);
+ERROR:  partition "nope" of table "sales" does not exist
+LINE 1: SELECT * FROM syn PARTITION (nope);
+                                     ^
+ALTER TABLE syn DROP PARTITION p2024;
+ERROR:  "syn" is a synonym
+DETAIL:  This operation is not supported for synonyms.
+HINT:  Use the name of the object it stands for, "ora_part.sales".
+DROP SYNONYM syn;
+-- a partition can't have the name of a synonym
+CREATE SYNONYM nomax_p2 FOR sales;
+ALTER TABLE nomax ADD PARTITION p2 VALUES LESS THAN (20);
+ERROR:  name "nomax_p2" is already used by an existing object
+DETAIL:  There is a synonym of this name in schema "ora_part".
+ALTER TABLE nomax RENAME PARTITION p1 TO p2;
+ERROR:  name "nomax_p2" is already used by an existing object
+DETAIL:  There is a synonym of this name in schema "ora_part".
+DROP SYNONYM nomax_p2;
+--
+-- Tablespaces
+--
+SET allow_in_place_tablespaces = true;
+SET ivorysql.enable_emptystring_to_NULL = off;
+CREATE TABLESPACE regress_ora_part_ts1 LOCATION '';
+CREATE TABLESPACE regress_ora_part_ts2 LOCATION '';
+RESET ivorysql.enable_emptystring_to_NULL;
+CREATE TABLE tbs (a NUMBER) TABLESPACE regress_ora_part_ts1 PARTITION BY RANGE (a) (
+  PARTITION p1 VALUES LESS THAN (1) TABLESPACE regress_ora_part_ts2,
+  PARTITION p2 VALUES LESS THAN (2));
+ALTER TABLE tbs ADD PARTITION p3 VALUES LESS THAN (10) TABLESPACE regress_ora_part_ts2;
+ALTER TABLE tbs SPLIT PARTITION p3 AT (5) INTO (
+  PARTITION p3 TABLESPACE regress_ora_part_ts1, PARTITION p4);
+ALTER TABLE tbs ADD PARTITION p5 VALUES LESS THAN (20) TABLESPACE regress_nope;
+ERROR:  tablespace "regress_nope" does not exist
+SELECT c.relname, t.spcname FROM pg_class c JOIN pg_tablespace t ON t.oid = c.reltablespace
+  WHERE c.relnamespace = 'ora_part'::regnamespace ORDER BY c.relname COLLATE "C";
+ relname |       spcname        
+---------+----------------------
+ tbs     | regress_ora_part_ts1
+ tbs_p1  | regress_ora_part_ts2
+ tbs_p2  | regress_ora_part_ts1
+ tbs_p3  | regress_ora_part_ts1
+ tbs_p4  | regress_ora_part_ts2
+(5 rows)
+
+DROP TABLE tbs;
+DROP TABLESPACE regress_ora_part_ts1;
+DROP TABLESPACE regress_ora_part_ts2;
+--
+-- Privileges
+--
+CREATE ROLE regress_ora_part_owner;
+CREATE ROLE regress_ora_part_user;
+GRANT USAGE, CREATE ON SCHEMA ora_part TO regress_ora_part_owner, regress_ora_part_user;
+SET ROLE regress_ora_part_owner;
+CREATE TABLE priv (a NUMBER) PARTITION BY RANGE (a) (PARTITION p1 VALUES LESS THAN (1));
+GRANT SELECT ON priv TO regress_ora_part_user;
+RESET ROLE;
+-- a new partition belongs to the owner of the table
+ALTER TABLE priv ADD PARTITION p2 VALUES LESS THAN (2);
+SELECT relname, relowner::regrole FROM pg_class WHERE relname IN ('priv', 'priv_p1', 'priv_p2') ORDER BY oid;
+ relname |        relowner        
+---------+------------------------
+ priv    | regress_ora_part_owner
+ priv_p1 | regress_ora_part_owner
+ priv_p2 | regress_ora_part_owner
+(3 rows)
+
+CREATE TABLE priv_stage (a NUMBER);
+ALTER TABLE priv EXCHANGE PARTITION p1 WITH TABLE priv_stage;
+ERROR:  tables in EXCHANGE PARTITION must have the same owner
+SET ROLE regress_ora_part_user;
+SELECT * FROM priv;
+ a 
+---
+(0 rows)
+
+-- unlike in Oracle, naming a partition needs privileges on the partition
+SELECT * FROM priv PARTITION (p1);
+ERROR:  permission denied for table priv_p1
+ALTER TABLE priv ADD PARTITION p3 VALUES LESS THAN (3);
+ERROR:  must be owner of table priv
+ALTER TABLE priv DROP PARTITION p1;
+ERROR:  must be owner of table priv
+ALTER TABLE priv TRUNCATE PARTITION p1;
+ERROR:  must be owner of table priv
+ALTER TABLE priv RENAME PARTITION p1 TO p3;
+ERROR:  must be owner of table priv
+SET ROLE regress_ora_part_owner;
+ALTER TABLE priv EXCHANGE PARTITION p1 WITH TABLE priv_stage;
+ERROR:  must be owner of table priv_stage
+RESET ROLE;
+DROP TABLE priv, priv_stage;
+DROP OWNED BY regress_ora_part_owner, regress_ora_part_user;
+DROP ROLE regress_ora_part_owner, regress_ora_part_user;
+--
+-- PL/iSQL
+--
+DECLARE
+  n NUMBER;
+BEGIN
+  FOR i IN 3..4 LOOP
+    EXECUTE IMMEDIATE 'ALTER TABLE nomax ADD PARTITION p' || i ||
+      ' VALUES LESS THAN (' || i * 10 || ')';
+  END LOOP;
+  INSERT INTO nomax PARTITION (p1) VALUES (1);
+  INSERT INTO nomax PARTITION (p4) VALUES (35);
+  SELECT count(*) INTO n FROM nomax PARTITION (p4);
+  RAISE NOTICE 'rows: %', n;
+END;
+/
+NOTICE:  rows: 1
+-- plans are renewed when a range is handed on (psql takes EXECUTE at the start
+-- of a line for a procedure call)
+PREPARE q AS SELECT tableoid::regclass, a FROM nomax WHERE a = $1;
+INSERT INTO nomax VALUES (5); EXECUTE q(5);
+ tableoid | a 
+----------+---
+ nomax_p1 | 5
+(1 row)
+
+ALTER TABLE nomax DROP PARTITION p1;
+INSERT INTO nomax VALUES (5); EXECUTE q(5);
+ tableoid | a 
+----------+---
+ nomax_p3 | 5
+(1 row)
+
+DEALLOCATE q;
+--
+-- Dump and restore
+--
+DROP TABLE hash1, hash2, multi, nomax, exch, stage, stage2, ref, pg, taken, taken_p1,
+  rng2, cust, comp, comp2, long_table_name_long_table_name_long_table_name;
+DROP VIEW parts;
+CREATE TABLE times (id NUMBER GENERATED ALWAYS AS IDENTITY, d DATE) PARTITION BY RANGE (d) (
+  PARTITION am VALUES LESS THAN (TO_DATE('2025-01-01 12:30:00', 'YYYY-MM-DD HH24:MI:SS')),
+  PARTITION "P'm" VALUES LESS THAN (MAXVALUE));
+INSERT INTO times (d) VALUES (TO_DATE('2025-01-01 12:29:59', 'YYYY-MM-DD HH24:MI:SS')),
+  (TO_DATE('2025-01-01 12:30:00', 'YYYY-MM-DD HH24:MI:SS')), (NULL);
+ALTER TABLE sales RENAME PARTITION p2023 TO p2023_old;
+ALTER TABLE sales RENAME TO orders;
+CREATE VIEW v2024 AS SELECT id, amount FROM orders PARTITION (p2024);
+\getenv abs_builddir PG_ABS_BUILDDIR
+\set dumpfile :abs_builddir '/results/ora_partition.dump'
+\setenv DUMPFILE :dumpfile
+\setenv PGHOST :HOST
+\setenv PGPORT :PORT
+\setenv PGDATABASE :DBNAME
+\! pg_dump -Fc -n ora_part -f "$DUMPFILE" 2>/dev/null || echo "pg_dump failed"
+SET client_min_messages = warning;
+DROP SCHEMA ora_part CASCADE;
+RESET client_min_messages;
+\! pg_restore -d "$PGDATABASE" "$DUMPFILE"
+SELECT c.relname, c.reloptions, pg_get_expr(c.relpartbound, c.oid)
+  FROM pg_class c WHERE c.relnamespace = 'ora_part'::regnamespace AND c.relispartition
+    AND c.relkind IN ('r', 'p')
+  ORDER BY c.relname COLLATE "C";
+     relname     |         reloptions         |                   pg_get_expr                    
+-----------------+----------------------------+--------------------------------------------------
+ comp3_p1        | {partition_name=p1}        | FOR VALUES WITH (modulus 2, remainder 0)
+ comp3_p2        | {partition_name=p2}        | FOR VALUES WITH (modulus 2, remainder 1)
+ comp3_r1        | {partition_name=r1}        | FOR VALUES FROM (MINVALUE) TO ('10')
+ comp3_r2        | {partition_name=r2}        | FOR VALUES FROM ('10') TO ('20')
+ comp3_sys_subp1 | {partition_name=sys_subp1} | DEFAULT
+ sales_p2023_old | {partition_name=p2023_old} | FOR VALUES FROM (MINVALUE) TO ('2024-01-01')
+ sales_p2024     | {partition_name=p2024}     | FOR VALUES FROM ('2024-01-01') TO ('2025-01-01')
+ sales_p2025     | {partition_name=p2025}     | FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')
+ sales_pmax      | {partition_name=pmax}      | DEFAULT
+ times_P'm       | {partition_name=P'm}       | DEFAULT
+ times_am        | {partition_name=am}        | FOR VALUES FROM (MINVALUE) TO ('2025-01-01')
+(11 rows)
+
+SELECT tableoid::regclass, id, TO_CHAR(d, 'YYYY-MM-DD HH24:MI:SS') AS d FROM times ORDER BY id;
+  tableoid   | id |          d          
+-------------+----+---------------------
+ times_am    | 1  | 2025-01-01 12:29:59
+ "times_P'm" | 2  | 2025-01-01 12:30:00
+ "times_P'm" | 3  | 
+(3 rows)
+
+INSERT INTO times (d) VALUES (NULL);
+SELECT id > 3 AS new_id FROM times PARTITION ("P'm") WHERE id NOT IN (2, 3);
+ new_id 
+--------
+ t
+(1 row)
+
+SELECT * FROM orders PARTITION (p2023_old);
+ id |     d      | amount 
+----+------------+--------
+ 1  | 2023-05-05 | 11
+(1 row)
+
+SELECT * FROM v2024 ORDER BY id;
+ id | amount 
+----+--------
+ 2  | 1
+ 3  | 30
+(2 rows)
+
+ALTER TABLE orders SPLIT PARTITION p2024 AT (DATE '2024-07-01') INTO (PARTITION a, PARTITION b);
+SET client_min_messages = warning;
+DROP SCHEMA ora_part CASCADE;
+RESET client_min_messages;
