@@ -28,6 +28,7 @@
 #include "parser/parse_type.h"
 #include "parser/parsetree.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/ora_compatible.h"
@@ -2143,6 +2144,19 @@ transformRowExpression(ParseState *pstate, List *exprlist,
 								 		  0)))));
 		/* transform it */
 		e = transformExpr(pstate, e, exprKind);
+
+		/*
+		 * Something that looks like a function call must be an element of a
+		 * PL/iSQL collection.  The expression is evaluated once per field, so
+		 * a function call would be repeated.
+		 */
+		if (IsA((Node *) lfirst(lc), FuncCall) &&
+			!(IsA(e, FuncExpr) &&
+			  ((FuncExpr *) e)->funcid == F_PLISQL_COLL_GET_INTERNAL))
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("VALUES without parentheses requires a record variable or an element of a collection"),
+					 parser_errposition(pstate, exprLocation(e))));
 
 		/* Expand the rowtype expression into independent fields */
 		result = list_concat(result,

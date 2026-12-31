@@ -17141,6 +17141,15 @@ values_clause_no_parens:
 					n->valuesIsrow = true;
 					$$ = (Node *) n;
 				}
+			| VALUES func_application
+				{
+					/* an element of a collection of records */
+					SelectStmt *n = makeNode(SelectStmt);
+
+					n->valuesLists = list_make1(list_make1($2));
+					n->valuesIsrow = true;
+					$$ = (Node *) n;
+				}
 		;
 
 
@@ -20309,6 +20318,16 @@ c_expr:		columnref								{ $$ = $1; }
 				{ $$ = $1; }
 			| func_expr
 				{ $$ = $1; }
+			| func_application '.' attr_name opt_indirection
+				{
+					/* a field of a function result or collection element */
+					A_Indirection *n = makeNode(A_Indirection);
+
+					n->arg = $1;
+					n->indirection = check_indirection(lcons(makeString($3), $4),
+													   yyscanner);
+					$$ = (Node *) n;
+				}
 			| select_with_parens			%prec UMINUS
 				{
 					SubLink	   *n = makeNode(SubLink);

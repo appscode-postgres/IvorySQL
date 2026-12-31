@@ -2429,14 +2429,11 @@ begin
   insert into t1 values f1(1);
 end;
 /
-ERROR:  syntax error at or near "("
-LINE 4:   insert into t1 values f1(1);
-                                  ^
-QUERY:  declare
-  r  t1%ROWTYPE;
-begin
-  insert into t1 values f1(1);
-end
+ERROR:  VALUES without parentheses requires a record variable or an element of a collection
+LINE 1: insert into t1 values f1(1)
+                              ^
+QUERY:  insert into t1 values f1(1)
+CONTEXT:  PL/iSQL function inline_code_block line 4 at SQL statement
 --INSERT INTO tablename VALUES row_variable, succeeded to execute the statement
 declare
   r  t1%ROWTYPE;
