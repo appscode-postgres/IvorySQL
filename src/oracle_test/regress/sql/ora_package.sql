@@ -6340,3 +6340,71 @@ DROP TABLE mdss;
 DROP SCHEMA shared_ns cascade;
 DROP ROLE role_owner;
 DROP ROLE role_attacker;
+
+--
+-- Roles with rights on a package
+--
+CREATE ROLE regress_pkg_owner;
+CREATE ROLE regress_pkg_heir;
+CREATE ROLE regress_pkg_user;
+CREATE SCHEMA pkg_role_ns AUTHORIZATION regress_pkg_owner;
+GRANT USAGE ON SCHEMA pkg_role_ns TO regress_pkg_heir, regress_pkg_user;
+SET ROLE regress_pkg_owner;
+CREATE PACKAGE pkg_role_ns.p IS
+  FUNCTION f RETURN INTEGER;
+END;
+/
+CREATE PACKAGE BODY pkg_role_ns.p IS
+  FUNCTION f RETURN INTEGER IS BEGIN RETURN 7; END;
+END;
+/
+CREATE TYPE pkg_role_ns.t AS OBJECT (a INTEGER, MEMBER FUNCTION g RETURN INTEGER);
+/
+REVOKE EXECUTE ON PACKAGE pkg_role_ns.p FROM PUBLIC;
+GRANT EXECUTE ON PACKAGE pkg_role_ns.p TO regress_pkg_user WITH GRANT OPTION;
+SET ROLE regress_pkg_user;
+SELECT pkg_role_ns.p.f() FROM dual;
+GRANT EXECUTE ON PACKAGE pkg_role_ns.p TO regress_pkg_heir;
+RESET ROLE;
+DROP ROLE regress_pkg_user;
+-- grants do not follow the owner
+REASSIGN OWNED BY regress_pkg_user TO regress_pkg_heir;
+SELECT pkgname, pkgowner::regrole, pkgacl FROM pg_package
+  WHERE pkgnamespace = 'pkg_role_ns'::regnamespace ORDER BY pkgname;
+DROP OWNED BY regress_pkg_user;
+SELECT pkgname, pkgowner::regrole, pkgacl FROM pg_package
+  WHERE pkgnamespace = 'pkg_role_ns'::regnamespace ORDER BY pkgname;
+DROP ROLE regress_pkg_user;
+-- the packages of the owner, including the one that belongs to a type
+REASSIGN OWNED BY regress_pkg_owner TO regress_pkg_heir;
+SELECT pkgname, pkgowner::regrole, pkgacl FROM pg_package
+  WHERE pkgnamespace = 'pkg_role_ns'::regnamespace ORDER BY pkgname;
+DROP ROLE regress_pkg_owner;
+SELECT pkg_role_ns.p.f() FROM dual;
+DROP OWNED BY regress_pkg_heir;
+SELECT count(*) FROM pg_package WHERE pkgname IN ('p', 't');
+DROP ROLE regress_pkg_heir;
+-- initial privileges, of a package that belongs to an extension
+CREATE ROLE regress_pkg_init;
+CREATE ROLE regress_pkg_init2;
+CREATE PACKAGE pkg_init IS a INTEGER; END;
+/
+GRANT EXECUTE ON PACKAGE pkg_init TO regress_pkg_init;
+ALTER EXTENSION ivorysql_ora ADD PACKAGE pkg_init;
+SELECT count(*) FROM pg_init_privs WHERE objoid =
+  (SELECT oid FROM pg_package WHERE pkgname = 'pkg_init')
+  AND initprivs::text LIKE '%regress_pkg_init=X/%';
+SELECT deptype FROM pg_shdepend
+  WHERE refobjid = 'regress_pkg_init'::regrole ORDER BY 1;
+REASSIGN OWNED BY regress_pkg_init TO regress_pkg_init2;
+SELECT deptype, refobjid::regrole FROM pg_shdepend
+  WHERE refobjid IN ('regress_pkg_init'::regrole, 'regress_pkg_init2'::regrole)
+  ORDER BY 1;
+DROP OWNED BY regress_pkg_init, regress_pkg_init2;
+SELECT count(*) FROM pg_shdepend
+  WHERE refobjid IN ('regress_pkg_init'::regrole, 'regress_pkg_init2'::regrole);
+DROP ROLE regress_pkg_init, regress_pkg_init2;
+ALTER EXTENSION ivorysql_ora DROP PACKAGE pkg_init;
+SELECT count(*) FROM pg_init_privs WHERE objoid =
+  (SELECT oid FROM pg_package WHERE pkgname = 'pkg_init');
+DROP PACKAGE pkg_init;

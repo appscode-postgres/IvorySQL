@@ -1657,6 +1657,9 @@ RemoveRoleFromObjectACL(Oid roleid, Oid classid, Oid objid)
 			case ParameterAclRelationId:
 				istmt.objtype = OBJECT_PARAMETER_ACL;
 				break;
+			case PackageRelationId:
+				istmt.objtype = OBJECT_PACKAGE;
+				break;
 			default:
 				elog(ERROR, "unexpected object class %u", classid);
 				break;
