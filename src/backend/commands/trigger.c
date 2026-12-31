@@ -2029,6 +2029,14 @@ SetTriggerFlags(TriggerDesc *trigdesc, Trigger *trigger)
 {
 	int16		tgtype = trigger->tgtype;
 
+	/*
+	 * An INSTEAD OF trigger can only be disabled in Oracle mode.  The view
+	 * must then behave as if it had no such trigger; otherwise it would
+	 * silently discard the changes.
+	 */
+	if (TRIGGER_FOR_INSTEAD(tgtype) && trigger->tgenabled == TRIGGER_DISABLED)
+		return;
+
 	trigdesc->trig_insert_before_row |=
 		TRIGGER_TYPE_MATCHES(tgtype, TRIGGER_TYPE_ROW,
 							 TRIGGER_TYPE_BEFORE, TRIGGER_TYPE_INSERT);

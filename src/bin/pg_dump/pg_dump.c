@@ -20800,11 +20800,11 @@ dumpSequenceData(Archive *fout, const TableDataInfo *tdinfo)
 
 /*
  * A dump made through the PostgreSQL port is restored in PostgreSQL mode, in
- * which an Oracle-style trigger is a syntax error.  Switch the mode around
- * it, in the same way as appendForceViewStmt.
+ * which the statements for an Oracle-style trigger are errors.  Switch the
+ * mode around such a statement, in the same way as appendForceViewStmt.
  */
 static void
-appendOracleTriggerStmt(Archive *fout, PQExpBuffer q, const char *tgdef)
+appendOracleTriggerStmt(Archive *fout, PQExpBuffer q, const char *stmt)
 {
 	PQExpBuffer body = createPQExpBuffer();
 
@@ -20816,7 +20816,7 @@ appendOracleTriggerStmt(Archive *fout, PQExpBuffer q, const char *tgdef)
 						 "    PERFORM pg_catalog.set_config('ivorysql.compatible_mode', 'oracle', true);\n"
 						 "    PERFORM pg_catalog.set_config('ivorysql.identifier_case_switch', 'normal', true);\n"
 						 "    EXECUTE ");
-	appendStringLiteralAH(body, tgdef, fout);
+	appendStringLiteralAH(body, stmt, fout);
 	appendPQExpBufferStr(body, ";\n"
 						 "    PERFORM pg_catalog.set_config('ivorysql.identifier_case_switch', saved_case, true);\n"
 						 "    PERFORM pg_catalog.set_config('ivorysql.compatible_mode', saved_mode, true);\n"
@@ -20914,6 +20914,19 @@ dumpTrigger(Archive *fout, const TriggerInfo *tginfo)
 		}
 		appendPQExpBuffer(query, " TRIGGER %s;\n",
 						  fmtId(tginfo->dobj.name));
+	}
+	else if (tginfo->tgenabled == 'D' && tbinfo->relkind == RELKIND_VIEW &&
+			 db_mode != DB_ORACLE)
+	{
+		/* Only Oracle mode can disable the trigger of a view */
+		PQExpBuffer stmt = createPQExpBuffer();
+
+		appendPQExpBuffer(stmt, "ALTER TABLE %s DISABLE",
+						  fmtQualifiedDumpable(tbinfo));
+		appendPQExpBuffer(stmt, " TRIGGER %s", fmtId(tginfo->dobj.name));
+		appendPQExpBufferChar(query, '\n');
+		appendOracleTriggerStmt(fout, query, stmt->data);
+		destroyPQExpBuffer(stmt);
 	}
 	else if (tginfo->tgenabled != 't' && tginfo->tgenabled != 'O')
 	{
