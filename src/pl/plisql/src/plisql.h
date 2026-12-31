@@ -1039,6 +1039,8 @@ typedef struct PLiSQL_function
 	Oid			fn_oid;
 	TransactionId fn_xmin;
 	ItemPointerData fn_tid;
+	bool		uses_synonym;	/* did we follow a synonym to compile it? */
+	uint64		synonym_change_count;	/* GetSynonymChangeCount() then */
 	PLiSQL_trigtype fn_is_trigger;
 	Oid			fn_input_collation;
 	PLiSQL_func_hashkey *fn_hashkey;	/* back-link to hashtable key */

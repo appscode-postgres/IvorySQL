@@ -58,6 +58,7 @@ OBJS = \
 	sequence_xlog.o \
 	statscmds.o \
 	subscriptioncmds.o \
+	synonymcmds.o \
 	tablecmds.o \
 	tablespace.o \
 	trigger.o \

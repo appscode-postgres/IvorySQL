@@ -44,6 +44,7 @@ typedef enum
 	DO_TYPE,
 	DO_SHELL_TYPE,
 	DO_PACKAGE,
+	DO_SYNONYM,
 	DO_FUNC,
 	DO_AGG,
 	DO_OPERATOR,
@@ -250,6 +251,14 @@ typedef struct _pkgInfo
 	char		*initrpkgacl;
 	DumpableAcl	dacl;
 } PkgInfo;
+
+typedef struct _synonymInfo
+{
+	DumpableObject dobj;		/* namespace is NULL for a public synonym */
+	const char *rolname;		/* name of owner */
+	char	   *objschema;		/* schema and name of the target */
+	char	   *objname;
+} SynonymInfo;
 
 typedef struct _funcInfo
 {
@@ -813,6 +822,7 @@ extern void sortDumpableObjectsByTypeName(DumpableObject **objs, int numObjs);
 extern void getNamespaces(Archive *fout);
 extern ExtensionInfo *getExtensions(Archive *fout, int *numExtensions);
 extern PkgInfo * getPackages(Archive *fout, int *numPkgs);
+extern void getSynonyms(Archive *fout);
 extern void getTypes(Archive *fout);
 extern void getFuncs(Archive *fout);
 extern void getAggregates(Archive *fout);

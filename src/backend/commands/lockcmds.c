@@ -52,7 +52,8 @@ LockTableCommand(LockStmt *lockstmt)
 		Oid			reloid;
 
 		reloid = RangeVarGetRelidExtended(rv, lockstmt->mode,
-										  lockstmt->nowait ? RVR_NOWAIT : 0,
+										  RVR_FOLLOW_SYNONYM |
+										  (lockstmt->nowait ? RVR_NOWAIT : 0),
 										  RangeVarCallbackForLockTable,
 										  &lockstmt->mode);
 

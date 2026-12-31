@@ -20,6 +20,7 @@
 #include "catalog/namespace.h"
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_class.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_type.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
@@ -88,6 +89,7 @@ static Node *transformXmlExpr(ParseState *pstate, XmlExpr *x);
 static Node *transformXmlSerialize(ParseState *pstate, XmlSerialize *xs);
 static Node *transformBooleanTest(ParseState *pstate, BooleanTest *b);
 static Node *transformCurrentOfExpr(ParseState *pstate, CurrentOfExpr *cexpr);
+static Node *transformSequenceRef(ParseState *pstate, ColumnRef *cref);
 static Node *transformColumnRef(ParseState *pstate, ColumnRef *cref);
 static Node *transformWholeRowRef(ParseState *pstate,
 								  ParseNamespaceItem *nsitem,
@@ -629,6 +631,64 @@ transformIndirection(ParseState *pstate, A_Indirection *ind)
 }
 
 /*
+ * Transform a sequence pseudocolumn, [[database.]schema.]sequence.nextval or
+ * currval, into a call of the function of that name.  The sequence can also be
+ * given by a synonym.
+ */
+static Node *
+transformSequenceRef(ParseState *pstate, ColumnRef *cref)
+{
+	int			nfields = list_length(cref->fields);
+	char	   *seqname = strVal(list_nth(cref->fields, nfields - 2));
+	char	   *nspname = NULL;
+	Oid			relid;
+	A_Const    *arg = makeNode(A_Const);
+	TypeCast   *cast = makeNode(TypeCast);
+	FuncCall   *fcall;
+
+	if (nfields > 2)
+	{
+		nspname = strVal(list_nth(cref->fields, nfields - 3));
+		relid = get_relname_relid(seqname, LookupNamespaceNoError(nspname));
+	}
+	else
+		relid = RelnameGetRelid(seqname);
+
+	if (!OidIsValid(relid))
+	{
+		SynonymTarget target;
+		SynonymResult result;
+		ParseCallbackState pcbstate;
+
+		setup_parser_errposition_callback(&pcbstate, pstate, cref->location);
+		result = ResolveSynonym(nspname, seqname, SYNONYM_TARGET_RELATION,
+								false, &target);
+		cancel_parser_errposition_callback(&pcbstate);
+
+		if (result == SYNONYM_RESOLVED)
+		{
+			nspname = pstrdup(target.schemaname);
+			seqname = pstrdup(target.objname);
+		}
+	}
+
+	arg->val.node.type = T_String;
+	arg->val.sval.sval = (nspname == NULL) ? seqname :
+		pstrdup(quote_qualified_identifier(nspname, seqname));
+	arg->location = cref->location;
+
+	cast->typeName = SystemTypeName("regclass");
+	cast->arg = (Node *) arg;
+	cast->location = cref->location;
+
+	fcall = makeFuncCall(list_make2(makeString("pg_catalog"),
+									copyObject(llast(cref->fields))),
+						 list_make1(cast), COERCE_EXPLICIT_CALL,
+						 cref->location);
+	return transformFuncCall(pstate, fcall);
+}
+
+/*
  * Transform a ColumnRef.
  *
  * If you find yourself changing this code, see also ExpandColumnRefStar.
@@ -844,23 +904,7 @@ transformColumnRefInternal(ParseState *pstate, ColumnRef *cref, bool missing_ok)
 				{
 					if(IsA(field2, String) && (!pg_strcasecmp(strVal(field2), "nextval") ||
 							!pg_strcasecmp(strVal(field2), "currval")))
-					{
-						TypeCast *castnode = NULL;
-						FuncCall *seq_func = NULL;
-						A_Const *n = makeNode(A_Const);
-
-						n->val.node.type = T_String;
-						n->val.sval.sval = strVal(field1);
-						n->location = cref->location;
-						castnode = makeNode(TypeCast);
-						castnode->typeName = SystemTypeName("regclass");
-						castnode->arg = (Node *) n;
-						castnode->location = cref->location;
-
-						seq_func = makeFuncCall(list_make2(makeString("pg_catalog"),
-							makeString(strVal(field2))), list_make1(castnode), COERCE_EXPLICIT_CALL, cref->location);
-						return transformFuncCall(pstate, seq_func);
-					}
+						return transformSequenceRef(pstate, cref);
 
 					crerr = CRERR_NO_RTE;
 					break;
@@ -915,23 +959,7 @@ transformColumnRefInternal(ParseState *pstate, ColumnRef *cref, bool missing_ok)
 				{
 					if(IsA(field3, String) && (!pg_strcasecmp(strVal(field3), "nextval") ||
 							!pg_strcasecmp(strVal(field3), "currval")))
-					{
-						TypeCast *castnode = NULL;
-						FuncCall *seq_func = NULL;
-						A_Const *n = makeNode(A_Const);
-
-						n->val.node.type = T_String;
-						n->val.sval.sval = strVal(field1);
-						n->location = cref->location;
-						castnode = makeNode(TypeCast);
-						castnode->typeName = SystemTypeName("regclass");
-						castnode->arg = (Node *) n;
-						castnode->location = cref->location;
-
-						seq_func = makeFuncCall(list_make2(makeString("pg_catalog"),
-							makeString(strVal(field3))), list_make1(castnode), COERCE_EXPLICIT_CALL, cref->location);
-						return transformFuncCall(pstate, seq_func);
-					}
+						return transformSequenceRef(pstate, cref);
 
 					crerr = CRERR_NO_RTE;
 					break;
@@ -998,23 +1026,7 @@ transformColumnRefInternal(ParseState *pstate, ColumnRef *cref, bool missing_ok)
 				{
 					if(IsA(field4, String) && (!pg_strcasecmp(strVal(field4), "nextval") ||
 							!pg_strcasecmp(strVal(field4), "currval")))
-					{
-						TypeCast *castnode = NULL;
-						FuncCall *seq_func = NULL;
-						A_Const *n = makeNode(A_Const);
-
-						n->val.node.type = T_String;
-						n->val.sval.sval = strVal(field1);
-						n->location = cref->location;
-						castnode = makeNode(TypeCast);
-						castnode->typeName = SystemTypeName("regclass");
-						castnode->arg = (Node *) n;
-						castnode->location = cref->location;
-
-						seq_func = makeFuncCall(list_make2(makeString("pg_catalog"),
-							makeString(strVal(field4))), list_make1(castnode), COERCE_EXPLICIT_CALL, cref->location);
-						return transformFuncCall(pstate, seq_func);
-					}
+						return transformSequenceRef(pstate, cref);
 
 					crerr = CRERR_NO_RTE;
 					break;

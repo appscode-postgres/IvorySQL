@@ -78,6 +78,8 @@ typedef struct PackageCacheItem
 	uint32			body_hash_value;	/* package body hash value int catcache of PKGBODYOID */
 	bool			intable;			/* cachitem is inserted in package hash table or not */
 	PackageCacheStatus	cachestatus;	/* pg_package or pg_package_body has bee updated */
+	int				nsynonyms;		/* number of synonyms used to compile it */
+	uint32			*synonyms;		/* and their hash values in SYNONYMOID */
 	void			*source;		/* see pl_package.h for PLiSQL_package struct */
 } PackageCacheItem;
 

@@ -53,6 +53,7 @@
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_package.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_range.h"
 #include "catalog/pg_type.h"
 #include "commands/alter.h"
@@ -1334,6 +1335,7 @@ AlterEnum(AlterEnumStmt *stmt)
 	ObjectAddress address;
 
 	/* Make a TypeName so we can use standard type lookup machinery */
+	RejectTypeSynonym(stmt->typeName);
 	typename = makeTypeNameFromNameList(stmt->typeName);
 	enum_type_oid = typenameTypeId(NULL, typename);
 
@@ -3075,6 +3077,7 @@ AlterDomainDefault(List *names, Node *defaultRaw)
 	ObjectAddress address;
 
 	/* Make a TypeName so we can use standard type lookup machinery */
+	RejectTypeSynonym(names);
 	typename = makeTypeNameFromNameList(names);
 	domainoid = typenameTypeId(NULL, typename);
 
@@ -3197,6 +3200,7 @@ AlterDomainNotNull(List *names, bool notNull)
 	ObjectAddress address = InvalidObjectAddress;
 
 	/* Make a TypeName so we can use standard type lookup machinery */
+	RejectTypeSynonym(names);
 	typename = makeTypeNameFromNameList(names);
 	domainoid = typenameTypeId(NULL, typename);
 
@@ -3288,6 +3292,7 @@ AlterDomainDropConstraint(List *names, const char *constrName,
 	ObjectAddress address;
 
 	/* Make a TypeName so we can use standard type lookup machinery */
+	RejectTypeSynonym(names);
 	typename = makeTypeNameFromNameList(names);
 	domainoid = typenameTypeId(NULL, typename);
 
@@ -3392,6 +3397,7 @@ AlterDomainAddConstraint(List *names, Node *newConstraint,
 	ObjectAddress address = InvalidObjectAddress;
 
 	/* Make a TypeName so we can use standard type lookup machinery */
+	RejectTypeSynonym(names);
 	typename = makeTypeNameFromNameList(names);
 	domainoid = typenameTypeId(NULL, typename);
 
@@ -3497,6 +3503,7 @@ AlterDomainValidateConstraint(List *names, const char *constrName)
 	ObjectAddress address = InvalidObjectAddress;
 
 	/* Make a TypeName so we can use standard type lookup machinery */
+	RejectTypeSynonym(names);
 	typename = makeTypeNameFromNameList(names);
 	domainoid = typenameTypeId(NULL, typename);
 
@@ -4205,6 +4212,7 @@ RenameType(RenameStmt *stmt)
 	ObjectAddress address;
 
 	/* Make a TypeName so we can use standard type lookup machinery */
+	RejectTypeSynonym(names);
 	typename = makeTypeNameFromNameList(names);
 	typeOid = typenameTypeId(NULL, typename);
 
@@ -4299,6 +4307,7 @@ AlterTypeOwner(List *names, Oid newOwnerId, ObjectType objecttype)
 	rel = table_open(TypeRelationId, RowExclusiveLock);
 
 	/* Make a TypeName so we can use standard type lookup machinery */
+	RejectTypeSynonym(names);
 	typename = makeTypeNameFromNameList(names);
 
 	/* Use LookupTypeName here so that shell types can be processed */
@@ -4537,6 +4546,7 @@ AlterTypeNamespace(List *names, const char *newschema, ObjectType objecttype,
 	ObjectAddress myself;
 
 	/* Make a TypeName so we can use standard type lookup machinery */
+	RejectTypeSynonym(names);
 	typename = makeTypeNameFromNameList(names);
 	typeOid = typenameTypeId(NULL, typename);
 
@@ -4681,6 +4691,7 @@ AlterTypeNamespaceInternal(Oid typeOid, Oid nspOid,
 					 errmsg("type \"%s\" already exists in schema \"%s\"",
 							NameStr(typform->typname),
 							get_namespace_name(nspOid))));
+		SynonymCheckNewObject(NameStr(typform->typname), nspOid);
 	}
 
 	/* Detect whether type is a composite type (but not a table rowtype) */
@@ -4803,6 +4814,7 @@ AlterType(AlterTypeStmt *stmt)
 	catalog = table_open(TypeRelationId, RowExclusiveLock);
 
 	/* Make a TypeName so we can use standard type lookup machinery */
+	RejectTypeSynonym(stmt->typeName);
 	typename = makeTypeNameFromNameList(stmt->typeName);
 	tup = typenameType(NULL, typename, NULL);
 

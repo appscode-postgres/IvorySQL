@@ -22,6 +22,7 @@
 #include "access/htup_details.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_type.h"
 #include "funcapi.h"
 #include "nodes/makefuncs.h"
@@ -179,7 +180,9 @@ recheck:
 		/* We have a compiled function, but is it still valid? */
 		if (function->fn_xmin == HeapTupleHeaderGetRawXmin(procTup->t_data) &&
 			ItemPointerEquals(&function->fn_tid, &procTup->t_self) &&
-			(!OidIsValid(rettypeoid) || rettypeoid == function->fn_rettype))
+			(!OidIsValid(rettypeoid) || rettypeoid == function->fn_rettype) &&
+			(!function->uses_synonym ||
+			 function->synonym_change_count == GetSynonymChangeCount()))
 			function_valid = true;
 		else
 		{
@@ -217,6 +220,9 @@ recheck:
 	 */
 	if (!function_valid)
 	{
+		uint64		synonym_use_count = GetSynonymUseCount();
+		uint64		synonym_change_count = GetSynonymChangeCount();
+
 		PG_TRY();
 		{
 			if (!forValidator &&
@@ -240,6 +246,11 @@ recheck:
 			 */
 			function = do_compile(fcinfo, procTup, function,
 								  &hashkey, forValidator);
+
+			/* Compile it again if a synonym changes, in case it matters */
+			function->uses_synonym =
+				(GetSynonymUseCount() != synonym_use_count);
+			function->synonym_change_count = synonym_change_count;
 		}
 
 		PG_CATCH();
@@ -1716,6 +1727,18 @@ plisql_post_column_ref(ParseState *pstate, ColumnRef *cref, Node *var)
 	if (myvar != NULL && var != NULL)
 	{
 		/*
+		 * A synonym for a package must not get in the way of a column.
+		 */
+		if (IsA(myvar, Param))
+		{
+			PLiSQL_datum *datum = expr->func->cur_estate->datums[((Param *) myvar)->paramid - 1];
+
+			if (datum->dtype == PLISQL_DTYPE_PACKAGE_DATUM &&
+				((PLiSQL_pkg_datum *) datum)->via_synonym)
+				return NULL;
+		}
+
+		/*
 		 * We could leave it to the core parser to throw this error, but we
 		 * can add a more useful detail message than the core could.
 		 */
@@ -2674,7 +2697,8 @@ plisql_parse_cwordtype(List *idents)
 	}
 
 	/* Look up relation name.  Can't lock it - we might not have privileges. */
-	classOid = RangeVarGetRelid(relvar, NoLock, false);
+	classOid = RangeVarGetRelidExtended(relvar, NoLock, RVR_FOLLOW_SYNONYM,
+										NULL, NULL);
 
 	/*
 	 * Fetch the named table field and its type
@@ -2788,6 +2812,8 @@ plisql_parse_wordrowtype(char *ident)
 	 */
 	classOid = RelnameGetRelid(ident);
 	if (!OidIsValid(classOid))
+		classOid = ResolveSynonymRelation(NULL, ident, false);
+	if (!OidIsValid(classOid))
 		ereport(ERROR,
 				(errcode(ERRCODE_UNDEFINED_TABLE),
 				 errmsg("relation \"%s\" does not exist", ident)));
@@ -2859,7 +2885,8 @@ plisql_parse_cwordrowtype(List *idents)
 
 	/* Look up relation name.  Can't lock it - we might not have privileges. */
 	relvar = makeRangeVarFromNameList(idents);
-	classOid = RangeVarGetRelid(relvar, NoLock, false);
+	classOid = RangeVarGetRelidExtended(relvar, NoLock, RVR_FOLLOW_SYNONYM,
+										NULL, NULL);
 
 	/* Some relkinds lack type OIDs */
 	typOid = get_rel_type_id(classOid);
@@ -4272,7 +4299,8 @@ plisql_add_type_referenced_objects(TypeName *typeName)
 		 * concurrent DDL. But taking a lock would carry a performance penalty
 		 * and would also require a permissions check.
 		 */
-		relid = RangeVarGetRelid(rel, NoLock, false);
+		relid = RangeVarGetRelidExtended(rel, NoLock, RVR_FOLLOW_SYNONYM,
+										 NULL, NULL);
 		attnum = get_attnum(relid, field);
 
 		if (attnum == InvalidAttrNumber)
@@ -4299,7 +4327,8 @@ plisql_add_type_referenced_objects(TypeName *typeName)
 		DeconstructQualifiedName(typeName->names, &schema_name, &relname);
 		rel = makeRangeVar(schema_name, relname, typeName->location);
 
-		relid = RangeVarGetRelid(rel, NoLock, false);
+		relid = RangeVarGetRelidExtended(rel, NoLock, RVR_FOLLOW_SYNONYM,
+										 NULL, NULL);
 		if (OidIsValid(relid))
 		{
 			ObjectAddress *refobj;

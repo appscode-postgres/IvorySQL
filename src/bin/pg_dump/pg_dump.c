@@ -310,6 +310,7 @@ static void dumpShellType(Archive *fout, const ShellTypeInfo *stinfo);
 static void dumpProcLang(Archive *fout, const ProcLangInfo *plang);
 static void dumpFunc(Archive *fout, const FuncInfo *finfo);
 static void dumpPackage(Archive *fout, const PkgInfo *pkginfo);
+static void dumpSynonym(Archive *fout, const SynonymInfo *syninfo);
 static void dumpCast(Archive *fout, const CastInfo *cast);
 static void dumpTransform(Archive *fout, const TransformInfo *transform);
 static void dumpOpr(Archive *fout, const OprInfo *oprinfo);
@@ -7398,6 +7399,73 @@ getPackages(Archive *fout, int *numPkgs)
 	return pkginfo;
 }
 
+/*
+ * getSynonyms:
+ *	  read all synonyms in the system catalogs
+ */
+void
+getSynonyms(Archive *fout)
+{
+	PGresult   *res;
+	int			ntups;
+	SynonymInfo *syninfo;
+	int			i_tableoid;
+	int			i_oid;
+	int			i_synname;
+	int			i_synnamespace;
+	int			i_synowner;
+	int			i_synobjschema;
+	int			i_synobjname;
+
+	/* As for packages, the source database may not have the catalog. */
+	res = ExecuteSqlQuery(fout,
+						  "SELECT 1 FROM pg_catalog.pg_class c "
+						  "JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid "
+						  "WHERE n.nspname = 'pg_catalog' AND c.relname = 'pg_synonym'",
+						  PGRES_TUPLES_OK);
+	ntups = PQntuples(res);
+	PQclear(res);
+	if (ntups == 0)
+		return;
+
+	res = ExecuteSqlQuery(fout,
+						  "SELECT tableoid, oid, synname, synnamespace, "
+						  "synowner, synobjschema, synobjname "
+						  "FROM pg_catalog.pg_synonym",
+						  PGRES_TUPLES_OK);
+	ntups = PQntuples(res);
+	syninfo = pg_malloc0_array(SynonymInfo, ntups);
+
+	i_tableoid = PQfnumber(res, "tableoid");
+	i_oid = PQfnumber(res, "oid");
+	i_synname = PQfnumber(res, "synname");
+	i_synnamespace = PQfnumber(res, "synnamespace");
+	i_synowner = PQfnumber(res, "synowner");
+	i_synobjschema = PQfnumber(res, "synobjschema");
+	i_synobjname = PQfnumber(res, "synobjname");
+
+	for (int i = 0; i < ntups; i++)
+	{
+		Oid			nspoid = atooid(PQgetvalue(res, i, i_synnamespace));
+
+		syninfo[i].dobj.objType = DO_SYNONYM;
+		syninfo[i].dobj.catId.tableoid = atooid(PQgetvalue(res, i, i_tableoid));
+		syninfo[i].dobj.catId.oid = atooid(PQgetvalue(res, i, i_oid));
+		AssignDumpId(&syninfo[i].dobj);
+		syninfo[i].dobj.name = pg_strdup(PQgetvalue(res, i, i_synname));
+		syninfo[i].dobj.namespace =
+			OidIsValid(nspoid) ? findNamespace(nspoid) : NULL;
+		syninfo[i].rolname = getRoleName(PQgetvalue(res, i, i_synowner));
+		syninfo[i].objschema = pg_strdup(PQgetvalue(res, i, i_synobjschema));
+		syninfo[i].objname = pg_strdup(PQgetvalue(res, i, i_synobjname));
+
+		/* Decide whether we want to dump it */
+		selectDumpableObject(&(syninfo[i].dobj), fout);
+	}
+
+	PQclear(res);
+}
+
 
  /* getRelationStatistics
  *    register the statistics object as a dependent of the relation.
@@ -12198,6 +12266,9 @@ dumpDumpableObject(Archive *fout, DumpableObject *dobj)
 		case DO_PACKAGE:
 			dumpPackage(fout, (const PkgInfo *) dobj);
 			break;
+		case DO_SYNONYM:
+			dumpSynonym(fout, (const SynonymInfo *) dobj);
+			break;
 		case DO_FUNC:
 			dumpFunc(fout, (const FuncInfo *) dobj);
 			break;
@@ -14270,6 +14341,71 @@ dumpPackage(Archive *fout, const PkgInfo *pkginfo)
 	destroyPQExpBuffer(pkgname);
 	destroyPQExpBuffer(asPart);
 	destroyPQExpBuffer(package_identifier);
+}
+
+/*
+ * dumpSynonym:
+ *	  dump out one synonym
+ */
+static void
+dumpSynonym(Archive *fout, const SynonymInfo *syninfo)
+{
+	DumpOptions *dopt = fout->dopt;
+	const char *type;
+	const char *nspname;
+	char	   *qname;
+	char	   *qsynname;
+	PQExpBuffer q;
+	PQExpBuffer delq;
+
+	/* Do nothing if not dumping schema */
+	if (!dopt->dumpSchema)
+		return;
+
+	if (syninfo->dobj.namespace)
+	{
+		type = "SYNONYM";
+		nspname = syninfo->dobj.namespace->dobj.name;
+		qname = pg_strdup(fmtQualifiedDumpable(syninfo));
+	}
+	else
+	{
+		type = "PUBLIC SYNONYM";
+		nspname = NULL;
+		qname = pg_strdup(fmtId(syninfo->dobj.name));
+	}
+	qsynname = pg_strdup(fmtId(syninfo->dobj.name));
+
+	q = createPQExpBuffer();
+	delq = createPQExpBuffer();
+
+	appendPQExpBuffer(q, "CREATE %s %s FOR ", type, qname);
+	appendPQExpBuffer(q, "%s;\n",
+					  fmtQualifiedId(syninfo->objschema, syninfo->objname));
+	appendPQExpBuffer(delq, "DROP %s %s;\n", type, qname);
+
+	if (dopt->binary_upgrade)
+		binary_upgrade_extension_member(q, &syninfo->dobj,
+										type, qsynname, nspname);
+
+	if (syninfo->dobj.dump & DUMP_COMPONENT_DEFINITION)
+		ArchiveEntry(fout, syninfo->dobj.catId, syninfo->dobj.dumpId,
+					 ARCHIVE_OPTS(.tag = syninfo->dobj.name,
+								  .namespace = nspname,
+								  .owner = syninfo->rolname,
+								  .description = type,
+								  .section = SECTION_PRE_DATA,
+								  .createStmt = q->data,
+								  .dropStmt = delq->data));
+
+	if (syninfo->dobj.dump & DUMP_COMPONENT_COMMENT)
+		dumpComment(fout, type, qsynname, nspname, syninfo->rolname,
+					syninfo->dobj.catId, 0, syninfo->dobj.dumpId);
+
+	destroyPQExpBuffer(q);
+	destroyPQExpBuffer(delq);
+	free(qname);
+	free(qsynname);
 }
 
 /*
@@ -21518,6 +21654,7 @@ addBoundaryDependencies(DumpableObject **dobjs, int numObjs,
 			case DO_TYPE:
 			case DO_SHELL_TYPE:
 			case DO_PACKAGE:
+			case DO_SYNONYM:
 			case DO_FUNC:
 			case DO_AGG:
 			case DO_OPERATOR:

@@ -19,6 +19,7 @@
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_package.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_type.h"
 #include "funcapi.h"
 #include "lib/stringinfo.h"
@@ -513,6 +514,27 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 		}
 	}
 
+	/*
+	 * In Oracle mode, package.routine() can begin with a synonym for the
+	 * package.  Look into that now, as func_get_detail() raises an error if
+	 * the first name is not that of a schema.
+	 */
+	if (fdresult == FUNCDETAIL_NOTFOUND && ORA_PARSER == compatible_db &&
+		!is_column &&
+		(list_length(funcname) == 3 ||
+		 (list_length(funcname) == 2 &&
+		  !OidIsValid(get_namespace_oid(strVal(linitial(funcname)), true)))))
+	{
+		List	   *targetname = ResolveSynonymCall(funcname);
+
+		if (targetname != NIL)
+		{
+			cancel_parser_errposition_callback(&pcbstate);
+			return ParseFuncOrColumn(pstate, targetname, fargs, last_srf, fn,
+									 proc_call, location);
+		}
+	}
+
 	if (fdresult == FUNCDETAIL_NOTFOUND)
 		fdresult = func_get_detail(funcname, fargs, argnames, nargs,
 								   actual_arg_types,
@@ -653,6 +675,25 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 	}
 
 	cancel_parser_errposition_callback(&pcbstate);
+
+	/*
+	 * Nothing has this name.  In Oracle mode it can still be a synonym for a
+	 * routine, or begin with one for a package: then start over with the name
+	 * of the target.
+	 */
+	if (fdresult == FUNCDETAIL_NOTFOUND && ORA_PARSER == compatible_db &&
+		!is_column)
+	{
+		List	   *targetname;
+
+		setup_parser_errposition_callback(&pcbstate, pstate, location);
+		targetname = ResolveSynonymCall(funcname);
+		cancel_parser_errposition_callback(&pcbstate);
+
+		if (targetname != NIL)
+			return ParseFuncOrColumn(pstate, targetname, fargs, last_srf, fn,
+									 proc_call, location);
+	}
 
 	/*
 	 * If we found a package function/procedure or subprocedure, the fargs

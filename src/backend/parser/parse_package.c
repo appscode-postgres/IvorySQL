@@ -38,6 +38,7 @@
 #include "utils/syscache.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_package.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_type.h"
 #include "commands/packagecmds.h"
 #include "commands/dbcommands.h"
@@ -163,6 +164,24 @@ package_resolve_names(List *names, PackageCacheKey *pkey, int *pkgname_startloc)
 
 
 /*
+ * Like package_resolve_names, for names that begin with a synonym for the
+ * package.  Only to be called when package_resolve_names found nothing.
+ */
+static bool
+package_resolve_synonym(const List *names, PackageCacheKey *pkey,
+						int *pkgname_startloc)
+{
+	SynonymTarget target;
+
+	if (!ResolveSynonymPackage(names, &target, pkgname_startloc))
+		return false;
+
+	*pkey = target.objectId;
+	return true;
+}
+
+
+/*
  * according pkey to parse package type
  *
  */
@@ -236,7 +255,7 @@ parse_package_var(List *names, PackageCacheKey *pkey,
 	if (var == NULL)
 		return NULL;
 
-	pkgvar = palloc(sizeof(PkgVar));
+	pkgvar = palloc0(sizeof(PkgVar));
 	pkgvar->pkgoid = *pkey;
 	pkgvar->value = (Datum) var;
 	pkgvar->item = item;
@@ -365,7 +384,8 @@ LookupPkgTypeByTypename(const List *names, bool missing_ok)
 	if (ORA_PARSER != compatible_db)
 		return NULL;
 
-	if (!package_resolve_names((List *) names, &pkey, &pkgname_startloc))
+	if (!package_resolve_names((List *) names, &pkey, &pkgname_startloc) &&
+		!package_resolve_synonym(names, &pkey, &pkgname_startloc))
 		return NULL;
 
 	/* check package usage */
@@ -391,20 +411,40 @@ LookupPkgVarByvarnames(const List *names, bool missing_ok)
 	PackageCacheKey pkey;
 	int varname_startloc = 0;
 	AclResult aclresult;
+	bool		via_synonym = false;
+	PkgVar	   *pkgvar;
 
 	if (ORA_PARSER != compatible_db)
 		return NULL;
 
 	if (!package_resolve_names((List *) names, &pkey, &varname_startloc))
-		return NULL;
+	{
+		via_synonym = package_resolve_synonym(names, &pkey, &varname_startloc);
+		if (!via_synonym)
+			return NULL;
+
+		/*
+		 * The name can as well be that of a column, with an alias of the same
+		 * name as the synonym.  Don't get in the way of that.
+		 */
+		missing_ok = true;
+	}
 
 	/* check package usage */
 	aclresult = pg_package_aclcheck(pkey, GetUserId(), ACL_EXECUTE);
 	if (aclresult != ACLCHECK_OK)
+	{
+		if (via_synonym)
+			return NULL;
 		aclcheck_error(aclresult, OBJECT_PACKAGE, get_package_name(pkey));
+	}
 
-	return parse_package_var((List *) names, &pkey,
+	pkgvar = parse_package_var((List *) names, &pkey,
 			 varname_startloc, missing_ok);
+	if (pkgvar != NULL)
+		pkgvar->via_synonym = via_synonym;
+
+	return pkgvar;
 }
 
 
@@ -421,20 +461,37 @@ LookupPkgEntryByTypename(const List *names, bool missing_ok)
 	PackageCacheKey pkey;
 	int name_startloc;
 	AclResult aclresult;
+	bool		via_synonym = false;
+	PkgEntry   *entry;
 
 	if (ORA_PARSER != compatible_db)
 		return NULL;
 
 	if (!package_resolve_names((List *) names, &pkey, &name_startloc))
-		return NULL;
+	{
+		via_synonym = package_resolve_synonym(names, &pkey, &name_startloc);
+		if (!via_synonym)
+			return NULL;
+
+		/* see LookupPkgVarByvarnames */
+		missing_ok = true;
+	}
 
 	/* check package usage */
 	aclresult = pg_package_aclcheck(pkey, GetUserId(), ACL_EXECUTE);
 	if (aclresult != ACLCHECK_OK)
+	{
+		if (via_synonym)
+			return NULL;
 		aclcheck_error(aclresult, OBJECT_PACKAGE, get_package_name(pkey));
+	}
 
-	return parse_package_entry((List *) names, &pkey,
+	entry = parse_package_entry((List *) names, &pkey,
 			 name_startloc, missing_ok);
+	if (entry != NULL)
+		entry->via_synonym = via_synonym;
+
+	return entry;
 }
 
 

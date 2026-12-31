@@ -21,6 +21,7 @@
 #include "access/table.h"
 #include "catalog/heap.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_synonym.h"
 #include "commands/view.h"
 #include "funcapi.h"
 #include "nodes/makefuncs.h"
@@ -79,6 +80,7 @@ static ParseNamespaceItem *scanNameSpaceForRefname(ParseState *pstate,
 												   const char *refname,
 												   int location);
 static ParseNamespaceItem *scanNameSpaceForRelid(ParseState *pstate, Oid relid,
+												 const char *refname,
 												 int location);
 static void check_lateral_ref_ok(ParseState *pstate, ParseNamespaceItem *nsitem,
 								 int location);
@@ -158,6 +160,8 @@ refnameNamespaceItem(ParseState *pstate,
 			return NULL;
 		relId = get_relname_relid(refname, namespaceId);
 		if (!OidIsValid(relId))
+			relId = ResolveSynonymRelation(schemaname, refname, true);
+		if (!OidIsValid(relId))
 			return NULL;
 	}
 
@@ -166,7 +170,7 @@ refnameNamespaceItem(ParseState *pstate,
 		ParseNamespaceItem *result;
 
 		if (OidIsValid(relId))
-			result = scanNameSpaceForRelid(pstate, relId, location);
+			result = scanNameSpaceForRelid(pstate, relId, refname, location);
 		else
 			result = scanNameSpaceForRefname(pstate, refname, location);
 
@@ -241,7 +245,8 @@ scanNameSpaceForRefname(ParseState *pstate, const char *refname, int location)
  * acts the way it does.
  */
 static ParseNamespaceItem *
-scanNameSpaceForRelid(ParseState *pstate, Oid relid, int location)
+scanNameSpaceForRelid(ParseState *pstate, Oid relid, const char *refname,
+					  int location)
 {
 	ParseNamespaceItem *result = NULL;
 	ListCell   *l;
@@ -261,10 +266,14 @@ scanNameSpaceForRelid(ParseState *pstate, Oid relid, int location)
 		if (nsitem->p_returning_type != VAR_RETURNING_DEFAULT)
 			continue;
 
-		/* yes, the test for alias == NULL should be there... */
+		/*
+		 * yes, the test for alias == NULL should be there... and comparing
+		 * the name tells a table from a synonym for it in the same query
+		 */
 		if (rte->rtekind == RTE_RELATION &&
 			rte->relid == relid &&
-			rte->alias == NULL)
+			rte->alias == NULL &&
+			strcmp(rte->eref->aliasname, refname) == 0)
 		{
 			if (result)
 				ereport(ERROR,
@@ -1477,6 +1486,22 @@ parserOpenTable(ParseState *pstate, const RangeVar *relation, LOCKMODE lockmode)
 
 	setup_parser_errposition_callback(&pcbstate, pstate, relation->location);
 	rel = table_openrv_extended(relation, lockmode, true);
+	if (rel == NULL && compatible_db == ORA_PARSER)
+	{
+		Oid			relid;
+
+		relid = RangeVarGetRelidExtended(relation, lockmode,
+										 RVR_MISSING_OK | RVR_FOLLOW_SYNONYM,
+										 NULL, NULL);
+		if (OidIsValid(relid))
+			rel = table_open(relid, NoLock);
+		else
+		{
+			/* complain if there is a synonym but it is of no use */
+			(void) ResolveSynonymRelation(relation->schemaname,
+										  relation->relname, false);
+		}
+	}
 	if (rel == NULL)
 	{
 		if (relation->schemaname)

@@ -161,6 +161,7 @@ InitPlanCache(void)
 	CacheRegisterSyscacheCallback(FOREIGNDATAWRAPPEROID, PlanCacheSysCallback, (Datum) 0);
 	CacheRegisterSyscacheCallback(PKGOID, PlanCacheObjectCallback, (Datum) 0);
 	CacheRegisterSyscacheCallback(PKGBODYPKGOID, PlanCachePackageBodyCallback, (Datum) 0);
+	CacheRegisterSyscacheCallback(SYNONYMOID, PlanCacheSysCallback, (Datum) 0);
 }
 
 /*

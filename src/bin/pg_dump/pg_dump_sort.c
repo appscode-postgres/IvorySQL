@@ -59,6 +59,7 @@ enum dbObjectTypePriorities
 	PRIO_COLLATION,
 	PRIO_TRANSFORM,
 	PRIO_EXTENSION,
+	PRIO_SYNONYM,				/* before all that may look one up */
 	PRIO_TYPE,					/* used for DO_TYPE and DO_SHELL_TYPE */
 	PRIO_CAST,
 	PRIO_PACKAGE,
@@ -111,6 +112,7 @@ static const int dbObjectTypePriority[] =
 	[DO_TYPE] = PRIO_TYPE,
 	[DO_SHELL_TYPE] = PRIO_TYPE,
 	[DO_PACKAGE] = PRIO_PACKAGE,
+	[DO_SYNONYM] = PRIO_SYNONYM,
 	[DO_FUNC] = PRIO_FUNC,
 	[DO_AGG] = PRIO_AGG,
 	[DO_OPERATOR] = PRIO_OPERATOR,
@@ -1542,6 +1544,11 @@ describeDumpableObject(DumpableObject *obj, char *buf, int bufsize)
 			snprintf(buf, bufsize,
 					" PACKAGE %s(ID %d OID %u)",
 					obj->name, obj->dumpId, obj->catId.oid);
+			return;
+		case DO_SYNONYM:
+			snprintf(buf, bufsize,
+					 "SYNONYM %s  (ID %d OID %u)",
+					 obj->name, obj->dumpId, obj->catId.oid);
 			return;
 		case DO_FUNC:
 			snprintf(buf, bufsize,

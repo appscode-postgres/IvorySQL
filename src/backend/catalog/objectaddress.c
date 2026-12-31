@@ -59,6 +59,7 @@
 #include "catalog/pg_rewrite.h"
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_subscription.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_transform.h"
 #include "catalog/pg_trigger.h"
@@ -743,6 +744,20 @@ static const ObjectPropertyType ObjectProperty[] =
 		OBJECT_PACKAGE_BODY,
 		false
 	},
+	{
+		"synonym",
+		SynonymRelationId,
+		SynonymOidIndexId,
+		SYNONYMOID,
+		SYNONYMNAMENSP,
+		Anum_pg_synonym_oid,
+		Anum_pg_synonym_synname,
+		Anum_pg_synonym_synnamespace,
+		Anum_pg_synonym_synowner,
+		InvalidAttrNumber,		/* no ACL (same as target) */
+		OBJECT_SYNONYM,
+		true
+	},
 };
 
 /*
@@ -964,6 +979,12 @@ static const struct object_type_map
 	/* OCLASS_PACKAGE_BODY */
 	{
 		"package body", OBJECT_PACKAGE_BODY
+	},
+	{
+		"synonym", OBJECT_SYNONYM
+	},
+	{
+		"public synonym", OBJECT_PUBLIC_SYNONYM
 	}
 };
 
@@ -1011,6 +1032,8 @@ static void getOpFamilyDescription(StringInfo buffer, Oid opfid,
 								   bool missing_ok);
 static void getRelationTypeDescription(StringInfo buffer, Oid relid,
 									   int32 objectSubId, bool missing_ok);
+static void getSynonymTypeDescription(StringInfo buffer, Oid synid,
+									  bool missing_ok);
 static void getProcedureTypeDescription(StringInfo buffer, Oid procid,
 										bool missing_ok);
 static void getConstraintTypeDescription(StringInfo buffer, Oid constroid,
@@ -1269,6 +1292,14 @@ get_object_address(ObjectType objtype, Node *object,
 			case OBJECT_PACKAGE_BODY:
 				address.classId = PackageBodyRelationId;
 				address.objectId = LookupPackageBodyByNames(castNode(List, object), missing_ok);
+				address.objectSubId = 0;
+				break;
+			case OBJECT_SYNONYM:
+			case OBJECT_PUBLIC_SYNONYM:
+				address.classId = SynonymRelationId;
+				address.objectId = get_synonym_oid(castNode(List, object),
+												   objtype == OBJECT_PUBLIC_SYNONYM,
+												   missing_ok);
 				address.objectSubId = 0;
 				break;
 				/* no default, to let compiler warn about missing case */
@@ -1764,6 +1795,17 @@ get_object_address_type(ObjectType objtype, TypeName *typename, bool missing_ok)
 	address.classId = TypeRelationId;
 	address.objectId = InvalidOid;
 	address.objectSubId = 0;
+
+	/* a synonym will do to use a type, but not to define or drop it */
+	if (typename->names != NIL && !typename->pct_type && !typename->row_type)
+	{
+		char	   *schemaname;
+		char	   *name;
+
+		DeconstructQualifiedName(typename->names, &schemaname, &name);
+		if (RejectSynonym(schemaname, name, SYNONYM_TARGET_TYPE, missing_ok))
+			return address;
+	}
 
 	tup = LookupTypeName(NULL, typename, NULL, missing_ok);
 	if (!HeapTupleIsValid(tup))
@@ -2510,6 +2552,8 @@ pg_get_object_address(PG_FUNCTION_ARGS)
 			break;
 		case OBJECT_PACKAGE:
 		case OBJECT_PACKAGE_BODY:
+		case OBJECT_SYNONYM:
+		case OBJECT_PUBLIC_SYNONYM:
 			objnode = (Node *) name;
 			break;
 			/* no default, to let compiler warn about missing case */
@@ -2624,6 +2668,8 @@ check_object_ownership(Oid roleid, ObjectType objtype, ObjectAddress address,
 		case OBJECT_STATISTIC_EXT:
 		case OBJECT_TSDICTIONARY:
 		case OBJECT_TSCONFIGURATION:
+		case OBJECT_SYNONYM:
+		case OBJECT_PUBLIC_SYNONYM:
 			if (!object_ownercheck(address.classId, address.objectId, roleid))
 				aclcheck_error(ACLCHECK_NOT_OWNER, objtype,
 							   NameListToString(castNode(List, object)));
@@ -4399,6 +4445,34 @@ getObjectDescription(const ObjectAddress *object, bool missing_ok)
 				break;
 			}
 
+		case SynonymRelationId:
+			{
+				HeapTuple	synTup;
+				Form_pg_synonym synForm;
+
+				synTup = SearchSysCache1(SYNONYMOID,
+										 ObjectIdGetDatum(object->objectId));
+				if (!HeapTupleIsValid(synTup))
+				{
+					if (!missing_ok)
+						elog(ERROR, "cache lookup failed for synonym %u",
+							 object->objectId);
+					break;
+				}
+				synForm = (Form_pg_synonym) GETSTRUCT(synTup);
+
+				if (OidIsValid(synForm->synnamespace))
+					appendStringInfo(&buffer, _("synonym %s"),
+									 quote_qualified_identifier(get_namespace_name(synForm->synnamespace),
+																NameStr(synForm->synname)));
+				else
+					appendStringInfo(&buffer, _("public synonym %s"),
+									 quote_identifier(NameStr(synForm->synname)));
+
+				ReleaseSysCache(synTup);
+				break;
+			}
+
 		default:
 			elog(ERROR, "unsupported object class: %u", object->classId);
 	}
@@ -5033,6 +5107,10 @@ getObjectTypeDescription(const ObjectAddress *object, bool missing_ok)
 			appendStringInfoString(&buffer, "package body");
 			break;
 
+		case SynonymRelationId:
+			getSynonymTypeDescription(&buffer, object->objectId, missing_ok);
+			break;
+
 		default:
 			elog(ERROR, "unsupported object class: %u", object->classId);
 	}
@@ -5144,6 +5222,33 @@ getConstraintTypeDescription(StringInfo buffer, Oid constroid, bool missing_ok)
 		elog(ERROR, "invalid constraint %u", constrForm->oid);
 
 	table_close(constrRel, AccessShareLock);
+}
+
+/*
+ * subroutine for getObjectTypeDescription: describe a synonym type
+ */
+static void
+getSynonymTypeDescription(StringInfo buffer, Oid synid, bool missing_ok)
+{
+	HeapTuple	synTup;
+
+	synTup = SearchSysCache1(SYNONYMOID, ObjectIdGetDatum(synid));
+	if (!HeapTupleIsValid(synTup))
+	{
+		if (!missing_ok)
+			elog(ERROR, "cache lookup failed for synonym %u", synid);
+
+		/* fallback to "synonym" for an undefined object */
+		appendStringInfoString(buffer, "synonym");
+		return;
+	}
+
+	if (OidIsValid(((Form_pg_synonym) GETSTRUCT(synTup))->synnamespace))
+		appendStringInfoString(buffer, "synonym");
+	else
+		appendStringInfoString(buffer, "public synonym");
+
+	ReleaseSysCache(synTup);
 }
 
 /*
@@ -6556,6 +6661,39 @@ getObjectIdentityParts(const ObjectAddress *object,
 						list_make1(pstrdup(pkg_name)));
 				pfree(schema_name);
 				pfree(pkg_name);
+			}
+			break;
+
+		case SynonymRelationId:
+			{
+				HeapTuple	synTup;
+				Form_pg_synonym synForm;
+				char	   *nspname = NULL;
+
+				synTup = SearchSysCache1(SYNONYMOID,
+										 ObjectIdGetDatum(object->objectId));
+				if (!HeapTupleIsValid(synTup))
+				{
+					if (!missing_ok)
+						elog(ERROR, "cache lookup failed for synonym %u",
+							 object->objectId);
+					break;
+				}
+				synForm = (Form_pg_synonym) GETSTRUCT(synTup);
+
+				if (OidIsValid(synForm->synnamespace))
+					nspname = get_namespace_name_or_temp(synForm->synnamespace);
+				appendStringInfoString(&buffer,
+									   quote_qualified_identifier(nspname,
+																  NameStr(synForm->synname)));
+				if (objname)
+				{
+					*objname = list_make1(pstrdup(NameStr(synForm->synname)));
+					if (nspname)
+						*objname = lcons(nspname, *objname);
+				}
+
+				ReleaseSysCache(synTup);
 			}
 			break;
 

@@ -51,6 +51,7 @@
 #include "commands/seclabel.h"
 #include "commands/sequence.h"
 #include "commands/subscriptioncmds.h"
+#include "commands/synonymcmds.h"
 #include "commands/tablecmds.h"
 #include "commands/tablespace.h"
 #include "commands/trigger.h"
@@ -184,6 +185,7 @@ ClassifyUtilityCommandAsReadOnly(Node *parsetree)
 		case T_CreatePackageBodyStmt:
 		case T_CreateTypeBodyStmt:
 		case T_AlterPackageStmt:
+		case T_CreateSynonymStmt:
 		case T_CreateOpClassStmt:
 		case T_CreateOpFamilyStmt:
 		case T_CreatePLangStmt:
@@ -1986,6 +1988,9 @@ ProcessUtilitySlow(ParseState *pstate,
 			case T_AlterPackageStmt:
 				address = AlterPackage((AlterPackageStmt *) parsetree);
 				break;
+			case T_CreateSynonymStmt:
+				address = CreateSynonym((CreateSynonymStmt *) parsetree);
+				break;
 
 			default:
 				elog(ERROR, "unrecognized node type: %d",
@@ -2429,6 +2434,10 @@ AlterObjectTypeCommandTag(ObjectType objtype)
 		case OBJECT_PACKAGE:
 			tag = CMDTAG_ALTER_PACKAGE;
 			break;
+		case OBJECT_SYNONYM:
+		case OBJECT_PUBLIC_SYNONYM:
+			tag = CMDTAG_ALTER_SYNONYM;
+			break;
 		default:
 			tag = CMDTAG_UNKNOWN;
 			break;
@@ -2745,6 +2754,10 @@ CreateCommandTag(Node *parsetree)
 					break;
 				case OBJECT_PACKAGE_BODY:
 					tag = CMDTAG_DROP_PACKAGE_BODY;
+					break;
+				case OBJECT_SYNONYM:
+				case OBJECT_PUBLIC_SYNONYM:
+					tag = CMDTAG_DROP_SYNONYM;
 					break;
 				default:
 					tag = CMDTAG_UNKNOWN;
@@ -3379,6 +3392,9 @@ CreateCommandTag(Node *parsetree)
 		case T_AlterPackageStmt:
 			tag = CMDTAG_ALTER_PACKAGE;
 			break;
+		case T_CreateSynonymStmt:
+			tag = CMDTAG_CREATE_SYNONYM;
+			break;
 
 		default:
 			elog(WARNING, "unrecognized node type: %d",
@@ -3943,6 +3959,7 @@ GetCommandLogLevel(Node *parsetree)
 		case T_CreatePackageBodyStmt:
 		case T_CreateTypeBodyStmt:
 		case T_AlterPackageStmt:
+		case T_CreateSynonymStmt:
 			lev = LOGSTMT_DDL;
 			break;
 

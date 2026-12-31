@@ -63,6 +63,7 @@
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_parameter_acl.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_type.h"
 #include "catalog/pg_package.h"
@@ -724,8 +725,32 @@ objectNamesToOids(ObjectType objtype, List *objnames, bool is_grant)
 				RangeVar   *relvar = (RangeVar *) lfirst(cell);
 				Oid			relOid;
 
-				relOid = RangeVarGetRelid(relvar, lockmode, false);
+				relOid = RangeVarGetRelidExtended(relvar, lockmode,
+												  RVR_FOLLOW_SYNONYM,
+												  NULL, NULL);
 				objects = lappend_oid(objects, relOid);
+			}
+			break;
+
+		case OBJECT_FUNCTION:
+		case OBJECT_PROCEDURE:
+		case OBJECT_ROUTINE:
+			foreach(cell, objnames)
+			{
+				ObjectWithArgs *func = lfirst_node(ObjectWithArgs, cell);
+				ObjectAddress address;
+				List	   *target;
+
+				/* a package routine has a longer name, but no ACL of its own */
+				target = ResolveSynonymCall(func->objname);
+				if (list_length(target) == 2)
+				{
+					func = copyObject(func);
+					func->objname = target;
+				}
+
+				address = get_object_address(objtype, (Node *) func, NULL, lockmode, false);
+				objects = lappend_oid(objects, address.objectId);
 			}
 			break;
 
@@ -745,7 +770,17 @@ objectNamesToOids(ObjectType objtype, List *objnames, bool is_grant)
 				ObjectAddress address;
 				Relation	relation;
 
-				address = get_object_address(objtype, (Node *) tn, &relation, lockmode, false);
+				address = get_object_address(objtype, (Node *) tn, &relation, lockmode, true);
+				if (!OidIsValid(address.objectId))
+				{
+					List	   *target;
+
+					target = ResolveSynonymName(typname, SYNONYM_TARGET_TYPE,
+												false);
+					if (target != NIL)
+						tn = makeTypeNameFromNameList(target);
+					address = get_object_address(objtype, (Node *) tn, &relation, lockmode, false);
+				}
 				Assert(relation == NULL);
 				objects = lappend_oid(objects, address.objectId);
 			}
@@ -756,7 +791,17 @@ objectNamesToOids(ObjectType objtype, List *objnames, bool is_grant)
 				List	   *pkgname = (List *) lfirst(cell);
 				Oid			relOid;
 
-				relOid = LookupPackageByNames(castNode(List, pkgname), false);
+				relOid = LookupPackageByNames(castNode(List, pkgname), true);
+				if (!OidIsValid(relOid))
+				{
+					List	   *target;
+
+					target = ResolveSynonymName(pkgname,
+												SYNONYM_TARGET_PACKAGE, false);
+					if (target != NIL)
+						pkgname = target;
+					relOid = LookupPackageByNames(castNode(List, pkgname), false);
+				}
 				objects = lappend_oid(objects, relOid);
 			}
 			break;
@@ -3003,6 +3048,12 @@ aclcheck_error(AclResult aclerr, ObjectType objtype,
 					case OBJECT_PACKAGE_BODY:
 						msg = gettext_noop("permission denied for package body %s");
 						break;
+					case OBJECT_SYNONYM:
+						msg = gettext_noop("permission denied for synonym %s");
+						break;
+					case OBJECT_PUBLIC_SYNONYM:
+						msg = gettext_noop("permission denied for public synonym %s");
+						break;
 
 						/* these currently aren't used */
 					case OBJECT_ACCESS_METHOD:
@@ -3152,6 +3203,12 @@ aclcheck_error(AclResult aclerr, ObjectType objtype,
 						break;
 					case OBJECT_PACKAGE_BODY:
 						msg = gettext_noop("must be owner of package body %s");
+						break;
+					case OBJECT_SYNONYM:
+						msg = gettext_noop("must be owner of synonym %s");
+						break;
+					case OBJECT_PUBLIC_SYNONYM:
+						msg = gettext_noop("must be owner of public synonym %s");
 						break;
 
 						/* these currently aren't used */

@@ -2173,7 +2173,9 @@ pg_event_trigger_ddl_commands(PG_FUNCTION_ARGS)
 								elog(ERROR,
 									 "invalid null namespace in object %u/%u/%d",
 									 addr.classId, addr.objectId, addr.objectSubId);
-							schema = get_namespace_name_or_temp(schema_oid);
+							/* a public synonym is in no schema */
+							if (OidIsValid(schema_oid))
+								schema = get_namespace_name_or_temp(schema_oid);
 
 							table_close(catalog, AccessShareLock);
 						}
@@ -2327,6 +2329,8 @@ stringify_grant_objtype(ObjectType objtype)
 		case OBJECT_ROLE:
 		case OBJECT_RULE:
 		case OBJECT_STATISTIC_EXT:
+		case OBJECT_SYNONYM:
+		case OBJECT_PUBLIC_SYNONYM:
 		case OBJECT_SUBSCRIPTION:
 		case OBJECT_TABCONSTRAINT:
 		case OBJECT_TRANSFORM:
@@ -2416,6 +2420,8 @@ stringify_adefprivs_objtype(ObjectType objtype)
 		case OBJECT_ROLE:
 		case OBJECT_RULE:
 		case OBJECT_STATISTIC_EXT:
+		case OBJECT_SYNONYM:
+		case OBJECT_PUBLIC_SYNONYM:
 		case OBJECT_SUBSCRIPTION:
 		case OBJECT_TABCONSTRAINT:
 		case OBJECT_TRANSFORM:
