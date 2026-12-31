@@ -3463,6 +3463,13 @@ try_resolve_composite_constructor_call(ParseState *pstate, List *funcname,
 	Oid		   *newargtypes;
 	ListCell   *lc;
 	int			i;
+	int			fgc_flags;
+	Oid			otherid;
+	Oid			othertype;
+	bool		otherset;
+	int			othervargs;
+	Oid			othervatype;
+	Oid		   *othertypeids;
 
 	/*
 	 * A 2-part funcname here is just as likely to be an ordinary
@@ -3492,6 +3499,28 @@ try_resolve_composite_constructor_call(ParseState *pstate, List *funcname,
 	 */
 	if (OidIsValid(GetObjectTypePackageOid(typid, true)))
 		return false;
+
+	/*
+	 * Tables have composite types, too, and a function can have the same name
+	 * as a table.  The function wins: calls of it must not change their
+	 * meaning, and whoever may create a type must not be able to take over
+	 * the calls of a function, not even of a built-in one.  A cast written as
+	 * a function call wins only if the value has the type already.
+	 */
+	switch (func_get_detail(funcname, *fargs, NIL, nargs, argtypes,
+							true, true, false, &fgc_flags,
+							&otherid, &othertype, &otherset, &othervargs,
+							&othervatype, &othertypeids, NULL))
+	{
+		case FUNCDETAIL_NOTFOUND:
+			break;
+		case FUNCDETAIL_COERCION:
+			if (argtypes[0] == typid)
+				return false;
+			break;
+		default:
+			return false;
+	}
 
 	tupdesc = lookup_rowtype_tupdesc_copy(typid, -1);
 

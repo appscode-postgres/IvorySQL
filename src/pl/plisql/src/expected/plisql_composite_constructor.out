@@ -180,5 +180,22 @@ END;
 /
 NOTICE:  x: 1, y: 2
 NOTICE:  x: 3, y: 4
+-- A function wins over a type or table of the same name: creating a table must
+-- not change what a function call does.
+CREATE FUNCTION ctor_same(x int, y int) RETURN int IS BEGIN RETURN x + y; END;
+/
+CREATE TABLE ctor_same(a int, b int);
+CREATE TABLE lower(x text);
+DECLARE
+    n int;
+BEGIN
+    n := ctor_same(1, 2);
+    RAISE NOTICE '% %', n, lower('ABC');
+END;
+/
+NOTICE:  3 abc
+DROP TABLE lower;
+DROP TABLE ctor_same;
+DROP FUNCTION ctor_same(int, int);
 DROP TYPE ora_person;
 DROP TYPE ora_point;
