@@ -385,6 +385,11 @@ SELECT * FROM emp_v ORDER BY id;
 (3 rows)
 
 DELETE FROM emp WHERE id > 2;
+-- it cannot be enabled for only some sessions, others would lose their changes
+ALTER TABLE emp_v ENABLE REPLICA TRIGGER emp_v_io;
+ERROR:  ALTER action ENABLE REPLICA TRIGGER cannot be performed on relation "emp_v"
+ALTER TABLE emp_v ENABLE ALWAYS TRIGGER emp_v_io;
+ERROR:  ALTER action ENABLE ALWAYS TRIGGER cannot be performed on relation "emp_v"
 DROP VIEW emp_v;
 SELECT proname FROM pg_proc WHERE proname LIKE '%$trigger%';
  proname 

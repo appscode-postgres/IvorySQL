@@ -223,6 +223,9 @@ ALTER TRIGGER emp_v_io ENABLE;
 INSERT INTO emp_v VALUES (3, 'c', 120);
 SELECT * FROM emp_v ORDER BY id;
 DELETE FROM emp WHERE id > 2;
+-- it cannot be enabled for only some sessions, others would lose their changes
+ALTER TABLE emp_v ENABLE REPLICA TRIGGER emp_v_io;
+ALTER TABLE emp_v ENABLE ALWAYS TRIGGER emp_v_io;
 DROP VIEW emp_v;
 SELECT proname FROM pg_proc WHERE proname LIKE '%$trigger%';
 

@@ -5539,10 +5539,17 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 		case AT_DisableTrig:	/* DISABLE TRIGGER variants */
 		case AT_DisableTrigAll:
 		case AT_DisableTrigUser:
-			/* Oracle also has ALTER TRIGGER ... DISABLE for views */
+
+			/*
+			 * Oracle also has ALTER TRIGGER ... DISABLE for views.  But a
+			 * trigger that does not fire in every session would make a view
+			 * silently discard the changes of the others.
+			 */
 			ATSimplePermissions(cmd->subtype, rel,
 								ATT_TABLE | ATT_PARTITIONED_TABLE | ATT_FOREIGN_TABLE |
-								(compatible_db == ORA_PARSER ? ATT_VIEW : 0));
+								((compatible_db == ORA_PARSER &&
+								  cmd->subtype != AT_EnableAlwaysTrig &&
+								  cmd->subtype != AT_EnableReplicaTrig) ? ATT_VIEW : 0));
 			/* Set up recursion for phase 2; no other prep needed */
 			if (recurse)
 				cmd->recurse = true;
