@@ -3473,6 +3473,9 @@ _doSetFixedOutputState(ArchiveHandle *AH)
 
 	ahprintf(AH, "SET ivorysql.enable_emptystring_to_NULL = off;\n");
 
+	/* The dump has datetime values in these formats */
+	ahprintf(AH, "%s;\n", SET_EXACT_NLS_FORMATS_SQL);
+
 	/*
 	 * In --transaction-size mode, we should always be in a transaction when
 	 * we begin to restore objects.

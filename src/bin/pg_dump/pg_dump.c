@@ -1500,6 +1500,9 @@ setup_connection(Archive *AH, const char *dumpencoding,
 	/* Set the datestyle to ISO to ensure the dump's portability */
 	ExecuteSqlStatement(AH, "SET DATESTYLE = ISO");
 
+	/* The formats of Oracle's datetime types must not lose anything, either */
+	PQclear(ExecuteSqlQuery(AH, SET_EXACT_NLS_FORMATS_SQL, PGRES_TUPLES_OK));
+
 	/* Likewise, avoid using sql_standard intervalstyle */
 	ExecuteSqlStatement(AH, "SET INTERVALSTYLE = POSTGRES");
 
@@ -18372,9 +18375,14 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 					bool		print_default;
 					bool		print_notnull;
 
-					if (tbinfo->attidentity[j] == ATTRIBUTE_IDENTITY_DEFAULT_ON_NULL
-							|| tbinfo->attidentity[j] == ATTRIBUTE_ORA_IDENTITY_ALWAYS
-								|| tbinfo->attidentity[j] == ATTRIBUTE_ORA_IDENTITY_BY_DEFAULT)
+					/*
+					 * A partition gets the identity from its parent when it is
+					 * attached, and must not have one of its own before.
+					 */
+					if (!tbinfo->ispartition &&
+						(tbinfo->attidentity[j] == ATTRIBUTE_IDENTITY_DEFAULT_ON_NULL
+						 || tbinfo->attidentity[j] == ATTRIBUTE_ORA_IDENTITY_ALWAYS
+						 || tbinfo->attidentity[j] == ATTRIBUTE_ORA_IDENTITY_BY_DEFAULT))
 						is_ora_identity = true;
 
 					/*

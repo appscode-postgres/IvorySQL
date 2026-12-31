@@ -36,6 +36,20 @@
 #define PGDUMP_STRFTIME_FMT  "%Y-%m-%d %H:%M:%S"
 #endif
 
+/*
+ * Query that makes the output of Oracle's datetime types exact.
+ *
+ * Their text format depends on these settings, and the default for DATE leaves
+ * out the time of day.  A dump must be made and restored with the same formats.
+ * Servers that don't know the settings are left alone.
+ */
+#define SET_EXACT_NLS_FORMATS_SQL \
+	"SELECT pg_catalog.set_config(s.name, f.format, false) " \
+	"FROM pg_catalog.pg_settings s JOIN (VALUES " \
+	"('nls_date_format', 'YYYY-MM-DD HH24:MI:SS'), " \
+	"('nls_timestamp_format', 'YYYY-MM-DD HH24:MI:SS.FF6'), " \
+	"('nls_timestamp_tz_format', 'YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')) " \
+	"f(name, format) ON s.name = f.name"
 
 extern char *sanitize_line(const char *str, bool want_hyphen);
 extern bool buildACLCommands(const char *name, const char *subname, const char *nspname,
