@@ -261,3 +261,15 @@ $$ LANGUAGE plisql SECURITY INVOKER
 	$fn$, arg_a, arg_b, result_type);
 END
 $do$ LANGUAGE plpgsql;
+
+/*
+ * RAISE_APPLICATION_ERROR: a procedure, because Oracle code calls it as a
+ * statement.  keep_errors only matters for Oracle's error stack, which
+ * PostgreSQL does not have; it is accepted and ignored.
+ */
+CREATE PROCEDURE sys.raise_application_error(
+	error_number sys.number,
+	message pg_catalog.text,
+	keep_errors pg_catalog.bool DEFAULT false)
+AS 'MODULE_PATHNAME', 'ora_raise_application_error'
+LANGUAGE C SECURITY INVOKER;

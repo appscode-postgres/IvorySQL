@@ -4521,3 +4521,36 @@ DETAIL:  "ivorysql" is a reserved prefix.
 reset ivorysql.dummy_config;
 ERROR:  invalid configuration parameter name "ivorysql.dummy_config"
 DETAIL:  "ivorysql" is a reserved prefix.
+-- RAISE_APPLICATION_ERROR
+CREATE OR REPLACE PROCEDURE rae_test(n NUMBER, m VARCHAR2) IS
+  e_app EXCEPTION;
+  PRAGMA EXCEPTION_INIT(e_app, -20001);
+BEGIN
+  RAISE_APPLICATION_ERROR(n, m);
+EXCEPTION
+  WHEN e_app THEN RAISE NOTICE 'e_app: % %', SQLCODE, SQLERRM;
+  WHEN OTHERS THEN RAISE NOTICE 'others: % %', SQLCODE, SQLERRM;
+END;
+/
+CALL rae_test(-20001, 'boom');
+NOTICE:  e_app: -20001 ORA-20001: boom
+CALL rae_test(-20002, 'not e_app');
+NOTICE:  others: -20002 ORA-20002: not e_app
+CALL rae_test(-20000, 'first number');
+NOTICE:  others: -20000 ORA-20000: first number
+CALL rae_test(-20999, 'last number');
+NOTICE:  others: -20999 ORA-20999: last number
+CALL rae_test(-1234, 'outside the range');
+NOTICE:  others: -21000 ORA-21000: error number argument to raise_application_error of -1234 is out of range
+CALL rae_test(NULL, 'null number');
+NOTICE:  others: -21000 ORA-21000: error number argument to raise_application_error of 0 is out of range
+CALL rae_test(-20001, NULL);
+NOTICE:  e_app: -20001 ORA-20001: 
+DROP PROCEDURE rae_test(NUMBER, VARCHAR2);
+BEGIN
+  RAISE_APPLICATION_ERROR(-20042, 'uncaught', TRUE);
+END;
+/
+ERROR:  ORA-20042: uncaught
+CONTEXT:  SQL statement "CALL RAISE_APPLICATION_ERROR(-20042, 'uncaught', TRUE)"
+PL/iSQL function inline_code_block line 2 at CALL

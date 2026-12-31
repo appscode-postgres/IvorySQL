@@ -1915,7 +1915,11 @@ exception_matches_conditions(ErrorData *edata, PLiSQL_condition * cond)
 		}
 		/* Exact match? */
 		else if (edata->sqlerrcode == sqlerrstate)
-			return true;
+		{
+			if (cond->exception_id == 0 ||
+				cond->exception_id == edata->ora_exception_id)
+				return true;
+		}
 		/* Category match? */
 		else if (ERRCODE_IS_CATEGORY(sqlerrstate) &&
 				 ERRCODE_TO_CATEGORY(edata->sqlerrcode) == sqlerrstate)
@@ -2216,22 +2220,29 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 				if (exception_matches_conditions(edata, exception->conditions))
 				{
 					/*
-					 * Initialize the magic SQLSTATE and SQLERRM variables for
-					 * the exception block; this also frees values from any
-					 * prior use of the same exception. We needn't do this
-					 * until we have found a matching exception.
+					 * Initialize the magic SQLSTATE, SQLERRM and SQLCODE
+					 * variables for the exception block; this also frees
+					 * values from any prior use of the same exception. We
+					 * needn't do this until we have found a matching
+					 * exception.
 					 */
 					PLiSQL_var *state_var;
 					PLiSQL_var *errm_var;
+					PLiSQL_var *code_var;
 
 					state_var = (PLiSQL_var *)
 						estate->datums[block->exceptions->sqlstate_varno];
 					errm_var = (PLiSQL_var *)
 						estate->datums[block->exceptions->sqlerrm_varno];
+					code_var = (PLiSQL_var *)
+						estate->datums[block->exceptions->sqlcode_varno];
 
 					assign_text_var(estate, state_var,
 									unpack_sql_state(edata->sqlerrcode));
 					assign_text_var(estate, errm_var, edata->message);
+					assign_simple_var(estate, code_var,
+									  Int32GetDatum(plisql_sqlstate_to_errnum(edata->sqlerrcode)),
+									  false, false);
 
 					/*
 					 * Also set up cur_error so the error data is accessible
@@ -4196,8 +4207,7 @@ exec_stmt_raise(PLiSQL_execstate * estate, PLiSQL_stmt_raise * stmt)
 	{
 		PLiSQL_exception_var *exc = stmt->exception_var;
 
-		/* Use the exception's sqlcode */
-		err_code = exc->sqlcode;
+		err_code = exc->sqlerrstate;
 		condname = MemoryContextStrdup(stmt_mcontext, exc->refname);
 
 		/* If no custom message, use Oracle default */
@@ -4361,6 +4371,7 @@ exec_stmt_raise(PLiSQL_execstate * estate, PLiSQL_stmt_raise * stmt)
 	 */
 	ereport(stmt->elog_level,
 			(err_code ? errcode(err_code) : 0,
+			 stmt->exception_var ? err_ora_exception_id(stmt->exception_var->id) : 0,
 			 errmsg_internal("%s", err_message),
 			 (err_detail != NULL) ? errdetail_internal("%s", err_detail) : 0,
 			 (err_hint != NULL) ? errhint("%s", err_hint) : 0,

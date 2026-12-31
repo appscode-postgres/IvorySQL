@@ -2464,3 +2464,27 @@ reset default_text_search_config;
 -- should throw errors, because dummy_config is not a valid configuration name
 set ivorysql.dummy_config to dummy;
 reset ivorysql.dummy_config;
+
+-- RAISE_APPLICATION_ERROR
+CREATE OR REPLACE PROCEDURE rae_test(n NUMBER, m VARCHAR2) IS
+  e_app EXCEPTION;
+  PRAGMA EXCEPTION_INIT(e_app, -20001);
+BEGIN
+  RAISE_APPLICATION_ERROR(n, m);
+EXCEPTION
+  WHEN e_app THEN RAISE NOTICE 'e_app: % %', SQLCODE, SQLERRM;
+  WHEN OTHERS THEN RAISE NOTICE 'others: % %', SQLCODE, SQLERRM;
+END;
+/
+CALL rae_test(-20001, 'boom');
+CALL rae_test(-20002, 'not e_app');
+CALL rae_test(-20000, 'first number');
+CALL rae_test(-20999, 'last number');
+CALL rae_test(-1234, 'outside the range');
+CALL rae_test(NULL, 'null number');
+CALL rae_test(-20001, NULL);
+DROP PROCEDURE rae_test(NUMBER, VARCHAR2);
+BEGIN
+  RAISE_APPLICATION_ERROR(-20042, 'uncaught', TRUE);
+END;
+/

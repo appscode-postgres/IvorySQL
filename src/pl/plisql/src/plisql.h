@@ -509,6 +509,8 @@ typedef struct PLiSQL_stmt
 typedef struct PLiSQL_condition
 {
 	int			sqlerrstate;	/* SQLSTATE code, or PLISQL_OTHERS */
+	uint64		exception_id;	/* user-defined exception that must match too,
+								 * or 0 */
 	char	   *condname;		/* condition name (for debugging) */
 	struct PLiSQL_condition *next;
 }			PLiSQL_condition;
@@ -523,6 +525,7 @@ typedef struct PLiSQL_exception_block
 {
 	int			sqlstate_varno;
 	int			sqlerrm_varno;
+	int			sqlcode_varno;
 	List	   *exc_list;		/* List of WHEN clauses */
 }			PLiSQL_exception_block;
 

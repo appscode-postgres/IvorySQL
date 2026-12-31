@@ -1,0 +1,44 @@
+/*-------------------------------------------------------------------------
+ *
+ * ora_errnum.h
+ *	  SQLSTATEs for Oracle error numbers that have no PostgreSQL counterpart
+ *
+ * Shared by PL/iSQL, which maps the numbers of PRAGMA EXCEPTION_INIT and
+ * SQLCODE, and ivorysql_ora, which raises them in RAISE_APPLICATION_ERROR.
+ *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
+ *
+ * src/include/utils/ora_errnum.h
+ *
+ *-------------------------------------------------------------------------
+ */
+#ifndef ORA_ERRNUM_H
+#define ORA_ERRNUM_H
+
+#include "utils/elog.h"
+
+/*
+ * The absolute value of the number is written in base 36 for the second
+ * character and base 35 for the last three, which skip '0' so that the result
+ * is never mistaken for a category code such as "O1000".  This covers every
+ * number down to -1000000.
+ */
+static inline int
+errnum_to_oracle_class_sqlstate(int errnum)
+{
+	static const char digits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+	unsigned int value = (errnum < 0) ? -(unsigned int) errnum : errnum;
+	char		chars[4];
+
+	for (int i = 3; i > 0; i--)
+	{
+		chars[i] = digits[1 + value % 35];
+		value /= 35;
+	}
+	Assert(value < 36);
+	chars[0] = digits[value];
+
+	return MAKE_SQLSTATE('O', chars[0], chars[1], chars[2], chars[3]);
+}
+
+#endif							/* ORA_ERRNUM_H */
