@@ -191,6 +191,9 @@ test: emptystring_to_null
 
 test: ora_package
 
+# creates roles, and leaves triggers behind for the dump tests
+test: ora_trigger
+
 test: ora_force_view ora_read_only_view ora_partition
 
 # ----------
