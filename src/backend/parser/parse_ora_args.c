@@ -30,6 +30,7 @@
  */
 #include "postgres.h"
 
+#include "catalog/pg_namespace.h"
 #include "catalog/pg_type.h"
 #include "nodes/makefuncs.h"
 #include "parser/parse_coerce.h"
@@ -296,7 +297,9 @@ conversion_distance(Oid source, Oid target, bool *crosses, bool *narrows)
  *	2. makes fewer arguments an integer that may not be able to represent
  *	   the value, or else
  *	3. has the closer type for at least one argument, and not the farther
- *	   one for any other argument.
+ *	   one for any other argument, or else
+ *	4. has NUMBER where the other one has numeric, if that is the only
+ *	   difference.
  */
 static MatchOrder
 compare_candidates(int nargs, const Oid *argtypes,
@@ -307,6 +310,9 @@ compare_candidates(int nargs, const Oid *argtypes,
 	bool		closer = false;
 	bool		farther = false;
 	bool		conflict = false;
+	bool		number_first = false;
+	bool		numeric_first = false;
+	bool		other_types = false;
 
 	for (int i = 0; i < nargs; i++)
 	{
@@ -324,6 +330,15 @@ compare_candidates(int nargs, const Oid *argtypes,
 
 		ncrosses += (int) crosses1 - (int) crosses2;
 		nnarrows += (int) narrows1 - (int) narrows2;
+		if (rank1 != rank2)
+		{
+			if (declared1[i] == NUMBEROID && declared2[i] == NUMERICOID)
+				number_first = true;
+			else if (declared1[i] == NUMERICOID && declared2[i] == NUMBEROID)
+				numeric_first = true;
+			else
+				other_types = true;
+		}
 		if (rank1 < rank2)
 			closer = true;
 		else if (rank1 > rank2)
@@ -343,7 +358,12 @@ compare_candidates(int nargs, const Oid *argtypes,
 	if (nnarrows != 0)
 		return nnarrows < 0 ? MATCH_BETTER : MATCH_WORSE;
 	if (closer && farther)
+	{
+		/* NUMBER and numeric are the same, hence this is not ambiguous */
+		if (!other_types && number_first != numeric_first)
+			return number_first ? MATCH_BETTER : MATCH_WORSE;
 		return MATCH_CONFLICT;
+	}
 	if (closer)
 		return MATCH_BETTER;
 	if (farther)
@@ -411,6 +431,183 @@ OraChooseCandidate(int nargs, const Oid *argtypes,
 	if (found && result < 0)
 		return ORA_CANDIDATE_AMBIGUOUS;
 	return result;
+}
+
+/*
+ * Which arguments does the choice between the candidates depend on?
+ *
+ * varies[] is set for the arguments for which the candidates are not declared
+ * alike.  Returns false unless these are numbers, or strings that must become
+ * one, and all candidates take a number there.
+ */
+static bool
+find_varying_numbers(int nargs, const Oid *argtypes,
+					 FuncCandidateList candidates, bool *varies)
+{
+	for (int i = 0; i < nargs; i++)
+	{
+		ArgClass	argclass = type_class(getBaseType(argtypes[i]));
+		bool		all_numeric = true;
+
+		varies[i] = false;
+		for (FuncCandidateList cand = candidates; cand; cand = cand->next)
+		{
+			if (cand->args[i] != candidates->args[i])
+				varies[i] = true;
+			if (type_class(cand->args[i]) != ARGCLASS_NUMERIC)
+				all_numeric = false;
+		}
+
+		if (varies[i] &&
+			(!all_numeric ||
+			 (argclass != ARGCLASS_NUMERIC && argclass != ARGCLASS_STRING &&
+			  argtypes[i] != UNKNOWNOID)))
+			return false;
+	}
+	return true;
+}
+
+static bool
+is_floating_type(Oid type)
+{
+	return type == FLOAT4OID || type == FLOAT8OID ||
+		type == BINARY_FLOATOID || type == BINARY_DOUBLEOID;
+}
+
+/*
+ * OraSelectNumericCandidate
+ *		Apply Oracle's numeric precedence to a call of a built-in function.
+ *
+ * NUMBER casts implicitly to numeric and to the floating-point types, and the
+ * preferred type among these is double precision, so that the ordinary rules
+ * would often choose a function that loses digits.  In Oracle, a function is
+ * calculated in floating point only if an argument is BINARY_DOUBLE or
+ * BINARY_FLOAT, and all the other arguments are converted to that type.
+ * Otherwise, it is calculated as NUMBER.
+ *
+ * The candidates must accept the arguments with implicit casts.  This is only
+ * about built-in functions that differ in nothing but the numeric types of
+ * their parameters; returns NULL to leave the choice to the ordinary rules.
+ * They also decide if there is no NUMBER among the arguments, unless they could
+ * choose floating point for arguments that are all exact, or could not tell
+ * NUMBER from numeric because no argument is either of them.
+ */
+FuncCandidateList
+OraSelectNumericCandidate(int nargs, const Oid *argtypes,
+						  FuncCandidateList candidates)
+{
+	static const Oid number_types[] = {NUMBEROID};
+	static const Oid double_types[] = {BINARY_DOUBLEOID, FLOAT8OID};
+	static const Oid single_types[] = {
+		BINARY_FLOATOID, FLOAT4OID, BINARY_DOUBLEOID, FLOAT8OID
+	};
+	const Oid  *types = number_types;
+	int			ntypes = lengthof(number_types);
+	bool		varies[FUNC_MAX_ARGS];
+	bool		has_number = false;
+	bool		has_single = false;
+	bool		has_double = false;
+	bool		has_numeric = false;
+	bool		has_integer = false;
+	bool		floating_candidate = false;
+	bool		integer_candidate = false;
+
+	if (nargs <= 0 || nargs > FUNC_MAX_ARGS)
+		return NULL;
+
+	if (!find_varying_numbers(nargs, argtypes, candidates, varies))
+		return NULL;
+
+	for (int i = 0; i < nargs; i++)
+	{
+		Oid			argtype = getBaseType(argtypes[i]);
+
+		if (!varies[i])
+			continue;
+		if (argtype == NUMBEROID)
+			has_number = true;
+		else if (argtype == FLOAT8OID || argtype == BINARY_DOUBLEOID)
+			has_double = true;
+		else if (is_floating_type(argtype))
+			has_single = true;
+		else if (argtype == NUMERICOID)
+			has_numeric = true;
+		else if (type_class(argtype) == ARGCLASS_NUMERIC)
+			has_integer = true;
+	}
+
+	for (FuncCandidateList cand = candidates; cand; cand = cand->next)
+	{
+		Oid			namespace = get_func_namespace(cand->oid);
+		bool		exact = true;
+
+		if (namespace != PG_CATALOG_NAMESPACE && namespace != PG_SYS_NAMESPACE)
+			return NULL;
+
+		for (int i = 0; i < nargs; i++)
+		{
+			if (!varies[i])
+				continue;
+			if (is_floating_type(cand->args[i]))
+				floating_candidate = true;
+			else if (cand->args[i] != NUMBEROID && cand->args[i] != NUMERICOID)
+				integer_candidate = true;
+			if (cand->args[i] != getBaseType(argtypes[i]))
+				exact = false;
+		}
+
+		/* the ordinary rules will find this one */
+		if (exact)
+			return NULL;
+	}
+
+	if (!has_number)
+	{
+		/* floating point is what the ordinary rules prefer */
+		if (has_single || has_double)
+			return NULL;
+
+		/* these are exact, and the ordinary rules can choose one */
+		if (!floating_candidate &&
+			(has_numeric || (has_integer && integer_candidate)))
+			return NULL;
+	}
+
+	if (has_double)
+	{
+		types = double_types;
+		ntypes = lengthof(double_types);
+	}
+	else if (has_single)
+	{
+		types = single_types;
+		ntypes = lengthof(single_types);
+	}
+
+	for (int t = 0; t < ntypes; t++)
+	{
+		FuncCandidateList result = NULL;
+		int			nmatches = 0;
+
+		for (FuncCandidateList cand = candidates; cand; cand = cand->next)
+		{
+			bool		matches = true;
+
+			for (int i = 0; i < nargs && matches; i++)
+				matches = !varies[i] || cand->args[i] == types[t];
+
+			if (matches)
+			{
+				result = cand;
+				nmatches++;
+			}
+		}
+
+		if (nmatches > 0)
+			return (nmatches == 1) ? result : NULL;
+	}
+
+	return NULL;
 }
 
 /*

@@ -3146,19 +3146,19 @@ WHERE c.ten IN (VALUES (1), (2));
 -- Constant expressions are simplified
 EXPLAIN (COSTS OFF)
 SELECT ten FROM onek WHERE sin(two ) +four IN (VALUES (sin(0.5)), (2));
-                                                          QUERY PLAN                                                          
-------------------------------------------------------------------------------------------------------------------------------
+                                         QUERY PLAN                                          
+---------------------------------------------------------------------------------------------
  Seq Scan on onek
-   Filter: ((sin((two)::pg_catalog.float8) + (four)::pg_catalog.float8) = ANY ('{0.479425538604203,2}'::pg_catalog.float8[]))
+   Filter: ((sin((two)::number) + (four)::number) = ANY ('{0.479425538604203,2}'::number[]))
 (2 rows)
 
 EXPLAIN (COSTS OFF)
 -- VtA allows NULLs in the list
 SELECT ten FROM onek WHERE sin(two)+four IN (VALUES (sin(0.5)), (NULL), (2));
-                                                            QUERY PLAN                                                             
------------------------------------------------------------------------------------------------------------------------------------
+                                            QUERY PLAN                                            
+--------------------------------------------------------------------------------------------------
  Seq Scan on onek
-   Filter: ((sin((two)::pg_catalog.float8) + (four)::pg_catalog.float8) = ANY ('{0.479425538604203,NULL,2}'::pg_catalog.float8[]))
+   Filter: ((sin((two)::number) + (four)::number) = ANY ('{0.479425538604203,NULL,2}'::number[]))
 (2 rows)
 
 -- VtA is supported for custom plans where params are substituted with
@@ -3167,10 +3167,10 @@ SELECT ten FROM onek WHERE sin(two)+four IN (VALUES (sin(0.5)), (NULL), (2));
 PREPARE test (int, numeric, text) AS
   SELECT ten FROM onek WHERE sin(two) * four / ($3::real) IN (VALUES (sin($2)), (2), ($1));
 EXPLAIN (COSTS OFF) EXECUTE test(42, 3.14, '-1.5');
-                                                                            QUERY PLAN                                                                             
--------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                          QUERY PLAN                                                                           
+---------------------------------------------------------------------------------------------------------------------------------------------------------------
  Seq Scan on onek
-   Filter: (((sin((two)::pg_catalog.float8) * (four)::pg_catalog.float8) / '-1.5'::pg_catalog.float4) = ANY ('{0.0015926529164868282,2,42}'::pg_catalog.float8[]))
+   Filter: ((((sin((two)::number) * (four)::number))::binary_float / '-1.5E+000'::binary_float) = ANY ('{1.59265287E-003,2.0E+000,4.2E+001}'::binary_float[]))
 (2 rows)
 
 EXPLAIN (COSTS OFF) EXECUTE test(NULL, 3.14, NULL);
@@ -3182,18 +3182,18 @@ EXPLAIN (COSTS OFF) EXECUTE test(NULL, 3.14, NULL);
 (3 rows)
 
 EXPLAIN (COSTS OFF) EXECUTE test(NULL, 3.14, '-1.5');
-                                                                             QUERY PLAN                                                                              
----------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                        QUERY PLAN                                                                         
+-----------------------------------------------------------------------------------------------------------------------------------------------------------
  Seq Scan on onek
-   Filter: (((sin((two)::pg_catalog.float8) * (four)::pg_catalog.float8) / '-1.5'::pg_catalog.float4) = ANY ('{0.0015926529164868282,2,NULL}'::pg_catalog.float8[]))
+   Filter: ((((sin((two)::number) * (four)::number))::binary_float / '-1.5E+000'::binary_float) = ANY ('{1.59265287E-003,2.0E+000,NULL}'::binary_float[]))
 (2 rows)
 
 SET plan_cache_mode = 'force_generic_plan';
 EXPLAIN (COSTS OFF) EXECUTE test(NULL, 3.14, '-1.5');
-                                                              QUERY PLAN                                                               
----------------------------------------------------------------------------------------------------------------------------------------
+                                                                           QUERY PLAN                                                                            
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------
  Hash Semi Join
-   Hash Cond: (((sin((onek.two)::pg_catalog.float8) * (onek.four)::pg_catalog.float8) / ($3)::pg_catalog.float4) = "*VALUES*".column1)
+   Hash Cond: ((((sin((onek.two)::number) * (onek.four)::number))::binary_float / (($3)::pg_catalog.float4)::binary_float) = ("*VALUES*".column1)::binary_float)
    ->  Seq Scan on onek
    ->  Hash
          ->  Values Scan on "*VALUES*"
@@ -3259,8 +3259,8 @@ EXPLAIN (COSTS OFF)
 SELECT ten FROM onek t
 WHERE unique1 IN (VALUES (0), ((2 IN (SELECT unique2 FROM onek c
   WHERE c.unique2 IN (VALUES (sin(0.5)), (2))))::integer));
-                                                       QUERY PLAN                                                        
--------------------------------------------------------------------------------------------------------------------------
+                                            QUERY PLAN                                             
+---------------------------------------------------------------------------------------------------
  Nested Loop
    ->  Unique
          ->  Sort
@@ -3268,7 +3268,7 @@ WHERE unique1 IN (VALUES (0), ((2 IN (SELECT unique2 FROM onek c
                ->  Values Scan on "*VALUES*"
                      SubPlan any_1
                        ->  Index Only Scan using onek_unique2 on onek c
-                             Filter: ((unique2)::pg_catalog.float8 = ANY ('{0.479425538604203,2}'::pg_catalog.float8[]))
+                             Filter: ((unique2)::number = ANY ('{0.479425538604203,2}'::number[]))
    ->  Index Scan using onek_unique1 on onek t
          Index Cond: (unique1 = "*VALUES*".column1)
 (10 rows)

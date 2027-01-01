@@ -240,11 +240,11 @@ SELECT NVL('sales', -1);
 SELECT NVL(cos(0), -1);
  nvl 
 -----
-   1
+ 1
 (1 row)
 
 SELECT NVL(cos(0), 'kueyhd');--报错
-ERROR:  invalid input syntax for type double precision: "kueyhd"
+ERROR:  invalid input syntax for type numeric: "kueyhd"
 LINE 1: SELECT NVL(cos(0), 'kueyhd');
                            ^
 SELECT NVL(2*3, -1);
@@ -293,7 +293,7 @@ SELECT NVL(NULL, -1);
 SELECT NVL(NULL,cos(0));
  nvl 
 -----
-   1
+ 1
 (1 row)
 
 SELECT NVL(NULL,2*3);
@@ -1533,7 +1533,7 @@ SELECT NVL2(null,1,-2);
 SELECT NVL2(NULL, 1,cos(0));
  nvl2 
 ------
-    1
+ 1
 (1 row)
 
 SELECT NVL2(NULL, 1,2*3); 
@@ -1569,7 +1569,7 @@ SELECT NVL2('sales',2*4,-2);
 SELECT NVL2('sales',cos(0),-2);
  nvl2 
 ------
-    1
+ 1
 (1 row)
 
 SELECT NVL2('sales',col1,-2) from test11;
