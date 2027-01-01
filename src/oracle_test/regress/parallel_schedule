@@ -349,3 +349,6 @@ test: ora_ddl_clauses
 # ----------
 
 test: ora_rename
+
+# binds without types, and to statements made with PREPARE
+test: ora_bind_modes
