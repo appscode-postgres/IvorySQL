@@ -6141,6 +6141,18 @@ StatementLevel(void)
 	return s;
 }
 
+/*
+ * InStatementLevel
+ *
+ * Does the running statement have a subtransaction that the client hasn't asked
+ * for?  This is for messages about subtransactions.
+ */
+bool
+InStatementLevel(void)
+{
+	return StatementLevel() != NULL;
+}
+
 static void
 free_statement_savepoints(List *savepoints)
 {
@@ -6289,6 +6301,27 @@ FinishStatement(void)
 }
 
 /*
+ * Commit the innermost levels if nobody can roll back to them, because the names
+ * of their savepoints have been used again.  See also AcceptInnerSavepoints().
+ */
+static void
+CommitUnnamedLevels(void)
+{
+	while (CurrentTransactionState->parent != NULL)
+	{
+		TransactionState base = WorkParent(CurrentTransactionState);
+
+		for (TransactionState s = CurrentTransactionState; s != base; s = s->parent)
+		{
+			if (s->name != NULL)
+				return;
+		}
+		while (CurrentTransactionState != base)
+			CommitSubTransaction();
+	}
+}
+
+/*
  * After a statement was undone: the savepoints that its routines have set.
  *
  * In Oracle, they are still there, but at the start of the statement.  That also
@@ -6304,17 +6337,16 @@ RestoreStatementSavepoints(List *savepoints)
 	for (TransactionState s = CurrentTransactionState; s != NULL; s = s->parent)
 		worked = worked || s->nChildXids > 0;
 
+	/* Calls that fail again and again must not add levels each time */
+	foreach_ptr(StatementSavepoint, savepoint, savepoints)
+		ForgetSavepoint(savepoint->name);
+	if (savepoints != NIL)
+		CommitUnnamedLevels();
+
 	foreach_ptr(StatementSavepoint, savepoint, savepoints)
 	{
-		TransactionState s = CurrentTransactionState;
+		TransactionState s;
 
-		if (!savepoint->gone && s->name != NULL &&
-			strcmp(s->name, savepoint->name) == 0)
-		{
-			keep_subxact_work(WorkParent(s));
-			continue;
-		}
-		ForgetSavepoint(savepoint->name);
 		if (savepoint->gone ||
 			(!savepoint->existed && !worked))
 			continue;

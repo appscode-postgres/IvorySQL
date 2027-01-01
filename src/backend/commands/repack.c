@@ -2080,8 +2080,14 @@ check_storage_subid(Relation rel)
 			subids[i] != GetCurrentSubTransactionId())
 			ereport(ERROR,
 					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 InStatementLevel() ?
+					 errmsg("cannot exchange table \"%s\", because it was created or rewritten in the current transaction by another statement",
+							RelationGetRelationName(rel)) :
 					 errmsg("cannot exchange table \"%s\", because it was created or rewritten in the current transaction before a savepoint",
 							RelationGetRelationName(rel)),
+					 InStatementLevel() ?
+					 errhint("Commit the transaction first, or turn off \"%s\" before the transaction.",
+							 "ivorysql.statement_rollback") :
 					 errhint("Release the savepoint first, or commit the transaction.")));
 	}
 }

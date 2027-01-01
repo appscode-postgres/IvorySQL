@@ -2857,9 +2857,11 @@ get_former_errors(PLiSQL_execstate * estate, const ErrorData *edata,
  * An error leaves the handler for "handled", by the way of PG_CATCH.
  */
 static void
-handler_has_failed(PLiSQL_execstate * estate, ErrorData *handled,
-				   MemoryContext context)
+handler_has_failed(PLiSQL_execstate * estate, ErrorData *handled)
 {
+	/* FreeErrorData() doesn't free all of the copy */
+	MemoryContext context = AllocSetContextCreate(TopMemoryContext, "PL/iSQL error",
+												  ALLOCSET_SMALL_SIZES);
 	MemoryContext oldcontext = MemoryContextSwitchTo(context);
 	ErrorData  *edata = CopyErrorData();
 
@@ -2870,8 +2872,8 @@ handler_has_failed(PLiSQL_execstate * estate, ErrorData *handled,
 						   plisql_replaces_former_errors(edata) ? NULL :
 						   copy_former_errors(handled, true,
 											  estate->cur_former));
-	FreeErrorData(edata);
 	MemoryContextSwitchTo(oldcontext);
+	MemoryContextDelete(context);
 }
 
 /*
@@ -2962,7 +2964,7 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 			}
 			PG_CATCH();
 			{
-				handler_has_failed(estate, edata, oldcontext);
+				handler_has_failed(estate, edata);
 				exception_handling_estate = save_exception_handling_estate;
 				plisql_routine_state.error = save_error;
 				free_former_errors(estate->cur_former);

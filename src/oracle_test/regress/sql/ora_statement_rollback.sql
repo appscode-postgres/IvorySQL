@@ -521,6 +521,101 @@ SET LOCAL statement_timeout = 0;
 COMMIT;
 SELECT sr_rows();
 
+DELETE FROM sr WHERE a > 2;
+
+-- a call that fails again and again must not fill the memory of the transaction
+CREATE FUNCTION sr_contexts RETURN int AS n int;
+BEGIN
+  SELECT count(*) INTO n FROM pg_backend_memory_contexts WHERE name = 'CurTransactionContext';
+  RETURN n;
+END;
+/
+CREATE PROCEDURE sr_two(n int) AS BEGIN SAVEPOINT s1; sr_ins(n); SAVEPOINT s2; sr_ins(1); END;
+/
+BEGIN;
+INSERT INTO sr VALUES (3);
+CALL sr_two(4);
+SELECT sr_contexts() AS contexts \gset
+CALL sr_two(4);
+CALL sr_two(4);
+CALL sr_two(4);
+SELECT sr_contexts() = :contexts AS same;
+INSERT INTO sr VALUES (4);
+ROLLBACK TO s2;
+SELECT sr_rows();
+ROLLBACK TO s1;
+SELECT sr_rows();
+ROLLBACK TO s2;
+COMMIT;
+SELECT sr_rows();
+DELETE FROM sr WHERE a > 2;
+
+-- what needs a table from the same subtransaction names the reason
+CREATE TABLE sr_part (a int) PARTITION BY RANGE (a) (PARTITION p1 VALUES LESS THAN (10));
+BEGIN;
+CREATE TABLE sr_new (a int);
+\set VERBOSITY default
+COPY sr_new FROM STDIN (FREEZE);
+1
+\.
+ALTER TABLE sr_part EXCHANGE PARTITION p1 WITH TABLE sr_new;
+\set VERBOSITY terse
+INSERT INTO sr_new VALUES (2);
+COMMIT;
+ALTER TABLE sr_part EXCHANGE PARTITION p1 WITH TABLE sr_new;
+SELECT * FROM sr_part;
+DROP TABLE sr_part;
+DROP TABLE sr_new;
+
+-- triggers for DDL: an error in one undoes the statement, and what the triggers
+-- have done for it
+CREATE SCHEMA sr_ddl;
+CREATE TABLE sr_log (id int GENERATED ALWAYS AS IDENTITY, msg varchar2(100));
+CREATE TRIGGER sr_ddl.before_ddl BEFORE DDL ON sr_ddl.SCHEMA
+BEGIN
+  INSERT INTO public.sr_log (msg) VALUES ('before ' || ora_sysevent || ' ' || ora_dict_obj_name);
+  IF ora_dict_obj_name LIKE 'BAD%' THEN
+    raise_application_error(-20001, 'not ' || ora_dict_obj_name);
+  END IF;
+END;
+/
+CREATE TRIGGER sr_ddl.after_ddl AFTER DDL ON sr_ddl.SCHEMA
+BEGIN
+  INSERT INTO public.sr_log (msg) VALUES ('after ' || ora_sysevent || ' ' || ora_dict_obj_name);
+  IF ora_dict_obj_name LIKE '%LATE' THEN
+    raise_application_error(-20002, 'too late for ' || ora_dict_obj_name);
+  END IF;
+END;
+/
+BEGIN;
+INSERT INTO sr VALUES (3);
+CREATE TABLE sr_ddl.good (a int);
+CREATE TABLE sr_ddl.bad (a int);
+CREATE TABLE sr_ddl.late (a int);
+SAVEPOINT s;
+INSERT INTO sr VALUES (4);
+ALTER TABLE sr_ddl.good RENAME TO bad;
+CREATE TABLE sr_ddl.good2 (a int);
+DROP TABLE sr_ddl.good2;
+-- in a routine, with and without a handler
+DO $$ BEGIN sr_ins(5); EXECUTE IMMEDIATE 'CREATE TABLE sr_ddl.bad (a int)'; END $$;
+DO $$
+BEGIN
+  sr_ins(6);
+  EXECUTE IMMEDIATE 'CREATE TABLE sr_ddl.late (a int)';
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE '%', SQLERRM;
+END $$;
+COMMIT;
+SELECT sr_rows();
+SELECT msg FROM sr_log ORDER BY id;
+SELECT table_name FROM information_schema.tables WHERE table_schema = 'sr_ddl';
+SET client_min_messages = warning;
+DROP SCHEMA sr_ddl CASCADE;
+RESET client_min_messages;
+DROP TABLE sr_log;
+DELETE FROM sr WHERE a > 2;
+
 DROP PROCEDURE sr_set(int);
 DROP PROCEDURE sr_set2(int);
 DROP PROCEDURE sr_handler(int);
@@ -529,6 +624,8 @@ DROP PROCEDURE sr_fail2(int);
 DROP PROCEDURE sr_back(int);
 DROP PROCEDURE sr_auto(int);
 DROP PROCEDURE sr_commit();
+DROP PROCEDURE sr_two(int);
+DROP FUNCTION sr_contexts();
 DROP FUNCTION sr_f(int);
 DROP FUNCTION sr_rows();
 DROP PROCEDURE sr_ins(int);

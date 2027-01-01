@@ -34,7 +34,7 @@ $standby->start;
 
 sub client
 {
-	my ($node, $setting) = @_;
+	my ($node, $setting, $options) = @_;
 	my $sock;
 
 	if ($PostgreSQL::Test::Utils::use_unix_sockets)
@@ -53,7 +53,8 @@ sub client
 
 	my $user = $ENV{PGUSER} // getpwuid($<);
 	my $packet = pack('N', 196608)
-	  . join('', map { "$_\0" } 'user', $user, 'database', 'postgres') . "\0";
+	  . join('', map { "$_\0" } 'user', $user, 'database', 'postgres',
+		defined $options ? ('options', $options) : ()) . "\0";
 	print $sock pack('N', length($packet) + 4) . $packet;
 	my $self = { sock => $sock };
 	answer($self);
@@ -453,6 +454,62 @@ query($c, 'DELETE FROM t WHERE a > 2');
 my ($ret, $stdout, $stderr) =
   $primary->psql('postgres', 'SET ivorysql.statement_rollback = on');
 like($stderr, qr/can only be used on the port for Oracle/, 'not on the other port');
+
+# --------
+# Triggers for LOGON and LOGOFF, and for DDL
+# --------
+
+query($c, 'CREATE TABLE session_log (id int GENERATED ALWAYS AS IDENTITY, msg varchar2(100))');
+query($c, q{CREATE TRIGGER logon AFTER LOGON ON DATABASE
+BEGIN
+  INSERT INTO session_log (msg) VALUES ('logon ' || current_setting('ivorysql.statement_rollback'));
+  EXECUTE IMMEDIATE 'SET ivorysql.statement_rollback = on';
+END;});
+query($c, q{CREATE TRIGGER logon_error AFTER LOGON ON DATABASE
+BEGIN
+  INSERT INTO session_log (msg) VALUES ('undone');
+  raise_application_error(-20001, 'no logon');
+END;});
+query($c, q{CREATE TRIGGER logoff BEFORE LOGOFF ON DATABASE
+BEGIN
+  INSERT INTO session_log (msg) VALUES ('logoff ' || current_setting('ivorysql.statement_rollback'));
+END;});
+query($c, q{CREATE TRIGGER logoff_error BEFORE LOGOFF ON DATABASE
+BEGIN
+  INSERT INTO session_log (msg) VALUES ('undone');
+  raise_application_error(-20001, 'no logoff');
+END;});
+query($c, q{CREATE TRIGGER no_bad_names BEFORE DDL ON DATABASE WHEN (ora_dict_obj_name LIKE 'BAD%')
+BEGIN
+  INSERT INTO session_log (msg) VALUES ('undone');
+  raise_application_error(-20001, 'bad name');
+END;});
+
+# The first transaction of the client already follows what the trigger has set
+foreach my $options (undef, '-c ivorysql.statement_rollback=on')
+{
+	my $l = client($primary, undef, $options);
+	is(query($l, 'BEGIN'), 'BEGIN T', 'BEGIN after LOGON triggers');
+	is(query($l, 'INSERT INTO t VALUES (3)'), 'INSERT 0 1 T', 'a statement');
+	like(query($l, 'CREATE TABLE bad (a int)'), qr/^\S{5} T$/, 'a trigger for DDL raises an error');
+	is(query($l, 'CREATE TABLE good (a int)'), 'CREATE TABLE T', 'the next statement');
+	put($l, parse('CREATE TABLE bad2 (a int)'), bind_portal('', ''), execute(''),
+		pbe('INSERT INTO t VALUES (4)'), sync());
+	like(answer($l), qr/^1 2 \S{5} T$/, 'the same in the extended protocol');
+	is(query($l, 'INSERT INTO t VALUES (5)'), 'INSERT 0 1 T', 'and one more');
+
+	# The client goes without COMMIT.  The connection is closed after the
+	# triggers are done.
+	put($l, message('X', ''));
+	is(sysread($l->{sock}, my $rest, 1), 0, 'the session ends');
+}
+is(rows($c), '1,2', 'nothing stays of these transactions');
+# without new connections, which would fire the triggers as well
+is(query($other, "SELECT string_agg(msg, ',' ORDER BY id) FROM session_log"),
+	'D:logon off,logoff on,logon on,logoff on SELECT 1 I',
+	'each trigger has a transaction of its own');
+query($c, "DROP TRIGGER $_") foreach qw(logon logon_error logoff logoff_error no_bad_names);
+query($c, 'DROP TABLE session_log');
 
 # --------
 # Other servers
