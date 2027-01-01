@@ -28,63 +28,25 @@
 #include "postgres.h"
 
 #include <ctype.h>
-#include <math.h>
+
 #include "fmgr.h"
-#include "access/htup_details.h"
-#include "catalog/pg_type.h"
-#include "funcapi.h"
-#include "libpq/pqformat.h"
-#include "nodes/nodeFuncs.h"
-#include "nodes/supportnodes.h"
-#include "optimizer/optimizer.h"
-#include "port/pg_bitutils.h"
-#include "utils/array.h"
-#include "utils/arrayaccess.h"
-#include "utils/builtins.h"
-#include "utils/datum.h"
-#include "utils/fmgroids.h"
-#include "utils/lsyscache.h"
-#include "utils/memutils.h"
-#include "utils/selfuncs.h"
-#include "utils/typcache.h"
-#include "access/table.h"
-#include "catalog/namespace.h"
-#include "catalog/pg_class.h"
-#include "commands/dbcommands.h"
-#include "executor/spi.h"
-#include "executor/tablefunc.h"
 #include "lib/stringinfo.h"
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
-#include "nodes/execnodes.h"
-#include "utils/date.h"
-#include "utils/datetime.h"
-#include "utils/rel.h"
-#include "utils/syscache.h"
+#include "nodes/pg_list.h"
+#include "utils/builtins.h"
 #include "utils/xml.h"
-#include "utils/varlena.h"
 
 #include "../include/ivorysql_ora.h"
 
 #ifdef USE_LIBXML
-#include <libxml/chvalid.h>
 #include <libxml/parser.h>
-#include <libxml/parserInternals.h>
 #include <libxml/tree.h>
-#include <libxml/uri.h>
 #include <libxml/xmlerror.h>
 #include <libxml/xmlversion.h>
-#include <libxml/xmlwriter.h>
 #include <libxml/xpath.h>
 #include <libxml/xpathInternals.h>
 #endif
-
-/*
- * Local definitions
- */
-#define IS_STR_XMLNS(str) ((str != NULL) && (str[0] == 'x') && \
-	(str[1] == 'm') && (str[2] == 'l') && (str[3] == 'n') && \
-	(str[4] == 's') && (str[5] == ':'))
 
 #define NO_XML_SUPPORT() \
 	ereport(ERROR, \
@@ -93,279 +55,6 @@
 			 errdetail("This functionality requires the server to be built with libxml support."), \
 			 errhint("You need to rebuild PostgreSQL using %s.", "--with-libxml")))
 
-PgXmlErrorContext *ivy_xml_parser_init(PgXmlStrictness strictness);
-
-#ifdef USE_LIBXML
-typedef struct xpath_ws
-{
-	xmlDocPtr			doc;
-	xmlXPathContextPtr 	xpathctx;
-	xmlXPathCompExprPtr xpathcomp;
-	xmlXPathObjectPtr 	xpathobj;
-} xpath_ws;
-#endif
-
-/*
- * ----------------------------------------------------------------------------
- *	Helper Function declarations
- * ----------------------------------------------------------------------------
- */
-#ifdef USE_LIBXML
-static text *rv_newline(text *tv);
-static char *left_trim(char *str);
-static char *right_trim(char *str);
-static char *ivy_trim(char *str);
-static char *ivy_escape_xml(const char *str);
-static xmltype *ivy_stringinfo_to_xmltype(StringInfo buf);
-static void cleanup_ws(xpath_ws *ws);
-static xmlXPathObjectPtr ivy_xml_xpath(xpath_ws *ws, text *xpath_expr_text, xmltype *data, char *namespace);
-static xmlXPathObjectPtr ivy_xml_xpath2(xpath_ws *ws, text *xpath_expr_text, xmlDocPtr doc, char *namespace);
-static void init_ws_doc(xpath_ws *ws, xmltype *data);
-static void register_ns_from_csting(xmlXPathContextPtr xpathCtx, char* nsList);
-static int ivy_xpathobjnode_nr(xmlXPathObjectPtr xpathobj);
-static char *ivy_xmlnode_getcontent(xmlNodePtr cur);
-static char *ivy_xml_xpathobjtostring(xmlXPathObjectPtr xpathobj);
-static text *ivy_xml_xmlnode2xmltype(xmlNodePtr cur);
-static xmltype *ivy_xml_xpathobjtoxmltype(xmlXPathObjectPtr xpathobj);
-static void ivy_xml_setnodecontent(xmlXPathObjectPtr xpathobj, xmlChar *var);
-static void ivy_xml_delenode(xmlXPathObjectPtr xpathobj);
-static void ivy_xml_addchildnode(xmlXPathObjectPtr xpathobj, xmlNodePtr cnode);
-static void ivy_xml_addprevsiblingnode(xmlXPathObjectPtr xpathobj, const xmlChar* new_node);
-static void ivy_xml_addnextsiblingnode(xmlXPathObjectPtr xpathobj, const xmlChar* new_node);
-static void ivy_xml_replacenode(xmlXPathObjectPtr xpathobj, const xmlChar* new_node);
-static xmlChar *ivy_xmlCharStrndup(const char *str, size_t len);
-#endif
-
-#ifdef USE_LIBXML
-
-static bool 
-ivy_xml_has_element_child(xmlNodePtr node) 
-{
-	xmlNodePtr	child;   
-
-	for (child = node ? node->children : NULL; child != NULL; child = child->next)
-	{
-		if (child->type == XML_ELEMENT_NODE)
-			return true;
-	}
-
-	return false;
-}
-
-/*
- * Initialize for xml parsing.
- *
- * As with the underlying pg_xml_init function, calls to this MUST be followed
- * by a PG_TRY block that guarantees that pg_xml_done is called.
- */
-PgXmlErrorContext *
-ivy_xml_parser_init(PgXmlStrictness strictness)
-{
-	PgXmlErrorContext *xmlerrcxt;
-
-	/* Set up error handling (we share the core's error handler) */
-	xmlerrcxt = pg_xml_init(strictness);
-
-	/* Note: we're assuming an elog cannot be thrown by the following calls */
-
-	/* Initialize libxml */
-	xmlInitParser();
-
-	xmlSubstituteEntitiesDefault(1);
-	xmlLoadExtDtdDefaultValue = 1;
-
-	return xmlerrcxt;
-}
-
-/*
- * cleanup_ws
- *	clean up after processing the result of using xpath
- */
-static void
-cleanup_ws(xpath_ws *ws)
-{
-	if (ws->xpathobj)
-		xmlXPathFreeObject(ws->xpathobj);
-	ws->xpathobj = NULL;
-	if (ws->xpathcomp)
-		xmlXPathFreeCompExpr(ws->xpathcomp);
-	ws->xpathcomp = NULL;
-	if (ws->xpathctx)
-		xmlXPathFreeContext(ws->xpathctx);
-	ws->xpathctx = NULL;
-	if (ws->doc)
-		xmlFreeDoc(ws->doc);
-	ws->doc = NULL;
-}
-
-/*
- * ivy_xml_xpath
- *	build the xpath and return the xpath object
- */
-static xmlXPathObjectPtr
-ivy_xml_xpath(xpath_ws *ws, text *xpath_expr_text, xmltype *data, char *namespace)
-{
-	PgXmlErrorContext *xmlerrcxt;
-	char	   *datastr;
-	int32		len;
-	int32		xpath_len;
-	xmlChar    *string;
-	xmlChar    *xpath_expr;
-
-	ws->doc = NULL;
-	ws->xpathcomp = NULL;
-	ws->xpathctx = NULL;
-	ws->xpathobj = NULL;
-
-	datastr = VARDATA(data);
-	len = VARSIZE(data) - VARHDRSZ;
-	xpath_len = VARSIZE_ANY_EXHDR(xpath_expr_text);
-	if (xpath_len == 0)
-		ereport(ERROR, (errcode(ERRCODE_DATA_EXCEPTION),
-				 errmsg("empty XPath expression")));
-
-	string = ivy_xmlCharStrndup(datastr, len);
-	xpath_expr = ivy_xmlCharStrndup(VARDATA_ANY(xpath_expr_text), xpath_len);
-
-	xmlerrcxt = ivy_xml_parser_init(PG_XML_STRICTNESS_LEGACY);
-
-	PG_TRY();
-	{
-		ws->doc = xmlReadMemory((const char *)string, len, NULL, NULL, XML_PARSE_NOBLANKS); /* Bug#Z202 */
-		if (ws->doc != NULL)
-		{
-			ws->xpathctx = xmlXPathNewContext(ws->doc);
-			if (ws->xpathctx == NULL)
-				ereport(ERROR,(errcode(ERRCODE_OUT_OF_MEMORY),
-						errmsg("could not allocate XPath context")));
-			ws->xpathctx->node = (xmlNodePtr)ws->doc;
-
-			/* register namespaces, if any */
-			if (namespace)
-				register_ns_from_csting(ws->xpathctx, namespace);
-
-			ws->xpathcomp = xmlXPathCompile(xpath_expr);
-			if (ws->xpathcomp == NULL)
-				ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-						errmsg("invalid XPath expression")));
-
-			ws->xpathobj = xmlXPathCompiledEval(ws->xpathcomp, ws->xpathctx);
-			if (ws->xpathobj == NULL)
-				ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-						errmsg("could not create XPath object")));
-		}
-		else
-			ereport(ERROR,(errcode(ERRCODE_INVALID_XML_DOCUMENT),
-					errmsg("could not parse XML document")));
-	}
-	PG_CATCH();
-	{
-		cleanup_ws(ws);
-		pg_xml_done(xmlerrcxt, true);
-		PG_RE_THROW();
-	}
-	PG_END_TRY();
-
-	if (ws->xpathobj == NULL)
-		cleanup_ws(ws);
-
-	pg_xml_done(xmlerrcxt, false);
-
-	return ws->xpathobj;
-}
-
-static void
-init_ws_doc(xpath_ws *ws, xmltype *data)
-{
-	PgXmlErrorContext *xmlerrcxt;
-	char	   *datastr;
-	xmlChar    *string;
-	int32		len;
-
-	ws->doc = NULL;
-	ws->xpathcomp = NULL;
-	ws->xpathctx = NULL;
-	ws->xpathobj = NULL;
-
-	datastr = VARDATA(data);
-	len = VARSIZE(data) - VARHDRSZ;
-	string = ivy_xmlCharStrndup(datastr, len);
-
-	xmlerrcxt = ivy_xml_parser_init(PG_XML_STRICTNESS_LEGACY);
-
-	PG_TRY();
-	{
-		ws->doc = xmlReadMemory((const char *)string, len, NULL, NULL, XML_PARSE_NOBLANKS); /* Bug#Z202 */
-		if (ws->doc == NULL)
-			ereport(ERROR,(errcode(ERRCODE_INVALID_XML_DOCUMENT),
-					errmsg("could not parse XML document")));
-	}
-	PG_CATCH();
-	{
-		cleanup_ws(ws);
-		pg_xml_done(xmlerrcxt, true);
-		PG_RE_THROW();
-	}
-	PG_END_TRY();
-
-	pg_xml_done(xmlerrcxt, false);
-}
-
-static xmlXPathObjectPtr
-ivy_xml_xpath2(xpath_ws *ws, text *xpath_expr_text, xmlDocPtr doc, char *namespace)
-{
-	PgXmlErrorContext *xmlerrcxt;
-	int32		xpath_len;
-	xmlChar    *xpath_expr = NULL;
-
-	xpath_len = VARSIZE_ANY_EXHDR(xpath_expr_text);
-	if (xpath_len == 0)
-		ereport(ERROR, (errcode(ERRCODE_DATA_EXCEPTION),
-				 errmsg("empty XPath expression")));
-	xpath_expr = ivy_xmlCharStrndup(VARDATA_ANY(xpath_expr_text), xpath_len);
-
-	xmlerrcxt = ivy_xml_parser_init(PG_XML_STRICTNESS_LEGACY);
-
-	PG_TRY();
-	{
-		ws->xpathctx = xmlXPathNewContext(doc);
-		if (ws->xpathctx == NULL)
-			ereport(ERROR,(errcode(ERRCODE_OUT_OF_MEMORY),
-					errmsg("could not allocate XPath context")));
-		ws->xpathctx->node = (xmlNodePtr)doc;
-
-		/* register namespaces, if any */
-		if (namespace)
-			register_ns_from_csting(ws->xpathctx, namespace);
-
-		ws->xpathcomp = xmlXPathCompile(xpath_expr);
-		if (ws->xpathcomp == NULL)
-			ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-					errmsg("invalid XPath expression")));
-
-		ws->xpathobj = xmlXPathCompiledEval(ws->xpathcomp, ws->xpathctx);
-		if (ws->xpathobj == NULL)
-			ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-					errmsg("could not create XPath object")));
-	}
-	PG_CATCH();
-	{
-		cleanup_ws(ws);
-		pg_xml_done(xmlerrcxt, true);
-		PG_RE_THROW();
-	}
-	PG_END_TRY();
-	pg_xml_done(xmlerrcxt, false);
-
-	return ws->xpathobj;
-}
-#endif
-
-/*
- * ----------------------------------------------------------------------------
- *				Exported Function declarations
- * ----------------------------------------------------------------------------
- */
 PG_FUNCTION_INFO_V1(ivy_xmltype_in);
 PG_FUNCTION_INFO_V1(ivy_xmltype_out);
 
@@ -390,565 +79,593 @@ PG_FUNCTION_INFO_V1(ivy_insertchildxmlbefore2);
 PG_FUNCTION_INFO_V1(ivy_insertchildxmlafter);
 PG_FUNCTION_INFO_V1(ivy_insertchildxmlafter2);
 PG_FUNCTION_INFO_V1(ivy_xmlisvalid);
-/*
- * ----------------------------------------------------------------------------
- *	Helper Function definition
- * ----------------------------------------------------------------------------
- */
+
+/* Where a function puts new nodes, seen from those that it selects */
+typedef enum XmlPlace
+{
+	XML_PLACE_CHILD,
+	XML_PLACE_BEFORE,
+	XML_PLACE_AFTER,
+} XmlPlace;
+
 #ifdef USE_LIBXML
+
 /*
- * rv_newline
- *	Remove the final newline in XMLTYPE data.
+ * What a function has got from libxml.  All of it is here, so that
+ * xml_work_end() can free it, also after an error.
  */
-static text*
-rv_newline(text *tv)
+typedef struct XmlWork
 {
-	char 	*tmp = NULL;
-	int		 len = 0;
-	text	*ret = NULL;
+	PgXmlErrorContext *errcxt;
+	xmlDocPtr	doc;			/* the XML that the function works on */
+	xmlDocPtr	new_doc;		/* the XML to insert */
+	xmlXPathContextPtr xpathctx;
+	xmlXPathCompExprPtr xpathcomp;
+	xmlXPathObjectPtr xpathobj;
+	xmlNodePtr	node;			/* a node that isn't in a document */
+	xmlBufferPtr buf;
+	xmlChar    *str;
+} XmlWork;
 
-	if (!tv)
-		return ret;
+/*
+ * Start to use libxml, with the handlers of the core for errors and for
+ * external entities.  This must be followed by PG_TRY and, in any case, by
+ * xml_work_end().
+ */
+static XmlWork *
+xml_work_begin(void)
+{
+	XmlWork    *work = palloc0_object(XmlWork);
 
-	tmp = text_to_cstring(tv);
-	len = strlen(tmp);
-	if (tmp[len-1] == '\n')
-		tmp[len-1] = '\0';
-	ret = cstring_to_text(tmp);
+	work->errcxt = pg_xml_init(PG_XML_STRICTNESS_LEGACY);
+	return work;
+}
 
-	return ret;
+static void
+free_xpath(XmlWork *work)
+{
+	/* the object can refer to nodes of the document, so it goes first */
+	if (work->xpathobj != NULL)
+		xmlXPathFreeObject(work->xpathobj);
+	work->xpathobj = NULL;
+	if (work->xpathcomp != NULL)
+		xmlXPathFreeCompExpr(work->xpathcomp);
+	work->xpathcomp = NULL;
+	if (work->xpathctx != NULL)
+		xmlXPathFreeContext(work->xpathctx);
+	work->xpathctx = NULL;
+}
+
+static void
+xml_work_end(XmlWork *work, bool is_error)
+{
+	free_xpath(work);
+	if (work->str != NULL)
+		xmlFree(work->str);
+	if (work->buf != NULL)
+		xmlBufferFree(work->buf);
+	if (work->node != NULL)
+		xmlFreeNode(work->node);
+	if (work->new_doc != NULL)
+		xmlFreeDoc(work->new_doc);
+	if (work->doc != NULL)
+		xmlFreeDoc(work->doc);
+	pg_xml_done(work->errcxt, is_error);
+	pfree(work);
+}
+
+/* libxml works with UTF-8 */
+static char *
+text_to_utf8(const text *value)
+{
+	char	   *str = text_to_cstring(value);
+
+	return pg_server_to_any(str, strlen(str), PG_UTF8);
 }
 
 /*
- * left_trim
- * 	remove the spaces at the beginning of a string
+ * Parse XML.  Returns NULL if it isn't a document.
+ *
+ * All functions here must use this, between xml_work_begin() and
+ * xml_work_end().  The value has the encoding of the database, whatever its
+ * declaration says.  Entities that the document declares itself are replaced by
+ * their text, because the nodes can get into another document.  External ones
+ * are not loaded, see xmlPgEntityLoader() in xml.c.
  */
-static char *
-left_trim(char *str)
+static xmlDocPtr
+parse_xml(const text *value)
 {
-	char	*start = str;
-	char	*tmp = str;
+	char	   *str = text_to_utf8(value);
 
-	while (isspace(*start)) start++;
-	while ((*tmp++ = *start++));
+	return xmlReadMemory(str, strlen(str), NULL, "UTF-8",
+						 XML_PARSE_NOENT | XML_PARSE_NONET |
+						 XML_PARSE_NOBLANKS | XML_PARSE_IGNORE_ENC);
+}
 
-	return str;
+static void
+parse_document(XmlWork *work, const text *value)
+{
+	work->doc = parse_xml(value);
+	if (work->doc == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_XML_DOCUMENT),
+				 errmsg("could not parse XML document")));
+}
+
+static void
+parse_new_node(XmlWork *work, const text *value)
+{
+	work->new_doc = parse_xml(value);
+	if (work->new_doc == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_XML_DOCUMENT),
+				 errmsg("could not parse XML new node")));
 }
 
 /*
- * right_trim
- *	remove the spaces at the end of a string
+ * Register the namespaces for an XPath expression, which are a list such as
+ * xmlns:a="http://www.example.com/a" xmlns:b="http://www.example.com/b"
  */
-static char *
-right_trim(char *str)
+static void
+register_namespaces(XmlWork *work, char *list)
 {
-	char	*end;
-	size_t	len = strlen(str);
+	char	   *p = list;
 
-	if(len == 0)
-		return str;
+	for (;;)
+	{
+		char	   *prefix;
+		char	   *equal;
+		char	   *url;
+		char	   *end = NULL;
 
-	end = str + strlen(str) - 1;
-	while (isspace(*end)) end--;
-	*(end + 1) = '\0';
+		while (isspace((unsigned char) *p))
+			p++;
+		if (*p == '\0')
+			return;
 
-	return str;
+		prefix = p + strlen("xmlns:");
+		if (strncmp(p, "xmlns:", strlen("xmlns:")) != 0 ||
+			(equal = strpbrk(prefix, "= \t\r\n")) == NULL ||
+			*equal != '=' || equal == prefix ||
+			(equal[1] != '"' && equal[1] != '\''))
+			equal = NULL;
+		if (equal != NULL)
+		{
+			url = equal + 2;
+			end = strchr(url, equal[1]);
+			if (isspace((unsigned char) *url) ||
+				(end != NULL && end[1] != '\0' && !isspace((unsigned char) end[1])))
+				end = NULL;
+		}
+		if (end == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATA_EXCEPTION),
+					 errmsg("Invalid namespace")));
+
+		*equal = '\0';
+		*end = '\0';
+		if (xmlXPathRegisterNs(work->xpathctx, (xmlChar *) prefix,
+							   (xmlChar *) url) != 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATA_EXCEPTION),
+					 errmsg("unable to register NS with prefix=%s and url=%s",
+							pg_any_to_server(prefix, strlen(prefix), PG_UTF8),
+							pg_any_to_server(url, strlen(url), PG_UTF8))));
+		p = end + 1;
+	}
 }
 
 /*
- * ivy_trim
- * 	trim spaces at the beginning and end of a string
+ * Find the nodes of work->doc for an XPath expression.  Returns their number.
+ * The array is in the order of the document and lives until free_xpath().
  */
-static char *
-ivy_trim(char *str)
+static int
+select_nodes(XmlWork *work, const text *xpath, const text *namespaces,
+			 xmlNodePtr **nodes)
 {
-	str = left_trim(str);
-	str = right_trim(str);
+	free_xpath(work);
 
-	return str;
+	if (VARSIZE_ANY_EXHDR(xpath) == 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_EXCEPTION),
+				 errmsg("empty XPath expression")));
+
+	work->xpathctx = xmlXPathNewContext(work->doc);
+	if (work->xpathctx == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_OUT_OF_MEMORY),
+				 errmsg("could not allocate XPath context")));
+	work->xpathctx->node = (xmlNodePtr) work->doc;
+
+	if (namespaces != NULL)
+		register_namespaces(work, text_to_utf8(namespaces));
+
+	work->xpathcomp = xmlXPathCompile((xmlChar *) text_to_utf8(xpath));
+	if (work->xpathcomp == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_INTERNAL_ERROR),
+				 errmsg("invalid XPath expression")));
+
+	work->xpathobj = xmlXPathCompiledEval(work->xpathcomp, work->xpathctx);
+	if (work->xpathobj == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_INTERNAL_ERROR),
+				 errmsg("could not create XPath object")));
+	if (work->xpathobj->type != XPATH_NODESET)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_EXCEPTION),
+				 errmsg("the XPath expression does not select nodes")));
+
+	if (work->xpathobj->nodesetval == NULL)
+		return 0;
+	xmlXPathNodeSetSort(work->xpathobj->nodesetval);
+	*nodes = work->xpathobj->nodesetval->nodeTab;
+	return work->xpathobj->nodesetval->nodeNr;
+}
+
+/*
+ * The same for a function that changes the document.  The caller can free the
+ * nodes, if it begins with the last one: a node comes before those in it.
+ */
+static int
+select_nodes_to_change(XmlWork *work, const text *xpath, const text *namespaces,
+					   xmlNodePtr **nodes)
+{
+	xmlNodePtr *found;
+	int			count = select_nodes(work, xpath, namespaces, &found);
+
+	*nodes = palloc_array(xmlNodePtr, count + 1);
+	for (int i = 0; i < count; i++)
+	{
+		/* These aren't nodes of the document, but belong to the result */
+		if (found[i]->type == XML_NAMESPACE_DECL)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("namespace declarations cannot be changed")));
+		(*nodes)[i] = found[i];
+	}
+	free_xpath(work);
+	return count;
+}
+
+static void
+remove_node(xmlNodePtr node)
+{
+	xmlUnlinkNode(node);
+	xmlFreeNode(node);
+}
+
+/*
+ * Is there a reference to an entity that isn't declared?  That is allowed in a
+ * document with an external DTD.
+ */
+static bool
+has_entity_reference(xmlNodePtr node)
+{
+	check_stack_depth();
+
+	if (node->type == XML_ENTITY_REF_NODE)
+		return true;
+	if (node->type != XML_ELEMENT_NODE)
+		return false;
+	for (xmlNodePtr child = node->children; child != NULL; child = child->next)
+	{
+		if (has_entity_reference(child))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Put copies of the new nodes into the document: all of work->new_doc except
+ * for its DOCTYPE.
+ */
+static void
+insert_new_nodes(XmlWork *work, xmlNodePtr target, XmlPlace place)
+{
+	for (xmlNodePtr child = work->new_doc->children; child != NULL; child = child->next)
+	{
+		xmlNodePtr	added;
+
+		if (child->type == XML_DTD_NODE)
+			continue;
+
+		if (has_entity_reference(child))
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_XML_DOCUMENT),
+					 errmsg("could not parse XML new node"),
+					 errdetail("It refers to an entity that is not declared.")));
+
+		work->node = xmlDocCopyNode(child, work->doc, 1);
+		if (work->node == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_OUT_OF_MEMORY),
+					 errmsg("could not copy node")));
+		if (place == XML_PLACE_CHILD)
+			added = xmlAddChild(target, work->node);
+		else if (place == XML_PLACE_BEFORE)
+			added = xmlAddPrevSibling(target, work->node);
+		else
+			added = target = xmlAddNextSibling(target, work->node);
+		if (added == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_OUT_OF_MEMORY),
+					 errmsg("could not insert node")));
+		work->node = NULL;
+	}
 }
 
 /*
  * Escape characters in text that have special meanings in XML.
- *
- * Returns a palloc'd string.
- *
- * NB: this is intentionally not dependent on libxml.
  */
-static char *
-ivy_escape_xml(const char *str)
+static void
+append_escaped(StringInfo buf, const char *str)
 {
-	StringInfoData buf;
-	const char *p;
-
-	initStringInfo(&buf);
-	for (p = str; *p; p++)
+	for (const char *p = str; *p; p++)
 	{
 		switch (*p)
 		{
-		case '&':
-			appendStringInfoString(&buf, "&amp;");
-			break;
-		case '<':
-			appendStringInfoString(&buf, "&lt;");
-			break;
-		case '>':
-			appendStringInfoString(&buf, "&gt;");
-			break;
-		case '\r':
-			appendStringInfoString(&buf, "&#x0d;");
-			break;
-		default:
-			appendStringInfoCharMacro(&buf, *p);
-			break;
+			case '&':
+				appendStringInfoString(buf, "&amp;");
+				break;
+			case '<':
+				appendStringInfoString(buf, "&lt;");
+				break;
+			case '>':
+				appendStringInfoString(buf, "&gt;");
+				break;
+			case '\r':
+				appendStringInfoString(buf, "&#x0d;");
+				break;
+			default:
+				appendStringInfoCharMacro(buf, *p);
+				break;
 		}
 	}
-	return buf.data;
 }
 
-static xmltype *
-ivy_stringinfo_to_xmltype(StringInfo buf)
+/* The text in a node, or the value of an attribute */
+static char *
+node_content(XmlWork *work, xmlNodePtr node)
 {
-	return (xmltype *) cstring_to_text_with_len(buf->data, buf->len);
+	char	   *result;
+
+	work->str = xmlXPathCastNodeToString(node);
+	if (work->str == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_OUT_OF_MEMORY),
+				 errmsg("could not get the content of a node")));
+	result = pstrdup((char *) work->str);
+	xmlFree(work->str);
+	work->str = NULL;
+	return pg_any_to_server(result, strlen(result), PG_UTF8);
 }
 
+/* Write a node and everything in it as XML */
 static void
-register_ns_from_csting(xmlXPathContextPtr xpathCtx, char* nsList)
+append_node(XmlWork *work, StringInfo buf, xmlNodePtr node)
 {
-	char	*nslist = NULL;
-	char	*p1 = NULL;
-	char	*sub = NULL;
-	char	*start = NULL;
-	char	*end = NULL;
-	char	*f = NULL;
-	int 	l1 = 0;
+	int			bytes;
+	const char *xml;
 
-	StringInfoData tmp;
-	StringInfoData prefix;
-	StringInfoData url;
-
-	initStringInfo(&tmp);
-	initStringInfo(&prefix);
-	initStringInfo(&url);
-
-	/* process the original string, removing leading and trailing spaces */
-	nslist = ivy_trim(nsList);
-
-	f = strchr(nslist, (int)'=');
-	while (f != NULL)
+	if (node->type == XML_ATTRIBUTE_NODE || node->type == XML_NAMESPACE_DECL)
 	{
-		if ((*(f - 1) == ' ') || (*(f + 1) != '"') || (*(f + 2) == ' '))
-			elog(ERROR, "Invalid namespace");
-		f = strchr(f + 1, (int)'=');
+		append_escaped(buf, node_content(work, node));
+		return;
 	}
 
-	sub = strtok(nslist, " ");
-	while (sub != NULL)
-	{
-		if (!IS_STR_XMLNS(sub))
-			elog(ERROR, "Invalid namespace");
+	if (work->buf == NULL)
+		work->buf = xmlBufferCreate();
+	else
+		xmlBufferEmpty(work->buf);
+	if (work->buf == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_OUT_OF_MEMORY),
+				 errmsg("could not allocate xmlBuffer")));
 
-		appendStringInfoString(&tmp, sub);
-
-		/* get the prefix */
-		start = strchr(tmp.data, (int)':');
-		end = strchr(tmp.data, (int)'=');
-		if (start == NULL || end == NULL || end <= start)
-			elog(ERROR, "Invalid namespace");
-		/* appendBinaryStringInfo() grows the buffer as needed, avoiding overflow */
-		appendBinaryStringInfo(&prefix, start + 1, end - start - 1);
-
-		/* get the url */
-		p1 = strstr(tmp.data, "=");
-		l1 = strlen(p1);
-		if (l1 < 3)
-			elog(ERROR, "Invalid namespace");
-		appendBinaryStringInfo(&url, p1 + 2, l1 - 3);
-
-		/* do register namespace */
-		if (xmlXPathRegisterNs(xpathCtx, (xmlChar *)prefix.data, (xmlChar *)url.data) != 0)
-			elog(ERROR, "unable to register NS with prefix=%s and url=%s", prefix.data, url.data);
-
-		/* handle the next sub string */
-		sub = strtok(NULL, " ");
-
-		resetStringInfo(&tmp);
-		resetStringInfo(&prefix);
-		resetStringInfo(&url);
-	}
-
-	pfree(tmp.data);
-	pfree(prefix.data);
-	pfree(url.data);
-}
-
-static int
-ivy_xpathobjnode_nr(xmlXPathObjectPtr xpathobj)
-{
-	int			result = 0;
-
-	if (xpathobj->type == XPATH_NODESET)
-	{
-		if (xpathobj->nodesetval != NULL)
-			result = xpathobj->nodesetval->nodeNr;
-	}
-
-	return result;
-}
-
-static char *
-ivy_xmlnode_getcontent(xmlNodePtr cur)
-{
-	char    	*result = NULL;
-
-	if (cur->type == XML_ELEMENT_NODE)
-	{
-		if (cur->children && cur->children->type == XML_TEXT_NODE)
-			result = (char *)xmlNodeGetContent(cur->children);
-	}
-
-	return result;
-}
-
-static char *
-ivy_xml_xpathobjtostring(xmlXPathObjectPtr xpathobj)
-{
-	int			num = 0;
-	char	   *res = NULL;
-	char	   *res_str = NULL;
-	int			i;
-	StringInfoData buf;
-
-	if (xpathobj->type == XPATH_NODESET)
-	{
-		if (xpathobj->nodesetval != NULL)
-		{
-			num = xpathobj->nodesetval->nodeNr;
-			initStringInfo(&buf);
-
-			for (i = 0; i < num; i++)
-			{
-				res = ivy_xmlnode_getcontent(xpathobj->nodesetval->nodeTab[i]);
-				if (res)
-					appendStringInfoString(&buf, res);
-				else
-					appendStringInfoString(&buf, "");
-			}
-			res_str = buf.data;
-		}
-	}
-
-	return res_str;
-}
-
-static text *
-ivy_xml_xmlnode2xmltype(xmlNodePtr cur)
-{
-	xmltype    *result = NULL;
-
-	if (cur->type != XML_ATTRIBUTE_NODE && cur->type != XML_TEXT_NODE)
-	{
-		void		(*volatile nodefree) (xmlNodePtr) = NULL;
-		volatile xmlBufferPtr buf = NULL;
-		volatile xmlNodePtr cur_copy = NULL;
-
-		PG_TRY();
-		{
-			int			bytes;
-
-			buf = xmlBufferCreate();
-			if (buf == NULL)
-				ereport(ERROR, (errcode(ERRCODE_OUT_OF_MEMORY),
-						errmsg("could not allocate xmlBuffer")));
-
-			cur_copy = xmlCopyNode(cur, 1);
-			if (cur_copy == NULL)
-				ereport(ERROR, (errcode(ERRCODE_OUT_OF_MEMORY),
-						errmsg("could not copy node")));
-
-			nodefree = (cur_copy->type == XML_DOCUMENT_NODE) ?
-				(void (*) (xmlNodePtr)) xmlFreeDoc : xmlFreeNode;
-
-			bytes = xmlNodeDump(buf, NULL, cur_copy, 0, 1); /* Bug#Z202 */
-			if (bytes == -1)
-				ereport(ERROR, (errcode(ERRCODE_OUT_OF_MEMORY),
-						errmsg("could not dump node")));
-
-			result = (xmltype *)cstring_to_text_with_len((const char *) xmlBufferContent(buf),
-														 xmlBufferLength(buf));
-		}
-		PG_FINALLY();
-		{
-			if (nodefree)
-				nodefree(cur_copy);
-			if (buf)
-				xmlBufferFree(buf);
-		}
-		PG_END_TRY();
-	}
+	if (node->type == XML_DOCUMENT_NODE)
+		bytes = xmlNodeDump(work->buf, NULL, node, 0, 1);
 	else
 	{
-		xmlChar    *str;
-
-		str = xmlXPathCastNodeToString(cur);
-		PG_TRY();
-		{
-			/* Here we rely on XML having the same representation as TEXT */
-			char	*escaped = ivy_escape_xml((char *) str);
-			result = (xmltype *) cstring_to_text(escaped);
-			pfree(escaped);
-		}
-		PG_FINALLY();
-		{
-			xmlFree(str);
-		}
-		PG_END_TRY();
+		/* A copy has the namespaces that the nodes around it declare */
+		work->node = xmlCopyNode(node, 1);
+		if (work->node == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_OUT_OF_MEMORY),
+					 errmsg("could not copy node")));
+		bytes = xmlNodeDump(work->buf, NULL, work->node, 0, 1);
+		xmlFreeNode(work->node);
+		work->node = NULL;
 	}
+	if (bytes == -1)
+		ereport(ERROR,
+				(errcode(ERRCODE_OUT_OF_MEMORY),
+				 errmsg("could not dump node")));
 
-	return result;
+	xml = (const char *) xmlBufferContent(work->buf);
+	appendStringInfoString(buf, pg_any_to_server(xml, xmlBufferLength(work->buf), PG_UTF8));
+}
+
+/* Make a value, without the newline at the end */
+static xmltype *
+make_xmltype(StringInfo buf)
+{
+	int			len = buf->len;
+
+	if (len > 0 && buf->data[len - 1] == '\n')
+		len--;
+	return (xmltype *) cstring_to_text_with_len(buf->data, len);
 }
 
 static xmltype *
-ivy_xml_xpathobjtoxmltype(xmlXPathObjectPtr xpathobj)
+document_to_xmltype(XmlWork *work)
 {
-	xmlNodePtr	cur = NULL;
-	char	   *str = NULL;
-	int			num = 0;
-	int			i;
 	StringInfoData buf;
 
 	initStringInfo(&buf);
-
-	if (xpathobj->type == XPATH_NODESET)
-	{
-		if (xpathobj->nodesetval != NULL)
-		{
-			num = xpathobj->nodesetval->nodeNr;
-			for (i = 0; i < num; i++)
-			{
-				cur = xpathobj->nodesetval->nodeTab[i];
-				if (cur->type == XML_TEXT_NODE)
-				{
-					str = (char *)xmlNodeGetContent(cur);
-					appendStringInfoString(&buf, str);
-				}
-				else
-				{
-					str = text_to_cstring(ivy_xml_xmlnode2xmltype(cur));
-					appendStringInfoString(&buf, str);
-					appendStringInfoString(&buf, "\n");
-					pfree(str);
-				}
-			}
-		}
-	}
-
-	return ivy_stringinfo_to_xmltype(&buf);
+	append_node(work, &buf, (xmlNodePtr) work->doc);
+	return make_xmltype(&buf);
 }
 
-static void
-ivy_xml_setnodecontent(xmlXPathObjectPtr xpathobj, xmlChar *var)
+static bool
+has_element_child(xmlNodePtr node)
 {
-	xmlNodePtr	cur = NULL;
-	int			num = 0;
-	int			i;
-
-	if (xpathobj->type == XPATH_NODESET)
+	if (node->type != XML_ELEMENT_NODE && node->type != XML_DOCUMENT_NODE)
+		return false;
+	for (xmlNodePtr child = node->children; child != NULL; child = child->next)
 	{
-		if (xpathobj->nodesetval != NULL)
-		{
-			num = xpathobj->nodesetval->nodeNr;
-			for (i = 0; i < num; i++)
-			{
-				cur = xpathobj->nodesetval->nodeTab[i];
-				if (strcmp((char *)var, "") == 0 && cur->type == XML_ELEMENT_NODE)
-				{
-					xmlUnlinkNode(cur->children);
-					xmlFreeNode(cur->children);
-				}
-				else
-				{
-					if (cur->type == XML_TEXT_NODE)
-						xmlNodeSetContent(cur, var);
-				}
-			}
-		}
+		if (child->type == XML_ELEMENT_NODE)
+			return true;
 	}
-
+	return false;
 }
-
-static void
-ivy_xml_delenode(xmlXPathObjectPtr xpathobj)
-{
-	int			num = 0;
-	int			i;
-
-	if (xpathobj->type == XPATH_NODESET)
-	{
-		num = xpathobj->nodesetval->nodeNr;
-		for (i = 0; i < num; i++)
-		{
-			xmlUnlinkNode(xpathobj->nodesetval->nodeTab[i]);
-			xmlFreeNode(xpathobj->nodesetval->nodeTab[i]);
-		}
-	}
-}
-
-static void
-ivy_xml_addchildnode(xmlXPathObjectPtr xpathobj, xmlNodePtr cnode)
-{
-	int			num = 0;
-	int			i;
-	xmlNodePtr		cnode_copy = NULL;
-
-	if (xpathobj->type == XPATH_NODESET)
-	{
-		if (xpathobj->nodesetval != NULL)
-		{
-			num = xpathobj->nodesetval->nodeNr;
-			for (i = 0; i < num; i++)
-			{
-				xmlNodePtr target = xpathobj->nodesetval->nodeTab[i];
-
-				/*   
-                                 * XPath '/' returns the document node itself.  Oracle treats
-                                 * '/' as the root element, so redirect to the document's root
-                                 * element child; otherwise we would add at the document level
-                                 * (two root elements), producing invalid XML.
-                                 */
-                                if (target->type == XML_DOCUMENT_NODE)
-                                        target = target->children;
-                                if (target == NULL)
-                                        continue;
-
-				cnode_copy = xmlCopyNode(cnode, 1);
-				xmlAddChild(target, cnode_copy->children);
-				cnode_copy->children = NULL;
-				xmlFreeNode(cnode_copy);
-			}
-		}
-	}
-}
-
-static void
-ivy_xml_addprevsiblingnode(xmlXPathObjectPtr xpathobj, const xmlChar* new_node)
-{
-	int			num = 0;
-	int			i;
-	xmlDocPtr	n_node = NULL;
-
-	if (xpathobj->type == XPATH_NODESET)
-	{
-		if (xpathobj->nodesetval != NULL)
-		{
-			num = xpathobj->nodesetval->nodeNr;
-			for (i = 0; i < num; i++)
-			{
-				n_node = xmlParseDoc(new_node);
-				if (n_node == NULL)
-					ereport(ERROR, (errcode(ERRCODE_INVALID_XML_DOCUMENT),
-							 errmsg("could not parse XML new node")));
-				xmlAddPrevSibling(xpathobj->nodesetval->nodeTab[i], (xmlNodePtr)n_node->children);
-				xmlFreeDoc(n_node);
-			}
-		}
-	}
-
-}
-
-static void
-ivy_xml_addnextsiblingnode(xmlXPathObjectPtr xpathobj, const xmlChar* new_node)
-{
-	int			num = 0;
-	int			i;
-	xmlDocPtr	n_node = NULL;
-
-	if (xpathobj->type == XPATH_NODESET)
-	{
-		if (xpathobj->nodesetval != NULL)
-		{
-			num = xpathobj->nodesetval->nodeNr;
-			for (i = 0; i < num; i++)
-			{
-				n_node = xmlParseDoc(new_node);
-				if (n_node == NULL)
-					ereport(ERROR, (errcode(ERRCODE_INVALID_XML_DOCUMENT),
-							 errmsg("could not parse XML new node")));
-				xmlAddNextSibling(xpathobj->nodesetval->nodeTab[i], (xmlNodePtr)n_node->children);
-				xmlFreeDoc(n_node);
-			}
-		}
-	}
-
-}
-
-static void
-ivy_xml_replacenode(xmlXPathObjectPtr xpathobj, const xmlChar* new_node)
-{
-	int			num = 0;
-	int			i;
-	xmlDocPtr	n_node = NULL;
-	xmlNodePtr	cur = NULL;
-
-	if (xpathobj->type == XPATH_NODESET)
-	{
-		if (xpathobj->nodesetval != NULL)
-		{
-			num = xpathobj->nodesetval->nodeNr;
-			for (i = 0; i < num; i++)
-			{
-				cur = xpathobj->nodesetval->nodeTab[i];
-				if (strcmp((char *)new_node, "") == 0)
-				{
-						xmlUnlinkNode(cur->children);
-						xmlFreeNode(cur->children);
-				}
-				else
-				{
-					n_node = xmlParseDoc(new_node);
-					if (n_node == NULL)
-						ereport(ERROR, (errcode(ERRCODE_INVALID_XML_DOCUMENT),
-								errmsg("could not parse XML new node")));
-					xmlReplaceNode(cur, (xmlNodePtr)n_node->children);
-					xmlFreeDoc(n_node);
-				}
-			}
-		}
-	}
-
-}
-
-static xmlChar *
-ivy_xmlCharStrndup(const char *str, size_t len)
-{
-	xmlChar    *result;
-
-	result = (xmlChar *) palloc((len + 1) * sizeof(xmlChar));
-	memcpy(result, str, len);
-	result[len] = '\0';
-
-	return result;
-}
-#endif		/* USE_LIBXML */
 
 /*
- * ivy_checkXPath
- * 
- * check xpath argument is not '/' for some XML functions
+ * Does the new node have the name that INSERTCHILDXML was called with?  This is
+ * the name as it is written, with the prefix; without a list of namespaces, the
+ * prefix can be left out.
  */
-static void ivy_checkXPath(text *xpath, Oid collid, char *message)
+static bool
+has_name(xmlNodePtr node, const text *name, bool prefix_optional)
 {
-	int	cmp;
+	char	   *expected = text_to_utf8(name);
 
-	/* Oracle refuses to remove all XML data if xpath = '/' */ 
-	cmp = varstr_cmp(VARDATA_ANY(xpath), VARSIZE_ANY_EXHDR(xpath),
-                     "/", strlen("/"),
-                     collid);
-	if (cmp == 0) {
-		 ereport(ERROR, (errcode(ERRCODE_DATA_EXCEPTION),
-                                 errmsg("%s", message)));
+	if (node == NULL)
+		return false;
+	if (node->ns != NULL && node->ns->prefix != NULL)
+	{
+		if (strcmp(expected, psprintf("%s:%s", (const char *) node->ns->prefix,
+									  (const char *) node->name)) == 0)
+			return true;
+		if (!prefix_optional)
+			return false;
 	}
+	return strcmp(expected, (const char *) node->name) == 0;
+}
 
+/*
+ * APPENDCHILDXML, INSERTXMLBEFORE and INSERTXMLAFTER, and with a name also
+ * INSERTCHILDXML
+ */
+static xmltype *
+insert_xml(const text *data, const text *xpath, const text *name,
+		   const text *new_node, const text *namespaces, XmlPlace place)
+{
+	XmlWork    *work = xml_work_begin();
+	xmltype    *result;
+
+	PG_TRY();
+	{
+		xmlNodePtr *nodes;
+		int			count;
+
+		parse_new_node(work, new_node);
+		if (name != NULL &&
+			!has_name(xmlDocGetRootElement(work->new_doc), name, namespaces == NULL))
+			ereport(ERROR,
+					(errcode(ERRCODE_INTERNAL_ERROR),
+					 errmsg("The document being inserted does not conform to specified child name")));
+		parse_document(work, data);
+
+		count = select_nodes_to_change(work, xpath, namespaces, &nodes);
+		for (int i = count - 1; i >= 0; i--)
+		{
+			xmlNodePtr	target = nodes[i];
+
+			CHECK_FOR_INTERRUPTS();
+
+			if (target->type == XML_DOCUMENT_NODE)
+			{
+				/* A document has only one root element */
+				if (place != XML_PLACE_CHILD)
+					ereport(ERROR,
+							(errcode(ERRCODE_DATA_EXCEPTION),
+							 errmsg("Cannot insert node with xpath ='/'")));
+				if (name == NULL)
+					ereport(ERROR,
+							(errcode(ERRCODE_DATA_EXCEPTION),
+							 errmsg("Cannot append node with xpath ='/'")));
+				target = xmlDocGetRootElement(work->doc);
+			}
+
+			if (place == XML_PLACE_CHILD
+				? target->type != XML_ELEMENT_NODE
+				: (target->type == XML_ATTRIBUTE_NODE ||
+				   target->parent == NULL ||
+				   target->parent->type != XML_ELEMENT_NODE))
+				ereport(ERROR,
+						(errcode(ERRCODE_INTERNAL_ERROR),
+						 errmsg("invalid XPath expression"),
+						 place == XML_PLACE_CHILD
+						 ? errdetail("Nodes can only be inserted into an element.")
+						 : errdetail("Nodes can only be inserted beside another node in an element.")));
+			insert_new_nodes(work, target, place);
+		}
+		result = document_to_xmltype(work);
+	}
+	PG_CATCH();
+	{
+		xml_work_end(work, true);
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
+
+	xml_work_end(work, false);
+	return result;
+}
+
+/*
+ * UPDATEXML for one node.  The value is NULL for an empty one.  If it is XML,
+ * it is also in work->new_doc.
+ */
+static void
+update_node(XmlWork *work, xmlNodePtr node, char *value)
+{
+	const xmlChar *content = (const xmlChar *) (value != NULL ? value : "");
+
+	if (node->type == XML_ATTRIBUTE_NODE)
+	{
+		if (xmlSetNsProp(node->parent, ((xmlAttrPtr) node)->ns, node->name, content) == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_OUT_OF_MEMORY),
+					 errmsg("could not set an attribute")));
+	}
+	else if ((node->type == XML_TEXT_NODE || node->type == XML_CDATA_SECTION_NODE) &&
+			 work->new_doc == NULL)
+		xmlNodeSetContent(node, content);
+	else if (node->type == XML_ELEMENT_NODE && value == NULL)
+	{
+		/* It loses its attributes, too */
+		while (node->children != NULL)
+			remove_node(node->children);
+		while (node->properties != NULL)
+			xmlRemoveProp(node->properties);
+	}
+	else if (node->type == XML_DOCUMENT_NODE)
+		ereport(ERROR,
+				(errcode(ERRCODE_INTERNAL_ERROR),
+				 errmsg("invalid XPath expression")));
+	else if (value == NULL)
+		remove_node(node);
+	else if (work->new_doc == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_XML_DOCUMENT),
+				 errmsg("could not parse XML new node")));
+	else
+	{
+		insert_new_nodes(work, node, XML_PLACE_BEFORE);
+		remove_node(node);
+	}
+}
+#endif							/* USE_LIBXML */
+
+/* An argument, or NULL if it is null or the function doesn't have it */
+static text *
+get_text_arg(FunctionCallInfo fcinfo, int n)
+{
+	if (n >= PG_NARGS() || PG_ARGISNULL(n))
+		return NULL;
+	return PG_GETARG_TEXT_PP(n);
 }
 
 /*
@@ -979,37 +696,39 @@ ivy_xmltype_out(PG_FUNCTION_ARGS)
 	return xml_out(fcinfo);
 }
 
-//------------------------------------
-// existsnode
-//------------------------------------
+/*
+ * EXISTSNODE(data, xpath [, namespaces])
+ */
 Datum
 ivy_existsnode(PG_FUNCTION_ARGS)
 {
 #ifdef USE_LIBXML
-	int			res_nitems = 0;
-	xmltype    *data = NULL;
-	text	   *xpath_expr_text = NULL;
-	xpath_ws	ws;
-	xmlXPathObjectPtr res;
+	text	   *data = get_text_arg(fcinfo, 0);
+	text	   *xpath = get_text_arg(fcinfo, 1);
+	text	   *namespaces = get_text_arg(fcinfo, 2);
+	XmlWork    *work;
+	int			count;
 
-	if (fcinfo->args[0].isnull)
+	if (data == NULL || xpath == NULL)
 		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
 
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
+	work = xml_work_begin();
+	PG_TRY();
+	{
+		xmlNodePtr *nodes;
 
-	res = ivy_xml_xpath(&ws, xpath_expr_text, data, NULL);
-	res_nitems = ivy_xpathobjnode_nr(res);
+		parse_document(work, data);
+		count = select_nodes(work, xpath, namespaces, &nodes);
+	}
+	PG_CATCH();
+	{
+		xml_work_end(work, true);
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
 
-	cleanup_ws(&ws);
-
-	if (res_nitems > 1)
-		res_nitems = 1;
-	PG_RETURN_INT32(res_nitems);
+	xml_work_end(work, false);
+	PG_RETURN_INT32(count > 0 ? 1 : 0);
 #else
 	NO_XML_SUPPORT();
 	return 0;
@@ -1019,100 +738,52 @@ ivy_existsnode(PG_FUNCTION_ARGS)
 Datum
 ivy_existsnode2(PG_FUNCTION_ARGS)
 {
-#ifdef USE_LIBXML
-	int			res_nitems = 0;
-	xmltype    *data = NULL;
-	char	   *cns = NULL;
-	text	   *xpath_expr_text = NULL;
-	text	   *ns = NULL;
-	xpath_ws	ws;
-	xmlXPathObjectPtr res;
-
-	if (fcinfo->args[0].isnull)
-		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
-
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-
-	if (!fcinfo->args[2].isnull)
-	{
-		ns = PG_GETARG_TEXT_PP(2);
-		cns = text_to_cstring(ns);
-	}
-
-	res = ivy_xml_xpath(&ws, xpath_expr_text, data, cns);
-	res_nitems = ivy_xpathobjnode_nr(res);
-
-	cleanup_ws(&ws);
-
-	if (res_nitems > 1)
-		res_nitems = 1;
-	PG_RETURN_INT32(res_nitems);
-#else
-	NO_XML_SUPPORT();
-	return 0;
-#endif
+	return ivy_existsnode(fcinfo);
 }
 
-//---------------------------------------
-// extractvalue
-//---------------------------------------
+/*
+ * EXTRACTVALUE(data, xpath [, namespaces])
+ */
 Datum
 ivy_extractvalue(PG_FUNCTION_ARGS)
 {
 #ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	text	   *xpath_expr_text = NULL;
-	text	   *rval = NULL;
-	char	   *ret = NULL;
-	xpath_ws	ws;
-	xmlXPathObjectPtr res;
+	text	   *data = get_text_arg(fcinfo, 0);
+	text	   *xpath = get_text_arg(fcinfo, 1);
+	text	   *namespaces = get_text_arg(fcinfo, 2);
+	XmlWork    *work;
+	text	   *result;
 
-	StringInfoData result;
-
-	if (fcinfo->args[0].isnull)
+	if (data == NULL || xpath == NULL)
 		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
 
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-
-	initStringInfo(&result);
-
-	res = ivy_xml_xpath(&ws, xpath_expr_text, data, NULL);
-
-	if (res->nodesetval && res->nodesetval->nodeNr > 1)
+	work = xml_work_begin();
+	PG_TRY();
 	{
-		cleanup_ws(&ws);
-		ereport(ERROR, (errcode(ERRCODE_DATA_EXCEPTION),
-				errmsg("EXTRACTVALUE returns value of only one node")));
-	}
+		xmlNodePtr *nodes;
+		int			count;
 
-	if (res->nodesetval && res->nodesetval->nodeNr > 0 && 
-	    res->nodesetval->nodeTab &&
-	    ivy_xml_has_element_child(res->nodesetval->nodeTab[0]))
+		parse_document(work, data);
+		count = select_nodes(work, xpath, namespaces, &nodes);
+		if (count > 1)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATA_EXCEPTION),
+					 errmsg("EXTRACTVALUE returns value of only one node")));
+		if (count == 1 && has_element_child(nodes[0]))
+			ereport(ERROR,
+					(errcode(ERRCODE_DATA_EXCEPTION),
+					 errmsg("EXTRACTVALUE can only retrieve value of leaf node")));
+		result = cstring_to_text(count == 1 ? node_content(work, nodes[0]) : "");
+	}
+	PG_CATCH();
 	{
-		cleanup_ws(&ws);
-		ereport(ERROR, (errcode(ERRCODE_DATA_EXCEPTION),
-				errmsg("EXTRACTVALUE can only retrieve value of leaf node")));
+		xml_work_end(work, true);
+		PG_RE_THROW();
 	}
+	PG_END_TRY();
 
-	ret = ivy_xml_xpathobjtostring(res);
-
-	appendStringInfoString(&result, ret);
-	rval = cstring_to_text_with_len(result.data, result.len);
-	pfree(result.data);
-
-	cleanup_ws(&ws);
-
-	PG_RETURN_TEXT_P(rval);
+	xml_work_end(work, false);
+	PG_RETURN_TEXT_P(result);
 #else
 	NO_XML_SUPPORT();
 	return 0;
@@ -1122,115 +793,57 @@ ivy_extractvalue(PG_FUNCTION_ARGS)
 Datum
 ivy_extractvalue2(PG_FUNCTION_ARGS)
 {
-#ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	text	   *xpath_expr_text = NULL;
-	text	   *rval = NULL;
-	text	   *ns = NULL;
-	char	   *cns = NULL;
-	char	   *ret = NULL;
-	xpath_ws	ws;
-	xmlXPathObjectPtr res;
-
-	StringInfoData result;
-
-	if (fcinfo->args[0].isnull)
-		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
-
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-
-	if (!fcinfo->args[2].isnull)
-	{
-		ns = PG_GETARG_TEXT_PP(2);
-		cns = text_to_cstring(ns);
-	}
-
-	initStringInfo(&result);
-
-	res = ivy_xml_xpath(&ws, xpath_expr_text, data, cns);
-
-	if (res->nodesetval && res->nodesetval->nodeNr > 1)
-	{
-		cleanup_ws(&ws);
-		ereport(ERROR, (errcode(ERRCODE_DATA_EXCEPTION),
-				errmsg("EXTRACTVALUE returns value of only one node")));
-	}
-
-	if (res->nodesetval && res->nodesetval->nodeNr > 0 &&
-	    res->nodesetval->nodeTab &&
-	    ivy_xml_has_element_child(res->nodesetval->nodeTab[0]))
-	{
-		cleanup_ws(&ws);
-		ereport(ERROR, (errcode(ERRCODE_DATA_EXCEPTION),
-				errmsg("EXTRACTVALUE can only retrieve value of leaf node")));
-	}
-
-	ret = ivy_xml_xpathobjtostring(res);
-
-	appendStringInfoString(&result, ret);
-	rval = cstring_to_text_with_len(result.data, result.len);
-	pfree(result.data);
-
-	cleanup_ws(&ws);
-
-	PG_RETURN_TEXT_P(rval);
-#else
-	NO_XML_SUPPORT();
-	return 0;
-#endif
+	return ivy_extractvalue(fcinfo);
 }
 
-//--------------------------------
-// extract
-//--------------------------------
+/*
+ * EXTRACT(data, xpath [, namespaces])
+ */
 Datum
 ivy_extract(PG_FUNCTION_ARGS)
 {
 #ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	xmltype    *ret = NULL;
-	text	   *xpath_expr_text = NULL;
-	text	   *rval = NULL;
-	xpath_ws	ws;
-	xmlXPathObjectPtr res;
+	text	   *data = get_text_arg(fcinfo, 0);
+	text	   *xpath = get_text_arg(fcinfo, 1);
+	text	   *namespaces = get_text_arg(fcinfo, 2);
+	XmlWork    *work;
+	xmltype    *result;
 
-	StringInfoData result;
-
-	if (fcinfo->args[0].isnull)
+	if (data == NULL || xpath == NULL)
 		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
 
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-
-	initStringInfo(&result);
-
-	res = ivy_xml_xpath(&ws, xpath_expr_text, data, NULL);
-	ret = ivy_xml_xpathobjtoxmltype(res);
-
-	cleanup_ws(&ws);
-
-	if (ret)
+	work = xml_work_begin();
+	PG_TRY();
 	{
-		ret = (xmltype *)rv_newline((text *)ret);
-		PG_RETURN_XML_P(ret);
-	}
-	else
-	{
-		appendStringInfoString(&result, "");
-		rval = cstring_to_text_with_len(result.data, result.len);
-		pfree(result.data);
+		xmlNodePtr *nodes;
+		int			count;
+		StringInfoData buf;
 
-		PG_RETURN_TEXT_P(rval);
+		initStringInfo(&buf);
+		parse_document(work, data);
+		count = select_nodes(work, xpath, namespaces, &nodes);
+		for (int i = 0; i < count; i++)
+		{
+			CHECK_FOR_INTERRUPTS();
+			if (nodes[i]->type == XML_TEXT_NODE)
+				appendStringInfoString(&buf, node_content(work, nodes[i]));
+			else
+			{
+				append_node(work, &buf, nodes[i]);
+				appendStringInfoChar(&buf, '\n');
+			}
+		}
+		result = make_xmltype(&buf);
 	}
+	PG_CATCH();
+	{
+		xml_work_end(work, true);
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
+
+	xml_work_end(work, false);
+	PG_RETURN_XML_P(result);
 #else
 	NO_XML_SUPPORT();
 	return 0;
@@ -1240,103 +853,53 @@ ivy_extract(PG_FUNCTION_ARGS)
 Datum
 ivy_extract2(PG_FUNCTION_ARGS)
 {
-#ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	xmltype    *ret = NULL;
-	text	   *xpath_expr_text = NULL;
-	text	   *rval = NULL;
-	text	   *ns = NULL;
-	char	   *cns = NULL;
-	xpath_ws	ws;
-	xmlXPathObjectPtr res;
-
-	StringInfoData result;
-
-	if (fcinfo->args[0].isnull)
-		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
-
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-
-	if (!fcinfo->args[2].isnull)
-	{
-		ns = PG_GETARG_TEXT_PP(2);
-		cns = text_to_cstring(ns);
-	}
-
-	initStringInfo(&result);
-
-	res = ivy_xml_xpath(&ws, xpath_expr_text, data, cns);
-	ret = ivy_xml_xpathobjtoxmltype(res);
-
-	cleanup_ws(&ws);
-
-	if (ret)
-	{
-		ret = (xmltype *)rv_newline((text *)ret);
-		PG_RETURN_XML_P(ret);
-	}
-	else
-	{
-		appendStringInfoString(&result, "");
-		rval = cstring_to_text_with_len(result.data, result.len);
-		pfree(result.data);
-
-		PG_RETURN_TEXT_P(rval);
-	}
-#else
-	NO_XML_SUPPORT();
-	return 0;
-#endif
+	return ivy_extract(fcinfo);
 }
 
-//-----------------------------------
-// deletexml
-//-----------------------------------
+/*
+ * DELETEXML(data, xpath [, namespaces])
+ */
 Datum
 ivy_deletexml(PG_FUNCTION_ARGS)
 {
 #ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	text	   *xpath_expr_text = NULL;
-	xmltype    *ret = NULL;
-	xpath_ws	ws;
-	xmlXPathObjectPtr res;
-	Oid collid = PG_GET_COLLATION();
+	text	   *data = get_text_arg(fcinfo, 0);
+	text	   *xpath = get_text_arg(fcinfo, 1);
+	text	   *namespaces = get_text_arg(fcinfo, 2);
+	XmlWork    *work;
+	xmltype    *result;
 
-	if (fcinfo->args[0].isnull)
+	if (data == NULL || xpath == NULL)
 		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
 
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
+	work = xml_work_begin();
+	PG_TRY();
+	{
+		xmlNodePtr *nodes;
+		int			count;
 
-	ivy_checkXPath(xpath_expr_text, collid, "Cannot remove document node with xpath ='/'");
+		parse_document(work, data);
+		count = select_nodes_to_change(work, xpath, namespaces, &nodes);
+		for (int i = count - 1; i >= 0; i--)
+		{
+			CHECK_FOR_INTERRUPTS();
+			if (nodes[i]->type == XML_DOCUMENT_NODE)
+				ereport(ERROR,
+						(errcode(ERRCODE_DATA_EXCEPTION),
+						 errmsg("Cannot remove document node with xpath ='/'")));
+			remove_node(nodes[i]);
+		}
+		result = document_to_xmltype(work);
+	}
+	PG_CATCH();
+	{
+		xml_work_end(work, true);
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
 
-	res = ivy_xml_xpath(&ws, xpath_expr_text, data, NULL);
-	if (res->nodesetval && res->nodesetval->nodeTab != NULL)
-		ivy_xml_delenode(res);
-
-	ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-	ret = (xmltype *)rv_newline((text *)ret);
-
-	/* Begin - BUG#M0000280 */
-	if (ws.xpathcomp)
-		xmlXPathFreeCompExpr(ws.xpathcomp);
-	if (ws.xpathctx)
-		xmlXPathFreeContext(ws.xpathctx);
-	if (ws.doc)
-		xmlFreeDoc(ws.doc);
-	/* End - BUG#M0000280 */
-
-	PG_RETURN_XML_P(ret);
+	xml_work_end(work, false);
+	PG_RETURN_XML_P(result);
 #else
 	NO_XML_SUPPORT();
 	return 0;
@@ -1346,1123 +909,260 @@ ivy_deletexml(PG_FUNCTION_ARGS)
 Datum
 ivy_deletexml2(PG_FUNCTION_ARGS)
 {
+	return ivy_deletexml(fcinfo);
+}
+
+/*
+ * APPENDCHILDXML, INSERTXMLBEFORE and INSERTXMLAFTER:
+ * (data, xpath, new_node [, namespaces])
+ */
+static Datum
+insert_node(FunctionCallInfo fcinfo, XmlPlace place)
+{
 #ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	text	   *xpath_expr_text = NULL;
-	text	   *ns = NULL;
-	xmltype    *ret = NULL;
-	char	   *cns= NULL;
-	xpath_ws	ws;
-	xmlXPathObjectPtr res;
-	Oid collid = PG_GET_COLLATION();
+	text	   *data = get_text_arg(fcinfo, 0);
+	text	   *xpath = get_text_arg(fcinfo, 1);
+	text	   *new_node = get_text_arg(fcinfo, 2);
 
-	if (fcinfo->args[0].isnull)
+	if (data == NULL || xpath == NULL)
 		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
-
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-
-	ivy_checkXPath(xpath_expr_text, collid, "Cannot remove document node with xpath ='/'");
-
-	if (!fcinfo->args[2].isnull)
-	{
-		ns = PG_GETARG_TEXT_PP(2);
-		cns = text_to_cstring(ns);
-	}
-
-	res = ivy_xml_xpath(&ws, xpath_expr_text, data, cns);
-	if (res->nodesetval && res->nodesetval->nodeTab != NULL)
-		ivy_xml_delenode(res);
-
-	ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-	ret = (xmltype *)rv_newline((text *)ret);
-
-	/* Begin - BUG#M0000280 */
-	if (ws.xpathcomp)
-		xmlXPathFreeCompExpr(ws.xpathcomp);
-	if (ws.xpathctx)
-		xmlXPathFreeContext(ws.xpathctx);
-	if (ws.doc)
-		xmlFreeDoc(ws.doc);
-	/* End - BUG#M0000280 */
-
-	PG_RETURN_XML_P(ret);
+	if (new_node == NULL)
+		PG_RETURN_DATUM(PG_GETARG_DATUM(0));
+	PG_RETURN_XML_P(insert_xml(data, xpath, NULL, new_node,
+							   get_text_arg(fcinfo, 3), place));
 #else
 	NO_XML_SUPPORT();
 	return 0;
 #endif
 }
 
-//-----------------------------------------
-// appendchildxml
-//-----------------------------------------
 Datum
 ivy_appendchildxml(PG_FUNCTION_ARGS)
 {
-#ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	text	   *xpath_expr_text = NULL;
-	xmltype    *var = NULL;
-	xmltype    *ret = NULL;
-	char	   *cnodestr = NULL;
-	int 		len;
-	xpath_ws	ws;
-	xmlDocPtr 	new_node = NULL;
-	xmlChar	   *nodestring = NULL;
-	xmlXPathObjectPtr res;
-	Oid collid = PG_GET_COLLATION();
-
-	if (fcinfo->args[0].isnull)
-		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
-
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-
-	ivy_checkXPath(xpath_expr_text, collid, "Cannot append node with xpath ='/'");
-
-	if (!fcinfo->args[2].isnull)
-	{
-		var = PG_GETARG_XML_P(2);
-		cnodestr = VARDATA(var);
-		len = VARSIZE(var) - VARHDRSZ;
-		nodestring = ivy_xmlCharStrndup(cnodestr, len);
-	}
-	else
-		PG_RETURN_XML_P(data);
-
-	res = ivy_xml_xpath(&ws, xpath_expr_text, data, NULL);
-
-	new_node = xmlParseDoc(nodestring);
-	if (new_node == NULL)
-	{
-		cleanup_ws(&ws);
-		ereport(ERROR, (errcode(ERRCODE_INVALID_XML_DOCUMENT),
-				errmsg("could not parse XML new node")));
-	}
-
-	ivy_xml_addchildnode(res, (xmlNodePtr)new_node);
-	ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-	xmlUnlinkNode((xmlNodePtr)ws.xpathctx->node->children);
-	xmlFreeNode((xmlNodePtr)ws.xpathctx->node->children);
-
-	ret = (xmltype *)rv_newline((text *)ret);
-
-	if (new_node)
-		xmlFreeDoc(new_node);
-
-	cleanup_ws(&ws);
-
-	PG_RETURN_XML_P(ret);
-#else
-	NO_XML_SUPPORT();
-	return 0;
-#endif
+	return insert_node(fcinfo, XML_PLACE_CHILD);
 }
 
 Datum
 ivy_appendchildxml2(PG_FUNCTION_ARGS)
 {
-#ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	text	   *xpath_expr_text = NULL;
-	xmltype    *var = NULL;
-	text	   *ns = NULL;
-	xmltype    *ret = NULL;
-	char	   *cns = NULL;
-	char	   *cnodestr = NULL;
-	int 		len;
-	xpath_ws	ws;
-	xmlDocPtr 	new_node = NULL;
-	xmlChar	   *nodestring = NULL;
-	xmlXPathObjectPtr res;
-	Oid collid = PG_GET_COLLATION();
-
-	if (fcinfo->args[0].isnull)
-		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
-
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-
-	ivy_checkXPath(xpath_expr_text, collid, "Cannot append node with xpath ='/'");
-
-	if (!fcinfo->args[2].isnull)
-	{
-		var = PG_GETARG_XML_P(2);
-		cnodestr = VARDATA(var);
-		len = VARSIZE(var) - VARHDRSZ;
-		nodestring = ivy_xmlCharStrndup(cnodestr, len);
-	}
-	else
-		PG_RETURN_XML_P(data);
-
-	if (!fcinfo->args[3].isnull)
-	{
-		ns = PG_GETARG_TEXT_PP(3);
-		cns = text_to_cstring(ns);
-	}
-
-	res = ivy_xml_xpath(&ws, xpath_expr_text, data, cns);
-
-	new_node = xmlParseDoc(nodestring);
-	if (new_node == NULL)
-	{
-		cleanup_ws(&ws);
-		ereport(ERROR, (errcode(ERRCODE_INVALID_XML_DOCUMENT),
-				errmsg("could not parse XML new node")));
-	}
-
-	ivy_xml_addchildnode(res, (xmlNodePtr)new_node);
-	ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-	xmlUnlinkNode((xmlNodePtr)ws.xpathctx->node->children);
-	xmlFreeNode((xmlNodePtr)ws.xpathctx->node->children);
-
-	ret = (xmltype *)rv_newline((text *)ret);
-
-	if (new_node)
-		xmlFreeDoc(new_node);
-
-	cleanup_ws(&ws);
-
-	PG_RETURN_XML_P(ret);
-#else
-	NO_XML_SUPPORT();
-	return 0;
-#endif
+	return insert_node(fcinfo, XML_PLACE_CHILD);
 }
 
-//-------------------------------------------
-// insertxmlbefore
-//-------------------------------------------
 Datum
 ivy_insertxmlbefore(PG_FUNCTION_ARGS)
 {
-#ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	text	   *xpath_expr_text = NULL;
-	xmltype    *var = NULL;
-	xmltype    *ret;
-	char	   *cnodestr = NULL;
-	int 		len;
-	xpath_ws	ws;
-	xmlChar	   *nodestring = NULL;
-	xmlXPathObjectPtr res;
-	Oid collid = PG_GET_COLLATION();
-
-	if (fcinfo->args[0].isnull)
-		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
-
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-
-	ivy_checkXPath(xpath_expr_text, collid, "Cannot insert node with xpath ='/'");
-
-	if (!fcinfo->args[2].isnull)
-	{
-		var = PG_GETARG_XML_P(2);
-		cnodestr = VARDATA(var);
-		len = VARSIZE(var) - VARHDRSZ;
-		nodestring = ivy_xmlCharStrndup(cnodestr, len);
-	}
-	else
-		PG_RETURN_XML_P(data);
-
-	res = ivy_xml_xpath(&ws, xpath_expr_text, data, NULL);
-
-	if (res->nodesetval && res->nodesetval->nodeNr == 1 && /* Bug#Z205 */
-		res->nodesetval->nodeTab && res->nodesetval->nodeTab[0]->parent->type == XML_DOCUMENT_NODE)
-	{
-		cleanup_ws(&ws);
-		ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-				errmsg("invalid XPath expression")));
-	}
-
-	ivy_xml_addprevsiblingnode(res, nodestring);
-	ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-	ret = (xmltype *)rv_newline((text *)ret);
-
-	cleanup_ws(&ws);
-
-	PG_RETURN_XML_P(ret);
-#else
-	NO_XML_SUPPORT();
-	return 0;
-#endif
+	return insert_node(fcinfo, XML_PLACE_BEFORE);
 }
 
 Datum
 ivy_insertxmlbefore2(PG_FUNCTION_ARGS)
 {
-#ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	text	   *xpath_expr_text = NULL;
-	xmltype    *var = NULL;
-	text	   *ns = NULL;
-	xmltype    *ret;
-	char	   *cns = NULL;
-	char	   *cnodestr = NULL;
-	int 		len;
-	xpath_ws	ws;
-	xmlChar	   *nodestring = NULL;
-	xmlXPathObjectPtr res;
-	Oid collid = PG_GET_COLLATION();
-
-	if (fcinfo->args[0].isnull)
-		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
-
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-
-	ivy_checkXPath(xpath_expr_text, collid, "Cannot insert node with xpath ='/'");
-
-	if (!fcinfo->args[2].isnull)
-	{
-		var = PG_GETARG_XML_P(2);
-		cnodestr = VARDATA(var);
-		len = VARSIZE(var) - VARHDRSZ;
-		nodestring = ivy_xmlCharStrndup(cnodestr, len);
-	}
-	else
-		PG_RETURN_XML_P(data);
-
-	if (!fcinfo->args[3].isnull)
-	{
-		ns = PG_GETARG_TEXT_PP(3);
-		cns = text_to_cstring(ns);
-	}
-
-	res = ivy_xml_xpath(&ws, xpath_expr_text, data, cns);
-
-	if (res->nodesetval && res->nodesetval->nodeNr == 1 && /* Bug#Z205 */
-		res->nodesetval->nodeTab && res->nodesetval->nodeTab[0]->parent->type == XML_DOCUMENT_NODE)
-	{
-		cleanup_ws(&ws);
-		ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-				errmsg("invalid XPath expression")));
-	}
-
-	ivy_xml_addprevsiblingnode(res, nodestring);
-	ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-	ret = (xmltype *)rv_newline((text *)ret);
-
-	cleanup_ws(&ws);
-
-	PG_RETURN_XML_P(ret);
-#else
-	NO_XML_SUPPORT();
-	return 0;
-#endif
+	return insert_node(fcinfo, XML_PLACE_BEFORE);
 }
 
-//------------------------------------------
-// insertxmlafter
-//------------------------------------------
 Datum
 ivy_insertxmlafter(PG_FUNCTION_ARGS)
 {
-#ifdef USE_LIBXML
-	xmltype    *data= NULL;
-	text	   *xpath_expr_text = NULL;
-	xmltype    *var = NULL;
-	xmltype    *ret;
-	char	   *cnodestr = NULL;
-	int 		len;
-	xpath_ws	ws;
-	xmlChar	   *nodestring = NULL;
-	xmlXPathObjectPtr res;
-	Oid collid = PG_GET_COLLATION();
-
-	if (fcinfo->args[0].isnull)
-		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
-
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-
-	ivy_checkXPath(xpath_expr_text, collid, "Cannot insert node with xpath ='/'");
-
-	if (!fcinfo->args[2].isnull)
-	{
-		var = PG_GETARG_XML_P(2);
-		cnodestr = VARDATA(var);
-		len = VARSIZE(var) - VARHDRSZ;
-		nodestring = ivy_xmlCharStrndup(cnodestr, len);
-	}
-	else
-		PG_RETURN_XML_P(data);
-
-	res = ivy_xml_xpath(&ws, xpath_expr_text, data, NULL);
-
-	ivy_xml_addnextsiblingnode(res, nodestring);
-	ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-	ret = (xmltype *)rv_newline((text *)ret);
-
-	cleanup_ws(&ws);
-
-	PG_RETURN_XML_P(ret);
-#else
-	NO_XML_SUPPORT();
-	return 0;
-#endif
+	return insert_node(fcinfo, XML_PLACE_AFTER);
 }
 
 Datum
 ivy_insertxmlafter2(PG_FUNCTION_ARGS)
 {
+	return insert_node(fcinfo, XML_PLACE_AFTER);
+}
+
+/*
+ * INSERTCHILDXML, INSERTCHILDXMLBEFORE and INSERTCHILDXMLAFTER:
+ * (data, xpath, child, new_node [, namespaces])
+ *
+ * The child is the name of the new node for the first, and an XPath expression
+ * relative to the other one for the others.
+ */
+static Datum
+insert_child(FunctionCallInfo fcinfo, XmlPlace place)
+{
 #ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	text	   *xpath_expr_text = NULL;
-	xmltype    *var = NULL;
-	text	   *ns = NULL;
-	xmltype    *ret = NULL;
-	char	   *cns = NULL;
-	char	   *cnodestr = NULL;
-	int 		len;
-	xpath_ws	ws;
-	xmlChar	   *nodestring = NULL;
-	xmlXPathObjectPtr res;
-	Oid collid = PG_GET_COLLATION();
+	text	   *data = get_text_arg(fcinfo, 0);
+	text	   *xpath = get_text_arg(fcinfo, 1);
+	text	   *child = get_text_arg(fcinfo, 2);
+	text	   *new_node = get_text_arg(fcinfo, 3);
+	text	   *namespaces = get_text_arg(fcinfo, 4);
 
-	if (fcinfo->args[0].isnull)
+	if (data == NULL || xpath == NULL)
 		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
+	if (child == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_EXCEPTION),
+				 errmsg("The document being inserted does not conform to specified child name")));
 
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-
-	ivy_checkXPath(xpath_expr_text, collid, "Cannot insert node with xpath ='/'");
-
-	if (!fcinfo->args[2].isnull)
+	if (place == XML_PLACE_CHILD)
 	{
-		var = PG_GETARG_XML_P(2);
-		cnodestr = VARDATA(var);
-		len = VARSIZE(var) - VARHDRSZ;
-		nodestring = ivy_xmlCharStrndup(cnodestr, len);
-	}
-	else
-		PG_RETURN_XML_P(data);
-
-	if (!fcinfo->args[3].isnull)
-	{
-		ns = PG_GETARG_TEXT_PP(3);
-		cns = text_to_cstring(ns);
+		if (new_node == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_INTERNAL_ERROR),
+					 errmsg("invalid XPath expression")));
+		PG_RETURN_XML_P(insert_xml(data, xpath, child, new_node, namespaces, place));
 	}
 
-	res = ivy_xml_xpath(&ws, xpath_expr_text, data, cns);
-
-	ivy_xml_addnextsiblingnode(res, nodestring);
-	ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-	ret = (xmltype *)rv_newline((text *)ret);
-
-	cleanup_ws(&ws);
-
-	PG_RETURN_XML_P(ret);
+	if (new_node == NULL)
+		PG_RETURN_DATUM(PG_GETARG_DATUM(0));
+	xpath = cstring_to_text(psprintf("%s/%s", text_to_cstring(xpath),
+									 text_to_cstring(child)));
+	PG_RETURN_XML_P(insert_xml(data, xpath, NULL, new_node, namespaces, place));
 #else
 	NO_XML_SUPPORT();
 	return 0;
 #endif
 }
 
-//------------------------------------------
-// insertchildxml
-//------------------------------------------
 Datum
 ivy_insertchildxml(PG_FUNCTION_ARGS)
 {
-#ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	text	   *xpath_expr_text = NULL;
-	text	   *n_name = NULL;
-	xmltype    *var = NULL;
-	xmltype    *ret = NULL;
-	char	   *cname = NULL;
-	char	   *cnodestr = NULL;
-	int 		len;
-	xpath_ws	ws;
-	xmlDocPtr 	new_node = NULL;
-	xmlChar	   *nodestring = NULL;
-	xmlXPathObjectPtr res;
-
-	if (fcinfo->args[0].isnull)
-		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
-
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-
-	if (!fcinfo->args[2].isnull)
-	{
-		n_name = PG_GETARG_TEXT_PP(2);
-		cname = text_to_cstring(n_name);
-	}
-	else
-		ereport(ERROR, (errcode(ERRCODE_DATA_EXCEPTION),
-				 errmsg("The document being inserted does not conform to specified child name")));
-
-	if (!fcinfo->args[3].isnull)
-	{
-		var = PG_GETARG_XML_P(3);
-		cnodestr = VARDATA(var);
-		len = VARSIZE(var) - VARHDRSZ;
-		nodestring = ivy_xmlCharStrndup(cnodestr, len);
-	}
-	else
-		ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-				errmsg("invalid XPath expression")));
-
-	new_node = xmlParseDoc(nodestring);
-	if (new_node == NULL)
-	{
-		ereport(ERROR, (errcode(ERRCODE_INVALID_XML_DOCUMENT),
-				errmsg("could not parse XML new node")));
-	}
-	else
-	{
-		/* Begin - Bug#Z204 */
-		if (strcmp(cname, (char *)((xmlNodePtr)new_node->children->name)) != 0)
-		{
-			xmlFreeDoc(new_node);
-			ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-					errmsg("The document being inserted does not conform to specified child name")));
-		}
-		/* End - Bug#Z204 */
-	}
-
-	res = ivy_xml_xpath(&ws, xpath_expr_text, data, NULL);
-	ivy_xml_addchildnode(res, (xmlNodePtr)new_node);
-	ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-	ret = (xmltype *)rv_newline((text *)ret);
-
-	if (new_node)
-		xmlFreeDoc(new_node);
-
-	cleanup_ws(&ws);
-
-	PG_RETURN_XML_P(ret);
-#else
-	NO_XML_SUPPORT();
-	return 0;
-#endif
+	return insert_child(fcinfo, XML_PLACE_CHILD);
 }
 
 Datum
 ivy_insertchildxml2(PG_FUNCTION_ARGS)
 {
-#ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	text	   *xpath_expr_text = NULL;
-	text	   *n_name = NULL;
-	xmltype    *var = NULL;
-	text	   *ns = NULL;
-	xmltype    *ret = NULL;
-	char	   *cname = NULL;
-	char	   *cns = NULL;
-	char	   *cnodestr = NULL;
-	int 		len;
-	xpath_ws	ws;
-	xmlDocPtr 	new_node = NULL;
-	xmlChar	   *nodestring = NULL;
-	xmlXPathObjectPtr res;
-
-	StringInfoData r;
-
-	if (fcinfo->args[0].isnull)
-		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
-
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-
-	if (!fcinfo->args[2].isnull)
-	{
-		n_name = PG_GETARG_TEXT_PP(2);
-		cname = text_to_cstring(n_name);
-	}
-	else
-		ereport(ERROR, (errcode(ERRCODE_DATA_EXCEPTION),
-				 errmsg("The document being inserted does not conform to specified child name")));
-
-	if (!fcinfo->args[3].isnull)
-	{
-		var = PG_GETARG_XML_P(3);
-		cnodestr = VARDATA(var);
-		len = VARSIZE(var) - VARHDRSZ;
-		nodestring = ivy_xmlCharStrndup(cnodestr, len);
-	}
-	else
-		ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-				errmsg("invalid XPath expression")));
-
-	if (!fcinfo->args[4].isnull)
-	{
-		ns = PG_GETARG_TEXT_PP(4);
-		cns = text_to_cstring(ns);
-	}
-
-	new_node = xmlParseDoc(nodestring);
-	if (new_node == NULL)
-	{
-		ereport(ERROR, (errcode(ERRCODE_INVALID_XML_DOCUMENT),
-				errmsg("could not parse XML new node")));
-	}
-	else
-	{
-		/* Begin - Bug#Z204, Bug#Z215 */
-		initStringInfo(&r);
-		appendStringInfoString(&r, "<");
-		appendStringInfoString(&r, cname);
-
-		if (strstr((char *)nodestring, r.data))
-		{
-			if (!strstr(cname, (char *)((xmlNodePtr)new_node->children->name)))
-			{
-				xmlFreeDoc(new_node);
-				ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-						errmsg("The document being inserted does not conform to specified child name")));
-			}
-		}
-		else
-		{
-			xmlFreeDoc(new_node);
-			ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-					errmsg("The document being inserted does not conform to specified child name")));
-		}
-		/* End - Bug#Z204, Bug#Z215 */
-	}
-
-	res = ivy_xml_xpath(&ws, xpath_expr_text, data, cns);
-	ivy_xml_addchildnode(res, (xmlNodePtr)new_node);
-	ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-	ret = (xmltype *)rv_newline((text *)ret);
-
-	if (new_node)
-		xmlFreeDoc(new_node);
-
-	cleanup_ws(&ws);
-
-	PG_RETURN_XML_P(ret);
-#else
-	NO_XML_SUPPORT();
-	return 0;
-#endif
+	return insert_child(fcinfo, XML_PLACE_CHILD);
 }
 
-//--------------------------------------------------
-// insertchildxmlbefore
-//--------------------------------------------------
 Datum
 ivy_insertchildxmlbefore(PG_FUNCTION_ARGS)
 {
-#ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	text	   *xpath_expr_text = NULL;
-	text	   *child_expr_text = NULL;
-	xmltype    *var = NULL;
-	char	   *c_expr = NULL;
-	char	   *xpath_expr = NULL;
-	xmltype    *ret = NULL;
-	text	   *full_path = NULL;
-	char	   *cnodestr = NULL;
-	int 		len;
-	xpath_ws	ws;
-	xmlChar	   *nodestring = NULL;
-	xmlXPathObjectPtr res;
-
-	StringInfoData result;
-
-	if (fcinfo->args[0].isnull)
-		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
-
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-	{
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-		xpath_expr = text_to_cstring(xpath_expr_text);
-	}
-
-	if (!fcinfo->args[2].isnull)
-	{
-		child_expr_text = PG_GETARG_TEXT_PP(2);
-		c_expr = text_to_cstring(child_expr_text);
-	}
-	else
-		ereport(ERROR, (errcode(ERRCODE_DATA_EXCEPTION),
-				 errmsg("The document being inserted does not conform to specified child name")));
-
-	if (!fcinfo->args[3].isnull)
-	{
-		var = PG_GETARG_XML_P(3);
-		cnodestr = VARDATA(var);
-		len = VARSIZE(var) - VARHDRSZ;
-		nodestring = ivy_xmlCharStrndup(cnodestr, len);
-	}
-	else
-		 PG_RETURN_XML_P(data);
-
-	initStringInfo(&result);
-	appendStringInfoString(&result, xpath_expr);
-	appendStringInfoString(&result, "/");
-	appendStringInfoString(&result, c_expr);
-
-	full_path = cstring_to_text(result.data);
-	pfree(result.data);
-
-	res = ivy_xml_xpath(&ws, full_path, data, NULL);
-	ivy_xml_addprevsiblingnode(res, nodestring);
-	ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-	ret = (xmltype *)rv_newline((text *)ret);
-
-	cleanup_ws(&ws);
-
-	PG_RETURN_XML_P(ret);
-#else
-	NO_XML_SUPPORT();
-	return 0;
-#endif
+	return insert_child(fcinfo, XML_PLACE_BEFORE);
 }
 
 Datum
 ivy_insertchildxmlbefore2(PG_FUNCTION_ARGS)
 {
-#ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	text	   *xpath_expr_text = NULL;
-	text	   *child_expr_text = NULL;
-	xmltype    *var = NULL;
-	text	   *ns = NULL;
-	xmltype    *ret = NULL;
-	char	   *c_expr = NULL;
-	char	   *xpath_expr = NULL;
-	char	   *cns = NULL;
-	text	   *full_path = NULL;
-	char	   *cnodestr = NULL;
-	int 		len;
-	xpath_ws	ws;
-	xmlChar	   *nodestring = NULL;
-	xmlXPathObjectPtr res;
-
-	StringInfoData result;
-
-	if (fcinfo->args[0].isnull)
-		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
-
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-	{
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-		xpath_expr = text_to_cstring(xpath_expr_text);
-	}
-
-	if (!fcinfo->args[2].isnull)
-	{
-		child_expr_text = PG_GETARG_TEXT_PP(2);
-		c_expr = text_to_cstring(child_expr_text);
-	}
-	else
-		ereport(ERROR, (errcode(ERRCODE_DATA_EXCEPTION),
-				errmsg("The document being inserted does not conform to specified child name")));
-
-	if (!fcinfo->args[3].isnull)
-	{
-		var = PG_GETARG_XML_P(3);
-		cnodestr = VARDATA(var);
-		len = VARSIZE(var) - VARHDRSZ;
-		nodestring = ivy_xmlCharStrndup(cnodestr, len);
-	}
-	else
-		PG_RETURN_XML_P(data);
-
-	if (!fcinfo->args[4].isnull)
-	{
-		ns = PG_GETARG_TEXT_PP(4);
-		cns = text_to_cstring(ns);
-	}
-
-	initStringInfo(&result);
-	appendStringInfoString(&result, xpath_expr);
-	appendStringInfoString(&result, "/");
-	appendStringInfoString(&result, c_expr);
-
-	full_path = cstring_to_text(result.data);
-	pfree(result.data);
-
-	res = ivy_xml_xpath(&ws, full_path, data, cns);
-	ivy_xml_addprevsiblingnode(res, nodestring);
-	ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-	ret = (xmltype *)rv_newline((text *)ret);
-
-	cleanup_ws(&ws);
-
-	PG_RETURN_XML_P(ret);
-#else
-	NO_XML_SUPPORT();
-	return 0;
-#endif
+	return insert_child(fcinfo, XML_PLACE_BEFORE);
 }
 
-//-------------------------------------------------
-// insertchildxmlafter
-//-------------------------------------------------
 Datum
 ivy_insertchildxmlafter(PG_FUNCTION_ARGS)
 {
-#ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	text	   *xpath_expr_text = NULL;
-	text	   *child_expr_text = NULL;
-	xmltype    *var= NULL;
-	xmltype    *ret = NULL;
-	char	   *c_expr = NULL;
-	char	   *xpath_expr = NULL;
-	text	   *full_path = NULL;
-	char	   *cnodestr = NULL;
-	int 		len;
-	xpath_ws	ws;
-	xmlChar	   *nodestring = NULL;
-	xmlXPathObjectPtr res;
-
-	StringInfoData result;
-
-	if (fcinfo->args[0].isnull)
-		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
-
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-	{
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-		xpath_expr = text_to_cstring(xpath_expr_text);
-	}
-
-	if (!fcinfo->args[2].isnull)
-	{
-		child_expr_text = PG_GETARG_TEXT_PP(2);
-		c_expr = text_to_cstring(child_expr_text);
-	}
-	else
-		ereport(ERROR, (errcode(ERRCODE_DATA_EXCEPTION),
-				 errmsg("The document being inserted does not conform to specified child name")));
-
-	if (!fcinfo->args[3].isnull)
-	{
-		var = PG_GETARG_XML_P(3);
-		cnodestr = VARDATA(var);
-		len = VARSIZE(var) - VARHDRSZ;
-		nodestring = ivy_xmlCharStrndup(cnodestr, len);
-	}
-	else
-		PG_RETURN_XML_P(data);
-
-	initStringInfo(&result);
-	appendStringInfoString(&result, xpath_expr);
-	appendStringInfoString(&result, "/");
-	appendStringInfoString(&result, c_expr);
-
-	full_path = cstring_to_text(result.data);
-	pfree(result.data);
-
-	res = ivy_xml_xpath(&ws, full_path, data, NULL);
-	ivy_xml_addnextsiblingnode(res, nodestring);
-	ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-	ret = (xmltype *)rv_newline((text *)ret);
-
-	cleanup_ws(&ws);
-
-	PG_RETURN_XML_P(ret);
-#else
-	NO_XML_SUPPORT();
-	return 0;
-#endif
+	return insert_child(fcinfo, XML_PLACE_AFTER);
 }
 
 Datum
 ivy_insertchildxmlafter2(PG_FUNCTION_ARGS)
 {
-#ifdef USE_LIBXML
-	xmltype    *data = NULL;
-	text	   *xpath_expr_text = NULL;
-	text	   *child_expr_text = NULL;
-	xmltype    *var = NULL;
-	text	   *ns = NULL;
-	xmltype    *ret = NULL;
-	char	   *c_expr = NULL;
-	char	   *xpath_expr = NULL;
-	char	   *cns = NULL;
-	text	   *full_path = NULL;
-	char	   *cnodestr = NULL;
-	int 		len;
-	xpath_ws	ws;
-	xmlChar	   *nodestring = NULL;
-	xmlXPathObjectPtr res;
-
-	StringInfoData result;
-
-	if (fcinfo->args[0].isnull)
-		PG_RETURN_NULL();
-	else
-		data = PG_GETARG_XML_P(0);
-
-	if (fcinfo->args[1].isnull)
-		PG_RETURN_NULL();
-	else
-	{
-		xpath_expr_text = PG_GETARG_TEXT_PP(1);
-		xpath_expr = text_to_cstring(xpath_expr_text);
-	}
-
-	if (!fcinfo->args[2].isnull)
-	{
-		child_expr_text = PG_GETARG_TEXT_PP(2);
-		c_expr = text_to_cstring(child_expr_text);
-	}
-	else
-		ereport(ERROR, (errcode(ERRCODE_DATA_EXCEPTION),
-				errmsg("The document being inserted does not conform to specified child name")));
-
-	if (!fcinfo->args[3].isnull)
-	{
-		var = PG_GETARG_XML_P(3);
-		cnodestr = VARDATA(var);
-		len = VARSIZE(var) - VARHDRSZ;
-		nodestring = ivy_xmlCharStrndup(cnodestr, len);
-	}
-	else
-		PG_RETURN_XML_P(data);
-
-	if (!fcinfo->args[4].isnull)
-	{
-		ns = PG_GETARG_TEXT_PP(4);
-		cns = text_to_cstring(ns);
-	}
-
-	initStringInfo(&result);
-	appendStringInfoString(&result, xpath_expr);
-	appendStringInfoString(&result, "/");
-	appendStringInfoString(&result, c_expr);
-
-	full_path = cstring_to_text(result.data);
-	pfree(result.data);
-
-	res = ivy_xml_xpath(&ws, full_path, data, cns);
-	ivy_xml_addnextsiblingnode(res, nodestring);
-	ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-	ret = (xmltype *)rv_newline((text *)ret);
-
-	cleanup_ws(&ws);
-
-	PG_RETURN_XML_P(ret);
-#else
-	NO_XML_SUPPORT();
-	return 0;
-#endif
+	return insert_child(fcinfo, XML_PLACE_AFTER);
 }
 
+/*
+ * UPDATEXML(data, xpath, value [, xpath, value ...] [, namespaces])
+ *
+ * The arguments are pointers to texts, or NULL for a null.  So is the result.
+ */
 xmltype *
 updatexml(List *args)
 {
 #ifdef USE_LIBXML
-	ListCell		*f;
-	ListCell		*l;
-	ListCell		*v;
-	List			*tmp;
-	List			*datap;
-	List	   		*nsp;
-	char			*ns = NULL;
-	char			*cxmldata = NULL;
-	xmltype			*xmldata = NULL;
-	xmltype			*ret = NULL;
-	int 			narg = 0;
-	xpath_ws		ws;
-	bool			has_namespace = false;
-	text			*rval = NULL;
-	xmlXPathObjectPtr res;
+	int			nargs = list_length(args);
+	int			npairs = (nargs - 1) / 2;
+	text	   *data = NULL;
+	text	   *namespaces = NULL;
+	XmlWork    *work;
+	xmltype    *result;
 
-	StringInfoData result;
+	if (linitial(args) != NULL)
+		data = DatumGetTextPP(PointerGetDatum(linitial(args)));
+	if (data == NULL || VARSIZE_ANY_EXHDR(data) == 0)
+		return (xmltype *) data;
+	if (nargs % 2 == 0 && llast(args) != NULL)
+		namespaces = DatumGetTextPP(PointerGetDatum(llast(args)));
 
-	/* get the xml data */
-	f = list_head(args);
-	if (f->ptr_value != NULL)
+	work = xml_work_begin();
+	PG_TRY();
 	{
-		datap = lfirst(f);
-		xmldata = (xmltype *)DatumGetTextP(PointerGetDatum(datap));
-		cxmldata = text_to_cstring(DatumGetTextP(PointerGetDatum(datap)));
-		if (strcmp(cxmldata, "") == 0)
-			return xmldata;
+		parse_document(work, data);
+
+		for (int pair = 0; pair < npairs; pair++)
+		{
+			void	   *xpath_arg = list_nth(args, 1 + 2 * pair);
+			void	   *value_arg = list_nth(args, 2 + 2 * pair);
+			text	   *xpath = NULL;
+			char	   *value = NULL;
+			xmlNodePtr *nodes;
+			int			count;
+
+			if (xpath_arg != NULL)
+				xpath = DatumGetTextPP(PointerGetDatum(xpath_arg));
+			if (xpath == NULL || VARSIZE_ANY_EXHDR(xpath) == 0)
+				ereport(ERROR,
+						(errcode(ERRCODE_INTERNAL_ERROR),
+						 errmsg("invalid XPath expression")));
+			if (value_arg != NULL)
+			{
+				text	   *value_text = DatumGetTextPP(PointerGetDatum(value_arg));
+
+				if (VARSIZE_ANY_EXHDR(value_text) > 0)
+				{
+					value = text_to_utf8(value_text);
+					work->new_doc = parse_xml(value_text);
+				}
+			}
+
+			count = select_nodes_to_change(work, xpath, namespaces, &nodes);
+			for (int i = count - 1; i >= 0; i--)
+			{
+				CHECK_FOR_INTERRUPTS();
+				update_node(work, nodes[i], value);
+			}
+
+			if (work->new_doc != NULL)
+				xmlFreeDoc(work->new_doc);
+			work->new_doc = NULL;
+		}
+		result = document_to_xmltype(work);
 	}
-	else
+	PG_CATCH();
 	{
-		initStringInfo(&result);
-		appendStringInfoString(&result, "");
-		rval = cstring_to_text_with_len(result.data, result.len);
-		pfree(result.data);
-
-		return (xmltype *)rval;
+		xml_work_end(work, true);
+		PG_RE_THROW();
 	}
+	PG_END_TRY();
 
-	init_ws_doc(&ws, xmldata);
-
-	/* get the namespace_string if it exist */
-	if (args->length % 2 == 0)
-	{
-		l = list_tail(args);
-		nsp= lfirst(l);
-		ns = text_to_cstring(DatumGetTextP(PointerGetDatum(nsp)));
-		has_namespace = true;
-
-		tmp = list_delete_last(args);
-	}
-
-	tmp = list_delete_first(args);
-	if (tmp->length % 2 != 0)
-		ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-				errmsg("invalid XPath expression")));
-
-	v = list_head(tmp);
-	for (;;)
-	{
-		char	   *varstr = NULL;
-		char	   *cxpath = NULL;
-		xmlChar	   *string = NULL;
-		xmlDocPtr	vdoc = NULL;
-		text	   *xpath = NULL;
-		text	   *var = NULL;
-		int			len2 = 0;
-
-		/* get xpath_string */
-		if (v->ptr_value != NULL)
-		{
-			xpath = DatumGetTextP(PointerGetDatum(lfirst(v)));
-			cxpath = text_to_cstring(xpath);
-			if (strcmp(cxpath, "") == 0)
-				ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-						errmsg("invalid XPath expression")));
-		}
-		else /* handle the null */
-		{
-			ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-					errmsg("invalid XPath expression")));
-		}
-
-		v = lnext(tmp, v);
-		if (v->ptr_value != NULL)
-		{
-			/* get value_expr */
-			var = DatumGetTextP(PointerGetDatum(lfirst(v)));
-
-			varstr = VARDATA(var);
-			len2 = VARSIZE(var) - VARHDRSZ;
-			string = ivy_xmlCharStrndup(varstr, len2);
-		}
-		else
-		{
-			string = (xmlChar *)"";
-		}
-
-		v = lnext(tmp, v);
-
-		if (has_namespace)
-			res = ivy_xml_xpath2(&ws, xpath, ws.doc, ns);
-		else
-			res = ivy_xml_xpath2(&ws, xpath, ws.doc, NULL);
-
-		vdoc = xmlParseDoc(string);
-		/* update the node value */
-		if (vdoc == NULL && strstr(cxpath, "text()"))
-		{
-			ivy_xml_setnodecontent(res, string);
-			ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-		}
-		else /* replace a node */
-		{
-			ivy_xml_replacenode(res, string);
-			ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-			xmlFreeDoc(vdoc);
-		}
-
-		ret = (xmltype *)ivy_xml_xmlnode2xmltype((xmlNodePtr)ws.doc);
-		ret = (xmltype *)rv_newline((text *)ret);
-
-		narg += 2;
-		if (narg == tmp->length)
-			break;
-	}
-
-	cleanup_ws(&ws);
-
-	return ret;
+	xml_work_end(work, false);
+	return result;
 #else
 	NO_XML_SUPPORT();
 	return NULL;
 #endif
 }
 
-Datum ivy_xmlisvalid(PG_FUNCTION_ARGS)
+/*
+ * XMLISVALID(data): is it a document?
+ */
+Datum
+ivy_xmlisvalid(PG_FUNCTION_ARGS)
 {
 #ifdef USE_LIBXML
-	if (fcinfo->args[0].isnull)
+	text	   *data = get_text_arg(fcinfo, 0);
+	XmlWork    *work;
+	bool		result;
+
+	if (data == NULL || VARSIZE_ANY_EXHDR(data) == 0)
+		PG_RETURN_INT32(1);
+
+	work = xml_work_begin();
+	PG_TRY();
 	{
-		PG_RETURN_UINT32(1);
+		work->doc = parse_xml(data);
+		result = (work->doc != NULL);
 	}
-	else
+	PG_CATCH();
 	{
-		text *data = PG_GETARG_TEXT_PP(0);
-		char *datastr = VARDATA(data);
-		int32 len = VARSIZE(data) - VARHDRSZ;
-		xmlDocPtr doc = NULL;
-		if (len <= 0) /* Avoid crash */
-		{
-			PG_RETURN_BOOL(1);
-		}
-		doc = xmlReadMemory((const char *)datastr, len, NULL, NULL, XML_PARSE_NOBLANKS);
-		if (doc)
-		{
-			xmlFreeDoc(doc);
-			PG_RETURN_UINT32(1);
-		}
-		else
-		{
-			PG_RETURN_UINT32(0);
-		}
+		xml_work_end(work, true);
+		PG_RE_THROW();
 	}
+	PG_END_TRY();
+
+	xml_work_end(work, false);
+	PG_RETURN_INT32(result ? 1 : 0);
 #else
 	NO_XML_SUPPORT();
 	return 0;

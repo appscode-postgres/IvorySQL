@@ -1,0 +1,339 @@
+--
+-- The XML functions parse all their arguments in the same way, and change
+-- documents with any kind of node
+--
+SET ivorysql.identifier_case_switch = normal;
+-- a document can have a declaration, a DOCTYPE and comments
+CREATE PROCEDURE regress_xml_new_node(doc varchar2) AS
+  PROCEDURE show(name varchar2, query varchar2) IS
+    res varchar2(4000);
+  BEGIN
+    EXECUTE IMMEDIATE 'SELECT ' || query || ' FROM dual' INTO res USING doc;
+    RAISE INFO '%: %', name, REPLACE(res, CHR(10));
+  EXCEPTION
+    WHEN OTHERS THEN RAISE INFO '%: %', name, SQLERRM;
+  END;
+BEGIN
+  show('existsnode', 'existsnode(xmltype(:1), ''/b'')');
+  show('extractvalue', 'extractvalue(xmltype(:1), ''/b'')');
+  show('deletexml', 'deletexml(xmltype(:1), ''/b/i'')');
+  show('appendchildxml', 'appendchildxml(xmltype(''<r><a/><a/></r>''), ''/r/a'', xmltype(:1))');
+  show('insertxmlbefore', 'insertxmlbefore(xmltype(''<r><a/><a/></r>''), ''/r/a'', xmltype(:1))');
+  show('insertxmlafter', 'insertxmlafter(xmltype(''<r><a/><a/></r>''), ''/r/a'', xmltype(:1))');
+  show('insertchildxml', 'insertchildxml(xmltype(''<r><a/><a/></r>''), ''/r/a'', ''b'', xmltype(:1))');
+  show('insertchildxml with namespace', 'insertchildxml(xmltype(''<r><a/><a/></r>''), ''/r/a'', ''b'', xmltype(:1), ''xmlns:x="u"'')');
+  show('insertchildxmlbefore', 'insertchildxmlbefore(xmltype(''<r><a/><a/></r>''), ''/r'', ''a'', xmltype(:1))');
+  show('insertchildxmlafter', 'insertchildxmlafter(xmltype(''<r><a/><a/></r>''), ''/r'', ''a'', xmltype(:1))');
+  show('updatexml', 'updatexml(xmltype(''<r><a>1</a><a/></r>''), ''/r/a'', xmltype(:1), ''//b'', ''<c/>'')');
+  show('updatexml of a text', 'updatexml(xmltype(''<r><a>1</a><a/></r>''), ''/r/a/text()'', xmltype(:1))');
+  show('xmlisvalid', 'xmlisvalid(xmltype(:1))');
+END;
+/
+CALL regress_xml_new_node('<?xml version="1.0" encoding="ISO-8859-1"?><!DOCTYPE b><!--c--><b x="1">t</b>');
+INFO:  existsnode: 1
+INFO:  extractvalue: t
+INFO:  deletexml: <!DOCTYPE b><!--c--><b x="1">t</b>
+INFO:  appendchildxml: <r>  <a>    <!--c-->    <b x="1">t</b>  </a>  <a>    <!--c-->    <b x="1">t</b>  </a></r>
+INFO:  insertxmlbefore: <r>  <!--c-->  <b x="1">t</b>  <a/>  <!--c-->  <b x="1">t</b>  <a/></r>
+INFO:  insertxmlafter: <r>  <a/>  <!--c-->  <b x="1">t</b>  <a/>  <!--c-->  <b x="1">t</b></r>
+INFO:  insertchildxml: <r>  <a>    <!--c-->    <b x="1">t</b>  </a>  <a>    <!--c-->    <b x="1">t</b>  </a></r>
+INFO:  insertchildxml with namespace: <r>  <a>    <!--c-->    <b x="1">t</b>  </a>  <a>    <!--c-->    <b x="1">t</b>  </a></r>
+INFO:  insertchildxmlbefore: <r>  <!--c-->  <b x="1">t</b>  <a/>  <!--c-->  <b x="1">t</b>  <a/></r>
+INFO:  insertchildxmlafter: <r>  <a/>  <!--c-->  <b x="1">t</b>  <a/>  <!--c-->  <b x="1">t</b></r>
+INFO:  updatexml: <r>  <!--c-->  <c/>  <!--c-->  <c/></r>
+INFO:  updatexml of a text: <r>  <a>    <!--c-->    <b x="1">t</b>  </a>  <a/></r>
+INFO:  xmlisvalid: 1
+-- its own entities are replaced by their text
+CALL regress_xml_new_node('<!DOCTYPE b [<!ENTITY e "<i>v</i>w">]><b>&e;</b>');
+INFO:  existsnode: 1
+INFO:  extractvalue: EXTRACTVALUE can only retrieve value of leaf node
+INFO:  deletexml: <!DOCTYPE b [<!ENTITY e "<i>v</i>w">]><b>w</b>
+INFO:  appendchildxml: <r>  <a>    <b><i>v</i>w</b>  </a>  <a>    <b><i>v</i>w</b>  </a></r>
+INFO:  insertxmlbefore: <r>  <b><i>v</i>w</b>  <a/>  <b><i>v</i>w</b>  <a/></r>
+INFO:  insertxmlafter: <r>  <a/>  <b><i>v</i>w</b>  <a/>  <b><i>v</i>w</b></r>
+INFO:  insertchildxml: <r>  <a>    <b><i>v</i>w</b>  </a>  <a>    <b><i>v</i>w</b>  </a></r>
+INFO:  insertchildxml with namespace: <r>  <a>    <b><i>v</i>w</b>  </a>  <a>    <b><i>v</i>w</b>  </a></r>
+INFO:  insertchildxmlbefore: <r>  <b><i>v</i>w</b>  <a/>  <b><i>v</i>w</b>  <a/></r>
+INFO:  insertchildxmlafter: <r>  <a/>  <b><i>v</i>w</b>  <a/>  <b><i>v</i>w</b></r>
+INFO:  updatexml: <r>  <c/>  <c/></r>
+INFO:  updatexml of a text: <r>  <a>    <b><i>v</i>w</b>  </a>  <a/></r>
+INFO:  xmlisvalid: 1
+-- references to external entities are not resolved
+SELECT extractvalue(xmltype('<!DOCTYPE b [<!ENTITY e SYSTEM "missing.xml">]><b>[&e;]</b>'), '/b') AS v FROM dual;
+ v  
+----
+ []
+(1 row)
+
+CALL regress_xml_new_node('<!DOCTYPE b SYSTEM "missing.dtd"><b>t</b>');
+INFO:  existsnode: 1
+INFO:  extractvalue: t
+INFO:  deletexml: <!DOCTYPE b SYSTEM "missing.dtd"><b>t</b>
+INFO:  appendchildxml: <r>  <a>    <b>t</b>  </a>  <a>    <b>t</b>  </a></r>
+INFO:  insertxmlbefore: <r>  <b>t</b>  <a/>  <b>t</b>  <a/></r>
+INFO:  insertxmlafter: <r>  <a/>  <b>t</b>  <a/>  <b>t</b></r>
+INFO:  insertchildxml: <r>  <a>    <b>t</b>  </a>  <a>    <b>t</b>  </a></r>
+INFO:  insertchildxml with namespace: <r>  <a>    <b>t</b>  </a>  <a>    <b>t</b>  </a></r>
+INFO:  insertchildxmlbefore: <r>  <b>t</b>  <a/>  <b>t</b>  <a/></r>
+INFO:  insertchildxmlafter: <r>  <a/>  <b>t</b>  <a/>  <b>t</b></r>
+INFO:  updatexml: <r>  <c/>  <c/></r>
+INFO:  updatexml of a text: <r>  <a>    <b>t</b>  </a>  <a/></r>
+INFO:  xmlisvalid: 1
+-- the other document would not know this one
+SELECT appendchildxml(xmltype('<a/>'), '/a', xmltype('<!DOCTYPE b SYSTEM "missing.dtd"><b>&e;</b>')) FROM dual;
+ERROR:  could not parse XML new node
+DETAIL:  It refers to an entity that is not declared.
+SELECT updatexml(xmltype('<a/>'), '/a', xmltype('<!DOCTYPE b SYSTEM "missing.dtd"><b>&e;</b>')) FROM dual;
+ERROR:  could not parse XML new node
+DETAIL:  It refers to an entity that is not declared.
+-- entities that grow too much, or contain themselves
+SELECT xmlisvalid(xmltype('<!DOCTYPE b [<!ENTITY e "&f;"><!ENTITY f "&e;">]><b>&e;</b>')) AS valid FROM dual;
+ valid 
+-------
+     0
+(1 row)
+
+DECLARE
+  s varchar2(4000) := '<!DOCTYPE b [<!ENTITY e0 "' || RPAD('x', 100, 'x') || '">';
+BEGIN
+  FOR i IN 1 .. 8 LOOP
+    s := s || '<!ENTITY e' || i || ' "' || REPLACE(RPAD('e', 10, 'e'), 'e', '&e' || (i - 1) || ';') || '">';
+  END LOOP;
+  RAISE INFO 'valid: %', xmlisvalid(xmltype(s || ']><b>&e8;</b>'));
+END;
+/
+INFO:  valid: 0
+-- no document
+CALL regress_xml_new_node('<b/><b/>');
+INFO:  existsnode: could not parse XML document
+INFO:  extractvalue: could not parse XML document
+INFO:  deletexml: could not parse XML document
+INFO:  appendchildxml: could not parse XML new node
+INFO:  insertxmlbefore: could not parse XML new node
+INFO:  insertxmlafter: could not parse XML new node
+INFO:  insertchildxml: could not parse XML new node
+INFO:  insertchildxml with namespace: could not parse XML new node
+INFO:  insertchildxmlbefore: could not parse XML new node
+INFO:  insertchildxmlafter: could not parse XML new node
+INFO:  updatexml: could not parse XML new node
+INFO:  updatexml of a text: <r>  <a>&lt;b/&gt;&lt;b/&gt;</a>  <a/></r>
+INFO:  xmlisvalid: 0
+CALL regress_xml_new_node('abc');
+INFO:  existsnode: could not parse XML document
+INFO:  extractvalue: could not parse XML document
+INFO:  deletexml: could not parse XML document
+INFO:  appendchildxml: could not parse XML new node
+INFO:  insertxmlbefore: could not parse XML new node
+INFO:  insertxmlafter: could not parse XML new node
+INFO:  insertchildxml: could not parse XML new node
+INFO:  insertchildxml with namespace: could not parse XML new node
+INFO:  insertchildxmlbefore: could not parse XML new node
+INFO:  insertchildxmlafter: could not parse XML new node
+INFO:  updatexml: could not parse XML new node
+INFO:  updatexml of a text: <r>  <a>abc</a>  <a/></r>
+INFO:  xmlisvalid: 0
+DROP PROCEDURE regress_xml_new_node(varchar2);
+-- all kinds of nodes, also some that contain others of the result
+CREATE PROCEDURE regress_xml_nodes(path varchar2) AS
+  doc varchar2(200) := '<!--0--><r xmlns:n="u" id="1" k="2"><a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a><n:z n:q="5"/></r>';
+  PROCEDURE show(name varchar2, query varchar2) IS
+    res varchar2(4000);
+  BEGIN
+    EXECUTE IMMEDIATE 'SELECT ' || query || ' FROM dual' INTO res USING doc, path;
+    RAISE INFO '% %: %', path, name, REPLACE(res, CHR(10));
+  EXCEPTION
+    WHEN OTHERS THEN RAISE INFO '% %: %', path, name, SQLERRM;
+  END;
+BEGIN
+  show('existsnode', 'existsnode(xmltype(:1), :2)');
+  show('extractvalue', 'extractvalue(xmltype(:1), :2)');
+  show('deletexml', 'deletexml(xmltype(:1), :2)');
+  show('appendchildxml', 'appendchildxml(xmltype(:1), :2, xmltype(''<new/>''))');
+  show('insertxmlbefore', 'insertxmlbefore(xmltype(:1), :2, xmltype(''<new/>''))');
+  show('insertxmlafter', 'insertxmlafter(xmltype(:1), :2, xmltype(''<new/>''))');
+  show('insertchildxml', 'insertchildxml(xmltype(:1), :2, ''new'', xmltype(''<new/>''))');
+  show('updatexml with XML', 'updatexml(xmltype(:1), :2, ''<new/>'')');
+  show('updatexml with text', 'updatexml(xmltype(:1), :2, ''x<"&'')');
+  show('updatexml with null', 'updatexml(xmltype(:1), :2, NULL)');
+END;
+/
+CALL regress_xml_nodes('/');
+INFO:  / existsnode: 1
+INFO:  / extractvalue: EXTRACTVALUE can only retrieve value of leaf node
+INFO:  / deletexml: Cannot remove document node with xpath ='/'
+INFO:  / appendchildxml: Cannot append node with xpath ='/'
+INFO:  / insertxmlbefore: Cannot insert node with xpath ='/'
+INFO:  / insertxmlafter: Cannot insert node with xpath ='/'
+INFO:  / insertchildxml: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/>  <new/></r>
+INFO:  / updatexml with XML: invalid XPath expression
+INFO:  / updatexml with text: invalid XPath expression
+INFO:  / updatexml with null: invalid XPath expression
+CALL regress_xml_nodes('/r');
+INFO:  /r existsnode: 1
+INFO:  /r extractvalue: EXTRACTVALUE can only retrieve value of leaf node
+INFO:  /r deletexml: <!--0-->
+INFO:  /r appendchildxml: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/>  <new/></r>
+INFO:  /r insertxmlbefore: invalid XPath expression
+INFO:  /r insertxmlafter: invalid XPath expression
+INFO:  /r insertchildxml: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/>  <new/></r>
+INFO:  /r updatexml with XML: <!--0--><new/>
+INFO:  /r updatexml with text: could not parse XML new node
+INFO:  /r updatexml with null: <!--0--><r xmlns:n="u"/>
+CALL regress_xml_nodes('/r/@id');
+INFO:  /r/@id existsnode: 1
+INFO:  /r/@id extractvalue: 1
+INFO:  /r/@id deletexml: <!--0--><r xmlns:n="u" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+INFO:  /r/@id appendchildxml: invalid XPath expression
+INFO:  /r/@id insertxmlbefore: invalid XPath expression
+INFO:  /r/@id insertxmlafter: invalid XPath expression
+INFO:  /r/@id insertchildxml: invalid XPath expression
+INFO:  /r/@id updatexml with XML: <!--0--><r xmlns:n="u" id="&lt;new/&gt;" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+INFO:  /r/@id updatexml with text: <!--0--><r xmlns:n="u" id="x&lt;&quot;&amp;" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+INFO:  /r/@id updatexml with null: <!--0--><r xmlns:n="u" id="" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+CALL regress_xml_nodes('//a');
+INFO:  //a existsnode: 1
+INFO:  //a extractvalue: EXTRACTVALUE returns value of only one node
+INFO:  //a deletexml: <!--0--><r xmlns:n="u" id="1" k="2">  <n:z n:q="5"/></r>
+INFO:  //a appendchildxml: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b><new/></a><new/></a>  <n:z n:q="5"/></r>
+INFO:  //a insertxmlbefore: <!--0--><r xmlns:n="u" id="1" k="2">  <new/>  <a at="x">one<b>1</b><!--c-->two<new/><a><b>3</b></a></a>  <n:z n:q="5"/></r>
+INFO:  //a insertxmlafter: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a><new/></a>  <new/>  <n:z n:q="5"/></r>
+INFO:  //a insertchildxml: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b><new/></a><new/></a>  <n:z n:q="5"/></r>
+INFO:  //a updatexml with XML: <!--0--><r xmlns:n="u" id="1" k="2">  <new/>  <n:z n:q="5"/></r>
+INFO:  //a updatexml with text: could not parse XML new node
+INFO:  //a updatexml with null: <!--0--><r xmlns:n="u" id="1" k="2">  <a/>  <n:z n:q="5"/></r>
+CALL regress_xml_nodes('//node()');
+INFO:  //node() existsnode: 1
+INFO:  //node() extractvalue: EXTRACTVALUE returns value of only one node
+INFO:  //node() deletexml: <NULL>
+INFO:  //node() appendchildxml: invalid XPath expression
+INFO:  //node() insertxmlbefore: invalid XPath expression
+INFO:  //node() insertxmlafter: invalid XPath expression
+INFO:  //node() insertchildxml: invalid XPath expression
+INFO:  //node() updatexml with XML: <new/><new/>
+INFO:  //node() updatexml with text: could not parse XML new node
+INFO:  //node() updatexml with null: <r xmlns:n="u"/>
+CALL regress_xml_nodes('//a/text()');
+INFO:  //a/text() existsnode: 1
+INFO:  //a/text() extractvalue: EXTRACTVALUE returns value of only one node
+INFO:  //a/text() deletexml: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">    <b>1</b>    <!--c-->    <a>      <b>3</b>    </a>  </a>  <n:z n:q="5"/></r>
+INFO:  //a/text() appendchildxml: invalid XPath expression
+INFO:  //a/text() insertxmlbefore: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x"><new/>one<b>1</b><!--c--><new/>two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+INFO:  //a/text() insertxmlafter: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<new/><b>1</b><!--c-->two<new/><a><b>3</b></a></a>  <n:z n:q="5"/></r>
+INFO:  //a/text() insertchildxml: invalid XPath expression
+INFO:  //a/text() updatexml with XML: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">    <new/>    <b>1</b>    <!--c-->    <new/>    <a>      <b>3</b>    </a>  </a>  <n:z n:q="5"/></r>
+INFO:  //a/text() updatexml with text: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">x&lt;"&amp;<b>1</b><!--c-->x&lt;"&amp;<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+INFO:  //a/text() updatexml with null: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x"><b>1</b><!--c--><a><b>3</b></a></a>  <n:z n:q="5"/></r>
+CALL regress_xml_nodes('//comment()');
+INFO:  //comment() existsnode: 1
+INFO:  //comment() extractvalue: EXTRACTVALUE returns value of only one node
+INFO:  //comment() deletexml: <r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b>two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+INFO:  //comment() appendchildxml: invalid XPath expression
+INFO:  //comment() insertxmlbefore: invalid XPath expression
+INFO:  //comment() insertxmlafter: invalid XPath expression
+INFO:  //comment() insertchildxml: invalid XPath expression
+INFO:  //comment() updatexml with XML: <new/><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><new/>two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+INFO:  //comment() updatexml with text: could not parse XML new node
+INFO:  //comment() updatexml with null: <r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b>two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+CALL regress_xml_nodes('/r/namespace::n');
+INFO:  /r/namespace::n existsnode: 1
+INFO:  /r/namespace::n extractvalue: u
+INFO:  /r/namespace::n deletexml: namespace declarations cannot be changed
+INFO:  /r/namespace::n appendchildxml: namespace declarations cannot be changed
+INFO:  /r/namespace::n insertxmlbefore: namespace declarations cannot be changed
+INFO:  /r/namespace::n insertxmlafter: namespace declarations cannot be changed
+INFO:  /r/namespace::n insertchildxml: namespace declarations cannot be changed
+INFO:  /r/namespace::n updatexml with XML: namespace declarations cannot be changed
+INFO:  /r/namespace::n updatexml with text: namespace declarations cannot be changed
+INFO:  /r/namespace::n updatexml with null: namespace declarations cannot be changed
+CALL regress_xml_nodes('/r/none');
+INFO:  /r/none existsnode: 0
+INFO:  /r/none extractvalue: <NULL>
+INFO:  /r/none deletexml: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+INFO:  /r/none appendchildxml: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+INFO:  /r/none insertxmlbefore: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+INFO:  /r/none insertxmlafter: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+INFO:  /r/none insertchildxml: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+INFO:  /r/none updatexml with XML: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+INFO:  /r/none updatexml with text: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+INFO:  /r/none updatexml with null: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
+CALL regress_xml_nodes('count(//a)');
+INFO:  count(//a) existsnode: the XPath expression does not select nodes
+INFO:  count(//a) extractvalue: the XPath expression does not select nodes
+INFO:  count(//a) deletexml: the XPath expression does not select nodes
+INFO:  count(//a) appendchildxml: the XPath expression does not select nodes
+INFO:  count(//a) insertxmlbefore: the XPath expression does not select nodes
+INFO:  count(//a) insertxmlafter: the XPath expression does not select nodes
+INFO:  count(//a) insertchildxml: the XPath expression does not select nodes
+INFO:  count(//a) updatexml with XML: the XPath expression does not select nodes
+INFO:  count(//a) updatexml with text: the XPath expression does not select nodes
+INFO:  count(//a) updatexml with null: the XPath expression does not select nodes
+DROP PROCEDURE regress_xml_nodes(varchar2);
+-- lists of namespaces
+SELECT extractvalue(xmltype('<p:a xmlns:p="u">1</p:a>'), '/q:a', ' xmlns:z="v"  xmlns:q="u" ') AS v FROM dual;
+ v 
+---
+ 1
+(1 row)
+
+SELECT existsnode(xmltype('<a/>'), '/a', 'xmlns:') FROM dual;
+ERROR:  Invalid namespace
+SELECT existsnode(xmltype('<a/>'), '/a', 'xmlns:a=') FROM dual;
+ERROR:  Invalid namespace
+SELECT existsnode(xmltype('<a/>'), '/a', 'xmlns:a="u') FROM dual;
+ERROR:  Invalid namespace
+SELECT existsnode(xmltype('<a/>'), '/a', 'xmlns:a="u"b') FROM dual;
+ERROR:  Invalid namespace
+-- short and long values from a table, and nulls after other values
+CREATE TABLE regress_xml (id int, x xmltype, y clob, p varchar2(20));
+INSERT INTO regress_xml VALUES (1, '<a/>', '<b/>', '/a');
+INSERT INTO regress_xml VALUES (2, '<a><b>2</b></a>', '<c>' || RPAD('x', 3000, 'x') || '</c>', '/a/b');
+INSERT INTO regress_xml VALUES (3, NULL, '<b/>', '/a');
+INSERT INTO regress_xml VALUES (4, '<a><b/>x<b/></a>', NULL, '/a');
+INSERT INTO regress_xml VALUES (5, '<a>', NULL, NULL);
+SELECT id, xmlisvalid(x) AS v, existsnode(x, p) AS e, LENGTH(appendchildxml(x, p, xmltype(y))::text) AS a,
+  LENGTH(insertchildxmlafter(x, '/a', 'b', xmltype(y))::text) AS i, LENGTH(updatexml(x, p, y)::text) AS u
+  FROM regress_xml WHERE id < 5 ORDER BY id;
+ id | v | e |  a   |  i   |  u   
+----+---+---+------+------+------
+  1 | 1 | 1 |   15 |    4 |    4
+  2 | 1 | 1 | 3026 | 3029 | 3018
+  3 | 1 |   |      |      |     
+  4 | 1 | 1 |   16 |   16 |    4
+(4 rows)
+
+SELECT updatexml(xmltype('<a>1</a>'), '/a', '<b/>', NULL) AS a, updatexml(NULL, '/a', '<b/>') IS NULL AS b FROM dual;
+  a   | b 
+------+---
+ <b/> | t
+(1 row)
+
+SELECT updatexml(xmltype('<a>1</a>'), NULL, '<b/>') FROM dual;
+ERROR:  invalid XPath expression
+-- the same in a session of PostgreSQL, whatever types it has
+CREATE VIEW regress_xml_view AS SELECT id, updatexml(x, '/a', '<b/>') AS u FROM regress_xml WHERE id < 4;
+SELECT * FROM regress_xml_view ORDER BY id;
+ id |  u   
+----+------
+  1 | <b/>
+  2 | <b/>
+  3 | 
+(3 rows)
+
+SET ivorysql.compatible_mode = pg;
+CREATE SCHEMA regress_xml_schema;
+CREATE DOMAIN regress_xml_schema.xmltype AS bigint;
+SET search_path = regress_xml_schema, public;
+SELECT id, u, pg_typeof(u) FROM regress_xml_view ORDER BY id;
+ id |  u   |  pg_typeof  
+----+------+-------------
+  1 | <b/> | sys.xmltype
+  2 | <b/> | sys.xmltype
+  3 |      | sys.xmltype
+(3 rows)
+
+RESET search_path;
+SET ivorysql.compatible_mode = oracle;
+DROP VIEW regress_xml_view;
+DROP TABLE regress_xml;
+DROP DOMAIN regress_xml_schema.xmltype;
+DROP SCHEMA regress_xml_schema;

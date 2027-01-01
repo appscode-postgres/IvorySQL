@@ -16,6 +16,7 @@
 #include "postgres.h"
 
 #include "catalog/pg_collation.h"
+#include "catalog/pg_namespace.h"
 #include "catalog/pg_type.h"
 #include "miscadmin.h"
 #include "nodes/execnodes.h"
@@ -26,7 +27,7 @@
 #include "utils/lsyscache.h"
 #include "utils/ora_compatible.h"
 #include "utils/packagecache.h"
-#include "parser/parse_type.h"
+#include "utils/syscache.h"
 
 static bool expression_returns_set_walker(Node *node, void *context);
 static int	leftmostLoc(int loc1, int loc2);
@@ -239,10 +240,12 @@ exprType(const Node *expr)
 				type = TEXTOID;
 			else if (((const XmlExpr *) expr)->op == IS_UPDATEXML)
 			{
-				int32		typmod;
-
-				type = XMLOID;
-				(void) parseTypeString("XMLTYPE", &type, &typmod, NULL);
+				/* This is always the type of the extension */
+				type = GetSysCacheOid2(TYPENAMENSP, Anum_pg_type_oid,
+									   CStringGetDatum("xmltype"),
+									   ObjectIdGetDatum(PG_SYS_NAMESPACE));
+				if (!OidIsValid(type))
+					type = XMLOID;
 			}
 			else
 				type = XMLOID;
