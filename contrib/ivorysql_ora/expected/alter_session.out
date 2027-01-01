@@ -694,3 +694,78 @@ ALTER SESSION SET NLS_DATE_LANGUAGE = 'GERMAN';
 ERROR:  value "GERMAN" of NLS_DATE_LANGUAGE is not supported
 DETAIL:  The only supported value is "AMERICAN".
 RESET ALL;
+-- Oracle's SERIALIZABLE is REPEATABLE READ, unless the transaction is stricter
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ repeatable read
+(1 row)
+
+COMMIT;
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ serializable
+(1 row)
+
+COMMIT;
+START TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ serializable
+(1 row)
+
+COMMIT;
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ ONLY, DEFERRABLE;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ serializable
+(1 row)
+
+COMMIT;
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ read committed
+(1 row)
+
+COMMIT;
+SET default_transaction_isolation = 'serializable';
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ serializable
+(1 row)
+
+COMMIT;
+RESET default_transaction_isolation;
+SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+SHOW default_transaction_isolation;
+ default_transaction_isolation 
+-------------------------------
+ serializable
+(1 row)
+
+RESET default_transaction_isolation;
+SET ivorysql.compatible_mode = pg;
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ serializable
+(1 row)
+
+COMMIT;
+SET ivorysql.compatible_mode = oracle;
