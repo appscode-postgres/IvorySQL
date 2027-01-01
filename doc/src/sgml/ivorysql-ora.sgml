@@ -2204,9 +2204,14 @@ UPDATE orders o SET o.buyer.home.city = 'Bonn' WHERE o.buyer.name = 'Ann';
 </programlisting>
    <command>INSERT</command> into an object table takes an object for all
    columns, if it has no list of columns.  In a list with several rows, this is
-   possible for constructors, variables and constants.  <literal>UPDATE people p
+   possible for constructors, variables and constants.  <literal>UPDATE persons p
    SET VALUE(p) = <replaceable>object</replaceable></literal> replaces all
-   columns of a row.
+   columns of a row.  A null object can't be a row of an object table.
+  </para>
+
+  <para>
+   <literal>IS NULL</literal> and <literal>IS NOT NULL</literal> test the object
+   itself.  An object isn't null if only its attributes are null.
   </para>
 
   <para>

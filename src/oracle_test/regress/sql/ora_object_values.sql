@@ -120,6 +120,28 @@ UPDATE ov_update t SET VALUE(x) = ov_make2();
 UPDATE ov_update t SET VALUE(t) = ov_address('x', 1);
 UPDATE ov_update t SET VALUE(t) = 5;
 UPDATE ov_column t SET VALUE(t) = ov_make2();
+UPDATE ov_update t SET t = ov_person(8, 'alias', NULL) WHERE ROWNUM = 1;
+SELECT * FROM ov_update ORDER BY id, name;
+-- a row can't be a null object, but all attributes can be null
+\set VERBOSITY terse
+INSERT INTO ov_update VALUES (NULL);
+INSERT INTO ov_update VALUES (NULL::ov_person);
+INSERT INTO ov_update VALUES (CAST(NULL AS ov_person));
+INSERT INTO ov_update SELECT p FROM ov_column WHERE p IS NULL;
+INSERT INTO ov_update SELECT NULL::ov_person FROM dual;
+UPDATE ov_update t SET VALUE(t) = NULL;
+UPDATE ov_update t SET t = NULL;
+UPDATE ov_update t SET VALUE(t) = NULL WHERE id = -1;
+DECLARE v ov_person; BEGIN INSERT INTO ov_update VALUES (v); END;
+/
+DECLARE v ov_person; BEGIN UPDATE ov_update t SET VALUE(t) = v; EXCEPTION WHEN OTHERS THEN RAISE INFO '% %', SQLCODE, SQLERRM; END;
+/
+\set VERBOSITY default
+DELETE FROM ov_update;
+INSERT INTO ov_update VALUES (ov_person(NULL, NULL, NULL));
+DECLARE v ov_person := ov_person(NULL, NULL, NULL); BEGIN INSERT INTO ov_update VALUES (v); UPDATE ov_update t SET VALUE(t) = v; END;
+/
+SELECT COUNT(*) FROM ov_update;
 -- a column with this name
 CREATE TABLE ov_value (value int);
 INSERT INTO ov_value VALUES (1);
