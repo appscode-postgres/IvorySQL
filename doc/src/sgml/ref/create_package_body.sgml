@@ -153,6 +153,51 @@ CURSOR <replaceable>name</replaceable> ( <replaceable>parameter</replaceable> <r
   </para>
 
   <para>
+   The statements of packages, other <application>PL/iSQL</application>
+   routines and blocks can set savepoints and roll back to them:
+<synopsis>
+SAVEPOINT <replaceable>savepoint_name</replaceable>;
+ROLLBACK [ WORK ] TO [ SAVEPOINT ] <replaceable>savepoint_name</replaceable>;
+</synopsis>
+   Setting a savepoint again moves it.  A cursor that was opened after the
+   savepoint stays open, except if its query has <literal>FOR UPDATE</literal>.
+   Differences from <productname>Oracle</productname> are:
+   <itemizedlist>
+    <listitem>
+     <para>
+      A routine can only roll back to the savepoints that it has set itself
+      in the same call.  They end with the call, and with the block if they
+      were set in one that has exception handlers.  If a routine sets a
+      savepoint with the same name as an earlier one of its caller or of the
+      session, the earlier one can no longer be used.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      When an exception is handled, all changes of the block have been rolled
+      back already.  The handler can roll back to a savepoint that was set in
+      the block only if the block had changed nothing before it.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      A routine cannot commit while one of its callers has a savepoint.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      A loop that changes rows and sets several savepoints in turn needs more
+      resources with each iteration until the routine ends or commits, and may
+      fail with an <quote>out of shared memory</quote> error after some
+      thousands.  This does not happen with one savepoint.
+     </para>
+    </listitem>
+   </itemizedlist>
+   Rolling back to a savepoint that cannot be used is an error, and so are both
+   statements in a trigger.
+  </para>
+
+  <para>
    <literal>PRAGMA AUTONOMOUS_TRANSACTION</literal> is not supported in
    packages.  It is an error to use it there, because the changes would be lost
    if the calling transaction is rolled back.

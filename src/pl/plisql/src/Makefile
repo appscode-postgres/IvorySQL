@@ -51,6 +51,7 @@ OBJS = \
 	pl_scanner.o \
 	pl_subproc_function.o \
 	pl_package.o \
+	pl_savepoint.o \
 	pl_exception_type.o \
 	pl_collection.o \
 	pl_collection_runtime.o \
@@ -65,7 +66,7 @@ EXTRA_INSTALL = contrib/dblink
 ORACLE_REGRESS_OPTS = --dbname=$(PL_TESTDB)
 
 REGRESS = plisql_array plisql_call plisql_control plisql_copy plisql_domain \
-	plisql_record plisql_cache plisql_simple plisql_transaction \
+	plisql_record plisql_cache plisql_simple plisql_transaction plisql_savepoint \
 	plisql_trap plisql_trigger plisql_varprops plisql_nested_subproc \
 	plisql_nested_subproc2 plisql_out_parameter plisql_type_rowtype \
 	plisql_exception plisql_select_into plisql_for_loop_implicit plisql_autonomous plisql_bugs plisql_rownum \
@@ -119,7 +120,7 @@ uninstall-headers:
 
 
 # Force these dependencies to be known even without dependency info built:
-pl_gram.o pl_handler.o pl_inline_trigger.o pl_comp.o pl_exec.o pl_funcs.o pl_scanner.o pl_autonomous.o: plisql.h pl_gram.h plerrcodes.h pl_subproc_function.h pl_package.h pl_autonomous.h
+pl_gram.o pl_handler.o pl_inline_trigger.o pl_comp.o pl_exec.o pl_funcs.o pl_scanner.o pl_autonomous.o pl_savepoint.o: plisql.h pl_gram.h plerrcodes.h pl_subproc_function.h pl_package.h pl_autonomous.h
 pl_scanner.o: pl_reserved_kwlist_d.h pl_unreserved_kwlist_d.h
 
 # See notes in src/backend/parser/Makefile about the following two rules

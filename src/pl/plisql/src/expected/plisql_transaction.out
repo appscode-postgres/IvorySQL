@@ -610,8 +610,6 @@ BEGIN
     SAVEPOINT foo;
 END;
 $$;
-ERROR:  unsupported transaction command in PL/iSQL
-CONTEXT:  PL/iSQL function inline_code_block line 3 at SQL statement
 DO LANGUAGE plisql $$
 BEGIN
     EXECUTE 'COMMIT';

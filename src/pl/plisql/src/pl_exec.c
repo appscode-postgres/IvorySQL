@@ -328,6 +328,9 @@ static MemoryContext get_stmt_mcontext(PLiSQL_execstate * estate);
 static void push_stmt_mcontext(PLiSQL_execstate * estate);
 static void pop_stmt_mcontext(PLiSQL_execstate * estate);
 
+static void keep_return_value(PLiSQL_execstate * estate, int rc);
+static int	exec_block_with_savepoints(PLiSQL_execstate * estate,
+									   PLiSQL_stmt_block * block);
 static int	exec_toplevel_block(PLiSQL_execstate * estate,
 								PLiSQL_stmt_block * block);
 static int	exec_stmt_block(PLiSQL_execstate * estate,
@@ -551,7 +554,6 @@ static plisql_CastHashEntry * get_cast_hashentry(PLiSQL_execstate * estate,
 												 Oid dsttype, int32 dsttypmod);
 static void exec_init_tuple_store(PLiSQL_execstate * estate);
 static void exec_set_found(PLiSQL_execstate * estate, bool state);
-static void plisql_create_econtext(PLiSQL_execstate * estate);
 static void plisql_destroy_econtext(PLiSQL_execstate * estate);
 static void assign_simple_var(PLiSQL_execstate * estate, PLiSQL_var * var,
 							  Datum newvalue, bool isnull, bool freeable);
@@ -2255,6 +2257,65 @@ is_no_data_needed(PLiSQL_execstate * estate, ErrorData *edata)
 		edata->sqlerrcode == errnum_to_oracle_class_sqlstate(ERRNUM_NO_DATA_NEEDED);
 }
 
+/*
+ * If a block or routine ended with RETURN, we may need to copy the return
+ * value out of the eval_context of a subtransaction that is about to end.  We
+ * can avoid a physical copy if the value happens to be a R/W expanded object.
+ */
+static void
+keep_return_value(PLiSQL_execstate * estate, int rc)
+{
+	if (rc == PLISQL_RC_RETURN &&
+		!estate->retisset &&
+		!estate->retisnull)
+	{
+		int16		resTypLen;
+		bool		resTypByVal;
+
+		get_typlenbyval(estate->rettype, &resTypLen, &resTypByVal);
+		estate->retval = datumTransfer(estate->retval,
+									   resTypByVal, resTypLen);
+	}
+}
+
+/*
+ * Execute the toplevel block of a routine that sets savepoints, which have to
+ * end with it in any case.
+ */
+static int
+exec_block_with_savepoints(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
+{
+	MemoryContext oldcontext = CurrentMemoryContext;
+	volatile int rc = -1;
+
+	PG_TRY();
+	{
+		rc = exec_stmt_block(estate, block);
+
+		/* See exec_toplevel_block() */
+		if (rc == PLISQL_RC_BULK_ERROR &&
+			!is_no_data_needed(estate, estate->bulk_error))
+			ReThrowError(estate->bulk_error);
+
+		keep_return_value(estate, rc);
+		plisql_end_savepoints(estate);
+	}
+	PG_CATCH();
+	{
+		ErrorData  *edata;
+
+		MemoryContextSwitchTo(oldcontext);
+		edata = CopyErrorData();
+		FlushErrorState();
+
+		plisql_abort_savepoints(estate);
+
+		ReThrowError(edata);
+	}
+	PG_END_TRY();
+
+	return rc;
+}
 
 /* ----------
  * exec_toplevel_block			Execute the toplevel block
@@ -2278,7 +2339,10 @@ exec_toplevel_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 
 	CHECK_FOR_INTERRUPTS();
 
-	rc = exec_stmt_block(estate, block);
+	if (estate->func->has_savepoints)
+		rc = exec_block_with_savepoints(estate, block);
+	else
+		rc = exec_stmt_block(estate, block);
 
 	/* Let the plugin know that we have finished executing this statement */
 	if (*plisql_plugin_ptr && (*plisql_plugin_ptr)->stmt_end)
@@ -2512,9 +2576,10 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 		 * Execute the statements in the block's body inside a sub-transaction
 		 */
 		MemoryContext oldcontext = CurrentMemoryContext;
-		ResourceOwner oldowner = CurrentResourceOwner;
-		ExprContext *old_eval_econtext = estate->eval_econtext;
 		ErrorData  *save_cur_error = estate->cur_error;
+		PLiSQL_subxact *subxact;
+		int			level;
+		volatile bool block_kept = false;
 		OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 		volatile bool bulk_error = false;
 		MemoryContext stmt_mcontext;
@@ -2532,9 +2597,8 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 		 */
 		stmt_mcontext = get_stmt_mcontext(estate);
 
-		BeginInternalSubTransaction(NULL);
-		/* Want to run statements inside function's memory context */
-		MemoryContextSwitchTo(oldcontext);
+		subxact = plisql_begin_block(estate);
+		level = plisql_block_level(subxact);
 
 		PG_TRY();
 		{
@@ -2554,36 +2618,22 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 
 			estate->err_text = gettext_noop("during statement block exit");
 
+			keep_return_value(estate, rc);
+
 			/*
-			 * If the block ended with RETURN, we may need to copy the return
-			 * value out of the subtransaction eval_context.  We can avoid a
-			 * physical copy if the value happens to be a R/W expanded object.
+			 * Commit the inner transaction, return to outer xact context and
+			 * eval_econtext.  (The inner one is automatically cleaned up
+			 * during subxact exit.)  The same goes for the savepoints set in
+			 * the block, but after a FORALL with SAVE EXCEPTIONS the handler
+			 * may want to roll back to them.
 			 */
-			if (rc == PLISQL_RC_RETURN &&
-				!estate->retisset &&
-				!estate->retisnull)
-			{
-				int16		resTypLen;
-				bool		resTypByVal;
-
-				get_typlenbyval(estate->rettype, &resTypLen, &resTypByVal);
-				estate->retval = datumTransfer(estate->retval,
-											   resTypByVal, resTypLen);
-			}
-
-			/* Commit the inner transaction, return to outer xact context */
-			ReleaseCurrentSubTransaction();
-			MemoryContextSwitchTo(oldcontext);
-			CurrentResourceOwner = oldowner;
+			if (bulk_error)
+				block_kept = plisql_keep_block(estate, subxact);
+			if (!block_kept)
+				plisql_release_subxacts(estate, level);
 
 			/* Assert that the stmt_mcontext stack is unchanged */
 			Assert(stmt_mcontext == estate->stmt_mcontext);
-
-			/*
-			 * Revert to outer eval_econtext.  (The inner one was
-			 * automatically cleaned up during subxact exit.)
-			 */
-			estate->eval_econtext = old_eval_econtext;
 		}
 		PG_CATCH();
 		{
@@ -2601,10 +2651,12 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			edata = CopyErrorData();
 			FlushErrorState();
 
-			/* Abort the inner transaction */
-			RollbackAndReleaseCurrentSubTransaction();
+			/*
+			 * Abort the inner transaction.  This also reverts to the outer
+			 * eval_econtext and cleans it up.
+			 */
 			MemoryContextSwitchTo(oldcontext);
-			CurrentResourceOwner = oldowner;
+			plisql_abort_block(estate, subxact);
 
 			/*
 			 * Set up the stmt_mcontext stack as though we had restored our
@@ -2625,18 +2677,6 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			 * work before collecting the error.)
 			 */
 			MemoryContextDeleteChildren(stmt_mcontext);
-
-			/* Revert to outer eval_econtext */
-			estate->eval_econtext = old_eval_econtext;
-
-			/*
-			 * Must clean up the econtext too.  However, any tuple table made
-			 * in the subxact will have been thrown away by SPI during subxact
-			 * abort, so we don't need to (and mustn't try to) free the
-			 * eval_tuptable.
-			 */
-			estate->eval_tuptable = NULL;
-			exec_eval_cleanup(estate);
 
 			/*
 			 * An error in the handler of an inner block, or in a FORALL, left
@@ -2671,6 +2711,11 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			{
 				FreeErrorData(edata);
 				rc = handler_rc;
+			}
+			if (block_kept)
+			{
+				keep_return_value(estate, rc);
+				plisql_release_subxacts(estate, level);
 			}
 			pop_stmt_mcontext(estate);
 			MemoryContextReset(stmt_mcontext);
@@ -2884,6 +2929,14 @@ exec_stmts(PLiSQL_execstate * estate, List *stmts)
 
 			case PLISQL_STMT_ROLLBACK:
 				rc = exec_stmt_rollback(estate, (PLiSQL_stmt_rollback *) stmt);
+				break;
+
+			case PLISQL_STMT_SAVEPOINT:
+				rc = plisql_exec_savepoint(estate, (PLiSQL_stmt_savepoint *) stmt);
+				break;
+
+			case PLISQL_STMT_ROLLBACK_TO:
+				rc = plisql_exec_rollback_to(estate, (PLiSQL_stmt_savepoint *) stmt);
 				break;
 
 			default:
@@ -5618,6 +5671,7 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 
 	estate->exitlabel = NULL;
 	estate->cur_error = NULL;
+	estate->savepoint_names = NIL;
 
 	estate->tuple_store = NULL;
 	estate->tuple_store_desc = NULL;
@@ -7730,6 +7784,7 @@ exec_stmt_close(PLiSQL_execstate * estate, PLiSQL_stmt_close * stmt)
 static int
 exec_stmt_commit(PLiSQL_execstate * estate, PLiSQL_stmt_commit * stmt)
 {
+	plisql_release_savepoints(estate);
 	exec_transaction(true, stmt->chain);
 
 	/*
@@ -7751,6 +7806,7 @@ exec_stmt_commit(PLiSQL_execstate * estate, PLiSQL_stmt_commit * stmt)
 static int
 exec_stmt_rollback(PLiSQL_execstate * estate, PLiSQL_stmt_rollback * stmt)
 {
+	plisql_release_savepoints(estate);
 	exec_transaction(false, stmt->chain);
 
 	/*
@@ -12481,7 +12537,7 @@ exec_set_found(PLiSQL_execstate * estate, bool state)
  * one already for the current transaction.  The EState will be cleaned up at
  * transaction end.  Ditto for shared_simple_eval_resowner.
  */
-static void
+void
 plisql_create_econtext(PLiSQL_execstate * estate)
 {
 	SimpleEcontextStackEntry *entry;
@@ -12575,6 +12631,12 @@ plisql_destroy_econtext(PLiSQL_execstate * estate)
 void
 plisql_xact_cb(XactEvent event, void *arg)
 {
+	/* The savepoints and blocks of routines are gone in any case */
+	if (event != XACT_EVENT_PRE_COMMIT &&
+		event != XACT_EVENT_PARALLEL_PRE_COMMIT &&
+		event != XACT_EVENT_PRE_PREPARE)
+		plisql_forget_subxacts();
+
 	/*
 	 * If we are doing a clean transaction shutdown, free the EState and tell
 	 * the resowner to release whatever plancache references it has, so that

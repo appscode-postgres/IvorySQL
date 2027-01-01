@@ -158,6 +158,8 @@ typedef enum PLiSQL_stmt_type
 	PLISQL_STMT_CALL,
 	PLISQL_STMT_COMMIT,
 	PLISQL_STMT_ROLLBACK,
+	PLISQL_STMT_SAVEPOINT,
+	PLISQL_STMT_ROLLBACK_TO,
 	PLISQL_STMT_COLL_ASSIGN,
 	PLISQL_STMT_COLL_METHOD,
 	PLISQL_STMT_COLL_COPY,
@@ -968,6 +970,17 @@ typedef struct PLiSQL_stmt_rollback
 }			PLiSQL_stmt_rollback;
 
 /*
+ * SAVEPOINT and ROLLBACK TO SAVEPOINT statements
+ */
+typedef struct PLiSQL_stmt_savepoint
+{
+	PLiSQL_stmt_type cmd_type;
+	int			lineno;
+	unsigned int stmtid;
+	char	   *name;
+}			PLiSQL_stmt_savepoint;
+
+/*
  * GET DIAGNOSTICS item
  */
 typedef struct PLiSQL_diag_item
@@ -1531,6 +1544,7 @@ typedef struct PLiSQL_function
 	bool		requires_procedure_resowner;	/* contains CALL or DO? */
 	bool		has_exception_block;	/* contains BEGIN...EXCEPTION? */
 	bool		fn_is_autonomous;	/* PRAGMA AUTONOMOUS_TRANSACTION? */
+	bool		has_savepoints; /* does it have SAVEPOINT statements? */
 	bool		fn_bad_autonomous;	/* the same where it is not supported? */
 	PLiSQL_var *bulk_rowcount;	/* SQL%BULK_ROWCOUNT, or NULL if not used */
 	PLiSQL_var *bulk_exceptions;	/* SQL%BULK_EXCEPTIONS, or NULL */
@@ -1663,6 +1677,9 @@ typedef struct PLiSQL_execstate
 	bool		rows_done;
 
 	ExprContext *eval_econtext; /* for executing simple expressions */
+
+	/* names of the savepoints that were set, see pl_savepoint.c */
+	List	   *savepoint_names;
 
 	/* status information for error context reporting */
 	PLiSQL_stmt *err_stmt;		/* current stmt */
@@ -2013,6 +2030,27 @@ extern Datum plisql_trigger_updated_columns(TriggerData *trigdata);
 extern int	plisql_begin_inline_trigger(Oid funcoid);
 
 /*
+ * Functions in pl_savepoint.c
+ */
+typedef struct PLiSQL_subxact PLiSQL_subxact;
+
+extern PLiSQL_subxact *plisql_begin_block(PLiSQL_execstate * estate);
+extern int	plisql_block_level(PLiSQL_subxact * subxact);
+extern bool plisql_keep_block(PLiSQL_execstate * estate,
+							  PLiSQL_subxact * subxact);
+extern void plisql_abort_block(PLiSQL_execstate * estate,
+							   PLiSQL_subxact * block);
+extern void plisql_release_subxacts(PLiSQL_execstate * estate, int level);
+extern void plisql_release_savepoints(PLiSQL_execstate * estate);
+extern void plisql_abort_savepoints(PLiSQL_execstate * estate);
+extern void plisql_end_savepoints(PLiSQL_execstate * estate);
+extern void plisql_forget_subxacts(void);
+extern int	plisql_exec_savepoint(PLiSQL_execstate * estate,
+								  PLiSQL_stmt_savepoint * stmt);
+extern int	plisql_exec_rollback_to(PLiSQL_execstate * estate,
+									PLiSQL_stmt_savepoint * stmt);
+
+/*
  * Functions in pl_exec.c
  */
 extern Datum plisql_exec_function(PLiSQL_function * func,
@@ -2025,6 +2063,7 @@ extern HeapTuple plisql_exec_trigger(PLiSQL_function * func,
 									 TriggerData *trigdata);
 extern void plisql_exec_event_trigger(PLiSQL_function * func,
 									  EventTriggerData *trigdata);
+extern void plisql_create_econtext(PLiSQL_execstate * estate);
 extern void plisql_xact_cb(XactEvent event, void *arg);
 extern void plisql_subxact_cb(SubXactEvent event, SubTransactionId mySubid,
 							  SubTransactionId parentSubid, void *arg);
