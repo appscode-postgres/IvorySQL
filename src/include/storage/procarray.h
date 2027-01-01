@@ -23,6 +23,9 @@ extern void ProcArrayAdd(PGPROC *proc);
 extern void ProcArrayRemove(PGPROC *proc, TransactionId latestXid);
 
 extern void ProcArrayEndTransaction(PGPROC *proc, TransactionId latestXid);
+extern void ProcArraySuspendTransaction(PGPROC *proc);
+extern void ProcArrayResumeTransaction(PGPROC *proc, TransactionId xmin,
+									   TransactionId outer_xmin, bool nested);
 extern void ProcArrayClearTransaction(PGPROC *proc);
 
 extern void ProcArrayInitRecovery(TransactionId initializedUptoXID);

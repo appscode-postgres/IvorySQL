@@ -20,6 +20,7 @@
  */
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/htup_details.h"
 #include "access/parallel.h"
 #include "access/xact.h"
@@ -6374,4 +6375,21 @@ get_nodefvalargposition(HeapTuple proctup, int pronargs)
 		i++;
 	}
 	return nodefvalargposition;
+}
+
+void
+AtSuspend_Namespace(void)
+{
+	/*
+	 * If this transaction has made the schema for temporary tables, nobody
+	 * else can see it yet.  Otherwise it belongs to the session.
+	 */
+	if (myTempNamespaceSubID != InvalidSubTransactionId)
+	{
+		SET_ASIDE(myTempNamespace);
+		SET_ASIDE(myTempToastNamespace);
+		SET_ASIDE(myTempNamespaceSubID);
+		baseSearchPathValid = false;
+		searchPathCacheValid = false;
+	}
 }

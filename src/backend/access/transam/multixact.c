@@ -68,6 +68,7 @@
  */
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/multixact.h"
 #include "access/multixact_internal.h"
 #include "access/slru.h"
@@ -299,6 +300,10 @@ typedef struct mXactCacheEnt
 #define MAX_CACHE_ENTRIES	256
 static dclist_head MXactCache = DCLIST_STATIC_INIT(MXactCache);
 static MemoryContext MXactContext = NULL;
+
+/* What a suspended transaction had in our slots, see AtSuspend_MultiXact() */
+static MultiXactId suspendedOldestMember = InvalidMultiXactId;
+static MultiXactId suspendedOldestVisible = InvalidMultiXactId;
 
 #ifdef MULTIXACT_DEBUG
 #define debug_elog2(a,b) elog(a,b)
@@ -1634,8 +1639,8 @@ AtEOXact_MultiXact(void)
 	 * We assume that storing a MultiXactId is atomic and so we need not take
 	 * MultiXactGenLock to do this.
 	 */
-	*MyOldestMemberMXactIdSlot() = InvalidMultiXactId;
-	*MyOldestVisibleMXactIdSlot() = InvalidMultiXactId;
+	*MyOldestMemberMXactIdSlot() = suspendedOldestMember;
+	*MyOldestVisibleMXactIdSlot() = suspendedOldestVisible;
 
 	/*
 	 * Discard the local MultiXactId cache.  Since MXactContext was created as
@@ -3011,4 +3016,21 @@ int
 multixactmemberssyncfiletag(const FileTag *ftag, char *path)
 {
 	return SlruSyncFileTag(MultiXactMemberCtl, ftag, path);
+}
+
+void
+AtSuspend_MultiXact(void)
+{
+	SET_ASIDE(MXactContext);
+	SET_ASIDE(MXactCache);
+	dclist_init(&MXactCache);
+
+	/*
+	 * These limits are too low for the autonomous transaction, which does no
+	 * harm.  But they must last until the end of this transaction.
+	 */
+	SET_ASIDE(suspendedOldestMember);
+	SET_ASIDE(suspendedOldestVisible);
+	suspendedOldestMember = *MyOldestMemberMXactIdSlot();
+	suspendedOldestVisible = *MyOldestVisibleMXactIdSlot();
 }

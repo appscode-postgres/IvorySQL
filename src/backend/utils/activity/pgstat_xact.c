@@ -12,6 +12,7 @@
 
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/xact.h"
 #include "pgstat.h"
 #include "utils/memutils.h"
@@ -384,4 +385,38 @@ void
 pgstat_drop_transactional(PgStat_Kind kind, Oid dboid, uint64 objid)
 {
 	create_drop_transactional_internal(kind, dboid, objid, /* create */ false);
+}
+
+/*
+ * The status of a table points to the counts of the innermost subtransaction.
+ * These pointers can't be put aside, as the autonomous transaction can use the
+ * same tables.
+ */
+void
+AtSuspend_PgStat(void)
+{
+	for (PgStat_SubXactStatus *xact_state = pgStatXactStack; xact_state != NULL;
+		 xact_state = xact_state->prev)
+	{
+		for (PgStat_TableXactStatus *trans = xact_state->first; trans != NULL;
+			 trans = trans->next)
+			trans->parent->trans = NULL;
+	}
+	SET_ASIDE(pgStatXactStack);
+}
+
+void
+AtResume_PgStat(void)
+{
+	/* This goes from the innermost subtransaction to the outermost. */
+	for (PgStat_SubXactStatus *xact_state = pgStatXactStack; xact_state != NULL;
+		 xact_state = xact_state->prev)
+	{
+		for (PgStat_TableXactStatus *trans = xact_state->first; trans != NULL;
+			 trans = trans->next)
+		{
+			if (trans->parent->trans == NULL)
+				trans->parent->trans = trans;
+		}
+	}
 }

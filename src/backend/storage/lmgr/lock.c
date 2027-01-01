@@ -33,6 +33,7 @@
 #include <signal.h>
 #include <unistd.h>
 
+#include "access/autonomous.h"
 #include "access/transam.h"
 #include "access/twophase.h"
 #include "access/twophase_rmgr.h"
@@ -814,6 +815,75 @@ LockAcquire(const LOCKTAG *locktag,
 }
 
 /*
+ * Does the current transaction have this lock in any mode that conflicts with
+ * the given one?  Or, if "suspended", a transaction that waits for it?
+ *
+ * Both hold their locks with the same PGPROC, so only the resource owners of
+ * the local lock table know the difference.  Locks of the session don't count.
+ */
+bool
+LockConflictsWithMine(const LOCKTAG *locktag, LOCKMODE lockmode, bool suspended)
+{
+	LOCKMASK	conflicts = LockMethods[locktag->locktag_lockmethodid]->conflictTab[lockmode];
+	LOCALLOCKTAG localtag;
+
+	MemSet(&localtag, 0, sizeof(localtag)); /* must clear padding */
+	localtag.lock = *locktag;
+	for (LOCKMODE mode = 1; mode <= MaxLockMode; mode++)
+	{
+		LOCALLOCK  *locallock;
+
+		if ((conflicts & LOCKBIT_ON(mode)) == 0)
+			continue;
+		localtag.mode = mode;
+		locallock = (LOCALLOCK *) hash_search(LockMethodLocalHash, &localtag,
+											  HASH_FIND, NULL);
+		if (locallock == NULL || locallock->nLocks == 0)
+			continue;
+		for (int i = locallock->numLockOwners - 1; i >= 0; i--)
+		{
+			ResourceOwner owner = locallock->lockOwners[i].owner;
+
+			if (owner == NULL)
+				continue;
+			while (ResourceOwnerGetParent(owner) != NULL)
+				owner = ResourceOwnerGetParent(owner);
+			if ((owner != TopTransactionResourceOwner) == suspended)
+				return true;
+		}
+	}
+	return false;
+}
+
+#ifdef USE_ASSERT_CHECKING
+/*
+ * How many locks does the current transaction have?
+ */
+int
+CountTransactionLocks(void)
+{
+	HASH_SEQ_STATUS status;
+	LOCALLOCK  *locallock;
+	int			n = 0;
+
+	hash_seq_init(&status, LockMethodLocalHash);
+	while ((locallock = (LOCALLOCK *) hash_seq_search(&status)) != NULL)
+	{
+		for (int i = locallock->numLockOwners - 1; i >= 0; i--)
+		{
+			ResourceOwner owner = locallock->lockOwners[i].owner;
+
+			while (owner != NULL && ResourceOwnerGetParent(owner) != NULL)
+				owner = ResourceOwnerGetParent(owner);
+			if (owner != NULL && owner == TopTransactionResourceOwner)
+				n += locallock->lockOwners[i].nLocks;
+		}
+	}
+	return n;
+}
+#endif
+
+/*
  * LockAcquireExtended - allows us to specify additional options
  *
  * reportMemoryError specifies whether a lock request that fills the lock
@@ -875,6 +945,30 @@ LockAcquireExtended(const LOCKTAG *locktag,
 			 locktag->locktag_field1, locktag->locktag_field2,
 			 lockMethodTable->lockModeNames[lockmode]);
 #endif
+
+	/*
+	 * Would an autonomous transaction have to wait for the one that waits for
+	 * it?  Locks of the session belong to both.
+	 */
+	if (InAutonomousTransaction() && !sessionLock &&
+		LockConflictsWithMine(locktag, lockmode, true))
+	{
+		StringInfoData buf;
+
+		if (dontWait)
+		{
+			if (locallockp)
+				*locallockp = NULL;
+			return LOCKACQUIRE_NOT_AVAIL;
+		}
+		initStringInfo(&buf);
+		DescribeLockTag(&buf, locktag);
+		ereport(ERROR,
+				(errcode(ERRCODE_T_R_DEADLOCK_DETECTED),
+				 errmsg("deadlock detected"),
+				 errdetail("The autonomous transaction needs %s on %s, and waits for the transaction that called it.",
+						   lockMethodTable->lockModeNames[lockmode], buf.data)));
+	}
 
 	/* Identify owner for lock */
 	if (sessionLock)

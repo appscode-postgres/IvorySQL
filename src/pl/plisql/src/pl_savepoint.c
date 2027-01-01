@@ -40,6 +40,7 @@
  */
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/htup_details.h"
 #include "access/transam.h"
 #include "access/xact.h"
@@ -759,7 +760,8 @@ find_savepoint(PLiSQL_execstate *estate, const char *name)
 static void
 check_not_in_trigger(PLiSQL_execstate *estate, const char *command)
 {
-	if (estate->trigdata != NULL || estate->evtrigdata != NULL)
+	if ((estate->trigdata != NULL || estate->evtrigdata != NULL) &&
+		!estate->func->fn_is_autonomous)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_TRANSACTION_TERMINATION),
 		/* translator: %s is an SQL statement name */
@@ -804,6 +806,9 @@ plisql_exec_savepoint(PLiSQL_execstate *estate, PLiSQL_stmt_savepoint *stmt)
 				 TransactionIdIsValid(GetCurrentTransactionIdIfAny()));
 	plisql_create_econtext(estate);
 	begin_statement_level(estate);
+	plisql_sql_rowcount = 0;
+	if (InAutonomousTransaction())
+		AutonomousTransactionNeedsEnd();
 
 	return PLISQL_RC_OK;
 }
@@ -877,6 +882,18 @@ plisql_exec_rollback_to(PLiSQL_execstate *estate, PLiSQL_stmt_savepoint *stmt)
 		plisql_create_econtext(estate);
 	}
 	list_free(blocks);
+	plisql_sql_rowcount = 0;
 
 	return PLISQL_RC_OK;
+}
+
+/*
+ * An autonomous transaction starts
+ */
+void
+plisql_suspend_subxacts(void)
+{
+	SET_ASIDE(subxact_stack);
+	SET_ASIDE(ended_blocks);
+	SET_ASIDE(opened_cursor_level);
 }

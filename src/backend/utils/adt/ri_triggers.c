@@ -24,6 +24,7 @@
 
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/amapi.h"
 #include "access/genam.h"
 #include "access/htup_details.h"
@@ -4432,4 +4433,12 @@ ri_FastPathGetEntry(const RI_ConstraintInfo *riinfo, Relation fk_rel)
 	}
 
 	return entry;
+}
+
+void
+AtSuspend_RI(void)
+{
+	SET_ASIDE(ri_fastpath_cache);
+	SET_ASIDE(ri_fastpath_callback_registered);
+	SET_ASIDE(ri_fastpath_flushing);
 }

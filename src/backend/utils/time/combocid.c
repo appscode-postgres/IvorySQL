@@ -41,6 +41,7 @@
 
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/htup_details.h"
 #include "access/xact.h"
 #include "miscadmin.h"
@@ -361,4 +362,13 @@ RestoreComboCIDState(char *comboCIDstate)
 		if (cid != i)
 			elog(ERROR, "unexpected command ID while restoring combo CIDs");
 	}
+}
+
+void
+AtSuspend_ComboCid(void)
+{
+	SET_ASIDE(comboHash);
+	SET_ASIDE(comboCids);
+	SET_ASIDE(usedComboCids);
+	SET_ASIDE(sizeComboCids);
 }

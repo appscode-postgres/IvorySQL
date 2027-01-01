@@ -15,6 +15,7 @@
  */
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/attmap.h"
 #include "access/genam.h"
 #include "access/gist.h"
@@ -20677,6 +20678,50 @@ remove_on_commit_action(Oid relid)
 }
 
 /*
+ * Has the current transaction a lock on this table?  Or, if "suspended", one
+ * that waits for it?
+ */
+static bool
+relation_locked(Oid relid, bool suspended)
+{
+	LOCKTAG		tag;
+
+	SET_LOCKTAG_RELATION(tag, MyDatabaseId, relid);
+	return LockConflictsWithMine(&tag, AccessExclusiveLock, suspended);
+}
+
+/*
+ * ON COMMIT DELETE ROWS for an autonomous transaction, if the one that waits
+ * for it uses the table, too: that one must keep its rows.  All rows that we
+ * can see are our own, because those of earlier transactions are gone.
+ */
+static void
+delete_visible_rows(Oid relid)
+{
+	Relation	rel = table_open(relid, RowExclusiveLock);
+	Snapshot	snapshot;
+	TableScanDesc scan;
+	TupleTableSlot *slot;
+
+	if (rel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
+	{
+		CommandCounterIncrement();
+		snapshot = RegisterSnapshot(GetLatestSnapshot());
+		slot = table_slot_create(rel, NULL);
+		scan = table_beginscan(rel, snapshot, 0, NULL, SO_NONE);
+		while (table_scan_getnextslot(scan, ForwardScanDirection, slot))
+		{
+			CHECK_FOR_INTERRUPTS();
+			simple_table_tuple_delete(rel, &slot->tts_tid, snapshot);
+		}
+		table_endscan(scan);
+		ExecDropSingleTupleTableSlot(slot);
+		UnregisterSnapshot(snapshot);
+	}
+	table_close(rel, NoLock);
+}
+
+/*
  * Perform ON COMMIT actions.
  *
  * This is invoked just before actually committing, since it's possible
@@ -20697,6 +20742,10 @@ PreCommit_on_commit_actions(void)
 		if (oc->deleting_subid != InvalidSubTransactionId)
 			continue;
 
+		/* or if it's the business of a transaction that waits for this one */
+		if (SubTransactionIsSuspended(oc->creating_subid))
+			continue;
+
 		switch (oc->oncommit)
 		{
 			case ONCOMMIT_NOOP:
@@ -20710,8 +20759,19 @@ PreCommit_on_commit_actions(void)
 				 * relations, we can skip truncating ON COMMIT DELETE ROWS
 				 * tables, as they must still be empty.
 				 */
-				if ((MyXactFlags & XACT_FLAGS_ACCESSEDTEMPNAMESPACE))
-					oids_to_truncate = lappend_oid(oids_to_truncate, oc->relid);
+				if (!(MyXactFlags & XACT_FLAGS_ACCESSEDTEMPNAMESPACE))
+					break;
+				if (InAutonomousTransaction())
+				{
+					if (!relation_locked(oc->relid, false))
+						break;
+					if (relation_locked(oc->relid, true))
+					{
+						delete_visible_rows(oc->relid);
+						break;
+					}
+				}
+				oids_to_truncate = lappend_oid(oids_to_truncate, oc->relid);
 				break;
 			case ONCOMMIT_DROP:
 				oids_to_drop = lappend_oid(oids_to_drop, oc->relid);
@@ -20772,7 +20832,8 @@ PreCommit_on_commit_actions(void)
 		{
 			OnCommitItem *oc = (OnCommitItem *) lfirst(l);
 
-			if (oc->oncommit != ONCOMMIT_DROP)
+			if (oc->oncommit != ONCOMMIT_DROP ||
+				SubTransactionIsSuspended(oc->creating_subid))
 				continue;
 
 			Assert(oc->deleting_subid != InvalidSubTransactionId);
@@ -20797,6 +20858,10 @@ AtEOXact_on_commit_actions(bool isCommit)
 	foreach(cur_item, on_commits)
 	{
 		OnCommitItem *oc = (OnCommitItem *) lfirst(cur_item);
+
+		if (SubTransactionIsSuspended(oc->creating_subid) ||
+			SubTransactionIsSuspended(oc->deleting_subid))
+			continue;
 
 		if (isCommit ? oc->deleting_subid != InvalidSubTransactionId :
 			oc->creating_subid != InvalidSubTransactionId)

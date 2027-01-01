@@ -43,6 +43,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "access/autonomous.h"
 #include "access/xact.h"
 #include "access/xlog.h"
 #include "access/xloginsert.h"
@@ -1139,4 +1140,18 @@ relmap_redo(XLogReaderState *record)
 	}
 	else
 		elog(PANIC, "relmap_redo: unknown op code %u", info);
+}
+
+void
+AtSuspend_RelationMap(void)
+{
+	/*
+	 * These two are only in use after VACUUM FULL or REINDEX of a system
+	 * catalog, until the next command.
+	 */
+	Assert(pending_shared_updates.num_mappings == 0);
+	Assert(pending_local_updates.num_mappings == 0);
+
+	SET_ASIDE(active_shared_updates);
+	SET_ASIDE(active_local_updates);
 }

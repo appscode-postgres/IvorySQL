@@ -30,6 +30,7 @@
  */
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/xact.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_class.h"
@@ -683,6 +684,10 @@ sched_wakeup_at_commit(XactEvent event, void *arg)
 		case XACT_EVENT_ABORT:
 		case XACT_EVENT_PARALLEL_ABORT:
 			sched_wakeup_pid = 0;
+			return;
+		case XACT_EVENT_SUSPEND:
+			/* an autonomous transaction begins, which has its own COMMIT */
+			SET_ASIDE(sched_wakeup_pid);
 			return;
 		default:
 

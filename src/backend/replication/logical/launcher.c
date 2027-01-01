@@ -17,6 +17,7 @@
 
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/heapam.h"
 #include "access/htup.h"
 #include "access/htup_details.h"
@@ -1718,4 +1719,10 @@ pg_stat_get_subscription(PG_FUNCTION_ARGS)
 	LWLockRelease(LogicalRepWorkerLock);
 
 	return (Datum) 0;
+}
+
+void
+AtSuspend_ApplyLauncher(void)
+{
+	SET_ASIDE(on_commit_launcher_wakeup);
 }

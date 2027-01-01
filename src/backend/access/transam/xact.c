@@ -20,6 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "access/autonomous.h"
 #include "access/commit_ts.h"
 #include "access/multixact.h"
 #include "access/parallel.h"
@@ -55,6 +56,7 @@
 #include "storage/aio_subsys.h"
 #include "storage/condition_variable.h"
 #include "storage/fd.h"
+#include "storage/ipc.h"
 #include "storage/lmgr.h"
 #include "storage/md.h"
 #include "storage/predicate.h"
@@ -220,6 +222,8 @@ typedef struct TransactionStateData
 	bool		topXidLogged;	/* for a subxact: is top-level XID logged? */
 	int			workLevel;		/* level that gets the work of this subxact,
 								 * or 0; see SetSubTransactionWorkLevel() */
+	bool		cleanStart;		/* no change before this subxact?  Only set in
+								 * an autonomous transaction. */
 	struct TransactionStateData *parent;	/* back link to parent */
 } TransactionStateData;
 
@@ -269,6 +273,7 @@ static TransactionState CurrentTransactionState = &TopTransactionStateData;
  * to a whole transaction, so we do not keep them in the state stack.
  */
 static SubTransactionId currentSubTransactionId;
+static SubTransactionId topSubTransactionId = TopSubTransactionId;
 static CommandId currentCommandId;
 static bool currentCommandIdUsed;
 
@@ -296,6 +301,9 @@ static char *prepareGID;
  * Some commands want to force synchronous commit.
  */
 static bool forceSyncCommit = false;
+
+/* See xact.h */
+LocalTransactionId MyLocalTransactionId = InvalidLocalTransactionId;
 
 /* Flag for logging statements in a transaction. */
 bool		xact_is_sampled = false;
@@ -618,9 +626,9 @@ GetStableLatestTransactionId(void)
 	static LocalTransactionId lxid = InvalidLocalTransactionId;
 	static TransactionId stablexid = InvalidTransactionId;
 
-	if (lxid != MyProc->vxid.lxid)
+	if (lxid != MyLocalTransactionId)
 	{
-		lxid = MyProc->vxid.lxid;
+		lxid = MyLocalTransactionId;
 		stablexid = GetTopTransactionIdIfAny();
 		if (!TransactionIdIsValid(stablexid))
 			stablexid = ReadNextTransactionId();
@@ -819,6 +827,26 @@ GetCurrentSubTransactionId(void)
 	TransactionState s = CurrentTransactionState;
 
 	return s->subTransactionId;
+}
+
+/*
+ * The ID of the top-level transaction.  This is TopSubTransactionId, except in
+ * an autonomous transaction: its IDs are higher than those of the transaction
+ * that waits for it.
+ */
+SubTransactionId
+GetTopSubTransactionId(void)
+{
+	return topSubTransactionId;
+}
+
+/*
+ * Does this ID belong to a transaction that waits for this autonomous one?
+ */
+bool
+SubTransactionIsSuspended(SubTransactionId subid)
+{
+	return subid != InvalidSubTransactionId && subid < topSubTransactionId;
 }
 
 /*
@@ -2227,7 +2255,7 @@ StartTransaction(void)
 	 * note: prevXactReadOnly is not used at the outermost level
 	 */
 	s->nestingLevel = 1;
-	s->gucNestLevel = 1;
+	s->gucNestLevel = InAutonomousTransaction() ? GetGUCNestLevel() + 1 : 1;
 	s->childXids = NULL;
 	s->nChildXids = 0;
 	s->maxChildXids = 0;
@@ -2239,7 +2267,7 @@ StartTransaction(void)
 	GetUserIdAndSecContext(&s->prevUser, &s->prevSecContext);
 
 	/* SecurityRestrictionContext should never be set outside a transaction */
-	Assert(s->prevSecContext == 0);
+	Assert(s->prevSecContext == 0 || InAutonomousTransaction());
 
 	/*
 	 * Make sure we've reset xact state variables
@@ -2267,8 +2295,8 @@ StartTransaction(void)
 	/*
 	 * reinitialize within-transaction counters
 	 */
-	s->subTransactionId = TopSubTransactionId;
-	currentSubTransactionId = TopSubTransactionId;
+	s->subTransactionId = topSubTransactionId;
+	currentSubTransactionId = topSubTransactionId;
 	currentCommandId = FirstCommandId;
 	currentCommandIdUsed = false;
 
@@ -2290,11 +2318,22 @@ StartTransaction(void)
 	 */
 	vxid.procNumber = MyProcNumber;
 	vxid.localTransactionId = GetNextLocalTransactionId();
+	MyLocalTransactionId = vxid.localTransactionId;
 
 	/*
-	 * Lock the virtual transaction id before we announce it in the proc array
+	 * While a transaction waits for this one, others can still wait for it by
+	 * its virtual transaction ID.  So that one stays in the proc array.
 	 */
-	VirtualXactLockTableInsert(vxid);
+	if (InAutonomousTransaction())
+		vxid.localTransactionId = MyProc->vxid.lxid;
+	else
+	{
+		/*
+		 * Lock the virtual transaction id before we announce it in the proc
+		 * array
+		 */
+		VirtualXactLockTableInsert(vxid);
+	}
 
 	/*
 	 * Advertise it in the proc array.  We assume assignment of
@@ -2317,21 +2356,25 @@ StartTransaction(void)
 	 */
 	if (!IsParallelWorker())
 	{
-		if (!SPI_inside_nonatomic_context())
+		if (!SPI_inside_nonatomic_context() && !InAutonomousTransaction())
 			xactStartTimestamp = stmtStartTimestamp;
 		else
 			xactStartTimestamp = GetCurrentTimestamp();
 	}
 	else
 		Assert(xactStartTimestamp != 0);
-	pgstat_report_xact_timestamp(xactStartTimestamp);
+	if (!InAutonomousTransaction())
+		pgstat_report_xact_timestamp(xactStartTimestamp);
 	/* Mark xactStopTimestamp as unset. */
 	xactStopTimestamp = 0;
 
 	/*
 	 * initialize other subsystems for new transaction
 	 */
-	AtStart_GUC();
+	if (InAutonomousTransaction())
+		(void) NewGUCNestLevel();
+	else
+		AtStart_GUC();
 	AtStart_Cache();
 	AfterTriggerBeginXact();
 
@@ -2342,7 +2385,7 @@ StartTransaction(void)
 	s->state = TRANS_INPROGRESS;
 
 	/* Schedule transaction timeout */
-	if (TransactionTimeout > 0)
+	if (TransactionTimeout > 0 && !InAutonomousTransaction())
 		enable_timeout_after(TRANSACTION_TIMEOUT, TransactionTimeout);
 
 	ShowTransactionState("StartTransaction");
@@ -2471,6 +2514,9 @@ CommitTransaction(void)
 	if (!is_parallel_worker)
 		PreCommit_CheckForSerializationFailure();
 
+	if (InAutonomousTransaction())
+		PreCommit_AutonomousGUC(s->gucNestLevel);
+
 	/* Prevent cancel/die interrupt while cleaning up */
 	HOLD_INTERRUPTS();
 
@@ -2486,7 +2532,7 @@ CommitTransaction(void)
 	s->parallelChildXact = false;	/* should be false already */
 
 	/* Disable transaction timeout */
-	if (TransactionTimeout > 0)
+	if (TransactionTimeout > 0 && !InAutonomousTransaction())
 		disable_timeout(TRANSACTION_TIMEOUT, false);
 
 	if (!is_parallel_worker)
@@ -2548,7 +2594,8 @@ CommitTransaction(void)
 	AtEOXact_Aio(true);
 
 	/* Check we've released all buffer pins */
-	AtEOXact_Buffers(true);
+	if (!InAutonomousTransaction())
+		AtEOXact_Buffers(true);
 
 	/* Clean up the relation cache */
 	AtEOXact_RelationCache(true);
@@ -2596,12 +2643,13 @@ CommitTransaction(void)
 	 * Everything after this should be purely internal-to-this-backend
 	 * cleanup.
 	 */
-	AtEOXact_GUC(true, 1);
+	AtEOXact_GUC(true, s->gucNestLevel);
 	AtEOXact_SPI(true);
 	AtEOXact_Enum();
 	AtEOXact_on_commit_actions(true);
 	AtEOXact_Namespace(true, is_parallel_worker);
-	AtEOXact_SMgr();
+	if (!InAutonomousTransaction())
+		AtEOXact_SMgr();
 	AtEOXact_Files(true);
 	AtEOXact_ComboCid();
 	AtEOXact_HashTables(true);
@@ -2611,7 +2659,8 @@ CommitTransaction(void)
 	AtEOXact_ApplyLauncher(true);
 	AtEOXact_LogicalRepWorkers(true);
 	AtEOXact_LogicalCtl();
-	pgstat_report_xact_timestamp(0);
+	if (!InAutonomousTransaction())
+		pgstat_report_xact_timestamp(0);
 
 	ResourceOwnerDelete(TopTransactionResourceOwner);
 	s->curTransactionOwner = NULL;
@@ -2956,7 +3005,7 @@ AbortTransaction(void)
 	HOLD_INTERRUPTS();
 
 	/* Disable transaction timeout */
-	if (TransactionTimeout > 0)
+	if (TransactionTimeout > 0 && !InAutonomousTransaction())
 		disable_timeout(TRANSACTION_TIMEOUT, false);
 
 	/* Make sure we have a valid memory context and resource owner */
@@ -3113,7 +3162,8 @@ AbortTransaction(void)
 							 RESOURCE_RELEASE_BEFORE_LOCKS,
 							 false, true);
 		AtEOXact_Aio(false);
-		AtEOXact_Buffers(false);
+		if (!InAutonomousTransaction())
+			AtEOXact_Buffers(false);
 		AtEOXact_RelationCache(false);
 		AtEOXact_TypeCache();
 		AtEOXact_Inval(false);
@@ -3126,12 +3176,13 @@ AbortTransaction(void)
 							 false, true);
 		smgrDoPendingDeletes(false);
 
-		AtEOXact_GUC(false, 1);
+		AtEOXact_GUC(false, s->gucNestLevel);
 		AtEOXact_SPI(false);
 		AtEOXact_Enum();
 		AtEOXact_on_commit_actions(false);
 		AtEOXact_Namespace(false, is_parallel_worker);
-		AtEOXact_SMgr();
+		if (!InAutonomousTransaction())
+			AtEOXact_SMgr();
 		AtEOXact_Files(false);
 		AtEOXact_ComboCid();
 		AtEOXact_HashTables(false);
@@ -3140,7 +3191,8 @@ AbortTransaction(void)
 		AtEOXact_ApplyLauncher(false);
 		AtEOXact_LogicalRepWorkers(false);
 		AtEOXact_LogicalCtl();
-		pgstat_report_xact_timestamp(0);
+		if (!InAutonomousTransaction())
+			pgstat_report_xact_timestamp(0);
 	}
 
 	/*
@@ -5133,6 +5185,10 @@ AbortOutOfAnyTransaction(void)
 	 * long-term memory leaks.)
 	 */
 	MemoryContextSwitchTo(TopMemoryContext);
+
+	/* At the end of the session, the suspended transactions are over, too. */
+	if (InAutonomousTransaction() && proc_exit_inprogress)
+		AbortSuspendedTransactions();
 }
 
 /*
@@ -5255,6 +5311,7 @@ StartSubTransaction(void)
 	AfterTriggerBeginSubXact();
 
 	s->state = TRANS_INPROGRESS;
+	s->cleanStart = InAutonomousTransaction() && !AutonomousTransactionHasChanges();
 
 	/*
 	 * Call start-of-subxact callbacks
@@ -5699,6 +5756,8 @@ AbortSubTransaction(void)
 			 TransStateAsString(s->state));
 
 	s->state = TRANS_ABORT;
+	if (s->cleanStart)
+		AutonomousTransactionIsClean();
 
 	/*
 	 * Reset user ID which might have been changed transiently.  (See notes in
@@ -6860,4 +6919,63 @@ xact_redo(XLogReaderState *record)
 	}
 	else
 		elog(PANIC, "xact_redo: unknown op code %u", info);
+}
+
+void
+CallXactCallbacksForSuspend(void)
+{
+	CallXactCallbacks(XACT_EVENT_SUSPEND);
+}
+
+void
+AtSuspend_Xact(void)
+{
+	SubTransactionId nextSubid = currentSubTransactionId + 1;
+
+	if (nextSubid == InvalidSubTransactionId)
+		ereport(ERROR,
+				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				 errmsg("cannot have more than 2^32-1 subtransactions in a transaction")));
+
+	SET_ASIDE(TopTransactionStateData);
+	SET_ASIDE(CurrentTransactionState);
+	CurrentTransactionState = &TopTransactionStateData;
+	SET_ASIDE(XactTopFullTransactionId);
+
+	/* What the COMMIT of this transaction will have to flush */
+	SET_ASIDE(XactLastRecEnd);
+
+	/*
+	 * If a trigger in an apply worker has called this, the COMMIT must not
+	 * count as the one of the remote transaction.
+	 */
+	SET_ASIDE(replorigin_xact_state.origin_lsn);
+	SET_ASIDE(replorigin_xact_state.origin_timestamp);
+	SET_ASIDE(currentSubTransactionId);
+	SET_ASIDE(topSubTransactionId);
+	topSubTransactionId = nextSubid;
+	SET_ASIDE(currentCommandId);
+	SET_ASIDE(currentCommandIdUsed);
+	SET_ASIDE(nUnreportedXids);
+	SET_ASIDE(unreportedXids);
+	SET_ASIDE(xactStartTimestamp);
+	SET_ASIDE(xactStopTimestamp);
+	SET_ASIDE(prepareGID);
+	SET_ASIDE(forceSyncCommit);
+	SET_ASIDE(xact_is_sampled);
+	SET_ASIDE(MyLocalTransactionId);
+	SET_ASIDE(MyXactFlags);
+	SET_ASIDE(XactIsoLevel);
+	SET_ASIDE(XactReadOnly);
+	SET_ASIDE(XactDeferrable);
+	SET_ASIDE(keepingSubTransactionWork);
+}
+
+/*
+ * Has the current command got its ID to change or lock something with it?
+ */
+bool
+CommandIdWasUsed(void)
+{
+	return currentCommandIdUsed;
 }

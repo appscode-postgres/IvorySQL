@@ -16,6 +16,7 @@
 #include <poll.h>
 #endif
 
+#include "access/autonomous.h"
 #include "access/htup_details.h"
 #include "access/xact.h"
 #include "catalog/pg_user_mapping.h"
@@ -899,6 +900,15 @@ begin_remote_xact(ConnCacheEntry *entry)
 	int			curlevel = GetCurrentTransactionNestLevel();
 
 	/*
+	 * The connection can have a remote transaction that belongs to the local
+	 * transaction that waits for this one.
+	 */
+	if (InAutonomousTransaction())
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot use foreign tables in an autonomous transaction")));
+
+	/*
 	 * If the current local (sub)transaction is read-only, set the topmost
 	 * read-only local transaction's nesting level if we haven't yet.
 	 *
@@ -1177,6 +1187,14 @@ pgfdw_xact_callback(XactEvent event, void *arg)
 	List	   *pending_entries = NIL;
 	List	   *cancel_requested = NIL;
 
+	/* begin_remote_xact() refuses to work in an autonomous transaction. */
+	if (event == XACT_EVENT_SUSPEND)
+	{
+		SET_ASIDE(xact_got_connection);
+		SET_ASIDE(read_only_level);
+		return;
+	}
+
 	/* Quick exit if no connections were touched in this transaction. */
 	if (!xact_got_connection)
 		return;
@@ -1260,6 +1278,9 @@ pgfdw_xact_callback(XactEvent event, void *arg)
 					ereport(ERROR,
 							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 							 errmsg("cannot PREPARE a transaction that has operated on postgres_fdw foreign tables")));
+					break;
+				case XACT_EVENT_SUSPEND:
+					/* handled above */
 					break;
 				case XACT_EVENT_PARALLEL_COMMIT:
 				case XACT_EVENT_COMMIT:

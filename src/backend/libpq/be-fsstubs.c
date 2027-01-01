@@ -42,6 +42,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "access/autonomous.h"
 #include "access/xact.h"
 #include "catalog/pg_largeobject.h"
 #include "libpq/be-fsstubs.h"
@@ -870,4 +871,13 @@ be_lo_put(PG_FUNCTION_ARGS)
 	inv_close(loDesc);
 
 	PG_RETURN_VOID();
+}
+
+void
+AtSuspend_LargeObject(void)
+{
+	SET_ASIDE(cookies);
+	SET_ASIDE(cookies_size);
+	SET_ASIDE(lo_cleanup_needed);
+	SET_ASIDE(fscxt);
 }

@@ -18,11 +18,13 @@
  */
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/xact.h"
 #include "commands/portalcmds.h"
 #include "funcapi.h"
 #include "miscadmin.h"
 #include "storage/ipc.h"
+#include "tcop/pquery.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
 #include "utils/hsearch.h"
@@ -1438,4 +1440,51 @@ HoldSubXactPortals(SubTransactionId subid, SubTransactionId parentSubid,
 		hash_seq_term(&status);
 		hash_seq_init(&status, PortalHashTable);
 	}
+}
+
+/*
+ * The autonomous transaction has portals of its own.
+ */
+void
+AtSuspend_Portals(void)
+{
+	HASHCTL		ctl;
+	HTAB	   *table;
+
+	/* Do that first, because it can fail. */
+	ctl.keysize = MAX_PORTALNAME_LEN;
+	ctl.entrysize = sizeof(PortalHashEnt);
+	table = hash_create("Portal hash", PORTALS_PER_USER,
+						&ctl, HASH_ELEM | HASH_STRINGS);
+
+	SET_ASIDE(ActivePortal);
+	SET_ASIDE(PortalContext);
+	SET_ASIDE(PortalHashTable);
+	PortalHashTable = table;
+}
+
+/*
+ * SQL runs in a portal, which provides the snapshot after a COMMIT.  In an
+ * autonomous transaction there's none, so make one that is never executed.
+ */
+void
+StartAutonomousPortal(void)
+{
+	Portal		portal = CreatePortal("<autonomous transaction>", false, false);
+
+	portal->visible = false;
+	portal->sourceText = "<autonomous transaction>";
+	portal->cleanup = NULL;
+	portal->status = PORTAL_ACTIVE;
+	ActivePortal = portal;
+	PortalContext = portal->portalContext;
+}
+
+void
+AtResume_Portals(void)
+{
+	if (ActivePortal != NULL)
+		ActivePortal->status = PORTAL_DONE;
+	PortalHashTableDeleteAll();
+	hash_destroy(PortalHashTable);
 }

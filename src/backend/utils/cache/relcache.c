@@ -30,6 +30,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include "access/autonomous.h"
 #include "access/htup_details.h"
 #include "access/multixact.h"
 #include "access/parallel.h"
@@ -1416,7 +1417,7 @@ RelationInitPhysicalAddr(Relation relation)
 	if (IsParallelWorker() && oldnumber != relation->rd_locator.relNumber)
 	{
 		if (RelFileLocatorSkippingWAL(relation->rd_locator))
-			relation->rd_firstRelfilelocatorSubid = TopSubTransactionId;
+			relation->rd_firstRelfilelocatorSubid = GetTopSubTransactionId();
 		else
 			relation->rd_firstRelfilelocatorSubid = InvalidSubTransactionId;
 	}
@@ -3286,6 +3287,17 @@ AtEOXact_RelationCache(bool isCommit)
 		}
 	}
 
+	/* Now we're out of the transaction and can clear the lists */
+	eoxact_list_len = 0;
+	eoxact_list_overflowed = false;
+
+	/*
+	 * A tuple descriptor that was replaced during an autonomous transaction can
+	 * be in use in the one that waits for it.  So keep them all until its end.
+	 */
+	if (InAutonomousTransaction())
+		return;
+
 	if (EOXactTupleDescArrayLen > 0)
 	{
 		Assert(EOXactTupleDescArray != NULL);
@@ -3294,10 +3306,6 @@ AtEOXact_RelationCache(bool isCommit)
 		pfree(EOXactTupleDescArray);
 		EOXactTupleDescArray = NULL;
 	}
-
-	/* Now we're out of the transaction and can clear the lists */
-	eoxact_list_len = 0;
-	eoxact_list_overflowed = false;
 	NextEOXactTupleDescNum = 0;
 	EOXactTupleDescArrayLen = 0;
 }
@@ -3316,6 +3324,17 @@ AtEOXact_cleanup(Relation relation, bool isCommit)
 	bool		clear_relcache = false;
 
 	/*
+	 * If we scan the whole cache at the end of an autonomous transaction, we
+	 * find the relations of the transaction that waits for it, too.  It has
+	 * them locked, so they cannot have been used here.
+	 */
+	if (SubTransactionIsSuspended(relation->rd_createSubid) ||
+		SubTransactionIsSuspended(relation->rd_newRelfilelocatorSubid) ||
+		SubTransactionIsSuspended(relation->rd_firstRelfilelocatorSubid) ||
+		SubTransactionIsSuspended(relation->rd_droppedSubid))
+		return;
+
+	/*
 	 * The relcache entry's ref count should be back to its normal
 	 * not-in-a-transaction state: 0 unless it's nailed in cache.
 	 *
@@ -3330,7 +3349,7 @@ AtEOXact_cleanup(Relation relation, bool isCommit)
 	 * above, which seems a bad idea.)
 	 */
 #ifdef USE_ASSERT_CHECKING
-	if (!IsBootstrapProcessingMode())
+	if (!IsBootstrapProcessingMode() && !InAutonomousTransaction())
 	{
 		int			expected_refcnt;
 
@@ -7066,4 +7085,14 @@ ResOwnerReleaseRelation(Datum res)
 	rel->rd_refcnt -= 1;
 
 	RelationCloseCleanup((Relation) DatumGetPointer(res));
+}
+
+void
+AtSuspend_RelationCache(void)
+{
+	SET_ASIDE(eoxact_list);
+	SET_ASIDE(eoxact_list_len);
+	SET_ASIDE(eoxact_list_overflowed);
+
+	/* EOXactTupleDescArray stays, see AtEOXact_RelationCache(). */
 }
