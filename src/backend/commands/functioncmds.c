@@ -3077,13 +3077,31 @@ IsThereFunctionInNamespace(const char *proname, int pronargs,
 }
 
 /*
+ * A statement of the client can leave savepoints of PL/iSQL, which begin after
+ * the given nesting level.  They were set by routines that could have been
+ * running as another user.
+ */
+static void
+AcceptSavepoints(int nestlevel)
+{
+	Oid			userid;
+	int			sec_context;
+
+	if (GetCurrentTransactionNestLevel() <= nestlevel)
+		return;
+	GetUserIdAndSecContext(&userid, &sec_context);
+	SetSubTransactionUser(nestlevel + 1, userid, sec_context);
+}
+
+/*
  * ExecuteDoStmt
  *		Execute inline procedural-language code
  *
- * See at ExecuteCallStmt() about the atomic argument.
+ * See at ExecuteCallStmt() about the atomic argument.  toplevel says that the
+ * client has sent the statement.
  */
 void
-ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic,
+ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic, bool toplevel,
 			  ParamListInfo params, DestReceiver *dest)
 {
 	InlineCodeBlock *codeblock = makeNode(InlineCodeBlock);
@@ -3095,6 +3113,7 @@ ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic,
 	HeapTuple	languageTuple;
 	Form_pg_language languageStruct;
 	Datum		result;
+	int			nestlevel;
 	OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 
 	/* Process options we got from gram.y */
@@ -3154,6 +3173,7 @@ ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic,
 	codeblock->langOid = languageStruct->oid;
 	codeblock->langIsTrusted = languageStruct->lanpltrusted;
 	codeblock->atomic = atomic;
+	codeblock->toplevel = toplevel;
 	codeblock->do_from_call = stmt->do_from_call;
 
 	if (languageStruct->lanpltrusted)
@@ -3187,6 +3207,7 @@ ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic,
 
 	codeblock->params = params;
 
+	nestlevel = GetCurrentTransactionNestLevel();
 	PG_TRY();
 	{
 		/* execute the inline handler */
@@ -3198,6 +3219,9 @@ ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic,
 		CurrentOraParamScope = save_oraparam_scope;
 	}
 	PG_END_TRY();
+
+	if (toplevel)
+		AcceptSavepoints(nestlevel);
 
 	/* Anonymous block has OUT parameters, its return value will be not NULL */
 	if (result != 0 && dest != NULL && stmt->paramsmode != NIL)
@@ -3267,7 +3291,8 @@ ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic,
  * commits that might occur inside the procedure.
  */
 void
-ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, DestReceiver *dest)
+ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, bool toplevel,
+				DestReceiver *dest)
 {
 	LOCAL_FCINFO(fcinfo, FUNC_MAX_ARGS);
 	ListCell   *lc;
@@ -3277,6 +3302,7 @@ ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, DestReceiver 
 	AclResult	aclresult;
 	FmgrInfo	flinfo;
 	CallContext *callcontext;
+	int			nestlevel;
 	EState	   *estate;
 	ExprContext *econtext;
 	HeapTuple	tp;
@@ -3293,6 +3319,7 @@ ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, DestReceiver 
 	{
 		callcontext = makeNode(CallContext);
 		callcontext->atomic = atomic;
+		callcontext->toplevel = toplevel;
 		callcontext->params = params;
 
 		/*
@@ -3317,6 +3344,7 @@ ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, DestReceiver 
 	/* Prep the context object we'll pass to the procedure */
 	callcontext = makeNode(CallContext);
 	callcontext->atomic = atomic;
+	callcontext->toplevel = toplevel;
 	callcontext->params = params;
 
 	tp = SearchSysCache1(PROCOID, ObjectIdGetDatum(fexpr->funcid));
@@ -3423,8 +3451,11 @@ SKIP_PG_PROC_CHECK:
 
 	/* Here we actually call the procedure */
 	pgstat_init_function_usage(fcinfo, &fcusage);
+	nestlevel = GetCurrentTransactionNestLevel();
 	retval = FunctionCallInvoke(fcinfo);
 	pgstat_end_function_usage(&fcusage, true);
+	if (toplevel)
+		AcceptSavepoints(nestlevel);
 
 	/* Handle the procedure's outputs */
 	if (fexpr->funcresulttype == VOIDOID)

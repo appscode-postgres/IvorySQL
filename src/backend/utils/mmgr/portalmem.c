@@ -1518,6 +1518,67 @@ HoldSubXactPortals(SubTransactionId subid, SubTransactionId parentSubid,
 }
 
 /*
+ * Close the cursors that HoldSubXactPortals() could not keep, for a
+ * subtransaction that is not really aborted, see UndoSubTransactionWork().
+ */
+void
+DropSubXactPortals(SubTransactionId subid)
+{
+	HASH_SEQ_STATUS status;
+	PortalHashEnt *hentry;
+
+	hash_seq_init(&status, PortalHashTable);
+
+	while ((hentry = (PortalHashEnt *) hash_seq_search(&status)) != NULL)
+	{
+		Portal		portal = hentry->portal;
+
+		if (portal->createSubid < subid || portal->status != PORTAL_READY)
+			continue;
+
+		Assert(!portal->portalPinned);
+		PortalDrop(portal, false);
+
+		/* Restart the iteration, as above */
+		hash_seq_term(&status);
+		hash_seq_init(&status, PortalHashTable);
+	}
+}
+
+/*
+ * The same for the portals that were in use when an error happened, for a
+ * subtransaction that is not aborted although code in it has failed.  These are
+ * the ones of loops, which are pinned, and those that were running.
+ */
+void
+DropAbandonedPortals(SubTransactionId subid)
+{
+	HASH_SEQ_STATUS status;
+	PortalHashEnt *hentry;
+
+	hash_seq_init(&status, PortalHashTable);
+
+	while ((hentry = (PortalHashEnt *) hash_seq_search(&status)) != NULL)
+	{
+		Portal		portal = hentry->portal;
+
+		if (portal->createSubid != subid ||
+			(portal->status == PORTAL_READY && !portal->portalPinned))
+			continue;
+
+		/* As in AtSubCleanup_Portals() */
+		portal->portalPinned = false;
+		if (portal->status == PORTAL_ACTIVE)
+			MarkPortalFailed(portal);
+		PortalDrop(portal, false);
+
+		/* Restart the iteration, as above */
+		hash_seq_term(&status);
+		hash_seq_init(&status, PortalHashTable);
+	}
+}
+
+/*
  * The autonomous transaction has portals of its own.
  */
 void

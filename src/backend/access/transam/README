@@ -271,6 +271,26 @@ does not go back.  Snapshots that were taken before don't change either.
 (topXidLogged), so this starts again for the next XID.  Standbys get the XIDs
 in xl_xact_assignment records, and don't know about nesting.
 
+UndoSubTransactionWork() is the opposite: a routine rolls back to a savepoint
+that was set before it was called.  Its callers are in the subtransactions after
+that savepoint, so these can't end.  What they have done since is undone as in
+an abort, innermost level first, and they go on like above.  Their XIDs are
+marked as aborted, and the next change gets a new one.  Since no level has an XID
+any more, the new ones are assigned from the outside in, and a parent is older
+than its children, as always.  What belongs to the code that is running stays:
+snapshots, portals, SPI connections, resource owners, and with them the locks on
+tables.  Settings stay as well, as in Oracle, where ROLLBACK does not undo ALTER
+SESSION.
+
+Callbacks get SUBXACT_EVENT_ABORT_SUB and SUBXACT_EVENT_START_SUB with the same
+SubTransactionId.  Unlike in an abort, the resource owner has not been released
+before, and the transaction can go on with what was opened under it.
+SubTransactionGoesOn() tells them which case it is.
+
+ReuseSubTransactions() hands over the work of some levels, and then makes them
+empty levels of the base again.  PL/iSQL uses it to move a savepoint without
+adding a level each time.
+
 Each statement with a change needs its own XID in such a block.  If there are
 more than PGPROC_MAX_CACHED_SUBXIDS in a transaction, then other backends have
 to look into pg_subtrans, as with many savepoints.

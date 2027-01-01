@@ -56,7 +56,7 @@ END;
 /
 CALL nr_tx();
 SELECT a FROM nr ORDER BY a;
--- a savepoint ends with the routine
+-- a savepoint stays after the routine
 CREATE PROCEDURE nr_sub IS BEGIN EXECUTE IMMEDIATE 'SAVEPOINT s'; INSERT INTO nr VALUES (20); END;
 /
 CREATE PROCEDURE nr_fail IS BEGIN EXECUTE IMMEDIATE 'SAVEPOINT s'; INSERT INTO nr VALUES (21); RAISE division_by_zero; END;

@@ -27,7 +27,7 @@ INSERT INTO htest1_1 SELECT * FROM htest0;
 SELECT a, b FROM htest1_1;
 DROP TABLE htest1_1;
 
-SELECT attrelid::regclass, attname, attisinvisible FROM pg_attribute WHERE attisinvisible;
+SELECT attrelid::regclass, attname, attisinvisible FROM pg_attribute WHERE attisinvisible ORDER BY attrelid::regclass::text, attnum;
 
 \d+ htest1
 

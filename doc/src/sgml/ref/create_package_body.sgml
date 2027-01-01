@@ -215,17 +215,39 @@ CURSOR <replaceable>name</replaceable> ( <replaceable>parameter</replaceable> <r
 SAVEPOINT <replaceable>savepoint_name</replaceable>;
 ROLLBACK [ WORK ] TO [ SAVEPOINT ] <replaceable>savepoint_name</replaceable>;
 </synopsis>
-   Setting a savepoint again moves it.  A cursor that was opened after the
-   savepoint stays open, except if its query has <literal>FOR UPDATE</literal>.
+   Setting a savepoint again moves it, also if that was in another routine.  A
+   savepoint stays until the transaction ends.  So the caller can roll back to
+   one that a routine has set, and a routine to one that was set before it was
+   called, by its caller or by the client with an SQL command.  Variables keep
+   their values.  A cursor that was opened after the savepoint stays open, except
+   if its query has <literal>FOR UPDATE</literal>.
    Differences from <productname>Oracle</productname> are:
    <itemizedlist>
     <listitem>
      <para>
-      A routine can only roll back to the savepoints that it has set itself
-      in the same call.  They end with the call, and with the block if they
-      were set in one that has exception handlers.  If a routine sets a
-      savepoint with the same name as an earlier one of its caller or of the
-      session, the earlier one can no longer be used.
+      When the client runs a block or <command>CALL</command>, the savepoints
+      set there stay only in a transaction block, which begins with
+      <command>BEGIN</command>.  A client, or a program between it and the
+      server, that sets a savepoint of its own before each statement and
+      releases it afterwards, also ends those that the statement has set.  If
+      the statement fails, the transaction must be rolled back to a savepoint
+      from before it.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      The savepoints of a routine end with the routine if an SQL statement has
+      called it, if it has a <literal>SET</literal> clause, or if it is a block
+      that <literal>EXECUTE IMMEDIATE</literal> runs.  Such a block, and a
+      function that an SQL statement calls, can only roll back to savepoints
+      they have set.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      If a routine rolls back to a savepoint that was set before it was called,
+      locks on tables that were taken since stay until the transaction ends.
+      Rows that were changed or locked since are free for other sessions.
      </para>
     </listitem>
     <listitem>
@@ -237,10 +259,11 @@ ROLLBACK [ WORK ] TO [ SAVEPOINT ] <replaceable>savepoint_name</replaceable>;
     </listitem>
     <listitem>
      <para>
-      A loop that changes rows and sets several savepoints in turn needs more
-      resources with each iteration until the routine ends or commits, and may
-      fail with an <quote>out of shared memory</quote> error after some
-      thousands.  This does not happen with one savepoint.
+      A loop that changes rows and sets several savepoints in turn, itself or in
+      a routine that it calls, needs more resources with each iteration until
+      the transaction ends, and may fail with an <quote>out of shared
+      memory</quote> error after some thousands.  This does not happen with one
+      savepoint.
      </para>
     </listitem>
    </itemizedlist>

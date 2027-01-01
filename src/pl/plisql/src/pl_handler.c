@@ -1103,6 +1103,7 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 
 	MemSet(&flinfo, 0, sizeof(flinfo));
 	fake_fcinfo->flinfo = &flinfo;
+	fake_fcinfo->context = (Node *) codeblock;
 	flinfo.fn_oid = InvalidOid;
 	flinfo.fn_mcxt = CurrentMemoryContext;
 

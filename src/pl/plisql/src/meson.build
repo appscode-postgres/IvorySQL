@@ -102,6 +102,7 @@ tests += {
       'plisql_simple',
       'plisql_transaction',
       'plisql_savepoint',
+      'plisql_savepoint_outer',
       'plisql_trap',
       'plisql_trigger',
       'plisql_varprops',

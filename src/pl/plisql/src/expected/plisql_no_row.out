@@ -82,7 +82,7 @@ SELECT a FROM nr ORDER BY a;
  13
 (5 rows)
 
--- a savepoint ends with the routine
+-- a savepoint stays after the routine
 CREATE PROCEDURE nr_sub IS BEGIN EXECUTE IMMEDIATE 'SAVEPOINT s'; INSERT INTO nr VALUES (20); END;
 /
 CREATE PROCEDURE nr_fail IS BEGIN EXECUTE IMMEDIATE 'SAVEPOINT s'; INSERT INTO nr VALUES (21); RAISE division_by_zero; END;
@@ -94,13 +94,11 @@ BEGIN
 END;
 /
 NOTICE:  failed
-NOTICE:  savepoint "s" does not exist
 SELECT a FROM nr WHERE a >= 20;
  a  
 ----
  20
- 21
-(2 rows)
+(1 row)
 
 -- errors
 CREATE FUNCTION nr_f RETURN int IS BEGIN EXECUTE IMMEDIATE 'COMMIT'; RETURN 1; END;

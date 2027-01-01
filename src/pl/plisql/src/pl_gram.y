@@ -3424,7 +3424,6 @@ stmt_dynexecute : K_EXECUTE
 						new = palloc0_object(PLiSQL_stmt_dynexecute);
 						new->cmd_type = PLISQL_STMT_DYNEXECUTE;
 						/* the text can be that of a SAVEPOINT */
-						plisql_curr_compile->has_savepoints = true;
 						new->lineno = plisql_location_to_lineno(@1, yyscanner);
 						new->stmtid = ++plisql_curr_compile->nstatements;
 						new->query = expr;
@@ -4644,7 +4643,6 @@ make_savepoint_stmt(PLiSQL_stmt_type cmd_type, char *name, int location,
 	new->name = name;
 
 	/* See exec_toplevel_block() */
-	plisql_curr_compile->has_savepoints = true;
 
 	return (PLiSQL_stmt *) new;
 }

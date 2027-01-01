@@ -271,6 +271,8 @@ extern bool ThereAreNoReadyPortals(void);
 extern void HoldPinnedPortals(void);
 extern void HoldSubXactPortals(SubTransactionId subid,
 							   SubTransactionId parentSubid, int parentLevel);
+extern void DropSubXactPortals(SubTransactionId subid);
+extern void DropAbandonedPortals(SubTransactionId subid);
 extern void ForgetPortalSnapshots(void);
 
 #endif							/* PORTAL_H */

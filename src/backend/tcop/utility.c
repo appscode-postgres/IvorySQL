@@ -738,7 +738,7 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 			break;
 
 		case T_DoStmt:
-			ExecuteDoStmt(pstate, (DoStmt *) parsetree, isAtomicContext, params, dest);
+			ExecuteDoStmt(pstate, (DoStmt *) parsetree, isAtomicContext, isTopLevel, params, dest);
 			break;
 
 		case T_CreateTableSpaceStmt:
@@ -882,7 +882,7 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 			break;
 
 		case T_CallStmt:
-			ExecuteCallStmt(castNode(CallStmt, parsetree), params, isAtomicContext, dest);
+			ExecuteCallStmt(castNode(CallStmt, parsetree), params, isAtomicContext, isTopLevel, dest);
 			break;
 
 		case T_VacuumStmt:
