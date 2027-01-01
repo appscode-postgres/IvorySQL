@@ -114,6 +114,7 @@
 
 #include <limits.h>
 
+#include "access/autonomous.h"
 #include "access/htup_details.h"
 #include "access/xact.h"
 #include "access/xloginsert.h"
@@ -1963,4 +1964,37 @@ LogLogicalInvalidations(void)
 													 n * sizeof(SharedInvalidationMessage)));
 		XLogInsert(RM_XACT_ID, XLOG_XACT_INVALIDATIONS);
 	}
+}
+
+/*
+ * Forget the entries of the caches that depend on the catalog changes of the
+ * current transaction, which an autonomous transaction can't see.  When this
+ * transaction goes on, the caches have what the other one saw instead, so that
+ * the same is needed again.
+ */
+static void
+forget_uncommitted(void)
+{
+	for (TransInvalidationInfo *info = transInvalInfo; info != NULL;
+		 info = info->parent)
+		ProcessInvalidationMessages(&info->PriorCmdInvalidMsgs,
+									LocalExecuteInvalidationMessage);
+}
+
+/* This must come last, so that nothing reads the catalogs in between. */
+void
+AtSuspend_Inval(void)
+{
+	Assert(!IsTransactionState());
+	forget_uncommitted();
+
+	SET_ASIDE(transInvalInfo);
+	SET_ASIDE(inplaceInvalInfo);
+	SET_ASIDE(InvalMessageArrays);
+}
+
+void
+AtResume_Inval(void)
+{
+	forget_uncommitted();
 }

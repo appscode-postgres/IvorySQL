@@ -14,6 +14,7 @@
 
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/brin.h"
 #include "access/gin.h"
 #include "access/nbtree.h"
@@ -1692,4 +1693,12 @@ LookupParallelWorkerFunction(const char *libraryname, const char *funcname)
 	/* Otherwise load from external library. */
 	return (parallel_worker_main_type)
 		load_external_function(libraryname, funcname, true, NULL);
+}
+
+void
+AtSuspend_Parallel(void)
+{
+	/* BeginAutonomousTransaction() doesn't allow parallel mode. */
+	SET_ASIDE(pcxt_list);
+	dlist_init(&pcxt_list);
 }

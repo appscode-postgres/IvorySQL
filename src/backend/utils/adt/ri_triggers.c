@@ -24,6 +24,7 @@
 
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/genam.h"
 #include "access/htup_details.h"
 #include "access/skey.h"
@@ -253,6 +254,9 @@ static SPIPlanPtr *ri_executing_plans = NULL;
 static int	ri_executing_depth = 0;
 static int	ri_executing_maxdepth = 0;
 static List *ri_plan_dead_list = NIL;
+
+/* The part of the stack that belongs to suspended transactions */
+static int	ri_suspended_depth = 0;
 
 /*
  * Local function prototypes
@@ -4207,7 +4211,8 @@ RI_FKey_trigger_type(Oid tgfoid)
 void
 AtEOXact_RI(bool isCommit)
 {
-	while (ri_fpmeta_dead_list != NULL)
+	/* The caller of an autonomous transaction can be in an RI check. */
+	while (ri_fpmeta_dead_list != NULL && !InAutonomousTransaction())
 	{
 		FastPathMeta *dead = ri_fpmeta_dead_list;
 
@@ -4221,8 +4226,16 @@ AtEOXact_RI(bool isCommit)
 	 * the query returns or throws.  On abort it may not be, because a FATAL
 	 * error skips those pops.
 	 */
-	Assert(ri_executing_depth == 0 || !isCommit);
-	ri_executing_depth = 0;
+	Assert(ri_executing_depth == ri_suspended_depth || !isCommit);
+	ri_executing_depth = ri_suspended_depth;
 	if (ri_plan_dead_list != NIL)
 		ri_FreeDeadPlans();
+}
+
+void
+AtSuspend_RI(void)
+{
+	/* The plans stay on the stack, so that nobody frees them. */
+	SET_ASIDE(ri_suspended_depth);
+	ri_suspended_depth = ri_executing_depth;
 }

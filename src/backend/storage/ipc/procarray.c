@@ -383,9 +383,23 @@ static void ProcArrayGroupClearXid(PGPROC *proc, TransactionId latestXid);
 static void MaintainLatestCompletedXid(TransactionId latestXid);
 static void MaintainLatestCompletedXidRecovery(TransactionId latestXid);
 
+static inline bool SnapshotsNeedTempHorizon(void);
 static inline FullTransactionId FullXidRelativeTo(FullTransactionId rel,
 												  TransactionId xid);
 static void GlobalVisUpdateApply(ComputeXidHorizonsResult *horizons);
+
+/*
+ * Can there be a snapshot that doesn't see the last changes of this session?
+ * Normally there can't, and temporary tables are cleaned up more eagerly.  But
+ * an autonomous transaction commits changes that the snapshots of the other one
+ * don't see.
+ */
+static inline bool
+SnapshotsNeedTempHorizon(void)
+{
+	return MyProc->hasSuspendedXact ||
+		(MyXactFlags & XACT_FLAGS_HADAUTONOMOUSXACT) != 0;
+}
 
 /*
  * Register the shared PGPROC array during postmaster startup.
@@ -393,7 +407,8 @@ static void GlobalVisUpdateApply(ComputeXidHorizonsResult *horizons);
 static void
 ProcArrayShmemRequest(void *arg)
 {
-#define PROCARRAY_MAXPROCS	(MaxBackends + max_prepared_xacts)
+#define PROCARRAY_MAXPROCS \
+	(MaxBackends + max_prepared_xacts + NUM_SUSPENDED_XACT_PROCS)
 
 	/*
 	 * During Hot Standby processing we have a data structure called
@@ -697,8 +712,9 @@ ProcArrayEndTransaction(PGPROC *proc, TransactionId latestXid)
 		Assert(proc->subxidStatus.count == 0);
 		Assert(!proc->subxidStatus.overflowed);
 
-		proc->vxid.lxid = InvalidLocalTransactionId;
-		proc->xmin = InvalidTransactionId;
+		if (!proc->hasSuspendedXact)
+			proc->vxid.lxid = InvalidLocalTransactionId;
+		proc->xmin = proc->suspendedXmin;
 
 		/* be sure this is cleared in abort */
 		proc->delayChkptFlags = 0;
@@ -737,8 +753,9 @@ ProcArrayEndTransactionInternal(PGPROC *proc, TransactionId latestXid)
 
 	ProcGlobal->xids[pgxactoff] = InvalidTransactionId;
 	proc->xid = InvalidTransactionId;
-	proc->vxid.lxid = InvalidLocalTransactionId;
-	proc->xmin = InvalidTransactionId;
+	if (!proc->hasSuspendedXact)
+		proc->vxid.lxid = InvalidLocalTransactionId;
+	proc->xmin = proc->suspendedXmin;
 
 	/* be sure this is cleared in abort */
 	proc->delayChkptFlags = 0;
@@ -767,6 +784,71 @@ ProcArrayEndTransactionInternal(PGPROC *proc, TransactionId latestXid)
 
 	/* Same with xactCompletionCount  */
 	TransamVariables->xactCompletionCount++;
+}
+
+/*
+ * Move the XID and the subtransactions from one PGPROC to another.  For others,
+ * the transaction just keeps running.
+ */
+static void
+move_xids(PGPROC *from, PGPROC *to)
+{
+	int			fromoff;
+	int			tooff;
+
+	LWLockAcquire(ProcArrayLock, LW_EXCLUSIVE);
+	fromoff = from->pgxactoff;
+	tooff = to->pgxactoff;
+	Assert(!TransactionIdIsValid(to->xid) && to->subxidStatus.count == 0);
+
+	memcpy(&to->subxids, &from->subxids,
+		   from->subxidStatus.count * sizeof(TransactionId));
+	to->subxidStatus = from->subxidStatus;
+	ProcGlobal->subxidStates[tooff] = from->subxidStatus;
+	to->xid = from->xid;
+	ProcGlobal->xids[tooff] = from->xid;
+
+	from->xid = InvalidTransactionId;
+	ProcGlobal->xids[fromoff] = InvalidTransactionId;
+	from->subxidStatus.count = 0;
+	from->subxidStatus.overflowed = false;
+	ProcGlobal->subxidStates[fromoff] = from->subxidStatus;
+	LWLockRelease(ProcArrayLock);
+}
+
+/*
+ * ProcArraySuspendTransaction, ProcArrayResumeTransaction
+ *
+ * MyProc gets free for an autonomous transaction, and is used by the suspended
+ * transaction again after that.  "proc" is NULL if that one has no XID.
+ */
+void
+ProcArraySuspendTransaction(PGPROC *proc)
+{
+	MyProc->hasSuspendedXact = true;
+	MyProc->suspendedXmin = MyProc->xmin;
+	if (proc != NULL)
+	{
+		proc->databaseId = MyProc->databaseId;
+		proc->roleId = MyProc->roleId;
+		move_xids(MyProc, proc);
+	}
+}
+
+void
+ProcArrayResumeTransaction(PGPROC *proc, TransactionId xmin,
+						   TransactionId outer_xmin, bool nested)
+{
+	Assert(!TransactionIdIsValid(MyProc->xid));
+	if (proc != NULL)
+	{
+		move_xids(proc, MyProc);
+		proc->databaseId = InvalidOid;
+		proc->roleId = InvalidOid;
+	}
+	MyProc->xmin = xmin;
+	MyProc->suspendedXmin = outer_xmin;
+	MyProc->hasSuspendedXact = nested;
 }
 
 /*
@@ -1719,6 +1801,9 @@ ComputeXidHorizons(ComputeXidHorizonsResult *h)
 			h->temp_oldest_nonremovable = MyProc->xid;
 		else
 			h->temp_oldest_nonremovable = initial;
+		if (SnapshotsNeedTempHorizon())
+			h->temp_oldest_nonremovable =
+				TransactionIdOlder(h->temp_oldest_nonremovable, MyProc->xmin);
 	}
 
 	/*
@@ -2412,7 +2497,11 @@ GetSnapshotData(Snapshot snapshot)
 			FullTransactionIdNewer(def_vis_fxid_data,
 								   GlobalVisDataRels.definitely_needed);
 		/* See temp_oldest_nonremovable computation in ComputeXidHorizons() */
-		if (TransactionIdIsNormal(myxid))
+		if (SnapshotsNeedTempHorizon())
+			GlobalVisTempRels.definitely_needed =
+				FullXidRelativeTo(latest_completed,
+								  TransactionIdOlder(xmin, MyProc->xmin));
+		else if (TransactionIdIsNormal(myxid))
 			GlobalVisTempRels.definitely_needed =
 				FullXidRelativeTo(latest_completed, myxid);
 		else
