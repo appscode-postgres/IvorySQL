@@ -62,6 +62,7 @@
 #include "storage/lmgr.h"
 #include "utils/backend_status.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/ora_compatible.h"
@@ -1639,6 +1640,9 @@ multiInsertCondition(ParseState *pstate, MultiInsertBranch *branch,
 /*
  * INSERT INTO object_table VALUES (object): get the values of the columns from
  * the attributes.  Returns the expression itself if it isn't such an object.
+ *
+ * A null object is an error.  The function that checks this is in the value of
+ * the first column only.
  */
 static List *
 expandInsertedObject(ParseState *pstate, Expr *expr, bool many_rows)
@@ -1648,7 +1652,12 @@ expandInsertedObject(ParseState *pstate, Expr *expr, bool many_rows)
 	TupleDesc	tupdesc;
 	List	   *result = NIL;
 
-	if (!OidIsValid(type) || getBaseType(exprType(object)) != type)
+	if (!OidIsValid(type))
+		return list_make1(expr);
+	if (IsA(object, Const) && ((Const *) object)->constisnull &&
+		((Const *) object)->consttype == UNKNOWNOID)
+		object = (Node *) makeNullConst(type, -1, InvalidOid);
+	if (getBaseType(exprType(object)) != type)
 		return list_make1(expr);
 
 	/* A function must only run once, while a constructor is taken apart */
@@ -1691,6 +1700,11 @@ expandInsertedObject(ParseState *pstate, Expr *expr, bool many_rows)
 		}
 		field = makeNode(FieldSelect);
 		field->arg = copyObject((Expr *) object);
+		if (result == NIL)
+			field->arg = (Expr *) makeFuncExpr(F_ORA_ROW_OBJECT, type,
+											   list_make1(field->arg),
+											   InvalidOid, InvalidOid,
+											   COERCE_EXPLICIT_CALL);
 		field->fieldnum = i + 1;
 		field->resulttype = att->atttypid;
 		field->resulttypmod = att->atttypmod;
@@ -3329,9 +3343,9 @@ transformUpdateStmt(ParseState *pstate, UpdateStmt *stmt)
 }
 
 /*
- * UPDATE object_table t SET VALUE(t) = object: assign the attributes to the
+ * UPDATE object_table t SET VALUE(t) = object, or SET t = object: assign the attributes to the
  * columns, like SET (a, b) = (SELECT v.a, v.b FROM (SELECT object AS v)), so that
- * the expression is evaluated once.
+ * the expression is evaluated once.  A null object is an error.
  */
 static List *
 expandObjectTarget(ParseState *pstate, List *origTlist)
@@ -3349,14 +3363,24 @@ expandObjectTarget(ParseState *pstate, List *origTlist)
 		SubLink    *sublink;
 		List	   *columns = NIL;
 
-		if (target->indirection == NIL ||
-			!IsA(linitial(target->indirection), ColumnRef))
+		if (target->indirection == NIL && target->name != NULL &&
+			strcmp(target->name, pstate->p_target_nsitem->p_names->aliasname) == 0 &&
+			OidIsValid(RelationGetForm(rel)->reloftype) &&
+			attnameAttNum(rel, target->name, true) == InvalidAttrNumber)
+		{
+			alias = makeNode(ColumnRef);
+			alias->fields = list_make1(makeString(target->name));
+			alias->location = target->location;
+		}
+		else if (target->indirection != NIL &&
+				 IsA(linitial(target->indirection), ColumnRef))
+			alias = linitial_node(ColumnRef, target->indirection);
+		else
 		{
 			result = lappend(result, target);
 			continue;
 		}
 
-		alias = linitial_node(ColumnRef, target->indirection);
 		if (strcmp(strVal(linitial(alias->fields)),
 				   pstate->p_target_nsitem->p_names->aliasname) != 0 ||
 			!OidIsValid(RelationGetForm(rel)->reloftype))
@@ -3373,7 +3397,9 @@ expandObjectTarget(ParseState *pstate, List *origTlist)
 		inner = makeNode(SelectStmt);
 		inner->targetList = list_make1(makeNode(ResTarget));
 		((ResTarget *) linitial(inner->targetList))->name = pstrdup("value");
-		((ResTarget *) linitial(inner->targetList))->val = (Node *) cast;
+		((ResTarget *) linitial(inner->targetList))->val = (Node *)
+			makeFuncCall(list_make2(makeString("sys"), makeString("ora_row_object")),
+						 list_make1(cast), COERCE_EXPLICIT_CALL, -1);
 		((ResTarget *) linitial(inner->targetList))->location = -1;
 		from = makeNode(RangeSubselect);
 		from->subquery = (Node *) inner;

@@ -485,6 +485,18 @@ null_object_error(void)
 }
 
 /*
+ * INSERT or UPDATE stores an object as a row of an object table.  Return it if
+ * it isn't null.  Its attributes can all be null.
+ */
+Datum
+ora_row_object(PG_FUNCTION_ARGS)
+{
+	if (PG_ARGISNULL(0))
+		null_object_error();
+	PG_RETURN_DATUM(PG_GETARG_DATUM(0));
+}
+
+/*
  * UTL_REF can't read the object, because the reference is null or dangling.
  * Oracle has different errors for that.
  */

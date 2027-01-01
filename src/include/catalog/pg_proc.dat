@@ -12981,6 +12981,10 @@
 { oid => '9714', descr => 'SCOPE of an Oracle object-table REF',
   proname => 'ora_ref_in_scope', pronamespace => 'sys', prorettype => 'bool',
   proargtypes => 'anyelement regclass', prosrc => 'ora_ref_in_scope' },
+{ oid => '9715', descr => 'an object for a row of an object table, which must not be null',
+  proname => 'ora_row_object', pronamespace => 'sys', proisstrict => 'f',
+  provolatile => 's', prorettype => 'anyelement', proargtypes => 'anyelement',
+  prosrc => 'ora_row_object' },
 # the package UTL_REF
 { oid => '9710', descr => 'get the object of an Oracle object-table REF, and lock it if asked to',
   proname => 'ora_ref_select', pronamespace => 'sys',
