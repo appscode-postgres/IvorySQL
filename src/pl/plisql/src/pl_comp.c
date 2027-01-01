@@ -2263,7 +2263,8 @@ plisql_parse_word(char *paramname, char *word1, const char *yytxt, bool lookup,
 {
 	PLiSQL_nsitem *ns;
 
-	wdatum->subfield = NULL;
+	/* only a name that is a variable sets it */
+	memset(wdatum, 0, sizeof(*wdatum));
 
 	/*
 	 * We should not lookup variables in DECLARE sections.  In SQL
@@ -2423,7 +2424,7 @@ plisql_parse_dblword(char *paramname, char *word1, char *word2,
 	List	   *idents;
 	int			nnames;
 
-	wdatum->subfield = NULL;
+	memset(wdatum, 0, sizeof(*wdatum));
 	idents = list_make2(makeString(word1),
 						makeString(word2));
 
@@ -2546,7 +2547,7 @@ plisql_parse_tripword(char *paramname, char *word1, char *word2, char *word3,
 	List	   *idents;
 	int	nnames;
 
-	wdatum->subfield = NULL;
+	memset(wdatum, 0, sizeof(*wdatum));
 	/*
 	 * We should do nothing in DECLARE sections.  In SQL expressions, we need
 	 * to make sure that RECFIELD datums are created when needed, and we need
@@ -2660,14 +2661,15 @@ plisql_parse_tripword(char *paramname, char *word1, char *word2, char *word3,
 						wdatum->quoted = false; /* not used */
 						wdatum->idents = idents;
 						wdatum->nname_used = 3;
-						break;
+						pfree(entry);
+						return true;
 					case PKG_TYPE:
+						/* no datum; emit T_CWORD, as for two words */
 						break;
 					default:
 						break;
 				}
 				pfree(entry);
-				return true;
 			}
 		}
 	}

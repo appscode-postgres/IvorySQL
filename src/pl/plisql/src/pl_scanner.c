@@ -461,6 +461,8 @@ plisql_yylex(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 		is_cursor_definition(yyscanner))
 		tok1 = K_CURSOR_PREFIX;
 
+	Assert(tok1 != T_DATUM || aux1.lval.wdatum.datum != NULL);
+
 	*yylvalp = aux1.lval;
 	*yyllocp = aux1.lloc;
 	yyextra->plisql_yyleng = aux1.leng;
