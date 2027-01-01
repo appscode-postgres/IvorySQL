@@ -200,6 +200,30 @@ SELECT 1 IS DANGLING FROM dual;
 SELECT 1 AS dangling, x.dangling dangling FROM (SELECT 2 AS dangling FROM dual) x;
 DROP VIEW orf_dangling;
 
+-- only references to the objects of one table
+CREATE TABLE orf_others OF orf_person;
+INSERT INTO orf_others VALUES (7, 'other', NULL, NULL);
+CREATE TABLE orf_scope (id int, a REF orf_person SCOPE IS orf_people, b REF orf_person,
+  SCOPE FOR (b) IS public.orf_others);
+INSERT INTO orf_scope SELECT 1, REF(p), REF(o) FROM orf_people p, orf_others o WHERE p.id = 1;
+INSERT INTO orf_scope VALUES (2, NULL, NULL);
+\set VERBOSITY terse
+INSERT INTO orf_scope SELECT 3, REF(o), NULL FROM orf_others o;
+INSERT INTO orf_scope SELECT 3, NULL, REF(p) FROM orf_people p;
+CREATE TABLE orf_wrong (a int SCOPE IS orf_people);
+INSERT INTO orf_wrong VALUES (1);
+CREATE TABLE orf_wrong2 (a REF orf_person SCOPE IS orf_missing);
+\set VERBOSITY default
+SELECT s.id, s.a.name, s.b.name FROM orf_scope s ORDER BY id;
+\d orf_scope
+-- a table that refers to itself
+CREATE TABLE orf_tree OF orf_person (SCOPE FOR (parent) IS orf_tree);
+INSERT INTO orf_tree VALUES (1, 'a', NULL, NULL);
+INSERT INTO orf_tree SELECT 2, 'b', NULL, REF(t) FROM orf_tree t;
+SELECT t.name, t.parent.name AS parent FROM orf_tree t ORDER BY id;
+SELECT 1 AS scope, x.scope scope FROM (SELECT 2 AS scope FROM dual) x;
+DROP TABLE orf_scope, orf_others, orf_wrong, orf_tree;
+
 DROP VIEW orf_view;
 DROP FUNCTION orf_definer;
 DROP FUNCTION orf_invoker;

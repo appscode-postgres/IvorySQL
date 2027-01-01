@@ -2234,6 +2234,13 @@ UPDATE orders o SET o.buyer.home.city = 'Bonn' WHERE o.buyer.name = 'Ann';
   </para>
 
   <para>
+   <literal>SCOPE IS <replaceable>table</replaceable></literal> after a column of
+   a <type>REF</type> type, or <literal>SCOPE FOR (<replaceable>column</replaceable>)
+   IS <replaceable>table</replaceable></literal> in the list of columns, allows
+   only references to the objects of this table.  It is a check constraint.
+  </para>
+
+  <para>
    The package <literal>UTL_REF</literal> reads and changes an object, if a
    PL/iSQL routine has the reference to it but doesn't know the table:
    <literal>SELECT_OBJECT(reference, object)</literal> gets the object into a
