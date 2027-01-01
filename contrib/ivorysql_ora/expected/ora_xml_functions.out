@@ -418,6 +418,7 @@ SELECT updatexml(data, 'soapenv:Envelope/soapenv:Body/web:BBB/typ:EEE/text()',12
 --
 SELECT insertxmlbefore(XMLType('<a>a</a>'),'/a', XMLType('<b>b</b>')) from dual;
 ERROR:  invalid XPath expression
+DETAIL:  Nodes can only be inserted beside another node in an element.
 SELECT insertxmlbefore(XMLType('<a><b>b</b></a>'),'/a/b', XMLType('<c>c</c>')) from dual;
  insertxmlbefore 
 -----------------

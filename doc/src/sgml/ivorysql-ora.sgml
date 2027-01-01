@@ -1636,6 +1636,34 @@ VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
   </itemizedlist>
  </sect2>
 
+ <sect2 id="ivorysql-ora-xml">
+  <title>XML Functions</title>
+
+  <para>
+   <function>EXISTSNODE</function>, <function>EXTRACTVALUE</function>,
+   <function>EXTRACT</function>, <function>UPDATEXML</function>,
+   <function>DELETEXML</function>, <function>APPENDCHILDXML</function>,
+   <function>INSERTXMLBEFORE</function>, <function>INSERTXMLAFTER</function>,
+   <function>INSERTCHILDXML</function>,
+   <function>INSERTCHILDXMLBEFORE</function>,
+   <function>INSERTCHILDXMLAFTER</function> and
+   <function>XMLISVALID</function> parse all their arguments in the same way.
+   Entities that a document declares itself are replaced by their text.
+   References to external entities are not resolved, and an external DTD is not
+   read.
+  </para>
+
+  <para>
+   The <acronym>XPath</acronym> expression must select nodes, so
+   <literal>count(//a)</literal> is an error.  New nodes can be inserted into
+   elements, and beside another node in an element.  All of the new document is
+   inserted, with its comments, but without its
+   <literal>DOCTYPE</literal>.  <function>UPDATEXML</function> replaces an
+   element by a document, and sets the value of an attribute or a text.  With a
+   null value, an element loses its attributes and its content.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-unreached">
   <title>Errors in Expressions That Are Not Reached</title>
 

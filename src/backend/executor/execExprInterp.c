@@ -4806,7 +4806,9 @@ ExecEvalXmlExpr(ExprState *state, ExprEvalStep *op)
 		case IS_UPDATEXML:
 		{
 			Datum	   *argvalue = op->d.xmlexpr.argvalue;
+			bool	   *argnull = op->d.xmlexpr.argnull;
 			List	   *values = NIL;
+			xmltype    *result;
 
 			if (list_length(xexpr->args) < 3)
 				ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
@@ -4814,17 +4816,18 @@ ExecEvalXmlExpr(ExprState *state, ExprEvalStep *op)
 
 			for (int i = 0; i < list_length(xexpr->args); i++)
 			{
-				values = lappend(values, DatumGetPointer(argvalue[i]));
+				values = lappend(values,
+								 argnull[i] ? NULL : DatumGetPointer(argvalue[i]));
 			}
 
-			if (values != NIL)
-			{
-				if (ora_updatexml_hook && compatible_db == ORA_PARSER)
-					*op->resvalue = PointerGetDatum((*ora_updatexml_hook)(values));
-				else
-					*op->resvalue = (Datum) 0;
-				*op->resnull = false;
-			}
+			if (ora_updatexml_hook == NULL)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("UPDATEXML requires the extension \"%s\"",
+								"ivorysql_ora")));
+			result = (*ora_updatexml_hook) (values);
+			*op->resvalue = PointerGetDatum(result);
+			*op->resnull = (result == NULL);
 		}
 		break;
 		/* End - ReqID:SRS-SQL-XML */

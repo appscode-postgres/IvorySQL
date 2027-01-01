@@ -152,6 +152,7 @@ tests += {
       'ora_char_blanks',
       'ora_like_bigint',
       'ora_xml_functions',
+      'ora_xml_documents',
       'dbms_utility',
       'ora_dbms_output',
       'ora_ascii',
