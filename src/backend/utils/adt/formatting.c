@@ -74,12 +74,14 @@
 #include "common/int.h"
 #include "mb/pg_wchar.h"
 #include "nodes/miscnodes.h"
+#include "nodes/nodeFuncs.h"
 #include "parser/scansup.h"
 #include "utils/builtins.h"
 #include "utils/date.h"
 #include "utils/datetime.h"
 #include "utils/formatting.h"
 #include "utils/guc.h"
+#include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/numeric.h"
 #include "utils/ora_compatible.h"
@@ -509,6 +511,7 @@ do { \
 	ZERO_tm( tmtcTm(_X) ); \
 	tmtcFsec(_X) = 0; \
 	tmtcTzn(_X) = NULL; \
+	(_X)->fsec_digits = MAX_TIMESTAMP_PRECISION; \
 } while(0)
 
 /*
@@ -3206,8 +3209,21 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				break;
 			case DCH_FF6:
 			case DCH_US:		/* microsecond */
-			case DCH_FF:
 				DCH_to_char_fsec("%06d", in->fsec);
+				break;
+			case DCH_FF:		/* as many digits as the value has */
+				if (in->fsec_digits > 0)
+				{
+					char		digits[16];
+
+					/* We keep microseconds: the seventh and later ones are 0 */
+					snprintf(digits, sizeof(digits), "%06d000", (int) in->fsec);
+					digits[Min(in->fsec_digits, 9)] = '\0';
+					strcpy(s, digits);
+					if (IS_SUFFIX_THth(suffix))
+						str_numth(s, s, SUFFIX_TH_TYPE(suffix));
+					s += strlen(s);
+				}
 				break;
 			case DCH_FF7:
 				DCH_to_char_fsec("%06d", in->fsec);
@@ -3285,6 +3301,10 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				}
 				break;
 			case DCH_X:
+				/* Without fractional digits there is no decimal character */
+				if (in->fsec_digits == 0 && n[1].type == NODE_TYPE_ACTION &&
+					n[1].key->id == DCH_FF)
+					break;
 				*s++ = ora_nls->decimal;
 				*s = '\0';
 				break;
@@ -5442,6 +5462,109 @@ timestamptz_to_char(PG_FUNCTION_ARGS)
 		PG_RETURN_NULL();
 
 	PG_RETURN_TEXT_P(res);
+}
+
+
+/*
+ * TO_CHAR for Oracle's types TIMESTAMP and, if tz, TIMESTAMP WITH (LOCAL) TIME
+ * ZONE.  FF stands for this number of digits.  The result is NULL if the format
+ * is empty or the value is infinite.
+ */
+text *
+ora_timestamp_to_char(int64 value, bool tz, const text *fmt, int digits, Oid collid)
+{
+	TmToChar	tmtc;
+	int			offset;
+	struct pg_tm tt;
+	int			thisdate;
+
+	if (VARSIZE_ANY_EXHDR(fmt) <= 0)
+		return NULL;
+	if (TIMESTAMP_NOT_FINITE(value))
+	{
+		if (tz && ORA_PARSER == compatible_db)
+			elog(ERROR, "the infinite value isn't supported by \"to_char\"");
+		return NULL;
+	}
+
+	ORA_ZERO_tmtc(&tmtc);
+	tmtc.fsec_digits = digits;
+
+	if (timestamp2tm(value, tz ? &offset : NULL, &tt, &tmtcFsec(&tmtc),
+					 tz ? &tmtcTzn(&tmtc) : NULL, NULL) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+				 errmsg("timestamp out of range")));
+
+	/* calculate wday and yday, because timestamp2tm doesn't */
+	thisdate = date2j(tt.tm_year, tt.tm_mon, tt.tm_mday);
+	tt.tm_wday = (thisdate + 1) % 7;
+	tt.tm_yday = thisdate - date2j(tt.tm_year, 1, 1) + 1;
+
+	COPY_tm(tmtcTm(&tmtc), &tt);
+
+	return datetime_to_char_body(&tmtc, fmt, false, collid);
+}
+
+/*
+ * The number of fractional digits of the value that a function gets as its first
+ * argument: the precision of its type, or 6 if that isn't known.
+ */
+int
+ora_argument_digits(FunctionCallInfo fcinfo)
+{
+	FmgrInfo   *flinfo = fcinfo->flinfo;
+	Node	   *expr;
+	Node	   *arg = NULL;
+	int32		typmod = -1;
+
+	if (flinfo == NULL || flinfo->fn_expr == NULL)
+		return MAX_TIMESTAMP_PRECISION;
+	if (flinfo->fn_extra != NULL)
+		return *(int *) flinfo->fn_extra;
+
+	expr = flinfo->fn_expr;
+	if (IsA(expr, FuncExpr) && ((FuncExpr *) expr)->args != NIL)
+		arg = linitial(((FuncExpr *) expr)->args);
+	else if (IsA(expr, CoerceViaIO))	/* this is the output function */
+		arg = (Node *) ((CoerceViaIO *) expr)->arg;
+	if (arg != NULL)
+	{
+		typmod = exprTypmod(arg);
+		if (typmod < 0)
+			(void) getBaseTypeAndTypmod(exprType(arg), &typmod);
+	}
+
+	flinfo->fn_extra = MemoryContextAlloc(flinfo->fn_mcxt, sizeof(int));
+	*(int *) flinfo->fn_extra = typmod < 0 ? MAX_TIMESTAMP_PRECISION : typmod;
+	return *(int *) flinfo->fn_extra;
+}
+
+/*
+ * The output function of these types.  It can have the typmod as a second
+ * argument, see OutputFunctionCallWithTypmod().
+ */
+char *
+ora_timestamp_output(FunctionCallInfo fcinfo, bool tz, const char *fmt)
+{
+	int			digits;
+	text	   *result;
+
+	if (PG_NARGS() < 2)
+		digits = ora_argument_digits(fcinfo);
+	else if (PG_GETARG_INT32(1) >= 0)
+		digits = PG_GETARG_INT32(1);
+	else
+		digits = MAX_TIMESTAMP_PRECISION;
+
+	result = ora_timestamp_to_char(PG_GETARG_INT64(0), tz, cstring_to_text(fmt),
+								   digits, InvalidOid);
+	if (result == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+				 errmsg("cannot convert the timestamp to a string with the format \"%s\"",
+						fmt)));
+	return text_to_cstring(result);
 }
 
 

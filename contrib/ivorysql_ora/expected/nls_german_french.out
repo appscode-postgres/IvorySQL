@@ -102,9 +102,9 @@ ERROR:  ORA-12702: invalid NLS parameter string used in SQL function
 -- dates
 SELECT DATE '2026-03-02' || '' AS d, TO_CHAR(TIMESTAMP '2026-03-02 13:14:15.25') AS ts,
   TIMESTAMP '2026-03-02 13:14:15.25 +02:00' || '' AS tz, TO_DATE('24.12.26') AS td, CAST('24.12.26' AS DATE) AS c FROM dual;
-    d     |            ts            |               tz                |    td    |    c     
-----------+--------------------------+---------------------------------+----------+----------
- 02.03.26 | 02.03.26 13:14:15,250000 | 02.03.26 11:14:15,250000 +00:00 | 24.12.26 | 24.12.26
+    d     |             ts              |                 tz                 |    td    |    c     
+----------+-----------------------------+------------------------------------+----------+----------
+ 02.03.26 | 02.03.26 13:14:15,250000000 | 02.03.26 11:14:15,250000000 +00:00 | 24.12.26 | 24.12.26
 (1 row)
 
 SELECT TO_CHAR(DATE '2026-03-02' + level - 1, 'DAY|Day|day|DY|Dy|dy|fmDay|D') AS days FROM dual CONNECT BY level <= 7;
@@ -150,9 +150,9 @@ SELECT TO_CHAR(DATE '2026-03-05', 'DL') AS dl, TO_CHAR(DATE '2026-03-05', 'DL TS
 
 SELECT TO_DATE('2. März 2026', 'DD. MONTH YYYY') AS a, TO_DATE('02-DEZ-26', 'DD-MON-RR') AS b,
   TO_DATE('Montag, 02 mrz 2026', 'DAY, DD MON YYYY') AS c, TO_TIMESTAMP('01.OKT.26 01:02:03,5', 'DD.MON.RR HH24:MI:SSXFF') AS d FROM dual;
-    a     |    b     |    c     |            d             
-----------+----------+----------+--------------------------
- 02.03.26 | 02.12.26 | 02.03.26 | 01.10.26 01:02:03.500000
+    a     |    b     |    c     |              d              
+----------+----------+----------+-----------------------------
+ 02.03.26 | 02.12.26 | 02.03.26 | 01.10.26 01:02:03.500000000
 (1 row)
 
 SELECT TO_DATE('02-DEC-26', 'DD-MON-RR') FROM dual;
@@ -171,9 +171,9 @@ SELECT TO_CHAR(DATE '2026-12-02', 'DD-MON-YYYY', 'NLS_DATE_LANGUAGE=AMERICAN') A
   TO_CHAR(DATE '2026-12-02', 'fmDay DD Month', 'NLS_DATE_LANGUAGE = FRENCH') AS b,
   TO_DATE('02-DEC-26', 'DD-MON-RR', 'NLS_DATE_LANGUAGE = ''ENGLISH''') AS c,
   TO_TIMESTAMP('02-AOÛT-26', 'DD-MON-RR', 'NLS_DATE_LANGUAGE = FRENCH') AS d FROM dual;
-      a      |          b          |    c     |            d             
--------------+---------------------+----------+--------------------------
- 02-DEC-2026 | Mercredi 2 Décembre | 02.12.26 | 02.08.26 00:00:00.000000
+      a      |          b          |    c     |              d              
+-------------+---------------------+----------+-----------------------------
+ 02-DEC-2026 | Mercredi 2 Décembre | 02.12.26 | 02.08.26 00:00:00.000000000
 (1 row)
 
 SELECT TO_CHAR(SYSDATE, 'MON', 'NLS_DATE_LANGUAGE = DUTCH') FROM dual;
@@ -452,14 +452,14 @@ BEGIN
   regress_nls_territory('UNITED KINGDOM');
 END;
 /
-INFO:  AMERICA: 3/1/2026 1 01-MRZ-26 01.14.15.500000 PM 1.5 1,234,567.50 $1 USD1
-INFO:  GERMANY: 01.03.2026 7 01.03.26 13:14:15,500000 1,5 1.234.567,50 €1 EUR1
-INFO:  AUSTRIA: 01.03.2026 7 01.03.26 13:14:15,500000 1,5 1.234.567,50 €1 EUR1
-INFO:  SWITZERLAND: 01.03.2026 7 01.03.26 13:14:15.500000 1.5 1'234'567.50 SFr.1 CHF1
-INFO:  FRANCE: 01/03/2026 7 01/03/26 13:14:15,500000 1,5 1 234 567,50 €1 EUR1
-INFO:  BELGIUM: 1/03/2026 7 01/03/26 13:14:15,500000 1,5 1.234.567,50 €1 EUR1
-INFO:  LUXEMBOURG: 01.03.2026 7 01/03/26 13:14:15,500000 1,5 1.234.567,50 €1 EUR1
-INFO:  UNITED KINGDOM: 01/03/2026 7 01-MRZ-26 13.14.15.500000 1.5 1,234,567.50 £1 GBP1
+INFO:  AMERICA: 3/1/2026 1 01-MRZ-26 01.14.15.500000000 PM 1.5 1,234,567.50 $1 USD1
+INFO:  GERMANY: 01.03.2026 7 01.03.26 13:14:15,500000000 1,5 1.234.567,50 €1 EUR1
+INFO:  AUSTRIA: 01.03.2026 7 01.03.26 13:14:15,500000000 1,5 1.234.567,50 €1 EUR1
+INFO:  SWITZERLAND: 01.03.2026 7 01.03.26 13:14:15.500000000 1.5 1'234'567.50 SFr.1 CHF1
+INFO:  FRANCE: 01/03/2026 7 01/03/26 13:14:15,500000000 1,5 1 234 567,50 €1 EUR1
+INFO:  BELGIUM: 1/03/2026 7 01/03/26 13:14:15,500000000 1,5 1.234.567,50 €1 EUR1
+INFO:  LUXEMBOURG: 01.03.2026 7 01/03/26 13:14:15,500000000 1,5 1.234.567,50 €1 EUR1
+INFO:  UNITED KINGDOM: 01/03/2026 7 01-MRZ-26 13.14.15.500000000 1.5 1,234,567.50 £1 GBP1
 -- French
 ALTER SESSION SET TIME_ZONE='Etc/UTC' NLS_LANGUAGE='FRENCH'  NLS_TERRITORY='FRANCE';
 SELECT TO_CHAR(1234567.891, '9G999G999D99') AS n, 1.5 || '' AS i, TO_NUMBER('1 234,5', '9G999D9') AS t FROM dual;

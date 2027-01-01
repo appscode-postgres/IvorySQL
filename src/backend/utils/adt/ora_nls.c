@@ -890,6 +890,8 @@ init_nls_call(FunctionCallInfo fcinfo)
 
 			getTypeOutputInfo(argtype, &output, &isvarlena);
 			fmgr_info_cxt(output, &call->target, fcinfo->flinfo->fn_mcxt);
+			/* It looks there for the precision of its argument */
+			fmgr_info_set_expr(copyObject(ora_nls_original(expr)), &call->target);
 		}
 		getTypeInputInfo(call->result_type, &input, &call->input_param);
 		fmgr_info_cxt(input, &call->input, fcinfo->flinfo->fn_mcxt);

@@ -367,7 +367,12 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
       <literal>X</literal>, the decimal character, directly before
       <literal>FF</literal>.  If it is missing in a string that is converted, the
       fraction must be missing, too.  <literal>FF</literal> without a digit
-      always writes six digits.  <literal>TZR</literal> reads an offset such as
+      writes as many digits as the value has: the precision of a column or
+      variable, which is 6 if it is not given, and 9 for a literal, for the result
+      of <function>TO_TIMESTAMP</function> and after adding an interval.  With a
+      precision of 0, it writes nothing, and neither does the <literal>X</literal>
+      before it.  Only microseconds are stored, so the digits after the sixth are
+      always 0.  <literal>TZR</literal> reads an offset such as
       <literal>+02:00</literal> or the name of a region, but it always writes the
       offset, because a value doesn't know the region that it was entered with.
       <literal>TZD</literal>, the abbreviation of the time zone of the session,

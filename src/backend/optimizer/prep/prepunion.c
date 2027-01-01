@@ -1700,6 +1700,23 @@ generate_append_tlist(List *colTypes, List *colCollations,
 		Assert(curColType == NULL);
 	}
 
+	/* A TIMESTAMP of Oracle has the largest precision of the inputs */
+	colindex = 0;
+	foreach(curColType, colTypes)
+	{
+		if (is_ora_timestamp(lfirst_oid(curColType)))
+		{
+			List	   *exprs = NIL;
+
+			foreach(tlistl, input_tlists)
+				exprs = lappend(exprs, list_nth_node(TargetEntry, (List *) lfirst(tlistl),
+													 colindex)->expr);
+			colTypmods[colindex] = ora_common_typmod(exprs, lfirst_oid(curColType));
+			list_free(exprs);
+		}
+		colindex++;
+	}
+
 	/*
 	 * Now we can build the tlist for the Append.
 	 */

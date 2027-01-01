@@ -101,10 +101,10 @@ drop table tmp_decode;
 create table tmp_decode as
   select decode(123, 123, timestamp'2018-8-1 00:00:00', '456', date'2018-08-1') as b from dual;
 \d tmp_decode
-              Table "public.tmp_decode"
- Column |   Type    | Collation | Nullable | Default 
---------+-----------+-----------+----------+---------
- b      | timestamp |           |          | 
+               Table "public.tmp_decode"
+ Column |     Type     | Collation | Nullable | Default 
+--------+--------------+-----------+----------+---------
+ b      | timestamp(9) |           |          | 
 
 drop table tmp_decode;
 --return type is interval

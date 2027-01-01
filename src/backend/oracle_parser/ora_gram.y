@@ -195,6 +195,9 @@ static Node *makeDefaultTypeCast(Node *arg, TypeName *typename, int location);
 
 static TypeName *withoutDefaultLength(TypeName *typename);
 static RangeVar *makeInlineView(Node *query, ViewCheckOption option, int location);
+static void set_literal_precision(TypeName *type);
+static void check_timestamp_precision(int precision, int location,
+									  ora_core_yyscan_t yyscanner);
 static Node *makeStringConstCast(char *str, int location, TypeName *typename);
 static Node *makeIntConst(int val, int location);
 static TypeName *makeNationalType(const char *kind, Node *length, int location);
@@ -22181,10 +22184,13 @@ func_expr_common_subexpr:
 			| CURRENT_TIMESTAMP '(' Iconst ')'
 				{
 					if (ORA_PARSER == compatible_db)
+					{
+						check_timestamp_precision($3, @3, yyscanner);
 						$$ = (Node *) makeFuncCall(OracleSystemFuncName("current_timestamp"),
 												   list_make1(makeIntConst($3, @3)),
 												   COERCE_EXPLICIT_CALL,
 												   @1);
+					}
 					else
 						$$ = makeSQLValueFunction(SVFOP_CURRENT_TIMESTAMP_N, $3, @1);
 				}
@@ -22209,10 +22215,13 @@ func_expr_common_subexpr:
 			| LOCALTIMESTAMP '(' Iconst ')'
 				{
 					if (ORA_PARSER == compatible_db)
+					{
+						check_timestamp_precision($3, @3, yyscanner);
 						$$ = (Node *) makeFuncCall(OracleSystemFuncName("localtimestamp"),
 												   list_make1(makeIntConst($3, @3)),
 												   COERCE_EXPLICIT_CALL,
 												   @1);
+					}
 					else
 						$$ = makeSQLValueFunction(SVFOP_LOCALTIMESTAMP_N, $3, @1);
 				}
@@ -24159,6 +24168,7 @@ AexprConst: Iconst
 				}
 			| ConstTypename Sconst
 				{
+					set_literal_precision($1);
 					if (ORA_PARSER == compatible_db)
 						$$ = makeStringConstCast($2, -2, $1);
 					else
@@ -26068,6 +26078,34 @@ makeInlineView(Node *query, ViewCheckOption option, int location)
 	v->location = location;
 	n->orainlineview = (Node *) v;
 	return n;
+}
+
+/* The precision of LOCALTIMESTAMP and CURRENT_TIMESTAMP */
+static void
+check_timestamp_precision(int precision, int location, ora_core_yyscan_t yyscanner)
+{
+	if (precision > 9)
+		ereport(ERROR,
+				(ora_errcode(30088),
+				 errmsg("ORA-30088: datetime/interval precision is out of range"),
+				 parser_errposition(location)));
+}
+
+/*
+ * A literal TIMESTAMP '...' has nine fractional digits, while the type TIMESTAMP
+ * has six if the precision is left out (it has no location then).
+ */
+static void
+set_literal_precision(TypeName *type)
+{
+	A_Const    *precision;
+
+	if (type->typmods == NIL ||
+		strcmp(strVal(llast(type->names)), "oratimestamp") != 0)
+		return;
+	precision = linitial_node(A_Const, type->typmods);
+	if (precision->location == -1)
+		type->typmods = list_make1(makeIntConst(9, -1));
 }
 
 static Node *

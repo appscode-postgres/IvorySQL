@@ -43,5 +43,7 @@ extern IndexStmt *generateClonedIndexStmt(RangeVar *heapRel,
 										  Relation source_idx,
 										  const AttrMap *attmap,
 										  Oid *constraintOid);
+extern void warn_timestamp_precision(ParseState *pstate, const TypeName *typeName,
+									 Oid type, int32 typmod);
 
 #endif							/* PARSE_UTILCMD_H */

@@ -20,6 +20,7 @@
 
 #include "pgtime.h"
 #include "datatype/timestamp.h"
+#include "fmgr.h"
 #include "utils/numeric.h"
 #include "nodes/nodes.h"
 
@@ -50,6 +51,7 @@ typedef struct TmToChar
 	struct fmt_tm tm;			/* classic 'tm' struct */
 	fsec_t		fsec;			/* fractional seconds */
 	const char *tzn;			/* timezone */
+	int			fsec_digits;	/* digits that FF of Oracle stands for */
 } TmToChar;
 
 #define tmtcTm(_X)	(&(_X)->tm)
@@ -75,6 +77,7 @@ do { \
 	ORA_ZERO_tm( tmtcTm(_X) ); \
 	tmtcFsec(_X) = 0; \
 	tmtcTzn(_X) = NULL; \
+	(_X)->fsec_digits = MAX_TIMESTAMP_PRECISION; \
 } while(0)
 
 extern char *str_tolower(const char *buff, size_t nbytes, Oid collid);
@@ -92,6 +95,10 @@ extern Datum parse_datetime(text *date_txt, text *fmt, Oid collid, bool strict,
 extern bool datetime_format_has_tz(const char *fmt_str);
 
 /* export datetime_to_char_body from formatting.c used in ivorysql_ora */
+extern text *ora_timestamp_to_char(int64 value, bool tz, const text *fmt,
+								   int digits, Oid collid);
+extern int	ora_argument_digits(FunctionCallInfo fcinfo);
+extern char *ora_timestamp_output(FunctionCallInfo fcinfo, bool tz, const char *fmt);
 extern text *datetime_to_char_body(TmToChar *tmtc, const text *fmt,
 											bool is_interval, Oid collid);
 

@@ -21,6 +21,7 @@
 #include "catalog/pg_type.h"
 #include "libpq/pqformat.h"
 #include "libpq/protocol.h"
+#include "nodes/nodeFuncs.h"
 #include "tcop/pquery.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
@@ -416,14 +417,23 @@ printtup(TupleTableSlot *slot, DestReceiver *self)
 			/* Text output */
 			char	   *outputstr;
 
+			Form_pg_attribute att = TupleDescAttr(typeinfo, i);
+
 			/*
 			 * Compatible oracle , pass typmod to output function
 			 */
 			if (ORA_PARSER == compatible_db &&
-				(TupleDescAttr(typeinfo, i)->atttypid == YMINTERVALOID ||
-				TupleDescAttr(typeinfo, i)->atttypid == DSINTERVALOID))
+				(att->atttypid == YMINTERVALOID ||
+				 att->atttypid == DSINTERVALOID ||
+				 is_ora_timestamp(att->atttypid)))
 			{
-				outputstr = OutputFunctionCallWithTypmod(&thisState->finfo, attr, TupleDescAttr(typeinfo, i)->atttypmod);
+				TupleDesc	result = myState->portal->tupDesc;
+
+				/* The rows of a UNION can have the typmods of its parts */
+				if (result != NULL && result->natts == natts &&
+					TupleDescAttr(result, i)->atttypid == att->atttypid)
+					att = TupleDescAttr(result, i);
+				outputstr = OutputFunctionCallWithTypmod(&thisState->finfo, attr, att->atttypmod);
 			}
 			else
 			{

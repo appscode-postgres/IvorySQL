@@ -4345,6 +4345,27 @@ transformConstraintAttrs(ParseState *pstate, List *constraintList)
 }
 
 /*
+ * The fractional digits of TIMESTAMP(7) and more are kept up to the sixth one.
+ */
+void
+warn_timestamp_precision(ParseState *pstate, const TypeName *typeName,
+						 Oid type, int32 typmod)
+{
+	if (typeName->names == NIL || typmod <= MAX_TIMESTAMP_PRECISION ||
+		(type != ORATIMESTAMPOID && type != ORATIMESTAMPTZOID &&
+		 type != ORATIMESTAMPLTZOID))
+		return;
+
+	ereport(WARNING,
+			(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+			 errmsg("TIMESTAMP(%d)%s effective number of fractional seconds is 6, the part of excess is 0",
+					typmod,
+					type == ORATIMESTAMPTZOID ? " WITH TIME ZONE" :
+					type == ORATIMESTAMPLTZOID ? " WITH LOCAL TIME ZONE" : ""),
+			 parser_errposition(pstate, typeName->location)));
+}
+
+/*
  * Special handling of type definition for a column
  */
 static void
@@ -4354,7 +4375,11 @@ transformColumnType(CreateStmtContext *cxt, ColumnDef *column)
 	 * All we really need to do here is verify that the type is valid,
 	 * including any collation spec that might be present.
 	 */
-	Type		ctype = typenameType(cxt->pstate, column->typeName, NULL);
+	int32		typmod;
+	Type		ctype = typenameType(cxt->pstate, column->typeName, &typmod);
+
+	warn_timestamp_precision(cxt->pstate, column->typeName,
+							 ((Form_pg_type) GETSTRUCT(ctype))->oid, typmod);
 
 	if (column->collClause)
 	{
