@@ -80,6 +80,7 @@ OBJS = \
 	oid.o \
 	oid8.o \
 	oracle_compat.o \
+	ora_collection.o \
 	orderedsetaggs.o \
 	partitionfuncs.o \
 	pg_dependencies.o \

@@ -176,6 +176,7 @@ ClassifyUtilityCommandAsReadOnly(Node *parsetree)
 		case T_CreateAmStmt:
 		case T_CreateCastStmt:
 		case T_CreateConversionStmt:
+		case T_CreateCollectionTypeStmt:
 		case T_CreateDomainStmt:
 		case T_CreateEnumStmt:
 		case T_CreateEventTrigStmt:
@@ -1797,6 +1798,11 @@ ProcessUtilitySlow(ParseState *pstate,
 				address = CreateProceduralLanguage((CreatePLangStmt *) parsetree);
 				break;
 
+			case T_CreateCollectionTypeStmt:
+				address = DefineCollectionType(pstate,
+											   (CreateCollectionTypeStmt *) parsetree);
+				break;
+
 			case T_CreateDomainStmt:
 				address = DefineDomain(pstate, (CreateDomainStmt *) parsetree);
 				break;
@@ -2595,6 +2601,10 @@ CreateCommandTag(Node *parsetree)
 
 				tag = (stmt->ismove) ? CMDTAG_MOVE : CMDTAG_FETCH;
 			}
+			break;
+
+		case T_CreateCollectionTypeStmt:
+			tag = CMDTAG_CREATE_TYPE;
 			break;
 
 		case T_CreateDomainStmt:
@@ -3792,6 +3802,7 @@ GetCommandLogLevel(Node *parsetree)
 			lev = LOGSTMT_DDL;
 			break;
 
+		case T_CreateCollectionTypeStmt:
 		case T_CreateDomainStmt:
 			lev = LOGSTMT_DDL;
 			break;

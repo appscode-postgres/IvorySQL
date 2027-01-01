@@ -1416,3 +1416,24 @@ BEGIN
 	END LOOP;
 END
 $number_args$ LANGUAGE plpgsql;
+
+/* COLLECT makes a collection, usually as in CAST(COLLECT(x) AS type) */
+CREATE AGGREGATE sys.collect(pg_catalog.anynonarray) (
+  SFUNC = pg_catalog.array_agg_transfn,
+  STYPE = pg_catalog.internal,
+  FINALFUNC = pg_catalog.ora_collect_finalfn,
+  FINALFUNC_EXTRA,
+  COMBINEFUNC = pg_catalog.array_agg_combine,
+  SERIALFUNC = pg_catalog.array_agg_serialize,
+  DESERIALFUNC = pg_catalog.array_agg_deserialize,
+  PARALLEL = SAFE
+);
+
+/* SET(collection) removes duplicates */
+CREATE FUNCTION sys.set(pg_catalog.anyarray)
+RETURNS pg_catalog.anyarray
+AS 'ora_collection_set'
+LANGUAGE internal
+STRICT
+PARALLEL SAFE
+IMMUTABLE;

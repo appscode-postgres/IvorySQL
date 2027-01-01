@@ -49,6 +49,7 @@
 #include "rewrite/rewriteManip.h"
 #include "utils/builtins.h"
 #include "utils/catcache.h"
+#include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
 #include "utils/ora_errnum.h"
 #include "utils/rel.h"
@@ -74,6 +75,8 @@ static Node *transformJoinOnClause(ParseState *pstate, JoinExpr *j,
 static ParseNamespaceItem *transformTableEntry(ParseState *pstate, RangeVar *r);
 static ParseNamespaceItem *transformRangeSubselect(ParseState *pstate,
 												   RangeSubselect *r);
+static Node *transformTableCollection(ParseState *pstate, RangeFunction *r,
+									  Node *arg);
 static ParseNamespaceItem *transformRangeFunction(ParseState *pstate,
 												  RangeFunction *r);
 static ParseNamespaceItem *transformRangeTableFunc(ParseState *pstate,
@@ -499,6 +502,43 @@ transformRangeSubselect(ParseState *pstate, RangeSubselect *r)
 
 
 /*
+ * transformTableCollection --- transform the argument of TABLE(collection)
+ *
+ * This is unnest(collection).  If the elements are not objects, the column is
+ * called COLUMN_VALUE, also if the item has an alias.
+ */
+static Node *
+transformTableCollection(ParseState *pstate, RangeFunction *r, Node *arg)
+{
+	Oid			arraytype = getBaseType(exprType(arg));
+	Oid			elemtype = get_element_type(arraytype);
+	FuncExpr   *result;
+
+	if (!OidIsValid(elemtype) || expression_returns_set(arg))
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("the argument of TABLE() must be a collection, not type %s",
+						format_type_be(exprType(arg))),
+				 parser_errposition(pstate, exprLocation(arg))));
+
+	arg = coerce_type(pstate, arg, exprType(arg), arraytype, -1,
+					  COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+	result = makeFuncExpr(F_UNNEST_ANYARRAY, elemtype, list_make1(arg),
+						  InvalidOid, InvalidOid, COERCE_EXPLICIT_CALL);
+	result->funcretset = true;
+	result->location = exprLocation(arg);
+	pstate->p_last_srf = (Node *) result;
+
+	if (r->alias == NULL)
+		r->alias = makeAlias(psprintf("table_%d",
+									  list_length(pstate->p_rtable) + 1), NIL);
+	if (!type_is_rowtype(elemtype) && r->alias->colnames == NIL)
+		r->alias->colnames = list_make1(makeString("column_value"));
+
+	return (Node *) result;
+}
+
+/*
  * transformRangeFunction --- transform a function call appearing in FROM
  */
 static ParseNamespaceItem *
@@ -637,6 +677,9 @@ transformRangeFunction(ParseState *pstate, RangeFunction *r)
 					 errmsg("set-returning functions must appear at top level of FROM"),
 					 parser_errposition(pstate,
 										exprLocation(pstate->p_last_srf))));
+
+		if (r->is_collection)
+			newfexpr = transformTableCollection(pstate, r, newfexpr);
 
 		funcexprs = lappend(funcexprs, newfexpr);
 

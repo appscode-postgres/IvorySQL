@@ -3486,4 +3486,16 @@
   oprcom => '<=(oid8,oid8)', oprnegate => '<(oid8,oid8)', oprcode => 'oid8ge',
   oprrest => 'scalargesel', oprjoin => 'scalargejoinsel' },
 
+# Oracle's comparison of nested tables, which have no order
+{ oid => '8775', descr => 'equal as Oracle nested tables',
+  oprname => '#=#', oprleft => 'anyarray', oprright => 'anyarray',
+  oprresult => 'bool', oprcom => '#=#(anyarray,anyarray)',
+  oprnegate => '#<>#(anyarray,anyarray)', oprcode => 'ora_nested_table_eq',
+  oprrest => 'eqsel', oprjoin => 'eqjoinsel' },
+{ oid => '8776', descr => 'not equal as Oracle nested tables',
+  oprname => '#<>#', oprleft => 'anyarray', oprright => 'anyarray',
+  oprresult => 'bool', oprcom => '#<>#(anyarray,anyarray)',
+  oprnegate => '#=#(anyarray,anyarray)', oprcode => 'ora_nested_table_ne',
+  oprrest => 'neqsel', oprjoin => 'neqjoinsel' },
+
 ]

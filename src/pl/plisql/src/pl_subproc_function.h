@@ -243,6 +243,9 @@ extern int plisql_subprocfunc_ref(ParseState *pstate, List *funcname,
 				List **argdefaults,	/* return value */
 				void **pfunc);	/* return value */
 
+extern bool plisql_is_object_constructor(PLiSQL_function *pfunc,
+										 PLiSQL_nsitem *nse,
+										 const char *funcname);
 extern FuncDetailCode plisql_get_subprocfunc_detail(ParseState *pstate,
 							PLiSQL_function *pfunc,
 							PLiSQL_nsitem *nse,

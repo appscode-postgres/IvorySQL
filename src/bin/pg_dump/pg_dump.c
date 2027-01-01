@@ -297,7 +297,9 @@ static void dumpDumpableObject(Archive *fout, DumpableObject *dobj);
 static void dumpNamespace(Archive *fout, const NamespaceInfo *nspinfo);
 static void dumpExtension(Archive *fout, const ExtensionInfo *extinfo);
 static void dumpType(Archive *fout, const TypeInfo *tyinfo);
+static bool hasOracleTypeColumn(Archive *fout, const char *column);
 static bool hasOracleRefTypeCatalog(Archive *fout);
+static bool hasOracleCollectionTypes(Archive *fout);
 static void dumpBaseType(Archive *fout, const TypeInfo *tyinfo);
 static void dumpEnumType(Archive *fout, const TypeInfo *tyinfo);
 static void dumpRangeType(Archive *fout, const TypeInfo *tyinfo);
@@ -6553,19 +6555,41 @@ cleanup:
 
 /* Probe the catalog, since a same-version PostgreSQL server lacks this field. */
 static bool
+hasOracleTypeColumn(Archive *fout, const char *column)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	bool		result;
+
+	appendPQExpBuffer(query,
+					  "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute "
+					  "WHERE attrelid = 'pg_catalog.pg_type'::pg_catalog.regclass "
+					  "AND attname = '%s' AND NOT attisdropped)", column);
+	res = ExecuteSqlQueryForSingleRow(fout, query->data);
+	result = PQgetvalue(res, 0, 0)[0] == 't';
+	PQclear(res);
+	destroyPQExpBuffer(query);
+	return result;
+}
+
+static bool
 hasOracleRefTypeCatalog(Archive *fout)
 {
 	static int	result = -1;
-	PGresult   *res;
 
-	if (result >= 0)
-		return result != 0;
-	res = ExecuteSqlQueryForSingleRow(fout,
-		"SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute "
-		"WHERE attrelid = 'pg_catalog.pg_type'::pg_catalog.regclass "
-		"AND attname = 'typrefbase' AND NOT attisdropped)");
-	result = PQgetvalue(res, 0, 0)[0] == 't';
-	PQclear(res);
+	if (result < 0)
+		result = hasOracleTypeColumn(fout, "typrefbase");
+	return result != 0;
+}
+
+/* Does the server know CREATE TYPE ... AS TABLE OF and AS VARRAY? */
+static bool
+hasOracleCollectionTypes(Archive *fout)
+{
+	static int	result = -1;
+
+	if (result < 0)
+		result = hasOracleTypeColumn(fout, "typcollkind");
 	return result != 0;
 }
 
@@ -6599,6 +6623,7 @@ getTypes(Archive *fout)
 	int			i_typisdefined;
 	int			i_typisobject;
 	int			i_typrefbase;
+	int			i_typcollkind;
 	int			i_isarray;
 	int			i_typarray;
 
@@ -6633,11 +6658,13 @@ getTypes(Archive *fout)
 	 * are dumped, so that nobody gets the rights of the owner unnoticed.
 	 */
 	if (fout->remoteVersion >= 190000)
-		appendPQExpBufferStr(query, "typisobject, "
-							 "CASE WHEN typisobject AND "
-							 "(SELECT catalog_version_no FROM pg_control_system()) > 202701023 "
-							 "THEN ARRAY[makeaclitem(typowner, typowner, 'USAGE', false)] "
-							 "ELSE acldefault('T', typowner) END AS acldefault, ");
+		appendPQExpBuffer(query, "typisobject, "
+						  "CASE WHEN %s typisobject AND "
+						  "(SELECT catalog_version_no FROM pg_control_system()) > 202701023 "
+						  "THEN ARRAY[makeaclitem(typowner, typowner, 'USAGE', false)] "
+						  "ELSE acldefault('T', typowner) END AS acldefault, ",
+						  hasOracleCollectionTypes(fout) ?
+						  "typcollkind <> 'n' OR" : "");
 	else
 		appendPQExpBufferStr(query, "false AS typisobject, "
 							 "acldefault('T', typowner) AS acldefault, ");
@@ -6645,6 +6672,10 @@ getTypes(Archive *fout)
 		appendPQExpBufferStr(query, "typrefbase, ");
 	else
 		appendPQExpBufferStr(query, "0::oid AS typrefbase, ");
+	if (hasOracleCollectionTypes(fout))
+		appendPQExpBufferStr(query, "typcollkind, ");
+	else
+		appendPQExpBufferStr(query, "'n' AS typcollkind, ");
 
 	appendPQExpBufferStr(query,
 						 "typname[0] = '_' AND typelem != 0 AND "
@@ -6671,6 +6702,7 @@ getTypes(Archive *fout)
 	i_typisdefined = PQfnumber(res, "typisdefined");
 	i_typisobject = PQfnumber(res, "typisobject");
 	i_typrefbase = PQfnumber(res, "typrefbase");
+	i_typcollkind = PQfnumber(res, "typcollkind");
 	i_isarray = PQfnumber(res, "isarray");
 	i_typarray = PQfnumber(res, "typarray");
 
@@ -6696,6 +6728,7 @@ getTypes(Archive *fout)
 		tyinfo[i].isObject =
 			strcmp(PQgetvalue(res, i, i_typisobject), "t") == 0;
 		tyinfo[i].refBaseOid = atooid(PQgetvalue(res, i, i_typrefbase));
+		tyinfo[i].collkind = *PQgetvalue(res, i, i_typcollkind);
 		tyinfo[i].shellType = NULL;
 
 		if (strcmp(PQgetvalue(res, i, i_typisdefined), "t") == 0)
@@ -6723,13 +6756,15 @@ getTypes(Archive *fout)
 			tyinfo[i].dobj.components |= DUMP_COMPONENT_ACL;
 
 		/*
-		 * If it's a domain, fetch info about its constraints, if any
+		 * If it's a domain, fetch info about its constraints, if any.  Those
+		 * of an Oracle collection type are part of its definition.
 		 */
 		tyinfo[i].nDomChecks = 0;
 		tyinfo[i].domChecks = NULL;
 		tyinfo[i].notnull = NULL;
 		if ((tyinfo[i].dobj.dump & DUMP_COMPONENT_DEFINITION) &&
-			tyinfo[i].typtype == TYPTYPE_DOMAIN)
+			tyinfo[i].typtype == TYPTYPE_DOMAIN &&
+			tyinfo[i].collkind == TYPCOLL_NONE)
 			getDomainConstraints(fout, &(tyinfo[i]));
 
 		/*
@@ -13599,6 +13634,7 @@ static void
 dumpDomain(Archive *fout, const TypeInfo *tyinfo)
 {
 	DumpOptions *dopt = fout->dopt;
+	const char *kind = tyinfo->collkind == TYPCOLL_NONE ? "DOMAIN" : "TYPE";
 	PQExpBuffer q = createPQExpBuffer();
 	PQExpBuffer delq = createPQExpBuffer();
 	PQExpBuffer query = createPQExpBuffer();
@@ -13661,10 +13697,35 @@ dumpDomain(Archive *fout, const TypeInfo *tyinfo)
 	qtypname = pg_strdup(fmtId(tyinfo->dobj.name));
 	qualtypname = pg_strdup(fmtQualifiedDumpable(tyinfo));
 
-	appendPQExpBuffer(q,
-					  "CREATE DOMAIN %s AS %s",
-					  qualtypname,
-					  typdefn);
+	if (tyinfo->collkind != TYPCOLL_NONE)
+	{
+		/* an Oracle collection type, that is a domain over an array */
+		PGresult   *collres;
+
+		printfPQExpBuffer(query,
+						  "SELECT t.typcolllimit, t.typcollnotnull, "
+						  "pg_catalog.format_type(a.typelem, t.typtypmod) AS elemdefn "
+						  "FROM pg_catalog.pg_type t "
+						  "JOIN pg_catalog.pg_type a ON a.oid = t.typbasetype "
+						  "WHERE t.oid = '%u'::pg_catalog.oid",
+						  tyinfo->dobj.catId.oid);
+		collres = ExecuteSqlQueryForSingleRow(fout, query->data);
+		appendPQExpBuffer(q, "CREATE TYPE %s AS ", qualtypname);
+		if (tyinfo->collkind == TYPCOLL_VARRAY)
+			appendPQExpBuffer(q, "VARRAY(%s) OF ",
+							  PQgetvalue(collres, 0, PQfnumber(collres, "typcolllimit")));
+		else
+			appendPQExpBufferStr(q, "TABLE OF ");
+		appendPQExpBufferStr(q, PQgetvalue(collres, 0, PQfnumber(collres, "elemdefn")));
+		if (PQgetvalue(collres, 0, PQfnumber(collres, "typcollnotnull"))[0] == 't')
+			appendPQExpBufferStr(q, " NOT NULL");
+		PQclear(collres);
+	}
+	else
+		appendPQExpBuffer(q,
+						  "CREATE DOMAIN %s AS %s",
+						  qualtypname,
+						  typdefn);
 
 	/* Print collation only if different from base type's collation */
 	if (OidIsValid(typcollation))
@@ -13732,11 +13793,11 @@ dumpDomain(Archive *fout, const TypeInfo *tyinfo)
 
 	appendPQExpBufferStr(q, ";\n");
 
-	appendPQExpBuffer(delq, "DROP DOMAIN %s;\n", qualtypname);
+	appendPQExpBuffer(delq, "DROP %s %s;\n", kind, qualtypname);
 
 	if (dopt->binary_upgrade)
 		binary_upgrade_extension_member(q, &tyinfo->dobj,
-										"DOMAIN", qtypname,
+										kind, qtypname,
 										tyinfo->dobj.namespace->dobj.name);
 
 	if (tyinfo->dobj.dump & DUMP_COMPONENT_DEFINITION)
@@ -13744,19 +13805,19 @@ dumpDomain(Archive *fout, const TypeInfo *tyinfo)
 					 ARCHIVE_OPTS(.tag = tyinfo->dobj.name,
 								  .namespace = tyinfo->dobj.namespace->dobj.name,
 								  .owner = tyinfo->rolname,
-								  .description = "DOMAIN",
+								  .description = kind,
 								  .section = SECTION_PRE_DATA,
 								  .createStmt = q->data,
 								  .dropStmt = delq->data));
 
 	/* Dump Domain Comments and Security Labels */
 	if (tyinfo->dobj.dump & DUMP_COMPONENT_COMMENT)
-		dumpComment(fout, "DOMAIN", qtypname,
+		dumpComment(fout, kind, qtypname,
 					tyinfo->dobj.namespace->dobj.name, tyinfo->rolname,
 					tyinfo->dobj.catId, 0, tyinfo->dobj.dumpId);
 
 	if (tyinfo->dobj.dump & DUMP_COMPONENT_SECLABEL)
-		dumpSecLabel(fout, "DOMAIN", qtypname,
+		dumpSecLabel(fout, kind, qtypname,
 					 tyinfo->dobj.namespace->dobj.name, tyinfo->rolname,
 					 tyinfo->dobj.catId, 0, tyinfo->dobj.dumpId);
 

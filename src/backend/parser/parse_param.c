@@ -631,6 +631,12 @@ raw_calculate_oraparamnumbers_walker(Node *node,
 
 	switch (nodeTag(node))
 	{
+		case T_CreateCollectionTypeStmt:
+			if (WALK(((CreateCollectionTypeStmt *) node)->typevar))
+				return true;
+			if (WALK(((CreateCollectionTypeStmt *) node)->elemType))
+				return true;
+			break;
 		case T_CreateDomainStmt:
 		{
 			CreateDomainStmt    *stmt = (CreateDomainStmt *)node;

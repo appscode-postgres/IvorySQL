@@ -163,6 +163,7 @@ static void domainAddNotNullConstraint(Oid domainOid, Oid domainNamespace, Oid b
 static void AlterTypeRecurse(Oid typeOid, bool isImplicitArray,
 							 HeapTuple tup, Relation catalog,
 							 AlterTypeRecurseParams *atparams);
+static void replace_type_acl(Oid typeOid, Oid ownerId, Acl *acl);
 
 
 /*
@@ -623,7 +624,8 @@ DefineType(ParseState *pstate, List *names, List *parameters)
 				   0,			/* Array Dimensions of typbasetype */
 				   false,		/* Type NOT NULL */
 				   collation,	/* type's collation */
-				   false);		/* not an object type */
+				   false,		/* not an object type */
+				   TYPCOLL_NONE, -1, false);
 	Assert(typoid == address.objectId);
 
 	/*
@@ -666,7 +668,8 @@ DefineType(ParseState *pstate, List *names, List *parameters)
 			   0,				/* Array dimensions of typbasetype */
 			   false,			/* Type NOT NULL */
 			   collation,		/* type's collation */
-			   false);			/* not an object type */
+			   false,			/* not an object type */
+			   TYPCOLL_NONE, -1, false);
 
 	pfree(array_type);
 
@@ -711,6 +714,195 @@ RemoveTypeById(Oid typeOid)
 	table_close(relation, RowExclusiveLock);
 }
 
+
+/*
+ * DefineCollectionType
+ *		Oracle's CREATE [OR REPLACE] TYPE ... AS TABLE OF or AS VARRAY(n) OF
+ *
+ * The type is a domain over an array of the element type, so that values can
+ * be stored, dumped and converted like any other array.  A check constraint
+ * enforces the limit of a VARRAY, and NOT NULL elements.
+ */
+ObjectAddress
+DefineCollectionType(ParseState *pstate, CreateCollectionTypeStmt *stmt)
+{
+	CreateDomainStmt *domain = makeNode(CreateDomainStmt);
+	TypeName   *arrayType = copyObject(stmt->elemType);
+	char	   *typeName = stmt->typevar->relname;
+	Oid			typeNamespace;
+	Oid			elemTypeOid;
+	int32		elemTypmod;
+	Oid			oldTypeOid;
+	Oid			oldOwner = InvalidOid;
+	Acl		   *oldAcl = NULL;
+	char		typtype;
+	ObjectAddress address;
+
+	if (stmt->collkind == TYPCOLL_VARRAY && stmt->colllimit < 1)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("the limit of a VARRAY must be at least 1"),
+				 parser_errposition(pstate, stmt->location)));
+
+	if (stmt->elemType->arrayBounds != NIL || stmt->elemType->setof)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
+				 errmsg("a collection type cannot have elements of an array type"),
+				 parser_errposition(pstate, stmt->elemType->location)));
+	typenameTypeIdAndMod(pstate, stmt->elemType, &elemTypeOid, &elemTypmod);
+	typtype = get_typtype(elemTypeOid);
+	if (typtype == TYPTYPE_PSEUDO || !OidIsValid(get_array_type(elemTypeOid)))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
+				 errmsg("a collection type cannot have elements of type %s",
+						format_type_be(elemTypeOid)),
+				 parser_errposition(pstate, stmt->elemType->location)));
+
+	typeNamespace = RangeVarGetAndCheckCreationNamespace(stmt->typevar,
+														 NoLock, NULL);
+	oldTypeOid = GetSysCacheOid2(TYPENAMENSP, Anum_pg_type_oid,
+								 CStringGetDatum(typeName),
+								 ObjectIdGetDatum(typeNamespace));
+	if (OidIsValid(oldTypeOid) && stmt->replace)
+	{
+		HeapTuple	tup = SearchSysCache1(TYPEOID, ObjectIdGetDatum(oldTypeOid));
+		Form_pg_type typform;
+		Datum		acl;
+		bool		isnull;
+
+		if (!HeapTupleIsValid(tup))
+			elog(ERROR, "cache lookup failed for type %u", oldTypeOid);
+		typform = (Form_pg_type) GETSTRUCT(tup);
+
+		if (typform->typcollkind != TYPCOLL_NONE)
+		{
+			bool		same;
+
+			if (!object_ownercheck(TypeRelationId, oldTypeOid, GetUserId()))
+				aclcheck_error_type(ACLCHECK_NOT_OWNER, oldTypeOid);
+
+			same = typform->typcollkind == stmt->collkind &&
+				typform->typcolllimit == stmt->colllimit &&
+				typform->typcollnotnull == stmt->collnotnull &&
+				typform->typbasetype == get_array_type(elemTypeOid) &&
+				typform->typtypmod == elemTypmod;
+			oldOwner = typform->typowner;
+			acl = SysCacheGetAttr(TYPEOID, tup, Anum_pg_type_typacl, &isnull);
+			if (!isnull)
+				oldAcl = DatumGetAclPCopy(acl);
+
+			ObjectAddressSet(address, TypeRelationId, oldTypeOid);
+			ReleaseSysCache(tup);
+			if (same)
+				return address;
+
+			/*
+			 * As in Oracle, a type that is used somewhere can't be changed.
+			 * Otherwise make a new one, and keep the owner and the grants.
+			 */
+			performDeletion(&address, DROP_RESTRICT, 0);
+			CommandCounterIncrement();
+			oldTypeOid = InvalidOid;
+		}
+		else
+			ReleaseSysCache(tup);
+	}
+	if (OidIsValid(oldTypeOid) &&
+		!moveArrayTypeName(oldTypeOid, typeName, typeNamespace))
+		ereport(ERROR,
+				(errcode(ERRCODE_DUPLICATE_OBJECT),
+				 errmsg("type \"%s\" already exists", typeName)));
+	CheckOracleTypeName(typeNamespace, typeName);
+
+	arrayType->arrayBounds = list_make1(makeInteger(-1));
+	domain->domainname = list_make2(makeString(get_namespace_name(typeNamespace)),
+									makeString(typeName));
+	domain->typeName = arrayType;
+	domain->collkind = stmt->collkind;
+	domain->colllimit = stmt->colllimit;
+	domain->collnotnull = stmt->collnotnull;
+	if (stmt->collkind == TYPCOLL_VARRAY || stmt->collnotnull)
+	{
+		Constraint *check = makeNode(Constraint);
+		ColumnRef  *value = makeNode(ColumnRef);
+		A_Const    *limit = makeNode(A_Const);
+		A_Const    *notnull = makeNode(A_Const);
+
+		limit->val.ival = *makeInteger(stmt->colllimit);
+		limit->location = -1;
+		notnull->val.boolval = *makeBoolean(stmt->collnotnull);
+		notnull->location = -1;
+		value->fields = list_make1(makeString("value"));
+		value->location = -1;
+		check->contype = CONSTR_CHECK;
+		check->location = -1;
+		check->initially_valid = true;
+		check->is_enforced = true;
+		check->raw_expr = (Node *)
+			makeFuncCall(list_make2(makeString("pg_catalog"),
+									makeString("ora_collection_check")),
+						 list_make3(value,
+									limit, notnull),
+						 COERCE_EXPLICIT_CALL, -1);
+		domain->constraints = list_make1(check);
+	}
+	address = DefineDomain(pstate, domain);
+
+	if (OidIsValid(oldOwner))
+	{
+		CommandCounterIncrement();
+		if (oldOwner != GetUserId())
+		{
+			AlterTypeOwnerInternal(address.objectId, oldOwner);
+			CommandCounterIncrement();
+		}
+		replace_type_acl(address.objectId, oldOwner, oldAcl);
+	}
+
+	return address;
+}
+
+/*
+ * Give a new type the ACL of the one that it replaces.
+ */
+static void
+replace_type_acl(Oid typeOid, Oid ownerId, Acl *acl)
+{
+	Relation	rel = table_open(TypeRelationId, RowExclusiveLock);
+	HeapTuple	tup = SearchSysCache1(TYPEOID, ObjectIdGetDatum(typeOid));
+	HeapTuple	newtup;
+	Datum		values[Natts_pg_type] = {0};
+	bool		nulls[Natts_pg_type] = {0};
+	bool		replaces[Natts_pg_type] = {0};
+	Datum		old;
+	bool		isnull;
+	Oid		   *oldmembers = NULL;
+	Oid		   *newmembers = NULL;
+	int			noldmembers = 0;
+	int			nnewmembers = 0;
+
+	if (!HeapTupleIsValid(tup))
+		elog(ERROR, "cache lookup failed for type %u", typeOid);
+	old = SysCacheGetAttr(TYPEOID, tup, Anum_pg_type_typacl, &isnull);
+	if (!isnull)
+		noldmembers = aclmembers(DatumGetAclPCopy(old), &oldmembers);
+	if (acl != NULL)
+	{
+		nnewmembers = aclmembers(acl, &newmembers);
+		values[Anum_pg_type_typacl - 1] = PointerGetDatum(acl);
+	}
+	else
+		nulls[Anum_pg_type_typacl - 1] = true;
+	replaces[Anum_pg_type_typacl - 1] = true;
+
+	newtup = heap_modify_tuple(tup, RelationGetDescr(rel), values, nulls, replaces);
+	CatalogTupleUpdate(rel, &newtup->t_self, newtup);
+	updateAclDependencies(TypeRelationId, typeOid, 0, ownerId,
+						  noldmembers, oldmembers, nnewmembers, newmembers);
+
+	ReleaseSysCache(tup);
+	table_close(rel, RowExclusiveLock);
+}
 
 /*
  * DefineDomain
@@ -1110,7 +1302,10 @@ DefineDomain(ParseState *pstate, CreateDomainStmt *stmt)
 				   typNDims,	/* Array dimensions for base type */
 				   typNotNull,	/* Type NOT NULL */
 				   domaincoll, /* type's collation */
-				   false);		/* not an object type */
+				   false,		/* not an object type */
+				   stmt->collkind ? stmt->collkind : TYPCOLL_NONE,
+				   stmt->collkind ? stmt->colllimit : -1,
+				   stmt->collnotnull);
 
 	/*
 	 * Create the array type that goes with it.
@@ -1152,7 +1347,8 @@ DefineDomain(ParseState *pstate, CreateDomainStmt *stmt)
 			   0,				/* Array dimensions of typbasetype */
 			   false,			/* Type NOT NULL */
 			   domaincoll,		/* type's collation */
-			   false);			/* not an object type */
+			   false,			/* not an object type */
+			   TYPCOLL_NONE, -1, false);
 
 	pfree(domainArrayName);
 
@@ -1275,7 +1471,8 @@ DefineEnum(CreateEnumStmt *stmt)
 				   0,			/* Array dimensions of typbasetype */
 				   false,		/* Type NOT NULL */
 				   InvalidOid, /* type's collation */
-				   false);		/* not an object type */
+				   false,		/* not an object type */
+				   TYPCOLL_NONE, -1, false);
 
 	/* Enter the enum's values into pg_enum */
 	EnumValuesCreate(enumTypeAddr.objectId, stmt->vals);
@@ -1317,7 +1514,8 @@ DefineEnum(CreateEnumStmt *stmt)
 			   0,				/* Array dimensions of typbasetype */
 			   false,			/* Type NOT NULL */
 			   InvalidOid,		/* type's collation */
-			   false);			/* not an object type */
+			   false,			/* not an object type */
+			   TYPCOLL_NONE, -1, false);
 
 	pfree(enumArrayName);
 
@@ -1632,7 +1830,8 @@ DefineRange(ParseState *pstate, CreateRangeStmt *stmt)
 				   0,			/* Array dimensions of typbasetype */
 				   false,		/* Type NOT NULL */
 				   InvalidOid, /* type's collation (ranges never have one) */
-				   false);		/* not an object type */
+				   false,		/* not an object type */
+				   TYPCOLL_NONE, -1, false);
 	Assert(typoid == InvalidOid || typoid == address.objectId);
 	typoid = address.objectId;
 
@@ -1700,7 +1899,8 @@ DefineRange(ParseState *pstate, CreateRangeStmt *stmt)
 				   0,			/* Array dimensions of typbasetype */
 				   false,		/* Type NOT NULL */
 				   InvalidOid, /* type's collation (ranges never have one) */
-				   false);		/* not an object type */
+				   false,		/* not an object type */
+				   TYPCOLL_NONE, -1, false);
 	Assert(multirangeOid == mltrngaddress.objectId);
 
 	/*
@@ -1740,7 +1940,8 @@ DefineRange(ParseState *pstate, CreateRangeStmt *stmt)
 			   0,				/* Array dimensions of typbasetype */
 			   false,			/* Type NOT NULL */
 			   InvalidOid,		/* typcollation */
-			   false);			/* not an object type */
+			   false,			/* not an object type */
+			   TYPCOLL_NONE, -1, false);
 
 	pfree(rangeArrayName);
 
@@ -1780,7 +1981,8 @@ DefineRange(ParseState *pstate, CreateRangeStmt *stmt)
 			   0,				/* Array dimensions of typbasetype */
 			   false,			/* Type NOT NULL */
 			   InvalidOid,		/* typcollation */
-			   false);			/* not an object type */
+			   false,			/* not an object type */
+			   TYPCOLL_NONE, -1, false);
 
 	/* Ensure these new types are visible to ProcedureCreate */
 	CommandCounterIncrement();
@@ -2625,8 +2827,8 @@ AssignTypeMultirangeArrayOid(void)
  * Return type is the new type's object address.
  *-------------------------------------------------------------------
  */
-static void
-check_object_type_namespace_conflicts(Oid namespaceId, const char *typeName)
+void
+CheckOracleTypeName(Oid namespaceId, const char *typeName)
 {
 	CatCList   *proclist;
 	bool		found = false;
@@ -2946,8 +3148,8 @@ DefineCompositeType(RangeVar *typevar, List *coldeflist, bool is_object,
 					 errmsg("type \"%s\" already exists", createStmt->relation->relname)));
 	}
 	else if (is_object)
-		check_object_type_namespace_conflicts(typeNamespace,
-									  createStmt->relation->relname);
+		CheckOracleTypeName(typeNamespace,
+							createStmt->relation->relname);
 
 	if (is_object)
 	{
@@ -3975,6 +4177,11 @@ checkDomainOwner(HeapTuple tup)
 				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
 				 errmsg("%s is not a domain",
 						format_type_be(typTup->oid))));
+	if (typTup->typcollkind != TYPCOLL_NONE)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("%s is a collection type, not a domain",
+						format_type_be(typTup->oid))));
 
 	/* Permission check: must own type */
 	if (!object_ownercheck(TypeRelationId, typTup->oid, GetUserId()))
@@ -4712,6 +4919,8 @@ AlterTypeNamespaceInternal(Oid typeOid, Oid nspOid,
 							NameStr(typform->typname),
 							get_namespace_name(nspOid))));
 		SynonymCheckNewObject(NameStr(typform->typname), nspOid);
+		if (typform->typisobject || typform->typcollkind != TYPCOLL_NONE)
+			CheckOracleTypeName(nspOid, NameStr(typform->typname));
 	}
 
 	/* Detect whether type is a composite type (but not a table rowtype) */

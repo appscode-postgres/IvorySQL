@@ -7364,7 +7364,7 @@ exec_assign_value(PLiSQL_execstate * estate,
 										   var->datatype->typoid,
 										   var->datatype->atttypmod);
 				if (var->datatype->tbltype != NULL && !isNull &&
-					type_is_array(valtype))
+					type_is_array_domain(valtype))
 					newvalue = plisql_collection_array_keep_subscripts(newvalue,
 																	   value);
 
@@ -10573,7 +10573,7 @@ exec_move_row_from_fields(PLiSQL_execstate * estate,
 			}
 
 			/* only a call hands over the holes of a sparse collection */
-			if (!isnull && !row->is_call_args && type_is_array(valtype) &&
+			if (!isnull && !row->is_call_args && type_is_array_domain(valtype) &&
 				plisql_datum_collection((PLiSQL_datum *) var) != NULL)
 				value = plisql_collection_array_densify(value);
 

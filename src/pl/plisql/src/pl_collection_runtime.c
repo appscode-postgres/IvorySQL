@@ -59,6 +59,7 @@ static void coll_build_flat(PLiSQL_expanded_collection *coll);
 static void coll_check_same_type(const PLiSQL_coll_meta *a,
 								 const PLiSQL_coll_meta *b);
 static void coll_enlarge(PLiSQL_expanded_collection *coll, int needed);
+static void coll_check_nulls_allowed(PLiSQL_expanded_collection *coll);
 static void coll_store_value(PLiSQL_expanded_collection *coll, int pos,
 							 Datum value, bool isnull);
 static void coll_validate_flat(struct varlena *flat);
@@ -1312,6 +1313,9 @@ plisql_collection_set_key(PLiSQL_expanded_collection *coll,
 	plisql_collection_check_initialized(coll, "coll(i) := ...");
 	plisql_collection_check_subscript(&coll->meta, idx);
 
+	if (isnull)
+		coll_check_nulls_allowed(coll);
+
 	pos = coll_search_key(coll, key, &found);
 
 	if (!found)
@@ -1666,8 +1670,20 @@ coll_check_not_assoc(PLiSQL_expanded_collection *coll, const char *method)
 						method)));
 }
 
-void
-plisql_collection_extend(PLiSQL_expanded_collection *coll, int32 n)
+/*
+ * NOT NULL can only be declared for the elements of a schema-level type.
+ */
+static void
+coll_check_nulls_allowed(PLiSQL_expanded_collection *coll)
+{
+	if (coll->meta.elemnotnull)
+		ereport(ERROR,
+				(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+				 errmsg("elements of this collection type must not be null")));
+}
+
+static void
+coll_extend(PLiSQL_expanded_collection *coll, int32 n)
 {
 	int32		nextidx;
 	int			i;
@@ -1736,6 +1752,18 @@ plisql_collection_extend(PLiSQL_expanded_collection *coll, int32 n)
 }
 
 /*
+ * EXTEND(n): append n null elements.
+ */
+void
+plisql_collection_extend(PLiSQL_expanded_collection *coll, int32 n)
+{
+	plisql_collection_check_initialized(coll, "EXTEND");
+	if (n > 0)
+		coll_check_nulls_allowed(coll);
+	coll_extend(coll, n);
+}
+
+/*
  * EXTEND(n, i): append n copies of element i.
  */
 void
@@ -1748,7 +1776,7 @@ plisql_collection_extend_copy(PLiSQL_expanded_collection *coll, int32 n,
 
 	value = plisql_collection_get(coll, idx, &isnull);
 	first = coll->nentries;
-	plisql_collection_extend(coll, n);
+	coll_extend(coll, n);
 	for (int i = first; i < coll->nentries; i++)
 		coll_store_value(coll, i, value, isnull);
 }
@@ -1919,6 +1947,7 @@ plisql_collection_ref(Datum value, MemoryContext cxt)
 		meta.elemcollation = hdr->elemcollation;
 		meta.tbl_kind = (char) hdr->tbl_kind;
 		meta.varray_limit = hdr->varray_limit;
+		meta.elemnotnull = false;
 		meta.arraytypoid = get_array_type(hdr->elemtypoid);
 		get_typlenbyvalalign(hdr->elemtypoid, &meta.elmlen, &meta.elmbyval,
 							 &meta.elmalign);

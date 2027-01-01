@@ -163,6 +163,8 @@ static Node *makeObjectTypeStmt(RangeVar *typevar, List *elements,
 								ora_core_yyscan_t yyscanner);
 static Node *makeColumnRef(char *colname, List *indirection,
 						   int location, ora_core_yyscan_t yyscanner);
+static Node *makeTableCollection(Node *collection, Alias *alias);
+static Node *makeIsEmptyExpr(Node *collection, int location);
 static Node *makeTypeCast(Node *arg, TypeName *typename, int location);
 static Node *makeStringConstCast(char *str, int location, TypeName *typename);
 static Node *makeIntConst(int val, int location);
@@ -852,7 +854,7 @@ static bool oracleJoinOpExists(const Node *expr);
 	LOCALTIME LOCALTIMESTAMP LOCATION LOCK_P LOCKED LOGGED
 
 	MAP_P MAPPING MATCH MATCHED MATERIALIZED MAXVALUE MEMBER MERGE MERGE_ACTION METHOD
-	MINUS MINUTE_P MINVALUE MODE MODIFY MONTH_P MOVE
+	MINUS MINUTE_P MINVALUE MODE MODIFY MONTH_P MOVE MULTISET
 
 	NAME_P NAMES NATIONAL NATURAL NCHAR NESTED NEW NEXT NFC NFD NFKC NFKD NO NODE NOCACHE NOCYCLE
 	NOMAXVALUE NOMINVALUE NONE NOORDER NOPARALLEL
@@ -880,7 +882,7 @@ static bool oracleJoinOpExists(const Node *expr);
 	SEQUENCE SEQUENCES
 	SERIALIZABLE SERVER SESSION SESSION_USER SET SETS SETOF SHARD SHARE SHOW
 	SIBLINGS SIMILAR SIMPLE SKIP SMALLINT SNAPSHOT SOME SOURCE SPECIFICATION SPLIT SQL_P STABLE STANDALONE_P
-	START STATEMENT STATIC_P STATISTICS STDIN STDOUT STORAGE STORED STRICT_P STRING_P STRIP_P
+	START STATEMENT STATIC_P STATISTICS STDIN STDOUT STORAGE STORE STORED STRICT_P STRING_P STRIP_P
 	SUBPARTITION SUBPARTITIONS
 	SUBSCRIPTION SUBSTRING SUPPORT SYMMETRIC SYNONYM SYSDATE SYSID SYSTEM_P SYSTEM_USER
 	SYSTIMESTAMP
@@ -893,7 +895,7 @@ static bool oracleJoinOpExists(const Node *expr);
 	UESCAPE UNBOUNDED UNCONDITIONAL UNCOMMITTED UNENCRYPTED UNION UNIQUE UNKNOWN
 	UNLISTEN UNLOGGED UNTIL UNUSABLE UPDATE UPDATEXML USER USERENV USING
 
-	VACUUM VALID VALIDATE VALIDATION VALIDATOR VALUE_P VALUES VARCHAR VARCHAR2 VARIADIC VARYING
+	VACUUM VALID VALIDATE VALIDATION VALIDATOR VALUE_P VALUES VARCHAR VARCHAR2 VARIADIC VARRAY VARYING
 	VERBOSE VERSION_P VERTEX VIEW VIEWS VIRTUAL VISIBLE VOLATILE
 
 	WAIT WHEN WHERE WHITESPACE_P WINDOW WITH WITHIN WITHOUT WORK WRAPPER WRITE
@@ -953,6 +955,10 @@ static bool oracleJoinOpExists(const Node *expr);
 %type <boolean> package_is_or_as package_body_is_or_as
 
 %type <node> ObjectTypeElement ObjectTypeMethod
+%type <node> collection_type nested_table_store_as
+%type <boolean> collection_notnull opt_multiset_distinct
+%type <str> multiset_op
+%type <list> opt_nested_table_storage nested_table_storage
 %type <list> OptObjectTypeElementList ObjectTypeElementList
 %type <boolean> opt_object_method_deterministic type_body_is_or_as
 %type <boolean> type_body_create
@@ -990,7 +996,7 @@ static bool oracleJoinOpExists(const Node *expr);
  * column or an alias of that name: after ADD, DROP and RENAME, and in
  * PARTITION FOR (...).
  */
-%token		CONNECT_BY_ROOT_LA CONNECT_LA CONSTRUCTOR_LA FORMAT_LA MEMBER_LA
+%token		CONNECT_BY_ROOT_LA CONNECT_LA CONSTRUCTOR_LA FORMAT_LA MEMBER_LA MEMBER_OF_LA
 %token		NOT_LA NULLS_LA ORDER_LA PARTITION_LA PRIOR_LA REF_LA START_LA
 			STATIC_LA SUBPARTITION_LA WITH_LA WITHOUT_LA PACKAGE_BODY TYPE_BODY
 
@@ -1022,7 +1028,7 @@ static bool oracleJoinOpExists(const Node *expr);
 %right		NOT
 %nonassoc	IS ISNULL NOTNULL	/* IS sets precedence for IS NULL, etc */
 %nonassoc	'<' '>' '=' LESS_EQUALS GREATER_EQUALS NOT_EQUALS LESS_LESS GREATER_GREATER
-%nonassoc	BETWEEN IN_P LIKE ILIKE SIMILAR NOT_LA
+%nonassoc	BETWEEN IN_P LIKE ILIKE SIMILAR MEMBER_OF_LA NOT_LA
 %nonassoc	ESCAPE			/* ESCAPE must be just above LIKE/ILIKE/SIMILAR */
 
 /*
@@ -1082,6 +1088,7 @@ static bool oracleJoinOpExists(const Node *expr);
 %nonassoc	IDENT PARTITION SUBPARTITION RANGE ROWS GROUPS PRECEDING FOLLOWING CUBE ROLLUP
 			SET KEYS OBJECT_P SCALAR TO USING VALUE_P WITH WITHOUT PATH
 %left		Op OPERATOR RIGHT_ARROW '|'		/* multi-character ops and user-defined operators */
+%left		MULTISET
 %left		'+' '-'
 %left		'*' '/' '%'
 %left		'^'
@@ -4651,33 +4658,34 @@ copy_generic_opt_arg_list_item:
  *****************************************************************************/
 
 CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
-			OptInherit OptPartitionSpec table_access_method_clause OptWith
+			opt_nested_table_storage OptInherit OptPartitionSpec table_access_method_clause OptWith
 			OnCommitOption TABLESPACE name PartitionSpec
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
 					/* Oracle writes the segment attributes before PARTITION BY */
-					if ($9 != NULL)
+					if ($10 != NULL)
 						ereport(ERROR,
 								(errcode(ERRCODE_SYNTAX_ERROR),
 								 errmsg("multiple PARTITION BY clauses are not allowed"),
-								 parser_errposition(@15)));
+								 parser_errposition(@16)));
 					$4->relpersistence = $2;
 					n->relation = $4;
 					n->tableElts = $6;
-					n->inhRelations = $8;
-					n->partspec = $15;
+					n->inhRelations = $9;
+					n->partspec = $16;
 					n->ofTypename = NULL;
 					n->constraints = NIL;
-					n->accessMethod = $10;
-					n->options = $11;
-					n->oncommit = $12;
-					n->tablespacename = $14;
+					n->accessMethod = $11;
+					n->options = $12;
+					n->oncommit = $13;
+					n->tablespacename = $15;
 					n->if_not_exists = false;
+					n->nested_tables = $8;
 					$$ = (Node *) n;
 				}
 		| CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
-			OptInherit OptPartitionSpec table_access_method_clause OptWith
+			opt_nested_table_storage OptInherit OptPartitionSpec table_access_method_clause OptWith
 			OnCommitOption OptTableSpace
 				{
 					CreateStmt *n = makeNode(CreateStmt);
@@ -4685,15 +4693,16 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					$4->relpersistence = $2;
 					n->relation = $4;
 					n->tableElts = $6;
-					n->inhRelations = $8;
-					n->partspec = $9;
+					n->inhRelations = $9;
+					n->partspec = $10;
 					n->ofTypename = NULL;
 					n->constraints = NIL;
-					n->accessMethod = $10;
-					n->options = $11;
-					n->oncommit = $12;
-					n->tablespacename = $13;
+					n->accessMethod = $11;
+					n->options = $12;
+					n->oncommit = $13;
+					n->tablespacename = $14;
 					n->if_not_exists = false;
+					n->nested_tables = $8;
 					$$ = (Node *) n;
 				}
 		| CREATE OptTemp TABLE IF_P NOT EXISTS qualified_name '('
@@ -4833,6 +4842,33 @@ OptTemp:	TEMPORARY					{ $$ = RELPERSISTENCE_TEMP; }
 				}
 			| UNLOGGED					{ $$ = RELPERSISTENCE_UNLOGGED; }
 			| /*EMPTY*/					{ $$ = RELPERSISTENCE_PERMANENT; }
+		;
+
+/*
+ * Oracle requires these for columns of nested table types.  The elements are
+ * stored in the table itself here, so there is nothing to do but check it.
+ */
+opt_nested_table_storage:
+			nested_table_storage
+			| /*EMPTY*/							{ $$ = NIL; }
+		;
+
+nested_table_storage:
+			nested_table_store_as				{ $$ = list_make1($1); }
+			| nested_table_storage nested_table_store_as
+												{ $$ = lappend($1, $2); }
+		;
+
+nested_table_store_as:
+			NESTED TABLE ColId STORE AS qualified_name opt_return_as
+				{
+					$$ = (Node *) makeString($3);
+				}
+		;
+
+opt_return_as:
+			RETURN opt_as VALUE_P				{}
+			| /*EMPTY*/							{}
 		;
 
 OptTableElementList:
@@ -8090,6 +8126,22 @@ DefineStmt:
 											$10, @11, $12,
 											true, !boolVal($6->arg), yyscanner);
 				}
+			/* Oracle collection types */
+			| CREATE TYPE_P any_name as_or_is collection_type
+				{
+					CreateCollectionTypeStmt *n = (CreateCollectionTypeStmt *) $5;
+
+					n->typevar = makeRangeVarFromAnyName($3, @3, yyscanner);
+					$$ = (Node *) n;
+				}
+			| CREATE OR REPLACE TYPE_P any_name as_or_is collection_type
+				{
+					CreateCollectionTypeStmt *n = (CreateCollectionTypeStmt *) $7;
+
+					n->typevar = makeRangeVarFromAnyName($5, @5, yyscanner);
+					n->replace = true;
+					$$ = (Node *) n;
+				}
 			| CREATE TYPE_P any_name AS ENUM_P '(' opt_enum_val_list ')'
 				{
 					CreateEnumStmt *n = makeNode(CreateEnumStmt);
@@ -8188,6 +8240,58 @@ DefineStmt:
 					n->if_not_exists = true;
 					$$ = (Node *) n;
 				}
+		;
+
+as_or_is:
+			AS
+			| IS
+		;
+
+collection_type:
+			TABLE OF Typename collection_notnull
+				{
+					CreateCollectionTypeStmt *n = makeNode(CreateCollectionTypeStmt);
+
+					n->collkind = TYPCOLL_TABLE;
+					n->colllimit = -1;
+					n->elemType = $3;
+					n->collnotnull = $4;
+					n->location = -1;
+					$$ = (Node *) n;
+				}
+			| varray_keyword '(' Iconst ')' OF Typename collection_notnull
+				{
+					CreateCollectionTypeStmt *n = makeNode(CreateCollectionTypeStmt);
+
+					n->collkind = TYPCOLL_VARRAY;
+					n->colllimit = $3;
+					n->elemType = $6;
+					n->collnotnull = $7;
+					n->location = @3;
+					$$ = (Node *) n;
+				}
+		;
+
+multiset_op:
+			UNION								{ $$ = "u"; }
+			| EXCEPT							{ $$ = "e"; }
+			| INTERSECT							{ $$ = "i"; }
+		;
+
+opt_multiset_distinct:
+			ALL									{ $$ = false; }
+			| DISTINCT							{ $$ = true; }
+			| /*EMPTY*/							{ $$ = false; }
+		;
+
+varray_keyword:
+			VARRAY
+			| VARYING ARRAY
+		;
+
+collection_notnull:
+			NOT NULL_P							{ $$ = true; }
+			| /*EMPTY*/							{ $$ = false; }
 		;
 
 definition: '(' def_list ')'						{ $$ = $2; }
@@ -17228,6 +17332,22 @@ table_ref:	relation_expr opt_alias_clause
 					n->coldeflist = lsecond($3);
 					$$ = (Node *) n;
 				}
+			| TABLE '(' a_expr ')' opt_alias_clause
+				{
+					$$ = makeTableCollection($3, $5);
+				}
+			| TABLE '(' select_no_parens ')' opt_alias_clause
+				{
+					SubLink    *n = makeNode(SubLink);
+
+					n->subLinkType = EXPR_SUBLINK;
+					n->subLinkId = 0;
+					n->testexpr = NULL;
+					n->operName = NIL;
+					n->subselect = $3;
+					n->location = @2;
+					$$ = makeTableCollection((Node *) n, $5);
+				}
 			| xmltable opt_alias_clause
 				{
 					RangeTableFunc *n = (RangeTableFunc *) $1;
@@ -19965,6 +20085,14 @@ a_expr:		c_expr									{ $$ = $1; }
 				{
 					$$ = (Node *) makeSimpleA_Expr(AEXPR_DISTINCT, "=", $1, $5, @2);
 				}
+			| a_expr IS EMPTY_P								%prec IS
+				{
+					$$ = makeIsEmptyExpr($1, @2);
+				}
+			| a_expr IS NOT EMPTY_P							%prec IS
+				{
+					$$ = makeNotExpr(makeIsEmptyExpr($1, @2), @2);
+				}
 			| a_expr IS NOT DISTINCT FROM a_expr		%prec IS
 				{
 					$$ = (Node *) makeSimpleA_Expr(AEXPR_NOT_DISTINCT, "=", $1, $6, @2);
@@ -20000,6 +20128,26 @@ a_expr:		c_expr									{ $$ = $1; }
 												   $1,
 												   (Node *) list_make2($5, $7),
 												   @2);
+				}
+			| a_expr MULTISET multiset_op opt_multiset_distinct a_expr	%prec MULTISET
+				{
+					$$ = (Node *) makeFuncCall(SystemFuncName("ora_multiset_op"),
+											   list_make4($1, $5,
+														  makeStringConst($3, -1),
+														  makeBoolAConst($4, -1)),
+											   COERCE_EXPLICIT_CALL,
+											   @2);
+				}
+			| a_expr MEMBER_OF_LA OF a_expr					%prec MEMBER_OF_LA
+				{
+					/* Oracle's membership test is = ANY (collection) */
+					$$ = (Node *) makeSimpleA_Expr(AEXPR_OP_ANY, "=", $1, $4, @2);
+				}
+			| a_expr NOT_LA MEMBER_OF_LA OF a_expr			%prec NOT_LA
+				{
+					$$ = makeNotExpr((Node *) makeSimpleA_Expr(AEXPR_OP_ANY, "=",
+															   $1, $5, @2),
+									 @2);
 				}
 			| a_expr IN_P select_with_parens
 				{
@@ -20752,6 +20900,22 @@ func_expr_common_subexpr:
 				}
 			| CAST '(' a_expr AS Typename ')'
 				{ $$ = makeTypeCast($3, $5, @1); }
+			| CAST '(' MULTISET select_with_parens AS Typename ')'
+				{
+					/*
+					 * The test expression, which ARRAY doesn't have, tells
+					 * transformSubLink() what the elements are made for.
+					 */
+					SubLink    *n = makeNode(SubLink);
+
+					n->subLinkType = ARRAY_SUBLINK;
+					n->subLinkId = 0;
+					n->testexpr = (Node *) $6;
+					n->operName = NIL;
+					n->subselect = $4;
+					n->location = @3;
+					$$ = makeTypeCast((Node *) n, copyObject($6), @1);
+				}
 			/* Begin - ReqID:SRS-SQL-XML */
 			| PGEXTRACT '(' extract_list ')'
 				{
@@ -23533,6 +23697,7 @@ unreserved_keyword:
 			| STDIN
 			| STDOUT
 			| STORAGE
+			| STORE
 			| STORED
 			| STRICT_P
 			| STRING_P
@@ -23578,6 +23743,7 @@ unreserved_keyword:
 			| VALIDATION
 			| VALIDATOR
 			| VALUE_P
+			| VARRAY
 			| VARYING
 			| VERSION_P
 			| VERTEX
@@ -23647,6 +23813,7 @@ col_name_keyword:
 			| JSON_VALUE
 			| LEAST
 			| MERGE_ACTION
+			| MULTISET
 			| NATIONAL
 			| NCHAR
 			| NONE
@@ -24292,6 +24459,7 @@ bare_label_keyword:
 			| STDIN
 			| STDOUT
 			| STORAGE
+			| STORE
 			| STORED
 			| STRICT_P
 			| STRING_P
@@ -24360,6 +24528,7 @@ bare_label_keyword:
 			| VARCHAR
 			| VARCHAR2
 			| VARIADIC
+			| VARRAY
 			| VERBOSE
 			| VERSION_P
 			| VERTEX
@@ -24563,6 +24732,34 @@ makeModifyColumnTypeOrVisibilityCmd(char *colname, TypeName *typeName,
 	cmd->def = (Node *) def;
 
 	return cmd;
+}
+
+/*
+ * Build the condition collection IS EMPTY
+ */
+static Node *
+makeIsEmptyExpr(Node *collection, int location)
+{
+	return (Node *) makeSimpleA_Expr(AEXPR_OP, "=",
+									 (Node *) makeFuncCall(SystemFuncName("cardinality"),
+														   list_make1(collection),
+														   COERCE_EXPLICIT_CALL,
+														   location),
+									 makeIntConst(0, location), location);
+}
+
+/*
+ * Build the item in FROM for Oracle's TABLE(collection)
+ */
+static Node *
+makeTableCollection(Node *collection, Alias *alias)
+{
+	RangeFunction *n = makeNode(RangeFunction);
+
+	n->is_collection = true;
+	n->functions = list_make1(list_make2(collection, NIL));
+	n->alias = alias;
+	return (Node *) n;
 }
 
 static Node *

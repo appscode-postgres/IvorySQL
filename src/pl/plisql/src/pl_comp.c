@@ -3615,7 +3615,8 @@ build_datatype(HeapTuple typeTup, int32 typmod,
 						NameStr(typeStruct->typname))));
 
 	typ = palloc_object(PLiSQL_type);
-	typ->tbltype = NULL;		/* set below by callers that need it (a
+	typ->tbltype = NULL;		/* set below for a schema-level collection
+								 * type, or by callers that need it (a
 								 * declared TABLE OF/VARRAY variable);
 								 * palloc_object() does not zero memory, so
 								 * every other field below must likewise be
@@ -3718,6 +3719,11 @@ build_datatype(HeapTuple typeTup, int32 typmod,
 	 * pctrowtypname.
 	 */
 	typ->notnull = false;
+	if (typeStruct->typcollkind != TYPCOLL_NONE)
+	{
+		typ->tbltype = plisql_schema_collection_type(typ->typoid);
+		NoteCollectionTypeUse(typ->typoid);
+	}
 	if (origtypname != NULL &&
 		(origtypname->pct_type || origtypname->row_type))
 		typ->pctrowtypname = copyObject(origtypname);

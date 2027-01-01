@@ -102,7 +102,8 @@ package_resolve_names(List *names, PackageCacheKey *pkey, int *pkgname_startloc)
 			 {
 				 /* must be pkgname and typename */
 				 pkgoid = PkgnameGetPkgid(strVal(linitial(names)));
-				 if (OidIsValid(pkgoid))
+				 if (OidIsValid(pkgoid) &&
+					 !SchemaHidesPackage(strVal(linitial(names)), pkgoid))
 				 {
 					 *pkey = pkgoid;
 					 *pkgname_startloc = 1;
@@ -120,7 +121,7 @@ package_resolve_names(List *names, PackageCacheKey *pkey, int *pkgname_startloc)
 
 	/* treat first name as package name */
 	pkgoid = PkgnameGetPkgid(first_name);
-	if (OidIsValid(pkgoid))
+	if (OidIsValid(pkgoid) && !SchemaHidesPackage(first_name, pkgoid))
 	{
 		*pkey = pkgoid;
 		*pkgname_startloc = 1;

@@ -1181,6 +1181,8 @@ ORDER BY 1, 2;
  op1  | op2  
 ------+------
  #    | #
+ #<># | #<>#
+ #=#  | #=#
  &    | &
  &&   | &&
  *    | *
@@ -1209,7 +1211,7 @@ ORDER BY 1, 2;
  ~<=~ | ~>=~
  ~<~  | ~>~
  ~=   | ~=
-(29 rows)
+(31 rows)
 
 -- Likewise for negator pairs.
 SELECT DISTINCT o1.oprname AS op1, o2.oprname AS op2
@@ -1222,6 +1224,7 @@ ORDER BY 1, 2;
  !~*  | ~*
  !~~  | ~~
  !~~* | ~~*
+ #<># | #=#
  *<   | *>=
  *<=  | *>
  *<>  | *=
@@ -1231,7 +1234,7 @@ ORDER BY 1, 2;
  <>   | ~=
  ~<=~ | ~>~
  ~<~  | ~>=~
-(13 rows)
+(14 rows)
 
 -- A mergejoinable or hashjoinable operator must be binary, must return
 -- boolean, and must have a commutator (itself, unless it's a cross-type

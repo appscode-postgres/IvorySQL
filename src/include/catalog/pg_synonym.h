@@ -111,6 +111,7 @@ extern bool SynonymNameIsUsed(const char *name, Oid namespaceId);
 extern Oid	get_synonym_oid(const List *names, bool is_public,
 							bool missing_ok);
 
+extern void NoteCollectionTypeUse(Oid typeOid);
 extern uint64 GetSynonymUseCount(void);
 extern uint32 *GetSynonymsUsedSince(uint64 use_count, int *nsynonyms);
 extern uint64 GetSynonymChangeCount(void);

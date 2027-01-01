@@ -29,6 +29,7 @@
 #include "parser/parse_relation.h"
 #include "rewrite/rewriteManip.h"
 #include "tcop/utility.h"
+#include "utils/lsyscache.h"
 #include "utils/syscache.h"
 #include "utils/packagecache.h"
 
@@ -2172,6 +2173,14 @@ fix_expr_common(PlannerInfo *root, Node *node)
 			root->glob->relationOids =
 				lappend_oid(root->glob->relationOids,
 							DatumGetObjectId(con->constvalue));
+	}
+	else if (IsA(node, CoerceToDomain))
+	{
+		Oid			typid = ((CoerceToDomain *) node)->resulttype;
+
+		/* CREATE OR REPLACE TYPE replaces an Oracle collection type */
+		if (get_typcollkind(typid) != TYPCOLL_NONE)
+			record_plan_type_dependency(root, typid);
 	}
 	else if (IsA(node, GroupingFunc))
 	{

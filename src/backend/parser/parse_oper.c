@@ -205,6 +205,14 @@ get_sort_group_operators(Oid argtype,
 	Oid			gt_opr;
 	bool		hashable;
 
+	/* As in Oracle; an array comparison would depend on the order */
+	if (compatible_db == ORA_PARSER && (needLT || needEQ || needGT) &&
+		get_typcollkind(argtype) == TYPCOLL_TABLE)
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_FUNCTION),
+				 errmsg("values of nested table type %s cannot be sorted or grouped",
+						format_type_be(argtype))));
+
 	/*
 	 * Look up the operators using the type cache.
 	 *
@@ -749,6 +757,32 @@ oper_lookup_failure_details(List *op, int fgc_flags, bool is_unary_op)
 }
 
 /*
+ * Oracle's nested tables are equal if they have the same elements in any
+ * order, so replace = and <> by operators that work like this.  There are no
+ * other comparisons.
+ */
+static List *
+nested_table_opname(List *opname, Node *ltree, Node *rtree)
+{
+	char	   *name = strVal(llast(opname));
+	bool		equality = strcmp(name, "=") == 0 || strcmp(name, "<>") == 0;
+
+	if (compatible_db != ORA_PARSER ||
+		(!equality && strcmp(name, "<") != 0 && strcmp(name, "<=") != 0 &&
+		 strcmp(name, ">") != 0 && strcmp(name, ">=") != 0))
+		return opname;
+	if (!(ltree && get_typcollkind(exprType(ltree)) == TYPCOLL_TABLE) &&
+		!(rtree && get_typcollkind(exprType(rtree)) == TYPCOLL_TABLE))
+		return opname;
+	if (!equality)
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_FUNCTION),
+				 errmsg("nested tables cannot be compared with %s", name)));
+	return list_make2(makeString("pg_catalog"),
+					  makeString(name[0] == '=' ? "#=#" : "#<>#"));
+}
+
+/*
  * make_op()
  *		Operator expression construction.
  *
@@ -774,6 +808,8 @@ make_op(ParseState *pstate, List *opname, Node *ltree, Node *rtree,
 	List	   *args;
 	Oid			rettype;
 	OpExpr	   *result;
+
+	opname = nested_table_opname(opname, ltree, rtree);
 
 	/* Check it's not a postfix operator */
 	if (rtree == NULL)
@@ -888,8 +924,19 @@ make_scalar_array_op(ParseState *pstate, List *opname,
 	Oid			rettype;
 	ScalarArrayOpExpr *result;
 
+	opname = nested_table_opname(opname, ltree, NULL);
 	ltypeId = exprType(ltree);
 	atypeId = exprType(rtree);
+
+	/* the conversions of arrays below don't look through a domain */
+	if (get_typcollkind(atypeId) != TYPCOLL_NONE)
+	{
+		Oid			arraytype = getBaseType(atypeId);
+
+		rtree = coerce_type(pstate, rtree, atypeId, arraytype, -1,
+							COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+		atypeId = arraytype;
+	}
 
 	/*
 	 * The right-hand input of the operator will be the element type of the

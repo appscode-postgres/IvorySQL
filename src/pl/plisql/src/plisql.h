@@ -598,6 +598,8 @@ typedef struct PLiSQL_tbl_type
 	int32		arraytypmod;	/* typmod carried by the array type */
 	Oid			keytypoid;		/* subscript type of an associative array */
 	int32		keytypmod;
+	bool		elemnotnull;	/* elements must not be null */
+	Oid			schematypoid;	/* type made by CREATE TYPE, else InvalidOid */
 }			PLiSQL_tbl_type;
 
 /*
@@ -1828,6 +1830,7 @@ extern PGDLLEXPORT PLiSQL_type * plisql_build_datatype(Oid typeOid, int32 typmod
 													   TypeName *origtypname);
 extern PLiSQL_var *plisql_build_bulk_attribute(PLiSQL_cursor_attribute_kind kind);
 extern PLiSQL_type * plisql_build_tbl_datatype(PLiSQL_tbl_type * tbltype);
+extern PLiSQL_tbl_type * plisql_schema_collection_type(Oid typeoid);
 extern PLiSQL_type * plisql_build_cursor_datatype(PLiSQL_cursor_type * curtype);
 
 /*

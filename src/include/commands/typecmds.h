@@ -23,6 +23,8 @@
 
 extern ObjectAddress DefineType(ParseState *pstate, List *names, List *parameters);
 extern void RemoveTypeById(Oid typeOid);
+extern ObjectAddress DefineCollectionType(ParseState *pstate,
+										  CreateCollectionTypeStmt *stmt);
 extern ObjectAddress DefineDomain(ParseState *pstate, CreateDomainStmt *stmt);
 extern ObjectAddress DefineEnum(CreateEnumStmt *stmt);
 extern ObjectAddress DefineRange(ParseState *pstate, CreateRangeStmt *stmt);
@@ -62,5 +64,6 @@ extern Oid	AlterTypeNamespaceInternal(Oid typeOid, Oid nspOid,
 									   ObjectAddresses *objsMoved);
 
 extern ObjectAddress AlterType(AlterTypeStmt *stmt);
+extern void CheckOracleTypeName(Oid namespaceId, const char *typeName);
 
 #endif							/* TYPECMDS_H */
