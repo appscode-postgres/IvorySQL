@@ -922,7 +922,7 @@ static char *expression_name(Node *expr, int start, int end, ora_core_yyscan_t y
 	CURRENT_CATALOG CURRENT_DATE CURRENT_ROLE CURRENT_SCHEMA
 	CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER CURSOR CYCLE
 
-	DATA_P DATABASE DATE_P DAY_P DEALLOCATE DEC DECIMAL_P DECLARE DECODE DEFAULT DEFAULTS
+	DANGLING DATA_P DATABASE DATE_P DAY_P DEALLOCATE DEC DECIMAL_P DECLARE DECODE DEFAULT DEFAULTS
 	DEFERRABLE DEFERRED DEFINER DELETE_P DELIMITER DELIMITERS DEPENDS DEPTH DESC
 	DETACH DICTIONARY DISABLE_P DISCARD DISTINCT DO DOCUMENT_P DOMAIN_P
 	DOUBLE_P DROP
@@ -21458,6 +21458,19 @@ a_expr:		c_expr									{ $$ = $1; }
 					n->location = @1;
 					$$ = (Node *) n;
 				}
+			| a_expr IS DANGLING					%prec IS
+				{
+					$$ = (Node *) makeFuncCall(OracleSystemFuncName("ora_ref_is_dangling"),
+											   list_make1($1),
+											   COERCE_EXPLICIT_CALL, @2);
+				}
+			| a_expr IS NOT DANGLING				%prec IS
+				{
+					$$ = makeNotExpr((Node *) makeFuncCall(OracleSystemFuncName("ora_ref_is_dangling"),
+														   list_make1($1),
+														   COERCE_EXPLICIT_CALL, @2),
+									 @2);
+				}
 			| a_expr IS NAN_P
 				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "=", $1, makeStringConst("Nan", @3), @2); }
 			| a_expr IS NOT NAN_P
@@ -24650,6 +24663,7 @@ unreserved_keyword:
 			| CURRENT_P
 			| CURSOR
 			| CYCLE
+			| DANGLING
 			| DATA_P
 			| DATABASE
 			| DAY_P
@@ -25342,6 +25356,7 @@ bare_label_keyword:
 			| CURRENT_USER
 			| CURSOR
 			| CYCLE
+			| DANGLING
 			| DATA_P
 			| DATABASE
 			| DATE_P

@@ -12965,11 +12965,19 @@
   proisstrict => 'f', provolatile => 's', proparallel => 'u', prorettype => 'anycompatible',
   proargtypes => 'anyelement anycompatible', prosrc => 'ora_deref_internal' },
 # The same in a view or rule, whose owner needs the privileges.  Nobody can write
-# the third argument, which setRuleCheckAsUser() adds.
+# the last argument, which setRuleCheckAsUser() adds.
 { oid => '9704', descr => 'dereference an Oracle object-table REF in a view',
   proname => 'ora_deref_as_owner', pronamespace => 'sys',
   proisstrict => 'f', provolatile => 's', proparallel => 'u', prorettype => 'anycompatible',
   proargtypes => 'anyelement anycompatible internal', prosrc => 'ora_deref_internal' },
+{ oid => '9708', descr => 'IS DANGLING of an Oracle object-table REF',
+  proname => 'ora_ref_is_dangling', pronamespace => 'sys',
+  proisstrict => 'f', provolatile => 's', proparallel => 'u', prorettype => 'bool',
+  proargtypes => 'anyelement', prosrc => 'ora_ref_is_dangling' },
+{ oid => '9709', descr => 'IS DANGLING of an Oracle object-table REF in a view',
+  proname => 'ora_ref_is_dangling_as_owner', pronamespace => 'sys',
+  proisstrict => 'f', provolatile => 's', proparallel => 'u', prorettype => 'bool',
+  proargtypes => 'anyelement internal', prosrc => 'ora_ref_is_dangling' },
 
 { oid => '9701', descr => 'set the ROWID of one restored row in the current command',
   proname => 'ora_set_next_rowid', pronamespace => 'sys',

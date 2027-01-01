@@ -639,14 +639,16 @@ setDerefAsOwner_walker(Node *node, Oid *context)
 		return query_tree_walker((Query *) node, setDerefAsOwner_walker,
 								 context, 0);
 	if (IsA(node, FuncExpr) &&
-		((FuncExpr *) node)->funcid == F_ORA_DEREF_INTERNAL)
+		(((FuncExpr *) node)->funcid == F_ORA_DEREF_INTERNAL ||
+		 ((FuncExpr *) node)->funcid == F_ORA_REF_IS_DANGLING))
 	{
 		FuncExpr   *func = (FuncExpr *) node;
 		MemoryContext oldcontext;
 
 		/* rules live as long as the relcache entry */
 		oldcontext = MemoryContextSwitchTo(GetMemoryChunkContext(func));
-		func->funcid = F_ORA_DEREF_AS_OWNER;
+		func->funcid = func->funcid == F_ORA_DEREF_INTERNAL ?
+			F_ORA_DEREF_AS_OWNER : F_ORA_REF_IS_DANGLING_AS_OWNER;
 		func->args = lappend(func->args,
 							 makeConst(INTERNALOID, -1, InvalidOid,
 									   sizeof(Datum),
