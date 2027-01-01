@@ -6417,3 +6417,19 @@ ALTER EXTENSION ivorysql_ora DROP PACKAGE pkg_init;
 SELECT count(*) FROM pg_init_privs WHERE objoid =
   (SELECT oid FROM pg_package WHERE pkgname = 'pkg_init');
 DROP PACKAGE pkg_init;
+
+-- exceptions, and references to other packages, are no variables of a package
+CREATE PACKAGE status_a IS
+  lim CONSTANT number := 5;
+END;
+/
+CREATE PACKAGE status_b IS
+  too_low EXCEPTION;
+  PRAGMA EXCEPTION_INIT(too_low, -20001);
+  twice CONSTANT number := 2 * status_a.lim;
+END;
+/
+BEGIN RAISE INFO '%', status_b.twice; END;
+/
+DROP PACKAGE status_b;
+DROP PACKAGE status_a;
