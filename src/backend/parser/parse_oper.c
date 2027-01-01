@@ -26,6 +26,7 @@
 #include "parser/parse_ora_args.h"
 #include "parser/parse_ora_raw.h"
 #include "parser/parse_oper.h"
+#include "parser/parse_ora_rowid.h"
 #include "parser/parse_type.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
@@ -864,6 +865,7 @@ make_op(ParseState *pstate, List *opname, Node *ltree, Node *rtree,
 		/* otherwise, binary operator */
 		if (compatible_db == ORA_PARSER)
 			raw_result = OraConvertRawOperands(pstate, opname, &ltree, &rtree);
+		ConvertRowIdOperands(pstate, opname, &ltree, &rtree);
 		ltypeId = exprType(ltree);
 		rtypeId = exprType(rtree);
 		tup = oper(pstate, opname, ltypeId, rtypeId, false, location);
@@ -914,6 +916,10 @@ make_op(ParseState *pstate, List *opname, Node *ltree, Node *rtree,
 
 	/* perform the necessary typecasting of arguments */
 	make_fn_arguments(pstate, args, actual_arg_types, declared_arg_types);
+
+	/* the ROWID of a row can have changed since the program got it */
+	if (nargs == 2)
+		UseCurrentRowIds(pstate, oprid(tup), args, false);
 
 	/* and build the expression node */
 	result = makeNode(OpExpr);
@@ -968,6 +974,7 @@ make_scalar_array_op(ParseState *pstate, List *opname,
 	ltypeId = exprType(ltree);
 	if (compatible_db == ORA_PARSER)
 		rtree = OraConvertRawArray(pstate, ltypeId, rtree);
+	rtree = ConvertRowIdArray(pstate, ltypeId, rtree);
 	atypeId = exprType(rtree);
 
 	/* the conversions of arrays below don't look through a domain */
@@ -1068,6 +1075,9 @@ make_scalar_array_op(ParseState *pstate, List *opname,
 
 	/* perform the necessary typecasting of arguments */
 	make_fn_arguments(pstate, args, actual_arg_types, declared_arg_types);
+
+	/* the ROWID of a row can have changed since the program got it */
+	UseCurrentRowIds(pstate, oprid(tup), args, true);
 
 	/* and build the expression node */
 	result = makeNode(ScalarArrayOpExpr);

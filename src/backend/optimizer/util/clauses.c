@@ -5449,8 +5449,9 @@ evaluate_function(Oid funcid, Oid result_type, int32 result_typmod,
 	 */
 	if (funcform->provolatile == PROVOLATILE_IMMUTABLE)
 		 /* okay */ ;
-	else if (context->estimate && funcform->provolatile == PROVOLATILE_STABLE)
-		 /* okay */ ;
+	else if (context->estimate && funcform->provolatile == PROVOLATILE_STABLE &&
+			 funcid != F_ROWID_CURRENT && funcid != F_ROWID_CURRENT_ARRAY)
+		 /* okay, but these two can raise an error, and don't help */ ;
 	else
 		return NULL;
 

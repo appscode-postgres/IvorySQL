@@ -87,7 +87,7 @@ typedef struct
 	List	   *inhRelations;	/* relations to inherit from */
 	bool		isforeign;		/* true if CREATE/ALTER FOREIGN TABLE */
 	bool		isalter;		/* true if altering existing table */
-	bool		hasrowid;		/* does relation have an ROWID column */
+	bool		likehasrowid;	/* does a table of a LIKE clause have ROWIDs? */
 	List	   *columns;		/* ColumnDef items */
 	List	   *ckconstraints;	/* CHECK constraints */
 	List	   *nnconstraints;	/* NOT NULL constraints */
@@ -178,7 +178,6 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	int			ora_identity_cnt = 0;
 	ParseCallbackState pcbstate;
 
-	bool		like_found = false;
 
 	/* Set up pstate */
 	pstate = make_parsestate(NULL);
@@ -259,7 +258,7 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	cxt.ispartitioned = stmt->partspec != NULL;
 	cxt.partbound = stmt->partbound;
 	cxt.ofType = (stmt->ofTypename != NULL);
-	cxt.hasrowid = interpretRowidOption(stmt->options, !cxt.isforeign);
+	cxt.likehasrowid = false;
 
 	Assert(!stmt->ofTypename || !stmt->inhRelations);	/* grammar enforces */
 
@@ -285,7 +284,6 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 							 errmsg("object tables cannot be created WITHOUT ROWID")));
 			}
-			cxt.hasrowid = true;
 			stmt->options = lcons(makeDefElem("rowid",
 											 (Node *) makeInteger(true), -1),
 									 stmt->options);
@@ -298,21 +296,6 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 					 errmsg("cannot create partitioned table as inheritance child")));
-	}
-
-	if (cxt.inhRelations)
-	{
-		ListCell   *inher;
-
-		foreach(inher, cxt.inhRelations)
-		{
-			RangeVar   *inh = lfirst_node(RangeVar, inher);
-			Relation	prel;
-
-			prel = table_openrv(inh, AccessShareLock);
-			cxt.hasrowid = cxt.hasrowid || prel->rd_rel->relhasrowid;
-			table_close(prel, NoLock);
-		}
 	}
 
 	/*
@@ -341,7 +324,6 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 				break;
 
 			case T_TableLikeClause:
-				like_found = true;
 				transformTableLikeClause(&cxt, (TableLikeClause *) element);
 				break;
 
@@ -385,7 +367,10 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	if (ora_identity_cnt > 1)
 		elog(ERROR, "table can have only one identity column");
 
-	if (like_found && cxt.hasrowid)
+	/* Unless the command says something else, be like the other table */
+	if (cxt.likehasrowid && !cxt.isforeign &&
+		stmt->relation->relpersistence != RELPERSISTENCE_TEMP &&
+		!getRowidOption(stmt->options, &cxt.likehasrowid))
 		stmt->options = lcons(makeDefElem("rowid",
 										  (Node *) makeInteger(true),
 										  -1),
@@ -1415,8 +1400,8 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 		}
 	}
 
-	/* We use ROWID if at least on LIKE'ed table has ROWID */
-	cxt->hasrowid |= relation->rd_rel->relhasrowid;
+	/* We use ROWID if at least one LIKE'ed table has ROWID */
+	cxt->likehasrowid |= relation->rd_rel->relhasrowid;
 
 	/*
 	 * Reproduce not-null constraints, if any, by copying them.  We do this
@@ -1707,6 +1692,10 @@ expandTableLikeClause(RangeVar *heapRel, TableLikeClause *table_like_clause)
 			Oid			parent_index_oid = lfirst_oid(l);
 			Relation	parent_index;
 			IndexStmt  *index_stmt;
+
+			/* The new table has its own, if it has ROWIDs */
+			if (parent_index_oid == getRowIdIndex(RelationGetRelid(relation)))
+				continue;
 
 			parent_index = index_open(parent_index_oid, AccessShareLock);
 
@@ -2792,7 +2781,16 @@ transformIndexConstraint(Constraint *constraint, CreateStmtContext *cxt)
 				attform = TupleDescAttr(heap_rel->rd_att, attnum - 1);
 			}
 			else
+			{
+				/* An index on ROWID; the constraint couldn't be dumped */
 				attform = SystemAttributeDefinition(attnum);
+				ereport(ERROR,
+						(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+						 errmsg("index \"%s\" contains system column \"%s\"",
+								index_name, NameStr(attform->attname)),
+						 errdetail("Cannot create a primary key or unique constraint using such an index."),
+						 parser_errposition(cxt->pstate, constraint->location)));
+			}
 			attname = pstrdup(NameStr(attform->attname));
 
 			if (i < index_form->indnkeyatts)

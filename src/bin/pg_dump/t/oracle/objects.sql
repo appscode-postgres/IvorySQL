@@ -409,6 +409,16 @@ CREATE TABLE o_tab OF o_t WITH ROWID;
 INSERT INTO o_tab VALUES (1,'one'),(2,'two');
 CREATE TABLE rw_gone (a int) WITH ROWID;
 ALTER TABLE rw_gone SET WITHOUT ROWID;
+
+-- ROWIDs that change with an update, one of them from before an update
+CREATE TABLE rid_t (id int, v varchar2(10)) WITHOUT ROWID;
+INSERT INTO rid_t VALUES (1,'a'),(2,'b'),(3,'c');
+CREATE TABLE rid_saved (id int, r ROWID, u UROWID, s VARCHAR2(18));
+INSERT INTO rid_saved SELECT id, rowid, rowid, rowid FROM rid_t;
+UPDATE rid_t SET v = 'new' WHERE id = 2;
+CREATE INDEX rid_saved_r ON rid_saved (r);
+CREATE VIEW rid_v AS SELECT rowid AS rid, v FROM rid_t WHERE rowid IN (SELECT rowid FROM rid_t WHERE id < 3);
+CREATE VIEW rid_join AS SELECT t.id, t.v FROM rid_t t, rid_saved s WHERE t.rowid = s.r AND t.rowid = s.s;
 CREATE SEQUENCE seq_default START WITH 7;
 CREATE TABLE has_seq_default (id number DEFAULT seq_default.NEXTVAL, cur int DEFAULT app.seq_default.CURRVAL, n int);
 INSERT INTO has_seq_default (n) VALUES (1), (2);
@@ -609,3 +619,39 @@ INSERT INTO ddl_state VALUES (1, NULL, -5);
 ALTER TABLE ddl_state ADD CONSTRAINT ddl_state_ck2 CHECK (b > 10) ENABLE NOVALIDATE;
 ALTER TABLE ddl_state ADD CONSTRAINT ddl_state_fk2 FOREIGN KEY (b) REFERENCES ddl_state (id) ENABLE NOVALIDATE;
 CREATE VIEW ddl_null_view AS SELECT SUM(NULL) AS a, MAX(NULL) AS b, NVL(UPPER(dummy), 5) AS c FROM dual GROUP BY dummy;
+
+-- Which tables number their rows: the default, and what differs from it
+CREATE TABLE rd_def (id int, v varchar2(10));
+CREATE TABLE rd_none (id int) WITHOUT ROWID;
+CREATE TABLE rd_ctas AS SELECT 1 AS id;
+CREATE TABLE rd_child (x int) INHERITS (rd_def);
+CREATE TABLE rd_child_none () INHERITS (rd_def) WITHOUT ROWID;
+CREATE TABLE rd_none_child () INHERITS (rd_none) WITH ROWID;
+CREATE TABLE rd_part (id int) PARTITION BY RANGE (id);
+CREATE TABLE rd_part_a PARTITION OF rd_part FOR VALUES FROM (0) TO (10);
+CREATE TABLE rd_part_b PARTITION OF rd_part FOR VALUES FROM (10) TO (20) WITHOUT ROWID;
+CREATE TABLE rd_part_c (id int) WITHOUT ROWID;
+ALTER TABLE rd_part ATTACH PARTITION rd_part_c FOR VALUES FROM (20) TO (30);
+CREATE TABLE rd_root (id int) PARTITION BY RANGE (id);
+CREATE TABLE rd_root_a PARTITION OF rd_root FOR VALUES FROM (0) TO (10);
+ALTER TABLE ONLY rd_root SET WITHOUT ROWID;
+SET ivorysql.create_rowid_index = off;
+CREATE TABLE rd_noindex (id int);
+RESET ivorysql.create_rowid_index;
+CREATE TABLE rd_later (id int) WITHOUT ROWID;
+INSERT INTO rd_def SELECT i, 'v' || i FROM generate_series(1, 5) i;
+DELETE FROM rd_def WHERE id = 2;
+INSERT INTO rd_child VALUES (6, 'v6', 1);
+INSERT INTO rd_child_none VALUES (7, 'v7');
+INSERT INTO rd_part SELECT i FROM generate_series(1, 29, 7) i;
+INSERT INTO rd_noindex VALUES (1), (2);
+INSERT INTO rd_later VALUES (1), (2);
+ALTER TABLE rd_later SET WITH ROWID;
+CREATE TABLE rd_saved AS SELECT id, rowid AS r FROM rd_def WHERE id < 7;
+UPDATE rd_def SET v = 'new' WHERE id = 3;
+
+-- The ROWID of views and subqueries
+CREATE VIEW rd_view AS SELECT id, v FROM rd_def WHERE id > 1;
+CREATE VIEW rd_view2 AS SELECT id, rowid AS rid, v FROM rd_view;
+CREATE VIEW rd_view3 AS SELECT x.id, x.rowid AS rid FROM (SELECT id FROM (SELECT * FROM rd_part) y) x;
+CREATE VIEW rd_view4 AS SELECT d.id FROM rd_def d, rd_view2 WHERE rd_view2.rowid = d.rowid AND rd_view2.rid = d.rowid;

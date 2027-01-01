@@ -1146,7 +1146,8 @@ DefineIndex(ParseState *pstate,
 	{
 		AttrNumber	attno = indexInfo->ii_IndexAttrNumbers[i];
 
-		if (attno < 0 && attno != RowIdAttributeNumber)
+		if (attno < 0 &&
+			!(attno == RowIdAttributeNumber && rel->rd_rel->relhasrowid))
 			ereport(ERROR,
 					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 					 errmsg("index creation on system columns is not supported")));
@@ -1177,7 +1178,7 @@ DefineIndex(ParseState *pstate,
 
 		for (int i = FirstLowInvalidHeapAttributeNumber + 1; i < 0; i++)
 		{
-			if (i != RowIdAttributeNumber &&
+			if (!(i == RowIdAttributeNumber && rel->rd_rel->relhasrowid) &&
 				bms_is_member(i - FirstLowInvalidHeapAttributeNumber,
 							  indexattrs))
 				ereport(ERROR,
@@ -1327,6 +1328,24 @@ DefineIndex(ParseState *pstate,
 	if (stmt->idxcomment != NULL)
 		CreateComments(indexRelationId, RelationRelationId, 0,
 					   stmt->idxcomment);
+
+	/*
+	 * The first unique index on ROWID belongs to the table WITH ROWID.  This
+	 * is how dumps make it after loading the data, without an exclusive lock.
+	 */
+	if (rel->rd_rel->relhasrowid &&
+		rel->rd_rel->relkind == RELKIND_RELATION &&
+		stmt->unique && accessMethodId == BTREE_AM_OID &&
+		indexInfo->ii_NumIndexAttrs == 1 &&
+		indexInfo->ii_IndexAttrNumbers[0] == RowIdAttributeNumber &&
+		indexInfo->ii_Predicate == NIL &&
+		!OidIsValid(getRowIdIndex(tableId)))
+	{
+		ObjectAddress table;
+
+		ObjectAddressSet(table, RelationRelationId, tableId);
+		recordDependencyOn(&address, &table, DEPENDENCY_INTERNAL);
+	}
 
 	if (partitioned)
 	{

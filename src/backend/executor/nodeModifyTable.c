@@ -1533,6 +1533,7 @@ ExecForPortionOfLeftovers(IvyModifyTableContext *context,
 	ForPortionOfState *fpoState;
 	TupleTableSlot *oldtupleSlot;
 	TupleTableSlot *leftoverSlot;
+	TupleTableSlot *insertSlot;
 	TupleConversionMap *map = NULL;
 	HeapTuple	oldtuple = NULL;
 	CmdType		oldOperation;
@@ -1712,6 +1713,26 @@ ExecForPortionOfLeftovers(IvyModifyTableContext *context,
 		ExecMaterializeSlot(leftoverSlot);
 
 		/*
+		 * The index on ROWID needs the row number, which only the slot of a
+		 * table can hold.  Tuple routing uses a slot of the partition.
+		 */
+		insertSlot = leftoverSlot;
+		if (resultRelInfo->ri_RelationDesc->rd_rel->relhasrowid &&
+			resultRelInfo->ri_RelationDesc->rd_rel->relkind == RELKIND_RELATION)
+		{
+			if (fpoState->fp_LeftoverRow == NULL)
+			{
+				MemoryContext oldcxt = MemoryContextSwitchTo(estate->es_query_cxt);
+
+				fpoState->fp_LeftoverRow =
+					table_slot_create(resultRelInfo->ri_RelationDesc,
+									  &estate->es_tupleTable);
+				MemoryContextSwitchTo(oldcxt);
+			}
+			insertSlot = ExecCopySlot(fpoState->fp_LeftoverRow, leftoverSlot);
+		}
+
+		/*
 		 * The standard says that each temporal leftover should execute its
 		 * own INSERT statement, firing all statement and row triggers, but
 		 * skipping insert permission checks. Therefore we give each insert
@@ -1724,7 +1745,7 @@ ExecForPortionOfLeftovers(IvyModifyTableContext *context,
 		AfterTriggerBeginQuery();
 		ExecSetupTransitionCaptureState(mtstate, estate);
 		fireBSTriggers(mtstate);
-		ExecInsert(context, resultRelInfo, leftoverSlot, false, NULL, NULL);
+		ExecInsert(context, resultRelInfo, insertSlot, false, NULL, NULL);
 		fireASTriggers(mtstate);
 		AfterTriggerEndQuery(estate);
 	}
@@ -5013,6 +5034,7 @@ ExecModifyTable(PlanState *pstate)
 				tupleid = (ItemPointer) DatumGetPointer(datum);
 				tuple_ctid = *tupleid;	/* be sure we don't free ctid!! */
 				tupleid = &tuple_ctid;
+				node->mt_epqstate.relsubs_origtid[resultRelInfo->ri_RangeTableIndex - 1] = tuple_ctid;
 			}
 
 			/*

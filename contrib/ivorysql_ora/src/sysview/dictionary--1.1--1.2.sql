@@ -240,6 +240,7 @@ SELECT 'pg_class'::pg_catalog.regclass, c.oid, c.relname, NULL, 'INDEX', 4, c.re
 	sys._ora_rel_visible(i.indrelid, c.relnamespace, c.relowner), false, false
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_index i ON i.indexrelid = c.oid
 WHERE c.relkind IN ('i', 'I') AND NOT c.relispartition
+	AND NOT (i.indisunique AND i.indkey::pg_catalog.text = '-7')	-- belongs to a table WITH ROWID
 UNION ALL
 SELECT 'pg_class'::pg_catalog.regclass, c.oid, r.relname, sys._ora_partition_name(c.relname, c.reloptions),
 	CASE WHEN c.relkind IN ('i', 'I') THEN 'INDEX' ELSE 'TABLE' END
@@ -684,7 +685,8 @@ $c$, $s$FROM pg_catalog.pg_index i
 JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
 JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
 JOIN pg_catalog.pg_am m ON m.oid = c.relam
-WHERE NOT c.relispartition AND sys._ora_shows_schema(c.relnamespace)$s$);
+WHERE NOT c.relispartition AND sys._ora_shows_schema(c.relnamespace)
+	AND NOT (i.indisunique AND i.indkey::pg_catalog.text = '-7')$s$);
 
 /* The columns of the key; an expression is named like the hidden column that Oracle makes for it */
 SELECT sys._ora_create_dictionary_views('ind_columns', 'Columns of indexes on tables %s',
@@ -710,6 +712,7 @@ JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
 JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
 CROSS JOIN LATERAL pg_catalog.unnest(i.indkey::pg_catalog.int2[]) WITH ORDINALITY k(attnum, pos)
 WHERE k.pos <= i.indnkeyatts AND NOT c.relispartition
+	AND NOT (i.indisunique AND i.indkey::pg_catalog.text = '-7')
 	AND sys._ora_shows_schema(c.relnamespace)$s$, '{index_owner,table_owner}');
 
 SELECT sys._ora_create_dictionary_views('ind_expressions', 'Expressions in indexes on tables %s',

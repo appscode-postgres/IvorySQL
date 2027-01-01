@@ -349,6 +349,7 @@ extern PGDLLIMPORT bool	seq_scale_fixed;
 extern PGDLLIMPORT bool internal_warning; 
 
 extern PGDLLIMPORT bool default_with_rowids;
+extern PGDLLIMPORT bool create_rowid_index;
 extern PGDLLIMPORT int rowid_seq_cache;
 
 extern PGDLLIMPORT bool	allow_out_parameter_const;

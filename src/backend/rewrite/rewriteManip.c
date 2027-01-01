@@ -20,6 +20,7 @@
 #include "nodes/pathnodes.h"
 #include "nodes/plannodes.h"
 #include "parser/parse_coerce.h"
+#include "parser/parse_ora_rowid.h"
 #include "parser/parse_relation.h"
 #include "parser/parsetree.h"
 #include "rewrite/rewriteManip.h"
@@ -1866,7 +1867,7 @@ ReplaceVarFromTargetList(const Var *var,
 	/* Normal case referencing one targetlist element */
 	tle = get_tle_by_resno(targetlist, var->varattno);
 
-	if (tle == NULL || tle->resjunk)
+	if (tle == NULL || (tle->resjunk && !IsQueryRowIdEntry(tle)))
 	{
 		/* Failed to find column in targetlist */
 		switch (nomatch_option)

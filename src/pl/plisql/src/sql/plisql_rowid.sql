@@ -11,7 +11,7 @@ DECLARE
   CURSOR c IS SELECT rowid AS other FROM rowid_var ORDER BY id;
   PROCEDURE show(what VARCHAR2) IS
   BEGIN
-    RAISE NOTICE '%: row % %', what, r.rowno, r IS NULL;
+    RAISE NOTICE '%: row % %', what, rowno(r), r IS NULL;
   END;
 BEGIN
   SELECT rowid INTO r FROM rowid_var WHERE id = 1;

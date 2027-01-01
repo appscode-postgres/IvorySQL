@@ -31,6 +31,7 @@
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
 #include "utils/array.h"
+#include "utils/ora_rowid.h"
 #include "utils/rel.h"
 
 
@@ -45,11 +46,18 @@
 	 IsA((node), Var) && \
 	 ((Var *) (node))->varattno == SelfItemPointerAttributeNumber)
 
+/* Oracle's ROWID contains the CTID */
+#define IsRowIdVar(node)  \
+	((node) != NULL && \
+	 IsA((node), Var) && \
+	 ((Var *) (node))->varattno == RowIdAttributeNumber)
+
 /* one element in tss_tidexprs */
 typedef struct TidExpr
 {
 	ExprState  *exprstate;		/* ExprState for a TID-yielding subexpr */
 	bool		isarray;		/* if true, it yields tid[] not just tid */
+	bool		isrowid;		/* if true, it yields rowid not tid */
 	CurrentOfExpr *cexpr;		/* alternatively, we can have CURRENT OF */
 } TidExpr;
 
@@ -74,6 +82,7 @@ TidExprListCreate(TidScanState *tidstate)
 
 	tidstate->tss_tidexprs = NIL;
 	tidstate->tss_isCurrentOf = false;
+	tidstate->tss_isRowId = false;
 
 	foreach(l, node->tidquals)
 	{
@@ -87,24 +96,27 @@ TidExprListCreate(TidScanState *tidstate)
 
 			arg1 = get_leftop(expr);
 			arg2 = get_rightop(expr);
-			if (IsCTIDVar(arg1))
+			if (IsCTIDVar(arg1) || IsRowIdVar(arg1))
 				tidexpr->exprstate = ExecInitExpr((Expr *) arg2,
 												  &tidstate->ss.ps);
-			else if (IsCTIDVar(arg2))
+			else if (IsCTIDVar(arg2) || IsRowIdVar(arg2))
 				tidexpr->exprstate = ExecInitExpr((Expr *) arg1,
 												  &tidstate->ss.ps);
 			else
 				elog(ERROR, "could not identify CTID variable");
 			tidexpr->isarray = false;
+			tidexpr->isrowid = IsRowIdVar(arg1) || IsRowIdVar(arg2);
 		}
 		else if (expr && IsA(expr, ScalarArrayOpExpr))
 		{
 			ScalarArrayOpExpr *saex = (ScalarArrayOpExpr *) expr;
 
-			Assert(IsCTIDVar(linitial(saex->args)));
+			Assert(IsCTIDVar(linitial(saex->args)) ||
+				   IsRowIdVar(linitial(saex->args)));
 			tidexpr->exprstate = ExecInitExpr(lsecond(saex->args),
 											  &tidstate->ss.ps);
 			tidexpr->isarray = true;
+			tidexpr->isrowid = IsRowIdVar(linitial(saex->args));
 		}
 		else if (expr && IsA(expr, CurrentOfExpr))
 		{
@@ -116,12 +128,40 @@ TidExprListCreate(TidScanState *tidstate)
 		else
 			elog(ERROR, "could not identify CTID expression");
 
+		if (tidexpr->isrowid)
+			tidstate->tss_isRowId = true;
 		tidstate->tss_tidexprs = lappend(tidstate->tss_tidexprs, tidexpr);
 	}
 
 	/* CurrentOfExpr could never appear OR'd with something else */
 	Assert(list_length(tidstate->tss_tidexprs) == 1 ||
 		   !tidstate->tss_isCurrentOf);
+}
+
+/*
+ * Get the TID from the value of an expression.  A ROWID also tells the table,
+ * and can be from another partition.  Return false then.
+ *
+ * The ROWID also tells which row version has to be there.  It is the job of
+ * the plan's qual to check that.
+ */
+static bool
+get_tid(TidScanState *tidstate, TidExpr *tidexpr, Datum value, ItemPointer tid)
+{
+	if (tidexpr->isrowid)
+	{
+		Relation	rel = tidstate->ss.ss_currentRelation;
+		RowId		rowid = DatumGetRowId(value);
+
+		if (rowid->kind != ROWID_PHYSICAL ||
+			rowid->object != rel->rd_locator.relNumber)
+			return false;
+		ItemPointerSet(tid, rowid->block, rowid->offset);
+	}
+	else
+		*tid = *DatumGetItemPointer(value);
+
+	return true;
 }
 
 /*
@@ -164,16 +204,17 @@ TidListEval(TidScanState *tidstate)
 	foreach(l, tidstate->tss_tidexprs)
 	{
 		TidExpr    *tidexpr = (TidExpr *) lfirst(l);
-		ItemPointer itemptr;
+		ItemPointerData itemptr;
 		bool		isNull;
 
 		if (tidexpr->exprstate && !tidexpr->isarray)
 		{
-			itemptr = (ItemPointer)
-				DatumGetPointer(ExecEvalExprSwitchContext(tidexpr->exprstate,
-														  econtext,
-														  &isNull));
-			if (isNull)
+			Datum		value;
+
+			value = ExecEvalExprSwitchContext(tidexpr->exprstate,
+											  econtext,
+											  &isNull);
+			if (isNull || !get_tid(tidstate, tidexpr, value, &itemptr))
 				continue;
 
 			/*
@@ -183,7 +224,7 @@ TidListEval(TidScanState *tidstate)
 			 * won't be possible for someone to truncate away the blocks we
 			 * intend to visit.).
 			 */
-			if (!table_tuple_tid_valid(scan, itemptr))
+			if (!table_tuple_tid_valid(scan, &itemptr))
 				continue;
 
 			if (numTids >= numAllocTids)
@@ -193,7 +234,7 @@ TidListEval(TidScanState *tidstate)
 					repalloc(tidList,
 							 numAllocTids * sizeof(ItemPointerData));
 			}
-			tidList[numTids++] = *itemptr;
+			tidList[numTids++] = itemptr;
 		}
 		else if (tidexpr->exprstate && tidexpr->isarray)
 		{
@@ -210,7 +251,12 @@ TidListEval(TidScanState *tidstate)
 			if (isNull)
 				continue;
 			itemarray = DatumGetArrayTypeP(arraydatum);
-			deconstruct_array_builtin(itemarray, TIDOID, &ipdatums, &ipnulls, &ndatums);
+			if (tidexpr->isrowid)
+				deconstruct_array(itemarray, ARR_ELEMTYPE(itemarray),
+								  sizeof(RowIdData), false, TYPALIGN_INT,
+								  &ipdatums, &ipnulls, &ndatums);
+			else
+				deconstruct_array_builtin(itemarray, TIDOID, &ipdatums, &ipnulls, &ndatums);
 			if (numTids + ndatums > numAllocTids)
 			{
 				numAllocTids = numTids + ndatums;
@@ -223,12 +269,13 @@ TidListEval(TidScanState *tidstate)
 				if (ipnulls[i])
 					continue;
 
-				itemptr = (ItemPointer) DatumGetPointer(ipdatums[i]);
-
-				if (!table_tuple_tid_valid(scan, itemptr))
+				if (!get_tid(tidstate, tidexpr, ipdatums[i], &itemptr))
 					continue;
 
-				tidList[numTids++] = *itemptr;
+				if (!table_tuple_tid_valid(scan, &itemptr))
+					continue;
+
+				tidList[numTids++] = itemptr;
 			}
 			pfree(ipdatums);
 			pfree(ipnulls);
@@ -406,6 +453,13 @@ TidRecheck(TidScanState *node, TupleTableSlot *slot)
 
 	/* WHERE CURRENT OF always intends to resolve to the latest tuple */
 	if (node->tss_isCurrentOf)
+		return true;
+
+	/*
+	 * The ROWID that the row had in the version that our snapshot sees is the
+	 * one that matters, see ExecGetRowId().  The plan's qual checks that.
+	 */
+	if (node->tss_isRowId)
 		return true;
 
 	if (node->tss_TidList == NULL)

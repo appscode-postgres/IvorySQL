@@ -202,10 +202,15 @@ LINE 1: insert into t2(rowid, a, b) values(50, 2, 3);
 -- ALTER TABLE ... SET WITHOUT ROWID
 --
 alter table t2 set without rowid;
+-- the rows have no numbers any more, but different ROWIDs like in any table
 select (rowid).rowno, * from t2;
-ERROR:  "rowid": invalid identifier
-LINE 1: select (rowid).rowno, * from t2;
-                ^
+ERROR:  the ROWID is not from a table WITH ROWID
+select count(*), count(distinct rowid) from t2;
+ count | count 
+-------+-------
+     2 |     2
+(1 row)
+
 -- cleanup
 drop table t2;
 drop table t3;
@@ -286,12 +291,12 @@ declare
     rr rowid;
 begin
     select rowid from t2 into rr;
-    raise info 'rr.rowno = %', rr.rowno;
+    raise info 'rowno = %', rowno(rr);
 	return 1;
 end;
 /
 select tf_r() from dual;
-INFO:  rr.rowno = 1
+INFO:  rowno = 1
  tf_r 
 ------
     1
@@ -366,10 +371,10 @@ select (rowid).rowno, * from t2 limit 10;
 (10 rows)
 
 explain (COSTS OFF) select (rowid).rowno, * from t2 where (rowid).rowno = 9;
-          QUERY PLAN           
--------------------------------
+           QUERY PLAN            
+---------------------------------
  Seq Scan on t2
-   Filter: ((rowid).rowno = 9)
+   Filter: (rowno(t2.rowid) = 9)
 (2 rows)
 
 drop table t2;

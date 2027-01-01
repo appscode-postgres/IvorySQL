@@ -17,6 +17,7 @@
 
 #include "access/genam.h"
 #include "access/htup_details.h"
+#include "access/sysattr.h"
 #include "access/table.h"
 #include "access/xact.h"
 #include "catalog/catalog.h"
@@ -102,6 +103,7 @@
 #include "lib/qunique.h"
 #include "utils/ora_compatible.h"
 #include "utils/guc.h"
+#include "utils/ora_rowid.h"
 
 
 
@@ -2442,8 +2444,16 @@ find_expr_references_walker(Node *node,
 			return false;
 		if (rte->rtekind == RTE_RELATION)
 		{
-			/* If it's a plain relation, reference this column */
-			add_object_address(RelationRelationId, rte->relid, var->varattno,
+			AttrNumber	attno = var->varattno;
+
+			/*
+			 * If it's a plain relation, reference this column.  Most tables
+			 * have no catalog entry for the pseudocolumn ROWID.
+			 */
+			if (attno == RowIdAttributeNumber &&
+				relation_has_physical_rowid(rte->relid))
+				attno = InvalidAttrNumber;
+			add_object_address(RelationRelationId, rte->relid, attno,
 							   context->addrs);
 		}
 		else if (rte->rtekind == RTE_FUNCTION)

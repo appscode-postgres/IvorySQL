@@ -109,7 +109,9 @@ insert into t2(rowid, a, b) values(50, 2, 3); --error
 --
 alter table t2 set without rowid;
 
+-- the rows have no numbers any more, but different ROWIDs like in any table
 select (rowid).rowno, * from t2;
+select count(*), count(distinct rowid) from t2;
 
 -- cleanup
 drop table t2;
@@ -158,7 +160,7 @@ declare
     rr rowid;
 begin
     select rowid from t2 into rr;
-    raise info 'rr.rowno = %', rr.rowno;
+    raise info 'rowno = %', rowno(rr);
 	return 1;
 end;
 /

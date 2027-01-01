@@ -47,6 +47,8 @@
 #include "optimizer/pathnode.h"
 #include "optimizer/paths.h"
 #include "optimizer/restrictinfo.h"
+#include "parser/parsetree.h"
+#include "utils/ora_rowid.h"
 
 
 /*
@@ -66,17 +68,37 @@ IsCTIDVar(Var *var, RelOptInfo *rel)
 }
 
 /*
+ * Does this Var represent the pseudocolumn ROWID of the specified baserel, and
+ * does its value tell the place of the row?
+ */
+static bool
+IsRowIdVar(PlannerInfo *root, Var *var, RelOptInfo *rel)
+{
+	if (var->varattno == RowIdAttributeNumber &&
+		var->vartype == ROWIDOID &&
+		var->varno == rel->relid &&
+		var->varnullingrels == NULL &&
+		var->varlevelsup == 0 &&
+		rel->rtekind == RTE_RELATION)
+		return relation_has_physical_rowid(planner_rt_fetch(rel->relid, root)->relid);
+	return false;
+}
+
+/*
  * Check to see if a RestrictInfo is of the form
  *		CTID OP pseudoconstant
  * or
  *		pseudoconstant OP CTID
  * where OP is a binary operation, the CTID Var belongs to relation "rel",
  * and nothing on the other side of the clause does.
+ *
+ * ROWID = pseudoconstant is fine too, as Oracle's ROWID contains the CTID.
  */
 static bool
-IsBinaryTidClause(RestrictInfo *rinfo, RelOptInfo *rel)
+IsBinaryTidClause(PlannerInfo *root, RestrictInfo *rinfo, RelOptInfo *rel)
 {
 	OpExpr	   *node;
+	bool		isrowid;
 	Node	   *arg1,
 			   *arg2,
 			   *other;
@@ -93,17 +115,21 @@ IsBinaryTidClause(RestrictInfo *rinfo, RelOptInfo *rel)
 	arg1 = linitial(node->args);
 	arg2 = lsecond(node->args);
 
+	isrowid = (node->opno == RowIdEqualOperator);
+
 	/* Look for CTID as either argument */
 	other = NULL;
 	other_relids = NULL;
 	if (arg1 && IsA(arg1, Var) &&
-		IsCTIDVar((Var *) arg1, rel))
+		(isrowid ? IsRowIdVar(root, (Var *) arg1, rel) :
+		 IsCTIDVar((Var *) arg1, rel)))
 	{
 		other = arg2;
 		other_relids = rinfo->right_relids;
 	}
 	if (!other && arg2 && IsA(arg2, Var) &&
-		IsCTIDVar((Var *) arg2, rel))
+		(isrowid ? IsRowIdVar(root, (Var *) arg2, rel) :
+		 IsCTIDVar((Var *) arg2, rel)))
 	{
 		other = arg1;
 		other_relids = rinfo->left_relids;
@@ -128,12 +154,15 @@ IsBinaryTidClause(RestrictInfo *rinfo, RelOptInfo *rel)
  * other side of the clause does.
  */
 static bool
-IsTidEqualClause(RestrictInfo *rinfo, RelOptInfo *rel)
+IsTidEqualClause(PlannerInfo *root, RestrictInfo *rinfo, RelOptInfo *rel)
 {
-	if (!IsBinaryTidClause(rinfo, rel))
-		return false;
+	Oid			opno;
 
-	if (((OpExpr *) rinfo->clause)->opno == TIDEqualOperator)
+	if (!IsBinaryTidClause(root, rinfo, rel))
+		return false;
+	opno = ((OpExpr *) rinfo->clause)->opno;
+
+	if (opno == TIDEqualOperator || opno == RowIdEqualOperator)
 		return true;
 
 	return false;
@@ -148,11 +177,11 @@ IsTidEqualClause(RestrictInfo *rinfo, RelOptInfo *rel)
  * to relation "rel", and nothing on the other side of the clause does.
  */
 static bool
-IsTidRangeClause(RestrictInfo *rinfo, RelOptInfo *rel)
+IsTidRangeClause(PlannerInfo *root, RestrictInfo *rinfo, RelOptInfo *rel)
 {
 	Oid			opno;
 
-	if (!IsBinaryTidClause(rinfo, rel))
+	if (!IsBinaryTidClause(root, rinfo, rel))
 		return false;
 	opno = ((OpExpr *) rinfo->clause)->opno;
 
@@ -181,8 +210,8 @@ IsTidEqualAnyClause(PlannerInfo *root, RestrictInfo *rinfo, RelOptInfo *rel)
 		return false;
 	node = (ScalarArrayOpExpr *) rinfo->clause;
 
-	/* Operator must be tideq */
-	if (node->opno != TIDEqualOperator)
+	/* Operator must be tideq or rowideq */
+	if (node->opno != TIDEqualOperator && node->opno != RowIdEqualOperator)
 		return false;
 	if (!node->useOr)
 		return false;
@@ -192,7 +221,9 @@ IsTidEqualAnyClause(PlannerInfo *root, RestrictInfo *rinfo, RelOptInfo *rel)
 
 	/* CTID must be first argument */
 	if (arg1 && IsA(arg1, Var) &&
-		IsCTIDVar((Var *) arg1, rel))
+		(node->opno == RowIdEqualOperator ?
+		 IsRowIdVar(root, (Var *) arg1, rel) :
+		 IsCTIDVar((Var *) arg1, rel)))
 	{
 		/* The other argument must be a pseudoconstant */
 		if (bms_is_member(rel->relid, pull_varnos(root, arg2)) ||
@@ -251,7 +282,7 @@ RestrictInfoIsTidQual(PlannerInfo *root, RestrictInfo *rinfo, RelOptInfo *rel)
 	/*
 	 * Check all base cases.
 	 */
-	if (IsTidEqualClause(rinfo, rel) ||
+	if (IsTidEqualClause(root, rinfo, rel) ||
 		IsTidEqualAnyClause(root, rinfo, rel) ||
 		IsCurrentOfClause(rinfo, rel))
 		return true;
@@ -395,7 +426,8 @@ TidQualFromRestrictInfoList(PlannerInfo *root, List *rlist, RelOptInfo *rel,
  * scans.
  */
 static List *
-TidRangeQualFromRestrictInfoList(List *rlist, RelOptInfo *rel)
+TidRangeQualFromRestrictInfoList(PlannerInfo *root, List *rlist,
+								 RelOptInfo *rel)
 {
 	List	   *rlst = NIL;
 	ListCell   *l;
@@ -407,7 +439,7 @@ TidRangeQualFromRestrictInfoList(List *rlist, RelOptInfo *rel)
 	{
 		RestrictInfo *rinfo = lfirst_node(RestrictInfo, l);
 
-		if (IsTidRangeClause(rinfo, rel))
+		if (IsTidRangeClause(root, rinfo, rel))
 			rlst = lappend(rlst, rinfo);
 	}
 
@@ -449,7 +481,7 @@ BuildParameterizedTidPaths(PlannerInfo *root, RelOptInfo *rel, List *clauses)
 		 */
 		if (rinfo->pseudoconstant ||
 			!restriction_is_securely_promotable(rinfo, rel) ||
-			!IsTidEqualClause(rinfo, rel))
+			!IsTidEqualClause(root, rinfo, rel))
 			continue;
 
 		/*
@@ -483,7 +515,8 @@ ec_member_matches_ctid(PlannerInfo *root, RelOptInfo *rel,
 					   void *arg)
 {
 	if (em->em_expr && IsA(em->em_expr, Var) &&
-		IsCTIDVar((Var *) em->em_expr, rel))
+		(IsCTIDVar((Var *) em->em_expr, rel) ||
+		 IsRowIdVar(root, (Var *) em->em_expr, rel)))
 		return true;
 	return false;
 }
@@ -540,7 +573,8 @@ create_tidscan_paths(PlannerInfo *root, RelOptInfo *rel)
 	 * If there are range quals in the baserestrict list, generate a
 	 * TidRangePath.
 	 */
-	tidrangequals = TidRangeQualFromRestrictInfoList(rel->baserestrictinfo,
+	tidrangequals = TidRangeQualFromRestrictInfoList(root,
+													 rel->baserestrictinfo,
 													 rel);
 
 	if (tidrangequals != NIL)

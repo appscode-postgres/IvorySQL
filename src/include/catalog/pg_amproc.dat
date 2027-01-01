@@ -2036,4 +2036,15 @@
 { amprocfamily => 'brin/box_inclusion_ops', amproclefttype => 'box',
   amprocrighttype => 'box', amprocnum => '13', amproc => 'box_contain' },
 
+/*BEGIN Oracle Compatibility Metadatas*/
+# ROWID
+{ amprocfamily => 'btree/rowid_ops', amproclefttype => 'rowid',
+  amprocrighttype => 'rowid', amprocnum => '1', amproc => 'btrowidcmp' },
+{ amprocfamily => 'btree/rowid_ops', amproclefttype => 'rowid',
+  amprocrighttype => 'rowid', amprocnum => '4', amproc => 'btequalimage' },
+{ amprocfamily => 'hash/rowid_ops', amproclefttype => 'rowid',
+  amprocrighttype => 'rowid', amprocnum => '1', amproc => 'hashrowid' },
+{ amprocfamily => 'hash/rowid_ops', amproclefttype => 'rowid',
+  amprocrighttype => 'rowid', amprocnum => '2', amproc => 'hashrowidextended' },
+/*END Oracle Compatibility Metadatas*/
 ]

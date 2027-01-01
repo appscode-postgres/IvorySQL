@@ -118,6 +118,7 @@
 #include "optimizer/paths.h"
 #include "optimizer/plancat.h"
 #include "parser/parse_clause.h"
+#include "parser/parse_ora_rowid.h"
 #include "parser/parse_relation.h"
 #include "parser/parsetree.h"
 #include "rewrite/rewriteManip.h"
@@ -6215,7 +6216,7 @@ examine_simple_variable(PlannerInfo *root, Var *var,
 		else
 			subtlist = subquery->targetList;
 		ste = get_tle_by_resno(subtlist, var->varattno);
-		if (ste == NULL || ste->resjunk)
+		if (ste == NULL || (ste->resjunk && !IsQueryRowIdEntry(ste)))
 			elog(ERROR, "subquery %s does not have attribute %d",
 				 rte->eref->aliasname, var->varattno);
 		var = (Var *) ste->expr;
@@ -6673,6 +6674,7 @@ get_variable_numdistinct(VariableStatData *vardata, bool *isdefault)
 			switch (((Var *) vardata->var)->varattno)
 			{
 				case SelfItemPointerAttributeNumber:
+				case RowIdAttributeNumber:
 					stadistinct = -1.0; /* unique (and all non null) */
 					break;
 				case TableOidAttributeNumber:

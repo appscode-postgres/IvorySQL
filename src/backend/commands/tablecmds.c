@@ -206,6 +206,7 @@ typedef struct AlteredTableInfo
 	List	   *afterStmts;		/* List of utility command parsetrees */
 	bool		verify_new_notnull; /* T if we should recheck NOT NULL */
 	int			rewrite;		/* Reason for forced rewrite, if any */
+	bool		newRowNumbers;	/* give all rows new numbers for ROWID? */
 	bool		chgAccessMethod;	/* T if SET ACCESS METHOD is used */
 	Oid			newAccessMethod;	/* new access method; 0 means no change,
 									 * if above is true */
@@ -551,6 +552,9 @@ static void ATTypedTableRecursion(List **wqueue, Relation rel, AlterTableCmd *cm
 								  AlterTableUtilityContext *context);
 static List *find_typed_table_dependencies(Oid typeOid, const char *typeName,
 										   DropBehavior behavior);
+static void CreateRowIdIndex(Relation rel, bool skip_build);
+static ObjectAddress ATExecAddRowIds(AlteredTableInfo *tab, Relation rel);
+static void ATExecDropRowIds(AlteredTableInfo *tab, Relation rel, DropBehavior behavior);
 static void ATPrepAddColumn(List **wqueue, Relation rel, bool recurse, bool recursing,
 							bool is_view, AlterTableCmd *cmd, LOCKMODE lockmode,
 							AlterTableUtilityContext *context);
@@ -853,7 +857,6 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 	List	   *old_constraints;
 	bool		loclHasRowid;
 	int		parentRowIdCount;
-	IndexStmt	*rowid_index;
 	List	   *old_notnulls;
 	List	   *rawDefaults;
 	List	   *cookedDefaults;
@@ -1065,8 +1068,23 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 	 */
 	descriptor = BuildDescForRelation(stmt->tableElts);
 
-	loclHasRowid = interpretRowidOption(stmt->options, (relkind == RELKIND_RELATION ||
-										relkind == RELKIND_PARTITIONED_TABLE));
+	/*
+	 * What the command says counts.  If it says nothing, a table is like its
+	 * parents, and otherwise ivorysql.default_with_rowids decides, but not for
+	 * partitions.
+	 */
+	if (relkind != RELKIND_RELATION && relkind != RELKIND_PARTITIONED_TABLE)
+		loclHasRowid = interpretRowidOption(stmt->options, false,
+											stmt->relation->relpersistence);
+	else if (parentRowIdCount > 0 || stmt->partbound != NULL)
+	{
+		if (!getRowidOption(stmt->options, &loclHasRowid))
+			loclHasRowid = parentRowIdCount > 0;
+	}
+	else
+		loclHasRowid = interpretRowidOption(stmt->options, true,
+											stmt->relation->relpersistence);
+
 	if (OidIsValid(ofTypeId) && get_typisobject(ofTypeId))
 	{
 		ListCell   *option;
@@ -1089,7 +1107,7 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 		}
 		loclHasRowid = true;
 	}
-	descriptor->tdhasrowid = (loclHasRowid || parentRowIdCount > 0);
+	descriptor->tdhasrowid = loclHasRowid;
 
 	if (relkind == RELKIND_SEQUENCE)
 		descriptor->tdhasrowid = stmt->with_rowid_seq;
@@ -1481,52 +1499,12 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 		CreateRowIdSequence(rel);
 
 	/*
-	 * Build a default types index on rowid column, if it exist.  In a binary
-	 * upgrade, pg_dump has a command for each index that the old table had.
+	 * Make the index on ROWID, for each partition, too.  A dump makes it after
+	 * the data, like the other indexes.
 	 */
-	if (!IsBinaryUpgrade && rel->rd_rel->relhasrowid && rel->rd_rel->relkind == RELKIND_RELATION && !rel->rd_rel->relispartition)
-	{
-		IndexElem   *iparam;
-		const FormData_pg_attribute *from;
-		StringInfoData rowid_seq_name;
-		ObjectAddress index_address;
-		ObjectAddress table_address;
-
-		initStringInfo(&rowid_seq_name);
-		appendStringInfo(&rowid_seq_name, "%u", relationId);
-		appendStringInfoChar(&rowid_seq_name, '_');
-		appendStringInfo(&rowid_seq_name, "rowid");
-
-		iparam = makeNode(IndexElem);
-		from = SystemAttributeDefinition(RowIdAttributeNumber);
-		iparam->name = pstrdup(NameStr(from->attname));
-		iparam->expr = NULL;
-
-		rowid_index = makeNode(IndexStmt);
-		rowid_index->idxname = ChooseRelationName(relname, rowid_seq_name.data, "idx", namespaceId, false);
-		rowid_index->accessMethod = DEFAULT_INDEX_TYPE;
-		/* Object references require each ROWID to identify at most one row. */
-		rowid_index->unique = OidIsValid(rel->rd_rel->reloftype);
-
-		rowid_index->indexParams = lappend(rowid_index->indexParams, iparam);
-
-		index_address = DefineIndex(NULL, relationId,
-								   rowid_index,
-								   InvalidOid,
-								   InvalidOid,
-								   InvalidOid,
-								   -1,
-								   true, true, false, false, false);
-
-		/*
-		 * A plain user-created ROWID index depends on the column.  Also
-		 * depend on the whole table here so pg_dump can recognize the index
-		 * created by WITH ROWID even if its name changes.
-		 */
-		ObjectAddressSet(table_address, RelationRelationId, relationId);
-		recordDependencyOn(&index_address, &table_address, DEPENDENCY_AUTO);
-		pfree(rowid_seq_name.data);
-	}
+	if (create_rowid_index && !IsBinaryUpgrade &&
+		rel->rd_rel->relhasrowid && rel->rd_rel->relkind == RELKIND_RELATION)
+		CreateRowIdIndex(rel, false);
 
 	/*
 	 * Now add any newly specified CHECK constraints to the new relation. Same
@@ -2512,9 +2490,14 @@ ExecuteTruncateGuts(List *explicit_rels,
 		 * a new relfilenumber in the current (sub)transaction, then we can
 		 * just truncate it in-place, because a rollback would cause the whole
 		 * table or the current physical file to be thrown away anyway.
+		 *
+		 * Not so if the database has Oracle's ROWIDs.  They would identify
+		 * the new rows that this transaction puts in the same places, so the
+		 * table needs a new file, unless it's empty.
 		 */
-		if (rel->rd_createSubid == mySubid ||
-			rel->rd_newRelfilelocatorSubid == mySubid)
+		if ((rel->rd_createSubid == mySubid ||
+			 rel->rd_newRelfilelocatorSubid == mySubid) &&
+			(database_mode != DB_ORACLE || RelationGetNumberOfBlocks(rel) == 0))
 		{
 			/* Immediate, non-rollbackable truncation is OK */
 			heap_truncate_one_rel(rel);
@@ -5535,48 +5518,15 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 								ATT_TABLE | ATT_PARTITIONED_TABLE | ATT_FOREIGN_TABLE);
 			pass = AT_PASS_DROP;
 			break;
-		case AT_AddRowids:
-			{
-				ATSimplePermissions(cmd->subtype, rel, ATT_TABLE);
-
-				if (!rel->rd_rel->relhasrowid || recursing)
-				{
-					if (cmd->def == NULL)
-					{
-						ColumnDef  *c_rowid;
-
-						c_rowid = makeColumnDef("rowid", ROWIDOID, -1, 0);
-						c_rowid->is_not_null = true;
-						cmd->def = (Node *) c_rowid;
-						cmd->is_rowid = true;
-					}
-
-					ATPrepAddColumn(wqueue, rel, recurse, recursing, false, cmd, lockmode, context);
-
-					if (recurse)
-						cmd->subtype = AT_AddRowidsRecurse;
-				}
-				pass = AT_PASS_ADD_COL;
-			}
-			break;
-		case AT_DropRowids:
-			{
-				ATSimplePermissions(cmd->subtype, rel, ATT_TABLE | ATT_FOREIGN_TABLE);
-
-				if (rel->rd_rel->relhasrowid)
-				{
-					AlterTableCmd *dropCmd;
-
-					dropCmd = makeNode(AlterTableCmd);
-					dropCmd->subtype = AT_DropColumn;
-					dropCmd->name = pstrdup("rowid");
-					dropCmd->behavior = cmd->behavior;
-					dropCmd->is_rowid = true;
-
-					ATPrepCmd(wqueue, rel, dropCmd, recurse, recursing, lockmode, context);
-				}
-				pass = AT_PASS_DROP;
-			}
+		case AT_AddRowids:		/* SET WITH ROWID */
+		case AT_DropRowids:		/* SET WITHOUT ROWID */
+			/* Foreign tables among the partitions have no row numbers */
+			ATSimplePermissions(cmd->subtype, rel,
+								ATT_TABLE | ATT_PARTITIONED_TABLE |
+								(recursing ? ATT_FOREIGN_TABLE : 0));
+			ATSimpleRecursion(wqueue, rel, cmd, recurse, lockmode, context);
+			/* No command-specific prep needed */
+			pass = cmd->subtype == AT_AddRowids ? AT_PASS_ADD_COL : AT_PASS_DROP;
 			break;
 		case AT_SetAccessMethod:	/* SET ACCESS METHOD */
 			ATSimplePermissions(cmd->subtype, rel,
@@ -5996,29 +5946,19 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 		case AT_SetLogged:		/* SET LOGGED */
 		case AT_SetUnLogged:	/* SET UNLOGGED */
 			break;
-		case AT_AddRowids:
+		case AT_AddRowids:		/* SET WITH ROWID */
+			/* EXCHANGE PARTITION has put rows with foreign numbers here */
+			if (cmd->def != NULL)
 			{
-				if (cmd->def != NULL)
-					address =
-						ATExecAddColumn(wqueue, tab, rel, &cmd,
-										false, false,
-										lockmode, cur_pass, context);
+				tab->newRowNumbers = true;
+				tab->rewrite |= AT_REWRITE_ALTER_ROWID;
 			}
+			address = ATExecAddRowIds(tab, rel);
 			break;
-		case AT_AddRowidsRecurse:
-			{
-				if (cmd->def != NULL)
-					address =
-						ATExecAddColumn(wqueue, tab, rel, &cmd,
-										true, false,
-										lockmode, cur_pass, context);
-			}
-			break;
-		case AT_DropRowids:
-			/*
-			 * Nothing to do here; we'll have generated a DropColumn
-			 * subcommand to do the real work
-			 */
+		case AT_DropRowids:		/* SET WITHOUT ROWID */
+			if (cmd->def != NULL)
+				tab->rewrite |= AT_REWRITE_ALTER_ROWID;
+			ATExecDropRowIds(tab, rel, cmd->behavior);
 			break;
 		case AT_DropOids:		/* SET WITHOUT OIDS */
 			/* nothing to do here, oid columns don't exist anymore */
@@ -6670,11 +6610,13 @@ ATRewriteTable(AlteredTableInfo *tab, Oid OIDNewHeap)
 
 	newTupDesc = RelationGetDescr(oldrel);	/* includes all mods */
 
+	/*
+	 * The relation cache keeps the old descriptor if the columns are the same.
+	 * After SET WITHOUT ROWID the new rows must not have a row number.
+	 */
 	if (oldrel->rd_rel->relhasrowid)
-	{
 		oldTupDesc->tdhasrowid = true;
-		newTupDesc->tdhasrowid = true;
-	}
+	newTupDesc->tdhasrowid = oldrel->rd_rel->relhasrowid;
 
 	if (OidIsValid(OIDNewHeap))
 	{
@@ -7071,7 +7013,7 @@ ATRewriteTable(AlteredTableInfo *tab, Oid OIDNewHeap)
 					oldtuple = ExecFetchSlotHeapTuple(oldslot, false, NULL);
 					newtuple = heap_fetch_slot_tuple(newrel, insertslot, NULL);
 					rowno = HeapTupleGetRowId(oldtuple);
-					if (rowno <= 0)
+					if (rowno <= 0 || tab->newRowNumbers)
 						rowno = NextRowNumber(oldrel);
 					HeapTupleSetRowId(newtuple, rowno);
 					ti_options |= TABLE_INSERT_KEEP_ROWNO;
@@ -7285,7 +7227,6 @@ alter_table_type_to_string(AlterTableType cmdtype)
 		case AT_SetInvisible:
 			return "ALTER COLUMN ... SET INVISIBLE";
 		case AT_AddRowids:
-		case AT_AddRowidsRecurse:
 			return "ALTER TABLE ... SET WITH ROWID";
 		case AT_DropRowids:
 			return "ALTER TABLE ... SET WITHOUT ROWID";
@@ -7778,12 +7719,7 @@ ATPrepAddColumn(List **wqueue, Relation rel, bool recurse, bool recursing,
 		ATTypedTableRecursion(wqueue, rel, cmd, lockmode, context);
 
 	if (recurse && !is_view)
-	{
 		cmd->recurse = true;
-
-		if (cmd->is_rowid)
-			cmd->subtype = AT_AddRowidsRecurse; 
-	}
 }
 
 /*
@@ -7802,7 +7738,6 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	Oid			myrelid = RelationGetRelid(rel);
 	ColumnDef  *colDef = castNode(ColumnDef, (*cmd)->def);
 	bool		if_not_exists = (*cmd)->missing_ok;
-	bool		is_rowid = (*cmd)->is_rowid;
 	Relation	pgclass,
 				attrdesc;
 	HeapTuple	reltup;
@@ -7868,12 +7803,6 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 						 errdetail("\"%s\" versus \"%s\"",
 								   get_collation_name(ccollid),
 								   get_collation_name(childatt->attcollation))));
-
-			if (is_rowid && childatt->attnum != RowIdAttributeNumber)
-				ereport(ERROR,
-						(errcode(ERRCODE_DATATYPE_MISMATCH),
-						 errmsg("child table \"%s\" has a conflicting \"%s\" column",
-								RelationGetRelationName(rel), colDef->colname)));
 
 			/* Bump the existing child att's inhcount */
 			if (pg_add_s16_overflow(childatt->attinhcount, 1,
@@ -7956,18 +7885,12 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	relkind = relform->relkind;
 
 	/* Determine the new attribute's number */
-	if (is_rowid)
-		newattnum = RowIdAttributeNumber; 
-	else
-	{
-		newattnum = relform->relnatts + 1;
-		if (newattnum > MaxHeapAttributeNumber)
-			ereport(ERROR,
-					(errcode(ERRCODE_TOO_MANY_COLUMNS),
-					errmsg("tables can have at most %d columns",
-							MaxHeapAttributeNumber)));
-
-	}
+	newattnum = relform->relnatts + 1;
+	if (newattnum > MaxHeapAttributeNumber)
+		ereport(ERROR,
+				(errcode(ERRCODE_TOO_MANY_COLUMNS),
+				 errmsg("tables can have at most %d columns",
+						MaxHeapAttributeNumber)));
 
 	/*
 	 * Construct new attribute's pg_attribute entry.
@@ -7978,22 +7901,6 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 	/* Fix up attribute number */
 	attribute->attnum = newattnum;
-
-	/*
-	 * The entry for ROWID must be the same as the one of CREATE TABLE.  An
-	 * index on it would get the wrong operator class otherwise.
-	 */
-	if (is_rowid)
-	{
-		const FormData_pg_attribute *sysatt;
-
-		sysatt = SystemAttributeDefinition(RowIdAttributeNumber);
-		attribute->atttypid = sysatt->atttypid;
-		attribute->attlen = sysatt->attlen;
-		attribute->attbyval = sysatt->attbyval;
-		attribute->attalign = sysatt->attalign;
-		attribute->attstorage = sysatt->attstorage;
-	}
 
 	/* make sure datatype is legal for a column */
 	CheckAttributeType(NameStr(attribute->attname), attribute->atttypid, attribute->attcollation,
@@ -8007,10 +7914,7 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	/*
 	 * Update pg_class tuple as appropriate
 	 */
-	if (is_rowid)
-		relform->relhasrowid = true; 
-	else
-		relform->relnatts = newattnum;
+	relform->relnatts = newattnum;
 
 	CatalogTupleUpdate(pgclass, &reltup->t_self, reltup);
 
@@ -8023,9 +7927,6 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 	/* Make the attribute's catalog entry visible */
 	CommandCounterIncrement();
-
-	if (is_rowid && (relkind == RELKIND_RELATION || relkind == RELKIND_PARTITIONED_TABLE))
-		CreateRowIdSequence(rel);
 
 	/*
 	 * Store the DEFAULT, if any, in the catalogs
@@ -8201,13 +8102,6 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	}
 
 	/*
-	 * If we are adding an ROWID column, we have to tell Phase 3 to rewrite the
-	 * table to fix that.
-	 */
-	if (is_rowid)
-		tab->rewrite |= AT_REWRITE_ALTER_ROWID; 
-
-	/*
 	 * Add needed dependency entries for the new column.
 	 */
 	add_column_datatype_dependency(myrelid, newattnum, attribute->atttypid);
@@ -8253,9 +8147,6 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 		/* Find or create work queue entry for this table */
 		childtab = ATGetQueueEntry(wqueue, childrel);
-
-		if (is_rowid)
-			childcmd->is_rowid = true; 
 
 		/* Recurse to child; return value is ignored */
 		ATExecAddColumn(wqueue, childtab, childrel,
@@ -10134,7 +10025,7 @@ ATExecDropColumn(List **wqueue, Relation rel, const char *colName,
 	attnum = targetatt->attnum;
 
 	/* Can't drop a system attribute */
-	if (attnum <= 0 && attnum != RowIdAttributeNumber)
+	if (attnum <= 0)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("cannot drop system column \"%s\"",
@@ -10270,50 +10161,153 @@ ATExecDropColumn(List **wqueue, Relation rel, const char *colName,
 		free_object_addresses(addrs);
 	}
 
-	/*
-	 * If we dropped the ROWID column, must adjust pg_class.relhasrowid and tell
-	 * Phase 3 to physically get rid of the column.
-	 */
-	if (attnum == RowIdAttributeNumber)
+	return object;
+}
+
+/*
+ * Make the index that finds the rows of a table WITH ROWID.  DefineIndex()
+ * makes it a part of the table.
+ */
+static void
+CreateRowIdIndex(Relation rel, bool skip_build)
+{
+	IndexElem  *column = makeNode(IndexElem);
+	IndexStmt  *index = makeNode(IndexStmt);
+	char		suffix[NAMEDATALEN];
+
+	column->name = pstrdup(NameStr(SystemAttributeDefinition(RowIdAttributeNumber)->attname));
+
+	snprintf(suffix, sizeof(suffix), "%u_rowid", RelationGetRelid(rel));
+	index->idxname = ChooseRelationName(RelationGetRelationName(rel), suffix, "idx",
+										RelationGetNamespace(rel), false);
+	index->accessMethod = DEFAULT_INDEX_TYPE;
+	index->tableSpace = get_tablespace_name(OidIsValid(rel->rd_rel->reltablespace) ?
+											rel->rd_rel->reltablespace :
+											MyDatabaseTableSpace);
+	index->unique = true;
+	index->indexParams = list_make1(column);
+
+	DefineIndex(NULL, RelationGetRelid(rel), index,
+				InvalidOid, InvalidOid, InvalidOid,
+				-1,
+				true,			/* is_alter_table */
+				false,			/* check_rights */
+				false,			/* check_not_in_use */
+				skip_build,
+				false);			/* quiet */
+
+	/* Make the changes of the table's pg_class entry visible */
+	CommandCounterIncrement();
+}
+
+/* Set pg_class.relhasrowid */
+static void
+SetRelationHasRowId(Oid relid, bool hasrowid)
+{
+	Relation	pgclass = table_open(RelationRelationId, RowExclusiveLock);
+	HeapTuple	tuple = SearchSysCacheCopy1(RELOID, ObjectIdGetDatum(relid));
+
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for relation %u", relid);
+
+	((Form_pg_class) GETSTRUCT(tuple))->relhasrowid = hasrowid;
+	CatalogTupleUpdate(pgclass, &tuple->t_self, tuple);
+
+	heap_freetuple(tuple);
+	table_close(pgclass, RowExclusiveLock);
+	CommandCounterIncrement();
+}
+
+/*
+ * ALTER TABLE SET WITH ROWID
+ *
+ * Phase 3 numbers the rows.  A table that has row numbers keeps them, but it
+ * gets the index if it has none, for example because it was loaded with
+ * ivorysql.create_rowid_index = off.
+ */
+static ObjectAddress
+ATExecAddRowIds(AlteredTableInfo *tab, Relation rel)
+{
+	ObjectAddress address;
+
+	if (rel->rd_rel->relkind != RELKIND_RELATION &&
+		rel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
+		return InvalidObjectAddress;
+
+	if (!rel->rd_rel->relhasrowid)
 	{
-		Oid			seqoid = getRowIdSequence(RelationGetRelid(rel));
-		Relation	class_rel;
-		HeapTuple	class_tuple;
-		AlteredTableInfo *tab;
+		Relation	attrdesc = table_open(AttributeRelationId, RowExclusiveLock);
+		TupleDesc	tupdesc = CreateTemplateTupleDesc(1);
 
-		class_rel = table_open(RelationRelationId, RowExclusiveLock);
-		class_tuple = SearchSysCacheCopy1(RELOID,
-										  ObjectIdGetDatum(RelationGetRelid(rel)));
-		if (!HeapTupleIsValid(class_tuple))
-			elog(ERROR, "cache lookup failed for relation %u",
-				 RelationGetRelid(rel));
+		/* The same entry as the one of CREATE TABLE */
+		memcpy(TupleDescAttr(tupdesc, 0),
+			   SystemAttributeDefinition(RowIdAttributeNumber),
+			   ATTRIBUTE_FIXED_PART_SIZE);
+		InsertPgAttributeTuples(attrdesc, tupdesc, RelationGetRelid(rel), NULL, NULL);
+		table_close(attrdesc, RowExclusiveLock);
 
-		((Form_pg_class) GETSTRUCT(class_tuple))->relhasrowid = false;
-		CatalogTupleUpdate(class_rel, &class_tuple->t_self, class_tuple);
-		heap_freetuple(class_tuple);
-		table_close(class_rel, RowExclusiveLock);
+		SetRelationHasRowId(RelationGetRelid(rel), true);
+		CreateRowIdSequence(rel);
 
-		/* The sequence that numbered the rows has no use any more */
-		if (OidIsValid(seqoid))
-		{
-			ObjectAddress seqaddress;
-
-			/* The table doesn't need it any more, see ATExecDropIdentity */
-			deleteDependencyRecordsForClass(RelationRelationId, seqoid,
-											RelationRelationId, DEPENDENCY_INTERNAL);
-			CommandCounterIncrement();
-			ObjectAddressSet(seqaddress, RelationRelationId, seqoid);
-			performDeletion(&seqaddress, DROP_RESTRICT, PERFORM_DELETION_INTERNAL);
-		}
-
-		/* Find or create work queue entry for this table */
-		tab = ATGetQueueEntry(wqueue, rel);
-
-		/* Tell Phase 3 to physically remove the OID column */
 		tab->rewrite |= AT_REWRITE_ALTER_ROWID;
 	}
 
-	return object;
+	/* If phase 3 rewrites the table, it builds the index as well */
+	if (rel->rd_rel->relkind == RELKIND_RELATION &&
+		!OidIsValid(getRowIdIndex(RelationGetRelid(rel))))
+		CreateRowIdIndex(rel, tab->rewrite != 0);
+
+	ObjectAddressSubSet(address, RelationRelationId, RelationGetRelid(rel),
+						RowIdAttributeNumber);
+	return address;
+}
+
+/*
+ * ALTER TABLE SET WITHOUT ROWID
+ */
+static void
+ATExecDropRowIds(AlteredTableInfo *tab, Relation rel, DropBehavior behavior)
+{
+	Oid			relid = RelationGetRelid(rel);
+	Oid			parts[2];
+	ObjectAddress address;
+
+	if (!rel->rd_rel->relhasrowid)
+		return;
+
+	/* REFs to the rows contain the row numbers */
+	if (OidIsValid(rel->rd_rel->reloftype) &&
+		get_typisobject(rel->rd_rel->reloftype))
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("cannot remove the ROWIDs of object table \"%s\"",
+						RelationGetRelationName(rel))));
+
+	/* The table doesn't need these any more, see ATExecDropIdentity */
+	parts[0] = getRowIdIndex(relid);
+	parts[1] = getRowIdSequence(relid);
+	for (int i = 0; i < lengthof(parts); i++)
+	{
+		if (OidIsValid(parts[i]))
+			deleteDependencyRecordsForClass(RelationRelationId, parts[i],
+											RelationRelationId, DEPENDENCY_INTERNAL);
+	}
+	CommandCounterIncrement();
+
+	/* This also drops all indexes that contain ROWID */
+	ObjectAddressSubSet(address, RelationRelationId, relid, RowIdAttributeNumber);
+	performDeletion(&address, behavior, 0);
+
+	if (OidIsValid(parts[1]))
+	{
+		ObjectAddressSet(address, RelationRelationId, parts[1]);
+		performDeletion(&address, DROP_RESTRICT, PERFORM_DELETION_INTERNAL);
+	}
+
+	SetRelationHasRowId(relid, false);
+
+	/* Tell phase 3 to remove the row numbers */
+	tab->rewrite |= AT_REWRITE_ALTER_ROWID;
 }
 
 /*
@@ -20875,6 +20869,21 @@ AlterSeqNamespaces(Relation classRel, Relation rel,
 			continue;
 		}
 
+		/* Users don't know the sequence of the row numbers, so rename it */
+		if (seqRel->rd_rel->relhasrowid &&
+			OidIsValid(get_relname_relid(RelationGetRelationName(seqRel), newNspOid)))
+		{
+			char		suffix[NAMEDATALEN];
+
+			/* With the OID, the name is new in both schemas */
+			snprintf(suffix, sizeof(suffix), "%u_rowid", RelationGetRelid(rel));
+			RenameRelationInternal(depForm->objid,
+								   makeObjectName(RelationGetRelationName(rel),
+												  suffix, "seq"),
+								   true, false);
+			CommandCounterIncrement();
+		}
+
 		/* Fix the pg_class and pg_depend entries */
 		AlterRelationNamespaceInternal(classRel, depForm->objid,
 									   oldNspOid, newNspOid,
@@ -24263,12 +24272,8 @@ createPartitionTable(List **wqueue, RangeVar *newPartName,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg("only shared relations can be placed in pg_global tablespace")));
 
-	/* The rows would lose their ROWIDs, and all get the same invalid one */
-	if (parent_rel->rd_rel->relhasrowid)
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("cannot split or merge partitions of table \"%s\", because it has ROWIDs",
-						RelationGetRelationName(parent_rel))));
+	/* The new partition numbers the rows that move to it */
+	descriptor->tdhasrowid = parent_relform->relhasrowid;
 
 	reloptions = transformRelOptions((Datum) 0, options, NULL, NULL,
 									 true, false);
@@ -24318,6 +24323,9 @@ createPartitionTable(List **wqueue, RangeVar *newPartName,
 	 * AccessExclusiveLock placed there after creation.
 	 */
 	newRel = table_open(newRelId, NoLock);
+
+	if (newRel->rd_rel->relhasrowid)
+		CreateRowIdSequence(newRel);
 
 	/* Find or create a work queue entry for the newly created table. */
 	new_partrel_tab = ATGetQueueEntry(wqueue, newRel);
@@ -24893,6 +24901,8 @@ ATExecMergePartitions(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 	/* Copy data from merged partitions to the new partition. */
 	MergePartitionsMoveRows(wqueue, mergingPartitions, newPartRel);
+	if (newPartRel->rd_rel->relhasrowid)
+		CreateRowIdIndex(newPartRel, false);
 
 	/* Drop the current partitions before attaching the new one. */
 	foreach_oid(mergingPartitionOid, mergingPartitions)
@@ -25340,6 +25350,9 @@ ATExecSplitPartition(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	{
 		SinglePartitionSpec *sps = (SinglePartitionSpec *) lfirst(listptr);
 		Relation	newPartRel = (Relation) lfirst(listptr2);
+
+		if (newPartRel->rd_rel->relhasrowid)
+			CreateRowIdIndex(newPartRel, false);
 
 		/*
 		 * wqueue = NULL: verification for each cloned constraint is not

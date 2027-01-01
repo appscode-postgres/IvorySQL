@@ -94,6 +94,23 @@ is( $subscriber->safe_psql(
 	'31',
 	'a replicated row is found by its ROWID');
 
+# A table without a key.  The subscriber has two indexes that could be used for
+# REPLICA IDENTITY FULL, if that of the ROWID was one.
+$publisher->safe_psql('postgres',
+	'CREATE TABLE nokey (id int, v varchar2(10)); ALTER TABLE nokey REPLICA IDENTITY FULL; INSERT INTO nokey SELECT i, i FROM generate_series(1, 1000) i; ALTER PUBLICATION p ADD TABLE nokey',
+	%ora);
+$subscriber->safe_psql('postgres', 'CREATE TABLE nokey (id int, v varchar2(10))',
+	%ora);
+$subscriber->safe_psql('postgres', 'ALTER SUBSCRIPTION s REFRESH PUBLICATION');
+$subscriber->wait_for_subscription_sync($publisher, 's');
+$publisher->safe_psql('postgres',
+	"UPDATE nokey SET v = 'new' WHERE id <= 3; DELETE FROM nokey WHERE id = 5", %ora);
+$publisher->wait_for_catchup('s');
+is( $subscriber->safe_psql('postgres',
+		"SELECT count(*), count(DISTINCT rowid), sum(id), count(*) FILTER (WHERE v = 'new') FROM nokey"),
+	'999|999|500495|3',
+	'replica identity full with the index on ROWID');
+
 # REPACK (CONCURRENTLY).  The writer has a lock on the table, so REPACK waits
 # for it before the last round of changes, and the writer can go on.
 $publisher->safe_psql(

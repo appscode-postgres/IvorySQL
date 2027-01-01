@@ -26,6 +26,7 @@
 #include "catalog/pg_constraint.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
+#include "commands/extension.h"
 #include "commands/ora_partition.h"
 #include "commands/view.h"
 #include "miscadmin.h"
@@ -5485,40 +5486,52 @@ transformFrameOffset(ParseState *pstate, int frameOptions,
 	return node;
 }
 
+/*
+ * Does the list of options contain ROWID?  If so, return its value, too.
+ */
 bool
-interpretRowidOption(List *defList, bool allowRowid)
+getRowidOption(List *defList, bool *value)
 {
-	ListCell	*cell;
-
-	/* Scan list to see if ROWID was included */
-	foreach(cell, defList)
+	foreach_node(DefElem, def, defList)
 	{
-		DefElem    *def = (DefElem *) lfirst(cell);
-
-		if (def->defnamespace == NULL &&
-			strcmp(def->defname, "rowid") == 0)
+		if (def->defnamespace == NULL && strcmp(def->defname, "rowid") == 0)
 		{
-			if (!allowRowid)
-				ereport(ERROR,
-						(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-						 errmsg("unrecognized parameter \"%s\"",
-								def->defname)));
-			return defGetBoolean(def);
+			*value = defGetBoolean(def);
+			return true;
 		}
 	}
+	return false;
+}
 
-	/* Force no-ROWID result if caller disallows ROWID */
-	if (!allowRowid)
-		return false;
+/*
+ * Given an option list, return true if the table to be created should have row
+ * numbers for its ROWIDs.  allowRowid is false for other relations.
+ *
+ * Without the option, tables of Oracle mode have them, unless
+ * ivorysql.default_with_rowids is off.  Temporary tables don't live long
+ * enough to need them, and the tables of an extension must be the same in
+ * every database.
+ */
+bool
+interpretRowidOption(List *defList, bool allowRowid, char relpersistence)
+{
+	bool		result;
 
-	/*
-	 * ROWID option was not specified, so use default GUC value,
-	 * but this GUC only valid in DB_ORACLE model
-	 */
-	if (compatible_db == ORA_PARSER)
-		return default_with_rowids;
-	else
-		return false;
+	if (getRowidOption(defList, &result))
+	{
+		if (!allowRowid)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					 errmsg("unrecognized parameter \"%s\"", "rowid")));
+		return result;
+	}
+
+	return allowRowid &&
+		compatible_db == ORA_PARSER &&
+		default_with_rowids &&
+		relpersistence != RELPERSISTENCE_TEMP &&
+		!creating_extension &&
+		IsNormalProcessingMode() && IsUnderPostmaster;
 }
 
 /*

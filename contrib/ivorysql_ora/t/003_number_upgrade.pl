@@ -51,7 +51,7 @@ is( ora_sql(
 is(ora_sql(q{SELECT count(*) FROM t WHERE round(a) = 3}),
 	'11', 'a new query rounds a half away from zero');
 is( ora_sql(
-		q{SELECT count(*) FROM pg_index WHERE indrelid = 't'::regclass AND indisvalid}),
+		q{SELECT count(*) FROM pg_index WHERE indrelid = 't'::regclass AND indisvalid AND indkey::text <> '-7'}),
 	'3',
 	'old indexes are valid');
 ora_sql('REINDEX TABLE t');

@@ -1572,6 +1572,22 @@ CREATE TABLE circles (
      </para>
     </listitem>
    </varlistentry>
+
+   <varlistentry id="ddl-system-columns-rowid">
+    <term><structfield>rowid</structfield></term>
+    <listitem>
+     <para>
+      <indexterm>
+       <primary>ROWID</primary>
+      </indexterm>
+
+      The <productname>Oracle</productname> pseudocolumn
+      <structfield>ROWID</structfield>, in Oracle mode.  In PostgreSQL mode, it
+      has to be written with the name of the table, and is not a reserved column
+      name.  See <xref linkend="datatype-rowid"/>.
+     </para>
+    </listitem>
+   </varlistentry>
   </variablelist>
 
    <para>

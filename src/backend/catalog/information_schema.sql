@@ -40,11 +40,15 @@ SET search_path TO information_schema;
  */
 
 /* Expand any 1-D array into a set with integers 1..N */
+/*
+ * Drivers find the columns of an index with this function.  It returns nothing
+ * for the index on ROWID that belongs to a table, so that they don't show it.
+ */
 CREATE FUNCTION _pg_expandarray(IN anyarray, OUT x anyelement, OUT n int)
     RETURNS SETOF RECORD
     LANGUAGE sql STRICT IMMUTABLE PARALLEL SAFE
     ROWS 100 SUPPORT pg_catalog.array_unnest_support
-    AS 'SELECT * FROM pg_catalog.unnest($1) WITH ORDINALITY';
+    AS 'SELECT * FROM pg_catalog.unnest($1) WITH ORDINALITY WHERE $1::pg_catalog.text OPERATOR(pg_catalog.<>) ''-7''';
 
 /* Given an index's OID and an underlying-table column number, return the
  * column's position in the index (NULL if not there) */

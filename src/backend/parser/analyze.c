@@ -3428,7 +3428,9 @@ transformUpdateStmt(ParseState *pstate, UpdateStmt *stmt)
 		{
 			ResTarget  *origTarget = (ResTarget *) lfirst(o_target);
 
-			if (strcmp(origTarget->name, "rowid") == 0)
+			/* a table can have a column of its own with this name */
+			if (strcmp(origTarget->name, "rowid") == 0 &&
+				attnameAttNum(pstate->p_target_relation, "rowid", false) == InvalidAttrNumber)
 				elog(ERROR, "cannot specify system column name \"%s\"", origTarget->name);
 		}
 	}

@@ -68,6 +68,7 @@
 
 #include "utils/typcache.h"
 #include "funcapi.h"
+#include "utils/ora_rowid.h"
 
 /*
  * Does att's datatype allow packing into the 1-byte-header varlena format?
@@ -639,7 +640,7 @@ heap_getsysattr(HeapTuple tup, int attnum, TupleDesc tupleDesc, bool *isnull)
 
 	Assert(tup);
 
-	/* Currently, no sys attribute ever reads as NULL. */
+	/* No sys attribute but ROWID ever reads as NULL. */
 	*isnull = false;
 
 	switch (attnum)
@@ -669,34 +670,7 @@ heap_getsysattr(HeapTuple tup, int attnum, TupleDesc tupleDesc, bool *isnull)
 			result = ObjectIdGetDatum(tup->t_tableOid);
 			break;
 		case RowIdAttributeNumber:
-			{
-				HeapTupleHeader ret;
-				TupleDesc	rd_tupdesc;
-				HeapTuple	rd_tuple;
-				Datum	   *values;
-				bool	   *nulls;
-
-				rd_tupdesc = lookup_rowtype_tupdesc(ROWIDOID, -1);
-				values = (Datum *) palloc(rd_tupdesc->natts * sizeof(Datum));
-				nulls = (bool *) palloc(rd_tupdesc->natts * sizeof(bool));
-
-				values[0] = tup->t_tableOid;
-				values[1] = DatumGetUInt64(HeapTupleGetRowId(tup));
-				nulls[0] = false;
-				nulls[1] = false;
-
-				rd_tuple = heap_form_tuple(rd_tupdesc, values, nulls);
-
-				ret = (HeapTupleHeader) palloc(rd_tuple->t_len);
-				memcpy(ret, rd_tuple->t_data, rd_tuple->t_len);
-
-				heap_freetuple(rd_tuple);
-				pfree(values);
-				pfree(nulls);
-				ReleaseTupleDesc(rd_tupdesc);
-
-				result = HeapTupleHeaderGetDatum(ret);
-			}
+			result = heap_tuple_get_rowid(tup, isnull);
 			break;
 		default:
 			elog(ERROR, "invalid attnum: %d", attnum);

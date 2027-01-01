@@ -80,6 +80,7 @@ OBJS = \
 	oid.o \
 	oid8.o \
 	ora_raw.o \
+	ora_rowid.o \
 	oracle_compat.o \
 	ora_collection.o \
 	ora_lob.o \

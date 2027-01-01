@@ -289,3 +289,9 @@ create function fipshash(text)
     strict immutable parallel safe leakproof
     return substr(encode(sha256($1::bytea), 'hex'), 1, 32);
 reset ivorysql.enable_emptystring_to_null;
+
+-- Most tests here list catalogs, physical sizes and plans, which must be the
+-- same as without the row numbers that tables of Oracle mode have by default.
+-- The tests of contrib/ivorysql_ora and PL/iSQL run with the default.
+SELECT current_database() AS dbname \gset
+ALTER DATABASE :"dbname" SET ivorysql.default_with_rowids = off;

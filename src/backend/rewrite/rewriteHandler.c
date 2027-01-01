@@ -37,6 +37,7 @@
 #include "optimizer/optimizer.h"
 #include "parser/analyze.h"
 #include "parser/parse_coerce.h"
+#include "parser/parse_ora_rowid.h"
 #include "parser/parse_relation.h"
 #include "parser/parsetree.h"
 #include "rewrite/oraJoinView.h"
@@ -104,6 +105,10 @@ static void markQueryForLocking(Query *qry, Node *jtnode,
 static List *matchLocks(CmdType event, Relation relation,
 						int varno, Query *parsetree, bool *hasUpdate);
 static Query *fireRIRrules(Query *parsetree, List *activeRIRs);
+static bool query_uses_rowid(Query *parsetree, int rt_index, AttrNumber attno);
+static Var *get_query_rowid(const char *name, Query *query);
+static bool add_rowid_to_subquery(Query *parsetree, int rt_index, const char *name,
+								  Query *subquery);
 static Bitmapset *adjust_view_column_set(Bitmapset *cols, List *targetlist);
 static List *get_generated_columns(Relation rel, int rt_index, bool include_stored);
 static bool mark_sequence_refs_walker(Node *node, void *context);
@@ -2025,6 +2030,7 @@ ApplyRetrieveRule(Query *parsetree,
 	RangeTblEntry *rte;
 	RowMarkClause *rc;
 	int			numCols;
+	bool		has_rowid;
 
 	if (list_length(rule->actions) != 1)
 		elog(ERROR, "expected just one rule action");
@@ -2135,6 +2141,10 @@ ApplyRetrieveRule(Query *parsetree,
 		markQueryForLocking(rule_action, (Node *) rule_action->jointree,
 							rc->strength, rc->waitPolicy, true);
 
+	has_rowid = add_rowid_to_subquery(parsetree, rt_index,
+									  RelationGetRelationName(relation),
+									  rule_action);
+
 	/*
 	 * Recursively expand any view references inside the view.
 	 */
@@ -2178,8 +2188,122 @@ ApplyRetrieveRule(Query *parsetree,
 		rte->eref->colnames = lappend(rte->eref->colnames,
 									  makeString(pstrdup("?column?")));
 	}
+	if (has_rowid)
+		rte->eref->colnames = lappend(rte->eref->colnames,
+									  makeString(pstrdup("rowid")));
 
 	return parsetree;
+}
+
+/*
+ * Oracle's ROWID of the rows of a view: find the Vars for it, and make them
+ * refer to another column, unless that is 0.
+ */
+typedef struct
+{
+	int			rt_index;
+	AttrNumber	attno;
+	int			sublevels_up;
+	bool		found;
+} rowid_context;
+
+static bool
+rowid_walker(Node *node, rowid_context *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, Var))
+	{
+		Var		   *var = (Var *) node;
+
+		if (var->varno == context->rt_index &&
+			var->varlevelsup == context->sublevels_up &&
+			var->varattno == RowIdAttributeNumber)
+		{
+			context->found = true;
+			if (context->attno != 0)
+			{
+				var->varattno = context->attno;
+				if (var->varnosyn == var->varno)
+					var->varattnosyn = context->attno;
+			}
+		}
+		return false;
+	}
+	if (IsA(node, Query))
+	{
+		bool		result;
+
+		context->sublevels_up++;
+		result = query_tree_walker((Query *) node, rowid_walker, context, 0);
+		context->sublevels_up--;
+		return result;
+	}
+	return expression_tree_walker(node, rowid_walker, context);
+}
+
+static bool
+query_uses_rowid(Query *parsetree, int rt_index, AttrNumber attno)
+{
+	rowid_context context = {0};
+
+	context.rt_index = rt_index;
+	context.attno = attno;
+	(void) query_tree_walker(parsetree, rowid_walker, &context, 0);
+	return context.found;
+}
+
+/*
+ * Get the ROWID in the query of a view, whose owner needs the right to read it,
+ * or in the query of a subquery
+ */
+static Var *
+get_query_rowid(const char *name, Query *query)
+{
+	Var		   *var = QueryRowIdVar(query);
+	RangeTblEntry *rte;
+
+	/* It had one when the query was parsed, but views can change */
+	if (var == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_COLUMN),
+				 errmsg("the rows of \"%s\" have no ROWID", name),
+				 errdetail("A view has the ROWID of its table, if it has one table, and no DISTINCT, GROUP BY, aggregate function or set operation.")));
+
+	rte = rt_fetch(var->varno, query->rtable);
+	if (rte->rtekind == RTE_RELATION)
+	{
+		RTEPermissionInfo *perminfo;
+
+		perminfo = getRTEPermissionInfo(query->rteperminfos, rte);
+		perminfo->selectedCols =
+			bms_add_member(perminfo->selectedCols,
+						   RowIdAttributeNumber - FirstLowInvalidHeapAttributeNumber);
+	}
+	return var;
+}
+
+/*
+ * If the query uses the ROWID of a view or subquery, add a column for it there.
+ * It's a junk column, so it's not in whole-row references.  The caller has to
+ * add its name to those of the range table entry if this returns true.
+ */
+static bool
+add_rowid_to_subquery(Query *parsetree, int rt_index, const char *name,
+					  Query *subquery)
+{
+	AttrNumber	attno;
+
+	if (!query_uses_rowid(parsetree, rt_index, 0))
+		return false;
+
+	attno = list_length(subquery->targetList) + 1;
+	subquery->targetList =
+		lappend(subquery->targetList,
+				makeTargetEntry((Expr *) get_query_rowid(name, subquery),
+								attno, pstrdup("rowid"), true));
+	(void) query_uses_rowid(parsetree, rt_index, attno);
+	return true;
 }
 
 /*
@@ -2353,6 +2477,11 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 		 */
 		if (rte->rtekind == RTE_SUBQUERY)
 		{
+			if (rte->subquery->commandType == CMD_SELECT &&
+				add_rowid_to_subquery(parsetree, rt_index, rte->eref->aliasname,
+									  rte->subquery))
+				rte->eref->colnames = lappend(rte->eref->colnames,
+											  makeString(pstrdup("rowid")));
 			rte->subquery = fireRIRrules(rte->subquery, activeRIRs);
 
 			/*
@@ -4083,6 +4212,17 @@ rewriteTargetView(Query *parsetree, Relation view)
 	 * below.
 	 */
 	view_targetlist = viewquery->targetList;
+
+	/* The ROWID of the view is that of the base relation */
+	if (query_uses_rowid(parsetree, parsetree->resultRelation, 0))
+	{
+		Var		   *var = get_query_rowid(RelationGetRelationName(view), viewquery);
+
+		view_targetlist = lappend(view_targetlist,
+								  makeTargetEntry((Expr *) var,
+												  RowIdAttributeNumber,
+												  pstrdup("rowid"), false));
+	}
 
 	ChangeVarNodes((Node *) view_targetlist,
 				   base_rt_index,

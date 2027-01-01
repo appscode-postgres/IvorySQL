@@ -28,6 +28,7 @@
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_enr.h"
+#include "parser/parse_ora_rowid.h"
 #include "parser/parse_relation.h"
 #include "parser/parse_type.h"
 #include "parser/parsetree.h"
@@ -38,6 +39,7 @@
 #include "utils/varlena.h"
 #include "utils/guc.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_rowid.h"
 
 
 /*
@@ -85,6 +87,9 @@ static ParseNamespaceItem *scanNameSpaceForRelid(ParseState *pstate, Oid relid,
 												 int location);
 static void check_lateral_ref_ok(ParseState *pstate, ParseNamespaceItem *nsitem,
 								 int location);
+static Node *makeNSItemVar(ParseState *pstate, ParseNamespaceItem *nsitem,
+						   int sublevels_up, int attnum, const char *colname,
+						   int location);
 static int	scanRTEForColumn(ParseState *pstate, RangeTblEntry *rte,
 							 Alias *eref,
 							 const char *colname, int location,
@@ -731,7 +736,6 @@ scanNSItemForColumn(ParseState *pstate, ParseNamespaceItem *nsitem,
 {
 	RangeTblEntry *rte = nsitem->p_rte;
 	int			attnum;
-	Var		   *var;
 
 	/*
 	 * Scan the nsitem's column names (or aliases) for a match.  Complain if
@@ -743,6 +747,45 @@ scanNSItemForColumn(ParseState *pstate, ParseNamespaceItem *nsitem,
 
 	if (attnum == InvalidAttrNumber)
 		return NULL;			/* Return NULL if no match */
+
+	return makeNSItemVar(pstate, nsitem, sublevels_up, attnum, colname,
+						 location);
+}
+
+/*
+ * scanNSItemForRowId
+ *	  Let t.rowid be the pseudocolumn ROWID of a table also in PostgreSQL mode.
+ *
+ * Otherwise the definitions of views with it could not be restored there.  The
+ * caller has to make sure that the name has no other meaning.
+ */
+Node *
+scanNSItemForRowId(ParseState *pstate, ParseNamespaceItem *nsitem,
+				   int sublevels_up, const char *colname, int location)
+{
+	RangeTblEntry *rte = nsitem->p_rte;
+
+	if (database_mode != DB_ORACLE || strcmp(colname, "rowid") != 0)
+		return NULL;
+	if (rte->rtekind == RTE_SUBQUERY ?
+		QueryRowIdVar(rte->subquery) == NULL :
+		(rte->rtekind != RTE_RELATION ||
+		 !relation_has_physical_rowid(rte->relid)))
+		return NULL;
+
+	return makeNSItemVar(pstate, nsitem, sublevels_up, RowIdAttributeNumber,
+						 colname, location);
+}
+
+/*
+ * makeNSItemVar
+ *	  Make a Var for a column that was found in a single nsitem.
+ */
+static Node *
+makeNSItemVar(ParseState *pstate, ParseNamespaceItem *nsitem,
+			  int sublevels_up, int attnum, const char *colname, int location)
+{
+	Var		   *var;
 
 	/* In constraint check, no system column is allowed except tableOid */
 	if (pstate->p_expr_kind == EXPR_KIND_CHECK_CONSTRAINT &&
@@ -922,10 +965,33 @@ scanRTEForColumn(ParseState *pstate, RangeTblEntry *rte,
 									  ObjectIdGetDatum(rte->relid),
 									  Int16GetDatum(attnum)))
 				result = attnum;
+
+			/*
+			 * In Oracle, every table has the pseudocolumn ROWID.  For tables
+			 * that were not created WITH ROWID, there is no catalog entry.
+			 */
+			else if (attnum == RowIdAttributeNumber &&
+					 compatible_db == ORA_PARSER &&
+					 relation_has_physical_rowid(rte->relid))
+				result = attnum;
 		}
 	}
 
+	/* A subquery in FROM passes on the ROWIDs of its table, as a view does */
+	else if (rte->rtekind == RTE_SUBQUERY && compatible_db == ORA_PARSER &&
+			 rte->subquery != NULL &&
+			 specialAttNum(colname) == RowIdAttributeNumber &&
+			 QueryRowIdVar(rte->subquery) != NULL)
+		result = RowIdAttributeNumber;
+
 	return result;
+}
+
+static bool
+is_rowid_pseudocolumn(Node *node)
+{
+	return IsA(node, Var) &&
+		((Var *) node)->varattno == RowIdAttributeNumber;
 }
 
 /*
@@ -965,6 +1031,20 @@ colNameToVar(ParseState *pstate, const char *colname, bool localonly,
 
 			if (newresult)
 			{
+				/*
+				 * A table can have a column of its own with the name rowid.
+				 * It has precedence over the pseudocolumn of other tables.
+				 */
+				if (result && compatible_db == ORA_PARSER &&
+					is_rowid_pseudocolumn(newresult) !=
+					is_rowid_pseudocolumn(result))
+				{
+					if (is_rowid_pseudocolumn(result))
+						result = NULL;
+					else
+						continue;
+				}
+
 				if (result)
 					ereport(ERROR,
 							(errcode(ERRCODE_AMBIGUOUS_COLUMN),
@@ -3624,6 +3704,9 @@ get_rte_attribute_name(RangeTblEntry *rte, AttrNumber attnum)
 	 */
 	if (attnum > 0 && attnum <= list_length(rte->eref->colnames))
 		return strVal(list_nth(rte->eref->colnames, attnum - 1));
+
+	if (attnum == RowIdAttributeNumber && rte->rtekind == RTE_SUBQUERY)
+		return pstrdup("rowid");
 
 	/* else caller gave us a bogus attnum */
 	elog(ERROR, "invalid attnum %d for rangetable entry %s",

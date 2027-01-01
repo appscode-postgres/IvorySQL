@@ -44,6 +44,7 @@
 #include "rewrite/rewriteHandler.h"
 #include "rewrite/rewriteManip.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_rowid.h"
 #include "utils/rel.h"
 
 /*
@@ -395,7 +396,8 @@ OraSetInlineViewTarget(ParseState *pstate, RangeVar *relation, CmdType command,
 	 * doesn't select it.  Drivers use this to change a row of a result.
 	 */
 	if (!has_rowid && !target->is_join &&
-		pstate->p_target_relation->rd_rel->relhasrowid)
+		(pstate->p_target_relation->rd_rel->relhasrowid ||
+		 relation_has_physical_rowid(RelationGetRelid(pstate->p_target_relation))))
 	{
 		Var		   *var = makeVar(view_index, RowIdAttributeNumber, ROWIDOID,
 								  -1, InvalidOid, 0);

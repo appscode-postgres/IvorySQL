@@ -1545,6 +1545,10 @@ typedef struct LockRows
 	List	   *rowMarks;
 	/* ID of Param for EvalPlanQual re-eval */
 	int			epqParam;
+	/* numbers of output columns that are the ROWID of a locked table */
+	List	   *rowidCols;
+	/* RT indexes of these tables (parents, if they have children) */
+	List	   *rowidRels;
 } LockRows;
 
 /* ----------------

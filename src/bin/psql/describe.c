@@ -2649,6 +2649,7 @@ describeOneTableDetails(const char *schemaname,
 							  CppAsString2(CONSTRAINT_UNIQUE) ","
 							  CppAsString2(CONSTRAINT_EXCLUSION) "))\n"
 							  "WHERE c.oid = '%s' AND c.oid = i.indrelid AND i.indexrelid = c2.oid\n"
+							  "  AND (c.relkind = 't' OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objid = c2.oid AND d.refclassid = d.classid AND d.refobjsubid = 0 AND d.deptype = 'i'))\n"
 							  "ORDER BY i.indisprimary DESC, c2.relname;",
 							  oid);
 			result = PSQLexec(buf.data);
@@ -4585,6 +4586,10 @@ listTables(const char *tabtypes, const char *pattern, bool verbose, bool showSys
 							 "      AND n.nspname !~ '^pg_toast'\n"
 							 "      AND n.nspname <> 'information_schema'\n"
 							 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
+
+	/* The index and the sequence of a table WITH ROWID are parts of it */
+	if (!showSystem && !pattern && (showIndexes || showSeq))
+		appendPQExpBufferStr(&buf, "      AND (c.relkind NOT IN ('S', 'i') OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objid = c.oid AND d.refclassid = d.classid AND d.refobjsubid = 0 AND d.deptype = 'i'))\n");
 
 	if (!validateSQLNamePattern(&buf, pattern, true, false,
 								"n.nspname", "c.relname", NULL,

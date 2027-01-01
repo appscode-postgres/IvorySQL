@@ -108,6 +108,8 @@ SELECT 'old', (rowid).rowno, a FROM app.rw_old ORDER BY a;
 SELECT 'alt', (rowid).rowno, a FROM app.rw_alt ORDER BY a;
 SELECT 'part', (rowid).rowno, a FROM app.rw_part ORDER BY a;
 SELECT 'otab', (rowid).rowno, id, name FROM app.o_tab ORDER BY id;
+SELECT 'rid', length(rid), v FROM app.rid_v ORDER BY v;
+SELECT 'saved', id, r, u = s FROM app.rid_saved ORDER BY id;
 SELECT o.relname, count(*) FROM pg_class o JOIN pg_depend d ON d.refobjid = o.oid JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S' AND s.relhasrowid WHERE o.relnamespace = 'app'::regnamespace GROUP BY 1 ORDER BY 1;
 
 INSERT INTO app.has_seq_default (n) VALUES (app.seq_default.NEXTVAL);
@@ -207,3 +209,18 @@ CALL DBMS_SESSION.SET_CONTEXT('app_ctx', 'who', 'bob');
 SELECT conname, conenforced, convalidated, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'ddl_state'::regclass ORDER BY conname COLLATE "C";
 SELECT * FROM ddl_state;
 SELECT * FROM ddl_null_view;
+
+-- Which tables number their rows, and have the index
+SELECT c.relname, c.relkind, c.relhasrowid,
+       (SELECT count(*) FROM pg_index i JOIN pg_depend d ON d.objid = i.indexrelid AND d.refobjid = c.oid AND d.deptype = 'i'
+         WHERE i.indrelid = c.oid AND i.indkey::text = '-7' AND i.indisunique AND i.indisvalid
+           AND d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass) AS indexes
+  FROM pg_class c WHERE c.relnamespace = 'app'::regnamespace AND c.relkind IN ('r', 'p', 'm') ORDER BY 1;
+SELECT tableoid::regclass, id, rowno(rowid) FROM rd_def WHERE id < 7 ORDER BY id;
+SELECT tableoid::regclass, id, CASE WHEN tableoid = 'rd_part_a'::regclass THEN rowno(rowid) END FROM rd_part ORDER BY id;
+SELECT id, rowno(rowid) FROM rd_noindex ORDER BY id;
+SELECT id, rowno(rowid) FROM rd_later ORDER BY id;
+SELECT id, rowno(rid), rowno(rowid), v FROM rd_view2 WHERE id < 7 ORDER BY id;
+SELECT x.id FROM rd_view3 x, rd_part p WHERE p.rowid = x.rid AND p.rowid = x.rowid AND p.id = x.id ORDER BY 1;
+SELECT id FROM rd_view4 ORDER BY id;
+SELECT pg_get_viewdef('rd_view2'::regclass), pg_get_viewdef('rd_view3'::regclass), pg_get_viewdef('rd_view4'::regclass);

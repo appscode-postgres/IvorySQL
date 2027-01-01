@@ -1,3 +1,8 @@
+# The output has catalog entries or statistics, which the index on ROWID changes
+setup
+{
+  SET ivorysql.default_with_rowids = off;
+}
 setup
 {
     CREATE TABLE test_stat_oid(name text NOT NULL, oid oid);

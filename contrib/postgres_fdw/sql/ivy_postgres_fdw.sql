@@ -3,6 +3,8 @@
 -- ===================================================================
 
 CREATE EXTENSION postgres_fdw;
+-- The order of the rows depends on their size, so without the number for ROWID
+SET ivorysql.default_with_rowids = off;
 SET ivorysql.identifier_case_switch = normal;
 \set EXECUTE_RUN_PREPARE on
 

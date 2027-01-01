@@ -19,6 +19,7 @@
 #include "access/hash.h"
 #include "access/heapam.h"
 #include "access/htup_details.h"
+#include "access/sysattr.h"
 #include "access/table.h"
 #include "access/tableam.h"
 #include "bootstrap/bootstrap.h"
@@ -65,6 +66,7 @@
 #include "funcapi.h"
 #include "parser/parse_package.h"
 #include "parser/parse_type.h"
+#include "utils/ora_rowid.h"
 
 /* Hook for plugins to get control in get_attavgwidth() */
 get_attavgwidth_hook_type get_attavgwidth_hook = NULL;
@@ -1071,6 +1073,15 @@ get_attname(Oid relid, AttrNumber attnum, bool missing_ok)
 		return result;
 	}
 
+	/*
+	 * Tables that were not created WITH ROWID have no catalog entry for it, and
+	 * neither have views.  A view that had it may have been replaced.
+	 */
+	if (attnum == RowIdAttributeNumber &&
+		(get_rel_relkind(relid) == RELKIND_VIEW ||
+		 relation_has_physical_rowid(relid)))
+		return pstrdup("rowid");
+
 	if (!missing_ok)
 		elog(ERROR, "cache lookup failed for attribute %d of relation %u",
 			 attnum, relid);
@@ -1157,6 +1168,8 @@ get_atttype(Oid relid, AttrNumber attnum)
 		ReleaseSysCache(tp);
 		return result;
 	}
+	else if (attnum == RowIdAttributeNumber && relation_has_physical_rowid(relid))
+		return ROWIDOID;
 	else
 		return InvalidOid;
 }
@@ -1181,8 +1194,17 @@ get_atttypetypmodcoll(Oid relid, AttrNumber attnum,
 						 ObjectIdGetDatum(relid),
 						 Int16GetDatum(attnum));
 	if (!HeapTupleIsValid(tp))
+	{
+		if (attnum == RowIdAttributeNumber && relation_has_physical_rowid(relid))
+		{
+			*typid = ROWIDOID;
+			*typmod = -1;
+			*collid = InvalidOid;
+			return;
+		}
 		elog(ERROR, "cache lookup failed for attribute %d of relation %u",
 			 attnum, relid);
+	}
 	att_tup = (Form_pg_attribute) GETSTRUCT(tp);
 
 	*typid = att_tup->atttypid;

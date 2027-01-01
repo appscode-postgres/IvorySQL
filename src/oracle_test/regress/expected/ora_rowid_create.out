@@ -211,9 +211,9 @@ CREATE TABLE s1 (a int);
 INSERT INTO s1 VALUES (1), (2);
 ALTER TABLE s1 SET WITH ROWID;
 SELECT check_rowids('s1');
-            check_rowids             
--------------------------------------
- 2 rows, 2 ROWIDs, 2 valid, no index
+             check_rowids              
+---------------------------------------
+ 2 rows, 2 ROWIDs, 2 valid, 2 by index
 (1 row)
 
 SELECT s1_rowid_seq.NEXTVAL FROM dual;
@@ -229,9 +229,9 @@ INSERT INTO inh1 VALUES (1);
 INSERT INTO inh2 VALUES (1, 1), (2, 2);
 ALTER TABLE inh1 SET WITH ROWID;
 SELECT check_rowids('inh1'), check_rowids('inh2');
-            check_rowids             |            check_rowids             
--------------------------------------+-------------------------------------
- 1 rows, 1 ROWIDs, 1 valid, no index | 2 rows, 2 ROWIDs, 2 valid, no index
+             check_rowids              |             check_rowids              
+---------------------------------------+---------------------------------------
+ 1 rows, 1 ROWIDs, 1 valid, 1 by index | 2 rows, 2 ROWIDs, 2 valid, 2 by index
 (1 row)
 
 -- The sequence follows its table

@@ -58,6 +58,9 @@
 #include "postgres.h"
 
 #include "access/heaptoast.h"
+#include "access/sysattr.h"
+#include "access/table.h"
+#include "access/tableam.h"
 #include "access/tupconvert.h"
 #include "catalog/pg_type.h"
 #include "commands/sequence.h"
@@ -78,6 +81,9 @@
 #include "utils/jsonpath.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_rowid.h"
+#include "utils/rel.h"
+#include "utils/snapmgr.h"
 #include "utils/timestamp.h"
 #include "utils/tuplesort.h"
 #include "utils/typcache.h"
@@ -5749,6 +5755,57 @@ ExecEvalWholeRowVar(ExprState *state, ExprEvalStep *op, ExprContext *econtext)
 	*op->resnull = false;
 }
 
+/*
+ * Get the ROWID of a row.
+ *
+ * In Oracle, the ROWID of a row stays the same.  Here, UPDATE changes it if
+ * the table was not created WITH ROWID.  Within a statement, a row has the
+ * ROWID of the version that the snapshot of the statement sees.  This must
+ * also be so when EvalPlanQual rechecks the conditions of the statement for a
+ * newer version that another transaction committed:  the values that the ROWID
+ * is compared with, like the results of a subquery or of rowid_current(), are
+ * for the snapshot too.  With the ROWID of the newer version, the row would
+ * fail the recheck of "rowid = x", and the update would be lost, or the row
+ * would pass the one of "rowid NOT IN (...)".
+ */
+static Datum
+ExecGetRowId(ExprState *state, TupleTableSlot *slot, bool *isnull)
+{
+	EPQState   *epqstate = state->parent ?
+		state->parent->state->es_epq_active : NULL;
+	Datum		rowid;
+
+	rowid = slot_getsysattr(slot, RowIdAttributeNumber, isnull);
+
+	if (epqstate == NULL || *isnull ||
+		DatumGetRowId(rowid)->kind != ROWID_PHYSICAL)
+		return rowid;
+
+	for (Index i = 0; i < epqstate->parentestate->es_range_table_size; i++)
+	{
+		ItemPointer origtid = &epqstate->relsubs_origtid[i];
+		Relation	rel;
+		TupleTableSlot *origslot;
+
+		if (epqstate->relsubs_slot[i] != slot)
+			continue;
+		if (!ItemPointerIsValid(origtid) ||
+			ItemPointerEquals(origtid, &slot->tts_tid))
+			break;
+
+		/* The snapshot sees this version, so VACUUM hasn't removed it */
+		rel = epqstate->parentestate->es_relations[i];
+		origslot = table_slot_create(rel, NULL);
+		if (!table_tuple_fetch_row_version(rel, origtid, SnapshotAny, origslot))
+			elog(ERROR, "could not find the original version of an updated row");
+		rowid = slot_getsysattr(origslot, RowIdAttributeNumber, isnull);
+		ExecDropSingleTupleTableSlot(origslot);
+		break;
+	}
+
+	return rowid;
+}
+
 void
 ExecEvalSysVar(ExprState *state, ExprEvalStep *op, ExprContext *econtext,
 			   TupleTableSlot *slot)
@@ -5763,6 +5820,12 @@ ExecEvalSysVar(ExprState *state, ExprEvalStep *op, ExprContext *econtext,
 	{
 		*op->resvalue = (Datum) 0;
 		*op->resnull = true;
+		return;
+	}
+
+	if (op->d.var.attnum == RowIdAttributeNumber)
+	{
+		*op->resvalue = ExecGetRowId(state, slot, op->resnull);
 		return;
 	}
 

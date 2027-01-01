@@ -1459,6 +1459,14 @@
   assign_hook => 'assign_compatible_mode',
 },
 
+{ name => 'ivorysql.create_rowid_index', type => 'bool', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
+  short_desc => 'Creates the index on ROWID together with a table WITH ROWID.',
+  long_desc => 'If this is off, create the index after loading the data, with ALTER TABLE ... SET WITH ROWID.',
+  flags => 'GUC_NOT_IN_SAMPLE',
+  variable => 'create_rowid_index',
+  boot_val => 'true',
+},
+
 { name => 'ivorysql.database_mode', type => 'enum', context => 'PGC_INTERNAL', group => 'PRESET_OPTIONS',
   short_desc => 'Set database mode',
   flags => 'GUC_NOT_IN_SAMPLE | GUC_DISALLOW_IN_FILE',
@@ -1477,11 +1485,11 @@
   max => '15',
 },
 
-{ name => 'ivorysql.default_with_rowids', type => 'bool', context => 'PGC_USERSET', group => 'DEVELOPER_OPTIONS',
-  short_desc => 'Automatically add rowid column when creating new tables.',
-  flags => 'GUC_NO_SHOW_ALL | GUC_NOT_IN_SAMPLE',
+{ name => 'ivorysql.default_with_rowids', type => 'bool', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
+  short_desc => 'Gives new tables of Oracle mode a stored number for each row, so that ROWIDs do not change.',
+  flags => 'GUC_NOT_IN_SAMPLE',
   variable => 'default_with_rowids',
-  boot_val => 'false',
+  boot_val => 'true',
 },
 
 { name => 'ivorysql.enable_case_switch', type => 'bool', context => 'PGC_USERSET', group => 'CLIENT_CONN_STATEMENT',

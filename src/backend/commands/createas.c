@@ -381,7 +381,8 @@ GetIntoRelEFlags(IntoClause *intoClause)
 	int			flags = 0;
 
 	if (interpretRowidOption(intoClause->options,
-					 (intoClause->viewQuery == NULL)))
+							 (intoClause->viewQuery == NULL),
+							 intoClause->rel->relpersistence))
 		flags = EXEC_FLAG_WITH_ROWID;
 	else
 		flags = EXEC_FLAG_WITHOUT_ROWID;

@@ -208,6 +208,7 @@ extern Oid	getExtensionType(Oid extensionOid, const char *typname);
 extern bool sequenceIsOwned(Oid seqId, char deptype, Oid *tableId, int32 *colId);
 extern List *getOwnedSequences(Oid relid);
 extern Oid	getRowIdSequence(Oid relid);
+extern Oid	getRowIdIndex(Oid relid);
 extern Oid	getIdentitySequence(Relation rel, AttrNumber attnum, bool missing_ok);
 
 extern Oid	get_index_constraint(Oid indexId);

@@ -178,3 +178,21 @@ BEGIN
 	END IF;
 END
 $raw_hex$ LANGUAGE plpgsql;
+
+/* ROWID and UROWID are converted to and from strings, as in Oracle */
+
+CREATE CAST (sys.rowid AS sys.oravarcharchar) WITH INOUT AS IMPLICIT;
+CREATE CAST (sys.rowid AS sys.oravarcharbyte) WITH INOUT AS IMPLICIT;
+CREATE CAST (sys.urowid AS sys.oravarcharchar) WITH INOUT AS IMPLICIT;
+CREATE CAST (sys.urowid AS sys.oravarcharbyte) WITH INOUT AS IMPLICIT;
+
+CREATE CAST (sys.oravarcharchar AS sys.rowid) WITH INOUT AS ASSIGNMENT;
+CREATE CAST (sys.oravarcharbyte AS sys.rowid) WITH INOUT AS ASSIGNMENT;
+CREATE CAST (sys.oracharchar AS sys.rowid) WITH INOUT AS ASSIGNMENT;
+CREATE CAST (sys.oracharbyte AS sys.rowid) WITH INOUT AS ASSIGNMENT;
+CREATE CAST (pg_catalog.text AS sys.rowid) WITH INOUT AS ASSIGNMENT;
+CREATE CAST (sys.oravarcharchar AS sys.urowid) WITH INOUT AS ASSIGNMENT;
+CREATE CAST (sys.oravarcharbyte AS sys.urowid) WITH INOUT AS ASSIGNMENT;
+CREATE CAST (sys.oracharchar AS sys.urowid) WITH INOUT AS ASSIGNMENT;
+CREATE CAST (sys.oracharbyte AS sys.urowid) WITH INOUT AS ASSIGNMENT;
+CREATE CAST (pg_catalog.text AS sys.urowid) WITH INOUT AS ASSIGNMENT;

@@ -65,6 +65,28 @@ suppress_redundant_updates_trigger(PG_FUNCTION_ARGS)
 	newheader = newtuple->t_data;
 	oldheader = oldtuple->t_data;
 
+	/*
+	 * The new version of a row WITH ROWID has no row number yet, or not even
+	 * space for it.  So leave out the header, except the bitmap of NULLs.
+	 */
+	if ((oldheader->t_infomask & HEAP_HASROWID) != 0)
+	{
+		int			natts = HeapTupleHeaderGetNatts(newheader);
+		int			mask = ~(HEAP_XACT_MASK | HEAP_HASROWID);
+
+		if (newtuple->t_len - newheader->t_hoff == oldtuple->t_len - oldheader->t_hoff &&
+			natts == HeapTupleHeaderGetNatts(oldheader) &&
+			(newheader->t_infomask & mask) == (oldheader->t_infomask & mask) &&
+			((newheader->t_infomask & HEAP_HASNULL) == 0 ||
+			 memcmp(newheader->t_bits, oldheader->t_bits, BITMAPLEN(natts)) == 0) &&
+			memcmp((char *) newheader + newheader->t_hoff,
+				   (char *) oldheader + oldheader->t_hoff,
+				   newtuple->t_len - newheader->t_hoff) == 0)
+			rettuple = NULL;
+
+		return PointerGetDatum(rettuple);
+	}
+
 	/* if the tuple payload is the same ... */
 	if (newtuple->t_len == oldtuple->t_len &&
 		newheader->t_hoff == oldheader->t_hoff &&
