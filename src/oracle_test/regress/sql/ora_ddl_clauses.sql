@@ -232,11 +232,9 @@ CREATE OR REPLACE EDITIONABLE VIEW ddl_s.v (id) AS SELECT id FROM ddl_s.t;
 CREATE NONEDITIONABLE VIEW ddl_s.v2 AS SELECT d FROM ddl_s.t;
 SELECT attname::text, format_type(atttypid, atttypmod), attnotnull FROM pg_attribute
   WHERE attrelid = 'ddl_s.t'::regclass AND attnum > 0 ORDER BY attnum;
-SET client_min_messages = error;	-- GLOBAL is reported as deprecated
 CREATE GLOBAL TEMPORARY TABLE ddl_tmp (id NUMBER) DEFAULT COLLATION "USING_NLS_COMP" ON COMMIT DELETE ROWS;
 CREATE GLOBAL TEMPORARY TABLE ddl_tmp2 (id NUMBER) ON COMMIT PRESERVE ROWS NOCACHE;
 CREATE GLOBAL TEMPORARY TABLE ddl_tmp3 ON COMMIT DELETE ROWS AS SELECT 1 AS a FROM dual;
-RESET client_min_messages;
 INSERT INTO ddl_tmp VALUES (1);
 INSERT INTO ddl_tmp2 VALUES (1);
 SELECT (SELECT count(*) FROM ddl_tmp) AS a, (SELECT count(*) FROM ddl_tmp2) AS b, (SELECT count(*) FROM ddl_tmp3) AS c;
@@ -261,6 +259,7 @@ DROP MATERIALIZED VIEW ddl_mv1;
 DROP MATERIALIZED VIEW ddl_mv2;
 DROP VIEW ddl_s.v;
 DROP VIEW ddl_s.v2;
+TRUNCATE TABLE ddl_tmp2;	-- it is in use as long as it has rows
 DROP TABLE ddl_s.t, ddl_s.ident, ddl_hash, ddl_tmp, ddl_tmp2, ddl_tmp3;
 DROP SCHEMA ddl_s;
 

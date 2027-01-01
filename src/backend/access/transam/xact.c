@@ -33,6 +33,7 @@
 #include "access/xlogrecovery.h"
 #include "access/xlogutils.h"
 #include "access/xlogwait.h"
+#include "catalog/global_temp.h"
 #include "catalog/index.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_enum.h"
@@ -2535,6 +2536,7 @@ CommitTransaction(void)
 	 * cursors, to avoid dangling-reference problems)
 	 */
 	PreCommit_on_commit_actions();
+	PreCommit_GlobalTemp();
 
 	/*
 	 * Synchronize files that are created and not WAL-logged during this
@@ -2697,6 +2699,7 @@ CommitTransaction(void)
 	AtEOXact_SPI(true);
 	AtEOXact_Enum();
 	AtEOXact_on_commit_actions(true);
+	AtEOXact_GlobalTemp(true);
 	AtEOXact_Namespace(true, is_parallel_worker);
 	if (!InAutonomousTransaction())
 		AtEOXact_SMgr();
@@ -2807,6 +2810,7 @@ PrepareTransaction(void)
 	 * cursors, to avoid dangling-reference problems)
 	 */
 	PreCommit_on_commit_actions();
+	PreCommit_GlobalTemp();
 
 	/*
 	 * Synchronize files that are created and not WAL-logged during this
@@ -2998,6 +3002,7 @@ PrepareTransaction(void)
 	AtEOXact_SPI(true);
 	AtEOXact_Enum();
 	AtEOXact_on_commit_actions(true);
+	AtEOXact_GlobalTemp(true);
 	AtEOXact_Namespace(true, false);
 	AtEOXact_SMgr();
 	AtEOXact_Files(true);
@@ -3230,6 +3235,7 @@ AbortTransaction(void)
 		AtEOXact_SPI(false);
 		AtEOXact_Enum();
 		AtEOXact_on_commit_actions(false);
+		AtEOXact_GlobalTemp(false);
 		AtEOXact_Namespace(false, is_parallel_worker);
 		if (!InAutonomousTransaction())
 			AtEOXact_SMgr();
@@ -5542,6 +5548,8 @@ CommitSubTransaction(void)
 	AtEOSubXact_SPI(true, s->subTransactionId);
 	AtEOSubXact_on_commit_actions(true, s->subTransactionId,
 								  s->parent->subTransactionId);
+	AtEOSubXact_GlobalTemp(true, s->subTransactionId,
+						   s->parent->subTransactionId);
 	AtEOSubXact_Namespace(true, s->subTransactionId,
 						  s->parent->subTransactionId);
 	AtEOSubXact_Files(true, s->subTransactionId,
@@ -5830,6 +5838,7 @@ keep_subxact_work(TransactionState base)
 		AtSubCommit_smgr();
 		ResourceOwnerReassignLocks(s->curTransactionOwner);
 		AtEOSubXact_on_commit_actions(true, mySubid, parentSubid);
+		AtEOSubXact_GlobalTemp(true, mySubid, parentSubid);
 		AtEOSubXact_Namespace(true, mySubid, parentSubid);
 		AtEOSubXact_PgStat(true, s->nestingLevel);
 	}
@@ -5955,6 +5964,7 @@ UndoSubTransactionWork(int level)
 		AtEOSubXact_Inval(false);
 		AtSubAbort_smgr();
 		AtEOSubXact_on_commit_actions(false, mySubid, parentSubid);
+		AtEOSubXact_GlobalTemp(false, mySubid, parentSubid);
 		AtEOSubXact_Namespace(false, mySubid, parentSubid);
 		AtEOSubXact_PgStat(false, s->nestingLevel);
 	}
@@ -6625,6 +6635,8 @@ AbortSubTransaction(void)
 		AtEOSubXact_SPI(false, s->subTransactionId);
 		AtEOSubXact_on_commit_actions(false, s->subTransactionId,
 									  s->parent->subTransactionId);
+		AtEOSubXact_GlobalTemp(false, s->subTransactionId,
+							   s->parent->subTransactionId);
 		AtEOSubXact_Namespace(false, s->subTransactionId,
 							  s->parent->subTransactionId);
 		AtEOSubXact_Files(false, s->subTransactionId,

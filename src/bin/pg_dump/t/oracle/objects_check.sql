@@ -260,3 +260,15 @@ SELECT tableoid::regclass, * FROM iv_num WHERE b > 5 ORDER BY b;
 SELECT tableoid::regclass, * FROM iv_date WHERE a BETWEEN DATE '2024-06-01' AND DATE '2024-12-31' ORDER BY a;
 SELECT tableoid::regclass, * FROM iv_time ORDER BY a;
 ROLLBACK;
+
+-- Global temporary tables
+SELECT c.relname, c.relkind, c.relpersistence, c.reloptions FROM pg_class c WHERE c.relname LIKE 'gt\_%' ESCAPE '\' ORDER BY c.relname COLLATE "C";
+SELECT count(*) FROM gt_keep;
+INSERT INTO gt_keep VALUES (1, 'one');
+INSERT INTO gt_keep VALUES (-1, 'two');
+START TRANSACTION;
+INSERT INTO gt_del (c) VALUES (rpad('c', 9000, 'd'));
+SELECT id > 0 AS has_id, v, length(c) FROM gt_del;
+COMMIT;
+SELECT count(*) FROM gt_del;
+SELECT gt_pkg.first() FROM dual;
