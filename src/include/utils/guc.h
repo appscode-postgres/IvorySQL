@@ -356,6 +356,8 @@ extern PGDLLIMPORT bool create_rowid_index;
 #define EXPRESSION_NAMES_POSTGRES	1
 extern PGDLLIMPORT int expression_names;
 
+/* ivorysql.exact_view_definitions, for pg_dump, see DefineView() */
+extern PGDLLIMPORT bool exact_view_definitions;
 extern PGDLLIMPORT int rowid_seq_cache;
 
 extern PGDLLIMPORT bool	allow_out_parameter_const;

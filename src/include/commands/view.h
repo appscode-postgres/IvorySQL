@@ -17,6 +17,8 @@
 #include "catalog/objectaddress.h"
 #include "nodes/parsenodes.h"
 
+extern bool no_view_compilation;
+
 extern ObjectAddress DefineView(ViewStmt *stmt, const char *queryString,
 								int stmt_location, int stmt_len);
 
@@ -27,6 +29,8 @@ extern void DeleteForceView(Oid forceviewid);
 extern bool rel_is_force_view(Oid relid);
 extern char *get_force_view_def(Oid viewoid);
 extern bool compile_force_view(Oid viewoid);
+extern void compile_view_for_use(Oid viewoid, Oid userid);
+extern void compile_view_for_type(Oid relid);
 extern bool make_view_invalid(Oid viewid);
 extern bool invalidate_view_of_rule(Oid ruleid);
 extern void invalidate_views_of_routine(Oid classid, Oid objid);

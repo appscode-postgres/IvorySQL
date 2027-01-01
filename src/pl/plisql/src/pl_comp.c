@@ -51,6 +51,7 @@
 #include "utils/typcache.h"
 #include "commands/ora_trigger.h"
 #include "commands/proclang.h"
+#include "commands/view.h"
 #include "catalog/pg_package.h"
 #include "access/table.h"
 #include "catalog/indexing.h"
@@ -2984,6 +2985,8 @@ plisql_parse_cwordtype(List *idents)
 	classOid = RangeVarGetRelidExtended(relvar, NoLock, RVR_FOLLOW_SYNONYM,
 										NULL, NULL);
 
+	compile_view_for_type(classOid);
+
 	/*
 	 * Fetch the named table field and its type
 	 */
@@ -3141,6 +3144,8 @@ plisql_parse_wordrowtype(char *ident)
 				 errmsg("relation \"%s\" does not exist", ident),
 				 routine_schema_hint(ident, OBJECT_TABLE)));
 
+	compile_view_for_type(classOid);
+
 	/* Some relkinds lack type OIDs */
 	typOid = get_rel_type_id(classOid);
 	if (!OidIsValid(typOid))
@@ -3219,6 +3224,8 @@ plisql_parse_cwordrowtype(List *idents)
 	relvar = makeRangeVarFromNameList(idents);
 	classOid = RangeVarGetRelidExtended(relvar, NoLock, RVR_FOLLOW_SYNONYM,
 										NULL, NULL);
+
+	compile_view_for_type(classOid);
 
 	/* Some relkinds lack type OIDs */
 	typOid = get_rel_type_id(classOid);

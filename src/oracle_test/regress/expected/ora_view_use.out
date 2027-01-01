@@ -1,0 +1,378 @@
+--
+-- An invalid view is compiled when it is used, by anybody who may use it
+--
+CREATE USER regress_view_owner;
+CREATE USER regress_view_owner2;
+CREATE USER regress_view_user;
+CREATE USER regress_view_column;
+CREATE USER regress_view_none;
+CREATE SCHEMA view_use AUTHORIZATION regress_view_owner;
+CREATE SCHEMA view_use2 AUTHORIZATION regress_view_owner2;
+CREATE SCHEMA view_user AUTHORIZATION regress_view_user;
+GRANT USAGE ON SCHEMA view_use, view_use2 TO PUBLIC;
+GRANT CREATE ON SCHEMA view_use TO regress_view_owner2;
+CREATE VIEW public.invalid_views AS SELECT relname FROM pg_force_view JOIN pg_class c ON c.oid = fvoid
+	WHERE relnamespace IN ('view_use'::regnamespace, 'view_use2'::regnamespace);
+GRANT SELECT ON public.invalid_views TO PUBLIC;
+SET ROLE regress_view_owner;
+SET search_path = view_use, public;
+CREATE TABLE base (a int, "Mixed Case" int, d date);
+INSERT INTO base VALUES (1, 7, DATE '2026-03-05');
+CREATE VIEW v1 AS SELECT a, "Mixed Case", d, 1.5 AS n, DATE '2026-01-02' AS d2,
+	TIMESTAMP '2026-01-02 03:04:05.678' AS ts, INTERVAL '1' DAY AS i, E'a\\b' AS s FROM base
+	WHERE d > TO_DATE('2025-12-31', 'YYYY-MM-DD') AND d <> DATE '2026-02-01';
+CREATE VIEW v2 AS SELECT a, "Mixed Case" FROM v1;
+CREATE FUNCTION f_type RETURN v2."Mixed Case"%TYPE IS
+BEGIN
+	RETURN 3;
+END;
+/
+NOTICE:  type reference v2.Mixed Case%TYPE converted to integer
+CREATE FUNCTION f_row RETURN int IS r v2%ROWTYPE;
+BEGIN
+	SELECT * INTO r FROM v2;
+	RETURN r.a;
+END;
+/
+GRANT SELECT ON v1, v2 TO regress_view_owner2;
+GRANT SELECT, UPDATE ON v1 TO regress_view_user;
+GRANT SELECT (a) ON v2 TO regress_view_column;
+RESET ROLE;
+SET ROLE regress_view_owner2;
+SET search_path = view_use2;
+CREATE VIEW w1 AS SELECT * FROM view_use.v2;
+GRANT SELECT ON w1 TO regress_view_user;
+-- Another user, with other objects in his search_path, and other settings
+RESET ROLE;
+ALTER TABLE view_use.base ALTER COLUMN "Mixed Case" TYPE varchar2(10);
+SELECT * FROM public.invalid_views ORDER BY 1;
+ relname 
+---------
+ v1
+ v2
+ w1
+(3 rows)
+
+SET ROLE regress_view_none;
+SELECT * FROM view_use.v1;
+ERROR:  permission denied for view v1
+SELECT a FROM view_use.v2;
+ERROR:  permission denied for view v2
+SET ROLE regress_view_column;
+SELECT * FROM view_use.v2;
+ERROR:  permission denied for view v2
+SELECT * FROM public.invalid_views ORDER BY 1;
+ relname 
+---------
+ v1
+ v2
+ w1
+(3 rows)
+
+SET ROLE regress_view_user;
+CREATE TABLE view_user.base (a int, "Mixed Case" int, d date);
+INSERT INTO view_user.base VALUES (99, 99, DATE '2026-03-05');
+CREATE VIEW view_user.v1 AS SELECT * FROM view_user.base;
+CREATE VIEW view_user.v2 AS SELECT * FROM view_user.base;
+CREATE FUNCTION view_user.to_date(text, text) RETURNS date LANGUAGE sql AS 'SELECT NULL::date';
+/
+SET search_path = view_user, pg_catalog, sys, public;
+ALTER SESSION SET nls_date_format = 'DD.MM.YY';
+ALTER SESSION SET nls_numeric_characters = ',.';
+ALTER SESSION SET nls_date_language = GERMAN;
+ALTER SESSION SET nls_timestamp_format = 'DD HH24';
+SET extra_float_digits = -5;
+SET ivorysql.identifier_case_switch = interchange;
+SELECT * FROM view_use2.w1;
+ a | Mixed Case 
+---+------------
+ 1 | 7
+(1 row)
+
+SELECT * FROM public.invalid_views ORDER BY 1;
+ relname 
+---------
+(0 rows)
+
+SET ivorysql.identifier_case_switch = normal;
+RESET extra_float_digits;
+ALTER SESSION SET nls_territory = AMERICA;
+ALTER SESSION SET nls_date_language = AMERICAN;
+ALTER SESSION SET nls_date_format = 'YYYY-MM-DD HH24:MI:SS';
+ALTER SESSION SET nls_timestamp_format = 'YYYY-MM-DD HH24:MI:SS.FF6';
+SELECT * FROM view_use.v1;
+ a | Mixed Case |          d          |  n  |         d2          |             ts             |      i       |  s  
+---+------------+---------------------+-----+---------------------+----------------------------+--------------+-----
+ 1 | 7          | 2026-03-05 00:00:00 | 1.5 | 2026-01-02 00:00:00 | 2026-01-02 03:04:05.678000 | +01 00:00:00 | a\b
+(1 row)
+
+SELECT pg_get_viewdef('view_use.v1');
+                                               pg_get_viewdef                                                
+-------------------------------------------------------------------------------------------------------------
+  SELECT a,                                                                                                 +
+     "Mixed Case",                                                                                          +
+     d,                                                                                                     +
+     1.5 AS n,                                                                                              +
+     '2026-01-02 00:00:00'::date AS d2,                                                                     +
+     '2026-01-02 03:04:05.678000'::timestamp(6) AS ts,                                                      +
+     '+01 00:00:00'::interval day(2) to second(0) AS i,                                                     +
+     'a\b'::text AS s                                                                                       +
+    FROM view_use.base                                                                                      +
+   WHERE ((d > sys.to_date('2025-12-31'::text, 'YYYY-MM-DD'::text)) AND (d <> '2026-02-01 00:00:00'::date));
+(1 row)
+
+-- the right to use the view doesn't give others
+SELECT * FROM view_use.base;
+ERROR:  permission denied for table base
+SELECT * FROM view_use.v2;
+ERROR:  permission denied for view v2
+ALTER VIEW view_use.v1 COMPILE;
+ERROR:  must be owner of view v1
+SELECT CURRENT_USER, current_setting('search_path');
+   current_user    |          current_setting           
+-------------------+------------------------------------
+ regress_view_user | view_user, pg_catalog, sys, public
+(1 row)
+
+RESET ROLE;
+-- a privilege on a column, UPDATE, functions
+ALTER TABLE view_use.base ALTER COLUMN "Mixed Case" TYPE int USING 5;
+SET ROLE regress_view_column;
+SELECT a FROM view_use.v2;
+ a 
+---
+ 1
+(1 row)
+
+SET ROLE regress_view_owner;
+SELECT view_use.f_type(), view_use.f_row();
+ f_type | f_row 
+--------+-------
+      3 |     1
+(1 row)
+
+RESET ROLE;
+ALTER TABLE view_use.base ALTER COLUMN "Mixed Case" TYPE varchar2(10);
+SET ROLE regress_view_user;
+UPDATE view_use.v1 SET "Mixed Case" = 'new' WHERE a = 1;
+RESET ROLE;
+ALTER TABLE view_use.base ALTER COLUMN "Mixed Case" TYPE int USING 6;
+SET ROLE regress_view_user;
+SELECT view_use.f_type();
+ERROR:  package, relation or view does not exist
+LINE 1: SELECT view_use.f_type();
+               ^
+SET ROLE regress_view_owner;
+SELECT view_use.f_type(), pg_typeof(view_use.f_type());
+ f_type | pg_typeof 
+--------+-----------
+      3 | integer
+(1 row)
+
+SELECT * FROM public.invalid_views;
+ relname 
+---------
+ w1
+(1 row)
+
+-- stored queries: a materialized view, a rule and a policy
+SET search_path = view_use, public;
+CREATE TABLE base2 (a int, b int);
+INSERT INTO base2 VALUES (1, 1), (2, 2);
+CREATE VIEW s1 AS SELECT * FROM base2;
+CREATE VIEW s2 AS SELECT a FROM s1;
+CREATE MATERIALIZED VIEW m AS SELECT a FROM s2;
+CREATE TABLE log (x int);
+CREATE RULE log_ins AS ON INSERT TO log DO ALSO UPDATE base2 SET b = b + 1 WHERE a IN (SELECT a FROM s2);
+CREATE TABLE secured (x int);
+INSERT INTO secured VALUES (1), (3);
+CREATE POLICY p ON secured USING (EXISTS (SELECT 1 FROM s2 WHERE a = x));
+ALTER TABLE secured ENABLE ROW LEVEL SECURITY;
+GRANT SELECT ON secured TO regress_view_user, regress_view_column;
+GRANT SELECT (a) ON s2 TO regress_view_column;
+CREATE OR REPLACE FORCE VIEW s1 AS SELECT * FROM base3;
+WARNING:  View created with compilation errors
+REFRESH MATERIALIZED VIEW m;
+ERROR:  ORA-04063: view "view_use.s2" has errors
+CREATE TABLE base3 (a int, b int);
+INSERT INTO base3 VALUES (1, 1), (3, 3);
+REFRESH MATERIALIZED VIEW m;
+SELECT * FROM m ORDER BY a;
+ a 
+---
+ 1
+ 3
+(2 rows)
+
+SELECT * FROM public.invalid_views ORDER BY 1;
+ relname 
+---------
+ w1
+(1 row)
+
+CREATE OR REPLACE FORCE VIEW s1 AS SELECT * FROM base4;
+WARNING:  View created with compilation errors
+CREATE TABLE base4 (a int, b int);
+INSERT INTO base4 VALUES (1, 1);
+INSERT INTO log VALUES (1);
+SELECT * FROM base2 ORDER BY a;
+ a | b 
+---+---
+ 1 | 2
+ 2 | 2
+(2 rows)
+
+SELECT * FROM public.invalid_views ORDER BY 1;
+ relname 
+---------
+ w1
+(1 row)
+
+CREATE OR REPLACE FORCE VIEW s1 AS SELECT * FROM base5;
+WARNING:  View created with compilation errors
+CREATE TABLE base5 (a int, b int);
+INSERT INTO base5 VALUES (3, 1);
+SET ROLE regress_view_user;
+SELECT * FROM secured;
+ERROR:  permission denied for view s2
+SELECT * FROM public.invalid_views ORDER BY 1;
+ relname 
+---------
+ s1
+ s2
+ w1
+(3 rows)
+
+SET ROLE regress_view_column;
+SELECT * FROM secured;
+ x 
+---
+ 3
+(1 row)
+
+SELECT * FROM public.invalid_views ORDER BY 1;
+ relname 
+---------
+ w1
+(1 row)
+
+-- errors: only the owner gets to know them
+SET ROLE regress_view_owner;
+SET search_path = view_use;
+CREATE TABLE base6 (a int);
+CREATE FORCE VIEW bad AS SELECT nix FROM base;
+WARNING:  View created with compilation errors
+CREATE FORCE VIEW bad_cycle1 AS SELECT * FROM bad_cycle2;
+WARNING:  View created with compilation errors
+CREATE FORCE VIEW bad_cycle2 AS SELECT * FROM bad_cycle1;
+WARNING:  View created with compilation errors
+CREATE VIEW bad_type AS SELECT a FROM base6;
+CREATE RULE bad_rule AS ON UPDATE TO bad_type DO INSTEAD INSERT INTO log VALUES (NEW.a);
+GRANT SELECT ON bad, bad_cycle1, bad_type TO regress_view_user;
+ALTER TABLE base6 ALTER COLUMN a TYPE varchar2(10);
+SET ROLE regress_view_user;
+SELECT * FROM view_use.bad;
+ERROR:  ORA-04063: view "view_use.bad" has errors
+SELECT * FROM view_use.bad_cycle1;
+ERROR:  ORA-04063: view "view_use.bad_cycle1" has errors
+SELECT * FROM view_use.bad_type;
+ERROR:  ORA-04063: view "view_use.bad_type" has errors
+SET ROLE regress_view_owner;
+SELECT * FROM bad;
+ERROR:  ORA-04063: view "view_use.bad" has errors
+ALTER VIEW bad COMPILE;
+WARNING:  View altered with compilation errors
+SELECT * FROM bad_type;
+ERROR:  cannot change the columns of view "bad_type" because other objects depend on them
+DETAIL:  rule bad_rule on view bad_type depends on column "a", which has another type or name now.
+HINT:  Drop the object, and create it again after the view has been compiled.
+-- the transaction goes on
+CREATE PROCEDURE handled IS n int;
+BEGIN
+	INSERT INTO log VALUES (2);
+	EXECUTE IMMEDIATE 'SELECT count(*) FROM bad' INTO n;
+EXCEPTION WHEN OTHERS THEN
+	RAISE INFO '%', SQLERRM;
+END;
+/
+CALL handled();
+INFO:  ORA-04063: view "view_use.bad" has errors
+-- a view that is created with FORCE, by the owner of another schema
+SET ROLE regress_view_owner2;
+SET search_path = view_use2;
+SET ivorysql.identifier_case_switch = interchange;
+CREATE FORCE VIEW "own" AS SELECT "q", "Q", "Mixed" FROM "t 1";
+WARNING:  View created with compilation errors
+SET ivorysql.identifier_case_switch = normal;
+CREATE FORCE VIEW "Own2" AS SELECT "q", "Q", "Mixed" FROM "t 1";
+WARNING:  View created with compilation errors
+CREATE FORCE VIEW view_use.own3 AS SELECT count(*) AS n FROM only_there;
+WARNING:  View created with compilation errors
+GRANT SELECT ON "OWN", "Own2", view_use.own3 TO regress_view_user;
+SET ROLE regress_view_user;
+SET search_path = view_user;
+CREATE TABLE "t 1" ("q" int, "Q" int, "Mixed" int);
+CREATE TABLE only_there (a int);
+SELECT * FROM view_use2."Own2";
+ERROR:  ORA-04063: view "view_use2.Own2" has errors
+RESET ROLE;
+CREATE TABLE view_use2."t 1" ("q" int, "Q" int, "Mixed" int);
+CREATE TABLE view_use2."T 1" ("q" int, "Q" int, "Mixed" int);
+ALTER TABLE view_use2."t 1" OWNER TO regress_view_owner2;
+ALTER TABLE view_use2."T 1" OWNER TO regress_view_owner2;
+SET ROLE regress_view_user;
+SELECT * FROM view_use2."Own2";
+ q | Q | Mixed 
+---+---+-------
+(0 rows)
+
+SET ivorysql.identifier_case_switch = interchange;
+SELECT * FROM view_use2."own";
+ Q | q | Mixed 
+---+---+-------
+(0 rows)
+
+SET ivorysql.identifier_case_switch = normal;
+SELECT pg_get_viewdef('view_use2."Own2"');
+      pg_get_viewdef      
+--------------------------
+  SELECT q,              +
+     "Q",                +
+     "Mixed"             +
+    FROM view_use2."t 1";
+(1 row)
+
+SELECT pg_get_viewdef('view_use2."OWN"');
+      pg_get_viewdef      
+--------------------------
+  SELECT "Q",            +
+     q,                  +
+     "Mixed"             +
+    FROM view_use2."T 1";
+(1 row)
+
+-- names are looked up in the schema of the view, not in that of the user
+SELECT * FROM view_use.own3;
+ERROR:  ORA-04063: view "view_use.own3" has errors
+-- temporary objects of the user don't count
+CREATE TEMPORARY TABLE only_there (a int);
+SELECT * FROM view_use.own3;
+ERROR:  ORA-04063: view "view_use.own3" has errors
+RESET ROLE;
+CREATE TABLE view_use.only_there (a int);
+GRANT SELECT ON view_use.only_there TO regress_view_owner2;
+SET ROLE regress_view_user;
+SELECT * FROM view_use.own3;
+ n 
+---
+ 0
+(1 row)
+
+RESET ROLE;
+\set VERBOSITY terse
+SET client_min_messages = warning;
+RESET search_path;
+DROP VIEW public.invalid_views;
+DROP TABLE pg_temp.only_there;
+DROP SCHEMA view_use, view_use2, view_user CASCADE;
+DROP USER regress_view_owner, regress_view_owner2, regress_view_user, regress_view_column, regress_view_none;

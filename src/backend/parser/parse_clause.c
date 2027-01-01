@@ -226,14 +226,17 @@ setTargetTable(ParseState *pstate, RangeVar *relation,
 	pstate->p_target_relation = parserOpenTable(pstate, relation,
 												RowExclusiveLock);
 
-	if(rel_is_force_view(RelationGetRelid(pstate->p_target_relation)))
+	if (rel_is_force_view(RelationGetRelid(pstate->p_target_relation)))
 	{
+		Oid			viewoid = RelationGetRelid(pstate->p_target_relation);
+
 		/* The stored text can only be read by the Oracle parser */
 		if (compatible_db != ORA_PARSER)
 			report_invalid_view(pstate->p_target_relation);
 
-		relation_close(pstate->p_target_relation, RowExclusiveLock);
-		compile_force_view(RelationGetRelid(pstate->p_target_relation));
+		table_close(pstate->p_target_relation, RowExclusiveLock);
+		pstate->p_target_relation = NULL;
+		compile_view_for_use(viewoid, GetUserId());
 		pstate->p_target_relation = parserOpenTable(pstate, relation,
 													RowExclusiveLock);
 	}

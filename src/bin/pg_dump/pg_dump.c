@@ -18755,6 +18755,7 @@ appendForceViewStmt(Archive *fout, PQExpBuffer q, const TableInfo *tbinfo)
 		"    saved_path text := pg_catalog.current_setting('search_path');\n"
 		"    saved_case text := pg_catalog.current_setting('ivorysql.identifier_case_switch');\n"
 		"    saved_mode text := pg_catalog.current_setting('ivorysql.compatible_mode');\n"
+		"    saved_empty text := pg_catalog.current_setting('ivorysql.enable_emptystring_to_NULL');\n"
 		"BEGIN\n"
 		"    PERFORM pg_catalog.set_config('ivorysql.compatible_mode', 'oracle', true);\n"
 		"    PERFORM pg_catalog.set_config('search_path', pg_catalog.concat(");
@@ -18763,7 +18764,15 @@ appendForceViewStmt(Archive *fout, PQExpBuffer q, const TableInfo *tbinfo)
 		", CASE WHEN pg_catalog.length(saved_path) > 0 THEN ', ' || saved_path END), true);\n"
 		"    PERFORM pg_catalog.set_config('ivorysql.identifier_case_switch', ");
 	appendStringLiteralAH(body, ident_case, fout);
-	appendPQExpBufferStr(body, ", true);\n    EXECUTE ");
+	appendPQExpBufferStr(body, ", true);\n");
+	if (tbinfo->forceview_case == 'u')
+		appendPQExpBufferStr(body,
+							 "    PERFORM pg_catalog.set_config('ivorysql.exact_view_definitions', 'on', true);\n");
+	else
+		appendPQExpBufferStr(body,
+							 "    PERFORM pg_catalog.set_config(name, reset_val, true) FROM pg_catalog.pg_settings "
+							 "WHERE name = 'ivorysql.enable_emptystring_to_NULL';\n");
+	appendPQExpBufferStr(body, "    EXECUTE ");
 	source = PQgetvalue(res, 0, 0);	/* with the present name of the view, if the server knows it */
 	header_len = tbinfo->forceview_case == 'u' ? forceViewHeaderLength(source) : 0;
 	if (header_len > 0 &&
@@ -18795,6 +18804,8 @@ appendForceViewStmt(Archive *fout, PQExpBuffer q, const TableInfo *tbinfo)
 	else
 		appendStringLiteralAH(body, source, fout);
 	appendPQExpBufferStr(body, ";\n"
+		"    PERFORM pg_catalog.set_config('ivorysql.exact_view_definitions', 'off', true);\n"
+		"    PERFORM pg_catalog.set_config('ivorysql.enable_emptystring_to_NULL', saved_empty, true);\n"
 		"    PERFORM pg_catalog.set_config('ivorysql.identifier_case_switch', saved_case, true);\n"
 		"    PERFORM pg_catalog.set_config('search_path', saved_path, true);\n"
 		"    PERFORM pg_catalog.set_config('ivorysql.compatible_mode', saved_mode, true);\n"

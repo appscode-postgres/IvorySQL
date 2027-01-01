@@ -2143,6 +2143,26 @@ ALTER TABLE <replaceable>table</replaceable> MODIFY { CONSTRAINT <replaceable>na
   </para>
 
   <para>
+   Everybody who has a privilege on the view, or on one of its columns, can use
+   it, and so has it compiled.  That happens with the rights of the owner of the
+   view and without any influence of the user's session: names without a schema
+   are looked up as in a routine in the schema of the view, not in the user's
+   <varname>search_path</varname>, temporary objects of the user are not found,
+   and settings such as <varname>nls_date_format</varname> have the values of
+   the database.  For the owner, <varname>search_path</varname> and the settings
+   of the session apply, as for <command>CREATE VIEW</command>.  If the view has
+   errors, it can't be used, which is <literal>ORA-04063</literal>.  Only the
+   owner or a superuser can use <command>ALTER VIEW ... COMPILE</command>; there
+   is no privilege <literal>ALTER ANY TABLE</literal>.
+  </para>
+
+  <para>
+   Compiling a view isn't a transaction of its own, as it is in
+   <productname>Oracle</productname>.  Other sessions that use the same view wait
+   until the transaction ends.
+  </para>
+
+  <para>
    A view that is compiled again keeps its owner, its options such as
    <literal>security_invoker</literal>, the clauses <literal>WITH CHECK
    OPTION</literal> and <literal>WITH READ ONLY</literal>, its triggers and
@@ -2184,8 +2204,8 @@ SELECT fvoid::regclass FROM pg_force_view;
     index expression or a materialized view that calls a function with a
     <literal>%TYPE</literal>.  Create the object again.</para></listitem>
    <listitem><para>Functions with a <literal>%TYPE</literal> of an invalid view
-    in their result or parameters can be called when the view has been compiled
-    again.</para></listitem>
+    in their result or parameters can be called by users without a privilege on
+    the view only after the view has been compiled again.</para></listitem>
    <listitem><para>The options of a view can't be changed while it is
     invalid.</para></listitem>
    <listitem><para>In PostgreSQL mode, for example on the PostgreSQL port,
