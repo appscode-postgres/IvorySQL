@@ -18,35 +18,38 @@ my $file = $node->data_dir . '/ora_nls.conf';
 ok(-f $file, 'initdb makes the file');
 my $sample = slurp_file($file);
 
-# The postmaster can still be reading the file, and must not find it empty
+# The postmaster can still be reading the file after the former reload, so it must
+# never see a part of the new one.
 sub write_file
 {
 	my ($content) = @_;
 	open my $fh, '>:raw', "$file.new" or die "could not write $file.new: $!";
 	print $fh $content;
 	close $fh;
-	rename "$file.new", $file or die "could not rename $file.new: $!";
+	rename("$file.new", $file) or die "could not rename $file.new: $!";
 }
 
 # Reload, and wait until the postmaster has read the file.  It writes the first
-# message before it does that, but handles the second signal afterwards.
+# message before it does that, but handles the second signal afterwards.  There
+# must be no error if none is expected.
 sub reload
 {
 	my ($name, $message) = @_;
-	my $offset = -s $node->logfile;
+	my $start = -s $node->logfile;
 	$node->reload;
-	$node->wait_for_log(qr/received SIGHUP, reloading configuration files/, $offset);
+	$node->wait_for_log(qr/received SIGHUP, reloading configuration files/, $start);
 	if (defined $message)
 	{
-		$node->wait_for_log($message, $offset);
+		$node->wait_for_log($message, $start);
+		ok(1, $name);
 	}
 	else
 	{
-		$offset = -s $node->logfile;
+		my $offset = -s $node->logfile;
 		$node->reload;
 		$node->wait_for_log(qr/received SIGHUP, reloading configuration files/, $offset);
+		unlike(slurp_file($node->logfile, $start), qr/error in file/, $name);
 	}
-	ok(1, $name);
 }
 
 sub oracle_session
