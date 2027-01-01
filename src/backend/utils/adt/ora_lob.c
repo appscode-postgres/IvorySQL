@@ -1746,89 +1746,6 @@ begin_change(LobEntry *entry)
 	entry->state.version = ++lob_last_version;
 }
 
-/* Does a column of a query have a LOB of a table, or of a parameter? */
-static bool
-column_has_lob(Query *query, Node *setop, int resno)
-{
-	int			n = 0;
-
-	if (setop == NULL)
-		setop = query->setOperations;
-	if (setop != NULL && IsA(setop, SetOperationStmt))
-		return column_has_lob(query, ((SetOperationStmt *) setop)->larg, resno) ||
-			column_has_lob(query, ((SetOperationStmt *) setop)->rarg, resno);
-	if (setop != NULL)
-		query = rt_fetch(castNode(RangeTblRef, setop)->rtindex, query->rtable)->subquery;
-
-	if (setop != NULL && query->setOperations != NULL)
-		return column_has_lob(query, NULL, resno);
-	foreach_node(TargetEntry, tle, query->targetList)
-	{
-		if (!tle->resjunk && ++n == resno)
-			return OraTypeIsLob(exprType((Node *) tle->expr), NULL) &&
-				(OidIsValid(tle->resorigtbl) || IsA(tle->expr, Param));
-	}
-	return false;
-}
-
-/*
- * For a query whose rows don't come from a row each, tell PL/iSQL which columns
- * are LOBs of tables all the same, so that it doesn't take them for new ones:
- * "SELECT columns, references FROM (query)".
- */
-static void
-add_empty_references(Query *query)
-{
-	List	   *targets = NIL;
-	List	   *refs = NIL;
-	bool		found = false;
-	Query	   *subquery;
-	ParseState *pstate;
-	ParseNamespaceItem *nsitem;
-
-	foreach_node(TargetEntry, tle, query->targetList)
-	{
-		Expr	   *ref;
-		Var		   *var;
-
-		if (tle->resjunk)
-			continue;
-		var = makeVar(1, tle->resno, exprType((Node *) tle->expr),
-					  exprTypmod((Node *) tle->expr), exprCollation((Node *) tle->expr), 0);
-		targets = lappend(targets, makeTargetEntry((Expr *) var, tle->resno, tle->resname, false));
-		if (!OraTypeIsLob(var->vartype, NULL))
-			continue;
-		ref = (Expr *) makeNullConst(ORA_LOB_REFOID, -1, InvalidOid);
-		if (column_has_lob(query, NULL, list_length(targets)))
-		{
-			ref = (Expr *) makeConst(ORA_LOB_REFOID, -1, InvalidOid, sizeof(OraLobRef),
-									 PointerGetDatum(palloc0_object(OraLobRef)), false, false);
-			found = true;
-		}
-		refs = lappend(refs, makeTargetEntry(ref, 0, psprintf("lob_ref_%d", tle->resno), false));
-	}
-	if (!found)
-		return;
-
-	subquery = makeNode(Query);
-	*subquery = *query;
-	pstate = make_parsestate(NULL);
-	nsitem = addRangeTableEntryForSubquery(pstate, subquery, makeAlias("lobs", NIL), false, false);
-
-	memset(query, 0, sizeof(Query));
-	query->type = T_Query;
-	query->commandType = CMD_SELECT;
-	query->querySource = subquery->querySource;
-	query->canSetTag = true;
-	query->rtable = pstate->p_rtable;
-	query->jointree = makeFromExpr(list_make1(makeNode(RangeTblRef)), NULL);
-	linitial_node(RangeTblRef, query->jointree->fromlist)->rtindex = nsitem->p_rtindex;
-	query->targetList = list_concat(targets, refs);
-	for (int i = 0; i < list_length(query->targetList); i++)
-		list_nth_node(TargetEntry, query->targetList, i)->resno = i + 1;
-	free_parsestate(pstate);
-}
-
 /* The reference of a column of a table in the query */
 static Expr *
 make_column_reference(Var *var, RangeTblEntry *rte)
@@ -1873,8 +1790,23 @@ typedef enum
 } LobOrigin;
 
 /*
+ * Is this a function of the server?  They make their results themselves, while
+ * the functions of users can return a LOB that they have read from a table.
+ */
+static bool
+makes_new_lob(FuncExpr *func)
+{
+	Oid			nspid;
+
+	if (!FUNC_EXPR_FROM_PG_PROC(func->function_from))
+		return false;
+	nspid = get_func_namespace(func->funcid);
+	return nspid == PG_CATALOG_NAMESPACE || nspid == PG_SYS_NAMESPACE;
+}
+
+/*
  * Find out where the value of an expression can come from.  This looks into
- * subqueries.
+ * subqueries.  A LOB only counts as new if that is certain.
  */
 static LobOrigin
 lob_origin(Query *query, Node *node)
@@ -1890,7 +1822,10 @@ lob_origin(Query *query, Node *node)
 	if (IsA(node, Param))
 		return LOB_OF_TABLE;
 	if (IsA(node, FuncExpr))
-		return LOB_OF_FUNCTION;
+		return makes_new_lob((FuncExpr *) node) ? LOB_IS_NEW : LOB_OF_FUNCTION;
+	/* an attribute of an object, or an element of an array */
+	if (IsA(node, FieldSelect) || IsA(node, SubscriptingRef))
+		return LOB_OF_TABLE;
 	if (IsA(node, Var))
 	{
 		Var		   *var = (Var *) node;
@@ -1907,7 +1842,12 @@ lob_origin(Query *query, Node *node)
 				return lob_origin(query, list_nth(rte->joinaliasvars, var->varattno - 1));
 			case RTE_FUNCTION:
 				return LOB_OF_FUNCTION;
+			case RTE_GROUP:
+				return lob_origin(query, list_nth(rte->groupexprs, var->varattno - 1));
 			case RTE_VALUES:
+				foreach_node(List, row, rte->values_lists)
+					result = Max(result, lob_origin(query, list_nth(row, var->varattno - 1)));
+				return result;
 			case RTE_TABLEFUNC:
 				return LOB_IS_NEW;
 			case RTE_SUBQUERY:
@@ -1951,6 +1891,29 @@ lob_origin(Query *query, Node *node)
 	return result;
 }
 
+/* The same for a column of a query, also of one with UNION and the like */
+static LobOrigin
+column_origin(Query *query, Node *setop, int resno)
+{
+	TargetEntry *tle;
+
+	check_stack_depth();
+	if (setop != NULL && IsA(setop, SetOperationStmt))
+		return Max(column_origin(query, ((SetOperationStmt *) setop)->larg, resno),
+				   column_origin(query, ((SetOperationStmt *) setop)->rarg, resno));
+	if (setop != NULL)
+	{
+		query = rt_fetch(castNode(RangeTblRef, setop)->rtindex, query->rtable)->subquery;
+		if (query->setOperations != NULL)
+			return column_origin(query, query->setOperations, resno);
+	}
+	tle = get_tle_by_resno(query->targetList, resno);
+	if (tle == NULL)
+		return LOB_OF_TABLE;
+	/* a new one may have been converted to the type of the other branches */
+	return lob_origin(query, (Node *) tle->expr);
+}
+
 /*
  * Can the expression be evaluated a second time, with the same result?
  */
@@ -1963,20 +1926,37 @@ is_repeatable(Node *expr)
 
 /*
  * The reference of a LOB that comes from a table or a variable, but we don't
- * know which one.  A client gets a null instead.
+ * know which one.  All of it is zero, except that PL/iSQL gets "format" and "id"
+ * to find out more.
  */
 static Expr *
 unknown_reference(int how, int format, int id)
 {
-	OraLobRef  *value;
+	OraLobRef  *value = palloc0_object(OraLobRef);
 
-	if (how != ORA_LOB_REFERENCES_PLISQL)
-		return (Expr *) makeNullConst(ORA_LOB_REFOID, -1, InvalidOid);
-	value = palloc0_object(OraLobRef);
-	value->format = format;
-	value->id = id;
+	if (how == ORA_LOB_REFERENCES_PLISQL)
+	{
+		value->format = format;
+		value->id = id;
+	}
 	return (Expr *) makeConst(ORA_LOB_REFOID, -1, InvalidOid, sizeof(OraLobRef),
 							  PointerGetDatum(value), false, false);
+}
+
+/* The same if we only know this about it, or NULL for a new LOB */
+static Expr *
+make_origin_reference(LobOrigin origin, int how)
+{
+	switch (origin)
+	{
+		case LOB_IS_NEW:
+			break;
+		case LOB_OF_FUNCTION:
+			return unknown_reference(how, ORA_LOB_REF_FUNCTION, 0);
+		case LOB_OF_TABLE:
+			return unknown_reference(how, 0, 0);
+	}
+	return NULL;
 }
 
 /*
@@ -2070,22 +2050,115 @@ make_reference(Query *query, Node *node, int how)
 		return repeatable ? (Expr *) result : unknown_reference(how, 0, 0);
 	}
 
-	switch (lob_origin(query, node))
+	return make_origin_reference(lob_origin(query, node), how);
+}
+
+/* Change the references to the WITH queries of a query that becomes a subquery */
+static bool
+move_cte_references(Node *node, int *depth)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, RangeTblEntry))
 	{
-		case LOB_IS_NEW:
-			break;
-		case LOB_OF_FUNCTION:
-			return unknown_reference(how, ORA_LOB_REF_FUNCTION, 0);
-		case LOB_OF_TABLE:
-			return unknown_reference(how, 0, 0);
+		RangeTblEntry *rte = (RangeTblEntry *) node;
+
+		if (rte->rtekind == RTE_CTE && rte->ctelevelsup >= *depth)
+			rte->ctelevelsup++;
+		return false;
 	}
-	return NULL;
+	if (IsA(node, Query))
+	{
+		bool		result;
+
+		(*depth)++;
+		result = query_tree_walker((Query *) node, move_cte_references, depth,
+								   QTW_EXAMINE_RTES_BEFORE);
+		(*depth)--;
+		return result;
+	}
+	return expression_tree_walker(node, move_cte_references, depth);
+}
+
+/*
+ * For a query whose rows don't come from a row each, tell which columns are LOBs
+ * of tables all the same, so that they aren't taken for new ones:
+ * "SELECT columns, references FROM (query)".
+ */
+static void
+add_empty_references(Query *query, int how)
+{
+	List	   *targets = NIL;
+	List	   *refs = NIL;
+	bool		found = false;
+	Query	   *subquery;
+	ParseState *pstate;
+	ParseNamespaceItem *nsitem;
+
+	foreach_node(TargetEntry, tle, query->targetList)
+	{
+		TargetEntry *target;
+		Expr	   *ref;
+		Var		   *var;
+
+		if (tle->resjunk)
+			continue;
+		var = makeVar(1, tle->resno, exprType((Node *) tle->expr),
+					  exprTypmod((Node *) tle->expr), exprCollation((Node *) tle->expr), 0);
+		target = makeTargetEntry((Expr *) var, tle->resno, tle->resname, false);
+		target->resorigtbl = tle->resorigtbl;
+		target->resorigcol = tle->resorigcol;
+		targets = lappend(targets, target);
+		if (!OraTypeIsLob(var->vartype, NULL))
+			continue;
+		ref = make_origin_reference(column_origin(query, query->setOperations, tle->resno), how);
+		if (ref != NULL)
+			found = true;
+		else
+			ref = (Expr *) makeNullConst(ORA_LOB_REFOID, -1, InvalidOid);
+		refs = lappend(refs, makeTargetEntry(ref, 0, psprintf("lob_ref_%d", tle->resno), false));
+	}
+	/* PL/iSQL has no use for columns without references */
+	if (refs == NIL || (!found && how != ORA_LOB_REFERENCES_CLIENT))
+		return;
+
+	subquery = makeNode(Query);
+	*subquery = *query;
+	pstate = make_parsestate(NULL);
+	nsitem = addRangeTableEntryForSubquery(pstate, subquery, makeAlias("lobs", NIL), false, false);
+
+	memset(query, 0, sizeof(Query));
+	query->type = T_Query;
+	query->commandType = CMD_SELECT;
+	query->querySource = subquery->querySource;
+	query->canSetTag = true;
+	query->rtable = pstate->p_rtable;
+	query->jointree = makeFromExpr(list_make1(makeNode(RangeTblRef)), NULL);
+	linitial_node(RangeTblRef, query->jointree->fromlist)->rtindex = nsitem->p_rtindex;
+	query->targetList = list_concat(targets, refs);
+
+	/* A WITH query that changes data has to stay at the top. */
+	if (subquery->hasModifyingCTE)
+	{
+		int			depth = -1;
+
+		query->cteList = subquery->cteList;
+		query->hasModifyingCTE = true;
+		query->hasRecursive = subquery->hasRecursive;
+		subquery->cteList = NIL;
+		subquery->hasModifyingCTE = false;
+		subquery->hasRecursive = false;
+		move_cte_references((Node *) subquery, &depth);
+	}
+	for (int i = 0; i < list_length(query->targetList); i++)
+		list_nth_node(TargetEntry, query->targetList, i)->resno = i + 1;
+	free_parsestate(pstate);
 }
 
 /*
  * Add references to the result of a query: one column for each that is a LOB,
- * in the same order.  It is NULL if we can't tell where the LOB comes from.
- * Queries whose rows don't come from a row each have no such columns at all.
+ * in the same order.  It is NULL if the LOB is a new one, and all of it is zero
+ * if it is one of a table, or could be one, but we can't tell which.
  *
  * "how" is RawStmt.lob_references.
  */
@@ -2104,15 +2177,13 @@ OraLobAddReferences(Query *query, int how)
 			query->groupClause != NIL || query->groupingSets != NIL ||
 			query->hasAggs || query->havingQual != NULL)
 		{
-			if (how == ORA_LOB_REFERENCES_PLISQL)
-				add_empty_references(query);
+			add_empty_references(query, how);
 			return;
 		}
 		list = &query->targetList;
 	}
 	else if (query->commandType == CMD_INSERT || query->commandType == CMD_UPDATE ||
-			 query->commandType == CMD_MERGE ||
-			 (query->commandType == CMD_DELETE && how == ORA_LOB_REFERENCES_PLISQL))
+			 query->commandType == CMD_MERGE || query->commandType == CMD_DELETE)
 		list = &query->returningList;
 	else
 		return;
@@ -2126,9 +2197,9 @@ OraLobAddReferences(Query *query, int how)
 	}
 
 	/*
-	 * Each column that is a LOB gets a reference, in the same order.  For
-	 * PL/iSQL, one without a table stands for a LOB from a view or the like, as
-	 * it must not take that for a new LOB.  This is also what a deleted row has.
+	 * Each column that is a LOB gets a reference, in the same order.  One
+	 * without a table stands for a LOB from a view or the like, as that must not
+	 * be taken for a new LOB.  This is also what a deleted row has.
 	 */
 	foreach_node(TargetEntry, tle, visible)
 	{
@@ -2440,6 +2511,7 @@ OraLobRestore(OraLobVar *var, const OraLobRollback *rollback)
 static const OraLobRef *
 check_reference(FunctionCallInfo fcinfo)
 {
+	static const OraLobRef unknown = {0};
 	const OraLobRef *ref;
 
 	if (PG_ARGISNULL(0))
@@ -2448,6 +2520,12 @@ check_reference(FunctionCallInfo fcinfo)
 				 errmsg("invalid LOB locator specified"),
 				 errdetail("The reference is null.")));
 	ref = (const OraLobRef *) PG_GETARG_POINTER(0);
+	if (memcmp(ref, &unknown, sizeof(unknown)) == 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot use the reference of a LOB that was not selected from a table directly"),
+				 errdetail("It comes from a deleted row, a view, a subquery, a function, or a query with UNION, DISTINCT or GROUP BY."),
+				 errhint("Select the column from the table itself.")));
 	if (!is_signed(ref))
 		ereport(ERROR,
 				(ora_errcode(-(ORAERR_INVALID_LOCATOR)),
