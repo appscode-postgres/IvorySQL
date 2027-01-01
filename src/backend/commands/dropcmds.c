@@ -357,6 +357,10 @@ does_not_exist_skipping(ObjectType objtype, Node *object)
 				name = NameListToString(castNode(List, object));
 			}
 			break;
+		case OBJECT_CONTEXT:
+			msg = gettext_noop("context \"%s\" does not exist, skipping");
+			name = strVal(object);
+			break;
 		case OBJECT_PUBLIC_SYNONYM:
 			msg = gettext_noop("public synonym \"%s\" does not exist, skipping");
 			name = NameListToString(castNode(List, object));

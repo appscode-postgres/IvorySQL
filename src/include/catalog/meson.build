@@ -74,6 +74,7 @@ catalog_headers = [
   'pg_package_body.h',
   'pg_force_view.h',
   'pg_synonym.h',
+  'pg_context.h',
   'pg_propgraph_element.h',
   'pg_propgraph_element_label.h',
   'pg_propgraph_label.h',

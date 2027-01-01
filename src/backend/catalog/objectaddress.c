@@ -59,6 +59,7 @@
 #include "catalog/pg_rewrite.h"
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_subscription.h"
+#include "catalog/pg_context.h"
 #include "catalog/pg_synonym.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_transform.h"
@@ -72,6 +73,7 @@
 #include "catalog/pg_package.h"
 #include "catalog/pg_package_body.h"
 #include "commands/packagecmds.h"
+#include "commands/contextcmds.h"
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
 #include "commands/extension.h"
@@ -758,6 +760,20 @@ static const ObjectPropertyType ObjectProperty[] =
 		OBJECT_SYNONYM,
 		true
 	},
+	{
+		"context",
+		ContextRelationId,
+		ContextOidIndexId,
+		CONTEXTOID,
+		CONTEXTNAME,
+		Anum_pg_context_oid,
+		Anum_pg_context_ctxname,
+		InvalidAttrNumber,
+		Anum_pg_context_ctxowner,
+		InvalidAttrNumber,
+		OBJECT_CONTEXT,
+		true
+	},
 };
 
 /*
@@ -985,6 +1001,9 @@ static const struct object_type_map
 	},
 	{
 		"public synonym", OBJECT_PUBLIC_SYNONYM
+	},
+	{
+		"context", OBJECT_CONTEXT
 	}
 };
 
@@ -1162,6 +1181,7 @@ get_object_address(ObjectType objtype, Node *object,
 			case OBJECT_ACCESS_METHOD:
 			case OBJECT_PUBLICATION:
 			case OBJECT_SUBSCRIPTION:
+			case OBJECT_CONTEXT:
 				address = get_object_address_unqualified(objtype,
 														 castNode(String, object), missing_ok);
 				break;
@@ -1483,6 +1503,11 @@ get_object_address_unqualified(ObjectType objtype,
 		case OBJECT_PARAMETER_ACL:
 			address.classId = ParameterAclRelationId;
 			address.objectId = ParameterAclLookup(name, missing_ok);
+			address.objectSubId = 0;
+			break;
+		case OBJECT_CONTEXT:
+			address.classId = ContextRelationId;
+			address.objectId = get_context_oid(name, missing_ok);
 			address.objectSubId = 0;
 			break;
 		case OBJECT_PUBLICATION:
@@ -2493,6 +2518,7 @@ pg_get_object_address(PG_FUNCTION_ARGS)
 			objnode = (Node *) name;
 			break;
 		case OBJECT_ACCESS_METHOD:
+		case OBJECT_CONTEXT:
 		case OBJECT_DATABASE:
 		case OBJECT_EVENT_TRIGGER:
 		case OBJECT_EXTENSION:
@@ -2647,6 +2673,7 @@ check_object_ownership(Oid roleid, ObjectType objtype, ObjectAddress address,
 				aclcheck_error(ACLCHECK_NOT_OWNER, objtype,
 							   NameListToString((castNode(ObjectWithArgs, object))->objname));
 			break;
+		case OBJECT_CONTEXT:
 		case OBJECT_DATABASE:
 		case OBJECT_EVENT_TRIGGER:
 		case OBJECT_EXTENSION:
@@ -4473,6 +4500,17 @@ getObjectDescription(const ObjectAddress *object, bool missing_ok)
 				break;
 			}
 
+		case ContextRelationId:
+			{
+				char	   *ctxname = get_context_name(object->objectId,
+													   missing_ok);
+
+				if (ctxname)
+					appendStringInfo(&buffer, _("context %s"),
+									 quote_identifier(ctxname));
+				break;
+			}
+
 		default:
 			elog(ERROR, "unsupported object class: %u", object->classId);
 	}
@@ -5109,6 +5147,10 @@ getObjectTypeDescription(const ObjectAddress *object, bool missing_ok)
 
 		case SynonymRelationId:
 			getSynonymTypeDescription(&buffer, object->objectId, missing_ok);
+			break;
+
+		case ContextRelationId:
+			appendStringInfoString(&buffer, "context");
 			break;
 
 		default:
@@ -6696,6 +6738,20 @@ getObjectIdentityParts(const ObjectAddress *object,
 				ReleaseSysCache(synTup);
 			}
 			break;
+
+		case ContextRelationId:
+			{
+				char	   *ctxname = get_context_name(object->objectId,
+													   missing_ok);
+
+				if (ctxname)
+				{
+					appendStringInfoString(&buffer, quote_identifier(ctxname));
+					if (objname)
+						*objname = list_make1(ctxname);
+				}
+				break;
+			}
 
 		default:
 			elog(ERROR, "unsupported object class: %u", object->classId);

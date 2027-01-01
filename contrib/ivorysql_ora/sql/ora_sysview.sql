@@ -397,7 +397,7 @@ SET ROLE "regress_Mixed-Case";
 SELECT SYS_CONTEXT('USERENV', 'SESSION_USERID') =
        (SELECT oid::text FROM pg_roles WHERE rolname = '1234567') AS session_userid_ok,
        SYS_CONTEXT('USERENV', 'PROXY_USERID') =
-       (SELECT oid::text FROM pg_roles WHERE rolname = '1234567') AS proxy_userid_ok,
+       (SELECT usesysid::text FROM pg_stat_activity WHERE pid = pg_backend_pid()) AS proxy_userid_ok,
        SYS_CONTEXT('USERENV', 'CURRENT_USERID') =
        (SELECT oid::text FROM pg_roles WHERE rolname = 'regress_Mixed-Case') AS current_userid_ok
 FROM DUAL;

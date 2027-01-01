@@ -2698,6 +2698,7 @@ typedef enum ObjectType
 	OBJECT_PACKAGE_BODY,
 	OBJECT_SYNONYM,				/* private synonym */
 	OBJECT_PUBLIC_SYNONYM,
+	OBJECT_CONTEXT,				/* application context */
 } ObjectType;
 
 /* ----------------------
@@ -5127,5 +5128,17 @@ typedef struct CreateSynonymStmt
 	List	   *synonym;		/* name of the synonym (list of String) */
 	List	   *target;			/* name of its target (list of String) */
 } CreateSynonymStmt;
+
+/* ----------------------
+ *		Create Context Statement
+ * ----------------------
+ */
+typedef struct CreateContextStmt
+{
+	NodeTag		type;
+	bool		replace;		/* T => replace if already exists */
+	char	   *name;			/* name of the context */
+	List	   *package;		/* package that may set it (list of String) */
+} CreateContextStmt;
 
 #endif							/* PARSENODES_H */

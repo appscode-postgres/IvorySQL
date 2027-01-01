@@ -128,6 +128,9 @@ getSchemaData(Archive *fout, int *numTablesPtr)
 
 		pg_log_info("reading synonyms");
 		getSynonyms(fout);
+
+		pg_log_info("reading application contexts");
+		getContexts(fout);
 	}
 
 	/*

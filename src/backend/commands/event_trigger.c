@@ -2331,6 +2331,7 @@ stringify_grant_objtype(ObjectType objtype)
 		case OBJECT_STATISTIC_EXT:
 		case OBJECT_SYNONYM:
 		case OBJECT_PUBLIC_SYNONYM:
+		case OBJECT_CONTEXT:
 		case OBJECT_SUBSCRIPTION:
 		case OBJECT_TABCONSTRAINT:
 		case OBJECT_TRANSFORM:
@@ -2422,6 +2423,7 @@ stringify_adefprivs_objtype(ObjectType objtype)
 		case OBJECT_STATISTIC_EXT:
 		case OBJECT_SYNONYM:
 		case OBJECT_PUBLIC_SYNONYM:
+		case OBJECT_CONTEXT:
 		case OBJECT_SUBSCRIPTION:
 		case OBJECT_TABCONSTRAINT:
 		case OBJECT_TRANSFORM:

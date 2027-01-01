@@ -115,6 +115,7 @@ static const int dbObjectTypePriority[] =
 	[DO_PACKAGE] = PRIO_PACKAGE,
 	[DO_PACKAGE_BODY] = PRIO_PACKAGE_BODY,
 	[DO_SYNONYM] = PRIO_SYNONYM,
+	[DO_CONTEXT] = PRIO_SYNONYM,
 	[DO_FUNC] = PRIO_FUNC,
 	[DO_AGG] = PRIO_AGG,
 	[DO_OPERATOR] = PRIO_OPERATOR,
@@ -1555,6 +1556,11 @@ describeDumpableObject(DumpableObject *obj, char *buf, int bufsize)
 		case DO_SYNONYM:
 			snprintf(buf, bufsize,
 					 "SYNONYM %s  (ID %d OID %u)",
+					 obj->name, obj->dumpId, obj->catId.oid);
+			return;
+		case DO_CONTEXT:
+			snprintf(buf, bufsize,
+					 "CONTEXT %s  (ID %d OID %u)",
 					 obj->name, obj->dumpId, obj->catId.oid);
 			return;
 		case DO_FUNC:

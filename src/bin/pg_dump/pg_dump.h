@@ -46,6 +46,7 @@ typedef enum
 	DO_PACKAGE,
 	DO_PACKAGE_BODY,
 	DO_SYNONYM,
+	DO_CONTEXT,
 	DO_FUNC,
 	DO_AGG,
 	DO_OPERATOR,
@@ -266,6 +267,14 @@ typedef struct _synonymInfo
 	char	   *objschema;		/* schema and name of the target */
 	char	   *objname;
 } SynonymInfo;
+
+typedef struct _contextInfo
+{
+	DumpableObject dobj;
+	const char *rolname;		/* name of owner */
+	char	   *pkgschema;		/* schema and name of the package */
+	char	   *pkgname;
+} ContextInfo;
 
 typedef struct _funcInfo
 {
@@ -832,6 +841,7 @@ extern ExtensionInfo *getExtensions(Archive *fout, int *numExtensions);
 extern PkgInfo *getPackages(Archive *fout, int *numPkgs);
 extern void getPackageBodies(Archive *fout);
 extern void getSynonyms(Archive *fout);
+extern void getContexts(Archive *fout);
 extern void getTypes(Archive *fout);
 extern void getFuncs(Archive *fout);
 extern void getAggregates(Archive *fout);

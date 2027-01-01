@@ -196,3 +196,10 @@ SELECT count(*), count(DISTINCT rowid), min((rowid).rowno) FROM rk;
 SELECT tableoid::regclass, count(*), count(DISTINCT rowid), min((rowid).rowno) FROM rk_part GROUP BY 1 ORDER BY 1;
 SELECT count(*), count(DISTINCT rowid), min((rowid).rowno) FROM rk_logged;
 SELECT count(*), count(DISTINCT rowid), min((rowid).rowno) FROM rk_log;
+
+-- Contexts
+SELECT * FROM dba_context ORDER BY namespace;
+SELECT ctxname, pg_get_userbyid(ctxowner) = current_user AS mine, obj_description(oid, 'pg_context') FROM pg_context ORDER BY 1;
+CALL ctx_pkg.login('ann');
+SELECT * FROM ctx_view;
+CALL DBMS_SESSION.SET_CONTEXT('app_ctx', 'who', 'bob');

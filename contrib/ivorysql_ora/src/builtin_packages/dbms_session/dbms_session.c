@@ -29,6 +29,7 @@
  */
 #include "postgres.h"
 
+#include "commands/contextcmds.h"
 #include "fmgr.h"
 #include "funcapi.h"
 #include "miscadmin.h"
@@ -75,6 +76,7 @@ static MemoryContext DbmsSessionContext = NULL;
 static void dbms_session_init(void);
 static void make_key(CtxKey *key, const char *ns, const char *attr);
 static void clear_namespace(const char *ns);
+static void check_trusted(const char *ns);
 
 /* SQL-callable function declarations */
 PG_FUNCTION_INFO_V1(ora_dbms_session_set_context);
@@ -141,6 +143,40 @@ make_key(CtxKey *key, const char *ns, const char *attr)
 		key->namespace[i] = pg_toupper((unsigned char) ns[i]);
 	for (i = 0; attr[i] != '\0'; i++)
 		key->attribute[i] = pg_toupper((unsigned char) attr[i]);
+}
+
+/*
+ * check_trusted - may the attributes of a namespace be changed here?
+ *
+ * Policies and views rely on the attributes, so only the package or routine
+ * that was given in CREATE CONTEXT may change them, or what it calls.  Like in
+ * Oracle, superusers are no exception.  CLIENTCONTEXT is free for everybody.
+ */
+static void
+check_trusted(const char *ns)
+{
+	static bool (*is_called_by) (const char *schema, const char *name) = NULL;
+	char	   *schema;
+	char	   *package;
+
+	if (pg_strcasecmp(ns, "clientcontext") == 0)
+		return;
+
+	if (!get_context_package(ns, &schema, &package))
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("permission denied for context %s", ns),
+				 errdetail("There is no such context."),
+				 errhint("Use CREATE CONTEXT to say which package may set its attributes.")));
+
+	if (is_called_by == NULL)
+		is_called_by = (bool (*) (const char *, const char *))
+			load_external_function("$libdir/plisql", "plisql_is_called_by", true, NULL);
+	if (!is_called_by(schema, package))
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("permission denied for context %s", ns),
+				 errdetail("Only \"%s.%s\" can change its attributes.", schema, package)));
 }
 
 /*
@@ -220,6 +256,7 @@ ora_dbms_session_set_context(PG_FUNCTION_ARGS)
 
 	ns = text_to_cstring(PG_GETARG_TEXT_PP(0));
 	attr = text_to_cstring(PG_GETARG_TEXT_PP(1));
+	check_trusted(ns);
 
 	if (!PG_ARGISNULL(2))
 	{
@@ -271,10 +308,10 @@ ora_dbms_session_clear_context(PG_FUNCTION_ARGS)
 				(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
 				 errmsg("DBMS_SESSION.CLEAR_CONTEXT namespace must not be NULL")));
 
+	ns = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	check_trusted(ns);
 	if (DbmsSessionHash == NULL)
 		PG_RETURN_VOID();
-
-	ns = text_to_cstring(PG_GETARG_TEXT_PP(0));
 
 	if (PG_ARGISNULL(1))
 	{
@@ -315,10 +352,8 @@ ora_dbms_session_clear_all_context(PG_FUNCTION_ARGS)
 				(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
 				 errmsg("DBMS_SESSION.CLEAR_ALL_CONTEXT namespace must not be NULL")));
 
-	if (DbmsSessionHash == NULL)
-		PG_RETURN_VOID();
-
 	ns = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	check_trusted(ns);
 	clear_namespace(ns);
 
 	PG_RETURN_VOID();
@@ -364,6 +399,23 @@ ora_dbms_session_get_context(PG_FUNCTION_ARGS)
 		PG_RETURN_NULL();
 
 	PG_RETURN_TEXT_P(cstring_to_text(entry->value));
+}
+
+/*
+ * The same for SYS_CONTEXT
+ */
+char *
+ora_session_context_value(const char *ns, const char *attr)
+{
+	CtxKey		key;
+	CtxEntry   *entry;
+
+	if (DbmsSessionHash == NULL ||
+		strlen(ns) >= DBMS_SESSION_NAME_LEN || strlen(attr) >= DBMS_SESSION_NAME_LEN)
+		return NULL;
+	make_key(&key, ns, attr);
+	entry = (CtxEntry *) hash_search(DbmsSessionHash, &key, HASH_FIND, NULL);
+	return entry ? entry->value : NULL;
 }
 
 /*

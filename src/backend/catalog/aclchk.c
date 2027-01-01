@@ -3175,6 +3175,9 @@ aclcheck_error(AclResult aclerr, ObjectType objtype,
 					case OBJECT_PUBLIC_SYNONYM:
 						msg = gettext_noop("permission denied for public synonym %s");
 						break;
+					case OBJECT_CONTEXT:
+						msg = gettext_noop("permission denied for context %s");
+						break;
 
 						/* these currently aren't used */
 					case OBJECT_ACCESS_METHOD:
@@ -3330,6 +3333,9 @@ aclcheck_error(AclResult aclerr, ObjectType objtype,
 						break;
 					case OBJECT_PUBLIC_SYNONYM:
 						msg = gettext_noop("must be owner of public synonym %s");
+						break;
+					case OBJECT_CONTEXT:
+						msg = gettext_noop("must be owner of context %s");
 						break;
 
 						/* these currently aren't used */

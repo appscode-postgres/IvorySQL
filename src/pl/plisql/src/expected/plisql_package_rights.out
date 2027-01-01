@@ -195,7 +195,7 @@ SELECT pr_app.pk.who(), pr_app.pk.who_dynamic() FROM dual;
 SELECT pr_app.pk.who_context() FROM dual;
           who_context          
 -------------------------------
- regress_pr_joe,regress_pr_app
+ REGRESS_PR_JOE,REGRESS_PR_APP
 (1 row)
 
 SELECT pr_app.inv.who(), pr_app.inv.call_pk() FROM dual;

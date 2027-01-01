@@ -870,7 +870,8 @@ static bool oracleJoinOpExists(const Node *expr);
 	CHARACTER CHARACTERISTICS CHECK CHECKPOINT CLASS CLOSE
 	CLUSTER COALESCE COLLATE COLLATION COLUMN COLUMNS COMMENT COMMENTS COMMIT
 	COMMITTED COMPOUND COMPRESSION CONCURRENTLY CONDITIONAL CONFIGURATION CONFLICT
-	CONNECT CONNECTION CONNECT_BY_ROOT CONSTRAINT CONSTRAINTS CONSTRUCTOR CONTENT_P CONTINUE_P CONVERSION_P COPY
+	CONNECT CONNECTION CONNECT_BY_ROOT CONSTRAINT CONSTRAINTS CONSTRUCTOR CONTENT_P CONTEXT CONTINUE_P
+	CONVERSION_P COPY
 	COST CREATE CROSS CSV CUBE CURRENT_P
 	CURRENT_CATALOG CURRENT_DATE CURRENT_ROLE CURRENT_SCHEMA
 	CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER CURSOR CYCLE
@@ -996,7 +997,7 @@ static bool oracleJoinOpExists(const Node *expr);
 
 %token <keyword> LISTAGG
 
-%type <node> CreateSynonymStmt
+%type <node> CreateSynonymStmt CreateContextStmt
 %type <list> synonym_target
 %type <objtype> synonym_kind
 %type <node> CreatePackageStmt CreatePackageBodyStmt AlterPackageStmt CreateTypeBodyStmt
@@ -1421,6 +1422,7 @@ stmt:
 			| WaitStmt
 			| CreatePackageStmt
 			| CreateSynonymStmt
+			| CreateContextStmt
 			| CreatePackageBodyStmt
 			| CreateTypeBodyStmt
 			| AlterPackageStmt
@@ -9419,6 +9421,7 @@ object_type_name:
 
 drop_type_name:
 			ACCESS METHOD							{ $$ = OBJECT_ACCESS_METHOD; }
+			| CONTEXT								{ $$ = OBJECT_CONTEXT; }
 			| EVENT TRIGGER							{ $$ = OBJECT_EVENT_TRIGGER; }
 			| EXTENSION								{ $$ = OBJECT_EXTENSION; }
 			| FOREIGN DATA_P WRAPPER				{ $$ = OBJECT_FDW; }
@@ -12274,6 +12277,41 @@ CreateSynonymStmt:
 				}
 		;
 
+/*****************************************************************************
+ *
+ *		QUERIES:
+ *				CREATE [ OR REPLACE ] CONTEXT name USING [ schema. ] package
+ *				DROP CONTEXT [ IF EXISTS ] name
+ *
+ *****************************************************************************/
+
+CreateContextStmt:
+			CREATE opt_or_replace CONTEXT name USING any_name opt_context_kind
+				{
+					CreateContextStmt *n = makeNode(CreateContextStmt);
+
+					n->replace = $2;
+					n->name = $4;
+					n->package = $6;
+					$$ = (Node *) n;
+				}
+		;
+
+/* ACCESSED GLOBALLY and INITIALIZED EXTERNALLY | GLOBALLY are not keywords */
+opt_context_kind:
+			/* EMPTY */
+			| IDENT IDENT
+				{
+					if (strcmp($1, "accessed") != 0 && strcmp($1, "initialized") != 0)
+						parser_yyerror("syntax error");
+					if (strcmp($1, "accessed") != 0 || strcmp($2, "locally") != 0)
+						ereport(ERROR,
+								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+								 errmsg("only contexts that are local to a session are supported"),
+								 parser_errposition(@1)));
+				}
+		;
+
 synonym_kind:
 			SYNONYM				{ $$ = OBJECT_SYNONYM; }
 			| PUBLIC SYNONYM	{ $$ = OBJECT_PUBLIC_SYNONYM; }
@@ -14209,6 +14247,15 @@ AlterOwnerStmt: ALTER AGGREGATE aggregate_with_argtypes OWNER TO RoleSpec
 
 					n->objectType = OBJECT_COLLATION;
 					n->object = (Node *) $3;
+					n->newowner = $6;
+					$$ = (Node *) n;
+				}
+			| ALTER CONTEXT name OWNER TO RoleSpec
+				{
+					AlterOwnerStmt *n = makeNode(AlterOwnerStmt);
+
+					n->objectType = OBJECT_CONTEXT;
+					n->object = (Node *) makeString($3);
 					n->newowner = $6;
 					$$ = (Node *) n;
 				}
@@ -24491,6 +24538,7 @@ unreserved_keyword:
 			| CONSTRAINTS
 			| CONSTRUCTOR
 			| CONTENT_P
+			| CONTEXT
 			| CONTINUE_P
 			| CONVERSION_P
 			| COPY
@@ -25181,6 +25229,7 @@ bare_label_keyword:
 			| CONSTRAINT
 			| CONSTRAINTS
 			| CONTENT_P
+			| CONTEXT
 			| CONTINUE_P
 			| CONVERSION_P
 			| COPY
