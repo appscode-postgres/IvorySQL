@@ -25,6 +25,7 @@ static void check_for_unsupported_encodings(ClusterInfo *cluster);
 static void check_for_connection_status(ClusterInfo *cluster);
 static void check_for_prepared_transactions(ClusterInfo *cluster);
 static void check_for_isn_and_int8_passing_mismatch(ClusterInfo *cluster);
+static void check_for_new_ivorysql_ora(ClusterInfo *cluster);
 static void check_for_user_defined_postfix_ops(ClusterInfo *cluster);
 static void check_for_incompatible_polymorphics(ClusterInfo *cluster);
 static void check_for_tables_with_oids(ClusterInfo *cluster);
@@ -641,6 +642,7 @@ check_and_dump_old_cluster(void)
 	check_for_prepared_transactions(&old_cluster);
 	check_for_oldestxid_consistency(&old_cluster);
 	check_for_isn_and_int8_passing_mismatch(&old_cluster);
+	check_for_new_ivorysql_ora(&old_cluster);
 
 	if (GET_MAJOR_VERSION(old_cluster.major_version) >= 1700)
 	{
@@ -1434,6 +1436,66 @@ check_for_isn_and_int8_passing_mismatch(ClusterInfo *cluster)
 				 "manually dump databases in the old cluster that use \"contrib/isn\"\n"
 				 "facilities, drop them, perform the upgrade, and then restore them.  A\n"
 				 "list of the problem functions is in the file:\n"
+				 "    %s", report.path);
+	}
+	else
+		check_ok();
+}
+
+/*
+ * Callback function for processing result of query for
+ * check_for_new_ivorysql_ora()'s UpgradeTask.  If the query returned any rows
+ * (i.e., the check failed), write the name of the database to the report file.
+ */
+static void
+process_new_ivorysql_ora(DbInfo *dbinfo, PGresult *res, void *arg)
+{
+	UpgradeTaskReport *report = (UpgradeTaskReport *) arg;
+
+	if (PQntuples(res) == 0)
+		return;
+
+	if (report->file == NULL &&
+		(report->file = fopen_priv(report->path, "w")) == NULL)
+		pg_fatal("could not open file \"%s\": %m", report->path);
+
+	fprintf(report->file, "%s\n", dbinfo->db_name);
+}
+
+/*
+ *	check_for_new_ivorysql_ora()
+ *
+ *	The extension ivorysql_ora that initdb installs is not dumped, as the new
+ *	cluster has its own.  If it was dropped and created again, its objects
+ *	don't have the OIDs that other objects made by initdb refer to, and the
+ *	dump can't be restored.
+ */
+static void
+check_for_new_ivorysql_ora(ClusterInfo *cluster)
+{
+	UpgradeTask *task = upgrade_task_create();
+	UpgradeTaskReport report;
+	const char *query = "SELECT 1 FROM pg_catalog.pg_extension "
+		"WHERE extname = 'ivorysql_ora' AND oid >= 16384";
+
+	prep_status("Checking for extension ivorysql_ora created again");
+
+	report.file = NULL;
+	snprintf(report.path, sizeof(report.path), "%s/%s",
+			 log_opts.basedir, "ivorysql_ora_databases.txt");
+
+	upgrade_task_add_step(task, query, process_new_ivorysql_ora, true, &report);
+	upgrade_task_run(task, cluster);
+	upgrade_task_free(task);
+
+	if (report.file)
+	{
+		fclose(report.file);
+		pg_log(PG_REPORT, "fatal");
+		pg_fatal("Your installation contains databases where the extension \"ivorysql_ora\" was\n"
+				 "dropped and created again after initdb.  pg_upgrade can't move them.  You\n"
+				 "can dump these databases with pg_dump, drop them, perform the upgrade, and\n"
+				 "then restore them.  A list of the databases is in the file:\n"
 				 "    %s", report.path);
 	}
 	else

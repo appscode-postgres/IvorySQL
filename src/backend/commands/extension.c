@@ -1496,6 +1496,28 @@ execute_extension_script(Oid extensionOid, ExtensionControlFile *control,
 								 GUC_ACTION_SAVE, true, 0, false);
 
 	/*
+	 * IvorySQL: the scripts of ivorysql_ora are written for the settings that
+	 * initdb uses.  With others, they would fail or make other objects.
+	 */
+	if (DB_ORACLE == database_mode &&
+		strcmp(control->name, "ivorysql_ora") == 0)
+	{
+		static const char *const settings[][2] = {
+			{"ivorysql.compatible_mode", "oracle"},
+			{"ivorysql.identifier_case_switch", "interchange"},
+			{"ivorysql.enable_case_switch", "on"},
+			{"ivorysql.identifier_case_from_pg_dump", "off"},
+			{"ivorysql.enable_emptystring_to_NULL", "on"},
+			{"nls_length_semantics", "byte"},
+		};
+
+		for (int i = 0; i < lengthof(settings); i++)
+			(void) set_config_option(settings[i][0], settings[i][1],
+									 PGC_USERSET, PGC_S_SESSION,
+									 GUC_ACTION_SAVE, true, 0, false);
+	}
+
+	/*
 	 * Set up the search path to have the target schema first, making it be
 	 * the default creation target namespace.  Then add the schemas of any
 	 * prerequisite extensions, unless they are in pg_catalog which would be

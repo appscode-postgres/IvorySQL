@@ -67,6 +67,14 @@ CREATE TYPE ref_person AS OBJECT (id int);
 CREATE TABLE has_ref (r REF ref_person);
 }, connect_to_oraport => 1);
 
+# An extension that was created again can't be restored with pg_restore.
+$old->safe_psql('postgres', 'CREATE DATABASE new_extension');
+$old->safe_psql(
+	'new_extension', q{
+DROP EXTENSION ivorysql_ora CASCADE;
+CREATE EXTENSION ivorysql_ora;
+}, connect_to_oraport => 1);
+
 my $old_dump = dump_cluster($old);
 my $expected_relations_query = q{
 SELECT oid, relname, relkind, relhasrowid, relpersistence
@@ -87,6 +95,17 @@ my @pg_upgrade = (
 
 # pg_upgrade writes its scripts to the current directory.
 chdir $PostgreSQL::Test::Utils::tmp_check;
+
+command_checks_all(
+	[ @pg_upgrade, '--check' ],
+	1,
+	[qr/databases where the extension "ivorysql_ora" was\s+dropped and created again/],
+	[qr/^$/],
+	'--check reports an extension that was created again');
+
+$old->start;
+$old->safe_psql('postgres', 'DROP DATABASE new_extension');
+$old->stop;
 
 command_checks_all(
 	[ @pg_upgrade, '--check' ],
