@@ -86,6 +86,7 @@
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
 #include "utils/packagecache.h"
@@ -404,6 +405,47 @@ restrict_and_check_grant(bool is_grant, AclMode avail_goptions, bool all_privs,
 }
 
 /*
+ * Oracle's GRANT and REVOKE EXECUTE ON name don't tell what kind of object it
+ * is, so that the grammar takes it for a table.  If it is an object type or a
+ * collection type, make this the statement for the privilege on the type.
+ */
+static GrantStmt *
+transform_ora_type_grant(GrantStmt *stmt)
+{
+	List	   *types = NIL;
+	AccessPriv *priv;
+
+	if (stmt->targtype != ACL_TARGET_OBJECT || stmt->objtype != OBJECT_TABLE ||
+		list_length(stmt->privileges) != 1)
+		return stmt;
+	priv = linitial_node(AccessPriv, stmt->privileges);
+	if (priv->priv_name == NULL || strcmp(priv->priv_name, "execute") != 0 ||
+		priv->cols != NIL)
+		return stmt;
+
+	foreach_node(RangeVar, rel, stmt->objects)
+	{
+		List	   *name = list_make1(makeString(rel->relname));
+		Oid			typeoid;
+
+		if (rel->schemaname)
+			name = lcons(makeString(rel->schemaname), name);
+		typeoid = LookupTypeNameOid(NULL, makeTypeNameFromNameList(name), true);
+
+		if (!OidIsValid(typeoid) ||
+			(!get_typisobject(typeoid) && get_typcollkind(typeoid) == TYPCOLL_NONE))
+			return stmt;
+		types = lappend(types, name);
+	}
+
+	stmt = copyObject(stmt);
+	stmt->objtype = OBJECT_TYPE;
+	stmt->objects = types;
+	linitial_node(AccessPriv, stmt->privileges)->priv_name = pstrdup("usage");
+	return stmt;
+}
+
+/*
  * Called to execute the utility commands GRANT and REVOKE
  */
 void
@@ -413,6 +455,9 @@ ExecuteGrantStmt(GrantStmt *stmt)
 	ListCell   *cell;
 	const char *errormsg;
 	AclMode		all_privileges;
+
+	if (compatible_db == ORA_PARSER)
+		stmt = transform_ora_type_grant(stmt);
 
 	/*
 	 * Turn the regular GrantStmt into the InternalGrant form.
@@ -2410,7 +2455,8 @@ ExecGrant_Package(InternalGrant *istmt)
 /*
  * acldefault() for a type that is known by its OID.
  *
- * As in Oracle, others need a grant to use an object type.  Its methods run as
+ * As in Oracle, others need a grant to use an object type or a collection type.
+ * The methods of an object type run as
  * the owner of the type by default, and they are usually not written with
  * everybody in mind.
  */
@@ -2419,7 +2465,7 @@ type_acldefault(Oid typeoid, Oid ownerId)
 {
 	Acl		   *acl = acldefault(OBJECT_TYPE, ownerId);
 
-	if (get_typisobject(typeoid))
+	if (get_typisobject(typeoid) || get_typcollkind(typeoid) != TYPCOLL_NONE)
 		acl = acl_without_public(acl, ownerId);
 	return acl;
 }

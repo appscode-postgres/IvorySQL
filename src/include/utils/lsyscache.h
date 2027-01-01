@@ -162,6 +162,7 @@ extern Oid	get_transform_fromsql(Oid typid, Oid langid, List *trftypes);
 extern Oid	get_transform_tosql(Oid typid, Oid langid, List *trftypes);
 extern bool get_typisdefined(Oid typid);
 extern bool get_typisobject(Oid typid);
+extern char get_typcollkind(Oid typid);
 extern Oid get_typrefbase(Oid typid);
 extern char *get_object_ref_domain_name(const char *object_name);
 extern Oid get_object_ref_domain_oid(Oid object_type, bool missing_ok);

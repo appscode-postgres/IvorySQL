@@ -12,6 +12,14 @@ SELECT * FROM pg_ident;
 SELECT id, name, mgr, dept_id, hired, sal, note, (rowid).rowno FROM emp ORDER BY id;
 SELECT id, p, a, pe.p.full_name() FROM people pe;
 SELECT person.hello(4) FROM dual;
+SELECT * FROM with_coll ORDER BY id;
+SELECT * FROM coll_view ORDER BY 2;
+SELECT aa_coll_fn(), aa_c_nested(c_nums(1)) FROM dual;
+SELECT * FROM TABLE(aa_coll_fn(c_nums(7)));
+SELECT typname, typcollkind, typcolllimit, typcollnotnull, typacl, obj_description(oid, 'pg_type'),
+  format_type(typbasetype, typtypmod) FROM pg_type WHERE typcollkind <> 'n' ORDER BY 1;
+SELECT c_names('a', 'b', 'c', 'd') FROM dual;
+SELECT c_names(NULL) FROM dual;
 SELECT pkg.get_name(2), pkg_s.get_name(3), pkg.get_row(1) FROM dual;
 SELECT aa_types.f(3) FROM dual;
 SELECT aa_fn(3), aa_pkgfn('x') FROM dual;

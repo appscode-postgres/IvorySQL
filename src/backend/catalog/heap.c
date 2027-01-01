@@ -1129,7 +1129,8 @@ AddNewRelationType(const char *typeName,
 				   0,			/* array dimensions for typBaseType */
 				   false,		/* Type NOT NULL */
 				   InvalidOid, /* rowtypes never have a collation */
-				   is_object); /* Oracle object type */
+				   is_object,
+				   TYPCOLL_NONE, -1, false); /* Oracle object type */
 }
 
 /* --------------------------------
@@ -1466,7 +1467,8 @@ heap_create_with_catalog(const char *relname,
 				   0,			/* array dimensions for typBaseType */
 				   false,		/* Type NOT NULL */
 				   InvalidOid, /* rowtypes never have a collation */
-				   false);     /* array is not an object type */
+				   false,		/* array is not an object type */
+				   TYPCOLL_NONE, -1, false);
 
 		pfree(relarrayname);
 	}

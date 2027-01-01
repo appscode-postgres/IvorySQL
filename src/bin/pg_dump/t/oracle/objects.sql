@@ -51,6 +51,24 @@ CREATE TYPE invoker AUTHID CURRENT_USER AS OBJECT (a NUMBER, MEMBER FUNCTION who
 /
 CREATE TYPE BODY invoker AS MEMBER FUNCTION who RETURN VARCHAR2 IS BEGIN RETURN current_user; END; END;
 /
+-- Collection types, used by a table, a view, a routine and another type
+CREATE TYPE c_nums AS TABLE OF NUMBER(5,1);
+CREATE TYPE c_names AS VARRAY(3) OF VARCHAR2(5) NOT NULL;
+CREATE TYPE c_people AS TABLE OF person;
+CREATE TYPE c_holder AS OBJECT (id NUMBER, n c_nums);
+/
+CREATE TYPE aa_c_nested AS TABLE OF c_nums;
+COMMENT ON TYPE c_nums IS 'numbers';
+CREATE TABLE with_coll (id NUMBER, n c_nums DEFAULT c_nums(0), v c_names, p c_people, h c_holder)
+  NESTED TABLE n STORE AS n_store NESTED TABLE p STORE AS p_store;
+INSERT INTO with_coll VALUES (1, c_nums(1, 2.5), c_names('a', 'b'), c_people(person('ann', 'lee')), c_holder(1, c_nums(3)));
+INSERT INTO with_coll (id) VALUES (2);
+CREATE FUNCTION aa_coll_fn(a c_nums DEFAULT c_nums(1, 2)) RETURN c_nums IS r c_nums := a;
+BEGIN r.EXTEND; r(r.LAST) := 9; RETURN r; END;
+/
+CREATE VIEW coll_view AS SELECT t.id, c.COLUMN_VALUE, n = c_nums(2.5, 1) AS eq,
+  CAST(MULTISET(SELECT 'x', id FROM with_coll) AS c_people) AS m, c_names('v') AS v
+  FROM with_coll t, TABLE(t.n) c WHERE 1 MEMBER OF n;
 CREATE TABLE people (id NUMBER, p person, a addr);
 INSERT INTO people VALUES (1, person('ann', 'lee'), ROW('main', 5));
 
@@ -268,6 +286,8 @@ GRANT SELECT ON emp TO ora_reader;
 GRANT EXECUTE ON PACKAGE colls TO PUBLIC;
 GRANT USAGE ON TYPE person TO ora_reader;
 GRANT USAGE ON TYPE bodyless TO PUBLIC;
+GRANT USAGE ON TYPE c_nums TO ora_reader;
+GRANT USAGE ON TYPE c_names TO PUBLIC;
 ALTER DEFAULT PRIVILEGES IN SCHEMA app GRANT EXECUTE ON PACKAGES TO ora_reader;
 RESET ROLE;
 CREATE PUBLIC SYNONYM emp_pub FOR app.emp;

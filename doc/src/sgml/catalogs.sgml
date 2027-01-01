@@ -9958,6 +9958,37 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
 
      <row>
       <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>typcollkind</structfield> <type>char</type>
+      </para>
+      <para>
+       <literal>t</literal> for a nested table type and <literal>v</literal>
+       for a <literal>VARRAY</literal> type made by <command>CREATE TYPE</command>
+       in Oracle mode, <literal>n</literal> for all other types.  Collection
+       types are domains over the array type of their elements.
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>typcollnotnull</structfield> <type>bool</type>
+      </para>
+      <para>
+       True if the elements of a collection type must not be null
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>typcolllimit</structfield> <type>int4</type>
+      </para>
+      <para>
+       The largest number of elements of a <literal>VARRAY</literal> type,
+       -1 for all other types
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
        <structfield>typdelim</structfield> <type>char</type>
       </para>
       <para>

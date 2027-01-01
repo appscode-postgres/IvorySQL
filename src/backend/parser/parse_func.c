@@ -24,6 +24,7 @@
 #include "catalog/pg_type.h"
 #include "funcapi.h"
 #include "lib/stringinfo.h"
+#include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_agg.h"
@@ -37,6 +38,7 @@
 #include "oracle_parser/ora_with_function.h"
 #include "parser/parse_type.h"
 #include "parser/parse_package.h"
+#include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
@@ -89,6 +91,9 @@ static FuncDetailCode ora_lookup_converted(ParseState *pstate, List *funcname,
 										   char *function_from);
 static Oid	FuncNameAsType(List *funcname);
 static Oid	FuncNameAsObjectType(List *funcname);
+static Oid	FuncNameAsCollectionType(List *funcname);
+static Node *BuildCollectionConstructor(ParseState *pstate, Oid collType,
+										List *args, int location);
 static Node *BuildObjectConstructorSelf(ParseState *pstate, Oid typeOid,
 										int location);
 static Node *ParseComplexProjection(ParseState *pstate, const char *funcname,
@@ -591,6 +596,39 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 								   &funcid, &rettype, &retset,
 								   &nvargs, &vatype,
 								   &declared_arg_types, &argdefaults);
+
+	/* Oracle's VALUE(t) is the object that the row t is */
+	if (fdresult == FUNCDETAIL_NOTFOUND && ORA_PARSER == compatible_db &&
+		!is_column && !proc_call && nargs == 1 &&
+		list_length(funcname) == 1 &&
+		strcmp(strVal(linitial(funcname)), "value") == 0 &&
+		IsA(linitial(fargs), Var) &&
+		((Var *) linitial(fargs))->varattno == InvalidAttrNumber &&
+		get_typisobject(((Var *) linitial(fargs))->vartype))
+	{
+		cancel_parser_errposition_callback(&pcbstate);
+		return linitial(fargs);
+	}
+
+	/*
+	 * The name of an Oracle collection type is its constructor.  With a
+	 * single argument, that has been taken for a cast.
+	 */
+	if ((fdresult == FUNCDETAIL_NOTFOUND || fdresult == FUNCDETAIL_COERCION) &&
+		ORA_PARSER == compatible_db &&
+		!is_column && !proc_call && argnames == NIL &&
+		agg_order == NIL && agg_filter == NULL &&
+		!agg_star && !agg_distinct && over == NULL &&
+		!func_variadic)
+	{
+		Oid			collType = FuncNameAsCollectionType(funcname);
+
+		if (OidIsValid(collType))
+		{
+			cancel_parser_errposition_callback(&pcbstate);
+			return BuildCollectionConstructor(pstate, collType, fargs, location);
+		}
+	}
 
 	/*
 	 * A user-declared constructor is stored as a routine in the object's
@@ -3039,6 +3077,77 @@ FuncNameAsObjectType(List *funcname)
 
 	ReleaseSysCache(typtup);
 	return result;
+}
+
+/*
+ * FuncNameAsCollectionType
+ *		The same for Oracle collection types.
+ */
+static Oid
+FuncNameAsCollectionType(List *funcname)
+{
+	Oid			result = InvalidOid;
+	Type		typtup;
+
+	typtup = LookupTypeNameExtended(NULL, makeTypeNameFromNameList(funcname),
+									NULL, false, false);
+	if (typtup == NULL)
+		return InvalidOid;
+	if (((Form_pg_type) GETSTRUCT(typtup))->typcollkind != TYPCOLL_NONE)
+		result = typeTypeId(typtup);
+	ReleaseSysCache(typtup);
+	return result;
+}
+
+/*
+ * Build the value of a call of a collection type's constructor.
+ */
+static Node *
+BuildCollectionConstructor(ParseState *pstate, Oid collType, List *args,
+						   int location)
+{
+	int32		typmod = -1;
+	Oid			arraytype = getBaseTypeAndTypmod(collType, &typmod);
+	Oid			elemtype = get_element_type(arraytype);
+	ArrayExpr  *array = makeNode(ArrayExpr);
+	AclResult	aclresult;
+	int			i = 0;
+
+	/* As in Oracle, a user needs a privilege for the type */
+	aclresult = object_aclcheck(TypeRelationId, collType, GetUserId(), ACL_USAGE);
+	if (aclresult != ACLCHECK_OK)
+		aclcheck_error_type(aclresult, collType);
+
+	foreach_ptr(Node, arg, args)
+	{
+		Node	   *elem;
+
+		i++;
+		elem = coerce_to_target_type(pstate, arg, exprType(arg),
+									 elemtype, typmod,
+									 COERCION_ASSIGNMENT,
+									 COERCE_IMPLICIT_CAST,
+									 -1);
+		if (elem == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("argument %d of the constructor of collection type %s is of type %s, but the elements are of type %s",
+							i, format_type_be(collType),
+							format_type_be(exprType(arg)),
+							format_type_be(elemtype)),
+					 parser_errposition(pstate, exprLocation(arg))));
+		array->elements = lappend(array->elements, elem);
+	}
+	array->array_typeid = arraytype;
+	array->element_typeid = elemtype;
+	array->multidims = false;
+	array->location = location;
+
+	return coerce_to_target_type(pstate, (Node *) array, arraytype,
+								 collType, -1,
+								 COERCION_EXPLICIT,
+								 COERCE_EXPLICIT_CAST,
+								 location);
 }
 
 /* Build the initialized SELF value passed to a user-defined constructor. */

@@ -29,12 +29,57 @@
 
 #include "postgres.h"
 
+#include "access/htup_details.h"
+#include "catalog/pg_type.h"
 #include "fmgr.h"
 #include "utils/array.h"
 #include "utils/datum.h"
 #include "utils/lsyscache.h"
+#include "utils/syscache.h"
 
 #include "plisql.h"
+
+/*
+ * The description of a collection type made by CREATE TYPE ... AS TABLE OF or
+ * AS VARRAY(n) OF, or NULL if the type isn't one.
+ *
+ * Unlike for a type declared in PL/iSQL, the type of a variable is the schema
+ * type itself, a domain over the element's array type.
+ */
+PLiSQL_tbl_type *
+plisql_schema_collection_type(Oid typeoid)
+{
+	HeapTuple	tup = SearchSysCache1(TYPEOID, ObjectIdGetDatum(typeoid));
+	Form_pg_type typform;
+	PLiSQL_tbl_type *tbl;
+
+	if (!HeapTupleIsValid(tup))
+		elog(ERROR, "cache lookup failed for type %u", typeoid);
+	typform = (Form_pg_type) GETSTRUCT(tup);
+	if (typform->typcollkind == TYPCOLL_NONE)
+	{
+		ReleaseSysCache(tup);
+		return NULL;
+	}
+
+	tbl = palloc0_object(PLiSQL_tbl_type);
+	tbl->row.dtype = PLISQL_DTYPE_ROW;
+	tbl->row.dno = -1;			/* not a datum of any function */
+	tbl->row.refname = pstrdup(NameStr(typform->typname));
+	tbl->tbl_kind = (typform->typcollkind == TYPCOLL_VARRAY) ?
+		PLISQL_TBL_VARRAY : PLISQL_TBL_NESTED_TABLE;
+	tbl->varray_limit = typform->typcolllimit;
+	tbl->elemnotnull = typform->typcollnotnull;
+	tbl->arraytypoid = typform->typbasetype;
+	tbl->arraytypmod = typform->typtypmod;
+	tbl->elemtypoid = get_element_type(typform->typbasetype);
+	tbl->elemtypmod = typform->typtypmod;
+	tbl->elemcollation = typform->typcollation;
+	tbl->schematypoid = typeoid;
+	ReleaseSysCache(tup);
+
+	return tbl;
+}
 
 /*
  * Bridge from the compiler's collection declaration to the runtime's
@@ -52,6 +97,7 @@ plisql_coll_meta_from_tbltype(const PLiSQL_tbl_type *tbltype,
 	meta->tbl_kind = tbltype->tbl_kind;
 	meta->varray_limit = (tbltype->tbl_kind == PLISQL_TBL_VARRAY) ?
 		tbltype->varray_limit : -1;
+	meta->elemnotnull = tbltype->elemnotnull;
 	meta->arraytypoid = tbltype->arraytypoid;
 	get_typlenbyvalalign(tbltype->elemtypoid, &meta->elmlen, &meta->elmbyval,
 						 &meta->elmalign);

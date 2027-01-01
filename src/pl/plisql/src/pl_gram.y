@@ -5355,7 +5355,8 @@ coll_types_match(PLiSQL_datum *a, PLiSQL_datum *b)
 			ta->elemtypmod == tb->elemtypmod &&
 			ta->elemcollation == tb->elemcollation &&
 			ta->tbl_kind == tb->tbl_kind &&
-			ta->varray_limit == tb->varray_limit);
+			ta->varray_limit == tb->varray_limit &&
+			ta->elemnotnull == tb->elemnotnull);
 }
 
 /*

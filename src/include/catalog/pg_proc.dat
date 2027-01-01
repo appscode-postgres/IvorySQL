@@ -12893,4 +12893,25 @@
   proisstrict => 't', provolatile => 'v', proparallel => 'u', prorettype => 'void',
   proargtypes => 'regclass int8', prosrc => 'ora_set_next_rowid' },
 
+# Oracle collection types
+{ oid => '8771', descr => 'check a value of an Oracle collection type',
+  proname => 'ora_collection_check', prorettype => 'bool',
+  proargtypes => 'anyarray int4 bool', prosrc => 'ora_collection_check' },
+{ oid => '8772',
+  proname => 'ora_nested_table_eq', prorettype => 'bool',
+  proargtypes => 'anyarray anyarray', prosrc => 'ora_nested_table_eq' },
+{ oid => '8774',
+  proname => 'ora_nested_table_ne', prorettype => 'bool',
+  proargtypes => 'anyarray anyarray', prosrc => 'ora_nested_table_ne' },
+{ oid => '8773', descr => 'aggregate final function of COLLECT',
+  proname => 'ora_collect_finalfn', proisstrict => 'f',
+  prorettype => 'anyarray', proargtypes => 'internal anynonarray',
+  prosrc => 'ora_collect_finalfn' },
+{ oid => '8777', descr => 'Oracle MULTISET UNION, EXCEPT and INTERSECT',
+  proname => 'ora_multiset_op', prorettype => 'anyarray',
+  proargtypes => 'anyarray anyarray char bool', prosrc => 'ora_multiset_op' },
+{ oid => '8778', descr => 'remove the duplicates of an Oracle collection',
+  proname => 'ora_collection_set', prorettype => 'anyarray',
+  proargtypes => 'anyarray', prosrc => 'ora_collection_set' },
+
 ]

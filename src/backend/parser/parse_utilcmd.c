@@ -353,6 +353,24 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 		}
 	}
 
+	/* NESTED TABLE ... STORE AS is for columns of such types only */
+	foreach_node(String, colname, stmt->nested_tables)
+	{
+		bool		found = false;
+
+		foreach_node(ColumnDef, col, cxt.columns)
+		{
+			if (strcmp(col->colname, strVal(colname)) == 0 &&
+				get_typcollkind(typenameTypeId(pstate, col->typeName)) == TYPCOLL_TABLE)
+				found = true;
+		}
+		if (!found)
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("column \"%s\" is not of a nested table type",
+							strVal(colname))));
+	}
+
 	/*
 	 * Count the number of compatible identity columns when create table.
 	 */

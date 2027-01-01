@@ -1559,12 +1559,18 @@ CreateFunction(ParseState *pstate, CreateFunctionStmt *stmt)
 		{
 			Form_pg_type typeForm = (Form_pg_type) GETSTRUCT(typeTuple);
 			bool		isObjectType = typeForm->typisobject;
+			bool		isCollection = typeForm->typcollkind != TYPCOLL_NONE;
 
 			ReleaseSysCache(typeTuple);
 			if (isObjectType)
 				ereport(ERROR,
 						(errcode(ERRCODE_DUPLICATE_OBJECT),
 						 errmsg("name \"%s\" is already used by an object type",
+								funcname)));
+			if (isCollection)
+				ereport(ERROR,
+						(errcode(ERRCODE_DUPLICATE_OBJECT),
+						 errmsg("name \"%s\" is already used by a collection type",
 								funcname)));
 		}
 	}

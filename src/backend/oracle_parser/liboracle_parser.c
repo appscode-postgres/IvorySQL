@@ -979,10 +979,12 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 	 * Identify end+1 of current token.  core_yylex() has temporarily stored a
 	 * '\0' here, and will undo that when we call it again.  We need to redo
 	 * it to fully revert the lookahead call for error reporting purposes.
+	 * (There is no '\0' if a longer lookahead has read this token before, as
+	 * for the MEMBER in NOT MEMBER OF.)
 	 */
 	yyextra->lookahead_end = yyextra->core_yy_extra.scanbuf +
 		*llocp + cur_token_length;
-	Assert(*(yyextra->lookahead_end) == '\0');
+	Assert(*(yyextra->lookahead_end) == '\0' || cur_token == MEMBER);
 
 	/*
 	 * Save and restore *llocp around the call.  It might look like we could
@@ -1029,6 +1031,17 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 				case SIMILAR:
 					cur_token = NOT_LA;
 					break;
+				case MEMBER:
+					{
+						/* It can be a column, so look for OF as well. */
+						next_token = ora_internal_yylex(yyscanner, llocp, &aux1);
+						push_back_token(yyscanner, next_token, &aux1);
+						*llocp = cur_yylloc;
+
+						if (next_token == OF)
+							cur_token = NOT_LA;
+					}
+					break;
 			}
 			break;
 
@@ -1065,6 +1078,9 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 			/* Distinguish an object method prefix from an identifier. */
 			if (next_token == FUNCTION || next_token == PROCEDURE)
 				cur_token = MEMBER_LA;
+			/* x MEMBER OF y, as opposed to an alias */
+			else if (next_token == OF)
+				cur_token = MEMBER_OF_LA;
 			break;
 
 		case CONSTRUCTOR:

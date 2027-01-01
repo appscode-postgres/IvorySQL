@@ -59,6 +59,11 @@ CREATE TYPE <replaceable class="parameter">name</replaceable> (
 )
 
 CREATE TYPE <replaceable class="parameter">name</replaceable>
+
+<phrase>In Oracle mode only:</phrase>
+
+CREATE [ OR REPLACE ] TYPE <replaceable class="parameter">name</replaceable> { AS | IS }
+    { TABLE | { VARRAY | VARYING ARRAY } ( <replaceable class="parameter">limit</replaceable> ) } OF <replaceable class="parameter">data_type</replaceable> [ NOT NULL ]
 </synopsis>
  </refsynopsisdiv>
 
@@ -491,6 +496,62 @@ CREATE TYPE <replaceable class="parameter">name</replaceable>
    make use of the collation information; this does not happen
    automatically merely by marking the type collatable.
   </para>
+  </refsect2>
+
+  <refsect2 id="sql-createtype-collection">
+   <title>Collection Types</title>
+
+   <para>
+    In Oracle mode, <literal>TABLE OF</literal> creates a nested table type
+    and <literal>VARRAY</literal> a type for up to
+    <replaceable class="parameter">limit</replaceable> elements.  The name of
+    the type is also the name of its constructor.  Variables and parameters of
+    <application>PL/iSQL</application> routines, columns, and attributes of
+    object types can have such a type:
+<programlisting>
+CREATE TYPE num_list AS TABLE OF NUMBER;
+CREATE TABLE orders (id NUMBER, items num_list) NESTED TABLE items STORE AS order_items;
+INSERT INTO orders VALUES (1, num_list(10, 20));
+SELECT o.id, i.COLUMN_VALUE FROM orders o, TABLE(o.items) i;
+SELECT id FROM orders WHERE 20 MEMBER OF items;
+SELECT CAST(MULTISET(SELECT id FROM orders) AS num_list) FROM dual;
+SELECT CAST(COLLECT(id ORDER BY id) AS num_list) FROM orders;
+</programlisting>
+    <literal>MULTISET UNION</literal>, <literal>MULTISET EXCEPT</literal> and
+    <literal>MULTISET INTERSECT</literal>, each with optional
+    <literal>ALL</literal> or <literal>DISTINCT</literal>, combine two
+    collections.  <literal>SET(<replaceable>collection</replaceable>)</literal>
+    removes duplicates, <literal>CARDINALITY()</literal> counts the elements,
+    and <literal>IS [ NOT ] EMPTY</literal> tests for none.
+   </para>
+
+   <para>
+    Such a type is a domain over an array of the element type, and its values
+    are shown, and can be used in <productname>PostgreSQL</productname> mode,
+    like arrays.  The elements are stored in the table itself, so
+    <literal>NESTED TABLE ... STORE AS</literal> is checked but makes no other
+    table, and <command>INSERT</command>, <command>UPDATE</command> and
+    <command>DELETE</command> can't change <literal>TABLE()</literal>.
+    <literal>COLLECT</literal> keeps null values, and returns an empty
+    collection if there are no rows.
+   </para>
+
+   <para>
+    <literal>=</literal> compares nested tables regardless of the order of
+    their elements.  They cannot be sorted or grouped.
+   </para>
+
+   <para>
+    As for object types, other users need the <literal>USAGE</literal>
+    privilege to use the type, which <literal>GRANT EXECUTE ON
+    <replaceable class="parameter">name</replaceable></literal> also grants.
+   </para>
+
+   <para>
+    <literal>OR REPLACE</literal> keeps the owner and the privileges of an
+    existing collection type.  A type that something else depends on can only
+    be replaced by the same definition.
+   </para>
   </refsect2>
 
   <refsect2 id="sql-createtype-array" xreflabel="Array Types">

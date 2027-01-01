@@ -695,6 +695,7 @@ typedef struct RangeFunction
 	bool		lateral;		/* does it have LATERAL prefix? */
 	bool		ordinality;		/* does it have WITH ORDINALITY suffix? */
 	bool		is_rowsfrom;	/* is result of ROWS FROM() syntax? */
+	bool		is_collection;	/* is it Oracle's TABLE(collection)? */
 	List	   *functions;		/* per-function information, see above */
 	Alias	   *alias;			/* table alias & optional column aliases */
 	List	   *coldeflist;		/* list of ColumnDef nodes to describe result
@@ -3055,6 +3056,7 @@ typedef struct CreateStmt
 	bool		if_not_exists;	/* just do nothing if it already exists? */
 	bool		with_rowid_seq;
 	bool		is_object;		/* internal: Oracle object type relation */
+	List	   *nested_tables;	/* columns of NESTED TABLE ... STORE AS */
 } CreateStmt;
 
 /* ----------
@@ -3592,7 +3594,27 @@ typedef struct CreateDomainStmt
 	TypeName   *typeName;		/* the base type */
 	CollateClause *collClause;	/* untransformed COLLATE spec, if any */
 	List	   *constraints;	/* constraints (list of Constraint nodes) */
+	/* for an Oracle collection type, see CreateCollectionTypeStmt: */
+	char		collkind;		/* its kind, or 0 */
+	int			colllimit;		/* limit of a VARRAY, else -1 */
+	bool		collnotnull;	/* elements are NOT NULL */
 } CreateDomainStmt;
+
+/* ----------------------
+ *		Oracle's CREATE [OR REPLACE] TYPE ... AS TABLE OF or AS VARRAY(n) OF
+ * ----------------------
+ */
+typedef struct CreateCollectionTypeStmt
+{
+	NodeTag		type;
+	RangeVar   *typevar;		/* the type to be created */
+	TypeName   *elemType;		/* type of the elements */
+	char		collkind;		/* TYPCOLL_TABLE or TYPCOLL_VARRAY */
+	int			colllimit;		/* limit of a VARRAY, else -1 */
+	bool		collnotnull;	/* elements are NOT NULL */
+	bool		replace;		/* CREATE OR REPLACE */
+	ParseLoc	location;		/* of the limit, or -1 */
+} CreateCollectionTypeStmt;
 
 /* ----------------------
  *		Create Operator Class Statement

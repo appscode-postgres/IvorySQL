@@ -106,6 +106,9 @@ TypeShellMake(const char *typeName, Oid typeNamespace, Oid ownerId)
 	values[Anum_pg_type_typisdefined - 1] = BoolGetDatum(false);
 	values[Anum_pg_type_typisobject - 1] = BoolGetDatum(false);
 	values[Anum_pg_type_typrefbase - 1] = ObjectIdGetDatum(InvalidOid);
+	values[Anum_pg_type_typcollkind - 1] = CharGetDatum(TYPCOLL_NONE);
+	values[Anum_pg_type_typcollnotnull - 1] = BoolGetDatum(false);
+	values[Anum_pg_type_typcolllimit - 1] = Int32GetDatum(-1);
 	values[Anum_pg_type_typdelim - 1] = CharGetDatum(DEFAULT_TYPDELIM);
 	values[Anum_pg_type_typrelid - 1] = ObjectIdGetDatum(InvalidOid);
 	values[Anum_pg_type_typsubscript - 1] = ObjectIdGetDatum(InvalidOid);
@@ -229,7 +232,10 @@ TypeCreate(Oid newTypeOid,
 		   int32 typNDims,		/* Array dimensions for baseType */
 		   bool typeNotNull,
 		   Oid typeCollation,
-		   bool isObject)
+		   bool isObject,
+		   char collKind,
+		   int32 collLimit,
+		   bool collNotNull)
 {
 	Relation	pg_type_desc;
 	Oid			typeObjectId;
@@ -367,6 +373,9 @@ TypeCreate(Oid newTypeOid,
 	values[Anum_pg_type_typisdefined - 1] = BoolGetDatum(true);
 	values[Anum_pg_type_typisobject - 1] = BoolGetDatum(isObject);
 	values[Anum_pg_type_typrefbase - 1] = ObjectIdGetDatum(InvalidOid);
+	values[Anum_pg_type_typcollkind - 1] = CharGetDatum(collKind);
+	values[Anum_pg_type_typcollnotnull - 1] = BoolGetDatum(collNotNull);
+	values[Anum_pg_type_typcolllimit - 1] = Int32GetDatum(collLimit);
 	values[Anum_pg_type_typdelim - 1] = CharGetDatum(typDelim);
 	values[Anum_pg_type_typrelid - 1] = ObjectIdGetDatum(relationOid);
 	values[Anum_pg_type_typsubscript - 1] = ObjectIdGetDatum(subscriptProcedure);
@@ -409,7 +418,7 @@ TypeCreate(Oid newTypeOid,
 	 */
 	if (isDependentType)
 		typacl = NULL;
-	else if (isObject)
+	else if (isObject || collKind != TYPCOLL_NONE)
 		typacl = get_object_type_default_acl(ownerId, typeNamespace);
 	else
 		typacl = get_user_default_acl(OBJECT_TYPE, ownerId,

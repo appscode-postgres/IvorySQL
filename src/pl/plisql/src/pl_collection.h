@@ -201,6 +201,7 @@ typedef struct PLiSQL_coll_meta
 	Oid			elemcollation;
 	char		tbl_kind;		/* a PLiSQL_tbl_kind value */
 	int32		varray_limit;	/* declared max size for VARRAY, else -1 */
+	bool		elemnotnull;	/* elements must not be null */
 
 	Oid			arraytypoid;	/* elem[]: the flat/SQL-visible type */
 	/* element storage properties, from get_typlenbyvalalign() */

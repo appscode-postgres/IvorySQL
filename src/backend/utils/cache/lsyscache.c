@@ -2858,6 +2858,24 @@ get_typisdefined(Oid typid)
 }
 
 /*
+ * get_typcollkind
+ *		Return the kind of an Oracle collection type, TYPCOLL_NONE for others
+ */
+char
+get_typcollkind(Oid typid)
+{
+	HeapTuple	tp = SearchSysCache1(TYPEOID, ObjectIdGetDatum(typid));
+	char		result = TYPCOLL_NONE;
+
+	if (HeapTupleIsValid(tp))
+	{
+		result = ((Form_pg_type) GETSTRUCT(tp))->typcollkind;
+		ReleaseSysCache(tp);
+	}
+	return result;
+}
+
+/*
  * get_typisobject
  *
  *		Given the type OID, determine whether it is an Oracle object type.

@@ -39,6 +39,7 @@
 #include "parser/parse_target.h"
 #include "parser/parse_type.h"
 #include "parser/parser.h"
+#include "utils/acl.h"
 #include "utils/builtins.h"
 #include "rewrite/rewriteManip.h"
 #include "utils/date.h"
@@ -75,6 +76,9 @@ static Node *transformFuncCall(ParseState *pstate, FuncCall *fn);
 static Node *transformMultiAssignRef(ParseState *pstate, MultiAssignRef *maref);
 static Node *transformCaseExpr(ParseState *pstate, CaseExpr *c);
 static Node *transformdecodeexpr(ParseState *pstate, CaseExpr *c);
+static Node *wrapMultisetQuery(Node *subselect);
+static void makeMultisetElements(ParseState *pstate, Query *qtree,
+								 TypeName *typeName, int location);
 static Node *transformSubLink(ParseState *pstate, SubLink *sublink);
 static Node *transformConnectByColumn(ParseState *pstate, ColumnRef *cref);
 static Node *transformConnectByOp(ParseState *pstate, ConnectByExpr *raw);
@@ -3188,6 +3192,7 @@ transformConnectByPath(ParseState *pstate, FuncCall *fn)
 static Node *
 transformSubLink(ParseState *pstate, SubLink *sublink)
 {
+	TypeName   *multisetType = NULL;
 	Node	   *result = (Node *) sublink;
 	Query	   *qtree;
 	const char *err;
@@ -3305,6 +3310,13 @@ transformSubLink(ParseState *pstate, SubLink *sublink)
 	/*
 	 * OK, let's transform the sub-SELECT.
 	 */
+	if (sublink->subLinkType == ARRAY_SUBLINK && sublink->testexpr != NULL)
+	{
+		multisetType = castNode(TypeName, sublink->testexpr);
+		sublink->testexpr = NULL;
+		sublink->subselect = wrapMultisetQuery(sublink->subselect);
+	}
+
 	qtree = parse_sub_analyze(sublink->subselect, pstate, NULL, false, true);
 
 	/*
@@ -3329,6 +3341,10 @@ transformSubLink(ParseState *pstate, SubLink *sublink)
 	else if (sublink->subLinkType == EXPR_SUBLINK ||
 			 sublink->subLinkType == ARRAY_SUBLINK)
 	{
+		if (multisetType != NULL)
+			makeMultisetElements(pstate, qtree, multisetType,
+								 sublink->location);
+
 		/*
 		 * Make sure the subselect delivers a single column (ignoring resjunk
 		 * targets).
@@ -4315,11 +4331,31 @@ transformTypeCast(ParseState *pstate, TypeCast *tc)
 	if (location < 0)
 		location = tc->typeName->location;
 
-	result = coerce_to_target_type(pstate, expr, inputType,
-								   targetType, targetTypmod,
-								   COERCION_EXPLICIT,
-								   COERCE_EXPLICIT_CAST,
-								   location);
+	/*
+	 * Elements that are too long for an Oracle collection type are an error
+	 * there, as in an assignment, and are not truncated.
+	 */
+	result = NULL;
+	if (compatible_db == ORA_PARSER && get_typcollkind(targetType) != TYPCOLL_NONE)
+	{
+		AclResult	aclresult;
+
+		aclresult = object_aclcheck(TypeRelationId, targetType, GetUserId(),
+									ACL_USAGE);
+		if (aclresult != ACLCHECK_OK)
+			aclcheck_error_type(aclresult, targetType);
+		result = coerce_to_target_type(pstate, expr, inputType,
+									   targetType, targetTypmod,
+									   COERCION_ASSIGNMENT,
+									   COERCE_EXPLICIT_CAST,
+									   location);
+	}
+	if (result == NULL)
+		result = coerce_to_target_type(pstate, expr, inputType,
+									   targetType, targetTypmod,
+									   COERCION_EXPLICIT,
+									   COERCE_EXPLICIT_CAST,
+									   location);
 	if (result == NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_CANNOT_COERCE),
@@ -4329,6 +4365,92 @@ transformTypeCast(ParseState *pstate, TypeCast *tc)
 				 parser_coercion_errposition(pstate, location, expr)));
 
 	return result;
+}
+
+/*
+ * For CAST(MULTISET(subquery) AS collection_type), wrap the raw subquery so
+ * that its columns can be combined to one.
+ */
+static Node *
+wrapMultisetQuery(Node *subselect)
+{
+	SelectStmt *wrapper = makeNode(SelectStmt);
+	RangeSubselect *rss = makeNode(RangeSubselect);
+	ColumnRef  *star = makeNode(ColumnRef);
+	ResTarget  *target = makeNode(ResTarget);
+
+	rss->subquery = subselect;
+	rss->alias = makeAlias("multiset", NIL);
+	star->fields = list_make1(makeNode(A_Star));
+	star->location = -1;
+	target->val = (Node *) star;
+	target->location = -1;
+	wrapper->targetList = list_make1(target);
+	wrapper->fromClause = list_make1(rss);
+	return (Node *) wrapper;
+}
+
+/*
+ * ... and make the elements from the columns of the wrapped query.
+ */
+static void
+makeMultisetElements(ParseState *pstate, Query *qtree, TypeName *typeName,
+					 int location)
+{
+	Oid			colltype;
+	int32		typmod;
+	Oid			elemtype;
+	TargetEntry *tle;
+	Node	   *expr;
+	Oid			exprtype;
+
+	typenameTypeIdAndMod(pstate, typeName, &colltype, &typmod);
+	elemtype = get_element_type(getBaseTypeAndTypmod(colltype, &typmod));
+	if (!OidIsValid(elemtype))
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("MULTISET must be cast to a collection type, not to %s",
+						format_type_be(colltype)),
+				 parser_errposition(pstate, typeName->location)));
+
+	tle = linitial_node(TargetEntry, qtree->targetList);
+	expr = (Node *) tle->expr;
+	exprtype = exprType(expr);
+	if (type_is_rowtype(elemtype) &&
+		(list_length(qtree->targetList) > 1 || getBaseType(exprtype) != getBaseType(elemtype)))
+	{
+		/* the columns are the attributes of an object */
+		RowExpr    *row = makeNode(RowExpr);
+
+		foreach_node(TargetEntry, te, qtree->targetList)
+			row->args = lappend(row->args, te->expr);
+		row->row_typeid = RECORDOID;
+		row->row_format = COERCE_EXPLICIT_CALL;
+		row->location = location;
+		expr = (Node *) row;
+		exprtype = RECORDOID;
+		/* the name that a dumped view gets, so that it stays the same */
+		tle->resname = pstrdup("row");
+	}
+	else if (list_length(qtree->targetList) > 1)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("subquery must return only one column"),
+				 parser_errposition(pstate, location)));
+
+	tle->expr = (Expr *) coerce_to_target_type(pstate, expr, exprtype,
+											   elemtype, typmod,
+											   COERCION_ASSIGNMENT,
+											   COERCE_EXPLICIT_CAST,
+											   location);
+	if (tle->expr == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_CANNOT_COERCE),
+				 errmsg("cannot convert the result of the subquery to elements of type %s",
+						format_type_be(elemtype)),
+				 parser_errposition(pstate, location)));
+	qtree->targetList = list_make1(tle);
+	assign_query_collations(pstate, qtree);
 }
 
 /*
