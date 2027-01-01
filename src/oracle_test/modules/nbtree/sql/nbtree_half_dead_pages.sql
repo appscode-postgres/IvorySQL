@@ -37,6 +37,7 @@ CREATE PROCEDURE wait_prunable() LANGUAGE plpgsql AS $$
 		END LOOP;
 	END
 $$;
+/
 
 -- Make all injection points local to this process, for concurrency.
 SELECT injection_points_set_local();

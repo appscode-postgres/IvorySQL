@@ -18,18 +18,18 @@ create extension if not exists amcheck;
 reset client_min_messages;
 -- Make all injection points local to this process, for concurrency.
 SELECT injection_points_set_local();
- injection_points_set_local
+ injection_points_set_local 
 ----------------------------
-
+ 
 (1 row)
 
 -- Use the index for all the queries
 set enable_seqscan=off;
 -- Print a NOTICE whenever an incomplete split gets fixed
 SELECT injection_points_attach('nbtree-finish-incomplete-split', 'notice');
- injection_points_attach
+ injection_points_attach 
 -------------------------
-
+ 
 (1 row)
 
 --
@@ -104,7 +104,7 @@ $$;
 select insert_n(1, 1000) as next_i
 \gset
 select verify(:next_i);
- verify
+ verify 
 --------
  t
 (1 row)
@@ -113,23 +113,23 @@ select verify(:next_i);
 -- Test incomplete leaf split
 --
 SELECT injection_points_attach('nbtree-leave-leaf-split-incomplete', 'error');
- injection_points_attach
+ injection_points_attach 
 -------------------------
-
+ 
 (1 row)
 
 select insert_until_fail(:next_i) as next_i
 \gset
 NOTICE:  failed with: error triggered for injection point nbtree-leave-leaf-split-incomplete
 SELECT injection_points_detach('nbtree-leave-leaf-split-incomplete');
- injection_points_detach
+ injection_points_detach 
 -------------------------
-
+ 
 (1 row)
 
 -- Verify that a scan works even though there's an incomplete split
 select verify(:next_i);
- verify
+ verify 
 --------
  t
 (1 row)
@@ -140,7 +140,7 @@ select insert_n(:next_i, 10) as next_i
 NOTICE:  notice triggered for injection point nbtree-finish-incomplete-split
 -- Verify that a scan still works
 select verify(:next_i);
- verify
+ verify 
 --------
  t
 (1 row)
@@ -149,23 +149,23 @@ select verify(:next_i);
 -- Test incomplete internal page split
 --
 SELECT injection_points_attach('nbtree-leave-internal-split-incomplete', 'error');
- injection_points_attach
+ injection_points_attach 
 -------------------------
-
+ 
 (1 row)
 
 select insert_until_fail(:next_i, 100) as next_i
 \gset
 NOTICE:  failed with: error triggered for injection point nbtree-leave-internal-split-incomplete
 SELECT injection_points_detach('nbtree-leave-internal-split-incomplete');
- injection_points_detach
+ injection_points_detach 
 -------------------------
-
+ 
 (1 row)
 
  -- Verify that a scan works even though there's an incomplete split
 select verify(:next_i);
- verify
+ verify 
 --------
  t
 (1 row)
@@ -176,15 +176,15 @@ select insert_n(:next_i, 10) as next_i
 NOTICE:  notice triggered for injection point nbtree-finish-incomplete-split
 -- Verify that a scan still works
 select verify(:next_i);
- verify
+ verify 
 --------
  t
 (1 row)
 
 SELECT injection_points_detach('nbtree-finish-incomplete-split');
- injection_points_detach
+ injection_points_detach 
 -------------------------
-
+ 
 (1 row)
 
 drop extension amcheck;

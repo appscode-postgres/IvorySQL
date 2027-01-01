@@ -313,7 +313,10 @@ COMMIT;
 
 -- This should fail gracefully with proper error message
 -- \set ON_ERROR_STOP off
+-- the context would show the port of the server
+\set SHOW_CONTEXT never
 SELECT test_function_error();
+\set SHOW_CONTEXT errors
 -- \set ON_ERROR_STOP on
 
 --
