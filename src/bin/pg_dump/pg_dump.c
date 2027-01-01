@@ -12579,7 +12579,8 @@ dumpTableComment(Archive *fout, const TableInfo *tbinfo,
 									  .deps = &(tbinfo->dobj.dumpId),
 									  .nDeps = 1));
 		}
-		else if (objsubid > 0 && objsubid <= tbinfo->numatts)
+		else if (objsubid > 0 && objsubid <= tbinfo->numatts &&
+				 !(tbinfo->forceview_case && tbinfo->attisdropped[objsubid - 1]))
 		{
 			resetPQExpBuffer(tag);
 			appendPQExpBuffer(tag, "COLUMN %s.",
@@ -18334,6 +18335,11 @@ dumpTableSecLabel(Archive *fout, const TableInfo *tbinfo, const char *reltypenam
 		const char *label = labels[i].label;
 		int			objsubid = labels[i].objsubid;
 
+		/* an invalid view has no columns, see appendForceViewStmt */
+		if (objsubid > 0 && tbinfo->forceview_case &&
+			tbinfo->attisdropped[objsubid - 1])
+			continue;
+
 		resetPQExpBuffer(target);
 		if (objsubid == 0)
 		{
@@ -18679,6 +18685,39 @@ dumpTable(Archive *fout, const TableInfo *tbinfo)
 }
 
 /*
+ * The definition of a view that became invalid begins with CREATE FORCE VIEW
+ * schema.name, as the server writes it.  Returns the length of that part if
+ * the options of the view don't follow, otherwise 0.
+ */
+static size_t
+forceViewHeaderLength(const char *source)
+{
+	static const char start[] = "CREATE FORCE VIEW ";
+	const char *p = source;
+
+	if (strncmp(p, start, strlen(start)) != 0)
+		return 0;
+	p += strlen(start);
+
+	for (int i = 0; i < 2; i++)
+	{
+		if (i == 1 && *p++ != '.')
+			return 0;
+		if (*p == '"')
+		{
+			for (p++; *p != '\0'; p++)
+			{
+				if (*p == '"' && *++p != '"')
+					break;
+			}
+		}
+		else
+			p += strcspn(p, ". ");
+	}
+	return strncmp(p, " AS \n", 5) == 0 ? p - source : 0;
+}
+
+/*
  * An invalid FORCE VIEW has no _RETURN rule.  Its catalog entry contains a
  * complete CREATE statement, not the SELECT returned for an ordinary view.
  * Execute it with the original identifier case and the view's schema first
@@ -18693,6 +18732,8 @@ appendForceViewStmt(Archive *fout, PQExpBuffer q, const TableInfo *tbinfo)
 	PQExpBuffer body = createPQExpBuffer();
 	PGresult   *res;
 	const char *ident_case;
+	const char *source;
+	size_t		header_len;
 
 	switch (tbinfo->forceview_case)
 	{
@@ -18712,9 +18753,26 @@ appendForceViewStmt(Archive *fout, PQExpBuffer q, const TableInfo *tbinfo)
 	}
 
 	appendPQExpBuffer(query,
-		"SELECT source FROM pg_catalog.pg_force_view WHERE fvoid = '%u'::pg_catalog.oid",
+		"SELECT source, EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a "
+		"WHERE a.attrelid = fvoid AND a.attnum > 0 AND (a.attacl IS NOT NULL "
+		"OR EXISTS (SELECT 1 FROM pg_catalog.pg_attrdef d "
+		"WHERE d.adrelid = fvoid AND d.adnum = a.attnum) "
+		"OR EXISTS (SELECT 1 FROM pg_catalog.pg_description c "
+		"WHERE c.objoid = fvoid AND c.objsubid = a.attnum "
+		"AND c.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass) "
+		"OR EXISTS (SELECT 1 FROM pg_catalog.pg_seclabel l "
+		"WHERE l.objoid = fvoid AND l.objsubid = a.attnum "
+		"AND l.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass))) "
+		"FROM pg_catalog.pg_force_view WHERE fvoid = '%u'::pg_catalog.oid",
 		tbinfo->dobj.catId.oid);
 	res = ExecuteSqlQueryForSingleRow(fout, query->data);
+	if (strcmp(PQgetvalue(res, 0, 1), "t") == 0)
+	{
+		/* They need a column, and there is none until the view is compiled */
+		pg_log_warning("privileges, default values, comments and security labels on columns of the invalid view \"%s.%s\" are not dumped",
+					   tbinfo->dobj.namespace->dobj.name, tbinfo->dobj.name);
+		pg_log_warning_hint("Compile the view with ALTER VIEW ... COMPILE first.");
+	}
 	if (PQgetisnull(res, 0, 0) || PQgetlength(res, 0, 0) == 0)
 		pg_fatal("definition of force view \"%s\" appears to be empty",
 				 tbinfo->dobj.name);
@@ -18733,7 +18791,36 @@ appendForceViewStmt(Archive *fout, PQExpBuffer q, const TableInfo *tbinfo)
 		"    PERFORM pg_catalog.set_config('ivorysql.identifier_case_switch', ");
 	appendStringLiteralAH(body, ident_case, fout);
 	appendPQExpBufferStr(body, ", true);\n    EXECUTE ");
-	appendStringLiteralAH(body, PQgetvalue(res, 0, 0), fout);
+	source = PQgetvalue(res, 0, 0);
+	header_len = tbinfo->forceview_case == 'u' ? forceViewHeaderLength(source) : 0;
+	if (header_len > 0 &&
+		(nonemptyReloptions(tbinfo->reloptions) || tbinfo->checkoption ||
+		 tbinfo->readOnly))
+	{
+		PQExpBuffer definition = createPQExpBuffer();
+		const char *separator = "";
+
+		/* The text of a server that left out the options */
+		appendBinaryPQExpBuffer(definition, source, header_len);
+		appendPQExpBufferStr(definition, " WITH (");
+		if (nonemptyReloptions(tbinfo->reloptions))
+		{
+			appendReloptionsArrayAH(definition, tbinfo->reloptions, "", fout);
+			separator = ", ";
+		}
+		if (tbinfo->checkoption)
+			appendPQExpBuffer(definition, "%scheck_option = '%s'", separator,
+							  strcmp(tbinfo->checkoption, "LOCAL") == 0 ? "local" : "cascaded");
+		if (tbinfo->readOnly)
+			appendPQExpBuffer(definition, "%sread_only = 'true'",
+							  tbinfo->checkoption ? ", " : separator);
+		appendPQExpBufferChar(definition, ')');
+		appendPQExpBufferStr(definition, source + header_len);
+		appendStringLiteralAH(body, definition->data, fout);
+		destroyPQExpBuffer(definition);
+	}
+	else
+		appendStringLiteralAH(body, source, fout);
 	appendPQExpBufferStr(body, ";\n"
 		"    PERFORM pg_catalog.set_config('ivorysql.identifier_case_switch', saved_case, true);\n"
 		"    PERFORM pg_catalog.set_config('search_path', saved_path, true);\n"

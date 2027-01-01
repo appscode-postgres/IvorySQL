@@ -37,6 +37,22 @@ SET SESSION AUTHORIZATION regress_dummy_seclabel_user1;
 SECURITY LABEL ON TABLE dummy_seclabel_tbl1 IS 'classified';			-- OK
 SECURITY LABEL ON COLUMN dummy_seclabel_tbl1.a IS 'unclassified';		-- OK
 SECURITY LABEL ON COLUMN dummy_seclabel_tbl1 IS 'unclassified';	-- fail
+
+-- a view keeps its labels when it is compiled again
+CREATE TABLE dummy_seclabel_base (a int, b text);
+CREATE VIEW dummy_seclabel_view AS SELECT * FROM dummy_seclabel_base;
+SECURITY LABEL ON VIEW dummy_seclabel_view IS 'classified';
+SECURITY LABEL ON COLUMN dummy_seclabel_view.b IS 'unclassified';
+DROP TABLE dummy_seclabel_base;
+CREATE TABLE dummy_seclabel_base (a int, b text);
+SELECT * FROM dummy_seclabel_view;
+SELECT objsubid, label FROM pg_seclabel WHERE objoid = 'dummy_seclabel_view'::regclass ORDER BY 1;
+CREATE OR REPLACE FORCE VIEW dummy_seclabel_view AS SELECT b, a FROM dummy_seclabel_base2;
+CREATE TABLE dummy_seclabel_base2 (a int, b text);
+SELECT * FROM dummy_seclabel_view;
+SELECT objsubid, label FROM pg_seclabel WHERE objoid = 'dummy_seclabel_view'::regclass ORDER BY 1;
+DROP VIEW dummy_seclabel_view;
+DROP TABLE dummy_seclabel_base, dummy_seclabel_base2;
 SECURITY LABEL ON TABLE dummy_seclabel_tbl1 IS '...invalid label...';	-- fail
 SECURITY LABEL FOR 'dummy' ON TABLE dummy_seclabel_tbl1 IS 'unclassified';	-- OK
 SECURITY LABEL FOR 'unknown_seclabel' ON TABLE dummy_seclabel_tbl1 IS 'classified';	-- fail

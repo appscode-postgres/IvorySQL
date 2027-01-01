@@ -17,25 +17,34 @@
 #include "access/genam.h"
 #include "access/htup_details.h"
 #include "access/relation.h"
+#include "access/reloptions.h"
 #include "access/xact.h"
 #include "access/table.h"
 #include "catalog/dependency.h"
 #include "catalog/heap.h"
 #include "catalog/indexing.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_attrdef.h"
 #include "catalog/pg_depend.h"
 #include "catalog/pg_force_view.h"
 #include "catalog/pg_rewrite.h"		
+#include "catalog/pg_seclabel.h"
+#include "commands/comment.h"
+#include "commands/defrem.h"
+#include "commands/seclabel.h"
 #include "commands/tablecmds.h"
 #include "commands/view.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
+#include "nodes/pg_list.h"
 #include "parser/analyze.h"
+#include "parser/parse_coerce.h"
 #include "parser/parser.h"
 #include "rewrite/rewriteDefine.h"
 #include "rewrite/rewriteHandler.h"
 #include "rewrite/rewriteSupport.h"
+#include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
 #include "utils/memutils.h"
@@ -48,6 +57,23 @@
 #include "utils/snapmgr.h"
 
 static void checkViewColumns(TupleDesc newdesc, TupleDesc olddesc);
+static List *get_view_options(Oid viewid);
+
+/*
+ * What belongs to a column of an invalid view.  The columns are still in
+ * pg_attribute, marked as dropped, so that this is not lost until the view is
+ * valid again.
+ */
+typedef struct InvalidViewColumn
+{
+	char	   *name;
+	AttrNumber	attnum;
+	Acl		   *acl;
+	Node	   *default_expr;
+	char	   *comment;
+	List	   *providers;		/* of security labels */
+	List	   *labels;
+} InvalidViewColumn;
 
 /*---------------------------------------------------------------------
  * DefineVirtualRelation
@@ -122,6 +148,7 @@ DefineVirtualRelation(RangeVar *relation, List *tlist, bool replace,
 
 			make_view_valid(tlist, viewOid, options, viewParse);
 			ObjectAddressSet(address, RelationRelationId, viewOid);
+			recordDependencyOnCurrentExtension(&address, true);
 			return address;
 		}
 	}
@@ -324,6 +351,8 @@ CreateForceVirtualPlaceholder(RangeVar *relation, bool replace, List *options, b
 		ObjectAddress address;
 
 		ObjectAddressSet(address, RelationRelationId, viewOid);
+		if (replace)
+			recordDependencyOnCurrentExtension(&address, true);
 		*need_update = replace;
 		return address;
 	}
@@ -337,6 +366,7 @@ CreateForceVirtualPlaceholder(RangeVar *relation, bool replace, List *options, b
 
 			make_view_invalid(viewOid);
 			ObjectAddressSet(address, RelationRelationId, viewOid);
+			recordDependencyOnCurrentExtension(&address, true);
 			*need_update = true;
 			return address;
 		}
@@ -1055,6 +1085,7 @@ compile_force_view(Oid viewoid)
 	bool		isnull;
 	char		*fview_querystring;
 	Datum		view_source;
+	bool		server_text;
 	List	   *raw_parsetree_list;
 	RawStmt    *rs;
 	Node		*node;
@@ -1075,6 +1106,7 @@ compile_force_view(Oid viewoid)
 		elog(ERROR, "the definition of force view %u is lost", viewoid);
 
 	fview_querystring = TextDatumGetCString(view_source);
+	server_text = ((Form_pg_force_view) GETSTRUCT(tup))->ident_case == IDENT_CASE_UNDEFINE;
 	ReleaseSysCache(tup);
 
 	/* Parse the SQL into a raw parse tree. */
@@ -1091,6 +1123,11 @@ compile_force_view(Oid viewoid)
 	 * Compile the view definition.
 	 * Errors are not suppressed, so users can diagnose problems.
 	 */
+	if (server_text)
+	{
+		/* It is the definition of a view that became invalid; keep its options */
+		((ViewStmt *) node)->options = get_view_options(viewoid);
+	}
 	res = compile_force_view_internal((ViewStmt *) node, fview_querystring, viewoid);
 	pfree(fview_querystring);
 
@@ -1129,6 +1166,320 @@ delete_column_dependencies(Oid viewid)
 	systable_endscan(scan);
 
 	table_close(depRel, RowExclusiveLock);
+}
+
+/*
+ * Mark the columns of a view as dropped.  Nobody sees them any more, but their
+ * privileges, default values, comments and security labels are kept.  GRANT,
+ * REVOKE and a change of the owner take them into account, see aclchk.c and
+ * change_owner_fix_column_acls().
+ */
+static void
+hide_view_columns(Oid viewid)
+{
+	Relation	attrel;
+	ScanKeyData key[1];
+	SysScanDesc scan;
+	HeapTuple	tup;
+
+	attrel = table_open(AttributeRelationId, RowExclusiveLock);
+	ScanKeyInit(&key[0],
+				Anum_pg_attribute_attrelid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(viewid));
+	scan = systable_beginscan(attrel, AttributeRelidNumIndexId, true,
+							  NULL, 1, key);
+	while (HeapTupleIsValid(tup = systable_getnext(scan)))
+	{
+		Form_pg_attribute att;
+
+		tup = heap_copytuple(tup);
+		att = (Form_pg_attribute) GETSTRUCT(tup);
+		att->attisdropped = true;
+		att->atthasdef = false;
+		CatalogTupleUpdate(attrel, &tup->t_self, tup);
+		heap_freetuple(tup);
+	}
+	systable_endscan(scan);
+	table_close(attrel, RowExclusiveLock);
+}
+
+/*
+ * Get the security labels of a column, and delete them.
+ */
+static void
+take_column_labels(Oid viewid, InvalidViewColumn *column)
+{
+	Relation	labelrel;
+	ScanKeyData key[3];
+	SysScanDesc scan;
+	HeapTuple	tup;
+
+	labelrel = table_open(SecLabelRelationId, RowExclusiveLock);
+	ScanKeyInit(&key[0],
+				Anum_pg_seclabel_objoid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(viewid));
+	ScanKeyInit(&key[1],
+				Anum_pg_seclabel_classoid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(RelationRelationId));
+	ScanKeyInit(&key[2],
+				Anum_pg_seclabel_objsubid,
+				BTEqualStrategyNumber, F_INT4EQ,
+				Int32GetDatum(column->attnum));
+	scan = systable_beginscan(labelrel, SecLabelObjectIndexId, true,
+							  NULL, 3, key);
+	while (HeapTupleIsValid(tup = systable_getnext(scan)))
+	{
+		bool		isnull;
+		Datum		datum;
+
+		datum = heap_getattr(tup, Anum_pg_seclabel_provider,
+							 RelationGetDescr(labelrel), &isnull);
+		column->providers = lappend(column->providers,
+									TextDatumGetCString(datum));
+		datum = heap_getattr(tup, Anum_pg_seclabel_label,
+							 RelationGetDescr(labelrel), &isnull);
+		column->labels = lappend(column->labels, TextDatumGetCString(datum));
+		CatalogTupleDelete(labelrel, &tup->t_self);
+	}
+	systable_endscan(scan);
+	table_close(labelrel, RowExclusiveLock);
+}
+
+/*
+ * Get what belongs to the columns that the view had before it became invalid,
+ * and remove the columns.  Returns a list of InvalidViewColumn.
+ */
+static List *
+take_hidden_columns(Relation rel)
+{
+	Oid			viewid = RelationGetRelid(rel);
+	TupleDesc	tupdesc = RelationGetDescr(rel);
+	List	   *result = NIL;
+	Relation	classrel;
+	HeapTuple	tup;
+
+	if (tupdesc->natts == 0)
+		return NIL;
+
+	for (AttrNumber attnum = 1; attnum <= tupdesc->natts; attnum++)
+	{
+		InvalidViewColumn *column = palloc0_object(InvalidViewColumn);
+		Oid			defoid;
+		Datum		acl;
+		bool		isnull;
+
+		column->name = pstrdup(NameStr(TupleDescAttr(tupdesc, attnum - 1)->attname));
+		column->attnum = attnum;
+
+		tup = SearchSysCache2(ATTNUM, ObjectIdGetDatum(viewid),
+							  Int16GetDatum(attnum));
+		if (!HeapTupleIsValid(tup))
+			elog(ERROR, "cache lookup failed for attribute %d of relation %u",
+				 attnum, viewid);
+		acl = SysCacheGetAttr(ATTNUM, tup, Anum_pg_attribute_attacl, &isnull);
+		if (!isnull)
+		{
+			Oid		   *members;
+			int			nmembers;
+
+			column->acl = DatumGetAclPCopy(acl);
+			nmembers = aclmembers(column->acl, &members);
+			updateAclDependencies(RelationRelationId, viewid, attnum,
+								  rel->rd_rel->relowner,
+								  nmembers, members, 0, NULL);
+		}
+		ReleaseSysCache(tup);
+
+		defoid = GetAttrDefaultOid(viewid, attnum);
+		if (OidIsValid(defoid))
+		{
+			Relation	defrel = table_open(AttrDefaultRelationId, AccessShareLock);
+			ScanKeyData key[1];
+			SysScanDesc scan;
+
+			ScanKeyInit(&key[0],
+						Anum_pg_attrdef_oid,
+						BTEqualStrategyNumber, F_OIDEQ,
+						ObjectIdGetDatum(defoid));
+			scan = systable_beginscan(defrel, AttrDefaultOidIndexId, true,
+									  NULL, 1, key);
+			tup = systable_getnext(scan);
+			if (HeapTupleIsValid(tup))
+			{
+				Datum		bin = heap_getattr(tup, Anum_pg_attrdef_adbin,
+											   RelationGetDescr(defrel), &isnull);
+
+				if (!isnull)
+					column->default_expr = stringToNode(TextDatumGetCString(bin));
+			}
+			systable_endscan(scan);
+			table_close(defrel, AccessShareLock);
+			RemoveAttrDefault(viewid, attnum, DROP_RESTRICT, false, true);
+		}
+
+		column->comment = GetComment(viewid, RelationRelationId, attnum);
+		if (column->comment != NULL)
+			DeleteComments(viewid, RelationRelationId, attnum);
+		take_column_labels(viewid, column);
+
+		result = lappend(result, column);
+	}
+
+	CommandCounterIncrement();
+	DeleteAttributeTuples(viewid);
+
+	classrel = table_open(RelationRelationId, RowExclusiveLock);
+	tup = SearchSysCacheCopy1(RELOID, ObjectIdGetDatum(viewid));
+	if (!HeapTupleIsValid(tup))
+		elog(ERROR, "cache lookup failed for relation %u", viewid);
+	((Form_pg_class) GETSTRUCT(tup))->relnatts = 0;
+	CatalogTupleUpdate(classrel, &tup->t_self, tup);
+	heap_freetuple(tup);
+	table_close(classrel, RowExclusiveLock);
+
+	CommandCounterIncrement();
+	return result;
+}
+
+/*
+ * Give the columns of a view that is valid again what the columns with the
+ * same names had before.
+ */
+static void
+restore_view_columns(Oid viewid, List *columns)
+{
+	Relation	rel;
+	Relation	attrel;
+
+	if (columns == NIL)
+		return;
+
+	rel = relation_open(viewid, NoLock);
+	attrel = table_open(AttributeRelationId, RowExclusiveLock);
+
+	foreach_ptr(InvalidViewColumn, column, columns)
+	{
+		AttrNumber	attnum = get_attnum(viewid, column->name);
+		ListCell   *lc1;
+		ListCell   *lc2;
+
+		if (attnum == InvalidAttrNumber)
+			continue;
+
+		if (column->acl != NULL)
+		{
+			Datum		values[Natts_pg_attribute] = {0};
+			bool		nulls[Natts_pg_attribute] = {0};
+			bool		replaces[Natts_pg_attribute] = {0};
+			HeapTuple	tup;
+			HeapTuple	newtup;
+			Oid		   *members;
+			int			nmembers;
+
+			tup = SearchSysCache2(ATTNUM, ObjectIdGetDatum(viewid),
+								  Int16GetDatum(attnum));
+			if (!HeapTupleIsValid(tup))
+				elog(ERROR, "cache lookup failed for attribute %d of relation %u",
+					 attnum, viewid);
+			values[Anum_pg_attribute_attacl - 1] = PointerGetDatum(column->acl);
+			replaces[Anum_pg_attribute_attacl - 1] = true;
+			newtup = heap_modify_tuple(tup, RelationGetDescr(attrel),
+									   values, nulls, replaces);
+			CatalogTupleUpdate(attrel, &newtup->t_self, newtup);
+			heap_freetuple(newtup);
+			ReleaseSysCache(tup);
+
+			nmembers = aclmembers(column->acl, &members);
+			updateAclDependencies(RelationRelationId, viewid, attnum,
+								  rel->rd_rel->relowner,
+								  0, NULL, nmembers, members);
+			CommandCounterIncrement();
+		}
+
+		if (column->default_expr != NULL)
+		{
+			Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), attnum - 1);
+			Node	   *expr;
+
+			/* the type may be another one now */
+			expr = coerce_to_target_type(NULL, column->default_expr,
+										 exprType(column->default_expr),
+										 att->atttypid, att->atttypmod,
+										 COERCION_ASSIGNMENT,
+										 COERCE_IMPLICIT_CAST, -1);
+			if (expr == NULL)
+				ereport(WARNING,
+						(errcode(ERRCODE_DATATYPE_MISMATCH),
+						 errmsg("default for column \"%s\" of view \"%s\" is removed, because it cannot be cast to type %s",
+								column->name, RelationGetRelationName(rel),
+								format_type_be(att->atttypid))));
+			else
+			{
+				StoreAttrDefault(rel, attnum, expr, true);
+				CommandCounterIncrement();
+			}
+		}
+
+		if (column->comment != NULL)
+			CreateComments(viewid, RelationRelationId, attnum, column->comment);
+
+		forboth(lc1, column->providers, lc2, column->labels)
+		{
+			ObjectAddress address;
+
+			ObjectAddressSubSet(address, RelationRelationId, viewid, attnum);
+			SetSecurityLabel(&address, lfirst(lc1), lfirst(lc2));
+		}
+	}
+
+	table_close(attrel, RowExclusiveLock);
+	relation_close(rel, NoLock);
+}
+
+/*
+ * Get the options of a view, such as security_invoker.  Those for WITH CHECK
+ * OPTION and WITH READ ONLY are among them.
+ */
+static List *
+get_view_options(Oid viewid)
+{
+	HeapTuple	tuple;
+	Datum		reloptions;
+	bool		isnull;
+	List	   *result = NIL;
+
+	tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(viewid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for relation %u", viewid);
+	reloptions = SysCacheGetAttr(RELOID, tuple, Anum_pg_class_reloptions,
+								 &isnull);
+	if (!isnull)
+		result = untransformRelOptions(reloptions);
+	ReleaseSysCache(tuple);
+	return result;
+}
+
+/*
+ * Append these options to a CREATE VIEW command
+ */
+static void
+append_view_options(StringInfo buf, Oid viewid)
+{
+	const char *separator = " WITH (";
+	List	   *options = get_view_options(viewid);
+
+	foreach_node(DefElem, option, options)
+	{
+		appendStringInfo(buf, "%s%s = %s", separator,
+						 quote_identifier(option->defname),
+						 quote_literal_cstr(defGetString(option)));
+		separator = ", ";
+	}
+	if (options != NIL)
+		appendStringInfoChar(buf, ')');
 }
 
 /* 
@@ -1171,14 +1522,15 @@ make_view_invalid(Oid viewid)
 
 	/*
 	 * 1.pg_attribute
-	 * Create or replace force view maybe change targetlist of view.
+	 * Create or replace force view maybe change targetlist of view.  Until
+	 * then, keep what belongs to the columns.
 	 */
-	DeleteAttributeTuples(viewid);
+	hide_view_columns(viewid);
 	delete_column_dependencies(viewid);
 
 	/*
 	 *  2.pg_class
-	 * Update the relhasrules and relnatts of pg_class.
+	 * Update the relhasrules of pg_class.
 	 */
 	relation = table_open(RelationRelationId, RowExclusiveLock);
 	tuple = SearchSysCacheCopy1(RELOID, ObjectIdGetDatum(viewid));
@@ -1186,7 +1538,6 @@ make_view_invalid(Oid viewid)
 		elog(ERROR, "cache lookup failed for relation %u", viewid);
 	classForm = (Form_pg_class) GETSTRUCT(tuple);
 	classForm->relhasrules = false;
-	classForm->relnatts = 0;
 	CatalogTupleUpdate(relation, &tuple->t_self, tuple);
 	heap_freetuple(tuple);
 	table_close(relation, RowExclusiveLock);
@@ -1229,6 +1580,7 @@ make_view_invalid(Oid viewid)
 	appendStringInfoString(buf, quote_identifier(get_namespace_name(get_rel_namespace(viewid))));
 	appendStringInfoChar(buf, '.');
 	appendStringInfoString(buf, quote_identifier(get_rel_name(viewid)));
+	append_view_options(buf, viewid);
 	appendStringInfoString(buf, " AS \n");
 	appendStringInfoString(buf, TextDatumGetCString(viewdef));
 
@@ -1263,6 +1615,7 @@ make_view_valid(List *tlist, Oid viewOid, List *options, Query *viewParse)
 	List	   *atcmds = NIL;
 	AlterTableCmd *atcmd;
 	List	   *attrList;
+	List	   *oldcolumns;
 	ListCell   *t;
 
 	if (!rel_is_force_view(viewOid))
@@ -1313,6 +1666,8 @@ make_view_valid(List *tlist, Oid viewOid, List *options, Query *viewParse)
 
 	/* Ensure the view is not currently in use. */
 	CheckTableNotInUse(rel, "COMPILE FORCE VIEW");
+
+	oldcolumns = take_hidden_columns(rel);
 
 	/*
 	 * Compare the new and old column lists.
@@ -1375,6 +1730,11 @@ make_view_valid(List *tlist, Oid viewOid, List *options, Query *viewParse)
 	table_close(relation, RowExclusiveLock);
 
 	DeleteForceView(viewOid);
+
+	/* Make all changes visible */
+	CommandCounterIncrement();
+
+	restore_view_columns(viewOid, oldcolumns);
 
 	/* Make all changes visible */
 	CommandCounterIncrement();
