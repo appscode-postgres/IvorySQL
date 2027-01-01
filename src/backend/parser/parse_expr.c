@@ -98,6 +98,7 @@ static Node *transformXmlExpr(ParseState *pstate, XmlExpr *x);
 static Node *transformXmlSerialize(ParseState *pstate, XmlSerialize *xs);
 static Node *transformBooleanTest(ParseState *pstate, BooleanTest *b);
 static Node *transformCurrentOfExpr(ParseState *pstate, CurrentOfExpr *cexpr);
+static bool isSequenceRef(ColumnRef *cref);
 static Node *transformSequenceRef(ParseState *pstate, ColumnRef *cref);
 static Node *transformColumnRef(ParseState *pstate, ColumnRef *cref);
 static Node *transformWholeRowRef(ParseState *pstate,
@@ -688,6 +689,20 @@ transformIndirection(ParseState *pstate, A_Indirection *ind)
 }
 
 /*
+ * Does this have the form [schema.]sequence.nextval or currval?
+ */
+static bool
+isSequenceRef(ColumnRef *cref)
+{
+	Node	   *last = llast(cref->fields);
+
+	return list_length(cref->fields) >= 2 && list_length(cref->fields) <= 3 &&
+		IsA(last, String) &&
+		(pg_strcasecmp(strVal(last), "nextval") == 0 ||
+		 pg_strcasecmp(strVal(last), "currval") == 0);
+}
+
+/*
  * Transform a sequence pseudocolumn, [[database.]schema.]sequence.nextval or
  * currval, into a call of the function of that name.  The sequence can also be
  * given by a synonym.
@@ -702,7 +717,7 @@ transformSequenceRef(ParseState *pstate, ColumnRef *cref)
 	A_Const    *arg = makeNode(A_Const);
 	TypeCast   *cast = makeNode(TypeCast);
 	FuncCall   *fcall;
-	Node	   *result;
+	Node	   *expr;
 
 	if (nfields > 2)
 	{
@@ -743,16 +758,33 @@ transformSequenceRef(ParseState *pstate, ColumnRef *cref)
 									copyObject(llast(cref->fields))),
 						 list_make1(cast), COERCE_EXPLICIT_CALL,
 						 cref->location);
-	result = transformFuncCall(pstate, fcall);
+	expr = transformFuncCall(pstate, fcall);
 
 	/*
 	 * All references to a sequence in a row get the same value.  Let the
-	 * executor tell them from calls of the functions.
+	 * executor tell them from calls of the functions.  In a column default,
+	 * build_column_default() does this, because the mark is lost when the
+	 * default is dumped and restored.
 	 */
-	if (IsA(result, FuncExpr))
-		((FuncExpr *) result)->funcformat = COERCE_SQL_SYNTAX;
+	if (pstate->p_expr_kind != EXPR_KIND_COLUMN_DEFAULT)
+	{
+		if (IsA(expr, FuncExpr))
+			((FuncExpr *) expr)->funcformat = COERCE_SQL_SYNTAX;
+	}
+	else
+	{
+		/* don't store a default that fails later */
+		relid = get_relname_relid(seqname, nspname ?
+								  get_namespace_oid(nspname, false) :
+								  get_rel_namespace(relid));
+		if (get_rel_relkind(relid) != RELKIND_SEQUENCE)
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("\"%s\" is not a sequence", seqname),
+					 parser_errposition(pstate, cref->location)));
+	}
 
-	return result;
+	return expr;
 }
 
 /*
@@ -838,6 +870,9 @@ transformColumnRefInternal(ParseState *pstate, ColumnRef *cref, bool missing_ok)
 			break;
 
 		case EXPR_KIND_COLUMN_DEFAULT:
+			/* Oracle allows sequence.NEXTVAL and sequence.CURRVAL */
+			if (compatible_db == ORA_PARSER && isSequenceRef(cref))
+				return transformSequenceRef(pstate, cref);
 			err = _("cannot use column reference in DEFAULT expression");
 			break;
 		case EXPR_KIND_PARTITION_BOUND:

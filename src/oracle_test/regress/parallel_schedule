@@ -254,4 +254,4 @@ test: ora_rowid_sequence
 # sequence.NEXTVAL and sequence.CURRVAL in a row
 # ----------
 
-test: ora_sequence_row
+test: ora_sequence_row ora_sequence_default

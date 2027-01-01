@@ -46,6 +46,7 @@
 #include "rewrite/rowsecurity.h"
 #include "tcop/tcopprot.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/guc.h"
@@ -103,6 +104,7 @@ static List *matchLocks(CmdType event, Relation relation,
 static Query *fireRIRrules(Query *parsetree, List *activeRIRs);
 static Bitmapset *adjust_view_column_set(Bitmapset *cols, List *targetlist);
 static List *get_generated_columns(Relation rel, int rt_index, bool include_stored);
+static bool mark_sequence_refs_walker(Node *node, void *context);
 
 
 /*
@@ -1437,7 +1439,29 @@ build_column_default(Relation rel, int attrno)
 						format_type_be(exprtype)),
 				 errhint("You will need to rewrite or cast the expression.")));
 
+	if (compatible_db == ORA_PARSER)
+		(void) mark_sequence_refs_walker(expr, NULL);
+
 	return expr;
+}
+
+/*
+ * Mark calls of nextval and currval as references to sequence.NEXTVAL and
+ * sequence.CURRVAL, which have the same value everywhere in a row.
+ */
+static bool
+mark_sequence_refs_walker(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, FuncExpr))
+	{
+		FuncExpr   *func = (FuncExpr *) node;
+
+		if (func->funcid == F_NEXTVAL || func->funcid == F_CURRVAL)
+			func->funcformat = COERCE_SQL_SYNTAX;
+	}
+	return expression_tree_walker(node, mark_sequence_refs_walker, context);
 }
 
 

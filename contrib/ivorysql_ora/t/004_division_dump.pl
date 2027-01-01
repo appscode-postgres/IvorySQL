@@ -67,6 +67,13 @@ ora_sql(sprintf($objects, 'ora'));
 ora_sql('CREATE VIEW ora_l AS SELECT i FROM t ORDER BY i LIMIT 3/2');
 $node->safe_psql('postgres', sprintf($objects, 'pg'));
 
+# A default with sequence.NEXTVAL is stored as a call of nextval().
+ora_sql(q{
+	CREATE SEQUENCE seq NOCACHE;
+	CREATE TABLE seq_t (id number DEFAULT seq.NEXTVAL, cur int DEFAULT seq.CURRVAL, n int);
+	INSERT INTO seq_t (n) VALUES (0);
+});
+
 my @queries = (
 	'SELECT * FROM ora_v ORDER BY i',
 	'SELECT * FROM pg_v ORDER BY i',
@@ -78,7 +85,9 @@ my @queries = (
 	'SELECT * FROM old_v ORDER BY id',
 	q{SELECT c.relname, pg_get_viewdef(c.oid) FROM pg_class c WHERE c.relname ~ '^(ora|pg|old)_(v|agg|l)$' ORDER BY 1},
 	q{SELECT c.relname, pg_get_indexdef(c.oid) FROM pg_class c WHERE c.relname ~ '^(ora|pg)_i$|^old_(div|mi)$' ORDER BY 1},
-	q{SELECT conrelid::regclass, pg_get_constraintdef(oid) FROM pg_constraint WHERE contype = 'c' AND conrelid::regclass::text ~ '^(ora|pg)_g$' ORDER BY 1}
+	q{SELECT conrelid::regclass, pg_get_constraintdef(oid) FROM pg_constraint WHERE contype = 'c' AND conrelid::regclass::text ~ '^(ora|pg)_g$' ORDER BY 1},
+	q{SELECT column_name, column_default FROM information_schema.columns WHERE table_name = 'seq_t' ORDER BY 1},
+	q{SELECT count(*) FROM pg_depend WHERE classid = 'pg_attrdef'::regclass AND refobjid = 'seq'::regclass}
 );
 my %before = map { $_ => ora_sql($_) } @queries;
 is($before{ $queries[0] },
@@ -88,6 +97,7 @@ like($before{ $queries[1] }, qr/^-7\|-3\|-3\|.*\n7\|3\|3\|/,
 	'view of the PostgreSQL port');
 is($before{ $queries[2] }, "7|3.5\n99|49.5", 'column of the Oracle port');
 is($before{ $queries[3] }, "7|3\n99|49", 'column of the PostgreSQL port');
+is($before{ $queries[-1] }, '2', 'the defaults depend on the sequence');
 is($before{'SELECT * FROM ora_l'}, '-7', 'LIMIT ignores the fraction');
 
 my %port = (pg => $node->port, ora => $node->oraport);
@@ -117,6 +127,12 @@ foreach my $dump_port ('pg', 'ora')
 			],
 			"restore of $dump_port through the port $restore_port");
 		is(ora_sql($_, $db), $before{$_}, "$db: $_") foreach @queries;
+		is( ora_sql(
+				'INSERT INTO seq_t (n) VALUES (seq.NEXTVAL); SELECT id, cur, n FROM seq_t ORDER BY id',
+				$db),
+			"1|1|0
+2|2|2",
+			"$db: default with a sequence");
 	}
 }
 

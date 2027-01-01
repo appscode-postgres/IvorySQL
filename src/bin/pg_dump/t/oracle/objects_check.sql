@@ -60,3 +60,7 @@ SELECT 'alt', (rowid).rowno, a FROM app.rw_alt ORDER BY a;
 SELECT 'part', (rowid).rowno, a FROM app.rw_part ORDER BY a;
 SELECT 'otab', (rowid).rowno, id, name FROM app.o_tab ORDER BY id;
 SELECT o.relname, count(*) FROM pg_class o JOIN pg_depend d ON d.refobjid = o.oid JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S' AND s.relhasrowid WHERE o.relnamespace = 'app'::regnamespace GROUP BY 1 ORDER BY 1;
+
+INSERT INTO app.has_seq_default (n) VALUES (app.seq_default.NEXTVAL);
+SELECT 'seqdef', id, cur, n FROM app.has_seq_default ORDER BY id;
+SELECT 'seqdep', count(*) FROM pg_depend WHERE classid = 'pg_attrdef'::regclass AND refobjid = 'app.seq_default'::regclass;
