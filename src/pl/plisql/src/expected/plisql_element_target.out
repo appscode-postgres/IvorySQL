@@ -131,15 +131,15 @@ BEGIN
 END;
 /
 NOTICE:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "x" {1,2,3}
-NOTICE:  subscript 9 is beyond the count of collection "a" {1,2,3}
-NOTICE:  subscript 9 is beyond the count of collection "a" {5}
-NOTICE:  null value cannot be assigned to variable "b(1)" declared NOT NULL {1,2,3} {1,2}
-NOTICE:  collection subscript must not be null {1,2,3}
-NOTICE:  query returned no rows {1,2,3}
-NOTICE:  query returned more than one row {1,2,3}
+NOTICE:  ORA-06533: subscript 9 is beyond the count of collection "a" {1,2,3}
+NOTICE:  ORA-06533: subscript 9 is beyond the count of collection "a" {5}
+NOTICE:  ORA-06502: null value cannot be assigned to variable "b(1)" declared NOT NULL {1,2,3} {1,2}
+NOTICE:  ORA-06502: collection subscript must not be null {1,2,3}
+NOTICE:  ORA-01403: query returned no rows {1,2,3}
+NOTICE:  ORA-01422: query returned more than one row {1,2,3}
 NOTICE:  failed {1,2,3} {5}
-NOTICE:  subscript 5 is beyond the count of collection "a" {1,2,3}
-NOTICE:  subscript 5 is outside the current collection bounds {1,2,3}
+NOTICE:  ORA-06533: subscript 5 is beyond the count of collection "a" {1,2,3}
+NOTICE:  ORA-06533: subscript 5 is outside the current collection bounds {1,2,3}
 -- package variables
 CREATE PACKAGE et_pk IS
   TYPE t IS TABLE OF int; TYPE r IS RECORD (x int, c t); TYPE tr IS TABLE OF r INDEX BY PLS_INTEGER;

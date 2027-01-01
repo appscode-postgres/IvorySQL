@@ -59,7 +59,7 @@ NOTICE:  1 emp1 100
 NOTICE:  0 f 0, rowcount 0, notfound t
 NOTICE:  {10,20,30}
 NOTICE:  3 3
-NOTICE:  -6532 subscript 4 exceeds the declared VARRAY limit 3, still 3
+NOTICE:  -6532 ORA-06532: subscript 4 exceeds the declared VARRAY limit 3, still 3
 NOTICE:  -6502 ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type numeric: "emp1", still 3
 NOTICE:  {1,2}
 NOTICE:  {0,1}
@@ -168,8 +168,8 @@ NOTICE:  2 rows, found t
 NOTICE:  2 rows, found t
 NOTICE:  0 rows, found f
 NOTICE:  3 rows, {emp8,emp9,emp10}, notfound t
-NOTICE:  LIMIT of FETCH must not be null
-NOTICE:  LIMIT of FETCH must be greater than zero
+NOTICE:  ORA-06502: LIMIT of FETCH must not be null
+NOTICE:  ORA-06502: LIMIT of FETCH must be greater than zero
 -- EXECUTE IMMEDIATE
 DECLARE
   TYPE nt IS TABLE OF number;
@@ -406,7 +406,7 @@ EXCEPTION WHEN OTHERS THEN
 END;
 /
 NOTICE:  {"(1,x)","(2,x)"}
-NOTICE:  value for domain bulk_dom violates check constraint "bulk_dom_check" {"(1,x)","(2,x)"}
+NOTICE:  ORA-02290: value for domain bulk_dom violates check constraint "bulk_dom_check" {"(1,x)","(2,x)"}
 DROP DOMAIN bulk_dom;
 DROP TYPE bulk_row;
 DROP PACKAGE bulk_pkg;

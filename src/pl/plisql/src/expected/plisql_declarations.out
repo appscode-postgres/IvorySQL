@@ -36,14 +36,14 @@ BEGIN
 END;
 /
 NOTICE:  1.24 abc 3 1 2
-NOTICE:  value 6 is out of range for variable "s"
-NOTICE:  value -6 is out of range for variable "s"
-NOTICE:  null value cannot be assigned to variable "r" declared NOT NULL
-NOTICE:  null value cannot be assigned to variable "rt" declared NOT NULL
-NOTICE:  value too long for type varchar2(4 byte)
-NOTICE:  value too long for type varchar2(3 byte)
-NOTICE:  value 7 is out of range for variable "s"
-NOTICE:  value 17 is out of range for variable "s"
+NOTICE:  ORA-06502: value 6 is out of range for variable "s"
+NOTICE:  ORA-06502: value -6 is out of range for variable "s"
+NOTICE:  ORA-06502: null value cannot be assigned to variable "r" declared NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to variable "rt" declared NOT NULL
+NOTICE:  ORA-06502: value too long for type varchar2(4 byte)
+NOTICE:  ORA-06502: value too long for type varchar2(3 byte)
+NOTICE:  ORA-06502: value 7 is out of range for variable "s"
+NOTICE:  ORA-06502: value 17 is out of range for variable "s"
 NOTICE:  <NULL> <NULL> abc
 -- of records, %TYPE, %ROWTYPE, collections and cursor variables
 DECLARE
@@ -125,10 +125,10 @@ BEGIN
 END;
 /
 NOTICE:  <NULL> 1 0 1 -1 -2147483648
-NOTICE:  value -1 is out of range for variable "n"
-NOTICE:  value 0 is out of range for variable "p"
-NOTICE:  null value cannot be assigned to variable "nn" declared NOT NULL
-NOTICE:  value 2 is out of range for variable "sg"
+NOTICE:  ORA-06502: value -1 is out of range for variable "n"
+NOTICE:  ORA-06502: value 0 is out of range for variable "p"
+NOTICE:  ORA-06502: null value cannot be assigned to variable "nn" declared NOT NULL
+NOTICE:  ORA-06502: value 2 is out of range for variable "sg"
 ERROR:  null value cannot be assigned to variable "si" declared NOT NULL
 CONTEXT:  PL/iSQL function inline_code_block line 14 at assignment
 -- errors
@@ -219,10 +219,10 @@ BEGIN
 END;
 /
 NOTICE:  4 longer
-NOTICE:  value 6 is out of range for the result of function f
-NOTICE:  value 7 is out of range for variable "a"
-NOTICE:  null value cannot be assigned to variable "b" declared NOT NULL
-NOTICE:  function nothing cannot return a null value, since its result type is NOT NULL
+NOTICE:  ORA-06502: value 6 is out of range for the result of function f
+NOTICE:  ORA-06502: value 7 is out of range for variable "a"
+NOTICE:  ORA-06502: null value cannot be assigned to variable "b" declared NOT NULL
+NOTICE:  ORA-06502: function nothing cannot return a null value, since its result type is NOT NULL
 NOTICE:  4 5
 ERROR:  value 6 is out of range for variable "a"
 DETAIL:  The value must be between 1 and 5.
@@ -262,11 +262,11 @@ END;
 /
 NOTICE:  ("(1,2)",q,) (1,2) (1,)
 NOTICE:  ("(5,2)",q,)
-NOTICE:  null value cannot be assigned to record field "y" declared NOT NULL
-NOTICE:  null value cannot be assigned to record field "y" declared NOT NULL
-NOTICE:  null value cannot be assigned to record field "y" declared NOT NULL
-NOTICE:  value 3 is out of range for record field "s"
-NOTICE:  null value cannot be assigned to record field "y" declared NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to record field "y" declared NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to record field "y" declared NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to record field "y" declared NOT NULL
+NOTICE:  ORA-06502: value 3 is out of range for record field "s"
+NOTICE:  ORA-06502: null value cannot be assigned to record field "y" declared NOT NULL
 NOTICE:  ("(5,2)",q,) (5,2)
 NOTICE:  <NULL> <NULL>
 NOTICE:  (1,)
@@ -309,7 +309,7 @@ EXCEPTION WHEN ZERO_DIVIDE THEN
   RAISE NOTICE '%', SQLERRM;
 END;
 /
-NOTICE:  division by zero
+NOTICE:  ORA-01476: division by zero
 DECLARE TYPE r IS RECORD (a int NOT NULL); BEGIN NULL; END;
 /
 ERROR:  record field "a" must have a default value, since it's declared NOT NULL
@@ -360,18 +360,18 @@ BEGIN
   RAISE NOTICE '% % %', r.COUNT, rb.COUNT, b.COUNT;
 END;
 /
-NOTICE:  null value cannot be assigned to an element of collection type "req_t", whose elements are NOT NULL
-NOTICE:  null value cannot be assigned to an element of collection type "req_t", whose elements are NOT NULL
-NOTICE:  null value cannot be assigned to an element of collection type "req_t", whose elements are NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "req_t", whose elements are NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "req_t", whose elements are NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "req_t", whose elements are NOT NULL
 NOTICE:  {1,2,1,1}
-NOTICE:  value 0 is out of range for an element of collection type "few_t"
-NOTICE:  value -2 is out of range for an element of collection type "few_t"
+NOTICE:  ORA-06502: value 0 is out of range for an element of collection type "few_t"
+NOTICE:  ORA-06502: value -2 is out of range for an element of collection type "few_t"
 NOTICE:  {1,NULL,5}
 NOTICE:  1 x b
 NOTICE:  7 b
-NOTICE:  value 9 is out of range for record field "c"
-NOTICE:  value 2 is out of range for record field "c"
-NOTICE:  subscript 0 is out of range for collection "b"
+NOTICE:  ORA-06502: value 9 is out of range for record field "c"
+NOTICE:  ORA-06502: value 2 is out of range for record field "c"
+NOTICE:  ORA-06502: subscript 0 is out of range for collection "b"
 NOTICE:  2 1 1
 --
 -- Cursor parameters
@@ -505,17 +505,17 @@ END;
 /
 NOTICE:  (5,dflt,77) (5,dflt,77) (5,dflt,77) (5,dflt,77)
 NOTICE:  dflt4
-NOTICE:  value 11 is out of range for variable "s"
-NOTICE:  value too long for type varchar2(3 byte)
-NOTICE:  null value cannot be assigned to variable "q" declared NOT NULL
-NOTICE:  value 11 is out of range for record field "a"
-NOTICE:  null value cannot be assigned to record field "b" declared NOT NULL
-NOTICE:  value 0 is out of range for variable "cnt"
-NOTICE:  null value cannot be assigned to record field "b" declared NOT NULL
-NOTICE:  value 11 is out of range for variable "x"
-NOTICE:  null value cannot be assigned to an element of collection type "names", whose elements are NOT NULL
-NOTICE:  value too long for type varchar2(5 byte)
-NOTICE:  value 20 is out of range for record field "a"
+NOTICE:  ORA-06502: value 11 is out of range for variable "s"
+NOTICE:  ORA-06502: value too long for type varchar2(3 byte)
+NOTICE:  ORA-06502: null value cannot be assigned to variable "q" declared NOT NULL
+NOTICE:  ORA-06502: value 11 is out of range for record field "a"
+NOTICE:  ORA-06502: null value cannot be assigned to record field "b" declared NOT NULL
+NOTICE:  ORA-06502: value 0 is out of range for variable "cnt"
+NOTICE:  ORA-06502: null value cannot be assigned to record field "b" declared NOT NULL
+NOTICE:  ORA-06502: value 11 is out of range for variable "x"
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "names", whose elements are NOT NULL
+NOTICE:  ORA-06502: value too long for type varchar2(5 byte)
+NOTICE:  ORA-06502: value 20 is out of range for record field "a"
 NOTICE:  5 dflt
 NOTICE:  (2,bob)
 NOTICE:  (1,ann)
@@ -559,8 +559,8 @@ BEGIN
 END;
 /
 NOTICE:  1 <NULL> 2
-NOTICE:  null value cannot be assigned to variable "q" declared NOT NULL
-NOTICE:  null value cannot be assigned to variable "q2" declared NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to variable "q" declared NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to variable "q2" declared NOT NULL
 ERROR:  value 20 is out of range for variable "s"
 DETAIL:  The value must be between 1 and 10.
 CONTEXT:  PL/iSQL function inline_code_block line 10 at assignment
@@ -715,13 +715,13 @@ BEGIN
 END;
 /
 NOTICE:  2 2 9
-NOTICE:  null value cannot be assigned to variable "y" declared NOT NULL
-NOTICE:  null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
-NOTICE:  null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
-NOTICE:  null value cannot be assigned to an element of collection type "va", whose elements are NOT NULL
-NOTICE:  null value cannot be assigned to an element of collection type "va", whose elements are NOT NULL
-NOTICE:  elements of this collection type must not be null
-NOTICE:  null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to variable "y" declared NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "va", whose elements are NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "va", whose elements are NOT NULL
+NOTICE:  ORA-06502: elements of this collection type must not be null
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
 NOTICE:  {3,3,3} {a} {2,9}
 DECLARE
   SUBTYPE st IS nt;
@@ -764,19 +764,19 @@ BEGIN
 END;
 /
 NOTICE:  1 {1,2} {5} x
-NOTICE:  null value cannot be assigned to record field "m" declared NOT NULL
-NOTICE:  elements of this collection type must not be null
-NOTICE:  null value cannot be assigned to record field "o" declared NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to record field "m" declared NOT NULL
+NOTICE:  ORA-06502: elements of this collection type must not be null
+NOTICE:  ORA-06502: null value cannot be assigned to record field "o" declared NOT NULL
 NOTICE:  8 {8}
 NOTICE:  (1,"{1,2}",{5})
-NOTICE:  null value cannot be assigned to an element of collection type "ltn", whose elements are NOT NULL
-NOTICE:  elements of this collection type must not be null
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "ltn", whose elements are NOT NULL
+NOTICE:  ORA-06502: elements of this collection type must not be null
 NOTICE:  a value of collection type nt cannot be used as type ltn
 NOTICE:  s {7}
 NOTICE:  a value of collection type nn cannot be used as type ltn
 NOTICE:  a value of collection type ltn cannot be used as type nn
 NOTICE:  s {7,NULL}
-NOTICE:  elements of this collection type must not be null
+NOTICE:  ORA-06502: elements of this collection type must not be null
 -- Objects as elements
 DECLARE
   x obn := obn(ob(1, 'a'));
@@ -786,8 +786,8 @@ BEGIN
   RAISE NOTICE '% %', x.COUNT, x(1).b;
 END;
 /
-NOTICE:  null value cannot be assigned to an element of collection type "obn", whose elements are NOT NULL
-NOTICE:  null value cannot be assigned to an element of collection type "obn", whose elements are NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "obn", whose elements are NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "obn", whose elements are NOT NULL
 NOTICE:  1 a
 -- Nothing is assigned to a field or a cursor parameter before it has its value
 CREATE DOMAIN dnn AS int NOT NULL;
@@ -847,9 +847,9 @@ END;
 NOTICE:  {10,2}
 NOTICE:  {1,3}
 NOTICE:  {1}
-NOTICE:  function f cannot return a null value, since its result type is NOT NULL
+NOTICE:  ORA-06502: function f cannot return a null value, since its result type is NOT NULL
 NOTICE:  2
-NOTICE:  null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
 -- A function of somebody else with the name of a type is not called for the
 -- default values
 CREATE USER regress_dsc;

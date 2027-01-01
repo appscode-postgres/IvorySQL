@@ -46,7 +46,7 @@ NOTICE:  cy 600 it 300
 NOTICE:  2 bob
 NOTICE:  3 cy
 NOTICE:  12.4
-NOTICE:  value too long for type varchar2(10 byte)
+NOTICE:  ORA-06502: value too long for type varchar2(10 byte)
 NOTICE:  number of source and target fields in assignment does not match
 -- outer blocks, nested routines, record fields, collections, cursor variables
 <<o>>
@@ -606,7 +606,7 @@ NOTICE:  2 bob
 NOTICE:  5 five
 NOTICE:  5 five
 NOTICE:  9 nine
-NOTICE:  value too long for type varchar2(4 byte)
+NOTICE:  ORA-06502: value too long for type varchar2(4 byte)
 NOTICE:  number of source and target fields in assignment does not match
 NOTICE:  number of source and target fields in assignment does not match
 NOTICE:  (9,nine)

@@ -171,16 +171,16 @@ INFO:  / appendchildxml: Cannot append node with xpath ='/'
 INFO:  / insertxmlbefore: Cannot insert node with xpath ='/'
 INFO:  / insertxmlafter: Cannot insert node with xpath ='/'
 INFO:  / insertchildxml: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/>  <new/></r>
-INFO:  / updatexml with XML: invalid XPath expression
-INFO:  / updatexml with text: invalid XPath expression
-INFO:  / updatexml with null: invalid XPath expression
+INFO:  / updatexml with XML: ORA-06501: invalid XPath expression
+INFO:  / updatexml with text: ORA-06501: invalid XPath expression
+INFO:  / updatexml with null: ORA-06501: invalid XPath expression
 CALL regress_xml_nodes('/r');
 INFO:  /r existsnode: 1
 INFO:  /r extractvalue: EXTRACTVALUE can only retrieve value of leaf node
 INFO:  /r deletexml: <!--0-->
 INFO:  /r appendchildxml: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/>  <new/></r>
-INFO:  /r insertxmlbefore: invalid XPath expression
-INFO:  /r insertxmlafter: invalid XPath expression
+INFO:  /r insertxmlbefore: ORA-06501: invalid XPath expression
+INFO:  /r insertxmlafter: ORA-06501: invalid XPath expression
 INFO:  /r insertchildxml: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/>  <new/></r>
 INFO:  /r updatexml with XML: <!--0--><new/>
 INFO:  /r updatexml with text: <!--0-->x&lt;"&amp;
@@ -189,10 +189,10 @@ CALL regress_xml_nodes('/r/@id');
 INFO:  /r/@id existsnode: 1
 INFO:  /r/@id extractvalue: 1
 INFO:  /r/@id deletexml: <!--0--><r xmlns:n="u" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
-INFO:  /r/@id appendchildxml: invalid XPath expression
-INFO:  /r/@id insertxmlbefore: invalid XPath expression
-INFO:  /r/@id insertxmlafter: invalid XPath expression
-INFO:  /r/@id insertchildxml: invalid XPath expression
+INFO:  /r/@id appendchildxml: ORA-06501: invalid XPath expression
+INFO:  /r/@id insertxmlbefore: ORA-06501: invalid XPath expression
+INFO:  /r/@id insertxmlafter: ORA-06501: invalid XPath expression
+INFO:  /r/@id insertchildxml: ORA-06501: invalid XPath expression
 INFO:  /r/@id updatexml with XML: <!--0--><r xmlns:n="u" id="&lt;new/&gt;" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
 INFO:  /r/@id updatexml with text: <!--0--><r xmlns:n="u" id="x&lt;&quot;&amp;" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
 INFO:  /r/@id updatexml with null: <!--0--><r xmlns:n="u" id="" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
@@ -211,10 +211,10 @@ CALL regress_xml_nodes('//node()');
 INFO:  //node() existsnode: 1
 INFO:  //node() extractvalue: EXTRACTVALUE returns value of only one node
 INFO:  //node() deletexml: <NULL>
-INFO:  //node() appendchildxml: invalid XPath expression
-INFO:  //node() insertxmlbefore: invalid XPath expression
-INFO:  //node() insertxmlafter: invalid XPath expression
-INFO:  //node() insertchildxml: invalid XPath expression
+INFO:  //node() appendchildxml: ORA-06501: invalid XPath expression
+INFO:  //node() insertxmlbefore: ORA-06501: invalid XPath expression
+INFO:  //node() insertxmlafter: ORA-06501: invalid XPath expression
+INFO:  //node() insertchildxml: ORA-06501: invalid XPath expression
 INFO:  //node() updatexml with XML: <new/><new/>
 INFO:  //node() updatexml with text: x&lt;"&amp;x&lt;"&amp;
 INFO:  //node() updatexml with null: <r xmlns:n="u"/>
@@ -222,10 +222,10 @@ CALL regress_xml_nodes('//a/text()');
 INFO:  //a/text() existsnode: 1
 INFO:  //a/text() extractvalue: EXTRACTVALUE returns value of only one node
 INFO:  //a/text() deletexml: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">    <b>1</b>    <!--c-->    <a>      <b>3</b>    </a>  </a>  <n:z n:q="5"/></r>
-INFO:  //a/text() appendchildxml: invalid XPath expression
+INFO:  //a/text() appendchildxml: ORA-06501: invalid XPath expression
 INFO:  //a/text() insertxmlbefore: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x"><new/>one<b>1</b><!--c--><new/>two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
 INFO:  //a/text() insertxmlafter: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<new/><b>1</b><!--c-->two<new/><a><b>3</b></a></a>  <n:z n:q="5"/></r>
-INFO:  //a/text() insertchildxml: invalid XPath expression
+INFO:  //a/text() insertchildxml: ORA-06501: invalid XPath expression
 INFO:  //a/text() updatexml with XML: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">    <new/>    <b>1</b>    <!--c-->    <new/>    <a>      <b>3</b>    </a>  </a>  <n:z n:q="5"/></r>
 INFO:  //a/text() updatexml with text: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">x&lt;"&amp;<b>1</b><!--c-->x&lt;"&amp;<a><b>3</b></a></a>  <n:z n:q="5"/></r>
 INFO:  //a/text() updatexml with null: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x"><b>1</b><!--c--><a><b>3</b></a></a>  <n:z n:q="5"/></r>
@@ -233,10 +233,10 @@ CALL regress_xml_nodes('//comment()');
 INFO:  //comment() existsnode: 1
 INFO:  //comment() extractvalue: EXTRACTVALUE returns value of only one node
 INFO:  //comment() deletexml: <r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b>two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
-INFO:  //comment() appendchildxml: invalid XPath expression
-INFO:  //comment() insertxmlbefore: invalid XPath expression
-INFO:  //comment() insertxmlafter: invalid XPath expression
-INFO:  //comment() insertchildxml: invalid XPath expression
+INFO:  //comment() appendchildxml: ORA-06501: invalid XPath expression
+INFO:  //comment() insertxmlbefore: ORA-06501: invalid XPath expression
+INFO:  //comment() insertxmlafter: ORA-06501: invalid XPath expression
+INFO:  //comment() insertchildxml: ORA-06501: invalid XPath expression
 INFO:  //comment() updatexml with XML: <new/><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><new/>two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
 INFO:  //comment() updatexml with text: x&lt;"&amp;<r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b>x&lt;"&amp;two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
 INFO:  //comment() updatexml with null: <r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b>two<a><b>3</b></a></a>  <n:z n:q="5"/></r>

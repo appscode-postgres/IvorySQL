@@ -236,20 +236,20 @@ BEGIN
   lob_error('trim empty'); lob_error('copy'); lob_error('size'); lob_error('open mode');
 END;
 /
-INFO:  null lob: VALUE_ERROR -6502 LOB argument is null
-INFO:  null source: VALUE_ERROR -6502 LOB argument is null
-INFO:  null buffer: INVALID_ARGVAL -21560 argument 2 is null, invalid, or out of range
-INFO:  null amount: INVALID_ARGVAL -21560 argument 2 is null, invalid, or out of range
-INFO:  amount 0: INVALID_ARGVAL -21560 argument 2 is null, invalid, or out of range
-INFO:  short buffer: INVALID_ARGVAL -21560 argument 2 is null, invalid, or out of range
-INFO:  offset 0: INVALID_ARGVAL -21560 argument 3 is null, invalid, or out of range
-INFO:  big amount: INVALID_ARGVAL -21560 argument 2 is null, invalid, or out of range
-INFO:  end: NO_DATA_FOUND 100 no data found
-INFO:  trim: -22926 specified trim length is greater than current LOB value's length
+INFO:  null lob: VALUE_ERROR -6502 ORA-06502: LOB argument is null
+INFO:  null source: VALUE_ERROR -6502 ORA-06502: LOB argument is null
+INFO:  null buffer: INVALID_ARGVAL -21560 ORA-21560: argument 2 is null, invalid, or out of range
+INFO:  null amount: INVALID_ARGVAL -21560 ORA-21560: argument 2 is null, invalid, or out of range
+INFO:  amount 0: INVALID_ARGVAL -21560 ORA-21560: argument 2 is null, invalid, or out of range
+INFO:  short buffer: INVALID_ARGVAL -21560 ORA-21560: argument 2 is null, invalid, or out of range
+INFO:  offset 0: INVALID_ARGVAL -21560 ORA-21560: argument 3 is null, invalid, or out of range
+INFO:  big amount: INVALID_ARGVAL -21560 ORA-21560: argument 2 is null, invalid, or out of range
+INFO:  end: NO_DATA_FOUND 100 ORA-01403: no data found
+INFO:  trim: -22926 ORA-22926: specified trim length is greater than current LOB value's length
 INFO:  trim empty: ok
-INFO:  copy: -22994 source offset is beyond the end of the source LOB
-INFO:  size: ACCESS_ERROR -22925 operation would exceed maximum size allowed for a LOB
-INFO:  open mode: INVALID_ARGVAL -21560 User-Defined Exception
+INFO:  copy: -22994 ORA-22994: source offset is beyond the end of the source LOB
+INFO:  size: ACCESS_ERROR -22925 ORA-22925: operation would exceed maximum size allowed for a LOB
+INFO:  open mode: INVALID_ARGVAL -21560 ORA-21560: argument  is null, invalid, or out of range
 DROP PROCEDURE lob_error;
 -- conversion
 SELECT NLS_CHARSET_ID('AL32UTF8') AS a, NLS_CHARSET_ID('we8iso8859p1') AS b, NLS_CHARSET_ID('CHAR_CS') AS c, NLS_CHARSET_ID('nothing') AS d, NLS_CHARSET_NAME(2000) AS e FROM dual;

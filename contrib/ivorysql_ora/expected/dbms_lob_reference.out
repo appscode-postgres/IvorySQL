@@ -818,20 +818,20 @@ INFO:  cursor loop: abcdefghxy (abcdefghx / abcdefghxy)
 INFO:  returning: newxy (newx / newxy)
 INFO:  dynamic select: abcdefghxy (abcdefghx / abcdefghxy)
 INFO:  dynamic block: abcdefghxyz (abcdefghxyz / abcdefghxy)
-INFO:  update between: new ERROR: the LOB of this reference no longer exists
-INFO:  update itself between: abcdefghxU ERROR: the LOB of this reference no longer exists
+INFO:  update between: new ERROR: ORA-22922: the LOB of this reference no longer exists
+INFO:  update itself between: abcdefghxU ERROR: ORA-22922: the LOB of this reference no longer exists
 INFO:  update with variable: abcdefghxy (abcdefghx / abcdefghxy)
 INFO:  update from old copy: abcdefgh (abcdefghx / abcdefgh)
 INFO:  update other column: abcdefghxy (abcdefghx / abcdefghxy)
-INFO:  update first: new ERROR: the LOB of this reference no longer exists
-INFO:  row deleted: no row ERROR: invalid LOB locator specified
+INFO:  update first: new ERROR: ORA-22922: the LOB of this reference no longer exists
+INFO:  row deleted: no row ERROR: ORA-22275: invalid LOB locator specified
 INFO:  savepoint: abcdefghxz (abcdefghxz / abcdefgh)
 INFO:  open close: abcdefghxy (abcdefghx / abcdefghxy)
 INFO:  concat breaks: abcdefghy (abcdefghy / abcdefghqx)
 INFO:  two rows: abcdefghxz (abcdefghxz / secondy)
-INFO:  no lock: abcdefgh ERROR: row containing the LOB value is not locked
-INFO:  commit between: abcdefghx ERROR: row containing the LOB value is not locked
-INFO:  commit, locked again: abcdefghx ERROR: row containing the LOB value is not locked
+INFO:  no lock: abcdefgh ERROR: ORA-22920: row containing the LOB value is not locked
+INFO:  commit between: abcdefghx ERROR: ORA-22920: row containing the LOB value is not locked
+INFO:  commit, locked again: abcdefghx ERROR: ORA-22920: row containing the LOB value is not locked
 INFO:  block in out: abcdefghx (abcdefghx / abcdefgh)
 INFO:  block in out, then write: abcdefghxz (abcdefghxz / abcdefgh)
 INFO:  block in, local copy: abcdefghxz (abcdefghxz / abcdefgh)
@@ -863,8 +863,8 @@ INFO:  insert returning: thirdx (thirdx / <NULL>)
 INFO:  empty_clob: xy (xy / <NULL>)
 INFO:  merge between: abcdefghxy (abcdefghx / abcdefghxy)
 INFO:  function of function: abcdefgh ERROR: cannot write to a LOB that was not selected from a table directly
-INFO:  package after commit: abcdefgh ERROR: row containing the LOB value is not locked
-INFO:  package after commit, lock: abcdefgh ERROR: row containing the LOB value is not locked
+INFO:  package after commit: abcdefgh ERROR: ORA-22920: row containing the LOB value is not locked
+INFO:  package after commit, lock: abcdefgh ERROR: ORA-22920: row containing the LOB value is not locked
 INFO:  dynamic call dbms_lob: abcdefghxz (abcdefghxz / <NULL>)
 INFO:  block, package variable: abcdefghxz (<NULL> / <NULL>)
 INFO:  block, two binds: abcdefghxyz (abcdefghxyz / abcdefghxy)
@@ -1996,10 +1996,10 @@ BEGIN
   lob_ref_show('autonomous, temporary LOB', l1, l2);
 END;
 /
-INFO:  autonomous, nobody has the lock: abcdefgh ERROR: row containing the LOB value is not locked
-INFO:  autonomous, the caller has the lock: abcdefgh ERROR: row containing the LOB value is not locked
+INFO:  autonomous, nobody has the lock: abcdefgh ERROR: ORA-22920: row containing the LOB value is not locked
+INFO:  autonomous, the caller has the lock: abcdefgh ERROR: ORA-22920: row containing the LOB value is not locked
 INFO:  autonomous, the block has the lock: abcdefghx (abcdefghx / <NULL>)
-INFO:  afterwards without a lock: abcdefghx ERROR: row containing the LOB value is not locked
+INFO:  afterwards without a lock: abcdefghx ERROR: ORA-22920: row containing the LOB value is not locked
 INFO:  autonomous, temporary LOB: abcdefgh (temporaryx / <NULL>)
 DROP PROCEDURE lob_ref_d;
 DROP PACKAGE lob_ref_p;

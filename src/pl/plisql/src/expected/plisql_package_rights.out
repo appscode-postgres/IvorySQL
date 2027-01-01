@@ -243,7 +243,7 @@ EXCEPTION WHEN OTHERS THEN
   RAISE NOTICE 'caught "%" as %', sqlerrm, current_user;
 END;
 /
-NOTICE:  caught "division by zero" as regress_pr_joe
+NOTICE:  caught "ORA-01476: division by zero" as regress_pr_joe
 BEGIN;
 SAVEPOINT s;
 CALL pr_app.pk.fail();

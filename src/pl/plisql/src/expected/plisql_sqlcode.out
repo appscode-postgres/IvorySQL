@@ -83,24 +83,24 @@ exception when others then
   raise notice '% %', sqlcode, sqlerrm;
 end;
 /
-NOTICE:  called: -1 [duplicate key value violates unique constraint "err_keys_pkey"]
+NOTICE:  called: -1 [ORA-00001: duplicate key value violates unique constraint "err_keys_pkey"]
 NOTICE:  trigger: 0 [ORA-0000: normal, successful completion]
-NOTICE:  in autonomous after commit: -1 [duplicate key value violates unique constraint "err_keys_pkey"]
+NOTICE:  in autonomous after commit: -1 [ORA-00001: duplicate key value violates unique constraint "err_keys_pkey"]
 NOTICE:  x: -1/ORA-00001: duplicate key value violates unique constraint "err_keys_pkey"~ORA-06512: at "public.thrower", line 2~ORA-06512: at "public.mid", line 3~/ORA-06512: at "public.thrower", line 2~ORA-06512: at "public.mid", line 3~ORA-06512: at line 2~
-NOTICE:  package: -1 [duplicate key value violates unique constraint "err_keys_pkey"]
+NOTICE:  package: -1 [ORA-00001: duplicate key value violates unique constraint "err_keys_pkey"]
 NOTICE:  pkg init -1
 NOTICE:  package: -1/ORA-00001: duplicate key value violates unique constraint "err_keys_pkey"~ORA-06512: at "public.thrower", line 2~ORA-06512: at "public.mid", line 3~/ORA-06512: at "public.thrower", line 2~ORA-06512: at "public.mid", line 3~ORA-06512: at line 2~
-NOTICE:  inner start: -1 [duplicate key value violates unique constraint "err_keys_pkey"]
-NOTICE:  inner handler: 100 [no_data_found]
-NOTICE:  inner: 100/ORA-01403: no_data_found~/ORA-06512: at "public.inner_h", line 4~
-NOTICE:  inner after its handler: -1 [duplicate key value violates unique constraint "err_keys_pkey"]
+NOTICE:  inner start: -1 [ORA-00001: duplicate key value violates unique constraint "err_keys_pkey"]
+NOTICE:  inner handler: 100 [ORA-01403: no data found]
+NOTICE:  inner: 100/ORA-01403: no data found~ORA-00001: duplicate key value violates unique constraint "err_keys_pkey"~ORA-06512: at "public.thrower", line 2~ORA-06512: at "public.mid", line 3~/ORA-06512: at "public.inner_h", line 4~ORA-06512: at "public.thrower", line 2~ORA-06512: at "public.mid", line 3~
+NOTICE:  inner after its handler: -1 [ORA-00001: duplicate key value violates unique constraint "err_keys_pkey"]
 NOTICE:  end: -1/ORA-00001: duplicate key value violates unique constraint "err_keys_pkey"~ORA-06512: at "public.thrower", line 2~ORA-06512: at "public.mid", line 3~/ORA-06512: at "public.thrower", line 2~ORA-06512: at "public.mid", line 3~ORA-06512: at line 2~
-NOTICE:  after inner: -1 [duplicate key value violates unique constraint "err_keys_pkey"]
-NOTICE:  -1 duplicate key value violates unique constraint "err_keys_pkey"
+NOTICE:  after inner: -1 [ORA-00001: duplicate key value violates unique constraint "err_keys_pkey"]
+NOTICE:  -1 ORA-00001: duplicate key value violates unique constraint "err_keys_pkey"
 select * from err_log;
- c  |                               m                                
-----+----------------------------------------------------------------
- -1 | duplicate key value violates unique constraint "err_keys_pkey"
+ c  |                                     m                                     
+----+---------------------------------------------------------------------------
+ -1 | ORA-00001: duplicate key value violates unique constraint "err_keys_pkey"
 (1 row)
 
 --
@@ -117,7 +117,7 @@ begin
   p('after');
 end;
 /
-NOTICE:  in: -1422 [too_many_rows]
+NOTICE:  in: -1422 [ORA-01422: exact fetch returns more than requested number of rows]
 NOTICE:  after: 0 [ORA-0000: normal, successful completion]
 NOTICE:  0 ORA-0000: normal, successful completion
 NOTICE:  after: 0//
@@ -137,10 +137,10 @@ exception when others then
   p('outer');
 end;
 /
-NOTICE:  nested: -1422 [too_many_rows]
-NOTICE:  outer again: 100 [no_data_found]
+NOTICE:  nested: -1422 [ORA-01422: exact fetch returns more than requested number of rows]
+NOTICE:  outer again: 100 [ORA-01403: no data found]
 NOTICE:  100
-NOTICE:  outer: 100/ORA-01403: no_data_found~/ORA-06512: at line 2~
+NOTICE:  outer: 100/ORA-01403: no data found~/ORA-06512: at line 2~
 --
 -- SQL doesn't pass them on, but the error stack is there
 --
@@ -163,22 +163,22 @@ begin raise no_data_found; exception when others then
  w('end2');
 end;
 /
-NOTICE:  called: 100/ORA-01403: no_data_found~/ORA-06512: at line 2~
+NOTICE:  called: 100/ORA-01403: no data found~/ORA-06512: at line 2~
 NOTICE:  trigger: 0 [ORA-0000: normal, successful completion]
-NOTICE:  select: 0/ORA-01403: no_data_found~/ORA-06512: at line 2~
-NOTICE:  cursor: 0/ORA-01403: no_data_found~/ORA-06512: at line 2~
-NOTICE:  loop: 0/ORA-01403: no_data_found~/ORA-06512: at line 2~
-NOTICE:  in loop: 100/ORA-01403: no_data_found~/ORA-06512: at line 2~
-NOTICE:  ref cursor: 0/ORA-01403: no_data_found~/ORA-06512: at line 2~
-NOTICE:  dyn block: 0/ORA-01403: no_data_found~/ORA-06512: at line 2~
-NOTICE:  dyn call: 0/ORA-01403: no_data_found~/ORA-06512: at line 2~
-NOTICE:  dyn select: 0/ORA-01403: no_data_found~/ORA-06512: at line 2~
-NOTICE:  dyn own: -1422/ORA-01422: too_many_rows~/ORA-06512: at line 1~
-NOTICE:  fetch err: -1476 [division by zero]
-NOTICE:  end: 100/ORA-01403: no_data_found~/ORA-06512: at line 2~
+NOTICE:  select: 0/ORA-01403: no data found~/ORA-06512: at line 2~
+NOTICE:  cursor: 0/ORA-01403: no data found~/ORA-06512: at line 2~
+NOTICE:  loop: 0/ORA-01403: no data found~/ORA-06512: at line 2~
+NOTICE:  in loop: 100/ORA-01403: no data found~/ORA-06512: at line 2~
+NOTICE:  ref cursor: 0/ORA-01403: no data found~/ORA-06512: at line 2~
+NOTICE:  dyn block: 0/ORA-01403: no data found~/ORA-06512: at line 2~
+NOTICE:  dyn call: 0/ORA-01403: no data found~/ORA-06512: at line 2~
+NOTICE:  dyn select: 0/ORA-01403: no data found~/ORA-06512: at line 2~
+NOTICE:  dyn own: -1422/ORA-01422: exact fetch returns more than requested number of rows~/ORA-06512: at line 1~
+NOTICE:  fetch err: -1476 [ORA-01476: division by zero]
+NOTICE:  end: 100/ORA-01403: no data found~/ORA-06512: at line 2~
 NOTICE:  trigger: 0 [ORA-0000: normal, successful completion]
 NOTICE:  trigger: 0 [ORA-0000: normal, successful completion]
-NOTICE:  end2: 100 [no_data_found]
+NOTICE:  end2: 100 [ORA-01403: no data found]
 --
 -- SQLERRM with a number
 --
@@ -202,7 +202,7 @@ NOTICE:  -99999 [ 99999: non-ORACLE exception ]
 NOTICE:  -1476 [ORA-01476: divisor is equal to zero]
 NOTICE:  -7777 [ORA-07777: Message 7777 not found;  product=RDBMS; facility=ORA]
 NOTICE:  <NULL> ORA-01403: no data found ORA-01403: no data found ORA-06502: PL/SQL: numeric or value error
-NOTICE:  ORA-01403: no data found | ORA-00001: unique constraint (.) violated | no_data_found
+NOTICE:  ORA-01403: no data found | ORA-00001: unique constraint (.) violated | ORA-01403: no data found
 --
 -- They can't be used in SQL
 --
@@ -254,7 +254,7 @@ exception when others then
 end;
 /
 NOTICE:  0 ORA-0000: normal, successful completion
-NOTICE:  100 no_data_found
+NOTICE:  100 ORA-01403: no data found
 begin sqlcode := 5; end;
 /
 ERROR:  "sqlcode" is not a known variable
@@ -328,7 +328,7 @@ exception when others then
 end;
 /
 NOTICE:  nested 0 ORA-0000: normal, successful completion
-NOTICE:  nested 100 no_data_found
+NOTICE:  nested 100 ORA-01403: no data found
 NOTICE:  100
 declare
   e exception;
@@ -339,7 +339,7 @@ exception when others then
   p('init');
 end;
 /
-NOTICE:  init: -20005/ORA-20005: User-Defined Exception~/ORA-06512: at line 5~
+NOTICE:  init: -20005/ORA-20005: ~/ORA-06512: at line 5~
 declare e exception; begin raise e; exception when others then p('user'); end;
 /
 NOTICE:  user: 1/ORA-06510: PL/SQL: unhandled user-defined exception~/ORA-06512: at line 1~
@@ -364,12 +364,12 @@ end;
 call pkd.a();
 NOTICE:  init 0
 NOTICE:  b 0 ORA-0000: normal, successful completion
-NOTICE:  b 100 no_data_found
+NOTICE:  b 100 ORA-01403: no data found
 begin raise too_many_rows; exception when others then pkd.a; w('x'); end;
 /
-NOTICE:  b -1422 too_many_rows
-NOTICE:  b 100 no_data_found
-NOTICE:  x: -1422 [too_many_rows]
+NOTICE:  b -1422 ORA-01422: exact fetch returns more than requested number of rows
+NOTICE:  b 100 ORA-01403: no data found
+NOTICE:  x: -1422 [ORA-01422: exact fetch returns more than requested number of rows]
 begin w('last'); end;
 /
 NOTICE:  last: 0 [ORA-0000: normal, successful completion]

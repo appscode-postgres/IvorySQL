@@ -141,18 +141,18 @@ BEGIN
   RAISE NOTICE '% b %', p.show(r.k.ids), p.show(b(1).ids);
 END;
 /
-NOTICE:  subscript 2000 is beyond the count of collection "a(1).ids"
-NOTICE:  reference to uninitialized collection
+NOTICE:  ORA-06533: subscript 2000 is beyond the count of collection "a(1).ids"
+NOTICE:  ORA-06531: reference to uninitialized collection
 NOTICE:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "x"
-NOTICE:  value too long for type varchar2(20 byte)
+NOTICE:  ORA-06502: value too long for type varchar2(20 byte)
 NOTICE:  1000/1000/500510 null 0
-NOTICE:  subscript 2000 is beyond the count of collection "a(1).ids"
+NOTICE:  ORA-06533: subscript 2000 is beyond the count of collection "a(1).ids"
 NOTICE:  1000/1000/500510 f
 NOTICE:  ORA-20001: no
 NOTICE:  1000/1000/500510
 NOTICE:  1001/1001/500498
-NOTICE:  subscript 5000 is beyond the count of collection "x.ids"
-NOTICE:  subscript 1001 is beyond the count of collection "r.k.ids"
+NOTICE:  ORA-06533: subscript 5000 is beyond the count of collection "x.ids"
+NOTICE:  ORA-06533: subscript 1001 is beyond the count of collection "r.k.ids"
 NOTICE:  1001/1001/500498 b 1000/1000/500500
 -- NULL values and associative arrays, which are never NULL
 DECLARE
@@ -238,8 +238,8 @@ BEGIN
   RAISE NOTICE '% % %', a(1).n, a(1).ids(2), p.show(a(1).m);
 END;
 /
-NOTICE:  value 0 is out of range for an element of collection type "pos_list"
-NOTICE:  null value cannot be assigned to record field "n" declared NOT NULL
+NOTICE:  ORA-06502: value 0 is out of range for an element of collection type "pos_list"
+NOTICE:  ORA-06502: null value cannot be assigned to record field "n" declared NOT NULL
 NOTICE:  0 2 1000/1000/500498
 -- The type of an open record is changed
 CREATE TYPE c_rec AS (n int, ids s_list, b int);

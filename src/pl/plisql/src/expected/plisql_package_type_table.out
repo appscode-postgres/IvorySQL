@@ -1544,8 +1544,8 @@ BEGIN
     RAISE NOTICE 'unchanged: v=% count=%', v, v.count;
 END;
 $$;
-NOTICE:  v(4): subscript 4 is beyond the count of collection "v"
-NOTICE:  v(6): subscript 6 exceeds the declared VARRAY limit 5
+NOTICE:  v(4): ORA-06533: subscript 4 is beyond the count of collection "v"
+NOTICE:  v(6): ORA-06532: subscript 6 exceeds the declared VARRAY limit 5
 NOTICE:  unchanged: v={1,2,3} count=3
 -- Failure atomicity.
 --

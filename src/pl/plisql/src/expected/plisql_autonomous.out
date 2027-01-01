@@ -606,8 +606,8 @@ BEGIN
 END;
 /
 NOTICE:  -20001 ORA-20001: failed
-NOTICE:  -1086 savepoint "outer" does not exist
-NOTICE:  -6519 active autonomous transaction detected and rolled back
+NOTICE:  -1086 ORA-01086: savepoint "outer" does not exist
+NOTICE:  -6519 ORA-06519: active autonomous transaction detected and rolled back
 SELECT * FROM ta;
  id |   v    
 ----+--------
@@ -745,14 +745,14 @@ END;
 NOTICE:  1 ok
 NOTICE:  2 ok
 NOTICE:  3 ok
-NOTICE:  4 -6519 active autonomous transaction detected and rolled back
-NOTICE:  5 -6519 active autonomous transaction detected and rolled back
-NOTICE:  6 -6519 active autonomous transaction detected and rolled back
-NOTICE:  7 -6519 active autonomous transaction detected and rolled back
-NOTICE:  8 -6519 active autonomous transaction detected and rolled back
-NOTICE:  9 -6519 active autonomous transaction detected and rolled back
+NOTICE:  4 -6519 ORA-06519: active autonomous transaction detected and rolled back
+NOTICE:  5 -6519 ORA-06519: active autonomous transaction detected and rolled back
+NOTICE:  6 -6519 ORA-06519: active autonomous transaction detected and rolled back
+NOTICE:  7 -6519 ORA-06519: active autonomous transaction detected and rolled back
+NOTICE:  8 -6519 ORA-06519: active autonomous transaction detected and rolled back
+NOTICE:  9 -6519 ORA-06519: active autonomous transaction detected and rolled back
 NOTICE:  10 ok
-NOTICE:  11 -6519 active autonomous transaction detected and rolled back
+NOTICE:  11 -6519 ORA-06519: active autonomous transaction detected and rolled back
 NOTICE:  12 ok
 NOTICE:  13 ok
 SELECT * FROM ta;
@@ -806,10 +806,10 @@ BEGIN
 END;
 /
 NOTICE:  rows 1
-NOTICE:  1 -60 deadlock detected
-NOTICE:  100 -60 deadlock detected
+NOTICE:  1 -60 ORA-00060: deadlock detected
+NOTICE:  100 -60 ORA-00060: deadlock detected
 NOTICE:  2 ok
-NOTICE:  3 -60 deadlock detected
+NOTICE:  3 -60 ORA-00060: deadlock detected
 NOTICE:  rows 2
 NOTICE:  3 ok
 SELECT * FROM ta ORDER BY id;
@@ -1340,8 +1340,8 @@ BEGIN
   RAISE NOTICE '%', x;
 END;
 /
-NOTICE:  -22920 row containing the LOB value is not locked
-NOTICE:  -22920 row containing the LOB value is not locked
+NOTICE:  -22920 ORA-22920: row containing the LOB value is not locked
+NOTICE:  -22920 ORA-22920: row containing the LOB value is not locked
 NOTICE:  temporary inner.
 SELECT * FROM tl ORDER BY id;
  id |          c          
@@ -1434,10 +1434,10 @@ BEGIN
 END;
 /
 NOTICE:  0 ok regress_auto_user "$user", public
-NOTICE:  1 division by zero regress_auto_user "$user", public
-NOTICE:  2 division by zero regress_auto_user "$user", public
-NOTICE:  3 active autonomous transaction detected and rolled back regress_auto_user "$user", public
-NOTICE:  4 permission denied for table private regress_auto_user "$user", public
+NOTICE:  1 ORA-01476: division by zero regress_auto_user "$user", public
+NOTICE:  2 ORA-01476: division by zero regress_auto_user "$user", public
+NOTICE:  3 ORA-06519: active autonomous transaction detected and rolled back regress_auto_user "$user", public
+NOTICE:  4 ORA-01031: permission denied for table private regress_auto_user "$user", public
 SELECT * FROM auto_s.private;
 ERROR:  permission denied for table private
 RESET ROLE;
@@ -1497,7 +1497,7 @@ BEGIN
 EXCEPTION WHEN OTHERS THEN
   RAISE NOTICE '%', SQLERRM;
 END $$;
-NOTICE:  insert or update on table "tf" violates foreign key constraint "tf_p_fkey"
+NOTICE:  ORA-02291: insert or update on table "tf" violates foreign key constraint "tf_p_fkey"
 /
 --
 -- SQL%ROWCOUNT, SQL%FOUND and SQL%NOTFOUND are those of the last statement,
@@ -1749,7 +1749,7 @@ DECLARE v varchar2(300) := 'before';
 BEGIN EXECUTE IMMEDIATE 'DECLARE PRAGMA AUTONOMOUS_TRANSACTION; BEGIN :1 := rpad(''a'', 100, ''b''); INSERT INTO bind_log VALUES (5, :1); END;' USING IN OUT v;
 EXCEPTION WHEN OTHERS THEN RAISE NOTICE '% % %', SQLCODE, SQLERRM, v; END;
 /
-NOTICE:  -6519 active autonomous transaction detected and rolled back before
+NOTICE:  -6519 ORA-06519: active autonomous transaction detected and rolled back before
 -- Results and arguments of autonomous routines
 CREATE FUNCTION bind_f_list RETURN bind_list IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN RETURN bind_list(rpad('a', 200, 'b'), 'c'); END;
 /

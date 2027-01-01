@@ -82,6 +82,7 @@ OBJS = \
 	ora_rowid.o \
 	oracle_compat.o \
 	ora_collection.o \
+	ora_errnum.o \
 	ora_lob.o \
 	ora_nls.o \
 	ora_number.o \

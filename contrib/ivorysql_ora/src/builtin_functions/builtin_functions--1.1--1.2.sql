@@ -132,8 +132,8 @@ $do$ LANGUAGE plpgsql;
 
 /*
  * RAISE_APPLICATION_ERROR: a procedure, because Oracle code calls it as a
- * statement.  keep_errors only matters for Oracle's error stack, which
- * PostgreSQL does not have; it is accepted and ignored.
+ * statement.  keep_errors only matters for DBMS_UTILITY.FORMAT_ERROR_STACK and
+ * FORMAT_ERROR_BACKTRACE.
  */
 CREATE PROCEDURE sys.raise_application_error(
 	error_number sys.number,

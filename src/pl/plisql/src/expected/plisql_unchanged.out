@@ -224,7 +224,7 @@ END;
 /
 NOTICE:  AB DEADBEEF
 NOTICE:  2 rows
-NOTICE:  value too long for type raw(4), still CAFE
+NOTICE:  ORA-06502: value too long for type raw(4), still CAFE
 NOTICE:  ORA-06502: PL/SQL: numeric or value error: invalid hex number, still CAFE
 SELECT id, r || '' AS r FROM raws ORDER BY id;
  id | r  

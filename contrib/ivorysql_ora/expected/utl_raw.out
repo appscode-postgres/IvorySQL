@@ -79,10 +79,10 @@ select utl_raw.cast_from_binary_integer(1) a, utl_raw.cast_from_binary_integer(1
 (1 row)
 
 select utl_raw.substr('01',0) from dual;
-ERROR:  value_error
+ERROR:  PL/SQL: numeric or value error
 CONTEXT:  PL/iSQL function sys.utl_raw.substr line 88 at RAISE
 select utl_raw.substr('0102',2,2) from dual;
-ERROR:  value_error
+ERROR:  PL/SQL: numeric or value error
 CONTEXT:  PL/iSQL function sys.utl_raw.substr line 88 at RAISE
 select utl_raw.cast_to_binary_integer('0102030405') from dual;
 ERROR:  ORA-06502: PL/SQL: numeric or value error: RAW is too long for an integer

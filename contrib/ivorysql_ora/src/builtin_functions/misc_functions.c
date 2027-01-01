@@ -186,6 +186,8 @@ ora_raise_application_error(PG_FUNCTION_ARGS)
 				 errmsg("ORA-21000: error number argument to raise_application_error of %d is out of range",
 						errnum)));
 
+	/* PL/iSQL looks at this when it handles the error */
+	ora_keep_former_errors = !PG_ARGISNULL(2) && PG_GETARG_BOOL(2);
 	ereport(ERROR,
 			(errcode(errnum_to_oracle_class_sqlstate(errnum)),
 			 errmsg_internal("ORA-%d: %s", -errnum,
@@ -194,57 +196,6 @@ ora_raise_application_error(PG_FUNCTION_ARGS)
 
 	PG_RETURN_VOID();
 }
-
-/* Messages for SQLERRM(number), without the names that Oracle leaves out */
-static const struct
-{
-	int			errnum;
-	const char *message;
-}			error_messages[] =
-{
-	{1, "unique constraint (.) violated"},
-	{54, "resource busy and acquire with NOWAIT specified or timeout expired"},
-	{60, "deadlock detected while waiting for resource"},
-	{904, "invalid identifier"},
-	{942, "table or view does not exist"},
-	{955, "name is already used by an existing object"},
-	{1001, "invalid cursor"},
-	{1002, "fetch out of sequence"},
-	{1012, "not logged on"},
-	{1013, "user requested cancel of current operation"},
-	{1017, "invalid username/password; logon denied"},
-	{1031, "insufficient privileges"},
-	{1086, "savepoint never established in this session or is invalid"},
-	{1400, "cannot insert NULL"},
-	{1403, "no data found"},
-	{1410, "invalid ROWID"},
-	{1422, "exact fetch returns more than requested number of rows"},
-	{1427, "single-row subquery returns more than one row"},
-	{1438, "value larger than specified precision allowed for this column"},
-	{1476, "divisor is equal to zero"},
-	{1722, "invalid number"},
-	{2290, "check constraint (.) violated"},
-	{2291, "integrity constraint (.) violated - parent key not found"},
-	{2292, "integrity constraint (.) violated - child record found"},
-	{4068, "existing state of packages has been discarded"},
-	{4091, "table is mutating, trigger/function may not see it"},
-	{6500, "PL/SQL: storage error"},
-	{6501, "PL/SQL: program error"},
-	{6502, "PL/SQL: numeric or value error"},
-	{6504, "PL/SQL: Return types of Result Set variables or query do not match"},
-	{6510, "PL/SQL: unhandled user-defined exception"},
-	{6511, "PL/SQL: cursor already open"},
-	{6519, "active autonomous transaction detected and rolled back"},
-	{6530, "Reference to uninitialized composite"},
-	{6531, "Reference to uninitialized collection"},
-	{6532, "Subscript outside of limit"},
-	{6533, "Subscript beyond count"},
-	{6548, "no more rows needed"},
-	{6592, "CASE not found while executing CASE statement"},
-	{8177, "can't serialize access for this transaction"},
-	{12899, "value too large for column"},
-	{24381, "error(s) in array DML"},
-};
 
 /*
  * SQLERRM(number)
@@ -270,11 +221,7 @@ ora_sqlerrm(PG_FUNCTION_ARGS)
 	else
 	{
 		errnum = (errnum == 100) ? 1403 : -errnum;
-		for (int i = 0; i < lengthof(error_messages); i++)
-		{
-			if (error_messages[i].errnum == errnum)
-				message = error_messages[i].message;
-		}
+		message = ora_errnum_message((int) errnum);
 		if (message != NULL)
 			result = psprintf("ORA-%05d: %s", (int) errnum, message);
 		else if (errnum >= 20000 && errnum <= 20999)

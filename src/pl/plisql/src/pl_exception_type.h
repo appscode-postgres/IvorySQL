@@ -99,6 +99,10 @@ extern int	plisql_predefined_exception_errnum(const char *name);
 extern int	plisql_errnum_to_sqlstate(int errnum);
 extern int	plisql_sqlstate_to_errnum(int sqlerrstate);
 extern int	plisql_error_to_errnum(const ErrorData *edata);
+extern const char *plisql_error_text(const ErrorData *edata);
+extern char *plisql_error_stack_text(const ErrorData *edata);
+extern bool plisql_replaces_former_errors(const ErrorData *edata);
+extern char *plisql_sqlerrm(const ErrorData *edata);
 extern int	plisql_message_errnum(const ErrorData *edata);
 
 /* Process PRAGMA EXCEPTION_INIT directive (compile-time) */
