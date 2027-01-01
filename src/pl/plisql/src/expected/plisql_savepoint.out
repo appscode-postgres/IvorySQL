@@ -154,8 +154,7 @@ CREATE FUNCTION fr RETURN int IS BEGIN SAVEPOINT s; INSERT INTO t VALUES (1000);
 /
 BEGIN; SAVEPOINT a; SELECT fr(); ROLLBACK TO a; SELECT rows() FROM dual; COMMIT;
 ERROR:  division by zero
-CONTEXT:  SQL expression "5/0"
-PL/iSQL function fr() line 1 at RETURN
+CONTEXT:  PL/iSQL function fr() line 1 at RETURN
    rows    
 -----------
  1,2,3,7,8

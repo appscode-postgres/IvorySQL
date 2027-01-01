@@ -28,6 +28,7 @@
 #include "parser/parse_ora_raw.h"
 #include "parser/parse_relation.h"
 #include "parser/parse_type.h"
+#include "parser/scansup.h"
 #include "utils/builtins.h"
 #include "utils/date.h"	
 #include "utils/datetime.h"
@@ -2300,6 +2301,95 @@ coerce_to_common_type(ParseState *pstate, Node *node,
 						format_type_be(targetTypeId)),
 				 parser_errposition(pstate, exprLocation(node))));
 	return node;
+}
+
+/* Is a literal certainly a valid number, with the syntax that all types take? */
+static bool
+is_plain_number(const char *s, bool allow_fraction)
+{
+	bool		has_digit = false;
+
+	while (scanner_isspace(*s))
+		s++;
+	if (*s == '+' || *s == '-')
+		s++;
+	for (; *s >= '0' && *s <= '9'; s++)
+		has_digit = true;
+	if (allow_fraction && *s == '.')
+	{
+		for (s++; *s >= '0' && *s <= '9'; s++)
+			has_digit = true;
+	}
+	while (scanner_isspace(*s))
+		s++;
+	return has_digit && *s == '\0';
+}
+
+/*
+ * ora_type_for_literals()
+ *		NUMBER in place of an integer type, if a string literal is no integer.
+ *
+ * Integers are NUMBERs in Oracle, so that DECODE(n, 1, 5, '0.5') can be 0.5.
+ */
+Oid
+ora_type_for_literals(Oid type, List *exprs)
+{
+	if (type == INT2OID || type == INT4OID || type == INT8OID)
+	{
+		foreach_ptr(Node, expr, exprs)
+		{
+			if (IsA(expr, Const) && exprType(expr) == UNKNOWNOID &&
+				!((Const *) expr)->constisnull &&
+				!is_plain_number(DatumGetCString(((Const *) expr)->constvalue), false))
+				return NUMBEROID;
+		}
+	}
+	return type;
+}
+
+/*
+ * coerce_literal_later()
+ *		Convert a literal to a type when it is reached, and not now.
+ *
+ * Oracle converts the arguments of DECODE when it needs them, so that
+ * DECODE(n, 1, 0.5, 'x') works as long as n is 1, while NVL and NVL2 always
+ * convert them.  If "node" is a literal that
+ * is not valid for the type, or may not be, return a call of a function that
+ * converts it, or raises the error.  Otherwise return the node as it is.
+ */
+Node *
+coerce_literal_later(ParseState *pstate, Node *node, Oid type)
+{
+	Const	   *con = (Const *) node;
+	char	   *literal;
+	Const	   *text;
+
+	if (!IsA(node, Const) || con->consttype != UNKNOWNOID || con->constisnull ||
+		con->location == -2 || !OidIsValid(type) || getBaseType(type) != type)
+		return node;
+	literal = DatumGetCString(con->constvalue);
+	switch (TypeCategory(type))
+	{
+		case TYPCATEGORY_NUMERIC:
+			if (is_plain_number(literal, !ora_nls_in_use()))
+				return node;
+			break;
+		case TYPCATEGORY_DATETIME:
+		case TYPCATEGORY_TIMESPAN:
+			if (strpbrk(literal, "0123456789") != NULL)
+				return node;
+			break;
+		default:
+			return node;
+	}
+
+	text = makeConst(TEXTOID, -1, DEFAULT_COLLATION_OID, -1,
+					 CStringGetTextDatum(literal), false, false);
+	text->location = con->location;
+	return (Node *) makeFuncExpr(F_ORA_CONVERT_LITERAL, type,
+								 list_make2(text, makeNullConst(type, -1, get_typcollation(type))),
+								 get_typcollation(type), DEFAULT_COLLATION_OID,
+								 COERCE_EXPLICIT_CALL);
 }
 
 /*

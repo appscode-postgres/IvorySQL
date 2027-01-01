@@ -2553,6 +2553,7 @@ transformCaseExpr(ParseState *pstate, CaseExpr *c)
 	{
 		/* NVL2(a, b, c): b, the default here, determines the type */
 		ptype = select_common_type_for_nvl(pstate, resultexprs, "NVL2", NULL);
+		ptype = ora_type_for_literals(ptype, resultexprs);
 	}
 	else
 		ptype = select_common_type(pstate, resultexprs, "CASE", NULL);
@@ -2744,6 +2745,17 @@ transformDecodeExpr(ParseState *pstate, CaseExpr *c)
 					search = rowid;
 			}
 
+			/* a literal that is no integer is still a number */
+			if (exprType(testexpr) != UNKNOWNOID)
+			{
+				Oid			numtype = ora_type_for_literals(exprType(testexpr),
+															list_make1(search));
+
+				search = coerce_literal_later(pstate, search, numtype);
+				if (numtype != exprType(testexpr))
+					search = coerce_to_common_type(pstate, search, numtype, "DECODE");
+			}
+
 			distinct = make_distinct_op(pstate, list_make1(makeString("=")),
 										copyObject(testexpr), search,
 										w->location);
@@ -2773,6 +2785,7 @@ transformDecodeExpr(ParseState *pstate, CaseExpr *c)
 	/* The first result determines the type, not the default as for CASE. */
 	resultexprs = lappend(resultexprs, newc->defresult);
 	ptype = select_common_type_for_nvl(pstate, resultexprs, "DECODE", NULL);
+	ptype = ora_type_for_literals(ptype, resultexprs);
 	Assert(OidIsValid(ptype));
 	newc->casetype = ptype;
 	/* casecollid will be set by parse_collate.c */
@@ -2780,7 +2793,7 @@ transformDecodeExpr(ParseState *pstate, CaseExpr *c)
 	/* Convert the results, if necessary */
 	newc->defresult = (Expr *)
 		coerce_to_common_type(pstate,
-							  (Node *) newc->defresult,
+							  coerce_literal_later(pstate, (Node *) newc->defresult, ptype),
 							  ptype,
 							  "DECODE");
 	foreach(l, newc->args)
@@ -2789,7 +2802,7 @@ transformDecodeExpr(ParseState *pstate, CaseExpr *c)
 
 		w->result = (Expr *)
 			coerce_to_common_type(pstate,
-								  (Node *) w->result,
+								  coerce_literal_later(pstate, (Node *) w->result, ptype),
 								  ptype,
 								  "DECODE");
 	}
@@ -3572,7 +3585,11 @@ transformCoalesceExpr(ParseState *pstate, CoalesceExpr *c)
 	if (compatible_db == PG_PARSER)
 		newc->coalescetype = select_common_type(pstate, newargs, "COALESCE", NULL);
 	else if (compatible_db == ORA_PARSER)
+	{
 		newc->coalescetype = select_common_type_for_nvl(pstate, newargs, "COALESCE", NULL);
+		if (c->isnvl)
+			newc->coalescetype = ora_type_for_literals(newc->coalescetype, newargs);
+	}
 	/* coalescecollid will be set by parse_collate.c */
 
 	/* Convert arguments if necessary */

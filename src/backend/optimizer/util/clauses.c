@@ -78,6 +78,8 @@ typedef struct
 	Node	   *case_val;
 	bool		estimate;
 	bool		defer_evaluation;	/* later arguments of an Oracle MinMaxExpr */
+	bool		conditional;	/* in a part of CASE or COALESCE that may not be
+								 * reached, in Oracle mode */
 } eval_const_expressions_context;
 
 typedef struct
@@ -157,6 +159,8 @@ static List *simplify_and_arguments(List *args,
 									eval_const_expressions_context *context,
 									bool *haveNull, bool *forceFalse);
 static Node *simplify_boolean_equality(Oid opno, List *args);
+static bool ora_evaluate_later(Form_pg_proc func_form, Oid result_type, List *args,
+							   eval_const_expressions_context *context);
 static Expr *simplify_function(Oid funcid,
 							   Oid result_type, int32 result_typmod,
 							   Oid result_collid, Oid input_collid, List **args_p,
@@ -2886,6 +2890,7 @@ eval_const_expressions(PlannerInfo *root, Node *node)
 	context.case_val = NULL;	/* no CASE being examined */
 	context.estimate = false;	/* safe transformations only */
 	context.defer_evaluation = false;
+	context.conditional = false;
 	return eval_const_expressions_mutator(node, &context);
 }
 
@@ -3029,6 +3034,7 @@ estimate_expression_value(PlannerInfo *root, Node *node)
 	context.case_val = NULL;	/* no CASE being examined */
 	context.estimate = true;	/* unsafe transformations OK */
 	context.defer_evaluation = false;
+	context.conditional = false;
 	return eval_const_expressions_mutator(node, &context);
 }
 
@@ -3967,6 +3973,7 @@ eval_const_expressions_mutator(Node *node,
 				bool		const_true_cond;
 				Node	   *defresult = NULL;
 				ListCell   *arg;
+				bool		save_conditional = context->conditional;
 
 				/* Simplify the test expression, if any */
 				newarg = eval_const_expressions_mutator((Node *) caseexpr->arg,
@@ -4012,6 +4019,8 @@ eval_const_expressions_mutator(Node *node,
 					}
 
 					/* Simplify this alternative's result value */
+					if (!const_true_cond && compatible_db == ORA_PARSER)
+						context->conditional = true;
 					caseresult = eval_const_expressions_mutator((Node *) oldcasewhen->result,
 																context);
 
@@ -4042,6 +4051,7 @@ eval_const_expressions_mutator(Node *node,
 															   context);
 
 				context->case_val = save_case_val;
+				context->conditional = save_conditional;
 
 				/*
 				 * If no non-FALSE alternatives, CASE reduces to the default
@@ -4154,6 +4164,7 @@ eval_const_expressions_mutator(Node *node,
 				CoalesceExpr *newcoalesce;
 				List	   *newargs;
 				ListCell   *arg;
+				bool		save_conditional = context->conditional;
 
 				newargs = NIL;
 				foreach(arg, coalesceexpr->args)
@@ -4183,7 +4194,10 @@ eval_const_expressions_mutator(Node *node,
 					}
 
 					newargs = lappend(newargs, e);
+					if (compatible_db == ORA_PARSER)
+						context->conditional = true;
 				}
+				context->conditional = save_conditional;
 
 				/*
 				 * If all the arguments were constant null, the result is just
@@ -5011,6 +5025,65 @@ simplify_boolean_equality(Oid opno, List *args)
 }
 
 /*
+ * Subroutine for simplify_function: leave a call with constant arguments to the
+ * execution in Oracle mode, because it could raise an error?
+ *
+ * Oracle evaluates an expression only when it gets there.  So a statement such
+ * as "CASE WHEN n = 0 THEN 1/0 END", which is often used to raise an error, must
+ * not fail while it is planned.  This is always the case for a division by a
+ * constant zero.  Conversions of strings and functions of users are only left
+ * alone where it is not certain that they are reached; elsewhere the planner
+ * should know the value.
+ */
+static bool
+ora_evaluate_later(Form_pg_proc func_form, Oid result_type, List *args,
+				   eval_const_expressions_context *context)
+{
+	bool		has_string = false;
+	char		category;
+	ListCell   *l;
+
+	foreach(l, args)
+	{
+		Node	   *arg = (Node *) lfirst(l);
+
+		if (!IsA(arg, Const))
+			return false;		/* nothing to evaluate */
+		if (((Const *) arg)->consttype == CSTRINGOID ||
+			TypeCategory(getBaseType(((Const *) arg)->consttype)) == TYPCATEGORY_STRING)
+			has_string = true;
+	}
+
+	if (list_length(args) == 2 &&
+		(strstr(NameStr(func_form->proname), "div") != NULL ||
+		 strstr(NameStr(func_form->proname), "mod") != NULL))
+	{
+		Const	   *divisor = lsecond_node(Const, args);
+
+		if (!divisor->constisnull &&
+			TypeCategory(divisor->consttype) == TYPCATEGORY_NUMERIC)
+		{
+			Oid			output;
+			bool		is_varlena;
+			char	   *value;
+
+			getTypeOutputInfo(divisor->consttype, &output, &is_varlena);
+			value = OidOutputFunctionCall(output, divisor->constvalue);
+			if (strpbrk(value, "123456789INin") == NULL)
+				return true;
+		}
+	}
+
+	if (!context->conditional)
+		return false;
+	if (func_form->oid >= FirstNormalObjectId)
+		return true;
+	category = TypeCategory(getBaseType(result_type));
+	return has_string && category != TYPCATEGORY_STRING &&
+		category != TYPCATEGORY_BOOLEAN && result_type != CSTRINGOID;
+}
+
+/*
  * Subroutine for eval_const_expressions: try to simplify a function call
  * (which might originally have been an operator; we don't care)
  *
@@ -5082,10 +5155,14 @@ simplify_function(Oid funcid, Oid result_type, int32 result_typmod,
 		return NULL;
 	}
 
-	newexpr = evaluate_function(funcid, result_type, result_typmod,
-								result_collid, input_collid,
-								args, funcvariadic,
-								func_tuple, context);
+	if (compatible_db == ORA_PARSER &&
+		ora_evaluate_later(func_form, result_type, args, context))
+		newexpr = NULL;
+	else
+		newexpr = evaluate_function(funcid, result_type, result_typmod,
+									result_collid, input_collid,
+									args, funcvariadic,
+									func_tuple, context);
 
 	if (!newexpr && allow_non_const && OidIsValid(func_form->prosupport))
 	{

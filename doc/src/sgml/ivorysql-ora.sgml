@@ -1353,6 +1353,33 @@ VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
   </itemizedlist>
  </sect2>
 
+ <sect2 id="ivorysql-ora-unreached">
+  <title>Errors in Expressions That Are Not Reached</title>
+
+  <para>
+   As in <productname>Oracle</productname>, a part of an expression that is not
+   reached doesn't raise an error, also if it is constant:
+<programlisting>
+SELECT CASE WHEN count(*) = 0 THEN 1/0 END FROM emp;
+SELECT DECODE(status, 1, 0.5, 'unknown') FROM emp;
+</programlisting>
+   The first statement only fails if the table is empty, and the second one only
+   if there is another <structfield>status</structfield> than 1, because the
+   result has the type of <literal>0.5</literal>.  In
+   <productname>PostgreSQL</productname> mode both can fail before they are
+   executed, as described in <xref linkend="syntax-express-eval"/>.
+  </para>
+
+  <para>
+   This applies to <literal>CASE</literal>, <function>DECODE</function> and
+   <function>COALESCE</function>.  <productname>Oracle</productname> always
+   evaluates both arguments of <function>NVL</function>, but here the second one
+   is only evaluated if the first one is null.  Mathematical functions with
+   constants out of their range, such as <literal>LN(0)</literal>, still fail
+   always.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-aggregates">
   <title>Aggregate and Analytic Functions</title>
 

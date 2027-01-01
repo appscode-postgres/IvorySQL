@@ -1,0 +1,145 @@
+--
+-- Expressions that are never reached must not raise an error, not even while
+-- the statement is parsed or planned
+--
+CREATE TABLE unr (n number, i int, d date, s varchar2(10));
+INSERT INTO unr VALUES (1, 1, DATE '2026-01-02', 'a');
+-- The literals of DECODE are converted when they are needed
+SELECT DECODE(1, 1, 0.5, 'x') AS c FROM dual;
+  c  
+-----
+ 0.5
+(1 row)
+
+SELECT DECODE(n, 1, 0.5, 'x') AS a, DECODE(i, 1, 5, 'x') AS b, DECODE(i, 1, 'a', 'x', 'b') AS c,
+	DECODE(n, 1, d, 'none') = d AS e FROM unr;
+  a  | b | c | e 
+-----+---+---+---
+ 0.5 | 5 | a | t
+(1 row)
+
+SELECT DECODE(n, 2, 0.5, 'x') FROM unr;
+ERROR:  invalid input syntax for type numeric: "x"
+SELECT DECODE(n, 2, 'a', 'x', 'b') FROM unr;
+ERROR:  invalid input syntax for type numeric: "x"
+SELECT DECODE(n, 2, d, 'none') FROM unr;
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "none" is invalid for "YYYY".
+-- but NVL and NVL2 convert them always
+SELECT NVL2(n, 0.5, 'x') FROM unr;
+ERROR:  invalid input syntax for type numeric: "x"
+LINE 1: SELECT NVL2(n, 0.5, 'x') FROM unr;
+                            ^
+SELECT NVL(n, 'x') FROM unr;
+ERROR:  invalid input syntax for type numeric: "x"
+LINE 1: SELECT NVL(n, 'x') FROM unr;
+                      ^
+-- Integers are numbers
+SELECT DECODE(n, 2, 5, '0.5') AS a, DECODE(n, 2, 5, '7') AS b, NVL2(NULL, 5, ' 1.5 ') AS c, NVL(i, '1.5') AS f,
+	DECODE(i, '1.0', 'same', 'other') AS d, DECODE(i, 2, 'two', '1.0', 'one') AS e FROM unr;
+  a  | b |  c  | f |   d   |  e  
+-----+---+-----+---+-------+-----
+ 0.5 | 7 | 1.5 | 1 | other | one
+(1 row)
+
+-- Other types
+SELECT DECODE(n, 1, 1.5::binary_double, 'x') AS a, DECODE(n, 1, INTERVAL '1' DAY, 'x') = INTERVAL '1' DAY AS b,
+	DECODE(n, 2, 1.5::binary_double, '2e3') AS c FROM unr;
+    a     | b |    c     
+----------+---+----------
+ 1.5E+000 | t | 2.0E+003
+(1 row)
+
+-- The settings of the session
+ALTER SESSION SET NLS_NUMERIC_CHARACTERS = ',.';
+SELECT DECODE(n, 2, 0.5, '1,5') * 2 AS a, DECODE(n, 2, 5, '1,5') * 2 AS b FROM unr;
+ a | b 
+---+---
+ 3 | 3
+(1 row)
+
+SELECT DECODE(n, 2, 0.5, '1x5') FROM unr;
+ERROR:  invalid input syntax for type numeric: "1x5"
+ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '.,';
+-- Views
+CREATE VIEW unr_v AS SELECT DECODE(n, 1, 0.5, 'x') AS a, NVL2(n, 1, '2.5') AS b, DECODE(n, 1, 'a', 'x', 'b') AS c FROM unr;
+SELECT pg_get_viewdef('unr_v'::regclass, true);
+                                                  pg_get_viewdef                                                   
+-------------------------------------------------------------------------------------------------------------------
+  SELECT DECODE(n, 1, 0.5::number, ora_convert_literal('x'::text, NULL::number)) AS a,                            +
+         CASE                                                                                                     +
+             WHEN n IS NULL THEN '2.5'::number                                                                    +
+             ELSE 1::number                                                                                       +
+         END AS b,                                                                                                +
+     DECODE(n, 1, 'a'::varchar2, ora_convert_literal('x'::text, NULL::number), 'b'::varchar2, NULL::varchar2) AS c+
+    FROM unr;
+(1 row)
+
+SELECT * FROM unr_v;
+  a  | b | c 
+-----+---+---
+ 0.5 | 1 | a
+(1 row)
+
+-- CASE with a part that raises an error on purpose
+SELECT CASE WHEN n = 2 THEN 1/0 ELSE 3 END AS a, CASE n WHEN 1 THEN 4 ELSE 1/0 END AS b,
+	DECODE(n, 1, 5, 1/0) AS c, COALESCE(n, 1/0) AS d, CASE WHEN n = 1 THEN 6 WHEN 1/0 = 1 THEN 7 END AS e FROM unr;
+ a | b | c | d | e 
+---+---+---+---+---
+ 3 | 4 | 5 | 1 | 6
+(1 row)
+
+SELECT CASE WHEN count(*) = 0 THEN 1/0 END AS a FROM unr;
+ a 
+---
+ 
+(1 row)
+
+SELECT CASE WHEN count(*) = 1 THEN 1/0 END AS a FROM unr;
+ERROR:  division by zero
+SELECT CASE WHEN n = 2 THEN (SELECT 1/0 FROM dual) END AS a FROM unr;
+ a 
+---
+ 
+(1 row)
+
+SELECT CASE WHEN n = 2 THEN TO_NUMBER('no such row') END AS a, CASE WHEN n = 2 THEN HEXTORAW('no such row') END AS b,
+	COALESCE(n, TO_NUMBER('x')) AS c FROM unr;
+ a | b | c 
+---+---+---
+   |   | 1
+(1 row)
+
+SELECT CASE WHEN n = 1 THEN TO_NUMBER('no such row') END AS a FROM unr;
+ERROR:  ORA-01722: invalid number
+CREATE FUNCTION unr_fail(a int) RETURN int DETERMINISTIC IS BEGIN RAISE VALUE_ERROR; END;
+/
+SELECT CASE WHEN n = 2 THEN unr_fail(1) END AS a FROM unr;
+ a 
+---
+  
+(1 row)
+
+SELECT CASE WHEN n = 1 THEN unr_fail(1) END AS a FROM unr;
+ERROR:  value_error
+CONTEXT:  PL/iSQL function unr_fail(integer) line 1 at RAISE
+-- no row, no error
+SELECT 1/0 FROM unr WHERE n = 2;
+ ?column? 
+----------
+(0 rows)
+
+SELECT 1/0 FROM unr;
+ERROR:  division by zero
+-- The planner still knows other constants
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT CASE WHEN n = 3 THEN 1/0 WHEN n = 4 THEN 1 + 1 ELSE LENGTH('a' || 'b') + 1 END, 5/2, TO_NUMBER('7') FROM unr;
+                                                                             QUERY PLAN                                                                             
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Seq Scan on public.unr
+   Output: CASE WHEN (n = '3'::number) THEN (1 / 0) WHEN (n = '4'::number) THEN '2'::number ELSE ((length('ab'::text) + 1))::number END, '2.5'::number, '7'::number
+(2 rows)
+
+DROP VIEW unr_v;
+DROP FUNCTION unr_fail;
+DROP TABLE unr;

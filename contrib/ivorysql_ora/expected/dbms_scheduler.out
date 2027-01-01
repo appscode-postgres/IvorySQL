@@ -1007,8 +1007,7 @@ BEGIN
 END;
 /
 ERROR:  division by zero
-CONTEXT:  PL/iSQL assignment "v := 1/0"
-PL/iSQL function inline_code_block line 1 at assignment
+CONTEXT:  PL/iSQL function inline_code_block line 1 at assignment
 SQL statement "DECLARE v NUMBER; BEGIN v := 1/0; END;"
 SQL statement "SELECT sys.ora_dbms_scheduler_run_job(job_name, use_current_session)"
 PL/iSQL function sys.dbms_scheduler.run_job line 132 at PERFORM

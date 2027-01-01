@@ -74,6 +74,8 @@ extern int	parser_coercion_errposition(ParseState *pstate,
 
 extern Oid	select_common_type(ParseState *pstate, List *exprs,
 							   const char *context, Node **which_expr);
+extern Node *coerce_literal_later(ParseState *pstate, Node *node, Oid type);
+extern Oid ora_type_for_literals(Oid type, List *exprs);
 extern Oid select_common_type_for_nvl(ParseState *pstate, List *exprs,
 				   const char *context, Node **which_expr);
 

@@ -80,8 +80,7 @@ ERROR:  null value cannot be assigned to variable "x" declared NOT NULL
 CONTEXT:  PL/iSQL function plisql_defargs.defs.five while storing call arguments into local variables
 SELECT defs.six() FROM dual;
 ERROR:  division by zero
-CONTEXT:  SQL expression "1 / 0"
-PL/iSQL function plisql_defargs.defs.six while storing call arguments into local variables
+CONTEXT:  PL/iSQL function plisql_defargs.defs.six while storing call arguments into local variables
 -- nested subprograms
 DECLARE c int := 100;
   FUNCTION f(x int DEFAULT c) RETURN int IS BEGIN RETURN x; END;

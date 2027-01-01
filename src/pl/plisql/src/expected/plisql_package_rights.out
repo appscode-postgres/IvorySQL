@@ -230,8 +230,7 @@ SELECT pr_app.pk.who(), current_user FROM generate_series(1, 5) LIMIT 2;
 
 CALL pr_app.pk.fail();
 ERROR:  division by zero
-CONTEXT:  PL/iSQL assignment "n := 1 / 0"
-PL/iSQL function pr_app.pk.fail line 49 at assignment
+CONTEXT:  PL/iSQL function pr_app.pk.fail line 49 at assignment
 SELECT current_user FROM dual;
   current_user  
 ----------------
@@ -249,8 +248,7 @@ BEGIN;
 SAVEPOINT s;
 CALL pr_app.pk.fail();
 ERROR:  division by zero
-CONTEXT:  PL/iSQL assignment "n := 1 / 0"
-PL/iSQL function pr_app.pk.fail line 49 at assignment
+CONTEXT:  PL/iSQL function pr_app.pk.fail line 49 at assignment
 ROLLBACK TO s;
 SELECT current_user FROM dual;
   current_user  
