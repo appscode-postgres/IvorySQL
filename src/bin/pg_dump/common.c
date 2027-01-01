@@ -148,6 +148,13 @@ getSchemaData(Archive *fout, int *numTablesPtr)
 	pg_log_info("reading user-defined types");
 	getTypes(fout);
 
+	/* this must be after getTypes, because object types have a body, too */
+	if (fout->remoteVersion > 170000)
+	{
+		pg_log_info("reading package bodies");
+		getPackageBodies(fout);
+	}
+
 	/* this must be after getFuncs, too */
 	pg_log_info("reading procedural languages");
 	getProcLangs(fout);

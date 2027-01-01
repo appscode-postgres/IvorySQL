@@ -1,0 +1,62 @@
+--
+-- Use the objects of objects.sql and show their definitions.  The output must
+-- be the same in a copy of the database.  This changes the database.
+--
+SET nls_length_semantics = byte;
+SET nls_date_format = 'YYYY-MM-DD HH24:MI:SS';
+SET search_path = app;
+SELECT * FROM dept ORDER BY id;
+SELECT * FROM ident_def ORDER BY id;
+SELECT * FROM ident_null;
+SELECT * FROM pg_ident;
+SELECT id, name, mgr, dept_id, hired, sal, note, (rowid).rowno FROM emp ORDER BY id;
+SELECT id, p, a, pe.p.full_name() FROM people pe;
+SELECT person.hello(4) FROM dual;
+SELECT pkg.get_name(2), pkg_s.get_name(3), pkg.get_row(1) FROM dual;
+SELECT aa_types.f(3) FROM dual;
+SELECT aa_fn(3), aa_pkgfn('x') FROM dual;
+SELECT * FROM uses_pkg ORDER BY id;
+SELECT nested(), nested(4) FROM dual;
+SELECT * FROM uses_coll;
+SELECT aa_count(), colls.join_names(aa_coll(colls.some_names(3))) FROM dual;
+BEGIN;
+CALL colls.copy_all();
+SELECT count(*), max(id) FROM zz_late;
+ROLLBACK;
+SELECT tableoid::regclass, * FROM part_r ORDER BY id;
+SELECT tableoid::regclass, * FROM part_l ORDER BY id;
+SELECT tableoid::regclass, * FROM part_h ORDER BY id;
+SELECT * FROM hier ORDER BY id;
+SELECT * FROM top2;
+SELECT * FROM dates ORDER BY id;
+SELECT * FROM mv ORDER BY id;
+SELECT * FROM rounded ORDER BY id;
+SELECT * FROM converted ORDER BY id;
+SELECT id FROM emp WHERE ROUND(sal) = 2850 AND ABS(sal) = 2850;
+SELECT indexdef FROM pg_indexes WHERE indexname IN ('sal_round', 'sal_abs') ORDER BY indexname;
+SELECT * FROM via_syn ORDER BY id;
+SELECT id FROM emp_pub ORDER BY id;
+SELECT pgfn(1), sqlfn(2);
+SELECT count(*) FROM ALL_SYNONYMS WHERE synonym_name IN ('EMP_S','PKG_S','MISSING_S','EMP_PUB');
+SELECT synname, synnamespace::regnamespace, synobjschema, synobjname FROM pg_synonym ORDER BY 1;
+SELECT obj_description(oid, 'pg_package'), pkgname, COALESCE(pkgacl, acldefault('P', pkgowner)) AS acl FROM pg_package WHERE pkgname IN ('pkg', 'aa_types', 'colls') ORDER BY 2;
+BEGIN;
+INSERT INTO dept (name) VALUES ('new') RETURNING id;
+INSERT INTO ident_def (id2) VALUES (9) RETURNING id;
+INSERT INTO ident_null VALUES (NULL, 'z') RETURNING id;
+INSERT INTO emp VALUES (9, 'low', 1, 1, NULL, 1, NULL) RETURNING name, (rowid).rowno;
+INSERT INTO part_l (r) VALUES ('b') RETURNING id;
+SELECT seq.nextval FROM dual;
+SELECT * FROM log;
+INSERT INTO ro (name) VALUES ('x');
+ROLLBACK;
+SELECT c.relname, attname, format_type(atttypid, atttypmod), attidentity, attnotnull, REPLACE(pg_get_expr(adbin, adrelid), 'varchar2(4000)', 'varchar2') AS expr FROM pg_class c JOIN pg_attribute a ON attrelid = c.oid LEFT JOIN pg_attrdef d ON adrelid = c.oid AND adnum = attnum WHERE relnamespace = 'app'::regnamespace AND attnum > 0 AND relkind IN ('r','p','v','m') ORDER BY 1, attnum;
+SELECT * FROM pg_sequences WHERE schemaname = 'app' AND sequencename NOT LIKE '%rowid_seq%' ORDER BY 2;
+
+INSERT INTO app.rw_ren VALUES (4,'new');
+SELECT 'ren', (rowid).rowno, a, t FROM app.rw_ren ORDER BY a;
+SELECT 'old', (rowid).rowno, a FROM app.rw_old ORDER BY a;
+SELECT 'alt', (rowid).rowno, a FROM app.rw_alt ORDER BY a;
+SELECT 'part', (rowid).rowno, a FROM app.rw_part ORDER BY a;
+SELECT 'otab', (rowid).rowno, id, name FROM app.o_tab ORDER BY id;
+SELECT o.relname, count(*) FROM pg_class o JOIN pg_depend d ON d.refobjid = o.oid JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S' AND s.relhasrowid WHERE o.relnamespace = 'app'::regnamespace GROUP BY 1 ORDER BY 1;

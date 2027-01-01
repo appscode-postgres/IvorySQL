@@ -79,6 +79,7 @@ enum dbObjectTypePriorities
 	PRIO_TABLE_ATTACH,
 	PRIO_DUMMY_TYPE,
 	PRIO_ATTRDEF,
+	PRIO_PACKAGE_BODY,			/* can refer to any of the above */
 	PRIO_PRE_DATA_BOUNDARY,		/* boundary! */
 	PRIO_TABLE_DATA,
 	PRIO_SEQUENCE_SET,
@@ -112,6 +113,7 @@ static const int dbObjectTypePriority[] =
 	[DO_TYPE] = PRIO_TYPE,
 	[DO_SHELL_TYPE] = PRIO_TYPE,
 	[DO_PACKAGE] = PRIO_PACKAGE,
+	[DO_PACKAGE_BODY] = PRIO_PACKAGE_BODY,
 	[DO_SYNONYM] = PRIO_SYNONYM,
 	[DO_FUNC] = PRIO_FUNC,
 	[DO_AGG] = PRIO_AGG,
@@ -1542,8 +1544,13 @@ describeDumpableObject(DumpableObject *obj, char *buf, int bufsize)
 			return;
 		case DO_PACKAGE:
 			snprintf(buf, bufsize,
-					" PACKAGE %s(ID %d OID %u)",
-					obj->name, obj->dumpId, obj->catId.oid);
+					 "PACKAGE %s  (ID %d OID %u)",
+					 obj->name, obj->dumpId, obj->catId.oid);
+			return;
+		case DO_PACKAGE_BODY:
+			snprintf(buf, bufsize,
+					 "PACKAGE BODY %s  (ID %d OID %u)",
+					 obj->name, obj->dumpId, obj->catId.oid);
 			return;
 		case DO_SYNONYM:
 			snprintf(buf, bufsize,

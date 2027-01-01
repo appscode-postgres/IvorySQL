@@ -41,6 +41,7 @@
 #include "lib/binaryheap.h"
 #include "lib/stringinfo.h"
 #include "libpq/libpq-fs.h"
+#include "oracle_fe_utils/ora_string_utils.h"
 #include "parallel.h"
 #include "pg_backup_archiver.h"
 #include "pg_backup_db.h"
@@ -341,6 +342,25 @@ ProcessArchiveRestoreOptions(Archive *AHX)
 		StrictNamesCheck(ropt);
 }
 
+/*
+ * Refuse to restore a dump of an Oracle-mode cluster to any other.
+ *
+ * Its types and functions are missing there, so nearly everything would fail.
+ */
+static void
+check_oracle_mode_target(Archive *AHX)
+{
+	PGresult   *res = ExecuteSqlQuery(AHX, DATABASE_MODE_SQL, PGRES_TUPLES_OK);
+
+	if (PQntuples(res) != 1 || strcmp(PQgetvalue(res, 0, 0), "oracle") != 0)
+	{
+		pg_log_error("cannot restore a dump of an Oracle-mode cluster to a cluster in PostgreSQL mode");
+		pg_log_error_hint("Create the target cluster with \"initdb -m oracle\".");
+		exit_nicely(1);
+	}
+	PQclear(res);
+}
+
 /* Public */
 void
 RestoreArchive(Archive *AHX)
@@ -419,6 +439,9 @@ RestoreArchive(Archive *AHX)
 
 		ConnectDatabaseAhx(AHX, &ropt->cparams, false);
 
+		if (AHX->oraclemode)
+			check_oracle_mode_target(AHX);
+
 		/*
 		 * If we're talking to the DB directly, don't send comments since they
 		 * obscure SQL when displaying errors
@@ -462,6 +485,17 @@ RestoreArchive(Archive *AHX)
 		SetOutput(AH, ropt->filename, ropt->compression_spec);
 
 	ahprintf(AH, "--\n-- PostgreSQL database dump\n--\n\n");
+
+	/*
+	 * Make psql read the script like the server does.  In Oracle mode, a line
+	 * with a slash is the end of PL/iSQL code.  This must precede restricted
+	 * mode, which allows no meta-commands.
+	 */
+	if (AHX->oraclemode && !RestoringToDB(AH))
+		ahprintf(AH,
+				 "-- The target must be a cluster in Oracle mode (initdb -m oracle).\n"
+				 "%s\\parser\n\n",
+				 AHX->oraclemode);
 
 	/*
 	 * If generating plain-text output, enter restricted mode to block any
@@ -821,6 +855,14 @@ RestoreArchive(Archive *AHX)
 	 */
 	if (ropt->restrict_key)
 		ahprintf(AH, "\\unrestrict %s\n\n", ropt->restrict_key);
+
+	/* What follows the script in the same session is not ours */
+	if (AHX->oraclemode && !RestoringToDB(AH))
+		ahprintf(AH,
+				 "RESET nls_length_semantics;\n"
+				 "RESET ivorysql.enable_emptystring_to_NULL;\n"
+				 "RESET ivorysql.compatible_mode;\n"
+				 "\\parser\n\n");
 
 	/*
 	 * Clean up & we're done.
@@ -2876,6 +2918,12 @@ ReadToc(ArchiveHandle *AH)
 			processSearchPathEntry(AH, te);
 		else if (strcmp(te->desc, "NLSFORMATS") == 0)
 			AH->public.nlsformats = pg_strdup(te->defn);
+		else if (strcmp(te->desc, "ORACLEMODE") == 0)
+		{
+			AH->public.oraclemode = pg_strdup(te->defn);
+			/* our own statements must be quoted for this mode, too */
+			db_mode = DB_ORACLE;
+		}
 	}
 }
 
@@ -3005,7 +3053,8 @@ _tocEntryRequired(TocEntry *te, teSection curSection, ArchiveHandle *AH)
 	if (strcmp(te->desc, "ENCODING") == 0 ||
 		strcmp(te->desc, "STDSTRINGS") == 0 ||
 		strcmp(te->desc, "SEARCHPATH") == 0 ||
-		strcmp(te->desc, "NLSFORMATS") == 0)
+		strcmp(te->desc, "NLSFORMATS") == 0 ||
+		strcmp(te->desc, "ORACLEMODE") == 0)
 		return REQ_SPECIAL;
 
 	if ((strcmp(te->desc, "STATISTICS DATA") == 0) ||
@@ -3441,6 +3490,10 @@ _doSetFixedOutputState(ArchiveHandle *AH)
 	ahprintf(AH, "SET idle_in_transaction_session_timeout = 0;\n");
 	ahprintf(AH, "SET transaction_timeout = 0;\n");
 
+	/* Select the grammar, and what else definitions in Oracle mode depend on */
+	if (AH->public.oraclemode)
+		ahprintf(AH, "%s", AH->public.oraclemode);
+
 	/* Select the correct character set encoding */
 	ahprintf(AH, "SET client_encoding = '%s';\n",
 			 pg_encoding_to_char(AH->public.encoding));
@@ -3474,7 +3527,8 @@ _doSetFixedOutputState(ArchiveHandle *AH)
 
 	ahprintf(AH, "SET ivorysql.identifier_case_switch = normal;\n");
 
-	ahprintf(AH, "SET ivorysql.enable_emptystring_to_NULL = off;\n");
+	if (AH->public.oraclemode == NULL)
+		ahprintf(AH, "SET ivorysql.enable_emptystring_to_NULL = off;\n");
 
 	/* Select the dump-time formats of Oracle's datetime types */
 	if (AH->public.nlsformats)

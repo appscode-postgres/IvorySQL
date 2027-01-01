@@ -92,7 +92,9 @@ ReconnectToServer(ArchiveHandle *AH, const char *dbname)
 
 	ConnectDatabaseAhx((Archive *) AH, &ropt->cparams, true);
 
-	getDbCompatibleMode(AH->connection);
+	/* old archives of an Oracle-mode cluster depend on the port */
+	if (AH->public.oraclemode == NULL)
+		getDbCompatibleMode(AH->connection);
 
 	PQfinish(oldConn);
 }

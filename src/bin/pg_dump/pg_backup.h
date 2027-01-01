@@ -247,6 +247,8 @@ typedef struct Archive
 	/* other important stuff */
 	char	   *searchpath;		/* search_path to set during restore */
 	char	   *nlsformats;		/* command to set Oracle datetime formats */
+	char	   *oraclemode;		/* commands to select Oracle mode, or NULL if
+								 * the source is not an Oracle-mode cluster */
 	char	   *use_role;		/* Issue SET ROLE to this */
 
 	/* error handling */
