@@ -232,7 +232,8 @@ SELECT interval '0 01:00:00' day to second - interval '1' day FROM dual;
 SELECT interval '5 01:00:00' day to second + interval '-3 02:00:00' day to second FROM dual;
 SELECT interval '-5 01:00:00' day to second + interval '3 02:00:00' day to second FROM dual;
 SELECT numtodsinterval(106751992, 'day'), numtodsinterval(-999999999, 'day') FROM dual;
-SELECT numtodsinterval(1e14, 'second') FROM dual;
+SELECT numtodsinterval(5e13, 'second') FROM dual;
+SELECT numtodsinterval(1e14, 'second') FROM dual;	-- error, as it has ten digits
 SELECT numtodsinterval(3e9, 'day') FROM dual;	-- error
 DROP TABLE test_long_ds;
 
