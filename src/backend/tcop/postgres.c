@@ -1151,18 +1151,9 @@ exec_simple_query(const char *query_string)
 
 			nargs = list_length(dostmt->paramsmode);
 
-			paramsinfo = (ParamListInfo) palloc(offsetof(ParamListInfoData, params) +
-								nargs * sizeof(ParamExternData));
-			paramtypes = (Oid *) palloc(nargs * sizeof(Oid));
-
-			paramsinfo->paramFetchArg = NULL;
-			paramsinfo->paramFetch = NULL;
-			paramsinfo->parserSetupArg = NULL;
-			paramsinfo->parserSetup = NULL;
-			paramsinfo->numParams = nargs;
+			paramsinfo = makeParamList(nargs);
 			paramsinfo->haveout = true;
-			paramsinfo->outctext = NULL;
-			paramsinfo->paramnames = NULL;
+			paramtypes = (Oid *) palloc(nargs * sizeof(Oid));
 
 			for (i = 0; i < nargs; i++)
 			{
