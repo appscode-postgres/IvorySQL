@@ -27,6 +27,7 @@
 #include "access/tupconvert.h"
 #include "catalog/pg_package.h"
 #include "catalog/pg_namespace.h"
+#include "commands/proclang.h"
 #include "catalog/pg_proc.h"
 #include "commands/packagecmds.h"
 #include "catalog/pg_type.h"
@@ -6752,7 +6753,8 @@ exec_stmt_call(PLiSQL_execstate * estate, PLiSQL_stmt_call * stmt)
 	 */
 	memset(&options, 0, sizeof(options));
 	options.params = paramLI;
-	options.read_only = estate->readonly_func;
+	/* the procedure can be harmless, like RAISE_APPLICATION_ERROR */
+	options.read_only = estate->readonly_func && !estate->func->fn_deterministic;
 	options.allow_nonatomic = true;
 	options.owner = estate->procedure_resowner;
 
@@ -8885,7 +8887,14 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	estate->retistuple = func->fn_retistuple;
 	estate->retisset = func->fn_retset;
 
-	estate->readonly_func = func->fn_readonly;
+	/*
+	 * A DETERMINISTIC function can do everything if PL/iSQL calls it, or in a
+	 * transaction of its own.  In an SQL statement, it sees the same data as
+	 * that, and can't change any.
+	 */
+	estate->readonly_func = func->fn_readonly &&
+		!(func->fn_deterministic &&
+		  (func->fn_is_autonomous || !plisql_called_by_sql()));
 	estate->atomic = true;
 
 	estate->goto_target = NULL;
@@ -15705,6 +15714,33 @@ checked_function_checker(Oid func_id, void *context)
 	return func_id >= FirstNormalObjectId;
 }
 
+/*
+ * Does the expression call a function in PL/iSQL?  DETERMINISTIC functions can
+ * still depend on data, and even change some.
+ */
+static bool
+is_plisql_function(Oid funcid, void *context)
+{
+	HeapTuple	tup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
+	bool		result;
+
+	if (!HeapTupleIsValid(tup))
+		return false;
+	result = ((Form_pg_proc) GETSTRUCT(tup))->prolang == LANG_PLISQL_OID;
+	ReleaseSysCache(tup);
+	return result;
+}
+
+static bool
+contain_plisql_function(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (check_functions_in_node(node, is_plisql_function, context))
+		return true;
+	return expression_tree_walker(node, contain_plisql_function, context);
+}
+
 static bool
 contain_checked_function(Node *node, void *context)
 {
@@ -15795,7 +15831,8 @@ exec_save_simple_expr(PLiSQL_expr * expr, CachedPlan *cplan)
 	expr->expr_simple_type = exprType((Node *) tle_expr);
 	expr->expr_simple_typmod = exprTypmod((Node *) tle_expr);
 	/* We also want to remember if it is immutable or not */
-	expr->expr_simple_mutable = contain_mutable_functions((Node *) tle_expr);
+	expr->expr_simple_mutable = contain_mutable_functions((Node *) tle_expr) ||
+		contain_plisql_function((Node *) tle_expr, NULL);
 }
 
 /*

@@ -26,9 +26,11 @@
 #include "pl_subproc_function.h"
 #include "pl_package.h"
 #include "pl_autonomous.h"
+#include "storage/proc.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/snapmgr.h"
 #include "utils/syscache.h"
 #include "utils/varlena.h"
 #include "commands/packagecmds.h"
@@ -562,6 +564,216 @@ plisql_get_with_func(FunctionCallInfo fcinfo)
 	return container->funcs[fno]->function;
 }
 
+/*
+ * The last call of a DETERMINISTIC function at one place of an SQL statement.
+ *
+ * Like Oracle, we don't call the function again if the arguments are the same.
+ * Unlike a value computed by the planner, this is forgotten when the statement
+ * ends: the function can read tables.
+ */
+typedef struct DeterministicCall
+{
+	FmgrInfo   *flinfo;			/* hash key */
+	MemoryContextCallback callback;
+	Node	   *fn_expr;		/* to be sure that it is the same call */
+	MemoryContext context;		/* for args and result */
+	bool		context_used;
+	bool		valid;
+	/* what data did it see? */
+	LocalTransactionId lxid;
+	TransactionId xmax;
+	uint32		xcnt;
+	CommandId	curcid;
+	int			nargs;
+	struct
+	{
+		int16		typlen;
+		bool		typbyval;
+		NullableDatum value;
+	}			args[FLEXIBLE_ARRAY_MEMBER];
+	/* the result is the last element */
+} DeterministicCall;
+
+static HTAB *deterministic_calls = NULL;
+
+/* The one that was used last, to save the lookup */
+static DeterministicCall *last_deterministic_call = NULL;
+
+typedef struct DeterministicEntry
+{
+	FmgrInfo   *flinfo;
+	DeterministicCall *call;
+} DeterministicEntry;
+
+static void
+forget_deterministic_call(void *arg)
+{
+	if (last_deterministic_call == arg)
+		last_deterministic_call = NULL;
+	(void) hash_search(deterministic_calls, &((DeterministicCall *) arg)->flinfo,
+					   HASH_REMOVE, NULL);
+}
+
+/*
+ * Find what we know of former calls, or return NULL if that can't be used for
+ * this call.
+ */
+static DeterministicCall *
+get_deterministic_call(FunctionCallInfo fcinfo, PLiSQL_function *func)
+{
+	FmgrInfo   *flinfo = fcinfo->flinfo;
+	int			nargs = fcinfo->nargs;
+	DeterministicEntry *entry;
+	DeterministicCall *call;
+	bool		found;
+
+	/*
+	 * The node tells that this belongs to a statement, and not to a cache that
+	 * lives as long as the session.
+	 */
+	if (!func->fn_deterministic || !plisql_called_by_sql() ||
+		func->fn_retset || func->out_param_varno >= 0 ||
+		flinfo->fn_expr == NULL || !IsA(flinfo->fn_expr, FuncExpr))
+		return NULL;
+
+	if (last_deterministic_call != NULL &&
+		last_deterministic_call->flinfo == flinfo &&
+		last_deterministic_call->fn_expr == flinfo->fn_expr)
+		return last_deterministic_call;
+
+	if (deterministic_calls == NULL)
+	{
+		HASHCTL		ctl;
+
+		ctl.keysize = sizeof(FmgrInfo *);
+		ctl.entrysize = sizeof(DeterministicEntry);
+		deterministic_calls = hash_create("DETERMINISTIC calls", 32, &ctl,
+										  HASH_ELEM | HASH_BLOBS);
+	}
+
+	entry = (DeterministicEntry *) hash_search(deterministic_calls, &flinfo,
+											   HASH_FIND, NULL);
+	if (entry != NULL)
+	{
+		if (entry->call->fn_expr != flinfo->fn_expr)
+			return NULL;
+		last_deterministic_call = entry->call;
+		return entry->call;
+	}
+
+	call = (DeterministicCall *)
+		MemoryContextAllocZero(flinfo->fn_mcxt,
+							   offsetof(DeterministicCall, args) +
+							   (nargs + 1) * sizeof(call->args[0]));
+	call->flinfo = flinfo;
+	call->fn_expr = flinfo->fn_expr;
+	call->nargs = nargs;
+	for (int i = 0; i < nargs; i++)
+		get_typlenbyval(get_fn_expr_argtype(flinfo, i),
+						&call->args[i].typlen, &call->args[i].typbyval);
+	get_typlenbyval(get_fn_expr_rettype(flinfo),
+					&call->args[nargs].typlen, &call->args[nargs].typbyval);
+	call->context = AllocSetContextCreate(flinfo->fn_mcxt, "DETERMINISTIC call",
+										  ALLOCSET_SMALL_SIZES);
+
+	entry = (DeterministicEntry *) hash_search(deterministic_calls, &flinfo,
+											   HASH_ENTER, &found);
+	entry->call = call;
+	call->callback.func = forget_deterministic_call;
+	call->callback.arg = call;
+	MemoryContextRegisterResetCallback(flinfo->fn_mcxt, &call->callback);
+	last_deterministic_call = call;
+
+	return call;
+}
+
+/* Does the call have the same arguments as the last one? */
+static bool
+is_same_deterministic_call(FunctionCallInfo fcinfo, DeterministicCall *call)
+{
+	Snapshot	snapshot = GetActiveSnapshot();
+
+	if (!call->valid || call->nargs != fcinfo->nargs ||
+		call->lxid != MyProc->vxid.lxid ||
+		call->xmax != snapshot->xmax || call->xcnt != snapshot->xcnt ||
+		call->curcid != snapshot->curcid)
+		return false;
+
+	for (int i = 0; i < call->nargs; i++)
+	{
+		NullableDatum *last = &call->args[i].value;
+
+		if (last->isnull != fcinfo->args[i].isnull)
+			return false;
+		if (!last->isnull &&
+			!datumIsEqual(last->value, fcinfo->args[i].value,
+						  call->args[i].typbyval, call->args[i].typlen))
+			return false;
+	}
+
+	return true;
+}
+
+/* Keep a value, or return false if it is too large, or can change */
+static bool
+keep_deterministic_value(DeterministicCall *call, int i, NullableDatum value)
+{
+	int16		typlen = call->args[i].typlen;
+	bool		typbyval = call->args[i].typbyval;
+
+	if (!value.isnull && !typbyval)
+	{
+		if (typlen == -1 &&
+			VARATT_IS_EXTERNAL_EXPANDED(DatumGetPointer(value.value)))
+			return false;
+		if (datumGetSize(value.value, typbyval, typlen) > BLCKSZ)
+			return false;
+		call->context_used = true;
+		value.value = datumCopy(value.value, typbyval, typlen);
+	}
+	call->args[i].value = value;
+	return true;
+}
+
+static void
+keep_deterministic_call(FunctionCallInfo fcinfo, DeterministicCall *call,
+						Datum result)
+{
+	MemoryContext oldcontext;
+	NullableDatum value = {.value = result, .isnull = fcinfo->isnull};
+	Snapshot	snapshot = GetActiveSnapshot();
+
+	call->valid = false;
+	if (call->nargs != fcinfo->nargs)
+		return;
+
+	if (call->context_used)
+		MemoryContextReset(call->context);
+	call->context_used = false;
+	oldcontext = MemoryContextSwitchTo(call->context);
+	call->lxid = MyProc->vxid.lxid;
+	call->xmax = snapshot->xmax;
+	call->xcnt = snapshot->xcnt;
+	call->curcid = snapshot->curcid;
+	call->valid = keep_deterministic_value(call, call->nargs, value);
+	for (int i = 0; i < call->nargs && call->valid; i++)
+		call->valid = keep_deterministic_value(call, i, fcinfo->args[i]);
+	MemoryContextSwitchTo(oldcontext);
+}
+
+/* Get a copy of the result of the last call, in the current memory context */
+static Datum
+get_deterministic_result(FunctionCallInfo fcinfo, const DeterministicCall *call)
+{
+	const NullableDatum *result = &call->args[call->nargs].value;
+
+	fcinfo->isnull = result->isnull;
+	if (result->isnull)
+		return (Datum) 0;
+	return datumCopy(result->value, call->args[call->nargs].typbyval,
+					 call->args[call->nargs].typlen);
+}
+
 /* ----------
  * plisql_call_handler
  *
@@ -593,6 +805,15 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	PLiSQL_routine_state save_routine_state = plisql_routine_state;
 	volatile bool failed = true;
 	MemoryContext callercontext = CurrentMemoryContext;
+	DeterministicCall *deterministic_call = NULL;
+
+	/* Most often, a call that can be saved is at the same place as the last */
+	if (last_deterministic_call != NULL &&
+		last_deterministic_call->flinfo == fcinfo->flinfo &&
+		last_deterministic_call->fn_expr == fcinfo->flinfo->fn_expr &&
+		plisql_called_by_sql() && ActiveSnapshotSet() &&
+		is_same_deterministic_call(fcinfo, last_deterministic_call))
+		return get_deterministic_result(fcinfo, last_deterministic_call);
 
 	/* The body of an Oracle-style trigger is compiled and run in its own way */
 	if (CALLED_AS_TRIGGER(fcinfo))
@@ -688,6 +909,7 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	memset(&package_frame, 0, sizeof(package_frame));
 	if (save_routine_state.estate == NULL)
 		plisql_sql_rowcount = -1;
+	deterministic_call = get_deterministic_call(fcinfo, func);
 
 	PG_TRY();
 	{
@@ -706,7 +928,16 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 		 * Determine if called as function or trigger and call appropriate
 		 * subhandler
 		 */
-		if (func->fn_is_autonomous)
+		if (deterministic_call != NULL &&
+			is_same_deterministic_call(fcinfo, deterministic_call))
+		{
+			MemoryContext oldcontext = MemoryContextSwitchTo(callercontext);
+
+			retval = get_deterministic_result(fcinfo, deterministic_call);
+			MemoryContextSwitchTo(oldcontext);
+			deterministic_call = NULL;
+		}
+		else if (func->fn_is_autonomous)
 			retval = plisql_exec_autonomous(func, fcinfo, NULL, NULL,
 											callercontext);
 		else if (CALLED_AS_TRIGGER(fcinfo))
@@ -723,6 +954,8 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 										  NULL, NULL,
 										  procedure_resowner,
 										  !nonatomic);
+		if (deterministic_call != NULL)
+			keep_deterministic_call(fcinfo, deterministic_call, retval);
 		failed = false;
 	}
 	PG_FINALLY();
