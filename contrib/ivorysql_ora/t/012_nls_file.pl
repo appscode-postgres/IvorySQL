@@ -18,12 +18,15 @@ my $file = $node->data_dir . '/ora_nls.conf';
 ok(-f $file, 'initdb makes the file');
 my $sample = slurp_file($file);
 
+# The server can still be reading the file for the last reload, so never let it
+# see an empty one.
 sub write_file
 {
 	my ($content) = @_;
-	open my $fh, '>:raw', $file or die "could not write $file: $!";
+	open my $fh, '>:raw', "$file.new" or die "could not write $file.new: $!";
 	print $fh $content;
 	close $fh;
+	rename "$file.new", $file or die "could not rename $file.new: $!";
 }
 
 # Reload, and wait until the postmaster has read the file.  It writes the first
