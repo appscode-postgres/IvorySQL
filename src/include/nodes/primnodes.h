@@ -1413,7 +1413,8 @@ typedef struct CaseExpr
 	List	   *args;			/* the arguments (list of WHEN clauses) */
 	Expr	   *defresult;		/* the default result (ELSE clause) */
 	ParseLoc	location;		/* token location, or -1 if unknown */
-	bool		is_decode;		/* Oracle's DECODE, where NULL matches NULL */
+	/* Oracle's DECODE, where NULL matches NULL; without arg, a raw NVL2 */
+	bool		is_decode;
 } CaseExpr;
 
 /*

@@ -13805,7 +13805,26 @@ AlterTblSpcStmt:
  *
  *****************************************************************************/
 
-RenameStmt: ALTER AGGREGATE aggregate_with_argtypes RENAME TO name
+RenameStmt: RENAME qualified_name TO name
+				{
+					RenameStmt *n = makeNode(RenameStmt);
+
+					/* Oracle looks only in the schema of the user */
+					if ($2->schemaname != NULL)
+						ereport(ERROR,
+								(errcode(ERRCODE_SYNTAX_ERROR),
+								 errmsg("ORA-01765: specifying owner's name of the table is not allowed"),
+								 errhint("Use ALTER TABLE ... RENAME TO."),
+								 parser_errposition(@2)));
+					n->renameType = OBJECT_TABLE;
+					n->relation = $2;
+					n->subname = NULL;
+					n->newname = $4;
+					n->missing_ok = false;
+					n->ora_rename = true;
+					$$ = (Node *) n;
+				}
+			| ALTER AGGREGATE aggregate_with_argtypes RENAME TO name
 				{
 					RenameStmt *n = makeNode(RenameStmt);
 
@@ -23954,46 +23973,31 @@ case_expr:	CASE case_arg when_clause_list case_default END_P
 				}
 			| NVL2 '(' a_expr ',' a_expr ',' a_expr ')'
 				{
-					List *args = NIL;
-					NullTest *n_expr = NULL;
-					CaseExpr *c = NULL;
-					CaseWhen *w = NULL;
+					/*
+					 * CASE WHEN $3 IS NULL THEN $7 ELSE $5 END, but is_decode
+					 * without an argument tells transformCaseExpr() to choose
+					 * the type of the result as Oracle does for NVL2.
+					 */
+					NullTest   *test = makeNode(NullTest);
+					CaseWhen   *w = makeNode(CaseWhen);
+					CaseExpr   *c = makeNode(CaseExpr);
+					ResTarget  *res = makeNode(ResTarget);
 
-					ResTarget *res = makeNode(ResTarget);
+					test->arg = (Expr *) $3;
+					test->nulltesttype = IS_NULL;
+					test->location = @3;
+					w->expr = (Expr *) test;
+					w->result = (Expr *) $7;
+					w->location = @7;
+					c->args = list_make1(w);
+					c->defresult = (Expr *) $5;
+					c->is_decode = true;
+					c->location = @1;
+
 					res->name = pstrdup($1);
 					res->indirection = NIL;
-
-					if($3->type == T_A_Const)
-					{
-						if(((A_Const *) $3)->isnull == false)
-						{
-							res->val = $5;
-							res->location = @5;
-						}
-						else
-						{
-							res->val = $7;
-							res->location = @7;
-						}
-					}
-					else
-					{
-						n_expr = makeNode(NullTest);
-						n_expr->arg = (Expr *) $3;
-						n_expr->nulltesttype = IS_NULL;
-						n_expr->location = @3;
-
-						c = makeNode(CaseExpr);
-						w = makeNode(CaseWhen);
-						w->expr = (Expr *) n_expr;
-						w->result = (Expr *) $7;
-						args = lappend(args, w);
-						c->args = args;
-						c->defresult = (Expr *) $5;
-
-						res->val = (Node *) c;
-						res->location = @1;
-					}
+					res->val = (Node *) c;
+					res->location = @1;
 					$$ = (Node *) res;
 				}
 		;

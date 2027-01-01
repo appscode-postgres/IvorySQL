@@ -4088,6 +4088,7 @@ typedef struct RenameStmt
 	char	   *newname;		/* the new name */
 	DropBehavior behavior;		/* RESTRICT or CASCADE behavior */
 	bool		missing_ok;		/* skip error if missing? */
+	bool		ora_rename;		/* RENAME a TO b of Oracle? */
 } RenameStmt;
 
 /* ----------------------

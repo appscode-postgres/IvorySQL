@@ -1932,6 +1932,7 @@ select_common_type_for_nvl(ParseState *pstate, List *exprs, const char *context,
 	Oid		   ptype;
 	ListCell   *lc;
 	Oid			collection;
+	Oid			preferred;
 	bool		failed;
 
 	Assert(exprs != NIL);
@@ -2024,7 +2025,31 @@ select_common_type_for_nvl(ParseState *pstate, List *exprs, const char *context,
 	else
 	{
 		ptype = getBaseType(ptype);
-		ptype = get_preferred_type(ptype);
+
+		/*
+		 * Of several numbers in Oracle mode, the type with the highest
+		 * precedence counts: BINARY_DOUBLE, BINARY_FLOAT, NUMBER.
+		 */
+		if (compatible_db == ORA_PARSER &&
+			TypeCategory(ptype) == TYPCATEGORY_NUMERIC)
+		{
+			foreach(lc, exprs)
+			{
+				Oid			ntype = getBaseType(exprType((Node *) lfirst(lc)));
+
+				if (ntype == BINARY_DOUBLEOID ||
+					(ntype == BINARY_FLOATOID && ptype != BINARY_DOUBLEOID))
+				{
+					pexpr = (Node *) lfirst(lc);
+					ptype = ntype;
+				}
+			}
+		}
+
+		/* Types like money are numbers, too, but none that can be converted */
+		preferred = get_preferred_type(ptype);
+		if (can_coerce_type(1, &ptype, &preferred, COERCION_IMPLICIT))
+			ptype = preferred;
 	}
 
 	/*

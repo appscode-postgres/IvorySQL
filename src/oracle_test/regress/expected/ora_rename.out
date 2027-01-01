@@ -1,0 +1,157 @@
+--
+-- RENAME and NVL2 of Oracle
+--
+CREATE SCHEMA ora_rename;
+SET search_path TO ora_rename, public;
+--
+-- RENAME works for tables, views and sequences
+--
+CREATE TABLE rn_tab (id int PRIMARY KEY, name varchar2(10));
+INSERT INTO rn_tab VALUES (1, 'one');
+CREATE VIEW rn_view AS SELECT name FROM rn_tab;
+CREATE SEQUENCE rn_seq;
+RENAME rn_tab TO rn_tab2;
+RENAME rn_view TO rn_view2;
+RENAME rn_seq TO rn_seq2;
+SELECT * FROM rn_tab2;
+ id | name 
+----+------
+  1 | one
+(1 row)
+
+SELECT * FROM rn_view2;
+ name 
+------
+ one
+(1 row)
+
+SELECT rn_seq2.nextval FROM dual;
+ nextval 
+---------
+       1
+(1 row)
+
+BEGIN
+  EXECUTE IMMEDIATE 'RENAME rn_tab2 TO rn_tab3';
+END;
+/
+SELECT * FROM rn_view2;
+ name 
+------
+ one
+(1 row)
+
+-- errors
+RENAME rn_none TO rn_x;
+ERROR:  relation "rn_none" does not exist
+RENAME rn_tab3 TO rn_view2;
+ERROR:  relation "rn_view2" already exists
+RENAME ora_rename.rn_tab3 TO rn_x;
+ERROR:  ORA-01765: specifying owner's name of the table is not allowed
+LINE 1: RENAME ora_rename.rn_tab3 TO rn_x;
+               ^
+HINT:  Use ALTER TABLE ... RENAME TO.
+RENAME rn_tab3 TO ora_rename.rn_x;
+ERROR:  syntax error at or near "."
+LINE 1: RENAME rn_tab3 TO ora_rename.rn_x;
+                                    ^
+CREATE INDEX rn_idx ON rn_tab3 (name);
+RENAME rn_idx TO rn_x;
+ERROR:  "rn_idx" is not a table, view, or sequence
+HINT:  Use ALTER ... RENAME TO.
+CREATE SYNONYM rn_syn FOR rn_tab3;
+RENAME rn_syn TO rn_x;
+ERROR:  "rn_syn" is a synonym
+DETAIL:  This operation is not supported for synonyms.
+HINT:  Use the name of the object it stands for, "ora_rename.rn_tab3".
+-- only the owner can do it
+CREATE ROLE regress_ora_rename;
+GRANT USAGE, CREATE ON SCHEMA ora_rename TO regress_ora_rename;
+SET ROLE regress_ora_rename;
+RENAME rn_tab3 TO rn_x;
+ERROR:  must be owner of table rn_tab3
+RESET ROLE;
+-- RENAME is still a name
+CREATE TABLE rn_word (rename int);
+SELECT rename FROM rn_word rename;
+ rename 
+--------
+(0 rows)
+
+--
+-- NVL2(a, b, c) has the type of b; c is converted to it
+--
+CREATE TABLE rn_nvl2 (id int, v varchar2(10), n number, d date);
+INSERT INTO rn_nvl2 VALUES (1, 'x', 2.5, DATE '2020-01-02');
+INSERT INTO rn_nvl2 VALUES (2, NULL, NULL, NULL);
+SELECT NVL2(v, v, 5) a, NVL2(v, 'has', id) b, NVL2(n, id, n) c,
+       NVL2(n, 1, '7') e, NVL2(d, 'set', d) f
+  FROM rn_nvl2 ORDER BY id;
+ a |  b  | c | e |  f  
+---+-----+---+---+-----
+ x | has | 1 | 1 | set
+ 5 | 2   |   | 7 | 
+(2 rows)
+
+SELECT NVL2('', 1, 2) a, NVL2(NULL, 'x', 2) b, NVL2('x', NULL, 2) c FROM dual;
+ a | b | c 
+---+---+---
+ 2 | 2 | 
+(1 row)
+
+SELECT NVL2(v, sum(n), 0) FROM rn_nvl2 GROUP BY v ORDER BY 1;
+ nvl2 
+------
+ 0
+ 2.5
+(2 rows)
+
+-- of several numeric types, the one with the highest precedence is used
+CREATE TABLE rn_num (id int, n number, f binary_float, d binary_double);
+INSERT INTO rn_num VALUES (1, 2.5, 1.5, 1.25);
+SELECT pg_typeof(NVL2(id, id, n)) a, pg_typeof(NVL2(id, n, d)) b,
+       pg_typeof(NVL2(id, d, n)) c, pg_typeof(NVL(n, d)) d,
+       pg_typeof(DECODE(id, 1, n, d)) e, NVL2(id, n, d) f, NVL2(NULL, n, d) g
+  FROM rn_num;
+   a    |       b       |       c       |       d       |       e       |    f     |     g     
+--------+---------------+---------------+---------------+---------------+----------+-----------
+ number | binary_double | binary_double | binary_double | binary_double | 2.5E+000 | 1.25E+000
+(1 row)
+
+-- a number has to be one
+SELECT NVL2(v, 1, 'x') FROM rn_nvl2;
+ERROR:  invalid input syntax for type numeric: "x"
+LINE 1: SELECT NVL2(v, 1, 'x') FROM rn_nvl2;
+                          ^
+SELECT NVL2(v, d, 5) FROM rn_nvl2;
+ERROR:  NVL2 could not convert type integer to date
+LINE 1: SELECT NVL2(v, d, 5) FROM rn_nvl2;
+                          ^
+-- bind variables are numbered in the order of the text
+DECLARE
+  r varchar2(10);
+BEGIN
+  EXECUTE IMMEDIATE 'SELECT NVL2(:a, :b, :c) FROM dual' INTO r USING 'a', 'b', 'c';
+  RAISE NOTICE '%', r;
+  EXECUTE IMMEDIATE 'SELECT NVL2(:a, :b, NVL2(:c, :d, :e)) FROM dual'
+    INTO r USING '', 'b', '', 'd', 'e';
+  RAISE NOTICE '%', r;
+END;
+/
+NOTICE:  b
+NOTICE:  e
+CREATE VIEW rn_nvl2_view AS SELECT NVL2(v, v, 5) a FROM rn_nvl2;
+SELECT pg_get_viewdef('rn_nvl2_view'::regclass);
+                 pg_get_viewdef                  
+-------------------------------------------------
+  SELECT                                        +
+         CASE                                   +
+             WHEN (v IS NULL) THEN (5)::varchar2+
+             ELSE v                             +
+         END AS a                               +
+    FROM rn_nvl2;
+(1 row)
+
+SET client_min_messages TO warning;
+DROP SCHEMA ora_rename CASCADE;
+DROP ROLE regress_ora_rename;

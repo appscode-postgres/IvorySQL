@@ -286,8 +286,8 @@ SELECT indexdef FROM pg_indexes WHERE indexname LIKE 'decode_i%' ORDER BY indexn
  CREATE INDEX decode_i2 ON public.decode_tab USING btree (COALESCE(id, (1)::number) DESC)
  CREATE INDEX decode_i3 ON public.decode_tab USING btree ((                                                                                 +
  CASE                                                                                                                                       +
-     WHEN (id IS NULL) THEN 2                                                                                                               +
-     ELSE 1                                                                                                                                 +
+     WHEN (id IS NULL) THEN (2)::number                                                                                                     +
+     ELSE (1)::number                                                                                                                       +
  END), NULLIF(id, (1)::number), COALESCE(id, (2)::number) DESC NULLS LAST)
  CREATE INDEX decode_i4 ON public.decode_tab USING btree (((id + (1)::number)), (((id * (2)::number) + id)) DESC, ((id - (1)::number)), (0))
  CREATE INDEX decode_i5 ON public.decode_tab USING btree (((upper((v)::text) || 'x'::text)), v COLLATE "C" DESC)
