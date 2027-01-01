@@ -536,10 +536,10 @@ static const struct
 	int			pass;
 	void		(*read_line) (NlsFile *file, char **columns);
 }			sections[] = {
-	{"[languages]", 5, 1, add_language},
 	{"[territories]", 2, 1, add_territory},
-	{"[names]", 3, 2, change_names},
-	{"[formats]", 3, 2, change_format},
+	{"[languages]", 5, 2, add_language},
+	{"[names]", 3, 3, change_names},
+	{"[formats]", 3, 3, change_format},
 };
 
 /* Read the sections that belong to this pass, and check the others */
@@ -608,9 +608,10 @@ parse_lines(NlsFile *file, const char *text, int pass)
 /*
  * Returns NULL after an error, which has been reported then.
  *
- * The result doesn't depend on the order of the lines.  New languages and
- * territories come first, so that they can be changed anywhere.  They begin with
- * the built-in values of another one, not with changed ones.
+ * The result doesn't depend on the order of the lines.  New territories come
+ * first, as a new language can have one of these.  Then both can be changed
+ * anywhere.  They begin with the built-in values of another one, not with changed
+ * ones.  If that one is new, too, it must be on a line before.
  */
 static NlsTables *
 parse_file(const char *text, int elevel)
@@ -629,8 +630,8 @@ parse_file(const char *text, int elevel)
 	file.elevel = elevel;
 	file.failed = false;
 
-	parse_lines(&file, text, 1);
-	parse_lines(&file, text, 2);
+	for (int pass = 1; pass <= 3 && !file.failed; pass++)
+		parse_lines(&file, text, pass);
 	return file.failed ? NULL : file.tables;
 }
 
