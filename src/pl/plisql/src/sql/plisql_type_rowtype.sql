@@ -2619,3 +2619,29 @@ RESET IVORYSQL.IDENTIFIER_CASE_SWITCH;
 --
 --clean up
 DROP TABLE employees;
+
+--
+-- More routines depend on a column than the list for them has room for at first
+--
+CREATE TABLE many_deps (a int);
+SET client_min_messages = warning;
+DO $$
+BEGIN
+  FOR i IN 1..300 LOOP
+    EXECUTE IMMEDIATE 'CREATE FUNCTION many_deps_f' || i ||
+      '(x many_deps.a%TYPE) RETURN int IS BEGIN RETURN ' || i || '; END;';
+  END LOOP;
+END $$;
+/
+ALTER TABLE many_deps ALTER a TYPE numeric;
+SELECT count(*) FROM pg_proc WHERE proname LIKE 'many_deps_f%' AND prostatus = 'n';
+SELECT many_deps_f1(1), many_deps_f300(1);
+DO $$
+BEGIN
+  FOR i IN 1..300 LOOP
+    EXECUTE IMMEDIATE 'DROP FUNCTION many_deps_f' || i;
+  END LOOP;
+END $$;
+/
+RESET client_min_messages;
+DROP TABLE many_deps;
