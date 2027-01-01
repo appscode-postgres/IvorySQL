@@ -1525,7 +1525,8 @@ shdepDropOwned(List *roleids, DropBehavior behavior)
  * shdepDropGrants
  *
  * Revoke all privileges on objects that the role has or has granted, in the
- * current database and on shared objects.
+ * current database and on shared objects.  Default privileges that name the role
+ * count as well, and those for objects that the role creates are dropped.
  */
 void
 shdepDropGrants(Oid roleid)
@@ -1534,6 +1535,7 @@ shdepDropGrants(Oid roleid)
 	ScanKeyData key[2];
 	SysScanDesc scan;
 	HeapTuple	tuple;
+	ObjectAddresses *defaultacls = new_object_addresses();
 
 	ScanKeyInit(&key[0],
 				Anum_pg_shdepend_refclassid,
@@ -1553,6 +1555,15 @@ shdepDropGrants(Oid roleid)
 		if (sdepForm->dbid != MyDatabaseId && sdepForm->dbid != InvalidOid)
 			continue;
 
+		if (sdepForm->deptype == SHARED_DEPENDENCY_OWNER &&
+			sdepForm->classid == DefaultAclRelationId)
+		{
+			ObjectAddress obj;
+
+			ObjectAddressSet(obj, sdepForm->classid, sdepForm->objid);
+			add_exact_object_address(&obj, defaultacls);
+		}
+
 		/* grants of roles are not about objects */
 		if (sdepForm->deptype == SHARED_DEPENDENCY_ACL &&
 			sdepForm->classid != AuthMemRelationId)
@@ -1562,6 +1573,10 @@ shdepDropGrants(Oid roleid)
 								   sdepForm->objsubid);
 	}
 	systable_endscan(scan);
+
+	performMultipleDeletions(defaultacls, DROP_RESTRICT, 0);
+	free_object_addresses(defaultacls);
+
 	table_close(sdepRel, RowExclusiveLock);
 }
 

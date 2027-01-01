@@ -292,6 +292,12 @@ test: ora_create_user
 test: ora_schema_owner
 
 # ----------
+# System privileges of Oracle in GRANT and REVOKE
+# ----------
+
+test: ora_system_privileges
+
+# ----------
 # DECODE
 # ----------
 

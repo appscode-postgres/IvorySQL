@@ -28,6 +28,7 @@
 #include "commands/comment.h"
 #include "commands/dbcommands.h"
 #include "commands/defrem.h"
+#include "commands/ora_sysprivs.h"
 #include "commands/schemacmds.h"
 #include "commands/seclabel.h"
 #include "commands/user.h"
@@ -666,6 +667,7 @@ AlterRole(ParseState *pstate, AlterRoleStmt *stmt)
 {
 	List	   *ignored = NIL;	/* clauses of Oracle without effect */
 	DefElem    *doldpassword = NULL;
+	DefElem    *ddefaultrole = NULL;
 	Datum		new_record[Natts_pg_authid] = {0};
 	bool		new_record_nulls[Natts_pg_authid] = {0};
 	bool		new_record_repl[Natts_pg_authid] = {0};
@@ -773,6 +775,12 @@ AlterRole(ParseState *pstate, AlterRoleStmt *stmt)
 		}
 		else if (strcmp(defel->defname, "oldpassword") == 0)
 			doldpassword = defel;
+		else if (strcmp(defel->defname, "ora_default_role") == 0)
+		{
+			if (ddefaultrole)
+				errorConflictingDefElem(defel, pstate);
+			ddefaultrole = defel;
+		}
 		else if (strcmp(defel->defname, "ora_ignored") == 0)
 			ignored = list_append_unique(ignored, defel->arg);
 		else
@@ -827,7 +835,8 @@ AlterRole(ParseState *pstate, AlterRoleStmt *stmt)
 	{
 		/* things an unprivileged user certainly can't do */
 		if (dinherit || dcreaterole || dcreatedb || dcanlogin || dconnlimit ||
-			dvalidUntil || disreplication || dbypassRLS || ignored)
+			dvalidUntil || disreplication || dbypassRLS || ignored ||
+			ddefaultrole)
 			ereport(ERROR,
 					(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 					 errmsg("permission denied to alter role"),
@@ -897,6 +906,9 @@ AlterRole(ParseState *pstate, AlterRoleStmt *stmt)
 					(errcode(ERRCODE_INVALID_PASSWORD),
 					 errmsg("the old password is not correct")));
 	}
+
+	if (ddefaultrole)
+		CheckOraDefaultRole(roleid, ddefaultrole);
 
 	/* Convert validuntil to internal form */
 	if (dvalidUntil)
@@ -1570,6 +1582,15 @@ GrantRole(ParseState *pstate, GrantRoleStmt *stmt)
 	ListCell   *item;
 	GrantRoleOptions	popt;
 	Oid			currentUserId = GetUserId();
+	List	   *granted_roles = stmt->granted_roles;
+
+	/* System privileges of Oracle have the same syntax as roles */
+	if (stmt->ora_privileges)
+	{
+		granted_roles = GrantOraSystemPrivileges(stmt);
+		if (granted_roles == NIL)
+			return;
+	}
 
 	/* Parse options list. */
 	InitGrantRoleOptions(&popt);
@@ -1628,7 +1649,7 @@ GrantRole(ParseState *pstate, GrantRoleStmt *stmt)
 	 * on those grants. If stmt->is_grant is false, we are revoking grants or
 	 * removing options from them.
 	 */
-	foreach(item, stmt->granted_roles)
+	foreach(item, granted_roles)
 	{
 		AccessPriv *priv = (AccessPriv *) lfirst(item);
 		char	   *rolename = priv->priv_name;

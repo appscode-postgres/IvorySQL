@@ -108,7 +108,10 @@ CREATE SCHEMA <replaceable class="parameter">name</replaceable> AUTHORIZATION <r
    <link linkend="sql-alteruser"><command>ALTER USER</command></link> accept
    these clauses in Oracle mode, in any order and together with the options
    above.  <command>CREATE ROLE</command> and <command>ALTER ROLE</command> do
-   not.
+   not, but <command>CREATE ROLE</command> accepts <literal>NOT
+   IDENTIFIED</literal>.  A role that is <literal>IDENTIFIED BY</literal> a
+   password is an error: in Oracle, the password is needed to enable the role,
+   while here the members always have its privileges.
 
    <variablelist>
     <varlistentry>

@@ -34,6 +34,7 @@ backend_sources += files(
   'opclasscmds.c',
   'ora_partition.c',
   'operatorcmds.c',
+  'ora_sysprivs.c',
   'ora_trigger.c',
   'policy.c',
   'portalcmds.c',

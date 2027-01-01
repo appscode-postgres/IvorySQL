@@ -218,6 +218,8 @@ static RangeVar *makeRangeVarFromQualifiedName(char *name, List *namelist, int l
 static void SplitColQualList(List *qualList,
 							 List **constraintList, CollateClause **collClause,
 							 ora_core_yyscan_t yyscanner);
+static AccessPriv *makeSystemPrivilege(const char *first, const char *rest);
+static void unsupportedRoleIdentified(int location, ora_core_yyscan_t yyscanner);
 static void processCASbits(int cas_bits, int location, const char *constrType,
 			   bool *deferrable, bool *initdeferred, bool *is_enforced,
 			   bool *not_valid, bool *no_inherit, ora_core_yyscan_t yyscanner);
@@ -359,6 +361,8 @@ static bool oracleJoinOpExists(const Node *expr);
 				PLpgSQL_Expr PLAssignStmt
 
 %type <str>			opt_single_name
+%type <str>			ora_system_privilege ora_system_privilege_word
+%type <node>		opt_ora_role_identified
 %type <list>		opt_qualified_name
 %type <boolean>		opt_concurrently opt_usingindex
 %type <dbehavior>	opt_drop_behavior
@@ -1517,7 +1521,7 @@ exec_func_application :
  *****************************************************************************/
 
 CreateRoleStmt:
-			CREATE ROLE RoleId opt_with OptRoleList
+			CREATE ROLE RoleId opt_with OptRoleList opt_ora_role_identified
 				{
 					CreateRoleStmt *n = makeNode(CreateRoleStmt);
 
@@ -1526,6 +1530,38 @@ CreateRoleStmt:
 					n->options = $5;
 					$$ = (Node *) n;
 				}
+		;
+
+/*
+ * In Oracle, a role can need a password to be enabled with SET ROLE.  Members of
+ * a role always have its privileges here, so this must not be ignored.
+ */
+opt_ora_role_identified:
+			NOT IDENTIFIED							{ $$ = NULL; }
+			| IDENTIFIED BY ora_password
+				{
+					unsupportedRoleIdentified(@1, yyscanner);
+					$$ = NULL;
+				}
+			| IDENTIFIED BY VALUES
+				{
+					unsupportedRoleIdentified(@1, yyscanner);
+					$$ = NULL;
+				}
+			| IDENTIFIED USING
+				{
+					unsupportedRoleIdentified(@1, yyscanner);
+					$$ = NULL;
+				}
+			| IDENTIFIED IDENT
+				{
+					if (strcmp($2, "externally") != 0 &&
+						strcmp($2, "globally") != 0)
+						parser_yyerror("syntax error");
+					unsupportedRoleIdentified(@1, yyscanner);
+					$$ = NULL;
+				}
+			| /* EMPTY */							{ $$ = NULL; }
 		;
 
 
@@ -1686,6 +1722,33 @@ OraAlterUserOptList:
 												 (Node *) makeString($4), @2));
 					$$ = lappend($$, makeDefElem("oldpassword",
 												 (Node *) makeString($6), @5));
+				}
+			| OraAlterUserOptList DEFAULT ROLE name_list
+				{
+					/* NONE is not reserved, so it looks like a role here */
+					if (list_length($4) == 1 &&
+						strcmp(strVal(linitial($4)), "none") == 0)
+						ereport(ERROR,
+								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+								 errmsg("DEFAULT ROLE NONE is not supported"),
+								 errdetail("All roles of a user are enabled at login."),
+								 errhint("Use GRANT ... WITH INHERIT FALSE to have a role enabled only by SET ROLE."),
+								 parser_errposition(@2)));
+					$$ = lappend($1, makeDefElem("ora_default_role",
+												 (Node *) $4, @2));
+				}
+			| OraAlterUserOptList DEFAULT ROLE ALL
+				{
+					$$ = lappend($1, makeDefElem("ora_default_role", NULL, @2));
+				}
+			| OraAlterUserOptList DEFAULT ROLE ALL EXCEPT name_list
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("DEFAULT ROLE ALL EXCEPT is not supported"),
+							 errdetail("All roles of a user are enabled at login."),
+							 errhint("Use GRANT ... WITH INHERIT FALSE to have a role enabled only by SET ROLE."),
+							 parser_errposition(@2)));
 				}
 			| /* EMPTY */							{ $$ = NIL; }
 		;
@@ -9867,6 +9930,23 @@ privileges: privilege_list
 				}
 		;
 
+/*
+ * The words after the first one in the name of a system privilege of Oracle.
+ * GrantOraSystemPrivileges() knows which ones there are.
+ */
+ora_system_privilege:
+			ora_system_privilege_word				{ $$ = pstrdup($1); }
+			| ora_system_privilege ora_system_privilege_word
+				{ $$ = psprintf("%s %s", $1, $2); }
+		;
+
+ora_system_privilege_word:
+			ColId									{ $$ = $1; }
+			| ANY									{ $$ = pstrdup($1); }
+			| TABLE									{ $$ = pstrdup($1); }
+			| USER									{ $$ = pstrdup($1); }
+		;
+
 privilege_list:	privilege							{ $$ = list_make1($1); }
 			| privilege_list ',' privilege			{ $$ = lappend($1, $3); }
 		;
@@ -9895,12 +9975,26 @@ privilege:	SELECT opt_column_list
 				n->cols = $2;
 				$$ = n;
 			}
-		| ALTER SYSTEM_P
+		/* the system privileges, and ALTER SYSTEM ON PARAMETER */
+		| SELECT ora_system_privilege
 			{
-				AccessPriv *n = makeNode(AccessPriv);
-				n->priv_name = pstrdup("alter system");
-				n->cols = NIL;
-				$$ = n;
+				$$ = makeSystemPrivilege($1, $2);
+			}
+		| CREATE ora_system_privilege
+			{
+				$$ = makeSystemPrivilege($1, $2);
+			}
+		| GRANT ora_system_privilege
+			{
+				$$ = makeSystemPrivilege($1, $2);
+			}
+		| ANALYZE ora_system_privilege
+			{
+				$$ = makeSystemPrivilege($1, $2);
+			}
+		| ColId ora_system_privilege
+			{
+				$$ = makeSystemPrivilege($1, $2);
 			}
 		| ColId opt_column_list
 			{
@@ -10187,7 +10281,32 @@ GrantRoleStmt:
 					n->grantee_roles = $4;
 					n->opt = NIL;
 					n->grantor = $5;
+					n->ora_privileges = true;
 					$$ = (Node *) n;
+				}
+			| GRANT privilege_list TO role_list IDENTIFIED BY ora_password
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("IDENTIFIED BY is not supported in GRANT"),
+							 errhint("Use CREATE USER or ALTER USER to set the password."),
+							 parser_errposition(@5)));
+				}
+			| GRANT ALL TO role_list
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("GRANT ALL PRIVILEGES without ON is not supported"),
+							 errhint("Grant the privileges that are needed."),
+							 parser_errposition(@2)));
+				}
+			| GRANT ALL PRIVILEGES TO role_list
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("GRANT ALL PRIVILEGES without ON is not supported"),
+							 errhint("Grant the privileges that are needed."),
+							 parser_errposition(@2)));
 				}
 		  | GRANT privilege_list TO role_list WITH grant_role_opt_list opt_granted_by
 				{
@@ -10198,6 +10317,7 @@ GrantRoleStmt:
 					n->grantee_roles = $4;
 					n->opt = $6;
 					n->grantor = $7;
+					n->ora_privileges = true;
 					$$ = (Node *) n;
 				}
 		;
@@ -10213,6 +10333,7 @@ RevokeRoleStmt:
 					n->grantee_roles = $4;
 					n->grantor = $5;
 					n->behavior = $6;
+					n->ora_privileges = true;
 					$$ = (Node *) n;
 				}
 			| REVOKE ColId OPTION FOR privilege_list FROM role_list opt_granted_by opt_drop_behavior
@@ -10225,6 +10346,7 @@ RevokeRoleStmt:
 					n->is_grant = false;
 					n->opt = list_make1(opt);
 					n->granted_roles = $5;
+					n->ora_privileges = true;
 					n->grantee_roles = $7;
 					n->grantor = $8;
 					n->behavior = $9;
@@ -26015,6 +26137,29 @@ SplitColQualList(List *qualList,
 		qualList = foreach_delete_current(qualList, cell);
 	}
 	*constraintList = qualList;
+}
+
+/* A system privilege of Oracle, in GRANT and REVOKE without ON */
+static AccessPriv *
+makeSystemPrivilege(const char *first, const char *rest)
+{
+	AccessPriv *n = makeNode(AccessPriv);
+
+	n->priv_name = psprintf("%s %s", first, rest);
+	n->is_system = true;
+	return n;
+}
+
+/* CREATE ROLE ... IDENTIFIED BY and the like */
+static void
+unsupportedRoleIdentified(int location, ora_core_yyscan_t yyscanner)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			 errmsg("IDENTIFIED is not supported for roles"),
+			 errdetail("Members of a role have its privileges without giving a password."),
+			 errhint("Use NOT IDENTIFIED, or leave the clause out."),
+			 parser_errposition(location)));
 }
 
 /*

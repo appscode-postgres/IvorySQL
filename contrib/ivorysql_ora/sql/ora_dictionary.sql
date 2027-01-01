@@ -239,6 +239,7 @@ SELECT grantee, table_name, column_name, privilege, grantable FROM user_col_priv
 SELECT username, account_status FROM user_users;
 SELECT username FROM all_users WHERE username LIKE 'REGRESS\_DICT\_%' ESCAPE '\' OR username = 'SYS' ORDER BY 1;
 SELECT privilege FROM session_privs ORDER BY 1;
+SELECT * FROM user_sys_privs WHERE privilege IN ('CREATE SESSION', 'CREATE TABLE') ORDER BY privilege;
 SELECT * FROM user_role_privs;
 SELECT role FROM session_roles;
 

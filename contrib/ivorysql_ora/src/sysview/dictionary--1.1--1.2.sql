@@ -1899,6 +1899,23 @@ CROSS JOIN LATERAL (VALUES
 	) p(privilege, granted)
 WHERE p.granted;
 
+/*
+ * The same with ADMIN_OPTION.  Unlike in Oracle, privileges that come from a
+ * role or from PUBLIC are included, because it isn't recorded which ones were
+ * granted with the name that they have in Oracle.
+ */
+CREATE VIEW sys.user_sys_privs AS
+SELECT sys._ora_name(current_user)::sys.oravarcharbyte(128) AS username,
+	p.privilege,
+	(CASE WHEN CASE p.privilege::pg_catalog.text WHEN 'CREATE SESSION'
+			THEN pg_catalog.has_database_privilege(pg_catalog.current_database(), 'CONNECT WITH GRANT OPTION')
+		WHEN 'CREATE PUBLIC SYNONYM'
+			THEN pg_catalog.pg_has_role('pg_create_public_synonym', 'USAGE WITH ADMIN OPTION')
+		ELSE false END THEN 'YES' ELSE 'NO' END)::sys.oravarcharbyte(3) AS admin_option,
+	'NO'::sys.oravarcharbyte(3) AS common,
+	'NO'::sys.oravarcharbyte(3) AS inherited
+FROM sys.session_privs p;
+
 /* Settings of the national language support */
 CREATE VIEW sys._ora_nls_parameter_list AS
 SELECT p.pos, p.parameter, p.session_value,
@@ -2301,7 +2318,7 @@ END
 $$;
 
 GRANT SELECT ON sys.all_users, sys.dba_users, sys.user_users, sys.dba_role_privs, sys.user_role_privs,
-	sys.session_roles, sys.session_privs, sys.nls_session_parameters, sys.nls_database_parameters,
+	sys.session_roles, sys.session_privs, sys.user_sys_privs, sys.nls_session_parameters, sys.nls_database_parameters,
 	sys.v$nls_parameters, sys.v$version, sys.product_component_version, sys.v$instance, sys.v$database,
 	sys.v$session, sys.v$process, sys.v$parameter, sys._ora_dictionary, sys._ora_dict_columns,
 	sys._ora_global_name TO PUBLIC;
@@ -2313,6 +2330,7 @@ COMMENT ON VIEW sys.dba_role_privs IS 'Roles granted to users and roles';
 COMMENT ON VIEW sys.user_role_privs IS 'Roles granted to the current user';
 COMMENT ON VIEW sys.session_roles IS 'Roles enabled in the session';
 COMMENT ON VIEW sys.session_privs IS 'System privileges of the current user';
+COMMENT ON VIEW sys.user_sys_privs IS 'System privileges of the current user, with ADMIN OPTION';
 COMMENT ON VIEW sys.nls_session_parameters IS 'NLS parameters of the session';
 COMMENT ON VIEW sys.nls_database_parameters IS 'NLS parameters that a session starts with';
 COMMENT ON VIEW sys.v$nls_parameters IS 'NLS parameters of the session and the character sets';

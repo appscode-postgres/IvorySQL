@@ -141,9 +141,11 @@ LINE 1: ALTER USER regress_cu_a PASSWORD EXPIRE ACCOUNT UNLOCK;
 DETAIL:  The server cannot make a user change the password at the next login.
 HINT:  Use ACCOUNT LOCK to keep the user from logging in, or VALID UNTIL to limit the time in which the password can be used.
 CREATE ROLE regress_cu_x IDENTIFIED BY a;
-ERROR:  syntax error at or near "IDENTIFIED"
+ERROR:  IDENTIFIED is not supported for roles
 LINE 1: CREATE ROLE regress_cu_x IDENTIFIED BY a;
                                  ^
+DETAIL:  Members of a role have its privileges without giving a password.
+HINT:  Use NOT IDENTIFIED, or leave the clause out.
 -- ACCOUNT
 CREATE USER regress_cu_g IDENTIFIED BY a ACCOUNT LOCK;
 ALTER USER regress_cu_a ACCOUNT LOCK;
