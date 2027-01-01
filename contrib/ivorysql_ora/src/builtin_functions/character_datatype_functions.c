@@ -1851,6 +1851,12 @@ text_instring(text *str, text *search_str, int32 position, int32 occurrence, boo
 		
 		for (i = 0; i < occurrence; i++)
 		{
+			/* the last match was at the start of the string */
+			if (result <= 1)
+			{
+				result = 0;
+				break;
+			}
 			result = text_position_prev(result - 1, &state);
 			if (result == 0)
 				break;
