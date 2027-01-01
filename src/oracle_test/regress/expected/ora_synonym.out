@@ -24,7 +24,7 @@ CREATE SYNONYM emp_mv FOR syn_hr.emp_mv;
 CREATE SYNONYM emp_seq FOR syn_hr.emp_seq;
 CREATE PUBLIC SYNONYM syn_pub FOR syn_hr.emp;
 SELECT synname, synnamespace::regnamespace, synobjschema, synobjname
-  FROM pg_synonym ORDER BY synname;
+  FROM pg_synonym WHERE synobjschema <> 'sys' ORDER BY synname;
  synname | synnamespace | synobjschema | synobjname 
 ---------+--------------+--------------+------------
  emp     | syn_app      | syn_hr       | emp
@@ -833,14 +833,14 @@ SELECT * FROM user_synonyms ORDER BY synonym_name;
 (12 rows)
 
 SELECT synonym_name, table_owner, table_name, db_link FROM all_synonyms
-  WHERE owner = 'PUBLIC' ORDER BY 1;
+  WHERE owner = 'PUBLIC' AND table_owner <> 'SYS' ORDER BY 1;
  synonym_name | table_owner | table_name | db_link 
 --------------+-------------+------------+---------
  SYN_PKG      | SYN_HR      | PKG        | 
  SYN_PUB      | SYN_HR      | EMP        | 
 (2 rows)
 
-SELECT count(*) FROM dba_synonyms;
+SELECT count(*) FROM dba_synonyms WHERE table_owner <> 'SYS';
  count 
 -------
     14
@@ -1216,7 +1216,7 @@ DROP PUBLIC SYNONYM syn_pub;
 DROP PUBLIC SYNONYM syn_pkg;
 DROP SCHEMA syn_app CASCADE;
 DROP SCHEMA syn_hr CASCADE;
-SELECT count(*) FROM pg_synonym;
+SELECT count(*) FROM pg_synonym WHERE synobjschema <> 'sys';
  count 
 -------
      0

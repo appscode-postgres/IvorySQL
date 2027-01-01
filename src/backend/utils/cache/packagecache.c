@@ -676,7 +676,7 @@ pg_get_subprocs_in_package(PG_FUNCTION_ARGS)
 	/*
 	 * build tupdesc for result tuples.
 	 */
-	tupdesc = CreateTemplateTupleDesc(22);
+	tupdesc = CreateTemplateTupleDesc(26);
 	TupleDescInitEntry(tupdesc, (AttrNumber) 1, "oid",
 					   OIDOID, -1, 0);
 	TupleDescInitEntry(tupdesc, (AttrNumber) 2, "namespace",
@@ -734,6 +734,16 @@ pg_get_subprocs_in_package(PG_FUNCTION_ARGS)
 	TupleDescInitEntry(tupdesc, (AttrNumber) 22, "data_scales",
 					   INT4ARRAYOID, -1, 0);
 
+	/* see plisql_get_package_type_kind() */
+	TupleDescInitEntry(tupdesc, (AttrNumber) 23, "type_kinds",
+					   CHARARRAYOID, -1, 0);
+	TupleDescInitEntry(tupdesc, (AttrNumber) 24, "type_packages",
+					   OIDARRAYOID, -1, 0);
+	TupleDescInitEntry(tupdesc, (AttrNumber) 25, "type_subnames",
+					   TEXTARRAYOID, -1, 0);
+	TupleDescInitEntry(tupdesc, (AttrNumber) 26, "pipelined",
+					   BOOLOID, -1, 0);
+
 	/*
 	 * We put all the tuples into a tuplestore in one scan of the hashtable.
 	 * This avoids any issue of the hashtable possibly changing between calls.
@@ -775,4 +785,35 @@ pg_get_subprocs_in_package(PG_FUNCTION_ARGS)
 	return (Datum) 0;
 }
 
+/*
+ * Get the records and collections that are declared in the specifications of
+ * packages.  As a specification is not for everybody, only those that the user
+ * may execute are considered.
+ */
+Datum
+pg_get_types_in_package(PG_FUNCTION_ARGS)
+{
+	ReturnSetInfo *rsinfo = (ReturnSetInfo *) fcinfo->resultinfo;
+	Relation	rel;
+	SysScanDesc scan;
+	HeapTuple	tuple;
 
+	InitMaterializedSRF(fcinfo, 0);
+	plisql_internel_funcs_init();
+
+	rel = table_open(PackageRelationId, AccessShareLock);
+	scan = systable_beginscan(rel, InvalidOid, false, NULL, 0, NULL);
+	while ((tuple = systable_getnext(scan)) != NULL)
+	{
+		Oid			pkgoid = ((Form_pg_package) GETSTRUCT(tuple))->oid;
+
+		if (object_aclcheck(PackageRelationId, pkgoid, GetUserId(),
+							ACL_EXECUTE) == ACLCHECK_OK)
+			plisql_internal_funcs.get_types_from_package(pkgoid, rsinfo->setDesc,
+														 rsinfo->setResult);
+	}
+	systable_endscan(scan);
+	table_close(rel, AccessShareLock);
+
+	return (Datum) 0;
+}

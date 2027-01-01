@@ -1668,7 +1668,6 @@ plisql_parser_setup(struct ParseState *pstate, PLiSQL_expr * expr)
 	{
 		pstate->p_bindname_hook = plisql_trigger_bindname_hook;
 		pstate->p_pre_funccall_hook = plisql_trigger_funccall_hook;
-		pstate->p_user_is_session_user = true;
 	}
 
 	if (expr != NULL && expr->func != NULL && expr->func->cur_estate != NULL)
@@ -3243,8 +3242,8 @@ plisql_parse_cwordrowtype(List *idents)
  * is none for the parameters and variables of a routine of a package: each
  * activation of the routine has its own.
  */
-static Oid
-current_state_package(void)
+Oid
+plisql_current_package(void)
 {
 	if (plisql_compile_packageitem != NULL &&
 		plisql_curr_compile == &plisql_compile_packageitem->source)
@@ -3285,7 +3284,7 @@ plisql_build_variable(const char *refname, int lineno, PLiSQL_type * dtype,
 				var->value = 0;
 				var->isnull = true;
 				var->freeval = false;
-				var->pkgoid = current_state_package();
+				var->pkgoid = plisql_current_package();
 
 				plisql_adddatum((PLiSQL_datum *) var);
 				if (add2namespace)
@@ -3345,7 +3344,7 @@ plisql_build_record(const char *refname, int lineno,
 	if (add2namespace)
 		plisql_ns_additem(PLISQL_NSTYPE_REC, rec->dno, rec->refname);
 
-	rec->pkgoid = current_state_package();
+	rec->pkgoid = plisql_current_package();
 
 	/*
 	 * there, if we compile package, and build a rec like table%rowtype

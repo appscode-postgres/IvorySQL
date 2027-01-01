@@ -1020,8 +1020,8 @@ CREATE TABLE trg3.tab (a int, b varchar2(30), c varchar2(30));
 CREATE TABLE trg3.log (msg varchar2(30));
 CREATE TRIGGER tab_t BEFORE INSERT ON trg3.tab FOR EACH ROW
 BEGIN
-  -- USER is the user of the session, as in Oracle
-  :NEW.b := replace(user, session_user, 'session');
+  -- USER is the same as outside of the trigger, as in Oracle
+  :NEW.b := user;
   :NEW.c := current_user;
   INSERT INTO log VALUES ('a = ' || :NEW.a);
 END;
@@ -1033,9 +1033,9 @@ SET ROLE regress_trg_user;
 CREATE TEMP TABLE log (msg varchar2(30));
 SET search_path = pg_temp, public;
 INSERT INTO trg3.tab VALUES (1) RETURNING *;
- a |    b    |         c         
----+---------+-------------------
- 1 | session | regress_trg_owner
+ a |        b         |         c         
+---+------------------+-------------------
+ 1 | REGRESS_TRG_USER | regress_trg_owner
 (1 row)
 
 SELECT * FROM log;

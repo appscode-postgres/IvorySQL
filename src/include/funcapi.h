@@ -205,6 +205,9 @@ typedef struct
 	Oid			(*get_top_function_id) (void *function, bool *is_package);
 	void		(*get_subprocs_from_package) (Oid pkgoid, TupleDesc tupdesc,
 											  Tuplestorestate *tupstore);
+	void		(*get_types_from_package) (Oid pkgoid, TupleDesc tupdesc,
+										   Tuplestorestate *tupstore);
+	char		(*get_package_type_kind) (void *type, Oid *pkgoid, char **name);
 	int (*get_subproc_arg_info) (FuncExpr *fexpr,
 					Oid **p_argtypes,
 					char ***p_argnames,

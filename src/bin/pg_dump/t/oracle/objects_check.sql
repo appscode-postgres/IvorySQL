@@ -107,3 +107,18 @@ SELECT o.relname, count(*) FROM pg_class o JOIN pg_depend d ON d.refobjid = o.oi
 INSERT INTO app.has_seq_default (n) VALUES (app.seq_default.NEXTVAL);
 SELECT 'seqdef', id, cur, n FROM app.has_seq_default ORDER BY id;
 SELECT 'seqdep', count(*) FROM pg_depend WHERE classid = 'pg_attrdef'::regclass AND refobjid = 'app.seq_default'::regclass;
+
+-- USER and the dictionary
+SELECT count(*) FROM who WHERE u = user;
+INSERT INTO audited (id) VALUES (1);
+SELECT id FROM audited WHERE by_user = user;
+SELECT pg_get_function_arguments('out_default'::regproc);
+SELECT object_name, subobject_name, object_type, status FROM dba_objects o WHERE owner <> 'SYS' AND object_name NOT LIKE '%ROWID%' ORDER BY 1, 2, 3;
+SELECT table_name, column_name, data_type, data_length, data_precision, data_scale, nullable, data_default
+  FROM dba_tab_columns WHERE owner <> 'SYS' ORDER BY 1, column_id;
+SELECT constraint_name, constraint_type, table_name, r_constraint_name FROM dba_constraints WHERE owner <> 'SYS' ORDER BY 3, 1;
+SELECT name, type, line, text FROM dba_source WHERE owner <> 'SYS' AND type <> 'TYPE' ORDER BY 1, 2, 3;
+SELECT object_name, package_name, overload, argument_name, sequence, data_type, in_out, defaulted
+  FROM dba_arguments WHERE owner <> 'SYS' ORDER BY 2, 1, 3, 5;
+SELECT grantee, table_name, privilege, grantable, type FROM dba_tab_privs WHERE owner <> 'SYS' ORDER BY 5, 2, 1, 3;
+SELECT count(*) FROM dict WHERE table_name = 'USER_TABLES';

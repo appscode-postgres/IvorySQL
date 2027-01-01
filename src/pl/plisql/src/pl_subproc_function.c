@@ -1059,6 +1059,8 @@ plisql_register_internal_func(void)
 	plisql_internal_funcs.get_top_function_id = plisql_top_functin_oid;
 	plisql_internal_funcs.package_free = plisql_free_package_function;
 	plisql_internal_funcs.get_subprocs_from_package = plisql_get_subprocs_from_package;
+	plisql_internal_funcs.get_types_from_package = plisql_get_types_from_package;
+	plisql_internal_funcs.get_package_type_kind = plisql_get_package_type_kind;
 	plisql_internal_funcs.function_free = plisql_free_function;
 	plisql_internal_funcs.package_reset_context = plisql_package_reset_context;
 	plisql_internal_funcs.get_subproc_arg_info = plisql_get_subproc_arg_info;

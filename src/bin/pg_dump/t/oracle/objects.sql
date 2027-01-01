@@ -366,3 +366,10 @@ CREATE SEQUENCE seq_default START WITH 7;
 CREATE TABLE has_seq_default (id number DEFAULT seq_default.NEXTVAL, cur int DEFAULT app.seq_default.CURRVAL, n int);
 INSERT INTO has_seq_default (n) VALUES (1), (2);
 CREATE OR REPLACE FORCE VIEW fv AS SELECT * FROM does_not_exist;
+
+-- USER, and a default that follows an OUT argument
+CREATE VIEW who AS SELECT user AS u, 'x' AS x FROM dual;
+CREATE TABLE audited (id NUMBER, by_user VARCHAR2(128) DEFAULT user);
+CREATE FUNCTION out_default(a NUMBER, b OUT VARCHAR2, c NUMBER DEFAULT 10) RETURN NUMBER IS
+BEGIN b := 'x'; RETURN a * c; END;
+/

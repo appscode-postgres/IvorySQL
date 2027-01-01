@@ -24,6 +24,7 @@
 #include "access/htup_details.h"
 #include "access/relation.h"
 #include "access/table.h"
+#include "access/xact.h"
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_am.h"
 #include "catalog/pg_authid.h"
@@ -78,6 +79,7 @@
 #include "utils/ora_compatible.h"
 #include "utils/partcache.h"
 #include "utils/rel.h"
+#include "utils/resowner.h"
 #include "utils/ruleutils.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
@@ -575,14 +577,21 @@ static void get_json_table_nested_columns(TableFunc *tf, JsonTablePlan *plan,
 
 #define only_marker(rte)  ((rte)->inh ? "" : "ONLY ")
 
-#define NUM_RETURN_COLUMNS		9
+static bool signature_has_out_args(Form_pg_proc proc, int numargs,
+								   const char *argmodes);
+
+#define NUM_RETURN_COLUMNS		11
+static void get_arg_reference_type_if_valid(Tuplestorestate **tupstore, TupleDesc tupdesc,
+											char *typename, int position, Oid funcOid,
+											Datum values[NUM_RETURN_COLUMNS],
+											bool nulls[NUM_RETURN_COLUMNS]);
 static void pg_get_function_arg_reference_typerowtype_internal(Tuplestorestate **tupstore,
 															   TupleDesc tupdesc,
 															   char *typename,
 															   int position,
 															   Oid funcOid,
-															   Datum values[9],
-															   bool nulls[9]);
+															   Datum values[NUM_RETURN_COLUMNS],
+															   bool nulls[NUM_RETURN_COLUMNS]);
 
 
 /* ----------
@@ -4188,11 +4197,14 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 	ListCell   *nextargdefault = NULL;
 	int			i;
 	char	  **argtypenames;
+	bool		count_out;
 
 	/* Print stored type references without looking them up in search_path. */
 	numargs = get_func_arg_info_raw(proctup, &argtypes, &argnames, &argmodes);
 
 	get_func_typename_info(proctup, &argtypenames, NULL);
+
+	count_out = signature_has_out_args(proc, numargs, argmodes);
 
 	nlackdefaults = numargs;
 	if (print_defaults && proc->pronargdefaults > 0)
@@ -4241,6 +4253,7 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 		char		argmode = argmodes ? argmodes[i] : PROARGMODE_IN;
 		const char *modename;
 		bool		isinput;
+		bool		can_default;	/* has an element in proargdefaults? */
 
 		switch (argmode)
 		{
@@ -4278,7 +4291,8 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 				isinput = false;
 				break;
 		}
-		if (isinput)
+		can_default = isinput || (count_out && argmode == PROARGMODE_OUT);
+		if (can_default)
 			inputargno++;		/* this is a 1-based counter */
 
 		if (print_table_args != (argmode == PROARGMODE_TABLE))
@@ -4312,7 +4326,7 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 		}
 		else
 			appendStringInfoString(buf, format_type_be(argtype));
-		if (print_defaults && isinput && inputargno > nlackdefaults)
+		if (print_defaults && can_default && inputargno > nlackdefaults)
 		{
 			Node	   *expr;
 
@@ -4380,6 +4394,24 @@ print_function_trftypes(StringInfo buf, HeapTuple proctup)
 }
 
 /*
+ * Functions, unlike procedures, that are made in PL/iSQL have their OUT
+ * arguments in proargtypes, as these are passed by the caller.  They then
+ * count for pronargs, pronargdefaults and proargdefaults, too.
+ */
+static bool
+signature_has_out_args(Form_pg_proc proc, int numargs, const char *argmodes)
+{
+	int			ninput = 0;
+
+	if (argmodes == NULL)
+		return false;
+	for (int i = 0; i < numargs; i++)
+		if (is_input_argument(i, argmodes))
+			ninput++;
+	return proc->pronargs > ninput;
+}
+
+/*
  * Get textual representation of a function argument's default value.  The
  * second argument of this function is the argument number among all arguments
  * (i.e. proallargtypes, *not* proargtypes), starting with 1, because that's
@@ -4404,21 +4436,27 @@ pg_get_function_arg_default(PG_FUNCTION_ARGS)
 	Datum		proargdefaults;
 	bool		isnull;
 	int			nth_default;
+	bool		count_out;
 
 	proctup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
 	if (!HeapTupleIsValid(proctup))
 		PG_RETURN_NULL();
 
-	numargs = get_func_arg_info(proctup, &argtypes, &argnames, &argmodes);
+	/* the types are not needed, so don't look up type references */
+	numargs = get_func_arg_info_raw(proctup, &argtypes, &argnames, &argmodes);
 	if (nth_arg < 1 || nth_arg > numargs || !is_input_argument(nth_arg - 1, argmodes))
 	{
 		ReleaseSysCache(proctup);
 		PG_RETURN_NULL();
 	}
 
+	proc = (Form_pg_proc) GETSTRUCT(proctup);
+	count_out = signature_has_out_args(proc, numargs, argmodes);
+
 	nth_inputarg = 0;
 	for (i = 0; i < nth_arg; i++)
-		if (is_input_argument(i, argmodes))
+		if (is_input_argument(i, argmodes) ||
+			(count_out && argmodes[i] == PROARGMODE_OUT))
 			nth_inputarg++;
 
 	proargdefaults = SysCacheGetAttr(PROCOID, proctup,
@@ -4434,8 +4472,6 @@ pg_get_function_arg_default(PG_FUNCTION_ARGS)
 	argdefaults = castNode(List, stringToNode(str));
 	pfree(str);
 
-	proc = (Form_pg_proc) GETSTRUCT(proctup);
-
 	/*
 	 * Calculate index into proargdefaults: proargdefaults corresponds to the
 	 * last N input arguments, where N = pronargdefaults.
@@ -4448,6 +4484,12 @@ pg_get_function_arg_default(PG_FUNCTION_ARGS)
 		PG_RETURN_NULL();
 	}
 	node = list_nth(argdefaults, nth_default);
+	if (IsA(node, NonDefValNode))
+	{
+		/* an argument without a default after one that has a default */
+		ReleaseSysCache(proctup);
+		PG_RETURN_NULL();
+	}
 	str = deparse_expression(node, NIL, false, false);
 
 	ReleaseSysCache(proctup);
@@ -15038,7 +15080,7 @@ get_range_partbound_string(List *bound_datums)
  * pg_get_function_arg_reference_typerowtype
  *
  * get the type information of a function arguments or returned value
- * which reference %TYPE or %ROWTYPE value.
+ * which reference %TYPE or %ROWTYPE value, or a type of a package.
  */
 Datum
 pg_get_function_arg_reference_typerowtype(PG_FUNCTION_ARGS)
@@ -15089,6 +15131,10 @@ pg_get_function_arg_reference_typerowtype(PG_FUNCTION_ARGS)
 					   INT4OID, -1, 0);
 	TupleDescInitEntry(tupdesc, (AttrNumber) 9, "pls_type",
 					   TEXTOID, -1, 0);
+	TupleDescInitEntry(tupdesc, (AttrNumber) 10, "type_kind",
+					   CHAROID, -1, 0);
+	TupleDescInitEntry(tupdesc, (AttrNumber) 11, "type_package",
+					   OIDOID, -1, 0);
 
 	/*
 	 * put all the tuples into a tuplestore by one scan of the hashtable. this
@@ -15124,9 +15170,8 @@ pg_get_function_arg_reference_typerowtype(PG_FUNCTION_ARGS)
 		MemSet(nulls, 0, sizeof(nulls));
 
 		if (rettypename != NULL)
-			pg_get_function_arg_reference_typerowtype_internal(&tupstore, tupdesc,
-															   rettypename, 0,
-															   form_proc->oid, values, nulls);
+			get_arg_reference_type_if_valid(&tupstore, tupdesc, rettypename, 0,
+											form_proc->oid, values, nulls);
 
 		if (p_argtypeNames != NULL)
 		{
@@ -15135,9 +15180,9 @@ pg_get_function_arg_reference_typerowtype(PG_FUNCTION_ARGS)
 				MemSet(nulls, 0, sizeof(nulls));
 
 				if (strcmp(p_argtypeNames[nth_arg], "") != 0)
-					pg_get_function_arg_reference_typerowtype_internal(&tupstore, tupdesc,
-																	   p_argtypeNames[nth_arg], nth_arg + 1,
-																	   form_proc->oid, values, nulls);
+					get_arg_reference_type_if_valid(&tupstore, tupdesc,
+													p_argtypeNames[nth_arg], nth_arg + 1,
+													form_proc->oid, values, nulls);
 			}
 
 			pfree(p_argtypeNames);
@@ -15155,6 +15200,53 @@ pg_get_function_arg_reference_typerowtype(PG_FUNCTION_ARGS)
 	rsinfo->setDesc = tupdesc;
 
 	return (Datum) 0;
+}
+
+/*
+ * Look up one type reference.  What it refers to may not exist any more, or
+ * the user may have no rights on it.  Don't let that be an error, because
+ * then nobody could use the dictionary views as soon as there is a single such
+ * function in the database.
+ */
+static void
+get_arg_reference_type_if_valid(Tuplestorestate **tupstore, TupleDesc tupdesc,
+								char *typename, int position, Oid funcOid,
+								Datum values[NUM_RETURN_COLUMNS],
+								bool nulls[NUM_RETURN_COLUMNS])
+{
+	MemoryContext oldcontext = CurrentMemoryContext;
+	ResourceOwner oldowner = CurrentResourceOwner;
+
+	BeginInternalSubTransaction(NULL);
+	MemoryContextSwitchTo(oldcontext);
+
+	PG_TRY();
+	{
+		pg_get_function_arg_reference_typerowtype_internal(tupstore, tupdesc,
+														   typename, position,
+														   funcOid, values, nulls);
+		ReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcontext);
+		CurrentResourceOwner = oldowner;
+	}
+	PG_CATCH();
+	{
+		ErrorData  *edata;
+
+		MemoryContextSwitchTo(oldcontext);
+		edata = CopyErrorData();
+		FlushErrorState();
+		RollbackAndReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcontext);
+		CurrentResourceOwner = oldowner;
+
+		/* Do not hide cancellation, resource exhaustion, or internal errors. */
+		if (ERRCODE_TO_CATEGORY(edata->sqlerrcode) !=
+			ERRCODE_SYNTAX_ERROR_OR_ACCESS_RULE_VIOLATION)
+			ReThrowError(edata);
+		FreeErrorData(edata);
+	}
+	PG_END_TRY();
 }
 
 static void
@@ -15185,15 +15277,37 @@ pg_get_function_arg_reference_typerowtype_internal(Tuplestorestate **tupstore,
 	PkgType    *pkgtype;
 
 	typeName = stringToNode(typename);
-	if (!typeName->pct_type && !typeName->row_type)
-	{
-		pfree(typeName);
-		return;
-	}
+
+	values[9] = CharGetDatum('-');
+	nulls[10] = true;
 
 	pkgtype = LookupPkgTypeByTypename(typeName, false);
 	if (pkgtype != NULL)
 	{
+		char		kind;
+		Oid			type_package;
+
+		kind = plisql_internal_funcs.get_package_type_kind(pkgtype->value,
+														   &type_package,
+														   &type_subname);
+		if (kind != '-')
+		{
+			/* a record or collection */
+			values[0] = ObjectIdGetDatum(funcOid);
+			values[1] = Int32GetDatum(position);
+			nulls[2] = true;
+			values[3] = CStringGetTextDatum(type_subname);
+			for (int i = 4; i < 9; i++)
+				nulls[i] = true;
+			values[9] = CharGetDatum(kind);
+			values[10] = ObjectIdGetDatum(type_package);
+			nulls[10] = false;
+			tuplestore_putvalues(*tupstore, tupdesc, values, nulls);
+			pfree(pkgtype);
+			pfree(typeName);
+			return;
+		}
+
 		if (type_is_rowtype(pkgtype->basetypid))
 		{
 			relid = typeidTypeRelid(pkgtype->basetypid);
@@ -15209,6 +15323,11 @@ pg_get_function_arg_reference_typerowtype_internal(Tuplestorestate **tupstore,
 			is_valid_type = true;
 		}
 		pfree(pkgtype);
+	}
+	else if (!typeName->pct_type && !typeName->row_type)
+	{
+		pfree(typeName);
+		return;
 	}
 	else if (typeName->row_type)
 	{
@@ -15324,6 +15443,7 @@ pg_get_function_arg_reference_typerowtype_internal(Tuplestorestate **tupstore,
 		{
 			data_length = fieldTypMod - VARHDRSZ;
 			values[5] = Int32GetDatum(data_length);
+			nulls[5] = (fieldTypMod < VARHDRSZ);
 			nulls[6] = true;
 			nulls[7] = true;
 			values[8] = CStringGetTextDatum(DatumGetCString(DirectFunctionCall1(regtypeout, fieldTypeId)));
@@ -15332,11 +15452,13 @@ pg_get_function_arg_reference_typerowtype_internal(Tuplestorestate **tupstore,
 				 fieldTypeId == NUMBEROID)
 		{
 			/* precision (ie, max number of digits) is in upper bits of typmod */
-			data_precision = Int32GetDatum(((fieldTypMod - VARHDRSZ) >> 16) & 0xffff);
-			data_scale = Int32GetDatum((fieldTypMod - VARHDRSZ) & 0xffff);
+			data_precision = ((fieldTypMod - VARHDRSZ) >> 16) & 0xffff;
+			/* scale is stored as an 11-bit signed integer */
+			data_scale = (((fieldTypMod - VARHDRSZ) & 0x7ff) ^ 1024) - 1024;
 			nulls[5] = true;
-			values[6] = data_precision;
-			values[7] = data_scale;
+			values[6] = Int32GetDatum(data_precision);
+			values[7] = Int32GetDatum(data_scale);
+			nulls[6] = nulls[7] = (fieldTypMod < VARHDRSZ);
 			values[8] = CStringGetTextDatum("number");
 		}
 		else

@@ -3268,26 +3268,7 @@ ExecEvalSQLValueFunction(ExprState *state, ExprEvalStep *op)
 		case SVFOP_LOCALTIMESTAMP_N:
 			*op->resvalue = TimestampGetDatum(GetSQLLocalTimestamp(svf->typmod));
 			break;
-		case SVFOP_USER:
-
-			/*
-			 * In Oracle, USER is the user who has logged in, also in a
-			 * routine that runs as its owner, unlike CURRENT_USER.  So
-			 * ignore the local change of the user there.  It is not ignored
-			 * in operations like REFRESH MATERIALIZED VIEW, whose result must
-			 * not depend on who does them.
-			 */
-			if (compatible_db == ORA_PARSER && InLocalUserIdChange() &&
-				!InSecurityRestrictedOperation())
-			{
-				char	   *outer_user = GetUserNameFromId(GetOuterUserId(), false);
-
-				*op->resvalue = DirectFunctionCall1(namein,
-													CStringGetDatum(outer_user));
-				*op->resnull = false;
-				break;
-			}
-			pg_fallthrough;
+		case SVFOP_USER:		/* in Oracle mode, this is sys."user"() */
 		case SVFOP_CURRENT_ROLE:
 		case SVFOP_CURRENT_USER:
 			InitFunctionCallInfoData(*fcinfo, NULL, 0, InvalidOid, NULL, NULL);

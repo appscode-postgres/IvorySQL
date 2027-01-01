@@ -122,7 +122,7 @@ sub check_rights
 		my @tests = (
 			[ 'SELECT r FROM app.rates', "$denied table rates" ],
 			[ 'SELECT app.pk.f() FROM dual', '10' ],
-			[ 'SELECT app.pk.who() FROM dual', 'regress_joe regress_owner' ],
+			[ 'SELECT app.pk.who() FROM dual', 'REGRESS_JOE regress_owner' ],
 			[ 'SELECT app.inv.f() FROM dual', "$denied table rates" ],
 			[ 'SELECT t.o.f() FROM (SELECT app.obj(1) o FROM dual) t', '11' ],
 			[
@@ -147,7 +147,7 @@ sub check_rights
 	is( $node->safe_psql(
 			$db, 'SELECT t, count(*) FROM app.log GROUP BY t ORDER BY t',
 			connect_to_oraport => 1),
-		"one regress_joe regress_owner|2\ntwo regress_joe regress_owner|2",
+		"one REGRESS_JOE regress_owner|2\ntwo REGRESS_JOE regress_owner|2",
 		"$dbname: COMMIT and ROLLBACK");
 	$node->safe_psql($db, 'DELETE FROM app.log', connect_to_oraport => 1);
 }

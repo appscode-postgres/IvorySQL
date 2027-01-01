@@ -21031,7 +21031,15 @@ func_expr_common_subexpr:
 				}
 			| USER
 				{
-					$$ = makeSQLValueFunction(SVFOP_USER, -1, @1);
+					/* in Oracle, this is a VARCHAR2(128) in the case of the dictionary */
+					TypeName   *t = OracleSystemTypeName("oravarcharbyte");
+					FuncCall   *n = makeFuncCall(OracleSystemFuncName("user"),
+												 NIL,
+												 COERCE_EXPLICIT_CALL,
+												 @1);
+
+					t->typmods = list_make1(makeIntConst(128, -1));
+					$$ = makeTypeCast((Node *) n, t, -1);
 				}
 			| CURRENT_CATALOG
 				{

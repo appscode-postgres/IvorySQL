@@ -283,7 +283,7 @@ CREATE PACKAGE docs_definer IS FUNCTION n RETURN number; END;
 /
 CREATE PACKAGE BODY docs_definer IS
   FUNCTION n RETURN number IS c number;
-  BEGIN SELECT count(*) INTO c FROM pr_joe.docs WHERE login = user; RETURN c; END;
+  BEGIN SELECT count(*) INTO c FROM pr_joe.docs WHERE upper(login) = user; RETURN c; END;
 END;
 /
 CREATE PACKAGE docs_invoker AUTHID CURRENT_USER IS FUNCTION n RETURN number; END;

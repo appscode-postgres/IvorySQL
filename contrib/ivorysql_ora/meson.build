@@ -59,8 +59,10 @@ ivorysql_ora_sql_dependencies = {
     'src/sysview/dual--1.0--1.1.sql',
   ),
   '1.1--1.2': files(
+    'src/datatype/datatype--1.1--1.2.sql',
     'src/builtin_functions/builtin_functions--1.1--1.2.sql',
     'src/sysview/sysview--1.1--1.2.sql',
+    'src/sysview/dictionary--1.1--1.2.sql',
   ),
 }
 
