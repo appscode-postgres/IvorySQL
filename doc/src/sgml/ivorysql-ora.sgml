@@ -2184,6 +2184,42 @@ ALTER TABLE docs ADD tsv tsvector
   </sect3>
  </sect2>
 
+ <sect2 id="ivorysql-ora-object-values">
+  <title>Objects in Queries</title>
+
+  <para>
+   <literal>VALUE(<replaceable>alias</replaceable>)</literal> is the object of a
+   row of an object table, or an element of a collection in
+   <literal>TABLE(...)</literal>.  An attribute of an object in a column needs the
+   alias of the table:
+<programlisting>
+CREATE TABLE persons OF person;
+INSERT INTO persons VALUES (person(1, 'Ann', address('Rome', '00184')));
+SELECT VALUE(p) FROM persons p;
+SELECT o.buyer.home.city FROM orders o;
+UPDATE orders o SET o.buyer.home.city = 'Bonn' WHERE o.buyer.name = 'Ann';
+</programlisting>
+   <command>INSERT</command> into an object table takes an object for all
+   columns, if it has no list of columns.  In a list with several rows, this is
+   possible for constructors, variables and constants.  <literal>UPDATE ... SET
+   VALUE(p) = ...</literal> isn't supported.
+  </para>
+
+  <para>
+   In PL/iSQL, a query with one column of an object type stores the object in the
+   variable as a whole.  This holds for <literal>SELECT INTO</literal>,
+   <literal>FETCH</literal>, <literal>RETURNING</literal>, <command>EXECUTE
+   IMMEDIATE</command> and <literal>BULK COLLECT</literal>.  In a list with
+   several variables, any of them can be an object:
+<programlisting>
+SELECT VALUE(p) INTO v FROM persons p WHERE p.id = 1;
+SELECT o.id, o.buyer INTO i, v FROM orders o WHERE o.id = 1;
+</programlisting>
+   In addition to <productname>Oracle</productname>, a query with one column for
+   each attribute can be stored in an object, too.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-methods">
   <title>Methods and <type>XMLTYPE</type></title>
 

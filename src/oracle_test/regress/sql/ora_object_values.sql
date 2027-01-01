@@ -1,0 +1,122 @@
+--
+-- Objects as a whole, and their attributes, in SQL
+--
+CREATE TYPE ov_address AS OBJECT (city varchar2(20), zip int);
+/
+CREATE TYPE ov_person AS OBJECT (id int, name varchar2(20), home ov_address, MEMBER FUNCTION label RETURN varchar2);
+/
+CREATE TYPE BODY ov_person AS
+  MEMBER FUNCTION label RETURN varchar2 IS BEGIN RETURN SELF.name || ' in ' || SELF.home.city; END;
+END;
+/
+CREATE TYPE ov_persons AS TABLE OF ov_person;
+/
+CREATE TYPE ov_names AS TABLE OF varchar2(20);
+/
+CREATE TABLE ov_objects OF ov_person;
+CREATE TABLE ov_column (id int, p ov_person, l ov_persons);
+INSERT INTO ov_column VALUES (1, ov_person(5, 'cec', ov_address('oslo', 22)),
+  ov_persons(ov_person(6, 'dan', ov_address('bern', 33))));
+INSERT INTO ov_column VALUES (2, NULL, NULL);
+
+--
+-- INSERT takes an object for a row of an object table
+--
+CREATE SEQUENCE ov_seq;
+CREATE FUNCTION ov_make(name varchar2) RETURN ov_person IS
+BEGIN
+  RETURN ov_person(ov_seq.NEXTVAL, name, ov_address('rome', 11));
+END;
+/
+INSERT INTO ov_objects VALUES (ov_person(50, 'bob', NULL));
+-- the function runs once, so the number is 1, and 2 for the next one
+INSERT INTO ov_objects VALUES (ov_make('ann'));
+INSERT INTO ov_objects t VALUES (ov_make('eve')) RETURNING VALUE(t);
+INSERT INTO ov_objects VALUES ((SELECT p FROM ov_column WHERE id = 1));
+INSERT INTO ov_objects SELECT ov_person(51, c.p.name, c.p.home) FROM ov_column c WHERE id = 1;
+WITH w AS (SELECT ov_person(52, 'with', NULL) AS p FROM dual) INSERT INTO ov_objects VALUES ((SELECT p FROM w));
+INSERT INTO ov_objects VALUES (ov_person(53, 'first', NULL)), (ov_person(54, 'second', NULL));
+INSERT ALL INTO ov_objects VALUES (o) SELECT ov_person(55, 'all', NULL) AS o FROM dual;
+MERGE INTO ov_objects t USING (SELECT ov_person(56, 'merge', NULL) AS o FROM dual) s ON (t.id = 56)
+  WHEN NOT MATCHED THEN INSERT VALUES (s.o);
+-- the usual ways still work
+INSERT INTO ov_objects VALUES (57, 'columns', NULL);
+INSERT INTO ov_objects (id) VALUES (58);
+SELECT * FROM ov_objects ORDER BY id;
+-- another type, or a list of columns
+INSERT INTO ov_objects VALUES (ov_address('x', 1));
+INSERT INTO ov_objects (id) VALUES (ov_person(1, 'x', NULL));
+DELETE FROM ov_objects WHERE id > 50;
+
+--
+-- VALUE(alias)
+--
+SELECT VALUE(t) FROM ov_objects t ORDER BY id;
+SELECT VALUE(t).name AS name, VALUE(t).home.city AS city, VALUE(t).label() AS label
+  FROM ov_objects t WHERE id = 1;
+INSERT INTO ov_column (id, p) SELECT 3, VALUE(t) FROM ov_objects t WHERE id = 1;
+SELECT p FROM ov_column WHERE id = 3;
+-- the elements of a collection, also of one that has no objects
+SELECT VALUE(e) FROM TABLE(ov_persons(ov_person(1, 'x', NULL), ov_person(2, 'y', NULL))) e;
+SELECT VALUE(e) FROM TABLE(ov_names('x', 'y')) e;
+SELECT c.id, e.name, VALUE(e).home.zip AS zip FROM ov_column c, TABLE(c.l) e;
+-- a row that an outer join doesn't find has no object
+SELECT VALUE(t) IS NULL AS missing FROM dual LEFT JOIN ov_objects t ON 1 = 2;
+-- this isn't an object table
+SELECT VALUE(c) FROM ov_column c;
+
+--
+-- alias.column.attribute
+--
+SELECT c.p.name, c.p.home.city, c.p.home FROM ov_column c WHERE c.p.home.zip > 20 ORDER BY c.p.home.zip;
+SELECT t.home.city, COUNT(*) FROM ov_objects t GROUP BY t.home.city ORDER BY t.home.city;
+SELECT id FROM ov_column c WHERE EXISTS (SELECT 1 FROM dual WHERE c.p.name = 'cec');
+SELECT c.p.label() AS label FROM ov_column c WHERE id = 1;
+UPDATE ov_column c SET c.p.home.zip = 23 WHERE c.p.home.city = 'oslo';
+SELECT p FROM ov_column WHERE id = 1;
+-- neither an unknown attribute nor a function
+SELECT c.p.nothing FROM ov_column c;
+SELECT c.p.upper FROM ov_column c;
+SELECT c.id.name FROM ov_column c;
+-- the column alone isn't enough
+SELECT p.name FROM ov_column;
+-- a schema has priority
+CREATE SCHEMA ov_schema;
+CREATE TABLE ov_schema.p (name varchar2(20));
+INSERT INTO ov_schema.p VALUES ('of the schema');
+SELECT ov_schema.p.name FROM ov_schema.p, ov_column ov_schema WHERE ov_schema.id = 1;
+DROP TABLE ov_schema.p;
+DROP SCHEMA ov_schema;
+
+-- attributes that were dropped and added
+CREATE TYPE ov_change AS (a int, b int, c int);
+CREATE TABLE ov_changed OF ov_change;
+ALTER TYPE ov_change DROP ATTRIBUTE b CASCADE;
+ALTER TYPE ov_change ADD ATTRIBUTE d int CASCADE;
+INSERT INTO ov_changed VALUES (ROW(1, 3, 4)::ov_change);
+INSERT INTO ov_changed SELECT VALUE(t) FROM ov_changed t;
+SELECT * FROM ov_changed;
+DROP TABLE ov_changed;
+DROP TYPE ov_change;
+
+-- both in a view
+CREATE VIEW ov_view AS SELECT VALUE(t) AS v, t.home.city AS city FROM ov_objects t;
+SELECT * FROM ov_view ORDER BY city;
+SELECT pg_get_viewdef('ov_view'::regclass);
+-- the text of the view creates the same one
+DO $$
+BEGIN
+  EXECUTE 'CREATE VIEW ov_view2 AS ' || pg_get_viewdef('ov_view'::regclass);
+END $$ LANGUAGE plpgsql;
+/
+SELECT COUNT(*) FROM ov_view a, ov_view2 b WHERE a.v.id = b.v.id AND a.city = b.city;
+DROP VIEW ov_view2;
+
+DROP VIEW ov_view;
+DROP TABLE ov_column, ov_objects;
+DROP FUNCTION ov_make;
+DROP SEQUENCE ov_seq;
+DROP TYPE ov_names;
+DROP TYPE ov_persons;
+DROP TYPE ov_person;
+DROP TYPE ov_address;

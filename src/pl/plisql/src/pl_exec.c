@@ -524,6 +524,7 @@ static void plisql_param_eval_generic(ExprState *state, ExprEvalStep *op,
 									  ExprContext *econtext);
 static void plisql_param_eval_generic_ro(ExprState *state, ExprEvalStep *op,
 										 ExprContext *econtext);
+static bool is_whole_object(PLiSQL_variable * target, TupleDesc tupdesc);
 static void exec_move_row(PLiSQL_execstate * estate,
 						  PLiSQL_variable * target,
 						  HeapTuple tup, TupleDesc tupdesc);
@@ -13477,6 +13478,21 @@ loop_exit:
 }
 
 
+/*
+ * Does a query return one column with the object that the variable is for, as
+ * in SELECT object_column INTO object_variable?  An object can't contain one of
+ * its own type, so this can't be the first field.
+ */
+static bool
+is_whole_object(PLiSQL_variable * target, TupleDesc tupdesc)
+{
+	PLiSQL_rec *rec = (PLiSQL_rec *) target;
+
+	return target->dtype == PLISQL_DTYPE_REC && tupdesc != NULL &&
+		tupdesc->natts == 1 && rec->rectypeid != RECORDOID &&
+		getBaseType(TupleDescAttr(tupdesc, 0)->atttypid) == getBaseType(rec->rectypeid);
+}
+
 /* ----------
  * exec_eval_simple_expr -		Evaluate a simple expression returning
  *								a Datum by directly calling ExecEvalExpr().
@@ -14840,6 +14856,19 @@ exec_move_row(PLiSQL_execstate * estate,
 			  HeapTuple tup, TupleDesc tupdesc)
 {
 	ExpandedRecordHeader *newerh = NULL;
+
+	/* One column with the whole object goes into the variable as it is */
+	if (HeapTupleIsValid(tup) && is_whole_object(target, tupdesc))
+	{
+		Datum		value;
+		bool		isnull;
+
+		value = heap_getattr(tup, 1, tupdesc, &isnull);
+		exec_assign_value(estate, (PLiSQL_datum *) target, value, isnull,
+						  TupleDescAttr(tupdesc, 0)->atttypid,
+						  TupleDescAttr(tupdesc, 0)->atttypmod);
+		return;
+	}
 
 	/*
 	 * If target is RECORD, we may be able to avoid field-by-field processing.

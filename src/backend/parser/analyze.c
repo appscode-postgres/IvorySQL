@@ -58,15 +58,18 @@
 #include "parser/parse_type.h"
 #include "parser/parsetree.h"
 #include "rewrite/rewriteHandler.h"
+#include "rewrite/rewriteManip.h"
 #include "storage/lmgr.h"
 #include "utils/backend_status.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
+#include "utils/lsyscache.h"
 #include "utils/ora_compatible.h"
 #include "utils/ora_errnum.h"
 #include "utils/ora_lob.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
+#include "utils/typcache.h"
 #include "funcapi.h"
 
 
@@ -82,6 +85,7 @@ typedef struct SelectStmtPassthrough
 post_parse_analyze_hook_type post_parse_analyze_hook = NULL;
 
 static Query *transformOptionalSelectInto(ParseState *pstate, Node *parseTree);
+static List *expandInsertedObject(ParseState *pstate, Expr *expr, bool many_rows);
 static Query *transformDeleteStmt(ParseState *pstate, DeleteStmt *stmt);
 static Query *transformInsertStmt(ParseState *pstate, InsertStmt *stmt);
 static Query *transformMultiInsertStmt(ParseState *pstate,
@@ -1633,6 +1637,71 @@ multiInsertCondition(ParseState *pstate, MultiInsertBranch *branch,
 }
 
 /*
+ * INSERT INTO object_table VALUES (object): get the values of the columns from
+ * the attributes.  Returns the expression itself if it isn't such an object.
+ */
+static List *
+expandInsertedObject(ParseState *pstate, Expr *expr, bool many_rows)
+{
+	Oid			type = RelationGetForm(pstate->p_target_relation)->reloftype;
+	Node	   *object = strip_implicit_coercions((Node *) expr);
+	TupleDesc	tupdesc;
+	List	   *result = NIL;
+
+	if (!OidIsValid(type) || getBaseType(exprType(object)) != type)
+		return list_make1(expr);
+
+	/* A function must only run once, while a constructor is taken apart */
+	if (!IsA(object, RowExpr) && !IsA(object, Var) && !IsA(object, Param) && !IsA(object, Const))
+	{
+		Query	   *query;
+		ParseNamespaceItem *nsitem;
+
+		if (many_rows)
+			return list_make1(expr);
+		query = makeNode(Query);
+		query->commandType = CMD_SELECT;
+		query->querySource = QSRC_ORIGINAL;
+		query->canSetTag = true;
+		query->hasSubLinks = pstate->p_hasSubLinks;
+		query->jointree = makeFromExpr(NIL, NULL);
+		query->targetList = list_make1(makeTargetEntry((Expr *) object, 1, "value", false));
+		IncrementVarSublevelsUp((Node *) query->targetList, 1, 0);
+		assign_query_collations(pstate, query);
+		nsitem = addRangeTableEntryForSubquery(pstate, query, NULL,
+											   contain_vars_of_level((Node *) query, 1),
+											   false);
+		addNSItemToQuery(pstate, nsitem, true, false, false);
+		object = (Node *) makeVarFromTargetEntry(nsitem->p_rtindex,
+												 linitial(query->targetList));
+	}
+
+	tupdesc = lookup_rowtype_tupdesc(type, -1);
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(tupdesc, i);
+		FieldSelect *field;
+
+		if (att->attisdropped)
+			continue;
+		if (IsA(object, RowExpr))
+		{
+			result = lappend(result, list_nth(((RowExpr *) object)->args, i));
+			continue;
+		}
+		field = makeNode(FieldSelect);
+		field->arg = copyObject((Expr *) object);
+		field->fieldnum = i + 1;
+		field->resulttype = att->atttypid;
+		field->resulttypmod = att->atttypmod;
+		field->resultcollid = att->attcollation;
+		result = lappend(result, field);
+	}
+	ReleaseTupleDesc(tupdesc);
+	return result;
+}
+
+/*
  * Prepare an INSERT row for assignment to the target table.
  *
  * exprlist: transformed expressions for source values; these might come from
@@ -1651,6 +1720,10 @@ transformInsertRow(ParseState *pstate, List *exprlist,
 	ListCell   *lc;
 	ListCell   *icols;
 	ListCell   *attnos;
+
+	/* A row of an object table can be given as an object in Oracle */
+	if (compatible_db == ORA_PARSER && stmtcols == NIL && list_length(exprlist) == 1)
+		exprlist = expandInsertedObject(pstate, linitial(exprlist), strip_indirection);
 
 	/*
 	 * Check length of expr list.  It must not have more expressions than

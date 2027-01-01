@@ -271,7 +271,7 @@ test: ora_sequence_row ora_sequence_default
 # CREATE TYPE ... AS TABLE OF and AS VARRAY, TABLE(), MULTISET, COLLECT
 # ----------
 
-test: ora_collection_type
+test: ora_collection_type ora_object_values
 
 # Names of types and routines; does not run with other tests that use schemas
 test: ora_constructor_names
