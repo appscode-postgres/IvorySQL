@@ -48,6 +48,7 @@
 #include "utils/datetime.h"
 #include "utils/formatting.h"
 #include "utils/guc.h"
+#include "utils/ora_nls.h"
 #include "utils/timestamp.h"
 
 #include "../include/common_datatypes.h"
@@ -198,6 +199,9 @@ oratimestampltz_in(PG_FUNCTION_ARGS)
 	fsec_t		fsec;
 	int			tz;
 
+	if (ora_nls_io_calendar())
+		return ora_nls_io_call(fcinfo, oratimestampltz_in);
+
 	if (strcmp(nls_timestamp_format, "pg") == 0 || DATETIME_IGNORE_NLS(datetime_ignore_nls_mask, ORATIMESTAMPLTZ_MASK))
 	{
 		Datum		datum;
@@ -228,6 +232,9 @@ oratimestampltz_in(PG_FUNCTION_ARGS)
 Datum
 oratimestampltz_out(PG_FUNCTION_ARGS)
 {
+	if (ora_nls_io_calendar())
+		return ora_nls_io_call(fcinfo, oratimestampltz_out);
+
 	PG_RETURN_CSTRING(ora_timestamp_output(fcinfo, true, nls_timestamp_format));
 }
 

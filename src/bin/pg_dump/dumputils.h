@@ -48,6 +48,7 @@
 #define SET_EXACT_NLS_FORMATS_SQL \
 	"SELECT pg_catalog.set_config(s.name, f.format, false) " \
 	"FROM pg_catalog.pg_settings s JOIN (VALUES " \
+	"('nls_calendar', 'GREGORIAN'), " \
 	"('nls_date_format', 'SYYYY-MM-DD HH24:MI:SS'), " \
 	"('nls_date_language', 'AMERICAN'), " \
 	"('nls_numeric_characters', '.,'), " \

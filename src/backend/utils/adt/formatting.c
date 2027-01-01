@@ -443,6 +443,7 @@ typedef struct
 	int			j;
 	int			us;
 	int			yysz;			/* is it YY or YYYY ?  0 if there is no year */
+	int			era;			/* of a calendar of Oracle, from 1 */
 	bool		has_mm;			/* was there a month as a number? */
 	bool		ora_type;		/* is it for one of Oracle's types? */
 	bool		clock_12_hour;	/* 12 or 24 hour clock? */
@@ -643,6 +644,8 @@ typedef enum
 	DCH_Day,
 	DCH_Dy,
 	DCH_D,
+	DCH_EE,
+	DCH_E,
 	DCH_FF1,					/* FFn codes must be consecutive */
 	DCH_FF2,
 	DCH_FF3,
@@ -712,6 +715,8 @@ typedef enum
 	DCH_ds,
 	DCH_dy,
 	DCH_d,
+	DCH_ee,
+	DCH_e,
 	DCH_ff1,
 	DCH_ff2,
 	DCH_ff3,
@@ -834,6 +839,8 @@ static const KeyWord DCH_keywords[] = {
 	{"Day", 3, DCH_Day, false, FROM_CHAR_DATE_NONE},
 	{"Dy", 2, DCH_Dy, false, FROM_CHAR_DATE_NONE},
 	{"D", 1, DCH_D, true, FROM_CHAR_DATE_GREGORIAN},
+	{"EE", 2, DCH_EE, false, FROM_CHAR_DATE_NONE},	/* E */
+	{"E", 1, DCH_E, false, FROM_CHAR_DATE_NONE},
 	{"FF1", 3, DCH_FF1, true, FROM_CHAR_DATE_NONE},	/* F */
 	{"FF2", 3, DCH_FF2, true, FROM_CHAR_DATE_NONE},
 	{"FF3", 3, DCH_FF3, true, FROM_CHAR_DATE_NONE},
@@ -903,6 +910,8 @@ static const KeyWord DCH_keywords[] = {
 	{"ds", 2, DCH_DS, false, FROM_CHAR_DATE_NONE},
 	{"dy", 2, DCH_dy, false, FROM_CHAR_DATE_NONE},
 	{"d", 1, DCH_D, true, FROM_CHAR_DATE_GREGORIAN},
+	{"ee", 2, DCH_EE, false, FROM_CHAR_DATE_NONE},	/* e */
+	{"e", 1, DCH_E, false, FROM_CHAR_DATE_NONE},
 	{"ff1", 3, DCH_FF1, true, FROM_CHAR_DATE_NONE},	/* f */
 	{"ff2", 3, DCH_FF2, true, FROM_CHAR_DATE_NONE},
 	{"ff3", 3, DCH_FF3, true, FROM_CHAR_DATE_NONE},
@@ -1022,11 +1031,11 @@ static const int DCH_index[KeyWord_INDEX_SIZE] = {
 	-1, -1, -1, -1, -1, -1, -1, -1,
 	-1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
 	-1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-	-1, -1, -1, -1, -1, DCH_A_D, DCH_B_C, DCH_CC, DCH_DAY, -1,
+	-1, -1, -1, -1, -1, DCH_A_D, DCH_B_C, DCH_CC, DCH_DAY, DCH_EE,
 	DCH_FF1, -1, DCH_HH24, DCH_IDDD, DCH_J, -1, -1, DCH_MI, -1, DCH_OF,
 	DCH_P_M, DCH_Q, DCH_RM, DCH_SSSSS, DCH_TZH, DCH_US, -1, DCH_WW, DCH_X, DCH_Y_YYY,
 	-1, -1, -1, -1, -1, -1, -1, DCH_a_d, DCH_b_c, DCH_cc,
-	DCH_day, -1, DCH_ff1, -1, DCH_hh24, DCH_iddd, DCH_j, -1, -1, DCH_mi,
+	DCH_day, DCH_ee, DCH_ff1, -1, DCH_hh24, DCH_iddd, DCH_j, -1, -1, DCH_mi,
 	-1, DCH_of, DCH_p_m, DCH_q, DCH_rm, DCH_sssss, DCH_tzh, DCH_us, -1, DCH_ww,
 	DCH_x, DCH_y_yyy, -1, -1, -1, -1
 
@@ -1201,7 +1210,8 @@ index_seq_search(const char *str, const KeyWord *kw, const int *index)
 			if (kw == DCH_keywords &&
 				((ORA_PARSER != compatible_db &&
 				  (k->id == DCH_X || k->id == DCH_TZR || k->id == DCH_TZD ||
-				   k->id == DCH_DL || k->id == DCH_DS || k->id == DCH_TS)) ||
+				   k->id == DCH_DL || k->id == DCH_DS || k->id == DCH_TS ||
+				   k->id == DCH_EE || k->id == DCH_E)) ||
 				 (k->id == DCH_X && pg_strncasecmp(str + 1, "FF", 2) != 0)))
 			{
 				k++;
@@ -2207,7 +2217,8 @@ is_next_separator(FormatNode *n)
 static bool
 is_numbered_month_next(const FormatNode *node)
 {
-	if (ora_nls->language->english || node->type == NODE_TYPE_END)
+	if (ora_nls->language->english || node->type == NODE_TYPE_END ||
+		ora_calendars[ora_nls->calendar].own_months)
 		return false;
 	node++;
 	if (node->type != NODE_TYPE_ACTION)
@@ -2304,6 +2315,16 @@ adjust_partial_year_to_2020RR(int year)
 		return year;
 
 	GetOraSysdate(&tm);
+	if (ora_nls->calendar != ORA_GREGORIAN)
+	{
+		OraCalendarDate today;
+
+		if (ora_nls->calendar == ORA_JAPANESE_IMPERIAL)
+			return year;
+		ora_calendar_from_day(ora_nls->calendar,
+							  date2j(tm.tm_year, tm.tm_mon, tm.tm_mday), &today);
+		tm.tm_year = today.year;
+	}
 	century = tm.tm_year / 100;
 	if (tm.tm_year % 100 < 50 && year >= 50)
 		century--;
@@ -2318,11 +2339,21 @@ static int
 ora_adjust_partial_year(int year, int id)
 {
 	struct pg_tm tt;
+	OraCalendarDate today;
 	int		curr_year;
 
 	GetOraSysdate(&tt);
 
 	curr_year = tt.tm_year;
+	if (ora_nls->calendar != ORA_GREGORIAN)
+	{
+		/* this is the year of an era, and has no century */
+		if (ora_nls->calendar == ORA_JAPANESE_IMPERIAL)
+			return year;
+		ora_calendar_from_day(ora_nls->calendar,
+							  date2j(tt.tm_year, tt.tm_mon, tt.tm_mday), &today);
+		curr_year = today.year;
+	}
 	switch (id)
 	{
 		case DCH_Y:
@@ -2784,7 +2815,7 @@ static int
 ora_nls_seq_search(const char *name, const char *const *array, size_t *len,
 				   const FormatNode *node)
 {
-	if (!ora_nls->language->english)
+	if (!ora_nls->language->english || ora_calendars[ora_nls->calendar].own_months)
 	{
 		switch (node->key->id)
 		{
@@ -2945,7 +2976,7 @@ ora_from_char_month(int *dest, const char **src)
 	size_t		len;
 	int			value;
 
-	if (!ora_nls->language->english)
+	if (!ora_nls->language->english || ora_calendars[ora_nls->calendar].own_months)
 		value = ora_nls_match_month(*src, &len);
 	else
 	{
@@ -3133,7 +3164,8 @@ ora_max_item_size(void)
 	const OraTerritory *territory = ora_nls->territory;
 	int			result = ORA_DCH_MAX_ITEM_SIZ;
 
-	if (ora_nls->language->english && territory == ora_nls_default.territory)
+	if (ora_nls->language->english && territory == ora_nls_default.territory &&
+		ora_nls->calendar == ORA_GREGORIAN)
 		return result;
 	result = Max(result, ora_nls_max_name_size());
 	result = Max(result, ora_date_pattern_size(territory->short_date));
@@ -3141,22 +3173,180 @@ ora_max_item_size(void)
 	return Max(result, ora_date_pattern_size(territory->short_time));
 }
 
+pg_noreturn static void
+ora_no_era_error(const FormatNode *node)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+			 errmsg("ORA-01821: date format not recognized"),
+			 errdetail("The calendar \"%s\" has no eras for the format element %s.",
+					   ora_calendars[ora_nls->calendar].name, node->key->name)));
+}
+
+/*
+ * With another calendar than the Gregorian one, some format elements have no
+ * meaning that is documented or obvious.  These are an error, as a wrong number
+ * in a date would not be noticed.
+ */
+static void
+ora_check_calendar_element(const FormatNode *node, bool is_input)
+{
+	const OraCalendarInfo *info = &ora_calendars[ora_nls->calendar];
+	bool		ok = true;
+
+	switch (node->key->id)
+	{
+		case DCH_EE:
+		case DCH_E:
+			if (info->neras == 0)
+				ora_no_era_error(node);
+			break;
+		case DCH_A_D:
+		case DCH_AD:
+		case DCH_B_C:
+		case DCH_BC:
+		case DCH_a_d:
+		case DCH_ad:
+		case DCH_b_c:
+		case DCH_bc:
+		case DCH_CC:
+			/* weeks and years of ISO 8601 */
+		case DCH_IDDD:
+		case DCH_ID:
+		case DCH_IW:
+		case DCH_IYYY:
+		case DCH_IYY:
+		case DCH_IY:
+		case DCH_I:
+			ok = false;
+			break;
+		case DCH_Q:
+		case DCH_WW:
+		case DCH_W:
+		case DCH_DDD:
+		case DCH_RM:
+		case DCH_rm:
+			/* the same as in the Gregorian calendar, if it has these months */
+			ok = !info->own_months && !is_input;
+			break;
+		case DCH_DS:
+		case DCH_DL:
+			/* these have no place for the era */
+			ok = info->own_months || ora_nls->calendar == ORA_THAI_BUDDHA;
+			break;
+		default:
+			break;
+	}
+	if (!ok)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("format element %s is not supported with the calendar \"%s\"",
+						node->key->name, info->name)));
+}
+
+/* Replace a date of the Gregorian calendar by that of ora_nls */
+static void
+ora_convert_to_calendar(TmToChar *in)
+{
+	OraCalendarDate date;
+
+	in->day = date2j(in->tm.tm_year, in->tm.tm_mon, in->tm.tm_mday);
+	ora_calendar_from_day(ora_nls->calendar, in->day, &date);
+	in->era = date.era;
+	in->tm.tm_year = date.year;
+	in->tm.tm_mon = date.month;
+	in->tm.tm_mday = date.day;
+}
+
+/*
+ * The reverse, for the fields of a string.  What isn't there is the first day of
+ * the current month of this calendar.  With a Julian day there is nothing to
+ * convert, but the other fields must fit it: they are not Gregorian.
+ */
+static void
+ora_convert_from_calendar(const TmFromChar *tmfc, struct pg_tm *tm)
+{
+	OraCalendar calendar = ora_nls->calendar;
+	struct pg_tm now;
+	OraCalendarDate today;
+	OraCalendarDate date;
+	bool		has_year = tmfc->yysz != 0;
+	bool		has_month = tmfc->mm != 0 || tmfc->has_mm;
+
+	if (tmfc->j != 0)
+	{
+		ora_calendar_from_day(calendar, tmfc->j, &date);
+		if ((has_year && tmfc->year != date.year) ||
+			(tmfc->era != 0 && tmfc->era - 1 != date.era))
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+					 errmsg("ORA-01831: year conflicts with Julian date")));
+		if (has_month && tmfc->mm != date.month)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+					 errmsg("ORA-01833: month conflicts with Julian date")));
+		if (tmfc->dd != 0 && tmfc->dd != date.day)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+					 errmsg("ORA-01834: day of month conflicts with Julian date")));
+		j2date(tmfc->j, &tm->tm_year, &tm->tm_mon, &tm->tm_mday);
+		return;
+	}
+
+	GetOraSysdate(&now);
+	ora_calendar_from_day(calendar, date2j(now.tm_year, now.tm_mon, now.tm_mday),
+						  &today);
+
+	if (calendar == ORA_JAPANESE_IMPERIAL && has_year != (tmfc->era != 0))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+				 errmsg("a date of the calendar \"%s\" needs the era and the year",
+						ora_calendars[calendar].name),
+				 errhint("Use the format element E or EE, and one for the year.")));
+
+	date.era = tmfc->era != 0 ? tmfc->era - 1 : today.era;
+	date.year = has_year ? tmfc->year : today.year;
+	date.month = has_month ? tmfc->mm : today.month;
+	date.day = tmfc->dd != 0 ? tmfc->dd : 1;
+	j2date(ora_calendar_to_day(calendar, &date),
+		   &tm->tm_year, &tm->tm_mon, &tm->tm_mday);
+}
+
 /*
  * Write an element of a format that depends on the language or the territory.
  * Returns false if it is as in the default.
  */
 static bool
-ora_nls_element(char *s, const FormatNode *node, int suffix,
-				const struct fmt_tm *tm)
+ora_nls_element(char *s, const FormatNode *node, int suffix, const TmToChar *in)
 {
+	const struct fmt_tm *tm = &in->tm;
 	const OraTerritory *territory = ora_nls->territory;
+	bool		own_months = ora_calendars[ora_nls->calendar].own_months;
 	bool		fill = !IS_SUFFIX_FM(suffix);
 	OraNlsNames kind;
 	int			index;
 	char		letters;
 
+	if (ora_nls->calendar != ORA_GREGORIAN)
+		ora_check_calendar_element(node, false);
+
 	switch (node->key->id)
 	{
+		case DCH_EE:
+		case DCH_E:
+			if (ora_nls->calendar == ORA_GREGORIAN)
+				return false;
+			kind = node->key->id == DCH_EE ? ORA_NLS_CALENDAR_ERA :
+				ORA_NLS_SHORT_CALENDAR_ERA;
+			(void) ora_nls_write_name(s, kind, in->era, 'I', false);
+			return true;
+		case DCH_J:
+			if (ora_nls->calendar == ORA_GREGORIAN)
+				return false;
+			sprintf(s, "%d", in->day);
+			if (IS_SUFFIX_THth(suffix))
+				str_numth(s, s, SUFFIX_TH_TYPE(suffix));
+			return true;
 		case DCH_DS:
 			if (territory == ora_nls_default.territory)
 				return false;
@@ -3178,7 +3368,23 @@ ora_nls_element(char *s, const FormatNode *node, int suffix,
 			break;
 	}
 
-	if (ora_nls->language->english || IS_SUFFIX_TM(suffix))
+	if (own_months)
+	{
+		/* these don't depend on the language */
+		switch (node->key->id)
+		{
+			case DCH_MONTH:
+			case DCH_Month:
+			case DCH_month:
+			case DCH_MON:
+			case DCH_Mon:
+			case DCH_mon:
+				break;
+			default:
+				own_months = false;
+		}
+	}
+	if (!own_months && (ora_nls->language->english || IS_SUFFIX_TM(suffix)))
 		return false;
 	switch (node->key->id)
 	{
@@ -3275,7 +3481,7 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 		}
 
 		if (ora_nls != &ora_nls_default && !is_interval &&
-			ora_nls_element(s, n, suffix, tm))
+			ora_nls_element(s, n, suffix, in))
 		{
 			s += strlen(s);
 			continue;
@@ -3788,6 +3994,11 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
+			case DCH_EE:
+			case DCH_E:
+				INVALID_FOR_INTERVAL;
+				ora_no_era_error(n);
+				break;
 			case DCH_DL:
 				INVALID_FOR_INTERVAL;
 				ora_write_date(s, ora_nls->territory->long_date, true, suffix, tm);
@@ -4125,6 +4336,8 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 
 	for (n = node, s = in; n->type != NODE_TYPE_END && *s != '\0'; n++)
 	{
+		if (ora_nls->calendar != ORA_GREGORIAN && n->type == NODE_TYPE_ACTION)
+			ora_check_calendar_element(n, true);
 
 		if(ORA_PARSER == compatible_db)
 			n->sep = false;
@@ -4513,6 +4726,26 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 				else
 					no_fraction = true;
 				break;
+			case DCH_EE:
+			case DCH_E:
+				{
+					size_t		era_len;
+
+					if (ora_calendars[ora_nls->calendar].neras == 0)
+						ora_no_era_error(n);
+					value = ora_nls_match_name(n->key->id == DCH_EE ?
+											   ORA_NLS_CALENDAR_ERA :
+											   ORA_NLS_SHORT_CALENDAR_ERA,
+											   s, &era_len);
+					if (era_len == 0)
+						ereport(ERROR,
+								(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+								 errmsg("\"%s\" doesn't begin with an era of the calendar \"%s\"",
+										s, ora_calendars[ora_nls->calendar].name)));
+					out->era = value + 1;
+					s += era_len;
+				}
+				break;
 			case DCH_DL:
 			case DCH_DS:
 			case DCH_TS:
@@ -4746,7 +4979,8 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 				SKIP_THth(s, n->suffix);
 				if (ORA_PARSER == compatible_db)
 				{
-					if (out->mm < 1 || out->mm > 12)
+					if (out->mm < 1 ||
+						out->mm > (ora_nls->calendar == ORA_ETHIOPIAN ? 13 : 12))
 					{
 						ereport(ERROR,
 								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
@@ -4825,7 +5059,8 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					 * Check for valid day of month.  February 29 is checked
 					 * when the year is known.
 					 */
-					if (out->mm != 0 && out->dd > day_tab[1][out->mm - 1])
+					if (ora_nls->calendar == ORA_GREGORIAN &&
+						out->mm != 0 && out->dd > day_tab[1][out->mm - 1])
 						ora_invalid_day(out->dd);
 				}
 				break;
@@ -5516,6 +5751,9 @@ datetime_to_char_body(TmToChar *tmtc, const text *fmt, bool is_interval, Oid col
 		incache = true;
 		format = ent->format;
 	}
+
+	if (ora_nls->calendar != ORA_GREGORIAN && !is_interval)
+		ora_convert_to_calendar(tmtc);
 
 	/* The real work is here */
 	DCH_to_char(format, is_interval, tmtc, result, collid);
@@ -6809,7 +7047,12 @@ ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 	}
 
 	/* The default is the first day of the current month */
-	if (!(fmask & DTK_M(MONTH)))
+	if (ora_nls->calendar != ORA_GREGORIAN)
+	{
+		ora_convert_from_calendar(&tmfc, tm);
+		fmask |= DTK_DATE_M;
+	}
+	else if (!(fmask & DTK_M(MONTH)))
 	{
 		GetOraSysdate(&cur_tm);
 		tm->tm_mon = cur_tm.tm_mon;

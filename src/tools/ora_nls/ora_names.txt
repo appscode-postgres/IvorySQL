@@ -263,6 +263,22 @@ BENGALI | BANGLA
 CIS | RUSSIA
 MACEDONIA | FYR MACEDONIA
 
+[calendars]
+# name | default date format | directory and name in the CLDR | locale | months
+#
+# The names and formats are those of table A-21 in Oracle's guide.  "own" means
+# that the calendar has months of its own, whose names don't depend on the
+# language.  The others have those of the Gregorian calendar, and eras.  The
+# order must be that of OraCalendar.
+GREGORIAN | | | | -
+Japanese Imperial | EEYYMMDD | cal-japanese-full japanese | ja | -
+ROC Official | EEyymmdd | cal-roc-full roc | zh-Hant | -
+Thai Buddha | dd month EE yyyy | cal-buddhist-full buddhist | th | -
+Persian | DD Month YYYY | cal-persian-full persian | fa | own
+Arabic Hijrah | DD Month YYYY | cal-islamic-full islamic | ar | own
+English Hijrah | DD Month YYYY | cal-islamic-full islamic | en | own
+Ethiopian | Month DD YYYY | cal-ethiopic-full ethiopic | am | own
+
 [names]
 # language | field | names, for months from January and for days from Sunday | source
 #

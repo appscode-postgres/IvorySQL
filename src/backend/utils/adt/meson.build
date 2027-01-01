@@ -80,6 +80,7 @@ backend_sources += files(
   'ora_collection.c',
   'ora_errnum.c',
   'ora_lob.c',
+  'ora_calendar.c',
   'ora_nls.c',
   'ora_nls_data.c',
   'ora_nls_file.c',

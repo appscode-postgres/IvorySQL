@@ -51,6 +51,8 @@
 #include "nodes/nodeFuncs.h"
 #include "optimizer/optimizer.h"
 #include "parser/parse_coerce.h"
+#include "replication/logicalworker.h"
+#include "replication/walsender.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
@@ -64,7 +66,8 @@
 #include "utils/syscache.h"
 
 const OraNls ora_nls_default = {
-	'.', ',', &ora_base_languages[0], &ora_base_territories[0], &ora_base_territories[0], "$", "$"
+	'.', ',', &ora_base_languages[0], &ora_base_territories[0], &ora_base_territories[0], "$", "$",
+	ORA_GREGORIAN
 };
 const OraNls *ora_nls = &ora_nls_default;
 
@@ -72,6 +75,7 @@ const OraNls *ora_nls = &ora_nls_default;
 char	   *nls_language = "AMERICAN";
 char	   *nls_territory = "AMERICA";
 char	   *nls_date_language = "AMERICAN";
+int			nls_calendar = ORA_GREGORIAN;
 char	   *nls_numeric_characters = ".,";
 char	   *nls_currency = "$";
 char	   *nls_iso_currency = "AMERICA";
@@ -96,8 +100,8 @@ static bool session_valid = false;
 
 static int	session_changes = 0;
 
-/* Names of a language in the encoding of the database */
-#define MAX_NAMES	12
+/* Names of a language or calendar in the encoding of the database */
+#define MAX_NAMES	13
 
 typedef enum LetterCase
 {
@@ -115,11 +119,13 @@ typedef struct NameList
 	char32_t   *upper[MAX_NAMES];	/* to compare with */
 } NameList;
 
+/* Those of a calendar are a structure of their own */
 typedef struct LanguageNames
 {
 	NameList	lists[ORA_NLS_NAME_KINDS];
 	int			max_size;		/* bytes of the longest one, with blanks */
 	const OraLanguage *language;
+	OraCalendar calendar;
 	struct LanguageNames *next;
 } LanguageNames;
 
@@ -400,12 +406,13 @@ load_name(const OraLanguage *language, const char *name, NameList *list, int ind
 }
 
 /*
- * The names of a language in the encoding of the database, or NULL if that
- * doesn't have all the characters.
+ * The names of a language or, without one, of a calendar, in the encoding of the
+ * database.  NULL if that doesn't have all the characters.
  */
 static const LanguageNames *
-load_names(const OraLanguage *language)
+load_names(const OraLanguage *language, OraCalendar calendar)
 {
+	const OraCalendarInfo *info = &ora_calendars[calendar];
 	MemoryContext context;
 	MemoryContext oldcontext;
 	LanguageNames *result;
@@ -413,7 +420,7 @@ load_names(const OraLanguage *language)
 
 	for (const LanguageNames *names = language_names; names; names = names->next)
 	{
-		if (names->language == language)
+		if (names->language == language && names->calendar == calendar)
 			return names;
 	}
 
@@ -426,7 +433,20 @@ load_names(const OraLanguage *language)
 		NameList   *list = &result->lists[kind];
 		const char *const *names = NULL;
 
-		switch ((OraNlsNames) kind)
+		if (language == NULL)
+		{
+			if (kind == ORA_NLS_CALENDAR_ERA || kind == ORA_NLS_SHORT_CALENDAR_ERA)
+			{
+				names = kind == ORA_NLS_CALENDAR_ERA ? info->eras : info->short_eras;
+				list->count = info->neras;
+			}
+			else if (info->own_months && kind <= ORA_NLS_SHORT_MONTH)
+			{
+				names = kind == ORA_NLS_SHORT_MONTH ? info->short_months : info->months;
+				list->count = info->months[12] ? 13 : 12;
+			}
+		}
+		else switch ((OraNlsNames) kind)
 		{
 			case ORA_NLS_MONTH:
 				names = language->months;
@@ -457,10 +477,14 @@ load_names(const OraLanguage *language)
 				names = language->era;
 				list->count = 2;
 				break;
+			case ORA_NLS_CALENDAR_ERA:
+			case ORA_NLS_SHORT_CALENDAR_ERA:
+				break;
 		}
 		for (int i = 0; ok && i < list->count; i++)
 		{
-			ok = load_name(language, names[i], list, i);
+			ok = load_name(language ? language : &ora_base_languages[0],
+						   names[i], list, i);
 			for (int letters = CASE_UPPER; ok && letters <= CASE_LOWER; letters++)
 				result->max_size = Max(result->max_size,
 									   (int) strlen(list->names[i][letters]));
@@ -476,6 +500,7 @@ load_names(const OraLanguage *language)
 	}
 	MemoryContextSetParent(context, TopMemoryContext);
 	result->language = language;
+	result->calendar = calendar;
 	result->next = language_names;
 	language_names = result;
 	return result;
@@ -488,7 +513,25 @@ load_names(const OraLanguage *language)
 bool
 ora_language_fits_encoding(const OraLanguage *language)
 {
-	return language->english || load_names(language) != NULL;
+	return language->english || load_names(language, ORA_GREGORIAN) != NULL;
+}
+
+static bool
+calendar_fits_encoding(OraCalendar calendar)
+{
+	return calendar == ORA_GREGORIAN || load_names(NULL, calendar) != NULL;
+}
+
+/* All calendars, for a message */
+const char *
+ora_calendar_names(void)
+{
+	StringInfoData buf;
+
+	initStringInfo(&buf);
+	for (int i = 0; i < ORA_CALENDAR_COUNT; i++)
+		appendStringInfo(&buf, "%s%s", i > 0 ? ", " : "", ora_calendars[i].name);
+	return buf.data;
 }
 
 /* Two different characters of one byte, that can't be part of a number */
@@ -590,6 +633,21 @@ check_nls_sort(char **newval, void **extra, GucSource source)
 }
 
 bool
+check_nls_calendar(int *newval, void **extra, GucSource source)
+{
+	/* as for a language */
+	if (IsTransactionState() && OidIsValid(MyDatabaseId) &&
+		!calendar_fits_encoding(*newval))
+	{
+		GUC_check_errcode(ERRCODE_UNTRANSLATABLE_CHARACTER);
+		GUC_check_errdetail("The encoding \"%s\" of the database doesn't have all characters for the names of this calendar.",
+							GetDatabaseEncodingName());
+		return false;
+	}
+	return true;
+}
+
+bool
 check_nls_numeric_characters(char **newval, void **extra, GucSource source)
 {
 	if (ora_valid_numeric_characters(*newval))
@@ -649,6 +707,13 @@ NLS_ASSIGN_HOOK(nls_date_format)
 NLS_ASSIGN_HOOK(nls_timestamp_format)
 NLS_ASSIGN_HOOK(nls_timestamp_tz_format)
 
+void
+assign_nls_calendar(int newval, void *extra)
+{
+	if (nls_calendar != newval)
+		ora_nls_settings_changed();
+}
+
 /*
  * A setting has a name that is not in the tables.  It can come from the
  * configuration file, or have been in ora_nls.conf before.  Without Oracle mode
@@ -694,6 +759,7 @@ session_settings(void)
 		}
 		nls->currency = nls_currency;
 		nls->dual_currency = nls_dual_currency;
+		nls->calendar = nls_calendar;
 
 		session_changes = 0;
 		if (nls->decimal != '.')
@@ -703,7 +769,8 @@ session_settings(void)
 			strcmp(nls->currency, "$") != 0 ||
 			strcmp(nls->dual_currency, "$") != 0)
 			session_changes |= NLS_NUMBER;
-		if (!nls->language->english || nls->territory != &ora_base_territories[0])
+		if (!nls->language->english || nls->territory != &ora_base_territories[0] ||
+			nls->calendar != ORA_GREGORIAN)
 			session_changes |= NLS_DATE;
 
 		session_sort = ORA_SORT_BINARY;
@@ -752,11 +819,35 @@ ora_language_error(const OraLanguage *language)
 static const LanguageNames *
 current_names(void)
 {
-	const LanguageNames *result = load_names(ora_nls->language);
+	const LanguageNames *result = load_names(ora_nls->language, ORA_GREGORIAN);
 
 	if (result == NULL)
 		ora_language_error(ora_nls->language);
 	return result;
+}
+
+static const LanguageNames *
+current_calendar_names(void)
+{
+	const LanguageNames *result = load_names(NULL, ora_nls->calendar);
+
+	if (result == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_UNTRANSLATABLE_CHARACTER),
+				 errmsg("the encoding \"%s\" of the database doesn't have all characters for the calendar \"%s\"",
+						GetDatabaseEncodingName(),
+						ora_calendars[ora_nls->calendar].name)));
+	return result;
+}
+
+/* The names of the months can be those of the language or of the calendar */
+static const NameList *
+current_list(OraNlsNames kind)
+{
+	if (kind == ORA_NLS_CALENDAR_ERA || kind == ORA_NLS_SHORT_CALENDAR_ERA ||
+		(kind <= ORA_NLS_SHORT_MONTH && ora_calendars[ora_nls->calendar].own_months))
+		return &current_calendar_names()->lists[kind];
+	return &current_names()->lists[kind];
 }
 
 /*
@@ -768,7 +859,7 @@ current_names(void)
 char *
 ora_nls_write_name(char *s, OraNlsNames kind, int index, char letters, bool fill)
 {
-	const NameList *list = &current_names()->lists[kind];
+	const NameList *list = current_list(kind);
 
 	s = stpcpy(s, list->names[index][letters == 'U' ? CASE_UPPER :
 									 letters == 'L' ? CASE_LOWER : CASE_INITIAL]);
@@ -785,7 +876,11 @@ ora_nls_write_name(char *s, OraNlsNames kind, int index, char letters, bool fill
 int
 ora_nls_max_name_size(void)
 {
-	return current_names()->max_size;
+	int			result = current_names()->max_size;
+
+	if (ora_nls->calendar != ORA_GREGORIAN)
+		result = Max(result, current_calendar_names()->max_size);
+	return result;
 }
 
 /*
@@ -817,8 +912,9 @@ match_list(const NameList *list, const char32_t *str, int *len)
 static int
 match_kinds(OraNlsNames kind1, OraNlsNames kind2, const char *str, size_t *len)
 {
-	const LanguageNames *names = current_names();
-	int			width = Max(names->lists[kind1].width, names->lists[kind2].width);
+	const NameList *list1 = current_list(kind1);
+	const NameList *list2 = current_list(kind2);
+	int			width = Max(list1->width, list2->width);
 	char32_t   *chars = palloc0_array(char32_t, width + 1);
 	int			encoding = GetDatabaseEncoding();
 	unsigned char *utf8;
@@ -833,8 +929,8 @@ match_kinds(OraNlsNames kind1, OraNlsNames kind2, const char *str, size_t *len)
 		chars[nchars++] = change_case(ora_nls->language, utf8_to_unicode(p), CASE_UPPER);
 
 	nchars = 0;
-	result = match_list(&names->lists[kind1], chars, &nchars);
-	other = match_list(&names->lists[kind2], chars, &nchars);
+	result = match_list(list1, chars, &nchars);
+	other = match_list(list2, chars, &nchars);
 	if (other >= 0)
 		result = other;
 
@@ -981,6 +1077,24 @@ ora_nls_parse_param(const char *param, bool is_number, OraNls *result)
 			if (!ora_language_fits_encoding(result->language))
 				ora_language_error(result->language);
 		}
+		else if (!is_number && pg_strcasecmp(name, "nls_calendar") == 0)
+		{
+			int			calendar;
+
+			for (calendar = 0; calendar < ORA_CALENDAR_COUNT; calendar++)
+			{
+				if (pg_strcasecmp(value.data, ora_calendars[calendar].name) == 0)
+					break;
+			}
+			if (calendar == ORA_CALENDAR_COUNT)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("value \"%s\" of %s is not supported",
+								value.data, "NLS_CALENDAR"),
+						 errdetail("The supported values are: %s.",
+								   ora_calendar_names())));
+			result->calendar = calendar;
+		}
 		else
 			break;
 	}
@@ -1011,6 +1125,46 @@ ora_nls_date_call(FunctionCallInfo fcinfo, PGFunction function)
 	PG_FINALLY();
 	{
 		ora_nls = save;
+	}
+	PG_END_TRY();
+	return result;
+}
+
+
+/*
+ * The input and output functions of Oracle's types for dates have the format of
+ * the session, such as NLS_DATE_FORMAT, and so they need its calendar: a year
+ * doesn't show which one it is from.  Each begins with this:
+ *
+ *	if (ora_nls_io_calendar())
+ *		return ora_nls_io_call(fcinfo, this function);
+ *
+ * Without other calendars, or if ora_nls_call() has set it already, there is
+ * nothing to do.  Logical replication doesn't tell the other side which calendar
+ * there is, so it always uses the Gregorian one.
+ */
+bool
+ora_nls_io_calendar(void)
+{
+	return nls_calendar != ORA_GREGORIAN && ora_nls == &ora_nls_default &&
+		!am_walsender && !IsLogicalWorker();
+}
+
+Datum
+ora_nls_io_call(FunctionCallInfo fcinfo, PGFunction function)
+{
+	OraNls		nls = ora_nls_default;
+	Datum		result = (Datum) 0;
+
+	nls.calendar = nls_calendar;
+	ora_nls = &nls;
+	PG_TRY();
+	{
+		result = function(fcinfo);
+	}
+	PG_FINALLY();
+	{
+		ora_nls = &ora_nls_default;
 	}
 	PG_END_TRY();
 	return result;
@@ -1121,8 +1275,8 @@ write_settings(const OraNls *nls)
 		territory++;
 	while (ora_get_territory(iso) != nls->iso_currency)
 		iso++;
-	return psprintf("%c%c%u,%d,%d,%d,%d,%s%s", nls->decimal, nls->group,
-					ora_nls_file_version, language, territory, iso,
+	return psprintf("%c%c%u,%d,%d,%d,%d,%d,%s%s", nls->decimal, nls->group,
+					ora_nls_file_version, language, territory, iso, nls->calendar,
 					(int) strlen(nls->currency), nls->currency, nls->dual_currency);
 }
 
@@ -1133,13 +1287,14 @@ read_settings(char *str, OraNls *nls)
 	int			language;
 	int			territory;
 	int			iso;
+	int			calendar;
 	int			len;
 	int			pos = 0;
 
 	if (strlen(str) < 2 ||
-		sscanf(str + 2, "%u,%d,%d,%d,%d,%n", &version, &language, &territory, &iso,
-			   &len, &pos) != 5 ||
-		pos == 0)
+		sscanf(str + 2, "%u,%d,%d,%d,%d,%d,%n", &version, &language, &territory, &iso,
+			   &calendar, &len, &pos) != 6 ||
+		pos == 0 || calendar < 0 || calendar >= ORA_CALENDAR_COUNT)
 		elog(ERROR, "invalid NLS settings in a plan");
 
 	/* A query that is still running, or a worker for it that starts now */
@@ -1154,6 +1309,7 @@ read_settings(char *str, OraNls *nls)
 	nls->language = ora_get_language(language);
 	nls->territory = ora_get_territory(territory);
 	nls->iso_currency = ora_get_territory(iso);
+	nls->calendar = calendar;
 	nls->currency = pnstrdup(str + 2 + pos, len);
 	nls->dual_currency = pstrdup(str + 2 + pos + len);
 }
