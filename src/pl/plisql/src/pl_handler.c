@@ -17,6 +17,7 @@
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "catalog/namespace.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
 #include "funcapi.h"
@@ -595,6 +596,8 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	volatile List *save_with_func_entries = NIL;
 	volatile EState *save_with_func_estate = NULL;
 	int			save_nestlevel = -1;
+	Oid			fn_schema;
+	RoutineSchemaFrame schemaframe;
 
 	/* The body of an Oracle-style trigger is compiled and run in its own way */
 	if (CALLED_AS_TRIGGER(fcinfo))
@@ -641,6 +644,14 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	else
 		func = plisql_compile(fcinfo, false);
 
+	/*
+	 * Where are names looked up?  A nested subprogram goes on with the path
+	 * of the routine around it, unlike a subprogram of a package.
+	 */
+	fn_schema = (function_from == FUNC_FROM_PACKAGE) ?
+		((PLiSQL_package *) func->item->source)->source.fn_schema :
+		func->fn_schema;
+
 	/* Record the active function for this SPI level. */
 	SPI_remember_func(func);
 
@@ -665,6 +676,9 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	get_oraparam_level(&oraparam_top_level, &oraparam_cur_level);
 	set_blocks_oraparam_level(func->action, oraparam_top_level, oraparam_cur_level);
 
+	if (OidIsValid(fn_schema))
+		EnterRoutineSchema(&schemaframe, fn_schema);
+
 	PG_TRY();
 	{
 		/*
@@ -688,6 +702,9 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	}
 	PG_FINALLY();
 	{
+		if (OidIsValid(fn_schema))
+			LeaveRoutineSchema(&schemaframe);
+
 		pop_oraparam_stack(oraparam_top_level - 1, oraparam_cur_level);
 
 		/* Restore WITH-clause globals saved before WITH function execution */

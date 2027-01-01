@@ -2747,6 +2747,7 @@ RoleSpec
 RoleSpecType
 RoleStmtType
 RollupData
+RoutineSchemaFrame
 RowCompareExpr
 RowExpr
 RowIdentityVarInfo

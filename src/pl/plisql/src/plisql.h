@@ -1330,6 +1330,13 @@ typedef struct PLiSQL_function
 	PLiSQL_func_hashkey *fn_hashkey;	/* back-link to hashtable key */
 	MemoryContext fn_cxt;
 
+	/*
+	 * The schema where names are looked up first, or InvalidOid if the
+	 * routine uses the path of its caller.  For the subprograms of a package,
+	 * see the package itself.
+	 */
+	Oid			fn_schema;
+
 	Oid			fn_rettype;
 	int			fn_rettyplen;
 	bool		fn_retbyval;
@@ -1676,6 +1683,8 @@ extern List *plisql_active_with_func_entries;
 /*
  * Functions in pl_comp.c
  */
+extern Oid	plisql_get_routine_schema(HeapTuple procTup);
+extern bool plisql_schema_applies(Oid namespaceId);
 extern PGDLLEXPORT PLiSQL_function * plisql_compile(FunctionCallInfo fcinfo,
 													bool forValidator);
 

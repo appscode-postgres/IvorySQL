@@ -22,7 +22,9 @@
 #include "access/htup_details.h"
 #include "access/xact.h"
 #include "access/xlog.h"
+#include "catalog/catalog.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_namespace.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_synonym.h"
 #include "catalog/pg_type.h"
@@ -129,6 +131,82 @@ static void plisql_add_type_referenced_objects(TypeName *typeName);
 static void plisql_add_signature_referenced_objects(HeapTuple procTup);
 void		delete_function(PLiSQL_function * func);
 
+/*
+ * Get the schema where the names in a function are looked up first, or
+ * InvalidOid if the search path of the caller is to be used.
+ *
+ * In Oracle, names in a routine with definer's rights refer to objects of the
+ * owner of the routine.  prosecdef tells these routines: in Oracle mode it is
+ * the default for PL/iSQL, and only AUTHID CURRENT_USER turns it off.
+ *
+ * If the function has a SET clause for search_path, then that is what the
+ * user wants.  The routines that come with the system can be there to work on
+ * objects of their caller, and sys is always in the path anyway.
+ */
+Oid
+plisql_get_routine_schema(HeapTuple procTup)
+{
+	Form_pg_proc procStruct = (Form_pg_proc) GETSTRUCT(procTup);
+	Datum		proconfig;
+	bool		isnull;
+
+	if (!procStruct->prosecdef ||
+		!plisql_schema_applies(procStruct->pronamespace))
+		return InvalidOid;
+
+	proconfig = SysCacheGetAttr(PROCOID, procTup, Anum_pg_proc_proconfig,
+								&isnull);
+	if (!isnull)
+	{
+		List	   *names;
+		List	   *values;
+
+		TransformGUCArray(DatumGetArrayTypeP(proconfig), &names, &values);
+		foreach_ptr(char, name, names)
+		{
+			if (pg_strcasecmp(name, "search_path") == 0)
+				return InvalidOid;
+		}
+	}
+
+	return procStruct->pronamespace;
+}
+
+/*
+ * Tell whether the routines in a schema look up names there first.
+ */
+bool
+plisql_schema_applies(Oid namespaceId)
+{
+	return !IsCatalogNamespace(namespaceId) &&
+		namespaceId != PG_SYS_NAMESPACE;
+}
+
+/*
+ * Get the name that messages show for a function.  Whether it includes the
+ * schema depends on search_path, as the user sees it, and not on the schema
+ * that the running routine looks up names in.
+ */
+static char *
+format_routine_signature(Oid funcOid)
+{
+	RoutineSchemaFrame schemaframe;
+	char	   *volatile result = NULL;
+
+	EnterRoutineSchema(&schemaframe, InvalidOid);
+	PG_TRY();
+	{
+		result = format_procedure(funcOid);
+	}
+	PG_FINALLY();
+	{
+		LeaveRoutineSchema(&schemaframe);
+	}
+	PG_END_TRY();
+
+	return result;
+}
+
 /* ----------
  * plisql_compile		Build an execution tree for a PL/iSQL function.
  *
@@ -225,6 +303,11 @@ recheck:
 	{
 		uint64		synonym_use_count = GetSynonymUseCount();
 		uint64		synonym_change_count = GetSynonymChangeCount();
+		Oid			fn_schema = plisql_get_routine_schema(procTup);
+		RoutineSchemaFrame schemaframe;
+
+		if (OidIsValid(fn_schema))
+			EnterRoutineSchema(&schemaframe, fn_schema);
 
 		PG_TRY();
 		{
@@ -249,6 +332,7 @@ recheck:
 			 */
 			function = do_compile(fcinfo, procTup, function,
 								  &hashkey, forValidator);
+			function->fn_schema = fn_schema;
 
 			/* Compile it again if a synonym changes, in case it matters */
 			function->uses_synonym =
@@ -258,11 +342,16 @@ recheck:
 
 		PG_CATCH();
 		{
+			if (OidIsValid(fn_schema))
+				LeaveRoutineSchema(&schemaframe);
 			ReleaseSysCache(procTup);
 			PG_RE_THROW();
 		}
 
 		PG_END_TRY();
+
+		if (OidIsValid(fn_schema))
+			LeaveRoutineSchema(&schemaframe);
 	}
 
 	ReleaseSysCache(procTup);
@@ -387,7 +476,7 @@ do_compile(FunctionCallInfo fcinfo,
 	plisql_curr_compile = function;
 
     /* format_procedure leaks memory, so run it in temp context */
-	proc_signature = format_procedure(fcinfo->flinfo->fn_oid);
+	proc_signature = format_routine_signature(fcinfo->flinfo->fn_oid);
 
 	/*
 	 * All the permanent output of compilation (e.g. parse tree) is kept in a

@@ -7142,6 +7142,7 @@ exec_transaction(bool is_commit, bool chain)
 	Oid			save_userid;
 	int			save_sec_context;
 	bool		restore_user;
+	uint64		search_path_id = GetSearchPathId();
 
 	GetUserIdAndSecContext(&save_userid, &save_sec_context);
 	restore_user = (save_sec_context & SECURITY_LOCAL_USERID_CHANGE) != 0;
@@ -7176,6 +7177,13 @@ exec_transaction(bool is_commit, bool chain)
 
 	if (restore_user)
 		SetUserIdAndSecContext(save_userid, save_sec_context);
+
+	/*
+	 * The end of the transaction may have undone a SET LOCAL search_path from
+	 * before the call of this procedure.  Go on looking up names in the
+	 * schema of the procedure first.
+	 */
+	ReplaceSearchPathId(search_path_id);
 }
 
 /* ----------

@@ -122,6 +122,28 @@ END [ <replaceable class="parameter">name</replaceable> ]
       owner or the calling user.  <literal>AUTHID DEFINER</literal> is the
       default.
      </para>
+     <para>
+      With <literal>AUTHID DEFINER</literal>, names without a schema in the
+      package are looked up in the schema of the package first, then among the
+      temporary tables of the session, and then in the
+      <xref linkend="guc-search-path"/> of the caller.  With
+      <literal>AUTHID CURRENT_USER</literal>, only the search path of the
+      caller is used when the package runs.  A <command>SET
+      search_path</command> that is executed in the package is followed
+      literally from then on, and lasts as usual.  The same holds for
+      <application>PL/iSQL</application> functions and procedures, unless they
+      have a <literal>SET search_path</literal> clause, which is then followed
+      literally.
+     </para>
+     <para>
+      Since the search path of the caller is still used for names that are
+      not found before, and for functions and operators whose argument types
+      match better than those of the built-in ones, a routine that runs with
+      the privileges of its owner should have a <literal>SET
+      search_path</literal> clause if its callers are not trusted.  See
+      <link linkend="sql-createfunction-security">Writing
+      <literal>SECURITY DEFINER</literal> Functions Safely</link>.
+     </para>
     </listitem>
    </varlistentry>
 
