@@ -60,7 +60,7 @@ NOTICE:  0 f 0, rowcount 0, notfound t
 NOTICE:  {10,20,30}
 NOTICE:  3 3
 NOTICE:  -6532 subscript 4 exceeds the declared VARRAY limit 3, still 3
-NOTICE:  -6502 invalid input syntax for type numeric: "emp1", still 3
+NOTICE:  -6502 ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type numeric: "emp1", still 3
 NOTICE:  {1,2}
 NOTICE:  {0,1}
 NOTICE:  {7}

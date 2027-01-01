@@ -55,6 +55,7 @@
 #include "ora_gramparse.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
+#include "parser/parse_type.h"
 #include "parser/parser.h"
 #include "parser/scansup.h"
 #include "storage/lmgr.h"
@@ -167,8 +168,25 @@ static Node *makeColumnRef(char *colname, List *indirection,
 static Node *makeTableCollection(Node *collection, Alias *alias);
 static Node *makeIsEmptyExpr(Node *collection, int location);
 static Node *makeTypeCast(Node *arg, TypeName *typename, int location);
+/* location of the length of VARCHAR2 if none is given */
+#define DEFAULT_LENGTH_LOCATION		(-2)
+
+static TypeName *withoutDefaultLength(TypeName *typename);
 static Node *makeStringConstCast(char *str, int location, TypeName *typename);
 static Node *makeIntConst(int val, int location);
+static TypeName *makeNationalType(const char *kind, Node *length, int location);
+static IndexElem *makeIndexElem(Node *expr, List *opclass, List *opclassopts,
+								SortByDir ordering, SortByNulls nulls_ordering,
+								int location);
+static Node *makeConversionWithDefault(List *name, Node *value, Node *defvalue,
+									   List *args, int location,
+									   ora_core_yyscan_t yyscanner);
+static Node *makeFormattedCast(Node *value, TypeName *typename, Node *defvalue,
+							   List *args, int location,
+							   ora_core_yyscan_t yyscanner);
+static Node *makeValidateConversion(List *name, Node *value, TypeName *typename,
+									List *args, int location, int as_location,
+									ora_core_yyscan_t yyscanner);
 static Node *makeFloatConst(char *str, int location);
 static Node *makeBoolAConst(bool state, int location);
 static Node *makeBitStringConst(char *str, int location);
@@ -609,7 +627,8 @@ static bool oracleJoinOpExists(const Node *expr);
 %type <alias>	alias_clause opt_alias_clause opt_alias_clause_for_join_using
 %type <list>	func_alias_clause
 %type <sortby>	sortby
-%type <ielem>	index_elem index_elem_options
+%type <ielem>	index_elem
+%type <list>	index_opclass index_opclass_name
 %type <selem>	stats_param
 %type <node>	table_ref
 %type <jexpr>	joined_table
@@ -642,7 +661,7 @@ static bool oracleJoinOpExists(const Node *expr);
 				OracleCharacter
 				Datetime
 				LongTypename
-%type <str>		character
+%type <str>		character national_character
 %type <str>		extract_arg
 %type <boolean> opt_varying opt_timezone opt_no_inherit
 
@@ -878,7 +897,7 @@ static bool oracleJoinOpExists(const Node *expr);
 	NOMAXVALUE NOMINVALUE NONE NOORDER NOPARALLEL
 	NOEXTEND NOFORCE NOKEEP NORMALIZE NORMALIZED NOSCALE NOSHARD
 	NOT NOTHING NOTIFY NOTNULL NOWAIT NULL_P NULLIF
-	NULLS_P NUMBER_P NUMERIC NVL NVL2
+	NULLS_P NUMBER_P NUMERIC NVARCHAR2 NVL NVL2
 
 	OBJECT_P OBJECTS_P OF OFF OFFSET OIDS OLD OMIT ON ONLINE ONLY OPERATOR OPTION OPTIONS OR
 	ORDER ORDINALITY OTHERS OUT_P OUTER_P
@@ -10641,56 +10660,29 @@ index_params:	index_elem							{ $$ = list_make1($1); }
 		;
 
 
-index_elem_options:
-	opt_collate opt_qualified_name opt_asc_desc opt_nulls_order
-		{
-			$$ = makeNode(IndexElem);
-			$$->name = NULL;
-			$$->expr = NULL;
-			$$->indexcolname = NULL;
-			$$->collation = $1;
-			$$->opclass = $2;
-			$$->opclassopts = NIL;
-			$$->ordering = $3;
-			$$->nulls_ordering = $4;
-		}
-	| opt_collate any_name reloptions opt_asc_desc opt_nulls_order
-		{
-			$$ = makeNode(IndexElem);
-			$$->name = NULL;
-			$$->expr = NULL;
-			$$->indexcolname = NULL;
-			$$->collation = $1;
-			$$->opclass = $2;
-			$$->opclassopts = $3;
-			$$->ordering = $4;
-			$$->nulls_ordering = $5;
-		}
-	;
-
 /*
- * Index attributes can be either simple column references, or arbitrary
- * expressions in parens.  For backwards-compatibility reasons, we allow
- * an expression that's just a function call to be written without parens.
+ * Index attributes can be either column references or expressions.  Oracle
+ * needs no parentheses around an expression.  That is why the name of an
+ * operator class can't be a keyword here, as it could be the next operator of
+ * the expression otherwise; it can be quoted or have the name of its schema.
+ * COLLATE is a part of a_expr, but belongs to the attribute.
  */
-index_elem: ColId index_elem_options
+index_elem: a_expr index_opclass opt_asc_desc opt_nulls_order
 				{
-					$$ = $2;
-					$$->name = $1;
-					$$->location = @1;
+					$$ = makeIndexElem($1, $2, NIL, $3, $4, @1);
 				}
-			| func_expr_windowless index_elem_options
+			| a_expr index_opclass_name reloptions opt_asc_desc opt_nulls_order
 				{
-					$$ = $2;
-					$$->expr = $1;
-					$$->location = @1;
+					$$ = makeIndexElem($1, $2, $3, $4, $5, @1);
 				}
-			| '(' a_expr ')' index_elem_options
-				{
-					$$ = $4;
-					$$->expr = $2;
-					$$->location = @1;
-				}
+		;
+
+index_opclass: index_opclass_name						{ $$ = $1; }
+			| /*EMPTY*/								{ $$ = NIL; }
+		;
+
+index_opclass_name: IDENT							{ $$ = list_make1(makeString($1)); }
+			| IDENT attrs							{ $$ = lcons(makeString($1), $2); }
 		;
 
 opt_include:		INCLUDE '(' index_including_params ')'			{ $$ = $3; }
@@ -19310,15 +19302,26 @@ CharacterWithLength:  character '(' Iconst ')'
 					}
 					else
 					{
-						$$ = SystemTypeName($1);
+						$$ = SystemTypeName(strcmp($1, "bpchar") == 0 ? "bpchar" : "varchar");
 						$$->typmods = list_make1(makeIntConst($3, @3));
 						$$->location = @1;
 					}
 				}
 		;
 
-CharacterWithoutLength:	 character
+CharacterWithoutLength:	 national_character
 				{
+					/* the default length is that of CHAR and VARCHAR2 */
+					$$ = makeNationalType($1,
+										  makeIntConst(strcmp($1, "bpchar") == 0 ? 1 : 4000, -1),
+										  @1);
+				}
+			| character
+				{
+					/* see withoutDefaultLength */
+					int			default_location = strcmp($1, "varchar2") == 0 ?
+						DEFAULT_LENGTH_LOCATION : -1;
+
 					if (ORA_PARSER == compatible_db)
 					{
 						if (!strcmp($1, "bpchar"))
@@ -19341,13 +19344,13 @@ CharacterWithoutLength:	 character
 						if ((strcmp($1, "oracharchar") == 0) || (strcmp($1, "oracharbyte") == 0))
 							$$->typmods = list_make1(makeIntConst(1, -1));
 						else
-							$$->typmods = list_make1(makeIntConst(4000, -1));
+							$$->typmods = list_make1(makeIntConst(4000, default_location));
 
 						$$->location = @1;
 					}
 					else
 					{
-						$$ = SystemTypeName($1);
+						$$ = SystemTypeName(strcmp($1, "bpchar") == 0 ? "bpchar" : "varchar");
 						/* char defaults to char(1), varchar to no limit */
 						if (strcmp($1, "bpchar") == 0)
 							$$->typmods = list_make1(makeIntConst(1, -1));
@@ -19363,13 +19366,21 @@ character:	CHARACTER opt_varying
 			| VARCHAR
 										{ $$ = "varchar"; }
 			| VARCHAR2
-										{ $$ = "varchar"; }
-			| NATIONAL CHARACTER opt_varying
+										{ $$ = "varchar2"; }
+		;
+
+/*
+ * The national character set is the one of the database, so these types only
+ * differ from VARCHAR2 and CHAR in that their length is in characters always.
+ */
+national_character:	NATIONAL CHARACTER opt_varying
 										{ $$ = $3 ? "varchar": "bpchar"; }
 			| NATIONAL CHAR_P opt_varying
 										{ $$ = $3 ? "varchar": "bpchar"; }
 			| NCHAR opt_varying
 										{ $$ = $2 ? "varchar": "bpchar"; }
+			| NVARCHAR2
+										{ $$ = "varchar"; }
 		;
 
 opt_varying:
@@ -19377,7 +19388,11 @@ opt_varying:
 			| /*EMPTY*/								{ $$ = false; }
 		;
 
-OracleCharacter: character '(' Iconst CHAR_P ')'
+OracleCharacter: national_character '(' Iconst ')'
+					{
+						$$ = makeNationalType($1, makeIntConst($3, @3), @1);
+					}
+				| character '(' Iconst CHAR_P ')'
 					{
 						if (strcmp($1, "bpchar"))
 							$1 = "oravarcharchar";
@@ -20236,7 +20251,7 @@ JsonType:
  */
 a_expr:		c_expr									{ $$ = $1; }
 			| a_expr TYPECAST Typename
-					{ $$ = makeTypeCast($1, $3, @2); }
+					{ $$ = makeTypeCast($1, withoutDefaultLength($3), @2); }
 			| a_expr COLLATE any_name
 				{
 					CollateClause *n = makeNode(CollateClause);
@@ -20830,7 +20845,7 @@ a_expr:		c_expr									{ $$ = $1; }
 b_expr:		c_expr
 				{ $$ = $1; }
 			| b_expr TYPECAST Typename
-				{ $$ = makeTypeCast($1, $3, @2); }
+				{ $$ = makeTypeCast($1, withoutDefaultLength($3), @2); }
 			| '+' b_expr					%prec UMINUS
 				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "+", NULL, $2, @1); }
 			| PRIOR_LA b_expr				%prec UMINUS
@@ -21080,7 +21095,33 @@ c_expr:		columnref								{ $$ = $1; }
 			  }
 		;
 
-func_application: func_name '(' ')'
+func_application: func_name '(' a_expr DEFAULT a_expr ON CONVERSION_P ERROR_P ')'
+				{
+					$$ = makeConversionWithDefault($1, $3, $5, NIL, @1, yyscanner);
+				}
+			| func_name '(' a_expr DEFAULT a_expr ON CONVERSION_P ERROR_P ',' func_arg_list ')'
+				{
+					$$ = makeConversionWithDefault($1, $3, $5, $10, @1, yyscanner);
+				}
+			| func_name '(' a_expr AS Typename ')'
+				{
+					$$ = makeValidateConversion($1, $3, $5, NIL, @1, @4, yyscanner);
+				}
+			| func_name '(' a_expr AS Typename ',' func_arg_list ')'
+				{
+					$$ = makeValidateConversion($1, $3, $5, $7, @1, @4, yyscanner);
+				}
+			| func_name '(' a_expr USING ColId ')'
+				{
+					/* TRANSLATE(x USING CHAR_CS) has another character set in Oracle */
+					if (strcmp(strVal(llast($1)), "translate") != 0 ||
+						(strcmp($5, "char_cs") != 0 && strcmp($5, "nchar_cs") != 0))
+						parser_yyerror("syntax error");
+					$$ = (Node *) makeFuncCall(OracleSystemFuncName("to_nchar"),
+											   list_make1($3),
+											   COERCE_EXPLICIT_CALL, @1);
+				}
+			| func_name '(' ')'
 				{
 					$$ = (Node *) makeFuncCall($1, NIL,
 											   COERCE_EXPLICIT_CALL,
@@ -21430,6 +21471,18 @@ func_expr_common_subexpr:
 				}
 			| CAST '(' a_expr AS Typename ')'
 				{ $$ = makeTypeCast($3, $5, @1); }
+			| CAST '(' a_expr AS Typename ',' func_arg_list ')'
+				{
+					$$ = makeFormattedCast($3, $5, NULL, $7, @1, yyscanner);
+				}
+			| CAST '(' a_expr AS Typename DEFAULT a_expr ON CONVERSION_P ERROR_P ')'
+				{
+					$$ = makeFormattedCast($3, $5, $7, NIL, @1, yyscanner);
+				}
+			| CAST '(' a_expr AS Typename DEFAULT a_expr ON CONVERSION_P ERROR_P ',' func_arg_list ')'
+				{
+					$$ = makeFormattedCast($3, $5, $7, $12, @1, yyscanner);
+				}
 			| CAST '(' MULTISET select_with_parens AS Typename ')'
 				{
 					/*
@@ -24366,6 +24419,7 @@ col_name_keyword:
 			| NULLIF
 			| NUMBER_P
 			| NUMERIC
+			| NVARCHAR2
 			| NVL
 			| NVL2
 			| OUT_P
@@ -24860,6 +24914,7 @@ bare_label_keyword:
 			| NULLS_P
 			| NUMBER_P
 			| NUMERIC
+			| NVARCHAR2
 			| NVL
 			| NVL2
 			| OBJECT_P
@@ -25323,12 +25378,248 @@ makeTypeCast(Node *arg, TypeName *typename, int location)
 	return (Node *) n;
 }
 
+/*
+ * The operator :: is not in Oracle, and ruleutils.c writes constants of the
+ * type VARCHAR2 without a length with it.  So that they are the same when they
+ * are read again, "::varchar2" has no length either.  CAST has the default,
+ * and so has "::varchar", which applications for PostgreSQL use.
+ */
+static TypeName *
+withoutDefaultLength(TypeName *typename)
+{
+	if (list_length(typename->names) == 2 && list_length(typename->typmods) == 1 &&
+		IsA(linitial(typename->typmods), A_Const) &&
+		((A_Const *) linitial(typename->typmods))->location == DEFAULT_LENGTH_LOCATION)
+		typename->typmods = NIL;
+	return typename;
+}
+
 static Node *
 makeStringConstCast(char *str, int location, TypeName *typename)
 {
 	Node	   *s = makeStringConst(str, location);
 
 	return makeTypeCast(s, typename, -1);
+}
+
+/* An element of an index, which is a column if the expression is only that */
+static IndexElem *
+makeIndexElem(Node *expr, List *opclass, List *opclassopts,
+			  SortByDir ordering, SortByNulls nulls_ordering, int location)
+{
+	IndexElem  *result = makeNode(IndexElem);
+
+	if (IsA(expr, CollateClause))
+	{
+		result->collation = ((CollateClause *) expr)->collname;
+		expr = ((CollateClause *) expr)->arg;
+	}
+	/* a name here is a column and not a call without parentheses */
+	if (IsA(expr, ColumnRefOrFuncCall) &&
+		list_length(((ColumnRefOrFuncCall *) expr)->cref->fields) == 1)
+		expr = (Node *) ((ColumnRefOrFuncCall *) expr)->cref;
+
+	if (IsA(expr, ColumnRef) &&
+		list_length(((ColumnRef *) expr)->fields) == 1 &&
+		IsA(linitial(((ColumnRef *) expr)->fields), String))
+		result->name = strVal(linitial(((ColumnRef *) expr)->fields));
+	else
+		result->expr = expr;
+	result->opclass = opclass;
+	result->opclassopts = opclassopts;
+	result->ordering = ordering;
+	result->nulls_ordering = nulls_ordering;
+	result->location = location;
+	return result;
+}
+
+/* NVARCHAR2(n) and NCHAR(n), where kind is "varchar" or "bpchar" */
+static TypeName *
+makeNationalType(const char *kind, Node *length, int location)
+{
+	TypeName   *result;
+
+	if (compatible_db == ORA_PARSER)
+		result = OracleSystemTypeName(strcmp(kind, "bpchar") == 0 ?
+									  "oracharchar" : "oravarcharchar");
+	else
+		result = SystemTypeName(pstrdup(kind));
+	result->typmods = list_make1(length);
+	result->location = location;
+	return result;
+}
+
+/*
+ * The function that converts a string to a type, or NULL.  Its result can need
+ * a cast to the type.
+ */
+static char *
+conversion_function_name(TypeName *typename)
+{
+	static const struct
+	{
+		const char *type;
+		char	   *function;
+	}			conversions[] = {
+		{"number", "to_number"},
+		{"numeric", "to_number"},
+		{"binary_float", "to_binary_float"},
+		{"binary_double", "to_binary_double"},
+		{"oradate", "to_date"},
+		{"oratimestamp", "to_timestamp"},
+		{"oratimestamptz", "to_timestamp_tz"},
+		{"oratimestampltz", "to_timestamp_tz"},
+		{"dsinterval", "to_dsinterval"},
+		{"yminterval", "to_yminterval"}
+	};
+
+	if (typename->names != NIL && typename->arrayBounds == NIL &&
+		!typename->setof && !typename->pct_type)
+	{
+		const char *name = strVal(llast(typename->names));
+
+		for (int i = 0; i < lengthof(conversions); i++)
+		{
+			if (strcmp(name, conversions[i].type) == 0)
+				return conversions[i].function;
+		}
+	}
+	return NULL;
+}
+
+/* Is this VARCHAR2, CHAR or another type for strings? */
+static bool
+is_character_type(TypeName *typename)
+{
+	const char *name = typename->names ? strVal(llast(typename->names)) : "";
+
+	return typename->arrayBounds == NIL &&
+		(strncmp(name, "oravarchar", 10) == 0 ||
+		 strncmp(name, "orachar", 7) == 0);
+}
+
+/*
+ * The argument of a conversion, which is a string or is converted to one.  A
+ * constant gets its type from the function.
+ */
+static Node *
+make_conversion_text(Node *arg)
+{
+	if (IsA(arg, A_Const) &&
+		(((A_Const *) arg)->isnull || IsA(&((A_Const *) arg)->val, String)))
+		return arg;
+	return (Node *) makeFuncCall(OracleSystemFuncName("to_char"), list_make1(arg),
+								 COERCE_EXPLICIT_CALL, exprLocation(arg));
+}
+
+/*
+ * TO_NUMBER(value DEFAULT x ON CONVERSION ERROR, format, nlsparam)
+ */
+static Node *
+makeConversionWithDefault(List *name, Node *value, Node *defvalue, List *args,
+						  int location, ora_core_yyscan_t yyscanner)
+{
+	static const char *const functions[] = {
+		"to_number", "to_binary_float", "to_binary_double", "to_date",
+		"to_timestamp", "to_timestamp_tz", "to_dsinterval", "to_yminterval"
+	};
+	const char *funcname = strVal(llast(name));
+
+	if (list_length(name) == 1 ||
+		(list_length(name) == 2 && strcmp(strVal(linitial(name)), "sys") == 0))
+	{
+		for (int i = 0; i < lengthof(functions); i++)
+		{
+			if (strcmp(funcname, functions[i]) == 0)
+				return (Node *) makeFuncCall(OracleSystemFuncName(psprintf("ora_%s_or_default", funcname)),
+											 lcons(make_conversion_text(value),
+												   lcons(make_conversion_text(defvalue), args)),
+											 COERCE_EXPLICIT_CALL, location);
+		}
+	}
+	ereport(ERROR,
+			(errcode(ERRCODE_SYNTAX_ERROR),
+			 errmsg("DEFAULT ... ON CONVERSION ERROR is not supported for function %s",
+					NameListToString(name)),
+			 parser_errposition(location)));
+	return NULL;				/* keep compiler quiet */
+}
+
+/*
+ * CAST(value AS type DEFAULT x ON CONVERSION ERROR, format, nlsparam)
+ *
+ * defvalue is NULL if there is no DEFAULT.
+ */
+static Node *
+makeFormattedCast(Node *value, TypeName *typename, Node *defvalue, List *args,
+				  int location, ora_core_yyscan_t yyscanner)
+{
+	char	   *funcname = conversion_function_name(typename);
+	Node	   *result;
+
+	if (funcname != NULL && defvalue != NULL)
+	{
+		if (typename->typmods != NIL && strcmp(funcname, "to_number") == 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("DEFAULT ... ON CONVERSION ERROR is not supported for a NUMBER with a precision"),
+					 parser_errposition(location)));
+		result = makeConversionWithDefault(list_make1(makeString(funcname)),
+										   value, defvalue, args, location,
+										   yyscanner);
+	}
+	else if (funcname != NULL)
+		result = (Node *) makeFuncCall(OracleSystemFuncName(funcname),
+									   lcons(value, args),
+									   COERCE_EXPLICIT_CALL, location);
+	else if (is_character_type(typename))
+	{
+		/* A conversion to a string cannot fail. */
+		if (args != NIL)
+			result = (Node *) makeFuncCall(OracleSystemFuncName("to_char"),
+										   lcons(value, args),
+										   COERCE_EXPLICIT_CALL, location);
+		else
+			result = value;
+	}
+	else
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("CAST to type %s does not support a format or DEFAULT ... ON CONVERSION ERROR",
+						TypeNameToString(typename)),
+				 parser_errposition(location)));
+
+	return makeTypeCast(result, typename, location);
+}
+
+/*
+ * VALIDATE_CONVERSION(value AS type, format, nlsparam)
+ */
+static Node *
+makeValidateConversion(List *name, Node *value, TypeName *typename, List *args,
+					   int location, int as_location,
+					   ora_core_yyscan_t yyscanner)
+{
+	char	   *funcname;
+
+	if (strcmp(strVal(llast(name)), "validate_conversion") != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("syntax error at or near \"%s\"", "AS"),
+				 parser_errposition(as_location)));
+
+	funcname = conversion_function_name(typename);
+	if (funcname == NULL ||
+		(typename->typmods != NIL && strcmp(funcname, "to_number") == 0))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("VALIDATE_CONVERSION is not supported for this type"),
+				 parser_errposition(typename->location)));
+
+	return (Node *) makeFuncCall(OracleSystemFuncName("ora_validate_conversion"),
+								 lcons(makeStringConst(funcname, -1),
+									   lcons(make_conversion_text(value), args)),
+								 COERCE_EXPLICIT_CALL, location);
 }
 
 static Node *

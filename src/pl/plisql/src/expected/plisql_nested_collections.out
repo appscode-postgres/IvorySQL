@@ -140,7 +140,7 @@ NOTICE:  77
 NOTICE:  f 2 1
 NOTICE:  2 f
 NOTICE:  subscript 7 is beyond the count of collection "v.c" {3,5}
-NOTICE:  invalid input syntax for type integer: "x" {3,5}
+NOTICE:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "x" {3,5}
 NOTICE:  null
 NOTICE:  null
 NOTICE:  null

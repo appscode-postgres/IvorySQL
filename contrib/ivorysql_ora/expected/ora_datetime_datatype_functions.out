@@ -9,7 +9,7 @@ SELECT to_date('12-18-2011') FROM DUAL;
 (1 row)
 
 SELECT to_date('2011-12-18') FROM DUAL;	--ERROR
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 SELECT to_date('2011 12  18', 'YYYY MM   DD') FROM DUAL;
        to_date       
 ---------------------
@@ -45,7 +45,7 @@ SELECT to_timestamp('10-9-2016 14:10:10.123000') FROM DUAL;
 (1 row)
 
 SELECT to_timestamp('2016-10-9 14:10:10.123000') FROM DUAL;
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 SELECT to_timestamp('10-9-2016 14:10:10.123000', 'DD-MM-YYYY HH24:MI:SS.FF9') FROM DUAL;
          to_timestamp          
 -------------------------------
@@ -82,7 +82,7 @@ SELECT to_timestamp_tz('10-9-2016 14:10:10.123000') FROM DUAL;
 (1 row)
 
 SELECT to_timestamp_tz('2016-10-9 14:10:10.123000') FROM DUAL;
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 SELECT to_timestamp_tz('10-9-2016 14:10:10.123000', 'DD-MM-YYYY HH24:MI:SS.FF9') FROM DUAL;
            to_timestamp_tz            
 --------------------------------------
@@ -306,7 +306,7 @@ insert into datetest values (to_char(INTERVAL '123 13:12:34' DAY(3) TO SECOND),1
 insert into datetest values (to_char(INTERVAL '123 13:12:34' DAY(3) TO SECOND(4),'DD-MM-YYYY HH24:MI:SS'),17);
 insert into datetest values (to_char(timestamp '2017-03-12 13:12:23','Month MONTH Mon MoN MI Mi mi'),18);
 insert into datetest values (to_char(timestamp '2017-03-12 13:12:23','YYYY-text'),19);
-ERROR:  date format not recognized
+ERROR:  ORA-01821: date format not recognized
 select * from datetest;
                   aa                  | bb 
 --------------------------------------+----
@@ -1551,10 +1551,10 @@ select last_day('30AUG22') from dual;
 (1 row)
 
 select last_day('2022-08-23') from dual; --err
-ERROR:  invalid value "22-08-23" for "MON"
+ERROR:  ORA-01843: not a valid month
 LINE 1: select last_day('2022-08-23') from dual;
                         ^
-DETAIL:  The given value did not match any of the allowed values for this field.
+DETAIL:  The value "22-08-23" is invalid for "MON".
 select to_date('-2022-09-21','syyyy-mm-dd') from dual;
       to_date       
 --------------------
@@ -1580,11 +1580,11 @@ insert into ts_tb values('122-08-19 11.11.11');     --err
 insert into ts_tb values('23-08-19 11.11.11');     --succ
 insert into ts_tb values('7-08-19 11.11.11');     --succ
 insert into ts_tb values('-08-19 11.11.11');	--err
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: insert into ts_tb values('-08-19 11.11.11');
                                  ^
 insert into ts_tb values('22022-08-19 11.11.11');  --err
-ERROR:  The year value must be between -4713 and +9999, and can not be 0
+ERROR:  ORA-01841: (full) year must be between -4713 and +9999, and not be 0
 LINE 1: insert into ts_tb values('22022-08-19 11.11.11');
                                  ^
 select * from ts_tb;
@@ -1623,11 +1623,11 @@ insert into ts_tb values('122-08-19 11.11.11');    --succ
 insert into ts_tb values('23-08-19 11.11.11');     --succ
 insert into ts_tb values('4-08-19 11.11.11');     --succ
 insert into ts_tb values('-08-19 11.11.11');	--err
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: insert into ts_tb values('-08-19 11.11.11');
                                  ^
 insert into ts_tb values('22022-08-19 11.11.11');  --err
-ERROR:  The year value must be between -4713 and +9999, and can not be 0
+ERROR:  ORA-01841: (full) year must be between -4713 and +9999, and not be 0
 LINE 1: insert into ts_tb values('22022-08-19 11.11.11');
                                  ^
 select * from ts_tb;
@@ -1673,44 +1673,44 @@ drop table inytom_tb;
 alter session set NLS_DATE_FORMAT='D YYYY-MM-DD HH24.MI.SS';
 create table date_tb(date_clo date);
 insert into date_tb values('2022-08-22 11.11.11'); --err
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: insert into date_tb values('2022-08-22 11.11.11');
                                    ^
 alter session set NLS_DATE_FORMAT='DDD YYYY-MM-DD HH24.MI.SS';
 insert into date_tb values('2022-08-23 11.11.11'); --err
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01848: day of year must be between 1 and 365 (366 for leap year)
 LINE 1: insert into date_tb values('2022-08-23 11.11.11');
                                    ^
 alter session set NLS_DATE_FORMAT='J YYYY-MM-DD HH24.MI.SS'; 
 insert into date_tb values('2459814 2022-08-22 11.11.11'); --succ
 alter session set NLS_DATE_FORMAT='FX YYYY-MM-DD HH24.MI.SS';
 insert into date_tb values('2022-08-23 11.11.11');	--err
-ERROR:  unmatched format separator " "
+ERROR:  ORA-01861: literal does not match format string
 LINE 1: insert into date_tb values('2022-08-23 11.11.11');
                                    ^
 insert into date_tb values('  2022-08-23 11.11.11'); --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into date_tb values('  2022-08-23 11.11.11');
                                    ^
 insert into date_tb values(' 2022-08-23 11.11.11'); --succ
 insert into date_tb values(' 2022/08-23 11.11.11'); --err
-ERROR:  unmatched format separator "-"
+ERROR:  ORA-01861: literal does not match format string
 LINE 1: insert into date_tb values(' 2022/08-23 11.11.11');
                                    ^
 insert into date_tb values(' 2022 -08-23 11.11.11'); --err
-ERROR:  unmatched format separator "-"
+ERROR:  ORA-01861: literal does not match format string
 LINE 1: insert into date_tb values(' 2022 -08-23 11.11.11');
                                    ^
 insert into date_tb values(' 2022- 08-23 11.11.11'); --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into date_tb values(' 2022- 08-23 11.11.11');
                                    ^
 insert into date_tb values(' 2022-08 -23 11.11.11'); --err
-ERROR:  unmatched format separator "-"
+ERROR:  ORA-01861: literal does not match format string
 LINE 1: insert into date_tb values(' 2022-08 -23 11.11.11');
                                    ^
 insert into date_tb values(' 2022-08-23  11.11.11'); --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into date_tb values(' 2022-08-23  11.11.11');
                                    ^
 select * from date_tb;
@@ -1726,38 +1726,38 @@ alter session set NLS_TIMESTAMP_FORMAT='YYYY-MM-DD HH24.MI.SS.FF';
 create table ts_tb(a timestamp);
 insert into ts_tb values('2022-0823-19 11.11.11');          --succ			 expect:2022-08-23 19.11.11.110000
 insert into ts_tb values('2022-082323-19 11.11.11');        --err
-ERROR:  datetime format picture ends before converting entire input string
+ERROR:  ORA-01830: date format picture ends before converting entire input string
 LINE 1: insert into ts_tb values('2022-082323-19 11.11.11');
                                  ^
 insert into ts_tb values('2022-08-011 11.11.11');          --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into ts_tb values('2022-08-011 11.11.11');
                                  ^
 insert into ts_tb values('2022-08-232 11.11.11');        --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into ts_tb values('2022-08-232 11.11.11');
                                  ^
 insert into ts_tb values('22022-08-19 11.11.11');          --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into ts_tb values('22022-08-19 11.11.11');
                                  ^
 insert into ts_tb values('2022-08-19 004.37.05');          --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into ts_tb values('2022-08-19 004.37.05');
                                  ^
 insert into ts_tb values('2022-08-19 11.037.05');          --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into ts_tb values('2022-08-19 11.037.05');
                                  ^
 insert into ts_tb values('2022-08-19 11.+37.05');          --succ            expect:2022-08-19 11.37.05.000000
 insert into ts_tb values('2022-08-19 11.05.037');          --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into ts_tb values('2022-08-19 11.05.037');
                                  ^
 insert into ts_tb values('2022-08-19 11.05.+37');          --succ             expect:2022-08-19 11.05.37.000000
 alter session set NLS_TIMESTAMP_FORMAT='YYY-MM-DD HH24.MI.SS.FF';
 insert into ts_tb values('2022-08-19 11.11.11');          --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into ts_tb values('2022-08-19 11.11.11');
                                  ^
 select * from ts_tb;
@@ -1774,34 +1774,34 @@ alter session set NLS_TIMESTAMP_TZ_FORMAT='YYYY-MM-DD HH24.MI.SS.FF TZH:TZM';
 create table tswtz_tb(a timestamp with time zone);
 insert into tswtz_tb values('2022-082323-19 11.11.11');        --succ     expect:2022-08-23 23.19.11.110000 +11:00
 insert into tswtz_tb values('2022-08-011 11.11.11');          --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into tswtz_tb values('2022-08-011 11.11.11');
                                     ^
 insert into tswtz_tb values('2022-08-232 11.11.11');        --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into tswtz_tb values('2022-08-232 11.11.11');
                                     ^
 insert into tswtz_tb values('22022-08-19 11.11.11');          --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into tswtz_tb values('22022-08-19 11.11.11');
                                     ^
 insert into tswtz_tb values('2022-08-19 004.37.05');          --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into tswtz_tb values('2022-08-19 004.37.05');
                                     ^
 insert into tswtz_tb values('2022-08-19 11.037.05');          --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into tswtz_tb values('2022-08-19 11.037.05');
                                     ^
 insert into tswtz_tb values('2022-08-19 11.+37.05');          --succ        expect:2022-08-19 11.37.05.000000 +08:00
 insert into tswtz_tb values('2022-08-19 11.05.037');          --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into tswtz_tb values('2022-08-19 11.05.037');
                                     ^
 insert into tswtz_tb values('2022-08-19 11.05.+37');          --succ         expect:2022-08-19 11.05.37.000000 +08:00
 alter session set NLS_TIMESTAMP_TZ_FORMAT='YYY-MM-DD HH24.MI.SS.FF';
 insert into tswtz_tb values('2022-08-19 11.11.11');          --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into tswtz_tb values('2022-08-19 11.11.11');
                                     ^
 alter session set NLS_TIMESTAMP_TZ_FORMAT='YYYY-MM-DD HH24.MI.SS.FF';
@@ -1819,7 +1819,7 @@ alter session set NLS_DATE_FORMAT='YYYY-MM-DD HH24.MI.SS';
 create table t_tb(a date);
 insert into t_tb values('2022-08-19 11.+37.05');          --succ	expect:2022-08-19 11.37.05
 insert into t_tb values('2022-08-19 11.05.037');          --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: insert into t_tb values('2022-08-19 11.05.037');
                                 ^
 select * from t_tb;
@@ -1833,22 +1833,22 @@ alter session set NLS_TIMESTAMP_FORMAT='YYYY-MM-DD HH.MI.SS.FF AM';
 create table ts_tb(a timestamp);
 insert into ts_tb values ('2022-09-+08 11.11.11');
 insert into ts_tb values ('2022-09--08 11.11.11'); --err
-ERROR:  date/time field value out of range: "2022-09--08 11.11.11"
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 LINE 1: insert into ts_tb values ('2022-09--08 11.11.11');
                                   ^
 insert into ts_tb values ('2022-08-19 ++11.11.11');
 insert into ts_tb values ('2022-08-19 11.+11.11');
 insert into ts_tb values ('2022-08-19 11.11.1 1'); --err
-ERROR:  invalid value "1" for "AM"
+ERROR:  ORA-01855: AM/A.M. or PM/P.M. required
 LINE 1: insert into ts_tb values ('2022-08-19 11.11.1 1');
                                   ^
-DETAIL:  The given value did not match any of the allowed values for this field.
+DETAIL:  The value "1" is invalid for "AM".
 insert into ts_tb values ('2022-08-19 11.11.+11');
 insert into ts_tb values ('2022-08-19 11.11.1-1'); --err
-ERROR:  invalid value "1" for "AM"
+ERROR:  ORA-01855: AM/A.M. or PM/P.M. required
 LINE 1: insert into ts_tb values ('2022-08-19 11.11.1-1');
                                   ^
-DETAIL:  The given value did not match any of the allowed values for this field.
+DETAIL:  The value "1" is invalid for "AM".
 insert into ts_tb values ('2022-08-19 03.37.05.+471801 PM');
 select * from ts_tb;
                a               
@@ -1893,7 +1893,7 @@ LINE 1: insert into timestpwtz_tb values ('2022-08-19 03.37.05.47801...
                                           ^
 DETAIL:  Value must be in the range -2147483648 to 2147483647.
 insert into timestpwtz_tb values ('2022-08-19 03.37.05.47801300');
-ERROR:  date format picture ends before converting entire input string.
+ERROR:  ORA-01830: date format picture ends before converting entire input string
 LINE 1: insert into timestpwtz_tb values ('2022-08-19 03.37.05.47801...
                                           ^
 insert into timestpwtz_tb values ('2022-08-19 03.37.05.478041');
@@ -2004,7 +2004,7 @@ drop table ds_tb;
 alter session set NLS_TIMESTAMP_FORMAT='RRRR-MM-DD HH24.MI.SS.FF';
 create table timestp_tb(timestp_clo timestamp);
 INSERT INTO timestp_tb VALUES('22022-08-19 11.11.11');   --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: INSERT INTO timestp_tb VALUES('22022-08-19 11.11.11');
                                       ^
 INSERT INTO timestp_tb VALUES('2022-08-19 11.11.11');   --succ
@@ -2028,7 +2028,7 @@ drop table timestp_tb;
 alter session set NLS_TIMESTAMP_TZ_FORMAT='RRRR-MM-DD HH24.MI.SS.FF TZH:TZM';
 create table timestpwtz_tb(timestp_clo timestamp with time zone);
 INSERT INTO timestpwtz_tb VALUES('22022-08-19 11.11.11');   --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: INSERT INTO timestpwtz_tb VALUES('22022-08-19 11.11.11');
                                          ^
 INSERT INTO timestpwtz_tb VALUES('2022-08-19 11.11.11');   --succ
@@ -2052,7 +2052,7 @@ drop table timestpwtz_tb;
 alter session set NLS_TIMESTAMP_FORMAT='RRRR-MM-DD HH24.MI.SS.FF';
 create table timestpwltz_tb(timestp_clo timestamp with local time zone);
 INSERT INTO timestpwltz_tb VALUES('22022-08-19 11.11.11');  --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: INSERT INTO timestpwltz_tb VALUES('22022-08-19 11.11.11');
                                           ^
 INSERT INTO timestpwltz_tb VALUES('2022-08-19 11.11.11');   --succ
@@ -2076,7 +2076,7 @@ drop table timestpwltz_tb;
 alter session set NLS_DATE_FORMAT='RRRR-MM-DD HH24.MI.SS';
 create table ds_tb(timestp_clo date);
 INSERT INTO ds_tb VALUES('22022-08-19 11.11.11');   --err
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: INSERT INTO ds_tb VALUES('22022-08-19 11.11.11');
                                  ^
 INSERT INTO ds_tb VALUES('2022-08-19 11.11.11');   --succ
@@ -2106,29 +2106,29 @@ SET ivorysql.compatible_mode = pg;
 SET NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM';
 INSERT INTO pg_parser_nls_timestamptz VALUES ('2019-08-22 11:11:11');
 INSERT INTO pg_parser_nls_timestamptz VALUES ('08-19-22 11:11:11');
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: INSERT INTO pg_parser_nls_timestamptz VALUES ('08-19-22 11:1...
                                                       ^
 \echo :SQLSTATE
 22008
 INSERT INTO pg_parser_nls_timestamptz VALUES ('08-19-2022 11:11:11');
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: INSERT INTO pg_parser_nls_timestamptz VALUES ('08-19-2022 11...
                                                       ^
 \echo :SQLSTATE
 22008
 INSERT INTO pg_parser_nls_timestamptz VALUES ('2019-02-29 11:11:11');
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01839: date not valid for month specified
 LINE 1: INSERT INTO pg_parser_nls_timestamptz VALUES ('2019-02-29 11...
                                                       ^
 SET NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF7 TZH:TZM';
 INSERT INTO pg_parser_nls_timestamptz VALUES ('2019-08-22 11:11:11');
 INSERT INTO pg_parser_nls_timestamptz VALUES ('08-19-22 11:11:11');
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: INSERT INTO pg_parser_nls_timestamptz VALUES ('08-19-22 11:1...
                                                       ^
 INSERT INTO pg_parser_nls_timestamptz VALUES ('08-19-2022 11:11:11');
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: INSERT INTO pg_parser_nls_timestamptz VALUES ('08-19-2022 11...
                                                       ^
 \pset format unaligned

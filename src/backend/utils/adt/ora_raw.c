@@ -22,7 +22,6 @@
 
 #include "fmgr.h"
 #include "utils/builtins.h"
-#include "utils/ora_errnum.h"
 #include "utils/ora_raw.h"
 #include "varatt.h"
 
@@ -50,13 +49,13 @@ check_hex_digits(const char *str, size_t len)
 	{
 		if (hex_digit(str[i]) < 0)
 			ereport(ERROR,
-					(ora_errcode(1465),
+					(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
 					 errmsg("ORA-01465: invalid hex number"),
 					 errdetail("A string that is converted to RAW or BLOB can only contain hexadecimal digits.")));
 	}
 	if (len % 2 != 0)
 		ereport(ERROR,
-				(ora_errcode(1465),
+				(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
 				 errmsg("ORA-01465: invalid hex number"),
 				 errdetail("The number of hexadecimal digits is odd.")));
 }

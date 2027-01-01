@@ -1147,16 +1147,16 @@ SELECT '' AS to_char_22, to_char(val, 'FM9999999999999999.999999999999999')	FROM
 SELECT '' AS to_char_23, to_char(val, '9.999EEEE') FROM num_data;
  to_char_23 |  to_char   
 ------------+------------
-            |  0.000e+00
-            |  0.000e+00
-            | -3.434e+07
-            |  4.310e+00
-            |  7.799e+06
-            |  1.640e+04
-            |  9.390e+04
-            | -8.303e+07
-            |  7.488e+04
-            | -2.493e+07
+            |  0.000E+00
+            |  0.000E+00
+            | -3.434E+07
+            |  4.310E+00
+            |  7.799E+06
+            |  1.640E+04
+            |  9.390E+04
+            | -8.303E+07
+            |  7.488E+04
+            | -2.493E+07
 (10 rows)
 
 SELECT '' AS to_char_24, to_char('100'::number, 'FM999.9');
@@ -1186,7 +1186,7 @@ SELECT '' AS to_number_1,  to_number('-34,338,492', '99G999G999');
 (1 row)
 
 SELECT '' AS to_number_2,  to_number('-34,338,492.654,878', '99G999G999D999G999');
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT '' AS to_number_3,  to_number('<564646.654564>', '999999.999999PR');
  to_number_3 |   to_number    
 -------------+----------------
@@ -1212,7 +1212,7 @@ SELECT '' AS to_number_5,  to_number('5.01-', 'FM9.999999MI');
 (1 row)
 
 SELECT '' AS to_number_7,  to_number('5 4 4 4 4 8 . 7 8', '9 9 9 9 9 9 . 9 9');
-ERROR:  invalid number format model
+ERROR:  ORA-01481: invalid number format model
 SELECT '' AS to_number_8,  to_number('.01', 'FM9.99');
  to_number_8 | to_number 
 -------------+-----------
@@ -1232,7 +1232,7 @@ SELECT '' AS to_number_10, to_number('0', '99.99');
 (1 row)
 
 SELECT '' AS to_number_11, to_number('.-01', 'S99.99');
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT '' AS to_number_12, to_number('.01-', '99.99S');
  to_number_12 | to_number 
 --------------+-----------
@@ -1240,7 +1240,7 @@ SELECT '' AS to_number_12, to_number('.01-', '99.99S');
 (1 row)
 
 SELECT '' AS to_number_13, to_number(' . 0 1-', ' 9 9 . 9 9 S');
-ERROR:  invalid number format model
+ERROR:  ORA-01481: invalid number format model
 SELECT '' AS to_number_14, to_number('12.34');
  to_number_14 | to_number 
 --------------+-----------
@@ -1260,7 +1260,7 @@ SELECT '' AS to_number_16, to_number('12.34','9G999D99');
 (1 row)
 
 SELECT '' AS to_number_17, to_number('1122.34','9G999D99');
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 -- Without a format model, trailing spaces are accepted in the integer part.
 SELECT '' AS to_number_18, to_number('123 ');
  to_number_18 | to_number 
@@ -1270,7 +1270,7 @@ SELECT '' AS to_number_18, to_number('123 ');
 
 -- Whitespace between digits remains invalid.
 SELECT '' AS to_number_19, to_number('123 4');
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 --
 -- Input syntax
 --
@@ -1869,41 +1869,41 @@ SELECT to_number('1e-10000000000000000000') AS w;
 
 /* malformed input still raises an error */
 SELECT to_number('1e') AS k;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('1e+') AS l;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('e3') AS m;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('1.2e3.4') AS n;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('--1') AS o;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('1..2') AS p;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('12a') AS q;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('1 e3') AS space_before_e;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('1e 3') AS space_after_e;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('1e3e4') AS double_e;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('1e--3') AS double_sign;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('1e+-3') AS mixed_sign;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('   ') AS all_blank;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('-') AS bare_sign;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('.') AS bare_dot;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('NaN') AS nan_case;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('Infinity') AS inf_case;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('-Infinity') AS neg_inf_case;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 /* empty string is NULL under Oracle semantics, so STRICT returns NULL */
 SELECT to_number(''::varchar2) AS empty_str;
  empty_str 

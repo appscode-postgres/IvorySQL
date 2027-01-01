@@ -346,6 +346,16 @@ CREATE INDEX sal_abs ON emp (ABS(sal));
 CREATE VIEW converted AS SELECT id, int_arg(sal) i FROM emp;
 CREATE MATERIALIZED VIEW mv AS SELECT id, name FROM emp;
 
+-- Conversions with a default, and the national character set
+CREATE TABLE conv (id number, s nvarchar2(20), c nchar(3) DEFAULT N'x', g raw(16) DEFAULT SYS_GUID());
+INSERT INTO conv (id, s) VALUES (1, '12');
+INSERT INTO conv (id, s) VALUES (2, '1x');
+CREATE VIEW conv_v AS SELECT id, TO_NUMBER(s DEFAULT -1 ON CONVERSION ERROR) n, VALIDATE_CONVERSION(s AS NUMBER) ok,
+  TO_CHAR(id, '$99') m, MOD(id, 2) o, DECODE(id, '01', 1, '1', 2, 3) d, CAST(s AS DATE DEFAULT NULL ON CONVERSION ERROR, 'MM') dt,
+  UTL_RAW.LENGTH(g) l, STANDARD_HASH(s) h FROM conv;
+CREATE INDEX conv_1 ON conv (DECODE(id, 1, 'one', 'more'), NVL(id, 0) DESC);
+CREATE INDEX conv_2 ON conv (id + 1, NVL2(id, 1, 0));
+
 -- Synonyms, comments and privileges
 CREATE SYNONYM emp_s FOR emp;
 CREATE SYNONYM pkg_s FOR pkg;

@@ -420,4 +420,104 @@ INSERT INTO docs (id, text) VALUES (1, v);
    </itemizedlist>
   </sect3>
  </sect2>
+
+ <sect2 id="ivorysql-ora-functions">
+  <title>Conversions and Other Functions</title>
+
+  <para>
+   Errors of conversions have the numbers of Oracle, such as
+   <literal>ORA-01722: invalid number</literal>,
+   <literal>ORA-01481: invalid number format model</literal> and
+   <literal>ORA-01843: not a valid month</literal>.  In PL/iSQL,
+   a string that is not a number raises <literal>VALUE_ERROR</literal> in an
+   assignment or another expression of the language, and
+   <literal>INVALID_NUMBER</literal> in a SQL statement.
+   Errors of a format model and of dates keep their own number in both cases.
+  </para>
+
+  <para>
+   These forms do not raise the error:
+<programlisting>
+TO_NUMBER(s DEFAULT 0 ON CONVERSION ERROR, '999')
+CAST(s AS DATE DEFAULT NULL ON CONVERSION ERROR, 'YYYY-MM-DD')
+VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
+</programlisting>
+   <literal>DEFAULT</literal> also works for <function>TO_DATE</function>,
+   <function>TO_TIMESTAMP</function> and
+   <function>TO_TIMESTAMP_TZ</function>.  It is not supported for
+   <type>NUMBER</type> with a precision, and a query that uses it does not run
+   in parallel.
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     <function>TO_CHAR</function> and <function>TO_NUMBER</function> of numbers
+     have the format elements <literal>$</literal> and
+     <literal>X</literal>, for <function>TO_CHAR</function> also
+     <literal>EEEE</literal>, <literal>TM</literal> and
+     <literal>TM9</literal>, and a third
+     argument, of which <literal>NLS_NUMERIC_CHARACTERS</literal> has an
+     effect.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>TO_DATE</function> and <function>TO_TIMESTAMP</function> accept
+     the name of a month where the format has <literal>MM</literal>, and the
+     long or the short name for both <literal>MON</literal> and
+     <literal>MONTH</literal>, unless the format has <literal>FX</literal>.
+     <literal>FM</literal> is a switch that holds for all elements that
+     follow, until the next <literal>FM</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>DECODE</function> compares strings if the first search value
+     that is not <literal>NULL</literal> is a string.  So
+     <literal>DECODE(1, '01', ...)</literal> does not match, a date is
+     converted with <varname>nls_date_format</varname>, and the blanks of a
+     <type>CHAR</type> column count: use <function>RTRIM</function> to ignore
+     them.  If that value is not a string, each value is compared as
+     the operator <literal>=</literal> would do it.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>SYS_GUID</function> returns <type>RAW(16)</type>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>NLSSORT</function> supports the sorts
+     <literal>BINARY</literal>, <literal>BINARY_CI</literal> and
+     <literal>BINARY_AI</literal>; others raise an error.
+     <function>NLS_UPPER</function>, <function>NLS_LOWER</function> and
+     <function>NLS_INITCAP</function> use the collation of the database.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>STANDARD_HASH</function> of a number or a date uses Oracle's
+     internal format of the value.  A number with more than 20 pairs of
+     decimal digits raises an error.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>UTL_RAW</literal> has the functions
+     <function>BIT_AND</function>, <function>BIT_COMPLEMENT</function>,
+     <function>BIT_OR</function>, <function>BIT_XOR</function>,
+     <function>CAST_FROM_BINARY_INTEGER</function>,
+     <function>CAST_FROM_NUMBER</function>,
+     <function>CAST_TO_BINARY_INTEGER</function>,
+     <function>CAST_TO_NUMBER</function>, <function>CAST_TO_RAW</function>,
+     <function>CAST_TO_VARCHAR2</function>, <function>COMPARE</function>,
+     <function>CONCAT</function>, <function>COPIES</function>,
+     <function>LENGTH</function>, <function>REVERSE</function> and
+     <function>SUBSTR</function>.
+    </para>
+   </listitem>
+  </itemizedlist>
+ </sect2>
 </sect1>

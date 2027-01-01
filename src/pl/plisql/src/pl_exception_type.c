@@ -45,7 +45,6 @@ static const OraErrnumMap ora_errnum_map[] = {
 	{-6501, ERRCODE_INTERNAL_ERROR},	/* PROGRAM_ERROR */
 	{-6502, ERRCODE_NUMERIC_VALUE_OUT_OF_RANGE},	/* VALUE_ERROR */
 	{-6502, ERRCODE_STRING_DATA_RIGHT_TRUNCATION},
-	{-6502, ERRCODE_INVALID_TEXT_REPRESENTATION},
 	{-6502, ERRCODE_NULL_VALUE_NOT_ALLOWED},
 	{-1722, ERRCODE_INVALID_TEXT_REPRESENTATION},	/* INVALID_NUMBER */
 	{-6511, ERRCODE_DUPLICATE_CURSOR},	/* CURSOR_ALREADY_OPEN */
@@ -161,6 +160,41 @@ plisql_sqlstate_to_errnum(int sqlerrstate)
 }
 
 /*
+ * plisql_error_to_errnum
+ *		Return the Oracle error number (SQLCODE) for an error
+ */
+int
+plisql_error_to_errnum(const ErrorData *edata)
+{
+	int			errnum = plisql_message_errnum(edata);
+
+	return errnum != 0 ? errnum : plisql_sqlstate_to_errnum(edata->sqlerrcode);
+}
+
+/*
+ * plisql_message_errnum
+ *		Return the Oracle error number that the message of an error starts with
+ *
+ * The result is 0 if there is none.  The message of a user's error, which can
+ * start with anything, doesn't count.
+ */
+int
+plisql_message_errnum(const ErrorData *edata)
+{
+	const char *text;
+	int			errnum;
+
+	if (edata->sqlerrcode == ERRCODE_RAISE_EXCEPTION ||
+		oracle_class_sqlstate_to_errnum(edata->sqlerrcode, &errnum))
+		return 0;
+
+	errnum = ora_message_errnum(edata->message, &text);
+
+	/* Oracle reports "no data found", ORA-01403, as 100 */
+	return errnum == 1403 ? 100 : -errnum;
+}
+
+/*
  * plisql_errnum_conditions
  *		Build the handler conditions that catch an Oracle error number, one
  *		for every SQLSTATE that it maps to; NULL if it is not in the table
@@ -179,6 +213,7 @@ plisql_errnum_conditions(int errnum, char *condname)
 
 		new = palloc0_object(PLiSQL_condition);
 		new->sqlerrstate = ora_errnum_map[i].sqlerrstate;
+		new->errnum = errnum;
 		new->condname = condname;
 		new->next = result;
 		result = new;
@@ -200,6 +235,7 @@ plisql_exception_conditions(PLiSQL_exception_var *exc, char *condname)
 	{
 		result = palloc0_object(PLiSQL_condition);
 		result->sqlerrstate = exc->sqlerrstate;
+		result->errnum = (exc->sqlcode == 1) ? 0 : exc->sqlcode;
 		result->condname = condname;
 		/* without an error number, only this very exception matches */
 		result->exception_id = (exc->sqlcode == 1) ? exc->id : 0;

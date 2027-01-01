@@ -298,6 +298,7 @@ dolqfailed		\${dolq_start}{dolq_cont}*
 dolqinside		[^$]+
 /* q escape */
 dosymstart		[Qq]{quote}
+dosymnstart		[nN][Qq]{quote}
 dosymend		{quote}
 dosymfailed		[Qq]{quote}{space}
 
@@ -549,29 +550,14 @@ other			.
 <xh><<EOF>>		{ yyerror("unterminated hexadecimal string literal"); }
 
 {xnstart}		{
-					/* National character.
-					 * We will pass this along as a normal character string,
-					 * but preceded with an internally-generated "NCHAR".
+					/*
+					 * National character.  The national character set is the
+					 * one of the database, so this is a usual string.
 					 */
-					int		kwnum;
-
+					yyextra->saw_non_ascii = false;
 					SET_YYLLOC();
-					yyless(1);	/* eat only 'n' this time */
-
-					kwnum = ScanKeywordLookup("nchar",
-											  yyextra->keywordlist);
-					if (kwnum >= 0)
-					{
-						yylval->keyword = GetScanKeyword(kwnum,
-														 yyextra->keywordlist);
-						return yyextra->keyword_tokens[kwnum];
-					}
-					else
-					{
-						/* If NCHAR isn't a keyword, just return "n" */
-						yylval->str = pstrdup("n");
-						return IDENT;
-					}
+					BEGIN(xq);
+					startlit();
 				}
 
 {xqstart}		{
@@ -759,6 +745,7 @@ other			.
 				}
 <xq,xe,xus><<EOF>>		{ yyerror("unterminated quoted string"); }
 
+{dosymnstart}	|
 {dosymstart}	{
 					SET_YYLLOC();
 					BEGIN(xdq);

@@ -1724,8 +1724,8 @@ HINT:  Use a datetime template argument to specify the input data format.
 select jsonb_path_query('"12:34"', '$.datetime("aaa")');
 ERROR:  invalid datetime format separator: "a"
 select jsonb_path_query('"aaaa"', '$.datetime("HH24")');
-ERROR:  invalid value "aa" for "HH24"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "aa" is invalid for "HH24".
 select jsonb '"10-03-2017"' @? '$.datetime("dd-mm-yyyy")';
  ?column? 
 ----------

@@ -3323,7 +3323,7 @@ SELECT to_number(1210.73, 9999.99) from dual;
 (1 row)
 
 SELECT to_number(1210.733, 9999.99) from dual; --err
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 CONTEXT:  SQL function "to_number" statement 1
 SELECT to_number(cast(1210 as smallint), cast(9999 as smallint)) from dual;
  to_number 
@@ -3352,11 +3352,11 @@ SELECT to_number(cast(1210.73 as numeric), cast(9999.99 as numeric)) from dual;
 --select to_number('$12345.67', '$99999999.99') from dual;
 --select to_number('1,2,6,7,8', '99,99,99,9,999') from dual;
 select to_number('1;2;6;7;8', '99,99,99,9,999') from dual; --error
-ERROR:  invalid number
+ERROR:  ORA-01722: invalid number
 select to_number('1.1,2,6,7,8', '9999,99,99,9,999') from dual; --error
-ERROR:  invalid number
+ERROR:  ORA-01722: invalid number
 select to_number('1.1,2,6,77,8', '9999,99,99,9,999') from dual; --error
-ERROR:  invalid number
+ERROR:  ORA-01722: invalid number
 select to_number(123) from dual;
  to_number 
 -----------

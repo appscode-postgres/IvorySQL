@@ -389,11 +389,11 @@ select to_jsonb(date '2014-05-28');
 (1 row)
 
 select to_jsonb(date 'Infinity');
-ERROR:  invalid value "Infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Infi" is invalid for "YYYY".
 select to_jsonb(date '-Infinity');
-ERROR:  invalid value "-Inf" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "-Inf" is invalid for "YYYY".
 select to_jsonb(timestamp 'Infinity');
 ERROR:  datetime string and format model does not match
 select to_jsonb(timestamp '-Infinity');
@@ -2171,8 +2171,8 @@ SELECT * FROM jsonb_populate_record(row('x',3,'2012-12-31 15:30:56')::jbpop,'{"a
 (1 row)
 
 SELECT * FROM jsonb_populate_record(row('x',3,'2012-12-31 15:30:56')::jbpop,'{"c":[100,200,false],"x":43.2}') q;
-ERROR:  invalid value "[100" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "[100" is invalid for "YYYY".
 SELECT * FROM jsonb_populate_record(row('x',3,'2012-12-31 15:30:56')::jbpop, '{}') q;
  a | b |             c              
 ---+---+----------------------------
@@ -2717,8 +2717,8 @@ SELECT * FROM jsonb_populate_recordset(row('def',99,NULL)::jbpop,'[{"a":[100,200
 (2 rows)
 
 SELECT * FROM jsonb_populate_recordset(row('def',99,NULL)::jbpop,'[{"c":[100,200,300],"x":43.2},{"a":{"z":true},"b":3,"c":"2012-01-20 10:42:53"}]') q;
-ERROR:  invalid value "[100" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "[100" is invalid for "YYYY".
 SELECT * FROM jsonb_populate_recordset(NULL::jbpop,'[{"a":"blurfl","x":43.2},{"b":3,"c":"2012-01-20 10:42:53"}]') q;
    a    | b |             c              
 --------+---+----------------------------

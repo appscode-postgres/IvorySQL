@@ -79,25 +79,25 @@ SELECT to_number(NULL, 'XX') IS NULL AS null_value,
 
 -- Invalid data must not be accepted by numeric_in's more permissive syntax.
 SELECT to_number('g', 'XX');
-ERROR:  invalid number
+ERROR:  ORA-01722: invalid number
 SELECT to_number('-f', 'XX');
-ERROR:  invalid number
+ERROR:  ORA-01722: invalid number
 SELECT to_number('+f', 'XX');
-ERROR:  invalid number
+ERROR:  ORA-01722: invalid number
 SELECT to_number('0xf', 'XXX');
-ERROR:  invalid number
+ERROR:  ORA-01722: invalid number
 SELECT to_number('f_f', 'XXX');
-ERROR:  invalid number
+ERROR:  ORA-01722: invalid number
 SELECT to_number('f.f', 'XXX');
-ERROR:  invalid number
+ERROR:  ORA-01722: invalid number
 SELECT to_number('f f', 'XXX');
-ERROR:  invalid number
+ERROR:  ORA-01722: invalid number
 SELECT to_number('Ｆ', 'XX');
-ERROR:  invalid number
+ERROR:  ORA-01722: invalid number
 SELECT to_number('fff', 'XX');
-ERROR:  invalid number
+ERROR:  ORA-01722: invalid number
 SELECT to_number(' ', 'XX');
-ERROR:  invalid number
+ERROR:  ORA-01722: invalid number
 -- Prepared calls exercise nonconstant values and format models as well.
 PREPARE ora_hex_number(text, text) AS SELECT to_number($1, $2) AS result;
 SELECT $$EXECUTE ora_hex_number('f', 'xx');$$ \gexec
@@ -116,7 +116,7 @@ EXECUTE ora_hex_number('ff', 'XX');
 
 SELECT $$EXECUTE ora_hex_number('g', 'XX');$$ \gexec
 EXECUTE ora_hex_number('g', 'XX');
-ERROR:  invalid number
+ERROR:  ORA-01722: invalid number
 SELECT $$EXECUTE ora_hex_number('15', '99');$$ \gexec
 EXECUTE ora_hex_number('15', '99');
  result 

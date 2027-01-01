@@ -2492,7 +2492,7 @@ BEGIN
     RAISE NOTICE 'after: % %', (v(1)).a, (v(1)).b;
 END;
 $$;
-NOTICE:  caught: invalid input syntax for type integer: "bad"
+NOTICE:  caught: ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "bad"
 NOTICE:  after: 1 keep
 -- a table row with a dropped column matches the element by position
 CREATE TABLE test_tab_recelem_src (a INT, z INT, b TEXT);
@@ -2884,7 +2884,7 @@ BEGIN
     s := int_tab('x');
 END;
 $$;
-ERROR:  invalid input syntax for type integer: "x"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "x"
 LINE 1: s := int_tab('x')
              ^
 QUERY:  s := int_tab('x')

@@ -41,6 +41,31 @@ errnum_to_oracle_class_sqlstate(int errnum)
 	return MAKE_SQLSTATE('O', chars[0], chars[1], chars[2], chars[3]);
 }
 
+/*
+ * Errors that have a suitable PostgreSQL SQLSTATE tell their Oracle number at
+ * the start of the message, as in "ORA-01722: invalid number".  Return it,
+ * without a sign, or 0.  *text is set to the rest of the message.
+ */
+static inline int
+ora_message_errnum(const char *message, const char **text)
+{
+	int			errnum = 0;
+
+	*text = message;
+	if (message == NULL || strncmp(message, "ORA-", 4) != 0)
+		return 0;
+	for (int i = 4; i < 9; i++)
+	{
+		if (message[i] < '0' || message[i] > '9')
+			return 0;
+		errnum = errnum * 10 + (message[i] - '0');
+	}
+	if (message[9] != ':' || message[10] != ' ')
+		return 0;
+	*text = message + 11;
+	return errnum;
+}
+
 /* errcode() for an Oracle error number given without its sign */
 #define ora_errcode(errnum) errcode(errnum_to_oracle_class_sqlstate(errnum))
 

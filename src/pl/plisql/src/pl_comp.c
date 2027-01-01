@@ -3721,6 +3721,7 @@ plisql_parse_err_condition(char *condname)
 			/* a number without a PostgreSQL counterpart */
 			prev = palloc0_object(PLiSQL_condition);
 			prev->sqlerrstate = plisql_errnum_to_sqlstate(errnum);
+			prev->errnum = errnum;
 			prev->condname = condname;
 		}
 	}

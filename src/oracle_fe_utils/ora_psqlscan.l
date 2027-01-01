@@ -246,6 +246,7 @@ dolqfailed		\${dolq_start}{dolq_cont}*
 dolqinside		[^$]+
 /* q escape */
 dosymstart		[Qq]{quote}
+dosymnstart		[nN][Qq]{quote}
 dosymend		{quote}
 dosymfailed		[Qq]{quote}{space}
 
@@ -564,8 +565,9 @@ other			.
 					/* This is only needed for \ just before EOF */
 					ECHO;
 				}
+{dosymnstart}	|
 {dosymstart} 	{
-					cur_state->postion_len = cur_state->output_buf->len + 2;
+					cur_state->postion_len = cur_state->output_buf->len + yyleng;
 					BEGIN(xdq);
 					ECHO;
 				}

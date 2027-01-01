@@ -28,10 +28,13 @@
  */
 
 #include "postgres.h"
+#include <ctype.h>
 #include <math.h>
 #include "fmgr.h"
+#include "lib/stringinfo.h"
 #include "varatt.h"
 #include "utils/builtins.h"
+#include "utils/fmgrprotos.h"
 #include "utils/formatting.h"
 #include "utils/numeric.h"
 
@@ -41,6 +44,9 @@ extern Datum binary_double_in(PG_FUNCTION_ARGS);
 extern Datum number_binary_float(PG_FUNCTION_ARGS);
 extern Datum number_binary_double(PG_FUNCTION_ARGS);
 
+/* contrib/ivorysql_ora/src/datatype/number.c */
+extern Datum ora_number_out(PG_FUNCTION_ARGS);
+
 PG_FUNCTION_INFO_V1(number_bitand);
 PG_FUNCTION_INFO_V1(ora_to_number);
 PG_FUNCTION_INFO_V1(number_nanvl);
@@ -48,6 +54,8 @@ PG_FUNCTION_INFO_V1(binary_float_nanvl);
 PG_FUNCTION_INFO_V1(binary_double_nanvl);
 PG_FUNCTION_INFO_V1(ora_to_binary_float);
 PG_FUNCTION_INFO_V1(ora_to_binary_double);
+
+PG_FUNCTION_INFO_V1(ora_number_to_char);
 
 static int ora_to_number_hex_width(text *fmt);
 static Numeric ora_to_number_hex(text *value, int width);
@@ -104,7 +112,7 @@ ora_to_number_hex(text *value, int width)
 	if (len == 0 || len > width)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
-				 errmsg("invalid number")));
+				 errmsg("ORA-01722: invalid number")));
 
 	/* Reject signs, prefixes, separators, and non-ASCII hexadecimal digits. */
 	for (i = 0; i < len; i++)
@@ -116,7 +124,7 @@ ora_to_number_hex(text *value, int width)
 			  (c >= 'a' && c <= 'f')))
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
-					 errmsg("invalid number")));
+					 errmsg("ORA-01722: invalid number")));
 	}
 
 	/* numeric_in handles base-16 integers without int64 or float overflow. */
@@ -145,6 +153,190 @@ number_bitand(PG_FUNCTION_ARGS)
 }
 
 /*
+ * The decimal character and the group separator that the formats D and G stand
+ * for
+ */
+typedef struct NumericChars
+{
+	char		decimal;
+	char		group;
+} NumericChars;
+
+static const NumericChars default_chars = {'.', ','};
+
+pg_noreturn static void
+invalid_number(void)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
+			 errmsg("ORA-01722: invalid number")));
+}
+
+pg_noreturn static void
+invalid_number_format(void)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+			 errmsg("ORA-01481: invalid number format model")));
+}
+
+/*
+ * Read the argument nlsparam of TO_NUMBER and TO_CHAR, which looks like
+ * NLS_NUMERIC_CHARACTERS = ',.' NLS_CURRENCY = 'text'
+ */
+static NumericChars
+parse_nlsparam(text *nlsparam, text *fmt)
+{
+	NumericChars result = default_chars;
+	char	   *p = text_to_cstring(nlsparam);
+
+	for (;;)
+	{
+		char	   *name;
+		StringInfoData value;
+
+		while (isspace((unsigned char) *p))
+			p++;
+		if (*p == '\0')
+			break;
+
+		name = p;
+		while (isalnum((unsigned char) *p) || *p == '_')
+			p++;
+		name = pnstrdup(name, p - name);
+		while (isspace((unsigned char) *p))
+			p++;
+		if (*p++ != '=')
+			break;
+		while (isspace((unsigned char) *p))
+			p++;
+
+		initStringInfo(&value);
+		if (*p == '\'')
+		{
+			for (p++; *p != '\0'; p++)
+			{
+				if (*p == '\'' && *++p != '\'')
+					break;
+				appendStringInfoChar(&value, *p);
+			}
+		}
+		else
+		{
+			while (*p != '\0' && !isspace((unsigned char) *p))
+				appendStringInfoChar(&value, *p++);
+		}
+
+		if (pg_strcasecmp(name, "nls_numeric_characters") == 0 &&
+			value.len == 2 && value.data[0] != value.data[1] &&
+			!isdigit((unsigned char) value.data[0]) &&
+			!isdigit((unsigned char) value.data[1]) &&
+			strpbrk(value.data, "+-<>") == NULL)
+		{
+			result.decimal = value.data[0];
+			result.group = value.data[1];
+			continue;
+		}
+		if (pg_strcasecmp(name, "nls_currency") == 0 ||
+			pg_strcasecmp(name, "nls_iso_currency") == 0 ||
+			pg_strcasecmp(name, "nls_dual_currency") == 0)
+		{
+			if (strpbrk(text_to_cstring(fmt), "LlCcUu") != NULL)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("parameter %s is not supported for a number format",
+								name)));
+			continue;
+		}
+		p = NULL;
+		break;
+	}
+
+	if (p == NULL || *p != '\0')
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("ORA-12702: invalid NLS parameter string used in SQL function")));
+	return result;
+}
+
+/*
+ * Remove the format element $, which can be anywhere.  Returns whether it was
+ * there.
+ */
+static bool
+remove_dollar(char *fmt)
+{
+	char	   *dollar = strchr(fmt, '$');
+
+	if (dollar == NULL)
+		return false;
+	memmove(dollar, dollar + 1, strlen(dollar));
+	if (strchr(fmt, '$') != NULL)
+		invalid_number_format();
+	return true;
+}
+
+/*
+ * Convert text to a NUMBER.  fmt can be NULL.
+ */
+static Numeric
+text_to_number(text *value, text *fmt, NumericChars chars)
+{
+	char	   *str;
+	char	   *fmtstr;
+	int			len;
+	int			hex_width;
+
+	if (fmt == NULL)
+		return ora_to_number_internal(value, NULL);
+
+	hex_width = ora_to_number_hex_width(fmt);
+	if (hex_width > 0)
+		return ora_to_number_hex(value, hex_width);
+
+	/*
+	 * The format doesn't match the padding of CHAR inputs, nor the leading
+	 * blanks that TO_CHAR makes.
+	 */
+	str = text_to_cstring(value);
+	while (*str == ' ' && str[1] != '\0')
+		str++;
+	len = strlen(str);
+	while (len > 1 && str[len - 1] == ' ')
+		str[--len] = '\0';
+
+	fmtstr = text_to_cstring(fmt);
+	if (remove_dollar(fmtstr))
+	{
+		char	   *p = str;
+
+		if (*p == '-' || *p == '+' || *p == '<')
+			p++;
+		if (*p != '$' || !(isdigit((unsigned char) p[1]) || p[1] == chars.decimal))
+			invalid_number();
+		memmove(p, p + 1, strlen(p));
+	}
+
+	if (chars.decimal != '.' || chars.group != ',')
+	{
+		if (strpbrk(fmtstr, "DdGg") != NULL)
+		{
+			for (char *p = str; *p; p++)
+			{
+				if (*p == chars.decimal)
+					*p = '.';
+				else if (*p == chars.group)
+					*p = ',';
+				else if (*p == '.' || *p == ',')
+					invalid_number();
+			}
+		}
+	}
+
+	return ora_to_number_internal(cstring_to_text(str), cstring_to_text(fmtstr));
+}
+
+/*
  * ora_to_number
  * converts text to a value of NUMBER data type.
  */
@@ -153,35 +345,173 @@ ora_to_number(PG_FUNCTION_ARGS)
 {
 	text	   *value = PG_GETARG_TEXT_P(0);
 	text	   *fmt = NULL;
+	NumericChars chars = default_chars;
 	Numeric		result;
-	int			num = PG_NARGS();
-	int			hex_width = 0;
 
-	if (num > 1)
-	{
+	if (PG_NARGS() > 1)
 		fmt = PG_GETARG_TEXT_P(1);
-		hex_width = ora_to_number_hex_width(fmt);
-	}
+	if (PG_NARGS() > 2)
+		chars = parse_nlsparam(PG_GETARG_TEXT_PP(2), fmt);
 
-	if (hex_width > 0)
-		result = ora_to_number_hex(value, hex_width);
-	else if (fmt != NULL)
-	{
-		const char *str = VARDATA_ANY(value);
-		int			len = VARSIZE_ANY_EXHDR(value);
-
-		/* The format doesn't match the padding of CHAR inputs. */
-		while (len > 1 && str[len - 1] == ' ')
-			len--;
-		result = ora_to_number_internal(cstring_to_text_with_len(str, len), fmt);
-	}
-	else
-		result = ora_to_number_internal(value, fmt);
-
+	result = text_to_number(value, fmt, chars);
 	if (result == NULL)
 		PG_RETURN_NULL();
 	else
 		PG_RETURN_NUMERIC(result);
+}
+
+/*
+ * Write the integer that is nearest to a number in hexadecimal, for the format
+ * with "width" X, whose first digit can be a 0 to get leading zeros.
+ */
+static char *
+number_to_hex(Numeric num, int width, bool upper, bool zeros, bool fill)
+{
+	const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+	char	   *dec;
+	char	   *result = palloc(width + 2);
+	int			ndigits = 0;
+	char	   *p;
+
+	num = DatumGetNumeric(DirectFunctionCall2(numeric_round,
+											  NumericGetDatum(num),
+											  Int32GetDatum(0)));
+	dec = DatumGetCString(DirectFunctionCall1(numeric_out, NumericGetDatum(num)));
+
+	memset(result, ' ', width + 1);
+	result[width + 1] = '\0';
+
+	if (*dec < '0' || *dec > '9')
+	{
+		/* negative or not finite */
+		memset(result, '#', width + 1);
+		return result;
+	}
+
+	/* divide the decimal digits by 16 until nothing is left */
+	for (;;)
+	{
+		int			remainder = 0;
+
+		for (p = dec; *p; p++)
+		{
+			int			value = remainder * 10 + (*p - '0');
+
+			*p = '0' + value / 16;
+			remainder = value % 16;
+		}
+		if (ndigits == width)
+		{
+			if (remainder != 0 || strspn(dec, "0") != strlen(dec))
+			{
+				memset(result, '#', width + 1);
+				return result;
+			}
+			break;
+		}
+		result[width - ndigits++] = digits[remainder];
+		if (strspn(dec, "0") == strlen(dec))
+			break;
+	}
+	while (zeros && ndigits < width)
+		result[width - ndigits++] = '0';
+
+	return fill ? result : result + width + 1 - ndigits;
+}
+
+/*
+ * ora_number_to_char
+ * TO_CHAR(number, fmt [, nlsparam])
+ *
+ * This does what the shared function for formats cannot do: the formats X and
+ * TM, a dollar sign, which has its place before the first digit, and other
+ * characters for D and G.
+ */
+Datum
+ora_number_to_char(PG_FUNCTION_ARGS)
+{
+	Numeric		num = PG_GETARG_NUMERIC(0);
+	char	   *fmt = text_to_cstring(PG_GETARG_TEXT_PP(1));
+	NumericChars chars = default_chars;
+	bool		dollar;
+	char	   *result;
+	char	   *p;
+	size_t		len;
+	size_t		start;
+	bool		fill = true;
+
+	if (PG_NARGS() > 2)
+		chars = parse_nlsparam(PG_GETARG_TEXT_PP(2), PG_GETARG_TEXT_PP(1));
+
+	p = fmt;
+	if (pg_strncasecmp(p, "FM", 2) == 0)
+	{
+		fill = false;
+		p += 2;
+	}
+	len = strlen(p);
+	start = (*p == '0') ? 1 : 0;
+	if (len > start && strspn(p + start, "Xx") == len - start)
+		PG_RETURN_TEXT_P(cstring_to_text(number_to_hex(num, len,
+													   p[start] == 'X',
+													   start == 1, fill)));
+
+	if (pg_strcasecmp(p, "TM") == 0 || pg_strcasecmp(p, "TM9") == 0)
+	{
+		result = DatumGetCString(DirectFunctionCall1(ora_number_out,
+													 NumericGetDatum(num)));
+		if (strlen(result) <= 64)
+			PG_RETURN_TEXT_P(cstring_to_text(result));
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("number format TM is not supported for more than 64 characters")));
+	}
+	if (pg_strcasecmp(p, "TME") == 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("number format %s is not supported", "TME")));
+
+	dollar = remove_dollar(fmt);
+	result = TextDatumGetCString(DirectFunctionCall2(numeric_to_char,
+													 NumericGetDatum(num),
+													 CStringGetTextDatum(fmt)));
+
+	/* The format decides only about other letters than the one for 10^n. */
+	len = strlen(fmt);
+	if (len >= 4 && pg_strcasecmp(fmt + len - 4, "EEEE") == 0 &&
+		(p = strchr(result, 'e')) != NULL)
+		*p = 'E';
+
+	if (chars.decimal != '.' || chars.group != ',')
+	{
+		if (strpbrk(fmt, "DdGg") != NULL)
+		{
+			for (p = result; *p; p++)
+			{
+				if (*p == '.')
+					*p = chars.decimal;
+				else if (*p == ',')
+					*p = chars.group;
+			}
+		}
+	}
+
+	if (dollar)
+	{
+		StringInfoData buf;
+
+		for (p = result; *p == ' '; p++)
+			;
+		if (*p == '-' || *p == '+' || *p == '<')
+			p++;
+		initStringInfo(&buf);
+		appendBinaryStringInfo(&buf, result, p - result);
+		appendStringInfoChar(&buf, *p == '#' ? '#' : (*p == '\0' ? ' ' : '$'));
+		appendStringInfoString(&buf, p);
+		result = buf.data;
+	}
+
+	PG_RETURN_TEXT_P(cstring_to_text(result));
 }
 
 /*
@@ -286,7 +616,7 @@ ora_to_binary_float_internal(text *value, text *fmt, bool *isnull)
 
 	if (fmt)
 	{
-		Numeric		num = ora_to_number_internal(value, fmt);
+		Numeric		num = text_to_number(value, fmt, default_chars);
 
 		if (num == NULL)
 		{
@@ -327,7 +657,7 @@ ora_to_binary_double_internal(text *value, text *fmt, bool *isnull)
 
 	if (fmt)
 	{
-		Numeric		num = ora_to_number_internal(value, fmt);
+		Numeric		num = text_to_number(value, fmt, default_chars);
 
 		if (num == NULL)
 		{

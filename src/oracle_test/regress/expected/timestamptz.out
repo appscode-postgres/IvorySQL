@@ -9,10 +9,10 @@ CREATE TABLE TIMESTAMPTZ_TBL (d1 timestamp(2) with time zone);
 -- related values shouldn't either.
 BEGIN;
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('today');
-ERROR:  invalid value "toda" for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('today');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "toda" is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('yesterday');
 ERROR:  current transaction is aborted, commands ignored until end of transaction block
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('tomorrow');
@@ -46,10 +46,10 @@ DELETE FROM TIMESTAMPTZ_TBL;
 -- Verify that 'now' *does* change over a reasonable interval such as 100 msec,
 -- and that it doesn't change over the same interval within a transaction block
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('now');
-ERROR:  invalid value "now" for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('now');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "now" is invalid for "YYYY".
 SELECT pg_sleep(0.1);
  pg_sleep 
 ----------
@@ -58,10 +58,10 @@ SELECT pg_sleep(0.1);
 
 BEGIN;
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('now');
-ERROR:  invalid value "now" for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('now');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "now" is invalid for "YYYY".
 SELECT pg_sleep(0.1);
 ERROR:  current transaction is aborted, commands ignored until end of transaction block
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('now');
@@ -78,20 +78,20 @@ COMMIT;
 TRUNCATE TIMESTAMPTZ_TBL;
 -- Special values
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('-infinity');
-ERROR:  invalid value "-inf" for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('-infinity');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "-inf" is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('infinity');
-ERROR:  invalid value "infi" for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('infinity');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "infi" is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('epoch');
-ERROR:  invalid value "epoc" for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('epoch');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "epoc" is invalid for "YYYY".
 SELECT timestamptz 'infinity' = timestamptz '+infinity' AS t;
  t 
 ---
@@ -100,36 +100,36 @@ SELECT timestamptz 'infinity' = timestamptz '+infinity' AS t;
 
 -- Postgres v6.0 standard output format
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Mon Feb 10 17:32:01 1997 PST');
-ERROR:  invalid value "Mon " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Mon Feb 10 17:32:01 199...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Mon " is invalid for "YYYY".
 -- Variations on Postgres v6.1 standard output format
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Mon Feb 10 17:32:01.000001 1997 PST');
-ERROR:  invalid value "Mon " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Mon Feb 10 17:32:01.000...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Mon " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Mon Feb 10 17:32:01.999999 1997 PST');
-ERROR:  invalid value "Mon " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Mon Feb 10 17:32:01.999...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Mon " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Mon Feb 10 17:32:01.4 1997 PST');
-ERROR:  invalid value "Mon " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Mon Feb 10 17:32:01.4 1...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Mon " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Mon Feb 10 17:32:01.5 1997 PST');
-ERROR:  invalid value "Mon " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Mon Feb 10 17:32:01.5 1...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Mon " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Mon Feb 10 17:32:01.6 1997 PST');
-ERROR:  invalid value "Mon " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Mon Feb 10 17:32:01.6 1...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Mon " is invalid for "YYYY".
 -- ISO 8601 format
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('1997-01-02');
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('1997-01-02 03:04:05');
@@ -139,94 +139,94 @@ INSERT INTO TIMESTAMPTZ_TBL VALUES ('1997-02-10 17:32:01 -08:00');
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('19970210 173201 -0800');
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('1997-06-10 17:32:01 -07:00');
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('2001-09-22T18:19:20');
-ERROR:  invalid value "T1" for "HH24"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('2001-09-22T18:19:20');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "T1" is invalid for "HH24".
 -- POSIX format (note that the timezone abbrev is just decoration here)
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('2000-03-15 08:14:01 GMT+8');
-ERROR:  invalid value "GM" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('2000-03-15 08:14:01 GMT...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "GM" is invalid for "TZH".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('2000-03-15 13:14:02 GMT-1');
-ERROR:  invalid value "GM" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('2000-03-15 13:14:02 GMT...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "GM" is invalid for "TZH".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('2000-03-15 12:14:03 GMT-2');
-ERROR:  invalid value "GM" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('2000-03-15 12:14:03 GMT...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "GM" is invalid for "TZH".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('2000-03-15 03:14:04 PST+8');
-ERROR:  invalid value "PS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('2000-03-15 03:14:04 PST...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "PS" is invalid for "TZH".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('2000-03-15 02:14:05 MST+7:00');
-ERROR:  invalid value "MS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('2000-03-15 02:14:05 MST...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "MS" is invalid for "TZH".
 -- Variations for acceptable input formats
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 10 17:32:01 1997 -0800');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 10 17:32:01 1997 -0...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 10 17:32:01 1997');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 10 17:32:01 1997');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 10 5:32PM 1997');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 10 5:32PM 1997');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('1997/02/10 17:32:01-0800');
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('1997-02-10 17:32:01 PST');
-ERROR:  invalid value "PS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('1997-02-10 17:32:01 PST...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "PS" is invalid for "TZH".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb-10-1997 17:32:01 PST');
-ERROR:  invalid value "Feb-" for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb-10-1997 17:32:01 PS...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb-" is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('02-10-1997 17:32:01 PST');
-ERROR:  The hour value must be between 0 and 23.
+ERROR:  ORA-01850: hour must be between 0 and 23
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('02-10-1997 17:32:01 PST...
                                             ^
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('19970210 173201 PST');
-ERROR:  invalid value "PS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('19970210 173201 PST');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "PS" is invalid for "TZH".
 set datestyle to ymd;
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('97FEB10 5:32:01PM UTC');
-ERROR:  invalid value "FE" for "MM"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('97FEB10 5:32:01PM UTC')...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "PM" is invalid for "TZH".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('97/02/10 17:32:01 UTC');
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('97/02/10 17:32:01 UTC')...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 reset datestyle;
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('1997.041 17:32:01 UTC');
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('1997.041 17:32:01 UTC')...
                                             ^
 -- timestamps at different timezones
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('19970210 173201 America/New_York');
-ERROR:  invalid value "Am" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('19970210 173201 America...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Am" is invalid for "TZH".
 SELECT '19970210 173201' AT TIME ZONE 'America/New_York';
           timezone          
 ----------------------------
@@ -234,10 +234,10 @@ SELECT '19970210 173201' AT TIME ZONE 'America/New_York';
 (1 row)
 
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('19970710 173201 America/New_York');
-ERROR:  invalid value "Am" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('19970710 173201 America...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Am" is invalid for "TZH".
 SELECT '19970710 173201' AT TIME ZONE 'America/New_York';
           timezone          
 ----------------------------
@@ -245,246 +245,246 @@ SELECT '19970710 173201' AT TIME ZONE 'America/New_York';
 (1 row)
 
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('19970710 173201 America/Does_not_exist');
-ERROR:  invalid value "Am" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('19970710 173201 America...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Am" is invalid for "TZH".
 SELECT '19970710 173201' AT TIME ZONE 'America/Does_not_exist';
 ERROR:  time zone "America/Does_not_exist" not recognized
 -- Daylight saving time for timestamps beyond 32-bit time_t range.
 SELECT '20500710 173201 Europe/Helsinki'::timestamptz; -- DST
-ERROR:  invalid value "Eu" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '20500710 173201 Europe/Helsinki'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Eu" is invalid for "TZH".
 SELECT '20500110 173201 Europe/Helsinki'::timestamptz; -- non-DST
-ERROR:  invalid value "Eu" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '20500110 173201 Europe/Helsinki'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Eu" is invalid for "TZH".
 SELECT '205000-07-10 17:32:01 Europe/Helsinki'::timestamptz; -- DST
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: SELECT '205000-07-10 17:32:01 Europe/Helsinki'::timestamptz;
                ^
 SELECT '205000-01-10 17:32:01 Europe/Helsinki'::timestamptz; -- non-DST
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: SELECT '205000-01-10 17:32:01 Europe/Helsinki'::timestamptz;
                ^
 -- Test non-error-throwing API
 SELECT pg_input_is_valid('now', 'timestamptz');
-ERROR:  invalid value "now" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "now" is invalid for "YYYY".
 SELECT pg_input_is_valid('garbage', 'timestamptz');
-ERROR:  invalid value "garb" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "garb" is invalid for "YYYY".
 SELECT pg_input_is_valid('2001-01-01 00:00 Nehwon/Lankhmar', 'timestamptz');
-ERROR:  invalid value "Ne" for "SS"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Ne" is invalid for "SS".
 SELECT * FROM pg_input_error_info('garbage', 'timestamptz');
-ERROR:  invalid value "garb" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "garb" is invalid for "YYYY".
 SELECT * FROM pg_input_error_info('2001-01-01 00:00 Nehwon/Lankhmar', 'timestamptz');
-ERROR:  invalid value "Ne" for "SS"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Ne" is invalid for "SS".
 -- Check date conversion and date arithmetic
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('1997-06-10 18:32:01 PDT');
-ERROR:  invalid value "PD" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('1997-06-10 18:32:01 PDT...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "PD" is invalid for "TZH".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 10 17:32:01 1997');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 10 17:32:01 1997');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 11 17:32:01 1997');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 11 17:32:01 1997');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 12 17:32:01 1997');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 12 17:32:01 1997');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 13 17:32:01 1997');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 13 17:32:01 1997');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 14 17:32:01 1997');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 14 17:32:01 1997');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 15 17:32:01 1997');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 15 17:32:01 1997');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 1997');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 1997');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 0097 BC');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 0097 BC...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 0097');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 0097');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 0597');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 0597');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 1097');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 1097');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 1697');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 1697');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 1797');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 1797');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 1897');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 1897');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 1997');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 1997');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 2097');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 2097');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 28 17:32:01 1996');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 28 17:32:01 1996');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 29 17:32:01 1996');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 29 17:32:01 1996');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Mar 01 17:32:01 1996');
-ERROR:  invalid value "Mar " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Mar 01 17:32:01 1996');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Mar " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Dec 30 17:32:01 1996');
-ERROR:  invalid value "Dec " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Dec 30 17:32:01 1996');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Dec " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Dec 31 17:32:01 1996');
-ERROR:  invalid value "Dec " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Dec 31 17:32:01 1996');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Dec " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Jan 01 17:32:01 1997');
-ERROR:  invalid value "Jan " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Jan 01 17:32:01 1997');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Jan " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 28 17:32:01 1997');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 28 17:32:01 1997');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 29 17:32:01 1997');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 29 17:32:01 1997');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Mar 01 17:32:01 1997');
-ERROR:  invalid value "Mar " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Mar 01 17:32:01 1997');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Mar " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Dec 30 17:32:01 1997');
-ERROR:  invalid value "Dec " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Dec 30 17:32:01 1997');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Dec " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Dec 31 17:32:01 1997');
-ERROR:  invalid value "Dec " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Dec 31 17:32:01 1997');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Dec " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Dec 31 17:32:01 1999');
-ERROR:  invalid value "Dec " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Dec 31 17:32:01 1999');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Dec " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Jan 01 17:32:01 2000');
-ERROR:  invalid value "Jan " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Jan 01 17:32:01 2000');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Jan " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Dec 31 17:32:01 2000');
-ERROR:  invalid value "Dec " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Dec 31 17:32:01 2000');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Dec " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Jan 01 17:32:01 2001');
-ERROR:  invalid value "Jan " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Jan 01 17:32:01 2001');
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Jan " is invalid for "YYYY".
 -- Currently unsupported syntax and ranges
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 -0097');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 -0097')...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 5097 BC');
-ERROR:  invalid value "Feb " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TBL VALUES ('Feb 16 17:32:01 5097 BC...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Feb " is invalid for "YYYY".
 -- Alternative field order that we've historically supported (sort of)
 -- with regular and POSIXy timezone specs
 SELECT 'Wed Jul 11 10:51:14 America/New_York 2001'::timestamptz;
-ERROR:  invalid value "Wed " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT 'Wed Jul 11 10:51:14 America/New_York 2001'::timestam...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Wed " is invalid for "YYYY".
 SELECT 'Wed Jul 11 10:51:14 GMT-4 2001'::timestamptz;
-ERROR:  invalid value "Wed " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT 'Wed Jul 11 10:51:14 GMT-4 2001'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Wed " is invalid for "YYYY".
 SELECT 'Wed Jul 11 10:51:14 GMT+4 2001'::timestamptz;
-ERROR:  invalid value "Wed " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT 'Wed Jul 11 10:51:14 GMT+4 2001'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Wed " is invalid for "YYYY".
 SELECT 'Wed Jul 11 10:51:14 PST-03:00 2001'::timestamptz;
-ERROR:  invalid value "Wed " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT 'Wed Jul 11 10:51:14 PST-03:00 2001'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Wed " is invalid for "YYYY".
 SELECT 'Wed Jul 11 10:51:14 PST+03:00 2001'::timestamptz;
-ERROR:  invalid value "Wed " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT 'Wed Jul 11 10:51:14 PST+03:00 2001'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Wed " is invalid for "YYYY".
 SELECT d1 FROM TIMESTAMPTZ_TBL;
                 d1                 
 -----------------------------------
@@ -500,39 +500,39 @@ SELECT d1 FROM TIMESTAMPTZ_TBL;
 
 -- Check behavior at the boundaries of the timestamp range
 SELECT '4714-11-24 00:00:00+00 BC'::timestamptz;
-ERROR:  invalid value "BC" for "TZM"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '4714-11-24 00:00:00+00 BC'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "BC" is invalid for "TZM".
 SELECT '4714-11-23 16:00:00-08 BC'::timestamptz;
-ERROR:  invalid value "BC" for "TZM"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '4714-11-23 16:00:00-08 BC'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "BC" is invalid for "TZM".
 SELECT 'Sun Nov 23 16:00:00 4714 PST BC'::timestamptz;
-ERROR:  invalid value "Sun " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT 'Sun Nov 23 16:00:00 4714 PST BC'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Sun " is invalid for "YYYY".
 SELECT '4714-11-23 23:59:59+00 BC'::timestamptz;  -- out of range
-ERROR:  invalid value "BC" for "TZM"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '4714-11-23 23:59:59+00 BC'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "BC" is invalid for "TZM".
 SELECT '294276-12-31 23:59:59+00'::timestamptz;
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: SELECT '294276-12-31 23:59:59+00'::timestamptz;
                ^
 SELECT '294276-12-31 15:59:59-08'::timestamptz;
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: SELECT '294276-12-31 15:59:59-08'::timestamptz;
                ^
 SELECT '294277-01-01 00:00:00+00'::timestamptz;  -- out of range
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: SELECT '294277-01-01 00:00:00+00'::timestamptz;
                ^
 SELECT '294277-12-31 16:00:00-08'::timestamptz;  -- out of range
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: SELECT '294277-12-31 16:00:00-08'::timestamptz;
                ^
 -- Demonstrate functions and operators
@@ -763,11 +763,11 @@ SELECT d1 as "timestamp",
 
 -- value near upper bound uses special case in code
 SELECT date_part('epoch', '294270-01-01 00:00:00+00'::timestamptz);
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: SELECT date_part('epoch', '294270-01-01 00:00:00+00'::timest...
                                   ^
 SELECT PGEXTRACT(epoch from '294270-01-01 00:00:00+00'::timestamptz);
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: SELECT PGEXTRACT(epoch from '294270-01-01 00:00:00+00'::time...
                                     ^
 -- another internal overflow test case
@@ -803,16 +803,16 @@ SELECT to_char(d1, 'DAY Day day DY Dy dy MONTH Month month RM MON Mon mon')
 
 SELECT to_char(d1, 'FMDAY FMDay FMday FMMONTH FMMonth FMmonth FMRM')
    FROM TIMESTAMPTZ_TBL;
-                       to_char                        
-------------------------------------------------------
- THURSDAY Thursday thursday JANUARY January january I
- THURSDAY Thursday thursday JANUARY January january I
- MONDAY Monday monday FEBRUARY February february II
- MONDAY Monday monday FEBRUARY February february II
- MONDAY Monday monday FEBRUARY February february II
- MONDAY Monday monday FEBRUARY February february II
- TUESDAY Tuesday tuesday JUNE June june VI
- MONDAY Monday monday FEBRUARY February february II
+                          to_char                          
+-----------------------------------------------------------
+ THURSDAY Thursday  thursday JANUARY   January january   I
+ THURSDAY Thursday  thursday JANUARY   January january   I
+ MONDAY Monday    monday FEBRUARY  February february  II
+ MONDAY Monday    monday FEBRUARY  February february  II
+ MONDAY Monday    monday FEBRUARY  February february  II
+ MONDAY Monday    monday FEBRUARY  February february  II
+ TUESDAY Tuesday   tuesday JUNE      June june      VI
+ MONDAY Monday    monday FEBRUARY  February february  II
 (8 rows)
 
 SELECT to_char(d1, 'Y,YYY YYYY YYY YY Y CC Q MM WW DDD DD D J')
@@ -831,16 +831,16 @@ SELECT to_char(d1, 'Y,YYY YYYY YYY YY Y CC Q MM WW DDD DD D J')
 
 SELECT to_char(d1, 'FMY,YYY FMYYYY FMYYY FMYY FMY FMCC FMQ FMMM FMWW FMDDD FMDD FMD FMJ')
    FROM TIMESTAMPTZ_TBL;
-                    to_char                     
-------------------------------------------------
- 1,997 1997 997 97 7 20 1 1 1 2 2 5 2450451
- 1,997 1997 997 97 7 20 1 1 1 2 2 5 2450451
- 1,997 1997 997 97 7 20 1 2 6 41 10 2 2450490
- 1,997 1997 997 97 7 20 1 2 6 41 10 2 2450490
- 1,997 1997 997 97 7 20 1 2 6 41 10 2 2450490
- 1,997 1997 997 97 7 20 1 2 6 41 10 2 2450490
- 1,997 1997 997 97 7 20 2 6 23 161 10 3 2450610
- 1,997 1997 997 97 7 20 1 2 6 41 10 2 2450490
+                     to_char                     
+-------------------------------------------------
+ 1,997 1997 997 97 7 20 1 01 1 002 2 5 2450451
+ 1,997 1997 997 97 7 20 1 01 1 002 2 5 2450451
+ 1,997 1997 997 97 7 20 1 02 6 041 10 2 2450490
+ 1,997 1997 997 97 7 20 1 02 6 041 10 2 2450490
+ 1,997 1997 997 97 7 20 1 02 6 041 10 2 2450490
+ 1,997 1997 997 97 7 20 1 02 6 041 10 2 2450490
+ 1,997 1997 997 97 7 20 2 06 23 161 10 3 2450610
+ 1,997 1997 997 97 7 20 1 02 6 041 10 2 2450490
 (8 rows)
 
 SELECT to_char(d1, 'HH HH12 HH24 MI SS SSSS')
@@ -873,7 +873,7 @@ SELECT to_char(d1, E'"HH:MI:SS is" HH:MI:SS "\\"text between quote marks\\""')
 
 SELECT to_char(d1, 'HH24--text--MI--text--SS')
    FROM TIMESTAMPTZ_TBL;
-ERROR:  date format not recognized
+ERROR:  ORA-01821: date format not recognized
 SELECT to_char(d1, 'YYYYTH YYYYth Jth')
    FROM TIMESTAMPTZ_TBL;
          to_char         
@@ -920,14 +920,14 @@ SELECT to_char(d1, 'FMIYYY FMIYY FMIY FMI FMIW FMIDDD FMID')
    FROM TIMESTAMPTZ_TBL;
         to_char         
 ------------------------
- 1997 997 97 7 1 4 4
- 1997 997 97 7 1 4 4
- 1997 997 97 7 7 43 1
- 1997 997 97 7 7 43 1
- 1997 997 97 7 7 43 1
- 1997 997 97 7 7 43 1
+ 1997 997 97 7 1 004 4
+ 1997 997 97 7 1 004 4
+ 1997 997 97 7 7 043 1
+ 1997 997 97 7 7 043 1
+ 1997 997 97 7 7 043 1
+ 1997 997 97 7 7 043 1
  1997 997 97 7 24 163 2
- 1997 997 97 7 7 43 1
+ 1997 997 97 7 7 043 1
 (8 rows)
 
 SELECT to_char(d, 'FF1 FF2 FF3 FF4 FF5 FF6  ff1 ff2 ff3 ff4 ff5 ff6  MS US')
@@ -937,7 +937,7 @@ SELECT to_char(d, 'FF1 FF2 FF3 FF4 FF5 FF6  ff1 ff2 ff3 ff4 ff5 ff6  MS US')
        ('2018-11-02 12:34:56.78901'),
        ('2018-11-02 12:34:56.78901234')
    ) d(d);
-ERROR:  date format picture ends before converting entire input string.
+ERROR:  ORA-01830: date format picture ends before converting entire input string
 LINE 6:        ('2018-11-02 12:34:56.78901234')
                 ^
 -- Check OF, TZH, TZM with various zone offsets, particularly fractional hours
@@ -1073,30 +1073,30 @@ RESET timezone;
 CREATE TABLE TIMESTAMPTZ_TST (a int , b timestamptz);
 -- Test year field value with len > 4
 INSERT INTO TIMESTAMPTZ_TST VALUES(1, 'Sat Mar 12 23:58:48 1000 IST');
-ERROR:  invalid value "Sat " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TST VALUES(1, 'Sat Mar 12 23:58:48 1...
                                               ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Sat " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TST VALUES(2, 'Sat Mar 12 23:58:48 10000 IST');
-ERROR:  invalid value "Sat " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TST VALUES(2, 'Sat Mar 12 23:58:48 1...
                                               ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Sat " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TST VALUES(3, 'Sat Mar 12 23:58:48 100000 IST');
-ERROR:  invalid value "Sat " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: INSERT INTO TIMESTAMPTZ_TST VALUES(3, 'Sat Mar 12 23:58:48 1...
                                               ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Sat " is invalid for "YYYY".
 INSERT INTO TIMESTAMPTZ_TST VALUES(3, '10000 Mar 12 23:58:48 IST');
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: INSERT INTO TIMESTAMPTZ_TST VALUES(3, '10000 Mar 12 23:58:48...
                                               ^
 INSERT INTO TIMESTAMPTZ_TST VALUES(4, '100000312 23:58:48 IST');
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: INSERT INTO TIMESTAMPTZ_TST VALUES(4, '100000312 23:58:48 IS...
                                               ^
 INSERT INTO TIMESTAMPTZ_TST VALUES(4, '1000000312 23:58:48 IST');
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 LINE 1: INSERT INTO TIMESTAMPTZ_TST VALUES(4, '1000000312 23:58:48 I...
                                               ^
 --Verify data
@@ -1281,145 +1281,145 @@ RESET TimeZone;
 --
 SET TimeZone to 'UTC';
 SELECT '2011-03-27 00:00:00 Europe/Moscow'::timestamptz;
-ERROR:  invalid value "Eu" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 00:00:00 Europe/Moscow'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Eu" is invalid for "TZH".
 SELECT '2011-03-27 01:00:00 Europe/Moscow'::timestamptz;
-ERROR:  invalid value "Eu" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 01:00:00 Europe/Moscow'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Eu" is invalid for "TZH".
 SELECT '2011-03-27 01:59:59 Europe/Moscow'::timestamptz;
-ERROR:  invalid value "Eu" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 01:59:59 Europe/Moscow'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Eu" is invalid for "TZH".
 SELECT '2011-03-27 02:00:00 Europe/Moscow'::timestamptz;
-ERROR:  invalid value "Eu" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 02:00:00 Europe/Moscow'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Eu" is invalid for "TZH".
 SELECT '2011-03-27 02:00:01 Europe/Moscow'::timestamptz;
-ERROR:  invalid value "Eu" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 02:00:01 Europe/Moscow'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Eu" is invalid for "TZH".
 SELECT '2011-03-27 02:59:59 Europe/Moscow'::timestamptz;
-ERROR:  invalid value "Eu" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 02:59:59 Europe/Moscow'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Eu" is invalid for "TZH".
 SELECT '2011-03-27 03:00:00 Europe/Moscow'::timestamptz;
-ERROR:  invalid value "Eu" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 03:00:00 Europe/Moscow'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Eu" is invalid for "TZH".
 SELECT '2011-03-27 03:00:01 Europe/Moscow'::timestamptz;
-ERROR:  invalid value "Eu" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 03:00:01 Europe/Moscow'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Eu" is invalid for "TZH".
 SELECT '2011-03-27 04:00:00 Europe/Moscow'::timestamptz;
-ERROR:  invalid value "Eu" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 04:00:00 Europe/Moscow'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Eu" is invalid for "TZH".
 SELECT '2011-03-27 00:00:00 MSK'::timestamptz;
-ERROR:  invalid value "MS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 00:00:00 MSK'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "MS" is invalid for "TZH".
 SELECT '2011-03-27 01:00:00 MSK'::timestamptz;
-ERROR:  invalid value "MS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 01:00:00 MSK'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "MS" is invalid for "TZH".
 SELECT '2011-03-27 01:59:59 MSK'::timestamptz;
-ERROR:  invalid value "MS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 01:59:59 MSK'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "MS" is invalid for "TZH".
 SELECT '2011-03-27 02:00:00 MSK'::timestamptz;
-ERROR:  invalid value "MS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 02:00:00 MSK'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "MS" is invalid for "TZH".
 SELECT '2011-03-27 02:00:01 MSK'::timestamptz;
-ERROR:  invalid value "MS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 02:00:01 MSK'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "MS" is invalid for "TZH".
 SELECT '2011-03-27 02:59:59 MSK'::timestamptz;
-ERROR:  invalid value "MS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 02:59:59 MSK'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "MS" is invalid for "TZH".
 SELECT '2011-03-27 03:00:00 MSK'::timestamptz;
-ERROR:  invalid value "MS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 03:00:00 MSK'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "MS" is invalid for "TZH".
 SELECT '2011-03-27 03:00:01 MSK'::timestamptz;
-ERROR:  invalid value "MS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 03:00:01 MSK'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "MS" is invalid for "TZH".
 SELECT '2011-03-27 04:00:00 MSK'::timestamptz;
-ERROR:  invalid value "MS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 04:00:00 MSK'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "MS" is invalid for "TZH".
 SELECT '2014-10-26 00:00:00 Europe/Moscow'::timestamptz;
-ERROR:  invalid value "Eu" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-26 00:00:00 Europe/Moscow'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Eu" is invalid for "TZH".
 SELECT '2014-10-26 00:59:59 Europe/Moscow'::timestamptz;
-ERROR:  invalid value "Eu" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-26 00:59:59 Europe/Moscow'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Eu" is invalid for "TZH".
 SELECT '2014-10-26 01:00:00 Europe/Moscow'::timestamptz;
-ERROR:  invalid value "Eu" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-26 01:00:00 Europe/Moscow'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Eu" is invalid for "TZH".
 SELECT '2014-10-26 01:00:01 Europe/Moscow'::timestamptz;
-ERROR:  invalid value "Eu" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-26 01:00:01 Europe/Moscow'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Eu" is invalid for "TZH".
 SELECT '2014-10-26 02:00:00 Europe/Moscow'::timestamptz;
-ERROR:  invalid value "Eu" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-26 02:00:00 Europe/Moscow'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Eu" is invalid for "TZH".
 SELECT '2014-10-26 00:00:00 MSK'::timestamptz;
-ERROR:  invalid value "MS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-26 00:00:00 MSK'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "MS" is invalid for "TZH".
 SELECT '2014-10-26 00:59:59 MSK'::timestamptz;
-ERROR:  invalid value "MS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-26 00:59:59 MSK'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "MS" is invalid for "TZH".
 SELECT '2014-10-26 01:00:00 MSK'::timestamptz;
-ERROR:  invalid value "MS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-26 01:00:00 MSK'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "MS" is invalid for "TZH".
 SELECT '2014-10-26 01:00:01 MSK'::timestamptz;
-ERROR:  invalid value "MS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-26 01:00:01 MSK'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "MS" is invalid for "TZH".
 SELECT '2014-10-26 02:00:00 MSK'::timestamptz;
-ERROR:  invalid value "MS" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-26 02:00:00 MSK'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "MS" is invalid for "TZH".
 SELECT '2011-03-27 00:00:00'::timestamp AT TIME ZONE 'Europe/Moscow';
              timezone              
 -----------------------------------
@@ -1643,186 +1643,186 @@ SELECT to_timestamp('NaN'::float);
 ERROR:  timestamp cannot be NaN
 SET TimeZone to 'Europe/Moscow';
 SELECT '2011-03-26 21:00:00 UTC'::timestamptz;
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 21:00:00 UTC'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-26 22:00:00 UTC'::timestamptz;
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 22:00:00 UTC'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-26 22:59:59 UTC'::timestamptz;
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 22:59:59 UTC'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-26 23:00:00 UTC'::timestamptz;
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 23:00:00 UTC'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-26 23:00:01 UTC'::timestamptz;
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 23:00:01 UTC'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-26 23:59:59 UTC'::timestamptz;
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 23:59:59 UTC'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-27 00:00:00 UTC'::timestamptz;
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 00:00:00 UTC'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2014-10-25 21:00:00 UTC'::timestamptz;
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-25 21:00:00 UTC'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2014-10-25 21:59:59 UTC'::timestamptz;
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-25 21:59:59 UTC'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2014-10-25 22:00:00 UTC'::timestamptz;
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-25 22:00:00 UTC'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2014-10-25 22:00:01 UTC'::timestamptz;
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-25 22:00:01 UTC'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2014-10-25 23:00:00 UTC'::timestamptz;
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-25 23:00:00 UTC'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 RESET TimeZone;
 SELECT '2011-03-26 21:00:00 UTC'::timestamptz AT TIME ZONE 'Europe/Moscow';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 21:00:00 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-26 22:00:00 UTC'::timestamptz AT TIME ZONE 'Europe/Moscow';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 22:00:00 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-26 22:59:59 UTC'::timestamptz AT TIME ZONE 'Europe/Moscow';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 22:59:59 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-26 23:00:00 UTC'::timestamptz AT TIME ZONE 'Europe/Moscow';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 23:00:00 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-26 23:00:01 UTC'::timestamptz AT TIME ZONE 'Europe/Moscow';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 23:00:01 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-26 23:59:59 UTC'::timestamptz AT TIME ZONE 'Europe/Moscow';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 23:59:59 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-27 00:00:00 UTC'::timestamptz AT TIME ZONE 'Europe/Moscow';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 00:00:00 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2014-10-25 21:00:00 UTC'::timestamptz AT TIME ZONE 'Europe/Moscow';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-25 21:00:00 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2014-10-25 21:59:59 UTC'::timestamptz AT TIME ZONE 'Europe/Moscow';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-25 21:59:59 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2014-10-25 22:00:00 UTC'::timestamptz AT TIME ZONE 'Europe/Moscow';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-25 22:00:00 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2014-10-25 22:00:01 UTC'::timestamptz AT TIME ZONE 'Europe/Moscow';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-25 22:00:01 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2014-10-25 23:00:00 UTC'::timestamptz AT TIME ZONE 'Europe/Moscow';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-25 23:00:00 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-26 21:00:00 UTC'::timestamptz AT TIME ZONE 'MSK';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 21:00:00 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-26 22:00:00 UTC'::timestamptz AT TIME ZONE 'MSK';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 22:00:00 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-26 22:59:59 UTC'::timestamptz AT TIME ZONE 'MSK';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 22:59:59 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-26 23:00:00 UTC'::timestamptz AT TIME ZONE 'MSK';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 23:00:00 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-26 23:00:01 UTC'::timestamptz AT TIME ZONE 'MSK';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 23:00:01 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-26 23:59:59 UTC'::timestamptz AT TIME ZONE 'MSK';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-26 23:59:59 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2011-03-27 00:00:00 UTC'::timestamptz AT TIME ZONE 'MSK';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2011-03-27 00:00:00 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2014-10-25 21:00:00 UTC'::timestamptz AT TIME ZONE 'MSK';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-25 21:00:00 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2014-10-25 21:59:59 UTC'::timestamptz AT TIME ZONE 'MSK';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-25 21:59:59 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2014-10-25 22:00:00 UTC'::timestamptz AT TIME ZONE 'MSK';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-25 22:00:00 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2014-10-25 22:00:01 UTC'::timestamptz AT TIME ZONE 'MSK';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-25 22:00:01 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 SELECT '2014-10-25 23:00:00 UTC'::timestamptz AT TIME ZONE 'MSK';
-ERROR:  invalid value "UT" for "TZH"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2014-10-25 23:00:00 UTC'::timestamptz AT TIME ZONE '...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "UT" is invalid for "TZH".
 --
 -- Test LOCAL time zone
 --

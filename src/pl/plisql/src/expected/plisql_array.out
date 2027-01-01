@@ -29,7 +29,7 @@ begin a[1..2] := array[3,4]; raise notice 'a = %', a; end$$;
 NOTICE:  a = {3,4}
 do $$ declare a int[];
 begin a[1..2] := 4; raise notice 'a = %', a; end$$;  -- error
-ERROR:  malformed array literal: "4"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: malformed array literal: "4"
 DETAIL:  Array value must start with "{" or dimension information.
 CONTEXT:  PL/iSQL function inline_code_block line 2 at assignment
 do $$ declare a complex[];

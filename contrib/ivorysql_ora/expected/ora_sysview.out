@@ -151,11 +151,11 @@ END;
 -- select ... from all_procedures
 SELECT OBJECT_NAME, OBJECT_TYPE, DETERMINISTIC, PARALLEL, AUTHID
 FROM ALL_PROCEDURES
-WHERE OBJECT_NAME = 'PROC_DEL_TB' OR OBJECT_NAME = 'FUNC_AUTHID';
+WHERE OBJECT_NAME = 'PROC_DEL_TB' OR OBJECT_NAME = 'FUNC_AUTHID' ORDER BY 1;
  object_name | object_type | deterministic | parallel | authid  
 -------------+-------------+---------------+----------+---------
- PROC_DEL_TB | PROCEDURE   | NO            | NO       | DEFINER
  FUNC_AUTHID | FUNCTION    | YES           | NO       | DEFINER
+ PROC_DEL_TB | PROCEDURE   | NO            | NO       | DEFINER
 (2 rows)
 
 -- create a function with all-lowercase name

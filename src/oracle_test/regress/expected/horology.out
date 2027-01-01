@@ -301,17 +301,17 @@ LINE 1: SELECT time with time zone 'T04+08';
 SET DateStyle = 'Postgres, MDY';
 -- Check Julian dates BC
 SELECT date 'J1520447' AS "Confucius' Birthday";
-ERROR:  invalid value "J152" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "J152" is invalid for "YYYY".
 SELECT date 'J0' AS "Julian Epoch";
-ERROR:  invalid value "J0" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "J0" is invalid for "YYYY".
 -- test error on dangling Julian units
 SELECT date '1995-08-06  J J J';
 ERROR:  trailing characters remain in input string after datetime format
 SELECT date 'J J 1520447';
-ERROR:  invalid value "J J " for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "J J " is invalid for "YYYY".
 -- We used to accept this input style, but it was based on a misreading
 -- of ISO8601, and it was never documented anyway
 SELECT timestamp with time zone 'Y2001M12D27H04M05S06.789+08';
@@ -339,11 +339,11 @@ ERROR:  trailing characters remain in input string after datetime format
 SELECT date '1995-08-06 -infinity';
 ERROR:  trailing characters remain in input string after datetime format
 SELECT date 'today infinity';
-ERROR:  invalid value "toda" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "toda" is invalid for "YYYY".
 SELECT date '-infinity infinity';
-ERROR:  invalid value "-inf" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "-inf" is invalid for "YYYY".
 SELECT timestamp '1995-08-06 epoch';
 ERROR:  datetime string and format model does not match
 SELECT timestamp '1995-08-06 infinity';
@@ -820,10 +820,9 @@ INSERT INTO TEMP_TIMESTAMP (f1)
   SELECT d1 FROM TIMESTAMP_TBL
   WHERE d1 BETWEEN '13-jun-1957' AND '1-jan-1997'
    OR d1 BETWEEN '1-jan-1999' AND '1-jan-2010';
-ERROR:  invalid value "ju" for "MM"
+ERROR:  ORA-01850: hour must be between 0 and 23
 LINE 3:   WHERE d1 BETWEEN '13-jun-1957' AND '1-jan-1997'
                            ^
-DETAIL:  Value must be an integer.
 SELECT f1 AS "timestamp"
   FROM TEMP_TIMESTAMP
   ORDER BY "timestamp";
@@ -873,57 +872,57 @@ DROP TABLE TEMP_TIMESTAMP;
 -- Comparisons between datetime types, especially overflow cases
 ---
 SELECT '2202020-10-05'::date::timestamp;  -- fail
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: SELECT '2202020-10-05'::date::timestamp;
                ^
 SELECT '2202020-10-05'::date > '2020-10-05'::timestamp as t;
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: SELECT '2202020-10-05'::date > '2020-10-05'::timestamp as t;
                ^
 SELECT '2020-10-05'::timestamp > '2202020-10-05'::date as f;
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: SELECT '2020-10-05'::timestamp > '2202020-10-05'::date as f;
                                          ^
 SELECT '2202020-10-05'::date::timestamptz;  -- fail
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: SELECT '2202020-10-05'::date::timestamptz;
                ^
 SELECT '2202020-10-05'::date > '2020-10-05'::timestamptz as t;
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: SELECT '2202020-10-05'::date > '2020-10-05'::timestamptz as ...
                ^
 SELECT '2020-10-05'::timestamptz > '2202020-10-05'::date as f;
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 LINE 1: SELECT '2020-10-05'::timestamptz > '2202020-10-05'::date as ...
                                            ^
 -- This conversion may work depending on timezone
 SELECT '4714-11-24 BC'::date::timestamptz;
-ERROR:  datetime format picture ends before converting entire input string
+ERROR:  ORA-01830: date format picture ends before converting entire input string
 LINE 1: SELECT '4714-11-24 BC'::date::timestamptz;
                ^
 SET TimeZone = 'UTC-2';
 SELECT '4714-11-24 BC'::date::timestamptz;  -- fail
-ERROR:  datetime format picture ends before converting entire input string
+ERROR:  ORA-01830: date format picture ends before converting entire input string
 LINE 1: SELECT '4714-11-24 BC'::date::timestamptz;
                ^
 SELECT '4714-11-24 BC'::date < '2020-10-05'::timestamptz as t;
-ERROR:  datetime format picture ends before converting entire input string
+ERROR:  ORA-01830: date format picture ends before converting entire input string
 LINE 1: SELECT '4714-11-24 BC'::date < '2020-10-05'::timestamptz as ...
                ^
 SELECT '2020-10-05'::timestamptz >= '4714-11-24 BC'::date as t;
-ERROR:  datetime format picture ends before converting entire input string
+ERROR:  ORA-01830: date format picture ends before converting entire input string
 LINE 1: SELECT '2020-10-05'::timestamptz >= '4714-11-24 BC'::date as...
                                             ^
 SELECT '4714-11-24 BC'::timestamp < '2020-10-05'::timestamptz as t;
-ERROR:  invalid value "BC" for "HH24"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '4714-11-24 BC'::timestamp < '2020-10-05'::timestampt...
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "BC" is invalid for "HH24".
 SELECT '2020-10-05'::timestamptz >= '4714-11-24 BC'::timestamp as t;
-ERROR:  invalid value "BC" for "HH24"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2020-10-05'::timestamptz >= '4714-11-24 BC'::timesta...
                                             ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "BC" is invalid for "HH24".
 RESET TimeZone;
 --
 -- Tests for BETWEEN
@@ -1043,14 +1042,14 @@ SHOW DateStyle;
 (1 row)
 
 INSERT INTO TIMESTAMP_TBL VALUES('13/06/1957');
-ERROR:  The hour value must be between 0 and 23.
+ERROR:  ORA-01850: hour must be between 0 and 23
 LINE 1: INSERT INTO TIMESTAMP_TBL VALUES('13/06/1957');
                                          ^
 SELECT count(*) as one FROM TIMESTAMP_TBL WHERE d1 = 'Jun 13 1957';
-ERROR:  invalid value "Jun " for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: ...ECT count(*) as one FROM TIMESTAMP_TBL WHERE d1 = 'Jun 13 19...
                                                              ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Jun " is invalid for "YYYY".
 SELECT d1 AS european_postgres FROM TIMESTAMP_TBL;
      european_postgres      
 ----------------------------
@@ -1127,8 +1126,8 @@ SELECT to_timestamp('2000January09Sunday', 'YYYYFMMonthDDFMDay');
 (1 row)
 
 SELECT to_timestamp('97/Feb/16', 'YYMonDD');
-ERROR:  invalid value "/Feb/16" for "Mon"
-DETAIL:  The given value did not match any of the allowed values for this field.
+ERROR:  ORA-01843: not a valid month
+DETAIL:  The value "/Feb/16" is invalid for "Mon".
 SELECT to_timestamp('97/Feb/16', 'YY:Mon:DD');
         to_timestamp        
 ----------------------------
@@ -1136,7 +1135,7 @@ SELECT to_timestamp('97/Feb/16', 'YY:Mon:DD');
 (1 row)
 
 SELECT to_timestamp('97/Feb/16', 'FXYY:Mon:DD');
-ERROR:  unmatched format separator ":"
+ERROR:  ORA-01861: literal does not match format string
 SELECT to_timestamp('97/Feb/16', 'FXYY/Mon/DD');
         to_timestamp        
 ----------------------------
@@ -1150,7 +1149,7 @@ SELECT to_timestamp('19971116', 'YYYYMMDD');
 (1 row)
 
 SELECT to_timestamp('20000-1116', 'YYYY-MMDD');
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 SELECT to_timestamp('1997 AD 11 16', 'YYYY BC MM DD');
         to_timestamp        
 ----------------------------
@@ -1338,15 +1337,15 @@ SELECT to_timestamp('2011-12-18 11:38 MSK', 'YYYY-MM-DD HH12:MI TZ');  -- dyntz
 (1 row)
 
 SELECT to_timestamp('2011-12-18 11:38ESTFOO24', 'YYYY-MM-DD HH12:MITZFOOSS');
-ERROR:  date format not recognized
+ERROR:  ORA-01821: date format not recognized
 SELECT to_timestamp('2011-12-18 11:38-05FOO24', 'YYYY-MM-DD HH12:MITZFOOSS');
-ERROR:  date format not recognized
+ERROR:  ORA-01821: date format not recognized
 SELECT to_timestamp('2011-12-18 11:38 JUNK', 'YYYY-MM-DD HH12:MI TZ');  -- error
 ERROR:  invalid value "JUNK" for "TZ"
 DETAIL:  Time zone abbreviation is not recognized.
 SELECT to_timestamp('2011-12-18 11:38 ...', 'YYYY-MM-DD HH12:MI TZ');  -- error
-ERROR:  invalid value ".." for "TZ"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value ".." is invalid for "TZ".
 SELECT to_timestamp('2011-12-18 11:38 -05', 'YYYY-MM-DD HH12:MI OF');
         to_timestamp        
 ----------------------------
@@ -1360,11 +1359,11 @@ SELECT to_timestamp('2011-12-18 11:38 +01:30', 'YYYY-MM-DD HH12:MI OF');
 (1 row)
 
 SELECT to_timestamp('2011-12-18 11:38 +xyz', 'YYYY-MM-DD HH12:MI OF');  -- error
-ERROR:  invalid value "xy" for "OF"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "xy" is invalid for "OF".
 SELECT to_timestamp('2011-12-18 11:38 +01:xyz', 'YYYY-MM-DD HH12:MI OF');  -- error
-ERROR:  invalid value "xy" for "OF"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "xy" is invalid for "OF".
 SELECT to_timestamp('2018-11-02 12:34:56.025', 'YYYY-MM-DD HH24:MI:SS.MS');
         to_timestamp        
 ----------------------------
@@ -1394,17 +1393,17 @@ SELECT i, to_timestamp('2018-11-02 12:34:56.1', 'YYYY-MM-DD HH24:MI:SS.FF' || i)
 (6 rows)
 
 SELECT i, to_timestamp('2018-11-02 12:34:56.12', 'YYYY-MM-DD HH24:MI:SS.FF' || i) FROM generate_series(1, 6) i;
-ERROR:  date format picture ends before converting entire input string.
+ERROR:  ORA-01830: date format picture ends before converting entire input string
 SELECT i, to_timestamp('2018-11-02 12:34:56.123', 'YYYY-MM-DD HH24:MI:SS.FF' || i) FROM generate_series(1, 6) i;
-ERROR:  date format picture ends before converting entire input string.
+ERROR:  ORA-01830: date format picture ends before converting entire input string
 SELECT i, to_timestamp('2018-11-02 12:34:56.1234', 'YYYY-MM-DD HH24:MI:SS.FF' || i) FROM generate_series(1, 6) i;
-ERROR:  date format picture ends before converting entire input string.
+ERROR:  ORA-01830: date format picture ends before converting entire input string
 SELECT i, to_timestamp('2018-11-02 12:34:56.12345', 'YYYY-MM-DD HH24:MI:SS.FF' || i) FROM generate_series(1, 6) i;
-ERROR:  date format picture ends before converting entire input string.
+ERROR:  ORA-01830: date format picture ends before converting entire input string
 SELECT i, to_timestamp('2018-11-02 12:34:56.123456', 'YYYY-MM-DD HH24:MI:SS.FF' || i) FROM generate_series(1, 6) i;
-ERROR:  date format picture ends before converting entire input string.
+ERROR:  ORA-01830: date format picture ends before converting entire input string
 SELECT i, to_timestamp('2018-11-02 12:34:56.123456789', 'YYYY-MM-DD HH24:MI:SS.FF' || i) FROM generate_series(1, 6) i;
-ERROR:  date format picture ends before converting entire input string.
+ERROR:  ORA-01830: date format picture ends before converting entire input string
 SELECT to_date('1 4 1902', 'Q MM YYYY');  -- Q is ignored
   to_date   
 ------------
@@ -1538,8 +1537,8 @@ SELECT to_timestamp('2000 ++ JUN', 'YYYY  MON');
 (1 row)
 
 SELECT to_timestamp('2000 + + JUN', 'YYYY  MON');
-ERROR:  invalid value "+" for "MON"
-DETAIL:  The given value did not match any of the allowed values for this field.
+ERROR:  ORA-01843: not a valid month
+DETAIL:  The value "+" is invalid for "MON".
 SELECT to_timestamp('2000 + + JUN', 'YYYY   MON');
         to_timestamp        
 ----------------------------
@@ -1583,11 +1582,11 @@ SELECT to_date('2011   12 18', 'YYYY  MM DD');
 (1 row)
 
 SELECT to_date('2011 12 18', 'YYYYxMMxDD');
-ERROR:  date format not recognized
+ERROR:  ORA-01821: date format not recognized
 SELECT to_date('2011x 12x 18', 'YYYYxMMxDD');
-ERROR:  date format not recognized
+ERROR:  ORA-01821: date format not recognized
 SELECT to_date('2011 x12 x18', 'YYYYxMMxDD');
-ERROR:  date format not recognized
+ERROR:  ORA-01821: date format not recognized
 --
 -- Check errors for some incorrect usages of to_timestamp() and to_date()
 --
@@ -1597,17 +1596,20 @@ ERROR:  invalid combination of date conventions
 HINT:  Do not mix Gregorian and ISO week date conventions in a formatting template.
 -- Insufficient characters in the source string:
 SELECT to_timestamp('19971', 'YYYYMMDD');
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 -- Insufficient digit characters for a single node:
 SELECT to_timestamp('19971)24', 'YYYYMMDD');
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 -- We don't accept full-length day or month names if short form is specified:
 SELECT to_timestamp('Friday 1-January-1999', 'DY DD MON YYYY');
-ERROR:  invalid value "da" for "DD"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "da" is invalid for "DD".
 SELECT to_timestamp('Fri 1-January-1999', 'DY DD MON YYYY');
-ERROR:  invalid value "uary" for "YYYY"
-DETAIL:  Value must be an integer.
+        to_timestamp        
+----------------------------
+ 1999-01-01 00:00:00.000000
+(1 row)
+
 SELECT to_timestamp('Fri 1-Jan-1999', 'DY DD MON YYYY');  -- ok
         to_timestamp        
 ----------------------------
@@ -1620,19 +1622,19 @@ ERROR:  conflicting values for "Mon" field in formatting string
 DETAIL:  This value contradicts a previous setting for the same field type.
 -- Non-numeric input:
 SELECT to_timestamp('199711xy', 'YYYYMMDD');
-ERROR:  invalid value "xy" for "DD"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "xy" is invalid for "DD".
 -- Input that doesn't fit in an int:
 SELECT to_timestamp('10000000000', 'FMYYYY');
 ERROR:  value for "YYYY" in source string is out of range
 DETAIL:  Value must be in the range -2147483648 to 2147483647.
 -- Out-of-range and not-quite-out-of-range fields:
 SELECT to_timestamp('2016-06-13 25:00:00', 'YYYY-MM-DD HH24:MI:SS');
-ERROR:  The hour value must be between 0 and 23.
+ERROR:  ORA-01850: hour must be between 0 and 23
 SELECT to_timestamp('2016-06-13 15:60:00', 'YYYY-MM-DD HH24:MI:SS');
-ERROR:  The minute value must be between 0 and 59.
+ERROR:  ORA-01851: minutes must be between 0 and 59
 SELECT to_timestamp('2016-06-13 15:50:60', 'YYYY-MM-DD HH24:MI:SS');
-ERROR:  The second must be between 0 and 59.
+ERROR:  ORA-01852: seconds must be between 0 and 59
 SELECT to_timestamp('2016-06-13 15:50:55', 'YYYY-MM-DD HH24:MI:SS');  -- ok
         to_timestamp        
 ----------------------------
@@ -1640,11 +1642,11 @@ SELECT to_timestamp('2016-06-13 15:50:55', 'YYYY-MM-DD HH24:MI:SS');  -- ok
 (1 row)
 
 SELECT to_timestamp('2016-06-13 15:50:55', 'YYYY-MM-DD HH:MI:SS');
-ERROR:  The hour value must be between 1 and 12.
+ERROR:  ORA-01849: hour must be between 1 and 12
 SELECT to_timestamp('2016-13-01 15:50:55', 'YYYY-MM-DD HH24:MI:SS');
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 SELECT to_timestamp('2016-02-30 15:50:55', 'YYYY-MM-DD HH24:MI:SS');
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01839: date not valid for month specified
 SELECT to_timestamp('2016-02-29 15:50:55', 'YYYY-MM-DD HH24:MI:SS');  -- ok
         to_timestamp        
 ----------------------------
@@ -1652,7 +1654,7 @@ SELECT to_timestamp('2016-02-29 15:50:55', 'YYYY-MM-DD HH24:MI:SS');  -- ok
 (1 row)
 
 SELECT to_timestamp('2015-02-29 15:50:55', 'YYYY-MM-DD HH24:MI:SS');
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01839: date not valid for month specified
 SELECT to_timestamp('2015-02-11 86000', 'YYYY-MM-DD SSSS');  -- ok
         to_timestamp        
 ----------------------------
@@ -1670,9 +1672,9 @@ SELECT to_timestamp('2015-02-11 86000', 'YYYY-MM-DD SSSSS');  -- ok
 SELECT to_timestamp('2015-02-11 86400', 'YYYY-MM-DD SSSSS');
 ERROR:  date/time field value out of range: "2015-02-11 86400"
 SELECT to_date('2016-13-10', 'YYYY-MM-DD');
-ERROR:  The value of month is invalid.
+ERROR:  ORA-01843: not a valid month
 SELECT to_date('2016-02-30', 'YYYY-MM-DD');
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01839: date not valid for month specified
 SELECT to_date('2016-02-29', 'YYYY-MM-DD');  -- ok
   to_date   
 ------------
@@ -1680,7 +1682,7 @@ SELECT to_date('2016-02-29', 'YYYY-MM-DD');  -- ok
 (1 row)
 
 SELECT to_date('2015-02-29', 'YYYY-MM-DD');
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01839: date not valid for month specified
 SELECT to_date('2015 365', 'YYYY DDD');  -- ok
   to_date   
 ------------
@@ -1702,13 +1704,9 @@ SELECT to_date('2016 366', 'YYYY DDD');  -- ok
 (1 row)
 
 SELECT to_date('2016 367', 'YYYY DDD');
-ERROR:  date/time field value out of range: "2016 367"
-SELECT to_date('0000-02-01','YYYY-MM-DD') = to_date(to_char(current_date,'YYYY')||'-02-01','YYYY-MM-DD') AS current_year;  -- allowed, though it shouldn't be
- current_year 
---------------
- t
-(1 row)
-
+ERROR:  ORA-01848: day of year must be between 1 and 365 (366 for leap year)
+SELECT to_date('0000-02-01','YYYY-MM-DD');  -- not allowed
+ERROR:  ORA-01841: (full) year must be between -4713 and +9999, and not be 0
 -- to_char's TZ format code produces zone abbrev if known
 SELECT to_char('2012-12-12 12:00'::timestamptz, 'YYYY-MM-DD HH:MI:SS TZ');
          to_char         
@@ -1740,10 +1738,10 @@ SELECT '2012-12-12 12:00'::timestamptz;
 (1 row)
 
 SELECT '2012-12-12 12:00 America/New_York'::timestamptz;
-ERROR:  invalid value "Am" for "SS"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: SELECT '2012-12-12 12:00 America/New_York'::timestamptz;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "Am" is invalid for "SS".
 SELECT to_char('2012-12-12 12:00'::timestamptz, 'YYYY-MM-DD HH:MI:SS TZ');
           to_char           
 ----------------------------

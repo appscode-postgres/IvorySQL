@@ -1452,3 +1452,416 @@ LANGUAGE internal
 STRICT
 PARALLEL SAFE
 IMMUTABLE;
+
+/*
+ * TO_CHAR for numbers with a format.  This adds the formats that the function
+ * in pg_catalog doesn't have, and puts the dollar sign in the right place.
+ */
+DROP FUNCTION sys.to_char(sys.number, pg_catalog.text);
+
+CREATE FUNCTION sys.to_char(sys.number, pg_catalog.text)
+RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_number_to_char'
+LANGUAGE C STABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.to_char(sys.number, pg_catalog.text, pg_catalog.text)
+RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_number_to_char'
+LANGUAGE C STABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.to_char(pg_catalog.int2, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1::sys.number, $2);
+
+CREATE FUNCTION sys.to_char(pg_catalog.int2, pg_catalog.text, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1::sys.number, $2, $3);
+
+CREATE FUNCTION sys.to_char(pg_catalog.int4, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1::sys.number, $2);
+
+CREATE FUNCTION sys.to_char(pg_catalog.int4, pg_catalog.text, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1::sys.number, $2, $3);
+
+CREATE FUNCTION sys.to_char(pg_catalog.int8, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1::sys.number, $2);
+
+CREATE FUNCTION sys.to_char(pg_catalog.int8, pg_catalog.text, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1::sys.number, $2, $3);
+
+CREATE FUNCTION sys.to_char(pg_catalog.numeric, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1::sys.number, $2);
+
+CREATE FUNCTION sys.to_char(pg_catalog.numeric, pg_catalog.text, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1::sys.number, $2, $3);
+
+CREATE FUNCTION sys.to_char(pg_catalog.float4, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1::sys.number, $2);
+
+CREATE FUNCTION sys.to_char(pg_catalog.float4, pg_catalog.text, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1::sys.number, $2, $3);
+
+CREATE FUNCTION sys.to_char(pg_catalog.float8, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1::sys.number, $2);
+
+CREATE FUNCTION sys.to_char(pg_catalog.float8, pg_catalog.text, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1::sys.number, $2, $3);
+
+CREATE FUNCTION sys.to_char(sys.binary_float, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1::sys.number, $2);
+
+CREATE FUNCTION sys.to_char(sys.binary_float, pg_catalog.text, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1::sys.number, $2, $3);
+
+CREATE FUNCTION sys.to_char(sys.binary_double, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1::sys.number, $2);
+
+CREATE FUNCTION sys.to_char(sys.binary_double, pg_catalog.text, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1::sys.number, $2, $3);
+
+/* A string with a format is converted to a number first. */
+CREATE FUNCTION sys.to_char(pg_catalog.text, pg_catalog.text)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char(sys.to_number($1), $2);
+
+CREATE FUNCTION sys.to_number(pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_to_number'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/* ... DEFAULT x ON CONVERSION ERROR and VALIDATE_CONVERSION */
+CREATE FUNCTION sys.ora_to_number_or_default(pg_catalog.text, pg_catalog.text)
+RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_to_number_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_number_or_default(pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_to_number_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_number_or_default(pg_catalog.text, pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_to_number_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_binary_float_or_default(pg_catalog.text, pg_catalog.text)
+RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_to_binary_float_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_binary_float_or_default(pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_to_binary_float_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_binary_float_or_default(pg_catalog.text, pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_to_binary_float_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_binary_double_or_default(pg_catalog.text, pg_catalog.text)
+RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_to_binary_double_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_binary_double_or_default(pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_to_binary_double_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_binary_double_or_default(pg_catalog.text, pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_to_binary_double_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_date_or_default(pg_catalog.text, pg_catalog.text)
+RETURNS sys.oradate
+AS 'MODULE_PATHNAME', 'ora_to_date_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_date_or_default(pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.oradate
+AS 'MODULE_PATHNAME', 'ora_to_date_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_date_or_default(pg_catalog.text, pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.oradate
+AS 'MODULE_PATHNAME', 'ora_to_date_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_timestamp_or_default(pg_catalog.text, pg_catalog.text)
+RETURNS sys.oratimestamp
+AS 'MODULE_PATHNAME', 'ora_to_timestamp_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_timestamp_or_default(pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.oratimestamp
+AS 'MODULE_PATHNAME', 'ora_to_timestamp_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_timestamp_or_default(pg_catalog.text, pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.oratimestamp
+AS 'MODULE_PATHNAME', 'ora_to_timestamp_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_timestamp_tz_or_default(pg_catalog.text, pg_catalog.text)
+RETURNS sys.oratimestamptz
+AS 'MODULE_PATHNAME', 'ora_to_timestamp_tz_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_timestamp_tz_or_default(pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.oratimestamptz
+AS 'MODULE_PATHNAME', 'ora_to_timestamp_tz_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_timestamp_tz_or_default(pg_catalog.text, pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.oratimestamptz
+AS 'MODULE_PATHNAME', 'ora_to_timestamp_tz_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_dsinterval_or_default(pg_catalog.text, pg_catalog.text)
+RETURNS sys.dsinterval
+AS 'MODULE_PATHNAME', 'ora_to_dsinterval_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_dsinterval_or_default(pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.dsinterval
+AS 'MODULE_PATHNAME', 'ora_to_dsinterval_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_dsinterval_or_default(pg_catalog.text, pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.dsinterval
+AS 'MODULE_PATHNAME', 'ora_to_dsinterval_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_yminterval_or_default(pg_catalog.text, pg_catalog.text)
+RETURNS sys.yminterval
+AS 'MODULE_PATHNAME', 'ora_to_yminterval_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_yminterval_or_default(pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.yminterval
+AS 'MODULE_PATHNAME', 'ora_to_yminterval_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_to_yminterval_or_default(pg_catalog.text, pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS sys.yminterval
+AS 'MODULE_PATHNAME', 'ora_to_yminterval_or_default'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_validate_conversion(pg_catalog.text, pg_catalog.text)
+RETURNS pg_catalog.int4
+AS 'MODULE_PATHNAME', 'ora_validate_conversion'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_validate_conversion(pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS pg_catalog.int4
+AS 'MODULE_PATHNAME', 'ora_validate_conversion'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+CREATE FUNCTION sys.ora_validate_conversion(pg_catalog.text, pg_catalog.text, pg_catalog.text, pg_catalog.text)
+RETURNS pg_catalog.int4
+AS 'MODULE_PATHNAME', 'ora_validate_conversion'
+LANGUAGE C STABLE PARALLEL UNSAFE;
+
+/* MOD returns the first argument if the second one is 0. */
+CREATE FUNCTION sys.mod(pg_catalog.int2, pg_catalog.int2) RETURNS pg_catalog.int2
+AS 'MODULE_PATHNAME', 'ora_int2_mod'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.mod(pg_catalog.int4, pg_catalog.int4) RETURNS pg_catalog.int4
+AS 'MODULE_PATHNAME', 'ora_int4_mod'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.mod(pg_catalog.int8, pg_catalog.int8) RETURNS pg_catalog.int8
+AS 'MODULE_PATHNAME', 'ora_int8_mod'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.mod(pg_catalog.numeric, pg_catalog.numeric) RETURNS pg_catalog.numeric
+AS 'MODULE_PATHNAME', 'ora_number_mod'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.remainder(sys.number, sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_remainder'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.remainder(sys.binary_double, sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_double_remainder'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.bin_to_num(VARIADIC sys.number[]) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_bin_to_num'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/* hashes of the bytes that Oracle would store */
+CREATE FUNCTION sys.standard_hash(pg_catalog.text, method pg_catalog.text DEFAULT 'SHA1')
+RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_standard_hash_text'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.standard_hash(pg_catalog.bytea, method pg_catalog.text DEFAULT 'SHA1')
+RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_standard_hash_text'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.standard_hash(sys.number, method pg_catalog.text DEFAULT 'SHA1')
+RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_standard_hash_number'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.standard_hash(sys.oradate, method pg_catalog.text DEFAULT 'SHA1')
+RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_standard_hash_date'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.standard_hash(sys.oratimestamp, method pg_catalog.text DEFAULT 'SHA1')
+RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_standard_hash_date'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/* character functions */
+CREATE FUNCTION sys.soundex(pg_catalog.text) RETURNS sys.oravarcharchar
+AS 'MODULE_PATHNAME', 'ora_soundex'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.nlssort(pg_catalog.text) RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_nlssort'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.nlssort(pg_catalog.text, pg_catalog.text) RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_nlssort'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.ora_check_nls_case(pg_catalog.text, nlsparam pg_catalog.text)
+RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_check_nls_case'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.nls_upper(pg_catalog.text) RETURNS pg_catalog.text
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
+RETURN pg_catalog.upper($1);
+
+CREATE FUNCTION sys.nls_upper(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.text
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
+RETURN pg_catalog.upper(sys.ora_check_nls_case($1, $2));
+
+CREATE FUNCTION sys.nls_lower(pg_catalog.text) RETURNS pg_catalog.text
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
+RETURN pg_catalog.lower($1);
+
+CREATE FUNCTION sys.nls_lower(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.text
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
+RETURN pg_catalog.lower(sys.ora_check_nls_case($1, $2));
+
+CREATE FUNCTION sys.nls_initcap(pg_catalog.text) RETURNS pg_catalog.text
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
+RETURN pg_catalog.initcap($1);
+
+CREATE FUNCTION sys.nls_initcap(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.text
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
+RETURN pg_catalog.initcap(sys.ora_check_nls_case($1, $2));
+
+CREATE FUNCTION sys.length2(pg_catalog.text) RETURNS pg_catalog.int4
+AS 'MODULE_PATHNAME', 'ora_length2'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.length4(pg_catalog.text) RETURNS pg_catalog.int4
+AS 'textlen' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+/* The national character set is the one of the database. */
+CREATE FUNCTION sys.nchr(sys.number) RETURNS pg_catalog.text
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
+RETURN pg_catalog.chr(pg_catalog.trunc($1)::pg_catalog.int4);
+
+CREATE FUNCTION sys.to_nchar(pg_catalog.text) RETURNS pg_catalog.text
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
+RETURN $1;
+
+CREATE FUNCTION sys.to_nchar(sys.number) RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1);
+
+CREATE FUNCTION sys.to_nchar(sys.number, pg_catalog.text) RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1, $2);
+
+CREATE FUNCTION sys.to_nchar(sys.oradate) RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1);
+
+CREATE FUNCTION sys.to_nchar(sys.oradate, pg_catalog.text) RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1, $2);
+
+CREATE FUNCTION sys.to_nchar(sys.oratimestamp) RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1);
+
+CREATE FUNCTION sys.to_nchar(sys.oratimestamp, pg_catalog.text) RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1, $2);
+
+CREATE FUNCTION sys.to_nchar(sys.oratimestamptz) RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1);
+
+CREATE FUNCTION sys.to_nchar(sys.oratimestamptz, pg_catalog.text) RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1, $2);
+
+CREATE FUNCTION sys.to_nchar(sys.oratimestampltz) RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1);
+
+CREATE FUNCTION sys.to_nchar(sys.oratimestampltz, pg_catalog.text) RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.to_char($1, $2);
+
+CREATE FUNCTION sys.to_nclob(pg_catalog.text) RETURNS sys.nclob
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
+RETURN $1::sys.nclob;
+
+/* pg_catalog.sys_guid() of uuid-ossp returns bytea */
+CREATE FUNCTION sys.sys_guid() RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_sys_guid_raw'
+LANGUAGE C VOLATILE PARALLEL SAFE;
+
+CREATE FUNCTION sys.rowidtochar(sys.rowid) RETURNS pg_catalog.text
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
+RETURN $1::pg_catalog.text;
+
+CREATE FUNCTION sys.chartorowid(pg_catalog.text) RETURNS sys.rowid
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN $1::sys.rowid;

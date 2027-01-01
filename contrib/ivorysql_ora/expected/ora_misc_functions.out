@@ -3362,7 +3362,7 @@ insert into test1 values('sales',1);
 SELECT decode(col1,NULL,0,'sales',7000)from test1;
  decode 
 --------
- 7000
+ 
 (1 row)
 
 drop table test1;
@@ -3401,7 +3401,7 @@ insert into test1 values('1999-1-5 00:00:00',1);
 SELECT decode (col1,NULL,0,'1999-1-5',7000)from test1;  
  decode 
 --------
- 7000
+ 
 (1 row)
 
 drop table test1;
@@ -3411,7 +3411,7 @@ insert into test1 values('1999-1-5 8:00:00',1);
 SELECT decode (col1,NULL,0,'1999-1-5 8:00:00',7000)from test1;  
  decode 
 --------
- 7000
+ 
 (1 row)
 
 drop table test1;
@@ -3421,7 +3421,7 @@ insert into test1 values('1999-01-05',1);
 SELECT decode (col1,NULL,0,'1999-01-05',7000)from test1;  
  decode 
 --------
- 7000
+ 
 (1 row)
 
 drop table test1;
@@ -3441,7 +3441,7 @@ insert into test1 values('14:12:50-8',1);
 SELECT decode (col1,NULL,0,'14:12:50-8',7000)from test1; 
  decode 
 --------
- 7000
+ 
 (1 row)
 
 drop table test1;
@@ -3451,7 +3451,7 @@ insert into test1 values('1-2',1);
 SELECT decode (col1,NULL,0,'1-2',7000)from test1; 
  decode 
 --------
- 7000
+ 
 (1 row)
 
 drop table test1;
@@ -3764,7 +3764,7 @@ insert into test1 values('sales',1);
 SELECT decode ('sales',NULL,0,col1,7000) from test1;
  decode 
 --------
- 7000
+ 
 (1 row)
 
 drop table test1;

@@ -154,7 +154,7 @@ SELECT fun2(2) FROM dual;
 ALTER TABLE t1 ALTER COLUMN id TYPE integer using id::integer;
 --because the column id type is changed from varchar to int, failed to call the function again
 SELECT fun2(2) FROM dual; --failed
-ERROR:  invalid input syntax for type integer: "a"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "a"
 CONTEXT:  PL/iSQL function fun2(integer) while casting return value to function's return type
 ALTER FUNCTION fun2 COMPILE;
 SELECT prostatus FROM pg_proc WHERE proname like 'fun2'; --v
@@ -164,7 +164,7 @@ SELECT prostatus FROM pg_proc WHERE proname like 'fun2'; --v
 (1 row)
 
 SELECT fun2(2) FROM dual; --failed
-ERROR:  invalid input syntax for type integer: "a"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "a"
 CONTEXT:  PL/iSQL function fun2(integer) while casting return value to function's return type
 DROP FUNCTION fun2; 
 DROP TABLE t1;
@@ -269,10 +269,10 @@ SELECT count(*) FROM pg_depend d, pg_class c, pg_proc p
 
 --change the column id type from int to varchar, call the function
 SELECT fun3(3) FROM dual;  --failed
-ERROR:  invalid input syntax for type integer: "a"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "a"
 CONTEXT:  PL/iSQL function fun3(integer) line 1 during statement block local variable initialization
 SELECT fun4(4) FROM dual;  --failed
-ERROR:  invalid input syntax for type integer: "a"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "a"
 CONTEXT:  PL/iSQL function inf1 line 2 during statement block local variable initialization
 PL/iSQL function fun4(integer) line 7 at RETURN
 SELECT fun5(5) FROM dual;  --successfully
@@ -304,10 +304,10 @@ SELECT prostatus FROM pg_proc WHERE proname like 'fun5'; --v
 (1 row)
 
 SELECT fun3(3) FROM dual;  --failed
-ERROR:  invalid input syntax for type integer: "a"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "a"
 CONTEXT:  PL/iSQL function fun3(integer) line 1 during statement block local variable initialization
 SELECT fun4(4) FROM dual;  --failed
-ERROR:  invalid input syntax for type integer: "a"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "a"
 CONTEXT:  PL/iSQL function inf1 line 2 during statement block local variable initialization
 PL/iSQL function fun4(integer) line 7 at RETURN
 SELECT fun5(5) FROM dual;  --successfully
@@ -1613,7 +1613,7 @@ BEGIN
   CALL p1(a);
 END;
 /
-ERROR:  invalid input syntax for type integer: "abc"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "abc"
 LINE 1: a := 'abc'
              ^
 QUERY:  a := 'abc'
@@ -1628,7 +1628,7 @@ BEGIN
   CALL p1(a);
 END;
 /
-ERROR:  invalid input syntax for type integer: "abc"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "abc"
 LINE 1: a := 'abc'
              ^
 QUERY:  a := 'abc'
@@ -1643,7 +1643,7 @@ BEGIN
     res.first_name, res.last_name, res.phone_number;
 END;
 /
-ERROR:  invalid input syntax for type integer: "abc"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "abc"
 LINE 1: a.phone_number := 'abc'
                           ^
 QUERY:  a.phone_number := 'abc'
@@ -1654,7 +1654,7 @@ BEGIN
   CALL p1(f1(1));
 END;
 /
-ERROR:  invalid input syntax for type integer: "abc"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "abc"
 LINE 1: a.phone_number := 'abc'
                           ^
 QUERY:  a.phone_number := 'abc'
@@ -1668,7 +1668,7 @@ BEGIN
   raise notice '%', pkg1.pfun(a);
 END;
 /
-ERROR:  invalid input syntax for type integer: "abc"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "abc"
 LINE 1: var1.phone_number := 'abc'
                              ^
 QUERY:  var1.phone_number := 'abc'

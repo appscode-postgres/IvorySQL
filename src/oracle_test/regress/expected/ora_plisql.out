@@ -1459,7 +1459,7 @@ variable x number;
 call ff_test('abc', '123456789') into :x;
 NOTICE:  abc
 NOTICE:  123456789
-ERROR:  invalid input syntax for type numeric: "abc123456789"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type numeric: "abc123456789"
 print x
  X 
 ---

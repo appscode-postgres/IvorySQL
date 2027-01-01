@@ -246,7 +246,7 @@ FROM   (VALUES (NULL::timestamp), ('2017-08-22 00:09:59.518762'),
         ('2013-08-22 00:11:52.62+01'), ('2013-08-22 11:59:59+04')) x(v)
 WHERE  timestamp_hash(v)::bit(32) != timestamp_hash_extended(v, 0)::bit(32)
        OR timestamp_hash(v)::bit(32) = timestamp_hash_extended(v, 1)::bit(32);
-ERROR:  datetime format picture ends before converting entire input string
+ERROR:  ORA-01830: date format picture ends before converting entire input string
 LINE 5:         ('2015-08-20 00:11:52.51762-08'),
                  ^
 SELECT v as value, uuid_hash(v)::bit(32) as standard,

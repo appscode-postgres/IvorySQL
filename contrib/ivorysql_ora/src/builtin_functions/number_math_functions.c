@@ -35,6 +35,11 @@
 PG_FUNCTION_INFO_V1(ora_number_round);
 PG_FUNCTION_INFO_V1(ora_number_trunc);
 PG_FUNCTION_INFO_V1(ora_number_mod);
+PG_FUNCTION_INFO_V1(ora_int2_mod);
+PG_FUNCTION_INFO_V1(ora_int4_mod);
+PG_FUNCTION_INFO_V1(ora_int8_mod);
+PG_FUNCTION_INFO_V1(ora_number_remainder);
+PG_FUNCTION_INFO_V1(ora_double_remainder);
 PG_FUNCTION_INFO_V1(ora_number_sqrt);
 PG_FUNCTION_INFO_V1(ora_number_exp);
 PG_FUNCTION_INFO_V1(ora_number_ln);
@@ -312,6 +317,69 @@ ora_number_mod(PG_FUNCTION_ARGS)
 		PG_RETURN_NUMERIC(num1);
 
 	PG_RETURN_NUMERIC(call_numeric(numeric_mod, num1, num2));
+}
+
+/* the same for integers */
+#define INTEGER_MOD_FUNCTION(name, type) \
+Datum \
+name(PG_FUNCTION_ARGS) \
+{ \
+	if (PG_GETARG_##type(1) == 0) \
+		PG_RETURN_##type(PG_GETARG_##type(0)); \
+	/* avoid the overflow of the smallest integer divided by -1 */ \
+	if (PG_GETARG_##type(1) == -1) \
+		PG_RETURN_##type(0); \
+	PG_RETURN_##type(PG_GETARG_##type(0) % PG_GETARG_##type(1)); \
+}
+
+INTEGER_MOD_FUNCTION(ora_int2_mod, INT16)
+INTEGER_MOD_FUNCTION(ora_int4_mod, INT32)
+INTEGER_MOD_FUNCTION(ora_int8_mod, INT64)
+
+/*
+ * REMAINDER(n2, n1): n2 - n1 * N, where N is the integer that is nearest to
+ * n2 / n1, and the even one if two are equally near
+ */
+Datum
+ora_number_remainder(PG_FUNCTION_ARGS)
+{
+	Numeric		num1 = PG_GETARG_NUMERIC(0);
+	Numeric		num2 = PG_GETARG_NUMERIC(1);
+	Numeric		zero = int64_to_numeric(0);
+	Numeric		rest = call_numeric(numeric_mod, num1, num2);
+	Numeric		absrest = DatumGetNumeric(DirectFunctionCall1(numeric_abs, NumericGetDatum(rest)));
+	Numeric		absnum2 = DatumGetNumeric(DirectFunctionCall1(numeric_abs, NumericGetDatum(num2)));
+	int			cmp;
+
+	if (numeric_is_nan(rest) || numeric_is_inf(num2))
+		PG_RETURN_NUMERIC(rest);
+
+	cmp = DatumGetInt32(DirectFunctionCall2(numeric_cmp,
+											NumericGetDatum(call_numeric(numeric_add, absrest, absrest)),
+											NumericGetDatum(absnum2)));
+	if (cmp == 0)
+	{
+		Numeric		quotient = call_numeric(numeric_div_trunc, num1, num2);
+
+		if (!is_zero(call_numeric(numeric_mod, quotient, int64_to_numeric(2))))
+			cmp = 1;
+	}
+	if (cmp > 0)
+	{
+		if (DatumGetBool(DirectFunctionCall2(numeric_lt, NumericGetDatum(rest),
+											 NumericGetDatum(zero))))
+			rest = call_numeric(numeric_add, rest, absnum2);
+		else
+			rest = call_numeric(numeric_sub, rest, absnum2);
+	}
+	PG_RETURN_NUMERIC(trim_numeric(rest));
+}
+
+/* C has the same rule for floating-point numbers. */
+Datum
+ora_double_remainder(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_FLOAT8(remainder(PG_GETARG_FLOAT8(0), PG_GETARG_FLOAT8(1)));
 }
 
 Datum
