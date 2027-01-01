@@ -360,13 +360,16 @@ finish_path(ParseState *pstate, PathExpr *path, int location)
 static Node *
 transform_subscript(ParseState *pstate, PathExpr *path, FuncCall *call)
 {
+	PLiSQL_expr *expr = (PLiSQL_expr *) pstate->p_ref_hook_state;
 	bool		strings = (path->type->tbltype->tbl_kind == PLISQL_TBL_ASSOC_STRING);
 	Node	   *arg;
 	Node	   *result;
 	Oid			argtype;
 
+	expr->subscript_level++;
 	arg = transformExpr(pstate, (Node *) linitial(call->args),
 						pstate->p_expr_kind);
+	expr->subscript_level--;
 	argtype = exprType(arg);
 	result = coerce_to_target_type(pstate, arg, argtype,
 								   strings ? TEXTOID : INT4OID, -1,

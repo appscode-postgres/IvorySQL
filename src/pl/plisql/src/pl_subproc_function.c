@@ -3090,7 +3090,7 @@ plisql_dynamic_compile_subproc(FunctionCallInfo fcinfo,
 	function->fn_input_collation = fcinfo->fncollation;
 	function->fn_cxt = func_cxt;
 	function->out_param_varno = -1; /* set up for no OUT param */
-	function->resolve_option = plisql_variable_conflict;
+	function->resolve_option = subprocfunc->function->resolve_option;
 	function->print_strict_params = plisql_print_strict_params;
 	/* only promote extra warnings and errors at CREATE FUNCTION time */
 	function->extra_warnings = 0;

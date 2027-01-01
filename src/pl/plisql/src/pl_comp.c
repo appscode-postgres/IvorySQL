@@ -1692,6 +1692,7 @@ plisql_parser_setup(struct ParseState *pstate, PLiSQL_expr * expr)
 	pstate->p_subprocfunc_hook = plisql_subprocfunc_ref;
 	/* no need to use p_coerce_param_hook */
 	pstate->p_ref_hook_state = expr;
+	expr->subscript_level = 0;	/* there can have been an error */
 
 	if (expr->func->trigrefs != NULL)
 	{
@@ -1724,6 +1725,31 @@ plisql_parser_setup(struct ParseState *pstate, PLiSQL_expr * expr)
 }
 
 /*
+ * Is there a table column of this name that an unqualified reference can mean?
+ *
+ * This looks for what colNameToVar() finds, except for system columns.
+ */
+static bool
+column_is_visible(ParseState *pstate, const char *name)
+{
+	for (; pstate != NULL; pstate = pstate->parentParseState)
+	{
+		foreach_ptr(ParseNamespaceItem, nsitem, pstate->p_namespace)
+		{
+			if (!nsitem->p_cols_visible ||
+				(nsitem->p_lateral_only && !pstate->p_lateral_active))
+				continue;
+			foreach_node(String, colname, nsitem->p_names->colnames)
+			{
+				if (strcmp(strVal(colname), name) == 0)
+					return true;
+			}
+		}
+	}
+	return false;
+}
+
+/*
  * plisql_pre_column_ref		parser callback before parsing a ColumnRef
  */
 static Node *
@@ -1737,6 +1763,20 @@ plisql_pre_column_ref(ParseState *pstate, ColumnRef *cref)
 
 		return result != NULL ? result :
 			plisql_transform_column_path(pstate, cref);
+	}
+
+	/*
+	 * The value of a collection element is computed outside of SQL in Oracle,
+	 * so a column cannot be meant in its subscript.  In FORALL, taking a
+	 * column for the index would change the wrong rows.
+	 */
+	if (expr->func->resolve_option == PLISQL_RESOLVE_COLUMN &&
+		expr->subscript_level > 0)
+	{
+		Node	   *result = resolve_column_ref(pstate, expr, cref, false);
+
+		if (result != NULL)
+			return result;
 	}
 
 	/*
@@ -1763,6 +1803,18 @@ plisql_pre_column_ref(ParseState *pstate, ColumnRef *cref)
 			if (result != NULL)
 				return result;
 		}
+
+		/*
+		 * A column is preferred to a variable, but the core parser also finds
+		 * things that Oracle doesn't have: a table name can stand for the
+		 * whole row, and there are more system columns.  Those must not hide
+		 * a variable, nor can there be a column in LIMIT and OFFSET.
+		 */
+		if (expr->func->resolve_option == PLISQL_RESOLVE_COLUMN &&
+			(pstate->p_expr_kind == EXPR_KIND_LIMIT ||
+			 pstate->p_expr_kind == EXPR_KIND_OFFSET ||
+			 !column_is_visible(pstate, name1)))
+			return resolve_column_ref(pstate, expr, cref, false);
 	}
 
 	return NULL;
