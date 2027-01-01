@@ -159,6 +159,26 @@ BEGIN
   INSERT INTO dept (name) VALUES (p_name) RETURNING id INTO p_id;
 END;
 /
+CREATE FUNCTION open_dept(p NUMBER) RETURN SYS_REFCURSOR IS
+  c SYS_REFCURSOR;
+BEGIN OPEN c FOR SELECT name FROM dept WHERE id = p; RETURN c; END;
+/
+CREATE PACKAGE refcursors IS
+  TYPE rec IS RECORD (c SYS_REFCURSOR);
+  PROCEDURE p(c IN OUT SYS.SYS_REFCURSOR);
+  PROCEDURE log;
+END;
+/
+-- The pragma is not supported there, but a dump can contain it.
+SET check_function_bodies = off;
+CREATE PACKAGE BODY refcursors IS
+  PROCEDURE p(c IN OUT SYS.SYS_REFCURSOR) IS n VARCHAR2(20);
+  BEGIN FETCH c INTO n; RAISE NOTICE 'fetched %', n; CLOSE c; c := open_dept(2); END;
+  PROCEDURE log IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN NULL; END;
+END;
+/
+RESET check_function_bodies;
+CREATE TABLE with_cursor (c SYS_REFCURSOR);
 CREATE FUNCTION pgfn(a integer) RETURNS integer LANGUAGE plpgsql AS $$ BEGIN RETURN a + 1; END $$;
 /
 CREATE FUNCTION sqlfn(a NUMBER) RETURNS NUMBER LANGUAGE sql AS $$ SELECT a + 1 $$;

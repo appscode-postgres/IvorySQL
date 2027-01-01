@@ -32,6 +32,7 @@
 #include "commands/packagecmds.h"
 #include "miscadmin.h"
 #include "nodes/value.h"
+#include "parser/parse_type.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/catcache.h"
@@ -340,8 +341,8 @@ ResolveSynonymCall(const List *names)
  *		Refuse a synonym where only the name of the object itself will do.
  *
  * Returns true if the name does not denote an object of this kind but there
- * is a synonym of that name.  Reports an error in that case, unless
- * missing_ok.
+ * is a synonym of that name, or it is the built-in alias of a type.  Reports
+ * an error in that case, unless missing_ok.
  */
 bool
 RejectSynonym(const char *schemaname, const char *name,
@@ -351,9 +352,13 @@ RejectSynonym(const char *schemaname, const char *name,
 	HeapTuple	tuple;
 	Form_pg_synonym form;
 	Oid			objectId;
+	Oid			aliasOid = InvalidOid;
 
 	if (compatible_db != ORA_PARSER)
 		return false;
+
+	if (kind == SYNONYM_TARGET_TYPE)
+		aliasOid = get_type_alias(schemaname, name);
 
 	if (schemaname != NULL)
 	{
@@ -365,7 +370,7 @@ RejectSynonym(const char *schemaname, const char *name,
 	}
 	else if (kind == SYNONYM_TARGET_TYPE)
 	{
-		if (OidIsValid(TypenameGetTypid(name)))
+		if (OidIsValid(TypenameGetTypidExtended(name, !OidIsValid(aliasOid))))
 			return false;
 	}
 	else
@@ -376,10 +381,15 @@ RejectSynonym(const char *schemaname, const char *name,
 	}
 
 	synonymOid = find_synonym(schemaname, name);
-	if (!OidIsValid(synonymOid))
+	if (!OidIsValid(synonymOid) && !OidIsValid(aliasOid))
 		return false;
 	if (missing_ok)
 		return true;
+	if (!OidIsValid(synonymOid))
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("\"%s\" is only another name of the type %s",
+						name, format_type_be(aliasOid))));
 
 	tuple = SearchSysCache1(SYNONYMOID, ObjectIdGetDatum(synonymOid));
 	if (!HeapTupleIsValid(tuple))
