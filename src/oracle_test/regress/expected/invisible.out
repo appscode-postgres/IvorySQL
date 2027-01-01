@@ -45,7 +45,7 @@ SELECT a, b FROM htest1_1;
 (2 rows)
 
 DROP TABLE htest1_1;
-SELECT attrelid::regclass, attname, attisinvisible FROM pg_attribute WHERE attisinvisible;
+SELECT attrelid::regclass, attname, attisinvisible FROM pg_attribute WHERE attisinvisible ORDER BY attrelid::regclass::text, attnum;
  attrelid | attname | attisinvisible 
 ----------+---------+----------------
  htest0   | b       | t
