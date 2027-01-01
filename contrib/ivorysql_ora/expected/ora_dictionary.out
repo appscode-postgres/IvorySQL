@@ -8,6 +8,7 @@ SELECT 1 FROM dual WHERE 1 = 0;
 (0 rows)
 CREATE USER regress_dict_scott;
 CREATE USER regress_dict_joe;
+SELECT user AS login_user FROM dual \gset
 SET SESSION AUTHORIZATION regress_dict_scott;
 SET search_path = regress_dict_scott;
 CREATE TABLE dept (deptno number(2) CONSTRAINT pk_dept PRIMARY KEY,
@@ -765,9 +766,9 @@ SELECT count(*) FROM v$session WHERE username <> user AND sql_text <> '<insuffic
 count
 0
 (1 row)
-SELECT username, type, server FROM v$session WHERE sid = pg_backend_pid();
-username|type|server
-UBUNTU|USER|DEDICATED
+SELECT username = :'login_user' AS login_user, type, server FROM v$session WHERE sid = pg_backend_pid();
+login_user|type|server
+t|USER|DEDICATED
 (1 row)
 SELECT count(*) FROM v$session s, v$process p WHERE s.paddr = p.addr AND s.sid = pg_backend_pid();
 count
@@ -775,7 +776,7 @@ count
 (1 row)
 RESET SESSION AUTHORIZATION;
 -- the database
-SELECT regexp_replace(banner, '[0-9.]+(devel|beta[0-9]|rc[0-9])?', 'x', 1, 0) AS banner FROM v$version;
+SELECT regexp_replace(banner, '[0-9.]+(devel|beta[0-9]|rc[0-9])?(-[^, ]+)?', 'x', 1, 0) AS banner FROM v$version;
 banner
 Oracle Database xc compatible: IvorySQL x, PostgreSQL x - Production
 (1 row)

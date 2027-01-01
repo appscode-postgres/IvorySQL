@@ -33,7 +33,7 @@ ALTER SESSION SET NLS_LANGUAGE= 'AMERICAN' NLS_TERRITORY= 'AMERICA' NLS_CURRENCY
   NLS_TIMESTAMP_FORMAT= 'DD-MON-RR HH.MI.SSXFF AM' NLS_TIME_TZ_FORMAT= 'HH.MI.SSXFF AM TZR'
   NLS_TIMESTAMP_TZ_FORMAT= 'DD-MON-RR HH.MI.SSXFF AM TZR';
 SELECT sessiontimezone FROM dual;
-SELECT parameter, value FROM nls_session_parameters WHERE parameter NOT IN ('NLS_SORT', 'NLS_COMP') ORDER BY parameter;
+SELECT parameter, value FROM nls_session_parameters WHERE parameter NOT IN ('NLS_SORT', 'NLS_COMP') ORDER BY parameter COLLATE "C";
 -- settings in the same command win over those of the territory, in any order
 ALTER SESSION SET NLS_DATE_FORMAT = 'DD.MM.YYYY' NLS_TERRITORY = CHINA;
 SELECT parameter, value FROM nls_session_parameters

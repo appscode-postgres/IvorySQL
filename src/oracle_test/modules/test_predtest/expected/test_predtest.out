@@ -6,15 +6,15 @@ CREATE EXTENSION test_predtest;
 create table booleans as
 select
   case i%3 when 0 then true when 1 then false else null end as x,
-  case (i/3)%3 when 0 then true when 1 then false else null end as y,
-  case (i/9)%3 when 0 then true when 1 then false else null end as z,
-  case (i/27)%3 when 0 then true when 1 then false else null end as w
+  case (i OPERATOR(pg_catalog./) 3)%3 when 0 then true when 1 then false else null end as y,
+  case (i OPERATOR(pg_catalog./) 9)%3 when 0 then true when 1 then false else null end as z,
+  case (i OPERATOR(pg_catalog./) 27)%3 when 0 then true when 1 then false else null end as w
 from generate_series(0, 3*3*3*3-1) i;
 -- all combinations of two integers 0..9, plus null
 create table integers as
 select
   case i%11 when 10 then null else i%11 end as x,
-  case (i/11)%11 when 10 then null else (i/11)%11 end as y
+  case (i OPERATOR(pg_catalog./) 11)%11 when 10 then null else (i OPERATOR(pg_catalog./) 11)%11 end as y
 from generate_series(0, 11*11-1) i;
 -- and a simple strict function that's opaque to the optimizer
 create function strictf(bool, bool) returns bool

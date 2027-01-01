@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request makes the runs for the former one useless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   pg_regression:
     runs-on: ${{ matrix.os }}
@@ -73,7 +78,8 @@ jobs:
         ./src/bin/pg_config/pg_config --configure
 
     - name: pg_regression
-      run: make check-world
+      # -k: show the failures of all directories, not only the first one
+      run: make -k check-world
 
     - name: collect files
       if: failure()

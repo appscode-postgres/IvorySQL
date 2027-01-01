@@ -67,6 +67,8 @@ CREATE USER regress_test_user;
 NOTICE:  in process utility: superuser attempting CREATE ROLE
 NOTICE:  in object access: superuser attempting create (subId=0x0) [explicit]
 NOTICE:  in object access: superuser finished create (subId=0x0) [explicit]
+NOTICE:  in object access: superuser attempting create (subId=0x0) [explicit]
+NOTICE:  in object access: superuser finished create (subId=0x0) [explicit]
 NOTICE:  in process utility: superuser finished CREATE ROLE
 CREATE TABLE regress_test_table (t text);
 NOTICE:  in process utility: superuser attempting CREATE TABLE
@@ -153,6 +155,12 @@ NOTICE:  in object_access_hook_str: non-superuser attempting alter (subId=0x1000
 NOTICE:  in object_access_hook_str: non-superuser finished alter (subId=0x1000, set) [session_authorization]
 NOTICE:  in process utility: non-superuser finished SET
 SELECT * FROM regress_test_table;
+NOTICE:  in object access: non-superuser attempting namespace search (subId=0x0) [no report on violation, allowed]
+LINE 1: SELECT * FROM regress_test_table;
+                      ^
+NOTICE:  in object access: non-superuser finished namespace search (subId=0x0) [no report on violation, allowed]
+LINE 1: SELECT * FROM regress_test_table;
+                      ^
 NOTICE:  in object access: non-superuser attempting namespace search (subId=0x0) [no report on violation, allowed]
 LINE 1: SELECT * FROM regress_test_table;
                       ^
@@ -322,4 +330,4 @@ REVOKE ALL PRIVILEGES ON PARAMETER
 	test_oat_hooks.user_var2, test_oat_hooks.super_var2
 	FROM regress_role_joe;
 DROP ROLE regress_role_joe;
-DROP ROLE regress_test_user;
+DROP USER regress_test_user CASCADE;

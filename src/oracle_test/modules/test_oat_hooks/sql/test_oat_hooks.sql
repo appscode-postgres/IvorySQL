@@ -108,4 +108,4 @@ REVOKE ALL PRIVILEGES ON PARAMETER
 	test_oat_hooks.user_var2, test_oat_hooks.super_var2
 	FROM regress_role_joe;
 DROP ROLE regress_role_joe;
-DROP ROLE regress_test_user;
+DROP USER regress_test_user CASCADE;

@@ -398,7 +398,8 @@ CREATE TRIGGER ze FOR INSERT OR UPDATE ON z1 FOLLOWS zd WHEN (NEW.id > 2) COMPOU
 \x
 SELECT trigger_name, trigger_type, triggering_event, when_clause, description, action_type, trigger_body, before_statement bs, before_row br, after_row ar, after_statement "as", instead_of_row ir FROM user_triggers WHERE table_name = 'Z1' ORDER BY 1;
 \x
-SELECT * FROM user_trigger_ordering ORDER BY trigger_name, referenced_trigger_name;
+SELECT trigger_name, referenced_trigger_owner = UPPER(USER) AS own, referenced_trigger_name, ordering_type
+  FROM user_trigger_ordering ORDER BY trigger_name, referenced_trigger_name;
 SELECT trigger_name, event_manipulation, action_order, action_condition, left(action_statement, 20), action_orientation, action_timing FROM information_schema.triggers WHERE event_object_table = 'z1' ORDER BY 1, 2, 7, 6;
 
 -- A foreign key that makes changes after the last section

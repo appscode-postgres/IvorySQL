@@ -118,7 +118,7 @@ DROP TABLE dummy_seclabel_tbl1, dummy_seclabel_tbl2;
 DROP SUBSCRIPTION dummy_sub;
 DROP PUBLICATION dummy_pub;
 
-DROP ROLE regress_dummy_seclabel_user1;
-DROP ROLE regress_dummy_seclabel_user2;
-DROP ROLE regress_dummy_seclabel_user3;
+DROP USER regress_dummy_seclabel_user1 CASCADE;
+DROP USER regress_dummy_seclabel_user2 CASCADE;
+DROP USER regress_dummy_seclabel_user3 CASCADE;
 reset ivorysql.enable_emptystring_to_null;

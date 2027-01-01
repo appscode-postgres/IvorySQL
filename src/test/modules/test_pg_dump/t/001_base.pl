@@ -11,6 +11,14 @@ use Test::More;
 my $tempdir = PostgreSQL::Test::Utils::tempdir;
 
 ###############################################################
+# This test runs on clusters in PostgreSQL mode and in Oracle mode.  pg_dump
+# writes some clauses and the names of types differently for the latter.
+my $no_minvalue = qr/(?:NO\ MINVALUE|NOMINVALUE)/;
+my $no_maxvalue = qr/(?:NO\ MAXVALUE|NOMAXVALUE)/;
+my $cache_1 = qr/(?:CACHE\ 1|NOCACHE\ )/;
+my $smallint = qr/(?:smallint|pg_catalog\.int2)/;
+my $bigint = qr/(?:bigint|pg_catalog\.int8)/;
+
 # This structure is based off of the src/bin/pg_dump/t test
 # suite.
 ###############################################################
@@ -444,9 +452,9 @@ my %tests = (
 			\n\s+\QAS integer\E
 			\n\s+\QSTART WITH 1\E
 			\n\s+\QINCREMENT BY 1\E
-			\n\s+\QNO MINVALUE\E
-			\n\s+\QNO MAXVALUE\E
-			\n\s+\QCACHE 1;\E
+			\n\s+$no_minvalue
+			\n\s+$no_maxvalue
+			\n\s+$cache_1;
 			\n/xm,
 		like => { binary_upgrade => 1, },
 	},
@@ -468,9 +476,9 @@ my %tests = (
 			\QCREATE SEQUENCE public.regress_pg_dump_seq\E
 			\n\s+\QSTART WITH 1\E
 			\n\s+\QINCREMENT BY 1\E
-			\n\s+\QNO MINVALUE\E
-			\n\s+\QNO MAXVALUE\E
-			\n\s+\QCACHE 1;\E
+			\n\s+$no_minvalue
+			\n\s+$no_maxvalue
+			\n\s+$cache_1;
 			\n/xm,
 		like => { binary_upgrade => 1, },
 	},
@@ -738,9 +746,9 @@ my %tests = (
 			\QCREATE SEQUENCE regress_pg_dump_schema.test_seq\E
 			\n\s+\QSTART WITH 1\E
 			\n\s+\QINCREMENT BY 1\E
-			\n\s+\QNO MINVALUE\E
-			\n\s+\QNO MAXVALUE\E
-			\n\s+\QCACHE 1;\E
+			\n\s+$no_minvalue
+			\n\s+$no_maxvalue
+			\n\s+$cache_1;
 			\n/xm,
 		like => { binary_upgrade => 1, },
 	},
@@ -790,9 +798,9 @@ my %tests = (
 
 	'CREATE AGGREGATE regress_pg_dump_schema.test_agg' => {
 		regexp => qr/^
-			\QCREATE AGGREGATE regress_pg_dump_schema.test_agg(smallint) (\E
+			\QCREATE AGGREGATE regress_pg_dump_schema.test_agg(\E$smallint\Q) (\E
 			\n\s+\QSFUNC = int2_sum,\E
-			\n\s+\QSTYPE = bigint\E
+			\n\s+\QSTYPE = \E$bigint
 			\n\);\n/xm,
 		like => { binary_upgrade => 1, },
 	},
@@ -800,7 +808,7 @@ my %tests = (
 	'GRANT ALL ON regress_pg_dump_schema.test_agg' => {
 		regexp => qr/^
 			\QSELECT pg_catalog.binary_upgrade_set_record_init_privs(true);\E\n
-			\QGRANT ALL ON FUNCTION regress_pg_dump_schema.test_agg(smallint) TO regress_dump_test_role;\E\n
+			\QGRANT ALL ON FUNCTION regress_pg_dump_schema.test_agg(\E$smallint\Q) TO regress_dump_test_role;\E\n
 			\QSELECT pg_catalog.binary_upgrade_set_record_init_privs(false);\E
 			\n/xms,
 		like => { binary_upgrade => 1, },

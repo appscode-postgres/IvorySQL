@@ -6,11 +6,11 @@
  * The runtime in src/pl/plisql/src/pl_collection_runtime.c is not reachable
  * from SQL until the plisql compiler is switched over to it, and plisql is
  * built with hidden symbol visibility so this module cannot call into
- * plisql.dylib.  This module therefore compiles pl_collection_runtime.c
- * directly -- which it can, because pl_collection.h deliberately depends on
- * nothing from the plisql compiler -- and exposes thin SQL wrappers so the
- * runtime contract can be locked down independently of, and before, the
- * compiler cutover.
+ * plisql.dylib.  This module therefore compiles pl_collection_runtime.c and
+ * pl_open_record.c directly -- which it can, because pl_collection.h
+ * deliberately depends on nothing from the plisql compiler -- and exposes thin
+ * SQL wrappers so the runtime contract can be locked down independently of,
+ * and before, the compiler cutover.
  *
  * The wrappers are private to this test extension: no pg_proc.dat entries,
  * no catalog version implications.  They are a test harness, not an API.
@@ -56,6 +56,34 @@ typedef struct
 }			test_slot;
 
 static test_slot slots[MAX_SLOTS];
+
+/*
+ * Functions of the plisql compiler that the runtime calls for elements that
+ * are collections themselves, or that refer to LOBs in tables.  They need more
+ * of the compiler than can be built into this module, so the tests can't have
+ * such elements.
+ */
+const PLiSQL_coll_meta *
+plisql_collection_type_meta(Oid typeoid)
+{
+	/* other types than collections have no description */
+	if (OidIsValid(get_base_element_type(typeoid)))
+		elog(ERROR, "test_plisql_collection does not support nested collections");
+	return NULL;
+}
+
+/* plisql.h declares this, but it also has the declarations of the compiler */
+extern struct PLiSQL_lobs *plisql_copy_lobs(MemoryContext cxt,
+											const struct PLiSQL_lobs *lobs);
+
+struct PLiSQL_lobs *
+plisql_copy_lobs(MemoryContext cxt, const struct PLiSQL_lobs *lobs)
+{
+	/* as in pl_lob.c, no references stay none */
+	if (lobs != NULL)
+		elog(ERROR, "test_plisql_collection does not support references to LOBs");
+	return NULL;
+}
 
 static int
 slot_alloc(void)

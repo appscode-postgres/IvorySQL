@@ -78,7 +78,7 @@ CREATE OPERATOR regress_so_user.=== (LEFTARG = int, RIGHTARG = int, FUNCTION = p
 CREATE OPERATOR CLASS regress_so_user.oc FOR TYPE int USING hash AS OPERATOR 1 pg_catalog.=;
 CREATE TEXT SEARCH CONFIGURATION regress_so_user.cfg (COPY = pg_catalog.simple);
 CREATE TEXT SEARCH DICTIONARY regress_so_user.dict (TEMPLATE = pg_catalog.simple);
-SELECT kind, name, owner FROM regress_so_admin_owners WHERE nspname = 'regress_so_user' AND owner::text LIKE 'regress%' ORDER BY 1, 2;
+SELECT kind, name, owner FROM regress_so_admin_owners WHERE nspname = 'regress_so_user' AND owner::text LIKE 'regress%' ORDER BY kind COLLATE "C", name COLLATE "C";
     kind    |     name     |      owner      
 ------------+--------------+-----------------
  collation  | coll         | regress_so_user
@@ -87,6 +87,8 @@ SELECT kind, name, owner FROM regress_so_admin_owners WHERE nspname = 'regress_s
  opfamily   | oc           | regress_so_user
  package    | obj          | regress_so_user
  package    | pkg          | regress_so_user
+ relation S | s            | regress_so_user
+ relation S | t_id_seq     | regress_so_user
  relation c | obj          | regress_so_user
  relation i | t_i          | regress_so_user
  relation i | t_name_key   | regress_so_user
@@ -97,8 +99,6 @@ SELECT kind, name, owner FROM regress_so_admin_owners WHERE nspname = 'regress_s
  relation r | part_p1      | regress_so_user
  relation r | part_p2      | regress_so_user
  relation r | t            | regress_so_user
- relation S | s            | regress_so_user
- relation S | t_id_seq     | regress_so_user
  relation v | fv           | regress_so_user
  relation v | v            | regress_so_user
  routine    | f            | regress_so_user

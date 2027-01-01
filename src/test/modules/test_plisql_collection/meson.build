@@ -9,6 +9,7 @@
 test_plisql_collection_sources = files(
   'test_plisql_collection.c',
   '../../../pl/plisql/src/pl_collection_runtime.c',
+  '../../../pl/plisql/src/pl_open_record.c',
 )
 
 if host_system == 'windows'

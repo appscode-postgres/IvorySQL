@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request makes the runs for the former one useless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   contrib_regression:
     runs-on: ubuntu-24.04
@@ -68,9 +73,8 @@ jobs:
         ./src/bin/pg_config/pg_config --configure
 
     - name: contrib_regression
-      run: |
-        cd contrib && make oracle-check
-        make check
+      # -k: show the failures of all directories, not only the first one
+      run: make -k -C contrib oracle-check check
 
     - name: collect files
       if: failure()

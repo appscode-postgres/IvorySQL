@@ -426,7 +426,8 @@ SELECT * FROM "Mixed Case";
 SELECT pg_describe_object(classid, objid, objsubid), i.*
   FROM (SELECT 'pg_synonym'::regclass::oid AS classid, oid AS objid, 0 AS objsubid
           FROM pg_synonym WHERE synname IN ('emp', 'syn_pub', 'Mixed Case')) s,
-       LATERAL pg_identify_object(classid, objid, objsubid) i ORDER BY 1;
+       LATERAL pg_identify_object(classid, objid, objsubid) i
+  ORDER BY pg_describe_object(classid, objid, objsubid) COLLATE "C";
 SELECT a.classid::regclass, s.synname
   FROM pg_get_object_address('synonym', '{syn_app,emp}', '{}') a
   JOIN pg_synonym s ON s.oid = a.objid;

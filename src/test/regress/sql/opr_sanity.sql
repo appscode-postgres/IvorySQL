@@ -589,10 +589,12 @@ WHERE (o1.oprleft = 0 and o1.oprkind != 'l') OR
     o1.oprright = 0;
 
 -- Look for conflicting operator definitions (same names and input datatypes).
+-- The operators in schema sys replace those in pg_catalog in Oracle mode.
 
 SELECT o1.oid, o1.oprcode, o2.oid, o2.oprcode
 FROM pg_operator AS o1, pg_operator AS o2
 WHERE o1.oid != o2.oid AND
+    o1.oprnamespace = o2.oprnamespace AND
     o1.oprname = o2.oprname AND
     o1.oprkind = o2.oprkind AND
     o1.oprleft = o2.oprleft AND

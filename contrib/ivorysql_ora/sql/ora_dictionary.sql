@@ -7,6 +7,7 @@ SELECT 1 FROM dual WHERE 1 = 0;
 
 CREATE USER regress_dict_scott;
 CREATE USER regress_dict_joe;
+SELECT user AS login_user FROM dual \gset
 SET SESSION AUTHORIZATION regress_dict_scott;
 SET search_path = regress_dict_scott;
 
@@ -298,12 +299,12 @@ SELECT table_name, privilege FROM user_tab_privs ORDER BY 1;
 -- and no settings or statements that pg_settings and pg_stat_activity hide
 SELECT count(*) FROM v$parameter WHERE name IN ('data_directory', 'hba_file');
 SELECT count(*) FROM v$session WHERE username <> user AND sql_text <> '<insufficient privilege>';
-SELECT username, type, server FROM v$session WHERE sid = pg_backend_pid();
+SELECT username = :'login_user' AS login_user, type, server FROM v$session WHERE sid = pg_backend_pid();
 SELECT count(*) FROM v$session s, v$process p WHERE s.paddr = p.addr AND s.sid = pg_backend_pid();
 RESET SESSION AUTHORIZATION;
 
 -- the database
-SELECT regexp_replace(banner, '[0-9.]+(devel|beta[0-9]|rc[0-9])?', 'x', 1, 0) AS banner FROM v$version;
+SELECT regexp_replace(banner, '[0-9.]+(devel|beta[0-9]|rc[0-9])?(-[^, ]+)?', 'x', 1, 0) AS banner FROM v$version;
 SELECT version, status FROM product_component_version;
 SELECT status, database_status, instance_role FROM v$instance;
 SELECT open_mode, database_role FROM v$database WHERE name = upper(current_database());

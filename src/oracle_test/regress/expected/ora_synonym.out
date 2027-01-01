@@ -854,12 +854,13 @@ DETAIL:  Synonym "Mixed Case" stands for "syn_hr.No Such", which does not exist.
 SELECT pg_describe_object(classid, objid, objsubid), i.*
   FROM (SELECT 'pg_synonym'::regclass::oid AS classid, oid AS objid, 0 AS objsubid
           FROM pg_synonym WHERE synname IN ('emp', 'syn_pub', 'Mixed Case')) s,
-       LATERAL pg_identify_object(classid, objid, objsubid) i ORDER BY 1;
+       LATERAL pg_identify_object(classid, objid, objsubid) i
+  ORDER BY pg_describe_object(classid, objid, objsubid) COLLATE "C";
       pg_describe_object      |      type      | schema  |     name     |       identity       
 ------------------------------+----------------+---------+--------------+----------------------
  public synonym syn_pub       | public synonym |         | syn_pub      | syn_pub
- synonym syn_app.emp          | synonym        | syn_app | emp          | syn_app.emp
  synonym syn_app."Mixed Case" | synonym        | syn_app | "Mixed Case" | syn_app."Mixed Case"
+ synonym syn_app.emp          | synonym        | syn_app | emp          | syn_app.emp
 (3 rows)
 
 SELECT a.classid::regclass, s.synname

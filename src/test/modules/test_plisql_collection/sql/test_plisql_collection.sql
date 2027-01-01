@@ -237,8 +237,11 @@ SELECT coll_flatten(c) AS flattened FROM n;
 CREATE TEMP TABLE p AS SELECT coll_import('{10,20,30,40,50}'::int[], 'int4', 'table') AS c;
 SELECT coll_delete(c, 2), coll_delete(c, 4) FROM p;   -- present: 1,3,5
 
--- the same expanded object, handed to SQL as the dedicated type
-SELECT coll_as_type(c)::text AS as_dedicated_type FROM p;
+-- the same object, handed to SQL as the dedicated type.  The output function is
+-- in plisql, which doesn't know the expanded objects of this module, so it gets
+-- a flat value from a CTE.  It shows the elements like an array.
+WITH v AS MATERIALIZED (SELECT coll_as_type(c) AS v FROM p)
+SELECT v::text AS as_dedicated_type FROM v;
 
 -- array machinery cannot reach it: no cast, no subscript, no array function
 SELECT array_length(coll_as_type(c), 1) FROM p;

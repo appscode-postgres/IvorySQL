@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request makes the runs for the former one useless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   oracle_pg_regression:
     runs-on: ${{ matrix.os }}
@@ -76,7 +81,8 @@ jobs:
       run: make check
 
     - name: oracle_pg_regression
-      run: make oracle-pg-check-world
+      # -k: show the failures of all directories, not only the first one
+      run: make -k oracle-pg-check-world
 
     - name: collect files
       if: failure()

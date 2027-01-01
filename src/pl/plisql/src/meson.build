@@ -69,7 +69,7 @@ plisql = shared_module('plisql',
   plisql_sources,
   c_pch: pch_postgres_h,
   include_directories: include_directories('.'),
-  link_with: ora_parser,
+  link_with: ora_scanner,
   kwargs: pg_mod_args,
 )
 pl_targets += plisql
