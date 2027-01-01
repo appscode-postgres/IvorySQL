@@ -288,6 +288,8 @@ struct ParseState
 	bool		do_from_call;
 	void	   *p_orajoin_state;	/* OraJoinState * while probing an Oracle (+)
 									 * predicate, else NULL */
+	Bitmapset  *p_invented_names;	/* resnos of expressions in the targetlist
+									 * without an alias, in Oracle mode */
 };
 
 typedef enum OraJoinType

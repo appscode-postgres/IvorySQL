@@ -3375,6 +3375,22 @@ checkTargetlistEntrySQL92(ParseState *pstate, TargetEntry *tle,
 }
 
 /*
+ * Does a name in ORDER BY mean a column of a table, and not this entry of the
+ * targetlist with the same name?
+ *
+ * "CASE WHEN a > 1 THEN a END" has the name "case" or, with "ELSE a", the name
+ * "a" for the client, but in Oracle an expression without an alias has no name
+ * that ORDER BY could refer to, so "ORDER BY a" is the column of the table.
+ * Use the invented name only if there is no such column.
+ */
+static bool
+is_other_column(ParseState *pstate, TargetEntry *tle, const char *name, int location)
+{
+	return bms_is_member(tle->resno, pstate->p_invented_names) &&
+		colNameToVar(pstate, name, true, location) != NULL;
+}
+
+/*
  *	findTargetlistEntrySQL92 -
  *	  Returns the targetlist entry matching the given (untransformed) node.
  *	  If no matching entry exists, one is created and appended to the target
@@ -3473,7 +3489,8 @@ findTargetlistEntrySQL92(ParseState *pstate, Node *node, List **tlist,
 				TargetEntry *tle = (TargetEntry *) lfirst(tl);
 
 				if (!tle->resjunk &&
-					strcmp(tle->resname, name) == 0)
+					strcmp(tle->resname, name) == 0 &&
+					!is_other_column(pstate, tle, name, location))
 				{
 					if (target_result != NULL)
 					{
@@ -3540,7 +3557,8 @@ findTargetlistEntrySQL92(ParseState *pstate, Node *node, List **tlist,
 				TargetEntry *tle = (TargetEntry *) lfirst(tl);
 
 				if (!tle->resjunk &&
-					strcmp(tle->resname, name) == 0)
+					strcmp(tle->resname, name) == 0 &&
+					!is_other_column(pstate, tle, name, location))
 				{
 					if (target_result != NULL)
 					{
