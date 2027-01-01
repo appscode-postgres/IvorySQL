@@ -87,7 +87,7 @@ SET enable_seqscan = off;
 EXPLAIN (COSTS OFF) SELECT val FROM employees WHERE val = 'val100';
 RESET enable_seqscan;
 
--- T11: non-existent tablespace (must error)
+-- T11: non-existent tablespace (only a warning)
 ALTER INDEX idx_employees_val REBUILD TABLESPACE no_such_tablespace;
 
 -- T12: partitioned parent index TABLESPACE

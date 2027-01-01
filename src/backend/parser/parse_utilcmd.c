@@ -120,6 +120,8 @@ static CreateStatsStmt *generateClonedExtStatsStmt(RangeVar *heapRel,
 static List *get_collation(Oid collation, Oid actual_datatype);
 static List *get_opclass(Oid opclass, Oid actual_datatype);
 static void transformIndexConstraints(CreateStmtContext *cxt);
+static void choose_ora_constraint_index(Constraint *constraint,
+										CreateStmtContext *cxt, bool explicit);
 static IndexStmt *transformIndexConstraint(Constraint *constraint,
 										   CreateStmtContext *cxt);
 static void transformFKConstraints(CreateStmtContext *cxt,
@@ -2483,6 +2485,76 @@ transformIndexConstraints(CreateStmtContext *cxt)
 }
 
 /*
+ * In Oracle, a constraint can name both its columns and an existing index.  Use
+ * the index if it is the same as the one that the constraint would create.
+ * Otherwise the constraint gets its own index, which has the same effect.
+ */
+static void
+choose_ora_constraint_index(Constraint *constraint, CreateStmtContext *cxt,
+							bool explicit)
+{
+	Oid			indexoid = InvalidOid;
+	HeapTuple	tuple;
+	Form_pg_index index;
+	bool		usable;
+
+	if (cxt->rel != NULL)
+		indexoid = get_relname_relid(constraint->indexname,
+									 RelationGetNamespace(cxt->rel));
+	tuple = SearchSysCache1(INDEXRELID, ObjectIdGetDatum(indexoid));
+	if (!HeapTupleIsValid(tuple))
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 errmsg("ORA-01418: specified index does not exist"),
+				 errdetail("There is no index \"%s\".", constraint->indexname),
+				 parser_errposition(cxt->pstate, constraint->location)));
+	index = (Form_pg_index) GETSTRUCT(tuple);
+	if (index->indrelid != RelationGetRelid(cxt->rel))
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("index \"%s\" does not belong to table \"%s\"",
+						constraint->indexname, RelationGetRelationName(cxt->rel)),
+				 parser_errposition(cxt->pstate, constraint->location)));
+
+	usable = index->indisunique && index->indimmediate && index->indisvalid &&
+		!index->indisunusable && !constraint->deferrable &&
+		index->indnatts == list_length(constraint->keys) &&
+		!OidIsValid(get_index_constraint(indexoid)) &&
+		heap_attisnull(tuple, Anum_pg_index_indpred, NULL) &&
+		heap_attisnull(tuple, Anum_pg_index_indexprs, NULL);
+	foreach_node(String, key, constraint->keys)
+	{
+		int			i = foreach_current_index(key);
+
+		if (usable && index->indkey.values[i] !=
+			get_attnum(RelationGetRelid(cxt->rel), strVal(key)))
+			usable = false;
+	}
+	if (usable)
+	{
+		/* the sort order has to be the default */
+		Relation	rel = index_open(indexoid, AccessShareLock);
+
+		for (int i = 0; i < index->indnatts; i++)
+			usable &= rel->rd_indoption[i] == 0;
+		usable &= rel->rd_rel->relam == get_index_am_oid(DEFAULT_INDEX_TYPE, false);
+		index_close(rel, NoLock);
+	}
+	ReleaseSysCache(tuple);
+
+	if (usable)
+		constraint->keys = NIL;
+	else
+	{
+		if (explicit)
+			ereport(NOTICE,
+					(errmsg("index \"%s\" is not used for the constraint, which gets its own index",
+							constraint->indexname)));
+		constraint->indexname = NULL;
+	}
+}
+
+/*
  * transformIndexConstraint
  *		Transform one UNIQUE, PRIMARY KEY, or EXCLUDE constraint for
  *		transformIndexConstraints. An IndexStmt is returned.
@@ -2493,6 +2565,7 @@ transformIndexConstraints(CreateStmtContext *cxt)
 static IndexStmt *
 transformIndexConstraint(Constraint *constraint, CreateStmtContext *cxt)
 {
+	bool		explicit_index;
 	IndexStmt  *index;
 	ListCell   *lc;
 
@@ -2543,6 +2616,29 @@ transformIndexConstraint(Constraint *constraint, CreateStmtContext *cxt)
 	index->concurrent = false;
 	index->if_not_exists = false;
 	index->reset_default_tblspc = constraint->reset_default_tblspc;
+
+	explicit_index = constraint->indexname != NULL;
+
+	/*
+	 * Scripts for Oracle can create a unique index first, and then a constraint
+	 * with the same name.  In Oracle, the constraint uses the index.
+	 */
+	if (compatible_db == ORA_PARSER && constraint->indexname == NULL &&
+		constraint->conname != NULL && constraint->keys != NIL && cxt->rel != NULL)
+	{
+		Oid			indexoid = get_relname_relid(constraint->conname,
+												 RelationGetNamespace(cxt->rel));
+
+		if (OidIsValid(indexoid) &&
+			get_rel_relkind(indexoid) == RELKIND_INDEX &&
+			IndexGetRelation(indexoid, true) == RelationGetRelid(cxt->rel) &&
+			!OidIsValid(get_index_constraint(indexoid)))
+			constraint->indexname = constraint->conname;
+	}
+
+	/* USING INDEX of Oracle, after the columns */
+	if (constraint->indexname != NULL && constraint->keys != NIL)
+		choose_ora_constraint_index(constraint, cxt, explicit_index);
 
 	/*
 	 * If it's ALTER TABLE ADD CONSTRAINT USING INDEX, look up the index and

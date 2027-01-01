@@ -433,6 +433,12 @@ static void AlterIndexNamespaces(Relation classRel, Relation rel,
 static void AlterSeqNamespaces(Relation classRel, Relation rel,
 							   Oid oldNspOid, Oid newNspOid, ObjectAddresses *objsMoved,
 							   LOCKMODE lockmode);
+static void add_referencing_constraints(Oid relid, AttrNumber attnum,
+										ObjectAddresses *objects);
+static char *find_ora_constraint(Relation rel, ATAlterConstraint *cmdcon);
+static ObjectAddress ATExecOraConstraintState(List **wqueue, Relation rel,
+											  ATAlterConstraint *cmdcon,
+											  bool recurse, LOCKMODE lockmode);
 static ObjectAddress ATExecAlterConstraint(List **wqueue, Relation rel,
 										   ATAlterConstraint *cmdcon,
 										   bool recurse, LOCKMODE lockmode);
@@ -960,7 +966,7 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 	 * Select tablespace to use: an explicitly indicated one, or (in the case
 	 * of a partitioned table) the parent's, if it has one.
 	 */
-	if (stmt->tablespacename)
+	if (stmt->tablespacename && !OraTablespaceIsMissing(stmt->tablespacename, false))
 	{
 		tablespaceId = get_tablespace_oid(stmt->tablespacename, false);
 
@@ -976,6 +982,10 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 	}
 	else
 		tablespaceId = InvalidOid;
+
+	/* LOBs are always in the tablespace of the table */
+	foreach_node(String, name, stmt->ora_lob_tablespaces)
+		(void) OraTablespaceIsMissing(strVal(name), false);
 
 	/* still nothing? use the default */
 	if (!OidIsValid(tablespaceId))
@@ -1726,6 +1736,100 @@ DropErrorMsgWrongType(const char *relname, char wrongkind, char rightkind)
 }
 
 /*
+ * OraTablespaceIsMissing
+ *		Should a clause TABLESPACE be ignored, as there is no such tablespace?
+ *
+ * Scripts for Oracle name the tablespaces of the database that they come from.
+ * They are only a matter of storage, so a warning is enough.  There is one for
+ * each statement and name, although a table and its indexes can have the clause.
+ */
+bool
+OraTablespaceIsMissing(const char *name, bool move)
+{
+	static TimestampTz last_statement = 0;
+	static List *reported = NIL;
+	MemoryContext oldcontext;
+
+	if (compatible_db != ORA_PARSER || OidIsValid(get_tablespace_oid(name, true)))
+		return false;
+
+	if (last_statement != GetCurrentStatementStartTimestamp())
+	{
+		list_free_deep(reported);
+		reported = NIL;
+		last_statement = GetCurrentStatementStartTimestamp();
+	}
+	foreach_ptr(char, old, reported)
+	{
+		if (strcmp(old, name) == 0)
+			return true;
+	}
+	oldcontext = MemoryContextSwitchTo(TopMemoryContext);
+	reported = lappend(reported, pstrdup(name));
+	MemoryContextSwitchTo(oldcontext);
+
+	if (move)
+		ereport(WARNING,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 errmsg("tablespace \"%s\" does not exist, nothing was moved", name)));
+	else
+		ereport(WARNING,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 errmsg("tablespace \"%s\" does not exist, using the default tablespace",
+						name)));
+	return true;
+}
+
+/*
+ * Add the foreign keys that reference a table, or one of its columns, to a list
+ * of objects that will be dropped.  This is CASCADE CONSTRAINTS of Oracle.
+ */
+static void
+add_referencing_constraints(Oid relid, AttrNumber attnum, ObjectAddresses *objects)
+{
+	Relation	conrel = table_open(ConstraintRelationId, AccessShareLock);
+	SysScanDesc scan;
+	ScanKeyData skey[1];
+	HeapTuple	tuple;
+
+	ScanKeyInit(&skey[0],
+				Anum_pg_constraint_confrelid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(relid));
+	scan = systable_beginscan(conrel, InvalidOid, false, NULL, 1, skey);
+	while (HeapTupleIsValid(tuple = systable_getnext(scan)))
+	{
+		Form_pg_constraint con = (Form_pg_constraint) GETSTRUCT(tuple);
+		ObjectAddress address;
+
+		/* Those of partitions go away with the one of the partitioned table. */
+		if (con->contype != CONSTRAINT_FOREIGN || OidIsValid(con->conparentid))
+			continue;
+		if (attnum != InvalidAttrNumber)
+		{
+			int			numkeys;
+			AttrNumber	conkey[INDEX_MAX_KEYS];
+			AttrNumber	confkey[INDEX_MAX_KEYS];
+			bool		found = false;
+
+			DeconstructFkConstraintRow(tuple, &numkeys, conkey, confkey,
+									   NULL, NULL, NULL, NULL, NULL);
+			for (int i = 0; i < numkeys; i++)
+				found |= confkey[i] == attnum;
+			if (!found)
+				continue;
+		}
+		if (con->conrelid != relid)
+			LockRelationOid(con->conrelid, AccessExclusiveLock);
+		ObjectAddressSet(address, ConstraintRelationId, con->oid);
+		if (!object_address_present(&address, objects))
+			add_exact_object_address(&address, objects);
+	}
+	systable_endscan(scan);
+	table_close(conrel, AccessShareLock);
+}
+
+/*
  * RemoveRelations
  *		Implements DROP TABLE, DROP INDEX, DROP SEQUENCE, DROP VIEW,
  *		DROP MATERIALIZED VIEW, DROP FOREIGN TABLE, DROP PROPERTY GRAPH
@@ -1885,6 +1989,10 @@ RemoveRelations(DropStmt *drop)
 		obj.objectSubId = 0;
 
 		add_exact_object_address(&obj, objects);
+
+		/* Without CASCADE, only the foreign keys go away with the table. */
+		if (drop->cascade_constraints)
+			add_referencing_constraints(relOid, InvalidAttrNumber, objects);
 	}
 
 	performMultipleDeletions(objects, drop->behavior, flags);
@@ -5487,7 +5595,9 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 			ATSimplePermissions(cmd->subtype, rel, ATT_TABLE | ATT_PARTITIONED_TABLE |
 								ATT_MATVIEW | ATT_INDEX | ATT_PARTITIONED_INDEX);
 			/* This command never recurses */
-			ATPrepSetTableSpace(tab, rel, cmd->name, lockmode);
+			/* MOVE of Oracle does nothing if the tablespace doesn't exist. */
+			if (!cmd->missing_ok || !OraTablespaceIsMissing(cmd->name, true))
+				ATPrepSetTableSpace(tab, rel, cmd->name, lockmode);
 			pass = AT_PASS_MISC;	/* doesn't actually matter */
 			break;
 		case AT_SetRelOptions:	/* SET (...) */
@@ -5775,6 +5885,21 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 										   lockmode);
 			break;
 		case AT_DropColumn:		/* DROP COLUMN */
+			/* CASCADE CONSTRAINTS of Oracle */
+			if (cmd->def != NULL)
+			{
+				AttrNumber	attnum = get_attnum(RelationGetRelid(rel), cmd->name);
+
+				if (attnum != InvalidAttrNumber)
+				{
+					ObjectAddresses *objects = new_object_addresses();
+
+					add_referencing_constraints(RelationGetRelid(rel), attnum, objects);
+					performMultipleDeletions(objects, DROP_RESTRICT, 0);
+					free_object_addresses(objects);
+					CommandCounterIncrement();
+				}
+			}
 			address = ATExecDropColumn(wqueue, rel, cmd->name,
 									   cmd->behavior, cmd->recurse, false,
 									   cmd->missing_ok, lockmode,
@@ -5825,6 +5950,13 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 											   lockmode);
 			break;
 		case AT_AlterConstraint:	/* ALTER CONSTRAINT */
+			if (((ATAlterConstraint *) cmd->def)->ora_state)
+			{
+				address = ATExecOraConstraintState(wqueue, rel,
+												   castNode(ATAlterConstraint, cmd->def),
+												   cmd->recurse, lockmode);
+				break;
+			}
 			address = ATExecAlterConstraint(wqueue, rel,
 											castNode(ATAlterConstraint, cmd->def),
 											cmd->recurse, lockmode);
@@ -5834,6 +5966,9 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 											   false, lockmode);
 			break;
 		case AT_DropConstraint: /* DROP CONSTRAINT */
+			/* PRIMARY KEY or UNIQUE (...) of Oracle, without a name */
+			if (cmd->name == NULL)
+				cmd->name = find_ora_constraint(rel, castNode(ATAlterConstraint, cmd->def));
 			ATExecDropConstraint(rel, cmd->name, cmd->behavior,
 								 cmd->recurse,
 								 cmd->missing_ok, lockmode);
@@ -12894,6 +13029,154 @@ GetForeignKeyCheckTriggers(Relation trigrel,
 }
 
 /*
+ * Find the name of the primary key or of the unique constraint with the given
+ * columns, for the commands of Oracle that don't name it.
+ */
+static char *
+find_ora_constraint(Relation rel, ATAlterConstraint *cmdcon)
+{
+	char	   *result = NULL;
+	Relation	conrel = table_open(ConstraintRelationId, AccessShareLock);
+	SysScanDesc scan;
+	ScanKeyData skey[1];
+	HeapTuple	tuple;
+	Bitmapset  *wanted = NULL;
+	char		contype = cmdcon->ora_keys == NIL ?
+		CONSTRAINT_PRIMARY : CONSTRAINT_UNIQUE;
+
+	foreach_node(String, key, cmdcon->ora_keys)
+	{
+		AttrNumber	attnum = get_attnum(RelationGetRelid(rel), strVal(key));
+
+		if (attnum == InvalidAttrNumber)
+			ereport(ERROR,
+					(errcode(ERRCODE_UNDEFINED_COLUMN),
+					 errmsg("column \"%s\" of relation \"%s\" does not exist",
+							strVal(key), RelationGetRelationName(rel))));
+		wanted = bms_add_member(wanted, attnum - FirstLowInvalidHeapAttributeNumber);
+	}
+
+	ScanKeyInit(&skey[0],
+				Anum_pg_constraint_conrelid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(RelationGetRelid(rel)));
+	scan = systable_beginscan(conrel, ConstraintRelidTypidNameIndexId, true,
+							  NULL, 1, skey);
+	while (result == NULL && HeapTupleIsValid(tuple = systable_getnext(scan)))
+	{
+		Form_pg_constraint con = (Form_pg_constraint) GETSTRUCT(tuple);
+
+		if (con->contype != contype)
+			continue;
+		if (contype == CONSTRAINT_UNIQUE)
+		{
+			Datum		datum = SysCacheGetAttrNotNull(CONSTROID, tuple,
+													   Anum_pg_constraint_conkey);
+			ArrayType  *arr = DatumGetArrayTypeP(datum);
+			int16	   *attnums = (int16 *) ARR_DATA_PTR(arr);
+			Bitmapset  *keys = NULL;
+
+			for (int i = 0; i < ARR_DIMS(arr)[0]; i++)
+				keys = bms_add_member(keys,
+									  attnums[i] - FirstLowInvalidHeapAttributeNumber);
+			if (!bms_equal(keys, wanted))
+				continue;
+		}
+		result = pstrdup(NameStr(con->conname));
+	}
+	systable_endscan(scan);
+	table_close(conrel, AccessShareLock);
+
+	if (result == NULL)
+	{
+		const char *message;
+
+		/* the messages of Oracle */
+		if (contype == CONSTRAINT_PRIMARY)
+			message = !cmdcon->ora_state ?
+				gettext_noop("ORA-02441: Cannot drop nonexistent primary key") :
+				gettext_noop("ORA-02432: cannot enable primary key - primary key not defined for table");
+		else
+			message = !cmdcon->ora_state ?
+				gettext_noop("ORA-02442: Cannot drop nonexistent unique key") :
+				gettext_noop("ORA-02434: cannot enable unique key - unique key not defined for table");
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 errmsg("%s", _(message)),
+				 errdetail("The table is \"%s\".", RelationGetRelationName(rel))));
+	}
+	return result;
+}
+
+/*
+ * ALTER TABLE ... { ENABLE | DISABLE } [ NOVALIDATE ] CONSTRAINT of Oracle
+ *
+ * For CHECK and FOREIGN KEY constraints, it's the same as [NOT] ENFORCED.  The
+ * others are always enabled.
+ */
+static ObjectAddress
+ATExecOraConstraintState(List **wqueue, Relation rel, ATAlterConstraint *cmdcon,
+						 bool recurse, LOCKMODE lockmode)
+{
+	Oid			conoid;
+	HeapTuple	tuple;
+	Form_pg_constraint con;
+	char		contype;
+	bool		enforced;
+	bool		validated;
+
+	if (cmdcon->conname == NULL)
+		cmdcon->conname = find_ora_constraint(rel, cmdcon);
+	conoid = get_relation_constraint_oid(RelationGetRelid(rel), cmdcon->conname,
+										 true);
+	if (!OidIsValid(conoid))
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 cmdcon->is_enforced ?
+				 errmsg("ORA-02430: cannot enable constraint (%s) - no such constraint",
+						cmdcon->conname) :
+				 errmsg("ORA-02431: cannot disable constraint (%s) - no such constraint",
+						cmdcon->conname)));
+	tuple = SearchSysCache1(CONSTROID, ObjectIdGetDatum(conoid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for constraint %u", conoid);
+	con = (Form_pg_constraint) GETSTRUCT(tuple);
+	contype = con->contype;
+	enforced = con->conenforced;
+	validated = con->convalidated;
+	ReleaseSysCache(tuple);
+
+	if (contype != CONSTRAINT_CHECK && contype != CONSTRAINT_FOREIGN)
+	{
+		if (!cmdcon->is_enforced && contype == CONSTRAINT_NOTNULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("NOT NULL constraint \"%s\" of relation \"%s\" cannot be disabled",
+							cmdcon->conname, RelationGetRelationName(rel)),
+					 errhint("Use ALTER TABLE ... MODIFY column NULL.")));
+		if (!cmdcon->is_enforced)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("constraint \"%s\" of relation \"%s\" cannot be disabled",
+							cmdcon->conname, RelationGetRelationName(rel)),
+					 errdetail("PRIMARY KEY and UNIQUE constraints are always enabled."),
+					 errhint("Drop the constraint, and add it again later.")));
+		if (contype != CONSTRAINT_NOTNULL)
+			return InvalidObjectAddress;
+	}
+
+	/* It may be enabled already, but not checked for all rows. */
+	if (enforced && cmdcon->is_enforced)
+	{
+		if (validated || cmdcon->skip_validation)
+			return InvalidObjectAddress;
+		return ATExecValidateConstraint(wqueue, rel, cmdcon->conname, recurse,
+										false, lockmode);
+	}
+	return ATExecAlterConstraint(wqueue, rel, cmdcon, recurse, lockmode);
+}
+
+/*
  * ALTER TABLE ALTER CONSTRAINT
  *
  * Update the attributes of a constraint.
@@ -13232,7 +13515,8 @@ ATExecAlterFKConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 		 * pg_constraint rows that exist solely to support action triggers.
 		 */
 		if (rel->rd_rel->relkind == RELKIND_RELATION &&
-			currcon->confrelid == pkrelid)
+			currcon->confrelid == pkrelid &&
+			!cmdcon->skip_validation)
 		{
 			AlteredTableInfo *tab;
 			NewConstraint *newcon;
@@ -13437,7 +13721,8 @@ ATExecAlterCheckConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 	 */
 	if (rel->rd_rel->relkind == RELKIND_RELATION &&
 		!currcon->conenforced &&
-		target_enforced)
+		target_enforced &&
+		!cmdcon->skip_validation)
 	{
 		AlteredTableInfo *tab;
 		NewConstraint *newcon;
@@ -13969,7 +14254,7 @@ AlterConstrUpdateConstraintEntry(ATAlterConstraint *cmdcon, Relation conrel,
 		 * ENFORCED, validation will be performed during phase 3, so it makes
 		 * sense to mark it as valid in that case.
 		 */
-		copy_con->convalidated = cmdcon->is_enforced;
+		copy_con->convalidated = cmdcon->is_enforced && !cmdcon->skip_validation;
 	}
 	if (cmdcon->alterDeferrability)
 	{
@@ -23943,7 +24228,7 @@ createPartitionTable(List **wqueue, RangeVar *newPartName,
 	 * partitioned parent's explicit tablespace if it has one, otherwise take
 	 * default_tablespace into account, and finally use the database default.
 	 */
-	if (tablespacename)
+	if (tablespacename && !OraTablespaceIsMissing(tablespacename, false))
 		tablespaceId = get_tablespace_oid(tablespacename, false);
 	else
 		tablespaceId = parent_relform->reltablespace;

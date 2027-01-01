@@ -23,6 +23,7 @@
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_coerce.h"
 #include "parser/parse_func.h"
+#include "parser/parse_ora_args.h"
 #include "parser/parse_ora_raw.h"
 #include "parser/parse_oper.h"
 #include "parser/parse_type.h"
@@ -402,6 +403,18 @@ oper_select_candidate(int nargs,
 	 * Use the same heuristics as for ambiguous functions to resolve the
 	 * conflict.
 	 */
+	if (compatible_db == ORA_PARSER)
+	{
+		/* a minus sign in front of NULL or a string in quotes */
+		FuncCandidateList number = OraSelectUnknownCandidate(nargs, input_typeids,
+															 candidates);
+
+		if (number != NULL)
+		{
+			*operOid = number->oid;
+			return FUNCDETAIL_NORMAL;
+		}
+	}
 	candidates = func_select_candidate(nargs, input_typeids, candidates);
 
 	if (candidates)

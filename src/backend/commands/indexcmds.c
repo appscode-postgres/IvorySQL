@@ -702,6 +702,16 @@ DefineIndex(ParseState *pstate,
 
 	namespaceId = RelationGetNamespace(rel);
 
+	/* Oracle allows a schema in front of the name, but it has to be this one. */
+	if (stmt->ora_idxschema != NULL &&
+		strcmp(stmt->ora_idxschema, get_namespace_name(namespaceId)) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("index \"%s\" cannot be created in schema \"%s\"",
+						stmt->idxname, stmt->ora_idxschema),
+				 errdetail("An index is always in the schema of its table, which is \"%s\".",
+						   get_namespace_name(namespaceId))));
+
 	/*
 	 * It has exclusion constraint behavior if it's an EXCLUDE constraint or a
 	 * temporal PRIMARY KEY/UNIQUE constraint
@@ -798,7 +808,7 @@ DefineIndex(ParseState *pstate,
 	 * Select tablespace to use.  If not specified, use default tablespace
 	 * (which may in turn default to database's default).
 	 */
-	if (stmt->tableSpace)
+	if (stmt->tableSpace && !OraTablespaceIsMissing(stmt->tableSpace, false))
 	{
 		tablespaceId = get_tablespace_oid(stmt->tableSpace, false);
 		if (partitioned && tablespaceId == MyDatabaseTableSpace)
@@ -2977,6 +2987,8 @@ ExecOraAlterIndexRebuild(ParseState *pstate,
 						 parser_errposition(pstate, opt->location)));
 			has_noparallel = true;
 		}
+		else if (strcmp(opt->defname, "ora_ignored") == 0)
+			continue;
 		else
 			ereport(ERROR,
 					(errcode(ERRCODE_SYNTAX_ERROR),
@@ -3037,7 +3049,7 @@ ExecOraAlterIndexRebuild(ParseState *pstate,
 	 * Resolve TABLESPACE option.
 	 * Uses the same permission-check logic as ExecReindex().
 	 */
-	if (tablespacename != NULL)
+	if (tablespacename != NULL && !OraTablespaceIsMissing(tablespacename, true))
 	{
 		params.tablespaceOid = get_tablespace_oid(tablespacename, false);
 

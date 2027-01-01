@@ -2027,6 +2027,25 @@ select_common_type_for_nvl(ParseState *pstate, List *exprs, const char *context,
 		ptype = get_preferred_type(ptype);
 	}
 
+	/*
+	 * Many functions return TEXT.  It has no implicit conversions to and from
+	 * numbers and dates, but VARCHAR2 has them, as in Oracle.
+	 */
+	if (compatible_db == ORA_PARSER && ptype == TEXTOID)
+	{
+		foreach_ptr(Node, expr, exprs)
+		{
+			TYPCATEGORY category;
+			bool		preferred;
+
+			get_type_category_preferred(getBaseType(exprType(expr)), &category,
+										&preferred);
+			if (category == TYPCATEGORY_NUMERIC || category == TYPCATEGORY_DATETIME)
+				ptype = nls_length_semantics == NLS_LENGTH_CHAR ?
+					ORAVARCHARCHAROID : ORAVARCHARBYTEOID;
+		}
+	}
+
 	if (which_expr)
 		*which_expr = pexpr;
 	return ptype;
@@ -2168,6 +2187,8 @@ coerce_to_common_type(ParseState *pstate, Node *node,
 					  Oid targetTypeId, const char *context)
 {
 	Oid			inputTypeId = exprType(node);
+	Oid			varchar = nls_length_semantics == NLS_LENGTH_CHAR ?
+		ORAVARCHARCHAROID : ORAVARCHARBYTEOID;
 
 	if (inputTypeId == targetTypeId)
 		return node;			/* no work */
@@ -2175,6 +2196,15 @@ coerce_to_common_type(ParseState *pstate, Node *node,
 		OraIsHexConversion(inputTypeId, targetTypeId))
 		node = coerce_type(pstate, node, inputTypeId, targetTypeId, -1,
 						   COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+	else if (compatible_db == ORA_PARSER && getBaseType(inputTypeId) == TEXTOID &&
+			 can_coerce_type(1, &varchar, &targetTypeId, COERCION_IMPLICIT))
+	{
+		/* as above, VARCHAR2 has more implicit conversions */
+		node = coerce_type(pstate, node, inputTypeId, varchar, -1,
+						   COERCION_ASSIGNMENT, COERCE_IMPLICIT_CAST, -1);
+		node = coerce_type(pstate, node, varchar, targetTypeId, -1,
+						   COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+	}
 	else
 		ereport(ERROR,
 				(errcode(ERRCODE_CANNOT_COERCE),

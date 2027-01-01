@@ -150,6 +150,22 @@ typedef struct KeyActions
 #define CAS_NO_INHERIT				0x20
 #define CAS_NOT_ENFORCED			0x40
 #define CAS_ENFORCED				0x80
+/* states of a constraint in Oracle */
+#define CAS_ENABLE					0x100
+#define CAS_DISABLE					0x200
+#define CAS_VALIDATE				0x400
+#define CAS_NOVALIDATE				0x800
+#define CAS_ORA_STATE				(CAS_ENABLE | CAS_DISABLE | CAS_VALIDATE | CAS_NOVALIDATE)
+
+/* What a list of physical attributes of Oracle belongs to */
+typedef enum OraAttrKind
+{
+	ORA_ATTR_TABLE = 1,			/* table, partition or materialized view */
+	ORA_ATTR_INDEX = 2,
+	ORA_ATTR_CONSTRAINT = 4,	/* USING INDEX of a constraint */
+	ORA_ATTR_ALTER = 8,			/* ALTER TABLE or ALTER INDEX */
+	ORA_ATTR_MATVIEW = 16,
+} OraAttrKind;
 
 
 #define parser_yyerror(msg)  ora_scanner_yyerror(msg, yyscanner)
@@ -237,7 +253,27 @@ static TypeName *TableFuncTypeName(List *columns);
 static RangeVar *makeRangeVarFromAnyName(List *names, int position, ora_core_yyscan_t yyscanner);
 static RangeVar *makeRangeVarFromQualifiedName(char *name, List *namelist, int location,
 											   ora_core_yyscan_t yyscanner);
-static void SplitColQualList(List *qualList,
+static char *checkOraAttributes(List *attrs, int kind, char **indexname,
+								ora_core_yyscan_t yyscanner);
+static List *getOraLobTablespaces(List *attrs);
+static bool isOraBuildDeferred(List *attrs);
+static void oraRefreshNotSupported(int location, ora_core_yyscan_t yyscanner);
+static OnCommitAction getOraOnCommit(List *attrs, ora_core_yyscan_t yyscanner);
+static void checkOraWord(const char *word, const char *expected, int location,
+						 ora_core_yyscan_t yyscanner);
+static int	mergeOraState(int state, int newstate, int location,
+						  ora_core_yyscan_t yyscanner);
+static void applyOraState(Constraint *con, int state, const char *colname,
+						  int location, ora_core_yyscan_t yyscanner);
+static AlterTableCmd *makeOraConstraintCmd(AlterTableType subtype, char *conname,
+										   List *keys);
+static List *makeModifyNotNull(char *conname, int state, int location,
+							   ora_core_yyscan_t yyscanner);
+static List *setOraConstraintState(AlterTableCmd *cmd, int state, int location,
+								   ora_core_yyscan_t yyscanner);
+static void setModifyColumn(List *cmds, char *colname);
+static List *makeOraDropColumns(List *columns, bool cascade_constraints);
+static void SplitColQualList(List *qualList, const char *colname,
 							 List **constraintList, CollateClause **collClause,
 							 ora_core_yyscan_t yyscanner);
 static AccessPriv *makeSystemPrivilege(const char *first, const char *rest);
@@ -407,7 +443,7 @@ static bool oracleJoinOpExists(const Node *expr);
 %type <list>	create_index_opt_list
 %type <defelt>	create_index_opt
 %type <list>	alter_table_cmds alter_type_cmds
-%type <list>	alter_table_cmd_group table_constraint_list
+%type <list>	alter_table_cmd_group
 %type <list>    alter_identity_column_option_list
 %type <defelt>  alter_identity_column_option
 %type <node>	set_statistics_value
@@ -560,6 +596,9 @@ static bool oracleJoinOpExists(const Node *expr);
 %type <ival>	 OptTemp
 %type <ival>	 OptNoLog
 %type <oncommit> OnCommitOption
+%type <list>	ora_index_name opt_ora_index_name ora_view_options ora_mv_attrs opt_ora_store_in
+%type <list>	ora_mv_attr_list
+%type <defelt>	ora_mv_attr ora_mv_attr_start ora_table_attr_start
 
 %type <ival>	for_locking_strength opt_for_locking_strength
 %type <node>	for_locking_item
@@ -631,6 +670,14 @@ static bool oracleJoinOpExists(const Node *expr);
 %type <funccall> keep_clause
 %type <node>	pivot_clause pivot_in_item unpivot_in_item
 %type <list>	pivot_names pivot_in_list unpivot_in_list
+%type <list>	ora_table_attrs ora_table_attr_list ora_index_attr_list ora_part_attrs
+				ora_alter_attrs ora_group_words opt_ora_group ora_add_item_list
+				ora_move_attrs ora_rebuild_attrs
+%type <defelt>	ora_table_attr ora_index_attr ora_part_attr ora_plain_attr ora_group_word
+				ora_alter_attr_start opt_cons_index
+%type <node>	ora_add_item ora_constraint_ref
+%type <ival>	ora_constraint_state ora_constraint_state_list opt_ora_constraint_states
+%type <boolean>	ora_drop_table_options opt_cascade_constraints ora_read_write
 %type <boolean>	opt_include_nulls
 %type <list>	row explicit_row implicit_row type_list array_expr_list
 %type <node>	case_expr case_arg when_clause case_default
@@ -713,7 +760,7 @@ static bool oracleJoinOpExists(const Node *expr);
 
 %type <list>	constraints_set_list
 %type <boolean> constraints_set_mode
-%type <str>		OptTableSpace OptConsTableSpace
+%type <str>		OptTableSpace
 %type <rolespec> OptTableSpaceOwner
 %type <ival>	opt_check_option
 
@@ -768,7 +815,7 @@ static bool oracleJoinOpExists(const Node *expr);
 %type <boolean>	opt_do_from_where
 
 %type <list>	modify_clause modify_column_list modify_column_item modify_column_default
-%type <ival>	modify_column_null
+%type <list>	modify_column_null
 %type <boolean>	opt_with opt_by
 
 %type <node>	json_format_clause
@@ -912,7 +959,7 @@ static bool oracleJoinOpExists(const Node *expr);
 	NAME_P NAMES NATIONAL NATURAL NCHAR NESTED NEW NEXT NFC NFD NFKC NFKD NO NODE NOCACHE NOCYCLE
 	NOMAXVALUE NOMINVALUE NONE NOORDER NOPARALLEL
 	NOEXTEND NOFORCE NOKEEP NORMALIZE NORMALIZED NOSCALE NOSHARD
-	NOT NOTHING NOTIFY NOTNULL NOWAIT NULL_P NULLIF
+	NORELY NOT NOTHING NOTIFY NOTNULL NOVALIDATE NOWAIT NULL_P NULLIF
 	NULLS_P NUMBER_P NUMERIC NVARCHAR2 NVL NVL2
 
 	OBJECT_P OBJECTS_P OF OFF OFFSET OIDS OLD OMIT ON ONLINE ONLY OPERATOR OPTION OPTIONS OR
@@ -922,12 +969,12 @@ static bool oracleJoinOpExists(const Node *expr);
 	PARALLEL PARAMETER PARSER PARTIAL PARTITION PARTITIONS PASSING PASSWORD PATH
 	EXTRACT PGEXTRACT PLACING PLAN PLANS POLICY PORTION
 	POSITION PRECEDING PRECISION PRESERVE PREPARE PREPARED PRIMARY
-	PRIOR PRIVILEGES PROCEDURAL PROCEDURE PROCEDURES PROFILE PROGRAM PROPERTIES PROPERTY PUBLIC PUBLICATION
+	PRIOR PRIVILEGES PROCEDURAL PROCEDURE PROCEDURES PROFILE PROGRAM PROPERTIES PROPERTY PUBLIC PUBLICATION PURGE
 
 	QUOTA QUOTE QUOTES
 
 	RANGE READ REAL REASSIGN REBUILD RECHECK RECURSIVE REF_P REFERENCES REFERENCING
-	REFRESH REINDEX RELATIONSHIP RELATIVE_P RELEASE RENAME REPACK REPEATABLE REPLACE REPLICA
+	REFRESH REINDEX RELATIONSHIP RELATIVE_P RELEASE RELY RENAME REPACK REPEATABLE REPLACE REPLICA
 	RESET RESPECT_P RESTART RESTRICT RESULT_P RETURN RETURNING RETURNS REVOKE RIGHT ROLE ROLLBACK ROLLUP
 	ROUTINE ROUTINES ROW ROWID ROWNUM ROWS  ROWTYPE RULE
 
@@ -1051,6 +1098,7 @@ static bool oracleJoinOpExists(const Node *expr);
  */
 %token		CONNECT_BY_ROOT_LA CONNECT_LA CONSTRUCTOR_LA FORMAT_LA MEMBER_LA MEMBER_OF_LA
 %token		FROM_LA IGNORE_LA KEEP_LA PIVOT_LA RESPECT_LA UNPIVOT_LA
+%token		ORA_STORAGE_CLAUSE
 %token		NOT_LA NULLS_LA ORDER_LA PARTITION_LA PRIOR_LA REF_LA START_LA
 			STATIC_LA SUBPARTITION_LA WITH_LA WITHOUT_LA PACKAGE_BODY TYPE_BODY
 
@@ -1845,6 +1893,8 @@ OraUserOptElem:
 				{
 					$$ = makeDefElem("ora_ignored",
 									 (Node *) makeString("DEFAULT TABLESPACE"), @1);
+					/* to report if it doesn't exist */
+					$$->defnamespace = $3;
 				}
 			| TEMPORARY TABLESPACE name
 				{
@@ -2876,6 +2926,40 @@ AlterTableStmt:
 					n->missing_ok = true;
 					$$ = (Node *) n;
 				}
+		/* Only physical attributes of Oracle, so there is nothing to do */
+		|	ALTER TABLE relation_expr ora_alter_attrs
+				{
+					AlterTableStmt *n = makeNode(AlterTableStmt);
+
+					checkOraAttributes($4, ORA_ATTR_ALTER, NULL, yyscanner);
+					n->relation = $3;
+					n->cmds = NIL;
+					n->objtype = OBJECT_TABLE;
+					n->missing_ok = false;
+					$$ = (Node *) n;
+				}
+		|	ALTER INDEX qualified_name ora_alter_attrs
+				{
+					AlterTableStmt *n = makeNode(AlterTableStmt);
+
+					checkOraAttributes($4, ORA_ATTR_ALTER, NULL, yyscanner);
+					n->relation = $3;
+					n->cmds = NIL;
+					n->objtype = OBJECT_INDEX;
+					n->missing_ok = false;
+					$$ = (Node *) n;
+				}
+		|	ALTER MATERIALIZED VIEW qualified_name ora_alter_attrs
+				{
+					AlterTableStmt *n = makeNode(AlterTableStmt);
+
+					checkOraAttributes($5, ORA_ATTR_ALTER, NULL, yyscanner);
+					n->relation = $4;
+					n->cmds = NIL;
+					n->objtype = OBJECT_MATVIEW;
+					n->missing_ok = false;
+					$$ = (Node *) n;
+				}
 		|	ALTER TABLE relation_expr partition_cmd
 				{
 					AlterTableStmt *n = makeNode(AlterTableStmt);
@@ -3124,40 +3208,193 @@ alter_table_cmds:
 			alter_table_cmd_group					{ $$ = $1; }
 			| alter_table_cmds ',' alter_table_cmd_group
 													{ $$ = list_concat($1, $3); }
+			/* Oracle needs no comma */
+			| alter_table_cmds ADD_P '(' ora_add_item_list ')'
+											{ $$ = list_concat($1, $4); }
+			| alter_table_cmds MODIFY modify_clause
+											{ $$ = list_concat($1, $3); }
 			| MODIFY modify_clause				{ $$ = $2; }
 			| alter_table_cmds ',' MODIFY modify_clause
 											{ $$ = list_concat($1, $4); }
+			| MODIFY ora_constraint_ref ora_constraint_state_list
+				{ $$ = setOraConstraintState((AlterTableCmd *) $2, $3, @3, yyscanner); }
+			| alter_table_cmds ',' MODIFY ora_constraint_ref ora_constraint_state_list
+				{
+					$$ = list_concat($1, setOraConstraintState((AlterTableCmd *) $4, $5, @5,
+															   yyscanner));
+				}
 		;
 
 /*
- * A group is normally one command, but Oracle's ADD ( constraint [, ...] )
- * expands into one AT_AddConstraint command per constraint so that
+ * A group is normally one command, but in Oracle it can expand into one for each
+ * item of a list, or into none if there is nothing to do, so that
  * AlterTableStmt.cmds stays a flat list of AlterTableCmd nodes.
  */
 alter_table_cmd_group:
 			alter_table_cmd							{ $$ = list_make1($1); }
-			/* ALTER TABLE <name> ADD ( <constraint> [, ...] ) */
-			| ADD_P '(' table_constraint_list ')'
+			/* ALTER TABLE <name> ADD ( { <coldef> | <constraint> } [, ...] ) */
+			| ADD_P '(' ora_add_item_list ')'		{ $$ = $3; }
+			| ADD_P '(' ora_add_item_list ')' ora_table_attr_list
 				{
-					List	   *cmds = NIL;
-					ListCell   *lc;
+					checkOraAttributes($5, ORA_ATTR_ALTER, NULL, yyscanner);
+					$$ = $3;
+				}
+			/* ALTER TABLE <name> DROP ( <column> [, ...] ) [CASCADE CONSTRAINTS] */
+			| DROP '(' columnList ')' opt_cascade_constraints
+				{ $$ = makeOraDropColumns($3, $5); }
+			| SET IDENT '(' columnList ')' opt_cascade_constraints
+				{
+					checkOraWord($2, "unused", @2, yyscanner);
+					$$ = makeOraDropColumns($4, $6);
+				}
+			| SET IDENT COLUMN ColId opt_cascade_constraints
+				{
+					checkOraWord($2, "unused", @2, yyscanner);
+					$$ = makeOraDropColumns(list_make1(makeString($4)), $5);
+				}
+			/* a dropped column is the same as an unused one */
+			| DROP opt_column IDENT COLUMNS
+				{
+					checkOraWord($3, "unused", @3, yyscanner);
+					$$ = NIL;
+				}
+			| DROP opt_column ColId CASCADE CONSTRAINTS
+				{ $$ = makeOraDropColumns(list_make1(makeString($3)), true); }
+			/* ALTER TABLE <name> DROP { PRIMARY KEY | UNIQUE (...) } [CASCADE] */
+			| DROP PRIMARY KEY opt_drop_behavior opt_ora_drop_index
+				{
+					AlterTableCmd *n = makeOraConstraintCmd(AT_DropConstraint, NULL, NIL);
 
-					foreach(lc, $3)
+					n->behavior = $4;
+					$$ = list_make1(n);
+				}
+			| DROP UNIQUE '(' columnList ')' opt_drop_behavior opt_ora_drop_index
+				{
+					AlterTableCmd *n = makeOraConstraintCmd(AT_DropConstraint, NULL, $4);
+
+					n->behavior = $6;
+					$$ = list_make1(n);
+				}
+			/* ALTER TABLE <name> {ENABLE | DISABLE} [NOVALIDATE] <constraint> */
+			| ENABLE_P ora_constraint_ref opt_ora_cascade
+				{ $$ = setOraConstraintState((AlterTableCmd *) $2, CAS_ENABLE, @1, yyscanner); }
+			| ENABLE_P VALIDATE ora_constraint_ref opt_ora_cascade
+				{ $$ = setOraConstraintState((AlterTableCmd *) $3, CAS_ENABLE | CAS_VALIDATE, @1, yyscanner); }
+			| ENABLE_P NOVALIDATE ora_constraint_ref opt_ora_cascade
+				{ $$ = setOraConstraintState((AlterTableCmd *) $3, CAS_ENABLE | CAS_NOVALIDATE, @1, yyscanner); }
+			| DISABLE_P ora_constraint_ref opt_ora_cascade
+				{ $$ = setOraConstraintState((AlterTableCmd *) $2, CAS_DISABLE, @1, yyscanner); }
+			| DISABLE_P VALIDATE ora_constraint_ref opt_ora_cascade
+				{ $$ = setOraConstraintState((AlterTableCmd *) $3, CAS_DISABLE | CAS_VALIDATE, @1, yyscanner); }
+			| DISABLE_P NOVALIDATE ora_constraint_ref opt_ora_cascade
+				{ $$ = setOraConstraintState((AlterTableCmd *) $3, CAS_DISABLE | CAS_NOVALIDATE, @1, yyscanner); }
+			/* rows can always move to another partition */
+			| ENABLE_P ROW IDENT
+				{
+					checkOraWord($3, "movement", @3, yyscanner);
+					$$ = NIL;
+				}
+			| DISABLE_P ROW IDENT
+				{
+					checkOraWord($3, "movement", @3, yyscanner);
+					$$ = NIL;
+				}
+			/* ALTER TABLE <name> MOVE ... */
+			| MOVE ora_move_attrs opt_ora_update_indexes
+				{
+					char	   *tablespace = checkOraAttributes($2, ORA_ATTR_ALTER,
+																NULL, yyscanner);
+
+					$$ = NIL;
+					if (tablespace != NULL)
 					{
 						AlterTableCmd *n = makeNode(AlterTableCmd);
 
-						n->subtype = AT_AddConstraint;
-						n->def = (Node *) lfirst(lc);
-						cmds = lappend(cmds, n);
+						n->subtype = AT_SetTableSpace;
+						n->name = tablespace;
+						n->missing_ok = true;
+						$$ = list_make1(n);
 					}
-					$$ = cmds;
+				}
+			| READ ora_read_write
+				{
+					if (!$2)
+						ereport(ERROR,
+								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+								 errmsg("ALTER TABLE ... READ ONLY is not supported"),
+								 errhint("Revoke the privileges to change the table instead."),
+								 parser_errposition(@1)));
+					$$ = NIL;
 				}
 		;
 
-table_constraint_list:
-			TableConstraint							{ $$ = list_make1($1); }
-			| table_constraint_list ',' TableConstraint
-													{ $$ = lappend($1, $3); }
+ora_read_write:
+			ONLY							{ $$ = false; }
+			| WRITE							{ $$ = true; }
+		;
+
+opt_cascade_constraints:
+			CASCADE CONSTRAINTS				{ $$ = true; }
+			| /*EMPTY*/						{ $$ = false; }
+		;
+
+opt_ora_cascade:
+			CASCADE
+			| /*EMPTY*/
+		;
+
+/* What to do with the index of a constraint */
+opt_ora_drop_index:
+			DROP INDEX
+			| KEEP INDEX
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("KEEP INDEX is not supported"),
+							 errhint("Create an index after dropping the constraint."),
+							 parser_errposition(@1)));
+				}
+			| /*EMPTY*/
+		;
+
+ora_constraint_ref:
+			CONSTRAINT name
+				{ $$ = (Node *) makeOraConstraintCmd(AT_AlterConstraint, $2, NIL); }
+			| PRIMARY KEY
+				{ $$ = (Node *) makeOraConstraintCmd(AT_AlterConstraint, NULL, NIL); }
+			| UNIQUE '(' columnList ')'
+				{ $$ = (Node *) makeOraConstraintCmd(AT_AlterConstraint, NULL, $3); }
+		;
+
+ora_add_item_list:
+			ora_add_item							{ $$ = list_make1($1); }
+			| ora_add_item_list ',' ora_add_item	{ $$ = lappend($1, $3); }
+		;
+
+ora_add_item:
+			TableConstraint
+				{
+					AlterTableCmd *n = makeNode(AlterTableCmd);
+
+					n->subtype = AT_AddConstraint;
+					n->def = $1;
+					$$ = (Node *) n;
+				}
+			| columnDef
+				{
+					AlterTableCmd *n = makeNode(AlterTableCmd);
+
+					n->subtype = AT_AddColumn;
+					n->def = $1;
+					n->missing_ok = false;
+					if (strcmp(castNode(ColumnDef, $1)->colname, "rowid") == 0)
+						ereport(ERROR,
+								(errcode(ERRCODE_DUPLICATE_COLUMN),
+								 errmsg("column name \"%s\" conflicts with a system column name",
+										castNode(ColumnDef, $1)->colname),
+								 parser_errposition(@1)));
+					$$ = (Node *) n;
+				}
 		;
 
 ora_alter_view_cmds:
@@ -3552,9 +3789,38 @@ create_index_opt:
 				{
 					$$ = makeDefElem("online", (Node *) makeBoolean(true), @1);
 				}
-		| TABLESPACE name
+		| ora_index_attr
 				{
-					$$ = makeDefElem("tablespace", (Node *) makeString($2), @1);
+					$$ = $1;
+				}
+		| VISIBLE
+				{
+					$$ = makeDefElem("visible", NULL, @1);
+				}
+		/* not partitioned in Oracle, which makes no difference for a query */
+		| GLOBAL
+				{
+					$$ = makeDefElem("global", NULL, @1);
+				}
+		| GLOBAL PARTITION
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("global partitioned indexes are not supported"),
+							 errhint("Create the index without a PARTITION clause."),
+							 parser_errposition(@1)));
+				}
+		| INVISIBLE
+				{
+					$$ = makeDefElem("invisible", NULL, @1);
+				}
+		| IDENT IS any_name
+				{
+					checkOraWord($1, "indextype", @1, yyscanner);
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("INDEXTYPE is not supported"),
+							 parser_errposition(@1)));
 				}
 	;
 
@@ -3569,6 +3835,24 @@ rebuild_index_opt_list:
 				{ $$ = lappend($1, $2); }
 		| /* EMPTY */
 				{ $$ = NIL; }
+	;
+
+/* These have no effect. */
+ora_rebuild_attrs:
+		IDENT
+				{ $$ = list_make1(makeDefElem($1, NULL, @1)); }
+		| IDENT Iconst
+				{
+					$$ = list_make2(makeDefElem($1, NULL, @1),
+									makeDefElem("#", (Node *) makeInteger($2), @2));
+				}
+		| IDENT STATISTICS
+				{
+					$$ = list_make2(makeDefElem($1, NULL, @1),
+									makeDefElem("statistics", NULL, @2));
+				}
+		| ORA_STORAGE_CLAUSE
+				{ $$ = list_make1(makeDefElem("storage", NULL, @1)); }
 	;
 
 rebuild_index_opt:
@@ -3613,6 +3897,11 @@ rebuild_index_opt:
 					/* NOPARALLEL: force serial rebuild */
 					$$ = makeDefElem("noparallel", (Node *) makeBoolean(true), @1);
 				}
+		| ora_rebuild_attrs
+				{
+					checkOraAttributes($1, ORA_ATTR_INDEX, NULL, yyscanner);
+					$$ = makeDefElem("ora_ignored", NULL, @1);
+				}
 	;
 
 alter_table_cmd:
@@ -3629,19 +3918,6 @@ alter_table_cmd:
 					if (strcmp(colDef->colname, "rowid") == 0)
 						elog(ERROR, "column name \"%s\" conflicts with a system column name", colDef->colname);
 					$$ = (Node *) n;
-				}
-			/* ALTER TABLE <name> ADD ( <coldef> ) */
-			| ADD_P '(' columnDef ')'
-			{
-				ColumnDef  *colDef;
-				AlterTableCmd *n = makeNode(AlterTableCmd);
-				n->subtype = AT_AddColumn;
-				n->def = $3;
-				n->missing_ok = false;
-				colDef = castNode(ColumnDef, $3);
-					if (strcmp(colDef->colname, "rowid") == 0)
-						elog(ERROR, "column name \"%s\" conflicts with a system column name", colDef->colname);
-				$$ = (Node *)n;
 				}
 			/* ALTER TABLE <name> ADD IF NOT EXISTS <coldef> */
 			| ADD_P IF_P NOT EXISTS columnDef
@@ -3944,6 +4220,12 @@ alter_table_cmd:
 					n->subtype = AT_AlterConstraint;
 					n->def = (Node *) c;
 					c->conname = $3;
+					if ($4 & CAS_ORA_STATE)
+						ereport(ERROR,
+								errcode(ERRCODE_SYNTAX_ERROR),
+								errmsg("ENABLE, DISABLE, VALIDATE and NOVALIDATE cannot be used with ALTER CONSTRAINT"),
+								errhint("Use ALTER TABLE ... MODIFY CONSTRAINT."),
+								parser_errposition(@4));
 					if ($4 & (CAS_NOT_ENFORCED | CAS_ENFORCED))
                         c->alterEnforceability = true;
 					if ($4 & (CAS_DEFERRABLE | CAS_NOT_DEFERRABLE |
@@ -4001,7 +4283,7 @@ alter_table_cmd:
 					$$ = (Node *) n;
 				}
 			/* ALTER TABLE <name> DROP CONSTRAINT <name> [RESTRICT|CASCADE] */
-			| DROP CONSTRAINT name opt_drop_behavior
+			| DROP CONSTRAINT name opt_drop_behavior opt_ora_drop_index
 				{
 					AlterTableCmd *n = makeNode(AlterTableCmd);
 
@@ -4483,27 +4765,22 @@ modify_column_item:
 			| ColId Typename modify_column_null
 				{
 					AlterTableCmd *m = makeNode(AlterTableCmd);
-					AlterTableCmd *n = makeNode(AlterTableCmd);
 					ColumnDef  *def = makeNode(ColumnDef);
 
 					m->subtype = AT_AlterColumnType;
-					m->name = $1;
 					m->def = (Node *) def;
 					/* We only use these fields of the ColumnDef node */
 					def->typeName = $2;
 					def->location = @1;
 
-					n->subtype = $3 ? AT_SetNotNull : AT_DropNotNull;
-					n->name = $1;
-
-					$$ = list_make2(m, n);
+					$$ = lcons(m, $3);
+					setModifyColumn($$, $1);
 				}
 			/* MODIFY <colname> [<typename>] DEFAULT <expr> [NOT NULL | NULL] */
 			| ColId modify_column_default
 				{
-					foreach_node(AlterTableCmd, n, $2)
-						n->name = $1;
 					$$ = $2;
+					setModifyColumn($$, $1);
 				}
 			| ColId Typename modify_column_default
 				{
@@ -4517,17 +4794,13 @@ modify_column_item:
 					def->location = @1;
 
 					$$ = lcons(m, $3);
-					foreach_node(AlterTableCmd, n, $$)
-						n->name = $1;
+					setModifyColumn($$, $1);
 				}
 			/* MODIFY <colname> {NOT NULL | NULL} */
 			| ColId modify_column_null
 				{
-					AlterTableCmd *n = makeNode(AlterTableCmd);
-
-					n->subtype = $2 ? AT_SetNotNull : AT_DropNotNull;
-					n->name = $1;
-					$$ = list_make1(n);
+					$$ = $2;
+					setModifyColumn($$, $1);
 				}
 			/* MODIFY <colname> [<typename>] GENERATED ... AS IDENTITY [(...)] */
 			| ColId Typename GENERATED generated_when AS IDENTITY_P OptParenthesizedSeqOptList
@@ -4578,8 +4851,17 @@ modify_column_item:
 		;
 
 modify_column_null:
-			NOT NULL_P						{ $$ = true; }
-			| NULL_P						{ $$ = false; }
+			NOT NULL_P opt_ora_constraint_states
+				{ $$ = makeModifyNotNull(NULL, $3, @1, yyscanner); }
+			| CONSTRAINT name NOT NULL_P opt_ora_constraint_states
+				{ $$ = makeModifyNotNull($2, $5, @1, yyscanner); }
+			| NULL_P
+				{
+					AlterTableCmd *n = makeNode(AlterTableCmd);
+
+					n->subtype = AT_DropNotNull;
+					$$ = list_make1(n);
+				}
 		;
 
 modify_column_default:
@@ -4594,12 +4876,10 @@ modify_column_default:
 			| DEFAULT b_expr modify_column_null
 				{
 					AlterTableCmd *m = makeNode(AlterTableCmd);
-					AlterTableCmd *n = makeNode(AlterTableCmd);
 
 					m->subtype = AT_ColumnDefault;
 					m->def = $2;
-					n->subtype = $3 ? AT_SetNotNull : AT_DropNotNull;
-					$$ = list_make2(m, n);
+					$$ = lcons(m, $3);
 				}
 		;
 
@@ -5084,7 +5364,7 @@ copy_generic_opt_arg_list_item:
 
 CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 			opt_nested_table_storage OptInherit OptPartitionSpec table_access_method_clause OptWith
-			OnCommitOption TABLESPACE name PartitionSpec
+			ora_table_attr_list PartitionSpec ora_table_attrs
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
@@ -5093,25 +5373,28 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 						ereport(ERROR,
 								(errcode(ERRCODE_SYNTAX_ERROR),
 								 errmsg("multiple PARTITION BY clauses are not allowed"),
-								 parser_errposition(@16)));
+								 parser_errposition(@14)));
 					$4->relpersistence = $2;
 					n->relation = $4;
 					n->tableElts = $6;
 					n->inhRelations = $9;
-					n->partspec = $16;
+					n->partspec = $14;
 					n->ofTypename = NULL;
 					n->constraints = NIL;
 					n->accessMethod = $11;
 					n->options = $12;
-					n->oncommit = $13;
-					n->tablespacename = $15;
+					$13 = list_concat($13, $15);
+					n->oncommit = getOraOnCommit($13, yyscanner);
+					n->tablespacename = checkOraAttributes($13, ORA_ATTR_TABLE,
+														   NULL, yyscanner);
+					n->ora_lob_tablespaces = getOraLobTablespaces($13);
 					n->if_not_exists = false;
 					n->nested_tables = $8;
 					$$ = (Node *) n;
 				}
 		| CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 			opt_nested_table_storage OptInherit OptPartitionSpec table_access_method_clause OptWith
-			OnCommitOption OptTableSpace
+			ora_table_attrs
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
@@ -5124,15 +5407,16 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->constraints = NIL;
 					n->accessMethod = $11;
 					n->options = $12;
-					n->oncommit = $13;
-					n->tablespacename = $14;
+					n->oncommit = getOraOnCommit($13, yyscanner);
+					n->tablespacename = checkOraAttributes($13, ORA_ATTR_TABLE, NULL, yyscanner);
+					n->ora_lob_tablespaces = getOraLobTablespaces($13);
 					n->if_not_exists = false;
 					n->nested_tables = $8;
 					$$ = (Node *) n;
 				}
 		| CREATE OptTemp TABLE IF_P NOT EXISTS qualified_name '('
 			OptTableElementList ')' OptInherit OptPartitionSpec table_access_method_clause
-			OptWith OnCommitOption OptTableSpace
+			OptWith ora_table_attrs
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
@@ -5145,14 +5429,15 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->constraints = NIL;
 					n->accessMethod = $13;
 					n->options = $14;
-					n->oncommit = $15;
-					n->tablespacename = $16;
+					n->oncommit = getOraOnCommit($15, yyscanner);
+					n->tablespacename = checkOraAttributes($15, ORA_ATTR_TABLE, NULL, yyscanner);
+					n->ora_lob_tablespaces = getOraLobTablespaces($15);
 					n->if_not_exists = true;
 					$$ = (Node *) n;
 				}
 		| CREATE OptTemp TABLE qualified_name OF any_name
 			OptTypedTableElementList OptPartitionSpec table_access_method_clause
-			OptWith OnCommitOption OptTableSpace
+			OptWith ora_table_attrs
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
@@ -5166,14 +5451,15 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->constraints = NIL;
 					n->accessMethod = $9;
 					n->options = $10;
-					n->oncommit = $11;
-					n->tablespacename = $12;
+					n->oncommit = getOraOnCommit($11, yyscanner);
+					n->tablespacename = checkOraAttributes($11, ORA_ATTR_TABLE, NULL, yyscanner);
+					n->ora_lob_tablespaces = getOraLobTablespaces($11);
 					n->if_not_exists = false;
 					$$ = (Node *) n;
 				}
 		| CREATE OptTemp TABLE IF_P NOT EXISTS qualified_name OF any_name
 			OptTypedTableElementList OptPartitionSpec table_access_method_clause
-			OptWith OnCommitOption OptTableSpace
+			OptWith ora_table_attrs
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
@@ -5187,14 +5473,15 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->constraints = NIL;
 					n->accessMethod = $12;
 					n->options = $13;
-					n->oncommit = $14;
-					n->tablespacename = $15;
+					n->oncommit = getOraOnCommit($14, yyscanner);
+					n->tablespacename = checkOraAttributes($14, ORA_ATTR_TABLE, NULL, yyscanner);
+					n->ora_lob_tablespaces = getOraLobTablespaces($14);
 					n->if_not_exists = true;
 					$$ = (Node *) n;
 				}
 		| CREATE OptTemp TABLE qualified_name PARTITION OF qualified_name
 			OptTypedTableElementList PartitionBoundSpec OptPartitionSpec
-			table_access_method_clause OptWith OnCommitOption OptTableSpace
+			table_access_method_clause OptWith ora_table_attrs
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
@@ -5208,14 +5495,15 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->constraints = NIL;
 					n->accessMethod = $11;
 					n->options = $12;
-					n->oncommit = $13;
-					n->tablespacename = $14;
+					n->oncommit = getOraOnCommit($13, yyscanner);
+					n->tablespacename = checkOraAttributes($13, ORA_ATTR_TABLE, NULL, yyscanner);
+					n->ora_lob_tablespaces = getOraLobTablespaces($13);
 					n->if_not_exists = false;
 					$$ = (Node *) n;
 				}
 		| CREATE OptTemp TABLE IF_P NOT EXISTS qualified_name PARTITION OF
 			qualified_name OptTypedTableElementList PartitionBoundSpec OptPartitionSpec
-			table_access_method_clause OptWith OnCommitOption OptTableSpace
+			table_access_method_clause OptWith ora_table_attrs
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
@@ -5229,8 +5517,9 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->constraints = NIL;
 					n->accessMethod = $14;
 					n->options = $15;
-					n->oncommit = $16;
-					n->tablespacename = $17;
+					n->oncommit = getOraOnCommit($16, yyscanner);
+					n->tablespacename = checkOraAttributes($16, ORA_ATTR_TABLE, NULL, yyscanner);
+					n->ora_lob_tablespaces = getOraLobTablespaces($16);
 					n->if_not_exists = true;
 					$$ = (Node *) n;
 				}
@@ -5356,7 +5645,7 @@ columnDef:	ColId Typename opt_column_storage opt_column_compression create_gener
 					n->cooked_default = NULL;
 					n->collOid = InvalidOid;
 					n->fdwoptions = $5;
-					SplitColQualList($6, &n->constraints, &n->collClause,
+					SplitColQualList($6, n->colname, &n->constraints, &n->collClause,
 									 yyscanner);
 					n->is_invisible = $7;
 					n->location = @1;
@@ -5377,7 +5666,7 @@ columnDef:	ColId Typename opt_column_storage opt_column_compression create_gener
 					n->is_local = true;
 					n->collOid = InvalidOid;
 					n->fdwoptions = $6;
-					SplitColQualList($7, &n->constraints, &n->collClause,
+					SplitColQualList($7, n->colname, &n->constraints, &n->collClause,
 									 yyscanner);
 					n->is_invisible = $8;
 					n->location = @1;
@@ -5399,7 +5688,7 @@ columnOptions:	ColId ColQualList column_invisible
 					n->raw_default = NULL;
 					n->cooked_default = NULL;
 					n->collOid = InvalidOid;
-					SplitColQualList($2, &n->constraints, &n->collClause,
+					SplitColQualList($2, n->colname, &n->constraints, &n->collClause,
 									 yyscanner);
 					n->is_invisible = $3;
 					n->location = @1;
@@ -5419,7 +5708,7 @@ columnOptions:	ColId ColQualList column_invisible
 					n->raw_default = NULL;
 					n->cooked_default = NULL;
 					n->collOid = InvalidOid;
-					SplitColQualList($4, &n->constraints, &n->collClause,
+					SplitColQualList($4, n->colname, &n->constraints, &n->collClause,
 									 yyscanner);
 					n->location = @1;
 					$$ = (Node *) n;
@@ -5468,6 +5757,11 @@ ColConstraint:
 				}
 			| ColConstraintElem						{ $$ = $1; }
 			| ConstraintAttr						{ $$ = $1; }
+			| ora_constraint_state
+				{
+					/* SplitColQualList puts it into the constraint before it */
+					$$ = (Node *) makeDefElem("state", (Node *) makeInteger($1), @1);
+				}
 			| COLLATE any_name
 				{
 					/*
@@ -5520,7 +5814,7 @@ ColConstraintElem:
 					n->location = @1;
 					$$ = (Node *) n;
 				}
-			| UNIQUE opt_unique_null_treatment opt_definition OptConsTableSpace
+			| UNIQUE opt_unique_null_treatment opt_definition opt_cons_index
 				{
 					Constraint *n = makeNode(Constraint);
 
@@ -5529,11 +5823,11 @@ ColConstraintElem:
 					n->nulls_not_distinct = !$2;
 					n->keys = NULL;
 					n->options = $3;
-					n->indexname = NULL;
-					n->indexspace = $4;
+					n->indexname = $4->defnamespace;
+					n->indexspace = $4->defname;
 					$$ = (Node *) n;
 				}
-			| PRIMARY KEY opt_definition OptConsTableSpace
+			| PRIMARY KEY opt_definition opt_cons_index
 				{
 					Constraint *n = makeNode(Constraint);
 
@@ -5541,8 +5835,8 @@ ColConstraintElem:
 					n->location = @1;
 					n->keys = NULL;
 					n->options = $3;
-					n->indexname = NULL;
-					n->indexspace = $4;
+					n->indexname = $4->defnamespace;
+					n->indexspace = $4->defname;
 					$$ = (Node *) n;
 				}
 			| CHECK '(' a_expr ')' opt_no_inherit
@@ -5791,7 +6085,7 @@ ConstraintElem:
 					n->initially_valid = !n->skip_validation;
 					$$ = (Node *) n;
 				}
-			| UNIQUE opt_unique_null_treatment '(' columnList opt_without_overlaps ')' opt_c_include opt_definition OptConsTableSpace
+			| UNIQUE opt_unique_null_treatment '(' columnList opt_without_overlaps ')' opt_c_include opt_definition opt_cons_index
 				ConstraintAttributeSpec
 				{
 					Constraint *n = makeNode(Constraint);
@@ -5803,8 +6097,8 @@ ConstraintElem:
 					n->without_overlaps = $5;
 					n->including = $7;
 					n->options = $8;
-					n->indexname = NULL;
-					n->indexspace = $9;
+					n->indexname = $9->defnamespace;
+					n->indexspace = $9->defname;
 					processCASbits($10, @10, "UNIQUE",
 								   &n->deferrable, &n->initdeferred, NULL,
 								   NULL, NULL, yyscanner);
@@ -5826,7 +6120,7 @@ ConstraintElem:
 								   NULL, NULL, yyscanner);
 					$$ = (Node *) n;
 				}
-			| PRIMARY KEY '(' columnList opt_without_overlaps ')' opt_c_include opt_definition OptConsTableSpace
+			| PRIMARY KEY '(' columnList opt_without_overlaps ')' opt_c_include opt_definition opt_cons_index
 				ConstraintAttributeSpec
 				{
 					Constraint *n = makeNode(Constraint);
@@ -5837,8 +6131,8 @@ ConstraintElem:
 					n->without_overlaps = $5;
 					n->including = $7;
 					n->options = $8;
-					n->indexname = NULL;
-					n->indexspace = $9;
+					n->indexname = $9->defnamespace;
+					n->indexspace = $9->defname;
 					processCASbits($10, @10, "PRIMARY KEY",
 								   &n->deferrable, &n->initdeferred, NULL,
 								   NULL, NULL, yyscanner);
@@ -5861,7 +6155,7 @@ ConstraintElem:
 					$$ = (Node *) n;
 				}
 			| EXCLUDE access_method_clause '(' ExclusionConstraintList ')'
-				opt_c_include opt_definition OptConsTableSpace OptWhereClause
+				opt_c_include opt_definition opt_cons_index OptWhereClause
 				ConstraintAttributeSpec
 				{
 					Constraint *n = makeNode(Constraint);
@@ -5873,7 +6167,7 @@ ConstraintElem:
 					n->including = $6;
 					n->options = $7;
 					n->indexname = NULL;
-					n->indexspace = $8;
+					n->indexspace = $8->defname;
 					n->where_clause = $9;
 					processCASbits($10, @10, "EXCLUDE",
 								   &n->deferrable, &n->initdeferred, NULL,
@@ -6182,11 +6476,12 @@ OptOraPartitionDefs:
 					n->location = @1;
 					$$ = (Node *) n;
 				}
-			| PARTITIONS Iconst
+			| PARTITIONS Iconst opt_ora_store_in
 				{
 					OraPartitionDefs *n = makeNode(OraPartitionDefs);
 
 					n->count = checkOraPartitionCount($2, @2, yyscanner);
+					n->tablespaces = $3;
 					n->location = @1;
 					$$ = (Node *) n;
 				}
@@ -6231,6 +6526,12 @@ ora_subpartition_by:
 					n->location = @1;
 					$$ = (Node *) n;
 				}
+		;
+
+/* The partitions use these tablespaces in turn. */
+opt_ora_store_in:
+			STORE IN_P '(' name_list ')'	{ $$ = $4; }
+			| /*EMPTY*/						{ $$ = NIL; }
 		;
 
 /* Subpartitions of the partitions that do not list their own */
@@ -6278,21 +6579,21 @@ ora_partition_def:
 
 /* The partition name can be omitted, but then TABLESPACE must follow VALUES */
 ora_partition_def_body:
-			ora_partition_name ora_partition_bound OptTableSpace OptOraSubpartitionDefs
+			ora_partition_name ora_partition_bound ora_part_attrs OptOraSubpartitionDefs
 				{
 					OraPartitionDef *n = (OraPartitionDef *) $2;
 
 					n->partname = $1;
-					n->tablespacename = $3;
+					n->tablespacename = checkOraAttributes($3, ORA_ATTR_TABLE, NULL, yyscanner);
 					n->subparts = (OraPartitionDefs *) $4;
 					n->location = @1;
 					$$ = (Node *) n;
 				}
-			| ora_partition_values_clause OptTableSpace OptOraSubpartitionDefs
+			| ora_partition_values_clause ora_part_attrs OptOraSubpartitionDefs
 				{
 					OraPartitionDef *n = (OraPartitionDef *) $1;
 
-					n->tablespacename = $2;
+					n->tablespacename = checkOraAttributes($2, ORA_ATTR_TABLE, NULL, yyscanner);
 					n->subparts = (OraPartitionDefs *) $3;
 					n->location = @1;
 					$$ = (Node *) n;
@@ -6358,20 +6659,20 @@ ora_subpartition_def_list:
 		;
 
 ora_subpartition_def:
-			SUBPARTITION ora_partition_name ora_partition_bound OptTableSpace
+			SUBPARTITION ora_partition_name ora_partition_bound ora_part_attrs
 				{
 					OraPartitionDef *n = (OraPartitionDef *) $3;
 
 					n->partname = $2;
-					n->tablespacename = $4;
+					n->tablespacename = checkOraAttributes($4, ORA_ATTR_TABLE, NULL, yyscanner);
 					n->location = @2;
 					$$ = (Node *) n;
 				}
-			| SUBPARTITION ora_partition_values_clause OptTableSpace
+			| SUBPARTITION ora_partition_values_clause ora_part_attrs
 				{
 					OraPartitionDef *n = (OraPartitionDef *) $2;
 
-					n->tablespacename = $3;
+					n->tablespacename = checkOraAttributes($3, ORA_ATTR_TABLE, NULL, yyscanner);
 					n->location = @2;
 					$$ = (Node *) n;
 				}
@@ -6451,15 +6752,215 @@ OptWithRowid:
 OnCommitOption:  ON COMMIT DROP				{ $$ = ONCOMMIT_DROP; }
 			| ON COMMIT DELETE_P ROWS		{ $$ = ONCOMMIT_DELETE_ROWS; }
 			| ON COMMIT PRESERVE ROWS		{ $$ = ONCOMMIT_PRESERVE_ROWS; }
-			| /*EMPTY*/						{ $$ = ONCOMMIT_NOOP; }
 		;
 
 OptTableSpace:   TABLESPACE name					{ $$ = $2; }
 			| /*EMPTY*/								{ $$ = NULL; }
 		;
 
-OptConsTableSpace:   USING INDEX TABLESPACE name	{ $$ = $4; }
-			| /*EMPTY*/								{ $$ = NULL; }
+/*
+ * USING INDEX after the columns of a constraint.  In the DefElem, defname is the
+ * tablespace, and defnamespace is the name of an existing index.
+ */
+opt_cons_index:
+			USING INDEX ora_index_attr_list
+				{
+					$$ = makeDefElem(NULL, NULL, @1);
+					$$->defname = checkOraAttributes($3, ORA_ATTR_CONSTRAINT,
+													 &$$->defnamespace, yyscanner);
+				}
+			| USING INDEX
+				{ $$ = makeDefElem(NULL, NULL, @1); }
+			| USING INDEX '(' IndexStmt ')'
+				{
+					IndexStmt  *stmt = (IndexStmt *) $4;
+
+					$$ = makeDefElem(stmt->tableSpace, NULL, @1);
+					if (stmt->idxname != NULL)
+						ereport(NOTICE,
+								(errmsg("index \"%s\" is not created, as the constraint has its own index",
+										stmt->idxname),
+								 errdetail("The index of a constraint has the name of the constraint."),
+								 parser_errposition(@4)));
+				}
+			| /*EMPTY*/
+				{ $$ = makeDefElem(NULL, NULL, -1); }
+		;
+
+/*
+ * Physical attributes of tables and indexes in Oracle.  Here they are only a list
+ * of words; checkOraAttributes knows which ones belong together.
+ */
+ora_plain_attr:
+			Iconst							{ $$ = makeDefElem("#", (Node *) makeInteger($1), @1); }
+			| NOPARALLEL					{ $$ = makeDefElem("noparallel", NULL, @1); }
+			| TABLESPACE name				{ $$ = makeDefElem("tablespace", (Node *) makeString($2), @1); }
+			| ORA_STORAGE_CLAUSE			{ $$ = makeDefElem("storage", NULL, @1); }
+		;
+
+ora_index_attr:
+			ora_plain_attr					{ $$ = $1; }
+			| IDENT opt_ora_group			{ $$ = makeDefElem($1, (Node *) $2, @1); }
+			| PARALLEL opt_ora_group		{ $$ = makeDefElem("parallel", (Node *) $2, @1); }
+			| LOCAL opt_ora_group			{ $$ = makeDefElem("local", (Node *) $2, @1); }
+			/* schema and name of an index, which is always in the schema of its table */
+			| IDENT '.' ColId				{ $$ = makeDefElemExtended($1, $3, NULL, DEFELEM_UNSPEC, @1); }
+			| STATISTICS					{ $$ = makeDefElem("statistics", NULL, @1); }
+		;
+
+ora_index_attr_list:
+			ora_index_attr							{ $$ = list_make1($1); }
+			| ora_index_attr_list ora_index_attr	{ $$ = lappend($1, $2); }
+		;
+
+ora_part_attr:
+			ora_plain_attr					{ $$ = $1; }
+			| IDENT							{ $$ = makeDefElem($1, NULL, @1); }
+			| CACHE							{ $$ = makeDefElem("cache", NULL, @1); }
+			| NOCACHE						{ $$ = makeDefElem("nocache", NULL, @1); }
+			| IMMEDIATE						{ $$ = makeDefElem("immediate", NULL, @1); }
+			| DEFERRED						{ $$ = makeDefElem("deferred", NULL, @1); }
+			| FOR							{ $$ = makeDefElem("for", NULL, @1); }
+			| ALL							{ $$ = makeDefElem("all", NULL, @1); }
+			| ROW							{ $$ = makeDefElem("row", NULL, @1); }
+			| COLUMN						{ $$ = makeDefElem("column", NULL, @1); }
+			| STORE IDENT
+				{
+					checkOraWord($2, "compress", @2, yyscanner);
+					$$ = makeDefElem("store_compress", NULL, @1);
+				}
+		;
+
+ora_part_attrs:
+			ora_part_attrs ora_part_attr	{ $$ = lappend($1, $2); }
+			| /*EMPTY*/						{ $$ = NIL; }
+		;
+
+/* STORE cannot come first, as it would be ambiguous after PARTITIONS n. */
+ora_table_attr_start:
+			ora_plain_attr					{ $$ = $1; }
+			| IDENT opt_ora_group			{ $$ = makeDefElem($1, (Node *) $2, @1); }
+			| PARALLEL opt_ora_group		{ $$ = makeDefElem("parallel", (Node *) $2, @1); }
+			| RESULT_CACHE opt_ora_group	{ $$ = makeDefElem("result_cache", (Node *) $2, @1); }
+			| CACHE							{ $$ = makeDefElem("cache", NULL, @1); }
+			| NOCACHE						{ $$ = makeDefElem("nocache", NULL, @1); }
+			| IMMEDIATE						{ $$ = makeDefElem("immediate", NULL, @1); }
+			| DEFERRED						{ $$ = makeDefElem("deferred", NULL, @1); }
+			| FOR							{ $$ = makeDefElem("for", NULL, @1); }
+			| ALL							{ $$ = makeDefElem("all", NULL, @1); }
+			| NO							{ $$ = makeDefElem("no", NULL, @1); }
+			| ROW							{ $$ = makeDefElem("row", NULL, @1); }
+			| COLUMN						{ $$ = makeDefElem("column", NULL, @1); }
+			| INCLUDING ColId				{ $$ = makeDefElem("including", NULL, @1); }
+			| INDEX							{ $$ = makeDefElem("index", NULL, @1); }
+			| EXTERNAL						{ $$ = makeDefElem("external", NULL, @1); }
+			/* DBMS_METADATA writes it between the others */
+			| OnCommitOption
+				{ $$ = makeDefElem("on_commit", (Node *) makeInteger($1), @1); }
+			| ENABLE_P						{ $$ = makeDefElem("enable", NULL, @1); }
+			| DISABLE_P						{ $$ = makeDefElem("disable", NULL, @1); }
+			| DEFAULT COLLATION name		{ $$ = makeDefElem("default_collation", (Node *) makeString($3), @1); }
+		;
+
+ora_table_attr:
+			ora_table_attr_start			{ $$ = $1; }
+			| STORE IDENT
+				{
+					checkOraWord($2, "compress", @2, yyscanner);
+					$$ = makeDefElem("store_compress", NULL, @1);
+				}
+			/* of a LOB column; the words after it are in the list, too */
+			| STORE AS						{ $$ = makeDefElem("store_as", NULL, @1); }
+			| STORE AS '(' ora_group_words ')'
+											{ $$ = makeDefElem("store_as", (Node *) $4, @1); }
+		;
+
+ora_table_attr_list:
+			ora_table_attr_start					{ $$ = list_make1($1); }
+			| ora_table_attr_list ora_table_attr	{ $$ = lappend($1, $2); }
+		;
+
+ora_table_attrs:
+			ora_table_attr_list						{ $$ = $1; }
+			| /*EMPTY*/								{ $$ = NIL; }
+		;
+
+opt_ora_group:
+			'(' ora_group_words ')'			{ $$ = $2; }
+			| /*EMPTY*/						{ $$ = NIL; }
+		;
+
+ora_group_words:
+			ora_group_word							{ $$ = list_make1($1); }
+			| ora_group_words ora_group_word		{ $$ = lappend($1, $2); }
+		;
+
+ora_group_word:
+			ColId							{ $$ = makeDefElem($1, NULL, @1); }
+			| Iconst						{ $$ = makeDefElem("#", (Node *) makeInteger($1), @1); }
+			| ','							{ $$ = makeDefElem(",", NULL, @1); }
+			| IN_P							{ $$ = makeDefElem("in", NULL, @1); }
+			| DEFAULT						{ $$ = makeDefElem("default", NULL, @1); }
+			| ORA_STORAGE_CLAUSE			{ $$ = makeDefElem("storage", NULL, @1); }
+			| '(' ora_group_words ')'		{ $$ = makeDefElem("()", (Node *) $2, @1); }
+		;
+
+/* These attributes can begin a command of ALTER TABLE or ALTER INDEX. */
+ora_alter_attr_start:
+			IDENT opt_ora_group				{ $$ = makeDefElem($1, (Node *) $2, @1); }
+			| ORA_STORAGE_CLAUSE			{ $$ = makeDefElem("storage", NULL, @1); }
+			| PARALLEL opt_ora_group		{ $$ = makeDefElem("parallel", (Node *) $2, @1); }
+			| NOPARALLEL					{ $$ = makeDefElem("noparallel", NULL, @1); }
+			| RESULT_CACHE opt_ora_group	{ $$ = makeDefElem("result_cache", (Node *) $2, @1); }
+			| CACHE							{ $$ = makeDefElem("cache", NULL, @1); }
+			| NOCACHE						{ $$ = makeDefElem("nocache", NULL, @1); }
+			| DEALLOCATE					{ $$ = makeDefElem("deallocate", NULL, @1); }
+			| COALESCE						{ $$ = makeDefElem("coalesce", NULL, @1); }
+			| VISIBLE						{ $$ = makeDefElem("visible", NULL, @1); }
+			| INVISIBLE						{ $$ = makeDefElem("invisible", NULL, @1); }
+			| DEFAULT COLLATION name		{ $$ = makeDefElem("default_collation", (Node *) makeString($3), @1); }
+		;
+
+ora_alter_attrs:
+			ora_alter_attr_start					{ $$ = list_make1($1); }
+			| ora_alter_attr_start ora_table_attr_list
+													{ $$ = lcons($1, $2); }
+			| ora_alter_attr_start ora_table_attr_list CASCADE
+				{ $$ = lappend(lcons($1, $2), makeDefElem("cascade", NULL, @3)); }
+			| ora_alter_attr_start ora_table_attr_list KEEP Iconst
+				{
+					$$ = lcons($1, $2);
+					$$ = lappend($$, makeDefElem("keep", NULL, @3));
+					$$ = lappend($$, makeDefElem("#", (Node *) makeInteger($4), @4));
+				}
+		;
+
+ora_move_attrs:
+			ora_move_attrs ora_table_attr	{ $$ = lappend($1, $2); }
+			| ora_move_attrs ONLINE			{ $$ = lappend($1, makeDefElem("online", NULL, @2)); }
+			| /*EMPTY*/						{ $$ = NIL; }
+		;
+
+/* The states of a constraint in Oracle */
+ora_constraint_state:
+			ENABLE_P						{ $$ = CAS_ENABLE; }
+			| DISABLE_P						{ $$ = CAS_DISABLE; }
+			| VALIDATE						{ $$ = CAS_VALIDATE; }
+			| NOVALIDATE					{ $$ = CAS_NOVALIDATE; }
+			/* only a promise to the optimizer */
+			| RELY							{ $$ = 0; }
+			| NORELY						{ $$ = 0; }
+		;
+
+ora_constraint_state_list:
+			ora_constraint_state			{ $$ = $1; }
+			| ora_constraint_state_list ora_constraint_state
+				{ $$ = mergeOraState($1, $2, @2, yyscanner); }
+		;
+
+opt_ora_constraint_states:
+			ora_constraint_state_list		{ $$ = $1; }
+			| /*EMPTY*/						{ $$ = 0; }
 		;
 
 ExistingIndex:   USING INDEX name					{ $$ = $3; }
@@ -6613,15 +7114,15 @@ CreateAsStmt:
 
 create_as_target:
 			qualified_name opt_column_list table_access_method_clause
-			OptWith OnCommitOption OptTableSpace
+			OptWith ora_table_attrs
 				{
 					$$ = makeNode(IntoClause);
 					$$->rel = $1;
 					$$->colNames = $2;
 					$$->accessMethod = $3;
 					$$->options = $4;
-					$$->onCommit = $5;
-					$$->tableSpaceName = $6;
+					$$->onCommit = getOraOnCommit($5, yyscanner);
+					$$->tableSpaceName = checkOraAttributes($5, ORA_ATTR_TABLE, NULL, yyscanner);
 					$$->viewQuery = NULL;
 					$$->skipData = false;		/* might get changed later */
 				}
@@ -6653,7 +7154,7 @@ CreateMatViewStmt:
 					ctas->if_not_exists = false;
 					/* cram additional flags into the IntoClause */
 					$5->rel->relpersistence = $2;
-					$5->skipData = !($8);
+					$5->skipData |= !($8);
 					$$ = (Node *) ctas;
 				}
 		| CREATE OptNoLog MATERIALIZED VIEW IF_P NOT EXISTS create_mv_target AS SelectStmt opt_with_data
@@ -6667,13 +7168,13 @@ CreateMatViewStmt:
 					ctas->if_not_exists = true;
 					/* cram additional flags into the IntoClause */
 					$8->rel->relpersistence = $2;
-					$8->skipData = !($11);
+					$8->skipData |= !($11);
 					$$ = (Node *) ctas;
 				}
 		;
 
 create_mv_target:
-			qualified_name opt_column_list table_access_method_clause opt_reloptions OptTableSpace
+			qualified_name opt_column_list table_access_method_clause opt_reloptions ora_mv_attrs
 				{
 					$$ = makeNode(IntoClause);
 					$$->rel = $1;
@@ -6681,10 +7182,56 @@ create_mv_target:
 					$$->accessMethod = $3;
 					$$->options = $4;
 					$$->onCommit = ONCOMMIT_NOOP;
-					$$->tableSpaceName = $5;
+					$$->tableSpaceName = checkOraAttributes($5, ORA_ATTR_TABLE | ORA_ATTR_MATVIEW,
+															  NULL, yyscanner);
 					$$->viewQuery = NULL;		/* filled at analysis time */
-					$$->skipData = false;		/* might get changed later */
+					$$->skipData = isOraBuildDeferred($5);	/* might get changed later */
 				}
+		;
+
+ora_mv_attrs:
+			ora_mv_attr_list				{ $$ = $1; }
+			| /*EMPTY*/						{ $$ = NIL; }
+		;
+
+ora_mv_attr_list:
+			ora_mv_attr_start				{ $$ = list_make1($1); }
+			| ora_mv_attr_list ora_mv_attr	{ $$ = lappend($1, $2); }
+		;
+
+ora_mv_attr_start:
+			ora_table_attr_start			{ $$ = $1; }
+			| REFRESH						{ $$ = makeDefElem("refresh", NULL, @1); }
+			| FORCE							{ $$ = makeDefElem("force", NULL, @1); }
+			| ON IDENT
+				{
+					if (strcmp($2, "statement") != 0)
+						checkOraWord($2, "demand", @2, yyscanner);
+					else
+						oraRefreshNotSupported(@1, yyscanner);
+					$$ = makeDefElem("on_demand", NULL, @1);
+				}
+			| ON COMMIT						{ oraRefreshNotSupported(@1, yyscanner); }
+			| START WITH					{ oraRefreshNotSupported(@1, yyscanner); }
+			| NEXT							{ oraRefreshNotSupported(@1, yyscanner); }
+			| DEFAULT LOCAL ROLLBACK		{ $$ = makeDefElem("rollback", NULL, @1); }
+			| DEFAULT ROLLBACK				{ $$ = makeDefElem("rollback", NULL, @1); }
+			| ENFORCED						{ $$ = makeDefElem("enforced", NULL, @1); }
+			| TRUSTED						{ $$ = makeDefElem("trusted", NULL, @1); }
+			| CONSTRAINTS					{ $$ = makeDefElem("constraints", NULL, @1); }
+		;
+
+/* At the beginning, USING and WITH would be those of PostgreSQL. */
+ora_mv_attr:
+			ora_mv_attr_start				{ $$ = $1; }
+			| STORE IDENT
+				{
+					checkOraWord($2, "compress", @2, yyscanner);
+					$$ = makeDefElem("store_compress", NULL, @1);
+				}
+			| USING							{ $$ = makeDefElem("using", NULL, @1); }
+			| WITH PRIMARY KEY				{ $$ = makeDefElem("with_key", NULL, @1); }
+			| WITH ROWID					{ $$ = makeDefElem("with_key", NULL, @1); }
 		;
 
 OptNoLog:	UNLOGGED					{ $$ = RELPERSISTENCE_UNLOGGED; }
@@ -8321,6 +8868,8 @@ ConstraintAttributeSpec:
 					 */
 					int		newspec = $1 | $2;
 
+					mergeOraState($1 & CAS_ORA_STATE, $2 & CAS_ORA_STATE, @2, yyscanner);
+
 					/* special message for this case */
 					if ((newspec & (CAS_NOT_DEFERRABLE | CAS_INITIALLY_DEFERRED)) == (CAS_NOT_DEFERRABLE | CAS_INITIALLY_DEFERRED))
 						ereport(ERROR,
@@ -8348,6 +8897,7 @@ ConstraintAttributeElem:
 			| NO INHERIT					{ $$ = CAS_NO_INHERIT; }
 			| NOT ENFORCED					{ $$ = CAS_NOT_ENFORCED; }
 			| ENFORCED						{ $$ = CAS_ENFORCED; }
+			| ora_constraint_state			{ $$ = $1; }
 		;
 
 
@@ -9211,6 +9761,56 @@ DropStmt:	DROP object_type_any_name IF_P EXISTS any_name_list opt_drop_behavior
 					n->concurrent = false;
 					$$ = (Node *) n;
 				}
+			| DROP object_type_any_name any_name_list ora_drop_table_options
+				{
+					DropStmt *n = makeNode(DropStmt);
+
+					if ($2 != OBJECT_TABLE)
+						ereport(ERROR,
+								(errcode(ERRCODE_SYNTAX_ERROR),
+								 errmsg("CASCADE CONSTRAINTS and PURGE can only be used with DROP TABLE"),
+								 parser_errposition(@4)));
+					n->removeType = $2;
+					n->missing_ok = false;
+					n->objects = $3;
+					n->behavior = DROP_RESTRICT;
+					n->cascade_constraints = $4;
+					$$ = (Node *) n;
+				}
+			| DROP object_type_any_name IF_P EXISTS any_name_list ora_drop_table_options
+				{
+					DropStmt *n = makeNode(DropStmt);
+
+					if ($2 != OBJECT_TABLE)
+						ereport(ERROR,
+								(errcode(ERRCODE_SYNTAX_ERROR),
+								 errmsg("CASCADE CONSTRAINTS and PURGE can only be used with DROP TABLE"),
+								 parser_errposition(@6)));
+					n->removeType = $2;
+					n->missing_ok = true;
+					n->objects = $5;
+					n->behavior = DROP_RESTRICT;
+					n->cascade_constraints = $6;
+					$$ = (Node *) n;
+				}
+			/* There is no recycle bin. */
+			| PURGE IDENT
+				{
+					DropStmt *n = makeNode(DropStmt);
+
+					if (strcmp($2, "dba_recyclebin") != 0)
+						checkOraWord($2, "recyclebin", @2, yyscanner);
+					n->removeType = OBJECT_TABLE;
+					n->objects = NIL;
+					$$ = (Node *) n;
+				}
+			| PURGE TABLE any_name
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_UNDEFINED_OBJECT),
+							 errmsg("ORA-38307: object not in RECYCLE BIN"),
+							 parser_errposition(@3)));
+				}
 			| DROP drop_type_name IF_P EXISTS name_list opt_drop_behavior
 				{
 					DropStmt *n = makeNode(DropStmt);
@@ -9482,8 +10082,18 @@ TruncateStmt:
 				}
 		;
 
+ora_drop_table_options:
+			CASCADE CONSTRAINTS				{ $$ = true; }
+			| CASCADE CONSTRAINTS PURGE		{ $$ = true; }
+			| PURGE							{ $$ = false; }
+		;
+
 opt_restart_seqs:
-			CONTINUE_P IDENTITY_P		{ $$ = false; }
+			/* the storage is always freed */
+			DROP STORAGE				{ $$ = false; }
+			| DROP ALL STORAGE			{ $$ = false; }
+			| REUSE STORAGE				{ $$ = false; }
+			| CONTINUE_P IDENTITY_P		{ $$ = false; }
 			| RESTART IDENTITY_P		{ $$ = true; }
 			| /* EMPTY */				{ $$ = false; }
 		;
@@ -10682,7 +11292,7 @@ defacl_privilege_target:
  * willing to make TABLESPACE a fully reserved word.
  *****************************************************************************/
 
-IndexStmt:	CREATE opt_unique INDEX opt_concurrently opt_single_name
+IndexStmt:	CREATE opt_unique INDEX opt_concurrently opt_ora_index_name
 			ON relation_expr access_method_clause '(' index_params ')'
 			opt_include opt_unique_null_treatment opt_reloptions
 			create_index_opt_list where_clause
@@ -10693,6 +11303,7 @@ IndexStmt:	CREATE opt_unique INDEX opt_concurrently opt_single_name
 					char	   *tablespace = NULL;
 					ListCell   *lc;
 
+					checkOraAttributes($15, ORA_ATTR_INDEX, NULL, yyscanner);
 					foreach(lc, $15)
 					{
 						DefElem *opt = (DefElem *) lfirst(lc);
@@ -10728,7 +11339,9 @@ IndexStmt:	CREATE opt_unique INDEX opt_concurrently opt_single_name
 					n->unique = $2;
 					n->concurrent = $4 || online;
 					n->online_keyword = online;
-					n->idxname = $5;
+					n->idxname = $5 ? strVal(llast($5)) : NULL;
+					if (list_length($5) == 2)
+						n->ora_idxschema = strVal(linitial($5));
 					n->relation = $7;
 					n->accessMethod = $8;
 					n->indexParams = $10;
@@ -10752,7 +11365,7 @@ IndexStmt:	CREATE opt_unique INDEX opt_concurrently opt_single_name
 					n->reset_default_tblspc = false;
 					$$ = (Node *) n;
 				}
-			| CREATE opt_unique INDEX opt_concurrently IF_P NOT EXISTS name
+			| CREATE opt_unique INDEX opt_concurrently IF_P NOT EXISTS ora_index_name
 			ON relation_expr access_method_clause '(' index_params ')'
 			opt_include opt_unique_null_treatment opt_reloptions
 			create_index_opt_list where_clause
@@ -10763,6 +11376,7 @@ IndexStmt:	CREATE opt_unique INDEX opt_concurrently opt_single_name
 					char	   *tablespace = NULL;
 					ListCell   *lc;
 
+					checkOraAttributes($18, ORA_ATTR_INDEX, NULL, yyscanner);
 					foreach(lc, $18)
 					{
 						DefElem *opt = (DefElem *) lfirst(lc);
@@ -10798,7 +11412,9 @@ IndexStmt:	CREATE opt_unique INDEX opt_concurrently opt_single_name
 					n->unique = $2;
 					n->concurrent = $4 || online;
 					n->online_keyword = online;
-					n->idxname = $8;
+					n->idxname = strVal(llast($8));
+					if (list_length($8) == 2)
+						n->ora_idxschema = strVal(linitial($8));
 					n->relation = $10;
 					n->accessMethod = $11;
 					n->indexParams = $13;
@@ -10824,8 +11440,25 @@ IndexStmt:	CREATE opt_unique INDEX opt_concurrently opt_single_name
 				}
 		;
 
+ora_index_name:
+			ColId							{ $$ = list_make1(makeString($1)); }
+			| ColId '.' ColId
+				{ $$ = list_make2(makeString($1), makeString($3)); }
+		;
+
+opt_ora_index_name:
+			ora_index_name					{ $$ = $1; }
+			| /*EMPTY*/						{ $$ = NIL; }
+		;
+
 opt_unique:
 			UNIQUE									{ $$ = true; }
+			| IDENT
+				{
+					/* a btree index does the same */
+					checkOraWord($1, "bitmap", @1, yyscanner);
+					$$ = false;
+				}
 			| /*EMPTY*/								{ $$ = false; }
 		;
 
@@ -15260,7 +15893,7 @@ opt_transaction_chain:
  *
  *****************************************************************************/
 
-ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list opt_reloptions
+ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list ora_view_options
 				AS SelectStmt opt_check_option
 				{
 					ViewStmt   *n = makeNode(ViewStmt);
@@ -15304,7 +15937,7 @@ ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list opt_re
 					}
 					$$ = (Node *) n;
 				}
-		| CREATE OR REPLACE OptTemp OptViewForce VIEW qualified_name opt_column_list opt_reloptions
+		| CREATE OR REPLACE OptTemp OptViewForce VIEW qualified_name opt_column_list ora_view_options
 				AS SelectStmt opt_check_option
 				{
 					ViewStmt   *n = makeNode(ViewStmt);
@@ -15331,6 +15964,39 @@ ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list opt_re
 						if (n->readOnly)
 						{
 							stmt_iteral = pnstrdup(scanbuf + @1, @12 - @1);
+							n->stmt_literal = psprintf("%sWITH READ ONLY;", stmt_iteral);
+						}
+						else
+						{
+							stmt_iteral = pnstrdup(scanbuf + @1, yylloc - @1);
+							n->stmt_literal = psprintf("%s;", stmt_iteral);
+						}
+						pfree(stmt_iteral);
+					}
+					$$ = (Node *) n;
+				}
+		| CREATE opt_or_replace ora_editioned VIEW qualified_name opt_column_list ora_view_options
+				AS SelectStmt opt_check_option
+				{
+					ViewStmt   *n = makeNode(ViewStmt);
+
+					char	*stmt_iteral = NULL;
+					n->view = $5;
+					n->view->relpersistence = RELPERSISTENCE_PERMANENT;
+					n->aliases = $6;
+					n->query = $9;
+					n->replace = $2;
+					n->force = false;
+					n->options = $7;
+					n->readOnly = ($10 == READ_ONLY_OPTION);
+					n->withCheckOption = n->readOnly ? NO_CHECK_OPTION : $10;
+					/* Save the source text, see above. */
+					{
+						const char *scanbuf = pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf;
+
+						if (n->readOnly)
+						{
+							stmt_iteral = pnstrdup(scanbuf + @1, @10 - @1);
 							n->stmt_literal = psprintf("%sWITH READ ONLY;", stmt_iteral);
 						}
 						else
@@ -15390,16 +16056,31 @@ ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list opt_re
 
 opt_check_option:
 		WITH CHECK OPTION				{ $$ = CASCADED_CHECK_OPTION; }
+		/* the name is only for messages and the dictionary of Oracle */
+		| WITH CHECK OPTION CONSTRAINT name	{ $$ = CASCADED_CHECK_OPTION; }
 		| WITH CASCADED CHECK OPTION	{ $$ = CASCADED_CHECK_OPTION; }
 		| WITH LOCAL CHECK OPTION		{ $$ = LOCAL_CHECK_OPTION; }
 		| WITH READ ONLY				{ $$ = READ_ONLY_OPTION; }
 		| /* EMPTY */					{ $$ = NO_CHECK_OPTION; }
 		;
 
+ora_view_options:
+			opt_reloptions					{ $$ = $1; }
+			| DEFAULT COLLATION name
+				{
+					checkOraAttributes(list_make1(makeDefElem("default_collation",
+															  (Node *) makeString($3), @1)),
+									   ORA_ATTR_TABLE, NULL, yyscanner);
+					$$ = NIL;
+				}
+		;
+
 OptViewForce:
 		NO FORCE				{ $$ = false; }
 		| NOFORCE				{ $$ = false; }
 		| FORCE					{ $$ = true; }
+		| NOFORCE ora_editioned	{ $$ = false; }
+		| FORCE ora_editioned	{ $$ = true; }
 		| /* EMPTY */			{ $$ = false; }
 		;
 
@@ -15666,7 +16347,7 @@ CreateDomainStmt:
 
 					n->domainname = $3;
 					n->typeName = $5;
-					SplitColQualList($6, &n->constraints, &n->collClause,
+					SplitColQualList($6, NULL, &n->constraints, &n->collClause,
 									 yyscanner);
 					$$ = (Node *) n;
 				}
@@ -16045,6 +16726,29 @@ AnalyzeStmt: analyze_keyword opt_utility_option_list opt_vacuum_relation_list
 					n->is_vacuumcmd = false;
 					$$ = (Node *) n;
 				}
+			| analyze_keyword TABLE qualified_name IDENT STATISTICS opt_ora_sample
+				{
+					VacuumStmt *n = makeNode(VacuumStmt);
+
+					if (strcmp($4, "estimate") != 0)
+						checkOraWord($4, "compute", @4, yyscanner);
+					n->options = NIL;
+					n->rels = list_make1(makeVacuumRelation($3, InvalidOid, NIL));
+					n->is_vacuumcmd = false;
+					$$ = (Node *) n;
+				}
+		;
+
+/* The size of the sample depends on default_statistics_target. */
+opt_ora_sample:
+			IDENT Iconst IDENT
+				{
+					checkOraWord($1, "sample", @1, yyscanner);
+					checkOraWord($3, "percent", @3, yyscanner);
+				}
+			| IDENT Iconst ROWS
+				{ checkOraWord($1, "sample", @1, yyscanner); }
+			| /*EMPTY*/
 		;
 
 analyze_keyword:
@@ -24697,11 +25401,13 @@ unreserved_keyword:
 			| NONEDITIONABLE
 			| NOORDER
 			| NOPARALLEL
+			| NORELY
 			| NORMALIZED
 			| NOSCALE
 			| NOSHARD
 			| NOTHING
 			| NOTIFY
+			| NOVALIDATE
 			| NOWAIT
 			| NULLS_P
 			| OBJECT_P
@@ -24755,6 +25461,7 @@ unreserved_keyword:
 			| PROPERTY
 			| PUBLIC
 			| PUBLICATION
+			| PURGE
 			| QUOTA
 			| QUOTE
 			| QUOTES
@@ -24773,6 +25480,7 @@ unreserved_keyword:
 			| RELATIVE_P
 			| RELEASE
 			| RELIES_ON
+			| RELY
 			| RENAME
 			| REPACK
 			| REPEATABLE
@@ -25445,6 +26153,7 @@ bare_label_keyword:
 			| NONE
 			| NONEDITIONABLE
 			| NOPARALLEL
+			| NORELY
 			| NORMALIZE
 			| NORMALIZED
 			| NOSCALE
@@ -25452,6 +26161,7 @@ bare_label_keyword:
 			| NOT
 			| NOTHING
 			| NOTIFY
+			| NOVALIDATE
 			| NOWAIT
 			| NULL_P
 			| NULLIF
@@ -25520,6 +26230,7 @@ bare_label_keyword:
 			| PROPERTY
 			| PUBLIC
 			| PUBLICATION
+			| PURGE
 			| QUOTA
 			| QUOTE
 			| QUOTES
@@ -25540,6 +26251,7 @@ bare_label_keyword:
 			| RELATIVE_P
 			| RELEASE
 			| RELIES_ON
+			| RELY
 			| RENAME
 			| REPACK
 			| REPEATABLE
@@ -27013,11 +27725,14 @@ makeRangeVarFromQualifiedName(char *name, List *namelist, int location,
 
 /* Separate Constraint nodes from COLLATE clauses in a ColQualList */
 static void
-SplitColQualList(List *qualList,
+SplitColQualList(List *qualList, const char *colname,
 				 List **constraintList, CollateClause **collClause,
 				 ora_core_yyscan_t yyscanner)
 {
 	ListCell   *cell;
+	Constraint *con = NULL;		/* the last one that can have a state */
+	int			state = 0;
+	int			state_location = -1;
 
 	*collClause = NULL;
 	foreach(cell, qualList)
@@ -27027,8 +27742,36 @@ SplitColQualList(List *qualList,
 		if (IsA(n, Constraint))
 		{
 			/* keep it in list */
+			switch (((Constraint *) n)->contype)
+			{
+				case CONSTR_NOTNULL:
+				case CONSTR_CHECK:
+				case CONSTR_PRIMARY:
+				case CONSTR_UNIQUE:
+				case CONSTR_FOREIGN:
+					if (con != NULL)
+						applyOraState(con, state, colname, state_location, yyscanner);
+					con = (Constraint *) n;
+					state = 0;
+					break;
+				default:
+					break;
+			}
 			continue;
 		}
+		if (IsA(n, DefElem))
+		{
+			/* a state of Oracle for the constraint before it */
+			state_location = ((DefElem *) n)->location;
+			if (con == NULL)
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("the state of a constraint must follow the constraint"),
+						 parser_errposition(state_location)));
+			state = mergeOraState(state, intVal(((DefElem *) n)->arg),
+								  state_location, yyscanner);
+		}
+		else
 		if (IsA(n, CollateClause))
 		{
 			CollateClause *c = (CollateClause *) n;
@@ -27038,14 +27781,613 @@ SplitColQualList(List *qualList,
 						(errcode(ERRCODE_SYNTAX_ERROR),
 						 errmsg("multiple COLLATE clauses not allowed"),
 						 parser_errposition(c->location)));
-			*collClause = c;
+			/* Oracle writes this for the default, if it writes the definition */
+			if (!(list_length(c->collname) == 1 &&
+				  pg_strcasecmp(strVal(linitial(c->collname)), "using_nls_comp") == 0))
+				*collClause = c;
 		}
 		else
 			elog(ERROR, "unexpected node type %d", (int) n->type);
 		/* remove non-Constraint nodes from qualList */
 		qualList = foreach_delete_current(qualList, cell);
 	}
+	if (con != NULL)
+		applyOraState(con, state, colname, state_location, yyscanner);
 	*constraintList = qualList;
+}
+
+/* Raise an error if a word that isn't a keyword is not the expected one. */
+static void
+checkOraWord(const char *word, const char *expected, int location,
+			 ora_core_yyscan_t yyscanner)
+{
+	if (strcmp(word, expected) != 0)
+	{
+		const char *typed = pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf + location;
+
+		/* show the word as the user has written it */
+		if (pg_strncasecmp(typed, word, strlen(word)) == 0)
+			word = pnstrdup(typed, strlen(word));
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("syntax error at or near \"%s\"", word),
+				 parser_errposition(location)));
+	}
+}
+
+/*
+ * The physical attributes of Oracle that are accepted, and where.  They have no
+ * effect, except for the tablespace.  Here, # is a number, and () a list in
+ * parentheses.
+ */
+static const struct
+{
+	const char *words;
+	int			kinds;
+}			ora_attributes[] =
+{
+#define ANY_KIND	(ORA_ATTR_TABLE | ORA_ATTR_INDEX | ORA_ATTR_CONSTRAINT | ORA_ATTR_ALTER)
+#define TABLES		(ORA_ATTR_TABLE | ORA_ATTR_ALTER)
+#define INDEXES		(ORA_ATTR_INDEX | ORA_ATTR_CONSTRAINT | ORA_ATTR_ALTER)
+	{"tablespace", ANY_KIND},
+	{"storage", ANY_KIND},
+	{"pctfree #", ANY_KIND},
+	{"pctused #", ANY_KIND},
+	{"initrans #", ANY_KIND},
+	{"maxtrans #", ANY_KIND},
+	{"logging", ANY_KIND},
+	{"nologging", ANY_KIND},
+	{"filesystem_like_logging", ANY_KIND},
+	{"parallel", ANY_KIND},
+	{"parallel #", ANY_KIND},
+	{"parallel ()", ANY_KIND},
+	{"noparallel", ANY_KIND},
+	{"nocompress", ANY_KIND},
+	{"compress", ANY_KIND},
+	{"compress #", INDEXES},
+	{"compress advanced", ANY_KIND},
+	{"compress advanced low", INDEXES},
+	{"compress advanced high", INDEXES},
+	{"compress basic", TABLES},
+	{"compress for oltp", TABLES},
+	{"compress for all operations", TABLES},
+	{"compress for direct_load operations", TABLES},
+	{"compress for query", TABLES},
+	{"compress for query low", TABLES},
+	{"compress for query high", TABLES},
+	{"compress for archive", TABLES},
+	{"compress for archive low", TABLES},
+	{"compress for archive high", TABLES},
+	{"row store_compress", TABLES},
+	{"row store_compress basic", TABLES},
+	{"row store_compress advanced", TABLES},
+	{"column store_compress", TABLES},
+	{"column store_compress for query", TABLES},
+	{"column store_compress for query low", TABLES},
+	{"column store_compress for query high", TABLES},
+	{"column store_compress for archive", TABLES},
+	{"column store_compress for archive low", TABLES},
+	{"column store_compress for archive high", TABLES},
+	{"cache", TABLES},
+	{"nocache", TABLES},
+	{"result_cache ()", TABLES},
+	{"monitoring", TABLES},
+	{"nomonitoring", TABLES},
+	{"on_commit", ORA_ATTR_TABLE},
+	{"rowdependencies", ORA_ATTR_TABLE},
+	{"norowdependencies", ORA_ATTR_TABLE},
+	{"segment creation immediate", ORA_ATTR_TABLE},
+	{"segment creation deferred", ORA_ATTR_TABLE},
+	{"enable row movement", ORA_ATTR_TABLE},
+	{"disable row movement", ORA_ATTR_TABLE},
+	{"default_collation", TABLES},
+	{"inmemory", TABLES},
+	{"no inmemory", TABLES},
+	{"organization heap", ORA_ATTR_TABLE},
+	{"organization index", ORA_ATTR_TABLE},
+	{"pctthreshold #", ORA_ATTR_TABLE},
+	{"including", ORA_ATTR_TABLE},
+	{"overflow", ORA_ATTR_TABLE},
+	{"nomapping", ORA_ATTR_TABLE},
+	{"lob () store_as", TABLES},
+	{"reverse", INDEXES},
+	{"noreverse", INDEXES},
+	{"sort", ORA_ATTR_INDEX | ORA_ATTR_CONSTRAINT},
+	{"nosort", ORA_ATTR_INDEX | ORA_ATTR_CONSTRAINT},
+	{"compute statistics", ORA_ATTR_INDEX | ORA_ATTR_CONSTRAINT},
+	{"visible", ORA_ATTR_INDEX | ORA_ATTR_ALTER},
+	{"invisible", ORA_ATTR_INDEX | ORA_ATTR_ALTER},
+	{"local", ORA_ATTR_INDEX | ORA_ATTR_CONSTRAINT},
+	{"local ()", ORA_ATTR_INDEX},
+	{"online", ORA_ATTR_INDEX | ORA_ATTR_ALTER},
+	{"global", ORA_ATTR_INDEX},
+	{"coalesce", ORA_ATTR_ALTER},
+	{"monitoring usage", ORA_ATTR_ALTER},
+	{"nomonitoring usage", ORA_ATTR_ALTER},
+	{"shrink space", ORA_ATTR_ALTER},
+	{"shrink space compact", ORA_ATTR_ALTER},
+	{"shrink space cascade", ORA_ATTR_ALTER},
+	{"shrink space compact cascade", ORA_ATTR_ALTER},
+	{"allocate extent", ORA_ATTR_ALTER},
+	{"allocate extent ()", ORA_ATTR_ALTER},
+	{"deallocate unused", ORA_ATTR_ALTER},
+	/* The data is the same for all kinds of REFRESH ... ON DEMAND. */
+	{"build immediate", ORA_ATTR_MATVIEW},
+	{"build deferred", ORA_ATTR_MATVIEW},
+	{"refresh", ORA_ATTR_MATVIEW},
+	{"refresh fast", ORA_ATTR_MATVIEW},
+	{"refresh complete", ORA_ATTR_MATVIEW},
+	{"refresh force", ORA_ATTR_MATVIEW},
+	{"on_demand", ORA_ATTR_MATVIEW},
+	{"never refresh", ORA_ATTR_MATVIEW},
+	{"with_key", ORA_ATTR_MATVIEW},
+	{"using index", ORA_ATTR_MATVIEW},
+	{"using no index", ORA_ATTR_MATVIEW},
+	{"using rollback segment", ORA_ATTR_MATVIEW},
+	{"using enforced constraints", ORA_ATTR_MATVIEW},
+	{"using trusted constraints", ORA_ATTR_MATVIEW},
+	{"enable query rewrite", ORA_ATTR_MATVIEW},
+	{"disable query rewrite", ORA_ATTR_MATVIEW},
+	{"deallocate unused keep #", ORA_ATTR_ALTER},
+};
+
+/* The words that can be in the parentheses after STORE AS for a LOB */
+static const char *const ora_lob_words[] = {
+	"auto", "cache", "chunk", "compress", "decrypt", "deduplicate", "disable",
+	"enable", "filesystem_like_logging", "freepools", "high", "in", "keep_duplicates",
+	"logging", "low", "max", "medium", "min", "nocache", "nocompress", "nologging",
+	"none", "pctversion", "reads", "retention", "row", "storage", "#"
+};
+
+/* The length of the phrase at the position if it matches, or 0 */
+static int
+matchOraAttribute(List *attrs, int pos, const char *words)
+{
+	int			result = 0;
+	bool		group = false;	/* did the last word have a list? */
+
+	while (*words != '\0')
+	{
+		int			len = strcspn(words, " ");
+
+		if (strncmp(words, "()", len) == 0)
+		{
+			/* it's a part of the word before */
+			if (!group)
+				return 0;
+			group = false;
+		}
+		else
+		{
+			DefElem    *attr;
+
+			if (group || pos + result >= list_length(attrs))
+				return 0;
+			attr = list_nth_node(DefElem, attrs, pos + result);
+			if (strlen(attr->defname) != len ||
+				strncmp(attr->defname, words, len) != 0)
+				return 0;
+			group = (attr->arg != NULL && IsA(attr->arg, List) &&
+					 strcmp(attr->defname, "store_as") != 0);
+			result++;
+		}
+		words += len;
+		while (*words == ' ')
+			words++;
+	}
+	return group ? 0 : result;
+}
+
+/*
+ * Check what follows STORE AS for a LOB column, which is at the position:
+ * [SECUREFILE | BASICFILE] [segment name] [(...)]
+ *
+ * Returns how many attributes belong to it.  The words in the parentheses go to
+ * the attribute STORE AS itself.
+ */
+static int
+checkOraLobStorage(List *attrs, int pos, int kind,
+				   ora_core_yyscan_t yyscanner)
+{
+	DefElem    *store = list_nth_node(DefElem, attrs, pos);
+	int			next = pos + 1;
+	List	   *words;
+
+	if (store->arg == NULL && next < list_length(attrs))
+	{
+		DefElem    *attr = list_nth_node(DefElem, attrs, next);
+		bool		typed = false;
+
+		if (strcmp(attr->defname, "securefile") == 0 ||
+			strcmp(attr->defname, "basicfile") == 0)
+		{
+			typed = true;
+			next++;
+			store->arg = attr->arg;
+			attr = next < list_length(attrs) ?
+				list_nth_node(DefElem, attrs, next) : NULL;
+		}
+
+		/* After SECUREFILE, it can also be the next attribute of the table. */
+		if (store->arg == NULL && attr != NULL && attr->defname[0] != '#' &&
+			(attr->arg == NULL || IsA(attr->arg, List)))
+		{
+			bool		is_attribute = false;
+
+			for (int i = 0; typed && i < lengthof(ora_attributes); i++)
+			{
+				if ((ora_attributes[i].kinds & kind) &&
+					matchOraAttribute(attrs, next, ora_attributes[i].words) > 0)
+					is_attribute = true;
+			}
+			if (!is_attribute)
+			{
+				store->arg = attr->arg;
+				next++;
+			}
+		}
+	}
+	if (store->arg == NULL && next == pos + 1)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("the storage of the LOB is missing after STORE AS"),
+				 parser_errposition(store->location)));
+
+	words = (List *) store->arg;
+	for (int i = 0; i < list_length(words); i++)
+	{
+		DefElem    *word = list_nth_node(DefElem, words, i);
+		bool		found = false;
+
+		if (strcmp(word->defname, "tablespace") == 0 && i + 1 < list_length(words))
+		{
+			i++;
+			continue;
+		}
+		if (strcmp(word->defname, "encrypt") == 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("the encryption of LOBs is not supported"),
+					 parser_errposition(word->location)));
+		for (int j = 0; j < lengthof(ora_lob_words); j++)
+		{
+			if (strcmp(word->defname, ora_lob_words[j]) == 0)
+				found = true;
+		}
+		if (!found)
+			checkOraWord(word->defname, "", word->location, yyscanner);
+	}
+	return next - pos;
+}
+
+/*
+ * Check a list of physical attributes.  Returns the name of the tablespace, or
+ * NULL.  The name of an index after USING INDEX goes to indexname.
+ */
+static char *
+checkOraAttributes(List *attrs, int kind, char **indexname,
+				   ora_core_yyscan_t yyscanner)
+{
+	char	   *tablespace = NULL;
+	bool		using_index = false;
+	int			pos = 0;
+
+	while (pos < list_length(attrs))
+	{
+		DefElem    *attr = list_nth_node(DefElem, attrs, pos);
+		int			best = 0;
+
+		for (int i = 0; i < lengthof(ora_attributes); i++)
+		{
+			if (ora_attributes[i].kinds & kind)
+				best = Max(best, matchOraAttribute(attrs, pos,
+												   ora_attributes[i].words));
+		}
+
+		/* a name with a schema */
+		if (attr->defnamespace != NULL && (indexname == NULL || *indexname != NULL))
+			best = 0;
+
+		if (best == 0)
+		{
+			/* the name of an existing index */
+			if (indexname != NULL && *indexname == NULL && attr->arg == NULL &&
+				strcmp(attr->defname, "statistics") != 0 && attr->defname[0] != '#')
+			{
+				*indexname = attr->defname;
+				pos++;
+				continue;
+			}
+			if (strcmp(attr->defname, "organization") == 0 &&
+				pos + 1 < list_length(attrs) &&
+				strcmp(list_nth_node(DefElem, attrs, pos + 1)->defname, "external") == 0)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("external tables are not supported"),
+						 errhint("Use a foreign table."),
+						 parser_errposition(attr->location)));
+			if (attr->defname[0] == '#')
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("syntax error at or near \"%d\"", intVal(attr->arg)),
+						 parser_errposition(attr->location)));
+			checkOraWord(attr->defname, "", attr->location, yyscanner);
+		}
+
+		if (strcmp(attr->defname, "tablespace") == 0)
+		{
+			if (using_index)
+			{
+				/* of the index of a materialized view, which isn't created */
+				pos++;
+				continue;
+			}
+			if (tablespace != NULL)
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("TABLESPACE specified multiple times"),
+						 parser_errposition(attr->location)));
+			tablespace = strVal(attr->arg);
+		}
+		else if (strcmp(attr->defname, "using") == 0)
+			using_index = true;
+		else if (strcmp(attr->defname, "default_collation") == 0)
+		{
+			if (pg_strcasecmp(strVal(attr->arg), "using_nls_comp") != 0)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("only USING_NLS_COMP is supported as default collation"),
+						 parser_errposition(attr->location)));
+		}
+		else if (strcmp(attr->defname, "lob") == 0)
+			best += checkOraLobStorage(attrs, pos + 1, kind, yyscanner) - 1;
+		pos += best;
+	}
+	return tablespace;
+}
+
+/* A materialized view that isn't refreshed would silently have old data. */
+static void
+oraRefreshNotSupported(int location, ora_core_yyscan_t yyscanner)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			 errmsg("automatic refresh of materialized views is not supported"),
+			 errhint("Use REFRESH ON DEMAND, and run REFRESH MATERIALIZED VIEW when the data should change."),
+			 parser_errposition(location)));
+}
+
+/* Does a materialized view have the clause BUILD DEFERRED? */
+static bool
+isOraBuildDeferred(List *attrs)
+{
+	for (int i = 0; i < list_length(attrs); i++)
+	{
+		if (matchOraAttribute(attrs, i, "build deferred") > 0)
+			return true;
+	}
+	return false;
+}
+
+/* Get the ON COMMIT clause of a temporary table. */
+static OnCommitAction
+getOraOnCommit(List *attrs, ora_core_yyscan_t yyscanner)
+{
+	OnCommitAction result = ONCOMMIT_NOOP;
+
+	foreach_node(DefElem, attr, attrs)
+	{
+		if (strcmp(attr->defname, "on_commit") != 0)
+			continue;
+		if (result != ONCOMMIT_NOOP)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("ON COMMIT specified multiple times"),
+					 parser_errposition(attr->location)));
+		result = (OnCommitAction) intVal(attr->arg);
+	}
+	return result;
+}
+
+/* The tablespaces in the LOB clauses of a table */
+static List *
+getOraLobTablespaces(List *attrs)
+{
+	List	   *result = NIL;
+
+	foreach_node(DefElem, attr, attrs)
+	{
+		List	   *words = (List *) attr->arg;
+
+		if (strcmp(attr->defname, "store_as") != 0)
+			continue;
+		for (int i = 0; i + 1 < list_length(words); i++)
+		{
+			if (strcmp(list_nth_node(DefElem, words, i)->defname, "tablespace") == 0)
+				result = lappend(result,
+								 makeString(list_nth_node(DefElem, words, i + 1)->defname));
+		}
+	}
+	return result;
+}
+
+/* Combine two states of a constraint. */
+static int
+mergeOraState(int state, int newstate, int location, ora_core_yyscan_t yyscanner)
+{
+	int			result = state | newstate;
+
+	if ((result & (CAS_ENABLE | CAS_DISABLE)) == (CAS_ENABLE | CAS_DISABLE) ||
+		(result & (CAS_VALIDATE | CAS_NOVALIDATE)) == (CAS_VALIDATE | CAS_NOVALIDATE))
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("conflicting constraint properties"),
+				 parser_errposition(location)));
+	if ((result & (CAS_DISABLE | CAS_VALIDATE)) == (CAS_DISABLE | CAS_VALIDATE))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("DISABLE VALIDATE is not supported for constraints"),
+				 errdetail("In Oracle, it prevents all changes of the table."),
+				 parser_errposition(location)));
+	return result;
+}
+
+/* A disabled PRIMARY KEY or UNIQUE constraint would have no index. */
+static void
+refuseDisabledKey(int location, ora_core_yyscan_t yyscanner)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			 errmsg("PRIMARY KEY and UNIQUE constraints cannot be disabled"),
+			 errhint("Add the constraint when it should be enabled."),
+			 parser_errposition(location)));
+}
+
+/*
+ * Set the state of a constraint of a column.
+ *
+ * NOVALIDATE for a PRIMARY KEY or UNIQUE constraint is ignored: the existing rows
+ * are always checked, so it can only raise an additional error.
+ */
+static void
+applyOraState(Constraint *con, int state, const char *colname, int location,
+			  ora_core_yyscan_t yyscanner)
+{
+	if (state & CAS_DISABLE)
+	{
+		if (con->contype == CONSTR_PRIMARY || con->contype == CONSTR_UNIQUE)
+			refuseDisabledKey(location, yyscanner);
+		if (con->contype == CONSTR_NOTNULL)
+		{
+			/* NOT NULL is always enforced, but it's only a check in Oracle. */
+			NullTest   *test = makeNode(NullTest);
+			ColumnRef  *ref = makeNode(ColumnRef);
+
+			if (colname == NULL)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("NOT NULL cannot be disabled here"),
+						 parser_errposition(location)));
+			ref->fields = list_make1(makeString(pstrdup(colname)));
+			ref->location = -1;
+			test->arg = (Expr *) ref;
+			test->nulltesttype = IS_NOT_NULL;
+			test->location = -1;
+			con->contype = CONSTR_CHECK;
+			con->raw_expr = (Node *) test;
+			con->keys = NIL;
+		}
+		con->is_enforced = false;
+		con->skip_validation = true;
+		con->initially_valid = false;
+	}
+	else if ((state & CAS_NOVALIDATE) &&
+			 con->contype != CONSTR_PRIMARY && con->contype != CONSTR_UNIQUE)
+	{
+		con->skip_validation = true;
+		con->initially_valid = false;
+	}
+}
+
+/* ALTER TABLE for a constraint with a name, a primary key or a unique constraint */
+static AlterTableCmd *
+makeOraConstraintCmd(AlterTableType subtype, char *conname, List *keys)
+{
+	AlterTableCmd *n = makeNode(AlterTableCmd);
+	ATAlterConstraint *c = makeNode(ATAlterConstraint);
+
+	c->conname = conname;
+	c->ora_keys = keys;
+	n->subtype = subtype;
+	n->def = (Node *) c;
+	return n;
+}
+
+/* ALTER TABLE ... { ENABLE | DISABLE | MODIFY } for a constraint */
+static List *
+setOraConstraintState(AlterTableCmd *cmd, int state, int location,
+					  ora_core_yyscan_t yyscanner)
+{
+	ATAlterConstraint *c = (ATAlterConstraint *) cmd->def;
+
+	state = mergeOraState(state, 0, location, yyscanner);
+	if (state == 0)
+		return NIL;				/* only RELY or NORELY */
+	if ((state & CAS_DISABLE) && c->conname == NULL)
+		refuseDisabledKey(location, yyscanner);
+	c->ora_state = true;
+	c->alterEnforceability = true;
+	c->is_enforced = (state & CAS_DISABLE) == 0;
+	c->skip_validation = (state & CAS_NOVALIDATE) != 0;
+	return list_make1(cmd);
+}
+
+/* ALTER TABLE ... MODIFY column [CONSTRAINT name] NOT NULL */
+static List *
+makeModifyNotNull(char *conname, int state, int location,
+				  ora_core_yyscan_t yyscanner)
+{
+	AlterTableCmd *n = makeNode(AlterTableCmd);
+
+	if (conname == NULL && (state & (CAS_DISABLE | CAS_NOVALIDATE)) == 0)
+		n->subtype = AT_SetNotNull;
+	else
+	{
+		Constraint *con = makeNode(Constraint);
+
+		con->contype = CONSTR_NOTNULL;
+		con->conname = conname;
+		con->location = location;
+		con->is_enforced = true;
+		con->initially_valid = true;
+		/* setModifyColumn() sets the column */
+		applyOraState(con, state, "", location, yyscanner);
+		n->subtype = AT_AddConstraint;
+		n->def = (Node *) con;
+	}
+	return list_make1(n);
+}
+
+/* Set the column for the commands of ALTER TABLE ... MODIFY. */
+static void
+setModifyColumn(List *cmds, char *colname)
+{
+	foreach_node(AlterTableCmd, n, cmds)
+	{
+		if (n->subtype == AT_AddConstraint)
+		{
+			Constraint *con = (Constraint *) n->def;
+
+			if (con->contype == CONSTR_NOTNULL)
+				con->keys = list_make1(makeString(colname));
+			else
+				((ColumnRef *) ((NullTest *) con->raw_expr)->arg)->fields =
+					list_make1(makeString(colname));
+		}
+		else
+			n->name = colname;
+	}
+}
+
+/* ALTER TABLE ... DROP (...) */
+static List *
+makeOraDropColumns(List *columns, bool cascade_constraints)
+{
+	List	   *result = NIL;
+
+	foreach_node(String, column, columns)
+	{
+		AlterTableCmd *n = makeNode(AlterTableCmd);
+
+		n->subtype = AT_DropColumn;
+		n->name = strVal(column);
+		n->behavior = DROP_RESTRICT;
+		n->missing_ok = false;
+		if (cascade_constraints)
+			n->def = (Node *) makeBoolean(true);
+		result = lappend(result, n);
+	}
+	return result;
 }
 
 /* A system privilege of Oracle, in GRANT and REVOKE without ON */
@@ -27090,6 +28432,16 @@ processCASbits(int cas_bits, int location, const char *constrType,
 		*not_valid = false;
 	if (is_enforced)
 		*is_enforced = true;
+
+	if (cas_bits & CAS_DISABLE)
+	{
+		if (is_enforced == NULL)
+			refuseDisabledKey(location, yyscanner);
+		cas_bits |= CAS_NOT_ENFORCED;
+	}
+	/* The rows are always checked for an index. */
+	if ((cas_bits & CAS_NOVALIDATE) && not_valid)
+		*not_valid = true;
 
 	if (cas_bits & (CAS_DEFERRABLE | CAS_INITIALLY_DEFERRED))
 	{

@@ -1005,6 +1005,7 @@ typedef struct OraPartitionDefs
 	NodeTag		type;
 	List	   *parts;			/* list of OraPartitionDef, or NIL */
 	int			count;			/* if parts is NIL, number of partitions */
+	List	   *tablespaces;	/* and their tablespaces in turn, or NIL */
 	PartitionSpec *subspec;		/* SUBPARTITION BY, or NULL */
 	struct OraPartitionDefs *subtemplate;	/* subpartitions of the partitions
 											 * that don't list any, or NULL */
@@ -2844,6 +2845,10 @@ typedef struct ATAlterConstraint
 	bool		initdeferred;	/* INITIALLY DEFERRED? */
 	bool		alterInheritability;	/* changing inheritability properties */
 	bool		noinherit;
+	bool		ora_state;		/* ENABLE or DISABLE of Oracle? */
+	bool		skip_validation;	/* ENABLE NOVALIDATE? */
+	List	   *ora_keys;		/* without a name: columns of the unique
+								 * constraint, or NIL for the primary key */
 } ATAlterConstraint;
 
 /* Ad-hoc node for AT_ReplicaIdentity */
@@ -3100,6 +3105,7 @@ typedef struct CreateStmt
 	bool		with_rowid_seq;
 	bool		is_object;		/* internal: Oracle object type relation */
 	List	   *nested_tables;	/* columns of NESTED TABLE ... STORE AS */
+	List	   *ora_lob_tablespaces;	/* of LOB (...) STORE AS, names */
 } CreateStmt;
 
 /* ----------
@@ -3735,6 +3741,7 @@ typedef struct DropStmt
 	DropBehavior behavior;		/* RESTRICT or CASCADE behavior */
 	bool		missing_ok;		/* skip error if object is missing? */
 	bool		concurrent;		/* drop index concurrently? */
+	bool		cascade_constraints;	/* drop foreign keys to the table? */
 } DropStmt;
 
 /* ----------------------
@@ -3886,6 +3893,7 @@ typedef struct IndexStmt
 {
 	NodeTag		type;
 	char	   *idxname;		/* name of new index, or NULL for default */
+	char	   *ora_idxschema;	/* schema in front of the name, or NULL */
 	RangeVar   *relation;		/* relation to build index on */
 	char	   *accessMethod;	/* name of access method (eg. btree) */
 	char	   *tableSpace;		/* tablespace, or NULL for default */

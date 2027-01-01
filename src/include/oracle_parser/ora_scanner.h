@@ -160,6 +160,7 @@ extern ora_core_yyscan_t ora_scanner_init(const char *str,
 								  const uint16 *keyword_tokens);
 extern void ora_scanner_finish(ora_core_yyscan_t yyscanner);
 extern char ora_scanner_hold_char(ora_core_yyscan_t yyscanner);
+extern void ora_scanner_skip(int len, ora_core_yyscan_t yyscanner);
 extern int	ora_core_yylex(ora_core_YYSTYPE *yylval_param, YYLTYPE *yylloc_param,
 							ora_core_yyscan_t yyscanner);
 extern int	ora_scanner_errposition(int location, ora_core_yyscan_t yyscanner);

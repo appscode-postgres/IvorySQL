@@ -777,6 +777,10 @@ check_partition_list(ParseState *pstate, OraPartitionDefs *defs,
 			OraPartitionDef *part = makeNode(OraPartitionDef);
 
 			part->location = -1;
+			if (defs->tablespaces != NIL)
+				part->tablespacename =
+					strVal(list_nth(defs->tablespaces,
+									i % list_length(defs->tablespaces)));
 			defs->parts = lappend(defs->parts, part);
 		}
 		return;

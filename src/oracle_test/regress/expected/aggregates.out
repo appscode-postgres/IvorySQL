@@ -1347,14 +1347,14 @@ select max(100) from tenk1;
 
 explain (costs off)
   select max(null) from tenk1;
-                        QUERY PLAN                         
------------------------------------------------------------
+                          QUERY PLAN                           
+---------------------------------------------------------------
  Result
    Replaces: MinMaxAggregate
    InitPlan minmax_1
      ->  Limit
            ->  Result
-                 One-Time Filter: (NULL::text IS NOT NULL)
+                 One-Time Filter: (NULL::varchar2 IS NOT NULL)
                  ->  Seq Scan on tenk1
 (7 rows)
 

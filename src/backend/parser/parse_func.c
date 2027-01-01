@@ -2785,7 +2785,13 @@ func_get_detail_internal(List *funcname,
 			else if (ncandidates > 1)
 			{
 				best_candidate = NULL;
-				if (ORA_PARSER == compatible_db)
+				if (ORA_PARSER == compatible_db &&
+					get_func_prokind(current_candidates->oid) == PROKIND_AGGREGATE)
+					best_candidate = OraSelectUnknownCandidate(nargs,
+															   argtypes,
+															   current_candidates);
+
+				if (ORA_PARSER == compatible_db && best_candidate == NULL)
 					best_candidate = OraSelectNumericCandidate(nargs,
 															   argtypes,
 															   current_candidates);

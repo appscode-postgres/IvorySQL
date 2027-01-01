@@ -177,11 +177,13 @@ LINE 1: ALTER USER regress_cu_a ACCOUNT CLOSE;
 CREATE USER regress_cu_h IDENTIFIED BY a DEFAULT TABLESPACE users TEMPORARY TABLESPACE temp
   QUOTA 10M ON users QUOTA UNLIMITED ON system QUOTA 5e ON x QUOTA 0 ON y QUOTA 5000000000 ON z
   PROFILE DEFAULT ACCOUNT UNLOCK;
-NOTICE:  clauses without effect: DEFAULT TABLESPACE, TEMPORARY TABLESPACE, QUOTA, PROFILE
+WARNING:  tablespace "users" does not exist, using the default tablespace
+NOTICE:  clauses without effect: TEMPORARY TABLESPACE, QUOTA, PROFILE
 ALTER USER regress_cu_h PROFILE app_user;
 NOTICE:  clause without effect: PROFILE
 ALTER USER regress_cu_h LOCAL TEMPORARY TABLESPACE temp DEFAULT TABLESPACE "Users";
-NOTICE:  clauses without effect: LOCAL TEMPORARY TABLESPACE, DEFAULT TABLESPACE
+WARNING:  tablespace "Users" does not exist, using the default tablespace
+NOTICE:  clause without effect: LOCAL TEMPORARY TABLESPACE
 ALTER USER regress_cu_h QUOTA 10X ON users;
 ERROR:  trailing junk after numeric literal at or near "10X"
 LINE 1: ALTER USER regress_cu_h QUOTA 10X ON users;
