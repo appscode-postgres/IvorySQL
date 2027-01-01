@@ -119,6 +119,14 @@ foreach my $port ('Oracle', 'PostgreSQL')
 	$node->safe_psql($db,
 		'REVOKE EXECUTE ON PACKAGE sys.dbms_assert FROM PUBLIC', %ora);
 
+	# These packages are older, and the update lets every user use them.
+	my $output =
+	  q{CALL DBMS_OUTPUT.ENABLE(); SELECT UTL_MATCH.EDIT_DISTANCE('a', 'b') FROM dual};
+	$node->safe_psql($db, "SET ROLE lob_user; $output", %ora);
+	$node->safe_psql($db,
+		'REVOKE EXECUTE ON PACKAGE sys.dbms_output, sys.utl_match FROM PUBLIC',
+		%ora);
+
 	# Methods of XMLTYPE
 	is( $node->safe_psql(
 			$db,
@@ -161,7 +169,7 @@ foreach my $port ('Oracle', 'PostgreSQL')
 	($ret, $stdout, $stderr) = $node->psql("${db}_copy", $assert, %ora);
 	like($stderr, qr/permission denied for package/,
 		"$port port: the same for DBMS_ASSERT");
-	foreach my $call (split(/; /, $set_info))
+	foreach my $call (split(/; /, "$set_info; $output"))
 	{
 		($ret, $stdout, $stderr) =
 		  $node->psql("${db}_copy", "SET ROLE lob_user; $call", %ora);

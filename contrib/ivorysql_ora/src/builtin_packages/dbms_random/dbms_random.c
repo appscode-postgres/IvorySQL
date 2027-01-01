@@ -34,6 +34,7 @@
 
 #include "fmgr.h"
 #include "miscadmin.h"
+#include "nodes/miscnodes.h"
 #include "common/hashfn.h"
 #include "common/pg_prng.h"
 #include "utils/builtins.h"
@@ -86,11 +87,18 @@ ensure_seeded(void)
 static void
 seed_from_numeric(Numeric num)
 {
-	int64		seed;
+	ErrorSaveContext escontext = {T_ErrorSaveContext};
+	uint64		seed = (uint64) numeric_int8_safe(num, (Node *) &escontext);
 
-	seed = DatumGetInt64(DirectFunctionCall1(numeric_int8,
-											 NumericGetDatum(num)));
-	pg_prng_seed(&random_state, (uint64) seed);
+	/* Any other number gives a seed, too */
+	if (escontext.error_occurred)
+	{
+		char	   *str = numeric_normalize(num);
+
+		seed = DatumGetUInt64(hash_any_extended((const unsigned char *) str,
+												strlen(str), 0));
+	}
+	pg_prng_seed(&random_state, seed);
 	state_seeded = true;
 }
 

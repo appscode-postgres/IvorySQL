@@ -2106,6 +2106,100 @@ SYS_CONTEXT(<replaceable>namespace</replaceable>, <replaceable>attribute</replac
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-package-privileges">
+  <title>Privileges on Packages</title>
+
+  <para>
+   As in <productname>Oracle</productname>, every user can use most packages of
+   the schema <literal>sys</literal>, such as <literal>DBMS_OUTPUT</literal>,
+   <literal>DBMS_UTILITY</literal>, <literal>DBMS_SESSION</literal>,
+   <literal>DBMS_RANDOM</literal>, <literal>DBMS_LOB</literal>,
+   <literal>UTL_RAW</literal>, <literal>UTL_ENCODE</literal>,
+   <literal>UTL_MATCH</literal> and <literal>UTL_URL</literal>.  They run with the
+   privileges of the caller.  An administrator can take the privilege away with
+   <literal>REVOKE EXECUTE ON PACKAGE sys.dbms_output FROM PUBLIC</literal>, which
+   dumps keep.
+  </para>
+
+  <para>
+   <literal>DBMS_LOCK</literal> and <literal>UTL_FILE</literal> need a
+   <literal>GRANT EXECUTE ON PACKAGE</literal>.  To wait,
+   <literal>DBMS_SESSION.SLEEP</literal> doesn't need it.
+  </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-utility">
+  <title><literal>DBMS_UTILITY</literal></title>
+
+  <indexterm>
+   <primary>DBMS_UTILITY</primary>
+  </indexterm>
+
+  <para>
+   Besides <literal>FORMAT_ERROR_BACKTRACE</literal>,
+   <literal>FORMAT_ERROR_STACK</literal> and
+   <literal>FORMAT_CALL_STACK</literal>, the package has these subprograms:
+  </para>
+
+  <variablelist>
+   <varlistentry>
+    <term><literal>GET_TIME</literal>, <literal>GET_CPU_TIME</literal></term>
+    <listitem>
+     <para>
+      Hundredths of a second since any moment, and those of processor time that
+      the session has used.  Only the difference of two values has a meaning.
+      The values can be negative, and start again with the lowest one after about
+      497 days.
+     </para>
+    </listitem>
+   </varlistentry>
+   <varlistentry>
+    <term><literal>COMMA_TO_TABLE</literal>, <literal>TABLE_TO_COMMA</literal></term>
+    <listitem>
+     <para>
+      Convert a list of names, such as <literal>a, b.c, "d,e"</literal>, to a
+      collection of the type <literal>UNCL_ARRAY</literal>, and back.  Anything
+      that isn't a list of names is an error.  There are no variants for
+      <literal>LNAME_ARRAY</literal>, so a name has at most 227 bytes.
+     </para>
+    </listitem>
+   </varlistentry>
+   <varlistentry>
+    <term><literal>GET_HASH_VALUE</literal></term>
+    <listitem>
+     <para>
+      A number in the given range, which is always the same for a string.
+      <emphasis>It is another one than in
+      <productname>Oracle</productname></emphasis>, so stored values can't be
+      compared with it.
+     </para>
+    </listitem>
+   </varlistentry>
+   <varlistentry>
+    <term><literal>EXEC_DDL_STATEMENT</literal></term>
+    <listitem>
+     <para>
+      Executes a <acronym>DDL</acronym> statement with the privileges of the
+      caller.  Other statements are an error, while
+      <productname>Oracle</productname> ignores them.
+     </para>
+    </listitem>
+   </varlistentry>
+   <varlistentry>
+    <term><literal>DB_VERSION</literal>, <literal>PORT_STRING</literal>,
+     <literal>GET_ENDIANNESS</literal>, <literal>CURRENT_INSTANCE</literal>,
+     <literal>IS_CLUSTER_DATABASE</literal></term>
+    <listitem>
+     <para>
+      Information about the server.  The version is that of
+      <literal>PRODUCT_COMPONENT_VERSION</literal>, the instance is always 1, and
+      there is no cluster.
+     </para>
+    </listitem>
+   </varlistentry>
+  </variablelist>
+ </sect2>
+
  <sect2 id="ivorysql-ora-system-triggers">
   <title>Triggers on Schemas and Databases</title>
 
