@@ -470,3 +470,35 @@ SELECT 1 AS compound;
 SET ivorysql.compatible_mode = oracle;
 -- The objects stay for the tests of pg_dump and pg_upgrade.
 RESET search_path;
+
+--
+-- A PL/iSQL function can be a deferred constraint trigger
+--
+CREATE TABLE deferred_t (a int);
+CREATE FUNCTION deferred_f() RETURNS trigger LANGUAGE plisql AS $$
+BEGIN
+  RAISE NOTICE 'deferred %, rows %', NEW.a, (SELECT count(*) FROM deferred_t);
+  IF NEW.a = 1 THEN INSERT INTO deferred_t VALUES (NEW.a + 10); END IF;
+  IF NEW.a = 3 THEN RAISE EXCEPTION 'not allowed'; END IF;
+  RETURN NULL;
+END $$;
+/
+CREATE CONSTRAINT TRIGGER deferred_tr AFTER INSERT ON deferred_t
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION deferred_f();
+INSERT INTO deferred_t VALUES (1);
+BEGIN;
+INSERT INTO deferred_t VALUES (2);
+INSERT INTO deferred_t VALUES (3);
+COMMIT;
+BEGIN
+  INSERT INTO deferred_t VALUES (4);
+  COMMIT;
+END;
+/
+BEGIN;
+INSERT INTO deferred_t VALUES (5);
+SET CONSTRAINTS ALL IMMEDIATE;
+COMMIT;
+SELECT * FROM deferred_t;
+DROP TABLE deferred_t;
+DROP FUNCTION deferred_f;

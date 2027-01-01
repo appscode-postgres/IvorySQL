@@ -5685,9 +5685,13 @@ GetCompoundTriggerState(Oid funcoid, bool create)
 	CompoundTriggerState *state;
 	MemoryContext oldcontext;
 
-	/* Check state, like AfterTriggerSaveEvent. */
 	if (afterTriggers.query_depth < 0)
+	{
+		/* A deferred trigger runs now, and that isn't a compound one. */
+		if (!create)
+			return NULL;
 		elog(ERROR, "GetCompoundTriggerState() called outside of query");
+	}
 
 	if (afterTriggers.query_depth >= afterTriggers.maxquerydepth)
 	{
