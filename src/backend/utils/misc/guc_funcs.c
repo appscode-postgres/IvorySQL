@@ -43,6 +43,31 @@ static void ShowAllGUCConfig(DestReceiver *dest);
 
 
 /*
+ * Is this Oracle's SET TRANSACTION ISOLATION LEVEL SERIALIZABLE?
+ *
+ * In Oracle, such a transaction sees one snapshot and can't change what others
+ * have changed since, which is our REPEATABLE READ.  Programs for Oracle are not
+ * prepared for the other failures of our SERIALIZABLE.
+ *
+ * With other transaction modes, as pg_dump uses it, it's not Oracle's syntax.
+ * A transaction that is serializable already, because of BEGIN ISOLATION LEVEL
+ * SERIALIZABLE or default_transaction_isolation, stays that.
+ */
+static bool
+is_oracle_serializable(VariableSetStmt *stmt)
+{
+	DefElem    *item;
+
+	if (compatible_db != ORA_PARSER || list_length(stmt->args) != 1 ||
+		XactIsoLevel == XACT_SERIALIZABLE)
+		return false;
+	item = linitial_node(DefElem, stmt->args);
+	return strcmp(item->defname, "transaction_isolation") == 0 &&
+		IsA(item->arg, A_Const) &&
+		strcmp(strVal(&castNode(A_Const, item->arg)->val), "serializable") == 0;
+}
+
+/*
  * SET command
  */
 void
@@ -105,6 +130,11 @@ ExecSetVariableStmt(VariableSetStmt *stmt, bool isTopLevel)
 			if (strcmp(stmt->name, "TRANSACTION") == 0)
 			{
 				ListCell   *head;
+				A_Const		repeatable_read = {
+					.type = T_A_Const,
+					.val.sval = {.type = T_String, .sval = "repeatable read"},
+					.location = -1,
+				};
 
 				WarnNoTransactionBlock(isTopLevel, "SET TRANSACTION");
 
@@ -114,7 +144,9 @@ ExecSetVariableStmt(VariableSetStmt *stmt, bool isTopLevel)
 
 					if (strcmp(item->defname, "transaction_isolation") == 0)
 						SetPGVariable("transaction_isolation",
-									  list_make1(item->arg), stmt->is_local);
+									  list_make1(is_oracle_serializable(stmt) ?
+												 (Node *) &repeatable_read : item->arg),
+									  stmt->is_local);
 					else if (strcmp(item->defname, "transaction_read_only") == 0)
 						SetPGVariable("transaction_read_only",
 									  list_make1(item->arg), stmt->is_local);
