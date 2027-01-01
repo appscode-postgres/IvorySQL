@@ -1730,6 +1730,35 @@ select_common_raw_type(List *exprs, Node **which_expr)
 }
 
 /*
+ * In Oracle mode, CASE, COALESCE, a set operation and the like return a CLOB if
+ * one of the values is a CLOB and the others are strings.  It is a domain over
+ * text, so without this the result would be a text, which is no LOB.
+ */
+static Oid
+select_common_clob_type(List *exprs, Node **which_expr)
+{
+	Oid			result = InvalidOid;
+
+	if (compatible_db != ORA_PARSER)
+		return InvalidOid;
+
+	foreach_ptr(Node, expr, exprs)
+	{
+		Oid			typid = exprType(expr);
+
+		if (typid == CLOBOID || typid == NCLOBOID)
+		{
+			if (!OidIsValid(result) && which_expr)
+				*which_expr = expr;
+			result = (result == CLOBOID) ? CLOBOID : typid;
+		}
+		else if (typid != UNKNOWNOID && TypeCategory(typid) != TYPCATEGORY_STRING)
+			return InvalidOid;
+	}
+	return result;
+}
+
+/*
  * select_common_type()
  *		Determine the common supertype of a list of input expressions.
  *		This is used for determining the output type of CASE, UNION,
@@ -1764,6 +1793,9 @@ select_common_type(ParseState *pstate, List *exprs, const char *context,
 	if (compatible_db == ORA_PARSER)
 	{
 		ptype = select_common_raw_type(exprs, which_expr);
+		if (OidIsValid(ptype))
+			return ptype;
+		ptype = select_common_clob_type(exprs, which_expr);
 		if (OidIsValid(ptype))
 			return ptype;
 	}
@@ -1914,6 +1946,10 @@ select_common_type_for_nvl(ParseState *pstate, List *exprs, const char *context,
 			*which_expr = pexpr;
 		return collection;
 	}
+
+	ptype = select_common_clob_type(exprs, which_expr);
+	if (OidIsValid(ptype))
+		return ptype;
 
 	lc = lnext(exprs, list_head(exprs));
 	ptype = exprType(pexpr);
