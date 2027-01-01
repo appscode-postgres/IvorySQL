@@ -20,6 +20,8 @@
 #include <ctype.h>
 
 #include "access/htup_details.h"
+#include "access/xact.h"
+#include "access/xlog.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_synonym.h"
@@ -124,6 +126,7 @@ static void plisql_HashTableInsert(PLiSQL_function *function,
 					PLiSQL_func_hashkey *func_key);
 static void plisql_HashTableDelete(PLiSQL_function *function);
 static void plisql_add_type_referenced_objects(TypeName *typeName);
+static void plisql_add_signature_referenced_objects(HeapTuple procTup);
 void		delete_function(PLiSQL_function * func);
 
 /* ----------
@@ -1118,139 +1121,12 @@ do_compile(FunctionCallInfo fcinfo,
 	if (check_referenced_objects)
 	{
 		/*
-		 * we have built a global list plisql_referenced_objects
-		 * to store the objects referenced by %TYPE and %ROWTYPE
-		 * in function body. Consider whether there are
-		 * referenced objects in the function arguments datatype
-		 * and the function returned datatype.
-		 *
+		 * We have built a global list plisql_referenced_objects to store the
+		 * objects referenced by %TYPE and %ROWTYPE in the function body.  Add
+		 * those of the argument and result types.
 		 */
-		argtypenames = NULL;
-		rettypename = NULL;
-
-		get_func_typename_info(procTup, &argtypenames, &rettypename);
-		if (argtypenames != NULL)
-		{
-			int			j = 0;
-
-			for (j = 0; j < procStruct->pronargs; j++)
-			{
-				if (strcmp(argtypenames[j], "") != 0)
-				{
-					TypeName   *typeName;
-
-					typeName = (TypeName *) stringToNode(argtypenames[j]);
-					plisql_add_type_referenced_objects(typeName);
-				}
-			}
-			pfree(argtypenames);
-		}
-		if (rettypename != NULL && strcmp(rettypename, "") != 0)
-		{
-			TypeName   *typeName;
-
-			typeName = (TypeName *) stringToNode(rettypename);
-			plisql_add_type_referenced_objects(typeName);
-			pfree(rettypename);
-		}
-
-		/* All the referenced objects are in plisql_referenced_objects list */
-		if (plisql_referenced_objects != NIL)
-		{
-			ListCell   *x;
-			ObjectAddresses *addrs;
-			ObjectAddress myself;
-			Relation	depRel;
-
-			/*
-			 * If the parameters datatype or return type of a
-			 * function(procedure) or the function body reference
-			 * tablename.column%TYPE, schemaname.tablename.column%TYPE,
-			 * tablename%ROWTYPE, schemaname.tablename%ROWTYPE, record the
-			 * dependencies between relation and function(procedure or
-			 * package).
-			 */
-			addrs = new_object_addresses();
-			ObjectAddressSet(myself, ProcedureRelationId, function->fn_oid);
-			depRel = table_open(DependRelationId, RowExclusiveLock);
-
-			/*
-			 * Scan the parameters list and check if it references table name
-			 * or tablename.columnname
-			 */
-			foreach(x, plisql_referenced_objects)
-			{
-				ObjectAddress *obj = (ObjectAddress *) lfirst(x);
-				ObjectAddress referenced;
-				ScanKeyData key[3];
-				int			nkeys;
-				SysScanDesc scan;
-				HeapTuple	tup;
-				bool		isduplicate = false;
-
-				/*
-				 * Check duplicate dependencies that already been built in
-				 * CREATE FUNCTION/PROCEDURE statement
-				 */
-				ScanKeyInit(&key[0],
-							Anum_pg_depend_refclassid,
-							BTEqualStrategyNumber, F_OIDEQ,
-							ObjectIdGetDatum(obj->classId));
-				ScanKeyInit(&key[1],
-							Anum_pg_depend_refobjid,
-							BTEqualStrategyNumber, F_OIDEQ,
-							ObjectIdGetDatum(obj->objectId));
-
-				if (obj->objectSubId != 0)
-				{
-					/* Consider dependencies of only this sub-object */
-					ScanKeyInit(&key[2],
-								Anum_pg_depend_refobjsubid,
-								BTEqualStrategyNumber, F_INT4EQ,
-								Int32GetDatum(obj->objectSubId));
-					nkeys = 3;
-				}
-				else
-				{
-					/*
-					 * Consider dependencies of this object and any
-					 * sub-objects
-					 */
-					nkeys = 2;
-				}
-
-				scan = systable_beginscan(depRel, DependReferenceIndexId, true,
-										  NULL, nkeys, key);
-
-				while (HeapTupleIsValid(tup = systable_getnext(scan)))
-				{
-					Form_pg_depend foundDep = (Form_pg_depend) GETSTRUCT(tup);
-
-					if (foundDep->objid == function->fn_oid)
-					{
-						isduplicate = true;
-						break;
-					}
-				}
-
-				systable_endscan(scan);
-				if (isduplicate)
-					continue;
-
-				/*
-				 * Record the dependencies between relation and
-				 * function(procedure, or package).
-				 */
-				ObjectAddressSet(referenced, obj->classId, obj->objectId);
-				referenced.objectSubId = obj->objectSubId;
-				add_exact_object_address(&referenced, addrs);
-			}
-
-			table_close(depRel, RowExclusiveLock);
-			record_object_address_dependencies(&myself, addrs, DEPENDENCY_TYPE);
-
-			free_object_addresses(addrs);
-		}
+		plisql_add_signature_referenced_objects(procTup);
+		plisql_record_referenced_objects(ProcedureRelationId, function->fn_oid);
 	}
 
 	/*
@@ -4667,6 +4543,146 @@ plisql_free_function(Oid funcOid)
 	}
 
 	ReleaseSysCache(procTup);
+}
+
+/*
+ * plisql_add_signature_referenced_objects
+ * Check the types of the arguments and the result of a function.
+ */
+static void
+plisql_add_signature_referenced_objects(HeapTuple procTup)
+{
+	char	  **argtypenames = NULL;
+	char	   *rettypename = NULL;
+
+	get_func_typename_info(procTup, &argtypenames, &rettypename);
+	if (argtypenames != NULL)
+	{
+		Oid		   *argtypes;
+		char	  **argnames;
+		char	   *argmodes;
+		int			nargs;
+
+		/* the array of names has the OUT parameters, too */
+		nargs = get_func_arg_info(procTup, &argtypes, &argnames, &argmodes);
+		for (int i = 0; i < nargs; i++)
+		{
+			if (argtypenames[i][0] != '\0')
+				plisql_add_type_referenced_objects(stringToNode(argtypenames[i]));
+		}
+		pfree(argtypenames);
+	}
+	if (rettypename != NULL && rettypename[0] != '\0')
+	{
+		plisql_add_type_referenced_objects(stringToNode(rettypename));
+		pfree(rettypename);
+	}
+}
+
+/*
+ * plisql_record_signature_dependencies
+ * Record what the types of the arguments and the result of a function refer
+ * to, for a function with a body that can't be compiled yet.
+ */
+void
+plisql_record_signature_dependencies(void *arg)
+{
+	Oid			funcoid = *(Oid *) arg;
+	HeapTuple	tuple = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcoid));
+
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for function %u", funcoid);
+
+	plisql_referenced_objects = NIL;
+	plisql_add_signature_referenced_objects(tuple);
+	plisql_record_referenced_objects(ProcedureRelationId, funcoid);
+	plisql_referenced_objects = NIL;
+	ReleaseSysCache(tuple);
+}
+
+/*
+ * plisql_record_referenced_objects
+ * Record that a function, package or package body depends on the objects in
+ * plisql_referenced_objects, i.e. the tables and packages it refers to by
+ * %TYPE and %ROWTYPE.
+ *
+ * This is also done if the code is compiled for execution, because it may
+ * have been created before the tables, with check_function_bodies off.
+ */
+void
+plisql_record_referenced_objects(Oid classId, Oid objectId)
+{
+	ObjectAddresses *addrs;
+	ObjectAddress myself;
+	Relation	depRel;
+	ListCell   *x;
+
+	if (plisql_referenced_objects == NIL)
+		return;
+
+	/* on a standby or in a read-only transaction, we have to do without */
+	if (RecoveryInProgress() || XactReadOnly || IsInParallelMode())
+		return;
+
+	addrs = new_object_addresses();
+	ObjectAddressSet(myself, classId, objectId);
+
+	depRel = table_open(DependRelationId, RowExclusiveLock);
+
+	foreach(x, plisql_referenced_objects)
+	{
+		ObjectAddress *obj = (ObjectAddress *) lfirst(x);
+		ScanKeyData key[3];
+		int			nkeys = 2;
+		SysScanDesc scan;
+		HeapTuple	tup;
+		bool		isduplicate = false;
+
+		/* Check whether we have this dependency already */
+		ScanKeyInit(&key[0],
+					Anum_pg_depend_refclassid,
+					BTEqualStrategyNumber, F_OIDEQ,
+					ObjectIdGetDatum(obj->classId));
+		ScanKeyInit(&key[1],
+					Anum_pg_depend_refobjid,
+					BTEqualStrategyNumber, F_OIDEQ,
+					ObjectIdGetDatum(obj->objectId));
+
+		/* Any sub-object will do if the whole object is referenced */
+		if (obj->objectSubId != 0)
+		{
+			ScanKeyInit(&key[2],
+						Anum_pg_depend_refobjsubid,
+						BTEqualStrategyNumber, F_INT4EQ,
+						Int32GetDatum(obj->objectSubId));
+			nkeys = 3;
+		}
+
+		scan = systable_beginscan(depRel, DependReferenceIndexId, true,
+								  NULL, nkeys, key);
+
+		while (HeapTupleIsValid(tup = systable_getnext(scan)))
+		{
+			Form_pg_depend foundDep = (Form_pg_depend) GETSTRUCT(tup);
+
+			if (foundDep->classid == classId && foundDep->objid == objectId)
+			{
+				isduplicate = true;
+				break;
+			}
+		}
+
+		systable_endscan(scan);
+
+		if (!isduplicate)
+			add_exact_object_address(obj, addrs);
+	}
+
+	table_close(depRel, RowExclusiveLock);
+
+	record_object_address_dependencies(&myself, addrs, DEPENDENCY_TYPE);
+
+	free_object_addresses(addrs);
 }
 
 /*

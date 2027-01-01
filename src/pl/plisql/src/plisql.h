@@ -1663,6 +1663,8 @@ extern bool check_referenced_objects;
 extern List
 		   *plisql_referenced_objects;	/* the elements in list are
 										 * ObjectAddress */
+extern void plisql_record_referenced_objects(Oid classId, Oid objectId);
+extern void plisql_record_signature_dependencies(void *arg);
 
 /* Active WITH-clause function entries during WITH function execution (T10 recursive calls) */
 extern List *plisql_active_with_func_entries;
