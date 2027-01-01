@@ -3278,6 +3278,7 @@ ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, DestReceiver 
 	{
 		callcontext = makeNode(CallContext);
 		callcontext->atomic = atomic;
+		callcontext->params = params;
 
 		/*
 		 * The routines of a package can use transaction commands like those
@@ -3301,6 +3302,7 @@ ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, DestReceiver 
 	/* Prep the context object we'll pass to the procedure */
 	callcontext = makeNode(CallContext);
 	callcontext->atomic = atomic;
+	callcontext->params = params;
 
 	tp = SearchSysCache1(PROCOID, ObjectIdGetDatum(fexpr->funcid));
 	if (!HeapTupleIsValid(tp))

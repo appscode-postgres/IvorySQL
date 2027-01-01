@@ -54,7 +54,7 @@ DECLARE n int := 0; BEGIN
   END;
 END;
 /
--- the changes of a block that is left stay, except if it fails
+-- the changes of a block that is left stay, also if it fails
 DECLARE n int := 0; BEGIN
   BEGIN INSERT INTO gt VALUES (1); GOTO out; EXCEPTION WHEN OTHERS THEN NULL; END;
   RAISE NOTICE 'not here';

@@ -2150,6 +2150,34 @@ NewGUCNestLevel(void)
 }
 
 /*
+ * The current nesting level, as NewGUCNestLevel() returned it
+ */
+int
+GetGUCNestLevel(void)
+{
+	return GUCNestLevel;
+}
+
+/*
+ * Has a parameter been set since this nesting level was entered?
+ */
+bool
+GUCNestLevelHasChanges(int nestLevel)
+{
+	slist_iter	iter;
+
+	slist_foreach(iter, &guc_stack_list)
+	{
+		struct config_generic *gconf = slist_container(struct config_generic,
+													   stack_link, iter.cur);
+
+		if (gconf->stack->nest_level >= nestLevel)
+			return true;
+	}
+	return false;
+}
+
+/*
  * Set search_path to a fixed value for maintenance operations. No effect
  * during bootstrap, when the search_path is already set to a fixed value and
  * cannot be changed.

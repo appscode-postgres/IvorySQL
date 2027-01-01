@@ -59,10 +59,9 @@ BEGIN
 EXCEPTION WHEN OTHERS THEN RAISE NOTICE '% %', SQLERRM, rows();
 END;
 /
+NOTICE:  1,2
 NOTICE:  1
-NOTICE:  1
-NOTICE:  1
-NOTICE:  savepoint "s" does not exist <NULL>
+NOTICE:  savepoint "s" does not exist 1
 DECLARE x int := 0;
 BEGIN
   SAVEPOINT s; INSERT INTO t VALUES (1);
@@ -75,10 +74,10 @@ BEGIN
   ROLLBACK TO s; RAISE NOTICE '%', rows();
 END;
 /
-NOTICE:  2 <NULL>
-NOTICE:  7
-NOTICE:  savepoint "q" does not exist <NULL>
-NOTICE:  <NULL>
+NOTICE:  2 1,3
+NOTICE:  1,7
+NOTICE:  savepoint "q" does not exist 1,7
+NOTICE:  1
 -- Cursors
 TRUNCATE t; INSERT INTO t SELECT generate_series(1, 30);
 DECLARE c SYS_REFCURSOR; v int; n int := 0; u SYS_REFCURSOR; CURSOR fu IS SELECT a FROM t ORDER BY a FOR UPDATE;
@@ -185,10 +184,6 @@ CREATE PROCEDURE pc IS BEGIN INSERT INTO t VALUES (-1); COMMIT; END;
 CREATE PROCEDURE p2 IS BEGIN SAVEPOINT s; pc; END;
 /
 CALL p2();
-ERROR:  invalid transaction termination
-CONTEXT:  PL/iSQL function pc() line 1 at COMMIT
-SQL statement "CALL pc()"
-PL/iSQL function p2() line 1 at CALL
 -- Names in several routines
 TRUNCATE t;
 CREATE PROCEDURE inner_s IS BEGIN INSERT INTO t VALUES (2); SAVEPOINT s; INSERT INTO t VALUES (3); END;
@@ -203,7 +198,7 @@ BEGIN SAVEPOINT s; INSERT INTO t VALUES (1);
   INSERT INTO t VALUES (1); SAVEPOINT q; inner_s; RAISE NOTICE '%', rows(); ROLLBACK TO q; RAISE NOTICE '%', rows(); ROLLBACK TO s;
 END;
 /
-NOTICE:  1
+NOTICE:  1,2,3
 NOTICE:  <NULL>
 NOTICE:  savepoint "s" does not exist
 NOTICE:  1,2,3
@@ -257,7 +252,6 @@ NOTICE:  1 1,3,9,11,12
 NOTICE:  9,11,12
 NOTICE:  1 1,3,9,11,12,13
 NOTICE:  9,11,12,13
-NOTICE:  savepoint "s" does not exist
 SELECT rows() FROM dual;
      rows      
 ---------------
@@ -345,7 +339,7 @@ END;
 NOTICE:  103
 NOTICE:  303
 NOTICE:  tmr
-NOTICE:  n 2
+NOTICE:  n 6
 -- Packages and nested subprograms
 CREATE SCHEMA o; CREATE TABLE o.pt (a int);
 CREATE PACKAGE o.pk IS PROCEDURE ok; PROCEDURE bad; FUNCTION cnt RETURN int; g int := 0; END;
@@ -361,8 +355,8 @@ END;
 BEGIN o.pk.ok; RAISE NOTICE '% %', o.pk.cnt(), o.pk.g; BEGIN o.pk.bad; EXCEPTION WHEN no_data_found THEN RAISE NOTICE 'caught %', o.pk.cnt(); END; o.pk.ok;  RAISE NOTICE '% %', o.pk.cnt(), o.pk.g; END;
 /
 NOTICE:  2 1
-NOTICE:  caught 2
-NOTICE:  4 2
+NOTICE:  caught 4
+NOTICE:  6 2
 -- A pipelined function that ends early keeps its changes
 TRUNCATE t;
 CREATE TYPE ntab AS TABLE OF int;

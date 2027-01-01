@@ -120,6 +120,7 @@ extern int	OraLobCountReferences(TupleDesc tupdesc);
 extern DestReceiver *OraLobInitFilter(OraLobFilter *filter, DestReceiver *dest, int nhidden);
 
 extern void OraLobFlushAll(void);
+extern bool OraLobChangedInSubXact(void);
 extern bool OraLobExprNeedsFlush(Node *expr);
 extern bool OraLobStmtNeedsFlush(PlannedStmt *stmt);
 

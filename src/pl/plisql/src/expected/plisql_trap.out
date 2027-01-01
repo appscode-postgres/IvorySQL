@@ -137,8 +137,9 @@ select * from foo;
  f1 
 ----
   1
+  2
  20
-(2 rows)
+(3 rows)
 
 drop table foo;
 create function trap_timeout() returns void as $$

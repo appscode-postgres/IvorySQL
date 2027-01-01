@@ -222,6 +222,14 @@ _PG_init(void)
 							 GUC_NOT_IN_SAMPLE | GUC_NO_SHOW_ALL | GUC_NO_RESET_ALL,
 							 NULL, NULL, NULL);
 
+	DefineCustomBoolVariable("plisql.statement_rollback",
+							 gettext_noop("Errors with a handler undo only the statement that failed, and not the block."),
+							 gettext_noop("This also allows COMMIT and ROLLBACK in blocks with exception handlers."),
+							 &plisql_statement_rollback,
+							 true,
+							 PGC_SUSET, 0,
+							 NULL, NULL, NULL);
+
 	DefineCustomStringVariable("plisql.extra_warnings",
 							   gettext_noop("List of programming constructs that should produce a warning."),
 							   NULL,
@@ -247,6 +255,7 @@ _PG_init(void)
 	plisql_HashTableInit();
 	RegisterXactCallback(plisql_xact_cb, NULL);
 	RegisterSubXactCallback(plisql_subxact_cb, NULL);
+	SPI_renew_subxacts = &plisql_renew_subxacts;
 
 	plisql_register_internal_func();
 

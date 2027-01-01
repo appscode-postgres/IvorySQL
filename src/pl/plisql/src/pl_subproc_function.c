@@ -1799,6 +1799,7 @@ plisql_build_subproc_function_internal(char *funcname, List *args,
 	function->fn_cxt = func_cxt;
 	function->out_param_varno = -1; /* initialize as no OUT parameter */
 	function->resolve_option = plisql_curr_compile->resolve_option;
+	function->statement_rollback = plisql_curr_compile->statement_rollback;
 	function->print_strict_params = plisql_curr_compile->print_strict_params;
 	/* Promote extra warnings and errors only at CREATE FUNCTION time */
 	function->extra_warnings = plisql_curr_compile->extra_warnings;
@@ -3092,6 +3093,7 @@ plisql_dynamic_compile_subproc(FunctionCallInfo fcinfo,
 	function->fn_cxt = func_cxt;
 	function->out_param_varno = -1; /* set up for no OUT param */
 	function->resolve_option = subprocfunc->function->resolve_option;
+	function->statement_rollback = subprocfunc->function->statement_rollback;
 	function->print_strict_params = plisql_print_strict_params;
 	/* only promote extra warnings and errors at CREATE FUNCTION time */
 	function->extra_warnings = 0;

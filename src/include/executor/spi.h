@@ -200,6 +200,23 @@ extern int	SPI_unregister_relation(const char *name);
 extern int	SPI_register_trigger_data(TriggerData *tdata);
 
 extern void SPI_start_transaction(void);
+
+/*
+ * For a PL that can call SPI_commit() and SPI_rollback() in subtransactions.
+ * It has to end them before, and can begin them again in the new transaction.
+ * It tells SPI their old and new IDs with SPI_renew_subids().
+ */
+typedef struct SPIRenewSubXacts
+{
+	bool		(*allowed) (void);	/* are all subtransactions of this kind? */
+	void		(*end) (void);	/* commit them all */
+	void		(*begin) (void);
+} SPIRenewSubXacts;
+
+extern PGDLLIMPORT const SPIRenewSubXacts *SPI_renew_subxacts;
+extern void SPI_renew_subids(int n, const SubTransactionId *oldids,
+							 const SubTransactionId *newids);
+
 extern void SPI_commit(void);
 extern void SPI_commit_and_chain(void);
 extern void SPI_rollback(void);

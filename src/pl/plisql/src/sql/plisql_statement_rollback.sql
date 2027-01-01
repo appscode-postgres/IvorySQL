@@ -1,0 +1,419 @@
+--
+-- An error with a handler undoes only the statement that failed, and COMMIT and
+-- ROLLBACK are allowed in blocks with exception handlers
+--
+CREATE SCHEMA strb;
+SET search_path = strb;
+\set VERBOSITY terse
+CREATE TABLE t (a int PRIMARY KEY);
+CREATE FUNCTION rows RETURN varchar2 IS s varchar2(200); BEGIN SELECT string_agg(a::text, ',' ORDER BY a) INTO s FROM t; RETURN s; END;
+/
+CREATE PROCEDURE show(what varchar2) IS BEGIN RAISE NOTICE '%: %', what, rows(); END;
+/
+--
+-- What is a statement
+--
+BEGIN INSERT INTO t VALUES (1); INSERT INTO t VALUES (1); EXCEPTION WHEN OTHERS THEN show('block'); END;
+/
+BEGIN INSERT INTO t VALUES (2), (3), (1); EXCEPTION WHEN OTHERS THEN show('statement'); END;
+/
+-- not without a handler that matches
+BEGIN INSERT INTO t VALUES (2); BEGIN INSERT INTO t VALUES (3); INSERT INTO t VALUES (1); EXCEPTION WHEN no_data_found THEN NULL; END; EXCEPTION WHEN too_many_rows THEN NULL; END;
+/
+SELECT rows() FROM dual;
+-- procedures and functions called by PL/iSQL
+CREATE PROCEDURE p_dup(x int) IS BEGIN INSERT INTO t VALUES (x); INSERT INTO t VALUES (x + 1); INSERT INTO t VALUES (1); END;
+/
+CREATE FUNCTION f_dup(x int) RETURN int IS BEGIN INSERT INTO t VALUES (x); INSERT INTO t VALUES (1); RETURN x; END;
+/
+CREATE FUNCTION f_own(x int) RETURN int IS BEGIN INSERT INTO t VALUES (x); INSERT INTO t VALUES (1); RETURN x; EXCEPTION WHEN dup_val_on_index THEN RETURN -x; END;
+/
+CREATE FUNCTION f_rec(x int) RETURN int IS BEGIN INSERT INTO t VALUES (x); IF x > 42 THEN RETURN 1 / 0; END IF; RETURN x + f_rec(x + 1); END;
+/
+BEGIN p_dup(10); EXCEPTION WHEN OTHERS THEN show('procedure'); END;
+/
+DECLARE x int; BEGIN x := 1 + f_dup(20); EXCEPTION WHEN OTHERS THEN show('function'); END;
+/
+BEGIN IF f_dup(21) > 0 THEN NULL; END IF; EXCEPTION WHEN OTHERS THEN show('function in IF'); END;
+/
+DECLARE x int; BEGIN x := f_rec(40); EXCEPTION WHEN OTHERS THEN show('recursion'); END;
+/
+ROLLBACK;
+TRUNCATE t; INSERT INTO t VALUES (1);
+-- called by SQL they are a part of the statement, even if they handle the error
+DECLARE x int; BEGIN INSERT INTO t VALUES (2); SELECT f_dup(20) INTO x FROM dual; EXCEPTION WHEN OTHERS THEN show('SQL'); END;
+/
+BEGIN INSERT INTO t VALUES (f_own(30) + 31); EXCEPTION WHEN OTHERS THEN show('SQL, own handler'); END;
+/
+CREATE FUNCTION f_sql(x int) RETURNS int LANGUAGE sql VOLATILE AS $$ INSERT INTO t VALUES (x + 1); SELECT f_dup(x) $$;
+/
+CREATE FUNCTION f_pg(x int) RETURNS int LANGUAGE plpgsql AS $$ BEGIN INSERT INTO t VALUES (x + 1); RETURN f_dup(x); END $$;
+/
+DECLARE x int; BEGIN x := f_sql(50); EXCEPTION WHEN OTHERS THEN show('SQL function'); END;
+/
+DECLARE x int; BEGIN x := f_pg(60); EXCEPTION WHEN OTHERS THEN show('PL/pgSQL function'); END;
+/
+BEGIN p_dup(f_dup(70)); EXCEPTION WHEN OTHERS THEN show('argument'); END;
+/
+BEGIN EXECUTE IMMEDIATE 'BEGIN INSERT INTO t VALUES (80); INSERT INTO t VALUES (1); END;'; EXCEPTION WHEN OTHERS THEN show('dynamic block'); END;
+/
+BEGIN EXECUTE IMMEDIATE 'CALL p_dup(:1)' USING 85; EXCEPTION WHEN OTHERS THEN show('dynamic CALL'); END;
+/
+CREATE TABLE tt (a int);
+CREATE TRIGGER trg BEFORE INSERT ON tt FOR EACH ROW BEGIN INSERT INTO t VALUES (:NEW.a); INSERT INTO t VALUES (1); EXCEPTION WHEN dup_val_on_index THEN IF :NEW.a > 91 THEN RAISE; END IF; END;
+/
+BEGIN INSERT INTO tt VALUES (90); INSERT INTO tt VALUES (91), (92); EXCEPTION WHEN OTHERS THEN show('trigger'); END;
+/
+DROP TRIGGER trg ON tt;
+-- subprograms, packages, several blocks, RAISE in a handler
+TRUNCATE t; INSERT INTO t VALUES (1);
+CREATE PACKAGE pk IS n int := 0; PROCEDURE ins(x int); FUNCTION fins(x int) RETURN int; PROCEDURE com(x int); END;
+/
+CREATE PACKAGE BODY pk IS
+  PROCEDURE ins(x int) IS BEGIN n := n + 1; INSERT INTO t VALUES (x); n := n + 1; INSERT INTO t VALUES (1); END;
+  FUNCTION fins(x int) RETURN int IS BEGIN ins(x); RETURN 1; END;
+  PROCEDURE com(x int) IS BEGIN INSERT INTO t VALUES (x); COMMIT; INSERT INTO t VALUES (x + 1); ins(x + 2); EXCEPTION WHEN OTHERS THEN ROLLBACK; RAISE; END;
+END;
+/
+DECLARE x int; PROCEDURE sub IS BEGIN INSERT INTO t VALUES (4); x := pk.fins(5); END;
+BEGIN
+  BEGIN INSERT INTO t VALUES (2); pk.ins(3); EXCEPTION WHEN OTHERS THEN show('package ' || pk.n); END;
+  BEGIN
+    BEGIN sub; EXCEPTION WHEN dup_val_on_index THEN INSERT INTO t VALUES (6); show('inner'); RAISE no_data_found; END;
+  EXCEPTION WHEN no_data_found THEN INSERT INTO t VALUES (7); show('outer'); END;
+  BEGIN pk.com(10); EXCEPTION WHEN OTHERS THEN show('after COMMIT, ROLLBACK'); END;
+END;
+/
+-- FORALL
+DECLARE TYPE l IS TABLE OF int; x l := l(20, 21, 1, 22); BEGIN FORALL i IN 1 .. 4 INSERT INTO t VALUES (x(i)); EXCEPTION WHEN OTHERS THEN show('FORALL'); END;
+/
+-- a handler can find out which iterations are done
+DECLARE TYPE l IS TABLE OF int; x l := l(23, 24, 1, 25);
+BEGIN FORALL i IN 1 .. 4 INSERT INTO t VALUES (x(i)); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%: % % % %', SQL%ROWCOUNT, SQL%BULK_ROWCOUNT(1), SQL%BULK_ROWCOUNT(2), SQL%BULK_ROWCOUNT(3), SQL%BULK_ROWCOUNT(4); END;
+/
+--
+-- COMMIT and ROLLBACK
+--
+TRUNCATE t;
+BEGIN
+  FOR i IN 1 .. 10 LOOP
+    BEGIN
+      INSERT INTO t VALUES (i);
+      IF MOD(i, 3) = 0 THEN INSERT INTO t VALUES (i); END IF;
+      IF MOD(i, 5) = 0 THEN COMMIT; END IF;
+    EXCEPTION WHEN OTHERS THEN IF i = 9 THEN ROLLBACK; END IF;
+    END;
+  END LOOP;
+  ROLLBACK;
+  show('loop');
+EXCEPTION WHEN OTHERS THEN show('not reached');
+END;
+/
+-- in a handler, in nested blocks, and with loops over queries
+BEGIN
+  FOR r IN (SELECT a FROM t ORDER BY a) LOOP
+    BEGIN
+      BEGIN UPDATE t SET a = a + 100 WHERE a = r.a; INSERT INTO t VALUES (101); RAISE no_data_found;
+      EXCEPTION WHEN dup_val_on_index THEN COMMIT; RAISE; END;
+    EXCEPTION WHEN no_data_found THEN ROLLBACK; WHEN OTHERS THEN INSERT INTO t VALUES (1000 + r.a); COMMIT; END;
+  END LOOP;
+  show('handler');
+END;
+/
+-- not in a transaction block, functions and triggers
+BEGIN; BEGIN COMMIT; EXCEPTION WHEN OTHERS THEN show(SQLERRM); END;
+/
+COMMIT;
+CREATE FUNCTION f_com RETURN int IS BEGIN COMMIT; RETURN 1; EXCEPTION WHEN OTHERS THEN show(SQLERRM); RETURN 0; END;
+/
+SELECT f_com() FROM dual;
+CREATE TRIGGER trg BEFORE INSERT ON tt FOR EACH ROW BEGIN COMMIT; EXCEPTION WHEN OTHERS THEN show(SQLERRM); END;
+/
+INSERT INTO tt VALUES (1);
+DROP TRIGGER trg ON tt;
+-- an error of COMMIT itself
+CREATE TABLE d (a int PRIMARY KEY DEFERRABLE INITIALLY DEFERRED);
+BEGIN
+  BEGIN INSERT INTO t VALUES (2000); INSERT INTO d VALUES (1); INSERT INTO d VALUES (1); COMMIT;
+  EXCEPTION WHEN OTHERS THEN show('deferred'); INSERT INTO d VALUES (2); END;
+  COMMIT;
+  INSERT INTO d VALUES (2); COMMIT;
+EXCEPTION WHEN OTHERS THEN SELECT count(*) INTO pk.n FROM d; show('deferred, outer ' || pk.n);
+END;
+/
+-- an error makes us the user from before the block, also after COMMIT
+CREATE ROLE regress_strb;
+GRANT USAGE, CREATE ON SCHEMA strb TO regress_strb;
+SET ROLE regress_strb;
+CREATE PROCEDURE who IS BEGIN
+  RAISE NOTICE '%', current_user; COMMIT;
+  BEGIN COMMIT; RAISE NOTICE '%', current_user; RAISE no_data_found; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', current_user; ROLLBACK; RAISE NOTICE '%', current_user; RAISE; END;
+EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', current_user; END;
+/
+RESET ROLE;
+CREATE PROCEDURE who2 AUTHID CURRENT_USER IS BEGIN who; RAISE no_data_found; EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'is superuser: %', current_user <> 'regress_strb'; END;
+/
+CALL who2();
+--
+-- Savepoints
+--
+TRUNCATE t; INSERT INTO t VALUES (1);
+BEGIN
+  INSERT INTO t VALUES (2); SAVEPOINT s; INSERT INTO t VALUES (3); INSERT INTO t VALUES (4); INSERT INTO t VALUES (1);
+EXCEPTION WHEN OTHERS THEN show('savepoint'); ROLLBACK TO s; show('back'); INSERT INTO t VALUES (5); ROLLBACK TO s; INSERT INTO t VALUES (6); show('end');
+END;
+/
+BEGIN
+  BEGIN
+    BEGIN SAVEPOINT s1; INSERT INTO t VALUES (10); SAVEPOINT s2; INSERT INTO t VALUES (11); INSERT INTO t VALUES (1);
+    EXCEPTION WHEN OTHERS THEN INSERT INTO t VALUES (12); show('inner'); INSERT INTO t VALUES (1); END;
+  EXCEPTION WHEN OTHERS THEN show('middle'); ROLLBACK TO s2; show('s2'); ROLLBACK TO s1; show('s1'); INSERT INTO t VALUES (13); INSERT INTO t VALUES (1); END;
+EXCEPTION WHEN OTHERS THEN show('outer'); END;
+/
+CREATE PROCEDURE p_svp(x int) IS BEGIN INSERT INTO t VALUES (x); SAVEPOINT p; INSERT INTO t VALUES (x + 1); SAVEPOINT q; INSERT INTO t VALUES (x + 2); INSERT INTO t VALUES (1); END;
+/
+BEGIN SAVEPOINT s; INSERT INTO t VALUES (20); p_svp(21); EXCEPTION WHEN OTHERS THEN show('called'); ROLLBACK TO s; show('back'); END;
+/
+BEGIN INSERT INTO t VALUES (30); SAVEPOINT s; INSERT INTO t VALUES (31); COMMIT; INSERT INTO t VALUES (32); ROLLBACK TO s; EXCEPTION WHEN OTHERS THEN show(SQLERRM); ROLLBACK; END;
+/
+BEGIN
+  BEGIN INSERT INTO t VALUES (40); SAVEPOINT s; INSERT INTO t VALUES (41); INSERT INTO t VALUES (1);
+  EXCEPTION WHEN OTHERS THEN COMMIT; INSERT INTO t VALUES (42); INSERT INTO t VALUES (1); END;
+EXCEPTION WHEN OTHERS THEN show('COMMIT in handler'); INSERT INTO t VALUES (43); SAVEPOINT s; INSERT INTO t VALUES (44); ROLLBACK TO s; show('again');
+END;
+/
+CREATE PROCEDURE p_com IS BEGIN INSERT INTO t VALUES (50); COMMIT; INSERT INTO t VALUES (51); END;
+/
+BEGIN SAVEPOINT s; INSERT INTO t VALUES (49); p_com; ROLLBACK TO s; EXCEPTION WHEN OTHERS THEN show(SQLERRM); END;
+/
+-- going back to a savepoint from before a block, which then fails
+CREATE PROCEDURE p_back IS BEGIN
+  INSERT INTO t VALUES (60); SAVEPOINT s;
+  BEGIN INSERT INTO t VALUES (61); ROLLBACK TO s; INSERT INTO t VALUES (62); RAISE too_many_rows; EXCEPTION WHEN no_data_found THEN NULL; END;
+END;
+/
+BEGIN p_back; EXCEPTION WHEN OTHERS THEN show('back'); END;
+/
+-- savepoints of a block that had no handler for the error, and of a handler
+BEGIN
+  BEGIN INSERT INTO t VALUES (70); SAVEPOINT s; INSERT INTO t VALUES (71); RAISE too_many_rows; EXCEPTION WHEN no_data_found THEN NULL; END;
+EXCEPTION WHEN OTHERS THEN ROLLBACK TO s; show('inner'); COMMIT; SAVEPOINT h; INSERT INTO t VALUES (72);
+END;
+/
+BEGIN
+  BEGIN SAVEPOINT s; RAISE too_many_rows; EXCEPTION WHEN OTHERS THEN COMMIT; SAVEPOINT h; END;
+  INSERT INTO t VALUES (73); ROLLBACK TO h; show('handler');
+END;
+/
+-- a loop with a savepoint in each iteration
+TRUNCATE t; INSERT INTO t VALUES (1);
+BEGIN
+  FOR i IN 2 .. 2000 LOOP
+    BEGIN SAVEPOINT s; INSERT INTO t VALUES (-i); IF i > 5 THEN INSERT INTO t VALUES (1); END IF; EXCEPTION WHEN OTHERS THEN ROLLBACK TO s; END;
+    SAVEPOINT x; INSERT INTO t VALUES (i); IF i > 3 THEN ROLLBACK TO x; END IF;
+  END LOOP;
+  show('loop');
+EXCEPTION WHEN OTHERS THEN show('not reached');
+END;
+/
+--
+-- Other things that a statement leaves behind
+--
+TRUNCATE t; INSERT INTO t VALUES (1);
+-- cursors, read before and after an error, and before and after changes
+DECLARE c SYS_REFCURSOR; CURSOR e IS SELECT a FROM t ORDER BY a; v int; w int;
+BEGIN
+  BEGIN OPEN c FOR SELECT a FROM t ORDER BY a; OPEN e; FETCH e INTO w; RAISE no_data_found; EXCEPTION WHEN OTHERS THEN NULL; END;
+  FETCH c INTO v; RAISE NOTICE '% % %', v, w, e%ISOPEN;
+  BEGIN INSERT INTO t VALUES (2); FETCH e INTO w; RAISE NOTICE '%', e%FOUND; CLOSE e; OPEN e; FETCH e INTO w; UPDATE t SET a = a + 10; FETCH e INTO w; RAISE no_data_found; EXCEPTION WHEN OTHERS THEN NULL; END;
+  FETCH e INTO v; RAISE NOTICE '% %', w, e%FOUND;
+  FOR r IN (SELECT a FROM t ORDER BY a) LOOP BEGIN UPDATE t SET a = a + 10; INSERT INTO t VALUES (r.a + 20); EXCEPTION WHEN OTHERS THEN show('loop ' || r.a); END; END LOOP;
+END;
+/
+-- DDL
+CREATE FUNCTION tab(name text) RETURNS text LANGUAGE sql AS $$ SELECT to_regclass(name)::text $$;
+/
+DECLARE n int;
+BEGIN
+  EXECUTE IMMEDIATE 'CREATE TABLE n1 (a int)'; EXECUTE IMMEDIATE 'INSERT INTO n1 VALUES (1)';
+  EXECUTE IMMEDIATE 'CREATE TABLE n2 (a int)'; EXECUTE IMMEDIATE 'DROP TABLE n2';
+  EXECUTE IMMEDIATE 'ALTER TABLE n1 ADD b int DEFAULT 5';
+  EXECUTE IMMEDIATE 'TRUNCATE tt';
+  EXECUTE IMMEDIATE 'CREATE TABLE n3 AS SELECT 1 / 0 AS a FROM t';
+EXCEPTION WHEN OTHERS THEN
+  EXECUTE IMMEDIATE 'SELECT a + b FROM n1' INTO n;
+  RAISE NOTICE '% % % % %', SQLERRM, n, tab('n1'), tab('n2'), tab('n3');
+  SELECT count(*) INTO n FROM tt; RAISE NOTICE '%', n;
+  EXECUTE IMMEDIATE 'DROP TABLE n1'; RAISE NOTICE '%', tab('n1');
+END;
+/
+-- settings, also of SET LOCAL
+SET work_mem = '1MB';
+BEGIN
+  BEGIN EXECUTE IMMEDIATE 'SET work_mem = ''2MB'''; RAISE no_data_found; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', current_setting('work_mem'); END;
+  BEGIN EXECUTE IMMEDIATE 'SET LOCAL work_mem = ''3MB'''; RAISE no_data_found; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', current_setting('work_mem'); END;
+  COMMIT; RAISE NOTICE '%', current_setting('work_mem');
+END;
+/
+RESET work_mem;
+-- locks
+CREATE VIEW locks AS SELECT string_agg(mode, ',' ORDER BY mode) AS modes FROM pg_locks WHERE pid = pg_backend_pid() AND (relation = 'tt'::regclass AND mode <> 'AccessShareLock' OR locktype = 'advisory');
+DECLARE m text;
+BEGIN
+  LOCK TABLE tt IN SHARE MODE; PERFORM pg_advisory_xact_lock(1); RAISE no_data_found;
+EXCEPTION WHEN OTHERS THEN SELECT modes INTO m FROM locks; RAISE NOTICE '%', m; ROLLBACK; SELECT modes INTO m FROM locks; RAISE NOTICE '%', m;
+END;
+/
+-- SET CONSTRAINTS
+CREATE TABLE d2 (a int PRIMARY KEY DEFERRABLE);
+BEGIN SET CONSTRAINTS ALL DEFERRED; RAISE no_data_found;
+EXCEPTION WHEN OTHERS THEN INSERT INTO d2 VALUES (1); BEGIN INSERT INTO d2 VALUES (1); DELETE FROM d2; RAISE NOTICE 'deferred'; END; END;
+/
+-- LOBs, whose changes are collected in memory
+CREATE TABLE lt (a int, c CLOB); INSERT INTO lt VALUES (1, 'x');
+DECLARE v CLOB;
+BEGIN
+  SELECT c INTO v FROM lt FOR UPDATE;
+  BEGIN DBMS_LOB.WRITEAPPEND(v, 1, '1'); DBMS_LOB.WRITEAPPEND(v, 1, '2'); RAISE no_data_found; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', v; END;
+  BEGIN DBMS_LOB.WRITEAPPEND(v, 1, '3'); SAVEPOINT s; DBMS_LOB.WRITEAPPEND(v, 1, '4'); RAISE no_data_found; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', v; ROLLBACK TO s; RAISE NOTICE '%', v; END;
+END;
+/
+SELECT c FROM lt;
+--
+-- One XID for a statement, however deep the blocks are, and none for reading
+--
+CREATE TABLE x (a int);
+DECLARE n int;
+BEGIN
+  INSERT INTO x VALUES (0);
+  BEGIN BEGIN BEGIN
+    FOR i IN 1 .. 5 LOOP SELECT count(*) INTO n FROM x; INSERT INTO x VALUES (i); END LOOP;
+  EXCEPTION WHEN too_many_rows THEN NULL; END; EXCEPTION WHEN too_many_rows THEN NULL; END; EXCEPTION WHEN too_many_rows THEN NULL; END;
+  INSERT INTO x VALUES (6);
+END;
+/
+SELECT count(DISTINCT xmin::text), max(xmin::text::bigint) - min(xmin::text::bigint) AS used FROM x;
+-- the same row in several statements
+DECLARE n int;
+BEGIN
+  FOR r IN (SELECT a FROM x WHERE a < 3 FOR UPDATE) LOOP UPDATE x SET a = a + 10 WHERE a = r.a; UPDATE x SET a = a + 10 WHERE a = r.a + 10; END LOOP;
+  DELETE FROM x WHERE a = 20; INSERT INTO x VALUES (20);
+  UPDATE x SET a = a / (a - 22);
+EXCEPTION WHEN OTHERS THEN UPDATE x SET a = a + 1 WHERE a > 15; SELECT sum(a) INTO n FROM x; RAISE NOTICE '% %', SQLERRM, n;
+END;
+/
+-- parallel workers see it
+SET debug_parallel_query = regress;
+DECLARE n int; m int;
+BEGIN
+  INSERT INTO x VALUES (-1); DELETE FROM x WHERE a = 5; SELECT count(*), min(a) INTO n, m FROM x; RAISE NOTICE '% %', n, m;
+  INSERT INTO x SELECT 1 / (a - 6) FROM x ORDER BY a;
+EXCEPTION WHEN OTHERS THEN SELECT count(*), min(a) INTO n, m FROM x; RAISE NOTICE '% %', n, m; ROLLBACK;
+END;
+/
+RESET debug_parallel_query;
+--
+-- Autonomous transactions
+--
+CREATE EXTENSION dblink SCHEMA strb;
+TRUNCATE t; INSERT INTO t VALUES (1);
+CREATE PROCEDURE p_auto(x int) IS PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN INSERT INTO strb.t VALUES (x); INSERT INTO strb.t VALUES (1); EXCEPTION WHEN dup_val_on_index THEN IF x = 3 THEN RAISE; END IF; INSERT INTO strb.t VALUES (x + 100); END;
+/
+BEGIN INSERT INTO tt VALUES (1); strb.p_auto(2); strb.p_auto(3); EXCEPTION WHEN OTHERS THEN show('autonomous'); END;
+/
+SELECT * FROM tt;
+--
+-- plisql.statement_rollback
+--
+TRUNCATE t; INSERT INTO t VALUES (1);
+CREATE PROCEDURE o_on(x int) IS
+#statement_rollback on
+BEGIN INSERT INTO t VALUES (x); INSERT INTO t VALUES (1); EXCEPTION WHEN OTHERS THEN show('on'); END;
+/
+CREATE PROCEDURE o_off(x int) IS
+#statement_rollback off
+BEGIN INSERT INTO t VALUES (x); INSERT INTO t VALUES (1); EXCEPTION WHEN OTHERS THEN show('off'); END;
+/
+CREATE PROCEDURE o_none(x int) IS BEGIN INSERT INTO t VALUES (x); INSERT INTO t VALUES (1); EXCEPTION WHEN OTHERS THEN show('none'); END;
+/
+CREATE PROCEDURE o_set(x int) IS BEGIN INSERT INTO t VALUES (x); INSERT INTO t VALUES (1); EXCEPTION WHEN OTHERS THEN show('SET ' || current_setting('plisql.statement_rollback')); o_none(x + 1); END;
+/
+ALTER PROCEDURE o_set(int) SET plisql.statement_rollback = off;
+CREATE PACKAGE o_pk IS PROCEDURE p(x int); END;
+/
+CREATE PACKAGE BODY o_pk IS
+#statement_rollback off
+PROCEDURE p(x int) IS PROCEDURE q IS BEGIN INSERT INTO t VALUES (x); INSERT INTO t VALUES (1); EXCEPTION WHEN OTHERS THEN show('package off'); END; BEGIN q; END;
+END;
+/
+CREATE PROCEDURE o_bad IS
+#statement_rollback maybe
+BEGIN NULL; END;
+/
+BEGIN o_on(2); o_off(3); o_none(4); o_set(5); o_pk.p(7); END;
+/
+SET plisql.statement_rollback = off;
+TRUNCATE t; INSERT INTO t VALUES (1);
+BEGIN o_on(2); o_off(3); o_none(4); o_set(5); o_pk.p(7); END;
+/
+-- no COMMIT in such a block, whatever the routine that wants it says
+CREATE PROCEDURE c_on IS
+#statement_rollback on
+BEGIN COMMIT; EXCEPTION WHEN OTHERS THEN show('c_on ' || SQLERRM); END;
+/
+BEGIN c_on; RAISE NOTICE 'committed'; END;
+/
+BEGIN c_on; COMMIT; EXCEPTION WHEN OTHERS THEN show('off ' || SQLERRM); END;
+/
+-- blocks of both kinds in each other
+BEGIN INSERT INTO t VALUES (10); o_on(11); RAISE no_data_found; EXCEPTION WHEN OTHERS THEN show('outer off'); END;
+/
+DO $$
+#statement_rollback on
+DECLARE PROCEDURE p IS BEGIN o_off(21); INSERT INTO t VALUES (22); INSERT INTO t VALUES (1); END;
+BEGIN INSERT INTO t VALUES (20); p; EXCEPTION WHEN OTHERS THEN show('outer on'); END $$;
+-- settings, cursors, locks and LOBs are undone, too
+SET work_mem = '1MB';
+UPDATE lt SET c = 'x';
+DECLARE v CLOB; m text; c SYS_REFCURSOR;
+BEGIN
+  BEGIN
+    EXECUTE IMMEDIATE 'SET work_mem = ''2MB'''; LOCK TABLE tt IN SHARE MODE; OPEN c FOR SELECT 1 FROM dual;
+    SELECT c INTO v FROM lt FOR UPDATE; DBMS_LOB.WRITEAPPEND(v, 1, '1'); RAISE no_data_found;
+  EXCEPTION WHEN OTHERS THEN SELECT modes INTO m FROM locks; RAISE NOTICE '% % %', current_setting('work_mem'), m, v; END;
+  FETCH c INTO m;
+EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', regexp_replace(SQLERRM, '[0-9]+', 'N');
+END;
+/
+SELECT c FROM lt;
+RESET work_mem;
+RESET plisql.statement_rollback;
+-- only superusers can set it, unless they grant it
+SET ROLE regress_strb;
+SET plisql.statement_rollback = off;
+RESET ROLE;
+GRANT SET ON PARAMETER plisql.statement_rollback TO regress_strb;
+SET ROLE regress_strb;
+SET plisql.statement_rollback = off;
+RESET plisql.statement_rollback;
+RESET ROLE;
+REVOKE SET ON PARAMETER plisql.statement_rollback FROM regress_strb;
+-- PL/pgSQL is as before
+CREATE PROCEDURE pg_p() LANGUAGE plpgsql AS $$ BEGIN INSERT INTO t VALUES (30); INSERT INTO t VALUES (1); EXCEPTION WHEN unique_violation THEN CALL show('plpgsql'); COMMIT; END $$;
+/
+CREATE PROCEDURE pg_q() LANGUAGE plpgsql AS $$ BEGIN COMMIT; EXCEPTION WHEN OTHERS THEN CALL show(SQLERRM); END $$;
+/
+CALL pg_p();
+CALL pg_q();
+-- but it can commit if PL/iSQL calls it
+CREATE PROCEDURE pg_s(x int) LANGUAGE plpgsql AS $$ BEGIN INSERT INTO t VALUES (x); COMMIT; INSERT INTO t VALUES (x + 1); INSERT INTO t VALUES (1); END $$;
+/
+BEGIN INSERT INTO t VALUES (40); pg_s(41); EXCEPTION WHEN OTHERS THEN show('PL/pgSQL commits'); END;
+/
+-- a PL/iSQL procedure can't commit in a block of PL/pgSQL
+CREATE PROCEDURE pg_r() LANGUAGE plpgsql AS $$ BEGIN CALL p_com(); EXCEPTION WHEN OTHERS THEN CALL show(SQLERRM); END $$;
+/
+CALL pg_r();
+DROP SCHEMA strb CASCADE;
+DROP ROLE regress_strb;

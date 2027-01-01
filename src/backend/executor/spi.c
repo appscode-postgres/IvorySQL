@@ -229,11 +229,63 @@ SPI_start_transaction(void)
 {
 }
 
+const SPIRenewSubXacts *SPI_renew_subxacts = NULL;
+
+/*
+ * Are we in subtransactions that don't forbid COMMIT and ROLLBACK, because the
+ * PL that made them can end them before, and begin them again after it?
+ */
+static bool
+subxacts_can_be_renewed(void)
+{
+	return IsSubTransaction() && SPI_renew_subxacts != NULL &&
+		SPI_renew_subxacts->allowed();
+}
+
+/*
+ * Subtransactions were replaced by new ones, outermost first.  What belonged to
+ * one that was inside of them, and is over, goes to the innermost around it.
+ */
+static SubTransactionId
+renewed_subid(SubTransactionId subid, int n, const SubTransactionId *oldids,
+			  const SubTransactionId *newids)
+{
+	if (subid == InvalidSubTransactionId)
+		return subid;
+	for (int i = n - 1; i >= 0; i--)
+	{
+		if (subid >= oldids[i])
+			return newids[i];
+	}
+	return TopSubTransactionId;
+}
+
+void
+SPI_renew_subids(int n, const SubTransactionId *oldids,
+				 const SubTransactionId *newids)
+{
+	for (int i = 0; i <= _SPI_connected; i++)
+	{
+		_SPI_connection *connection = &_SPI_stack[i];
+		slist_iter	iter;
+
+		connection->connectSubid = renewed_subid(connection->connectSubid, n, oldids, newids);
+		connection->execSubid = renewed_subid(connection->execSubid, n, oldids, newids);
+		slist_foreach(iter, &connection->tuptables)
+		{
+			SPITupleTable *tuptable = slist_container(SPITupleTable, next, iter.cur);
+
+			tuptable->subid = renewed_subid(tuptable->subid, n, oldids, newids);
+		}
+	}
+}
+
 static void
 _SPI_commit(bool chain)
 {
 	MemoryContext oldcontext = CurrentMemoryContext;
 	SavedTransactionCharacteristics savetc;
+	bool		renew;
 
 	/*
 	 * Complain if we are in a context that doesn't permit transaction
@@ -255,8 +307,12 @@ _SPI_commit(bool chain)
 	 * this restriction would have to be refined or the check possibly be
 	 * moved out of SPI into the PLs.  Note however that the code below relies
 	 * on not being within a subtransaction.
+	 *
+	 * PL/iSQL is such a PL: its subtransactions are there to undo the statement
+	 * that fails, and not the block.  See SPI_renew_subxacts.
 	 */
-	if (IsSubTransaction())
+	renew = subxacts_can_be_renewed();
+	if (IsSubTransaction() && !renew)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_TRANSACTION_TERMINATION),
 				 errmsg("cannot commit while a subtransaction is active")));
@@ -269,6 +325,10 @@ _SPI_commit(bool chain)
 	{
 		/* Protect current SPI stack entry against deletion */
 		_SPI_current->internal_xact = true;
+
+		/* If this fails, we are still in some of the subtransactions */
+		if (renew)
+			SPI_renew_subxacts->end();
 
 		/*
 		 * Hold any pinned portals that any PLs might be using.  We have to do
@@ -287,6 +347,8 @@ _SPI_commit(bool chain)
 		StartTransactionCommand();
 		if (chain)
 			RestoreTransactionCharacteristics(&savetc);
+		if (renew)
+			SPI_renew_subxacts->begin();
 
 		MemoryContextSwitchTo(oldcontext);
 
@@ -305,12 +367,17 @@ _SPI_commit(bool chain)
 		 * Abort the failed transaction.  If this fails too, we'll just
 		 * propagate the error out ... there's not that much we can do.
 		 */
-		AbortCurrentTransaction();
+		if (renew)
+			AbortOutOfAnyTransaction();
+		else
+			AbortCurrentTransaction();
 
 		/* ... and start a new one */
 		StartTransactionCommand();
 		if (chain)
 			RestoreTransactionCharacteristics(&savetc);
+		if (renew)
+			SPI_renew_subxacts->begin();
 
 		MemoryContextSwitchTo(oldcontext);
 
@@ -339,6 +406,7 @@ _SPI_rollback(bool chain)
 {
 	MemoryContext oldcontext = CurrentMemoryContext;
 	SavedTransactionCharacteristics savetc;
+	bool		renew;
 
 	/* see comments in _SPI_commit() */
 	if (_SPI_current->atomic)
@@ -347,7 +415,8 @@ _SPI_rollback(bool chain)
 				 errmsg("invalid transaction termination")));
 
 	/* see comments in _SPI_commit() */
-	if (IsSubTransaction())
+	renew = subxacts_can_be_renewed();
+	if (IsSubTransaction() && !renew)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_TRANSACTION_TERMINATION),
 				 errmsg("cannot roll back while a subtransaction is active")));
@@ -360,6 +429,10 @@ _SPI_rollback(bool chain)
 	{
 		/* Protect current SPI stack entry against deletion */
 		_SPI_current->internal_xact = true;
+
+		/* If this fails, we are still in some of the subtransactions */
+		if (renew)
+			SPI_renew_subxacts->end();
 
 		/*
 		 * Hold any pinned portals that any PLs might be using.  We have to do
@@ -379,6 +452,8 @@ _SPI_rollback(bool chain)
 		StartTransactionCommand();
 		if (chain)
 			RestoreTransactionCharacteristics(&savetc);
+		if (renew)
+			SPI_renew_subxacts->begin();
 
 		MemoryContextSwitchTo(oldcontext);
 
@@ -398,12 +473,17 @@ _SPI_rollback(bool chain)
 		 * we'll just propagate the error out ... there's not that much we can
 		 * do.
 		 */
-		AbortCurrentTransaction();
+		if (renew)
+			AbortOutOfAnyTransaction();
+		else
+			AbortCurrentTransaction();
 
 		/* ... and start a new one */
 		StartTransactionCommand();
 		if (chain)
 			RestoreTransactionCharacteristics(&savetc);
+		if (renew)
+			SPI_renew_subxacts->begin();
 
 		MemoryContextSwitchTo(oldcontext);
 
@@ -591,7 +671,7 @@ SPI_inside_nonatomic_context(void)
 	/* these tests must match _SPI_commit's opinion of what's atomic: */
 	if (_SPI_current->atomic)
 		return false;			/* it's atomic (ie function not procedure) */
-	if (IsSubTransaction())
+	if (IsSubTransaction() && !subxacts_can_be_renewed())
 		return false;			/* if within subtransaction, it's atomic */
 	return true;
 }
@@ -2473,7 +2553,8 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 	 * _SPI_commit() would allow a commit; see there for more commentary.
 	 */
 	allow_nonatomic = options->allow_nonatomic &&
-		!_SPI_current->atomic && !IsSubTransaction();
+		!_SPI_current->atomic &&
+		(!IsSubTransaction() || subxacts_can_be_renewed());
 
 	/*
 	 * Setup error traceback support for ereport()

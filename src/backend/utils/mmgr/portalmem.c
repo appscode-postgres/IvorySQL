@@ -1018,6 +1018,43 @@ AtSubCommit_Portals(SubTransactionId mySubid,
 }
 
 /*
+ * The same when a subtransaction only hands over its work and goes on, see
+ * KeepSubTransactionWork().
+ *
+ * Cursors that have been opened go to the parent, and so stay open if the
+ * subtransaction fails later.  But portals that are in use stay with it: the
+ * CALL that is running, and the ones of loops, which the PLs pin.
+ */
+void
+AtSubKeep_Portals(SubTransactionId mySubid,
+				  SubTransactionId parentSubid,
+				  int parentLevel,
+				  ResourceOwner parentXactOwner)
+{
+	HASH_SEQ_STATUS status;
+	PortalHashEnt *hentry;
+
+	hash_seq_init(&status, PortalHashTable);
+
+	while ((hentry = (PortalHashEnt *) hash_seq_search(&status)) != NULL)
+	{
+		Portal		portal = hentry->portal;
+
+		if (portal->portalPinned || portal->status == PORTAL_ACTIVE)
+			continue;
+		if (portal->createSubid == mySubid)
+		{
+			portal->createSubid = parentSubid;
+			portal->createLevel = parentLevel;
+			if (portal->resowner)
+				ResourceOwnerNewParent(portal->resowner, parentXactOwner);
+		}
+		if (portal->activeSubid == mySubid)
+			portal->activeSubid = parentSubid;
+	}
+}
+
+/*
  * Subtransaction abort handling for portals.
  *
  * Deactivate portals created or used during the failed subtransaction.

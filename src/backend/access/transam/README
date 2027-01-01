@@ -221,6 +221,61 @@ InvalidSubTransactionId.)  Note that subtransactions do not have their
 own VXIDs; they use the parent top transaction's VXID.
 
 
+Handing Over the Work of a Subtransaction
+-----------------------------------------
+
+PL/iSQL runs a block with exception handlers in a subtransaction.  As in
+Oracle, an error must undo only the statement that failed, and not what the
+block has done before.  So when a statement is done, KeepSubTransactionWork()
+makes its work a part of the transaction around the block, as if the
+subtransaction had been committed.  But the subtransaction goes on with its
+SubTransactionId and its resources, since the callers of the code in it may use
+them.  PL/pgSQL and savepoints of SQL don't use this.
+
+If blocks are nested, the work goes at once to the transaction around the
+outermost of them ("base" below).  SetSubTransactionWorkLevel() tells which one
+that is before the subtransaction gets an XID.  The levels that are skipped
+need no XID, so a statement uses one XID, however deep the blocks are nested.
+
+Consider XID x, which a subtransaction S got for a statement, and then handed
+over to the base B.
+
+* pg_subtrans has the XID of B as the parent of x from the moment that x is
+assigned, and B has an XID by then.  This never has to change: x is either
+aborted with S, if the statement fails, or belongs to B from then on.  B can be
+such a subtransaction itself, and hand over its own XID together with x to
+another one.  The parent of x is still the old XID of B, which is now a
+committed child of the other one, as x is.
+
+* If B aborts, x is in its list of children, and is marked as aborted in
+pg_xact and removed from PGPROC together with it.  If S aborts after it has
+handed over x, then it aborts only the XID it has got since.  This is the same
+code as for a subtransaction that was committed, and so is everything that
+looks at x:  TransactionIdIsInProgress, TransactionIdDidCommit, tuple
+visibility, and multixacts, which see x as a part of B.  For our own backend,
+TransactionIdIsCurrentTransactionId finds x among the children of B.
+
+* The lock on x is released when it is handed over.  Who waits for x, because
+it changed a row, then finds that x is in progress, and waits for the topmost
+transaction, as after the commit of any subtransaction.
+
+* XIDs are handed over in the order they were assigned, so the lists of
+children stay sorted.  A level that is skipped can have got an XID before, for
+the arguments of the procedure that is being called for example.  Its XID and
+children are handed over as well, before those of the levels inside it.
+
+* Combo command IDs are kept for the whole transaction, and the command counter
+does not go back.  Snapshots that were taken before don't change either.
+
+* Each XID needs its own WAL record with the top-level XID for logical decoding
+(topXidLogged), so this starts again for the next XID.  Standbys get the XIDs
+in xl_xact_assignment records, and don't know about nesting.
+
+Each statement with a change needs its own XID in such a block.  If there are
+more than PGPROC_MAX_CACHED_SUBXIDS in a transaction, then other backends have
+to look into pg_subtrans, as with many savepoints.
+
+
 Interlocking Transaction Begin, Transaction End, and Snapshots
 --------------------------------------------------------------
 
