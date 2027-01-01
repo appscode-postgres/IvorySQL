@@ -48,6 +48,7 @@ OBJS = \
 	pl_funcs.o \
 	pl_gram.o \
 	pl_handler.o \
+	pl_lob.o \
 	pl_inline_trigger.o \
 	pl_scanner.o \
 	pl_subproc_function.o \

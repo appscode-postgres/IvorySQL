@@ -235,7 +235,7 @@ typedef struct PLiSQL_coll_key
  * Deliberately one array of entries rather than three parallel arrays, so
  * that the memmove() done by an insertion or a middle DELETE moves index,
  * value and null flag atomically and the three can never drift out of
- * alignment.  The cost is padding (24 bytes per entry on 64-bit against 13
+ * alignment.  The cost is padding (32 bytes per entry on 64-bit against 21
  * packed) and a wider stride for the binary searches below; that is accepted
  * knowingly, because at the collection sizes nested tables actually reach
  * the search advantage of a compact index vector is theoretical while the
@@ -245,9 +245,8 @@ typedef struct PLiSQL_collection_entry
 {
 	int32		index;
 	bool		isnull;
-	bool		lob_locator;	/* is or has a CLOB or BLOB of a table, see
-								 * "LOBs of a table" in pl_exec.c */
 	text	   *string;			/* string subscript, else NULL */
+	struct PLiSQL_lobs *lobs;	/* LOBs of tables in value, see pl_lob.c */
 	Datum		value;
 }			PLiSQL_collection_entry;
 
@@ -340,8 +339,8 @@ typedef struct PLiSQL_expanded_collection
 	 */
 	int32		ec_maxindex;
 
-	/* Can lob_locator be set in any entry, or in those of nested collections? */
-	bool		lob_locators;
+	/* Can "lobs" be set in any entry, or in those of nested collections? */
+	bool		has_lobs;
 
 	MemoryContext ec_context;	/* all of the above lives here */
 
@@ -403,8 +402,9 @@ typedef struct PLiSQL_coll_flat_header
  */
 extern const ExpandedObjectMethods plisql_collection_methods;
 
-/* lob_locator of the element that an expression read last */
-extern bool plisql_element_lob_locator;
+/* "lobs" of the element that an expression read last */
+extern const struct PLiSQL_lobs *plisql_element_lobs;
+extern void plisql_note_element_lobs(Node *node);
 
 extern PLiSQL_collection_entry *plisql_collection_find_entry(PLiSQL_expanded_collection *coll,
 															 const PLiSQL_coll_key *key);
@@ -667,6 +667,9 @@ extern void plisql_collection_set_entry(PLiSQL_expanded_collection *coll,
 										int pos, Datum value);
 
 /* Add an element after the last one */
+extern void plisql_collection_set_lobs(PLiSQL_expanded_collection *coll,
+									   PLiSQL_collection_entry *entry,
+									   const struct PLiSQL_lobs *lobs);
 extern void plisql_collection_append(PLiSQL_expanded_collection *coll,
 									 Datum value, bool isnull);
 

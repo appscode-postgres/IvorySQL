@@ -1532,6 +1532,23 @@
   boot_val => '"localhost"',
 },
 
+{ name => 'ivorysql.lob_references', type => 'bool', context => 'PGC_USERSET', group => 'CLIENT_CONN_STATEMENT',
+  short_desc => 'Adds references to the LOBs in results of queries, for clients that write to them.',
+  flags => 'GUC_NOT_IN_SAMPLE | GUC_DISALLOW_IN_FILE | GUC_DISALLOW_IN_DB_ROLE_SETTING',
+  variable => 'ora_lob_references',
+  boot_val => 'false',
+},
+
+{ name => 'ivorysql.lob_write_buffers', type => 'int', context => 'PGC_USERSET', group => 'RESOURCES_MEM',
+  short_desc => 'Sets the memory for LOBs that a session has changed but not yet stored.',
+  long_desc => 'The LOB that is being written can need more.',
+  flags => 'GUC_UNIT_KB | GUC_NOT_IN_SAMPLE',
+  variable => 'ora_lob_write_buffers',
+  boot_val => '65536',
+  min => '64',
+  max => 'MAX_KILOBYTES',
+},
+
 { name => 'ivorysql.out_parameter_column_position', type => 'bool', context => 'PGC_USERSET', group => 'DEVELOPER_OPTIONS',
   short_desc => 'plisql function construct out parameter column by its position.',
   flags => 'GUC_NO_SHOW_ALL | GUC_NOT_IN_SAMPLE',

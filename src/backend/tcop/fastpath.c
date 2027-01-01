@@ -31,6 +31,7 @@
 #include "tcop/tcopprot.h"
 #include "utils/acl.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_lob.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 
@@ -215,6 +216,7 @@ HandleFunctionRequest(StringInfo msgBuf)
 	 * Now that we know we are in a valid transaction, set snapshot in case
 	 * needed by function itself or one of the datatype I/O routines.
 	 */
+	OraLobFlush();
 	PushActiveSnapshot(GetTransactionSnapshot());
 
 	/*

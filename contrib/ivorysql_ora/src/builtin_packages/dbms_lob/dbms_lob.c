@@ -37,6 +37,7 @@
 #include "utils/memutils.h"
 #include "utils/numeric.h"
 #include "utils/ora_errnum.h"
+#include "utils/ora_lob.h"
 #include "varatt.h"
 
 PG_FUNCTION_INFO_V1(ora_empty_lob);
@@ -206,6 +207,14 @@ need_size_arg(FunctionCallInfo fcinfo, int n, int64 min, int argno)
 	return result;
 }
 
+/* May the function change the LOB that is its first argument? */
+static bool
+has_buffer(FunctionCallInfo fcinfo)
+{
+	return ora_lob_buffer != NULL &&
+		DatumGetPointer(PG_GETARG_DATUM(0)) == (Pointer) ora_lob_buffer->value;
+}
+
 static Lob
 need_lob_arg(FunctionCallInfo fcinfo, int n, bool clob)
 {
@@ -214,19 +223,86 @@ need_lob_arg(FunctionCallInfo fcinfo, int n, bool clob)
 	return make_lob(PG_GETARG_VARLENA_PP(n), clob);
 }
 
+/*
+ * Make the result of a function that changes the LOB in its first argument:
+ * "old_len" bytes after "start" are replaced by "pad" blanks or zeros and the
+ * data.
+ *
+ * If PL/iSQL says that the LOB may be changed in place, then the result is the
+ * LOB itself.
+ */
 static varlena *
-new_lob(int64 len)
+change_lob(FunctionCallInfo fcinfo, Lob lob, int64 start, int64 old_len,
+		   int64 pad, Lob data)
 {
+	int64		len;
+	int			fill = is_clob(fcinfo) ? ' ' : 0;
 	varlena    *result;
+	char	   *p;
 
+	pad = Min(pad, LOB_MAX_SIZE);	/* no overflow */
+	len = lob.len - old_len + pad + data.len;
 	if (len > LOB_MAX_SIZE)
 		ereport(ERROR,
 				(ora_errcode((ORAERR_ACCESS_ERROR)),
 				 errmsg("operation would exceed maximum size allowed for a LOB"),
 				 errdetail("The maximum is %" PRId64 " bytes.", LOB_MAX_SIZE)));
+
+	if (has_buffer(fcinfo))
+	{
+		/* it can be a part of the same LOB, which is going to move */
+		if (data.data >= lob.data && data.data <= lob.data + lob.len)
+			data.data = pnstrdup(data.data, data.len);
+		p = OraLobBufferReplace(ora_lob_buffer, start, old_len, pad + data.len);
+		memset(p, fill, pad);
+		memcpy(p + pad, data.data, data.len);
+		return ora_lob_buffer->value;
+	}
+
 	result = (varlena *) palloc(len + VARHDRSZ);
 	SET_VARSIZE(result, len + VARHDRSZ);
+	p = VARDATA(result);
+	memcpy(p, lob.data, start);
+	p += start;
+	memset(p, fill, pad);
+	p += pad;
+	memcpy(p, data.data, data.len);
+	p += data.len;
+	memcpy(p, lob.data + start + old_len, lob.len - start - old_len);
 	return result;
+}
+
+/*
+ * Find the byte where the part starts that is after "skip" characters or bytes.
+ * *pad is set to how many are missing if the LOB is shorter.
+ */
+static int64
+lob_seek(FunctionCallInfo fcinfo, Lob lob, int64 skip, int64 *pad)
+{
+	int64		chars = 0;
+	int64		start = 0;
+	Lob			rest = lob;
+
+	*pad = 0;
+	if (!lob.mb)
+	{
+		start = Min(skip, lob.len);
+		*pad = skip - start;
+		return start;
+	}
+
+	if (has_buffer(fcinfo) && ora_lob_buffer->known_chars <= skip)
+	{
+		chars = ora_lob_buffer->known_chars;
+		start = ora_lob_buffer->known_bytes;
+	}
+	rest.data += start;
+	rest.len -= start;
+	rest = lob_part(rest, 0, skip - chars);
+	start += rest.len;
+	if (start == lob.len)
+		*pad = skip - chars - lob_length(rest);
+	return start;
 }
 
 /*
@@ -235,36 +311,25 @@ new_lob(int64 len)
  * end of the LOB and the data if the LOB is too short.
  */
 static varlena *
-lob_replace(Lob lob, bool clob, int64 skip, Lob data, int64 amount)
+lob_replace(FunctionCallInfo fcinfo, Lob lob, int64 skip, Lob data, int64 amount)
 {
-	Lob			before = lob_part(lob, 0, skip);
-	Lob			old;
-	int64		pad = 0;
-	char	   *tail;
-	int			tail_len;
+	int64		pad;
+	int64		start = lob_seek(fcinfo, lob, skip, &pad);
+	Lob			old = lob;
 	varlena    *result;
-	char	   *p;
 
-	if (before.len == lob.len)
-		pad = skip - lob_length(lob);
-	old = lob;
-	old.data += before.len;
-	old.len -= before.len;
+	old.data += start;
+	old.len -= start;
 	old = lob_part(old, 0, amount);
-	tail = old.data + old.len;
-	tail_len = lob.data + lob.len - tail;
 
-	if (pad > LOB_MAX_SIZE)
-		pad = LOB_MAX_SIZE;		/* fails below */
-	result = new_lob(pad + before.len + data.len + tail_len);
-	p = VARDATA(result);
-	memcpy(p, before.data, before.len);
-	p += before.len;
-	memset(p, clob ? ' ' : 0, pad);
-	p += pad;
-	memcpy(p, data.data, data.len);
-	p += data.len;
-	memcpy(p, tail, tail_len);
+	result = change_lob(fcinfo, lob, start, old.len, pad, data);
+
+	/* the next write is often behind this one */
+	if (has_buffer(fcinfo))
+	{
+		ora_lob_buffer->known_chars = skip + amount;
+		ora_lob_buffer->known_bytes = start + pad + data.len;
+	}
 	return result;
 }
 
@@ -272,7 +337,7 @@ lob_replace(Lob lob, bool clob, int64 skip, Lob data, int64 amount)
 Datum
 ora_empty_lob(PG_FUNCTION_ARGS)
 {
-	PG_RETURN_POINTER(new_lob(0));
+	PG_RETURN_POINTER(cstring_to_text_with_len("", 0));
 }
 
 /* (lob, amount, offset) */
@@ -404,17 +469,13 @@ ora_lob_write(PG_FUNCTION_ARGS)
 	int64		offset = need_size_arg(fcinfo, 2, 1, 3);
 	Lob			buffer = get_buffer(fcinfo, 3, clob, amount);
 
-	PG_RETURN_POINTER(lob_replace(lob, clob, offset - 1, buffer, amount));
+	PG_RETURN_POINTER(lob_replace(fcinfo, lob, offset - 1, buffer, amount));
 }
 
 static varlena *
-lob_concat(Lob a, Lob b)
+lob_concat(FunctionCallInfo fcinfo, Lob a, Lob b)
 {
-	varlena    *result = new_lob((int64) a.len + b.len);
-
-	memcpy(VARDATA(result), a.data, a.len);
-	memcpy(VARDATA(result) + a.len, b.data, b.len);
-	return result;
+	return change_lob(fcinfo, a, a.len, 0, 0, b);
 }
 
 /* (lob, amount, buffer) */
@@ -425,14 +486,14 @@ ora_lob_writeappend(PG_FUNCTION_ARGS)
 	Lob			lob = need_lob_arg(fcinfo, 0, clob);
 	int64		amount = need_size_arg(fcinfo, 1, 1, 2);
 
-	PG_RETURN_POINTER(lob_concat(lob, get_buffer(fcinfo, 2, clob, amount)));
+	PG_RETURN_POINTER(lob_concat(fcinfo, lob, get_buffer(fcinfo, 2, clob, amount)));
 }
 
 /* (dest_lob, src_lob) */
 Datum
 ora_lob_append(PG_FUNCTION_ARGS)
 {
-	PG_RETURN_POINTER(lob_concat(need_lob_arg(fcinfo, 0, false),
+	PG_RETURN_POINTER(lob_concat(fcinfo, need_lob_arg(fcinfo, 0, false),
 								 need_lob_arg(fcinfo, 1, false)));
 }
 
@@ -452,7 +513,7 @@ ora_lob_copy(PG_FUNCTION_ARGS)
 		ereport(ERROR,
 				(ora_errcode((ORAERR_SOURCE_OFFSET)),
 				 errmsg("source offset is beyond the end of the source LOB")));
-	PG_RETURN_POINTER(lob_replace(dest, clob, dest_offset - 1, src,
+	PG_RETURN_POINTER(lob_replace(fcinfo, dest, dest_offset - 1, src,
 								  lob_length(src)));
 }
 
@@ -462,14 +523,16 @@ ora_lob_trim(PG_FUNCTION_ARGS)
 {
 	Lob			lob = need_lob_arg(fcinfo, 0, is_clob(fcinfo));
 	int64		newlen = need_size_arg(fcinfo, 1, 0, 2);
+	int64		pad;
+	int64		start = lob_seek(fcinfo, lob, newlen, &pad);
+	Lob			nothing = {.data = "", .len = 0};
 
 	/* an empty LOB stays as it is, without an error */
-	if (lob.len > 0 && newlen > lob_length(lob))
+	if (lob.len > 0 && pad > 0)
 		ereport(ERROR,
 				(ora_errcode((ORAERR_TRIM_LENGTH)),
 				 errmsg("specified trim length is greater than current LOB value's length")));
-	lob = lob_part(lob, 0, newlen);
-	PG_RETURN_POINTER(cstring_to_text_with_len(lob.data, lob.len));
+	PG_RETURN_POINTER(change_lob(fcinfo, lob, start, lob.len - start, 0, nothing));
 }
 
 /* What ERASE with the arguments (lob, amount, offset) erases */
@@ -498,7 +561,7 @@ ora_lob_erase(PG_FUNCTION_ARGS)
 	filler.data = palloc(amount);
 	filler.len = amount;
 	memset(filler.data, clob ? ' ' : 0, amount);
-	PG_RETURN_POINTER(lob_replace(lob, clob, offset - 1, filler, amount));
+	PG_RETURN_POINTER(lob_replace(fcinfo, lob, offset - 1, filler, amount));
 }
 
 /* (lob, amount, offset): how much does ERASE erase? */
@@ -522,7 +585,7 @@ ora_lob_put(PG_FUNCTION_ARGS)
 
 	if (data.len == 0)
 		PG_RETURN_DATUM(PG_GETARG_DATUM(0));
-	PG_RETURN_POINTER(lob_replace(lob, clob, offset - 1, data, lob_length(data)));
+	PG_RETURN_POINTER(lob_replace(fcinfo, lob, offset - 1, data, lob_length(data)));
 }
 
 /* ----------------

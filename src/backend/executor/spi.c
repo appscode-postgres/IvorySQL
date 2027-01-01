@@ -31,6 +31,7 @@
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_lob.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
@@ -656,6 +657,7 @@ SPI_execute_extended(const char *src,
 	plan.magic = _SPI_PLAN_MAGIC;
 	plan.parse_mode = RAW_PARSE_DEFAULT;
 	plan.cursor_options = CURSOR_OPT_PARALLEL_OK;
+	plan.lob_references = options->lob_references;
 	if (options->params)
 	{
 		plan.parserSetup = options->params->parserSetup;
@@ -923,6 +925,7 @@ SPI_prepare_extended(const char *src,
 	memset(&plan, 0, sizeof(_SPI_plan));
 	plan.magic = _SPI_PLAN_MAGIC;
 	plan.parse_mode = options->parseMode;
+	plan.lob_references = options->lob_references;
 	plan.cursor_options = options->cursorOptions;
 	plan.nargs = 0;
 	plan.argtypes = NULL;
@@ -1592,6 +1595,7 @@ SPI_cursor_parse_open(const char *name,
 	plan.magic = _SPI_PLAN_MAGIC;
 	plan.parse_mode = RAW_PARSE_DEFAULT;
 	plan.cursor_options = options->cursorOptions;
+	plan.lob_references = options->lob_references;
 	if (options->params)
 	{
 		plan.parserSetup = options->params->parserSetup;
@@ -1815,6 +1819,8 @@ SPI_cursor_open_internal(const char *name, SPIPlanPtr plan,
 	 * Start portal execution.
 	 */
 	PortalStart(portal, paramLI, 0, snapshot);
+	if (plan->lob_references != ORA_LOB_REFERENCES_NONE && portal->tupDesc != NULL)
+		portal->lobRefs = OraLobCountReferences(portal->tupDesc);
 
 	Assert(portal->strategy != PORTAL_MULTI_QUERY);
 
@@ -2296,6 +2302,8 @@ _SPI_prepare_plan(const char *src, SPIPlanPtr plan)
 		List	   *stmt_list;
 		CachedPlanSource *plansource;
 
+		parsetree->lob_references = plan->lob_references;
+
 		/*
 		 * Create the CachedPlanSource before we do parse analysis, since it
 		 * needs to see the unmodified raw parse tree.
@@ -2402,6 +2410,8 @@ _SPI_prepare_oneshot_plan(const char *src, SPIPlanPtr plan)
 	{
 		RawStmt    *parsetree = lfirst_node(RawStmt, list_item);
 		CachedPlanSource *plansource;
+
+		parsetree->lob_references = plan->lob_references;
 
 		plansource = CreateOneShotCachedPlan(parsetree,
 											 src,
@@ -2623,6 +2633,10 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 							  plan_owner, _SPI_current->queryEnv);
 
 		stmt_list = cplan->stmt_list;
+
+		/* Changes of LOBs have to be in the table before we take a snapshot */
+		foreach_node(PlannedStmt, pstmt, stmt_list)
+			OraLobFlushForStmt(pstmt);
 
 		/*
 		 * If we weren't given a specific snapshot to use, and the statement
@@ -3217,6 +3231,7 @@ _SPI_make_plan_non_temp(SPIPlanPtr plan)
 	newplan->magic = _SPI_PLAN_MAGIC;
 	newplan->plancxt = plancxt;
 	newplan->parse_mode = plan->parse_mode;
+	newplan->lob_references = plan->lob_references;
 	newplan->cursor_options = plan->cursor_options;
 	newplan->nargs = plan->nargs;
 	if (plan->nargs > 0)
@@ -3282,6 +3297,7 @@ _SPI_save_plan(SPIPlanPtr plan)
 	newplan->magic = _SPI_PLAN_MAGIC;
 	newplan->plancxt = plancxt;
 	newplan->parse_mode = plan->parse_mode;
+	newplan->lob_references = plan->lob_references;
 	newplan->cursor_options = plan->cursor_options;
 	newplan->nargs = plan->nargs;
 	if (plan->nargs > 0)

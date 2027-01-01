@@ -62,6 +62,7 @@
 #include "utils/lsyscache.h"
 #include "utils/ora_compatible.h"
 #include "utils/ora_errnum.h"
+#include "utils/ora_lob.h"
 #include "utils/rangetypes.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
@@ -292,6 +293,22 @@ transformTopLevelStmt(ParseState *pstate, RawStmt *parseTree)
 
 	/* We're at top level, so allow SELECT INTO */
 	result = transformOptionalSelectInto(pstate, parseTree->stmt);
+
+	if (parseTree->lob_references == ORA_LOB_REFERENCES_CLIENT)
+	{
+		if (IsA(parseTree->stmt, FetchStmt))
+			((FetchStmt *) parseTree->stmt)->lob_references = true;
+		else if (result->commandType == CMD_UTILITY &&
+				 IsA(result->utilityStmt, DeclareCursorStmt))
+		{
+			DeclareCursorStmt *cursor = (DeclareCursorStmt *) result->utilityStmt;
+
+			OraLobAddReferences(castNode(Query, cursor->query), parseTree->lob_references);
+			cursor->lob_references = true;
+		}
+	}
+	if (parseTree->lob_references != ORA_LOB_REFERENCES_NONE)
+		OraLobAddReferences(result, parseTree->lob_references);
 
 	result->stmt_location = parseTree->stmt_location;
 	result->stmt_len = parseTree->stmt_len;

@@ -166,6 +166,9 @@ typedef struct PortalData
 	TupleDesc	tupDesc;		/* descriptor for result tuples */
 	/* and these are the format codes to use for the columns: */
 	int16	   *formats;		/* a format code for each column */
+	int			lobRefs;		/* the last columns are references to LOBs for
+								 * PL/iSQL, which nobody else may see ... */
+	bool		showLobRefs;	/* ... unless it has asked for them */
 
 	/*
 	 * Outermost ActiveSnapshot for execution of the portal's queries.  For
@@ -225,6 +228,7 @@ typedef struct PortalData
 
 /* Prototypes for functions in utils/mmgr/portalmem.c */
 extern void EnablePortalManager(void);
+extern TupleDesc PortalVisibleTupleDesc(Portal portal);
 extern bool PreCommit_Portals(bool isPrepare);
 extern void AtAbort_Portals(void);
 extern void AtCleanup_Portals(void);

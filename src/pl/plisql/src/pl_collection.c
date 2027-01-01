@@ -403,6 +403,8 @@ coll_get(FunctionCallInfo fcinfo, const PLiSQL_coll_key *key)
 	result = plisql_collection_get_key(coll, key, &isnull);
 	if (isnull)
 		PG_RETURN_NULL();
+	if (plisql_element_lobs != NULL)
+		plisql_note_element_lobs(fcinfo->flinfo->fn_expr);
 
 	/* can only happen for a field of a record that has no declared type */
 	if (coll->meta.elemtypoid != get_fn_expr_rettype(fcinfo->flinfo))

@@ -53,8 +53,9 @@
 #include "utils/ora_errnum.h"
 
 #include "pl_collection.h"
+#include "plisql.h"
 
-bool		plisql_element_lob_locator = false;
+const PLiSQL_lobs *plisql_element_lobs = NULL;
 
 static Size plisql_collection_get_flat_size(ExpandedObjectHeader *eohptr);
 static void plisql_collection_flatten_into(ExpandedObjectHeader *eohptr,
@@ -402,7 +403,7 @@ static void
 coll_store_value(PLiSQL_expanded_collection *coll, int pos,
 				 Datum value, bool isnull)
 {
-	coll->entries[pos].lob_locator = false;
+	coll->entries[pos].lobs = NULL;
 	if (isnull && coll_has_assoc_elements(coll))
 	{
 		coll->entries[pos].value = coll_empty_element(coll);
@@ -445,6 +446,21 @@ coll_free_value(PLiSQL_expanded_collection *coll, PLiSQL_collection_entry *entry
 	pfree(DatumGetPointer(entry->value));
 }
 
+/* Say what is known about the LOBs in the value of an entry */
+void
+plisql_collection_set_lobs(PLiSQL_expanded_collection *coll,
+						   PLiSQL_collection_entry *entry,
+						   const PLiSQL_lobs *lobs)
+{
+	PLiSQL_lobs *old = entry->lobs;
+
+	entry->lobs = plisql_copy_lobs(coll->ec_context, lobs);
+	if (old != NULL)
+		pfree(old);
+	if (lobs != NULL)
+		coll->has_lobs = true;
+}
+
 /*
  * Free everything that the entries from "start" up to but not including "end"
  * own, and close the gap.
@@ -455,6 +471,7 @@ coll_remove_entries(PLiSQL_expanded_collection *coll, int start, int end)
 	for (int i = start; i < end; i++)
 	{
 		coll_free_value(coll, &coll->entries[i]);
+		plisql_collection_set_lobs(coll, &coll->entries[i], NULL);
 		if (coll->entries[i].string != NULL)
 			pfree(coll->entries[i].string);
 	}
@@ -1069,6 +1086,7 @@ plisql_collection_new(const PLiSQL_coll_meta *meta, MemoryContext parentcontext)
 	coll->ec_context = objcxt;
 	coll->fvalue = NULL;
 	coll->fflat = NULL;
+	coll->has_lobs = false;
 
 	return coll;
 }
@@ -1176,10 +1194,10 @@ coll_copy(PLiSQL_expanded_collection *src, MemoryContext parentcontext)
 		coll->entries[i].index = src->entries[i].index;
 		coll->entries[i].string = coll_copy_string(coll, src->entries[i].string);
 		coll_store_value(coll, i, src->entries[i].value, src->entries[i].isnull);
-		coll->entries[i].lob_locator = src->entries[i].lob_locator;
+		plisql_collection_set_lobs(coll, &coll->entries[i], src->entries[i].lobs);
 	}
 	coll->nentries = src->nentries;
-	coll->lob_locators = src->lob_locators;
+	coll->has_lobs = src->has_lobs;
 
 	return coll;
 }
@@ -1392,7 +1410,7 @@ plisql_collection_get_key(PLiSQL_expanded_collection *coll,
 						idx)));
 	}
 
-	plisql_element_lob_locator = coll->entries[pos].lob_locator;
+	plisql_element_lobs = coll->entries[pos].lobs;
 	*isnull = coll->entries[pos].isnull;
 	return coll->entries[pos].value;
 }
@@ -1528,9 +1546,13 @@ plisql_collection_set_key(PLiSQL_expanded_collection *coll,
 	}
 
 	if (found)
+	{
 		coll_free_value(coll, &coll->entries[pos]);
+		plisql_collection_set_lobs(coll, &coll->entries[pos], NULL);
+	}
+	else
+		coll->entries[pos].lobs = NULL;
 
-	coll->entries[pos].lob_locator = false;
 	if (isnull)
 	{
 		coll->entries[pos].value = (Datum) 0;
@@ -1546,7 +1568,8 @@ plisql_collection_set_key(PLiSQL_expanded_collection *coll,
 }
 
 /*
- * Replace the value of the entry at the given position.
+ * Replace the value of the entry at the given position, by one that has the
+ * same LOBs.
  */
 void
 plisql_collection_set_entry(PLiSQL_expanded_collection *coll, int pos,
@@ -1558,7 +1581,6 @@ plisql_collection_set_entry(PLiSQL_expanded_collection *coll, int pos,
 	coll_free_value(coll, &coll->entries[pos]);
 	coll->entries[pos].value = value;
 	coll->entries[pos].isnull = false;
-	coll->entries[pos].lob_locator = false;
 	coll_invalidate_flat(coll);
 }
 
@@ -1594,7 +1616,12 @@ plisql_collection_truncate(PLiSQL_expanded_collection *coll, int nkeep)
 		return;
 
 	while (coll->nentries > nkeep)
-		coll_free_value(coll, &coll->entries[--coll->nentries]);
+	{
+		PLiSQL_collection_entry *entry = &coll->entries[--coll->nentries];
+
+		coll_free_value(coll, entry);
+		plisql_collection_set_lobs(coll, entry, NULL);
+	}
 	coll->ec_maxindex = nkeep;
 	coll_invalidate_flat(coll);
 }
@@ -1715,7 +1742,7 @@ plisql_collection_delete_all(PLiSQL_expanded_collection *coll)
 	 * again rather than NO_DATA_FOUND.
 	 */
 	coll->ec_maxindex = 0;
-	coll->lob_locators = false;
+	coll->has_lobs = false;
 
 	coll_invalidate_flat(coll);
 }
@@ -1918,12 +1945,18 @@ plisql_collection_extend_copy(PLiSQL_expanded_collection *coll, int32 n,
 	Datum		value;
 	bool		isnull;
 	int			first;
+	const PLiSQL_lobs *lobs;
 
 	value = plisql_collection_get(coll, idx, &isnull);
+	lobs = plisql_element_lobs;
 	first = coll->nentries;
 	plisql_collection_extend(coll, n);
 	for (int i = first; i < coll->nentries; i++)
+	{
 		coll_store_value(coll, i, value, isnull);
+		if (lobs != NULL)
+			plisql_collection_set_lobs(coll, &coll->entries[i], lobs);
+	}
 }
 
 void

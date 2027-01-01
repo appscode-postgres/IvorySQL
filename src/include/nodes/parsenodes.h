@@ -2334,7 +2334,13 @@ typedef struct RawStmt
 	Node	   *stmt;			/* raw parse tree */
 	ParseLoc	stmt_location;	/* start location, or -1 if unknown */
 	ParseLoc	stmt_len;		/* length in bytes; 0 means "rest of string" */
+	int			lob_references; /* add references to the LOBs in the result? */
 } RawStmt;
+
+/* Values of RawStmt.lob_references */
+#define ORA_LOB_REFERENCES_NONE		0
+#define ORA_LOB_REFERENCES_CLIENT	1	/* signed ones */
+#define ORA_LOB_REFERENCES_PLISQL	2
 
 /*****************************************************************************
  *		Optimizable Statements
@@ -3787,6 +3793,8 @@ typedef struct DeclareCursorStmt
 	char	   *portalname;		/* name of the portal (cursor) */
 	int			options;		/* bitmask of options (see above) */
 	Node	   *query;			/* the query (see comments above) */
+	/* the query has references to LOBs, see RawStmt */
+	bool		lob_references pg_node_attr(query_jumble_ignore);
 } DeclareCursorStmt;
 
 /* ----------------------
@@ -3842,6 +3850,8 @@ typedef struct FetchStmt
 	char	   *portalname;
 	/* true if MOVE */
 	bool		ismove;
+	/* show references to LOBs, see RawStmt */
+	bool		lob_references pg_node_attr(query_jumble_ignore);
 
 	/*
 	 * Set when a direction_keyword (e.g., FETCH FORWARD) is used, to

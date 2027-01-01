@@ -110,6 +110,7 @@ extern void FreePackageCache(PackageCacheKey *key);
 extern PackageCacheItem *PackageCacheDelete(PackageCacheKey *key);
 extern void PackageCacheInsert(PackageCacheKey *key, PackageCacheItem *item);
 extern PGDLLIMPORT MemoryContext PackageCacheContext;
+extern List *PackageCacheListItems(void);
 
 extern void ResetPackageCaches(void);
 extern bool ResetPackageContext(Oid pkg_oid);

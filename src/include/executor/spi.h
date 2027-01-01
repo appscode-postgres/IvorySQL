@@ -40,6 +40,7 @@ typedef struct SPIPrepareOptions
 	void	   *parserSetupArg;
 	RawParseMode parseMode;
 	int			cursorOptions;
+	int			lob_references; /* as in RawStmt */
 } SPIPrepareOptions;
 
 /* Optional arguments for SPI_execute[_plan]_extended */
@@ -52,6 +53,7 @@ typedef struct SPIExecuteOptions
 	uint64		tcount;
 	DestReceiver *dest;
 	ResourceOwner owner;
+	int			lob_references; /* as in RawStmt, if src is given */
 } SPIExecuteOptions;
 
 /* Optional arguments for SPI_cursor_parse_open */
@@ -60,6 +62,7 @@ typedef struct SPIParseOpenOptions
 	ParamListInfo params;
 	int			cursorOptions;
 	bool		read_only;
+	int			lob_references; /* as in RawStmt */
 } SPIParseOpenOptions;
 
 /* Plans are opaque structs for standard users of SPI */

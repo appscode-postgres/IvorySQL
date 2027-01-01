@@ -285,7 +285,7 @@ ResetPackageContext(Oid pkg_oid)
  * Returns a palloc'd List of PackageCacheItem pointers, or NIL
  * if cache is not initialized.
  */
-static List *
+List *
 PackageCacheListItems(void)
 {
 	HASH_SEQ_STATUS status;

@@ -334,7 +334,7 @@ END;
 INFO:  "x a??ä" dest_offset 7 src_offset 6 warning 1
 INFO:  "x a??äa" dest_offset 8 src_offset 2 warning 0
 INFO:  "x a??äaa??" dest_offset 11 src_offset 6 warning 1
--- In Oracle, these change the LOB in the table.  Here it is an error.
+-- These change the LOB in the table, see also dbms_lob_table.
 CREATE PROCEDURE lob_append(l IN OUT NOCOPY clob, s varchar2) IS
 BEGIN DBMS_LOB.WRITEAPPEND(l, length(s), s); END;
 /
@@ -350,10 +350,6 @@ BEGIN
   DBMS_LOB.WRITEAPPEND(v, 4, 'text');
 END;
 /
-ERROR:  DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-DETAIL:  The variable got its value from a table with FOR UPDATE or RETURNING.  It is a copy, and the change would not reach the table.
-HINT:  Build the value in a temporary LOB, and store it with INSERT or UPDATE.
-CONTEXT:  PL/iSQL function inline_code_block line 4 at CALL
 DECLARE v clob;
 BEGIN
   SELECT c INTO v FROM lob_test WHERE id = 1 FOR UPDATE;
@@ -361,30 +357,18 @@ BEGIN
   DBMS_LOB.WRITE(v, 4, 1, 'text');
 END;
 /
-ERROR:  DBMS_LOB.WRITE cannot change a LOB in a table
-DETAIL:  The variable got its value from a table with FOR UPDATE or RETURNING.  It is a copy, and the change would not reach the table.
-HINT:  Build the value in a temporary LOB, and store it with INSERT or UPDATE.
-CONTEXT:  PL/iSQL function inline_code_block line 5 at CALL
 DECLARE v blob;
 BEGIN
   UPDATE lob_test SET b = EMPTY_BLOB() WHERE id = 1 RETURNING b INTO v;
   DBMS_LOB.APPEND(v, hextoraw('aa'));
 END;
 /
-ERROR:  DBMS_LOB.APPEND cannot change a LOB in a table
-DETAIL:  The variable got its value from a table with FOR UPDATE or RETURNING.  It is a copy, and the change would not reach the table.
-HINT:  Build the value in a temporary LOB, and store it with INSERT or UPDATE.
-CONTEXT:  PL/iSQL function inline_code_block line 4 at CALL
 DECLARE r lob_test%ROWTYPE;
 BEGIN
   SELECT * INTO r FROM lob_test WHERE id = 1 FOR UPDATE;
   DBMS_LOB.TRIM(r.c, 1);
 END;
 /
-ERROR:  DBMS_LOB.TRIM cannot change a LOB in a table
-DETAIL:  The variable got its value from a table with FOR UPDATE or RETURNING.  It is a copy, and the change would not reach the table.
-HINT:  Build the value in a temporary LOB, and store it with INSERT or UPDATE.
-CONTEXT:  PL/iSQL function inline_code_block line 4 at CALL
 DECLARE
   CURSOR cur IS SELECT id, c FROM lob_test WHERE id = 1 FOR UPDATE;
   i number;
@@ -396,10 +380,6 @@ BEGIN
   DBMS_LOB.COPY(v, 'abc', 3);
 END;
 /
-ERROR:  DBMS_LOB.COPY cannot change a LOB in a table
-DETAIL:  The variable got its value from a table with FOR UPDATE or RETURNING.  It is a copy, and the change would not reach the table.
-HINT:  Build the value in a temporary LOB, and store it with INSERT or UPDATE.
-CONTEXT:  PL/iSQL function inline_code_block line 9 at CALL
 DECLARE v clob;
 BEGIN
   FOR r IN (SELECT id, c FROM lob_test WHERE id = 1 FOR UPDATE) LOOP
@@ -408,67 +388,51 @@ BEGIN
   END LOOP;
 END;
 /
-ERROR:  DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-DETAIL:  The variable got its value from a table with FOR UPDATE or RETURNING.  It is a copy, and the change would not reach the table.
-HINT:  Build the value in a temporary LOB, and store it with INSERT or UPDATE.
-CONTEXT:  PL/iSQL function inline_code_block line 5 at CALL
 DECLARE v clob;
 BEGIN
   EXECUTE IMMEDIATE 'SELECT c FROM lob_test WHERE id = 1 FOR UPDATE' INTO v;
   DBMS_LOB.WRITEAPPEND(v, 1, 'x');
 END;
 /
-ERROR:  DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-DETAIL:  The variable got its value from a table with FOR UPDATE or RETURNING.  It is a copy, and the change would not reach the table.
-HINT:  Build the value in a temporary LOB, and store it with INSERT or UPDATE.
-CONTEXT:  PL/iSQL function inline_code_block line 4 at CALL
 DECLARE v clob;
 BEGIN
   SELECT c INTO v FROM lob_test WHERE id = 1 FOR UPDATE;
   lob_append(v, 'x');
 END;
 /
-ERROR:  DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-DETAIL:  The variable got its value from a table with FOR UPDATE or RETURNING.  It is a copy, and the change would not reach the table.
-HINT:  Build the value in a temporary LOB, and store it with INSERT or UPDATE.
-CONTEXT:  PL/iSQL function lob_append(clob,varchar2) line 1 at CALL
-SQL statement "CALL lob_append(v, 'x')"
-PL/iSQL function inline_code_block line 4 at CALL
 DECLARE v clob;
 BEGIN
   lob_get(1, v);
   DBMS_LOB.WRITEAPPEND(v, 1, 'x');
 END;
 /
-ERROR:  DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-DETAIL:  The variable got its value from a table with FOR UPDATE or RETURNING.  It is a copy, and the change would not reach the table.
-HINT:  Build the value in a temporary LOB, and store it with INSERT or UPDATE.
-CONTEXT:  PL/iSQL function inline_code_block line 4 at CALL
 DECLARE v clob;
 BEGIN
   v := lob_find(1);
   DBMS_LOB.WRITEAPPEND(v, 1, 'x');
 END;
 /
-ERROR:  DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-DETAIL:  The variable got its value from a table with FOR UPDATE or RETURNING.  It is a copy, and the change would not reach the table.
-HINT:  Build the value in a temporary LOB, and store it with INSERT or UPDATE.
-CONTEXT:  PL/iSQL function inline_code_block line 4 at CALL
--- These don't: no FOR UPDATE, a new value, another LOB, only reading.
+SELECT id, c, b FROM lob_test ORDER BY id;
+ id |    c     |  b   
+----+----------+------
+ 1  | abcxxxxx | \xaa
+ 2  |          | 
+ 10 | text     | 
+(3 rows)
+
+-- These don't: a new value, another LOB, only reading.
 DECLARE
   v clob;
   w clob;
   n integer := 5;
   s varchar2(10);
 BEGIN
-  SELECT c INTO v FROM lob_test WHERE id = 1;
-  DBMS_LOB.WRITEAPPEND(v, 1, 'x');
   SELECT c INTO v FROM lob_test WHERE id = 1 FOR UPDATE;
   DBMS_LOB.READ(v, n, 1, s);
   DBMS_LOB.CREATETEMPORARY(w, TRUE);
   DBMS_LOB.COPY(w, v, DBMS_LOB.LOBMAXSIZE);
   lob_append(w, '?');
-  v := v || '';
+  v := v || '+';
   lob_append(v, '!');
   UPDATE lob_test SET c = v WHERE id = 1;
   INSERT INTO lob_test (id, c) VALUES (11, w) RETURNING c || '+' INTO v;
@@ -476,14 +440,15 @@ BEGIN
   RAISE INFO '% %', s, v;
 END;
 /
-INFO:  Hello Hello, wörld! Hello!?++
+INFO:  abcxx abcxxxxx?++
 SELECT id, c FROM lob_test ORDER BY id;
- id |           c           
-----+-----------------------
- 1  | Hello, wörld! Hello!!
+ id |     c      
+----+------------
+ 1  | abcxxxxx+!
  2  | 
- 11 | Hello, wörld! Hello!?
-(3 rows)
+ 10 | text
+ 11 | abcxxxxx?
+(4 rows)
 
 DROP PROCEDURE lob_append;
 DROP PROCEDURE lob_get;
@@ -625,46 +590,48 @@ BEGIN
     END LOOP;
     DBMS_LOB.WRITEAPPEND(k(1).c, 1, '+');
   END CASE;
-  RAISE INFO 'not detected: %', what;
 END;
 /
+DECLARE
+  s varchar2(100);
 BEGIN
   FOR i IN 1 .. 18 LOOP
+    SAVEPOINT sp;
     BEGIN
       lob_elem_test(i);
+      SELECT LISTAGG(c, ' ') WITHIN GROUP (ORDER BY c) INTO s FROM lob_elem;
+      RAISE INFO '%: %', i, s;
     EXCEPTION WHEN OTHERS THEN
       RAISE INFO '%: %', i, SQLERRM;
     END;
+    ROLLBACK TO sp;
   END LOOP;
 END;
 /
 INFO:  row1 b+
-INFO:  1: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  2: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  3: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  4: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  5: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  6: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  7: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  8: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  9: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  10: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  11: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  12: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  13: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  14: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  15: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  16: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  17: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
-INFO:  18: DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
--- a new value is no LOB of the table any more, and without FOR UPDATE there is none
+INFO:  1: row1+ row2 row3
+INFO:  2: + row1 row2 row3
+INFO:  3: cannot write to a LOB that was not selected from a table directly
+INFO:  4: row1 row2+ row3
+INFO:  5: row1 row2+ row3
+INFO:  6: row1 row2+ row3
+INFO:  7: row1 row2+ row3
+INFO:  8: row1+ row2 row3
+INFO:  9: row1 row2+ row3
+INFO:  10: row1+ row2 row3
+INFO:  11: row1+ row2 row3
+INFO:  12: row1+ row2 row3
+INFO:  13: row1+ row2 row3
+INFO:  14: row1+ row2 row3
+INFO:  15: cannot write to a LOB that was not selected from a table directly
+INFO:  16: row1+ row2 row3
+INFO:  17: cannot write to a LOB that was not selected from a table directly
+INFO:  18: row1 row2+ row3
+-- a new value is no LOB of the table any more
 DECLARE
   a lob_types.clobs;
   k lob_types.recs;
 BEGIN
-  SELECT c BULK COLLECT INTO a FROM lob_elem ORDER BY id;
-  DBMS_LOB.WRITEAPPEND(a(1), 1, '+');
-  RAISE INFO '% %', a(1), a(2);
   SELECT c BULK COLLECT INTO a FROM lob_elem WHERE id < 3 FOR UPDATE;
   SELECT id, c BULK COLLECT INTO k FROM lob_elem WHERE id < 3 FOR UPDATE;
   a(1) := 'new';
@@ -683,7 +650,6 @@ BEGIN
   RAISE INFO '%', a(1);
 END;
 /
-INFO:  row1+ row2
 INFO:  new+ * new+- new+
 INFO:  x+
 SELECT id, c FROM lob_elem ORDER BY id;

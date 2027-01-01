@@ -85,6 +85,7 @@
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_lob.h"
 #include "utils/ora_raw.h"
 #include "utils/ps_status.h"
 #include "utils/snapmgr.h"
@@ -1028,6 +1029,20 @@ pg_plan_queries(List *querytrees, const char *query_string, int cursorOptions,
 
 
 /*
+ * Note in the statements of a client whether it wants references to LOBs.  It
+ * is done here, because a prepared statement must not change its result when
+ * it's planned again, and other statements must not have them.
+ */
+static void
+request_lob_references(List *parsetree_list)
+{
+	if (!ora_lob_references || compatible_db != ORA_PARSER)
+		return;
+	foreach_node(RawStmt, parsetree, parsetree_list)
+		parsetree->lob_references = ORA_LOB_REFERENCES_CLIENT;
+}
+
+/*
  * exec_simple_query
  *
  * Execute a "simple Query" protocol message.
@@ -1090,6 +1105,7 @@ exec_simple_query(const char *query_string)
 	 * we are in aborted transaction state!)
 	 */
 	parsetree_list = pg_parse_query(query_string);
+	request_lob_references(parsetree_list);
 
 	/* Log immediately if dictated by log_statement */
 	if (check_log_statement(parsetree_list))
@@ -1567,6 +1583,7 @@ exec_parse_message(const char *query_string,	/* string to execute */
 	{
 		parsetree_list = pg_parse_query(query_string);
 	}
+	request_lob_references(parsetree_list);
 
 	/*
 	 * We only allow a single user statement in a prepared statement. This is
@@ -2975,7 +2992,7 @@ exec_describe_portal_message(const char *portal_name)
 
 	if (portal->tupDesc)
 		SendRowDescriptionMessage(&row_description_buf,
-								  portal->tupDesc,
+								  PortalVisibleTupleDesc(portal),
 								  FetchPortalTargetList(portal),
 								  portal->formats);
 	else
