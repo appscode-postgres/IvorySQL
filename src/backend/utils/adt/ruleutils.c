@@ -11030,7 +11030,7 @@ get_rule_expr(Node *node, deparse_context *context,
 				if (xexpr->name)
 				{
 					appendStringInfo(buf, "NAME %s",
-									 quote_identifier(map_xml_name_to_sql_identifier(xexpr->name)));
+									 quote_identifier(ora_xml_name_case(map_xml_name_to_sql_identifier(xexpr->name))));
 					needcomma = true;
 				}
 				if (xexpr->named_args)
@@ -11051,7 +11051,7 @@ get_rule_expr(Node *node, deparse_context *context,
 							appendStringInfoString(buf, ", ");
 						get_rule_expr(e, context, true);
 						appendStringInfo(buf, " AS %s",
-										 quote_identifier(map_xml_name_to_sql_identifier(argname)));
+										 quote_identifier(ora_xml_name_case(map_xml_name_to_sql_identifier(argname))));
 						needcomma = true;
 					}
 					if (xexpr->op != IS_XMLFOREST)

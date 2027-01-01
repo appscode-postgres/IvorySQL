@@ -330,9 +330,9 @@ SELECT XMLSERIALIZE(CONTENT XMLTYPE('<a>x</a>')) AS a, XMLSERIALIZE(CONTENT XMLT
  b      | blob         |           |          |         | extended | 
  c      | varchar2(20) |           |          |         | extended | 
 View definition:
- SELECT XMLSERIALIZE(CONTENT '<a>x</a>'::xmltype::text::xml AS clob NO INDENT)::clob AS a,
-    convert_to(XMLSERIALIZE(CONTENT '<a>x</a>'::xmltype::text::xml AS text NO INDENT), 'UTF8'::name)::blob AS b,
-    XMLSERIALIZE(DOCUMENT '<a>x</a>'::xmltype::text::xml AS varchar2(20) NO INDENT)::varchar2(20) AS c;
+ SELECT XMLSERIALIZE(CONTENT xmltype_createxml('<a>x</a>'::text)::text::xml AS clob NO INDENT)::clob AS a,
+    convert_to(XMLSERIALIZE(CONTENT xmltype_createxml('<a>x</a>'::text)::text::xml AS text NO INDENT), 'UTF8'::name)::blob AS b,
+    XMLSERIALIZE(DOCUMENT xmltype_createxml('<a>x</a>'::text)::text::xml AS varchar2(20) NO INDENT)::varchar2(20) AS c;
 
 SELECT * FROM lob_types_xml;
     a     |         b          |    c     

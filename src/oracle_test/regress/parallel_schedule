@@ -381,6 +381,9 @@ test: ora_definitions
 # invalid views are compiled when they are used
 test: ora_view_use
 
+# methods of the value of an expression
+test: ora_method_calls
+
 # binds without types, and to statements made with PREPARE
 test: ora_bind_modes
 

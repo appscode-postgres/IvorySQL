@@ -1368,6 +1368,88 @@ ALTER TABLE docs ADD tsv tsvector
   </sect3>
  </sect2>
 
+ <sect2 id="ivorysql-ora-methods">
+  <title>Methods and <type>XMLTYPE</type></title>
+
+  <para>
+   With the syntax of <productname>Oracle</productname>, a method can be called
+   for a column or variable, and also for the value of a function, of an
+   expression in parentheses or of another method:
+<programlisting>
+SELECT XMLTYPE('&lt;a>&lt;b>7&lt;/b>&lt;/a>').extract('/a/b/text()').getNumberVal() FROM dual;
+SELECT RTRIM(XMLAGG(XMLELEMENT("e", ename || ',') ORDER BY ename)
+             .extract('//text()').getClobVal(), ',') FROM emp;
+SELECT point(1, 2).add(5).total() FROM dual;
+</programlisting>
+   In SQL, the parentheses after the name of the method are necessary, as in
+   <productname>Oracle</productname>.  The column of a table can be written with
+   or without an alias of the table.
+  </para>
+
+  <para>
+   <type>XMLTYPE</type> has these methods:
+   <literal>createXML</literal> (<literal>XMLTYPE.createXML(...)</literal>),
+   <literal>existsNode</literal>, <literal>extract</literal>,
+   <literal>getBlobVal</literal>, <literal>getClobVal</literal>,
+   <literal>getNumberVal</literal>, <literal>getRootElement</literal>,
+   <literal>getStringVal</literal> and <literal>isFragment</literal>.  All
+   others, such as <literal>transform</literal>, <literal>toObject</literal>
+   and those for XML schemas, raise an error.  What
+   <function>XMLELEMENT</function>, <function>XMLAGG</function> and similar
+   functions return has the same methods, and can be stored in a column of type
+   <type>XMLTYPE</type>.
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     <literal>XMLTYPE(...)</literal> and <literal>createXML</literal> accept a
+     string, a <type>CLOB</type>, or a <type>BLOB</type> with the number of its
+     character set.  Anything but a well-formed document is
+     <literal>ORA-31011</literal>.  A schema isn't accepted.  A conversion, as in
+     <literal>CAST('...' AS XMLTYPE)</literal> or when a string is stored in a
+     column, doesn't check the document.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>extract</literal> and <function>EXTRACT(xml, path)</function>
+     return <literal>NULL</literal> if there is no such node.  The result can be
+     a fragment with several elements, which these functions accept, too.  A text
+     node remains XML: <literal>&amp;amp;</literal> stays as it is.
+     <function>EXTRACTVALUE</function> returns the text that it stands for.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     A method of a <literal>NULL</literal> value returns
+     <literal>NULL</literal>, except <literal>existsNode</literal>, which returns
+     0.  In PL/SQL, <productname>Oracle</productname> raises
+     <literal>ORA-30625</literal> then.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>getStringVal</literal> also returns strings of more than 4000
+     bytes, which are an error in <productname>Oracle</productname>.
+     <literal>getNumberVal</literal> expects a decimal point, whatever
+     <varname>nls_numeric_characters</varname> says.
+    </para>
+   </listitem>
+  </itemizedlist>
+
+  <para>
+   The names of XML elements and attributes have the same case as in
+   <productname>Oracle</productname> if
+   <varname>ivorysql.identifier_case_switch</varname> is
+   <literal>interchange</literal>, which is the default:
+   <literal>XMLELEMENT("name", ...)</literal> makes
+   <literal>&lt;name></literal>, and <literal>XMLELEMENT(name, ...)</literal>
+   makes <literal>&lt;NAME></literal>.  With the other settings, a name without
+   quotes is in lower case.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-assert">
   <title><literal>DBMS_ASSERT</literal></title>
 
@@ -1672,8 +1754,8 @@ VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
    elements, and beside another node in an element.  All of the new document is
    inserted, with its comments, but without its
    <literal>DOCTYPE</literal>.  <function>UPDATEXML</function> replaces an
-   element by a document, and sets the value of an attribute or a text.  With a
-   null value, an element loses its attributes and its content.
+   element by a document or a text, and sets the value of an attribute or a
+   text.  With a null value, an element loses its attributes and its content.
   </para>
  </sect2>
 
