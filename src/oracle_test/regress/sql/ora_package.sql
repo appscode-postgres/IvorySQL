@@ -6433,3 +6433,18 @@ BEGIN RAISE INFO '%', status_b.twice; END;
 /
 DROP PACKAGE status_b;
 DROP PACKAGE status_a;
+
+-- default arguments of a package function are counted once
+DECLARE
+  params varchar2(4000);
+BEGIN
+  FOR i IN 1 .. 60 LOOP
+    params := params || CASE WHEN i > 1 THEN ', ' END || 'p' || i || ' int DEFAULT ' || i;
+  END LOOP;
+  EXECUTE IMMEDIATE 'CREATE PACKAGE many_defaults IS FUNCTION f(' || params || ') RETURN int; END;';
+  EXECUTE IMMEDIATE 'CREATE PACKAGE BODY many_defaults IS FUNCTION f(' || params ||
+    ') RETURN int IS BEGIN RETURN p1 + p60; END; END;';
+END;
+/
+SELECT many_defaults.f AS a, many_defaults.f(5) AS b, many_defaults.f(p60 => 1) AS c FROM dual;
+DROP PACKAGE many_defaults;
