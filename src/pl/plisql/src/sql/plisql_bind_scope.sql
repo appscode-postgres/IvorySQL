@@ -233,7 +233,7 @@ BEGIN
     END;' USING 1, 2;
 END;
 /
-CREATE FUNCTION bs_set(a int, b int) RETURN SETOF int IS
+CREATE FUNCTION bs_set(a int, b int) RETURN SETOF number IS
 BEGIN
   RETURN QUERY EXECUTE 'SELECT :x - :y FROM dual' USING bs_pk.f(a), b;
 END;

@@ -5,6 +5,7 @@
 /tmp_check/
 /results/
 /log/
+/integer_types.diff.new
 
 # Note: regression.* are only left behind on a failure; that's why they're not ignored
 #/regression.diffs

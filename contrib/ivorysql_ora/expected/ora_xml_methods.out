@@ -175,7 +175,7 @@ LINE 1: SELECT XMLTYPE('<a/>').getClobVal(1) FROM dual;
                ^
 DETAIL:  No function of that name accepts the given number of arguments.
 SELECT (1 + 1).getClobVal() FROM dual;
-ERROR:  method "getclobval" does not exist for type integer
+ERROR:  method "getclobval" does not exist for type number
 LINE 1: SELECT (1 + 1).getClobVal() FROM dual;
                 ^
 SELECT UPPER('a').foo('b') FROM dual;

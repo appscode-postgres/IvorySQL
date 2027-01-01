@@ -893,7 +893,37 @@ make_op(ParseState *pstate, List *opname, Node *ltree, Node *rtree,
 		if (compatible_db == ORA_PARSER && OraIsComparison(opname) &&
 			!OidIsValid(OpernameGetOprid(opname, ltypeId, rtypeId)))
 			OraCheckOperandTypes(pstate, opname, ltypeId, rtypeId, location);
-		tup = oper(pstate, opname, ltypeId, rtypeId, false, location);
+
+		/*
+		 * PostgreSQL's operators such as jsonb -> integer also accept what is
+		 * an integer there, but a NUMBER with Oracle's arithmetic.
+		 */
+		if (compatible_db == ORA_PARSER &&
+			(OidIsValid(OraIntegerArithmeticType(ltree)) ||
+			 OidIsValid(OraIntegerArithmeticType(rtree))))
+		{
+			tup = oper(pstate, opname, ltypeId, rtypeId, true, location);
+			if (tup == NULL)
+			{
+				Node	  **operands[] = {&ltree, &rtree};
+
+				for (int i = 0; i < 2; i++)
+				{
+					Oid			type = OraIntegerArithmeticType(*operands[i]);
+
+					if (OidIsValid(type))
+						*operands[i] = coerce_type(pstate, *operands[i],
+												   NUMBEROID, type, -1,
+												   COERCION_ASSIGNMENT,
+												   COERCE_EXPLICIT_CAST, -1);
+				}
+				ltypeId = exprType(ltree);
+				rtypeId = exprType(rtree);
+				tup = oper(pstate, opname, ltypeId, rtypeId, false, location);
+			}
+		}
+		else
+			tup = oper(pstate, opname, ltypeId, rtypeId, false, location);
 	}
 
 	opform = (Form_pg_operator) GETSTRUCT(tup);

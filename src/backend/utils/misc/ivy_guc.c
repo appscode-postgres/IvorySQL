@@ -49,6 +49,7 @@ bool		default_with_rowids = true;
 bool		create_rowid_index = true;
 
 int			expression_names = EXPRESSION_NAMES_ORACLE;
+int			integer_types = INTEGER_TYPES_ORACLE;
 bool		exact_view_definitions = false;
 int			rowid_seq_cache = 20;
 
@@ -89,6 +90,12 @@ static const struct config_enum_entry case_conversion_mode[] = {
 static const struct config_enum_entry expression_names_options[] = {
 	{"oracle", EXPRESSION_NAMES_ORACLE, false},
 	{"postgres", EXPRESSION_NAMES_POSTGRES, false},
+	{NULL, 0, false}
+};
+
+static const struct config_enum_entry integer_types_options[] = {
+	{"oracle", INTEGER_TYPES_ORACLE, false},
+	{"postgres", INTEGER_TYPES_POSTGRES, false},
 	{NULL, 0, false}
 };
 

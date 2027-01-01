@@ -332,7 +332,7 @@ UPDATE g1 SET a = 1;
 ERROR:  the columns of view "g1" have changed
 HINT:  Create the view or other object that uses it again.
 SET ivorysql.compatible_mode = oracle;
-CREATE OR REPLACE VIEW g2 AS SELECT a, length(b) AS c FROM g1;
+CREATE OR REPLACE VIEW g2 AS SELECT a, length(b) + 0 AS c FROM g1;
 SELECT * FROM g2;
  a | c 
 ---+---

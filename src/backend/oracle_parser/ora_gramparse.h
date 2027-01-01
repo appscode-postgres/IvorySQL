@@ -97,6 +97,7 @@ typedef struct ora_base_yy_extra_type
 	 */
 	List	   *parsetree;		/* final parse result is delivered here */
 	bool		pg_number_names;	/* RAW_PARSE_PG_NUMBER_NAMES given? */
+	bool		ora_arithmetic;	/* integers in arithmetic become NUMBERs? */
 
 	/* the last NUMBER that had another name, and PostgreSQL's type for it */
 	TypeName   *number_type;

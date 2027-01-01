@@ -1547,6 +1547,9 @@ transformAExprOp(ParseState *pstate, A_Expr *a)
 			rexpr = relabelOracleLikeChar(rexpr);
 		}
 
+		if (a->ora_number)
+			OraIntegersToNumbers(pstate, &lexpr, &rexpr);
+
 		/* make_op coerces the operands, so look at this now */
 		if (compatible_db == ORA_PARSER && lexpr && list_length(a->name) == 1 &&
 			strcmp(strVal(linitial(a->name)), "||") == 0)
@@ -1746,6 +1749,7 @@ transformAExprIn(ParseState *pstate, A_Expr *a)
 	if (list_length(rnonvars) > 1)
 	{
 		List	   *allexprs;
+		Oid			ltype = getBaseType(exprType(lexpr));
 		Oid			scalar_type;
 		Oid			array_type;
 
@@ -1767,6 +1771,20 @@ transformAExprIn(ParseState *pstate, A_Expr *a)
 		if (OidIsValid(scalar_type) &&
 			!verify_common_type(scalar_type, allexprs))
 			scalar_type = InvalidOid;
+
+		/*
+		 * In "bigint_column IN (a + 1, a + 2)" with Oracle's arithmetic, each
+		 * comparison of its own can use an index, but an array of numbers can't.
+		 */
+		if (compatible_db == ORA_PARSER && scalar_type == NUMBEROID &&
+			ltype == INT8OID)
+		{
+			foreach_ptr(Node, rexpr, rnonvars)
+			{
+				if (OidIsValid(OraIntegerArithmeticType(rexpr)))
+					scalar_type = InvalidOid;
+			}
+		}
 
 		/*
 		 * Do we have an array type to use?  Aside from the case where there
@@ -2359,6 +2377,18 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 		if (oracle_like_escape)
 			arg = relabelOracleLikeChar(arg);
 		targs = lappend(targs, arg);
+	}
+
+	/* -2147483648 has no absolute value that is an integer */
+	if (fn->ora_number && list_length(targs) == 1 &&
+		list_length(fn->funcname) == 1 &&
+		strcmp(strVal(linitial(fn->funcname)), "abs") == 0)
+	{
+		Node	   *none = NULL;
+		Node	   *arg = linitial(targs);
+
+		OraIntegersToNumbers(pstate, &none, &arg);
+		linitial(targs) = arg;
 	}
 
 	if (compatible_db == ORA_PARSER &&

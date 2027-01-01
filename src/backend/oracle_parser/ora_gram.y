@@ -258,7 +258,7 @@ static Node *makeMultiInsert(WithClause *with, int withloc, Node *head,
 							 List *clauses, Node *selectStmt, int selectloc,
 							 int next, const YYSTYPE *nextval, YYLTYPE nextloc,
 							 ora_core_yyscan_t yyscanner);
-static Node *doNegate(Node *n, int location);
+static Node *doNegate(Node *n, int location, ora_core_yyscan_t yyscanner);
 static void doNegateFloat(Float *v);
 static Node *makeAndExpr(Node *lexpr, Node *rexpr, int location);
 static Node *makeOrExpr(Node *lexpr, Node *rexpr, int location);
@@ -274,6 +274,8 @@ static TypeName *makeOraFloatType(int precision, int location,
 								  ora_core_yyscan_t yyscanner);
 static void setOraSearchColumns(CTESearchClause *clause, List *items);
 static TypeName *makeOraNumericType(List *typmods, ora_core_yyscan_t yyscanner);
+static Node *makeArithmeticExpr(char *name, Node *lexpr, Node *rexpr,
+								int location, ora_core_yyscan_t yyscanner);
 static TypeName *pgNumberType(TypeName *type, ora_core_yyscan_t yyscanner);
 static RangeVar *makeRangeVarFromAnyName(List *names, int position, ora_core_yyscan_t yyscanner);
 static RangeVar *makeRangeVarFromQualifiedName(char *name, List *namelist, int location,
@@ -18188,7 +18190,7 @@ select_fetch_first_value:
 			| '+' I_or_F_const
 				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "+", NULL, $2, @1); }
 			| '-' I_or_F_const
-				{ $$ = doNegate($2, @1); }
+				{ $$ = doNegate($2, @1, yyscanner); }
 		;
 
 I_or_F_const:
@@ -21020,13 +21022,13 @@ a_expr:		c_expr									{ $$ = $1; }
 			| CONNECT_BY_ROOT_LA a_expr		%prec UMINUS
 				{ $$ = makeConnectByOp(CBOP_ROOT, $2, @1); }
 			| '-' a_expr					%prec UMINUS
-				{ $$ = doNegate($2, @1); }
+				{ $$ = doNegate($2, @1, yyscanner); }
 			| a_expr '+' a_expr
-				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "+", $1, $3, @2); }
+				{ $$ = makeArithmeticExpr("+", $1, $3, @2, yyscanner); }
 			| a_expr '-' a_expr
-				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "-", $1, $3, @2); }
+				{ $$ = makeArithmeticExpr("-", $1, $3, @2, yyscanner); }
 			| a_expr '*' a_expr
-				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "*", $1, $3, @2); }
+				{ $$ = makeArithmeticExpr("*", $1, $3, @2, yyscanner); }
 			| a_expr '/' a_expr
 				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "/", $1, $3, @2); }
 			| a_expr '%' a_expr
@@ -21576,13 +21578,13 @@ b_expr:		c_expr
 			| CONNECT_BY_ROOT_LA b_expr		%prec UMINUS
 				{ $$ = makeConnectByOp(CBOP_ROOT, $2, @1); }
 			| '-' b_expr					%prec UMINUS
-				{ $$ = doNegate($2, @1); }
+				{ $$ = doNegate($2, @1, yyscanner); }
 			| b_expr '+' b_expr
-				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "+", $1, $3, @2); }
+				{ $$ = makeArithmeticExpr("+", $1, $3, @2, yyscanner); }
 			| b_expr '-' b_expr
-				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "-", $1, $3, @2); }
+				{ $$ = makeArithmeticExpr("-", $1, $3, @2, yyscanner); }
 			| b_expr '*' b_expr
-				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "*", $1, $3, @2); }
+				{ $$ = makeArithmeticExpr("*", $1, $3, @2, yyscanner); }
 			| b_expr '/' b_expr
 				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "/", $1, $3, @2); }
 			| b_expr '%' b_expr
@@ -21908,6 +21910,7 @@ func_application: func_name '(' a_expr DEFAULT a_expr ON CONVERSION_P ERROR_P ')
 												 @1);
 
 					n->agg_order = $4;
+					n->ora_number = pg_yyget_extra(yyscanner)->ora_arithmetic;
 					$$ = (Node *) n;
 				}
 			| func_name '(' VARIADIC func_arg_expr opt_sort_clause ')'
@@ -27022,7 +27025,7 @@ OracleSystemTypeName(char *name)
  * until we know what the desired type is.
  */
 static Node *
-doNegate(Node *n, int location)
+doNegate(Node *n, int location, ora_core_yyscan_t yyscanner)
 {
 	if (IsA(n, A_Const))
 	{
@@ -27043,7 +27046,7 @@ doNegate(Node *n, int location)
 		}
 	}
 
-	return (Node *) makeSimpleA_Expr(AEXPR_OP, "-", NULL, n, location);
+	return makeArithmeticExpr("-", NULL, n, location, yyscanner);
 }
 
 static void
@@ -27170,6 +27173,21 @@ pgNumberType(TypeName *type, ora_core_yyscan_t yyscanner)
 	result->setof = type->setof;
 	result->location = type->location;
 	return result;
+}
+
+/*
+ * makeArithmeticExpr() -
+ * An addition, subtraction, multiplication or negation, see
+ * OraIntegersToNumbers().
+ */
+static Node *
+makeArithmeticExpr(char *name, Node *lexpr, Node *rexpr, int location,
+				   ora_core_yyscan_t yyscanner)
+{
+	A_Expr	   *result = makeSimpleA_Expr(AEXPR_OP, name, lexpr, rexpr, location);
+
+	result->ora_number = pg_yyget_extra(yyscanner)->ora_arithmetic;
+	return (Node *) result;
 }
 
 static Node *

@@ -903,6 +903,199 @@ is_exact_number(Oid type)
 }
 
 /*
+ * OraIntegersToNumbers
+ *		Convert the operands of an addition, subtraction or multiplication if
+ *		all are integers.  A negation has only the right one.
+ *
+ * In SQL, Oracle has no other numbers than NUMBER, so 100000 * 100000 or
+ * LENGTH(s) * 1000000000 must not exceed the range of an INTEGER.  Division
+ * needs nothing, as its operators for integers return a NUMBER.
+ *
+ * The conversion is an explicit one, so that views have the same meaning if
+ * their text is read in PostgreSQL mode.
+ */
+void
+OraIntegersToNumbers(ParseState *pstate, Node **ltree, Node **rtree)
+{
+	if ((*ltree == NULL || is_integer_type(getBaseType(exprType(*ltree)))) &&
+		is_integer_type(getBaseType(exprType(*rtree))))
+	{
+		if (*ltree != NULL)
+			*ltree = coerce_type(pstate, *ltree, exprType(*ltree), NUMBEROID, -1,
+								 COERCION_EXPLICIT, COERCE_EXPLICIT_CAST, -1);
+		*rtree = coerce_type(pstate, *rtree, exprType(*rtree), NUMBEROID, -1,
+							 COERCION_EXPLICIT, COERCE_EXPLICIT_CAST, -1);
+	}
+}
+
+/*
+ * OraNumberToInteger
+ *		If this is an integer that was converted to NUMBER, return the integer.
+ *		If it is arithmetic with such integers, return the same expression with
+ *		PostgreSQL's operators for integers.  Otherwise return NULL.
+ *
+ * The result has the same value, unless it raises an error because it is out of
+ * range.  So it must not be evaluated, but the planner can look for an index on
+ * it, and it tells the type that the expression has in PostgreSQL.
+ */
+Node *
+OraNumberToInteger(Node *node)
+{
+	if (exprType(node) != NUMBEROID)
+		return NULL;
+
+	if (IsA(node, FuncExpr))
+	{
+		FuncExpr   *func = (FuncExpr *) node;
+		Node	   *arg;
+		Oid			funcid;
+
+		if (list_length(func->args) != 1)
+			return NULL;
+		arg = linitial(func->args);
+		if (!is_integer_type(exprType(arg)) ||
+			find_coercion_pathway(NUMBEROID, exprType(arg), COERCION_EXPLICIT,
+								  &funcid) != COERCION_PATH_FUNC ||
+			funcid != func->funcid)
+			return NULL;
+		return arg;
+	}
+
+	if (IsA(node, Const))
+	{
+		Const	   *con = (Const *) node;
+		ErrorSaveContext escontext = {T_ErrorSaveContext};
+		int64		value;
+
+		if (con->constisnull)
+			return NULL;
+		value = numeric_int8_safe(DatumGetNumeric(con->constvalue),
+								  (Node *) &escontext);
+		if (escontext.error_occurred ||
+			!DatumGetBool(DirectFunctionCall2(numeric_eq, con->constvalue,
+											  NumericGetDatum(int64_to_numeric(value)))))
+			return NULL;
+
+		/* the type that the grammar gives to such a constant */
+		if (value >= PG_INT32_MIN && value <= PG_INT32_MAX)
+			return (Node *) makeConst(INT4OID, -1, InvalidOid, sizeof(int32),
+									  Int32GetDatum((int32) value), false, true);
+		return (Node *) makeConst(INT8OID, -1, InvalidOid, sizeof(int64),
+								  Int64GetDatum(value), false, true);
+	}
+
+	if (IsA(node, OpExpr))
+	{
+		OpExpr	   *op = (OpExpr *) node;
+		Oid			types[2] = {InvalidOid, InvalidOid};
+		List	   *args = NIL;
+		char	   *name;
+		Oid			opno;
+		OpExpr	   *result;
+		bool		has_integer = false;
+
+		foreach_ptr(Node, arg, op->args)
+		{
+			Node	   *integer = OraNumberToInteger(arg);
+
+			if (integer == NULL)
+				return NULL;
+			has_integer = has_integer || !IsA(integer, Const);
+			types[2 - list_length(op->args) + foreach_current_index(arg)] =
+				exprType(integer);
+			args = lappend(args, integer);
+		}
+
+		/* A calculation with nothing but constants has no use. */
+		if (!has_integer)
+			return NULL;
+		name = get_opname(op->opno);
+		if (name == NULL ||
+			(strcmp(name, "+") != 0 && strcmp(name, "-") != 0 &&
+			 strcmp(name, "*") != 0))
+			return NULL;
+		opno = OpernameGetOprid(list_make2(makeString("pg_catalog"),
+										   makeString(name)),
+								types[0], types[1]);
+		if (!OidIsValid(opno))
+			return NULL;
+
+		result = makeNode(OpExpr);
+		result->opno = opno;
+		result->opfuncid = get_opcode(opno);
+		result->opresulttype = get_op_rettype(opno);
+		result->args = args;
+		result->location = -1;
+		return (Node *) result;
+	}
+
+	return NULL;
+}
+
+/*
+ * OraIntegerArithmeticType
+ *		If this is a NUMBER only because of OraIntegersToNumbers(), return the type
+ *		that the result has in PostgreSQL, otherwise InvalidOid.
+ *
+ * Operators and functions that want an integer accept it then.
+ */
+Oid
+OraIntegerArithmeticType(Node *node)
+{
+	Oid			result = InvalidOid;
+	List	   *args;
+
+	if (node == NULL || exprType(node) != NUMBEROID)
+		return InvalidOid;
+	if (IsA(node, OpExpr))
+	{
+		char	   *name = get_opname(((OpExpr *) node)->opno);
+
+		if (name == NULL ||
+			(strcmp(name, "+") != 0 && strcmp(name, "-") != 0 &&
+			 strcmp(name, "*") != 0))
+			return InvalidOid;
+		args = ((OpExpr *) node)->args;
+	}
+	else if (IsA(node, FuncExpr))
+	{
+		FuncExpr   *func = (FuncExpr *) node;
+
+		if (func->funcformat != COERCE_EXPLICIT_CALL ||
+			func->function_from != FUNC_FROM_PG_PROC ||
+			get_func_namespace(func->funcid) != PG_SYS_NAMESPACE ||
+			strcmp(get_func_name(func->funcid), "abs") != 0)
+			return InvalidOid;
+		args = func->args;
+	}
+	else
+		return InvalidOid;
+
+	foreach_ptr(Node, arg, args)
+	{
+		Oid			type;
+
+		/* an operand is an integer that was converted, or has operands itself */
+		if (IsA(arg, FuncExpr) &&
+			((FuncExpr *) arg)->funcformat != COERCE_EXPLICIT_CALL &&
+			list_length(((FuncExpr *) arg)->args) == 1)
+		{
+			type = getBaseType(exprType(linitial(((FuncExpr *) arg)->args)));
+			if (!is_integer_type(type))
+				return InvalidOid;
+		}
+		else
+			type = OraIntegerArithmeticType(arg);
+
+		if (!OidIsValid(type))
+			return InvalidOid;
+		if (!OidIsValid(result) || get_typlen(type) > get_typlen(result))
+			result = type;
+	}
+	return result;
+}
+
+/*
  * Can a value with a fraction be compared with this integer without converting
  * it to NUMBER?  See number_compare_support() in ivorysql_ora.  For a column of
  * type BIGINT, there is no such way, so that the index could not be used.
@@ -1086,7 +1279,8 @@ OraResolveInParams(ParseState *pstate, Node **lexpr, List *rexprs)
 		}
 		if (OraIsUntypedParam(rexpr))
 			found = true;
-		else if (OraIsNumberLiteral(rexpr, exprType(*lexpr)))
+		else if (OraIsNumberLiteral(rexpr, exprType(*lexpr)) ||
+				 OidIsValid(OraIntegerArithmeticType(rexpr)))
 			literal = true;
 		else if (exprType(rexpr) != UNKNOWNOID &&
 				 !is_exact_number(getBaseType(exprType(rexpr))))
