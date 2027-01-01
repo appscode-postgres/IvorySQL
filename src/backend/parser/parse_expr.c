@@ -2129,7 +2129,7 @@ static bool
 ora_keeps_lob_type(const FuncExpr *func)
 {
 	static const char *const names[] = {
-		"btrim", "lower", "lpad", "ltrim", "nls_lower", "nls_upper",
+		"btrim", "convert", "lower", "lpad", "ltrim", "nls_lower", "nls_upper",
 		"regexp_replace", "regexp_substr", "replace", "rpad", "rtrim",
 		"substr", "trim", "upper"
 	};

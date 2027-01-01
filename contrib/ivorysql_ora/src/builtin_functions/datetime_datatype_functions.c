@@ -62,6 +62,8 @@ PG_FUNCTION_INFO_V1(next_day);
 PG_FUNCTION_INFO_V1(ora_new_time);
 PG_FUNCTION_INFO_V1(ora_tz_offset);
 PG_FUNCTION_INFO_V1(months_between);
+PG_FUNCTION_INFO_V1(ora_months_between);
+PG_FUNCTION_INFO_V1(ora_months_between_double);
 PG_FUNCTION_INFO_V1(ora_from_tz);
 PG_FUNCTION_INFO_V1(ora_sys_extract_utc);
 PG_FUNCTION_INFO_V1(ora_sessiontimezone);
@@ -212,6 +214,7 @@ static const char *const date_timezone[] =
 };
 
 static int	days_of_month(int y, int m);
+extern Datum ora_number_div(PG_FUNCTION_ARGS);
 static void tm_round(struct pg_tm *tm, text *fmt);
 static Timestamp iso_year(int y, int m, int d);
 static pg_tz *ora_make_timezone(char **newval);
@@ -695,10 +698,10 @@ ora_tz_offset(PG_FUNCTION_ARGS)
 }
 
 /*
- * Returns number of months between dates 'time1' and 'time2'.
+ * Returns number of months between dates 'time1' and 'time2', as a NUMBER.
  */
 Datum
-months_between(PG_FUNCTION_ARGS)
+ora_months_between(PG_FUNCTION_ARGS)
 {
 	Timestamp	time1 = PG_GETARG_TIMESTAMP(0);
 	Timestamp	time2 = PG_GETARG_TIMESTAMP(1);
@@ -713,7 +716,8 @@ months_between(PG_FUNCTION_ARGS)
 				m2,
 				d2;
 
-	float8		result;
+	int64		usecs = 0;
+	const int64 usecs_per_month = 31 * USECS_PER_DAY;
 
 	TMODULO(time1, date1, USECS_PER_DAY);
 	if (time1 < INT64CONST(0))
@@ -735,16 +739,30 @@ months_between(PG_FUNCTION_ARGS)
 	j2date((int) date2, &y2, &m2, &d2);
 
 	/* Ignore day components for last days, or based on a 31-day month. */
-	if (d1 == days_of_month(y1, m1) && d2 == days_of_month(y2, m2))
-		result = (y1 - y2) * 12 + (m1 - m2);
-	else
-	{
-		result = (y1 - y2) * 12 + (m1 - m2) + (d1 - d2) / 31.0;
-		/* If the days are different, you need to compare the time difference */
-		if (d1 != d2)
-			result += ((time1 - time2) / 31.0) / USECS_PER_DAY;
-	}
-	PG_RETURN_FLOAT8(result);
+	if (d1 != d2 && (d1 != days_of_month(y1, m1) || d2 != days_of_month(y2, m2)))
+		usecs = (d1 - d2) * USECS_PER_DAY + time1 - time2;
+	usecs += ((int64) (y1 - y2) * 12 + (m1 - m2)) * usecs_per_month;
+
+	PG_RETURN_DATUM(DirectFunctionCall2(ora_number_div,
+										NumericGetDatum(int64_to_numeric(usecs)),
+										NumericGetDatum(int64_to_numeric(usecs_per_month))));
+}
+
+/*
+ * The same as BINARY_DOUBLE, for views that were made when MONTHS_BETWEEN still
+ * returned it
+ */
+Datum
+ora_months_between_double(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_DATUM(DirectFunctionCall1(numeric_float8, ora_months_between(fcinfo)));
+}
+
+/* Scripts of older versions of the extension need this name */
+Datum
+months_between(PG_FUNCTION_ARGS)
+{
+	return ora_months_between_double(fcinfo);
 }
 
 /*

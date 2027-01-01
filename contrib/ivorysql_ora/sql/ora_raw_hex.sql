@@ -19,14 +19,39 @@ SELECT id, r, l, b FROM rx ORDER BY id;
 -- the format of bytea is still understood
 SELECT CAST('\xabcd' AS raw(4)), CAST(CAST('\xabcd' AS varchar2(10)) AS raw(4)), '\x01'::blob;
 
+-- an odd number of digits gets a zero in front
+SELECT hextoraw('ABC'), hextoraw('1'), hextoraw('00102'), CAST('abc' AS raw(4)), CAST(CAST('abc' AS varchar2(10)) AS raw(2)), CAST('1' AS blob) FROM dual;
+SELECT utl_raw.length('abc') AS length, utl_raw.concat('abc', '1') AS concat FROM dual;
+INSERT INTO rx (id, r, b) VALUES (20, 'ABC', 'D');
+INSERT INTO rx (id, r) SELECT 21, '1' || id FROM rx WHERE id = 20;
+DECLARE
+  a raw(4) := 'abc';
+  b raw(4);
+BEGIN
+  b := '1' || 'ff';
+  INSERT INTO rx (id, r, l) VALUES (22, a, b);
+  b := hextoraw('12345');
+  INSERT INTO rx (id, r, l) VALUES (23, b, rawtohex(b));
+END;
+/
+SELECT id, r, l, b FROM rx WHERE id >= 20 ORDER BY id;
+DELETE FROM rx WHERE id >= 20;
+CREATE TABLE rx_odd AS SELECT hextoraw('ABC') AS r FROM dual;
+SELECT data_length FROM user_tab_columns WHERE table_name = 'RX_ODD';
+DROP TABLE rx_odd;
+
 -- errors
-INSERT INTO rx (r) VALUES ('ABC');
+CREATE TABLE rx_short (r raw(1));
+INSERT INTO rx_short VALUES ('ABC');
+DROP TABLE rx_short;
+SELECT CAST('\xABC' AS raw(4)) FROM dual;
+SELECT CAST(CAST('\xABC' AS varchar2(10)) AS raw(4)) FROM dual;
 INSERT INTO rx (r) VALUES ('A ');
 INSERT INTO rx (r) VALUES ('xyz');
 INSERT INTO rx (b) VALUES ('hello');
 INSERT INTO rx (r) SELECT 'G' || id FROM rx;
 INSERT INTO rx (r) VALUES ('0102030405060708090A0B');
-SELECT hextoraw('ABC');
+SELECT hextoraw('A C');
 SELECT hextoraw('\xAB');
 SELECT CAST(CAST('AB' AS char(4)) AS raw(4));
 
@@ -76,7 +101,7 @@ SELECT x || '' FROM (SELECT r x FROM rx WHERE id = 1 UNION ALL SELECT '01' FROM 
 SELECT id FROM rx WHERE r = $1 \bind 'ab' \g
 SELECT id FROM rx WHERE r = $1 \bind '\\xab' \g
 INSERT INTO rx (id, r, b) VALUES ($1, $2, $3) RETURNING r, b \bind 20 'C0' 'DE' \g
-INSERT INTO rx (id, r) VALUES ($1, $2) \bind 21 'C' \g
+INSERT INTO rx (id, r) VALUES ($1, $2) \bind 21 'G' \g
 SELECT $1::bytea \bind 'AB' \g
 PREPARE rx_varchar (varchar2) AS SELECT id FROM rx WHERE r = $1;
 PREPARE rx_infer AS SELECT id FROM rx WHERE r = $1;

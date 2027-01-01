@@ -1322,6 +1322,38 @@ PARALLEL SAFE
 STRICT
 IMMUTABLE;
 
+/*
+ * MONTHS_BETWEEN and the window functions PERCENT_RANK and CUME_DIST return a
+ * NUMBER.  What depends on the old MONTHS_BETWEEN, such as an index, keeps it
+ * under another name.
+ */
+DO $months_between$
+BEGIN
+	DROP FUNCTION sys.months_between(sys.oradate, sys.oradate);
+EXCEPTION WHEN dependent_objects_still_exist THEN
+	ALTER FUNCTION sys.months_between(sys.oradate, sys.oradate) RENAME TO _ora_months_between_double;
+END
+$months_between$ LANGUAGE plpgsql;
+
+/* New databases have it, too, so that a dump with such an index can be restored */
+CREATE OR REPLACE FUNCTION sys._ora_months_between_double(sys.oradate, sys.oradate) RETURNS pg_catalog.float8
+AS 'MODULE_PATHNAME', 'ora_months_between_double'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.months_between(sys.oradate, sys.oradate) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_months_between'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.percent_rank() RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_window_percent_rank'
+LANGUAGE C WINDOW IMMUTABLE PARALLEL SAFE
+SUPPORT pg_catalog.window_percent_rank_support;
+
+CREATE FUNCTION sys.cume_dist() RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_window_cume_dist'
+LANGUAGE C WINDOW IMMUTABLE PARALLEL SAFE
+SUPPORT pg_catalog.window_cume_dist_support;
+
 /* COLLECT makes a collection, usually as in CAST(COLLECT(x) AS type) */
 CREATE AGGREGATE sys.collect(pg_catalog.anynonarray) (
   SFUNC = pg_catalog.array_agg_transfn,

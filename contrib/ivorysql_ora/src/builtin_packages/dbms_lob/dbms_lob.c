@@ -26,6 +26,8 @@
 #include "access/htup_details.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_type.h"
+#include "common/unicode_category.h"
+#include "common/unicode_norm.h"
 #include "fmgr.h"
 #include "funcapi.h"
 #include "lib/stringinfo.h"
@@ -54,6 +56,7 @@ PG_FUNCTION_INFO_V1(ora_lob_erase);
 PG_FUNCTION_INFO_V1(ora_lob_erased);
 PG_FUNCTION_INFO_V1(ora_lob_put);
 PG_FUNCTION_INFO_V1(ora_lob_convert);
+PG_FUNCTION_INFO_V1(ora_convert);
 PG_FUNCTION_INFO_V1(ora_nls_charset_id);
 PG_FUNCTION_INFO_V1(ora_nls_charset_name);
 
@@ -868,6 +871,116 @@ ora_lob_convert(PG_FUNCTION_ARGS)
 	values[2] = Int32GetDatum(inconvertible ? 1 : 0);
 	PG_RETURN_DATUM(HeapTupleGetDatum(heap_form_tuple(BlessTupleDesc(tupdesc),
 													  values, nulls)));
+}
+
+/* The encoding of a character set for CONVERT */
+static int
+convert_charset(text *arg)
+{
+	char	   *name = text_to_cstring(arg);
+
+	for (int i = 0; i < lengthof(charsets); i++)
+	{
+		if (pg_strcasecmp(name, charsets[i].name) == 0 &&
+			charsets[i].encoding != CS_UTF16)
+			return charsets[i].encoding;
+	}
+	ereport(ERROR,
+			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			 errmsg("ORA-01482: unsupported character set"),
+			 errdetail("The name is \"%s\".", name)));
+}
+
+/*
+ * Convert UTF-8 to US-ASCII: a letter with an accent becomes the letter, and
+ * what isn't in US-ASCII a question mark.
+ */
+static void
+utf8_to_ascii(StringInfo buf, const char *src, int len)
+{
+	const char *end = src + len;
+
+	while (src < end)
+	{
+		char32_t	chars[2] = {utf8_to_unicode((const unsigned char *) src), 0};
+		char		result = '?';
+
+		if (chars[0] < 128)
+			result = (char) chars[0];
+		else if (chars[0] != 0x00D5 && chars[0] != 0x00F5)	/* not O with tilde */
+		{
+			char32_t   *parts = unicode_normalize(UNICODE_NFD, chars);
+			int			i = 1;
+
+			while (parts[0] != 0 && parts[i] != 0 &&
+				   unicode_category(parts[i]) == PG_U_NONSPACING_MARK)
+				i++;
+			if (parts[0] < 128 && i > 1 && parts[i] == 0)
+				result = (char) parts[0];
+			pfree(parts);
+		}
+		appendStringInfoChar(buf, result);
+		src += pg_utf_mblen((const unsigned char *) src);
+	}
+}
+
+/*
+ * CONVERT(string, destination [, source])
+ *
+ * The result has the bytes that the string has in the other character set.  But
+ * it is a string of the database, so they must also be valid there.
+ */
+Datum
+ora_convert(PG_FUNCTION_ARGS)
+{
+	int			db_encoding = GetDatabaseEncoding();
+	text	   *arg;
+	char	   *str;
+	int			len;
+	int			to;
+	int			from = db_encoding;
+	bool		inconvertible = false;
+	StringInfoData buf;
+
+	if (PG_ARGISNULL(0) || PG_ARGISNULL(1))
+		PG_RETURN_NULL();
+	arg = PG_GETARG_TEXT_PP(0);
+	str = VARDATA_ANY(arg);
+	len = VARSIZE_ANY_EXHDR(arg);
+	to = convert_charset(PG_GETARG_TEXT_PP(1));
+	if (PG_NARGS() > 2)
+	{
+		if (PG_ARGISNULL(2))
+			PG_RETURN_NULL();
+		from = convert_charset(PG_GETARG_TEXT_PP(2));
+	}
+
+	if (ascii_prefix(str, len, false) == len || (from == to && from == db_encoding))
+		PG_RETURN_TEXT_P(arg);
+	if (db_encoding == PG_SQL_ASCII)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot convert from or to encoding \"%s\"",
+						pg_encoding_to_char(db_encoding))));
+
+	initStringInfo(&buf);
+	if (to == PG_SQL_ASCII)
+	{
+		StringInfoData utf8;
+
+		initStringInfo(&utf8);
+		convert_bytes(&utf8, str, len, from, PG_UTF8, false, &inconvertible);
+		utf8_to_ascii(&buf, utf8.data, utf8.len);
+	}
+	else
+		convert_bytes(&buf, str, len, from, to, false, &inconvertible);
+
+	if (!pg_verify_mbstr(db_encoding, buf.data, buf.len, true))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("the result of CONVERT is not valid in the character set of the database"),
+				 errhint("Use DBMS_LOB.CONVERTTOBLOB for a string in another character set.")));
+	PG_RETURN_TEXT_P(cstring_to_text_with_len(buf.data, buf.len));
 }
 
 /* NLS_CHARSET_ID(name) */

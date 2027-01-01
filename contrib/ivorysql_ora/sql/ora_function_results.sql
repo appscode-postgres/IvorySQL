@@ -43,3 +43,25 @@ SELECT INSTR('abc def', 'a', -5, 3) AS a, INSTR('äöäö', 'ä', -2, 3) AS b,
   INSTRB('abc def', 'a', -5, 3) AS c, INSTR('abc', 'a', -3, 2) AS d,
   INSTR('abcabc', 'a', -1, 2) AS e, INSTR('abcabc', 'a', -3, 2) AS f,
   INSTR('abcabc', 'a', -6, 1) AS g, INSTR('abcabc', 'a', -7, 1) AS h FROM dual;
+
+-- these are a NUMBER, with its digits
+SELECT MONTHS_BETWEEN(DATE '1995-02-02', DATE '1995-01-01') AS months, pg_typeof(MONTHS_BETWEEN(DATE '1995-02-02', DATE '1995-01-01')) AS type FROM dual;
+SELECT MONTHS_BETWEEN(TO_DATE('2026-03-15 18:00:00', 'YYYY-MM-DD HH24:MI:SS'), DATE '2026-01-14') AS later,
+  MONTHS_BETWEEN(DATE '2026-01-14', TO_DATE('2026-03-15 18:00:00', 'YYYY-MM-DD HH24:MI:SS')) AS earlier,
+  MONTHS_BETWEEN(TO_DATE('2026-03-15 18:00:00', 'YYYY-MM-DD HH24:MI:SS'), DATE '2026-01-15') AS same_day,
+  MONTHS_BETWEEN(DATE '2026-02-28', DATE '2025-12-31') AS last_days, MONTHS_BETWEEN(DATE '2026-02-28', DATE '2025-12-30') AS not_last,
+  MONTHS_BETWEEN(NULL, SYSDATE) AS none FROM dual;
+CREATE TABLE regress_ranks AS SELECT level AS id, TRUNC(SQRT(level)) AS v, MOD(level, 2) AS p FROM dual CONNECT BY level <= 7;
+SELECT id, v, PERCENT_RANK() OVER (ORDER BY v) AS pr, CUME_DIST() OVER (ORDER BY v) AS cd,
+  PERCENT_RANK() OVER (PARTITION BY p ORDER BY v DESC) AS pr_p, CUME_DIST() OVER (PARTITION BY p ORDER BY v DESC) AS cd_p
+  FROM regress_ranks ORDER BY id;
+SELECT DISTINCT pg_typeof(PERCENT_RANK() OVER (ORDER BY v)) AS pr, pg_typeof(CUME_DIST() OVER (ORDER BY v)) AS cd FROM regress_ranks;
+SELECT PERCENT_RANK() OVER (ORDER BY v) AS pr, CUME_DIST() OVER (ORDER BY v) AS cd FROM regress_ranks WHERE id = 1;
+SELECT COUNT(*) AS different FROM (SELECT PERCENT_RANK() OVER (ORDER BY v) AS a, pg_catalog.percent_rank() OVER (ORDER BY v) AS b,
+  CUME_DIST() OVER (ORDER BY v) AS c, pg_catalog.cume_dist() OVER (ORDER BY v) AS d FROM (SELECT MOD(level * 7919, 1000) AS v FROM dual CONNECT BY level <= 5000) t) t
+  WHERE ABS(a - b) > 0.000000001 OR ABS(c - d) > 0.000000001;
+DROP TABLE regress_ranks;
+-- other types than NUMBER in the dictionary: INTEGER and SMALLINT have no precision
+CREATE TABLE regress_ints (i INTEGER, s SMALLINT, n NUMBER(5), m NUMBER);
+SELECT column_name, data_type, data_length, data_precision, data_scale, char_length FROM user_tab_columns WHERE table_name = 'REGRESS_INTS' ORDER BY column_id;
+DROP TABLE regress_ints;
