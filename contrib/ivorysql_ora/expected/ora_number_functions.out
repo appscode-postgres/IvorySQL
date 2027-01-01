@@ -223,9 +223,9 @@ SELECT round(n) AS n, round(d) AS d, round(num) AS num, round(v) AS v, round(c) 
 
 SELECT pg_typeof(abs(n)) AS n, pg_typeof(abs(i)) AS i, pg_typeof(abs(v)) AS v, pg_typeof(abs('1')) AS u, pg_typeof(abs(null)) AS null,
        pg_typeof(abs(f8)) AS f8, pg_typeof(abs(bd)) AS bd FROM numfn_types;
-   n    |    i    |   v    |   u    |  null  |        f8         |        bd         
---------+---------+--------+--------+--------+-------------------+-------------------
- number | integer | number | number | number | pg_catalog.float8 | pg_catalog.float8
+   n    |   i    |   v    |   u    |  null  |        f8         |        bd         
+--------+--------+--------+--------+--------+-------------------+-------------------
+ number | number | number | number | number | pg_catalog.float8 | pg_catalog.float8
 (1 row)
 
 SELECT pg_typeof(power(n, n)) AS n, pg_typeof(power(n, 2.5)) AS literal, pg_typeof(power(2.5, n)) AS literal2,

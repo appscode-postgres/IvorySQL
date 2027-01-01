@@ -403,3 +403,6 @@ test: ora_private_temp
 
 # recursive WITH queries, and SEARCH and CYCLE
 test: ora_recursive_with
+
+# +, - and * with integers, and indexes for the results
+test: ora_integer_arithmetic

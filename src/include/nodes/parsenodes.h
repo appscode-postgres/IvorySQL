@@ -387,6 +387,9 @@ typedef struct A_Expr
 	 */
 	ParseLoc	rexpr_list_start;
 	ParseLoc	rexpr_list_end;
+
+	/* arithmetic in SQL of Oracle, where the operands are never integers? */
+	bool		ora_number;
 	ParseLoc	location;		/* token location, or -1 if unknown */
 } A_Expr;
 
@@ -490,6 +493,7 @@ typedef struct FuncCall
 	bool		agg_distinct;	/* arguments were labeled DISTINCT */
 	bool		func_variadic;	/* last argument was labeled VARIADIC */
 	char		agg_keep;		/* KEEP clause? (AGGKEEP_xxx) */
+	bool		ora_number;		/* in SQL of Oracle? see A_Expr */
 	CoercionForm funcformat;	/* how to display this node */
 	ParseLoc	location;		/* token location, or -1 if unknown */
 } FuncCall;

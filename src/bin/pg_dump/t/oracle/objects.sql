@@ -744,3 +744,16 @@ BEGIN
   RETURN s;
 END;
 /
+
+-- arithmetic of both kinds, where the types must stay the same
+CREATE TABLE app.ia (id int4 PRIMARY KEY, v int4 DEFAULT 1 + 1, CHECK (v + 1 > 0));
+CREATE INDEX ia_number ON app.ia ((id + 1));
+CREATE VIEW app.ia_number_v AS SELECT id + v AS a, -v AS b, ABS(id) * 2 AS c FROM app.ia;
+SET ivorysql.integer_types = postgres;
+CREATE INDEX ia_integer ON app.ia ((v * 2));
+CREATE VIEW app.ia_integer_v AS SELECT id + v AS a, -v AS b, ABS(id) * 2 AS c FROM app.ia;
+INSERT INTO app.ia (id) VALUES (1), (2147483647);
+INSERT INTO app.ia VALUES (3, 5);
+CREATE MATERIALIZED VIEW app.ia_integer_mv AS SELECT id - v AS a FROM app.ia;
+RESET ivorysql.integer_types;
+CREATE MATERIALIZED VIEW app.ia_number_mv AS SELECT id + v AS a FROM app.ia;

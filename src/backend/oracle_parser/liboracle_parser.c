@@ -144,6 +144,10 @@ oracle_raw_parser(const char *str, RawParseMode mode, bool ora_names)
 	yyextra.number_type = NULL;
 	mode = RAW_PARSE_WITHOUT_FLAGS(mode);
 
+	/* The expressions of PL/SQL calculate with PLS_INTEGER, SQL doesn't */
+	yyextra.ora_arithmetic = mode == RAW_PARSE_DEFAULT &&
+		!yyextra.pg_number_names && integer_types == INTEGER_TYPES_ORACLE;
+
 	/*
 	 * The expressions of PL/iSQL come from source that has been processed
 	 * already.

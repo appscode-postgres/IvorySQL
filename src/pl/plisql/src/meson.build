@@ -167,6 +167,8 @@ tests += {
       'plisql_open_records',
       'plisql_package_polymorphic',
     ],
+    # these tests run with the types that users have by default
+    'regress_args': ['--integer-types=oracle'],
   },
 }
 

@@ -156,7 +156,7 @@ SELECT * FROM g2;
 SELECT * FROM g3;
 UPDATE g1 SET a = 1;
 SET ivorysql.compatible_mode = oracle;
-CREATE OR REPLACE VIEW g2 AS SELECT a, length(b) AS c FROM g1;
+CREATE OR REPLACE VIEW g2 AS SELECT a, length(b) + 0 AS c FROM g1;
 SELECT * FROM g2;
 
 -- PL/iSQL routines are compiled again

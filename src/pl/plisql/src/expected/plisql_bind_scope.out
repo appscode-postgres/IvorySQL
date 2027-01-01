@@ -261,7 +261,7 @@ NOTICE:  OPEN: 2 1 (2 1)
 NOTICE:  OPEN: 20 (20)
 NOTICE:  FOR: 20 (20)
 NOTICE:  EXECUTE: 122 1 (122 1)
-CREATE FUNCTION bs_set(a int, b int) RETURN SETOF int IS
+CREATE FUNCTION bs_set(a int, b int) RETURN SETOF number IS
 BEGIN
   RETURN QUERY EXECUTE 'SELECT :x - :y FROM dual' USING bs_pk.f(a), b;
 END;
@@ -269,7 +269,7 @@ END;
 SELECT * FROM bs_set(1, 2);
  bs_set 
 --------
-     99
+ 99
 (1 row)
 
 -- dynamic SQL in a package that a dynamic statement calls

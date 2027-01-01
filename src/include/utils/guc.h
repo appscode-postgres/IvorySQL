@@ -356,6 +356,11 @@ extern PGDLLIMPORT bool create_rowid_index;
 #define EXPRESSION_NAMES_POSTGRES	1
 extern PGDLLIMPORT int expression_names;
 
+/* ivorysql.integer_types, see OraIntegersToNumbers() */
+#define INTEGER_TYPES_ORACLE		0
+#define INTEGER_TYPES_POSTGRES		1
+extern PGDLLIMPORT int integer_types;
+
 /* ivorysql.exact_view_definitions, for pg_dump, see DefineView() */
 extern PGDLLIMPORT bool exact_view_definitions;
 extern PGDLLIMPORT int rowid_seq_cache;

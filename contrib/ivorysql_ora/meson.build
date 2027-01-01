@@ -204,7 +204,7 @@ tests += {
       'ora_package_search_path',
     ],
     # the tests of UTL_URL convert between character sets
-    'regress_args': ['--encoding=UTF8'],
+    'regress_args': ['--encoding=UTF8', '--integer-types=oracle'],
   },
   'tap': {
     'tests': [

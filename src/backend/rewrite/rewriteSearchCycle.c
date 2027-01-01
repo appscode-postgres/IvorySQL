@@ -114,12 +114,44 @@
  * clause column is added before the cycle clause columns.
  */
 
+static Expr *convert_ora_column(Expr *expr, CommonTableExpr *cte, int colno);
+
+/*
+ * Make a reference to a column of the subquery that is the only entry in the
+ * range table.
+ *
+ * In Oracle mode, the column of the query can be a NUMBER although that of the
+ * subquery is an integer, see transformOraRecursiveTerm().
+ */
+static Expr *
+make_column_expr(CommonTableExpr *cte, const List *targetlist, int colno)
+{
+	Oid			type = list_nth_oid(cte->ctecoltypes, colno);
+	Expr	   *expr = list_nth_node(TargetEntry, targetlist, colno)->expr;
+
+	if (type == NUMBEROID && exprType((Node *) expr) != type)
+		return convert_ora_column((Expr *)
+								  makeVar(1, colno + 1,
+										  exprType((Node *) expr),
+										  exprTypmod((Node *) expr),
+										  exprCollation((Node *) expr),
+										  0),
+								  cte, colno);
+
+	return (Expr *) makeVar(1, colno + 1,
+							type,
+							list_nth_int(cte->ctecoltypmods, colno),
+							list_nth_oid(cte->ctecolcollations, colno),
+							0);
+}
+
 /*
  * Make a RowExpr from the specified column names, which have to be among the
  * output columns of the CTE.
  */
 static RowExpr *
-make_path_rowexpr(const CommonTableExpr *cte, const List *col_list)
+make_path_rowexpr(CommonTableExpr *cte, const List *targetlist,
+				  const List *col_list)
 {
 	RowExpr    *rowexpr;
 	ListCell   *lc;
@@ -139,14 +171,8 @@ make_path_rowexpr(const CommonTableExpr *cte, const List *col_list)
 
 			if (strcmp(colname, colname2) == 0)
 			{
-				Var		   *var;
-
-				var = makeVar(1, i + 1,
-							  list_nth_oid(cte->ctecoltypes, i),
-							  list_nth_int(cte->ctecoltypmods, i),
-							  list_nth_oid(cte->ctecolcollations, i),
-							  0);
-				rowexpr->args = lappend(rowexpr->args, var);
+				rowexpr->args = lappend(rowexpr->args,
+										make_column_expr(cte, targetlist, i));
 				rowexpr->colnames = lappend(rowexpr->colnames, makeString(colname));
 				break;
 			}
@@ -605,14 +631,9 @@ rewriteSearchAndCycle(CommonTableExpr *cte)
 	 */
 	for (int i = 0; i < list_length(cte->ctecolnames); i++)
 	{
-		Var		   *var;
+		Expr	   *expr = make_column_expr(cte, rte1->subquery->targetList, i);
 
-		var = makeVar(1, i + 1,
-					  list_nth_oid(cte->ctecoltypes, i),
-					  list_nth_int(cte->ctecoltypmods, i),
-					  list_nth_oid(cte->ctecolcollations, i),
-					  0);
-		tle = makeTargetEntry((Expr *) var, i + 1, strVal(list_nth(cte->ctecolnames, i)), false);
+		tle = makeTargetEntry(expr, i + 1, strVal(list_nth(cte->ctecolnames, i)), false);
 		tle->resorigtbl = list_nth_node(TargetEntry, rte1->subquery->targetList, i)->resorigtbl;
 		tle->resorigcol = list_nth_node(TargetEntry, rte1->subquery->targetList, i)->resorigcol;
 		newq1->targetList = lappend(newq1->targetList, tle);
@@ -622,7 +643,8 @@ rewriteSearchAndCycle(CommonTableExpr *cte)
 	{
 		Expr	   *texpr;
 
-		search_col_rowexpr = make_path_rowexpr(cte, cte->search_clause->search_col_list);
+		search_col_rowexpr = make_path_rowexpr(cte, rte1->subquery->targetList,
+											   cte->search_clause->search_col_list);
 		if (cte->search_clause->search_breadth_first)
 		{
 			search_col_rowexpr->args = lcons(makeConst(INT8OID, -1, InvalidOid, sizeof(int64),
@@ -646,7 +668,8 @@ rewriteSearchAndCycle(CommonTableExpr *cte)
 							  cte->cycle_clause->cycle_mark_column,
 							  false);
 		newq1->targetList = lappend(newq1->targetList, tle);
-		cycle_col_rowexpr = make_path_rowexpr(cte, cte->cycle_clause->cycle_col_list);
+		cycle_col_rowexpr = make_path_rowexpr(cte, rte1->subquery->targetList,
+											  cte->cycle_clause->cycle_col_list);
 		tle = makeTargetEntry(make_path_initial_array(cycle_col_rowexpr),
 							  list_length(newq1->targetList) + 1,
 							  cte->cycle_clause->cycle_path_column,
@@ -834,14 +857,9 @@ rewriteSearchAndCycle(CommonTableExpr *cte)
 	 */
 	for (int i = 0; i < list_length(cte->ctecolnames); i++)
 	{
-		Var		   *var;
+		Expr	   *expr = make_column_expr(cte, rte2->subquery->targetList, i);
 
-		var = makeVar(1, i + 1,
-					  list_nth_oid(cte->ctecoltypes, i),
-					  list_nth_int(cte->ctecoltypmods, i),
-					  list_nth_oid(cte->ctecolcollations, i),
-					  0);
-		tle = makeTargetEntry((Expr *) var, i + 1, strVal(list_nth(cte->ctecolnames, i)), false);
+		tle = makeTargetEntry(expr, i + 1, strVal(list_nth(cte->ctecolnames, i)), false);
 		tle->resorigtbl = list_nth_node(TargetEntry, rte2->subquery->targetList, i)->resorigtbl;
 		tle->resorigcol = list_nth_node(TargetEntry, rte2->subquery->targetList, i)->resorigcol;
 		newq2->targetList = lappend(newq2->targetList, tle);
@@ -860,7 +878,8 @@ rewriteSearchAndCycle(CommonTableExpr *cte)
 			 * ROW(sqc.depth + 1, cols)
 			 */
 
-			search_col_rowexpr = copyObject(search_col_rowexpr);
+			search_col_rowexpr = make_path_rowexpr(cte, rte2->subquery->targetList,
+												   cte->search_clause->search_col_list);
 
 			fs = makeNode(FieldSelect);
 			fs->arg = (Expr *) makeVar(1, sqc_attno, RECORDOID, -1, 0, 0);
@@ -870,7 +889,8 @@ rewriteSearchAndCycle(CommonTableExpr *cte)
 
 			fexpr = makeFuncExpr(F_INT8INC, INT8OID, list_make1(fs), InvalidOid, InvalidOid, COERCE_EXPLICIT_CALL);
 
-			linitial(search_col_rowexpr->args) = fexpr;
+			search_col_rowexpr->args = lcons(fexpr, search_col_rowexpr->args);
+			search_col_rowexpr->colnames = lcons(makeString("*DEPTH*"), search_col_rowexpr->colnames);
 
 			texpr = (Expr *) search_col_rowexpr;
 		}
@@ -879,6 +899,8 @@ rewriteSearchAndCycle(CommonTableExpr *cte)
 			/*
 			 * sqc || ARRAY[ROW(cols)]
 			 */
+			search_col_rowexpr = make_path_rowexpr(cte, rte2->subquery->targetList,
+												   cte->search_clause->search_col_list);
 			texpr = make_path_cat_expr(search_col_rowexpr, sqc_attno);
 		}
 		tle = makeTargetEntry(texpr,
@@ -897,6 +919,9 @@ rewriteSearchAndCycle(CommonTableExpr *cte)
 		/*
 		 * CASE WHEN ROW(cols) = ANY (ARRAY[cpa]) THEN cmv ELSE cmd END
 		 */
+
+		cycle_col_rowexpr = make_path_rowexpr(cte, rte2->subquery->targetList,
+											  cte->cycle_clause->cycle_col_list);
 
 		saoe = makeNode(ScalarArrayOpExpr);
 		saoe->location = -1;

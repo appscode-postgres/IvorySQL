@@ -36,6 +36,9 @@ extern void OraCheckOperandTypes(ParseState *pstate, List *opname,
 extern bool OraIsUntypedParam(Node *node);
 extern bool OraIsNumberLiteral(Node *node, Oid integer_type);
 extern Node *OraParamToNumber(ParseState *pstate, Node *node);
+extern void OraIntegersToNumbers(ParseState *pstate, Node **ltree, Node **rtree);
+extern Node *OraNumberToInteger(Node *node);
+extern Oid	OraIntegerArithmeticType(Node *node);
 extern void OraResolveOperandParams(ParseState *pstate, List *opname,
 									Node **ltree, Node **rtree);
 extern void OraConvertTextOperands(ParseState *pstate, List *opname,

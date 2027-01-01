@@ -1051,6 +1051,13 @@ main(int argc, char **argv)
 							"WHERE name = 'ivorysql.expression_names'",
 							PGRES_TUPLES_OK));
 
+	/* Get expressions as _doSetFixedOutputState() wants to restore them */
+	PQclear(ExecuteSqlQuery(fout,
+							"SELECT pg_catalog.set_config(name, 'postgres', false) "
+							"FROM pg_catalog.pg_settings "
+							"WHERE name = 'ivorysql.integer_types'",
+							PGRES_TUPLES_OK));
+
 	/*
 	 * On hot standbys, never try to dump unlogged table data, since it will
 	 * just throw an error.

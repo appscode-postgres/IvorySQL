@@ -105,6 +105,7 @@ static const ViewSetting view_settings[] = {
 	{"transform_null_equals", "off", "off"},
 	{"xmloption", "content", "content"},
 	{"ivorysql.enable_emptystring_to_NULL", "off", "on"},
+	{"ivorysql.integer_types", "oracle", "oracle"},
 };
 
 /* The views that are being compiled, the innermost one first */

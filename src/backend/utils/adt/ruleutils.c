@@ -32,6 +32,7 @@
 #include "catalog/pg_constraint.h"
 #include "catalog/pg_depend.h"
 #include "catalog/pg_language.h"
+#include "catalog/pg_namespace.h"
 #include "catalog/pg_opclass.h"
 #include "catalog/pg_operator.h"
 #include "catalog/pg_partitioned_table.h"
@@ -562,6 +563,8 @@ static char *generate_function_name(Oid funcid, int nargs,
 									bool has_variadic, bool *use_variadic_p,
 									bool inGroupBy);
 static char *generate_operator_name(Oid operid, Oid arg1, Oid arg2);
+static bool is_integer_arithmetic(const char *name, Oid namespace,
+								  Oid left, Oid right);
 static void add_cast_to(StringInfo buf, Oid typid);
 static char *generate_qualified_type_name(Oid typid);
 static text *string_to_text(char *str);
@@ -14700,6 +14703,9 @@ generate_function_name(Oid funcid, int nargs, List *argnames, Oid *argtypes,
 		if (strcmp(proname, "cube") == 0 || strcmp(proname, "rollup") == 0)
 			force_qualify = true;
 	}
+	if (nargs == 1 && is_integer_arithmetic(proname, procform->pronamespace,
+											InvalidOid, argtypes[0]))
+		force_qualify = true;
 
 	/*
 	 * Determine whether VARIADIC should be printed.  We must do this first
@@ -14810,7 +14816,9 @@ generate_operator_name(Oid operid, Oid arg1, Oid arg2)
 			break;
 	}
 
-	if (p_result != NULL && oprid(p_result) == operid)
+	if (p_result != NULL && oprid(p_result) == operid &&
+		!is_integer_arithmetic(oprname, operform->oprnamespace,
+							   operform->oprleft, operform->oprright))
 		nspname = NULL;
 	else
 	{
@@ -14829,6 +14837,27 @@ generate_operator_name(Oid operid, Oid arg1, Oid arg2)
 	ReleaseSysCache(opertup);
 
 	return buf.data;
+}
+
+/*
+ * Would the parser make NUMBERs of the operands if it found only the name of
+ * this operator, or of the function ABS?  See OraIntegersToNumbers().
+ *
+ * pg_dump sets ivorysql.integer_types, so that dumps don't need the schema.
+ */
+static bool
+is_integer_arithmetic(const char *name, Oid namespace, Oid left, Oid right)
+{
+	if (compatible_db != ORA_PARSER || integer_types != INTEGER_TYPES_ORACLE ||
+		namespace != PG_CATALOG_NAMESPACE)
+		return false;
+	if (right != INT2OID && right != INT4OID && right != INT8OID)
+		return false;
+	if (left == InvalidOid)
+		return strcmp(name, "-") == 0 || strcmp(name, "abs") == 0;
+	return (left == INT2OID || left == INT4OID || left == INT8OID) &&
+		(strcmp(name, "+") == 0 || strcmp(name, "-") == 0 ||
+		 strcmp(name, "*") == 0);
 }
 
 /*

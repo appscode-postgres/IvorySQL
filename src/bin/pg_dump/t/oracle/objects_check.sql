@@ -284,3 +284,15 @@ SELECT rwith_sum(10) FROM dual;
 \d+ rwith_v
 \d+ rwith_name
 \d+ rwith_pg
+SELECT id, v FROM app.ia ORDER BY id;
+SELECT a, b, c, pg_typeof(a), pg_typeof(c) FROM app.ia_number_v ORDER BY a;
+SELECT a, pg_typeof(a), pg_typeof(c) FROM app.ia_integer_v WHERE b = -5;
+SELECT a, pg_typeof(a) FROM app.ia_number_mv ORDER BY a;
+SELECT a, pg_typeof(a) FROM app.ia_integer_mv ORDER BY a;
+SELECT pg_get_indexdef('app.ia_number'::regclass), pg_get_indexdef('app.ia_integer'::regclass) FROM dual;
+SELECT pg_get_viewdef('app.ia_number_v'::regclass), pg_get_viewdef('app.ia_integer_v'::regclass) FROM dual;
+SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'app.ia'::regclass;
+SET enable_seqscan = off;
+SELECT id FROM app.ia WHERE id + 1 = 2147483648;
+SELECT id FROM app.ia WHERE v * 2 = 10;
+RESET enable_seqscan;

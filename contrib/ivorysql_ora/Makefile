@@ -101,6 +101,8 @@ cleansql:
 
 # REGRESS_OPTS mainly used for installcheck or debug.
 #REGRESS_OPTS = --port=1521
+# These tests run with the types that users have by default.
+ORACLE_REGRESS_OPTS = --integer-types=oracle
 # The utl_url regression tests exercise multibyte input and charset
 # conversions, so pin the test database to UTF8 instead of relying on
 # whatever encoding initdb derives from the invoking environment's locale.

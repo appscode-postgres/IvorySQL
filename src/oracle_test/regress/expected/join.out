@@ -4119,17 +4119,17 @@ SELECT qq, unique1
   ( SELECT COALESCE(q2, -1) AS qq FROM int8_tbl b ) AS ss2
   USING (qq)
   INNER JOIN tenk1 c ON qq = unique2;
-                                                            QUERY PLAN                                                            
-----------------------------------------------------------------------------------------------------------------------------------
- Hash Join
-   Hash Cond: ((c.unique2)::number = COALESCE((COALESCE((a.q1)::number, '0'::number)), (COALESCE((b.q2)::number, '-1'::number))))
-   ->  Seq Scan on tenk1 c
-   ->  Hash
-         ->  Hash Full Join
-               Hash Cond: ((COALESCE((a.q1)::number, '0'::number)) = (COALESCE((b.q2)::number, '-1'::number)))
-               ->  Seq Scan on int8_tbl a
-               ->  Hash
-                     ->  Seq Scan on int8_tbl b
+                                                                   QUERY PLAN                                                                   
+------------------------------------------------------------------------------------------------------------------------------------------------
+ Nested Loop
+   ->  Hash Full Join
+         Hash Cond: ((COALESCE((a.q1)::number, '0'::number)) = (COALESCE((b.q2)::number, '-1'::number)))
+         ->  Seq Scan on int8_tbl a
+         ->  Hash
+               ->  Seq Scan on int8_tbl b
+   ->  Index Scan using tenk1_unique2 on tenk1 c
+         Index Cond: (unique2 = number_int8_exact(COALESCE((COALESCE((a.q1)::number, '0'::number)), (COALESCE((b.q2)::number, '-1'::number)))))
+         Filter: ((unique2)::number = COALESCE((COALESCE((a.q1)::number, '0'::number)), (COALESCE((b.q2)::number, '-1'::number))))
 (9 rows)
 
 SELECT qq, unique1
@@ -5767,9 +5767,10 @@ select a.unique1, b.unique1, c.unique1, coalesce(b.twothousand, a.twothousand)
                Recheck Cond: (thousand = a.unique1)
                ->  Bitmap Index Scan on tenk1_thous_tenthous
                      Index Cond: (thousand = a.unique1)
-   ->  Seq Scan on tenk1 c
+   ->  Index Scan using tenk1_unique2 on tenk1 c
+         Index Cond: (unique2 = '44'::pg_catalog.int8)
          Filter: ((unique2)::number = '44'::number)
-(11 rows)
+(12 rows)
 
 select a.unique1, b.unique1, c.unique1, coalesce(b.twothousand, a.twothousand)
   from tenk1 a left join tenk1 b on b.thousand = a.unique1                        left join tenk1 c on c.unique2 = coalesce(b.twothousand, a.twothousand)
@@ -6777,22 +6778,25 @@ where t1.thousand in
    where coalesce(t5.tenthous, 0) = t2.tenthous);
                                        QUERY PLAN                                       
 ----------------------------------------------------------------------------------------
- Nested Loop Semi Join
-   ->  Index Only Scan using tenk1_thous_tenthous on tenk1 t1
-   ->  Hash Right Join
-         Hash Cond: (t5.thousand = t4.thousand)
+ Hash Right Semi Join
+   Hash Cond: (t2.thousand = t1.thousand)
+   ->  Hash Left Join
+         Hash Cond: (t3.thousand = t4.thousand)
          Filter: (COALESCE((t5.tenthous)::number, '0'::number) = (t2.tenthous)::number)
-         ->  Index Only Scan using tenk1_thous_tenthous on tenk1 t5
+         ->  Merge Left Join
+               Merge Cond: (t2.thousand = t3.thousand)
+               ->  Index Only Scan using tenk1_thous_tenthous on tenk1 t2
+               ->  Materialize
+                     ->  Index Only Scan using tenk1_thous_tenthous on tenk1 t3
          ->  Hash
-               ->  Nested Loop Left Join
-                     ->  Nested Loop Left Join
-                           ->  Index Only Scan using tenk1_thous_tenthous on tenk1 t2
-                                 Index Cond: (thousand = t1.thousand)
-                           ->  Index Only Scan using tenk1_thous_tenthous on tenk1 t3
-                                 Index Cond: (thousand = t2.thousand)
+               ->  Hash Left Join
+                     Hash Cond: (t4.thousand = t5.thousand)
                      ->  Index Only Scan using tenk1_thous_tenthous on tenk1 t4
-                           Index Cond: (thousand = t3.thousand)
-(15 rows)
+                     ->  Hash
+                           ->  Index Only Scan using tenk1_thous_tenthous on tenk1 t5
+   ->  Hash
+         ->  Index Only Scan using tenk1_thous_tenthous on tenk1 t1
+(18 rows)
 
 --
 -- check a case in which a PlaceHolderVar forces join order

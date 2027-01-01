@@ -5238,6 +5238,28 @@ transformFrameOffset(ParseState *pstate, int frameOptions,
 		node = transformExpr(pstate, clause, EXPR_KIND_WINDOW_FRAME_RANGE);
 		nodeType = exprType(node);
 
+		/* A NUMBER has the same effect for an integer as the next lower one */
+		if (compatible_db == ORA_PARSER &&
+			(nodeType == NUMBEROID || nodeType == NUMERICOID) &&
+			(rangeopcintype == INT2OID || rangeopcintype == INT4OID ||
+			 rangeopcintype == INT8OID))
+		{
+			Oid			argtype = NUMBEROID;
+			Oid			funcid = LookupFuncName(list_make2(makeString("sys"),
+														   makeString("number_int8_floor")),
+												1, &argtype, true);
+
+			if (OidIsValid(funcid))
+			{
+				node = coerce_type(pstate, node, nodeType, NUMBEROID, -1,
+								   COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+				node = (Node *) makeFuncExpr(funcid, INT8OID, list_make1(node),
+											 InvalidOid, InvalidOid,
+											 COERCE_EXPLICIT_CALL);
+				nodeType = INT8OID;
+			}
+		}
+
 		/*
 		 * If there are multiple candidates, we'll prefer the one that exactly
 		 * matches nodeType; or if nodeType is as yet unknown, prefer the one

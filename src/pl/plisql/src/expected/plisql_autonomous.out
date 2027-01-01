@@ -1102,7 +1102,7 @@ BEGIN;
 SELECT nextval('sq') - currval('sq') AS zero, pg_advisory_xact_lock(3);
  zero | pg_advisory_xact_lock 
 ------+-----------------------
-    0 | 
+ 0    | 
 (1 row)
 
 INSERT INTO tf VALUES (7, 7);

@@ -119,6 +119,7 @@
 #include "optimizer/paths.h"
 #include "optimizer/plancat.h"
 #include "parser/parse_clause.h"
+#include "parser/parse_ora_args.h"
 #include "parser/parse_ora_rowid.h"
 #include "parser/parse_relation.h"
 #include "parser/parsetree.h"
@@ -131,9 +132,11 @@
 #include "utils/date.h"
 #include "utils/datum.h"
 #include "utils/fmgroids.h"
+#include "utils/guc.h"
 #include "utils/index_selfuncs.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
 #include "utils/pg_locale.h"
 #include "utils/rel.h"
 #include "utils/selfuncs.h"
@@ -5701,6 +5704,38 @@ examine_variable(PlannerInfo *root, Node *node, int varRelid,
 		examine_simple_variable(root, var, vardata);
 
 		return;
+	}
+
+	/*
+	 * In Oracle mode, an integer that is compared with a NUMBER is converted to
+	 * one.  This has as many different values, and as many that are null.  The
+	 * other statistics have values of another type, so hide them.
+	 */
+	if (compatible_db == ORA_PARSER && IsA(basenode, FuncExpr) &&
+		vardata->vartype == NUMBEROID)
+	{
+		Node	   *integer = OraNumberToInteger(basenode);
+
+		if (integer != NULL && IsA(integer, Var) &&
+			(varRelid == 0 || varRelid == ((Var *) integer)->varno))
+		{
+			examine_variable(root, integer, varRelid, vardata);
+			vardata->var = basenode;
+			vardata->vartype = vardata->atttype = NUMBEROID;
+			vardata->atttypmod = -1;
+			if (HeapTupleIsValid(vardata->statsTuple))
+			{
+				HeapTuple	tuple = heap_copytuple(vardata->statsTuple);
+				Form_pg_statistic stats = (Form_pg_statistic) GETSTRUCT(tuple);
+
+				stats->stakind1 = stats->stakind2 = stats->stakind3 =
+					stats->stakind4 = stats->stakind5 = 0;
+				vardata->freefunc(vardata->statsTuple);
+				vardata->statsTuple = tuple;
+				vardata->freefunc = heap_freetuple;
+			}
+			return;
+		}
 	}
 
 	/*
