@@ -345,3 +345,7 @@ test: ora_pivot
 # ----------
 
 test: ora_ddl_clauses
+# RENAME and NVL2
+# ----------
+
+test: ora_rename

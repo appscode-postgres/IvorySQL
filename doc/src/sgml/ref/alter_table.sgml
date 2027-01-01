@@ -2166,6 +2166,13 @@ ALTER TABLE sales_list MERGE PARTITIONS (sales_west, sales_east, sales_central)
    column of a table, leaving a zero-column table.  This is an
    extension of SQL, which disallows zero-column tables.
   </para>
+
+  <para>
+   In Oracle mode, <literal>RENAME <replaceable>name</replaceable> TO
+   <replaceable>new_name</replaceable></literal> also renames a table, a view
+   or a sequence.  The name cannot have a schema, and the command does not
+   rename synonyms.
+  </para>
  </refsect1>
 
  <refsect1>

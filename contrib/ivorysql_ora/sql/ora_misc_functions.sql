@@ -1217,121 +1217,121 @@ drop table test1;
 --1.smallint:
 create table test1(col1 smallint,col2  int);
 insert into test1 values(23,1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --2.integer:
 create table test1(col1 int,col2  int);
 insert into test1 values(23,1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --3.bigint:
 create table test1(col1 bigint,col2  int);
 insert into test1 values(23,1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --4.decimal:
 create table test1(col1 decimal,col2  int);
 insert into test1 values(23,1);
-SELECT NVL2 (NULL,1, col1)from test1;
+SELECT NVL2 (NULL,col1, col1)from test1;
 drop table test1;
 --5.numeric:
 create table test1(col1 numeric(5,2),col2  int);
 insert into test1 values(23.225,1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --6.real:
 create table test1(col1 real,col2  int);
 insert into test1 values(23.225,1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --7.double precision:
 create table test1(col1 double precision,col2  int);
 insert into test1 values(23.225,1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --8.smallserial;
 create table test1(col1 smallserial,col2  int);
 insert into test1 values(23,1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --9.serial:
 create table test1(col1 serial,col2  int);
 insert into test1 values(23,1);
-SELECT NVL2 (NULL,1, col1)from test1;
+SELECT NVL2 (NULL,col1, col1)from test1;
 drop table test1;
 --10.bigserial:
 create table test1(col1 bigserial,col2  int);
 insert into test1 values(23,1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 
 --货币类型：
 --money：
 create table test1(col1 money,col2  int);
 insert into test1 values(23,1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 
 --字符类型：
 --1.varchar:
 create table test1(col1 varchar(10),col2  int);
 insert into test1 values('sales',1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --2.char:
 create table test1(col1 char(10),col2  int);
 insert into test1 values('sales',1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --3.text:
 create table test1(col1 text,col2  int);
 insert into test1 values('sales',1);
-SELECT NVL2 (NULL,1, col1)from test1;
+SELECT NVL2 (NULL,col1, col1)from test1;
 drop table test1;
 
 --二进制数据类型:
 create table test1(col1 bytea,col2  int);
 insert into test1 values(E'\\001',1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 
 --日期/时间类型：
 --1.timestamp:
 create table test1(col1 timestamp,col2  int);
 insert into test1 values('1999-1-5',1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --2.timestamp with time zone:
 create table test1(col1 timestamp with time zone,col2  int);
 insert into test1 values('1999-1-5 8:00:00',1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --3.date:
 create table test1(col1 date,col2  int);
 insert into test1 values('1999-01-05',1);
-SELECT NVL2 (NULL,1, col1)from test1;
+SELECT NVL2 (NULL,col1, col1)from test1;
 drop table test1;
 --4.time:
 create table test1(col1 time,col2  int);
 insert into test1 values('14:12:50',1);
-SELECT NVL2 (NULL,1, col1)from test1;
+SELECT NVL2 (NULL,col1, col1)from test1;
 drop table test1;
 --5.time with time zone:
 create table test1(col1 time with time zone,col2  int);
 insert into test1 values('14:12:50-8',1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --6.interval:
 create table test1(col1 interval year to month,col2  int);
 insert into test1 values('1-2',1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 
 --布尔类型：
 --boolean:
 create table test1(col1 boolean,col2  int);
 insert into test1 values(true,1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 
 --枚举类型：
@@ -1349,96 +1349,96 @@ drop type mood;
 --1.point:
 create table test1(col1 point,col2  int);
 insert into test1 values(point(5,8),1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --2.line:
 create table test1(col1 line,col2  int);
 insert into test1 values(line(point '(-1,0)', point '(1,0)'),1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --3.lseg:
 create table test1(col1 lseg,col2  int);
 insert into test1 values(lseg(box '((-1,0),(1,0))'),1);
-SELECT NVL2 (NULL,1, col1)from test1;
+SELECT NVL2 (NULL,col1, col1)from test1;
 drop table test1;
 --4.box:
 create table test1(col1 box,col2  int);
 insert into test1 values(box(point '(0,0)', point '(1,1)'),1);
-SELECT NVL2 (NULL,1, col1)from test1;
+SELECT NVL2 (NULL,col1, col1)from test1;
 drop table test1;
 --5.path:
 create table test1(col1 path,col2  int);
 insert into test1 values(path(polygon '((0,0),(1,1),(2,0))'),1);
-SELECT NVL2 (NULL,1, col1)from test1;
+SELECT NVL2 (NULL,col1, col1)from test1;
 drop table test1;
 --6.polygon:
 create table test1(col1 polygon,col2  int);
 insert into test1 values(polygon(box '((0,0),(1,1))'),1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --7.circle:
 create table test1(col1 circle,col2  int);
 insert into test1 values(circle(point '(0,0)', 2.0),1);
-SELECT NVL2 (NULL,1, col1)from test1;
+SELECT NVL2 (NULL,col1, col1)from test1;
 drop table test1;
 
 --网络地址类型：
 --1.cidr:
 create table test1(col1 cidr,col2  int);
 insert into test1 values('192.168.100.128/25',1);
-SELECT NVL2 (NULL,1, col1)from test1;
+SELECT NVL2 (NULL,col1, col1)from test1;
 drop table test1;
 --2.inet:
 create table test1(col1 inet,col2  int);
 insert into test1 values('192.168.100.128/25',1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --3.macaddr:
 create table test1(col1 macaddr,col2  int);
 insert into test1 values('08:00:2b:01:02:03',1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 
 --位串类型：
 --1.bit(n):
 create table test1(col1 bit(3),col2  int);
 insert into test1 values(B'101',1);
-SELECT NVL2 (NULL,1, col1)from test1;
+SELECT NVL2 (NULL,col1, col1)from test1;
 drop table test1;
 --2.bit varying(n):
 create table test1(col1 bit varying(5),col2  int);
 insert into test1 values(B'00',1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 
 --文本搜索类型：
 --1.tsvector：
 create table test1(col1 tsvector,col2  int);
 insert into test1 values(to_tsvector('english', 'The Fat Rats'),1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 --2.tsquery：
 create table test1(col1 tsquery,col2  int);
 insert into test1 values(to_tsquery('Fat:ab & Cats'),1);
-SELECT NVL2 (NULL,1, col1) from test1;
+SELECT NVL2 (NULL,col1, col1) from test1;
 drop table test1;
 
 --UUID类型：
 create table test1(col1 UUID,col2  int);
 insert into test1 values('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',1);
-SELECT NVL2 (NULL,1, col1)from test1;
+SELECT NVL2 (NULL,col1, col1)from test1;
 drop table test1;
 
 --JSON类型：
 create table test1(col1 JSON,col2  int);
 insert into test1 values('5'::json,1);
-SELECT NVL2 (NULL,1, col1)from test1;
+SELECT NVL2 (NULL,col1, col1)from test1;
 drop table test1;
 
 --Arrays:
 create table test1(col1 int[],col2  int);
 insert into test1 values(array[5,6],1);
-SELECT NVL2 (NULL,1, col1)from test1;
+SELECT NVL2 (NULL,col1, col1)from test1;
 drop table test1;
 
 --expr1/expr2/expr3输入非法

@@ -905,6 +905,15 @@ VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
    </listitem>
    <listitem>
     <para>
+     <literal>NVL2(a, b, c)</literal> has the type of <literal>b</literal>, as
+     <function>NVL</function> has that of its first argument, and
+     <literal>c</literal> is converted to it.  So <literal>c</literal> can be a
+     number or a date if <literal>b</literal> is a string.  If both are numbers
+     of different types, the result has the one with the higher precedence.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
      <function>SYS_GUID</function> returns <type>RAW(16)</type>.
     </para>
    </listitem>

@@ -2314,6 +2314,17 @@ raw_calculate_oraparamnumbers_walker(Node *node,
 		{
 		   CaseExpr   *caseexpr = (CaseExpr *)node;
 
+		   /* NVL2(a, b, c): b is the default, but comes before c */
+		   if (caseexpr->is_decode && caseexpr->arg == NULL)
+		   {
+			   CaseWhen   *when = linitial_node(CaseWhen, caseexpr->args);
+
+			   if (WALK(when->expr) ||
+				   WALK(caseexpr->defresult) ||
+				   WALK(when->result))
+				   return true;
+			   break;
+		   }
 		   if (WALK(caseexpr->arg))
 			   return true;
 		   if (WALK(caseexpr->args))

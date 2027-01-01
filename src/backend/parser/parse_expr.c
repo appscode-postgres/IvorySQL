@@ -396,7 +396,7 @@ transformExprRecurse(ParseState *pstate, Node *expr)
 			{
 				CaseExpr *n = (CaseExpr *) expr;
 
-				if (n->is_decode)
+				if (n->is_decode && n->arg != NULL)
 					result = transformDecodeExpr(pstate, n);
 				else
 					result = transformCaseExpr(pstate, n);
@@ -2475,6 +2475,7 @@ transformCaseExpr(ParseState *pstate, CaseExpr *c)
 	ListCell   *l;
 	Node	   *defresult;
 	Oid			ptype;
+	bool		nvl2 = c->is_decode;	/* NVL2 of Oracle, see ora_gram.y */
 
 	/* transform the test expression, if any */
 	arg = transformExprRecurse(pstate, (Node *) c->arg);
@@ -2563,7 +2564,13 @@ transformCaseExpr(ParseState *pstate, CaseExpr *c)
 	 */
 	resultexprs = lcons(newc->defresult, resultexprs);
 
-	ptype = select_common_type(pstate, resultexprs, "CASE", NULL);
+	if (nvl2)
+	{
+		/* NVL2(a, b, c): b, the default here, determines the type */
+		ptype = select_common_type_for_nvl(pstate, resultexprs, "NVL2", NULL);
+	}
+	else
+		ptype = select_common_type(pstate, resultexprs, "CASE", NULL);
 	Assert(OidIsValid(ptype));
 	newc->casetype = ptype;
 	/* casecollid will be set by parse_collate.c */
@@ -2573,7 +2580,7 @@ transformCaseExpr(ParseState *pstate, CaseExpr *c)
 		coerce_to_common_type(pstate,
 							  (Node *) newc->defresult,
 							  ptype,
-							  "CASE/ELSE");
+							  nvl2 ? "NVL2" : "CASE/ELSE");
 
 	/* Convert when-clause results, if necessary */
 	foreach(l, newc->args)
@@ -2584,7 +2591,7 @@ transformCaseExpr(ParseState *pstate, CaseExpr *c)
 			coerce_to_common_type(pstate,
 								  (Node *) w->result,
 								  ptype,
-								  "CASE/WHEN");
+								  nvl2 ? "NVL2" : "CASE/WHEN");
 	}
 
 	/* if any subexpression contained a SRF, complain */
@@ -2593,13 +2600,12 @@ transformCaseExpr(ParseState *pstate, CaseExpr *c)
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 		/* translator: %s is name of a SQL construct, eg GROUP BY */
 				 errmsg("set-returning functions are not allowed in %s",
-						"CASE"),
+						nvl2 ? "NVL2" : "CASE"),
 				 errhint("You might be able to move the set-returning function into a LATERAL FROM item."),
 				 parser_errposition(pstate,
 									exprLocation(pstate->p_last_srf))));
 
 	newc->location = c->location;
-	newc->is_decode = c->is_decode;
 
 	return (Node *) newc;
 }
