@@ -13,6 +13,7 @@ top_builddir = ../../..
 include $(top_builddir)/src/Makefile.global
 
 OBJS = \
+	oraJoinView.o \
 	rewriteDefine.o \
 	rewriteGraphTable.o \
 	rewriteHandler.o \

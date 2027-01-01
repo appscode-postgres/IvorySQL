@@ -39,6 +39,7 @@
 #include "parser/parse_coerce.h"
 #include "parser/parse_relation.h"
 #include "parser/parsetree.h"
+#include "rewrite/oraJoinView.h"
 #include "rewrite/rewriteDefine.h"
 #include "rewrite/rewriteGraphTable.h"
 #include "rewrite/rewriteHandler.h"
@@ -2974,6 +2975,62 @@ view_col_is_auto_updatable(RangeTblRef *rtr, TargetEntry *tle)
 
 
 /*
+ * view_query_has_updatable_rows - the part of view_query_is_auto_updatable
+ * that isn't about the FROM list and the columns: does each row of the view
+ * stand for rows of the base relations?
+ */
+const char *
+view_query_has_updatable_rows(Query *viewquery)
+{
+	if (viewquery->distinctClause != NIL)
+		return gettext_noop("Views containing DISTINCT are not automatically updatable.");
+
+	if (viewquery->groupClause != NIL || viewquery->groupingSets)
+		return gettext_noop("Views containing GROUP BY are not automatically updatable.");
+
+	if (viewquery->havingQual != NULL)
+		return gettext_noop("Views containing HAVING are not automatically updatable.");
+
+	if (viewquery->connectBy != NULL)
+		return gettext_noop("Views containing CONNECT BY are not automatically updatable.");
+
+	/* the numbers depend on the other conditions of the command */
+	if (contain_rownum_expr((Node *) viewquery->targetList) ||
+		contain_rownum_expr((Node *) viewquery->jointree))
+		return gettext_noop("Views containing ROWNUM are not automatically updatable.");
+
+	if (viewquery->setOperations != NULL)
+		return gettext_noop("Views containing UNION, INTERSECT, or EXCEPT are not automatically updatable.");
+
+	if (viewquery->cteList != NIL)
+		return gettext_noop("Views containing WITH are not automatically updatable.");
+
+	if (viewquery->limitOffset != NULL || viewquery->limitCount != NULL)
+		return gettext_noop("Views containing LIMIT or OFFSET are not automatically updatable.");
+
+	/*
+	 * We must not allow window functions or set returning functions in the
+	 * targetlist. Otherwise we might end up inserting them into the quals of
+	 * the main query. We must also check for aggregates in the targetlist in
+	 * case they appear without a GROUP BY.
+	 *
+	 * These restrictions ensure that each row of the view corresponds to a
+	 * unique row in the underlying base relation.
+	 */
+	if (viewquery->hasAggs)
+		return gettext_noop("Views that return aggregate functions are not automatically updatable.");
+
+	if (viewquery->hasWindowFuncs)
+		return gettext_noop("Views that return window functions are not automatically updatable.");
+
+	if (viewquery->hasTargetSRFs)
+		return gettext_noop("Views that return set-returning functions are not automatically updatable.");
+
+	return NULL;
+}
+
+
+/*
  * view_query_is_auto_updatable - test whether the specified view definition
  * represents an auto-updatable view. Returns NULL (if the view can be updated)
  * or a message string giving the reason that it cannot be.
@@ -2994,6 +3051,7 @@ view_query_is_auto_updatable(Query *viewquery, bool check_cols)
 {
 	RangeTblRef *rtr;
 	RangeTblEntry *base_rte;
+	const char *detail;
 
 	/*----------
 	 * Check if the view is simply updatable.  According to SQL-92 this means:
@@ -3027,49 +3085,9 @@ view_query_is_auto_updatable(Query *viewquery, bool check_cols)
 	 * If the base relation is a view, we'll recursively deal with it later.
 	 *----------
 	 */
-	if (viewquery->distinctClause != NIL)
-		return gettext_noop("Views containing DISTINCT are not automatically updatable.");
-
-	if (viewquery->groupClause != NIL || viewquery->groupingSets)
-		return gettext_noop("Views containing GROUP BY are not automatically updatable.");
-
-	if (viewquery->havingQual != NULL)
-		return gettext_noop("Views containing HAVING are not automatically updatable.");
-
-	if (viewquery->connectBy != NULL)
-		return gettext_noop("Views containing CONNECT BY are not automatically updatable.");
-
-	/* the numbers depend on the other conditions of the command */
-	if (contain_rownum_expr((Node *) viewquery->targetList) ||
-		contain_rownum_expr(viewquery->jointree->quals))
-		return gettext_noop("Views containing ROWNUM are not automatically updatable.");
-
-	if (viewquery->setOperations != NULL)
-		return gettext_noop("Views containing UNION, INTERSECT, or EXCEPT are not automatically updatable.");
-
-	if (viewquery->cteList != NIL)
-		return gettext_noop("Views containing WITH are not automatically updatable.");
-
-	if (viewquery->limitOffset != NULL || viewquery->limitCount != NULL)
-		return gettext_noop("Views containing LIMIT or OFFSET are not automatically updatable.");
-
-	/*
-	 * We must not allow window functions or set returning functions in the
-	 * targetlist. Otherwise we might end up inserting them into the quals of
-	 * the main query. We must also check for aggregates in the targetlist in
-	 * case they appear without a GROUP BY.
-	 *
-	 * These restrictions ensure that each row of the view corresponds to a
-	 * unique row in the underlying base relation.
-	 */
-	if (viewquery->hasAggs)
-		return gettext_noop("Views that return aggregate functions are not automatically updatable.");
-
-	if (viewquery->hasWindowFuncs)
-		return gettext_noop("Views that return window functions are not automatically updatable.");
-
-	if (viewquery->hasTargetSRFs)
-		return gettext_noop("Views that return set-returning functions are not automatically updatable.");
+	detail = view_query_has_updatable_rows(viewquery);
+	if (detail)
+		return detail;
 
 	/*
 	 * The view query should select from a single base relation, which must be
@@ -3393,6 +3411,46 @@ relation_is_updatable(Oid reloid,
 			}
 			events |= auto_events;
 		}
+		else if (compatible_db == ORA_PARSER && OraIsJoinView(viewquery) &&
+				 view_query_has_updatable_rows(viewquery) == NULL &&
+				 !RelationIsSecurityView(rel))
+		{
+			List	   *tables;
+
+			/*
+			 * INSERT and UPDATE need a column of a key-preserved table, and
+			 * DELETE needs exactly one such table.
+			 */
+			viewquery = copyObject(viewquery);
+			OraFlattenJoinAliases(viewquery);
+			tables = OraKeyPreservedTables(viewquery);
+			outer_reloids = lappend_oid(outer_reloids, RelationGetRelid(rel));
+			foreach_int(rtindex, tables)
+			{
+				Bitmapset  *cols = NULL;
+				RangeTblRef rtr = {.type = T_RangeTblRef, .rtindex = rtindex};
+				int			auto_events = 0;
+
+				foreach_node(TargetEntry, tle, viewquery->targetList)
+				{
+					int			col = tle->resno - FirstLowInvalidHeapAttributeNumber;
+
+					if (view_col_is_auto_updatable(&rtr, tle) == NULL &&
+						(include_cols == NULL ||
+						 bms_is_member(col, include_cols)))
+						cols = bms_add_member(cols,
+											  ((Var *) tle->expr)->varattno - FirstLowInvalidHeapAttributeNumber);
+				}
+				if (cols != NULL)
+					auto_events |= (1 << CMD_INSERT) | (1 << CMD_UPDATE);
+				if (list_length(tables) == 1)
+					auto_events |= (1 << CMD_DELETE);
+				events |= auto_events &
+					relation_is_updatable(rt_fetch(rtindex, viewquery->rtable)->relid,
+										  outer_reloids, include_triggers, cols);
+			}
+			outer_reloids = list_delete_last(outer_reloids);
+		}
 	}
 
 	/* If we reach here, the relation may support some update commands */
@@ -3570,6 +3628,81 @@ error_view_not_updatable(Relation view,
 
 
 /*
+ * prepare_join_view -
+ *	  Find the base relation that a command on a view with a join changes.
+ *
+ * This is for rewriteTargetView() in Oracle mode.  cols is the set of modified
+ * columns with the usual offset.  All relations of the view get locked.
+ */
+static int
+prepare_join_view(Query *parsetree, Relation view, Query *viewquery,
+				  Bitmapset *cols)
+{
+	RangeTblEntry *view_rte = rt_fetch(parsetree->resultRelation,
+									   parsetree->rtable);
+	Bitmapset  *columns = NULL;
+	int			col = -1;
+	int			result;
+
+	/*
+	 * Conditions of a security barrier can't be attached to the target if they
+	 * are about other relations of the join.
+	 */
+	if (RelationIsSecurityView(view) || view_rte->securityQuals != NIL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot modify view \"%s\"",
+						RelationGetRelationName(view)),
+				 errdetail("Views with a join that are, or are used in, security_barrier views are not automatically updatable.")));
+
+	/* Neither could the executor check a new row against them. */
+	if (parsetree->commandType != CMD_DELETE &&
+		(parsetree->withCheckOptions != NIL || RelationHasCheckOption(view)))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot modify view \"%s\"",
+						RelationGetRelationName(view)),
+				 errdetail("WITH CHECK OPTION is not supported for a view with a join.")));
+
+	AcquireRewriteLocks(viewquery, true, false);
+	OraFlattenJoinAliases(viewquery);
+
+	while ((col = bms_next_member(cols, col)) >= 0)
+	{
+		AttrNumber	attno = col + FirstLowInvalidHeapAttributeNumber;
+
+		if (attno > 0)
+			columns = bms_add_member(columns, attno);
+	}
+	result = OraJoinViewTarget(NULL, viewquery, parsetree->commandType,
+							   columns, -1);
+
+	/* A new row has nothing of the other relations. */
+	if (parsetree->commandType == CMD_INSERT)
+	{
+		Bitmapset  *used = NULL;
+
+		pull_varattnos((Node *) parsetree->returningList,
+					   parsetree->resultRelation, &used);
+		foreach_node(TargetEntry, tle, viewquery->targetList)
+		{
+			if (!tle->resjunk &&
+				(bms_is_member(tle->resno - FirstLowInvalidHeapAttributeNumber, used) ||
+				 bms_is_member(0 - FirstLowInvalidHeapAttributeNumber, used)) &&
+				!bms_is_subset(pull_varnos(NULL, (Node *) tle->expr),
+							   bms_make_singleton(result)))
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("RETURNING of an INSERT cannot have the column \"%s\" of view \"%s\"",
+								tle->resname, RelationGetRelationName(view)),
+						 errdetail("The column does not belong to the table that gets the row.")));
+		}
+	}
+	return result;
+}
+
+
+/*
  * rewriteTargetView -
  *	  Attempt to rewrite a query where the target relation is a view, so that
  *	  the view's base relation becomes the target relation.
@@ -3585,7 +3718,7 @@ rewriteTargetView(Query *parsetree, Relation view)
 	bool		insert_or_update;
 	const char *auto_update_detail;
 	RangeTblRef *rtr;
-	int			base_rt_index;
+	int			base_rt_index = 0;
 	int			new_rt_index;
 	RangeTblEntry *base_rte;
 	RangeTblEntry *view_rte;
@@ -3596,6 +3729,7 @@ rewriteTargetView(Query *parsetree, Relation view)
 	Relation	base_rel;
 	List	   *view_targetlist;
 	ListCell   *lc;
+	bool		join_view = false;
 
 	/*
 	 * Get the Query from the view's ON SELECT rule.  We're going to munge the
@@ -3660,6 +3794,17 @@ rewriteTargetView(Query *parsetree, Relation view)
 	auto_update_detail =
 		view_query_is_auto_updatable(viewquery, insert_or_update);
 
+	/* In Oracle mode, a view with a join can be updatable, too. */
+	if (auto_update_detail && compatible_db == ORA_PARSER &&
+		parsetree->commandType != CMD_MERGE &&
+		parsetree->onConflict == NULL && parsetree->forPortionOf == NULL &&
+		OraIsJoinView(viewquery) &&
+		view_query_has_updatable_rows(viewquery) == NULL)
+	{
+		join_view = true;
+		auto_update_detail = NULL;
+	}
+
 	if (auto_update_detail)
 		error_view_not_updatable(view,
 								 parsetree->commandType,
@@ -3723,10 +3868,14 @@ rewriteTargetView(Query *parsetree, Relation view)
 			}
 		}
 
-		auto_update_detail = view_cols_are_auto_updatable(viewquery,
-														  modified_cols,
-														  NULL,
-														  &non_updatable_col);
+		if (join_view)
+			base_rt_index = prepare_join_view(parsetree, view, viewquery,
+											  modified_cols);
+		else
+			auto_update_detail = view_cols_are_auto_updatable(viewquery,
+															  modified_cols,
+															  NULL,
+															  &non_updatable_col);
 		if (auto_update_detail)
 		{
 			/*
@@ -3838,15 +3987,38 @@ rewriteTargetView(Query *parsetree, Relation view)
 
 	/*
 	 * If we get here, view_query_is_auto_updatable() has verified that the
-	 * view contains a single base relation.
+	 * view contains a single base relation, or it is a join.
 	 */
-	Assert(list_length(viewquery->jointree->fromlist) == 1);
-	rtr = linitial_node(RangeTblRef, viewquery->jointree->fromlist);
+	if (join_view)
+	{
+		if (!insert_or_update)
+			base_rt_index = prepare_join_view(parsetree, view, viewquery, NULL);
 
-	base_rt_index = rtr->rtindex;
-	base_rte = rt_fetch(base_rt_index, viewquery->rtable);
+		/*
+		 * Add all relations of the view to the command.  The table that is
+		 * changed will get another entry, as below for other views.
+		 */
+		if (parsetree->commandType != CMD_INSERT)
+			base_rt_index += OraAppendJoinView(parsetree, viewquery);
+	}
+	else
+	{
+		Assert(list_length(viewquery->jointree->fromlist) == 1);
+		rtr = linitial_node(RangeTblRef, viewquery->jointree->fromlist);
+		base_rt_index = rtr->rtindex;
+	}
+
+	if (join_view && parsetree->commandType != CMD_INSERT)
+	{
+		base_rte = copyObject(rt_fetch(base_rt_index, parsetree->rtable));
+		base_perminfo = getRTEPermissionInfo(parsetree->rteperminfos, base_rte);
+	}
+	else
+	{
+		base_rte = rt_fetch(base_rt_index, viewquery->rtable);
+		base_perminfo = getRTEPermissionInfo(viewquery->rteperminfos, base_rte);
+	}
 	Assert(base_rte->rtekind == RTE_RELATION);
-	base_perminfo = getRTEPermissionInfo(viewquery->rteperminfos, base_rte);
 
 	/*
 	 * Up to now, the base relation hasn't been touched at all in our query.
@@ -4017,6 +4189,17 @@ rewriteTargetView(Query *parsetree, Relation view)
 				   new_rt_index,
 				   0);
 	Assert(parsetree->resultRelation == new_rt_index);
+
+	/*
+	 * The target becomes a part of the join, and the other relations refer to
+	 * the new entry of it.
+	 */
+	if (join_view && parsetree->commandType != CMD_INSERT)
+	{
+		OraInsertJoinTree(parsetree, viewquery->jointree);
+		parsetree->hasOraJoinTarget = true;
+		ChangeVarNodes((Node *) parsetree, base_rt_index, new_rt_index, 0);
+	}
 
 	/*
 	 * For INSERT/UPDATE we must also update resnos in the targetlist to refer

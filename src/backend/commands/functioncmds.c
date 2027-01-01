@@ -1405,7 +1405,7 @@ interpret_AS_clause(Oid languageOid, const char *languageName,
 							errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 							errmsg("%s is not yet supported in unquoted SQL function body",
 								   GetCommandTagName(CreateCommandTag(q->utilityStmt))));
-				OraRejectInlineCheckOption((Node *) q);
+				OraRejectStoredInlineView((Node *) q);
 				transformed_stmts = lappend(transformed_stmts, q);
 				free_parsestate(pstate);
 			}
@@ -1425,7 +1425,7 @@ interpret_AS_clause(Oid languageOid, const char *languageName,
 						errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 						errmsg("%s is not yet supported in unquoted SQL function body",
 							   GetCommandTagName(CreateCommandTag(q->utilityStmt))));
-			OraRejectInlineCheckOption((Node *) q);
+			OraRejectStoredInlineView((Node *) q);
 			free_parsestate(pstate);
 
 			*sql_body_out = (Node *) q;

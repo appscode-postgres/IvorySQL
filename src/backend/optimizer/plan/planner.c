@@ -3239,6 +3239,16 @@ preprocess_rowmarks(PlannerInfo *root)
 			parse->commandType != CMD_DELETE &&
 			parse->commandType != CMD_MERGE)
 			return;
+
+		/*
+		 * If another transaction has changed a row that a command on a view
+		 * with a join wants to change, the row may now belong to other rows
+		 * of the other relations than before, so they have to be read again.
+		 * That's possible because a key-preserved table has no more than one
+		 * row of the join for each of its rows.
+		 */
+		if (parse->hasOraJoinTarget)
+			return;
 	}
 
 	/*
