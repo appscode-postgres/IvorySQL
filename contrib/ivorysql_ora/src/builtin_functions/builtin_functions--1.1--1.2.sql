@@ -1927,3 +1927,19 @@ ALTER OPERATOR FAMILY sys.oradatetime_ops USING btree ADD
     sys.in_range(sys.oratimestamp, sys.oratimestamp, sys.dsinterval, pg_catalog.bool, pg_catalog.bool),
   FUNCTION 3 (sys.oratimestamp, sys.yminterval)
     sys.in_range(sys.oratimestamp, sys.oratimestamp, sys.yminterval, pg_catalog.bool, pg_catalog.bool);
+
+/* pg_catalog.text means PostgreSQL's form of the number now, 0.5 rather than .5 */
+CREATE OR REPLACE FUNCTION sys.substr(pg_catalog.float8, pg_catalog.float8, pg_catalog.float8)
+RETURNS pg_catalog.text
+LANGUAGE SQL STABLE STRICT PARALLEL SAFE
+RETURN sys.substr(sys.to_char($1)::pg_catalog.text, $2, $3);
+
+CREATE OR REPLACE FUNCTION sys.substr(pg_catalog.numeric, pg_catalog.float8, pg_catalog.float8)
+RETURNS pg_catalog.text
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
+RETURN sys.substr(sys.to_char($1)::pg_catalog.text, $2, $3);
+
+CREATE OR REPLACE FUNCTION sys.substr(sys.number, pg_catalog.float8, pg_catalog.float8)
+RETURNS pg_catalog.text
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
+RETURN sys.substr(sys.to_char($1)::pg_catalog.text, $2, $3);

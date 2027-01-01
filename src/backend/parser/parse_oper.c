@@ -873,8 +873,11 @@ make_op(ParseState *pstate, List *opname, Node *ltree, Node *rtree,
 
 	opform = (Form_pg_operator) GETSTRUCT(tup);
 
-	/* Oracle writes a number that is part of a string in its own way */
-	if (compatible_db == ORA_PARSER && ltree != NULL &&
+	/*
+	 * Oracle writes a number that is part of a string in its own way, but not if
+	 * the operator of PostgreSQL is named
+	 */
+	if (compatible_db == ORA_PARSER && ltree != NULL && list_length(opname) == 1 &&
 		(opform->oprcode == F_TEXTANYCAT || opform->oprcode == F_ANYTEXTCAT))
 	{
 		Node	  **number = (opform->oprcode == F_TEXTANYCAT) ? &rtree : &ltree;

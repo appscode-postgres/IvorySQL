@@ -187,6 +187,9 @@ start_postmaster(ClusterInfo *cluster, bool report_and_exit_on_error)
 	/* prevent TCP/IP connections, restrict socket access */
 	strcat(socket_string,
 		   " -c listen_addresses='' -c unix_socket_permissions=0700");
+	/* the Oracle port has its own list of addresses */
+	if (cluster->controldata.database_mode_is_oracle)
+		strcat(socket_string, " -c ivorysql.listen_addresses=''");
 
 	/* Have a sockdir?	Tell the postmaster. */
 	if (cluster->sockdir)

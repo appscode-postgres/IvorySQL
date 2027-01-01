@@ -280,6 +280,7 @@ struct ParseState
 	bool		p_hasTargetSRFs;
 	bool		p_nls_default;	/* see TypeCast.nls_default */
 	bool		p_plisql_expr;	/* not part of an SQL statement */
+	bool		p_pg_number_text;	/* see OraIsPostgresNumberText() */
 	bool		p_hasSubLinks;
 	bool		p_hasModifyingCTE;
 

@@ -609,3 +609,17 @@ INSERT INTO ddl_state VALUES (1, NULL, -5);
 ALTER TABLE ddl_state ADD CONSTRAINT ddl_state_ck2 CHECK (b > 10) ENABLE NOVALIDATE;
 ALTER TABLE ddl_state ADD CONSTRAINT ddl_state_fk2 FOREIGN KEY (b) REFERENCES ddl_state (id) ENABLE NOVALIDATE;
 CREATE VIEW ddl_null_view AS SELECT SUM(NULL) AS a, MAX(NULL) AS b, NVL(UPPER(dummy), 5) AS c FROM dual GROUP BY dummy;
+
+-- Strings made of numbers, which depend on the mode of whoever wrote the expression
+CREATE TABLE number_text (n number, i interval day to second,
+  ora varchar2(40) GENERATED ALWAYS AS (TO_CHAR(n)) STORED);
+CREATE VIEW number_text_ora AS
+  SELECT n || 'x' AS a, CAST(n AS varchar2(40)) AS b, i || '' AS c, TO_CHAR(i) AS d FROM number_text;
+SET ivorysql.compatible_mode = pg;
+ALTER TABLE number_text ADD pg text GENERATED ALWAYS AS (n::text) STORED;
+CREATE INDEX number_text_pg_idx ON number_text ((n::text));
+CREATE VIEW number_text_pg AS
+  SELECT n || 'x' AS a, n::text AS b, i || '' AS c, 'x' || n AS d, n::varchar(3) AS e,
+    lower(n::varchar) AS f, n::text || i AS g FROM number_text;
+SET ivorysql.compatible_mode = oracle;
+INSERT INTO number_text (n, i) VALUES (0.5, INTERVAL '5' HOUR);

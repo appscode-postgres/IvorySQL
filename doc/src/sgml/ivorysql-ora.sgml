@@ -621,17 +621,27 @@ SELECT TO_CHAR(0.50), -0.5 || 'x', CAST(1/3 AS VARCHAR2(40)) FROM dual;
    cases.
   </para>
 
+  <para>
+   Expressions in views, indexes and so on keep the form of the mode in which they
+   were created.  In <productname>Oracle</productname> mode, those that write
+   <literal>0.5</literal> are displayed with the type
+   <literal>pg_catalog.text</literal> or the operator
+   <literal>OPERATOR(pg_catalog.||)</literal>, which can also be used in queries
+   to get this form.
+  </para>
+
   <note>
    <para>
     Earlier versions wrote <literal>0.5</literal>.  Strings that are stored in
-    tables are unchanged.  After an update of an existing database, including one
-    with <application>pg_upgrade</application>, indexes on expressions that
-    convert numbers or intervals to strings, such as
-    <literal>TO_CHAR(amount)</literal>, must be rebuilt with
-    <xref linkend="sql-reindex"/>, or their queries miss rows.  An index on an
-    implicit conversion, such as <literal>amount || ''</literal>, must be dropped
-    and created again to be used.  Check constraints, generated columns and
-    partition keys with such expressions need the same attention.
+    tables are unchanged.  After a dump and restore, expressions have the new
+    form.  <xref linkend="pgupgrade"/> finds indexes, constraints and stored
+    generated columns that convert numbers or intervals to strings, or call a
+    function of the user that could do it.  It marks the indexes and constraints
+    as not valid and writes the script <filename>rebuild_number_text.sql</filename>,
+    which rebuilds or checks them.  Until the script has run, such indexes
+    aren't used.  <application>pg_upgrade</application> refuses partitioned
+    tables with such a conversion in the partition key, as their rows can belong
+    to other partitions now.
    </para>
   </note>
  </sect2>

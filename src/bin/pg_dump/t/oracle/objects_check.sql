@@ -207,3 +207,8 @@ CALL DBMS_SESSION.SET_CONTEXT('app_ctx', 'who', 'bob');
 SELECT conname, conenforced, convalidated, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'ddl_state'::regclass ORDER BY conname COLLATE "C";
 SELECT * FROM ddl_state;
 SELECT * FROM ddl_null_view;
+
+-- Strings made of numbers
+SELECT * FROM number_text;
+SELECT * FROM number_text_ora;
+SELECT * FROM number_text_pg;
