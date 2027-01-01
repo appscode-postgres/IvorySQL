@@ -518,6 +518,26 @@ END;
    <function>DBMS_UTILITY.FORMAT_ERROR_BACKTRACE</function> work in all these
    places.
   </para>
+
+  <para>
+   A function with the clause <literal>DETERMINISTIC</literal> can be used in the
+   expression of an index.  The clause is a promise, and does not restrict what
+   the function does.  If PL/iSQL code calls it, it runs each time.  In an SQL
+   statement, it runs again only if its arguments differ from those of the
+   previous row.  There it sees the data as of the start of the statement, and
+   cannot execute commands like <command>INSERT</command> itself, unless it is
+   autonomous.  <literal>IMMUTABLE</literal> means the same for functions in
+   PL/iSQL.
+  </para>
+
+  <para>
+   The planner does not know the value of such a function when it estimates how
+   many rows a condition selects.  It uses an index on the column as with any
+   other value, but for a range like <literal>d &gt;= first_day(2026)</literal> it
+   assumes the same share of the table for all values.  If that leads to a bad
+   plan, compute the value first, and use it in the statement as a variable or a
+   bind variable.
+  </para>
  </refsect1>
 
  <refsect1 id="sql-createpackagebody-parameters">

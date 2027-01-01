@@ -1727,6 +1727,7 @@ typedef struct PLiSQL_function
 	bool		fn_is_autonomous;	/* PRAGMA AUTONOMOUS_TRANSACTION? */
 	bool		has_savepoints; /* does it have SAVEPOINT statements? */
 	bool		fn_has_declarations;	/* are its own declarations complete? */
+	bool		fn_deterministic;	/* DETERMINISTIC, also known as IMMUTABLE? */
 	PLiSQL_var *bulk_rowcount;	/* SQL%BULK_ROWCOUNT, or NULL if not used */
 	PLiSQL_var *bulk_exceptions;	/* SQL%BULK_EXCEPTIONS, or NULL */
 	PLiSQL_var *sqlcode;		/* SQLCODE outside of handlers, or NULL */
@@ -2326,6 +2327,15 @@ typedef struct PLiSQL_routine_state
 } PLiSQL_routine_state;
 
 extern PLiSQL_routine_state plisql_routine_state;
+
+/* Does an SQL statement call the routine that starts now, and not PL/iSQL? */
+static inline bool
+plisql_called_by_sql(void)
+{
+	return plisql_routine_state.estate == NULL ||
+		plisql_routine_state.sql_running || plisql_routine_state.in_query;
+}
+
 extern void plisql_leave_routine(const PLiSQL_routine_state *caller, bool failed);
 
 /*

@@ -1201,6 +1201,7 @@ do_compile(FunctionCallInfo fcinfo,
 
 	/* Remember if function is STABLE/IMMUTABLE */
 	function->fn_readonly = (procStruct->provolatile != PROVOLATILE_VOLATILE);
+	function->fn_deterministic = (procStruct->provolatile == PROVOLATILE_IMMUTABLE);
 
 	/*
 	 * Create the magic FOUND variable.

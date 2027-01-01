@@ -5820,7 +5820,18 @@ evaluate_function(Oid funcid, Oid result_type, int32 result_typmod,
 	 * time to execution time is worth taking in preference to not being able
 	 * to estimate the value at all.
 	 */
-	if (funcform->provolatile == PROVOLATILE_IMMUTABLE)
+	if (funcform->provolatile == PROVOLATILE_IMMUTABLE &&
+		funcform->prolang == LANG_PLISQL_OID)
+	{
+		/*
+		 * DETERMINISTIC in Oracle doesn't restrict what a function does.  It
+		 * can read tables or write output, and must run when the plan does,
+		 * which can be often, or never.  The handler of the language saves
+		 * calls within a statement.
+		 */
+		return NULL;
+	}
+	else if (funcform->provolatile == PROVOLATILE_IMMUTABLE)
 		 /* okay */ ;
 	else if (context->estimate && funcform->provolatile == PROVOLATILE_STABLE)
 		 /* okay */ ;

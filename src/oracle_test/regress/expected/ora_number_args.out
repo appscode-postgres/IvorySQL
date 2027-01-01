@@ -585,7 +585,7 @@ EXPLAIN (COSTS OFF) SELECT * FROM t WHERE i = sf(2.5);
           QUERY PLAN          
 ------------------------------
  Index Scan using t_pkey on t
-   Index Cond: (i = 6)
+   Index Cond: (i = sf(3))
 (2 rows)
 
 EXPLAIN (COSTS OFF) SELECT * FROM t WHERE sf(x) = 6;
