@@ -3166,6 +3166,7 @@ plisql_build_variable(const char *refname, int lineno, PLiSQL_type * dtype,
 				var->refname = pstrdup(refname);
 				var->lineno = lineno;
 				var->datatype = dtype;
+				var->is_cursor = (dtype->typoid == REFCURSOROID);
 				/* other fields are left as 0, might be changed by caller */
 
 				/* preset to be NULL */

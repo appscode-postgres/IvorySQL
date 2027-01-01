@@ -6448,3 +6448,47 @@ END;
 /
 SELECT many_defaults.f AS a, many_defaults.f(5) AS b, many_defaults.f(p60 => 1) AS c FROM dual;
 DROP PACKAGE many_defaults;
+
+-- the cursors of a package are closed with it, also those of a block in it
+CREATE TABLE pkg_cursor_t (a integer);
+CREATE PACKAGE pkg_cursor IS
+  CURSOR c1 IS SELECT a FROM pkg_cursor_t;
+  PROCEDURE open_it;
+END;
+/
+CREATE PACKAGE BODY pkg_cursor IS
+  PROCEDURE open_it IS BEGIN OPEN c1; END;
+BEGIN
+  DECLARE
+    c2 SYS_REFCURSOR;
+    CURSOR c3 IS SELECT a + 3 FROM pkg_cursor_t;
+  BEGIN
+    OPEN c2 FOR SELECT a + 2 FROM pkg_cursor_t;
+    OPEN c3;
+  END;
+END;
+/
+BEGIN TRANSACTION;
+CALL pkg_cursor.open_it();
+SELECT statement FROM pg_cursors ORDER BY statement;
+DISCARD PACKAGE;
+SELECT statement FROM pg_cursors ORDER BY statement;
+CALL pkg_cursor.open_it();
+SELECT count(*) FROM pg_cursors;
+CREATE OR REPLACE PACKAGE BODY pkg_cursor IS
+  PROCEDURE open_it IS BEGIN OPEN c1; END;
+BEGIN
+  DECLARE
+    c2 SYS_REFCURSOR;
+  BEGIN
+    OPEN c2 FOR SELECT a + 2 FROM pkg_cursor_t;
+  END;
+END;
+/
+SELECT statement FROM pg_cursors ORDER BY statement;
+CALL pkg_cursor.open_it();
+SELECT count(*) FROM pg_cursors;
+DROP PACKAGE pkg_cursor;
+SELECT statement FROM pg_cursors ORDER BY statement;
+COMMIT;
+DROP TABLE pkg_cursor_t;

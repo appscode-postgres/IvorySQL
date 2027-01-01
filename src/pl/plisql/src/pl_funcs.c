@@ -833,12 +833,11 @@ plisql_free_function_memory(PLiSQL_function * func,
 					free_expr(var->cursor_explicit_expr, NULL);
 
 					/*
-					 * Close package-level explicit cursor if open.  Don't look
-					 * at the data type, it can belong to another package that
-					 * is free already.
+					 * Close the cursors of a package, also those that a block
+					 * in it has declared.  Don't look at the data type, it can
+					 * belong to another package that is free already.
 					 */
 					if (OidIsValid(var->pkgoid) &&
-						var->cursor_explicit_expr != NULL &&
 						plisql_cursor_is_open(var))
 						plisql_close_package_cursorvar(var);
 				}

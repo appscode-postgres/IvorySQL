@@ -3214,7 +3214,7 @@ plisql_close_package_cursorvar(PLiSQL_var *var)
 	Portal		portal;
 	char	   *curname;
 
-	Assert(var->datatype->typoid == REFCURSOROID);
+	Assert(var->is_cursor);
 
 	curname = plisql_get_portal_from_var(var);
 	portal = SPI_cursor_find(curname);
@@ -3579,7 +3579,7 @@ plisql_cursor_is_open(PLiSQL_var *var)
 {
 	bool isopen = false;
 
-	if (var->datatype->typoid == REFCURSOROID)
+	if (var->is_cursor)
 		isopen = !var->isnull;
 
 	return isopen;

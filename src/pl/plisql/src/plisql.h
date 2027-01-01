@@ -499,6 +499,8 @@ typedef struct PLiSQL_var
 	/* end of PLiSQL_variable fields */
 
 	PLiSQL_type *datatype;
+	bool		is_cursor;		/* is that refcursor?  For when "datatype" can
+								 * be free already */
 
 	/*
 	 * Variables declared as CURSOR FOR <query> are mostly like ordinary
