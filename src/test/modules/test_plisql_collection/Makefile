@@ -4,6 +4,7 @@ MODULE_big = test_plisql_collection
 OBJS = \
 	$(WIN32RES) \
 	pl_collection_runtime.o \
+	pl_open_record.o \
 	test_plisql_collection.o
 PGFILEDESC = "test_plisql_collection - unit tests for the plisql collection runtime"
 
@@ -38,3 +39,4 @@ endif
 # Must follow the includes above: vpath is processed immediately, so
 # srcdir has to be defined by the time this line is read.
 vpath pl_collection_runtime.c $(srcdir)/../../../pl/plisql/src
+vpath pl_open_record.c $(srcdir)/../../../pl/plisql/src
