@@ -35,110 +35,246 @@
 #include "commands/ora_partition.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
+#include "optimizer/optimizer.h"
 #include "parser/analyze.h"
 #include "parser/parse_ora_view.h"
 #include "parser/parse_relation.h"
 #include "parser/parsetree.h"
+#include "rewrite/oraJoinView.h"
 #include "rewrite/rewriteHandler.h"
 #include "rewrite/rewriteManip.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 
 /*
- * Report that an inline view can't be changed.  Oracle has an error of its own
- * if the reason is a join.
+ * Look for an inline view in the join tree of an inline view that can be
+ * replaced by the tables in it.  *link is where it is referenced.  The side of
+ * an outer join that can be null is left alone, as it can't be changed.
+ *
+ * If there is none, *detail is the reason why one couldn't be replaced.
  */
-static void
-inline_view_not_updatable(ParseState *pstate, Query *viewquery, CmdType command,
-						  const char *detail, int location)
+static RangeTblRef *
+find_nested_inline_view(Query *viewquery, Node **link, Node ***found,
+						const char **detail)
 {
-	List	   *fromlist = viewquery->jointree->fromlist;
-	bool		is_join = list_length(fromlist) > 1 ||
-		(list_length(fromlist) == 1 && IsA(linitial(fromlist), JoinExpr));
+	Node	   *jtnode = *link;
 
-	if (is_join && viewquery->setOperations == NULL &&
-		viewquery->groupClause == NIL && viewquery->distinctClause == NIL &&
-		!viewquery->hasAggs)
-		ereport(ERROR,
-				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-				 command == CMD_DELETE ?
-				 errmsg("ORA-01752: cannot delete from view without exactly one key-preserved table") :
-				 errmsg("ORA-01779: cannot modify a column which maps to a non key-preserved table"),
-				 errdetail("An inline view with a join cannot be modified, even if it has a key-preserved table."),
-				 command == CMD_INSERT ? 0 :
-				 errhint("Use MERGE, or a condition with a subquery."),
-				 parser_errposition(pstate, location)));
+	if (IsA(jtnode, RangeTblRef))
+	{
+		RangeTblRef *rtr = (RangeTblRef *) jtnode;
+		RangeTblEntry *rte = rt_fetch(rtr->rtindex, viewquery->rtable);
+		const char *reason;
 
-	ereport(ERROR,
-			(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-			 errmsg("ORA-01732: data manipulation operation not legal on this view"),
-			 errdetail_internal("%s", _(detail)),
-			 parser_errposition(pstate, location)));
+		if (rte->rtekind != RTE_SUBQUERY)
+			return NULL;
+		reason = view_query_has_updatable_rows(rte->subquery);
+		if (reason == NULL && rte->subquery->rowMarks != NIL)
+			reason = gettext_noop("Views containing FOR UPDATE are not updatable here.");
+		if (reason == NULL && rte->subquery->jointree->fromlist == NIL)
+			reason = gettext_noop("Views that do not select from a single table or view are not automatically updatable.");
+		if (reason != NULL)
+		{
+			*detail = reason;
+			return NULL;
+		}
+		*found = link;
+		return rtr;
+	}
+	else if (IsA(jtnode, FromExpr))
+	{
+		ListCell   *lc;
+
+		foreach(lc, ((FromExpr *) jtnode)->fromlist)
+		{
+			RangeTblRef *result;
+
+			result = find_nested_inline_view(viewquery, (Node **) &lfirst(lc),
+											 found, detail);
+			if (result)
+				return result;
+		}
+	}
+	else if (IsA(jtnode, JoinExpr))
+	{
+		JoinExpr   *join = (JoinExpr *) jtnode;
+		RangeTblRef *result = NULL;
+
+		if (join->jointype == JOIN_INNER || join->jointype == JOIN_LEFT)
+			result = find_nested_inline_view(viewquery, &join->larg, found,
+											 detail);
+		if (result == NULL &&
+			(join->jointype == JOIN_INNER || join->jointype == JOIN_RIGHT))
+			result = find_nested_inline_view(viewquery, &join->rarg, found,
+											 detail);
+		return result;
+	}
+	return NULL;
 }
 
 /*
- * Replace an inline view in an inline view by the table in it, if possible.
- * Returns NULL, or the reason why it isn't updatable.
+ * Replace the inline views in an inline view by the tables in them, as far as
+ * possible.  Returns the new query; *detail is the reason if one is left.
  */
-static const char *
-flatten_inline_view(Query *viewquery)
+static Query *
+flatten_inline_view(Query *viewquery, const char **detail)
 {
 	RangeTblRef *rtr;
-	RangeTblEntry *rte;
-	Query	   *subquery;
-	const char *detail;
-	RangeTblEntry *base_rte;
-	RTEPermissionInfo *base_perminfo;
-	int			base_index;
-	int			new_index;
+	Node	   *jointree = (Node *) viewquery->jointree;
+	Node	  **link;
 
-	check_stack_depth();
+	if (viewquery->setOperations != NULL)
+		return viewquery;
+	OraFlattenJoinAliases(viewquery);
+	jointree = (Node *) viewquery->jointree;
 
-	if (viewquery->setOperations != NULL ||
-		list_length(viewquery->jointree->fromlist) != 1 ||
-		!IsA(linitial(viewquery->jointree->fromlist), RangeTblRef))
-		return NULL;			/* the caller finds the reason */
-	rtr = linitial_node(RangeTblRef, viewquery->jointree->fromlist);
-	rte = rt_fetch(rtr->rtindex, viewquery->rtable);
-	if (rte->rtekind != RTE_SUBQUERY)
-		return NULL;
+	while ((rtr = find_nested_inline_view(viewquery, &jointree, &link,
+										  detail)) != NULL)
+	{
+		int			rtindex = rtr->rtindex;
+		RangeTblEntry *rte = rt_fetch(rtindex, viewquery->rtable);
+		RangeTblEntry *old_rte = copyObject(rte);
+		Query	   *subquery = rte->subquery;
+		FromExpr   *from = subquery->jointree;
 
-	subquery = rte->subquery;
-	detail = flatten_inline_view(subquery);
-	if (detail == NULL)
-		detail = view_query_is_auto_updatable(subquery, false);
-	if (detail)
-		return detail;
-	if (subquery->rowMarks != NIL)
-		return gettext_noop("Views containing FOR UPDATE are not updatable here.");
+		CHECK_FOR_INTERRUPTS();
 
-	base_index = linitial_node(RangeTblRef, subquery->jointree->fromlist)->rtindex;
-	base_rte = rt_fetch(base_index, subquery->rtable);
-	base_perminfo = getRTEPermissionInfo(subquery->rteperminfos, base_rte);
+		OraFlattenJoinAliases(subquery);
+		from = subquery->jointree;
+		IncrementVarSublevelsUp((Node *) subquery, -1, 1);
+		OraAppendJoinView(viewquery, subquery);
 
-	viewquery->rtable = lappend(viewquery->rtable, base_rte);
-	new_index = list_length(viewquery->rtable);
-	viewquery->rteperminfos = lappend(viewquery->rteperminfos, base_perminfo);
-	base_rte->perminfoindex = list_length(viewquery->rteperminfos);
+		/* Put the tables into the place of the subquery. */
+		if (list_length(from->fromlist) == 1 && from->quals == NULL)
+			*link = linitial(from->fromlist);
+		else
+			*link = (Node *) makeFromExpr(from->fromlist, from->quals);
 
-	IncrementVarSublevelsUp((Node *) subquery->targetList, -1, 1);
-	IncrementVarSublevelsUp(subquery->jointree->quals, -1, 1);
-	ChangeVarNodes((Node *) subquery->targetList, base_index, new_index, 0);
-	ChangeVarNodes(subquery->jointree->quals, base_index, new_index, 0);
+		/* The entry in the range table stays, but it isn't used anymore. */
+		rte->rtekind = RTE_RESULT;
+		rte->subquery = NULL;
+		rte->lateral = false;
+		rte->inFromCl = false;
 
-	viewquery->targetList = (List *)
-		ReplaceVarsFromTargetList((Node *) viewquery->targetList,
-								  rtr->rtindex, 0, rte, subquery->targetList,
-								  0, REPLACEVARS_REPORT_ERROR, 0,
-								  &viewquery->hasSubLinks);
-	viewquery->jointree->quals =
-		ReplaceVarsFromTargetList(viewquery->jointree->quals,
-								  rtr->rtindex, 0, rte, subquery->targetList,
-								  0, REPLACEVARS_REPORT_ERROR, 0,
-								  &viewquery->hasSubLinks);
-	AddQual(viewquery, subquery->jointree->quals);
-	rtr->rtindex = new_index;
-	return NULL;
+		viewquery = (Query *)
+			ReplaceVarsFromTargetList((Node *) viewquery, rtindex, 0, old_rte,
+									  subquery->targetList, 0,
+									  REPLACEVARS_REPORT_ERROR, 0, NULL);
+		jointree = (Node *) viewquery->jointree;
+
+		/* Have only one list of tables and conditions if possible. */
+		for (;;)
+		{
+			FromExpr   *top = viewquery->jointree;
+			List	   *fromlist = NIL;
+			List	   *quals = NIL;
+
+			foreach_ptr(Node, item, top->fromlist)
+			{
+				if (IsA(item, FromExpr))
+				{
+					fromlist = list_concat(fromlist,
+										   ((FromExpr *) item)->fromlist);
+					if (((FromExpr *) item)->quals)
+						quals = lappend(quals, ((FromExpr *) item)->quals);
+				}
+				else
+					fromlist = lappend(fromlist, item);
+			}
+			if (list_length(fromlist) == list_length(top->fromlist) &&
+				quals == NIL &&
+				!(list_length(fromlist) == 1 && IsA(linitial(top->fromlist), FromExpr)))
+				break;
+			top->fromlist = fromlist;
+			foreach_ptr(Node, qual, quals)
+				AddQual(viewquery, qual);
+		}
+	}
+	return viewquery;
+}
+
+/* Find the column of an inline view that a target of SET or INSERT refers to. */
+static TargetEntry *
+find_target_column(ParseState *pstate, Query *viewquery, int ncolumns,
+				   const char *viewname, ResTarget *column)
+{
+	char	   *origname = column->name;
+	TargetEntry *found = NULL;
+
+	for (;;)
+	{
+		foreach_node(TargetEntry, tle, viewquery->targetList)
+		{
+			if (foreach_current_index(tle) >= ncolumns)
+				break;
+			if (tle->resjunk || strcmp(tle->resname, column->name) != 0)
+				continue;
+			if (found)
+				ereport(ERROR,
+						(errcode(ERRCODE_AMBIGUOUS_COLUMN),
+						 errmsg("column reference \"%s\" is ambiguous",
+								column->name),
+						 parser_errposition(pstate, column->location)));
+			found = tle;
+		}
+
+		/* it can also be the name of the view, followed by the column */
+		if (found == NULL && column->name == origname &&
+			strcmp(column->name, viewname) == 0 &&
+			column->indirection != NIL &&
+			IsA(linitial(column->indirection), String))
+		{
+			column->name = strVal(linitial(column->indirection));
+			column->indirection = list_copy_tail(column->indirection, 1);
+			continue;
+		}
+		break;
+	}
+	if (found == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_COLUMN),
+				 errmsg("column \"%s\" of the inline view does not exist",
+						column->name),
+				 parser_errposition(pstate, column->location)));
+	return found;
+}
+
+/*
+ * Find the table of a join that the command changes.
+ */
+static int
+inline_join_target(ParseState *pstate, OraInlineView *inlineview,
+				   RangeVar *relation, Query *viewquery, CmdType command,
+				   List *columns)
+{
+	Bitmapset  *colnos = NULL;
+
+	if (inlineview->option != NO_CHECK_OPTION && command != CMD_DELETE)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("WITH CHECK OPTION is not supported for INSERT and UPDATE on an inline view with a join"),
+				 parser_errposition(pstate, inlineview->location)));
+
+	foreach_node(ResTarget, orig, columns)
+	{
+		ResTarget  *column = makeNode(ResTarget);
+
+		*column = *orig;
+		colnos = bms_add_member(colnos,
+								find_target_column(pstate, viewquery,
+												   list_length(viewquery->targetList),
+												   relation->alias ? relation->alias->aliasname : "",
+												   column)->resno);
+	}
+	if (columns == NIL && command == CMD_INSERT)
+	{
+		foreach_node(TargetEntry, tle, viewquery->targetList)
+		{
+			if (!tle->resjunk)
+				colnos = bms_add_member(colnos, tle->resno);
+		}
+	}
+	return OraJoinViewTarget(pstate, viewquery, command, colnos,
+							 inlineview->location);
 }
 
 /*
@@ -147,10 +283,13 @@ flatten_inline_view(Query *viewquery)
  *
  * This is used instead of setTargetTable().  pstate->p_target_nsitem is that of
  * the real target, and target->view_nsitem that of the subquery, which is the
- * one that is in the namespace for UPDATE and DELETE.
+ * one that is in the namespace for UPDATE and DELETE.  columns are the targets
+ * of SET, or the columns of INSERT if there is a list of them; in a join, they
+ * tell which table it is.
  */
 OraInlineTarget *
-OraSetInlineViewTarget(ParseState *pstate, RangeVar *relation, CmdType command)
+OraSetInlineViewTarget(ParseState *pstate, RangeVar *relation, CmdType command,
+					   List *columns)
 {
 	OraInlineView *inlineview = castNode(OraInlineView, relation->orainlineview);
 	OraInlineTarget *target = palloc0_object(OraInlineTarget);
@@ -158,7 +297,7 @@ OraSetInlineViewTarget(ParseState *pstate, RangeVar *relation, CmdType command)
 	Query	   *viewquery;
 	List	   *tlist = NIL;
 	bool		has_rowid = false;
-	const char *detail;
+	const char *detail = NULL;
 	int			view_index;
 	RangeTblEntry *base_rte;
 	RTEPermissionInfo *base_perminfo;
@@ -184,14 +323,28 @@ OraSetInlineViewTarget(ParseState *pstate, RangeVar *relation, CmdType command)
 				 errmsg("FOR UPDATE is not allowed in an inline view that is modified"),
 				 parser_errposition(pstate, inlineview->location)));
 
-	detail = flatten_inline_view(viewquery);
-	if (detail == NULL)
-		detail = view_query_is_auto_updatable(viewquery, command != CMD_DELETE);
-	if (detail)
-		inline_view_not_updatable(pstate, viewquery, command, detail,
-								  inlineview->location);
+	viewquery = flatten_inline_view(viewquery, &detail);
+	if (OraIsJoinView(viewquery) &&
+		view_query_has_updatable_rows(viewquery) == NULL)
+	{
+		view_index = inline_join_target(pstate, inlineview, relation,
+										viewquery, command, columns);
+		target->is_join = true;
+	}
+	else
+	{
+		const char *reason;
 
-	view_index = linitial_node(RangeTblRef, viewquery->jointree->fromlist)->rtindex;
+		reason = view_query_is_auto_updatable(viewquery, command != CMD_DELETE);
+		if (reason)
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("ORA-01732: data manipulation operation not legal on this view"),
+					 errdetail_internal("%s", _(detail ? detail : reason)),
+					 parser_errposition(pstate, inlineview->location)));
+		view_index = linitial_node(RangeTblRef, viewquery->jointree->fromlist)->rtindex;
+	}
+
 	base_rte = rt_fetch(view_index, viewquery->rtable);
 	base_perminfo = getRTEPermissionInfo(viewquery->rteperminfos, base_rte);
 
@@ -241,7 +394,8 @@ OraSetInlineViewTarget(ParseState *pstate, RangeVar *relation, CmdType command)
 	 * As in Oracle, the rows have the ROWID of the table, also if the subquery
 	 * doesn't select it.  Drivers use this to change a row of a result.
 	 */
-	if (!has_rowid && pstate->p_target_relation->rd_rel->relhasrowid)
+	if (!has_rowid && !target->is_join &&
+		pstate->p_target_relation->rd_rel->relhasrowid)
 	{
 		Var		   *var = makeVar(view_index, RowIdAttributeNumber, ROWIDOID,
 								  -1, InvalidOid, 0);
@@ -336,45 +490,11 @@ OraInlineViewTargetColumns(ParseState *pstate, OraInlineTarget *target,
 	foreach_node(ResTarget, orig, columns)
 	{
 		ResTarget  *column = makeNode(ResTarget);
-		TargetEntry *found = NULL;
+		TargetEntry *found;
 
 		*column = *orig;
-		for (;;)
-		{
-			foreach_node(TargetEntry, tle, target->query->targetList)
-			{
-				if (foreach_current_index(tle) >= target->ncolumns)
-					break;
-				if (strcmp(tle->resname, column->name) != 0)
-					continue;
-				if (found)
-					ereport(ERROR,
-							(errcode(ERRCODE_AMBIGUOUS_COLUMN),
-							 errmsg("column reference \"%s\" is ambiguous",
-									column->name),
-							 parser_errposition(pstate, column->location)));
-				found = tle;
-			}
-
-			/* it can also be the name of the view, followed by the column */
-			if (found == NULL && column->name == orig->name &&
-				strcmp(column->name, viewname) == 0 &&
-				column->indirection != NIL &&
-				IsA(linitial(column->indirection), String))
-			{
-				column->name = strVal(linitial(column->indirection));
-				column->indirection = list_copy_tail(column->indirection, 1);
-				continue;
-			}
-			break;
-		}
-		if (found == NULL)
-			ereport(ERROR,
-					(errcode(ERRCODE_UNDEFINED_COLUMN),
-					 errmsg("column \"%s\" of the inline view does not exist",
-							column->name),
-					 parser_errposition(pstate, column->location)));
-
+		found = find_target_column(pstate, target->query, target->ncolumns,
+								   viewname, column);
 		column->name = base_column_name(pstate, target, found, column->location);
 		result = lappend(result, column);
 	}
@@ -416,6 +536,28 @@ column_used_walker(Node *node, column_used_context *context)
 	return expression_tree_walker(node, column_used_walker, context);
 }
 
+/* A new row in a join has nothing of the other tables. */
+static void
+check_insert_returning(Query *qry, OraInlineTarget *target)
+{
+	Bitmapset  *used = NULL;
+
+	pull_varattnos((Node *) qry->returningList,
+				   target->view_nsitem->p_rtindex, &used);
+	foreach_node(TargetEntry, tle, target->query->targetList)
+	{
+		if ((bms_is_member(tle->resno - FirstLowInvalidHeapAttributeNumber, used) ||
+			 bms_is_member(0 - FirstLowInvalidHeapAttributeNumber, used)) &&
+			!bms_is_subset(pull_varnos(NULL, (Node *) tle->expr),
+						   bms_make_singleton(target->base_index)))
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("RETURNING of an INSERT cannot have the column \"%s\" of the inline view",
+							tle->resname),
+					 errdetail("The column does not belong to the table that gets the row.")));
+	}
+}
+
 /*
  * OraFinishInlineView
  *		Turn the finished query into one on the table.
@@ -451,8 +593,18 @@ OraFinishInlineView(Query *qry, OraInlineTarget *target)
 	}
 
 	/* A subquery in the inline view can have a CTE of the command. */
-	IncrementVarSublevelsUp((Node *) viewquery->targetList, -1, 1);
-	IncrementVarSublevelsUp(viewqual, -1, 1);
+	IncrementVarSublevelsUp((Node *) viewquery, -1, 1);
+
+	/* Add the other tables of a join, and let them refer to the target. */
+	if (target->is_join && target->command != CMD_INSERT)
+	{
+		target->base_index += OraAppendJoinView(qry, viewquery);
+		OraInsertJoinTree(qry, viewquery->jointree);
+		ChangeVarNodes((Node *) qry, target->base_index, result_index, 0);
+		qry->hasOraJoinTarget = true;
+	}
+	else if (target->is_join)
+		check_insert_returning(qry, target);
 
 	ChangeVarNodes((Node *) viewquery->targetList, target->base_index,
 				   result_index, 0);
@@ -495,35 +647,40 @@ OraFinishInlineView(Query *qry, OraInlineTarget *target)
 	return qry;
 }
 
-/* Does a query have WITH CHECK OPTION of an inline view? */
+/*
+ * Does a query have an inline view WITH CHECK OPTION or with a join as its
+ * target?
+ */
 static bool
-inline_check_option_walker(Node *node, void *context)
+stored_inline_view_walker(Node *node, void *context)
 {
 	if (node == NULL)
 		return false;
 	if (IsA(node, Query))
 	{
-		if (((Query *) node)->withCheckOptions != NIL)
+		if (((Query *) node)->withCheckOptions != NIL ||
+			((Query *) node)->hasOraJoinTarget)
 			return true;
-		return query_tree_walker((Query *) node, inline_check_option_walker,
+		return query_tree_walker((Query *) node, stored_inline_view_walker,
 								 context, 0);
 	}
-	return expression_tree_walker(node, inline_check_option_walker, context);
+	return expression_tree_walker(node, stored_inline_view_walker, context);
 }
 
 /*
- * OraRejectInlineCheckOption
- *		Complain about the option in a query that is stored in a catalog.
+ * OraRejectStoredInlineView
+ *		Complain about these in a query that is stored in a catalog.
  *
  * It is the query on the table that is stored, and ruleutils.c has no way to
- * write the option for it.
+ * write the option for it.  For a join, we would also have to look again
+ * whether the table is still key-preserved.
  */
 void
-OraRejectInlineCheckOption(Node *query)
+OraRejectStoredInlineView(Node *query)
 {
-	if (inline_check_option_walker(query, NULL))
+	if (stored_inline_view_walker(query, NULL))
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("an inline view WITH CHECK OPTION cannot be used in a rule or in the body of a SQL function"),
+				 errmsg("an inline view with a join or WITH CHECK OPTION cannot be the target in a rule or in the body of a SQL function"),
 				 errhint("Create a view and use it instead.")));
 }

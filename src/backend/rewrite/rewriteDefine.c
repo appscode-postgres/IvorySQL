@@ -196,7 +196,7 @@ DefineRule(RuleStmt *stmt, const char *queryString)
 
 	/* Parse analysis. */
 	transformRuleStmt(stmt, queryString, &actions, &whereClause);
-	OraRejectInlineCheckOption((Node *) actions);
+	OraRejectStoredInlineView((Node *) actions);
 
 	/*
 	 * Find and lock the relation.  Lock level should match

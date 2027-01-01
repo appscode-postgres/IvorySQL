@@ -20,6 +20,7 @@ typedef struct OraInlineTarget
 	Query	   *query;			/* the subquery */
 	int			ncolumns;		/* number of its columns without ROWID */
 	int			base_index;		/* range table index of the table in it */
+	bool		is_join;		/* does it have more than one table? */
 	bool		check_option;	/* WITH CHECK OPTION? */
 	bool		has_hidden_rowid;	/* was ROWID added as the last column? */
 	ParseLoc	location;
@@ -29,11 +30,12 @@ typedef struct OraInlineTarget
 
 extern OraInlineTarget *OraSetInlineViewTarget(ParseState *pstate,
 											   RangeVar *relation,
-											   CmdType command);
+											   CmdType command,
+											   List *columns);
 extern List *OraInlineViewTargetColumns(ParseState *pstate,
 										OraInlineTarget *target,
 										List *columns);
 extern Query *OraFinishInlineView(Query *qry, OraInlineTarget *target);
-extern void OraRejectInlineCheckOption(Node *query);
+extern void OraRejectStoredInlineView(Node *query);
 
 #endif							/* PARSE_ORA_VIEW_H */

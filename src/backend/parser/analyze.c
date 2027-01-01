@@ -636,7 +636,8 @@ transformDeleteStmt(ParseState *pstate, DeleteStmt *stmt)
 	/* set up range table with just the result rel */
 	if (stmt->relation->orainlineview)
 	{
-		inlinetarget = OraSetInlineViewTarget(pstate, stmt->relation, CMD_DELETE);
+		inlinetarget = OraSetInlineViewTarget(pstate, stmt->relation, CMD_DELETE,
+											  NIL);
 		qry->resultRelation = inlinetarget->base_nsitem->p_rtindex;
 		pstate->p_target_nsitem = inlinetarget->view_nsitem;
 	}
@@ -818,7 +819,8 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 					 errmsg("ON CONFLICT is not supported for an inline view"),
 					 parser_errposition(pstate, stmt->relation->location)));
-		inlinetarget = OraSetInlineViewTarget(pstate, stmt->relation, CMD_INSERT);
+		inlinetarget = OraSetInlineViewTarget(pstate, stmt->relation, CMD_INSERT,
+											  cols);
 		qry->resultRelation = inlinetarget->base_nsitem->p_rtindex;
 		cols = OraInlineViewTargetColumns(pstate, inlinetarget, cols);
 	}
@@ -3354,7 +3356,8 @@ transformUpdateStmt(ParseState *pstate, UpdateStmt *stmt)
 
 	if (stmt->relation->orainlineview)
 	{
-		inlinetarget = OraSetInlineViewTarget(pstate, stmt->relation, CMD_UPDATE);
+		inlinetarget = OraSetInlineViewTarget(pstate, stmt->relation, CMD_UPDATE,
+											  stmt->targetList);
 		qry->resultRelation = inlinetarget->base_nsitem->p_rtindex;
 		pstate->p_target_nsitem = inlinetarget->view_nsitem;
 	}
