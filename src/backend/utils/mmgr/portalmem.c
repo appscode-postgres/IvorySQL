@@ -1130,6 +1130,29 @@ AtSubKeep_Portals(SubTransactionId mySubid,
 }
 
 /*
+ * Has a subtransaction opened cursors that are still there?
+ */
+bool
+SubXactHasPortals(SubTransactionId subid)
+{
+	HASH_SEQ_STATUS status;
+	PortalHashEnt *hentry;
+
+	hash_seq_init(&status, PortalHashTable);
+
+	while ((hentry = (PortalHashEnt *) hash_seq_search(&status)) != NULL)
+	{
+		if (hentry->portal->createSubid == subid &&
+			hentry->portal->status != PORTAL_ACTIVE)
+		{
+			hash_seq_term(&status);
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
  * Subtransaction abort handling for portals.
  *
  * Deactivate portals created or used during the failed subtransaction.

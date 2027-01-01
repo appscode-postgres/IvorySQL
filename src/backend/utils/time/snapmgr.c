@@ -1191,9 +1191,11 @@ ExportSnapshot(Snapshot snapshot)
 	/*
 	 * We cannot export a snapshot from a subtransaction because there's no
 	 * easy way for importers to verify that the same subtransaction is still
-	 * running.
+	 * running.  If each statement has one, that is no problem before it has
+	 * changed something.
 	 */
-	if (IsSubTransaction())
+	if (IsInnerSubTransaction() ||
+		(IsSubTransaction() && TransactionIdIsValid(GetCurrentTransactionIdIfAny())))
 		ereport(ERROR,
 				(errcode(ERRCODE_ACTIVE_SQL_TRANSACTION),
 				 errmsg("cannot export a snapshot from a subtransaction")));
@@ -1203,7 +1205,7 @@ ExportSnapshot(Snapshot snapshot)
 	 * Importers of the snapshot must see them as still running, so get their
 	 * XIDs to add them to the snapshot.
 	 */
-	nchildren = xactGetCommittedChildren(&children);
+	nchildren = GetCommittedChildrenOfTop(&children);
 
 	/*
 	 * We export a recovery snapshot's subxip whole (see below), so refuse an
@@ -1488,7 +1490,7 @@ ImportSnapshot(const char *idstr)
 	 */
 	if (FirstSnapshotSet ||
 		GetTopTransactionIdIfAny() != InvalidTransactionId ||
-		IsSubTransaction())
+		IsInnerSubTransaction())
 		ereport(ERROR,
 				(errcode(ERRCODE_ACTIVE_SQL_TRANSACTION),
 				 errmsg("SET TRANSACTION SNAPSHOT must be called before any query")));

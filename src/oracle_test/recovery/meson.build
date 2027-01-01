@@ -72,6 +72,7 @@ tests += {
       't/060_multixact_crashed_updater.pl',
       't/061_recovery_target_prefetch.pl',
       't/062_plisql_savepoint.pl',
+      't/063_statement_rollback.pl',
     ],
   },
 }

@@ -237,6 +237,7 @@ extern void AtSubCommit_Portals(SubTransactionId mySubid,
 								SubTransactionId parentSubid,
 								int parentLevel,
 								ResourceOwner parentXactOwner);
+extern bool SubXactHasPortals(SubTransactionId subid);
 extern void AtSubKeep_Portals(SubTransactionId mySubid,
 							  SubTransactionId parentSubid,
 							  int parentLevel,

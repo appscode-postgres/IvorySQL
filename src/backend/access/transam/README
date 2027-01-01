@@ -296,6 +296,45 @@ more than PGPROC_MAX_CACHED_SUBXIDS in a transaction, then other backends have
 to look into pg_subtrans, as with many savepoints.
 
 
+Undoing Single Statements
+-------------------------
+
+With ivorysql.statement_rollback, an error in a transaction block undoes only the
+statement of the client that failed.  For this, each statement runs in a
+subtransaction, the "statement level".  FinishStatement() commits it, and begins
+the next one at once.  So whenever an error is raised, wherever that is, there is
+a statement level to abort, and AbortCurrentTransaction() leaves the block in
+progress.  postgres.c calls FinishStatement() before it tells the client that the
+statement is done, and in the extended protocol after each message that could
+have changed something, because the transaction command goes on until Sync.
+
+The setting is read when BEGIN is complete, and holds for the transaction.
+
+The statement level is always the innermost one between statements, and has no
+work then.  This has some consequences:
+
+* SAVEPOINT gives it a name, instead of beginning another one.  RELEASE, ROLLBACK
+TO, COMMIT and PREPARE TRANSACTION end it like a savepoint without a name.  They
+only mark levels while the command runs, and FinishStatement() comes after that.
+
+* A CALL can leave savepoints, which are inside the statement level, so that one
+becomes a level without a name.  AcceptInnerSavepoints() removes it if nothing
+was done in it before the savepoint ("sameStart").
+
+* If the statement fails, savepoints that were set in it have to be at its start.
+StatementSetsSavepoint() remembers the names, and RestoreStatementSavepoints()
+sets them again.
+
+* Commands that are only allowed in the top transaction use
+IsInnerSubTransaction(), which ignores the statement level.  But anything that
+relies on being undone together with the top transaction needs IsSubTransaction().
+
+If FinishStatement() fails before CommitSubTransaction() has changed anything,
+the statement level is aborted as usual.  If it fails later, the state of the
+level is not TRANS_INPROGRESS or there is no statement level, and the whole
+transaction is aborted.
+
+
 Autonomous Transactions
 -----------------------
 

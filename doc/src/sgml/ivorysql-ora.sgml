@@ -763,6 +763,220 @@ COMMIT;                                                       -- both succeed
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-statement-rollback">
+  <title>Errors in a Transaction</title>
+
+  <indexterm>
+   <primary><varname>ivorysql.statement_rollback</varname> configuration parameter</primary>
+  </indexterm>
+
+  <para>
+   In <productname>PostgreSQL</productname>, an error ends the transaction:  all
+   other commands fail until <command>ROLLBACK</command>.  In
+   <productname>Oracle</productname>, an error undoes only the statement that
+   failed.  The program can go on, and <command>COMMIT</command> makes the other
+   statements permanent.
+  </para>
+
+  <para>
+   A client gets this if it sets <varname>ivorysql.statement_rollback</varname>
+   to <literal>on</literal>:
+<programlisting>
+SET ivorysql.statement_rollback = on;
+BEGIN;
+INSERT INTO accounts VALUES (1);
+INSERT INTO accounts VALUES (1);      -- ERROR: duplicate key value
+INSERT INTO accounts VALUES (2);
+COMMIT;                               -- there are two rows
+</programlisting>
+   The default is <literal>off</literal>.  The parameter can only be set in a
+   session, and only on the port for <productname>Oracle</productname>.  A
+   transaction takes its value at <command>BEGIN</command>, and with
+   <literal>COMMIT AND CHAIN</literal> or <literal>ROLLBACK AND CHAIN</literal>
+   at its start.  A change applies to later transactions.
+  </para>
+
+  <para>
+   Without <command>BEGIN</command>, nothing is different.  If a client sends
+   several statements in one message, or several messages before
+   <literal>Sync</literal>, without a transaction block, an error still undoes
+   all of them.
+  </para>
+
+  <sect3 id="ivorysql-ora-statement-rollback-protocol">
+   <title>What a Client Program Sees</title>
+
+   <para>
+    After an error, the status in the next <literal>ReadyForQuery</literal>
+    message says what has happened:
+    <itemizedlist>
+     <listitem>
+      <para>
+       <literal>T</literal>:  exactly the statement that failed was undone.  The
+       transaction goes on, with everything that was done before.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       <literal>E</literal>:  the transaction is lost.  Only
+       <command>ROLLBACK</command> helps, and <command>COMMIT</command> does the
+       same.  As always, a client that has set savepoints can go back to one of
+       them instead.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       <literal>I</literal>:  there is no transaction any more, because the error
+       was at <command>COMMIT</command> or <literal>PREPARE
+       TRANSACTION</literal>.  Everything was undone.
+      </para>
+     </listitem>
+    </itemizedlist>
+    With this setting, <literal>E</literal> is rare.  It is for errors that come
+    so late that the statement alone can't be undone any more, for example if
+    there is no memory left.
+   </para>
+
+   <para>
+    The server reports a statement as complete only after its work belongs to the
+    transaction.  If that fails, the client gets the error, and not
+    <literal>CommandComplete</literal>.
+   </para>
+
+   <para>
+    In the extended protocol, each message counts as a statement of its own.  An
+    error in <literal>Parse</literal>, <literal>Bind</literal>,
+    <literal>Describe</literal> or <literal>Execute</literal> undoes only what
+    this message has done.  As always, the server then skips all messages until
+    <literal>Sync</literal>.  What was complete before the error stays.  If a
+    message of the simple protocol has several statements, those before the one
+    that failed stay, and those after it are not executed.
+   </para>
+
+   <para>
+    In recovery, that is on a standby, the setting has no effect, and an error ends
+    the transaction.  Clients can look at
+    <xref linkend="guc-in-hot-standby"/>, which the server reports.  If the standby
+    is promoted while a transaction is open, that transaction goes on as it has
+    begun.  The next one undoes statements.
+   </para>
+
+   <para>
+    A program that sets a savepoint before each statement for the same purpose
+    doesn't need it with this setting, and saves two commands each time.
+   </para>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-statement-rollback-details">
+   <title>Details</title>
+
+   <itemizedlist>
+    <listitem>
+     <para>
+      All errors undo only the statement, also a query that was canceled or has
+      run into a timeout, a deadlock, a <command>COPY</command> that fails in the
+      middle, and a DDL statement.  Errors that end the session undo the
+      transaction.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      After a serialization failure, the transaction keeps its snapshot.  The same
+      statement will fail again.  As in <productname>Oracle</productname>, the
+      program has to roll back and begin again, or do without this statement.
+      With the <literal>SERIALIZABLE</literal> of
+      <productname>PostgreSQL</productname>, <command>COMMIT</command> can fail as
+      well, even if the program does without it.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Constraints that are deferred are checked at <command>COMMIT</command>.  If
+      this fails, the transaction is rolled back, as in
+      <productname>Oracle</productname>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Cursors that were open before the statement stay open, with their position.
+      One that the statement has opened is gone.  If <command>FETCH</command>
+      itself fails, its cursor can only be closed.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Everything that the statement has changed is undone:  rows, LOBs,
+      definitions, temporary tables, notifications, and locks.  Sequences are not
+      set back.  Settings are also undone, and so are <command>SET ROLE</command>
+      and <command>SET SESSION AUTHORIZATION</command>.  In
+      <productname>Oracle</productname>, a setting from <literal>ALTER
+      SESSION</literal> stays if the block that has changed it fails later.
+      Variables of packages keep their values, as in
+      <productname>Oracle</productname>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Some things are not possible with a table or type that an earlier statement
+      of the same transaction has created, as after a savepoint:
+      <literal>COPY ... (FREEZE)</literal>, <literal>EXCHANGE PARTITION</literal>,
+      and using a value that was added to an enum type.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <command>COMMIT</command> and <command>ROLLBACK</command> in a procedure that
+      is called in a transaction block raise an error, with and without the
+      setting.  The error undoes the call.
+     </para>
+    </listitem>
+   </itemizedlist>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-statement-rollback-savepoints">
+   <title>Savepoints</title>
+
+   <para>
+    Savepoints work with this setting as in <productname>Oracle</productname>.  If
+    a client sets a savepoint with a name that is in use, the earlier one is gone,
+    also after <command>ROLLBACK TO</command> or <command>RELEASE</command>.
+    Without the setting, the earlier one is only hidden.  So a program can set the
+    same savepoint as often as it likes.  After an error, all savepoints that the
+    client has set before can be used.
+   </para>
+
+   <para>
+    If a statement fails that has called a routine with a
+    <command>SAVEPOINT</command> command, this savepoint is at the start of the
+    statement afterwards, and not where it was before.  It is there also if it
+    didn't exist before, except when the transaction had not changed anything.
+   </para>
+
+   <para>
+    If a routine has rolled back to a savepoint from before the statement, and then
+    fails, its other changes are undone, but not this
+    <command>ROLLBACK</command>.
+   </para>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-statement-rollback-cost">
+   <title>Cost</title>
+
+   <para>
+    Each statement runs in a subtransaction of its own.  This costs the server a
+    few microseconds, and less than savepoints of the client.  A statement that
+    changes something gets its own transaction ID.  So a transaction with millions
+    of statements that change a single row uses millions of transaction IDs.  While
+    such a transaction is open, and has more than 64 of them, other sessions need
+    more time to read the rows that it has changed.  They have to find out to which
+    transaction an ID belongs; see <xref linkend="subxacts"/>.  It's better to
+    change many rows with one statement, to do the work in a
+    <application>PL/iSQL</application> block, which is a single statement for the
+    client, or to commit more often.
+   </para>
+  </sect3>
+ </sect2>
+
  <sect2 id="ivorysql-ora-names">
   <title>Names with <literal>#</literal></title>
 

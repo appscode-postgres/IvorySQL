@@ -391,3 +391,6 @@ test: ora_bind_modes
 
 # aggregates in the RETURNING clause
 test: ora_returning_agg
+
+# an error undoes only the statement
+test: ora_statement_rollback

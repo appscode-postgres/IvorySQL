@@ -1060,6 +1060,8 @@ plisql_exec_savepoint(PLiSQL_execstate *estate, PLiSQL_stmt_savepoint *stmt)
 		commit_top_subxact();
 	}
 
+	StatementSetsSavepoint(stmt->name, !plisql_called_by_client(estate));
+
 	if (reusable != NULL)
 	{
 		PLiSQL_subxact *outer = reusable->next;
@@ -1179,6 +1181,7 @@ plisql_exec_rollback_to(PLiSQL_execstate *estate, PLiSQL_stmt_savepoint *stmt)
 	if (target == NULL)
 	{
 		rollback_to_outer(estate, stmt->name);
+		StatementRollsBackTo(stmt->name);
 		plisql_sql_rowcount = 0;
 		return PLISQL_RC_OK;
 	}
@@ -1228,6 +1231,7 @@ plisql_exec_rollback_to(PLiSQL_execstate *estate, PLiSQL_stmt_savepoint *stmt)
 		plisql_create_econtext(estate);
 	}
 	list_free(blocks);
+	StatementRollsBackTo(stmt->name);
 	plisql_sql_rowcount = 0;
 
 	return PLISQL_RC_OK;
