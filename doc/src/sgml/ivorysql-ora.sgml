@@ -1245,8 +1245,9 @@ ALTER TABLE docs ADD tsv tsvector
       converted to capital letters, unless the second argument,
       <literal>capitalize</literal>, is false.  If
       <varname>ivorysql.identifier_case_switch</varname> is
-      <literal>normal</literal>, they are converted to small letters instead, as the result should be the name
-      that the string stands for without quotes (<literal>ORA-44003</literal>).
+      <literal>normal</literal>, they are converted to small letters instead,
+      as the result should be the name that the string stands for without quotes
+      (<literal>ORA-44003</literal>).
      </para>
     </listitem>
    </varlistentry>

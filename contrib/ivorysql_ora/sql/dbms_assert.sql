@@ -183,6 +183,10 @@ SELECT dbms_assert.sql_object_name('open_t') AS a, dbms_assert.sql_object_name('
 SELECT dbms_assert.sql_object_name('"OPEN_T"');
 RESET search_path;
 
+-- the package has the rights of the caller
+SELECT define_invok FROM pg_package
+WHERE pkgname = 'dbms_assert' AND pkgnamespace = 'sys'::regnamespace;
+
 -- the purpose of it all
 DECLARE
 	FUNCTION count_rows(tab varchar2) RETURN int IS

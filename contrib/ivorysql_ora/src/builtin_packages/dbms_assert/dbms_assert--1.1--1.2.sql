@@ -41,7 +41,7 @@ DECLARE
 BEGIN
 	PERFORM pg_catalog.set_config('ivorysql.compatible_mode', 'oracle', true);
 	EXECUTE $pkg$
-CREATE OR REPLACE PACKAGE dbms_assert IS
+CREATE OR REPLACE PACKAGE sys.dbms_assert AUTHID CURRENT_USER IS
     FUNCTION NOOP(str IN VARCHAR2) RETURN VARCHAR2;
     FUNCTION NOOP(str IN CLOB) RETURN CLOB;
     FUNCTION SIMPLE_SQL_NAME(str IN VARCHAR2) RETURN VARCHAR2;
@@ -53,7 +53,7 @@ CREATE OR REPLACE PACKAGE dbms_assert IS
 END;
 $pkg$;
 	EXECUTE $pkg$
-CREATE OR REPLACE PACKAGE BODY dbms_assert IS
+CREATE OR REPLACE PACKAGE BODY sys.dbms_assert IS
     FUNCTION NOOP(str IN VARCHAR2) RETURN VARCHAR2 IS
     BEGIN
         RETURN str;
@@ -95,7 +95,7 @@ CREATE OR REPLACE PACKAGE BODY dbms_assert IS
     END;
 END;
 $pkg$;
-	EXECUTE 'GRANT EXECUTE ON PACKAGE dbms_assert TO PUBLIC';
+	EXECUTE 'GRANT EXECUTE ON PACKAGE sys.dbms_assert TO PUBLIC';
 	PERFORM pg_catalog.set_config('ivorysql.compatible_mode', mode, true);
 END
 $$;

@@ -407,6 +407,14 @@ SELECT dbms_assert.sql_object_name('"OPEN_T"');
 ERROR:  ORA-44002: invalid object name
 CONTEXT:  PL/iSQL function sys.dbms_assert.sql_object_name line 28 at RETURN
 RESET search_path;
+-- the package has the rights of the caller
+SELECT define_invok FROM pg_package
+WHERE pkgname = 'dbms_assert' AND pkgnamespace = 'sys'::regnamespace;
+ define_invok 
+--------------
+ f
+(1 row)
+
 -- the purpose of it all
 DECLARE
 	FUNCTION count_rows(tab varchar2) RETURN int IS
