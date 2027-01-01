@@ -63,6 +63,11 @@ PG_FUNCTION_INFO_V1(ltrim1);
 PG_FUNCTION_INFO_V1(ltrim2);
 PG_FUNCTION_INFO_V1(trim1);
 PG_FUNCTION_INFO_V1(trim2);
+PG_FUNCTION_INFO_V1(ora_lpad);
+PG_FUNCTION_INFO_V1(ora_rpad);
+PG_FUNCTION_INFO_V1(ora_lpad_number);
+PG_FUNCTION_INFO_V1(ora_rpad_number);
+PG_FUNCTION_INFO_V1(ora_instr_number);
 PG_FUNCTION_INFO_V1(ora_regexp_replace);
 PG_FUNCTION_INFO_V1(ora_regexp_substr);
 PG_FUNCTION_INFO_V1(ora_regexp_instr);
@@ -400,6 +405,17 @@ ora_lengthc_unsupported(PG_FUNCTION_ARGS)
 	PG_RETURN_NULL();			/* keep the compiler quiet */
 }
 
+/*
+ * Get a position or length from a NUMBER, whose fraction is ignored
+ */
+static int32
+get_integer_arg(Datum num)
+{
+	return DatumGetInt32(DirectFunctionCall1(numeric_int4,
+											 DirectFunctionCall2(numeric_trunc, num,
+																 Int32GetDatum(0))));
+}
+
 static Datum
 ora_trim_result(FunctionCallInfo fcinfo, bool leading, bool trailing)
 {
@@ -462,6 +478,58 @@ Datum
 trim1(PG_FUNCTION_ARGS)
 {
 	return ora_trim_result(fcinfo, true, true);
+}
+
+/*
+ * LPAD and RPAD with a length of type integer or NUMBER
+ *
+ * Unlike the functions in pg_catalog, they return null instead of an empty
+ * string.  The fraction of a NUMBER is ignored.
+ */
+static Datum
+ora_pad_result(FunctionCallInfo fcinfo, PGFunction func, bool is_number)
+{
+	Datum		len = PG_GETARG_DATUM(1);
+	Datum		fill;
+	text	   *result;
+
+	if (is_number)
+		len = Int32GetDatum(get_integer_arg(len));
+	if (PG_NARGS() == 3)
+		fill = PG_GETARG_DATUM(2);
+	else
+		fill = PointerGetDatum(cstring_to_text(" "));
+
+	result = DatumGetTextPP(DirectFunctionCall3(func, PG_GETARG_DATUM(0),
+												len, fill));
+	if (VARSIZE_ANY_EXHDR(result) == 0)
+		PG_RETURN_NULL();
+
+	PG_RETURN_TEXT_P(result);
+}
+
+Datum
+ora_lpad(PG_FUNCTION_ARGS)
+{
+	return ora_pad_result(fcinfo, lpad, false);
+}
+
+Datum
+ora_rpad(PG_FUNCTION_ARGS)
+{
+	return ora_pad_result(fcinfo, rpad, false);
+}
+
+Datum
+ora_lpad_number(PG_FUNCTION_ARGS)
+{
+	return ora_pad_result(fcinfo, lpad, true);
+}
+
+Datum
+ora_rpad_number(PG_FUNCTION_ARGS)
+{
+	return ora_pad_result(fcinfo, rpad, true);
 }
 
 #define MATCHPARAM(ch) (ch == 'i' || ch == 'c' || ch == 'n' || ch == 'm' || ch == 'x')
@@ -1112,8 +1180,8 @@ ora_substrb(PG_FUNCTION_ARGS)
 {
 	text	*res;
 	int32	len;
-	int32 	start = DatumGetInt32(DirectFunctionCall1(numeric_int4, PG_GETARG_DATUM(1)));
-	int32	length = DatumGetInt32(DirectFunctionCall1(numeric_int4, PG_GETARG_DATUM(2)));
+	int32 	start = get_integer_arg(PG_GETARG_DATUM(1));
+	int32	length = get_integer_arg(PG_GETARG_DATUM(2));
 
 	res = text_substring_byte(PG_GETARG_DATUM(0), start, length, false);
 	len = VARSIZE_ANY_EXHDR(res);
@@ -1132,7 +1200,7 @@ ora_substrb_no_length(PG_FUNCTION_ARGS)
 {
 	text	*res;
 	int32	len;
-	int32	start = DatumGetInt32(DirectFunctionCall1(numeric_int4, PG_GETARG_DATUM(1)));
+	int32	start = get_integer_arg(PG_GETARG_DATUM(1));
 
 	res = text_substring_byte(PG_GETARG_DATUM(0), start, -1, true);
 	len = VARSIZE_ANY_EXHDR(res);
@@ -1219,8 +1287,8 @@ ora_instrb(PG_FUNCTION_ARGS)
 {
 	text	*str = NULL;
 	text	*search_str = NULL;
-	int32	position = DatumGetInt32(DirectFunctionCall1(numeric_int4, DirectFunctionCall2(numeric_trunc, PG_GETARG_DATUM(2),Int32GetDatum(0))));
-	int32	occurrence = DatumGetInt32(DirectFunctionCall1(numeric_int4, DirectFunctionCall2(numeric_trunc, PG_GETARG_DATUM(3),Int32GetDatum(0))));
+	int32	position = get_integer_arg(PG_GETARG_DATUM(2));
+	int32	occurrence = get_integer_arg(PG_GETARG_DATUM(3));
 
 	if (position == 0)
 		PG_RETURN_INT32(0);
@@ -1943,25 +2011,46 @@ oracle_instr_2 (PG_FUNCTION_ARGS)
 	PG_RETURN_INT32(text_instring(arg1, arg2, 1, 1, false));
 }
 
-Datum
-oracle_instr_3 (PG_FUNCTION_ARGS)
+/*
+ * INSTR(string, substring, position [, occurrence])
+ *
+ * No character is at position 0, so nothing is found there.
+ */
+static int32
+instr_checked(text *str, text *search_str, int32 position, int32 occurrence)
 {
-	text *arg1 = PG_GETARG_TEXT_PP(0);
-	text *arg2 = PG_GETARG_TEXT_PP(1);
-	int arg3 = PG_GETARG_INT32(2);
+	if (occurrence <= 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				 errmsg("The parameter of occurrence must be positive")));
+	if (position == 0)
+		return 0;
 
-	PG_RETURN_INT32(text_instring(arg1, arg2, arg3, 1, false));
+	return text_instring(str, search_str, position, occurrence, false);
 }
 
 Datum
-oracle_instr_4 (PG_FUNCTION_ARGS)
+oracle_instr_3(PG_FUNCTION_ARGS)
 {
-	text *arg1 = PG_GETARG_TEXT_PP(0);
-	text *arg2 = PG_GETARG_TEXT_PP(1);
-	int arg3 = PG_GETARG_INT32(2);
-	int arg4 = PG_GETARG_INT32(3);
+	PG_RETURN_INT32(instr_checked(PG_GETARG_TEXT_PP(0), PG_GETARG_TEXT_PP(1),
+								  PG_GETARG_INT32(2), 1));
+}
 
-	PG_RETURN_INT32(text_instring(arg1, arg2, arg3, arg4, false));
+Datum
+oracle_instr_4(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_INT32(instr_checked(PG_GETARG_TEXT_PP(0), PG_GETARG_TEXT_PP(1),
+								  PG_GETARG_INT32(2), PG_GETARG_INT32(3)));
+}
+
+/* The same with arguments of type NUMBER */
+Datum
+ora_instr_number(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_INT32(instr_checked(PG_GETARG_TEXT_PP(0), PG_GETARG_TEXT_PP(1),
+								  get_integer_arg(PG_GETARG_DATUM(2)),
+								  PG_NARGS() == 4 ?
+								  get_integer_arg(PG_GETARG_DATUM(3)) : 1));
 }
 
 /********************************************************************

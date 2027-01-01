@@ -635,3 +635,70 @@ CREATE AGGREGATE sys.regr_r2(sys.number, sys.number) (
   FINALFUNC = sys.number_regr_r2,
   PARALLEL = SAFE
 );
+
+/*
+ * An empty result of LTRIM, RTRIM, LPAD and RPAD is null.  The arguments of
+ * these functions are of type text in most calls.
+ */
+CREATE FUNCTION sys.ltrim(pg_catalog.text) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ltrim1'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.ltrim(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ltrim2'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.rtrim(pg_catalog.text) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'rtrim1'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.rtrim(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'rtrim2'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.lpad(pg_catalog.text, pg_catalog.int4) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_lpad'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.lpad(pg_catalog.text, pg_catalog.int4, pg_catalog.text) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_lpad'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.rpad(pg_catalog.text, pg_catalog.int4) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_rpad'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.rpad(pg_catalog.text, pg_catalog.int4, pg_catalog.text) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_rpad'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/*
+ * LPAD, RPAD and INSTR ignore the fraction of a NUMBER, as the other functions
+ * do.  The type VARCHAR2 of their arguments depends on NLS_LENGTH_SEMANTICS
+ * when they were created.
+ */
+DO $number_args$
+DECLARE
+	func record;
+BEGIN
+	FOR func IN
+		SELECT p.proname, pg_catalog.format_type(p.prorettype, NULL) AS result,
+			   pg_catalog.pg_get_function_identity_arguments(p.oid) AS arguments
+		FROM pg_catalog.pg_proc p
+		JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+			AND d.objid = p.oid AND d.deptype = 'e'
+			AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
+		JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
+		WHERE e.extname = 'ivorysql_ora'
+		  AND p.pronamespace = 'sys'::pg_catalog.regnamespace
+		  AND (p.proname IN ('lpad', 'rpad') AND p.proargtypes[1] = 'sys.number'::pg_catalog.regtype
+			   OR p.proname = 'instr' AND p.proargtypes[2] = 'sys.number'::pg_catalog.regtype)
+	LOOP
+		EXECUTE pg_catalog.format($create$
+			CREATE OR REPLACE FUNCTION sys.%I(%s) RETURNS %s
+			AS 'MODULE_PATHNAME', 'ora_%s_number'
+			LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE
+		$create$, func.proname, func.arguments, func.result, func.proname);
+	END LOOP;
+END
+$number_args$ LANGUAGE plpgsql;

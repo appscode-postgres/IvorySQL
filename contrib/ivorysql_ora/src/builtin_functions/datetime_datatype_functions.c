@@ -404,7 +404,11 @@ add_months(PG_FUNCTION_ARGS)
 	int64		n;
 	Numeric		num = PG_GETARG_NUMERIC(1);
 
-	n = DatumGetInt32(DirectFunctionCall1(numeric_int8, NumericGetDatum(num)));
+	/* Oracle ignores the fraction of the number of months */
+	n = DatumGetInt64(DirectFunctionCall1(numeric_int8,
+										  DirectFunctionCall2(numeric_trunc,
+															  NumericGetDatum(num),
+															  Int32GetDatum(0))));
 
 	TMODULO(time, date, USECS_PER_DAY);
 	if (time < INT64CONST(0))

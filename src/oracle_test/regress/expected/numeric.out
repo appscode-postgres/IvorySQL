@@ -2292,17 +2292,13 @@ ERROR:  invalid number format model
 SELECT to_number('123456','999G999');
 ERROR:  invalid number format model
 SELECT to_number('$1234.56','L9,999.99');
-ERROR:  invalid number
+ERROR:  invalid number format model
 SELECT to_number('$1234.56','L99,999.99');
-ERROR:  invalid number
+ERROR:  invalid number format model
 SELECT to_number('$1,234.56','L99,999.99');
 ERROR:  invalid number
 SELECT to_number('1234.56','L99,999.99');
- to_number 
------------
- 234.56
-(1 row)
-
+ERROR:  invalid number format model
 SELECT to_number('1,234.56','L99,999.99');
  to_number 
 -----------

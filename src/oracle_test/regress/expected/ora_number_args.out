@@ -266,13 +266,13 @@ SELECT sf(x), ora_args2.sf(x) FROM t;
 SELECT substr('abcdef', x), substr('abcdef', x, x), substr('abcdef', f), substr(tx, x), instr('abcabc', 'b', x) FROM t;
  substr | substr | substr | substr | instr 
 --------+--------+--------+--------+-------
- bcdef  | bc     | bcdef  | .5     |     5
+ bcdef  | bc     | bcdef  | .5     |     2
 (1 row)
 
 SELECT lpad('a', x), rpad('a', x, 'z'), lpad(x, 5, '0'), chr(x + 65), repeat('a', x) FROM t;
  lpad | rpad | lpad  | chr | repeat 
 ------+------+-------+-----+--------
-   a  | azz  | 002.5 | C   | aa
+  a   | az   | 002.5 | C   | aa
 (1 row)
 
 SELECT regexp_replace('abcabc', 'b', 'X', x), regexp_instr('abcabc', 'b', x), regexp_substr('abcabc', '[a-z]', x),
@@ -291,7 +291,7 @@ SELECT trunc(123.456, x), round(123.456, x), round(f, x), round(v, x), power(x, 
 SELECT add_months(d, x), to_date(x * 0 + 20240131, 'yyyymmdd') FROM t;
  add_months |  to_date   
 ------------+------------
- 2024-04-02 | 2024-01-31
+ 2024-03-02 | 2024-01-31
 (1 row)
 
 SELECT upper(x), length(x), translate(x, '5', '6'), sum(tx) OVER (), lag(i, x, 0) OVER (ORDER BY i),
