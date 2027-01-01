@@ -786,7 +786,7 @@ CopySetRowNumber(CopyFromState cstate, TupleTableSlot *slot)
 	int64		rowno = cstate->cur_rowno;
 
 	if (rowno == 0)
-		rowno = nextval_internal(cstate->rel->rd_rowdSeqid, false);
+		rowno = NextRowNumber(cstate->rel);
 	else
 		cstate->max_rowno = Max(cstate->max_rowno, rowno);
 	heap_slot_set_rowno(cstate->rel, slot, rowno);

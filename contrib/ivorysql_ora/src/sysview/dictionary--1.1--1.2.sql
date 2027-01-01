@@ -228,6 +228,7 @@ SELECT 'pg_class'::pg_catalog.regclass::pg_catalog.oid AS classid, c.oid,
 	false AS extra, false AS is_public
 FROM pg_catalog.pg_class c
 WHERE c.relkind IN ('r', 'p', 'f', 'v', 'm', 'S') AND NOT c.relispartition
+	AND NOT (c.relkind = 'S' AND c.relhasrowid)	-- numbers the rows of a table
 UNION ALL
 SELECT 'pg_class'::pg_catalog.regclass, c.oid, c.relname, NULL, 'TABLE', 1, c.relowner,
 	c.relnamespace, false, 'VALID', sys._ora_rel_visible(c.oid, c.relnamespace, c.relowner), true, false
@@ -814,7 +815,7 @@ keep_value     varchar2(1)   'N'
 _mine boolean sys._ora_is_mine(c.relowner, c.relnamespace)
 _visible boolean sys._ora_rel_visible(c.oid, c.relnamespace, c.relowner)
 $c$, $s$FROM pg_catalog.pg_sequence s JOIN pg_catalog.pg_class c ON c.oid = s.seqrelid
-WHERE sys._ora_shows_schema(c.relnamespace)$s$, '{sequence_owner}');
+WHERE sys._ora_shows_schema(c.relnamespace) AND NOT c.relhasrowid$s$, '{sequence_owner}');
 
 /* Triggers; "header" is the definition without the body or the name of the function */
 CREATE VIEW sys._ora_trigger_list AS
@@ -1692,6 +1693,7 @@ FROM (
 		NULL::pg_catalog.name AS column_name
 	FROM pg_catalog.pg_class c CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a
 	WHERE c.relkind IN ('r', 'p', 'f', 'v', 'm', 'S') AND NOT c.relispartition
+		AND NOT (c.relkind = 'S' AND c.relhasrowid)
 	UNION ALL
 	SELECT CASE c.relkind WHEN 'v' THEN 'VIEW' ELSE 'TABLE' END, c.relname, c.relowner, c.relnamespace,
 		a.grantor, a.grantee, a.privilege_type, a.is_grantable, b.attname
