@@ -136,6 +136,7 @@ tests += {
       'ora_minmax',
       'ora_substr',
       'ora_datetime_datatype_functions',
+      'ora_year_bc',
       'ora_misc_functions',
       'ora_vsize',
       'ora_merge',

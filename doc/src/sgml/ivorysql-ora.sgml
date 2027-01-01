@@ -1159,6 +1159,31 @@ VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
    </listitem>
    <listitem>
     <para>
+     If the format has no year, a date gets the current year.  Without a month,
+     and without a day of the year, it gets the current month as well, without a
+     day the first of the month, and without a time midnight.  So in March,
+     <literal>TO_DATE('15', 'DD')</literal> is March 15, and
+     <literal>TO_DATE('10:30', 'HH24:MI')</literal> is March 1, 10:30.  As in
+     <productname>Oracle</productname>, the current year and month are those of
+     <literal>SYSDATE</literal>, which has the time zone of the server's
+     operating system, and not that of the session.  The same holds for the
+     conversion of strings with <varname>nls_date_format</varname>,
+     <varname>nls_timestamp_format</varname> and
+     <varname>nls_timestamp_tz_format</varname>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Dates can be from January 1, 4712 BC to December 31, 9999.  There is no year
+     0, and a year BC is written with <literal>SYYYY</literal> as a negative
+     number, or with <literal>BC</literal>.  The Gregorian calendar is also used
+     for dates before it was introduced, while
+     <productname>Oracle</productname> uses the Julian calendar for dates before
+     October 15, 1582.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
      <function>DECODE</function> compares strings if the first search value
      that is not <literal>NULL</literal> is a string.  So
      <literal>DECODE(1, '01', ...)</literal> does not match, a date is

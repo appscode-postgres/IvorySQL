@@ -5,7 +5,6 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
- * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -31,7 +30,6 @@
 #include "utils/date.h"
 #include "utils/datetime.h"
 #include "utils/guc.h"
-#include "utils/ora_compatible.h"
 #include "utils/tuplestore.h"
 #include "utils/tzparser.h"
 
@@ -300,50 +298,6 @@ date2j(int year, int month, int day)
 {
 	int			julian;
 	int			century;
-
-	/*
-	 * The default date values are determined as follows:
-	 *	the year is the current year, as returned by SYSDATE.
-	 *	the month is the current month, as returned by SYSDATE.
-	 *	the day is 01 (the first day of the month).
-	 *	the hour, minute, and second are all 0.
-	 *
-	 */
-	if ((year == 0 || month == 0) && ORA_PARSER == compatible_db)
-	{
-		TimestampTz current_date;
-		int			tz;
-		struct pg_tm tt,
-				   *tm = &tt;
-		fsec_t		fsec;
-		const char *tzn;
-
-		current_date = GetCurrentTimestamp();
-		if (timestamp2tm(current_date, &tz, tm, &fsec, &tzn, NULL) == 0)
-		{
-			if (year == 0)
-			{
-				year = tm->tm_year;
-			}
-
-			if (month == 0)
-			{
-				month = tm->tm_mon;
-			}
-
-			if (day > day_tab[isleap(year)][month - 1])
-				ereport(ERROR,
-						(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-					  errmsg("The value of day must be between 1 and the last day of the month.")));
-
-		}
-		else
-		{
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-					 errmsg("timestamp out of range")));
-		}
-	}
 
 	if (month > 2)
 	{
@@ -4808,17 +4762,17 @@ EncodeInterval(struct pg_itm *itm, int style, char *str)
 		case INTSTYLE_SQL_STANDARD:
 			{
 				bool		has_negative = year < 0 || mon < 0 ||
-				mday < 0 || hour < 0 ||
-				min < 0 || sec < 0 || fsec < 0;
+					mday < 0 || hour < 0 ||
+					min < 0 || sec < 0 || fsec < 0;
 				bool		has_positive = year > 0 || mon > 0 ||
-				mday > 0 || hour > 0 ||
-				min > 0 || sec > 0 || fsec > 0;
+					mday > 0 || hour > 0 ||
+					min > 0 || sec > 0 || fsec > 0;
 				bool		has_year_month = year != 0 || mon != 0;
 				bool		has_day_time = mday != 0 || hour != 0 ||
-				min != 0 || sec != 0 || fsec != 0;
+					min != 0 || sec != 0 || fsec != 0;
 				bool		has_day = mday != 0;
 				bool		sql_standard_value = !(has_negative && has_positive) &&
-				!(has_year_month && has_day_time);
+					!(has_year_month && has_day_time);
 
 				/*
 				 * SQL Standard wants only 1 "<sign>" preceding the whole

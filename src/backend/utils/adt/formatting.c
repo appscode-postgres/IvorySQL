@@ -85,6 +85,7 @@
 #include "utils/ora_compatible.h"
 #include "utils/ora_nls.h"
 #include "utils/pg_locale.h"
+#include "utils/snapmgr.h"
 #include "varatt.h"
 #include <time.h>
 
@@ -438,7 +439,9 @@ typedef struct
 	int			cc;
 	int			j;
 	int			us;
-	int			yysz;			/* is it YY or YYYY ? */
+	int			yysz;			/* is it YY or YYYY ?  0 if there is no year */
+	bool		has_mm;			/* was there a month as a number? */
+	bool		ora_type;		/* is it for one of Oracle's types? */
 	bool		clock_12_hour;	/* 12 or 24 hour clock? */
 	int			tzsign;			/* +1, -1, or 0 if no TZH/TZM fields */
 	int			tzh;
@@ -2210,55 +2213,68 @@ adjust_partial_year_to_2020(int year)
 		return year;
 }
 
+/*
+ * GetOraSysdate
+ *		Get the date and time that SYSDATE returns
+ *
+ * This is the time of the operating system, in its time zone, when the current
+ * statement started.  The parts of a date that are not given default to it.
+ */
+void
+GetOraSysdate(struct pg_tm *tm)
+{
+	TimestampTz now = GetStatementClockTimestamp();
+	fsec_t		fsec;
+	int64		offset;
+
+#ifdef WIN32
+	long		west;
+
+	_get_timezone(&west);
+	offset = -west;
+#else
+	time_t		t = (time_t) timestamptz_to_time_t(now);
+
+	offset = localtime(&t)->tm_gmtoff;
+#endif
+
+	if (timestamp2tm(now + offset * USECS_PER_SEC, NULL, tm, &fsec, NULL, NULL) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+				 errmsg("timestamp out of range")));
+}
+
+/*
+ * The century for RR and RRRR with two digits: the year is in the same half of
+ * a century as the current one, or in the closest other half.
+ */
 static int
 adjust_partial_year_to_2020RR(int year)
 {
-	time_t		timep;
-	int32		curyear;
-	char		year1[4 + 1];
-	struct tm  *p;
-	int			sufnum,prenum;
+	struct pg_tm tm;
+	int			century;
 
-	memset(year1, 0x00, sizeof(year1));
-	time(&timep);
-	p = gmtime(&timep);
-	curyear = 1900 + p->tm_year;
-
-	/*last two digits of year*/
-	sufnum = curyear % 100;
-
-	/*first two digits of year*/
-	prenum = curyear / 100;
-
-	/*first two digits of the specified year*/
 	if (year >= 100)
-		sprintf(year1, "%04d", year);
-	else
-	{
-		if ( ((sufnum >= 0 && sufnum <= 49) && (year >= 0 && year <=49))||\
-			((sufnum >= 50 && sufnum <= 99) && (year >= 50 && year <=99)))
-		{
-			sprintf(year1, "%d%02d", prenum, year);
-		}
-		else
-		{
-			sprintf(year1, "%d%02d", prenum - 1, year);
-		}
-	}
-	return atoi(year1);
+		return year;
+
+	GetOraSysdate(&tm);
+	century = tm.tm_year / 100;
+	if (tm.tm_year % 100 < 50 && year >= 50)
+		century--;
+	else if (tm.tm_year % 100 >= 50 && year < 50)
+		century++;
+
+	return century * 100 + year;
 }
 
-/* 
- *
- * Adjust all dates toward the current century
- */
+/* Adjust all dates toward the current century */
 static int
 ora_adjust_partial_year(int year, int id)
 {
 	struct pg_tm tt;
 	int		curr_year;
 
-	GetCurrentDateTime(&tt);
+	GetOraSysdate(&tt);
 
 	curr_year = tt.tm_year;
 	switch (id)
@@ -3868,6 +3884,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 				value;
 	bool		fx_mode = std;
 	bool		pmamflg = false;
+	bool		neg;
 
 	/* number of extra skipped characters (more than given in format string) */
 	int			extra_skip = 0;
@@ -4496,6 +4513,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 				}
 				if (from_char_parse_int(&out->mm, &s, n, escontext) < 0)
 					return;
+				out->has_mm = true;
 				SKIP_THth(s, n->suffix);
 				if (ORA_PARSER == compatible_db)
 				{
@@ -4574,12 +4592,12 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (out->dd < 1 || out->dd > 31)
 						ora_invalid_day(out->dd);
 
-					/* Check for valid day of month */
-					if (out->year != 0 && out->mm != 0)
-					{
-						if (out->dd > day_tab[isleap(out->year)][out->mm - 1])
-							ora_invalid_day(out->dd);
-					}
+					/*
+					 * Check for valid day of month.  February 29 is checked
+					 * when the year is known.
+					 */
+					if (out->mm != 0 && out->dd > day_tab[1][out->mm - 1])
+						ora_invalid_day(out->dd);
 				}
 				break;
 			case DCH_D:
@@ -4687,12 +4705,18 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 				SKIP_THth(s, n->suffix);
 				break;
 			case DCH_SYYYY:
-				if (ORA_PARSER != compatible_db)
+				/* PostgreSQL's functions don't know this, but only YYYY */
+				if (ORA_PARSER != compatible_db && !out->ora_type)
 					s += pg_mblen(s);
+				/* As with TZH, the sign may have been taken for a separator */
+				neg = (extra_skip > 0 && isdigit((unsigned char) *s) &&
+					   *(s - 1) == '-' && n > node && (n - 1)->character[0] != '-');
 				len = from_char_parse_int(&out->year, &s, n, escontext);
 				if (len < 0)
 					return;
-				if (ORA_PARSER == compatible_db)
+				if (neg)
+					out->year = -out->year;
+				if (ORA_PARSER == compatible_db || out->ora_type)
 				{
 					if (out->year < -4712 || out->year > 9999 || out->year == 0)
 						ereport(ERROR,
@@ -6150,86 +6174,34 @@ fail:
 	return false;
 }
 
+/*
+ * Check the fields of a date for Oracle's types.  This is done when all fields
+ * are known, as it depends on the year whether a day is valid, and the year can
+ * come after the day, be BC, or not be given at all.
+ */
 static void
-final_datetime_check(TmFromChar *out)
+ora_check_datetime(const TmFromChar *tmfc, const struct pg_tm *tm)
 {
-	/*
-	 * Oracle types can still use NLS formats in PG mode, where DCH_from_char
-	 * skips its month range check. Zero represents an unspecified month.
-	 */
-	if (out->mm != 0 && (out->mm < 1 || out->mm > MONTHS_PER_YEAR))
+	if (tm->tm_mon < 1 || tm->tm_mon > MONTHS_PER_YEAR ||
+		(tmfc->has_mm && tmfc->mm == 0))
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
 				 errmsg("ORA-01843: not a valid month")));
 
-	/*
-	 * Final check for valid day of month
-	 * now that we know for sure the month and year.
-	 * for 'DD-MM-YYYY' 'MM-DD-YYYY' format, when
-	 * analyze datetime format 'DD', we don`t known
-	 * the value of 'YYYY', so we don`t know that the
-	 * year is there a leap year ? so check again
-	 */
-	if (out->year != 0 && out->mm != 0)
-	{
-		if (out->dd > day_tab[isleap(out->year)][out->mm - 1])
-			ora_invalid_day(out->dd);
-	}
+	if (tm->tm_mday > day_tab[isleap(tm->tm_year)][tm->tm_mon - 1])
+		ora_invalid_day(tm->tm_mday);
 
-	if (out->hh == 24 && (out->mi > 0 || out->ss > 0))
+	if (tm->tm_hour == HOURS_PER_DAY && (tm->tm_min > 0 || tm->tm_sec > 0))
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-			  errmsg("ORA-01850: hour must be between 0 and 23")));
+				 errmsg("ORA-01850: hour must be between 0 and 23")));
 
-	if (ORA_PARSER == compatible_db)
-	{
-		int year = out->year;
-
-		if (out->bc)
-			year = (-1) * year;
-
-		if (year == 0 || year > 9999 || year <= -4713)
-		{
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-				  errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
-		}
-	}
-}
-
-static void
-final_datetime_check_for_conv_func(struct pg_tm *out)
-{
-	/*
-	 * Final check for valid day of month
-	 * now that we know for sure the month and year.
-	 * for 'DD-MM-YYYY' 'MM-DD-YYYY' format, when
-	 * analyze datetime format 'DD', we don`t known
-	 * the value of 'YYYY', so we don`t know that the
-	 * year is there a leap year ? so check again
-	 */
-	if (out->tm_year != 0 && out->tm_mon != 0)
-	{
-		if (out->tm_mday > day_tab[isleap(out->tm_year)][out->tm_mon - 1])
-			ora_invalid_day(out->tm_mday);
-	}
-
-	if (out->tm_hour == 24 && (out->tm_min > 0 || out->tm_sec > 0))
+	/* 4712 BC is the year -4711 here, and there is no year 0 in the input */
+	if (tm->tm_year > 9999 || tm->tm_year < -4711 ||
+		(tmfc->yysz != 0 && tmfc->year == 0))
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-			  errmsg("ORA-01850: hour must be between 0 and 23")));
-
-	if (ORA_PARSER == compatible_db)
-	{
-		int year = out->tm_year;
-
-		if (year == 0 || year > 9999 || year <= -4713)
-		{
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-				  errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
-		}
-	}
+				 errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
 }
 
 /*
@@ -6239,7 +6211,7 @@ final_datetime_check_for_conv_func(struct pg_tm *out)
 void
 ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 				struct pg_tm *tm, fsec_t *fsec, int *fprec,
-				uint32 *flags, Node *escontext, bool is_conv_func)
+				uint32 *flags, Node *escontext)
 {
 	FormatNode *format = NULL;
 	TmFromChar	tmfc;
@@ -6255,6 +6227,7 @@ ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 	date_str = text_to_cstring(date_txt);
 
 	ZERO_tmfc(&tmfc);
+	tmfc.ora_type = true;
 	ORA_ZERO_tm(tm);
 
 	*fsec = 0;
@@ -6300,9 +6273,6 @@ ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 #endif
 
 		DCH_from_char(format, date_str, &tmfc, collid, std, escontext);
-
-		if (!is_conv_func)
-			final_datetime_check(&tmfc);
 
 		pfree(fmt_str);
 
@@ -6361,9 +6331,6 @@ ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 			tm->tm_hour = 0;
 	}
 
-	if (ORA_PARSER == compatible_db)
-		GetCurrentDateTime(&cur_tm);
-
 	if (tmfc.year)
 	{
 		/*
@@ -6415,12 +6382,11 @@ ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 			tm->tm_year = tmfc.cc * 100 + 1;
 		fmask |= DTK_M(YEAR);
 	}
-	/* Oracle year field defaults to the year value of sysdate */
 	else
 	{
-		Assert(!tmfc.cc && !tmfc.year);
-		if (ORA_PARSER == compatible_db)
-			tm->tm_year = cur_tm.tm_year;
+		/* The default is the current year, as returned by SYSDATE */
+		GetOraSysdate(&cur_tm);
+		tm->tm_year = cur_tm.tm_year;
 	}
 
 	if (tmfc.j)
@@ -6469,14 +6435,6 @@ ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 		 * week date day-of-year.
 		 */
 
-		if (!tm->tm_year && !tmfc.bc)
-		{
-			errsave(escontext,
-					(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-					 errmsg("cannot calculate day of year without year information")));
-			goto fail;
-		}
-
 		if (tmfc.mode == FROM_CHAR_DATE_ISOWEEK)
 		{
 			int 		j0; 	/* zeroth day of the ISO year, in Julian */
@@ -6497,6 +6455,11 @@ ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 
 			y = ysum[isleap(tm->tm_year)];
 
+			if (tmfc.ddd > y[MONTHS_PER_YEAR])
+				ereport(ERROR,
+						(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+						 errmsg("ORA-01848: day of year must be between 1 and 365 (366 for leap year)")));
+
 			for (i = 1; i <= MONTHS_PER_YEAR; i++)
 			{
 				if (tmfc.ddd <= y[i])
@@ -6512,12 +6475,14 @@ ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 		}
 	}
 
-	/* Oracle year field defaults to the year value of sysdate */
-	if (ORA_PARSER == compatible_db)
+	/* The default is the first day of the current month */
+	if (!(fmask & DTK_M(MONTH)))
 	{
-		if (!tm->tm_mon)
-			tm->tm_mon = cur_tm.tm_mon;
+		GetOraSysdate(&cur_tm);
+		tm->tm_mon = cur_tm.tm_mon;
 	}
+
+	ora_check_datetime(&tmfc, tm);
 
 	if (tmfc.ms)
 		*fsec += tmfc.ms * 1000;
@@ -6584,9 +6549,6 @@ ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 							   abs(offset) % SECS_PER_HOUR / SECS_PER_MINUTE,
 							   abs(offset) % SECS_PER_MINUTE);
 	}
-
-	if (is_conv_func)
-		final_datetime_check_for_conv_func(tm);
 
 	DEBUG_TM(tm);
 

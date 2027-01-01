@@ -360,7 +360,7 @@ coerce_type(ParseState *pstate, Node *node,
 
 				date_txt = cstring_to_text(DatumGetCString(con->constvalue));
 				fmt = cstring_to_text("YYYY-MM-DD");
-				ora_do_to_timestamp(date_txt, fmt, C_COLLATION_OID, true, &tm, &fsec, NULL, NULL, NULL, false);
+				ora_do_to_timestamp(date_txt, fmt, C_COLLATION_OID, true, &tm, &fsec, NULL, NULL, NULL);
 
 				/* truncate timezone and fractional second*/
 				fsec = 0;
@@ -387,8 +387,26 @@ coerce_type(ParseState *pstate, Node *node,
 				int		tz;
 				Timestamp	result;
 				DateTimeErrorExtra extra;
+				char	bc[] = "bc";
+				int		nbc = 0;
+				size_t	yearlen;
 
 				str = DatumGetCString(con->constvalue);
+
+				/* the year can have a sign, and a negative one is BC */
+				while (isspace((unsigned char) *str))
+					str++;
+				if (*str == '+' || *str == '-')
+				{
+					if (*str == '-')
+						nbc = 1;
+					str++;
+				}
+				yearlen = strspn(str, "0123456789");
+				if (yearlen > 2 && strspn(str, "0") == yearlen)
+					ereport(ERROR,
+							(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+							 errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
 
 				dterr = ParseDateTime(str, workbuf, sizeof(workbuf),
 									  field, ftype, MAXDATEFIELDS, &nf);
@@ -399,9 +417,16 @@ coerce_type(ParseState *pstate, Node *node,
 							(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
 							 errmsg("datetime string and format model does not match")));
 
+				/*
+				 * DecodeDateTime() expects BC as another field.  There is room
+				 * for it, as nf is 2 or 3 here.
+				 */
+				field[nf] = bc;
+				ftype[nf] = DTK_STRING;
+
 				if (nf == 2 && ftype[0] == DTK_DATE && ftype[1] == DTK_TIME)
 				{
-					dterr = DecodeDateTime(field, ftype, nf, &dtype, tm, &fsec, &tz, &extra);
+					dterr = DecodeDateTime(field, ftype, nf + nbc, &dtype, tm, &fsec, &tz, &extra);
 
 					if (dterr != 0)
 						ereport(ERROR,
@@ -410,6 +435,10 @@ coerce_type(ParseState *pstate, Node *node,
 
 					if (dtype == DTK_DATE)
 					{
+						if (tm->tm_year < -4711)
+							ereport(ERROR,
+									(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+									 errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
 						if (tm2timestamp(tm, fsec, NULL, &result) != 0)
 							ereport(ERROR,
 									(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
@@ -430,7 +459,7 @@ coerce_type(ParseState *pstate, Node *node,
 				{
 					Type		baseType_tmp;
 
-					dterr = DecodeDateTime(field, ftype, nf, &dtype, tm, &fsec, &tz, &extra);
+					dterr = DecodeDateTime(field, ftype, nf + nbc, &dtype, tm, &fsec, &tz, &extra);
 					if (dterr != 0)
 						ereport(ERROR,
 								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
@@ -438,6 +467,10 @@ coerce_type(ParseState *pstate, Node *node,
 
 					if (dtype == DTK_DATE)
 					{
+						if (tm->tm_year < -4711)
+							ereport(ERROR,
+									(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+									 errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
 						if (tm2timestamp(tm, fsec, &tz, &result) != 0)
 							ereport(ERROR,
 									(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),

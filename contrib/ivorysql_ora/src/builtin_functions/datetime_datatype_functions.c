@@ -208,7 +208,6 @@ static const char *const date_timezone[] =
 	NULL
 };
 
-static int64 sys_time_zone(void);
 static int	days_of_month(int y, int m);
 static void tm_round(struct pg_tm *tm, text *fmt);
 static Timestamp iso_year(int y, int m, int d);
@@ -231,30 +230,14 @@ static int	ora_timezone_name_to_num(const char *name);
 Datum
 sysdate(PG_FUNCTION_ARGS)
 {
-	TimestampTz timestamp = GetStatementClockTimestamp();
 	Timestamp	result;
-	struct pg_tm tt,
-			   *tm = &tt;
-	fsec_t		fsec;
-	int64		systimezone;
+	struct pg_tm tm;
 
-	systimezone = sys_time_zone();
-	timestamp = timestamp + systimezone * 1000000;
-
-	if (TIMESTAMP_NOT_FINITE(timestamp))
-		result = timestamp;
-	else
-	{
-		if (timestamp2tm(timestamp, NULL, tm, &fsec, NULL, NULL) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-					 errmsg("timestamp out of range")));
-
-		if (tm2timestamp(tm, 0, NULL, &result) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-					 errmsg("timestamp out of range")));
-	}
+	GetOraSysdate(&tm);
+	if (tm2timestamp(&tm, 0, NULL, &result) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+				 errmsg("timestamp out of range")));
 
 	PG_RETURN_TIMESTAMP(result);
 }
@@ -861,7 +844,7 @@ to_oradate1(PG_FUNCTION_ARGS)
 	struct pg_tm tm;
 	fsec_t		fsec;
 
-	ora_do_to_timestamp(date_txt, cstring_to_text(nls_date_format), collid, false, &tm, &fsec, NULL, NULL, NULL, true);
+	ora_do_to_timestamp(date_txt, cstring_to_text(nls_date_format), collid, false, &tm, &fsec, NULL, NULL, NULL);
 
 	/* no timezone and no fractional second */
 	fsec = 0;
@@ -883,7 +866,7 @@ to_oradate2(PG_FUNCTION_ARGS)
 	struct pg_tm tm;
 	fsec_t		fsec;
 
-	ora_do_to_timestamp(date_txt, fmt, collid, false, &tm, &fsec, NULL, NULL, NULL, true);
+	ora_do_to_timestamp(date_txt, fmt, collid, false, &tm, &fsec, NULL, NULL, NULL);
 
 	/* no timezone and no fractional second */
 	fsec = 0;
@@ -915,7 +898,7 @@ to_oratimestamp1(PG_FUNCTION_ARGS)
 	struct pg_tm tm;
 	fsec_t		fsec;
 
-	ora_do_to_timestamp(date_txt, cstring_to_text(nls_timestamp_format), collid, false, &tm, &fsec, NULL, NULL, NULL, true);
+	ora_do_to_timestamp(date_txt, cstring_to_text(nls_timestamp_format), collid, false, &tm, &fsec, NULL, NULL, NULL);
 
 	/* no time zone */
 	if (tm2timestamp(&tm, fsec, NULL, &result) != 0)
@@ -936,7 +919,7 @@ to_oratimestamp2(PG_FUNCTION_ARGS)
 	struct pg_tm tm;
 	fsec_t		fsec;
 
-	ora_do_to_timestamp(date_txt, fmt, collid, false, &tm, &fsec, NULL, NULL, NULL, true);
+	ora_do_to_timestamp(date_txt, fmt, collid, false, &tm, &fsec, NULL, NULL, NULL);
 
 	/* no time zone */
 	if (tm2timestamp(&tm, fsec, NULL, &result) != 0)
@@ -969,7 +952,7 @@ to_oratimestamptz1(PG_FUNCTION_ARGS)
 	fsec_t		fsec;
 	DateTimeErrorExtra extra;
 
-	ora_do_to_timestamp(date_txt, cstring_to_text(nls_timestamp_tz_format), collid, false, &tm, &fsec, NULL, NULL, NULL, true);
+	ora_do_to_timestamp(date_txt, cstring_to_text(nls_timestamp_tz_format), collid, false, &tm, &fsec, NULL, NULL, NULL);
 
 	if (tm.tm_zone)
 	{
@@ -1001,7 +984,7 @@ to_oratimestamptz2(PG_FUNCTION_ARGS)
 	fsec_t		fsec;
 	DateTimeErrorExtra extra;
 
-	ora_do_to_timestamp(date_txt, fmt, collid, false, &tm, &fsec, NULL, NULL, NULL, true);
+	ora_do_to_timestamp(date_txt, fmt, collid, false, &tm, &fsec, NULL, NULL, NULL);
 
 	if (tm.tm_zone)
 	{
@@ -1551,31 +1534,6 @@ iso_year(int y, int m, int d)
 	}
 
 	return result;
-}
-
-/*
- * Get the timezone value of the operating system.
- */
-static int64
-sys_time_zone(void)
-{
-
-#ifdef _WIN64
-	size_t		a;
-	char		time_zone[128];
-	long		diff_secs;
-
-	_get_tzname(&a, time_zone, 128, 0);
-	_get_timezone(&diff_secs);
-	return (int64) diff_secs * (-1);
-#else
-	struct tm  *gmt;
-	time_t		t;
-
-	t = time(NULL);
-	gmt = localtime(&t);
-	return (int64) gmt->tm_gmtoff;
-#endif
 }
 
 /*

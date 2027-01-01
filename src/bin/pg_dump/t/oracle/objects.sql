@@ -625,3 +625,10 @@ CREATE VIEW number_text_pg AS
     lower(n::varchar) AS f, n::text || i AS g FROM number_text;
 SET ivorysql.compatible_mode = oracle;
 INSERT INTO number_text (n, i) VALUES (0.5, INTERVAL '5' HOUR);
+
+-- Years BC
+CREATE TABLE year_bc (d date DEFAULT DATE '-0001-02-29' CHECK (d > DATE '-4712-01-01'), t timestamp, z timestamp with time zone,
+  l timestamp with local time zone, p pg_catalog.date DEFAULT '0001-06-01 BC');
+INSERT INTO year_bc (t, z, l) VALUES (TIMESTAMP '-0001-06-01 01:02:03.5', TIMESTAMP '-0001-06-01 01:02:03.5 +00:00', TIMESTAMP '-0001-06-01 01:02:03.5');
+INSERT INTO year_bc VALUES (DATE '-4712-01-02', TIMESTAMP '-4712-01-01 00:00:00', NULL, NULL, '4713-01-01 BC');
+CREATE VIEW year_bc_view AS SELECT * FROM year_bc WHERE d = DATE '-0001-02-29' AND p < '0001-06-02 BC'::pg_catalog.date;
