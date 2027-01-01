@@ -82,7 +82,7 @@ REGRESS = plisql_array plisql_call plisql_control plisql_copy plisql_domain \
 	plisql_definer_names plisql_definer_attack plisql_rights plisql_unchanged \
 	plisql_package_rights plisql_package_state plisql_sys_refcursor plisql_ref_cursor plisql_bind_scope \
 	plisql_cursor_rowtype plisql_schema_collection plisql_declarations plisql_pipelined \
-	plisql_type_strictness plisql_rowid plisql_nested_collections plisql_element_target \
+	plisql_type_strictness plisql_object_values plisql_rowid plisql_nested_collections plisql_element_target \
 	plisql_conversion_errors plisql_goto plisql_no_row plisql_default_args \
 	plisql_condcomp plisql_current_of plisql_variable_conflict \
 	plisql_open_records plisql_record_collections plisql_package_polymorphic \
