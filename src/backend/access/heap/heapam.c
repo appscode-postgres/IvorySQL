@@ -4538,7 +4538,14 @@ HeapDetermineColumnsInfo(Relation relation,
 		 * Likewise, automatically say "not equal" for any system attribute
 		 * other than tableOID; we cannot expect these to be consistent in a
 		 * HOT chain, or even to be set correctly yet in the new tuple.
+		 *
+		 * The ROWID is different: heap_update() gives the new tuple the row
+		 * number of the old one, so it's the same in all versions of a row.
+		 * Tables WITH ROWID have an index on it, and would never get a HOT
+		 * update otherwise.
 		 */
+		if (attrnum == RowIdAttributeNumber)
+			continue;
 		if (attrnum < 0)
 		{
 			if (attrnum != TableOidAttributeNumber)
