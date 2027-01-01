@@ -1,14 +1,17 @@
 /*
  *	char_indexes.c
  *
- *	Find B-tree indexes that have to be built again because deduplication was
- *	used where it isn't safe
+ *	Find indexes on character and interval columns that have to be built again
  *
  *	Equal values of the type character can differ in the blanks at the end, and
  *	equal intervals in the way that days and hours are stored.  Deduplication
  *	keeps only one of them, so an index-only scan could return another value
  *	than the one in the table.  New indexes don't use it for these types, but an
  *	index that was built before still does.
+ *
+ *	The order of intervals has changed, too: earlier versions compared those of
+ *	more than 106751991 days, or about 296000 years, wrongly.  This concerns every
+ *	kind of index that depends on the order.  The hash values are still the same.
  *
  *	Copyright (c) 2026-2027, IvorySQL Global Development Team
  *	src/bin/pg_upgrade/char_indexes.c
@@ -55,10 +58,13 @@ check_for_char_indexes(ClusterInfo *cluster, bool check_mode)
 								"WHERE c.relkind OPERATOR(pg_catalog.=) 'i' AND EXISTS ("
 								"SELECT FROM pg_catalog.pg_opclass o "
 								"JOIN pg_catalog.pg_am a ON a.oid OPERATOR(pg_catalog.=) o.opcmethod "
-								"WHERE a.amname OPERATOR(pg_catalog.=) 'btree' "
-								"AND o.oid OPERATOR(pg_catalog.=) ANY (i.indclass) "
+								"WHERE o.oid OPERATOR(pg_catalog.=) ANY (i.indclass) "
+								"AND (a.amname OPERATOR(pg_catalog.=) 'btree' "
 								"AND o.opcintype OPERATOR(pg_catalog.=) ANY "
-								"('{%u,%u,%u,%u,%u}'::pg_catalog.oid[])) "
+								"('{%u,%u,%u}'::pg_catalog.oid[]) "
+								"OR a.amname OPERATOR(pg_catalog.<>) 'hash' "
+								"AND o.opcintype OPERATOR(pg_catalog.=) ANY "
+								"('{%u,%u}'::pg_catalog.oid[]))) "
 								"ORDER BY 1, 2",
 								BPCHAROID, ORACHARCHAROID, ORACHARBYTEOID,
 								YMINTERVALOID, DSINTERVALOID);
@@ -101,17 +107,19 @@ check_for_char_indexes(ClusterInfo *cluster, bool check_mode)
 	report_status(PG_WARNING, "warning");
 	if (check_mode)
 		pg_log(PG_WARNING, "\n"
-			   "Your installation contains B-tree indexes on columns of the type character\n"
-			   "or interval.  An index-only scan of these can return a value that differs\n"
-			   "from the one in the table in the blanks at the end, or in the way that days\n"
-			   "and hours are written.  They should be reindexed with the REINDEX command.\n"
+			   "Your installation contains indexes on columns of the type character or\n"
+			   "interval.  An index-only scan of these can return a value that differs from\n"
+			   "the one in the table in the blanks at the end, or in the way that days and\n"
+			   "hours are written, and very long intervals are in the wrong order.  They\n"
+			   "should be reindexed with the REINDEX command.\n"
 			   "After upgrading, you will be given REINDEX instructions.");
 	else
 		pg_log(PG_WARNING, "\n"
-			   "Your installation contains B-tree indexes on columns of the type character\n"
-			   "or interval.  An index-only scan of these can return a value that differs\n"
-			   "from the one in the table in the blanks at the end, or in the way that days\n"
-			   "and hours are written.  They should be reindexed with the REINDEX command.\n"
+			   "Your installation contains indexes on columns of the type character or\n"
+			   "interval.  An index-only scan of these can return a value that differs from\n"
+			   "the one in the table in the blanks at the end, or in the way that days and\n"
+			   "hours are written, and very long intervals are in the wrong order.  They\n"
+			   "should be reindexed with the REINDEX command.\n"
 			   "The file\n"
 			   "    %s\n"
 			   "when executed by psql by the database superuser will do that.",

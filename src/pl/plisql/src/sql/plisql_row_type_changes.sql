@@ -73,6 +73,8 @@ CALL rtc_try_all('ALTER TYPE rtc ADD ATTRIBUTE c int');
 CALL rtc_try('ALTER TYPE rtc DROP ATTRIBUTE a', 'collection');
 CALL rtc_try('ALTER TYPE rtc DROP ATTRIBUTE a', 'record in a collection of records');
 CALL rtc_try('ALTER TYPE rtc DROP ATTRIBUTE a', 'change in a collection');
+CALL rtc_try('ALTER TYPE rtc DROP ATTRIBUTE a', 'change in a record');
+CALL rtc_try('ALTER TYPE rtc DROP ATTRIBUTE a', 'change in a collection of records');
 -- The same with values of a block
 DECLARE
   TYPE list IS TABLE OF rtc INDEX BY BINARY_INTEGER;

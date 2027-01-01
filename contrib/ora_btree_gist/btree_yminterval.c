@@ -5,6 +5,7 @@
 
 #include "btree_gist.h"
 #include "btree_utils_num.h"
+#include "common/int.h"
 #include "utils/builtins.h"
 #include "utils/fmgrprotos.h"
 #include "utils/rel.h"
@@ -36,32 +37,13 @@ PG_FUNCTION_INFO_V1(gbt_ymintv_same);
 
 /*
  * Compatible oracle
- * For INTERVAL YEAR TO MONTH type the field of "day" and "time" is invalid.
- * Only calculate the value of "interval->month".
+ * For INTERVAL YEAR TO MONTH type the field of "day" and "time" is invalid,
+ * so only "interval->month" counts.
  */
-static inline TimeOffset
-yminterval_cmp_value(const Interval *interval)
-{
-	TimeOffset	span;
-
-	span = 0;
-
-#ifdef HAVE_INT64_TIMESTAMP
-	span += interval->month * INT64CONST(30) * USECS_PER_DAY;
-#else
-	span += interval->month * ((double) DAYS_PER_MONTH * SECS_PER_DAY);
-#endif
-
-	return span;
-}
-
 static int
 yminterval_cmp_internal(Interval *interval1, Interval *interval2)
 {
-	TimeOffset	span1 = yminterval_cmp_value(interval1);
-	TimeOffset	span2 = yminterval_cmp_value(interval2);
-
-	return ((span1 < span2) ? -1 : (span1 > span2) ? 1 : 0);
+	return pg_cmp_s32(interval1->month, interval2->month);
 }
 
 /*****************************************************************************
