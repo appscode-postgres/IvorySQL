@@ -4055,8 +4055,11 @@ postgres_install_suites = []
 testwrap = files('src/tools/testwrap')
 
 foreach test_dir : tests
-  is_oracle_test = test_dir['sd'].startswith(
-    meson.project_source_root() / 'src/oracle_test/')
+  # Tests that need a cluster in Oracle mode are in src/oracle_test, or next to
+  # the tests of the same program in PostgreSQL mode with 'oracle' set.
+  is_oracle_test = (test_dir.get('oracle', false) or
+    test_dir['sd'].startswith(
+      meson.project_source_root() / 'src/oracle_test/'))
   test_group = test_dir['name']
   if is_oracle_test
     test_group = 'oracle_' + test_group
@@ -4084,7 +4087,7 @@ foreach test_dir : tests
   ]
 
   foreach kind, v : test_dir
-    if kind in ['sd', 'bd', 'name']
+    if kind in ['sd', 'bd', 'name', 'oracle']
       continue
     endif
 

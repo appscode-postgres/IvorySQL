@@ -75,4 +75,16 @@ tests += {
   },
 }
 
+tests += {
+  'name': 'pg_upgrade',
+  'sd': meson.current_source_dir(),
+  'bd': meson.current_build_dir(),
+  'oracle': true,
+  'tap': {
+    'tests': [
+      't/oracle/001_oracle_objects.pl',
+    ],
+  },
+}
+
 subdir('po', if_found: libintl)
