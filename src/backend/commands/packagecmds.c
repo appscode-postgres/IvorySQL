@@ -1593,9 +1593,9 @@ get_functup_bytypenames(Oid namespaceid,
 	/* Search syscache by name only */
 	catlist = SearchSysCacheList1(PROCNAMEARGSNSP, CStringGetDatum(func_name));
 
-	for (i = 0; i < catlist->n_members; i++)
+	for (int member = 0; member < catlist->n_members; member++)
 	{
-		HeapTuple	proctup = &catlist->members[i]->tuple;
+		HeapTuple	proctup = &catlist->members[member]->tuple;
 		Form_pg_proc procform = (Form_pg_proc) GETSTRUCT(proctup);
 		Oid 	   *proargtypes = procform->proargtypes.values;
 		int 		pronargs = procform->pronargs;
