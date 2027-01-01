@@ -228,6 +228,9 @@ endif
 	$(INSTALL_DATA) $(srcdir)/libpq/pg_hosts.conf.sample '$(DESTDIR)$(datadir)/pg_hosts.conf.sample'
 	$(INSTALL_DATA) $(srcdir)/utils/misc/postgresql.conf.sample '$(DESTDIR)$(datadir)/postgresql.conf.sample'
 	$(INSTALL_DATA) $(srcdir)/utils/misc/ivorysql.conf.sample '$(DESTDIR)$(datadir)/ivorysql.conf.sample'
+	$(INSTALL_DATA) $(srcdir)/utils/misc/ora_nls.conf.sample '$(DESTDIR)$(datadir)/ora_nls.conf.sample'
+# The licence wants to be with the data that has become part of the server
+	$(INSTALL_DATA) $(top_srcdir)/src/tools/ora_nls/LICENSE.cldr '$(DESTDIR)$(docdir)/LICENSE.cldr'
 
 ifeq ($(with_llvm), yes)
 install-bin: install-postgres-bitcode
@@ -246,7 +249,7 @@ endif
 .PHONY: install-bin
 
 installdirs:
-	$(MKDIR_P) '$(DESTDIR)$(bindir)' '$(DESTDIR)$(datadir)'
+	$(MKDIR_P) '$(DESTDIR)$(bindir)' '$(DESTDIR)$(datadir)' '$(DESTDIR)$(docdir)'
 ifeq ($(PORTNAME), cygwin)
 ifeq ($(MAKE_DLL), true)
 	$(MKDIR_P) '$(DESTDIR)$(libdir)'
@@ -287,7 +290,9 @@ endif
 	rm -f '$(DESTDIR)$(datadir)/pg_hba.conf.sample' \
 	      '$(DESTDIR)$(datadir)/pg_ident.conf.sample' \
 	      '$(DESTDIR)$(datadir)/pg_hosts.conf.sample' \
-	      '$(DESTDIR)$(datadir)/postgresql.conf.sample'
+	      '$(DESTDIR)$(datadir)/postgresql.conf.sample' \
+	      '$(DESTDIR)$(datadir)/ora_nls.conf.sample' \
+	      '$(DESTDIR)$(docdir)/LICENSE.cldr'
 ifeq ($(with_llvm), yes)
 	$(call uninstall_llvm_module,postgres)
 endif

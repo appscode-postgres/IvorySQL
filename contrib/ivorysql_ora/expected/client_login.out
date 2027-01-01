@@ -111,7 +111,7 @@ CALL regress_login_check('python-oracledb');
 INFO:  python-oracledb: ok
 RESET ALL;
 SET client_min_messages = error;
--- all territories, also those without formats of their own
+-- some territories
 DECLARE
   TYPE names IS TABLE OF varchar2(30);
   territories names := names('AMERICA', 'CHINA', 'GERMANY', 'FRANCE', 'UNITED KINGDOM', 'JAPAN');

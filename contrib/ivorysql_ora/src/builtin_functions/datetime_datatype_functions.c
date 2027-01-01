@@ -521,8 +521,7 @@ next_day_by_index(PG_FUNCTION_ARGS)
 	Timestamp	result;
 
 	CHECK_SEQ_SEARCH((idx < 1 || 7 < idx) ? -1 : 0, "DAY/Day/day");
-	if (ora_nls->territory->week_starts_monday)
-		idx = idx % 7 + 1;
+	idx = (idx - 1 + ora_nls->territory->first_day) % 7 + 1;
 	TMODULO(day, date, USECS_PER_DAY);
 	if (day < INT64CONST(0))
 	{
@@ -559,7 +558,7 @@ next_day(PG_FUNCTION_ARGS)
 	Timestamp	result;
 	int			d = -1;
 
-	if (ora_nls->language != ORA_LANG_AMERICAN)
+	if (!ora_nls->language->english)
 	{
 		size_t		matchlen;
 
@@ -1618,9 +1617,9 @@ ora_date_round(Timestamp day, int f)
 			break;
 			CASE_fmt_DAY
 				z = J2DAY(day);
-			if (ora_nls->territory->week_starts_monday)
+			if (ora_nls->territory->first_day != 0)
 			{
-				z = (z + 6) % 7;
+				z = (z + 7 - ora_nls->territory->first_day) % 7;
 				result = day - z + (z < 4 ? 0 : 7);
 			}
 			else if (y > 0)
@@ -1759,8 +1758,7 @@ ora_date_trunc(Timestamp day, int f)
 				result = day - (day - DATE2J(y, m, 1)) % 7;
 			break;
 			CASE_fmt_DAY
-				result = day - (ora_nls->territory->week_starts_monday ?
-								(J2DAY(day) + 6) % 7 : J2DAY(day));
+				result = day - (J2DAY(day) + 7 - ora_nls->territory->first_day) % 7;
 			break;
 			CASE_fmt_Q
 				result = DATE2J(y, ((m - 1) / 3) * 3 + 1, 1);

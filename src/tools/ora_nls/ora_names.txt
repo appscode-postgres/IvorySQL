@@ -1,0 +1,316 @@
+# Oracle's names of languages and territories, for generate-ora_nls_data.pl
+#
+# The names, the abbreviations and the default sorts are those of the appendix
+# "Locale Data" of Oracle's Database Globalization Support Guide, 26ai.  What
+# they stand for comes from the Unicode CLDR: the last columns say from which
+# locale.  The sections below have what the CLDR lacks, or where Oracle differs.
+#
+# Columns are separated by "|".  Lists of names are separated by ",".
+
+[languages]
+# name | abbreviation | default sort | default territory | CLDR locale
+AMERICAN | us | BINARY | AMERICA | en
+ALBANIAN | sq | GENERIC_M | ALBANIA | sq
+AMHARIC | am | GENERIC_M | ETHIOPIA | am
+ARABIC | ar | ARABIC | UNITED ARAB EMIRATES | ar
+ARMENIAN | hy | GENERIC_M | ARMENIA | hy
+ASSAMESE | as | BINARY | INDIA | as
+AZERBAIJANI | az | AZERBAIJANI | AZERBAIJAN | az
+BANGLA | bn | BINARY | BANGLADESH | bn
+BASQUE | eu | GENERIC_M | SPAIN | eu
+BELARUSIAN | be | RUSSIAN | BELARUS | be
+BRAZILIAN PORTUGUESE | ptb | WEST_EUROPEAN | BRAZIL | pt
+BULGARIAN | bg | BULGARIAN | BULGARIA | bg
+BURMESE | my | GENERIC_M | MYANMAR | my
+CANADIAN FRENCH | frc | CANADIAN FRENCH | CANADA | fr-CA
+CATALAN | ca | CATALAN | CATALONIA | ca
+CROATIAN | hr | CROATIAN | CROATIA | hr
+CYRILLIC KAZAKH | ckk | GENERIC_M | KAZAKHSTAN | kk
+CYRILLIC SERBIAN | csr | GENERIC_M | SERBIA | sr
+CYRILLIC UZBEK | cuz | GENERIC_M | UZBEKISTAN | uz-Cyrl
+CZECH | cs | CZECH | CZECH REPUBLIC | cs
+DANISH | dk | DANISH | DENMARK | da
+DARI | prs | GENERIC_M | AFGHANISTAN | fa-AF
+DIVEHI | dv | GENERIC_M | MALDIVES | -
+DUTCH | nl | DUTCH | THE NETHERLANDS | nl
+EGYPTIAN | eg | ARABIC | EGYPT | ar-EG
+ENGLISH | gb | BINARY | UNITED KINGDOM | en
+ESTONIAN | et | ESTONIAN | ESTONIA | et
+FINNISH | sf | FINNISH | FINLAND | fi
+FRENCH | f | FRENCH | FRANCE | fr
+GEORGIAN | ka | GENERIC_M | GEORGIA | ka
+GERMAN | d | GERMAN | GERMANY | de
+GERMAN DIN | din | GERMAN | GERMANY | de
+GREEK | el | GREEK | GREECE | el
+GUJARATI | gu | BINARY | INDIA | gu
+HEBREW | iw | HEBREW | ISRAEL | he
+HINDI | hi | BINARY | INDIA | hi
+HUNGARIAN | hu | HUNGARIAN | HUNGARY | hu
+ICELANDIC | is | ICELANDIC | ICELAND | is
+INDONESIAN | in | INDONESIAN | INDONESIA | id
+IRISH | ga | BINARY | IRELAND | ga
+ITALIAN | i | WEST_EUROPEAN | ITALY | it
+JAPANESE | ja | BINARY | JAPAN | ja
+KANNADA | kn | BINARY | INDIA | kn
+KHMER | km | GENERIC_M | CAMBODIA | km
+KOREAN | ko | BINARY | KOREA | ko
+KYRGYZ | ky | GENERIC_M | KYRGYZSTAN | ky
+LAO | lo | GENERIC_M | LAOS | lo
+LATIN AMERICAN SPANISH | esa | SPANISH | AMERICA | es-419
+LATIN BOSNIAN | lbs | GENERIC_M | BOSNIA AND HERZEGOVINA | bs
+LATIN SERBIAN | lsr | BINARY | SERBIA | sr-Latn
+LATIN UZBEK | luz | GENERIC_M | UZBEKISTAN | uz
+LATVIAN | lv | LATVIAN | LATVIA | lv
+LITHUANIAN | lt | LITHUANIAN | LITHUANIA | lt
+MACEDONIAN | mk | BINARY | FYR MACEDONIA | mk
+MALAY | ms | MALAY | MALAYSIA | ms
+MALAYALAM | ml | BINARY | INDIA | ml
+MALTESE | mt | GENERIC_M | MALTA | mt
+MARATHI | mr | BINARY | INDIA | mr
+MEXICAN SPANISH | esm | WEST_EUROPEAN | MEXICO | es-MX
+NEPALI | ne | GENERIC_M | NEPAL | ne
+NORWEGIAN | n | NORWEGIAN | NORWAY | nb
+ORIYA | or | BINARY | INDIA | or
+PERSIAN | fa | GENERIC_M | IRAN | fa
+POLISH | pl | POLISH | POLAND | pl
+PORTUGUESE | pt | WEST_EUROPEAN | PORTUGAL | pt-PT
+PUNJABI | pa | BINARY | INDIA | pa
+ROMANIAN | ro | ROMANIAN | ROMANIA | ro
+RUSSIAN | ru | RUSSIAN | RUSSIA | ru
+SIMPLIFIED CHINESE | zhs | BINARY | CHINA | zh
+SINHALA | si | GENERIC_M | SRI LANKA | si
+SLOVAK | sk | SLOVAK | SLOVAKIA | sk
+SLOVENIAN | sl | SLOVENIAN | SLOVENIA | sl
+SPANISH | e | SPANISH | SPAIN | es
+SWAHILI | sw | GENERIC_M | KENYA | sw
+SWEDISH | s | SWEDISH | SWEDEN | sv
+TAMIL | ta | BINARY | INDIA | ta
+TELUGU | te | BINARY | INDIA | te
+THAI | th | THAI_DICTIONARY | THAILAND | th
+TRADITIONAL CHINESE | zht | BINARY | TAIWAN | zh-Hant
+TURKISH | tr | TURKISH | TURKEY | tr
+TURKMEN | tk | GENERIC_M | TURKMENISTAN | tk
+UKRAINIAN | uk | UKRAINIAN | UKRAINE | uk
+URDU | ur | GENERIC_M | PAKISTAN | ur
+VIETNAMESE | vn | VIETNAMESE | VIETNAM | vi
+
+[territories]
+# name | ISO 3166 | CLDR locale
+AMERICA | US | en
+AFGHANISTAN | AF | fa-AF
+ALBANIA | AL | sq
+ALGERIA | DZ | ar-DZ
+ANGOLA | AO | pt-AO
+ANTIGUA AND BARBUDA | AG | en-AG
+ARGENTINA | AR | es-AR
+ARMENIA | AM | hy
+ARUBA | AW | nl-AW
+AUSTRALIA | AU | en-AU
+AUSTRIA | AT | de-AT
+AZERBAIJAN | AZ | az
+BAHAMAS | BS | en-BS
+BAHRAIN | BH | ar-BH
+BANGLADESH | BD | bn
+BARBADOS | BB | en-BB
+BELARUS | BY | be
+BELGIUM | BE | nl-BE
+BELIZE | BZ | en-BZ
+BERMUDA | BM | en-BM
+BOLIVIA | BO | es-BO
+BOSNIA AND HERZEGOVINA | BA | bs
+BOTSWANA | BW | en-BW
+BRAZIL | BR | pt
+BULGARIA | BG | bg
+CAMBODIA | KH | km
+CAMEROON | CM | fr-CM
+CANADA | CA | fr-CA
+CATALONIA | ES | ca
+CAYMAN ISLANDS | KY | en-KY
+CHILE | CL | es-CL
+CHINA | CN | zh
+COLOMBIA | CO | es-CO
+CONGO BRAZZAVILLE | CG | fr-CG
+CONGO KINSHASA | CD | fr-CD
+COSTA RICA | CR | es-CR
+CROATIA | HR | hr
+CURACAO | CW | nl-CW
+CYPRUS | CY | el-CY
+CZECH REPUBLIC | CZ | cs
+DENMARK | DK | da
+DJIBOUTI | DJ | fr-DJ
+DOMINICA | DM | en-DM
+DOMINICAN REPUBLIC | DO | es-DO
+ECUADOR | EC | es-EC
+EGYPT | EG | ar-EG
+EL SALVADOR | SV | es-SV
+ESTONIA | EE | et
+ETHIOPIA | ET | am
+FINLAND | FI | fi
+FRANCE | FR | fr
+FYR MACEDONIA | MK | mk
+GABON | GA | fr-GA
+GEORGIA | GE | ka
+GERMANY | DE | de
+GHANA | GH | en-GH
+GREECE | GR | el
+GRENADA | GD | en-GD
+GUATEMALA | GT | es-GT
+GUYANA | GY | en-GY
+HAITI | HT | fr-HT
+HONDURAS | HN | es-HN
+HONG KONG | HK | zh-Hant-HK
+HUNGARY | HU | hu
+ICELAND | IS | is
+INDIA | IN | en-IN
+INDONESIA | ID | id
+IRAN | IR | fa
+IRAQ | IQ | ar-IQ
+IRELAND | IE | en-IE
+ISRAEL | IL | he
+ITALY | IT | it
+IVORY COAST | CI | fr-CI
+JAMAICA | JM | en-JM
+JAPAN | JP | ja
+JORDAN | JO | ar-JO
+KAZAKHSTAN | KZ | kk
+KENYA | KE | en-KE
+KOREA | KR | ko
+KUWAIT | KW | ar-KW
+KYRGYZSTAN | KG | ky
+LAOS | LA | lo
+LATVIA | LV | lv
+LEBANON | LB | ar-LB
+LIBYA | LY | ar-LY
+LIECHTENSTEIN | LI | de-LI
+LITHUANIA | LT | lt
+LUXEMBOURG | LU | fr-LU
+MACAO | MO | zh-Hant-MO
+MALAWI | MW | en-MW
+MALAYSIA | MY | ms
+MALDIVES | MV | en-MV
+MALTA | MT | mt
+MAURITANIA | MR | ar-MR
+MAURITIUS | MU | en-MU
+MEXICO | MX | es-MX
+MOLDOVA | MD | ro-MD
+MONTENEGRO | ME | sr-Latn-ME
+MOROCCO | MA | ar-MA
+MOZAMBIQUE | MZ | pt-MZ
+MYANMAR | MM | my
+NAMIBIA | NA | en-NA
+NEPAL | NP | ne
+NEW ZEALAND | NZ | en-NZ
+NICARAGUA | NI | es-NI
+NIGERIA | NG | en-NG
+NORWAY | NO | nb
+OMAN | OM | ar-OM
+PAKISTAN | PK | en-PK
+PANAMA | PA | es-PA
+PARAGUAY | PY | es-PY
+PERU | PE | es-PE
+PHILIPPINES | PH | en-PH
+POLAND | PL | pl
+PORTUGAL | PT | pt-PT
+PUERTO RICO | PR | es-PR
+QATAR | QA | ar-QA
+ROMANIA | RO | ro
+RUSSIA | RU | ru
+SAINT KITTS AND NEVIS | KN | en-KN
+SAINT LUCIA | LC | en-LC
+SAUDI ARABIA | SA | ar-SA
+SENEGAL | SN | fr-SN
+SERBIA | RS | sr
+SIERRA LEONE | SL | en-SL
+SINGAPORE | SG | en-SG
+SLOVAKIA | SK | sk
+SLOVENIA | SI | sl
+SOMALIA | SO | so
+SOUTH AFRICA | ZA | en-ZA
+SOUTH SUDAN | SS | en-SS
+SPAIN | ES | es
+SRI LANKA | LK | si
+SUDAN | SD | ar-SD
+SURINAME | SR | nl-SR
+SWAZILAND | SZ | en-SZ
+SWEDEN | SE | sv
+SWITZERLAND | CH | de-CH
+SYRIA | SY | ar-SY
+TAIWAN | TW | zh-Hant
+TANZANIA | TZ | sw
+THAILAND | TH | th
+THE NETHERLANDS | NL | nl
+TRINIDAD AND TOBAGO | TT | en-TT
+TUNISIA | TN | ar-TN
+TURKEY | TR | tr
+TURKIYE | TR | tr
+TURKMENISTAN | TM | tk
+UGANDA | UG | en-UG
+UKRAINE | UA | uk
+UNITED ARAB EMIRATES | AE | ar-AE
+UNITED KINGDOM | GB | en-GB
+URUGUAY | UY | es-UY
+UZBEKISTAN | UZ | uz
+VENEZUELA | VE | es-VE
+VIETNAM | VN | vi
+YEMEN | YE | ar-YE
+ZAMBIA | ZM | en-ZM
+ZIMBABWE | ZW | en-ZW
+
+[replaced_language]
+BENGALI | BANGLA
+
+[replaced_territory]
+CIS | RUSSIA
+MACEDONIA | FYR MACEDONIA
+
+[names]
+# language | field | names, for months from January and for days from Sunday | source
+#
+# GERMAN: Oracle's documentation has MRZ for March.
+# FRENCH: the abbreviations keep their points.
+# The era of both has been English since these languages are supported.
+GERMAN | short_months | Jan,Feb,Mrz,Apr,Mai,Jun,Jul,Aug,Sep,Okt,Nov,Dez | doc: Globalization Support Guide, chapter 3, example with NLS_LANGUAGE=GERMAN, for MRZ and DEZ
+GERMAN | era | AD,BC | own: as in earlier releases of IvorySQL
+FRENCH | short_months | janv.,févr.,mars,avr.,mai,juin,juil.,août,sept.,oct.,nov.,déc. | doc: Globalization Support Guide, chapter 3, example with NLS_DATE_FORMAT, for the point
+FRENCH | short_days | dim.,lun.,mar.,mer.,jeu.,ven.,sam. | own: as for the months
+FRENCH | era | AD,BC | own: as in earlier releases of IvorySQL
+# DIVEHI: the CLDR doesn't have this language.  These are from the locale dv_MV
+# of the GNU C Library, where the Free Software Foundation claims no copyright
+# for the data.  There are no abbreviations for days and months.
+DIVEHI | months | ޖެނުއަރީ,ފެބްރުއަރީ,މާރޗް,އެޕްރީލް,މެއި,ޖޫން,ޖުލައި,އޮގަސްޓް,ސެޕްޓެންބަރ,އޮކްޓޫބަރ,ނޮވެންބަރ,ޑިސެންބަރ | own: locale dv_MV of the GNU C Library
+DIVEHI | short_months | ޖެނުއަރީ,ފެބްރުއަރީ,މާރޗް,އެޕްރީލް,މެއި,ޖޫން,ޖުލައި,އޮގަސްޓް,ސެޕްޓެންބަރ,އޮކްޓޫބަރ,ނޮވެންބަރ,ޑިސެންބަރ | own: locale dv_MV of the GNU C Library
+DIVEHI | days | އާދީއްތަ,ހޯމަ,އަންގާރަ,ބުދަ,ބުރާސްފަތި,ހުކުރު,ހޮނިހިރު | own: locale dv_MV of the GNU C Library
+DIVEHI | short_days | އާދީއްތަ,ހޯމަ,އަންގާރަ,ބުދަ,ބުރާސްފަތި,ހުކުރު,ހޮނިހިރު | own: locale dv_MV of the GNU C Library
+DIVEHI | ampm | މކ,މފ | own: locale dv_MV of the GNU C Library
+DIVEHI | era | AD,BC | own: the CLDR has no names
+
+[formats]
+# territory | field | value, in quotes if it ends with a blank | source
+#
+# The fields are date_format, timestamp_format and time_format, as in Oracle;
+# numeric_characters, currency, dual_currency and iso_currency; first_day, where
+# 0 is Sunday; and short_date, long_date and short_time, for the format elements
+# DS, DL and TS.  For these see ora_write_date().
+AMERICA | date_format | DD-MON-RR | doc: Globalization Support Guide, table 3-4
+AMERICA | timestamp_format | DD-MON-RR HH.MI.SSXFF AM | own: as in earlier releases of IvorySQL
+AMERICA | time_format | HH.MI.SSXFF AM | own: as in earlier releases of IvorySQL
+AMERICA | long_date | %A, %B %d, %Y | own: as in earlier releases of IvorySQL
+ESTONIA | date_format | DD.MM.YYYY | doc: Globalization Support Guide, table 3-4
+JAPAN | date_format | RR-MM-DD | doc: Globalization Support Guide, table 3-4
+UNITED KINGDOM | date_format | DD-MON-RR | doc: Globalization Support Guide, table 3-4
+UNITED KINGDOM | timestamp_format | DD-MON-RR HH24.MI.SSXFF | own: as in earlier releases of IvorySQL
+UNITED KINGDOM | time_format | HH24.MI.SSXFF | own: as in earlier releases of IvorySQL
+CHINA | date_format | DD-MON-RR | own: as in earlier releases of IvorySQL
+CHINA | timestamp_format | DD-MON-RR HH.MI.SSXFF AM | own: as in earlier releases of IvorySQL
+CHINA | time_format | HH.MI.SSXFF AM | own: as in earlier releases of IvorySQL
+CHINA | first_day | 0 | own: as in earlier releases of IvorySQL
+AUSTRIA | numeric_characters | ,. | own: as in earlier releases of IvorySQL
+AUSTRIA | short_date | %d.%m.%Y | own: as in earlier releases of IvorySQL
+BELGIUM | short_date | %e/%m/%Y | own: as in earlier releases of IvorySQL
+GERMANY | short_date | %d.%m.%Y | own: as in earlier releases of IvorySQL
+LUXEMBOURG | short_date | %d.%m.%Y | own: as in earlier releases of IvorySQL
+LUXEMBOURG | long_date | %A, %e. %B %Y | own: as in earlier releases of IvorySQL
+SWITZERLAND | currency | SFr. | own: as in earlier releases of IvorySQL
+SWITZERLAND | short_date | %d.%m.%Y | own: as in earlier releases of IvorySQL
+HAITI | iso_currency | HTG | own: ISO 4217, the US dollar is legal tender, too
+PANAMA | iso_currency | PAB | own: ISO 4217, the US dollar is legal tender, too

@@ -2031,8 +2031,9 @@ SELECT p.parameter::sys.oravarcharbyte(30) AS parameter, p.session_value::sys.or
 FROM sys._ora_nls_parameter_list p;
 
 CREATE VIEW sys.nls_database_parameters AS
-SELECT p.parameter::sys.oravarcharbyte(128) AS parameter, pg_catalog.upper(p.value)::sys.oravarcharbyte(64) AS value
-FROM (SELECT parameter, initial_value AS value FROM sys._ora_nls_parameter_list
+SELECT p.parameter::sys.oravarcharbyte(128) AS parameter, p.value::sys.oravarcharbyte(64) AS value
+FROM (SELECT parameter, CASE WHEN parameter = 'NLS_LENGTH_SEMANTICS' THEN pg_catalog.upper(initial_value) ELSE initial_value END AS value
+		FROM sys._ora_nls_parameter_list
 	UNION ALL SELECT 'NLS_CHARACTERSET', CASE pg_catalog.getdatabaseencoding() WHEN 'UTF8' THEN 'AL32UTF8'
 		WHEN 'LATIN1' THEN 'WE8ISO8859P1' WHEN 'LATIN9' THEN 'WE8ISO8859P15' WHEN 'WIN1252' THEN 'WE8MSWIN1252'
 		WHEN 'EUC_CN' THEN 'ZHS16CGB231280' WHEN 'EUC_JP' THEN 'JA16EUC' WHEN 'EUC_KR' THEN 'KO16KSC5601'
@@ -2054,6 +2055,34 @@ FROM (SELECT parameter, session_value AS value FROM sys._ora_nls_parameter_list
 		WHEN 'LATIN1' THEN 'WE8ISO8859P1' WHEN 'LATIN9' THEN 'WE8ISO8859P15' WHEN 'WIN1252' THEN 'WE8MSWIN1252'
 		WHEN 'EUC_CN' THEN 'ZHS16CGB231280' WHEN 'EUC_JP' THEN 'JA16EUC' WHEN 'EUC_KR' THEN 'KO16KSC5601'
 		WHEN 'SQL_ASCII' THEN 'US7ASCII' ELSE pg_catalog.getdatabaseencoding()::pg_catalog.text END) p;
+
+/*
+ * The languages and territories that the server knows, what they stand for, and
+ * where each value comes from: the documentation of Oracle, the Unicode CLDR, a
+ * choice of ours, or the file ora_nls.conf of this site.
+ */
+CREATE FUNCTION sys._ora_nls_locale_data(OUT kind pg_catalog.text, OUT name pg_catalog.text,
+	OUT field pg_catalog.text, OUT value pg_catalog.text, OUT source pg_catalog.text)
+RETURNS SETOF pg_catalog.record
+AS 'MODULE_PATHNAME', 'ora_nls_locale_data'
+LANGUAGE C STABLE STRICT PARALLEL SAFE ROWS 2700;
+
+CREATE VIEW sys.nls_locale_data AS
+SELECT d.kind::sys.oravarcharbyte(9) AS kind, d.name::sys.oravarcharbyte(64) AS name,
+	pg_catalog.upper(d.field)::sys.oravarcharbyte(30) AS field, d.value::sys.oravarcharbyte(4000) AS value,
+	d.source::sys.oravarcharbyte(10) AS source
+FROM sys._ora_nls_locale_data() d
+WHERE d.kind IN ('LANGUAGE', 'TERRITORY');
+
+CREATE VIEW sys.v$nls_valid_values AS
+SELECT v.parameter::sys.oravarcharbyte(64) AS parameter, v.value::sys.oravarcharbyte(64) AS value,
+	v.isdeprecated::sys.oravarcharbyte(5) AS isdeprecated, 0::sys.number AS con_id
+FROM (SELECT d.kind AS parameter, d.name AS value,
+		CASE WHEN d.field = 'replaced_by' THEN 'TRUE' ELSE 'FALSE' END AS isdeprecated
+	FROM sys._ora_nls_locale_data() d
+	WHERE d.field IN ('abbreviation', 'date_format', 'replaced_by') OR d.kind = 'SORT'
+	UNION ALL SELECT 'CHARACTERSET', p.value::pg_catalog.text, 'FALSE'
+	FROM sys.nls_database_parameters p WHERE p.parameter::pg_catalog.text = 'NLS_CHARACTERSET') v;
 
 /*
  * The version.  Programs take the version of Oracle, whose features they can
@@ -2481,7 +2510,7 @@ $$;
 
 GRANT SELECT ON sys.all_users, sys.dba_users, sys.user_users, sys.dba_role_privs, sys.user_role_privs,
 	sys.session_roles, sys.session_privs, sys.session_context, sys.all_context, sys.dba_context, sys.user_sys_privs, sys.nls_session_parameters, sys.nls_database_parameters,
-	sys.v$nls_parameters, sys.v$version, sys.product_component_version, sys.v$instance, sys.v$database,
+	sys.v$nls_parameters, sys.v$nls_valid_values, sys.nls_locale_data, sys.v$version, sys.product_component_version, sys.v$instance, sys.v$database,
 	sys.v$session, sys.v$session_longops, sys.v$process, sys.v$parameter, sys._ora_dictionary, sys._ora_dict_columns,
 	sys._ora_global_name TO PUBLIC;
 
@@ -2499,6 +2528,8 @@ COMMENT ON VIEW sys.user_sys_privs IS 'System privileges of the current user, wi
 COMMENT ON VIEW sys.nls_session_parameters IS 'NLS parameters of the session';
 COMMENT ON VIEW sys.nls_database_parameters IS 'NLS parameters that a session starts with';
 COMMENT ON VIEW sys.v$nls_parameters IS 'NLS parameters of the session and the character sets';
+COMMENT ON VIEW sys.v$nls_valid_values IS 'Valid values of NLS parameters';
+COMMENT ON VIEW sys.nls_locale_data IS 'What the languages and territories stand for, and the source of each value';
 COMMENT ON VIEW sys.v$version IS 'Version of the database';
 COMMENT ON VIEW sys.product_component_version IS 'Version of the product';
 COMMENT ON VIEW sys.v$instance IS 'State of the server';

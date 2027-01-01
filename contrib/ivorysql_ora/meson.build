@@ -25,6 +25,7 @@ ivorysql_ora_sources = files(
   'src/builtin_functions/numeric_datatype_functions.c',
   'src/builtin_functions/number_math_functions.c',
   'src/builtin_functions/misc_functions.c',
+  'src/builtin_functions/nls_locale_data.c',
   'src/builtin_functions/sys_context.c',
   'src/builtin_functions/ora_system_event.c',
   'src/builtin_functions/conversion_functions.c',
@@ -188,6 +189,7 @@ tests += {
       'client_login',
       'ora_context',
       'nls_german_french',
+      'nls_locales',
       'ora_timestamp_digits',
       'ora_number_text',
       'ora_number_parallel',
@@ -211,6 +213,7 @@ tests += {
       't/009_interval_partition.pl',
       't/010_float_dump.pl',
       't/011_system_triggers.pl',
+      't/012_nls_file.pl',
     ],
   },
 }

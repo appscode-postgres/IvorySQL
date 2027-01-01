@@ -1,0 +1,359 @@
+--
+-- NLS_LANGUAGE and NLS_TERRITORY: all languages and territories
+--
+-- Each month and day must be read back as it was written, in all three cases
+-- and in both lengths.  Shows only what fails.
+DECLARE
+  TYPE formats IS TABLE OF varchar2(40);
+  months formats := formats('DD MONTH YYYY', 'DD Month YYYY', 'DD month YYYY', 'DD MON YYYY', 'DD Mon YYYY', 'DD mon YYYY',
+    'DDMONYYYY', 'YYYYMONTHDD', 'fmMONTH DD, YYYY', 'DD-MON-RR');
+  days formats := formats('DAY DD.MM.YYYY', 'Day DD.MM.YYYY', 'day DD.MM.YYYY', 'DY DD.MM.YYYY', 'Dy DD.MM.YYYY', 'fmdy, DD.MM.YYYY');
+  others formats := formats('DD.MM.YYYY HH:MI AM', 'DD.MM.YYYY pm HH:MI', 'YYYY AD MM DD HH24:MI', 'YYYY bc MM DD HH24:MI');
+  d date;
+  s varchar2(200);
+  n number := 0;
+  languages number := 0;
+  PROCEDURE check_format(language varchar2, d date, f varchar2) IS
+    s varchar2(200);
+    r date;
+  BEGIN
+    s := to_char(d, f);
+    r := to_date(s, f);
+    n := n + 1;
+    IF r <> d OR r IS NULL THEN
+      RAISE INFO '% %: % is read as %', language, f, s, to_char(r, 'YYYY-MM-DD HH24:MI');
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE INFO '% %: % %', language, f, s, SQLERRM;
+  END;
+BEGIN
+  FOR l IN (SELECT value FROM v$nls_valid_values WHERE parameter = 'LANGUAGE' ORDER BY value COLLATE "C") LOOP
+    EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_LANGUAGE = ''' || l.value || '''';
+    languages := languages + 1;
+    FOR i IN 0 .. 11 LOOP
+      d := add_months(to_date('2026-01-07', 'YYYY-MM-DD'), i);
+      FOR j IN 1 .. months.COUNT LOOP check_format(l.value, d, months(j)); END LOOP;
+    END LOOP;
+    FOR i IN 1 .. 7 LOOP
+      d := to_date('2026-03-01', 'YYYY-MM-DD') + i;
+      FOR j IN 1 .. days.COUNT LOOP check_format(l.value, d, days(j)); END LOOP;
+      -- the next day with this name is a week later
+      IF next_day(d, to_char(d, 'fmDay')) <> d + 7 OR next_day(d, to_char(d, 'fmDY')) <> d + 7 THEN
+        RAISE INFO '%: wrong day after %', l.value, to_char(d, 'Day');
+      END IF;
+    END LOOP;
+    FOR j IN 1 .. others.COUNT LOOP
+      check_format(l.value, to_date('2026-03-01 00:30', 'YYYY-MM-DD HH24:MI'), others(j));
+      check_format(l.value, to_date('2026-03-01 13:30', 'YYYY-MM-DD HH24:MI'), others(j));
+    END LOOP;
+    check_format(l.value, to_date('-0044-03-15 12:00', 'SYYYY-MM-DD HH24:MI'), 'YYYY AD MM DD HH24:MI');
+    -- all names of a kind have the same width
+    SELECT count(DISTINCT length(to_char(to_date(level, 'MM'), 'Month'))) + count(DISTINCT length(to_char(to_date(level, 'MM'), 'mon')))
+      INTO s FROM dual CONNECT BY level <= 12;
+    IF s <> 2 THEN RAISE INFO '%: names have different widths', l.value; END IF;
+  END LOOP;
+  RAISE INFO '% languages, % conversions', languages, n;
+END;
+/
+INFO:  85 languages, 14535 conversions
+-- The same for the formats of the territories, with values converted by them
+DECLARE
+  d date := to_date('2026-08-09', 'YYYY-MM-DD');
+  t timestamp := to_timestamp('2026-08-09 17:05:06.125', 'YYYY-MM-DD HH24:MI:SS.FF');
+  s varchar2(300);
+  x number;
+  n number := 0;
+BEGIN
+  EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_LANGUAGE = AMERICAN';
+  FOR l IN (SELECT value FROM v$nls_valid_values WHERE parameter = 'TERRITORY' ORDER BY value COLLATE "C") LOOP
+    EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_TERRITORY = ''' || l.value || '''';
+    n := n + 1;
+    BEGIN
+      s := d;
+      IF to_date(s) <> d THEN RAISE INFO '%: % is another date', l.value, s; END IF;
+      s := t;
+      IF to_timestamp(s) <> t THEN RAISE INFO '%: % is another timestamp', l.value, s; END IF;
+      s := 1234567.5;
+      x := s;
+      IF x <> 1234567.5 THEN RAISE INFO '%: % is another number', l.value, s; END IF;
+      s := to_char(-1234567.5, 'FML9G999G999D00');
+      IF to_number(s, 'L9G999G999D00') <> -1234567.5 THEN RAISE INFO '%: % is another amount', l.value, s; END IF;
+      s := to_char(1234.5, 'FMC9G999D00');
+      IF to_number(s, 'C9G999D00') <> 1234.5 THEN RAISE INFO '%: % is another amount', l.value, s; END IF;
+      s := to_char(1234.5, 'FMU9G999D00');
+      IF to_char(t, 'DS') IS NULL OR to_char(t, 'DL') IS NULL OR to_char(t, 'TS') IS NULL THEN RAISE INFO '%: no date', l.value; END IF;
+      -- the first day of the week has number 1
+      IF to_char(trunc(d, 'D'), 'D') <> 1 OR d - trunc(d, 'D') NOT BETWEEN 0 AND 6 THEN RAISE INFO '%: wrong week', l.value; END IF;
+    EXCEPTION WHEN OTHERS THEN
+      RAISE INFO '%: % %', l.value, s, SQLERRM;
+    END;
+  END LOOP;
+  RAISE INFO '% territories', n;
+END;
+/
+INFO:  161 territories
+RESET ALL;
+-- Some countries.  In the lines with a width, the names have blanks at the end.
+CREATE PROCEDURE regress_country(language varchar2, territory varchar2) IS
+  d date := to_date('2026-02-08 17:05:06', 'YYYY-MM-DD HH24:MI:SS');
+BEGIN
+  EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_LANGUAGE = ''' || language || ''' NLS_TERRITORY = ''' || territory || '''';
+  RAISE INFO '% % (%)', language, territory, sys_context('USERENV', 'LANG');
+  RAISE INFO '  DS, DL, TS: % | % | %', to_char(d, 'DS'), to_char(d, 'DL'), to_char(d, 'TS');
+  RAISE INFO '  Month, Day: [%] [%] [%] [%]', to_char(d, 'MONTH'), to_char(d, 'Month'), to_char(d, 'DAY'), to_char(d, 'day');
+  RAISE INFO '  Mon, Dy, AM, BC: [%] [%] [%] [%]', to_char(d, 'Mon'), to_char(d, 'Dy'), to_char(d, 'PM'), to_char(d, 'AD');
+  RAISE INFO '  Sunday is day % of the week, which begins on %', to_char(d, 'D'), to_char(trunc(d, 'D'), 'YYYY-MM-DD');
+  RAISE INFO '  date %, timestamp %', d, CAST(d AS timestamp(0));
+  RAISE INFO '  numbers: % | % | % | %', to_char(1234.5), to_char(-9876543.21, 'FML9G999G999D00'), to_char(9876543.21, 'FM9G999G999D00C'), to_char(1, 'FMU9');
+END;
+/
+CALL regress_country('JAPANESE', 'JAPAN');
+INFO:  JAPANESE JAPAN (JA)
+INFO:    DS, DL, TS: 2026/2/8 | 2026年2月8日日曜日 | 17:05:06
+INFO:    Month, Day: [2月 ] [2月 ] [日曜日] [日曜日]
+INFO:    Mon, Dy, AM, BC: [2月 ] [日] [午後] [西暦]
+INFO:    Sunday is day 1 of the week, which begins on 2026-02-08
+INFO:    date 26-02-08, timestamp 26-02-08 17:05:06.000000
+INFO:    numbers: 1234.5 | -￥9,876,543.21 | 9,876,543.21JPY | ￥1
+CALL regress_country('SIMPLIFIED CHINESE', 'CHINA');
+INFO:  SIMPLIFIED CHINESE CHINA (ZHS)
+INFO:    DS, DL, TS: 2026/2/8 | 2026年2月8日星期日 | 17:05:06
+INFO:    Month, Day: [二月 ] [二月 ] [星期日] [星期日]
+INFO:    Mon, Dy, AM, BC: [2月 ] [周日] [下午] [公元]
+INFO:    Sunday is day 1 of the week, which begins on 2026-02-08
+INFO:    date 08-FEB-26, timestamp 08-FEB-26 05.05.06.000000 PM
+INFO:    numbers: 1234.5 | -¥9,876,543.21 | 9,876,543.21CNY | ¥1
+CALL regress_country('RUSSIAN', 'RUSSIA');
+INFO:  RUSSIAN RUSSIA (RU)
+INFO:    DS, DL, TS: 08.02.2026 | воскресенье, 8 февраля 2026 г. | 17:05:06
+INFO:    Month, Day: [ФЕВРАЛЬ ] [Февраль ] [ВОСКРЕСЕНЬЕ] [воскресенье]
+INFO:    Mon, Dy, AM, BC: [Февр] [Вс] [PM] [Н. Э.]
+INFO:    Sunday is day 7 of the week, which begins on 2026-02-02
+INFO:    date 08.02.26, timestamp 08.02.26 17:05:06.000000
+INFO:    numbers: 1234,5 | -₽9 876 543,21 | 9 876 543,21RUB | ₽1
+CALL regress_country('GREEK', 'GREECE');
+INFO:  GREEK GREECE (EL)
+INFO:    DS, DL, TS: 8/2/2026 | Κυριακή 8 Φεβρουαρίου 2026 | 5:05:06 Μ.Μ.
+INFO:    Month, Day: [ΦΕΒΡΟΥΆΡΙΟΣ] [Φεβρουάριος] [ΚΥΡΙΑΚΉ  ] [κυριακή  ]
+INFO:    Mon, Dy, AM, BC: [Φεβ ] [Κυρ] [Μ.Μ.] [Μ.Χ.]
+INFO:    Sunday is day 7 of the week, which begins on 2026-02-02
+INFO:    date 08/02/26, timestamp 08/02/26 17:05:06.000000
+INFO:    numbers: 1234,5 | -€9.876.543,21 | 9.876.543,21EUR | €1
+CALL regress_country('TURKISH', 'TURKIYE');
+INFO:  TURKISH TURKIYE (TR)
+INFO:    DS, DL, TS: 8.2.2026 | 8 Şubat 2026 Pazar | 17:05:06
+INFO:    Month, Day: [ŞUBAT  ] [Şubat  ] [PAZAR    ] [pazar    ]
+INFO:    Mon, Dy, AM, BC: [Şub] [Paz] [ÖS] [MS]
+INFO:    Sunday is day 7 of the week, which begins on 2026-02-02
+INFO:    date 08.02.26, timestamp 08.02.26 17:05:06.000000
+INFO:    numbers: 1234,5 | -₺9.876.543,21 | 9.876.543,21TRY | ₺1
+CALL regress_country('HEBREW', 'ISRAEL');
+INFO:  HEBREW ISRAEL (IW)
+INFO:    DS, DL, TS: 8.2.2026 | יום ראשון, 8 בפברואר 2026 | 17:05:06
+INFO:    Month, Day: [פברואר ] [פברואר ] [יום ראשון] [יום ראשון]
+INFO:    Mon, Dy, AM, BC: [פבר׳] [יום א׳] [PM] [לספירה]
+INFO:    Sunday is day 1 of the week, which begins on 2026-02-08
+INFO:    date 08.02.26, timestamp 08.02.26 17:05:06.000000
+INFO:    numbers: 1234.5 | -₪9,876,543.21 | 9,876,543.21ILS | ₪1
+CALL regress_country('ARABIC', 'SAUDI ARABIA');
+INFO:  ARABIC SAUDI ARABIA (AR)
+INFO:    DS, DL, TS: 8/2/2026 | الأحد، 8 فبراير 2026 | 5:05:06 م
+INFO:    Month, Day: [فبراير] [فبراير] [الأحد   ] [الأحد   ]
+INFO:    Mon, Dy, AM, BC: [فبراير] [الأحد   ] [م] [م]
+INFO:    Sunday is day 1 of the week, which begins on 2026-02-08
+INFO:    date 08/02/26, timestamp 08/02/26 17:05:06.000000
+INFO:    numbers: 1234.5 | -ر.س.9,876,543.21 | 9,876,543.21SAR | ر.س.1
+CALL regress_country('THAI', 'THAILAND');
+INFO:  THAI THAILAND (TH)
+INFO:    DS, DL, TS: 8/2/2026 | วันอาทิตย์ที่ 8 กุมภาพันธ์ 2026 | 17:05:06
+INFO:    Month, Day: [กุมภาพันธ์] [กุมภาพันธ์] [วันอาทิตย์ ] [วันอาทิตย์ ]
+INFO:    Mon, Dy, AM, BC: [ก.พ ] [อาทิตย์] [PM] [ค.ศ.]
+INFO:    Sunday is day 1 of the week, which begins on 2026-02-08
+INFO:    date 08/02/26, timestamp 08/02/26 17:05:06.000000
+INFO:    numbers: 1234.5 | -฿9,876,543.21 | 9,876,543.21THB | ฿1
+CALL regress_country('BRAZILIAN PORTUGUESE', 'BRAZIL');
+INFO:  BRAZILIAN PORTUGUESE BRAZIL (PTB)
+INFO:    DS, DL, TS: 08/02/2026 | domingo, 8 de fevereiro de 2026 | 17:05:06
+INFO:    Month, Day: [FEVEREIRO] [Fevereiro] [DOMINGO      ] [domingo      ]
+INFO:    Mon, Dy, AM, BC: [Fev] [Dom] [PM] [D.C.]
+INFO:    Sunday is day 1 of the week, which begins on 2026-02-08
+INFO:    date 08/02/26, timestamp 08/02/26 17:05:06.000000
+INFO:    numbers: 1234,5 | -R$9.876.543,21 | 9.876.543,21BRL | R$1
+CALL regress_country('POLISH', 'POLAND');
+INFO:  POLISH POLAND (PL)
+INFO:    DS, DL, TS: 8.02.2026 | niedziela, 8 lutego 2026 | 17:05:06
+INFO:    Month, Day: [LUTY       ] [Luty       ] [NIEDZIELA   ] [niedziela   ]
+INFO:    Mon, Dy, AM, BC: [Lut] [Niedz] [PM] [N.E.]
+INFO:    Sunday is day 7 of the week, which begins on 2026-02-02
+INFO:    date 08.02.26, timestamp 08.02.26 17:05:06.000000
+INFO:    numbers: 1234,5 | -zł9 876 543,21 | 9 876 543,21PLN | zł1
+CALL regress_country('VIETNAMESE', 'VIETNAM');
+INFO:  VIETNAMESE VIETNAM (VN)
+INFO:    DS, DL, TS: 8/2/2026 | chủ nhật, 8 tháng 2, 2026 | 17:05:06
+INFO:    Month, Day: [THÁNG 2 ] [Tháng 2 ] [CHỦ NHẬT] [chủ nhật]
+INFO:    Mon, Dy, AM, BC: [Tháng 2 ] [Cn   ] [CH] [SCN]
+INFO:    Sunday is day 7 of the week, which begins on 2026-02-02
+INFO:    date 08/02/26, timestamp 08/02/26 17:05:06.000000
+INFO:    numbers: 1234,5 | -₫9.876.543,21 | 9.876.543,21VND | ₫1
+DROP PROCEDURE regress_country(varchar2, varchar2);
+-- the two letters i of Turkish
+ALTER SESSION SET NLS_LANGUAGE = TURKISH;
+SELECT to_char(to_date('2026-04-05', 'YYYY-MM-DD'), 'fmMONTH Month month') AS april,
+  to_char(to_date('2026-01-05', 'YYYY-MM-DD'), 'fmMONTH Month month') AS january FROM dual;
+       april       |    january     
+-------------------+----------------
+ NİSAN Nisan nisan | OCAK Ocak ocak
+(1 row)
+
+SELECT to_char(to_date('05 nisan 2026', 'DD MONTH YYYY'), 'YYYY-MM-DD') AS a, to_char(to_date('05 KASIM 2026', 'DD MONTH YYYY'), 'YYYY-MM-DD') AS b,
+  to_char(to_date('05 kasım 2026', 'DD MONTH YYYY'), 'YYYY-MM-DD') AS c FROM dual;
+     a      |     b      |     c      
+------------+------------+------------
+ 2026-04-05 | 2026-11-05 | 2026-11-05
+(1 row)
+
+SELECT to_date('05 kasim 2026', 'DD MONTH YYYY') FROM dual;
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "im 2" is invalid for "YYYY".
+-- a name that is the beginning of another one
+ALTER SESSION SET NLS_LANGUAGE = VIETNAMESE;
+SELECT to_char(to_date('03 ' || to_char(add_months(to_date('2026-01-01', 'YYYY-MM-DD'), level - 1), 'fmmonth') || ' 2026', 'DD MONTH YYYY'), 'MM') AS month
+  FROM dual CONNECT BY level <= 12;
+ month 
+-------
+ 01
+ 02
+ 03
+ 04
+ 05
+ 06
+ 07
+ 08
+ 09
+ 10
+ 11
+ 12
+(12 rows)
+
+-- as an argument, and obsolete names
+SELECT to_char(to_date('2026-03-01', 'YYYY-MM-DD'), 'fmDay, DD Month', 'NLS_DATE_LANGUAGE = DUTCH') AS dutch,
+  to_char(to_date('2026-03-01', 'YYYY-MM-DD'), 'fmDay, DD Month', 'NLS_DATE_LANGUAGE = ''LATIN AMERICAN SPANISH''') AS spanish FROM dual;
+      dutch      |     spanish      
+-----------------+------------------
+ Zondag, 1 Maart | Domingo, 1 Marzo
+(1 row)
+
+ALTER SESSION SET NLS_LANGUAGE = BENGALI NLS_TERRITORY = 'MACEDONIA';
+SHOW nls_language;
+ nls_language 
+--------------
+ BANGLA
+(1 row)
+
+SHOW nls_territory;
+ nls_territory 
+---------------
+ FYR MACEDONIA
+(1 row)
+
+SELECT value, isdeprecated FROM v$nls_valid_values WHERE isdeprecated = 'TRUE' ORDER BY value COLLATE "C";
+   value   | isdeprecated 
+-----------+--------------
+ BENGALI   | TRUE
+ CIS       | TRUE
+ MACEDONIA | TRUE
+(3 rows)
+
+SELECT parameter, count(*) AS n FROM v$nls_valid_values WHERE isdeprecated = 'FALSE' GROUP BY parameter ORDER BY parameter COLLATE "C";
+  parameter   |  n  
+--------------+-----
+ CHARACTERSET |   1
+ LANGUAGE     |  84
+ SORT         |   3
+ TERRITORY    | 159
+(4 rows)
+
+-- unknown ones, in each place
+ALTER SESSION SET NLS_LANGUAGE = KLINGON;
+ERROR:  ORA-12705: unknown NLS_LANGUAGE "klingon"
+DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
+ALTER SESSION SET NLS_DATE_LANGUAGE = KLINGON;
+ERROR:  invalid value for parameter "nls_date_language": "klingon"
+DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
+ALTER SESSION SET NLS_TERRITORY = ATLANTIS;
+ERROR:  ORA-12705: unknown NLS_TERRITORY "atlantis"
+DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
+ALTER SESSION SET NLS_ISO_CURRENCY = ATLANTIS;
+ERROR:  Cannot access NLS data files or invalid environment specified
+DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
+ALTER SESSION SET NLS_TERRITORY = YUGOSLAVIA;
+ERROR:  ORA-12705: unknown NLS_TERRITORY "yugoslavia"
+HINT:  Use one of these: BOSNIA AND HERZEGOVINA, CROATIA, MONTENEGRO, SERBIA, SLOVENIA.
+ALTER SESSION SET NLS_TERRITORY = 'CZECHOSLOVAKIA' NLS_LANGUAGE = CZECH;
+ERROR:  ORA-12705: unknown NLS_TERRITORY "CZECHOSLOVAKIA"
+HINT:  Use one of these: CZECH REPUBLIC, SLOVAKIA.
+ALTER SESSION SET NLS_ISO_CURRENCY = 'SERBIA AND MONTENEGRO';
+ERROR:  Cannot access NLS data files or invalid environment specified
+HINT:  Use one of these: SERBIA, MONTENEGRO.
+SHOW nls_language;
+ nls_language 
+--------------
+ BANGLA
+(1 row)
+
+SELECT to_char(SYSDATE, 'Month', 'NLS_DATE_LANGUAGE = KLINGON') FROM dual;
+ERROR:  value "KLINGON" of NLS_DATE_LANGUAGE is not supported
+SELECT to_date('1 May 2026', 'DD Month YYYY', 'NLS_DATE_LANGUAGE = KLINGON') FROM dual;
+ERROR:  value "KLINGON" of NLS_DATE_LANGUAGE is not supported
+RESET ALL;
+-- where the values are from
+SELECT field, value, source FROM nls_locale_data WHERE kind = 'TERRITORY' AND name = 'JAPAN' ORDER BY field COLLATE "C";
+       field        |         value          |   source   
+--------------------+------------------------+------------
+ CURRENCY           | ￥                     | CLDR
+ DATE_FORMAT        | RR-MM-DD               | DOCUMENTED
+ DUAL_CURRENCY      | ￥                     | CLDR
+ FIRST_DAY          | 0                      | CLDR
+ ISO_CURRENCY       | JPY                    | CLDR
+ LONG_DATE          | %Y年%n月%e日%a         | CLDR
+ NUMERIC_CHARACTERS | .,                     | CLDR
+ SHORT_DATE         | %Y/%n/%e               | CLDR
+ SHORT_TIME         | %k:%M:%S               | CLDR
+ TIMESTAMP_FORMAT   | RR-MM-DD HH24:MI:SSXFF | CLDR
+ TIME_FORMAT        | HH24:MI:SSXFF          | CLDR
+(11 rows)
+
+SELECT field, value, source FROM nls_locale_data WHERE kind = 'LANGUAGE' AND name = 'RUSSIAN' ORDER BY field COLLATE "C";
+       field       |                                            value                                             |   source   
+-------------------+----------------------------------------------------------------------------------------------+------------
+ ABBREVIATION      | ru                                                                                           | DOCUMENTED
+ AMPM              | AM, PM                                                                                       | CLDR
+ DATE_MONTHS       | января, февраля, марта, апреля, мая, июня, июля, августа, сентября, октября, ноября, декабря | CLDR
+ DAYS              | воскресенье, понедельник, вторник, среда, четверг, пятница, суббота                          | CLDR
+ DEFAULT_SORT      | RUSSIAN                                                                                      | DOCUMENTED
+ DEFAULT_TERRITORY | RUSSIA                                                                                       | IVORYSQL
+ ERA               | н. э., до н. э.                                                                              | CLDR
+ MONTHS            | январь, февраль, март, апрель, май, июнь, июль, август, сентябрь, октябрь, ноябрь, декабрь   | CLDR
+ SHORT_DAYS        | вс, пн, вт, ср, чт, пт, сб                                                                   | CLDR
+ SHORT_MONTHS      | янв, февр, март, апр, май, июнь, июль, авг, сент, окт, нояб, дек                             | CLDR
+(10 rows)
+
+SELECT kind, source, count(*) AS n FROM nls_locale_data GROUP BY kind, source ORDER BY kind COLLATE "C", source COLLATE "C";
+   kind    |   source   |  n   
+-----------+------------+------
+ LANGUAGE  | CLDR       |  510
+ LANGUAGE  | DOCUMENTED |  171
+ LANGUAGE  | IVORYSQL   |   93
+ TERRITORY | CLDR       | 1726
+ TERRITORY | DOCUMENTED |    6
+ TERRITORY | IVORYSQL   |   19
+(6 rows)
+
+SELECT parameter, value FROM nls_database_parameters WHERE parameter IN ('NLS_LENGTH_SEMANTICS', 'NLS_DATE_FORMAT', 'NLS_TERRITORY') ORDER BY parameter COLLATE "C";
+      parameter       |   value    
+----------------------+------------
+ NLS_DATE_FORMAT      | YYYY-MM-DD
+ NLS_LENGTH_SEMANTICS | BYTE
+ NLS_TERRITORY        | AMERICA
+(3 rows)
+

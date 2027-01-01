@@ -27,6 +27,7 @@ OBJS = \
 	src/builtin_functions/numeric_datatype_functions.o \
 	src/builtin_functions/number_math_functions.o \
 	src/builtin_functions/misc_functions.o \
+	src/builtin_functions/nls_locale_data.o \
 	src/builtin_functions/sys_context.o \
 	src/builtin_functions/ora_system_event.o \
 	src/builtin_functions/conversion_functions.o \
@@ -174,6 +175,7 @@ ORA_REGRESS = \
 	client_login \
 	ora_context \
 	nls_german_french \
+	nls_locales \
 	ora_timestamp_digits \
 	ora_number_text \
 	ora_number_parallel \

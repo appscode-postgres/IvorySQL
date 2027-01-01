@@ -2199,6 +2199,43 @@ is_next_separator(FormatNode *n)
 }
 
 
+/*
+ * Is the next node the name of a month in a language where this begins with a
+ * digit, such as Japanese?  Then only the length of a field can say where a
+ * number before it ends.
+ */
+static bool
+is_numbered_month_next(const FormatNode *node)
+{
+	if (ora_nls->language->english || node->type == NODE_TYPE_END)
+		return false;
+	node++;
+	if (node->type != NODE_TYPE_ACTION)
+		return false;
+	switch (node->key->id)
+	{
+		case DCH_MONTH:
+		case DCH_Month:
+		case DCH_month:
+		case DCH_MON:
+		case DCH_Mon:
+		case DCH_mon:
+			return isdigit((unsigned char) ora_nls->language->short_months[0][0]) ||
+				isdigit((unsigned char) ora_nls->language->months[0][0]);
+		default:
+			return false;
+	}
+}
+
+/* How many digits are there for a field? */
+static int
+ora_number_length(const FormatNode *node, const char *str)
+{
+	int			result = ivy_getnumlength(str);
+
+	return is_numbered_month_next(node) ? Min(result, (int) node->key->len) : result;
+}
+
 static int
 adjust_partial_year_to_2020(int year)
 {
@@ -2411,7 +2448,8 @@ from_char_parse_int_len(int *dest, const char **src, const size_t len, FormatNod
 
 
 	if (((ORA_PARSER != compatible_db || (node->type != NODE_TYPE_END && (node + 1)->type == NODE_TYPE_END)) && 
-		(IS_SUFFIX_FM(node->suffix) || is_next_separator(node)))  || node->sep)
+		(IS_SUFFIX_FM(node->suffix) || is_next_separator(node)))  ||
+		(node->sep && !is_numbered_month_next(node)))
 	{
 		/*
 		 * This node is in Fill Mode, or the next node is known to be a
@@ -2741,12 +2779,12 @@ seq_search_localized(const char *name, char **array, size_t *len, Oid collid)
 	return -1;
 }
 
-/* seq_search_ascii(), or the names of months and days in another language */
+/* seq_search_ascii(), or the same with the names of another language */
 static int
 ora_nls_seq_search(const char *name, const char *const *array, size_t *len,
 				   const FormatNode *node)
 {
-	if (ora_nls->language != ORA_LANG_AMERICAN)
+	if (!ora_nls->language->english)
 	{
 		switch (node->key->id)
 		{
@@ -2764,6 +2802,16 @@ ora_nls_seq_search(const char *name, const char *const *array, size_t *len,
 			case DCH_Dy:
 			case DCH_dy:
 				return ora_nls_match_day(name, len);
+			case DCH_AM:
+			case DCH_PM:
+			case DCH_am:
+			case DCH_pm:
+				return ora_nls_match_name(ORA_NLS_AMPM, name, len);
+			case DCH_AD:
+			case DCH_BC:
+			case DCH_ad:
+			case DCH_bc:
+				return ora_nls_match_name(ORA_NLS_ERA, name, len);
 			default:
 				break;
 		}
@@ -2897,7 +2945,7 @@ ora_from_char_month(int *dest, const char **src)
 	size_t		len;
 	int			value;
 
-	if (ora_nls->language != ORA_LANG_AMERICAN)
+	if (!ora_nls->language->english)
 		value = ora_nls_match_month(*src, &len);
 	else
 	{
@@ -2956,43 +3004,141 @@ ora_is_date_element(const FormatNode *node)
 }
 
 /*
- * Write Oracle's long date.  The territory says in which order, and the language
- * has the names.
+ * Write a date or time as the territory has it, for the format elements DS, DL
+ * and TS of Oracle.  The territory says in which order, and the language has
+ * the names.  The pattern is in UTF-8, with these fields:
+ *
+ *	%Y	year
+ *	%m	month with two digits, %n as it is
+ *	%B	name of the month, %b in lower case, %h abbreviated
+ *	%d	day with two digits, %e as it is
+ *	%A	name of the day, %a in lower case
+ *	%H	hour with two digits, %k as it is
+ *	%I	hour of a 12-hour clock with two digits, %l as it is
+ *	%M	minute, %S second, %p AM or PM
  */
 static void
-ora_long_date(char *s, int suffix, const struct fmt_tm *tm)
+ora_write_date(char *s, const char *pattern, bool is_long, int suffix,
+			   const struct fmt_tm *tm)
 {
-	char		letters = 'I';
-	char	   *day;
-	char	   *month;
-	int			year = ADJUST_YEAR(tm->tm_year, false);
+	int			hour = tm->tm_hour % HOURS_PER_DAY;
+	int			hour12 = hour % 12 == 0 ? 12 : hour % 12;
 
-	if (ora_nls->territory->long_date == ORA_LONG_DATE_FRENCH)
-		letters = 'L';
-	day = ora_nls_day_name(tm->tm_wday, false, letters, false);
-	month = ora_nls_month_name(tm->tm_mon, false, letters, false);
-
-	switch (ora_nls->territory->long_date)
+	while (*pattern)
 	{
-		case ORA_LONG_DATE_AMERICAN:
-			sprintf(s, IS_SUFFIX_FM(suffix) ? "%s, %s %d, %d" : "%s, %s %02d, %d",
-					day, month, tm->tm_mday, year);
-			break;
-		case ORA_LONG_DATE_BRITISH:
-			sprintf(s, "%s, %d %s %d", day, tm->tm_mday, month, year);
-			break;
-		case ORA_LONG_DATE_GERMAN:
-			sprintf(s, "%s, %d. %s %d", day, tm->tm_mday, month, year);
-			break;
-		case ORA_LONG_DATE_FRENCH:
-			sprintf(s, "%s %d %s %d", day, tm->tm_mday, month, year);
-			break;
-		case ORA_LONG_DATE_NONE:
-			ereport(ERROR,
-					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-					 errmsg("format element DL is not supported for NLS_TERRITORY %s",
-							ora_nls->territory->name)));
+		if (*pattern != '%')
+		{
+			int			len = strcspn(pattern, "%");
+			char	   *text = ora_nls_from_utf8(pnstrdup(pattern, len));
+
+			if (text == NULL)
+				ereport(ERROR,
+						(errcode(ERRCODE_UNTRANSLATABLE_CHARACTER),
+						 errmsg("the encoding \"%s\" of the database doesn't have all characters for the dates of the territory \"%s\"",
+								GetDatabaseEncodingName(), ora_nls->territory->name),
+						 errhint("Use a format with the single elements instead of DL, DS or TS.")));
+			s = stpcpy(s, text);
+			pattern += len;
+			continue;
+		}
+		switch (pattern[1])
+		{
+			case 'Y':
+				s += sprintf(s, is_long ? "%d" : "%04d",
+							 ADJUST_YEAR(tm->tm_year, false));
+				break;
+			case 'm':
+				s += sprintf(s, "%02d", tm->tm_mon);
+				break;
+			case 'n':
+				s += sprintf(s, "%d", tm->tm_mon);
+				break;
+			case 'B':
+				s = ora_nls_write_name(s, ORA_NLS_DATE_MONTH, tm->tm_mon - 1, 'I', false);
+				break;
+			case 'b':
+				s = ora_nls_write_name(s, ORA_NLS_DATE_MONTH, tm->tm_mon - 1, 'L', false);
+				break;
+			case 'h':
+				s = ora_nls_write_name(s, ORA_NLS_SHORT_MONTH, tm->tm_mon - 1, 'I', false);
+				break;
+			case 'd':
+				s += sprintf(s, is_long && IS_SUFFIX_FM(suffix) ? "%d" : "%02d",
+							 tm->tm_mday);
+				break;
+			case 'e':
+				s += sprintf(s, "%d", tm->tm_mday);
+				break;
+			case 'A':
+				s = ora_nls_write_name(s, ORA_NLS_DAY, tm->tm_wday, 'I', false);
+				break;
+			case 'a':
+				s = ora_nls_write_name(s, ORA_NLS_DAY, tm->tm_wday, 'L', false);
+				break;
+			case 'H':
+				s += sprintf(s, "%02d", hour);
+				break;
+			case 'k':
+				s += sprintf(s, "%d", hour);
+				break;
+			case 'I':
+				s += sprintf(s, "%02d", hour12);
+				break;
+			case 'l':
+				s += sprintf(s, "%d", hour12);
+				break;
+			case 'M':
+				s += sprintf(s, "%02d", tm->tm_min);
+				break;
+			case 'S':
+				s += sprintf(s, "%02d", tm->tm_sec);
+				break;
+			case 'p':
+				s = ora_nls_write_name(s, ORA_NLS_AMPM, hour >= 12 ? 1 : 0, 'U', false);
+				break;
+			default:
+				elog(ERROR, "invalid date pattern \"%s\"", pattern);
+		}
+		pattern += 2;
 	}
+	*s = '\0';
+}
+
+/* The space that a pattern of ora_write_date() can need */
+static int
+ora_date_pattern_size(const char *pattern)
+{
+	int			result = 0;
+
+	for (const char *p = pattern; *p; p++)
+	{
+		if (*p != '%')
+			result += MAX_CONVERSION_GROWTH;
+		else
+		{
+			p++;
+			result += strchr("BbhAap", *p) ? ora_nls_max_name_size() : 12;
+		}
+	}
+	return result;
+}
+
+/*
+ * The space that a character of a format can need in the result, for the
+ * current settings.
+ */
+static int
+ora_max_item_size(void)
+{
+	const OraTerritory *territory = ora_nls->territory;
+	int			result = ORA_DCH_MAX_ITEM_SIZ;
+
+	if (ora_nls->language->english && territory == ora_nls_default.territory)
+		return result;
+	result = Max(result, ora_nls_max_name_size());
+	result = Max(result, ora_date_pattern_size(territory->short_date));
+	result = Max(result, ora_date_pattern_size(territory->long_date));
+	return Max(result, ora_date_pattern_size(territory->short_time));
 }
 
 /*
@@ -3005,27 +3151,26 @@ ora_nls_element(char *s, const FormatNode *node, int suffix,
 {
 	const OraTerritory *territory = ora_nls->territory;
 	bool		fill = !IS_SUFFIX_FM(suffix);
-	char	   *name = NULL;
+	OraNlsNames kind;
+	int			index;
+	char		letters;
 
 	switch (node->key->id)
 	{
 		case DCH_DS:
-			if (territory->date_separator == 0)
+			if (territory == ora_nls_default.territory)
 				return false;
-			sprintf(s, territory->date_short_day ? "%d%c%02d%c%04d" : "%02d%c%02d%c%04d",
-					tm->tm_mday, territory->date_separator,
-					tm->tm_mon, territory->date_separator,
-					ADJUST_YEAR(tm->tm_year, false));
+			ora_write_date(s, territory->short_date, false, suffix, tm);
 			return true;
 		case DCH_TS:
-			if (territory->date_separator == 0)
+			if (territory == ora_nls_default.territory && ora_nls->language->english)
 				return false;
-			sprintf(s, "%02d:%02d:%02d", (int) tm->tm_hour, tm->tm_min, tm->tm_sec);
+			ora_write_date(s, territory->short_time, false, suffix, tm);
 			return true;
 		case DCH_D:
-			if (!territory->week_starts_monday)
+			if (territory->first_day == 0)
 				return false;
-			sprintf(s, "%d", (tm->tm_wday + 6) % 7 + 1);
+			sprintf(s, "%d", (tm->tm_wday + 7 - territory->first_day) % 7 + 1);
 			if (IS_SUFFIX_THth(suffix))
 				str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 			return true;
@@ -3033,50 +3178,64 @@ ora_nls_element(char *s, const FormatNode *node, int suffix,
 			break;
 	}
 
-	if (ora_nls->language == ORA_LANG_AMERICAN || IS_SUFFIX_TM(suffix))
+	if (ora_nls->language->english || IS_SUFFIX_TM(suffix))
 		return false;
 	switch (node->key->id)
 	{
 		case DCH_MONTH:
-			name = ora_nls_month_name(tm->tm_mon, false, 'U', fill);
-			break;
 		case DCH_Month:
-			name = ora_nls_month_name(tm->tm_mon, false, 'I', fill);
-			break;
 		case DCH_month:
-			name = ora_nls_month_name(tm->tm_mon, false, 'L', fill);
+			kind = ORA_NLS_MONTH;
+			index = tm->tm_mon - 1;
+			letters = node->key->id == DCH_MONTH ? 'U' :
+				node->key->id == DCH_Month ? 'I' : 'L';
 			break;
 		case DCH_MON:
-			name = ora_nls_month_name(tm->tm_mon, true, 'U', fill);
-			break;
 		case DCH_Mon:
-			name = ora_nls_month_name(tm->tm_mon, true, 'I', fill);
-			break;
 		case DCH_mon:
-			name = ora_nls_month_name(tm->tm_mon, true, 'L', fill);
+			kind = ORA_NLS_SHORT_MONTH;
+			index = tm->tm_mon - 1;
+			letters = node->key->id == DCH_MON ? 'U' :
+				node->key->id == DCH_Mon ? 'I' : 'L';
 			break;
 		case DCH_DAY:
-			name = ora_nls_day_name(tm->tm_wday, false, 'U', fill);
-			break;
 		case DCH_Day:
-			name = ora_nls_day_name(tm->tm_wday, false, 'I', fill);
-			break;
 		case DCH_day:
-			name = ora_nls_day_name(tm->tm_wday, false, 'L', fill);
+			kind = ORA_NLS_DAY;
+			index = tm->tm_wday;
+			letters = node->key->id == DCH_DAY ? 'U' :
+				node->key->id == DCH_Day ? 'I' : 'L';
 			break;
 		case DCH_DY:
-			name = ora_nls_day_name(tm->tm_wday, true, 'U', fill);
-			break;
 		case DCH_Dy:
-			name = ora_nls_day_name(tm->tm_wday, true, 'I', fill);
-			break;
 		case DCH_dy:
-			name = ora_nls_day_name(tm->tm_wday, true, 'L', fill);
+			kind = ORA_NLS_SHORT_DAY;
+			index = tm->tm_wday;
+			letters = node->key->id == DCH_DY ? 'U' :
+				node->key->id == DCH_Dy ? 'I' : 'L';
+			break;
+		case DCH_AM:
+		case DCH_PM:
+		case DCH_am:
+		case DCH_pm:
+			kind = ORA_NLS_AMPM;
+			index = tm->tm_hour % HOURS_PER_DAY >= HOURS_PER_DAY / 2 ? 1 : 0;
+			letters = node->key->id == DCH_AM || node->key->id == DCH_PM ? 'U' : 'L';
+			fill = false;
+			break;
+		case DCH_AD:
+		case DCH_BC:
+		case DCH_ad:
+		case DCH_bc:
+			kind = ORA_NLS_ERA;
+			index = tm->tm_year <= 0 ? 1 : 0;
+			letters = node->key->id == DCH_AD || node->key->id == DCH_BC ? 'U' : 'L';
+			fill = false;
 			break;
 		default:
 			return false;
 	}
-	strcpy(s, name);
+	(void) ora_nls_write_name(s, kind, index, letters, fill);
 	return true;
 }
 
@@ -3631,7 +3790,7 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				break;
 			case DCH_DL:
 				INVALID_FOR_INTERVAL;
-				ora_long_date(s, suffix, tm);
+				ora_write_date(s, ora_nls->territory->long_date, true, suffix, tm);
 				s += strlen(s);
 				break;
 			case DCH_DS:
@@ -4114,7 +4273,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 			case DCH_HH12:
 				if (ORA_PARSER == compatible_db)
 				{
-					numlen = ivy_getnumlength(s);
+					numlen = ora_number_length(n, s);
 					if (numlen < 4)
 					{
 						if(numlen == 3)
@@ -4145,7 +4304,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 			case DCH_HH24:
 				if (ORA_PARSER == compatible_db)
 				{
-					numlen = ivy_getnumlength(s);
+					numlen = ora_number_length(n, s);
 					if (numlen < 4)
 					{
 						if (numlen == 3)
@@ -4175,7 +4334,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 			case DCH_MI:
 				if (ORA_PARSER == compatible_db)
 				{
-					numlen = ivy_getnumlength(s);
+					numlen = ora_number_length(n, s);
 					if (numlen < 4)
 					{
 						if (numlen == 3)
@@ -4205,7 +4364,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 			case DCH_SS:
 				if (ORA_PARSER == compatible_db)
 				{
-					numlen = ivy_getnumlength(s);
+					numlen = ora_number_length(n, s);
 					if (numlen < 4)
 					{
 						if (numlen == 3)
@@ -4565,7 +4724,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 				}
 				if (ORA_PARSER == compatible_db)
 				{
-					numlen = ivy_getnumlength(s);
+					numlen = ora_number_length(n, s);
 					if (numlen < 4)
 					{
 						if (numlen == 3)
@@ -4638,7 +4797,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 			case DCH_DD:
 				if (ORA_PARSER == compatible_db)
 				{
-					numlen = ivy_getnumlength(s);
+					numlen = ora_number_length(n, s);
 					if (numlen < 4)
 					{
 						if (numlen == 3)
@@ -4675,8 +4834,8 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					n->sep = true;
 				if (from_char_parse_int(&out->d, &s, n, escontext) < 0)
 					return;
-				if (ora_nls->territory->week_starts_monday)
-					out->d = out->d % 7 + 1;
+				if (ora_nls->territory->first_day != 0 && out->d >= 1 && out->d <= 7)
+					out->d = (out->d - 1 + ora_nls->territory->first_day) % 7 + 1;
 				SKIP_THth(s, n->suffix);
 				break;
 			case DCH_ID:
@@ -4749,7 +4908,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 			case DCH_IYYY:
 				if (ORA_PARSER == compatible_db)
 				{
-					numlen = ivy_getnumlength(s);
+					numlen = ora_number_length(n, s);
 					if (numlen < 6)
 					{
 						if (numlen == 5)
@@ -4800,7 +4959,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 			case DCH_IYY:
 				if (ORA_PARSER == compatible_db)
 				{
-					numlen = ivy_getnumlength(s);
+					numlen = ora_number_length(n, s);
 					if (numlen < 5)
 					{
 						if (numlen == 4)
@@ -4842,7 +5001,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (n->key->id == DCH_YY)
 						n->sep = true;
 
-					numlen = ivy_getnumlength(s);
+					numlen = ora_number_length(n, s);
 					if (fx_mode1 && numlen != n->key->len)
 						ereport(ERROR,
 									(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
@@ -4915,7 +5074,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 						ereport(ERROR,
 							(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
 							 errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
-					numlen = ivy_getnumlength(s);
+					numlen = ora_number_length(n, s);
 					if (numlen < 6)
 					{
 						if (numlen == 5)
@@ -5331,7 +5490,7 @@ datetime_to_char_body(TmToChar *tmtc, const text *fmt, bool is_interval, Oid col
 	 * Allocate workspace for result as C string
 	 */
 	result = palloc(mul_size(fmt_len, ORA_PARSER == compatible_db ?
-							 ORA_DCH_MAX_ITEM_SIZ : DCH_MAX_ITEM_SIZ) + 1);
+							 ora_max_item_size() : DCH_MAX_ITEM_SIZ) + 1);
 	*result = '\0';
 
 	if (fmt_len > DCH_CACHE_SIZE)

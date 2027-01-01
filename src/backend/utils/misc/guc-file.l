@@ -19,6 +19,7 @@
 #include "storage/fd.h"
 #include "utils/conffiles.h"
 #include "utils/memutils.h"
+#include "utils/ora_nls.h"
 }
 
 
@@ -151,6 +152,10 @@ ProcessConfigFile(GucContext context)
 	 * Read and apply the config file.  We don't need to examine the result.
 	 */
 	(void) ProcessConfigFileInternal(context, true, elevel);
+
+	/* Oracle mode has a file of its own, which the postmaster reads later */
+	if (context == PGC_SIGHUP)
+		ora_nls_read_file();
 
 	/* Clean up */
 	MemoryContextSwitchTo(caller_cxt);

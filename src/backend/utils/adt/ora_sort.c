@@ -69,6 +69,13 @@ ora_find_sort(const char *name, OraSort *sort)
 	return NULL;
 }
 
+/* The names one after the other, BINARY at first, and then NULL */
+const char *
+ora_get_sort(int index)
+{
+	return index < lengthof(sorts) ? sorts[index].name : NULL;
+}
+
 /*
  * Can this database have other sorts than the binary one?  Without an encoding
  * nobody knows which characters the strings have.

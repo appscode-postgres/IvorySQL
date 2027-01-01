@@ -38,5 +38,12 @@ backend_link_with += static_library('guc-file',
 install_data(
  'postgresql.conf.sample',
  'ivorysql.conf.sample',
+ 'ora_nls.conf.sample',
   install_dir: dir_data,
+)
+
+# The licence wants to be with the data that has become part of the server
+install_data(
+  '../../../tools/ora_nls/LICENSE.cldr',
+  install_dir: dir_doc,
 )

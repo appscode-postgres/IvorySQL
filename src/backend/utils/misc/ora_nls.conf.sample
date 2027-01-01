@@ -1,0 +1,58 @@
+# Values of NLS_LANGUAGE and NLS_TERRITORY of this site
+# =====================================================
+#
+# The server has values of its own for the languages and territories of
+# Oracle: names of days and months, formats of dates, currencies and so on.
+# The view SYS.NLS_LOCALE_DATA shows them and where they come from.  If your
+# programs rely on others, put those here.  A line here replaces one value.
+#
+# After a change, reload the server with "pg_ctl reload" or the function
+# pg_reload_conf().  If there is an error in this file, it is in the log of the
+# server with the number of the line, and the whole file is ignored.
+#
+# This file is in UTF-8.  Columns are separated by "|".  A value that begins or
+# ends with a blank must be in double quotes.  The order of the lines doesn't
+# matter.  A new language or territory begins with the values that the server has
+# for the one it is like, without the changes in this file.
+#
+# The values in the examples are invented.
+
+[languages]
+# New languages:
+# name | abbreviation | default sort | default territory | language it is like
+#
+# ELVISH | elv | BINARY | AMERICA | ENGLISH
+
+[territories]
+# New territories:
+# name | territory it is like
+#
+# MIDDLE EARTH | UNITED KINGDOM
+
+[names]
+# language | field | names, separated by commas
+#
+# The fields are months, short_months, days, short_days, ampm (AM, PM) and
+# era (AD, BC).  Months are from January and days from Sunday.  The field
+# date_months is for languages that have another form of the month after a day.
+# If there is a line for months and none for this, both are the same.
+#
+# ELVISH | short_days | Eli, Eth, Ema, Ead, Eve, Ela, Eor
+# ELVISH | ampm | dawn, dusk
+
+[formats]
+# territory | field | value
+#
+# date_format, timestamp_format, time_format: formats as for NLS_DATE_FORMAT
+# numeric_characters: decimal character and group separator
+# currency, dual_currency: signs; iso_currency: three letters
+# first_day: of the week, from 0 for Sunday to 6 for Saturday
+# short_date, long_date, short_time: for the elements DS, DL and TS of a format,
+#   with %Y year, %m or %n month, %d or %e day (%n and %e without a zero),
+#   %B month, %b in lower case, %h abbreviated, %A day, %a in lower case,
+#   %H or %k hour, %I or %l hour of 12, %M minute, %S second, %p AM or PM
+#
+# MIDDLE EARTH | date_format | YYYY"/"DD"/"MM
+# MIDDLE EARTH | numeric_characters | "; "
+# MIDDLE EARTH | first_day | 3
+# MIDDLE EARTH | long_date | %A, the %e. of %B %Y

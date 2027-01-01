@@ -1,0 +1,36 @@
+src/tools/ora_nls/README
+
+Languages and territories of Oracle
+===================================
+
+src/backend/utils/adt/ora_nls_data.c has what the values of NLS_LANGUAGE and
+NLS_TERRITORY stand for: names of months and days, formats of dates, currencies
+and so on.  It is generated from two sources:
+
+* The Unicode Common Locale Data Repository (CLDR), in the version that the
+  Makefile names.  It includes the codes of ISO 4217 and ISO 3166.  Its licence
+  is in LICENSE.cldr, which is installed with the documentation, as the
+  copyright notice there must stay with the data.
+
+* ora_names.txt, which is written by hand.  It has the names that Oracle uses
+  and says which locale of the CLDR belongs to each.  It also has the values
+  that are not from the CLDR, each one with its source:
+
+    doc: Oracle's public documentation, with the chapter or table
+    own: our choice, with the reason
+
+  Values in Oracle can differ from those here.  Please don't copy them from a
+  running Oracle or from files that come with it.  Add one only if it has a
+  public source that can be named here.
+
+To generate the file again, which needs a network connection and Perl:
+
+    make update-ora-nls
+
+Then run the tests, and look at the differences in the generated file.  For a
+new version of the CLDR change CLDR_VERSION and the SHA-256 sums in the
+Makefile, and LICENSE.cldr if it has changed.
+
+A site can have values of its own in the file ora_nls.conf of the data
+directory, which has nearly the same format as ora_names.txt.  See
+src/backend/utils/adt/ora_nls_file.c and the documentation.

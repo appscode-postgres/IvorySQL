@@ -213,6 +213,7 @@ static const char *ora_options = "-c session_preload_libraries=liboracle_parser 
 
 static char  *dbmode = "oracle";
 static char  *ora_conf_file;
+static char *ora_nls_file;
 static int	database_mode = DB_ORACLE;
 /*
  * Warning messages for authentication methods
@@ -1613,6 +1614,17 @@ setup_config(void)
 	if (chmod(path, pg_file_create_mode) != 0)
 		pg_fatal("could not change permissions of \"%s\": %m", path);
 
+	/* ora_nls.conf */
+	if (database_mode == DB_ORACLE)
+	{
+		conflines = readfile(ora_nls_file);
+		snprintf(path, sizeof(path), "%s/ora_nls.conf", pg_data);
+
+		writefile(path, conflines);
+		if (chmod(path, pg_file_create_mode) != 0)
+			pg_fatal("could not change permissions of \"%s\": %m", path);
+	}
+
 	/* pg_hosts.conf */
 	conflines = readfile(hosts_file);
 	snprintf(path, sizeof(path), "%s/pg_hosts.conf", pg_data);
@@ -2943,6 +2955,7 @@ setup_data_file_paths(void)
 	if (database_mode == DB_ORACLE)
 	{
 		set_input(&ora_conf_file, "ivorysql.conf.sample");
+		set_input(&ora_nls_file, "ora_nls.conf.sample");
 		set_input(&preload_ora_misc, "preload_ora_misc.sql");
 	}
 	if (show_setting || debug)
@@ -2976,6 +2989,7 @@ setup_data_file_paths(void)
 	if (database_mode == DB_ORACLE)
 	{
 		check_input(ora_conf_file);
+		check_input(ora_nls_file);
 		check_input(preload_ora_misc);
 	}
 }
