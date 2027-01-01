@@ -888,11 +888,66 @@ ALTER SESSION SET NLS_SORT = BINARY;
   </para>
 
   <para>
-   The multilingual sorts, such as <literal>GENERIC_M</literal>, and
-   those of the Unicode Collation Algorithm, such as
-   <literal>UCA0700_DUCET</literal>, aren't supported, nor are orders by the code
-   of another character set, such as <literal>EBCDIC</literal>.  They raise an
-   error.
+   The multilingual sorts compare the strings of all languages with the Unicode
+   Collation Algorithm: at first the letters, then the accents, and then the case.
+   Blanks and punctuation only count if strings don't differ in anything else.
+   The order is that of the Default Unicode Collation Element Table
+   (<acronym>DUCET</acronym>), with changes for some languages, which are those
+   of the <acronym>CLDR</acronym>:
+   <itemizedlist>
+    <listitem>
+     <para>
+      <literal>GENERIC_M</literal>, <literal>FRENCH_M</literal>,
+      <literal>CANADIAN_M</literal>, <literal>DANISH_M</literal>,
+      <literal>SPANISH_M</literal> and <literal>THAI_M</literal>
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <literal>UCA1210_<replaceable>name</replaceable></literal>,
+      <literal>UCA0700_<replaceable>name</replaceable></literal> and
+      <literal>UCA0620_<replaceable>name</replaceable></literal>, where the name
+      is <literal>DUCET</literal>, <literal>CFRENCH</literal>,
+      <literal>DANISH</literal>, <literal>SPANISH</literal>,
+      <literal>TSPANISH</literal> or <literal>THAI</literal>, and
+      <literal>ORADUCET</literal> for the first two
+     </para>
+    </listitem>
+   </itemizedlist>
+   <literal>FRENCH_M</literal>, <literal>CANADIAN_M</literal> and
+   <literal>CFRENCH</literal> compare accents from the end of the string, and
+   <literal>CANADIAN FRENCH</literal> is the same as
+   <literal>CANADIAN_M</literal>.
+   <literal>DANISH_M</literal> and <literal>DANISH</literal> have capital letters
+   first.  <literal>SPANISH_M</literal> and <literal>TSPANISH</literal> have
+   <literal>ch</literal> and <literal>ll</literal> as letters of their own.
+  </para>
+
+  <para>
+   With <literal>_CI</literal>, the case and punctuation don't count, and with
+   <literal>_AI</literal> neither do accents.  The sorts of the Unicode Collation
+   Algorithm can also have all options in their names, as in
+   <literal>UCA1210_DUCET_S4_VS_BN_NY_EN_FN_HN_DN_MN</literal>.  The strength
+   <literal>S1</literal> to <literal>S4</literal> and the kind of punctuation,
+   <literal>VS</literal>, <literal>VB</literal> or <literal>VN</literal>, can be
+   chosen.  The others must be those that the sort has without options.
+  </para>
+
+  <para>
+   All of these sorts use the table of Unicode 12.1, also those with
+   <literal>UCA0700</literal> and <literal>UCA0620</literal> in their names, so
+   a few characters can have another place than in
+   <productname>Oracle</productname>.  <literal>ORADUCET</literal> is the same as
+   <literal>DUCET</literal>.  The multilingual sorts haven't been compared with
+   <productname>Oracle</productname>.  Their order can also change in the next
+   release, as described above.
+  </para>
+
+  <para>
+   The other multilingual sorts, such as <literal>JAPANESE_M</literal>,
+   <literal>KOREAN_M</literal> and <literal>SCHINESE_PINYIN_M</literal>, aren't
+   supported, as they need an order of ideographs, nor are orders by the code of
+   another character set, such as <literal>EBCDIC</literal>.  They raise an error.
   </para>
 
   <para>
@@ -924,7 +979,14 @@ CREATE INDEX emp_name_german ON emp (NLSSORT(name, 'NLS_SORT=GERMAN'));
    <literal>ORDER BY name</literal>.
    The definition of the index then has a function
    <function>sys._ora_sort_key</function> with the number of the sort, so that it
-   keeps this order even if the sort changes in another release.
+   keeps this order even if the sort changes in another release.  This number also
+   stands for the version of the table, and a changed sort gets another one, which
+   the release notes name.  This query shows the indexes with their numbers, and
+   those with a former number have to be made again:
+<programlisting>
+SELECT indexrelid::regclass, pg_get_indexdef(indexrelid)
+  FROM pg_index WHERE pg_get_indexdef(indexrelid) LIKE '%_ora_sort_key(%';
+</programlisting>
   </para>
 
   <para>
@@ -1143,15 +1205,15 @@ SELECT field, value, source FROM nls_locale_data
       linkend="ivorysql-ora-nls-sort"/>, which are also in the view
       <structname>V$NLS_VALID_VALUES</structname>.
       <literal>NLS_LANGUAGE</literal> sets <literal>NLS_SORT</literal> to
-      <literal>BINARY</literal> if the sort of the language isn't one of these,
-      such as <literal>GENERIC_M</literal>.
+      <literal>BINARY</literal> if the sort of a language that you add isn't one
+      of these.
      </para>
     </listitem>
    </itemizedlist>
 
    <para>
-    The data of the <acronym>CLDR</acronym> is copyrighted by Unicode, Inc. and
-    used under the Unicode License, which is in the file
+    The data of the <acronym>CLDR</acronym> and the table of the multilingual
+    sorts are copyrighted by Unicode, Inc. and used under the Unicode License, which is in the file
     <filename>LICENSE.cldr</filename> in the documentation directory of the
     installation, as <literal>pg_config --docdir</literal> shows it.
    </para>

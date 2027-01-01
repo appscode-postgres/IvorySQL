@@ -1,0 +1,492 @@
+/*-------------------------------------------------------------------------
+ *
+ * nls_uca.c
+ *	  The multilingual sorts of NLS_SORT: GENERIC_M and so on, and those of the
+ *	  Unicode Collation Algorithm
+ *
+ * The algorithm is that of Unicode Technical Standard #10.  Each character has
+ * collation elements, which have a primary weight for the letter, a secondary
+ * one for the accent and a tertiary one for the case.  The key has the primary
+ * weights of the whole string, then the secondary and the tertiary ones.  Blanks
+ * and punctuation are "variable": they don't count in these, but only at the
+ * end of the key.
+ *
+ * The weights are in nls_uca_table.h, and they are always those of the same
+ * version of Unicode, since indexes have such keys.  Neither ICU nor a locale
+ * of the operating system can promise that.  The number of a sort stands for its
+ * table: the definition of an index has this number, so an index with an older
+ * table can be found, and is never used for the order of a newer one.
+ *
+ * Copyright (c) 2026, PostgreSQL Global Development Group
+ *
+ * contrib/ivorysql_ora/src/builtin_functions/nls_uca.c
+ *
+ *-------------------------------------------------------------------------
+ */
+#include "postgres.h"
+
+#include "common/unicode_norm.h"
+#include "common/unicode_norm_table.h"
+#include "mb/pg_wchar.h"
+#include "miscadmin.h"
+#include "varatt.h"
+
+#include "nls_uca.h"
+
+#define MAX_LETTER_CHARS 3
+#define FIRST_UCA_SORT ORA_SORT_FIRST_UCA
+
+/* Keys have the length that they have in Oracle at most */
+#define MAX_KEY_LENGTH 2000
+
+typedef struct UcaRange
+{
+	uint32		first;			/* the first character */
+	uint16		count;			/* how many */
+	uint8		nelements;		/* of each character.  If it is 1, "value" is the
+								 * element, and otherwise the place of the first
+								 * one in uca_elements[] */
+	uint8		step;			/* what the primary weight increases by from one
+								 * character to the next */
+	uint32		value;
+} UcaRange;
+
+typedef struct UcaContraction
+{
+	char32_t	chars[MAX_LETTER_CHARS];	/* filled up with 0 */
+	uint16		elements;		/* place in uca_elements[] */
+	uint8		nelements;
+} UcaContraction;
+
+typedef struct UcaTable
+{
+	bool		exists;
+	const UcaContraction *changes;	/* letters that this sort has in another
+									 * place */
+	int			nchanges;
+	bool		trimmed;		/* a string without punctuation is before the same
+								 * one with it */
+	bool		backward;		/* accents count from the end */
+	bool		upper_first;
+} UcaTable;
+
+/*
+ * The primary weight is in the upper 16 bits of an element, then there are 8
+ * bits for the secondary one, one that says if it is variable, and the tertiary
+ * weight.
+ */
+#define PRIMARY(element)	((element) >> 16)
+#define SECONDARY(element)	(((element) >> 8) & 0xFF)
+#define IS_VARIABLE(element) (((element) & 0x80) != 0)
+#define TERTIARY(element)	((element) & 0x3F)
+#define ELEMENT(primary, secondary, tertiary) \
+	((uint32) (primary) << 16 | (secondary) << 8 | (tertiary))
+
+#include "nls_uca_table.h"
+
+/* The weights of a character that isn't in the table: 0020 and 0002 */
+#define COMMON_SECONDARY 1
+#define COMMON_TERTIARY 2
+
+/* Tertiary weights from here on are those of capital letters */
+#define FIRST_UPPER_TERTIARY 8
+#define LAST_UPPER_TERTIARY 0x0C
+
+typedef struct KeyBuilder
+{
+	uint8		primary[MAX_KEY_LENGTH];
+	uint8		secondary[MAX_KEY_LENGTH];
+	uint8		tertiary[MAX_KEY_LENGTH];
+	uint8		rest[MAX_KEY_LENGTH];
+	int			nprimary;
+	int			nsecondary;
+	int			ntertiary;
+	int			nrest;
+	int			skipped;		/* elements since the last one in "rest" */
+	bool		after_variable;
+} KeyBuilder;
+
+static uint8
+combining_class(char32_t c)
+{
+	int			low = 0;
+	int			high = lengthof(UnicodeDecompMain);
+
+	if (c < 0x300)
+		return 0;
+	while (low < high)
+	{
+		int			mid = (low + high) / 2;
+
+		if (UnicodeDecompMain[mid].codepoint < c)
+			low = mid + 1;
+		else
+			high = mid;
+	}
+	if (low < lengthof(UnicodeDecompMain) && UnicodeDecompMain[low].codepoint == c)
+		return UnicodeDecompMain[low].comb_class;
+	return 0;
+}
+
+static const UcaRange *
+find_range(char32_t c)
+{
+	int			low = 0;
+	int			high = lengthof(uca_ranges);
+
+	/* the last range that doesn't start after the character */
+	while (low < high)
+	{
+		int			mid = (low + high) / 2;
+
+		if (uca_ranges[mid].first <= c)
+			low = mid + 1;
+		else
+			high = mid;
+	}
+	if (low > 0 && c - uca_ranges[low - 1].first < uca_ranges[low - 1].count)
+		return &uca_ranges[low - 1];
+	return NULL;
+}
+
+static const UcaContraction *
+search_contractions(const UcaContraction *list, int n, const char32_t *chars)
+{
+	int			low = 0;
+	int			high = n;
+
+	while (low < high)
+	{
+		int			mid = (low + high) / 2;
+		int			i = 0;
+
+		while (i < MAX_LETTER_CHARS && list[mid].chars[i] == chars[i])
+			i++;
+		if (i == MAX_LETTER_CHARS)
+			return &list[mid];
+		if (list[mid].chars[i] < chars[i])
+			low = mid + 1;
+		else
+			high = mid;
+	}
+	return NULL;
+}
+
+/* Find a letter of one to three characters.  The sort's own ones come first. */
+static const UcaContraction *
+find_contraction(const UcaTable *table, const char32_t *chars)
+{
+	const UcaContraction *result = NULL;
+
+	if (table->nchanges > 0)
+		result = search_contractions(table->changes, table->nchanges, chars);
+	if (result == NULL && chars[1] != 0)
+		result = search_contractions(uca_contractions, lengthof(uca_contractions), chars);
+	return result;
+}
+
+/*
+ * The first of the two primary weights of a character that isn't in the table,
+ * by the rules of version 12.1
+ */
+static int
+implicit_base(char32_t c)
+{
+	if ((c >= 0x17000 && c <= 0x18AFF))
+		return 0xFB00;			/* Tangut */
+	if (c >= 0x1B170 && c <= 0x1B2FF)
+		return 0xFB01;			/* Nushu */
+	if ((c >= 0x4E00 && c <= 0x9FEF) || c == 0xFA0E || c == 0xFA0F || c == 0xFA11 ||
+		c == 0xFA13 || c == 0xFA14 || c == 0xFA1F || c == 0xFA21 || c == 0xFA23 ||
+		c == 0xFA24 || (c >= 0xFA27 && c <= 0xFA29))
+		return 0xFB40 + (c >> 15);
+	if ((c >= 0x3400 && c <= 0x4DB5) || (c >= 0x20000 && c <= 0x2A6D6) ||
+		(c >= 0x2A700 && c <= 0x2B734) || (c >= 0x2B740 && c <= 0x2B81D) ||
+		(c >= 0x2B820 && c <= 0x2CEA1) || (c >= 0x2CEB0 && c <= 0x2EBE0))
+		return 0xFB80 + (c >> 15);
+	return 0xFBC0 + (c >> 15);
+}
+
+/*
+ * Get the elements of a single character.  "space" is for those that aren't in
+ * uca_elements[].
+ */
+static const uint32 *
+character_elements(char32_t c, uint32 *space, int *nelements)
+{
+	const UcaRange *range = find_range(c);
+
+	if (range != NULL)
+	{
+		*nelements = range->nelements;
+		if (range->nelements != 1)
+			return &uca_elements[range->value];
+		space[0] = range->value + ((uint32) (range->step * (c - range->first)) << 16);
+	}
+	else
+	{
+		int			base = implicit_base(c);
+
+		space[0] = ELEMENT(base, COMMON_SECONDARY, COMMON_TERTIARY);
+		space[1] = ELEMENT((base < 0xFB40 ? c - (base == 0xFB00 ? 0x17000 : 0x1B170) :
+							(c & 0x7FFF)) | 0x8000, 0, 0);
+		*nelements = 2;
+	}
+	return space;
+}
+
+/*
+ * Add elements to the parts of the key.  Returns false, and changes nothing, if
+ * it would become too long.
+ */
+static bool
+add_elements(KeyBuilder *key, const uint32 *elements, int nelements,
+			 const UcaTable *table, OraSort sort)
+{
+	int			variable = ORA_SORT_VARIABLE(sort);
+
+	/* three separators, and the largest "rest" */
+	if (key->nprimary + key->nsecondary + key->ntertiary + key->nrest +
+		nelements * 8 + 8 > MAX_KEY_LENGTH)
+	{
+		int			size = key->nprimary + key->nsecondary + key->ntertiary + key->nrest + 8;
+
+		for (int i = 0; i < nelements; i++)
+			size += (PRIMARY(elements[i]) != 0 ? 2 : 0) +
+				(SECONDARY(elements[i]) != 0) + (TERTIARY(elements[i]) != 0) +
+				(IS_VARIABLE(elements[i]) ? 4 : 0);
+		if (size > MAX_KEY_LENGTH)
+			return false;
+	}
+
+	for (int i = 0; i < nelements; i++)
+	{
+		uint32		element = elements[i];
+		int			primary = PRIMARY(element);
+		int			tertiary = TERTIARY(element);
+
+		if (variable != ORA_SORT_NON_IGNORABLE)
+		{
+			if (IS_VARIABLE(element))
+			{
+				if (variable != ORA_SORT_BLANKED)
+				{
+					/* How many elements are before it, and its weight */
+					key->rest[key->nrest++] = key->skipped >> 8;
+					key->rest[key->nrest++] = key->skipped & 0xFF;
+					key->rest[key->nrest++] = primary >> 8;
+					key->rest[key->nrest++] = primary & 0xFF;
+					key->skipped = 0;
+				}
+				key->after_variable = true;
+				continue;
+			}
+			if (primary == 0)
+			{
+				if (key->after_variable || element == 0)
+					continue;
+			}
+			else
+				key->after_variable = false;
+			key->skipped++;
+		}
+
+		if (primary != 0)
+		{
+			key->primary[key->nprimary++] = primary >> 8;
+			key->primary[key->nprimary++] = primary & 0xFF;
+		}
+		if (SECONDARY(element) != 0)
+			key->secondary[key->nsecondary++] = SECONDARY(element);
+		if (tertiary != 0)
+		{
+			if (table->upper_first &&
+				(tertiary < FIRST_UPPER_TERTIARY || tertiary > LAST_UPPER_TERTIARY))
+				tertiary += 0x40;
+			key->tertiary[key->ntertiary++] = tertiary;
+		}
+	}
+	return true;
+}
+
+/*
+ * Make the key of a string in UTF-8.
+ */
+bytea *
+ora_uca_sort_key(const char *str, int len, OraSort sort)
+{
+	int			number = ORA_SORT_NUMBER(sort);
+	const UcaTable *table = &uca_tables[number - FIRST_UCA_SORT];
+	const unsigned char *p = (const unsigned char *) str;
+	const unsigned char *end = p + len;
+	KeyBuilder *key = palloc(sizeof(KeyBuilder));
+	char32_t   *chars;
+	int			nchars = 0;
+	int			strength = ORA_SORT_STRENGTH(sort);
+	bytea	   *result;
+	uint8	   *dest;
+	int			size;
+
+	/* Decompose the characters, except those that the table doesn't know */
+	chars = palloc((len + 1) * sizeof(char32_t));
+	while (p < end)
+	{
+		chars[nchars++] = utf8_to_unicode(p);
+		p += pg_utf_mblen(p);
+	}
+	chars[nchars] = 0;
+	for (int i = 0; i < nchars; i++)
+	{
+		if (chars[i] >= 0xC0)
+		{
+			char32_t   *decomposed = unicode_normalize(UNICODE_NFD, chars);
+
+			pfree(chars);
+			chars = decomposed;
+			for (nchars = 0; chars[nchars] != 0; nchars++)
+				;
+			break;
+		}
+	}
+
+	key->nprimary = key->nsecondary = key->ntertiary = key->nrest = 0;
+	key->skipped = 0;
+	key->after_variable = false;
+
+	for (int i = 0; i < nchars;)
+	{
+		char32_t	letter[MAX_LETTER_CHARS] = {chars[i]};
+		const UcaContraction *found = NULL;
+		const uint32 *elements;
+		uint32		space[2];
+		int			nelements;
+		int			n = 1;
+
+		if (chars[i] == 0)
+		{
+			/* was part of a letter before */
+			i++;
+			continue;
+		}
+
+		/* The longest letter that starts here */
+		if (table->nchanges > 0)
+			found = find_contraction(table, letter);
+		if (i + 1 < nchars && (chars[i + 1] >= 0x80 || table->nchanges > 0))
+		{
+			for (int length = 2; length <= MAX_LETTER_CHARS && i + length <= nchars; length++)
+			{
+				const UcaContraction *longer;
+
+				if (chars[i + length - 1] == 0)
+					break;
+				letter[length - 1] = chars[i + length - 1];
+				longer = find_contraction(table, letter);
+				if (longer != NULL)
+				{
+					found = longer;
+					n = length;
+				}
+			}
+			for (int j = n; j < MAX_LETTER_CHARS; j++)
+				letter[j] = 0;
+
+			/* Marks can belong to it even if there are others between them */
+			if (n < MAX_LETTER_CHARS)
+			{
+				int			last_class = 0;
+				int			used = n;
+
+				for (int j = i + n; j < nchars && used < MAX_LETTER_CHARS; j++)
+				{
+					uint8		class = chars[j] != 0 ? combining_class(chars[j]) : 0;
+
+					if (class == 0)
+						break;
+					if (class != last_class)
+					{
+						const UcaContraction *longer;
+
+						letter[used] = chars[j];
+						longer = find_contraction(table, letter);
+						if (longer != NULL)
+						{
+							found = longer;
+							used++;
+							chars[j] = 0;
+							continue;
+						}
+						letter[used] = 0;
+					}
+					last_class = class;
+				}
+			}
+		}
+
+		if (found != NULL)
+		{
+			elements = &uca_elements[found->elements];
+			nelements = found->nelements;
+		}
+		else
+			elements = character_elements(chars[i], space, &nelements);
+		if (!add_elements(key, elements, nelements, table, sort))
+			break;
+		i += n;
+	}
+	pfree(chars);
+
+	size = key->nprimary + 2 + key->nsecondary + 1 + key->ntertiary + 1 + key->nrest + 2;
+	result = palloc(VARHDRSZ + size);
+	dest = (uint8 *) VARDATA(result);
+	memcpy(dest, key->primary, key->nprimary);
+	dest += key->nprimary;
+	if (strength > 1)
+	{
+		*dest++ = 0;
+		*dest++ = 0;
+		if (table->backward)
+		{
+			for (int i = key->nsecondary - 1; i >= 0; i--)
+				*dest++ = key->secondary[i];
+		}
+		else
+		{
+			memcpy(dest, key->secondary, key->nsecondary);
+			dest += key->nsecondary;
+		}
+	}
+	if (strength > 2)
+	{
+		*dest++ = 0;
+		memcpy(dest, key->tertiary, key->ntertiary);
+		dest += key->ntertiary;
+	}
+	if (strength > 3 && ORA_SORT_VARIABLE(sort) == ORA_SORT_SHIFTED)
+	{
+		*dest++ = 0;
+		memcpy(dest, key->rest, key->nrest);
+		dest += key->nrest;
+		if (!table->trimmed)
+		{
+			/* The string ends here, which is less than another character */
+			*dest++ = key->skipped >> 8;
+			*dest++ = key->skipped & 0xFF;
+		}
+	}
+	SET_VARSIZE(result, dest - (uint8 *) result);
+	pfree(key);
+	return result;
+}
+
+/* Does nls_uca_rules.txt have this sort? */
+bool
+ora_uca_sort_exists(OraSort sort)
+{
+	int			number = ORA_SORT_NUMBER(sort);
+
+	return number >= FIRST_UCA_SORT && number - FIRST_UCA_SORT < lengthof(uca_tables) &&
+		uca_tables[number - FIRST_UCA_SORT].exists &&
+		ORA_SORT_VARIABLE(sort) != (ORA_SORT_BLANKED | ORA_SORT_NON_IGNORABLE) &&
+		(sort & ~(ORA_SORT_STRENGTH_3 | ORA_SORT_BLANKED | ORA_SORT_NON_IGNORABLE)) == number;
+}

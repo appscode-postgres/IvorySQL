@@ -88,6 +88,7 @@ typedef struct SortTable
 } SortTable;
 
 #include "nls_sort_table.h"
+#include "nls_uca.h"
 
 /*
  * The key for BINARY_CI, which is the string in small letters, or BINARY_AI,
@@ -222,13 +223,24 @@ make_sort_key(text *arg, OraSort sort)
 						GetDatabaseEncodingName())));
 	if (number == ORA_SORT_BINARY && (sort == ORA_SORT_CI || sort == ORA_SORT_AI))
 		return make_binary_key(arg, sort);
+	if (ora_uca_sort_exists(sort))
+	{
+		utf8 = pg_server_to_any(str, len, PG_UTF8);
+		if (utf8 != str)
+			len = strlen(utf8);
+		result = ora_uca_sort_key(utf8, len, sort);
+		if (utf8 != str)
+			pfree(utf8);
+		return result;
+	}
 	if (number <= 0 || number >= lengthof(sort_tables) ||
 		sort_tables[number].letters == NULL ||
 		(sort & ~(ORA_SORT_CI | ORA_SORT_AI)) != number ||
 		sort == (number | ORA_SORT_CI | ORA_SORT_AI))
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-				 errmsg("invalid sort %d", sort)));
+				 errmsg("invalid sort %d", sort),
+				 errhint("If this is the number in an index, its sort has another table now. Create the index again.")));
 	table = &sort_tables[number];
 
 	/* Each letter has at least a byte in the second part */
@@ -534,8 +546,10 @@ parse_nls_sort(text *param)
 			while (isspace((unsigned char) *p) || *p == '\'')
 				p++;
 			end = p;
-			while (isalnum((unsigned char) *end) || *end == '_')
+			while (isalnum((unsigned char) *end) || *end == '_' || *end == ' ')
 				end++;
+			while (end > p && end[-1] == ' ')
+				end--;
 			if (end > p && strspn(end, " '") == strlen(end))
 				return pnstrdup(p, end - p);
 		}

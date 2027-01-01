@@ -77,6 +77,21 @@ typedef int OraSort;
 #define ORA_SORT_BINARY	0
 #define ORA_SORT_CI		0x1000	/* the case doesn't count */
 #define ORA_SORT_AI		0x2000	/* nor do accents */
+/*
+ * The multilingual sorts have numbers from here on, and more variants: 4 levels
+ * of strength, where _CI is the second and _AI the first one, and what blanks and
+ * punctuation count
+ */
+#define ORA_SORT_FIRST_UCA		100
+#define ORA_SORT_STRENGTH_3		(ORA_SORT_CI | ORA_SORT_AI)
+#define ORA_SORT_STRENGTH(sort) \
+	(((sort) & ORA_SORT_STRENGTH_3) == 0 ? 4 : \
+	 ((sort) & ORA_SORT_STRENGTH_3) == ORA_SORT_CI ? 2 : \
+	 ((sort) & ORA_SORT_STRENGTH_3) == ORA_SORT_AI ? 1 : 3)
+#define ORA_SORT_SHIFTED		0
+#define ORA_SORT_BLANKED		0x4000
+#define ORA_SORT_NON_IGNORABLE	0x8000
+#define ORA_SORT_VARIABLE(sort) ((sort) & (ORA_SORT_BLANKED | ORA_SORT_NON_IGNORABLE))
 #define ORA_SORT_NUMBER(sort) ((sort) & 0x0FFF)
 
 /*
