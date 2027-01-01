@@ -1008,6 +1008,20 @@ SELECT 1.5 || '', TO_NUMBER('1,5'), TO_CHAR(DATE '2026-12-02', 'DD MONTH') FROM 
    <function>TO_DATE</function> raises an error.
   </para>
 
+  <para>
+   If a string for <function>TO_DATE</function>,
+   <function>TO_TIMESTAMP</function> and the like says something twice, both must
+   agree.  The Julian day <literal>J</literal> is a whole date, and the day of the
+   year <literal>DDD</literal> is one with its year.  Another year, month or day
+   beside them is an error, from <literal>ORA-01831</literal> to
+   <literal>ORA-01834</literal>.  The day of the week must be that of the date, or
+   else there is the error <literal>ORA-01835</literal>; without a date, this is the
+   first day of the current month.  The seconds of the day
+   <literal>SSSSS</literal> must fit the hour, minute and second, see the errors
+   <literal>ORA-01836</literal> to <literal>ORA-01838</literal>.  In
+   <productname>PostgreSQL</productname> mode there is no such check.
+  </para>
+
   <sect3 id="ivorysql-ora-nls-values">
    <title>Where the Values Come From</title>
 
