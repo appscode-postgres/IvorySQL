@@ -21,6 +21,7 @@ OBJS = \
 	heap.o \
 	index.o \
 	indexing.o \
+	global_temp.o \
 	namespace.o \
 	objectaccess.o \
 	objectaddress.o \

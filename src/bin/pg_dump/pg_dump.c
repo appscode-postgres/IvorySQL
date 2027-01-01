@@ -3215,6 +3215,10 @@ makeTableDataInfo(DumpOptions *dopt, TableInfo *tbinfo)
 		dopt->no_unlogged_table_data)
 		return;
 
+	/* Global temporary tables have no data except that of each session */
+	if (tbinfo->relpersistence == RELPERSISTENCE_GLOBAL_TEMP)
+		return;
+
 	/* Check that the data is not explicitly excluded */
 	if (simple_oid_list_member(&tabledata_exclude_oids,
 							   tbinfo->dobj.catId.oid))
@@ -21412,9 +21416,11 @@ dumpSequence(Archive *fout, const TableInfo *tbinfo)
 
 		/*
 		 * Emit persistence option only if it's different from the owning
-		 * table's.  This avoids using this new syntax unnecessarily.
+		 * table's.  This avoids using this new syntax unnecessarily.  The
+		 * sequence of a global temporary table is always a permanent one.
 		 */
-		if (tbinfo->relpersistence != owning_tab->relpersistence)
+		if (tbinfo->relpersistence != owning_tab->relpersistence &&
+			owning_tab->relpersistence != RELPERSISTENCE_GLOBAL_TEMP)
 			appendPQExpBuffer(query, "    %s\n",
 							  tbinfo->relpersistence == RELPERSISTENCE_UNLOGGED ?
 							  "UNLOGGED" : "LOGGED");

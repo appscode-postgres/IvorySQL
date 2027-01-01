@@ -228,7 +228,7 @@ SELECT 'pg_class'::pg_catalog.regclass::pg_catalog.oid AS classid, c.oid,
 	CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW'
 		WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END AS type,
 	1 AS name_class, c.relowner AS owner, c.relnamespace AS namespace,
-	c.relpersistence = 't' AS temporary,
+	c.relpersistence IN ('t', 'g') AS temporary,
 	CASE WHEN c.relkind = 'v' AND EXISTS (SELECT 1 FROM pg_catalog.pg_force_view f WHERE f.fvoid = c.oid)
 		THEN 'INVALID' ELSE 'VALID' END AS status,
 	sys._ora_rel_visible(c.oid, c.relnamespace, c.relowner) AS visible,
@@ -243,7 +243,7 @@ FROM pg_catalog.pg_class c
 WHERE c.relkind = 'm'
 UNION ALL
 SELECT 'pg_class'::pg_catalog.regclass, c.oid, c.relname, NULL, 'INDEX', 4, c.relowner,
-	c.relnamespace, c.relpersistence = 't', 'VALID',
+	c.relnamespace, c.relpersistence IN ('t', 'g'), 'VALID',
 	sys._ora_rel_visible(i.indrelid, c.relnamespace, c.relowner), false, false
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_index i ON i.indexrelid = c.oid
 WHERE c.relkind IN ('i', 'I') AND NOT c.relispartition
@@ -315,7 +315,7 @@ owner             varchar2(128) CASE WHEN o.is_public THEN 'PUBLIC' ELSE sys._or
 object_name       varchar2(128) sys._ora_name(o.name)
 subobject_name    varchar2(128) o.subname
 object_id         number        o.oid::pg_catalog.int8
-data_object_id    number        CASE WHEN o.classid = 'pg_class'::pg_catalog.regclass
+data_object_id    number        CASE WHEN o.classid = 'pg_class'::pg_catalog.regclass AND NOT (o.temporary AND o.type = 'TABLE')
 	THEN NULLIF(pg_catalog.pg_relation_filenode(o.oid), 0)::pg_catalog.int8 END
 object_type       varchar2(23)  o.type
 created           date          NULL
@@ -347,7 +347,7 @@ SELECT sys._ora_create_dictionary_views('tables', 'Tables %s',
 $c$
 owner                     varchar2(128) sys._ora_owner(c.relowner, c.relnamespace)
 table_name                varchar2(128) sys._ora_name(c.relname)
-tablespace_name           varchar2(30)  CASE WHEN c.relkind NOT IN ('p', 'f') THEN (SELECT pg_catalog.upper(s.spcname::pg_catalog.text) FROM pg_catalog.pg_tablespace s
+tablespace_name           varchar2(30)  CASE WHEN c.relkind NOT IN ('p', 'f') AND c.relpersistence NOT IN ('t', 'g') THEN (SELECT pg_catalog.upper(s.spcname::pg_catalog.text) FROM pg_catalog.pg_tablespace s
 		WHERE s.oid = COALESCE(NULLIF(c.reltablespace, 0), (SELECT d.dattablespace FROM pg_catalog.pg_database d
 			WHERE d.datname = pg_catalog.current_database()))) END
 cluster_name              varchar2(128) NULL
@@ -385,7 +385,7 @@ last_analyzed             date          sys._ora_date(COALESCE(GREATEST(pg_catal
 	pg_catalog.pg_stat_get_last_analyze_time(c.oid), pg_catalog.pg_stat_get_last_autoanalyze_time(c.oid)))
 partitioned               varchar2(3)   CASE WHEN c.relkind = 'p' THEN 'YES' ELSE 'NO' END
 iot_type                  varchar2(12)  NULL
-temporary                 varchar2(1)   CASE WHEN c.relpersistence = 't' THEN 'Y' ELSE 'N' END
+temporary                 varchar2(1)   CASE WHEN c.relpersistence IN ('t', 'g') THEN 'Y' ELSE 'N' END
 secondary                 varchar2(1)   'N'
 nested                    varchar2(3)   'NO'
 buffer_pool               varchar2(7)   NULL
@@ -394,7 +394,8 @@ cell_flash_cache          varchar2(7)   NULL
 row_movement              varchar2(8)   CASE WHEN c.relkind = 'p' THEN 'ENABLED' ELSE 'DISABLED' END
 global_stats              varchar2(3)   CASE WHEN c.reltuples >= 0 THEN 'YES' ELSE 'NO' END
 user_stats                varchar2(3)   'NO'
-duration                  varchar2(15)  NULL
+duration                  varchar2(15)  CASE WHEN c.relpersistence = 'g' THEN (SELECT CASE pg_catalog.lower(o.option_value) WHEN 'preserve' THEN 'SYS$SESSION' ELSE 'SYS$TRANSACTION' END
+		FROM pg_catalog.pg_options_to_table(c.reloptions) o WHERE o.option_name = 'global_temporary') END
 skip_corrupt              varchar2(8)   'DISABLED'
 monitoring                varchar2(3)   'YES'
 cluster_owner             varchar2(128) NULL
@@ -631,7 +632,7 @@ table_type              varchar2(11)  'TABLE'
 uniqueness              varchar2(9)   CASE WHEN i.indisunique THEN 'UNIQUE' ELSE 'NONUNIQUE' END
 compression             varchar2(13)  'DISABLED'
 prefix_length           number        NULL
-tablespace_name         varchar2(30)  CASE WHEN c.relkind = 'i' THEN (SELECT pg_catalog.upper(s.spcname::pg_catalog.text) FROM pg_catalog.pg_tablespace s
+tablespace_name         varchar2(30)  CASE WHEN c.relkind = 'i' AND c.relpersistence NOT IN ('t', 'g') THEN (SELECT pg_catalog.upper(s.spcname::pg_catalog.text) FROM pg_catalog.pg_tablespace s
 		WHERE s.oid = COALESCE(NULLIF(c.reltablespace, 0), (SELECT d.dattablespace FROM pg_catalog.pg_database d
 			WHERE d.datname = pg_catalog.current_database()))) END
 ini_trans               number        NULL
@@ -646,7 +647,7 @@ include_column          number        NULL
 freelists               number        NULL
 freelist_groups         number        NULL
 pct_free                number        NULL
-logging                 varchar2(3)   CASE WHEN c.relkind = 'I' THEN NULL WHEN c.relpersistence = 'p' THEN 'YES' ELSE 'NO' END
+logging                 varchar2(3)   CASE WHEN c.relkind = 'I' THEN NULL WHEN c.relpersistence IN ('p', 'g') THEN 'YES' ELSE 'NO' END
 blevel                  number        NULL
 leaf_blocks             number        CASE WHEN c.relkind = 'i' AND t.reltuples >= 0 THEN c.relpages END
 distinct_keys           number        NULL
@@ -662,14 +663,15 @@ last_analyzed           date          sys._ora_date(COALESCE(GREATEST(pg_catalog
 degree                  varchar2(40)  '1'
 instances               varchar2(40)  '1'
 partitioned             varchar2(3)   CASE WHEN c.relkind = 'I' THEN 'YES' ELSE 'NO' END
-temporary               varchar2(1)   CASE WHEN c.relpersistence = 't' THEN 'Y' ELSE 'N' END
+temporary               varchar2(1)   CASE WHEN c.relpersistence IN ('t', 'g') THEN 'Y' ELSE 'N' END
 generated               varchar2(1)   'N'
 secondary               varchar2(1)   'N'
 buffer_pool             varchar2(7)   NULL
 flash_cache             varchar2(7)   NULL
 cell_flash_cache        varchar2(7)   NULL
 user_stats              varchar2(3)   'NO'
-duration                varchar2(15)  NULL
+duration                varchar2(15)  CASE WHEN c.relpersistence = 'g' THEN (SELECT CASE pg_catalog.lower(o.option_value) WHEN 'preserve' THEN 'SYS$SESSION' ELSE 'SYS$TRANSACTION' END
+		FROM pg_catalog.pg_options_to_table(t.reloptions) o WHERE o.option_name = 'global_temporary') END
 pct_direct_access       number        NULL
 ityp_owner              varchar2(128) NULL
 ityp_name               varchar2(128) CASE WHEN m.amname NOT IN ('btree', 'hash') THEN sys._ora_name(m.amname) END

@@ -8,6 +8,7 @@ backend_sources += files(
   'heap.c',
   'index.c',
   'indexing.c',
+  'global_temp.c',
   'namespace.c',
   'objectaccess.c',
   'objectaddress.c',

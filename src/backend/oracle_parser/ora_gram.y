@@ -172,6 +172,12 @@ typedef enum OraAttrKind
 } OraAttrKind;
 
 
+/* Only in this file: PRIVATE TEMPORARY, and ON COMMIT ... DEFINITION */
+#define ORA_PRIVATE_TEMP					'x'
+#define ORA_PRIVATE_TEMP_PREFIX				"ORA$PTT_"
+#define ORA_ONCOMMIT_DROP_DEFINITION		((OnCommitAction) 100)
+#define ORA_ONCOMMIT_PRESERVE_DEFINITION	((OnCommitAction) 101)
+
 #define parser_yyerror(msg)  ora_scanner_yyerror(msg, yyscanner)
 #define parser_errposition(pos)  ora_scanner_errposition(pos, yyscanner)
 
@@ -277,6 +283,10 @@ static List *getOraLobTablespaces(List *attrs);
 static bool isOraBuildDeferred(List *attrs);
 static void oraRefreshNotSupported(int location, ora_core_yyscan_t yyscanner);
 static OnCommitAction getOraOnCommit(List *attrs, ora_core_yyscan_t yyscanner);
+static char notGlobalTemp(int persistence, int location,
+						  ora_core_yyscan_t yyscanner);
+static void setOraTemp(RangeVar *rel, int persistence, OnCommitAction *oncommit,
+					   int location, ora_core_yyscan_t yyscanner);
 static void checkOraWord(const char *word, const char *expected, int location,
 						 ora_core_yyscan_t yyscanner);
 static int	mergeOraState(int state, int newstate, int location,
@@ -5381,7 +5391,6 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 								(errcode(ERRCODE_SYNTAX_ERROR),
 								 errmsg("multiple PARTITION BY clauses are not allowed"),
 								 parser_errposition(@14)));
-					$4->relpersistence = $2;
 					n->relation = $4;
 					n->tableElts = $6;
 					n->inhRelations = $9;
@@ -5392,6 +5401,7 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->options = $12;
 					$13 = list_concat($13, $15);
 					n->oncommit = getOraOnCommit($13, yyscanner);
+					setOraTemp($4, $2, &n->oncommit, @2, yyscanner);
 					n->tablespacename = checkOraAttributes($13, ORA_ATTR_TABLE,
 														   NULL, yyscanner);
 					n->ora_lob_tablespaces = getOraLobTablespaces($13);
@@ -5405,7 +5415,6 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
-					$4->relpersistence = $2;
 					n->relation = $4;
 					n->tableElts = $6;
 					n->inhRelations = $9;
@@ -5415,6 +5424,7 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->accessMethod = $11;
 					n->options = $12;
 					n->oncommit = getOraOnCommit($13, yyscanner);
+					setOraTemp($4, $2, &n->oncommit, @2, yyscanner);
 					n->tablespacename = checkOraAttributes($13, ORA_ATTR_TABLE, NULL, yyscanner);
 					n->ora_lob_tablespaces = getOraLobTablespaces($13);
 					n->if_not_exists = false;
@@ -5427,7 +5437,6 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
-					$7->relpersistence = $2;
 					n->relation = $7;
 					n->tableElts = $9;
 					n->inhRelations = $11;
@@ -5437,6 +5446,7 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->accessMethod = $13;
 					n->options = $14;
 					n->oncommit = getOraOnCommit($15, yyscanner);
+					setOraTemp($7, $2, &n->oncommit, @2, yyscanner);
 					n->tablespacename = checkOraAttributes($15, ORA_ATTR_TABLE, NULL, yyscanner);
 					n->ora_lob_tablespaces = getOraLobTablespaces($15);
 					n->if_not_exists = true;
@@ -5448,7 +5458,6 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
-					$4->relpersistence = $2;
 					n->relation = $4;
 					n->tableElts = $7;
 					n->inhRelations = NIL;
@@ -5459,6 +5468,7 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->accessMethod = $9;
 					n->options = $10;
 					n->oncommit = getOraOnCommit($11, yyscanner);
+					setOraTemp($4, $2, &n->oncommit, @2, yyscanner);
 					n->tablespacename = checkOraAttributes($11, ORA_ATTR_TABLE, NULL, yyscanner);
 					n->ora_lob_tablespaces = getOraLobTablespaces($11);
 					n->if_not_exists = false;
@@ -5470,7 +5480,6 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
-					$7->relpersistence = $2;
 					n->relation = $7;
 					n->tableElts = $10;
 					n->inhRelations = NIL;
@@ -5481,6 +5490,7 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->accessMethod = $12;
 					n->options = $13;
 					n->oncommit = getOraOnCommit($14, yyscanner);
+					setOraTemp($7, $2, &n->oncommit, @2, yyscanner);
 					n->tablespacename = checkOraAttributes($14, ORA_ATTR_TABLE, NULL, yyscanner);
 					n->ora_lob_tablespaces = getOraLobTablespaces($14);
 					n->if_not_exists = true;
@@ -5492,7 +5502,6 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
-					$4->relpersistence = $2;
 					n->relation = $4;
 					n->tableElts = $8;
 					n->inhRelations = list_make1($7);
@@ -5503,6 +5512,7 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->accessMethod = $11;
 					n->options = $12;
 					n->oncommit = getOraOnCommit($13, yyscanner);
+					setOraTemp($4, $2, &n->oncommit, @2, yyscanner);
 					n->tablespacename = checkOraAttributes($13, ORA_ATTR_TABLE, NULL, yyscanner);
 					n->ora_lob_tablespaces = getOraLobTablespaces($13);
 					n->if_not_exists = false;
@@ -5514,7 +5524,6 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
-					$7->relpersistence = $2;
 					n->relation = $7;
 					n->tableElts = $11;
 					n->inhRelations = list_make1($10);
@@ -5525,6 +5534,7 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->accessMethod = $14;
 					n->options = $15;
 					n->oncommit = getOraOnCommit($16, yyscanner);
+					setOraTemp($7, $2, &n->oncommit, @2, yyscanner);
 					n->tablespacename = checkOraAttributes($16, ORA_ATTR_TABLE, NULL, yyscanner);
 					n->ora_lob_tablespaces = getOraLobTablespaces($16);
 					n->if_not_exists = true;
@@ -5536,30 +5546,19 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
  * Redundancy here is needed to avoid shift/reduce conflicts,
  * since TEMP is not a reserved word.  See also OptTempTableName.
  *
- * NOTE: we accept both GLOBAL and LOCAL options.  They currently do nothing,
- * but future versions might consider GLOBAL to request SQL-spec-compliant
- * temp table behavior, so warn about that.  Since we have no modules the
- * LOCAL keyword is really meaningless; furthermore, some other products
- * implement LOCAL as meaning the same as our default temp table behavior,
- * so we'll probably continue to treat LOCAL as a noise word.
+ * GLOBAL makes a table permanent, with rows for each session (see
+ * global_temp.c).  For other objects it is a noise word, and so is LOCAL.
  */
 OptTemp:	TEMPORARY					{ $$ = RELPERSISTENCE_TEMP; }
 			| TEMP						{ $$ = RELPERSISTENCE_TEMP; }
 			| LOCAL TEMPORARY			{ $$ = RELPERSISTENCE_TEMP; }
 			| LOCAL TEMP				{ $$ = RELPERSISTENCE_TEMP; }
-			| GLOBAL TEMPORARY
+			| GLOBAL TEMPORARY			{ $$ = RELPERSISTENCE_GLOBAL_TEMP; }
+			| GLOBAL TEMP				{ $$ = RELPERSISTENCE_GLOBAL_TEMP; }
+			| IDENT TEMPORARY
 				{
-					ereport(WARNING,
-							(errmsg("GLOBAL is deprecated in temporary table creation"),
-							 parser_errposition(@1)));
-					$$ = RELPERSISTENCE_TEMP;
-				}
-			| GLOBAL TEMP
-				{
-					ereport(WARNING,
-							(errmsg("GLOBAL is deprecated in temporary table creation"),
-							 parser_errposition(@1)));
-					$$ = RELPERSISTENCE_TEMP;
+					checkOraWord($1, "private", @1, yyscanner);
+					$$ = ORA_PRIVATE_TEMP;
 				}
 			| UNLOGGED					{ $$ = RELPERSISTENCE_UNLOGGED; }
 			| /*EMPTY*/					{ $$ = RELPERSISTENCE_PERMANENT; }
@@ -6777,9 +6776,15 @@ OptWithRowid:
 			| WITHOUT ROWID				{ $$ = makeDefElem("rowid", (Node *) makeInteger(false), @1); }
 		;
 
+/* For DROP DEFINITION see getOraOnCommit */
 OnCommitOption:  ON COMMIT DROP				{ $$ = ONCOMMIT_DROP; }
 			| ON COMMIT DELETE_P ROWS		{ $$ = ONCOMMIT_DELETE_ROWS; }
 			| ON COMMIT PRESERVE ROWS		{ $$ = ONCOMMIT_PRESERVE_ROWS; }
+			| ON COMMIT PRESERVE IDENT
+				{
+					checkOraWord($4, "definition", @4, yyscanner);
+					$$ = ORA_ONCOMMIT_PRESERVE_DEFINITION;
+				}
 		;
 
 OptTableSpace:   TABLESPACE name					{ $$ = $2; }
@@ -7120,7 +7125,7 @@ CreateAsStmt:
 					ctas->is_select_into = false;
 					ctas->if_not_exists = false;
 					/* cram additional flags into the IntoClause */
-					$4->rel->relpersistence = $2;
+					setOraTemp($4->rel, $2, &$4->onCommit, @2, yyscanner);
 					$4->skipData = !($7);
 					$$ = (Node *) ctas;
 				}
@@ -7134,7 +7139,7 @@ CreateAsStmt:
 					ctas->is_select_into = false;
 					ctas->if_not_exists = true;
 					/* cram additional flags into the IntoClause */
-					$7->rel->relpersistence = $2;
+					setOraTemp($7->rel, $2, &$7->onCommit, @2, yyscanner);
 					$7->skipData = !($10);
 					$$ = (Node *) ctas;
 				}
@@ -7181,7 +7186,7 @@ CreateMatViewStmt:
 					ctas->is_select_into = false;
 					ctas->if_not_exists = false;
 					/* cram additional flags into the IntoClause */
-					$5->rel->relpersistence = $2;
+					setOraTemp($5->rel, $2, &$5->onCommit, @2, yyscanner);
 					$5->skipData |= !($8);
 					$$ = (Node *) ctas;
 				}
@@ -7195,7 +7200,7 @@ CreateMatViewStmt:
 					ctas->is_select_into = false;
 					ctas->if_not_exists = true;
 					/* cram additional flags into the IntoClause */
-					$8->rel->relpersistence = $2;
+					setOraTemp($8->rel, $2, &$8->onCommit, @2, yyscanner);
 					$8->skipData |= !($11);
 					$$ = (Node *) ctas;
 				}
@@ -7300,7 +7305,7 @@ CreateSeqStmt:
 				{
 					CreateSeqStmt *n = makeNode(CreateSeqStmt);
 
-					$4->relpersistence = $2;
+					$4->relpersistence = notGlobalTemp($2, @2, yyscanner);
 					n->sequence = $4;
 					n->options = $6;
 					n->ownerId = InvalidOid;
@@ -7311,7 +7316,7 @@ CreateSeqStmt:
 				{
 					CreateSeqStmt *n = makeNode(CreateSeqStmt);
 
-					$7->relpersistence = $2;
+					$7->relpersistence = notGlobalTemp($2, @2, yyscanner);
 					n->sequence = $7;
 					n->options = $9;
 					n->ownerId = InvalidOid;
@@ -15574,7 +15579,7 @@ ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list ora_vi
 
 					char	*stmt_iteral = NULL;
 					n->view = $5;
-					n->view->relpersistence = $2;
+					n->view->relpersistence = notGlobalTemp($2, @2, yyscanner);
 					n->aliases = $6;
 					n->query = $9;
 					n->replace = false;
@@ -15618,7 +15623,7 @@ ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list ora_vi
 
 					char	*stmt_iteral = NULL;
 					n->view = $7;
-					n->view->relpersistence = $4;
+					n->view->relpersistence = notGlobalTemp($4, @4, yyscanner);
 					n->aliases = $8;
 					n->query = $11;
 					n->replace = true;
@@ -15688,7 +15693,7 @@ ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list ora_vi
 					ViewStmt   *n = makeNode(ViewStmt);
 
 					n->view = $5;
-					n->view->relpersistence = $2;
+					n->view->relpersistence = notGlobalTemp($2, @2, yyscanner);
 					n->aliases = $7;
 					n->query = makeRecursiveViewSelect(n->view->relname, n->aliases, $11);
 					n->replace = false;
@@ -15710,7 +15715,7 @@ ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list ora_vi
 					ViewStmt   *n = makeNode(ViewStmt);
 
 					n->view = $7;
-					n->view->relpersistence = $4;
+					n->view->relpersistence = notGlobalTemp($4, @4, yyscanner);
 					n->aliases = $9;
 					n->query = makeRecursiveViewSelect(n->view->relname, n->aliases, $13);
 					n->replace = true;
@@ -16593,7 +16598,7 @@ ExecuteStmt: EXECUTE name execute_param_clause
 					ctas->is_select_into = false;
 					ctas->if_not_exists = false;
 					/* cram additional flags into the IntoClause */
-					$4->rel->relpersistence = $2;
+					setOraTemp($4->rel, $2, &$4->onCommit, @2, yyscanner);
 					$4->skipData = !($9);
 					$$ = (Node *) ctas;
 				}
@@ -16611,7 +16616,7 @@ ExecuteStmt: EXECUTE name execute_param_clause
 					ctas->is_select_into = false;
 					ctas->if_not_exists = true;
 					/* cram additional flags into the IntoClause */
-					$7->rel->relpersistence = $2;
+					setOraTemp($7->rel, $2, &$7->onCommit, @2, yyscanner);
 					$7->skipData = !($12);
 					$$ = (Node *) ctas;
 				}
@@ -27761,8 +27766,95 @@ getOraOnCommit(List *attrs, ora_core_yyscan_t yyscanner)
 					 errmsg("ON COMMIT specified multiple times"),
 					 parser_errposition(attr->location)));
 		result = (OnCommitAction) intVal(attr->arg);
+
+		/* DEFINITION after DROP looks like the next attribute */
+		if (result == ONCOMMIT_DROP)
+		{
+			int			next = foreach_current_index(attr) + 1;
+			DefElem    *word = next < list_length(attrs) ?
+				list_nth_node(DefElem, attrs, next) : NULL;
+
+			if (word && word->arg == NULL && strcmp(word->defname, "definition") == 0)
+			{
+				result = ORA_ONCOMMIT_DROP_DEFINITION;
+				attrs = list_delete_nth_cell(attrs, next);
+			}
+		}
 	}
 	return result;
+}
+
+/*
+ * Only tables can be global temporary ones.  For other objects, GLOBAL means
+ * nothing.
+ */
+static char
+notGlobalTemp(int persistence, int location, ora_core_yyscan_t yyscanner)
+{
+	if (persistence == ORA_PRIVATE_TEMP)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("only tables can be private temporary objects"),
+				 parser_errposition(location)));
+	if (persistence != RELPERSISTENCE_GLOBAL_TEMP)
+		return persistence;
+	ereport(WARNING,
+			(errmsg("GLOBAL has no effect on this temporary object"),
+			 parser_errposition(location)));
+	return RELPERSISTENCE_TEMP;
+}
+
+/*
+ * Set the persistence of a new table.  The private temporary tables of Oracle are
+ * ordinary temporary tables with a prefix in the name and with another clause ON
+ * COMMIT.
+ */
+static void
+setOraTemp(RangeVar *rel, int persistence, OnCommitAction *oncommit,
+		   int location, ora_core_yyscan_t yyscanner)
+{
+	bool		private_name = pg_strncasecmp(rel->relname, ORA_PRIVATE_TEMP_PREFIX,
+											  strlen(ORA_PRIVATE_TEMP_PREFIX)) == 0;
+
+	if (persistence != ORA_PRIVATE_TEMP)
+	{
+		if (*oncommit == ORA_ONCOMMIT_DROP_DEFINITION ||
+			*oncommit == ORA_ONCOMMIT_PRESERVE_DEFINITION)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("ON COMMIT ... DEFINITION can only be used for a private temporary table")));
+		if (private_name)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+					 errmsg("ORA-32463: cannot create an object with a name matching private temporary table prefix"),
+					 parser_errposition(rel->location)));
+		rel->relpersistence = persistence;
+		return;
+	}
+
+	if (!private_name)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_NAME),
+				 errmsg("ORA-00903: invalid table name"),
+				 errdetail("The name of a private temporary table must begin with %s.",
+						   ORA_PRIVATE_TEMP_PREFIX),
+				 parser_errposition(rel->location)));
+	rel->relpersistence = RELPERSISTENCE_TEMP;
+	switch ((int) *oncommit)
+	{
+		case ONCOMMIT_NOOP:
+		case ORA_ONCOMMIT_DROP_DEFINITION:
+			*oncommit = ONCOMMIT_DROP;
+			break;
+		case ORA_ONCOMMIT_PRESERVE_DEFINITION:
+			*oncommit = ONCOMMIT_PRESERVE_ROWS;
+			break;
+		default:
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("ON COMMIT of a private temporary table must be followed by DROP DEFINITION or PRESERVE DEFINITION"),
+					 parser_errposition(location)));
+	}
 }
 
 /* The tablespaces in the LOB clauses of a table */
