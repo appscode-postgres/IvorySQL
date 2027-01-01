@@ -1078,6 +1078,17 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 						fcinfo->args[i].isnull = var->isnull;
 					}
 					break;
+				case PLISQL_DTYPE_REC:
+					{
+						Oid			typeid;
+						int32		typmod;
+
+						exec_eval_datum(&estate, estate.datums[n],
+										&typeid, &typmod,
+										&fcinfo->args[i].value,
+										&fcinfo->args[i].isnull);
+					}
+					break;
 				case PLISQL_DTYPE_ROW:
 					fcinfo->args[i].isnull = false;
 					break;
