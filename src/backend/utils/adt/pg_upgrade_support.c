@@ -94,6 +94,34 @@ binary_upgrade_set_next_multirange_array_pg_type_oid(PG_FUNCTION_ARGS)
 	PG_RETURN_VOID();
 }
 
+/* OIDs of the REF domain of an object type, and of its array type */
+Datum
+binary_upgrade_set_next_ref_pg_type_oids(PG_FUNCTION_ARGS)
+{
+	Oid			typoid = PG_GETARG_OID(0);
+	Oid			arrayoid = PG_GETARG_OID(1);
+
+	CHECK_IS_BINARY_UPGRADE;
+	binary_upgrade_next_ref_pg_type_oid = typoid;
+	binary_upgrade_next_ref_array_pg_type_oid = arrayoid;
+
+	PG_RETURN_VOID();
+}
+
+/* OID and storage of the sequence of a table WITH ROWID */
+Datum
+binary_upgrade_set_next_rowid_seq_pg_class_oids(PG_FUNCTION_ARGS)
+{
+	Oid			reloid = PG_GETARG_OID(0);
+	RelFileNumber relfilenumber = PG_GETARG_OID(1);
+
+	CHECK_IS_BINARY_UPGRADE;
+	binary_upgrade_next_rowid_seq_pg_class_oid = reloid;
+	binary_upgrade_next_rowid_seq_pg_class_relfilenumber = relfilenumber;
+
+	PG_RETURN_VOID();
+}
+
 Datum
 binary_upgrade_set_next_heap_pg_class_oid(PG_FUNCTION_ARGS)
 {

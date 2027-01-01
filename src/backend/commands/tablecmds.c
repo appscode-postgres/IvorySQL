@@ -1465,9 +1465,10 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 	}
 
 	/*
-	 * Build a default types index on rowid column, if it exist
+	 * Build a default types index on rowid column, if it exist.  In a binary
+	 * upgrade, pg_dump has a command for each index that the old table had.
 	 */
-	if (rel->rd_rel->relhasrowid && rel->rd_rel->relkind == RELKIND_RELATION && !rel->rd_rel->relispartition)
+	if (!IsBinaryUpgrade && rel->rd_rel->relhasrowid && rel->rd_rel->relkind == RELKIND_RELATION && !rel->rd_rel->relispartition)
 	{
 		IndexElem   *iparam;
 		const FormData_pg_attribute *from;

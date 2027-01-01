@@ -6192,6 +6192,115 @@ binary_upgrade_set_pg_class_oids(Archive *fout,
 }
 
 /*
+ * Preserve the OIDs of the REF domain that CREATE TYPE ... AS OBJECT makes
+ * along with the type.
+ */
+static void
+binary_upgrade_set_ref_type_oids(Archive *fout, PQExpBuffer upgrade_buffer,
+								 Oid pg_type_oid)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+
+	appendPQExpBuffer(query,
+					  "SELECT oid, typarray FROM pg_catalog.pg_type "
+					  "WHERE typrefbase = '%u'::pg_catalog.oid",
+					  pg_type_oid);
+	res = ExecuteSqlQueryForSingleRow(fout, query->data);
+
+	appendPQExpBufferStr(upgrade_buffer,
+						 "\n-- For binary upgrade, must preserve pg_type oids of the REF type\n");
+	appendPQExpBuffer(upgrade_buffer,
+					  "SELECT pg_catalog.binary_upgrade_set_next_ref_pg_type_oids('%s'::pg_catalog.oid, '%s'::pg_catalog.oid);\n\n",
+					  PQgetvalue(res, 0, 0), PQgetvalue(res, 0, 1));
+
+	PQclear(res);
+	destroyPQExpBuffer(query);
+}
+
+/*
+ * Preserve the OID, relfilenumber and name of the sequence that CREATE TABLE
+ * ... WITH ROWID makes along with the table.  The command to restore the name
+ * goes to after_buffer, whose commands run after the CREATE TABLE.
+ */
+static void
+binary_upgrade_set_rowid_seq_oids(Archive *fout, PQExpBuffer upgrade_buffer,
+								  PQExpBuffer after_buffer,
+								  const TableInfo *tbinfo)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+
+	appendPQExpBuffer(query,
+					  "SELECT s.oid, pg_catalog.pg_relation_filenode(s.oid), s.relname "
+					  "FROM pg_catalog.pg_depend d "
+					  "JOIN pg_catalog.pg_class s ON s.oid = d.objid "
+					  "WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass "
+					  "AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass "
+					  "AND d.refobjid = '%u'::pg_catalog.oid "
+					  "AND s.relkind = 'S' AND s.relhasrowid",
+					  tbinfo->dobj.catId.oid);
+	res = ExecuteSqlQueryForSingleRow(fout, query->data);
+
+	appendPQExpBufferStr(upgrade_buffer,
+						 "\n-- For binary upgrade, must preserve pg_class oid of the ROWID sequence\n");
+	appendPQExpBuffer(upgrade_buffer,
+					  "SELECT pg_catalog.binary_upgrade_set_next_rowid_seq_pg_class_oids('%s'::pg_catalog.oid, '%s'::pg_catalog.oid);\n",
+					  PQgetvalue(res, 0, 0), PQgetvalue(res, 0, 1));
+
+	appendPQExpBufferStr(after_buffer,
+						 "\n-- For binary upgrade, must preserve the name of the ROWID sequence\n");
+	appendPQExpBufferStr(after_buffer,
+						 "UPDATE pg_catalog.pg_class SET relname = ");
+	appendStringLiteralAH(after_buffer, PQgetvalue(res, 0, 2), fout);
+	appendPQExpBuffer(after_buffer, " WHERE oid = '%s'::pg_catalog.oid;\n",
+					  PQgetvalue(res, 0, 0));
+
+	PQclear(res);
+	destroyPQExpBuffer(query);
+}
+
+/*
+ * CREATE TABLE ... WITH ROWID makes an index, which depends on the table as a
+ * whole; this is how later dumps recognize it.  In a binary upgrade it is made
+ * by a command of its own, so that dependency has to be added.
+ */
+static void
+binary_upgrade_mark_rowid_index(Archive *fout, PQExpBuffer upgrade_buffer,
+								const IndxInfo *indxinfo)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+
+	appendPQExpBuffer(query,
+					  "SELECT 1 FROM pg_catalog.pg_depend "
+					  "WHERE classid = 'pg_catalog.pg_class'::pg_catalog.regclass "
+					  "AND objid = '%u'::pg_catalog.oid AND objsubid = 0 "
+					  "AND refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass "
+					  "AND refobjid = '%u'::pg_catalog.oid AND refobjsubid = 0 "
+					  "AND deptype = 'a'",
+					  indxinfo->dobj.catId.oid,
+					  indxinfo->indextable->dobj.catId.oid);
+	res = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
+
+	if (PQntuples(res) > 0)
+	{
+		appendPQExpBufferStr(upgrade_buffer,
+							 "\n-- For binary upgrade, mark the index made by WITH ROWID\n");
+		appendPQExpBuffer(upgrade_buffer,
+						  "INSERT INTO pg_catalog.pg_depend "
+						  "(classid, objid, objsubid, refclassid, refobjid, refobjsubid, deptype)\n"
+						  "VALUES ('pg_catalog.pg_class'::pg_catalog.regclass, '%u', 0, "
+						  "'pg_catalog.pg_class'::pg_catalog.regclass, '%u', 0, 'a');\n",
+						  indxinfo->dobj.catId.oid,
+						  indxinfo->indextable->dobj.catId.oid);
+	}
+
+	PQclear(res);
+	destroyPQExpBuffer(query);
+}
+
+/*
  * If the DumpableObject is a member of an extension, add a suitable
  * ALTER EXTENSION ADD command to the creation commands in upgrade_buffer.
  *
@@ -13891,6 +14000,9 @@ dumpCompositeType(Archive *fout, const TypeInfo *tyinfo)
 												 tyinfo->dobj.catId.oid,
 												 false, false);
 		binary_upgrade_set_pg_class_oids(fout, q, tyinfo->typrelid);
+		if (tyinfo->isObject)
+			binary_upgrade_set_ref_type_oids(fout, q,
+											 tyinfo->dobj.catId.oid);
 	}
 
 	qtypname = pg_strdup(fmtId(tyinfo->dobj.name));
@@ -18367,6 +18479,7 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 	PQExpBuffer q = createPQExpBuffer();
 	PQExpBuffer delq = createPQExpBuffer();
 	PQExpBuffer extra = createPQExpBuffer();
+	PQExpBuffer rowid_seq = createPQExpBuffer();
 	char	   *qrelname;
 	char	   *qualrelname;
 	int			numParents;
@@ -18388,7 +18501,11 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 					   qrelname);
 
 	if (dopt->binary_upgrade)
+	{
 		binary_upgrade_set_type_oids_by_rel(fout, q, tbinfo);
+		if (tbinfo->relhasrowid)
+			binary_upgrade_set_rowid_seq_oids(fout, q, rowid_seq, tbinfo);
+	}
 
 	/* Is it a table or a view? */
 	if (tbinfo->relkind == RELKIND_VIEW)
@@ -19108,6 +19225,9 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 			}
 		}
 
+		/* now that the sequence of a table WITH ROWID exists, name it */
+		appendBinaryPQExpBuffer(q, rowid_seq->data, rowid_seq->len);
+
 		/*
 		 * In binary_upgrade mode, arrange to restore the old relfrozenxid and
 		 * relminmxid of all vacuumable relations.  (While vacuum.c processes
@@ -19411,6 +19531,7 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 	destroyPQExpBuffer(q);
 	destroyPQExpBuffer(delq);
 	destroyPQExpBuffer(extra);
+	destroyPQExpBuffer(rowid_seq);
 	free(qrelname);
 	free(qualrelname);
 }
@@ -19631,6 +19752,9 @@ dumpIndex(Archive *fout, const IndxInfo *indxinfo)
 
 		/* Plain secondary index */
 		appendPQExpBuffer(q, "%s;\n", indxinfo->indexdef);
+
+		if (dopt->binary_upgrade && tbinfo->relhasrowid)
+			binary_upgrade_mark_rowid_index(fout, q, indxinfo);
 
 		/*
 		 * Append ALTER TABLE commands as needed to set properties that we
