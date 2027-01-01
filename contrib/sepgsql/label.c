@@ -12,6 +12,7 @@
 
 #include <selinux/label.h>
 
+#include "access/autonomous.h"
 #include "access/genam.h"
 #include "access/htup_details.h"
 #include "access/table.h"
@@ -61,6 +62,8 @@ static List *client_label_pending = NIL;	/* pending list being set by
 static char *client_label_committed = NULL; /* set by sepgsql_setcon(), and
 											 * already committed */
 static char *client_label_func = NULL;	/* set by trusted procedure */
+static char *client_label_outer = NULL; /* uncommitted one of the transaction
+										 * that waits for an autonomous one */
 
 typedef struct
 {
@@ -90,6 +93,8 @@ sepgsql_get_client_label(void)
 		if (plabel->label)
 			return plabel->label;
 	}
+	else if (client_label_outer)
+		return client_label_outer;
 	else if (client_label_committed)
 		return client_label_committed;	/* set by sepgsql_setcon() committed */
 
@@ -163,6 +168,23 @@ sepgsql_set_client_label(const char *new_label)
 static void
 sepgsql_xact_callback(XactEvent event, void *arg)
 {
+	if (event == XACT_EVENT_SUSPEND)
+	{
+		/* An autonomous transaction begins, with the label that we have now */
+		char	   *label = client_label_outer;
+
+		if (client_label_pending != NIL)
+		{
+			label = ((pending_label *) llast(client_label_pending))->label;
+			if (label == NULL)
+				label = client_label_peer;
+		}
+		SET_ASIDE(client_label_pending);
+		SET_ASIDE(client_label_outer);
+		client_label_outer = label;
+		return;
+	}
+
 	if (event == XACT_EVENT_COMMIT)
 	{
 		if (client_label_pending != NIL)
@@ -180,6 +202,9 @@ sepgsql_xact_callback(XactEvent event, void *arg)
 				pfree(client_label_committed);
 
 			client_label_committed = new_label;
+
+			/* It counts for the rest of an autonomous routine, too. */
+			client_label_outer = NULL;
 
 			/*
 			 * XXX - Note that items of client_label_pending are allocated on

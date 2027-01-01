@@ -1,11 +1,8 @@
 --
 -- Test PRAGMA AUTONOMOUS_TRANSACTION
 --
--- This test verifies autonomous transaction functionality using dblink
+-- Such a routine runs in a second transaction of the same session.
 --
-
--- Setup: Enable Oracle mode and install dblink
-CREATE EXTENSION IF NOT EXISTS dblink;
 
 -- Create test table
 CREATE TABLE autonomous_test (
@@ -21,12 +18,10 @@ CREATE OR REPLACE PROCEDURE test_basic AS $$
 PRAGMA AUTONOMOUS_TRANSACTION;
 BEGIN
     INSERT INTO autonomous_test VALUES (1, 'basic test', 'committed');
+    COMMIT;
 END;
 $$ LANGUAGE plisql;
 /
-
--- Must commit procedure before calling it
-COMMIT;
 
 CALL test_basic();
 SELECT id, msg, tx_state FROM autonomous_test WHERE id = 1;
@@ -38,11 +33,10 @@ CREATE OR REPLACE PROCEDURE test_with_params(p_id INT, p_msg TEXT) AS $$
 PRAGMA AUTONOMOUS_TRANSACTION;
 BEGIN
     INSERT INTO autonomous_test VALUES (p_id, p_msg, 'committed');
+    COMMIT;
 END;
 $$ LANGUAGE plisql;
 /
-
-COMMIT;
 
 CALL test_with_params(2, 'with params');
 SELECT id, msg, tx_state FROM autonomous_test WHERE id = 2;
@@ -54,11 +48,10 @@ CREATE OR REPLACE PROCEDURE test_isolation(p_id INT) AS $$
 PRAGMA AUTONOMOUS_TRANSACTION;
 BEGIN
     INSERT INTO autonomous_test VALUES (p_id, 'autonomous', 'committed');
+    COMMIT;
 END;
 $$ LANGUAGE plisql;
 /
-
-COMMIT;
 
 -- Start a transaction and rollback
 BEGIN;
@@ -85,11 +78,10 @@ BEGIN
         p_text || ' (bool=' || p_bool::TEXT || ')',
         'committed'
     );
+    COMMIT;
 END;
 $$ LANGUAGE plisql;
 /
-
-COMMIT;
 
 CALL test_multi_types(4, 'multi-type', true);
 SELECT id, msg FROM autonomous_test WHERE id = 4;
@@ -101,11 +93,10 @@ CREATE OR REPLACE PROCEDURE test_nulls(p_id INT, p_msg TEXT) AS $$
 PRAGMA AUTONOMOUS_TRANSACTION;
 BEGIN
     INSERT INTO autonomous_test VALUES (p_id, COALESCE(p_msg, 'NULL msg'), 'committed');
+    COMMIT;
 END;
 $$ LANGUAGE plisql;
 /
-
-COMMIT;
 
 CALL test_nulls(5, NULL);
 SELECT id, msg FROM autonomous_test WHERE id = 5;
@@ -117,25 +108,16 @@ CREATE OR REPLACE PROCEDURE test_sequential(p_id INT) AS $$
 PRAGMA AUTONOMOUS_TRANSACTION;
 BEGIN
     INSERT INTO autonomous_test VALUES (p_id, 'sequential', 'committed');
+    COMMIT;
 END;
 $$ LANGUAGE plisql;
 /
-
-COMMIT;
 
 CALL test_sequential(6);
 CALL test_sequential(7);
 CALL test_sequential(8);
 
 SELECT id, msg FROM autonomous_test WHERE id IN (6, 7, 8) ORDER BY id;
-
---
--- Test 7: Error handling - missing dblink should give clear error
---
--- Note: We can't actually test this because dblink is already installed,
--- but the error message would be:
--- ERROR: dblink_exec function not found
--- HINT: Install dblink extension: CREATE EXTENSION dblink
 
 --
 -- Test 8: Verify transaction isolation - autonomous changes persist
@@ -146,11 +128,10 @@ CREATE OR REPLACE PROCEDURE test_persist(p_id INT) AS $$
 PRAGMA AUTONOMOUS_TRANSACTION;
 BEGIN
     INSERT INTO autonomous_test VALUES (p_id, 'should persist', 'committed');
+    COMMIT;
 END;
 $$ LANGUAGE plisql;
 /
-
-COMMIT;
 
 -- Outer transaction that will rollback
 BEGIN;
@@ -166,32 +147,6 @@ ROLLBACK;
 SELECT id, msg, tx_state FROM autonomous_test ORDER BY id;
 
 --
--- Test 9: Extension drop/recreate - verify OID invalidation works
---
-CREATE OR REPLACE PROCEDURE test_oid_invalidation(p_id INT) AS $$
-PRAGMA AUTONOMOUS_TRANSACTION;
-BEGIN
-    INSERT INTO autonomous_test VALUES (p_id, 'oid test', 'committed');
-END;
-$$ LANGUAGE plisql;
-/
-
-COMMIT;
-
--- Call once to cache the OID
-CALL test_oid_invalidation(9);
-
--- Drop and recreate dblink extension (OID will change)
-DROP EXTENSION dblink CASCADE;
-CREATE EXTENSION dblink;
-
--- Call again - should work with new OID (tests invalidation callback)
-CALL test_oid_invalidation(10);
-
--- Verify both calls succeeded
-SELECT id, msg FROM autonomous_test WHERE id IN (9, 10) ORDER BY id;
-
---
 -- Test 10: Autonomous function with return value
 --
 CREATE OR REPLACE FUNCTION test_function_return(p_input INT) RETURN INT AS $$
@@ -201,12 +156,11 @@ DECLARE
 BEGIN
     v_result := p_input * 2;
     INSERT INTO autonomous_test VALUES (p_input, 'function test', 'committed');
+    COMMIT;
     RETURN v_result;
 END;
 $$ LANGUAGE plisql;
 /
-
-COMMIT;
 
 -- Call function and verify return value
 SELECT test_function_return(50) AS doubled_value;
@@ -222,78 +176,14 @@ DECLARE
     PRAGMA AUTONOMOUS_TRANSACTION;
 BEGIN
     INSERT INTO autonomous_test VALUES (51, 'null return test', 'committed');
+    COMMIT;
     RETURN NULL;
 END;
 $$ LANGUAGE plisql;
 /
 
-COMMIT;
-
 SELECT test_function_null() AS null_result;
 SELECT id, msg FROM autonomous_test WHERE id = 51;
-
---
--- Test 12: Explicit COMMIT in autonomous transaction (EXPECTED TO FAIL)
--- Reference: https://github.com/IvorySQL/IvorySQL/issues/985
--- PL/iSQL does not support COMMIT/ROLLBACK in procedures
---
-/*
-CREATE OR REPLACE PROCEDURE test_explicit_commit(p_id INT) AS
-DECLARE
-    PRAGMA AUTONOMOUS_TRANSACTION;
-BEGIN
-    INSERT INTO autonomous_test VALUES (p_id, 'explicit commit', 'committed');
-    COMMIT;  -- Would fail: ERROR: invalid transaction termination
-END;
-/
-
-CALL test_explicit_commit(60);
-*/
-
---
--- Test 13: Explicit ROLLBACK in autonomous transaction (EXPECTED TO FAIL)
--- Reference: https://github.com/IvorySQL/IvorySQL/issues/985
--- PL/iSQL does not support COMMIT/ROLLBACK in procedures
---
-/*
-CREATE OR REPLACE PROCEDURE test_explicit_rollback(p_id INT) AS
-DECLARE
-    PRAGMA AUTONOMOUS_TRANSACTION;
-BEGIN
-    INSERT INTO autonomous_test VALUES (p_id, 'should rollback', 'rolled back');
-    ROLLBACK;  -- Would fail: ERROR: invalid transaction termination
-    INSERT INTO autonomous_test VALUES (p_id + 1, 'after rollback', 'committed');
-END;
-/
-
-CALL test_explicit_rollback(70);
--- Expected: id=71 survives, id=70 rolled back (if it worked)
--- Actual: ERROR: invalid transaction termination
-*/
-
---
--- Test 14: Conditional transaction control (EXPECTED TO FAIL)
--- Reference: https://github.com/IvorySQL/IvorySQL/issues/985
--- This pattern is common in Oracle but not supported in PL/iSQL
---
-/*
-CREATE OR REPLACE PROCEDURE test_conditional_tx(p_id INT, p_should_commit BOOLEAN) AS
-DECLARE
-    PRAGMA AUTONOMOUS_TRANSACTION;
-BEGIN
-    INSERT INTO autonomous_test VALUES (p_id, 'conditional', 'unknown');
-
-    IF p_should_commit THEN
-        COMMIT;  -- Would fail: ERROR: invalid transaction termination
-    ELSE
-        ROLLBACK;  -- Would fail: ERROR: invalid transaction termination
-    END IF;
-END;
-/
-
-CALL test_conditional_tx(80, true);
-CALL test_conditional_tx(81, false);
-*/
 
 --
 -- Test 15: Error handling in autonomous function (triggers SPI error recovery)
@@ -309,14 +199,9 @@ BEGIN
 END;
 /
 
-COMMIT;
-
 -- This should fail gracefully with proper error message
 -- \set ON_ERROR_STOP off
--- the context would show the port of the server
-\set SHOW_CONTEXT never
 SELECT test_function_error();
-\set SHOW_CONTEXT errors
 -- \set ON_ERROR_STOP on
 
 --
@@ -330,11 +215,10 @@ DECLARE
 BEGIN
     v_result := p_prefix || ' - processed';
     INSERT INTO autonomous_test VALUES (52, v_result, 'committed');
+    COMMIT;
     RETURN v_result;
 END;
 /
-
-COMMIT;
 
 SELECT test_function_text('test data') AS text_result;
 SELECT id, msg FROM autonomous_test WHERE id = 52;
@@ -348,6 +232,7 @@ DECLARE
     PRAGMA AUTONOMOUS_TRANSACTION;
 BEGIN
     INSERT INTO autonomous_test VALUES (p_value, 'inner function', 'committed');
+    COMMIT;
     RETURN p_value + 10;
 END;
 /
@@ -358,12 +243,11 @@ DECLARE
     v_inner_result INT;
 BEGIN
     INSERT INTO autonomous_test VALUES (p_value, 'outer function', 'committed');
+    COMMIT;
     v_inner_result := inner_function(p_value + 100);
     RETURN v_inner_result + 5;
 END;
 /
-
-COMMIT;
 
 -- Should insert at id=60 (outer) and id=160 (inner), return 175 (160+10+5)
 SELECT outer_function(60) AS nested_result;
@@ -380,11 +264,10 @@ DECLARE
 BEGIN
     v_result := p_amount * 1.15;  -- Add 15% tax
     INSERT INTO autonomous_test VALUES (53, 'numeric: ' || v_result::TEXT, 'committed');
+    COMMIT;
     RETURN v_result;
 END;
 /
-
-COMMIT;
 
 SELECT test_function_numeric(100.50) AS numeric_result;
 SELECT id, msg FROM autonomous_test WHERE id = 53;
@@ -400,11 +283,10 @@ DECLARE
 BEGIN
     v_result := p_base_date + p_days_offset;
     INSERT INTO autonomous_test VALUES (54, 'date: ' || v_result::TEXT, 'committed');
+    COMMIT;
     RETURN v_result;
 END;
 /
-
-COMMIT;
 
 -- Returns date 7 days from base date (using fixed date for deterministic test)
 SELECT test_function_date('2025-01-01'::DATE, 7) AS date_result;
@@ -421,40 +303,42 @@ DECLARE
 BEGIN
     v_result := (p_value > 50);
     INSERT INTO autonomous_test VALUES (55, 'boolean: ' || v_result::TEXT, 'committed');
+    COMMIT;
     RETURN v_result;
 END;
 /
-
-COMMIT;
 
 SELECT test_function_boolean(75) AS bool_true_result;
 SELECT test_function_boolean(25) AS bool_false_result;
 SELECT id, msg FROM autonomous_test WHERE id = 55 ORDER BY id;
 
 --
--- Test 21: The pragma is refused where it is not supported
+-- Where the pragma is allowed
 --
-CREATE OR REPLACE PACKAGE test_pkg AUTHID DEFINER AS
-  PROCEDURE pkg_test_with_params(p_id INT, p_msg TEXT);
+CREATE TABLE lg (id int, msg varchar2(200));
+CREATE TABLE ta (id int PRIMARY KEY, v varchar2(50));
+
+CREATE PACKAGE test_pkg AS
+  g int := 0;
+  PROCEDURE p(i int);
+  FUNCTION f RETURN int;
 END;
 /
-
-CREATE OR REPLACE PACKAGE BODY test_pkg AS
-  PROCEDURE pkg_test_with_params(p_id INT, p_msg TEXT) AS
+CREATE PACKAGE BODY test_pkg AS
+  PROCEDURE p(i int) AS
     PRAGMA AUTONOMOUS_TRANSACTION;
   BEGIN
-    INSERT INTO autonomous_test VALUES (p_id, p_msg, 'committed');
-  END pkg_test_with_params;
-END test_pkg;
-/
-
-COMMIT;
-
-CALL test_pkg.pkg_test_with_params(76, 'package procedure test');
-
-CREATE PACKAGE test_pkg_spec AS
-  PRAGMA AUTONOMOUS_TRANSACTION;
-  PROCEDURE p;
+    g := g + 1;
+    INSERT INTO lg VALUES (i, 'package ' || g);
+    COMMIT;
+    g := g + 10;
+  END;
+  FUNCTION f RETURN int AS
+    PRAGMA AUTONOMOUS_TRANSACTION;
+  BEGIN
+    g := g + 100;
+    RETURN g;
+  END;
 END;
 /
 CREATE TYPE test_obj AS OBJECT (a INT, STATIC PROCEDURE p);
@@ -462,59 +346,736 @@ CREATE TYPE test_obj AS OBJECT (a INT, STATIC PROCEDURE p);
 CREATE TYPE BODY test_obj AS
   STATIC PROCEDURE p AS
     PRAGMA AUTONOMOUS_TRANSACTION;
-  BEGIN NULL; END;
+  BEGIN INSERT INTO lg VALUES (2, 'object type'); COMMIT; END;
 END;
 /
-CREATE PROCEDURE test_nested AS
-  PROCEDURE n AS
-    PRAGMA AUTONOMOUS_TRANSACTION;
-  BEGIN NULL; END;
+CREATE TRIGGER ta_log AFTER INSERT ON ta FOR EACH ROW
+DECLARE
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  n int;
 BEGIN
-  n;
+  SELECT count(*) INTO n FROM ta WHERE id = :new.id;
+  INSERT INTO lg VALUES (:new.id, 'trigger, rows ' || n);
+  COMMIT;
 END;
 /
 CREATE FUNCTION test_trigger RETURN trigger AS
   PRAGMA AUTONOMOUS_TRANSACTION;
 BEGIN
+  INSERT INTO lg VALUES (4, 'trigger function');
+  COMMIT;
   RETURN new;
 END;
 /
+CREATE TRIGGER ta_log2 BEFORE INSERT ON ta FOR EACH ROW EXECUTE FUNCTION test_trigger();
+
+-- They share the variables of packages and of the routine around them, and
+-- their work survives the ROLLBACK
+DECLARE
+  n int := 1;
+  PROCEDURE nested AS
+    PRAGMA AUTONOMOUS_TRANSACTION;
+  BEGIN
+    n := n + 1;
+    INSERT INTO lg VALUES (n, 'nested subprogram');
+    COMMIT;
+  END;
+BEGIN
+  test_pkg.g := 5;
+  test_pkg.p(1);
+  test_obj.p();
+  nested;
+  INSERT INTO ta VALUES (3, 'x');
+  ROLLBACK;
+  RAISE NOTICE '% % %', n, test_pkg.g, test_pkg.f;
+END;
+/
+BEGIN;
 DECLARE
   PRAGMA AUTONOMOUS_TRANSACTION;
 BEGIN
-  NULL;
+  INSERT INTO lg VALUES (5, 'anonymous block');
+  COMMIT;
 END;
 /
+ROLLBACK;
+SELECT * FROM lg;
+SELECT * FROM ta;
+DROP TRIGGER ta_log ON ta;
+DROP TRIGGER ta_log2 ON ta;
 WITH FUNCTION f RETURN int IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN RETURN 1; END;
 SELECT f() FROM dual;
 /
--- A dump can contain such a package.  The pragma is still not ignored, but the
--- other routines can be used.
-SET check_function_bodies = off;
-CREATE OR REPLACE PACKAGE test_pkg AS
-  PROCEDURE p;
-  PROCEDURE other;
-END;
-/
-CREATE OR REPLACE PACKAGE BODY test_pkg AS
-  PROCEDURE p AS
-    PRAGMA AUTONOMOUS_TRANSACTION;
-  BEGIN
-    INSERT INTO autonomous_test VALUES (77, 'not written', 'committed');
-  END;
-  PROCEDURE other AS
-  BEGIN
-    RAISE NOTICE 'other';
-  END;
-END;
-/
-RESET check_function_bodies;
-CALL test_pkg.other();
-CALL test_pkg.p();
-SELECT id, msg FROM autonomous_test WHERE id IN (76, 77);
 
--- The autonomous transaction has the languages and formats of the session, and
--- gets the whole value of numbers and dates
+-- And where not
+CREATE PACKAGE test_bad AS
+  PROCEDURE p;
+END;
+/
+CREATE PACKAGE BODY test_bad AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  PROCEDURE p AS BEGIN NULL; END;
+END;
+/
+DROP PACKAGE test_bad;
+DECLARE
+  PROCEDURE p AS
+  BEGIN
+    DECLARE
+      PRAGMA AUTONOMOUS_TRANSACTION;
+    BEGIN NULL; END;
+  END;
+BEGIN p; END;
+/
+DECLARE
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN NULL; END;
+/
+CREATE TRIGGER bad FOR INSERT ON ta COMPOUND TRIGGER
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  BEFORE STATEMENT IS BEGIN NULL; END BEFORE STATEMENT;
+END;
+/
+
+--
+-- COMMIT, ROLLBACK and savepoints
+--
+TRUNCATE lg;
+CREATE PROCEDURE several(w int) AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  INSERT INTO lg VALUES (1, 'commit'); COMMIT;
+  INSERT INTO lg VALUES (2, 'rollback'); ROLLBACK;
+  INSERT INTO lg VALUES (3, 'commit'); SAVEPOINT s;
+  INSERT INTO lg VALUES (4, 'rollback to'); ROLLBACK TO s; COMMIT;
+  BEGIN
+    INSERT INTO lg VALUES (5, 'handler');
+    PERFORM 1 / 0;
+  EXCEPTION WHEN zero_divide THEN
+    COMMIT;
+  END;
+  INSERT INTO lg VALUES (6, 'end');
+  IF w = 1 THEN raise_application_error(-20001, 'failed'); END IF;
+  IF w = 2 THEN ROLLBACK TO outer; END IF;
+END;
+/
+DECLARE
+  PROCEDURE try(w int) AS
+  BEGIN
+    SAVEPOINT outer;
+    INSERT INTO ta VALUES (w, 'caller');
+    several(w);
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE '% %', SQLCODE, SQLERRM;
+  END;
+BEGIN
+  try(1); try(2); try(3);
+  COMMIT;
+END;
+/
+SELECT * FROM ta;
+SELECT * FROM lg;
+TRUNCATE ta;
+
+-- The most common use: log an error, and go on with RAISE or ROLLBACK
+TRUNCATE lg;
+CREATE PROCEDURE log_error(i int) AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  INSERT INTO lg VALUES (i, dbms_utility.format_error_stack);
+  COMMIT;
+END;
+/
+BEGIN
+  INSERT INTO ta VALUES (1, 'a');
+  INSERT INTO ta VALUES (1, 'b');
+EXCEPTION WHEN OTHERS THEN
+  log_error(1);
+  RAISE;
+END;
+/
+BEGIN
+  INSERT INTO ta VALUES (1, 'a');
+  INSERT INTO ta VALUES (1, 'b');
+EXCEPTION WHEN OTHERS THEN
+  ROLLBACK;
+  log_error(2);
+END;
+/
+SELECT * FROM ta;
+SELECT * FROM lg;
+
+-- also for a failed statement with many rows, and in a trigger of it
+TRUNCATE lg;
+CREATE TRIGGER ta_log BEFORE INSERT ON ta FOR EACH ROW BEGIN log_error(:new.id); END;
+/
+DECLARE
+  TYPE nt IS TABLE OF int;
+  a nt := nt(1, 2, 1, 3, 2);
+  dml_errors EXCEPTION;
+  PRAGMA EXCEPTION_INIT(dml_errors, -24381);
+BEGIN
+  FORALL i IN 1 .. 5 SAVE EXCEPTIONS INSERT INTO ta VALUES (a(i), 'forall');
+EXCEPTION WHEN dml_errors THEN
+  FOR i IN 1 .. SQL%BULK_EXCEPTIONS.COUNT LOOP
+    log_error(100 + SQL%BULK_EXCEPTIONS(i).ERROR_INDEX);
+  END LOOP;
+  COMMIT;
+END;
+/
+SELECT * FROM ta;
+SELECT string_agg(id::text, ',') FROM lg;
+DROP TRIGGER ta_log ON ta;
+TRUNCATE ta;
+
+-- What needs a COMMIT or ROLLBACK at the end?
+CREATE SEQUENCE sq;
+DECLARE
+  PROCEDURE p(w int) AS
+    PRAGMA AUTONOMOUS_TRANSACTION;
+    n int;
+  BEGIN
+    CASE w
+      WHEN 1 THEN NULL;
+      WHEN 2 THEN SELECT count(*) INTO n FROM ta;
+      WHEN 3 THEN n := nextval('sq');
+      WHEN 4 THEN UPDATE ta SET id = 1 WHERE id = 99;
+      WHEN 5 THEN SELECT count(*) INTO n FROM (SELECT id FROM lg FOR UPDATE);
+      WHEN 6 THEN LOCK TABLE ta IN SHARE MODE;
+      WHEN 7 THEN SAVEPOINT s;
+      WHEN 8 THEN SAVEPOINT s; INSERT INTO ta VALUES (8, 'x'); ROLLBACK TO s;
+      WHEN 9 THEN SET TRANSACTION READ ONLY;
+      WHEN 10 THEN EXECUTE IMMEDIATE 'CREATE TABLE test_ddl (a int)';
+      WHEN 11 THEN EXECUTE IMMEDIATE 'DROP TABLE test_ddl'; INSERT INTO ta VALUES (11, 'x');
+      WHEN 12 THEN BEGIN INSERT INTO ta VALUES (NULL, 'x'); EXCEPTION WHEN OTHERS THEN NULL; END;
+      WHEN 13 THEN INSERT INTO ta VALUES (13, 'x'); ROLLBACK;
+    END CASE;
+  END;
+BEGIN
+  FOR i IN 1 .. 13 LOOP
+    BEGIN
+      p(i);
+      RAISE NOTICE '% ok', i;
+    EXCEPTION WHEN OTHERS THEN
+      RAISE NOTICE '% % %', i, SQLCODE, SQLERRM;
+    END;
+  END LOOP;
+END;
+/
+SELECT * FROM ta;
+DROP TABLE test_ddl;
+
+--
+-- Isolation from the caller
+--
+TRUNCATE lg;
+CREATE FUNCTION rows_of_ta RETURN int AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  n int;
+BEGIN
+  SELECT count(*) INTO n FROM ta;
+  RETURN n;
+END;
+/
+CREATE PROCEDURE write_ta(i int) AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  INSERT INTO ta VALUES (i, 'new') ON CONFLICT (id) DO UPDATE SET v = 'changed';
+  COMMIT;
+END;
+/
+INSERT INTO ta VALUES (100, 'old');
+\set VERBOSITY default
+DECLARE
+  PROCEDURE try(i int) AS
+  BEGIN
+    write_ta(i);
+    RAISE NOTICE '% ok', i;
+  EXCEPTION WHEN deadlock_detected THEN
+    RAISE NOTICE '% % %', i, SQLCODE, SQLERRM;
+  END;
+BEGIN
+  INSERT INTO ta VALUES (1, 'caller');
+  UPDATE ta SET v = 'caller' WHERE id = 100;
+  RAISE NOTICE 'rows %', rows_of_ta;
+  try(1); try(100); try(2);
+  ROLLBACK;
+  LOCK TABLE ta IN EXCLUSIVE MODE;
+  try(3);
+  RAISE NOTICE 'rows %', rows_of_ta;
+  ROLLBACK;
+  LOCK TABLE ta IN ROW EXCLUSIVE MODE;
+  try(3);
+  ROLLBACK;
+END;
+/
+SELECT * FROM ta ORDER BY id;
+\set VERBOSITY terse
+BEGIN; UPDATE ta SET v = 'caller' WHERE id = 100; CALL write_ta(100); ROLLBACK;
+\set VERBOSITY default
+
+-- Isolation levels, read-only transactions, snapshots
+TRUNCATE lg;
+CREATE FUNCTION log_level(i int) RETURN int AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  INSERT INTO lg VALUES (i, current_setting('transaction_isolation') || ' ' || current_setting('transaction_read_only'));
+  COMMIT;
+  RETURN i;
+END;
+/
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT count(*) FROM lg; SELECT log_level(1); SELECT count(*) FROM lg;
+COMMIT;
+BEGIN READ ONLY;
+SELECT log_level(2); SELECT count(*) FROM lg;
+INSERT INTO lg VALUES (3, 'x');
+COMMIT;
+SELECT * FROM lg;
+DECLARE
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  n int;
+BEGIN
+  SET TRANSACTION READ ONLY;
+  SELECT count(*) INTO n FROM lg;
+  COMMIT;
+  RAISE NOTICE '% %', n, current_setting('transaction_read_only');
+END;
+/
+
+-- In queries, constraints and defaults
+CREATE FUNCTION change_ta(i int) RETURN int AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  UPDATE ta SET v = 'function' WHERE id = i;
+  COMMIT;
+  RETURN i;
+END;
+/
+UPDATE ta SET v = 'caller' WHERE rows_of_ta = 3;
+SELECT * FROM ta ORDER BY id;
+\set VERBOSITY terse
+UPDATE ta SET v = 'caller' WHERE change_ta(id) > 0;
+\set VERBOSITY default
+SELECT * FROM ta ORDER BY id;
+DROP FUNCTION change_ta;
+SELECT log_level(g) FROM generate_series(4, 6) g;
+INSERT INTO ta SELECT 200 + g, log_level(g) FROM generate_series(7, 8) g RETURNING id, log_level(id);
+CREATE TABLE tc (a int DEFAULT log_level(9), b int CHECK (log_level(b) > 10));
+INSERT INTO tc (b) VALUES (11);
+INSERT INTO tc (b) VALUES (10);
+SELECT string_agg(id::text, ',') FROM lg;
+DROP TABLE tc;
+SET debug_parallel_query = on;
+SELECT log_level(12);
+CREATE FUNCTION bad_safe RETURN int PARALLEL SAFE AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN RETURN 1; END;
+/
+SELECT bad_safe();
+RESET debug_parallel_query;
+DROP FUNCTION bad_safe;
+
+-- Nesting, and recursion
+TRUNCATE lg;
+CREATE PROCEDURE levels(n int, m int) AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  c int;
+BEGIN
+  INSERT INTO lg VALUES (n, 'level');
+  IF n < m THEN levels(n + 1, m); END IF;
+  SELECT count(*) INTO c FROM lg;
+  IF m < 10 THEN RAISE NOTICE 'level % sees %', n, c; END IF;
+  IF mod(n, 2) = 0 THEN ROLLBACK; ELSE COMMIT; END IF;
+END;
+/
+CALL levels(1, 5);
+SELECT * FROM lg;
+\set VERBOSITY terse
+CALL levels(1, 33);
+\set VERBOSITY default
+SELECT count(*) FROM lg;
+
+--
+-- Objects of the session
+--
+-- Settings: SET lasts, SET LOCAL ends with the COMMIT
+CREATE PROCEDURE settings(fail boolean) AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  PERFORM set_config('my.a', 'set', false), set_config('my.b', 'local', true);
+  RAISE NOTICE '% %', current_setting('my.a'), current_setting('my.b');
+  IF fail THEN PERFORM 1 / 0; END IF;
+  COMMIT;
+  RAISE NOTICE '% %', current_setting('my.a'), current_setting('my.b');
+END;
+/
+SET my.a = 'session'; SET my.b = 'session';
+BEGIN;
+SET LOCAL my.a = 'caller'; SET LOCAL my.b = 'caller';
+CALL settings(false);
+SELECT current_setting('my.a'), current_setting('my.b');
+ROLLBACK;
+SELECT current_setting('my.a'), current_setting('my.b');
+CALL settings(true);
+SELECT current_setting('my.a'), current_setting('my.b');
+CALL settings(false);
+SELECT current_setting('my.a'), current_setting('my.b');
+
+-- Temporary tables: each transaction has its rows, also ON COMMIT DELETE ROWS
+CREATE TEMPORARY TABLE tt (a int PRIMARY KEY, b text) ON COMMIT DELETE ROWS;
+CREATE PROCEDURE use_tt AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  n int;
+  m int;
+BEGIN
+  SELECT count(*) INTO n FROM tt;
+  INSERT INTO tt VALUES (2, repeat('x', 100000));
+  INSERT INTO tt VALUES (3, 'x');
+  SELECT count(*) INTO m FROM tt;
+  COMMIT;
+  RAISE NOTICE '% % %', n, m, (SELECT count(*) FROM tt);
+END;
+/
+BEGIN;
+CALL use_tt();
+INSERT INTO tt VALUES (1, 'caller');
+CALL use_tt();
+CALL use_tt();
+SELECT * FROM tt;
+INSERT INTO tt VALUES (2, 'caller');
+COMMIT;
+SELECT count(*) FROM tt;
+
+-- Sequences, deferred constraints, notifications, advisory locks
+CREATE TABLE tp (id int PRIMARY KEY);
+CREATE TABLE tf (id int, p int REFERENCES tp DEFERRABLE INITIALLY DEFERRED);
+INSERT INTO tp VALUES (1);
+CREATE PROCEDURE others(i int) AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  PERFORM nextval('sq'), pg_notify('test_autonomous', 'inner'), pg_advisory_xact_lock(i);
+  INSERT INTO tf VALUES (i, i);
+  COMMIT;
+END;
+/
+BEGIN;
+SELECT nextval('sq') - currval('sq') AS zero, pg_advisory_xact_lock(3);
+INSERT INTO tf VALUES (7, 7);
+CALL others(1);
+SELECT currval('sq') = lastval() AS same;
+SAVEPOINT s;
+CALL others(2);
+ROLLBACK TO s;
+\set VERBOSITY terse
+CALL others(3);
+\set VERBOSITY default
+ROLLBACK TO s;
+SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid();
+INSERT INTO tp VALUES (7);
+COMMIT;
+SELECT * FROM tf;
+
+-- Locks that the session holds itself don't conflict
+CREATE PROCEDURE run(s varchar2) AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  EXECUTE IMMEDIATE s;
+  RAISE NOTICE 'ok: %', s;
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE '%: %', s, SQLERRM;
+END;
+/
+BEGIN;
+SELECT pg_advisory_lock(1), pg_advisory_lock_shared(2);
+CALL run('SELECT pg_advisory_lock(1), pg_advisory_lock_shared(2)');
+CALL run('SELECT pg_advisory_unlock(1)');
+ROLLBACK;
+SELECT objid, mode FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() ORDER BY objid;
+SELECT pg_advisory_unlock_all();
+
+-- Commands
+CREATE TABLE audit (t text);
+CREATE PROCEDURE write_audit(t varchar2) AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN INSERT INTO audit VALUES (t); COMMIT; END;
+/
+CREATE FUNCTION audit_ddl() RETURNS event_trigger LANGUAGE plisql AS $$
+BEGIN write_audit(tg_event || ' ' || tg_tag); END $$;
+/
+BEGIN;
+CALL run('CREATE TABLE test_ddl (a int PRIMARY KEY)');
+CALL run('CREATE INDEX test_idx ON test_ddl (a)');
+CALL run('CREATE INDEX CONCURRENTLY ON test_ddl (a)');
+CALL run('ANALYZE test_ddl');
+CALL run('VACUUM test_ddl');
+CALL run('TRUNCATE TABLE test_ddl');
+CALL run('REINDEX TABLE test_ddl');
+CALL run('DISCARD ALL');
+CALL run('LISTEN test_autonomous');
+ROLLBACK;
+SELECT pg_listening_channels();
+UNLISTEN *;
+CREATE EVENT TRIGGER audit_ddl ON ddl_command_end EXECUTE FUNCTION audit_ddl();
+BEGIN;
+CREATE TABLE test_ddl2 (a int);
+CALL run('DROP INDEX test_idx');
+ROLLBACK;
+DROP EVENT TRIGGER audit_ddl;
+SELECT * FROM audit;
+DROP TABLE test_ddl, audit;
+DROP PROCEDURE write_audit, run;
+DROP FUNCTION audit_ddl;
+
+-- Changes of the caller in the catalogs are not visible
+CREATE FUNCTION columns_of(t varchar2) RETURN varchar2 AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  s varchar2(100);
+BEGIN
+  SELECT string_agg(attname, ',' ORDER BY attnum) INTO s
+    FROM pg_attribute JOIN pg_class ON attrelid = pg_class.oid
+    WHERE relname = t AND attnum > 0;
+  RETURN nvl(s, 'none');
+END;
+/
+BEGIN;
+CREATE TABLE tn (a int);
+ALTER TABLE tp ADD c int;
+SELECT test_pkg.f > 100 AS state_is_kept;
+INSERT INTO tn SELECT length(columns_of('tn')) RETURNING *;
+SELECT columns_of('tp');
+INSERT INTO tp VALUES (20, 20);
+\set VERBOSITY terse
+CALL others(1);
+COMMIT;
+SELECT columns_of('tp'), columns_of('tn');
+BEGIN; ALTER TABLE ta ADD c int; CALL write_ta(5); ROLLBACK;
+\set VERBOSITY default
+
+-- Large objects
+CREATE TABLE tl (id int, c clob);
+CREATE PROCEDURE write_lob AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  x clob;
+BEGIN
+  INSERT INTO tl VALUES (2, 'inner') RETURNING c INTO x;
+  dbms_lob.writeappend(x, 5, ' lob.');
+  COMMIT;
+END;
+/
+DECLARE
+  x clob;
+BEGIN
+  INSERT INTO tl VALUES (1, 'caller') RETURNING c INTO x;
+  write_lob;
+  dbms_lob.writeappend(x, 5, ' lob.');
+  COMMIT;
+END;
+/
+SELECT * FROM tl ORDER BY id;
+
+-- The row of a LOB is locked by one of them, and only that one can change it
+CREATE PROCEDURE append_lob(x IN OUT NOCOPY clob) AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  dbms_lob.writeappend(x, 7, ' inner.');
+  COMMIT;
+END;
+/
+CREATE FUNCTION get_lob RETURN clob AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  x clob;
+BEGIN
+  SELECT c INTO x FROM tl WHERE id = 2 FOR UPDATE;
+  dbms_lob.writeappend(x, 9, ' get_lob.');
+  COMMIT;
+  RETURN x;
+END;
+/
+DECLARE
+  x clob;
+BEGIN
+  SELECT c INTO x FROM tl WHERE id = 1 FOR UPDATE;
+  BEGIN
+    append_lob(x);
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE '% %', SQLCODE, SQLERRM;
+  END;
+  dbms_lob.writeappend(x, 5, ' end.');
+  COMMIT;
+  x := get_lob;
+  BEGIN
+    dbms_lob.writeappend(x, 5, ' end.');
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE '% %', SQLCODE, SQLERRM;
+  END;
+  x := 'temporary';
+  append_lob(x);
+  RAISE NOTICE '%', x;
+END;
+/
+SELECT * FROM tl ORDER BY id;
+
+-- A cursor belongs to the transaction that has opened it
+CREATE FUNCTION open_cursor RETURN sys_refcursor AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  c sys_refcursor;
+BEGIN
+  OPEN c FOR SELECT 1 FROM dual;
+  RETURN c;
+END;
+/
+DECLARE
+  c sys_refcursor := open_cursor;
+  n int;
+BEGIN
+  RAISE NOTICE '%', c%ISOPEN;
+  FETCH c INTO n;
+EXCEPTION WHEN invalid_cursor THEN
+  RAISE NOTICE '%', SQLCODE;
+END;
+/
+-- but that of the caller goes on
+DECLARE
+  CURSOR c IS SELECT id FROM tl ORDER BY id FOR UPDATE;
+BEGIN
+  FOR r IN c LOOP
+    log_error(r.id);
+    UPDATE tl SET id = r.id + 10 WHERE CURRENT OF c;
+  END LOOP;
+  COMMIT;
+END;
+/
+SELECT id FROM tl ORDER BY id;
+
+--
+-- The rights, the role and the search_path are those of a normal call
+--
+CREATE ROLE regress_auto_owner;
+CREATE ROLE regress_auto_user;
+CREATE SCHEMA auto_s;
+GRANT USAGE ON SCHEMA auto_s TO regress_auto_user, regress_auto_owner;
+GRANT CREATE ON SCHEMA auto_s TO regress_auto_owner;
+SET ROLE regress_auto_owner;
+CREATE TABLE auto_s.private (who text, path text);
+CREATE PROCEDURE auto_s.definer(w int) AUTHID DEFINER SET search_path = auto_s, pg_temp AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  INSERT INTO private VALUES (current_user, current_setting('search_path'));
+  IF w = 1 THEN PERFORM 1 / 0; END IF;
+  COMMIT;
+  IF w = 2 THEN PERFORM 1 / 0; END IF;
+  INSERT INTO private VALUES ('after commit ' || current_user, current_setting('search_path'));
+  ROLLBACK;
+  INSERT INTO private VALUES ('after rollback ' || current_user, current_setting('search_path'));
+  IF w <> 3 THEN COMMIT; END IF;
+END;
+/
+CREATE PROCEDURE auto_s.invoker AUTHID CURRENT_USER AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  INSERT INTO auto_s.private VALUES (current_user, '');
+  COMMIT;
+END;
+/
+GRANT EXECUTE ON PROCEDURE auto_s.definer(int), auto_s.invoker() TO regress_auto_user;
+SET ROLE regress_auto_user;
+DECLARE
+  PROCEDURE try(w int) AS
+  BEGIN
+    IF w < 4 THEN auto_s.definer(w); ELSE auto_s.invoker(); END IF;
+    RAISE NOTICE '% ok % %', w, current_user, current_setting('search_path');
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE '% % % %', w, SQLERRM, current_user, current_setting('search_path');
+  END;
+BEGIN
+  FOR i IN 0 .. 4 LOOP try(i); END LOOP;
+END;
+/
+SELECT * FROM auto_s.private;
+RESET ROLE;
+SELECT * FROM auto_s.private;
+CREATE PROCEDURE change_role(w varchar2, fail boolean) AUTHID CURRENT_USER AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  EXECUTE IMMEDIATE w;
+  IF fail THEN PERFORM 1 / 0; END IF;
+  COMMIT;
+END;
+/
+BEGIN;
+CALL change_role('SET LOCAL ROLE regress_auto_user', false);
+SELECT current_user = session_user AS same;
+CALL change_role('SET ROLE regress_auto_user', false);
+SELECT current_user = session_user AS same;
+ROLLBACK;
+SELECT current_user = session_user AS same;
+CALL change_role('SET ROLE regress_auto_user', true);
+SELECT current_user = session_user AS same;
+
+-- A failure in a commit is an error of the routine
+DO $$
+BEGIN
+  others(9);
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE '%', SQLERRM;
+END $$;
+/
+
+--
+-- SQL%ROWCOUNT, SQL%FOUND and SQL%NOTFOUND are those of the last statement,
+-- also if that was in another routine
+--
+TRUNCATE lg;
+CREATE FUNCTION attributes RETURN varchar2 AS
+BEGIN
+  RETURN nvl(to_char(SQL%ROWCOUNT), 'null') || ' ' ||
+    CASE WHEN SQL%FOUND IS NULL THEN 'null' WHEN SQL%FOUND THEN 'found' ELSE 'not found' END;
+END;
+/
+CREATE PROCEDURE insert_lg(n int) AS
+BEGIN INSERT INTO lg SELECT g, 'x' FROM generate_series(1, n) g; END;
+/
+CREATE PROCEDURE auto_lg(n int) AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN INSERT INTO lg SELECT g, 'x' FROM generate_series(1, n) g; COMMIT; END;
+/
+BEGIN RAISE NOTICE 'nothing: %', attributes; END;
+/
+DECLARE
+  TYPE nt IS TABLE OF int;
+  a nt := nt(301, 302, 301, 304);
+  n int;
+  PROCEDURE fails AS
+  BEGIN INSERT INTO ta VALUES (400, 'x'); INSERT INTO ta VALUES (400, 'x'); END;
+BEGIN
+  insert_lg(3); RAISE NOTICE 'routine: % %', SQL%ROWCOUNT, attributes;
+  auto_lg(3); RAISE NOTICE 'autonomous: %', attributes;
+  insert_lg(3); SAVEPOINT s; RAISE NOTICE 'savepoint: %', attributes;
+  insert_lg(3); ROLLBACK TO s; RAISE NOTICE 'rollback to: %', attributes;
+  insert_lg(3); EXECUTE IMMEDIATE 'CREATE TABLE test_ddl (a int)'; RAISE NOTICE 'ddl: %', attributes;
+  insert_lg(3); EXECUTE IMMEDIATE 'BEGIN insert_lg(5); END;'; RAISE NOTICE 'dynamic block: %', attributes;
+  insert_lg(3); FOR r IN (SELECT 1 FROM dual) LOOP NULL; END LOOP; RAISE NOTICE 'cursor loop: %', attributes;
+  insert_lg(3);
+  BEGIN INSERT INTO ta VALUES (100, 'x'); EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'failed: %', attributes; END;
+  insert_lg(3);
+  BEGIN fails; EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'failed routine: %', attributes; END;
+  insert_lg(3);
+  BEGIN SELECT id INTO n FROM ta WHERE id = -1; EXCEPTION WHEN no_data_found THEN RAISE NOTICE 'no row: %', attributes; END;
+  BEGIN SELECT id INTO n FROM ta; EXCEPTION WHEN too_many_rows THEN RAISE NOTICE 'many rows: %', attributes; END;
+  insert_lg(3);
+  BEGIN RAISE no_data_found; EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'raise: %', attributes; END;
+  BEGIN FORALL i IN 1 .. 4 INSERT INTO ta VALUES (a(i), 'f');
+  EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'forall: %', attributes; END;
+  COMMIT; RAISE NOTICE 'commit: %', attributes;
+END;
+/
+
+--
+-- It has the languages and formats of the session, and gets and returns the
+-- whole value of numbers and dates
+--
 ALTER SESSION SET NLS_LANGUAGE = GERMAN NLS_TERRITORY = GERMANY NLS_TIMESTAMP_FORMAT = 'DD MON RR';
 CREATE TABLE autonomous_nls (v varchar2(200));
 CREATE PROCEDURE test_nls(n number, bd binary_double, d date, ts timestamp, tz timestamp with time zone) AS
@@ -522,21 +1083,62 @@ CREATE PROCEDURE test_nls(n number, bd binary_double, d date, ts timestamp, tz t
 BEGIN
   INSERT INTO autonomous_nls VALUES (n || ' ' || bd || ' ' || d || TO_CHAR(d, ' HH24:MI:SS ') || ts ||
     TO_CHAR(ts, ' HH24:MI:SSXFF ') || TO_CHAR(tz, 'DD MON HH24:MI:SSXFF TZH:TZM'));
+  COMMIT;
 END;
+/
+CREATE FUNCTION test_nls_date(d date) RETURN date AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN RETURN d; END;
+/
+CREATE FUNCTION test_nls_timestamp(d timestamp) RETURN timestamp AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN RETURN d; END;
 /
 CALL test_nls(-1.5, 2.5, TO_DATE('2026-12-24 10:11:12', 'YYYY-MM-DD HH24:MI:SS'),
   TO_TIMESTAMP('2026-12-24 10:11:12.5', 'YYYY-MM-DD HH24:MI:SS.FF'),
   TO_TIMESTAMP_TZ('2026-10-24 10:11:12.5 +00:00', 'YYYY-MM-DD HH24:MI:SS.FF TZH:TZM'));
 CALL test_nls('0,1', 'NaN', NULL, NULL, NULL);
 SELECT v FROM autonomous_nls;
+SELECT TO_CHAR(test_nls_date(TO_DATE('2026-12-24 10:11:12', 'YYYY-MM-DD HH24:MI:SS')), 'DD MON YYYY HH24:MI:SS') AS d,
+  TO_CHAR(test_nls_timestamp(TO_TIMESTAMP('2026-12-24 10:11:12.5', 'YYYY-MM-DD HH24:MI:SS.FF')), 'DD MON YYYY HH24:MI:SSXFF') AS ts FROM dual;
 DROP PROCEDURE test_nls;
+DROP FUNCTION test_nls_date, test_nls_timestamp;
 DROP TABLE autonomous_nls;
 ALTER SESSION SET NLS_LANGUAGE = AMERICAN NLS_TERRITORY = AMERICA;
 
 --
--- Summary: Show all test results
+-- An autonomous transaction can run while a foreign key is checked
 --
-SELECT 'All autonomous transaction tests completed' AS status;
+CREATE TABLE ri_p (id int PRIMARY KEY);
+CREATE TABLE ri_c (id int, p int REFERENCES ri_p ON DELETE CASCADE ON UPDATE CASCADE);
+CREATE TABLE ri_p2 (id int PRIMARY KEY);
+CREATE TABLE ri_log (w varchar2(50), p int REFERENCES ri_p2);
+INSERT INTO ri_p SELECT g FROM generate_series(1, 4) g;
+INSERT INTO ri_p2 SELECT g FROM generate_series(1, 4) g;
+INSERT INTO ri_c SELECT g, 1 + mod(g, 4) FROM generate_series(1, 8) g;
+CREATE TRIGGER ri_c_log BEFORE UPDATE OR DELETE ON ri_c FOR EACH ROW
+DECLARE
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  INSERT INTO ri_log VALUES ('child ' || :old.id, :old.p);
+  IF :old.id = 2 THEN EXECUTE IMMEDIATE 'ALTER TABLE ri_log ADD x' || :old.id || ' int'; END IF;
+  COMMIT;
+END;
+/
+DELETE FROM ri_p WHERE id IN (1, 3);
+UPDATE ri_p SET id = 9 WHERE id = 4;
+INSERT INTO ri_log VALUES ('bad', 77);
+SELECT w, p FROM ri_log ORDER BY w;
+SELECT * FROM ri_c ORDER BY id;
+DROP TABLE ri_log, ri_c, ri_p, ri_p2;
+
+DROP TABLE test_ddl, tl, tf, tp, tt, lg, ta;
+DROP SEQUENCE sq;
+DROP PROCEDURE several, log_error, write_ta, levels, settings, use_tt, others, write_lob, append_lob, change_role, insert_lg, auto_lg;
+DROP FUNCTION rows_of_ta, log_level, columns_of, open_cursor, get_lob, attributes;
+DROP SCHEMA auto_s CASCADE;
+DROP ROLE regress_auto_owner, regress_auto_user;
+DISCARD PLANS;
 
 -- Cleanup
 DROP PROCEDURE test_basic();
@@ -546,7 +1148,6 @@ DROP PROCEDURE test_multi_types(INT, TEXT, BOOLEAN);
 DROP PROCEDURE test_nulls(INT, TEXT);
 DROP PROCEDURE test_sequential(INT);
 DROP PROCEDURE test_persist(INT);
-DROP PROCEDURE test_oid_invalidation(INT);
 DROP FUNCTION test_function_return(INT);
 DROP FUNCTION test_function_null();
 DROP FUNCTION test_function_error();
@@ -557,7 +1158,6 @@ DROP FUNCTION test_function_numeric(NUMERIC);
 DROP FUNCTION test_function_date(DATE, INT);
 DROP FUNCTION test_function_boolean(INT);
 DROP TYPE test_obj;
-DROP PROCEDURE test_nested;
 DROP FUNCTION test_trigger;
 DROP PACKAGE BODY test_pkg;
 DROP PACKAGE test_pkg;

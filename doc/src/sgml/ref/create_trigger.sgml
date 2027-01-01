@@ -626,7 +626,10 @@ UPDATE OF <replaceable>column_name1</replaceable> [, <replaceable>column_name2</
    <literal>:OLD</literal>, or with the names of the
    <literal>REFERENCING</literal> clause.  It runs with the rights of the owner
    of the table.  The body can also be <literal>CALL</literal> and a
-   procedure with its arguments.
+   procedure with its arguments.  To keep what a trigger writes even if the
+   statement is rolled back, use <literal>PRAGMA
+   AUTONOMOUS_TRANSACTION</literal>, see <xref
+   linkend="sql-createpackagebody"/>.
   </para>
 
   <para>

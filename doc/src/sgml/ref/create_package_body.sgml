@@ -279,7 +279,8 @@ END;
    <command>COMMIT</command> and <command>ROLLBACK</command> are allowed in
    blocks with exception handlers, in the handlers, and in the procedures that
    are called there, but not in triggers, in functions, and in blocks that
-   <literal>EXECUTE IMMEDIATE</literal> runs.  They end all savepoints.
+   <literal>EXECUTE IMMEDIATE</literal> runs, except if these have
+   <literal>PRAGMA AUTONOMOUS_TRANSACTION</literal>.  They end all savepoints.
   </para>
 
   <para>
@@ -421,9 +422,86 @@ $ERROR <replaceable>message</replaceable> $END
   </para>
 
   <para>
-   <literal>PRAGMA AUTONOMOUS_TRANSACTION</literal> is not supported in
-   packages.  It is an error to use it there, because the changes would be lost
-   if the calling transaction is rolled back.
+   A routine with <literal>PRAGMA AUTONOMOUS_TRANSACTION</literal> in its
+   declarations runs in a transaction of its own.  What it commits stays, even if
+   the transaction of the caller is rolled back, and its
+   <command>COMMIT</command>, <command>ROLLBACK</command> and savepoints do not
+   affect the caller:
+<programlisting>
+PROCEDURE log_error(p_msg VARCHAR2) IS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  INSERT INTO error_log VALUES (SYSDATE, p_msg);
+  COMMIT;
+END;
+</programlisting>
+   This works in functions and procedures, also in packages, object types and
+   the declarations of other routines, in triggers, and in anonymous blocks.  In
+   a compound trigger, call a procedure that has the pragma.  Such a routine can
+   be called everywhere, and is the only kind of function or trigger that can
+   commit.
+   <itemizedlist>
+    <listitem>
+     <para>
+      A routine that has changed or locked something, or has used
+      <command>SAVEPOINT</command> or <command>SET TRANSACTION</command>, must
+      execute <command>COMMIT</command> or <command>ROLLBACK</command> before it
+      ends.  Otherwise, it fails with the error ORA-06519, and its changes are
+      undone.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      The routine does not see the uncommitted changes of its caller.  It runs in
+      the same session, so it shares the variables of packages, temporary tables
+      (but not uncommitted rows in them), sequences and the results of
+      <function>currval</function>, and advisory locks of the session.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      If it needs a lock that conflicts with one of its caller, for example to
+      update the same row, or to insert the same value of a primary key, it would
+      wait forever.  This raises the error ORA-00060 at once.  Changing a
+      large object with a locator that the other transaction has selected raises
+      ORA-22920.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      It has the default isolation level.  Settings that it changes with
+      <command>SET</command> remain, except if it fails or the caller is rolled
+      back, and <command>SET LOCAL</command> ends with its
+      <command>COMMIT</command>.  Settings of
+      <command>ALTER SESSION</command> always remain.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      A cursor belongs to the transaction that has opened it.  The other one
+      cannot fetch from it, not even if it is returned as a
+      <type>REF CURSOR</type>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Foreign tables of <filename>postgres_fdw</filename> cannot be used in it.
+      It cannot run in a parallel worker, so functions with the pragma must not
+      be marked as <literal>PARALLEL SAFE</literal>.  At most 32 of these
+      transactions can be nested.
+     </para>
+    </listitem>
+   </itemizedlist>
+  </para>
+
+  <para>
+   <literal>SQL%ROWCOUNT</literal>, <literal>SQL%FOUND</literal> and
+   <literal>SQL%NOTFOUND</literal> tell about the last SQL statement that was
+   executed, also if that was in another routine that has been called since.  A
+   statement that failed counts as one with no rows, as do
+   <command>COMMIT</command>, <command>ROLLBACK</command>,
+   <command>SAVEPOINT</command> and commands like <command>CREATE
+   TABLE</command>.  Save the value in a variable before calling another routine.
   </para>
  </refsect1>
 

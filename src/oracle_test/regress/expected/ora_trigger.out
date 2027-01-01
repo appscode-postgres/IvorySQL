@@ -569,14 +569,15 @@ ERROR:  triggers on DDL or database events are not supported in Oracle syntax at
 CREATE TRIGGER bad BEFORE DROP OR TRUNCATE ON SCHEMA BEGIN NULL; END;
 /
 ERROR:  triggers on DDL or database events are not supported in Oracle syntax at character 27
-CREATE TRIGGER bad AFTER UPDATE ON emp
+-- An autonomous transaction, see also plisql_autonomous
+CREATE TRIGGER autonomous AFTER UPDATE ON emp
 DECLARE
   PRAGMA AUTONOMOUS_TRANSACTION;
 BEGIN
   NULL;
 END;
 /
-ERROR:  PRAGMA AUTONOMOUS_TRANSACTION is not supported in a trigger at character 50
+DROP TRIGGER autonomous ON emp;
 -- The form with a function still works, and ends with a semicolon
 CREATE FUNCTION trigf() RETURN trigger AS
 BEGIN

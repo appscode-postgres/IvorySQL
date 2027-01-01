@@ -85,6 +85,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 
+#include "access/autonomous.h"
 #include "access/xact.h"
 #include "access/xlog.h"
 #include "catalog/pg_tablespace.h"
@@ -271,6 +272,9 @@ typedef struct
 static int	numAllocatedDescs = 0;
 static int	maxAllocatedDescs = 0;
 static AllocateDesc *allocatedDescs = NULL;
+
+/* The first ones belong to transactions that wait for an autonomous one */
+static int	suspendedAllocatedDescs = 0;
 
 /*
  * Number of open "external" FDs reported to Reserve/ReleaseExternalFD.
@@ -3254,12 +3258,14 @@ static void
 CleanupTempFiles(bool isCommit, bool isProcExit)
 {
 	Index		i;
+	int			keepDescs = isProcExit ? 0 : suspendedAllocatedDescs;
 
 	/*
 	 * Careful here: at proc_exit we need extra cleanup, not just
 	 * xact_temporary files.
 	 */
-	if (isProcExit || have_xact_temporary_files)
+	if (isProcExit ||
+		(have_xact_temporary_files && !InAutonomousTransaction()))
 	{
 		Assert(FileIsNotOpen(0));	/* Make sure ring not corrupted */
 		for (i = 1; i < SizeVfdCache; i++)
@@ -3292,13 +3298,13 @@ CleanupTempFiles(bool isCommit, bool isProcExit)
 	}
 
 	/* Complain if any allocated files remain open at commit. */
-	if (isCommit && numAllocatedDescs > 0)
+	if (isCommit && numAllocatedDescs > keepDescs)
 		elog(WARNING, "%d temporary files and directories not closed at end-of-transaction",
-			 numAllocatedDescs);
+			 numAllocatedDescs - keepDescs);
 
 	/* Clean up "allocated" stdio files, dirs and fds. */
-	while (numAllocatedDescs > 0)
-		FreeDesc(&allocatedDescs[0]);
+	while (numAllocatedDescs > keepDescs)
+		FreeDesc(&allocatedDescs[keepDescs]);
 }
 
 
@@ -4106,4 +4112,16 @@ static char *
 ResOwnerPrintFile(Datum res)
 {
 	return psprintf("File %d", DatumGetInt32(res));
+}
+
+void
+AtSuspend_Files(void)
+{
+	SET_ASIDE(suspendedAllocatedDescs);
+	suspendedAllocatedDescs = numAllocatedDescs;
+
+	SET_ASIDE(tempTableSpaces);
+	SET_ASIDE(numTempTableSpaces);
+	SET_ASIDE(nextTempTableSpace);
+	numTempTableSpaces = -1;
 }

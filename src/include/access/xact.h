@@ -122,6 +122,12 @@ extern PGDLLIMPORT int MyXactFlags;
 #define XACT_FLAGS_PIPELINING					(1U << 3)
 
 /*
+ * XACT_FLAGS_HADAUTONOMOUSXACT - set when an autonomous transaction has run
+ * inside of this one, see autonomous.c.
+ */
+#define XACT_FLAGS_HADAUTONOMOUSXACT			(1U << 4)
+
+/*
  *	start- and end-of-transaction callbacks for dynamically loaded modules
  */
 typedef enum
@@ -134,6 +140,14 @@ typedef enum
 	XACT_EVENT_PRE_COMMIT,
 	XACT_EVENT_PARALLEL_PRE_COMMIT,
 	XACT_EVENT_PRE_PREPARE,
+
+	/*
+	 * An autonomous transaction is about to start.  The callback has to put its
+	 * variables about the current transaction aside with SET_ASIDE(), see
+	 * access/autonomous.h.  Otherwise it takes the end of the autonomous
+	 * transaction for the end of the one that waits for it.
+	 */
+	XACT_EVENT_SUSPEND,
 } XactEvent;
 
 typedef void (*XactCallback) (XactEvent event, void *arg);
@@ -445,6 +459,17 @@ extern TransactionId GetCurrentTransactionId(void);
 extern TransactionId GetCurrentTransactionIdIfAny(void);
 extern TransactionId GetStableLatestTransactionId(void);
 extern SubTransactionId GetCurrentSubTransactionId(void);
+extern SubTransactionId GetTopSubTransactionId(void);
+extern bool CommandIdWasUsed(void);
+extern bool SubTransactionIsSuspended(SubTransactionId subid);
+extern void CallXactCallbacksForSuspend(void);
+
+/*
+ * Like MyProc->vxid.lxid, but an autonomous transaction has another one than
+ * the transaction that waits for it.  Use this one to find out if something in
+ * this session belongs to the current transaction.
+ */
+extern PGDLLIMPORT LocalTransactionId MyLocalTransactionId;
 extern FullTransactionId GetTopFullTransactionId(void);
 extern FullTransactionId GetTopFullTransactionIdIfAny(void);
 extern FullTransactionId GetCurrentFullTransactionId(void);

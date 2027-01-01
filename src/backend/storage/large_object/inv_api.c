@@ -32,6 +32,7 @@
 
 #include <limits.h>
 
+#include "access/autonomous.h"
 #include "access/detoast.h"
 #include "access/genam.h"
 #include "access/htup_details.h"
@@ -908,4 +909,11 @@ inv_truncate(LargeObjectDesc *obj_desc, int64 len)
 	 * large-object operations in this transaction.
 	 */
 	CommandCounterIncrement();
+}
+
+void
+AtSuspend_LargeObjectAPI(void)
+{
+	SET_ASIDE(lo_heap_r);
+	SET_ASIDE(lo_index_r);
 }

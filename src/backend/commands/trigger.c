@@ -13,6 +13,7 @@
  */
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/genam.h"
 #include "access/htup_details.h"
 #include "access/relation.h"
@@ -7291,4 +7292,10 @@ check_modified_virtual_generated(TupleDesc tupdesc, HeapTuple tuple)
 	}
 
 	return tuple;
+}
+
+void
+AtSuspend_Trigger(void)
+{
+	SET_ASIDE(afterTriggers);
 }

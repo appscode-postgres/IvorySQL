@@ -346,13 +346,16 @@ CREATE TRIGGER bad AFTER LOGON ON DATABASE BEGIN NULL; END;
 /
 CREATE TRIGGER bad BEFORE DROP OR TRUNCATE ON SCHEMA BEGIN NULL; END;
 /
-CREATE TRIGGER bad AFTER UPDATE ON emp
+
+-- An autonomous transaction, see also plisql_autonomous
+CREATE TRIGGER autonomous AFTER UPDATE ON emp
 DECLARE
   PRAGMA AUTONOMOUS_TRANSACTION;
 BEGIN
   NULL;
 END;
 /
+DROP TRIGGER autonomous ON emp;
 
 -- The form with a function still works, and ends with a semicolon
 CREATE FUNCTION trigf() RETURN trigger AS

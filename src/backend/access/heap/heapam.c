@@ -32,6 +32,7 @@
  */
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/heapam.h"
 #include "access/heaptoast.h"
 #include "access/hio.h"
@@ -86,6 +87,13 @@ ora_reset_restore_rowid(void)
 static void
 ora_restore_xact_callback(XactEvent event, void *arg)
 {
+	if (event == XACT_EVENT_SUSPEND)
+	{
+		SET_ASIDE(ora_restore_relid);
+		SET_ASIDE(ora_restore_rowno);
+		SET_ASIDE(ora_restore_cid);
+		SET_ASIDE(ora_restore_subid);
+	}
 	ora_reset_restore_rowid();
 }
 

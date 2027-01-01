@@ -194,6 +194,7 @@
 
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/parallel.h"
 #include "access/slru.h"
 #include "access/transam.h"
@@ -4991,4 +4992,12 @@ AttachSerializableXact(SerializableXactHandle handle)
 	MySerializableXact = (SERIALIZABLEXACT *) handle;
 	if (MySerializableXact != InvalidSerializableXact)
 		CreateLocalPredicateLockHash();
+}
+
+void
+AtSuspend_PredicateLocks(void)
+{
+	SET_ASIDE(MySerializableXact);
+	SET_ASIDE(MyXactDidWrite);
+	SET_ASIDE(LocalPredicateLockHash);
 }

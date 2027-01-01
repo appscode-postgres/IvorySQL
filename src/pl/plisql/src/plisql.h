@@ -1721,7 +1721,7 @@ typedef struct PLiSQL_function
 	bool		has_exception_block;	/* contains BEGIN...EXCEPTION? */
 	bool		fn_is_autonomous;	/* PRAGMA AUTONOMOUS_TRANSACTION? */
 	bool		has_savepoints; /* does it have SAVEPOINT statements? */
-	bool		fn_bad_autonomous;	/* the same where it is not supported? */
+	bool		fn_has_declarations;	/* are its own declarations complete? */
 	PLiSQL_var *bulk_rowcount;	/* SQL%BULK_ROWCOUNT, or NULL if not used */
 	PLiSQL_var *bulk_exceptions;	/* SQL%BULK_EXCEPTIONS, or NULL */
 
@@ -1850,11 +1850,9 @@ typedef struct PLiSQL_execstate
 	SPITupleTable *eval_tuptable;
 	uint64		eval_processed;
 
-	/* rows processed by the last SQL statement, for SQL%ROWCOUNT; -1 if none */
-	int64		sql_rowcount;
+	bool		no_row_for_target;	/* did an INTO get no row? */
 
 	/* what RETURNING BULK COLLECT adds to while a FORALL is running */
-	bool		no_row_for_target;	/* did an INTO get no row? */
 	struct PLiSQL_bulk *forall_bulk;
 
 	/*
@@ -1997,7 +1995,6 @@ extern bool plisql_print_strict_params;
 
 extern bool plisql_check_asserts;
 
-extern bool plisql_inside_autonomous_transaction;
 
 /* extra compile-time and run-time checks */
 #define PLISQL_XCHECK_NONE 0
@@ -2278,6 +2275,7 @@ extern const SPIRenewSubXacts plisql_renew_subxacts;
 
 extern PLiSQL_statement_rollback plisql_statement_rollback_of_config(HeapTuple procTup);
 extern bool plisql_rolls_back_statements(PLiSQL_function * func);
+extern void plisql_suspend_subxacts(void);
 extern void plisql_keep_statement(PLiSQL_execstate * estate);
 extern void plisql_remember_cursor(void);
 extern PLiSQL_subxact *plisql_begin_block(PLiSQL_execstate * estate);
@@ -2312,9 +2310,21 @@ typedef struct PLiSQL_routine_state
 {
 	PLiSQL_execstate *estate;
 	struct LobCall *call;
+	bool		sql_running;	/* is an error now the one of a statement? */
+	int64		forall_rows;	/* rows of the iterations before that */
 } PLiSQL_routine_state;
 
 extern PLiSQL_routine_state plisql_routine_state;
+extern void plisql_leave_routine(const PLiSQL_routine_state *caller, bool failed);
+
+/*
+ * For SQL%ROWCOUNT: the rows that the last SQL statement has processed, in this
+ * or in another routine; -1 if there was none since the outermost one started
+ */
+extern int64 plisql_sql_rowcount;
+
+/* Anonymous blocks that have ended in this session */
+extern uint64 plisql_blocks_run;
 
 /*
  * Functions in pl_lob.c
