@@ -1721,6 +1721,14 @@ BEGIN
       EXECUTE pg_catalog.format('CREATE COLLATION sys._ora_sort_%s (provider = builtin, locale = ''C'')', i + variant * 4096);
     END LOOP;
   END LOOP;
+  -- the multilingual ones
+  FOR i IN 100 .. 115 LOOP
+    CONTINUE WHEN i BETWEEN 106 AND 109;
+    FOR variant IN 0 .. 11 LOOP
+      EXIT WHEN i < 110 AND variant > 2;
+      EXECUTE pg_catalog.format('CREATE COLLATION sys._ora_sort_%s (provider = builtin, locale = ''C'')', i + variant * 4096);
+    END LOOP;
+  END LOOP;
 END;
 $do$ LANGUAGE plpgsql;
 

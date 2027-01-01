@@ -29,6 +29,9 @@ ora_sql(q{
 	CREATE INDEX t_round ON t (round(a));
 	CREATE INDEX t_round_1 ON t (round(a, 1));
 	CREATE INDEX t_abs ON t (abs(a));
+	CREATE TABLE m (a date, b date, CHECK (months_between(a, b) > 0));
+	INSERT INTO m VALUES (DATE '2026-03-15', DATE '2026-01-14');
+	CREATE INDEX m_months ON m (months_between(a, b));
 	CREATE VIEW v AS SELECT id, round(a) AS r, round(a, 1) AS r1, power(a, 2) AS p FROM t;
 });
 
@@ -64,6 +67,11 @@ like(
 	qr/t_round_new/,
 	'a new query uses a new index');
 
+# MONTHS_BETWEEN returns a NUMBER now.  An index and a constraint keep the former
+# function, also in a dump.
+my $months = q{SELECT pg_typeof(months_between(a, b)), (SELECT count(*) FROM pg_index WHERE indexrelid = 'm_months'::regclass AND indisvalid) FROM m};
+is(ora_sql($months), 'number|1', 'MONTHS_BETWEEN returns a NUMBER');
+
 # Everything can be dumped and restored.
 $node->safe_psql('postgres', 'CREATE DATABASE restored');
 my $dump = $node->basedir . '/dump.sql';
@@ -76,6 +84,12 @@ $node->command_ok(
 $node->safe_psql('restored', "\\i $dump", connect_to_oraport => 1);
 is($node->safe_psql('restored', $view, connect_to_oraport => 1),
 	$before, 'the restored view has the same rows');
+is($node->safe_psql('restored', $months, connect_to_oraport => 1),
+	'number|1', 'the restored index on MONTHS_BETWEEN');
+my ($ret, $stdout, $stderr) = $node->psql('restored',
+	q{INSERT INTO m VALUES (DATE '2026-01-01', DATE '2026-03-01')},
+	connect_to_oraport => 1);
+like($stderr, qr/violates check constraint/, 'the restored constraint');
 
 $node->stop;
 done_testing();
