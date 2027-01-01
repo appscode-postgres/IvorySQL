@@ -171,6 +171,8 @@ static	void			 check_sql_expr(const char *stmt,
 										RawParseMode parseMode, int location, yyscan_t yyscanner);
 static	void			 plisql_sql_error_callback(void *arg);
 static	PLiSQL_type	*parse_datatype(const char *string, int location, yyscan_t yyscanner);
+/* was the last type a name of an SQL type, without a length? */
+static bool datatype_is_name = false;
 static	void			 check_labels(const char *start_label,
 									  const char *end_label,
 									  int end_location,
@@ -268,7 +270,7 @@ static	PLiSQL_stmt		*make_coll_method_stmt(PLiSQL_path *path,
 %type <varname> decl_varname
 %type <boolean>	decl_const decl_notnull exit_type
 %type <expr>	decl_defval decl_cursor_query
-%type <dtype>	decl_datatype opt_cursor_return
+%type <dtype>	decl_datatype arg_datatype opt_cursor_return
 %type <oid>		decl_collate
 %type <datum>	decl_cursor_args
 %type <list>	decl_cursor_arglist
@@ -1888,7 +1890,7 @@ func_arg_list:
 					;
 
 func_arg_item:
-					ora_function_name arg_mode function_arg_nocopy decl_datatype arg_decl_defval
+					ora_function_name arg_mode function_arg_nocopy arg_datatype arg_decl_defval
 						{
 							PLiSQL_function_argitem *new = NULL;
 
@@ -1905,6 +1907,25 @@ func_arg_item:
 							new->defexpr = $5;
 							new->nocopy = $3;
 							$$ = new;
+						}
+					;
+
+/*
+ * A string parameter without a length accepts any length.  In the declaration
+ * of a variable, the type has a default.
+ */
+arg_datatype:		decl_datatype
+						{
+							$$ = $1;
+							if (datatype_is_name &&
+								($1->typoid == ORAVARCHARCHAROID ||
+								 $1->typoid == ORAVARCHARBYTEOID ||
+								 $1->typoid == ORACHARCHAROID ||
+								 $1->typoid == ORACHARBYTEOID))
+							{
+								$$ = plisql_copy_type($1);
+								$$->atttypmod = -1;
+							}
 						}
 					;
 
@@ -4943,6 +4964,7 @@ read_datatype(int tok, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 	int32		low;
 	int32		high;
 
+	datatype_is_name = false;
 	result = read_base_datatype(tok, yylvalp, yyllocp, yyscanner);
 
 	tok = yylex(yylvalp, yyllocp, yyscanner);
@@ -7410,6 +7432,8 @@ parse_datatype(const char *string, int location, yyscan_t yyscanner)
 	PLiSQL_type *result = NULL;
     MemoryContext oldCxt;
 
+	datatype_is_name = (strpbrk(string, "(%") == NULL);
+
 	cbarg.location = location;
 	cbarg.yyscanner = yyscanner;
 
@@ -7458,6 +7482,7 @@ parse_datatype(const char *string, int location, yyscan_t yyscanner)
 	{
         MemoryContextSwitchTo(oldCxt);
 		error_context_stack = syntax_errcontext.previous;
+		datatype_is_name = false;
 		if (typeName->typmods != NIL && result->is_subtype)
 			result = size_subtype(result, NameListToString(typeName->names),
 								  strchr(string, '('), location, yyscanner);

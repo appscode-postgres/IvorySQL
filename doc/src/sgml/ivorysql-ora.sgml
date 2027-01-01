@@ -264,4 +264,159 @@
    <productname>PostgreSQL</productname>.
   </para>
  </sect2>
+
+ <sect2 id="ivorysql-ora-lob">
+  <title>LOBs and <literal>DBMS_LOB</literal></title>
+
+  <indexterm>
+   <primary>DBMS_LOB</primary>
+  </indexterm>
+  <indexterm>
+   <primary>EMPTY_CLOB</primary>
+  </indexterm>
+  <indexterm>
+   <primary>EMPTY_BLOB</primary>
+  </indexterm>
+
+  <para>
+   <type>CLOB</type>, <type>NCLOB</type> and <type>BLOB</type> hold up to 1 GB.
+   <function>EMPTY_CLOB()</function> and <function>EMPTY_BLOB()</function>
+   return a LOB of length 0, which is not null, in contrast to an empty string.
+  </para>
+
+  <para>
+   The package <literal>DBMS_LOB</literal> has <function>APPEND</function>,
+   <function>CLOSE</function>, <function>COMPARE</function>,
+   <function>CONVERTTOBLOB</function>, <function>CONVERTTOCLOB</function>,
+   <function>COPY</function>, <function>CREATETEMPORARY</function>,
+   <function>ERASE</function>, <function>FREETEMPORARY</function>,
+   <function>GETCHUNKSIZE</function>, <function>GETLENGTH</function>,
+   <function>INSTR</function>, <function>ISOPEN</function>,
+   <function>ISTEMPORARY</function>, <function>OPEN</function>,
+   <function>READ</function>, <function>SUBSTR</function>,
+   <function>TRIM</function>, <function>WRITE</function> and
+   <function>WRITEAPPEND</function>, and the exceptions
+   <literal>INVALID_ARGVAL</literal> and <literal>ACCESS_ERROR</literal>.
+   There is no type <type>BFILE</type>, and nothing for SecureFiles.
+   <function>NLS_CHARSET_ID</function> and
+   <function>NLS_CHARSET_NAME</function> know the character sets that the
+   conversions support.
+  </para>
+
+  <sect3 id="ivorysql-ora-lob-values">
+   <title>LOBs Are Values</title>
+
+   <para>
+    In <productname>Oracle</productname>, a variable has a locator of a LOB.
+    Here it has the LOB itself, like a string.  An assignment makes a copy, as
+    it does with a temporary LOB in <productname>Oracle</productname> once one
+    of the two is changed.  For temporary LOBs, programs work the same way.
+   </para>
+
+   <para>
+    For a LOB in a table there is a difference.  If a program gets its locator
+    with <literal>SELECT ... FOR UPDATE</literal> or <literal>RETURNING
+    INTO</literal>, <literal>DBMS_LOB</literal> changes the table in
+    <productname>Oracle</productname>.  Here it could only change the copy.
+    This is an error, so that no change is lost without notice:
+<programlisting>
+INSERT INTO docs (id, text) VALUES (1, EMPTY_CLOB()) RETURNING text INTO v;
+DBMS_LOB.WRITEAPPEND(v, 5, 'Hello');
+ERROR:  DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
+</programlisting>
+    Build the value first, and then store it:
+<programlisting>
+DBMS_LOB.CREATETEMPORARY(v, TRUE);
+DBMS_LOB.WRITEAPPEND(v, 5, 'Hello');
+INSERT INTO docs (id, text) VALUES (1, v);
+</programlisting>
+    To change a LOB that is in the table already, read it without
+    <literal>FOR UPDATE</literal>, or copy it to a temporary LOB with
+    <function>DBMS_LOB.COPY</function>, and store the result with
+    <command>UPDATE</command>.
+   </para>
+
+   <para>
+    The error also occurs if the LOB is in a field of a record or in an element
+    of a collection, also after <literal>BULK COLLECT</literal>, comes from a
+    cursor or from <command>EXECUTE IMMEDIATE</command>, or was assigned to
+    another variable, passed to a procedure, or returned by a PL/iSQL routine.
+    If a record or a collection as a whole is assigned to another one, all LOBs
+    in it can count as LOBs of a table.
+   </para>
+
+   <para>
+    <emphasis>It is not detected, and the change doesn't reach the
+    table</emphasis>, if the LOB was
+    <itemizedlist>
+     <listitem>
+      <para>
+       passed to or returned from a routine in a record or a collection, or
+       passed as an element of a collection to a parameter that is only
+       <literal>IN</literal>
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       passed as an argument of a function that is called in an expression
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       selected again from a variable (<literal>SELECT v INTO w FROM
+       dual</literal>)
+      </para>
+     </listitem>
+     <listitem>
+      <para>changed by a client program</para>
+     </listitem>
+    </itemizedlist>
+   </para>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-lob-differences">
+   <title>Other Differences</title>
+
+   <itemizedlist>
+    <listitem>
+     <para>
+      <function>OPEN</function> and <function>CLOSE</function> only check their
+      arguments, and <function>ISOPEN</function> always returns 0.  Writing to a
+      LOB that was opened with <literal>LOB_READONLY</literal> is not an error.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <function>ISTEMPORARY</function> returns 1 for every LOB that is not null,
+      also for one in a table.  <function>FREETEMPORARY</function> sets the
+      variable to null.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      If <function>READ</function> raises <literal>NO_DATA_FOUND</literal>, the
+      variable for the amount keeps its value, and is not set to 0.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <function>SUBSTR</function> returns as many characters as were asked for,
+      even if they have more than 32767 bytes.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Every change copies the whole LOB.  Use <function>WRITEAPPEND</function>
+      with big pieces if a LOB has many megabytes.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <function>CONVERTTOCLOB</function> replaces a zero byte with a question
+      mark and sets the warning, because a <type>CLOB</type> can't have one.
+     </para>
+    </listitem>
+   </itemizedlist>
+  </sect3>
+ </sect2>
 </sect1>

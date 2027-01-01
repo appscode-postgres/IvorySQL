@@ -4702,6 +4702,7 @@ plisql_package_reset_context(Oid pkg_oid)
 					{
 						DeleteExpandedObject(ExpandedRecordGetDatum(rec->erh));
 						rec->erh = NULL;
+						rec->lob_locators = NULL;
 					}
 				}
 				break;

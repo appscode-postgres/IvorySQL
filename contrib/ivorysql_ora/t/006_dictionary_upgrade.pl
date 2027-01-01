@@ -83,10 +83,45 @@ foreach my $port ('Oracle', 'PostgreSQL')
 		'1|OPEN',
 		"$port port: column names");
 
+	# DBMS_LOB is new, and every user may use it, unless this was revoked.
+	$node->safe_psql($db, 'CREATE ROLE lob_user', %ora) if $port eq 'Oracle';
+	is( $node->safe_psql(
+			$db,
+			q{SET ROLE lob_user; SELECT DBMS_LOB.SUBSTR('abc', 1, 2) FROM dual},
+			%ora),
+		'b',
+		"$port port: DBMS_LOB");
+	$node->safe_psql($db,
+		'REVOKE EXECUTE ON PACKAGE sys.dbms_lob FROM PUBLIC', %ora);
+	# A new database has a public synonym of this name from the extension.
+	$node->safe_psql($db, 'DROP PUBLIC SYNONYM dict', %ora);
+	my $dump = $node->basedir . "/$db.dump";
+	$node->command_ok(
+		[
+			'pg_dump', '--format=custom', '--file' => $dump,
+			'--port' => ($port eq 'Oracle' ? $node->oraport : $node->port), $db
+		],
+		"$port port: dump");
+	$node->safe_psql('postgres', "CREATE DATABASE ${db}_copy");
+	$node->command_ok(
+		[
+			'pg_restore', '--exit-on-error',
+			'--port' => ($port eq 'Oracle' ? $node->oraport : $node->port),
+			'--dbname' => "${db}_copy", $dump
+		],
+		"$port port: restore");
+	($ret, $stdout, $stderr) = $node->psql(
+		"${db}_copy",
+		q{SET ROLE lob_user; SELECT DBMS_LOB.SUBSTR('abc', 1, 2) FROM dual},
+		%ora);
+	isnt($ret, 0, "$port port: REVOKE survives dump and restore");
+	like($stderr, qr/permission denied for package/,
+		"$port port: the user has no right to the restored package");
+
 	# The extension owns everything that it made.
 	$node->safe_psql(
 		$db, q{DROP TABLE emp; DROP SEQUENCE s1;
-		DROP PUBLIC SYNONYM dict; DROP VIEW IF EXISTS mine; DROP EXTENSION ivorysql_ora CASCADE;}, %ora);
+		DROP VIEW IF EXISTS mine; DROP EXTENSION ivorysql_ora CASCADE;}, %ora);
 	is( $node->safe_psql(
 			$db,
 			q{SELECT (SELECT count(*) FROM pg_synonym) + (SELECT count(*) FROM pg_class

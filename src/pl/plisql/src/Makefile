@@ -75,7 +75,7 @@ REGRESS = plisql_array plisql_call plisql_control plisql_copy plisql_domain \
 	plisql_package_type_record plisql_execute_immediate \
 	plisql_package_type_table plisql_composite_constructor \
 	plisql_collection_ops plisql_collection_record plisql_assoc_array \
-	plisql_bulk_collect plisql_forall plisql_package_recursion \
+	plisql_bulk_collect plisql_forall plisql_package_recursion plisql_formal_length \
 	plisql_type_overload plisql_restore_depends plisql_division \
 	plisql_definer_names plisql_definer_attack plisql_package_rights plisql_sys_refcursor plisql_ref_cursor plisql_bind_scope \
 	plisql_cursor_rowtype plisql_schema_collection plisql_declarations plisql_pipelined \

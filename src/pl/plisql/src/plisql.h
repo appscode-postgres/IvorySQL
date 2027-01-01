@@ -482,6 +482,7 @@ typedef struct PLiSQL_var
 	Datum		value;
 	bool		isnull;
 	bool		freeval;
+	bool		lob_locator;	/* CLOB or BLOB of a table, see lob_columns() */
 
 	/*
 	 * Collection variables (datatype->tbltype != NULL) keep their
@@ -744,6 +745,8 @@ typedef struct PLiSQL_rec
 	ExpandedRecordHeader *erh;
 
 	List	   *field_colls;	/* of PLiSQL_field_coll; see there */
+	/* Fields with a CLOB or BLOB of a table; allocated with erh */
+	Bitmapset  *lob_locators;
 }			PLiSQL_rec;
 
 /*
@@ -1699,6 +1702,7 @@ typedef struct PLiSQL_execstate
 	bool		retisnull;
 	Oid			rettype;		/* type of current retval */
 	bool		retpkgvar;		/* ret comes from a package'var */
+	bool		ret_lob_locator;	/* ret is a CLOB or BLOB of a table */
 
 	Oid			fn_rettype;		/* info about declared function rettype */
 	bool		retistuple;

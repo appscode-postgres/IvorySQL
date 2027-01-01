@@ -22283,6 +22283,17 @@ func_arg_expr:  a_expr
 					na->location = @1;
 					$$ = (Node *) na;
 				}
+			/* not a reserved word in Oracle, and a parameter of DBMS_LOB */
+			| OFFSET EQUALS_GREATER a_expr
+				{
+					NamedArgExpr *na = makeNode(NamedArgExpr);
+
+					na->name = pstrdup("offset");
+					na->arg = (Expr *) $3;
+					na->argnumber = -1;		/* until determined */
+					na->location = @1;
+					$$ = (Node *) na;
+				}
 		;
 
 func_arg_list_opt:	func_arg_list					{ $$ = $1; }
