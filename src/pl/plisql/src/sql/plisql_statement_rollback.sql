@@ -315,7 +315,10 @@ RESET debug_parallel_query;
 --
 -- Autonomous transactions
 --
-CREATE EXTENSION dblink SCHEMA strb;
+-- other tests may have left the extension
+SET client_min_messages = warning;
+CREATE EXTENSION IF NOT EXISTS dblink SCHEMA strb;
+RESET client_min_messages;
 TRUNCATE t; INSERT INTO t VALUES (1);
 CREATE PROCEDURE p_auto(x int) IS PRAGMA AUTONOMOUS_TRANSACTION;
 BEGIN INSERT INTO strb.t VALUES (x); INSERT INTO strb.t VALUES (1); EXCEPTION WHEN dup_val_on_index THEN IF x = 3 THEN RAISE; END IF; INSERT INTO strb.t VALUES (x + 100); END;
@@ -415,5 +418,7 @@ BEGIN INSERT INTO t VALUES (40); pg_s(41); EXCEPTION WHEN OTHERS THEN show('PL/p
 CREATE PROCEDURE pg_r() LANGUAGE plpgsql AS $$ BEGIN CALL p_com(); EXCEPTION WHEN OTHERS THEN CALL show(SQLERRM); END $$;
 /
 CALL pg_r();
+SET client_min_messages = warning;
 DROP SCHEMA strb CASCADE;
+RESET client_min_messages;
 DROP ROLE regress_strb;

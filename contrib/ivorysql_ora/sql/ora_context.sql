@@ -10,7 +10,13 @@ GRANT EXECUTE ON PACKAGE dbms_session TO regress_ctx_app, regress_ctx_user;
 
 -- who may create one
 SET ROLE regress_ctx_app;
-CREATE CONTEXT Regress_Ctx_Hr USING regress_ctx.hr_pkg;
+-- without the name of the database, which depends on how the tests are run
+DO $$ BEGIN
+  EXECUTE 'CREATE CONTEXT Regress_Ctx_Hr USING regress_ctx.hr_pkg';
+EXCEPTION WHEN insufficient_privilege THEN
+  RAISE NOTICE '%', replace(SQLERRM, current_database(), 'this one');
+END $$;
+/
 RESET ROLE;
 DO $$ BEGIN EXECUTE 'GRANT CREATE ON DATABASE ' || quote_ident(current_database()) || ' TO regress_ctx_app'; END $$;
 /
@@ -110,7 +116,13 @@ CALL regress_ctx.hr_pkg.login_by_helper('x');
 SELECT regress_ctx.hr_pkg.f('y') FROM dual;
 SELECT * FROM session_context ORDER BY 1, 2;
 SELECT * FROM all_context;
-CREATE OR REPLACE CONTEXT regress_ctx_hr USING regress_ctx_user.mine;
+-- without the name of the database, which depends on how the tests are run
+DO $$ BEGIN
+  EXECUTE 'CREATE OR REPLACE CONTEXT regress_ctx_hr USING regress_ctx_user.mine';
+EXCEPTION WHEN insufficient_privilege THEN
+  RAISE NOTICE '%', replace(SQLERRM, current_database(), 'this one');
+END $$;
+/
 DROP CONTEXT regress_ctx_hr;
 RESET ROLE;
 -- superusers are no exception
@@ -215,11 +227,13 @@ DROP CONTEXT IF EXISTS regress_ctx_proc;
 DISCARD ALL;
 SELECT COUNT(*) FROM session_context;
 
+DO $$ BEGIN EXECUTE 'REVOKE CREATE ON DATABASE ' || quote_ident(current_database()) || ' FROM regress_ctx_app'; END $$;
+/
 SET client_min_messages = warning;
 DROP ROLE regress_ctx_app;
 DROP OWNED BY regress_ctx_app, regress_ctx_user CASCADE;
 SELECT COUNT(*) FROM dba_context WHERE namespace LIKE 'REGRESS%';
-REVOKE ALL ON PACKAGE dbms_session FROM regress_ctx_app, regress_ctx_user;
+REVOKE ALL ON PACKAGE dbms_session FROM regress_ctx_app, regress_ctx_user, regress_ctx_role;
 DROP ROLE regress_ctx_app;
 DROP ROLE regress_ctx_user;
 DROP ROLE regress_ctx_role;
