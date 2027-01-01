@@ -500,6 +500,9 @@ typedef struct RecursiveUnion
 
 	/* estimated number of groups in input */
 	Cardinality numGroups;
+
+	/* recursion with the rules of Oracle, or NULL */
+	OraRecursion *oraRecursion;
 } RecursiveUnion;
 
 /* ----------------

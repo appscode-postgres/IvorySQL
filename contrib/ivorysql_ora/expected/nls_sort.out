@@ -373,6 +373,21 @@ SELECT LPAD(' ', level) || name AS tree FROM regress_sort START WITH id <= 3 CON
      a-b
 (12 rows)
 
+-- SEARCH sorts, too
+WITH r (id, name) AS (SELECT 0, 'all' FROM dual UNION ALL SELECT s.id, s.name FROM r, regress_sort s WHERE r.id = 0 AND s.id < 9)
+  SEARCH DEPTH FIRST BY name SET ord SELECT LISTAGG(name, '|') WITHIN GROUP (ORDER BY ord) AS names FROM r;
+                        names                         
+------------------------------------------------------
+ all|apfel|Apfel|äpfel|straße|strasse|Übung|uhr|Zebra
+(1 row)
+
+WITH r (id, name) AS (SELECT 0, 'all' FROM dual UNION ALL SELECT s.id, s.name FROM r, regress_sort s WHERE r.id = 0 AND s.id < 9)
+  SEARCH BREADTH FIRST BY name DESC, id SET ord SELECT LISTAGG(name, '|') WITHIN GROUP (ORDER BY ord) AS names FROM r;
+                        names                         
+------------------------------------------------------
+ all|Zebra|uhr|Übung|strasse|straße|äpfel|Apfel|apfel
+(1 row)
+
 -- the same value isn't computed twice
 CREATE SEQUENCE regress_sort_calls;
 CREATE FUNCTION regress_sort_f(s varchar2) RETURN varchar2 IS n number; BEGIN n := regress_sort_calls.NEXTVAL; RETURN s; END;

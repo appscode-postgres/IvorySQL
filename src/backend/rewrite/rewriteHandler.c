@@ -2615,7 +2615,7 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 	{
 		CommonTableExpr *cte = lfirst_node(CommonTableExpr, lc);
 
-		if (cte->search_clause || cte->cycle_clause)
+		if (cte->search_clause || cte->cycle_clause || cte->ora_recursive)
 		{
 			cte = rewriteSearchAndCycle(cte);
 			lfirst(lc) = cte;

@@ -16,17 +16,22 @@
 
 #include "catalog/pg_collation.h"
 #include "catalog/pg_type.h"
+#include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
+#include "optimizer/optimizer.h"
 #include "oracle_parser/ora_with_function.h"
 #include "parser/analyze.h"
 #include "parser/parse_coerce.h"
 #include "parser/parse_collate.h"
 #include "parser/parse_cte.h"
 #include "parser/parse_expr.h"
+#include "parser/parse_oper.h"
+#include "parser/parsetree.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_errnum.h"
 #include "utils/typcache.h"
 
 
@@ -81,13 +86,13 @@ typedef struct CteState
 	int			curitem;		/* index of item currently being examined */
 	List	   *innerwiths;		/* list of lists of CommonTableExpr */
 	/* working state for checkWellFormedRecursion walk only: */
-	int			selfrefcount;	/* number of self-references detected */
+	int			selfrefcount;	/* number of self-references detected; also
+								 * counted by makeDependencyGraphWalker */
 	RecursionContext context;	/* context to allow or disallow self-ref */
 } CteState;
 
 
 static void analyzeCTE(ParseState *pstate, CommonTableExpr *cte);
-static Query *analyze_recursive_cte(ParseState *pstate, CommonTableExpr *cte);
 
 /* Dependency processing functions */
 static void makeDependencyGraph(CteState *cstate);
@@ -99,6 +104,15 @@ static void TopologicalSort(ParseState *pstate, CteItem *items, int numitems);
 static void checkWellFormedRecursion(CteState *cstate);
 static bool checkWellFormedRecursionWalker(Node *node, CteState *cstate);
 static void checkWellFormedSelectStmt(SelectStmt *stmt, CteState *cstate);
+
+/* Recursive queries of Oracle, without the word RECURSIVE */
+static void checkOraRecursion(ParseState *pstate, List *ctes, int curitem);
+static int	countOraSelfReferences(Node *node, CteState *cstate);
+static int	countOraDirectReferences(Node *node, const char *name);
+static void finishOraRecursion(ParseState *pstate, CommonTableExpr *cte);
+static bool findOraCycleColumns(Node *node, void *context);
+static Node *transformOraCycleMark(ParseState *pstate, Node *mark,
+								   int location);
 
 
 /*
@@ -243,6 +257,18 @@ transformWithClause(ParseState *pstate, WithClause *withClause)
 		{
 			CommonTableExpr *cte = (CommonTableExpr *) lfirst(lc);
 
+			/* In Oracle, a query that refers to itself is recursive. */
+			if (withClause->ora_scope)
+				checkOraRecursion(pstate, withClause->ctes,
+								  foreach_current_index(lc));
+			if (cte->cterecursive)
+			{
+				pstate->p_ctenamespace = lappend(pstate->p_ctenamespace, cte);
+				pstate->p_future_ctes = list_delete_first(pstate->p_future_ctes);
+				analyzeCTE(pstate, cte);
+				continue;
+			}
+
 			analyzeCTE(pstate, cte);
 			pstate->p_ctenamespace = lappend(pstate->p_ctenamespace, cte);
 			pstate->p_future_ctes = list_delete_first(pstate->p_future_ctes);
@@ -252,60 +278,6 @@ transformWithClause(ParseState *pstate, WithClause *withClause)
 	return pstate->p_ctenamespace;
 }
 
-
-/*
- * Analyze a recursive query in Oracle mode.
- *
- * There, the rows of the recursive term can be longer, or have another
- * precision, than those that it starts with.  The recursive term refers to the
- * columns of the query, so their typmods must be known before it is analyzed.
- * If they turn out to be wrong, the query is analyzed again with those that it
- * had.  As one of the columns can depend on another one, or on itself, this can
- * take several rounds.  Columns that are still wrong then have no typmod, which
- * is right for all rows.
- */
-static Query *
-analyze_recursive_cte(ParseState *pstate, CommonTableExpr *cte)
-{
-	int			refcount = cte->cterefcount;
-
-	for (int round = 1;; round++)
-	{
-		Node	   *stmt = copyObject(cte->ctequery);
-		Query	   *query = parse_sub_analyze(stmt, pstate, cte, false, true);
-		List	   *typmods = NIL;
-		bool		again = false;
-		ListCell   *lc;
-
-		if (!IsA(query, Query) || query->commandType != CMD_SELECT)
-			return query;
-		foreach(lc, query->targetList)
-		{
-			TargetEntry *tle = lfirst_node(TargetEntry, lc);
-			int			colno = list_length(typmods);
-			int32		typmod;
-
-			if (tle->resjunk)
-				continue;
-			if (colno >= list_length(cte->ctecoltypmods))
-				return query;	/* the caller reports it */
-			typmod = list_nth_int(cte->ctecoltypmods, colno);
-			if (typmod >= 0 && exprTypmod((Node *) tle->expr) != typmod)
-			{
-				typmod = round < 5 ? exprTypmod((Node *) tle->expr) : -1;
-				again = true;
-			}
-			typmods = lappend_int(typmods, typmod);
-		}
-		if (!again)
-			return query;
-
-		/* analyzeCTETargetList() takes the typmods from here */
-		cte->ctecoltypmods = typmods;
-		cte->ctecolnames = NIL;
-		cte->cterefcount = refcount;
-	}
-}
 
 /*
  * Perform the actual parse analysis transformation of one CTE.  All
@@ -322,12 +294,24 @@ analyzeCTE(ParseState *pstate, CommonTableExpr *cte)
 	/* Analysis not done already */
 	Assert(!IsA(cte->ctequery, Query));
 
+	if (!cte->ora_recursive &&
+		((search_clause && search_clause->search_dirs != NIL) ||
+		 (cycle_clause && cycle_clause->cycle_path_column == NULL)))
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 cte->cterecursive ?
+				 errmsg("Oracle's syntax of SEARCH and CYCLE can't be used in WITH RECURSIVE") :
+				 errmsg("WITH query is not recursive"),
+				 cte->cterecursive ?
+				 errhint("Leave out the word RECURSIVE.") : 0,
+				 parser_errposition(pstate, cte->location)));
+
 	/*
 	 * Before analyzing the CTE's query, we'd better identify the data type of
 	 * the cycle mark column if any, since the query could refer to that.
 	 * Other validity checks on the cycle clause will be done afterwards.
 	 */
-	if (cycle_clause)
+	if (cycle_clause && !cte->ora_recursive)
 	{
 		TypeCacheEntry *typentry;
 		Oid			op;
@@ -386,10 +370,7 @@ analyzeCTE(ParseState *pstate, CommonTableExpr *cte)
 	}
 
 	/* Now we can get on with analyzing the CTE's query */
-	if (cte->cterecursive && compatible_db == ORA_PARSER)
-		query = analyze_recursive_cte(pstate, cte);
-	else
-		query = parse_sub_analyze(cte->ctequery, pstate, cte, false, true);
+	query = parse_sub_analyze(cte->ctequery, pstate, cte, false, true);
 	cte->ctequery = (Node *) query;
 
 	/*
@@ -454,6 +435,7 @@ analyzeCTE(ParseState *pstate, CommonTableExpr *cte)
 			if (lctyp == NULL || lctypmod == NULL || lccoll == NULL)	/* shouldn't happen */
 				elog(ERROR, "wrong number of output columns in WITH");
 			texpr = (Node *) te->expr;
+			/* -1 is right for all rows, see transformOraRecursiveTerm() */
 			if (exprType(texpr) != lfirst_oid(lctyp) ||
 				(exprTypmod(texpr) != lfirst_int(lctypmod) &&
 				 !(compatible_db == ORA_PARSER && lfirst_int(lctypmod) == -1)))
@@ -482,6 +464,12 @@ analyzeCTE(ParseState *pstate, CommonTableExpr *cte)
 		}
 		if (lctyp != NULL || lctypmod != NULL || lccoll != NULL)	/* shouldn't happen */
 			elog(ERROR, "wrong number of output columns in WITH");
+	}
+
+	if (cte->ora_recursive)
+	{
+		finishOraRecursion(pstate, cte);
+		return;
 	}
 
 	/*
@@ -649,7 +637,6 @@ analyzeCTETargetList(ParseState *pstate, CommonTableExpr *cte, List *tlist)
 {
 	int			numaliases;
 	int			varattno;
-	List	   *known_typmods;
 	ListCell   *tlistitem;
 
 	/* Not done already ... */
@@ -662,7 +649,6 @@ analyzeCTETargetList(ParseState *pstate, CommonTableExpr *cte, List *tlist)
 	 * as the output column set; but we allow it to be shorter for consistency
 	 * with Alias handling.)
 	 */
-	known_typmods = cte->ctecoltypmods;
 	cte->ctecolnames = copyObject(cte->aliascolnames);
 	cte->ctecoltypes = cte->ctecoltypmods = cte->ctecolcollations = NIL;
 	numaliases = list_length(cte->aliascolnames);
@@ -706,10 +692,6 @@ analyzeCTETargetList(ParseState *pstate, CommonTableExpr *cte, List *tlist)
 			if (!OidIsValid(colcoll))
 				colcoll = DEFAULT_COLLATION_OID;
 		}
-
-		/* see analyze_recursive_cte() */
-		if (varattno <= list_length(known_typmods))
-			coltypmod = list_nth_int(known_typmods, varattno - 1);
 		cte->ctecoltypes = lappend_oid(cte->ctecoltypes, coltype);
 		cte->ctecoltypmods = lappend_int(cte->ctecoltypmods, coltypmod);
 		cte->ctecolcollations = lappend_oid(cte->ctecolcollations, colcoll);
@@ -802,6 +784,7 @@ makeDependencyGraphWalker(Node *node, CteState *cstate)
 					{
 						/* Found out this one is self-referential */
 						cte->cterecursive = true;
+						cstate->selfrefcount++;
 					}
 					break;
 				}
@@ -899,7 +882,7 @@ WalkInnerWith(Node *stmt, WithClause *withClause, CteState *cstate)
 {
 	ListCell   *lc;
 
-	if (withClause->recursive)
+	if (withClause->recursive || withClause->ora_scope)
 	{
 		/*
 		 * In the RECURSIVE case, all query names of the WITH are visible to
@@ -1175,12 +1158,14 @@ checkWellFormedRecursionWalker(Node *node, CteState *cstate)
 
 		if (stmt->withClause)
 		{
-			if (stmt->withClause->recursive)
+			if (stmt->withClause->recursive || stmt->withClause->ora_scope)
 			{
 				/*
 				 * In the RECURSIVE case, all query names of the WITH are
 				 * visible to all WITH items as well as the main query. So
-				 * push them all on, process, pop them all off.
+				 * push them all on, process, pop them all off.  The same
+				 * is true for Oracle, where a reference to a later query is
+				 * an error.
 				 */
 				cstate->innerwiths = lcons(stmt->withClause->ctes,
 										   cstate->innerwiths);
@@ -1355,5 +1340,426 @@ checkWellFormedSelectStmt(SelectStmt *stmt, CteState *cstate)
 				elog(ERROR, "unrecognized set op: %d",
 					 (int) stmt->op);
 		}
+	}
+}
+
+
+/*
+ * Find out whether a query of a WITH clause in Oracle's syntax is recursive,
+ * and check its form.
+ *
+ * Within its own WITH query, a name always means the query, even if there is a
+ * table with the same name.  Errors are those of Oracle.
+ */
+static void
+checkOraRecursion(ParseState *pstate, List *ctes, int curitem)
+{
+	CommonTableExpr *cte = list_nth_node(CommonTableExpr, ctes, curitem);
+	SelectStmt *stmt = (SelectStmt *) cte->ctequery;
+	SelectStmt *branch;
+	CteState	cstate = {0};
+	int			later;
+	int			lrefs,
+				rrefs;
+
+	/* Data-modifying queries are an extension of PostgreSQL. */
+	if (!IsA(stmt, SelectStmt))
+		return;
+
+	cstate.pstate = pstate;
+	cstate.numitems = list_length(ctes);
+	cstate.items = palloc0_array(CteItem, cstate.numitems);
+	cstate.curitem = curitem;
+	foreach_node(CommonTableExpr, item, ctes)
+	{
+		int			i = foreach_current_index(item);
+
+		cstate.items[i].cte = item;
+		cstate.items[i].id = i;
+	}
+
+	(void) countOraSelfReferences((Node *) stmt, &cstate);
+
+	/* Oracle doesn't look for a table if a later query has the name. */
+	later = bms_next_member(cstate.items[curitem].depends_on, curitem);
+	if (later >= 0)
+		ereport(ERROR,
+				(ora_errcode(32031),
+				 errmsg("ORA-32031: illegal reference of a query name in WITH clause"),
+				 errdetail("WITH query \"%s\" refers to \"%s\", which is defined later.",
+						   cte->ctename, cstate.items[later].cte->ctename),
+				 parser_errposition(pstate, cte->location)));
+
+	if (!cte->cterecursive)
+		return;
+	cte->ora_recursive = true;
+
+	if (cte->aliascolnames == NIL)
+		ereport(ERROR,
+				(ora_errcode(32039),
+				 errmsg("ORA-32039: missing column alias list in recursive WITH clause element \"%s\"",
+						cte->ctename),
+				 errhint("If a table with this name is meant, qualify it with its schema."),
+				 parser_errposition(pstate, cte->location)));
+	if (stmt->op != SETOP_UNION || !stmt->all)
+		ereport(ERROR,
+				(ora_errcode(32040),
+				 errmsg("ORA-32040: missing UNION ALL in recursive WITH clause element \"%s\"",
+						cte->ctename),
+				 parser_errposition(pstate, cte->location)));
+	if (stmt->larg->op != SETOP_NONE || stmt->rarg->op != SETOP_NONE)
+		ereport(ERROR,
+				(ora_errcode(32041),
+				 errmsg("ORA-32041: UNION ALL operation in recursive WITH clause element \"%s\" must have only two branches",
+						cte->ctename),
+				 errhint("Put the other set operations into a subquery in FROM."),
+				 parser_errposition(pstate, cte->location)));
+
+	lrefs = countOraSelfReferences((Node *) stmt->larg, &cstate);
+	rrefs = countOraSelfReferences((Node *) stmt->rarg, &cstate);
+	if (lrefs > 0 && rrefs > 0)
+		ereport(ERROR,
+				(ora_errcode(32043),
+				 errmsg("ORA-32043: missing initialization branch in recursive WITH clause element \"%s\"",
+						cte->ctename),
+				 parser_errposition(pstate, cte->location)));
+
+	/* The recursive branch may come first.  We want it to be the second. */
+	if (lrefs > 0)
+	{
+		branch = stmt->larg;
+		stmt->larg = stmt->rarg;
+		stmt->rarg = branch;
+	}
+	branch = stmt->rarg;
+
+	if (lrefs + rrefs > 1)
+		ereport(ERROR,
+				(ora_errcode(32490),
+				 errmsg("ORA-32490: recursive query name referenced more than once in recursive branch of recursive WITH clause element \"%s\"",
+						cte->ctename),
+				 parser_errposition(pstate, cte->location)));
+	if (countOraDirectReferences((Node *) branch->fromClause, cte->ctename) != 1 ||
+		branch->limitCount || branch->limitOffset)
+		ereport(ERROR,
+				(ora_errcode(32042),
+				 errmsg("ORA-32042: recursive WITH clause element \"%s\" must reference itself directly in one of the UNION ALL branches",
+						cte->ctename),
+				 parser_errposition(pstate, cte->location)));
+
+	/* parseCheckAggregates() looks for aggregates */
+	if (branch->distinctClause || branch->groupClause || branch->havingClause ||
+		branch->connectBy)
+		ereport(ERROR,
+				(ora_errcode(32486),
+				 errmsg("ORA-32486: unsupported operation in recursive branch of recursive WITH clause"),
+				 errdetail("DISTINCT, GROUP BY, aggregate functions and CONNECT BY can't be used there."),
+				 parser_errposition(pstate, cte->location)));
+}
+
+/*
+ * Count the references to the current query in a tree.
+ */
+static int
+countOraSelfReferences(Node *node, CteState *cstate)
+{
+	cstate->selfrefcount = 0;
+	cstate->innerwiths = NIL;
+	(void) makeDependencyGraphWalker(node, cstate);
+	return cstate->selfrefcount;
+}
+
+/*
+ * Count the references to the current query that are tables of a FROM list, and
+ * not in a subquery.
+ */
+static int
+countOraDirectReferences(Node *node, const char *name)
+{
+	int			count = 0;
+
+	if (node == NULL)
+		return 0;
+
+	if (IsA(node, List))
+	{
+		foreach_ptr(Node, item, (List *) node)
+			count += countOraDirectReferences(item, name);
+	}
+	else if (IsA(node, JoinExpr))
+	{
+		count += countOraDirectReferences(((JoinExpr *) node)->larg, name);
+		count += countOraDirectReferences(((JoinExpr *) node)->rarg, name);
+	}
+	else if (IsA(node, RangeVar))
+	{
+		RangeVar   *rv = (RangeVar *) node;
+
+		if (rv->schemaname == NULL && rv->orainlineview == NULL &&
+			strcmp(rv->relname, name) == 0)
+			count++;
+	}
+	return count;
+}
+
+/*
+ * Is a relation on the side of an outer join that can be filled with NULLs?
+ *
+ * Returns -1 if it is not in the tree at all.
+ */
+static int
+relation_is_nullable(Node *jtnode, int rtindex, bool nullable)
+{
+	int			result = -1;
+
+	if (jtnode == NULL)
+		return -1;
+	if (IsA(jtnode, RangeTblRef))
+		return ((RangeTblRef *) jtnode)->rtindex == rtindex ? nullable : -1;
+	if (IsA(jtnode, FromExpr))
+	{
+		foreach_ptr(Node, item, ((FromExpr *) jtnode)->fromlist)
+			result = Max(result, relation_is_nullable(item, rtindex, nullable));
+	}
+	else if (IsA(jtnode, JoinExpr))
+	{
+		JoinExpr   *j = (JoinExpr *) jtnode;
+
+		result = relation_is_nullable(j->larg, rtindex,
+									  nullable || j->jointype == JOIN_RIGHT ||
+									  j->jointype == JOIN_FULL);
+		result = Max(result,
+					 relation_is_nullable(j->rarg, rtindex,
+										  nullable || j->jointype == JOIN_LEFT ||
+										  j->jointype == JOIN_FULL));
+	}
+	return result;
+}
+
+/* Context of findOraCycleColumns */
+typedef struct
+{
+	int			rtindex;		/* of the recursive reference */
+	int			numcols;
+	Bitmapset  *cols;
+} OraCycleContext;
+
+/*
+ * Find the columns of the recursive query that a condition contains, without
+ * those in its subqueries.
+ */
+static bool
+findOraCycleColumns(Node *node, void *context)
+{
+	OraCycleContext *cxt = (OraCycleContext *) context;
+
+	if (node == NULL || IsA(node, Query))
+		return false;
+	if (IsA(node, Var))
+	{
+		Var		   *var = (Var *) node;
+
+		if (var->varlevelsup == 0 && var->varno == cxt->rtindex)
+		{
+			if (var->varattno > 0)
+				cxt->cols = bms_add_member(cxt->cols, var->varattno);
+			else
+				cxt->cols = bms_add_range(cxt->cols, 1, cxt->numcols);
+		}
+		return false;
+	}
+	return expression_tree_walker(node, findOraCycleColumns, context);
+}
+
+/* Collect the conditions of a join tree. */
+static List *
+get_join_quals(Node *jtnode, List *quals)
+{
+	if (jtnode == NULL)
+		return quals;
+	if (IsA(jtnode, FromExpr))
+	{
+		foreach_ptr(Node, item, ((FromExpr *) jtnode)->fromlist)
+			quals = get_join_quals(item, quals);
+		quals = lappend(quals, ((FromExpr *) jtnode)->quals);
+	}
+	else if (IsA(jtnode, JoinExpr))
+	{
+		JoinExpr   *j = (JoinExpr *) jtnode;
+
+		quals = get_join_quals(j->larg, quals);
+		quals = get_join_quals(j->rarg, quals);
+		quals = lappend(quals, j->quals);
+	}
+	return quals;
+}
+
+/*
+ * Transform a mark of Oracle's CYCLE clause.
+ *
+ * This is a string with one byte, where a digit may be written as a number, or
+ * a boolean.
+ */
+static Node *
+transformOraCycleMark(ParseState *pstate, Node *mark, int location)
+{
+	if (IsA(mark, A_Const) && !((A_Const *) mark)->isnull)
+	{
+		A_Const    *con = (A_Const *) mark;
+		char		digit[2] = {0};
+		char	   *str = NULL;
+
+		if (IsA(&con->val, Boolean))
+			return transformExpr(pstate, mark, EXPR_KIND_CYCLE_MARK);
+		if (IsA(&con->val, String))
+			str = strVal(&con->val);
+		else if (IsA(&con->val, Integer) &&
+				 intVal(&con->val) >= 0 && intVal(&con->val) <= 9)
+		{
+			digit[0] = '0' + intVal(&con->val);
+			str = digit;
+		}
+		if (str && strlen(str) == 1)
+			return (Node *) makeConst(ORAVARCHARBYTEOID, VARHDRSZ + 1,
+									  DEFAULT_COLLATION_OID, -1,
+									  PointerGetDatum(cstring_to_text(str)),
+									  false, false);
+	}
+
+	ereport(ERROR,
+			(ora_errcode(32047),
+			 errmsg("ORA-32047: cycle mark value and non-cycle mark value must be one byte character string values or boolean constants"),
+			 parser_errposition(pstate, location)));
+	return NULL;				/* keep compiler quiet */
+}
+
+/*
+ * Check a recursive query of Oracle after its parse analysis, together with
+ * its SEARCH and CYCLE clauses, and find the columns for the detection of
+ * loops.
+ */
+static void
+finishOraRecursion(ParseState *pstate, CommonTableExpr *cte)
+{
+	Query	   *query = castNode(Query, cte->ctequery);
+	SetOperationStmt *sos = castNode(SetOperationStmt, query->setOperations);
+	Query	   *branch;
+	CTESearchClause *search = cte->search_clause;
+	CTECycleClause *cycle = cte->cycle_clause;
+	OraCycleContext cxt = {0};
+	int			attno;
+
+	branch = rt_fetch(castNode(RangeTblRef, sos->rarg)->rtindex,
+					  query->rtable)->subquery;
+	foreach_node(RangeTblEntry, rte, branch->rtable)
+	{
+		if (rte->rtekind == RTE_CTE && rte->self_reference &&
+			rte->ctelevelsup == 2 && strcmp(rte->ctename, cte->ctename) == 0)
+			cxt.rtindex = foreach_current_index(rte) + 1;
+	}
+	if (cxt.rtindex == 0)
+		elog(ERROR, "missing recursive reference");
+
+	if (relation_is_nullable((Node *) branch->jointree, cxt.rtindex, false) != 0)
+		ereport(ERROR,
+				(ora_errcode(32487),
+				 errmsg("ORA-32487: unsupported join in recursive WITH query"),
+				 errdetail("WITH query \"%s\" can't be on the side of an outer join whose rows can be missing.",
+						   cte->ctename),
+				 parser_errposition(pstate, cte->location)));
+
+	/* Without CYCLE, the columns in the conditions of the branch count. */
+	cxt.numcols = list_length(cte->ctecolnames);
+	if (cycle == NULL)
+	{
+		List	   *quals = get_join_quals((Node *) branch->jointree, NIL);
+
+		(void) findOraCycleColumns(flatten_join_alias_vars(NULL, branch,
+														   (Node *) quals),
+								   &cxt);
+	}
+	attno = -1;
+	while ((attno = bms_next_member(cxt.cols, attno)) >= 0)
+		cte->ora_cycle_cols = lappend_int(cte->ora_cycle_cols, attno);
+
+	if (search)
+	{
+		foreach_node(String, colname, search->search_col_list)
+		{
+			Oid			coltype;
+			int			i;
+
+			for (i = 0; i < cxt.numcols; i++)
+			{
+				if (equal(colname, list_nth(cte->ctecolnames, i)))
+					break;
+			}
+			if (i >= cxt.numcols)
+				ereport(ERROR,
+						(ora_errcode(32489),
+						 errmsg("ORA-32489: element in sort specification list of SEARCH clause did not appear in the column alias list of the WITH clause element"),
+						 errdetail("There is no column \"%s\".", strVal(colname)),
+						 parser_errposition(pstate, search->location)));
+
+			/* complain now if the type can't be sorted */
+			coltype = list_nth_oid(cte->ctecoltypes, i);
+			get_sort_group_operators(coltype, true, false, false,
+									 &coltype, NULL, NULL, NULL);
+		}
+		if (list_member(cte->ctecolnames, makeString(search->search_seq_column)))
+			ereport(ERROR,
+					(ora_errcode(32046),
+					 errmsg("ORA-32046: sequence column name for SEARCH clause must not be part of the column alias list"),
+					 parser_errposition(pstate, search->location)));
+	}
+
+	if (cycle)
+	{
+		if (cycle->cycle_path_column)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("USING in a CYCLE clause needs WITH RECURSIVE"),
+					 parser_errposition(pstate, cycle->location)));
+		foreach_node(String, colname, cycle->cycle_col_list)
+		{
+			if (!list_member(cte->ctecolnames, colname))
+				ereport(ERROR,
+						(ora_errcode(32485),
+						 errmsg("ORA-32485: element in cycle column list of CYCLE clause must appear in the column alias list of the WITH clause element"),
+						 errdetail("There is no column \"%s\".", strVal(colname)),
+						 parser_errposition(pstate, cycle->location)));
+		}
+		if (list_member(cte->ctecolnames, makeString(cycle->cycle_mark_column)))
+			ereport(ERROR,
+					(ora_errcode(32048),
+					 errmsg("ORA-32048: cycle mark column name for CYCLE clause must not be part of the column alias list"),
+					 parser_errposition(pstate, cycle->location)));
+		if (search &&
+			strcmp(search->search_seq_column, cycle->cycle_mark_column) == 0)
+			ereport(ERROR,
+					(ora_errcode(32482),
+					 errmsg("ORA-32482: sequence column for SEARCH clause must be different from the cycle mark column for CYCLE clause"),
+					 parser_errposition(pstate, cycle->location)));
+
+		cycle->cycle_mark_value =
+			transformOraCycleMark(pstate, cycle->cycle_mark_value,
+								  cycle->location);
+		cycle->cycle_mark_default =
+			transformOraCycleMark(pstate, cycle->cycle_mark_default,
+								  cycle->location);
+		cycle->cycle_mark_type = exprType(cycle->cycle_mark_value);
+		cycle->cycle_mark_typmod = exprTypmod(cycle->cycle_mark_value);
+		cycle->cycle_mark_collation = exprCollation(cycle->cycle_mark_value);
+		if (exprType(cycle->cycle_mark_default) != cycle->cycle_mark_type)
+			ereport(ERROR,
+					(ora_errcode(32047),
+					 errmsg("ORA-32047: cycle mark value and non-cycle mark value must be one byte character string values or boolean constants"),
+					 errdetail("They must both be strings or both be booleans."),
+					 parser_errposition(pstate, cycle->location)));
+		if (equal(cycle->cycle_mark_value, cycle->cycle_mark_default))
+			ereport(ERROR,
+					(ora_errcode(32481),
+					 errmsg("ORA-32481: cycle value for CYCLE clause must be different from the non-cycle value"),
+					 parser_errposition(pstate, cycle->location)));
 	}
 }

@@ -70,6 +70,11 @@ SELECT DISTINCT MAX(id) KEEP (DENSE_RANK FIRST ORDER BY name) OVER () AS first F
 SELECT LISTAGG(DISTINCT LOWER(name), ',') WITHIN GROUP (ORDER BY LOWER(name)) AS list FROM regress_sort WHERE id <> 5;
 SELECT grp, RANK() OVER (ORDER BY MAX(name)) AS r FROM regress_sort WHERE id IN (4, 7, 8) GROUP BY grp ORDER BY r;
 SELECT LPAD(' ', level) || name AS tree FROM regress_sort START WITH id <= 3 CONNECT BY PRIOR id + 3 = id ORDER SIBLINGS BY name;
+-- SEARCH sorts, too
+WITH r (id, name) AS (SELECT 0, 'all' FROM dual UNION ALL SELECT s.id, s.name FROM r, regress_sort s WHERE r.id = 0 AND s.id < 9)
+  SEARCH DEPTH FIRST BY name SET ord SELECT LISTAGG(name, '|') WITHIN GROUP (ORDER BY ord) AS names FROM r;
+WITH r (id, name) AS (SELECT 0, 'all' FROM dual UNION ALL SELECT s.id, s.name FROM r, regress_sort s WHERE r.id = 0 AND s.id < 9)
+  SEARCH BREADTH FIRST BY name DESC, id SET ord SELECT LISTAGG(name, '|') WITHIN GROUP (ORDER BY ord) AS names FROM r;
 
 -- the same value isn't computed twice
 CREATE SEQUENCE regress_sort_calls;

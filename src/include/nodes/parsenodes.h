@@ -1809,6 +1809,8 @@ typedef struct WithClause
 	List	   *plsql_defs;		/* list of InlineFunctionDef (ORA_PARSER only) */
 	List	   *ctes;			/* list of CommonTableExprs */
 	bool		recursive;		/* true = WITH RECURSIVE */
+	bool		ora_scope;		/* Oracle's scope of the names, where a query
+								 * can refer to itself without RECURSIVE */
 	ParseLoc	location;		/* token location, or -1 if unknown */
 } WithClause;
 
@@ -1862,6 +1864,13 @@ typedef struct CTESearchClause
 	List	   *search_col_list;
 	bool		search_breadth_first;
 	char	   *search_seq_column;
+
+	/*
+	 * Oracle's ASC, DESC and NULLS FIRST or LAST for each column, as integer
+	 * lists of SortByDir and SortByNulls.  NIL if there is none of them.
+	 */
+	List	   *search_dirs;
+	List	   *search_nulls;
 	ParseLoc	location;
 } CTESearchClause;
 
@@ -1872,7 +1881,7 @@ typedef struct CTECycleClause
 	char	   *cycle_mark_column;
 	Node	   *cycle_mark_value;
 	Node	   *cycle_mark_default;
-	char	   *cycle_path_column;
+	char	   *cycle_path_column;	/* NULL in Oracle's syntax */
 	ParseLoc	location;
 	/* These fields are set during parse analysis: */
 	Oid			cycle_mark_type;	/* common type of _value and _default */
@@ -1901,6 +1910,15 @@ typedef struct CommonTableExpr
 	/* These fields are set during parse analysis: */
 	/* is this CTE actually recursive? */
 	bool		cterecursive pg_node_attr(query_jumble_ignore);
+
+	/*
+	 * Is it recursive without the word RECURSIVE, with the rules of Oracle?
+	 * If so, ora_cycle_cols are the numbers of the columns that the recursive
+	 * branch uses in WHERE and ON.  A row with the same values in them as one
+	 * of its ancestors is a loop.
+	 */
+	bool		ora_recursive pg_node_attr(query_jumble_ignore);
+	List	   *ora_cycle_cols pg_node_attr(query_jumble_ignore);
 
 	/*
 	 * Number of RTEs referencing this CTE (excluding internal
@@ -2518,6 +2536,9 @@ typedef struct SetOperationStmt
 	/* a list of SortGroupClause's */
 	List	   *groupClauses pg_node_attr(query_jumble_ignore);
 	/* groupClauses is NIL if UNION ALL, but must be set otherwise */
+
+	/* Set by the rewriter for a recursive query with the rules of Oracle */
+	OraRecursion *oraRecursion pg_node_attr(query_jumble_ignore);
 } SetOperationStmt;
 
 

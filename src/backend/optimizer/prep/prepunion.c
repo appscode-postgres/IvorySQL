@@ -466,6 +466,14 @@ generate_recursion_path(SetOperationStmt *setOp, PlannerInfo *root,
 											   groupList,
 											   root->wt_param_id,
 											   dNumGroups);
+	if (setOp->oraRecursion)
+	{
+		((RecursiveUnionPath *) path)->oraRecursion = setOp->oraRecursion;
+
+		/* The order of a search in depth is only known at the end. */
+		if (setOp->oraRecursion->depthFirst)
+			path->startup_cost = path->total_cost;
+	}
 
 	add_path(result_rel, path);
 	postprocess_setop_rel(root, result_rel);

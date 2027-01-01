@@ -71,6 +71,7 @@
 #include "utils/rel.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
+#include "varatt.h"
 #include "funcapi.h"
 
 
@@ -113,6 +114,9 @@ static void constructSetOpTargetlist(ParseState *pstate, SetOperationStmt *op,
 									 List **targetlist, const char *context, bool recursive);
 static void determineRecursiveColTypes(ParseState *pstate,
 									   Node *larg, List *nrtargetlist);
+static Node *transformOraRecursiveTerm(ParseState *pstate, SelectStmt *stmt,
+									   SetOperationStmt *op, List *ltargetlist,
+									   List **rtargetlist);
 static Query *transformReturnStmt(ParseState *pstate, ReturnStmt *stmt);
 static Query *transformUpdateStmt(ParseState *pstate, UpdateStmt *stmt);
 static Query *transformPLAssignStmt(ParseState *pstate,
@@ -2951,7 +2955,20 @@ transformSetOperationTree(ParseState *pstate, SelectStmt *stmt,
 		 * only at the topmost setop of the CTE, of course.
 		 */
 		if (isTopLevel && recursive)
+		{
+			/* In Oracle mode, this depends on the recursive term, too. */
+			if (compatible_db == ORA_PARSER || pstate->p_parent_cte->ora_recursive)
+			{
+				op->rarg = transformOraRecursiveTerm(pstate, stmt->rarg, op,
+													 ltargetlist, &rtargetlist);
+				if (!pstate->p_parent_cte->ora_recursive)
+					constructSetOpTargetlist(pstate, op, ltargetlist,
+											 rtargetlist, targetlist,
+											 context, recursive);
+				return (Node *) op;
+			}
 			determineRecursiveColTypes(pstate, op->larg, ltargetlist);
+		}
 
 		/*
 		 * Recursively transform the right child node.
@@ -3192,6 +3209,368 @@ determineRecursiveColTypes(ParseState *pstate, Node *larg, List *nrtargetlist)
 	analyzeCTETargetList(pstate, pstate->p_parent_cte, targetList);
 }
 
+
+/* Is the type one of the strings of variable or fixed length? */
+static bool
+is_ora_string_type(Oid type)
+{
+	switch (type)
+	{
+		case UNKNOWNOID:
+		case TEXTOID:
+		case VARCHAROID:
+		case BPCHAROID:
+		case ORACHARCHAROID:
+		case ORACHARBYTEOID:
+		case ORAVARCHARCHAROID:
+		case ORAVARCHARBYTEOID:
+			return true;
+		default:
+			return false;
+	}
+}
+
+/* Is the expression NULL, or a string without a type yet? */
+static bool
+is_untyped_null(Node *expr)
+{
+	return exprType(expr) == UNKNOWNOID &&
+		!(IsA(expr, Const) && !((Const *) expr)->constisnull);
+}
+
+/* The longest string that a column of Oracle can have */
+#define ORA_MAX_VARCHAR2	4000
+
+/*
+ * Choose the type of a column of a recursive query of Oracle.
+ *
+ * "lexpr" is the column of the first branch, and "rexpr" the one of the
+ * recursive branch, which is NULL in the first attempt.  "type" and "typmod"
+ * are the type with which the recursive branch was transformed.
+ */
+static void
+choose_ora_recursive_type(ParseState *pstate, Node *lexpr, Node *rexpr,
+						  Oid *type, int32 *typmod)
+{
+	Oid			ltype = exprType(lexpr);
+	int32		ltypmod = exprTypmod(lexpr);
+	Oid			rtype = rexpr ? exprType(rexpr) : ltype;
+	int32		rtypmod = rexpr ? exprTypmod(rexpr) : ltypmod;
+	Oid			result;
+
+	/* The other branch decides if there is nothing but NULL. */
+	if (is_untyped_null(lexpr))
+	{
+		ltype = rtype;
+		ltypmod = rtypmod;
+	}
+	else if (rexpr && is_untyped_null(rexpr))
+	{
+		rtype = ltype;
+		rtypmod = ltypmod;
+	}
+
+	if (is_ora_string_type(ltype) && is_ora_string_type(rtype))
+	{
+		/*
+		 * A string keeps its type if the recursive branch has the same, or
+		 * a constant that fits.  Otherwise it can have any length.
+		 */
+		if (ltypmod >= (int32) VARHDRSZ &&
+			(ltype == ORACHARCHAROID || ltype == ORACHARBYTEOID ||
+			 ltype == ORAVARCHARCHAROID || ltype == ORAVARCHARBYTEOID))
+		{
+			int32		maxlen = ltypmod - VARHDRSZ;
+			bool		fits;
+
+			if (rexpr && IsA(rexpr, Const) && rtypmod == -1)
+			{
+				Const	   *con = (Const *) rexpr;
+
+				if (con->constisnull)
+					fits = true;
+				else if (con->consttype == UNKNOWNOID)
+					fits = strlen(DatumGetCString(con->constvalue)) <= maxlen;
+				else
+					fits = VARSIZE_ANY_EXHDR(DatumGetPointer(con->constvalue)) <= maxlen;
+			}
+			else
+				fits = rtype == ltype && rtypmod != -1 && rtypmod <= ltypmod;
+
+			if (fits)
+			{
+				*type = ltype;
+				*typmod = ltypmod;
+				return;
+			}
+		}
+		*type = ORAVARCHARBYTEOID;
+		*typmod = ORA_MAX_VARCHAR2 + VARHDRSZ;
+		return;
+	}
+
+	/* A string that isn't typed yet doesn't become a number or a date. */
+	if ((ltype == UNKNOWNOID || rtype == UNKNOWNOID) &&
+		ltype != CLOBOID && rtype != CLOBOID)
+		ereport(ERROR,
+				(ora_errcode(1790),
+				 errmsg("ORA-01790: expression must have same datatype as corresponding expression"),
+				 parser_errposition(pstate, exprLocation(rexpr))));
+
+	if (ltype == rtype)
+		result = ltype;
+	else
+		result = select_common_type(pstate, list_make2(lexpr, rexpr),
+									"UNION", NULL);
+
+	switch (result)
+	{
+		case INT2OID:
+		case INT4OID:
+		case INT8OID:
+		case NUMBEROID:
+			/* numbers grow without a limit, even from an integer */
+			*type = NUMBEROID;
+			*typmod = -1;
+			return;
+		default:
+			break;
+	}
+
+	/* check that the conversion exists, as constructSetOpTargetlist() does */
+	if (ltype != result && !is_untyped_null(lexpr))
+		(void) coerce_to_common_type(pstate, lexpr, result, "UNION");
+	if (rexpr && rtype != result && !is_untyped_null(rexpr))
+		(void) coerce_to_common_type(pstate, rexpr, result, "UNION");
+
+	*type = result;
+	if (is_untyped_null(lexpr) || (rexpr && is_untyped_null(rexpr)))
+		*typmod = ltypmod;
+	else
+		*typmod = select_common_typmod(pstate,
+									   rexpr ? list_make2(lexpr, rexpr) :
+									   list_make1(lexpr),
+									   result);
+}
+
+/* Number of references of all the WITH queries that are visible */
+static List *
+get_cte_refcounts(ParseState *pstate)
+{
+	List	   *result = NIL;
+
+	for (; pstate != NULL; pstate = pstate->parentParseState)
+	{
+		foreach_node(CommonTableExpr, cte, pstate->p_ctenamespace)
+			result = lappend_int(result, cte->cterefcount);
+	}
+	return result;
+}
+
+static void
+set_cte_refcounts(ParseState *pstate, List *refcounts)
+{
+	int			i = 0;
+
+	for (; pstate != NULL; pstate = pstate->parentParseState)
+	{
+		foreach_node(CommonTableExpr, cte, pstate->p_ctenamespace)
+			cte->cterefcount = list_nth_int(refcounts, i++);
+	}
+}
+
+/*
+ * transformOraRecursiveTerm
+ *		Transform the recursive term of a recursive query in Oracle mode
+ *
+ * PostgreSQL takes the types of the columns from the non-recursive term, and
+ * raises an error if the recursive term has others.  Oracle finds a type for
+ * both.  The types of expressions in the recursive term can depend on those of
+ * the columns, though.  So we start with a guess, and transform the term again
+ * if it turns out to be wrong.
+ *
+ * With the word RECURSIVE, it is still an error if the types differ, but not
+ * if it is only the precision or length, or the kind of string.
+ *
+ * For the recursive queries of Oracle, this also fills in the columns of "op",
+ * because their types need not be those that a UNION would have.
+ */
+static Node *
+transformOraRecursiveTerm(ParseState *pstate, SelectStmt *stmt,
+						  SetOperationStmt *op, List *ltargetlist,
+						  List **rtargetlist)
+{
+	CommonTableExpr *cte = pstate->p_parent_cte;
+	int			rtable_length = list_length(pstate->p_rtable);
+	List	   *refcounts = get_cte_refcounts(pstate);
+	int			attempts = 0;
+	List	   *types = NIL;
+	List	   *typmods = NIL;
+	List	   *collations = NIL;
+	Node	   *result;
+
+	/* The first guess is the type in the non-recursive term. */
+	foreach_node(TargetEntry, tle, ltargetlist)
+	{
+		Oid			type = exprType((Node *) tle->expr);
+		int32		typmod = exprTypmod((Node *) tle->expr);
+
+		if (cte->ora_recursive)
+			choose_ora_recursive_type(pstate, (Node *) tle->expr, NULL,
+									  &type, &typmod);
+		else if (type == UNKNOWNOID)
+			type = TEXTOID;
+		types = lappend_oid(types, type);
+		typmods = lappend_int(typmods, typmod);
+	}
+
+	if (cte->ora_recursive &&
+		list_length(cte->aliascolnames) != list_length(ltargetlist))
+		ereport(ERROR,
+				(ora_errcode(32038),
+				 errmsg("ORA-32038: number of WITH clause column names does not match number of elements in select list"),
+				 parser_errposition(pstate, cte->location)));
+
+	for (;;)
+	{
+		List	   *targetlist = NIL;
+		bool		changed = false;
+		ListCell   *ltl,
+				   *rtl,
+				   *lct,
+				   *lcm;
+
+		/* Tell the recursive term about the types. */
+		collations = NIL;
+		forthree(ltl, ltargetlist, lct, types, lcm, typmods)
+		{
+			TargetEntry *tle = (TargetEntry *) lfirst(ltl);
+			SetToDefault *dummy = makeNode(SetToDefault);
+
+			dummy->typeId = lfirst_oid(lct);
+			dummy->typeMod = lfirst_int(lcm);
+			dummy->collation = get_typcollation(dummy->typeId);
+			if (OidIsValid(dummy->collation) &&
+				OidIsValid(exprCollation((Node *) tle->expr)))
+				dummy->collation = exprCollation((Node *) tle->expr);
+			dummy->location = exprLocation((Node *) tle->expr);
+			collations = lappend_oid(collations, dummy->collation);
+			targetlist = lappend(targetlist,
+								 makeTargetEntry((Expr *) dummy,
+												 tle->resno, tle->resname,
+												 false));
+		}
+		cte->ctecolnames = NIL;
+		determineRecursiveColTypes(pstate, op->larg, targetlist);
+
+		result = transformSetOperationTree(pstate, copyObject(stmt), false,
+										   rtargetlist);
+
+		if (list_length(ltargetlist) != list_length(*rtargetlist))
+		{
+			if (!cte->ora_recursive)
+				return result;	/* constructSetOpTargetlist() complains */
+			ereport(ERROR,
+					(ora_errcode(1789),
+					 errmsg("ORA-01789: query block has incorrect number of result columns"),
+					 parser_errposition(pstate, cte->location)));
+		}
+
+		/* Is that what comes out? */
+		forfour(ltl, ltargetlist, rtl, *rtargetlist, lct, types, lcm, typmods)
+		{
+			Node	   *lexpr = (Node *) ((TargetEntry *) lfirst(ltl))->expr;
+			Node	   *rexpr = (Node *) ((TargetEntry *) lfirst(rtl))->expr;
+			Oid			type = lfirst_oid(lct);
+			int32		typmod = lfirst_int(lcm);
+
+			if (cte->ora_recursive)
+				choose_ora_recursive_type(pstate, lexpr, rexpr, &type, &typmod);
+			else
+			{
+				Oid			rtype;
+
+				/* A constant gets its type only in the final UNION. */
+				if (exprType(rexpr) == UNKNOWNOID && IsA(rexpr, Const))
+					rexpr = coerce_to_common_type(pstate, copyObject(rexpr),
+												  type, "UNION");
+				rtype = exprType(rexpr);
+
+				if (rtype != UNKNOWNOID && rtype != type &&
+					is_ora_string_type(rtype) && is_ora_string_type(type))
+				{
+					type = select_common_type(pstate, list_make2(lexpr, rexpr),
+											  "UNION", NULL);
+					typmod = -1;
+				}
+				else if (rtype == type && exprTypmod(rexpr) != typmod)
+					typmod = select_common_typmod(pstate,
+												  list_make2(lexpr, rexpr),
+												  type);
+			}
+
+			/*
+			 * The length can grow in each attempt, as in "a || a" with RAW.
+			 * Then the column has no typmod, which is right for all rows.
+			 */
+			if (attempts >= 5 && type == lfirst_oid(lct) &&
+				typmod != lfirst_int(lcm))
+				typmod = -1;
+			if (type != lfirst_oid(lct) || typmod != lfirst_int(lcm))
+			{
+				lfirst_oid(lct) = type;
+				lfirst_int(lcm) = typmod;
+				changed = true;
+			}
+		}
+		if (!changed)
+			break;
+
+		/* A type can depend on those of other columns, but not forever. */
+		if (++attempts > list_length(ltargetlist) + 10)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("could not determine the types of the columns of recursive query \"%s\"",
+							cte->ctename),
+					 errhint("Use CAST in the first branch of the UNION ALL."),
+					 parser_errposition(pstate, cte->location)));
+
+		/* Forget the transformed term. */
+		pstate->p_rtable = list_truncate(pstate->p_rtable, rtable_length);
+		set_cte_refcounts(pstate, refcounts);
+	}
+
+	if (cte->ora_recursive)
+	{
+		ListCell   *ltl,
+				   *rtl,
+				   *lct;
+
+		op->colTypes = types;
+		op->colTypmods = typmods;
+		op->colCollations = collations;
+		op->groupClauses = NIL;
+
+		/* Constants without a type get the one of the column. */
+		forthree(ltl, ltargetlist, rtl, *rtargetlist, lct, types)
+		{
+			TargetEntry *tles[2] = {lfirst(ltl), lfirst(rtl)};
+
+			for (int i = 0; i < 2; i++)
+			{
+				Node	   *expr = (Node *) tles[i]->expr;
+
+				if (exprType(expr) == UNKNOWNOID &&
+					(IsA(expr, Const) || IsA(expr, Param)))
+					tles[i]->expr = (Expr *)
+						coerce_to_common_type(pstate, expr, lfirst_oid(lct),
+											  "UNION");
+			}
+		}
+	}
+
+	return result;
+}
 
 /*
  * transformReturnStmt -
