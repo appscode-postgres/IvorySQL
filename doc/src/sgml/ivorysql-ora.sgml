@@ -15,6 +15,8 @@
   <literal>sys</literal>, which is always searched first, so they are used
   without a schema name.  A database that was made by an older release gets the
   current objects with <command>ALTER EXTENSION ivorysql_ora UPDATE</command>.
+  After <xref linkend="pgupgrade"/> the databases have the version of the new
+  cluster.
  </para>
 
  <sect2 id="ivorysql-ora-dictionary">
@@ -187,6 +189,10 @@
      do, and the body of a package is only shown to its owner and to members of
      <literal>pg_read_all_data</literal>.  Statistics of columns are only shown
      for columns that the user can read.
+     The <literal>USER_</literal> and <literal>ALL_</literal> views are security
+     barriers (see <xref linkend="rules-privileges"/>): a condition that is not
+     leakproof, such as <literal>LIKE</literal>, is checked after the filter of
+     the view.
     </para>
    </listitem>
    <listitem>

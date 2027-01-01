@@ -69,7 +69,8 @@ ivorysql_ora--1.1--1.2.sql: src/datatype/datatype--1.1--1.2.sql \
 	src/builtin_packages/dbms_session/dbms_session--1.1--1.2.sql \
 	src/builtin_packages/dbms_lob/dbms_lob--1.1--1.2.sql \
 	src/builtin_packages/utl_raw/utl_raw--1.1--1.2.sql \
-	src/builtin_packages/dbms_db_version/dbms_db_version--1.1--1.2.sql
+	src/builtin_packages/dbms_db_version/dbms_db_version--1.1--1.2.sql \
+	src/sysview/view_security--1.1--1.2.sql
 
 $(DATA_built): gensql.pl
 	$(PERL) $< gcc_build $(patsubst ivorysql_ora--%.sql, %,$@)
@@ -124,6 +125,7 @@ ORA_REGRESS = \
 	ora_merge \
 	datatype_and_func_bugs \
 	ora_sysview \
+	ora_view_security \
 	ora_dictionary \
 	ora_arguments \
 	ora_like_operator \
