@@ -689,7 +689,7 @@ end;
 select rec_exc.f(4) from dual;
                                f                                
 ----------------------------------------------------------------
- s4s3s2s1s0 my0 ndf1{1,1,-1} zero2{2,2} ndf3{3,3,1} ndf4{4,4,0}
+ s4s3s2s1s0 my0 ndf1{1,1,-1} zero2{2,2} ndf3{3,3,1} ndf4{4,4,1}
 (1 row)
 
 select rec_exc.handler(3) from dual;

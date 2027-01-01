@@ -453,7 +453,7 @@ $$ LANGUAGE plisql;
 /
 SELECT test_rownum_aggregate();
 NOTICE:  Test 15: Aggregates with ROWNUM
-NOTICE:  Count: 5, Sum: 1000, Avg: 200.0000000000000000
+NOTICE:  Count: 5, Sum: 1000, Avg: 200
  test_rownum_aggregate 
 -----------------------
  

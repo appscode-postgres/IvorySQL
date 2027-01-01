@@ -399,11 +399,11 @@ ALTER TABLE gtestnn_parent ADD COLUMN c int NOT NULL GENERATED ALWAYS AS (nullif
 ALTER TABLE gtestnn_parent ADD COLUMN c int NOT NULL GENERATED ALWAYS AS (nullif(f1, 4) + nullif(f2, 6)) STORED;  -- ok
 
 -- index constraints
-CREATE TABLE gtest22a (a int PRIMARY KEY, b int GENERATED ALWAYS AS (a / 2) STORED UNIQUE);
+CREATE TABLE gtest22a (a int PRIMARY KEY, b int GENERATED ALWAYS AS (a OPERATOR(pg_catalog./) 2) STORED UNIQUE);
 INSERT INTO gtest22a VALUES (2);
 INSERT INTO gtest22a VALUES (3);
 INSERT INTO gtest22a VALUES (4);
-CREATE TABLE gtest22b (a int, b int GENERATED ALWAYS AS (a / 2) STORED, PRIMARY KEY (a, b));
+CREATE TABLE gtest22b (a int, b int GENERATED ALWAYS AS (a OPERATOR(pg_catalog./) 2) STORED, PRIMARY KEY (a, b));
 INSERT INTO gtest22b VALUES (2);
 INSERT INTO gtest22b VALUES (2);
 

@@ -48,8 +48,8 @@
 #include "utils/datetime.h"
 #include "utils/formatting.h"
 #include "utils/guc.h"
-#include "utils/timestamp.h"
 #include "utils/numeric.h"
+#include "utils/timestamp.h"
 
 #include "../include/common_datatypes.h"
 
@@ -940,27 +940,21 @@ oratimestampltz_mi_oradate(PG_FUNCTION_ARGS)
  * The arithmetic operation of oradate minus oradate, Result
  * type is NUMBER.
  *
- * Because Operates internally using float8 data type, so the
- * number type to be returned maximum significant digits is 15.
- *
+ * The result is exact, as far as that is possible for a NUMBER.
  */
 Datum
 oradate_mi(PG_FUNCTION_ARGS)
 {
 	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
 	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
-	double		result;
 
 	if (TIMESTAMP_NOT_FINITE(dt1) || TIMESTAMP_NOT_FINITE(dt2))
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
 				 errmsg("cannot subtract infinite timestamps")));
 
-	result = dt1 - dt2;
-
-	result = result / USECS_PER_DAY;
-
-	PG_RETURN_DATUM(DirectFunctionCall1(float8_numeric, Float8GetDatum(result)));
+	PG_RETURN_NUMERIC(numeric_div_number(int64_to_numeric(dt1 - dt2),
+										 int64_to_numeric(USECS_PER_DAY)));
 }
 
 /*

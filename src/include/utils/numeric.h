@@ -105,6 +105,12 @@ extern int64 numeric_int8_safe(Numeric num, Node *escontext);
 
 extern Numeric numeric_bitand(Numeric arg1, Numeric arg2);
 
+/* for the operators and aggregates of Oracle's NUMBER */
+extern Numeric numeric_div_number(Numeric num1, Numeric num2);
+extern Numeric numeric_agg_avg_number(void *transstate, bool poly);
+extern Numeric numeric_agg_variance_number(void *transstate, bool poly,
+										   bool sample, bool *single);
+
 /* in orderedsetaggs.c, for the aggregates of Oracle's NUMBER */
 extern Datum percentile_cont_number_final(PG_FUNCTION_ARGS);
 extern Datum percentile_disc_number_final(PG_FUNCTION_ARGS);

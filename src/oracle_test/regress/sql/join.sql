@@ -3601,7 +3601,7 @@ drop table join_ut1;
 begin;
 
 create table fkest (x integer, x10 integer, x10b integer, x100 integer);
-insert into fkest select x, x/10, x/10, x/100 from generate_series(1,1000) x;
+insert into fkest select x, trunc(x/10), trunc(x/10), trunc(x/100) from generate_series(1,1000) x;
 create unique index on fkest(x, x10, x100);
 analyze fkest;
 
@@ -3631,8 +3631,8 @@ begin;
 create table fkest (a int, b int, c int unique, primary key(a,b));
 create table fkest1 (a int, b int, primary key(a,b));
 
-insert into fkest select x/10, x%10, x from generate_series(1,1000) x;
-insert into fkest1 select x/10, x%10 from generate_series(1,1000) x;
+insert into fkest select trunc(x/10), x%10, x from generate_series(1,1000) x;
+insert into fkest1 select trunc(x/10), x%10 from generate_series(1,1000) x;
 
 alter table fkest1
   add constraint fkest1_a_b_fkey foreign key (a,b) references fkest;

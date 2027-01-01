@@ -758,7 +758,7 @@ GROUP BY t2.x HAVING avg(t1.x) > 5 ORDER BY t2.x;
    ->  Finalize HashAggregate
          Output: t2.x, sum(t1.x), count(*)
          Group Key: t2.x
-         Filter: (avg(t1.x) > '5'::pg_catalog.numeric)
+         Filter: (avg(t1.x) > '5'::number)
          ->  Append
                ->  Hash Join
                      Output: t2.x, (PARTIAL sum(t1.x)), (PARTIAL count(*)), (PARTIAL avg(t1.x))

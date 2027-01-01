@@ -678,7 +678,7 @@ where (exists(select 1 from tenk1 k where k.unique1 = t.unique2) or ten < 0)
 create temp table exists_tbl (c1 int, c2 int, c3 int) partition by list (c1);
 create temp table exists_tbl_null partition of exists_tbl for values in (null);
 create temp table exists_tbl_def partition of exists_tbl default;
-insert into exists_tbl select x, x/2, x+1 from generate_series(0,10) x;
+insert into exists_tbl select x, trunc(x/2), x+1 from generate_series(0,10) x;
 analyze exists_tbl;
 explain (costs off)
 select * from exists_tbl t1
@@ -861,9 +861,9 @@ select * from int4_tbl where
 --
 explain (verbose, costs off)
 select * from int4_tbl o where (f1, f1) in
-  (select f1, generate_series(1,50) / 10 g from int4_tbl i group by f1);
+  (select f1, generate_series(1,50) OPERATOR(pg_catalog./) 10 g from int4_tbl i group by f1);
 select * from int4_tbl o where (f1, f1) in
-  (select f1, generate_series(1,50) / 10 g from int4_tbl i group by f1);
+  (select f1, generate_series(1,50) OPERATOR(pg_catalog./) 10 g from int4_tbl i group by f1);
 
 --
 -- check for over-optimization of whole-row Var referencing an Append plan

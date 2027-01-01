@@ -27,34 +27,34 @@ ANALYZE pagg_tab;
 -- When GROUP BY clause matches; full aggregation is performed for each partition.
 EXPLAIN (COSTS OFF)
 SELECT c, sum(a), avg(b), count(*), min(a), max(b) FROM pagg_tab GROUP BY c HAVING avg(d) < 15 ORDER BY 1, 2, 3;
-                              QUERY PLAN                              
-----------------------------------------------------------------------
+                          QUERY PLAN                          
+--------------------------------------------------------------
  Sort
    Sort Key: pagg_tab.c, (sum(pagg_tab.a)), (avg(pagg_tab.b))
    ->  Append
          ->  HashAggregate
                Group Key: pagg_tab.c
-               Filter: (avg(pagg_tab.d) < '15'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab.d) < '15'::number)
                ->  Seq Scan on pagg_tab_p1 pagg_tab
          ->  HashAggregate
                Group Key: pagg_tab_1.c
-               Filter: (avg(pagg_tab_1.d) < '15'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_1.d) < '15'::number)
                ->  Seq Scan on pagg_tab_p2 pagg_tab_1
          ->  HashAggregate
                Group Key: pagg_tab_2.c
-               Filter: (avg(pagg_tab_2.d) < '15'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_2.d) < '15'::number)
                ->  Seq Scan on pagg_tab_p3 pagg_tab_2
 (15 rows)
 
 SELECT c, sum(a), avg(b), count(*), min(a), max(b) FROM pagg_tab GROUP BY c HAVING avg(d) < 15 ORDER BY 1, 2, 3;
-  c   | sum  |         avg         | count | min | max 
-------+------+---------------------+-------+-----+-----
- 0000 | 2000 | 12.0000000000000000 |   250 |   0 |  24
- 0001 | 2250 | 13.0000000000000000 |   250 |   1 |  25
- 0002 | 2500 | 14.0000000000000000 |   250 |   2 |  26
- 0006 | 2500 | 12.0000000000000000 |   250 |   2 |  24
- 0007 | 2750 | 13.0000000000000000 |   250 |   3 |  25
- 0008 | 2000 | 14.0000000000000000 |   250 |   0 |  26
+  c   | sum  | avg | count | min | max 
+------+------+-----+-------+-----+-----
+ 0000 | 2000 | 12  |   250 |   0 |  24
+ 0001 | 2250 | 13  |   250 |   1 |  25
+ 0002 | 2500 | 14  |   250 |   2 |  26
+ 0006 | 2500 | 12  |   250 |   2 |  24
+ 0007 | 2750 | 13  |   250 |   3 |  25
+ 0008 | 2000 | 14  |   250 |   0 |  26
 (6 rows)
 
 -- When GROUP BY clause does not match; partial aggregation is performed for each partition.
@@ -66,7 +66,7 @@ SELECT a, sum(b), avg(b), count(*), min(a), max(b) FROM pagg_tab GROUP BY a HAVI
    Sort Key: pagg_tab.a, (sum(pagg_tab.b)), (avg(pagg_tab.b))
    ->  Finalize HashAggregate
          Group Key: pagg_tab.a
-         Filter: (avg(pagg_tab.d) < '15'::pg_catalog.numeric)
+         Filter: (avg(pagg_tab.d) < '15'::number)
          ->  Append
                ->  Partial HashAggregate
                      Group Key: pagg_tab.a
@@ -80,18 +80,18 @@ SELECT a, sum(b), avg(b), count(*), min(a), max(b) FROM pagg_tab GROUP BY a HAVI
 (15 rows)
 
 SELECT a, sum(b), avg(b), count(*), min(a), max(b) FROM pagg_tab GROUP BY a HAVING avg(d) < 15 ORDER BY 1, 2, 3;
- a  | sum  |         avg         | count | min | max 
-----+------+---------------------+-------+-----+-----
-  0 | 1500 | 10.0000000000000000 |   150 |   0 |  20
-  1 | 1650 | 11.0000000000000000 |   150 |   1 |  21
-  2 | 1800 | 12.0000000000000000 |   150 |   2 |  22
-  3 | 1950 | 13.0000000000000000 |   150 |   3 |  23
-  4 | 2100 | 14.0000000000000000 |   150 |   4 |  24
- 10 | 1500 | 10.0000000000000000 |   150 |  10 |  20
- 11 | 1650 | 11.0000000000000000 |   150 |  11 |  21
- 12 | 1800 | 12.0000000000000000 |   150 |  12 |  22
- 13 | 1950 | 13.0000000000000000 |   150 |  13 |  23
- 14 | 2100 | 14.0000000000000000 |   150 |  14 |  24
+ a  | sum  | avg | count | min | max 
+----+------+-----+-------+-----+-----
+  0 | 1500 | 10  |   150 |   0 |  20
+  1 | 1650 | 11  |   150 |   1 |  21
+  2 | 1800 | 12  |   150 |   2 |  22
+  3 | 1950 | 13  |   150 |   3 |  23
+  4 | 2100 | 14  |   150 |   4 |  24
+ 10 | 1500 | 10  |   150 |  10 |  20
+ 11 | 1650 | 11  |   150 |  11 |  21
+ 12 | 1800 | 12  |   150 |  12 |  22
+ 13 | 1950 | 13  |   150 |  13 |  23
+ 14 | 2100 | 14  |   150 |  14 |  24
 (10 rows)
 
 -- Check with multiple columns in GROUP BY
@@ -182,40 +182,40 @@ SET enable_hashagg TO false;
 -- When GROUP BY clause matches full aggregation is performed for each partition.
 EXPLAIN (COSTS OFF)
 SELECT c, sum(a), avg(b), count(*) FROM pagg_tab GROUP BY 1 HAVING avg(d) < 15 ORDER BY 1, 2, 3;
-                              QUERY PLAN                              
-----------------------------------------------------------------------
+                          QUERY PLAN                          
+--------------------------------------------------------------
  Sort
    Sort Key: pagg_tab.c, (sum(pagg_tab.a)), (avg(pagg_tab.b))
    ->  Append
          ->  GroupAggregate
                Group Key: pagg_tab.c
-               Filter: (avg(pagg_tab.d) < '15'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab.d) < '15'::number)
                ->  Sort
                      Sort Key: pagg_tab.c
                      ->  Seq Scan on pagg_tab_p1 pagg_tab
          ->  GroupAggregate
                Group Key: pagg_tab_1.c
-               Filter: (avg(pagg_tab_1.d) < '15'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_1.d) < '15'::number)
                ->  Sort
                      Sort Key: pagg_tab_1.c
                      ->  Seq Scan on pagg_tab_p2 pagg_tab_1
          ->  GroupAggregate
                Group Key: pagg_tab_2.c
-               Filter: (avg(pagg_tab_2.d) < '15'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_2.d) < '15'::number)
                ->  Sort
                      Sort Key: pagg_tab_2.c
                      ->  Seq Scan on pagg_tab_p3 pagg_tab_2
 (21 rows)
 
 SELECT c, sum(a), avg(b), count(*) FROM pagg_tab GROUP BY 1 HAVING avg(d) < 15 ORDER BY 1, 2, 3;
-  c   | sum  |         avg         | count 
-------+------+---------------------+-------
- 0000 | 2000 | 12.0000000000000000 |   250
- 0001 | 2250 | 13.0000000000000000 |   250
- 0002 | 2500 | 14.0000000000000000 |   250
- 0006 | 2500 | 12.0000000000000000 |   250
- 0007 | 2750 | 13.0000000000000000 |   250
- 0008 | 2000 | 14.0000000000000000 |   250
+  c   | sum  | avg | count 
+------+------+-----+-------
+ 0000 | 2000 | 12  |   250
+ 0001 | 2250 | 13  |   250
+ 0002 | 2500 | 14  |   250
+ 0006 | 2500 | 12  |   250
+ 0007 | 2750 | 13  |   250
+ 0008 | 2000 | 14  |   250
 (6 rows)
 
 -- When GROUP BY clause does not match; partial aggregation is performed for each partition.
@@ -227,7 +227,7 @@ SELECT a, sum(b), avg(b), count(*) FROM pagg_tab GROUP BY 1 HAVING avg(d) < 15 O
    Sort Key: pagg_tab.a, (sum(pagg_tab.b)), (avg(pagg_tab.b))
    ->  Finalize GroupAggregate
          Group Key: pagg_tab.a
-         Filter: (avg(pagg_tab.d) < '15'::pg_catalog.numeric)
+         Filter: (avg(pagg_tab.d) < '15'::number)
          ->  Merge Append
                Sort Key: pagg_tab.a
                ->  Partial GroupAggregate
@@ -248,18 +248,18 @@ SELECT a, sum(b), avg(b), count(*) FROM pagg_tab GROUP BY 1 HAVING avg(d) < 15 O
 (22 rows)
 
 SELECT a, sum(b), avg(b), count(*) FROM pagg_tab GROUP BY 1 HAVING avg(d) < 15 ORDER BY 1, 2, 3;
- a  | sum  |         avg         | count 
-----+------+---------------------+-------
-  0 | 1500 | 10.0000000000000000 |   150
-  1 | 1650 | 11.0000000000000000 |   150
-  2 | 1800 | 12.0000000000000000 |   150
-  3 | 1950 | 13.0000000000000000 |   150
-  4 | 2100 | 14.0000000000000000 |   150
- 10 | 1500 | 10.0000000000000000 |   150
- 11 | 1650 | 11.0000000000000000 |   150
- 12 | 1800 | 12.0000000000000000 |   150
- 13 | 1950 | 13.0000000000000000 |   150
- 14 | 2100 | 14.0000000000000000 |   150
+ a  | sum  | avg | count 
+----+------+-----+-------
+  0 | 1500 | 10  |   150
+  1 | 1650 | 11  |   150
+  2 | 1800 | 12  |   150
+  3 | 1950 | 13  |   150
+  4 | 2100 | 14  |   150
+ 10 | 1500 | 10  |   150
+ 11 | 1650 | 11  |   150
+ 12 | 1800 | 12  |   150
+ 13 | 1950 | 13  |   150
+ 14 | 2100 | 14  |   150
 (10 rows)
 
 -- Test partitionwise grouping without any aggregates
@@ -562,7 +562,7 @@ SELECT t1.y, sum(t1.x), count(*) FROM pagg_tab1 t1, pagg_tab2 t2 WHERE t1.x = t2
    Sort Key: t1.y, (sum(t1.x)), (count(*))
    ->  Finalize GroupAggregate
          Group Key: t1.y
-         Filter: (avg(t1.x) > '10'::pg_catalog.numeric)
+         Filter: (avg(t1.x) > '10'::number)
          ->  Merge Append
                Sort Key: t1.y
                ->  Partial GroupAggregate
@@ -871,7 +871,7 @@ SELECT a, sum(b), avg(c), count(*) FROM pagg_tab_m GROUP BY a HAVING avg(c) < 22
    Sort Key: pagg_tab_m.a, (sum(pagg_tab_m.b)), (avg(pagg_tab_m.c))
    ->  Finalize HashAggregate
          Group Key: pagg_tab_m.a
-         Filter: (avg(pagg_tab_m.c) < '22'::pg_catalog.numeric)
+         Filter: (avg(pagg_tab_m.c) < '22'::number)
          ->  Append
                ->  Partial HashAggregate
                      Group Key: pagg_tab_m.a
@@ -885,14 +885,14 @@ SELECT a, sum(b), avg(c), count(*) FROM pagg_tab_m GROUP BY a HAVING avg(c) < 22
 (15 rows)
 
 SELECT a, sum(b), avg(c), count(*) FROM pagg_tab_m GROUP BY a HAVING avg(c) < 22 ORDER BY 1, 2, 3;
- a  | sum  |         avg         | count 
-----+------+---------------------+-------
-  0 | 1500 | 20.0000000000000000 |   100
-  1 | 1600 | 21.0000000000000000 |   100
- 10 | 1500 | 20.0000000000000000 |   100
- 11 | 1600 | 21.0000000000000000 |   100
- 20 | 1500 | 20.0000000000000000 |   100
- 21 | 1600 | 21.0000000000000000 |   100
+ a  | sum  | avg | count 
+----+------+-----+-------
+  0 | 1500 | 20  |   100
+  1 | 1600 | 21  |   100
+ 10 | 1500 | 20  |   100
+ 11 | 1600 | 21  |   100
+ 20 | 1500 | 20  |   100
+ 21 | 1600 | 21  |   100
 (6 rows)
 
 -- Full aggregation as GROUP BY clause matches with PARTITION KEY
@@ -918,47 +918,47 @@ SELECT a, sum(b), avg(c), count(*) FROM pagg_tab_m GROUP BY a, (a+b)/2 HAVING su
 (15 rows)
 
 SELECT a, sum(b), avg(c), count(*) FROM pagg_tab_m GROUP BY a, (a+b)/2 HAVING sum(b) < 50 ORDER BY 1, 2, 3;
- a  | sum |         avg         | count 
-----+-----+---------------------+-------
-  0 |   0 | 20.0000000000000000 |    25
-  1 |  25 | 21.0000000000000000 |    25
- 10 |   0 | 20.0000000000000000 |    25
- 11 |  25 | 21.0000000000000000 |    25
- 20 |   0 | 20.0000000000000000 |    25
- 21 |  25 | 21.0000000000000000 |    25
+ a  | sum | avg | count 
+----+-----+-----+-------
+  0 |   0 | 20  |    25
+  1 |  25 | 21  |    25
+ 10 |   0 | 20  |    25
+ 11 |  25 | 21  |    25
+ 20 |   0 | 20  |    25
+ 21 |  25 | 21  |    25
 (6 rows)
 
 -- Full aggregation as PARTITION KEY is part of GROUP BY clause
 EXPLAIN (COSTS OFF)
 SELECT a, c, sum(b), avg(c), count(*) FROM pagg_tab_m GROUP BY (a+b)/2, 2, 1 HAVING sum(b) = 50 AND avg(c) > 25 ORDER BY 1, 2, 3;
-                                               QUERY PLAN                                                
----------------------------------------------------------------------------------------------------------
+                                            QUERY PLAN                                            
+--------------------------------------------------------------------------------------------------
  Sort
    Sort Key: pagg_tab_m.a, pagg_tab_m.c, (sum(pagg_tab_m.b))
    ->  Append
          ->  HashAggregate
                Group Key: pagg_tab_m.a, pagg_tab_m.c, ((pagg_tab_m.a + pagg_tab_m.b) / 2)
-               Filter: ((sum(pagg_tab_m.b) = 50) AND (avg(pagg_tab_m.c) > '25'::pg_catalog.numeric))
+               Filter: ((sum(pagg_tab_m.b) = 50) AND (avg(pagg_tab_m.c) > '25'::number))
                ->  Seq Scan on pagg_tab_m_p1 pagg_tab_m
          ->  HashAggregate
                Group Key: pagg_tab_m_1.a, pagg_tab_m_1.c, ((pagg_tab_m_1.a + pagg_tab_m_1.b) / 2)
-               Filter: ((sum(pagg_tab_m_1.b) = 50) AND (avg(pagg_tab_m_1.c) > '25'::pg_catalog.numeric))
+               Filter: ((sum(pagg_tab_m_1.b) = 50) AND (avg(pagg_tab_m_1.c) > '25'::number))
                ->  Seq Scan on pagg_tab_m_p2 pagg_tab_m_1
          ->  HashAggregate
                Group Key: pagg_tab_m_2.a, pagg_tab_m_2.c, ((pagg_tab_m_2.a + pagg_tab_m_2.b) / 2)
-               Filter: ((sum(pagg_tab_m_2.b) = 50) AND (avg(pagg_tab_m_2.c) > '25'::pg_catalog.numeric))
+               Filter: ((sum(pagg_tab_m_2.b) = 50) AND (avg(pagg_tab_m_2.c) > '25'::number))
                ->  Seq Scan on pagg_tab_m_p3 pagg_tab_m_2
 (15 rows)
 
 SELECT a, c, sum(b), avg(c), count(*) FROM pagg_tab_m GROUP BY (a+b)/2, 2, 1 HAVING sum(b) = 50 AND avg(c) > 25 ORDER BY 1, 2, 3;
- a  | c  | sum |         avg         | count 
-----+----+-----+---------------------+-------
-  0 | 30 |  50 | 30.0000000000000000 |     5
-  0 | 40 |  50 | 40.0000000000000000 |     5
- 10 | 30 |  50 | 30.0000000000000000 |     5
- 10 | 40 |  50 | 40.0000000000000000 |     5
- 20 | 30 |  50 | 30.0000000000000000 |     5
- 20 | 40 |  50 | 40.0000000000000000 |     5
+ a  | c  | sum | avg | count 
+----+----+-----+-----+-------
+  0 | 30 |  50 | 30  |     5
+  0 | 40 |  50 | 40  |     5
+ 10 | 30 |  50 | 30  |     5
+ 10 | 40 |  50 | 40  |     5
+ 20 | 30 |  50 | 30  |     5
+ 20 | 40 |  50 | 40  |     5
 (6 rows)
 
 -- Test with multi-level partitioning scheme
@@ -993,13 +993,13 @@ SELECT a, sum(b), array_agg(distinct c), count(*) FROM pagg_tab_ml GROUP BY a HA
          ->  Parallel Append
                ->  GroupAggregate
                      Group Key: pagg_tab_ml.a
-                     Filter: (avg(pagg_tab_ml.b) < '3'::pg_catalog.numeric)
+                     Filter: (avg(pagg_tab_ml.b) < '3'::number)
                      ->  Sort
                            Sort Key: pagg_tab_ml.a, pagg_tab_ml.c
                            ->  Seq Scan on pagg_tab_ml_p1 pagg_tab_ml
                ->  GroupAggregate
                      Group Key: pagg_tab_ml_5.a
-                     Filter: (avg(pagg_tab_ml_5.b) < '3'::pg_catalog.numeric)
+                     Filter: (avg(pagg_tab_ml_5.b) < '3'::number)
                      ->  Sort
                            Sort Key: pagg_tab_ml_5.a, pagg_tab_ml_5.c
                            ->  Append
@@ -1007,7 +1007,7 @@ SELECT a, sum(b), array_agg(distinct c), count(*) FROM pagg_tab_ml GROUP BY a HA
                                  ->  Seq Scan on pagg_tab_ml_p3_s2 pagg_tab_ml_6
                ->  GroupAggregate
                      Group Key: pagg_tab_ml_2.a
-                     Filter: (avg(pagg_tab_ml_2.b) < '3'::pg_catalog.numeric)
+                     Filter: (avg(pagg_tab_ml_2.b) < '3'::number)
                      ->  Sort
                            Sort Key: pagg_tab_ml_2.a, pagg_tab_ml_2.c
                            ->  Append
@@ -1039,13 +1039,13 @@ SELECT a, sum(b), array_agg(distinct c), count(*) FROM pagg_tab_ml GROUP BY a HA
    ->  Parallel Append
          ->  GroupAggregate
                Group Key: pagg_tab_ml.a
-               Filter: (avg(pagg_tab_ml.b) < '3'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_ml.b) < '3'::number)
                ->  Sort
                      Sort Key: pagg_tab_ml.a, pagg_tab_ml.c
                      ->  Seq Scan on pagg_tab_ml_p1 pagg_tab_ml
          ->  GroupAggregate
                Group Key: pagg_tab_ml_5.a
-               Filter: (avg(pagg_tab_ml_5.b) < '3'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_ml_5.b) < '3'::number)
                ->  Sort
                      Sort Key: pagg_tab_ml_5.a, pagg_tab_ml_5.c
                      ->  Append
@@ -1053,7 +1053,7 @@ SELECT a, sum(b), array_agg(distinct c), count(*) FROM pagg_tab_ml GROUP BY a HA
                            ->  Seq Scan on pagg_tab_ml_p3_s2 pagg_tab_ml_6
          ->  GroupAggregate
                Group Key: pagg_tab_ml_2.a
-               Filter: (avg(pagg_tab_ml_2.b) < '3'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_ml_2.b) < '3'::number)
                ->  Sort
                      Sort Key: pagg_tab_ml_2.a, pagg_tab_ml_2.c
                      ->  Append
@@ -1074,11 +1074,11 @@ SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3 ORDER B
    ->  Append
          ->  HashAggregate
                Group Key: pagg_tab_ml.a
-               Filter: (avg(pagg_tab_ml.b) < '3'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_ml.b) < '3'::number)
                ->  Seq Scan on pagg_tab_ml_p1 pagg_tab_ml
          ->  Finalize GroupAggregate
                Group Key: pagg_tab_ml_2.a
-               Filter: (avg(pagg_tab_ml_2.b) < '3'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_ml_2.b) < '3'::number)
                ->  Sort
                      Sort Key: pagg_tab_ml_2.a
                      ->  Append
@@ -1090,7 +1090,7 @@ SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3 ORDER B
                                  ->  Seq Scan on pagg_tab_ml_p2_s2 pagg_tab_ml_3
          ->  Finalize GroupAggregate
                Group Key: pagg_tab_ml_5.a
-               Filter: (avg(pagg_tab_ml_5.b) < '3'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_ml_5.b) < '3'::number)
                ->  Sort
                      Sort Key: pagg_tab_ml_5.a
                      ->  Append
@@ -1166,23 +1166,23 @@ SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a, b, c HAVING avg(b) > 7 O
    ->  Append
          ->  HashAggregate
                Group Key: pagg_tab_ml.a, pagg_tab_ml.b, pagg_tab_ml.c
-               Filter: (avg(pagg_tab_ml.b) > '7'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_ml.b) > '7'::number)
                ->  Seq Scan on pagg_tab_ml_p1 pagg_tab_ml
          ->  HashAggregate
                Group Key: pagg_tab_ml_1.a, pagg_tab_ml_1.b, pagg_tab_ml_1.c
-               Filter: (avg(pagg_tab_ml_1.b) > '7'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_ml_1.b) > '7'::number)
                ->  Seq Scan on pagg_tab_ml_p2_s1 pagg_tab_ml_1
          ->  HashAggregate
                Group Key: pagg_tab_ml_2.a, pagg_tab_ml_2.b, pagg_tab_ml_2.c
-               Filter: (avg(pagg_tab_ml_2.b) > '7'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_ml_2.b) > '7'::number)
                ->  Seq Scan on pagg_tab_ml_p2_s2 pagg_tab_ml_2
          ->  HashAggregate
                Group Key: pagg_tab_ml_3.a, pagg_tab_ml_3.b, pagg_tab_ml_3.c
-               Filter: (avg(pagg_tab_ml_3.b) > '7'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_ml_3.b) > '7'::number)
                ->  Seq Scan on pagg_tab_ml_p3_s1 pagg_tab_ml_3
          ->  HashAggregate
                Group Key: pagg_tab_ml_4.a, pagg_tab_ml_4.b, pagg_tab_ml_4.c
-               Filter: (avg(pagg_tab_ml_4.b) > '7'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_ml_4.b) > '7'::number)
                ->  Seq Scan on pagg_tab_ml_p3_s2 pagg_tab_ml_4
 (23 rows)
 
@@ -1218,7 +1218,7 @@ SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3 ORDER B
    ->  Append
          ->  Finalize GroupAggregate
                Group Key: pagg_tab_ml.a
-               Filter: (avg(pagg_tab_ml.b) < '3'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_ml.b) < '3'::number)
                ->  Gather Merge
                      Workers Planned: 2
                      ->  Sort
@@ -1228,7 +1228,7 @@ SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3 ORDER B
                                  ->  Parallel Seq Scan on pagg_tab_ml_p1 pagg_tab_ml
          ->  Finalize GroupAggregate
                Group Key: pagg_tab_ml_2.a
-               Filter: (avg(pagg_tab_ml_2.b) < '3'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_ml_2.b) < '3'::number)
                ->  Gather Merge
                      Workers Planned: 2
                      ->  Sort
@@ -1242,7 +1242,7 @@ SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3 ORDER B
                                        ->  Parallel Seq Scan on pagg_tab_ml_p2_s2 pagg_tab_ml_3
          ->  Finalize GroupAggregate
                Group Key: pagg_tab_ml_5.a
-               Filter: (avg(pagg_tab_ml_5.b) < '3'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_ml_5.b) < '3'::number)
                ->  Gather Merge
                      Workers Planned: 2
                      ->  Sort
@@ -1324,23 +1324,23 @@ SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a, b, c HAVING avg(b) > 7 O
          ->  Parallel Append
                ->  HashAggregate
                      Group Key: pagg_tab_ml.a, pagg_tab_ml.b, pagg_tab_ml.c
-                     Filter: (avg(pagg_tab_ml.b) > '7'::pg_catalog.numeric)
+                     Filter: (avg(pagg_tab_ml.b) > '7'::number)
                      ->  Seq Scan on pagg_tab_ml_p1 pagg_tab_ml
                ->  HashAggregate
                      Group Key: pagg_tab_ml_3.a, pagg_tab_ml_3.b, pagg_tab_ml_3.c
-                     Filter: (avg(pagg_tab_ml_3.b) > '7'::pg_catalog.numeric)
+                     Filter: (avg(pagg_tab_ml_3.b) > '7'::number)
                      ->  Seq Scan on pagg_tab_ml_p3_s1 pagg_tab_ml_3
                ->  HashAggregate
                      Group Key: pagg_tab_ml_1.a, pagg_tab_ml_1.b, pagg_tab_ml_1.c
-                     Filter: (avg(pagg_tab_ml_1.b) > '7'::pg_catalog.numeric)
+                     Filter: (avg(pagg_tab_ml_1.b) > '7'::number)
                      ->  Seq Scan on pagg_tab_ml_p2_s1 pagg_tab_ml_1
                ->  HashAggregate
                      Group Key: pagg_tab_ml_4.a, pagg_tab_ml_4.b, pagg_tab_ml_4.c
-                     Filter: (avg(pagg_tab_ml_4.b) > '7'::pg_catalog.numeric)
+                     Filter: (avg(pagg_tab_ml_4.b) > '7'::number)
                      ->  Seq Scan on pagg_tab_ml_p3_s2 pagg_tab_ml_4
                ->  HashAggregate
                      Group Key: pagg_tab_ml_2.a, pagg_tab_ml_2.b, pagg_tab_ml_2.c
-                     Filter: (avg(pagg_tab_ml_2.b) > '7'::pg_catalog.numeric)
+                     Filter: (avg(pagg_tab_ml_2.b) > '7'::number)
                      ->  Seq Scan on pagg_tab_ml_p2_s2 pagg_tab_ml_2
 (25 rows)
 
@@ -1385,7 +1385,7 @@ SELECT x, sum(y), avg(y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) <
    Sort Key: pagg_tab_para.x, (sum(pagg_tab_para.y)), (avg(pagg_tab_para.y))
    ->  Finalize GroupAggregate
          Group Key: pagg_tab_para.x
-         Filter: (avg(pagg_tab_para.y) < '7'::pg_catalog.numeric)
+         Filter: (avg(pagg_tab_para.y) < '7'::number)
          ->  Gather Merge
                Workers Planned: 2
                ->  Sort
@@ -1403,14 +1403,14 @@ SELECT x, sum(y), avg(y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) <
 (19 rows)
 
 SELECT x, sum(y), avg(y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) < 7 ORDER BY 1, 2, 3;
- x  | sum  |        avg         | count 
-----+------+--------------------+-------
-  0 | 5000 | 5.0000000000000000 |  1000
-  1 | 6000 | 6.0000000000000000 |  1000
- 10 | 5000 | 5.0000000000000000 |  1000
- 11 | 6000 | 6.0000000000000000 |  1000
- 20 | 5000 | 5.0000000000000000 |  1000
- 21 | 6000 | 6.0000000000000000 |  1000
+ x  | sum  | avg | count 
+----+------+-----+-------
+  0 | 5000 | 5   |  1000
+  1 | 6000 | 6   |  1000
+ 10 | 5000 | 5   |  1000
+ 11 | 6000 | 6   |  1000
+ 20 | 5000 | 5   |  1000
+ 21 | 6000 | 6   |  1000
 (6 rows)
 
 -- When GROUP BY clause does not match; partial aggregation is performed for each partition.
@@ -1422,7 +1422,7 @@ SELECT y, sum(x), avg(x), count(*) FROM pagg_tab_para GROUP BY y HAVING avg(x) <
    Sort Key: pagg_tab_para.y, (sum(pagg_tab_para.x)), (avg(pagg_tab_para.x))
    ->  Finalize GroupAggregate
          Group Key: pagg_tab_para.y
-         Filter: (avg(pagg_tab_para.x) < '12'::pg_catalog.numeric)
+         Filter: (avg(pagg_tab_para.x) < '12'::number)
          ->  Gather Merge
                Workers Planned: 2
                ->  Sort
@@ -1440,12 +1440,12 @@ SELECT y, sum(x), avg(x), count(*) FROM pagg_tab_para GROUP BY y HAVING avg(x) <
 (19 rows)
 
 SELECT y, sum(x), avg(x), count(*) FROM pagg_tab_para GROUP BY y HAVING avg(x) < 12 ORDER BY 1, 2, 3;
- y  |  sum  |         avg         | count 
-----+-------+---------------------+-------
-  0 | 15000 | 10.0000000000000000 |  1500
-  1 | 16500 | 11.0000000000000000 |  1500
- 10 | 15000 | 10.0000000000000000 |  1500
- 11 | 16500 | 11.0000000000000000 |  1500
+ y  |  sum  | avg | count 
+----+-------+-----+-------
+  0 | 15000 | 10  |  1500
+  1 | 16500 | 11  |  1500
+ 10 | 15000 | 10  |  1500
+ 11 | 16500 | 11  |  1500
 (4 rows)
 
 -- Test when parent can produce parallel paths but not any (or some) of its children
@@ -1461,7 +1461,7 @@ SELECT x, sum(y), avg(y), sum(x+y), count(*) FROM pagg_tab_para GROUP BY x HAVIN
    Sort Key: pagg_tab_para.x, (sum(pagg_tab_para.y)), (avg(pagg_tab_para.y))
    ->  Finalize GroupAggregate
          Group Key: pagg_tab_para.x
-         Filter: (avg(pagg_tab_para.y) < '7'::pg_catalog.numeric)
+         Filter: (avg(pagg_tab_para.y) < '7'::number)
          ->  Gather Merge
                Workers Planned: 2
                ->  Sort
@@ -1475,14 +1475,14 @@ SELECT x, sum(y), avg(y), sum(x+y), count(*) FROM pagg_tab_para GROUP BY x HAVIN
 (15 rows)
 
 SELECT x, sum(y), avg(y), sum(x+y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) < 7 ORDER BY 1, 2, 3;
- x  | sum  |        avg         |  sum  | count 
-----+------+--------------------+-------+-------
-  0 | 5000 | 5.0000000000000000 |  5000 |  1000
-  1 | 6000 | 6.0000000000000000 |  7000 |  1000
- 10 | 5000 | 5.0000000000000000 | 15000 |  1000
- 11 | 6000 | 6.0000000000000000 | 17000 |  1000
- 20 | 5000 | 5.0000000000000000 | 25000 |  1000
- 21 | 6000 | 6.0000000000000000 | 27000 |  1000
+ x  | sum  | avg |  sum  | count 
+----+------+-----+-------+-------
+  0 | 5000 | 5   |  5000 |  1000
+  1 | 6000 | 6   |  7000 |  1000
+ 10 | 5000 | 5   | 15000 |  1000
+ 11 | 6000 | 6   | 17000 |  1000
+ 20 | 5000 | 5   | 25000 |  1000
+ 21 | 6000 | 6   | 27000 |  1000
 (6 rows)
 
 ALTER TABLE pagg_tab_para_p2 SET (parallel_workers = 0);
@@ -1495,7 +1495,7 @@ SELECT x, sum(y), avg(y), sum(x+y), count(*) FROM pagg_tab_para GROUP BY x HAVIN
    Sort Key: pagg_tab_para.x, (sum(pagg_tab_para.y)), (avg(pagg_tab_para.y))
    ->  Finalize GroupAggregate
          Group Key: pagg_tab_para.x
-         Filter: (avg(pagg_tab_para.y) < '7'::pg_catalog.numeric)
+         Filter: (avg(pagg_tab_para.y) < '7'::number)
          ->  Gather Merge
                Workers Planned: 2
                ->  Sort
@@ -1509,14 +1509,14 @@ SELECT x, sum(y), avg(y), sum(x+y), count(*) FROM pagg_tab_para GROUP BY x HAVIN
 (15 rows)
 
 SELECT x, sum(y), avg(y), sum(x+y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) < 7 ORDER BY 1, 2, 3;
- x  | sum  |        avg         |  sum  | count 
-----+------+--------------------+-------+-------
-  0 | 5000 | 5.0000000000000000 |  5000 |  1000
-  1 | 6000 | 6.0000000000000000 |  7000 |  1000
- 10 | 5000 | 5.0000000000000000 | 15000 |  1000
- 11 | 6000 | 6.0000000000000000 | 17000 |  1000
- 20 | 5000 | 5.0000000000000000 | 25000 |  1000
- 21 | 6000 | 6.0000000000000000 | 27000 |  1000
+ x  | sum  | avg |  sum  | count 
+----+------+-----+-------+-------
+  0 | 5000 | 5   |  5000 |  1000
+  1 | 6000 | 6   |  7000 |  1000
+ 10 | 5000 | 5   | 15000 |  1000
+ 11 | 6000 | 6   | 17000 |  1000
+ 20 | 5000 | 5   | 25000 |  1000
+ 21 | 6000 | 6   | 27000 |  1000
 (6 rows)
 
 -- Reset parallelism parameters to get partitionwise aggregation plan.
@@ -1531,26 +1531,26 @@ SELECT x, sum(y), avg(y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) <
    ->  Append
          ->  HashAggregate
                Group Key: pagg_tab_para.x
-               Filter: (avg(pagg_tab_para.y) < '7'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_para.y) < '7'::number)
                ->  Seq Scan on pagg_tab_para_p1 pagg_tab_para
          ->  HashAggregate
                Group Key: pagg_tab_para_1.x
-               Filter: (avg(pagg_tab_para_1.y) < '7'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_para_1.y) < '7'::number)
                ->  Seq Scan on pagg_tab_para_p2 pagg_tab_para_1
          ->  HashAggregate
                Group Key: pagg_tab_para_2.x
-               Filter: (avg(pagg_tab_para_2.y) < '7'::pg_catalog.numeric)
+               Filter: (avg(pagg_tab_para_2.y) < '7'::number)
                ->  Seq Scan on pagg_tab_para_p3 pagg_tab_para_2
 (15 rows)
 
 SELECT x, sum(y), avg(y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) < 7 ORDER BY 1, 2, 3;
- x  | sum  |        avg         | count 
-----+------+--------------------+-------
-  0 | 5000 | 5.0000000000000000 |  1000
-  1 | 6000 | 6.0000000000000000 |  1000
- 10 | 5000 | 5.0000000000000000 |  1000
- 11 | 6000 | 6.0000000000000000 |  1000
- 20 | 5000 | 5.0000000000000000 |  1000
- 21 | 6000 | 6.0000000000000000 |  1000
+ x  | sum  | avg | count 
+----+------+-----+-------
+  0 | 5000 | 5   |  1000
+  1 | 6000 | 6   |  1000
+ 10 | 5000 | 5   |  1000
+ 11 | 6000 | 6   |  1000
+ 20 | 5000 | 5   |  1000
+ 21 | 6000 | 6   |  1000
 (6 rows)
 

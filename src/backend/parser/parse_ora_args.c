@@ -33,6 +33,7 @@
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_type.h"
 #include "nodes/makefuncs.h"
+#include "nodes/nodeFuncs.h"
 #include "parser/parse_coerce.h"
 #include "parser/parse_ora_args.h"
 #include "utils/fmgroids.h"
@@ -662,6 +663,30 @@ convert_to_integer(ParseState *pstate, Node *node, Oid source, Oid target,
 
 	return coerce_type(pstate, node, source, target, -1,
 					   COERCION_EXPLICIT, cformat, -1);
+}
+
+/*
+ * OraTruncateToInt8
+ *		Convert a number that can have a fraction to bigint by ignoring that.
+ *
+ * Other expressions are returned as they are, and so is a call of TRUNC, such
+ * that we do not add another one when a view is created from its definition.
+ */
+Node *
+OraTruncateToInt8(ParseState *pstate, Node *node)
+{
+	Oid			type = exprType(node);
+	Oid			basetype = getBaseType(type);
+
+	if (type_class(basetype) != ARGCLASS_NUMERIC || is_integer_type(basetype))
+		return node;
+	if (IsA(node, FuncExpr) &&
+		(((FuncExpr *) node)->funcid == F_TRUNC_NUMERIC ||
+		 ((FuncExpr *) node)->funcid == F_TRUNC_FLOAT8))
+		return node;
+
+	return convert_to_integer(pstate, node, type, INT8OID, true,
+							  COERCE_IMPLICIT_CAST);
 }
 
 /*

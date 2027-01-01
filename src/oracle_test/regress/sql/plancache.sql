@@ -52,7 +52,7 @@ PREPARE vprep AS SELECT * FROM pcacheview;
 EXECUTE vprep;
 
 CREATE OR REPLACE TEMP VIEW pcacheview AS
-  SELECT q1, q2/2 AS q2 FROM pcachetest;
+  SELECT q1, q2 OPERATOR(pg_catalog./) 2 AS q2 FROM pcachetest;
 
 EXECUTE vprep;
 

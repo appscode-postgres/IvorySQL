@@ -215,4 +215,4 @@ begin
  select ((x + y) * (x - y)) / 2.0 into result from dual;
  raise notice 'Complex expression: %', result;
 end; $$;
-NOTICE:  Complex expression: 37.5000000000000000
+NOTICE:  Complex expression: 37.5

@@ -40,6 +40,7 @@
 #include "parser/parse_func.h"
 #include "parser/parse_graphtable.h"
 #include "parser/parse_oper.h"
+#include "parser/parse_ora_args.h"
 #include "parser/parse_relation.h"
 #include "parser/parse_target.h"
 #include "parser/parse_type.h"
@@ -3203,6 +3204,10 @@ transformLimitClause(ParseState *pstate, Node *clause,
 		return NULL;
 
 	qual = transformExpr(pstate, clause, exprKind);
+
+	/* Oracle ignores the fraction of a row count or offset */
+	if (ORA_PARSER == compatible_db)
+		qual = OraTruncateToInt8(pstate, qual);
 
 	qual = coerce_to_specific_type(pstate, qual, INT8OID, constructName);
 
