@@ -664,6 +664,8 @@ do_compile(FunctionCallInfo fcinfo,
 				}
 
 
+				argdtype = plisql_parameter_type(argdtype);
+
 				/* Disallow pseudotype argument */
 				/* note we already replaced polymorphic types */
 				/* build_variable can do this, but with wrong message */
@@ -821,9 +823,12 @@ do_compile(FunctionCallInfo fcinfo,
 
 					snprintf(buf, sizeof(buf), "$%d", i + 1);
 
-					argdtype = plisql_build_datatype(argtypeid, -1,
-													 function->fn_input_collation,
-													 NULL);
+					if (rettype != NULL && plisql_type_has_constraints(rettype))
+						argdtype = plisql_parameter_type(rettype);
+					else
+						argdtype = plisql_build_datatype(argtypeid, -1,
+														 function->fn_input_collation,
+														 NULL);
 
 					argvariable = plisql_build_variable("_RETVAL_",
 														0, argdtype, false);
@@ -917,6 +922,9 @@ do_compile(FunctionCallInfo fcinfo,
 			 * Normal function has a defined returntype
 			 */
 			function->fn_rettype = rettypeid;
+			if (rettype != NULL && num_out_args == 0 &&
+				plisql_type_has_constraints(rettype))
+				function->ret_datatype = rettype;
 			function->fn_retset = procStruct->proretset;
 
 			/*
@@ -2247,6 +2255,7 @@ resolve_column_ref(ParseState *pstate, PLiSQL_expr * expr,
 		case PLISQL_NSTYPE_ROWTYPE:
 		case PLISQL_NSTYPE_TBLTYPE:
 		case PLISQL_NSTYPE_CURTYPE:
+		case PLISQL_NSTYPE_SUBTYPE:
 			break;
 		default:
 			elog(ERROR, "unrecognized plisql itemtype: %d", nse->itemtype);
@@ -2397,6 +2406,7 @@ plisql_parse_word(char *paramname, char *word1, const char *yytxt, bool lookup,
 				case PLISQL_NSTYPE_ROWTYPE:
 				case PLISQL_NSTYPE_TBLTYPE:
 				case PLISQL_NSTYPE_CURTYPE:
+				case PLISQL_NSTYPE_SUBTYPE:
 					break;
 
 				default:
@@ -2810,7 +2820,7 @@ plisql_parse_wordtype(char *ident)
 				 * DECLARE name     VARCHAR(25) NOT NULL := 'Smith'; surname
 				 * name%TYPE; BEGIN END;
 				 */
-				dtype = ((PLiSQL_var *) (plisql_Datums[nse->itemno]))->datatype;
+				dtype = plisql_copy_type(((PLiSQL_var *) (plisql_Datums[nse->itemno]))->datatype);
 				dtype->notnull = ((PLiSQL_var *) (plisql_Datums[nse->itemno]))->notnull;
 				return dtype;
 			case PLISQL_NSTYPE_REC:
@@ -2818,10 +2828,11 @@ plisql_parse_wordtype(char *ident)
 			case PLISQL_NSTYPE_ROWTYPE:
 			case PLISQL_NSTYPE_TBLTYPE:
 			case PLISQL_NSTYPE_CURTYPE:
+			case PLISQL_NSTYPE_SUBTYPE:
 
 				/*
 				 * A "TYPE ... IS RECORD", "IS TABLE OF / VARRAY" or "IS REF
-				 * CURSOR" declaration isn't a variable, so "t%TYPE" (where t names
+				 * CURSOR" or SUBTYPE declaration isn't a variable, so "t%TYPE" (where t names
 				 * the declaration itself, not a variable of that type)
 				 * doesn't resolve here; fall through to the "does not
 				 * exist" error below.
@@ -2902,6 +2913,8 @@ plisql_parse_cwordtype(List *idents)
 			 * gets the NOT NULL constraint. DECLARE name	  VARCHAR(25) NOT
 			 * NULL := 'Steven'; surname  name%TYPE; BEGIN END;
 			 */
+			MemoryContextSwitchTo(oldCxt);
+			dtype = plisql_copy_type(dtype);
 			dtype->notnull = ((PLiSQL_var *) (plisql_Datums[nse->itemno]))->notnull;
 			goto done;
 		}
@@ -3631,6 +3644,12 @@ build_datatype(HeapTuple typeTup, int32 typmod,
 								 * every other field below must likewise be
 								 * assigned explicitly */
 	typ->cursor_rowtype = NULL; /* the same for "TYPE ... IS REF CURSOR" */
+	typ->rectype = NULL;		/* and for "TYPE ... IS RECORD" */
+	typ->is_subtype = false;	/* see pl_subtype.c for these */
+	typ->unsized_name = NULL;
+	typ->has_range = false;
+	typ->range_low = 0;
+	typ->range_high = 0;
 
 	typ->typname = pstrdup(NameStr(typeStruct->typname));
 	typ->typoid = typeStruct->oid;
@@ -4064,6 +4083,20 @@ plisql_datum_belongs_to_subproc(int datum_idx)
 	return false;
 }
 
+/*
+ * Is this a variable that only describes a field of a record type or a
+ * parameter of a cursor?
+ */
+static bool
+datum_has_no_init(int dno)
+{
+	PLiSQL_datum *datum = plisql_Datums[dno];
+
+	return (datum->dtype == PLISQL_DTYPE_VAR ||
+			datum->dtype == PLISQL_DTYPE_REC) &&
+		((PLiSQL_variable *) datum)->no_init;
+}
+
 /* ----------
  * plisql_add_initdatums		Make an array of the datum numbers of
  *					all the initializable datums created since the last call
@@ -4100,7 +4133,7 @@ plisql_add_initdatums(int **varnos)
 		 * expression that references the subproc's parameters, which don't
 		 * exist in the parent's execution context.
 		 */
-		if (plisql_datum_belongs_to_subproc(i))
+		if (plisql_datum_belongs_to_subproc(i) || datum_has_no_init(i))
 			continue;
 
 		switch (plisql_Datums[i]->dtype)
@@ -4124,8 +4157,8 @@ plisql_add_initdatums(int **varnos)
 			n = 0;
 			for (i = datums_last; i < plisql_nDatums; i++)
 			{
-				/* Skip subproc datums */
-				if (plisql_datum_belongs_to_subproc(i))
+				/* Skip the same ones as above */
+				if (plisql_datum_belongs_to_subproc(i) || datum_has_no_init(i))
 					continue;
 
 				switch (plisql_Datums[i]->dtype)

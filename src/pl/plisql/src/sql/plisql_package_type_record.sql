@@ -374,12 +374,8 @@ END;
 /
 
 --
--- "NOT NULL" on a record field is not supported: since per-field DEFAULT
--- values aren't supported either (see below), a NOT NULL field could
--- never be satisfied. This must be rejected with a clear compile-time
--- error, not silently accepted (which used to crash the backend the
--- first time a variable of the type was instantiated -- a failed
--- assertion, "parser should have rejected NOT NULL").
+-- "NOT NULL" on a record field needs a default value, as for a variable:
+-- otherwise a new record would have a null value in the field.
 --
 CREATE OR REPLACE PACKAGE test_recfield_notnull AS
     TYPE rec_t IS RECORD(a NUMBER, b VARCHAR2(50) NOT NULL);
@@ -387,18 +383,21 @@ END test_recfield_notnull;
 /
 
 --
--- "DEFAULT" on a record field is not supported (a PLiSQL_row -- the TYPE
--- declaration -- has no per-field default storage). Must be rejected
--- with a clear compile-time error, not silently accepted and then
--- ignored (which used to leave every instantiated variable's field NULL
--- regardless of the declared default, with no error or warning at all).
+-- "DEFAULT" on a record field, see plisql_declarations for more
 --
 CREATE OR REPLACE PACKAGE test_recfield_default AS
     TYPE rec_t IS RECORD(a NUMBER DEFAULT 42);
 END test_recfield_default;
 /
+DECLARE
+    r test_recfield_default.rec_t;
+BEGIN
+    RAISE NOTICE 'a=%', r.a;
+END;
+/
+DROP PACKAGE test_recfield_default;
 
--- session and package cache must stay usable after both errors above
+-- session and package cache must stay usable after the error above
 SELECT 1 AS session_still_usable_after_notnull_default_errors;
 
 --

@@ -290,9 +290,25 @@ typedef struct count_param_references_context
 } count_param_references_context;
 
 
+/*
+ * An expression that is run in the scope of the routine or package that it is
+ * from, see enter_expr_scope()
+ */
+typedef struct PLiSQL_expr_scope
+{
+	PLiSQL_execstate estate;
+	ParamListInfoData params;
+	PLiSQL_function *func;		/* NULL if nothing has been changed */
+	PLiSQL_execstate *save_estate;
+}			PLiSQL_expr_scope;
+
 /************************************************************
  * Local function forward declarations
  ************************************************************/
+static void check_result(PLiSQL_execstate * estate, PLiSQL_function * func);
+static Datum coerce_to_coll_record_elem(PLiSQL_execstate * estate, Datum value,
+										int32 typmod);
+static void init_out_records(PLiSQL_execstate * estate, PLiSQL_function * func);
 static void coerce_function_result_tuple(PLiSQL_execstate * estate,
 										 TupleDesc tupdesc);
 static void plisql_exec_error_callback(void *arg);
@@ -474,6 +490,19 @@ static void exec_move_row(PLiSQL_execstate * estate,
 						  HeapTuple tup, TupleDesc tupdesc);
 static void revalidate_rectypeid(PLiSQL_rec * rec);
 static void check_cursor_rowtype(PLiSQL_var *curvar, Portal portal);
+static PLiSQL_execstate *enter_expr_scope(PLiSQL_execstate * estate,
+										  PLiSQL_function * func,
+										  PLiSQL_expr_scope * scope);
+static void leave_expr_scope(PLiSQL_expr_scope * scope);
+static Datum eval_default_value(PLiSQL_execstate * estate, PLiSQL_expr * expr,
+								MemoryContext mcontext, bool *isnull,
+								Oid *typeid, int32 *typmod);
+static void exec_set_cursor_args(PLiSQL_execstate * estate, PLiSQL_var * curvar,
+								 PLiSQL_expr * argquery, List *argdefaults,
+								 int lineno);
+static Datum make_default_record(PLiSQL_execstate * estate, PLiSQL_row * rectype,
+								 MemoryContext mcontext);
+static bool init_record_var(PLiSQL_execstate * estate, PLiSQL_rec * rec);
 static void get_declared_field_type(PLiSQL_execstate * estate,
 									PLiSQL_recfield * recfield,
 									Oid *typeId, int32 *typMod, Oid *collation);
@@ -750,6 +779,20 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 				/* Anything else should not be an argument variable */
 				elog(ERROR, "unrecognized dtype: %d", func->datums[i]->dtype);
 		}
+
+		/* The type of a parameter can be a subtype with constraints */
+		if (estate.datums[n]->dtype == PLISQL_DTYPE_VAR)
+		{
+			PLiSQL_var *var = (PLiSQL_var *) estate.datums[n];
+
+			if (var->info != PROARGMODE_OUT &&
+				plisql_type_has_constraints(var->datatype) &&
+				(var->datatype->tbltype == NULL || var->isnull))
+				plisql_check_type_constraints(var->datatype, var->value,
+											  var->isnull,
+											  PLISQL_TARGET_VARIABLE,
+											  var->refname);
+		}
 	}
 
 	estate.err_text = gettext_noop("during function entry");
@@ -796,6 +839,8 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 		return result;
 	}
 
+	init_out_records(&estate, func);
+
 	/*
 	 * Now call the toplevel block of statements
 	 */
@@ -825,6 +870,8 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 	estate.err_text = gettext_noop("while casting return value to function's return type");
 
 	fcinfo->isnull = estate.retisnull;
+	if (func->ret_datatype != NULL && !estate.retisset)
+		check_result(&estate, func);
 
 	if (estate.retisset)
 	{
@@ -1053,6 +1100,50 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 	 * Return the function's result
 	 */
 	return estate.retval;
+}
+
+/*
+ * Helper for plisql_exec_function: OUT parameters are NULL at the start, but
+ * records have the default values of their type.
+ */
+static void
+init_out_records(PLiSQL_execstate * estate, PLiSQL_function * func)
+{
+	PLiSQL_row *row;
+
+	if (func->out_param_varno < 0)
+		return;
+	row = (PLiSQL_row *) estate->datums[func->out_param_varno];
+	if (row->dtype != PLISQL_DTYPE_ROW)
+		return;
+
+	for (int i = 0; i < row->nfields; i++)
+	{
+		PLiSQL_rec *rec = (PLiSQL_rec *) estate->datums[row->varnos[i]];
+
+		if (rec->dtype == PLISQL_DTYPE_REC && rec->info == PROARGMODE_OUT)
+			init_record_var(estate, rec);
+	}
+}
+
+/*
+ * Helper for plisql_exec_function: check a result whose declared type has
+ * constraints.
+ */
+static void
+check_result(PLiSQL_execstate * estate, PLiSQL_function * func)
+{
+	PLiSQL_type *type = func->ret_datatype;
+	Datum		value = estate->retval;
+	bool		isnull = estate->retisnull;
+
+	if (!isnull && type->typoid == RECORDOID && type->rectype != NULL)
+		value = coerce_to_coll_record_elem(estate, value, type->atttypmod);
+	else if (!isnull)
+		value = exec_cast_value(estate, value, &isnull, estate->rettype, -1,
+								type->typoid, -1);
+	plisql_check_type_constraints(type, value, isnull, PLISQL_TARGET_RESULT,
+								  func->fn_signature);
 }
 
 /*
@@ -2334,7 +2425,11 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 					 * the assignments below, and in some cases it's more
 					 * efficient for us not to get rid of it beforehand.
 					 */
-					if (rec->default_val == NULL)
+					if (rec->default_val == NULL && init_record_var(estate, rec))
+					{
+						/* the type has default values for the fields */
+					}
+					else if (rec->default_val == NULL)
 					{
 						/*
 						 * If needed, give the datatype a chance to reject
@@ -2902,6 +2997,95 @@ coerce_to_coll_record_elem(PLiSQL_execstate * estate, Datum value,
 }
 
 /*
+ * Check a new element of a collection.
+ */
+static void
+check_collection_element(PLiSQL_tbl_type * tbltype, Datum value, bool isnull)
+{
+	if (tbltype->row.constrained)
+		plisql_check_type_constraints(tbltype->elemtype, value, isnull,
+									  PLISQL_TARGET_ELEMENT,
+									  tbltype->row.refname);
+}
+
+/*
+ * Check all elements of a collection that comes from somewhere else.
+ */
+static void
+check_collection_elements(PLiSQL_tbl_type * tbltype,
+						  PLiSQL_expanded_collection * coll)
+{
+	if (!tbltype->row.constrained)
+		return;
+	for (int i = 0; i < coll->nentries; i++)
+		check_collection_element(tbltype, coll->entries[i].value,
+								 coll->entries[i].isnull);
+}
+
+/*
+ * Are the elements of a collection records with default values?
+ */
+static bool
+element_has_defaults(PLiSQL_tbl_type * tbltype)
+{
+	return tbltype->elemtype != NULL &&
+		plisql_type_has_defaults(tbltype->elemtype);
+}
+
+/*
+ * EXTEND without a value: add elements that are NULL, or have the default
+ * values if they are records
+ */
+static void
+extend_collection(PLiSQL_execstate * estate, PLiSQL_var * var, int32 count)
+{
+	PLiSQL_tbl_type *tbltype = var->datatype->tbltype;
+	MemoryContext mcontext;
+
+	/* this reports any error in the count, too */
+	plisql_collection_extend(var->collection, count);
+	var->collection_flat_valid = false;
+	if (count == 0 ||
+		(!tbltype->row.constrained && !element_has_defaults(tbltype)))
+		return;
+
+	PG_TRY();
+	{
+		if (!element_has_defaults(tbltype))
+			check_collection_element(tbltype, (Datum) 0, true);
+		else
+		{
+			PLiSQL_coll_key key = {.index = var->collection->ec_maxindex - count};
+
+			mcontext = AllocSetContextCreate(get_stmt_mcontext(estate),
+											 "PL/iSQL default element",
+											 ALLOCSET_SMALL_SIZES);
+			for (int32 i = 0; i < count; i++)
+			{
+				Datum		value;
+
+				CHECK_FOR_INTERRUPTS();
+				value = make_default_record(estate, tbltype->elemtype->rectype,
+											mcontext);
+				key.index++;
+				plisql_collection_set_key(var->collection, &key, value, false);
+				MemoryContextReset(mcontext);
+			}
+			MemoryContextDelete(mcontext);
+		}
+	}
+	PG_CATCH();
+	{
+		/* a statement that fails must not change the collection */
+		if (var->collection != NULL)
+			plisql_collection_trim(var->collection,
+								   Min(count, var->collection->nentries));
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
+}
+
+/*
  * Evaluate a collection subscript, converted to the subscript type of var.
  * Returns false if it is null.
  *
@@ -2910,7 +3094,7 @@ coerce_to_coll_record_elem(PLiSQL_execstate * estate, Datum value,
  */
 static bool
 exec_eval_coll_key(PLiSQL_execstate * estate, PLiSQL_var * var,
-				   PLiSQL_expr * expr, PLiSQL_coll_key * key)
+				   PLiSQL_expr * expr, PLiSQL_coll_key * key, bool check_range)
 {
 	PLiSQL_tbl_type *tbltype = var->datatype->tbltype;
 	bool		isnull;
@@ -2939,6 +3123,12 @@ exec_eval_coll_key(PLiSQL_execstate * estate, PLiSQL_var * var,
 	}
 	exec_eval_cleanup(estate);
 
+	if (!isnull && check_range && tbltype->keytype != NULL &&
+		tbltype->keytype->has_range)
+		plisql_check_type_constraints(tbltype->keytype,
+									  Int32GetDatum(key->index), false,
+									  PLISQL_TARGET_SUBSCRIPT, var->refname);
+
 	return !isnull;
 }
 
@@ -2964,18 +3154,35 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 	int32		valtypmod;
 	TupleDesc	elemdesc = NULL;
 	int			fieldidx = -1;
+	Datum		defaultelem = (Datum) 0;
+	MemoryContext defaultcxt = NULL;
 
 	Assert(var->dtype == PLISQL_DTYPE_VAR || var->dtype == PLISQL_DTYPE_PROMISE);
 	Assert(var->datatype->tbltype != NULL);
 
-	if (!exec_eval_coll_key(estate, var, stmt->idx, &key))
+	if (!exec_eval_coll_key(estate, var, stmt->idx, &key, true))
 		ereport(ERROR,
 				(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
 				 errmsg("collection subscript must not be null")));
 
-	value = exec_eval_expr(estate, stmt->val, &isnull, &valtype, &valtypmod);
-
 	plisql_coll_meta_from_tbltype(var->datatype->tbltype, &meta);
+
+	/*
+	 * Assigning to a field can create the record, which then has the default
+	 * values in the other fields.  Evaluating them can run any code, so do it
+	 * before looking at the collection.
+	 */
+	if (stmt->fieldname != NULL && element_has_defaults(var->datatype->tbltype))
+	{
+		defaultcxt = AllocSetContextCreate(get_stmt_mcontext(estate),
+										   "PL/iSQL default element",
+										   ALLOCSET_SMALL_SIZES);
+		defaultelem = make_default_record(estate,
+										  var->datatype->tbltype->elemtype->rectype,
+										  defaultcxt);
+	}
+
+	value = exec_eval_expr(estate, stmt->val, &isnull, &valtype, &valtypmod);
 
 	/*
 	 * Oracle's error order: uninitialized first, then an out-of-range or
@@ -3078,6 +3285,11 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 
 		if (exists)
 			elem = plisql_collection_get_key(var->collection, &key, &elemnull);
+		if (elemnull && defaultelem != (Datum) 0)
+		{
+			elem = defaultelem;
+			elemnull = false;
+		}
 		if (elemnull)
 			memset(nulls, true, elemdesc->natts * sizeof(bool));
 		else
@@ -3102,7 +3314,10 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 		ReleaseTupleDesc(elemdesc);
 	}
 
+	check_collection_element(var->datatype->tbltype, value, isnull);
 	plisql_collection_set_key(var->collection, &key, value, isnull);
+	if (defaultcxt != NULL)
+		MemoryContextDelete(defaultcxt);
 
 	/*
 	 * The elem[] cache in var->value no longer reflects the collection.
@@ -3151,9 +3366,9 @@ exec_stmt_coll_method(PLiSQL_execstate * estate, PLiSQL_stmt_coll_method * stmt)
 
 	/* the count of EXTEND and TRIM is an integer just like a subscript */
 	if (stmt->arg != NULL)
-		isnull = !exec_eval_coll_key(estate, var, stmt->arg, &key);
+		isnull = !exec_eval_coll_key(estate, var, stmt->arg, &key, false);
 	if (stmt->arg2 != NULL)
-		isnull2 = !exec_eval_coll_key(estate, var, stmt->arg2, &key2);
+		isnull2 = !exec_eval_coll_key(estate, var, stmt->arg2, &key2, false);
 
 	plisql_var_collection_ensure(estate, var);
 
@@ -3184,7 +3399,7 @@ exec_stmt_coll_method(PLiSQL_execstate * estate, PLiSQL_stmt_coll_method * stmt)
 			if (stmt->arg2 != NULL)
 				plisql_collection_extend_copy(var->collection, key.index, key2.index);
 			else
-				plisql_collection_extend(var->collection, key.index);
+				extend_collection(estate, var, key.index);
 			break;
 		case PLISQL_COLL_METHOD_TRIM:
 			plisql_collection_trim(var->collection, key.index);
@@ -3234,6 +3449,8 @@ exec_stmt_coll_copy(PLiSQL_execstate * estate, PLiSQL_stmt_coll_copy * stmt)
 					(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
 					 errmsg("null value cannot be assigned to variable \"%s\" declared NOT NULL",
 							target->refname)));
+		plisql_check_type_constraints(target->datatype, (Datum) 0, true,
+									  PLISQL_TARGET_VARIABLE, target->refname);
 		plisql_var_collection_assign(estate, target, NULL);
 		return PLISQL_RC_OK;
 	}
@@ -3253,6 +3470,8 @@ exec_stmt_coll_copy(PLiSQL_execstate * estate, PLiSQL_stmt_coll_copy * stmt)
 	if (src->collection == NULL)
 		elog(ERROR, "collection variable \"%s\" has no collection representation",
 			 src->refname);
+	if (target->datatype->tbltype != src->datatype->tbltype)
+		check_collection_elements(target->datatype->tbltype, src->collection);
 	coll = plisql_collection_copy(src->collection,
 								  plisql_datum_context(estate,
 													   (PLiSQL_datum *) target));
@@ -4048,50 +4267,10 @@ exec_stmt_forc(PLiSQL_execstate * estate, PLiSQL_stmt_forc * stmt)
 
 	/* ----------
 	 * Open the cursor just like an OPEN command
-	 *
-	 * Note: parser should already have checked that statement supplies
-	 * args iff cursor needs them, but we check again to be safe.
 	 * ----------
 	 */
-	if (stmt->argquery != NULL)
-	{
-		/* ----------
-		 * OPEN CURSOR with args.  We fake a SELECT ... INTO ...
-		 * statement to evaluate the args and put 'em into the
-		 * internal row.
-		 * ----------
-		 */
-		PLiSQL_stmt_execsql set_args;
-
-		if (curvar->cursor_explicit_argrow < 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_SYNTAX_ERROR),
-					 errmsg("arguments given for cursor without arguments")));
-
-		memset(&set_args, 0, sizeof(set_args));
-		set_args.cmd_type = PLISQL_STMT_EXECSQL;
-		set_args.lineno = stmt->lineno;
-		set_args.sqlstmt = stmt->argquery;
-		set_args.into = true;
-		/* XXX historically this has not been STRICT */
-		if (OidIsValid(curvar->pkgoid))
-			set_args.target = (PLiSQL_variable *)
-				get_package_datum_bydno(estate, curvar->pkgoid,
-										curvar->cursor_explicit_argrow);
-		else
-			set_args.target = (PLiSQL_variable *)
-				(estate->datums[curvar->cursor_explicit_argrow]);
-
-		if (exec_stmt_execsql(estate, &set_args) != PLISQL_RC_OK)
-			elog(ERROR, "open cursor failed during argument processing");
-	}
-	else
-	{
-		if (curvar->cursor_explicit_argrow >= 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_SYNTAX_ERROR),
-					 errmsg("arguments required for cursor")));
-	}
+	exec_set_cursor_args(estate, curvar, stmt->argquery, stmt->argdefaults,
+						 stmt->lineno);
 
 	portal = exec_open_cursor_query(estate, curvar->cursor_explicit_expr,
 									curvar->pkgoid, curname,
@@ -5646,11 +5825,14 @@ bulk_add_rows(PLiSQL_execstate * estate, PLiSQL_bulk * bulk,
 
 		heap_deform_tuple(tuptab->vals[row], tupdesc, values, nulls);
 		if (whole_row)
-			plisql_collection_append(bulk->colls[0],
-									 bulk_convert_row(estate, bulk,
-													  tuptab->vals[row],
-													  tupdesc, values, nulls),
+		{
+			Datum		elem = bulk_convert_row(estate, bulk, tuptab->vals[row],
+												tupdesc, values, nulls);
+
+			check_collection_element(bulk->vars[0]->datatype->tbltype, elem,
 									 false);
+			plisql_collection_append(bulk->colls[0], elem, false);
+		}
 		else
 		{
 			int			col = 0;
@@ -5674,6 +5856,8 @@ bulk_add_rows(PLiSQL_execstate * estate, PLiSQL_bulk * bulk,
 					value = exec_cast_value(estate, values[col], &isnull,
 											attr->atttypid, attr->atttypmod,
 											meta->elemtypoid, meta->elemtypmod);
+				check_collection_element(bulk->vars[i]->datatype->tbltype,
+										 value, isnull);
 				plisql_collection_append(bulk->colls[i], value, isnull);
 			}
 		}
@@ -6055,9 +6239,6 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 	int			too_many_rows_level = 0;
 	bool		ora_mode = (compatible_db == ORA_PARSER);
 	bool		ora_select = false;
-	bool		package_arg_row = stmt->into &&
-		stmt->target->dtype == PLISQL_DTYPE_ROW &&
-		OidIsValid(stmt->target->pkgoid);
 
 	/*
 	 * Oracle's implicit-cursor SELECT ... INTO raises NO_DATA_FOUND or
@@ -6119,7 +6300,7 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 	 * code path for non-simple cases.)  A package cursor's argument row
 	 * uses the package's datum indexes, so it also needs the general path.
 	 */
-	if (expr->expr_simple_expr && stmt->into && !package_arg_row)
+	if (expr->expr_simple_expr && stmt->into && !stmt->target_resolved)
 	{
 		PLiSQL_datum *target = estate->datums[stmt->target->dno];
 
@@ -6302,8 +6483,7 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 					(errcode(ERRCODE_SYNTAX_ERROR),
 					 errmsg("INTO used with a command that cannot return data")));
 
-		/* A package cursor's argument row has already been resolved by OPEN. */
-		if (package_arg_row)
+		if (stmt->target_resolved)
 			target = stmt->target;
 		else
 			target = (PLiSQL_variable *) plisql_get_datum(estate, estate->datums[stmt->target->dno]);
@@ -6763,52 +6943,8 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 	}
 	else
 	{
-		/* ----------
-		 * This is an OPEN cursor
-		 *
-		 * Note: parser should already have checked that statement supplies
-		 * args iff cursor needs them, but we check again to be safe.
-		 * ----------
-		 */
-		if (stmt->argquery != NULL)
-		{
-			/* ----------
-			 * OPEN CURSOR with args.  We fake a SELECT ... INTO ...
-			 * statement to evaluate the args and put 'em into the
-			 * internal row.
-			 * ----------
-			 */
-			PLiSQL_stmt_execsql set_args;
-
-			if (curvar->cursor_explicit_argrow < 0)
-				ereport(ERROR,
-						(errcode(ERRCODE_SYNTAX_ERROR),
-						 errmsg("arguments given for cursor without arguments")));
-
-			memset(&set_args, 0, sizeof(set_args));
-			set_args.cmd_type = PLISQL_STMT_EXECSQL;
-			set_args.lineno = stmt->lineno;
-			set_args.sqlstmt = stmt->argquery;
-			set_args.into = true;
-			/* XXX historically this has not been STRICT */
-			if (OidIsValid(curvar->pkgoid))
-				set_args.target = (PLiSQL_variable *) get_package_datum_bydno(estate,
-																			  curvar->pkgoid,
-																			  curvar->cursor_explicit_argrow);
-			else
-				set_args.target = (PLiSQL_variable *)
-					(estate->datums[curvar->cursor_explicit_argrow]);
-
-			if (exec_stmt_execsql(estate, &set_args) != PLISQL_RC_OK)
-				elog(ERROR, "open cursor failed during argument processing");
-		}
-		else
-		{
-			if (curvar->cursor_explicit_argrow >= 0)
-				ereport(ERROR,
-						(errcode(ERRCODE_SYNTAX_ERROR),
-						 errmsg("arguments required for cursor")));
-		}
+		exec_set_cursor_args(estate, curvar, stmt->argquery, stmt->argdefaults,
+							 stmt->lineno);
 
 		query = curvar->cursor_explicit_expr;
 		query_pkgoid = curvar->pkgoid;
@@ -6911,6 +7047,306 @@ check_cursor_rowtype(PLiSQL_var *curvar, Portal portal)
 }
 
 /*
+ * Get an estate for running an expression of another routine or package: one
+ * that encloses this routine, or a package whose cursors or types are used.
+ * That determines what the names of variables in the expression mean.
+ *
+ * leave_expr_scope() must be called in any case, also after an error.
+ */
+static PLiSQL_execstate *
+enter_expr_scope(PLiSQL_execstate * estate, PLiSQL_function * func,
+				 PLiSQL_expr_scope * scope)
+{
+	PLiSQL_execstate *owner = estate->outer_estate;
+
+	scope->func = NULL;
+	if (func == estate->func)
+		return estate;
+
+	while (owner != NULL && owner->func != func)
+		owner = owner->outer_estate;
+
+	scope->estate = *estate;
+	scope->estate.func = func;
+	if (owner != NULL)
+	{
+		/* an enclosing routine */
+		scope->estate.outer_estate = owner->outer_estate;
+		scope->estate.datums = owner->datums;
+		scope->estate.ndatums = owner->ndatums;
+		scope->estate.datum_context = owner->datum_context;
+		scope->estate.trigdata = owner->trigdata;
+		scope->estate.evtrigdata = owner->evtrigdata;
+	}
+	else
+	{
+		/* a package */
+		if (!plisql_is_package_body(func))
+			elog(ERROR, "could not find the scope of an expression");
+		scope->estate.outer_estate = NULL;
+		scope->estate.datums = func->datums;
+		scope->estate.ndatums = func->ndatums;
+	}
+	scope->params = *estate->paramLI;
+	scope->params.paramFetchArg = &scope->estate;
+	scope->params.numParams = scope->estate.ndatums * 2;
+	scope->estate.paramLI = &scope->params;
+
+	scope->func = func;
+	scope->save_estate = func->cur_estate;
+	func->cur_estate = &scope->estate;
+
+	return &scope->estate;
+}
+
+static void
+leave_expr_scope(PLiSQL_expr_scope * scope)
+{
+	if (scope->func != NULL)
+		scope->func->cur_estate = scope->save_estate;
+}
+
+/*
+ * Evaluate the default value of a record's field or a cursor's parameter, with
+ * the names and rights of the routine or package that declares it.
+ *
+ * The result is allocated in mcontext.  This resets the eval_mcontext, so the
+ * caller must not have anything there.
+ */
+static Datum
+eval_default_value(PLiSQL_execstate * estate, PLiSQL_expr * expr,
+				   MemoryContext mcontext, bool *isnull, Oid *typeid,
+				   int32 *typmod)
+{
+	PLiSQL_package_frame frame;
+	PLiSQL_expr_scope scope;
+	PLiSQL_function *func = expr->func;
+	Datum		result = (Datum) 0;
+
+	memset(&frame, 0, sizeof(frame));
+	estate = enter_expr_scope(estate, func, &scope);
+
+	PG_TRY();
+	{
+		Datum		value;
+
+		if (plisql_is_package_body(func))
+		{
+			CheckPackageExecute(func->item->pkey);
+			plisql_prepare_package(func->item, false);
+			plisql_enter_package(&frame, func->item->pkey);
+		}
+
+		value = exec_eval_expr(estate, expr, isnull, typeid, typmod);
+		if (!*isnull)
+		{
+			MemoryContext oldcxt = MemoryContextSwitchTo(mcontext);
+			int16		typlen;
+			bool		typbyval;
+
+			get_typlenbyval(*typeid, &typlen, &typbyval);
+			result = datumCopy(value, typbyval, typlen);
+			MemoryContextSwitchTo(oldcxt);
+		}
+		exec_eval_cleanup(estate);
+	}
+	PG_FINALLY();
+	{
+		plisql_leave_package(&frame);
+		leave_expr_scope(&scope);
+	}
+	PG_END_TRY();
+
+	return result;
+}
+
+/*
+ * Set the parameters of a cursor that is about to be opened.
+ */
+static void
+exec_set_cursor_args(PLiSQL_execstate * estate, PLiSQL_var * curvar,
+					 PLiSQL_expr * argquery, List *argdefaults, int lineno)
+{
+	PLiSQL_row *row;
+	MemoryContext mcontext;
+	ListCell   *lc;
+
+	/*
+	 * Note: parser should already have checked that statement supplies args
+	 * iff cursor needs them, but we check again to be safe.
+	 */
+	if (curvar->cursor_explicit_argrow < 0)
+	{
+		if (argquery != NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("arguments given for cursor without arguments")));
+		return;
+	}
+	if (argquery == NULL && argdefaults == NIL)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("arguments required for cursor")));
+
+	if (OidIsValid(curvar->pkgoid))
+		row = (PLiSQL_row *) get_package_datum_bydno(estate, curvar->pkgoid,
+													 curvar->cursor_explicit_argrow);
+	else
+		row = (PLiSQL_row *) estate->datums[curvar->cursor_explicit_argrow];
+
+	if (argquery != NULL)
+	{
+		/* ----------
+		 * OPEN CURSOR with args.  We fake a SELECT ... INTO ...
+		 * statement to evaluate the args and put 'em into the
+		 * internal row.
+		 * ----------
+		 */
+		PLiSQL_stmt_execsql set_args;
+		PLiSQL_row	given = *row;
+
+		if (argdefaults != NIL)
+		{
+			/* only those that the query has values for */
+			given.nfields = 0;
+			given.varnos = palloc_array(int, row->nfields);
+			for (int i = 0; i < row->nfields; i++)
+			{
+				if (!list_member_int(argdefaults, i))
+					given.varnos[given.nfields++] = row->varnos[i];
+			}
+		}
+
+		memset(&set_args, 0, sizeof(set_args));
+		set_args.cmd_type = PLISQL_STMT_EXECSQL;
+		set_args.lineno = lineno;
+		set_args.sqlstmt = argquery;
+		set_args.into = true;
+		/* XXX historically this has not been STRICT */
+		set_args.target = (PLiSQL_variable *) (argdefaults != NIL ? &given : row);
+		set_args.target_resolved = (argdefaults != NIL || OidIsValid(row->pkgoid));
+
+		if (exec_stmt_execsql(estate, &set_args) != PLISQL_RC_OK)
+			elog(ERROR, "open cursor failed during argument processing");
+		if (argdefaults != NIL)
+			pfree(given.varnos);
+	}
+
+	if (argdefaults == NIL)
+		return;
+
+	mcontext = AllocSetContextCreate(get_stmt_mcontext(estate),
+									 "PL/iSQL cursor parameters",
+									 ALLOCSET_SMALL_SIZES);
+	foreach(lc, argdefaults)
+	{
+		int			argno = lfirst_int(lc);
+		PLiSQL_datum *param;
+		Datum		value;
+		bool		isnull;
+		Oid			typeid;
+		int32		typmod;
+
+		value = eval_default_value(estate, row->defaults[argno], mcontext,
+								   &isnull, &typeid, &typmod);
+		if (OidIsValid(row->pkgoid))
+			param = get_package_datum_bydno(estate, row->pkgoid,
+											row->varnos[argno]);
+		else
+			param = estate->datums[row->varnos[argno]];
+		exec_assign_value(estate, param, value, isnull, typeid, typmod);
+		exec_eval_cleanup(estate);
+	}
+	MemoryContextDelete(mcontext);
+}
+
+/*
+ * Build a record with the default values that its declaration gives to the
+ * fields.  As eval_default_value(), this resets the eval_mcontext.
+ */
+static Datum
+make_default_record(PLiSQL_execstate * estate, PLiSQL_row * rectype,
+					MemoryContext mcontext)
+{
+	Datum	   *values;
+	bool	   *nulls;
+	MemoryContext oldcxt;
+	Datum		result;
+
+	/* there can be records in records */
+	check_stack_depth();
+
+	values = MemoryContextAllocZero(mcontext, rectype->nfields * sizeof(Datum));
+	nulls = MemoryContextAlloc(mcontext, rectype->nfields * sizeof(bool));
+	for (int i = 0; i < rectype->nfields; i++)
+	{
+		PLiSQL_type *type = rectype->fieldtypes[i];
+
+		nulls[i] = true;
+		if (rectype->defaults[i] != NULL)
+		{
+			Oid			typeid;
+			int32		typmod;
+			Datum		value;
+
+			value = eval_default_value(estate, rectype->defaults[i], mcontext,
+									   &nulls[i], &typeid, &typmod);
+			if (type->typoid == RECORDOID && !nulls[i] &&
+				type_is_rowtype(typeid))
+				value = coerce_to_coll_record_elem(estate, value,
+												   type->atttypmod);
+			else
+				value = exec_cast_value(estate, value, &nulls[i], typeid,
+										typmod, type->typoid, type->atttypmod);
+			if (!nulls[i])
+			{
+				oldcxt = MemoryContextSwitchTo(mcontext);
+				values[i] = datumCopy(value, type->typbyval, type->typlen);
+				MemoryContextSwitchTo(oldcxt);
+			}
+			exec_eval_cleanup(estate);
+		}
+		else if (plisql_type_has_defaults(type))
+		{
+			values[i] = make_default_record(estate, type->rectype, mcontext);
+			nulls[i] = false;
+		}
+	}
+	plisql_check_record_fields(rectype, values, nulls);
+
+	oldcxt = MemoryContextSwitchTo(mcontext);
+	result = HeapTupleGetDatum(heap_form_tuple(rectype->rowtupdesc, values,
+											   nulls));
+	MemoryContextSwitchTo(oldcxt);
+
+	return result;
+}
+
+/*
+ * Give a record variable the default values of its type.  Returns false, and
+ * does nothing, if there are none.
+ */
+static bool
+init_record_var(PLiSQL_execstate * estate, PLiSQL_rec * rec)
+{
+	MemoryContext mcontext;
+	Datum		value;
+
+	if (rec->datatype == NULL || !plisql_type_has_defaults(rec->datatype))
+		return false;
+
+	mcontext = AllocSetContextCreate(get_stmt_mcontext(estate),
+									 "PL/iSQL default record",
+									 ALLOCSET_SMALL_SIZES);
+	value = make_default_record(estate, rec->datatype->rectype, mcontext);
+	exec_move_row_from_datum(estate, (PLiSQL_variable *) rec, value);
+	exec_eval_cleanup(estate);
+	MemoryContextDelete(mcontext);
+
+	return true;
+}
+
+/*
  * Plan and bind a cursor query in the scope where it was declared.
  *
  * pkgoid is the package that declares the cursor, if any.  Everybody who may
@@ -6921,50 +7357,11 @@ static Portal
 exec_open_cursor_query(PLiSQL_execstate *estate, PLiSQL_expr *query,
 					   Oid pkgoid, const char *name, int options)
 {
-	PLiSQL_function *func = query->func;
 	PLiSQL_package_frame frame;
-	PLiSQL_execstate *saved_estate = func->cur_estate;
-	PLiSQL_execstate scope_estate;
-	ParamListInfoData scope_params;
-	bool		other_scope = func != estate->func;
+	PLiSQL_expr_scope scope;
 	Portal		portal;
 
-	if (other_scope)
-	{
-		PLiSQL_execstate *owner = estate->outer_estate;
-
-		while (owner != NULL && owner->func != func)
-			owner = owner->outer_estate;
-
-		scope_estate = *estate;
-		scope_estate.func = func;
-		if (owner != NULL)
-		{
-			/* a cursor of an enclosing routine */
-			scope_estate.outer_estate = owner->outer_estate;
-			scope_estate.datums = owner->datums;
-			scope_estate.ndatums = owner->ndatums;
-			scope_estate.datum_context = owner->datum_context;
-			scope_estate.trigdata = owner->trigdata;
-			scope_estate.evtrigdata = owner->evtrigdata;
-		}
-		else
-		{
-			/* a cursor of a package */
-			if (!plisql_is_package_body(func))
-				elog(ERROR, "could not find the scope of a cursor");
-			scope_estate.outer_estate = NULL;
-			scope_estate.datums = func->datums;
-			scope_estate.ndatums = func->ndatums;
-		}
-		scope_params = *estate->paramLI;
-		scope_params.paramFetchArg = &scope_estate;
-		scope_params.numParams = scope_estate.ndatums * 2;
-		scope_estate.paramLI = &scope_params;
-		estate = &scope_estate;
-		func->cur_estate = estate;
-	}
-
+	estate = enter_expr_scope(estate, query->func, &scope);
 	memset(&frame, 0, sizeof(frame));
 
 	PG_TRY();
@@ -6987,8 +7384,7 @@ exec_open_cursor_query(PLiSQL_execstate *estate, PLiSQL_expr *query,
 	PG_FINALLY();
 	{
 		plisql_leave_package(&frame);
-		if (other_scope)
-			func->cur_estate = saved_estate;
+		leave_expr_scope(&scope);
 	}
 	PG_END_TRY();
 
@@ -7373,6 +7769,13 @@ exec_assign_value(PLiSQL_execstate * estate,
 							(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
 							 errmsg("null value cannot be assigned to variable \"%s\" declared NOT NULL",
 									var->refname)));
+				/* the elements of a collection are checked below */
+				if ((var->datatype->tbltype == NULL || isNull) &&
+					plisql_type_has_constraints(var->datatype))
+					plisql_check_type_constraints(var->datatype, newvalue,
+												  isNull,
+												  PLISQL_TARGET_VARIABLE,
+												  var->refname);
 
 				/*
 				 * If type is by-reference, copy the new value (which is
@@ -7600,6 +8003,13 @@ exec_assign_value(PLiSQL_execstate * estate,
 										valtypmod,
 										recfield->finfo.ftypeid,
 										recfield->finfo.ftypmod);
+
+				if (rec->datatype != NULL && rec->datatype->rectype != NULL &&
+					rec->datatype->rectype->constrained)
+					plisql_check_type_constraints(rec->datatype->rectype->fieldtypes[recfield->finfo.fnumber - 1],
+												  value, isNull,
+												  PLISQL_TARGET_FIELD,
+												  recfield->fieldname);
 
 				/* And assign it. */
 				expanded_record_set_field(erh, recfield->finfo.fnumber,
@@ -9982,6 +10392,11 @@ exec_move_row(PLiSQL_execstate * estate,
 			}
 			else
 			{
+				if (rec->datatype && plisql_type_has_constraints(rec->datatype))
+					plisql_check_type_constraints(rec->datatype, (Datum) 0,
+												  true, PLISQL_TARGET_VARIABLE,
+												  rec->refname);
+
 				/* Just clear it to NULL */
 				if (rec->erh)
 					DeleteExpandedObject(ExpandedRecordGetDatum(rec->erh));
@@ -12349,6 +12764,7 @@ plisql_var_collection_import(PLiSQL_execstate * estate, PLiSQL_var * var,
 				plisql_collection_set_entry(coll, i, elem);
 		}
 	}
+	check_collection_elements(var->datatype->tbltype, coll);
 
 	return coll;
 }
@@ -12379,6 +12795,14 @@ assign_record_var(PLiSQL_execstate * estate, PLiSQL_rec * rec,
 	MemoryContext ctx = NULL;
 
 	Assert(rec->dtype == PLISQL_DTYPE_REC);
+
+	if (rec->datatype != NULL && rec->datatype->rectype != NULL &&
+		rec->datatype->rectype->constrained)
+	{
+		deconstruct_expanded_record(erh);
+		plisql_check_record_fields(rec->datatype->rectype, erh->dvalues,
+								   erh->dnulls);
+	}
 
 	ctx = plisql_datum_context(estate, (PLiSQL_datum *) rec);
 

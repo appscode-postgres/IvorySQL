@@ -203,6 +203,7 @@ extern PLiSQL_type *plisql_parse_package_type(TypeName *typeName,
 														parse_pkgtype_flag flag,
 														bool missing_ok);
 extern PLiSQL_function *plisql_get_package_func(FunctionCallInfo fcinfo,  bool forValidator);
+extern void plisql_prepare_package(PackageCacheItem *item, bool isconst);
 extern void plisql_enter_package(PLiSQL_package_frame *frame, Oid pkgoid);
 extern void plisql_leave_package(PLiSQL_package_frame *frame);
 extern void plisql_remove_function_relations(PLiSQL_function *func);

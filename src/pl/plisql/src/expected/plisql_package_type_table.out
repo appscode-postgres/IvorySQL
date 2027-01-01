@@ -220,18 +220,22 @@ SELECT test_local_tab();
 
 DROP FUNCTION test_local_tab();
 --
--- Rejections (compile-time), each with a clean error and no crash.
+-- Rejections, each with a clean error and no crash.
 --
--- element NOT NULL cannot be enforced yet
+-- element NOT NULL is checked when the program runs
 CREATE OR REPLACE PACKAGE test_reject_notnull AS
     TYPE nn_t IS TABLE OF NUMBER NOT NULL;
 END test_reject_notnull;
 /
-ERROR:  NOT NULL is not supported for collection element types
-LINE 1: TYPE nn_t IS TABLE OF NUMBER NOT NULL;
-        ^
-QUERY:  TYPE nn_t IS TABLE OF NUMBER NOT NULL;
-END test_reject_notnull
+DECLARE
+    v test_reject_notnull.nn_t := test_reject_notnull.nn_t(1);
+BEGIN
+    v(1) := NULL;
+END;
+/
+ERROR:  null value cannot be assigned to an element of collection type "nn_t", whose elements are NOT NULL
+CONTEXT:  PL/iSQL function inline_code_block line 4 at collection element assignment
+DROP PACKAGE test_reject_notnull;
 -- VARRAY size limit must be positive
 CREATE OR REPLACE PACKAGE test_reject_varray0 AS
     TYPE bad_t IS VARRAY(0) OF NUMBER;

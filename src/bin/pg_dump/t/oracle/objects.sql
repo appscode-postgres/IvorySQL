@@ -258,6 +258,18 @@ BEGIN
 END;
 /
 
+-- Subtypes, and default values of fields and cursor parameters
+CREATE PACKAGE decls AS
+  SUBTYPE small IS pls_integer RANGE 1..10;
+  SUBTYPE req IS varchar2(5) NOT NULL;
+  TYPE rec IS RECORD (a small := 5, b varchar2(10) NOT NULL DEFAULT 'dflt');
+  TYPE names IS TABLE OF varchar2(10) NOT NULL;
+  CURSOR c(lo small := 1, n varchar2 DEFAULT 'x') IS SELECT lo, n FROM dual;
+END;
+/
+CREATE FUNCTION aa_small(x decls.small, y decls.req) RETURN decls.small IS r decls.rec; BEGIN RETURN x + r.a; END;
+/
+
 -- Views
 CREATE VIEW hier AS SELECT level lv, id, name, SYS_CONNECT_BY_PATH(name, '/') path FROM emp START WITH mgr IS NULL CONNECT BY PRIOR id = mgr;
 CREATE VIEW top2 AS SELECT id, name FROM emp WHERE ROWNUM <= 2;

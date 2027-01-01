@@ -98,6 +98,61 @@ TYPE <replaceable>name</replaceable> IS REF CURSOR [ RETURN <replaceable>record_
   </para>
 
   <para>
+   A subtype is another name of a type, which can add constraints to it:
+<synopsis>
+SUBTYPE <replaceable>name</replaceable> IS <replaceable>type</replaceable> [ RANGE <replaceable>low</replaceable> .. <replaceable>high</replaceable> ] [ NOT NULL ];
+</synopsis>
+   <replaceable>type</replaceable> is any type that a variable can have,
+   including <literal>%TYPE</literal>, <literal>%ROWTYPE</literal> and declared
+   types.  If it is given without a length or precision, one can be added where
+   the subtype is used, as in <literal>name(10)</literal>.
+   <literal>RANGE</literal> is for <type>PLS_INTEGER</type> and
+   <type>BINARY_INTEGER</type>, and can be used in the declaration of a
+   variable, too.  The declarations of a package specification can be used
+   elsewhere as <literal><replaceable>package</replaceable>.<replaceable>name</replaceable></literal>.
+   A value that does not meet a constraint raises the exception
+   <literal>VALUE_ERROR</literal>.  Parameters and results of functions have
+   the range and <literal>NOT NULL</literal> of a subtype, but not its length,
+   precision and scale.  The subtypes <type>NATURAL</type>,
+   <type>NATURALN</type>, <type>POSITIVE</type>, <type>POSITIVEN</type>,
+   <type>SIGNTYPE</type> and <type>SIMPLE_INTEGER</type> are predefined in
+   PL/iSQL declarations, unless there is a type with this name.
+  </para>
+
+  <para>
+   The fields of a record type can have default values and be
+   <literal>NOT NULL</literal>, and the elements of a collection type can be
+   <literal>NOT NULL</literal>:
+<synopsis>
+TYPE <replaceable>name</replaceable> IS RECORD ( <replaceable>field</replaceable> <replaceable>type</replaceable> [ [ NOT NULL ] { := | DEFAULT } <replaceable>expression</replaceable> ] [, ...] );
+TYPE <replaceable>name</replaceable> IS { TABLE | VARRAY ( <replaceable>limit</replaceable> ) } OF <replaceable>type</replaceable> [ NOT NULL ] [ INDEX BY <replaceable>type</replaceable> ];
+</synopsis>
+   A variable of the record type without a value of its own, an
+   <literal>OUT</literal> parameter, and an element that
+   <literal>EXTEND</literal> or the assignment to one of its fields adds to a
+   collection start with the default values.  Assigning
+   <literal>NULL</literal> to a record sets all fields to null, and so is an
+   error if one of them is <literal>NOT NULL</literal>.
+  </para>
+
+  <para>
+   The parameters of a cursor can have default values:
+<synopsis>
+CURSOR <replaceable>name</replaceable> ( <replaceable>parameter</replaceable> <replaceable>type</replaceable> [ { := | DEFAULT } <replaceable>expression</replaceable> ] [, ...] ) IS <replaceable>query</replaceable>;
+</synopsis>
+   <command>OPEN</command> and the cursor <literal>FOR</literal> loop can then
+   leave them out, and can use named notation,
+   <literal><replaceable>parameter</replaceable> =&gt; <replaceable>value</replaceable></literal>,
+   for the others.
+  </para>
+
+  <para>
+   The default values of fields and parameters are computed each time that they
+   are needed, with the names that are visible at the declaration.  Those of a
+   package run with the rights of the package.
+  </para>
+
+  <para>
    <literal>PRAGMA AUTONOMOUS_TRANSACTION</literal> is not supported in
    packages.  It is an error to use it there, because the changes would be lost
    if the calling transaction is rolled back.

@@ -20,6 +20,7 @@
 #include "catalog/namespace.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
+#include "nodes/nodeFuncs.h"
 #include "parser/parser.h"
 #include "parser/parse_type.h"
 #include "oracle_parser/ora_scanner.h"
@@ -120,6 +121,16 @@ static void			 declare_explicit_cursor(const char *name, int lineno,
 											 int options);
 static	PLiSQL_var	*datum_cursor(PLiSQL_datum *datum);
 static	PLiSQL_type	*read_datatype(int tok, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
+static	PLiSQL_type	*read_base_datatype(int tok, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
+static	PLiSQL_type	*read_declared_type(PLiSQL_nsitem *nsi, const char *name,
+											int tok, YYSTYPE *yylvalp,
+											YYLTYPE *yyllocp, yyscan_t yyscanner);
+static	PLiSQL_type	*size_subtype(PLiSQL_type *subtype, const char *name,
+									  const char *size, int location,
+									  yyscan_t yyscanner);
+static	void			make_subtype(const char *name, int lineno,
+									 PLiSQL_type *basetype, bool notnull);
+static	PLiSQL_nsitem *enclosing_namespace(void);
 static	void			make_cursor_type(const char *typname, int lineno,
 										 PLiSQL_type *rowtype, int location,
 										 yyscan_t yyscanner);
@@ -162,6 +173,7 @@ static	void			 check_labels(const char *start_label,
 									  int end_location,
 									  yyscan_t yyscanner);
 static	PLiSQL_expr	*read_cursor_args(PLiSQL_var *cursor, int until,
+										  List **argdefaults,
 										  YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
 static	List			*read_raise_options(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
 static	void			check_raise_parameters(PLiSQL_stmt_raise *stmt);
@@ -256,7 +268,7 @@ static	PLiSQL_stmt	*try_build_collection_method_stmt(PLcword *cword, int locatio
 %type <expr>	opt_exitcond
 
 %type <var>		cursor_variable
-%type <datum>	decl_cursor_arg
+%type <list>	decl_cursor_arg
 %type <forvariable>	for_variable
 %type <ival>	foreach_slice
 %type <stmt>	for_control
@@ -320,7 +332,7 @@ static	PLiSQL_stmt	*try_build_collection_method_stmt(PLcword *cword, int locatio
 %type <str> ora_first_opt_block_label
 %type <boolean> opt_ora_decl_start
 %type <list>	record_attr_list
-%type <datum>	record_attr
+%type <list>	record_attr
 
 /*
  * Basic non-keyword token types.  These are hard-wired into the core lexer.
@@ -479,6 +491,7 @@ static	PLiSQL_stmt	*try_build_collection_method_stmt(PLcword *cword, int locatio
 %token <keyword>	K_THEN
 %token <keyword>	K_TO
 %token <keyword>	K_TRIGGER
+%token <keyword>	K_SUBTYPE
 %token <keyword>	K_TYPE
 %token <keyword>	K_USE_COLUMN
 %token <keyword>	K_USE_VARIABLE
@@ -833,17 +846,28 @@ decl_statement	: K_TYPE decl_varname K_IS K_RECORD '('
 						new->nfields = list_length($7);
 						new->fieldnames = palloc(new->nfields * sizeof(char *));
 						new->varnos = palloc(new->nfields * sizeof(int));
+						new->fieldtypes = palloc_array(PLiSQL_type *, new->nfields);
+						new->defaults = palloc_array(PLiSQL_expr *, new->nfields);
 
 						i = 0;
 						foreach (l, $7)
 						{
-							PLiSQL_variable *arg = (PLiSQL_variable *) lfirst(l);
+							List	   *attr = lfirst(l);
+							PLiSQL_variable *arg = linitial(attr);
+
 							Assert(!arg->isconst);
 							new->fieldnames[i] = arg->refname;
 							new->varnos[i] = arg->dno;
+							new->fieldtypes[i] = lsecond(attr);
+							new->defaults[i] = lthird(attr);
+							if (new->defaults[i] != NULL ||
+								plisql_type_has_defaults(new->fieldtypes[i]))
+								new->has_defaults = true;
+							if (plisql_type_has_constraints(new->fieldtypes[i]))
+								new->constrained = true;
 							i++;
 						}
-						list_free($7);
+						list_free_deep($7);
 
 						/*
 						 * Build and bless a TupleDesc so this record type has a
@@ -906,6 +930,12 @@ decl_statement	: K_TYPE decl_varname K_IS K_RECORD '('
 
 						plisql_adddatum((PLiSQL_datum *) new);
 						plisql_ns_additem(PLISQL_NSTYPE_ROWTYPE, new->dno, new->refname);
+					}
+				| K_SUBTYPE decl_varname K_IS decl_datatype decl_notnull ';'
+					{
+						make_subtype($2.name,
+									 plisql_location_to_lineno(@1, yyscanner),
+									 $4, $5);
 					}
 				| K_TYPE decl_varname K_IS ref_cursor opt_cursor_return ';'
 					{
@@ -1169,36 +1199,27 @@ record_attr_list : record_attr
 record_attr		: decl_varname decl_datatype decl_notnull arg_decl_defval
 					{
 						PLiSQL_variable	*var;
+						PLiSQL_type	*type = $2;
 
-						/*
-						 * Per-field DEFAULT and NOT NULL are parsed but not
-						 * yet backed by any storage or enforcement: a
-						 * PLiSQL_row (the TYPE ... IS RECORD declaration
-						 * itself) has no per-field default array, and
-						 * nothing applies these defaults when a record
-						 * variable of this type is instantiated. Silently
-						 * accepting and discarding DEFAULT is a correctness
-						 * hazard, and accepting NOT NULL without ever being
-						 * able to satisfy it crashes at instantiation time
-						 * (the same "parser should have rejected NOT NULL"
-						 * invariant that decl_statement's plain variable
-						 * declaration enforces at compile time). Reject both
-						 * clearly instead, matching the "TYPE ... IS TABLE
-						 * OF" stub just above.
-						 */
-						if ($4 != NULL)
-							ereport(ERROR,
-									(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-									 errmsg("DEFAULT is not supported for TYPE ... IS RECORD fields"),
-									 parser_errposition(@4)));
 						if ($3)
+						{
+							type = plisql_copy_type(type);
+							type->notnull = true;
+						}
+						if (type->notnull && $4 == NULL)
 							ereport(ERROR,
-									(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-									 errmsg("NOT NULL is not supported for TYPE ... IS RECORD fields"),
-									 parser_errposition(@3)));
+									(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+									 errmsg("record field \"%s\" must have a default value, since it's declared NOT NULL",
+											$1.name),
+									 parser_errposition(@1)));
 
-						var = plisql_build_variable($1.name, $1.lineno, $2, true);
-						$$ = (PLiSQL_datum *) var;
+						/* A default value can't refer to the other fields */
+						if ($4 != NULL)
+							$4->ns = enclosing_namespace();
+
+						var = plisql_build_variable($1.name, $1.lineno, type, true);
+						var->no_init = true;
+						$$ = list_make3(var, type, $4);
 					}
 				;
 
@@ -1227,16 +1248,21 @@ decl_cursor_args :
 						new->fieldnames = palloc_array(char *, new->nfields);
 						new->varnos = palloc_array(int, new->nfields);
 
+						new->defaults = palloc_array(PLiSQL_expr *, new->nfields);
+
 						i = 0;
 						foreach (l, $2)
 						{
-							PLiSQL_variable *arg = (PLiSQL_variable *) lfirst(l);
+							List	   *param = lfirst(l);
+							PLiSQL_variable *arg = linitial(param);
+
 							Assert(!arg->isconst);
 							new->fieldnames[i] = arg->refname;
 							new->varnos[i] = arg->dno;
+							new->defaults[i] = lsecond(param);
 							i++;
 						}
-						list_free($2);
+						list_free_deep($2);
 
 						plisql_adddatum((PLiSQL_datum *) new);
 						$$ = (PLiSQL_datum *) new;
@@ -1253,11 +1279,19 @@ decl_cursor_arglist : decl_cursor_arg
 					}
 				;
 
-decl_cursor_arg : decl_varname decl_datatype
+decl_cursor_arg : decl_varname decl_datatype arg_decl_defval
 					{
-						$$ = (PLiSQL_datum *)
-							plisql_build_variable($1.name, $1.lineno,
-												   $2, true);
+						PLiSQL_variable *var;
+
+						/* A default value can't refer to the other parameters */
+						if ($3 != NULL)
+							$3->ns = enclosing_namespace();
+
+						var = plisql_build_variable($1.name, $1.lineno,
+													plisql_parameter_type($2),
+													true);
+						var->no_init = true;
+						$$ = list_make2(var, $3);
 					}
 				;
 
@@ -2481,7 +2515,8 @@ for_control		: for_variable K_IN
 
 							/* collect cursor's parameters if any */
 							new->argquery = read_cursor_args(cursor,
-															 K_LOOP, &yylval, &yylloc, yyscanner);
+															 K_LOOP, &new->argdefaults,
+															 &yylval, &yylloc, yyscanner);
 
 							/* create loop's private RECORD variable */
 							new->var = (PLiSQL_variable *)
@@ -3420,7 +3455,8 @@ stmt_open		: K_OPEN cursor_variable
 						else
 						{
 							/* predefined cursor query, so read args */
-							new->argquery = read_cursor_args($2, ';', &yylval, &yylloc, yyscanner);
+							new->argquery = read_cursor_args($2, ';', &new->argdefaults,
+															 &yylval, &yylloc, yyscanner);
 						}
 
 						$$ = (PLiSQL_stmt *)new;
@@ -4722,17 +4758,217 @@ read_sql_construct_ext(int until,
 }
 
 /*
+ * Read a bound of RANGE
+ */
+static int32
+read_range_bound(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
+{
+	int			tok = yylex(yylvalp, yyllocp, yyscanner);
+	bool		negative = (tok == '-');
+
+	if (negative)
+		tok = yylex(yylvalp, yyllocp, yyscanner);
+	if (tok != ICONST)
+		yyerror(yyllocp, NULL, yyscanner, "syntax error, expected an integer");
+	return negative ? -yylvalp->ival : yylvalp->ival;
+}
+
+/*
  * Read a datatype declaration, consuming the current lookahead token if any.
  * Returns a PLiSQL_type struct.
+ *
+ * The type can be followed by RANGE low..high.
  */
 static PLiSQL_type *
 read_datatype(int tok, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
+{
+	PLiSQL_type *result;
+	int			location;
+	int32		low;
+	int32		high;
+
+	result = read_base_datatype(tok, yylvalp, yyllocp, yyscanner);
+
+	tok = yylex(yylvalp, yyllocp, yyscanner);
+	if (!token_is_word(tok, yylvalp, "range"))
+	{
+		plisql_push_back_token(tok, yylvalp, yyllocp, yyscanner);
+		return result;
+	}
+
+	location = *yyllocp;
+	low = read_range_bound(yylvalp, yyllocp, yyscanner);
+	if (yylex(yylvalp, yyllocp, yyscanner) != DOT_DOT)
+		yyerror(yyllocp, NULL, yyscanner, "syntax error, expected \"..\"");
+	high = read_range_bound(yylvalp, yyllocp, yyscanner);
+
+	if (result->typoid != INT4OID)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("RANGE cannot be used with type %s",
+						format_type_be(result->typoid)),
+				 errhint("Use PLS_INTEGER or BINARY_INTEGER."),
+				 parser_errposition(location)));
+	if (low > high)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("lower bound of RANGE must not be greater than the upper bound"),
+				 parser_errposition(location)));
+	if (result->has_range &&
+		(low < result->range_low || high > result->range_high))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("RANGE must be within that of the base type"),
+				 errdetail("The range of the base type is %d .. %d.",
+						   result->range_low, result->range_high),
+				 parser_errposition(location)));
+
+	result = plisql_copy_type(result);
+	result->has_range = true;
+	result->range_low = low;
+	result->range_high = high;
+	result->unsized_name = NULL;
+	return result;
+}
+
+/*
+ * If a name is that of a type declared in this routine or package, return the
+ * type; if not, return NULL.
+ *
+ * tok is the token that follows the name.  After the name of a subtype, it can
+ * start a length or precision.
+ */
+static PLiSQL_type *
+read_declared_type(PLiSQL_nsitem *nsi, const char *name, int tok,
+				   YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
+{
+	PLiSQL_datum *datum;
+	PLiSQL_type *result;
+
+	if (nsi == NULL)
+		return NULL;
+
+	datum = plisql_Datums[nsi->itemno];
+	switch (nsi->itemtype)
+	{
+		case PLISQL_NSTYPE_ROWTYPE:
+			result = plisql_build_record_datatype((PLiSQL_row *) datum);
+			break;
+		case PLISQL_NSTYPE_TBLTYPE:
+
+			/*
+			 * A "TYPE ... IS TABLE OF / VARRAY" declaration resolves to its
+			 * backing array type (elem[]); a variable of the type is therefore
+			 * an ordinary array-typed scalar.
+			 */
+			result = plisql_build_tbl_datatype((PLiSQL_tbl_type *) datum);
+			break;
+		case PLISQL_NSTYPE_CURTYPE:
+			result = plisql_build_cursor_datatype((PLiSQL_cursor_type *) datum);
+			break;
+		case PLISQL_NSTYPE_SUBTYPE:
+			result = plisql_copy_type(((PLiSQL_subtype *) datum)->type);
+			if (tok == '(')
+			{
+				StringInfoData size;
+				int			location = *yyllocp;
+				int			parenlevel = 1;
+
+				do
+				{
+					tok = yylex(yylvalp, yyllocp, yyscanner);
+					if (tok == 0 || tok == ';')
+						yyerror(yyllocp, NULL, yyscanner, "mismatched parentheses");
+					if (tok == '(')
+						parenlevel++;
+					else if (tok == ')')
+						parenlevel--;
+				} while (parenlevel > 0);
+				tok = yylex(yylvalp, yyllocp, yyscanner);
+
+				initStringInfo(&size);
+				plisql_append_source_text(&size, location, *yyllocp, yyscanner);
+				result = size_subtype(result, name, size.data, location,
+									  yyscanner);
+				pfree(size.data);
+			}
+			break;
+		default:
+			return NULL;
+	}
+
+	plisql_push_back_token(tok, yylvalp, yyllocp, yyscanner);
+	return result;
+}
+
+/*
+ * Add a length or precision, "(...)", to a subtype that has none.
+ */
+static PLiSQL_type *
+size_subtype(PLiSQL_type *subtype, const char *name, const char *size,
+			 int location, yyscan_t yyscanner)
+{
+	PLiSQL_type *result;
+	char	   *type_name;
+
+	if (subtype->unsized_name == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("type name \"%s\" cannot be constrained", name),
+				 errdetail("Its base type already has a length, precision or range, or cannot have one."),
+				 parser_errposition(location)));
+
+	type_name = psprintf("%s%s", subtype->unsized_name, size);
+	result = parse_datatype(type_name, location, yyscanner);
+	pfree(type_name);
+	result->notnull = subtype->notnull;
+	return result;
+}
+
+/*
+ * Build the datum of a SUBTYPE declaration.
+ */
+static void
+make_subtype(const char *name, int lineno, PLiSQL_type *basetype, bool notnull)
+{
+	PLiSQL_subtype *subtype = palloc0_object(PLiSQL_subtype);
+
+	subtype->row.dtype = PLISQL_DTYPE_ROW;
+	subtype->row.refname = pstrdup(name);
+	subtype->row.lineno = lineno;
+	subtype->type = plisql_copy_type(basetype);
+	subtype->type->is_subtype = true;
+	if (notnull)
+		subtype->type->notnull = true;
+
+	plisql_adddatum((PLiSQL_datum *) subtype);
+	plisql_ns_additem(PLISQL_NSTYPE_SUBTYPE, subtype->row.dno, subtype->row.refname);
+}
+
+/*
+ * Get the namespace around the innermost label, which is where the fields of a
+ * record type or the parameters of a cursor are being declared.
+ */
+static PLiSQL_nsitem *
+enclosing_namespace(void)
+{
+	PLiSQL_nsitem *ns = plisql_ns_top();
+
+	while (ns->itemtype != PLISQL_NSTYPE_LABEL)
+		ns = ns->prev;
+	return ns->prev;
+}
+
+/*
+ * Workhorse of read_datatype(): read a datatype without a range
+ */
+static PLiSQL_type *
+read_base_datatype(int tok, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 {
 	StringInfoData ds;
 	char	   *type_name;
 	int			startlocation;
 	PLiSQL_type *result = NULL;
-	PLiSQL_nsitem *rcns = NULL;
 	int			parenlevel = 0;
 
 	/* Should only be called while parsing DECLARE sections */
@@ -4766,52 +5002,13 @@ read_datatype(int tok, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 		}
 		else
 		{
-			rcns = plisql_ns_lookup(plisql_ns_top(), false, dtname, NULL, NULL, NULL);
-
-			/* handle the record type defined in PL block */
-			if (rcns && rcns->itemtype == PLISQL_NSTYPE_ROWTYPE)
-			{
-				PLiSQL_row *rtype = (PLiSQL_row *) plisql_Datums[rcns->itemno];
-
-				/*
-				 * Use the blessed TupleDesc's typmod so that variables of
-				 * this type carry enough structure information to be
-				 * instantiated without a prior full-row assignment.
-				 */
-				int32 rec_typmod = (rtype->rowtupdesc != NULL)
-								   ? rtype->rowtupdesc->tdtypmod
-								   : -1;
-				result = plisql_build_datatype(RECORDOID, rec_typmod,
-											   InvalidOid, NULL);
-				if (result)
-				{
-					plisql_push_back_token(tok, yylvalp, yyllocp, yyscanner);
-					return result;
-				}
-			}
-			/* handle the collection type defined in PL block */
-			else if (rcns && rcns->itemtype == PLISQL_NSTYPE_TBLTYPE)
-			{
-				PLiSQL_tbl_type *tbltype =
-					(PLiSQL_tbl_type *) plisql_Datums[rcns->itemno];
-
-				/*
-				 * A "TYPE ... IS TABLE OF / VARRAY" declaration resolves
-				 * to its backing array type (elem[]); a variable of the
-				 * type is therefore an ordinary array-typed scalar.
-				 */
-				result = plisql_build_tbl_datatype(tbltype);
-				plisql_push_back_token(tok, yylvalp, yyllocp, yyscanner);
+			result = read_declared_type(plisql_ns_lookup(plisql_ns_top(), false,
+														 dtname, NULL, NULL,
+														 NULL),
+										dtname, tok, yylvalp, yyllocp,
+										yyscanner);
+			if (result)
 				return result;
-			}
-			/* handle the cursor type defined in PL block */
-			else if (rcns && rcns->itemtype == PLISQL_NSTYPE_CURTYPE)
-			{
-				result = plisql_build_cursor_datatype((PLiSQL_cursor_type *)
-													  plisql_Datums[rcns->itemno]);
-				plisql_push_back_token(tok, yylvalp, yyllocp, yyscanner);
-				return result;
-			}
 		}
 	}
 	else if (plisql_token_is_unreserved_keyword(tok))
@@ -4829,6 +5026,16 @@ read_datatype(int tok, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 									K_ROWTYPE, "rowtype"))
 				result = plisql_parse_wordrowtype(dtname);
 		}
+		else
+		{
+			result = read_declared_type(plisql_ns_lookup(plisql_ns_top(), false,
+														 dtname, NULL, NULL,
+														 NULL),
+										dtname, tok, yylvalp, yyllocp,
+										yyscanner);
+			if (result)
+				return result;
+		}
 	}
 	else if (tok == T_CWORD)
 	{
@@ -4844,6 +5051,23 @@ read_datatype(int tok, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 			else if (tok_is_keyword(tok, yylvalp,
 									K_ROWTYPE, "rowtype"))
 				result = plisql_parse_cwordrowtype(dtnames);
+		}
+		else if (list_length(dtnames) == 2)
+		{
+			int			nnames;
+			PLiSQL_nsitem *nsi;
+
+			/* a type of an enclosing block, qualified with its label */
+			nsi = plisql_ns_lookup(plisql_ns_top(), false,
+								   strVal(linitial(dtnames)),
+								   strVal(lsecond(dtnames)), NULL, &nnames);
+			if (nsi != NULL && nnames == 2)
+			{
+				result = read_declared_type(nsi, NameListToString(dtnames),
+											tok, yylvalp, yyllocp, yyscanner);
+				if (result)
+					return result;
+			}
 		}
 	}
 
@@ -4913,6 +5137,10 @@ read_datatype(int tok, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 			tok == K_PARALLEL_ENABLE || tok == K_DETERMINISTIC ||
 			tok == K_PIPELINED) && parenlevel == 0)
 			break;
+		/* see read_datatype() */
+		if (parenlevel == 0 && *yyllocp != startlocation &&
+			token_is_word(tok, yylvalp, "range"))
+			break;
 		if (tok == '(')
 			parenlevel++;
 		else if (tok == ')')
@@ -4961,6 +5189,12 @@ make_cursor_type(const char *typname, int lineno, PLiSQL_type *rowtype,
 	curtype->row.refname = pstrdup(typname);
 	curtype->row.lineno = lineno;
 	curtype->rowtype = rowtype;
+	if (rowtype != NULL && rowtype->rectype != NULL)
+	{
+		/* %ROWTYPE does not inherit default values and constraints */
+		curtype->rowtype = plisql_copy_type(rowtype);
+		curtype->rowtype->rectype = NULL;
+	}
 
 	plisql_adddatum((PLiSQL_datum *) curtype);
 	plisql_ns_additem(PLISQL_NSTYPE_CURTYPE, curtype->row.dno, curtype->row.refname);
@@ -4995,17 +5229,11 @@ make_tbl_type(const char *typname, int lineno, char tbl_kind,
 	Oid			keytypoid = InvalidOid;
 	const char *kindstr = (tbl_kind == PLISQL_TBL_VARRAY) ? "VARRAY" : "TABLE";
 
-	/*
-	 * A NOT NULL element constraint can't be enforced without executor
-	 * support, and silently discarding it would be a correctness hazard,
-	 * so reject it for now (mirrors the "TYPE ... IS RECORD" field
-	 * clauses this first cut also rejects).
-	 */
 	if (elem_notnull)
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("NOT NULL is not supported for collection element types"),
-				 parser_errposition(location)));
+	{
+		elemtype = plisql_copy_type(elemtype);
+		elemtype->notnull = true;
+	}
 
 	/* Nested collections (TABLE OF an array/collection) are not supported. */
 	if (elemtype->typisarray)
@@ -5086,10 +5314,13 @@ make_tbl_type(const char *typname, int lineno, char tbl_kind,
 	tbl->arraytypoid = arraytypoid;
 	/* the array type inherits the element's typmod (see plisql_build_datatype_arrayof) */
 	tbl->arraytypmod = elemtype->atttypmod;
+	tbl->elemtype = elemtype;
+	tbl->row.constrained = plisql_type_has_constraints(elemtype);
 	if (keytype != NULL)
 	{
 		tbl->keytypoid = keytypoid;
 		tbl->keytypmod = keytype->atttypmod;
+		tbl->keytype = keytype;
 	}
 
 	plisql_adddatum((PLiSQL_datum *) tbl);
@@ -5368,8 +5599,7 @@ coll_types_match(PLiSQL_datum *a, PLiSQL_datum *b)
 			ta->elemtypmod == tb->elemtypmod &&
 			ta->elemcollation == tb->elemcollation &&
 			ta->tbl_kind == tb->tbl_kind &&
-			ta->varray_limit == tb->varray_limit &&
-			ta->elemnotnull == tb->elemnotnull);
+			ta->varray_limit == tb->varray_limit);
 }
 
 /*
@@ -6635,7 +6865,25 @@ parse_datatype(const char *string, int location, yyscan_t yyscanner)
 	{
         MemoryContextSwitchTo(oldCxt);
 		error_context_stack = syntax_errcontext.previous;
+		if (typeName->typmods != NIL && result->is_subtype)
+			result = size_subtype(result, NameListToString(typeName->names),
+								  strchr(string, '('), location, yyscanner);
 		return result;
+	}
+
+	/* Unless there is such a type, it can be a predefined subtype. */
+	if (list_length(typeName->names) == 1 && typeName->typmods == NIL &&
+		typeName->arrayBounds == NIL &&
+		LookupTypeNameOid(NULL, typeName, true) == InvalidOid)
+	{
+		MemoryContextSwitchTo(oldCxt);
+		result = plisql_predefined_subtype(strVal(linitial(typeName->names)));
+		if (result != NULL)
+		{
+			error_context_stack = syntax_errcontext.previous;
+			return result;
+		}
+		MemoryContextSwitchTo(plisql_compile_tmp_cxt);
 	}
 
 	typenameTypeIdAndMod(NULL, typeName, &type_id, &typmod);
@@ -6645,9 +6893,16 @@ parse_datatype(const char *string, int location, yyscan_t yyscanner)
 	error_context_stack = syntax_errcontext.previous;
 
 	/* Okay, build a PLiSQL_type data structure for it */
-	return plisql_build_datatype(type_id, typmod,
-								  plisql_curr_compile->fn_input_collation,
-								  typeName);
+	result = plisql_build_datatype(type_id, typmod,
+								   plisql_curr_compile->fn_input_collation,
+								   typeName);
+
+	/* The parser adds the default length of a string type, at no location. */
+	if (typeName->arrayBounds == NIL &&
+		(typeName->typmods == NIL ||
+		 exprLocation(linitial(typeName->typmods)) < 0))
+		result->unsized_name = pstrdup(string);
+	return result;
 }
 
 /*
@@ -6685,7 +6940,8 @@ check_labels(const char *start_label, const char *end_label, int end_location, y
  * parens).
  */
 static PLiSQL_expr *
-read_cursor_args(PLiSQL_var *cursor, int until, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
+read_cursor_args(PLiSQL_var *cursor, int until, List **argdefaults,
+				 YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 {
 	PLiSQL_expr *expr;
 	PLiSQL_row *row;
@@ -6694,6 +6950,7 @@ read_cursor_args(PLiSQL_var *cursor, int until, YYSTYPE *yylvalp, YYLTYPE *yyllo
 	char	  **argv;
 	StringInfoData ds;
 	bool		any_named = false;
+	bool		more_args;
 	PLiSQL_var	*real_cursor = NULL;
 	bool		is_packagevar = false;
 
@@ -6721,14 +6978,6 @@ read_cursor_args(PLiSQL_var *cursor, int until, YYSTYPE *yylvalp, YYLTYPE *yyllo
 		return NULL;
 	}
 
-	/* Else better provide arguments */
-	if (tok != '(')
-		ereport(ERROR,
-				(errcode(ERRCODE_SYNTAX_ERROR),
-				 errmsg("cursor \"%s\" has arguments",
-						cursor->refname),
-				 parser_errposition(*yyllocp)));
-
 	/*
 	 * Read the arguments, one by one.
 	 */
@@ -6742,9 +6991,31 @@ read_cursor_args(PLiSQL_var *cursor, int until, YYSTYPE *yylvalp, YYLTYPE *yyllo
 	else
 		row = (PLiSQL_row *) plisql_Datums[cursor->cursor_explicit_argrow];
 
+	/* Else better provide arguments, unless all have a default value */
+	if (tok != '(')
+	{
+		for (argc = 0; argc < row->nfields; argc++)
+		{
+			if (row->defaults[argc] == NULL)
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("cursor \"%s\" has arguments",
+								cursor->refname),
+						 parser_errposition(*yyllocp)));
+		}
+		plisql_push_back_token(tok, yylvalp, yyllocp, yyscanner);
+	}
+
 	argv = palloc0_array(char *, row->nfields);
 
-	for (argc = 0; argc < row->nfields; argc++)
+	more_args = (tok == '(');
+	if (more_args && plisql_peek(yyscanner) == ')')
+	{
+		(void) yylex(yylvalp, yyllocp, yyscanner);
+		more_args = false;
+	}
+
+	for (argc = 0; more_args; argc++)
 	{
 		PLiSQL_expr *item;
 		int			endtoken;
@@ -6794,7 +7065,20 @@ read_cursor_args(PLiSQL_var *cursor, int until, YYSTYPE *yylvalp, YYLTYPE *yyllo
 			any_named = true;
 		}
 		else
+		{
+			if (any_named)
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("positional argument cannot follow named argument"),
+						 parser_errposition(arglocation)));
+			if (argc >= row->nfields)
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("too many arguments for cursor \"%s\"",
+								cursor->refname),
+						 parser_errposition(arglocation)));
 			argpos = argc;
+		}
 
 		if (argv[argpos] != NULL)
 			ereport(ERROR,
@@ -6816,41 +7100,38 @@ read_cursor_args(PLiSQL_var *cursor, int until, YYSTYPE *yylvalp, YYLTYPE *yyllo
 								  NULL, &endtoken, yylvalp, yyllocp, yyscanner);
 
 		argv[argpos] = item->query;
-
-		if (endtoken == ')' && !(argc == row->nfields - 1))
-			ereport(ERROR,
-					(errcode(ERRCODE_SYNTAX_ERROR),
-					 errmsg("not enough arguments for cursor \"%s\"",
-							cursor->refname),
-					 parser_errposition(*yyllocp)));
-
-		if (endtoken == ',' && (argc == row->nfields - 1))
-			ereport(ERROR,
-					(errcode(ERRCODE_SYNTAX_ERROR),
-					 errmsg("too many arguments for cursor \"%s\"",
-							cursor->refname),
-					 parser_errposition(*yyllocp)));
+		more_args = (endtoken == ',');
 	}
 
-	/* Make positional argument list */
+	/* Make positional argument list, and a list of those not given */
 	initStringInfo(&ds);
 	for (argc = 0; argc < row->nfields; argc++)
 	{
-		Assert(argv[argc] != NULL);
+		if (argv[argc] == NULL)
+		{
+			if (row->defaults[argc] == NULL)
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("not enough arguments for cursor \"%s\"",
+								cursor->refname),
+						 parser_errposition(*yyllocp)));
+			*argdefaults = lappend_int(*argdefaults, argc);
+			continue;
+		}
 
 		/*
 		 * Because named notation allows permutated argument lists, include
 		 * the parameter name for meaningful runtime errors.
 		 */
+		if (ds.len > 0)
+			appendStringInfoString(&ds, ", ");
 		appendStringInfoString(&ds, argv[argc]);
 		if (any_named)
 			appendStringInfo(&ds, " AS %s",
 							 quote_identifier(row->fieldnames[argc]));
-		if (argc < row->nfields - 1)
-			appendStringInfoString(&ds, ", ");
 	}
 
-	expr = make_plisql_expr(ds.data, RAW_PARSE_PLISQL_EXPR);
+	expr = ds.len > 0 ? make_plisql_expr(ds.data, RAW_PARSE_PLISQL_EXPR) : NULL;
 	pfree(ds.data);
 
 	/* Next we'd better find the until token */

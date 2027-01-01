@@ -514,7 +514,12 @@ internal_get_result_type(Oid funcid,
 
 		ReleaseSysCache(tp);
 
-		if (!type_is_rowtype(rettype) && SPI_get_connected() <= 0)
+		/*
+		 * Outside of PL/iSQL, a function with OUT parameters returns them
+		 * along with its result.  Within it, see ExecInitFuncWithOutParams().
+		 */
+		if (!type_is_rowtype(rettype) && SPI_get_connected() < 0 &&
+			call_expr != NULL && IsA(call_expr, FuncExpr))
 		{
 			FuncExpr   *func = (FuncExpr *) call_expr;
 

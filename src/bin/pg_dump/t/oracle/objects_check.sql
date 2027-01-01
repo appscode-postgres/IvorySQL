@@ -61,6 +61,16 @@ BEGIN
 END;
 /
 \df aa_cursor_row
+DECLARE r decls.rec; l decls.names := decls.names('a');
+BEGIN
+  RAISE NOTICE '% %', r, aa_small(2, 'long name');
+  FOR i IN decls.c(n => 'y') LOOP RAISE NOTICE '%', i; END LOOP;
+  BEGIN l(1) := NULL; EXCEPTION WHEN VALUE_ERROR THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN r.a := aa_small(6, 'a'); EXCEPTION WHEN VALUE_ERROR THEN RAISE NOTICE '%', SQLERRM; END;
+  r.a := aa_small(1, NULL);
+END;
+/
+\df aa_small
 \d with_cursor
 SELECT count(*) FROM ALL_SYNONYMS WHERE synonym_name IN ('EMP_S','PKG_S','MISSING_S','EMP_PUB');
 SELECT synname, synnamespace::regnamespace, synobjschema, synobjname FROM pg_synonym ORDER BY 1;

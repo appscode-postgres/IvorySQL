@@ -43,7 +43,7 @@ ora_collection_check(PG_FUNCTION_ARGS)
 						limit, nelems)));
 	if (PG_GETARG_BOOL(2) && array_contains_nulls(array))
 		ereturn(fcinfo->context, (Datum) 0,
-				(errcode(ERRCODE_NOT_NULL_VIOLATION),
+				(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
 				 errmsg("elements of this collection type must not be null")));
 
 	PG_RETURN_BOOL(true);

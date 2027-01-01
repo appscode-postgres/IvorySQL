@@ -40,6 +40,7 @@
 #include "nodes/nodeFuncs.h"
 #include "nodes/makefuncs.h"
 #include "access/htup_details.h"
+#include "catalog/namespace.h"
 #include "catalog/pg_attribute.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
@@ -136,6 +137,8 @@ static TupleDesc build_subprocfunction_result_tupdesc_t(PLiSQL_subproc_function 
 static void plisql_subprocfunc_HashTableInsert(HTAB *hashp,
 											   PLiSQL_function * function,
 											   PLiSQL_func_hashkey * func_key);
+static Node *transform_argdefault(ParseState *pstate, Node *expr,
+								  PLiSQL_function *owner);
 static Node *plisql_get_subprocfunc_argdefaults(ParseState *pstate,
 												PLiSQL_subproc_function * subprocfunc, int argno);
 static void plisql_init_subprocfunc_compile(PLiSQL_subproc_function * subprocfunc);
@@ -334,7 +337,7 @@ plisql_build_variable_from_funcargs(PLiSQL_subproc_function * subprocfunc, bool 
 			argdtype = plisql_build_datatype(argtypes[i], -1,
 											 function->fn_input_collation, NULL);
 		else
-			argdtype = argitem->type;
+			argdtype = plisql_parameter_type(argitem->type);
 
 		/* Disallow pseudotype argument */
 		/* (note we already replaced polymorphic types) */
@@ -491,10 +494,13 @@ plisql_build_variable_from_funcargs(PLiSQL_subproc_function * subprocfunc, bool 
 
 			snprintf(buf, sizeof(buf), "$%d", i + 1);
 
-			argdtype = plisql_build_datatype(argtypeid,
-								-1,
-								function->fn_input_collation,
-								NULL);
+			if (plisql_type_has_constraints(subprocfunc->rettype))
+				argdtype = plisql_parameter_type(subprocfunc->rettype);
+			else
+				argdtype = plisql_build_datatype(argtypeid,
+												 -1,
+												 function->fn_input_collation,
+												 NULL);
 			argvariable = plisql_build_variable("_RETVAL_", 0, argdtype, false);
 			function->fn_ret_vardno = argvariable->dno;
 
@@ -579,6 +585,9 @@ no_argument:
 	 * Record the resolved basic result type information.
 	 */
 	function->fn_rettype = rettypeid;
+	if (subprocfunc->rettype != NULL && noutargs == 0 &&
+		plisql_type_has_constraints(subprocfunc->rettype))
+		function->ret_datatype = subprocfunc->rettype;
 	function->fn_retset = false;
 	function->fn_nargs = nargs;
 
@@ -2876,6 +2885,34 @@ plisql_subprocfunc_HashTableInsert(HTAB *hashp, PLiSQL_function * function,
 }
 
 /*
+ * Transform the default value of a parameter that is used for a call.  The
+ * names in it are those that the package with the subprogram sees, so that
+ * the caller's search_path can't make them refer to something else.
+ */
+static Node *
+transform_argdefault(ParseState *pstate, Node *expr, PLiSQL_function *owner)
+{
+	RoutineSchemaFrame schemaframe;
+	Node	   *volatile result = NULL;
+
+	if (owner == NULL || !OidIsValid(owner->fn_schema))
+		return transformExpr(pstate, expr, EXPR_KIND_FUNCTION_DEFAULT);
+
+	EnterRoutineSchema(&schemaframe, owner->fn_schema);
+	PG_TRY();
+	{
+		result = transformExpr(pstate, expr, EXPR_KIND_FUNCTION_DEFAULT);
+	}
+	PG_FINALLY();
+	{
+		LeaveRoutineSchema(&schemaframe);
+	}
+	PG_END_TRY();
+
+	return result;
+}
+
+/*
  * Retrieve the default expression for a subproc function argument.
  */
 static Node *
@@ -2912,7 +2949,7 @@ plisql_get_subprocfunc_argdefaults(ParseState *pstate, PLiSQL_subproc_function *
 
 		res = (ResTarget *) linitial(selectnode->targetList);
 
-		sql_expr = transformExpr(pstate, res->val, EXPR_KIND_FUNCTION_DEFAULT);
+		sql_expr = transform_argdefault(pstate, res->val, argitem->defexpr->func);
 		Assert(sql_expr != NULL);
 
 		/* Persist in the function's memory context */
@@ -3758,6 +3795,19 @@ try_resolve_collection_call(ParseState *pstate, List *funcname,
 											  funcid, rettype, retset,
 											  nvargs, vatype, true_typeids,
 											  argdefaults, result);
+
+	/* a subtype of a collection type has the constructor of that */
+	if (nse->itemtype == PLISQL_NSTYPE_SUBTYPE && name2 == NULL)
+	{
+		PLiSQL_subtype *subtype = (PLiSQL_subtype *) estate->datums[nse->itemno];
+
+		if (subtype->type->tbltype != NULL)
+			return resolve_collection_constructor(pstate, subtype->type->tbltype,
+												  fargs, nargs, argtypes,
+												  funcid, rettype, retset,
+												  nvargs, vatype, true_typeids,
+												  argdefaults, result);
+	}
 
 	return false;
 }

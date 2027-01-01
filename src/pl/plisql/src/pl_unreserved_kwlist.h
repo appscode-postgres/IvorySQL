@@ -135,6 +135,8 @@ PG_KEYWORD("slice", K_SLICE)
 PG_KEYWORD("sqlstate", K_SQLSTATE)
 PG_KEYWORD("stacked", K_STACKED)
 PG_KEYWORD("static", K_STATIC)
+/* absent from unreserved_keyword for the same reason as "type" below */
+PG_KEYWORD("subtype", K_SUBTYPE)
 PG_KEYWORD("table", K_TABLE)
 PG_KEYWORD("table_name", K_TABLE_NAME)
 PG_KEYWORD("trigger", K_TRIGGER)
