@@ -2126,8 +2126,11 @@ SELECT point(1, 2).add(5).total() FROM dual;
    true for it.  Indexes on <type>INTEGER</type> and <type>SMALLINT</type>
    columns can be used for a comparison with a <type>NUMBER</type>.  For a column
    of type <type>BIGINT</type>, the parameter is a <type>BIGINT</type> and can't
-   have a fraction.  A literal such as <literal>'2.5'</literal> gets the type of
-   the other operand, and <literal>'2.5' + 1</literal> raises an error.
+   have a fraction.  A literal such as <literal>'2'</literal> gets the type of
+   the other operand.  If that is an integer type and the literal is a number that
+   isn't valid for it, such as <literal>'2.5'</literal>, the literal is a
+   <type>NUMBER</type>.  This holds for the arguments of built-in functions, too.
+   But an integer column can't store such a literal without a conversion.
   </para>
 
   <para>

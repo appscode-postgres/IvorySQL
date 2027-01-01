@@ -54,6 +54,36 @@ SELECT COUNT(*) FROM operand_t WHERE d < (-NULL);
 SELECT NULL + 1 AS a, NULL - 1 AS b, -NULL AS c, NULL * NULL AS d FROM dual;
 DROP TABLE operand_t;
 
+-- A string that is a number, but no integer, is a NUMBER
+SELECT '2.5' + 1 AS a, 1 - '2.5' AS b, '2.5' * 2 AS c, 5 / '2.5' AS d, '1e3' + 1 AS e,
+       ' .5 ' + 1 AS f, '3000000000' + 1 AS g FROM dual;
+SELECT MOD('2.5', 2) AS a, MOD(7, '2.5') AS b, ABS('-2.5') AS c, POWER('2.5', 2) AS d,
+       SUBSTR('abcdef', '2.9', '2.1') AS e, LPAD('x', '3.7', '-') AS f FROM dual;
+SELECT pg_typeof('2' + 1) AS a, pg_typeof('2.0' + 1) AS b, pg_typeof(MOD('7', 2)) AS c FROM dual;
+CREATE TABLE operand_l (id int PRIMARY KEY, b bigint UNIQUE);
+INSERT INTO operand_l SELECT g, g FROM generate_series(1, 4) g;
+SELECT COUNT(*) FROM operand_l WHERE id = '2.5' OR b = '2.5' OR '2.5' = id;
+SELECT id FROM operand_l WHERE id <> '2.5' AND b > '2.5' AND '3.5' >= id AND b <= '3.0' ORDER BY id;
+SELECT id FROM operand_l WHERE id BETWEEN '1.5' AND '3.5' ORDER BY id;
+SELECT id FROM operand_l WHERE id IN ('2.5', '3', 4) ORDER BY id;
+SELECT id FROM operand_l WHERE id NOT IN ('2.5', '3.0', 4) ORDER BY id;
+SELECT id FROM operand_l WHERE b IN ('2.5', '3.0', '4', 1) ORDER BY id;
+SELECT COUNT(*) FROM dual WHERE '2.5' IN (1, 2) OR '2.0' IN (1, 2);
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+EXPLAIN (COSTS OFF) SELECT * FROM operand_l WHERE id = '2';
+EXPLAIN (COSTS OFF) SELECT * FROM operand_l WHERE id > '2.5';
+EXPLAIN (COSTS OFF) SELECT * FROM operand_l WHERE id IN ('2.5', '3');
+EXPLAIN (COSTS OFF) SELECT * FROM operand_l WHERE b = '2';
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+-- no numbers
+SELECT 'x' + 1 FROM dual;
+SELECT 'nan' + 1 FROM dual;
+SELECT MOD('2.5x', 2) FROM dual;
+SELECT id FROM operand_l WHERE id = '2,5';
+DROP TABLE operand_l;
+
 -- An integer column is compared with a NUMBER without converting the column, so
 -- that an index can be used.  The result is that of the numbers.
 CREATE TABLE operand_i (i integer, s smallint);

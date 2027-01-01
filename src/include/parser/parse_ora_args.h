@@ -34,6 +34,7 @@ extern bool OraIsComparison(List *opname);
 extern void OraCheckOperandTypes(ParseState *pstate, List *opname,
 								 Oid ltype, Oid rtype, int location);
 extern bool OraIsUntypedParam(Node *node);
+extern bool OraIsNumberLiteral(Node *node, Oid integer_type);
 extern Node *OraParamToNumber(ParseState *pstate, Node *node);
 extern void OraResolveOperandParams(ParseState *pstate, List *opname,
 									Node **ltree, Node **rtree);

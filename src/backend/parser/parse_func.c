@@ -1083,9 +1083,10 @@ ParseFuncOrColumnInternal(ParseState *pstate, List *funcname, List *fargs,
 	}
 
 	/*
-	 * If a built-in function takes an integer for such a parameter, use the
-	 * function for NUMBER, or else ignore the fraction, as Oracle does.  Other
-	 * functions are only looked up with NUMBER if nothing was found.
+	 * If a built-in function takes an integer for such a parameter, or for a
+	 * string like '2.5', use the function for NUMBER, or else ignore the
+	 * fraction, as Oracle does.  For parameters, other functions are only looked
+	 * up with NUMBER if nothing was found.
 	 */
 	if (ORA_PARSER == compatible_db && !is_column && argnames == NIL &&
 		function_from == FUNC_FROM_PG_PROC &&
@@ -1100,11 +1101,13 @@ ParseFuncOrColumnInternal(ParseState *pstate, List *funcname, List *fargs,
 			int			i = foreach_current_index(arg);
 
 			types[i] = actual_arg_types[i];
-			if (OraIsUntypedParam(arg) &&
-				(fdresult != FUNCDETAIL_NORMAL ||
-				 declared_arg_types[i] == INT2OID ||
-				 declared_arg_types[i] == INT4OID ||
-				 declared_arg_types[i] == INT8OID))
+			if ((OraIsUntypedParam(arg) &&
+				 (fdresult != FUNCDETAIL_NORMAL ||
+				  declared_arg_types[i] == INT2OID ||
+				  declared_arg_types[i] == INT4OID ||
+				  declared_arg_types[i] == INT8OID)) ||
+				(fdresult == FUNCDETAIL_NORMAL &&
+				 OraIsNumberLiteral(arg, declared_arg_types[i])))
 			{
 				types[i] = NUMBEROID;
 				found = true;

@@ -35,6 +35,7 @@
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_type.h"
 #include "nodes/makefuncs.h"
+#include "nodes/miscnodes.h"
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_coerce.h"
 #include "parser/parse_func.h"
@@ -42,8 +43,10 @@
 #include "parser/parse_ora_raw.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
+#include "utils/fmgrprotos.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/numeric.h"
 #include "utils/ora_compatible.h"
 #include "utils/ora_errnum.h"
 
@@ -846,8 +849,45 @@ OraIsUntypedParam(Node *node)
 }
 
 /*
+ * OraIsNumberLiteral
+ *		Is this a string literal that isn't valid for an integer type, but is a
+ *		number?
+ *
+ * '2.5' is a NUMBER then, while '2' gets the integer type, as elsewhere.
+ */
+bool
+OraIsNumberLiteral(Node *node, Oid integer_type)
+{
+	ErrorSaveContext escontext = {T_ErrorSaveContext};
+	Const	   *con = (Const *) node;
+	FmgrInfo	flinfo;
+	char	   *string;
+	Oid			typinput;
+	Oid			typioparam;
+	Datum		value;
+
+	integer_type = getBaseType(integer_type);
+	if (node == NULL || !IsA(node, Const) || con->consttype != UNKNOWNOID ||
+		con->constisnull || !is_integer_type(integer_type))
+		return false;
+
+	string = DatumGetCString(con->constvalue);
+	getTypeInputInfo(integer_type, &typinput, &typioparam);
+	fmgr_info(typinput, &flinfo);
+	if (InputFunctionCallSafe(&flinfo, string, typioparam, -1,
+							  (Node *) &escontext, &value))
+		return false;
+
+	escontext.error_occurred = false;
+	return DirectInputFunctionCallSafe(numeric_in, string, InvalidOid, -1,
+									   (Node *) &escontext, &value) &&
+		!numeric_is_nan(DatumGetNumeric(value)) &&
+		!numeric_is_inf(DatumGetNumeric(value));
+}
+
+/*
  * OraParamToNumber
- *		Give such a parameter the type NUMBER.
+ *		Give such a parameter or literal the type NUMBER.
  */
 Node *
 OraParamToNumber(ParseState *pstate, Node *node)
@@ -878,12 +918,13 @@ compares_with_fraction(Node *node)
 
 /*
  * OraResolveOperandParams
- *		Find the type of a parameter that is an operand of an operator.
+ *		Find the type of a parameter or literal that is an operand of an
+ *		operator.
  *
  * Oracle's drivers send numbers as strings, too.  Elsewhere, such a parameter
  * gets the type of the other operand, but "2.5" isn't an INTEGER, and a number
  * that is added to a date is no date.  So it's a NUMBER in arithmetic and if it
- * is compared with an integer.
+ * is compared with an integer.  The same holds for the literal '2.5'.
  */
 void
 OraResolveOperandParams(ParseState *pstate, List *opname,
@@ -893,10 +934,23 @@ OraResolveOperandParams(ParseState *pstate, List *opname,
 	Node	  **param;
 	Node	   *other;
 	Oid			type;
+	bool		literal = false;
 
 	if (list_length(opname) != 1)
 		return;
-	if (OraIsUntypedParam(*ltree) && !OraIsUntypedParam(*rtree))
+	if (OraIsNumberLiteral(*ltree, exprType(*rtree)))
+	{
+		param = ltree;
+		other = *rtree;
+		literal = true;
+	}
+	else if (OraIsNumberLiteral(*rtree, exprType(*ltree)))
+	{
+		param = rtree;
+		other = *ltree;
+		literal = true;
+	}
+	else if (OraIsUntypedParam(*ltree) && !OraIsUntypedParam(*rtree))
 	{
 		param = ltree;
 		other = *rtree;
@@ -924,7 +978,7 @@ OraResolveOperandParams(ParseState *pstate, List *opname,
 	}
 	else if (OraIsComparison(opname))
 	{
-		if (!compares_with_fraction(other))
+		if (!literal && !compares_with_fraction(other))
 			return;
 	}
 	else
@@ -1019,13 +1073,21 @@ void
 OraResolveInParams(ParseState *pstate, Node **lexpr, List *rexprs)
 {
 	bool		found = false;
+	bool		literal = false;
 	Oid			argtype = NUMBEROID;
 	Oid			funcid;
 
 	foreach_ptr(Node, rexpr, rexprs)
 	{
+		if (OraIsNumberLiteral(*lexpr, exprType(rexpr)))
+		{
+			*lexpr = OraParamToNumber(pstate, *lexpr);
+			return;
+		}
 		if (OraIsUntypedParam(rexpr))
 			found = true;
+		else if (OraIsNumberLiteral(rexpr, exprType(*lexpr)))
+			literal = true;
 		else if (exprType(rexpr) != UNKNOWNOID &&
 				 !is_exact_number(getBaseType(exprType(rexpr))))
 			return;
@@ -1044,7 +1106,7 @@ OraResolveInParams(ParseState *pstate, Node **lexpr, List *rexprs)
 		return;
 	}
 
-	if (!found || !compares_with_fraction(*lexpr))
+	if (!literal && (!found || !compares_with_fraction(*lexpr)))
 		return;
 	if (getBaseType(exprType(*lexpr)) == INT8OID)
 	{
@@ -1052,7 +1114,7 @@ OraResolveInParams(ParseState *pstate, Node **lexpr, List *rexprs)
 							 COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
 		foreach_ptr(Node, rexpr, rexprs)
 		{
-			if (OraIsUntypedParam(rexpr))
+			if (OraIsUntypedParam(rexpr) || exprType(rexpr) == UNKNOWNOID)
 				lfirst(list_nth_cell(rexprs, foreach_current_index(rexpr))) =
 					OraParamToNumber(pstate, rexpr);
 		}
@@ -1069,7 +1131,8 @@ OraResolveInParams(ParseState *pstate, Node **lexpr, List *rexprs)
 		Oid			type = getBaseType(exprType(rexpr));
 		Node	   *number;
 
-		if (OraIsUntypedParam(rexpr))
+		if (OraIsUntypedParam(rexpr) ||
+			OraIsNumberLiteral(rexpr, exprType(*lexpr)))
 			number = OraParamToNumber(pstate, rexpr);
 		else if (type == NUMERICOID || type == NUMBEROID)
 			number = coerce_type(pstate, rexpr, exprType(rexpr), NUMBEROID, -1,
