@@ -244,6 +244,9 @@ plisql_compile(FunctionCallInfo fcinfo, bool forValidator)
 	 * try to find one in the hash table.
 	 */
 	function = (PLiSQL_function *) fcinfo->flinfo->fn_extra;
+	if (function && !OidIsValid(function->fn_schema) &&
+		function->fn_caller_schema != GetRoutineSchema())
+		function = NULL;
 
 recheck:
 	if (!function)
@@ -333,6 +336,7 @@ recheck:
 			function = do_compile(fcinfo, procTup, function,
 								  &hashkey, forValidator);
 			function->fn_schema = fn_schema;
+			function->fn_caller_schema = hashkey.callerSchema;
 
 			/* Compile it again if a synonym changes, in case it matters */
 			function->uses_synonym =
@@ -618,6 +622,7 @@ do_compile(FunctionCallInfo fcinfo,
 									(errcode(ERRCODE_UNDEFINED_OBJECT),
 									 errmsg("type \"%s\" does not exist",
 											TypeNameToString(tname)),
+									 routine_type_hint(tname),
 									 parser_errposition(NULL, tname->location)));
 
 						argtypeid = typeTypeId(typtup);
@@ -732,6 +737,7 @@ do_compile(FunctionCallInfo fcinfo,
 								(errcode(ERRCODE_UNDEFINED_OBJECT),
 								 errmsg("type \"%s\" does not exist",
 										TypeNameToString(tname)),
+								 routine_type_hint(tname),
 								 parser_errposition(NULL, tname->location)));
 
 					rettypeid = typeTypeId(typtup);
@@ -3038,7 +3044,8 @@ plisql_parse_wordrowtype(char *ident)
 	if (!OidIsValid(classOid))
 		ereport(ERROR,
 				(errcode(ERRCODE_UNDEFINED_TABLE),
-				 errmsg("relation \"%s\" does not exist", ident)));
+				 errmsg("relation \"%s\" does not exist", ident),
+				 routine_schema_hint(ident, OBJECT_TABLE)));
 
 	/* Some relkinds lack type OIDs */
 	typOid = get_rel_type_id(classOid);
@@ -4097,6 +4104,9 @@ compute_function_hashkey(FunctionCallInfo fcinfo,
 
 	/* get input collation, if known */
 	hashkey->inputCollation = fcinfo->fncollation;
+
+	if (!OidIsValid(plisql_get_routine_schema(procTup)))
+		hashkey->callerSchema = GetRoutineSchema();
 
 	if (procStruct->pronargs > 0)
 	{

@@ -1464,6 +1464,27 @@ interpret_AS_clause(Oid languageOid, const char *languageName,
 
 
 /*
+ * Does a list of settings, as in pg_proc.proconfig, include search_path?
+ */
+static bool
+config_sets_search_path(ArrayType *proconfig)
+{
+	List	   *names;
+	List	   *values;
+
+	if (proconfig == NULL)
+		return false;
+
+	TransformGUCArray(proconfig, &names, &values);
+	foreach_ptr(char, name, names)
+	{
+		if (pg_strcasecmp(name, "search_path") == 0)
+			return true;
+	}
+	return false;
+}
+
+/*
  * CreateFunction
  *	 Execute a CREATE FUNCTION (or CREATE PROCEDURE) utility statement.
  */
@@ -1646,10 +1667,12 @@ CreateFunction(ParseState *pstate, CreateFunctionStmt *stmt)
 	 * Convert remaining parameters of CREATE to form wanted by
 	 * ProcedureCreate.
 	 *
-	 * Like in Oracle, the names in the declaration are looked up in the
-	 * schema of the routine first, whoever creates it from wherever.
+	 * Names in the declaration are looked up like those in the body, see
+	 * plisql_get_routine_schema(): in the schema of a routine with definer's
+	 * rights, whoever creates it from wherever.
 	 */
-	use_schema = (ORA_PARSER == compatible_db &&
+	use_schema = (ORA_PARSER == compatible_db && security &&
+				  !config_sets_search_path(proconfig) &&
 				  languageOid == LANG_PLISQL_OID &&
 				  !IsCatalogNamespace(namespaceId) &&
 				  namespaceId != PG_SYS_NAMESPACE);

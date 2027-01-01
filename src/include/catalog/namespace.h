@@ -15,6 +15,7 @@
 #ifndef NAMESPACE_H
 #define NAMESPACE_H
 
+#include "nodes/parsenodes.h"
 #include "nodes/primnodes.h"
 #include "storage/lockdefs.h"
 #include "storage/procnumber.h"
@@ -217,6 +218,7 @@ typedef struct RoutineSchemaFrame
 extern Oid	GetRoutineSchema(void);
 extern void EnterRoutineSchema(RoutineSchemaFrame *frame, Oid namespaceId);
 extern void LeaveRoutineSchema(RoutineSchemaFrame *frame);
+extern int	routine_schema_hint(const char *name, ObjectType objtype);
 extern uint64 GetSearchPathId(void);
 extern void ReplaceSearchPathId(uint64 oldId);
 extern void SetParallelRoutineSchema(Oid namespaceId);

@@ -2,7 +2,8 @@
 
 # Routines look up names in their own schema unless they have AUTHID
 # CURRENT_USER.  Which of these it is, and a SET clause, must survive a dump
-# that is made and restored through either port.
+# that is made and restored through either port.  A user who logs in through
+# either port must not be able to put something in the place of these names.
 
 use strict;
 use warnings FATAL => 'all';
@@ -16,6 +17,9 @@ my $node = PostgreSQL::Test::Cluster->new('definer_names');
 $node->init;
 $node->start;
 
+$node->safe_psql(
+	'postgres', "CREATE USER regress_owner; CREATE USER regress_joe",
+	connect_to_oraport => 1);
 $node->safe_psql('postgres', "CREATE DATABASE dn_source",
 	connect_to_oraport => 1);
 
@@ -56,6 +60,42 @@ CREATE PACKAGE BODY app.pk_invoker IS
   BEGIN SELECT r INTO x FROM rates; RETURN x; END;
 END;
 /
+-- for attack()
+CREATE SCHEMA safe AUTHORIZATION regress_owner;
+GRANT USAGE ON SCHEMA safe TO regress_joe;
+SET SESSION AUTHORIZATION regress_owner;
+CREATE TABLE safe.rates (r number);
+INSERT INTO safe.rates VALUES (10);
+CREATE FUNCTION safe.helper(a number) RETURN varchar2 IS
+BEGIN RETURN 'helper'; END;
+/
+CREATE FUNCTION safe.f RETURN varchar2 IS x varchar2(20);
+BEGIN
+  SELECT r INTO x FROM rates;
+  RETURN x || ' ' || helper(1::int) || ' ' || initcap('a'::varchar2(5)) || ' ' || current_user;
+END;
+/
+CREATE PACKAGE safe.pk IS
+  x varchar2(200) := helper(1::int) || ' ' || initcap('a'::varchar2(5)) || ' ' || current_user;
+  FUNCTION f RETURN varchar2;
+END;
+/
+CREATE PACKAGE BODY safe.pk IS
+  FUNCTION f RETURN varchar2 IS BEGIN RETURN x; END;
+END;
+/
+CREATE VIEW safe.v AS SELECT safe.f() AS x FROM dual;
+CREATE TABLE safe.t (a int);
+CREATE TABLE safe.log (x varchar2(200));
+CREATE TRIGGER t BEFORE INSERT ON safe.t FOR EACH ROW
+BEGIN
+  INSERT INTO log VALUES (f());
+END;
+/
+GRANT EXECUTE ON PACKAGE safe.pk TO regress_joe;
+GRANT SELECT ON safe.v, safe.log TO regress_joe;
+GRANT INSERT ON safe.t TO regress_joe;
+RESET SESSION AUTHORIZATION;
 -- through the definition that the server shows
 DO $$
 DECLARE
@@ -96,6 +136,52 @@ sub check_routines
 		"$name: path with the table of the routines");
 }
 
+# Log in as an ordinary user who has the same names, and better matches, in his
+# own schema and as temporary objects.
+sub attack
+{
+	my ($db, $name) = @_;
+
+	$node->safe_psql($db, "CREATE SCHEMA joe AUTHORIZATION regress_joe",
+		connect_to_oraport => 1);
+	$node->safe_psql(
+		$db, q{
+			CREATE TABLE joe.rates AS SELECT 'EVIL' AS r;
+			CREATE FUNCTION joe.helper(a int) RETURNS text
+				LANGUAGE sql AS $$SELECT 'EVIL ' || current_user$$;
+			CREATE FUNCTION joe.initcap(a sys.oravarcharbyte) RETURNS text
+				LANGUAGE sql AS $$SELECT 'EVIL ' || current_user$$;},
+		extra_params => [ '-U', 'regress_joe' ]);
+
+	for my $oraport (0, 1)
+	{
+		is( $node->safe_psql(
+				$db,
+				q{
+			CREATE TEMP TABLE rates AS SELECT 'EVIL' AS r;
+			CREATE TEMP TABLE log (x text);
+			SET ivorysql.compatible_mode = oracle;
+			SET search_path = pg_temp, joe, pg_catalog, sys;
+			SELECT helper(1::int), initcap('a'::varchar2(5)) FROM dual;
+			SELECT safe.f() FROM dual;
+			SELECT safe.pk.f() FROM dual;
+			SELECT x FROM safe.v;
+			INSERT INTO safe.t VALUES (1);
+			SELECT DISTINCT x FROM safe.log;
+			SELECT count(*) FROM log;},
+				extra_params => [ '-U', 'regress_joe' ],
+				connect_to_oraport => $oraport),
+			"EVIL regress_joe|EVIL regress_joe\n"
+			  . "10 helper A regress_owner\n"
+			  . "helper A regress_owner\n"
+			  . "10 helper A regress_owner\n"
+			  . "10 helper A regress_owner\n" . "0",
+			"$name: attack through the "
+			  . ($oraport ? "Oracle" : "PostgreSQL")
+			  . " port");
+	}
+}
+
 check_routines('dn_source', 'original');
 
 my %port = (oracle => $node->oraport, pg => $node->port);
@@ -134,6 +220,7 @@ for my $dump_port (sort keys %port)
 			],
 			"$name: dump again");
 		is(slurp_file($again), slurp_file($file), "$name: same dump");
+		attack("dn_$name", $name);
 	}
 }
 

@@ -1,7 +1,7 @@
 --
 -- Names in a routine with definer's rights, the default, are looked up in
--- the schema of the routine first.  With AUTHID CURRENT_USER, the search path
--- of the caller is used.
+-- the schema of the routine and then in public, whatever search path the
+-- caller has.  With AUTHID CURRENT_USER, the search path of the caller is used.
 --
 CREATE SCHEMA dn_app;
 CREATE SCHEMA dn_other;
@@ -76,10 +76,21 @@ BEGIN
   RETURN x;
 END;
 /
-CREATE FUNCTION dn_app.f_rest RETURN number IS x number;
+CREATE FUNCTION dn_app.f_missing RETURN number IS x number;
 BEGIN
   SELECT r INTO x FROM only_other;
   RETURN x;
+END;
+/
+-- in public there are the names that no other schema has, and one that has
+CREATE TABLE public.dn_only_public AS SELECT 'public' AS x FROM dual;
+CREATE TABLE public.dn_both AS SELECT 'public' AS x FROM dual;
+CREATE TABLE dn_app.dn_both AS SELECT 'app' AS x FROM dual;
+CREATE FUNCTION dn_app.f_public RETURN varchar2 IS a varchar2(20); b varchar2(20);
+BEGIN
+  SELECT x INTO a FROM dn_only_public;
+  SELECT x INTO b FROM dn_both;
+  RETURN a || ', ' || b;
 END;
 /
 CREATE FUNCTION dn_app.f_schema RETURN varchar2 IS
@@ -169,7 +180,8 @@ CREATE TYPE BODY dn_app.obj AS
 END;
 /
 SELECT dn_app.f(), dn_app.f_objects(), dn_app.f_dynamic(), dn_app.f_nested() FROM dual;
-SELECT dn_app.f_invoker(), dn_app.f_set(), dn_app.f_rest() FROM dual;
+SELECT dn_app.f_invoker(), dn_app.f_set(), dn_app.f_public() FROM dual;
+SELECT dn_app.f_missing() FROM dual;
 SELECT dn_app.f_schema() FROM dual;
 SELECT dn_app.pk.f(), dn_app.pk.f_private(), dn_app.pk.f_cursor(), dn_app.pk_poly.f(1), dn_app.pk_invoker.f() FROM dual;
 SELECT t.o.f() FROM (SELECT dn_app.obj(5) o FROM dual) t;
@@ -195,7 +207,8 @@ SELECT dn_app.f(), dn_app.f_objects(), dn_app.f_dynamic(), dn_app.f_nested(), dn
 SELECT t.o.f() FROM (SELECT dn_app.obj(5) o FROM dual) t;
 SELECT dn_app.f_schema() FROM dual;
 SELECT dn_app.f_invoker() FROM dual;
-SELECT dn_app.f_rest() FROM dual;
+SELECT dn_app.f_public() FROM dual;
+SELECT dn_app.f_missing() FROM dual;
 SHOW search_path;
 -- A type of a package in the declaration
 CREATE FUNCTION dn_app.f_rec RETURN pk.rec IS x pk.rec;
@@ -287,6 +300,7 @@ SELECT current_schema FROM dual;
 CREATE TEMP TABLE rates (r varchar2(20));
 INSERT INTO rates VALUES ('temp');
 CREATE TEMP TABLE only_temp AS SELECT 3 AS r FROM dual;
+CREATE TEMP TABLE dn_only_public AS SELECT 'temp' AS x FROM dual;
 CREATE FUNCTION dn_app.f_temp RETURN varchar2 IS a number; b number; c varchar2(20);
 BEGIN
   SELECT r INTO a FROM only_temp;
@@ -297,19 +311,41 @@ BEGIN
   RETURN a || ', ' || b || ', ' || c;
 END;
 /
-SELECT dn_app.f(), dn_app.f_dynamic(), dn_app.pk.f(), dn_app.f_invoker(), dn_app.f_temp() FROM dual;
+SELECT dn_app.f(), dn_app.f_dynamic(), dn_app.pk.f(), dn_app.f_invoker(), dn_app.f_temp(), dn_app.f_public() FROM dual;
 SET search_path = pg_temp, dn_other;
-SELECT dn_app.f(), dn_app.f_dynamic(), dn_app.pk.f(), dn_app.f_invoker(), dn_app.f_temp() FROM dual;
+SELECT dn_app.f(), dn_app.f_dynamic(), dn_app.pk.f(), dn_app.f_invoker(), dn_app.f_temp(), dn_app.f_public() FROM dual;
 SET search_path = dn_app;
 SELECT f(), f_dynamic(), pk.f(), f_invoker(), f_temp() FROM dual;
-DROP TABLE pg_temp.rates, only_temp;
+DROP TABLE pg_temp.rates, only_temp, pg_temp.dn_only_public;
+-- A synonym in the schema of the routine hides what is in public, too.
+CREATE SYNONYM dn_app.dn_only_public FOR dn_app.v;
+CREATE SYNONYM dn_app.dn_fun FOR dn_app.helper;
+CREATE SYNONYM dn_app.dn_pkg FOR dn_app.pk;
+CREATE FUNCTION public.dn_fun RETURN varchar2 IS BEGIN RETURN 'public'; END;
+/
+CREATE PACKAGE public.dn_pkg IS FUNCTION f RETURN varchar2; END;
+/
+CREATE PACKAGE BODY public.dn_pkg IS FUNCTION f RETURN varchar2 IS BEGIN RETURN 'public'; END; END;
+/
+CREATE FUNCTION dn_app.f_synonym RETURN varchar2 IS a dn_only_public.x%TYPE;
+BEGIN
+  SELECT x INTO a FROM dn_only_public;
+  RETURN a || ', ' || dn_fun() || ', ' || dn_pkg.f();
+END;
+/
+SELECT dn_app.f_synonym() FROM dual;
+DROP TABLE public.dn_only_public, public.dn_both;
+DROP FUNCTION public.dn_fun();
+DROP PACKAGE public.dn_pkg;
 -- Nor does another function that matches the arguments better.
 SET search_path = dn_other;
 CREATE FUNCTION dn_app.overloaded(a number) RETURN varchar2 IS BEGIN RETURN 'app'; END;
 /
 CREATE FUNCTION dn_other.overloaded(a int) RETURN varchar2 IS BEGIN RETURN 'other'; END;
 /
-CREATE FUNCTION dn_other.overloaded(a int, b int) RETURN varchar2 IS BEGIN RETURN 'other, 2'; END;
+CREATE FUNCTION public.overloaded(a int) RETURN varchar2 IS BEGIN RETURN 'public'; END;
+/
+CREATE FUNCTION public.overloaded(a int, b int) RETURN varchar2 IS BEGIN RETURN 'public, 2'; END;
 /
 CREATE FUNCTION dn_app.f_overloaded RETURN varchar2 IS i int := 1;
 BEGIN
@@ -317,6 +353,23 @@ BEGIN
 END;
 /
 SELECT dn_app.f_overloaded(), overloaded(1::int) FROM dual;
+DROP FUNCTION public.overloaded(int), public.overloaded(int, int);
+-- Names in the declaration of a package always refer to its own schema.  This
+-- must not depend on who uses the package first in a session.
+CREATE PACKAGE dn_app.pk_invoker_types AUTHID CURRENT_USER IS
+  x rates.r%TYPE := 1;
+  FUNCTION f RETURN varchar2;
+END;
+/
+CREATE PACKAGE BODY dn_app.pk_invoker_types IS
+  FUNCTION f RETURN varchar2 IS y rates.r%TYPE := 2; z varchar2(20);
+  BEGIN
+    SELECT r INTO z FROM rates;
+    RETURN x + y || ', ' || z;
+  END;
+END;
+/
+SELECT dn_app.pk_invoker_types.f() FROM dual;
 -- New objects go to the schema of the routine.
 SET search_path = dn_empty;
 CREATE PROCEDURE dn_app.p_create IS
