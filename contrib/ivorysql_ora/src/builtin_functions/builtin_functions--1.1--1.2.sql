@@ -72,6 +72,17 @@ RETURNS sys.number
 AS 'MODULE_PATHNAME', 'ora_regexp_instr_number'
 LANGUAGE C PARALLEL SAFE STABLE;
 
+/* The same for the other functions, so that two literals don't call PostgreSQL's. */
+CREATE FUNCTION sys.regexp_substr(pg_catalog.text, pg_catalog.text)
+RETURNS sys.oravarcharchar
+AS 'MODULE_PATHNAME', 'ora_regexp_substr'
+LANGUAGE C PARALLEL SAFE IMMUTABLE;
+
+CREATE FUNCTION sys.regexp_count(pg_catalog.text, pg_catalog.text)
+RETURNS pg_catalog.int4
+LANGUAGE SQL PARALLEL SAFE STABLE
+RETURN sys.regexp_count($1::sys.oravarcharchar, $2::sys.oravarcharchar);
+
 /*
  * SYS_CONTEXT: now in C, as policies call it for each row, and with an optional
  * length.  The types of the arguments depend on how the extension was created.
