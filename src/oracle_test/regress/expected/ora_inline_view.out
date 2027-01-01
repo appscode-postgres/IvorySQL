@@ -203,23 +203,21 @@ ERROR:  ORA-01733: virtual column not allowed here
 LINE 1: INSERT INTO (SELECT id i, id + 1 j FROM iv_emp) VALUES (1, 3...
                     ^
 DETAIL:  The column "j" of the inline view is not a column of the table.
-UPDATE (SELECT a.id i, b.dept d FROM iv_emp a, iv_emp b WHERE a.id = b.id) SET d = 2;
+UPDATE (SELECT a.id i, b.dept d FROM iv_emp a, iv_emp b WHERE a.dept = b.dept) SET d = 2;
 ERROR:  ORA-01779: cannot modify a column which maps to a non key-preserved table
 LINE 1: UPDATE (SELECT a.id i, b.dept d FROM iv_emp a, iv_emp b WHER...
                ^
-DETAIL:  An inline view with a join cannot be modified, even if it has a key-preserved table.
-HINT:  Use MERGE, or a condition with a subquery.
+DETAIL:  A row of "b" could appear more than once in the join, or not be there in an outer join.
+HINT:  The other tables need a unique index on the columns of the join condition.
 DELETE (SELECT a.id i, b.dept d FROM iv_emp a JOIN iv_emp b ON a.id = b.id);
 ERROR:  ORA-01752: cannot delete from view without exactly one key-preserved table
 LINE 1: DELETE (SELECT a.id i, b.dept d FROM iv_emp a JOIN iv_emp b ...
                ^
-DETAIL:  An inline view with a join cannot be modified, even if it has a key-preserved table.
-HINT:  Use MERGE, or a condition with a subquery.
+DETAIL:  Both "a" and "b" are key-preserved.
 INSERT INTO (SELECT a.id i, b.dept d FROM iv_emp a, iv_emp b) VALUES (1, 2);
-ERROR:  ORA-01779: cannot modify a column which maps to a non key-preserved table
+ERROR:  ORA-01776: cannot modify more than one base table through a join view
 LINE 1: INSERT INTO (SELECT a.id i, b.dept d FROM iv_emp a, iv_emp b...
                     ^
-DETAIL:  An inline view with a join cannot be modified, even if it has a key-preserved table.
 UPDATE (SELECT DISTINCT dept FROM iv_emp) SET dept = 2;
 ERROR:  ORA-01732: data manipulation operation not legal on this view
 LINE 1: UPDATE (SELECT DISTINCT dept FROM iv_emp) SET dept = 2;
@@ -392,7 +390,7 @@ SELECT id, sal FROM iv_emp WHERE id = 1;
 
 CREATE RULE iv_rule2 AS ON DELETE TO iv_log DO INSTEAD
   UPDATE (SELECT dept FROM iv_emp WHERE dept = 1 WITH CHECK OPTION) SET dept = 1;
-ERROR:  an inline view WITH CHECK OPTION cannot be used in a rule or in the body of a SQL function
+ERROR:  an inline view with a join or WITH CHECK OPTION cannot be the target in a rule or in the body of a SQL function
 HINT:  Create a view and use it instead.
 -- common table expressions
 WITH x AS (UPDATE (SELECT id, sal FROM iv_emp WHERE dept = 1) SET sal = 0 RETURNING id, sal) SELECT * FROM x ORDER BY id;

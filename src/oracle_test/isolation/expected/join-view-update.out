@@ -1,0 +1,149 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1_begin s1_x s2_view s1_commit s2_show
+step s1_begin: BEGIN;
+step s1_x: UPDATE jv_a SET x = 100 WHERE id = 1;
+step s2_view: UPDATE jv SET x = x + y; <waiting ...>
+step s1_commit: COMMIT;
+step s2_view: <... completed>
+step s2_show: SELECT id, fk, x FROM jv_a ORDER BY id;
+id|fk|  x
+--+--+---
+ 1| 1|110
+ 2| 2| 20
+(2 rows)
+
+
+starting permutation: s1_begin s1_x s2_inline s1_commit s2_show
+step s1_begin: BEGIN;
+step s1_x: UPDATE jv_a SET x = 100 WHERE id = 1;
+step s2_inline: UPDATE (SELECT a.x, b.y FROM jv_a a JOIN jv_b b ON a.fk = b.k) SET x = x + y; <waiting ...>
+step s1_commit: COMMIT;
+step s2_inline: <... completed>
+step s2_show: SELECT id, fk, x FROM jv_a ORDER BY id;
+id|fk|  x
+--+--+---
+ 1| 1|110
+ 2| 2| 20
+(2 rows)
+
+
+starting permutation: s1_begin s1_fk s2_view s1_commit s2_show
+step s1_begin: BEGIN;
+step s1_fk: UPDATE jv_a SET fk = 2 WHERE id = 1;
+step s2_view: UPDATE jv SET x = x + y; <waiting ...>
+step s1_commit: COMMIT;
+step s2_view: <... completed>
+step s2_show: SELECT id, fk, x FROM jv_a ORDER BY id;
+id|fk| x
+--+--+--
+ 1| 2|20
+ 2| 2|20
+(2 rows)
+
+
+starting permutation: s1_begin s1_fk s2_inline s1_commit s2_show
+step s1_begin: BEGIN;
+step s1_fk: UPDATE jv_a SET fk = 2 WHERE id = 1;
+step s2_inline: UPDATE (SELECT a.x, b.y FROM jv_a a JOIN jv_b b ON a.fk = b.k) SET x = x + y; <waiting ...>
+step s1_commit: COMMIT;
+step s2_inline: <... completed>
+step s2_show: SELECT id, fk, x FROM jv_a ORDER BY id;
+id|fk| x
+--+--+--
+ 1| 2|20
+ 2| 2|20
+(2 rows)
+
+
+starting permutation: s1_begin s1_null s2_view s1_commit s2_show
+step s1_begin: BEGIN;
+step s1_null: UPDATE jv_a SET fk = NULL WHERE id = 1;
+step s2_view: UPDATE jv SET x = x + y; <waiting ...>
+step s1_commit: COMMIT;
+step s2_view: <... completed>
+step s2_show: SELECT id, fk, x FROM jv_a ORDER BY id;
+id|fk| x
+--+--+--
+ 1|  |  
+ 2| 2|20
+(2 rows)
+
+
+starting permutation: s1_begin s1_null s2_inline s1_commit s2_show
+step s1_begin: BEGIN;
+step s1_null: UPDATE jv_a SET fk = NULL WHERE id = 1;
+step s2_inline: UPDATE (SELECT a.x, b.y FROM jv_a a JOIN jv_b b ON a.fk = b.k) SET x = x + y; <waiting ...>
+step s1_commit: COMMIT;
+step s2_inline: <... completed>
+step s2_show: SELECT id, fk, x FROM jv_a ORDER BY id;
+id|fk| x
+--+--+--
+ 1|  | 0
+ 2| 2|20
+(2 rows)
+
+
+starting permutation: s1_begin s1_fk s2_delete s1_commit s2_show
+step s1_begin: BEGIN;
+step s1_fk: UPDATE jv_a SET fk = 2 WHERE id = 1;
+step s2_delete: DELETE FROM jv WHERE y = 10; <waiting ...>
+step s1_commit: COMMIT;
+step s2_delete: <... completed>
+step s2_show: SELECT id, fk, x FROM jv_a ORDER BY id;
+id|fk|x
+--+--+-
+ 1| 2|0
+ 2| 2|0
+(2 rows)
+
+
+starting permutation: s1_begin s1_key s1_dup s2_view s1_commit s2_show
+step s1_begin: BEGIN;
+step s1_key: ALTER TABLE jv_b DROP CONSTRAINT jv_b_pkey;
+step s1_dup: INSERT INTO jv_b VALUES (1, 11);
+step s2_view: UPDATE jv SET x = x + y; <waiting ...>
+step s1_commit: COMMIT;
+step s2_view: <... completed>
+ERROR:  ORA-01779: cannot modify a column which maps to a non key-preserved table
+step s2_show: SELECT id, fk, x FROM jv_a ORDER BY id;
+id|fk|x
+--+--+-
+ 1| 1|0
+ 2| 2|0
+(2 rows)
+
+
+starting permutation: s1_begin s1_key s1_dup s2_inline s1_commit s2_show
+step s1_begin: BEGIN;
+step s1_key: ALTER TABLE jv_b DROP CONSTRAINT jv_b_pkey;
+step s1_dup: INSERT INTO jv_b VALUES (1, 11);
+step s2_inline: UPDATE (SELECT a.x, b.y FROM jv_a a JOIN jv_b b ON a.fk = b.k) SET x = x + y; <waiting ...>
+step s1_commit: COMMIT;
+step s2_inline: <... completed>
+ERROR:  ORA-01779: cannot modify a column which maps to a non key-preserved table
+step s2_show: SELECT id, fk, x FROM jv_a ORDER BY id;
+id|fk|x
+--+--+-
+ 1| 1|0
+ 2| 2|0
+(2 rows)
+
+
+starting permutation: s2_prepare s2_execute s1_begin s1_key s1_dup s2_execute s1_commit s2_show
+step s2_prepare: PREPARE p AS UPDATE jv SET x = x + y;
+step s2_execute: EXECUTE p;
+step s1_begin: BEGIN;
+step s1_key: ALTER TABLE jv_b DROP CONSTRAINT jv_b_pkey;
+step s1_dup: INSERT INTO jv_b VALUES (1, 11);
+step s2_execute: EXECUTE p; <waiting ...>
+step s1_commit: COMMIT;
+step s2_execute: <... completed>
+ERROR:  ORA-01779: cannot modify a column which maps to a non key-preserved table
+step s2_show: SELECT id, fk, x FROM jv_a ORDER BY id;
+id|fk| x
+--+--+--
+ 1| 1|10
+ 2| 2|20
+(2 rows)
+

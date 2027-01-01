@@ -326,3 +326,9 @@ test: ora_inline_view
 # ----------
 
 test: ora_aggregates
+
+# ----------
+# INSERT, UPDATE and DELETE on views with a join
+# ----------
+
+test: ora_join_view

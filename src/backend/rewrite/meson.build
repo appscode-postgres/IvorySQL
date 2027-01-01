@@ -1,6 +1,7 @@
 # Copyright (c) 2022-2026, PostgreSQL Global Development Group
 
 backend_sources += files(
+  'oraJoinView.c',
   'rewriteDefine.c',
   'rewriteGraphTable.c',
   'rewriteHandler.c',

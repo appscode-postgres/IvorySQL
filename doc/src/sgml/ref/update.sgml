@@ -649,13 +649,11 @@ INSERT INTO (SELECT id, dept FROM employees WHERE dept = 10 WITH CHECK OPTION) V
    <literal>ROWID</literal> of the table, also if the subquery does not select
    it.  What can be changed is the same as for an automatically updatable view
    (see <xref linkend="sql-createview-updatable-views"/>): the subquery has to
-   select from a single table, view or other inline view of this kind, without
+   select from a single table, view or other inline view of this kind, or from a
+   join as described below, without
    <literal>DISTINCT</literal>, <literal>GROUP BY</literal>,
    <literal>ROWNUM</literal> and so on.  Otherwise the error is
-   <literal>ORA-01732</literal>, or <literal>ORA-01779</literal> or
-   <literal>ORA-01752</literal> for a join; <productname>Oracle</productname>
-   can change the key-preserved table of a join, which is not supported here.
-   A column that is an expression cannot be set
+   <literal>ORA-01732</literal>.  A column that is an expression cannot be set
    (<literal>ORA-01733</literal>).
   </para>
 
@@ -666,10 +664,65 @@ INSERT INTO (SELECT id, dept FROM employees WHERE dept = 10 WITH CHECK OPTION) V
    READ ONLY</literal> rejects the command.  If the command is part of a rule or
    of a <acronym>SQL</acronym> function with a body that is not a string, the
    equivalent command on the table is stored; <literal>WITH CHECK
-   OPTION</literal> is not supported there.  <literal>ON CONFLICT</literal>,
-   <literal>WHERE CURRENT OF</literal> and a multitable
+   OPTION</literal> and joins are not supported there.  <literal>ON
+   CONFLICT</literal>, <literal>WHERE CURRENT OF</literal> and a multitable
    <command>INSERT</command> cannot be used with an inline view.
   </para>
+ </refsect1>
+
+ <refsect1 id="sql-update-join-view">
+  <title>Views with a Join</title>
+
+  <para>
+   In Oracle mode, these commands can also change one table of an inline view or
+   a stored view with a join:
+<programlisting>
+UPDATE (SELECT e.salary, g.minimum FROM employees e JOIN grades g ON e.grade = g.id)
+  SET salary = minimum WHERE salary &lt; minimum;
+</programlisting>
+   The table has to be <firstterm>key-preserved</firstterm>: each of its rows
+   appears in the join no more than once.  This is so if the other tables have a
+   unique index or a primary key on the columns that are compared with a column
+   of this table, of a table for which that is already known, or with a constant.
+   It is only the definition of these indexes that counts, not the data, and it
+   is checked whenever a command is planned.  Partial and invalid indexes, indexes
+   on expressions, deferrable constraints, and tables with other tables that
+   inherit from them don't count.  A subquery with <literal>GROUP BY</literal>
+   on these columns is as good as a unique index.  In an outer join, only the table
+   whose rows are all kept can be key-preserved.
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     The columns that <command>UPDATE</command> and <command>INSERT</command> set
+     must belong to one key-preserved table, otherwise the error is
+     <literal>ORA-01779</literal>, or <literal>ORA-01776</literal> if there is
+     more than one table.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <command>DELETE</command> needs a view with exactly one key-preserved
+     table, otherwise the error is <literal>ORA-01752</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>WITH CHECK OPTION</literal> is only possible for
+     <command>DELETE</command>.  Views with a join that are, or are used in,
+     <literal>security_barrier</literal> views, and the target of
+     <command>MERGE</command>, are not supported.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     If another transaction has changed a row in the meantime, its new values
+     are used, and with them the rows of the other tables that it belongs to now.
+     For the other tables, the command sees the data as of its start.
+    </para>
+   </listitem>
+  </itemizedlist>
  </refsect1>
 
  <refsect1>
