@@ -2478,6 +2478,7 @@ typedef struct SelectStmt
 	List	   *fromClause;		/* the FROM clause */
 	Node	   *whereClause;	/* WHERE qualification */
 	struct ConnectByClause *connectBy;	/* Oracle hierarchical query clause */
+	struct OraPivot *pivot;		/* [UN]PIVOT of Oracle, instead of targetList */
 	List	   *groupClause;	/* GROUP BY clauses */
 	bool		groupDistinct;	/* Is this GROUP BY DISTINCT? */
 	bool		groupByAll;		/* Is this GROUP BY ALL? */
@@ -4323,6 +4324,31 @@ typedef enum ViewCheckOption
 								 * transiently in grammar actions, never stored
 								 * in ViewStmt.withCheckOption */
 } ViewCheckOption;
+
+/* PIVOT or UNPIVOT of Oracle, in a SelectStmt that has only a FROM item */
+typedef struct OraPivot
+{
+	NodeTag		type;
+	bool		unpivot;
+	bool		include_nulls;	/* UNPIVOT INCLUDE NULLS? */
+	List	   *aggs;			/* PIVOT: aggregates (list of ResTarget) */
+	List	   *measures;		/* UNPIVOT: new columns (list of String) */
+	List	   *names;			/* columns after FOR (list of String) */
+	List	   *items;			/* IN list (list of OraPivotItem) */
+	ParseLoc	location;
+} OraPivot;
+
+/* An item in the IN list of these */
+typedef struct OraPivotItem
+{
+	NodeTag		type;
+	List	   *columns;		/* UNPIVOT: columns (list of String) */
+	Node	   *val;			/* value, or NULL for UNPIVOT without AS */
+	bool		isrow;			/* is val a list of values in parentheses? */
+	char	   *name;			/* PIVOT: alias, or NULL */
+	ParseLoc	location;
+	ParseLoc	end;			/* end of the text of the value */
+} OraPivotItem;
 
 /* subquery as the target of INSERT, UPDATE or DELETE, as in Oracle */
 typedef struct OraInlineView

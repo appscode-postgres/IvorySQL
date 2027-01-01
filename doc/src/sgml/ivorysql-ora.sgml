@@ -900,6 +900,78 @@ SELECT name, LISTAGG(name, ',') WITHIN GROUP (ORDER BY name) OVER (PARTITION BY 
   </itemizedlist>
  </sect2>
 
+ <sect2 id="ivorysql-ora-pivot">
+  <title><literal>PIVOT</literal> and <literal>UNPIVOT</literal></title>
+
+  <indexterm>
+   <primary>PIVOT</primary>
+  </indexterm>
+
+  <indexterm>
+   <primary>UNPIVOT</primary>
+  </indexterm>
+
+  <para>
+   In Oracle mode, a table, view, subquery or <literal>WITH</literal> query in a
+   <literal>FROM</literal> clause can be followed by one of these clauses, which
+   turn rows into columns and columns into rows:
+<synopsis>
+PIVOT ( <replaceable>aggregate</replaceable> [ [ AS ] <replaceable>alias</replaceable> ] [, ...]
+    FOR { <replaceable>column</replaceable> | ( <replaceable>column</replaceable> [, ...] ) }
+    IN ( { <replaceable>value</replaceable> | ( <replaceable>value</replaceable> [, ...] ) } [ [ AS ] <replaceable>alias</replaceable> ] [, ...] ) ) [ <replaceable>alias</replaceable> ]
+
+UNPIVOT [ { INCLUDE | EXCLUDE } NULLS ] ( { <replaceable>new_column</replaceable> | ( <replaceable>new_column</replaceable> [, ...] ) }
+    FOR { <replaceable>name_column</replaceable> | ( <replaceable>name_column</replaceable> [, ...] ) }
+    IN ( { <replaceable>column</replaceable> | ( <replaceable>column</replaceable> [, ...] ) } [ AS { <replaceable>value</replaceable> | ( <replaceable>value</replaceable> [, ...] ) } ] [, ...] ) ) [ <replaceable>alias</replaceable> ]
+</synopsis>
+   For example:
+<programlisting>
+SELECT * FROM (SELECT deptno, job, sal FROM emp)
+    PIVOT (SUM(sal) AS total, COUNT(*) AS n FOR job IN ('CLERK' AS clerks, 'MANAGER' AS managers));
+
+ deptno | clerks_total | clerks_n | managers_total | managers_n
+--------+--------------+----------+----------------+------------
+     10 |         1300 |        1 |           2450 |          1
+     20 |         1900 |        2 |           2975 |          1
+
+SELECT * FROM quarters UNPIVOT (amount FOR quarter IN (q1, q2, q3 AS 'third'));
+</programlisting>
+  </para>
+
+  <para>
+   <literal>PIVOT</literal> makes one row for each combination of values in the
+   columns that are neither used in an aggregate nor named after
+   <literal>FOR</literal>, so a subquery is usually needed to leave out the
+   others.  These columns come first in the result, followed by a column for
+   each value and aggregate.  The value <literal>NULL</literal> stands for the
+   rows where the column is null.  The new columns are called like the alias of
+   the value, or else like its text, in upper case and without spaces except in
+   quotes, for example <literal>"'CLERK'"</literal>, followed by an underscore
+   and the alias of the aggregate if it has one.  Such a name without an alias
+   has to be written with double quotes.  The names have to be unique.
+  </para>
+
+  <para>
+   <literal>UNPIVOT</literal> makes a row for each item of the list, with the
+   columns that are not in the list, the name of the column or the value after
+   <literal>AS</literal>, and the contents of the column or columns.  A row
+   where all of the contents are null is left out, except with <literal>INCLUDE
+   NULLS</literal>.  The columns that end up in the same new column need
+   compatible types.
+  </para>
+
+  <para>
+   The values have to be constant; a bind variable or a variable of PL/iSQL
+   raises an error, as in Oracle.  <literal>PIVOT XML</literal>, and therefore a
+   subquery or <literal>ANY</literal> in the list, is not supported, neither are
+   <literal>JSON_OBJECTAGG</literal> and <literal>JSON_ARRAYAGG</literal>.  A
+   name longer than <symbol>NAMEDATALEN</symbol> allows is truncated.  The
+   definition of a view shows the equivalent query with
+   <literal>GROUP BY</literal> and <literal>FILTER</literal>, or with a
+   <literal>LATERAL</literal> list of <literal>VALUES</literal>.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-db-version">
   <title><literal>DBMS_DB_VERSION</literal></title>
 

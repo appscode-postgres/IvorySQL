@@ -332,3 +332,9 @@ test: ora_aggregates
 # ----------
 
 test: ora_join_view
+
+# ----------
+# PIVOT and UNPIVOT
+# ----------
+
+test: ora_pivot
