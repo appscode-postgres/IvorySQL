@@ -127,6 +127,9 @@ static void ExecGrant_Largeobject(InternalGrant *istmt);
 static void ExecGrant_Type_check(InternalGrant *istmt, HeapTuple tuple);
 static void ExecGrant_Parameter(InternalGrant *istmt);
 
+static Acl *type_acldefault(Oid typeoid, Oid ownerId);
+static Acl *acl_without_public(Acl *acl, Oid ownerId);
+
 static void SetDefaultACLsInSchemas(InternalDefaultACL *iacls, List *nspnames);
 static void SetDefaultACL(InternalDefaultACL *iacls);
 
@@ -790,6 +793,8 @@ objectNamesToOids(ObjectType objtype, List *objnames, bool is_grant)
 			{
 				List	   *pkgname = (List *) lfirst(cell);
 				Oid			relOid;
+				HeapTuple	tuple;
+				Form_pg_package pkgForm;
 
 				relOid = LookupPackageByNames(castNode(List, pkgname), true);
 				if (!OidIsValid(relOid))
@@ -802,6 +807,21 @@ objectNamesToOids(ObjectType objtype, List *objnames, bool is_grant)
 						pkgname = target;
 					relOid = LookupPackageByNames(castNode(List, pkgname), false);
 				}
+
+				tuple = SearchSysCache1(PKGOID, ObjectIdGetDatum(relOid));
+				if (!HeapTupleIsValid(tuple))
+					elog(ERROR, "cache lookup failed for package %u", relOid);
+				pkgForm = (Form_pg_package) GETSTRUCT(tuple);
+
+				/* It would have no effect, see CheckPackageExecute(). */
+				if (OidIsValid(pkgForm->pkgtypeoid))
+					ereport(ERROR,
+							(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+							 errmsg("\"%s\" is an object type",
+									NameStr(pkgForm->pkgname)),
+							 errhint("Use GRANT USAGE ON TYPE or REVOKE USAGE ON TYPE instead.")));
+				ReleaseSysCache(tuple);
+
 				objects = lappend_oid(objects, relOid);
 			}
 			break;
@@ -957,9 +977,11 @@ objectsInSchemaToOids(ObjectType objtype, List *nspnames)
 
 					while ((tuple = heap_getnext(scan, ForwardScanDirection)) != NULL)
 					{
-						Oid			oid = ((Form_pg_package) GETSTRUCT(tuple))->oid;
+						Form_pg_package pkgForm = (Form_pg_package) GETSTRUCT(tuple);
 
-						objects = lappend_oid(objects, oid);
+						/* object types have privileges of their own */
+						if (!OidIsValid(pkgForm->pkgtypeoid))
+							objects = lappend_oid(objects, pkgForm->oid);
 					}
 
 					table_endscan(scan);
@@ -2385,6 +2407,53 @@ ExecGrant_Package(InternalGrant *istmt)
 
 }
 
+/*
+ * acldefault() for a type that is known by its OID.
+ *
+ * As in Oracle, others need a grant to use an object type.  Its methods run as
+ * the owner of the type by default, and they are usually not written with
+ * everybody in mind.
+ */
+static Acl *
+type_acldefault(Oid typeoid, Oid ownerId)
+{
+	Acl		   *acl = acldefault(OBJECT_TYPE, ownerId);
+
+	if (get_typisobject(typeoid))
+		acl = acl_without_public(acl, ownerId);
+	return acl;
+}
+
+/*
+ * Remove what PUBLIC has got from the owner in the ACL of a type.
+ */
+static Acl *
+acl_without_public(Acl *acl, Oid ownerId)
+{
+	AclItem		item;
+
+	item.ai_grantee = ACL_ID_PUBLIC;
+	item.ai_grantor = ownerId;
+	ACLITEM_SET_PRIVS_GOPTIONS(item, ACL_ALL_RIGHTS_TYPE, ACL_NO_RIGHTS);
+
+	return aclupdate(acl, &item, ACL_MODECHG_DEL, ownerId, DROP_RESTRICT);
+}
+
+/*
+ * Get the ACL for a new object type, or NULL if it is the built-in default.
+ *
+ * ALTER DEFAULT PRIVILEGES can give USAGE on new types to some role, but
+ * PUBLIC needs an explicit grant for an object type.  Otherwise any such
+ * command would bring back the default of the other types as well.
+ */
+Acl *
+get_object_type_default_acl(Oid ownerId, Oid nsp_oid)
+{
+	Acl		   *acl = get_user_default_acl(OBJECT_TYPE, ownerId, nsp_oid);
+
+	return acl ? acl_without_public(acl, ownerId) : NULL;
+}
+
 
 static void
 ExecGrant_common(InternalGrant *istmt, Oid classid, AclMode default_privs,
@@ -2446,7 +2515,10 @@ ExecGrant_common(InternalGrant *istmt, Oid classid, AclMode default_privs,
 								   &isNull);
 		if (isNull)
 		{
-			old_acl = acldefault(get_object_type(classid, objectid), ownerId);
+			if (classid == TypeRelationId)
+				old_acl = type_acldefault(objectid, ownerId);
+			else
+				old_acl = acldefault(get_object_type(classid, objectid), ownerId);
 			/* There are no old member roles according to the catalogs */
 			noldmembers = 0;
 			oldmembers = NULL;
@@ -4198,7 +4270,7 @@ pg_type_aclmask_ext(Oid type_oid, Oid roleid, AclMode mask, AclMaskHow how,
 	if (isNull)
 	{
 		/* No ACL, so build default ACL */
-		acl = acldefault(OBJECT_TYPE, ownerId);
+		acl = type_acldefault(typeForm->oid, ownerId);
 		aclDatum = (Datum) 0;
 	}
 	else

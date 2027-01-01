@@ -6619,17 +6619,28 @@ getTypes(Archive *fout)
 	 */
 	appendPQExpBufferStr(query, "SELECT tableoid, oid, typname, "
 						 "typnamespace, typacl, "
-						 "acldefault('T', typowner) AS acldefault, "
 						 "typowner, "
 						 "typelem, typrelid, typarray, "
 						 "CASE WHEN typrelid = 0 THEN ' '::\"char\" "
 						 "ELSE (SELECT relkind FROM pg_class WHERE oid = typrelid) END AS typrelkind, "
 						 "typtype, typisdefined, ");
 
+	/*
+	 * Object types are not for PUBLIC by default.  That was different up to
+	 * catalog version 202701023, when their methods did not run as the owner
+	 * yet.  There, PUBLIC is in the ACL as soon as anybody else has got a
+	 * grant.  With the old default as the baseline, only the grants to others
+	 * are dumped, so that nobody gets the rights of the owner unnoticed.
+	 */
 	if (fout->remoteVersion >= 190000)
-		appendPQExpBufferStr(query, "typisobject, ");
+		appendPQExpBufferStr(query, "typisobject, "
+							 "CASE WHEN typisobject AND "
+							 "(SELECT catalog_version_no FROM pg_control_system()) > 202701023 "
+							 "THEN ARRAY[makeaclitem(typowner, typowner, 'USAGE', false)] "
+							 "ELSE acldefault('T', typowner) END AS acldefault, ");
 	else
-		appendPQExpBufferStr(query, "false AS typisobject, ");
+		appendPQExpBufferStr(query, "false AS typisobject, "
+							 "acldefault('T', typowner) AS acldefault, ");
 	if (hasOracleRefTypeCatalog(fout))
 		appendPQExpBufferStr(query, "typrefbase, ");
 	else
@@ -13936,6 +13947,7 @@ dumpCompositeType(Archive *fout, const TypeInfo *tyinfo)
 	char	   *object_methods = NULL;
 	bool		object_instantiable = true;
 	bool		object_final = true;
+	bool		object_invoker_rights = false;
 
 	if (!fout->is_prepared[PREPQUERY_DUMPCOMPOSITETYPE])
 	{
@@ -14013,7 +14025,7 @@ dumpCompositeType(Archive *fout, const TypeInfo *tyinfo)
 		PGresult   *objectRes;
 
 		printfPQExpBuffer(query,
-						  "SELECT p.pkgsrc, p.pkginstantiable, p.pkgfinal "
+						  "SELECT p.pkgsrc, p.pkginstantiable, p.pkgfinal, p.define_invok "
 						  "FROM pg_catalog.pg_package p "
 						  "WHERE p.pkgtypeoid = '%u'::pg_catalog.oid",
 						  tyinfo->dobj.catId.oid);
@@ -14028,6 +14040,8 @@ dumpCompositeType(Archive *fout, const TypeInfo *tyinfo)
 											   PQfnumber(objectRes, "pkginstantiable"))[0] == 't';
 			object_final = PQgetvalue(objectRes, 0,
 									  PQfnumber(objectRes, "pkgfinal"))[0] == 't';
+			object_invoker_rights = PQgetvalue(objectRes, 0,
+											   PQfnumber(objectRes, "define_invok"))[0] != 't';
 
 			/* Remove the package-shaped source's final END marker. */
 			end = object_methods + strlen(object_methods);
@@ -14056,8 +14070,9 @@ dumpCompositeType(Archive *fout, const TypeInfo *tyinfo)
 		PQclear(objectRes);
 	}
 
-	appendPQExpBuffer(q, "CREATE TYPE %s AS%s (",
+	appendPQExpBuffer(q, "CREATE TYPE %s%s AS%s (",
 					  qualtypname,
+					  object_invoker_rights ? " AUTHID CURRENT_USER" : "",
 					  tyinfo->isObject ? " OBJECT" : "");
 
 	actual_atts = 0;

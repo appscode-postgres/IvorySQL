@@ -157,6 +157,10 @@ static void ora_base_yyerror(YYLTYPE *yylloc, ora_core_yyscan_t yyscanner,
 						 const char *msg);
 static RawStmt *makeRawStmt(Node *stmt, int stmt_location);
 static void updateRawStmtEnd(RawStmt *rs, int end_location);
+static Node *makeObjectTypeStmt(RangeVar *typevar, List *elements,
+								int end_location, int modifiers, bool replace,
+								bool invoker_rights,
+								ora_core_yyscan_t yyscanner);
 static Node *makeColumnRef(char *colname, List *indirection,
 						   int location, ora_core_yyscan_t yyscanner);
 static Node *makeTypeCast(Node *arg, TypeName *typename, int location);
@@ -8061,69 +8065,30 @@ DefineStmt:
 			| CREATE TYPE_P any_name AS OBJECT_P
 			  '(' OptObjectTypeElementList ')' object_type_modifiers
 				{
-					CompositeTypeStmt *n = makeNode(CompositeTypeStmt);
-					ListCell   *lc;
-					const char *scanbuf = pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf;
-
-					/* can't use qualified_name, sigh */
-					if ($7 != NIL && IsA(llast($7), ObjectTypeMethod))
-						llast_node(ObjectTypeMethod, $7)->end_location = @8;
-					n->typevar = makeRangeVarFromAnyName($3, @3, yyscanner);
-					n->coldeflist = NIL;
-					n->methods = NIL;
-					foreach(lc, $7)
-					{
-						Node *element = lfirst(lc);
-
-						if (IsA(element, ColumnDef))
-							n->coldeflist = lappend(n->coldeflist, element);
-						else
-						{
-							ObjectTypeMethod *method = castNode(ObjectTypeMethod, element);
-
-							method->source = pnstrdup(scanbuf + method->location,
-														method->end_location - method->location);
-							n->methods = lappend(n->methods, element);
-						}
-					}
-					n->is_object = true;
-					n->replace = false;
-					n->instantiable = ($9 & 1) != 0;
-					n->final = ($9 & 2) != 0;
-					$$ = (Node *) n;
+					$$ = makeObjectTypeStmt(makeRangeVarFromAnyName($3, @3, yyscanner),
+											$7, @8, $9,
+											false, false, yyscanner);
+				}
+			| CREATE TYPE_P any_name ora_invoker_rights_clause AS OBJECT_P
+			  '(' OptObjectTypeElementList ')' object_type_modifiers
+				{
+					$$ = makeObjectTypeStmt(makeRangeVarFromAnyName($3, @3, yyscanner),
+											$8, @9, $10,
+											false, !boolVal($4->arg), yyscanner);
 				}
 			| CREATE OR REPLACE TYPE_P any_name AS OBJECT_P
 			  '(' OptObjectTypeElementList ')' object_type_modifiers
 				{
-					CompositeTypeStmt *n = makeNode(CompositeTypeStmt);
-					ListCell   *lc;
-					const char *scanbuf = pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf;
-
-					if ($9 != NIL && IsA(llast($9), ObjectTypeMethod))
-						llast_node(ObjectTypeMethod, $9)->end_location = @10;
-					n->typevar = makeRangeVarFromAnyName($5, @5, yyscanner);
-					n->coldeflist = NIL;
-					n->methods = NIL;
-					foreach(lc, $9)
-					{
-						Node *element = lfirst(lc);
-
-						if (IsA(element, ColumnDef))
-							n->coldeflist = lappend(n->coldeflist, element);
-						else
-						{
-							ObjectTypeMethod *method = castNode(ObjectTypeMethod, element);
-
-							method->source = pnstrdup(scanbuf + method->location,
-														method->end_location - method->location);
-							n->methods = lappend(n->methods, element);
-						}
-					}
-					n->is_object = true;
-					n->replace = true;
-					n->instantiable = ($11 & 1) != 0;
-					n->final = ($11 & 2) != 0;
-					$$ = (Node *) n;
+					$$ = makeObjectTypeStmt(makeRangeVarFromAnyName($5, @5, yyscanner),
+											$9, @10, $11,
+											true, false, yyscanner);
+				}
+			| CREATE OR REPLACE TYPE_P any_name ora_invoker_rights_clause AS OBJECT_P
+			  '(' OptObjectTypeElementList ')' object_type_modifiers
+				{
+					$$ = makeObjectTypeStmt(makeRangeVarFromAnyName($5, @5, yyscanner),
+											$10, @11, $12,
+											true, !boolVal($6->arg), yyscanner);
 				}
 			| CREATE TYPE_P any_name AS ENUM_P '(' opt_enum_val_list ')'
 				{
@@ -24463,6 +24428,46 @@ updateRawStmtEnd(RawStmt *rs, int end_location)
 
 	/* OK, update length of RawStmt */
 	rs->stmt_len = end_location - rs->stmt_location;
+}
+
+/*
+ * Build the statement for CREATE [OR REPLACE] TYPE ... AS OBJECT.  The source
+ * text of the last element ends at the closing parenthesis, end_location.
+ */
+static Node *
+makeObjectTypeStmt(RangeVar *typevar, List *elements, int end_location,
+				   int modifiers, bool replace, bool invoker_rights,
+				   ora_core_yyscan_t yyscanner)
+{
+	CompositeTypeStmt *n = makeNode(CompositeTypeStmt);
+	const char *scanbuf = pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf;
+	ListCell   *lc;
+
+	if (elements != NIL && IsA(llast(elements), ObjectTypeMethod))
+		llast_node(ObjectTypeMethod, elements)->end_location = end_location;
+
+	n->typevar = typevar;
+	foreach(lc, elements)
+	{
+		Node	   *element = lfirst(lc);
+
+		if (IsA(element, ColumnDef))
+			n->coldeflist = lappend(n->coldeflist, element);
+		else
+		{
+			ObjectTypeMethod *method = castNode(ObjectTypeMethod, element);
+
+			method->source = pnstrdup(scanbuf + method->location,
+									  method->end_location - method->location);
+			n->methods = lappend(n->methods, element);
+		}
+	}
+	n->is_object = true;
+	n->replace = replace;
+	n->instantiable = (modifiers & 1) != 0;
+	n->final = (modifiers & 2) != 0;
+	n->invoker_rights = invoker_rights;
+	return (Node *) n;
 }
 
 static Node *

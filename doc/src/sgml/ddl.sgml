@@ -2561,6 +2561,7 @@ REVOKE ALL ON accounts FROM PUBLIC;
    large objects,
    schemas,
    tablespaces,
+   packages,
    or configuration parameters.
    For other types of objects, the default privileges
    granted to <literal>PUBLIC</literal> are as follows:
@@ -2568,7 +2569,8 @@ REVOKE ALL ON accounts FROM PUBLIC;
    temporary tables) privileges for databases;
    <literal>EXECUTE</literal> privilege for functions and procedures; and
    <literal>USAGE</literal> privilege for languages and data types
-   (including domains).
+   (including domains, but not the object types that are created with
+   <command>CREATE TYPE ... AS OBJECT</command>).
    The object owner can, of course, <command>REVOKE</command>
    both default and expressly granted privileges. (For maximum
    security, issue the <command>REVOKE</command> in the same transaction that

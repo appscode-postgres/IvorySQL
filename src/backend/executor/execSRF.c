@@ -26,6 +26,7 @@
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_coerce.h"
+#include "parser/parse_package.h"
 #include "pgstat.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
@@ -770,6 +771,8 @@ init_sexpr(Oid foid, Oid input_collation, Expr *node,
 			aclcheck_error(aclresult, OBJECT_FUNCTION, get_func_name(foid));
 		InvokeFunctionExecuteHook(foid);
 	}
+	else if (FUNC_EXPR_FROM_PACKAGE(((FuncExpr *) node)->function_from))
+		CheckPackageExecute(((FuncExpr *) node)->pkgoid);
 
 	/*
 	 * Safety check on nargs.  Under normal circumstances this should never

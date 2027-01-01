@@ -331,6 +331,9 @@ PersistHoldablePortal(Portal portal)
 	ResourceOwner saveResourceOwner;
 	MemoryContext savePortalContext;
 	MemoryContext oldcxt;
+	Oid			save_userid;
+	int			save_sec_context;
+	bool		user_changed;
 
 	/*
 	 * If we're preserving a holdable portal, we had better be inside the
@@ -367,6 +370,7 @@ PersistHoldablePortal(Portal portal)
 	saveActivePortal = ActivePortal;
 	saveResourceOwner = CurrentResourceOwner;
 	savePortalContext = PortalContext;
+	user_changed = BecomePortalUser(portal, &save_userid, &save_sec_context);
 	PG_TRY();
 	{
 		ScanDirection direction = ForwardScanDirection;
@@ -478,6 +482,8 @@ PersistHoldablePortal(Portal portal)
 		MarkPortalFailed(portal);
 
 		/* Restore global vars and propagate error */
+		if (user_changed)
+			SetUserIdAndSecContext(save_userid, save_sec_context);
 		ActivePortal = saveActivePortal;
 		CurrentResourceOwner = saveResourceOwner;
 		PortalContext = savePortalContext;
@@ -485,6 +491,9 @@ PersistHoldablePortal(Portal portal)
 		PG_RE_THROW();
 	}
 	PG_END_TRY();
+
+	if (user_changed)
+		SetUserIdAndSecContext(save_userid, save_sec_context);
 
 	MemoryContextSwitchTo(oldcxt);
 

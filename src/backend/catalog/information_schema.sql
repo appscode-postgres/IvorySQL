@@ -2206,7 +2206,11 @@ CREATE VIEW udt_privileges AS
                   THEN 'YES' ELSE 'NO' END AS yes_or_no) AS is_grantable
 
     FROM (
-            SELECT oid, typname, typnamespace, typtype, typowner, (aclexplode(coalesce(typacl, acldefault('T', typowner)))).* FROM pg_type
+            SELECT oid, typname, typnamespace, typtype, typowner, (aclexplode(coalesce(typacl,
+                     -- object types are not for PUBLIC by default
+                     CASE WHEN typisobject
+                          THEN ARRAY[makeaclitem(typowner, typowner, 'USAGE', false)]
+                          ELSE acldefault('T', typowner) END))).* FROM pg_type
          ) AS t (oid, typname, typnamespace, typtype, typowner, grantor, grantee, prtype, grantable),
          pg_namespace n,
          pg_authid u_grantor,

@@ -2896,7 +2896,8 @@ replace_object_type_attributes(Oid typeOid, List *coldeflist)
 
 ObjectAddress
 DefineCompositeType(RangeVar *typevar, List *coldeflist, bool is_object,
-					bool replace, List *methods, bool instantiable, bool final)
+					bool replace, List *methods, bool instantiable, bool final,
+					bool invoker_rights)
 {
 	CreateStmt *createStmt = makeNode(CreateStmt);
 	Oid			old_type_oid;
@@ -3035,7 +3036,7 @@ DefineCompositeType(RangeVar *typevar, List *coldeflist, bool is_object,
 			ObjectAddressSet(address, TypeRelationId, old_type_oid);
 			CommandCounterIncrement();
 			CreateObjectTypePackage(old_type_oid, methods, true,
-									instantiable, final);
+									instantiable, final, invoker_rights);
 			return address;
 		}
 	}
@@ -3065,7 +3066,7 @@ DefineCompositeType(RangeVar *typevar, List *coldeflist, bool is_object,
 		recordDependencyOn(&refAddress, &address, DEPENDENCY_AUTO);
 		CommandCounterIncrement();
 		CreateObjectTypePackage(address.objectId, methods, false,
-								instantiable, final);
+								instantiable, final, invoker_rights);
 	}
 
 	return address;

@@ -38,7 +38,7 @@ extern ObjectAddress CreatePackage(CreatePackageStmt *stmt);
 extern ObjectAddress CreatePackageBody(CreatePackageBodyStmt *stmt);
 extern ObjectAddress CreateObjectTypePackage(Oid typeOid, List *methods,
 										 bool replace, bool instantiable,
-										 bool final);
+										 bool final, bool invoker_rights);
 extern ObjectAddress CreateObjectTypeBody(CreateTypeBodyStmt *stmt);
 extern Oid GetObjectTypePackageOid(Oid typeOid, bool missing_ok);
 extern char *GetObjectTypeComparisonMethod(Oid typeOid, bool *isOrder);

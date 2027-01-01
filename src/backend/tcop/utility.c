@@ -1704,7 +1704,8 @@ ProcessUtilitySlow(ParseState *pstate,
 											  stmt->replace,
 											  stmt->methods,
 											  stmt->instantiable,
-											  stmt->final);
+											  stmt->final,
+											  stmt->invoker_rights);
 				}
 				break;
 

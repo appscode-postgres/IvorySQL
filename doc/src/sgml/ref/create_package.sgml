@@ -120,7 +120,28 @@ END [ <replaceable class="parameter">name</replaceable> ]
      <para>
       Select whether package code executes with the privileges of the package
       owner or the calling user.  <literal>AUTHID DEFINER</literal> is the
-      default.
+      default.  In this case, users only need the <literal>EXECUTE</literal>
+      privilege on the package, and no privileges on the tables that it uses.
+      Unlike for functions, <literal>PUBLIC</literal> does not have this
+      privilege by default.  Be careful whom you grant it if the owner is a
+      superuser.  The packages in the schema <literal>sys</literal> always
+      execute with the privileges of the calling user.
+     </para>
+     <para>
+      In a package with <literal>AUTHID DEFINER</literal>,
+      <literal>CURRENT_USER</literal> is the owner of the package.
+      <literal>USER</literal> is still the user who was the current user before
+      any such routine was called, normally the one who has logged in.  It is
+      not possible to change the role or the session authorization there.
+      <command>COMMIT</command> and <command>ROLLBACK</command> can be used in
+      both cases.
+     </para>
+     <para>
+      A query of a cursor always executes with the privileges of the user who
+      has opened it, no matter who fetches the rows.  The value of a parameter
+      of a polymorphic type, or of type <type>record</type>, must not be of a
+      type whose owner does not have the privileges of the package, because
+      such an owner could define code that is executed when the value is used.
      </para>
      <para>
       With <literal>AUTHID DEFINER</literal>, names without a schema in the
@@ -144,12 +165,22 @@ END [ <replaceable class="parameter">name</replaceable> ]
       followed literally from then on, and lasts as usual.
      </para>
      <para>
-      The same rules hold for object types, and for
+      The same rules about names hold for object types, and for
       <application>PL/iSQL</application> functions, procedures and trigger
       functions.  But a function or procedure with <literal>AUTHID
       CURRENT_USER</literal> uses the search path of the caller for its
       declarations, too, and one that has a <literal>SET search_path</literal>
       clause follows that literally.
+     </para>
+     <para>
+      The methods of an object type also execute with the privileges of the
+      owner of the type by default.  The clause can be written after the name of
+      the type, as in <literal>CREATE TYPE <replaceable>name</replaceable>
+      AUTHID CURRENT_USER AS OBJECT</literal>.  Other users need the
+      <literal>USAGE</literal> privilege on the type in order to call its
+      methods, to create objects or to use it for a column.
+      <literal>PUBLIC</literal> does not have it by default, unlike for the
+      other types.
      </para>
      <caution>
       <para>

@@ -41,12 +41,17 @@
 #include "commands/packagecmds.h"
 #include "miscadmin.h"
 #include "utils/array.h"
+#include "access/htup_details.h"
 #include "access/table.h"
 #include "access/skey.h"
 #include "catalog/pg_depend.h"
 #include "access/genam.h"
 #include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
+#include "utils/acl.h"
+#include "utils/typcache.h"
+#include "catalog/pg_type.h"
+#include "funcapi.h"
 #include "utils/guc.h"
 #include "utils/resowner.h"
 #include "utils/tuplestore.h"
@@ -2504,6 +2509,175 @@ plisql_parse_package_type(TypeName *typeName,
 
 }
 
+/*
+ * May code that runs as runas work with values of the given type?
+ *
+ * The owner of a type decides about code that is run by seemingly harmless
+ * operations, like the CHECK constraint of a domain when a variable is
+ * assigned, or a cast.  So that must be somebody who can become runas anyway.
+ */
+static void
+check_argument_type(Oid typeoid, Oid runas)
+{
+	HeapTuple	tuple;
+	Oid			typowner;
+
+	tuple = SearchSysCache1(TYPEOID, ObjectIdGetDatum(typeoid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for type %u", typeoid);
+	typowner = ((Form_pg_type) GETSTRUCT(tuple))->typowner;
+	ReleaseSysCache(tuple);
+
+	if (!has_privs_of_role(typowner, runas))
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("cannot pass a value of type %s to a routine with the rights of \"%s\"",
+						format_type_be(typeoid),
+						GetUserNameFromId(runas, false)),
+				 errdetail("The parameter accepts any type, and the owner of the type could run code with the rights of the routine.")));
+}
+
+/*
+ * The same for the fields of an anonymous record.
+ */
+static void
+check_record_argument(HeapTupleHeader rec, Oid runas)
+{
+	TupleDesc	tupdesc;
+	HeapTupleData tuple;
+
+	check_stack_depth();
+
+	if (HeapTupleHeaderGetTypeId(rec) != RECORDOID)
+	{
+		check_argument_type(HeapTupleHeaderGetTypeId(rec), runas);
+		return;
+	}
+
+	tupdesc = lookup_rowtype_tupdesc(RECORDOID, HeapTupleHeaderGetTypMod(rec));
+	tuple.t_len = HeapTupleHeaderGetDatumLength(rec);
+	ItemPointerSetInvalid(&tuple.t_self);
+	tuple.t_tableOid = InvalidOid;
+	tuple.t_data = rec;
+
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(tupdesc, i);
+
+		if (att->attisdropped)
+			continue;
+		if (att->atttypid == RECORDOID)
+		{
+			bool		isnull;
+			Datum		value = heap_getattr(&tuple, i + 1, tupdesc, &isnull);
+
+			if (!isnull)
+				check_record_argument(DatumGetHeapTupleHeader(value), runas);
+		}
+		else
+			check_argument_type(att->atttypid, runas);
+	}
+	ReleaseTupleDesc(tupdesc);
+}
+
+/*
+ * Get the user whose rights a package has, and the schema where it looks up
+ * names.  Both are InvalidOid if these are those of the caller.
+ *
+ * Unless the package has been created with AUTHID CURRENT_USER, the user is
+ * the owner of the package.  That is looked up each time, so ALTER PACKAGE
+ * OWNER has an effect on the sessions that use the package already.  The
+ * packages in the schema sys belong to a superuser and do things like writing
+ * files, so they keep the rights of the caller.
+ */
+static Oid
+get_package_user(Oid pkgoid, Oid *schema)
+{
+	HeapTuple	pkgTup;
+	Oid			owner;
+
+	pkgTup = SearchSysCache1(PKGOID, ObjectIdGetDatum(pkgoid));
+	if (!HeapTupleIsValid(pkgTup))
+		elog(ERROR, "cache lookup failed for package %u", pkgoid);
+	owner = ((Form_pg_package) GETSTRUCT(pkgTup))->pkgowner;
+	*schema = get_package_routine_schema(pkgTup);
+	ReleaseSysCache(pkgTup);
+
+	return OidIsValid(*schema) ? owner : InvalidOid;
+}
+
+/*
+ * Check the arguments of a package routine with parameters whose types the
+ * caller can choose.  The types of the other parameters have been chosen by
+ * the author of the package.
+ */
+static void
+check_package_arguments(FunctionCallInfo fcinfo, Oid pkgoid)
+{
+	Oid			schema;
+	Oid			runas = get_package_user(pkgoid, &schema);
+
+	if (!OidIsValid(runas) || runas == GetUserId())
+		return;
+
+	for (int i = 0; i < fcinfo->nargs; i++)
+	{
+		Oid			typeoid = get_fn_expr_argtype(fcinfo->flinfo, i);
+
+		if (typeoid == RECORDOID && !fcinfo->args[i].isnull)
+			check_record_argument(DatumGetHeapTupleHeader(fcinfo->args[i].value),
+								  runas);
+		else if (typeoid == RECORDARRAYOID)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("cannot pass an array of records to a routine with the rights of \"%s\"",
+							GetUserNameFromId(runas, false))));
+		else if (OidIsValid(typeoid))
+			check_argument_type(typeoid, runas);
+	}
+}
+
+/*
+ * Get the rights of a package, and its way of looking up names, before running
+ * code of it.
+ *
+ * The caller must have zeroed the frame, and must call plisql_leave_package
+ * also if there is an error.
+ */
+void
+plisql_enter_package(PLiSQL_package_frame *frame, Oid pkgoid)
+{
+	Oid			schema;
+	Oid			runas = get_package_user(pkgoid, &schema);
+
+	if (!OidIsValid(runas))
+		return;
+
+	GetUserIdAndSecContext(&frame->save_userid, &frame->save_sec_context);
+	if (runas != frame->save_userid)
+	{
+		SetUserIdAndSecContext(runas,
+							   frame->save_sec_context |
+							   SECURITY_LOCAL_USERID_CHANGE);
+		frame->user_changed = true;
+	}
+
+	EnterRoutineSchema(&frame->schemaframe, schema);
+	frame->schema_changed = true;
+}
+
+/*
+ * Undo plisql_enter_package.
+ */
+void
+plisql_leave_package(PLiSQL_package_frame *frame)
+{
+	if (frame->schema_changed)
+		LeaveRoutineSchema(&frame->schemaframe);
+	if (frame->user_changed)
+		SetUserIdAndSecContext(frame->save_userid, frame->save_sec_context);
+}
+
 
 /*
  * like plisql_get_subproc_func
@@ -2584,6 +2758,9 @@ plisql_get_package_func(FunctionCallInfo fcinfo, bool forValidator)
 		psource->status = PLISQL_PACKAGE_NO_INIT;
 		elog(ERROR, "existing state of packages has been discarded");
 	}
+
+	if (subprocfunc->caller_picks_type)
+		check_package_arguments(fcinfo, pfunc->item->pkey);
 
 	/* if not have poly arguments */
 	if (subprocfunc->has_poly_argument)

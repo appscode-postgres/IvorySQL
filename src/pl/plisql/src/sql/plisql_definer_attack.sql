@@ -183,7 +183,7 @@ GRANT EXECUTE ON PACKAGE hp TO regress_da_joe;
 GRANT EXECUTE ON PACKAGE pk TO regress_da_joe;
 GRANT EXECUTE ON PACKAGE pk_invoker TO regress_da_joe;
 GRANT EXECUTE ON PACKAGE bad_pk TO regress_da_joe;
-GRANT EXECUTE ON PACKAGE obj TO regress_da_joe;
+GRANT USAGE ON TYPE obj TO regress_da_joe;
 GRANT INSERT ON t TO regress_da_joe;
 -- what the routines return without an attack
 SELECT f() FROM dual;
@@ -250,7 +250,7 @@ BEGIN
 END;
 /
 CALL attack();
--- His own rights are not enough for the tables that a package uses.
+-- He has no rights on the tables that the package uses, its owner has.
 CALL da_app.pk.show();
 SELECT da_app.pk_invoker.f() FROM dual;
 RESET SESSION AUTHORIZATION;

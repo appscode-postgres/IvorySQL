@@ -554,7 +554,7 @@ CREATE FUNCTION regress_dn_user.upper(text) RETURN text IS BEGIN RETURN 'user up
 /
 SELECT dn_app.f(), dn_app.f_objects(), dn_app.f_dynamic(), dn_app.f_nested(), dn_app.f_builtin() FROM dual;
 SELECT dn_app.f_invoker() FROM dual;
--- The privileges are still those of the caller in packages.
+-- The package has the rights of its owner, the user has none on the table.
 SELECT dn_app.pk.f() FROM dual;
 RESET SESSION AUTHORIZATION;
 GRANT SELECT ON dn_app.rates TO regress_dn_user;

@@ -371,6 +371,57 @@ parse_package_func(ParseState *pstate, PackageCacheKey *pkey,
 
 
 /*
+ * Check whether the current user may use a package.
+ *
+ * The methods of an object type are in a hidden package.  That is a detail of
+ * the implementation, so USAGE on the type counts for them.  In this case the
+ * type is returned in *typeoid, for messages.
+ */
+static AclResult
+package_execute_aclcheck(Oid pkgoid, Oid *typeoid)
+{
+	HeapTuple	tuple;
+	Oid			pkgtypeoid;
+
+	tuple = SearchSysCache1(PKGOID, ObjectIdGetDatum(pkgoid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for package %u", pkgoid);
+	pkgtypeoid = ((Form_pg_package) GETSTRUCT(tuple))->pkgtypeoid;
+	ReleaseSysCache(tuple);
+
+	if (typeoid != NULL)
+		*typeoid = pkgtypeoid;
+
+	if (OidIsValid(pkgtypeoid))
+		return object_aclcheck(TypeRelationId, pkgtypeoid, GetUserId(),
+							   ACL_USAGE);
+	return pg_package_aclcheck(pkgoid, GetUserId(), ACL_EXECUTE);
+}
+
+
+/*
+ * Raise an error if the current user may not use a package.
+ *
+ * This is not only done when the name of a routine is looked up, but also
+ * before it is executed.  The routines of a package usually have the rights
+ * of its owner, and the user can have changed since a statement was analyzed,
+ * or the privilege can have been revoked.
+ */
+void
+CheckPackageExecute(Oid pkgoid)
+{
+	Oid			typeoid;
+	AclResult	aclresult = package_execute_aclcheck(pkgoid, &typeoid);
+
+	if (aclresult == ACLCHECK_OK)
+		return;
+	if (OidIsValid(typeoid))
+		aclcheck_error_type(aclresult, typeoid);
+	aclcheck_error(aclresult, OBJECT_PACKAGE, get_package_name(pkgoid));
+}
+
+
+/*
  * find typname in a package
  */
 PkgType *
@@ -379,7 +430,6 @@ LookupPkgTypeByTypename(const List *names, bool missing_ok)
 	PackageCacheKey pkey;
 	int pkgname_startloc = 0;
 	PkgType *pkgtype;
-	AclResult aclresult;
 
 	if (ORA_PARSER != compatible_db)
 		return NULL;
@@ -389,9 +439,7 @@ LookupPkgTypeByTypename(const List *names, bool missing_ok)
 		return NULL;
 
 	/* check package usage */
-	aclresult = pg_package_aclcheck(pkey, GetUserId(), ACL_EXECUTE);
-	if (aclresult != ACLCHECK_OK)
-		aclcheck_error(aclresult, OBJECT_PACKAGE, get_package_name(pkey));
+	CheckPackageExecute(pkey);
 
 	pkgtype = parse_package_type((List *) names, &pkey,
 							pkgname_startloc, missing_ok);
@@ -410,7 +458,6 @@ LookupPkgVarByvarnames(const List *names, bool missing_ok)
 {
 	PackageCacheKey pkey;
 	int varname_startloc = 0;
-	AclResult aclresult;
 	bool		via_synonym = false;
 	PkgVar	   *pkgvar;
 
@@ -431,13 +478,9 @@ LookupPkgVarByvarnames(const List *names, bool missing_ok)
 	}
 
 	/* check package usage */
-	aclresult = pg_package_aclcheck(pkey, GetUserId(), ACL_EXECUTE);
-	if (aclresult != ACLCHECK_OK)
-	{
-		if (via_synonym)
-			return NULL;
-		aclcheck_error(aclresult, OBJECT_PACKAGE, get_package_name(pkey));
-	}
+	if (via_synonym && package_execute_aclcheck(pkey, NULL) != ACLCHECK_OK)
+		return NULL;
+	CheckPackageExecute(pkey);
 
 	pkgvar = parse_package_var((List *) names, &pkey,
 			 varname_startloc, missing_ok);
@@ -460,7 +503,6 @@ LookupPkgEntryByTypename(const List *names, bool missing_ok)
 {
 	PackageCacheKey pkey;
 	int name_startloc;
-	AclResult aclresult;
 	bool		via_synonym = false;
 	PkgEntry   *entry;
 
@@ -478,13 +520,9 @@ LookupPkgEntryByTypename(const List *names, bool missing_ok)
 	}
 
 	/* check package usage */
-	aclresult = pg_package_aclcheck(pkey, GetUserId(), ACL_EXECUTE);
-	if (aclresult != ACLCHECK_OK)
-	{
-		if (via_synonym)
-			return NULL;
-		aclcheck_error(aclresult, OBJECT_PACKAGE, get_package_name(pkey));
-	}
+	if (via_synonym && package_execute_aclcheck(pkey, NULL) != ACLCHECK_OK)
+		return NULL;
+	CheckPackageExecute(pkey);
 
 	entry = parse_package_entry((List *) names, &pkey,
 			 name_startloc, missing_ok);
@@ -521,7 +559,6 @@ LookupPkgFunc(ParseState *pstate, List *funcname,
 {
 	PackageCacheKey pkey;
 	int funcname_startloc;
-	AclResult aclresult;
 
 	if (ORA_PARSER != compatible_db)
 		return FUNCDETAIL_NOTFOUND;
@@ -531,36 +568,7 @@ LookupPkgFunc(ParseState *pstate, List *funcname,
 
 	*pkgoid = pkey;
 
-	/*
-	 * Object methods are an implementation detail of the type, so access is
-	 * governed by USAGE on the type rather than EXECUTE on the hidden package.
-	 */
-	{
-		HeapTuple	packageTuple;
-		Form_pg_package packageForm;
-
-		packageTuple = SearchSysCache1(PKGOID, ObjectIdGetDatum(pkey));
-		if (!HeapTupleIsValid(packageTuple))
-			elog(ERROR, "cache lookup failed for package %u", pkey);
-		packageForm = (Form_pg_package) GETSTRUCT(packageTuple);
-		if (OidIsValid(packageForm->pkgtypeoid))
-		{
-			Oid			typeOid = packageForm->pkgtypeoid;
-
-			ReleaseSysCache(packageTuple);
-			aclresult = object_aclcheck(TypeRelationId, typeOid,
-										GetUserId(), ACL_USAGE);
-			if (aclresult != ACLCHECK_OK)
-				aclcheck_error_type(aclresult, typeOid);
-		}
-		else
-		{
-			ReleaseSysCache(packageTuple);
-			aclresult = pg_package_aclcheck(pkey, GetUserId(), ACL_EXECUTE);
-			if (aclresult != ACLCHECK_OK)
-				aclcheck_error(aclresult, OBJECT_PACKAGE, get_package_name(pkey));
-		}
-	}
+	CheckPackageExecute(pkey);
 
 	return parse_package_func(pstate, &pkey, funcname,
 			 funcname_startloc, fargs, fargnames, nargs,

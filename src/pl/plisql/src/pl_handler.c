@@ -598,6 +598,7 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	int			save_nestlevel = -1;
 	Oid			fn_schema;
 	RoutineSchemaFrame schemaframe;
+	PLiSQL_package_frame package_frame;
 
 	/* The body of an Oracle-style trigger is compiled and run in its own way */
 	if (CALLED_AS_TRIGGER(fcinfo))
@@ -648,8 +649,7 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	 * Where are names looked up?  A nested subprogram goes on with the path
 	 * of the routine around it, unlike a subprogram of a package.
 	 */
-	fn_schema = (function_from == FUNC_FROM_PACKAGE) ?
-		((PLiSQL_package *) func->item->source)->source.fn_schema :
+	fn_schema = (function_from == FUNC_FROM_PACKAGE) ? InvalidOid :
 		func->fn_schema;
 
 	/* Record the active function for this SPI level. */
@@ -678,9 +678,14 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 
 	if (OidIsValid(fn_schema))
 		EnterRoutineSchema(&schemaframe, fn_schema);
+	memset(&package_frame, 0, sizeof(package_frame));
 
 	PG_TRY();
 	{
+		/* A subprogram of a package has the rights and names of the package. */
+		if (function_from == FUNC_FROM_PACKAGE)
+			plisql_enter_package(&package_frame, func->item->pkey);
+
 		/*
 		 * Determine if called as function or trigger and call appropriate
 		 * subhandler
@@ -702,6 +707,7 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	}
 	PG_FINALLY();
 	{
+		plisql_leave_package(&package_frame);
 		if (OidIsValid(fn_schema))
 			LeaveRoutineSchema(&schemaframe);
 
