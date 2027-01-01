@@ -1695,6 +1695,10 @@ subquery_planner(PlannerGlobal *glob, Query *parse, char *plan_name,
 	if (parse->hasTargetSRFs)
 		parse->hasTargetSRFs = expression_returns_set((Node *) parse->targetList);
 
+	root->hasRownum = contain_rownum_expr((Node *) parse->targetList) ||
+		contain_rownum_expr((Node *) parse->jointree) ||
+		contain_rownum_expr(parse->havingQual);
+
 	/*
 	 * If we have grouping sets, expand the groupingSets tree of this query to
 	 * a flat list of grouping sets.  We need to do this before optimizing
@@ -6407,7 +6411,8 @@ make_group_input_target(PlannerInfo *root, PathTarget *final_target)
 	non_group_vars = pull_var_clause((Node *) non_group_cols,
 									 PVC_RECURSE_AGGREGATES |
 									 PVC_RECURSE_WINDOWFUNCS |
-									 PVC_INCLUDE_PLACEHOLDERS);
+									 PVC_INCLUDE_PLACEHOLDERS |
+									 PVC_INCLUDE_ROWNUM);
 	if (parse->hasGroupRTE && parse->groupingSets != NIL)
 	{
 		Assert(root->group_rtindex > 0);
@@ -6500,7 +6505,8 @@ make_partial_grouping_target(PlannerInfo *root,
 	non_group_exprs = pull_var_clause((Node *) non_group_cols,
 									  PVC_INCLUDE_AGGREGATES |
 									  PVC_RECURSE_WINDOWFUNCS |
-									  PVC_INCLUDE_PLACEHOLDERS);
+									  PVC_INCLUDE_PLACEHOLDERS |
+									  PVC_INCLUDE_ROWNUM);
 
 	add_new_columns_to_pathtarget(partial_target, non_group_exprs);
 
@@ -7057,22 +7063,9 @@ make_window_input_target(PlannerInfo *root,
 	flattenable_vars = pull_var_clause((Node *) flattenable_cols,
 									   PVC_INCLUDE_AGGREGATES |
 									   PVC_RECURSE_WINDOWFUNCS |
-									   PVC_INCLUDE_PLACEHOLDERS);
+									   PVC_INCLUDE_PLACEHOLDERS |
+									   PVC_INCLUDE_ROWNUM);
 	add_new_columns_to_pathtarget(input_target, flattenable_vars);
-
-	/*
-	 * ROWNUM is assigned before the window functions are computed, in the order
-	 * in which the rows are found.  With aggregates, it can only be in an
-	 * argument of them or in a GROUP BY item.
-	 */
-	if (!root->parse->hasAggs && root->parse->groupClause == NIL &&
-		contain_rownum_expr((Node *) flattenable_cols))
-	{
-		RownumExpr *rownum = makeNode(RownumExpr);
-
-		rownum->location = -1;
-		add_new_column_to_pathtarget(input_target, (Expr *) rownum);
-	}
 
 	/* clean up cruft */
 	list_free(flattenable_vars);
@@ -7279,6 +7272,10 @@ make_sort_input_target(PlannerInfo *root,
 				col_is_srf[i] = true;
 				have_srf = true;
 			}
+			else if (IsA(expr, RownumExpr))
+			{
+				/* ROWNUM is assigned before sorting, so don't postpone */
+			}
 			else if (contain_volatile_functions((Node *) expr))
 			{
 				/* Unconditionally postpone */
@@ -7373,7 +7370,8 @@ make_sort_input_target(PlannerInfo *root,
 	postponable_vars = pull_var_clause((Node *) postponable_cols,
 									   PVC_INCLUDE_AGGREGATES |
 									   PVC_INCLUDE_WINDOWFUNCS |
-									   PVC_INCLUDE_PLACEHOLDERS);
+									   PVC_INCLUDE_PLACEHOLDERS |
+									   PVC_INCLUDE_ROWNUM);
 	add_new_columns_to_pathtarget(input_target, postponable_vars);
 
 	/* clean up cruft */

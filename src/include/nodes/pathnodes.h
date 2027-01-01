@@ -639,6 +639,8 @@ struct PlannerInfo
 	bool		placeholdersFrozen;
 	/* true if planning a recursive WITH item */
 	bool		hasRecursion;
+	/* true if this query level uses Oracle's ROWNUM */
+	bool		hasRownum;
 	/* true if a planner extension may replan this subquery */
 	bool		assumeReplanning;
 

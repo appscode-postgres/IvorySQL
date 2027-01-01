@@ -1863,6 +1863,16 @@ generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
 	List	   *partition_pathkeys_desc = NIL;
 	bool		partition_pathkeys_partial = true;
 	bool		partition_pathkeys_desc_partial = true;
+	bool		rownum_above;
+
+	/*
+	 * A MergeAppend reads rows that it returns much later.  So if this relation
+	 * provides the rows that ROWNUM counts, the numbers that its children use
+	 * for conditions wouldn't be those of the rows returned.
+	 */
+	rownum_above = root->hasRownum && !IS_UPPER_REL(rel) &&
+		bms_equal(IS_OTHER_REL(rel) ? rel->top_parent_relids : rel->relids,
+				  root->all_query_rels);
 
 	/*
 	 * Some partitioned table setups may allow us to use an Append node
@@ -2134,7 +2144,7 @@ generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
 														  false,
 														  -1));
 		}
-		else
+		else if (!rownum_above)
 		{
 			/* We need MergeAppend */
 			add_path(rel, (Path *) create_merge_append_path(root,
@@ -4481,6 +4491,10 @@ qual_is_pushdown_safe(Query *subquery, Index rti, RestrictInfo *rinfo,
 	/* Refuse volatile quals if we found they'd be unsafe (point 2) */
 	if (safetyInfo->unsafeVolatile &&
 		contain_volatile_functions((Node *) rinfo))
+		return PUSHDOWN_UNSAFE;
+
+	/* Refuse ROWNUM, it counts the rows that this query finds */
+	if (contain_rownum_expr(qual))
 		return PUSHDOWN_UNSAFE;
 
 	/* Refuse leaky quals if told to (point 3) */

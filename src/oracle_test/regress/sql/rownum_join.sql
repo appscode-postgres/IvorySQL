@@ -79,6 +79,59 @@ SET enable_partitionwise_join = on;
 SELECT rownum, x.id FROM rj_p x, rj_p y WHERE x.id = y.id;
 RESET enable_partitionwise_join;
 
+-- ROWNUM is computed below aggregates, sorts and window functions, whatever
+-- provides the rows
+SELECT max(rownum), min(rownum), sum(rownum), count(*) FROM (SELECT 1 FROM rj_a UNION ALL SELECT 1 FROM rj_b);
+EXPLAIN (VERBOSE, COSTS OFF) SELECT max(rownum) FROM (SELECT 1 FROM rj_a UNION ALL SELECT 1 FROM rj_b);
+SELECT max(rownum), count(*) FROM (SELECT id FROM rj_a UNION SELECT id FROM rj_b);
+SELECT max(rownum), count(*) FROM (SELECT id FROM rj_b MINUS SELECT id FROM rj_a);
+SELECT max(rownum), count(*) FROM rj_p;
+SELECT max(rownum), count(*) FROM rj_p WHERE id IN (2, 3, 5);
+SELECT rownum, id FROM rj_p ORDER BY id DESC;
+SELECT trunc(rownum/4) + 1 AS grp, count(*), min(rownum), max(rownum) FROM rj_a GROUP BY trunc(rownum/4) HAVING max(rownum) > 3 ORDER BY 1;
+SELECT rownum AS r, count(*), row_number() OVER (ORDER BY rownum DESC) AS d FROM rj_a WHERE id > 3 GROUP BY rownum ORDER BY 1;
+SELECT DISTINCT ON (g) g, rownum AS r, id FROM rj_a ORDER BY g, id DESC;
+SELECT sum(rownum) FILTER (WHERE rownum <= 3) AS s, listagg(to_char(rownum), ',') WITHIN GROUP (ORDER BY rownum DESC) AS l FROM rj_a;
+SELECT rownum, generate_series(1, 2) AS s, id FROM rj_a WHERE id > 4 ORDER BY id DESC, s;
+
+-- a condition on ROWNUM counts the rows of its own query
+SELECT rownum, id FROM (SELECT id FROM rj_a WHERE id > 4 UNION ALL SELECT id FROM rj_b WHERE id > 7) WHERE rownum <= 3;
+SELECT count(*) FROM (SELECT id FROM rj_a UNION SELECT id FROM rj_b) WHERE rownum < 3.5;
+SELECT count(*) FROM (SELECT id, max(g) FROM rj_a GROUP BY id) WHERE rownum < 3.5;
+SELECT id, (SELECT count(*) FROM (SELECT id FROM rj_a UNION ALL SELECT id FROM rj_b) WHERE rownum <= z.id) AS c FROM rj_a z ORDER BY id;
+
+-- not with a MergeAppend, it would read ahead
+CREATE INDEX rj_p_id ON rj_p (id);
+CREATE INDEX rj_b_id ON rj_b (id);
+SET enable_sort = off;
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+EXPLAIN (COSTS OFF) SELECT rownum, id FROM (SELECT id FROM rj_p UNION ALL SELECT id FROM rj_b) WHERE rownum < 4.5 ORDER BY id;
+SELECT rownum, id FROM (SELECT id FROM rj_p UNION ALL SELECT id FROM rj_b) WHERE rownum < 4.5 ORDER BY id;
+RESET enable_sort;
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+
+-- cursors
+BEGIN;
+DECLARE rj_cur SCROLL CURSOR WITH HOLD FOR SELECT rownum, id FROM rj_a ORDER BY id;
+FETCH 3 FROM rj_cur;
+FETCH BACKWARD 2 FROM rj_cur;
+FETCH 2 FROM rj_cur;
+COMMIT;
+FETCH ALL FROM rj_cur;
+FETCH FIRST FROM rj_cur;
+CLOSE rj_cur;
+
+-- MERGE, RETURNING and a WITH query that is only partly read
+CREATE TABLE rj_m (rn int, id int);
+INSERT INTO rj_m SELECT rownum, id FROM rj_a WHERE id < 3 RETURNING rownum, id;
+MERGE INTO rj_m USING (SELECT id FROM rj_b WHERE id < 6) b ON (rj_m.id = b.id)
+  WHEN NOT MATCHED THEN INSERT VALUES (rownum + 100, b.id);
+SELECT count(*), count(DISTINCT rn) FROM rj_m;
+WITH ins AS (INSERT INTO rj_m SELECT rownum + 1000, id FROM rj_b RETURNING rn) SELECT rownum, rn FROM ins WHERE rownum < 2.5;
+SELECT count(*), min(rn), max(rn), count(DISTINCT rn) FROM rj_m WHERE rn > 1000;
+
 -- data modification
 CREATE TABLE rj_c AS SELECT rownum rn, a.id FROM rj_a a, rj_b b WHERE a.id = b.id;
 SELECT min(rn), max(rn), count(DISTINCT rn) FROM rj_c;
@@ -97,4 +150,4 @@ EXPLAIN (COSTS OFF) SELECT max(r) FROM (SELECT rownum r FROM rj_big) x;
 SELECT count(*), max(r), count(DISTINCT r) FROM (SELECT rownum r FROM rj_big) x;
 SELECT count(*) FROM rj_big WHERE rownum <= 7/2;
 
-DROP TABLE rj_a, rj_b, rj_c, rj_p, rj_big;
+DROP TABLE rj_a, rj_b, rj_c, rj_p, rj_big, rj_m;

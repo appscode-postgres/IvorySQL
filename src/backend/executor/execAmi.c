@@ -63,6 +63,7 @@
 #include "executor/nodeWorktablescan.h"
 #include "nodes/extensible.h"
 #include "nodes/pathnodes.h"
+#include "optimizer/clauses.h"
 #include "utils/syscache.h"
 
 static bool IndexSupportsBackwardScan(Oid indexid);
@@ -526,6 +527,25 @@ ExecSupportsBackwardScan(Plan *node)
 	 */
 	if (node->parallel_aware)
 		return false;
+
+	/*
+	 * The row numbers for Oracle's ROWNUM only count up.  Nodes that don't
+	 * evaluate their tlist get them from below.
+	 */
+	switch (nodeTag(node))
+	{
+		case T_Append:
+		case T_Material:
+		case T_Sort:
+		case T_LockRows:
+		case T_Limit:
+			break;
+		default:
+			if (contain_rownum_expr((Node *) node->targetlist) ||
+				contain_rownum_expr((Node *) node->qual))
+				return false;
+			break;
+	}
 
 	switch (nodeTag(node))
 	{

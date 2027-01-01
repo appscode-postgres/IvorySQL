@@ -1192,7 +1192,8 @@ split_pathtarget_walker(Node *node, split_pathtarget_context *context)
 		IsA(node, PlaceHolderVar) ||
 		IsA(node, Aggref) ||
 		IsA(node, GroupingFunc) ||
-		IsA(node, WindowFunc))
+		IsA(node, WindowFunc) ||
+		IsA(node, RownumExpr))
 	{
 		split_pathtarget_item *item = palloc_object(split_pathtarget_item);
 

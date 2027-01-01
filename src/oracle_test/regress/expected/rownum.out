@@ -593,19 +593,17 @@ SELECT * FROM (
     FROM rownum_test
     ORDER BY value DESC
 ) sub WHERE rn <= 3;
-                                       QUERY PLAN                                        
------------------------------------------------------------------------------------------
+                                    QUERY PLAN                                     
+-----------------------------------------------------------------------------------
  Subquery Scan on sub
    Output: sub.rn, sub.id, sub.name, sub.value
    Filter: (sub.rn <= 3)
-   ->  Result
+   ->  Sort
          Output: (ROWNUM), rownum_test.id, rownum_test.name, rownum_test.value
-         ->  Sort
-               Output: rownum_test.id, rownum_test.name, rownum_test.value, (ROWNUM)
-               Sort Key: rownum_test.value DESC
-               ->  Seq Scan on public.rownum_test
-                     Output: rownum_test.id, rownum_test.name, rownum_test.value, ROWNUM
-(10 rows)
+         Sort Key: rownum_test.value DESC
+         ->  Seq Scan on public.rownum_test
+               Output: ROWNUM, rownum_test.id, rownum_test.name, rownum_test.value
+(8 rows)
 
 --
 -- Issue #14: ROWNUM counter reset in correlated subqueries
@@ -833,9 +831,9 @@ FROM rownum_test
 ORDER BY dept_id, value DESC;
  dept_id | rn | value 
 ---------+----+-------
-       1 | 10 |   275
-       2 | 10 |   300
-       3 | 10 |   250
+       1 |  9 |   275
+       2 |  4 |   300
+       3 |  5 |   250
 (3 rows)
 
 -- Test ROWNUM with Sort -> Unique pipeline

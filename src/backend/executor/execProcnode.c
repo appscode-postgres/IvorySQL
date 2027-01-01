@@ -120,11 +120,9 @@
 #include "executor/nodeWorktablescan.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
-#include "utils/guc.h"
-#include "utils/ora_compatible.h"
 
 static TupleTableSlot *ExecProcNodeFirst(PlanState *node);
-static TupleTableSlot *ExecJoinRownum(PlanState *node);
+static TupleTableSlot *ExecProcNodeRownum(PlanState *node);
 static bool ExecShutdownNode_walker(PlanState *node, void *context);
 
 
@@ -397,13 +395,16 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 			break;
 	}
 
-	/* Joins have to maintain the ROWNUM counter */
-	if (database_mode == DB_ORACLE &&
-		(IsA(result, NestLoopState) || IsA(result, MergeJoinState) ||
-		 IsA(result, HashJoinState)))
+	/*
+	 * If an expression of the node uses ROWNUM, the node has to count rows.
+	 * ModifyTable doesn't return the rows that it processes, so it does that
+	 * on its own.
+	 */
+	result->rownum_counter = estate->es_rownum_counter;
+	if (result->uses_rownum && !IsA(result, ModifyTableState))
 	{
-		((JoinState *) result)->js_ExecJoin = result->ExecProcNode;
-		result->ExecProcNode = ExecJoinRownum;
+		result->ExecProcNodeUncounted = result->ExecProcNode;
+		result->ExecProcNode = ExecProcNodeRownum;
 	}
 
 	ExecSetExecProcNode(result, result->ExecProcNode);
@@ -490,25 +491,33 @@ ExecProcNodeFirst(PlanState *node)
 
 
 /*
- * ExecProcNode wrapper for joins that maintains Oracle's ROWNUM
+ * ExecProcNode wrapper for nodes that evaluate Oracle's ROWNUM
  *
- * ROWNUM counts the rows that a join returns, but the nodes below the join
- * count the rows that they scan with the same counter.  So their changes are
- * undone.  ROWNUM in the join's own expressions is derived from js_rownum.
+ * ROWNUM is the number that the current row gets if it satisfies all other
+ * conditions, so a row only counts when the node returns it.  The planner sees
+ * to it that ROWNUM is evaluated where the rows of a query level are found: in
+ * the topmost scan or join, or in a Result above it.  It hands the value as a
+ * column to nodes above that, like Sort or Agg.
  *
- * A parallel hash join doesn't use this, but ROWNUM prevents parallel plans.
+ * There can be several such nodes, because the children of an Append may
+ * evaluate ROWNUM, so all nodes of a query level share a counter.  A Result
+ * that evaluates ROWNUM can be above others that do so for a condition.  That's
+ * why the counter is set here rather than incremented: each of them counts a
+ * row, but it is the same one.
+ *
+ * Every subquery has a counter of its own.  Whoever initializes the topmost
+ * node of a subquery provides it in es_rownum_counter, and whoever starts the
+ * subquery again resets it.
  */
 static TupleTableSlot *
-ExecJoinRownum(PlanState *node)
+ExecProcNodeRownum(PlanState *node)
 {
-	JoinState  *jstate = (JoinState *) node;
-	EState	   *estate = node->state;
-	int64		rownum = estate->es_rownum;
+	int64		rownum = *node->rownum_counter + 1;
 	TupleTableSlot *slot;
 
-	jstate->js_rownum = rownum;
-	slot = jstate->js_ExecJoin(node);
-	estate->es_rownum = TupIsNull(slot) ? rownum : rownum + 1;
+	node->rownum = rownum;
+	slot = node->ExecProcNodeUncounted(node);
+	*node->rownum_counter = TupIsNull(slot) ? rownum - 1 : rownum;
 
 	return slot;
 }

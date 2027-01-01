@@ -5875,6 +5875,10 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 			 contain_volatile_functions(newexpr))
 		goto fail;
 
+	/* ROWNUM would count the rows of the calling query */
+	if (contain_rownum_expr(newexpr))
+		goto fail;
+
 	if (funcform->proisstrict &&
 		contain_nonstrict_functions(newexpr))
 		goto fail;
