@@ -26,6 +26,7 @@
 #include "catalog/pg_namespace.h"
 #include "commands/extension.h"
 #include "commands/ora_session.h"
+#include "commands/ora_system_trigger.h"
 #include "commands/trigger.h"
 #include "miscadmin.h"
 #include "pgtime.h"
@@ -685,9 +686,11 @@ ExecAlterSession(List *settings)
 	/*
 	 * Nothing has failed, so this can't be half of the command.  Where a
 	 * function runs on behalf of another user, as in CREATE INDEX, or in the
-	 * script of an extension, the settings of the session must not change.
+	 * script of an extension, the settings of the session must not change.  A
+	 * trigger for an event restores them itself.
 	 */
-	if (!InSecurityRestrictedOperation() && !creating_extension)
+	if (!InSecurityRestrictedOperation() && !creating_extension &&
+		!InSystemTrigger())
 	{
 		foreach_ptr(char, name, changed_settings)
 			KeepGUCValue(name);

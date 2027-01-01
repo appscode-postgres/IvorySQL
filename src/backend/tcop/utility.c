@@ -44,6 +44,7 @@
 #include "commands/matview.h"
 #include "commands/ora_partition.h"
 #include "commands/policy.h"
+#include "commands/ora_system_trigger.h"
 #include "commands/ora_trigger.h"
 #include "commands/portalcmds.h"
 #include "commands/prepare.h"
@@ -206,6 +207,7 @@ ClassifyUtilityCommandAsReadOnly(Node *parsetree)
 		case T_CreateTableAsStmt:
 		case T_CreateTableSpaceStmt:
 		case T_CreateTransformStmt:
+		case T_CreateSystemTrigStmt:
 		case T_CreateTrigStmt:
 		case T_CreateUserMappingStmt:
 		case T_CreatedbStmt:
@@ -575,6 +577,7 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 	bool		isAtomicContext;
 	ParseState *pstate;
 	int			readonly_flags;
+	OraDDLEvent *ddl_event;
 
 	/*
 	 * Can this statement end the transaction?  SPI has checked that already
@@ -619,6 +622,9 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 	pstate = make_parsestate(NULL);
 	pstate->p_sourcetext = queryString;
 	pstate->p_queryEnv = queryEnv;
+
+	/* This can change whatever the command refers to */
+	ddl_event = BeginDDLEvent(pstmt, queryString, context);
 
 	switch (nodeTag(parsetree))
 	{
@@ -978,9 +984,14 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 			break;
 
 		case T_OraTrigStmt:
-			/* runs the equivalent command with the table through us again */
-			ExecOraTrigStmt((OraTrigStmt *) parsetree, pstmt, queryString,
-							context, params, queryEnv, dest);
+			if (IsSystemTriggerCommand(parsetree))
+				ProcessUtilitySlow(pstate, pstmt, queryString,
+								   context, params, queryEnv,
+								   dest, qc);
+			else
+				/* runs the equivalent command with the table through us again */
+				ExecOraTrigStmt((OraTrigStmt *) parsetree, pstmt, queryString,
+								context, params, queryEnv, dest);
 			break;
 
 			/*
@@ -1115,6 +1126,9 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 	 * #15631).
 	 */
 	CommandCounterIncrement();
+
+	if (ddl_event != NULL)
+		EndDDLEvent(ddl_event);
 
 	if (InAutonomousTransaction())
 	{
@@ -1807,8 +1821,23 @@ ProcessUtilitySlow(ParseState *pstate,
 				PG_END_TRY(2);
 				break;
 
+			case T_CreateSystemTrigStmt:
+				address = CreateSystemTrigger((CreateSystemTrigStmt *) parsetree,
+											  queryString);
+				break;
+
+			case T_OraTrigStmt:
+				/* only for triggers ON SCHEMA and ON DATABASE */
+				address = AlterSystemTrigger((OraTrigStmt *) parsetree);
+				if (((OraTrigStmt *) parsetree)->action == ORA_TRIG_DROP)
+					commandCollected = true;
+				break;
+
 			case T_CreateTrigStmt:
-				if (((CreateTrigStmt *) parsetree)->body != NULL)
+				if (IsSystemTriggerCommand(parsetree))
+					address = CreateSystemTrigger(GetSystemTriggerForTruncate((CreateTrigStmt *) parsetree),
+												  queryString);
+				else if (((CreateTrigStmt *) parsetree)->body != NULL)
 					address = CreateInlineTrigger((CreateTrigStmt *) parsetree,
 												  queryString);
 				else
@@ -3149,6 +3178,7 @@ CreateCommandTag(Node *parsetree)
 			tag = CMDTAG_CREATE_TRANSFORM;
 			break;
 
+		case T_CreateSystemTrigStmt:
 		case T_CreateTrigStmt:
 			tag = CMDTAG_CREATE_TRIGGER;
 			break;
@@ -3704,6 +3734,7 @@ GetCommandLogLevel(Node *parsetree)
 			break;
 
 		case T_AlterFunctionStmt:
+		case T_CompileFunctionStmt:
 			lev = LOGSTMT_DDL;
 			break;
 
@@ -3816,6 +3847,7 @@ GetCommandLogLevel(Node *parsetree)
 			lev = LOGSTMT_ALL;
 			break;
 
+		case T_CreateSystemTrigStmt:
 		case T_CreateTrigStmt:
 		case T_OraTrigStmt:
 			lev = LOGSTMT_DDL;

@@ -37,10 +37,12 @@
 #include "catalog/pg_partitioned_table.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_statistic_ext.h"
+#include "catalog/pg_system_trigger.h"
 #include "catalog/pg_trigger.h"
 #include "catalog/pg_type.h"
 #include "catalog/pg_package.h"
 #include "commands/defrem.h"
+#include "commands/ora_system_trigger.h"
 #include "commands/ora_trigger.h"
 #include "commands/tablespace.h"
 #include "commands/trigger.h"
@@ -372,6 +374,7 @@ static char *pg_get_viewdef_worker(Oid viewoid,
 static char *get_inline_trigger_body(Oid funcid, char **newname,
 									 char **oldname);
 static char *pg_get_triggerdef_worker(Oid trigid, bool pretty);
+static char *pg_get_system_triggerdef_worker(Oid trigid);
 static int	decompile_column_index_array(Datum column_index_array, Oid relId,
 										 bool withPeriod, StringInfo buf);
 static char *pg_get_ruledef_worker(Oid ruleoid, int prettyFlags);
@@ -1285,6 +1288,105 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 	systable_endscan(tgscan);
 
 	table_close(tgrel, AccessShareLock);
+
+	return buf.data;
+}
+
+/*
+ * pg_get_system_triggerdef
+ *		Get the definition of a trigger ON SCHEMA or ON DATABASE.
+ *
+ * The names are always schema-qualified, and there's no semicolon at the end.
+ * A trigger that doesn't fire since its schema got another owner is shown as
+ * disabled: a copy of it would belong to that owner.
+ */
+Datum
+pg_get_system_triggerdef(PG_FUNCTION_ARGS)
+{
+	char	   *res = pg_get_system_triggerdef_worker(PG_GETARG_OID(0));
+
+	if (res == NULL)
+		PG_RETURN_NULL();
+
+	PG_RETURN_TEXT_P(string_to_text(res));
+}
+
+static char *
+pg_get_system_triggerdef_worker(Oid trigid)
+{
+	static const struct
+	{
+		int			event;
+		const char *name;
+	}			events[] = {
+		{SYSTEM_TRIGGER_CREATE, "CREATE"},
+		{SYSTEM_TRIGGER_ALTER, "ALTER"},
+		{SYSTEM_TRIGGER_DROP, "DROP"},
+		{SYSTEM_TRIGGER_TRUNCATE, "TRUNCATE"},
+		{SYSTEM_TRIGGER_RENAME, "RENAME"},
+		{SYSTEM_TRIGGER_COMMENT, "COMMENT"},
+		{SYSTEM_TRIGGER_GRANT, "GRANT"},
+		{SYSTEM_TRIGGER_REVOKE, "REVOKE"},
+		{SYSTEM_TRIGGER_ANALYZE, "ANALYZE"},
+		{SYSTEM_TRIGGER_DDL, "DDL"},
+	};
+	HeapTuple	tuple;
+	Form_pg_system_trigger form;
+	HeapTuple	proctup;
+	StringInfoData buf;
+	const char *sep = "";
+	char	   *nspname;
+	Datum		datum;
+	bool		isnull;
+
+	tuple = SearchSysCache1(SYSTEMTRIGGEROID, ObjectIdGetDatum(trigid));
+	if (!HeapTupleIsValid(tuple))
+		return NULL;
+	form = (Form_pg_system_trigger) GETSTRUCT(tuple);
+
+	nspname = get_namespace_name(form->stgnamespace);
+	if (nspname == NULL)
+		elog(ERROR, "cache lookup failed for schema %u", form->stgnamespace);
+
+	initStringInfo(&buf);
+	appendStringInfo(&buf, "CREATE TRIGGER %s %s ",
+					 quote_qualified_identifier(nspname, NameStr(form->stgname)),
+					 form->stgbefore ? "BEFORE" : "AFTER");
+	for (int i = 0; i < lengthof(events); i++)
+	{
+		if ((form->stgevents & events[i].event) == 0)
+			continue;
+		appendStringInfo(&buf, "%s%s", sep, events[i].name);
+		sep = " OR ";
+	}
+	if (OidIsValid(form->stgschema))
+	{
+		nspname = get_namespace_name(form->stgschema);
+		if (nspname == NULL)
+			elog(ERROR, "cache lookup failed for schema %u", form->stgschema);
+		appendStringInfo(&buf, " ON %s.SCHEMA", quote_identifier(nspname));
+	}
+	else
+		appendStringInfoString(&buf, " ON DATABASE");
+
+	/* Somebody has to create it again before its body runs, also in a copy */
+	if (!form->stgenabled || !SystemTriggerIsActive(trigid))
+		appendStringInfoString(&buf, " DISABLE");
+
+	datum = SysCacheGetAttr(SYSTEMTRIGGEROID, tuple,
+							Anum_pg_system_trigger_stgqual, &isnull);
+	if (!isnull)
+		appendStringInfo(&buf, " WHEN (%s)",
+						 deparse_expression(stringToNode(TextDatumGetCString(datum)),
+											NIL, false, false));
+
+	proctup = SearchSysCache1(PROCOID, ObjectIdGetDatum(form->stgfoid));
+	if (!HeapTupleIsValid(proctup))
+		elog(ERROR, "cache lookup failed for function %u", form->stgfoid);
+	datum = SysCacheGetAttrNotNull(PROCOID, proctup, Anum_pg_proc_prosrc);
+	appendStringInfo(&buf, "\n%s", TextDatumGetCString(datum));
+	ReleaseSysCache(proctup);
+	ReleaseSysCache(tuple);
 
 	return buf.data;
 }
@@ -3066,9 +3168,12 @@ pg_get_functiondef(PG_FUNCTION_ARGS)
 
 	/* The body of an Oracle-style trigger is replaced with the trigger. */
 	if (GetInlineTriggerOfFunction(DatumGetObjectId(funcid), &trigid,
-								   NULL, NULL))
+								   NULL, NULL) ||
+		OidIsValid(trigid = GetSystemTriggerOfFunction(DatumGetObjectId(funcid))))
 	{
-		char	   *def = pg_get_triggerdef_worker(trigid, false);
+		char	   *def = OidIsValid(GetSystemTriggerOfFunction(DatumGetObjectId(funcid))) ?
+			pg_get_system_triggerdef_worker(trigid) :
+			pg_get_triggerdef_worker(trigid, false);
 
 		Assert(strncmp(def, "CREATE ", 7) == 0);
 		result = PointerGetDatum(cstring_to_text(psprintf("CREATE OR REPLACE %s;\n",

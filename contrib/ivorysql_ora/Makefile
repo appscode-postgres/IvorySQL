@@ -28,6 +28,7 @@ OBJS = \
 	src/builtin_functions/number_math_functions.o \
 	src/builtin_functions/misc_functions.o \
 	src/builtin_functions/sys_context.o \
+	src/builtin_functions/ora_system_event.o \
 	src/builtin_functions/conversion_functions.o \
 	src/builtin_functions/aggregate_functions.o \
 	src/builtin_packages/utl_raw/utl_raw.o \
@@ -66,6 +67,7 @@ clean: cleansql
 # SQL(s) merge using perl
 ivorysql_ora--1.1--1.2.sql: src/datatype/datatype--1.1--1.2.sql \
 	src/builtin_functions/builtin_functions--1.1--1.2.sql \
+	src/builtin_functions/system_events--1.1--1.2.sql \
 	src/sysview/sysview--1.1--1.2.sql \
 	src/sysview/dictionary--1.1--1.2.sql \
 	src/builtin_packages/dbms_session/dbms_session--1.1--1.2.sql \

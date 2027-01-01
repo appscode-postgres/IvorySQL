@@ -44,7 +44,7 @@ plisql_mark_autonomous_transaction(PLiSQL_function *func, int location,
 {
 	/* A package has no body that could run, only its routines have */
 	if (func == NULL || plisql_is_package_body(func) ||
-		func->fn_is_trigger == PLISQL_EVENT_TRIGGER)
+		(func->fn_is_trigger == PLISQL_EVENT_TRIGGER && !func->fn_inline_trigger))
 		ereport(ERROR,
 				(errcode(ERRCODE_SYNTAX_ERROR),
 				 errmsg("PRAGMA AUTONOMOUS_TRANSACTION cannot be specified here"),
@@ -112,6 +112,9 @@ plisql_exec_autonomous(PLiSQL_function *func, FunctionCallInfo fcinfo,
 		if (CALLED_AS_TRIGGER(fcinfo))
 			result = PointerGetDatum(plisql_exec_trigger(func,
 														 (TriggerData *) fcinfo->context));
+		else if (CALLED_AS_EVENT_TRIGGER(fcinfo))
+			plisql_exec_event_trigger(func,
+									  (EventTriggerData *) fcinfo->context);
 		else
 			result = plisql_exec_function(func, fcinfo,
 										  simple_eval_estate,

@@ -131,6 +131,7 @@ tests += {
       't/oracle/004_rowid_restore.pl',
       't/oracle/005_synonym.pl',
       't/oracle/006_nls_formats.pl',
+      't/oracle/006_system_trigger.pl',
       't/oracle/006_trigger.pl',
       't/oracle/007_round_trip.pl',
       't/oracle/008_definer_names.pl',

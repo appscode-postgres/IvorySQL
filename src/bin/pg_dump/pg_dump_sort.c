@@ -101,7 +101,8 @@ enum dbObjectTypePriorities
 	PRIO_SUBSCRIPTION,
 	PRIO_SUBSCRIPTION_REL,
 	PRIO_DEFAULT_ACL,			/* done in ACL pass */
-	PRIO_EVENT_TRIGGER,			/* must be next to last! */
+	PRIO_EVENT_TRIGGER,			/* must be after all that could fire it! */
+	PRIO_SYSTEM_TRIGGER,		/* must be next to last! */
 	PRIO_REFRESH_MATVIEW		/* must be last! */
 };
 
@@ -152,6 +153,7 @@ static const int dbObjectTypePriority[] =
 	[DO_PRE_DATA_BOUNDARY] = PRIO_PRE_DATA_BOUNDARY,
 	[DO_POST_DATA_BOUNDARY] = PRIO_POST_DATA_BOUNDARY,
 	[DO_EVENT_TRIGGER] = PRIO_EVENT_TRIGGER,
+	[DO_SYSTEM_TRIGGER] = PRIO_SYSTEM_TRIGGER,
 	[DO_REFRESH_MATVIEW] = PRIO_REFRESH_MATVIEW,
 	[DO_POLICY] = PRIO_POLICY,
 	[DO_PUBLICATION] = PRIO_PUBLICATION,
@@ -1692,6 +1694,11 @@ describeDumpableObject(DumpableObject *obj, char *buf, int bufsize)
 		case DO_EVENT_TRIGGER:
 			snprintf(buf, bufsize,
 					 "EVENT TRIGGER %s (ID %d OID %u)",
+					 obj->name, obj->dumpId, obj->catId.oid);
+			return;
+		case DO_SYSTEM_TRIGGER:
+			snprintf(buf, bufsize,
+					 "SYSTEM TRIGGER %s (ID %d OID %u)",
 					 obj->name, obj->dumpId, obj->catId.oid);
 			return;
 		case DO_CONSTRAINT:

@@ -125,7 +125,13 @@ SET ROLE ora_user;
 SET search_path = "$user";
 SELECT id FROM own_table;
 CALL own_proc();
+CREATE TABLE fires (a int);
+COMMENT ON TABLE fires IS 'not allowed';
+DROP TABLE fires;
 RESET ROLE;
+SELECT stgname, stgowner::regrole, pg_get_system_triggerdef(oid) FROM pg_system_trigger ORDER BY 1;
+SELECT trigger_name, trigger_type, triggering_event, base_object_type, status FROM dba_triggers
+ WHERE table_name IS NULL ORDER BY 1;
 SET search_path = app, public;
 
 -- USER and the dictionary

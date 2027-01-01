@@ -281,3 +281,7 @@ NOTICE:  checking pg_package_body {pkgoid} => pg_package {oid}
 NOTICE:  checking pg_synonym {synnamespace} => pg_namespace {oid}
 NOTICE:  checking pg_synonym {synowner} => pg_authid {oid}
 NOTICE:  checking pg_context {ctxowner} => pg_authid {oid}
+NOTICE:  checking pg_system_trigger {stgnamespace} => pg_namespace {oid}
+NOTICE:  checking pg_system_trigger {stgowner} => pg_authid {oid}
+NOTICE:  checking pg_system_trigger {stgfoid} => pg_proc {oid}
+NOTICE:  checking pg_system_trigger {stgschema} => pg_namespace {oid}

@@ -1013,6 +1013,169 @@ SYS_CONTEXT(<replaceable>namespace</replaceable>, <replaceable>attribute</replac
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-system-triggers">
+  <title>Triggers on Schemas and Databases</title>
+
+  <para>
+   A trigger can fire for the commands that define objects:
+<programlisting>
+CREATE TRIGGER log_changes AFTER CREATE OR ALTER OR DROP ON SCHEMA
+BEGIN
+  INSERT INTO changes VALUES (SYSDATE, ora_sysevent, ora_dict_obj_type, ora_dict_obj_name);
+END;
+/
+
+CREATE TRIGGER keep_tables BEFORE DROP OR TRUNCATE ON DATABASE
+WHEN (ora_dict_obj_type = 'TABLE' AND ora_dict_obj_owner = 'PAYROLL')
+BEGIN
+  RAISE_APPLICATION_ERROR(-20001, 'The table ' || ora_dict_obj_name || ' must stay.');
+END;
+/
+</programlisting>
+   <literal>ON SCHEMA</literal> means the first schema of <xref
+   linkend="guc-search-path"/>, and another one can be written in front, as in
+   <literal>ON payroll.SCHEMA</literal>.  The events are
+   <literal>CREATE</literal>, <literal>ALTER</literal>, <literal>DROP</literal>,
+   <literal>TRUNCATE</literal>, <literal>RENAME</literal>,
+   <literal>COMMENT</literal>, <literal>GRANT</literal>,
+   <literal>REVOKE</literal>, <literal>ANALYZE</literal>, and
+   <literal>DDL</literal> for all of these and for the other commands that define
+   something.  <literal>RENAME</literal> is the command <literal>RENAME
+   <replaceable>name</replaceable> TO <replaceable>name</replaceable></literal>;
+   <command>ALTER TABLE ... RENAME</command> counts as
+   <literal>ALTER</literal>.  Triggers for other events of
+   <productname>Oracle</productname>, such as <literal>STARTUP</literal> or
+   <literal>SERVERERROR</literal>, can't be created.
+  </para>
+
+  <para>
+   The triggers fire on both ports, also for commands in routines and in dynamic
+   <acronym>SQL</acronym>.  If a command names several objects, they fire once for
+   each of them.  If the body raises an error, the command isn't executed, or is
+   undone.  The body can't commit or roll back, unless it is an autonomous
+   transaction.  Settings that it changes get their former values afterwards.
+  </para>
+
+  <para>
+   These functions tell the body about the event.  Names are in upper case, as in
+   the dictionary views, if they were written without quotes.  Outside of such a
+   trigger the result is null.
+  </para>
+
+  <table>
+   <title>Attributes of Events</title>
+   <tgroup cols="2">
+    <thead>
+     <row>
+      <entry>Function</entry>
+      <entry>Result</entry>
+     </row>
+    </thead>
+    <tbody>
+     <row>
+      <entry><function>ora_sysevent</function></entry>
+      <entry>The event, such as <literal>CREATE</literal></entry>
+     </row>
+     <row>
+      <entry><function>ora_dict_obj_type</function>,
+       <function>ora_dict_obj_name</function>,
+       <function>ora_dict_obj_owner</function></entry>
+      <entry>The object.  For a new object without a name the name is null.  The
+       type is <literal>OBJECT PRIVILEGE</literal> or <literal>ROLE
+       PRIVILEGE</literal> for <command>GRANT</command> and
+       <command>REVOKE</command>.  The name of a column is
+       <literal><replaceable>TABLE</replaceable>.<replaceable>COLUMN</replaceable></literal>.</entry>
+     </row>
+     <row>
+      <entry><function>ora_sql_txt</function>(<replaceable>list</replaceable> OUT <type>ora_name_list_t</type>)</entry>
+      <entry>Sets the list to the text of the command, in pieces, and returns how
+       many there are.  Commands that can contain a password, like
+       <command>CREATE USER</command> or <command>CREATE SERVER</command>, are
+       shown as <literal>CREATE USER ann ***</literal>.</entry>
+     </row>
+     <row>
+      <entry><function>ora_is_alter_column</function>(<replaceable>name</replaceable>),
+       <function>ora_is_drop_column</function>(<replaceable>name</replaceable>)</entry>
+      <entry>Whether an <command>ALTER TABLE</command> changes or drops this column</entry>
+     </row>
+     <row>
+      <entry><function>ora_privilege_list</function>(<replaceable>list</replaceable> OUT <type>ora_name_list_t</type>),
+       <function>ora_grantee</function>(<replaceable>list</replaceable> OUT <type>ora_name_list_t</type>),
+       <function>ora_revokee</function>(<replaceable>list</replaceable> OUT <type>ora_name_list_t</type>)</entry>
+      <entry>Set the list to the privileges or the users of a
+       <command>GRANT</command> or <command>REVOKE</command>, and return how many
+       there are</entry>
+     </row>
+     <row>
+      <entry><function>ora_with_grant_option</function></entry>
+      <entry>Whether a <command>GRANT</command> is <literal>WITH GRANT OPTION</literal></entry>
+     </row>
+     <row>
+      <entry><function>ora_login_user</function>,
+       <function>ora_database_name</function>,
+       <function>ora_instance_num</function></entry>
+      <entry>The user who has logged in, the name of the database, and the number
+       of the instance, which is always 1.  These also work elsewhere.</entry>
+     </row>
+    </tbody>
+   </tgroup>
+  </table>
+
+  <para>
+   The body runs with the rights of the owner of the trigger, and finds names
+   without a schema only in the schema of the trigger and among those of the
+   system, not in <literal>public</literal>.
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     Only superusers can create a trigger <literal>ON DATABASE</literal>.  It fires
+     for the commands of all users.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     A trigger <literal>ON SCHEMA</literal> belongs to the owner of the schema, and
+     fires for the commands of this user, in whatever schema the object is.  It
+     doesn't fire for what others do in the schema.  As a superuser could not
+     trust it otherwise, a change of the owner by <command>ALTER SCHEMA</command>
+     or <command>REASSIGN OWNED</command> doesn't change the owner of the trigger.
+     It is inactive then, with the status <literal>DISABLED</literal> in
+     <structname>USER_TRIGGERS</structname>, until the new owner creates it again
+     or the schema gets its former owner back.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     The schema <literal>public</literal> belongs to <literal>pg_database_owner</literal>.
+     There, the owner of the database counts as the owner of the schema.
+    </para>
+   </listitem>
+  </itemizedlist>
+
+  <para>
+   A faulty trigger can prevent all commands.  Therefore the commands
+   <command>CREATE</command>, <command>ALTER</command> and <command>DROP
+   TRIGGER</command> for triggers <literal>ON SCHEMA</literal> and <literal>ON
+   DATABASE</literal> don't fire any, unlike in
+   <productname>Oracle</productname>.  A superuser can also turn all of them off for
+   a session with <literal>SET event_triggers = off</literal>.  They don't fire for
+   the commands in the script of an extension and in single-user mode either.
+  </para>
+
+  <para>
+   A command in the body can fire the trigger again, which ends with an error after
+   50 levels.  Before <literal>VACUUM</literal> and
+   <command>REFRESH MATERIALIZED VIEW</command> no trigger fires, and one command
+   fires only once, even if it creates several objects, like a table with its
+   index.  The catalog is <link
+   linkend="catalog-pg-system-trigger"><structname>pg_system_trigger</structname></link>,
+   and <function>pg_get_system_triggerdef</function>(<type>oid</type>) returns the
+   command that creates a trigger.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-lob">
   <title>LOBs and <literal>DBMS_LOB</literal></title>
 

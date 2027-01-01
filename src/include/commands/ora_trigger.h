@@ -38,10 +38,30 @@ extern void ExecOraTrigStmt(OraTrigStmt *stmt, PlannedStmt *pstmt,
 							ParamListInfo params, QueryEnvironment *queryEnv,
 							DestReceiver *dest);
 
+/*
+ * The mark of a function with the body of a trigger ON SCHEMA or ON DATABASE
+ * in pg_proc.probin; that of a table trigger are the names of the rows.
+ */
+#define SYSTEM_TRIGGER_MARK					"system"
+
+extern void FindOraTrigger(List *names, bool missing_ok, Oid *relid,
+						   Oid *systrigoid);
+extern bool SchemaHasTableTrigger(Oid nspoid, const char *trigname);
+
+extern Oid	CreateTriggerBodyFunction(const char *trigname, Oid nspoid,
+									  Oid owner, Oid oldfuncoid, Oid rettype,
+									  const char *body, const char *mark);
+extern void ValidateTriggerBodyFunction(Oid funcoid, const char *queryString,
+										int body_location);
+extern void RenameTriggerBodyFunction(Oid funcoid, const char *newtrigname);
+extern void ChangeTriggerBodyFunctionOwner(Oid funcoid, Oid newowner);
+
+extern bool IsTriggerBodyFunction(HeapTuple proctup);
 extern bool GetInlineTriggerRowNames(HeapTuple proctup,
 									 char **newname, char **oldname);
 extern bool GetInlineTriggerOfFunction(Oid funcoid, Oid *trigoid,
 									   Oid *relid, int16 *tgtype);
+extern Oid	GetSystemTriggerOfFunction(Oid funcoid);
 extern void CheckNotInlineTriggerFunction(Oid funcoid);
 extern void AlterInlineTriggerFunctions(Oid relid, Oid newowner, Oid newnsp);
 extern void RenameInlineTriggerFunction(Oid funcoid, Oid trigoid,

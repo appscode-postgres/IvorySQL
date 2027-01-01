@@ -64,6 +64,16 @@ END [ <replaceable class="parameter">name</replaceable> ];
 <phrase>and <replaceable class="parameter">timing_point</replaceable> is:</phrase>
 
     { BEFORE | AFTER } { STATEMENT | EACH ROW } | INSTEAD OF EACH ROW
+
+CREATE [ OR REPLACE ] TRIGGER <replaceable class="parameter">name</replaceable> { BEFORE | AFTER } { <replaceable class="parameter">system_event</replaceable> [ OR ... ] }
+    ON { [ <replaceable class="parameter">schema_name</replaceable>. ] SCHEMA | DATABASE }
+    [ ENABLE | DISABLE ]
+    [ WHEN ( <replaceable class="parameter">condition</replaceable> ) ]
+    { <replaceable class="parameter">plsql_block</replaceable> | CALL <replaceable class="parameter">procedure_call</replaceable> }
+
+<phrase>where <replaceable class="parameter">system_event</replaceable> can be one of:</phrase>
+
+    CREATE | ALTER | DROP | TRUNCATE | RENAME | COMMENT | GRANT | REVOKE | ANALYZE | DDL
 </synopsis>
  </refsynopsisdiv>
 
@@ -678,6 +688,12 @@ UPDATE OF <replaceable>column_name1</replaceable> [, <replaceable>column_name2</
    dropped, its name stays in the clause, and counts again if a trigger with
    this name is created later.  <productname>Oracle</productname> allows
    <literal>PRECEDES</literal> only for crossedition triggers.
+  </para>
+
+  <para>
+   A trigger <literal>ON SCHEMA</literal> or <literal>ON DATABASE</literal> fires
+   for commands that define objects, see <xref
+   linkend="ivorysql-ora-system-triggers"/>.
   </para>
 
   <para>

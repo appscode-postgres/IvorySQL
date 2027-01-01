@@ -494,7 +494,9 @@ plisql_trigger_updated_columns(TriggerData *trigdata)
  * The body runs with the rights of the owner of the table, so the caller must
  * not be able to choose which objects the names in it refer to: look them up
  * in the schema of the table (and pg_catalog and sys), and in the temporary
- * schema only as a last resort.  Also, the body is in Oracle syntax, even if
+ * schema only as a last resort.  A trigger ON SCHEMA or ON DATABASE looks them
+ * up in its own schema, and not in the schema public, where others can perhaps
+ * create objects: everybody who uses the database can make it fire.  Also, the body is in Oracle syntax, even if
  * the session that fires the trigger is in PostgreSQL mode.
  *
  * Returns the GUC nesting level to undo this with, or -1 if the function is
@@ -511,7 +513,7 @@ plisql_begin_inline_trigger(Oid funcoid)
 	proctup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcoid));
 	if (!HeapTupleIsValid(proctup))
 		elog(ERROR, "cache lookup failed for function %u", funcoid);
-	if (!GetInlineTriggerRowNames(proctup, NULL, NULL))
+	if (!IsTriggerBodyFunction(proctup))
 	{
 		ReleaseSysCache(proctup);
 		return -1;
@@ -525,11 +527,13 @@ plisql_begin_inline_trigger(Oid funcoid)
 	if (isnull)
 	{
 		char	   *nspname = get_namespace_name(nspoid);
+		bool		table_trigger = GetInlineTriggerRowNames(proctup, NULL, NULL);
 
 		if (nspname == NULL)
 			elog(ERROR, "cache lookup failed for schema %u", nspoid);
 		(void) set_config_option("search_path",
-								 psprintf("%s, public, pg_temp",
+								 psprintf(table_trigger ?
+										  "%s, public, pg_temp" : "%s, pg_temp",
 										  quote_identifier_normal(nspname)),
 								 PGC_USERSET, PGC_S_SESSION,
 								 GUC_ACTION_SAVE, true, 0, false);

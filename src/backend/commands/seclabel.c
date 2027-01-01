@@ -99,6 +99,7 @@ SecLabelSupportsObjectType(ObjectType objtype)
 		case OBJECT_SYNONYM:
 		case OBJECT_PUBLIC_SYNONYM:
 		case OBJECT_CONTEXT:
+		case OBJECT_SYSTEM_TRIGGER:
 			return false;
 
 			/*

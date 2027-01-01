@@ -83,6 +83,7 @@ typedef enum
 	DO_PRE_DATA_BOUNDARY,
 	DO_POST_DATA_BOUNDARY,
 	DO_EVENT_TRIGGER,
+	DO_SYSTEM_TRIGGER,
 	DO_REFRESH_MATVIEW,
 	DO_POLICY,
 	DO_PUBLICATION,
@@ -551,6 +552,14 @@ typedef struct _evttriggerInfo
 	char		evtenabled;
 } EventTriggerInfo;
 
+/* Oracle's triggers ON SCHEMA and ON DATABASE */
+typedef struct _systemTriggerInfo
+{
+	DumpableObject dobj;
+	const char *rolname;
+	char	   *definition;
+} SystemTriggerInfo;
+
 /*
  * struct ConstraintInfo is used for all constraint types.  However we
  * use a different objType for foreign key constraints, to make it easier
@@ -881,6 +890,7 @@ extern void getExtensionMembership(Archive *fout, ExtensionInfo extinfo[],
 extern void processExtensionTables(Archive *fout, ExtensionInfo extinfo[],
 								   int numExtensions);
 extern void getEventTriggers(Archive *fout);
+extern void getSystemTriggers(Archive *fout);
 extern void getPolicies(Archive *fout, TableInfo tblinfo[], int numTables);
 extern void getPublications(Archive *fout);
 extern void getPublicationNamespaces(Archive *fout);

@@ -26,6 +26,7 @@ ivorysql_ora_sources = files(
   'src/builtin_functions/number_math_functions.c',
   'src/builtin_functions/misc_functions.c',
   'src/builtin_functions/sys_context.c',
+  'src/builtin_functions/ora_system_event.c',
   'src/builtin_functions/conversion_functions.c',
   'src/builtin_functions/aggregate_functions.c',
   'src/builtin_packages/dbms_output/dbms_output.c',
@@ -67,6 +68,7 @@ ivorysql_ora_sql_dependencies = {
   '1.1--1.2': files(
     'src/datatype/datatype--1.1--1.2.sql',
     'src/builtin_functions/builtin_functions--1.1--1.2.sql',
+    'src/builtin_functions/system_events--1.1--1.2.sql',
     'src/sysview/sysview--1.1--1.2.sql',
     'src/sysview/dictionary--1.1--1.2.sql',
     'src/builtin_packages/dbms_session/dbms_session--1.1--1.2.sql',
@@ -202,6 +204,7 @@ tests += {
       't/007_rowid_tables.pl',
       't/008_session_info.pl',
       't/009_interval_partition.pl',
+      't/011_system_triggers.pl',
     ],
   },
 }

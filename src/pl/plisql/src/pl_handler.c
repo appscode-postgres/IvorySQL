@@ -816,7 +816,7 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 		return get_deterministic_result(fcinfo, last_deterministic_call);
 
 	/* The body of an Oracle-style trigger is compiled and run in its own way */
-	if (CALLED_AS_TRIGGER(fcinfo))
+	if (CALLED_AS_TRIGGER(fcinfo) || CALLED_AS_EVENT_TRIGGER(fcinfo))
 		save_nestlevel = plisql_begin_inline_trigger(fcinfo->flinfo->fn_oid);
 
 	nonatomic = fcinfo->context &&
@@ -1324,6 +1324,7 @@ plisql_test_compile(void *arg)
 		MemSet(&etrigdata, 0, sizeof(etrigdata));
 		etrigdata.type = T_EventTriggerData;
 		fake_fcinfo->context = (Node *) &etrigdata;
+		save_nestlevel = plisql_begin_inline_trigger(test->funcoid);
 	}
 
 	PG_TRY();

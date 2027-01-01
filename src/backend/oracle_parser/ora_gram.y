@@ -50,8 +50,10 @@
 #include "catalog/namespace.h"
 #include "catalog/pg_am.h"
 #include "catalog/pg_collation.h"
+#include "catalog/pg_system_trigger.h"
 #include "catalog/pg_trigger.h"
 #include "commands/defrem.h"
+#include "commands/ora_system_trigger.h"
 #include "commands/trigger.h"
 #include "ora_gramparse.h"
 #include "nodes/makefuncs.h"
@@ -306,6 +308,9 @@ static void preprocess_pubobj_list(List *pubobjspec_list,
 								   ora_core_yyscan_t yyscanner);
 static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 static void determineLanguage(List *options);
+static Node *makeSystemTrigger(CreateTrigStmt *stmt, int events,
+							   int timingloc, int eventsloc, int targetloc,
+							   ora_core_yyscan_t yyscanner);
 static AlterTableCmd *makeModifyColumnTypeOrVisibilityCmd(char *colname,
 												  TypeName *typeName,
 												  int location);
@@ -491,7 +496,7 @@ static char *expression_name(Node *expr, int start, int end, ora_core_yyscan_t y
 
 %type <ival>	TriggerForSpec
 %type <boolean> TriggerForType
-%type <ival>	TriggerActionTime
+%type <ival>	TriggerActionTime TriggerSystemEvent
 %type <node>	TriggerAction
 %type <ival>	TriggerBodyStart
 %type <str>		opt_trigger_end_name
@@ -8403,13 +8408,14 @@ CreateTrigStmt:
 					/* TriggerAction filled in the function or the body */
 					CreateTrigStmt *n = (CreateTrigStmt *) $14;
 					RangeVar   *end_name = n->constrrel;
+					int			events = intVal(linitial($7));
 
 					n->replace = $2;
 					n->isconstraint = false;
 					n->relation = $9;
 					n->row = ($11 == TRIGGER_TYPE_ROW);
 					n->timing = $6;
-					n->events = intVal(linitial($7));
+					n->events = events;
 					n->columns = (List *) lsecond($7);
 					n->whenClause = $13;
 					n->transitionRels = $10;
@@ -8515,6 +8521,16 @@ CreateTrigStmt:
 							n->row = true;
 					}
 					$$ = (Node *) n;
+
+					if ((events >> SYSTEM_TRIGGER_EVENT_SHIFT) != 0)
+					{
+						if ($11 != 0)
+							ereport(ERROR,
+									(errcode(ERRCODE_SYNTAX_ERROR),
+									 errmsg("FOR EACH is only allowed for triggers on tables and views"),
+									 parser_errposition(@11)));
+						$$ = makeSystemTrigger(n, events, @6, @7, @9, yyscanner);
+					}
 				}
 		  | CREATE opt_or_replace CONSTRAINT TRIGGER name AFTER TriggerEvents ON
 			qualified_name OptConstrFromTable ConstraintAttributeSpec
@@ -8713,26 +8729,41 @@ TriggerOneEvent:
 				{ $$ = list_make2(makeInteger(TRIGGER_TYPE_TRUNCATE), NIL); }
 			| TriggerSystemEvent
 				{
-					ereport(ERROR,
-							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-							 errmsg("triggers on DDL or database events are not supported in Oracle syntax"),
-							 errhint("Use CREATE EVENT TRIGGER instead."),
-							 parser_errposition(@1)));
-					$$ = NIL;	/* keep compiler quiet */
+					$$ = list_make2(makeInteger($1 << SYSTEM_TRIGGER_EVENT_SHIFT), NIL);
 				}
 		;
 
-/* Oracle's DDL events; the names of database events are plain identifiers */
+/* Oracle's DDL events; the names of other events are plain identifiers */
 TriggerSystemEvent:
 			IDENT
-			| ALTER
-			| ANALYZE
-			| COMMENT
-			| CREATE
-			| DROP
-			| GRANT
-			| RENAME
-			| REVOKE
+				{
+					static const char *const unsupported[] = {
+						"audit", "noaudit", "startup", "shutdown",
+						"servererror", "suspend", "db_role_change", "clone",
+						"unplug"
+					};
+
+					$$ = 0;
+					if (strcmp($1, "ddl") == 0)
+						$$ = SYSTEM_TRIGGER_DDL;
+					for (int i = 0; $$ == 0 && i < lengthof(unsupported); i++)
+						if (strcmp($1, unsupported[i]) == 0)
+							ereport(ERROR,
+									(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+									 errmsg("triggers for the event %s are not supported",
+											asc_toupper($1, strlen($1))),
+									 parser_errposition(@1)));
+					if ($$ == 0)
+						parser_yyerror("syntax error");
+				}
+			| ALTER								{ $$ = SYSTEM_TRIGGER_ALTER; }
+			| ANALYZE							{ $$ = SYSTEM_TRIGGER_ANALYZE; }
+			| COMMENT							{ $$ = SYSTEM_TRIGGER_COMMENT; }
+			| CREATE							{ $$ = SYSTEM_TRIGGER_CREATE; }
+			| DROP								{ $$ = SYSTEM_TRIGGER_DROP; }
+			| GRANT								{ $$ = SYSTEM_TRIGGER_GRANT; }
+			| RENAME							{ $$ = SYSTEM_TRIGGER_RENAME; }
+			| REVOKE							{ $$ = SYSTEM_TRIGGER_REVOKE; }
 		;
 
 TriggerReferencing:
@@ -8909,7 +8940,8 @@ ConstraintAttributeElem:
 /*****************************************************************************
  *
  *		QUERIES (Oracle syntax, without the table):
- *				ALTER TRIGGER name { ENABLE | DISABLE | COMPILE | RENAME TO name }
+ *				ALTER TRIGGER name { ENABLE | DISABLE | COMPILE | RENAME TO name |
+ *					OWNER TO role }
  *				DROP TRIGGER [ IF EXISTS ] name [ CASCADE | RESTRICT ]
  *
  *****************************************************************************/
@@ -8946,6 +8978,15 @@ OraTrigStmt:
 					n->action = ORA_TRIG_RENAME;
 					n->trigname = $3;
 					n->newname = $6;
+					$$ = (Node *) n;
+				}
+			| ALTER TRIGGER any_name OWNER TO RoleSpec
+				{
+					OraTrigStmt *n = makeNode(OraTrigStmt);
+
+					n->action = ORA_TRIG_OWNER;
+					n->trigname = $3;
+					n->newowner = $6;
 					$$ = (Node *) n;
 				}
 			| DROP TRIGGER any_name opt_drop_behavior
@@ -28264,6 +28305,74 @@ makeRecursiveViewSelect(char *relname, List *aliases, Node *query)
 	s->fromClause = list_make1(makeRangeVar(NULL, relname, -1));
 
 	return (Node *) s;
+}
+
+/*
+ * Make the statement for a trigger ON SCHEMA or ON DATABASE from that of a
+ * table trigger.  That has no room for all of the events.
+ */
+static Node *
+makeSystemTrigger(CreateTrigStmt *stmt, int events, int timingloc,
+				  int eventsloc, int targetloc, ora_core_yyscan_t yyscanner)
+{
+	CreateSystemTrigStmt *n = makeNode(CreateSystemTrigStmt);
+	RangeVar   *target = stmt->relation;
+	int			tableevents = events & ((1 << SYSTEM_TRIGGER_EVENT_SHIFT) - 1);
+
+	if (strcmp(target->relname, "database") == 0 && target->schemaname == NULL)
+		n->ondatabase = true;
+	else if (strcmp(target->relname, "schema") == 0 && target->catalogname == NULL)
+		n->schemaname = target->schemaname;
+	else
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("a trigger for DDL must be ON SCHEMA or ON DATABASE"),
+				 parser_errposition(targetloc)));
+
+	n->events = events >> SYSTEM_TRIGGER_EVENT_SHIFT;
+	if (tableevents == TRIGGER_TYPE_TRUNCATE)
+		n->events |= SYSTEM_TRIGGER_TRUNCATE;
+	else if (tableevents != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("a trigger cannot fire for both DDL and changes of rows"),
+				 parser_errposition(eventsloc)));
+
+	if (stmt->body == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("a trigger ON SCHEMA or ON DATABASE must have a PL/iSQL body"),
+				 errhint("To call a function, use CREATE EVENT TRIGGER."),
+				 parser_errposition(targetloc)));
+	if (TRIGGER_IS_COMPOUND(stmt->bodytype) ||
+		(stmt->timing != TRIGGER_TYPE_BEFORE &&
+		 stmt->timing != TRIGGER_TYPE_AFTER))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("a trigger ON SCHEMA or ON DATABASE must be BEFORE or AFTER the event"),
+				 parser_errposition(timingloc)));
+	if (stmt->transitionRels != NIL)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("REFERENCING is only allowed for triggers on tables and views"),
+				 parser_errposition(targetloc)));
+	if (stmt->follows != NIL || stmt->precedes != NIL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("FOLLOWS and PRECEDES are not supported for triggers ON SCHEMA and ON DATABASE"),
+				 errdetail("They fire in the order of their names."),
+				 parser_errposition(targetloc)));
+
+	n->replace = stmt->replace;
+	n->trigname = list_make1(makeString(stmt->trigname));
+	if (stmt->trigschema != NULL)
+		n->trigname = lcons(makeString(stmt->trigschema), n->trigname);
+	n->before = (stmt->timing == TRIGGER_TYPE_BEFORE);
+	n->whenClause = stmt->whenClause;
+	n->body = stmt->body;
+	n->body_location = stmt->body_location;
+	n->disabled = stmt->disabled;
+	return (Node *) n;
 }
 
 /* Oracle doesn't have a language clause, IvorySQL set it to the plisql language by default */

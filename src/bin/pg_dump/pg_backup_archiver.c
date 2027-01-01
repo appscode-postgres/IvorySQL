@@ -679,6 +679,8 @@ RestoreArchive(Archive *AHX)
 									strcmp(te->desc, "CHECK CONSTRAINT") == 0 ||
 									strcmp(te->desc, "FK CONSTRAINT") == 0)
 									strcpy(buffer, "DROP CONSTRAINT");
+								else if (strcmp(te->desc, "SYSTEM TRIGGER") == 0)
+									strcpy(buffer, "DROP TRIGGER");
 								else
 									snprintf(buffer, sizeof(buffer), "DROP %s",
 											 te->desc);
@@ -3056,6 +3058,10 @@ _tocEntryRequired(TocEntry *te, teSection curSection, ArchiveHandle *AH)
 	int			res = REQ_SCHEMA | REQ_DATA;
 	RestoreOptions *ropt = AH->public.ropt;
 
+	/* The command that sets the owner of a trigger is an entry of its own */
+	if (ropt->noOwner && strcmp(te->desc, "SYSTEM TRIGGER OWNER") == 0)
+		return 0;
+
 	/*
 	 * For binary upgrade mode, dump pg_largeobject_metadata and the
 	 * associated pg_shdepend rows. This is faster to restore than the
@@ -3339,7 +3345,9 @@ _tocEntryRequired(TocEntry *te, teSection curSection, ArchiveHandle *AH)
 					!simple_string_list_member(&ropt->functionNames, te->tag))
 					return 0;
 			}
-			else if (strcmp(te->desc, "TRIGGER") == 0)
+			else if (strcmp(te->desc, "TRIGGER") == 0 ||
+					 strcmp(te->desc, "SYSTEM TRIGGER") == 0 ||
+					 strcmp(te->desc, "SYSTEM TRIGGER OWNER") == 0)
 			{
 				if (!ropt->selTrigger)
 					return 0;
@@ -3442,6 +3450,8 @@ _tocEntryRestorePass(TocEntry *te)
 		strcmp(te->desc, "DEFAULT ACL") == 0)
 		return RESTORE_PASS_ACL;
 	if (strcmp(te->desc, "EVENT TRIGGER") == 0 ||
+		strcmp(te->desc, "SYSTEM TRIGGER") == 0 ||
+		strcmp(te->desc, "SYSTEM TRIGGER OWNER") == 0 ||
 		strcmp(te->desc, "MATERIALIZED VIEW DATA") == 0)
 		return RESTORE_PASS_POST_ACL;
 

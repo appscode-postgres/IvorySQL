@@ -84,13 +84,18 @@ RETURN pg_catalog.pg_get_userbyid(owner) OPERATOR(pg_catalog.=) current_user
 
 /*
  * Is this the hidden function that holds the body of a trigger?  Such a
- * function has the names of the OLD and NEW rows in probin, which is otherwise
- * only used by functions in C (language 13).
+ * function has the names of the OLD and NEW rows, or another mark, in probin,
+ * which is otherwise only used by functions in C (language 13).
  */
 CREATE FUNCTION sys._ora_is_inline_trigger(rettype pg_catalog.oid, lang pg_catalog.oid, probin pg_catalog.text)
 RETURNS pg_catalog.bool
 LANGUAGE sql IMMUTABLE PARALLEL SAFE
-RETURN rettype = 2279 AND lang <> 13 AND probin IS NOT NULL;
+RETURN rettype IN (2279, 3838) AND lang <> 13 AND probin IS NOT NULL;
+
+/* Does a trigger ON SCHEMA still belong to the owner of the schema? */
+CREATE FUNCTION sys._ora_system_trigger_is_active(trigger pg_catalog.oid) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_system_trigger_is_active'
+LANGUAGE C STABLE STRICT PARALLEL SAFE;
 
 /* Do all types in the signature of a routine exist? */
 CREATE FUNCTION sys._ora_routine_is_valid(routine pg_catalog.oid) RETURNS pg_catalog.bool
@@ -292,6 +297,10 @@ SELECT 'pg_trigger'::pg_catalog.regclass, t.oid, t.tgname, NULL, 'TRIGGER', 3, c
 	c.relnamespace, false, 'VALID', sys._ora_rel_visible(c.oid, c.relnamespace, c.relowner), false, false
 FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
 WHERE NOT t.tgisinternal AND t.tgparentid = 0
+UNION ALL
+SELECT 'pg_system_trigger'::pg_catalog.regclass, t.oid, t.stgname, NULL, 'TRIGGER', 3, t.stgowner,
+	t.stgnamespace, false, 'VALID', pg_catalog.pg_has_role(t.stgowner, 'USAGE'), false, false
+FROM pg_catalog.pg_system_trigger t
 UNION ALL
 /* 2200 is any schema that the views show, as public synonyms have none */
 SELECT 'pg_synonym'::pg_catalog.regclass, s.oid, s.synname, NULL, 'SYNONYM', 1, s.synowner,
@@ -822,38 +831,49 @@ _visible boolean sys._ora_rel_visible(c.oid, c.relnamespace, c.relowner)
 $c$, $s$FROM pg_catalog.pg_sequence s JOIN pg_catalog.pg_class c ON c.oid = s.seqrelid
 WHERE sys._ora_shows_schema(c.relnamespace) AND NOT c.relhasrowid$s$, '{sequence_owner}');
 
-/* Triggers; "header" is the definition without the body or the name of the function */
+/*
+ * Triggers; "header" is the definition without the body or the name of the
+ * function.  "system" is true for triggers ON SCHEMA and ON DATABASE, which
+ * are in another catalog.
+ */
 CREATE VIEW sys._ora_trigger_list AS
-SELECT d.oid, d.inline, d.definition,
+SELECT d.oid, d.system, d.funcid, d.inline, d.definition,
 	CASE WHEN d.inline THEN pg_catalog.left(d.definition, -pg_catalog.length(d.prosrc))
 		ELSE pg_catalog.regexp_replace(d.definition, ' EXECUTE (FUNCTION|PROCEDURE) .*$', ' ') END AS header
-FROM (SELECT t.oid, p.prosrc, pg_catalog.pg_get_triggerdef(t.oid) AS definition,
+FROM (SELECT t.oid, false AS system, p.oid AS funcid, p.prosrc, pg_catalog.pg_get_triggerdef(t.oid) AS definition,
 		sys._ora_is_inline_trigger(p.prorettype, p.prolang, p.probin) AS inline
 	FROM pg_catalog.pg_trigger t
 	JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
 	JOIN pg_catalog.pg_language l ON l.oid = p.prolang
-	WHERE NOT t.tgisinternal AND t.tgparentid = 0) d;
+	WHERE NOT t.tgisinternal AND t.tgparentid = 0
+	UNION ALL
+	SELECT t.oid, true, p.oid, p.prosrc, pg_catalog.pg_get_system_triggerdef(t.oid), true
+	FROM pg_catalog.pg_system_trigger t
+	JOIN pg_catalog.pg_proc p ON p.oid = t.stgfoid) d;
 
-SELECT sys._ora_create_dictionary_views('triggers', 'Triggers on tables %s',
+SELECT sys._ora_create_dictionary_views('triggers', 'Triggers %s',
 $c$
-owner             varchar2(128) sys._ora_owner(c.relowner, c.relnamespace)
-trigger_name      varchar2(128) sys._ora_name(t.tgname)
-trigger_type      varchar2(16)  CASE WHEN t.tgtype & 7936 <> 0 THEN 'COMPOUND' WHEN t.tgtype & 64 = 64 THEN 'INSTEAD OF'
+owner             varchar2(128) CASE WHEN d.system THEN sys._ora_owner(s.stgowner, s.stgnamespace) ELSE sys._ora_owner(c.relowner, c.relnamespace) END
+trigger_name      varchar2(128) sys._ora_name(CASE WHEN d.system THEN s.stgname ELSE t.tgname END)
+trigger_type      varchar2(16)  CASE WHEN d.system THEN CASE WHEN s.stgbefore THEN 'BEFORE EVENT' ELSE 'AFTER EVENT' END
+	WHEN t.tgtype & 7936 <> 0 THEN 'COMPOUND' WHEN t.tgtype & 64 = 64 THEN 'INSTEAD OF'
 	ELSE CASE WHEN t.tgtype & 2 = 2 THEN 'BEFORE ' ELSE 'AFTER ' END
 		|| CASE WHEN t.tgtype & 1 = 1 THEN 'EACH ROW' ELSE 'STATEMENT' END END
-triggering_event  varchar2(246) pg_catalog.concat_ws(' OR ', CASE WHEN t.tgtype & 4 = 4 THEN 'INSERT' END,
+triggering_event  varchar2(246) CASE WHEN d.system THEN pg_catalog.substring(d.header, ' (?:BEFORE|AFTER) ([A-Z ]+) ON ') ELSE pg_catalog.concat_ws(' OR ', CASE WHEN t.tgtype & 4 = 4 THEN 'INSERT' END,
 	CASE WHEN t.tgtype & 16 = 16 THEN 'UPDATE' END, CASE WHEN t.tgtype & 8 = 8 THEN 'DELETE' END,
-	CASE WHEN t.tgtype & 32 = 32 THEN 'TRUNCATE' END)
-table_owner       varchar2(128) sys._ora_owner(c.relowner, c.relnamespace)
-base_object_type  varchar2(18)  CASE WHEN c.relkind = 'v' THEN 'VIEW' ELSE 'TABLE' END
+	CASE WHEN t.tgtype & 32 = 32 THEN 'TRUNCATE' END) END
+table_owner       varchar2(128) CASE WHEN s.stgschema = 0 THEN 'SYS' WHEN d.system THEN sys._ora_owner(n.nspowner, n.oid)
+	ELSE sys._ora_owner(c.relowner, c.relnamespace) END
+base_object_type  varchar2(18)  CASE WHEN s.stgschema = 0 THEN 'DATABASE' WHEN d.system THEN 'SCHEMA' WHEN c.relkind = 'v' THEN 'VIEW' ELSE 'TABLE' END
 table_name        varchar2(128) sys._ora_name(c.relname)
 column_name       varchar2(4000) NULL
-referencing_names varchar2(422) CASE WHEN d.inline THEN 'REFERENCING NEW AS '
+referencing_names varchar2(422) CASE WHEN d.inline AND NOT d.system THEN 'REFERENCING NEW AS '
 	|| pg_catalog.upper(pg_catalog.split_part(p.probin, ', ', 1)) || ' OLD AS '
 	|| pg_catalog.upper(pg_catalog.split_part(p.probin, ', ', 2)) ELSE 'REFERENCING NEW AS NEW OLD AS OLD' END
-when_clause       varchar2(4000) CASE WHEN t.tgqual IS NOT NULL
+when_clause       varchar2(4000) CASE WHEN t.tgqual IS NOT NULL OR s.stgqual IS NOT NULL
 	THEN (pg_catalog.regexp_match(d.header, ' WHEN \((.*)\)\s*$'))[1] END
-status            varchar2(8)   CASE WHEN t.tgenabled = 'D' THEN 'DISABLED' ELSE 'ENABLED' END
+status            varchar2(8)   CASE WHEN t.tgenabled = 'D' OR NOT s.stgenabled OR (d.system AND NOT sys._ora_system_trigger_is_active(d.oid))
+	THEN 'DISABLED' ELSE 'ENABLED' END
 description       varchar2(4000) pg_catalog.substring(d.header, '^CREATE (?:CONSTRAINT )?TRIGGER (.*)$')
 action_type       varchar2(11)  CASE WHEN d.inline AND p.prosrc !~* '^call\M' THEN 'PL/SQL' ELSE 'CALL' END
 trigger_body      long          CASE WHEN d.inline AND p.prosrc ~* '^call\M' THEN p.prosrc WHEN d.inline THEN pg_catalog.rtrim(p.prosrc, E' \t\r\n;') || ';' ELSE pg_catalog.substring(d.definition, ' (EXECUTE (?:FUNCTION|PROCEDURE) .*)$') END
@@ -865,13 +885,15 @@ after_statement   varchar2(3)   CASE WHEN t.tgtype & 2048 <> 0 OR t.tgtype & (79
 instead_of_row    varchar2(3)   CASE WHEN t.tgtype & 64 = 64 THEN 'YES' ELSE 'NO' END
 fire_once         varchar2(3)   CASE WHEN t.tgenabled = 'A' THEN 'NO' ELSE 'YES' END
 apply_server_only varchar2(3)   CASE WHEN t.tgenabled = 'R' THEN 'YES' ELSE 'NO' END
-_mine boolean sys._ora_is_mine(c.relowner, c.relnamespace)
-_visible boolean sys._ora_rel_visible(c.oid, c.relnamespace, c.relowner)
+_mine boolean CASE WHEN d.system THEN sys._ora_is_mine(s.stgowner, s.stgnamespace) ELSE sys._ora_is_mine(c.relowner, c.relnamespace) END
+_visible boolean CASE WHEN d.system THEN pg_catalog.pg_has_role(s.stgowner, 'USAGE') ELSE sys._ora_rel_visible(c.oid, c.relnamespace, c.relowner) END
 $c$, $s$FROM sys._ora_trigger_list d
-JOIN pg_catalog.pg_trigger t ON t.oid = d.oid
-JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
-JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
-WHERE sys._ora_shows_schema(c.relnamespace)$s$);
+JOIN pg_catalog.pg_proc p ON p.oid = d.funcid
+LEFT JOIN pg_catalog.pg_trigger t ON t.oid = d.oid AND NOT d.system
+LEFT JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+LEFT JOIN pg_catalog.pg_system_trigger s ON s.oid = d.oid AND d.system
+LEFT JOIN pg_catalog.pg_namespace n ON n.oid = s.stgschema
+WHERE sys._ora_shows_schema(COALESCE(c.relnamespace, s.stgnamespace))$s$);
 
 SELECT sys._ora_create_dictionary_views('trigger_ordering', 'FOLLOWS and PRECEDES clauses of triggers %s',
 $c$
@@ -883,7 +905,7 @@ ordering_type            varchar2(8)   r.type
 _mine boolean sys._ora_is_mine(c.relowner, c.relnamespace)
 _visible boolean sys._ora_rel_visible(c.oid, c.relnamespace, c.relowner)
 $c$, $s$FROM sys._ora_trigger_list d
-JOIN pg_catalog.pg_trigger t ON t.oid = d.oid
+JOIN pg_catalog.pg_trigger t ON t.oid = d.oid AND NOT d.system
 JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
 CROSS JOIN LATERAL (SELECT pg_catalog.unnest(t.tgfollows), 'FOLLOWS'
 	UNION ALL SELECT pg_catalog.unnest(t.tgprecedes), 'PRECEDES') AS r (name, type)
@@ -1329,6 +1351,10 @@ $c$, $s$FROM (
 	FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
 	WHERE NOT t.tgisinternal AND t.tgparentid = 0
 	UNION ALL
+	SELECT t.oid, t.stgname, NULL, 1, NULL, 'TRIGGER', false, false, false, false, true, t.stgowner, t.stgnamespace,
+		pg_catalog.pg_has_role(t.stgowner, 'USAGE')
+	FROM pg_catalog.pg_system_trigger t
+	UNION ALL
 	SELECT k.oid, k.pkgname, NULL, 0, NULL, CASE WHEN k.pkgtypeoid = 0 THEN 'PACKAGE' ELSE 'TYPE' END,
 		false, false, false, false, k.define_invok, k.pkgowner, k.pkgnamespace,
 		pg_catalog.pg_has_role(k.pkgowner, 'USAGE')
@@ -1384,6 +1410,7 @@ WITH args AS (
 		AND p.pronamespace NOT IN ('pg_catalog'::pg_catalog.regnamespace,
 			'pg_toast'::pg_catalog.regnamespace, 'information_schema'::pg_catalog.regnamespace)
 		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger g WHERE g.tgfoid = p.oid)
+		AND NOT sys._ora_is_inline_trigger(p.prorettype, p.prolang, p.probin)
 	UNION ALL
 	SELECT s.owner, s.namespace, s.oid, s.proc_name, s.package_name,
 		CASE WHEN s.overload_count > 1 THEN s.overload_no::pg_catalog.text END,
@@ -1567,6 +1594,12 @@ $c$, $s$FROM (
 		sys._ora_rel_visible(c.oid, c.relnamespace, c.relowner)
 	FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
 	WHERE NOT t.tgisinternal AND t.tgparentid = 0
+	UNION ALL
+	SELECT t.stgname, t.stgowner, t.stgnamespace, 'TRIGGER',
+		pg_catalog.rtrim(pg_catalog.substring(pg_catalog.pg_get_system_triggerdef(t.oid), pg_catalog.length('CREATE ') + 1),
+			E' \t\r\n;') || ';',
+		pg_catalog.pg_has_role(t.stgowner, 'USAGE')
+	FROM pg_catalog.pg_system_trigger t
 	UNION ALL
 	SELECT t.typname, t.typowner, t.typnamespace, 'TYPE',
 		pg_catalog.rtrim('TYPE ' || pg_catalog.quote_ident(t.typname::pg_catalog.text) || ' AS '

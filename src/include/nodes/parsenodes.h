@@ -2631,6 +2631,7 @@ typedef enum ObjectType
 	OBJECT_SYNONYM,				/* private synonym */
 	OBJECT_PUBLIC_SYNONYM,
 	OBJECT_CONTEXT,				/* application context */
+	OBJECT_SYSTEM_TRIGGER,		/* trigger ON SCHEMA or ON DATABASE */
 } ObjectType;
 
 /* ----------------------
@@ -3411,6 +3412,25 @@ typedef struct CreateTrigStmt
 } CreateTrigStmt;
 
 /* ----------------------
+ *		Oracle CREATE TRIGGER ... ON { [schema.]SCHEMA | DATABASE }
+ * ----------------------
+ */
+typedef struct CreateSystemTrigStmt
+{
+	NodeTag		type;
+	bool		replace;		/* replace trigger if already exists */
+	List	   *trigname;		/* possibly schema-qualified name */
+	bool		before;			/* BEFORE or AFTER */
+	int			events;			/* see catalog/pg_system_trigger.h */
+	bool		ondatabase;		/* ON DATABASE or ON SCHEMA */
+	char	   *schemaname;		/* schema given before SCHEMA, or NULL */
+	Node	   *whenClause;		/* qual expression, or NULL if none */
+	char	   *body;			/* PL/iSQL block or CALL */
+	bool		disabled;		/* DISABLE was given */
+	ParseLoc	body_location;	/* start of body, or -1 if unknown */
+} CreateSystemTrigStmt;
+
+/* ----------------------
  *		Oracle ALTER TRIGGER and DROP TRIGGER without a table name
  *
  * The table is looked up from the trigger name, and then the command is
@@ -3423,6 +3443,7 @@ typedef enum OraTrigAction
 	ORA_TRIG_DISABLE,
 	ORA_TRIG_COMPILE,
 	ORA_TRIG_RENAME,
+	ORA_TRIG_OWNER,				/* only for triggers ON SCHEMA or ON DATABASE */
 	ORA_TRIG_DROP
 } OraTrigAction;
 
@@ -3432,6 +3453,7 @@ typedef struct OraTrigStmt
 	OraTrigAction action;
 	List	   *trigname;		/* possibly schema-qualified name */
 	char	   *newname;		/* for ORA_TRIG_RENAME */
+	RoleSpec   *newowner;		/* for ORA_TRIG_OWNER */
 	bool		missing_ok;		/* for ORA_TRIG_DROP: IF EXISTS */
 	DropBehavior behavior;		/* for ORA_TRIG_DROP: RESTRICT or CASCADE */
 } OraTrigStmt;

@@ -60,6 +60,7 @@
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_subscription.h"
 #include "catalog/pg_context.h"
+#include "catalog/pg_system_trigger.h"
 #include "catalog/pg_synonym.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_transform.h"
@@ -2045,6 +2046,7 @@ doDeletion(const ObjectAddress *object, int flags)
 		case AuthMemRelationId:
 		case SynonymRelationId:
 		case ContextRelationId:
+		case SystemTriggerRelationId:
 			DropObjectById(object);
 			break;
 

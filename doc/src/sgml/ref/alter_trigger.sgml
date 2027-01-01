@@ -27,6 +27,7 @@ ALTER TRIGGER <replaceable class="parameter">name</replaceable> ON <replaceable 
 <phrase>in <productname>Oracle</productname> mode also:</phrase>
 
 ALTER TRIGGER <replaceable class="parameter">name</replaceable> { ENABLE | DISABLE | COMPILE | RENAME TO <replaceable class="parameter">new_name</replaceable> }
+ALTER TRIGGER <replaceable class="parameter">name</replaceable> OWNER TO { <replaceable>new_owner</replaceable> | CURRENT_ROLE | CURRENT_USER | SESSION_USER }
 </synopsis>
  </refsynopsisdiv>
 
@@ -63,7 +64,16 @@ ALTER TRIGGER <replaceable class="parameter">name</replaceable> { ENABLE | DISAB
   </para>
 
   <para>
+   <literal>OWNER</literal> changes the owner of a trigger <literal>ON
+   SCHEMA</literal> or <literal>ON DATABASE</literal>, see <xref
+   linkend="ivorysql-ora-system-triggers"/>.  Other triggers belong to the owner
+   of their table.
+  </para>
+
+  <para>
    You must own the table on which the trigger acts to be allowed to change its properties.
+   Triggers <literal>ON SCHEMA</literal> and <literal>ON DATABASE</literal> have
+   an owner of their own, who can change them.
   </para>
  </refsect1>
 

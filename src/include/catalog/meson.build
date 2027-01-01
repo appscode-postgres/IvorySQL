@@ -75,6 +75,7 @@ catalog_headers = [
   'pg_force_view.h',
   'pg_synonym.h',
   'pg_context.h',
+  'pg_system_trigger.h',
 ]
 
 # The .dat files we need can just be listed alphabetically.
