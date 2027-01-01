@@ -1268,6 +1268,19 @@ SELECT name, LISTAGG(name, ',') WITHIN GROUP (ORDER BY name) OVER (PARTITION BY 
    </listitem>
    <listitem>
     <para>
+     The <literal>RETURNING</literal> clause of <command>UPDATE</command> and
+     <command>DELETE</command> can have aggregates over all rows that the command
+     has changed, as in <literal>UPDATE emp SET sal = sal * 1.1 RETURNING
+     SUM(sal), COUNT(*) INTO total, n</literal>.  They return one row even if
+     nothing was changed, and <literal>SQL%ROWCOUNT</literal> is the number of
+     changed rows.  A column that is not in an aggregate raises
+     <literal>ORA-00937</literal>, and an aggregate in the
+     <literal>RETURNING</literal> clause of an <command>INSERT</command>
+     <literal>ORA-00934</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
      <function>BIT_AND_AGG</function>, <function>BIT_OR_AGG</function> and
      <function>BIT_XOR_AGG</function> treat numbers as integers of 128 bits.
      <function>APPROX_COUNT_DISTINCT</function> has a typical error of 1.6

@@ -35,6 +35,11 @@ extern Relids get_relids_in_jointree(Node *jtnode, bool include_outer_joins,
 extern Relids get_relids_for_join(Query *query, int joinrelid);
 
 /*
+ * prototypes for prepreturning.c
+ */
+extern Query *preprocess_returning_aggregates(Query *parse);
+
+/*
  * prototypes for preptlist.c
  */
 extern void preprocess_targetlist(PlannerInfo *root);

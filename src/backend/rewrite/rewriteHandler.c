@@ -758,6 +758,10 @@ rewriteRuleAction(Query *parsetree,
 		if (parsetree->hasSubLinks && !rule_action->hasSubLinks)
 			rule_action->hasSubLinks =
 				checkExprHasSubLink((Node *) rule_action->returningList);
+
+		/* as are the aggregates in RETURNING of Oracle */
+		if (parsetree->hasAggs)
+			rule_action->hasAggs = true;
 	}
 
 	return rule_action;
