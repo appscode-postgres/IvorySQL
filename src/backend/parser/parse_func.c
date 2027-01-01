@@ -2774,6 +2774,10 @@ func_get_detail_internal(List *funcname,
 											  argtypes,
 											  raw_candidates,
 											  &current_candidates);
+			if (ncandidates > 1)
+				current_candidates = OraSkipBinaryCandidates(nargs, argtypes,
+															 current_candidates,
+															 &ncandidates);
 
 			/* one match only? then run with it... */
 			if (ncandidates == 1)

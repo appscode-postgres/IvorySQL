@@ -26,6 +26,7 @@ OBJS = \
 	src/builtin_functions/datetime_datatype_functions.o \
 	src/builtin_functions/numeric_datatype_functions.o \
 	src/builtin_functions/number_math_functions.o \
+	src/builtin_functions/binary_math_functions.o \
 	src/builtin_functions/misc_functions.o \
 	src/builtin_functions/sys_context.o \
 	src/builtin_functions/conversion_functions.o \
@@ -108,6 +109,7 @@ ORA_REGRESS = \
 	ora_binary_float \
 	ora_binary_double \
 	ora_nanvl \
+	ora_binary_types \
 	ora_binary_float_format \
 	ora_raw_long \
 	ora_raw_hex \

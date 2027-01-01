@@ -1,0 +1,461 @@
+--
+-- Which type do expressions with BINARY_FLOAT and BINARY_DOUBLE have?
+--
+-- BINARY_DOUBLE has the highest precedence, then BINARY_FLOAT, then NUMBER
+--
+CREATE TABLE bt (f binary_float, d binary_double, n number, i integer, v varchar2(10));
+INSERT INTO bt VALUES (2.5, 2.5, 2.5, 3, '2.5');
+CREATE VIEW bt_types AS SELECT
+  NVL(f, n) AS nvl_fn, NVL(n, f) AS nvl_nf, NVL(f, 0) AS nvl_f0, NVL(n, d) AS nvl_nd, NVL(f, d) AS nvl_fd,
+  COALESCE(n, i, f) AS coalesce_nif, COALESCE(f, n, d) AS coalesce_fnd,
+  NVL2(i, n, f) AS nvl2_nf, NVL2(i, f, n) AS nvl2_fn, NVL2(i, d, f) AS nvl2_df,
+  DECODE(i, 3, f, n) AS decode_fn, DECODE(i, 3, n, f) AS decode_nf, DECODE(i, 3, n, 4, f, d) AS decode_nfd,
+  CASE WHEN i = 3 THEN f ELSE n END AS case_fn, CASE WHEN i = 3 THEN n ELSE f END AS case_nf,
+  CASE i WHEN 3 THEN i WHEN 4 THEN n ELSE d END AS case_ind, CASE WHEN i = 3 THEN f END AS case_f,
+  GREATEST(f, n) AS greatest_fn, LEAST(n, f, d) AS least_nfd,
+  NULLIF(f, n + 1) AS nullif_fn, NULLIF(n, f + 1) AS nullif_nf, NULLIF(f, d + 1) AS nullif_fd,
+  f + n AS f_plus_n, i * f AS i_times_f, d / n AS d_by_n, f - d AS f_minus_d
+  FROM bt;
+\d bt_types
+                    View "public.bt_types"
+    Column    |     Type      | Collation | Nullable | Default 
+--------------+---------------+-----------+----------+---------
+ nvl_fn       | binary_float  |           |          | 
+ nvl_nf       | binary_float  |           |          | 
+ nvl_f0       | binary_float  |           |          | 
+ nvl_nd       | binary_double |           |          | 
+ nvl_fd       | binary_double |           |          | 
+ coalesce_nif | binary_float  |           |          | 
+ coalesce_fnd | binary_double |           |          | 
+ nvl2_nf      | binary_float  |           |          | 
+ nvl2_fn      | binary_float  |           |          | 
+ nvl2_df      | binary_double |           |          | 
+ decode_fn    | binary_float  |           |          | 
+ decode_nf    | binary_float  |           |          | 
+ decode_nfd   | binary_double |           |          | 
+ case_fn      | binary_float  |           |          | 
+ case_nf      | binary_float  |           |          | 
+ case_ind     | binary_double |           |          | 
+ case_f       | binary_float  |           |          | 
+ greatest_fn  | binary_float  |           |          | 
+ least_nfd    | binary_double |           |          | 
+ nullif_fn    | binary_float  |           |          | 
+ nullif_nf    | binary_float  |           |          | 
+ nullif_fd    | binary_double |           |          | 
+ f_plus_n     | binary_float  |           |          | 
+ i_times_f    | binary_float  |           |          | 
+ d_by_n       | binary_double |           |          | 
+ f_minus_d    | binary_double |           |          | 
+
+SELECT * FROM bt_types \gx
+-[ RECORD 1 ]+---------
+nvl_fn       | 2.5E+000
+nvl_nf       | 2.5E+000
+nvl_f0       | 2.5E+000
+nvl_nd       | 2.5E+000
+nvl_fd       | 2.5E+000
+coalesce_nif | 2.5E+000
+coalesce_fnd | 2.5E+000
+nvl2_nf      | 2.5E+000
+nvl2_fn      | 2.5E+000
+nvl2_df      | 2.5E+000
+decode_fn    | 2.5E+000
+decode_nf    | 2.5E+000
+decode_nfd   | 2.5E+000
+case_fn      | 2.5E+000
+case_nf      | 2.5E+000
+case_ind     | 3.0E+000
+case_f       | 2.5E+000
+greatest_fn  | 2.5E+000
+least_nfd    | 2.5E+000
+nullif_fn    | 2.5E+000
+nullif_nf    | 2.5E+000
+nullif_fd    | 2.5E+000
+f_plus_n     | 5.0E+000
+i_times_f    | 7.5E+000
+d_by_n       | 1.0E+000
+f_minus_d    | 0
+
+-- the order of the queries doesn't matter
+CREATE VIEW bt_union AS
+  SELECT n AS a, f AS b, f AS c FROM bt UNION ALL SELECT f, n, d FROM bt UNION ALL SELECT i, i, n FROM bt;
+\d bt_union
+                 View "public.bt_union"
+ Column |     Type      | Collation | Nullable | Default 
+--------+---------------+-----------+----------+---------
+ a      | binary_float  |           |          | 
+ b      | binary_float  |           |          | 
+ c      | binary_double |           |          | 
+
+SELECT * FROM bt_union ORDER BY a, b, c;
+    a     |    b     |    c     
+----------+----------+----------
+ 2.5E+000 | 2.5E+000 | 2.5E+000
+ 2.5E+000 | 2.5E+000 | 2.5E+000
+ 3.0E+000 | 3.0E+000 | 2.5E+000
+(3 rows)
+
+SELECT DECODE(f, n, 'same', 'different') AS fn, DECODE(n, d, 'same', 'different') AS nd,
+  DECODE(TO_BINARY_FLOAT(0.1), 0.1, 'same', 'different') AS f01 FROM bt;
+  fn  |  nd  | f01  
+------+------+------
+ same | same | same
+(1 row)
+
+-- Functions that keep the type
+CREATE VIEW bt_same AS SELECT -f AS minus_f, -d AS minus_d, +f AS plus_f, +d AS plus_d,
+  ABS(-f) AS abs_f, ABS(-d) AS abs_d, CEIL(f) AS ceil_f, CEIL(d) AS ceil_d, FLOOR(f) AS floor_f, FLOOR(d) AS floor_d,
+  ROUND(f) AS round_f, ROUND(d) AS round_d, TRUNC(f) AS trunc_f, TRUNC(d) AS trunc_d, SQRT(f) AS sqrt_f, SQRT(d) AS sqrt_d,
+  MOD(f, 2) AS mod_f, MOD(7, f) AS mod_nf, MOD(f, d) AS mod_fd, REMAINDER(f, 2) AS rem_f, REMAINDER(d, 2) AS rem_d,
+  NANVL(f, n) AS nanvl_fn, NANVL(f, d) AS nanvl_fd FROM bt;
+\d bt_same
+                   View "public.bt_same"
+  Column  |     Type      | Collation | Nullable | Default 
+----------+---------------+-----------+----------+---------
+ minus_f  | binary_float  |           |          | 
+ minus_d  | binary_double |           |          | 
+ plus_f   | binary_float  |           |          | 
+ plus_d   | binary_double |           |          | 
+ abs_f    | binary_float  |           |          | 
+ abs_d    | binary_double |           |          | 
+ ceil_f   | binary_float  |           |          | 
+ ceil_d   | binary_double |           |          | 
+ floor_f  | binary_float  |           |          | 
+ floor_d  | binary_double |           |          | 
+ round_f  | binary_float  |           |          | 
+ round_d  | binary_double |           |          | 
+ trunc_f  | binary_float  |           |          | 
+ trunc_d  | binary_double |           |          | 
+ sqrt_f   | binary_float  |           |          | 
+ sqrt_d   | binary_double |           |          | 
+ mod_f    | binary_float  |           |          | 
+ mod_nf   | binary_float  |           |          | 
+ mod_fd   | binary_double |           |          | 
+ rem_f    | binary_float  |           |          | 
+ rem_d    | binary_double |           |          | 
+ nanvl_fn | binary_float  |           |          | 
+ nanvl_fd | binary_double |           |          | 
+
+SELECT * FROM bt_same \gx
+-[ RECORD 1 ]---------------------
+minus_f  | -2.5E+000
+minus_d  | -2.5E+000
+plus_f   | 2.5E+000
+plus_d   | 2.5E+000
+abs_f    | 2.5E+000
+abs_d    | 2.5E+000
+ceil_f   | 3.0E+000
+ceil_d   | 3.0E+000
+floor_f  | 2.0E+000
+floor_d  | 2.0E+000
+round_f  | 2.0E+000
+round_d  | 2.0E+000
+trunc_f  | 2.0E+000
+trunc_d  | 2.0E+000
+sqrt_f   | 1.58113885E+000
+sqrt_d   | 1.5811388300841898E+000
+mod_f    | 5.0E-001
+mod_nf   | 2.0E+000
+mod_fd   | 0
+rem_f    | 5.0E-001
+rem_d    | 5.0E-001
+nanvl_fn | 2.5E+000
+nanvl_fd | 2.5E+000
+
+-- that always return a BINARY_DOUBLE
+CREATE VIEW bt_double AS SELECT
+  EXP(f) AS exp, LN(f) AS ln, LOG(10, f) AS log, LOG(f, 10) AS log_f, LOG(2, 8d) AS log_d, POWER(f, 2) AS power_f, POWER(2, f) AS power_nf,
+  POWER(d, 2) AS power_d, SIN(f) AS sin, COS(f) AS cos, TAN(f) AS tan, ASIN(f / 5) AS asin, ACOS(f / 5) AS acos,
+  ATAN(f) AS atan, ATAN2(f, 1) AS atan2, SINH(f) AS sinh, COSH(f) AS cosh, TANH(f) AS tanh FROM bt;
+\d bt_double
+                  View "public.bt_double"
+  Column  |     Type      | Collation | Nullable | Default 
+----------+---------------+-----------+----------+---------
+ exp      | binary_double |           |          | 
+ ln       | binary_double |           |          | 
+ log      | binary_double |           |          | 
+ log_f    | binary_double |           |          | 
+ log_d    | binary_double |           |          | 
+ power_f  | binary_double |           |          | 
+ power_nf | binary_double |           |          | 
+ power_d  | binary_double |           |          | 
+ sin      | binary_double |           |          | 
+ cos      | binary_double |           |          | 
+ tan      | binary_double |           |          | 
+ asin     | binary_double |           |          | 
+ acos     | binary_double |           |          | 
+ atan     | binary_double |           |          | 
+ atan2    | binary_double |           |          | 
+ sinh     | binary_double |           |          | 
+ cosh     | binary_double |           |          | 
+ tanh     | binary_double |           |          | 
+
+SELECT ROUND(exp, 10), ROUND(ln, 10), ROUND(log, 10), ROUND(log_f, 10), log_d, power_f, ROUND(power_nf, 10), power_d,
+  ROUND(sin, 10), ROUND(cos, 10), ROUND(tan, 10), ROUND(asin, 10), ROUND(acos, 10), ROUND(atan, 10), ROUND(atan2, 10),
+  ROUND(sinh, 10), ROUND(cosh, 10), ROUND(tanh, 10) FROM bt_double \gx
+-[ RECORD 1 ]----------
+round   | 12.1824939607
+round   | 0.9162907319
+round   | 0.3979400087
+round   | 2.5129415947
+log_d   | 3.0E+000
+power_f | 6.25E+000
+round   | 5.6568542495
+power_d | 6.25E+000
+round   | 0.5984721441
+round   | -0.8011436155
+round   | -0.7470222972
+round   | 0.5235987756
+round   | 1.0471975512
+round   | 1.1902899497
+round   | 1.1902899497
+round   | 6.050204481
+round   | 6.1322894797
+round   | 0.9866142982
+
+-- and a NUMBER
+CREATE VIEW bt_number AS SELECT SIGN(f) AS sign_f, SIGN(d) AS sign_d, ROUND(f, 1) AS round_f, ROUND(d, 1) AS round_d,
+  TRUNC(f, 1) AS trunc_f, TRUNC(d, 1) AS trunc_d, BITAND(f, 2) AS bitand_f FROM bt;
+\d bt_number
+              View "public.bt_number"
+  Column  |  Type  | Collation | Nullable | Default 
+----------+--------+-----------+----------+---------
+ sign_f   | number |           |          | 
+ sign_d   | number |           |          | 
+ round_f  | number |           |          | 
+ round_d  | number |           |          | 
+ trunc_f  | number |           |          | 
+ trunc_d  | number |           |          | 
+ bitand_f | number |           |          | 
+
+SELECT * FROM bt_number;
+ sign_f | sign_d | round_f | round_d | trunc_f | trunc_d | bitand_f 
+--------+--------+---------+---------+---------+---------+----------
+ 1      | 1      | 2.5     | 2.5     | 2.5     | 2.5     | 2
+(1 row)
+
+-- There are no errors for special values
+SELECT SIGN(0d), SIGN(-0.5f), SIGN(0d/0), SIGN(-1d/0) FROM dual;
+ sign | sign | sign | sign 
+------+------+------+------
+ 1    | -1   | 1    | -1
+(1 row)
+
+SELECT MOD(f, 0), MOD(-5d, 3), REMAINDER(5d, 0), SQRT(-1f), LN(0d), LN(-1f), LOG(10, -1d), ASIN(2d), ACOS(2f) FROM bt;
+   mod    |    mod    | remainder | sqrt |  ln  | ln  | log | asin | acos 
+----------+-----------+-----------+------+------+-----+-----+------+------
+ 2.5E+000 | -2.0E+000 | Nan       | Nan  | -Inf | Nan | Nan | Nan  | Nan
+(1 row)
+
+SELECT POWER(-8f, 1/3), POWER(0d, -1), POWER(0d, 0), EXP(1000d), COSH(1000d), POWER(1e200d, 2) FROM dual;
+ power | power |  power   | exp | cosh | power 
+-------+-------+----------+-----+------+-------
+ Nan   | Inf   | 1.0E+000 | Inf | Inf  | Inf
+(1 row)
+
+SELECT CAST(1e200d AS BINARY_FLOAT) AS big, CAST(1e-60d AS BINARY_FLOAT) AS small, CAST(1e39 AS BINARY_FLOAT) AS num FROM dual;
+ big | small | num 
+-----+-------+-----
+ Inf | 0     | Inf
+(1 row)
+
+SELECT ROUND(-0.4d), CEIL(-0.5f), -(0d), 1/(-(0d)) FROM dual;
+ round | ceil | ?column? | ?column? 
+-------+------+----------+----------
+ 0     | 0    | 0        | Inf
+(1 row)
+
+SELECT ROUND(2.5d), ROUND(3.5f), ROUND(-2.5d), ROUND(2.5) FROM dual;
+  round   |  round   |   round   | round 
+----------+----------+-----------+-------
+ 2.0E+000 | 4.0E+000 | -2.0E+000 |     3
+(1 row)
+
+-- Strings become a NUMBER, as before
+SELECT -v, +v, ABS(v), SQRT('4'), MOD('5', 3), LOG('10', 100), -'5', - NULL FROM bt;
+ ?column? | ?column? | abs | sqrt | mod | log | ?column? | ?column? 
+----------+----------+-----+------+-----+-----+----------+----------
+ -2.5     | 2.5      | 2.5 | 2    |   2 | 2   | -5       | 
+(1 row)
+
+SELECT LOG(2, 8), LOG(2.5, 6.25), POWER(2, 3), SQRT(2) FROM dual;
+ log | log | power |                   sqrt                   
+-----+-----+-------+------------------------------------------
+ 3   | 2   | 8     | 1.41421356237309504880168872420969807857
+(1 row)
+
+-- Aggregates
+CREATE TABLE ba (k integer, f binary_float, d binary_double);
+INSERT INTO ba VALUES (1, 16777216, 1), (1, 1, 2), (1, 1, 3), (1, 1, NULL);
+INSERT INTO ba SELECT 2, 0.1, 0.1 FROM dual CONNECT BY LEVEL <= 10;
+INSERT INTO ba VALUES (3, 3e38, 1e200), (3, 3e38, 2e200), (4, 2.5, 2.5), (4, 4, 4), (5, NULL, NULL), (6, 1f/0, 7);
+CREATE VIEW ba_types AS SELECT SUM(f) AS sum_f, SUM(d) AS sum_d, AVG(f) AS avg_f, AVG(d) AS avg_d,
+  MIN(f) AS min_f, MIN(d) AS min_d, MAX(f) AS max_f, MAX(d) AS max_d, MEDIAN(f) AS median_f, MEDIAN(d) AS median_d,
+  STDDEV(f) AS stddev_f, STDDEV(d) AS stddev_d, STDDEV_POP(f) AS stddev_pop_f, STDDEV_POP(d) AS stddev_pop_d,
+  STDDEV_SAMP(f) AS stddev_samp_f, STDDEV_SAMP(d) AS stddev_samp_d, VARIANCE(f) AS variance_f, VARIANCE(d) AS variance_d,
+  VAR_POP(f) AS var_pop_f, VAR_POP(d) AS var_pop_d, VAR_SAMP(f) AS var_samp_f, VAR_SAMP(d) AS var_samp_d,
+  CORR(f, f) AS corr_f, CORR(d, d) AS corr_d, COVAR_POP(f, d) AS covar_pop_fd, COVAR_SAMP(f, k) AS covar_samp_fk,
+  REGR_SLOPE(f, f) AS slope_f, REGR_INTERCEPT(d, d) AS intercept_d, REGR_R2(f, f) AS r2_f,
+  REGR_AVGX(f, f) AS avgx_f, REGR_AVGY(d, d) AS avgy_d, REGR_SXX(f, f) AS sxx_f, REGR_SYY(d, d) AS syy_d, REGR_SXY(f, f) AS sxy_f,
+  PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY f) AS cont_f, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY d) AS cont_d,
+  PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY f) AS disc_f, PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY d) AS disc_d
+  FROM ba WHERE k = 4;
+\d ba_types
+                     View "public.ba_types"
+    Column     |     Type      | Collation | Nullable | Default 
+---------------+---------------+-----------+----------+---------
+ sum_f         | binary_float  |           |          | 
+ sum_d         | binary_double |           |          | 
+ avg_f         | binary_float  |           |          | 
+ avg_d         | binary_double |           |          | 
+ min_f         | binary_float  |           |          | 
+ min_d         | binary_double |           |          | 
+ max_f         | binary_float  |           |          | 
+ max_d         | binary_double |           |          | 
+ median_f      | binary_float  |           |          | 
+ median_d      | binary_double |           |          | 
+ stddev_f      | binary_float  |           |          | 
+ stddev_d      | binary_double |           |          | 
+ stddev_pop_f  | binary_float  |           |          | 
+ stddev_pop_d  | binary_double |           |          | 
+ stddev_samp_f | binary_float  |           |          | 
+ stddev_samp_d | binary_double |           |          | 
+ variance_f    | binary_float  |           |          | 
+ variance_d    | binary_double |           |          | 
+ var_pop_f     | binary_float  |           |          | 
+ var_pop_d     | binary_double |           |          | 
+ var_samp_f    | binary_float  |           |          | 
+ var_samp_d    | binary_double |           |          | 
+ corr_f        | binary_float  |           |          | 
+ corr_d        | binary_double |           |          | 
+ covar_pop_fd  | binary_double |           |          | 
+ covar_samp_fk | binary_float  |           |          | 
+ slope_f       | binary_float  |           |          | 
+ intercept_d   | binary_double |           |          | 
+ r2_f          | binary_float  |           |          | 
+ avgx_f        | binary_float  |           |          | 
+ avgy_d        | binary_double |           |          | 
+ sxx_f         | binary_float  |           |          | 
+ syy_d         | binary_double |           |          | 
+ sxy_f         | binary_float  |           |          | 
+ cont_f        | binary_float  |           |          | 
+ cont_d        | binary_double |           |          | 
+ disc_f        | binary_float  |           |          | 
+ disc_d        | binary_double |           |          | 
+
+SELECT * FROM ba_types \gx
+-[ RECORD 1 ]-+------------------------
+sum_f         | 6.5E+000
+sum_d         | 6.5E+000
+avg_f         | 3.25E+000
+avg_d         | 3.25E+000
+min_f         | 2.5E+000
+min_d         | 2.5E+000
+max_f         | 4.0E+000
+max_d         | 4.0E+000
+median_f      | 3.25E+000
+median_d      | 3.25E+000
+stddev_f      | 1.06066012E+000
+stddev_d      | 1.0606601717798212E+000
+stddev_pop_f  | 7.5E-001
+stddev_pop_d  | 7.5E-001
+stddev_samp_f | 1.06066012E+000
+stddev_samp_d | 1.0606601717798212E+000
+variance_f    | 1.125E+000
+variance_d    | 1.125E+000
+var_pop_f     | 5.625E-001
+var_pop_d     | 5.625E-001
+var_samp_f    | 1.125E+000
+var_samp_d    | 1.125E+000
+corr_f        | 1.0E+000
+corr_d        | 1.0E+000
+covar_pop_fd  | 5.625E-001
+covar_samp_fk | 0
+slope_f       | 1.0E+000
+intercept_d   | 0
+r2_f          | 1.0E+000
+avgx_f        | 3.25E+000
+avgy_d        | 3.25E+000
+sxx_f         | 1.125E+000
+syy_d         | 1.125E+000
+sxy_f         | 1.125E+000
+cont_f        | 3.25E+000
+cont_d        | 3.25E+000
+disc_f        | 2.5E+000
+disc_d        | 2.5E+000
+
+-- BINARY_FLOAT is added in single precision, and there is no overflow
+SELECT k, SUM(f), AVG(f), SUM(d), AVG(d), MAX(f), MIN(d), MEDIAN(d) FROM ba GROUP BY k ORDER BY k;
+ k |       sum       |       avg       |           sum           |           avg           |       max       |           min           |         median          
+---+-----------------+-----------------+-------------------------+-------------------------+-----------------+-------------------------+-------------------------
+ 1 | 1.6777216E+007  | 4.194304E+006   | 6.0E+000                | 2.0E+000                | 1.6777216E+007  | 1.0E+000                | 2.0E+000
+ 2 | 1.00000012E+000 | 1.00000009E-001 | 9.9999999999999989E-001 | 9.9999999999999992E-002 | 1.00000001E-001 | 1.0000000000000001E-001 | 1.0000000000000001E-001
+ 3 | Inf             | Inf             | 2.9999999999999999E+200 | 1.5E+200                | 3.00000001E+038 | 9.9999999999999997E+199 | 1.5E+200
+ 4 | 6.5E+000        | 3.25E+000       | 6.5E+000                | 3.25E+000               | 4.0E+000        | 2.5E+000                | 3.25E+000
+ 5 |                 |                 |                         |                         |                 |                         | 
+ 6 | Inf             | Inf             | 7.0E+000                | 7.0E+000                | Inf             | 7.0E+000                | 7.0E+000
+(6 rows)
+
+SELECT k, VARIANCE(f), STDDEV(d), VAR_SAMP(d) FROM ba WHERE k > 2 GROUP BY k ORDER BY k;
+ k |  variance  |         stddev          |  var_samp  
+---+------------+-------------------------+------------
+ 3 | 0          | Nan                     | Nan
+ 4 | 1.125E+000 | 1.0606601717798212E+000 | 1.125E+000
+ 5 |            |                         | 
+ 6 | Nan        | 0                       | 
+(4 rows)
+
+SELECT SUM(f), AVG(d), VARIANCE(f), MEDIAN(d) FROM ba WHERE k = 7;
+ sum | avg | variance | median 
+-----+-----+----------+--------
+     |     |          | 
+(1 row)
+
+SELECT f, SUM(f) OVER (ORDER BY d ROWS 1 PRECEDING), RATIO_TO_REPORT(f) OVER (), RATIO_TO_REPORT(d) OVER () FROM ba WHERE k = 4 ORDER BY d;
+    f     |   sum    | ratio_to_report |     ratio_to_report     
+----------+----------+-----------------+-------------------------
+ 2.5E+000 | 2.5E+000 | 3.84615391E-001 | 3.8461538461538464E-001
+ 4.0E+000 | 6.5E+000 | 6.15384638E-001 | 6.1538461538461542E-001
+(2 rows)
+
+-- the same in parallel
+CREATE TABLE bp (d binary_double, f binary_float);
+INSERT INTO bp SELECT MOD(LEVEL, 100), MOD(LEVEL, 8) FROM dual CONNECT BY LEVEL <= 2000;
+SET parallel_setup_cost = 0;
+SET parallel_tuple_cost = 0;
+SET min_parallel_table_scan_size = 0;
+SET debug_parallel_query = regress;
+EXPLAIN (COSTS OFF) SELECT SUM(d), AVG(f) FROM bp;
+                QUERY PLAN                 
+-------------------------------------------
+ Finalize Aggregate
+   ->  Gather
+         Workers Planned: 2
+         ->  Partial Aggregate
+               ->  Parallel Seq Scan on bp
+(5 rows)
+
+SELECT SUM(d), AVG(d), ROUND(VARIANCE(d), 5) AS variance, SUM(f), AVG(f), MAX(d), ROUND(STDDEV(f), 5) AS stddev FROM bp;
+   sum    |    avg    | variance  |   sum    |   avg    |   max    | stddev  
+----------+-----------+-----------+----------+----------+----------+---------
+ 9.9E+004 | 4.95E+001 | 833.66683 | 7.0E+003 | 3.5E+000 | 9.9E+001 | 2.29186
+(1 row)
+
+RESET debug_parallel_query;
+RESET min_parallel_table_scan_size;
+RESET parallel_tuple_cost;
+RESET parallel_setup_cost;
+-- With sys in the search_path, calls in PostgreSQL mode find the same
+-- functions as before
+SET ivorysql.compatible_mode TO pg;
+SET search_path TO public, sys, pg_catalog;
+SELECT pg_typeof(sqrt(2)), pg_typeof(atan2(1, 2)), pg_typeof(log(2, 8)), pg_typeof(exp(1::float4)), pg_typeof(round(2.5)), pg_typeof(avg(1::float8));
+    pg_typeof     |    pg_typeof     | pg_typeof  |    pg_typeof     | pg_typeof |    pg_typeof     
+------------------+------------------+------------+------------------+-----------+------------------
+ double precision | double precision | sys.number | double precision | numeric   | double precision
+(1 row)
+
+RESET search_path;
+RESET ivorysql.compatible_mode;
+DROP VIEW ba_types, bt_number, bt_double, bt_same, bt_union, bt_types;
+DROP TABLE bt, ba, bp;

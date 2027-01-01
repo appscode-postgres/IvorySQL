@@ -283,9 +283,9 @@ SELECT regexp_replace('abcabc', 'b', 'X', x), regexp_instr('abcabc', 'b', x), re
 (1 row)
 
 SELECT trunc(123.456, x), round(123.456, x), round(f, x), round(v, x), power(x, x), mod(x, f), mod(f, 2) FROM t;
- trunc  | round  | round | round |                  power                   | mod | mod 
---------+--------+-------+-------+------------------------------------------+-----+-----
- 123.45 | 123.46 |  2.50 | 2.5   | 9.88211768802618541249654232635224541787 | 0   | 0.5
+ trunc  | round  | round | round |                  power                   | mod |   mod    
+--------+--------+-------+-------+------------------------------------------+-----+----------
+ 123.45 | 123.46 | 2.5   | 2.5   | 9.88211768802618541249654232635224541787 | 0   | 5.0E-001
 (1 row)
 
 SELECT add_months(d, x), to_date(x * 0 + 20240131, 'yyyymmdd') FROM t;
@@ -617,26 +617,26 @@ CREATE VIEW vw AS
     pk.f(x) AS f6, pk.f(v) AS f7, substr('abcdef', x) AS f8, round(f, x) AS f9, upper(x) AS f10, upper(d) AS f11
   FROM t;
 SELECT * FROM vw;
-  b  | f1 | f2 | f3 | f4 | f5 | f6 | f7 |  f8   |  f9  | f10 |    f11     
------+----+----+----+----+----+----+----+-------+------+-----+------------
- int |  6 |  6 |  6 |  8 |  6 |  6 |  6 | bcdef | 2.50 | 2.5 | 2024-01-02
+  b  | f1 | f2 | f3 | f4 | f5 | f6 | f7 |  f8   | f9  | f10 |    f11     
+-----+----+----+----+----+----+----+----+-------+-----+-----+------------
+ int |  6 |  6 |  6 |  8 |  6 |  6 |  6 | bcdef | 2.5 | 2.5 | 2024-01-02
 (1 row)
 
 SELECT pg_get_viewdef('vw');
-                                   pg_get_viewdef                                    
--------------------------------------------------------------------------------------
-  SELECT best((x)::integer) AS b,                                                   +
-     sf((x)::integer) AS f1,                                                        +
-     sf(((v)::number)::integer) AS f2,                                              +
-     sf(((f)::number)::integer) AS f3,                                              +
-     sf((b)::integer) AS f4,                                                        +
-     sf(n => (x)::integer) AS f5,                                                   +
-     ora_args.pk.f((x)::integer) AS f6,                                             +
-     ora_args.pk.f(((v)::number)::integer) AS f7,                                   +
-     substr('abcdef'::text, (trunc((x)::pg_catalog.numeric))::integer) AS f8,       +
-     round((f)::pg_catalog.float8, (trunc((x)::pg_catalog.numeric))::integer) AS f9,+
-     upper((x)::text) AS f10,                                                       +
-     upper((d)::text) AS f11                                                        +
+                                pg_get_viewdef                                
+------------------------------------------------------------------------------
+  SELECT best((x)::integer) AS b,                                            +
+     sf((x)::integer) AS f1,                                                 +
+     sf(((v)::number)::integer) AS f2,                                       +
+     sf(((f)::number)::integer) AS f3,                                       +
+     sf((b)::integer) AS f4,                                                 +
+     sf(n => (x)::integer) AS f5,                                            +
+     ora_args.pk.f((x)::integer) AS f6,                                      +
+     ora_args.pk.f(((v)::number)::integer) AS f7,                            +
+     substr('abcdef'::text, (trunc((x)::pg_catalog.numeric))::integer) AS f8,+
+     round(f, (trunc((x)::pg_catalog.numeric))::integer) AS f9,              +
+     upper((x)::text) AS f10,                                                +
+     upper((d)::text) AS f11                                                 +
     FROM t;
 (1 row)
 
@@ -684,9 +684,9 @@ SELECT pg_get_viewdef('vw') = :'viewdef' AS same_view, pg_get_indexdef('t_sfv'::
 (1 row)
 
 SELECT * FROM vw;
-  b  | f1 | f2 | f3 | f4 | f5 | f6 | f7 |  f8   |  f9  | f10 |    f11     
------+----+----+----+----+----+----+----+-------+------+-----+------------
- int |  6 |  6 |  6 |  8 |  6 |  6 |  6 | bcdef | 2.50 | 2.5 | 2024-01-02
+  b  | f1 | f2 | f3 | f4 | f5 | f6 | f7 |  f8   | f9  | f10 |    f11     
+-----+----+----+----+----+----+----+----+-------+-----+-----+------------
+ int |  6 |  6 |  6 |  8 |  6 |  6 |  6 | bcdef | 2.5 | 2.5 | 2024-01-02
 (1 row)
 
 SELECT * FROM t2;

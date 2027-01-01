@@ -818,6 +818,80 @@ percentile_cont_datetime_final(PG_FUNCTION_ARGS)
 }
 
 /*
+ * percentile_cont(number) within group (binary_float or binary_double)
+ *
+ * The position is exact, as above, and the values are interpolated in double
+ * precision.  Returns false if the result is null.
+ */
+static bool
+percentile_cont_binary(FunctionCallInfo fcinfo, bool single, float8 *result)
+{
+	OSAPerGroupState *osastate;
+	Numeric		percentile;
+	Numeric		position;
+	Datum		floor_position;
+	Datum		val;
+	float8		second_val;
+	float8		proportion;
+	int64		first_row;
+
+	if (!percentile_number_start(fcinfo, &percentile, &osastate))
+		return false;
+
+	Assert(osastate->qstate->sortColType ==
+		   (single ? BINARY_FLOATOID : BINARY_DOUBLEOID));
+
+	position = numeric_mul_safe(percentile,
+								int64_to_numeric(osastate->number_of_rows - 1),
+								NULL);
+	floor_position = DirectFunctionCall1(numeric_floor,
+										 NumericGetDatum(position));
+	first_row = DatumGetInt64(DirectFunctionCall1(numeric_int8,
+												  floor_position));
+	val = get_number_row(osastate, first_row, 0);
+	*result = single ? DatumGetFloat4(val) : DatumGetFloat8(val);
+
+	if (DatumGetBool(DirectFunctionCall2(numeric_eq,
+										 NumericGetDatum(position),
+										 floor_position)))
+		return true;
+
+	val = get_number_row(osastate, first_row + 1, first_row + 1);
+	second_val = single ? DatumGetFloat4(val) : DatumGetFloat8(val);
+
+	/* the same value twice can be an infinity */
+	if (second_val == *result)
+		return true;
+
+	proportion = DatumGetFloat8(DirectFunctionCall1(numeric_float8,
+													NumericGetDatum(numeric_sub_safe(position,
+																					 DatumGetNumeric(floor_position),
+																					 NULL))));
+	*result += proportion * (second_val - *result);
+	return true;
+}
+
+Datum
+percentile_cont_binary_float_final(PG_FUNCTION_ARGS)
+{
+	float8		result;
+
+	if (!percentile_cont_binary(fcinfo, true, &result))
+		PG_RETURN_NULL();
+	PG_RETURN_FLOAT4((float4) result);
+}
+
+Datum
+percentile_cont_binary_double_final(PG_FUNCTION_ARGS)
+{
+	float8		result;
+
+	if (!percentile_cont_binary(fcinfo, false, &result))
+		PG_RETURN_NULL();
+	PG_RETURN_FLOAT8(result);
+}
+
+/*
  * percentile_disc(number) within group (number)	- discrete percentile
  *
  * This is the first row K, counted from 1, such that K/N >= percentile.  See

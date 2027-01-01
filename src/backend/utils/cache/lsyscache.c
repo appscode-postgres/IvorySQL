@@ -3613,7 +3613,7 @@ get_preferred_type(Oid typid)
 				else if (compatible_db == ORA_PARSER)
 				{
 					if (typid == BINARY_DOUBLEOID || typid == BINARY_FLOATOID)
-						result = BINARY_DOUBLEOID;
+						result = typid;
 					else
 						result = NUMBEROID;
 				}

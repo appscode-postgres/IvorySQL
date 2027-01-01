@@ -26,6 +26,10 @@ extern int	OraChooseCandidate(int nargs, const Oid *argtypes,
 extern FuncCandidateList OraSelectUnknownCandidate(int nargs,
 												   const Oid *argtypes,
 												   FuncCandidateList candidates);
+extern FuncCandidateList OraSkipBinaryCandidates(int nargs,
+												 const Oid *argtypes,
+												 FuncCandidateList candidates,
+												 int *ncandidates);
 extern FuncCandidateList OraSelectNumericCandidate(int nargs,
 												   const Oid *argtypes,
 												   FuncCandidateList candidates);

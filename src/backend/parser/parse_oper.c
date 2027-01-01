@@ -387,6 +387,11 @@ oper_select_candidate(int nargs,
 	ncandidates = func_match_argtypes(nargs, input_typeids,
 									  candidates, &candidates);
 
+	/* -x and +x, see there */
+	if (nargs == 1 && ncandidates > 1)
+		candidates = OraSkipBinaryCandidates(nargs, input_typeids, candidates,
+											 &ncandidates);
+
 	/* Done if no candidate or only one candidate survives */
 	if (ncandidates == 0)
 	{

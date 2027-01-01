@@ -1057,6 +1057,61 @@ VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
   </itemizedlist>
  </sect2>
 
+ <sect2 id="ivorysql-ora-binary-float">
+  <title>BINARY_FLOAT and BINARY_DOUBLE</title>
+
+  <para>
+   If an expression has numbers of several types, the one with the highest
+   precedence counts: <type>BINARY_DOUBLE</type>, then
+   <type>BINARY_FLOAT</type>, then <type>NUMBER</type>.  This is the type of the
+   result of an operator, of <function>NVL</function>,
+   <function>NVL2</function>, <function>DECODE</function>,
+   <literal>CASE</literal>, <function>COALESCE</function>,
+   <function>NULLIF</function>, <function>GREATEST</function> and
+   <function>LEAST</function>, and of a column of a <literal>UNION</literal>,
+   whatever the order of the arguments or queries.
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     The signs <literal>+</literal> and <literal>-</literal>,
+     <function>ABS</function>, <function>CEIL</function>,
+     <function>FLOOR</function>, <function>SQRT</function>,
+     <function>MOD</function>, <function>REMAINDER</function>,
+     <function>NANVL</function>, and <function>ROUND</function> and
+     <function>TRUNC</function> with one argument keep the type, as do the
+     aggregates except <function>COUNT</function> and
+     <function>REGR_COUNT</function>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>EXP</function>, <function>LN</function>,
+     <function>LOG</function>, <function>POWER</function> and the trigonometric
+     and hyperbolic functions return a <type>BINARY_DOUBLE</type> for both types.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>SIGN</function>, and <function>ROUND</function> and
+     <function>TRUNC</function> with a number of digits return a
+     <type>NUMBER</type>.  <function>SIGN</function> of zero is 1 for these types.
+    </para>
+   </listitem>
+  </itemizedlist>
+
+  <para>
+   An overflow is no error, but results in <literal>Inf</literal>, and an argument
+   outside the domain of a function, as in <literal>SQRT(-1f)</literal>, in
+   <literal>Nan</literal>.  Only the regression functions, such as
+   <function>CORR</function>, still raise an error for an overflow.
+   <function>SUM</function> and <function>AVG</function> of a
+   <type>BINARY_FLOAT</type> add in single precision, so that small values can get
+   lost next to large ones.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-aggregates">
   <title>Aggregate and Analytic Functions</title>
 

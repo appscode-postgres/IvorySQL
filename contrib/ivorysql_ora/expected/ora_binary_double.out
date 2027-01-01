@@ -257,12 +257,12 @@ SELECT '' AS five, f.f1, trunc(f.f1) AS trunc_f1
    FROM BINARY_DOUBLE_TBL f;
  five |            f1            |       trunc_f1       
 ------+--------------------------+----------------------
-      | 0                        |                    0
-      | 1.0043E+003              |                 1004
-      | -3.4840000000000003E+001 |                  -34
-      | 1.2345678901234E+200     | 1.2345678901234e+200
-      | 1.2345678901234E-200     |                    0
-      |                          |                     
+      | 0                        | 0
+      | 1.0043E+003              | 1.004E+003
+      | -3.4840000000000003E+001 | -3.4E+001
+      | 1.2345678901234E+200     | 1.2345678901234E+200
+      | 1.2345678901234E-200     | 0
+      |                          | 
 (6 rows)
 
 -- round
@@ -270,24 +270,24 @@ SELECT '' AS five, f.f1, round(f.f1) AS round_f1
    FROM BINARY_DOUBLE_TBL f;
  five |            f1            |       round_f1       
 ------+--------------------------+----------------------
-      | 0                        |                    0
-      | 1.0043E+003              |                 1004
-      | -3.4840000000000003E+001 |                  -35
-      | 1.2345678901234E+200     | 1.2345678901234e+200
-      | 1.2345678901234E-200     |                    0
-      |                          |                     
+      | 0                        | 0
+      | 1.0043E+003              | 1.004E+003
+      | -3.4840000000000003E+001 | -3.5E+001
+      | 1.2345678901234E+200     | 1.2345678901234E+200
+      | 1.2345678901234E-200     | 0
+      |                          | 
 (6 rows)
 
 -- ceil / ceiling
 select ceil(f1) as ceil_f1 from BINARY_DOUBLE_TBL f;
        ceil_f1        
 ----------------------
-                    0
-                 1005
-                  -34
- 1.2345678901234e+200
-                    1
-                     
+ 0
+ 1.005E+003
+ -3.4E+001
+ 1.2345678901234E+200
+ 1.0E+000
+ 
 (6 rows)
 
 select ceiling(f1) as ceiling_f1 from BINARY_DOUBLE_TBL f;
@@ -305,31 +305,31 @@ select ceiling(f1) as ceiling_f1 from BINARY_DOUBLE_TBL f;
 select floor(f1) as floor_f1 from BINARY_DOUBLE_TBL f;
        floor_f1       
 ----------------------
-                    0
-                 1004
-                  -35
- 1.2345678901234e+200
-                    0
-                     
+ 0
+ 1.004E+003
+ -3.5E+001
+ 1.2345678901234E+200
+ 0
+ 
 (6 rows)
 
 -- sign
 select sign(f1) as sign_f1 from BINARY_DOUBLE_TBL f;
  sign_f1 
 ---------
-       0
-       1
-      -1
-       1
-       1
-        
+ 1
+ 1
+ -1
+ 1
+ 1
+ 
 (6 rows)
 
 -- square root
 SELECT sqrt(binary_double '64') AS eight;
- eight 
--------
-     8
+  eight   
+----------
+ 8.0E+000
 (1 row)
 
 SELECT |/ binary_double '64' AS eight;
@@ -350,20 +350,20 @@ SELECT '' AS three, f.f1, |/f.f1 AS sqrt_f1
 
 -- power
 SELECT power(binary_double '144', binary_double '0.5');
- power 
--------
-    12
+  power   
+----------
+ 1.2E+001
 (1 row)
 
 -- take exp of ln(f.f1)
 SELECT '' AS three, f.f1, exp(ln(f.f1)) AS exp_ln_f1
    FROM BINARY_DOUBLE_TBL f
    WHERE f.f1 > '0.0';
- three |          f1          |       exp_ln_f1       
--------+----------------------+-----------------------
-       | 1.0043E+003          |                1004.3
-       | 1.2345678901234E+200 | 1.23456789012338e+200
-       | 1.2345678901234E-200 | 1.23456789012339e-200
+ three |          f1          |        exp_ln_f1        
+-------+----------------------+-------------------------
+       | 1.0043E+003          | 1.0043000000000004E+003
+       | 1.2345678901234E+200 | 1.2345678901233791E+200
+       | 1.2345678901234E-200 | 1.2345678901233948E-200
 (3 rows)
 
 -- cube root
@@ -418,11 +418,31 @@ SELECT 0 ^ 0 + 0 ^ 1 + 0 ^ 0.0 + 0 ^ 0.5;
 (1 row)
 
 SELECT '' AS bad, ln(f.f1) from BINARY_DOUBLE_TBL f where f.f1 = '0.0' ;
-ERROR:  cannot take logarithm of zero
+ bad |  ln  
+-----+------
+     | -Inf
+(1 row)
+
 SELECT '' AS bad, ln(f.f1) from BINARY_DOUBLE_TBL f where f.f1 < '0.0' ;
-ERROR:  cannot take logarithm of a negative number
+ bad | ln  
+-----+-----
+     | Nan
+     | Nan
+     | Nan
+     | Nan
+(4 rows)
+
 SELECT '' AS bad, exp(f.f1) from BINARY_DOUBLE_TBL f;
-ERROR:  value out of range: underflow
+ bad |           exp           
+-----+-------------------------
+     | 1.0E+000
+     | 7.3991230609051294E-016
+     | 
+     | 0
+     | 0
+     | 1.0E+000
+(6 rows)
+
 SELECT '' AS bad, f.f1 / '0.0' from BINARY_DOUBLE_TBL f;
  bad | ?column? 
 -----+----------

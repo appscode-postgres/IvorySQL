@@ -2874,6 +2874,7 @@ Owned by: public.psql_serial_tab.id
 \pset tuples_only true
 \df exp
  pg_catalog | exp  | pg_catalog.float8 | pg_catalog.float8   | func
+ sys        | exp  | binary_double     | binary_double       | func
  sys        | exp  | number            | number              | func
  sys        | exp  | number            | pg_catalog.numeric  | func
 
@@ -2882,6 +2883,12 @@ Schema              | pg_catalog
 Name                | exp
 Result data type    | pg_catalog.float8
 Argument data types | pg_catalog.float8
+Type                | func
+--------------------+-------------------
+Schema              | sys
+Name                | exp
+Result data type    | binary_double
+Argument data types | binary_double
 Type                | func
 --------------------+-------------------
 Schema              | sys
@@ -2917,6 +2924,12 @@ Schema              | pg_catalog
 Name                | exp
 Result data type    | pg_catalog.float8
 Argument data types | pg_catalog.float8
+Type                | func
+--------------------+-------------------
+Schema              | sys
+Name                | exp
+Result data type    | binary_double
+Argument data types | binary_double
 Type                | func
 --------------------+-------------------
 Schema              | sys
@@ -2946,6 +2959,7 @@ Owned by: public.psql_serial_tab.id
 \pset tuples_only true
 \df exp
 pg_catalog|exp|pg_catalog.float8|pg_catalog.float8|func
+sys|exp|binary_double|binary_double|func
 sys|exp|number|number|func
 sys|exp|number|pg_catalog.numeric|func
 \pset tuples_only false
@@ -2972,6 +2986,12 @@ Type|func
 
 Schema|sys
 Name|exp
+Result data type|binary_double
+Argument data types|binary_double
+Type|func
+
+Schema|sys
+Name|exp
 Result data type|number
 Argument data types|number
 Type|func
@@ -2994,6 +3014,7 @@ Owned by: public.psql_serial_tab.id
 \pset tuples_only true
 \df exp
  pg_catalog | exp  | pg_catalog.float8 | pg_catalog.float8   | func
+ sys        | exp  | binary_double     | binary_double       | func
  sys        | exp  | number            | number              | func
  sys        | exp  | number            | pg_catalog.numeric  | func
 
@@ -3018,6 +3039,12 @@ Schema              | pg_catalog
 Name                | exp
 Result data type    | pg_catalog.float8
 Argument data types | pg_catalog.float8
+Type                | func
+--------------------+-------------------
+Schema              | sys
+Name                | exp
+Result data type    | binary_double
+Argument data types | binary_double
 Type                | func
 --------------------+-------------------
 Schema              | sys
@@ -3212,6 +3239,7 @@ Owned by: public.psql_serial_tab.id
 [cols="<l,<l,<l,<l,<l",frame="none"]
 |====
 |pg_catalog |exp |pg_catalog.float8 |pg_catalog.float8 |func
+|sys |exp |binary_double |binary_double |func
 |sys |exp |number |number |func
 |sys |exp |number |pg_catalog.numeric |func
 |====
@@ -3245,6 +3273,12 @@ Owned by: public.psql_serial_tab.id
 <l|Name <l|exp
 <l|Result data type <l|pg_catalog.float8
 <l|Argument data types <l|pg_catalog.float8
+<l|Type <l|func
+2+|
+<l|Schema <l|sys
+<l|Name <l|exp
+<l|Result data type <l|binary_double
+<l|Argument data types <l|binary_double
 <l|Type <l|func
 2+|
 <l|Schema <l|sys
@@ -3357,6 +3391,7 @@ integer,1,1,2147483647,1,no,1
 \pset tuples_only true
 \df exp
 pg_catalog,exp,pg_catalog.float8,pg_catalog.float8,func
+sys,exp,binary_double,binary_double,func
 sys,exp,number,number,func
 sys,exp,number,pg_catalog.numeric,func
 \pset tuples_only false
@@ -3375,6 +3410,11 @@ Schema,pg_catalog
 Name,exp
 Result data type,pg_catalog.float8
 Argument data types,pg_catalog.float8
+Type,func
+Schema,sys
+Name,exp
+Result data type,binary_double
+Argument data types,binary_double
 Type,func
 Schema,sys
 Name,exp
@@ -3482,6 +3522,13 @@ select '\' as d1, '' as d2;
   <tr valign="top">
     <td align="left">sys</td>
     <td align="left">exp</td>
+    <td align="left">binary_double</td>
+    <td align="left">binary_double</td>
+    <td align="left">func</td>
+  </tr>
+  <tr valign="top">
+    <td align="left">sys</td>
+    <td align="left">exp</td>
     <td align="left">number</td>
     <td align="left">number</td>
     <td align="left">func</td>
@@ -3553,6 +3600,28 @@ select '\' as d1, '' as d2;
   <tr valign="top">
     <th>Argument data types</th>
     <td align="left">pg_catalog.float8</td>
+  </tr>
+  <tr valign="top">
+    <th>Type</th>
+    <td align="left">func</td>
+  </tr>
+
+  <tr><td colspan="2">&nbsp;</td></tr>
+  <tr valign="top">
+    <th>Schema</th>
+    <td align="left">sys</td>
+  </tr>
+  <tr valign="top">
+    <th>Name</th>
+    <td align="left">exp</td>
+  </tr>
+  <tr valign="top">
+    <th>Result data type</th>
+    <td align="left">binary_double</td>
+  </tr>
+  <tr valign="top">
+    <th>Argument data types</th>
+    <td align="left">binary_double</td>
   </tr>
   <tr valign="top">
     <th>Type</th>
@@ -3842,6 +3911,7 @@ integer & 1 & 1 & 2147483647 & 1 & no & 1 \\
 \df exp
 \begin{tabular}{l | l | l | l | l}
 pg\_catalog & exp & pg\_catalog.float8 & pg\_catalog.float8 & func \\
+sys & exp & binary\_double & binary\_double & func \\
 sys & exp & number & number & func \\
 sys & exp & number & pg\_catalog.numeric & func \\
 \end{tabular}
@@ -3876,6 +3946,12 @@ Schema & pg\_catalog \\
 Name & exp \\
 Result data type & pg\_catalog.float8 \\
 Argument data types & pg\_catalog.float8 \\
+Type & func \\
+\hline
+Schema & sys \\
+Name & exp \\
+Result data type & binary\_double \\
+Argument data types & binary\_double \\
 Type & func \\
 \hline
 Schema & sys \\
@@ -4071,6 +4147,15 @@ deallocate q;
 &
 \raggedright{exp}
 &
+\raggedright{binary\_double}
+&
+\raggedright{binary\_double}
+&
+\raggedright{func} \tabularnewline
+\raggedright{sys}
+&
+\raggedright{exp}
+&
 \raggedright{number}
 &
 \raggedright{number}
@@ -4115,6 +4200,12 @@ Schema & pg\_catalog \\
 Name & exp \\
 Result data type & pg\_catalog.float8 \\
 Argument data types & pg\_catalog.float8 \\
+Type & func \\
+\hline
+Schema & sys \\
+Name & exp \\
+Result data type & binary\_double \\
+Argument data types & binary\_double \\
 Type & func \\
 \hline
 Schema & sys \\
@@ -4405,6 +4496,7 @@ Owned by: public.psql_serial_tab.id
 center;
 l | l | l | l | l.
 pg_catalog	exp	pg_catalog.float8	pg_catalog.float8	func
+sys	exp	binary_double	binary_double	func
 sys	exp	number	number	func
 sys	exp	number	pg_catalog.numeric	func
 .TE
@@ -4447,6 +4539,12 @@ Schema	pg_catalog
 Name	exp
 Result data type	pg_catalog.float8
 Argument data types	pg_catalog.float8
+Type	func
+_
+Schema	sys
+Name	exp
+Result data type	binary_double
+Argument data types	binary_double
 Type	func
 _
 Schema	sys
@@ -5495,9 +5593,11 @@ reset work_mem;
  pg_catalog | dsqrt        | pg_catalog.float8  | pg_catalog.float8   | func
  pg_catalog | numeric_sqrt | pg_catalog.numeric | pg_catalog.numeric  | func
  pg_catalog | sqrt         | pg_catalog.float8  | pg_catalog.float8   | func
+ sys        | sqrt         | binary_double      | binary_double       | func
+ sys        | sqrt         | binary_float       | binary_float        | func
  sys        | sqrt         | number             | number              | func
  sys        | sqrt         | number             | pg_catalog.numeric  | func
-(5 rows)
+(7 rows)
 
 \df *sqrt num*
                               List of functions

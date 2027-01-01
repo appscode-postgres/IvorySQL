@@ -1734,6 +1734,58 @@ select_common_raw_type(List *exprs, Node **which_expr)
 }
 
 /*
+ * If BINARY_FLOAT or BINARY_DOUBLE are among numbers, the one with the highest
+ * numeric precedence of Oracle is the common type, whatever the order of the
+ * expressions: BINARY_DOUBLE, BINARY_FLOAT, NUMBER.  Return InvalidOid if the
+ * ordinary rules apply.
+ */
+static Oid
+select_common_binary_type(List *exprs, Node **which_expr)
+{
+	Oid			result = InvalidOid;
+	Node	   *found = NULL;
+	bool		has_double = false;
+
+	foreach_ptr(Node, expr, exprs)
+	{
+		Oid			type = getBaseType(exprType(expr));
+
+		switch (type)
+		{
+			case BINARY_DOUBLEOID:
+			case BINARY_FLOATOID:
+				if (!OidIsValid(result) || type == BINARY_DOUBLEOID)
+				{
+					result = type;
+					found = expr;
+				}
+				break;
+			case FLOAT8OID:
+				has_double = true;
+				break;
+			case INT2OID:
+			case INT4OID:
+			case INT8OID:
+			case FLOAT4OID:
+			case NUMERICOID:
+			case NUMBEROID:
+			case UNKNOWNOID:
+				break;
+			default:
+				return InvalidOid;
+		}
+	}
+
+	if (!OidIsValid(result))
+		return InvalidOid;
+	if (has_double)
+		result = BINARY_DOUBLEOID;
+	if (which_expr)
+		*which_expr = found;
+	return result;
+}
+
+/*
  * In Oracle mode, CASE, COALESCE, a set operation and the like return a CLOB if
  * one of the values is a CLOB and the others are strings.  It is a domain over
  * text, so without this the result would be a text, which is no LOB.
@@ -1846,6 +1898,14 @@ select_common_type(ParseState *pstate, List *exprs, const char *context,
 			*which_expr = (Node *) lfirst(lc);
 		}
 		return collection;
+	}
+
+	if (compatible_db == ORA_PARSER)
+	{
+		Oid			binary = select_common_binary_type(exprs, which_expr);
+
+		if (OidIsValid(binary))
+			return binary;
 	}
 
 	/*
@@ -2028,27 +2088,11 @@ select_common_type_for_nvl(ParseState *pstate, List *exprs, const char *context,
 		ptype = OraBinaryType(ptype);
 	else
 	{
-		ptype = getBaseType(ptype);
+		Oid			binary = InvalidOid;
 
-		/*
-		 * Of several numbers in Oracle mode, the type with the highest
-		 * precedence counts: BINARY_DOUBLE, BINARY_FLOAT, NUMBER.
-		 */
-		if (compatible_db == ORA_PARSER &&
-			TypeCategory(ptype) == TYPCATEGORY_NUMERIC)
-		{
-			foreach(lc, exprs)
-			{
-				Oid			ntype = getBaseType(exprType((Node *) lfirst(lc)));
-
-				if (ntype == BINARY_DOUBLEOID ||
-					(ntype == BINARY_FLOATOID && ptype != BINARY_DOUBLEOID))
-				{
-					pexpr = (Node *) lfirst(lc);
-					ptype = ntype;
-				}
-			}
-		}
+		if (compatible_db == ORA_PARSER)
+			binary = select_common_binary_type(exprs, &pexpr);
+		ptype = OidIsValid(binary) ? binary : getBaseType(ptype);
 
 		/* Types like money are numbers, too, but none that can be converted */
 		preferred = get_preferred_type(ptype);

@@ -1581,6 +1581,18 @@ transformAExprNullIf(ParseState *pstate, A_Expr *a)
 	Node	   *rexpr = transformExprRecurse(pstate, a->rexpr);
 	OpExpr	   *result;
 
+	/*
+	 * In Oracle mode, both are converted to the type that has the higher
+	 * precedence.  That is a problem only where there is an operator that
+	 * takes the first one as it is.
+	 */
+	if (compatible_db == ORA_PARSER &&
+		getBaseType(exprType(lexpr)) == BINARY_FLOATOID &&
+		(getBaseType(exprType(rexpr)) == BINARY_DOUBLEOID ||
+		 getBaseType(exprType(rexpr)) == FLOAT8OID))
+		lexpr = coerce_type(pstate, lexpr, exprType(lexpr), BINARY_DOUBLEOID, -1,
+							COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+
 	result = (OpExpr *) make_op(pstate,
 								a->name,
 								lexpr,

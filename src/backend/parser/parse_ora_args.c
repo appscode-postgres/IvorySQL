@@ -509,6 +509,78 @@ OraSelectUnknownCandidate(int nargs, const Oid *argtypes,
 	return number;
 }
 
+/* Is one of the parameters a BINARY_FLOAT or BINARY_DOUBLE? */
+static bool
+takes_binary(int nargs, FuncCandidateList cand)
+{
+	for (int i = 0; i < nargs; i++)
+	{
+		if (cand->args[i] == BINARY_FLOATOID ||
+			cand->args[i] == BINARY_DOUBLEOID)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * OraSkipBinaryCandidates
+ *		Leave out the functions for BINARY_FLOAT and BINARY_DOUBLE if no argument
+ *		has one of these types.
+ *
+ * They are there next to those of PostgreSQL, as in SQRT(double precision) and
+ * SQRT(BINARY_DOUBLE), and both are of a preferred type.  Without this, a call
+ * with an integer would be ambiguous, also in PostgreSQL mode for those who
+ * have sys in the search_path.  If there is also a function for strings, as in
+ * LENGTHC(BINARY_DOUBLE), these types stand for all numbers.
+ */
+FuncCandidateList
+OraSkipBinaryCandidates(int nargs, const Oid *argtypes,
+						FuncCandidateList candidates, int *ncandidates)
+{
+	FuncCandidateList result = NULL;
+	FuncCandidateList *tail = &result;
+	FuncCandidateList next;
+	bool		has_binary = false;
+	bool		has_other = false;
+
+	for (int i = 0; i < nargs; i++)
+	{
+		Oid			argtype = getBaseType(argtypes[i]);
+
+		if (argtype == BINARY_FLOATOID || argtype == BINARY_DOUBLEOID)
+			return candidates;
+	}
+
+	for (FuncCandidateList cand = candidates; cand; cand = cand->next)
+	{
+		for (int i = 0; i < nargs; i++)
+		{
+			if (type_class(cand->args[i]) == ARGCLASS_STRING)
+				return candidates;
+		}
+		if (takes_binary(nargs, cand))
+			has_binary = true;
+		else
+			has_other = true;
+	}
+	if (!has_binary || !has_other)
+		return candidates;
+
+	*ncandidates = 0;
+	for (FuncCandidateList cand = candidates; cand; cand = next)
+	{
+		next = cand->next;
+		if (!takes_binary(nargs, cand))
+		{
+			*tail = cand;
+			tail = &cand->next;
+			(*ncandidates)++;
+		}
+	}
+	*tail = NULL;
+	return result;
+}
+
 /*
  * OraSelectNumericCandidate
  *		Apply Oracle's numeric precedence to a call of a built-in function.
@@ -523,18 +595,24 @@ OraSelectUnknownCandidate(int nargs, const Oid *argtypes,
  * The candidates must accept the arguments with implicit casts.  This is only
  * about built-in functions that differ in nothing but the numeric types of
  * their parameters; returns NULL to leave the choice to the ordinary rules.
- * They also decide if there is no NUMBER among the arguments, unless they could
- * choose floating point for arguments that are all exact, or could not tell
- * NUMBER from numeric because no argument is either of them.
+ * They also decide if there is no type of Oracle among the arguments, unless
+ * they could choose floating point for arguments that are all exact, or could
+ * not tell NUMBER from numeric because no argument is either of them.
+ *
+ * ROUND(x, integer) and others have no candidate for floating point, and a few
+ * like PERCENTILE_CONT have one that takes a NUMBER next to it.
  */
 FuncCandidateList
 OraSelectNumericCandidate(int nargs, const Oid *argtypes,
 						  FuncCandidateList candidates)
 {
 	static const Oid number_types[] = {NUMBEROID};
-	static const Oid double_types[] = {BINARY_DOUBLEOID, FLOAT8OID};
+	static const Oid double_types[] = {
+		BINARY_DOUBLEOID, FLOAT8OID, NUMBEROID
+	};
 	static const Oid single_types[] = {
-		BINARY_FLOATOID, FLOAT4OID, BINARY_DOUBLEOID, FLOAT8OID
+		BINARY_FLOATOID, FLOAT4OID, BINARY_DOUBLEOID, FLOAT8OID,
+		NUMBEROID
 	};
 	const Oid  *types = number_types;
 	int			ntypes = lengthof(number_types);
@@ -542,6 +620,7 @@ OraSelectNumericCandidate(int nargs, const Oid *argtypes,
 	bool		has_number = false;
 	bool		has_single = false;
 	bool		has_double = false;
+	bool		has_binary = false;
 	bool		has_numeric = false;
 	bool		has_integer = false;
 	bool		floating_candidate = false;
@@ -559,6 +638,8 @@ OraSelectNumericCandidate(int nargs, const Oid *argtypes,
 
 		if (!varies[i])
 			continue;
+		if (argtype == BINARY_FLOATOID || argtype == BINARY_DOUBLEOID)
+			has_binary = true;
 		if (argtype == NUMBEROID)
 			has_number = true;
 		else if (argtype == FLOAT8OID || argtype == BINARY_DOUBLEOID)
@@ -596,7 +677,7 @@ OraSelectNumericCandidate(int nargs, const Oid *argtypes,
 			return NULL;
 	}
 
-	if (!has_number)
+	if (!has_number && !has_binary)
 	{
 		/* floating point is what the ordinary rules prefer */
 		if (has_single || has_double)
@@ -622,24 +703,40 @@ OraSelectNumericCandidate(int nargs, const Oid *argtypes,
 	for (int t = 0; t < ntypes; t++)
 	{
 		FuncCandidateList result = NULL;
+		FuncCandidateList partial = NULL;
 		int			nmatches = 0;
+		int			npartial = 0;
 
 		for (FuncCandidateList cand = candidates; cand; cand = cand->next)
 		{
 			bool		matches = true;
+			bool		matches_binary = has_binary;
 
-			for (int i = 0; i < nargs && matches; i++)
-				matches = !varies[i] || cand->args[i] == types[t];
+			for (int i = 0; i < nargs; i++)
+			{
+				if (!varies[i] || cand->args[i] == types[t])
+					continue;
+				matches = false;
+				if (is_floating_type(getBaseType(argtypes[i])))
+					matches_binary = false;
+			}
 
 			if (matches)
 			{
 				result = cand;
 				nmatches++;
 			}
+			else if (matches_binary)
+			{
+				partial = cand;
+				npartial++;
+			}
 		}
 
 		if (nmatches > 0)
 			return (nmatches == 1) ? result : NULL;
+		if (npartial == 1)
+			return partial;
 	}
 
 	return NULL;

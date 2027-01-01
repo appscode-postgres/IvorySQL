@@ -16,6 +16,7 @@
 #include <math.h>
 
 #include "common/int.h"
+#include "catalog/pg_type.h"
 #include "fmgr.h"
 #include "lib/hyperloglog.h"
 #include "lib/stringinfo.h"
@@ -37,6 +38,7 @@ PG_FUNCTION_INFO_V1(ora_approx_count_transfn);
 PG_FUNCTION_INFO_V1(ora_approx_count_finalfn);
 PG_FUNCTION_INFO_V1(ora_ratio_to_report_number);
 PG_FUNCTION_INFO_V1(ora_ratio_to_report_float8);
+PG_FUNCTION_INFO_V1(ora_ratio_to_report_float4);
 PG_FUNCTION_INFO_V1(ora_nth_value_from_last);
 PG_FUNCTION_INFO_V1(ora_datetime_percentile_cont);
 PG_FUNCTION_INFO_V1(ora_in_range_date_number);
@@ -453,7 +455,7 @@ typedef struct RatioState
 } RatioState;
 
 static RatioState *
-ratio_sum(FunctionCallInfo fcinfo, bool is_float)
+ratio_sum(FunctionCallInfo fcinfo, Oid type)
 {
 	WindowObject winobj = PG_WINDOW_OBJECT();
 	RatioState *state;
@@ -476,8 +478,10 @@ ratio_sum(FunctionCallInfo fcinfo, bool is_float)
 
 			if (isnull)
 				continue;
-			if (is_float)
+			if (type == FLOAT8OID)
 				state->fsum += DatumGetFloat8(value);
+			else if (type == FLOAT4OID)
+				state->fsum = (float4) state->fsum + DatumGetFloat4(value);
 			else
 			{
 				MemoryContext oldcontext = MemoryContextSwitchTo(memory);
@@ -503,7 +507,7 @@ ratio_sum(FunctionCallInfo fcinfo, bool is_float)
 Datum
 ora_ratio_to_report_number(PG_FUNCTION_ARGS)
 {
-	RatioState *state = ratio_sum(fcinfo, false);
+	RatioState *state = ratio_sum(fcinfo, NUMERICOID);
 	bool		isnull;
 	Datum		value = WinGetFuncArgCurrent(PG_WINDOW_OBJECT(), 0, &isnull);
 
@@ -519,13 +523,25 @@ ora_ratio_to_report_number(PG_FUNCTION_ARGS)
 Datum
 ora_ratio_to_report_float8(PG_FUNCTION_ARGS)
 {
-	RatioState *state = ratio_sum(fcinfo, true);
+	RatioState *state = ratio_sum(fcinfo, FLOAT8OID);
 	bool		isnull;
 	Datum		value = WinGetFuncArgCurrent(PG_WINDOW_OBJECT(), 0, &isnull);
 
 	if (isnull || state->isnull || state->fsum == 0)
 		PG_RETURN_NULL();
 	PG_RETURN_FLOAT8(DatumGetFloat8(value) / state->fsum);
+}
+
+Datum
+ora_ratio_to_report_float4(PG_FUNCTION_ARGS)
+{
+	RatioState *state = ratio_sum(fcinfo, FLOAT4OID);
+	bool		isnull;
+	Datum		value = WinGetFuncArgCurrent(PG_WINDOW_OBJECT(), 0, &isnull);
+
+	if (isnull || state->isnull || state->fsum == 0)
+		PG_RETURN_NULL();
+	PG_RETURN_FLOAT4((float4) (DatumGetFloat4(value) / state->fsum));
 }
 
 /* ----------

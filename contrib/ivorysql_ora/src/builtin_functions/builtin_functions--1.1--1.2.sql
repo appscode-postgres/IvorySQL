@@ -1927,3 +1927,754 @@ ALTER OPERATOR FAMILY sys.oradatetime_ops USING btree ADD
     sys.in_range(sys.oratimestamp, sys.oratimestamp, sys.dsinterval, pg_catalog.bool, pg_catalog.bool),
   FUNCTION 3 (sys.oratimestamp, sys.yminterval)
     sys.in_range(sys.oratimestamp, sys.oratimestamp, sys.yminterval, pg_catalog.bool, pg_catalog.bool);
+
+/*
+ * Functions of BINARY_FLOAT and BINARY_DOUBLE.  Those of double precision were
+ * called instead, and returned this type of PostgreSQL.  An overflow is Inf
+ * here, and there are no errors for arguments outside the domain.
+ */
+CREATE OR REPLACE FUNCTION sys.binary_double_to_binary_float(sys.binary_double)
+RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_double_to_float'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.binary_float_uminus(sys.binary_float) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_uminus'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys.- (
+  PROCEDURE = sys.binary_float_uminus,
+  RIGHTARG = sys.binary_float
+);
+
+CREATE FUNCTION sys.binary_float_uplus(sys.binary_float) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_uplus'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys.+ (
+  PROCEDURE = sys.binary_float_uplus,
+  RIGHTARG = sys.binary_float
+);
+
+CREATE FUNCTION sys.abs(sys.binary_float) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_abs'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.ceil(sys.binary_float) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_ceil'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.floor(sys.binary_float) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_floor'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.round(sys.binary_float) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_round'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.trunc(sys.binary_float) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_trunc'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.sqrt(sys.binary_float) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_sqrt'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.mod(sys.binary_float, sys.binary_float) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_mod'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.binary_double_uminus(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_uminus'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys.- (
+  PROCEDURE = sys.binary_double_uminus,
+  RIGHTARG = sys.binary_double
+);
+
+CREATE FUNCTION sys.binary_double_uplus(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_uplus'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys.+ (
+  PROCEDURE = sys.binary_double_uplus,
+  RIGHTARG = sys.binary_double
+);
+
+CREATE FUNCTION sys.abs(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_abs'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.ceil(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_ceil'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.floor(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_floor'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.round(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_round'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.trunc(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_trunc'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.sqrt(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_sqrt'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.mod(sys.binary_double, sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_mod'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.remainder(sys.binary_float, sys.binary_float) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_remainder'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.exp(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_exp'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.ln(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_ln'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.sin(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_sin'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.cos(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_cos'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.tan(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_tan'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.asin(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_asin'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.acos(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_acos'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.atan(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_atan'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.sinh(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_sinh'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.cosh(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_cosh'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.tanh(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_tanh'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.power(sys.binary_double, sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_power'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.log(sys.binary_double, sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_log'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.atan2(sys.binary_double, sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_atan2'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/* These return a NUMBER */
+CREATE FUNCTION sys.round(sys.binary_float, integer) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_binary_float_round_digits'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.round(sys.binary_double, integer) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_binary_double_round_digits'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.sign(sys.binary_double) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_binary_double_sign'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/* Aggregates of BINARY_FLOAT and BINARY_DOUBLE */
+CREATE FUNCTION sys.binary_double_larger(sys.binary_double, sys.binary_double)
+RETURNS sys.binary_double
+AS 'float8larger' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.max(sys.binary_double) (
+  SFUNC = sys.binary_double_larger,
+  STYPE = sys.binary_double,
+  COMBINEFUNC = sys.binary_double_larger,
+  SORTOP = OPERATOR(sys.>),
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_smaller(sys.binary_double, sys.binary_double)
+RETURNS sys.binary_double
+AS 'float8smaller' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.min(sys.binary_double) (
+  SFUNC = sys.binary_double_smaller,
+  STYPE = sys.binary_double,
+  COMBINEFUNC = sys.binary_double_smaller,
+  SORTOP = OPERATOR(sys.<),
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.sum(sys.binary_float) (
+  SFUNC = sys.binary_float_pl,
+  STYPE = sys.binary_float,
+  COMBINEFUNC = sys.binary_float_pl,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.sum(sys.binary_double) (
+  SFUNC = sys.binary_double_pl,
+  STYPE = sys.binary_double,
+  COMBINEFUNC = sys.binary_double_pl,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_accum(pg_catalog.float8[], sys.binary_float) RETURNS pg_catalog.float8[]
+AS 'MODULE_PATHNAME', 'ora_binary_float_accum'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.binary_float_avg_accum(pg_catalog.float8[], sys.binary_float) RETURNS pg_catalog.float8[]
+AS 'MODULE_PATHNAME', 'ora_binary_float_avg_accum'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.binary_double_accum(pg_catalog.float8[], sys.binary_double) RETURNS pg_catalog.float8[]
+AS 'MODULE_PATHNAME', 'ora_binary_double_accum'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.binary_combine(pg_catalog.float8[], pg_catalog.float8[]) RETURNS pg_catalog.float8[]
+AS 'MODULE_PATHNAME', 'ora_binary_combine'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.binary_float_avg_combine(pg_catalog.float8[], pg_catalog.float8[]) RETURNS pg_catalog.float8[]
+AS 'MODULE_PATHNAME', 'ora_binary_float_avg_combine'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.binary_float_avg(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_avg'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.avg(sys.binary_float) (
+  SFUNC = sys.binary_float_avg_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_avg,
+  COMBINEFUNC = sys.binary_float_avg_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_var_pop(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_var_pop'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.var_pop(sys.binary_float) (
+  SFUNC = sys.binary_float_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_var_pop,
+  COMBINEFUNC = sys.binary_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_var_samp(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_var_samp'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.var_samp(sys.binary_float) (
+  SFUNC = sys.binary_float_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_var_samp,
+  COMBINEFUNC = sys.binary_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_variance(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_variance'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.variance(sys.binary_float) (
+  SFUNC = sys.binary_float_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_variance,
+  COMBINEFUNC = sys.binary_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_stddev_pop(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_stddev_pop'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.stddev_pop(sys.binary_float) (
+  SFUNC = sys.binary_float_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_stddev_pop,
+  COMBINEFUNC = sys.binary_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_stddev_samp(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_stddev_samp'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.stddev_samp(sys.binary_float) (
+  SFUNC = sys.binary_float_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_stddev_samp,
+  COMBINEFUNC = sys.binary_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_stddev(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_stddev'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.stddev(sys.binary_float) (
+  SFUNC = sys.binary_float_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_stddev,
+  COMBINEFUNC = sys.binary_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_avg(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'float8_avg' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.avg(sys.binary_double) (
+  SFUNC = sys.binary_double_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_avg,
+  COMBINEFUNC = sys.binary_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_var_pop(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'float8_var_pop' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.var_pop(sys.binary_double) (
+  SFUNC = sys.binary_double_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_var_pop,
+  COMBINEFUNC = sys.binary_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_var_samp(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'float8_var_samp' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.var_samp(sys.binary_double) (
+  SFUNC = sys.binary_double_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_var_samp,
+  COMBINEFUNC = sys.binary_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_variance(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_float8_variance'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.variance(sys.binary_double) (
+  SFUNC = sys.binary_double_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_variance,
+  COMBINEFUNC = sys.binary_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_stddev_pop(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'float8_stddev_pop' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.stddev_pop(sys.binary_double) (
+  SFUNC = sys.binary_double_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_stddev_pop,
+  COMBINEFUNC = sys.binary_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_stddev_samp(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'float8_stddev_samp' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.stddev_samp(sys.binary_double) (
+  SFUNC = sys.binary_double_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_stddev_samp,
+  COMBINEFUNC = sys.binary_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_stddev(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_float8_stddev'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.stddev(sys.binary_double) (
+  SFUNC = sys.binary_double_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_stddev,
+  COMBINEFUNC = sys.binary_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_regr_accum(pg_catalog.float8[], sys.binary_float, sys.binary_float)
+RETURNS pg_catalog.float8[]
+AS 'MODULE_PATHNAME', 'ora_binary_float_regr_accum'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.binary_float_covar_pop(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_covar_pop'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.covar_pop(sys.binary_float, sys.binary_float) (
+  SFUNC = sys.binary_float_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_covar_pop,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_covar_samp(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_covar_samp'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.covar_samp(sys.binary_float, sys.binary_float) (
+  SFUNC = sys.binary_float_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_covar_samp,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_corr(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_corr'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.corr(sys.binary_float, sys.binary_float) (
+  SFUNC = sys.binary_float_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_corr,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_regr_avgx(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_regr_avgx'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_avgx(sys.binary_float, sys.binary_float) (
+  SFUNC = sys.binary_float_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_regr_avgx,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_regr_avgy(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_regr_avgy'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_avgy(sys.binary_float, sys.binary_float) (
+  SFUNC = sys.binary_float_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_regr_avgy,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_regr_sxx(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_regr_sxx'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_sxx(sys.binary_float, sys.binary_float) (
+  SFUNC = sys.binary_float_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_regr_sxx,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_regr_syy(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_regr_syy'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_syy(sys.binary_float, sys.binary_float) (
+  SFUNC = sys.binary_float_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_regr_syy,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_regr_sxy(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_regr_sxy'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_sxy(sys.binary_float, sys.binary_float) (
+  SFUNC = sys.binary_float_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_regr_sxy,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_regr_slope(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_regr_slope'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_slope(sys.binary_float, sys.binary_float) (
+  SFUNC = sys.binary_float_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_regr_slope,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_regr_intercept(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_regr_intercept'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_intercept(sys.binary_float, sys.binary_float) (
+  SFUNC = sys.binary_float_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_regr_intercept,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_regr_r2(pg_catalog.float8[]) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_regr_r2'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_r2(sys.binary_float, sys.binary_float) (
+  SFUNC = sys.binary_float_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_float_regr_r2,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_covar_pop(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'float8_covar_pop' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.covar_pop(sys.binary_double, sys.binary_double) (
+  SFUNC = pg_catalog.float8_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_covar_pop,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_covar_samp(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'float8_covar_samp' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.covar_samp(sys.binary_double, sys.binary_double) (
+  SFUNC = pg_catalog.float8_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_covar_samp,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_corr(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'float8_corr' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.corr(sys.binary_double, sys.binary_double) (
+  SFUNC = pg_catalog.float8_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_corr,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_regr_avgx(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'float8_regr_avgx' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_avgx(sys.binary_double, sys.binary_double) (
+  SFUNC = pg_catalog.float8_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_regr_avgx,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_regr_avgy(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'float8_regr_avgy' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_avgy(sys.binary_double, sys.binary_double) (
+  SFUNC = pg_catalog.float8_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_regr_avgy,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_regr_sxx(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'float8_regr_sxx' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_sxx(sys.binary_double, sys.binary_double) (
+  SFUNC = pg_catalog.float8_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_regr_sxx,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_regr_syy(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'float8_regr_syy' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_syy(sys.binary_double, sys.binary_double) (
+  SFUNC = pg_catalog.float8_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_regr_syy,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_regr_sxy(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'float8_regr_sxy' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_sxy(sys.binary_double, sys.binary_double) (
+  SFUNC = pg_catalog.float8_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_regr_sxy,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_regr_slope(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'float8_regr_slope' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_slope(sys.binary_double, sys.binary_double) (
+  SFUNC = pg_catalog.float8_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_regr_slope,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_regr_intercept(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'float8_regr_intercept' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_intercept(sys.binary_double, sys.binary_double) (
+  SFUNC = pg_catalog.float8_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_regr_intercept,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_regr_r2(pg_catalog.float8[]) RETURNS sys.binary_double
+AS 'float8_regr_r2' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_r2(sys.binary_double, sys.binary_double) (
+  SFUNC = pg_catalog.float8_regr_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.binary_double_regr_r2,
+  COMBINEFUNC = pg_catalog.float8_regr_combine,
+  INITCOND = '{0,0,0,0,0,0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_percentile_cont(internal, sys.number)
+RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_binary_float_percentile_cont'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.percentile_cont(sys.number ORDER BY sys.binary_float) (
+  SFUNC = pg_catalog.ordered_set_transition,
+  STYPE = internal,
+  FINALFUNC = sys.binary_float_percentile_cont,
+  FINALFUNC_MODIFY = SHAREABLE,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_float_percentile_disc(internal, sys.number)
+RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_number_percentile_disc'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.percentile_disc(sys.number ORDER BY sys.binary_float) (
+  SFUNC = pg_catalog.ordered_set_transition,
+  STYPE = internal,
+  FINALFUNC = sys.binary_float_percentile_disc,
+  FINALFUNC_MODIFY = SHAREABLE,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_percentile_cont(internal, sys.number)
+RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_binary_double_percentile_cont'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.percentile_cont(sys.number ORDER BY sys.binary_double) (
+  SFUNC = pg_catalog.ordered_set_transition,
+  STYPE = internal,
+  FINALFUNC = sys.binary_double_percentile_cont,
+  FINALFUNC_MODIFY = SHAREABLE,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.binary_double_percentile_disc(internal, sys.number)
+RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_number_percentile_disc'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.percentile_disc(sys.number ORDER BY sys.binary_double) (
+  SFUNC = pg_catalog.ordered_set_transition,
+  STYPE = internal,
+  FINALFUNC = sys.binary_double_percentile_disc,
+  FINALFUNC_MODIFY = SHAREABLE,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.ratio_to_report(sys.binary_float) RETURNS sys.binary_float
+AS 'MODULE_PATHNAME', 'ora_ratio_to_report_float4'
+LANGUAGE C WINDOW IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.ratio_to_report(sys.binary_double) RETURNS sys.binary_double
+AS 'MODULE_PATHNAME', 'ora_ratio_to_report_float8'
+LANGUAGE C WINDOW IMMUTABLE PARALLEL SAFE;
