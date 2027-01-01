@@ -240,7 +240,7 @@ EXCEPTION WHEN OTHERS THEN
 END;
 /
 NOTICE:  running: 1
-NOTICE:  in the handler of "existing state of packages has been discarded": 0
+NOTICE:  in the handler of "ORA-06501: existing state of packages has been discarded": 0
 CALL pstate_cur_user();
 BEGIN
   EXECUTE IMMEDIATE 'DISCARD PACKAGE';

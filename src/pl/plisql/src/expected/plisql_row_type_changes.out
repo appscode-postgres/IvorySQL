@@ -82,9 +82,9 @@ NOTICE:  record: one
 NOTICE:  collection: row type of datum tuple was altered after the datum's creation
 NOTICE:  record in a record: row type of datum tuple was altered after the datum's creation
 NOTICE:  record in a collection of records: row type of datum tuple was altered after the datum's creation
-NOTICE:  change in a collection: type rtc has been changed since this routine was compiled
+NOTICE:  change in a collection: ORA-00904: type rtc has been changed since this routine was compiled
 NOTICE:  change in a record: attribute 1 of type rtc has wrong type
-NOTICE:  change in a collection of records: type rtc has been changed since this routine was compiled
+NOTICE:  change in a collection of records: ORA-00904: type rtc has been changed since this routine was compiled
 CALL rtc_try_all('ALTER TYPE rtc ADD ATTRIBUTE c int');
 NOTICE:  == ALTER TYPE rtc ADD ATTRIBUTE c int
 NOTICE:  record: one
@@ -99,11 +99,11 @@ NOTICE:  collection: one
 CALL rtc_try('ALTER TYPE rtc DROP ATTRIBUTE a', 'record in a collection of records');
 NOTICE:  record in a collection of records: one
 CALL rtc_try('ALTER TYPE rtc DROP ATTRIBUTE a', 'change in a collection');
-NOTICE:  change in a collection: type rtc has been changed since this routine was compiled
+NOTICE:  change in a collection: ORA-00904: type rtc has been changed since this routine was compiled
 CALL rtc_try('ALTER TYPE rtc DROP ATTRIBUTE a', 'change in a record');
-NOTICE:  change in a record: attribute 1 of type rtc has been dropped
+NOTICE:  change in a record: ORA-00904: attribute 1 of type rtc has been dropped
 CALL rtc_try('ALTER TYPE rtc DROP ATTRIBUTE a', 'change in a collection of records');
-NOTICE:  change in a collection of records: type rtc has been changed since this routine was compiled
+NOTICE:  change in a collection of records: ORA-00904: type rtc has been changed since this routine was compiled
 -- The same with values of a block
 DECLARE
   TYPE list IS TABLE OF rtc INDEX BY BINARY_INTEGER;
@@ -134,8 +134,8 @@ END;
 /
 NOTICE:  1: row type of datum tuple was altered after the datum's creation
 NOTICE:  2: row type of datum tuple was altered after the datum's creation
-NOTICE:  3: type rtc has been changed since this routine was compiled
-NOTICE:  4: type rtc has been changed since this routine was compiled
+NOTICE:  3: ORA-00904: type rtc has been changed since this routine was compiled
+NOTICE:  4: ORA-00904: type rtc has been changed since this routine was compiled
 -- The conversion of a value can run code that gives the record another row type
 CREATE DOMAIN rtc_int AS int;
 CREATE PACKAGE rtc_rec IS
@@ -176,12 +176,12 @@ CALL rtc_rec.p(1);
 NOTICE:  41: (41,2)
 NOTICE:  42: (text,42)
 NOTICE:  43: (text,43)
-NOTICE:  44: record "r" has no field "f"
+NOTICE:  44: ORA-00904: record "r" has no field "f"
 CALL rtc_rec.p(2);
 NOTICE:  41: (41,2)
 NOTICE:  42: record "r" field "f" changed type during assignment
 NOTICE:  43: (text,43)
-NOTICE:  44: record "r" has no field "f"
+NOTICE:  44: ORA-00904: record "r" has no field "f"
 DROP PACKAGE rtc_rec;
 DROP DOMAIN rtc_int;
 DROP FUNCTION rtc_change(int);

@@ -103,12 +103,12 @@ BEGIN
   RAISE NOTICE '% % % %', r.c, r.k, r.k.count, r2.c IS NULL;
 END;
 /
-NOTICE:  subscript 3 is beyond the count of collection "r.c"
+NOTICE:  ORA-06533: subscript 3 is beyond the count of collection "r.c"
 NOTICE:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "x"
-NOTICE:  null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
-NOTICE:  null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
-NOTICE:  subscript 9 is outside the current collection bounds
-NOTICE:  reference to uninitialized collection
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
+NOTICE:  ORA-06533: subscript 9 is outside the current collection bounds
+NOTICE:  ORA-06531: reference to uninitialized collection
 NOTICE:  {5,6} {1} 1 t
 -- a record of a package, changed and read from several places
 DECLARE n int;

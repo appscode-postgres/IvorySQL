@@ -46,12 +46,12 @@ NOTICE:  x(3) = 3
 NOTICE:  x(4) = 10
 NOTICE:  limit <NULL> 3
 NOTICE:  {a,NULL,z}
-NOTICE:  VARRAY limit exceeded: declared 3, EXTEND would reach 4
-NOTICE:  the limit of the VARRAY type is 3 elements, but the value has 4
-NOTICE:  value too long for type varchar2(5 byte)
+NOTICE:  ORA-06532: VARRAY limit exceeded: declared 3, EXTEND would reach 4
+NOTICE:  ORA-06532: the limit of the VARRAY type is 3 elements, but the value has 4
+NOTICE:  ORA-06502: value too long for type varchar2(5 byte)
 NOTICE:  5 five
 NOTICE:  null
-NOTICE:  reference to uninitialized collection
+NOTICE:  ORA-06531: reference to uninitialized collection
 NOTICE:  empty
 -- NOT NULL elements
 DECLARE x nn := nn(1);
@@ -64,10 +64,10 @@ BEGIN
   RAISE NOTICE '%', x;
 END;
 /
-NOTICE:  null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
-NOTICE:  null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
-NOTICE:  elements of this collection type must not be null
-NOTICE:  null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
+NOTICE:  ORA-06502: elements of this collection type must not be null
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
 NOTICE:  {1,1,1}
 -- SQL in PL/iSQL
 DECLARE

@@ -132,10 +132,10 @@ NOTICE:  rowcount 2
 NOTICE:  rowcount 3
 NOTICE:  rowcount 2
 NOTICE:  rowcount 0
-NOTICE:  -22166 collection "empty" is empty
-NOTICE:  -6531 reference to uninitialized collection
-NOTICE:  -6502 upper bound of FORALL cannot be null
-NOTICE:  -6502 element 2 of VALUES OF collection "v" is null
+NOTICE:  -22166 ORA-22166: collection "empty" is empty
+NOTICE:  -6531 ORA-06531: reference to uninitialized collection
+NOTICE:  -6502 ORA-06502: upper bound of FORALL cannot be null
+NOTICE:  -6502 ORA-06502: element 2 of VALUES OF collection "v" is null
 SELECT * FROM fa_t ORDER BY id;
  id |  name   | n 
 ----+---------+---
@@ -187,7 +187,7 @@ EXCEPTION
     END LOOP;
 END;
 /
-NOTICE:  -24381 error(s) in array DML
+NOTICE:  -24381 ORA-24381: error(s) in array DML
 NOTICE:  rowcount 4, errors 3
 NOTICE:  error 1 in iteration 3
 NOTICE:  error 1400 in iteration 4
@@ -283,7 +283,7 @@ EXCEPTION
     RAISE NOTICE 'got %', got;
 END;
 /
-NOTICE:  duplicate key value violates unique constraint "fa_t_pkey", completed 4, got {0}
+NOTICE:  ORA-00001: duplicate key value violates unique constraint "fa_t_pkey", completed 4, got {0}
 NOTICE:  got {100,301,302}
 -- RETURNING collects the rows of all iterations; also dynamic SQL
 TRUNCATE fa_t;

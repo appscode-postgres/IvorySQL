@@ -86,7 +86,7 @@ BEGIN sp_s(1); RAISE NOTICE '%', rows1(); INSERT INTO t VALUES (3); ROLLBACK TO 
 NOTICE:  1,2
 NOTICE:  1
 NOTICE:  1,5
-NOTICE:  -1086 savepoint "u" does not exist
+NOTICE:  -1086 ORA-01086: savepoint "u" does not exist
 NOTICE:  1,5
 SELECT rows1() FROM dual;
  rows1 
@@ -188,7 +188,7 @@ NOTICE:  1,3,20
 NOTICE:  1,3,20,53,58,63,64
 NOTICE:  1,3,20,53,58,63,64,70,71
 NOTICE:  1,3,20,53,58,63,64,70
-NOTICE:  -1086 savepoint "s" is no longer valid
+NOTICE:  -1086 ORA-01086: savepoint "s" is no longer valid
 NOTICE:  1,3,20,53,58,63,64,70,80,81
 -- 9 COMMIT and ROLLBACK after savepoints of others
 TRUNCATE t;
@@ -197,7 +197,7 @@ CREATE PROCEDURE com IS BEGIN COMMIT; END;
 BEGIN sp_s(1); COMMIT; INSERT INTO t VALUES (3); BEGIN ROLLBACK TO s; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
  BEGIN sp_s(4); com; sp_s(6); ROLLBACK TO s; sp_s(8); ROLLBACK; sp_s(10); EXCEPTION WHEN no_data_found THEN NULL; END; ROLLBACK TO s; RAISE NOTICE '%', rows1(); END;
 /
-NOTICE:  savepoint "s" does not exist
+NOTICE:  ORA-01086: savepoint "s" does not exist
 NOTICE:  1,2,3,4,5,10
 SELECT rows1() FROM dual;
     rows1     
@@ -211,7 +211,7 @@ CREATE PROCEDURE sp_cfg IS BEGIN SAVEPOINT s; INSERT INTO t VALUES (100); END;
 ALTER PROCEDURE sp_cfg SET work_mem = '5MB';
 BEGIN sp_cfg; BEGIN ROLLBACK TO s; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END; END;
 /
-NOTICE:  savepoint "s" does not exist
+NOTICE:  ORA-01086: savepoint "s" does not exist
 BEGIN; SAVEPOINT s; CALL sp_cfg(); SHOW work_mem; ROLLBACK TO s; ROLLBACK;
  work_mem 
 ----------
@@ -234,8 +234,8 @@ NOTICE:  1,2
 NOTICE:  1,2,4,5
 NOTICE:  1,2,4
 NOTICE:  1,2,4
-NOTICE:  savepoint "s" does not exist
-NOTICE:  savepoint "s" does not exist
+NOTICE:  ORA-01086: savepoint "s" does not exist
+NOTICE:  ORA-01086: savepoint "s" does not exist
 NOTICE:  1,2,4
  rows1 
 -------
@@ -252,8 +252,8 @@ CREATE PROCEDURE auto_c IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN sp_s(80); ROLLBA
 /
 BEGIN SAVEPOINT a; INSERT INTO t VALUES (1); BEGIN auto_a; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END; BEGIN auto_b; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END; auto_c; RAISE NOTICE '%', rows1(); ROLLBACK TO a; RAISE NOTICE '%', rows1(); END;
 /
-NOTICE:  savepoint "a" does not exist
-NOTICE:  savepoint "a" does not exist
+NOTICE:  ORA-01086: savepoint "a" does not exist
+NOTICE:  ORA-01086: savepoint "a" does not exist
 NOTICE:  1,80,90,91
 NOTICE:  80,90,91
 BEGIN; SAVEPOINT a; CALL auto_a(); ROLLBACK TO a; CALL auto_b(); ROLLBACK TO a; CALL auto_c(); ROLLBACK TO s; ROLLBACK TO a; SELECT rows1() FROM dual; COMMIT;
@@ -374,8 +374,8 @@ END;
 NOTICE:  5 1,2
 NOTICE:  1
 NOTICE:  1,21
-NOTICE:  -1086 savepoint "b" does not exist 1,21
-NOTICE:  -1086 savepoint "b" does not exist 1,21
+NOTICE:  -1086 ORA-01086: savepoint "b" does not exist 1,21
+NOTICE:  -1086 ORA-01086: savepoint "b" does not exist 1,21
 NOTICE:  1
 SELECT rows1() FROM dual;
  rows1 
@@ -434,7 +434,7 @@ BEGIN
   BEGIN FOR r IN (SELECT a FROM t WHERE a < 4 FOR UPDATE) LOOP back('a'); END LOOP; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
 END;
 /
-NOTICE:  -1001 cursor "<unnamed portal N>" does not exist
+NOTICE:  -1001 ORA-N: cursor "<unnamed portal N>" does not exist
 NOTICE:  cannot roll back to a savepoint inside a cursor loop that is not read-only and was started after the savepoint
 -- package variables, temporary LOB
 CREATE PACKAGE pk IS v int := 1; l clob; CURSOR c IS SELECT a FROM t ORDER BY a; END;
@@ -504,7 +504,7 @@ SELECT * FROM l;
 DECLARE c clob;
 BEGIN SAVEPOINT a; SELECT c INTO c FROM l WHERE id = 1 FOR UPDATE; DBMS_LOB.WRITEAPPEND(c, 2, '+4'); back_a; BEGIN DBMS_LOB.WRITEAPPEND(c, 2, '+5'); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END; RAISE NOTICE '%', c; COMMIT; END;
 /
-NOTICE:  row containing the LOB value is not locked
+NOTICE:  ORA-22920: row containing the LOB value is not locked
 NOTICE:  first+1+3
 SELECT * FROM l;
  id |     c     

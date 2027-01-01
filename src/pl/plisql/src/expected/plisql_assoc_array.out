@@ -47,10 +47,10 @@ NOTICE:  5 -5 2147483647 7 -5
 NOTICE:   -5=minus five 0=zero 7=seven 10=ten! 2147483647=max
 NOTICE:  next 10 <NULL>, prior 7 <NULL>
 NOTICE:  exists t f, limit <NULL>
-NOTICE:  100 no data found at collection subscript 8
-NOTICE:  -6502 collection subscript must not be null
-NOTICE:  -6502 integer out of range
-NOTICE:  -6502 value too long for type varchar2(20 byte)
+NOTICE:  100 ORA-01403: no data found at collection subscript 8
+NOTICE:  -6502 ORA-06502: collection subscript must not be null
+NOTICE:  -6502 ORA-06502: integer out of range
+NOTICE:  -6502 ORA-06502: value too long for type varchar2(20 byte)
 NOTICE:  not created by a failed assignment: f
 NOTICE:  2 10, 5 -5
 NOTICE:  0 <NULL>, zero
@@ -106,10 +106,10 @@ NOTICE:  b ab ab <NULL>
 NOTICE:  t f t
 NOTICE:  42/b
 NOTICE:  subscripts compare like VARCHAR2, 2 B
-NOTICE:  100 no data found at collection subscript "missing"
-NOTICE:  -6502 value too long for type varchar2(10 byte)
-NOTICE:  -6502 collection subscript must not be null
-NOTICE:  -6502 collection subscript must not be null
+NOTICE:  100 ORA-01403: no data found at collection subscript "missing"
+NOTICE:  -6502 ORA-06502: value too long for type varchar2(10 byte)
+NOTICE:  -6502 ORA-06502: collection subscript must not be null
+NOTICE:  -6502 ORA-06502: collection subscript must not be null
 NOTICE:  4 42
 NOTICE:  2 42, 5 1.5
 NOTICE:  1 z

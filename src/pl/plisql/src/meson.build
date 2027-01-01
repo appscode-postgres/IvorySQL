@@ -115,6 +115,7 @@ tests += {
       'plisql_for_loop_implicit',
       'plisql_autonomous',
       'plisql_sqlcode',
+      'plisql_error_stack',
       'plisql_deterministic',
       'plisql_bugs',
       'plisql_rownum',

@@ -1824,6 +1824,9 @@ typedef struct PLiSQL_execstate
 	char	   *exitlabel;		/* the "target" label of the current EXIT or
 								 * CONTINUE stmt, if any */
 	ErrorData  *cur_error;		/* current exception handler's error */
+	struct PLiSQL_former_error *cur_former; /* the errors below that one in
+										 * the error stack */
+	bool		cur_from_handler;	/* has it left a handler of this routine? */
 
 	Tuplestorestate *tuple_store;	/* SRFs accumulate results here */
 	TupleDesc	tuple_store_desc;	/* descriptor for tuples in tuple_store */
@@ -2479,8 +2482,9 @@ extern int	plisql_yyparse(PLiSQL_stmt_block * *plisql_parse_result_p,
  * Externs in pl_exec.c for exception context access (used by DBMS_UTILITY)
  */
 extern PGDLLEXPORT char *plisql_get_current_exception_context(void);
-extern PGDLLEXPORT bool plisql_get_current_exception(const char **message,
-													 int *errnum);
+extern PGDLLEXPORT bool plisql_get_current_exception(int level, const char **text,
+													 const char **backtrace,
+													 bool *with_handler);
 extern PGDLLEXPORT bool plisql_is_called_by(const char *schema, const char *name);
 extern PGDLLEXPORT char *plisql_get_call_stack(void);
 

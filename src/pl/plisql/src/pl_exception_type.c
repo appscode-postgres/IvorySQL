@@ -17,6 +17,7 @@
 #include "postgres.h"
 
 #include "pl_exception_type.h"
+#include "mb/pg_wchar.h"
 #include "pl_package.h"
 #include "utils/ora_errnum.h"
 #include "plisql.h"
@@ -169,6 +170,84 @@ plisql_error_to_errnum(const ErrorData *edata)
 	int			errnum = plisql_message_errnum(edata);
 
 	return errnum != 0 ? errnum : plisql_sqlstate_to_errnum(edata->sqlerrcode);
+}
+
+/*
+ * plisql_error_text
+ *		Return the message of an error as Oracle has it, "ORA-nnnnn: message"
+ *
+ * That is with the number that is in SQLCODE, except for a user's exception,
+ * and for an error that has no number in Oracle.  The message that we send to
+ * the client has such a prefix only if the number can't be told from the
+ * SQLSTATE.
+ */
+const char *
+plisql_error_text(const ErrorData *edata)
+{
+	const char *message = edata->message ? edata->message : "";
+	const char *text;
+	int			errnum = plisql_error_to_errnum(edata);
+
+	if (errnum == 100)
+		errnum = -1403;
+	if (errnum < 0 && strcmp(message, "User-Defined Exception") == 0)
+	{
+		/* raised by its name, which PRAGMA EXCEPTION_INIT gave a number */
+		message = ora_errnum_message(-errnum);
+		if (message == NULL)
+			message = "";
+	}
+	if (errnum > 0 || ora_message_errnum(message, &text) == -errnum)
+		return message;
+	return psprintf("ORA-%05d: %s", -errnum, message);
+}
+
+/*
+ * plisql_error_stack_text
+ *		The same for the error stack, where a user's exception is ORA-06510
+ */
+char *
+plisql_error_stack_text(const ErrorData *edata)
+{
+	const char *message = edata->message ? edata->message : "";
+	const char *text;
+
+	if (plisql_error_to_errnum(edata) != 1)
+		return pstrdup(plisql_error_text(edata));
+	if (ora_message_errnum(message, &text) != 0)
+		return pstrdup(message);
+	if (strcmp(message, "User-Defined Exception") == 0)
+		message = ora_errnum_message(6510);
+	return psprintf("ORA-06510: %s", message);
+}
+
+/*
+ * plisql_replaces_former_errors
+ *		Does the error come from RAISE_APPLICATION_ERROR, without the argument
+ *		that keeps the errors that were being handled in the error stack?
+ */
+bool
+plisql_replaces_former_errors(const ErrorData *edata)
+{
+	const char *text;
+	int			errnum;
+
+	return oracle_class_sqlstate_to_errnum(edata->sqlerrcode, &errnum) &&
+		errnum <= -20000 && errnum >= -20999 &&
+		ora_message_errnum(edata->message, &text) == -errnum &&
+		!ora_keep_former_errors;
+}
+
+/*
+ * plisql_sqlerrm
+ *		Return the value of SQLERRM for an error, which has up to 512 bytes
+ */
+char *
+plisql_sqlerrm(const ErrorData *edata)
+{
+	const char *text = plisql_error_text(edata);
+
+	return pnstrdup(text, pg_mbcliplen(text, strlen(text), 512));
 }
 
 /*

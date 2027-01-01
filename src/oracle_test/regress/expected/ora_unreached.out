@@ -121,7 +121,7 @@ SELECT CASE WHEN n = 2 THEN unr_fail(1) END AS a FROM unr;
 (1 row)
 
 SELECT CASE WHEN n = 1 THEN unr_fail(1) END AS a FROM unr;
-ERROR:  value_error
+ERROR:  PL/SQL: numeric or value error
 CONTEXT:  PL/iSQL function unr_fail(integer) line 1 at RAISE
 -- no row, no error
 SELECT 1/0 FROM unr WHERE n = 2;

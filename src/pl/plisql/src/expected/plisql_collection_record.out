@@ -39,10 +39,10 @@ NOTICE:  6 one10 5
 NOTICE:  changed one10
 NOTICE:  10 changed
 NOTICE:  (10,changed,)
-NOTICE:  value too long for type varchar2(10 byte)
-NOTICE:  subscript 3 is beyond the count of collection "x"
-NOTICE:  subscript 3 is outside the current collection bounds
-NOTICE:  no data found at collection subscript 1
+NOTICE:  ORA-06502: value too long for type varchar2(10 byte)
+NOTICE:  ORA-06533: subscript 3 is beyond the count of collection "x"
+NOTICE:  ORA-06533: subscript 3 is outside the current collection bounds
+NOTICE:  ORA-01403: no data found at collection subscript 1
 ERROR:  could not identify column "nofield" in record data type
 LINE 1: x(2).nofield
         ^

@@ -37,27 +37,27 @@ BEGIN
   RAISE NOTICE '% elements left', x.count;
 END;
 /
-NOTICE:  -6531 reference to uninitialized collection
-NOTICE:  -6531 reference to uninitialized collection
-NOTICE:  -6531 reference to uninitialized collection
-NOTICE:  -6531 reference to uninitialized collection
-NOTICE:  -6531 reference to uninitialized collection
-NOTICE:  -6531 reference to uninitialized collection
+NOTICE:  -6531 ORA-06531: reference to uninitialized collection
+NOTICE:  -6531 ORA-06531: reference to uninitialized collection
+NOTICE:  -6531 ORA-06531: reference to uninitialized collection
+NOTICE:  -6531 ORA-06531: reference to uninitialized collection
+NOTICE:  -6531 ORA-06531: reference to uninitialized collection
+NOTICE:  -6531 ORA-06531: reference to uninitialized collection
 NOTICE:  exists on an uninitialized collection: f
-NOTICE:  -6533 subscript 1 is outside the current collection bounds
-NOTICE:  -6533 subscript 4 is outside the current collection bounds
-NOTICE:  -6533 subscript 4 is beyond the count of collection "x"
-NOTICE:  -6533 TRIM count 4 exceeds the collection's current size 3
-NOTICE:  -6532 subscript 0 is outside the valid range for a collection
-NOTICE:  -6532 subscript -1 is outside the valid range for a collection
-NOTICE:  -6532 subscript 4 exceeds the declared VARRAY limit 3
-NOTICE:  -6532 VARRAY limit exceeded: declared 3, EXTEND would reach 4
-NOTICE:  -6533 subscript 3 is outside the current collection bounds
-NOTICE:  -6502 collection subscript must not be null
-NOTICE:  -6502 collection subscript must not be null
-NOTICE:  -6502 EXTEND count must not be null
-NOTICE:  -6532 VARRAY limit exceeded: declared 3, constructor called with 4
-NOTICE:  100 no data found at collection subscript 2
+NOTICE:  -6533 ORA-06533: subscript 1 is outside the current collection bounds
+NOTICE:  -6533 ORA-06533: subscript 4 is outside the current collection bounds
+NOTICE:  -6533 ORA-06533: subscript 4 is beyond the count of collection "x"
+NOTICE:  -6533 ORA-06533: TRIM count 4 exceeds the collection's current size 3
+NOTICE:  -6532 ORA-06532: subscript 0 is outside the valid range for a collection
+NOTICE:  -6532 ORA-06532: subscript -1 is outside the valid range for a collection
+NOTICE:  -6532 ORA-06532: subscript 4 exceeds the declared VARRAY limit 3
+NOTICE:  -6532 ORA-06532: VARRAY limit exceeded: declared 3, EXTEND would reach 4
+NOTICE:  -6533 ORA-06533: subscript 3 is outside the current collection bounds
+NOTICE:  -6502 ORA-06502: collection subscript must not be null
+NOTICE:  -6502 ORA-06502: collection subscript must not be null
+NOTICE:  -6502 ORA-06502: EXTEND count must not be null
+NOTICE:  -6532 ORA-06532: VARRAY limit exceeded: declared 3, constructor called with 4
+NOTICE:  100 ORA-01403: no data found at collection subscript 2
 NOTICE:  2 elements left
 -- methods, with all their arguments
 DECLARE
@@ -123,7 +123,7 @@ NOTICE:  trim(2): count 5 first 1 last 7: 1=a 2=a 5=null 6=null 7=a
 NOTICE:  trim(): count 4 first 1 last 6: 1=a 2=a 5=null 6=null
 NOTICE:  next 1 5, prior 2 <NULL>
 NOTICE:  exists t f f
-NOTICE:  no data found at collection subscript 3
+NOTICE:  ORA-01403: no data found at collection subscript 3
 NOTICE:  delete: count 0 first <NULL> last <NULL>:<NULL>
 NOTICE:  extend after delete: count 1 first 1 last 1: 1=null
 NOTICE:  varray 5 2 5

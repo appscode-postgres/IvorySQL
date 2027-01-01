@@ -663,7 +663,7 @@ end
 $$ language plisql;
 /
 select catch();
-NOTICE:  caught case_not_found 20000 case not found
+NOTICE:  caught case_not_found 20000 ORA-06592: case not found
  catch 
 -------
  

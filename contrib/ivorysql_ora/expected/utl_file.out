@@ -298,7 +298,7 @@ end;
 /
 NOTICE:  eof-file line1=[first]
 NOTICE:  eof-file line2=[second]
-NOTICE:  caught NO_DATA_FOUND at eof, sqlerrm=[no data found]
+NOTICE:  caught NO_DATA_FOUND at eof, sqlerrm=[ORA-01403: no data found]
 declare
     f UTL_FILE.FILE_TYPE;
     line text;
@@ -313,7 +313,7 @@ exception
         raise notice 'caught NO_DATA_FOUND on empty file, sqlerrm=[%]', sqlerrm;
 end;
 /
-NOTICE:  caught NO_DATA_FOUND on empty file, sqlerrm=[no data found]
+NOTICE:  caught NO_DATA_FOUND on empty file, sqlerrm=[ORA-01403: no data found]
 -- test cases for automatic file closing on session terminated/rollback etc
 declare
     f UTL_FILE.FILE_TYPE;

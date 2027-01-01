@@ -117,7 +117,7 @@ END;
 /
 NOTICE:  in the loop: regress_plr_other
 NOTICE:  fetched as regress_plr_other 42, now regress_plr_other
-NOTICE:  permission denied for table secret
+NOTICE:  ORA-01031: permission denied for table secret
 NOTICE:  fetched as regress_plr_other 43
 NOTICE:  after the cursor: regress_plr_other
 --

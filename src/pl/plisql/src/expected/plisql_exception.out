@@ -507,7 +507,7 @@ INFO:  user-defined exception: SQLCODE 1
 INFO:  EXCEPTION_INIT -20001: SQLCODE -20001 SQLSTATE O0HCH
 INFO:  EXCEPTION_INIT -1000000: SQLCODE -1000000 SQLSTATE ONCCG
 INFO:  invalid_parameter_value: SQLCODE 50856066 SQLSTATE 22023
-INFO:  outer handler: SQLCODE -20001 (User-Defined Exception)
+INFO:  outer handler: SQLCODE -20001 (ORA-20001: )
 DROP PROCEDURE test_sqlcode;
 -- SQLCODE in a package initialization block
 CREATE OR REPLACE PACKAGE test_sqlcode_pkg IS

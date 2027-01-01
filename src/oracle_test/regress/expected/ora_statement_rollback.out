@@ -364,7 +364,7 @@ ERROR:  portal "d" cannot be run
 CLOSE d;
 -- a cursor that the failed statement has opened is gone
 DO $$ BEGIN EXECUTE IMMEDIATE 'DECLARE e CURSOR FOR SELECT 1'; RAISE no_data_found; END $$;
-ERROR:  no_data_found
+ERROR:  no data found
 FETCH e;
 ERROR:  cursor "e" does not exist
 COMMIT;
@@ -487,7 +487,7 @@ BEGIN;
 CREATE TEMP TABLE sr_tmp (a int) ON COMMIT DROP;
 INSERT INTO sr_tmp VALUES (1);
 DO $$ BEGIN INSERT INTO sr_tmp VALUES (2); RAISE no_data_found; END $$;
-ERROR:  no_data_found
+ERROR:  no data found
 SELECT * FROM sr_tmp;
  a 
 ---
@@ -505,7 +505,7 @@ BEGIN
   dbms_lob.writeappend(l, 2, '+2');
   RAISE no_data_found;
 END $$;
-ERROR:  no_data_found
+ERROR:  no data found
 SELECT c FROM sr_lob;
     c    
 ---------
@@ -559,9 +559,9 @@ DROP SEQUENCE sr_seq;
 BEGIN;
 LISTEN sr_chan;
 DO $$ BEGIN PERFORM pg_notify('sr_chan', 'undone'); RAISE no_data_found; END $$;
-ERROR:  no_data_found
+ERROR:  no data found
 DO $$ BEGIN EXECUTE IMMEDIATE 'LISTEN sr_other'; RAISE no_data_found; END $$;
-ERROR:  no_data_found
+ERROR:  no data found
 COMMIT;
 SELECT pg_listening_channels();
  pg_listening_channels 
@@ -573,7 +573,7 @@ UNLISTEN *;
 -- locks of the statement that failed are released
 BEGIN;
 DO $$ BEGIN EXECUTE IMMEDIATE 'LOCK TABLE sr IN EXCLUSIVE MODE'; RAISE no_data_found; END $$;
-ERROR:  no_data_found
+ERROR:  no data found
 SELECT mode FROM pg_locks WHERE relation = 'sr'::regclass AND pid = pg_backend_pid();
  mode 
 ------
@@ -754,7 +754,7 @@ SELECT sr_rows();
 (1 row)
 
 DO $$ BEGIN ROLLBACK TO s; RAISE no_data_found; END $$;
-ERROR:  no_data_found
+ERROR:  no data found
 SELECT sr_rows();
  sr_rows 
 ---------
@@ -779,7 +779,7 @@ BEGIN SAVEPOINT s; sr_ins(n); SAVEPOINT u; sr_ins(n + 1); RAISE no_data_found; E
 BEGIN;
 INSERT INTO sr VALUES (3);
 CALL sr_fail(10);
-ERROR:  no_data_found
+ERROR:  no data found
 INSERT INTO sr VALUES (4);
 ROLLBACK TO s;
 SELECT sr_rows();
@@ -792,7 +792,7 @@ ROLLBACK;
 -- but not if nothing was done before
 BEGIN;
 CALL sr_fail(10);
-ERROR:  no_data_found
+ERROR:  no data found
 ROLLBACK TO s;
 ERROR:  savepoint "s" does not exist
 ROLLBACK;
@@ -802,7 +802,7 @@ INSERT INTO sr VALUES (3);
 SAVEPOINT s;
 INSERT INTO sr VALUES (4);
 CALL sr_fail(10);
-ERROR:  no_data_found
+ERROR:  no data found
 INSERT INTO sr VALUES (5);
 ROLLBACK TO s;
 SELECT sr_rows();
@@ -812,7 +812,7 @@ SELECT sr_rows();
 (1 row)
 
 CALL sr_fail2(10);
-ERROR:  no_data_found
+ERROR:  no data found
 ROLLBACK TO s;
 SELECT sr_rows();
  sr_rows 
@@ -826,7 +826,7 @@ INSERT INTO sr VALUES (3);
 SAVEPOINT u;
 INSERT INTO sr VALUES (4);
 CALL sr_fail2(10);
-ERROR:  no_data_found
+ERROR:  no data found
 INSERT INTO sr VALUES (5);
 ROLLBACK TO u;
 SELECT sr_rows();
@@ -869,7 +869,7 @@ ROLLBACK;
 BEGIN;
 INSERT INTO sr VALUES (3);
 DO $$ BEGIN SAVEPOINT s; SAVEPOINT u; ROLLBACK TO s; RAISE no_data_found; END $$;
-ERROR:  no_data_found
+ERROR:  no data found
 ROLLBACK TO u;
 ERROR:  savepoint "u" does not exist
 ROLLBACK TO s;
@@ -891,7 +891,7 @@ INSERT INTO sr VALUES (4);
 SAVEPOINT u;
 INSERT INTO sr VALUES (5);
 CALL sr_back(6);
-ERROR:  no_data_found
+ERROR:  no data found
 SELECT sr_rows();
  sr_rows 
 ---------
@@ -901,7 +901,7 @@ SELECT sr_rows();
 ROLLBACK TO u;
 ERROR:  savepoint "u" does not exist
 DO $$ BEGIN BEGIN sr_back(6); EXCEPTION WHEN no_data_found THEN NULL; END; sr_ins(7); RAISE too_many_rows; END $$;
-ERROR:  too_many_rows
+ERROR:  exact fetch returns more than requested number of rows
 SELECT sr_rows();
  sr_rows 
 ---------
@@ -952,7 +952,7 @@ BEGIN sr_ins(n); SAVEPOINT s; COMMIT; END;
 BEGIN;
 SAVEPOINT s;
 DO $$ BEGIN sr_auto(4); RAISE no_data_found; END $$;
-ERROR:  no_data_found
+ERROR:  no data found
 INSERT INTO sr VALUES (5);
 ROLLBACK TO s;
 SELECT sr_rows();

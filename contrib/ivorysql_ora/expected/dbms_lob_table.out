@@ -333,7 +333,7 @@ BEGIN
 END;
 /
 INFO:  [aBcdaBcd aB] [abc]
-INFO:  specified trim length is greater than current LOB value's length [aBcdaBcd aB]
+INFO:  ORA-22926: specified trim length is greater than current LOB value's length [aBcdaBcd aB]
 INFO:  [a   ] 3
 INFO:  [a    oöü] 8
 INFO:  new12 new1

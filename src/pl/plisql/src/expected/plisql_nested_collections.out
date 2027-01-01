@@ -70,8 +70,8 @@ NOTICE:  x 2 y 2
 NOTICE:  no data, f
 NOTICE:  no data, 0
 NOTICE:  no data, 0
-NOTICE:  reference to uninitialized collection
-NOTICE:  reference to uninitialized collection
+NOTICE:  ORA-06531: reference to uninitialized collection
+NOTICE:  ORA-06531: reference to uninitialized collection
 NOTICE:  5
 NOTICE:  1
 NOTICE:  2
@@ -139,7 +139,7 @@ NOTICE:  3
 NOTICE:  77
 NOTICE:  f 2 1
 NOTICE:  2 f
-NOTICE:  subscript 7 is beyond the count of collection "v.c" {3,5}
+NOTICE:  ORA-06533: subscript 7 is beyond the count of collection "v.c" {3,5}
 NOTICE:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "x" {3,5}
 NOTICE:  null
 NOTICE:  null
@@ -382,12 +382,12 @@ DECLARE TYPE va IS VARRAY(2) OF int NOT NULL; TYPE t IS TABLE OF va; a t := t(va
   RAISE NOTICE '% %', a(1).limit, a;
 END;
 /
-NOTICE:  null value cannot be assigned to an element of collection type "va", whose elements are NOT NULL
-NOTICE:  null value cannot be assigned to an element of collection type "va", whose elements are NOT NULL
-NOTICE:  subscript 3 exceeds the declared VARRAY limit 2
-NOTICE:  collection subscript must not be null
-NOTICE:  collection subscript must not be null
-NOTICE:  subscript 7 is beyond the count of collection "a"
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "va", whose elements are NOT NULL
+NOTICE:  ORA-06502: null value cannot be assigned to an element of collection type "va", whose elements are NOT NULL
+NOTICE:  ORA-06532: subscript 3 exceeds the declared VARRAY limit 2
+NOTICE:  ORA-06502: collection subscript must not be null
+NOTICE:  ORA-06502: collection subscript must not be null
+NOTICE:  ORA-06533: subscript 7 is beyond the count of collection "a"
 NOTICE:  2 {"{1,2}"}
 DECLARE
   SUBTYPE s IS PLS_INTEGER RANGE 1..5; TYPE i IS TABLE OF s INDEX BY s; TYPE o IS TABLE OF i INDEX BY PLS_INTEGER; a o;
@@ -402,11 +402,11 @@ BEGIN
 END;
 /
 NOTICE:  3
-NOTICE:  value 6 is out of range for an element of collection type "i"
-NOTICE:  subscript 7 is out of range for collection "a(1)"
+NOTICE:  ORA-06502: value 6 is out of range for an element of collection type "i"
+NOTICE:  ORA-06502: subscript 7 is out of range for collection "a(1)"
 NOTICE:  3 1
 NOTICE:  7
-NOTICE:  null value cannot be assigned to record field "y" declared NOT NULL 8
+NOTICE:  ORA-06502: null value cannot be assigned to record field "y" declared NOT NULL 8
 -- comparisons: the order of the elements doesn't matter
 DECLARE
   TYPE t IS TABLE OF int; TYPE t2 IS TABLE OF t; a t := t(1, 2); b t := t(2, 1); z t := t(1, NULL); c t2 := t2(t(1, 2)); d t2;

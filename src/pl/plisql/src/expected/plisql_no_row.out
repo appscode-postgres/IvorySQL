@@ -71,7 +71,7 @@ CREATE PROCEDURE nr_tx IS n varchar2(10) := 'sp'; BEGIN
 END;
 /
 CALL nr_tx();
-NOTICE:  savepoint "sp" does not exist
+NOTICE:  ORA-01086: savepoint "sp" does not exist
 SELECT a FROM nr ORDER BY a;
  a  
 ----

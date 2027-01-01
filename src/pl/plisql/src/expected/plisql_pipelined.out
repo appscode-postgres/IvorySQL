@@ -728,7 +728,7 @@ EXCEPTION
 END;
 /
 SELECT * FROM TABLE(pl_h('goon')) WHERE ROWNUM <= 2;
-NOTICE:  clean up: -6548 no more rows needed, open f
+NOTICE:  clean up: -6548 ORA-06548: no more rows needed, open f
 NOTICE:  after the block
  column_value 
 --------------
@@ -737,7 +737,7 @@ NOTICE:  after the block
 (2 rows)
 
 SELECT * FROM TABLE(pl_h('raise')) WHERE ROWNUM <= 2;
-NOTICE:  clean up: -6548 no more rows needed, open f
+NOTICE:  clean up: -6548 ORA-06548: no more rows needed, open f
 NOTICE:  others: -6548
  column_value 
 --------------
@@ -746,7 +746,7 @@ NOTICE:  others: -6548
 (2 rows)
 
 SELECT * FROM TABLE(pl_h('name')) WHERE ROWNUM <= 2;
-NOTICE:  clean up: -6548 no more rows needed, open f
+NOTICE:  clean up: -6548 ORA-06548: no more rows needed, open f
 NOTICE:  others: -6548
  column_value 
 --------------
@@ -755,7 +755,7 @@ NOTICE:  others: -6548
 (2 rows)
 
 SELECT * FROM TABLE(pl_h('more')) WHERE ROWNUM <= 2;
-NOTICE:  clean up: -6548 no more rows needed, open f
+NOTICE:  clean up: -6548 ORA-06548: no more rows needed, open f
 NOTICE:  others: -6548
  column_value 
 --------------
@@ -764,7 +764,7 @@ NOTICE:  others: -6548
 (2 rows)
 
 SELECT * FROM TABLE(pl_h('error')) WHERE ROWNUM <= 2;
-NOTICE:  clean up: -6548 no more rows needed, open f
+NOTICE:  clean up: -6548 ORA-06548: no more rows needed, open f
 NOTICE:  others: -20001
 ERROR:  ORA-20001: failed
 CONTEXT:  SQL statement "CALL RAISE_APPLICATION_ERROR(-20001, 'failed')"
@@ -800,7 +800,7 @@ CREATE FUNCTION pl_r RETURN pl_num PIPELINED IS
 BEGIN PIPE ROW(1); RAISE NO_DATA_NEEDED; END;
 /
 SELECT * FROM TABLE(pl_r());
-ERROR:  no_data_needed
+ERROR:  no more rows needed
 CONTEXT:  PL/iSQL function pl_r() line 1 at RAISE
 SELECT * FROM TABLE(pl_r()) WHERE ROWNUM = 1;
  column_value 

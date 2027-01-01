@@ -36,7 +36,7 @@ end;
 /
 NOTICE:  VE -6502 ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type numeric: "abc"
 NOTICE:  VE -6502 ORA-06502: PL/SQL: numeric or value error: invalid number
-NOTICE:  IN -1722 invalid input syntax for type numeric: "abc"
+NOTICE:  IN -1722 ORA-01722: invalid input syntax for type numeric: "abc"
 NOTICE:  IN -1722 ORA-01722: invalid number
 NOTICE:  VE -6502 ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type numeric: "abc"
 NOTICE:  IN -1722 ORA-01722: invalid number
@@ -47,8 +47,8 @@ NOTICE:  IN -1722 ORA-01722: invalid number
 NOTICE:  VE -6502 ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type numeric: "abc"
 NOTICE:  E -1843 ORA-01843: not a valid month
 NOTICE:  OT -1839 ORA-01839: date not valid for month specified
-NOTICE:  IN -1722 invalid_number
-NOTICE:  VE -6502 value_error
+NOTICE:  IN -1722 ORA-01722: invalid number
+NOTICE:  VE -6502 ORA-06502: PL/SQL: numeric or value error
 NOTICE:  PG -6502 ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type numeric: "abc"
 NOTICE:  IN -1722 ORA-01722: invalid number
 NOTICE:  VE -6502 ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type numeric: "abc"
@@ -56,7 +56,7 @@ NOTICE:  VE -6502 ORA-06502: PL/SQL: numeric or value error: invalid input synta
 NOTICE:  OT -1481 ORA-01481: invalid number format model
 NOTICE:  VE -6502 ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "a"
 NOTICE:  VE again -6502 ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type numeric: "q"
-NOTICE:  IN after -1722 invalid input syntax for type numeric: "w"
+NOTICE:  IN after -1722 ORA-01722: invalid input syntax for type numeric: "w"
 declare n number := 'abc'; begin null; end;
 /
 ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type numeric: "abc"

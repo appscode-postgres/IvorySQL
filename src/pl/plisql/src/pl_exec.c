@@ -2710,6 +2710,171 @@ exec_toplevel_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 
 
 /*
+ * Errors in an error stack below the one that is being handled, or on their way
+ * to a handler: an error that is raised in a handler doesn't replace the one
+ * that the handler is for.  This is only for DBMS_UTILITY.  Each list has its
+ * own memory context.
+ */
+typedef struct PLiSQL_former_error
+{
+	MemoryContext context;
+	char	   *text;
+	char	   *backtrace;
+	bool		with_handler;	/* has it left the routine with its handler? */
+	struct PLiSQL_former_error *next;
+} PLiSQL_former_error;
+
+/*
+ * Those of an error that leaves an exception handler.  If nothing in PL/iSQL
+ * handles it, this stays behind, so remember which error it is.
+ */
+static struct
+{
+	bool		valid;
+	int			sqlerrcode;
+	char	   *message;
+	PLiSQL_execstate *estate;	/* the routine with the handler */
+	PLiSQL_former_error *former;
+}			escaping_error;
+
+static void
+free_former_errors(PLiSQL_former_error *former)
+{
+	if (former != NULL)
+		MemoryContextDelete(former->context);
+}
+
+/*
+ * Make a copy of a list, with the error that is being handled in front of it if
+ * that is not NULL.
+ */
+static PLiSQL_former_error *
+copy_former_errors(const ErrorData *error, bool with_handler,
+				   const PLiSQL_former_error *former)
+{
+	MemoryContext context;
+	MemoryContext oldcontext;
+	PLiSQL_former_error *result = NULL;
+	PLiSQL_former_error **last = &result;
+
+	if (error == NULL && former == NULL)
+		return NULL;
+
+	context = AllocSetContextCreate(TopMemoryContext, "PL/iSQL former errors",
+									ALLOCSET_SMALL_SIZES);
+	oldcontext = MemoryContextSwitchTo(context);
+	if (error != NULL)
+	{
+		*last = palloc0_object(PLiSQL_former_error);
+		(*last)->context = context;
+		(*last)->text = plisql_error_stack_text(error);
+		(*last)->backtrace = plisql_get_current_exception_context();
+		(*last)->with_handler = with_handler;
+		last = &(*last)->next;
+	}
+	for (; former != NULL; former = former->next)
+	{
+		*last = palloc0_object(PLiSQL_former_error);
+		(*last)->context = context;
+		(*last)->text = pstrdup(former->text);
+		(*last)->backtrace = former->backtrace ? pstrdup(former->backtrace) : NULL;
+		(*last)->with_handler = former->with_handler;
+		last = &(*last)->next;
+	}
+	MemoryContextSwitchTo(oldcontext);
+
+	return result;
+}
+
+/*
+ * Forget the error that has left a handler.  When PL/iSQL runs something again,
+ * somebody else has got it, such as the client or PL/pgSQL.
+ */
+static void
+forget_escaping_error(void)
+{
+	if (!escaping_error.valid)
+		return;
+	escaping_error.valid = false;
+	pfree(escaping_error.message);
+	free_former_errors(escaping_error.former);
+}
+
+/* Is this the error that has left a handler? */
+static bool
+is_escaping_error(const ErrorData *edata)
+{
+	return escaping_error.valid &&
+		escaping_error.sqlerrcode == edata->sqlerrcode &&
+		strcmp(escaping_error.message, edata->message ? edata->message : "") == 0;
+}
+
+/* Remember what belongs to an error that leaves a handler. */
+static void
+set_escaping_error(PLiSQL_execstate * estate, const ErrorData *edata,
+				   PLiSQL_former_error *former)
+{
+	forget_escaping_error();
+	escaping_error.message =
+		MemoryContextStrdup(TopMemoryContext, edata->message ? edata->message : "");
+	escaping_error.sqlerrcode = edata->sqlerrcode;
+	escaping_error.estate = estate;
+	escaping_error.former = former;
+	escaping_error.valid = true;
+}
+
+/*
+ * Get the errors below one that a handler of the routine is for.  The caller has
+ * to free them.  *from_handler tells whether it has left a handler there.
+ */
+static PLiSQL_former_error *
+get_former_errors(PLiSQL_execstate * estate, const ErrorData *edata,
+				  bool *from_handler)
+{
+	PLiSQL_former_error *former;
+
+	*from_handler = false;
+	if (is_escaping_error(edata))
+	{
+		*from_handler = escaping_error.estate == estate;
+		former = escaping_error.former;
+		pfree(escaping_error.message);
+		escaping_error.valid = false;
+		return former;
+	}
+
+	/* The block can be in a handler itself, or be called by one. */
+	if (plisql_routine_state.error == NULL || exception_handling_estate == NULL ||
+		exception_handling_estate->cur_error == NULL ||
+		plisql_replaces_former_errors(edata))
+		return NULL;
+	return copy_former_errors(exception_handling_estate->cur_error,
+							  exception_handling_estate->cur_from_handler,
+							  exception_handling_estate->cur_former);
+}
+
+/*
+ * An error leaves the handler for "handled", by the way of PG_CATCH.
+ */
+static void
+handler_has_failed(PLiSQL_execstate * estate, ErrorData *handled,
+				   MemoryContext context)
+{
+	MemoryContext oldcontext = MemoryContextSwitchTo(context);
+	ErrorData  *edata = CopyErrorData();
+
+	/* If it was raised again, or comes out of a handler in here, we know it. */
+	estate->cur_error = handled;
+	if (!is_escaping_error(edata))
+		set_escaping_error(estate, edata,
+						   plisql_replaces_former_errors(edata) ? NULL :
+						   copy_former_errors(handled, true,
+											  estate->cur_former));
+	FreeErrorData(edata);
+	MemoryContextSwitchTo(oldcontext);
+}
+
+/*
  * Run the exception handler of the block that matches the error, if any.
  * Returns false if there is none, else *rc is the result of its statements.
  */
@@ -2718,8 +2883,11 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 					   ErrorData *edata, int *rc)
 {
 	ErrorData  *save_cur_error = estate->cur_error;
+	PLiSQL_former_error *save_cur_former = estate->cur_former;
+	bool		save_cur_from_handler = estate->cur_from_handler;
 	PLiSQL_execstate *save_exception_handling_estate = exception_handling_estate;
 	ErrorData  *save_error = plisql_routine_state.error;
+	MemoryContext oldcontext = CurrentMemoryContext;
 	ListCell   *e;
 
 	foreach(e, block->exceptions->exc_list)
@@ -2748,7 +2916,9 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 
 			assign_text_var(estate, state_var,
 							unpack_sql_state(edata->sqlerrcode));
-			assign_text_var(estate, errm_var, edata->message);
+			MemoryContextSwitchTo(get_eval_mcontext(estate));
+			assign_text_var(estate, errm_var, plisql_sqlerrm(edata));
+			MemoryContextSwitchTo(oldcontext);
 			assign_simple_var(estate, code_var,
 							  Int32GetDatum(plisql_error_to_errnum(edata)),
 							  false, false);
@@ -2757,6 +2927,8 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 			 * Also set up cur_error so the error data is accessible
 			 * inside the handler.
 			 */
+			estate->cur_former = get_former_errors(estate, edata,
+												   &estate->cur_from_handler);
 			estate->cur_error = edata;
 
 			/* A failed statement has processed no row. */
@@ -2788,18 +2960,28 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 			{
 				*rc = exec_stmts(estate, exception->action);
 			}
-			PG_FINALLY();
+			PG_CATCH();
 			{
+				handler_has_failed(estate, edata, oldcontext);
 				exception_handling_estate = save_exception_handling_estate;
 				plisql_routine_state.error = save_error;
+				free_former_errors(estate->cur_former);
+				estate->cur_former = save_cur_former;
+				estate->cur_from_handler = save_cur_from_handler;
+				PG_RE_THROW();
 			}
 			PG_END_TRY();
+			exception_handling_estate = save_exception_handling_estate;
+			plisql_routine_state.error = save_error;
+			free_former_errors(estate->cur_former);
 
 			break;
 		}
 	}
 
 	estate->cur_error = save_cur_error;
+	estate->cur_former = save_cur_former;
+	estate->cur_from_handler = save_cur_from_handler;
 
 	return e != NULL;
 }
@@ -2936,6 +3118,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 	 * First initialize all variables declared in this block
 	 */
 	exec_init_block_variables(estate, block);
+	forget_escaping_error();
 
 	if (block->exceptions)
 	{
@@ -9124,7 +9307,11 @@ exec_stmt_raise(PLiSQL_execstate * estate, PLiSQL_stmt_raise * stmt)
 			is_no_data_needed(estate, estate->cur_error))
 			return no_data_needed(estate);
 		if (estate->cur_error != NULL)
+		{
+			set_escaping_error(estate, estate->cur_error,
+							   copy_former_errors(NULL, false, estate->cur_former));
 			ReThrowError(estate->cur_error);
+		}
 		/* oops, we're not inside a handler */
 		ereport(ERROR,
 				(errcode(ERRCODE_STACKED_DIAGNOSTICS_ACCESSED_WITHOUT_ACTIVE_HANDLER),
@@ -9298,7 +9485,15 @@ exec_stmt_raise(PLiSQL_execstate * estate, PLiSQL_stmt_raise * stmt)
 	{
 		if (condname)
 		{
-			err_message = condname;
+			/* an exception of the package STANDARD has Oracle's message */
+			int			errnum = plisql_sqlstate_to_errnum(err_code);
+
+			if (stmt->condname != NULL && errnum < 0)
+				err_message = (char *) ora_errnum_message(-errnum);
+			else if (stmt->condname != NULL && errnum == 100)
+				err_message = (char *) ora_errnum_message(1403);
+			if (err_message == NULL)
+				err_message = condname;
 			condname = NULL;
 		}
 		else
@@ -9435,7 +9630,10 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 
 	estate->goto_target = NULL;
 	estate->exitlabel = NULL;
+	forget_escaping_error();
 	estate->cur_error = NULL;
+	estate->cur_former = NULL;
+	estate->cur_from_handler = false;
 	estate->savepoint_names = NIL;
 
 	estate->tuple_store = NULL;
@@ -12291,7 +12489,7 @@ exec_eval_cursor_attribute(PLiSQL_execstate * estate, const PLiSQL_var * attr,
 
 		oldcontext = MemoryContextSwitchTo(get_eval_mcontext(estate));
 		result = CStringGetTextDatum(!error ? "ORA-0000: normal, successful completion" :
-									 error->message ? error->message : "");
+									 plisql_sqlerrm(error));
 		MemoryContextSwitchTo(oldcontext);
 		return result;
 	}
@@ -17703,19 +17901,40 @@ plisql_get_current_exception_context(void)
 /*
  * plisql_get_current_exception
  *
- * Get the message and the Oracle error number, as in SQLCODE, of the error that
- * is being handled.  Returns false outside of an exception handler.  This is
- * used for DBMS_UTILITY.FORMAT_ERROR_STACK.
+ * Get an error of the error stack: with level 0 the one that is being handled,
+ * and then the former ones that it was raised in a handler for.  Returns false
+ * if there is none, as outside of an exception handler.  *backtrace is as in
+ * plisql_get_current_exception_context(), and *with_handler tells whether the
+ * routine with the handler belongs to it.
+ *
+ * This is used for DBMS_UTILITY.FORMAT_ERROR_STACK and FORMAT_ERROR_BACKTRACE.
  */
 bool
-plisql_get_current_exception(const char **message, int *errnum)
+plisql_get_current_exception(int level, const char **text,
+							 const char **backtrace, bool *with_handler)
 {
+	PLiSQL_former_error *former;
+
 	if (exception_handling_estate == NULL ||
 		exception_handling_estate->cur_error == NULL)
 		return false;
 
-	*message = exception_handling_estate->cur_error->message;
-	*errnum = plisql_error_to_errnum(exception_handling_estate->cur_error);
+	if (level == 0)
+	{
+		*text = plisql_error_stack_text(exception_handling_estate->cur_error);
+		*backtrace = plisql_get_current_exception_context();
+		*with_handler = exception_handling_estate->cur_from_handler;
+		return true;
+	}
+
+	former = exception_handling_estate->cur_former;
+	while (former != NULL && --level > 0)
+		former = former->next;
+	if (former == NULL)
+		return false;
+	*text = former->text;
+	*backtrace = former->backtrace;
+	*with_handler = former->with_handler;
 	return true;
 }
 

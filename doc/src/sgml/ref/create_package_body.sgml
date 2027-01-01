@@ -562,6 +562,29 @@ END;
   </para>
 
   <para>
+   <literal>SQLERRM</literal> is <literal>ORA-</literal>, the number in
+   <literal>SQLCODE</literal> with five digits (<literal>01403</literal> where
+   <literal>SQLCODE</literal> is <literal>100</literal>), and the message, cut
+   after 512 bytes.  The text of the message is the one of
+   <productname>PostgreSQL</productname>, so compare <literal>SQLCODE</literal>
+   and not <literal>SQLERRM</literal>.  Errors that have no number in Oracle, and
+   user-defined exceptions, whose <literal>SQLCODE</literal> is
+   <literal>1</literal>, have no such prefix.  The client gets the message
+   without the prefix, except for errors whose number can't be told from their
+   <literal>SQLSTATE</literal>, and those of
+   <function>RAISE_APPLICATION_ERROR</function>.
+  </para>
+
+  <para>
+   If an exception handler raises another error,
+   <function>DBMS_UTILITY.FORMAT_ERROR_STACK</function> tells about both, the last
+   one first, each with the places in the code that it went through.
+   <function>RAISE_APPLICATION_ERROR</function> replaces the former errors, unless
+   its third argument is <literal>TRUE</literal>.  <literal>SQLERRM</literal> is
+   always the message of the last error alone.
+  </para>
+
+  <para>
    A function with the clause <literal>DETERMINISTIC</literal> can be used in the
    expression of an index.  The clause is a promise, and does not restrict what
    the function does.  If PL/iSQL code calls it, it runs each time.  In an SQL

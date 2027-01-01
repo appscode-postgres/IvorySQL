@@ -47,15 +47,15 @@ PG_FUNCTION_INFO_V1(ora_format_call_stack);
  * Function pointer types for plisql API functions.
  * We use dynamic lookup to avoid link-time dependency on plisql.so.
  */
-typedef char *(*plisql_get_context_fn)(void);
-typedef bool (*plisql_get_exception_fn)(const char **message, int *errnum);
+typedef bool (*plisql_get_exception_fn)(int level, const char **text,
+										const char **backtrace,
+										bool *with_handler);
 typedef char *(*plisql_get_call_stack_fn)(void);
 
 /*
  * Cached function pointers for plisql functions.
  * Looked up once on first use.
  */
-static plisql_get_context_fn get_exception_context_fn = NULL;
 static plisql_get_exception_fn get_exception_fn = NULL;
 static plisql_get_call_stack_fn get_call_stack_fn = NULL;
 static bool lookup_attempted = false;
@@ -79,11 +79,7 @@ lookup_plisql_functions(void)
 		* plisql.so should already be loaded when these functions are called
 		* from within a PL/iSQL context.
 		*/
-		void *fn = dlsym(RTLD_DEFAULT, "plisql_get_current_exception_context");
-		if (fn != NULL)
-			get_exception_context_fn = (plisql_get_context_fn) fn;
-
-		fn = dlsym(RTLD_DEFAULT, "plisql_get_current_exception");
+		void *fn = dlsym(RTLD_DEFAULT, "plisql_get_current_exception");
 		if (fn != NULL)
 			get_exception_fn = (plisql_get_exception_fn) fn;
 
@@ -261,20 +257,21 @@ transform_and_append_line(StringInfo result, const char *line)
 }
 
 /*
- * Append the lines "ORA-06512: at ..." for the way of the error that is being
- * handled, from where it was raised to the routine with the handler.
+ * Append the lines "ORA-06512: at ..." for the way of an error, from where it
+ * was raised to the routine with the handler, and that one only if wanted.
  */
 static void
-append_backtrace(StringInfo result, bool with_handler)
+append_backtrace(StringInfo result, const char *backtrace, bool with_handler)
 {
-	char	   *context = get_exception_context_fn();
+	char	   *context;
 	char	   *line;
 	char	   *saveptr;
 	int			last_line = result->len;
 
-	if (context == NULL)
+	if (backtrace == NULL)
 		return;
 
+	context = pstrdup(backtrace);
 	for (line = strtok_r(context, "\n", &saveptr); line != NULL;
 		 line = strtok_r(NULL, "\n", &saveptr))
 	{
@@ -297,25 +294,26 @@ append_backtrace(StringInfo result, bool with_handler)
  *
  * Returns formatted error backtrace string in Oracle format.
  * Returns NULL if not in exception handler context.
- *
- * This Oracle-compatible function retrieves the exception context from
- * PL/iSQL via dynamic lookup of plisql_get_current_exception_context().
  */
 Datum
 ora_format_error_backtrace(PG_FUNCTION_ARGS)
 {
+	const char *text;
+	const char *backtrace;
+	bool		with_handler;
 	StringInfoData result;
 
 	/* Look up the PL/iSQL functions dynamically */
 	lookup_plisql_functions();
-	if (get_exception_context_fn == NULL)
+	if (get_exception_fn == NULL)
 	{
 		/* plisql not loaded or function not found */
 		PG_RETURN_NULL();
 	}
 
 	initStringInfo(&result);
-	append_backtrace(&result, true);
+	for (int i = 0; get_exception_fn(i, &text, &backtrace, &with_handler); i++)
+		append_backtrace(&result, backtrace, i == 0 || with_handler);
 	if (result.len == 0)
 		PG_RETURN_NULL();
 
@@ -332,48 +330,36 @@ ora_format_error_backtrace(PG_FUNCTION_ARGS)
  *   ORA-06510: PL/SQL: unhandled user-defined exception
  *   ORA-06512: at "SCOTT.TEST_PROC", line 5
  *
- * The second line is only there if the error comes out of another routine.
+ * The second line is only there if the error comes out of another routine.  If
+ * it was raised in an exception handler, the error that this one was for
+ * follows in the same form, and so on.
  */
 Datum
 ora_format_error_stack(PG_FUNCTION_ARGS)
 {
-	const char *message;
-	int			errnum;
+	const char *text;
+	const char *backtrace;
+	bool		with_handler;
 	StringInfoData result;
 
 	/* Look up the PL/iSQL functions dynamically */
 	lookup_plisql_functions();
-	if (get_exception_context_fn == NULL || get_exception_fn == NULL)
+	if (get_exception_fn == NULL)
 	{
 		/* plisql not loaded or function not found */
 		PG_RETURN_NULL();
 	}
 
-	/* If no exception context (not in exception handler), return NULL */
-	if (!get_exception_fn(&message, &errnum))
-		PG_RETURN_NULL();
-	if (message == NULL)
-		message = "";
-
 	initStringInfo(&result);
-
-	/*
-	 * SQLCODE has the number, except that it is 1 for a user's exception and
-	 * 100 for ORA-01403.  Other positive ones are for the errors without an
-	 * Oracle number.
-	 */
-	if (errnum == 1)
+	for (int i = 0; get_exception_fn(i, &text, &backtrace, &with_handler); i++)
 	{
-		if (strcmp(message, "User-Defined Exception") == 0)
-			message = "PL/SQL: unhandled user-defined exception";
-		errnum = -6510;
+		appendStringInfo(&result, "%s\n", text);
+		append_backtrace(&result, backtrace, with_handler);
 	}
-	else if (errnum == 100)
-		errnum = -1403;
-	if (errnum < 0 && strncmp(message, "ORA-", 4) != 0)
-		appendStringInfo(&result, "ORA-%05d: ", -errnum);
-	appendStringInfo(&result, "%s\n", message);
-	append_backtrace(&result, false);
+
+	/* Not in an exception handler */
+	if (result.len == 0)
+		PG_RETURN_NULL();
 
 	PG_RETURN_TEXT_P(cstring_to_text_with_len(result.data, result.len));
 }

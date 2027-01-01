@@ -15,7 +15,7 @@ DO $$ BEGIN
 EXCEPTION WHEN insufficient_privilege THEN
   RAISE NOTICE '%', replace(SQLERRM, current_database(), 'this one');
 END $$;
-NOTICE:  permission denied for database this one
+NOTICE:  ORA-01031: permission denied for database this one
 /
 RESET ROLE;
 DO $$ BEGIN EXECUTE 'GRANT CREATE ON DATABASE ' || quote_ident(current_database()) || ' TO regress_ctx_app'; END $$;
@@ -195,7 +195,7 @@ DO $$ BEGIN
 EXCEPTION WHEN insufficient_privilege THEN
   RAISE NOTICE '%', replace(SQLERRM, current_database(), 'this one');
 END $$;
-NOTICE:  permission denied for database this one
+NOTICE:  ORA-01031: permission denied for database this one
 /
 DROP CONTEXT regress_ctx_hr;
 ERROR:  must be owner of context regress_ctx_hr

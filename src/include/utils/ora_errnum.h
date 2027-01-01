@@ -69,4 +69,8 @@ ora_message_errnum(const char *message, const char **text)
 /* errcode() for an Oracle error number given without its sign */
 #define ora_errcode(errnum) errcode(errnum_to_oracle_class_sqlstate(errnum))
 
+extern PGDLLIMPORT bool ora_keep_former_errors;
+
+extern const char *ora_errnum_message(int errnum);
+
 #endif							/* ORA_ERRNUM_H */

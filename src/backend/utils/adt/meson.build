@@ -78,6 +78,7 @@ backend_sources += files(
   'ora_rowid.c',
   'oracle_compat.c',
   'ora_collection.c',
+  'ora_errnum.c',
   'ora_lob.c',
   'ora_nls.c',
   'ora_number.c',
