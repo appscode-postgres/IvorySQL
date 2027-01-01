@@ -290,3 +290,9 @@ test: ora_create_user
 # ----------
 
 test: ora_schema_owner
+
+# ----------
+# DECODE
+# ----------
+
+test: ora_decode

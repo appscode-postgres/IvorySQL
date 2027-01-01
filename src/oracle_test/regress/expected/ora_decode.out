@@ -1,0 +1,280 @@
+--
+-- DECODE, and that arguments of it and similar functions are evaluated once
+--
+CREATE SEQUENCE decode_seq;
+CREATE TABLE decode_tab (id number, c char(5), v varchar2(5), d date, r raw(3)) WITH ROWID;
+INSERT INTO decode_tab VALUES (1, 'ab', 'ab', DATE '2024-01-01', 'AB');
+INSERT INTO decode_tab (id) VALUES (NULL);
+CREATE FUNCTION decode_f(x number) RETURN number IS
+BEGIN
+  RAISE NOTICE 'evaluated %', x;
+  RETURN x;
+END;
+/
+-- subqueries, as in the query of the JDBC driver for columns
+SELECT DECODE((SELECT 1 FROM DUAL), 1, 'a', 'b') FROM DUAL;
+ decode 
+--------
+ a
+(1 row)
+
+SELECT DECODE(1, (SELECT 1 FROM DUAL), 'a', 'b') FROM DUAL;
+ decode 
+--------
+ a
+(1 row)
+
+SELECT DECODE(1, 2, (SELECT 'x' FROM DUAL), (SELECT 'y' FROM DUAL)) FROM DUAL;
+ decode 
+--------
+ y
+(1 row)
+
+SELECT id, DECODE((SELECT COUNT(*) FROM decode_tab i WHERE i.id = o.id), 0, 'no', 1, 'one') n
+  FROM decode_tab o ORDER BY id;
+ id |  n  
+----+-----
+ 1  | one
+    | no
+(2 rows)
+
+-- NULL matches NULL
+SELECT DECODE(NULL, NULL, 'y', 'n') a, DECODE(1, NULL, 'y', 'n') b,
+  DECODE(NULL, 1, 'y', 'n') c, DECODE('', NULL, 'y', 'n') d,
+  DECODE(1, 2, 'x') e, DECODE(1, 2, 1 / 0, 5) f FROM DUAL;
+ a | b | c | d | e | f 
+---+---+---+---+---+---
+ y | n | n | y |   | 5
+(1 row)
+
+SELECT id, DECODE(id, NULL, 'null', 1, 'one') a, DECODE(v, 'ab', 'AB', NULL, 'null') b,
+  DECODE(id, (SELECT MAX(id) FROM decode_tab WHERE id > 5), 'null', 'not') c
+  FROM decode_tab ORDER BY id;
+ id |  a   |  b   |  c   
+----+------+------+------
+ 1  | one  | AB   | not
+    | null | null | null
+(2 rows)
+
+-- types
+SELECT DECODE(c, 'ab', 'y', 'n') a, DECODE(v, 'ab ', 'y', 'n') b, DECODE(id, '1', 'y', 'n') c,
+  DECODE(r, 'ab', 'y', 'n') d, DECODE(r, NULL, 'y', 'n') e, DECODE(v, r, 'y', 'n') f,
+  DECODE(d, DATE '2024-01-01', 'y', 'n') g, DECODE(rowid, rowid, 'y', 'n') h
+  FROM decode_tab WHERE id = 1;
+ a | b | c | d | e | f | g | h 
+---+---+---+---+---+---+---+---
+ y | n | y | y | n | y | y | y
+(1 row)
+
+SELECT DECODE(id, DATE '2024-01-01', 'y', 'n') FROM decode_tab;
+ERROR:  DECODE could not convert type number to date
+LINE 1: SELECT DECODE(id, DATE '2024-01-01', 'y', 'n') FROM decode_t...
+                      ^
+-- aggregates and window functions
+SELECT DECODE(COUNT(*), 0, 'none', 2, 'two', 'x') a, DECODE(MAX(id), 1, 'one') b FROM decode_tab;
+  a  |  b  
+-----+-----
+ two | one
+(1 row)
+
+SELECT id, DECODE(ROW_NUMBER() OVER (ORDER BY id), 1, 'first', 'other') p FROM decode_tab ORDER BY id;
+ id |   p   
+----+-------
+ 1  | first
+    | other
+(2 rows)
+
+SELECT DECODE(id, 1, 'x', 'y') k, COUNT(*) FROM decode_tab GROUP BY DECODE(id, 1, 'x', 'y') ORDER BY 1;
+ k | count 
+---+-------
+ x |     1
+ y |     1
+(2 rows)
+
+-- each argument is evaluated once, and not if it isn't needed
+SELECT DECODE(decode_f(2), 1, 'a', 2, 'b', 3, 'c', 'd') FROM DUAL;
+NOTICE:  evaluated 2
+ decode 
+--------
+ b
+(1 row)
+
+SELECT DECODE(decode_f(5), decode_f(4), 'a', decode_f(5), 'b', decode_f(6), 'c', 'd') FROM DUAL;
+NOTICE:  evaluated 5
+NOTICE:  evaluated 4
+NOTICE:  evaluated 5
+ decode 
+--------
+ b
+(1 row)
+
+SELECT DECODE(decode_f(NULL), decode_f(4), 'a', decode_f(NULL), 'b', 'd') FROM DUAL;
+NOTICE:  evaluated <NULL>
+NOTICE:  evaluated 4
+NOTICE:  evaluated <NULL>
+ decode 
+--------
+ b
+(1 row)
+
+SELECT NVL(decode_f(1), decode_f(2)) FROM DUAL;
+NOTICE:  evaluated 1
+ nvl 
+-----
+ 1
+(1 row)
+
+SELECT NVL2(decode_f(1), decode_f(2), decode_f(3)) FROM DUAL;
+NOTICE:  evaluated 1
+NOTICE:  evaluated 2
+ nvl2 
+------
+ 2
+(1 row)
+
+SELECT COALESCE(decode_f(NULL), decode_f(7), decode_f(8)) FROM DUAL;
+NOTICE:  evaluated <NULL>
+NOTICE:  evaluated 7
+ coalesce 
+----------
+ 7
+(1 row)
+
+SELECT NULLIF(decode_f(1), decode_f(2)) FROM DUAL;
+NOTICE:  evaluated 1
+NOTICE:  evaluated 2
+ nullif 
+--------
+ 1
+(1 row)
+
+SELECT GREATEST(decode_f(1), decode_f(2)), LEAST(decode_f(3), decode_f(4)) FROM DUAL;
+NOTICE:  evaluated 1
+NOTICE:  evaluated 2
+NOTICE:  evaluated 3
+NOTICE:  evaluated 4
+ greatest | least 
+----------+-------
+ 2        | 3
+(1 row)
+
+SELECT CASE decode_f(2) WHEN 1 THEN 'a' WHEN 2 THEN 'b' WHEN 3 THEN 'c' END FROM DUAL;
+NOTICE:  evaluated 2
+ case 
+------
+ b
+(1 row)
+
+SELECT DECODE(decode_seq.NEXTVAL, 5, 'a', 6, 'b', 7, 'c', 'd') a, NVL(decode_seq.NEXTVAL, 0) b FROM DUAL;
+ a | b 
+---+---
+ d | 1
+(1 row)
+
+SELECT DECODE(decode_seq.NEXTVAL, 1, 'a', 2, 'b', 3, 'c', 'd') a FROM DUAL;
+ a 
+---
+ b
+(1 row)
+
+SELECT HEXTORAW('ab') || decode_seq.NEXTVAL a FROM DUAL;
+  a  
+-----
+ AB3
+(1 row)
+
+SELECT decode_seq.CURRVAL FROM DUAL;
+ currval 
+---------
+       3
+(1 row)
+
+-- subqueries in the others
+SELECT NVL((SELECT NULL FROM DUAL), 'x') a, NVL2((SELECT 1 FROM DUAL), 'x', 'y') b,
+  COALESCE((SELECT NULL FROM DUAL), (SELECT 'z' FROM DUAL)) c, NULLIF((SELECT 1 FROM DUAL), 1) d,
+  GREATEST((SELECT 1 FROM DUAL), (SELECT 2 FROM DUAL)) e,
+  CASE (SELECT 1 FROM DUAL) WHEN (SELECT 1 FROM DUAL) THEN 'f' END f,
+  HEXTORAW((SELECT 'ab' FROM DUAL)) || (SELECT 'cd' FROM DUAL) g FROM DUAL;
+ a | b | c | d | e | f |  g   
+---+---+---+---+---+---+------
+ x | x | z |   | 2 | f | ABcd
+(1 row)
+
+-- bind variables
+SELECT DECODE($1, '1', 'a', 'b') a, DECODE(id, $2, 'a', 'b') b, DECODE(1, 2, 3, $3) c
+  FROM decode_tab ORDER BY id \bind 1 1 4 \g
+ a | b | c 
+---+---+---
+ a | a | 4
+ a | b | 4
+(2 rows)
+
+-- PL/iSQL
+DECLARE
+  n number := 2;
+  s varchar2(10);
+BEGIN
+  s := DECODE(n, 1, 'one', 2, 'two');
+  RAISE NOTICE '%', s;
+  SELECT DECODE(n, (SELECT MAX(id) FROM decode_tab), 'max', 'other') INTO s FROM DUAL;
+  RAISE NOTICE '%', s;
+END;
+/
+NOTICE:  two
+NOTICE:  other
+-- views
+CREATE VIEW decode_view AS
+  SELECT DECODE(id, 1, 'one', NULL, 'null', 'other') a, DECODE((SELECT 1 FROM DUAL), id, 'y') b,
+    DECODE('ab', v, 1, 2) c, DECODE(r, v, 1, 2) d, CASE v WHEN r THEN 1 ELSE 2 END e FROM decode_tab;
+\d+ decode_view
+                          View "public.decode_view"
+ Column |   Type   | Collation | Nullable | Default | Storage  | Description 
+--------+----------+-----------+----------+---------+----------+-------------
+ a      | varchar2 |           |          |         | extended | 
+ b      | varchar2 |           |          |         | extended | 
+ c      | number   |           |          |         | main     | 
+ d      | number   |           |          |         | main     | 
+ e      | integer  |           |          |         | plain    | 
+View definition:
+ SELECT DECODE(id, 1, 'one'::varchar2, NULL, 'null'::varchar2, 'other'::varchar2) AS a,
+    DECODE(( SELECT 1
+           FROM dual), id, 'y'::varchar2, NULL::varchar2) AS b,
+        CASE
+            WHEN NOT 'ab'::varchar2 IS DISTINCT FROM v THEN 1::number
+            ELSE 2::number
+        END AS c,
+    DECODE(r, ora_char_to_raw(v::text), 1::number, 2::number) AS d,
+        CASE v
+            WHEN r THEN 1
+            ELSE 2
+        END AS e
+   FROM decode_tab;
+
+SELECT * FROM decode_view ORDER BY a;
+  a   | b | c | d | e 
+------+---+---+---+---
+ null |   | 2 | 1 | 2
+ one  | y | 1 | 1 | 1
+(2 rows)
+
+EXPLAIN (VERBOSE, COSTS OFF) SELECT DECODE(id, 1, 'a', NULL, 'b', 'c') FROM decode_tab WHERE DECODE(1, 1, 2, 3) = 2;
+                                      QUERY PLAN                                      
+--------------------------------------------------------------------------------------
+ Seq Scan on public.decode_tab
+   Output: DECODE(id, '1'::number, 'a'::varchar2, NULL, 'b'::varchar2, 'c'::varchar2)
+(2 rows)
+
+-- errors
+SELECT DECODE(generate_series(1, 2), 1, 'a', 'b') FROM DUAL;
+ERROR:  set-returning functions are not allowed in DECODE
+LINE 1: SELECT DECODE(generate_series(1, 2), 1, 'a', 'b') FROM DUAL;
+                      ^
+HINT:  You might be able to move the set-returning function into a LATERAL FROM item.
+SELECT DECODE(1, 'x', 'a', 'b') FROM DUAL;
+ERROR:  invalid input syntax for type integer: "x"
+LINE 1: SELECT DECODE(1, 'x', 'a', 'b') FROM DUAL;
+                         ^
+DROP VIEW decode_view;
+DROP TABLE decode_tab;
+DROP SEQUENCE decode_seq;
+DROP FUNCTION decode_f(number);

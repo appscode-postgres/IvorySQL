@@ -487,6 +487,8 @@ static bool isSimpleNode(Node *node, Node *parentNode, int prettyFlags);
 static void appendContextKeyword(deparse_context *context, const char *str,
 								 int indentBefore, int indentAfter, int indentPlus);
 static void removeStringInfoSpaces(StringInfo str);
+static bool get_decode_expr(CaseExpr *caseexpr, deparse_context *context);
+static bool is_case_test_expr(Node *node);
 static void get_rule_expr(Node *node, deparse_context *context,
 						  bool showimplicit);
 static void get_rule_expr_toplevel(Node *node, deparse_context *context,
@@ -10454,6 +10456,95 @@ get_json_expr_options(JsonExpr *jsexpr, deparse_context *context,
 		get_json_behavior(jsexpr->on_error, context, "ERROR");
 }
 
+/*
+ * Is this the placeholder for the test expression of a CASE, maybe with an
+ * implicit conversion?
+ */
+static bool
+is_case_test_expr(Node *node)
+{
+	node = strip_implicit_coercions(node);
+
+	/* The conversions between strings and RAW are calls, but implicit, too. */
+	while (node != NULL && IsA(node, FuncExpr) &&
+		   (((FuncExpr *) node)->funcid == F_ORA_CHAR_TO_RAW ||
+			((FuncExpr *) node)->funcid == F_ORA_RAW_TO_CHAR))
+		node = strip_implicit_coercions(linitial(((FuncExpr *) node)->args));
+
+	return node != NULL && IsA(node, CaseTestExpr);
+}
+
+/*
+ * Get the search value from a WHEN clause that the parser made for DECODE.
+ *
+ * Returns false if the clause looks different, as it can after the optimizer.
+ * *search is NULL for a NULL literal.
+ */
+static bool
+get_decode_search(CaseWhen *when, Node **search)
+{
+	Node	   *cond = (Node *) when->expr;
+
+	if (IsA(cond, NullTest) &&
+		((NullTest *) cond)->nulltesttype == IS_NULL &&
+		is_case_test_expr((Node *) ((NullTest *) cond)->arg))
+	{
+		*search = NULL;
+		return true;
+	}
+
+	if (IsA(cond, BoolExpr) && ((BoolExpr *) cond)->boolop == NOT_EXPR)
+	{
+		cond = linitial(((BoolExpr *) cond)->args);
+		if (IsA(cond, DistinctExpr) &&
+			is_case_test_expr(linitial(((DistinctExpr *) cond)->args)))
+		{
+			*search = lsecond(((DistinctExpr *) cond)->args);
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * Parse back a DECODE.  Returns false if this must be shown as a CASE.
+ */
+static bool
+get_decode_expr(CaseExpr *caseexpr, deparse_context *context)
+{
+	StringInfo	buf = context->buf;
+	ListCell   *lc;
+	Node	   *search;
+
+	if (!caseexpr->is_decode || caseexpr->arg == NULL)
+		return false;
+	foreach(lc, caseexpr->args)
+	{
+		if (!get_decode_search(lfirst_node(CaseWhen, lc), &search))
+			return false;
+	}
+
+	appendStringInfoString(buf, "DECODE(");
+	get_rule_expr((Node *) caseexpr->arg, context, true);
+	foreach(lc, caseexpr->args)
+	{
+		CaseWhen   *when = lfirst_node(CaseWhen, lc);
+
+		appendStringInfoString(buf, ", ");
+		(void) get_decode_search(when, &search);
+		if (search == NULL)
+			appendStringInfoString(buf, "NULL");
+		else
+			get_rule_expr(search, context, false);
+		appendStringInfoString(buf, ", ");
+		get_rule_expr((Node *) when->result, context, true);
+	}
+	appendStringInfoString(buf, ", ");
+	get_rule_expr((Node *) caseexpr->defresult, context, true);
+	appendStringInfoChar(buf, ')');
+	return true;
+}
+
 /* ----------
  * get_rule_expr			- Parse back an expression
  *
@@ -11025,6 +11116,9 @@ get_rule_expr(Node *node, deparse_context *context,
 				CaseExpr   *caseexpr = (CaseExpr *) node;
 				ListCell   *temp;
 
+				if (get_decode_expr(caseexpr, context))
+					break;
+
 				appendContextKeyword(context, "CASE",
 									 0, PRETTYINDENT_VAR, 0);
 				if (caseexpr->arg)
@@ -11056,8 +11150,7 @@ get_rule_expr(Node *node, deparse_context *context,
 							List	   *args = ((OpExpr *) w)->args;
 
 							if (list_length(args) == 2 &&
-								IsA(strip_implicit_coercions(linitial(args)),
-									CaseTestExpr))
+								is_case_test_expr(linitial(args)))
 								w = (Node *) lsecond(args);
 						}
 					}
