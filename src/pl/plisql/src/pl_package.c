@@ -5165,6 +5165,24 @@ plisql_get_subproc_prokind (FuncExpr *fexpr)
 
 
 /*
+ * Get the collection type of a pipelined function.  It is InvalidOid if the
+ * type is declared in the package, because SQL has no values of such a type.
+ */
+Oid
+plisql_get_subproc_collection_type(void *parent_func, int fno)
+{
+	PLiSQL_function *function = (PLiSQL_function *) parent_func;
+
+	if (fno < 0 || fno >= function->nsubprocfuncs)
+		elog(ERROR, "invalid fno %d", fno);
+	if (!function->subprocfuncs[fno]->function->fn_pipelined)
+		return InvalidOid;
+
+	return function->subprocfuncs[fno]->rettype->tbltype->schematypoid;
+}
+
+
+/*
  * like func_should_change_return_type, handle package'func.
  */
 bool

@@ -339,3 +339,11 @@ SELECT rf_pkg.name_of() FROM dual;
 INSERT INTO rf_nodes SELECT 6, 'new', REF(n) FROM rf_nodes n WHERE n.id = 2;
 INSERT INTO rf_links (id, r, s) SELECT 6, REF(n), REF(n) FROM rf_nodes n WHERE n.id = 6;
 SELECT id, name, parent, s FROM rf_view WHERE id IN (3, 6) ORDER BY id;
+
+-- Pipelined functions as collections
+SELECT * FROM pipe_tab ORDER BY id;
+SELECT * FROM pipe_view ORDER BY id, v;
+REFRESH MATERIALIZED VIEW pipe_mv;
+SELECT * FROM pipe_mv;
+INSERT INTO pipe_tab (id) VALUES (4) RETURNING l;
+\d+ pipe_view

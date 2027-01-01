@@ -211,6 +211,10 @@ typedef int (*ParseSubprocFuncHook) (ParseState *pstate, List *funcname,
  * p_last_srf: the set-returning FuncExpr or OpExpr most recently found in
  * the query, or NULL if none.
  *
+ * p_from_function: the raw function call that is an item of FROM and that we
+ * are transforming now, or NULL if none.  In Oracle mode a pipelined function
+ * returns rows there, and a collection everywhere else.
+ *
  * p_pre_columnref_hook, etc: optional parser hook functions for modifying the
  * interpretation of ColumnRefs and ParamRefs.
  *
@@ -267,6 +271,7 @@ struct ParseState
 	Node	   *p_connect_by_op;	/* operator whose argument we're in */
 
 	Node	   *p_last_srf;		/* most recent set-returning func/op found */
+	Node	   *p_from_function;	/* function call that is a FROM item */
 
 	/*
 	 * Optional hook functions for parser callbacks.  These are null unless

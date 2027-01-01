@@ -281,6 +281,7 @@ extern int plisql_get_subproc_arg_info (FuncExpr *fexpr,
 						char ***p_argnames,
 						char **p_argmodes);
 extern char plisql_get_subproc_prokind (FuncExpr *fexpr);
+extern Oid	plisql_get_subproc_collection_type(void *parent_func, int fno);
 extern bool plisql_subproc_should_change_return_type(FuncExpr *fexpr,
 							Oid *rettype,
 							int32 *typmod,

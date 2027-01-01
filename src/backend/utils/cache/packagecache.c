@@ -716,7 +716,10 @@ set_pkginfo_from_funcexpr(FuncExpr *expr)
 		fn = makeNode(FuncCall);
 		pstate = make_parsestate(NULL);
 		if (expr->funcretset)
+		{
 			pstate->p_expr_kind = EXPR_KIND_FROM_FUNCTION;
+			pstate->p_from_function = (Node *) fn;
+		}
 
 		fn->funcname = (List *) stringToNode(expr->function_name);
 		funcexpr = (FuncExpr *) ParseFuncOrColumn(pstate,
@@ -786,7 +789,10 @@ set_pkgtype_from_funcexpr(FuncExpr *expr)
 		fn = makeNode(FuncCall);
 		pstate = make_parsestate(NULL);
 		if (expr->funcretset)
+		{
 			pstate->p_expr_kind = EXPR_KIND_FROM_FUNCTION;
+			pstate->p_from_function = (Node *) fn;
+		}
 
 		fn->funcname = list_make2(makeString(chema_name), makeString(func_name));
 		funcexpr = (FuncExpr *) ParseFuncOrColumn(pstate,
