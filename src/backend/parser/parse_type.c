@@ -600,6 +600,12 @@ appendTypeNameToBuffer(const TypeName *typeName, StringInfo string)
 			appendStringInfoString(string, strVal(lfirst(l)));
 		}
 	}
+	else if (typeName->refTypeName != NULL)
+	{
+		/* Oracle's REF type */
+		appendStringInfoString(string, "REF ");
+		appendTypeNameToBuffer(typeName->refTypeName, string);
+	}
 	else
 	{
 		/* Look up internally-specified type */
@@ -654,6 +660,11 @@ appendQuoteTypeNameToBuffer(const TypeName *typeName, StringInfo string)
 				appendStringInfoChar(string, '.');
 			appendStringInfoString(string, quote_identifier(strVal(lfirst(l))));
 		}
+	}
+	else if (typeName->refTypeName != NULL)
+	{
+		appendStringInfoString(string, "REF ");
+		appendQuoteTypeNameToBuffer(typeName->refTypeName, string);
 	}
 	else
 	{
@@ -1107,7 +1118,10 @@ LookupOraTypeNameExtended(ParseState *pstate,
 	HeapTuple	tup;
 	int32		typmod;
 
-	if (typeName->names == NIL)
+	if (typeName->refTypeName != NULL)
+		typoid = get_object_ref_domain_oid(typenameTypeId(pstate, typeName->refTypeName),
+										   missing_ok);
+	else if (typeName->names == NIL)
 	{
 		/* We have the OID already for internally generated TypeName */
 		typoid = typeName->typeOid;

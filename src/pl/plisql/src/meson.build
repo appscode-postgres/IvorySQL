@@ -150,6 +150,7 @@ tests += {
       'plisql_pipelined',
       'plisql_type_strictness',
       'plisql_object_values',
+      'plisql_object_refs',
       'plisql_rowid',
       'plisql_nested_collections',
       'plisql_element_target',

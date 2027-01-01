@@ -7630,7 +7630,11 @@ parse_datatype(const char *string, int location, yyscan_t yyscanner)
 	oldCxt = MemoryContextSwitchTo(plisql_compile_tmp_cxt);
 	typeName = typeStringToTypeNameMode(string, RAW_PARSE_TYPE_NAME, NULL);
 
-	if (list_length(typeName->names) < 2 &&
+	if (typeName->refTypeName != NULL)
+	{
+		/* a reference to an object, whose type is never one of a package */
+	}
+	else if (list_length(typeName->names) < 2 &&
 		!is_compile_standard_package())
 	{
 		/* may be a standard.type */
