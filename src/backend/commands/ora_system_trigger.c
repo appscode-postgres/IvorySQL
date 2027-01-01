@@ -61,6 +61,7 @@
 #include "commands/trigger.h"
 #include "executor/executor.h"
 #include "executor/spi.h"
+#include "jit/jit.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/queryjumble.h"
@@ -69,6 +70,9 @@
 #include "parser/parse_func.h"
 #include "parser/parse_type.h"
 #include "pgstat.h"
+#include "replication/slot.h"
+#include "replication/walsender.h"
+#include "storage/proc.h"
 #include "tcop/utility.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
@@ -78,9 +82,11 @@
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/ora_compatible.h"
+#include "utils/portal.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
+#include "utils/timeout.h"
 
 /* The same limit as for recursive SQL in Oracle */
 #define MAX_SYSTEM_TRIGGER_DEPTH	50
@@ -147,7 +153,7 @@ static char *get_command_text(PlannedStmt *pstmt, const char *queryString);
 static bool can_contain_password(Node *stmt);
 static void fire_ddl_triggers(OraDDLEvent *ddl, bool before);
 static void run_system_trigger(Oid trigoid, const OraSystemEvent *event,
-							   CommandTag tag);
+							   CommandTag tag, Oid roleid, bool keep_settings);
 
 
 /* ----------------------------------------------------------------
@@ -1900,7 +1906,8 @@ fire_ddl_triggers(OraDDLEvent *ddl, bool before)
 				ddl->event.objnamespace = object->namespace;
 				ddl->event.objowner = object->owner;
 			}
-			run_system_trigger(item->oid, &ddl->event, ddl->tag);
+			run_system_trigger(item->oid, &ddl->event, ddl->tag, GetUserId(),
+							   false);
 		}
 	}
 }
@@ -1914,7 +1921,8 @@ fire_ddl_triggers(OraDDLEvent *ddl, bool before)
  * superuser after SET ROLE, who must not become a superuser again there.
  */
 static void
-run_system_trigger(Oid trigoid, const OraSystemEvent *event, CommandTag tag)
+run_system_trigger(Oid trigoid, const OraSystemEvent *event, CommandTag tag,
+				   Oid roleid, bool keep_settings)
 {
 	HeapTuple	tuple;
 	Form_pg_system_trigger form;
@@ -1947,7 +1955,7 @@ run_system_trigger(Oid trigoid, const OraSystemEvent *event, CommandTag tag)
 	owner = form->stgowner;
 
 	/* Somebody else could have changed the owner meanwhile */
-	if (OidIsValid(form->stgschema) && owner != GetUserId())
+	if (OidIsValid(form->stgschema) && owner != roleid)
 	{
 		ReleaseSysCache(tuple);
 		return;
@@ -2016,11 +2024,216 @@ run_system_trigger(Oid trigoid, const OraSystemEvent *event, CommandTag tag)
 	PG_END_TRY();
 
 	PopActiveSnapshot();
-	AtEOXact_GUC(false, save_nestlevel);
+	AtEOXact_GUC(keep_settings, save_nestlevel);
 	SetUserIdAndSecContext(save_userid, save_sec_context);
 	MemoryContextSwitchTo(oldcxt);
 	MemoryContextDelete(cxt);
 
 	/* The next trigger and the command see what this one did */
 	CommandCounterIncrement();
+}
+
+/*
+ * Run one trigger for LOGON or LOGOFF in a transaction of its own.
+ */
+static void
+run_session_trigger(SystemTriggerItem *item, const char *name, bool logon,
+					Oid roleid)
+{
+	OraSystemEvent event = {0};
+
+	event.sysevent = logon ? "LOGON" : "LOGOFF";
+	pgstat_report_activity(STATE_RUNNING,
+						   psprintf("%s trigger %s", event.sysevent, name));
+
+	/* The body can ask for the time */
+	SetCurrentStatementStartTimestamp();
+	StartTransactionCommand();
+	if (StatementTimeout > 0 &&
+		(StatementTimeout < TransactionTimeout || TransactionTimeout == 0))
+		enable_timeout_after(STATEMENT_TIMEOUT, StatementTimeout);
+
+	run_system_trigger(item->oid, &event, CMDTAG_LOGIN, roleid, logon);
+
+	if (get_timeout_active(STATEMENT_TIMEOUT))
+		disable_timeout(STATEMENT_TIMEOUT, false);
+	CommitTransactionCommand();
+}
+
+/*
+ * After an error in a trigger for LOGON or LOGOFF: clean up like the main loop
+ * of the backend, and report it as a warning.
+ */
+static void
+recover_from_error(MemoryContext cxt, const char *name, bool logon)
+{
+	ErrorData  *edata;
+
+	/* No other error should interrupt this */
+	HOLD_INTERRUPTS();
+	disable_all_timeouts(false);
+	QueryCancelPending = false;
+
+	MemoryContextSwitchTo(cxt);
+	edata = CopyErrorData();
+	FlushErrorState();
+
+	AbortOutOfAnyTransaction();
+	PortalErrorCleanup();
+	if (MyReplicationSlot != NULL)
+		ReplicationSlotRelease();
+	ReplicationSlotCleanup(false);
+	jit_reset_after_error();
+	MemoryContextSwitchTo(cxt);
+	RESUME_INTERRUPTS();
+
+	ereport(WARNING,
+			(errcode(edata->sqlerrcode),
+			 name ?
+			 errmsg("%s trigger %s failed: %s", logon ? "LOGON" : "LOGOFF", name,
+					edata->message) :
+			 errmsg("could not find the triggers for %s: %s",
+					logon ? "LOGON" : "LOGOFF", edata->message),
+			 edata->detail ? errdetail_internal("%s", edata->detail) : 0,
+			 logon ? errhint("This error prevents the login of everybody but superusers.") : 0,
+			 edata->context ? errcontext("%s", edata->context) : 0));
+}
+
+/*
+ * Fire the triggers for LOGON or LOGOFF of this session.
+ *
+ * What counts is the user who has logged in, and not one that was set since.
+ */
+static void
+fire_session_triggers(bool logon)
+{
+	int			event = logon ? SYSTEM_TRIGGER_LOGON : SYSTEM_TRIGGER_LOGOFF;
+	Oid			roleid;
+	bool		tolerant;
+	List	   *volatile triggers = NIL;
+	List	   *volatile names = NIL;
+	MemoryContext cxt;
+	MemoryContext oldcxt;
+	volatile int next = 0;
+	volatile bool done = false;
+
+	/*
+	 * Only for sessions of clients, and like event triggers not in single-user
+	 * mode.  pg_upgrade must not run anybody's code.
+	 */
+	if (database_mode != DB_ORACLE || !AmRegularBackendProcess() ||
+		am_walsender || IsBinaryUpgrade || !event_triggers ||
+		!OidIsValid(MyDatabaseId))
+		return;
+
+	cxt = AllocSetContextCreate(TopMemoryContext, "session triggers",
+								ALLOCSET_SMALL_SIZES);
+	oldcxt = MemoryContextSwitchTo(cxt);
+	roleid = GetAuthenticatedUserId();
+
+	SetCurrentStatementStartTimestamp();
+	StartTransactionCommand();
+	MemoryContextSwitchTo(cxt);
+
+	/*
+	 * An error keeps the user out, but not a superuser, who has to repair it.
+	 * At the end of a session nobody is there who could do something.
+	 */
+	tolerant = !logon || superuser_arg(roleid);
+
+	/* After each error, go on with the next trigger */
+	while (!done)
+	{
+		PG_TRY();
+		{
+			if (IsTransactionState())
+			{
+				if (!system_triggers_valid)
+					load_system_triggers();
+				foreach_ptr(SystemTriggerItem, item, system_triggers)
+				{
+					SystemTriggerItem *copy;
+					char	   *name;
+					char	   *nspname;
+
+					if (!trigger_matches(item, event, roleid))
+						continue;
+					name = GetSystemTriggerName(item->oid, &nspname);
+					if (name == NULL)
+						continue;
+					copy = palloc_object(SystemTriggerItem);
+					*copy = *item;
+					triggers = lappend(triggers, copy);
+					names = lappend(names, quote_qualified_identifier(nspname, name));
+				}
+				CommitTransactionCommand();
+				MemoryContextSwitchTo(cxt);
+			}
+
+			while (next < list_length(triggers))
+			{
+				int			i = next++;
+
+				run_session_trigger(list_nth(triggers, i), list_nth(names, i),
+									logon, roleid);
+				MemoryContextSwitchTo(cxt);
+			}
+			done = true;
+		}
+		PG_CATCH();
+		{
+			if (!tolerant)
+				PG_RE_THROW();
+			recover_from_error(cxt, next > 0 ? list_nth(names, next - 1) : NULL,
+							   logon);
+			if (next == 0)
+				done = true;
+		}
+		PG_END_TRY();
+	}
+
+	MemoryContextSwitchTo(oldcxt);
+	MemoryContextDelete(cxt);
+}
+
+/*
+ * Called when a client has connected, before its first command.  An error ends
+ * the session, as there is no handler for it yet.
+ *
+ * Settings that the triggers change stay, because that is the main purpose of
+ * such triggers.
+ */
+void
+FireLogonTriggers(void)
+{
+	fire_session_triggers(true);
+}
+
+/*
+ * Called when the client has ended the session or is gone.
+ *
+ * This isn't a callback of proc_exit(), since it has to run transactions.  So
+ * the triggers don't fire if the server ends the session, with FATAL, by
+ * pg_terminate_backend() or a shutdown.  They can still be terminated.
+ */
+void
+FireLogoffTriggers(void)
+{
+	static bool called = false;
+
+	/* If something goes wrong, the main loop gets here again */
+	if (called)
+		return;
+	called = true;
+
+	/* The client has left without a commit */
+	AbortOutOfAnyTransaction();
+
+	/* Nobody needs to be told that the client is gone */
+	disable_all_timeouts(false);
+	CheckClientConnectionPending = false;
+	ClientConnectionLost = false;
+	QueryCancelPending = false;
+
+	fire_session_triggers(false);
 }

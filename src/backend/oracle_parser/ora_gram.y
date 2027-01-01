@@ -8746,6 +8746,10 @@ TriggerSystemEvent:
 					$$ = 0;
 					if (strcmp($1, "ddl") == 0)
 						$$ = SYSTEM_TRIGGER_DDL;
+					else if (strcmp($1, "logon") == 0)
+						$$ = SYSTEM_TRIGGER_LOGON;
+					else if (strcmp($1, "logoff") == 0)
+						$$ = SYSTEM_TRIGGER_LOGOFF;
 					for (int i = 0; $$ == 0 && i < lengthof(unsupported); i++)
 						if (strcmp($1, unsupported[i]) == 0)
 							ereport(ERROR,
@@ -28326,7 +28330,7 @@ makeSystemTrigger(CreateTrigStmt *stmt, int events, int timingloc,
 	else
 		ereport(ERROR,
 				(errcode(ERRCODE_SYNTAX_ERROR),
-				 errmsg("a trigger for DDL must be ON SCHEMA or ON DATABASE"),
+				 errmsg("a trigger for this event must be ON SCHEMA or ON DATABASE"),
 				 parser_errposition(targetloc)));
 
 	n->events = events >> SYSTEM_TRIGGER_EVENT_SHIFT;
@@ -28335,7 +28339,7 @@ makeSystemTrigger(CreateTrigStmt *stmt, int events, int timingloc,
 	else if (tableevents != 0)
 		ereport(ERROR,
 				(errcode(ERRCODE_SYNTAX_ERROR),
-				 errmsg("a trigger cannot fire for both DDL and changes of rows"),
+				 errmsg("a trigger cannot fire for both changes of rows and other events"),
 				 parser_errposition(eventsloc)));
 
 	if (stmt->body == NULL)
@@ -28351,6 +28355,24 @@ makeSystemTrigger(CreateTrigStmt *stmt, int events, int timingloc,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("a trigger ON SCHEMA or ON DATABASE must be BEFORE or AFTER the event"),
 				 parser_errposition(timingloc)));
+	if ((n->events & (SYSTEM_TRIGGER_LOGON | SYSTEM_TRIGGER_LOGOFF)) != 0)
+	{
+		bool		logon = (n->events & SYSTEM_TRIGGER_LOGON) != 0;
+
+		if (n->events != SYSTEM_TRIGGER_LOGON &&
+			n->events != SYSTEM_TRIGGER_LOGOFF)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("a trigger for %s cannot fire for other events",
+							logon ? "LOGON" : "LOGOFF"),
+					 parser_errposition(eventsloc)));
+		if (logon != (stmt->timing == TRIGGER_TYPE_AFTER))
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 logon ? errmsg("a trigger for LOGON must be AFTER the event") :
+					 errmsg("a trigger for LOGOFF must be BEFORE the event"),
+					 parser_errposition(timingloc)));
+	}
 	if (stmt->transitionRels != NIL)
 		ereport(ERROR,
 				(errcode(ERRCODE_SYNTAX_ERROR),

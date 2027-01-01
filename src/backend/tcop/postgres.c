@@ -39,6 +39,7 @@
 #include "catalog/pg_type.h"
 #include "commands/async.h"
 #include "commands/event_trigger.h"
+#include "commands/ora_system_trigger.h"
 #include "commands/explain_state.h"
 #include "commands/prepare.h"
 #include "commands/repack.h"
@@ -4728,6 +4729,9 @@ PostgresMain(const char *dbname, const char *username)
 	/* Fire any defined login event triggers, if appropriate */
 	EventTriggerOnLogin();
 
+	/* And Oracle's triggers for LOGON */
+	FireLogonTriggers();
+
 	/*
 	 * POSTGRES main processing loop begins here
 	 *
@@ -5351,6 +5355,13 @@ PostgresMain(const char *dbname, const char *username)
 				 */
 				if (whereToSendOutput == DestRemote)
 					whereToSendOutput = DestNone;
+
+				/*
+				 * Oracle's triggers for LOGOFF need transactions, and only
+				 * fire if the client ends the session.  So they can't be a
+				 * callback.
+				 */
+				FireLogoffTriggers();
 
 				/*
 				 * NOTE: if you are tempted to add more code here, DON'T!

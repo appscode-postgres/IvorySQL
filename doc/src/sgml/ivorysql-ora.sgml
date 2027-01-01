@@ -1045,7 +1045,8 @@ END;
    <command>ALTER TABLE ... RENAME</command> counts as
    <literal>ALTER</literal>.  Triggers for other events of
    <productname>Oracle</productname>, such as <literal>STARTUP</literal> or
-   <literal>SERVERERROR</literal>, can't be created.
+   <literal>SERVERERROR</literal>, can't be created.  For
+   <literal>LOGON</literal> and <literal>LOGOFF</literal> see below.
   </para>
 
   <para>
@@ -1074,7 +1075,8 @@ END;
     <tbody>
      <row>
       <entry><function>ora_sysevent</function></entry>
-      <entry>The event, such as <literal>CREATE</literal></entry>
+      <entry>The event, such as <literal>CREATE</literal> or
+       <literal>LOGON</literal></entry>
      </row>
      <row>
       <entry><function>ora_dict_obj_type</function>,
@@ -1116,6 +1118,11 @@ END;
        <function>ora_instance_num</function></entry>
       <entry>The user who has logged in, the name of the database, and the number
        of the instance, which is always 1.  These also work elsewhere.</entry>
+     </row>
+     <row>
+      <entry><function>ora_client_ip_address</function></entry>
+      <entry>The address of the client, or null if it doesn't use
+       <acronym>TCP/IP</acronym>.  This also works elsewhere.</entry>
      </row>
     </tbody>
    </tgroup>
@@ -1174,6 +1181,88 @@ END;
    and <function>pg_get_system_triggerdef</function>(<type>oid</type>) returns the
    command that creates a trigger.
   </para>
+
+  <sect3 id="ivorysql-ora-logon-triggers">
+   <title>Triggers for <literal>LOGON</literal> and <literal>LOGOFF</literal></title>
+
+   <para>
+    A trigger <literal>AFTER LOGON</literal> fires when a client has connected to
+    the database on any port, and one <literal>BEFORE LOGOFF</literal> when the
+    client ends the session or its connection is lost:
+<programlisting>
+CREATE TRIGGER start_session AFTER LOGON ON DATABASE
+WHEN (NOT pg_is_in_recovery() AND ora_login_user LIKE 'APP%')
+BEGIN
+  INSERT INTO admin.logons VALUES (ora_login_user, ora_client_ip_address, SYSDATE);
+  EXECUTE IMMEDIATE 'ALTER SESSION SET CURRENT_SCHEMA = app NLS_DATE_FORMAT = ''DD.MM.YYYY''';
+END;
+/
+</programlisting>
+    <literal>ON SCHEMA</literal> means that it only fires if the owner of the schema
+    logs in.  The user who has logged in counts, even if the session has
+    another one by <command>SET ROLE</command>.
+   </para>
+
+   <itemizedlist>
+    <listitem>
+     <para>
+      Each trigger has a transaction of its own, which is committed when it ends.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Settings that a trigger for <literal>LOGON</literal> changes stay for the
+      session, unless it used <command>SET LOCAL</command>.
+      <command>RESET</command> brings back the values from before.  It can't
+      change the user or role of the session.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      If a trigger for <literal>LOGON</literal> raises an error, the user can't log
+      in.  This includes a cancel and <xref linkend="guc-statement-timeout"/>.
+      Superusers only get a warning, so that they can repair the trigger.  If it
+      hangs, a superuser can log in with <literal>PGOPTIONS='-c
+      event_triggers=off'</literal>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      An error in a trigger for <literal>LOGOFF</literal> only goes to the log of
+      the server.  An open transaction of the session is rolled back before, as
+      always in <productname>PostgreSQL</productname>, while
+      <productname>Oracle</productname> can commit it.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Triggers for <literal>LOGOFF</literal> don't fire if the server ends the
+      session: after a fatal error, with
+      <function>pg_terminate_backend</function>, or when the server is shut down.
+      Nor do they if the connection is lost while a command is running, and the
+      server notices that before the command ends.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      They fire on a standby server as well, where nothing can be written.  So a
+      trigger that writes keeps all users except superusers out of it, if it
+      doesn't have the condition <literal>NOT pg_is_in_recovery()</literal>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      They don't fire for replication connections, background processes and
+      <xref linkend="pgupgrade"/>.
+     </para>
+    </listitem>
+   </itemizedlist>
+
+   <para>
+    With a connection pooler, the triggers fire for the connections of the pooler to
+    the server, and not for its clients.
+   </para>
+  </sect3>
  </sect2>
 
  <sect2 id="ivorysql-ora-lob">

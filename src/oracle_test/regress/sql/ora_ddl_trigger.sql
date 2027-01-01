@@ -439,6 +439,16 @@ CREATE TRIGGER wrong BEFORE INSERT ON SCHEMA BEGIN NULL; END;
 /
 CREATE TRIGGER wrong BEFORE CREATE ON log BEGIN NULL; END;
 /
+CREATE TRIGGER wrong BEFORE LOGON ON DATABASE BEGIN NULL; END;
+/
+CREATE TRIGGER wrong AFTER LOGOFF ON SCHEMA BEGIN NULL; END;
+/
+CREATE TRIGGER wrong AFTER LOGON OR CREATE ON SCHEMA BEGIN NULL; END;
+/
+CREATE TRIGGER wrong AFTER LOGON OR INSERT ON SCHEMA BEGIN NULL; END;
+/
+CREATE TRIGGER wrong AFTER LOGON ON log BEGIN NULL; END;
+/
 CREATE TRIGGER wrong INSTEAD OF CREATE ON SCHEMA BEGIN NULL; END;
 /
 CREATE TRIGGER wrong BEFORE CREATE ON SCHEMA FOR EACH ROW BEGIN NULL; END;
@@ -636,6 +646,14 @@ SELECT * FROM dba_triggers WHERE owner = 'DDL_ADMIN' OR trigger_name IN ('EVERYT
 SELECT object_type, object_name, status FROM dba_objects WHERE object_name IN ('EVERYTHING', 'FOR_SCHEMA', 'FOR_SCHEMA$TRIGGER') ORDER BY 1, 2;
 SELECT type, line, text FROM dba_source WHERE name = 'FOR_SCHEMA' ORDER BY line;
 SELECT pg_get_system_triggerdef(oid) FROM pg_system_trigger ORDER BY stgname;
+-- see contrib/ivorysql_ora/t/009_system_triggers.pl for these
+CREATE TRIGGER for_logon AFTER LOGON ON SCHEMA DISABLE BEGIN NULL; END;
+/
+CREATE TRIGGER for_logoff BEFORE LOGOFF ON SCHEMA DISABLE BEGIN NULL; END;
+/
+SELECT trigger_name, trigger_type, triggering_event, description FROM user_triggers WHERE triggering_event LIKE 'LOG%' ORDER BY 1;
+DROP TRIGGER for_logon;
+DROP TRIGGER for_logoff;
 SELECT pg_get_functiondef('ddl_admin."for_schema$trigger"'::regproc);
 SELECT pg_describe_object('pg_system_trigger'::regclass, oid, 0), type, identity
   FROM pg_system_trigger, pg_identify_object('pg_system_trigger'::regclass, oid, 0) ORDER BY stgname;

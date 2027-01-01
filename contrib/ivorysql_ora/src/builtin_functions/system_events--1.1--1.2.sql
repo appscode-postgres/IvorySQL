@@ -30,6 +30,10 @@ LANGUAGE sql STABLE RETURN sys._ora_event_attribute('database_name');
 CREATE FUNCTION sys.ora_instance_num() RETURNS sys.number
 LANGUAGE sql IMMUTABLE RETURN 1::sys.number;
 
+CREATE FUNCTION sys.ora_client_ip_address() RETURNS sys.oravarcharbyte
+LANGUAGE sql STABLE PARALLEL RESTRICTED
+RETURN pg_catalog.host(pg_catalog.inet_client_addr())::sys.oravarcharbyte;
+
 CREATE FUNCTION sys.ora_dict_obj_type() RETURNS sys.oravarcharbyte
 LANGUAGE sql STABLE RETURN sys._ora_event_attribute('dict_obj_type');
 

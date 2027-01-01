@@ -1329,6 +1329,8 @@ pg_get_system_triggerdef_worker(Oid trigid)
 		{SYSTEM_TRIGGER_REVOKE, "REVOKE"},
 		{SYSTEM_TRIGGER_ANALYZE, "ANALYZE"},
 		{SYSTEM_TRIGGER_DDL, "DDL"},
+		{SYSTEM_TRIGGER_LOGON, "LOGON"},
+		{SYSTEM_TRIGGER_LOGOFF, "LOGOFF"},
 	};
 	HeapTuple	tuple;
 	Form_pg_system_trigger form;

@@ -96,6 +96,8 @@ MAKE_SYSCACHE(SYSTEMTRIGGERNAMENSP, pg_system_trigger_name_nsp_index, 8);
 #define SYSTEM_TRIGGER_ANALYZE		(1 << 8)
 #define SYSTEM_TRIGGER_DDL			(1 << 9)	/* all of the above, and
 												 * other DDL */
+#define SYSTEM_TRIGGER_LOGON		(1 << 10)
+#define SYSTEM_TRIGGER_LOGOFF		(1 << 11)
 
 #endif							/* EXPOSE_TO_CLIENT_CODE */
 

@@ -60,6 +60,8 @@ extern OraDDLEvent *BeginDDLEvent(PlannedStmt *pstmt, const char *queryString,
 extern void EndDDLEvent(OraDDLEvent *event);
 extern void SkipDDLEvent(Node *stmt);
 extern bool InSystemTrigger(void);
+extern void FireLogonTriggers(void);
+extern void FireLogoffTriggers(void);
 extern int	ExecInternalUtility(const char *sql);
 
 #endif							/* ORA_SYSTEM_TRIGGER_H */

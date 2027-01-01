@@ -74,6 +74,7 @@ CREATE [ OR REPLACE ] TRIGGER <replaceable class="parameter">name</replaceable> 
 <phrase>where <replaceable class="parameter">system_event</replaceable> can be one of:</phrase>
 
     CREATE | ALTER | DROP | TRUNCATE | RENAME | COMMENT | GRANT | REVOKE | ANALYZE | DDL
+    | LOGON | LOGOFF
 </synopsis>
  </refsynopsisdiv>
 
@@ -692,7 +693,7 @@ UPDATE OF <replaceable>column_name1</replaceable> [, <replaceable>column_name2</
 
   <para>
    A trigger <literal>ON SCHEMA</literal> or <literal>ON DATABASE</literal> fires
-   for commands that define objects, see <xref
+   for commands that define objects, or when a session begins or ends, see <xref
    linkend="ivorysql-ora-system-triggers"/>.
   </para>
 

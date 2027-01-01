@@ -788,9 +788,34 @@ CREATE TRIGGER wrong BEFORE INSERT ON SCHEMA BEGIN NULL; END;
 ERROR:  relation "schema" does not exist
 CREATE TRIGGER wrong BEFORE CREATE ON log BEGIN NULL; END;
 /
-ERROR:  a trigger for DDL must be ON SCHEMA or ON DATABASE
+ERROR:  a trigger for this event must be ON SCHEMA or ON DATABASE
 LINE 1: CREATE TRIGGER wrong BEFORE CREATE ON log BEGIN NULL; END;
                                               ^
+CREATE TRIGGER wrong BEFORE LOGON ON DATABASE BEGIN NULL; END;
+/
+ERROR:  a trigger for LOGON must be AFTER the event
+LINE 1: CREATE TRIGGER wrong BEFORE LOGON ON DATABASE BEGIN NULL; EN...
+                             ^
+CREATE TRIGGER wrong AFTER LOGOFF ON SCHEMA BEGIN NULL; END;
+/
+ERROR:  a trigger for LOGOFF must be BEFORE the event
+LINE 1: CREATE TRIGGER wrong AFTER LOGOFF ON SCHEMA BEGIN NULL; END;
+                             ^
+CREATE TRIGGER wrong AFTER LOGON OR CREATE ON SCHEMA BEGIN NULL; END;
+/
+ERROR:  a trigger for LOGON cannot fire for other events
+LINE 1: CREATE TRIGGER wrong AFTER LOGON OR CREATE ON SCHEMA BEGIN N...
+                                   ^
+CREATE TRIGGER wrong AFTER LOGON OR INSERT ON SCHEMA BEGIN NULL; END;
+/
+ERROR:  a trigger cannot fire for both changes of rows and other events
+LINE 1: CREATE TRIGGER wrong AFTER LOGON OR INSERT ON SCHEMA BEGIN N...
+                                   ^
+CREATE TRIGGER wrong AFTER LOGON ON log BEGIN NULL; END;
+/
+ERROR:  a trigger for this event must be ON SCHEMA or ON DATABASE
+LINE 1: CREATE TRIGGER wrong AFTER LOGON ON log BEGIN NULL; END;
+                                            ^
 CREATE TRIGGER wrong INSTEAD OF CREATE ON SCHEMA BEGIN NULL; END;
 /
 ERROR:  a trigger ON SCHEMA or ON DATABASE must be BEFORE or AFTER the event
@@ -1220,6 +1245,22 @@ SELECT pg_get_system_triggerdef(oid) FROM pg_system_trigger ORDER BY stgname;
  END
 (2 rows)
 
+-- see contrib/ivorysql_ora/t/009_system_triggers.pl for these
+CREATE TRIGGER for_logon AFTER LOGON ON SCHEMA DISABLE BEGIN NULL; END;
+/
+CREATE TRIGGER for_logoff BEFORE LOGOFF ON SCHEMA DISABLE BEGIN NULL; END;
+/
+SELECT trigger_name, trigger_type, triggering_event, description FROM user_triggers WHERE triggering_event LIKE 'LOG%' ORDER BY 1;
+ trigger_name | trigger_type | triggering_event |                          description                           
+--------------+--------------+------------------+----------------------------------------------------------------
+ FOR_LOGOFF   | BEFORE EVENT | LOGOFF           | ddl_admin.for_logoff BEFORE LOGOFF ON ddl_admin.SCHEMA DISABLE+
+              |              |                  | 
+ FOR_LOGON    | AFTER EVENT  | LOGON            | ddl_admin.for_logon AFTER LOGON ON ddl_admin.SCHEMA DISABLE   +
+              |              |                  | 
+(2 rows)
+
+DROP TRIGGER for_logon;
+DROP TRIGGER for_logoff;
 SELECT pg_get_functiondef('ddl_admin."for_schema$trigger"'::regproc);
                                                                     pg_get_functiondef                                                                     
 -----------------------------------------------------------------------------------------------------------------------------------------------------------

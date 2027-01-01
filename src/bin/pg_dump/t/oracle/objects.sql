@@ -451,6 +451,11 @@ BEGIN RAISE INFO '% % %', ora_sysevent, ora_dict_obj_type, ora_dict_obj_name; EN
 CREATE TRIGGER own_off BEFORE DDL ON SCHEMA DISABLE
 BEGIN raise_application_error(-20001, 'no DDL'); END;
 /
+CREATE TRIGGER own_logon AFTER LOGON ON SCHEMA
+BEGIN EXECUTE IMMEDIATE 'ALTER SESSION SET nls_date_format = ''YYYY'''; END;
+/
+CREATE TRIGGER own_logoff BEFORE LOGOFF ON SCHEMA WHEN (1 = 2) BEGIN NULL; END;
+/
 RESET ROLE;
 -- and one on the database
 CREATE TRIGGER ora_user.db_comment BEFORE COMMENT ON DATABASE WHEN (ora_dict_obj_owner = 'ORA_USER')
