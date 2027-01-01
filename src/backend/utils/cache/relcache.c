@@ -41,6 +41,7 @@
 #include "access/xact.h"
 #include "catalog/binary_upgrade.h"
 #include "catalog/catalog.h"
+#include "catalog/dependency.h"
 #include "catalog/indexing.h"
 #include "catalog/namespace.h"
 #include "catalog/partition.h"
@@ -929,6 +930,14 @@ RelationGetRowIdSeqId(Relation relation)
 	StringInfoData rowid_seq;
 	Oid 		seqoid = InvalidOid;
 
+	relation->rd_rowdSeqid = getRowIdSequence(RelationGetRelid(relation));
+	if (OidIsValid(relation->rd_rowdSeqid))
+		return;
+
+	/*
+	 * While the table or its ROWID column is being created, the sequence
+	 * doesn't belong to it yet, and has the name it was just given.
+	 */
 	initStringInfo(&rowid_seq);
 	appendStringInfo(&rowid_seq, "%s", RelationGetRelationName(relation));
 	appendStringInfoChar(&rowid_seq, '_');

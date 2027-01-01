@@ -10094,62 +10094,32 @@ ATExecDropColumn(List **wqueue, Relation rel, const char *colName,
 	 */
 	if (attnum == RowIdAttributeNumber)
 	{
-		ScanKeyData key[3];
-		int			keycount;
-		TableScanDesc scan;
+		Oid			seqoid = getRowIdSequence(RelationGetRelid(rel));
 		Relation	class_rel;
-		Form_pg_class tuple_class;
+		HeapTuple	class_tuple;
 		AlteredTableInfo *tab;
 
-		StringInfoData rowid_seq;
-
-		initStringInfo(&rowid_seq);
-		appendStringInfo(&rowid_seq, "%s", RelationGetRelationName(rel));
-		appendStringInfoChar(&rowid_seq, '_');
-		appendStringInfo(&rowid_seq, "rowid");
-		appendStringInfoChar(&rowid_seq, '_');
-		appendStringInfo(&rowid_seq, "seq");
-
-		keycount = 0;
-		ScanKeyInit(&key[keycount++],
-					Anum_pg_class_relname,
-					BTEqualStrategyNumber, F_NAMEEQ,
-					CStringGetDatum(rowid_seq.data));
-
-		ScanKeyInit(&key[keycount++],
-					Anum_pg_class_relnamespace,
-					BTEqualStrategyNumber, F_OIDEQ,
-					ObjectIdGetDatum(rel->rd_rel->relnamespace));
-
-		ScanKeyInit(&key[keycount++],
-					Anum_pg_class_relowner,
-					BTEqualStrategyNumber, F_OIDEQ,
-					ObjectIdGetDatum(rel->rd_rel->relowner));
-
 		class_rel = table_open(RelationRelationId, RowExclusiveLock);
-		tuple = SearchSysCacheCopy1(RELOID,
-									ObjectIdGetDatum(RelationGetRelid(rel)));
-		if (!HeapTupleIsValid(tuple))
+		class_tuple = SearchSysCacheCopy1(RELOID,
+										  ObjectIdGetDatum(RelationGetRelid(rel)));
+		if (!HeapTupleIsValid(class_tuple))
 			elog(ERROR, "cache lookup failed for relation %u",
 				 RelationGetRelid(rel));
-		tuple_class = (Form_pg_class) GETSTRUCT(tuple);
 
-		tuple_class->relhasrowid = false;
-		CatalogTupleUpdate(class_rel, &tuple->t_self, tuple);
-
-		/* Drop the seq with SET ROWID options */
-		scan = table_beginscan_catalog(class_rel, keycount, key);
-		while ((tuple = heap_getnext(scan, ForwardScanDirection)) != NULL)
-		{
-			Oid			seqoid = ((Form_pg_class) GETSTRUCT(tuple))->oid;
-
-			deleteDependencyRecordsFor(RelationRelationId, seqoid, true);
-			deleteSharedDependencyRecordsFor(RelationRelationId, seqoid, 0);
-			simple_heap_delete(class_rel, &tuple->t_self);
-		}
-
-		table_endscan(scan);
+		((Form_pg_class) GETSTRUCT(class_tuple))->relhasrowid = false;
+		CatalogTupleUpdate(class_rel, &class_tuple->t_self, class_tuple);
+		heap_freetuple(class_tuple);
 		table_close(class_rel, RowExclusiveLock);
+
+		/* The sequence that numbered the rows has no use any more */
+		if (OidIsValid(seqoid))
+		{
+			ObjectAddress seqaddress;
+
+			CommandCounterIncrement();
+			ObjectAddressSet(seqaddress, RelationRelationId, seqoid);
+			performDeletion(&seqaddress, DROP_RESTRICT, PERFORM_DELETION_INTERNAL);
+		}
 
 		/* Find or create work queue entry for this table */
 		tab = ATGetQueueEntry(wqueue, rel);

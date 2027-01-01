@@ -45,6 +45,7 @@
 #include "storage/smgr.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
+#include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/pg_lsn.h"
 #include "utils/resowner.h"
@@ -2515,6 +2516,10 @@ process_owned_by(Relation seqrel, List *owned_by, bool for_identity)
 		depobject.objectId = RelationGetRelid(seqrel);
 		depobject.objectSubId = 0;
 		recordDependencyOn(&depobject, &refobject, deptype);
+
+		/* the relcache entry of a table WITH ROWID has its sequence */
+		if (seqrel->rd_rel->relhasrowid)
+			CacheInvalidateRelcache(tablerel);
 	}
 
 	/* Done, but hold lock until commit */

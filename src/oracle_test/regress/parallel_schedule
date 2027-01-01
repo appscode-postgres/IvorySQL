@@ -237,3 +237,9 @@ test: ora_connect_by
 # ----------
 
 test: ora_number_args
+
+# ----------
+# Sequences of ROWID tables
+# ----------
+
+test: ora_rowid_sequence
