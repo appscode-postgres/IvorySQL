@@ -1079,6 +1079,7 @@ plisql_register_internal_func(void)
 	plisql_internal_funcs.package_reset_context = plisql_package_reset_context;
 	plisql_internal_funcs.get_subproc_arg_info = plisql_get_subproc_arg_info;
 	plisql_internal_funcs.get_subproc_prokind = plisql_get_subproc_prokind;
+	plisql_internal_funcs.get_subproc_collection_type = plisql_get_subproc_collection_type;
 	plisql_internal_funcs.subproc_should_change_return_type = plisql_subproc_should_change_return_type;
 
 	plisql_internal_funcs.isload = true;

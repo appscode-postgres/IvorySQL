@@ -75,6 +75,8 @@ extern Oid	LookupFuncWithArgs(ObjectType objtype, ObjectWithArgs *func,
 							   bool missing_ok);
 
 extern bool IsPipelinedCall(Node *node);
+extern Oid	PipelinedCollectionType(char function_from, Oid funcid,
+									void *parent_func);
 extern void check_srf_call_placement(ParseState *pstate, Node *last_srf,
 									 int location);
 

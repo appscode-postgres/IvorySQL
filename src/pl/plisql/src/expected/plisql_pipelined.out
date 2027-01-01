@@ -230,27 +230,27 @@ SELECT * FROM TABLE(pl_e11());
 ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type numeric: "x"
 CONTEXT:  PL/iSQL function pl_e11() line 1 at PIPE ROW
 SELECT pl_f(2) FROM dual;
-ERROR:  pipelined function "pl_f" can only be called in the FROM clause of a query
-LINE 1: SELECT pl_f(2) FROM dual;
-               ^
-HINT:  Use SELECT ... FROM TABLE(pl_f(...)).
+  pl_f   
+---------
+ {1.5,3}
+(1 row)
+
 SELECT * FROM TABLE(CAST(pl_f(2) AS pl_nested));
 ERROR:  cannot cast the result of a pipelined function to another type than pl_num
 LINE 1: SELECT * FROM TABLE(CAST(pl_f(2) AS pl_nested));
                             ^
 SELECT * FROM pl_tab WHERE pl_f(1) IS NOT NULL;
-ERROR:  pipelined function "pl_f" can only be called in the FROM clause of a query
-LINE 1: SELECT * FROM pl_tab WHERE pl_f(1) IS NOT NULL;
-                                   ^
-HINT:  Use SELECT ... FROM TABLE(pl_f(...)).
+ a |   b   
+---+-------
+ 1 | row 1
+ 2 | row 2
+ 3 | row 3
+ 4 | row 4
+ 5 | row 5
+(5 rows)
+
 DECLARE v pl_num; BEGIN v := pl_f(2); END;
 /
-ERROR:  pipelined function "pl_f" can only be called in the FROM clause of a query
-LINE 1: v := pl_f(2)
-             ^
-HINT:  Use SELECT ... FROM TABLE(pl_f(...)).
-QUERY:  v := pl_f(2)
-CONTEXT:  PL/iSQL function inline_code_block line 1 at assignment
 DROP FUNCTION pl_e2, pl_e3, pl_e7, pl_e8, pl_e9, pl_e10, pl_e11;
 DROP PROCEDURE pl_e4;
 -- PIPE and ROW are ordinary names
@@ -416,6 +416,7 @@ SELECT pl_pkg.r(2) FROM dual;
 ERROR:  pipelined function "pl_pkg.r" can only be called in the FROM clause of a query
 LINE 1: SELECT pl_pkg.r(2) FROM dual;
                ^
+DETAIL:  Its result type is declared in a package.
 HINT:  Use SELECT ... FROM TABLE(pl_pkg.r(...)).
 -- views
 CREATE VIEW pl_v AS SELECT t.id, t.name FROM TABLE(pl_pkg.r(2)) t;

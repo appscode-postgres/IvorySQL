@@ -2920,7 +2920,15 @@ ExecInitFunc(ExprEvalStep *scratch, Expr *node, List *args, Oid funcid,
 		flinfo->fn_retset = ((FuncExpr *) node)->funcretset;
 	}
 	else
+	{
 		fmgr_info(funcid, flinfo);
+
+		/* A pipelined function can return all its rows as a collection */
+		if (flinfo->fn_retset && IsA(node, FuncExpr) &&
+			!((FuncExpr *) node)->funcretset &&
+			get_func_ispipelined(funcid))
+			flinfo->fn_retset = false;
+	}
 	fmgr_info_set_expr((Node *) node, flinfo);
 
 	/* Initialize function call parameter structure too */
