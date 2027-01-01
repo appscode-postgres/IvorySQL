@@ -154,3 +154,9 @@ $$<xsl:stylesheet version="1.0"
   </xsl:template>
 </xsl:stylesheet>$$);
 reset ivorysql.enable_emptystring_to_null;
+
+-- without tags, and with '' as NULL
+set ivorysql.enable_emptystring_to_null to on;
+SELECT xpath_nodeset('<a><b>1</b><b>2</b></a>', '/a/b');
+SELECT xpath_nodeset('<a><b>1</b><b>2</b></a>', '/a/b', 'i');
+SELECT xpath_nodeset('<a><b>1</b><b>2</b></a>', '/a/b', 't', 'i');

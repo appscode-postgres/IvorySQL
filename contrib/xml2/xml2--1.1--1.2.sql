@@ -7,12 +7,13 @@ CREATE OR REPLACE FUNCTION xpath_list(text,text) RETURNS text
 LANGUAGE SQL STRICT IMMUTABLE PARALLEL SAFE
 RETURN xpath_list($1, $2, ','::text);
 
+-- In Oracle mode, '' is NULL; repeat() makes an empty string in both modes.
 CREATE OR REPLACE FUNCTION xpath_nodeset(text,text)
 RETURNS text
 LANGUAGE SQL STRICT IMMUTABLE PARALLEL SAFE
-RETURN xpath_nodeset($1, $2, ''::text, ''::text);
+RETURN xpath_nodeset($1, $2, pg_catalog.repeat(' ', 0), pg_catalog.repeat(' ', 0));
 
 CREATE OR REPLACE FUNCTION xpath_nodeset(text,text,text)
 RETURNS text
 LANGUAGE SQL STRICT IMMUTABLE PARALLEL SAFE
-RETURN xpath_nodeset($1, $2, ''::text, $3);
+RETURN xpath_nodeset($1, $2, pg_catalog.repeat(' ', 0), $3);
