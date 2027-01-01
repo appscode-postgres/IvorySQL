@@ -4012,7 +4012,7 @@ typedef struct CallStmt
 	FuncExpr   *funcexpr;
 	/* transformed output-argument expressions */
 	List	   *outargs;
-	OraParamRef	*hostvariable;	/* only used for get_parameter_descr() */
+	Node	   *hostvariable;	/* CALL INTO: an OraParamRef or ParamRef */
 	char	   *callinto;		/* rewrite CALL INTO to a PL assign stmt */
 } CallStmt;
 

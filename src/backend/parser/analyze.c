@@ -25,6 +25,7 @@
 
 #include "postgres.h"
 
+#include "access/htup_details.h"
 #include "access/sysattr.h"
 #include "access/table.h"
 #include "catalog/dependency.h"
@@ -32,6 +33,7 @@
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
+#include "commands/proclang.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
@@ -120,6 +122,8 @@ static Query *transformCreateTableAsStmt(ParseState *pstate,
 										 CreateTableAsStmt *stmt);
 static Query *transformCallStmt(ParseState *pstate,
 								CallStmt *stmt);
+static Query *transformCallIntoStmt(ParseState *pstate,
+									CallStmt *stmt);
 static void transformLockingClause(ParseState *pstate, Query *qry,
 								   LockingClause *lc, bool pushedDown);
 static List *lockTablesOfColumns(ParseState *pstate, Query *qry,
@@ -474,8 +478,12 @@ transformStmt(ParseState *pstate, Node *parseTree)
 			break;
 
 		case T_CallStmt:
-			result = transformCallStmt(pstate,
-									   (CallStmt *) parseTree);
+			if (((CallStmt *) parseTree)->hostvariable != NULL)
+				result = transformCallIntoStmt(pstate,
+											   (CallStmt *) parseTree);
+			else
+				result = transformCallStmt(pstate,
+										   (CallStmt *) parseTree);
 			break;
 
 		default:
@@ -4082,6 +4090,88 @@ transformCreateTableAsStmt(ParseState *pstate, CreateTableAsStmt *stmt)
 	result = makeNode(Query);
 	result->commandType = CMD_UTILITY;
 	result->utilityStmt = (Node *) stmt;
+
+	return result;
+}
+
+/*
+ * Is this the call of a PL/iSQL function with OUT or IN OUT arguments?
+ */
+static bool
+has_output_arguments(Expr *expr)
+{
+	FuncExpr   *func = (FuncExpr *) expr;
+	Oid		   *argtypes;
+	char	  **argnames;
+	char	   *argmodes = NULL;
+	int			nargs;
+
+	if (!IsA(expr, FuncExpr) || func->function_from == FUNC_FROM_WITH_CLAUSE)
+		return false;
+	if (FUNC_EXPR_FROM_PG_PROC(func->function_from))
+	{
+		HeapTuple	tup = SearchSysCache1(PROCOID, ObjectIdGetDatum(func->funcid));
+
+		if (!HeapTupleIsValid(tup))
+			elog(ERROR, "cache lookup failed for function %u", func->funcid);
+		nargs = 0;
+		if (((Form_pg_proc) GETSTRUCT(tup))->prolang == LANG_PLISQL_OID)
+			nargs = get_func_arg_info(tup, &argtypes, &argnames, &argmodes);
+		ReleaseSysCache(tup);
+	}
+	else
+		nargs = get_subproc_arg_info(func, &argtypes, &argnames, &argmodes);
+
+	for (int i = 0; argmodes != NULL && i < nargs; i++)
+	{
+		if (argmodes[i] == PROARGMODE_OUT || argmodes[i] == PROARGMODE_INOUT)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * transform CALL function(...) INTO variable
+ *
+ * The result is a row with the value of the function.  This is what clients
+ * get for output arguments of procedures, too.  The variable is a parameter of
+ * the statement, but its value isn't used.
+ */
+static Query *
+transformCallIntoStmt(ParseState *pstate, CallStmt *stmt)
+{
+	SelectStmt *select = makeNode(SelectStmt);
+	ResTarget  *target = makeNode(ResTarget);
+	Query	   *result;
+	Node	   *param;
+
+	if (IsA(stmt->hostvariable, OraParamRef))
+	{
+		/* without the colon */
+		target->name = ((OraParamRef *) stmt->hostvariable)->name;
+		if (target->name[0] == ':')
+			target->name++;
+	}
+	target->val = (Node *) stmt->funccall;
+	target->location = stmt->funccall->location;
+	select->targetList = list_make1(target);
+
+	result = transformSelectStmt(pstate, select, NULL);
+
+	if (has_output_arguments(linitial_node(TargetEntry, result->targetList)->expr))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("CALL ... INTO is not supported for functions with OUT or IN OUT arguments"),
+				 errhint("Assign the result to the variable in a PL/iSQL block instead."),
+				 parser_errposition(pstate, stmt->funccall->location)));
+
+	/* the variable has the type of the function unless the client gives one */
+	param = transformExpr(pstate, stmt->hostvariable, EXPR_KIND_SELECT_TARGET);
+	if (exprType(param) == UNKNOWNOID)
+		(void) coerce_type(pstate, param, UNKNOWNOID,
+						   exprType((Node *) linitial_node(TargetEntry,
+														   result->targetList)->expr),
+						   -1, COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
 
 	return result;
 }

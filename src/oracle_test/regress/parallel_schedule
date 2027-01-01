@@ -387,7 +387,7 @@ test: ora_view_use
 test: ora_method_calls
 
 # binds without types, and to statements made with PREPARE
-test: ora_bind_modes ora_untyped_parameters
+test: ora_bind_modes ora_untyped_parameters ora_call_into
 
 # aggregates in the RETURNING clause
 test: ora_returning_agg
