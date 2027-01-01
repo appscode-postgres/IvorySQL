@@ -300,7 +300,7 @@ DECLARE
 	plan_ok bool;
 	plan_line text;
 BEGIN
-	FOR r IN SELECT colname, oper, typ, value[ordinality], matches[ordinality] FROM brinopers, unnest(op) WITH ORDINALITY AS oper LOOP
+	FOR r IN SELECT colname, oper, typ, value[ordinality] AS value, matches[ordinality] AS matches FROM brinopers, unnest(op) WITH ORDINALITY AS oper LOOP
 
 		-- prepare the condition
 		IF r.value IS NULL THEN

@@ -26,6 +26,7 @@
 #include "catalog/pg_collation.h"
 #include "catalog/pg_type.h"
 #include "common/hashfn.h"
+#include "mb/pg_wchar.h"
 #include "utils/builtins.h"
 #include "utils/datum.h"
 #include "utils/resowner.h"
@@ -1233,7 +1234,14 @@ TupleDescInitEntry(TupleDesc desc,
 	if (attributeName == NULL)
 		MemSet(NameStr(att->attname), 0, NAMEDATALEN);
 	else if (attributeName != NameStr(att->attname))
+	{
+		/* The name of an expression can be longer, see setExpressionName() */
+		if (unlikely(strlen(attributeName) >= NAMEDATALEN))
+			attributeName = pnstrdup(attributeName,
+									 pg_mbcliplen(attributeName, strlen(attributeName),
+												  NAMEDATALEN - 1));
 		namestrcpy(&(att->attname), attributeName);
+	}
 
 	att->atttypmod = typmod;
 

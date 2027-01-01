@@ -577,6 +577,8 @@ typedef struct ResTarget
 	char	   *name;			/* column name or NULL */
 	List	   *indirection;	/* subscripts, field names, and '*', or NIL */
 	Node	   *val;			/* the value expression to compute or assign */
+	char	   *exprname;		/* Oracle's name of an expression without a
+								 * column label, or NULL */
 	ParseLoc	location;		/* token location, or -1 if unknown */
 } ResTarget;
 

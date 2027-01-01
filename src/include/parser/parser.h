@@ -61,14 +61,17 @@ typedef enum
 extern PGDLLIMPORT int backslash_quote;
 
 /* Hook for plugins to get control in raw_parser() */
-typedef List *(*raw_parser_hook_type) (const char *str, RawParseMode mode);
+typedef List *(*raw_parser_hook_type) (const char *str, RawParseMode mode,
+									   bool ora_names);
 extern PGDLLIMPORT raw_parser_hook_type sql_raw_parser;
 extern PGDLLIMPORT raw_parser_hook_type ora_raw_parser;
 
 /* Primary entry point for the raw parsing functions */
 extern List *raw_parser(const char *str, RawParseMode mode);
+extern List *raw_parser_ext(const char *str, RawParseMode mode, bool ora_names);
 
-extern List *standard_raw_parser(const char *str, RawParseMode mode);
+extern List *standard_raw_parser(const char *str, RawParseMode mode,
+								 bool ora_names);
 
 /* Utility functions exported by gram.y (perhaps these should be elsewhere) */
 extern List *SystemFuncName(char *name);

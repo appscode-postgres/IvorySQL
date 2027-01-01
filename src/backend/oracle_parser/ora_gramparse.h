@@ -114,6 +114,8 @@ typedef struct ora_base_yy_extra_type
 
 	/* offsets of the $IFs whose condition isn't known, outside of bodies */
 	List	   *unknown_conditions;
+
+	bool		ora_names;		/* store Oracle's names of expressions? */
 } ora_base_yy_extra_type;
 
 /*

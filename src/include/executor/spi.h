@@ -103,6 +103,7 @@ typedef struct _SPI_plan *SPIPlanPtr;
 #define SPI_OK_MERGE_RETURNING	19
 
 #define SPI_OPT_NONATOMIC		(1 << 0)
+#define SPI_OPT_ORA_NAMES		(1 << 1)	/* see raw_parser_ext() */
 
 extern PGDLLIMPORT uint64 SPI_processed;
 extern PGDLLIMPORT SPITupleTable *SPI_tuptable;

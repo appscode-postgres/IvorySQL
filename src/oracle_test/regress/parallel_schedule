@@ -362,7 +362,7 @@ test: ora_ddl_clauses
 # RENAME and NVL2
 # ----------
 
-test: ora_rename ora_unreached ora_order_by_names
+test: ora_rename ora_unreached ora_order_by_names ora_column_names
 
 # ----------
 # What is kept of a view that is compiled again

@@ -2434,7 +2434,7 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 	/*
 	 * Connect to SPI manager
 	 */
-	if ((rc = SPI_connect_ext(nonatomic ? SPI_OPT_NONATOMIC : 0)) != SPI_OK_CONNECT)
+	if ((rc = SPI_connect_ext(SPI_OPT_ORA_NAMES | (nonatomic ? SPI_OPT_NONATOMIC : 0))) != SPI_OK_CONNECT)
 		elog(ERROR, "SPI_connect failed: %s", SPI_result_code_string(rc));
 
 
@@ -4112,7 +4112,7 @@ plisql_package_validator(Oid objectid, bool is_body, bool check)
 	/*
 	 * Connect to SPI manager (is this needed for compilation?)
 	 */
-	if ((rc = SPI_connect()) != SPI_OK_CONNECT)
+	if ((rc = SPI_connect_ext(SPI_OPT_ORA_NAMES)) != SPI_OK_CONNECT)
 		elog(ERROR, "SPI_connect failed: %s", SPI_result_code_string(rc));
 
 
@@ -4160,7 +4160,7 @@ plisql_package_handle(Oid objectid, bool is_body)
 	/*
 	 * Connect to SPI manager (is this needed for compilation?)
 	 */
-	if ((rc = SPI_connect()) != SPI_OK_CONNECT)
+	if ((rc = SPI_connect_ext(SPI_OPT_ORA_NAMES)) != SPI_OK_CONNECT)
 		elog(ERROR, "SPI_connect failed: %s", SPI_result_code_string(rc));
 
 	/* Test-compile the function */

@@ -57,7 +57,7 @@ void _PG_fini(void);
 
 static int	oracle_comp_location(const void *a, const void *b);
 
-static List * oracle_raw_parser(const char *str, RawParseMode mode);
+static List * oracle_raw_parser(const char *str, RawParseMode mode, bool ora_names);
 static Datum oracle_pg_get_keywords(PG_FUNCTION_ARGS);
 static void oracle_fill_in_constant_lengths(void *jjstate, const char *query, int query_loc);
 static const char * oracle_quote_identifier(const char *ident);
@@ -131,7 +131,7 @@ condcomp_error_position(int location, void *arg)
  */
 
 static List *
-oracle_raw_parser(const char *str, RawParseMode mode)
+oracle_raw_parser(const char *str, RawParseMode mode, bool ora_names)
 {
 	ora_core_yyscan_t yyscanner;
 	ora_base_yy_extra_type yyextra;
@@ -156,6 +156,8 @@ oracle_raw_parser(const char *str, RawParseMode mode)
 	if (condcomp.result != str)
 		yyextra.core_yy_extra.sourcetext = str;
 	yyextra.unknown_conditions = condcomp.unknown;
+
+	yyextra.ora_names = ora_names;
 
 	yyextra.max_pushbacks = MAX_PUSHBACKS;
 	yyextra.pushback_token = palloc(sizeof(int)* MAX_PUSHBACKS);

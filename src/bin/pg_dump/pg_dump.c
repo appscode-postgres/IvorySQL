@@ -1043,6 +1043,13 @@ main(int argc, char **argv)
 	setup_connection(fout, dumpencoding, dumpsnapshot, use_role);
 	ExecuteSqlStatement(fout, "set ivorysql.identifier_case_switch = normal;");
 
+	/* The queries of pg_dump expect PostgreSQL's names of columns. */
+	PQclear(ExecuteSqlQuery(fout,
+							"SELECT pg_catalog.set_config(name, 'postgres', false) "
+							"FROM pg_catalog.pg_settings "
+							"WHERE name = 'ivorysql.expression_names'",
+							PGRES_TUPLES_OK));
+
 	/*
 	 * On hot standbys, never try to dump unlogged table data, since it will
 	 * just throw an error.

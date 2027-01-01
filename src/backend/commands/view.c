@@ -44,6 +44,7 @@
 #include "parser/analyze.h"
 #include "parser/parse_coerce.h"
 #include "parser/parse_package.h"
+#include "parser/parse_target.h"
 #include "parser/parse_type.h"
 #include "parser/parser.h"
 #include "parser/scansup.h"
@@ -530,7 +531,10 @@ DefineView(ViewStmt *stmt, const char *queryString,
 
 	PG_TRY();
 	{
+		if (stmt->aliases == NIL)
+			checkExpressionAliases(stmt->query, queryString);
 		viewParse = parse_analyze_fixedparams(rawstmt, queryString, NULL, 0, NULL);
+		truncateExpressionNames(viewParse->targetList);
 	}
 	PG_CATCH();
 	{
@@ -907,7 +911,7 @@ parse_force_view_def(Oid viewoid, const char *source, char ident_case)
 		identifier_case_switch =
 			ident_case == IDENT_CASE_INTERCHANGE ? INTERCHANGE :
 			ident_case == IDENT_CASE_LOWERCASE ? LOWERCASE : NORMAL;
-		parsetree_list = ora_raw_parser(source, RAW_PARSE_DEFAULT);
+		parsetree_list = ora_raw_parser(source, RAW_PARSE_DEFAULT, false);
 	}
 	PG_FINALLY();
 	{
@@ -1080,7 +1084,10 @@ compile_force_view_internal(ViewStmt *stmt, const char *queryString, Oid viewoid
 
 	PG_TRY();
 	{
+		if (stmt->aliases == NIL)
+			checkExpressionAliases(stmt->query, queryString);
 		viewParse = parse_analyze_fixedparams(rawstmt, queryString, NULL, 0, NULL);
+		truncateExpressionNames(viewParse->targetList);
 	}
 	PG_CATCH();
 	{
@@ -1233,6 +1240,8 @@ compile_force_view(Oid viewoid)
 	RawStmt    *rs;
 	Node		*node;
 	HeapTuple	tup;
+	char		ident_case;
+	int			save_case_switch = identifier_case_switch;
 
 	if (!rel_is_force_view(viewoid))
 		return true;
@@ -1249,11 +1258,27 @@ compile_force_view(Oid viewoid)
 		elog(ERROR, "the definition of force view %u is lost", viewoid);
 
 	fview_querystring = TextDatumGetCString(view_source);
-	server_text = ((Form_pg_force_view) GETSTRUCT(tup))->ident_case == IDENT_CASE_UNDEFINE;
+	ident_case = ((Form_pg_force_view) GETSTRUCT(tup))->ident_case;
+	server_text = ident_case == IDENT_CASE_UNDEFINE;
 	ReleaseSysCache(tup);
 
-	/* Parse the SQL into a raw parse tree. */
-	raw_parsetree_list = raw_parser(fview_querystring, RAW_PARSE_DEFAULT);
+	/*
+	 * Parse the SQL into a raw parse tree.  Quoted names mean what they meant
+	 * when the text was stored; pg_get_viewdef writes them as they are in the
+	 * catalogs.
+	 */
+	PG_TRY();
+	{
+		identifier_case_switch =
+			ident_case == IDENT_CASE_INTERCHANGE ? INTERCHANGE :
+			ident_case == IDENT_CASE_LOWERCASE ? LOWERCASE : NORMAL;
+		raw_parsetree_list = raw_parser_ext(fview_querystring, RAW_PARSE_DEFAULT, true);
+	}
+	PG_FINALLY();
+	{
+		identifier_case_switch = save_case_switch;
+	}
+	PG_END_TRY();
 	if (list_length(raw_parsetree_list) != 1)
 		elog(ERROR, "The definition of force view is wrong");
 

@@ -120,8 +120,8 @@ CREATE DATABASE utl_raw_latin1
 SELECT pg_catalog.encode(
     UTL_RAW.CAST_TO_RAW(pg_catalog.convert_from(pg_catalog.decode('e9', 'hex'), 'LATIN1')),
     'hex');
- encode 
---------
+ PG_CATALOG.ENCODE(UTL_RAW.CAST_TO_RAW(PG_CATALOG.CONVERT_FROM(PG_CATALOG.DECODE('E9','HEX'),'LATIN1')),'HEX') 
+---------------------------------------------------------------------------------------------------------------
  e9
 (1 row)
 

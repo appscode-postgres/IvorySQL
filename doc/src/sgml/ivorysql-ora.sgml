@@ -1380,17 +1380,60 @@ SELECT DECODE(status, 1, 0.5, 'unknown') FROM emp;
   </para>
  </sect2>
 
- <sect2 id="ivorysql-ora-order-by">
-  <title>Names in <literal>ORDER BY</literal></title>
+ <sect2 id="ivorysql-ora-column-names">
+  <title>Names of Result Columns</title>
 
   <para>
-   The client gets a name for each column of a query, also for an expression
-   without an alias.  For example, <literal>CASE WHEN id = 1 THEN 9 ELSE id
-   END</literal> has the name <literal>id</literal>.  In
-   <productname>PostgreSQL</productname> mode <literal>ORDER BY id</literal>
-   then sorts by this expression.  In <productname>Oracle</productname> mode it
-   sorts by the column <literal>id</literal> of the table.  The name of the
-   expression only counts if no table of the query has such a column.
+   An expression in a <literal>SELECT</literal> list that has no alias gets its
+   text as its name: in capital letters and without white space, also inside of
+   string literals, but with the comments in it.  So <literal>max( sal )</literal>
+   is <literal>MAX(SAL)</literal>, and <literal>CASE WHEN id = 1 THEN 9 ELSE id
+   END</literal> is <literal>CASEWHENID=1THEN9ELSEIDEND</literal>.  A column has
+   its own name, without that of the table.  The case of the letters follows
+   <varname>ivorysql.identifier_case_switch</varname>, as in a name in double
+   quotes.  These names can be used:
+<programlisting>
+SELECT "COUNT(*)" FROM (SELECT count(*) FROM emp);
+
+BEGIN
+  FOR r IN (SELECT dept, max(sal) FROM emp GROUP BY dept) LOOP
+    DBMS_OUTPUT.PUT_LINE(r."MAX(SAL)");
+  END LOOP;
+END;
+</programlisting>
+  </para>
+
+  <para>
+   <command>CREATE TABLE AS</command> and <command>CREATE VIEW</command> need an
+   alias for each expression, or a list of names for the new columns.
+   Otherwise they fail with <literal>ORA-00998</literal>.
+  </para>
+
+  <para>
+   With the setting <xref linkend="guc-ivorysql-expression-names"/> a client can
+   get <productname>PostgreSQL</productname>'s names instead.  It applies to the
+   statements that the client sends.  PL/iSQL always uses
+   <productname>Oracle</productname>'s names, and functions in other languages
+   always use <productname>PostgreSQL</productname>'s, so a stored function or
+   view doesn't change with the setting.  A view that <command>CREATE FORCE
+   VIEW</command> made with errors is compiled with
+   <productname>Oracle</productname>'s names later.
+  </para>
+
+  <para>
+   The name that the client gets can have any length, but all other names are
+   limited to 63 bytes (see <xref linkend="sql-syntax-identifiers"/>).  So the
+   names of longer expressions are cut in subqueries, views and PL/iSQL
+   records, and also in the result of a set operation such as
+   <literal>UNION</literal>, and of <literal>SELECT * FROM (SELECT
+   ...)</literal>.
+  </para>
+
+  <para>
+   <literal>ORDER BY id</literal> sorts by the column <literal>id</literal> of
+   the table, and not by an expression that got this name as
+   <productname>PostgreSQL</productname>'s name.  The name of the expression
+   only counts if no table of the query has such a column.
   </para>
  </sect2>
 

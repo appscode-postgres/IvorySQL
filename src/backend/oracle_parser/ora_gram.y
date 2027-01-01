@@ -49,12 +49,14 @@
 #include "catalog/index.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_am.h"
+#include "catalog/pg_collation.h"
 #include "catalog/pg_trigger.h"
 #include "commands/defrem.h"
 #include "commands/trigger.h"
 #include "ora_gramparse.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
+#include "parser/parse_target.h"
 #include "parser/parse_type.h"
 #include "parser/parser.h"
 #include "parser/scansup.h"
@@ -302,6 +304,7 @@ static AlterTableCmd *makeModifyColumnTypeOrVisibilityCmd(char *colname,
 												  TypeName *typeName,
 												  int location);
 static bool oracleJoinOpExists(const Node *expr);
+static char *expression_name(Node *expr, int start, int end, ora_core_yyscan_t yyscanner);
 
 %}
 
@@ -23878,6 +23881,14 @@ target_el:	a_expr AS ColLabel
 						$$->val = (Node *) $1;
 						$$->location = @1;
 					}
+
+					/*
+					 * The parser always has to read the next token to know
+					 * that the expression ends here, so yylloc is the location
+					 * of that token.
+					 */
+					if (pg_yyget_extra(yyscanner)->ora_names)
+						$$->exprname = expression_name($$->val, @1, yylloc, yyscanner);
 				}
 			| '*'
 				{
@@ -25652,6 +25663,52 @@ static void
 ora_base_yyerror(YYLTYPE *yylloc, ora_core_yyscan_t yyscanner, const char *msg)
 {
 	parser_yyerror(msg);
+}
+
+/*
+ * The name that Oracle gives to an expression in a SELECT list that has no
+ * alias: its text in capital letters and without white space, also in string
+ * literals, quoted names and comments.  Returns NULL for simple columns, which
+ * have their own names.
+ *
+ * As in a name in double quotes, the case of the letters follows
+ * ivorysql.identifier_case_switch then.  The name is not cut here.
+ */
+static char *
+expression_name(Node *expr, int start, int end, ora_core_yyscan_t yyscanner)
+{
+	const char *src = pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf + start;
+	int			len = end - start;
+	char	   *result;
+	char	   *dst;
+	bool		ascii = true;
+
+	if ((IsA(expr, ColumnRef) || IsA(expr, ColumnRefOrFuncCall)) &&
+		!IsPseudoColumn(expr, true))
+		return NULL;
+
+	if (start < 0 || len <= 0)
+		return NULL;
+
+	dst = result = palloc(len + 1);
+	for (int i = 0; i < len; i++)
+	{
+		if (scanner_isspace(src[i]))
+			continue;
+		if (IS_HIGHBIT_SET(src[i]))
+			ascii = false;
+		*dst++ = pg_ascii_toupper((unsigned char) src[i]);
+	}
+	*dst = '\0';
+
+	if (!ascii)
+		result = str_toupper(result, dst - result, DEFAULT_COLLATION_OID);
+
+	if (enable_case_switch && identifier_case_switch != NORMAL &&
+		!identifier_case_from_pg_dump)
+		result = downcase_identifier(result, strlen(result), false, false);
+
+	return result;
 }
 
 static RawStmt *

@@ -17,6 +17,9 @@
 #include "parser/parse_node.h"
 
 
+extern bool IsPseudoColumn(Node *expr, bool connectBy);
+extern void checkExpressionAliases(Node *query, const char *queryString);
+extern void truncateExpressionNames(List *targetlist);
 extern List *transformTargetList(ParseState *pstate, List *targetlist,
 								 ParseExprKind exprKind);
 extern List *transformExpressionList(ParseState *pstate, List *exprlist,

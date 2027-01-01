@@ -19,6 +19,7 @@
 #include "catalog/namespace.h"
 #include "catalog/pg_type.h"
 #include "funcapi.h"
+#include "mb/pg_wchar.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
@@ -29,6 +30,7 @@
 #include "parser/parse_target.h"
 #include "parser/parse_type.h"
 #include "parser/parsetree.h"
+#include "parser/scansup.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
@@ -61,6 +63,8 @@ static List *ExpandSingleTable(ParseState *pstate, ParseNamespaceItem *nsitem,
 static List *ExpandRowReference(ParseState *pstate, Node *expr,
 								bool make_target_entry);
 static int	FigureColnameInternal(Node *node, char **name);
+static void setExpressionName(ParseState *pstate, TargetEntry *tle,
+							  ResTarget *res);
 
 
 /*
@@ -140,6 +144,96 @@ transformTargetEntry(ParseState *pstate,
 
 
 /*
+ * setExpressionName()
+ *	Give an expression without an alias the name that it has in Oracle.
+ *
+ * The result of a statement can have names of any length, see
+ * SendRowDescriptionMessage().  Where the names can be used in an enclosing
+ * query, they are cut like all identifiers.
+ */
+static void
+setExpressionName(ParseState *pstate, TargetEntry *tle, ResTarget *res)
+{
+	/*
+	 * A column, a value of a sequence, and a function without arguments and
+	 * parentheses have their own names, without those of the table and so on.
+	 */
+	if (IsA(res->val, ColumnRef) || IsA(res->val, ColumnRefOrFuncCall))
+		return;
+
+	tle->resname = pstrdup(res->exprname);
+	if (pstate->parentParseState != NULL)
+		truncate_identifier(tle->resname, strlen(tle->resname), false);
+
+	/* see findTargetlistEntrySQL92 */
+	pstate->p_invented_names = bms_add_member(pstate->p_invented_names,
+											  tle->resno);
+}
+
+/*
+ * IsPseudoColumn()
+ *	Is this ROWNUM, ROWID or, in a query with CONNECT BY, LEVEL?
+ */
+bool
+IsPseudoColumn(Node *expr, bool connectBy)
+{
+	Node	   *field = NULL;
+
+	if (IsA(expr, ColumnRefOrFuncCall))
+		expr = (Node *) ((ColumnRefOrFuncCall *) expr)->cref;
+	if (IsA(expr, ColumnRef))
+		field = llast(((ColumnRef *) expr)->fields);
+
+	return field != NULL && IsA(field, String) &&
+		(pg_strcasecmp(strVal(field), "rownum") == 0 ||
+		 pg_strcasecmp(strVal(field), "rowid") == 0 ||
+		 (connectBy && pg_strcasecmp(strVal(field), "level") == 0));
+}
+
+/*
+ * checkExpressionAliases()
+ *	In Oracle, the columns of a table or view must be columns or have an alias.
+ */
+void
+checkExpressionAliases(Node *query, const char *queryString)
+{
+	SelectStmt *stmt = (SelectStmt *) query;
+
+	if (!IsA(query, SelectStmt))
+		return;
+
+	/* The first query of a set operation has the names. */
+	while (stmt->op != SETOP_NONE)
+		stmt = stmt->larg;
+
+	foreach_node(ResTarget, res, stmt->targetList)
+	{
+		if (res->exprname != NULL &&
+			((!IsA(res->val, ColumnRef) && !IsA(res->val, ColumnRefOrFuncCall)) ||
+			 IsPseudoColumn(res->val, stmt->connectBy != NULL)))
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("ORA-00998: must name this expression with a column alias"),
+					 res->location >= 0 && queryString != NULL ?
+					 errposition(pg_mbstrlen_with_len(queryString, res->location) + 1) : 0));
+	}
+}
+
+/*
+ * truncateExpressionNames()
+ *	Cut long names of expressions, for a table or view with these columns.
+ */
+void
+truncateExpressionNames(List *targetlist)
+{
+	foreach_node(TargetEntry, tle, targetlist)
+	{
+		if (tle->resname != NULL)
+			truncate_identifier(tle->resname, strlen(tle->resname), false);
+	}
+}
+
+/*
  * transformTargetList()
  * Turns a list of ResTarget's into a list of TargetEntry's.
  *
@@ -154,6 +248,7 @@ transformTargetList(ParseState *pstate, List *targetlist,
 	List	   *p_target = NIL;
 	bool		expand_star;
 	ListCell   *o_target;
+	TargetEntry *tle;
 
 	/* Shouldn't have any leftover multiassign items at start */
 	Assert(pstate->p_multiassign_exprs == NIL);
@@ -207,13 +302,15 @@ transformTargetList(ParseState *pstate, List *targetlist,
 		 * Not "something.*", or we want to treat that as a plain whole-row
 		 * variable, so transform as a single expression
 		 */
-		p_target = lappend(p_target,
-						   transformTargetEntry(pstate,
-												res->val,
-												NULL,
-												exprKind,
-												res->name,
-												false));
+		tle = transformTargetEntry(pstate,
+								   res->val,
+								   NULL,
+								   exprKind,
+								   res->name,
+								   false);
+		if (res->exprname != NULL)
+			setExpressionName(pstate, tle, res);
+		p_target = lappend(p_target, tle);
 	}
 
 	/*

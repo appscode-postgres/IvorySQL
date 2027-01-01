@@ -146,6 +146,7 @@ SPI_connect_ext(int options)
 	_SPI_current->queryEnv = NULL;
 	_SPI_current->atomic = (options & SPI_OPT_NONATOMIC ? false : true);
 	_SPI_current->internal_xact = false;
+	_SPI_current->ora_names = (options & SPI_OPT_ORA_NAMES) != 0;
 	_SPI_current->outer_processed = SPI_processed;
 	_SPI_current->outer_tuptable = SPI_tuptable;
 	_SPI_current->outer_result = SPI_result;
@@ -2388,7 +2389,8 @@ _SPI_prepare_plan(const char *src, SPIPlanPtr plan)
 	/*
 	 * Parse the request string into a list of raw parse trees.
 	 */
-	raw_parsetree_list = raw_parser(src, plan->parse_mode);
+	raw_parsetree_list = raw_parser_ext(src, plan->parse_mode,
+										_SPI_current->ora_names);
 
 	/*
 	 * Do parse analysis and rule rewrite for each raw parsetree, storing the
@@ -2499,7 +2501,8 @@ _SPI_prepare_oneshot_plan(const char *src, SPIPlanPtr plan)
 	/*
 	 * Parse the request string into a list of raw parse trees.
 	 */
-	raw_parsetree_list = raw_parser(src, plan->parse_mode);
+	raw_parsetree_list = raw_parser_ext(src, plan->parse_mode,
+										_SPI_current->ora_names);
 
 	/*
 	 * Construct plancache entries, but don't do parse analysis yet.
