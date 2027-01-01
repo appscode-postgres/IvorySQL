@@ -1194,6 +1194,25 @@ VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
      database, so that <literal>ASCII(N'&eacute;')</literal> is also 50089 and not 233.
     </para>
     <para>
+     This matters for programs that come from an Oracle database with a single
+     byte character set, such as <literal>WE8MSWIN1252</literal> or
+     <literal>WE8ISO8859P1</literal>.  There, <literal>CHR(233)</literal> is
+     <literal>&eacute;</literal>, and in a <literal>UTF8</literal> database it
+     is an error, here as a clear message and in Oracle as a broken string.
+     Codes below 128, such as <literal>CHR(10)</literal>, are the same
+     everywhere.  For the others, replace <literal>CHR(n)</literal> with
+     <literal>NCHR(n)</literal>, which works for all characters of
+     <literal>WE8ISO8859P1</literal>.  In <literal>WE8MSWIN1252</literal>, the
+     codes from 128 to 159 have other numbers in Unicode:
+     <literal>CHR(128)</literal>, the euro sign, becomes
+     <literal>NCHR(8364)</literal>.  <function>ASCII</function> needs the same
+     care, as <literal>ASCII('&eacute;')</literal> is 50089 in
+     <literal>UTF8</literal>.  The alternative is a database with the encoding
+     <literal>WIN1252</literal> or <literal>LATIN1</literal>, where
+     <literal>CHR(233)</literal> and <literal>ASCII</literal> give the same
+     results as in these Oracle databases.
+    </para>
+    <para>
      In PostgreSQL mode, <function>chr</function> and
      <function>ascii</function> have the code in Unicode, unless the schema
      <literal>sys</literal> is before <literal>pg_catalog</literal> in the
