@@ -635,6 +635,7 @@ GetNewRelFileNumber(Oid reltablespace, Relation pg_class, char relpersistence)
 			break;
 		case RELPERSISTENCE_UNLOGGED:
 		case RELPERSISTENCE_PERMANENT:
+		case RELPERSISTENCE_GLOBAL_TEMP:
 			procNumber = INVALID_PROC_NUMBER;
 			break;
 		default:

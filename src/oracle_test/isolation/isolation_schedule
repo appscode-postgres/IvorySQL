@@ -147,3 +147,4 @@ test: for-update-wait
 test: cursor-expression
 test: ora-view-use
 test: ora_interval_partition
+test: global-temp

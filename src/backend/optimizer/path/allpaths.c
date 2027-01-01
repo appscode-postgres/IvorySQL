@@ -676,8 +676,13 @@ set_rel_consider_parallel(PlannerInfo *root, RelOptInfo *rel,
 			 * the rest of the necessary infrastructure right now anyway.  So
 			 * for now, bail out if we see a temporary table.
 			 */
-			if (get_rel_persistence(rte->relid) == RELPERSISTENCE_TEMP)
-				return;
+			{
+				char		persistence = get_rel_persistence(rte->relid);
+
+				if (persistence == RELPERSISTENCE_TEMP ||
+					persistence == RELPERSISTENCE_GLOBAL_TEMP)
+					return;
+			}
 
 			/*
 			 * Table sampling can be pushed down to workers if the sample

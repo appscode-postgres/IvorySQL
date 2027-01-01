@@ -394,3 +394,9 @@ test: ora_returning_agg
 
 # an error undoes only the statement
 test: ora_statement_rollback
+
+# Global temporary tables
+# ----------
+
+test: ora_global_temp
+test: ora_private_temp

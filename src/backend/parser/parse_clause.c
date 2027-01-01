@@ -5350,6 +5350,22 @@ getRowidOption(List *defList, bool *value)
 }
 
 /*
+ * Does the list of options make the table a global temporary one?  CREATE TABLE
+ * AS asks for the ROWIDs before the option has changed the persistence.
+ */
+bool
+isGlobalTempOption(List *defList)
+{
+	foreach_node(DefElem, def, defList)
+	{
+		if (def->defnamespace == NULL &&
+			strcmp(def->defname, "global_temporary") == 0)
+			return true;
+	}
+	return false;
+}
+
+/*
  * Given an option list, return true if the table to be created should have row
  * numbers for its ROWIDs.  allowRowid is false for other relations.
  *
@@ -5376,6 +5392,8 @@ interpretRowidOption(List *defList, bool allowRowid, char relpersistence)
 		compatible_db == ORA_PARSER &&
 		default_with_rowids &&
 		relpersistence != RELPERSISTENCE_TEMP &&
+		relpersistence != RELPERSISTENCE_GLOBAL_TEMP &&
+		!isGlobalTempOption(defList) &&
 		!creating_extension &&
 		IsNormalProcessingMode() && IsUnderPostmaster;
 }

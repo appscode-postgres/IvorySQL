@@ -2908,6 +2908,129 @@ SELECT * FROM quarters UNPIVOT (amount FOR quarter IN (q1, q2, q3 AS 'third'));
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-global-temp">
+  <title>Global Temporary Tables</title>
+
+  <para>
+   In Oracle mode, <command>CREATE GLOBAL TEMPORARY TABLE</command> makes a table as
+   in <productname>Oracle</productname>: the definition is permanent and can be used
+   by everybody with the privileges, but each session sees only the rows that it has
+   inserted itself.
+<synopsis>
+CREATE GLOBAL TEMPORARY TABLE [ IF NOT EXISTS ] <replaceable>table_name</replaceable> ( ... )
+    [ ON COMMIT { DELETE | PRESERVE } ROWS ] [ AS <replaceable>query</replaceable> ]
+</synopsis>
+   With <literal>ON COMMIT DELETE ROWS</literal>, the default, the rows are there
+   until the end of the transaction, with <literal>ON COMMIT PRESERVE ROWS</literal>
+   until the end of the session.  <command>TRUNCATE</command> removes only the rows
+   of the session, and so does <command>DISCARD TEMP</command>.
+  </para>
+
+  <para>
+   The table belongs to an ordinary schema, so views, functions, packages and
+   triggers can refer to it.  It can have indexes, constraints, defaults and
+   identity columns.  As in <productname>Oracle</productname>, foreign keys from or
+   to such a table, partitions, inheritance and rebuilding its indexes are not
+   possible, and neither are <command>REPACK</command> and
+   <command>CLUSTER</command>.  The rows are not written to the write-ahead log, not
+   replicated, and not dumped.  On a standby server the table can't be read.
+  </para>
+
+  <para>
+   A routine with <literal>PRAGMA AUTONOMOUS_TRANSACTION</literal> has its own rows
+   in a table with <literal>ON COMMIT DELETE ROWS</literal>, and doesn't see those
+   of its caller.  In a table with <literal>ON COMMIT PRESERVE ROWS</literal> it sees
+   the rows that were committed in the session, and the caller sees the rows that the
+   routine commits.  It can't <command>TRUNCATE</command> such a table while the
+   caller uses it (<literal>ORA-14462</literal>), and can't use one that the caller
+   has truncated in its transaction (<literal>ORA-14450</literal>).
+  </para>
+
+  <para>
+   The rows have a <structfield>ROWID</structfield> that programs can use within the
+   session.  It isn't stored, unless the table is created <literal>WITH
+   ROWID</literal>, so <command>UPDATE</command> changes it, see <xref
+   linkend="datatype-rowid-update"/>.
+  </para>
+
+  <para>
+   <application>pg_dump</application> writes the table with the storage parameter
+   <literal>global_temporary</literal>, which is <literal>delete</literal> or
+   <literal>preserve</literal>.  <command>CREATE TABLE ... WITH (global_temporary =
+   preserve)</command> is the same as the statement above, also in
+   <productname>PostgreSQL</productname> mode.  There,
+   <literal>GLOBAL TEMPORARY</literal> still means an ordinary temporary table.
+  </para>
+
+  <sect3 id="ivorysql-ora-global-temp-ddl">
+   <title>Changing the Definition</title>
+
+   <para>
+    While any session uses the table, also the current one, <command>ALTER
+    TABLE</command> fails with <literal>ORA-14450</literal>, and <command>DROP
+    TABLE</command>, <command>CREATE INDEX</command> and <command>DROP
+    INDEX</command> with <literal>ORA-14452</literal>.  A session uses the table
+    from the first inserted row until the end of the transaction, or, with
+    <literal>ON COMMIT PRESERVE ROWS</literal>, until it runs
+    <command>TRUNCATE</command> or ends.  Connections in a pool should therefore
+    <command>TRUNCATE</command> such tables, or run <command>DISCARD</command>.
+    An <command>INSERT</command> that is rolled back doesn't count, if the table had
+    no rows before.
+   </para>
+
+   <para>
+    These commands, and <command>ALTER TABLE ... RENAME</command> as well, also wait
+    for open transactions that have only read the table, which they don't in
+    <productname>Oracle</productname>.
+   </para>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-global-temp-stats">
+   <title>Statistics</title>
+
+   <para>
+    Autovacuum does nothing for these tables.  The number of rows that the planner
+    assumes is always that of the session.  The statistics about the values are
+    shared: they come from the rows of the session that ran
+    <command>ANALYZE</command> last, in whatever session that was.  As others could
+    learn values from them, only the owner of the table and superusers see them in
+    <structname>pg_stats</structname>, and only for those the planner uses them with
+    functions and operators that are not leakproof.  <command>ANALYZE</command> by
+    others than the owner needs the <literal>MAINTAIN</literal> privilege.
+    <structname>pg_class</structname> and <literal>NUM_ROWS</literal> in
+    <structname>USER_TABLES</structname> show no number of rows, and the numbers in
+    <structname>pg_stat_all_tables</structname> are for all sessions together.
+   </para>
+
+   <para>
+    A session that keeps rows in a table with <literal>ON COMMIT PRESERVE
+    ROWS</literal> for a very long time holds back the freezing of old transaction
+    IDs for the whole database, as autovacuum can't process them; see <xref
+    linkend="vacuum-for-wraparound"/>.  <command>VACUUM</command> in that session,
+    or <command>TRUNCATE</command>, helps.
+   </para>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-private-temp">
+   <title>Private Temporary Tables</title>
+
+   <para>
+<synopsis>
+CREATE PRIVATE TEMPORARY TABLE [ IF NOT EXISTS ] ORA$PTT_<replaceable>name</replaceable> ( ... )
+    [ ON COMMIT { DROP | PRESERVE } DEFINITION ] [ AS <replaceable>query</replaceable> ]
+</synopsis>
+    makes an ordinary temporary table of <productname>PostgreSQL</productname>, which
+    only the session knows.  With <literal>DROP DEFINITION</literal>, the default, it
+    is dropped at the end of the transaction, so without an open transaction it is
+    gone at once.  With <literal>PRESERVE DEFINITION</literal> it exists until the
+    end of the session, unless the transaction that created it is rolled back.  The
+    name must begin with <literal>ORA$PTT_</literal>, and other tables can't be
+    created with such a name.  Indexes, constraints and defaults are possible, unlike
+    in <productname>Oracle</productname>.
+   </para>
+  </sect3>
+ </sect2>
+
  <sect2 id="ivorysql-ora-ddl">
   <title>Clauses in <acronym>DDL</acronym> Scripts of Oracle</title>
 

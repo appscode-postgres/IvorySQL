@@ -22,6 +22,7 @@
 #include "access/twophase.h"
 #include "access/xact.h"
 #include "access/xlog.h"
+#include "catalog/global_temp.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_authid.h"
 #include "catalog/pg_inherits.h"
@@ -89,6 +90,8 @@ static void ProcessUtilitySlow(ParseState *pstate,
 							   DestReceiver *dest,
 							   QueryCompletion *qc);
 static void ExecDropStmt(DropStmt *stmt, bool isTopLevel);
+static void RangeVarCallbackForCreateIndex(const RangeVar *relation,
+										   Oid relId, Oid oldRelId, void *arg);
 
 /*
  * CommandIsReadOnly: is an executable query read-only?
@@ -1145,6 +1148,20 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 }
 
 /*
+ * Callback to RangeVarGetRelidExtended() for CREATE INDEX: check the
+ * ownership, and don't wait for the end of other sessions that have rows in a
+ * global temporary table.
+ */
+static void
+RangeVarCallbackForCreateIndex(const RangeVar *relation,
+							   Oid relId, Oid oldRelId, void *arg)
+{
+	RangeVarCallbackOwnsRelation(relation, relId, oldRelId, arg);
+	if (OidIsValid(relId))
+		GlobalTempCheckNotInUse(relId, false);
+}
+
+/*
  * The "Slow" variant of ProcessUtility should only receive statements
  * supported by the event triggers facility.  Therefore, we always
  * perform the trigger support calls if the context allows it.
@@ -1557,7 +1574,7 @@ ProcessUtilitySlow(ParseState *pstate,
 					relid =
 						RangeVarGetRelidExtended(stmt->relation, lockmode,
 												 0,
-												 RangeVarCallbackOwnsRelation,
+												 RangeVarCallbackForCreateIndex,
 												 NULL);
 
 					/*

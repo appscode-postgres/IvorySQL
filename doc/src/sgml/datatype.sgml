@@ -5326,8 +5326,9 @@ INSERT INTO t (id) VALUES (2) RETURNING rowid INTO r;
      </listitem>
      <listitem>
       <para>
-       Temporary tables, tables of extensions, and tables that are created in
-       PostgreSQL mode only get it with <literal>WITH ROWID</literal>.
+       Temporary tables, also global ones, tables of extensions, and tables that
+       are created in PostgreSQL mode only get it with <literal>WITH
+       ROWID</literal>.
        Materialized views never have it.
       </para>
      </listitem>

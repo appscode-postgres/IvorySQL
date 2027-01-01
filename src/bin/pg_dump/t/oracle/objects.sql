@@ -707,3 +707,26 @@ INSERT INTO iv_date VALUES (DATE '2023-01-01', 1), (DATE '2024-05-05', 1), (DATE
 CREATE TABLE iv_time (a timestamp(3)) PARTITION BY RANGE (a) INTERVAL (NUMTODSINTERVAL(1.5, 'SECOND'))
   (PARTITION p0 VALUES LESS THAN (TIMESTAMP '2024-01-01 00:00:00'));
 INSERT INTO iv_time VALUES (TIMESTAMP '2024-01-01 00:00:02.999');
+
+-- Global temporary tables; their rows are never dumped
+CREATE GLOBAL TEMPORARY TABLE gt_del (
+  id number GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  v varchar2(20) DEFAULT 'none' NOT NULL,
+  c clob
+) ON COMMIT DELETE ROWS;
+CREATE GLOBAL TEMPORARY TABLE gt_keep (id number, v varchar2(20), CONSTRAINT gt_keep_ck CHECK (id > 0)) ON COMMIT PRESERVE ROWS;
+CREATE INDEX gt_keep_v ON gt_keep (upper(v));
+COMMENT ON TABLE gt_keep IS 'rows of the session';
+INSERT INTO gt_keep VALUES (1, 'not dumped');
+ANALYZE gt_keep;
+CREATE VIEW gt_view AS SELECT d.id, k.v FROM gt_del d JOIN gt_keep k ON k.id = d.id;
+CREATE TRIGGER gt_trg BEFORE INSERT ON gt_keep FOR EACH ROW
+BEGIN :new.v := :new.v || '!'; END;
+/
+CREATE PACKAGE gt_pkg IS FUNCTION first RETURN varchar2; END;
+/
+CREATE PACKAGE BODY gt_pkg IS
+  FUNCTION first RETURN varchar2 IS r gt_keep%ROWTYPE;
+  BEGIN SELECT * INTO r FROM gt_keep ORDER BY id FETCH FIRST 1 ROW ONLY; RETURN r.v; END;
+END;
+/
