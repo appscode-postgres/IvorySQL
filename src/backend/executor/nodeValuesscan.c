@@ -125,7 +125,7 @@ ValuesNext(ValuesScanState *node)
 			 * of the expressions, which is a win, because they're only going
 			 * to be used once under normal circumstances.
 			 */
-			exprstatelist = ExecInitExprList(exprlist, NULL);
+			exprstatelist = ExecInitValuesRow(exprlist, NULL);
 		}
 
 		/* parser should have checked all sublists are the same length */
@@ -307,8 +307,8 @@ ExecInitValuesScan(ValuesScan *node, EState *estate, int eflags)
 			saved_jit_flags = estate->es_jit_flags;
 			estate->es_jit_flags = PGJIT_NONE;
 
-			scanstate->exprstatelists[i] = ExecInitExprList(exprs,
-															&scanstate->ss.ps);
+			scanstate->exprstatelists[i] = ExecInitValuesRow(exprs,
+															 &scanstate->ss.ps);
 
 			estate->es_jit_flags = saved_jit_flags;
 		}

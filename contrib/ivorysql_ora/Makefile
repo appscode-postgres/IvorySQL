@@ -107,6 +107,7 @@ ORA_REGRESS = \
 	ora_arguments \
 	ora_like_operator \
 	ora_like_char \
+	ora_char_blanks \
 	ora_like_bigint \
 	ora_xml_functions \
 	dbms_utility \

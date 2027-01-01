@@ -230,4 +230,7 @@ CREATE TABLE o_tab OF o_t WITH ROWID;
 INSERT INTO o_tab VALUES (1,'one'),(2,'two');
 CREATE TABLE rw_gone (a int) WITH ROWID;
 ALTER TABLE rw_gone SET WITHOUT ROWID;
+CREATE SEQUENCE seq_default START WITH 7;
+CREATE TABLE has_seq_default (id number DEFAULT seq_default.NEXTVAL, cur int DEFAULT app.seq_default.CURRVAL, n int);
+INSERT INTO has_seq_default (n) VALUES (1), (2);
 CREATE OR REPLACE FORCE VIEW fv AS SELECT * FROM does_not_exist;

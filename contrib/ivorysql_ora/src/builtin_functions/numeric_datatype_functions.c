@@ -165,6 +165,16 @@ ora_to_number(PG_FUNCTION_ARGS)
 
 	if (hex_width > 0)
 		result = ora_to_number_hex(value, hex_width);
+	else if (fmt != NULL)
+	{
+		const char *str = VARDATA_ANY(value);
+		int			len = VARSIZE_ANY_EXHDR(value);
+
+		/* The format doesn't match the padding of CHAR inputs. */
+		while (len > 1 && str[len - 1] == ' ')
+			len--;
+		result = ora_to_number_internal(cstring_to_text_with_len(str, len), fmt);
+	}
 	else
 		result = ora_to_number_internal(value, fmt);
 

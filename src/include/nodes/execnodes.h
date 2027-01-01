@@ -159,6 +159,9 @@ typedef struct ExprState
 	 * ExecInitExprRec().
 	 */
 	ErrorSaveContext *escontext;
+
+	/* values of Oracle sequence pseudocolumns, see ExecPushSequenceSteps() */
+	List	   *sequence_values;
 } ExprState;
 
 

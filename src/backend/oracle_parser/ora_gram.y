@@ -709,7 +709,7 @@ static bool oracleJoinOpExists(const Node *expr);
 %type <node> param_mode
 %type <boolean>	opt_do_from_where
 
-%type <list>	modify_clause modify_column_list modify_column_item
+%type <list>	modify_clause modify_column_list modify_column_item modify_column_default
 %type <ival>	modify_column_null
 %type <boolean>	opt_with opt_by
 
@@ -4062,6 +4062,28 @@ modify_column_item:
 
 					$$ = list_make2(m, n);
 				}
+			/* MODIFY <colname> [<typename>] DEFAULT <expr> [NOT NULL | NULL] */
+			| ColId modify_column_default
+				{
+					foreach_node(AlterTableCmd, n, $2)
+						n->name = $1;
+					$$ = $2;
+				}
+			| ColId Typename modify_column_default
+				{
+					AlterTableCmd *m = makeNode(AlterTableCmd);
+					ColumnDef  *def = makeNode(ColumnDef);
+
+					m->subtype = AT_AlterColumnType;
+					m->def = (Node *) def;
+					/* We only use these fields of the ColumnDef node */
+					def->typeName = $2;
+					def->location = @1;
+
+					$$ = lcons(m, $3);
+					foreach_node(AlterTableCmd, n, $$)
+						n->name = $1;
+				}
 			/* MODIFY <colname> {NOT NULL | NULL} */
 			| ColId modify_column_null
 				{
@@ -4122,6 +4144,27 @@ modify_column_item:
 modify_column_null:
 			NOT NULL_P						{ $$ = true; }
 			| NULL_P						{ $$ = false; }
+		;
+
+modify_column_default:
+			DEFAULT b_expr
+				{
+					AlterTableCmd *n = makeNode(AlterTableCmd);
+
+					n->subtype = AT_ColumnDefault;
+					n->def = $2;
+					$$ = list_make1(n);
+				}
+			| DEFAULT b_expr modify_column_null
+				{
+					AlterTableCmd *m = makeNode(AlterTableCmd);
+					AlterTableCmd *n = makeNode(AlterTableCmd);
+
+					m->subtype = AT_ColumnDefault;
+					m->def = $2;
+					n->subtype = $3 ? AT_SetNotNull : AT_DropNotNull;
+					$$ = list_make2(m, n);
+				}
 		;
 
 set_access_method_name:

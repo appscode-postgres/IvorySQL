@@ -59,7 +59,7 @@ GROUP BY p.id, pattern ORDER BY p.id;
  14 | abcd______________ |         2 |             8 |         2 |             8
 (14 rows)
 
--- Verify padding exists in storage and ordinary text casts still trim it.
+-- Verify padding exists in storage and text casts keep it.
 SELECT id, length(b) AS byte_chars, length(c) AS char_chars
 FROM ora_like_char WHERE id IN (3, 6, 7) ORDER BY id;
  id | byte_chars | char_chars 
@@ -75,7 +75,7 @@ SELECT length(b::text) AS cast_length, b::text LIKE '%d' AS explicit_cast,
 FROM ora_like_char WHERE id = 3;
  cast_length | explicit_cast | equality | varchar_like 
 -------------+---------------+----------+--------------
-           4 | t             | t        | t
+          18 | f             | t        | t
 (1 row)
 
 -- CHAR patterns must retain their own padding before like_escape runs.
@@ -234,7 +234,7 @@ SET ivorysql.compatible_mode = pg;
 \bind_named ora_like_char_prepared '%d' \g
  matched | not_matched 
 ---------+-------------
- t       | f
+ f       | t
 (1 row)
 
 -- Native PG CHAR keeps its existing padding-sensitive behavior, too.

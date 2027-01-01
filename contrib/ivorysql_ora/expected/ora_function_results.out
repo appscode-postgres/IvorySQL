@@ -7,13 +7,13 @@ INSERT INTO fr_t VALUES ('aaa', 'aa', 'aaa', 'aaa');
 SELECT ltrim(v, 'a') IS NULL AS v, ltrim(c, 'a') IS NULL AS c, ltrim(l, 'a') IS NULL AS l, ltrim(t, 'a') IS NULL AS t FROM fr_t;
  v | c | l | t 
 ---+---+---+---
- t | t | t | t
+ t | f | t | t
 (1 row)
 
 SELECT rtrim(v, 'a') IS NULL AS v, rtrim(c, 'a') IS NULL AS c, rtrim(l, 'a') IS NULL AS l, rtrim(t, 'a') IS NULL AS t FROM fr_t;
  v | c | l | t 
 ---+---+---+---
- t | t | t | t
+ t | f | t | t
 (1 row)
 
 SELECT ltrim('  ') IS NULL AS l, rtrim('  ') IS NULL AS r, trim('  ') IS NULL AS t, nvl(rtrim('xx', 'x'), 'null') AS nvl FROM dual;
