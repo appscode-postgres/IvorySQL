@@ -281,6 +281,9 @@ SELECT v.c, upper(v.c), w.c AS with_c, x.c AS value, y.c AS new_value
 SELECT DISTINCT c, upper(c), CASE WHEN id = 1 THEN c END AS "case" FROM lt WHERE id = 1;
 SELECT c, upper(c), coalesce(c, 'x') FROM lt WHERE id = 1 GROUP BY c;
 SELECT count(*), to_clob(max(id)) FROM lt;
+SELECT lag(c, 0) OVER (ORDER BY id) AS lag, first_value(c || 'x') OVER (ORDER BY id) AS first,
+  CONNECT_BY_ROOT c AS root, CAST(id AS clob) AS "cast", json_array(c RETURNING clob) AS json
+  FROM lt WHERE id = 1 START WITH id = 1 CONNECT BY PRIOR id = -id;
 SELECT CASE WHEN id = 1 THEN c END AS "case", upper(c), to_clob('x') FROM lt WHERE id = 1
   UNION ALL SELECT to_clob('x'), to_clob('x'), to_clob('x') FROM dual WHERE false;
 (SELECT to_clob('x') AS c FROM dual UNION SELECT to_clob('x') FROM dual) EXCEPT SELECT c FROM lt WHERE id = 1;

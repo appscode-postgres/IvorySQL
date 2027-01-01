@@ -1746,10 +1746,15 @@ BEGIN
   q('e values') := 'SELECT x.c FROM lob_ref_t t, LATERAL (VALUES (t.c)) x(c) WHERE id = 1';
   q('f attribute') := 'SELECT (o).c FROM lob_ref_ot';
   q('g with, distinct') := 'WITH d AS (UPDATE lob_ref_t SET n = 1 WHERE id = 1 RETURNING c) SELECT DISTINCT c FROM d';
+  q('k analytic function') := 'SELECT LAG(c, 0) OVER (ORDER BY id) FROM lob_ref_t WHERE id = 1';
+  q('l connect by root') := 'SELECT CONNECT_BY_ROOT c FROM lob_ref_t WHERE id = 1 START WITH id = 1 CONNECT BY PRIOR id = -id';
+  q('m aggregate') := 'SELECT ANY_VALUE(c) FROM lob_ref_t WHERE id = 1';
   -- new ones
   q('h union all, new') := 'SELECT c || ''q'' FROM lob_ref_t WHERE id = 1 UNION ALL SELECT to_clob(''q'') FROM dual WHERE 1 = 2';
   q('i group by, new') := 'SELECT UPPER(c) FROM lob_ref_t WHERE id = 1 GROUP BY c';
   q('j to_clob of a function') := 'SELECT TO_CLOB(lob_ref_f(c)) FROM lob_ref_t WHERE id = 1';
+  q('n cast') := 'SELECT CAST(TO_CHAR(id) AS clob) FROM lob_ref_t WHERE id = 1';
+  q('o json') := 'SELECT JSON_ARRAY(c RETURNING clob) FROM lob_ref_t WHERE id = 1';
   name := q.FIRST;
   WHILE name IS NOT NULL LOOP
     lob_ref_start(l1, l2);
