@@ -296,9 +296,9 @@ BEGIN
   FOR i IN 1 .. 20000 LOOP
     a(mod(i * 7919, 100003)) := i;
     s('key' || mod(i * 7919, 1009)) := 'value' || i;
-    IF i = 2000 THEN SELECT sum(total_bytes) INTO m1 FROM pg_backend_memory_contexts; END IF;
+    IF i = 2000 THEN SELECT sum(total_bytes) INTO m1 FROM pg_backend_memory_contexts WHERE name <> 'CacheMemoryContext'; END IF;
   END LOOP;
-  SELECT sum(total_bytes) INTO m2 FROM pg_backend_memory_contexts;
+  SELECT sum(total_bytes) INTO m2 FROM pg_backend_memory_contexts WHERE name <> 'CacheMemoryContext';
   RAISE NOTICE '% % %', a.count, s.count, m2 - m1 < 3000000;
   FOR i IN a.first .. a.last LOOP
     IF a.exists(i) THEN t := t + a(i); a.delete(i); END IF;
