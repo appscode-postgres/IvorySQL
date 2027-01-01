@@ -390,6 +390,19 @@ get_expr_result_type(Node *expr,
 			return TYPEFUNC_RECORD;
 		}
 	}
+	else if (expr && exprType(expr) == RECORDOID && exprTypmod(expr) >= 0)
+	{
+		/*
+		 * A PL/iSQL variable or collection element of a declared record type
+		 * has a registered typmod, which tells its fields.
+		 */
+		if (resultTypeId)
+			*resultTypeId = RECORDOID;
+		if (resultTupleDesc)
+			*resultTupleDesc = lookup_rowtype_tupdesc_copy(RECORDOID,
+														   exprTypmod(expr));
+		return TYPEFUNC_COMPOSITE;
+	}
 	else
 	{
 		/* handle as a generic expression; no chance to resolve RECORD */
@@ -2110,7 +2123,7 @@ build_function_result_tupdesc_d(char prokind,
 
 			tname = (TypeName *) stringToNode(argtypenames[i]);
 
-			pkgtype = LookupPkgTypeByTypename(tname->names, false);
+			pkgtype = LookupPkgTypeByTypename(tname, false);
 			if (pkgtype != NULL)
 			{
 				outargtypes[numoutargs] = pkgtype->basetypid;
@@ -2301,7 +2314,7 @@ build_plisql_function_result_tupdesc_d(char prokind,
 			PkgType    *pkgtype;
 
 			tname = (TypeName *) stringToNode(argtypenames[i]);
-			pkgtype = LookupPkgTypeByTypename(tname->names, false);
+			pkgtype = LookupPkgTypeByTypename(tname, false);
 
 			if (NULL != pkgtype)
 			{

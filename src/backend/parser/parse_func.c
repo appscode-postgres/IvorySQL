@@ -1460,7 +1460,7 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 				if (p_argtypeNames != NULL && strcmp(*p_argtypeNames, "") != 0)
 				{
 					tname = (TypeName *) stringToNode(*p_argtypeNames);
-					pkgtype = LookupPkgTypeByTypename(tname->names, false);
+					pkgtype = LookupPkgTypeByTypename(tname, false);
 
 					if (pkgtype != NULL)
 						argtype_ref_pkgtype = true;
@@ -1471,7 +1471,7 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 				if (rettypeName != NULL && strcmp(rettypeName, "") != 0)
 				{
 					tname = (TypeName *) stringToNode(rettypeName);
-					pkgtype = LookupPkgTypeByTypename(tname->names, false);
+					pkgtype = LookupPkgTypeByTypename(tname, false);
 
 					if (pkgtype != NULL)
 						argtype_ref_pkgtype = true;

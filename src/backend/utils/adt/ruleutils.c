@@ -15171,6 +15171,7 @@ pg_get_function_arg_reference_typerowtype_internal(Tuplestorestate **tupstore,
 	Oid			fieldTypeId;
 	int32		fieldTypMod;
 	Oid			fieldCollation;
+	PkgType    *pkgtype;
 
 	typeName = stringToNode(typename);
 	if (!typeName->pct_type && !typeName->row_type)
@@ -15179,7 +15180,26 @@ pg_get_function_arg_reference_typerowtype_internal(Tuplestorestate **tupstore,
 		return;
 	}
 
-	if (typeName->row_type)
+	pkgtype = LookupPkgTypeByTypename(typeName, false);
+	if (pkgtype != NULL)
+	{
+		if (type_is_rowtype(pkgtype->basetypid))
+		{
+			relid = typeidTypeRelid(pkgtype->basetypid);
+			/* an anonymous record type is known by the name of the variable */
+			relname = OidIsValid(relid) ? get_rel_name(relid) :
+				NameListToString(typeName->names);
+			is_rowtype = true;
+		}
+		else
+		{
+			fieldTypeId = pkgtype->basetypid;
+			fieldTypMod = pkgtype->basetypmod;
+			is_valid_type = true;
+		}
+		pfree(pkgtype);
+	}
+	else if (typeName->row_type)
 	{
 		RangeVar   *rel;
 
@@ -15188,79 +15208,57 @@ pg_get_function_arg_reference_typerowtype_internal(Tuplestorestate **tupstore,
 		relid = RangeVarGetRelid(rel, NoLock, false);
 		is_rowtype = true;
 	}
-	else if (typeName->pct_type)
+	else
 	{
-		PkgType    *pkgtype;
+		RangeVar   *rel = makeRangeVar(NULL, NULL, typeName->location);
+		char	   *field = NULL;
+		AttrNumber	attnum;
 
-		pkgtype = LookupPkgTypeByTypename(typeName->names, false);
-		if (pkgtype != NULL)
+		/* deconstruct the name list */
+		switch (list_length(typeName->names))
 		{
-			if (type_is_rowtype(pkgtype->basetypid))
-			{
-				relid = typeidTypeRelid(pkgtype->basetypid);
-				relname = get_rel_name(relid);
-				is_rowtype = true;
-			}
-			else
-			{
-				fieldTypeId = pkgtype->basetypid;
-				fieldTypMod = pkgtype->basetypmod;
-				is_valid_type = true;
-			}
-			pfree(pkgtype);
+			case 1:
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("improper %%TYPE reference (too few dotted names): %s",
+								NameListToString(typeName->names)),
+						 parser_errposition(NULL, typeName->location)));
+				break;
+			case 2:
+				rel->relname = strVal(linitial(typeName->names));
+				field = strVal(lsecond(typeName->names));
+				break;
+			case 3:
+				rel->schemaname = strVal(linitial(typeName->names));
+				rel->relname = strVal(lsecond(typeName->names));
+				field = strVal(lthird(typeName->names));
+				break;
+			case 4:
+				rel->catalogname = strVal(linitial(typeName->names));
+				rel->schemaname = strVal(lsecond(typeName->names));
+				rel->relname = strVal(lthird(typeName->names));
+				field = strVal(lfourth(typeName->names));
+				break;
+			default:
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("improper %%TYPE reference (too many dotted names): %s",
+								NameListToString(typeName->names)),
+						 parser_errposition(NULL, typeName->location)));
+				break;
 		}
-		else
+
+		relid = RangeVarGetRelid(rel, NoLock, true);
+		attnum = get_attnum(relid, field);
+
+		if (attnum != InvalidAttrNumber)
 		{
-			RangeVar   *rel = makeRangeVar(NULL, NULL, typeName->location);
-			char	   *field = NULL;
-			AttrNumber	attnum;
+			get_atttypetypmodcoll(relid, attnum,
+								  &fieldTypeId, &fieldTypMod, &fieldCollation);
 
-			/* deconstruct the name list */
-			switch (list_length(typeName->names))
-			{
-				case 1:
-					ereport(ERROR,
-							(errcode(ERRCODE_SYNTAX_ERROR),
-							 errmsg("improper %%TYPE reference (too few dotted names): %s",
-									NameListToString(typeName->names)),
-							 parser_errposition(NULL, typeName->location)));
-					break;
-				case 2:
-					rel->relname = strVal(linitial(typeName->names));
-					field = strVal(lsecond(typeName->names));
-					break;
-				case 3:
-					rel->schemaname = strVal(linitial(typeName->names));
-					rel->relname = strVal(lsecond(typeName->names));
-					field = strVal(lthird(typeName->names));
-					break;
-				case 4:
-					rel->catalogname = strVal(linitial(typeName->names));
-					rel->schemaname = strVal(lsecond(typeName->names));
-					rel->relname = strVal(lthird(typeName->names));
-					field = strVal(lfourth(typeName->names));
-					break;
-				default:
-					ereport(ERROR,
-							(errcode(ERRCODE_SYNTAX_ERROR),
-							 errmsg("improper %%TYPE reference (too many dotted names): %s",
-									NameListToString(typeName->names)),
-							 parser_errposition(NULL, typeName->location)));
-					break;
-			}
-
-			relid = RangeVarGetRelid(rel, NoLock, true);
-			attnum = get_attnum(relid, field);
-
-			if (attnum != InvalidAttrNumber)
-			{
-				get_atttypetypmodcoll(relid, attnum,
-									  &fieldTypeId, &fieldTypMod, &fieldCollation);
-
-				/* this construct should never have an array indicator */
-				Assert(typeName->arrayBounds == NIL);
-				is_valid_type = true;
-			}
+			/* this construct should never have an array indicator */
+			Assert(typeName->arrayBounds == NIL);
+			is_valid_type = true;
 		}
 	}
 
@@ -15344,7 +15342,9 @@ pg_get_function_arg_reference_typerowtype_internal(Tuplestorestate **tupstore,
 		}
 	}
 
-	tuplestore_putvalues(*tupstore, tupdesc, values, nulls);
+	/* skip a reference to a column that does not exist any more */
+	if (is_rowtype || is_valid_type)
+		tuplestore_putvalues(*tupstore, tupdesc, values, nulls);
 
 	pfree(typeName);
 }

@@ -175,6 +175,7 @@ typedef struct
 	void		(*package_validator) (Oid objectId, bool is_body,
 									  bool check);
 	PackageCacheItem *(*package_handle) (Oid objectId, bool is_body);
+	bool		(*package_is_current) (PackageCacheItem * item);
 	void	   *(*package_parse) (ParseState *pstate,
 								  PackageCacheItem * item,
 								  List *names,

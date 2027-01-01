@@ -191,6 +191,28 @@ BEGIN
   RETURN c;
 END;
 /
+-- %ROWTYPE of cursors
+CREATE PACKAGE cursor_rows IS
+  CURSOR c(p NUMBER) IS SELECT d.*, p * 2 AS dbl FROM dept d WHERE id = p;
+  TYPE tab IS TABLE OF c%ROWTYPE;
+  TYPE strong IS REF CURSOR RETURN c%ROWTYPE;
+  last c%ROWTYPE;
+  FUNCTION f(r c%ROWTYPE) RETURN tab;
+END;
+/
+CREATE PACKAGE BODY cursor_rows IS
+  CURSOR b IS SELECT count(*) AS n FROM dept;
+  FUNCTION f(r c%ROWTYPE) RETURN tab IS t tab; n b%ROWTYPE;
+  BEGIN
+    OPEN b; FETCH b INTO n; CLOSE b; RAISE NOTICE '% rows', n.n;
+    OPEN c(r.id); FETCH c BULK COLLECT INTO t; CLOSE c; last := t(1); RETURN t;
+  END;
+END;
+/
+CREATE FUNCTION aa_cursor_row(r cursor_rows.c%ROWTYPE) RETURN cursor_rows.c%ROWTYPE IS
+  t cursor_rows.tab;
+BEGIN t := cursor_rows.f(r); RETURN t(1); END;
+/
 CREATE TABLE with_cursor (c SYS_REFCURSOR);
 CREATE FUNCTION pgfn(a integer) RETURNS integer LANGUAGE plpgsql AS $$ BEGIN RETURN a + 1; END $$;
 /

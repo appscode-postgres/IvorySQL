@@ -2011,7 +2011,7 @@ get_func_real_rettype(HeapTuple proc_tup)
 			PkgType *pkgtype;
 
 			tname = (TypeName *) stringToNode(rettypename);
-			pkgtype = LookupPkgTypeByTypename(tname->names, false);
+			pkgtype = LookupPkgTypeByTypename(tname, false);
 
 			if (pkgtype == NULL)
 			{
@@ -2118,7 +2118,7 @@ repl_func_real_argtype(HeapTuple proc_tup, Oid *args, int nargs)
 				if (strcmp(p_argtypeNames[i], "") != 0)
 				{
 					TypeName *tname = stringToNode(p_argtypeNames[i]);
-					PkgType *pkgtype = LookupPkgTypeByTypename(tname->names, false);
+					PkgType *pkgtype = LookupPkgTypeByTypename(tname, false);
 
 					if (pkgtype == NULL)
 					{
@@ -2209,7 +2209,7 @@ get_func_real_allargtype(HeapTuple proc_tup)
 				if (strcmp(p_argtypeNames[i], "") != 0)
 				{
 					TypeName *tname = stringToNode(p_argtypeNames[i]);
-					PkgType *pkgtype = LookupPkgTypeByTypename(tname->names, false);
+					PkgType *pkgtype = LookupPkgTypeByTypename(tname, false);
 
 					if (pkgtype == NULL)
 					{

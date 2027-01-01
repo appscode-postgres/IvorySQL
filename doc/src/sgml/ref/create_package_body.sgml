@@ -68,7 +68,7 @@ END [ <replaceable class="parameter">name</replaceable> ]
 TYPE <replaceable>name</replaceable> IS REF CURSOR [ RETURN <replaceable>record_type</replaceable> ];
 </synopsis>
    With <literal>RETURN</literal>, which takes the <literal>%ROWTYPE</literal>
-   of a table or view or a declared record type, <command>OPEN</command> and
+   of a table, view or cursor or a declared record type, <command>OPEN</command> and
    <command>FETCH</command> raise an error if the query has another number of
    columns than the record type, or a column whose type cannot be assigned to
    that of the field.  This is checked at run time only, and names and lengths
@@ -80,6 +80,21 @@ TYPE <replaceable>name</replaceable> IS REF CURSOR [ RETURN <replaceable>record_
    be followed by a query, or by an expression whose value is the text of the
    query, optionally with <literal>USING</literal> and the values of its bind
    variables, as for <literal>EXECUTE IMMEDIATE</literal>.
+  </para>
+
+  <para>
+   <literal><replaceable>cursor</replaceable>%ROWTYPE</literal> is a record
+   type with the names and types of the columns of a cursor's query.  It can be
+   used for variables, parameters, results, record fields and the elements of
+   collections, in the same block or package and those inside it, and elsewhere
+   as <literal><replaceable>package</replaceable>.<replaceable>cursor</replaceable>%ROWTYPE</literal>
+   for a cursor of a package specification.  The name can also be that of a
+   cursor variable whose type has a <literal>RETURN</literal> clause.  Each
+   column needs a name of its own, so give expressions an alias.  If a table
+   that the query uses changes so that the row type is another one, routines
+   are compiled again on their next use; a package then loses its state, which
+   raises an error once in each session that had used it.  A routine that is
+   running at that time gets an error when it opens the cursor.
   </para>
 
   <para>

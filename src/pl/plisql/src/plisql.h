@@ -424,6 +424,7 @@ typedef struct PLiSQL_var
 	PLiSQL_expr *cursor_explicit_expr;
 	int			cursor_explicit_argrow;
 	int			cursor_options;
+	struct PLiSQL_cursor_rowdesc *cursor_rowdesc;	/* if %ROWTYPE is used */
 
 	char		info;			/* record the argument mode which may be IN,
 								 * OUT or IN OUT. If variable is built in
@@ -611,6 +612,17 @@ typedef struct PLiSQL_cursor_type
 
 	PLiSQL_type *rowtype;		/* NULL if there is no RETURN */
 }			PLiSQL_cursor_type;
+
+/*
+ * The row type of an explicit cursor, see pl_cursor_rowtype.c
+ */
+typedef struct PLiSQL_cursor_rowdesc
+{
+	PLiSQL_var *cursor;
+	int32		typmod;			/* the type is RECORD with this typmod */
+	struct CachedPlanSource *plansource;	/* the analyzed query */
+	bool		changed;		/* no longer valid? */
+}			PLiSQL_cursor_rowdesc;
 
 /*
  * Record variable (any composite type, including RECORD)
@@ -1419,6 +1431,8 @@ typedef struct PLiSQL_function
 	PackageCacheItem *item;		/* if this function comes from a package */
 	List	   *funclist;		/* functions list which references to package */
 	List	   *pkgcachelist;	/* references to package'cache list */
+	List	   *cursor_rowdescs;	/* all PLiSQL_cursor_rowdescs made for it */
+	uint64		cursor_rowdescs_checked;	/* when they were last valid */
 	char	   *namelabel;		/* for label */
 
 	/* function body parsetree */
@@ -1463,6 +1477,12 @@ typedef struct plisql_hashent
 typedef struct PLiSQL_execstate
 {
 	PLiSQL_function *func;		/* function being executed */
+
+	/*
+	 * True if nothing is executed, and only func and the datums are valid.
+	 * Then the parser hooks must not look at the values of variables.
+	 */
+	bool		compile_only;
 
 	/*
 	 * If func is nested in another routine: the activation of that routine
@@ -1809,6 +1829,16 @@ extern PGDLLEXPORT PLiSQL_type * plisql_build_datatype(Oid typeOid, int32 typmod
 extern PLiSQL_var *plisql_build_bulk_attribute(PLiSQL_cursor_attribute_kind kind);
 extern PLiSQL_type * plisql_build_tbl_datatype(PLiSQL_tbl_type * tbltype);
 extern PLiSQL_type * plisql_build_cursor_datatype(PLiSQL_cursor_type * curtype);
+
+/*
+ * Functions in pl_cursor_rowtype.c
+ */
+extern PLiSQL_type * plisql_cursor_rowtype(PLiSQL_var * cursor);
+extern PLiSQL_type * plisql_compile_cursor_rowtype(PLiSQL_var * cursor);
+extern void plisql_save_cursor_rowdescs(PLiSQL_function * func);
+extern void plisql_free_cursor_rowdescs(PLiSQL_function * func);
+extern bool plisql_cursor_rowdescs_current(PLiSQL_function * func);
+extern void plisql_check_cursor_rowdesc(PLiSQL_var * cursor, TupleDesc tupdesc);
 extern bool plisql_is_pkg_collection_type(Oid typeoid, const char *typname);
 extern bool plisql_proc_returns_pkg_collection(HeapTuple procTup);
 extern PLiSQL_type * plisql_build_datatype_arrayof(PLiSQL_type * dtype);

@@ -771,6 +771,7 @@ plisql_free_function_memory(PLiSQL_function * func,
 	Assert(func->use_count == 0);
 
 	plisql_remove_function_relations(func);
+	plisql_free_cursor_rowdescs(func);
 
 	/* Release plans associated with variable declarations */
 	for (i = start_datum; i < func->ndatums; i++)

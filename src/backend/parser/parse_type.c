@@ -329,7 +329,7 @@ LookupTypeNameOid(ParseState *pstate, const TypeName *typeName, bool missing_ok)
 	Type		tup;
 
 	/* maybe comes from a package */
-	PkgType		*pkgtype = LookupPkgTypeByTypename(typeName->names, missing_ok);
+	PkgType		*pkgtype = LookupPkgTypeByTypename(typeName, missing_ok);
 	if (pkgtype != NULL)
 	{
 		typoid = pkgtype->basetypid;

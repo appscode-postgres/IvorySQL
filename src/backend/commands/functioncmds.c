@@ -102,7 +102,7 @@ replace_synonym_in_typename(TypeName *typeName)
 		return typeName;
 
 	if (nnames >= 2 && nnames <= 3 && !typeName->row_type &&
-		(pkgtype = LookupPkgTypeByTypename(typeName->names, true)) != NULL)
+		(pkgtype = LookupPkgTypeByTypename(typeName, true)) != NULL)
 	{
 		/* see if that was found by way of a synonym */
 		if (OidIsValid(pkgtype->pkgname_startloc == 1 ?
@@ -209,7 +209,7 @@ compute_return_type(TypeName *returnType, Oid languageOid,
 		returnType = replace_synonym_in_typename(returnType);
 
 	if (languageOid == get_language_oid("plisql", true) &&
-		(pkgtype = LookupPkgTypeByTypename(returnType->names, false)) != NULL)
+		(pkgtype = LookupPkgTypeByTypename(returnType, false)) != NULL)
 	{
 		*prorettype_p = pkgtype->basetypid;
 		*returnsSet_p = returnType->setof;
@@ -406,7 +406,7 @@ interpret_function_parameter_list(ParseState *pstate,
 		 */
 
 		if (isplisql &&
-			(pkgtype = LookupPkgTypeByTypename(t->names, false)) != NULL)
+			(pkgtype = LookupPkgTypeByTypename(t, false)) != NULL)
 		{
 			toid = pkgtype->basetypid;
 			if (pkgtype->pkgname_startloc == 1)

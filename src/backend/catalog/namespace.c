@@ -1725,7 +1725,7 @@ FuncnameGetCandidates(List *names, int nargs, List *argnames,
 
 					tname = (TypeName *) stringToNode(argtypenames[argnumbers[j]]);
 
-					pkgtype = LookupPkgTypeByTypename(tname->names, false);
+					pkgtype = LookupPkgTypeByTypename(tname, false);
 					if (pkgtype != NULL)
 					{
 						newResult->args[j] = pkgtype->basetypid;
@@ -1772,7 +1772,7 @@ FuncnameGetCandidates(List *names, int nargs, List *argnames,
 
 						tname = (TypeName *) stringToNode(argtypenames[j]);
 
-						pkgtype = LookupPkgTypeByTypename(tname->names, false);
+						pkgtype = LookupPkgTypeByTypename(tname, false);
 						if (pkgtype != NULL)
 						{
 							newResult->args[j] = pkgtype->basetypid;

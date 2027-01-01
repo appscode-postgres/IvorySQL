@@ -116,8 +116,6 @@ static PackageCacheItem *package_compile_in_schema(HeapTuple pkgTup,
 												   bool forValidator);
 static void package_test_compile(void *arg);
 static void package_body_test_compile(void *arg);
-static void plisql_push_compile_global_proper(void);
-static void plisql_pop_compile_global_proper(void);
 
 
 /*
@@ -152,8 +150,12 @@ plisql_package_parse(ParseState *parsestate, PackageCacheItem *item, List *names
 	PLiSQL_nsitem *nse;
 	void *value = NULL;
 	bool		is_standard_package;
+	bool		want_rowtype = (flags == PACKAGE_PARSE_ROWTYPE);
 
 	Assert(item != NULL && item->source != NULL);
+
+	if (want_rowtype)
+		flags = PACKAGE_PARSE_TYPE;
 
 	psource = (PLiSQL_package *) item->source;
 	is_standard_package = strcmp(psource->source.fn_signature, "standard") == 0;
@@ -244,15 +246,33 @@ plisql_package_parse(ParseState *parsestate, PackageCacheItem *item, List *names
 					 * handling).  During an optional package-type probe it is a
 					 * wrong-kind match and ordinary type lookup must continue.
 					 */
+					PLiSQL_type *type = var->datatype;
+
 					if (missing_ok && is_standard_package)
 						return NULL;
+
+					if (want_rowtype)
+					{
+						MemoryContext oldcxt;
+
+						if (type->typoid != REFCURSOROID)
+							ereport(ERROR,
+									(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+									 errmsg("\"%s\" is not a cursor or record",
+											parse_first_name)));
+						/* Build in the package's persistent context (see below). */
+						oldcxt = MemoryContextSwitchTo(psource->source.fn_cxt);
+						type = plisql_cursor_rowtype(var);
+						MemoryContextSwitchTo(oldcxt);
+					}
+
 					if (basetypeid != NULL)
-						*basetypeid = var->datatype->typoid;
+						*basetypeid = type->typoid;
 
 					if (basetypmod != NULL)
-						*basetypmod = var->datatype->atttypmod;
+						*basetypmod = type->atttypmod;
 
-					value = (void *) var->datatype;
+					value = (void *) type;
 				}
 				else if (flags == PACKAGE_PARSE_VAR)
 					value = (void *) var;
@@ -521,6 +541,15 @@ plisql_get_package_datum_rowtype(const char *typename, PLiSQL_function *func,
 
 				if (flag == parse_by_var_type)
 					return var->datatype;
+				if (flag == parse_by_var_rowtype)
+				{
+					if (var->datatype->typoid != REFCURSOROID)
+						ereport(ERROR,
+								(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+								 errmsg("\"%s\" is not a cursor or record",
+										typename)));
+					return plisql_compile_cursor_rowtype(var);
+				}
 			}
 			break;
 		case PLISQL_DTYPE_ROW:
@@ -1225,6 +1254,7 @@ package_body_doCompile(HeapTuple pkgbodyTup,
 	plisql_saved_compile[cur_compile_func_level] = function;
 
 	package_body_init(psource);
+	psource->compiling_body = true;
 
 	plisql_compile_packageitem = psource;
 
@@ -1268,6 +1298,9 @@ package_body_doCompile(HeapTuple pkgbodyTup,
 
 	plisql_finish_datums(function);
 	plisql_finish_subproc_func(function);
+	psource->compiling_body = false;
+	if (!forValidator)
+		plisql_save_cursor_rowdescs(function);
 	plisql_check_subproc_define(function,scanner);
 
 	plisql_scanner_finish(scanner);
@@ -1526,7 +1559,10 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 	 * package rebuilding error for not forvalid
 	 */
 	if (!forValidator)
+	{
+		plisql_save_cursor_rowdescs(function);
 		PackageCacheInsert(&pkey, item);
+	}
 
 	return item;
 }
@@ -1864,7 +1900,8 @@ plisql_check_package_status(PLiSQL_execstate *estate,
 	 */
 	if (!isconst &&
 		(!PackageCacheIsValid(&pkgdatum->item->pkey, false) ||
-		!PACKAGE_HAS_BODY(pkgdatum->item->cachestatus)))
+		!PACKAGE_HAS_BODY(pkgdatum->item->cachestatus) ||
+		!plisql_package_is_current(pkgdatum->item)))
 	{
 		/*
 		 * we should build package body
@@ -2179,7 +2216,7 @@ plisql_build_package_local_variable(const char *refname, int lineno,
  * so we saved some global inforamtions, after we compile, we use
  * pop function to recover
  */
-static void
+void
 plisql_push_compile_global_proper(void)
 {
 	int i;
@@ -2269,7 +2306,7 @@ plisql_push_compile_global_proper(void)
 /*
  * pop global compile information
  */
-static void
+void
 plisql_pop_compile_global_proper(void)
 {
 	int i;
@@ -2512,7 +2549,7 @@ plisql_parse_package_type(TypeName *typeName,
 		 */
 		PG_TRY();
 		{
-			pkgtype = LookupPkgTypeByTypename(typeName->names, missing_ok);
+			pkgtype = LookupPkgTypeByTypename(typeName, missing_ok);
 		}
 		PG_CATCH();
 		{
@@ -2764,7 +2801,8 @@ plisql_get_package_func(FunctionCallInfo fcinfo, bool forValidator)
 	/*
 	 * we should build package body
 	 */
-	if (!PackageCacheIsValid(&pfunc->item->pkey, true))
+	if (!PackageCacheIsValid(&pfunc->item->pkey, true) ||
+		!plisql_package_is_current(pfunc->item))
 	{
 		PackageCacheItem *newitem;
 		PLiSQL_package *newpsource;
@@ -4456,11 +4494,10 @@ release_package_func_usecount(FunctionCallInfo fcinfo)
 
 	funcexpr = (FuncExpr *) fcinfo->flinfo->fn_expr;
 
-	Assert(funcexpr->function_from == FUNC_FROM_PACKAGE);
-
 	/*
-	 * Release what plisql_get_package_func() has marked.  The package cache
-	 * need not have it any more, if the routine has replaced its package.
+	 * Release what plisql_get_package_func() or the caller has marked.  The
+	 * package cache need not have it any more, if the routine has replaced its
+	 * package.
 	 */
 	pfunc = (PLiSQL_function *) funcexpr->parent_func;
 	Assert(pfunc->use_count > 0);

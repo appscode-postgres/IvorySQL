@@ -72,7 +72,7 @@ typedef struct PkgEntry
 
 /* some useful functions */
 extern void CheckPackageExecute(Oid pkgoid);
-extern PkgType *LookupPkgTypeByTypename(const List *names, bool missing_ok);
+extern PkgType *LookupPkgTypeByTypename(const TypeName *typeName, bool missing_ok);
 extern PkgVar *LookupPkgVarByvarnames(const List *names, bool missing_ok);
 extern PkgEntry *LookupPkgEntryByTypename(const List *names, bool missing_ok);
 extern FuncDetailCode LookupPkgFunc(ParseState *pstate, List *funcname,

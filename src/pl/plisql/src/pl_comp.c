@@ -267,7 +267,8 @@ recheck:
 			ItemPointerEquals(&function->fn_tid, &procTup->t_self) &&
 			(!OidIsValid(rettypeoid) || rettypeoid == function->fn_rettype) &&
 			(!function->uses_synonym ||
-			 function->synonym_change_count == GetSynonymChangeCount()))
+			 function->synonym_change_count == GetSynonymChangeCount()) &&
+			plisql_cursor_rowdescs_current(function))
 			function_valid = true;
 		else
 		{
@@ -613,7 +614,11 @@ do_compile(FunctionCallInfo fcinfo,
 					tname = (TypeName *) stringToNode(argtypenames[i]);
 
 					if (tname->pct_type || tname->row_type)
-						argdtype = plisql_parse_package_type(tname, parse_by_var_type, false);
+						argdtype = plisql_parse_package_type(tname,
+															 tname->row_type ?
+															 parse_by_var_rowtype :
+															 parse_by_var_type,
+															 false);
 					else
 						argdtype = plisql_parse_package_type(tname, parse_by_pkg_type, false);
 					if (argdtype == NULL)
@@ -727,7 +732,11 @@ do_compile(FunctionCallInfo fcinfo,
 
 				tname = (TypeName *) stringToNode(rettypename);
 				if (tname->pct_type || tname->row_type)
-					rettype = plisql_parse_package_type(tname, parse_by_var_type, false);
+					rettype = plisql_parse_package_type(tname,
+														tname->row_type ?
+														parse_by_var_rowtype :
+														parse_by_var_type,
+														false);
 				else
 					rettype = plisql_parse_package_type(tname, parse_by_pkg_type, false);
 
@@ -1230,6 +1239,8 @@ do_compile(FunctionCallInfo fcinfo,
 		plisql_add_signature_referenced_objects(procTup);
 		plisql_record_referenced_objects(ProcedureRelationId, function->fn_oid);
 	}
+
+	plisql_save_cursor_rowdescs(function);
 
 	/*
 	 * add it to the hash table
@@ -2998,9 +3009,32 @@ done:
 	return dtype;
 }
 
+/*
+ * Find a cursor, or a cursor variable, called name1 or name1.name2, where
+ * name1 is the label of a block or the name of the routine or package that is
+ * being compiled.  Returns NULL if the name means something else.
+ */
+static PLiSQL_var *
+lookup_cursor(const char *name1, const char *name2)
+{
+	PLiSQL_nsitem *nse;
+	PLiSQL_var *var;
+	int			nnames;
+
+	nse = plisql_ns_lookup(plisql_ns_top(), false, name1, name2, NULL, &nnames);
+	if (nse == NULL || nse->itemtype != PLISQL_NSTYPE_VAR ||
+		nnames != (name2 ? 2 : 1))
+		return NULL;
+
+	var = (PLiSQL_var *) plisql_Datums[nse->itemno];
+	if (var->dtype != PLISQL_DTYPE_VAR || var->datatype->typoid != REFCURSOROID)
+		return NULL;
+	return var;
+}
+
 /* ----------
  * plisql_parse_wordrowtype		Scanner found word%ROWTYPE.
- *					So word must be a table name.
+ *					So word must be a cursor or a table name.
  * ----------
  */
 PLiSQL_type *
@@ -3014,6 +3048,10 @@ plisql_parse_wordrowtype(char *ident)
 	TypeName   *typeName;
 	ObjectAddress *refobj;
     MemoryContext oldCxt;
+	PLiSQL_var *cursor = lookup_cursor(ident, NULL);
+
+	if (cursor != NULL)
+		return plisql_compile_cursor_rowtype(cursor);
 
     /* Avoid memory leaks in long-term function context */
 	oldCxt = MemoryContextSwitchTo(plisql_compile_tmp_cxt);
@@ -3096,7 +3134,7 @@ plisql_parse_wordrowtype(char *ident)
 
 /* ----------
  * plisql_parse_cwordrowtype		Scanner found compositeword%ROWTYPE.
- *			So word must be a namespace qualified table name.
+ *			So word must be a namespace qualified cursor or table name.
  * ----------
  */
 PLiSQL_type *
@@ -3108,6 +3146,15 @@ plisql_parse_cwordrowtype(List *idents)
 	MemoryContext oldCxt;
 	PLiSQL_type *result;
 	TypeName   *typeName;
+
+	if (list_length(idents) == 2)
+	{
+		PLiSQL_var *cursor = lookup_cursor(strVal(linitial(idents)),
+										   strVal(lsecond(idents)));
+
+		if (cursor != NULL)
+			return plisql_compile_cursor_rowtype(cursor);
+	}
 
 	result = plisql_parse_package_type(makeTypeNameFromNameList(idents),
 									   parse_by_var_rowtype, false);
@@ -4168,7 +4215,7 @@ compute_function_hashkey(FunctionCallInfo fcinfo,
 
 					tname = (TypeName *) stringToNode(argtypenames[i]);
 
-					pkgtype = LookupPkgTypeByTypename(tname->names, false);
+					pkgtype = LookupPkgTypeByTypename(tname, false);
 					if (pkgtype == NULL)
 					{
 						Type		typtup;
@@ -4819,7 +4866,7 @@ plisql_add_type_referenced_objects(TypeName *typeName)
 {
 	PkgType    *pkgtype;
 
-	pkgtype = LookupPkgTypeByTypename(typeName->names, false);
+	pkgtype = LookupPkgTypeByTypename(typeName, false);
 
 	if (pkgtype != NULL)
 	{
