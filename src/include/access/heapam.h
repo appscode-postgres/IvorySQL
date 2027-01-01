@@ -41,6 +41,7 @@
 #define HEAP_INSERT_FROZEN		TABLE_INSERT_FROZEN
 #define HEAP_INSERT_NO_LOGICAL	TABLE_INSERT_NO_LOGICAL
 #define HEAP_INSERT_SPECULATIVE 0x0010
+#define HEAP_INSERT_KEEP_ROWNO	TABLE_INSERT_KEEP_ROWNO
 
 /* "options" flag bits for heap_page_prune_and_freeze */
 #define HEAP_PAGE_PRUNE_MARK_UNUSED_NOW		(1 << 0)
@@ -600,6 +601,8 @@ extern void ReleaseBulkInsertStatePin(BulkInsertState bistate);
 
 extern HeapTuple heap_fetch_slot_tuple(Relation relation, TupleTableSlot *slot,
 									   bool *shouldFree);
+extern void heap_slot_set_rowno(Relation relation, TupleTableSlot *slot,
+								int64 rowno);
 extern void heap_insert(Relation relation, HeapTuple tup, CommandId cid,
 						uint32 options, BulkInsertState bistate);
 extern void heap_multi_insert(Relation relation, TupleTableSlot **slots,

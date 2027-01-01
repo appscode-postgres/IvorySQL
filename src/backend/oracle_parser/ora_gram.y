@@ -388,6 +388,7 @@ static bool oracleJoinOpExists(const Node *expr);
 %type <list>		opt_utility_option_list
 %type <list>		opt_wait_with_clause
 %type <list>		utility_option_list
+%type <defelt>	OptWithRowid
 %type <defelt>		utility_option_elem
 %type <str>			utility_option_name
 %type <node>		utility_option_arg
@@ -5203,6 +5204,7 @@ columnDef:	ColId Typename opt_column_storage opt_column_compression create_gener
 					TypeName *t = makeNode(TypeName);
 
 					t->refTypeName = makeTypeNameFromNameList($3);
+					t->typemod = -1;
 					t->location = @2;
 					n->colname = $1;
 					n->typeName = t;
@@ -6262,13 +6264,24 @@ table_access_method_clause:
 			| /*EMPTY*/							{ $$ = NULL; }
 		;
 
-/* WITHOUT OIDS is legacy only */
+/*
+ * WITHOUT OIDS is legacy only.
+ *
+ * WITH ROWID is the same as WITH (ROWID), and can be combined with other
+ * storage parameters in both orders.
+ */
 OptWith:
 			WITH reloptions				{ $$ = $2; }
 			| WITHOUT OIDS				{ $$ = NIL; }
-			| WITH ROWID				{ $$ = list_make1(makeDefElem("rowid", (Node *) makeInteger(true), @1)); }
-			| WITHOUT ROWID 			{ $$ = list_make1(makeDefElem("rowid", (Node *) makeInteger(false), @1)); }
+			| OptWithRowid				{ $$ = list_make1($1); }
+			| OptWithRowid WITH reloptions	{ $$ = lcons($1, $3); }
+			| WITH reloptions OptWithRowid	{ $$ = lappend($2, $3); }
 			| /*EMPTY*/					{ $$ = NIL; }
+		;
+
+OptWithRowid:
+			WITH ROWID					{ $$ = makeDefElem("rowid", (Node *) makeInteger(true), @1); }
+			| WITHOUT ROWID				{ $$ = makeDefElem("rowid", (Node *) makeInteger(false), @1); }
 		;
 
 OnCommitOption:  ON COMMIT DROP				{ $$ = ONCOMMIT_DROP; }
@@ -18493,6 +18506,7 @@ ObjectTypeElement:
 
 					n->colname = $1;
 					t->refTypeName = makeTypeNameFromNameList($3);
+					t->typemod = -1;
 					t->location = @2;
 					n->typeName = t;
 					n->is_local = true;

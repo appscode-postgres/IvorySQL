@@ -371,6 +371,7 @@ static void getDomainConstraints(Archive *fout, TypeInfo *tyinfo);
 static void getTableData(DumpOptions *dopt, TableInfo *tblinfo, int numTables, char relkind);
 static void makeTableDataInfo(DumpOptions *dopt, TableInfo *tbinfo);
 static void buildMatViewRefreshDependencies(Archive *fout);
+static void getTableDataRowIdSequences(TableInfo *tblinfo, int numTables);
 static void getTableDataFKConstraints(void);
 static void determineNotNullFlags(Archive *fout, PGresult *res, int r,
 								  TableInfo *tbinfo, int j,
@@ -1136,6 +1137,7 @@ main(int argc, char **argv)
 	if (dopt.dumpData)
 	{
 		getTableData(&dopt, tblinfo, numTables, 0);
+		getTableDataRowIdSequences(tblinfo, numTables);
 		buildMatViewRefreshDependencies(fout);
 		if (!dopt.dumpSchema)
 			getTableDataFKConstraints();
@@ -2438,6 +2440,22 @@ selectDumpableObject(DumpableObject *dobj, Archive *fout)
 }
 
 /*
+ * Do we dump the row numbers of this table WITH ROWID?
+ *
+ * REFs to the rows of an object table contain them.  If the rows are loaded
+ * through the partition root, they can end up in another partition, which has
+ * numbers of its own, so they get new ones.
+ */
+static bool
+dumpRowNumbers(const DumpOptions *dopt, const TableInfo *tbinfo)
+{
+	return tbinfo->relhasrowid &&
+		tbinfo->relkind != RELKIND_FOREIGN_TABLE &&
+		!(tbinfo->ispartition &&
+		  (dopt->load_via_partition_root || forcePartitionRootLoad(tbinfo)));
+}
+
+/*
  *	Dump a table's contents for loading using the COPY command
  *	- this routine is called by the Archiver when it wants the table
  *	  to be dumped.
@@ -2460,6 +2478,7 @@ dumpTableData_copy(Archive *fout, const void *dcontext)
 	int			ret;
 	char	   *copybuf;
 	const char *column_list;
+	bool		row_numbers = dumpRowNumbers(fout->dopt, tbinfo);
 
 	pg_log_info("dumping contents of table \"%s.%s\"",
 				tbinfo->dobj.namespace->dobj.name, classname);
@@ -2474,11 +2493,12 @@ dumpTableData_copy(Archive *fout, const void *dcontext)
 
 	/*
 	 * Use COPY (SELECT ...) TO when dumping a foreign table's data, when a
-	 * filter condition was specified, and when in binary upgrade mode and
+	 * filter condition was specified, when we need the row numbers, and when in binary upgrade mode and
 	 * dumping an old pg_largeobject_metadata defined WITH OIDS.  For other
 	 * cases a simple COPY suffices.
 	 */
 	if (tdinfo->filtercond || tbinfo->relkind == RELKIND_FOREIGN_TABLE ||
+		row_numbers ||
 		(fout->dopt->binary_upgrade && fout->remoteVersion < 120000 &&
 		 tbinfo->dobj.catId.oid == LargeObjectMetadataRelationId))
 	{
@@ -2487,16 +2507,24 @@ dumpTableData_copy(Archive *fout, const void *dcontext)
 			set_restrict_relation_kind(fout, "view");
 
 		appendPQExpBufferStr(q, "COPY (SELECT ");
+		if (row_numbers)
+			appendPQExpBufferStr(q, "(rowid).rowno");
 		/* klugery to get rid of parens in column list */
 		if (strlen(column_list) > 2)
 		{
+			if (row_numbers)
+				appendPQExpBufferStr(q, ", ");
 			appendPQExpBufferStr(q, column_list + 1);
 			q->data[q->len - 1] = ' ';
 		}
+		else if (row_numbers)
+			appendPQExpBufferChar(q, ' ');
 		else
 			appendPQExpBufferStr(q, "* ");
 
-		appendPQExpBuffer(q, "FROM %s %s) TO stdout;",
+		/* unlike COPY of a table, a query includes the child tables */
+		appendPQExpBuffer(q, "FROM %s%s %s) TO stdout;",
+						  row_numbers ? "ONLY " : "",
 						  fmtQualifiedDumpable(tbinfo),
 						  tdinfo->filtercond ? tdinfo->filtercond : "");
 	}
@@ -2625,11 +2653,12 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 	PGresult   *res;
 	int			nfields,
 				i;
-	int			rows_per_statement = tbinfo->relhasrowid ? 1 : dopt->dump_inserts;
+	bool		row_numbers = dumpRowNumbers(dopt, tbinfo);
+	int			rows_per_statement = row_numbers ? 1 : dopt->dump_inserts;
 	int			rows_this_statement = 0;
 	PQExpBuffer rowidRelname = NULL;
 
-	if (tbinfo->relhasrowid)
+	if (row_numbers)
 	{
 		/*
 		 * Keep the trusted ROWID override inside the INSERT's FROM clause.
@@ -2658,7 +2687,7 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 		if (tbinfo->attisdropped[i])
 			continue;
 		if (tbinfo->attgenerated[i] &&
-			(dopt->column_inserts || tbinfo->relhasrowid))
+			(dopt->column_inserts || row_numbers))
 			continue;
 		if (nfields > 0)
 			appendPQExpBufferStr(q, ", ");
@@ -2669,14 +2698,14 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 		attgenerated[nfields] = tbinfo->attgenerated[i];
 		nfields++;
 	}
-	if (tbinfo->relhasrowid)
+	if (row_numbers)
 	{
 		if (nfields > 0)
 			appendPQExpBufferStr(q, ", ");
 		appendPQExpBufferStr(q, "(rowid).rowno AS __ivory_ref_rowno");
 	}
 	/* Servers before 9.4 will complain about zero-column SELECT */
-	if (nfields == 0 && !tbinfo->relhasrowid)
+	if (nfields == 0 && !row_numbers)
 		appendPQExpBufferStr(q, "NULL");
 	appendPQExpBuffer(q, " FROM ONLY %s",
 					  fmtQualifiedDumpable(tbinfo));
@@ -2691,7 +2720,7 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 							  PGRES_TUPLES_OK);
 
 		/* cross-check field count, allowing for dummy NULL if any */
-		if (nfields + (tbinfo->relhasrowid ? 1 : 0) != PQnfields(res) &&
+		if (nfields + (row_numbers ? 1 : 0) != PQnfields(res) &&
 			!(nfields == 0 && PQnfields(res) == 1))
 			pg_fatal("wrong number of fields retrieved from table \"%s\"",
 					 tbinfo->dobj.name);
@@ -2725,14 +2754,14 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 							  fmtQualifiedDumpable(targettab));
 
 			/* corner case for zero-column table */
-			if (nfields == 0 && !tbinfo->relhasrowid)
+			if (nfields == 0 && !row_numbers)
 			{
 				appendPQExpBufferStr(insertStmt, "DEFAULT VALUES;\n");
 			}
 			else
 			{
 				/* append the list of column names if required */
-				if (nfields > 0 && (dopt->column_inserts || tbinfo->relhasrowid))
+				if (nfields > 0 && (dopt->column_inserts || row_numbers))
 				{
 					appendPQExpBufferChar(insertStmt, '(');
 					for (int field = 0; field < nfields; field++)
@@ -2749,7 +2778,7 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 					appendPQExpBufferStr(insertStmt, "OVERRIDING SYSTEM VALUE ");
 
 				appendPQExpBufferStr(insertStmt,
-									 tbinfo->relhasrowid ? "SELECT " : "VALUES");
+									 row_numbers ? "SELECT " : "VALUES");
 			}
 		}
 
@@ -2768,11 +2797,11 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 			 * given that using INSERTs is mostly only ever needed for
 			 * cross-database exports.
 			 */
-			if (nfields == 0 && !tbinfo->relhasrowid)
+			if (nfields == 0 && !row_numbers)
 				continue;
 
 			/* SELECT does not use the VALUES row delimiters. */
-			if (!tbinfo->relhasrowid)
+			if (!row_numbers)
 			{
 				if (rows_per_statement == 1)
 					archputs(" (", fout);
@@ -2853,10 +2882,16 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 			}
 
 			/* Terminate the row ... */
-			if (tbinfo->relhasrowid)
-				archprintf(fout,
-						   " FROM sys.ora_set_next_rowid(%s::regclass, %s) WHERE true",
-						   rowidRelname->data, PQgetvalue(res, tuple, nfields));
+			if (row_numbers)
+			{
+				const char *rowno = PQgetvalue(res, tuple, nfields);
+
+				/* a row that lost its number gets a new one */
+				if (strtoi64(rowno, NULL, 10) > 0)
+					archprintf(fout,
+							   " FROM sys.ora_set_next_rowid(%s::regclass, %s) WHERE true",
+							   rowidRelname->data, rowno);
+			}
 			else
 				archputs(")", fout);
 
@@ -3003,15 +3038,16 @@ dumpTableData(Archive *fout, const TableDataInfo *tdinfo)
 	else
 		copyFrom = fmtQualifiedDumpable(tbinfo);
 
-	if (dopt->dump_inserts == 0 && !tbinfo->relhasrowid)
+	if (dopt->dump_inserts == 0)
 	{
 		/* Dump/restore using COPY */
 		dumpFn = dumpTableData_copy;
 		/* must use 2 steps here 'cause fmtId is nonreentrant */
 		printfPQExpBuffer(copyBuf, "COPY %s ",
 						  copyFrom);
-		appendPQExpBuffer(copyBuf, "%s FROM stdin;\n",
-						  fmtCopyColumnList(tbinfo, clistBuf));
+		appendPQExpBuffer(copyBuf, "%s FROM stdin%s;\n",
+						  fmtCopyColumnList(tbinfo, clistBuf),
+						  dumpRowNumbers(dopt, tbinfo) ? " WITH (row_numbers)" : "");
 		copyStmt = copyBuf->data;
 	}
 	else
@@ -3029,6 +3065,7 @@ dumpTableData(Archive *fout, const TableDataInfo *tdinfo)
 	if (tdinfo->dobj.dump & DUMP_COMPONENT_DATA)
 	{
 		TocEntry   *te;
+		DumpId		deps[2] = {tbinfo->dobj.dumpId, tdinfo->rowidSeqDataId};
 
 		te = ArchiveEntry(fout, tdinfo->dobj.catId, tdinfo->dobj.dumpId,
 						  ARCHIVE_OPTS(.tag = tbinfo->dobj.name,
@@ -3038,8 +3075,8 @@ dumpTableData(Archive *fout, const TableDataInfo *tdinfo)
 									   .section = SECTION_DATA,
 									   .createStmt = tdDefn,
 									   .copyStmt = copyStmt,
-									   .deps = &(tbinfo->dobj.dumpId),
-									   .nDeps = 1,
+									   .deps = deps,
+									   .nDeps = deps[1] != InvalidDumpId ? 2 : 1,
 									   .dumpFn = dumpFn,
 									   .dumpArg = tdinfo));
 
@@ -3192,6 +3229,7 @@ makeTableDataInfo(DumpOptions *dopt, TableInfo *tbinfo)
 	tdinfo->dobj.namespace = tbinfo->dobj.namespace;
 	tdinfo->tdtable = tbinfo;
 	tdinfo->filtercond = NULL;	/* might get set later */
+	tdinfo->rowidSeqDataId = InvalidDumpId; /* ditto */
 	addObjectDependency(&tdinfo->dobj, tbinfo->dobj.dumpId);
 
 	/* A TableDataInfo contains data, of course */
@@ -3324,6 +3362,37 @@ buildMatViewRefreshDependencies(Archive *fout)
 	PQclear(res);
 
 	destroyPQExpBuffer(query);
+}
+
+/*
+ * getTableDataRowIdSequences -
+ *	  set the sequence of row numbers before the data of its table is loaded
+ *
+ * Rows that are loaded without a number take one from the sequence, and that
+ * must not be the number of another row in the dump.
+ */
+static void
+getTableDataRowIdSequences(TableInfo *tblinfo, int numTables)
+{
+	for (int i = 0; i < numTables; i++)
+	{
+		TableInfo  *owning_tab;
+
+		if (tblinfo[i].relkind != RELKIND_SEQUENCE ||
+			!tblinfo[i].relhasrowid ||
+			tblinfo[i].dataObj == NULL ||
+			!OidIsValid(tblinfo[i].owning_tab))
+			continue;
+		owning_tab = findTableByOid(tblinfo[i].owning_tab);
+		if (owning_tab != NULL && owning_tab->dataObj != NULL)
+		{
+			DumpId		dataId = tblinfo[i].dataObj->dobj.dumpId;
+
+			addObjectDependency(&owning_tab->dataObj->dobj, dataId);
+			/* for parallel restore */
+			owning_tab->dataObj->rowidSeqDataId = dataId;
+		}
+	}
 }
 
 /*
@@ -18568,6 +18637,7 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 	PQExpBuffer delq = createPQExpBuffer();
 	PQExpBuffer extra = createPQExpBuffer();
 	PQExpBuffer rowid_seq = createPQExpBuffer();
+	bool		dump_rowid;
 	char	   *qrelname;
 	char	   *qualrelname;
 	int			numParents;
@@ -18998,17 +19068,28 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 				appendPQExpBuffer(q, "\nSERVER %s", fmtId(srvname));
 		}
 
-		if (tbinfo->relhasrowid)
-			appendPQExpBuffer(q, " WITH ROWID");
+		/* A foreign table can only inherit it, and has no such clause */
+		dump_rowid = tbinfo->relhasrowid &&
+			tbinfo->relkind != RELKIND_FOREIGN_TABLE;
 
-		if (nonemptyReloptions(tbinfo->reloptions) ||
+		if (dump_rowid ||
+			nonemptyReloptions(tbinfo->reloptions) ||
 			nonemptyReloptions(tbinfo->toast_reloptions))
 		{
 			bool		addcomma = false;
 
 			appendPQExpBufferStr(q, "\nWITH (");
+
+			/* Unlike WITH ROWID, this works in PostgreSQL mode, too */
+			if (dump_rowid)
+			{
+				addcomma = true;
+				appendPQExpBufferStr(q, "rowid='true'");
+			}
 			if (nonemptyReloptions(tbinfo->reloptions))
 			{
+				if (addcomma)
+					appendPQExpBufferStr(q, ", ");
 				addcomma = true;
 				appendReloptionsArrayAH(q, tbinfo->reloptions, "", fout);
 			}
@@ -21187,16 +21268,23 @@ dumpSequenceData(Archive *fout, const TableDataInfo *tdinfo)
 		/*
 		 * CREATE TABLE ... WITH ROWID chooses the name of this sequence, and
 		 * it is another one if the table was renamed since.  So look it up.
+		 *
+		 * Never set it back, because there can be rows with higher numbers,
+		 * if the table existed before, or if its rows are loaded through the
+		 * partition root.
 		 */
 		appendPQExpBuffer(query,
 						  "SELECT pg_catalog.setval(s.oid::pg_catalog.regclass, "
-						  INT64_FORMAT ", %s)\n"
+						  "CASE WHEN pg_catalog.pg_sequence_last_value(s.oid::pg_catalog.regclass) > " INT64_FORMAT " "
+						  "THEN pg_catalog.pg_sequence_last_value(s.oid::pg_catalog.regclass) "
+						  "ELSE " INT64_FORMAT " END, "
+						  "%s OR pg_catalog.pg_sequence_last_value(s.oid::pg_catalog.regclass) IS NOT NULL)\n"
 						  "FROM pg_catalog.pg_depend d "
 						  "JOIN pg_catalog.pg_class s ON s.oid = d.objid\n"
 						  "WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass "
 						  "AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass\n"
 						  "AND d.refobjid = ",
-						  last, (called ? "true" : "false"));
+						  last, last, (called ? "true" : "false"));
 		appendStringLiteralAH(query, fmtQualifiedDumpable(owning_tab), fout);
 		appendPQExpBufferStr(query,
 							 "::pg_catalog.regclass "
@@ -21211,7 +21299,8 @@ dumpSequenceData(Archive *fout, const TableDataInfo *tdinfo)
 	}
 
 	if (tdinfo->dobj.dump & DUMP_COMPONENT_DATA)
-		ArchiveEntry(fout, nilCatalogId, createDumpId(),
+		ArchiveEntry(fout, nilCatalogId,
+					 tbinfo->relhasrowid ? tdinfo->dobj.dumpId : createDumpId(),
 					 ARCHIVE_OPTS(.tag = tbinfo->dobj.name,
 								  .namespace = tbinfo->dobj.namespace->dobj.name,
 								  .owner = tbinfo->rolname,

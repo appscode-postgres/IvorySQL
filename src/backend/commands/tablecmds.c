@@ -5423,7 +5423,7 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 			break;
 		case AT_AddRowids:
 			{
-				ATSimplePermissions(cmd->subtype, rel, ATT_TABLE | ATT_FOREIGN_TABLE);
+				ATSimplePermissions(cmd->subtype, rel, ATT_TABLE);
 
 				if (!rel->rd_rel->relhasrowid || recursing)
 				{

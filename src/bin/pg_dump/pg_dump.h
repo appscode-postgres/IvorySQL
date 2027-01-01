@@ -448,6 +448,7 @@ typedef struct _tableDataInfo
 	DumpableObject dobj;
 	TableInfo  *tdtable;		/* link to table to dump */
 	char	   *filtercond;		/* WHERE condition to limit rows dumped */
+	DumpId		rowidSeqDataId; /* data of the sequence of row numbers, or 0 */
 } TableDataInfo;
 
 typedef struct _indxInfo
