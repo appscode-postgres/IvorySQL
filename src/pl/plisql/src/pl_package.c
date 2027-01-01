@@ -1376,6 +1376,8 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 														NULL),
 								 true);
 	function->found_varno = var->dno;
+	/* each activation of a routine has its own */
+	var->pkgoid = InvalidOid;
 
 	PG_TRY();
 	{
@@ -1746,6 +1748,7 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 	HeapTuple	pkgTup;
 	Form_pg_package pkgStruct;
 	Oid			current_user = GetUserId();
+	PLiSQL_package *psource = (PLiSQL_package *) func->item->source;
 
 	nonatomic = fcinfo->context &&
 		IsA(fcinfo->context, CallContext) &&
@@ -1790,6 +1793,7 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 
 	/* Mark the function as busy, so it can't be deleted from under us */
 	func->use_count++;
+	psource->initializing = true;
 
 	/*
 	 * If we'll need a procedure-lifespan resowner to execute any CALL or DO
@@ -1812,6 +1816,7 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 	PG_FINALLY();
 	{
 		/* Decrement use-count, restore cur_estate */
+		psource->initializing = false;
 		func->use_count--;
 		func->cur_estate = save_cur_estate;
 
@@ -1889,6 +1894,11 @@ plisql_check_package_status(PLiSQL_execstate *estate,
 	}
 
 	Assert(newpsource == pkgdatum->item->source);
+
+	/* The initialization may call something that refers to the package. */
+	if (newpsource->initializing)
+		return;
+
 	if (newpsource->status == PLISQL_PACKAGE_NO_INIT ||
 		newpsource->status == PLISQL_PACKAGE_NO_STATUS ||
 		newpsource->status == PLISQL_PACKAGE_REBUILD)
@@ -2672,7 +2682,7 @@ plisql_get_package_func(FunctionCallInfo fcinfo, bool forValidator)
 		elog(ERROR, "subproc function \"%s\" doesn't define",
 		func->fn_signature);
 
-	if (psource->status == PLISQL_PACKAGE_NO_INIT)
+	if (psource->status == PLISQL_PACKAGE_NO_INIT && !psource->initializing)
 	{
 		plisql_exec_package_init(fcinfo, &psource->source);
 		psource->status = PLISQL_PACKAGE_STATUSED;
@@ -3167,6 +3177,17 @@ plisql_get_datum(PLiSQL_execstate *estate, PLiSQL_datum *pkgdatum)
 
 
 /*
+ * Is this the function that holds the variables and the initialization of a
+ * package, and not one of its routines?
+ */
+bool
+plisql_is_package_body(PLiSQL_function *func)
+{
+	return func->item != NULL &&
+		func == &((PLiSQL_package *) func->item->source)->source;
+}
+
+/*
  * get package dno according package'oid and
  * variable dno
  */
@@ -3182,8 +3203,15 @@ get_package_datum_bydno(PLiSQL_execstate *estate,
 	if (estate->func->item != NULL &&
 		estate->func->item->pkey == pkgoid)
 	{
+		PLiSQL_datum *datum;
+
 		Assert(dno < estate->func->ndatums);
-		return estate->func->datums[dno];
+		datum = estate->func->datums[dno];
+
+		/* the record itself is in the package, see plisql_finish_datums() */
+		if (datum->dtype == PLISQL_DTYPE_REC)
+			datum = ((PLiSQL_package *) estate->func->item->source)->source.datums[dno];
+		return datum;
 	}
 	else
 	{
@@ -4145,23 +4173,19 @@ plisql_package_reset_context(Oid pkg_oid)
 void
 release_package_func_usecount(FunctionCallInfo fcinfo)
 {
-	PackageCacheItem *item;
-	PLiSQL_package *psource;
 	FuncExpr *funcexpr;
+	PLiSQL_function *pfunc;
 
 	funcexpr = (FuncExpr *) fcinfo->flinfo->fn_expr;
 
 	Assert(funcexpr->function_from == FUNC_FROM_PACKAGE);
 
-	if (!OidIsValid(funcexpr->pkgoid))
-		elog(ERROR, "invalid pkgoid");
-	item = PackageCacheLookup(&(funcexpr->pkgoid));
-	if (item == NULL)
-		elog(ERROR, "package %u cache is not found", funcexpr->pkgoid);
-	psource = (PLiSQL_package *) item->source;
-
-	psource->source.use_count--;
-
-	return;
+	/*
+	 * Release what plisql_get_package_func() has marked.  The package cache
+	 * need not have it any more, if the routine has replaced its package.
+	 */
+	pfunc = (PLiSQL_function *) funcexpr->parent_func;
+	Assert(pfunc->use_count > 0);
+	pfunc->use_count--;
 }
 

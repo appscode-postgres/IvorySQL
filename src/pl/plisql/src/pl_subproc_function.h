@@ -128,10 +128,8 @@ typedef struct PLiSQL_function_argitem
  *above example, lastoutvardno is var3's dno.
  *
  * lastassignvardno:
- *		Tracks initialization/assignment of OUT global variables. We
- *record var2's dno so we do not repeatedly assign the record field variable for
- *its first column in the inline function. Initialization/assignment is
- *performed only on the parent variable.
+ *		The first dno that belongs to the subproc.  All before it are of the
+ *scopes around the subproc.
  *
  * lastoutsubprocfno:
  *		The last global subproc function fno that the current function can
@@ -224,11 +222,9 @@ extern char plisql_function_from(FunctionCallInfo fcinfo);
 extern PLiSQL_function * plisql_get_subproc_func(FunctionCallInfo fcinfo,
 												 bool forValidator);
 
-extern void plisql_init_subprocfunc_globalvar(PLiSQL_execstate *estate,
+extern PLiSQL_execstate *plisql_find_outer_estate(PLiSQL_function *func,
 							FunctionCallInfo fcinfo);
 
-extern void plisql_assign_out_subprocfunc_globalvar(PLiSQL_execstate *estate,
-							FunctionCallInfo fcinfo);
 extern int plisql_subprocfunc_ref(ParseState *pstate, List *funcname,
 				List **fargs,	/* return value */
 				List *fargnames,

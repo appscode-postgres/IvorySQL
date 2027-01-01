@@ -3480,7 +3480,7 @@ end;
 --subproc change found variable
 --print out function not found
 --subproc found
---out function found
+--out function not found: each routine has its own FOUND
 declare
   var1 integer;
   function test_f(id integer) return integer is

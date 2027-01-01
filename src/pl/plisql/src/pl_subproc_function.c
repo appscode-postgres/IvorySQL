@@ -137,11 +137,6 @@ static Node *plisql_get_subprocfunc_argdefaults(ParseState *pstate,
 static void plisql_init_subprocfunc_compile(PLiSQL_subproc_function * subprocfunc);
 static bool plisql_object_method_has_self(ObjectTypeMethodKind method_kind);
 
-static void plsql_init_glovalvar_from_stack(PLiSQL_execstate * estate, int dno,
-											int *start_level);
-static void plsql_assign_out_glovalvar_from_stack(PLiSQL_execstate * estate,
-												  int dno, int *start_level);
-static bool is_subprocfunc_argnum(PLiSQL_function * pfunc, int dno);
 static bool is_object_constructor_subproc(PLiSQL_function *pfunc,
 										  PLiSQL_nsitem *nse,
 										  const char *funcname);
@@ -277,6 +272,9 @@ plisql_build_variable_from_funcargs(PLiSQL_subproc_function * subprocfunc, bool 
 	Form_pg_type typeStruct;
 	char	   *detailmsg;
 	Oid			origargtypes[FUNC_MAX_ARGS];
+
+	/* All datums that exist now belong to the enclosing scopes */
+	function->outer_ndatums = plisql_nDatums;
 
 	if (args == NIL)
 		goto no_argument;
@@ -752,6 +750,9 @@ plisql_set_subprocfunc_action(PLiSQL_subproc_function * subprocfunc,
 	if (subprocfunc->noutargs > 0 || subprocfunc->function->fn_rettype == VOIDOID ||
 		subprocfunc->function->fn_retset)
 		add_dummy_return(subprocfunc->function);
+
+	if (subprocfunc->function->has_exception_block)
+		plisql_mark_local_assignment_targets(subprocfunc->function);
 
 	return;
 }
@@ -1342,148 +1343,33 @@ plisql_get_subproc_func(FunctionCallInfo fcinfo, bool forValidator)
 }
 
 /*
- * Initialize subproc variables from parent scope values.
+ * Find the activation of the routine that declares func, for a call of func.
+ *
+ * The caller is that routine, or is nested in it as well: func itself, one of
+ * its siblings or something inside of them.  So it is the caller or in the
+ * chain of outer activations of the caller.  This has to be called before
+ * func->cur_estate is changed, since func may be the caller.
  */
-void
-plisql_init_subprocfunc_globalvar(PLiSQL_execstate * estate, FunctionCallInfo fcinfo)
+PLiSQL_execstate *
+plisql_find_outer_estate(PLiSQL_function *func, FunctionCallInfo fcinfo)
 {
-	PLiSQL_function *pfunc;
-	PLiSQL_execstate *parestate;
-	PLiSQL_subproc_function *subprocfunc;
-	int			fno;
-	int			i;
 	FuncExpr   *funcexpr;
-	int			start_level = -1;
+	PLiSQL_execstate *estate;
+
+	if (func->outer == NULL)
+		return NULL;
 
 	funcexpr = (FuncExpr *) fcinfo->flinfo->fn_expr;
 	Assert(funcexpr->function_from == FUNC_FROM_SUBPROCFUNC);
 
-	fno = (int) funcexpr->funcid;
-	pfunc = (PLiSQL_function *) funcexpr->parent_func;
-	parestate = pfunc->cur_estate;
+	estate = ((PLiSQL_function *) funcexpr->parent_func)->cur_estate;
+	while (estate != NULL && estate->func != func->outer)
+		estate = estate->outer_estate;
+	if (estate == NULL)
+		elog(ERROR, "subprogram \"%s\" was called outside of the routine that declares it",
+			 func->fn_signature);
 
-	Assert(parestate != NULL);
-	Assert(fno >= 0 && fno < pfunc->nsubprocfuncs);
-
-	subprocfunc = pfunc->subprocfuncs[fno];
-
-	for (i = 0; i < subprocfunc->lastassignvardno; i++)
-	{
-		/* Skip package-backed datums */
-		if (estate->datums[i]->dtype == PLISQL_DTYPE_PACKAGE_DATUM ||
-			OidIsValid(estate->datums[i]->pkgoid))
-			continue;
-
-		if (is_const_datum(estate, estate->datums[i]))
-			continue;
-
-		/* Skip internal row-typed datums */
-		if (estate->datums[i]->dtype == PLISQL_DTYPE_ROW)
-			continue;
-
-		/*
-		 * Skip RECFIELD datums.  A RECFIELD carries no independent value;
-		 * it is purely field-reference metadata (recparentno + fieldname).
-		 * Such datums can appear in the outer-scope range as a compile-time
-		 * side-effect: when scanning a DEFAULT expression that references a
-		 * record field (e.g. "var1 integer := new.id"), plisql_build_recfield
-		 * is called by the lexer before lastassignvardno is recorded, placing
-		 * the RECFIELD at an index below lastassignvardno.  The parent record
-		 * (e.g. NEW/OLD) is propagated separately, so there is nothing to do
-		 * here.
-		 */
-		if (estate->datums[i]->dtype == PLISQL_DTYPE_RECFIELD)
-		{
-			/* Parent record must precede its RECFIELD in the datum array */
-			Assert(((PLiSQL_recfield *) estate->datums[i])->recparentno < i);
-			continue;
-		}
-
-		/* Ignore datums that don't require assignment */
-		if (is_subprocfunc_argnum(pfunc, i))
-			continue;
-
-		if (i < parestate->ndatums)
-		{
-			/* Use the value from the immediate parent frame */
-			plisql_assign_in_global_var(estate, parestate, i);
-		}
-		else
-		{
-			if (start_level == -1)
-				start_level = SPI_get_connected() - 1;
-			/* Otherwise, resolve from outer stack frames */
-			plsql_init_glovalvar_from_stack(estate, i, &start_level);
-		}
-	}
-
-	return;
-}
-
-
-/*
- * When a global variable has changed, assign it to the nearest OUT parent.
- */
-void
-plisql_assign_out_subprocfunc_globalvar(PLiSQL_execstate * estate,
-										FunctionCallInfo fcinfo)
-{
-	PLiSQL_function *pfunc;
-	PLiSQL_execstate *parestate;
-	PLiSQL_subproc_function *subprocfunc;
-	int			fno;
-	int			i;
-	FuncExpr   *funcexpr;
-	int			start_level = -1;
-
-	funcexpr = (FuncExpr *) fcinfo->flinfo->fn_expr;
-	Assert(funcexpr->function_from == FUNC_FROM_SUBPROCFUNC);
-
-	fno = (int) funcexpr->funcid;
-	pfunc = (PLiSQL_function *) funcexpr->parent_func;
-	parestate = pfunc->cur_estate;
-
-	Assert(parestate != NULL);
-	Assert(fno >= 0 && fno < pfunc->nsubprocfuncs);
-
-	subprocfunc = pfunc->subprocfuncs[fno];
-
-	for (i = 0; i < subprocfunc->lastassignvardno; i++)
-	{
-		/* Skip package-backed datums */
-		if (estate->datums[i]->dtype == PLISQL_DTYPE_PACKAGE_DATUM ||
-			OidIsValid(estate->datums[i]->pkgoid))
-			continue;
-
-		if (is_const_datum(estate, estate->datums[i]))
-			continue;
-
-		/* Skip internal row-typed datums */
-		if (estate->datums[i]->dtype == PLISQL_DTYPE_ROW)
-			continue;
-
-		/* See comment in plisql_init_subprocfunc_globalvar */
-		if (estate->datums[i]->dtype == PLISQL_DTYPE_RECFIELD)
-		{
-			Assert(((PLiSQL_recfield *) estate->datums[i])->recparentno < i);
-			continue;
-		}
-
-		/* Ignore datums that don't require assignment */
-		if (is_subprocfunc_argnum(pfunc, i))
-			continue;
-
-		if (i < parestate->ndatums)
-			plisql_assign_out_global_var(estate, parestate, i, SPI_get_connected() - 1);
-		else
-		{
-			if (start_level == -1)
-				start_level = SPI_get_connected() - 1;
-			plsql_assign_out_glovalvar_from_stack(estate, i, &start_level);
-		}
-	}
-
-	return;
+	return estate;
 }
 
 
@@ -1929,6 +1815,9 @@ plisql_build_subproc_function_internal(char *funcname, List *args,
 
 	/* if it comes from a package, record its PackageCacheItem */
 	funcs->function->item = plisql_curr_compile->item;
+	if (!plisql_is_package_body(plisql_curr_compile))
+		funcs->function->outer = plisql_curr_compile;
+	plisql_curr_compile->has_subprograms = true;
 	funcs->function->fn_oid = plisql_curr_compile->fn_oid;
 	funcs->function->namelabel = pstrdup(funcname);
 	funcs->location = location;
@@ -3005,7 +2894,19 @@ plisql_init_subprocfunc_compile(PLiSQL_subproc_function * subprocfunc)
 
 	/* Initialize datums using the template function */
 	for (i = 0; i < subprocfunc->lastoutvardno; i++)
-		plisql_adddatum(subprocfunc->function->datums[i]);
+	{
+		PLiSQL_datum *datum = subprocfunc->function->datums[i];
+
+		/* the new function may link more RECFIELDs into a record */
+		if (datum->dtype == PLISQL_DTYPE_REC)
+		{
+			PLiSQL_rec *rec = palloc_object(PLiSQL_rec);
+
+			memcpy(rec, datum, sizeof(PLiSQL_rec));
+			datum = (PLiSQL_datum *) rec;
+		}
+		plisql_adddatum(datum);
+	}
 	Assert(subprocfunc->lastoutvardno == plisql_nDatums);
 
 	/* Initialize subproc list using the template function */
@@ -3117,6 +3018,7 @@ plisql_dynamic_compile_subproc(FunctionCallInfo fcinfo,
 	cur_compile_func_level = 0;
 
 	function->item = subprocfunc->function->item;
+	function->outer = subprocfunc->function->outer;
 	function->fn_oid = subprocfunc->function->fn_oid;
 	plisql_saved_compile[cur_compile_func_level] = function;
 	if (function->item != NULL)
@@ -3165,121 +3067,6 @@ plisql_dynamic_compile_subproc(FunctionCallInfo fcinfo,
 	plisql_compile_tmp_cxt = NULL;
 
 	return function;
-}
-
-
-/*
- * When a variable is defined after a subproc function definition, use the
- * parent stack frame to initialize the global variable. For example:
- *
- * declare
- *   var1 integer;
- *   function test_f(id integer) return integer;
- *   function test_f1(id integer) return integer is
- *      var2 integer;
- *   begin
- *      var2 := test_f(23);
- *   end;
- *  var3 integer;
- *  function test_f(id integer) return integer is
- *  begin
- *    var3 := var3 + id;
- *  end;
- * begin
- *   var3 := 24;
- *   var1 := test_f1(23);
- * end;
- *
- *  When test_f1 invokes test_f, var3 is not a global variable for test_f1
- *  but is global for test_f. Therefore, initialize var3 from test_f1's
- *  parent (the anonymous block).
- */
-static void
-plsql_init_glovalvar_from_stack(PLiSQL_execstate * estate, int dno, int *start_level)
-{
-	int			connected;
-	PLiSQL_execstate *parestate;
-	PLiSQL_function *func;
-
-	for (connected = *start_level; connected >= 0; connected--)
-	{
-		func = (PLiSQL_function *) SPI_get_func(connected);
-
-		/* Might originate from plpgsql; skip if so */
-		if (func == NULL)
-			continue;
-		parestate = func->cur_estate;
-
-		/* DNO does not match */
-		if (dno >= parestate->ndatums)
-			continue;
-		plisql_assign_in_global_var(estate, parestate, dno);
-		*start_level = connected;
-
-		return;
-	}
-	Assert(false);
-	return;
-}
-
-/*
- * Similar to plsql_init_glovalvar_from_stack, but assigns OUT values.
- */
-static void
-plsql_assign_out_glovalvar_from_stack(PLiSQL_execstate * estate, int dno, int *start_level)
-{
-	int			connected;
-	PLiSQL_execstate *parestate;
-	PLiSQL_function *func;
-
-	for (connected = *start_level; connected >= 0; connected--)
-	{
-		func = (PLiSQL_function *) SPI_get_func(connected);
-
-		/* Possibly NULL */
-		if (func == NULL)
-			continue;
-		parestate = func->cur_estate;
-
-		/* DNO does not match */
-		if (dno >= parestate->ndatums)
-			continue;
-		plisql_assign_out_global_var(estate, parestate, dno, connected);
-		*start_level = connected;
-
-		return;
-	}
-	Assert(false);
-	return;
-}
-
-
-/*
- * Determine whether the given dno refers to a subproc function argument.
- */
-static bool
-is_subprocfunc_argnum(PLiSQL_function * pfunc, int dno)
-{
-	int			i;
-
-	for (i = 0; i < pfunc->nsubprocfuncs; i++)
-	{
-		PLiSQL_subproc_function *subprocfunc = pfunc->subprocfuncs[i];
-
-		/* Skip subprocs without compiled actions */
-		if (subprocfunc->function->action != NULL &&
-			subprocfunc->function != pfunc)
-		{
-			int			j;
-
-			for (j = 0; j < subprocfunc->function->fn_nargs; j++)
-			{
-				if (subprocfunc->function->fn_argvarnos[j] == dno)
-					return true;
-			}
-		}
-	}
-	return false;
 }
 
 

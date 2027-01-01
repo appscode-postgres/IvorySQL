@@ -3655,7 +3655,7 @@ end; $$ language plisql;
 --subproc change found variable
 --print out function not found
 --subproc found
---out function found
+--out function not found: each routine has its own FOUND
 do $$
 declare
   var1 integer;

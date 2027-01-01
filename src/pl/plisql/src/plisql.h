@@ -343,7 +343,9 @@ typedef struct PLiSQL_datum
 {
 	PLiSQL_datum_type dtype;
 	int			dno;
-	Oid			pkgoid;
+	Oid			pkgoid;			/* package whose state this is part of, or
+								 * InvalidOid (also for the parameters and
+								 * variables of the routines of a package) */
 }			PLiSQL_datum;
 
 /*
@@ -469,16 +471,17 @@ typedef struct PLiSQL_var
 	 * reads the internal flat form as an array header.  Keeping "value"
 	 * permanently valid as elem[] is what lets those paths stay untouched.
 	 *
-	 * OWNERSHIP.  The object is created under estate->datum_context, or
-	 * under the package context when pkgoid is valid, and is owned by this
+	 * OWNERSHIP.  The object is created under plisql_datum_context(), that
+	 * is the main context of the routine that declares the variable, or the
+	 * package context when pkgoid is valid, and is owned by this
 	 * PLiSQL_var.  PLiSQL_var is shallow-copied with memcpy for each
 	 * execution (copy_plisql_datums), so the copy must NOT inherit the
 	 * pointer: two structs pointing at one object would have the first
 	 * assignment free what the other still holds.  Local collection
 	 * variables therefore start each execution with no representation and
-	 * build one on first assignment.  Package variables are shared by
-	 * reference rather than copied, so their objects stay owned by the
-	 * package context.
+	 * build one on first assignment.  Variables of a package or an enclosing
+	 * routine are shared by reference rather than copied, so their objects
+	 * stay owned by the context of the package or of that routine.
 	 */
 	PLiSQL_expanded_collection *collection;
 	bool		collection_flat_valid;
@@ -1360,6 +1363,15 @@ typedef struct PLiSQL_function
 	PLiSQL_datum **datums;
 	Size		copiable_size;	/* space for locally instantiated datums */
 
+	/*
+	 * A subprogram's array starts with outer_ndatums datums that belong to
+	 * the scopes around it.  "outer" is the routine that declares it, or NULL
+	 * if that is a package.
+	 */
+	int			outer_ndatums;
+	struct PLiSQL_function *outer;
+	bool		has_subprograms;	/* does it declare any itself? */
+
 	int			nsubprocfuncs;
 	struct PLiSQL_subproc_function **subprocfuncs;
 
@@ -1410,6 +1422,13 @@ typedef struct PLiSQL_execstate
 {
 	PLiSQL_function *func;		/* function being executed */
 
+	/*
+	 * If func is nested in another routine: the activation of that routine
+	 * whose variables func sees.  With recursion this need not be the latest
+	 * one.
+	 */
+	struct PLiSQL_execstate *outer_estate;
+
 	TriggerData *trigdata;		/* if regular trigger, data about firing */
 	EventTriggerData *evtrigdata;	/* if event trigger, data about firing */
 
@@ -1441,7 +1460,9 @@ typedef struct PLiSQL_execstate
 	 * The datums representing the function's local variables.  Some of these
 	 * are local storage in this execstate, but some just point to the shared
 	 * copy belonging to the PLiSQL_function, depending on whether or not we
-	 * need any per-execution state for the datum's dtype.
+	 * need any per-execution state for the datum's dtype.  Variables of a
+	 * package point to the storage of the package, and variables of an
+	 * enclosing routine to that of outer_estate.
 	 */
 	int			ndatums;
 	PLiSQL_datum **datums;
@@ -1822,11 +1843,6 @@ extern void plisql_exec_get_datum_type_info(PLiSQL_execstate * estate,
 											PLiSQL_datum * datum, Oid *typeId,
 											int32 *typMod, Oid *collation);
 
-extern void plisql_assign_in_global_var(PLiSQL_execstate * estate,
-										PLiSQL_execstate * parestate, int dno);
-extern void plisql_assign_out_global_var(PLiSQL_execstate * estate,
-										 PLiSQL_execstate * parestate, int dno,
-										 int spilevel);
 
 /*
  * Functions for namespace handling in pl_funcs.c

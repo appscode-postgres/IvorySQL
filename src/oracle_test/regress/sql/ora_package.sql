@@ -5481,7 +5481,7 @@ end;
 --raise info
 --test_f1 not found
 --test_f found
---test_f1 again found
+--test_f1 again not found: each routine has its own FOUND
 declare
   var1 integer;
 begin
