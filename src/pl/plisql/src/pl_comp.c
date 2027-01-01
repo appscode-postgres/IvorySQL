@@ -3483,6 +3483,41 @@ plisql_build_bulk_attribute(PLiSQL_cursor_attribute_kind kind)
 }
 
 /*
+ * plisql_build_error_function
+ *		Get the variable of the current function behind SQLCODE or SQLERRM
+ *		where no exception handler of the function declares it
+ */
+PLiSQL_var *
+plisql_build_error_function(PLiSQL_cursor_attribute_kind kind)
+{
+	bool		is_sqlcode = (kind == PLISQL_SQLCODE);
+	PLiSQL_var **result = is_sqlcode ? &plisql_curr_compile->sqlcode :
+		&plisql_curr_compile->sqlerrm;
+	PLiSQL_type *type;
+	PLiSQL_var *var;
+
+	if (*result != NULL)
+		return *result;
+
+	if (is_sqlcode)
+		type = plisql_build_datatype(INT4OID, -1, InvalidOid, NULL);
+	else
+		type = plisql_build_datatype(TEXTOID, -1,
+									 plisql_curr_compile->fn_input_collation,
+									 NULL);
+
+	var = (PLiSQL_var *) plisql_build_variable(is_sqlcode ? "sqlcode" : "sqlerrm",
+											   0, type, false);
+	var->isconst = true;
+	var->cursor_attribute = kind;
+	/* each activation of a routine has its own */
+	var->pkgoid = InvalidOid;
+	*result = var;
+
+	return var;
+}
+
+/*
  * plisql_is_pkg_collection_type
  *		May a routine's argument or result type, stored in pg_proc as the
  *		pseudo-type record[], be a package collection type?

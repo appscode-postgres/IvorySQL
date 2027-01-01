@@ -4516,6 +4516,86 @@ rewrite_cursor_attribute(StringInfo rewritten, int *copy_start,
 	*copy_start = *endlocation;
 }
 
+/*
+ * Replace a use of SQLCODE or SQLERRM outside of the handlers that declare them
+ * as variables, and SQLERRM(number) anywhere.
+ *
+ * Oracle has them as functions that can't be used in SQL.  So SQL statements
+ * are left alone, and so is an expression after the word SELECT: there these
+ * names can only be columns.
+ */
+static void
+rewrite_error_function(StringInfo rewritten, int *copy_start, bool *in_select,
+					   int token, YYSTYPE *value, int location,
+					   int endlocation, yyscan_t yyscanner)
+{
+	PLiSQL_nsitem *ns;
+	const char *ident;
+	bool		is_sqlcode;
+	int			next;
+
+	if (token_is_word(token, value, "select"))
+		*in_select = true;
+	if (*in_select)
+		return;
+
+	if (token == T_WORD && !value->word.quoted)
+		ident = value->word.ident;
+	else if (token == T_CWORD && list_length(value->cword.idents) == 2 &&
+			 strcmp(strVal(linitial(value->cword.idents)), "standard") == 0 &&
+			 plisql_ns_lookup(plisql_ns_top(), false, "standard",
+							  NULL, NULL, NULL) == NULL)
+		ident = strVal(lsecond(value->cword.idents));
+	else
+		return;
+
+	is_sqlcode = strcmp(ident, "sqlcode") == 0;
+	if (!is_sqlcode && strcmp(ident, "sqlerrm") != 0)
+		return;
+
+	/* the name of an argument? */
+	next = plisql_peek(yyscanner);
+	if (next == EQUALS_GREATER)
+		return;
+
+	ns = plisql_ns_lookup(plisql_ns_top(), false, ident, NULL, NULL, NULL);
+	if (next == '(' && !is_sqlcode)
+	{
+		/* a collection of the user?  The variable of a handler is none. */
+		if (ns != NULL &&
+			(ns->itemtype != PLISQL_NSTYPE_VAR ||
+			 plisql_datum_collection(plisql_Datums[ns->itemno]) != NULL))
+			return;
+
+		if (rewritten->data == NULL)
+			initStringInfo(rewritten);
+		plisql_append_source_text(rewritten, *copy_start, location, yyscanner);
+		appendStringInfoString(rewritten, "sys.ora_sqlerrm");
+	}
+	else
+	{
+		PLiSQL_var *var;
+		char		name[NAMEDATALEN];
+
+		/* the variable of a handler, or one of the user */
+		if (ns != NULL && token == T_WORD)
+			return;
+
+		/* one variable per function, visible wherever it is used */
+		var = plisql_build_error_function(is_sqlcode ? PLISQL_SQLCODE :
+										  PLISQL_SQLERRM);
+		snprintf(name, sizeof(name), "__Error%%Function_%d__", var->dno);
+		if (plisql_ns_lookup(plisql_ns_top(), false, name, NULL, NULL, NULL) == NULL)
+			plisql_ns_additem(PLISQL_NSTYPE_VAR, var->dno, name);
+
+		if (rewritten->data == NULL)
+			initStringInfo(rewritten);
+		plisql_append_source_text(rewritten, *copy_start, location, yyscanner);
+		appendStringInfo(rewritten, "\"%s\"", name);
+	}
+	*copy_start = endlocation;
+}
+
 /* Mark a PLiSQL_expr as being the source of an assignment to target */
 static void
 mark_expr_as_assignment_source(PLiSQL_expr *expr, PLiSQL_datum *target)
@@ -4902,6 +4982,7 @@ read_sql_construct_ext(int until,
 	int			copy_start = -1;
 	int			parenlevel = 0;
 	bool		cursor_attrs = parsemode != RAW_PARSE_DEFAULT;
+	bool		in_select = false;
 	PLiSQL_expr		*expr;
 
 	initStringInfo(&ds);
@@ -4959,8 +5040,14 @@ read_sql_construct_ext(int until,
 		/* Remember end+1 location of last accepted token */
 		endlocation =  *yyllocp + plisql_token_length(yyscanner);
 		if (cursor_attrs)
+		{
+			int			tokloc = *yyllocp;
+
+			rewrite_error_function(&rewritten, &copy_start, &in_select, tok,
+								   yylvalp, tokloc, endlocation, yyscanner);
 			rewrite_cursor_attribute(&rewritten, &copy_start, tok, yylvalp,
-									 *yyllocp, &endlocation, yyscanner);
+									 tokloc, &endlocation, yyscanner);
+		}
 	}
 
 	plisql_IdentifierLookup = save_IdentifierLookup;
@@ -6478,6 +6565,7 @@ build_call_expr(int firsttoken, int location, YYSTYPE *yylvalp, YYLTYPE *yyllocp
 	int					tok;
 	int					copy_start = location;
 	bool				has_parentheses = false;
+	bool				in_select = false;
 
 	initStringInfo(&ds);
 
@@ -6499,10 +6587,13 @@ build_call_expr(int firsttoken, int location, YYSTYPE *yylvalp, YYLTYPE *yyllocp
 			yyerror(yyllocp, NULL,  yyscanner, "unexpected end of function definition");
 		if (has_parentheses)
 		{
-			int endlocation = *yyllocp + plisql_token_length(yyscanner);
+			int			tokloc = *yyllocp;
+			int			endlocation = tokloc + plisql_token_length(yyscanner);
 
+			rewrite_error_function(&rewritten, &copy_start, &in_select, tok,
+								   yylvalp, tokloc, endlocation, yyscanner);
 			rewrite_cursor_attribute(&rewritten, &copy_start, tok, yylvalp,
-									 *yyllocp, &endlocation, yyscanner);
+									 tokloc, &endlocation, yyscanner);
 		}
 	}
 

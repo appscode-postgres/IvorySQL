@@ -2738,6 +2738,7 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 {
 	ErrorData  *save_cur_error = estate->cur_error;
 	PLiSQL_execstate *save_exception_handling_estate = exception_handling_estate;
+	ErrorData  *save_error = plisql_routine_state.error;
 	ListCell   *e;
 
 	foreach(e, block->exceptions->exc_list)
@@ -2795,6 +2796,9 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 			 */
 			exception_handling_estate = estate;
 
+			/* and SQLCODE and SQLERRM in the routines that it calls */
+			plisql_routine_state.error = edata;
+
 			/*
 			 * Restore it after handler execution, even if the handler fails:
 			 * the function may be gone then.
@@ -2806,6 +2810,7 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 			PG_FINALLY();
 			{
 				exception_handling_estate = save_exception_handling_estate;
+				plisql_routine_state.error = save_error;
 			}
 			PG_END_TRY();
 
@@ -3024,6 +3029,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			CurrentOraParamScope = save_oraparam_scope;
 			plisql_routine_state.call = NULL;
 			plisql_routine_state.estate = estate;
+			plisql_routine_state.in_query = false;
 			estate->running_expr = NULL;
 
 			estate->err_text = gettext_noop("during exception cleanup");
@@ -5654,7 +5660,9 @@ fetch_rows(PLiSQL_execstate * estate, Portal portal, FetchDirection direction,
 	uint64		returned = table_lobs_returned;
 
 	portal->showLobRefs = true;
+	plisql_routine_state.in_query = true;
 	SPI_scroll_cursor_fetch(portal, direction, count);
+	plisql_routine_state.in_query = false;
 	portal->showLobRefs = false;
 
 	if (portal->lobRefs > 0)
@@ -6108,10 +6116,16 @@ enter_routine(PLiSQL_execstate * estate, FunctionCallInfo fcinfo)
 		caller->chain_level < estate->chain_level &&
 		is_called_by(caller, fcinfo))
 		estate->chain_level = caller->chain_level;
+
+	/* As in Oracle, SQL does not pass SQLCODE on to the functions it calls */
+	if (plisql_routine_state.sql_running || plisql_routine_state.in_query)
+		plisql_routine_state.error = NULL;
+
 	plisql_routine_state.estate = estate;
 	plisql_routine_state.call = NULL;
 	plisql_routine_state.sql_running = false;
 	plisql_routine_state.forall_rows = 0;
+	plisql_routine_state.in_query = false;
 }
 
 /*
@@ -8427,7 +8441,9 @@ exec_stmt_return_query(PLiSQL_execstate * estate,
 		options.must_return_tuples = true;
 		options.dest = treceiver;
 
+		plisql_routine_state.in_query = true;
 		rc = SPI_execute_plan_extended(expr->plan, &options);
+		plisql_routine_state.in_query = false;
 		if (rc < 0)
 			elog(ERROR, "SPI_execute_plan_extended failed executing query \"%s\": %s",
 				 expr->query, SPI_result_code_string(rc));
@@ -8472,7 +8488,9 @@ exec_stmt_return_query(PLiSQL_execstate * estate,
 		options.dest = treceiver;
 
 		EnterOraParamScope(&scope, stmt_mcontext);
+		plisql_routine_state.in_query = true;
 		rc = SPI_execute_extended(querystr, &options);
+		plisql_routine_state.in_query = false;
 		CurrentOraParamScope = scope.prev;
 		if (rc < 0)
 			elog(ERROR, "SPI_execute_extended failed executing query \"%s\": %s",
@@ -9482,6 +9500,7 @@ exec_forall_save_exceptions(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt
 		plisql_routine_state.call = NULL;
 		plisql_routine_state.estate = estate;
 		plisql_routine_state.sql_running = false;
+		plisql_routine_state.in_query = false;
 
 		MemoryContextSwitchTo(stmt_mcontext);
 		edata = CopyErrorData();
@@ -11127,7 +11146,9 @@ exec_stmt_fetch(PLiSQL_execstate * estate, PLiSQL_stmt_fetch * stmt)
 	else
 	{
 		/* Move the cursor */
+		plisql_routine_state.in_query = true;
 		SPI_scroll_cursor_move(portal, stmt->direction, how_many);
+		plisql_routine_state.in_query = false;
 		n = SPI_processed;
 	}
 
@@ -11257,6 +11278,9 @@ exec_transaction(bool is_commit, bool chain)
 	if (restore_user)
 		SetUserIdAndSecContext(GetOuterUserId(), 0);
 
+	/* deferred triggers */
+	plisql_routine_state.in_query = true;
+
 	PG_TRY();
 	{
 		if (is_commit)
@@ -11281,6 +11305,7 @@ exec_transaction(bool is_commit, bool chain)
 		PG_RE_THROW();
 	}
 	PG_END_TRY();
+	plisql_routine_state.in_query = false;
 
 	if (restore_user)
 		SetUserIdAndSecContext(save_userid, save_sec_context);
@@ -11665,6 +11690,24 @@ exec_eval_cursor_attribute(PLiSQL_execstate * estate, const PLiSQL_var * attr,
 {
 	PLiSQL_var *cursor;
 	Portal		portal = NULL;
+
+	if (attr->cursor_attribute == PLISQL_SQLCODE ||
+		attr->cursor_attribute == PLISQL_SQLERRM)
+	{
+		const ErrorData *error = plisql_routine_state.error;
+		MemoryContext oldcontext;
+		Datum		result;
+
+		*isnull = false;
+		if (attr->cursor_attribute == PLISQL_SQLCODE)
+			return Int32GetDatum(error ? plisql_error_to_errnum(error) : 0);
+
+		oldcontext = MemoryContextSwitchTo(get_eval_mcontext(estate));
+		result = CStringGetTextDatum(!error ? "ORA-0000: normal, successful completion" :
+									 error->message ? error->message : "");
+		MemoryContextSwitchTo(oldcontext);
+		return result;
+	}
 
 	/* the implicit cursor: it is closed whenever anyone can look at it */
 	if (attr->cursor_attr_dno < 0)
@@ -16961,49 +17004,82 @@ plisql_anonymous_return_out_parameter(PLiSQL_execstate * estate, PLiSQL_function
 /*
  * plisql_get_current_exception_context
  *
- * Returns the current exception context string if we're in an exception handler,
- * otherwise returns NULL. This is used by Oracle-compatible functions like
- * DBMS_UTILITY.FORMAT_ERROR_BACKTRACE.
+ * Returns the context of the error that is being handled, as far as the routine
+ * with the handler, or NULL outside of an exception handler.  This is used for
+ * DBMS_UTILITY.FORMAT_ERROR_BACKTRACE and FORMAT_ERROR_STACK.
  *
- * The returned string is managed by PL/iSQL and should not be freed by the caller.
+ * The result is palloc'd.
  */
-const char *
+char *
 plisql_get_current_exception_context(void)
 {
-	if (exception_handling_estate != NULL &&
-		exception_handling_estate->cur_error != NULL)
-		return exception_handling_estate->cur_error->context;
-	return NULL;
+	static const char prefix[] = "PL/iSQL function ";
+	char	   *context;
+	char	   *line;
+	int			nlines = 0;
+	int			ncallers = 0;
+	bool		found = false;
+
+	if (exception_handling_estate == NULL ||
+		exception_handling_estate->cur_error == NULL ||
+		exception_handling_estate->cur_error->context == NULL)
+		return NULL;
+
+	/*
+	 * The context goes on with the callers of that routine, which don't belong
+	 * to the way of the error.  Each has a line, and is still on the stack.
+	 */
+	for (ErrorContextCallback *cb = error_context_stack; cb != NULL; cb = cb->previous)
+	{
+		if (cb->callback != plisql_exec_error_callback)
+			continue;
+		if (found)
+			ncallers++;
+		else
+			found = cb->arg == exception_handling_estate;
+	}
+
+	context = pstrdup(exception_handling_estate->cur_error->context);
+	for (line = context; line != NULL; line = strchr(line, '\n'))
+	{
+		if (*line == '\n')
+			line++;
+		if (strncmp(line, prefix, strlen(prefix)) == 0)
+			nlines++;
+	}
+
+	for (line = context; line != NULL; line = strchr(line, '\n'))
+	{
+		if (*line == '\n')
+			line++;
+		if (strncmp(line, prefix, strlen(prefix)) == 0 &&
+			nlines-- <= ncallers && line != context)
+		{
+			line[-1] = '\0';
+			break;
+		}
+	}
+
+	return context;
 }
 
 /*
- * plisql_get_current_exception_message
+ * plisql_get_current_exception
  *
- * Returns the current exception message if we're in an exception handler,
- * otherwise returns NULL. This is used by DBMS_UTILITY.FORMAT_ERROR_STACK.
+ * Get the message and the Oracle error number, as in SQLCODE, of the error that
+ * is being handled.  Returns false outside of an exception handler.  This is
+ * used for DBMS_UTILITY.FORMAT_ERROR_STACK.
  */
-const char *
-plisql_get_current_exception_message(void)
+bool
+plisql_get_current_exception(const char **message, int *errnum)
 {
-	if (exception_handling_estate != NULL &&
-		exception_handling_estate->cur_error != NULL)
-		return exception_handling_estate->cur_error->message;
-	return NULL;
-}
+	if (exception_handling_estate == NULL ||
+		exception_handling_estate->cur_error == NULL)
+		return false;
 
-/*
- * plisql_get_current_exception_sqlerrcode
- *
- * Returns the current exception SQLSTATE error code if we're in an exception handler,
- * otherwise returns 0. This is used by DBMS_UTILITY.FORMAT_ERROR_STACK.
- */
-int
-plisql_get_current_exception_sqlerrcode(void)
-{
-	if (exception_handling_estate != NULL &&
-		exception_handling_estate->cur_error != NULL)
-		return exception_handling_estate->cur_error->sqlerrcode;
-	return 0;
+	*message = exception_handling_estate->cur_error->message;
+	*errnum = plisql_error_to_errnum(exception_handling_estate->cur_error);
+	return true;
 }
 
 /*
