@@ -121,8 +121,8 @@ NOTICE:  --- direct 15: -942 <ORA-00942: relation "estack_nothing" does not exis
 ORA-00942: relation "estack_nothing" does not exist
 ORA-06512: at "public.estack_p", line 25
 
-NOTICE:  --- direct 16: -6502 <ORA-06502: cursor variable "c" is null>
-ORA-06502: cursor variable "c" is null
+NOTICE:  --- direct 16: -1001 <ORA-01001: cursor variable "c" is null>
+ORA-01001: cursor variable "c" is null
 ORA-06512: at "public.estack_p", line 26
 
 NOTICE:  --- direct 17: -1422 <ORA-01422: exact fetch returns more than requested number of rows>

@@ -3135,6 +3135,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 		OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 		volatile bool bulk_error = false;
 		MemoryContext stmt_mcontext;
+		int			loop_level = plisql_routine_state.loop_level;
 
 		estate->err_text = gettext_noop("during statement block entry");
 
@@ -3209,6 +3210,8 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			 */
 			MemoryContextSwitchTo(oldcontext);
 			plisql_abort_block(estate, subxact);
+			plisql_routine_state.loop_level = loop_level;
+			DropAbandonedLoops(loop_level);
 
 			/*
 			 * Set up the stmt_mcontext stack as though we had restored our
@@ -11216,6 +11219,7 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 	PLiSQL_var *curvar;
 	MemoryContext stmt_mcontext = NULL;
 	char	   *curname = NULL;
+	Portal		open_portal;
 	PLiSQL_expr *query;
 	Oid			query_pkgoid = InvalidOid;
 	Portal		portal;
@@ -11237,7 +11241,15 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 		curname = TextDatumGetCString(curvar->value);
 		MemoryContextSwitchTo(oldcontext);
 
-		if (SPI_cursor_find(curname) != NULL)
+		/*
+		 * As in Oracle, a cursor variable can be opened again for another
+		 * query.  The variables that are copies of it see the new one as well.
+		 */
+		open_portal = SPI_cursor_find(curname);
+		if (open_portal != NULL && curvar->cursor_explicit_expr == NULL &&
+			open_portal->plCursor && !open_portal->portalPinned)
+			SPI_cursor_close(open_portal);
+		else if (open_portal != NULL)
 			ereport(ERROR,
 					(errcode(ERRCODE_DUPLICATE_CURSOR),
 					 errmsg("cursor \"%s\" already in use", curname)));
@@ -11270,7 +11282,7 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 										   stmt->params,
 										   curname,
 										   stmt->cursor_options);
-		plisql_remember_cursor();
+		plisql_remember_cursor(portal);
 
 		/*
 		 * If cursor variable was NULL, store the generated portal name in it.
@@ -11298,7 +11310,7 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 
 	portal = exec_open_cursor_query(estate, query, query_pkgoid, curname,
 									cursor_options);
-	plisql_remember_cursor();
+	plisql_remember_cursor(portal);
 	check_cursor_rowtype(curvar, portal);
 	plisql_check_cursor_rowdesc(curvar, PortalVisibleTupleDesc(portal));
 
@@ -11316,7 +11328,10 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 	 * package global cursor var should be holdable
 	 */
 	if (is_package_global_var(curvar))
+	{
 		portal->cursorOptions = portal->cursorOptions | CURSOR_OPT_HOLD;
+		portal->sessionCursor = true;
+	}
 
 	/* If we had any transient data, clean it up */
 	exec_eval_cleanup(estate);
@@ -11829,7 +11844,9 @@ exec_stmt_fetch(PLiSQL_execstate * estate, PLiSQL_stmt_fetch * stmt)
 
 	if (curvar->isnull)
 		ereport(ERROR,
-				(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+				(errcode(ERRCODE_INVALID_CURSOR_STATE),
+				 curvar->cursor_explicit_expr ?
+				 errmsg("cursor \"%s\" is not open", curvar->refname) :
 				 errmsg("cursor variable \"%s\" is null", curvar->refname)));
 
 	/* Use eval_mcontext for short-lived string */
@@ -11958,7 +11975,9 @@ exec_stmt_close(PLiSQL_execstate * estate, PLiSQL_stmt_close * stmt)
 
 	if (curvar->isnull)
 		ereport(ERROR,
-				(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+				(errcode(ERRCODE_INVALID_CURSOR_STATE),
+				 curvar->cursor_explicit_expr ?
+				 errmsg("cursor \"%s\" is not open", curvar->refname) :
 				 errmsg("cursor variable \"%s\" is null", curvar->refname)));
 
 	/* Use eval_mcontext for short-lived string */
@@ -12016,6 +12035,70 @@ exec_stmt_rollback(PLiSQL_execstate * estate, PLiSQL_stmt_rollback * stmt)
 }
 
 /*
+ * A cursor with this name, if there is one, must survive the end of the
+ * transaction.
+ */
+void
+plisql_keep_cursor(Datum value)
+{
+	char	   *name = TextDatumGetCString(value);
+	Portal		portal = SPI_cursor_find(name);
+
+	if (PortalIsValid(portal))
+		portal->keepAtXactEnd = true;
+	pfree(name);
+}
+
+/*
+ * In Oracle, cursors stay open when a transaction ends.  Mark those that the
+ * running routines have in their variables, the others can't be used any more.
+ * Cursors of packages belong to the session, see exec_stmt_open().
+ */
+static void
+keep_open_cursors(void)
+{
+	for (PLiSQL_execstate *estate = plisql_routine_state.estate;
+		 estate != NULL; estate = estate->caller)
+	{
+		for (int i = 0; i < estate->ndatums; i++)
+		{
+			PLiSQL_datum *datum = estate->datums[i];
+
+			if (datum->dtype == PLISQL_DTYPE_PACKAGE_DATUM)
+				datum = ((PLiSQL_pkg_datum *) datum)->pkgvar;
+
+			if (datum->dtype == PLISQL_DTYPE_VAR)
+			{
+				PLiSQL_var *var = (PLiSQL_var *) datum;
+
+				if (!var->isnull && var->datatype->typoid == REFCURSOROID)
+					plisql_keep_cursor(var->value);
+			}
+			else if (datum->dtype == PLISQL_DTYPE_REC)
+			{
+				ExpandedRecordHeader *erh = ((PLiSQL_rec *) datum)->erh;
+				TupleDesc	tupdesc;
+
+				if (erh == NULL || ExpandedRecordIsEmpty(erh))
+					continue;
+				tupdesc = expanded_record_get_tupdesc(erh);
+				for (int j = 0; j < tupdesc->natts; j++)
+				{
+					Datum		value;
+					bool		isnull;
+
+					if (TupleDescAttr(tupdesc, j)->atttypid != REFCURSOROID)
+						continue;
+					value = expanded_record_get_field(erh, j + 1, &isnull);
+					if (!isnull)
+						plisql_keep_cursor(value);
+				}
+			}
+		}
+	}
+}
+
+/*
  * End the current transaction while preserving an Oracle security-definer
  * procedure's effective user.  A transaction must start with an empty
  * security context, so temporarily restore the outer user and then reinstate
@@ -12040,6 +12123,8 @@ exec_transaction(bool is_commit, bool chain)
 
 	GetUserIdAndSecContext(&save_userid, &save_sec_context);
 	restore_user = (save_sec_context & SECURITY_LOCAL_USERID_CHANGE) != 0;
+
+	keep_open_cursors();
 
 	if (restore_user)
 		SetUserIdAndSecContext(GetOuterUserId(), 0);
@@ -12068,9 +12153,11 @@ exec_transaction(bool is_commit, bool chain)
 	{
 		if (restore_user)
 			SetUserIdAndSecContext(save_userid, save_sec_context);
+		AdoptKeptPortals();
 		PG_RE_THROW();
 	}
 	PG_END_TRY();
+	AdoptKeptPortals();
 	plisql_routine_state.in_query = false;
 
 	if (restore_user)
@@ -13319,6 +13406,8 @@ exec_for_query(PLiSQL_execstate * estate, PLiSQL_stmt_forq * stmt,
 	 * execute.
 	 */
 	PinPortal(portal);
+	portal->plCursor = true;
+	portal->loopLevel = ++plisql_routine_state.loop_level;
 
 	/*
 	 * In a non-atomic context, we dare not prefetch, even if it would
@@ -13443,6 +13532,7 @@ loop_exit:
 	SPI_freetuptable(tuptab);
 
 	UnpinPortal(portal);
+	plisql_routine_state.loop_level--;
 
 	/*
 	 * Set the FOUND variable to indicate the result of executing the loop

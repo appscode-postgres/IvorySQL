@@ -73,6 +73,7 @@ extern void AtSuspend_HashTables(void);
 extern void AtSuspend_Portals(void);
 extern void StartAutonomousPortal(void);
 extern void AtResume_Portals(void);
+extern void TakeReturnedPortals(bool aborted);
 extern void AtSuspend_ComboCid(void);
 extern void AtSuspend_Snapshot(void);
 extern void AtResume_Snapshot(void);

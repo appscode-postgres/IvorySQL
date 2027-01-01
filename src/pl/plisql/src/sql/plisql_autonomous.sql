@@ -917,7 +917,7 @@ END;
 /
 SELECT * FROM tl ORDER BY id;
 
--- A cursor belongs to the transaction that has opened it
+-- The caller can use a cursor that the routine has opened, as in Oracle
 CREATE FUNCTION open_cursor RETURN sys_refcursor AS
   PRAGMA AUTONOMOUS_TRANSACTION;
   c sys_refcursor;
@@ -932,11 +932,11 @@ DECLARE
 BEGIN
   RAISE NOTICE '%', c%ISOPEN;
   FETCH c INTO n;
-EXCEPTION WHEN invalid_cursor THEN
-  RAISE NOTICE '%', SQLCODE;
+  RAISE NOTICE '%', n;
+  CLOSE c;
 END;
 /
--- but that of the caller goes on
+-- and a cursor of the caller goes on
 DECLARE
   CURSOR c IS SELECT id FROM tl ORDER BY id FOR UPDATE;
 BEGIN
