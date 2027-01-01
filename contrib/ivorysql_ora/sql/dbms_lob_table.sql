@@ -458,3 +458,44 @@ END;
 /
 SELECT id, c::text FROM lob_rec ORDER BY id;
 DROP TABLE lob_rec;
+
+-- the LOB of a deleted row can be read, but there is nothing to write to
+CREATE TABLE lob_del (id int, c clob);
+INSERT INTO lob_del SELECT g, 'row' || g FROM generate_series(1, 4) g;
+DECLARE
+  TYPE tc IS TABLE OF CLOB;
+  v clob;
+  l tc;
+BEGIN
+  DELETE FROM lob_del WHERE id = 1 RETURNING c INTO v;
+  RAISE NOTICE '%', v;
+  BEGIN
+    DBMS_LOB.WRITEAPPEND(v, 1, '!');
+    RAISE NOTICE 'written';
+  EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM;
+  END;
+  DELETE FROM (SELECT c AS d, id FROM lob_del) WHERE id = 2 RETURNING d INTO v;
+  BEGIN
+    DBMS_LOB.WRITEAPPEND(v, 1, '!');
+    RAISE NOTICE 'written';
+  EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'inline view: %', SQLERRM;
+  END;
+  EXECUTE IMMEDIATE 'DELETE FROM lob_del WHERE id = 3 RETURNING c INTO :1' RETURNING INTO v;
+  BEGIN
+    DBMS_LOB.WRITEAPPEND(v, 1, '!');
+    RAISE NOTICE 'written';
+  EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'dynamic: %', SQLERRM;
+  END;
+  DELETE FROM lob_del RETURNING c BULK COLLECT INTO l;
+  BEGIN
+    DBMS_LOB.WRITEAPPEND(l(1), 1, '!');
+    RAISE NOTICE 'written';
+  EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'bulk collect: %', SQLERRM;
+  END;
+  -- a copy is a new LOB
+  v := v || '';
+  DBMS_LOB.WRITEAPPEND(v, 1, '!');
+  RAISE NOTICE '%', v;
+END;
+/
+DROP TABLE lob_del;
