@@ -166,6 +166,7 @@ tests += {
       'client_login',
       'ora_context',
       'nls_german_french',
+      'ora_number_text',
     ],
     # the tests of UTL_URL convert between character sets
     'regress_args': ['--encoding=UTF8'],

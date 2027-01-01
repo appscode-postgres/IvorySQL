@@ -29,9 +29,9 @@ SELECT parameter, value FROM nls_session_parameters
 SELECT 1.5 AS num, 1.5 || 'x' AS concat, TO_CHAR(1.5) AS to_char, CAST(-0.25 AS VARCHAR2(10)) AS cast,
   TO_CHAR(1.5f) AS binary_float, 2.25d || '' AS binary_double, CONCAT(1.5, 2.5) AS concat2, LENGTH(10.25) AS len,
   SUBSTR(1.75, 2) AS sub, TO_NCHAR(3.5) AS nchar, TO_CLOB(4.5) AS clob, 7 || '' AS int FROM dual;
- num | concat | to_char | cast  | binary_float | binary_double | concat2 | len | sub | nchar | clob | int 
------+--------+---------+-------+--------------+---------------+---------+-----+-----+-------+------+-----
- 1.5 | 1,5x   | 1,5     | -0,25 | 1,5E+000     | 2,25E+000     | 1,52,5  |   5 | ,75 | 3,5   | 4,5  | 7
+ num | concat | to_char | cast | binary_float | binary_double | concat2 | len | sub | nchar | clob | int 
+-----+--------+---------+------+--------------+---------------+---------+-----+-----+-------+------+-----
+ 1.5 | 1,5x   | 1,5     | -,25 | 1,5E+000     | 2,25E+000     | 1,52,5  |   5 | ,75 | 3,5   | 4,5  | 7
 (1 row)
 
 SELECT TO_NUMBER('1,5') AS a, CAST('2,5' AS NUMBER) AS b, TO_BINARY_DOUBLE('3,5') AS c, CAST('-4,5' AS BINARY_FLOAT) AS d,
@@ -269,7 +269,7 @@ SELECT pg_get_viewdef('regress_nls_v'::regclass);
                       pg_get_viewdef                       
 -----------------------------------------------------------
   SELECT id,                                              +
-     (n || NULL::text) AS t                               +
+     ((n)::text || NULL::text) AS t                       +
     FROM regress_nls                                      +
    WHERE ((n > '0.5'::number) AND (d = '24.12.26'::date));
 (1 row)

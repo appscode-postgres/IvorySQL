@@ -38,6 +38,7 @@
 #include "utils/formatting.h"
 #include "utils/numeric.h"
 #include "utils/ora_nls.h"
+#include "utils/ora_number.h"
 
 /* Functions implemented in contrib/ivorysql_ora/src/datatype/binary_float.c and contrib/ivorysql_ora/src/datatype/binary_double.c */
 extern Datum binary_float_in(PG_FUNCTION_ARGS);
@@ -462,6 +463,35 @@ add_currency(char *number, const char *currency, bool trailing, int width)
 }
 
 /*
+ * A number less than 1 fits into a format such as .99, but the shared function
+ * writes only #.  Add a digit to the format if this is the case.
+ */
+static bool
+add_integer_digit(Numeric num, char **fmt)
+{
+	char	   *p = *fmt;
+	int			decimals = 0;
+	Datum		rounded;
+
+	if (pg_strncasecmp(p, "FM", 2) == 0)
+		p += 2;
+	if (*p == 'S' || *p == 's')
+		p++;
+	if (*p != '.' && *p != 'D' && *p != 'd')
+		return false;
+	while (p[1 + decimals] == '9' || p[1 + decimals] == '0')
+		decimals++;
+	rounded = DirectFunctionCall2(numeric_round,
+								  DirectFunctionCall1(numeric_abs, NumericGetDatum(num)),
+								  Int32GetDatum(decimals));
+	if (!DatumGetBool(DirectFunctionCall2(numeric_lt, rounded,
+										  NumericGetDatum(int64_to_numeric(1)))))
+		return false;
+	*fmt = psprintf("%.*s9%s", (int) (p - *fmt), *fmt, p);
+	return true;
+}
+
+/*
  * ora_number_to_char
  * TO_CHAR(number, fmt [, nlsparam])
  *
@@ -477,6 +507,7 @@ ora_number_to_char(PG_FUNCTION_ARGS)
 	OraNls		param;
 	const OraNls *nls = ora_nls;
 	bool		dollar;
+	bool		fraction;
 	const char *currency;
 	bool		trailing = false;
 	int			width = 0;
@@ -505,30 +536,35 @@ ora_number_to_char(PG_FUNCTION_ARGS)
 													   p[start] == 'X',
 													   start == 1, fill)));
 
-	if (pg_strcasecmp(p, "TM") == 0 || pg_strcasecmp(p, "TM9") == 0)
+	if (pg_strcasecmp(p, "TM") == 0 || pg_strcasecmp(p, "TM9") == 0 ||
+		pg_strcasecmp(p, "TME") == 0)
 	{
-		result = DatumGetCString(DirectFunctionCall1(ora_number_out,
-													 NumericGetDatum(num)));
-		if (strlen(result) <= 64)
-		{
-			if ((p = strchr(result, '.')) != NULL)
-				*p = nls->decimal;
-			PG_RETURN_TEXT_P(cstring_to_text(result));
-		}
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("number format TM is not supported for more than 64 characters")));
+		const OraNls *save = ora_nls;
+
+		ora_nls = nls;
+		result = ora_number_tm(num, pg_strcasecmp(p, "TME") == 0);
+		ora_nls = save;
+		PG_RETURN_TEXT_P(cstring_to_text(result));
 	}
-	if (pg_strcasecmp(p, "TME") == 0)
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("number format %s is not supported", "TME")));
+
+	result = ora_number_eeee(num, fmt, nls->decimal);
+	if (result != NULL)
+		PG_RETURN_TEXT_P(cstring_to_text(result));
 
 	currency = remove_currency(fmt, nls, &trailing, &width);
 	dollar = remove_dollar(fmt);
+	fraction = add_integer_digit(num, &fmt);
 	result = TextDatumGetCString(DirectFunctionCall2(numeric_to_char,
 													 NumericGetDatum(num),
 													 CStringGetTextDatum(fmt)));
+	if (fraction)
+	{
+		/* Remove the digit again, which is a space, or 0 with FM */
+		char	   *digit = *result == ' ' ? result : result + strcspn(result, "0123456789.,");
+
+		if (*digit == ' ' || (digit[0] == '0' && !isdigit((unsigned char) digit[1])))
+			memmove(digit, digit + 1, strlen(digit));
+	}
 
 	/* The format decides only about other letters than the one for 10^n. */
 	len = strlen(fmt);
@@ -575,10 +611,8 @@ ora_number_to_char(PG_FUNCTION_ARGS)
 Datum
 ora_number_to_char_default(PG_FUNCTION_ARGS)
 {
-	char	   *result = DatumGetCString(DirectFunctionCall1(ora_number_out,
-															 PG_GETARG_DATUM(0)));
-
-	PG_RETURN_TEXT_P(cstring_to_text(ora_nls_number_out(result)));
+	return DirectFunctionCall3(ora_number_to_text, PG_GETARG_DATUM(0),
+							   Int32GetDatum(-1), BoolGetDatum(false));
 }
 
 /*

@@ -828,9 +828,9 @@ ALTER TABLE vtype
       ALTER c TYPE text USING c::text;
 NOTICE:  rewriting table vtype for reason 4
 SELECT * FROM vtype;
- a |  b  |  c   
----+-----+------
- 1 | 0.2 | true
+ a | b  |  c   
+---+----+------
+ 1 | .2 | true
 (1 row)
 
 -- also check the case that doesn't rewrite the table

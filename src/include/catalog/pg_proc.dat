@@ -13068,4 +13068,15 @@
   prorettype => 'internal', proargtypes => 'internal',
   prosrc => 'ora_nls_call' },
 
+# The parser makes calls of these, see ora_number.c
+{ oid => '9869', descr => 'convert a number to a string as Oracle does',
+  proname => 'ora_number_to_text', prorettype => 'text',
+  proargtypes => 'numeric int4 bool', prosrc => 'ora_number_to_text' },
+{ oid => '9870', descr => 'convert a number to a string as Oracle does',
+  proname => 'ora_float4_to_text', prorettype => 'text',
+  proargtypes => 'float4 int4 bool', prosrc => 'ora_float4_to_text' },
+{ oid => '9871', descr => 'convert a number to a string as Oracle does',
+  proname => 'ora_float8_to_text', prorettype => 'text',
+  proargtypes => 'float8 int4 bool', prosrc => 'ora_float8_to_text' },
+
 ]

@@ -33,6 +33,7 @@
 #include "datatype/timestamp.h"
 #include "mb/pg_wchar.h"
 #include "pgtime.h"
+#include "nodes/nodeFuncs.h"
 #include "utils/builtins.h"
 #include "utils/datetime.h"
 #include "utils/formatting.h"
@@ -1210,6 +1211,17 @@ oratimestampltz_to_char3(PG_FUNCTION_ARGS)
 	return ora_nls_date_call(fcinfo, oratimestampltz_to_char2);
 }
 
+/* The precision of an interval is only known from the expression */
+static int32
+argument_typmod(FunctionCallInfo fcinfo)
+{
+	Node	   *expr = fcinfo->flinfo ? fcinfo->flinfo->fn_expr : NULL;
+
+	if (expr == NULL || !IsA(expr, FuncExpr) || ((FuncExpr *) expr)->args == NIL)
+		return -1;
+	return exprTypmod(linitial(((FuncExpr *) expr)->args));
+}
+
 Datum
 oradsinterval_to_char1(PG_FUNCTION_ARGS)
 {
@@ -1218,8 +1230,9 @@ oradsinterval_to_char1(PG_FUNCTION_ARGS)
 	char	   *aa;
 	VarChar    *vres;
 
-	aa = DatumGetCString(DirectFunctionCall1(dsinterval_out,
-											 IntervalPGetDatum(intervaldate)));
+	aa = DatumGetCString(DirectFunctionCall2(dsinterval_out,
+											 IntervalPGetDatum(intervaldate),
+											 Int32GetDatum(argument_typmod(fcinfo))));
 
 	res = cstring_to_text(aa);
 	vres = (VarChar *) res;
@@ -1234,8 +1247,9 @@ orayminterval_to_char1(PG_FUNCTION_ARGS)
 	char	   *aa;
 	VarChar    *vres;
 
-	aa = DatumGetCString(DirectFunctionCall1(yminterval_out,
-											 IntervalPGetDatum(intervaldate)));
+	aa = DatumGetCString(DirectFunctionCall2(yminterval_out,
+											 IntervalPGetDatum(intervaldate),
+											 Int32GetDatum(argument_typmod(fcinfo))));
 
 	res = cstring_to_text(aa);
 	vres = (VarChar *) res;

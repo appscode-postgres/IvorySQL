@@ -62,7 +62,7 @@ CALL ptest1(substring(random()::numeric(20,15)::text, 1, 1));  -- ok, volatile a
 SELECT * FROM cp_test ORDER BY b COLLATE "C";
  a |   b   
 ---+-------
- 1 | 0
+ 1 | .
  1 | a
  1 | xyzzy
 (3 rows)
@@ -97,7 +97,7 @@ CALL ptest1s('b');
 SELECT * FROM cp_test ORDER BY b COLLATE "C";
  a |   b   
 ---+-------
- 1 | 0
+ 1 | .
  1 | a
  1 | b
  1 | xyzzy

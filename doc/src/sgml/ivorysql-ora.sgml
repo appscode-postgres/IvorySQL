@@ -582,6 +582,60 @@ SELECT 1.5 || '', TO_NUMBER('1,5'), TO_CHAR(DATE '2026-12-02', 'DD MONTH') FROM 
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-number-text">
+  <title>Numbers as Strings</title>
+
+  <para>
+   As in <productname>Oracle</productname>, a number that becomes a string has no
+   zero before the point and none at the end, with <function>TO_CHAR</function>
+   without a format as well as in implicit conversions and casts:
+<programlisting>
+SELECT TO_CHAR(0.50), -0.5 || 'x', CAST(1/3 AS VARCHAR2(40)) FROM dual;
+ to_char | ?column? |                 varchar2
+---------+----------+------------------------------------------
+ .5      | -.5x     | .333333333333333333333333333333333333333
+</programlisting>
+   The string has at most 40 characters in <acronym>SQL</acronym>, 100 in
+   <acronym>PL/iSQL</acronym> expressions, and 64 with the format
+   <literal>TM</literal>.  A number that needs more is rounded or written with an
+   exponent, such as <literal>1.0000000000000000000000000000000000E+40</literal>.
+   Explicit casts to a string type that is too short are the error
+   <literal>ORA-25137</literal>.  <type>BINARY_DOUBLE</type> and
+   <type>BINARY_FLOAT</type> are written with an exponent, such as
+   <literal>5.0E-001</literal>.  Intervals have as many digits as their type
+   declares, for example <literal>+01 02:03:04.500000</literal>.
+  </para>
+
+  <para>
+   This applies to strings that are made on the
+   <productname>Oracle</productname> port.  Values that are sent to the client as
+   numbers or intervals, <command>COPY</command>, <acronym>JSON</acronym> and
+   <acronym>XML</acronym> keep the form <literal>0.5</literal>, and so does
+   <productname>PostgreSQL</productname> mode.
+  </para>
+
+  <para>
+   The results of functions and operators with intervals have no declared
+   precision and are written with nine digits, where
+   <productname>Oracle</productname> uses fewer digits for the seconds in some
+   cases.
+  </para>
+
+  <note>
+   <para>
+    Earlier versions wrote <literal>0.5</literal>.  Strings that are stored in
+    tables are unchanged.  After an update of an existing database, including one
+    with <application>pg_upgrade</application>, indexes on expressions that
+    convert numbers or intervals to strings, such as
+    <literal>TO_CHAR(amount)</literal>, must be rebuilt with
+    <xref linkend="sql-reindex"/>, or their queries miss rows.  An index on an
+    implicit conversion, such as <literal>amount || ''</literal>, must be dropped
+    and created again to be used.  Check constraints, generated columns and
+    partition keys with such expressions need the same attention.
+   </para>
+  </note>
+ </sect2>
+
  <sect2 id="ivorysql-ora-serializable">
   <title><literal>SET TRANSACTION ISOLATION LEVEL SERIALIZABLE</literal></title>
 

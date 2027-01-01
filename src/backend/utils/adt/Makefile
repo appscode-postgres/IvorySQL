@@ -84,6 +84,7 @@ OBJS = \
 	ora_collection.o \
 	ora_lob.o \
 	ora_nls.o \
+	ora_number.o \
 	orderedsetaggs.o \
 	partitionfuncs.o \
 	pg_dependencies.o \

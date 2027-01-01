@@ -16,9 +16,9 @@ select to_char(255,'XX') a, to_char(255,'xxxx') b, to_char(255,'0XXX') c, to_cha
 (1 row)
 
 select to_char(1234.5,'TM') a, to_char(1234.5,'tm9') b, to_char(1234.5,'9.99EEEE') c, to_char(1234.5,'9G999D99','NLS_NUMERIC_CHARACTERS = '',.''') d, to_char('12','999') e, to_char(1.5::binary_double,'9.99') f from dual;
-   a    |   b    |     c     |     d     |  e   |   f   
---------+--------+-----------+-----------+------+-------
- 1234.5 | 1234.5 |  1.23E+03 |  1.234,50 |   12 |  1.50
+   a    |   b    |     c      |     d     |  e   |   f   
+--------+--------+------------+-----------+------+-------
+ 1234.5 | 1234.5 |   1.23E+03 |  1.234,50 |   12 |  1.50
 (1 row)
 
 select to_char(1234.5,'9G999','foo=1') from dual;

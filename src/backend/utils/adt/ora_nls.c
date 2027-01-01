@@ -1000,6 +1000,10 @@ function_kind(Form_pg_proc proc)
 	Oid			argtype;
 	int			kind = 0;
 
+	if (proc->oid == F_ORA_NUMBER_TO_TEXT || proc->oid == F_ORA_FLOAT4_TO_TEXT ||
+		proc->oid == F_ORA_FLOAT8_TO_TEXT)
+		return NLS_PLAIN_NUMBER;
+
 	/* Those in SQL call one of the others */
 	if (proc->pronamespace != PG_SYS_NAMESPACE ||
 		proc->prolang != ClanguageId || proc->pronargs == 0)

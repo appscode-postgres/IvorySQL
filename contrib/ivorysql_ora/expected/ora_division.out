@@ -82,10 +82,10 @@ SELECT trunc(7/2), trunc(-7/2), mod(7, 2), mod(-7, 2), div(7, 2), 7 OPERATOR(pg_
 CREATE TABLE div_a (i int, n2 number(5,2), v varchar2(10));
 INSERT INTO div_a VALUES (7/2, 2/3, 7/2), (-7/2, -2/3, 1/8), (5/4, 1/3, 6/3);
 SELECT * FROM div_a;
- i  |  n2   |   v   
-----+-------+-------
+ i  |  n2   |  v   
+----+-------+------
   4 | 0.67  | 3.5
- -4 | -0.67 | 0.125
+ -4 | -0.67 | .125
   1 | 0.33  | 2
 (3 rows)
 

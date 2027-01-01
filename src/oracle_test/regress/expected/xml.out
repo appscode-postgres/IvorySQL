@@ -1895,9 +1895,9 @@ SELECT xmltext('foo & <"bar">');
 (1 row)
 
 SELECT xmltext('x'|| '<P>73</P>'::xml || .42 || true || 'j'::char);
-             xmltext             
----------------------------------
- x&lt;P&gt;73&lt;/P&gt;0.42truej
+            xmltext             
+--------------------------------
+ x&lt;P&gt;73&lt;/P&gt;.42truej
 (1 row)
 
 reset ivorysql.enable_emptystring_to_null;

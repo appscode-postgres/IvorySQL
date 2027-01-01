@@ -49,7 +49,7 @@ select 'four: ' || 2+2;
 select 3 || 4.0;
  ?column? 
 ----------
- 34.0
+ 34
 (1 row)
 
 /*

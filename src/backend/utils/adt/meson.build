@@ -80,6 +80,7 @@ backend_sources += files(
   'ora_collection.c',
   'ora_lob.c',
   'ora_nls.c',
+  'ora_number.c',
   'orderedsetaggs.c',
   'partitionfuncs.c',
   'pg_dependencies.c',
