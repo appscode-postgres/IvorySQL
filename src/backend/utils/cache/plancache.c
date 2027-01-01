@@ -241,6 +241,7 @@ CreateCachedPlan(const RawStmt *raw_parse_tree,
 	plansource->rewriteRoleId = InvalidOid;
 	plansource->rewriteRowSecurity = false;
 	plansource->dependsOnRLS = false;
+	plansource->packageOwnerChecks = GetPackageOwnerChecks();
 	plansource->gplan = NULL;
 	plansource->is_oneshot = false;
 	plansource->is_complete = false;
@@ -340,6 +341,7 @@ CreateOneShotCachedPlan(RawStmt *raw_parse_tree,
 	plansource->rewriteRoleId = InvalidOid;
 	plansource->rewriteRowSecurity = false;
 	plansource->dependsOnRLS = false;
+	plansource->packageOwnerChecks = GetPackageOwnerChecks();
 	plansource->gplan = NULL;
 	plansource->is_oneshot = true;
 	plansource->is_complete = false;
@@ -456,6 +458,10 @@ CompleteCachedPlan(CachedPlanSource *plansource,
 								   &plansource->relationOids,
 								   &plansource->invalItems,
 								   &plansource->dependsOnRLS);
+
+		/* The names in the query can mean something else to another role. */
+		if (plansource->packageOwnerChecks != GetPackageOwnerChecks())
+			plansource->dependsOnRLS = true;
 
 		/* Update RLS info as well. */
 		plansource->rewriteRoleId = GetUserId();
@@ -827,6 +833,7 @@ RevalidateCachedQuery(CachedPlanSource *plansource,
 	/*
 	 * Run parse analysis (if needed) and rule rewriting.
 	 */
+	plansource->packageOwnerChecks = GetPackageOwnerChecks();
 	if (plansource->raw_parse_tree != NULL)
 	{
 		/* Source is raw parse tree */
@@ -924,6 +931,10 @@ RevalidateCachedQuery(CachedPlanSource *plansource,
 							   &plansource->relationOids,
 							   &plansource->invalItems,
 							   &plansource->dependsOnRLS);
+
+	/* As in CompleteCachedPlan */
+	if (plansource->packageOwnerChecks != GetPackageOwnerChecks())
+		plansource->dependsOnRLS = true;
 
 	/* Update RLS info as well. */
 	plansource->rewriteRoleId = GetUserId();
@@ -1754,6 +1765,7 @@ CopyCachedPlan(CachedPlanSource *plansource)
 	newsource->rewriteRoleId = plansource->rewriteRoleId;
 	newsource->rewriteRowSecurity = plansource->rewriteRowSecurity;
 	newsource->dependsOnRLS = plansource->dependsOnRLS;
+	newsource->packageOwnerChecks = plansource->packageOwnerChecks;
 
 	newsource->gplan = NULL;
 

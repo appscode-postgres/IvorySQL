@@ -100,6 +100,31 @@ END [ <replaceable class="parameter">name</replaceable> ]
       The name (optionally schema-qualified) of the package to create.  Only
       one package of a given name can exist in a schema.
      </para>
+     <para>
+      If there is also a schema of this name, then
+      <literal><replaceable>name</replaceable>.<replaceable>item</replaceable></literal>
+      normally refers to the schema, so that nobody can take over the calls of
+      the routines in that schema by creating a package.  It refers to the
+      package only if the package is in the current schema, and one of the
+      following is true.
+      <itemizedlist>
+       <listitem>
+        <para>
+         The package belongs to the current user.  In a routine with
+         <literal>AUTHID DEFINER</literal> that is the owner of the routine.
+         A package of a role of which the user is merely a member does not
+         count, not even for a superuser.
+        </para>
+       </listitem>
+       <listitem>
+        <para>
+         The package is in the schema of the same name, and this schema does not
+         contain an object called <replaceable>item</replaceable> itself.
+        </para>
+       </listitem>
+      </itemizedlist>
+      In all other cases, qualify the name of the package with its schema.
+     </para>
     </listitem>
    </varlistentry>
 
