@@ -2895,7 +2895,7 @@ ALTER TABLE stats_import.test_reentrant_ext
 -- COALESCE would lose the domain in Oracle mode
 CREATE FUNCTION stats_import.same_ext(d stats_import.reentrant_dom_ext)
   RETURNS stats_import.reentrant_dom_ext
-  LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN d; END; $$;
+  LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$ BEGIN RETURN d; END; $$;
 /
 
 CREATE STATISTICS stats_import.test_reentrant_stat
@@ -2944,7 +2944,7 @@ ALTER TABLE stats_import.test_reentrant_ext2
 -- COALESCE would lose the domain in Oracle mode
 CREATE FUNCTION stats_import.same_ext2(d stats_import.reentrant_dom_ext2)
   RETURNS stats_import.reentrant_dom_ext2
-  LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN d; END; $$;
+  LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$ BEGIN RETURN d; END; $$;
 /
 
 CREATE STATISTICS stats_import.test_reentrant_stat2
