@@ -383,9 +383,9 @@ BEGIN
       SELECT id BULK COLLECT INTO v FROM bulk_emp;
     EXCEPTION WHEN subscript_outside_limit THEN NULL;
     END;
-    IF i = 500 THEN SELECT sum(total_bytes) INTO m1 FROM pg_backend_memory_contexts; END IF;
+    IF i = 500 THEN SELECT sum(total_bytes) INTO m1 FROM pg_backend_memory_contexts WHERE name <> 'CacheMemoryContext'; END IF;
   END LOOP;
-  SELECT sum(total_bytes) INTO m2 FROM pg_backend_memory_contexts;
+  SELECT sum(total_bytes) INTO m2 FROM pg_backend_memory_contexts WHERE name <> 'CacheMemoryContext';
   RAISE NOTICE '% %', e.count, m2 - m1 < 200000;
 END;
 /

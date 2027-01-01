@@ -1,0 +1,102 @@
+# The Oracle tests with the address, undefined behaviour and alignment
+# sanitizers.  They find wrong memory accesses that don't change the output of a
+# test.  RELCACHE_FORCE_RELEASE makes the use of a closed relation visible.
+#
+# This takes long, so it runs once per night on master.  Start it by hand for
+# another branch, before a merge that changes much C code.
+name: sanitizers
+
+on:
+  schedule:
+    - cron: '23 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - name: core
+          dirs: src/oracle_test/regress src/oracle_test/isolation src/pl/plisql/src
+        - name: ivorysql_ora
+          dirs: contrib/ivorysql_ora
+    name: ${{ matrix.name }}
+
+    env:
+      # no-sanitize-recover: a finding ends the server process, and the test fails
+      SANITIZER_CFLAGS: -O2 -ggdb -fno-sanitize-recover=all -fsanitize=alignment,undefined,address
+      UBSAN_OPTIONS: print_stacktrace=1:abort_on_error=1
+      # The leaks of short-lived programs are not interesting
+      ASAN_OPTIONS: print_stacktrace=1:abort_on_error=1:detect_leaks=0
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: install build dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential bison flex pkg-config gettext \
+            libperl-dev python3-dev tcl-dev libipc-run-perl \
+            libicu-dev libreadline-dev zlib1g-dev uuid-dev libssl-dev \
+            libxml2-dev libxslt-dev liblz4-dev libzstd-dev lz4 zstd
+    - name: Setup ccache
+      uses: hendrikmuhs/ccache-action@v1.2.23
+      with:
+        key: ${{ runner.os }}-sanitizers
+        max-size: 2G
+        save: ${{ github.ref_name == github.event.repository.default_branch && matrix.name == 'core' }}
+    - name: Configure ccache
+      run: echo "CCACHE_SLOPPINESS=time_macros" >> "$GITHUB_ENV"
+    - name: configure
+      run: |
+        ./configure CC="ccache gcc" CXX="ccache g++" \
+            CPPFLAGS="-DRELCACHE_FORCE_RELEASE" \
+            CFLAGS="$SANITIZER_CFLAGS" CXXFLAGS="$SANITIZER_CFLAGS" \
+            LDFLAGS="-fsanitize=alignment,undefined,address" \
+            --prefix="$PWD/inst" \
+            --enable-cassert --enable-debug --enable-tap-tests \
+            --enable-injection-points --enable-nls \
+            --with-uuid=e2fs --with-libxml --with-libxslt --with-openssl \
+            --with-icu --with-lz4 --with-zstd --with-perl --with-python \
+            --with-tcl --with-extra-version="-ci"
+    - name: compile
+      run: make -j"$(nproc)" && make -C contrib -j"$(nproc)"
+    - name: test
+      # All directories run, also after a failure
+      run: |
+        failed=
+        for dir in ${{ matrix.dirs }}
+        do
+          make -k -C "$dir" PROVE_FLAGS="-j$(nproc)" oracle-check || failed="$failed $dir"
+        done
+        [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
+
+    - name: show sanitizer reports
+      if: failure()
+      run: |
+        find . -path ./tmp_install -prune -o \
+            \( -name 'postmaster.log' -o -path '*/tmp_check/log/*' \) -type f -print0 |
+          xargs -0 --no-run-if-empty grep -hE -A 15 'runtime error:|ERROR: AddressSanitizer' |
+          head -300 || true
+    - name: show failures
+      if: failure()
+      run: src/tools/show_test_failures
+    - name: upload the logs
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: results-sanitizers-${{ matrix.name }}
+        path: |
+          **/regression.diffs
+          **/regression.out
+          **/output_iso/**/*.diffs
+          **/log/postmaster.log
