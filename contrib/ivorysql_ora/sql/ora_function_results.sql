@@ -36,3 +36,10 @@ SELECT to_number('12.5', '99') FROM dual;
 SELECT to_number('.5', '99') FROM dual;
 SELECT to_number('-34', '99999'), to_number('+34', '99999'), to_number('-.5', '9.9'), to_number('-0.5', '9.9'), to_number('-1,234', '0,000,000'),
   to_number('-1,234', '9,999,999'), to_number('-12,345,678.25', '999,999,999.99') FROM dual;
+
+-- INSTR searching backward for an occurrence that isn't there, after a match
+-- at the start of the string
+SELECT INSTR('abc def', 'a', -5, 3) AS a, INSTR('äöäö', 'ä', -2, 3) AS b,
+  INSTRB('abc def', 'a', -5, 3) AS c, INSTR('abc', 'a', -3, 2) AS d,
+  INSTR('abcabc', 'a', -1, 2) AS e, INSTR('abcabc', 'a', -3, 2) AS f,
+  INSTR('abcabc', 'a', -6, 1) AS g, INSTR('abcabc', 'a', -7, 1) AS h FROM dual;
