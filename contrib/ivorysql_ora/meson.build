@@ -184,6 +184,7 @@ tests += {
       'ora_xml_methods',
       'dbms_lob_table',
       'dbms_lob_reference',
+      'dbms_lob_objects',
       'dbms_db_version',
       'alter_session',
       'client_login',

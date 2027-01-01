@@ -93,6 +93,7 @@
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
+#include "utils/typcache.h"
 #include "varatt.h"
 
 /* error numbers of Oracle */
@@ -652,6 +653,38 @@ OraTypeIsLob(Oid typid, bool *is_clob)
 	if (is_clob != NULL)
 		*is_clob = typid != BLOBOID;
 	return typid == CLOBOID || typid == BLOBOID || typid == NCLOBOID;
+}
+
+/*
+ * Is this a LOB, or an object or a collection that can contain one?
+ */
+bool
+OraTypeHasLob(Oid typid)
+{
+	Oid			basetype;
+	Oid			elemtype;
+	bool		result = false;
+
+	check_stack_depth();
+	if (OraTypeIsLob(typid, NULL))
+		return true;
+	basetype = getBaseType(typid);
+	elemtype = get_element_type(basetype);
+	if (OidIsValid(elemtype))
+		return OraTypeHasLob(elemtype);
+	if (basetype != RECORDOID && type_is_rowtype(basetype))
+	{
+		TupleDesc	tupdesc = lookup_rowtype_tupdesc_noerror(basetype, -1, true);
+
+		for (int i = 0; tupdesc != NULL && i < tupdesc->natts && !result; i++)
+		{
+			if (!TupleDescAttr(tupdesc, i)->attisdropped)
+				result = OraTypeHasLob(TupleDescAttr(tupdesc, i)->atttypid);
+		}
+		if (tupdesc != NULL)
+			ReleaseTupleDesc(tupdesc);
+	}
+	return result;
 }
 
 static void
@@ -1790,19 +1823,41 @@ typedef enum
 } LobOrigin;
 
 /*
+ * Does a column of this type get a reference?  A client only knows LOBs, while
+ * PL/iSQL has to know that an attribute of an object is the LOB of a table.
+ */
+static bool
+needs_reference(Oid typid, int how)
+{
+	return how == ORA_LOB_REFERENCES_CLIENT ? OraTypeIsLob(typid, NULL) : OraTypeHasLob(typid);
+}
+
+static LobOrigin lob_origin(Query *query, Node *node);
+
+/*
  * What does a function return?  Those of the server make their results
  * themselves, except for the ones that work with any type, such as LAG: they
  * return what they got.  The functions of users can return a LOB that they have
  * read from a table.
  */
 static LobOrigin
-function_origin(Oid funcid)
+function_origin(Query *query, Oid funcid, List *args)
 {
 	Oid			nspid = get_func_namespace(funcid);
+	LobOrigin	result = LOB_IS_NEW;
 
 	if (nspid != PG_CATALOG_NAMESPACE && nspid != PG_SYS_NAMESPACE)
 		return LOB_OF_FUNCTION;
-	return IsPolymorphicType(get_func_rettype(funcid)) ? LOB_OF_TABLE : LOB_IS_NEW;
+	if (!IsPolymorphicType(get_func_rettype(funcid)))
+		return LOB_IS_NEW;
+	foreach_ptr(Node, arg, args)
+	{
+		if (IsA(arg, TargetEntry))
+			arg = (Node *) ((TargetEntry *) arg)->expr;
+		if (OraTypeHasLob(exprType(arg)))
+			result = Max(result, lob_origin(query, arg));
+	}
+	return result;
 }
 
 /*
@@ -1824,13 +1879,14 @@ lob_origin(Query *query, Node *node)
 		return LOB_OF_TABLE;
 	if (IsA(node, FuncExpr))
 		return FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) node)->function_from) ?
-			function_origin(((FuncExpr *) node)->funcid) : LOB_OF_FUNCTION;
+			function_origin(query, ((FuncExpr *) node)->funcid, ((FuncExpr *) node)->args) :
+			LOB_OF_FUNCTION;
 	if (IsA(node, WindowFunc))
-		return function_origin(((WindowFunc *) node)->winfnoid);
+		return function_origin(query, ((WindowFunc *) node)->winfnoid, ((WindowFunc *) node)->args);
 	if (IsA(node, Aggref))
-		return function_origin(((Aggref *) node)->aggfnoid);
+		return function_origin(query, ((Aggref *) node)->aggfnoid, ((Aggref *) node)->args);
 	if (IsA(node, OpExpr))
-		return function_origin(get_opcode(((OpExpr *) node)->opno));
+		return function_origin(query, get_opcode(((OpExpr *) node)->opno), ((OpExpr *) node)->args);
 	if (IsA(node, Var))
 	{
 		Var		   *var = (Var *) node;
@@ -1899,18 +1955,25 @@ lob_origin(Query *query, Node *node)
 		branches = list_make1(linitial(((NullIfExpr *) node)->args));
 	else if (IsA(node, CollateExpr))
 		branches = list_make1(((CollateExpr *) node)->arg);
-	else if (OraTypeIsLob(exprType(node), NULL))
+	else if (IsA(node, RowExpr))
+		branches = ((RowExpr *) node)->args;
+	else if (IsA(node, ArrayExpr))
+		branches = ((ArrayExpr *) node)->elements;
+	else if (IsA(node, RelabelType) || IsA(node, CoerceToDomain))
+	{
+		Node	   *arg = IsA(node, RelabelType) ? (Node *) ((RelabelType *) node)->arg :
+			(Node *) ((CoerceToDomain *) node)->arg;
+
+		/* CAST(... AS CLOB) makes a new LOB from another type */
+		if (OraTypeHasLob(exprType(arg)))
+			branches = list_make1(arg);
+	}
+	else if (OraTypeHasLob(exprType(node)))
 	{
 		switch (nodeTag(node))
 		{
-			case T_CoerceToDomain:
-				/* CAST(... AS CLOB) makes a new LOB from another type */
-				if (OraTypeIsLob(exprType((Node *) ((CoerceToDomain *) node)->arg), NULL))
-					return LOB_OF_TABLE;
-				break;
 			case T_Const:
 			case T_CoerceViaIO:
-			case T_RelabelType:
 			case T_JsonConstructorExpr:
 			case T_JsonExpr:
 			case T_JsonValueExpr:
@@ -1923,7 +1986,10 @@ lob_origin(Query *query, Node *node)
 		}
 	}
 	foreach_ptr(Node, branch, branches)
-		result = Max(result, lob_origin(query, branch));
+	{
+		if (branch != NULL && OraTypeHasLob(exprType(branch)))
+			result = Max(result, lob_origin(query, branch));
+	}
 	return result;
 }
 
@@ -2006,11 +2072,17 @@ make_origin_reference(LobOrigin origin, int how)
 static Expr *
 make_reference(Query *query, Node *node, int how)
 {
+	Oid			type = exprType(node);
+
 	check_stack_depth();
 	node = strip_implicit_coercions(node);
 
 	if (IsA(node, Param))
 		return unknown_reference(how, ORA_LOB_REF_PARAM, ((Param *) node)->paramid);
+
+	/* of an object or a collection, we only say that it has some */
+	if (!OraTypeIsLob(type, NULL))
+		return make_origin_reference(lob_origin(query, node), how);
 
 	if (IsA(node, Var) && ((Var *) node)->varlevelsup == 0 &&
 		((Var *) node)->varattno > 0 && query->commandType != CMD_DELETE)
@@ -2145,7 +2217,7 @@ add_empty_references(Query *query, int how)
 		target->resorigtbl = tle->resorigtbl;
 		target->resorigcol = tle->resorigcol;
 		targets = lappend(targets, target);
-		if (!OraTypeIsLob(var->vartype, NULL))
+		if (!needs_reference(var->vartype, how))
 			continue;
 		ref = make_origin_reference(column_origin(query, query->setOperations, tle->resno), how);
 		if (ref != NULL)
@@ -2241,7 +2313,7 @@ OraLobAddReferences(Query *query, int how)
 	{
 		Expr	   *ref;
 
-		if (!OraTypeIsLob(exprType((Node *) tle->expr), NULL))
+		if (!needs_reference(exprType((Node *) tle->expr), how))
 			continue;
 
 		ref = make_reference(query, (Node *) tle->expr, how);
@@ -2270,29 +2342,36 @@ OraLobAddReferences(Query *query, int how)
 int
 OraLobCountReferences(TupleDesc tupdesc)
 {
+	int			natts = tupdesc->natts;
 	int			nlobs = 0;
 	int			pos;
 
-	for (int i = 0; i < tupdesc->natts; i++)
-		nlobs += OraTypeIsLob(TupleDescAttr(tupdesc, i)->atttypid, NULL);
-	pos = tupdesc->natts - nlobs;
-	if (nlobs == 0 || pos < nlobs)
-		return 0;
-
-	for (int i = 0; i < tupdesc->natts - nlobs; i++)
+	while (natts > 0 && TupleDescAttr(tupdesc, natts - 1)->atttypid == ORA_LOB_REFOID &&
+		   OraLobReferencedColumn(tupdesc, natts - 1) > 0)
+		natts--;
+	pos = natts;
+	for (int i = 0; i < natts; i++)
 	{
-		char		name[NAMEDATALEN];
-
-		if (!OraTypeIsLob(TupleDescAttr(tupdesc, i)->atttypid, NULL))
-			continue;
-		snprintf(name, sizeof(name), "lob_ref_%d", i + 1);
-		if (pos >= tupdesc->natts ||
-			TupleDescAttr(tupdesc, pos)->atttypid != ORA_LOB_REFOID ||
-			strcmp(NameStr(TupleDescAttr(tupdesc, pos)->attname), name) != 0)
+		if (pos < tupdesc->natts && OraLobReferencedColumn(tupdesc, pos) == i + 1)
+		{
+			pos++;
+			nlobs++;
+		}
+		else if (OraTypeIsLob(TupleDescAttr(tupdesc, i)->atttypid, NULL))
 			return 0;
-		pos++;
 	}
 	return pos == tupdesc->natts ? nlobs : 0;
+}
+
+/*
+ * The number of the column that a column with a reference is for, or 0
+ */
+int
+OraLobReferencedColumn(TupleDesc tupdesc, int pos)
+{
+	const char *name = NameStr(TupleDescAttr(tupdesc, pos)->attname);
+
+	return strncmp(name, "lob_ref_", 8) == 0 ? atoi(name + 8) : 0;
 }
 
 static void
