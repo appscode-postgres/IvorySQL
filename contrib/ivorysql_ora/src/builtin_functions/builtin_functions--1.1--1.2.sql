@@ -2298,3 +2298,12 @@ PARALLEL SAFE
 STRICT
 IMMUTABLE
 RETURN pg_catalog.octet_length($1::pg_catalog.text);
+
+/* TO_LOB, which converts a LONG or LONG RAW */
+CREATE FUNCTION sys.to_lob(sys.long) RETURNS sys.clob
+AS 'SELECT $1::pg_catalog.text::sys.clob'
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.to_lob(sys.long_raw) RETURNS sys.blob
+AS 'SELECT $1::pg_catalog.bytea::sys.blob'
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE;

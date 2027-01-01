@@ -1597,6 +1597,13 @@
   max => '65535',
 },
 
+{ name => 'ivorysql.report_domain_types', type => 'bool', context => 'PGC_USERSET', group => 'CLIENT_CONN_STATEMENT',
+  short_desc => 'Describes columns of results as CLOB, NCLOB, BLOB, LONG, LONG RAW and RAW, not as text and bytea.',
+  flags => 'GUC_NOT_IN_SAMPLE | GUC_DISALLOW_IN_FILE | GUC_DISALLOW_IN_DB_ROLE_SETTING',
+  variable => 'ora_report_domain_types',
+  boot_val => 'false',
+},
+
 { name => 'ivorysql.rowid_seq_cache', type => 'int', context => 'PGC_USERSET', group => 'DEVELOPER_OPTIONS',
   short_desc => 'Sets rowid Sequence cache number.',
   long_desc => 'Sets the number of cached sequence values for rowid generation.',

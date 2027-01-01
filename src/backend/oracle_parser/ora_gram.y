@@ -22432,6 +22432,17 @@ func_expr_common_subexpr:
 					n->location = @1;
 					$$ = (Node *) n;
 				}
+			| XMLSERIALIZE '(' document_or_content a_expr ')'
+				{
+					XmlSerialize *n = makeNode(XmlSerialize);
+
+					n->xmloption = $3;
+					n->expr = $4;
+					n->typeName = OracleSystemTypeName("clob");
+					n->typeName->location = -1;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
 			/* Begin - ReqID:SRS-SQL-XML */
 			| UPDATEXML '(' xmlf_expr_list ')'
 				{

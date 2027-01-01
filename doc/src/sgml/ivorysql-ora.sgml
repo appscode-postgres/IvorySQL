@@ -1137,6 +1137,46 @@ ALTER TABLE docs ADD tsv tsvector
    </para>
   </sect3>
 
+  <sect3 id="ivorysql-ora-lob-types">
+   <title>Types of Results</title>
+
+   <para>
+    With the syntax of <productname>Oracle</productname>, these expressions are
+    a <type>CLOB</type> or <type>NCLOB</type> if the string, which is the first
+    argument, is one: <function>LOWER</function>, <function>LPAD</function>,
+    <function>LTRIM</function>, <function>NLS_LOWER</function>,
+    <function>NLS_UPPER</function>, <function>REGEXP_REPLACE</function>,
+    <function>REGEXP_SUBSTR</function>, <function>REPLACE</function>,
+    <function>RPAD</function>, <function>RTRIM</function>,
+    <function>SUBSTR</function>, <function>TRIM</function> and
+    <function>UPPER</function>.  <literal>||</literal> and
+    <function>CONCAT</function> return a LOB if one of the two strings is a LOB.
+    Other functions, such as <function>INITCAP</function>,
+    <function>TRANSLATE</function> and <function>LISTAGG</function>, return a
+    string.  <function>TO_LOB</function> converts a <type>LONG</type> or
+    <type>LONG RAW</type>.
+   </para>
+
+   <para>
+    The JSON functions accept <literal>RETURNING BLOB</literal>, and
+    <function>XMLSERIALIZE</function> accepts <literal>AS BLOB</literal>.  The
+    <type>BLOB</type> has the text in UTF-8.  Without <literal>AS</literal>,
+    <function>XMLSERIALIZE</function> returns a <type>CLOB</type>.
+   </para>
+
+   <para>
+    In the protocol, <type>CLOB</type>, <type>NCLOB</type>, <type>LONG</type>,
+    <type>BLOB</type>, <type>RAW</type> and <type>LONG RAW</type> look like
+    <type>text</type> and <type>bytea</type>, as these are domains.  A client
+    that wants to know the types sets
+    <varname>ivorysql.report_domain_types</varname> to <literal>on</literal>.
+    Then the description of a result has the types themselves.  The values stay
+    the same.  Like <varname>ivorysql.lob_references</varname>, this can only be
+    set in a session, and has an effect only on the port for
+    <productname>Oracle</productname>.
+   </para>
+  </sect3>
+
   <sect3 id="ivorysql-ora-lob-differences">
    <title>Other Differences</title>
 
@@ -1171,6 +1211,15 @@ ALTER TABLE docs ADD tsv tsvector
      <para>
       <function>CONVERTTOCLOB</function> replaces a zero byte with a question
       mark and sets the warning, because a <type>CLOB</type> can't have one.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <literal>CAST(... AS CLOB)</literal>, and <function>MAX</function>,
+      <function>MIN</function> and <function>COUNT</function> of a
+      <type>CLOB</type> are not errors.  <function>NVL</function> of a string
+      and a <type>CLOB</type> returns a <type>CLOB</type>, and not a
+      <type>VARCHAR2</type>.
      </para>
     </listitem>
    </itemizedlist>
