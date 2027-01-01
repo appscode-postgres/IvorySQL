@@ -58,7 +58,7 @@ static const struct config_enum_entry variable_conflict_options[] = {
 	{NULL, 0, false}
 };
 
-int			plisql_variable_conflict = PLISQL_RESOLVE_ERROR;
+int			plisql_variable_conflict = PLISQL_RESOLVE_COLUMN;
 
 bool		plisql_print_strict_params = false;
 
@@ -186,7 +186,7 @@ _PG_init(void)
 							 gettext_noop("Sets handling of conflicts between PL/iSQL variable names and table column names."),
 							 NULL,
 							 &plisql_variable_conflict,
-							 PLISQL_RESOLVE_ERROR,
+							 PLISQL_RESOLVE_COLUMN,
 							 variable_conflict_options,
 							 PGC_SUSET, 0,
 							 NULL, NULL, NULL);

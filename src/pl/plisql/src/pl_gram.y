@@ -1176,6 +1176,8 @@ decl_statement	: K_TYPE decl_varname K_IS K_RECORD '('
 						$1->global_cur = plisql_ns_top();
 						plisql_ns_push($1->func_name, PLISQL_LABEL_BLOCK);
 						plisql_start_subproc_func();
+						/* #variable_conflict can be in the package body only */
+						$1->function->resolve_option = plisql_curr_compile->resolve_option;
 						plisql_curr_compile = $1->function;
 						$1->lastassignvardno = plisql_nDatums;
 						plisql_build_variable_from_funcargs($1, true, NULL, found_varno);
@@ -1220,6 +1222,8 @@ decl_statement	: K_TYPE decl_varname K_IS K_RECORD '('
 						$1->global_cur = plisql_ns_top();
 						plisql_ns_push($1->func_name, PLISQL_LABEL_BLOCK);
 						plisql_start_subproc_func();
+						/* #variable_conflict can be in the package body only */
+						$1->function->resolve_option = plisql_curr_compile->resolve_option;
 						plisql_curr_compile = $1->function;
 						$1->lastassignvardno = plisql_nDatums;
 						plisql_build_variable_from_funcargs($1, true, NULL, found_varno);

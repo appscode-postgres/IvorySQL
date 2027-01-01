@@ -303,6 +303,7 @@ UPDATE joinview SET f3 = f3 + 1 WHERE f3 = 57
 CREATE FUNCTION joinview_upd_trig_fn() RETURNS trigger
 LANGUAGE plisql AS
 $$
+#variable_conflict error
 BEGIN
   RAISE NOTICE 'UPDATE: % -> %', old, new;
   UPDATE foo SET f1 = new.f1, f3 = new.f3, f4 = new.f4 * 10

@@ -226,7 +226,8 @@ typedef enum PLiSQL_resolve_option
 {
 	PLISQL_RESOLVE_ERROR,		/* throw error if ambiguous */
 	PLISQL_RESOLVE_VARIABLE,	/* prefer plpgsql var to table column */
-	PLISQL_RESOLVE_COLUMN		/* prefer table column to plpgsql var */
+	PLISQL_RESOLVE_COLUMN		/* prefer table column to plpgsql var, as
+								 * Oracle does; the default */
 }			PLiSQL_resolve_option;
 
 typedef enum PLiSQL_rwopt
@@ -344,6 +345,7 @@ typedef struct PLiSQL_expr
 	Bitmapset  *collparamnos;	/* those with PLISQL_PARAM_COLLECTION_VALUE */
 	int			coll_param_base;	/* see PLISQL_PARAM_COLLECTION_VALUE */
 	List	   *element_targets;	/* PLiSQL_element_targets in the query */
+	int			subscript_level;	/* > 0 while the parser is in a subscript */
 
 	/* only valid during the first analysis of the query, see pl_colltype.c */
 	List	   *constructors;

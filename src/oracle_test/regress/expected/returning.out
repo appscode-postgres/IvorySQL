@@ -751,6 +751,7 @@ UPDATE joinview SET f3 = f3 + 1 WHERE f3 = 57
 CREATE FUNCTION joinview_upd_trig_fn() RETURNS trigger
 LANGUAGE plisql AS
 $$
+#variable_conflict error
 BEGIN
   RAISE NOTICE 'UPDATE: % -> %', old, new;
   UPDATE foo SET f1 = new.f1, f3 = new.f3, f4 = new.f4 * 10
@@ -773,7 +774,7 @@ DETAIL:  It could refer to either a PL/iSQL variable or a table column.
 QUERY:  UPDATE foo SET f1 = new.f1, f3 = new.f3, f4 = new.f4 * 10
     FROM joinme WHERE f2 = f2j AND f2 = old.f2
     RETURNING new.f1, new.f4
-CONTEXT:  PL/iSQL function joinview_upd_trig_fn() line 4 at SQL statement
+CONTEXT:  PL/iSQL function joinview_upd_trig_fn() line 5 at SQL statement
 CREATE OR REPLACE FUNCTION joinview_upd_trig_fn() RETURNS trigger
 LANGUAGE plisql AS
 $$

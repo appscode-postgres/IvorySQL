@@ -250,6 +250,31 @@ ROLLBACK [ WORK ] TO [ SAVEPOINT ] <replaceable>savepoint_name</replaceable>;
   </para>
 
   <para>
+   If a name in a SQL statement can be that of a column and of a variable or
+   parameter, the column is meant, as in <productname>Oracle</productname>.  So
+   <literal>DELETE FROM emp WHERE id = id</literal> deletes all rows with an
+   <structfield>id</structfield>, even if there is a parameter
+   <literal>id</literal>.  Use another name for the parameter, or qualify it
+   with the name of the procedure or the label of the block, as in
+   <literal>id = remove_emp.id</literal>.  The targets of
+   <literal>INTO</literal>, the subscripts of collections and the numbers of
+   rows in <literal>FETCH FIRST</literal> and <literal>OFFSET</literal> are
+   always variables.  A variable is also preferred to the name of a table and
+   to system columns such as <structfield>xmin</structfield>.
+  </para>
+
+  <para>
+   To find such names, a superuser can set
+   <varname>plisql.variable_conflict</varname> to <literal>error</literal>; then
+   they raise an error when the statement is first executed.  The other values
+   are <literal>use_column</literal>, which is the default, and
+   <literal>use_variable</literal>.  The line
+   <literal>#variable_conflict error</literal> before the declarations has the
+   same effect for an anonymous block, a function or procedure that is not in a
+   package, or a package body, including everything in it.
+  </para>
+
+  <para>
    A label can stand before any statement, and <literal>GOTO</literal> continues
    at a label:
 <synopsis>
