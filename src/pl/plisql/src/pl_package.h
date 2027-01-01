@@ -76,6 +76,7 @@ typedef struct PLiSQL_package
 	bool	 finish_compile_special; /* package special has been compile */
 	bool	 compiling_body;		 /* its body is being compiled */
 	bool	 initializing;			 /* its initialization is running */
+	bool	 has_state;				 /* has it any variables or cursors? */
 } PLiSQL_package;
 
 /*
@@ -171,6 +172,25 @@ typedef struct PLiSQL_pkg_datum
 } PLiSQL_pkg_datum;
 
 
+/*
+ * The packages that code refers to, while it is compiled, or while one of its
+ * statements is analyzed.  See plisql_get_valid_package().
+ */
+typedef struct PLiSQL_package_uses
+{
+	PLiSQL_function *running;	/* whose statement?  NULL while compiling */
+	bool		nested;			/* a package needed to compile the previous */
+	List	   *items;			/* of PackageCacheItem */
+	MemoryContext context;		/* for the list */
+	struct PLiSQL_package_uses *previous;
+} PLiSQL_package_uses;
+
+/* How often do we compile something if others keep replacing its packages? */
+#define PLISQL_MAX_COMPILE_ATTEMPTS 10
+
+/* number of anonymous blocks that are running */
+extern int	plisql_running_blocks;
+
 extern PLiSQL_package*plisql_compile_packageitem;
 extern int plisql_curr_global_proper_level;
 extern void *plisql_package_parse(ParseState *parsestate, PackageCacheItem *item,
@@ -194,6 +214,16 @@ extern void *plisql_package_parse(ParseState *parsestate, PackageCacheItem *item
 									void **pfunc,		/* return value */
 									bool missing_ok);
 extern void plisql_free_package_function(PackageCacheItem *item);
+extern void plisql_free_kept_packages(void);
+extern PackageCacheItem *plisql_get_valid_package(PackageCacheKey pkey);
+extern void plisql_push_package_uses(PLiSQL_package_uses *uses,
+									 PLiSQL_function *function);
+extern void plisql_check_package_versions(PLiSQL_function *caller,
+										  PLiSQL_function *callee);
+extern void plisql_pop_package_uses(PLiSQL_package_uses *uses);
+extern bool plisql_finish_package_uses(PLiSQL_package_uses *uses,
+									   PLiSQL_function *function);
+extern void plisql_close_unused_package_cursors(void);
 extern void plisql_free_packagelist(List *pkglist);
 extern PkgEntry *plisql_parse_package_entry(const char *refname, int lineno,
 					 List *idents,
@@ -211,7 +241,9 @@ extern void plisql_check_package_refcursor_var(int sqlvarno);
 extern int plisql_get_package_last_globaldno(int sqlstate_dno, int sqlerrm_dno,
 											 int sqlcode_dno);
 extern PLiSQL_package_status plisql_set_package_compile_status(void);
+extern bool plisql_package_declares_state(const PLiSQL_exception_block *exceptions);
 extern void plisql_close_package_cursorvar(PLiSQL_var *var);
+extern void plisql_close_package_cursors(PLiSQL_function *func, int start_datum);
 extern PackageCacheItem *get_current_compile_package(PackageCacheKey key);
 extern Oid plisql_top_functin_oid(void *func, bool *is_package);
 extern bool plisql_try_compile(void (*compile) (void *arg), void *arg,

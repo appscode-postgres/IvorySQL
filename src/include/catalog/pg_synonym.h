@@ -111,10 +111,26 @@ extern bool SynonymNameIsUsed(const char *name, Oid namespaceId);
 extern Oid	get_synonym_oid(const List *names, bool is_public,
 							bool missing_ok);
 
+/*
+ * Something that the outcome of name lookups depends on: a synonym that was
+ * followed, or a collection or object type.  See GetSynonymsUsedSince().
+ */
+typedef struct SynonymUse
+{
+	uint32		hashvalue;		/* that of invalidation messages for it */
+	int			cacheid;		/* SYNONYMOID, TYPEOID or RELOID */
+	Oid			oid;
+	TransactionId xmin;			/* of the row in the catalog */
+	uint64		use_count;		/* when it was last used */
+	int			nobjects;		/* the objects with the name of a synonym */
+	uint32	   *objects;
+} SynonymUse;
+
 extern void NoteCollectionTypeUse(Oid typeOid);
 extern void NoteObjectTypeUse(Oid relationOid);
 extern uint64 GetSynonymUseCount(void);
-extern uint32 *GetSynonymsUsedSince(uint64 use_count, int *nsynonyms);
+extern SynonymUse *GetSynonymsUsedSince(uint64 use_count, int *nuses);
+extern bool SynonymUseIsCurrent(const SynonymUse *use);
 extern uint64 GetSynonymChangeCount(void);
 
 #endif							/* PG_SYNONYM_H */

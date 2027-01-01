@@ -884,6 +884,9 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	 */
 	fn_schema = enter_package ? InvalidOid : func->fn_schema;
 
+	if (plisql_routine_state.estate != NULL)
+		plisql_check_package_versions(plisql_routine_state.estate->func, func);
+
 	/* Record the active function for this SPI level. */
 	SPI_remember_func(func);
 
@@ -990,6 +993,11 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 		}
 	}
 	PG_END_TRY();
+
+	/* Was this the last use of something that was replaced meanwhile? */
+	if (func->use_count == 0 &&
+		(func->item != NULL ? !func->item->intable : func->fn_hashkey == NULL))
+		plisql_close_unused_package_cursors();
 
 	/*
 	 * Disconnect from SPI manager
@@ -1130,6 +1138,7 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 		plisql_sql_rowcount = -1;
 
 	/* And run the function */
+	plisql_running_blocks++;
 	PG_TRY();
 	{
 		if (func->fn_is_autonomous)
@@ -1145,9 +1154,11 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 										  codeblock->atomic);
 		plisql_leave_routine(&save_routine_state, false);
 		plisql_blocks_run++;
+		plisql_running_blocks--;
 	}
 	PG_CATCH();
 	{
+		plisql_running_blocks--;
 		plisql_leave_routine(&save_routine_state, true);
 		if (codeblock->do_from_call && oldcontext != ErrorContext)
 		{
@@ -1251,6 +1262,7 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 
 	/* ... so we can free subsidiary storage */
 	plisql_free_function_memory(func, 0, 0);
+	plisql_close_unused_package_cursors();
 
 	/*
 	 * Disconnect from SPI manager

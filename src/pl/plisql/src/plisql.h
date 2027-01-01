@@ -1705,6 +1705,13 @@ typedef struct PLiSQL_function
 	PackageCacheItem *item;		/* if this function comes from a package */
 	List	   *funclist;		/* functions list which references to package */
 	List	   *pkgcachelist;	/* references to package'cache list */
+
+	/* see plisql_check_package_versions() */
+	uint64		compile_id;		/* a number that isn't used again */
+	uint64		package_replacements;	/* how many were replaced when it was
+										 * known to refer to current versions */
+	uint64		checked_callee; /* compile_id of a routine it can call */
+	uint64		checked_replacements;	/* and when that was found */
 	List	   *cursor_rowdescs;	/* all PLiSQL_cursor_rowdescs made for it */
 	uint64		cursor_rowdescs_checked;	/* when they were last valid */
 	char	   *namelabel;		/* for label */

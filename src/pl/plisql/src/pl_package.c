@@ -29,6 +29,7 @@
 
 #include <ctype.h>
 
+#include "access/autonomous.h"
 #include "plisql.h"
 #include "pl_package.h"
 #include "parser/parse_param.h"
@@ -42,7 +43,10 @@
 #include "commands/packagecmds.h"
 #include "miscadmin.h"
 #include "utils/array.h"
+#include "utils/injection_point.h"
+#include "utils/inval.h"
 #include "access/htup_details.h"
+#include "access/xact.h"
 #include "access/table.h"
 #include "access/skey.h"
 #include "catalog/pg_depend.h"
@@ -63,6 +67,21 @@ static void set_package_type_values(PLiSQL_type * type, Datum *kind,
 									Datum *pkgoid, Datum *name);
 static PLiSQL_compile_global_proper *plisql_saved_compile_proper = NULL;
 int plisql_curr_global_proper_level = 0;
+
+/* Replaced packages that stay until the transaction ends, see keep_package() */
+static List *kept_packages = NIL;
+
+/* those of them that could be in use, and have open cursors */
+static List *replaced_packages = NIL;
+
+int			plisql_running_blocks = 0;
+
+/* How many packages were replaced in this session? */
+static uint64 package_replacements = 0;
+
+/* the top of the stack */
+static PLiSQL_package_uses *current_package_uses = NULL;
+
 static int plisql_global_proper_alloc = 0;
 
 
@@ -115,6 +134,7 @@ static PackageCacheItem *package_compile_in_schema(HeapTuple pkgTup,
 												   HeapTuple pkgbodyTup,
 												   PackageCacheItem *item,
 												   bool forValidator);
+static void free_package_function(PackageCacheItem *items, bool keep);
 static void package_test_compile(void *arg);
 static void package_body_test_compile(void *arg);
 
@@ -702,11 +722,527 @@ plisql_get_package_datum_rowtype(const char *typename, PLiSQL_function *func,
 
 
 /*
+ * Close the cursors of a package, also those that a block in it has declared.
+ * The variables before start_datum belong to something else.  Don't look at the
+ * data type, it can belong to another package that is free already.
+ */
+void
+plisql_close_package_cursors(PLiSQL_function *func, int start_datum)
+{
+	for (int i = start_datum; i < func->ndatums; i++)
+	{
+		PLiSQL_var *var = (PLiSQL_var *) func->datums[i];
+
+		if ((var->dtype == PLISQL_DTYPE_VAR ||
+			 var->dtype == PLISQL_DTYPE_PROMISE) &&
+			OidIsValid(var->pkgoid) &&
+			plisql_cursor_is_open(var))
+			plisql_close_package_cursorvar(var);
+	}
+}
+
+/* See package_is_in_use(); seen has the packages that were looked at already. */
+static bool
+find_use_of_package(const PackageCacheItem *item, List **seen)
+{
+	const PLiSQL_function *source = &((PLiSQL_package *) item->source)->source;
+
+	if (list_member_ptr(*seen, item))
+		return false;
+	*seen = lappend(*seen, (void *) item);
+
+	if (item->intable ||
+		source->use_count > list_length(source->funclist) + (item->kept ? 1 : 0))
+		return true;
+	foreach_ptr(PLiSQL_function, func, source->funclist)
+	{
+		if (func->item == NULL ? func->use_count > 0 :
+			find_use_of_package(func->item, seen))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Is a routine of a replaced package still running, or another one that refers
+ * to it?  Packages that refer to it were replaced with it, so they count only if
+ * they are in use themselves.
+ */
+static bool
+package_is_in_use(const PackageCacheItem *item)
+{
+	List	   *seen = NIL;
+	bool		result = find_use_of_package(item, &seen);
+
+	list_free(seen);
+	return result;
+}
+
+/*
+ * Close the cursors of replaced packages that are not in use any more.  Nothing
+ * can reach them then, because the variables are gone.  This has to be called
+ * wherever the last use can end, but not before an error has been caught.
+ */
+void
+plisql_close_unused_package_cursors(void)
+{
+	foreach_ptr(PackageCacheItem, item, replaced_packages)
+	{
+		if (package_is_in_use(item))
+			continue;
+		plisql_close_package_cursors(&((PLiSQL_package *) item->source)->source, 0);
+
+		/* An autonomous transaction can't see the caller's cursors. */
+		if (!InAutonomousTransaction())
+			replaced_packages = foreach_delete_current(replaced_packages, item);
+	}
+}
+
+/*
+ * Keep a package that was removed from the cache until the transaction ends.
+ *
+ * The expressions of a running SQL statement point to the packages whose
+ * functions they call, and the statement can call something that replaces such
+ * a package.  Then it goes on with the version that it has begun with.
+ */
+static void
+keep_package(PackageCacheItem *item)
+{
+	PLiSQL_function *source = &((PLiSQL_package *) item->source)->source;
+	MemoryContext oldcontext;
+
+	if (!IsTransactionState() || item->kept)
+		return;
+
+	oldcontext = MemoryContextSwitchTo(TopMemoryContext);
+	kept_packages = lappend(kept_packages, item);
+	replaced_packages = lappend(replaced_packages, item);
+	MemoryContextSwitchTo(oldcontext);
+	item->kept = true;
+	package_replacements++;
+	source->use_count++;
+}
+
+/*
+ * Free the packages that were kept for the transaction that ends now.  If it is
+ * a COMMIT or ROLLBACK in a routine, some are still in use, and stay.
+ */
+void
+plisql_free_kept_packages(void)
+{
+	List	   *packages = NIL;
+	MemoryContext oldcontext;
+
+	/* Anonymous blocks don't tell which packages they refer to. */
+	if (kept_packages == NIL || plisql_running_blocks > 0)
+		return;
+
+	plisql_close_unused_package_cursors();
+
+	oldcontext = MemoryContextSwitchTo(TopMemoryContext);
+	foreach_ptr(PackageCacheItem, item, kept_packages)
+	{
+		if (package_is_in_use(item))
+			continue;
+		packages = lappend(packages, item);
+		kept_packages = foreach_delete_current(kept_packages, item);
+	}
+	MemoryContextSwitchTo(oldcontext);
+
+	foreach_ptr(PackageCacheItem, item, packages)
+	{
+		PLiSQL_function *source = &((PLiSQL_package *) item->source)->source;
+
+		item->kept = false;
+
+		/* If something else refers to it, it is freed with the last of them. */
+		if (--source->use_count == 0 && !item->intable)
+			plisql_free_function_memory(source, 0, 0);
+	}
+	list_free(packages);
+}
+
+/*
+ * Add the packages to the list whose types and variables the function refers
+ * to, directly or through another package.
+ */
+static List *
+add_used_packages(List *packages, PLiSQL_function *function)
+{
+	foreach_ptr(PackageCacheItem, item, function->pkgcachelist)
+	{
+		if (list_member_ptr(packages, item))
+			continue;
+		packages = lappend(packages, item);
+		packages = add_used_packages(packages,
+									 &((PLiSQL_package *) item->source)->source);
+	}
+	return packages;
+}
+
+/* The references belong to the outermost routine, or to the package. */
+static PLiSQL_function *
+get_outermost_function(PLiSQL_function *function)
+{
+	while (function->outer != NULL)
+		function = function->outer;
+	if (function->item != NULL)
+		function = &((PLiSQL_package *) function->item->source)->source;
+	return function;
+}
+
+static List *
+get_used_packages(PLiSQL_function *function)
+{
+	return add_used_packages(NIL, get_outermost_function(function));
+}
+
+/*
+ * Begin to compile code, if function is NULL, or else to analyze one of its
+ * statements.
+ *
+ * This has to be undone with plisql_pop_package_uses(), also after an error.
+ */
+void
+plisql_push_package_uses(PLiSQL_package_uses *uses, PLiSQL_function *function)
+{
+	uses->running = function;
+	uses->nested = false;
+	uses->items = NIL;
+	uses->context = CurrentMemoryContext;
+	uses->previous = current_package_uses;
+	current_package_uses = uses;
+}
+
+void
+plisql_pop_package_uses(PLiSQL_package_uses *uses)
+{
+	Assert(current_package_uses == uses);
+	current_package_uses = uses->previous;
+}
+
+/*
+ * The code is compiled.  Return whether the packages that it refers to are
+ * still the current versions.  Otherwise the caller should compile it again.
+ */
+bool
+plisql_finish_package_uses(PLiSQL_package_uses *uses, PLiSQL_function *function)
+{
+	static uint64 last_compile_id = 0;
+	List	   *packages = uses->items;
+	bool		result = true;
+
+	function->compile_id = ++last_compile_id;
+	function->package_replacements = package_replacements;
+	if (packages == NIL)
+		return true;
+
+	foreach_ptr(PackageCacheItem, item, uses->items)
+		packages = add_used_packages(packages,
+									 &((PLiSQL_package *) item->source)->source);
+
+	AcceptInvalidationMessages();
+	foreach_ptr(PackageCacheItem, item, packages)
+	{
+		if (item == function->item)
+			continue;
+		if (!item->intable || !PackageCacheIsValid(&item->pkey, false) ||
+			PACKAGE_BODY_IS_UPDATED(item->cachestatus) ||
+			!plisql_package_is_current(item))
+			result = false;
+	}
+	list_free(packages);
+	return result;
+}
+
+static bool is_same_type(const PLiSQL_type *a, const PLiSQL_type *b);
+
+/* Do two declarations of records look the same? */
+static bool
+is_same_record_type(const PLiSQL_row *a, const PLiSQL_row *b)
+{
+	if (a == NULL || b == NULL)
+		return a == b;
+	if (a->nfields != b->nfields ||
+		(a->fieldtypes == NULL) != (b->fieldtypes == NULL))
+		return false;
+	for (int i = 0; i < a->nfields; i++)
+	{
+		if ((a->fieldnames[i] == NULL) != (b->fieldnames[i] == NULL) ||
+			(a->fieldnames[i] != NULL &&
+			 strcmp(a->fieldnames[i], b->fieldnames[i]) != 0))
+			return false;
+		if (a->fieldtypes != NULL &&
+			!is_same_type(a->fieldtypes[i], b->fieldtypes[i]))
+			return false;
+	}
+	return true;
+}
+
+/* The same for collections */
+static bool
+is_same_collection_type(const PLiSQL_tbl_type *a, const PLiSQL_tbl_type *b)
+{
+	if (a == NULL || b == NULL)
+		return a == b;
+	return a->tbl_kind == b->tbl_kind &&
+		a->varray_limit == b->varray_limit &&
+		a->elemtypoid == b->elemtypoid &&
+		a->elemtypmod == b->elemtypmod &&
+		a->elemcollation == b->elemcollation &&
+		a->keytypoid == b->keytypoid &&
+		a->keytypmod == b->keytypmod &&
+		a->schematypoid == b->schematypoid &&
+		is_same_type(a->elemtype, b->elemtype) &&
+		is_same_type(a->keytype, b->keytype);
+}
+
+static bool
+is_same_type(const PLiSQL_type *a, const PLiSQL_type *b)
+{
+	if (a == NULL || b == NULL)
+		return a == b;
+	return a->typoid == b->typoid &&
+		a->atttypmod == b->atttypmod &&
+		a->collation == b->collation &&
+		a->notnull == b->notnull &&
+		a->has_range == b->has_range &&
+		a->range_low == b->range_low &&
+		a->range_high == b->range_high &&
+		is_same_collection_type(a->tbltype, b->tbltype) &&
+		is_same_record_type(a->rectype, b->rectype) &&
+		is_same_type(a->cursor_rowtype, b->cursor_rowtype);
+}
+
+/* Is the same type or variable declared by two versions of a package? */
+static bool
+is_same_declaration(const PLiSQL_nsitem *a, const PLiSQL_function *a_source,
+					const PLiSQL_nsitem *b, const PLiSQL_function *b_source)
+{
+	const PLiSQL_datum *a_datum;
+	const PLiSQL_datum *b_datum;
+
+	if (a->itemtype != b->itemtype || strcmp(a->name, b->name) != 0)
+		return false;
+	if (a->itemtype == PLISQL_NSTYPE_LABEL)
+		return true;
+
+	a_datum = a_source->datums[a->itemno];
+	b_datum = b_source->datums[b->itemno];
+	if (a_datum->dtype != b_datum->dtype)
+		return false;
+	switch (a->itemtype)
+	{
+		case PLISQL_NSTYPE_ROWTYPE:
+			return is_same_record_type((const PLiSQL_row *) a_datum,
+									   (const PLiSQL_row *) b_datum);
+		case PLISQL_NSTYPE_TBLTYPE:
+			return is_same_collection_type((const PLiSQL_tbl_type *) a_datum,
+										   (const PLiSQL_tbl_type *) b_datum);
+		case PLISQL_NSTYPE_SUBTYPE:
+			return is_same_type(((const PLiSQL_subtype *) a_datum)->type,
+								((const PLiSQL_subtype *) b_datum)->type);
+		case PLISQL_NSTYPE_CURTYPE:
+			return is_same_type(((const PLiSQL_cursor_type *) a_datum)->rowtype,
+								((const PLiSQL_cursor_type *) b_datum)->rowtype);
+		default:
+			break;
+	}
+	if (a_datum->dtype == PLISQL_DTYPE_VAR)
+		return is_same_type(((const PLiSQL_var *) a_datum)->datatype,
+							((const PLiSQL_var *) b_datum)->datatype);
+	if (a_datum->dtype == PLISQL_DTYPE_REC)
+		return is_same_type(((const PLiSQL_rec *) a_datum)->datatype,
+							((const PLiSQL_rec *) b_datum)->datatype);
+	return true;
+}
+
+static const PLiSQL_nsitem *
+skip_subprograms(const PLiSQL_nsitem *item)
+{
+	while (item != NULL && (item->itemtype == PLISQL_NSTYPE_SUBPROC_FUNC ||
+							item->itemtype == PLISQL_NSTYPE_SUBPROC_PROC))
+		item = item->prev;
+	return item;
+}
+
+/*
+ * Do the specifications of two versions of a package declare the same types and
+ * variables?  That's so if only the body was replaced, for example.
+ */
+static bool
+package_has_same_types(const PackageCacheItem *old, const PackageCacheItem *new)
+{
+	PLiSQL_package *old_package = (PLiSQL_package *) old->source;
+	PLiSQL_package *new_package = (PLiSQL_package *) new->source;
+	const PLiSQL_nsitem *a;
+	const PLiSQL_nsitem *b;
+
+	if (old == new)
+		return true;
+
+	/* the rows of its cursors */
+	if (!plisql_cursor_rowdescs_current(&old_package->source))
+		return false;
+
+	a = skip_subprograms(old_package->special_cur);
+	b = skip_subprograms(new_package->special_cur);
+	while (a != NULL && b != NULL)
+	{
+		if (!is_same_declaration(a, &old_package->source, b, &new_package->source))
+			return false;
+		a = skip_subprograms(a->prev);
+		b = skip_subprograms(b->prev);
+	}
+	return a == b;
+}
+
+/*
+ * Does the routine refer only to packages that are in the table?  Two of them
+ * can't have different versions of a package then.
+ */
+static bool
+uses_current_packages(PLiSQL_function *function)
+{
+	List	   *packages;
+	bool		result = true;
+
+	if (function->package_replacements == package_replacements)
+		return true;
+
+	packages = add_used_packages(NIL, function);
+	foreach_ptr(PackageCacheItem, item, packages)
+	{
+		if (!item->intable)
+			result = false;
+	}
+	list_free(packages);
+	if (result)
+		function->package_replacements = package_replacements;
+	return result;
+}
+
+/*
+ * A routine is called by another one.  If a package was replaced between the
+ * compilations of the two, the arguments can have types of the wrong version.
+ *
+ * This runs at each call, so remember what was found.
+ */
+void
+plisql_check_package_versions(PLiSQL_function *caller, PLiSQL_function *callee)
+{
+	List	   *caller_packages;
+	List	   *callee_packages;
+
+	caller = get_outermost_function(caller);
+	callee = get_outermost_function(callee);
+	if (caller == callee ||
+		(caller->checked_callee == callee->compile_id &&
+		 caller->checked_replacements == package_replacements))
+		return;
+	if (uses_current_packages(caller) && uses_current_packages(callee))
+		return;
+
+	caller_packages = add_used_packages(NIL, caller);
+	callee_packages = add_used_packages(NIL, callee);
+	foreach_ptr(PackageCacheItem, item, caller_packages)
+	{
+		foreach_ptr(PackageCacheItem, other, callee_packages)
+		{
+			if (item->pkey == other->pkey && !package_has_same_types(item, other))
+				elog(ERROR, "existing state of packages has been discarded");
+		}
+	}
+	list_free(caller_packages);
+	list_free(callee_packages);
+
+	caller->checked_callee = callee->compile_id;
+	caller->checked_replacements = package_replacements;
+}
+
+/*
+ * Get a package for the parser.  Compile its specification if necessary, which
+ * is also the case if the body or the row type of one of its cursors has
+ * changed.
+ *
+ * Other sessions can replace a package at any time.  Code that is being compiled
+ * goes on with the version that it has used first, and is compiled again in the
+ * end, because types of two versions don't fit together.  When code is running,
+ * and its variables have types of a former version, there's only the error.
+ */
+PackageCacheItem *
+plisql_get_valid_package(PackageCacheKey pkey)
+{
+	PLiSQL_package_uses *uses = current_package_uses;
+	PackageCacheItem *result = NULL;
+	List	   *packages;
+	MemoryContext oldcontext;
+
+	for (; uses != NULL && uses->running == NULL && result == NULL; uses = uses->previous)
+	{
+		foreach_ptr(PackageCacheItem, item, uses->items)
+		{
+			if (item->pkey == pkey)
+				result = item;
+		}
+		if (!uses->nested)
+			break;
+	}
+
+	for (int i = 0; result == NULL; i++)
+	{
+		PackageCacheItem *item = NULL;
+
+		if (PackageCacheIsValid(&pkey, false))
+		{
+			item = PackageCacheLookup(&pkey);
+			if (!PACKAGE_BODY_IS_UPDATED(item->cachestatus) &&
+				plisql_package_is_current(item))
+				result = item;
+		}
+		if (result == NULL)
+			item = PackageHandle(pkey, false);
+		if (i == PLISQL_MAX_COMPILE_ATTEMPTS)
+			result = item;
+	}
+
+	uses = current_package_uses;
+	if (uses == NULL)
+		return result;
+	if (uses->running == NULL)
+	{
+		oldcontext = MemoryContextSwitchTo(uses->context);
+		uses->items = list_append_unique_ptr(uses->items, result);
+		MemoryContextSwitchTo(oldcontext);
+		INJECTION_POINT("plisql-compile-uses-package", NULL);
+		return result;
+	}
+
+	packages = get_used_packages(uses->running);
+	foreach_ptr(PackageCacheItem, item, packages)
+	{
+		if (item->pkey == pkey && !package_has_same_types(item, result))
+			elog(ERROR, "existing state of packages has been discarded");
+	}
+	list_free(packages);
+	return result;
+}
+
+/*
  * when we delete a package cache, we use this
  * function to free its package_function
  */
 void
 plisql_free_package_function(PackageCacheItem *items)
+{
+	free_package_function(items, true);
+}
+
+/*
+ * The same, for a package that nothing can refer to if keep is false.
+ */
+static void
+free_package_function(PackageCacheItem *items, bool keep)
 {
 	PLiSQL_package *psources = (PLiSQL_package *) items->source;
 	List *funclist = NIL;
@@ -733,6 +1269,8 @@ plisql_free_package_function(PackageCacheItem *items)
 		 * doesn't free package memory
 		 */
 		item->intable = true;
+		if (keep)
+			keep_package(item);
 	}
 
 	/* remove depends funcs*/
@@ -779,6 +1317,7 @@ plisql_free_package_function(PackageCacheItem *items)
 			}
 		}
 	}
+	plisql_close_unused_package_cursors();
 
 	return;
 }
@@ -824,7 +1363,7 @@ plisql_free_packagelist(List *pkglist)
 			dfunc = (PLiSQL_function *) lfirst(llc);
 
 			Assert(dfunc->item == NULL);
-			dfunclist = list_append_unique(dfunclist, dfunc);
+			dfunclist = list_append_unique_ptr(dfunclist, dfunc);
 		}
 		list_free(funclist);
 		funclist = NIL;
@@ -837,6 +1376,7 @@ plisql_free_packagelist(List *pkglist)
 		PackageCacheDelete(&my_item->pkey);
 		/* set to true, so that not reference free */
 		my_item->intable = true;
+		keep_package(my_item);
 	}
 
 	/* first delete functions */
@@ -879,6 +1419,7 @@ plisql_free_packagelist(List *pkglist)
 				item->intable = false;
 		}
 	}
+	plisql_close_unused_package_cursors();
 }
 
 
@@ -926,19 +1467,19 @@ plisql_package_sort(List *pkglist)
 			if (llc == NULL)
 			{
 				add = true;
-				result = list_append_unique(result, item);
-				delete_list = list_append_unique(delete_list, item);
+				result = list_append_unique_ptr(result, item);
+				delete_list = list_append_unique_ptr(delete_list, item);
 			}
 			lc = lnext(pkglist, lc);
 		}
 		if (delete_list != NIL)
 		{
-			pkglist = list_difference(pkglist, delete_list);
+			pkglist = list_difference_ptr(pkglist, delete_list);
 			list_free(delete_list);
 		}
 		if (!add)
 		{
-			result = list_union(result, pkglist);
+			result = list_union_ptr(result, pkglist);
 			break;
 		}
 	}
@@ -1040,12 +1581,12 @@ plisql_get_package_depends(PLiSQL_function *func, List **funclist,
 		{
 			if (!list_member_ptr(*itemlist, (void *) funcs->item))
 			{
-				*itemlist = list_append_unique(*itemlist, funcs->item);
+				*itemlist = list_append_unique_ptr(*itemlist, funcs->item);
 				plisql_get_package_depends(funcs, funclist, itemlist);
 			}
 			continue;
 		}
-		*funclist = list_append_unique(*funclist, funcs);
+		*funclist = list_append_unique_ptr(*funclist, funcs);
 	}
 	return;
 }
@@ -1100,21 +1641,23 @@ static void
 remember_used_synonyms(PackageCacheItem *item, uint64 use_count)
 {
 	int			n;
-	uint32	   *synonyms = GetSynonymsUsedSince(use_count, &n);
-	uint32	   *all;
+	SynonymUse *synonyms;
+	SynonymUse *all;
+	MemoryContext oldcontext = MemoryContextSwitchTo(item->ctxt);
 
-	if (n == 0)
-		return;
-
-	/* the body adds to those of the specification */
-	all = (uint32 *) MemoryContextAlloc(item->ctxt,
-										(item->nsynonyms + n) * sizeof(uint32));
-	if (item->nsynonyms > 0)
-		memcpy(all, item->synonyms, item->nsynonyms * sizeof(uint32));
-	memcpy(all + item->nsynonyms, synonyms, n * sizeof(uint32));
-	item->synonyms = all;
-	item->nsynonyms += n;
-	pfree(synonyms);
+	synonyms = GetSynonymsUsedSince(use_count, &n);
+	if (n > 0)
+	{
+		/* the body adds to those of the specification */
+		all = palloc_array(SynonymUse, item->nsynonyms + n);
+		if (item->nsynonyms > 0)
+			memcpy(all, item->synonyms, item->nsynonyms * sizeof(SynonymUse));
+		memcpy(all + item->nsynonyms, synonyms, n * sizeof(SynonymUse));
+		item->synonyms = all;
+		item->nsynonyms += n;
+		pfree(synonyms);
+	}
+	MemoryContextSwitchTo(oldcontext);
 }
 
 
@@ -1168,9 +1711,14 @@ package_compile_in_schema(HeapTuple pkgTup, HeapTuple pkgbodyTup,
 	PackageCacheItem *volatile result = item;
 	RoutineSchemaFrame schemaframe;
 	OraParamScope *save_oraparam_scope = CurrentOraParamScope;
+	PLiSQL_package_uses uses;
 
 	EnterRoutineSchema(&schemaframe,
 					   ((Form_pg_package) GETSTRUCT(pkgTup))->pkgnamespace);
+	plisql_push_package_uses(&uses, NULL);
+	uses.nested = true;
+	if (item != NULL)
+		uses.items = list_make1(item);	/* the body refers to itself */
 	PG_TRY();
 	{
 		/* The bind variables of a caller have nothing to do with this. */
@@ -1183,10 +1731,25 @@ package_compile_in_schema(HeapTuple pkgTup, HeapTuple pkgbodyTup,
 	}
 	PG_FINALLY();
 	{
+		plisql_pop_package_uses(&uses);
 		CurrentOraParamScope = save_oraparam_scope;
 		LeaveRoutineSchema(&schemaframe);
 	}
 	PG_END_TRY();
+
+	if (!forValidator)
+	{
+		/*
+		 * The next use compiles it again if it has changed meanwhile.  The
+		 * message about that could come before the package was in the cache.
+		 */
+		if (!plisql_finish_package_uses(&uses, &((PLiSQL_package *) result->source)->source))
+		{
+			result->cachestatus = PACKAGE_SET_SPECIFICATION_UPDATE_FLAG(result->cachestatus);
+			result->cachestatus = PACKAGE_SET_BODY_UPDATE_FLAG(result->cachestatus);
+		}
+		result->cachestatus |= PACKAGE_UNCHECKED_FLAG;
+	}
 
 	return result;
 }
@@ -1266,6 +1829,8 @@ package_body_doCompile(HeapTuple pkgbodyTup,
 
 	item->body_hash_value = GetSysCacheHashValue1(PKGBODYOID,
 									ObjectIdGetDatum(bodyStruct->oid));
+	item->body_oid = bodyStruct->oid;
+	item->body_xmin = HeapTupleHeaderGetRawXmin(pkgbodyTup->t_data);
 	psource = (PLiSQL_package *) item->source;
 	function = &psource->source;
 
@@ -1361,7 +1926,7 @@ package_body_doCompile(HeapTuple pkgbodyTup,
 		 * because it may affect others packages
 		 */
 		PackageCacheDelete(&item->pkey);
-		plisql_free_package_function(item);
+		free_package_function(item, false);
 		PG_RE_THROW();
 	}
 	PG_END_TRY();
@@ -1502,6 +2067,7 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 	item->pkey = pkey;
 	item->package_hash_value = GetSysCacheHashValue1(PKGOID,
 												   ObjectIdGetDatum(pkey));
+	item->package_xmin = HeapTupleHeaderGetRawXmin(pkgTup->t_data);
 	psource = (PLiSQL_package *) palloc0(sizeof(PLiSQL_package));
 
 	/* init package source like plsql_function */
@@ -1584,7 +2150,7 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 	PG_CATCH();
 	{
 		list_free(plisql_referenced_objects);
-		plisql_free_package_function(item);
+		free_package_function(item, false);
 		PG_RE_THROW();
 	}
 	PG_END_TRY();
@@ -1653,6 +2219,20 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 
 
 /*
+ * Does the session lose anything when this version of a package is replaced?
+ * That's also so if a former loss was not reported yet.
+ */
+static bool
+package_loses_state(const PackageCacheItem *item)
+{
+	const PLiSQL_package *psource = (const PLiSQL_package *) item->source;
+
+	return psource->status == PLISQL_PACKAGE_REBUILD ||
+		psource->status == PLISQL_PACKAGE_REBUILD_INIT ||
+		(psource->status == PLISQL_PACKAGE_STATUSED && psource->has_state);
+}
+
+/*
  * compile a package
  */
 static PackageCacheItem*
@@ -1664,7 +2244,7 @@ plisql_package_compile(Oid pkgoid,
 	PackageCacheItem *item;
 	PackageCacheKey pkey;
 	bool	package_valid = false;
-	PLiSQL_package_status oldstatus = PLISQL_PACKAGE_NO_STATUS;
+	bool	state_lost = false;
 
 	/*
 	 * Lookup the pg_package tuple by Oid
@@ -1680,7 +2260,9 @@ plisql_package_compile(Oid pkgoid,
 	if (item != NULL)
 	{
 		/* see cache is valid */
-		if (!forValidator && !PACKAGE_SPECIFICATION_IS_UPDATED(item->cachestatus))
+		if (!forValidator &&
+			!PACKAGE_SPECIFICATION_IS_UPDATED(item->cachestatus) &&
+			!PACKAGE_BODY_IS_UPDATED(item->cachestatus))
 			package_valid = true;
 		else
 		{
@@ -1689,9 +2271,7 @@ plisql_package_compile(Oid pkgoid,
 			olditem = PackageCacheDelete(&pkey);
 			if (olditem != NULL)
 			{
-				PLiSQL_package *oldpsource = (PLiSQL_package *) olditem->source;
-
-				oldstatus = oldpsource->status;
+				state_lost = package_loses_state(olditem);
 				plisql_free_package_function(olditem);
 			}
 		}
@@ -1706,14 +2286,10 @@ plisql_package_compile(Oid pkgoid,
 		newpsource = (PLiSQL_package *) item->source;
 
 		/*
-		 * new status has status and old has status
-		 * we should set package has rebuild
+		 * The next use has to report it if anything got lost.  With execcheck,
+		 * the code that is running points to the old version.
 		 */
-		if (execcheck)
-			newpsource->status = PLISQL_PACKAGE_REBUILD;
-		else if (!forValidator &&
-			newpsource->status == PLISQL_PACKAGE_NO_INIT &&
-			(oldstatus == PLISQL_PACKAGE_STATUSED))
+		if (execcheck || (!forValidator && state_lost))
 			newpsource->status = PLISQL_PACKAGE_REBUILD;
 	}
 
@@ -1779,17 +2355,14 @@ plisql_package_body_compile(Oid bodyoid,
 
 	if (!package_body_valid || !package_valid)
 	{
-		bool	hasbody = false;
-		PLiSQL_package_status oldstatus = PLISQL_PACKAGE_NO_STATUS;
+		bool	state_lost = false;
 
 		/* body rely on package, so we rebuild package at best */
 		olditem = PackageCacheDelete(&pkey);
 		if (olditem != NULL)
 		{
-			PLiSQL_package *oldpsource = (PLiSQL_package *) olditem->source;
-
-			hasbody = (bool) PACKAGE_HAS_BODY(olditem->cachestatus);
-			oldstatus = oldpsource->status;
+			state_lost = PACKAGE_HAS_BODY(olditem->cachestatus) &&
+				package_loses_state(olditem);
 			plisql_free_package_function(olditem);
 		}
 
@@ -1801,16 +2374,10 @@ plisql_package_body_compile(Oid bodyoid,
 		 * PLSQL_PACKAGE_REBUILD when meeting the following
 		 * conditions:
 		 * 1) package or body doesn't replace by this session
-		 * 2) new package has status
-		 * 3) previous has been init
-		 * 4) doesn't create a package body
+		 * 2) the previous one had variables, and has been init
+		 * 3) doesn't create a package body
 		 */
-		if (execheck)
-			newpsource->status = PLISQL_PACKAGE_REBUILD;
-		else if (!forValidator &&
-			newpsource->status == PLISQL_PACKAGE_NO_INIT &&
-			oldstatus == PLISQL_PACKAGE_STATUSED &&
-			hasbody)
+		if (execheck || (!forValidator && state_lost))
 			newpsource->status = PLISQL_PACKAGE_REBUILD;
 	}
 	/* package body has been compile */
@@ -2188,13 +2755,11 @@ plisql_addpackage_references(PLiSQL_function *func,
 	 * if package reference its self like schema.pkg.xxx
 	 * we must not add references
 	 *
-	 * Anonymous Blocks, we must not add because its function
-	 * memory is temp
+	 * The package must not refer to an anonymous block, whose memory is
+	 * temporary.  See also plisql_free_kept_packages().
 	 */
-	if ((func->item == NULL &&
-		!OidIsValid(func->fn_oid)) ||
-		(func->item != NULL &&
-		func->item->pkey == item->pkey))
+	if (func->item != NULL &&
+		func->item->pkey == item->pkey)
 		return;
 
 	/*
@@ -2206,8 +2771,9 @@ plisql_addpackage_references(PLiSQL_function *func,
 	old = MemoryContextSwitchTo(func->fn_cxt);
 
 	/* append it */
-	pkgcachelist = list_append_unique(pkgcachelist, item);
-	plisql_addfunction_references(func, item);
+	pkgcachelist = list_append_unique_ptr(pkgcachelist, item);
+	if (func->item != NULL || OidIsValid(func->fn_oid))
+		plisql_addfunction_references(func, item);
 
 	/* recover memory context */
 	MemoryContextSwitchTo(old);
@@ -2895,8 +3461,6 @@ plisql_get_package_func(FunctionCallInfo fcinfo, bool forValidator)
 		psource->status = PLISQL_PACKAGE_NO_INIT;
 		elog(ERROR, "existing state of packages has been discarded");
 	}
-	pfunc = &psource->source;
-
 	pfunc = (PLiSQL_function *) funcexpr->parent_func;
 	fno = (int) funcexpr->funcid;
 
@@ -2910,9 +3474,18 @@ plisql_get_package_func(FunctionCallInfo fcinfo, bool forValidator)
 
 	/*
 	 * we should build package body
+	 *
+	 * A statement goes on with the version that it has begun with, if that was
+	 * replaced meanwhile (see keep_package()).  The same holds for a package
+	 * that could be replaced now, but has no variables to be lost.  The plan of
+	 * the statement is invalid in both cases, so the next execution uses the
+	 * new version.
 	 */
-	if (!PackageCacheIsValid(&pfunc->item->pkey, true) ||
-		!plisql_package_is_current(pfunc->item))
+	if (pfunc == &psource->source &&
+		(!PackageCacheIsValid(&pfunc->item->pkey, true) ||
+		 !plisql_package_is_current(pfunc->item)) &&
+		(psource->has_state || !PACKAGE_HAS_BODY(item->cachestatus) ||
+		 !plisql_package_is_current(pfunc->item)))
 	{
 		PackageCacheItem *newitem;
 		PLiSQL_package *newpsource;
@@ -3039,6 +3612,10 @@ plisql_remove_function_relations(PLiSQL_function *func)
 {
 	ListCell *lc;
 
+	/* see plisql_addpackage_references */
+	if (func->item == NULL && !OidIsValid(func->fn_oid))
+		return;
+
 	foreach (lc, func->pkgcachelist)
 	{
 		PackageCacheItem *refcache = (PackageCacheItem *) lfirst(lc);
@@ -3147,6 +3724,37 @@ plisql_get_package_last_globaldno(int sqlstate_dno, int sqlerrm_dno,
 }
 
 /*
+ * Is this a variable or cursor of the package that is being compiled, and not
+ * a constant?
+ */
+static bool
+is_package_variable(const PLiSQL_nsitem *nse)
+{
+	PLiSQL_variable *var;
+
+	if ((nse->itemtype != PLISQL_NSTYPE_VAR &&
+		 nse->itemtype != PLISQL_NSTYPE_REC) ||
+		nse->itemno == plisql_curr_compile->found_varno)
+		return false;
+
+	Assert(nse->itemno >= 0 && nse->itemno < plisql_nDatums);
+	var = (PLiSQL_variable *) plisql_Datums[nse->itemno];
+
+	/* ignore exceptions and what belongs to another package */
+	if (var->dtype == PLISQL_DTYPE_EXCEPTION ||
+		var->dtype == PLISQL_DTYPE_PACKAGE_DATUM)
+		return false;
+
+	/* only these begin with the fields of PLiSQL_variable */
+	Assert(var->dtype == PLISQL_DTYPE_VAR ||
+		   var->dtype == PLISQL_DTYPE_PROMISE ||
+		   var->dtype == PLISQL_DTYPE_ROW ||
+		   var->dtype == PLISQL_DTYPE_REC);
+
+	return !var->isconst;
+}
+
+/*
  * set package compile status
  * if package specification only type and constant, then
  * package is no status others package has a status
@@ -3156,7 +3764,6 @@ plisql_set_package_compile_status(void)
 {
 	PLiSQL_nsitem *nse;
 	PLiSQL_package_status status = PLISQL_PACKAGE_NO_STATUS;
-	PLiSQL_variable *var;
 
 	for (nse = plisql_ns_top(); nse != NULL; nse = nse->prev)
 	{
@@ -3165,32 +3772,9 @@ plisql_set_package_compile_status(void)
 			nse->itemtype == PLISQL_NSTYPE_ROWTYPE)
 			continue;
 
-		if (nse->itemtype != PLISQL_NSTYPE_VAR &&
-			nse->itemtype != PLISQL_NSTYPE_REC)
-		{
-			status = PLISQL_PACKAGE_NO_INIT;
-			break;
-		}
-
-		/* ignore found dno */
-		if (nse->itemno == plisql_curr_compile->found_varno)
-			continue;
-
-		Assert(nse->itemno >= 0 && nse->itemno < plisql_nDatums);
-		var = (PLiSQL_variable *) plisql_Datums[nse->itemno];
-
-		/* ignore exceptions and what belongs to another package */
-		if (var->dtype == PLISQL_DTYPE_EXCEPTION ||
-			var->dtype == PLISQL_DTYPE_PACKAGE_DATUM)
-			continue;
-
-		/* only these begin with the fields of PLiSQL_variable */
-		Assert(var->dtype == PLISQL_DTYPE_VAR ||
-			   var->dtype == PLISQL_DTYPE_PROMISE ||
-			   var->dtype == PLISQL_DTYPE_ROW ||
-			   var->dtype == PLISQL_DTYPE_REC);
-
-		if (!var->isconst)
+		if ((nse->itemtype != PLISQL_NSTYPE_VAR &&
+			 nse->itemtype != PLISQL_NSTYPE_REC) ||
+			is_package_variable(nse))
 		{
 			status = PLISQL_PACKAGE_NO_INIT;
 			break;
@@ -3198,6 +3782,30 @@ plisql_set_package_compile_status(void)
 	}
 
 	return status;
+}
+
+
+/*
+ * Does the specification or body that is being compiled declare any variables
+ * or cursors?  Unlike the status above, this tells whether anything gets lost
+ * when the package is compiled again.  exceptions is the exception section of
+ * its initialization, or NULL.
+ */
+bool
+plisql_package_declares_state(const PLiSQL_exception_block *exceptions)
+{
+	for (PLiSQL_nsitem *nse = plisql_ns_top(); nse != NULL; nse = nse->prev)
+	{
+		if (exceptions != NULL &&
+			(nse->itemno == exceptions->sqlstate_varno ||
+			 nse->itemno == exceptions->sqlerrm_varno ||
+			 nse->itemno == exceptions->sqlcode_varno))
+			continue;
+		if (is_package_variable(nse))
+			return true;
+	}
+
+	return false;
 }
 
 
@@ -3339,7 +3947,7 @@ plisql_remove_function_references(PLiSQL_function *func, PackageCacheItem *item)
 		elog(DEBUG1,
 			 "free package \"%u\" (%d funcs refs), absent from hash table",
 			 item->pkey, pre_len);
-		plisql_free_package_function(item);
+		free_package_function(item, false);
 	}
 
 	return;
@@ -3360,7 +3968,7 @@ plisql_addfunction_references(PLiSQL_function *func, PackageCacheItem *item)
 	old = MemoryContextSwitchTo(psource->source.fn_cxt);
 
 	presize = list_length(psource->source.funclist);
-	psource->source.funclist = list_append_unique(psource->source.funclist, func);
+	psource->source.funclist = list_append_unique_ptr(psource->source.funclist, func);
 	if (presize != list_length(psource->source.funclist))
 		psource->source.use_count++;
 
@@ -3471,13 +4079,14 @@ plisql_try_compile(void (*compile) (void *arg), void *arg, Oid namespaceId)
 static void
 package_test_compile(void *arg)
 {
-	plisql_free_package_function(plisql_package_compile(*(Oid *) arg, true, false));
+	free_package_function(plisql_package_compile(*(Oid *) arg, true, false), false);
 }
 
 static void
 package_body_test_compile(void *arg)
 {
-	plisql_free_package_function(plisql_package_body_compile(*(Oid *) arg, true, false));
+	free_package_function(plisql_package_body_compile(*(Oid *) arg, true, false),
+						  false);
 }
 
 /*
@@ -3513,7 +4122,7 @@ plisql_package_validator(Oid objectid, bool is_body, bool check)
 	else
 		item = plisql_package_compile(objectid, true, false);
 
-	plisql_free_package_function(item);
+	free_package_function(item, false);
 
 	/*
 	 * Disconnect from SPI manager

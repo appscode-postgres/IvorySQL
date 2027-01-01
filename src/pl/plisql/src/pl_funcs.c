@@ -816,6 +816,7 @@ plisql_free_function_memory(PLiSQL_function * func,
 
 	plisql_remove_function_relations(func);
 	plisql_free_cursor_rowdescs(func);
+	plisql_close_package_cursors(func, start_datum);
 
 	/* Release plans associated with variable declarations */
 	for (i = start_datum; i < func->ndatums; i++)
@@ -831,15 +832,6 @@ plisql_free_function_memory(PLiSQL_function * func,
 
 					free_expr(var->default_val, NULL);
 					free_expr(var->cursor_explicit_expr, NULL);
-
-					/*
-					 * Close the cursors of a package, also those that a block
-					 * in it has declared.  Don't look at the data type, it can
-					 * belong to another package that is free already.
-					 */
-					if (OidIsValid(var->pkgoid) &&
-						plisql_cursor_is_open(var))
-						plisql_close_package_cursorvar(var);
 				}
 				break;
 			case PLISQL_DTYPE_ROW:

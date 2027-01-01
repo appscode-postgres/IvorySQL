@@ -185,25 +185,13 @@ package_resolve_synonym(const List *names, PackageCacheKey *pkey,
 
 
 /*
- * Get a package from the cache.  Compile its specification if necessary, which
- * is also the case if the row type of one of its cursors has changed.
+ * Get a package from the cache.  Compile its specification if necessary.
  */
 static PackageCacheItem *
 get_valid_package(PackageCacheKey *pkey)
 {
-	PackageCacheItem *item;
-
-	if (PackageCacheIsValid(pkey, false))
-	{
-		item = PackageCacheLookup(pkey);
-		plisql_internel_funcs_init();
-		if (plisql_internal_funcs.package_is_current(item))
-			return item;
-	}
-
-	item = PackageHandle(*pkey, false);
-	Assert(item != NULL);
-	return item;
+	plisql_internel_funcs_init();
+	return plisql_internal_funcs.package_get_valid(*pkey);
 }
 
 /*

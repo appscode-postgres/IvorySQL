@@ -3075,6 +3075,9 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			estate->cur_error = save_cur_error;
 			estate->forall_bulk = NULL;
 
+			/* The error can have left a package that was replaced meanwhile. */
+			plisql_close_unused_package_cursors();
+
 			/* If no handler matches, re-throw the error */
 			if (!exec_exception_handler(estate, block, edata, &handler_rc))
 				ReThrowError(edata);
@@ -9092,6 +9095,7 @@ prepare_plan(PLiSQL_execstate * estate, PLiSQL_expr * expr, int cursorOptions,
 {
 	SPIPlanPtr	plan;
 	SPIPrepareOptions options;
+	PLiSQL_package_uses uses;
 
 	/*
 	 * Generate and save the plan
@@ -9105,7 +9109,16 @@ prepare_plan(PLiSQL_execstate * estate, PLiSQL_expr * expr, int cursorOptions,
 		options.lob_references = ORA_LOB_REFERENCES_PLISQL;
 	expr->constructors = NIL;
 	expr->constructor_cxt = CurrentMemoryContext;
-	plan = SPI_prepare_extended(expr->query, &options);
+	plisql_push_package_uses(&uses, estate->func);
+	PG_TRY();
+	{
+		plan = SPI_prepare_extended(expr->query, &options);
+	}
+	PG_FINALLY();
+	{
+		plisql_pop_package_uses(&uses);
+	}
+	PG_END_TRY();
 	if (plan == NULL)
 		elog(ERROR, "SPI_prepare_extended failed for \"%s\": %s",
 			 expr->query, SPI_result_code_string(SPI_result));
@@ -16311,6 +16324,13 @@ plisql_xact_cb(XactEvent event, void *arg)
 		shared_simple_eval_estate = NULL;
 		shared_simple_eval_resowner = NULL;
 	}
+
+	/* A statement of the transaction that is waiting could still use them */
+	if (event != XACT_EVENT_PRE_COMMIT &&
+		event != XACT_EVENT_PARALLEL_PRE_COMMIT &&
+		event != XACT_EVENT_PRE_PREPARE &&
+		!InAutonomousTransaction())
+		plisql_free_kept_packages();
 }
 
 /*

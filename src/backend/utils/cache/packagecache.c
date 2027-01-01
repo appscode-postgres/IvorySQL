@@ -48,13 +48,16 @@
 #include "catalog/pg_package_body.h"
 #include "catalog/pg_language.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_synonym.h"
 #include "access/htup_details.h"
 #include "access/genam.h"
 #include "access/table.h"
+#include "catalog/indexing.h"
 #include "commands/packagecmds.h"
 #include "commands/extension.h"
 #include "nodes/makefuncs.h"
 #include "parser/parse_func.h"
+#include "storage/lmgr.h"
 #include "utils/fmgroids.h"
 
 
@@ -68,6 +71,55 @@ static Oid get_plisql_validator(void);
 
 
 /*
+ * Is the row with this OID still the one with this xmin?
+ *
+ * Only changes by other sessions can have been missed, and they had another
+ * transaction.  The row can have been moved by VACUUM FULL, so its TID doesn't
+ * matter.
+ */
+static bool
+row_is_current(SysCacheIdentifier cacheid, Oid oid, TransactionId xmin)
+{
+	HeapTuple	tuple = SearchSysCache1(cacheid, ObjectIdGetDatum(oid));
+	bool		result;
+
+	if (!HeapTupleIsValid(tuple))
+		return false;
+	result = HeapTupleHeaderGetRawXmin(tuple->t_data) == xmin;
+	ReleaseSysCache(tuple);
+	return result;
+}
+
+/*
+ * The whole catalog cache was reset, for example because other sessions have
+ * sent more invalidation messages than fit into the queue.  We don't know what
+ * they were about.  Assuming the worst would discard the variables of the
+ * package, so find out whether anything has changed that the package depends on.
+ */
+static void
+check_package(PackageCacheItem *item)
+{
+	/* If this happens again meanwhile, the next use checks again. */
+	item->cachestatus &= ~PACKAGE_UNCHECKED_FLAG;
+
+	if (!row_is_current(PKGOID, item->pkey, item->package_xmin))
+		item->cachestatus |= PACKAGE_SPECIFICATION_UPDATE_FLAG;
+	if (PACKAGE_HAS_BODY(item->cachestatus) &&
+		!row_is_current(PKGBODYOID, item->body_oid, item->body_xmin))
+		item->cachestatus |= PACKAGE_BODY_UPDATE_FLAG;
+
+	for (int i = 0; i < item->nsynonyms; i++)
+	{
+		if (!SynonymUseIsCurrent(&item->synonyms[i]))
+		{
+			item->cachestatus |=
+				PACKAGE_SPECIFICATION_UPDATE_FLAG | PACKAGE_BODY_UPDATE_FLAG;
+			break;
+		}
+	}
+}
+
+/*
  * lookup a package in cache
  */
 PackageCacheItem *
@@ -79,8 +131,13 @@ PackageCacheLookup(PackageCacheKey *key)
 		BuildPackageCache();
 
 	entry = hash_search(PackageCache, key, HASH_FIND, NULL);
+	if (entry == NULL)
+		return NULL;
 
-	return entry == NULL ? NULL : entry->item;
+	if (entry->item->cachestatus & PACKAGE_UNCHECKED_FLAG)
+		check_package(entry->item);
+
+	return entry->item;
 }
 
 /*
@@ -306,6 +363,44 @@ PackageCacheListItems(void)
 
 
 /*
+ * InvalidateDependentPackage
+ *		Something has changed that a package or package body refers to, for
+ *		example the type of a column that it uses with %TYPE.
+ *
+ * Write a new version of its row, without any other change.  So all sessions
+ * get an invalidation message, and can see it from the xmin of the row in case
+ * the message got lost (see check_package()).  They then compile the package
+ * again at its next use, and report it if that discards any state.  Nothing is
+ * compiled here, because that would discard the state without a report.
+ */
+void
+InvalidateDependentPackage(Oid classId, Oid objectId)
+{
+	SysCacheIdentifier cacheid = classId == PackageRelationId ?
+		PKGOID : PKGBODYOID;
+	Relation	rel;
+	HeapTuple	tuple;
+
+	Assert(classId == PackageRelationId || classId == PackageBodyRelationId);
+
+	/*
+	 * Another session could do the same because of another table.  Wait for it
+	 * before looking at the row.
+	 */
+	LockDatabaseObject(classId, objectId, 0, ShareUpdateExclusiveLock);
+
+	rel = table_open(classId, RowExclusiveLock);
+	tuple = SearchSysCacheCopy1(cacheid, ObjectIdGetDatum(objectId));
+	if (HeapTupleIsValid(tuple))	/* else it was dropped meanwhile */
+	{
+		CatalogTupleUpdate(rel, &tuple->t_self, tuple);
+		heap_freetuple(tuple);
+	}
+	table_close(rel, RowExclusiveLock);
+}
+
+
+/*
  * Reset all PL/iSQL packages that have state (two-phase approach).
  *
  * Returns the number of packages that were actually reset.
@@ -400,6 +495,13 @@ InvalidatePackageCacheCallback(Datum arg,
 	hash_seq_init(&status, PackageCache);
 	while ((entry = (PackageCacheEntry *) hash_seq_search(&status)) != NULL)
 	{
+		/* A reset of the whole cache tells nothing about this package */
+		if (hashvalue == 0)
+		{
+			entry->item->cachestatus |= PACKAGE_UNCHECKED_FLAG;
+			continue;
+		}
+
 		/*
 		 * We don't know if a synonym was used in the specification or in the
 		 * body.  The collection and object types used are in the same array.
@@ -408,7 +510,8 @@ InvalidatePackageCacheCallback(Datum arg,
 		{
 			for (int i = 0; i < entry->item->nsynonyms; i++)
 			{
-				if (hashvalue == 0 || entry->item->synonyms[i] == hashvalue)
+				if (entry->item->synonyms[i].cacheid == cacheid &&
+					entry->item->synonyms[i].hashvalue == hashvalue)
 				{
 					entry->item->cachestatus |=
 						PACKAGE_SPECIFICATION_UPDATE_FLAG | PACKAGE_BODY_UPDATE_FLAG;
@@ -420,9 +523,7 @@ InvalidatePackageCacheCallback(Datum arg,
 
 		invalid = false;
 
-		if (hashvalue == 0)
-			invalid = true;
-		else if (cacheid == PKGOID && entry->item->package_hash_value == hashvalue)
+		if (cacheid == PKGOID && entry->item->package_hash_value == hashvalue)
 			invalid = true;
 		else if (cacheid == PKGBODYOID && entry->item->body_hash_value == hashvalue)
 			invalid = true;

@@ -1,0 +1,392 @@
+--
+-- The state of a package is discarded when something changes that the package
+-- refers to, and that is reported at its next use.
+-- See also src/oracle_test/recovery/t/058_plisql_package_state.pl
+--
+CREATE TABLE pstate_t (a int, b int, c int);
+CREATE PACKAGE pstate_p IS
+  v int := 0;
+  x pstate_t.a%TYPE;
+  y pstate_t.b%TYPE;
+  PROCEDURE setv(n int);
+  FUNCTION getv RETURN int;
+END;
+/
+CREATE PACKAGE BODY pstate_p IS
+  z pstate_t.a%TYPE;
+  w pstate_t.b%TYPE;
+  PROCEDURE setv(n int) IS BEGIN v := n; END;
+  FUNCTION getv RETURN int IS BEGIN RETURN v; END;
+END;
+/
+-- two columns that the package uses, in one command
+CALL pstate_p.setv(1);
+SELECT pstate_p.getv;
+ getv 
+------
+    1
+(1 row)
+
+ALTER TABLE pstate_t ALTER a TYPE numeric, ALTER b TYPE text;
+SELECT pstate_p.getv;	-- error
+ERROR:  existing state of packages has been discarded
+SELECT pstate_p.getv;
+ getv 
+------
+    0
+(1 row)
+
+-- a column that it doesn't use
+CALL pstate_p.setv(2);
+ALTER TABLE pstate_t ALTER c TYPE text;
+ALTER TABLE pstate_t ADD d int;
+SELECT pstate_p.getv;
+ getv 
+------
+    2
+(1 row)
+
+-- several changes before the next use
+ALTER TABLE pstate_t ALTER a TYPE text;
+ALTER TABLE pstate_t ALTER a TYPE varchar2(10);
+SELECT pstate_p.getv;	-- error
+ERROR:  existing state of packages has been discarded
+SELECT pstate_p.getv;
+ getv 
+------
+    0
+(1 row)
+
+DROP PACKAGE pstate_p;
+DROP TABLE pstate_t;
+-- A statement that replaces a package goes on with the version that it has
+-- begun with
+CREATE PACKAGE pstate_none IS FUNCTION f(x int) RETURN int; END;
+/
+CREATE PACKAGE BODY pstate_none IS
+  FUNCTION f(x int) RETURN int IS BEGIN RETURN x + 1; END;
+END;
+/
+CREATE PACKAGE pstate_var IS FUNCTION f(x int) RETURN int; END;
+/
+CREATE PACKAGE BODY pstate_var IS
+  v int := 1;
+  FUNCTION f(x int) RETURN int IS BEGIN RETURN x + v; END;
+END;
+/
+CREATE FUNCTION pstate_replace(x int, p varchar2) RETURN int VOLATILE IS
+  n int;
+BEGIN
+  IF x = 2 THEN
+    EXECUTE IMMEDIATE 'CREATE OR REPLACE PACKAGE ' || p ||
+      ' IS PROCEDURE other; FUNCTION f(x int) RETURN int; END;';
+    EXECUTE IMMEDIATE 'CREATE OR REPLACE PACKAGE BODY ' || p ||
+      ' IS PROCEDURE other IS BEGIN NULL; END; FUNCTION f(x int) RETURN int IS BEGIN RETURN x + 100; END; END;';
+    EXECUTE IMMEDIATE 'SELECT ' || p || '.f(x => 1)' INTO n;
+  END IF;
+  RETURN n;
+END;
+/
+SELECT pstate_none.f(x), pstate_replace(x, 'pstate_none') FROM generate_series(1, 4) x;
+ f | pstate_replace 
+---+----------------
+ 2 |               
+ 3 |            101
+ 4 |               
+ 5 |               
+(4 rows)
+
+SELECT pstate_none.f(1);
+  f  
+-----
+ 101
+(1 row)
+
+SELECT pstate_var.f(x), pstate_replace(x, 'pstate_var') FROM generate_series(1, 4) x;
+ f | pstate_replace 
+---+----------------
+ 2 |               
+ 3 |            101
+ 4 |               
+ 5 |               
+(4 rows)
+
+SELECT pstate_var.f(1);
+  f  
+-----
+ 101
+(1 row)
+
+DROP FUNCTION pstate_replace;
+DROP PACKAGE pstate_none;
+DROP PACKAGE pstate_var;
+-- The cursors of a package are closed with it, also if other routines and
+-- packages refer to it, but not before the last of them has returned.
+CREATE TABLE pstate_t (a int);
+INSERT INTO pstate_t VALUES (1), (2), (3);
+CREATE PACKAGE pstate_cur IS
+  CURSOR c1 IS SELECT a FROM pstate_t;
+  PROCEDURE open_it;
+END;
+/
+CREATE PROCEDURE pstate_cur_body(k int) IS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  EXECUTE IMMEDIATE 'CREATE OR REPLACE PACKAGE BODY pstate_cur IS
+      PROCEDURE open_it IS BEGIN IF NOT c1%ISOPEN THEN OPEN c1; END IF; END;
+    BEGIN
+      DECLARE c2 sys_refcursor;
+      BEGIN OPEN c2 FOR SELECT a + ' || k || ' FROM pstate_t; END;
+    END;';
+  COMMIT;
+END;
+/
+CALL pstate_cur_body(10);
+CREATE PACKAGE pstate_cur2 IS
+  CURSOR c3 IS SELECT a + 200 FROM pstate_t;
+  PROCEDURE p;
+END;
+/
+CREATE PACKAGE BODY pstate_cur2 IS
+  PROCEDURE p IS
+  BEGIN
+    pstate_cur.open_it;
+    IF NOT c3%ISOPEN THEN OPEN c3; END IF;
+  END;
+END;
+/
+CREATE PROCEDURE pstate_cur_user IS
+  n int;
+BEGIN
+  pstate_cur2.p;
+  FETCH pstate_cur.c1 INTO n;
+END;
+/
+CREATE VIEW pstate_cursors AS
+  SELECT count(*) AS open_cursors FROM pg_cursors WHERE statement LIKE '%pstate_t%';
+CREATE PROCEDURE pstate_cur_show(t varchar2) IS
+  n int;
+BEGIN
+  SELECT open_cursors INTO n FROM pstate_cursors;
+  RAISE NOTICE '%: %', t, n;
+END;
+/
+CREATE PROCEDURE pstate_cur_run(s varchar2) IS
+  n int;
+BEGIN
+  pstate_cur_user;
+  EXECUTE IMMEDIATE s;
+  pstate_cur_show('running');
+  FETCH pstate_cur.c1 INTO n;
+END;
+/
+CREATE PROCEDURE pstate_cur_auto(s varchar2) IS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  EXECUTE IMMEDIATE s;
+  COMMIT;
+END;
+/
+BEGIN TRANSACTION;
+CALL pstate_cur_user();
+SELECT * FROM pstate_cursors;
+ open_cursors 
+--------------
+            3
+(1 row)
+
+DISCARD PACKAGE;
+SELECT * FROM pstate_cursors;
+ open_cursors 
+--------------
+            0
+(1 row)
+
+CALL pstate_cur_user();
+CALL pstate_cur_body(20);
+SELECT * FROM pstate_cursors;
+ open_cursors 
+--------------
+            1
+(1 row)
+
+CALL pstate_cur_user();
+SELECT * FROM pstate_cursors;
+ open_cursors 
+--------------
+            3
+(1 row)
+
+CREATE OR REPLACE PACKAGE pstate_cur IS
+  CURSOR c1 IS SELECT a FROM pstate_t;
+  x int;
+  PROCEDURE open_it;
+END;
+/
+SELECT * FROM pstate_cursors;
+ open_cursors 
+--------------
+            1
+(1 row)
+
+COMMIT;
+CALL pstate_cur.open_it();
+-- a routine is running that refers to it, and fails or not
+BEGIN TRANSACTION;
+BEGIN
+  pstate_cur_run('DISCARD PACKAGE');
+EXCEPTION WHEN OTHERS THEN
+  pstate_cur_show('in the handler of "' || SQLERRM || '"');
+END;
+/
+NOTICE:  running: 1
+NOTICE:  in the handler of "existing state of packages has been discarded": 0
+CALL pstate_cur_user();
+BEGIN
+  EXECUTE IMMEDIATE 'DISCARD PACKAGE';
+  pstate_cur_show('in the block');
+  pstate_cur2.p;
+  pstate_cur_show('used again');
+END;
+/
+NOTICE:  in the block: 0
+NOTICE:  used again: 3
+DISCARD PACKAGE;
+SELECT * FROM pstate_cursors;
+ open_cursors 
+--------------
+            0
+(1 row)
+
+-- an autonomous transaction replaces it
+CALL pstate_cur_user();
+SELECT * FROM pstate_cursors;
+ open_cursors 
+--------------
+            3
+(1 row)
+
+CALL pstate_cur_auto('DISCARD PACKAGE');
+SELECT * FROM pstate_cursors;
+ open_cursors 
+--------------
+            0
+(1 row)
+
+CALL pstate_cur_user();
+CALL pstate_cur_auto('BEGIN pstate_cur_body(30); pstate_cur.open_it; END;');
+SELECT * FROM pstate_cursors;
+ open_cursors 
+--------------
+            1
+(1 row)
+
+CALL pstate_cur_user();
+DROP PACKAGE pstate_cur;
+SELECT * FROM pstate_cursors;
+ open_cursors 
+--------------
+            1
+(1 row)
+
+ROLLBACK;
+BEGIN TRANSACTION;
+CALL pstate_cur_user();
+DROP PACKAGE BODY pstate_cur;
+SELECT * FROM pstate_cursors;
+ open_cursors 
+--------------
+            1
+(1 row)
+
+COMMIT;
+DROP PROCEDURE pstate_cur_run;
+DROP PROCEDURE pstate_cur_user;
+DROP PROCEDURE pstate_cur_auto;
+DROP PROCEDURE pstate_cur_body;
+DROP PROCEDURE pstate_cur_show;
+DROP PACKAGE pstate_cur2;
+DROP PACKAGE pstate_cur;
+DROP VIEW pstate_cursors;
+DROP TABLE pstate_t;
+-- exceptions and the variables of other packages are no state
+CREATE PACKAGE pstate_other IS v int := 5; END;
+/
+CREATE PACKAGE pstate_exc IS
+  e1 EXCEPTION;
+  PRAGMA EXCEPTION_INIT(e1, -20001);
+  FUNCTION f RETURN int;
+END;
+/
+CREATE PACKAGE BODY pstate_exc IS
+  e2 EXCEPTION;
+  FUNCTION f RETURN int IS
+  BEGIN
+    pstate_other.v := pstate_other.v + 1;
+    RAISE e2;
+  EXCEPTION WHEN e2 THEN
+    RETURN pstate_other.v;
+  END;
+END;
+/
+SELECT pstate_exc.f;
+ f 
+---
+ 6
+(1 row)
+
+CREATE OR REPLACE PACKAGE pstate_exc IS
+  e1 EXCEPTION;
+  e3 EXCEPTION;
+  FUNCTION f RETURN int;
+END;
+/
+SELECT pstate_exc.f;
+ f 
+---
+ 7
+(1 row)
+
+DROP PACKAGE pstate_exc;
+DROP PACKAGE pstate_other;
+-- a package that uses more than one of the objects that one command changes
+CREATE TABLE pstate_t1 (a int, b int);
+CREATE TABLE pstate_t2 (a int);
+CREATE PACKAGE pstate_two IS
+  x pstate_t1.a%TYPE := 1;
+  y pstate_t1.b%TYPE := 2;
+  z pstate_t2.a%TYPE := 3;
+  FUNCTION f RETURN int;
+END;
+/
+CREATE PACKAGE BODY pstate_two IS
+  FUNCTION f RETURN int IS BEGIN x := x + 1; RETURN x + y + z; END;
+END;
+/
+SELECT pstate_two.f;
+ f 
+---
+ 7
+(1 row)
+
+SELECT pstate_two.f;
+ f 
+---
+ 8
+(1 row)
+
+ALTER TABLE pstate_t1 ALTER a TYPE bigint, ALTER b TYPE bigint;
+SELECT pstate_two.f;
+ERROR:  existing state of packages has been discarded
+SELECT pstate_two.f;
+ f 
+---
+ 7
+(1 row)
+
+DROP TABLE pstate_t1, pstate_t2;
+SELECT pstate_two.f;
+ERROR:  "pstate_two"."f": invalid identifier
+LINE 1: SELECT pstate_two.f;
+               ^
+DROP PACKAGE pstate_two;

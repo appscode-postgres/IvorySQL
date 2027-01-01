@@ -25,11 +25,14 @@
 #include "access/htup_details.h"
 #include "access/table.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_class.h"
 #include "catalog/pg_namespace.h"
+#include "catalog/pg_package.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_synonym.h"
 #include "catalog/pg_type.h"
 #include "commands/packagecmds.h"
+#include "common/hashfn.h"
 #include "miscadmin.h"
 #include "nodes/value.h"
 #include "parser/parse_type.h"
@@ -57,12 +60,6 @@ static uint64 synonym_change_count = 0;
  * of the collection types it uses: CREATE OR REPLACE TYPE makes a new type of
  * that name.  They count as synonyms here, with their hash value for TYPEOID.
  */
-typedef struct SynonymUse
-{
-	uint32		hashvalue;		/* hash key */
-	uint64		use_count;		/* synonym_use_count at that time */
-} SynonymUse;
-
 static HTAB *synonym_uses = NULL;
 
 static Oid	find_synonym(const char *schemaname, const char *name);
@@ -70,7 +67,7 @@ static bool find_target(const char *name, Oid namespaceId,
 						SynonymTargetKind kind, Oid *objectId);
 static bool routine_exists(const char *name, Oid namespaceId);
 static void note_synonym_use(Oid synonymOid);
-static void note_use(uint32 hashvalue);
+static void note_use(SysCacheIdentifier cacheid, Oid oid);
 static void synonym_change_callback(Datum arg, SysCacheIdentifier cacheid,
 									uint32 hashvalue);
 
@@ -568,34 +565,139 @@ GetSynonymUseCount(void)
 }
 
 /*
+ * Get the objects that have this name, in any schema, as a palloc'd array of
+ * hash values.  This looks for the kinds that share a namespace with synonyms.
+ */
+static uint32 *
+objects_with_name(const char *name, int *nobjects)
+{
+	static const struct
+	{
+		SysCacheIdentifier cacheid;
+		AttrNumber	oid_attno;
+		AttrNumber	nsp_attno;
+	}			catalogs[] =
+	{
+		{SYNONYMNAMENSP, Anum_pg_synonym_oid, Anum_pg_synonym_synnamespace},
+		{RELNAMENSP, Anum_pg_class_oid, Anum_pg_class_relnamespace},
+		{TYPENAMENSP, Anum_pg_type_oid, Anum_pg_type_typnamespace},
+		{PROCNAMEARGSNSP, Anum_pg_proc_oid, Anum_pg_proc_pronamespace},
+		{PKGNAMEARGSNSP, Anum_pg_package_oid, Anum_pg_package_pkgnamespace}
+	};
+	uint32	   *objects = NULL;
+
+	*nobjects = 0;
+	for (int i = 0; i < lengthof(catalogs); i++)
+	{
+		CatCList   *list = SearchSysCacheList1(catalogs[i].cacheid,
+											   CStringGetDatum(name));
+
+		if (list->n_members > 0)
+		{
+			objects = objects == NULL ?
+				palloc_array(uint32, list->n_members) :
+				repalloc_array(objects, uint32, *nobjects + list->n_members);
+			for (int j = 0; j < list->n_members; j++)
+			{
+				HeapTuple	tuple = &list->members[j]->tuple;
+				Oid			oid = DatumGetObjectId(SysCacheGetAttrNotNull(catalogs[i].cacheid,
+																		  tuple,
+																		  catalogs[i].oid_attno));
+				Oid			nsp = DatumGetObjectId(SysCacheGetAttrNotNull(catalogs[i].cacheid,
+																		  tuple,
+																		  catalogs[i].nsp_attno));
+
+				objects[(*nobjects)++] =
+					hash_combine(hash_combine(murmurhash32(oid),
+											  murmurhash32(nsp)), i);
+			}
+		}
+		ReleaseSysCacheList(list);
+	}
+
+	return objects;
+}
+
+/*
  * GetSynonymsUsedSince
  *		Which synonyms were followed since GetSynonymUseCount() returned this?
  *
- * Returns a palloc'd array of hash values, as passed to a syscache callback
- * for SYNONYMOID (or TYPEOID and RELOID, see NoteCollectionTypeUse and
- * NoteObjectTypeUse), or NULL if there are none.  A change of any other synonym has no effect on the outcome of
- * those lookups.  In particular, one that takes precedence over a synonym in
- * here has the same name, and SynonymCheckNewObject() then sends an
- * invalidation for the old one, too.
+ * Returns a palloc'd array, or NULL if there are none.  A change of any other
+ * synonym has no effect on the outcome of those lookups.  In particular, one
+ * that takes precedence over a synonym in here has the same name, and
+ * SynonymCheckNewObject() then sends an invalidation for the old one, too.
  */
-uint32 *
-GetSynonymsUsedSince(uint64 use_count, int *nsynonyms)
+SynonymUse *
+GetSynonymsUsedSince(uint64 use_count, int *nuses)
 {
 	HASH_SEQ_STATUS status;
 	SynonymUse *entry;
-	uint32	   *result;
+	SynonymUse *result;
 
-	*nsynonyms = 0;
+	*nuses = 0;
 	if (synonym_use_count == use_count)
 		return NULL;
 
-	result = palloc_array(uint32, hash_get_num_entries(synonym_uses));
+	result = palloc_array(SynonymUse, hash_get_num_entries(synonym_uses));
 	hash_seq_init(&status, synonym_uses);
 	while ((entry = (SynonymUse *) hash_seq_search(&status)) != NULL)
 	{
 		if (entry->use_count > use_count)
-			result[(*nsynonyms)++] = entry->hashvalue;
+			result[(*nuses)++] = *entry;
 	}
+
+	for (int i = 0; i < *nuses; i++)
+	{
+		SynonymUse *use = &result[i];
+		HeapTuple	tuple;
+
+		if (use->cacheid != SYNONYMOID)
+			continue;
+		tuple = SearchSysCache1(SYNONYMOID, ObjectIdGetDatum(use->oid));
+		if (!HeapTupleIsValid(tuple))
+			continue;			/* SynonymUseIsCurrent() will notice */
+		use->objects = objects_with_name(NameStr(((Form_pg_synonym) GETSTRUCT(tuple))->synname),
+										 &use->nobjects);
+		ReleaseSysCache(tuple);
+	}
+
+	return result;
+}
+
+/*
+ * SynonymUseIsCurrent
+ *		Is the outcome of the name lookups still the same?
+ *
+ * This is for the case that invalidation messages got lost, and has to find the
+ * changes that send one: a change of the row, or an object that can take
+ * precedence over a synonym.
+ */
+bool
+SynonymUseIsCurrent(const SynonymUse *use)
+{
+	HeapTuple	tuple = SearchSysCache1(use->cacheid, ObjectIdGetDatum(use->oid));
+	bool		result;
+	uint32	   *objects;
+	int			nobjects;
+
+	if (!HeapTupleIsValid(tuple))
+		return false;
+
+	result = HeapTupleHeaderGetRawXmin(tuple->t_data) == use->xmin;
+	if (result && use->cacheid == SYNONYMOID)
+	{
+		objects = objects_with_name(NameStr(((Form_pg_synonym) GETSTRUCT(tuple))->synname),
+									&nobjects);
+		for (int i = 0; i < nobjects && result; i++)
+		{
+			result = false;
+			for (int j = 0; j < use->nobjects && !result; j++)
+				result = objects[i] == use->objects[j];
+		}
+		if (objects != NULL)
+			pfree(objects);
+	}
+	ReleaseSysCache(tuple);
 
 	return result;
 }
@@ -697,7 +799,7 @@ routine_exists(const char *name, Oid namespaceId)
 static void
 note_synonym_use(Oid synonymOid)
 {
-	note_use(GetSysCacheHashValue1(SYNONYMOID, ObjectIdGetDatum(synonymOid)));
+	note_use(SYNONYMOID, synonymOid);
 }
 
 /*
@@ -708,7 +810,7 @@ note_synonym_use(Oid synonymOid)
 void
 NoteCollectionTypeUse(Oid typeOid)
 {
-	note_use(GetSysCacheHashValue1(TYPEOID, ObjectIdGetDatum(typeOid)));
+	note_use(TYPEOID, typeOid);
 }
 
 /*
@@ -721,12 +823,14 @@ NoteCollectionTypeUse(Oid typeOid)
 void
 NoteObjectTypeUse(Oid relationOid)
 {
-	note_use(GetSysCacheHashValue1(RELOID, ObjectIdGetDatum(relationOid)));
+	note_use(RELOID, relationOid);
 }
 
 static void
-note_use(uint32 hashvalue)
+note_use(SysCacheIdentifier cacheid, Oid oid)
 {
+	uint32		hashvalue = GetSysCacheHashValue1(cacheid, ObjectIdGetDatum(oid));
+	HeapTuple	tuple = SearchSysCache1(cacheid, ObjectIdGetDatum(oid));
 	SynonymUse *entry;
 
 	if (synonym_uses == NULL)
@@ -747,7 +851,15 @@ note_use(uint32 hashvalue)
 
 	entry = (SynonymUse *) hash_search(synonym_uses, &hashvalue, HASH_ENTER,
 									   NULL);
+	entry->cacheid = cacheid;
+	entry->oid = oid;
+	entry->xmin = HeapTupleIsValid(tuple) ?
+		HeapTupleHeaderGetRawXmin(tuple->t_data) : InvalidTransactionId;
 	entry->use_count = ++synonym_use_count;
+	entry->nobjects = 0;
+	entry->objects = NULL;
+	if (HeapTupleIsValid(tuple))
+		ReleaseSysCache(tuple);
 }
 
 static void
