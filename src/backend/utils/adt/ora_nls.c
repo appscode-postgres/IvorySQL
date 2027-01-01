@@ -162,11 +162,13 @@ char	   *nls_numeric_characters = ".,";
 char	   *nls_currency = "$";
 char	   *nls_iso_currency = "AMERICA";
 char	   *nls_dual_currency = "$";
+char	   *nls_sort = "BINARY";
 char	   *nls_time_format = "HH.MI.SSXFF AM";
 char	   *nls_time_tz_format = "HH.MI.SSXFF AM TZR";
 
 /* Those of the session, where session_valid is false after a change */
 static OraNls session_nls;
+static OraSort session_sort;
 static bool session_valid = false;
 
 /*
@@ -176,6 +178,7 @@ static bool session_valid = false;
 #define NLS_PLAIN_NUMBER	0x01	/* number without a format */
 #define NLS_NUMBER			0x02	/* number with a format */
 #define NLS_DATE			0x04	/* date or timestamp */
+#define NLS_ORDER			0x08	/* order of strings */
 
 static int	session_changes = 0;
 
@@ -313,6 +316,27 @@ check_nls_language(char **newval, void **extra, GucSource source)
 }
 
 bool
+check_nls_sort(char **newval, void **extra, GucSource source)
+{
+	OraSort		sort;
+	const char *name = ora_find_sort(*newval, &sort);
+
+	if (name == NULL)
+	{
+		GUC_check_errdetail("The supported values are BINARY, GERMAN and FRENCH.");
+		return false;
+	}
+	/* The encoding is not known while the server starts */
+	if (sort != ORA_SORT_BINARY && OidIsValid(MyDatabaseId) && !ora_sort_supported())
+	{
+		GUC_check_errdetail("The encoding %s of the database only allows BINARY.",
+							GetDatabaseEncodingName());
+		return false;
+	}
+	return set_canonical(newval, name);
+}
+
+bool
 check_nls_numeric_characters(char **newval, void **extra, GucSource source)
 {
 	if (ora_valid_numeric_characters(*newval))
@@ -367,6 +391,7 @@ NLS_ASSIGN_HOOK(nls_numeric_characters)
 NLS_ASSIGN_HOOK(nls_currency)
 NLS_ASSIGN_HOOK(nls_iso_currency)
 NLS_ASSIGN_HOOK(nls_dual_currency)
+NLS_ASSIGN_HOOK(nls_sort)
 NLS_ASSIGN_HOOK(nls_date_format)
 NLS_ASSIGN_HOOK(nls_timestamp_format)
 NLS_ASSIGN_HOOK(nls_timestamp_tz_format)
@@ -404,9 +429,23 @@ session_settings(void)
 			nls->territory->date_separator != 0 ||
 			nls->territory->long_date != ORA_LONG_DATE_AMERICAN)
 			session_changes |= NLS_DATE;
+
+		session_sort = ORA_SORT_BINARY;
+		if (ora_sort_supported())
+			(void) ora_find_sort(nls_sort, &session_sort);
+		if (session_sort != ORA_SORT_BINARY)
+			session_changes |= NLS_ORDER;
 		session_valid = true;
 	}
 	return &session_nls;
+}
+
+/* The order of strings in the queries of this session */
+OraSort
+ora_session_sort(void)
+{
+	(void) session_settings();
+	return session_sort;
 }
 
 /* Do the queries of this session need other conversions than the default? */
@@ -1042,6 +1081,8 @@ function_kind(Form_pg_proc proc)
 		return 0;
 
 	argtype = proc->proargtypes.values[0];
+	if (strcmp(name, "nlssort") == 0)
+		return proc->pronargs == 1 ? NLS_ORDER : 0;
 	if (strcmp(name, "to_char") == 0)
 	{
 		if (ora_nls_converts(argtype))
@@ -1078,7 +1119,27 @@ apply_mutator(Node *node, void *context)
 		return NULL;
 
 	if (IsA(node, Query))
-		return (Node *) query_tree_mutator((Query *) node, apply_mutator, context, 0);
+	{
+		Query	   *query = query_tree_mutator((Query *) node, apply_mutator, context, 0);
+
+		if ((session_changes & NLS_ORDER) != 0)
+			query = ora_sort_query(query, session_sort);
+		return (Node *) query;
+	}
+
+	if (IsA(node, Aggref) && (session_changes & NLS_ORDER) != 0)
+	{
+		node = expression_tree_mutator(node, apply_mutator, context);
+		ora_sort_aggref((Aggref *) node, session_sort);
+		return node;
+	}
+
+	if (IsA(node, WindowFunc) && (session_changes & NLS_ORDER) != 0)
+	{
+		node = expression_tree_mutator(node, apply_mutator, context);
+		ora_sort_windowfunc((WindowFunc *) node, session_sort);
+		return node;
+	}
 
 	if (IsA(node, OnConflictExpr))
 	{
@@ -1122,12 +1183,14 @@ apply_mutator(Node *node, void *context)
 		FuncExpr   *expr = (FuncExpr *) node;
 		FuncExpr   *result;
 		HeapTuple	tup;
+		int			kind;
 		bool		replace;
 
 		tup = SearchSysCache1(PROCOID, ObjectIdGetDatum(expr->funcid));
 		if (!HeapTupleIsValid(tup))
 			elog(ERROR, "cache lookup failed for function %u", expr->funcid);
-		replace = (session_changes & function_kind((Form_pg_proc) GETSTRUCT(tup))) != 0;
+		kind = function_kind((Form_pg_proc) GETSTRUCT(tup));
+		replace = (session_changes & kind) != 0;
 
 		/* A default value is part of the query, too */
 		if (((Form_pg_proc) GETSTRUCT(tup))->pronargdefaults > 0)
@@ -1139,6 +1202,12 @@ apply_mutator(Node *node, void *context)
 		ReleaseSysCache(tup);
 
 		result = (FuncExpr *) expression_tree_mutator((Node *) expr, apply_mutator, context);
+		if (replace && kind == NLS_ORDER)
+		{
+			Node	   *key = ora_sort_key_expr(linitial(result->args), session_sort);
+
+			return key ? key : (Node *) result;
+		}
 		if (replace)
 			return (Node *) make_nls_call(result->funcid, result->funcresulttype,
 										  result->funcformat, result->funccollid,

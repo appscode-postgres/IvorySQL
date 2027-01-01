@@ -1,0 +1,215 @@
+#!/usr/bin/perl
+#
+# Generate the tables of the linguistic sorts of NLS_SORT, see nls_sort.c.
+#
+# Usage: generate-nls_sort_table.pl nls_sort_rules.txt UnicodeData.txt
+# The output is on stdout.  UnicodeData.txt is that of src/common/unicode, where
+# "make update-unicode" downloads it.
+#
+# Copyright (c) 2026, PostgreSQL Global Development Group
+#
+# contrib/ivorysql_ora/src/builtin_functions/generate-nls_sort_table.pl
+
+use strict;
+use warnings FATAL => 'all';
+
+use constant MAX_CHARS => 3;
+
+my ($rules_file, $unicode_file) = @ARGV;
+die "usage: $0 nls_sort_rules.txt UnicodeData.txt\n" unless defined $unicode_file;
+
+# Unicode's simple mappings
+my (%decomposition, %upper, %lower);
+open my $fh, '<', $unicode_file or die "$unicode_file: $!\n";
+while (my $line = <$fh>)
+{
+	chomp $line;
+	my @f = split /;/, $line, -1;
+	my $code = hex $f[0];
+
+	$decomposition{$code} = [ map { hex } split / /, $f[5] ]
+	  if $f[5] ne '' && $f[5] !~ /</;
+	$upper{$code} = hex $f[12] if $f[12] ne '';
+	$lower{$code} = hex $f[13] if $f[13] ne '';
+}
+close $fh;
+
+# The rules
+my (%default, @sorts, %numbers);
+my $current = \%default;
+open $fh, '<:encoding(UTF-8)', $rules_file or die "$rules_file: $!\n";
+while (my $line = <$fh>)
+{
+	$line =~ s/^#.*//;
+	$line =~ s/\s+$//;
+	next if $line eq '';
+
+	my ($word, @args) = split / +/, $line;
+	if ($word eq 'sort')
+	{
+		die "line $.: a sort has a number and a name\n"
+		  unless @args == 2 && $args[0] =~ /^[1-9]\d*$/;
+		die "line $.: number $args[0] is used twice\n" if $numbers{ $args[0] }++;
+		$current = { %default, number => $args[0], name => $args[1] };
+		push @sorts, $current;
+	}
+	elsif ($word =~ /^(case|characters|before|order|after|accents|alike|others)$/)
+	{
+		$current->{$word} = [@args];
+	}
+	else
+	{
+		die "line $.: unknown rule \"$word\"\n";
+	}
+}
+close $fh;
+
+sub codes
+{
+	my ($str) = @_;
+
+	$str =~ s/\\t/\t/g;
+	$str =~ s/\\s/ /g;
+	return map { ord } split //, $str;
+}
+
+# All ways to write a letter in small and capital letters, with true for those
+# that start with a capital one
+sub spellings
+{
+	my @codes = @_;
+	my @result = ([ 0 ]);
+
+	foreach my $i (0 .. $#codes)
+	{
+		my $code = $codes[$i];
+		my @next;
+
+		foreach my $spelling (@result)
+		{
+			push @next, [ @$spelling, $code ];
+			if (defined $upper{$code})
+			{
+				my $s = [ @$spelling, $upper{$code} ];
+				$s->[0] = 1 if $i == 0;
+				push @next, $s;
+			}
+		}
+		@result = @next;
+	}
+	return @result;
+}
+
+sub make_table
+{
+	my ($sort) = @_;
+	my $upper_first = $sort->{case}[0] eq 'upper';
+	my $weight = 2;
+	my (%rows, %major, %accent, %allowed);
+
+	foreach my $range (@{ $sort->{characters} })
+	{
+		my ($first, $last) = map { hex } split /-/, $range;
+		$allowed{$_} = 1 foreach $first .. ($last // $first);
+	}
+	$accent{ hex $sort->{accents}[$_] } = $_ + 1
+	  foreach 0 .. $#{ $sort->{accents} };
+	my $own_accent = @{ $sort->{accents} } + 1;
+	die "$sort->{name}: too many accents\n" if $own_accent > 31;
+
+	my $add = sub {
+		my ($codes, $majors, $accent, $is_upper) = @_;
+		my $key = join ' ', map { sprintf '%06X', $_ } @$codes;
+
+		return if grep { !$allowed{$_} } @$codes;
+		die "$sort->{name}: letter of more than " . MAX_CHARS . " characters\n"
+		  if @$codes > MAX_CHARS || @$majors > MAX_CHARS;
+		return if exists $rows{$key};
+		$rows{$key} =
+		  [ $codes, $majors, $accent * 2 + (($is_upper xor $upper_first) ? 1 : 0) ];
+	};
+
+	# the letters themselves
+	foreach my $item (map { @{ $sort->{$_} } } qw(before order after))
+	{
+		my @letters = ($item);
+
+		@letters = map { chr } ord($1) .. ord($2) if $item =~ /^(.)-(.)$/;
+		foreach my $letter (@letters)
+		{
+			my @codes = codes($letter);
+
+			foreach my $spelling (spellings(@codes))
+			{
+				my ($is_upper, @chars) = @$spelling;
+				$add->(\@chars, [$weight], 0, $is_upper);
+				$major{ $chars[0] } = [ $weight, $is_upper ] if @chars == 1;
+			}
+			$weight++;
+		}
+	}
+	die "$sort->{name}: too many letters\n" if $weight > 256;
+
+	# letters at the place of others
+	foreach my $item (@{ $sort->{alike} })
+	{
+		my ($letter, $base) = split /=/, $item;
+		my @majors = map { $major{$_}[0] // die "$sort->{name}: $item\n" } codes($base);
+
+		foreach my $spelling (spellings(codes($letter)))
+		{
+			my ($is_upper, @chars) = @$spelling;
+			$add->(\@chars, \@majors, $own_accent, $is_upper);
+		}
+	}
+
+	# and composed ones
+	foreach my $code (sort { $a <=> $b } keys %allowed)
+	{
+		my $parts = $decomposition{$code} or next;
+
+		next unless @$parts == 2 && $major{ $parts->[0] } && $accent{ $parts->[1] };
+		my ($base, $is_upper) = @{ $major{ $parts->[0] } };
+		$add->([$code], [$base], $accent{ $parts->[1] }, $is_upper);
+	}
+
+	# By the first character, and long letters before their beginnings
+	return map { $rows{$_} } sort {
+		my ($x, $y) = ($rows{$a}[0], $rows{$b}[0]);
+		$x->[0] <=> $y->[0] || @$y <=> @$x || $a cmp $b
+	} keys %rows;
+}
+
+print <<'EOF';
+/*-------------------------------------------------------------------------
+ *
+ * nls_sort_table.h
+ *	  The linguistic sorts of NLS_SORT
+ *
+ * Generated by generate-nls_sort_table.pl from nls_sort_rules.txt and Unicode's
+ * UnicodeData.txt, do not edit.
+ *
+ * Copyright (c) 2026, PostgreSQL Global Development Group
+ *
+ *-------------------------------------------------------------------------
+ */
+EOF
+foreach my $sort (@sorts)
+{
+	printf "\n/* %s */\nstatic const SortLetter letters_%d[] = {\n", $sort->{name},
+	  $sort->{number};
+	foreach my $row (make_table($sort))
+	{
+		my ($codes, $majors, $minor) = @$row;
+
+		printf "\t{{%s}, {%s}, %d},\n",
+		  join(', ', map { sprintf '0x%04X', $_ } @$codes),
+		  join(', ', @$majors), $minor;
+	}
+	print "};\n";
+}
+print "\n/* By their numbers */\nstatic const SortTable sort_tables[] = {\n";
+printf "\t[%d] = {letters_%d, lengthof(letters_%d), %s},\n", ($_->{number}) x 3,
+  $_->{others}[0] eq 'mixed' ? 'true' : 'false'
+  foreach sort { $a->{number} <=> $b->{number} } @sorts;
+print "};\n";

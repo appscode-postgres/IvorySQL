@@ -1,0 +1,602 @@
+/*-------------------------------------------------------------------------
+ *
+ * nls_sort.c
+ *	  Keys for the linguistic sorts of NLS_SORT, and NLSSORT
+ *
+ * The key of a string has two parts.  The first one has the letters of the sort
+ * without accents and case; the blanks, tabs and digits are among them.
+ * Everything else doesn't count there.  The second part decides between strings
+ * where the first is the same, and has all characters.  The first difference
+ * counts: characters that aren't letters are less than those, in the order of
+ * their code points.  Letters are ordered by their accent, and then by the case.
+ *
+ * The letters of each sort are in nls_sort_table.h, which is generated from
+ * nls_sort_rules.txt.  Characters beyond ISO 8859-1 that aren't letters are after
+ * the letters in the second part, or among them, where the high byte of their code
+ * is compared with the number of the accent and case, from 1.
+ *
+ * Indexes have these keys, so they must never change: the number of a sort stands
+ * for its table, and a table that has to change gets a new number.  A key has up
+ * to 2000 bytes, as in Oracle, and then it's that of the beginning of the string.
+ *
+ * Copyright (c) 2026, PostgreSQL Global Development Group
+ *
+ * contrib/ivorysql_ora/src/builtin_functions/nls_sort.c
+ *
+ *-------------------------------------------------------------------------
+ */
+#include "postgres.h"
+
+#include "catalog/pg_collation.h"
+#include "catalog/pg_type.h"
+#include "common/unicode_category.h"
+#include "common/unicode_norm.h"
+#include "fmgr.h"
+#include "mb/pg_wchar.h"
+#include "nodes/nodeFuncs.h"
+#include "nodes/supportnodes.h"
+#include "port/pg_bswap.h"
+#include "utils/builtins.h"
+#include "utils/formatting.h"
+#include "utils/lsyscache.h"
+#include "utils/ora_nls.h"
+#include "utils/sortsupport.h"
+#include "varatt.h"
+
+PG_FUNCTION_INFO_V1(ora_sort_key);
+PG_FUNCTION_INFO_V1(ora_sort_lt);
+PG_FUNCTION_INFO_V1(ora_sort_le);
+PG_FUNCTION_INFO_V1(ora_sort_eq);
+PG_FUNCTION_INFO_V1(ora_sort_ge);
+PG_FUNCTION_INFO_V1(ora_sort_gt);
+PG_FUNCTION_INFO_V1(ora_sort_cmp);
+PG_FUNCTION_INFO_V1(ora_sort_sortsupport);
+PG_FUNCTION_INFO_V1(ora_sort_char_sortsupport);
+PG_FUNCTION_INFO_V1(ora_nlssort);
+PG_FUNCTION_INFO_V1(ora_nlssort_support);
+PG_FUNCTION_INFO_V1(ora_check_nls_case);
+
+/* Bytes of the two parts of a key; between them is a zero byte */
+#define MAX_WEIGHTS			1998
+
+/*
+ * The second part: the accent and the case of a letter.  Other characters of
+ * ISO 8859-1 have lower bytes.
+ */
+#define WEIGHT_ACCENT		0xC0
+
+/* The letters of a sort: nls_sort_rules.txt says what they are */
+#define MAX_LETTER_CHARS	3
+
+typedef struct SortLetter
+{
+	char32_t	chars[MAX_LETTER_CHARS];	/* the letter, filled up with 0 */
+	uint8		first[MAX_LETTER_CHARS];	/* for the first part, as well */
+	uint8		accent;			/* accent and case, for the second part */
+} SortLetter;
+
+typedef struct SortTable
+{
+	const SortLetter *letters;	/* ordered by the first character, then long
+								 * letters before shorter ones */
+	int			nletters;
+	bool		others_mixed;	/* characters beyond ISO 8859-1 are among the
+								 * accents, not after them */
+} SortTable;
+
+#include "nls_sort_table.h"
+
+/*
+ * Find the longest letter that a string starts with, or return NULL.  Its number
+ * of bytes goes to *len.
+ */
+static const SortLetter *
+find_letter(const SortTable *table, const unsigned char *p,
+			const unsigned char *end, int *len)
+{
+	char32_t	c = utf8_to_unicode(p);
+	int			low = 0;
+	int			high = table->nletters;
+
+	while (low < high)
+	{
+		int			mid = (low + high) / 2;
+
+		if (table->letters[mid].chars[0] < c)
+			low = mid + 1;
+		else
+			high = mid;
+	}
+	for (; low < table->nletters && table->letters[low].chars[0] == c; low++)
+	{
+		const SortLetter *letter = &table->letters[low];
+		const unsigned char *next = p + pg_utf_mblen(p);
+		int			n;
+
+		for (n = 1; n < MAX_LETTER_CHARS && letter->chars[n] != 0; n++)
+		{
+			if (next >= end || utf8_to_unicode(next) != letter->chars[n])
+				break;
+			next += pg_utf_mblen(next);
+		}
+		if (n == MAX_LETTER_CHARS || letter->chars[n] == 0)
+		{
+			*len = next - p;
+			return letter;
+		}
+	}
+	return NULL;
+}
+
+/* The two units of UTF-16 for a character beyond U+FFFF */
+static inline int
+surrogate_first(char32_t c)
+{
+	return 0xD800 + ((c - 0x10000) >> 10);
+}
+
+static inline int
+surrogate_second(char32_t c)
+{
+	return 0xDC00 + ((c - 0x10000) & 0x3FF);
+}
+
+static bytea *
+make_sort_key(text *arg, OraSort sort)
+{
+	const char *str = VARDATA_ANY(arg);
+	int			len = VARSIZE_ANY_EXHDR(arg);
+	const unsigned char *p;
+	const unsigned char *end;
+	char	   *utf8;
+	uint8		first[MAX_WEIGHTS];
+	uint8		second[MAX_WEIGHTS];
+	int			nfirst = 0;
+	int			nsecond = 0;
+	const SortTable *table;
+	bytea	   *result;
+
+	if (!ora_sort_supported())
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("the sorts GERMAN and FRENCH are not supported with the encoding %s",
+						GetDatabaseEncodingName())));
+	if ((int) sort <= 0 || (int) sort >= lengthof(sort_tables) ||
+		sort_tables[sort].letters == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("invalid sort %d", (int) sort)));
+	table = &sort_tables[sort];
+
+	/* Each letter has at least a byte in the second part */
+	if (len > MAX_WEIGHTS * MAX_LETTER_CHARS)
+		len = pg_mbcharcliplen(str, len, MAX_WEIGHTS * MAX_LETTER_CHARS);
+	utf8 = pg_server_to_any(str, len, PG_UTF8);
+	if (utf8 != str)
+		len = strlen(utf8);
+
+	p = (const unsigned char *) utf8;
+	end = p + len;
+	while (p < end)
+	{
+		char32_t	c = utf8_to_unicode(p);
+		uint8		weights[5];
+		int			nweights = 1;
+		int			ncounts = 0;
+		int			char_len = pg_utf_mblen(p);
+		const SortLetter *letter = find_letter(table, p, end, &char_len);
+
+		p += char_len;
+		if (letter != NULL)
+		{
+			weights[0] = WEIGHT_ACCENT + letter->accent;
+			while (ncounts < MAX_LETTER_CHARS && letter->first[ncounts] != 0)
+				ncounts++;
+		}
+		else if (c < WEIGHT_ACCENT - 1)
+			weights[0] = c;
+		else if (c < 256)
+		{
+			weights[0] = WEIGHT_ACCENT - 1;
+			weights[1] = c;
+			nweights = 2;
+		}
+		else
+		{
+			/* UTF-16 */
+			int			unit = c < 0x10000 ? c : surrogate_first(c);
+
+			weights[0] = table->others_mixed ?
+				WEIGHT_ACCENT + Min((unit >> 8) - 1, 0x3F) : 0xFF;
+			weights[1] = unit >> 8;
+			weights[2] = unit & 0xFF;
+			nweights = 3;
+			if (c >= 0x10000)
+			{
+				unit = surrogate_second(c);
+				weights[3] = unit >> 8;
+				weights[4] = unit & 0xFF;
+				nweights = 5;
+			}
+		}
+
+		if (nfirst + nsecond + nweights + ncounts > MAX_WEIGHTS)
+			break;
+		for (int i = 0; i < ncounts; i++)
+			first[nfirst++] = letter->first[i];
+		memcpy(second + nsecond, weights, nweights);
+		nsecond += nweights;
+	}
+	if (utf8 != str)
+		pfree(utf8);
+
+	result = palloc(VARHDRSZ + nfirst + 1 + nsecond);
+	SET_VARSIZE(result, VARHDRSZ + nfirst + 1 + nsecond);
+	memcpy(VARDATA(result), first, nfirst);
+	VARDATA(result)[nfirst] = 0;
+	memcpy(VARDATA(result) + nfirst + 1, second, nsecond);
+	return result;
+}
+
+/*
+ * _ora_sort_key(string, sort): what queries are sorted by with NLS_SORT, see
+ * ora_sort.c.  The sort is a value of OraSort.
+ */
+Datum
+ora_sort_key(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_BYTEA_P(make_sort_key(PG_GETARG_TEXT_PP(0), (OraSort) PG_GETARG_INT32(1)));
+}
+
+/*
+ * The operators |<|, |<=|, |=|, |>=| and |>| compare the keys of two strings.  Their
+ * collation says which sort that is, and exists only for this.  Queries use them
+ * where a key can't be another column, see ora_sort.c.
+ *
+ * For CHAR, blanks at the end don't count, as in the conversion to TEXT that the
+ * argument of _ora_sort_key() goes through.
+ */
+static OraSort
+collation_sort(Oid collation)
+{
+	static Oid	last_collation = InvalidOid;
+	static OraSort last_sort;
+
+	if (collation != last_collation || !OidIsValid(collation))
+	{
+		OraSort		sort = ora_collation_sort(collation);
+
+		if (sort == ORA_SORT_BINARY)
+			ereport(ERROR,
+					(errcode(ERRCODE_INDETERMINATE_COLLATION),
+					 errmsg("this operator needs a collation for a sort of NLS_SORT")));
+		last_sort = sort;
+		last_collation = collation;
+	}
+	return last_sort;
+}
+
+static bytea *
+datum_sort_key(Datum value, OraSort sort, bool is_char)
+{
+	text	   *str = DatumGetTextPP(value);
+	bytea	   *key;
+
+	if (is_char)
+	{
+		const char *data = VARDATA_ANY(str);
+		int			len = VARSIZE_ANY_EXHDR(str);
+
+		if (len > 0 && data[len - 1] == ' ')
+		{
+			text	   *stripped;
+
+			while (len > 0 && data[len - 1] == ' ')
+				len--;
+			stripped = cstring_to_text_with_len(data, len);
+			if ((Pointer) str != DatumGetPointer(value))
+				pfree(str);
+			str = stripped;
+		}
+	}
+	key = make_sort_key(str, sort);
+	if ((Pointer) str != DatumGetPointer(value))
+		pfree(str);
+	return key;
+}
+
+static int
+compare_by_key(Datum a, Datum b, OraSort sort, bool is_char)
+{
+	bytea	   *key_a = datum_sort_key(a, sort, is_char);
+	bytea	   *key_b = datum_sort_key(b, sort, is_char);
+	int			len_a = VARSIZE(key_a) - VARHDRSZ;
+	int			len_b = VARSIZE(key_b) - VARHDRSZ;
+	int			result = memcmp(VARDATA(key_a), VARDATA(key_b), Min(len_a, len_b));
+
+	if (result == 0)
+		result = (len_a > len_b) - (len_a < len_b);
+	pfree(key_a);
+	pfree(key_b);
+	return result;
+}
+
+/* Is the type that the operator or function is declared with a kind of CHAR? */
+static bool
+compares_char(FunctionCallInfo fcinfo)
+{
+	if (fcinfo->flinfo->fn_extra == NULL)
+	{
+		Oid		   *argtypes;
+		int			nargs;
+		bool	   *is_char = MemoryContextAlloc(fcinfo->flinfo->fn_mcxt, sizeof(bool));
+
+		(void) get_func_signature(fcinfo->flinfo->fn_oid, &argtypes, &nargs);
+		*is_char = argtypes[0] != TEXTOID;
+		pfree(argtypes);
+		fcinfo->flinfo->fn_extra = is_char;
+	}
+	return *(bool *) fcinfo->flinfo->fn_extra;
+}
+
+#define COMPARE_ARGS() \
+	compare_by_key(PG_GETARG_DATUM(0), PG_GETARG_DATUM(1), \
+				   collation_sort(PG_GET_COLLATION()), compares_char(fcinfo))
+
+Datum
+ora_sort_lt(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_BOOL(COMPARE_ARGS() < 0);
+}
+
+Datum
+ora_sort_le(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_BOOL(COMPARE_ARGS() <= 0);
+}
+
+Datum
+ora_sort_eq(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_BOOL(COMPARE_ARGS() == 0);
+}
+
+Datum
+ora_sort_ge(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_BOOL(COMPARE_ARGS() >= 0);
+}
+
+Datum
+ora_sort_gt(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_BOOL(COMPARE_ARGS() > 0);
+}
+
+Datum
+ora_sort_cmp(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_INT32(COMPARE_ARGS());
+}
+
+/* Sorting first compares the first bytes of the keys, computed once per string */
+typedef struct SortState
+{
+	OraSort		sort;
+	bool		is_char;
+} SortState;
+
+static int
+sort_compare(Datum a, Datum b, SortSupport ssup)
+{
+	SortState  *state = (SortState *) ssup->ssup_extra;
+
+	return compare_by_key(a, b, state->sort, state->is_char);
+}
+
+static Datum
+sort_abbreviate(Datum original, SortSupport ssup)
+{
+	SortState  *state = (SortState *) ssup->ssup_extra;
+	bytea	   *key = datum_sort_key(original, state->sort, state->is_char);
+	Datum		result = 0;
+
+	memcpy(&result, VARDATA(key), Min(VARSIZE(key) - VARHDRSZ, sizeof(Datum)));
+	pfree(key);
+	return DatumBigEndianToNative(result);
+}
+
+static bool
+sort_abbreviate_abort(int memtupcount, SortSupport ssup)
+{
+	return false;
+}
+
+static void
+set_sortsupport(SortSupport ssup, bool is_char)
+{
+	SortState  *state = MemoryContextAlloc(ssup->ssup_cxt, sizeof(SortState));
+
+	state->sort = collation_sort(ssup->ssup_collation);
+	state->is_char = is_char;
+	ssup->ssup_extra = state;
+	ssup->comparator = sort_compare;
+	if (ssup->abbreviate)
+	{
+		ssup->comparator = ssup_datum_unsigned_cmp;
+		ssup->abbrev_converter = sort_abbreviate;
+		ssup->abbrev_abort = sort_abbreviate_abort;
+		ssup->abbrev_full_comparator = sort_compare;
+	}
+}
+
+Datum
+ora_sort_sortsupport(PG_FUNCTION_ARGS)
+{
+	set_sortsupport((SortSupport) PG_GETARG_POINTER(0), false);
+	PG_RETURN_VOID();
+}
+
+Datum
+ora_sort_char_sortsupport(PG_FUNCTION_ARGS)
+{
+	set_sortsupport((SortSupport) PG_GETARG_POINTER(0), true);
+	PG_RETURN_VOID();
+}
+
+/*
+ * Get the name of the sort from 'NLS_SORT = name'.
+ */
+static char *
+parse_nls_sort(text *param)
+{
+	char	   *str = text_to_cstring(param);
+	char	   *p = str;
+	char	   *end;
+
+	while (isspace((unsigned char) *p))
+		p++;
+	if (pg_strncasecmp(p, "nls_sort", 8) == 0)
+	{
+		p += 8;
+		while (isspace((unsigned char) *p))
+			p++;
+		if (*p == '=')
+		{
+			p++;
+			while (isspace((unsigned char) *p) || *p == '\'')
+				p++;
+			end = p;
+			while (isalnum((unsigned char) *end) || *end == '_')
+				end++;
+			if (end > p && strspn(end, " '") == strlen(end))
+				return pnstrdup(p, end - p);
+		}
+	}
+
+	ereport(ERROR,
+			(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+			 errmsg("ORA-12702: invalid NLS parameter string used in SQL function")));
+}
+
+/* Remove accents and other marks */
+static char *
+strip_marks(const char *str)
+{
+	int			len = strlen(str);
+	char32_t   *chars;
+	char32_t   *decomposed;
+	char	   *result;
+	char	   *p;
+	int			n;
+
+	if (GetDatabaseEncoding() != PG_UTF8)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("the sort BINARY_AI is only supported if the server encoding is UTF8")));
+
+	chars = palloc((len + 1) * sizeof(char32_t));
+	for (n = 0; *str; n++)
+	{
+		int			clen = pg_mblen_cstr(str);
+
+		chars[n] = utf8_to_unicode((const unsigned char *) str);
+		str += clen;
+	}
+	chars[n] = 0;
+
+	decomposed = unicode_normalize(UNICODE_NFKD, chars);
+	for (n = 0; decomposed[n]; n++)
+		;
+	result = p = palloc(n * MAX_UNICODE_EQUIVALENT_STRING + 1);
+	for (int i = 0; i < n; i++)
+	{
+		if (unicode_category(decomposed[i]) == PG_U_NONSPACING_MARK)
+			continue;
+		unicode_to_utf8(decomposed[i], (unsigned char *) p);
+		p += pg_utf_mblen((unsigned char *) p);
+	}
+	*p = '\0';
+	return result;
+}
+
+/*
+ * NLSSORT: the bytes that a string is sorted by.  With one argument, queries get
+ * the sort of the session from ora_sort.c.
+ */
+Datum
+ora_nlssort(PG_FUNCTION_ARGS)
+{
+	char	   *str;
+	char	   *sort = PG_NARGS() > 1 ? parse_nls_sort(PG_GETARG_TEXT_PP(1)) : "BINARY";
+	OraSort		known = ORA_SORT_BINARY;
+	bytea	   *result;
+	size_t		len;
+
+	if (ora_find_sort(sort, &known) != NULL && known != ORA_SORT_BINARY)
+		PG_RETURN_BYTEA_P(make_sort_key(PG_GETARG_TEXT_PP(0), known));
+
+	str = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	if (pg_strcasecmp(sort, "BINARY_AI") == 0)
+		str = str_tolower(strip_marks(str), strlen(strip_marks(str)),
+						  DEFAULT_COLLATION_OID);
+	else if (pg_strcasecmp(sort, "BINARY_CI") == 0)
+		str = str_tolower(str, strlen(str), DEFAULT_COLLATION_OID);
+	else if (pg_strcasecmp(sort, "BINARY") != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("the sort \"%s\" is not supported", sort),
+				 errdetail("The sorts that NLSSORT supports are BINARY, BINARY_CI, BINARY_AI, GERMAN and FRENCH."),
+				 errhint("Use COLLATE in ORDER BY for the order of another language.")));
+
+	/* Oracle adds a zero byte */
+	len = strlen(str) + 1;
+	result = palloc(VARHDRSZ + len);
+	SET_VARSIZE(result, VARHDRSZ + len);
+	memcpy(VARDATA(result), str, len);
+	PG_RETURN_BYTEA_P(result);
+}
+
+/*
+ * NLSSORT(string, 'NLS_SORT = GERMAN') with a constant is the same as the key
+ * that queries are sorted by.  Replace it, so that they can use an index on it.
+ */
+Datum
+ora_nlssort_support(PG_FUNCTION_ARGS)
+{
+	Node	   *request = (Node *) PG_GETARG_POINTER(0);
+	Node	   *result = NULL;
+
+	if (IsA(request, SupportRequestSimplify))
+	{
+		FuncExpr   *expr = ((SupportRequestSimplify *) request)->fcall;
+
+		if (list_length(expr->args) == 2 && IsA(lsecond(expr->args), Const) &&
+			!lsecond_node(Const, expr->args)->constisnull)
+		{
+			text	   *param = DatumGetTextPP(lsecond_node(Const, expr->args)->constvalue);
+			OraSort		sort;
+
+			if (ora_find_sort(parse_nls_sort(param), &sort) != NULL &&
+				sort != ORA_SORT_BINARY)
+				result = ora_sort_key_expr(linitial(expr->args), sort);
+		}
+	}
+	PG_RETURN_POINTER(result);
+}
+
+/*
+ * The argument nlsparam of NLS_UPPER, NLS_LOWER and NLS_INITCAP only matters
+ * for the extended sorts, such as XGERMAN, which have special cases.
+ */
+Datum
+ora_check_nls_case(PG_FUNCTION_ARGS)
+{
+	char	   *sort = parse_nls_sort(PG_GETARG_TEXT_PP(1));
+
+	if (pg_toupper((unsigned char) sort[0]) == 'X')
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("the sort \"%s\" is not supported", sort)));
+	PG_RETURN_DATUM(PG_GETARG_DATUM(0));
+}

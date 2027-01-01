@@ -1,0 +1,640 @@
+/*-------------------------------------------------------------------------
+ *
+ * ora_sort.c
+ *	  Sort strings in the order of NLS_SORT
+ *
+ * NLS_SORT = GERMAN or FRENCH changes the order of ORDER BY, also in window
+ * functions and aggregates, but not which strings are equal, or what < and >
+ * say.  So the collation of the database stays, and before a query is planned,
+ * its sort expressions are replaced by keys, the results of a function that
+ * NLSSORT uses, too.  An index on NLSSORT(column, 'NLS_SORT=GERMAN') has the
+ * same keys.
+ *
+ * This changes a copy of the query for the planner.  Nothing of it gets into
+ * the catalogs, and plans are thrown away when the setting changes; see
+ * ora_nls.c.
+ *
+ * Copyright (c) 2026, PostgreSQL Global Development Group
+ *
+ * IDENTIFICATION
+ *	  src/backend/utils/adt/ora_sort.c
+ *
+ *-------------------------------------------------------------------------
+ */
+#include "postgres.h"
+
+#include "access/htup_details.h"
+#include "catalog/namespace.h"
+#include "catalog/pg_aggregate.h"
+#include "catalog/pg_collation.h"
+#include "catalog/pg_namespace.h"
+#include "catalog/pg_type.h"
+#include "mb/pg_wchar.h"
+#include "nodes/makefuncs.h"
+#include "nodes/nodeFuncs.h"
+#include "optimizer/optimizer.h"
+#include "optimizer/tlist.h"
+#include "parser/parse_clause.h"
+#include "parser/parse_coerce.h"
+#include "parser/parse_func.h"
+#include "parser/parse_oper.h"
+#include "rewrite/rewriteManip.h"
+#include "utils/lsyscache.h"
+#include "utils/ora_nls.h"
+#include "utils/syscache.h"
+
+static const struct
+{
+	const char *name;
+	OraSort		sort;
+}			sorts[] = {
+	{"BINARY", ORA_SORT_BINARY},
+	{"GERMAN", ORA_SORT_GERMAN},
+	{"FRENCH", ORA_SORT_FRENCH},
+};
+
+/* Returns the name as it is written in the table, or NULL */
+const char *
+ora_find_sort(const char *name, OraSort *sort)
+{
+	for (int i = 0; i < lengthof(sorts); i++)
+	{
+		if (pg_strcasecmp(name, sorts[i].name) == 0)
+		{
+			if (sort)
+				*sort = sorts[i].sort;
+			return sorts[i].name;
+		}
+	}
+	return NULL;
+}
+
+/*
+ * Can this database have other sorts than the binary one?  Without an encoding
+ * nobody knows which characters the strings have.
+ */
+bool
+ora_sort_supported(void)
+{
+	return GetDatabaseEncoding() != PG_SQL_ASCII;
+}
+
+/*
+ * The names of the collations in the schema sys that only stand for a sort, for
+ * sort_in_place(), have its number
+ */
+#define SORT_COLLATION "_ora_sort_"
+
+/* The sort that a collation stands for, or ORA_SORT_BINARY if none */
+OraSort
+ora_collation_sort(Oid collation)
+{
+	OraSort		result = ORA_SORT_BINARY;
+	HeapTuple	tup = SearchSysCache1(COLLOID, ObjectIdGetDatum(collation));
+
+	if (HeapTupleIsValid(tup))
+	{
+		Form_pg_collation form = (Form_pg_collation) GETSTRUCT(tup);
+
+		if (form->collnamespace == PG_SYS_NAMESPACE &&
+			strncmp(NameStr(form->collname), SORT_COLLATION, strlen(SORT_COLLATION)) == 0)
+			result = (OraSort) atoi(NameStr(form->collname) + strlen(SORT_COLLATION));
+		ReleaseSysCache(tup);
+	}
+	return result;
+}
+
+/*
+ * Do we sort this expression by keys?  Not LOBs, and not what has a collation
+ * of its own.
+ */
+static bool
+has_sort_key(Node *expr)
+{
+	Oid			type = exprType(expr);
+
+	return type != CLOBOID && type != NCLOBOID && type != LONGOID &&
+		TypeCategory(type) == TYPCATEGORY_STRING &&
+		exprCollation(expr) == DEFAULT_COLLATION_OID &&
+		!IsA(expr, CollateExpr);
+}
+
+/*
+ * Make the call that computes the key of a string, or return NULL if the
+ * extension doesn't have the function yet.  All users of this must get the same
+ * expression, because it's compared with that of an index.
+ */
+Node *
+ora_sort_key_expr(Node *arg, OraSort sort)
+{
+	Oid			argtypes[2] = {TEXTOID, INT4OID};
+	Oid			funcid;
+	Oid			collation = exprCollation(arg);
+	Node	   *str;
+
+	funcid = LookupFuncName(list_make2(makeString("sys"), makeString("_ora_sort_key")),
+							2, argtypes, true);
+	if (!OidIsValid(funcid))
+		return NULL;
+
+	str = coerce_type(NULL, arg, exprType(arg), TEXTOID, -1,
+					  COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+	if (str != arg)
+	{
+		/* as the parser does it */
+		if (IsA(str, FuncExpr))
+			((FuncExpr *) str)->inputcollid = collation;
+		exprSetCollation(str, collation);
+	}
+
+	return (Node *) makeFuncExpr(funcid, get_func_rettype(funcid),
+								 list_make2(str,
+											makeConst(INT4OID, -1, InvalidOid,
+													  sizeof(int32),
+													  Int32GetDatum((int32) sort),
+													  false, true)),
+								 InvalidOid, InvalidOid, COERCE_EXPLICIT_CALL);
+}
+
+/*
+ * Does this sort by the usual order of a string type?  If so, return the sort
+ * clause for the key of the same expression; the caller sets the reference.
+ */
+static SortGroupClause *
+key_clause(SortGroupClause *clause, Node *expr)
+{
+	SortGroupClause *result;
+	Oid			ltop;
+	Oid			eqop;
+	Oid			gtop;
+	bool		hashable;
+
+	if (!has_sort_key(expr))
+		return NULL;
+	get_sort_group_operators(exprType(expr), false, false, false,
+							 &ltop, &eqop, &gtop, NULL);
+	if (!OidIsValid(clause->sortop) ||
+		(clause->sortop != ltop && clause->sortop != gtop))
+		return NULL;
+
+	result = copyObject(clause);
+	get_sort_group_operators(RAWOID, true, true, true,
+							 &ltop, &eqop, &gtop, &hashable);
+	result->eqop = eqop;
+	result->sortop = clause->reverse_sort ? gtop : ltop;
+	result->hashable = hashable;
+	return result;
+}
+
+/*
+ * Must this be computed only once?  A volatile function can return something else
+ * the next time, two set-returning functions of a query don't return the same row
+ * in all cases, and a subquery can take long.
+ */
+static bool
+is_computed_once(Node *expr)
+{
+	return contain_volatile_functions(expr) || expression_returns_set(expr) ||
+		checkExprHasSubLink(expr);
+}
+
+/* An expression without the collation that sort_in_place() gave it */
+static Node *
+without_sort_collation(Node *expr)
+{
+	if (IsA(expr, CollateExpr) &&
+		ora_collation_sort(((CollateExpr *) expr)->collOid) != ORA_SORT_BINARY)
+		return (Node *) ((CollateExpr *) expr)->arg;
+	return expr;
+}
+
+/*
+ * Get the clause that sorts by the string itself, with an operator that compares
+ * the keys.  This is slower than a column with the key, as each comparison
+ * computes two of them, if the first bytes aren't enough.  The operator takes the
+ * sort from the collation of the expression, which changes for that.  Other
+ * clauses can have the same expression, and then find it changed.
+ *
+ * Returns NULL if the extension doesn't have the operator yet.
+ */
+static SortGroupClause *
+sort_in_place(SortGroupClause *clause, TargetEntry *tle, OraSort sort)
+{
+	SortGroupClause *result;
+	Oid			type = getBaseType(exprType((Node *) tle->expr));
+	Oid			collation;
+	Oid			sortop;
+	Oid			eqop;
+	CollateExpr *expr;
+
+	if (type != ORACHARCHAROID && type != ORACHARBYTEOID && type != BPCHAROID)
+		type = TEXTOID;
+	collation = get_collation_oid(list_make2(makeString("sys"),
+											 makeString(psprintf(SORT_COLLATION "%d",
+																 (int) sort))),
+								  true);
+	sortop = OpernameGetOprid(list_make2(makeString("sys"),
+										 makeString(clause->reverse_sort ? "|>|" : "|<|")),
+							  type, type);
+	eqop = OpernameGetOprid(list_make2(makeString("sys"), makeString("|=|")), type, type);
+	if (!OidIsValid(collation) || !OidIsValid(sortop) || !OidIsValid(eqop))
+		return NULL;
+
+	if (without_sort_collation((Node *) tle->expr) == (Node *) tle->expr)
+	{
+		expr = makeNode(CollateExpr);
+		expr->arg = tle->expr;
+		expr->collOid = collation;
+		expr->location = -1;
+		tle->expr = (Expr *) expr;
+	}
+
+	result = copyObject(clause);
+	result->sortop = sortop;
+	result->eqop = eqop;
+	result->hashable = false;
+	return result;
+}
+
+static bool
+is_referenced(Index ref, List *clauses)
+{
+	foreach_node(SortGroupClause, clause, clauses)
+	{
+		if (clause->tleSortGroupRef == ref)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Target entries that are sorted by, and what has become of them
+ */
+typedef struct SortKeys
+{
+	OraSort		sort;
+	List	  **tlist;			/* the target list, which gets the keys */
+	bool		only_sorted;	/* are its entries only there for sorting? */
+	List	   *orders;			/* lists of clauses that get the keys */
+	List	   *others;			/* lists of clauses that stay as they are */
+	bool		in_place;		/* can't the target list get keys? */
+	List	   *refs;			/* references of entries that have a key now */
+	List	   *exprs;			/* their expressions */
+	List	   *key_refs;		/* references of the keys */
+} SortKeys;
+
+/*
+ * Is the value of this entry only used for sorting by its key?  Then the key can
+ * take its place.
+ */
+static bool
+can_be_replaced(TargetEntry *tle, SortKeys *keys)
+{
+	Index		ref = tle->ressortgroupref;
+
+	if (!tle->resjunk && !keys->only_sorted)
+		return false;
+	foreach_ptr(List, clauses, keys->others)
+	{
+		if (is_referenced(ref, clauses))
+			return false;
+	}
+	foreach_ptr(List, clauses, keys->orders)
+	{
+		foreach_node(SortGroupClause, clause, clauses)
+		{
+			if (clause->tleSortGroupRef == ref &&
+				key_clause(clause, (Node *) tle->expr) == NULL)
+				return false;
+		}
+	}
+	return true;
+}
+
+/*
+ * Get the clause that sorts by a key instead of the string, and add the key to
+ * the target list.  Returns the same clause if that isn't needed.
+ */
+static SortGroupClause *
+use_sort_key(SortGroupClause *clause, SortKeys *keys)
+{
+	int			ref = (int) clause->tleSortGroupRef;
+	int			pos = list_member_int(keys->refs, ref) ? 0 : -1;
+	TargetEntry *tle = NULL;
+	Node	   *expr;
+	Node	   *key;
+	SortGroupClause *result;
+
+	if (pos == 0)
+	{
+		while (list_nth_int(keys->refs, pos) != ref)
+			pos++;
+		expr = (Node *) list_nth(keys->exprs, pos);
+	}
+	else
+	{
+		tle = get_sortgroupref_tle(clause->tleSortGroupRef, *keys->tlist);
+		expr = without_sort_collation((Node *) tle->expr);
+	}
+
+	result = key_clause(clause, expr);
+	if (result == NULL)
+		return clause;
+	if (pos < 0 &&
+		(expr != (Node *) tle->expr ||
+		 ((keys->in_place || is_computed_once(expr)) && !can_be_replaced(tle, keys))))
+	{
+		result = sort_in_place(clause, tle, keys->sort);
+		return result ? result : clause;
+	}
+	if (pos < 0)
+	{
+		key = ora_sort_key_expr(copyObject(expr), keys->sort);
+		if (key == NULL)
+			return clause;
+		pos = list_length(keys->refs);
+		keys->refs = lappend_int(keys->refs, ref);
+		keys->exprs = lappend(keys->exprs, expr);
+		if (can_be_replaced(tle, keys))
+			tle->expr = (Expr *) key;
+		else
+		{
+			tle = makeTargetEntry((Expr *) key, list_length(*keys->tlist) + 1,
+								  NULL, true);
+			*keys->tlist = lappend(*keys->tlist, tle);
+			assignSortGroupRef(tle, *keys->tlist);
+		}
+		keys->key_refs = lappend_int(keys->key_refs, (int) tle->ressortgroupref);
+	}
+	result->tleSortGroupRef = (Index) list_nth_int(keys->key_refs, pos);
+	return result;
+}
+
+static List *
+use_sort_keys(List *clauses, SortKeys *keys)
+{
+	List	   *result = NIL;
+
+	foreach_node(SortGroupClause, clause, clauses)
+		result = lappend(result, use_sort_key(clause, keys));
+	return result;
+}
+
+/*
+ * ORDER BY and DISTINCT of an aggregate.  Both start with the same expressions,
+ * and the rows are only equal if the strings are, not just their keys: so the
+ * list of DISTINCT gets the keys, and the strings after them.
+ */
+static void
+sort_aggregate(List **tlist, List **order, List **distinct, OraSort sort)
+{
+	SortKeys	keys = {.sort = sort, .tlist = tlist};
+	List	   *new_order;
+
+	keys.orders = list_make1(*order);
+	if (*distinct != NIL)
+		keys.others = list_make1(*distinct);
+	new_order = use_sort_keys(*order, &keys);
+	if (keys.refs == NIL)
+		return;
+
+	*order = new_order;
+	if (*distinct != NIL)
+	{
+		List	   *result = list_copy(new_order);
+
+		foreach_node(SortGroupClause, clause, *distinct)
+		{
+			if (!list_member(result, clause))
+				result = lappend(result, clause);
+		}
+		*distinct = result;
+	}
+}
+
+/*
+ * Change an aggregate, which must be a copy.  Those with a sort of their own,
+ * such as PERCENTILE_DISC, return one of the strings or compare them, and stay
+ * as they are.
+ */
+void
+ora_sort_aggref(Aggref *agg, OraSort sort)
+{
+	if (agg->aggkind == AGGKIND_NORMAL && agg->aggorder != NIL)
+		sort_aggregate(&agg->args, &agg->aggorder, &agg->aggdistinct, sort);
+}
+
+/* The same for one with OVER, where references are positions of arguments */
+void
+ora_sort_windowfunc(WindowFunc *wfunc, OraSort sort)
+{
+	List	   *tlist = NIL;
+
+	if (wfunc->winorder == NIL || AGGKIND_IS_ORDERED_SET(wfunc->winaggkind))
+		return;
+
+	foreach_ptr(Expr, arg, wfunc->args)
+	{
+		int			argno = list_length(tlist) + 1;
+		TargetEntry *tle = makeTargetEntry(arg, argno, NULL,
+										   argno > wfunc->winnargs);
+
+		tle->ressortgroupref = argno;
+		tlist = lappend(tlist, tle);
+	}
+	sort_aggregate(&tlist, &wfunc->winorder, &wfunc->windistinct, sort);
+	wfunc->args = NIL;
+	foreach_node(TargetEntry, tle, tlist)
+	{
+		Assert(tle->resno == tle->ressortgroupref);
+		wfunc->args = lappend(wfunc->args, tle->expr);
+	}
+}
+
+/*
+ * The WITH clause of a query has moved to the one around it.  Change what refers
+ * to it; depth is the number of queries between them.
+ */
+static bool
+move_cte_references(Node *node, void *context)
+{
+	int		   *depth = (int *) context;
+
+	if (node == NULL)
+		return false;
+	if (IsA(node, RangeTblEntry))
+	{
+		RangeTblEntry *rte = (RangeTblEntry *) node;
+
+		if (rte->rtekind == RTE_CTE && (int) rte->ctelevelsup == *depth)
+			rte->ctelevelsup++;
+		return false;			/* query_tree_walker() goes on */
+	}
+	if (IsA(node, Query))
+	{
+		bool		result;
+
+		(*depth)++;
+		result = query_tree_walker((Query *) node, move_cte_references, context,
+								   QTW_EXAMINE_RTES_BEFORE);
+		(*depth)--;
+		return result;
+	}
+	return expression_tree_walker(node, move_cte_references, context);
+}
+
+/*
+ * Make a query that sorts the result of this one: the rows of a set operation
+ * or of DISTINCT can't get another column.  The clauses after ORDER BY go along
+ * with it, and WITH, which they can use.
+ */
+static Query *
+sort_outside(Query *query, OraSort sort)
+{
+	Query	   *result = makeNode(Query);
+	Query	   *subquery = copyObject(query);
+	RangeTblEntry *rte = makeNode(RangeTblEntry);
+	RangeTblRef *rtr = makeNode(RangeTblRef);
+	List	   *names = NIL;
+	SortKeys	keys = {.sort = sort, .tlist = &result->targetList};
+	int			depth = 0;
+
+	result->commandType = CMD_SELECT;
+	result->querySource = query->querySource;
+	result->queryId = query->queryId;
+	result->canSetTag = query->canSetTag;
+	result->hasSubLinks = checkExprHasSubLink(query->limitOffset) ||
+		checkExprHasSubLink(query->limitCount);
+	result->hasModifyingCTE = query->hasModifyingCTE;
+	result->hasRecursive = query->hasRecursive;
+	result->cteList = subquery->cteList;
+	result->withFuncDefs = subquery->withFuncDefs;
+	result->stmt_location = query->stmt_location;
+	result->stmt_len = query->stmt_len;
+	result->limitOffset = subquery->limitOffset;
+	result->limitCount = subquery->limitCount;
+	result->limitOption = subquery->limitOption;
+
+	foreach_node(TargetEntry, tle, subquery->targetList)
+	{
+		Node	   *expr = (Node *) tle->expr;
+		char	   *name = tle->resname ? tle->resname : "?column?";
+		TargetEntry *column;
+
+		column = makeTargetEntry((Expr *) makeVar(1, tle->resno, exprType(expr),
+												  exprTypmod(expr),
+												  exprCollation(without_sort_collation(expr)),
+												  0),
+								 tle->resno, tle->resname, tle->resjunk);
+		if (is_referenced(tle->ressortgroupref, query->sortClause))
+			column->ressortgroupref = tle->ressortgroupref;
+		column->resorigtbl = tle->resorigtbl;
+		column->resorigcol = tle->resorigcol;
+		result->targetList = lappend(result->targetList, column);
+		names = lappend(names, makeString(pstrdup(name)));
+		tle->resname = pstrdup(name);
+		tle->resjunk = false;
+	}
+
+	subquery->hasModifyingCTE = false;
+	subquery->hasRecursive = false;
+	subquery->cteList = NIL;
+	subquery->withFuncDefs = NIL;
+	subquery->sortClause = NIL;
+	subquery->limitCount = NULL;
+	subquery->limitOption = LIMIT_OPTION_COUNT;
+	/* This keeps the planner from computing a subquery in the list twice */
+	subquery->limitOffset = (Node *) makeConst(INT8OID, -1, InvalidOid,
+											   sizeof(int64), Int64GetDatum(0),
+											   false, true);
+	IncrementVarSublevelsUp((Node *) subquery, 1, 1);
+	(void) query_tree_walker(subquery, move_cte_references, &depth,
+							 QTW_EXAMINE_RTES_BEFORE);
+
+	rte->rtekind = RTE_SUBQUERY;
+	rte->subquery = subquery;
+	rte->eref = makeAlias("sorted", names);
+	rte->inFromCl = true;
+	rtr->rtindex = 1;
+	result->rtable = list_make1(rte);
+	result->jointree = makeFromExpr(list_make1(rtr), NULL);
+
+	keys.orders = list_make1(query->sortClause);
+	result->sortClause = use_sort_keys(query->sortClause, &keys);
+	return result;
+}
+
+/*
+ * Change what a query is sorted by.  The query is a copy, but the clauses in it
+ * are not.  The strings in its select list stay, and so does everything that
+ * finds equal strings: DISTINCT, GROUP BY, PARTITION BY and set operations.
+ */
+Query *
+ora_sort_query(Query *query, OraSort sort)
+{
+	SortKeys	keys = {.sort = sort, .tlist = &query->targetList};
+	bool		has_keys = false;
+	bool		outside = false;
+
+	if (query->connectBy != NULL && query->connectBy->siblingClause != NIL)
+	{
+		ConnectByClause *cb = query->connectBy;
+		SortKeys	siblings = {.sort = sort, .tlist = &cb->siblingTlist};
+
+		siblings.only_sorted = true;
+		siblings.orders = list_make1(cb->siblingClause);
+		cb->siblingClause = use_sort_keys(cb->siblingClause, &siblings);
+	}
+
+	if (query->commandType != CMD_SELECT ||
+		(query->sortClause == NIL && query->windowClause == NIL))
+		return query;
+
+	foreach_node(WindowClause, window, query->windowClause)
+	{
+		keys.orders = lappend(keys.orders, window->orderClause);
+		keys.others = lappend(keys.others, window->partitionClause);
+	}
+	keys.others = lappend(keys.others, query->groupClause);
+	keys.others = lappend(keys.others, query->distinctClause);
+
+	/* What does ORDER BY need? */
+	foreach_node(SortGroupClause, clause, query->sortClause)
+	{
+		TargetEntry *tle = get_sortgroupclause_tle(clause, query->targetList);
+		Node	   *expr = (Node *) tle->expr;
+
+		if (key_clause(clause, expr) == NULL)
+			continue;
+		has_keys = true;
+		if (query->setOperations != NULL || query->distinctClause != NIL)
+			outside = true;
+	}
+
+	/*
+	 * FOR UPDATE must lock the rows in the order of the result, and only those
+	 * that LIMIT leaves.  WHERE CURRENT OF relies on that, too.
+	 */
+	if (outside && query->rowMarks != NIL)
+	{
+		outside = false;
+		keys.in_place = true;
+	}
+
+	/* PostgreSQL's DISTINCT ON depends on ORDER BY */
+	if (query->hasDistinctOn)
+		has_keys = outside = false;
+
+	if (has_keys && !outside)
+		keys.orders = lappend(keys.orders, query->sortClause);
+	else
+		keys.others = lappend(keys.others, query->sortClause);
+
+	foreach_node(WindowClause, window, query->windowClause)
+		window->orderClause = use_sort_keys(window->orderClause, &keys);
+	if (outside)
+		return sort_outside(query, sort);
+	if (has_keys)
+		query->sortClause = use_sort_keys(query->sortClause, &keys);
+	return query;
+}
