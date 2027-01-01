@@ -3771,6 +3771,52 @@ recfield_record(PLiSQL_execstate * estate, PLiSQL_recfield * field)
 }
 
 /*
+ * Get the record variable that a field belongs to, for an assignment to the
+ * field.  This fills field->finfo.
+ */
+static PLiSQL_rec *
+recfield_target(PLiSQL_execstate * estate, PLiSQL_recfield * field)
+{
+	PLiSQL_rec *rec = recfield_record(estate, field);
+
+	if (plisql_trigger_rec_is_readonly(rec))
+		ereport(ERROR, plisql_trigger_rec_errmsg(rec));
+
+	/*
+	 * If record variable is NULL, instantiate it if it has a named composite
+	 * type, else complain.  (This won't change the logical state of the
+	 * record, but if we successfully assign below, the unassigned fields will
+	 * all become NULLs.)
+	 */
+	if (rec->erh == NULL)
+		instantiate_empty_record_variable(estate, rec);
+
+	/*
+	 * Look up the field's properties if we have not already, or if the tuple
+	 * descriptor ID changed since last time.
+	 */
+	if (unlikely(field->rectupledescid != rec->erh->er_tupdesc_id))
+	{
+		if (!expanded_record_lookup_field(rec->erh, field->fieldname,
+										  &field->finfo))
+			ereport(ERROR,
+					(errcode(ERRCODE_UNDEFINED_COLUMN),
+					 errmsg("record \"%s\" has no field \"%s\"",
+							rec->refname, field->fieldname)));
+		field->rectupledescid = rec->erh->er_tupdesc_id;
+	}
+
+	/* We don't support assignments to system columns. */
+	if (field->finfo.fnumber <= 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot assign to system column \"%s\"",
+						field->fieldname)));
+
+	return rec;
+}
+
+/*
  * Get the collection in a field of a record variable.
  */
 static PLiSQL_field_coll *
@@ -3834,7 +3880,8 @@ recfield_collection(PLiSQL_execstate * estate, PLiSQL_recfield * field)
 
 /*
  * A field was assigned to, which doesn't matter for the collections in the
- * other ones.
+ * other ones.  fieldno is its datum number, or -1 if the collection in it is
+ * up to date, too.
  */
 static void
 keep_field_collections(PLiSQL_rec * rec, int fieldno, uint64 oldversion)
@@ -3844,6 +3891,22 @@ keep_field_collections(PLiSQL_rec * rec, int fieldno, uint64 oldversion)
 		if (entry->fieldno != fieldno && entry->version == oldversion)
 			entry->version = rec->erh->er_version;
 	}
+}
+
+/*
+ * The record wants to know the value of a field with a collection that has
+ * been changed; see ExpandedRecordHeader.er_pending.
+ */
+static Datum
+fetch_field_collection(ExpandedRecordHeader *erh, int fnumber, void *arg,
+					   bool *isnull)
+{
+	foreach_ptr(PLiSQL_field_coll, entry, ((PLiSQL_rec *) arg)->field_colls)
+	{
+		if (entry->fnumber == fnumber && entry->version == erh->er_version)
+			return plisql_collection_flatten_sql(entry->coll, isnull);
+	}
+	elog(ERROR, "no collection found for field %d of a record", fnumber);
 }
 
 static void
@@ -4352,6 +4415,7 @@ change_path_value(PLiSQL_execstate * estate, PathChange * change)
 	PLiSQL_datum *datum = plisql_get_datum(estate, estate->datums[path->varno]);
 	PLiSQL_expanded_collection *coll = NULL;
 	PLiSQL_field_coll *field_coll = NULL;
+	PLiSQL_rec *rec = NULL;
 	Datum		value;
 	bool		isnull;
 	Oid			valtype;
@@ -4386,10 +4450,30 @@ change_path_value(PLiSQL_execstate * estate, PathChange * change)
 	coll = datum_collection(estate, datum);
 	if (datum->dtype == PLISQL_DTYPE_RECFIELD)
 	{
-		field_coll = recfield_collection(estate, (PLiSQL_recfield *) datum);
-		/* until the change is in the record, too */
+		PLiSQL_recfield *field = (PLiSQL_recfield *) datum;
+
+		field_coll = recfield_collection(estate, field);
 		if (!change->check_only)
-			field_coll->version = 0;
+		{
+			rec = recfield_target(estate, field);
+			field_coll->fnumber = field->finfo.fnumber;
+
+			/*
+			 * The record gets the elem[] when somebody asks for it, since
+			 * making that for each change would be expensive.  This is not
+			 * possible if there is something to check or to convert for the
+			 * whole value.
+			 */
+			if (ExpandedRecordIsDomain(rec->erh) ||
+				field->finfo.ftypeid != path->basetype->typoid ||
+				(field->finfo.ftypmod != path->basetype->atttypmod &&
+				 field->finfo.ftypmod != -1))
+			{
+				rec = NULL;
+				/* until the change is in the record, too */
+				field_coll->version = 0;
+			}
+		}
 	}
 
 	if (path->nsteps > 0)
@@ -4407,6 +4491,19 @@ change_path_value(PLiSQL_execstate * estate, PathChange * change)
 	if (field_coll == NULL)
 	{
 		((PLiSQL_var *) datum)->collection_flat_valid = false;
+		return;
+	}
+
+	if (rec != NULL)
+	{
+		uint64		oldversion = rec->erh->er_version;
+
+		expanded_record_set_pending(rec->erh, field_coll->fnumber,
+									fetch_field_collection, rec);
+		if (rec->erh->er_version != oldversion)
+			keep_field_collections(rec, -1, oldversion);
+		rec->lob_locators = bms_del_member(rec->lob_locators,
+										   field_coll->fnumber);
 		return;
 	}
 
@@ -10189,54 +10286,9 @@ exec_assign_value(PLiSQL_execstate * estate,
 				 * Target is a field of a record
 				 */
 				PLiSQL_recfield *recfield = (PLiSQL_recfield *) target;
-				PLiSQL_rec *rec;
-				ExpandedRecordHeader *erh;
+				PLiSQL_rec *rec = recfield_target(estate, recfield);
+				ExpandedRecordHeader *erh = rec->erh;
 				uint64		oldversion;
-
-				if (OidIsValid(recfield->pkgoid))
-					rec = (PLiSQL_rec *) get_package_datum_bydno(estate,
-																 recfield->pkgoid,
-																 recfield->recparentno);
-				else
-					rec = (PLiSQL_rec *) (estate->datums[recfield->recparentno]);
-				if (plisql_trigger_rec_is_readonly(rec))
-					ereport(ERROR, plisql_trigger_rec_errmsg(rec));
-				erh = rec->erh;
-
-				/*
-				 * If record variable is NULL, instantiate it if it has a
-				 * named composite type, else complain.  (This won't change
-				 * the logical state of the record, but if we successfully
-				 * assign below, the unassigned fields will all become NULLs.)
-				 */
-				if (erh == NULL)
-				{
-					instantiate_empty_record_variable(estate, rec);
-					erh = rec->erh;
-				}
-
-				/*
-				 * Look up the field's properties if we have not already, or
-				 * if the tuple descriptor ID changed since last time.
-				 */
-				if (unlikely(recfield->rectupledescid != erh->er_tupdesc_id))
-				{
-					if (!expanded_record_lookup_field(erh,
-													  recfield->fieldname,
-													  &recfield->finfo))
-						ereport(ERROR,
-								(errcode(ERRCODE_UNDEFINED_COLUMN),
-								 errmsg("record \"%s\" has no field \"%s\"",
-										rec->refname, recfield->fieldname)));
-					recfield->rectupledescid = erh->er_tupdesc_id;
-				}
-
-				/* We don't support assignments to system columns. */
-				if (recfield->finfo.fnumber <= 0)
-					ereport(ERROR,
-							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-							 errmsg("cannot assign to system column \"%s\"",
-									recfield->fieldname)));
 
 				/* Cast the new value to the right type, if needed. */
 				value = exec_cast_value(estate,
@@ -10473,6 +10525,12 @@ exec_eval_datum(PLiSQL_execstate * estate,
 					}
 					else
 					{
+						/*
+						 * The value can live longer than the variable, so it
+						 * must not depend on its collections.
+						 */
+						if (rec->erh->er_pending != NULL)
+							deconstruct_expanded_record(rec->erh);
 						*value = ExpandedRecordGetDatum(rec->erh);
 						*isnull = false;
 					}
