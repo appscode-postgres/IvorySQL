@@ -5,7 +5,7 @@
  *
  * A reference (sys.object_ref, or the domain over it for one object type) is
  * the table and the number of the row in its ROWID.  The functions in this file
- * read that row with an ordinary query, so they need the privileges
+ * read and change that row with ordinary queries, so they need the privileges
  * of the user, and row-level security applies.
  *
  * In a view, the owner needs the privileges.  The functions for that have
@@ -13,7 +13,8 @@
  * in checkAsUser, like the query of the view.
  *
  * The names in a query for a reference must have the same meaning for everybody.
- * So the query isn't made of a text.
+ * So the query that reads the object isn't made of a text, and the names in the
+ * other ones are qualified.
  *
  * Portions Copyright (c) 2026, IvorySQL Global Development Team
  *
@@ -32,6 +33,7 @@
 #include "catalog/pg_operator.h"
 #include "catalog/pg_type.h"
 #include "executor/executor.h"
+#include "executor/spi.h"
 #include "funcapi.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
@@ -54,10 +56,16 @@
 /* The plan made for the last reference, which the next rows can use, too */
 typedef struct RefPlan
 {
+	/* to read or lock the object */
 	CachedPlanSource *source;
 	Oid			relid;
 	Oid			userid;
 	TupleDesc	desc;
+
+	/* to change it */
+	char	   *sql;
+	SPIPlanPtr	plan;
+
 	MemoryContextCallback callback;
 } RefPlan;
 
@@ -78,6 +86,9 @@ free_ref_plan(void *arg)
 	if (cache->source != NULL)
 		DropCachedPlan(cache->source);
 	cache->source = NULL;
+	if (cache->plan != NULL)
+		SPI_freeplan(cache->plan);
+	cache->plan = NULL;
 }
 
 /* Get the plan of an earlier call.  It is empty in the first one. */
@@ -209,6 +220,14 @@ check_object_type(Relation relation, Oid objtype)
 				 errmsg("the reference is to an object of type %s, not %s",
 						format_type_be(relation->rd_rel->reloftype),
 						format_type_be(objtype))));
+}
+
+/* The name of the table, for a query */
+static const char *
+ref_table_name(Relation relation)
+{
+	return quote_qualified_identifier(get_namespace_name(RelationGetNamespace(relation)),
+									  RelationGetRelationName(relation));
 }
 
 static bool
@@ -394,6 +413,49 @@ read_object(FunctionCallInfo fcinfo, Relation relation, int64 rowno,
 }
 
 /*
+ * Execute a command that changes the row with the number rowno.  $1 is its
+ * ROWID, and $2 is the object in the second argument of the function, if objtype
+ * is valid.  Returns false if there is no such row.
+ */
+static bool
+change_object(FunctionCallInfo fcinfo, Relation relation, int64 rowno,
+			  const char *sql, Oid objtype, int expected)
+{
+	RefPlan    *cache = get_ref_plan(fcinfo);
+	Oid			argtypes[2] = {ROWIDOID, objtype};
+	Datum		values[2];
+	int			nargs = 1;
+	bool		found;
+
+	values[0] = DirectFunctionCall2(make_stored_rowid,
+									ObjectIdGetDatum(RelationGetRelid(relation)),
+									Int64GetDatum(rowno));
+	if (OidIsValid(objtype))
+		values[nargs++] = PG_GETARG_DATUM(1);
+
+	if (SPI_connect() != SPI_OK_CONNECT)
+		elog(ERROR, "SPI_connect failed for an object reference");
+	if (cache->plan == NULL || strcmp(cache->sql, sql) != 0)
+	{
+		SPIPlanPtr	plan = SPI_prepare(sql, nargs, argtypes);
+
+		if (plan == NULL || SPI_keepplan(plan) != 0)
+			elog(ERROR, "could not prepare the query for an object reference");
+		free_ref_plan(cache);
+		if (cache->sql != NULL)
+			pfree(cache->sql);
+		cache->sql = NULL;
+		cache->plan = plan;
+		cache->sql = MemoryContextStrdup(fcinfo->flinfo->fn_mcxt, sql);
+	}
+	if (SPI_execute_plan(cache->plan, values, NULL, false, 0) != expected)
+		elog(ERROR, "could not execute the query for an object reference");
+	found = SPI_processed > 0;
+	SPI_finish();
+	return found;
+}
+
+/*
  * Get the object that the first argument refers to.  Returns NULL if there is
  * none.
  */
@@ -412,6 +474,31 @@ fetch_object(FunctionCallInfo fcinfo, Oid objtype, bool lock, Oid userid)
 	(void) read_object(fcinfo, relation, rowno, lock, userid, &object);
 	relation_close(relation, lock ? NoLock : lockmode);
 	return object;
+}
+
+static void
+null_object_error(void)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+			 errmsg("ORA-22805: cannot insert NULL object into object tables or nested tables")));
+}
+
+/*
+ * UTL_REF can't read the object, because the reference is null or dangling.
+ * Oracle has different errors for that.
+ */
+static void
+object_not_found(FunctionCallInfo fcinfo)
+{
+	if (PG_ARGISNULL(0))
+		ereport(ERROR,
+				(errcode(ERRCODE_NO_DATA_FOUND),
+				 errmsg("no data found"),
+				 errdetail("The object reference is null.")));
+	ereport(ERROR,
+			(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+			 errmsg("ORA-21700: object does not exist or is marked for delete")));
 }
 
 /*
@@ -462,4 +549,117 @@ ora_ref_is_dangling(PG_FUNCTION_ARGS)
 		found = read_object(fcinfo, relation, rowno, false, userid, NULL);
 	relation_close(relation, AccessShareLock);
 	PG_RETURN_BOOL(!found);
+}
+
+/*
+ * UTL_REF.SELECT_OBJECT, and LOCK_OBJECT with an object if the third argument
+ * is true
+ */
+Datum
+ora_ref_select(PG_FUNCTION_ARGS)
+{
+	HeapTupleHeader object;
+	Oid			objtype;
+
+	check_ref_argument(fcinfo, "UTL_REF");
+	objtype = check_object_argument(fcinfo, 1, "UTL_REF");
+	object = fetch_object(fcinfo, objtype, PG_GETARG_BOOL(2), InvalidOid);
+	if (object == NULL)
+		object_not_found(fcinfo);
+	PG_RETURN_HEAPTUPLEHEADER(object);
+}
+
+/*
+ * UTL_REF.LOCK_OBJECT
+ */
+Datum
+ora_ref_lock(PG_FUNCTION_ARGS)
+{
+	Relation	relation;
+	int64		rowno;
+
+	check_ref_argument(fcinfo, "UTL_REF");
+	relation = open_ref_table(fcinfo, RowShareLock, &rowno);
+	if (relation == NULL)
+		object_not_found(fcinfo);
+	if (!read_object(fcinfo, relation, rowno, true, InvalidOid, NULL))
+		object_not_found(fcinfo);
+	relation_close(relation, NoLock);
+	PG_RETURN_VOID();
+}
+
+/*
+ * UTL_REF.UPDATE_OBJECT, which does nothing for a null reference
+ */
+Datum
+ora_ref_update(PG_FUNCTION_ARGS)
+{
+	Relation	relation;
+	TupleDesc	desc;
+	Oid			objtype;
+	int64		rowno;
+	StringInfoData sql;
+	const char *sep = "";
+
+	check_ref_argument(fcinfo, "UTL_REF");
+	objtype = check_object_argument(fcinfo, 1, "UTL_REF");
+	if (PG_ARGISNULL(0))
+		PG_RETURN_VOID();
+	if (PG_ARGISNULL(1))
+		null_object_error();
+	relation = open_ref_table(fcinfo, RowExclusiveLock, &rowno);
+	if (relation == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("ORA-22884: object modification failed")));
+	check_object_type(relation, objtype);
+
+	initStringInfo(&sql);
+	appendStringInfo(&sql, "UPDATE %s AS t SET ", ref_table_name(relation));
+	desc = RelationGetDescr(relation);
+	for (int i = 0; i < desc->natts; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(desc, i);
+		const char *name = quote_identifier(NameStr(att->attname));
+
+		if (att->attisdropped)
+			continue;
+		appendStringInfo(&sql, "%s%s = ($2).%s", sep, name, name);
+		sep = ", ";
+	}
+	appendStringInfoString(&sql, " WHERE t.rowid OPERATOR(pg_catalog.=) $1");
+	if (!change_object(fcinfo, relation, rowno, sql.data, objtype, SPI_OK_UPDATE))
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("ORA-22884: object modification failed")));
+	relation_close(relation, NoLock);
+	PG_RETURN_VOID();
+}
+
+/*
+ * UTL_REF.DELETE_OBJECT, which does nothing for a null reference
+ */
+Datum
+ora_ref_delete(PG_FUNCTION_ARGS)
+{
+	Relation	relation;
+	int64		rowno;
+	char	   *sql;
+
+	check_ref_argument(fcinfo, "UTL_REF");
+	if (PG_ARGISNULL(0))
+		PG_RETURN_VOID();
+	relation = open_ref_table(fcinfo, RowExclusiveLock, &rowno);
+	if (relation == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("ORA-22883: object deletion failed")));
+	sql = psprintf("DELETE FROM %s AS t WHERE t.rowid OPERATOR(pg_catalog.=) $1",
+				   ref_table_name(relation));
+	if (!change_object(fcinfo, relation, rowno, sql, InvalidOid, SPI_OK_DELETE))
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("ORA-22883: object deletion failed")));
+	relation_close(relation, NoLock);
+	PG_RETURN_VOID();
 }

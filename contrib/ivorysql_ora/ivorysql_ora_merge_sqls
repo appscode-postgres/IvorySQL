@@ -21,5 +21,6 @@ src/builtin_packages/dbms_lob/dbms_lob
 src/xml_functions/xml_functions
 src/builtin_packages/dbms_db_version/dbms_db_version
 src/builtin_packages/dbms_assert/dbms_assert
+src/builtin_packages/utl_ref/utl_ref
 src/sysview/view_security
 src/builtin_packages/package_privileges
