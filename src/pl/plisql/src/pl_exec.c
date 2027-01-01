@@ -305,9 +305,9 @@ typedef struct count_param_references_context
 typedef struct PLiSQL_expr_scope
 {
 	PLiSQL_execstate estate;
-	ParamListInfoData params;
 	PLiSQL_function *func;		/* NULL if nothing has been changed */
 	PLiSQL_execstate *save_estate;
+	ParamListInfoData params;	/* must be last, ends with a flexible array */
 }			PLiSQL_expr_scope;
 
 /************************************************************

@@ -59,3 +59,12 @@ ora_parser = static_library('ora_parser',
   kwargs: pg_mod_args
 )
 backend_link_with += ora_parser
+
+# Only the scanner, for PL/iSQL.  The rest has the module magic block and
+# _PG_init of liboracle_parser, which PL/iSQL has, too.
+ora_scanner = static_library('ora_scanner',
+  ora_backend_scanner, ora_parser_kwlist, ora_backend_parser[1],
+  c_pch: pch_postgres_h,
+  include_directories: [postgres_inc, include_directories('.')],
+  kwargs: pg_mod_args
+)
