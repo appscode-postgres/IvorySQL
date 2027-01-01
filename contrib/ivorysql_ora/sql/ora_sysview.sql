@@ -137,7 +137,7 @@ DROP FUNCTION IF EXISTS FUNC_WITH_DEFAULT;
 -- Oracle dynamic views
 \d SYS.V$SESSION
 \d SYS.V$PROCESS
-SELECT * 
+SELECT NAME, TYPE, VALUE, DEFAULT_VALUE, ISDEFAULT, ISSES_MODIFIABLE, ISSYS_MODIFIABLE, DESCRIPTION
 FROM SYS.V$PARAMETER 
 WHERE NAME IN ('listen_addresses','application_name','archive_command','archive_mode','block_size')
 ORDER BY NAME;
@@ -313,7 +313,7 @@ SELECT
     DEFAULT_ON_NULL
 FROM SYS.ALL_TAB_COLUMNS
 WHERE TABLE_NAME = 'TEST_ALL_TAB_COLUMNS'
-AND OWNER = SYS.ORA_CASE_TRANS(CURRENT_SCHEMA::VARCHAR2)
+AND OWNER = USER
 ORDER BY COLUMN_ID;
 
 \set ON_ERROR_STOP off
@@ -422,30 +422,30 @@ SET SESSION AUTHORIZATION regress_ora_seq_2;
 CREATE SEQUENCE regress_ora_seq_2.visible_seq_2 START WITH 201 NOCACHE;
 SELECT nextval('regress_ora_seq_2.visible_seq_2');
 SELECT sequence_owner, sequence_name, last_number FROM all_sequences
-WHERE sequence_name IN ('visible_seq_1', 'visible_seq_2') ORDER BY sequence_name;
+WHERE sequence_name IN ('VISIBLE_SEQ_1', 'VISIBLE_SEQ_2') ORDER BY sequence_name;
 RESET SESSION AUTHORIZATION;
 
 SET SESSION AUTHORIZATION regress_ora_seq_1;
 SELECT sequence_owner, sequence_name, last_number FROM all_sequences
-WHERE sequence_name IN ('visible_seq_1', 'visible_seq_2') ORDER BY sequence_name;
+WHERE sequence_name IN ('VISIBLE_SEQ_1', 'VISIBLE_SEQ_2') ORDER BY sequence_name;
 GRANT SELECT ON SEQUENCE regress_ora_seq_1.visible_seq_1 TO regress_ora_seq_2;
 RESET SESSION AUTHORIZATION;
 
 SET SESSION AUTHORIZATION regress_ora_seq_2;
 SELECT sequence_name FROM all_sequences
-WHERE sequence_name = 'visible_seq_1';
+WHERE sequence_name = 'VISIBLE_SEQ_1';
 RESET SESSION AUTHORIZATION;
 
 GRANT USAGE ON SCHEMA regress_ora_seq_1 TO regress_ora_seq_2;
 SET SESSION AUTHORIZATION regress_ora_seq_2;
 SELECT sequence_owner, sequence_name, last_number FROM all_sequences
-WHERE sequence_name IN ('visible_seq_1', 'visible_seq_2') ORDER BY sequence_name;
+WHERE sequence_name IN ('VISIBLE_SEQ_1', 'VISIBLE_SEQ_2') ORDER BY sequence_name;
 RESET SESSION AUTHORIZATION;
 
 REVOKE SELECT ON SEQUENCE regress_ora_seq_1.visible_seq_1 FROM regress_ora_seq_2;
 SET SESSION AUTHORIZATION regress_ora_seq_2;
 SELECT sequence_name FROM all_sequences
-WHERE sequence_name IN ('visible_seq_1', 'visible_seq_2') ORDER BY sequence_name;
+WHERE sequence_name IN ('VISIBLE_SEQ_1', 'VISIBLE_SEQ_2') ORDER BY sequence_name;
 RESET SESSION AUTHORIZATION;
 
 DROP SEQUENCE regress_ora_seq_1.visible_seq_1;
@@ -480,8 +480,8 @@ CREATE PACKAGE BODY regress_ora_source.source_pkg IS
   END;
 END;
 /
-SELECT line, text FROM all_source WHERE name = 'source_pkg' AND type = 'package' ORDER BY line;
-SELECT line, text FROM all_source WHERE name = 'source_pkg' AND type = 'package body' ORDER BY line;
+SELECT line, text FROM all_source WHERE name = 'SOURCE_PKG' AND type = 'PACKAGE' ORDER BY line;
+SELECT line, text FROM all_source WHERE name = 'SOURCE_PKG' AND type = 'PACKAGE BODY' ORDER BY line;
 SELECT 'ALL_SOURCE' AS source_view, count(*) AS lines FROM all_source WHERE name = 'SOURCE_PKG'
 UNION ALL
 SELECT 'DBA_SOURCE', count(*) FROM dba_source WHERE name = 'SOURCE_PKG'
@@ -501,12 +501,12 @@ RESET SESSION AUTHORIZATION;
 
 GRANT USAGE ON SCHEMA regress_ora_source TO regress_ora_source_reader;
 SET SESSION AUTHORIZATION regress_ora_source_reader;
-SELECT DISTINCT type FROM all_source WHERE name = 'source_pkg' ORDER BY type;
+SELECT DISTINCT type FROM all_source WHERE name = 'SOURCE_PKG' ORDER BY type;
 RESET SESSION AUTHORIZATION;
 
 REVOKE EXECUTE ON PACKAGE regress_ora_source.source_pkg FROM regress_ora_source_reader;
 SET SESSION AUTHORIZATION regress_ora_source_reader;
-SELECT DISTINCT type FROM all_source WHERE name = 'source_pkg' ORDER BY type;
+SELECT DISTINCT type FROM all_source WHERE name = 'SOURCE_PKG' ORDER BY type;
 RESET SESSION AUTHORIZATION;
 
 DROP PACKAGE regress_ora_source.source_pkg;

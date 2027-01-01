@@ -844,6 +844,7 @@ decl_statement	: K_TYPE decl_varname K_IS K_RECORD '('
 						new->refname = pstrdup($2.name);
 						new->lineno = plisql_location_to_lineno(@1, yyscanner);
 						new->rowtupdesc = NULL;
+						new->pkgoid = plisql_current_package();
 						new->nfields = list_length($7);
 						new->fieldnames = palloc(new->nfields * sizeof(char *));
 						new->varnos = palloc(new->nfields * sizeof(int));
@@ -5314,6 +5315,7 @@ make_tbl_type(const char *typname, int lineno, char tbl_kind,
 	tbl = palloc0(sizeof(PLiSQL_tbl_type));
 	tbl->row.dtype = PLISQL_DTYPE_ROW;
 	tbl->row.refname = pstrdup(typname);
+	tbl->row.pkgoid = plisql_current_package();
 	tbl->row.lineno = lineno;
 	/* embedded PLiSQL_row stays empty: rowtupdesc NULL, nfields 0 (palloc0) */
 

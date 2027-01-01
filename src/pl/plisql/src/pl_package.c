@@ -59,6 +59,8 @@
 
 
 PLiSQL_package *plisql_compile_packageitem;
+static void set_package_type_values(PLiSQL_type * type, Datum *kind,
+									Datum *pkgoid, Datum *name);
 static PLiSQL_compile_global_proper *plisql_saved_compile_proper = NULL;
 int plisql_curr_global_proper_level = 0;
 static int plisql_global_proper_alloc = 0;
@@ -3875,6 +3877,9 @@ plisql_package_compile_for_metadata(Oid pkgoid)
 		nestlevel = NewGUCNestLevel();
 		set_config_option("search_path", path, PGC_USERSET, PGC_S_SESSION,
 						  GUC_ACTION_SAVE, true, 0, false);
+		/* a package is always Oracle code, whatever mode the session is in */
+		set_config_option("ivorysql.compatible_mode", "oracle", PGC_USERSET,
+						  PGC_S_SESSION, GUC_ACTION_SAVE, true, 0, false);
 		item = plisql_package_compile(pkgoid, false, false);
 		AtEOXact_GUC(true, nestlevel);
 		ReleaseCurrentSubTransaction();
@@ -3947,8 +3952,8 @@ plisql_get_subprocs_from_package(Oid pkgoid,
 
 	for (j = 0; j < psource->last_specialfno; j++)
 	{
-		Datum		values[22];
-		bool		nulls[22];
+		Datum		values[26];
+		bool		nulls[26];
 		PLiSQL_subproc_function *subproc = psource->source.subprocfuncs[j];
 		oidvector *parameterTypes;
 		Datum	*paramModes;
@@ -3977,6 +3982,11 @@ plisql_get_subprocs_from_package(Oid pkgoid,
 		ArrayType  *parameterTypeDataLengths;
 		ArrayType  *parameterTypeDataPrecisions;
 		ArrayType  *parameterTypeDataScales;
+
+		/* for parameters whose type is a record or collection of a package */
+		Datum	   *paramTypeKinds;
+		Datum	   *paramTypePackages;
+		Datum	   *paramTypeSubnames;
 
 		MemSet(nulls, 0, sizeof(nulls));
 
@@ -4017,10 +4027,16 @@ plisql_get_subprocs_from_package(Oid pkgoid,
 		paramDataLengths = (Datum *) palloc0(nargs * sizeof(Datum));
 		paramDataPrecisions = (Datum *) palloc0(nargs * sizeof(Datum));
 		paramDataScales = (Datum *) palloc0(nargs * sizeof(Datum));
+		paramTypeKinds = palloc_array(Datum, nargs);
+		paramTypePackages = palloc_array(Datum, nargs);
+		paramTypeSubnames = palloc_array(Datum, nargs);
 
 		if (!subproc->is_proc)
 		{
 			int32		typmode = subproc->rettype->atttypmod;
+
+			set_package_type_values(subproc->rettype, &paramTypeKinds[i],
+									&paramTypePackages[i], &paramTypeSubnames[i]);
 
 			/* first get the function's returned datatype information*/
 			oids[i] = subproc->rettype->typoid;
@@ -4091,6 +4107,8 @@ plisql_get_subprocs_from_package(Oid pkgoid,
 			PLiSQL_function_argitem *argitem = (PLiSQL_function_argitem *) lfirst(lc);
 			int32		typmode = argitem->type->atttypmod;
 
+			set_package_type_values(argitem->type, &paramTypeKinds[i],
+									&paramTypePackages[i], &paramTypeSubnames[i]);
 			oids[i] = argitem->type->typoid;
 			switch (argitem->argmode)
 			{
@@ -4235,12 +4253,169 @@ plisql_get_subprocs_from_package(Oid pkgoid,
 		else
 			nulls[21] = true;
 
+		values[22] = PointerGetDatum(construct_array(paramTypeKinds, nargs, CHAROID,
+													 1, true, TYPALIGN_CHAR));
+		values[23] = PointerGetDatum(construct_array(paramTypePackages, nargs, OIDOID,
+													 sizeof(Oid), true, TYPALIGN_INT));
+		values[24] = PointerGetDatum(construct_array(paramTypeSubnames, nargs, TEXTOID,
+													 -1, false, TYPALIGN_INT));
+		values[25] = BoolGetDatum(subproc->function != NULL &&
+								  subproc->function->fn_pipelined);
+
 		tuplestore_putvalues(tupstore, tupdesc, values, nulls);
 	}
 
 	ReleaseSysCache(tup);
 
 	return;
+}
+
+/*
+ * What kind of record or collection, declared in a package, is the type?  In
+ * that case get the name and the package, too.  Returns
+ *
+ * 'r'	record
+ * 't'	nested table
+ * 'v'	varray
+ * 'i'	table with an index of integers
+ * 's'	table with an index of strings
+ * '-'	none of these
+ *
+ * A subtype is as good as the type that it is based on.
+ */
+char
+plisql_get_package_type_kind(void *type, Oid *pkgoid, char **name)
+{
+	PLiSQL_type *dtype = (PLiSQL_type *) type;
+	PLiSQL_row *row;
+	char		kind = '-';
+
+	if (dtype->rectype != NULL)
+	{
+		row = dtype->rectype;
+		kind = 'r';
+	}
+	else if (dtype->tbltype != NULL && !OidIsValid(dtype->tbltype->schematypoid))
+	{
+		row = &dtype->tbltype->row;
+		switch (dtype->tbltype->tbl_kind)
+		{
+			case PLISQL_TBL_NESTED_TABLE:
+				kind = 't';
+				break;
+			case PLISQL_TBL_VARRAY:
+				kind = 'v';
+				break;
+			case PLISQL_TBL_ASSOC_INT:
+				kind = 'i';
+				break;
+			case PLISQL_TBL_ASSOC_STRING:
+				kind = 's';
+				break;
+		}
+	}
+	else
+		return '-';
+
+	/* not if it is declared in a routine */
+	if (!OidIsValid(row->pkgoid))
+		return '-';
+
+	*pkgoid = row->pkgoid;
+	*name = row->refname;
+	return kind;
+}
+
+/* The same, as the values of three columns */
+static void
+set_package_type_values(PLiSQL_type * type, Datum *kind, Datum *pkgoid, Datum *name)
+{
+	Oid			typepkg = InvalidOid;
+	char	   *typename = "";
+
+	*kind = CharGetDatum(plisql_get_package_type_kind(type, &typepkg, &typename));
+	*pkgoid = ObjectIdGetDatum(typepkg);
+	*name = CStringGetTextDatum(typename);
+}
+
+/*
+ * Get the types that the specification of a package declares.  There is a row
+ * for each type, and one for each field of a record.
+ */
+void
+plisql_get_types_from_package(Oid pkgoid, TupleDesc tupdesc,
+							  Tuplestorestate *tupstore)
+{
+	PackageCacheItem *item = PackageCacheLookup(&pkgoid);
+	PLiSQL_package *psource;
+
+	if (item == NULL || PACKAGE_SPECIFICATION_IS_UPDATED(item->cachestatus))
+		item = plisql_package_compile_for_metadata(pkgoid);
+	if (item == NULL)
+		return;
+	psource = (PLiSQL_package *) item->source;
+
+	for (PLiSQL_nsitem *nse = psource->special_cur;
+		 nse != NULL && nse->itemtype != PLISQL_NSTYPE_LABEL;
+		 nse = nse->prev)
+	{
+		Datum		values[11];
+		bool		nulls[11] = {0};
+		PLiSQL_row *row;
+		PLiSQL_type *elemtype = NULL;
+		char		kind;
+		int			upper_bound = -1;
+
+		if (nse->itemtype == PLISQL_NSTYPE_ROWTYPE)
+		{
+			row = (PLiSQL_row *) psource->source.datums[nse->itemno];
+			kind = 'r';
+		}
+		else if (nse->itemtype == PLISQL_NSTYPE_TBLTYPE)
+		{
+			PLiSQL_tbl_type *tbltype =
+				(PLiSQL_tbl_type *) psource->source.datums[nse->itemno];
+			Oid			typepkg;
+			char	   *typename;
+
+			row = &tbltype->row;
+			kind = plisql_get_package_type_kind(&(PLiSQL_type) {.tbltype = tbltype},
+												&typepkg, &typename);
+			elemtype = tbltype->elemtype;
+			if (kind == 'v')
+				upper_bound = tbltype->varray_limit;
+			else if (kind == 's' && tbltype->keytypmod >= VARHDRSZ)
+				upper_bound = tbltype->keytypmod - VARHDRSZ;
+		}
+		else
+			continue;
+
+		values[0] = ObjectIdGetDatum(pkgoid);
+		values[1] = CStringGetTextDatum(row->refname);
+		values[2] = CharGetDatum(kind);
+		values[3] = Int32GetDatum(upper_bound);
+		nulls[3] = (upper_bound < 0);
+
+		/* number 0 is the type itself, with the type of the elements if any */
+		for (int i = 0; i <= row->nfields; i++)
+		{
+			PLiSQL_type *type = (i == 0) ? elemtype : row->fieldtypes[i - 1];
+
+			values[4] = Int32GetDatum(i);
+			nulls[5] = (i == 0);
+			if (i > 0)
+				values[5] = CStringGetTextDatum(row->fieldnames[i - 1]);
+			for (int j = 6; j < 11; j++)
+				nulls[j] = (type == NULL);
+			if (type != NULL)
+			{
+				values[6] = ObjectIdGetDatum(type->typoid);
+				values[7] = Int32GetDatum(type->atttypmod);
+				set_package_type_values(type, &values[8], &values[9], &values[10]);
+			}
+			tuplestore_putvalues(tupstore, tupdesc, values, nulls);
+		}
+	}
 }
 
 /*

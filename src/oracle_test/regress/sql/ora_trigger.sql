@@ -587,8 +587,8 @@ CREATE TABLE trg3.tab (a int, b varchar2(30), c varchar2(30));
 CREATE TABLE trg3.log (msg varchar2(30));
 CREATE TRIGGER tab_t BEFORE INSERT ON trg3.tab FOR EACH ROW
 BEGIN
-  -- USER is the user of the session, as in Oracle
-  :NEW.b := replace(user, session_user, 'session');
+  -- USER is the same as outside of the trigger, as in Oracle
+  :NEW.b := user;
   :NEW.c := current_user;
   INSERT INTO log VALUES ('a = ' || :NEW.a);
 END;

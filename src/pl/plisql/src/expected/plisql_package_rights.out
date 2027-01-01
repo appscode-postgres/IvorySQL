@@ -183,13 +183,13 @@ BEGIN pr_app.pk.p(pr_app.pk.f() / 50); END;
 SELECT user, current_user, session_user FROM dual;
       user      |  current_user  |  session_user  
 ----------------+----------------+----------------
- regress_pr_joe | regress_pr_joe | regress_pr_joe
+ REGRESS_PR_JOE | regress_pr_joe | regress_pr_joe
 (1 row)
 
 SELECT pr_app.pk.who(), pr_app.pk.who_dynamic() FROM dual;
                      who                      |                 who_dynamic                  
 ----------------------------------------------+----------------------------------------------
- regress_pr_joe,regress_pr_app,regress_pr_joe | regress_pr_joe,regress_pr_app,regress_pr_joe
+ REGRESS_PR_JOE,regress_pr_app,regress_pr_joe | REGRESS_PR_JOE,regress_pr_app,regress_pr_joe
 (1 row)
 
 SELECT pr_app.pk.who_context() FROM dual;
@@ -201,20 +201,20 @@ SELECT pr_app.pk.who_context() FROM dual;
 SELECT pr_app.inv.who(), pr_app.inv.call_pk() FROM dual;
                      who                      |                                  call_pk                                   
 ----------------------------------------------+----------------------------------------------------------------------------
- regress_pr_joe,regress_pr_joe,regress_pr_joe | regress_pr_joe regress_pr_joe,regress_pr_app,regress_pr_joe regress_pr_joe
+ REGRESS_PR_JOE,regress_pr_joe,regress_pr_joe | regress_pr_joe REGRESS_PR_JOE,regress_pr_app,regress_pr_joe regress_pr_joe
 (1 row)
 
 SELECT pr_app.pk.call_inv() FROM dual;
                       call_inv                       
 -----------------------------------------------------
- 150 regress_pr_joe,regress_pr_app,regress_pr_joe 42
+ 150 REGRESS_PR_JOE,regress_pr_app,regress_pr_joe 42
 (1 row)
 
 SET debug_parallel_query = on;
 SELECT pr_app.pk.who_parallel() FROM dual;
                  who_parallel                  
 -----------------------------------------------
- regress_pr_joe,regress_pr_app,regress_pr_joe5
+ REGRESS_PR_JOE,regress_pr_app,regress_pr_joe5
 (1 row)
 
 RESET debug_parallel_query;
@@ -224,8 +224,8 @@ NOTICE:  default from regress_pr_joe, run as regress_pr_app
 SELECT pr_app.pk.who(), current_user FROM generate_series(1, 5) LIMIT 2;
                      who                      |  current_user  
 ----------------------------------------------+----------------
- regress_pr_joe,regress_pr_app,regress_pr_joe | regress_pr_joe
- regress_pr_joe,regress_pr_app,regress_pr_joe | regress_pr_joe
+ REGRESS_PR_JOE,regress_pr_app,regress_pr_joe | regress_pr_joe
+ REGRESS_PR_JOE,regress_pr_app,regress_pr_joe | regress_pr_joe
 (2 rows)
 
 CALL pr_app.pk.fail();
@@ -308,21 +308,21 @@ BEGIN
   CLOSE pr_app.pk.cur;
 END;
 /
-NOTICE:  10 "regress_pr_joe,regress_pr_app,regress_pr_joe" fetched as regress_pr_joe
+NOTICE:  10 "REGRESS_PR_JOE,regress_pr_app,regress_pr_joe" fetched as regress_pr_joe
 NOTICE:  40 fetched as regress_pr_joe
 BEGIN;
 CALL pr_app.pk.set_user('DECLARE hold CURSOR WITH HOLD FOR SELECT r, inv.who() AS who FROM rates ORDER BY id');
 FETCH 1 FROM hold;
  r  |                     who                      
 ----+----------------------------------------------
- 10 | regress_pr_joe,regress_pr_app,regress_pr_joe
+ 10 | REGRESS_PR_JOE,regress_pr_app,regress_pr_joe
 (1 row)
 
 COMMIT;
 FETCH 1 FROM hold;
  r  |                     who                      
 ----+----------------------------------------------
- 20 | regress_pr_joe,regress_pr_app,regress_pr_joe
+ 20 | REGRESS_PR_JOE,regress_pr_app,regress_pr_joe
 (1 row)
 
 CLOSE hold;
@@ -429,7 +429,7 @@ CREATE PACKAGE docs_definer IS FUNCTION n RETURN number; END;
 /
 CREATE PACKAGE BODY docs_definer IS
   FUNCTION n RETURN number IS c number;
-  BEGIN SELECT count(*) INTO c FROM pr_joe.docs WHERE login = user; RETURN c; END;
+  BEGIN SELECT count(*) INTO c FROM pr_joe.docs WHERE upper(login) = user; RETURN c; END;
 END;
 /
 CREATE PACKAGE docs_invoker AUTHID CURRENT_USER IS FUNCTION n RETURN number; END;
@@ -598,7 +598,7 @@ SELECT pr_app.obj.s() FROM dual;
 SELECT t.o.who(), t.o.m() FROM pr_app.objs t;
               who              | m 
 -------------------------------+---
- regress_pr_joe,regress_pr_app | 0
+ REGRESS_PR_JOE,regress_pr_app | 0
 (1 row)
 
 SELECT count(*) FROM pr_app.objs a, pr_app.objs b WHERE a.o <= b.o;
@@ -621,9 +621,9 @@ SET SESSION AUTHORIZATION regress_pr_app;
 SELECT t FROM log ORDER BY id;
                           t                           
 ------------------------------------------------------
- p1 regress_pr_joe regress_pr_app
- p2 regress_pr_joe regress_pr_app
- p3 regress_pr_joe regress_pr_app
+ p1 REGRESS_PR_JOE regress_pr_app
+ p2 REGRESS_PR_JOE regress_pr_app
+ p3 REGRESS_PR_JOE regress_pr_app
  handled regress_pr_app
  tx1 regress_pr_app
  tx2 regress_pr_app
@@ -631,9 +631,9 @@ SELECT t FROM log ORDER BY id;
  tx2 regress_pr_app
  tx1 regress_pr_app
  tx2 regress_pr_app
- loop 10 regress_pr_joe,regress_pr_app,regress_pr_joe
- loop 20 regress_pr_joe,regress_pr_app,regress_pr_joe
- loop 30 regress_pr_joe,regress_pr_app,regress_pr_joe
+ loop 10 REGRESS_PR_JOE,regress_pr_app,regress_pr_joe
+ loop 20 REGRESS_PR_JOE,regress_pr_app,regress_pr_joe
+ loop 30 REGRESS_PR_JOE,regress_pr_app,regress_pr_joe
 (13 rows)
 
 -- clean up

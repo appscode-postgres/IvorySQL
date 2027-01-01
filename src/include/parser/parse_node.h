@@ -298,7 +298,6 @@ struct ParseState
 	uint8 	   *merge_on_attrno;
 	bool 		p_isVarParamState;
 	bool		do_from_call;
-	bool		p_user_is_session_user; /* USER means SESSION_USER */
 	void	   *p_orajoin_state;	/* OraJoinState * while probing an Oracle (+)
 									 * predicate, else NULL */
 };

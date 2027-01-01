@@ -55,8 +55,10 @@ install: install-data
 clean: cleansql
 
 # SQL(s) merge using perl
-ivorysql_ora--1.1--1.2.sql: src/builtin_functions/builtin_functions--1.1--1.2.sql \
-	src/sysview/sysview--1.1--1.2.sql
+ivorysql_ora--1.1--1.2.sql: src/datatype/datatype--1.1--1.2.sql \
+	src/builtin_functions/builtin_functions--1.1--1.2.sql \
+	src/sysview/sysview--1.1--1.2.sql \
+	src/sysview/dictionary--1.1--1.2.sql
 
 $(DATA_built): gensql.pl
 	$(PERL) $< gcc_build $(patsubst ivorysql_ora--%.sql, %,$@)
@@ -104,6 +106,7 @@ ORA_REGRESS = \
 	ora_merge \
 	datatype_and_func_bugs \
 	ora_sysview \
+	ora_dictionary \
 	ora_arguments \
 	ora_like_operator \
 	ora_like_char \

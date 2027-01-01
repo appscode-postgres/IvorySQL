@@ -1,0 +1,860 @@
+--
+-- Dictionary views: USER_x, ALL_x, DBA_x and V$x
+--
+\pset format unaligned
+\pset null NULL
+SELECT 1 FROM dual WHERE 1 = 0;
+?column?
+(0 rows)
+CREATE USER regress_dict_scott;
+CREATE USER regress_dict_joe;
+CREATE SCHEMA regress_dict_scott AUTHORIZATION regress_dict_scott;
+SET SESSION AUTHORIZATION regress_dict_scott;
+SET search_path = regress_dict_scott;
+CREATE TABLE dept (deptno number(2) CONSTRAINT pk_dept PRIMARY KEY,
+	dname varchar2(14) CONSTRAINT uq_dname UNIQUE, loc varchar2(13));
+CREATE TABLE emp (empno number(4) CONSTRAINT pk_emp PRIMARY KEY,
+	ename varchar2(10) CONSTRAINT nn_ename NOT NULL,
+	job varchar2(9 char) DEFAULT 'CLERK',
+	hiredate date DEFAULT sysdate,
+	sal number(7,2) DEFAULT -1 CONSTRAINT ck_sal CHECK (sal <> 0),
+	deptno number(2) CONSTRAINT fk_dept REFERENCES dept ON DELETE CASCADE,
+	created_by varchar2(128) DEFAULT user);
+CREATE TABLE datatypes (c1 char(3), c2 char(3 char), vc varchar2(20 byte), n number, n5 number(5), n52 number(5,2),
+	i integer, si smallint, bi bigint, f float, bf binary_float, bd binary_double, d date,
+	ts timestamp, ts3 timestamp(3), tz timestamp with time zone, ltz timestamp(0) with local time zone,
+	ym interval year to month, ds interval day to second, r raw(16), c clob, b blob, l long, t text,
+	"MixedCase" number, ident number GENERATED ALWAYS AS IDENTITY, twice number GENERATED ALWAYS AS (n * 2) VIRTUAL);
+CREATE INDEX emp_ix ON emp (upper(ename), sal DESC);
+CREATE VIEW emp_view AS SELECT ename, sal FROM emp WHERE job = 'clerk';
+CREATE MATERIALIZED VIEW dept_mv AS SELECT * FROM dept;
+CREATE SEQUENCE emp_seq START WITH 5 INCREMENT BY 2 MAXVALUE 1000 CACHE 10;
+CREATE SYNONYM employees FOR emp;
+COMMENT ON TABLE emp IS 'Employees';
+COMMENT ON COLUMN emp.ename IS 'Name';
+CREATE TABLE sales (id number, d date) PARTITION BY RANGE (id)
+	(PARTITION p1 VALUES LESS THAN (10), PARTITION p2 VALUES LESS THAN (MAXVALUE));
+CREATE TABLE areas (id number, code varchar2(5)) PARTITION BY LIST (code)
+	(PARTITION north VALUES ('1', 'n'), PARTITION other VALUES (DEFAULT));
+CREATE TRIGGER emp_trg BEFORE INSERT OR UPDATE OF sal ON emp REFERENCING NEW AS n FOR EACH ROW WHEN (n.sal > 10)
+BEGIN
+  :n.job := 'RICH';
+END;
+/
+CREATE FUNCTION raise_sal(p_sal number, p_note OUT varchar2, p_pct number DEFAULT 10) RETURN number IS
+BEGIN
+  p_note := 'x';
+  RETURN p_sal * p_pct;
+END;
+/
+CREATE PROCEDURE fire(p_ename emp.ename%TYPE) AUTHID CURRENT_USER IS
+BEGIN
+  NULL;
+END;
+/
+NOTICE:  type reference emp.ename%TYPE converted to varchar2
+CREATE PACKAGE hr IS
+  PROCEDURE hire(p_name varchar2);
+  PROCEDURE hire(p_no number);
+  FUNCTION today RETURN date;
+END;
+/
+CREATE PACKAGE BODY hr IS
+  PROCEDURE hire(p_name varchar2) IS BEGIN NULL; END;
+  PROCEDURE hire(p_no number) IS BEGIN NULL; END;
+  FUNCTION today RETURN date IS BEGIN RETURN sysdate; END;
+END;
+/
+CREATE TYPE address AS OBJECT (street varchar2(30), zip number(5),
+  MEMBER FUNCTION label RETURN varchar2);
+/
+CREATE TYPE BODY address AS
+  MEMBER FUNCTION label RETURN varchar2 IS BEGIN RETURN street; END;
+END;
+/
+CREATE TYPE phones AS VARRAY(3) OF varchar2(20);
+/
+CREATE TYPE addresses AS TABLE OF address NOT NULL;
+/
+CREATE TABLE contacts (id number, phone phones, addr addresses) NESTED TABLE addr STORE AS contacts_addr;
+INSERT INTO dept VALUES (10, 'SALES', 'PARIS');
+ANALYZE dept;
+GRANT USAGE ON SCHEMA regress_dict_scott TO regress_dict_joe;
+GRANT SELECT ON emp TO regress_dict_joe;
+GRANT UPDATE (loc) ON dept TO regress_dict_joe WITH GRANT OPTION;
+GRANT SELECT ON emp_seq TO regress_dict_joe;
+-- USER has the same case as the dictionary
+SELECT user FROM dual;
+user
+REGRESS_DICT_SCOTT
+(1 row)
+SELECT count(*) FROM all_tables WHERE owner = user AND table_name = 'EMP';
+count
+1
+(1 row)
+CREATE VIEW who AS SELECT user AS u FROM dual;
+SELECT u FROM who;
+u
+REGRESS_DICT_SCOTT
+(1 row)
+SELECT pg_get_viewdef('who'::regclass);
+pg_get_viewdef
+ SELECT ("user"())::varchar2(128) AS u
+   FROM dual;
+(1 row)
+DROP VIEW who;
+SELECT current_user, session_user FROM dual;
+current_user|session_user
+regress_dict_scott|regress_dict_scott
+(1 row)
+SELECT pg_typeof(user) FROM dual;
+pg_typeof
+varchar2
+(1 row)
+-- tables
+SELECT table_name, status, num_rows, temporary, partitioned, nested FROM user_tables ORDER BY 1;
+table_name|status|num_rows|temporary|partitioned|nested
+AREAS|VALID|NULL|N|YES|NO
+CONTACTS|VALID|NULL|N|NO|NO
+DATATYPES|VALID|NULL|N|NO|NO
+DEPT|VALID|1|N|NO|NO
+DEPT_MV|VALID|NULL|N|NO|NO
+EMP|VALID|NULL|N|NO|NO
+SALES|VALID|NULL|N|YES|NO
+(7 rows)
+SELECT owner, table_name FROM all_tables WHERE owner = 'REGRESS_DICT_SCOTT' ORDER BY 2;
+owner|table_name
+REGRESS_DICT_SCOTT|AREAS
+REGRESS_DICT_SCOTT|CONTACTS
+REGRESS_DICT_SCOTT|DATATYPES
+REGRESS_DICT_SCOTT|DEPT
+REGRESS_DICT_SCOTT|DEPT_MV
+REGRESS_DICT_SCOTT|EMP
+REGRESS_DICT_SCOTT|SALES
+(7 rows)
+SELECT owner, table_name FROM dba_tables WHERE owner = 'REGRESS_DICT_SCOTT' AND table_name = 'EMP';
+owner|table_name
+REGRESS_DICT_SCOTT|EMP
+(1 row)
+-- columns
+SELECT column_id, column_name, data_type, data_length AS len, data_precision AS prec, data_scale AS scale,
+	char_length AS clen, char_used AS used, nullable, data_default
+FROM user_tab_columns WHERE table_name = 'DATATYPES' ORDER BY column_id;
+column_id|column_name|data_type|len|prec|scale|clen|used|nullable|data_default
+1|C1|CHAR|3|NULL|NULL|3|B|Y|NULL
+2|C2|CHAR|12|NULL|NULL|3|C|Y|NULL
+3|VC|VARCHAR2|20|NULL|NULL|20|B|Y|NULL
+4|N|NUMBER|22|NULL|NULL|0|NULL|Y|NULL
+5|N5|NUMBER|22|5|0|0|NULL|Y|NULL
+6|N52|NUMBER|22|5|2|0|NULL|Y|NULL
+7|I|NUMBER|22|10|0|0|NULL|Y|NULL
+8|SI|NUMBER|22|5|0|0|NULL|Y|NULL
+9|BI|NUMBER|22|19|0|0|NULL|Y|NULL
+10|F|FLOAT|22|126|NULL|0|NULL|Y|NULL
+11|BF|BINARY_FLOAT|4|NULL|NULL|0|NULL|Y|NULL
+12|BD|BINARY_DOUBLE|8|NULL|NULL|0|NULL|Y|NULL
+13|D|DATE|7|NULL|NULL|0|NULL|Y|NULL
+14|TS|TIMESTAMP(6)|11|NULL|6|0|NULL|Y|NULL
+15|TS3|TIMESTAMP(3)|11|NULL|3|0|NULL|Y|NULL
+16|TZ|TIMESTAMP(6) WITH TIME ZONE|13|NULL|6|0|NULL|Y|NULL
+17|LTZ|TIMESTAMP(0) WITH LOCAL TIME ZONE|7|NULL|0|0|NULL|Y|NULL
+18|YM|INTERVAL YEAR(2) TO MONTH|5|2|0|0|NULL|Y|NULL
+19|DS|INTERVAL DAY(2) TO SECOND(6)|11|2|6|0|NULL|Y|NULL
+20|R|RAW|16|NULL|NULL|0|NULL|Y|NULL
+21|C|CLOB|4000|NULL|NULL|0|NULL|Y|NULL
+22|B|BLOB|4000|NULL|NULL|0|NULL|Y|NULL
+23|L|LONG|0|NULL|NULL|0|NULL|Y|NULL
+24|T|CLOB|4000|NULL|NULL|0|NULL|Y|NULL
+25|MixedCase|NUMBER|22|NULL|NULL|0|NULL|Y|NULL
+26|IDENT|NUMBER|22|NULL|NULL|0|NULL|N|NULL
+27|TWICE|NUMBER|22|NULL|NULL|0|NULL|Y|(n * (2)::number)
+(27 rows)
+SELECT column_name, data_type, data_length, nullable, data_default, default_length, num_distinct
+FROM all_tab_columns WHERE owner = 'REGRESS_DICT_SCOTT' AND table_name IN ('EMP', 'DEPT') ORDER BY table_name, column_id;
+column_name|data_type|data_length|nullable|data_default|default_length|num_distinct
+DEPTNO|NUMBER|22|N|NULL|NULL|1
+DNAME|VARCHAR2|14|Y|NULL|NULL|1
+LOC|VARCHAR2|13|Y|NULL|NULL|1
+EMPNO|NUMBER|22|N|NULL|NULL|NULL
+ENAME|VARCHAR2|10|N|NULL|NULL|NULL
+JOB|VARCHAR2|36|Y|'CLERK'|7|NULL
+HIREDATE|DATE|7|Y|SYSDATE|7|NULL
+SAL|NUMBER|22|Y|-1|2|NULL
+DEPTNO|NUMBER|22|Y|NULL|NULL|NULL
+CREATED_BY|VARCHAR2|128|Y|USER|4|NULL
+(10 rows)
+SELECT column_name, virtual_column, identity_column, hidden_column FROM user_tab_cols
+WHERE table_name = 'DATATYPES' AND column_id >= 25 ORDER BY column_id;
+column_name|virtual_column|identity_column|hidden_column
+MixedCase|NO|NO|NO
+IDENT|NO|YES|NO
+TWICE|YES|NO|NO
+(3 rows)
+SELECT table_name, column_name, generation_type FROM user_tab_identity_cols;
+table_name|column_name|generation_type
+DATATYPES|IDENT|ALWAYS
+(1 row)
+-- objects
+SELECT object_name, subobject_name, object_type, status, temporary FROM user_objects ORDER BY object_type, object_name, 2;
+object_name|subobject_name|object_type|status|temporary
+RAISE_SAL|NULL|FUNCTION|VALID|N
+EMP_IX|NULL|INDEX|VALID|N
+PK_DEPT|NULL|INDEX|VALID|N
+PK_EMP|NULL|INDEX|VALID|N
+UQ_DNAME|NULL|INDEX|VALID|N
+DEPT_MV|NULL|MATERIALIZED VIEW|VALID|N
+HR|NULL|PACKAGE|VALID|N
+HR|NULL|PACKAGE BODY|VALID|N
+FIRE|NULL|PROCEDURE|VALID|N
+DATATYPES_IDENT_SEQ|NULL|SEQUENCE|VALID|N
+EMP_SEQ|NULL|SEQUENCE|VALID|N
+EMPLOYEES|NULL|SYNONYM|VALID|N
+AREAS|NULL|TABLE|VALID|N
+CONTACTS|NULL|TABLE|VALID|N
+DATATYPES|NULL|TABLE|VALID|N
+DEPT|NULL|TABLE|VALID|N
+DEPT_MV|NULL|TABLE|VALID|N
+EMP|NULL|TABLE|VALID|N
+SALES|NULL|TABLE|VALID|N
+AREAS|NORTH|TABLE PARTITION|VALID|N
+AREAS|OTHER|TABLE PARTITION|VALID|N
+SALES|P1|TABLE PARTITION|VALID|N
+SALES|P2|TABLE PARTITION|VALID|N
+EMP_TRG|NULL|TRIGGER|VALID|N
+ADDRESS|NULL|TYPE|VALID|N
+ADDRESSES|NULL|TYPE|VALID|N
+PHONES|NULL|TYPE|VALID|N
+ADDRESS|NULL|TYPE BODY|VALID|N
+EMP_VIEW|NULL|VIEW|VALID|N
+(29 rows)
+-- views
+SELECT view_name, text_length, text, read_only FROM user_views;
+view_name|text_length|text|read_only
+EMP_VIEW|67|SELECT ename,
+    sal
+   FROM emp
+  WHERE (job = 'clerk'::varchar2)|N
+(1 row)
+SELECT mview_name, query FROM user_mviews;
+mview_name|query
+DEPT_MV|SELECT deptno,
+    dname,
+    loc
+   FROM dept
+(1 row)
+-- indexes
+SELECT index_name, index_type, table_owner, table_name, uniqueness, status, partitioned FROM user_indexes ORDER BY 1;
+index_name|index_type|table_owner|table_name|uniqueness|status|partitioned
+EMP_IX|FUNCTION-BASED NORMAL|REGRESS_DICT_SCOTT|EMP|NONUNIQUE|VALID|NO
+PK_DEPT|NORMAL|REGRESS_DICT_SCOTT|DEPT|UNIQUE|VALID|NO
+PK_EMP|NORMAL|REGRESS_DICT_SCOTT|EMP|UNIQUE|VALID|NO
+UQ_DNAME|NORMAL|REGRESS_DICT_SCOTT|DEPT|UNIQUE|VALID|NO
+(4 rows)
+SELECT index_name, column_name, column_position, descend FROM user_ind_columns ORDER BY 1, 3;
+index_name|column_name|column_position|descend
+EMP_IX|SYS_NC00001$|1|ASC
+EMP_IX|SAL|2|DESC
+PK_DEPT|DEPTNO|1|ASC
+PK_EMP|EMPNO|1|ASC
+UQ_DNAME|DNAME|1|ASC
+(5 rows)
+SELECT index_name, column_position, column_expression FROM user_ind_expressions;
+index_name|column_position|column_expression
+EMP_IX|1|upper(ename::text)
+(1 row)
+-- constraints
+SELECT constraint_name, constraint_type, table_name, search_condition, r_owner, r_constraint_name, delete_rule,
+	status, index_name
+FROM user_constraints ORDER BY table_name, constraint_name;
+constraint_name|constraint_type|table_name|search_condition|r_owner|r_constraint_name|delete_rule|status|index_name
+DATATYPES_IDENT_NOT_NULL|C|DATATYPES|"IDENT" IS NOT NULL|NULL|NULL|NULL|ENABLED|NULL
+PK_DEPT|P|DEPT|NULL|NULL|NULL|NULL|ENABLED|PK_DEPT
+UQ_DNAME|U|DEPT|NULL|NULL|NULL|NULL|ENABLED|UQ_DNAME
+CK_SAL|C|EMP|(sal <> (0)::number)|NULL|NULL|NULL|ENABLED|NULL
+FK_DEPT|R|EMP|NULL|REGRESS_DICT_SCOTT|PK_DEPT|CASCADE|ENABLED|NULL
+NN_ENAME|C|EMP|"ENAME" IS NOT NULL|NULL|NULL|NULL|ENABLED|NULL
+PK_EMP|P|EMP|NULL|NULL|NULL|NULL|ENABLED|PK_EMP
+(7 rows)
+SELECT constraint_name, table_name, column_name, position FROM user_cons_columns ORDER BY table_name, constraint_name, position;
+constraint_name|table_name|column_name|position
+DATATYPES_IDENT_NOT_NULL|DATATYPES|IDENT|NULL
+PK_DEPT|DEPT|DEPTNO|1
+UQ_DNAME|DEPT|DNAME|1
+CK_SAL|EMP|SAL|NULL
+FK_DEPT|EMP|DEPTNO|1
+NN_ENAME|EMP|ENAME|NULL
+PK_EMP|EMP|EMPNO|1
+(7 rows)
+-- sequences
+SELECT sequence_name, min_value, max_value, increment_by, cycle_flag, order_flag, cache_size, last_number
+FROM user_sequences ORDER BY 1;
+sequence_name|min_value|max_value|increment_by|cycle_flag|order_flag|cache_size|last_number
+DATATYPES_IDENT_SEQ|1|9223372036854775807|1|N|N|20|1
+EMP_SEQ|1|1000|2|N|N|10|5
+(2 rows)
+SELECT emp_seq.nextval FROM dual;
+nextval
+5
+(1 row)
+SELECT last_number FROM all_sequences WHERE sequence_owner = user AND sequence_name = 'EMP_SEQ';
+last_number
+25
+(1 row)
+-- comments, synonyms
+SELECT table_name, table_type, comments FROM user_tab_comments WHERE comments IS NOT NULL;
+table_name|table_type|comments
+EMP|TABLE|Employees
+(1 row)
+SELECT table_name, column_name, comments FROM user_col_comments WHERE comments IS NOT NULL;
+table_name|column_name|comments
+EMP|ENAME|Name
+(1 row)
+SELECT synonym_name, table_owner, table_name FROM user_synonyms;
+synonym_name|table_owner|table_name
+EMPLOYEES|REGRESS_DICT_SCOTT|EMP
+(1 row)
+-- partitions
+SELECT table_name, partition_name, high_value, partition_position, subpartition_count
+FROM user_tab_partitions ORDER BY 1, 4;
+table_name|partition_name|high_value|partition_position|subpartition_count
+AREAS|NORTH|'1', 'n'|1|0
+AREAS|OTHER|DEFAULT|2|0
+SALES|P1|10|1|0
+SALES|P2|MAXVALUE|2|0
+(4 rows)
+SELECT table_name, partitioning_type, partition_count, partitioning_key_count FROM user_part_tables ORDER BY 1;
+table_name|partitioning_type|partition_count|partitioning_key_count
+AREAS|LIST|2|1
+SALES|RANGE|2|1
+(2 rows)
+SELECT name, column_name, column_position FROM user_part_key_columns ORDER BY 1;
+name|column_name|column_position
+AREAS|CODE|1
+SALES|ID|1
+(2 rows)
+-- routines
+SELECT trigger_name, trigger_type, triggering_event, table_name, referencing_names, when_clause, status, trigger_body
+FROM user_triggers;
+trigger_name|trigger_type|triggering_event|table_name|referencing_names|when_clause|status|trigger_body
+EMP_TRG|BEFORE EACH ROW|INSERT OR UPDATE|EMP|REFERENCING NEW AS N OLD AS OLD|(n.sal > (10)::number)|ENABLED|BEGIN
+  :n.job := 'RICH';
+END;
+(1 row)
+SELECT object_name, procedure_name, object_type, overload, subprogram_id, authid FROM user_procedures
+ORDER BY object_type, object_name, subprogram_id;
+object_name|procedure_name|object_type|overload|subprogram_id|authid
+RAISE_SAL|NULL|FUNCTION|NULL|1|DEFINER
+HR|NULL|PACKAGE|NULL|0|DEFINER
+HR|HIRE|PACKAGE|1|1|DEFINER
+HR|HIRE|PACKAGE|2|2|DEFINER
+HR|TODAY|PACKAGE|NULL|3|DEFINER
+FIRE|NULL|PROCEDURE|NULL|1|CURRENT_USER
+EMP_TRG|NULL|TRIGGER|NULL|1|DEFINER
+ADDRESS|NULL|TYPE|NULL|0|DEFINER
+ADDRESS|LABEL|TYPE|NULL|1|DEFINER
+(9 rows)
+SELECT package_name, object_name, overload, argument_name, position, sequence, data_type, in_out, defaulted
+FROM user_arguments WHERE object_name <> 'LABEL' ORDER BY 1 NULLS FIRST, 2, 3, 6;
+package_name|object_name|overload|argument_name|position|sequence|data_type|in_out|defaulted
+NULL|FIRE|NULL|P_ENAME|1|1|VARCHAR2|IN|N
+NULL|RAISE_SAL|NULL|NULL|0|1|NUMBER|OUT|N
+NULL|RAISE_SAL|NULL|P_SAL|1|2|NUMBER|IN|N
+NULL|RAISE_SAL|NULL|P_NOTE|2|3|VARCHAR2|OUT|N
+NULL|RAISE_SAL|NULL|P_PCT|3|4|NUMBER|IN|Y
+HR|HIRE|1|P_NAME|1|1|VARCHAR2|IN|N
+HR|HIRE|2|P_NO|1|1|NUMBER|IN|N
+HR|TODAY|NULL|NULL|0|1|DATE|OUT|N
+(8 rows)
+SELECT name, type, line, rtrim(text, chr(10)) AS text FROM user_source ORDER BY type, name, line;
+name|type|line|text
+RAISE_SAL|FUNCTION|1|FUNCTION regress_dict_scott.raise_sal(p_sal number, OUT p_note varchar2, p_pct number DEFAULT 10)
+RAISE_SAL|FUNCTION|2| RETURN number
+RAISE_SAL|FUNCTION|3| AUTHID DEFINER
+RAISE_SAL|FUNCTION|4|IS 
+RAISE_SAL|FUNCTION|5|BEGIN
+RAISE_SAL|FUNCTION|6|  p_note := 'x';
+RAISE_SAL|FUNCTION|7|  RETURN p_sal * p_pct;
+RAISE_SAL|FUNCTION|8|END;
+HR|PACKAGE|1|PACKAGE HR IS
+HR|PACKAGE|2|PROCEDURE hire(p_name varchar2);
+HR|PACKAGE|3|  PROCEDURE hire(p_no number);
+HR|PACKAGE|4|  FUNCTION today RETURN date;
+HR|PACKAGE|5|END;
+HR|PACKAGE BODY|1|PACKAGE BODY HR IS
+HR|PACKAGE BODY|2|PROCEDURE hire(p_name varchar2) IS BEGIN NULL; END;
+HR|PACKAGE BODY|3|  PROCEDURE hire(p_no number) IS BEGIN NULL; END;
+HR|PACKAGE BODY|4|  FUNCTION today RETURN date IS BEGIN RETURN sysdate; END;
+HR|PACKAGE BODY|5|END;
+FIRE|PROCEDURE|1|PROCEDURE regress_dict_scott.fire(IN p_ename emp.ename%TYPE)
+FIRE|PROCEDURE|2| AUTHID CURRENT_USER
+FIRE|PROCEDURE|3|IS 
+FIRE|PROCEDURE|4|BEGIN
+FIRE|PROCEDURE|5|  NULL;
+FIRE|PROCEDURE|6|END;
+EMP_TRG|TRIGGER|1|TRIGGER emp_trg BEFORE INSERT OR UPDATE OF sal ON regress_dict_scott.emp REFERENCING NEW AS n FOR EACH ROW WHEN ((n.sal > (10)::number))
+EMP_TRG|TRIGGER|2|BEGIN
+EMP_TRG|TRIGGER|3|  :n.job := 'RICH';
+EMP_TRG|TRIGGER|4|END;
+ADDRESS|TYPE|1|TYPE ADDRESS AS OBJECT (
+ADDRESS|TYPE|2|  street varchar2(30),
+ADDRESS|TYPE|3|  zip number(5,0),
+ADDRESS|TYPE|4|  MEMBER FUNCTION label RETURN varchar2)
+ADDRESSES|TYPE|1|TYPE addresses AS TABLE OF address NOT NULL
+PHONES|TYPE|1|TYPE phones AS VARRAY(3) OF varchar2(20)
+ADDRESS|TYPE BODY|1|TYPE BODY ADDRESS IS
+ADDRESS|TYPE BODY|2|MEMBER FUNCTION label RETURN varchar2 IS BEGIN RETURN street; END;
+ADDRESS|TYPE BODY|3|END;
+(37 rows)
+SELECT type_name, typecode, attributes, methods, final, instantiable FROM user_types ORDER BY 1;
+type_name|typecode|attributes|methods|final|instantiable
+ADDRESS|OBJECT|2|1|YES|YES
+ADDRESSES|COLLECTION|0|0|YES|YES
+PHONES|COLLECTION|0|0|YES|YES
+(3 rows)
+SELECT * FROM user_coll_types ORDER BY type_name;
+type_name|coll_type|upper_bound|elem_type_mod|elem_type_owner|elem_type_name|length|precision|scale|character_set_name|elem_storage|nulls_stored|char_used
+ADDRESSES|TABLE|NULL|NULL|REGRESS_DICT_SCOTT|ADDRESS|NULL|NULL|NULL|NULL|NULL|NO|NULL
+PHONES|VARYING ARRAY|3|NULL|NULL|VARCHAR2|20|NULL|NULL|CHAR_CS|NULL|YES|B
+(2 rows)
+SELECT column_name, data_type, data_type_owner FROM user_tab_columns WHERE table_name = 'CONTACTS' ORDER BY column_id;
+column_name|data_type|data_type_owner
+ID|NUMBER|NULL
+PHONE|PHONES|REGRESS_DICT_SCOTT
+ADDR|ADDRESSES|REGRESS_DICT_SCOTT
+(3 rows)
+SELECT type_name, attr_name, attr_type_name, length, precision, scale, attr_no FROM user_type_attrs ORDER BY attr_no;
+type_name|attr_name|attr_type_name|length|precision|scale|attr_no
+ADDRESS|STREET|VARCHAR2|30|NULL|NULL|1
+ADDRESS|ZIP|NUMBER|NULL|5|0|2
+(2 rows)
+SELECT count(*) FROM user_errors;
+count
+0
+(1 row)
+SELECT name, type, referenced_owner, referenced_name, referenced_type FROM user_dependencies ORDER BY 2, 1, 4;
+name|type|referenced_owner|referenced_name|referenced_type
+DEPT_MV|MATERIALIZED VIEW|REGRESS_DICT_SCOTT|DEPT|TABLE
+HR|PACKAGE BODY|REGRESS_DICT_SCOTT|HR|PACKAGE
+FIRE|PROCEDURE|REGRESS_DICT_SCOTT|EMP|TABLE
+EMPLOYEES|SYNONYM|REGRESS_DICT_SCOTT|EMP|TABLE
+EMP_TRG|TRIGGER|REGRESS_DICT_SCOTT|EMP|TABLE
+ADDRESS|TYPE BODY|REGRESS_DICT_SCOTT|ADDRESS|TYPE
+EMP_VIEW|VIEW|REGRESS_DICT_SCOTT|EMP|TABLE
+(7 rows)
+-- Types of packages, subtypes and pipelined functions.  A type that only the
+-- body has is private.
+CREATE PACKAGE staff IS
+  SUBTYPE id_t IS number(8,2);
+  SUBTYPE name_t IS varchar2(30);
+  TYPE person IS RECORD (id id_t NOT NULL := 0, name name_t, home address, emp emp%ROWTYPE);
+  TYPE people IS TABLE OF person;
+  TYPE names IS VARRAY(5) OF varchar2(10 char);
+  TYPE by_id IS TABLE OF emp.ename%TYPE INDEX BY PLS_INTEGER;
+  TYPE by_name IS TABLE OF id_t INDEX BY varchar2(20);
+  PROCEDURE p(a id_t, b name_t, c person, d people, e names, f by_id, g by_name, h boolean, i sys_refcursor,
+    j phones, k emp%ROWTYPE);
+  FUNCTION pipe RETURN people PIPELINED;
+END;
+/
+CREATE PACKAGE BODY staff IS
+  TYPE secret IS RECORD (x number);
+  PROCEDURE p(a id_t, b name_t, c person, d people, e names, f by_id, g by_name, h boolean, i sys_refcursor,
+    j phones, k emp%ROWTYPE) IS BEGIN NULL; END;
+  FUNCTION pipe RETURN people PIPELINED IS BEGIN RETURN; END;
+END;
+/
+CREATE FUNCTION f_types(a staff.id_t, b staff.name_t, c staff.person, d staff.names, e address, f emp%ROWTYPE)
+RETURN staff.people IS BEGIN RETURN NULL; END;
+/
+CREATE FUNCTION f_pipe RETURN staff.names PIPELINED IS BEGIN PIPE ROW ('x'); RETURN; END;
+/
+CREATE FUNCTION f_pipe2 RETURN phones PIPELINED IS BEGIN PIPE ROW ('x'); RETURN; END;
+/
+SELECT object_name, procedure_name, pipelined FROM user_procedures
+WHERE object_name = 'STAFF' OR object_name LIKE 'F\_%' ESCAPE '\' ORDER BY 1, 2;
+object_name|procedure_name|pipelined
+F_PIPE|NULL|YES
+F_PIPE2|NULL|YES
+F_TYPES|NULL|NO
+STAFF|P|NO
+STAFF|PIPE|YES
+STAFF|NULL|NO
+(6 rows)
+SELECT object_name, argument_name AS arg, position AS pos, data_type, data_length AS len, data_precision AS prec,
+	data_scale AS scale, type_name, type_subname, type_object_type, pls_type
+FROM user_arguments WHERE package_name = 'STAFF' OR object_name LIKE 'F\_%' ESCAPE '\' ORDER BY 1, 3;
+object_name|arg|pos|data_type|len|prec|scale|type_name|type_subname|type_object_type|pls_type
+F_PIPE|NULL|0|VARRAY|NULL|NULL|NULL|STAFF|NAMES|PACKAGE|NULL
+F_PIPE2|NULL|0|VARRAY|NULL|NULL|NULL|PHONES|NULL|TYPE|NULL
+F_TYPES|NULL|0|TABLE|NULL|NULL|NULL|STAFF|PEOPLE|PACKAGE|NULL
+F_TYPES|A|1|NUMBER|22|8|2|NULL|NULL|NULL|NUMBER
+F_TYPES|B|2|VARCHAR2|30|NULL|NULL|NULL|NULL|NULL|VARCHAR2
+F_TYPES|C|3|PL/SQL RECORD|NULL|NULL|NULL|STAFF|PERSON|PACKAGE|NULL
+F_TYPES|D|4|VARRAY|NULL|NULL|NULL|STAFF|NAMES|PACKAGE|NULL
+F_TYPES|E|5|OBJECT|NULL|NULL|NULL|ADDRESS|NULL|TYPE|NULL
+F_TYPES|F|6|PL/SQL RECORD|NULL|NULL|NULL|EMP|NULL|TABLE|NULL
+P|A|1|NUMBER|22|8|2|NULL|NULL|NULL|NUMBER
+P|B|2|VARCHAR2|30|NULL|NULL|NULL|NULL|NULL|VARCHAR2
+P|C|3|PL/SQL RECORD|NULL|NULL|NULL|STAFF|PERSON|PACKAGE|NULL
+P|D|4|TABLE|NULL|NULL|NULL|STAFF|PEOPLE|PACKAGE|NULL
+P|E|5|VARRAY|NULL|NULL|NULL|STAFF|NAMES|PACKAGE|NULL
+P|F|6|PL/SQL TABLE|NULL|NULL|NULL|STAFF|BY_ID|PACKAGE|NULL
+P|G|7|PL/SQL TABLE|NULL|NULL|NULL|STAFF|BY_NAME|PACKAGE|NULL
+P|H|8|PL/SQL BOOLEAN|NULL|NULL|NULL|NULL|NULL|NULL|BOOLEAN
+P|I|9|REF CURSOR|NULL|NULL|NULL|NULL|NULL|NULL|REFCURSOR
+P|J|10|VARRAY|NULL|NULL|NULL|PHONES|NULL|TYPE|NULL
+P|K|11|PL/SQL RECORD|NULL|NULL|NULL|EMP|NULL|TABLE|NULL
+PIPE|NULL|0|TABLE|NULL|NULL|NULL|STAFF|PEOPLE|PACKAGE|NULL
+(21 rows)
+SELECT package_name, type_name, typecode, attributes FROM user_plsql_types ORDER BY 2;
+package_name|type_name|typecode|attributes
+STAFF|BY_ID|COLLECTION|0
+STAFF|BY_NAME|COLLECTION|0
+STAFF|NAMES|COLLECTION|0
+STAFF|PEOPLE|COLLECTION|0
+STAFF|PERSON|PL/SQL RECORD|4
+(5 rows)
+SELECT type_name, attr_no, attr_name, attr_type_owner, attr_type_name, attr_type_package, length, precision, scale
+FROM user_plsql_type_attrs ORDER BY 1, 2;
+type_name|attr_no|attr_name|attr_type_owner|attr_type_name|attr_type_package|length|precision|scale
+PERSON|1|ID|NULL|NUMBER|NULL|NULL|8|2
+PERSON|2|NAME|NULL|VARCHAR2|NULL|30|NULL|NULL
+PERSON|3|HOME|REGRESS_DICT_SCOTT|ADDRESS|NULL|NULL|NULL|NULL
+PERSON|4|EMP|REGRESS_DICT_SCOTT|EMP|NULL|NULL|NULL|NULL
+(4 rows)
+SELECT type_name, coll_type, upper_bound, elem_type_owner, elem_type_name, elem_type_package, length, precision, scale,
+	char_used, index_by
+FROM user_plsql_coll_types ORDER BY 1;
+type_name|coll_type|upper_bound|elem_type_owner|elem_type_name|elem_type_package|length|precision|scale|char_used|index_by
+BY_ID|PL/SQL INDEX TABLE|NULL|NULL|VARCHAR2|NULL|10|NULL|NULL|B|BINARY_INTEGER
+BY_NAME|PL/SQL INDEX TABLE|20|NULL|NUMBER|NULL|NULL|8|2|NULL|VARCHAR2
+NAMES|VARYING ARRAY|5|NULL|VARCHAR2|NULL|10|NULL|NULL|C|NULL
+PEOPLE|TABLE|NULL|REGRESS_DICT_SCOTT|PERSON|STAFF|NULL|NULL|NULL|NULL|NULL
+(4 rows)
+-- Packages are also read in PostgreSQL mode
+SET ivorysql.compatible_mode = pg;
+SELECT count(*) FROM sys.user_plsql_types;
+count
+5
+(1 row)
+SET ivorysql.compatible_mode = oracle;
+-- The declarations are only for those who may execute the package.  Others see
+-- routines that use its types, but not what the types are.
+GRANT EXECUTE ON FUNCTION f_pipe TO regress_dict_joe;
+RESET SESSION AUTHORIZATION;
+SET ROLE regress_dict_joe;
+SELECT count(*) FROM dba_plsql_types WHERE package_name = 'STAFF';
+count
+0
+(1 row)
+SELECT object_name, pipelined FROM all_procedures WHERE object_name = 'F_PIPE';
+object_name|pipelined
+F_PIPE|YES
+(1 row)
+SELECT count(*) FROM all_arguments WHERE object_name = 'F_PIPE' AND type_subname IS NOT NULL;
+count
+0
+(1 row)
+RESET ROLE;
+GRANT EXECUTE ON PACKAGE regress_dict_scott.staff TO regress_dict_joe;
+SET ROLE regress_dict_joe;
+SELECT count(*) FROM all_plsql_types WHERE package_name = 'STAFF';
+count
+5
+(1 row)
+SELECT type_owner, type_name, type_subname FROM all_arguments WHERE object_name = 'F_PIPE';
+type_owner|type_name|type_subname
+REGRESS_DICT_SCOTT|STAFF|NAMES
+(1 row)
+RESET ROLE;
+SET SESSION AUTHORIZATION regress_dict_scott;
+DROP FUNCTION f_types;
+DROP FUNCTION f_pipe;
+DROP FUNCTION f_pipe2;
+DROP PACKAGE staff;
+-- privileges and users
+SELECT grantee, owner, table_name, grantor, privilege, grantable, type FROM user_tab_privs
+WHERE grantee <> 'PUBLIC' ORDER BY table_name;
+grantee|owner|table_name|grantor|privilege|grantable|type
+REGRESS_DICT_JOE|REGRESS_DICT_SCOTT|EMP|REGRESS_DICT_SCOTT|SELECT|NO|TABLE
+REGRESS_DICT_JOE|REGRESS_DICT_SCOTT|EMP_SEQ|REGRESS_DICT_SCOTT|SELECT|NO|SEQUENCE
+(2 rows)
+SELECT grantee, table_name, column_name, privilege, grantable FROM user_col_privs;
+grantee|table_name|column_name|privilege|grantable
+REGRESS_DICT_JOE|DEPT|LOC|UPDATE|YES
+(1 row)
+SELECT username, account_status FROM user_users;
+username|account_status
+REGRESS_DICT_SCOTT|OPEN
+(1 row)
+SELECT username FROM all_users WHERE username LIKE 'REGRESS\_DICT\_%' ESCAPE '\' OR username = 'SYS' ORDER BY 1;
+username
+REGRESS_DICT_JOE
+REGRESS_DICT_SCOTT
+SYS
+(3 rows)
+SELECT privilege FROM session_privs ORDER BY 1;
+privilege
+ALTER SESSION
+CREATE MATERIALIZED VIEW
+CREATE PROCEDURE
+CREATE SEQUENCE
+CREATE SESSION
+CREATE SYNONYM
+CREATE TABLE
+CREATE TRIGGER
+CREATE TYPE
+CREATE VIEW
+UNLIMITED TABLESPACE
+(11 rows)
+SELECT * FROM user_role_privs;
+username|granted_role|admin_option|delegate_option|default_role|os_granted|common|inherited
+(0 rows)
+SELECT role FROM session_roles;
+role
+(0 rows)
+-- What drivers ask for: primary key, foreign keys and indexes of a table
+SELECT c.owner AS table_schem, c.table_name, c.column_name, c.position AS key_seq, c.constraint_name AS pk_name
+FROM all_cons_columns c, all_constraints k
+WHERE k.constraint_type = 'P' AND k.table_name = 'EMP' AND k.owner LIKE 'REGRESS/_DICT/_SCOTT' ESCAPE '/'
+	AND k.constraint_name = c.constraint_name AND k.table_name = c.table_name AND k.owner = c.owner
+ORDER BY column_name;
+table_schem|table_name|column_name|key_seq|pk_name
+REGRESS_DICT_SCOTT|EMP|EMPNO|1|PK_EMP
+(1 row)
+SELECT p.table_name AS pktable_name, pc.column_name AS pkcolumn_name, f.table_name AS fktable_name,
+	fc.column_name AS fkcolumn_name, fc.position AS key_seq, decode(f.delete_rule, 'CASCADE', 0, 'SET NULL', 2, 1) AS delete_rule,
+	f.constraint_name AS fk_name, p.constraint_name AS pk_name
+FROM all_cons_columns pc, all_constraints p, all_cons_columns fc, all_constraints f
+WHERE f.table_name = 'EMP' AND f.constraint_type = 'R' AND p.owner = f.r_owner
+	AND p.constraint_name = f.r_constraint_name AND p.constraint_type = 'P'
+	AND pc.owner = p.owner AND pc.constraint_name = p.constraint_name AND pc.table_name = p.table_name
+	AND fc.owner = f.owner AND fc.constraint_name = f.constraint_name AND fc.table_name = f.table_name
+	AND fc.position = pc.position;
+pktable_name|pkcolumn_name|fktable_name|fkcolumn_name|key_seq|delete_rule|fk_name|pk_name
+DEPT|DEPTNO|EMP|DEPTNO|1|0|FK_DEPT|PK_DEPT
+(1 row)
+SELECT i.index_name, decode(i.uniqueness, 'UNIQUE', 0, 1) AS non_unique, c.column_position, c.column_name
+FROM all_indexes i, all_ind_columns c
+WHERE i.table_name = 'EMP' AND i.index_name = c.index_name AND i.table_owner = c.table_owner
+	AND i.table_name = c.table_name AND i.owner = c.index_owner
+ORDER BY non_unique, index_name, c.column_position;
+index_name|non_unique|column_position|column_name
+PK_EMP|0|1|EMPNO
+EMP_IX|1|1|SYS_NC00001$
+EMP_IX|1|2|SAL
+(3 rows)
+-- The setting for the case of identifiers doesn't matter
+SET ivorysql.identifier_case_switch = normal;
+SELECT table_name FROM user_tables WHERE table_name = 'EMP';
+table_name
+EMP
+(1 row)
+SET ivorysql.identifier_case_switch = lowercase;
+SELECT table_name FROM user_tables WHERE table_name = 'EMP';
+table_name
+EMP
+(1 row)
+RESET ivorysql.identifier_case_switch;
+-- A view that was created with FORCE, and a broken package
+CREATE FORCE VIEW bad_view AS SELECT * FROM missing;
+WARNING:  View created with compilation errors
+SELECT object_name, status FROM user_objects WHERE object_name = 'BAD_VIEW';
+object_name|status
+BAD_VIEW|INVALID
+(1 row)
+CREATE TABLE gone (a number);
+CREATE PACKAGE bad_pkg IS PROCEDURE p(x gone%ROWTYPE); END;
+/
+DROP TABLE gone CASCADE;
+SELECT object_name, procedure_name FROM user_procedures WHERE object_name = 'BAD_PKG';
+object_name|procedure_name
+BAD_PKG|NULL
+(1 row)
+DROP PACKAGE bad_pkg;
+DROP VIEW bad_view;
+-- Another user sees what he has rights on, and not the bodies of packages
+SET SESSION AUTHORIZATION regress_dict_joe;
+SELECT table_name FROM user_tables;
+table_name
+(0 rows)
+SELECT owner, table_name FROM all_tables WHERE owner LIKE 'REGRESS%' ORDER BY 2;
+owner|table_name
+REGRESS_DICT_SCOTT|DEPT
+REGRESS_DICT_SCOTT|EMP
+(2 rows)
+SELECT object_name, object_type FROM all_objects WHERE owner = 'REGRESS_DICT_SCOTT' ORDER BY 2, 1;
+object_name|object_type
+RAISE_SAL|FUNCTION
+EMP_IX|INDEX
+PK_DEPT|INDEX
+PK_EMP|INDEX
+UQ_DNAME|INDEX
+FIRE|PROCEDURE
+EMP_SEQ|SEQUENCE
+EMPLOYEES|SYNONYM
+DEPT|TABLE
+EMP|TABLE
+EMP_TRG|TRIGGER
+(11 rows)
+SELECT column_name, num_distinct, low_value FROM all_tab_columns
+WHERE owner = 'REGRESS_DICT_SCOTT' AND table_name = 'DEPT' ORDER BY column_id;
+column_name|num_distinct|low_value
+DEPTNO|NULL|NULL
+DNAME|NULL|NULL
+LOC|NULL|NULL
+(3 rows)
+SELECT DISTINCT name, type FROM all_source WHERE owner = 'REGRESS_DICT_SCOTT' ORDER BY 1, 2;
+name|type
+EMP_TRG|TRIGGER
+FIRE|PROCEDURE
+RAISE_SAL|FUNCTION
+(3 rows)
+SELECT DISTINCT name, type FROM dba_source WHERE owner = 'REGRESS_DICT_SCOTT' ORDER BY 1, 2;
+name|type
+ADDRESS|TYPE
+ADDRESSES|TYPE
+EMP_TRG|TRIGGER
+FIRE|PROCEDURE
+HR|PACKAGE
+PHONES|TYPE
+RAISE_SAL|FUNCTION
+(7 rows)
+SELECT object_name, procedure_name FROM all_procedures WHERE owner = 'REGRESS_DICT_SCOTT' ORDER BY 1, 2;
+object_name|procedure_name
+EMP_TRG|NULL
+FIRE|NULL
+RAISE_SAL|NULL
+(3 rows)
+SELECT sequence_name FROM all_sequences WHERE sequence_owner = 'REGRESS_DICT_SCOTT';
+sequence_name
+EMP_SEQ
+(1 row)
+SELECT table_schema, table_name, privilege FROM all_tab_privs WHERE grantee = user ORDER BY 2;
+table_schema|table_name|privilege
+REGRESS_DICT_SCOTT|EMP|SELECT
+REGRESS_DICT_SCOTT|EMP_SEQ|SELECT
+(2 rows)
+SELECT table_name, privilege FROM user_tab_privs ORDER BY 1;
+table_name|privilege
+EMP|SELECT
+EMP_SEQ|SELECT
+(2 rows)
+-- and no settings or statements that pg_settings and pg_stat_activity hide
+SELECT count(*) FROM v$parameter WHERE name IN ('data_directory', 'hba_file');
+count
+0
+(1 row)
+SELECT count(*) FROM v$session WHERE username <> user AND sql_text <> '<insufficient privilege>';
+count
+0
+(1 row)
+SELECT username, type, server FROM v$session WHERE sid = pg_backend_pid();
+username|type|server
+UBUNTU|USER|DEDICATED
+(1 row)
+SELECT count(*) FROM v$session s, v$process p WHERE s.paddr = p.addr AND s.sid = pg_backend_pid();
+count
+1
+(1 row)
+RESET SESSION AUTHORIZATION;
+-- the database
+SELECT regexp_replace(banner, '[0-9.]+(devel|beta[0-9]|rc[0-9])?', 'x', 1, 0) AS banner FROM v$version;
+banner
+Oracle Database xc compatible: IvorySQL x, PostgreSQL x - Production
+(1 row)
+SELECT version, status FROM product_component_version;
+version|status
+19.0.0.0.0|Production
+(1 row)
+SELECT status, database_status, instance_role FROM v$instance;
+status|database_status|instance_role
+OPEN|ACTIVE|PRIMARY_INSTANCE
+(1 row)
+SELECT open_mode, database_role FROM v$database WHERE name = upper(current_database());
+open_mode|database_role
+READ WRITE|PRIMARY
+(1 row)
+SELECT count(*) FROM global_name WHERE global_name = upper(current_database());
+count
+1
+(1 row)
+SELECT name, type, value FROM v$parameter WHERE name IN ('compatible', 'db_block_size') ORDER BY 1;
+name|type|value
+compatible|2|19.0.0
+db_block_size|3|8192
+(2 rows)
+SELECT table_name, comments FROM dict WHERE table_name LIKE '%TAB\_COLUMNS' ESCAPE '\' ORDER BY 1;
+table_name|comments
+ALL_TAB_COLUMNS|Columns of tables and views accessible to the user
+DBA_TAB_COLUMNS|Columns of tables and views in the database
+USER_TAB_COLUMNS|Columns of tables and views owned by the user
+(3 rows)
+SELECT count(*) FROM dictionary WHERE table_name LIKE '\_%' ESCAPE '\';
+count
+0
+(1 row)
+SELECT column_name FROM dict_columns WHERE table_name = 'V$VERSION';
+column_name
+BANNER
+BANNER_FULL
+BANNER_LEGACY
+CON_ID
+(4 rows)
+ALTER SESSION SET nls_date_format = 'DD-MON-RR';
+SELECT parameter, value FROM nls_session_parameters WHERE parameter IN ('NLS_DATE_FORMAT', 'NLS_LANGUAGE') ORDER BY 1;
+parameter|value
+NLS_DATE_FORMAT|DD-MON-RR
+NLS_LANGUAGE|AMERICAN
+(2 rows)
+SELECT count(*) FROM nls_database_parameters WHERE parameter = 'NLS_DATE_FORMAT' AND value <> 'DD-MON-RR';
+count
+1
+(1 row)
+SELECT value FROM v$nls_parameters WHERE parameter = 'NLS_DATE_FORMAT';
+value
+DD-MON-RR
+(1 row)
+RESET nls_date_format;
+-- A table with the name of a public synonym is the user's
+CREATE TABLE regress_dict_scott.dictionary (word varchar2(10));
+SET search_path = regress_dict_scott;
+SELECT * FROM dictionary;
+word
+(0 rows)
+RESET search_path;
+-- Everybody can use all of the views
+SET ROLE regress_dict_joe;
+DO $$
+DECLARE
+	r record;
+	n bigint;
+BEGIN
+	FOR r IN SELECT c.relname FROM pg_class c WHERE c.relnamespace = 'sys'::regnamespace AND c.relkind = 'v'
+		AND c.relname !~ '^_|scheduler' ORDER BY 1 LOOP
+		BEGIN
+			EXECUTE 'SELECT count(*) FROM (SELECT * FROM sys.' || r.relname || ') v WHERE v::text IS NOT NULL' INTO n;
+		EXCEPTION WHEN OTHERS THEN
+			RAISE NOTICE '%: %', r.relname, sqlerrm;
+		END;
+	END LOOP;
+END
+$$ LANGUAGE plpgsql;
+/
+RESET ROLE;
+-- PostgreSQL mode: USER is unchanged, and the views can be used
+SET ivorysql.compatible_mode = pg;
+SELECT user = current_user AS same, pg_typeof(user);
+same|pg_typeof
+t|name
+(1 row)
+SELECT table_name FROM sys.all_tables WHERE owner = 'REGRESS_DICT_SCOTT' AND table_name = 'EMP';
+table_name
+EMP
+(1 row)
+SET ivorysql.compatible_mode = oracle;
+\set VERBOSITY terse
+SET client_min_messages = warning;
+DROP SCHEMA regress_dict_scott CASCADE;
+DROP USER regress_dict_scott;
+DROP USER regress_dict_joe;

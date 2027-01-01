@@ -1,0 +1,262 @@
+<!-- doc/src/sgml/ivorysql-ora.sgml -->
+
+<sect1 id="ivorysql-ora" xreflabel="ivorysql_ora">
+ <title>ivorysql_ora &mdash; Oracle-compatible types, functions, packages and dictionary views</title>
+
+ <indexterm zone="ivorysql-ora">
+  <primary>ivorysql_ora</primary>
+ </indexterm>
+
+ <para>
+  The <filename>ivorysql_ora</filename> extension holds the parts of Oracle
+  compatibility that are not in the server itself.  It is installed by
+  <application>initdb</application> in every database of a cluster that was
+  made for Oracle mode.  Its objects are in the schema
+  <literal>sys</literal>, which is always searched first, so they are used
+  without a schema name.  A database that was made by an older release gets the
+  current objects with <command>ALTER EXTENSION ivorysql_ora UPDATE</command>.
+ </para>
+
+ <sect2 id="ivorysql-ora-dictionary">
+  <title>Dictionary Views</title>
+
+  <para>
+   <xref linkend="ivorysql-ora-dictionary-table"/> shows the dictionary views.
+   They have the columns of Oracle's views, in the same order.  A view whose
+   name is given as <literal><replaceable>x</replaceable>_TABLES</literal>
+   exists three times: <literal>USER_TABLES</literal> has the objects that the
+   current user owns, without the column <literal>OWNER</literal>,
+   <literal>ALL_TABLES</literal> the objects that the current user has a
+   privilege on, and <literal>DBA_TABLES</literal> all objects.  The public
+   synonyms <literal>DICTIONARY</literal>, <literal>DICT</literal>,
+   <literal>DICT_COLUMNS</literal> and <literal>GLOBAL_NAME</literal> can be
+   hidden by a table of a user, as in Oracle.
+  </para>
+
+  <table id="ivorysql-ora-dictionary-table">
+   <title>Dictionary Views</title>
+   <tgroup cols="2">
+    <thead>
+     <row>
+      <entry>Views</entry>
+      <entry>Contents</entry>
+     </row>
+    </thead>
+    <tbody>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_OBJECTS</literal></entry>
+      <entry>All kinds of objects</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_TABLES</literal>,
+       <literal><replaceable>x</replaceable>_TAB_COLUMNS</literal>,
+       <literal><replaceable>x</replaceable>_TAB_COLS</literal>,
+       <literal><replaceable>x</replaceable>_TAB_IDENTITY_COLS</literal>,
+       <literal><replaceable>x</replaceable>_TAB_COMMENTS</literal>,
+       <literal><replaceable>x</replaceable>_COL_COMMENTS</literal></entry>
+      <entry>Tables and their columns</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_PART_TABLES</literal>,
+       <literal><replaceable>x</replaceable>_TAB_PARTITIONS</literal>,
+       <literal><replaceable>x</replaceable>_PART_KEY_COLUMNS</literal></entry>
+      <entry>Partitioned tables</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_INDEXES</literal>,
+       <literal><replaceable>x</replaceable>_IND_COLUMNS</literal>,
+       <literal><replaceable>x</replaceable>_IND_EXPRESSIONS</literal></entry>
+      <entry>Indexes</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_CONSTRAINTS</literal>,
+       <literal><replaceable>x</replaceable>_CONS_COLUMNS</literal></entry>
+      <entry>Constraints</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_VIEWS</literal>,
+       <literal><replaceable>x</replaceable>_MVIEWS</literal>,
+       <literal><replaceable>x</replaceable>_SEQUENCES</literal>,
+       <literal><replaceable>x</replaceable>_SYNONYMS</literal></entry>
+      <entry>Views, materialized views, sequences and synonyms</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_PROCEDURES</literal>,
+       <literal><replaceable>x</replaceable>_ARGUMENTS</literal>,
+       <literal><replaceable>x</replaceable>_TRIGGERS</literal>,
+       <literal><replaceable>x</replaceable>_SOURCE</literal>,
+       <literal><replaceable>x</replaceable>_ERRORS</literal></entry>
+      <entry>Functions, procedures, packages and triggers</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_TYPES</literal>,
+       <literal><replaceable>x</replaceable>_TYPE_ATTRS</literal>,
+       <literal><replaceable>x</replaceable>_COLL_TYPES</literal></entry>
+      <entry>Object and collection types</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_PLSQL_TYPES</literal>,
+       <literal><replaceable>x</replaceable>_PLSQL_TYPE_ATTRS</literal>,
+       <literal><replaceable>x</replaceable>_PLSQL_COLL_TYPES</literal></entry>
+      <entry>Records and collections declared in the specifications of
+       packages</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_DEPENDENCIES</literal></entry>
+      <entry>Dependencies between objects</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_TAB_PRIVS</literal>,
+       <literal><replaceable>x</replaceable>_COL_PRIVS</literal>,
+       <literal>DBA_ROLE_PRIVS</literal>, <literal>USER_ROLE_PRIVS</literal>,
+       <literal>SESSION_PRIVS</literal>, <literal>SESSION_ROLES</literal></entry>
+      <entry>Privileges and roles</entry>
+     </row>
+     <row>
+      <entry><literal>ALL_USERS</literal>, <literal>DBA_USERS</literal>,
+       <literal>USER_USERS</literal></entry>
+      <entry>Users, that is, roles that can log in or that own a schema</entry>
+     </row>
+     <row>
+      <entry><literal>NLS_SESSION_PARAMETERS</literal>,
+       <literal>NLS_DATABASE_PARAMETERS</literal>,
+       <literal>V$NLS_PARAMETERS</literal></entry>
+      <entry>Language and format settings</entry>
+     </row>
+     <row>
+      <entry><literal>V$VERSION</literal>,
+       <literal>PRODUCT_COMPONENT_VERSION</literal>,
+       <literal>V$INSTANCE</literal>, <literal>V$DATABASE</literal>,
+       <literal>V$PARAMETER</literal>, <literal>V$SESSION</literal>,
+       <literal>V$PROCESS</literal>, <literal>GLOBAL_NAME</literal></entry>
+      <entry>The server and its sessions</entry>
+     </row>
+     <row>
+      <entry><literal>DICTIONARY</literal>, <literal>DICT</literal>,
+       <literal>DICT_COLUMNS</literal></entry>
+      <entry>These views</entry>
+     </row>
+    </tbody>
+   </tgroup>
+  </table>
+
+  <para>
+   The following differs from <productname>PostgreSQL</productname>'s catalogs
+   or from Oracle:
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     Names are shown as in Oracle: in upper case if they were written without
+     quotes.  The catalogs have such names in lower case.  A name that has both
+     cases is shown as it is.  This does not depend on
+     <varname>ivorysql.identifier_case_switch</varname>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>OWNER</literal> is the role that owns the object, and
+     <literal>SYS</literal> for the schema <literal>sys</literal>.  Oracle has
+     one schema for each user.  Programs that put
+     <literal>OWNER</literal> and <literal>TABLE_NAME</literal> together to a
+     qualified name need the same here: give each user a schema with the name of
+     the user, and create the objects there.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     The objects of the schemas <literal>pg_catalog</literal> and
+     <literal>information_schema</literal> and temporary objects of other
+     sessions are not shown.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>DBA_</literal> and <literal>V$</literal> views can be read by
+     everybody, but they show an ordinary user nothing that the
+     <productname>PostgreSQL</productname> catalogs would not.
+     <literal>V$SESSION</literal> needs the privileges of
+     <literal>pg_read_all_stats</literal> to show what the sessions of others
+     do, and the body of a package is only shown to its owner and to members of
+     <literal>pg_read_all_data</literal>.  Statistics of columns are only shown
+     for columns that the user can read.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Columns without an equivalent are null, among them
+     <literal>CREATED</literal> and <literal>LAST_DDL_TIME</literal>, because
+     the server does not record these times.  Physical attributes that are never
+     null in Oracle have the value of an Oracle table with the default
+     attributes.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Default values, conditions and the text of views are shown as the server
+     has them after parsing.  Simple default values, such as constants,
+     <literal>SYSDATE</literal> and <literal>USER</literal>, look as they were
+     written.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal><replaceable>x</replaceable>_ERRORS</literal> is always empty:
+     errors are reported by the <literal>CREATE</literal> command and not
+     stored.  <literal><replaceable>x</replaceable>_DEPENDENCIES</literal> does
+     not have the objects that are only used in the body of a routine.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     A parameter or field that is declared with a subtype of a package is shown
+     with the type that the subtype is based on, and with its size.  The
+     subtypes themselves are only in
+     <literal><replaceable>x</replaceable>_SOURCE</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     The types of a package are only shown to users who may execute the
+     package.  For others, <literal>ALL_ARGUMENTS</literal> has the type that
+     the server uses for the parameter, such as <literal>NUMBER[]</literal> for
+     a collection, and a null <literal>TYPE_NAME</literal>.  The same is shown
+     if the package has been dropped or cannot be compiled.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>V$VERSION</literal> and
+     <literal>PRODUCT_COMPONENT_VERSION</literal> have the version
+     <literal>19.0.0.0.0</literal>, because drivers and tools compare it with
+     Oracle's versions to choose their queries.  The banner also has the real
+     versions.  <literal>SID</literal> in <literal>V$SESSION</literal> is the
+     process ID of the session.
+    </para>
+   </listitem>
+  </itemizedlist>
+
+  <para>
+   The update of the extension from version 1.1 replaces the dictionary views of
+   that version.  If a view of a user depends on one of them, the update fails
+   on the <productname>PostgreSQL</productname> port.  On the Oracle port it
+   succeeds, and the view becomes invalid and is compiled again when it is used
+   for the first time.
+  </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-user">
+  <title><literal>USER</literal></title>
+
+  <para>
+   In Oracle mode, <literal>USER</literal> is a
+   <type>VARCHAR2(128)</type> with the name as the dictionary views show it, so
+   that <literal>WHERE owner = USER</literal> works.  For a user
+   <literal>scott</literal> this is <literal>SCOTT</literal>.  In a routine with
+   the rights of its owner it is the user who called the routine.
+   <literal>CURRENT_USER</literal> and <literal>SESSION_USER</literal> are as in
+   <productname>PostgreSQL</productname>.
+  </para>
+ </sect2>
+</sect1>

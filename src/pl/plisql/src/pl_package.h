@@ -238,6 +238,9 @@ extern Datum package_datumTransfer(Datum value, bool typByVal,
 extern bool is_compile_standard_package(void);
 extern void plisql_get_subprocs_from_package(Oid pkgoid, TupleDesc tupdesc,
 											Tuplestorestate *tupstore);
+extern void plisql_get_types_from_package(Oid pkgoid, TupleDesc tupdesc,
+										  Tuplestorestate *tupstore);
+extern char plisql_get_package_type_kind(void *type, Oid *pkgoid, char **name);
 extern int plisql_get_subproc_arg_info (FuncExpr *fexpr,
 						Oid **p_argtypes,
 						char ***p_argnames,

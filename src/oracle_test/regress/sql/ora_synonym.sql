@@ -27,7 +27,7 @@ CREATE SYNONYM emp_mv FOR syn_hr.emp_mv;
 CREATE SYNONYM emp_seq FOR syn_hr.emp_seq;
 CREATE PUBLIC SYNONYM syn_pub FOR syn_hr.emp;
 SELECT synname, synnamespace::regnamespace, synobjschema, synobjname
-  FROM pg_synonym ORDER BY synname;
+  FROM pg_synonym WHERE synobjschema <> 'sys' ORDER BY synname;
 -- the name is taken
 CREATE SYNONYM emp FOR syn_hr.emp_v;
 CREATE PUBLIC SYNONYM syn_pub FOR syn_hr.emp_v;
@@ -420,8 +420,8 @@ SELECT synname, obj_description(oid, 'pg_synonym') FROM pg_synonym
 CREATE SYNONYM "Mixed Case" FOR syn_hr."No Such";
 SELECT * FROM user_synonyms ORDER BY synonym_name;
 SELECT synonym_name, table_owner, table_name, db_link FROM all_synonyms
-  WHERE owner = 'PUBLIC' ORDER BY 1;
-SELECT count(*) FROM dba_synonyms;
+  WHERE owner = 'PUBLIC' AND table_owner <> 'SYS' ORDER BY 1;
+SELECT count(*) FROM dba_synonyms WHERE table_owner <> 'SYS';
 SELECT * FROM "Mixed Case";
 SELECT pg_describe_object(classid, objid, objsubid), i.*
   FROM (SELECT 'pg_synonym'::regclass::oid AS classid, oid AS objid, 0 AS objsubid
@@ -607,7 +607,7 @@ DROP PUBLIC SYNONYM syn_pub;
 DROP PUBLIC SYNONYM syn_pkg;
 DROP SCHEMA syn_app CASCADE;
 DROP SCHEMA syn_hr CASCADE;
-SELECT count(*) FROM pg_synonym;
+SELECT count(*) FROM pg_synonym WHERE synobjschema <> 'sys';
 DROP ROLE regress_syn_owner;
 DROP ROLE regress_syn_app;
 DROP ROLE regress_syn_other;
