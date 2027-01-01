@@ -1008,6 +1008,14 @@ SS_process_ctes(PlannerInfo *root)
 		plan = create_plan(subroot, best_path);
 
 		/*
+		 * A recursive query of Oracle has a column with the number of the
+		 * row, see rewriteOraRecursion().  Nobody can use it, but it must not
+		 * become a part of whole-row references.
+		 */
+		if (cte->ora_recursive && plan->targetlist != NIL)
+			llast_node(TargetEntry, plan->targetlist)->resjunk = true;
+
+		/*
 		 * Make a SubPlan node for it.  This is just enough unlike
 		 * build_subplan that we can't share code.
 		 *

@@ -272,3 +272,15 @@ SELECT id > 0 AS has_id, v, length(c) FROM gt_del;
 COMMIT;
 SELECT count(*) FROM gt_del;
 SELECT gt_pkg.first() FROM dual;
+
+-- Recursive queries
+SELECT * FROM rwith_v ORDER BY ord;
+SELECT * FROM rwith_name;
+SELECT SUM(n) FROM rwith_mv;
+REFRESH MATERIALIZED VIEW rwith_mv;
+SELECT SUM(n) FROM rwith_mv;
+SELECT SUM(n) FROM rwith_pg;
+SELECT rwith_sum(10) FROM dual;
+\d+ rwith_v
+\d+ rwith_name
+\d+ rwith_pg

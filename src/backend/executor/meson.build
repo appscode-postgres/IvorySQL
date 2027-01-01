@@ -49,6 +49,7 @@ backend_sources += files(
   'nodeModifyTable.c',
   'nodeNamedtuplestorescan.c',
   'nodeNestloop.c',
+  'nodeOraRecursion.c',
   'nodeProjectSet.c',
   'nodeRecursiveunion.c',
   'nodeResult.c',

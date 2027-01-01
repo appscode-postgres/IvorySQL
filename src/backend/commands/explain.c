@@ -139,6 +139,7 @@ static void show_windowagg_info(WindowAggState *winstate, ExplainState *es);
 static void show_ctescan_info(CteScanState *ctescanstate, ExplainState *es);
 static void show_table_func_scan_info(TableFuncScanState *tscanstate,
 									  ExplainState *es);
+static void show_ora_recursion(RecursiveUnion *plan, ExplainState *es);
 static void show_recursive_union_info(RecursiveUnionState *rstate,
 									  ExplainState *es);
 static void show_memoize_info(MemoizeState *mstate, List *ancestors,
@@ -2429,6 +2430,7 @@ ExplainNode(PlanState *planstate, List *ancestors,
 							  es);
 			break;
 		case T_RecursiveUnion:
+			show_ora_recursion((RecursiveUnion *) plan, es);
 			show_recursive_union_info(castNode(RecursiveUnionState,
 											   planstate), es);
 			break;
@@ -3757,6 +3759,55 @@ show_table_func_scan_info(TableFuncScanState *tscanstate, ExplainState *es)
 
 	tuplestore_get_stats(tupstore, &maxStorageType, &maxSpaceUsed);
 	show_storage_info(maxStorageType, maxSpaceUsed, es);
+}
+
+/*
+ * Show the order and the columns for the detection of loops of a recursive
+ * query of Oracle.
+ */
+static void
+show_ora_recursion(RecursiveUnion *plan, ExplainState *es)
+{
+	OraRecursion *recursion = plan->oraRecursion;
+	List	   *result = NIL;
+	ListCell   *lc,
+			   *lco,
+			   *lcn;
+
+	if (recursion == NULL)
+		return;
+
+	forthree(lc, recursion->searchCols, lco, recursion->searchOperators,
+			 lcn, recursion->searchNullsFirst)
+	{
+		StringInfoData buf;
+		bool		reverse = false;
+		bool		nulls_first = lfirst_int(lcn) != 0;
+
+		initStringInfo(&buf);
+		appendStringInfoString(&buf,
+							   quote_identifier(strVal(list_nth(recursion->colnames,
+																lfirst_int(lc) - 1))));
+		(void) get_equality_op_for_ordering_op(lfirst_oid(lco), &reverse);
+		if (reverse)
+			appendStringInfoString(&buf, " DESC");
+		if (nulls_first != reverse)
+			appendStringInfoString(&buf,
+								   nulls_first ? " NULLS FIRST" : " NULLS LAST");
+		result = lappend(result, buf.data);
+	}
+	if (result != NIL)
+		ExplainPropertyList(recursion->depthFirst ? "Depth First By" : "Breadth First By",
+							result, es);
+
+	result = NIL;
+	foreach(lc, recursion->cycleCols)
+		result = lappend(result,
+						 unconstify(char *,
+									quote_identifier(strVal(list_nth(recursion->colnames,
+																	 lfirst_int(lc) - 1)))));
+	if (result != NIL)
+		ExplainPropertyList("Cycle Key", result, es);
 }
 
 /*

@@ -35,6 +35,7 @@
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_errnum.h"
 #include "utils/syscache.h"
 
 typedef struct
@@ -1424,7 +1425,16 @@ parseCheckAggregates(ParseState *pstate, Query *qry)
 		if (rte->rtekind == RTE_JOIN)
 			hasJoinRTEs = true;
 		else if (rte->rtekind == RTE_CTE && rte->self_reference)
+		{
 			hasSelfRefRTEs = true;
+			if (GetCTEForRTE(pstate, rte, 0)->ora_recursive)
+				ereport(ERROR,
+						(ora_errcode(32486),
+						 errmsg("ORA-32486: unsupported operation in recursive branch of recursive WITH clause"),
+						 errdetail("DISTINCT, GROUP BY, aggregate functions and CONNECT BY can't be used there."),
+						 parser_errposition(pstate,
+											locate_agg_of_level((Node *) qry, 0))));
+		}
 	}
 
 	/*

@@ -2685,6 +2685,7 @@ create_recursiveunion_plan(PlannerInfo *root, RecursiveUnionPath *best_path)
 								best_path->wtParam,
 								best_path->distinctList,
 								best_path->numGroups);
+	plan->oraRecursion = best_path->oraRecursion;
 
 	copy_generic_path_info(&plan->plan, (Path *) best_path);
 

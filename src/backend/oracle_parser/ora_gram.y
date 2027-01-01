@@ -272,6 +272,7 @@ static List *mergeTableFuncParameters(List *func_args, List *columns);
 static TypeName *TableFuncTypeName(List *columns);
 static TypeName *makeOraFloatType(int precision, int location,
 								  ora_core_yyscan_t yyscanner);
+static void setOraSearchColumns(CTESearchClause *clause, List *items);
 static TypeName *makeOraNumericType(List *typmods, ora_core_yyscan_t yyscanner);
 static TypeName *pgNumberType(TypeName *type, ora_core_yyscan_t yyscanner);
 static RangeVar *makeRangeVarFromAnyName(List *names, int position, ora_core_yyscan_t yyscanner);
@@ -722,7 +723,9 @@ static char *expression_name(Node *expr, int start, int end, ora_core_yyscan_t y
 %type <list>	NumericOnly_list
 %type <alias>	alias_clause opt_alias_clause opt_alias_clause_for_join_using
 %type <list>	func_alias_clause
-%type <sortby>	sortby
+%type <sortby>	sortby ora_search_item
+%type <list>	ora_search_list
+%type <node>	ora_cycle_mark
 %type <ielem>	index_elem
 %type <list>	index_opclass index_opclass_name
 %type <selem>	stats_param
@@ -17678,6 +17681,7 @@ with_clause:
 				$$ = makeNode(WithClause);
 				$$->ctes = $2;
 				$$->recursive = false;
+				$$->ora_scope = !pg_yyget_extra(yyscanner)->pg_number_names;
 				$$->location = @1;
 			}
 		| WITH_LA cte_list
@@ -17685,6 +17689,7 @@ with_clause:
 				$$ = makeNode(WithClause);
 				$$->ctes = $2;
 				$$->recursive = false;
+				$$->ora_scope = !pg_yyget_extra(yyscanner)->pg_number_names;
 				$$->location = @1;
 			}
 		| WITH RECURSIVE cte_list
@@ -17701,6 +17706,7 @@ with_clause:
 				$$->plsql_defs = $2;
 				$$->ctes = $3;
 				$$->recursive = false;
+				$$->ora_scope = !pg_yyget_extra(yyscanner)->pg_number_names;
 				$$->location = @1;
 			}
 		/* Oracle-compatible: WITH plsql_declarations only (no CTEs).
@@ -17713,6 +17719,7 @@ with_clause:
 				$$->plsql_defs = $2;
 				$$->ctes = NIL;
 				$$->recursive = false;
+				$$->ora_scope = !pg_yyget_extra(yyscanner)->pg_number_names;
 				$$->location = @1;
 			}
 		;
@@ -17802,21 +17809,21 @@ opt_materialized:
 		;
 
 opt_search_clause:
-		SEARCH DEPTH FIRST_P BY columnList SET ColId
+		SEARCH DEPTH FIRST_P BY ora_search_list SET ColId
 			{
 				CTESearchClause *n = makeNode(CTESearchClause);
 
-				n->search_col_list = $5;
+				setOraSearchColumns(n, $5);
 				n->search_breadth_first = false;
 				n->search_seq_column = $7;
 				n->location = @1;
 				$$ = (Node *) n;
 			}
-		| SEARCH BREADTH FIRST_P BY columnList SET ColId
+		| SEARCH BREADTH FIRST_P BY ora_search_list SET ColId
 			{
 				CTESearchClause *n = makeNode(CTESearchClause);
 
-				n->search_col_list = $5;
+				setOraSearchColumns(n, $5);
 				n->search_breadth_first = true;
 				n->search_seq_column = $7;
 				n->location = @1;
@@ -17825,6 +17832,22 @@ opt_search_clause:
 		| /*EMPTY*/
 			{
 				$$ = NULL;
+			}
+		;
+
+ora_search_list:
+		ora_search_item							{ $$ = list_make1($1); }
+		| ora_search_list ',' ora_search_item	{ $$ = lappend($1, $3); }
+		;
+
+ora_search_item:
+		ColId opt_asc_desc opt_nulls_order
+			{
+				$$ = makeNode(SortBy);
+				$$->node = (Node *) makeString($1);
+				$$->sortby_dir = $2;
+				$$->sortby_nulls = $3;
+				$$->location = @1;
 			}
 		;
 
@@ -17838,6 +17861,18 @@ opt_cycle_clause:
 				n->cycle_mark_value = $6;
 				n->cycle_mark_default = $8;
 				n->cycle_path_column = $10;
+				n->location = @1;
+				$$ = (Node *) n;
+			}
+		| CYCLE columnList SET ColId TO AexprConst DEFAULT ora_cycle_mark
+			{
+				/* Oracle's syntax, which has no column for the path */
+				CTECycleClause *n = makeNode(CTECycleClause);
+
+				n->cycle_col_list = $2;
+				n->cycle_mark_column = $4;
+				n->cycle_mark_value = $6;
+				n->cycle_mark_default = $8;
 				n->location = @1;
 				$$ = (Node *) n;
 			}
@@ -17857,6 +17892,15 @@ opt_cycle_clause:
 			{
 				$$ = NULL;
 			}
+		;
+
+/* an AexprConst would be ambiguous before the parenthesis of a query */
+ora_cycle_mark:
+		Sconst									{ $$ = makeStringConst($1, @1); }
+		| Iconst								{ $$ = makeIntConst($1, @1); }
+		| TRUE_P								{ $$ = makeBoolAConst(true, @1); }
+		| FALSE_P								{ $$ = makeBoolAConst(false, @1); }
+		| NULL_P								{ $$ = makeNullAConst(@1); }
 		;
 
 opt_with_clause:
@@ -27047,6 +27091,30 @@ makeOraFloatType(int precision, int location, ora_core_yyscan_t yyscanner)
 							   makeIntConst(NUMBER_FLOAT_SCALE, location));
 	yyextra->number_type = type;
 	return yyextra->pg_number_names ? pgNumberType(type, yyscanner) : type;
+}
+
+/*
+ * setOraSearchColumns() -
+ * Split the list of SortBy nodes of a SEARCH clause.
+ */
+static void
+setOraSearchColumns(CTESearchClause *clause, List *items)
+{
+	bool		plain = true;
+
+	foreach_node(SortBy, item, items)
+	{
+		clause->search_col_list = lappend(clause->search_col_list, item->node);
+		clause->search_dirs = lappend_int(clause->search_dirs, item->sortby_dir);
+		clause->search_nulls = lappend_int(clause->search_nulls, item->sortby_nulls);
+		if (item->sortby_dir != SORTBY_DEFAULT ||
+			item->sortby_nulls != SORTBY_NULLS_DEFAULT)
+			plain = false;
+	}
+
+	/* the syntax that PostgreSQL has, too */
+	if (plain)
+		clause->search_dirs = clause->search_nulls = NIL;
 }
 
 /*

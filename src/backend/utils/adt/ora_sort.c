@@ -216,6 +216,29 @@ without_sort_collation(Node *expr)
 }
 
 /*
+ * Find the operators that compare the keys of two strings of a type, and the
+ * collation that tells them the sort.  Returns false if the extension doesn't
+ * have them yet.
+ */
+static bool
+get_key_operators(Oid type, bool reverse, OraSort sort,
+				  Oid *sortop, Oid *eqop, Oid *collation)
+{
+	type = getBaseType(type);
+	if (type != ORACHARCHAROID && type != ORACHARBYTEOID && type != BPCHAROID)
+		type = TEXTOID;
+	*collation = get_collation_oid(list_make2(makeString("sys"),
+											  makeString(psprintf(SORT_COLLATION "%d",
+																  (int) sort))),
+								   true);
+	*sortop = OpernameGetOprid(list_make2(makeString("sys"),
+										  makeString(reverse ? "|>|" : "|<|")),
+							   type, type);
+	*eqop = OpernameGetOprid(list_make2(makeString("sys"), makeString("|=|")), type, type);
+	return OidIsValid(*collation) && OidIsValid(*sortop) && OidIsValid(*eqop);
+}
+
+/*
  * Get the clause that sorts by the string itself, with an operator that compares
  * the keys.  This is slower than a column with the key, as each comparison
  * computes two of them, if the first bytes aren't enough.  The operator takes the
@@ -228,23 +251,13 @@ static SortGroupClause *
 sort_in_place(SortGroupClause *clause, TargetEntry *tle, OraSort sort)
 {
 	SortGroupClause *result;
-	Oid			type = getBaseType(exprType((Node *) tle->expr));
 	Oid			collation;
 	Oid			sortop;
 	Oid			eqop;
 	CollateExpr *expr;
 
-	if (type != ORACHARCHAROID && type != ORACHARBYTEOID && type != BPCHAROID)
-		type = TEXTOID;
-	collation = get_collation_oid(list_make2(makeString("sys"),
-											 makeString(psprintf(SORT_COLLATION "%d",
-																 (int) sort))),
-								  true);
-	sortop = OpernameGetOprid(list_make2(makeString("sys"),
-										 makeString(clause->reverse_sort ? "|>|" : "|<|")),
-							  type, type);
-	eqop = OpernameGetOprid(list_make2(makeString("sys"), makeString("|=|")), type, type);
-	if (!OidIsValid(collation) || !OidIsValid(sortop) || !OidIsValid(eqop))
+	if (!get_key_operators(exprType((Node *) tle->expr), clause->reverse_sort,
+						   sort, &sortop, &eqop, &collation))
 		return NULL;
 
 	if (without_sort_collation((Node *) tle->expr) == (Node *) tle->expr)
@@ -572,6 +585,42 @@ sort_outside(Query *query, OraSort sort)
 }
 
 /*
+ * The SEARCH clause of a recursive WITH query sorts its rows, too.
+ */
+static void
+sort_recursion(SetOperationStmt *sos, OraSort sort)
+{
+	OraRecursion *recursion = copyObject(sos->oraRecursion);
+	ListCell   *lcc,
+			   *lco,
+			   *lcl;
+
+	forthree(lcc, recursion->searchCols, lco, recursion->searchOperators,
+			 lcl, recursion->searchCollations)
+	{
+		Oid			type = list_nth_oid(sos->colTypes, lfirst_int(lcc) - 1);
+		SortGroupClause *clause = makeNode(SortGroupClause);
+		Var		   *var = makeVar(1, lfirst_int(lcc), type, -1, lfirst_oid(lcl), 0);
+		Oid			gtop;
+		Oid			sortop;
+		Oid			eqop;
+		Oid			collation;
+
+		get_sort_group_operators(type, false, false, false, NULL, NULL, &gtop, NULL);
+		clause->sortop = lfirst_oid(lco);
+		clause->reverse_sort = clause->sortop == gtop;
+		if (key_clause(clause, (Node *) var) != NULL &&
+			get_key_operators(type, clause->reverse_sort, sort,
+							  &sortop, &eqop, &collation))
+		{
+			lfirst_oid(lco) = sortop;
+			lfirst_oid(lcl) = collation;
+		}
+	}
+	sos->oraRecursion = recursion;
+}
+
+/*
  * Change what a query is sorted by.  The query is a copy, but the clauses in it
  * are not.  The strings in its select list stay, and so does everything that
  * finds equal strings: DISTINCT, GROUP BY, PARTITION BY and set operations.
@@ -592,6 +641,10 @@ ora_sort_query(Query *query, OraSort sort)
 		siblings.orders = list_make1(cb->siblingClause);
 		cb->siblingClause = use_sort_keys(cb->siblingClause, &siblings);
 	}
+
+	if (query->setOperations != NULL && IsA(query->setOperations, SetOperationStmt) &&
+		((SetOperationStmt *) query->setOperations)->oraRecursion != NULL)
+		sort_recursion((SetOperationStmt *) query->setOperations, sort);
 
 	if (query->commandType != CMD_SELECT ||
 		(query->sortClause == NIL && query->windowClause == NIL))

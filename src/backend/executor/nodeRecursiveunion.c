@@ -19,6 +19,7 @@
 #include "postgres.h"
 
 #include "executor/executor.h"
+#include "executor/nodeOraRecursion.h"
 #include "executor/nodeRecursiveunion.h"
 #include "miscadmin.h"
 #include "utils/memutils.h"
@@ -273,6 +274,13 @@ ExecInitRecursiveUnion(RecursiveUnion *node, EState *estate, int eflags)
 		build_hash_table(rustate);
 	}
 
+	/* Recursion with the rules of Oracle is done elsewhere. */
+	if (node->oraRecursion)
+	{
+		ExecInitOraRecursion(rustate);
+		rustate->ps.ExecProcNode = ExecOraRecursion;
+	}
+
 	return rustate;
 }
 
@@ -288,6 +296,9 @@ ExecEndRecursiveUnion(RecursiveUnionState *node)
 	/* Release tuplestores */
 	tuplestore_end(node->working_table);
 	tuplestore_end(node->intermediate_table);
+
+	if (node->oraState)
+		ExecEndOraRecursion(node);
 
 	/* free subsidiary stuff including hashtable data */
 	if (node->tempContext)
@@ -338,4 +349,7 @@ ExecReScanRecursiveUnion(RecursiveUnionState *node)
 	node->intermediate_empty = true;
 	tuplestore_clear(node->working_table);
 	tuplestore_clear(node->intermediate_table);
+
+	if (node->oraState)
+		ExecReScanOraRecursion(node);
 }

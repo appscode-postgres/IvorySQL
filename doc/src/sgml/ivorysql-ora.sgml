@@ -591,7 +591,8 @@ ALTER SESSION SET NLS_SORT = BINARY;
   <para>
    This order applies to <literal>ORDER BY</literal>, also in window functions,
    <function>LISTAGG</function> and other aggregates, <literal>KEEP</literal>
-   and <literal>ORDER SIBLINGS BY</literal>, to <literal>WITH TIES</literal>,
+   and <literal>ORDER SIBLINGS BY</literal>, to the <literal>SEARCH</literal>
+   clause of <literal>WITH</literal>, to <literal>WITH TIES</literal>,
    and to <function>NLSSORT</function> with one argument.  Everything else stays
    as it is, as <literal>NLS_COMP</literal> is <literal>BINARY</literal>:
    conditions such as <literal>name &lt; 'b'</literal>,
@@ -3103,6 +3104,119 @@ SELECT name, LISTAGG(name, ',') WITHIN GROUP (ORDER BY name) OVER (PARTITION BY 
     </para>
    </listitem>
   </itemizedlist>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-recursive-with">
+  <title>Recursive <literal>WITH</literal> queries</title>
+
+  <indexterm>
+   <primary>WITH</primary>
+   <secondary>recursive, in Oracle mode</secondary>
+  </indexterm>
+
+  <para>
+   In Oracle mode, a query of <literal>WITH</literal> that reads itself is
+   recursive without the word <literal>RECURSIVE</literal>:
+<synopsis>
+WITH <replaceable>name</replaceable> ( <replaceable>column</replaceable> [, ...] ) AS ( <replaceable>query</replaceable> UNION ALL <replaceable>recursive_query</replaceable> )
+    [ SEARCH { DEPTH | BREADTH } FIRST BY <replaceable>column</replaceable> [ ASC | DESC ] [ NULLS { FIRST | LAST } ] [, ...] SET <replaceable>sequence_column</replaceable> ]
+    [ CYCLE <replaceable>column</replaceable> [, ...] SET <replaceable>mark_column</replaceable> TO <replaceable>value</replaceable> DEFAULT <replaceable>value</replaceable> ]
+</synopsis>
+   For example:
+<programlisting>
+WITH tree (id, name, lvl) AS (
+    SELECT id, name, 1 FROM emp WHERE mgr IS NULL
+    UNION ALL
+    SELECT e.id, e.name, t.lvl + 1 FROM tree t JOIN emp e ON e.mgr = t.id)
+  SEARCH DEPTH FIRST BY name SET ord
+SELECT LPAD(' ', 2 * (lvl - 1)) || name AS name FROM tree ORDER BY ord;
+
+   name
+-----------
+ king
+   blake
+     bob
+     zoe
+   clark
+     adam
+</programlisting>
+  </para>
+
+  <para>
+   The list of columns and <literal>UNION ALL</literal> are required, the
+   recursive query comes last, and it reads the name once in its
+   <literal>FROM</literal> clause, not in a subquery of another clause, nor on
+   the nullable side of an outer join.  It can't use
+   <literal>DISTINCT</literal>, <literal>GROUP BY</literal> or aggregate
+   functions.  The errors have Oracle's numbers.
+  </para>
+
+  <para>
+   A name means the query itself even if there is a table with that name.  So
+   <literal>WITH emp AS (SELECT * FROM emp) ...</literal> raises
+   <literal>ORA-32039</literal>, as in Oracle; write the schema to read the
+   table, as in <literal>WITH emp AS (SELECT * FROM scott.emp) ...</literal>.
+   A query that reads a later one of the same <literal>WITH</literal> clause
+   raises <literal>ORA-32031</literal>.  Views and functions of SQL and
+   PL/pgSQL are not affected if they exist already or come from a dump, and
+   neither is PostgreSQL mode.
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     <literal>SEARCH</literal> adds a column with the number of the row in the
+     order asked for, which starts with 1.  Rows with equal columns are
+     numbered in the order in which they were found.  As in Oracle, null values
+     come last, and first with <literal>DESC</literal>, unless the clause says
+     otherwise.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>CYCLE</literal> adds a column that shows whether the row has an
+     ancestor with the same values in the columns of the list.  Such a row is
+     returned with the first value, and the recursion doesn't go on from it.
+     The values are strings or numbers of one character, or
+     <literal>TRUE</literal> and <literal>FALSE</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Without <literal>CYCLE</literal>, a row that has an ancestor with the same
+     values raises <literal>ORA-32044</literal>, so that a cycle in the data
+     is no endless loop.  Like Oracle, this compares only the columns that the
+     conditions of the recursive query use: a column that counts the levels
+     makes the rows different only if there is a condition on it, such as
+     <literal>lvl &lt; 10</literal>.
+    </para>
+   </listitem>
+  </itemizedlist>
+
+  <para>
+   The columns get types that fit both queries: a number becomes
+   <type>NUMBER</type> without a precision, so that it doesn't overflow, and a
+   string becomes <type>VARCHAR2(4000)</type>, unless it has the same type and
+   length in both.  A string that becomes longer than that raises an error.
+  </para>
+
+  <para>
+   Searching for cycles and numbering the rows need about 150 bytes of memory
+   for each row, and about as much time again as the recursion itself.
+   <literal>WITH RECURSIVE</literal> can still be used in Oracle mode.  It works
+   as in PostgreSQL (see <xref linkend="queries-with-recursive"/>), without a
+   search for cycles, except that a difference that is only in the length or
+   precision of a column is no error.
+  </para>
+
+  <para>
+   Differences from Oracle: a <literal>SEARCH</literal> or
+   <literal>CYCLE</literal> clause of a query that isn't recursive is an error,
+   and <literal>ORDER BY</literal> after the recursive query sorts the result,
+   while Oracle ignores both.  The definition of a view with such a query, as
+   shown by <function>pg_get_viewdef</function>, can only be used in Oracle
+   mode; <application>pg_dump</application> takes care of that.
+  </para>
  </sect2>
 
  <sect2 id="ivorysql-ora-pivot">

@@ -730,3 +730,17 @@ CREATE PACKAGE BODY gt_pkg IS
   BEGIN SELECT * INTO r FROM gt_keep ORDER BY id FETCH FIRST 1 ROW ONLY; RETURN r.v; END;
 END;
 /
+
+-- Recursive queries without the word RECURSIVE
+CREATE VIEW rwith_v AS WITH r (id, name, l) AS (SELECT id, name, 1 FROM emp WHERE mgr IS NULL
+  UNION ALL SELECT e.id, r.name || '/' || e.name, r.l + 1 FROM r JOIN emp e ON e.mgr = r.id)
+  SEARCH DEPTH FIRST BY name DESC NULLS LAST, id SET ord CYCLE id SET c TO 'Y' DEFAULT 'N' SELECT * FROM r;
+CREATE VIEW rwith_name AS WITH emp AS (SELECT id FROM app.emp) SELECT COUNT(*) AS c FROM emp;
+CREATE MATERIALIZED VIEW rwith_mv AS WITH r (n) AS (SELECT 1 FROM dual UNION ALL SELECT n + 1 FROM r WHERE n < 4) SELECT n FROM r;
+CREATE VIEW rwith_pg AS WITH RECURSIVE r (n) AS (SELECT 1 FROM dual UNION SELECT n + 1 FROM r WHERE n < 4) SELECT n FROM r;
+CREATE FUNCTION rwith_sum(k number) RETURN number IS s number;
+BEGIN
+  WITH r (n) AS (SELECT 1 FROM dual UNION ALL SELECT n + 1 FROM r WHERE n < k) SELECT SUM(n) INTO s FROM r;
+  RETURN s;
+END;
+/
