@@ -78,10 +78,20 @@ END;
 NOTICE:  1
 NOTICE:  1
 NOTICE:  2
--- nor can a limit be a column
+-- a column is also preferred where it is an error
 DECLARE id int := 2; c int;
 BEGIN
   SELECT count(*) INTO c FROM (SELECT * FROM t ORDER BY id FETCH FIRST id ROWS ONLY); RAISE NOTICE '%', c;
+END;
+/
+ERROR:  argument of LIMIT must not contain variables
+LINE 1: ...    FROM (SELECT * FROM t ORDER BY id FETCH FIRST id ROWS ON...
+                                                             ^
+QUERY:  SELECT count(*)        FROM (SELECT * FROM t ORDER BY id FETCH FIRST id ROWS ONLY)
+CONTEXT:  PL/iSQL function inline_code_block line 3 at SQL statement
+DECLARE m int := 2; c int;
+BEGIN
+  SELECT count(*) INTO c FROM (SELECT * FROM t ORDER BY id OFFSET 1 ROWS FETCH FIRST m ROWS ONLY); RAISE NOTICE '%', c;
 END;
 /
 NOTICE:  2

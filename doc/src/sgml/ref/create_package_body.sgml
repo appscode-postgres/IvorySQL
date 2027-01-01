@@ -257,9 +257,9 @@ ROLLBACK [ WORK ] TO [ SAVEPOINT ] <replaceable>savepoint_name</replaceable>;
    <literal>id</literal>.  Use another name for the parameter, or qualify it
    with the name of the procedure or the label of the block, as in
    <literal>id = remove_emp.id</literal>.  The targets of
-   <literal>INTO</literal>, the subscripts of collections and the numbers of
-   rows in <literal>FETCH FIRST</literal> and <literal>OFFSET</literal> are
-   always variables.  A variable is also preferred to the name of a table and
+   <literal>INTO</literal> and the subscripts of collections are always
+   variables.  <literal>FETCH FIRST id ROWS ONLY</literal> is an error if there
+   is such a column.  A variable is also preferred to the name of a table and
    to system columns such as <structfield>xmin</structfield>.
   </para>
 
