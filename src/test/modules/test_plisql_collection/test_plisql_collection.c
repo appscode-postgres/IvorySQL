@@ -57,6 +57,17 @@ typedef struct
 
 static test_slot slots[MAX_SLOTS];
 
+/*
+ * The runtime asks the catalog of plisql for the description of an element
+ * type that is a collection itself.  That code isn't part of this module, and
+ * the tests only have elements of other types.
+ */
+const PLiSQL_coll_meta *
+plisql_collection_type_meta(Oid typeoid)
+{
+	return NULL;
+}
+
 static int
 slot_alloc(void)
 {

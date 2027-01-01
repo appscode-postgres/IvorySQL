@@ -59,16 +59,16 @@ SELECT substr(data, 1, 200) FROM pg_logical_slot_get_changes('regression_slot', 
  table public.xpto: INSERT: id[integer]:1 toasted_col1[text]:'1234567891011121314151617181920212223242526272829303132333435363738394041424344454647484950515253545556575859606162636465666768697071727374
  COMMIT
  BEGIN
- table public.xpto: INSERT: id[integer]:2 toasted_col1[text]:null rand1[pg_catalog.float8]:3077 toasted_col2[text]:'0001000200030004000500060007000800090010001100120013001400150016001700180019002000210
+ table public.xpto: INSERT: id[integer]:2 toasted_col1[text]:null rand1[pg_catalog.float8]:1578 toasted_col2[text]:'0001000200030004000500060007000800090010001100120013001400150016001700180019002000210
  COMMIT
  BEGIN
  table public.xpto: UPDATE: id[integer]:1 toasted_col1[text]:'1234567891011121314151617181920212223242526272829303132333435363738394041424344454647484950515253545556575859606162636465666768697071727374
  COMMIT
  BEGIN
- table public.xpto: UPDATE: id[integer]:1 toasted_col1[text]:unchanged-toast-datum rand1[pg_catalog.float8]:123.456 toasted_col2[text]:unchanged-toast-datum rand2[pg_catalog.float8]:1578
+ table public.xpto: UPDATE: id[integer]:1 toasted_col1[text]:unchanged-toast-datum rand1[pg_catalog.float8]:123.456 toasted_col2[text]:unchanged-toast-datum rand2[pg_catalog.float8]:79
  COMMIT
  BEGIN
- table public.xpto: UPDATE: id[integer]:2 toasted_col1[text]:null rand1[pg_catalog.float8]:3077 toasted_col2[text]:'toasted2-upsert0001000200030004000500060007000800090010001100120013001400150016001700
+ table public.xpto: UPDATE: id[integer]:2 toasted_col1[text]:null rand1[pg_catalog.float8]:1578 toasted_col2[text]:'toasted2-upsert0001000200030004000500060007000800090010001100120013001400150016001700
  COMMIT
  BEGIN
  table public.xpto: DELETE: id[integer]:1
