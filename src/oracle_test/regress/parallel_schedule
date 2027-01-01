@@ -231,3 +231,9 @@ test: ora_synonym
 # ----------
 
 test: ora_connect_by
+
+# ----------
+# Implicit conversion of routine arguments
+# ----------
+
+test: ora_number_args

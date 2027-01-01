@@ -1,0 +1,525 @@
+/*-------------------------------------------------------------------------
+ *
+ * parse_ora_args.c
+ *	  Oracle's implicit conversions of routine arguments
+ *
+ * Oracle converts the arguments of a call between NUMBER, VARCHAR2 and DATE
+ * where that is possible, and INTEGER is only a NUMBER without a fraction.
+ * Here INTEGER is a type of its own, and the casts from NUMBER to it must not
+ * be implicit, because that would change which operator or function is meant
+ * in many places.  So in Oracle mode these conversions are a last resort: a
+ * call is looked at again with the rules in this file only if it would fail
+ * otherwise, since no routine of that name accepts the arguments as they are
+ * or after implicit casts.  A call that is valid without these rules never
+ * gets here and keeps its meaning.
+ *
+ * An argument can then be converted
+ *	- from any numeric type to any other one,
+ *	- from a character type to a numeric or datetime type, and back.
+ *
+ * If several routines accept the arguments after such conversions, the one
+ * that changes them least is called.  See compare_candidates() for the rules.
+ *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
+ *
+ *
+ * IDENTIFICATION
+ *	  src/backend/parser/parse_ora_args.c
+ *
+ *-------------------------------------------------------------------------
+ */
+#include "postgres.h"
+
+#include "catalog/pg_type.h"
+#include "nodes/makefuncs.h"
+#include "parser/parse_coerce.h"
+#include "parser/parse_ora_args.h"
+#include "utils/fmgroids.h"
+#include "utils/guc.h"
+#include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
+
+/* The kinds of types we know conversions for */
+typedef enum
+{
+	ARGCLASS_OTHER,
+	ARGCLASS_NUMERIC,
+	ARGCLASS_STRING,
+	ARGCLASS_DATETIME,
+} ArgClass;
+
+/* Results of comparing two candidates */
+typedef enum
+{
+	MATCH_BETTER,
+	MATCH_WORSE,
+	MATCH_SAME,
+	MATCH_CONFLICT,
+} MatchOrder;
+
+/*
+ * The types of a class from the closest to the farthest, for the various
+ * types of the argument.  A double precision number is not exact anyway, so
+ * the exact types come after the floating-point ones there.
+ */
+static const Oid integer_order[] = {
+	INT2OID, INT4OID, INT8OID, NUMBEROID, NUMERICOID,
+	BINARY_DOUBLEOID, FLOAT8OID, BINARY_FLOATOID, FLOAT4OID
+};
+static const Oid number_order[] = {
+	NUMBEROID, NUMERICOID, BINARY_DOUBLEOID, FLOAT8OID,
+	BINARY_FLOATOID, FLOAT4OID, INT8OID, INT4OID, INT2OID
+};
+static const Oid double_order[] = {
+	BINARY_DOUBLEOID, FLOAT8OID, NUMBEROID, NUMERICOID,
+	BINARY_FLOATOID, FLOAT4OID, INT8OID, INT4OID, INT2OID
+};
+static const Oid single_order[] = {
+	BINARY_FLOATOID, FLOAT4OID, BINARY_DOUBLEOID, FLOAT8OID,
+	NUMBEROID, NUMERICOID, INT8OID, INT4OID, INT2OID
+};
+
+/* ordinary overload resolution prefers text among the character types, too */
+static const Oid string_order[] = {
+	TEXTOID, ORAVARCHARCHAROID, ORAVARCHARBYTEOID, VARCHAROID,
+	ORACHARCHAROID, ORACHARBYTEOID, BPCHAROID
+};
+
+/* but what is not a string becomes a VARCHAR2 first */
+static const Oid to_string_order[] = {
+	ORAVARCHARCHAROID, ORAVARCHARBYTEOID, VARCHAROID, TEXTOID,
+	ORACHARCHAROID, ORACHARBYTEOID, BPCHAROID
+};
+static const Oid datetime_order[] = {
+	ORADATEOID, ORATIMESTAMPOID, ORATIMESTAMPTZOID, ORATIMESTAMPLTZOID
+};
+
+/* Distances that are farther than any position in the lists above */
+#define RANK_NARROWER		10	/* an integer type with a smaller range */
+#define RANK_POLYMORPHIC	20	/* a parameter that takes any type */
+#define RANK_OTHER_CLASS	30	/* a type of another class */
+#define RANK_UNRELATED		50	/* some other implicit cast */
+
+#define TYPE_RANK(list, type)	type_rank(list, lengthof(list), type)
+
+
+/*
+ * Position of a type in one of the lists above, counted from 1
+ */
+static int
+type_rank(const Oid *list, int len, Oid type)
+{
+	for (int i = 0; i < len; i++)
+	{
+		if (list[i] == type)
+			return i + 1;
+	}
+	return RANK_UNRELATED;
+}
+
+/*
+ * Class of a type, which must not be a domain
+ */
+static ArgClass
+type_class(Oid type)
+{
+	if (TYPE_RANK(number_order, type) != RANK_UNRELATED)
+		return ARGCLASS_NUMERIC;
+	if (TYPE_RANK(string_order, type) != RANK_UNRELATED)
+		return ARGCLASS_STRING;
+	if (TYPE_RANK(datetime_order, type) != RANK_UNRELATED)
+		return ARGCLASS_DATETIME;
+	return ARGCLASS_OTHER;
+}
+
+static bool
+is_integer_type(Oid type)
+{
+	return type == INT2OID || type == INT4OID || type == INT8OID;
+}
+
+/*
+ * Can a value of the first type be passed without these rules?
+ */
+static bool
+is_implicitly_coercible(Oid source, Oid target)
+{
+	return source == target ||
+		can_coerce_type(1, &source, &target, COERCION_IMPLICIT);
+}
+
+/*
+ * Is there one of the additional conversions between the types?
+ */
+static bool
+conversion_exists(Oid source, Oid target)
+{
+	ArgClass	sourceclass;
+	ArgClass	targetclass;
+	Oid			funcid;
+
+	source = getBaseType(source);
+	target = getBaseType(target);
+	sourceclass = type_class(source);
+	targetclass = type_class(target);
+
+	if (sourceclass == ARGCLASS_OTHER || targetclass == ARGCLASS_OTHER)
+		return false;
+	if (sourceclass != targetclass &&
+		sourceclass != ARGCLASS_STRING && targetclass != ARGCLASS_STRING)
+		return false;			/* numbers are not dates */
+
+	return find_coercion_pathway(target, source, COERCION_EXPLICIT,
+								 &funcid) != COERCION_PATH_NONE;
+}
+
+/*
+ * Would the call be valid with these conversions?
+ */
+static bool
+candidate_matches(int nargs, const Oid *argtypes, const Oid *declared)
+{
+	Oid			converted[FUNC_MAX_ARGS];
+
+	for (int i = 0; i < nargs; i++)
+	{
+		if (is_implicitly_coercible(argtypes[i], declared[i]))
+			converted[i] = argtypes[i];
+		else if (conversion_exists(argtypes[i], declared[i]))
+			converted[i] = declared[i];
+		else
+			return false;
+	}
+
+	/* this checks the consistency of polymorphic parameters */
+	return can_coerce_type(nargs, converted, declared, COERCION_IMPLICIT);
+}
+
+/*
+ * How far is the type of a parameter from the one of the argument?
+ *
+ * *crosses is set to true if the value must be converted to a type of another
+ * class, and *narrows if it must become an integer which may not be able to
+ * represent it.
+ */
+static int
+conversion_distance(Oid source, Oid target, bool *crosses, bool *narrows)
+{
+	ArgClass	sourceclass;
+	ArgClass	targetclass;
+	int			rank;
+
+	*crosses = false;
+	*narrows = false;
+
+	if (source == target)
+		return 0;
+	if (IsPolymorphicType(target) || target == ANYOID)
+		return RANK_POLYMORPHIC;
+
+	source = getBaseType(source);
+	target = getBaseType(target);
+	if (source == target)
+		return 0;
+
+	sourceclass = type_class(source);
+	targetclass = type_class(target);
+
+	/* a literal of unknown type is a string, as in Oracle */
+	if (source == UNKNOWNOID)
+	{
+		if (targetclass == ARGCLASS_STRING)
+			return TYPE_RANK(string_order, target);
+		*crosses = true;
+		return RANK_UNRELATED;
+	}
+
+	if (targetclass == ARGCLASS_NUMERIC && is_integer_type(target) &&
+		(sourceclass != ARGCLASS_NUMERIC || !is_integer_type(source) ||
+		 TYPE_RANK(integer_order, target) < TYPE_RANK(integer_order, source)))
+		*narrows = true;
+
+	if (sourceclass == ARGCLASS_OTHER || targetclass == ARGCLASS_OTHER)
+	{
+		*crosses = true;
+		return RANK_UNRELATED;
+	}
+
+	if (sourceclass != targetclass)
+	{
+		*crosses = true;
+		if (targetclass == ARGCLASS_NUMERIC)
+			rank = TYPE_RANK(number_order, target);
+		else if (targetclass == ARGCLASS_STRING)
+			rank = TYPE_RANK(to_string_order, target);
+		else
+			rank = TYPE_RANK(datetime_order, target);
+		return RANK_OTHER_CLASS + rank;
+	}
+
+	if (targetclass == ARGCLASS_STRING)
+		return TYPE_RANK(string_order, target);
+	if (targetclass == ARGCLASS_DATETIME)
+		return TYPE_RANK(datetime_order, target);
+
+	switch (source)
+	{
+		case INT2OID:
+		case INT4OID:
+		case INT8OID:
+			rank = TYPE_RANK(integer_order, target);
+			/* the wider one of two narrower types is closer */
+			if (*narrows)
+				rank = RANK_NARROWER + lengthof(integer_order) - rank;
+			break;
+		case FLOAT8OID:
+		case BINARY_DOUBLEOID:
+			rank = TYPE_RANK(double_order, target);
+			break;
+		case FLOAT4OID:
+		case BINARY_FLOATOID:
+			rank = TYPE_RANK(single_order, target);
+			break;
+		default:
+			rank = TYPE_RANK(number_order, target);
+			break;
+	}
+	return rank;
+}
+
+/*
+ * Compare the declared argument types of two candidates.
+ *
+ * The better one is the one that
+ *	1. converts fewer arguments to another class of types, such as a number
+ *	   to a string, or else
+ *	2. makes fewer arguments an integer that may not be able to represent
+ *	   the value, or else
+ *	3. has the closer type for at least one argument, and not the farther
+ *	   one for any other argument.
+ */
+static MatchOrder
+compare_candidates(int nargs, const Oid *argtypes,
+				   const Oid *declared1, const Oid *declared2)
+{
+	int			ncrosses = 0;
+	int			nnarrows = 0;
+	bool		closer = false;
+	bool		farther = false;
+	bool		conflict = false;
+
+	for (int i = 0; i < nargs; i++)
+	{
+		bool		crosses1,
+					crosses2;
+		bool		narrows1,
+					narrows2;
+		int			rank1,
+					rank2;
+
+		rank1 = conversion_distance(argtypes[i], declared1[i],
+									&crosses1, &narrows1);
+		rank2 = conversion_distance(argtypes[i], declared2[i],
+									&crosses2, &narrows2);
+
+		ncrosses += (int) crosses1 - (int) crosses2;
+		nnarrows += (int) narrows1 - (int) narrows2;
+		if (rank1 < rank2)
+			closer = true;
+		else if (rank1 > rank2)
+			farther = true;
+
+		/* Is a string rather meant to be a number or a date?  Who knows. */
+		if (crosses1 && crosses2 &&
+			type_class(getBaseType(declared1[i])) !=
+			type_class(getBaseType(declared2[i])))
+			conflict = true;
+	}
+
+	if (ncrosses != 0)
+		return ncrosses < 0 ? MATCH_BETTER : MATCH_WORSE;
+	if (conflict)
+		return MATCH_CONFLICT;
+	if (nnarrows != 0)
+		return nnarrows < 0 ? MATCH_BETTER : MATCH_WORSE;
+	if (closer && farther)
+		return MATCH_CONFLICT;
+	if (closer)
+		return MATCH_BETTER;
+	if (farther)
+		return MATCH_WORSE;
+	return MATCH_SAME;
+}
+
+/*
+ * OraChooseCandidate
+ *		Find the routine to call if none accepts the arguments as they are.
+ *
+ * declared[] has the types of the parameters of each candidate, in the order
+ * of the arguments.  If pathpos isn't NULL, it has the positions of their
+ * schemas in the search path, and the first one wins if there is no other
+ * difference.
+ *
+ * Returns the index of the candidate that is better than all the others.  If
+ * there is none, returns ORA_CANDIDATE_NONE if no candidate accepts the
+ * arguments and ORA_CANDIDATE_AMBIGUOUS if there are several.
+ */
+int
+OraChooseCandidate(int nargs, const Oid *argtypes,
+				   int ncandidates, Oid **declared, const int *pathpos)
+{
+	bool	   *matches;
+	bool		found = false;
+	int			result = ORA_CANDIDATE_NONE;
+
+	if (compatible_db != ORA_PARSER || nargs <= 0 || nargs > FUNC_MAX_ARGS)
+		return ORA_CANDIDATE_NONE;
+
+	matches = palloc_array(bool, ncandidates);
+	for (int i = 0; i < ncandidates; i++)
+	{
+		matches[i] = candidate_matches(nargs, argtypes, declared[i]);
+		found |= matches[i];
+	}
+
+	/*
+	 * "Better" is not transitive, so compare each candidate with all the
+	 * others.
+	 */
+	for (int i = 0; i < ncandidates && found && result < 0; i++)
+	{
+		bool		best = matches[i];
+
+		for (int j = 0; j < ncandidates && best; j++)
+		{
+			MatchOrder	order;
+
+			if (j == i || !matches[j])
+				continue;
+			order = compare_candidates(nargs, argtypes,
+									   declared[i], declared[j]);
+			best = (order == MATCH_BETTER ||
+					(order == MATCH_SAME && pathpos != NULL &&
+					 pathpos[i] < pathpos[j]));
+		}
+		if (best)
+			result = i;
+	}
+
+	pfree(matches);
+
+	if (found && result < 0)
+		return ORA_CANDIDATE_AMBIGUOUS;
+	return result;
+}
+
+/*
+ * Convert an argument to an integer type.
+ *
+ * Oracle rounds the value, and a half away from zero, if a routine has an
+ * INTEGER parameter.  The cast of a NUMBER does that, while the casts of
+ * strings reject a fraction and those of floating-point numbers round a half
+ * to even, so go through NUMBER.  But a bigint can have more digits than we
+ * get when a floating-point number is converted to NUMBER, hence cast directly
+ * in this case.
+ *
+ * The built-in functions, such as SUBSTR and ROUND, ignore the fraction of a
+ * position, length or number of digits instead.
+ */
+static Node *
+convert_to_integer(ParseState *pstate, Node *node, Oid source, Oid target,
+				   bool builtin, CoercionForm cformat)
+{
+	Oid			basesource = getBaseType(source);
+	Oid			inttype = getBaseType(target);
+	bool		is_float;
+	Oid			via;
+
+	if (!is_integer_type(basesource))
+	{
+		is_float = (basesource == FLOAT4OID || basesource == FLOAT8OID ||
+					basesource == BINARY_FLOATOID ||
+					basesource == BINARY_DOUBLEOID);
+
+		if (type_class(basesource) == ARGCLASS_STRING ||
+			(is_float && !builtin && inttype != INT8OID))
+		{
+			node = coerce_type(pstate, node, source, NUMBEROID, -1,
+							   COERCION_EXPLICIT, cformat, -1);
+			source = NUMBEROID;
+		}
+
+		if (builtin)
+		{
+			via = is_float ? FLOAT8OID : NUMERICOID;
+			if (source != via)
+				node = coerce_type(pstate, node, source, via, -1,
+								   COERCION_EXPLICIT, cformat, -1);
+			node = (Node *) makeFuncExpr(is_float ? F_TRUNC_FLOAT8 : F_TRUNC_NUMERIC,
+										 via, list_make1(node),
+										 InvalidOid, InvalidOid,
+										 COERCE_EXPLICIT_CALL);
+			source = via;
+		}
+	}
+
+	return coerce_type(pstate, node, source, target, -1,
+					   COERCION_EXPLICIT, cformat, -1);
+}
+
+/*
+ * OraConvertArguments
+ *		Add the conversions that candidate_matches() promised.
+ *
+ * Arguments that need no more than an implicit cast are left to
+ * make_fn_arguments().  actual_arg_types[] is updated for the others.
+ *
+ * builtin tells that the routine is a built-in function.
+ *
+ * In a stored view or index the conversion should not depend on finding the
+ * same routine again, hence the caller normally passes COERCE_EXPLICIT_CAST
+ * as cformat, and the cast is shown.
+ */
+void
+OraConvertArguments(ParseState *pstate, List *fargs,
+					Oid *actual_arg_types, const Oid *declared_arg_types,
+					bool builtin, CoercionForm cformat)
+{
+	int			i = -1;
+	ListCell   *lc;
+
+	foreach(lc, fargs)
+	{
+		Node	   *node = (Node *) lfirst(lc);
+		NamedArgExpr *na = NULL;
+		Oid			source;
+		Oid			target;
+
+		i++;
+		source = actual_arg_types[i];
+		target = declared_arg_types[i];
+
+		if (is_implicitly_coercible(source, target) ||
+			!conversion_exists(source, target))
+			continue;
+
+		if (IsA(node, NamedArgExpr))
+		{
+			na = (NamedArgExpr *) node;
+			node = (Node *) na->arg;
+		}
+
+		if (is_integer_type(getBaseType(target)))
+			node = convert_to_integer(pstate, node, source, target,
+									  builtin, cformat);
+		else
+			node = coerce_type(pstate, node, source, target, -1,
+							   COERCION_EXPLICIT, cformat, -1);
+
+		if (na != NULL)
+			na->arg = (Expr *) node;
+		else
+			lfirst(lc) = node;
+		actual_arg_types[i] = target;
+	}
+}

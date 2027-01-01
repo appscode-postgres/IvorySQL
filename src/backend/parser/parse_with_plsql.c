@@ -44,6 +44,7 @@
 #include "parser/parse_coerce.h"
 #include "parser/parse_expr.h"
 #include "parser/parse_func.h"
+#include "parser/parse_ora_args.h"
 #include "parser/parse_type.h"
 #include "utils/guc.h"
 #include "utils/ora_compatible.h"
@@ -55,6 +56,14 @@
  * ExprStates without a parent PlanState).
  */
 struct EState *plisql_active_with_func_estate = NULL;
+
+static int	withFuncLookup(ParseState *pstate, List *funcname, List **fargs,
+						   List *fargnames, int nargs, Oid *argtypes,
+						   bool expand_variadic, bool expand_defaults,
+						   bool converted,
+						   Oid *funcid, Oid *rettype, bool *retset,
+						   int *nvargs, Oid *vatype, Oid **true_typeids,
+						   List **argdefaults, void **pfunc);
 
 /* -----------------------------------------------------------------------
  * Internal helpers
@@ -290,6 +299,74 @@ transformWithFuncDefs(ParseState *pstate, List *plsql_defs)
  * ----------------------------------------------------------------------- */
 
 /*
+ * withFuncAcceptsArgCount — can the function be called with nargs arguments?
+ *
+ * Accept exact match or short call if every omitted param is a trailing
+ * defaulted parameter.  ndefaults alone is not sufficient: defaults may be
+ * interspersed, and we must reject calls that omit a parameter without a
+ * default.
+ */
+static bool
+withFuncAcceptsArgCount(WithFuncEntry *entry, int nargs)
+{
+	int			nentryargs = list_length(entry->argtypes);
+	int			omitted = nentryargs - nargs;
+	int			trailing_defaults = 0;
+
+	/*
+	 * Defaults are recorded positionally in entry->analyzeddefaults (NULL
+	 * where the IN/INOUT parameter has no default).  Scan from the end and
+	 * count contiguous trailing non-NULL entries.
+	 */
+	for (int j = nentryargs - 1; j >= 0 && trailing_defaults < omitted; j--)
+	{
+		if (list_nth(entry->analyzeddefaults, j) == NULL)
+			break;
+		trailing_defaults++;
+	}
+
+	return omitted >= 0 && omitted <= trailing_defaults;
+}
+
+/*
+ * withFuncChooseConverted — find the WITH-clause function that accepts the
+ * arguments after the conversions in parse_ora_args.c.
+ *
+ * Returns NULL if there is none, or if we can't decide between several ones;
+ * then *ambiguous is set to true.
+ */
+static WithFuncEntry *
+withFuncChooseConverted(ParseState *pstate, const char *fname,
+						int nargs, const Oid *argtypes, bool *ambiguous)
+{
+	int			nentries = list_length(pstate->p_with_func_list);
+	WithFuncEntry **entries = palloc_array(WithFuncEntry *, nentries);
+	Oid		  **declared = palloc_array(Oid *, nentries);
+	int			ncandidates = 0;
+	int			choice;
+
+	foreach_ptr(WithFuncEntry, entry, pstate->p_with_func_list)
+	{
+		Oid		   *types;
+
+		if (strcmp(entry->funcname, fname) != 0 ||
+			!withFuncAcceptsArgCount(entry, nargs))
+			continue;
+
+		types = palloc_array(Oid, list_length(entry->argtypes));
+		foreach_oid(type, entry->argtypes)
+			types[foreach_current_index(type)] = type;
+		entries[ncandidates] = entry;
+		declared[ncandidates++] = types;
+	}
+
+	choice = OraChooseCandidate(nargs, argtypes, ncandidates, declared, NULL);
+	*ambiguous = (choice == ORA_CANDIDATE_AMBIGUOUS);
+
+	return choice >= 0 ? entries[choice] : NULL;
+}
+
+/*
  * withFuncLookupHook — ParseSubprocFuncHook implementation.
  *
  * Called from ParseFuncOrColumn() before any catalog lookup.  Returns
@@ -315,8 +392,54 @@ withFuncLookupHook(ParseState *pstate,
 				   List **argdefaults,
 				   void **pfunc)
 {
+	return withFuncLookup(pstate, funcname, fargs, fargnames, nargs, argtypes,
+						  expand_variadic, expand_defaults, false,
+						  funcid, rettype, retset, nvargs, vatype,
+						  true_typeids, argdefaults, pfunc);
+}
+
+/*
+ * withFuncLookupConverted — the same, but for a call whose arguments need the
+ * conversions in parse_ora_args.c.
+ *
+ * Can also return FUNCDETAIL_MULTIPLE.
+ */
+int
+withFuncLookupConverted(ParseState *pstate, List *funcname, List **fargs,
+						List *fargnames, int nargs, Oid *argtypes,
+						Oid *funcid, Oid *rettype, bool *retset,
+						int *nvargs, Oid *vatype, Oid **true_typeids,
+						List **argdefaults)
+{
+	void	   *pfunc;
+
+	/* we can match arguments by position only */
+	if (fargnames != NIL)
+		return FUNCDETAIL_NOTFOUND;
+
+	return withFuncLookup(pstate, funcname, fargs, fargnames, nargs, argtypes,
+						  true, true, true,
+						  funcid, rettype, retset, nvargs, vatype,
+						  true_typeids, argdefaults, &pfunc);
+}
+
+/*
+ * withFuncLookup — guts of the above
+ *
+ * If converted is true, accept functions whose arguments need additional
+ * conversions.
+ */
+static int
+withFuncLookup(ParseState *pstate, List *funcname, List **fargs,
+			   List *fargnames, int nargs, Oid *argtypes,
+			   bool expand_variadic, bool expand_defaults, bool converted,
+			   Oid *funcid, Oid *rettype, bool *retset,
+			   int *nvargs, Oid *vatype, Oid **true_typeids,
+			   List **argdefaults, void **pfunc)
+{
 	char	   *fname;
 	ListCell   *lc;
+	WithFuncEntry *choice = NULL;
 
 	/* WITH-clause functions are always simple (unqualified) names */
 	if (list_length(funcname) != 1)
@@ -354,6 +477,18 @@ withFuncLookupHook(ParseState *pstate,
 			return FUNCDETAIL_NOTFOUND;
 	}
 
+	if (converted)
+	{
+		bool		ambiguous;
+
+		choice = withFuncChooseConverted(pstate, fname, nargs, argtypes,
+										 &ambiguous);
+		if (ambiguous)
+			return FUNCDETAIL_MULTIPLE;
+		if (choice == NULL)
+			return FUNCDETAIL_NOTFOUND;
+	}
+
 	foreach(lc, pstate->p_with_func_list)
 	{
 		WithFuncEntry *entry = (WithFuncEntry *) lfirst(lc);
@@ -366,34 +501,15 @@ withFuncLookupHook(ParseState *pstate,
 
 		nentryargs = list_length(entry->argtypes);
 
-		/* Accept exact match or short call if every omitted param is a
-		 * trailing defaulted parameter.  ndefaults alone is not sufficient:
-		 * defaults may be interspersed, and we must reject calls that omit
-		 * a parameter without a default. */
-		if (nargs > nentryargs)
+		if (converted && entry != choice)
 			continue;
-		if (nargs < nentryargs)
-		{
-			int			omitted = nentryargs - nargs;
-			int			trailing_defaults = 0;
-			int			j;
+		if (!withFuncAcceptsArgCount(entry, nargs))
+			continue;
 
-			/*
-			 * Defaults are recorded positionally in entry->analyzeddefaults
-			 * (NULL where the IN/INOUT parameter has no default).  Scan from
-			 * the end and count contiguous trailing non-NULL entries.
-			 */
-			for (j = nentryargs - 1; j >= 0; j--)
-			{
-				if (list_nth(entry->analyzeddefaults, j) == NULL)
-					break;
-				trailing_defaults++;
-			}
-			if (omitted > trailing_defaults)
-				continue;
-		}
-
-		/* All provided argument types must be implicitly coercible */
+		/*
+		 * All provided argument types must be implicitly coercible, unless we
+		 * have chosen this entry with the help of other conversions.
+		 */
 		i = 0;
 		foreach(alc, entry->argtypes)
 		{
@@ -401,7 +517,8 @@ withFuncLookupHook(ParseState *pstate,
 
 			if (i >= nargs)
 				break;			/* remaining params covered by defaults */
-			if (!can_coerce_type(1, &argtypes[i], &expected, COERCION_IMPLICIT))
+			if (!converted &&
+				!can_coerce_type(1, &argtypes[i], &expected, COERCION_IMPLICIT))
 				goto next_entry;
 			i++;
 		}

@@ -3462,6 +3462,13 @@ make_callstmt_target(PLiSQL_execstate * estate, PLiSQL_expr * expr)
 				strcmp(estate->func->fn_signature, "inline_code_block") == 0)
 				n = ParseParamVariable(n);
 
+			/*
+			 * The argument had to be coerced if the variable is not of the
+			 * type of the parameter.  The value is converted back when it is
+			 * assigned to the variable.
+			 */
+			n = strip_implicit_coercions(n);
+
 			if (IsA(n, Param))
 			{
 				Param	   *param = (Param *) n;

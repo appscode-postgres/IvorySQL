@@ -98,6 +98,12 @@ extern int withFuncLookupHook(ParseState *pstate,
 							  Oid **true_typeids,
 							  List **argdefaults,
 							  void **pfunc);
+extern int withFuncLookupConverted(ParseState *pstate, List *funcname,
+								   List **fargs, List *fargnames,
+								   int nargs, Oid *argtypes,
+								   Oid *funcid, Oid *rettype, bool *retset,
+								   int *nvargs, Oid *vatype,
+								   Oid **true_typeids, List **argdefaults);
 
 /*
  * plisql_active_with_func_estate — EState of the outermost query that owns the

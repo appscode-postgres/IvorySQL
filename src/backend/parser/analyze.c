@@ -3816,6 +3816,29 @@ transformCallStmt(ParseState *pstate, CallStmt *stmt)
 	{
 		stmt->funcexpr = fexpr;
 		stmt->outargs = get_internal_function_outargs(fexpr);
+
+		/*
+		 * The routine does not see the old value of an OUT argument.  If the
+		 * variable is of another type than the parameter, don't try to convert
+		 * the value, as that could fail.
+		 */
+		if (stmt->outargs != NIL)
+		{
+			Oid		   *argtypes;
+			char	  **argnames;
+			char	   *argmodes;
+
+			(void) get_subproc_arg_info(fexpr, &argtypes, &argnames, &argmodes);
+			foreach(lc, fexpr->args)
+			{
+				Node	   *arg = (Node *) lfirst(lc);
+
+				if (argmodes[foreach_current_index(lc)] == PROARGMODE_OUT &&
+					strip_implicit_coercions(arg) != arg)
+					lfirst(lc) = makeNullConst(exprType(arg), -1,
+											   exprCollation(arg));
+			}
+		}
 		goto SKIP_PG_PROC_CHECK;
 	}
 
