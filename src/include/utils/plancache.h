@@ -131,6 +131,9 @@ typedef struct CachedPlanSource
 	Oid			rewriteRoleId;	/* Role ID we did rewriting for */
 	bool		rewriteRowSecurity; /* row_security used during rewrite */
 	bool		dependsOnRLS;	/* is rewritten query specific to the above? */
+	uint64		packageOwnerChecks; /* GetPackageOwnerChecks() before parse
+									 * analysis; if it has changed after that,
+									 * dependsOnRLS is set, too */
 	/* If we have a generic plan, this is a reference-counted link to it: */
 	struct CachedPlan *gplan;	/* generic plan, or NULL if not valid */
 	/* Some state flags: */

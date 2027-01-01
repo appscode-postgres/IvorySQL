@@ -1372,6 +1372,7 @@ typedef struct PLiSQL_function
 	ItemPointerData fn_tid;
 	bool		uses_synonym;	/* did we follow a synonym to compile it? */
 	uint64		synonym_change_count;	/* GetSynonymChangeCount() then */
+	Oid			fn_user;		/* user it was compiled for, if that matters */
 	PLiSQL_trigtype fn_is_trigger;
 	Oid			fn_input_collation;
 	PLiSQL_func_hashkey *fn_hashkey;	/* back-link to hashtable key */

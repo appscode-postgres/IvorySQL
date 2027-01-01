@@ -242,6 +242,9 @@ char	   *namespace_search_path = NULL;
  * compared instead: setting the same value again has to count, too.
  */
 static RoutineSchemaFrame *currentRoutineSchema = NULL;
+
+/* see GetPackageOwnerChecks() */
+static uint64 packageOwnerChecks = 0;
 static uint64 currentSearchPathId = 0;
 static uint64 lastSearchPathId = 0;
 
@@ -4998,30 +5001,101 @@ GetRoutineSchema(void)
 }
 
 /*
- * SchemaHidesPackage
- *		Does schema.name(), or any other dotted name that begins like this,
- *		refer to the schema, although there is a package of the same name?
+ * schema_has_object
+ *		Is there something in the schema that a dotted name can denote?
  *
- * In Oracle only a package in the current schema comes before the schema.
- * Without this check, anyone who may create objects in some schema of the
- * search path could take over the calls of routines in all other schemas.
+ * use tells where the name was found.  A table counts only where a type is
+ * wanted: a call or an expression cannot mean its row type.
+ */
+static bool
+schema_has_object(Oid schema, const char *name, DottedNameUse use)
+{
+	HeapTuple	tuple;
+
+	if (OidIsValid(GetSysCacheOid2(SYNONYMNAMENSP, Anum_pg_synonym_oid,
+								   CStringGetDatum(name),
+								   ObjectIdGetDatum(schema))))
+		return true;
+
+	tuple = SearchSysCache2(TYPENAMENSP, CStringGetDatum(name),
+							ObjectIdGetDatum(schema));
+	if (HeapTupleIsValid(tuple))
+	{
+		Oid			relid = ((Form_pg_type) GETSTRUCT(tuple))->typrelid;
+
+		ReleaseSysCache(tuple);
+		if (use == DOTTED_NAME_TYPE || !OidIsValid(relid) ||
+			get_rel_relkind(relid) == RELKIND_COMPOSITE_TYPE)
+			return true;
+	}
+
+	if (use != DOTTED_NAME_TYPE)
+	{
+		CatCList   *routines;
+		bool		found = false;
+
+		routines = SearchSysCacheList1(PROCNAMEARGSNSP, CStringGetDatum(name));
+		for (int i = 0; i < routines->n_members && !found; i++)
+		{
+			tuple = &routines->members[i]->tuple;
+			found = ((Form_pg_proc) GETSTRUCT(tuple))->pronamespace == schema;
+		}
+		ReleaseSysCacheList(routines);
+		if (found)
+			return true;
+	}
+
+	/* schema.sequence.NEXTVAL */
+	return use == DOTTED_NAME_VALUE &&
+		get_rel_relkind(get_relname_relid(name, schema)) == RELKIND_SEQUENCE;
+}
+
+/*
+ * SchemaHidesPackage
+ *		Does a dotted name refer to the schema that its first part denotes,
+ *		although there is a package of the same name?
+ *
+ * In Oracle a package in the current schema comes before the schema.  Here
+ * the current schema is often one where others can create objects, too: for
+ * most users it is "public".  If that were enough, they could take over the
+ * calls of routines in all other schemas.  So the package comes first only if
+ * it belongs to the current user, which is the owner of the routine within a
+ * routine with owner's rights.  Being a member of the owner or a superuser
+ * doesn't count, as these are the ones to be protected.
+ *
+ * A package that is in the schema of its own name can't be used to take over
+ * something from elsewhere.  It comes second, after the objects in the schema.
+ *
+ * schema.package.name wins over package.variable.field, except in expressions.
+ * The names of types that are kept in the catalogs have that form, and they
+ * must have the same meaning for everybody.
  */
 bool
-SchemaHidesPackage(const char *name, Oid pkgoid)
+SchemaHidesPackage(const List *names, Oid pkgoid, DottedNameUse use)
 {
-	Oid			schema = get_namespace_oid(name, true);
+	const char *second = strVal(lsecond(names));
+	Oid			schema = get_namespace_oid(strVal(linitial(names)), true);
 	HeapTuple	tuple;
 	Oid			pkgnamespace;
+	Oid			pkgowner;
+	Oid			current = InvalidOid;
+	Oid			other_package;
 
 	if (!OidIsValid(schema))
 		return false;
 	if (schema == PG_CATALOG_NAMESPACE || schema == PG_SYS_NAMESPACE)
+		return true;
+	other_package = list_length(names) > 2 ?
+		get_package_pkgid(second, schema) : InvalidOid;
+	if (OidIsValid(other_package) &&
+		(use != DOTTED_NAME_VALUE || other_package == pkgoid))
 		return true;
 
 	tuple = SearchSysCache1(PKGOID, ObjectIdGetDatum(pkgoid));
 	if (!HeapTupleIsValid(tuple))
 		elog(ERROR, "cache lookup failed for package %u", pkgoid);
 	pkgnamespace = ((Form_pg_package) GETSTRUCT(tuple))->pkgnamespace;
+	pkgowner = ((Form_pg_package) GETSTRUCT(tuple))->pkgowner;
 	ReleaseSysCache(tuple);
 
 	recomputeNamespacePath();
@@ -5029,9 +5103,33 @@ SchemaHidesPackage(const char *name, Oid pkgoid)
 	{
 		if (nsp != PG_CATALOG_NAMESPACE && nsp != PG_SYS_NAMESPACE &&
 			nsp != myTempNamespace)
-			return nsp != pkgnamespace;
+		{
+			current = nsp;
+			break;
+		}
 	}
-	return true;
+	if (pkgnamespace != current)
+		return true;
+
+	packageOwnerChecks++;
+	if (pkgowner == GetUserId())
+		return false;
+
+	return pkgnamespace != schema || OidIsValid(other_package) ||
+		schema_has_object(schema, second, use);
+}
+
+/*
+ * GetPackageOwnerChecks
+ *		Changes whenever the meaning of a name depended on the current user
+ *
+ * Whoever keeps the outcome of name lookups has to do them again for another
+ * user if this has changed in the meantime.
+ */
+uint64
+GetPackageOwnerChecks(void)
+{
+	return packageOwnerChecks;
 }
 
 /*

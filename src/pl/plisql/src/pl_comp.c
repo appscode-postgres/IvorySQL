@@ -29,6 +29,7 @@
 #include "catalog/pg_synonym.h"
 #include "catalog/pg_type.h"
 #include "funcapi.h"
+#include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "parser/parse_param.h"
 #include "parser/parse_type.h"
@@ -268,6 +269,8 @@ recheck:
 			(!OidIsValid(rettypeoid) || rettypeoid == function->fn_rettype) &&
 			(!function->uses_synonym ||
 			 function->synonym_change_count == GetSynonymChangeCount()) &&
+			(!OidIsValid(function->fn_user) ||
+			 function->fn_user == GetUserId()) &&
 			plisql_cursor_rowdescs_current(function))
 			function_valid = true;
 		else
@@ -308,6 +311,7 @@ recheck:
 	{
 		uint64		synonym_use_count = GetSynonymUseCount();
 		uint64		synonym_change_count = GetSynonymChangeCount();
+		uint64		package_owner_checks = GetPackageOwnerChecks();
 		Oid			fn_schema = plisql_get_routine_schema(procTup);
 		RoutineSchemaFrame schemaframe;
 		OraParamScope *save_oraparam_scope = CurrentOraParamScope;
@@ -348,6 +352,11 @@ recheck:
 			function->uses_synonym =
 				(GetSynonymUseCount() != synonym_use_count);
 			function->synonym_change_count = synonym_change_count;
+
+			/* and for another user, if a name means something else to him */
+			function->fn_user =
+				(GetPackageOwnerChecks() != package_owner_checks) ?
+				GetUserId() : InvalidOid;
 		}
 
 		PG_CATCH();

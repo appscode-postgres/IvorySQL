@@ -103,6 +103,14 @@ typedef void (*RangeVarGetRelidCallback) (const RangeVar *relation, Oid relId,
 	RangeVarGetRelidExtended(relation, lockmode, \
 							 (missing_ok) ? RVR_MISSING_OK : 0, NULL, NULL)
 
+/* What is a name like a.b used for?  See SchemaHidesPackage() */
+typedef enum DottedNameUse
+{
+	DOTTED_NAME_CALL,			/* a.b(...) */
+	DOTTED_NAME_VALUE,			/* a.b in an expression */
+	DOTTED_NAME_TYPE,			/* data type, also with %TYPE or %ROWTYPE */
+} DottedNameUse;
+
 extern Oid	RangeVarGetRelidExtended(const RangeVar *relation,
 									 LOCKMODE lockmode, uint32 flags,
 									 RangeVarGetRelidCallback callback,
@@ -117,7 +125,9 @@ extern Oid PkgnameGetPkgid(const char *pkgname);
 extern Oid SynnameGetSynid(const char *synname);
 extern Oid	OraConstructorGetTypid(const char *name, bool check_routines,
 								   int *pathpos);
-extern bool SchemaHidesPackage(const char *name, Oid pkgoid);
+extern bool SchemaHidesPackage(const List *names, Oid pkgoid,
+							   DottedNameUse use);
+extern uint64 GetPackageOwnerChecks(void);
 extern bool PackageIsVisible(Oid pkgoid);
 extern bool RelationIsVisible(Oid relid);
 

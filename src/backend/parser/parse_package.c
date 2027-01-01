@@ -45,8 +45,8 @@
 #include "miscadmin.h"
 
 /* useful functions */
-static bool package_resolve_names(List *names, PackageCacheKey *pkey,
-									int *pkgname_startloc);
+static bool package_resolve_names(List *names, DottedNameUse use,
+								  PackageCacheKey *pkey, int *pkgname_startloc);
 static PkgType *parse_package_type(List *names, bool row_type,
 				 PackageCacheKey *pkey,
 				 int typename_startloc, bool missing_ok);
@@ -81,7 +81,8 @@ static FuncDetailCode parse_package_func(ParseState *pstate, PackageCacheKey *pk
  * third: we search for database.schemaname.package.xx
  */
 static bool
-package_resolve_names(List *names, PackageCacheKey *pkey, int *pkgname_startloc)
+package_resolve_names(List *names, DottedNameUse use, PackageCacheKey *pkey,
+					  int *pkgname_startloc)
 {
 	char *first_name;
 	int list_size;
@@ -103,7 +104,7 @@ package_resolve_names(List *names, PackageCacheKey *pkey, int *pkgname_startloc)
 				 /* must be pkgname and typename */
 				 pkgoid = PkgnameGetPkgid(strVal(linitial(names)));
 				 if (OidIsValid(pkgoid) &&
-					 !SchemaHidesPackage(strVal(linitial(names)), pkgoid))
+					 !SchemaHidesPackage(names, pkgoid, use))
 				 {
 					 *pkey = pkgoid;
 					 *pkgname_startloc = 1;
@@ -121,7 +122,7 @@ package_resolve_names(List *names, PackageCacheKey *pkey, int *pkgname_startloc)
 
 	/* treat first name as package name */
 	pkgoid = PkgnameGetPkgid(first_name);
-	if (OidIsValid(pkgoid) && !SchemaHidesPackage(first_name, pkgoid))
+	if (OidIsValid(pkgoid) && !SchemaHidesPackage(names, pkgoid, use))
 	{
 		*pkey = pkgoid;
 		*pkgname_startloc = 1;
@@ -440,7 +441,8 @@ LookupPkgTypeByTypename(const TypeName *typeName, bool missing_ok)
 	if (ORA_PARSER != compatible_db)
 		return NULL;
 
-	if (!package_resolve_names(names, &pkey, &pkgname_startloc) &&
+	if (!package_resolve_names(names, DOTTED_NAME_TYPE, &pkey,
+							   &pkgname_startloc) &&
 		!package_resolve_synonym(names, &pkey, &pkgname_startloc))
 		return NULL;
 
@@ -470,7 +472,8 @@ LookupPkgVarByvarnames(const List *names, bool missing_ok)
 	if (ORA_PARSER != compatible_db)
 		return NULL;
 
-	if (!package_resolve_names((List *) names, &pkey, &varname_startloc))
+	if (!package_resolve_names((List *) names, DOTTED_NAME_VALUE, &pkey,
+							   &varname_startloc))
 	{
 		via_synonym = package_resolve_synonym(names, &pkey, &varname_startloc);
 		if (!via_synonym)
@@ -515,7 +518,8 @@ LookupPkgEntryByTypename(const List *names, bool missing_ok)
 	if (ORA_PARSER != compatible_db)
 		return NULL;
 
-	if (!package_resolve_names((List *) names, &pkey, &name_startloc))
+	if (!package_resolve_names((List *) names, DOTTED_NAME_VALUE, &pkey,
+							   &name_startloc))
 	{
 		via_synonym = package_resolve_synonym(names, &pkey, &name_startloc);
 		if (!via_synonym)
@@ -569,7 +573,8 @@ LookupPkgFunc(ParseState *pstate, List *funcname,
 	if (ORA_PARSER != compatible_db)
 		return FUNCDETAIL_NOTFOUND;
 
-	if (!package_resolve_names(funcname, &pkey, &funcname_startloc))
+	if (!package_resolve_names(funcname, DOTTED_NAME_CALL, &pkey,
+							   &funcname_startloc))
 		return FUNCDETAIL_NOTFOUND;
 
 	*pkgoid = pkey;

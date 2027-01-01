@@ -320,10 +320,13 @@ ResolveSynonymCall(const List *names)
 		if (result != NIL || nnames == 1)
 			return result;
 
-		/* package.routine */
+		/*
+		 * package.routine, unless it is schema.routine: a synonym must not be
+		 * able to take over what is written as a name in some schema.
+		 */
 		if (OidIsValid(PkgnameGetPkgid(first)) ||
-			ResolveSynonym(NULL, first, SYNONYM_TARGET_PACKAGE,
-						   OidIsValid(get_namespace_oid(first, true)),
+			OidIsValid(get_namespace_oid(first, true)) ||
+			ResolveSynonym(NULL, first, SYNONYM_TARGET_PACKAGE, false,
 						   &target) != SYNONYM_RESOLVED)
 			return NIL;
 	}
