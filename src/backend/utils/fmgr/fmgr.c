@@ -102,16 +102,33 @@ fmgr_isbuiltin(Oid id)
  * Lookup a builtin by name.  Note there can be more than one entry in
  * the array with the same name, but they should all point to the same
  * routine.
+ *
+ * This has to be fast, as the operators of Oracle's NUMBER and other types are
+ * aliases of builtin functions, and a query looks up each one that it uses.
  */
 static const FmgrBuiltin *
 fmgr_lookupByName(const char *name)
 {
-	int			i;
+	int			low = 0;
+	int			high = fmgr_nbuiltins;
 
-	for (i = 0; i < fmgr_nbuiltins; i++)
+	/* find the first entry that isn't less */
+	while (low < high)
 	{
-		if (strcmp(name, fmgr_builtins[i].funcName) == 0)
-			return fmgr_builtins + i;
+		int			mid = low + (high - low) / 2;
+
+		if (strcmp(fmgr_builtins[fmgr_builtin_name_index[mid]].funcName, name) < 0)
+			low = mid + 1;
+		else
+			high = mid;
+	}
+
+	if (low < fmgr_nbuiltins)
+	{
+		const FmgrBuiltin *result = &fmgr_builtins[fmgr_builtin_name_index[low]];
+
+		if (strcmp(result->funcName, name) == 0)
+			return result;
 	}
 	return NULL;
 }
