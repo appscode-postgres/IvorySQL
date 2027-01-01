@@ -59,6 +59,7 @@
 
 #include "access/transam.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_proc.h"
 #include "executor/executor.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
@@ -488,9 +489,18 @@ CompleteCachedPlan(CachedPlanSource *plansource,
 	{
 		plansource->param_types = palloc_array(Oid, num_params);
 		memcpy(plansource->param_types, param_types, num_params * sizeof(Oid));
+		/* The Bind message needs the modes of any statement with a name */
+		plansource->param_modes = palloc_array(char, num_params);
+		if (param_modes)
+			memcpy(plansource->param_modes, param_modes, num_params);
+		else
+			memset(plansource->param_modes, PROARGMODE_IN, num_params);
 	}
 	else
+	{
 		plansource->param_types = NULL;
+		plansource->param_modes = NULL;
+	}
 	plansource->num_params = num_params;
 	plansource->parserSetup = parserSetup;
 	plansource->parserSetupArg = parserSetupArg;
@@ -505,11 +515,6 @@ CompleteCachedPlan(CachedPlanSource *plansource,
 #ifdef USE_VALGRIND
 	MemoryContextSwitchTo(oldcxt);
 	plansource->resultDesc = PlanCacheComputeResultDesc(querytree_list);
-    if (num_params > 0 && param_modes)
-	{
-		plansource->param_modes = (char *) palloc0(num_params * sizeof(char));
-		memcpy(plansource->param_modes, param_modes, num_params * sizeof(char));
-	}
 	if (plansource->resultDesc)
 	{
 		MemoryContextSwitchTo(source_context);
@@ -518,12 +523,6 @@ CompleteCachedPlan(CachedPlanSource *plansource,
 	}
 #else
 	plansource->resultDesc = PlanCacheComputeResultDesc(querytree_list);
-
-    if (num_params > 0 && param_modes)
-	{
-		plansource->param_modes = (char *) palloc0(num_params * sizeof(char));
-		memcpy(plansource->param_modes, param_modes, num_params * sizeof(char));
-	}
 
 	MemoryContextSwitchTo(oldcxt);
 #endif
@@ -1737,9 +1736,15 @@ CopyCachedPlan(CachedPlanSource *plansource)
 		newsource->param_types = palloc_array(Oid, plansource->num_params);
 		memcpy(newsource->param_types, plansource->param_types,
 			   plansource->num_params * sizeof(Oid));
+		newsource->param_modes = palloc_array(char, plansource->num_params);
+		memcpy(newsource->param_modes, plansource->param_modes,
+			   plansource->num_params);
 	}
 	else
+	{
 		newsource->param_types = NULL;
+		newsource->param_modes = NULL;
+	}
 	newsource->num_params = plansource->num_params;
 	newsource->parserSetup = plansource->parserSetup;
 	newsource->parserSetupArg = plansource->parserSetupArg;
