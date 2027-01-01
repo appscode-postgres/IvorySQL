@@ -595,7 +595,7 @@ END;
 $$;
 INFO:  read committed
 INFO:  repeatable read
-INFO:  serializable
+INFO:  repeatable read
 -- error cases
 DO LANGUAGE plisql $$
 BEGIN

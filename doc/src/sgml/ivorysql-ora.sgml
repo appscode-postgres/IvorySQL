@@ -476,6 +476,44 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-serializable">
+  <title><literal>SET TRANSACTION ISOLATION LEVEL SERIALIZABLE</literal></title>
+
+  <para>
+   In <productname>Oracle</productname>, a serializable transaction sees the
+   data as they were when it began, and gets an error if it changes a row that
+   another transaction has changed since.  This is what <literal>REPEATABLE
+   READ</literal> does here.  Therefore, on the <productname>Oracle</productname>
+   port, <literal>SET TRANSACTION ISOLATION LEVEL SERIALIZABLE</literal> sets
+   <literal>REPEATABLE READ</literal>, and so does <literal>ALTER SESSION SET
+   ISOLATION_LEVEL = SERIALIZABLE</literal>.
+  </para>
+
+  <para>
+   This level doesn't prevent a <firstterm>write skew</firstterm>, in
+   <productname>Oracle</productname> or here.  Suppose that at least one doctor
+   must be on call, and both of them sign off at the same time:
+<programlisting>
+-- two sessions, each in a transaction with this level
+SELECT COUNT(*) FROM doctors WHERE on_call = 'Y';             -- both see 2
+UPDATE doctors SET on_call = 'N' WHERE name = 'Alice';        -- the other: 'Bob'
+COMMIT;                                                       -- both succeed
+</programlisting>
+   Afterwards nobody is on call.  To prevent this, a program can lock the rows
+   with <literal>SELECT ... FOR UPDATE</literal>, as in
+   <productname>Oracle</productname>, or use the stricter
+   <literal>SERIALIZABLE</literal> of <productname>PostgreSQL</productname>,
+   which makes one of the two fail; see <xref linkend="xact-serializable"/>.  It
+   is available on both ports with <literal>BEGIN ISOLATION LEVEL
+   SERIALIZABLE</literal>, <literal>START TRANSACTION ISOLATION LEVEL
+   SERIALIZABLE</literal>, <literal>SET SESSION CHARACTERISTICS</literal> and
+   <xref linkend="guc-default-transaction-isolation"/>.  In a transaction that has
+   this level already, <command>SET TRANSACTION</command> doesn't lower it, and
+   with further modes, as in <literal>SET TRANSACTION ISOLATION LEVEL
+   SERIALIZABLE, READ ONLY</literal>, it means the stricter level, too.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-lob">
   <title>LOBs and <literal>DBMS_LOB</literal></title>
 
