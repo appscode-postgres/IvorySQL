@@ -791,6 +791,18 @@ raw_calculate_oraparamnumbers_walker(Node *node,
 				return true;
 		}
 			break;
+		case T_OraPivot:
+		{
+			OraPivot   *pivot = (OraPivot *) node;
+
+			if (WALK(pivot->aggs))
+				return true;
+			if (WALK(pivot->items))
+				return true;
+		}
+			break;
+		case T_OraPivotItem:
+			return WALK(((OraPivotItem *) node)->val);
 		case T_SelectStmt:
 		{
 			 SelectStmt *stmt = (SelectStmt *)node;
@@ -802,6 +814,8 @@ raw_calculate_oraparamnumbers_walker(Node *node,
 			 if (WALK(stmt->targetList))
 				 return true;
 			 if (WALK(stmt->fromClause))
+				 return true;
+			 if (WALK(stmt->pivot))
 				 return true;
 			 if (WALK(stmt->whereClause))
 				 return true;		 

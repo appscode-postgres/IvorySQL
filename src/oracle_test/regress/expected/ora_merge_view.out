@@ -96,10 +96,10 @@ ERROR:  multiple assignments to same column "a"
 -- the default of the table's column must not become a null
 MERGE INTO ora_mv_gv t USING (SELECT 1 AS n FROM dual) s ON (t.a = s.n)
   WHEN MATCHED THEN UPDATE SET b = DEFAULT;
-ERROR:  ORA-32575: Explicit column default is not supported for modifying the views
+ERROR:  ORA-32575: Explicit column default is not supported for modifying views
 DETAIL:  Column "b" of view "ora_mv_gv" has no default value of its own.
 UPDATE ora_mv_gv SET b = DEFAULT;
-ERROR:  ORA-32575: Explicit column default is not supported for modifying the views
+ERROR:  ORA-32575: Explicit column default is not supported for modifying views
 DETAIL:  Column "b" of view "ora_mv_gv" has no default value of its own.
 ALTER VIEW ora_mv_gv ALTER COLUMN b SET DEFAULT 8;
 UPDATE ora_mv_gv SET b = DEFAULT WHERE a = 1;

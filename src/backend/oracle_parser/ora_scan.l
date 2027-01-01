@@ -1644,6 +1644,18 @@ unescape_single_char(unsigned char c, ora_core_yyscan_t yyscanner)
 }
 
 /*
+ * The scanner puts a '\0' after the token that it has read last.  This is the
+ * character that belongs there.
+ */
+char
+ora_scanner_hold_char(ora_core_yyscan_t yyscanner)
+{
+	struct yyguts_t *yyg = (struct yyguts_t *) yyscanner;
+
+	return yyg->yy_hold_char;
+}
+
+/*
  * Interface functions to make flex use palloc() instead of malloc().
  * It'd be better to make these static, but flex insists otherwise.
  */

@@ -1153,7 +1153,7 @@ rewriteTargetListIU(List *targetList,
 				target_relation->rd_rel->relkind == RELKIND_VIEW)
 				ereport(ERROR,
 						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-						 errmsg("ORA-32575: Explicit column default is not supported for modifying the views"),
+						 errmsg("ORA-32575: Explicit column default is not supported for modifying views"),
 						 errdetail("Column \"%s\" of view \"%s\" has no default value of its own.",
 								   NameStr(att_tup->attname),
 								   RelationGetRelationName(target_relation))));
