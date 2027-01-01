@@ -499,3 +499,61 @@ BEGIN
 END;
 /
 DROP TABLE lob_del;
+
+-- CASE, COALESCE and DECODE return the LOB of the table, and NVL a copy.  LOBs
+-- from functions and subqueries can be those of a table, too.
+CREATE TABLE regress_lob_case (id NUMBER PRIMARY KEY, c CLOB, c2 CLOB);
+INSERT INTO regress_lob_case VALUES (1, 'abcdefghij', 'second');
+SELECT pg_typeof(COALESCE(c, c2)), pg_typeof(DECODE(id, 1, c)), pg_typeof(CASE WHEN id = 1 THEN c ELSE 'x' END),
+  pg_typeof(NVL(c, 'x')), pg_typeof(COALESCE(TO_NCLOB('x'), NULL)) FROM regress_lob_case;
+CREATE FUNCTION regress_lob_same(p CLOB) RETURN CLOB IS BEGIN RETURN p; END;
+/
+CREATE FUNCTION regress_lob_get(n NUMBER) RETURN CLOB IS v CLOB; BEGIN SELECT c INTO v FROM regress_lob_case WHERE id = n; RETURN v; END;
+/
+CREATE FUNCTION regress_lob_new(p CLOB) RETURN CLOB IS v CLOB := p || '-'; BEGIN DBMS_LOB.WRITEAPPEND(v, 1, 'n'); RETURN v; END;
+/
+CREATE FUNCTION regress_lob_change(p CLOB) RETURN CLOB IS v CLOB := p; BEGIN DBMS_LOB.WRITEAPPEND(v, 1, 'n'); RETURN v; END;
+/
+DECLARE
+  v CLOB; w CLOB;
+  PROCEDURE ck(name VARCHAR2, p IN OUT CLOB) IS r VARCHAR2(100);
+  BEGIN
+    DBMS_LOB.WRITEAPPEND(p, 1, '!');
+    SELECT c INTO r FROM regress_lob_case WHERE id = 1;
+    RAISE NOTICE '% table: % variable: %', name, r, p;
+  EXCEPTION WHEN OTHERS THEN RAISE NOTICE '% %', name, SQLERRM;
+  END;
+BEGIN
+  SELECT COALESCE(c, c2) INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('COALESCE in SQL', v);
+  SELECT DECODE(id, 1, c, c2) INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('DECODE in SQL', v);
+  SELECT CASE WHEN id = 1 THEN c END INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('CASE in SQL', v);
+  SELECT CASE id WHEN 2 THEN c ELSE COALESCE(NULL, c2, c) END INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('other column', v);
+  SELECT c2 INTO v FROM regress_lob_case; RAISE NOTICE 'c2: %', v;
+  SELECT NVL(c, c2) INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('NVL in SQL', v);
+  SELECT CASE WHEN id = 1 THEN c || '' ELSE c END INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('copy in CASE', v);
+  SELECT CASE WHEN random() >= 0 THEN c END INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('volatile condition', v);
+  UPDATE regress_lob_case SET id = 1 WHERE id = 1 RETURNING COALESCE(c, c2) INTO v; ck('RETURNING', v);
+  WITH x AS (SELECT c || '' AS d FROM regress_lob_case) SELECT d INTO v FROM x; ck('copy in WITH', v);
+  WITH x AS (SELECT c AS d FROM regress_lob_case) SELECT d INTO v FROM x; ck('WITH', v);
+  SELECT NVL2(id, c, c2) INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('NVL2 in SQL', v);
+  SELECT c INTO w FROM regress_lob_case WHERE id = 1 FOR UPDATE; v := NVL(w, 'x'); ck('NVL in PL/SQL', v);
+  SELECT c INTO w FROM regress_lob_case WHERE id = 1 FOR UPDATE; v := NVL(w, TO_CLOB('x')); ck('NVL in PL/SQL', v);
+  SELECT c INTO w FROM regress_lob_case WHERE id = 1 FOR UPDATE; v := COALESCE(w, TO_CLOB('x')); ck('COALESCE in PL/SQL', v);
+  SELECT c INTO w FROM regress_lob_case WHERE id = 1 FOR UPDATE; v := CASE WHEN 1 = 1 THEN w ELSE NULL END; ck('CASE in PL/SQL', v);
+  SELECT regress_lob_same(c) INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('function in SQL', v);
+  SELECT regress_lob_get(1) INTO v FROM dual; ck('function that reads the table', v);
+  SELECT (SELECT c FROM regress_lob_case WHERE id = 1) INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('scalar subquery', v);
+  SELECT regress_lob_new(c) INTO v FROM regress_lob_case; ck('new', v);
+  SELECT regress_lob_same(c || '#') INTO v FROM regress_lob_case; ck('same of copy', v);
+  SELECT regress_lob_same(w) INTO v FROM dual; ck('same of variable', v);
+  w := 'temp'; SELECT regress_lob_same(w) INTO v FROM dual; ck('same of temporary', v);
+  SELECT regress_lob_change(w) INTO v FROM dual; ck('change of temporary', v);
+  BEGIN SELECT regress_lob_change(c) INTO v FROM regress_lob_case; ck('change', v); EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'change %', SQLERRM; END;
+  FOR q IN (SELECT regress_lob_get(1) AS x, regress_lob_new(c) AS y FROM regress_lob_case) LOOP v := q.x; ck('loop x', v); v := q.y; ck('loop y', v); END LOOP;
+  FOR q IN (SELECT regress_lob_new(c) AS y FROM regress_lob_case) LOOP v := q.y; ck('loop y2', v); END LOOP;
+  EXECUTE IMMEDIATE 'SELECT regress_lob_get(1) FROM dual' INTO v; ck('dynamic', v);
+  SELECT TO_CLOB('a') INTO v FROM dual; ck('to_clob', v);
+END;
+/
+DROP FUNCTION regress_lob_same(CLOB); DROP FUNCTION regress_lob_get(NUMBER); DROP FUNCTION regress_lob_new(CLOB); DROP FUNCTION regress_lob_change(CLOB);
+DROP TABLE regress_lob_case;

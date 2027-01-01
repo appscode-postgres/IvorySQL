@@ -1772,6 +1772,7 @@ typedef struct PLiSQL_execstate
 								 * writes to the LOB of a table */
 	PLiSQL_var *lob_argument;	/* ... and the LOB that it changes */
 	bool		lob_in_place;	/* it has changed the caller's variable */
+	bool		called_by_sql;	/* and not by an expression of PL/iSQL */
 
 	Oid			fn_rettype;		/* info about declared function rettype */
 	bool		retistuple;

@@ -3865,6 +3865,7 @@ eval_const_expressions_mutator(Node *node,
 				newcoalesce->coalescetype = coalesceexpr->coalescetype;
 				newcoalesce->coalescecollid = coalesceexpr->coalescecollid;
 				newcoalesce->args = newargs;
+				newcoalesce->isnvl = coalesceexpr->isnvl;
 				newcoalesce->location = coalesceexpr->location;
 				return (Node *) newcoalesce;
 			}

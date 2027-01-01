@@ -23,6 +23,8 @@
 #define ORA_LOB_REF_FORMAT		1
 /* not a reference: the value is that of the parameter "id" of the query */
 #define ORA_LOB_REF_PARAM		255
+/* not a reference: a function has returned the value */
+#define ORA_LOB_REF_FUNCTION	254
 
 /*
  * Reference to a LOB: one column of one version of a row.  This is also the

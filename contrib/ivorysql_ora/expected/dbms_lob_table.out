@@ -393,16 +393,16 @@ DECLARE v clob; w clob; BEGIN SELECT c INTO v FROM lob_ways WHERE id = 6 FOR UPD
 /
 DECLARE v clob; w clob; BEGIN SELECT c INTO v FROM lob_ways WHERE id = 6 FOR UPDATE; w := CASE WHEN 1 = 1 THEN v END; DBMS_LOB.WRITEAPPEND(w, 4, 'case'); w := nvl(v, 'x'); DBMS_LOB.WRITEAPPEND(w, 3, 'nvl'); RAISE INFO '%', w; END;
 /
-INFO:  g6selcasenvl
+INFO:  g6selnvl
 SELECT * FROM lob_ways ORDER BY id;
- id |      c       
-----+--------------
+ id |     c     
+----+-----------
  1  | g1
  2  | g2
  3  | g3prprio.
  4  | g4
  5  | g5
- 6  | g6selcasenvl
+ 6  | g6selcase
 (6 rows)
 
 UPDATE lob_ways SET c = 'g' || id;
@@ -417,7 +417,7 @@ DECLARE v clob; x clob := 'x'; n clob; w clob; BEGIN SELECT c INTO v FROM lob_wa
  w := nvl(n, v); DBMS_LOB.WRITEAPPEND(w, 3, 'nvl'); w := decode(length(x), 1, v, x); DBMS_LOB.WRITEAPPEND(w, 3, 'dec'); RAISE INFO '%', w; END;
 /
 INFO:  xelse
-INFO:  g2casenvldec
+INFO:  g2casedec
 DECLARE w clob; BEGIN SELECT c INTO w FROM lob_ways WHERE id = 1 UNION ALL SELECT c FROM lob_ways WHERE id = 100; DBMS_LOB.WRITEAPPEND(w, 5, 'union'); END;
 /
 ERROR:  cannot write to a LOB that was not selected from a table directly
@@ -428,8 +428,8 @@ INFO:  g5
 INFO:  g4
 INFO:  g3
 INFO:  g1sel
-INFO:  g2casenvldec
-INFO:  g2casenvldec
+INFO:  g2casedec
+INFO:  g2casedec
 INFO:  g3
 INFO:  g4
 INFO:  g5
@@ -450,10 +450,10 @@ DECLARE v clob; w clob; BEGIN SELECT c INTO v FROM lob_ways WHERE id = 1 FOR UPD
 /
 ERROR:  cannot write to a LOB that was not selected from a table directly
 SELECT * FROM lob_ways ORDER BY id;
- id |      c       
-----+--------------
+ id |     c     
+----+-----------
  1  | g1sel
- 2  | g2casenvldec
+ 2  | g2casedec
  3  | g3
  4  | g4
  5  | g5
@@ -735,3 +735,95 @@ NOTICE:  dynamic: cannot write to a LOB that was not selected from a table direc
 NOTICE:  bulk collect: cannot write to a LOB that was not selected from a table directly
 NOTICE:  row3!
 DROP TABLE lob_del;
+-- CASE, COALESCE and DECODE return the LOB of the table, and NVL a copy.  LOBs
+-- from functions and subqueries can be those of a table, too.
+CREATE TABLE regress_lob_case (id NUMBER PRIMARY KEY, c CLOB, c2 CLOB);
+INSERT INTO regress_lob_case VALUES (1, 'abcdefghij', 'second');
+SELECT pg_typeof(COALESCE(c, c2)), pg_typeof(DECODE(id, 1, c)), pg_typeof(CASE WHEN id = 1 THEN c ELSE 'x' END),
+  pg_typeof(NVL(c, 'x')), pg_typeof(COALESCE(TO_NCLOB('x'), NULL)) FROM regress_lob_case;
+ pg_typeof | pg_typeof | pg_typeof | pg_typeof | pg_typeof 
+-----------+-----------+-----------+-----------+-----------
+ clob      | clob      | clob      | clob      | nclob
+(1 row)
+
+CREATE FUNCTION regress_lob_same(p CLOB) RETURN CLOB IS BEGIN RETURN p; END;
+/
+CREATE FUNCTION regress_lob_get(n NUMBER) RETURN CLOB IS v CLOB; BEGIN SELECT c INTO v FROM regress_lob_case WHERE id = n; RETURN v; END;
+/
+CREATE FUNCTION regress_lob_new(p CLOB) RETURN CLOB IS v CLOB := p || '-'; BEGIN DBMS_LOB.WRITEAPPEND(v, 1, 'n'); RETURN v; END;
+/
+CREATE FUNCTION regress_lob_change(p CLOB) RETURN CLOB IS v CLOB := p; BEGIN DBMS_LOB.WRITEAPPEND(v, 1, 'n'); RETURN v; END;
+/
+DECLARE
+  v CLOB; w CLOB;
+  PROCEDURE ck(name VARCHAR2, p IN OUT CLOB) IS r VARCHAR2(100);
+  BEGIN
+    DBMS_LOB.WRITEAPPEND(p, 1, '!');
+    SELECT c INTO r FROM regress_lob_case WHERE id = 1;
+    RAISE NOTICE '% table: % variable: %', name, r, p;
+  EXCEPTION WHEN OTHERS THEN RAISE NOTICE '% %', name, SQLERRM;
+  END;
+BEGIN
+  SELECT COALESCE(c, c2) INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('COALESCE in SQL', v);
+  SELECT DECODE(id, 1, c, c2) INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('DECODE in SQL', v);
+  SELECT CASE WHEN id = 1 THEN c END INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('CASE in SQL', v);
+  SELECT CASE id WHEN 2 THEN c ELSE COALESCE(NULL, c2, c) END INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('other column', v);
+  SELECT c2 INTO v FROM regress_lob_case; RAISE NOTICE 'c2: %', v;
+  SELECT NVL(c, c2) INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('NVL in SQL', v);
+  SELECT CASE WHEN id = 1 THEN c || '' ELSE c END INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('copy in CASE', v);
+  SELECT CASE WHEN random() >= 0 THEN c END INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('volatile condition', v);
+  UPDATE regress_lob_case SET id = 1 WHERE id = 1 RETURNING COALESCE(c, c2) INTO v; ck('RETURNING', v);
+  WITH x AS (SELECT c || '' AS d FROM regress_lob_case) SELECT d INTO v FROM x; ck('copy in WITH', v);
+  WITH x AS (SELECT c AS d FROM regress_lob_case) SELECT d INTO v FROM x; ck('WITH', v);
+  SELECT NVL2(id, c, c2) INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('NVL2 in SQL', v);
+  SELECT c INTO w FROM regress_lob_case WHERE id = 1 FOR UPDATE; v := NVL(w, 'x'); ck('NVL in PL/SQL', v);
+  SELECT c INTO w FROM regress_lob_case WHERE id = 1 FOR UPDATE; v := NVL(w, TO_CLOB('x')); ck('NVL in PL/SQL', v);
+  SELECT c INTO w FROM regress_lob_case WHERE id = 1 FOR UPDATE; v := COALESCE(w, TO_CLOB('x')); ck('COALESCE in PL/SQL', v);
+  SELECT c INTO w FROM regress_lob_case WHERE id = 1 FOR UPDATE; v := CASE WHEN 1 = 1 THEN w ELSE NULL END; ck('CASE in PL/SQL', v);
+  SELECT regress_lob_same(c) INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('function in SQL', v);
+  SELECT regress_lob_get(1) INTO v FROM dual; ck('function that reads the table', v);
+  SELECT (SELECT c FROM regress_lob_case WHERE id = 1) INTO v FROM regress_lob_case WHERE id = 1 FOR UPDATE; ck('scalar subquery', v);
+  SELECT regress_lob_new(c) INTO v FROM regress_lob_case; ck('new', v);
+  SELECT regress_lob_same(c || '#') INTO v FROM regress_lob_case; ck('same of copy', v);
+  SELECT regress_lob_same(w) INTO v FROM dual; ck('same of variable', v);
+  w := 'temp'; SELECT regress_lob_same(w) INTO v FROM dual; ck('same of temporary', v);
+  SELECT regress_lob_change(w) INTO v FROM dual; ck('change of temporary', v);
+  BEGIN SELECT regress_lob_change(c) INTO v FROM regress_lob_case; ck('change', v); EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'change %', SQLERRM; END;
+  FOR q IN (SELECT regress_lob_get(1) AS x, regress_lob_new(c) AS y FROM regress_lob_case) LOOP v := q.x; ck('loop x', v); v := q.y; ck('loop y', v); END LOOP;
+  FOR q IN (SELECT regress_lob_new(c) AS y FROM regress_lob_case) LOOP v := q.y; ck('loop y2', v); END LOOP;
+  EXECUTE IMMEDIATE 'SELECT regress_lob_get(1) FROM dual' INTO v; ck('dynamic', v);
+  SELECT TO_CLOB('a') INTO v FROM dual; ck('to_clob', v);
+END;
+/
+NOTICE:  COALESCE in SQL table: abcdefghij! variable: abcdefghij!
+NOTICE:  DECODE in SQL table: abcdefghij!! variable: abcdefghij!!
+NOTICE:  CASE in SQL table: abcdefghij!!! variable: abcdefghij!!!
+NOTICE:  other column table: abcdefghij!!! variable: second!
+NOTICE:  c2: second!
+NOTICE:  NVL in SQL table: abcdefghij!!! variable: abcdefghij!!!!
+NOTICE:  copy in CASE table: abcdefghij!!! variable: abcdefghij!!!!
+NOTICE:  volatile condition cannot write to a LOB that was not selected from a table directly
+NOTICE:  RETURNING table: abcdefghij!!!! variable: abcdefghij!!!!
+NOTICE:  copy in WITH table: abcdefghij!!!! variable: abcdefghij!!!!!
+NOTICE:  WITH cannot write to a LOB that was not selected from a table directly
+NOTICE:  NVL2 in SQL table: abcdefghij!!!!! variable: abcdefghij!!!!!
+NOTICE:  NVL in PL/SQL table: abcdefghij!!!!! variable: abcdefghij!!!!!!
+NOTICE:  NVL in PL/SQL table: abcdefghij!!!!! variable: abcdefghij!!!!!!
+NOTICE:  COALESCE in PL/SQL table: abcdefghij!!!!!! variable: abcdefghij!!!!!!
+NOTICE:  CASE in PL/SQL table: abcdefghij!!!!!!! variable: abcdefghij!!!!!!!
+NOTICE:  function in SQL cannot write to a LOB that was not selected from a table directly
+NOTICE:  function that reads the table cannot write to a LOB that was not selected from a table directly
+NOTICE:  scalar subquery cannot write to a LOB that was not selected from a table directly
+NOTICE:  new table: abcdefghij!!!!!!! variable: abcdefghij!!!!!!!-n!
+NOTICE:  same of copy table: abcdefghij!!!!!!! variable: abcdefghij!!!!!!!#!
+NOTICE:  same of variable cannot write to a LOB that was not selected from a table directly
+NOTICE:  same of temporary table: abcdefghij!!!!!!! variable: temp!
+NOTICE:  change of temporary table: abcdefghij!!!!!!! variable: tempn!
+NOTICE:  change cannot write to a LOB that was not selected from a table directly
+NOTICE:  loop x cannot write to a LOB that was not selected from a table directly
+NOTICE:  loop y cannot write to a LOB that was not selected from a table directly
+NOTICE:  loop y2 table: abcdefghij!!!!!!! variable: abcdefghij!!!!!!!-n!
+NOTICE:  dynamic cannot write to a LOB that was not selected from a table directly
+NOTICE:  to_clob table: abcdefghij!!!!!!! variable: a!
+DROP FUNCTION regress_lob_same(CLOB); DROP FUNCTION regress_lob_get(NUMBER); DROP FUNCTION regress_lob_new(CLOB); DROP FUNCTION regress_lob_change(CLOB);
+DROP TABLE regress_lob_case;

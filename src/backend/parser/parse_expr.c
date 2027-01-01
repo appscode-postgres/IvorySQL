@@ -3574,6 +3574,7 @@ transformCoalesceExpr(ParseState *pstate, CoalesceExpr *c)
 	List	   *newcoercedargs = NIL;
 	ListCell   *args;
 
+	newc->isnvl = c->isnvl;
 	foreach(args, c->args)
 	{
 		Node	   *e = (Node *) lfirst(args);
