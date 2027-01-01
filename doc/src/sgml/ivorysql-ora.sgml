@@ -1304,6 +1304,25 @@ CREATE GLOBAL TEMPORARY TABLE [ IF NOT EXISTS ] <replaceable>table_name</replace
     helps.
    </para>
   </sect3>
+
+  <sect3 id="ivorysql-ora-private-temp">
+   <title>Private Temporary Tables</title>
+
+   <para>
+<synopsis>
+CREATE PRIVATE TEMPORARY TABLE [ IF NOT EXISTS ] ORA$PTT_<replaceable>name</replaceable> ( ... )
+    [ ON COMMIT { DROP | PRESERVE } DEFINITION ] [ AS <replaceable>query</replaceable> ]
+</synopsis>
+    makes an ordinary temporary table of <productname>PostgreSQL</productname>, which
+    only the session knows.  With <literal>DROP DEFINITION</literal>, the default, it
+    is dropped at the end of the transaction, so without an open transaction it is
+    gone at once.  With <literal>PRESERVE DEFINITION</literal> it exists until the
+    end of the session, unless the transaction that created it is rolled back.  The
+    name must begin with <literal>ORA$PTT_</literal>, and other tables can't be
+    created with such a name.  Indexes, constraints and defaults are possible, unlike
+    in <productname>Oracle</productname>.
+   </para>
+  </sect3>
  </sect2>
 
  <sect2 id="ivorysql-ora-ddl">
