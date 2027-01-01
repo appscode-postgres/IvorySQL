@@ -108,6 +108,21 @@ NOTICE:  101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118
 NOTICE:  ORA-N: cursor "<unnamed portal N>" does not exist
 ERROR:  cannot roll back to a savepoint inside a cursor loop that is not read-only and was started after the savepoint
 CONTEXT:  PL/iSQL function inline_code_block line 18 at ROLLBACK TO SAVEPOINT
+-- The same cursor is still open after a second ROLLBACK TO
+DECLARE c SYS_REFCURSOR; v int; n int := 0;
+BEGIN
+  SAVEPOINT a; SAVEPOINT b;
+  OPEN c FOR SELECT a FROM t ORDER BY a; FETCH c INTO v;
+  ROLLBACK TO b; FETCH c INTO v; ROLLBACK TO a; FETCH c INTO v; RAISE NOTICE '%', v;
+  CLOSE c;
+  FOR r IN (SELECT a FROM t ORDER BY a) LOOP
+    n := n + r.a; SAVEPOINT b; ROLLBACK TO b; ROLLBACK TO a;
+  END LOOP;
+  RAISE NOTICE '%', n;
+END;
+/
+NOTICE:  3
+NOTICE:  465
 TRUNCATE t;
 -- Variable named savepoint
 DECLARE savepoint int := 5;
