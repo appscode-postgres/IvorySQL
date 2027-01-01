@@ -28,6 +28,7 @@
 #include "tcop/pquery.h"
 #include "tcop/utility.h"
 #include "utils/memutils.h"
+#include "utils/ora_lob.h"
 #include "utils/snapmgr.h"
 
 
@@ -467,6 +468,10 @@ PortalStart(Portal portal, ParamListInfo params,
 		 */
 		portal->strategy = ChoosePortalStrategy(portal->stmts);
 
+		/* Changes of LOBs have to be in the table before we take a snapshot */
+		foreach_node(PlannedStmt, pstmt, portal->stmts)
+			OraLobFlushForStmt(pstmt);
+
 		/*
 		 * Fire her up according to the strategy
 		 */
@@ -739,6 +744,7 @@ PortalRun(Portal portal, long count, bool isTopLevel,
 {
 	bool		result;
 	uint64		nprocessed;
+	OraLobFilter lob_filter;
 	ResourceOwner saveTopTransactionResourceOwner;
 	MemoryContext saveTopTransactionContext;
 	Portal		saveActivePortal;
@@ -765,6 +771,9 @@ PortalRun(Portal portal, long count, bool isTopLevel,
 	 * Check for improper portal use, and mark portal active.
 	 */
 	MarkPortalActive(portal);
+
+	if (portal->lobRefs > 0 && !portal->showLobRefs)
+		dest = OraLobInitFilter(&lob_filter, dest, portal->lobRefs);
 
 	/*
 	 * Set up global portal context pointers.
@@ -1457,6 +1466,7 @@ PortalRunFetch(Portal portal,
 			   DestReceiver *dest)
 {
 	uint64		result;
+	OraLobFilter lob_filter;
 	Portal		saveActivePortal;
 	ResourceOwner saveResourceOwner;
 	MemoryContext savePortalContext;
@@ -1471,6 +1481,9 @@ PortalRunFetch(Portal portal,
 	 * Check for improper portal use, and mark portal active.
 	 */
 	MarkPortalActive(portal);
+
+	if (portal->lobRefs > 0 && !portal->showLobRefs)
+		dest = OraLobInitFilter(&lob_filter, dest, portal->lobRefs);
 
 	/*
 	 * Set up global portal context pointers.

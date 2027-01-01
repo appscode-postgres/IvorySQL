@@ -308,3 +308,9 @@ test: ora_decode
 # ----------
 
 test: ora_merge_view
+
+# ----------
+# References to LOBs in tables, for clients
+# ----------
+
+test: ora_lob_reference

@@ -3225,7 +3225,7 @@ plisql_build_record(const char *refname, int lineno,
 	rec->rectypeid = rectypeid;
 	rec->firstfield = -1;
 	rec->erh = NULL;
-	rec->lob_locators = NULL;
+	rec->lobs = NULL;
 	plisql_adddatum((PLiSQL_datum *) rec);
 	if (add2namespace)
 		plisql_ns_additem(PLISQL_NSTYPE_REC, rec->dno, rec->refname);

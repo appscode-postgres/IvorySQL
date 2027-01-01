@@ -602,6 +602,7 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	Oid			fn_schema;
 	RoutineSchemaFrame schemaframe;
 	PLiSQL_package_frame package_frame;
+	PLiSQL_routine_state save_routine_state = plisql_routine_state;
 
 	/* The body of an Oracle-style trigger is compiled and run in its own way */
 	if (CALLED_AS_TRIGGER(fcinfo))
@@ -735,6 +736,8 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 			LeaveRoutineSchema(&schemaframe);
 
 		CurrentOraParamScope = save_oraparam_scope;
+		plisql_routine_state = save_routine_state;
+		ora_lob_buffer = NULL;
 
 		/* Restore WITH-clause globals saved before WITH function execution */
 		if (function_from == FUNC_FROM_WITH_CLAUSE)
@@ -793,6 +796,7 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 	int			rc;
 	OraParamScope scope;
 	MemoryContext oldcontext = CurrentMemoryContext;
+	PLiSQL_routine_state save_routine_state = plisql_routine_state;
 
 	/* fake_fcinfo has room for FUNC_MAX_ARGS arguments only */
 	if (codeblock->params != NULL && codeblock->params->numParams > FUNC_MAX_ARGS)
@@ -901,9 +905,11 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 									  simple_eval_resowner,
 									  simple_eval_resowner, /* see above */
 									  codeblock->atomic);
+		plisql_routine_state = save_routine_state;
 	}
 	PG_CATCH();
 	{
+		plisql_routine_state = save_routine_state;
 		if (codeblock->do_from_call && oldcontext != ErrorContext)
 		{
 			ErrorData  *edata;

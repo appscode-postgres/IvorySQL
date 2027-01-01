@@ -2219,7 +2219,8 @@ UtilityTupleDescriptor(Node *parsetree)
 				portal = GetPortalByName(stmt->portalname);
 				if (!PortalIsValid(portal))
 					return NULL;	/* not our business to raise error */
-				return CreateTupleDescCopy(portal->tupDesc);
+				portal->showLobRefs = stmt->lob_references;
+				return CreateTupleDescCopy(PortalVisibleTupleDesc(portal));
 			}
 
 		case T_ExecuteStmt:

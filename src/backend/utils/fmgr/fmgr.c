@@ -35,6 +35,7 @@
 #include "utils/guc.h"
 #include "utils/hsearch.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_lob.h"
 #include "utils/syscache.h"
 #include "commands/proclang.h"
 
@@ -749,6 +750,9 @@ fmgr_security_definer(PG_FUNCTION_ARGS)
 	else
 		fcache = fcinfo->flinfo->fn_extra;
 
+	/* Nobody else's LOBs may be stored with our settings or by our user */
+	OraLobFlush();
+
 	/* GetUserIdAndSecContext is cheap enough that no harm in a wasted call */
 	GetUserIdAndSecContext(&save_userid, &save_sec_context);
 	if (fcache->configNames != NIL) /* Need a new GUC nesting level */
@@ -815,6 +819,9 @@ fmgr_security_definer(PG_FUNCTION_ARGS)
 	PG_END_TRY();
 
 	fcinfo->flinfo = save_flinfo;
+
+	/* ... and our LOBs not with those of the caller */
+	OraLobFlush();
 
 	if (fcache->configNames != NIL)
 		AtEOXact_GUC(true, save_nestlevel);

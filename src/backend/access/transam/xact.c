@@ -67,6 +67,7 @@
 #include "utils/guc.h"
 #include "utils/inval.h"
 #include "utils/memutils.h"
+#include "utils/ora_lob.h"
 #include "utils/relmapper.h"
 #include "utils/snapmgr.h"
 #include "utils/timeout.h"
@@ -2298,6 +2299,9 @@ CommitTransaction(void)
 	 */
 	for (;;)
 	{
+		/* Store the LOBs that were written to, which can queue triggers. */
+		OraLobFlush();
+
 		/*
 		 * Fire all currently pending deferred triggers.
 		 */
@@ -2583,6 +2587,9 @@ PrepareTransaction(void)
 	 */
 	for (;;)
 	{
+		/* Store the LOBs that were written to, which can queue triggers. */
+		OraLobFlush();
+
 		/*
 		 * Fire all currently pending deferred triggers.
 		 */

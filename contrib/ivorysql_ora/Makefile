@@ -137,6 +137,7 @@ ORA_REGRESS = \
 	utl_match \
 	dbms_scheduler \
 	dbms_lob \
+	dbms_lob_table \
 	dbms_db_version
 
 TAP_TESTS = 1

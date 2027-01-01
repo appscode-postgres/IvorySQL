@@ -144,6 +144,19 @@ GetPortalByName(const char *name)
 }
 
 /*
+ * PortalVisibleTupleDesc
+ *		Get the descriptor of the columns that a portal shows.
+ */
+TupleDesc
+PortalVisibleTupleDesc(Portal portal)
+{
+	if (portal->lobRefs == 0 || portal->showLobRefs)
+		return portal->tupDesc;
+	return CreateTupleDescTruncatedCopy(portal->tupDesc,
+										portal->tupDesc->natts - portal->lobRefs);
+}
+
+/*
  * PortalGetPrimaryStmt
  *		Get the "primary" stmt within a portal, ie, the one marked canSetTag.
  *

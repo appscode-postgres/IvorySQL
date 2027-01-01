@@ -233,7 +233,7 @@ BEGIN
 END;
 /
 
--- In Oracle, these change the LOB in the table.  Here it is an error.
+-- These change the LOB in the table, see also dbms_lob_table.
 CREATE PROCEDURE lob_append(l IN OUT NOCOPY clob, s varchar2) IS
 BEGIN DBMS_LOB.WRITEAPPEND(l, length(s), s); END;
 /
@@ -311,21 +311,20 @@ BEGIN
   DBMS_LOB.WRITEAPPEND(v, 1, 'x');
 END;
 /
--- These don't: no FOR UPDATE, a new value, another LOB, only reading.
+SELECT id, c, b FROM lob_test ORDER BY id;
+-- These don't: a new value, another LOB, only reading.
 DECLARE
   v clob;
   w clob;
   n integer := 5;
   s varchar2(10);
 BEGIN
-  SELECT c INTO v FROM lob_test WHERE id = 1;
-  DBMS_LOB.WRITEAPPEND(v, 1, 'x');
   SELECT c INTO v FROM lob_test WHERE id = 1 FOR UPDATE;
   DBMS_LOB.READ(v, n, 1, s);
   DBMS_LOB.CREATETEMPORARY(w, TRUE);
   DBMS_LOB.COPY(w, v, DBMS_LOB.LOBMAXSIZE);
   lob_append(w, '?');
-  v := v || '';
+  v := v || '+';
   lob_append(v, '!');
   UPDATE lob_test SET c = v WHERE id = 1;
   INSERT INTO lob_test (id, c) VALUES (11, w) RETURNING c || '+' INTO v;
@@ -471,27 +470,29 @@ BEGIN
     END LOOP;
     DBMS_LOB.WRITEAPPEND(k(1).c, 1, '+');
   END CASE;
-  RAISE INFO 'not detected: %', what;
 END;
 /
+DECLARE
+  s varchar2(100);
 BEGIN
   FOR i IN 1 .. 18 LOOP
+    SAVEPOINT sp;
     BEGIN
       lob_elem_test(i);
+      SELECT LISTAGG(c, ' ') WITHIN GROUP (ORDER BY c) INTO s FROM lob_elem;
+      RAISE INFO '%: %', i, s;
     EXCEPTION WHEN OTHERS THEN
       RAISE INFO '%: %', i, SQLERRM;
     END;
+    ROLLBACK TO sp;
   END LOOP;
 END;
 /
--- a new value is no LOB of the table any more, and without FOR UPDATE there is none
+-- a new value is no LOB of the table any more
 DECLARE
   a lob_types.clobs;
   k lob_types.recs;
 BEGIN
-  SELECT c BULK COLLECT INTO a FROM lob_elem ORDER BY id;
-  DBMS_LOB.WRITEAPPEND(a(1), 1, '+');
-  RAISE INFO '% %', a(1), a(2);
   SELECT c BULK COLLECT INTO a FROM lob_elem WHERE id < 3 FOR UPDATE;
   SELECT id, c BULK COLLECT INTO k FROM lob_elem WHERE id < 3 FOR UPDATE;
   a(1) := 'new';

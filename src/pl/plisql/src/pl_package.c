@@ -1857,6 +1857,7 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 	PLiSQL_package *psource = (PLiSQL_package *) func->item->source;
 	Oid			fn_schema;
 	RoutineSchemaFrame schemaframe;
+	PLiSQL_routine_state save_routine_state;
 	OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 
 	nonatomic = fcinfo->context &&
@@ -1919,6 +1920,10 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 	if (OidIsValid(fn_schema))
 		EnterRoutineSchema(&schemaframe, fn_schema);
 
+	/* fcinfo is that of a call to another routine, which hasn't happened yet */
+	save_routine_state = plisql_routine_state;
+	plisql_routine_state.call = NULL;
+
 	PG_TRY();
 	{
 		CurrentOraParamScope = NULL;
@@ -1930,6 +1935,7 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 	PG_FINALLY();
 	{
 		CurrentOraParamScope = save_oraparam_scope;
+		plisql_routine_state = save_routine_state;
 		if (OidIsValid(fn_schema))
 			LeaveRoutineSchema(&schemaframe);
 
@@ -4730,7 +4736,7 @@ plisql_package_reset_context(Oid pkg_oid)
 					{
 						DeleteExpandedObject(ExpandedRecordGetDatum(rec->erh));
 						rec->erh = NULL;
-						rec->lob_locators = NULL;
+						rec->lobs = NULL;
 					}
 				}
 				break;

@@ -576,6 +576,24 @@ extern bool heap_fetch(Relation relation, Snapshot snapshot,
 
 extern void heap_get_latest_tid(TableScanDesc sscan, ItemPointer tid);
 
+/* Result of heap_own_version */
+typedef enum HeapOwnVersion
+{
+	HEAP_OWN_NONE,				/* there is no such version */
+	HEAP_OWN_NEWEST,			/* nobody has replaced it */
+	HEAP_OWN_UPDATED,			/* our transaction has replaced it */
+	HEAP_OWN_DELETED,			/* our transaction has deleted the row */
+	HEAP_OWN_MOVED,				/* ... or moved it to another partition */
+	HEAP_OWN_OTHER,				/* another transaction did one of these */
+} HeapOwnVersion;
+
+extern HeapOwnVersion heap_own_version(Relation relation, const ItemPointerData *tid,
+									   TransactionId xmin, HeapTuple *copy,
+									   bool *locked, ItemPointer next_tid,
+									   TransactionId *next_xmin);
+extern bool heap_get_own_latest_tid(Relation relation, ItemPointer tid,
+									TransactionId *xmin);
+
 extern BulkInsertState GetBulkInsertState(void);
 extern void FreeBulkInsertState(BulkInsertState);
 extern void ReleaseBulkInsertStatePin(BulkInsertState bistate);

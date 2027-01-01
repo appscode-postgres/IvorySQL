@@ -1,0 +1,194 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1_begin s1_append s2_show s2_append s1_commit s2_show
+step s1_begin: BEGIN;
+step s1_append: CALL lob_iso_p.lock_and_append('+1');
+step s2_show: SELECT id, n, c::text FROM lob_iso;
+id|n|c    
+--+-+-----
+ 1|0|start
+(1 row)
+
+step s2_append: CALL lob_iso_p.lock_and_append('+2'); <waiting ...>
+step s1_commit: COMMIT;
+step s2_append: <... completed>
+step s2_show: SELECT id, n, c::text FROM lob_iso;
+id|n|c        
+--+-+---------
+ 1|0|start+1+2
+(1 row)
+
+
+starting permutation: s1_begin s1_append s2_append s1_rollback s2_show
+step s1_begin: BEGIN;
+step s1_append: CALL lob_iso_p.lock_and_append('+1');
+step s2_append: CALL lob_iso_p.lock_and_append('+2'); <waiting ...>
+step s1_rollback: ROLLBACK;
+step s2_append: <... completed>
+step s2_show: SELECT id, n, c::text FROM lob_iso;
+id|n|c      
+--+-+-------
+ 1|0|start+2
+(1 row)
+
+
+starting permutation: s1_begin s1_update s2_append s1_commit s2_show
+step s1_begin: BEGIN;
+step s1_update: UPDATE lob_iso SET c = 'new' WHERE id = 1;
+step s2_append: CALL lob_iso_p.lock_and_append('+2'); <waiting ...>
+step s1_commit: COMMIT;
+step s2_append: <... completed>
+step s2_show: SELECT id, n, c::text FROM lob_iso;
+id|n|c    
+--+-+-----
+ 1|0|new+2
+(1 row)
+
+
+starting permutation: s1_begin s1_delete s2_append s1_commit s2_show
+step s1_begin: BEGIN;
+step s1_delete: DELETE FROM lob_iso WHERE id = 1;
+step s2_append: CALL lob_iso_p.lock_and_append('+2'); <waiting ...>
+step s1_commit: COMMIT;
+step s2_append: <... completed>
+ERROR:  query returned no rows
+step s2_show: SELECT id, n, c::text FROM lob_iso;
+id|n|c
+--+-+-
+(0 rows)
+
+
+starting permutation: s1_begin s1_append s2_other s1_commit s2_show
+step s1_begin: BEGIN;
+step s1_append: CALL lob_iso_p.lock_and_append('+1');
+step s2_other: UPDATE lob_iso SET n = n + 10 WHERE id = 1; <waiting ...>
+step s1_commit: COMMIT;
+step s2_other: <... completed>
+step s2_show: SELECT id, n, c::text FROM lob_iso;
+id| n|c      
+--+--+-------
+ 1|10|start+1
+(1 row)
+
+
+starting permutation: s2_begin s2_fetch s1_update s2_write s2_commit s2_show
+step s2_begin: BEGIN;
+step s2_fetch: CALL lob_iso_p.fetch_plain();
+step s1_update: UPDATE lob_iso SET c = 'new' WHERE id = 1;
+step s2_write: CALL lob_iso_p.append_to('+2');
+ERROR:  row containing the LOB value is not locked
+step s2_commit: COMMIT;
+step s2_show: SELECT id, n, c::text FROM lob_iso;
+id|n|c  
+--+-+---
+ 1|0|new
+(1 row)
+
+
+starting permutation: s2_begin s2_fetch s1_update s2_lock s2_write s2_commit s2_show
+step s2_begin: BEGIN;
+step s2_fetch: CALL lob_iso_p.fetch_plain();
+step s1_update: UPDATE lob_iso SET c = 'new' WHERE id = 1;
+step s2_lock: SELECT id FROM lob_iso WHERE id = 1 FOR UPDATE;
+id
+--
+ 1
+(1 row)
+
+step s2_write: CALL lob_iso_p.append_to('+2');
+ERROR:  row containing the LOB value is not locked
+step s2_commit: COMMIT;
+step s2_show: SELECT id, n, c::text FROM lob_iso;
+id|n|c  
+--+-+---
+ 1|0|new
+(1 row)
+
+
+starting permutation: s2_begin s2_fetch s1_other s2_lock s2_write s2_commit s2_show
+step s2_begin: BEGIN;
+step s2_fetch: CALL lob_iso_p.fetch_plain();
+step s1_other: UPDATE lob_iso SET n = n + 1 WHERE id = 1;
+step s2_lock: SELECT id FROM lob_iso WHERE id = 1 FOR UPDATE;
+id
+--
+ 1
+(1 row)
+
+step s2_write: CALL lob_iso_p.append_to('+2');
+ERROR:  row containing the LOB value is not locked
+step s2_commit: COMMIT;
+step s2_show: SELECT id, n, c::text FROM lob_iso;
+id|n|c    
+--+-+-----
+ 1|1|start
+(1 row)
+
+
+starting permutation: s2_begin s2_fetch s1_append s2_lock s2_write s2_commit s2_show
+step s2_begin: BEGIN;
+step s2_fetch: CALL lob_iso_p.fetch_plain();
+step s1_append: CALL lob_iso_p.lock_and_append('+1');
+step s2_lock: SELECT id FROM lob_iso WHERE id = 1 FOR UPDATE;
+id
+--
+ 1
+(1 row)
+
+step s2_write: CALL lob_iso_p.append_to('+2');
+ERROR:  row containing the LOB value is not locked
+step s2_commit: COMMIT;
+step s2_show: SELECT id, n, c::text FROM lob_iso;
+id|n|c      
+--+-+-------
+ 1|0|start+1
+(1 row)
+
+
+starting permutation: s2_begin s2_fetch s2_lock s2_write s2_commit s2_show
+step s2_begin: BEGIN;
+step s2_fetch: CALL lob_iso_p.fetch_plain();
+step s2_lock: SELECT id FROM lob_iso WHERE id = 1 FOR UPDATE;
+id
+--
+ 1
+(1 row)
+
+step s2_write: CALL lob_iso_p.append_to('+2');
+step s2_commit: COMMIT;
+step s2_show: SELECT id, n, c::text FROM lob_iso;
+id|n|c      
+--+-+-------
+ 1|0|start+2
+(1 row)
+
+
+starting permutation: s2_begin s2_fetch s1_begin s1_other s2_write s1_commit s2_commit s2_show
+step s2_begin: BEGIN;
+step s2_fetch: CALL lob_iso_p.fetch_plain();
+step s1_begin: BEGIN;
+step s1_other: UPDATE lob_iso SET n = n + 1 WHERE id = 1;
+step s2_write: CALL lob_iso_p.append_to('+2');
+ERROR:  row containing the LOB value is not locked
+step s1_commit: COMMIT;
+step s2_commit: COMMIT;
+step s2_show: SELECT id, n, c::text FROM lob_iso;
+id|n|c    
+--+-+-----
+ 1|1|start
+(1 row)
+
+
+starting permutation: s2_rr s2_fetch s1_append s2_append s2_commit s2_show
+step s2_rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s2_fetch: CALL lob_iso_p.fetch_plain();
+step s1_append: CALL lob_iso_p.lock_and_append('+1');
+step s2_append: CALL lob_iso_p.lock_and_append('+2');
+ERROR:  could not serialize access due to concurrent update
+step s2_commit: COMMIT;
+step s2_show: SELECT id, n, c::text FROM lob_iso;
+id|n|c      
+--+-+-------
+ 1|0|start+1
+(1 row)
+

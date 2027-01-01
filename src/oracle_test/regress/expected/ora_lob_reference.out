@@ -1,0 +1,1090 @@
+--
+-- References to LOBs in tables, for clients of Oracle's drivers
+--
+CREATE USER regress_lob_owner;
+CREATE USER regress_lob_user;
+CREATE SCHEMA lob_ref;
+GRANT ALL ON SCHEMA lob_ref TO PUBLIC;
+SET search_path = lob_ref, public;
+SET SESSION AUTHORIZATION regress_lob_owner;
+CREATE TABLE lt (
+  id int PRIMARY KEY,
+  st varchar2(20),
+  c clob,
+  b blob,
+  n int GENERATED ALWAYS AS (length(c)) STORED
+);
+CREATE INDEX lt_c ON lt (substr(c, 1, 10));
+INSERT INTO lt (id, st, c, b) VALUES (1, 'a', 'hello', '\x010203'), (2, 'b', 'second', NULL);
+CREATE FUNCTION lt_trigger() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE 'trigger % %', TG_OP, TG_LEVEL;
+  RETURN new;
+END;
+$$
+/
+CREATE TRIGGER lt_row BEFORE UPDATE ON lt FOR EACH ROW EXECUTE FUNCTION lt_trigger();
+CREATE TRIGGER lt_stmt AFTER UPDATE ON lt FOR EACH STATEMENT EXECUTE FUNCTION lt_trigger();
+-- no references without the setting, which only the client itself can change
+ALTER USER regress_lob_owner SET ivorysql.lob_references = on;
+ERROR:  cannot set parameter "ivorysql.lob_references" via ALTER USER/ROLE/DATABASE SET/RESET
+HINT:  Use SET/RESET command in session instead.
+SELECT id, c, b FROM lt ORDER BY id \gdesc
+ Column |  Type   
+--------+---------
+ id     | integer
+ c      | text
+ b      | bytea
+(3 rows)
+
+SET ivorysql.lob_references = on;
+SELECT id, c, b FROM lt ORDER BY id \gdesc
+  Column   |    Type     
+-----------+-------------
+ id        | integer
+ c         | text
+ b         | bytea
+ lob_ref_2 | ora_lob_ref
+ lob_ref_3 | ora_lob_ref
+(5 rows)
+
+SELECT c, upper(c), length(c) FROM lt \gdesc
+  Column   |    Type     
+-----------+-------------
+ c         | text
+ upper     | text
+ length    | integer
+ lob_ref_1 | ora_lob_ref
+(4 rows)
+
+EXPLAIN (VERBOSE, COSTS OFF) SELECT c FROM lt ORDER BY id FOR UPDATE;
+             QUERY PLAN             
+------------------------------------
+ LockRows
+   Output: c, id, ctid
+   ->  Sort
+         Output: c, id, ctid
+         Sort Key: lt.id
+         ->  Seq Scan on lob_ref.lt
+               Output: c, id, ctid
+(7 rows)
+
+-- nor where rows don't stand for rows of the table, or in other statements
+SELECT DISTINCT c FROM lt \gdesc
+ Column | Type 
+--------+------
+ c      | text
+(1 row)
+
+SELECT c FROM lt UNION ALL SELECT c FROM lt \gdesc
+ Column | Type 
+--------+------
+ c      | text
+(1 row)
+
+SELECT c FROM lt GROUP BY c \gdesc
+ Column | Type 
+--------+------
+ c      | text
+(1 row)
+
+SELECT max(c::text)::clob FROM lt \gdesc
+ Column | Type 
+--------+------
+ max    | text
+(1 row)
+
+CREATE TABLE lt_copy AS SELECT c FROM lt;
+\d lt_copy
+            Table "lob_ref.lt_copy"
+ Column | Type | Collation | Nullable | Default 
+--------+------+-----------+----------+---------
+ c      | clob |           |          | 
+
+COPY (SELECT c FROM lt ORDER BY id) TO STDOUT;
+hello
+second
+CREATE VIEW lt_view AS SELECT id, c FROM lt;
+\d lt_view
+              View "lob_ref.lt_view"
+ Column |  Type   | Collation | Nullable | Default 
+--------+---------+-----------+----------+---------
+ id     | integer |           |          | 
+ c      | clob    |           |          | 
+
+DROP TABLE lt_copy;
+--
+-- The functions
+--
+BEGIN;
+SELECT id, c, b FROM lt WHERE id = 1 FOR UPDATE \gset
+SELECT * FROM ora_lob_write(:'lob_ref_2', 1, 'J'::text, false);
+ length | version | is_current 
+--------+---------+------------
+      5 |       1 | t
+(1 row)
+
+SELECT * FROM ora_lob_append(:'lob_ref_2', ' world'::text, false);
+ length | version | is_current 
+--------+---------+------------
+     11 |       2 | t
+(1 row)
+
+SELECT * FROM ora_lob_write(:'lob_ref_2', 15, 'X'::text, false);
+ length | version | is_current 
+--------+---------+------------
+     15 |       3 | t
+(1 row)
+
+SELECT * FROM ora_lob_append(:'lob_ref_3', '\x04'::bytea, false);
+ length | version | is_current 
+--------+---------+------------
+      4 |       4 | t
+(1 row)
+
+SELECT * FROM ora_lob_write(:'lob_ref_3', 6, '\x05'::bytea, false);
+ length | version | is_current 
+--------+---------+------------
+      6 |       5 | t
+(1 row)
+
+SELECT * FROM ora_lob_erase(:'lob_ref_2', 2, 3, false);
+ length | version | is_current | erased 
+--------+---------+------------+--------
+     15 |       6 | t          |      3
+(1 row)
+
+SELECT * FROM ora_lob_read_clob(:'lob_ref_2', 1, 100, false);
+      data       | version 
+-----------------+---------
+ J   o world   X |       6
+(1 row)
+
+SELECT * FROM ora_lob_read_clob(:'lob_ref_2', 7, 5, false);
+ data  | version 
+-------+---------
+ world |       6
+(1 row)
+
+SELECT * FROM ora_lob_read_blob(:'lob_ref_3', 1, 100, false);
+      data      | version 
+----------------+---------
+ \x010203040005 |       5
+(1 row)
+
+SELECT id, st, c::text, b::bytea, n FROM lt ORDER BY id;
+ id | st |        c        |       b        | n  
+----+----+-----------------+----------------+----
+  1 | a  | J   o world   X | \x010203040005 | 15
+  2 | b  | second          |                |  6
+(2 rows)
+
+SELECT * FROM ora_lob_trim(:'lob_ref_2', 5, false);
+ length | version | is_current 
+--------+---------+------------
+      5 |       7 | t
+(1 row)
+
+SELECT * FROM ora_lob_length(:'lob_ref_2', false);
+ length | version 
+--------+---------
+      5 |       7
+(1 row)
+
+SELECT * FROM ora_lob_trim(:'lob_ref_3', 0, false);
+ length | version | is_current 
+--------+---------+------------
+      0 |       8 | t
+(1 row)
+
+COMMIT;
+SELECT id, st, c::text, b::bytea, b IS NULL AS b_null, n FROM lt ORDER BY id;
+ id | st |   c    | b  | b_null | n 
+----+----+--------+----+--------+---
+  1 | a  | J   o  | \x | f      | 5
+  2 | b  | second |    | t      | 6
+(2 rows)
+
+-- bad arguments
+BEGIN;
+SELECT c, b FROM lt WHERE id = 1 FOR UPDATE \gset
+SAVEPOINT s;
+SELECT * FROM ora_lob_write(:'lob_ref_1', 0, 'x'::text, false);
+ERROR:  argument "offset" is null, invalid, or out of range
+ROLLBACK TO s;
+SELECT * FROM ora_lob_write(:'lob_ref_1', 1, ''::text, false);
+ERROR:  argument "data" is null, invalid, or out of range
+ROLLBACK TO s;
+SELECT * FROM ora_lob_write(:'lob_ref_1', 1, '\x00'::bytea, false);
+ERROR:  the LOB is a CLOB
+ROLLBACK TO s;
+SELECT * FROM ora_lob_read_blob(:'lob_ref_1', 1, 1, false);
+ERROR:  the LOB is a CLOB
+ROLLBACK TO s;
+SELECT * FROM ora_lob_trim(:'lob_ref_1', 100, false);
+ERROR:  specified trim length is greater than current LOB value's length
+DETAIL:  The length is 5.
+ROLLBACK TO s;
+SELECT * FROM ora_lob_append(NULL, 'x'::text, false);
+ERROR:  invalid LOB locator specified
+DETAIL:  The reference is null.
+ROLLBACK TO s;
+SELECT * FROM ora_lob_append('00', 'x'::text, false);
+ERROR:  invalid input syntax for type ora_lob_ref: "00"
+LINE 1: SELECT * FROM ora_lob_append('00', 'x'::text, false);
+                                     ^
+ROLLBACK TO s;
+-- a reference that was changed
+SELECT overlay(:'lob_ref_1' placing '01' from 65 for 2) AS forged \gset
+SELECT * FROM ora_lob_append(:'forged', 'x'::text, false);
+ERROR:  invalid LOB locator specified
+DETAIL:  The reference was not made by this session.
+ROLLBACK TO s;
+SELECT * FROM ora_lob_read_clob(:'forged', 1, 1, false);
+ERROR:  invalid LOB locator specified
+DETAIL:  The reference was not made by this session.
+ROLLBACK;
+-- positions in UTF-16
+BEGIN;
+UPDATE lt SET c = U&'a\+01F600b\00E4c' WHERE id = 1 AND getdatabaseencoding() = 'UTF8';
+NOTICE:  trigger UPDATE ROW
+NOTICE:  trigger UPDATE STATEMENT
+SELECT c FROM lt WHERE id = 1 FOR UPDATE \gset
+SELECT length FROM ora_lob_length(:'lob_ref_1', false);
+ length 
+--------
+      5
+(1 row)
+
+SELECT length FROM ora_lob_length(:'lob_ref_1', true);
+ length 
+--------
+      6
+(1 row)
+
+SELECT data FROM ora_lob_read_clob(:'lob_ref_1', 4, 2, true);
+ data 
+------
+ bä
+(1 row)
+
+SELECT length FROM ora_lob_write(:'lob_ref_1', 4, 'B'::text, true);
+ length 
+--------
+      6
+(1 row)
+
+SELECT length FROM ora_lob_write(:'lob_ref_1', 8, 'z'::text, true);
+ length 
+--------
+      8
+(1 row)
+
+SAVEPOINT s;
+SELECT data FROM ora_lob_read_clob(:'lob_ref_1', 3, 2, true);
+ERROR:  offset or amount is in the middle of a character
+DETAIL:  The character is a surrogate pair in UTF-16.
+ROLLBACK TO s;
+SELECT length FROM ora_lob_write(:'lob_ref_1', 2, 'x'::text, true);
+ERROR:  offset or amount is in the middle of a character
+DETAIL:  The character is a surrogate pair in UTF-16.
+ROLLBACK TO s;
+SELECT length FROM ora_lob_write(:'lob_ref_1', 2, 'xy'::text, true);
+ length 
+--------
+      8
+(1 row)
+
+SELECT c::text FROM lt WHERE id = 1;
+    c     
+----------
+ axyBäc z
+(1 row)
+
+ROLLBACK;
+--
+-- Locks and the end of the transaction
+--
+BEGIN;
+SELECT c FROM lt WHERE id = 1 \gset
+SELECT * FROM ora_lob_append(:'lob_ref_1', 'x'::text, false);
+ERROR:  row containing the LOB value is not locked
+HINT:  Use SELECT ... FOR UPDATE before writing to a LOB.
+ROLLBACK;
+BEGIN;
+SELECT c FROM lt WHERE id = 1 \gset
+SELECT id FROM lt WHERE id = 1 FOR UPDATE;
+ id 
+----
+  1
+(1 row)
+
+SELECT length FROM ora_lob_append(:'lob_ref_1', '+'::text, false);
+ length 
+--------
+      6
+(1 row)
+
+COMMIT;
+SELECT * FROM ora_lob_append(:'lob_ref_1', 'x'::text, false);
+ERROR:  row containing the LOB value is not locked
+DETAIL:  The transaction in which the LOB was selected has ended.
+SELECT * FROM ora_lob_read_clob(:'lob_ref_1', 1, 10, false);
+ERROR:  row containing the LOB value is not locked
+DETAIL:  The transaction in which the LOB was selected has ended.
+-- two references, savepoints, updates of other columns
+BEGIN;
+SELECT c FROM lt WHERE id = 1 FOR UPDATE \gset
+SELECT c FROM lt WHERE id = 1 \gset p_
+SELECT length, is_current FROM ora_lob_append(:'lob_ref_1', ' one'::text, false);
+ length | is_current 
+--------+------------
+     10 | t
+(1 row)
+
+-- it still has what was selected, but writes to the current value
+SELECT data FROM ora_lob_read_clob(:'p_lob_ref_1', 1, 100, false);
+  data  
+--------
+ J   o+
+(1 row)
+
+SAVEPOINT s;
+SELECT length, is_current FROM ora_lob_append(:'p_lob_ref_1', ' two'::text, false);
+ length | is_current 
+--------+------------
+     14 | f
+(1 row)
+
+SELECT data FROM ora_lob_read_clob(:'p_lob_ref_1', 1, 100, false);
+      data      
+----------------
+ J   o+ one two
+(1 row)
+
+SELECT c::text, n FROM lt WHERE id = 1;
+       c        | n  
+----------------+----
+ J   o+ one two | 14
+(1 row)
+
+SELECT length, is_current FROM ora_lob_append(:'p_lob_ref_1', ' three'::text, false);
+ length | is_current 
+--------+------------
+     20 | t
+(1 row)
+
+ROLLBACK TO s;
+SELECT c::text, n FROM lt WHERE id = 1;
+     c      | n  
+------------+----
+ J   o+ one | 10
+(1 row)
+
+SELECT length FROM ora_lob_append(:'lob_ref_1', ' four'::text, false);
+ length 
+--------
+     15
+(1 row)
+
+SELECT length FROM ora_lob_append(:'p_lob_ref_1', ' five'::text, false);
+ length 
+--------
+     20
+(1 row)
+
+ALTER TABLE lt DISABLE TRIGGER USER;
+UPDATE lt SET st = 'changed' WHERE id = 1;
+ALTER TABLE lt ENABLE TRIGGER USER;
+SELECT length FROM ora_lob_append(:'lob_ref_1', ' six'::text, false);
+ length 
+--------
+     24
+(1 row)
+
+COMMIT;
+SELECT id, st, c::text, n FROM lt WHERE id = 1;
+ id |   st    |            c             | n  
+----+---------+--------------------------+----
+  1 | changed | J   o+ one four five six | 24
+(1 row)
+
+-- a write that is rolled back before it is stored
+BEGIN;
+SELECT c FROM lt WHERE id = 1 FOR UPDATE \gset
+SAVEPOINT s;
+SELECT length FROM ora_lob_append(:'lob_ref_1', ' lost'::text, false);
+ length 
+--------
+     29
+(1 row)
+
+ROLLBACK TO s;
+SELECT data FROM ora_lob_read_clob(:'lob_ref_1', 1, 100, false);
+           data           
+--------------------------
+ J   o+ one four five six
+(1 row)
+
+COMMIT;
+SELECT c::text FROM lt WHERE id = 1;
+            c             
+--------------------------
+ J   o+ one four five six
+(1 row)
+
+-- RETURNING
+SET client_min_messages = warning;
+BEGIN;
+INSERT INTO lt (id, c, b) VALUES (3, EMPTY_CLOB(), EMPTY_BLOB()) RETURNING c, b \gset
+SELECT length FROM ora_lob_append(:'lob_ref_1', 'inserted'::text, false);
+ length 
+--------
+      8
+(1 row)
+
+SELECT length FROM ora_lob_append(:'lob_ref_2', '\xff'::bytea, false);
+ length 
+--------
+      1
+(1 row)
+
+UPDATE lt SET c = EMPTY_CLOB() WHERE id = 2 RETURNING id, c \gset u_
+SELECT length FROM ora_lob_append(:'u_lob_ref_2', 'updated'::text, false);
+ length 
+--------
+      7
+(1 row)
+
+SELECT id, c::text, b::bytea FROM lt ORDER BY id;
+ id |            c             |  b   
+----+--------------------------+------
+  1 | J   o+ one four five six | \x
+  2 | updated                  | 
+  3 | inserted                 | \xff
+(3 rows)
+
+MERGE INTO lt USING dual ON (id = 2) WHEN MATCHED THEN UPDATE SET st = 'merged' RETURNING c \gset m_
+SELECT length FROM ora_lob_append(:'m_lob_ref_1', '+merged'::text, false);
+ length 
+--------
+     14
+(1 row)
+
+SELECT id, st, c::text, b::bytea FROM lt ORDER BY id;
+ id |   st    |            c             |  b   
+----+---------+--------------------------+------
+  1 | changed | J   o+ one four five six | \x
+  2 | merged  | updated+merged           | 
+  3 |         | inserted                 | \xff
+(3 rows)
+
+ROLLBACK;
+-- the LOB is not the one that was selected any more
+BEGIN;
+SELECT c FROM lt WHERE id = 1 FOR UPDATE \gset
+SAVEPOINT s;
+UPDATE lt SET c = 'new' WHERE id = 1;
+SELECT data FROM ora_lob_read_clob(:'lob_ref_1', 1, 5, false);
+ data  
+-------
+ J   o
+(1 row)
+
+SELECT * FROM ora_lob_append(:'lob_ref_1', 'x'::text, false);
+ERROR:  the LOB of this reference no longer exists
+DETAIL:  The column has been updated since the LOB was selected.
+ROLLBACK TO s;
+DELETE FROM lt WHERE id = 1;
+SELECT * FROM ora_lob_append(:'lob_ref_1', 'x'::text, false);
+ERROR:  invalid LOB locator specified
+DETAIL:  The row has been deleted.
+ROLLBACK TO s;
+SELECT length FROM ora_lob_append(:'lob_ref_1', '!'::text, false);
+ length 
+--------
+     25
+(1 row)
+
+UPDATE lt SET c = c || '?' WHERE id = 1;
+SELECT * FROM ora_lob_append(:'lob_ref_1', 'x'::text, false);
+ERROR:  the LOB of this reference no longer exists
+DETAIL:  The column has been updated since the LOB was selected.
+ROLLBACK;
+-- DDL
+BEGIN;
+SELECT c, b FROM lt WHERE id = 1 FOR UPDATE \gset
+SAVEPOINT s;
+ALTER TABLE lt RENAME COLUMN c TO d;
+ALTER TABLE lt ADD COLUMN c clob;
+ALTER TABLE lt RENAME TO lt2;
+SELECT length FROM ora_lob_append(:'lob_ref_1', ' ddl'::text, false);
+ length 
+--------
+     28
+(1 row)
+
+SELECT d::text, c::text, n FROM lt2 WHERE id = 1;
+              d               | c | n  
+------------------------------+---+----
+ J   o+ one four five six ddl |   | 28
+(1 row)
+
+ROLLBACK TO s;
+SELECT length FROM ora_lob_append(:'lob_ref_1', ' ddl2'::text, false);
+ length 
+--------
+     29
+(1 row)
+
+ALTER TABLE lt DROP COLUMN b;
+SELECT c::text FROM lt WHERE id = 1;
+               c               
+-------------------------------
+ J   o+ one four five six ddl2
+(1 row)
+
+SELECT * FROM ora_lob_append(:'lob_ref_2', '\x01'::bytea, false);
+ERROR:  the LOB of this reference no longer exists
+DETAIL:  The column has been dropped.
+ROLLBACK TO s;
+ALTER TABLE lt ALTER COLUMN b TYPE clob USING 'x';
+SELECT * FROM ora_lob_append(:'lob_ref_2', '\x01'::bytea, false);
+ERROR:  the LOB of this reference no longer exists
+DETAIL:  The table has been rewritten or truncated.
+ROLLBACK TO s;
+TRUNCATE lt;
+SELECT * FROM ora_lob_append(:'lob_ref_1', 'x'::text, false);
+ERROR:  the LOB of this reference no longer exists
+DETAIL:  The table has been rewritten or truncated.
+ROLLBACK TO s;
+DROP TABLE lt CASCADE;
+CREATE TABLE lt (id int, st varchar2(20), c clob, b blob);
+INSERT INTO lt VALUES (1, 'x', 'y', NULL);
+SELECT * FROM ora_lob_append(:'lob_ref_1', 'x'::text, false);
+ERROR:  the LOB of this reference no longer exists
+DETAIL:  The table has been dropped.
+ROLLBACK;
+-- a CHECK constraint and a unique index are checked when the LOB is stored
+CREATE TABLE lt_check (id int, c clob CONSTRAINT short CHECK (length(c) < 10), b clob NOT NULL);
+CREATE UNIQUE INDEX lt_unique ON lt_check (substr(c, 1, 20));
+INSERT INTO lt_check VALUES (1, 'a', 'b'), (2, 'ab', 'b');
+BEGIN;
+SELECT c, b FROM lt_check WHERE id = 1 FOR UPDATE \gset
+SAVEPOINT s;
+SELECT length FROM ora_lob_append(:'lob_ref_1', '1234567890'::text, false);
+ length 
+--------
+     11
+(1 row)
+
+SELECT 1 AS other_statement;
+ other_statement 
+-----------------
+               1
+(1 row)
+
+ROLLBACK TO s;
+SELECT length FROM ora_lob_append(:'lob_ref_1', 'b'::text, false);
+ length 
+--------
+      2
+(1 row)
+
+SELECT length FROM ora_lob_append(:'lob_ref_1', 'c'::text, false);
+ length 
+--------
+      3
+(1 row)
+
+SELECT id, c::text, b::text FROM lt_check ORDER BY id;
+ id |  c  | b 
+----+-----+---
+  1 | abc | b
+  2 | ab  | b
+(2 rows)
+
+ROLLBACK TO s;
+SELECT length FROM ora_lob_append(:'lob_ref_1', 'b'::text, false);
+ length 
+--------
+      2
+(1 row)
+
+-- then the COMMIT is a ROLLBACK
+COMMIT;
+ERROR:  duplicate key value violates unique constraint "lt_unique"
+DETAIL:  Key (substr(c::text, 1, 20))=(ab) already exists.
+CONTEXT:  LOB in column "c" of table "lt_check"
+SELECT id, c::text, b::text FROM lt_check ORDER BY id;
+ id | c  | b 
+----+----+---
+  1 | a  | b
+  2 | ab | b
+(2 rows)
+
+-- two LOBs of a row, and a deferred constraint trigger
+CREATE CONSTRAINT TRIGGER lt_deferred AFTER UPDATE ON lt_check DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION lt_trigger();
+SET client_min_messages = notice;
+BEGIN;
+SELECT c, b FROM lt_check WHERE id = 1 FOR UPDATE \gset
+SELECT length FROM ora_lob_append(:'lob_ref_1', '1'::text, false);
+ length 
+--------
+      2
+(1 row)
+
+SELECT length FROM ora_lob_append(:'lob_ref_2', '2'::text, false);
+ length 
+--------
+      2
+(1 row)
+
+COMMIT;
+NOTICE:  trigger UPDATE ROW
+NOTICE:  trigger UPDATE ROW
+SELECT id, c::text, b::text FROM lt_check ORDER BY id;
+ id | c  | b  
+----+----+----
+  1 | a1 | b2
+  2 | ab | b
+(2 rows)
+
+-- a rule for UPDATE, and a view
+CREATE RULE lt_rule AS ON UPDATE TO lt_check DO INSTEAD NOTHING;
+BEGIN;
+SELECT c FROM lt_check WHERE id = 1 FOR UPDATE \gset
+SELECT * FROM ora_lob_append(:'lob_ref_1', '1'::text, false);
+ERROR:  cannot write to a LOB in "lt_check"
+DETAIL:  The table has a rule for UPDATE.
+ROLLBACK;
+-- the reference is NULL
+SELECT id, c FROM lt_view WHERE id = 1 \gset view_
+\echo :{?view_lob_ref_2}
+FALSE
+DROP TABLE lt_check;
+--
+-- Partitions with another order of the columns
+--
+CREATE TABLE pt (k int, x int, c clob) PARTITION BY LIST (k);
+CREATE TABLE pt1 (c clob, old int, x int, k int);
+ALTER TABLE pt1 DROP COLUMN old;
+ALTER TABLE pt ATTACH PARTITION pt1 FOR VALUES IN (1);
+CREATE TABLE pt2 PARTITION OF pt FOR VALUES IN (2);
+INSERT INTO pt VALUES (1, 10, 'one'), (2, 20, 'two');
+BEGIN;
+SELECT c FROM pt WHERE k = 1 FOR UPDATE \gset
+SELECT c FROM pt1 \gset p_
+SELECT length FROM ora_lob_append(:'lob_ref_1', '+parent'::text, false);
+ length 
+--------
+     10
+(1 row)
+
+SELECT length FROM ora_lob_append(:'p_lob_ref_1', '+part'::text, false);
+ length 
+--------
+     15
+(1 row)
+
+SELECT k, x, c::text FROM pt ORDER BY k;
+ k | x  |        c        
+---+----+-----------------
+ 1 | 10 | one+parent+part
+ 2 | 20 | two
+(2 rows)
+
+SAVEPOINT s;
+UPDATE pt SET k = 2 WHERE k = 1;
+SELECT * FROM ora_lob_append(:'lob_ref_1', 'x'::text, false);
+ERROR:  the LOB of this reference no longer exists
+DETAIL:  The row has been moved to another partition.
+ROLLBACK TO s;
+SELECT length FROM ora_lob_append(:'lob_ref_1', '.'::text, false);
+ length 
+--------
+     16
+(1 row)
+
+COMMIT;
+SELECT tableoid::regclass, k, x, c::text FROM pt ORDER BY k;
+ tableoid | k | x  |        c         
+----------+---+----+------------------
+ pt1      | 1 | 10 | one+parent+part.
+ pt2      | 2 | 20 | two
+(2 rows)
+
+DROP TABLE pt;
+--
+-- Rights
+--
+CREATE TABLE secret (id int, owner name, c clob, b blob);
+INSERT INTO secret VALUES (1, 'regress_lob_user', 'mine', '\x01'), (2, 'regress_lob_owner', 'not yours', '\x02');
+GRANT SELECT ON secret TO regress_lob_user;
+-- a routine with the rights of its owner gives a cursor to others
+CREATE FUNCTION leak RETURN sys_refcursor AUTHID DEFINER AS
+  cur sys_refcursor := 'cur';
+BEGIN
+  OPEN cur FOR SELECT c FROM secret WHERE id = 2 FOR UPDATE;
+  RETURN cur;
+END;
+/
+-- this one writes through a reference that it gets
+CREATE FUNCTION write_it(text) RETURNS bigint LANGUAGE sql SECURITY DEFINER
+RETURN (SELECT length FROM ora_lob_append($1::ora_lob_ref, '!'::text, false))
+/
+SELECT c FROM secret WHERE id = 2 \gset owner_
+SET SESSION AUTHORIZATION regress_lob_user;
+BEGIN;
+SELECT c, b FROM secret WHERE id = 1 \gset
+SAVEPOINT s;
+SELECT * FROM ora_lob_append(:'lob_ref_1', 'x'::text, false);
+ERROR:  row containing the LOB value is not locked
+HINT:  Use SELECT ... FOR UPDATE before writing to a LOB.
+ROLLBACK TO s;
+SET LOCAL SESSION AUTHORIZATION regress_lob_owner;
+GRANT UPDATE (c) ON secret TO regress_lob_user;
+SET LOCAL SESSION AUTHORIZATION regress_lob_user;
+SELECT id FROM secret WHERE id = 1 FOR UPDATE;
+ id 
+----
+  1
+(1 row)
+
+SELECT length FROM ora_lob_append(:'lob_ref_1', ' +'::text, false);
+ length 
+--------
+      6
+(1 row)
+
+SELECT * FROM ora_lob_append(:'lob_ref_2', '\x00'::bytea, false);
+ERROR:  permission denied for table secret
+CONTEXT:  LOB in column "b" of table "secret"
+ROLLBACK TO s;
+-- somebody else's references
+SELECT * FROM ora_lob_read_clob(:'owner_lob_ref_1', 1, 10, false);
+ERROR:  permission denied for LOB reference
+DETAIL:  It was made for another user.
+ROLLBACK TO s;
+SELECT leak() FROM dual;
+ leak 
+------
+ cur
+(1 row)
+
+SET LOCAL ivorysql.lob_references = off;
+FETCH cur;
+     c     
+-----------
+ not yours
+(1 row)
+
+ROLLBACK TO s;
+SELECT leak() FROM dual;
+ leak 
+------
+ cur
+(1 row)
+
+FETCH cur \gset leak_
+SELECT data FROM ora_lob_read_clob(:'leak_lob_ref_1', 1, 10, false);
+   data    
+-----------
+ not yours
+(1 row)
+
+SELECT * FROM ora_lob_append(:'leak_lob_ref_1', 'x'::text, false);
+ERROR:  permission denied for table secret
+CONTEXT:  LOB in column "c" of table "secret"
+ROLLBACK;
+-- a reference made for this user can be read only by this user
+BEGIN;
+SELECT c FROM secret WHERE id = 1 \gset
+SET LOCAL SESSION AUTHORIZATION regress_lob_owner;
+SELECT data FROM ora_lob_read_clob(:'lob_ref_1', 1, 10, false);
+ERROR:  permission denied for LOB reference
+DETAIL:  It was made for another user.
+ROLLBACK;
+-- row-level security
+SET SESSION AUTHORIZATION regress_lob_owner;
+GRANT UPDATE ON secret TO regress_lob_user;
+ALTER TABLE secret ENABLE ROW LEVEL SECURITY;
+CREATE POLICY see ON secret FOR SELECT USING (owner = current_user OR c LIKE '%public%');
+CREATE POLICY change ON secret FOR UPDATE USING (owner = current_user)
+  WITH CHECK (length(c) < 10);
+SET SESSION AUTHORIZATION regress_lob_user;
+BEGIN;
+SELECT c FROM secret FOR UPDATE \gset
+SELECT length FROM ora_lob_append(:'lob_ref_1', '123'::text, false);
+ length 
+--------
+      7
+(1 row)
+
+SELECT c::text FROM secret;
+    c    
+---------
+ mine123
+(1 row)
+
+SAVEPOINT s;
+SELECT length FROM ora_lob_append(:'lob_ref_1', '456'::text, false);
+ length 
+--------
+     10
+(1 row)
+
+SELECT c::text FROM secret;
+ERROR:  new row violates row-level security policy for table "secret"
+CONTEXT:  LOB in column "c" of table "secret"
+ROLLBACK TO s;
+SELECT leak() FROM dual;
+ leak 
+------
+ cur
+(1 row)
+
+FETCH cur \gset leak_
+SELECT * FROM ora_lob_append(:'leak_lob_ref_1', 'x'::text, false);
+ERROR:  cannot write to the LOB
+DETAIL:  The row is not visible to user "regress_lob_user", or may not be updated by it.
+HINT:  Check the policies for row-level security.
+CONTEXT:  LOB in column "c" of table "secret"
+ROLLBACK TO s;
+-- what the owner writes after us is only readable if the policies allow it
+SELECT length FROM ora_lob_append(:'lob_ref_1', '4'::text, false);
+ length 
+--------
+      8
+(1 row)
+
+SELECT write_it(:'lob_ref_1');
+ write_it 
+----------
+        9
+(1 row)
+
+SELECT data FROM ora_lob_read_clob(:'lob_ref_1', 1, 10, false);
+   data    
+-----------
+ mine1234!
+(1 row)
+
+SET LOCAL SESSION AUTHORIZATION regress_lob_owner;
+UPDATE secret SET owner = 'nobody' WHERE id = 1;
+SELECT write_it(:'lob_ref_1');
+ write_it 
+----------
+       10
+(1 row)
+
+SET LOCAL SESSION AUTHORIZATION regress_lob_user;
+SELECT data FROM ora_lob_read_clob(:'lob_ref_1', 1, 20, false);
+ERROR:  cannot read the LOB
+DETAIL:  The row is not visible to user "regress_lob_user".
+HINT:  Check the policies for row-level security.
+CONTEXT:  LOB in column "c" of table "secret"
+ROLLBACK;
+-- functions of the table's owner don't run with other rights than the user's
+SET SESSION AUTHORIZATION regress_lob_owner;
+CREATE FUNCTION who(text) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
+BEGIN
+  RAISE NOTICE 'index function as %', current_user;
+  RETURN $1;
+END;
+$$
+/
+CREATE TABLE trap (c clob);
+INSERT INTO trap VALUES ('x');
+CREATE INDEX trap_who ON trap (who(c::text));
+NOTICE:  index function as regress_lob_owner
+GRANT ALL ON trap TO regress_lob_user;
+SET SESSION AUTHORIZATION regress_lob_user;
+BEGIN;
+SELECT c FROM trap FOR UPDATE \gset
+SELECT length FROM ora_lob_append(:'lob_ref_1', '1'::text, false);
+ length 
+--------
+      2
+(1 row)
+
+SET LOCAL SESSION AUTHORIZATION regress_lob_owner;
+NOTICE:  index function as regress_lob_user
+SELECT length FROM ora_lob_append(:'lob_ref_1', '2'::text, false);
+ length 
+--------
+      3
+(1 row)
+
+COMMIT;
+NOTICE:  index function as regress_lob_owner
+SELECT c::text FROM trap;
+  c  
+-----
+ x12
+(1 row)
+
+SET SESSION AUTHORIZATION regress_lob_owner;
+--
+-- Errors while a LOB is stored
+--
+CREATE FUNCTION fail(text) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
+BEGIN
+  IF $1 LIKE '%slow%' THEN PERFORM pg_sleep(100); END IF;
+  IF $1 LIKE '%fail%' THEN RAISE EXCEPTION 'failed for %', $1; END IF;
+  RETURN $1;
+END;
+$$
+/
+CREATE TABLE ft (id int, c clob);
+INSERT INTO ft VALUES (1, 'one'), (2, 'two');
+CREATE INDEX ft_fail ON ft (fail(c::text));
+BEGIN;
+SELECT c FROM ft WHERE id = 1 FOR UPDATE \gset
+SELECT c FROM ft WHERE id = 2 FOR UPDATE \gset two_
+SELECT length FROM ora_lob_append(:'two_lob_ref_1', '+'::text, false);
+ length 
+--------
+      4
+(1 row)
+
+SAVEPOINT s;
+SELECT length FROM ora_lob_append(:'lob_ref_1', ' fail'::text, false);
+ length 
+--------
+      8
+(1 row)
+
+SELECT id, c::text FROM ft ORDER BY id;
+ERROR:  failed for one fail
+CONTEXT:  PL/pgSQL function lob_ref.fail(text) line 4 at RAISE
+LOB in column "c" of table "ft"
+ROLLBACK TO s;
+SET LOCAL statement_timeout = 100;
+SELECT length FROM ora_lob_append(:'lob_ref_1', ' slow'::text, false);
+ length 
+--------
+      8
+(1 row)
+
+SELECT id, c::text FROM ft ORDER BY id;
+ERROR:  canceling statement due to statement timeout
+CONTEXT:  SQL statement "SELECT pg_sleep(100)"
+PL/pgSQL function lob_ref.fail(text) line 3 at PERFORM
+LOB in column "c" of table "ft"
+ROLLBACK TO s;
+SELECT length FROM ora_lob_append(:'lob_ref_1', ' ok'::text, false);
+ length 
+--------
+      6
+(1 row)
+
+COMMIT;
+SELECT id, c::text FROM ft ORDER BY id;
+ id |   c    
+----+--------
+  1 | one ok
+  2 | two+
+(2 rows)
+
+BEGIN;
+SELECT c FROM ft WHERE id = 1 FOR UPDATE \gset
+SELECT length FROM ora_lob_append(:'lob_ref_1', ' fail'::text, false);
+ length 
+--------
+     11
+(1 row)
+
+COMMIT;
+ERROR:  failed for one ok fail
+CONTEXT:  PL/pgSQL function lob_ref.fail(text) line 4 at RAISE
+LOB in column "c" of table "ft"
+SELECT id, c::text FROM ft ORDER BY id;
+ id |   c    
+----+--------
+  1 | one ok
+  2 | two+
+(2 rows)
+
+DROP TABLE ft;
+--
+-- Cursors, prepared statements, and two-phase commit
+--
+BEGIN;
+DECLARE cur CURSOR FOR SELECT id, c FROM lt ORDER BY id;
+FETCH cur \gset
+SELECT id FROM lt WHERE id = 1 FOR UPDATE;
+ id 
+----
+  1
+(1 row)
+
+SELECT length FROM ora_lob_trim(:'lob_ref_2', 5, false);
+ length 
+--------
+      5
+(1 row)
+
+-- it has the snapshot of when it was opened
+DECLARE cur2 CURSOR FOR SELECT c FROM lt WHERE id = 1;
+MOVE ABSOLUTE 0 cur;
+FETCH cur \gset again_
+\echo :again_c
+J   o+ one four five six
+FETCH cur2 \gset
+\echo :c
+J   o
+ROLLBACK;
+BEGIN;
+DECLARE cur CURSOR WITH HOLD FOR SELECT c FROM lt WHERE id = 1;
+COMMIT;
+FETCH cur \gset
+SELECT * FROM ora_lob_append(:'lob_ref_1', 'x'::text, false);
+ERROR:  row containing the LOB value is not locked
+DETAIL:  The transaction in which the LOB was selected has ended.
+CLOSE cur;
+SELECT c FROM lt WHERE id = $1 FOR UPDATE \bind 1 \gdesc
+  Column   |    Type     
+-----------+-------------
+ c         | text
+ lob_ref_1 | ora_lob_ref
+(2 rows)
+
+BEGIN;
+SELECT c FROM lt WHERE id = $1 FOR UPDATE \bind 1 \gset
+SELECT length FROM ora_lob_append($1, $2::text, false) \bind :lob_ref_1 ' bound' \g
+ length 
+--------
+     30
+(1 row)
+
+SELECT c::text FROM lt WHERE id = 1;
+               c                
+--------------------------------
+ J   o+ one four five six bound
+(1 row)
+
+ROLLBACK;
+SET ivorysql.lob_references = off;
+SELECT c FROM lt WHERE id = 1;
+            c             
+--------------------------
+ J   o+ one four five six
+(1 row)
+
+RESET SESSION AUTHORIZATION;
+RESET client_min_messages;
+DROP SCHEMA lob_ref CASCADE;
+NOTICE:  drop cascades to 9 other objects
+DETAIL:  drop cascades to table lt
+drop cascades to function lt_trigger()
+drop cascades to view lt_view
+drop cascades to table secret
+drop cascades to function leak()
+drop cascades to function write_it(text)
+drop cascades to function who(text)
+drop cascades to table trap
+drop cascades to function fail(text)
+DROP USER regress_lob_owner;
+DROP USER regress_lob_user;

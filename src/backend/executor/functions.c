@@ -34,6 +34,7 @@
 #include "utils/funccache.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_lob.h"
 #include "utils/plancache.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
@@ -1675,6 +1676,9 @@ fmgr_sql(PG_FUNCTION_ARGS)
 
 		if (es->status == F_EXEC_START)
 		{
+			/* Changes of LOBs have to be in the table */
+			OraLobFlush();
+
 			/*
 			 * If not read-only, be sure to advance the command counter for
 			 * each command, so that all work to date in this transaction is

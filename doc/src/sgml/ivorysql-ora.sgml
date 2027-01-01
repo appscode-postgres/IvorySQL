@@ -305,7 +305,7 @@
   </para>
 
   <sect3 id="ivorysql-ora-lob-values">
-   <title>LOBs Are Values</title>
+   <title>Variables</title>
 
    <para>
     In <productname>Oracle</productname>, a variable has a locator of a LOB.
@@ -315,63 +315,172 @@
    </para>
 
    <para>
-    For a LOB in a table there is a difference.  If a program gets its locator
-    with <literal>SELECT ... FOR UPDATE</literal> or <literal>RETURNING
-    INTO</literal>, <literal>DBMS_LOB</literal> changes the table in
-    <productname>Oracle</productname>.  Here it could only change the copy.
-    This is an error, so that no change is lost without notice:
+    Along with a LOB of a table, a variable has a reference to the row and
+    column that it comes from.  <literal>DBMS_LOB</literal> changes the table,
+    too, if the program got the LOB from a <command>SELECT</command>, a cursor,
+    or the <literal>RETURNING</literal> of an <command>INSERT</command>,
+    <command>UPDATE</command> or <command>MERGE</command>:
 <programlisting>
-INSERT INTO docs (id, text) VALUES (1, EMPTY_CLOB()) RETURNING text INTO v;
+INSERT INTO docs (id, body) VALUES (1, EMPTY_CLOB()) RETURNING body INTO v;
 DBMS_LOB.WRITEAPPEND(v, 5, 'Hello');
-ERROR:  DBMS_LOB.WRITEAPPEND cannot change a LOB in a table
 </programlisting>
-    Build the value first, and then store it:
-<programlisting>
-DBMS_LOB.CREATETEMPORARY(v, TRUE);
-DBMS_LOB.WRITEAPPEND(v, 5, 'Hello');
-INSERT INTO docs (id, text) VALUES (1, v);
-</programlisting>
-    To change a LOB that is in the table already, read it without
-    <literal>FOR UPDATE</literal>, or copy it to a temporary LOB with
-    <function>DBMS_LOB.COPY</function>, and store the result with
-    <command>UPDATE</command>.
+    The transaction needs a lock on the row, from <literal>SELECT ... FOR
+    UPDATE</literal> or an earlier change.  Otherwise the write fails with
+    <literal>ORA-22920</literal>.  It fails with <literal>ORA-22922</literal> if
+    another statement has replaced the LOB since it was selected, or if the
+    table was truncated, rewritten or dropped, and with
+    <literal>ORA-22275</literal> if the row was deleted.
    </para>
 
    <para>
-    The error also occurs if the LOB is in a field of a record or in an element
-    of a collection, also after <literal>BULK COLLECT</literal>, comes from a
-    cursor or from <command>EXECUTE IMMEDIATE</command>, or was assigned to
-    another variable, passed to a procedure, or returned by a PL/iSQL routine.
-    If a record or a collection as a whole is assigned to another one, all LOBs
-    in it can count as LOBs of a table.
+    The reference stays with the LOB if the variable is assigned to another one,
+    also in a record or a collection, if it is an argument or the result of a
+    routine of PL/iSQL, or the result of <literal>CASE</literal>,
+    <function>NVL</function> or <function>DECODE</function>.  Other expressions
+    make a new, temporary LOB.
    </para>
 
    <para>
-    <emphasis>It is not detected, and the change doesn't reach the
-    table</emphasis>, if the LOB was
-    <itemizedlist>
-     <listitem>
-      <para>
-       passed to or returned from a routine in a record or a collection, or
-       passed as an element of a collection to a parameter that is only
-       <literal>IN</literal>
-      </para>
-     </listitem>
-     <listitem>
-      <para>
-       passed as an argument of a function that is called in an expression
-      </para>
-     </listitem>
-     <listitem>
-      <para>
-       selected again from a variable (<literal>SELECT v INTO w FROM
-       dual</literal>)
-      </para>
-     </listitem>
-     <listitem>
-      <para>changed by a client program</para>
-     </listitem>
-    </itemizedlist>
+    Writing is an error if the LOB was selected from a view or a subquery, from
+    a query with <literal>UNION</literal>, <literal>DISTINCT</literal> or
+    <literal>GROUP BY</literal>, or from a table with a rule for
+    <command>UPDATE</command>.  It is also one if the LOB is in a record that is
+    a field of another record, or in a collection that was an argument or the
+    result of a routine, or a field of a record.  To change only the variable
+    in these cases, copy the LOB to a temporary one with
+    <function>DBMS_LOB.COPY</function> first.
+   </para>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-lob-writing">
+   <title>Writing to LOBs in Tables</title>
+
+   <para>
+    The changes of a LOB are collected in memory.  They are stored in the table
+    before the next statement that could see them, before the current user
+    changes, and at <command>COMMIT</command>.  So many small writes in a row
+    are cheap, while each change of writing and other statements stores the
+    whole LOB.  <varname>ivorysql.lob_write_buffers</varname> limits the memory
+    for this in a session; the default is 64 MB.  If it is exceeded, the LOBs
+    that were not written to for the longest time are stored.  The LOB in use
+    can need more.
+   </para>
+
+   <para>
+    Storing a LOB is an <command>UPDATE</command> of its column by the current
+    user.  The user needs the rights to select and to update the column, and
+    policies for row-level security, constraints, generated columns, indexes and
+    logical replication work as for any other <command>UPDATE</command>.  If it
+    violates a constraint, then the statement or the <command>COMMIT</command>
+    that stores the LOB fails.  <productname>Oracle</productname> doesn't check
+    <literal>CHECK</literal> constraints in this case.
+   </para>
+
+   <para>
+    As in <productname>Oracle</productname>, <emphasis>triggers don't
+    fire</emphasis> for writes to a LOB, except constraint triggers.  If a
+    trigger computes something from the LOB, this gets out of date:
+<programlisting>
+CREATE TRIGGER docs_tsv BEFORE INSERT OR UPDATE ON docs
+  FOR EACH ROW EXECUTE FUNCTION tsvector_update_trigger(tsv, 'pg_catalog.english', body);
+</programlisting>
+    Use a generated column instead, which is always right:
+<programlisting>
+ALTER TABLE docs ADD tsv tsvector
+  GENERATED ALWAYS AS (to_tsvector('pg_catalog.english', body)) STORED;
+</programlisting>
+    Triggers for an audit or a queue don't see these writes, either.
+   </para>
+
+   <para>
+    After <command>ROLLBACK TO SAVEPOINT</command>, and after a block whose
+    exception was handled, a LOB has the value again that it had at that time,
+    in the table and in the variables that have written to it.  After
+    <command>COMMIT</command> and <command>ROLLBACK</command> a program has to
+    select the LOB again before it can write.
+   </para>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-lob-references">
+   <title>References for Client Programs</title>
+
+   <indexterm>
+    <primary>ora_lob_ref</primary>
+   </indexterm>
+
+   <para>
+    A client program, such as a driver for <productname>Oracle</productname>
+    programs, can write to a LOB in a table through a reference.  If it sets
+    <varname>ivorysql.lob_references</varname> to <literal>on</literal>, the
+    results of its queries have an additional column of type
+    <type>ora_lob_ref</type> at the end for each column that is a
+    <type>CLOB</type>, <type>NCLOB</type> or <type>BLOB</type>, in the same
+    order.  Its name is <literal>lob_ref_<replaceable>n</replaceable></literal>,
+    where <replaceable>n</replaceable> is the number of the other column.  It is
+    null if the LOB doesn't come directly from a table.  Queries with
+    <literal>UNION</literal>, <literal>DISTINCT</literal>, <literal>GROUP
+    BY</literal> or aggregates have no such columns.  The setting applies to
+    statements that are parsed while it is on, and to <command>FETCH</command>
+    from a cursor that was opened with it or by PL/iSQL.  It can't be set in
+    <filename>postgresql.conf</filename> or for a user or database, and it has
+    an effect only on the port for <productname>Oracle</productname>.
+   </para>
+
+   <table id="ivorysql-ora-lob-functions">
+    <title>Functions for LOB References</title>
+    <tgroup cols="2">
+     <thead>
+      <row>
+       <entry>Function</entry>
+       <entry>Description</entry>
+      </row>
+     </thead>
+     <tbody>
+      <row>
+       <entry><function>ora_lob_write</function>(<parameter>ref</parameter>, <parameter>offset</parameter> <type>bigint</type>, <parameter>data</parameter> <type>text</type> or <type>bytea</type>, <parameter>utf16</parameter> <type>boolean</type>)</entry>
+       <entry>Overwrites the LOB from the offset on, which starts at 1.  A gap after the old end is filled with spaces or zero bytes.</entry>
+      </row>
+      <row>
+       <entry><function>ora_lob_append</function>(<parameter>ref</parameter>, <parameter>data</parameter> <type>text</type> or <type>bytea</type>, <parameter>utf16</parameter> <type>boolean</type>)</entry>
+       <entry>Appends to the LOB.</entry>
+      </row>
+      <row>
+       <entry><function>ora_lob_trim</function>(<parameter>ref</parameter>, <parameter>newlen</parameter> <type>bigint</type>, <parameter>utf16</parameter> <type>boolean</type>)</entry>
+       <entry>Shortens the LOB.</entry>
+      </row>
+      <row>
+       <entry><function>ora_lob_erase</function>(<parameter>ref</parameter>, <parameter>offset</parameter> <type>bigint</type>, <parameter>amount</parameter> <type>bigint</type>, <parameter>utf16</parameter> <type>boolean</type>)</entry>
+       <entry>Overwrites a part with spaces or zero bytes.  The result also has the column <structfield>erased</structfield> with the amount.</entry>
+      </row>
+      <row>
+       <entry><function>ora_lob_length</function>(<parameter>ref</parameter>, <parameter>utf16</parameter> <type>boolean</type>)</entry>
+       <entry>Returns <structfield>length</structfield> and <structfield>version</structfield>.</entry>
+      </row>
+      <row>
+       <entry><function>ora_lob_read_clob</function>(<parameter>ref</parameter>, <parameter>offset</parameter> <type>bigint</type>, <parameter>amount</parameter> <type>bigint</type>, <parameter>utf16</parameter> <type>boolean</type>), <function>ora_lob_read_blob</function></entry>
+       <entry>Returns <structfield>data</structfield> and <structfield>version</structfield>.</entry>
+      </row>
+     </tbody>
+    </tgroup>
+   </table>
+
+   <para>
+    The functions that write return the new <structfield>length</structfield>, a
+    <structfield>version</structfield> that changes with each write, and
+    <structfield>is_current</structfield>, which is false if the LOB had been
+    changed through another reference since this one was made or last written to.
+    Lengths and offsets are in characters for a <type>CLOB</type>, or in units
+    of UTF-16 if <parameter>utf16</parameter> is true, as in
+    <productname>Oracle</productname>.  It is an error to cut a surrogate pair
+    in half (<literal>ORA-22831</literal>).
+   </para>
+
+   <para>
+    A reference is valid until the end of the transaction, in the session and
+    for the user that it was made for.  The server signs references, and
+    rejects any that it didn't make.  Reading through one returns the LOB as it
+    was selected or, once something has been written through this reference, as
+    it is now.
    </para>
   </sect3>
 
@@ -403,12 +512,6 @@ INSERT INTO docs (id, text) VALUES (1, v);
      <para>
       <function>SUBSTR</function> returns as many characters as were asked for,
       even if they have more than 32767 bytes.
-     </para>
-    </listitem>
-    <listitem>
-     <para>
-      Every change copies the whole LOB.  Use <function>WRITEAPPEND</function>
-      with big pieces if a LOB has many megabytes.
      </para>
     </listitem>
     <listitem>

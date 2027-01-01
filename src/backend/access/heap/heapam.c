@@ -1957,6 +1957,173 @@ heap_get_latest_tid(TableScanDesc sscan,
 
 
 /*
+ *	heap_own_version - what became of a version of a row in our transaction?
+ *
+ * "tid" and "xmin" (InvalidTransactionId if it isn't known) identify the
+ * version.  If "copy" isn't NULL, it gets a copy of the tuple, unless the
+ * version doesn't exist.  If "locked" isn't NULL, it is set to whether our
+ * transaction created the version or has locked the row in a mode that keeps
+ * others from updating it.
+ *
+ * If our transaction replaced it, *next_tid and *next_xmin are those of the
+ * version that follows.  Our own old versions are not removed while we run, so
+ * the chain is complete.
+ */
+HeapOwnVersion
+heap_own_version(Relation relation, const ItemPointerData *tid, TransactionId xmin,
+				 HeapTuple *copy, bool *locked,
+				 ItemPointer next_tid, TransactionId *next_xmin)
+{
+	Buffer		buffer;
+	Page		page;
+	ItemId		lp;
+	HeapTupleData tuple;
+	HeapTupleHeader htup;
+	TransactionId update_xid = InvalidTransactionId;
+	HeapOwnVersion result = HEAP_OWN_NONE;
+	bool		is_locked = false;
+
+	if (!ItemPointerIsValid(tid) ||
+		ItemPointerGetBlockNumber(tid) >= RelationGetNumberOfBlocks(relation))
+		return HEAP_OWN_NONE;
+
+	buffer = ReadBuffer(relation, ItemPointerGetBlockNumber(tid));
+	LockBuffer(buffer, BUFFER_LOCK_SHARE);
+	page = BufferGetPage(buffer);
+	if (ItemPointerGetOffsetNumber(tid) > PageGetMaxOffsetNumber(page))
+		goto done;
+	lp = PageGetItemId(page, ItemPointerGetOffsetNumber(tid));
+	if (!ItemIdIsNormal(lp))
+		goto done;
+
+	htup = (HeapTupleHeader) PageGetItem(page, lp);
+	if (TransactionIdIsValid(xmin) &&
+		!TransactionIdEquals(HeapTupleHeaderGetRawXmin(htup), xmin))
+		goto done;
+	xmin = HeapTupleHeaderGetRawXmin(htup);
+	if (TransactionIdIsCurrentTransactionId(xmin))
+		is_locked = true;
+	else if (!HeapTupleHeaderXminCommitted(htup) &&
+			 (HeapTupleHeaderXminInvalid(htup) ||
+			  TransactionIdIsInProgress(xmin) ||
+			  !TransactionIdDidCommit(xmin)))
+		goto done;
+
+	result = HEAP_OWN_NEWEST;
+	if (!(htup->t_infomask & HEAP_XMAX_INVALID))
+	{
+		if (htup->t_infomask & HEAP_XMAX_IS_MULTI)
+		{
+			MultiXactMember *members;
+			int			nmembers;
+
+			nmembers = GetMultiXactIdMembers(HeapTupleHeaderGetRawXmax(htup), &members,
+											 false,
+											 HEAP_XMAX_IS_LOCKED_ONLY(htup->t_infomask));
+			for (int i = 0; i < nmembers; i++)
+			{
+				if (members[i].status >= MultiXactStatusForNoKeyUpdate &&
+					TransactionIdIsCurrentTransactionId(members[i].xid))
+					is_locked = true;
+			}
+			if (nmembers > 0)
+				pfree(members);
+		}
+		else if (HEAP_XMAX_IS_LOCKED_ONLY(htup->t_infomask) &&
+				 HEAP_XMAX_IS_EXCL_LOCKED(htup->t_infomask) &&
+				 TransactionIdIsCurrentTransactionId(HeapTupleHeaderGetRawXmax(htup)))
+			is_locked = true;
+
+		if (!HEAP_XMAX_IS_LOCKED_ONLY(htup->t_infomask))
+			update_xid = HeapTupleHeaderGetUpdateXid(htup);
+	}
+
+	if (TransactionIdIsValid(update_xid))
+	{
+		if (TransactionIdIsCurrentTransactionId(update_xid))
+		{
+			if (HeapTupleHeaderIndicatesMovedPartitions(htup))
+				result = HEAP_OWN_MOVED;
+			else if (ItemPointerEquals(&htup->t_ctid, tid))
+				result = HEAP_OWN_DELETED;
+			else
+			{
+				result = HEAP_OWN_UPDATED;
+				if (next_tid != NULL)
+					*next_tid = htup->t_ctid;
+				if (next_xmin != NULL)
+					*next_xmin = update_xid;
+			}
+		}
+		else if (TransactionIdIsInProgress(update_xid) ||
+				 TransactionIdDidCommit(update_xid))
+			result = HEAP_OWN_OTHER;
+	}
+
+	if (copy != NULL)
+	{
+		tuple.t_data = htup;
+		tuple.t_len = ItemIdGetLength(lp);
+		tuple.t_self = *tid;
+		tuple.t_tableOid = RelationGetRelid(relation);
+		*copy = heap_copytuple(&tuple);
+	}
+
+done:
+	UnlockReleaseBuffer(buffer);
+	if (locked != NULL)
+		*locked = is_locked;
+	return result;
+}
+
+/*
+ *	heap_get_own_latest_tid - follow the updates that our transaction made
+ *
+ * On entry, *tid is a version of a row and *xmin its xmin, if it's known, or
+ * InvalidTransactionId.  They are replaced by those of the newest version that
+ * our own transaction made of it, which can be the same.  Updates by others,
+ * and those of a subtransaction that was rolled back, are not followed.
+ *
+ * Returns false if there is no such version, or if our transaction deleted the
+ * row or moved it to another partition.
+ */
+bool
+heap_get_own_latest_tid(Relation relation, ItemPointer tid, TransactionId *xmin)
+{
+	ItemPointerData cur = *tid;
+	TransactionId cur_xmin = *xmin;
+
+	for (;;)
+	{
+		ItemPointerData next;
+		TransactionId next_xmin;
+		HeapTuple	tuple;
+
+		CHECK_FOR_INTERRUPTS();
+		switch (heap_own_version(relation, &cur, cur_xmin, &tuple, NULL, &next, &next_xmin))
+		{
+			case HEAP_OWN_NEWEST:
+			case HEAP_OWN_OTHER:
+				*tid = cur;
+				*xmin = HeapTupleHeaderGetRawXmin(tuple->t_data);
+				heap_freetuple(tuple);
+				return true;
+			case HEAP_OWN_UPDATED:
+				heap_freetuple(tuple);
+				cur = next;
+				cur_xmin = next_xmin;
+				break;
+			case HEAP_OWN_DELETED:
+			case HEAP_OWN_MOVED:
+				heap_freetuple(tuple);
+				return false;
+			case HEAP_OWN_NONE:
+				return false;
+		}
+	}
+}
+
+/*
  * UpdateXmaxHintBits - update tuple hint bits after xmax transaction ends
  *
  * This is called after we have waited for the XMAX transaction to terminate.

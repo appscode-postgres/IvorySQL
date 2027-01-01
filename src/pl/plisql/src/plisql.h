@@ -25,6 +25,7 @@
 #include "nodes/parsenodes.h"
 #include "utils/expandedrecord.h"
 #include "parser/parse_ora_condcomp.h"
+#include "utils/ora_lob.h"
 #include "utils/packagecache.h"
 #include "utils/typcache.h"
 
@@ -444,6 +445,25 @@ typedef enum PLiSQL_cursor_attribute_kind
 } PLiSQL_cursor_attribute_kind;
 
 /*
+ * The LOBs of tables that a value has, see pl_lob.c.  "field" is the position
+ * of the field of a record, not counting dropped ones, or 0 for the value
+ * itself.  PLISQL_LOB_ANY_FIELD means that we know of a LOB, but not where.
+ */
+#define PLISQL_LOB_ANY_FIELD	(-1)
+
+typedef struct PLiSQL_lob_ref
+{
+	int			field;
+	OraLobVar	lob;
+} PLiSQL_lob_ref;
+
+typedef struct PLiSQL_lobs
+{
+	int			nrefs;
+	PLiSQL_lob_ref refs[FLEXIBLE_ARRAY_MEMBER];
+} PLiSQL_lobs;
+
+/*
  * Scalar variable
  *
  * DTYPE_VAR and DTYPE_PROMISE datums both use this struct type.
@@ -488,7 +508,8 @@ typedef struct PLiSQL_var
 	Datum		value;
 	bool		isnull;
 	bool		freeval;
-	bool		lob_locator;	/* CLOB or BLOB of a table, see lob_columns() */
+	PLiSQL_lobs *lobs;			/* if it is a CLOB or BLOB of a table */
+	OraLobBuffer *lob_buffer;	/* if DBMS_LOB can change value in place */
 
 	/*
 	 * Collection variables (datatype->tbltype != NULL) keep their
@@ -624,6 +645,7 @@ typedef struct PLiSQL_row
 	PLiSQL_type **fieldtypes;
 	bool		has_defaults;	/* any defaults, also of nested records? */
 	bool		constrained;	/* any constraints of fields or elements? */
+	bool		first_is_done;	/* assignments skip the first variable */
 }			PLiSQL_row;
 
 /*
@@ -751,8 +773,8 @@ typedef struct PLiSQL_rec
 	ExpandedRecordHeader *erh;
 
 	List	   *field_colls;	/* of PLiSQL_field_coll; see there */
-	/* Fields with a CLOB or BLOB of a table; allocated with erh */
-	Bitmapset  *lob_locators;
+	PLiSQL_lobs *lobs;			/* fields with a CLOB or BLOB of a table;
+								 * allocated with erh */
 }			PLiSQL_rec;
 
 /*
@@ -1040,6 +1062,8 @@ typedef struct PLiSQL_stmt_call
 	PLiSQL_variable *target;
 	bool		has_element_targets;	/* any OUT argument in the
 										 * element_targets of expr? */
+	bool		writes_lob;		/* a procedure of DBMS_LOB that changes its
+								 * first argument */
 }			PLiSQL_stmt_call;
 
 /*
@@ -1738,7 +1762,14 @@ typedef struct PLiSQL_execstate
 	bool		retisnull;
 	Oid			rettype;		/* type of current retval */
 	bool		retpkgvar;		/* ret comes from a package'var */
-	bool		ret_lob_locator;	/* ret is a CLOB or BLOB of a table */
+	PLiSQL_lobs *ret_lobs;		/* LOBs of tables in ret */
+	struct PLiSQL_execstate *caller;	/* other routine that is running */
+	OraLobRollback lob_rollback;	/* variables may have LOBs with writes
+									 * that were rolled back */
+	PLiSQL_lobs *written_lob;	/* this is a procedure of DBMS_LOB that
+								 * writes to the LOB of a table */
+	PLiSQL_var *lob_argument;	/* ... and the LOB that it changes */
+	bool		lob_in_place;	/* it has changed the caller's variable */
 
 	Oid			fn_rettype;		/* info about declared function rettype */
 	bool		retistuple;
@@ -2246,6 +2277,33 @@ extern void plisql_resolve_gotos(PLiSQL_stmt_block * block, yyscan_t yyscanner);
 /*
  * Functions in pl_exec.c
  */
+/*
+ * What runs: the innermost routine, and the call that is about to happen.  The
+ * handlers restore it when the routine has ended, also with an error.
+ */
+typedef struct PLiSQL_routine_state
+{
+	PLiSQL_execstate *estate;
+	struct LobCall *call;
+} PLiSQL_routine_state;
+
+extern PLiSQL_routine_state plisql_routine_state;
+
+/*
+ * Functions in pl_lob.c
+ */
+extern const PLiSQL_lobs *plisql_unknown_lobs(void);
+extern PLiSQL_lobs *plisql_copy_lobs(MemoryContext cxt, const PLiSQL_lobs *lobs);
+extern bool plisql_can_have_lob(Oid typid);
+extern int	plisql_field_position(TupleDesc tupdesc, int attnum);
+extern PLiSQL_lobs *plisql_lobs_of_field(const PLiSQL_lobs *lobs, int field, Oid typid);
+extern PLiSQL_lobs *plisql_lobs_for_type(MemoryContext cxt, Oid typid,
+										 TupleDesc tupdesc, const PLiSQL_lobs *lobs);
+extern PLiSQL_lobs *plisql_replace_lobs_of_field(MemoryContext cxt, const PLiSQL_lobs *lobs,
+												 int field, const PLiSQL_lobs *new);
+extern PLiSQL_lobs **plisql_take_lob_columns(SPITupleTable *tuptab);
+extern PLiSQL_lobs **plisql_unknown_lob_columns(SPITupleTable *tuptab, List *targetlist);
+
 extern Datum plisql_exec_function(PLiSQL_function * func,
 								  FunctionCallInfo fcinfo,
 								  EState *simple_eval_estate,
