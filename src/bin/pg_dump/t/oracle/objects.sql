@@ -311,6 +311,7 @@ CREATE VIEW hier AS SELECT level lv, id, name, SYS_CONNECT_BY_PATH(name, '/') pa
 CREATE VIEW top2 AS SELECT id, name FROM emp WHERE ROWNUM <= 2;
 CREATE VIEW dates AS SELECT id, hired + 1 AS nextday, TO_CHAR(hired, 'YYYY') y, NVL(name, 'none') n FROM emp;
 CREATE VIEW ro AS SELECT * FROM dept WITH READ ONLY;
+CREATE VIEW decoded AS SELECT id, DECODE(mgr, NULL, 1, (SELECT MIN(id) FROM emp), 2, 3) d, CASE CAST('ab' AS varchar2(4)) WHEN HEXTORAW('AB') THEN 1 ELSE 0 END c FROM emp;
 
 -- NUMBER functions, and a NUMBER argument that is converted to the type of the parameter
 CREATE FUNCTION int_arg(a int) RETURN int IS BEGIN RETURN a * 2; END;

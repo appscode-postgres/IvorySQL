@@ -22432,7 +22432,6 @@ case_expr:	CASE case_arg when_clause_list case_default END_P
 							CaseWhen *w = makeNode(CaseWhen);
 
 							w->expr = (Expr *) lfirst(cell);
-							w->orig_expr = copyObject(w->expr);
 							cell = lnext(pars_list, cell);
 							w->result = (Expr *) lfirst(cell);
 							cell = lnext(pars_list, cell);

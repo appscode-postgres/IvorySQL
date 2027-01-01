@@ -1379,7 +1379,7 @@ typedef struct CaseExpr
 	List	   *args;			/* the arguments (list of WHEN clauses) */
 	Expr	   *defresult;		/* the default result (ELSE clause) */
 	ParseLoc	location;		/* token location, or -1 if unknown */
-	bool		is_decode;
+	bool		is_decode;		/* Oracle's DECODE, where NULL matches NULL */
 } CaseExpr;
 
 /*
@@ -1389,7 +1389,6 @@ typedef struct CaseWhen
 {
 	Expr		xpr;
 	Expr	   *expr;			/* condition expression */
-	Expr	   *orig_expr;
 	Expr	   *result;			/* substitution result */
 	ParseLoc	location;		/* token location, or -1 if unknown */
 } CaseWhen;

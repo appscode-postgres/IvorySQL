@@ -46,6 +46,7 @@ SELECT tableoid::regclass, * FROM part_h ORDER BY id;
 SELECT * FROM hier ORDER BY id;
 SELECT * FROM top2;
 SELECT * FROM dates ORDER BY id;
+SELECT * FROM decoded ORDER BY id;
 SELECT * FROM mv ORDER BY id;
 SELECT * FROM rounded ORDER BY id;
 SELECT * FROM converted ORDER BY id;
