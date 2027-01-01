@@ -915,6 +915,7 @@ ExecAlterOwnerStmt(AlterOwnerStmt *stmt)
 		case OBJECT_PACKAGE:
 		case OBJECT_SYNONYM:
 		case OBJECT_PUBLIC_SYNONYM:
+		case OBJECT_CONTEXT:
 		case OBJECT_LANGUAGE:
 		case OBJECT_LARGEOBJECT:
 		case OBJECT_OPERATOR:

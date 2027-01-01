@@ -584,3 +584,15 @@ DELETE FROM rk_logged WHERE id = 1;
 CREATE TRIGGER rk_trg AFTER INSERT ON rk_logged FOR EACH ROW
 BEGIN INSERT INTO rk_log VALUES (:new.id, rpad('l', 9000, 'm')); END;
 /
+
+-- Contexts, one with a package and one with a procedure that doesn't exist yet
+CREATE CONTEXT app_ctx USING ctx_pkg;
+COMMENT ON CONTEXT app_ctx IS 'for the row filter';
+CREATE CONTEXT "Later Ctx" USING app.later_proc;
+CREATE PACKAGE ctx_pkg IS PROCEDURE login(who varchar2); END;
+/
+CREATE PACKAGE BODY ctx_pkg IS
+  PROCEDURE login(who varchar2) IS BEGIN DBMS_SESSION.SET_CONTEXT('app_ctx', 'who', who); END;
+END;
+/
+CREATE VIEW ctx_view AS SELECT SYS_CONTEXT('app_ctx', 'who') AS who, SYS_CONTEXT('app_ctx', 'who', 2) AS start FROM dual;

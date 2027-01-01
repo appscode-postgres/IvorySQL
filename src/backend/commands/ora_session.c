@@ -547,27 +547,36 @@ set_constraints(const char *value)
 }
 
 /*
- * Does the database sort strings by their bytes?  The view
- * NLS_SESSION_PARAMETERS must give the same answer.
+ * Get the locale that the database sorts and compares strings by, or NULL if
+ * it does that in binary order.  The view _ora_database_order must give the
+ * same answer.
  */
-static bool
-database_order_is_binary(void)
+char *
+OraDatabaseLocale(void)
 {
 	HeapTuple	tup = SearchSysCache1(DATABASEOID, ObjectIdGetDatum(MyDatabaseId));
 	char		provider;
-	char	   *collate;
-	bool		result;
+	char	   *result;
+	Datum		datum;
+	bool		isnull;
 
 	if (!HeapTupleIsValid(tup))
 		elog(ERROR, "cache lookup failed for database %u", MyDatabaseId);
 	provider = ((Form_pg_database) GETSTRUCT(tup))->datlocprovider;
-	collate = TextDatumGetCString(SysCacheGetAttrNotNull(DATABASEOID, tup,
-														 Anum_pg_database_datcollate));
-	result = provider == COLLPROVIDER_BUILTIN ||
+	result = TextDatumGetCString(SysCacheGetAttrNotNull(DATABASEOID, tup,
+														Anum_pg_database_datcollate));
+	if (provider == COLLPROVIDER_BUILTIN ||
 		(provider == COLLPROVIDER_LIBC &&
-		 (strcmp(collate, "C") == 0 || strcmp(collate, "POSIX") == 0 ||
-		  pg_strcasecmp(collate, "C.UTF-8") == 0 ||
-		  pg_strcasecmp(collate, "C.UTF8") == 0));
+		 (strcmp(result, "C") == 0 || strcmp(result, "POSIX") == 0 ||
+		  pg_strcasecmp(result, "C.UTF-8") == 0 ||
+		  pg_strcasecmp(result, "C.UTF8") == 0)))
+		result = NULL;
+	else
+	{
+		datum = SysCacheGetAttr(DATABASEOID, tup, Anum_pg_database_datlocale, &isnull);
+		if (!isnull)
+			result = TextDatumGetCString(datum);
+	}
 	ReleaseSysCache(tup);
 	return result;
 }
@@ -649,7 +658,7 @@ ExecAlterSession(List *settings)
 	 * Clients send this when they connect, without anybody having thought
 	 * about it, so an error would only keep them out.
 	 */
-	if (is_order && !database_order_is_binary())
+	if (is_order && OraDatabaseLocale() != NULL)
 		ereport(WARNING,
 				(errmsg("strings are sorted and compared by the locale of the database, not in binary order"),
 				 errhint("Use COLLATE \"C\" where the order matters, or create the database with the locale C.")));

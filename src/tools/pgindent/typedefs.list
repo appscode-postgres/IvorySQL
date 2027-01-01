@@ -576,6 +576,7 @@ CoverExt
 CoverPos
 CreateAmStmt
 CreateCastStmt
+CreateContextStmt
 CreateConversionStmt
 CreateDBRelInfo
 CreateDBStrategy
@@ -921,6 +922,7 @@ FormData_pg_cast
 FormData_pg_class
 FormData_pg_collation
 FormData_pg_constraint
+FormData_pg_context
 FormData_pg_conversion
 FormData_pg_database
 FormData_pg_db_role_setting
@@ -987,6 +989,7 @@ Form_pg_cast
 Form_pg_class
 Form_pg_collation
 Form_pg_constraint
+Form_pg_context
 Form_pg_conversion
 Form_pg_database
 Form_pg_db_role_setting

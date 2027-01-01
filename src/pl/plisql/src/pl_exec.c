@@ -16842,6 +16842,60 @@ plisql_get_current_exception_sqlerrcode(void)
 }
 
 /*
+ * plisql_is_called_by
+ *
+ * Is a package, or a procedure or function of its own, on the call stack?  This
+ * decides who may set the attributes of an application context.
+ */
+bool
+plisql_is_called_by(const char *schema, const char *name)
+{
+	Oid			nspid = get_namespace_oid(schema, true);
+
+	if (!OidIsValid(nspid))
+		return false;
+
+	for (ErrorContextCallback *cb = error_context_stack; cb != NULL; cb = cb->previous)
+	{
+		PLiSQL_function *func;
+		HeapTuple	tup;
+		bool		found = false;
+
+		if (cb->callback != plisql_exec_error_callback)
+			continue;
+		func = ((PLiSQL_execstate *) cb->arg)->func;
+
+		if (func->item != NULL)
+		{
+			tup = SearchSysCache1(PKGOID, ObjectIdGetDatum(func->item->pkey));
+			if (HeapTupleIsValid(tup))
+			{
+				Form_pg_package pkg = (Form_pg_package) GETSTRUCT(tup);
+
+				found = pkg->pkgnamespace == nspid &&
+					strcmp(NameStr(pkg->pkgname), name) == 0;
+				ReleaseSysCache(tup);
+			}
+		}
+		else if (OidIsValid(func->fn_oid))
+		{
+			tup = SearchSysCache1(PROCOID, ObjectIdGetDatum(func->fn_oid));
+			if (HeapTupleIsValid(tup))
+			{
+				Form_pg_proc proc = (Form_pg_proc) GETSTRUCT(tup);
+
+				found = proc->pronamespace == nspid &&
+					strcmp(NameStr(proc->proname), name) == 0;
+				ReleaseSysCache(tup);
+			}
+		}
+		if (found)
+			return true;
+	}
+	return false;
+}
+
+/*
  * plisql_get_call_stack
  *
  * Returns the current PL/iSQL call stack as a formatted string, one frame
