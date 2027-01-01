@@ -520,6 +520,9 @@ static void get_declared_field_type(PLiSQL_execstate * estate,
 									Oid *typeId, int32 *typMod, Oid *collation);
 static bool record_has_declared_fields(PLiSQL_rec * rec);
 static bool record_accepts_type(PLiSQL_rec * rec, Oid typeid, int32 typmod);
+static bool get_rowid_fields(PLiSQL_execstate * estate, PLiSQL_rec * rec,
+							 Datum *values, bool *nulls, TupleDesc tupdesc,
+							 Datum **fieldvalues, bool **fieldnulls);
 static ExpandedRecordHeader *make_expanded_record_for_rec(PLiSQL_execstate * estate,
 														  PLiSQL_rec * rec,
 														  TupleDesc srctupdesc,
@@ -10837,6 +10840,76 @@ check_field_count(PLiSQL_rec * rec, TupleDesc fields, TupleDesc source)
 }
 
 /*
+ * A row is assigned to a ROWID or UROWID variable.  If the row has one column,
+ * convert that to the type of the variable, and return the fields of the
+ * result.  Return false if the row has the fields of such a type instead.
+ */
+static bool
+get_rowid_fields(PLiSQL_execstate * estate, PLiSQL_rec * rec,
+				 Datum *values, bool *nulls, TupleDesc tupdesc,
+				 Datum **fieldvalues, bool **fieldnulls)
+{
+	Form_pg_attribute column = NULL;
+	int			ncolumns = 0;
+	Datum		value;
+	bool		isnull;
+	HeapTupleHeader header;
+	HeapTupleData tuple;
+	TupleDesc	rowiddesc;
+
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		if (TupleDescAttr(tupdesc, i)->attisdropped)
+			continue;
+		ncolumns++;
+		column = TupleDescAttr(tupdesc, i);
+	}
+	if (ncolumns == 2 &&
+		TupleDescAttr(tupdesc, 0)->atttypid == OIDOID &&
+		TupleDescAttr(tupdesc, 1)->atttypid == INT8OID)
+		return false;
+	if (ncolumns != 1)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("number of source and target fields in assignment does not match"),
+				 errdetail("Variable \"%s\" takes one value, but the source has %d.",
+						   rec->refname, ncolumns)));
+
+	/* The output of other types, like tid, can look like a ROWID. */
+	if (column->atttypid != ROWIDOID && column->atttypid != UROWIDOID &&
+		column->atttypid != UNKNOWNOID &&
+		TypeCategory(column->atttypid) != TYPCATEGORY_STRING)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("cannot assign a value of type %s to variable \"%s\" of type %s",
+						format_type_be(column->atttypid), rec->refname,
+						format_type_be(rec->datatype->typoid))));
+
+	isnull = nulls[column->attnum - 1];
+	value = exec_cast_value(estate, values[column->attnum - 1], &isnull,
+							column->atttypid, column->atttypmod,
+							rec->datatype->typoid, -1);
+
+	rowiddesc = lookup_rowtype_tupdesc(rec->datatype->typoid, -1);
+	*fieldvalues = eval_mcontext_alloc(estate, rowiddesc->natts * sizeof(Datum));
+	*fieldnulls = eval_mcontext_alloc(estate, rowiddesc->natts * sizeof(bool));
+	if (isnull)
+		memset(*fieldnulls, true, rowiddesc->natts * sizeof(bool));
+	else
+	{
+		header = DatumGetHeapTupleHeader(value);
+		tuple.t_len = HeapTupleHeaderGetDatumLength(header);
+		ItemPointerSetInvalid(&tuple.t_self);
+		tuple.t_tableOid = InvalidOid;
+		tuple.t_data = header;
+		heap_deform_tuple(&tuple, rowiddesc, *fieldvalues, *fieldnulls);
+	}
+	ReleaseTupleDesc(rowiddesc);
+
+	return true;
+}
+
+/*
  * Build an expanded record object suitable for assignment to "rec".
  *
  * Caller must supply either a source tuple descriptor or a source expanded
@@ -10938,15 +11011,6 @@ exec_move_row_from_fields(PLiSQL_execstate * estate,
 	int			anum;
 	int			strict_multiassignment_level = 0;
 
-	HeapTupleHeader tuphd = NULL;
-	Oid			tupType;
-	int32		tupTypmod;
-	TupleDesc	rowidtupdesc;
-	HeapTupleData tuple;
-	Datum	   *r_values = NULL;
-	bool	   *r_nulls = NULL;
-	bool		is_rowid_var = false;
-
 	/*
 	 * The extra check strict strict_multi_assignment can be active, only when
 	 * input tupdesc is specified.
@@ -10973,35 +11037,17 @@ exec_move_row_from_fields(PLiSQL_execstate * estate,
 		if (tupdesc != NULL && record_has_declared_fields(rec))
 			check_field_count(rec, var_tupdesc, tupdesc);
 
-		if (compatible_db == ORA_PARSER && (rec->datatype->typoid == ROWIDOID ||
-											rec->datatype->typoid == UROWIDOID))
-		{
-			is_rowid_var = true;
-
-			for (int i = 0; i < tupdesc->natts; i++)
-			{
-				if (strcmp(NameStr(TupleDescAttr(tupdesc, i)->attname), "rowid") == 0)
-					tuphd = DatumGetHeapTupleHeader(values[i]);
-			}
-
-			if (tuphd)
-			{
-				tupType = HeapTupleHeaderGetTypeId(tuphd);
-				tupTypmod = HeapTupleHeaderGetTypMod(tuphd);
-				rowidtupdesc = lookup_rowtype_tupdesc(tupType, tupTypmod);
-
-				tuple.t_len = HeapTupleHeaderGetDatumLength(tuphd);
-				ItemPointerSetInvalid(&(tuple.t_self));
-				tuple.t_tableOid = InvalidOid;
-				tuple.t_data = tuphd;
-
-				r_values = (Datum *) palloc(rowidtupdesc->natts * sizeof(Datum));
-				r_nulls = (bool *) palloc(rowidtupdesc->natts * sizeof(bool));
-
-				heap_deform_tuple(&tuple, rowidtupdesc, r_values, r_nulls);
-				ReleaseTupleDesc(rowidtupdesc);
-			}
-		}
+		/*
+		 * ROWID and UROWID are composite types, but to the user they are
+		 * scalar ones.  So a query has one column for such a variable, unless
+		 * this is an assignment of the fields of the type.
+		 */
+		if (compatible_db == ORA_PARSER && tupdesc != NULL &&
+			(rec->datatype->typoid == ROWIDOID ||
+			 rec->datatype->typoid == UROWIDOID) &&
+			get_rowid_fields(estate, rec, values, nulls, tupdesc,
+							 &values, &nulls))
+			tupdesc = var_tupdesc;
 
 		/*
 		 * Coerce field values if needed.  This might involve dealing with
@@ -11058,16 +11104,7 @@ exec_move_row_from_fields(PLiSQL_execstate * estate,
 					   TupleDescAttr(tupdesc, anum)->attisdropped)
 					anum++;		/* skip dropped column in tuple */
 
-				if (is_rowid_var && anum < var_tupdesc->natts)
-				{
-					value = r_values[anum];
-					isnull = r_nulls[anum];
-					valtype = attr->atttypid;
-					valtypmod = attr->atttypmod;
-
-					anum++;
-				}
-				else if (anum < td_natts)
+				if (anum < td_natts)
 				{
 					value = values[anum];
 					isnull = nulls[anum];
@@ -11134,11 +11171,6 @@ exec_move_row_from_fields(PLiSQL_execstate * estate,
 
 			values = newvalues;
 			nulls = newnulls;
-
-			if (r_values)
-				pfree(r_values);
-			if (r_nulls)
-				pfree(r_nulls);
 		}
 
 		/* Insert the coerced field values into the new expanded record */
