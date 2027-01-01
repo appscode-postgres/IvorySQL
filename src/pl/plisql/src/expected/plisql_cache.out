@@ -62,8 +62,8 @@ PL/iSQL function show_result_type(text) line 7 at SQL statement
 -- but it's OK if we force plan rebuilding
 discard plans;
 select show_result_type('select 2.0 as a');
-         show_result_type          
------------------------------------
- type pg_catalog.numeric value 2.0
+        show_result_type         
+---------------------------------
+ type pg_catalog.numeric value 2
 (1 row)
 

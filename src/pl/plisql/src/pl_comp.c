@@ -1702,6 +1702,7 @@ plisql_parser_setup(struct ParseState *pstate, PLiSQL_expr * expr)
 	pstate->p_pre_funccall_hook = plisql_pre_funccall;
 	pstate->p_pre_indirection_hook = plisql_pre_indirection;
 	pstate->p_nested_table_hook = plisql_is_nested_table;
+	pstate->p_plisql_expr = (expr->parseMode != RAW_PARSE_DEFAULT);
 
 	if (expr != NULL && expr->func != NULL && expr->func->cur_estate != NULL)
 		expr->coll_param_base = expr->func->cur_estate->ndatums;

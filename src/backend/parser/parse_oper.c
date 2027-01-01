@@ -29,12 +29,14 @@
 #include "parser/parse_type.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
+#include "utils/fmgroids.h"
 #include "utils/hsearch.h"
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/ora_compatible.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
+#include "utils/ora_number.h"
 #include "utils/regproc.h"
 
 
@@ -870,6 +872,28 @@ make_op(ParseState *pstate, List *opname, Node *ltree, Node *rtree,
 	}
 
 	opform = (Form_pg_operator) GETSTRUCT(tup);
+
+	/* Oracle writes a number that is part of a string in its own way */
+	if (compatible_db == ORA_PARSER && ltree != NULL &&
+		(opform->oprcode == F_TEXTANYCAT || opform->oprcode == F_ANYTEXTCAT))
+	{
+		Node	  **number = (opform->oprcode == F_TEXTANYCAT) ? &rtree : &ltree;
+		Node	   *string = OraCoerceNumberToString(pstate, *number, TEXTOID, -1,
+													 COERCION_IMPLICIT,
+													 COERCE_IMPLICIT_CAST, -1);
+
+		if (string != NULL)
+		{
+			*number = string;
+			ltypeId = exprType(ltree);
+			rtypeId = exprType(rtree);
+			ReleaseSysCache(tup);
+			tup = SearchSysCache1(OPEROID, ObjectIdGetDatum(OID_TEXT_CONCAT_OP));
+			if (!HeapTupleIsValid(tup))
+				elog(ERROR, "cache lookup failed for operator %u", OID_TEXT_CONCAT_OP);
+			opform = (Form_pg_operator) GETSTRUCT(tup);
+		}
+	}
 
 	/* Check it's not a shell */
 	if (!RegProcedureIsValid(opform->oprcode))

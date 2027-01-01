@@ -15158,6 +15158,7 @@ get_cast_hashentry(PLiSQL_execstate * estate,
 	plisql_CastExprHashEntry *expr_entry;
 	bool		found;
 	LocalTransactionId curlxid;
+	ParseState *pstate;
 	MemoryContext oldcontext;
 
 	/* Look for existing entry */
@@ -15224,6 +15225,8 @@ get_cast_hashentry(PLiSQL_execstate * estate,
 		 * We use a CaseTestExpr as the base of the coercion tree, since it's
 		 * very cheap to insert the source value for that.
 		 */
+		pstate = make_parsestate(NULL);
+		pstate->p_plisql_expr = true;
 		placeholder = makeNode(CaseTestExpr);
 		placeholder->typeId = srctype;
 		placeholder->typeMod = srctypmod;
@@ -15263,14 +15266,14 @@ get_cast_hashentry(PLiSQL_execstate * estate,
 				  (dsttype == ORACHARCHAROID || dsttype == ORACHARBYTEOID)) ||
 				 ((srctype == ORAVARCHARCHAROID || srctype == ORAVARCHARBYTEOID) &&
 				  (dsttype == ORAVARCHARCHAROID || dsttype == ORAVARCHARBYTEOID))))
-				cast_expr = coerce_to_target_type(NULL,
+				cast_expr = coerce_to_target_type(pstate,
 												  (Node *) placeholder, srctype,
 												  dsttype, dsttypmod,
 												  COERCION_EXPLICIT,
 												  COERCE_IMPLICIT_CAST,
 												  -1);
 			else
-				cast_expr = coerce_to_target_type(NULL,
+				cast_expr = coerce_to_target_type(pstate,
 												  (Node *) placeholder, srctype,
 												  dsttype, dsttypmod,
 												  COERCION_PLPGSQL,
@@ -15300,14 +15303,14 @@ get_cast_hashentry(PLiSQL_execstate * estate,
 
 			/* a string has the hexadecimal digits of a RAW or BLOB */
 			if (hex)
-				cast_expr = coerce_to_target_type(NULL,
+				cast_expr = coerce_to_target_type(pstate,
 												  cast_expr, TEXTOID,
 												  dsttype, dsttypmod,
 												  COERCION_ASSIGNMENT,
 												  COERCE_IMPLICIT_CAST,
 												  -1);
 			else if (dsttypmod != -1)
-				cast_expr = coerce_to_target_type(NULL,
+				cast_expr = coerce_to_target_type(pstate,
 												  cast_expr, dsttype,
 												  dsttype, dsttypmod,
 												  COERCION_ASSIGNMENT,

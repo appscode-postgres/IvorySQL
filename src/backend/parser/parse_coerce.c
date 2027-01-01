@@ -37,6 +37,7 @@
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/ora_nls.h"
+#include "utils/ora_number.h"
 #include "utils/ora_compatible.h"
 #include "utils/ora_raw.h"
 #include "utils/syscache.h"
@@ -688,9 +689,15 @@ coerce_type(ParseState *pstate, Node *node,
 			 * and we need to extract the correct typmod to use from the
 			 * domain's typtypmod.
 			 */
-			result = build_coercion_expression(node, pathtype, funcId,
-											   baseTypeId, baseTypeMod,
-											   ccontext, cformat, location);
+			result = NULL;
+			if (pathtype == COERCION_PATH_COERCEVIAIO)
+				result = OraCoerceNumberToString(pstate, node, baseTypeId,
+												 baseTypeMod, ccontext,
+												 cformat, location);
+			if (result == NULL)
+				result = build_coercion_expression(node, pathtype, funcId,
+												   baseTypeId, baseTypeMod,
+												   ccontext, cformat, location);
 
 			/*
 			 * If domain, coerce to the domain type and relabel with domain

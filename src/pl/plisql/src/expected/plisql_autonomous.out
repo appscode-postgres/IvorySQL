@@ -439,9 +439,9 @@ SELECT test_function_numeric(100.50) AS numeric_result;
 (1 row)
 
 SELECT id, msg FROM autonomous_test WHERE id = 53;
- id |        msg        
-----+-------------------
- 53 | numeric: 115.5750
+ id |       msg        
+----+------------------
+ 53 | numeric: 115.575
 (1 row)
 
 --
@@ -658,7 +658,7 @@ SELECT v FROM autonomous_nls;
                                             v                                            
 -----------------------------------------------------------------------------------------
  -1,5 2,5E+000 24.12.26 10:11:12 24 DEZ 26 10:11:12,500000 24 OKT 03:11:12,500000 -07:00
- 0,1 Nan 
+ ,1 Nan 
 (2 rows)
 
 DROP PROCEDURE test_nls;

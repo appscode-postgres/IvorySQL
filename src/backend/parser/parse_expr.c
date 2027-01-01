@@ -50,6 +50,7 @@
 #include "utils/ora_errnum.h"
 #include "utils/timestamp.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_number.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
 #include "utils/xml.h"
@@ -2243,6 +2244,9 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 		  (((WindowFunc *) result)->winfnoid == F_MAX_BYTEA ||
 		   ((WindowFunc *) result)->winfnoid == F_MIN_BYTEA))))
 		result = OraLabelRaw(result, oracle_raw_type);
+
+	if (pstate->p_plisql_expr && result)
+		result = OraPlsqlToChar(pstate, result);
 
 	return result;
 }

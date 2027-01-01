@@ -13,7 +13,7 @@ CREATE INDEX emp_d1 ON emp (DECODE(job, 'boss', 1, NULL, 2, 3));
 CREATE UNIQUE INDEX emp_d2 ON emp ((DECODE(job, 'boss', 'only one', 'n' || id)));
 INSERT INTO emp VALUES (5, 'ed', 'boss', 60);
 ERROR:  duplicate key value violates unique constraint "emp_d2"
-DETAIL:  Key ((DECODE(job, 'boss'::varchar2, 'only one'::varchar2, ('n'::text || id)::varchar2)))=(only one) already exists.
+DETAIL:  Key ((DECODE(job, 'boss'::varchar2, 'only one'::varchar2, ('n'::text || id::text)::varchar2)))=(only one) already exists.
 SET enable_seqscan = off;
 EXPLAIN (COSTS OFF)
 SELECT name FROM emp WHERE DECODE(job, 'boss', 1, NULL, 2, 3) = 2;

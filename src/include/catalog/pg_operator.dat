@@ -792,7 +792,7 @@
   oprname => '<>', oprleft => 'name', oprright => 'name', oprresult => 'bool',
   oprcom => '<>(name,name)', oprnegate => '=(name,name)', oprcode => 'namene',
   oprrest => 'neqsel', oprjoin => 'neqjoinsel' },
-{ oid => '654', descr => 'concatenate',
+{ oid => '654', oid_symbol => 'OID_TEXT_CONCAT_OP', descr => 'concatenate',
   oprname => '||', oprleft => 'text', oprright => 'text', oprresult => 'text',
   oprcode => 'textcat' },
 

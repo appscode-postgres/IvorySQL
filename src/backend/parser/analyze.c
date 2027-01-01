@@ -4241,6 +4241,10 @@ transformCallStmt(ParseState *pstate, CallStmt *stmt)
 	List	   *outargs = NIL;
 	Query	   *result;
 
+	/* In PL/iSQL, the arguments are expressions of this language */
+	if (pstate->p_pre_funccall_hook != NULL)
+		pstate->p_plisql_expr = true;
+
 	/*
 	 * First, do standard parse analysis on the procedure call and its
 	 * arguments, allowing us to identify the called procedure.
