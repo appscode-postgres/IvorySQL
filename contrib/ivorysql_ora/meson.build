@@ -71,6 +71,7 @@ ivorysql_ora_sql_dependencies = {
     'src/builtin_packages/dbms_lob/dbms_lob--1.1--1.2.sql',
     'src/builtin_packages/utl_raw/utl_raw--1.1--1.2.sql',
     'src/builtin_packages/dbms_db_version/dbms_db_version--1.1--1.2.sql',
+    'src/sysview/view_security--1.1--1.2.sql',
   ),
 }
 
@@ -137,6 +138,7 @@ tests += {
       'ora_merge',
       'datatype_and_func_bugs',
       'ora_sysview',
+      'ora_view_security',
       'ora_dictionary',
       'ora_arguments',
       'ora_like_operator',

@@ -20,6 +20,8 @@
  *   does for columns that the user may not read, the views hide it too.
  *   Therefore they must call functions that check the rights of the current
  *   user, and not read protected tables with the rights of their owner.
+ * - view_security--1.1--1.2.sql makes security barriers of the ALL_ and USER_
+ *   views.
  */
 
 CREATE FUNCTION sys._ora_name(pg_catalog.name) RETURNS sys.oravarcharbyte
@@ -29,7 +31,7 @@ LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE LEAKPROOF;
 CREATE FUNCTION sys._ora_owner(owner pg_catalog.oid, namespace pg_catalog.oid)
 RETURNS sys.oravarcharbyte
 AS 'MODULE_PATHNAME', 'ora_dict_owner'
-LANGUAGE C STABLE STRICT PARALLEL SAFE;
+LANGUAGE C STABLE STRICT PARALLEL SAFE LEAKPROOF;
 
 CREATE FUNCTION sys._ora_data_type(typid pg_catalog.oid, typmod pg_catalog.int4)
 RETURNS sys.oravarcharbyte
