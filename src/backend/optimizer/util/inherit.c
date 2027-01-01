@@ -590,6 +590,7 @@ expand_single_inheritance_child(PlannerInfo *root, RangeTblEntry *parentrte,
 		childrc->allMarkTypes = (1 << childrc->markType);
 		childrc->strength = top_parentrc->strength;
 		childrc->waitPolicy = top_parentrc->waitPolicy;
+		childrc->waitTimeout = top_parentrc->waitTimeout;
 
 		/*
 		 * We mark RowMarks for partitioned child tables as parent RowMarks so

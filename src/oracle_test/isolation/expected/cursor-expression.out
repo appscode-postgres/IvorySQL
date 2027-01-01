@@ -1,0 +1,83 @@
+Parsed test spec with 3 sessions
+
+starting permutation: s1plan s3lock s1q s2alter s3unlock s2add s1q
+step s1plan: EXECUTE q; EXECUTE n;
+waited|result
+------+------
+f     | 2 3 4
+(1 row)
+
+waited|result
+------+------
+f     | 2 3 4
+(1 row)
+
+step s3lock: SELECT pg_advisory_lock(7) IS NULL AS locked;
+locked
+------
+f     
+(1 row)
+
+step s1q: EXECUTE q; <waiting ...>
+step s2alter: ALTER TABLE ce_inner DROP COLUMN b; <waiting ...>
+step s3unlock: SELECT pg_advisory_unlock(7) AS unlocked;
+unlocked
+--------
+t       
+(1 row)
+
+step s1q: <... completed>
+waited|result
+------+------
+f     | 2 3 4
+(1 row)
+
+step s2alter: <... completed>
+step s2add: ALTER TABLE ce_inner ADD b varchar2(5) DEFAULT '5';
+step s1q: EXECUTE q;
+waited|result
+------+------
+f     | 2 5 6
+(1 row)
+
+
+starting permutation: s1plan s3lock s1n s2alter s3unlock s2add s1n
+step s1plan: EXECUTE q; EXECUTE n;
+waited|result
+------+------
+f     | 2 3 4
+(1 row)
+
+waited|result
+------+------
+f     | 2 3 4
+(1 row)
+
+step s3lock: SELECT pg_advisory_lock(7) IS NULL AS locked;
+locked
+------
+f     
+(1 row)
+
+step s1n: EXECUTE n; <waiting ...>
+step s2alter: ALTER TABLE ce_inner DROP COLUMN b; <waiting ...>
+step s3unlock: SELECT pg_advisory_unlock(7) AS unlocked;
+unlocked
+--------
+t       
+(1 row)
+
+step s1n: <... completed>
+waited|result
+------+------
+f     | 2 3 4
+(1 row)
+
+step s2alter: <... completed>
+step s2add: ALTER TABLE ce_inner ADD b varchar2(5) DEFAULT '5';
+step s1n: EXECUTE n;
+waited|result
+------+------
+f     | 2 5 6
+(1 row)
+

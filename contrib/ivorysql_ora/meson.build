@@ -181,6 +181,7 @@ tests += {
       'nls_german_french',
       'ora_number_text',
       'ora_number_parallel',
+      'ora_driver_sql',
       'ora_package_search_path',
     ],
     # the tests of UTL_URL convert between character sets

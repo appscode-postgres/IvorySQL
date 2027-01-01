@@ -446,6 +446,7 @@ static void get_delete_query_def(Query *query, deparse_context *context);
 static void get_merge_query_def(Query *query, deparse_context *context);
 static void get_utility_query_def(Query *query, deparse_context *context);
 static char *get_lock_clause_strength(LockClauseStrength strength);
+static void get_locked_table(Index rti, Query *query, deparse_context *context);
 static void get_basic_select_query(Query *query, deparse_context *context);
 static void get_target_list(List *targetList, deparse_context *context);
 static void get_returning_clause(Query *query, deparse_context *context);
@@ -6653,13 +6654,64 @@ get_select_query_def(Query *query, deparse_context *context)
 								 get_lock_clause_strength(rc->strength),
 								 -PRETTYINDENT_STD, PRETTYINDENT_STD, 0);
 
-			appendStringInfo(buf, " OF %s",
-							 quote_identifier(get_rtable_name(rc->rti,
-															  context)));
+			appendStringInfoString(buf, " OF ");
+			get_locked_table(rc->rti, query, context);
 			if (rc->waitPolicy == LockWaitError)
 				appendStringInfoString(buf, " NOWAIT");
 			else if (rc->waitPolicy == LockWaitSkip)
 				appendStringInfoString(buf, " SKIP LOCKED");
+			else if (rc->waitTimeout > 0)
+				appendStringInfo(buf, " WAIT %d", rc->waitTimeout);
+		}
+	}
+}
+
+/*
+ * Print the table in FOR UPDATE OF.
+ *
+ * In Oracle mode, a name there is that of a column, if there is such a column,
+ * otherwise that of a table.  Print a column of the table if its own name would
+ * be mistaken for a column.
+ */
+static void
+get_locked_table(Index rti, Query *query, deparse_context *context)
+{
+	StringInfo	buf = context->buf;
+	char	   *tabname = get_rtable_name(rti, context);
+	bool		is_column = false;
+
+	if (compatible_db == ORA_PARSER)
+	{
+		deparse_namespace *dpns = linitial(context->namespaces);
+
+		for (int i = 1; i <= list_length(query->rtable) && !is_column; i++)
+		{
+			deparse_columns *colinfo = deparse_columns_fetch(i, dpns);
+
+			for (int c = 0; c < colinfo->num_cols; c++)
+			{
+				if (colinfo->colnames[c] != NULL &&
+					strcmp(colinfo->colnames[c], tabname) == 0)
+					is_column = true;
+			}
+		}
+	}
+
+	appendStringInfoString(buf, quote_identifier(tabname));
+	if (is_column)
+	{
+		deparse_columns *colinfo;
+
+		colinfo = deparse_columns_fetch(rti,
+										(deparse_namespace *) linitial(context->namespaces));
+		for (int c = 0; c < colinfo->num_cols; c++)
+		{
+			if (colinfo->colnames[c] != NULL)
+			{
+				appendStringInfo(buf, ".%s",
+								 quote_identifier(colinfo->colnames[c]));
+				break;
+			}
 		}
 	}
 }
@@ -9589,6 +9641,7 @@ isSimpleNode(Node *node, Node *parentNode, int prettyFlags)
 		case T_MinMaxExpr:
 		case T_SQLValueFunction:
 		case T_NextValueExpr:
+		case T_CursorExpr:
 		case T_RownumExpr:
 		case T_NullIfExpr:
 		case T_Aggref:
@@ -11243,6 +11296,14 @@ get_rule_expr(Node *node, deparse_context *context,
 															NIL));
 				appendStringInfoChar(buf, ')');
 			}
+			break;
+
+		case T_CursorExpr:
+			/* only EXPLAIN gets here; $1 and so on are the values of args */
+			appendStringInfoString(buf, "CURSOR(");
+			get_query_def(copyObject(castNode(Query, ((CursorExpr *) node)->query)),
+						  buf, NIL, NULL, true, 0, -1, 0);
+			appendStringInfoChar(buf, ')');
 			break;
 
 		case T_RownumExpr:

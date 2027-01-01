@@ -1682,6 +1682,8 @@ typedef struct PlanRowMark
 	LockClauseStrength strength;
 	/* NOWAIT and SKIP LOCKED options */
 	LockWaitPolicy waitPolicy;
+	/* WAIT n in seconds, or 0 for no limit */
+	int			waitTimeout;
 	/* true if this is a "dummy" parent entry */
 	bool		isParent;
 } PlanRowMark;

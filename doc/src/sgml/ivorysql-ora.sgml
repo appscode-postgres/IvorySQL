@@ -743,6 +743,105 @@ COMMIT;                                                       -- both succeed
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-names">
+  <title>Names with <literal>#</literal></title>
+
+  <para>
+   A name can contain <literal>#</literal>, also at its end, as
+   <literal>serial#</literal> in <literal>v$session</literal>.
+   <literal>segment#&gt;5</literal> is a comparison, and
+   <literal>serial#-1</literal> a subtraction.  The operators
+   <literal>#&gt;</literal>, <literal>#&gt;&gt;</literal> and
+   <literal>#-</literal> for JSON are recognized right behind a name only if a
+   string or <literal>ARRAY</literal> follows, as in
+   <literal>doc#&gt;'{a,b}'</literal>.  Write a space before them otherwise, as in
+   <literal>doc #&gt; path</literal>.
+  </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-lock-rows">
+  <title><literal>FOR UPDATE WAIT</literal> and <literal>FOR UPDATE OF</literal></title>
+
+  <para>
+   In <productname>Oracle</productname>'s grammar, <literal>SELECT ... FOR
+   UPDATE</literal> takes <literal>WAIT <replaceable>n</replaceable></literal>
+   besides <literal>NOWAIT</literal> and <literal>SKIP LOCKED</literal>:
+<programlisting>
+SELECT sal FROM emp WHERE empno = 7839 FOR UPDATE OF sal WAIT 5;
+</programlisting>
+   If another transaction still has a row locked after <replaceable>n</replaceable>
+   seconds, the error is <literal>ORA-30006</literal>.  The time begins again with
+   each row.  <literal>WAIT 0</literal> is the same as <literal>NOWAIT</literal>.
+   <literal>LOCK TABLE ... WAIT <replaceable>n</replaceable></literal> works
+   likewise with <literal>ORA-00054</literal>, where the time is for all tables of
+   the command.  Neither changes <xref linkend="guc-lock-timeout"/>, which is a
+   further limit if it's shorter.
+   As with <literal>NOWAIT</literal>, the time of <literal>FOR UPDATE</literal>
+   doesn't count while the statement waits for a table that another transaction
+   has locked with <command>LOCK TABLE</command>.
+  </para>
+
+  <para>
+   The names after <literal>OF</literal> are those of columns, as
+   <literal>sal</literal>, <literal>e.sal</literal> or
+   <literal>scott.emp.sal</literal>.  The statement locks the rows of the tables
+   that have these columns, and not those of its other tables.  A name that isn't
+   a column can be that of a table, as in <productname>PostgreSQL</productname>.
+   If it is both, it is the column.
+   A column that <literal>JOIN ... USING</literal> or
+   <literal>NATURAL JOIN</literal> has merged is that of the second table, and in
+   an outer join that of the table whose rows are all kept.  For a <literal>FULL
+   JOIN</literal> the error is <literal>ORA-02014</literal>.
+  </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-cursor-expression">
+  <title><literal>CURSOR(SELECT ...)</literal></title>
+
+  <para>
+   This expression opens a cursor for each row of a query.  Its value is a
+   <type>REF CURSOR</type>, and the query of the cursor can use the columns of the
+   row:
+<programlisting>
+SELECT dname, CURSOR(SELECT ename, sal FROM emp e WHERE e.deptno = d.deptno)
+  FROM dept d;
+SELECT total_pay(CURSOR(SELECT ename, sal FROM emp)) FROM dual;
+</programlisting>
+   As in <productname>Oracle</productname>, it can be in the select list of a
+   query that isn't a subquery, including that of another
+   <literal>CURSOR</literal> expression, and it can be an argument of a function
+   or procedure.  In other places the error is <literal>ORA-22902</literal>.
+   Views can't contain it at all.
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     The cursors see the same data as the query around them.  They stay open until
+     the end of the transaction or until <literal>CLOSE</literal>, even if the
+     cursor of the query around them is closed, which would close them in
+     <productname>Oracle</productname>.  A client that gets them has to read them
+     before it ends the transaction, so it can't use autocommit.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Each open cursor needs memory in the server, about 70 kB for a simple query.
+     A program that reads a large number of rows should close the cursor of a row
+     before it goes on.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     The query of the cursor can't use <literal>WITH</literal> queries and
+     aggregate functions of the query around it, functions that are declared in a
+     PL/iSQL block or a <literal>WITH</literal> clause, and transition tables of
+     triggers.  These are errors.
+    </para>
+   </listitem>
+  </itemizedlist>
+ </sect2>
+
  <sect2 id="ivorysql-ora-context">
   <title>Application Contexts</title>
 

@@ -572,6 +572,72 @@ is_pivot_clause(ora_core_yyscan_t yyscanner, ora_base_yy_extra_type *yyextra,
 }
 
 /*
+ * Does CURSOR, which ends at p, start an expression CURSOR(SELECT ...)?
+ *
+ * CURSOR isn't a reserved word, so CURSOR(x) is a call of a function.
+ */
+static bool
+is_cursor_expression(ora_core_yyscan_t yyscanner,
+					 ora_base_yy_extra_type *yyextra, const char *p)
+{
+	const char *end = yyextra->core_yy_extra.scanbuf +
+		yyextra->core_yy_extra.scanbuflen;
+	char		hold = ora_scanner_hold_char(yyscanner);
+	bool		parens = false;
+
+#define CHAR_AT(q)	((q) >= end ? '\0' : *(q) == '\0' ? hold : *(q))
+
+	while (p < end)
+	{
+		char		c = CHAR_AT(p);
+
+		if (c == '-' && CHAR_AT(p + 1) == '-')
+		{
+			while (p < end && CHAR_AT(p) != '\n' && CHAR_AT(p) != '\r')
+				p++;
+		}
+		else if (c == '/' && CHAR_AT(p + 1) == '*')
+		{
+			p += 2;
+			while (p < end && !(CHAR_AT(p) == '*' && CHAR_AT(p + 1) == '/'))
+				p++;
+			p += 2;
+		}
+		else if (c == '(')
+		{
+			parens = true;
+			p++;
+		}
+		else if (scanner_isspace(c))
+			p++;
+		else
+		{
+			char		word[7];
+			int			len = 0;
+
+			if (!parens)
+				return false;
+			while (len < sizeof(word) - 1 &&
+				   isalpha((unsigned char) CHAR_AT(p + len)))
+			{
+				word[len] = CHAR_AT(p + len);
+				len++;
+			}
+			word[len] = '\0';
+			c = CHAR_AT(p + len);
+			if (isalnum((unsigned char) c) || c == '_' || c == '$' ||
+				c == '#' || IS_HIGHBIT_SET(c))
+				return false;
+			return pg_strcasecmp(word, "select") == 0 ||
+				pg_strcasecmp(word, "with") == 0;
+		}
+	}
+	return false;
+
+#undef CHAR_AT
+}
+
+/*
  * Does the source text contain the words CONNECT BY?
  *
  * PRIOR, START and CONNECT_BY_ROOT are ordinary identifiers outside
@@ -1346,6 +1412,14 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 	 */
 	switch (cur_token)
 	{
+		case CURSOR:
+			if (is_cursor_expression(yyscanner, yyextra,
+									 yyextra->core_yy_extra.scanbuf + *llocp + 6))
+				return CURSOR_LA;
+			return cur_token;
+		case COLLATION:
+			cur_token_length = 9;
+			break;
 		case FORMAT:
 			cur_token_length = 6;
 			break;
@@ -1507,6 +1581,12 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 					cur_token = FORMAT_LA;
 					break;
 			}
+			break;
+
+		case COLLATION:
+			/* Only COLLATION FOR (...) is special, otherwise it's a name */
+			if (next_token == FOR)
+				cur_token = COLLATION_LA;
 			break;
 
 		case NOT:
@@ -2069,15 +2149,9 @@ oracle_pg_get_keywords(PG_FUNCTION_ARGS)
 		funcctx = SRF_FIRSTCALL_INIT();
 		oldcontext = MemoryContextSwitchTo(funcctx->multi_call_memory_ctx);
 
-		tupdesc = CreateTemplateTupleDesc(3);
-		TupleDescInitEntry(tupdesc, (AttrNumber) 1, "word",
-						   TEXTOID, -1, 0);
-		TupleDescInitEntry(tupdesc, (AttrNumber) 2, "catcode",
-						   CHAROID, -1, 0);
-		TupleDescInitEntry(tupdesc, (AttrNumber) 3, "catdesc",
-						   TEXTOID, -1, 0);
-
-		TupleDescFinalize(tupdesc);
+		if (get_call_result_type(fcinfo, NULL, &tupdesc) != TYPEFUNC_COMPOSITE)
+			elog(ERROR, "return type must be a row type");
+		funcctx->tuple_desc = tupdesc;
 		funcctx->attinmeta = TupleDescGetAttInMetadata(tupdesc);
 
 		MemoryContextSwitchTo(oldcontext);
@@ -2087,7 +2161,7 @@ oracle_pg_get_keywords(PG_FUNCTION_ARGS)
 
 	if (funcctx->call_cntr < OraScanKeywords.num_keywords)
 	{
-		char	   *values[3];
+		char	   *values[5];
 		HeapTuple	tuple;
 
 		/* cast-away-const is ugly but alternatives aren't much better */
@@ -2099,24 +2173,35 @@ oracle_pg_get_keywords(PG_FUNCTION_ARGS)
 		{
 			case UNRESERVED_KEYWORD:
 				values[1] = "U";
-				values[2] = _("unreserved");
+				values[3] = _("unreserved");
 				break;
 			case COL_NAME_KEYWORD:
 				values[1] = "C";
-				values[2] = _("unreserved (cannot be function or type name)");
+				values[3] = _("unreserved (cannot be function or type name)");
 				break;
 			case TYPE_FUNC_NAME_KEYWORD:
 				values[1] = "T";
-				values[2] = _("reserved (can be function or type name)");
+				values[3] = _("reserved (can be function or type name)");
 				break;
 			case RESERVED_KEYWORD:
 				values[1] = "R";
-				values[2] = _("reserved");
+				values[3] = _("reserved");
 				break;
 			default:			/* shouldn't be possible */
 				values[1] = NULL;
-				values[2] = NULL;
+				values[3] = NULL;
 				break;
+		}
+
+		if (OraScanKeywordBareLabel[funcctx->call_cntr])
+		{
+			values[2] = "true";
+			values[4] = _("can be bare label");
+		}
+		else
+		{
+			values[2] = "false";
+			values[4] = _("requires AS");
 		}
 
 		tuple = BuildTupleFromCStrings(funcctx->attinmeta, values);

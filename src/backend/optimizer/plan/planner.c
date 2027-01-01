@@ -3262,6 +3262,7 @@ preprocess_rowmarks(PlannerInfo *root)
 		newrc->allMarkTypes = (1 << newrc->markType);
 		newrc->strength = rc->strength;
 		newrc->waitPolicy = rc->waitPolicy;
+		newrc->waitTimeout = rc->waitTimeout;
 		newrc->isParent = false;
 
 		prowmarks = lappend(prowmarks, newrc);

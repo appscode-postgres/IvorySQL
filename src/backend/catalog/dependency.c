@@ -97,6 +97,7 @@
 #include "utils/packagecache.h"
 #include "lib/qunique.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_errnum.h"
 #include "utils/guc.h"
 #include "utils/ora_rowid.h"
 
@@ -2503,6 +2504,14 @@ find_expr_references_walker(Node *node,
 {
 	if (node == NULL)
 		return false;
+	if (IsA(node, CursorExpr))
+	{
+		/* as in Oracle, a view can't contain one, nor can anything else */
+		ereport(ERROR,
+				(ora_errcode(22902),
+				 errmsg("ORA-22902: CURSOR expression not allowed"),
+				 errdetail("A view or another stored expression can't contain a CURSOR expression.")));
+	}
 	if (IsA(node, Var))
 	{
 		Var		   *var = (Var *) node;

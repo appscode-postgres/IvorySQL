@@ -143,3 +143,5 @@ test: type-ddl-locking
 test: drop-owned-grant
 test: replace-collection-type
 test: ora_rowid
+test: for-update-wait
+test: cursor-expression

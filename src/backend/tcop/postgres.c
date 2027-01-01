@@ -88,6 +88,7 @@
 #include "utils/ora_compatible.h"
 #include "utils/ora_lob.h"
 #include "utils/ora_raw.h"
+#include "utils/ora_errnum.h"
 #include "utils/ps_status.h"
 #include "utils/snapmgr.h"
 #include "utils/timeout.h"
@@ -3761,6 +3762,17 @@ ProcessInterrupts(void)
 		if (lock_timeout_occurred)
 		{
 			LockErrorCleanup();
+			if (LockWaitDeadline != 0 &&
+				GetCurrentTimestamp() >= LockWaitDeadline)
+			{
+				if (LockWaitForTable)
+					ereport(ERROR,
+							(errcode(ERRCODE_LOCK_NOT_AVAILABLE),
+							 errmsg("ORA-00054: resource busy and acquire with NOWAIT specified or timeout expired")));
+				ereport(ERROR,
+						(ora_errcode(30006),
+						 errmsg("ORA-30006: resource busy; acquire with WAIT timeout expired")));
+			}
 			ereport(ERROR,
 					(errcode(ERRCODE_LOCK_NOT_AVAILABLE),
 					 errmsg("canceling statement due to lock timeout")));

@@ -167,6 +167,7 @@ ORA_REGRESS = \
 	nls_german_french \
 	ora_number_text \
 	ora_number_parallel \
+	ora_driver_sql \
 	ora_package_search_path \
 	dbms_db_version
 

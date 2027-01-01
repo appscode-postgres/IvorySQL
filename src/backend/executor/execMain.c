@@ -975,6 +975,7 @@ InitPlan(QueryDesc *queryDesc, int eflags)
 			erm->markType = rc->markType;
 			erm->strength = rc->strength;
 			erm->waitPolicy = rc->waitPolicy;
+			erm->waitTimeout = rc->waitTimeout;
 			erm->ermActive = false;
 			ItemPointerSetInvalid(&(erm->curCtid));
 			erm->ermExtra = NULL;

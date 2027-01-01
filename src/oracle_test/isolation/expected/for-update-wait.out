@@ -1,0 +1,141 @@
+Parsed test spec with 3 sessions
+
+starting permutation: s1emp s2w0 s2c s1c
+step s1emp: SELECT sal FROM fuw_emp WHERE empno = 1 FOR UPDATE;
+sal
+---
+100
+(1 row)
+
+step s2w0: SELECT sal FROM fuw_emp WHERE empno = 1 FOR UPDATE WAIT 0;
+ERROR:  could not obtain lock on row in relation "fuw_emp"
+step s2c: COMMIT;
+step s1c: COMMIT;
+
+starting permutation: s1emp s2w1 s2c s1c
+step s1emp: SELECT sal FROM fuw_emp WHERE empno = 1 FOR UPDATE;
+sal
+---
+100
+(1 row)
+
+step s2w1: SELECT sal FROM fuw_emp WHERE empno = 1 FOR UPDATE WAIT 1; <waiting ...>
+step s2w1: <... completed>
+ERROR:  ORA-30006: resource busy; acquire with WAIT timeout expired
+step s2c: COMMIT;
+step s1c: COMMIT;
+
+starting permutation: s1upd s2w60 s1c s2c
+step s1upd: UPDATE fuw_emp SET sal = sal + 1 WHERE empno = 1;
+step s2w60: SELECT sal FROM fuw_emp WHERE empno = 1 FOR UPDATE WAIT 60; <waiting ...>
+step s1c: COMMIT;
+step s2w60: <... completed>
+sal
+---
+101
+(1 row)
+
+step s2c: COMMIT;
+
+starting permutation: s1emp s2skip s1c s2c
+step s1emp: SELECT sal FROM fuw_emp WHERE empno = 1 FOR UPDATE;
+sal
+---
+100
+(1 row)
+
+step s2skip: SELECT empno FROM fuw_emp ORDER BY empno FOR UPDATE OF sal SKIP LOCKED;
+empno
+-----
+    2
+(1 row)
+
+step s1c: COMMIT;
+step s2c: COMMIT;
+
+starting permutation: s1dept s2of1 s1c s2c
+step s1dept: SELECT dname FROM fuw_emp e, fuw_dept d WHERE e.deptno = d.deptno AND empno = 1 FOR UPDATE OF dname;
+dname
+-----
+A    
+(1 row)
+
+step s2of1: SELECT dname FROM fuw_emp e, fuw_dept d WHERE e.deptno = d.deptno AND empno = 1 FOR UPDATE OF e.sal NOWAIT;
+dname
+-----
+A    
+(1 row)
+
+step s1c: COMMIT;
+step s2c: COMMIT;
+
+starting permutation: s1dept s2of2 s2c s1c
+step s1dept: SELECT dname FROM fuw_emp e, fuw_dept d WHERE e.deptno = d.deptno AND empno = 1 FOR UPDATE OF dname;
+dname
+-----
+A    
+(1 row)
+
+step s2of2: SELECT dname FROM fuw_emp e, fuw_dept d WHERE e.deptno = d.deptno AND empno = 1 FOR UPDATE OF e.sal, dname WAIT 1; <waiting ...>
+step s2of2: <... completed>
+ERROR:  ORA-30006: resource busy; acquire with WAIT timeout expired
+step s2c: COMMIT;
+step s1c: COMMIT;
+
+starting permutation: s1tab s2tab s2c s1c
+step s1tab: LOCK TABLE fuw_emp IN EXCLUSIVE MODE;
+step s2tab: LOCK TABLE fuw_emp IN EXCLUSIVE MODE WAIT 1; <waiting ...>
+step s2tab: <... completed>
+ERROR:  ORA-00054: resource busy and acquire with NOWAIT specified or timeout expired
+step s2c: COMMIT;
+step s1c: COMMIT;
+
+starting permutation: s1emp s2set s2w60 s2c s1c
+step s1emp: SELECT sal FROM fuw_emp WHERE empno = 1 FOR UPDATE;
+sal
+---
+100
+(1 row)
+
+step s2set: SET LOCAL lock_timeout = 200;
+step s2w60: SELECT sal FROM fuw_emp WHERE empno = 1 FOR UPDATE WAIT 60; <waiting ...>
+step s2w60: <... completed>
+ERROR:  canceling statement due to lock timeout
+step s2c: COMMIT;
+step s1c: COMMIT;
+
+starting permutation: s1emp s2pl s2upd s3sleep s1c s2c
+step s1emp: SELECT sal FROM fuw_emp WHERE empno = 1 FOR UPDATE;
+sal
+---
+100
+(1 row)
+
+step s2pl: 
+  DECLARE
+    CURSOR c IS SELECT * FROM fuw_emp WHERE empno = 1 FOR UPDATE OF sal WAIT 1;
+    busy EXCEPTION;
+    PRAGMA EXCEPTION_INIT(busy, -30006);
+  BEGIN
+    BEGIN
+      FOR r IN c LOOP
+        RAISE NOTICE 'locked';
+      END LOOP;
+    EXCEPTION
+      WHEN busy THEN
+        RAISE NOTICE '% %', SQLCODE, SQLERRM;
+    END;
+  END;
+ <waiting ...>
+s2: NOTICE:  -30006 ORA-30006: resource busy; acquire with WAIT timeout expired
+step s2pl: <... completed>
+step s2upd: UPDATE fuw_emp SET sal = sal + 10 WHERE empno = 1; <waiting ...>
+step s3sleep: SELECT pg_sleep(1.5) IS NULL AS slept FROM dual;
+slept
+-----
+f    
+(1 row)
+
+step s1c: COMMIT;
+step s2upd: <... completed>
+step s2c: COMMIT;

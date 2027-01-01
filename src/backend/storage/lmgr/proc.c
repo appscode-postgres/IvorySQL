@@ -67,6 +67,14 @@ int			TransactionTimeout = 0;
 int			IdleSessionTimeout = 0;
 bool		log_lock_waits = true;
 
+/*
+ * The end of the time to wait for locks in a statement with WAIT n, or 0.  This
+ * is set only while the lock is being acquired.  LockWaitForTable tells LOCK
+ * TABLE from SELECT ... FOR UPDATE, as Oracle has another error for it.
+ */
+TimestampTz LockWaitDeadline = 0;
+bool		LockWaitForTable = false;
+
 /* Pointer to this process's PGPROC struct, if any */
 PGPROC	   *MyProc = NULL;
 
@@ -1436,6 +1444,7 @@ JoinWaitQueue(LOCALLOCK *locallock, LockMethod lockMethodTable, bool dontWait)
 ProcWaitStatus
 ProcSleep(LOCALLOCK *locallock)
 {
+	int			lock_timeout = LockTimeout;
 	LOCKMODE	lockmode = locallock->tag.mode;
 	LOCK	   *lock = locallock->lock;
 	uint32		hashcode = locallock->hashcode;
@@ -1481,7 +1490,19 @@ ProcSleep(LOCALLOCK *locallock)
 	 */
 	if (!InHotStandby)
 	{
-		if (LockTimeout > 0)
+		if (LockWaitDeadline != 0)
+		{
+			long		remaining;
+
+			remaining = TimestampDifferenceMilliseconds(GetCurrentTimestamp(),
+														LockWaitDeadline);
+			/* zero would be no timeout */
+			remaining = Max(remaining, 1);
+			if (lock_timeout <= 0 || remaining < lock_timeout)
+				lock_timeout = remaining;
+		}
+
+		if (lock_timeout > 0)
 		{
 			EnableTimeoutParams timeouts[2];
 
@@ -1490,7 +1511,7 @@ ProcSleep(LOCALLOCK *locallock)
 			timeouts[0].delay_ms = DeadlockTimeout;
 			timeouts[1].id = LOCK_TIMEOUT;
 			timeouts[1].type = TMPARAM_AFTER;
-			timeouts[1].delay_ms = LockTimeout;
+			timeouts[1].delay_ms = lock_timeout;
 			enable_timeouts(timeouts, 2);
 		}
 		else
@@ -1829,7 +1850,7 @@ ProcSleep(LOCALLOCK *locallock)
 	 */
 	if (!InHotStandby)
 	{
-		if (LockTimeout > 0)
+		if (lock_timeout > 0)
 		{
 			DisableTimeoutParams timeouts[2];
 

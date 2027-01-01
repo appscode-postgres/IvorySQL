@@ -2251,6 +2251,28 @@ typedef struct RownumExpr
 } RownumExpr;
 
 /*
+ * CursorExpr - Oracle's CURSOR(SELECT ...)
+ *
+ * Opens a cursor for the query and returns its name as REFCURSOR.  The query is
+ * a separate one: it is rewritten and planned when the expression is evaluated,
+ * and the values of the outer query that it needs are its parameters $1, $2 and
+ * so on.  args are the expressions for them.  Therefore the functions that walk
+ * through expressions visit args only, never the query.
+ *
+ * In raw parse trees, query is a SelectStmt and args is not used.  The parser
+ * sets is_argument for an argument of a function, where a CURSOR expression is
+ * allowed in more places.
+ */
+typedef struct CursorExpr
+{
+	Expr		xpr;
+	Node	   *query;			/* SelectStmt or Query */
+	List	   *args;			/* expressions for the query's parameters */
+	bool		is_argument pg_node_attr(query_jumble_ignore);
+	ParseLoc	location;		/* token location, or -1 if unknown */
+} CursorExpr;
+
+/*
  * ConnectByExpr - pseudocolumns and operators of Oracle hierarchical queries
  *
  * arg is the operand of PRIOR, CONNECT_BY_ROOT and SYS_CONNECT_BY_PATH, and

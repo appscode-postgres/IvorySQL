@@ -16,6 +16,7 @@ OBJS = \
 	execAmi.o \
 	execAsync.o \
 	execCurrent.o \
+	execCursorExpr.o \
 	execExpr.o \
 	execExprInterp.o \
 	execGrouping.o \

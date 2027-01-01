@@ -55,6 +55,8 @@
 #include "parser/parse_target.h"
 #include "parser/parse_type.h"
 #include "parser/parsetree.h"
+#include "rewrite/rewriteHandler.h"
+#include "storage/lmgr.h"
 #include "utils/backend_status.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
@@ -118,6 +120,12 @@ static Query *transformCallStmt(ParseState *pstate,
 								CallStmt *stmt);
 static void transformLockingClause(ParseState *pstate, Query *qry,
 								   LockingClause *lc, bool pushedDown);
+static List *lockTablesOfColumns(ParseState *pstate, Query *qry,
+								 LockingClause *lc, LockingClause *allrels);
+static int	find_column_name(ParseNamespaceItem *nsitem, const char *name);
+static void lockTableOfColumn(ParseState *pstate, Query *qry,
+							  LockingClause *lc, LockingClause *allrels,
+							  int rti, int attnum, ParseLoc location);
 #ifdef DEBUG_NODE_TESTS_ENABLED
 static bool test_raw_expression_coverage(Node *node, void *context);
 #endif
@@ -286,7 +294,8 @@ transformTopLevelStmt(ParseState *pstate, RawStmt *parseTree)
 {
 	Query	   *result;
 
-	/* We're at top level, so allow SELECT INTO */
+	/* We're at top level, so allow CURSOR(SELECT ...) and SELECT INTO */
+	pstate->p_cursor_expr_ok = !pstate->p_plisql_expr;
 	result = transformOptionalSelectInto(pstate, parseTree->stmt);
 
 	if (parseTree->lob_references == ORA_LOB_REFERENCES_CLIENT)
@@ -3915,6 +3924,7 @@ transformCreateTableAsStmt(ParseState *pstate, CreateTableAsStmt *stmt)
 		checkExpressionAliases(stmt->query, pstate->p_sourcetext);
 
 	/* transform contained query, not allowing SELECT INTO */
+	pstate->p_cursor_expr_ok = false;
 	query = transformStmt(pstate, stmt->query);
 	stmt->query = (Node *) query;
 	truncateExpressionNames(query->targetList);
@@ -4009,6 +4019,7 @@ transformCallStmt(ParseState *pstate, CallStmt *stmt)
 	 * First, do standard parse analysis on the procedure call and its
 	 * arguments, allowing us to identify the called procedure.
 	 */
+	markCursorArguments(stmt->funccall->args);
 	targs = NIL;
 	foreach(lc, stmt->funccall->args)
 	{
@@ -4244,6 +4255,184 @@ CheckSelectLocking(Query *qry, LockClauseStrength strength)
 }
 
 /*
+ * lockTablesOfColumns() -
+ *	  Lock the tables of the columns in Oracle's FOR UPDATE OF column
+ *
+ * Returns the names that are not those of columns.  They can be names of
+ * tables, as in PostgreSQL.
+ */
+static List *
+lockTablesOfColumns(ParseState *pstate, Query *qry, LockingClause *lc,
+					LockingClause *allrels)
+{
+	List	   *others = NIL;
+
+	foreach_node(RangeVar, name, lc->lockedRels)
+	{
+		ParseNamespaceItem *nsitem = NULL;
+		Node	   *column;
+		Var		   *var;
+		int			rti;
+		int			attnum;
+
+		if (name->schemaname == NULL)
+			column = colNameToVar(pstate, name->relname, true, name->location);
+		else
+		{
+			int			levels_up;
+
+			/* schema.table.column or alias.column */
+			nsitem = refnameNamespaceItem(pstate, name->catalogname,
+										  name->schemaname, name->location,
+										  &levels_up);
+			if (nsitem == NULL || levels_up > 0)
+				errorMissingRTE(pstate,
+								makeRangeVar(name->catalogname,
+											 name->schemaname, name->location));
+			column = scanNSItemForColumn(pstate, nsitem, 0, name->relname,
+										 name->location);
+			if (column == NULL)
+				errorMissingColumn(pstate, name->schemaname, name->relname,
+								   name->location);
+		}
+
+		if (column == NULL)
+		{
+			others = lappend(others, name);
+			continue;
+		}
+
+		/* the column of the FROM item, which can be a join */
+		var = castNode(Var, column);
+		rti = var->varno;
+		attnum = var->varattno;
+		if (nsitem == NULL)
+		{
+			foreach_ptr(ParseNamespaceItem, item, pstate->p_namespace)
+			{
+				if (item->p_cols_visible &&
+					find_column_name(item, name->relname) > 0)
+				{
+					nsitem = item;
+					break;
+				}
+			}
+		}
+		if (nsitem != NULL && find_column_name(nsitem, name->relname) > 0)
+		{
+			rti = nsitem->p_rtindex;
+			attnum = find_column_name(nsitem, name->relname);
+		}
+
+		lockTableOfColumn(pstate, qry, lc, allrels, rti, attnum, name->location);
+	}
+
+	return others;
+}
+
+/*
+ * The number of the column with this name, or 0
+ */
+static int
+find_column_name(ParseNamespaceItem *nsitem, const char *name)
+{
+	foreach_node(String, colname, nsitem->p_names->colnames)
+	{
+		if (strcmp(strVal(colname), name) == 0)
+			return foreach_current_index(colname) + 1;
+	}
+	return 0;
+}
+
+/*
+ * Lock the table that a column of the query belongs to.
+ *
+ * A column that JOIN ... USING has merged belongs to several.  Oracle locks only
+ * one of them: the table that can't be null in an outer join, and otherwise the
+ * second one.
+ */
+static void
+lockTableOfColumn(ParseState *pstate, Query *qry, LockingClause *lc,
+				  LockingClause *allrels, int rti, int attnum, ParseLoc location)
+{
+	RangeTblEntry *rte = rt_fetch(rti, qry->rtable);
+
+	switch (rte->rtekind)
+	{
+		case RTE_RELATION:
+			{
+				RTEPermissionInfo *perminfo;
+
+				/* the name of the table would have got this lock at once */
+				if (rte->rellockmode < RowShareLock)
+				{
+					LockRelationOid(rte->relid, RowShareLock);
+					rte->rellockmode = RowShareLock;
+				}
+				applyLockingClause(qry, rti, lc->strength, lc->waitPolicy,
+								   lc->waitTimeout, false);
+				perminfo = getRTEPermissionInfo(qry->rteperminfos, rte);
+				perminfo->requiredPerms |= ACL_SELECT_FOR_UPDATE;
+			}
+			break;
+		case RTE_SUBQUERY:
+			applyLockingClause(qry, rti, lc->strength, lc->waitPolicy,
+							   lc->waitTimeout, false);
+			/* as above, for the tables of the subquery */
+			AcquireRewriteLocks(rte->subquery, true, true);
+			transformLockingClause(pstate, rte->subquery, allrels, true);
+			break;
+		case RTE_JOIN:
+			{
+				JoinExpr   *join = list_nth_node(JoinExpr,
+												 pstate->p_joinexprs,
+												 rti - 1);
+				int			nmerged = rte->joinmergedcols;
+				int			nleft = list_length(rte->joinleftcols);
+				bool		left;
+				Node	   *input;
+
+				if (attnum > nmerged)
+					left = (attnum <= nleft);
+				else if (join->jointype == JOIN_FULL)
+					ereport(ERROR,
+							(ora_errcode(2014),
+							 errmsg("ORA-02014: cannot select FOR UPDATE from view with DISTINCT, GROUP BY, etc."),
+							 errdetail("The column belongs to both tables of a FULL JOIN."),
+							 parser_errposition(pstate, location)));
+				else
+					left = (join->jointype == JOIN_LEFT);
+
+				if (left)
+				{
+					input = join->larg;
+					attnum = list_nth_int(rte->joinleftcols, attnum - 1);
+				}
+				else
+				{
+					input = join->rarg;
+					if (attnum > nmerged)
+						attnum -= nleft - nmerged;
+					attnum = list_nth_int(rte->joinrightcols, attnum - 1);
+				}
+				rti = IsA(input, JoinExpr) ? ((JoinExpr *) input)->rtindex :
+					castNode(RangeTblRef, input)->rtindex;
+				lockTableOfColumn(pstate, qry, lc, allrels, rti, attnum,
+								  location);
+			}
+			break;
+		default:
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			/*------
+			  translator: %s is a SQL row locking clause such as FOR UPDATE */
+					 errmsg("%s must specify columns of tables or views",
+							LCS_asString(lc->strength)),
+					 parser_errposition(pstate, location)));
+	}
+}
+
+/*
  * Transform a FOR [KEY] UPDATE/SHARE clause
  *
  * This basically involves replacing names by integer relids.
@@ -4260,6 +4449,7 @@ transformLockingClause(ParseState *pstate, Query *qry, LockingClause *lc,
 	ListCell   *rt;
 	Index		i;
 	LockingClause *allrels;
+	bool		only_columns = false;
 
 	CheckSelectLocking(qry, lc->strength);
 
@@ -4268,8 +4458,18 @@ transformLockingClause(ParseState *pstate, Query *qry, LockingClause *lc,
 	allrels->lockedRels = NIL;	/* indicates all rels */
 	allrels->strength = lc->strength;
 	allrels->waitPolicy = lc->waitPolicy;
+	allrels->waitTimeout = lc->waitTimeout;
 
-	if (lockedRels == NIL)
+	/* FOR UPDATE OF column, as in Oracle */
+	if (lockedRels != NIL && compatible_db == ORA_PARSER)
+	{
+		lockedRels = lockTablesOfColumns(pstate, qry, lc, allrels);
+		only_columns = (lockedRels == NIL);
+	}
+
+	if (only_columns)
+		 /* done */ ;
+	else if (lockedRels == NIL)
 	{
 		/*
 		 * Lock all regular tables used in query and its subqueries.  We
@@ -4296,6 +4496,7 @@ transformLockingClause(ParseState *pstate, Query *qry, LockingClause *lc,
 						applyLockingClause(qry, i,
 										   lc->strength,
 										   lc->waitPolicy,
+										   lc->waitTimeout,
 										   pushedDown);
 						perminfo = getRTEPermissionInfo(qry->rteperminfos, rte);
 						perminfo->requiredPerms |= ACL_SELECT_FOR_UPDATE;
@@ -4303,7 +4504,7 @@ transformLockingClause(ParseState *pstate, Query *qry, LockingClause *lc,
 					break;
 				case RTE_SUBQUERY:
 					applyLockingClause(qry, i, lc->strength, lc->waitPolicy,
-									   pushedDown);
+									   lc->waitTimeout, pushedDown);
 
 					/*
 					 * FOR UPDATE/SHARE of subquery is propagated to all of
@@ -4385,6 +4586,7 @@ transformLockingClause(ParseState *pstate, Query *qry, LockingClause *lc,
 								applyLockingClause(qry, i,
 												   lc->strength,
 												   lc->waitPolicy,
+												   lc->waitTimeout,
 												   pushedDown);
 								perminfo = getRTEPermissionInfo(qry->rteperminfos, rte);
 								perminfo->requiredPerms |= ACL_SELECT_FOR_UPDATE;
@@ -4392,7 +4594,8 @@ transformLockingClause(ParseState *pstate, Query *qry, LockingClause *lc,
 							break;
 						case RTE_SUBQUERY:
 							applyLockingClause(qry, i, lc->strength,
-											   lc->waitPolicy, pushedDown);
+											   lc->waitPolicy, lc->waitTimeout,
+											   pushedDown);
 							/* see comment above */
 							transformLockingClause(pstate, rte->subquery,
 												   allrels, true);
@@ -4481,7 +4684,7 @@ transformLockingClause(ParseState *pstate, Query *qry, LockingClause *lc,
 void
 applyLockingClause(Query *qry, Index rtindex,
 				   LockClauseStrength strength, LockWaitPolicy waitPolicy,
-				   bool pushedDown)
+				   int waitTimeout, bool pushedDown)
 {
 	RowMarkClause *rc;
 
@@ -4515,6 +4718,10 @@ applyLockingClause(Query *qry, Index rtindex,
 		 */
 		rc->strength = Max(rc->strength, strength);
 		rc->waitPolicy = Max(rc->waitPolicy, waitPolicy);
+		/* the shortest time wins, where 0 means that there is no limit */
+		if (rc->waitTimeout == 0 ||
+			(waitTimeout > 0 && waitTimeout < rc->waitTimeout))
+			rc->waitTimeout = waitTimeout;
 		rc->pushedDown &= pushedDown;
 		return;
 	}
@@ -4524,6 +4731,7 @@ applyLockingClause(Query *qry, Index rtindex,
 	rc->rti = rtindex;
 	rc->strength = strength;
 	rc->waitPolicy = waitPolicy;
+	rc->waitTimeout = waitTimeout;
 	rc->pushedDown = pushedDown;
 	qry->rowMarks = lappend(qry->rowMarks, rc);
 }

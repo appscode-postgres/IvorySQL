@@ -58,7 +58,8 @@ extern const char *LCS_asString(LockClauseStrength strength);
 extern void CheckSelectLocking(Query *qry, LockClauseStrength strength);
 extern void applyLockingClause(Query *qry, Index rtindex,
 							   LockClauseStrength strength,
-							   LockWaitPolicy waitPolicy, bool pushedDown);
+							   LockWaitPolicy waitPolicy, int waitTimeout,
+							   bool pushedDown);
 
 extern List *BuildOnConflictExcludedTargetlist(Relation targetrel,
 											   Index exclRelIndex);
