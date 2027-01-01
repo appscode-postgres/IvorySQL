@@ -201,6 +201,90 @@ SELECT ov_schema.p.name FROM ov_schema.p, ov_column ov_schema WHERE ov_schema.id
 
 DROP TABLE ov_schema.p;
 DROP SCHEMA ov_schema;
+-- all columns of the row
+CREATE TABLE ov_update OF ov_person;
+INSERT INTO ov_update VALUES (1, 'one', ov_address('rome', 11));
+INSERT INTO ov_update VALUES (2, 'two', NULL);
+CREATE SEQUENCE ov_seq2;
+CREATE FUNCTION ov_make2 RETURN ov_person IS BEGIN RETURN ov_person(10 + ov_seq2.NEXTVAL, 'made', NULL); END;
+/
+UPDATE ov_update t SET VALUE(t) = ov_person(3, 'three', ov_address('oslo', 33)) WHERE id = 2;
+SELECT * FROM ov_update ORDER BY id;
+ id | name  |   home    
+----+-------+-----------
+  1 | one   | (rome,11)
+  3 | three | (oslo,33)
+(2 rows)
+
+-- the expression is evaluated once for each row, and can use the old values
+UPDATE ov_update t SET VALUE(t) = ov_make2() WHERE id = 3;
+UPDATE ov_update t SET VALUE(t) = ov_person(t.id * 2, t.name || '!', t.home) RETURNING VALUE(t);
+        value         
+----------------------
+ (2,one!,"(rome,11)")
+ (22,made!,)
+(2 rows)
+
+UPDATE ov_update SET VALUE(ov_update) = VALUE(ov_update);
+UPDATE ov_update t SET VALUE(t) = (SELECT VALUE(x) FROM ov_update x WHERE x.id = 2) WHERE id = 22;
+SELECT * FROM ov_update ORDER BY id;
+ id | name |   home    
+----+------+-----------
+  2 | one! | (rome,11)
+  2 | one! | (rome,11)
+(2 rows)
+
+DECLARE
+  v ov_person;
+BEGIN
+  SELECT VALUE(t) INTO v FROM ov_update t WHERE ROWNUM = 1;
+  v.name := 'variable';
+  UPDATE ov_update t SET VALUE(t) = v WHERE t.id = v.id;
+  RAISE INFO '%', SQL%ROWCOUNT;
+END;
+/
+INFO:  2
+MERGE INTO ov_update t USING (SELECT 1 FROM dual) ON (1 = 1)
+  WHEN MATCHED THEN UPDATE SET VALUE(t) = ov_person(t.id, 'merged', NULL);
+SELECT * FROM ov_update ORDER BY id;
+ id |  name  | home 
+----+--------+------
+  2 | merged | 
+  2 | merged | 
+(2 rows)
+
+UPDATE ov_update t SET t.id = 1, VALUE(t) = ov_make2();
+ERROR:  multiple assignments to same column "id"
+UPDATE ov_update t SET VALUE(x) = ov_make2();
+ERROR:  "x" is not the alias of an object table
+LINE 1: UPDATE ov_update t SET VALUE(x) = ov_make2();
+                                     ^
+UPDATE ov_update t SET VALUE(t) = ov_address('x', 1);
+ERROR:  cannot cast type ov_address to ov_person
+LINE 1: UPDATE ov_update t SET VALUE(t) = ov_address('x', 1);
+                                          ^
+UPDATE ov_update t SET VALUE(t) = 5;
+ERROR:  cannot cast type integer to ov_person
+LINE 1: UPDATE ov_update t SET VALUE(t) = 5;
+                                          ^
+UPDATE ov_column t SET VALUE(t) = ov_make2();
+ERROR:  "t" is not the alias of an object table
+LINE 1: UPDATE ov_column t SET VALUE(t) = ov_make2();
+                                     ^
+-- a column with this name
+CREATE TABLE ov_value (value int);
+INSERT INTO ov_value VALUES (1);
+UPDATE ov_value SET value = 5;
+UPDATE ov_value t SET t.value = t.value + 1;
+SELECT * FROM ov_value;
+ value 
+-------
+     6
+(1 row)
+
+DROP TABLE ov_value, ov_update;
+DROP FUNCTION ov_make2;
+DROP SEQUENCE ov_seq2;
 -- attributes that were dropped and added
 CREATE TYPE ov_change AS (a int, b int, c int);
 CREATE TABLE ov_changed OF ov_change;
@@ -208,11 +292,12 @@ ALTER TYPE ov_change DROP ATTRIBUTE b CASCADE;
 ALTER TYPE ov_change ADD ATTRIBUTE d int CASCADE;
 INSERT INTO ov_changed VALUES (ROW(1, 3, 4)::ov_change);
 INSERT INTO ov_changed SELECT VALUE(t) FROM ov_changed t;
+UPDATE ov_changed t SET VALUE(t) = ROW(5, 6, 7)::ov_change WHERE ROWNUM = 1;
 SELECT * FROM ov_changed;
  a | c | d 
 ---+---+---
  1 | 3 | 4
- 1 | 3 | 4
+ 5 | 6 | 7
 (2 rows)
 
 DROP TABLE ov_changed;

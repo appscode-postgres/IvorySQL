@@ -17144,6 +17144,17 @@ set_clause:
 					$1->val = (Node *) $3;
 					$$ = list_make1($1);
 				}
+			| VALUE_P '(' ColId ')' '=' a_expr
+				{
+					/* the row of an object table, see expandObjectTarget() */
+					ResTarget  *res = makeNode(ResTarget);
+
+					res->name = pstrdup("value");
+					res->indirection = list_make1(makeColumnRef($3, NIL, @3, yyscanner));
+					res->val = (Node *) $6;
+					res->location = @1;
+					$$ = list_make1(res);
+				}
 			| '(' set_target_list ')' '=' a_expr
 				{
 					int			ncolumns = list_length($2);
