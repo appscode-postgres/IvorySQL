@@ -621,8 +621,8 @@ ProcessClientWriteInterrupt(bool blocked)
  * we've seen a COMMIT or ABORT command; when we are in abort state, other
  * commands are not processed any further than the raw parse stage.
  */
-List *
-pg_parse_query(const char *query_string)
+static List *
+pg_parse_query_ext(const char *query_string, bool ora_names)
 {
 	List	   *raw_parsetree_list;
 
@@ -631,7 +631,7 @@ pg_parse_query(const char *query_string)
 	if (log_parser_stats)
 		ResetUsage();
 
-	raw_parsetree_list = raw_parser(query_string, RAW_PARSE_DEFAULT);
+	raw_parsetree_list = raw_parser_ext(query_string, RAW_PARSE_DEFAULT, ora_names);
 
 	if (log_parser_stats)
 		ShowUsage("PARSER STATISTICS");
@@ -676,6 +676,20 @@ pg_parse_query(const char *query_string)
 						  Debug_pretty_print);
 
 	return raw_parsetree_list;
+}
+
+List *
+pg_parse_query(const char *query_string)
+{
+	return pg_parse_query_ext(query_string, false);
+}
+
+/* The same for a statement of a client: see raw_parser_ext() */
+static List *
+pg_parse_client_query(const char *query_string)
+{
+	return pg_parse_query_ext(query_string,
+							  expression_names == EXPRESSION_NAMES_ORACLE);
 }
 
 /*
@@ -1105,7 +1119,7 @@ exec_simple_query(const char *query_string)
 	 * Do basic parsing of the query or queries (this should be safe even if
 	 * we are in aborted transaction state!)
 	 */
-	parsetree_list = pg_parse_query(query_string);
+	parsetree_list = pg_parse_client_query(query_string);
 	request_lob_references(parsetree_list);
 
 	/* Log immediately if dictated by log_statement */
@@ -1564,7 +1578,7 @@ exec_parse_message(const char *query_string,	/* string to execute */
 		EnterOraParamScope(&scope, CurrentMemoryContext);
 		PG_TRY();
 		{
-			parsetree_list = pg_parse_query(query_string);
+			parsetree_list = pg_parse_client_query(query_string);
 		}
 		PG_FINALLY();
 		{
@@ -1574,7 +1588,7 @@ exec_parse_message(const char *query_string,	/* string to execute */
 	}
 	else
 	{
-		parsetree_list = pg_parse_query(query_string);
+		parsetree_list = pg_parse_client_query(query_string);
 	}
 	request_lob_references(parsetree_list);
 

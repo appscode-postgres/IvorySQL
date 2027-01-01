@@ -1,0 +1,320 @@
+--
+-- Names of result columns that are expressions without an alias: the text of
+-- the expression in capital letters and without white space, as in Oracle
+--
+SET ivorysql.expression_names = oracle;
+CREATE TABLE cn_t (id int, a int, b varchar2(20), "Mixed" int);
+INSERT INTO cn_t VALUES (1, 2, 'x', 3);
+SELECT count(*), Count( * ), max(a), a+1, a  ||  'x  Y', -a, 1, 'ABC', null, 1.50, .5 FROM cn_t GROUP BY a;
+ COUNT(*) | COUNT(*) | MAX(A) | A+1 | A||'XY' | -A | 1 | 'ABC' | NULL | 1.50 | .5  
+----------+----------+--------+-----+---------+----+---+-------+------+------+-----
+        1 |        1 |      2 |   3 | 2x  Y   | -2 | 1 | ABC   |      | 1.50 | 0.5
+(1 row)
+
+SELECT t.a, "Mixed", "Mixed" + 1, (a), ((a)), (a+1), ((a) + 1), t.a + 1 FROM cn_t t;
+ a | Mixed | "MIXED"+1 | a | a | (A+1) | ((A)+1) | T.A+1 
+---+-------+-----------+---+---+-------+---------+-------
+ 2 |     3 |         4 | 2 | 2 |     3 |       3 |     3
+(1 row)
+
+SELECT nvl(a, 0), nvl2(a, 1, 2), decode(a, 1, 2), (SELECT max(a) FROM cn_t) FROM cn_t;
+ NVL(A,0) | NVL2(A,1,2) | DECODE(A,1,2) | (SELECTMAX(A)FROMCN_T) 
+----------+-------------+---------------+------------------------
+ 2        | 1           |               |                      2
+(1 row)
+
+SELECT CASE WHEN id = 1 THEN 9 ELSE id END, CAST(a AS number(5)), count(*) OVER (PARTITION BY id ORDER BY a) FROM cn_t;
+ CASEWHENID=1THEN9ELSEIDEND | CAST(AASNUMBER(5)) | COUNT(*)OVER(PARTITIONBYIDORDERBYA) 
+----------------------------+--------------------+-------------------------------------
+                          9 | 2                  |                                   1
+(1 row)
+
+SELECT '', 'it''s', q'[a'b]', N'x' FROM dual;
+ '' | 'IT''S' | Q'[A'B]' | N'X' 
+----+---------+----------+------
+    | it's    | a'b      | x
+(1 row)
+
+SELECT /* c */ a /* inner */ + 1 -- tail
+  FROM cn_t;
+ A/*INNER*/+1--TAIL 
+--------------------
+                  3
+(1 row)
+
+SELECT DISTINCT a
+	+1 /* d */, /* e */ a + 2, /* f */ a /* g */ FROM cn_t;
+ A+1/*D*/ | A+2 | a 
+----------+-----+---
+        3 |   4 | 2
+(1 row)
+
+SELECT rownum, level, level + 1, PRIOR a FROM cn_t CONNECT BY level < 2;
+ rownum | level | LEVEL+1 | PRIORA 
+--------+-------+---------+--------
+      1 | 1     | 2       |       
+(1 row)
+
+CREATE SEQUENCE cn_s;
+SELECT cn_s.nextval, cn_s.currval, cn_s.nextval + 1 FROM dual;
+ nextval | currval | CN_S.NEXTVAL+1 
+---------+---------+----------------
+       1 |       1 |              2
+(1 row)
+
+CREATE FUNCTION cn_f0 RETURN int IS BEGIN RETURN 1; END;
+/
+SELECT cn_f0, cn_f0(), t.id FROM cn_t t;
+ cn_f0 | CN_F0() | id 
+-------+---------+----
+     1 |       1 |  1
+(1 row)
+
+UPDATE cn_t SET a = a RETURNING a + 1;
+ A+1 
+-----
+   3
+(1 row)
+
+-- These names can be used
+SELECT "COUNT(*)", x."MAX(A)" FROM (SELECT count( * ), max( a ) FROM cn_t) x;
+ COUNT(*) | MAX(A) 
+----------+--------
+        1 |      2
+(1 row)
+
+WITH w AS (SELECT a+1 FROM cn_t) SELECT "A+1", "A+1" + 1 FROM w;
+ A+1 | "A+1"+1 
+-----+---------
+   3 |       4
+(1 row)
+
+SELECT * FROM (SELECT a+1 FROM cn_t);
+ A+1 
+-----
+   3
+(1 row)
+
+SELECT a+1 FROM cn_t UNION SELECT 1 FROM dual ORDER BY "A+1";
+ A+1 
+-----
+   1
+   3
+(2 rows)
+
+SELECT count(*), a FROM cn_t GROUP BY a ORDER BY "COUNT(*)";
+ COUNT(*) | a 
+----------+---
+        1 | 2
+(1 row)
+
+SELECT id, CASE id WHEN 2 THEN null ELSE id END FROM cn_t ORDER BY id;
+ id | CASEIDWHEN2THENNULLELSEIDEND 
+----+------------------------------
+  1 |                            1
+(1 row)
+
+-- Tables and views need an alias
+CREATE TABLE cn_c AS SELECT a, a+1 FROM cn_t;
+ERROR:  ORA-00998: must name this expression with a column alias
+LINE 1: CREATE TABLE cn_c AS SELECT a, a+1 FROM cn_t;
+                                       ^
+CREATE TABLE cn_c AS SELECT sysdate FROM dual;
+ERROR:  ORA-00998: must name this expression with a column alias
+LINE 1: CREATE TABLE cn_c AS SELECT sysdate FROM dual;
+                                    ^
+CREATE TABLE cn_c AS SELECT rownum FROM dual;
+ERROR:  ORA-00998: must name this expression with a column alias
+LINE 1: CREATE TABLE cn_c AS SELECT rownum FROM dual;
+                                    ^
+CREATE TABLE cn_c AS SELECT level FROM dual CONNECT BY level < 3;
+ERROR:  ORA-00998: must name this expression with a column alias
+LINE 1: CREATE TABLE cn_c AS SELECT level FROM dual CONNECT BY level...
+                                    ^
+CREATE TABLE cn_c AS SELECT (a), cn_f0, cn_s.nextval FROM cn_t UNION ALL SELECT a+1, 1, 2 FROM cn_t;
+SELECT * FROM cn_c ORDER BY a;
+ a | cn_f0 | nextval 
+---+-------+---------
+ 2 |     1 |       2
+ 3 |     1 |       2
+(2 rows)
+
+DROP TABLE cn_c;
+CREATE VIEW cn_v AS SELECT a, count(*) FROM cn_t GROUP BY a;
+ERROR:  ORA-00998: must name this expression with a column alias
+LINE 1: CREATE VIEW cn_v AS SELECT a, count(*) FROM cn_t GROUP BY a;
+                                      ^
+CREATE OR REPLACE VIEW cn_v AS SELECT nvl(a, 0) FROM cn_t;
+ERROR:  ORA-00998: must name this expression with a column alias
+LINE 1: CREATE OR REPLACE VIEW cn_v AS SELECT nvl(a, 0) FROM cn_t;
+                                              ^
+CREATE FORCE VIEW cn_f AS SELECT a+1 FROM cn_t;
+WARNING:  View created with compilation errors
+SELECT * FROM cn_f;
+ERROR:  view "public.cn_f" has errors
+DROP VIEW cn_f;
+CREATE VIEW cn_v (x) AS SELECT a+1 FROM cn_t;
+CREATE VIEW cn_v2 AS SELECT * FROM (SELECT a+1 FROM cn_t);
+CREATE MATERIALIZED VIEW cn_m AS SELECT count(*) FROM cn_t;
+CREATE TABLE cn_c2 (x) AS SELECT a+1 FROM cn_t;
+SELECT attrelid::regclass AS rel, attname FROM pg_attribute
+	WHERE attrelid IN ('cn_v'::regclass, 'cn_v2'::regclass, 'cn_m'::regclass, 'cn_c2'::regclass) AND attnum > 0 ORDER BY 1;
+  rel  | attname  
+-------+----------
+ cn_v  | x
+ cn_v2 | A+1
+ cn_m  | COUNT(*)
+ cn_c2 | x
+(4 rows)
+
+SELECT pg_get_viewdef('cn_v2'::regclass);
+    PG_GET_VIEWDEF('CN_V2'::REGCLASS)    
+-----------------------------------------
+  SELECT "A+1"                          +
+    FROM ( SELECT (cn_t.a + 1) AS "A+1" +
+            FROM cn_t) unnamed_subquery;
+(1 row)
+
+-- A view doesn't change with the setting, nor when it is compiled again
+SET ivorysql.expression_names = postgres;
+SELECT * FROM cn_v2;
+ A+1 
+-----
+   3
+(1 row)
+
+SELECT count(*), a+1 FROM cn_t GROUP BY a;
+ count | ?column? 
+-------+----------
+     1 |        3
+(1 row)
+
+DROP VIEW cn_v;
+DROP MATERIALIZED VIEW cn_m;
+DROP TABLE cn_t;
+SELECT * FROM cn_v2;
+ERROR:  view "public.cn_v2" has errors
+CREATE TABLE cn_t (id int, a int);
+INSERT INTO cn_t VALUES (1, 5);
+SELECT * FROM cn_v2;
+ A+1 
+-----
+   6
+(1 row)
+
+CREATE TABLE cn_c AS SELECT count(*) FROM cn_t;
+SELECT * FROM cn_c;
+ count 
+-------
+     1
+(1 row)
+
+-- PL/iSQL always has Oracle's names
+CREATE PACKAGE cn_p IS
+	CURSOR c IS SELECT max(a), a+1 FROM cn_t GROUP BY a;
+	r c%ROWTYPE;
+	FUNCTION f RETURN SYS_REFCURSOR;
+	PROCEDURE p;
+END;
+/
+CREATE PACKAGE BODY cn_p IS
+	FUNCTION f RETURN SYS_REFCURSOR IS
+		c SYS_REFCURSOR;
+	BEGIN
+		OPEN c FOR 'SELECT count(*), a || ''x'' FROM cn_t GROUP BY a';
+		RETURN c;
+	END;
+	PROCEDURE p IS
+		c2 SYS_REFCURSOR := f();
+		r2 RECORD;
+	BEGIN
+		OPEN c;
+		FETCH c INTO r;
+		CLOSE c;
+		RAISE NOTICE '% %', r."MAX(A)", r."A+1";
+		FETCH c2 INTO r2;
+		RAISE NOTICE '% %', r2."COUNT(*)", r2."A||'X'";
+		FOR i IN (SELECT count(*), sum(a) s FROM cn_t) LOOP
+			RAISE NOTICE '% %', i."COUNT(*)", i.s;
+		END LOOP;
+	END;
+END;
+/
+CALL cn_p.p();
+NOTICE:  5 6
+NOTICE:  1 5x
+NOTICE:  1 5
+SET ivorysql.expression_names = oracle;
+CALL cn_p.p();
+NOTICE:  5 6
+NOTICE:  1 5x
+NOTICE:  1 5
+-- Functions in other languages always have PostgreSQL's
+CREATE FUNCTION cn_sql() RETURNS int LANGUAGE sql AS 'SELECT count::int FROM (SELECT count(*) FROM cn_t) x';
+/
+CREATE FUNCTION cn_plpgsql() RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+	r record;
+BEGIN
+	SELECT count(*), max(a) INTO r FROM cn_t;
+	RETURN r.count + r.max;
+END $$;
+/
+SELECT cn_sql(), cn_plpgsql() FROM dual;
+ CN_SQL() | CN_PLPGSQL() 
+----------+--------------
+        1 |            6
+(1 row)
+
+-- The name of a result can have any length, but elsewhere it is cut
+SELECT a + 1000000001 - 1000000001 + 1000000002 - 1000000002 + 1000000003 - 1000000003 + 1000000004 FROM cn_t;
+ A+1000000001-1000000001+1000000002-1000000002+1000000003-1000000003+1000000004 
+--------------------------------------------------------------------------------
+                                                                     1000000009
+(1 row)
+
+SELECT * FROM (SELECT a + 1000000001 - 1000000001 + 1000000002 - 1000000002 + 1000000003 - 1000000003 + 1000000004 FROM cn_t);
+ A+1000000001-1000000001+1000000002-1000000002+1000000003-100000 
+-----------------------------------------------------------------
+                                                      1000000009
+(1 row)
+
+SELECT a + 1000000001 - 1000000001 + 1000000002 - 1000000002 + 1000000003 - 1000000003 + 1000000004 FROM cn_t
+	ORDER BY "A+1000000001-1000000001+1000000002-1000000002+1000000003-1000000003+1000000004";
+NOTICE:  identifier "A+1000000001-1000000001+1000000002-1000000002+1000000003-1000000003+1000000004" will be truncated to "A+1000000001-1000000001+1000000002-1000000002+1000000003-100000"
+ A+1000000001-1000000001+1000000002-1000000002+1000000003-1000000003+1000000004 
+--------------------------------------------------------------------------------
+                                                                     1000000009
+(1 row)
+
+BEGIN;
+DECLARE c CURSOR FOR SELECT a + 1000000001 - 1000000001 + 1000000002 - 1000000002 + 1000000003 - 1000000003 + 1000000004 FROM cn_t;
+FETCH c;
+ A+1000000001-1000000001+1000000002-1000000002+1000000003-1000000003+1000000004 
+--------------------------------------------------------------------------------
+                                                                     1000000009
+(1 row)
+
+COMMIT;
+-- The case of the letters follows the setting for names in double quotes
+SET ivorysql.identifier_case_switch = interchange;
+SELECT count(*), "COUNT(*)", a || 'Bc' FROM (SELECT count(*), a FROM cn_t GROUP BY a) GROUP BY "COUNT(*)", a;
+ count(*) | count(*) | a||'bc' 
+----------+----------+---------
+        1 |        1 | 5Bc
+(1 row)
+
+SET ivorysql.identifier_case_switch = lowercase;
+SELECT count(*), "COUNT(*)", a || 'Bc' FROM (SELECT count(*), a FROM cn_t GROUP BY a) GROUP BY "COUNT(*)", a;
+ count(*) | count(*) | a||'bc' 
+----------+----------+---------
+        1 |        1 | 5Bc
+(1 row)
+
+RESET ivorysql.identifier_case_switch;
+DROP PACKAGE cn_p;
+DROP FUNCTION cn_sql(), cn_plpgsql(), cn_f0();
+DROP VIEW cn_v2;
+DROP TABLE cn_t, cn_c, cn_c2;
+DROP SEQUENCE cn_s;
+RESET ivorysql.expression_names;

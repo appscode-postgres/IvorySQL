@@ -41,6 +41,7 @@ typedef struct
 								 * transactions */
 	bool		internal_xact;	/* SPI-managed transaction boundary, skip
 								 * cleanup */
+	bool		ora_names;		/* give expressions Oracle's names */
 
 	/* saved values of API global variables for previous nesting level */
 	uint64		outer_processed;

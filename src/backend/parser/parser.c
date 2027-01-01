@@ -40,6 +40,22 @@ static char *str_udeescape(const char *str, char escape,
 List *
 raw_parser(const char *str, RawParseMode mode)
 {
+	return raw_parser_ext(str, mode, false);
+}
+
+/*
+ * raw_parser_ext
+ *		As raw_parser(), but the columns of a result can get Oracle's names.
+ *
+ * Oracle names an expression without an alias after its text.  If ora_names is
+ * true, the parser for Oracle stores these names in the ResTarget nodes.  This
+ * is for statements of clients, if ivorysql.expression_names says so, and for
+ * all statements in PL/iSQL, as those must not change with the settings of the
+ * session.
+ */
+List *
+raw_parser_ext(const char *str, RawParseMode mode, bool ora_names)
+{
 	/*
 	 * sql_raw_parser should always be initialized to a valid parser
 	 * (standard_raw_parser by default, or a hook installed by a plugin).
@@ -51,7 +67,7 @@ raw_parser(const char *str, RawParseMode mode)
 				 errmsg("raw parser hook is not initialized"),
 				 errhint("The sql_raw_parser hook must be set before parsing SQL.")));
 
-	return (*sql_raw_parser)(str, mode);
+	return (*sql_raw_parser)(str, mode, ora_names);
 }
 
 /*
@@ -62,7 +78,7 @@ raw_parser(const char *str, RawParseMode mode)
  * list have the form required by the specified RawParseMode.
  */
 List *
-standard_raw_parser(const char *str, RawParseMode mode)
+standard_raw_parser(const char *str, RawParseMode mode, bool ora_names)
 {
 	core_yyscan_t yyscanner;
 	base_yy_extra_type yyextra;

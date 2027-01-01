@@ -826,7 +826,7 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	/*
 	 * Connect to SPI manager
 	 */
-	SPI_connect_ext(nonatomic ? SPI_OPT_NONATOMIC : 0);
+	SPI_connect_ext(SPI_OPT_ORA_NAMES | (nonatomic ? SPI_OPT_NONATOMIC : 0));
 
 	/* Find or compile the function */
 	if (function_from == FUNC_FROM_SUBPROCFUNC)
@@ -1045,7 +1045,7 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 	/*
 	 * Connect to SPI manager
 	 */
-	SPI_connect_ext(codeblock->atomic ? 0 : SPI_OPT_NONATOMIC);
+	SPI_connect_ext(SPI_OPT_ORA_NAMES | (codeblock->atomic ? 0 : SPI_OPT_NONATOMIC));
 
 	/*
 	 * The names of the bind variables are needed until the end, since most
@@ -1299,7 +1299,7 @@ plisql_test_compile(void *arg)
 	/*
 	 * Connect to SPI manager (is this needed for compilation?)
 	 */
-	if ((rc = SPI_connect()) != SPI_OK_CONNECT)
+	if ((rc = SPI_connect_ext(SPI_OPT_ORA_NAMES)) != SPI_OK_CONNECT)
 		elog(ERROR, "SPI_connect failed: %s", SPI_result_code_string(rc));
 
 	/*

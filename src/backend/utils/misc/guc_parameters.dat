@@ -1536,6 +1536,14 @@
   boot_val => 'false',
 },
 
+{ name => 'ivorysql.expression_names', type => 'enum', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
+  short_desc => 'Sets the names of result columns that are expressions without an alias.',
+  long_desc => 'Valid values are ORACLE (the text of the expression) and POSTGRES.',
+  variable => 'expression_names',
+  boot_val => 'EXPRESSION_NAMES_ORACLE',
+  options => 'expression_names_options',
+},
+
 { name => 'ivorysql.identifier_case_from_pg_dump', type => 'bool', context => 'PGC_USERSET', group => 'UNGROUPED',
   short_desc => 'Shows whether the identifier with quotes is from pg dump.',
   flags => 'GUC_REPORT | GUC_NO_SHOW_ALL | GUC_NO_RESET_ALL | GUC_NOT_IN_SAMPLE | GUC_DISALLOW_IN_FILE',

@@ -170,15 +170,18 @@ SELECT name FROM cr_copy WHERE id = 4;
  dan3
 (1 row)
 
--- errors
+-- an expression without an alias
 DECLARE
-  CURSOR c IS SELECT id + 1 FROM cr_emp;
+  CURSOR c IS SELECT id + 1 FROM cr_emp WHERE id = 1;
   r c%ROWTYPE;
-BEGIN NULL; END;
+BEGIN
+  OPEN c;
+  FETCH c INTO r;
+  RAISE NOTICE '%', r."ID+1";
+END;
 /
-ERROR:  column 1 of cursor "c" has no name
-HINT:  Give the expression an alias in the SELECT list of the cursor.
-CONTEXT:  compilation of PL/iSQL function "inline_code_block" near line 3
+NOTICE:  2
+-- errors
 DECLARE
   CURSOR c IS SELECT e.id, d.id FROM cr_emp e, cr_dept d;
   r c%ROWTYPE;
@@ -347,12 +350,12 @@ DECLARE r cr_pk.missing%ROWTYPE; BEGIN NULL; END;
 ERROR:  "missing" doesn't exist in package "cr_pk"
 CONTEXT:  compilation of PL/iSQL function "inline_code_block" near line 1
 CREATE PACKAGE cr_bad AS
-  CURSOR c IS SELECT id * 2 FROM cr_emp;
+  CURSOR c IS SELECT id, id FROM cr_emp;
   r c%ROWTYPE;
 END;
 /
-ERROR:  column 1 of cursor "c" has no name
-HINT:  Give the expression an alias in the SELECT list of the cursor.
+ERROR:  cursor "c" has more than one column with the name "id"
+HINT:  Give the columns different aliases in the SELECT list of the cursor.
 CONTEXT:  compilation of PL/iSQL package "cr_bad" near line 2
 -- a package cursor whose query uses the package
 CREATE PACKAGE cr_pf AS

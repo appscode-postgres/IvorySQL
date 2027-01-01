@@ -141,12 +141,17 @@ END;
 /
 INSERT INTO cr_copy VALUES (4, 'dan');
 SELECT name FROM cr_copy WHERE id = 4;
--- errors
+-- an expression without an alias
 DECLARE
-  CURSOR c IS SELECT id + 1 FROM cr_emp;
+  CURSOR c IS SELECT id + 1 FROM cr_emp WHERE id = 1;
   r c%ROWTYPE;
-BEGIN NULL; END;
+BEGIN
+  OPEN c;
+  FETCH c INTO r;
+  RAISE NOTICE '%', r."ID+1";
+END;
 /
+-- errors
 DECLARE
   CURSOR c IS SELECT e.id, d.id FROM cr_emp e, cr_dept d;
   r c%ROWTYPE;
@@ -268,7 +273,7 @@ DECLARE r cr_pk.f%ROWTYPE; BEGIN NULL; END;
 DECLARE r cr_pk.missing%ROWTYPE; BEGIN NULL; END;
 /
 CREATE PACKAGE cr_bad AS
-  CURSOR c IS SELECT id * 2 FROM cr_emp;
+  CURSOR c IS SELECT id, id FROM cr_emp;
   r c%ROWTYPE;
 END;
 /

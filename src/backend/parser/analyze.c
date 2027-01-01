@@ -3911,9 +3911,13 @@ transformCreateTableAsStmt(ParseState *pstate, CreateTableAsStmt *stmt)
 	Query	   *result;
 	Query	   *query;
 
+	if (stmt->objtype == OBJECT_TABLE && stmt->into->colNames == NIL)
+		checkExpressionAliases(stmt->query, pstate->p_sourcetext);
+
 	/* transform contained query, not allowing SELECT INTO */
 	query = transformStmt(pstate, stmt->query);
 	stmt->query = (Node *) query;
+	truncateExpressionNames(query->targetList);
 
 	/* additional work needed for CREATE MATERIALIZED VIEW */
 	if (stmt->objtype == OBJECT_MATVIEW)

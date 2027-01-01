@@ -350,6 +350,12 @@ extern PGDLLIMPORT bool internal_warning;
 
 extern PGDLLIMPORT bool default_with_rowids;
 extern PGDLLIMPORT bool create_rowid_index;
+
+/* ivorysql.expression_names, see raw_parser_ext() */
+#define EXPRESSION_NAMES_ORACLE		0
+#define EXPRESSION_NAMES_POSTGRES	1
+extern PGDLLIMPORT int expression_names;
+
 extern PGDLLIMPORT int rowid_seq_cache;
 
 extern PGDLLIMPORT bool	allow_out_parameter_const;

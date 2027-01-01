@@ -231,7 +231,7 @@ analyze_cursor_query(PLiSQL_var *cursor, MemoryContext parentcxt)
 		CurrentOraParamScope = NULL;
 
 		rawstmt = linitial_node(RawStmt,
-								raw_parser(expr.query, expr.parseMode));
+								raw_parser_ext(expr.query, expr.parseMode, true));
 		plansource = CreateCachedPlan(rawstmt, expr.query,
 									  CreateCommandTag(rawstmt->stmt));
 		query = parse_analyze_withcb(rawstmt, expr.query,
@@ -283,12 +283,6 @@ register_cursor_rowtype(PLiSQL_var *cursor, TupleDesc tupdesc)
 	{
 		char	   *name = NameStr(TupleDescAttr(tupdesc, i)->attname);
 
-		if (strcmp(name, "?column?") == 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_INVALID_COLUMN_DEFINITION),
-					 errmsg("column %d of cursor \"%s\" has no name",
-							i + 1, cursor->refname),
-					 errhint("Give the expression an alias in the SELECT list of the cursor.")));
 		for (int j = 0; j < i; j++)
 		{
 			if (strcmp(name, NameStr(TupleDescAttr(tupdesc, j)->attname)) == 0)

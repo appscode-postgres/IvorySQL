@@ -122,8 +122,9 @@ identifier_case_transform(const char *ident, int len)
 {
 	char *upper_ident = NULL, *lower_ident = NULL, *result = NULL;
 
-	upper_ident = upcase_identifier(ident, len, true, true);
-	lower_ident = downcase_identifier(ident, len, true, true);
+	/* The caller cuts a name that is too long; it couldn't be compared here. */
+	upper_ident = upcase_identifier(ident, len, false, false);
+	lower_ident = downcase_identifier(ident, len, false, false);
 
 	if (strcmp(upper_ident, ident) == 0)
 	{

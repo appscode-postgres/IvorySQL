@@ -15,4 +15,6 @@ shared_preload_libraries = 'liboracle_parser, ivorysql_ora'		# (change requires 
 #ivorysql.schema_object_owner = schema_user	# owner of new objects in the
 					# schema of another user:
 					# schema_user or creator
+#ivorysql.expression_names = oracle	# names of result columns without an alias:
+					# oracle or postgres
 #ivorysql.identifier_case_switch = interchange				# set the case conversion mode. range [normal,interchange,lowercase]

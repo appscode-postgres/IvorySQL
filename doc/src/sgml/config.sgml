@@ -12128,6 +12128,29 @@ dynamic_library_path = '/usr/local/lib/postgresql:$libdir'
       </listitem>
      </varlistentry>
 
+     <varlistentry id="guc-ivorysql-expression-names" xreflabel="ivorysql.expression_names">
+      <term><varname>ivorysql.expression_names</varname> (<type>enum</type>)
+      <indexterm>
+       <primary><varname>ivorysql.expression_names</varname> configuration parameter</primary>
+      </indexterm>
+      </term>
+      <listitem>
+       <para>
+        Selects the names of result columns that are expressions without an
+        alias.  With <literal>oracle</literal>, which is the default, this is
+        the text of the expression, such as <literal>COUNT(*)</literal>, and
+        <command>CREATE TABLE AS</command> and <command>CREATE VIEW</command>
+        need an alias for it.  With <literal>postgres</literal> it is the name
+        that it has in <productname>PostgreSQL</productname>, such as
+        <literal>count</literal> or <literal>?column?</literal>.
+       </para>
+       <para>
+        This only applies to statements that a client sends in Oracle mode; see
+        <xref linkend="ivorysql-ora-column-names"/>.
+       </para>
+      </listitem>
+     </varlistentry>
+
      <varlistentry id="guc-ivorysql-create-rowid-index" xreflabel="ivorysql.create_rowid_index">
       <term><varname>ivorysql.create_rowid_index</varname> (<type>boolean</type>)
       <indexterm>

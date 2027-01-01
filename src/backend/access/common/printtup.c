@@ -202,6 +202,7 @@ SendRowDescriptionMessage(StringInfo buf, TupleDesc typeinfo,
 		Form_pg_attribute att = TupleDescAttr(typeinfo, i);
 		Oid			atttypid = att->atttypid;
 		int32		atttypmod = att->atttypmod;
+		const char *attname = NameStr(att->attname);
 		Oid			resorigtbl;
 		AttrNumber	resorigcol;
 		int16		format;
@@ -223,6 +224,22 @@ SendRowDescriptionMessage(StringInfo buf, TupleDesc typeinfo,
 			resorigtbl = tle->resorigtbl;
 			resorigcol = tle->resorigcol;
 			tlist_item = lnext(targetlist, tlist_item);
+
+			/*
+			 * The name of an expression is its text in Oracle mode, and that
+			 * can be too long for the tuple descriptor.  Send all of it.
+			 */
+			if (unlikely(tle->resname != NULL &&
+						 strlen(tle->resname) >= NAMEDATALEN &&
+						 strncmp(tle->resname, attname, strlen(attname)) == 0))
+			{
+				attname = tle->resname;
+				enlargeStringInfo(buf, strlen(attname) * MAX_CONVERSION_GROWTH +
+								  (NAMEDATALEN * MAX_CONVERSION_GROWTH +
+								   sizeof(Oid) + sizeof(AttrNumber) + sizeof(Oid) +
+								   sizeof(int16) + sizeof(int32) + sizeof(int16)) *
+								  (natts - i));
+			}
 		}
 		else
 		{
@@ -236,7 +253,7 @@ SendRowDescriptionMessage(StringInfo buf, TupleDesc typeinfo,
 		else
 			format = 0;
 
-		pq_writestring(buf, NameStr(att->attname));
+		pq_writestring(buf, attname);
 		pq_writeint32(buf, resorigtbl);
 		pq_writeint16(buf, resorigcol);
 		pq_writeint32(buf, atttypid);

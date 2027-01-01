@@ -29,6 +29,7 @@
 #include "commands/extension.h"
 #include "commands/ora_partition.h"
 #include "commands/view.h"
+#include "mb/pg_wchar.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
@@ -3391,6 +3392,25 @@ is_other_column(ParseState *pstate, TargetEntry *tle, const char *name, int loca
 }
 
 /*
+ * Is this the name of an entry of the targetlist?  The name of an expression
+ * can be longer than an identifier, see setExpressionName().
+ */
+static bool
+has_name(TargetEntry *tle, const char *name)
+{
+	int			len;
+
+	if (strcmp(tle->resname, name) == 0)
+		return true;
+
+	len = strlen(tle->resname);
+	if (likely(len < NAMEDATALEN))
+		return false;
+	len = pg_mbcliplen(tle->resname, len, NAMEDATALEN - 1);
+	return strncmp(tle->resname, name, len) == 0 && name[len] == '\0';
+}
+
+/*
  *	findTargetlistEntrySQL92 -
  *	  Returns the targetlist entry matching the given (untransformed) node.
  *	  If no matching entry exists, one is created and appended to the target
@@ -3489,7 +3509,7 @@ findTargetlistEntrySQL92(ParseState *pstate, Node *node, List **tlist,
 				TargetEntry *tle = (TargetEntry *) lfirst(tl);
 
 				if (!tle->resjunk &&
-					strcmp(tle->resname, name) == 0 &&
+					has_name(tle, name) &&
 					!is_other_column(pstate, tle, name, location))
 				{
 					if (target_result != NULL)
@@ -3557,7 +3577,7 @@ findTargetlistEntrySQL92(ParseState *pstate, Node *node, List **tlist,
 				TargetEntry *tle = (TargetEntry *) lfirst(tl);
 
 				if (!tle->resjunk &&
-					strcmp(tle->resname, name) == 0 &&
+					has_name(tle, name) &&
 					!is_other_column(pstate, tle, name, location))
 				{
 					if (target_result != NULL)

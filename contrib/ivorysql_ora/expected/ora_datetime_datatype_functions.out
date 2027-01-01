@@ -692,8 +692,8 @@ alter database dbtz_test set ivorysql.dbtimezone = '+05:00'; /* allowed: granted
 reset role;
 \c dbtz_test
 select dbtimezone() from dual;
- dbtimezone 
-------------
+ DBTIMEZONE() 
+--------------
  +05:00
 (1 row)
 
