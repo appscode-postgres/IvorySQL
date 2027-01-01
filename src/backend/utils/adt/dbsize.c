@@ -15,6 +15,7 @@
 
 #include "access/htup_details.h"
 #include "access/relation.h"
+#include "catalog/global_temp.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_authid.h"
 #include "catalog/pg_database.h"
@@ -1030,6 +1031,16 @@ pg_relation_filepath(PG_FUNCTION_ARGS)
 				/* Do it the hard way. */
 				backend = GetTempNamespaceProcNumber(relform->relnamespace);
 				Assert(backend != INVALID_PROC_NUMBER);
+			}
+			break;
+		case RELPERSISTENCE_GLOBAL_TEMP:
+			/* The file of this session, if there is one */
+			backend = ProcNumberForTempRelations();
+			rlocator.relNumber = GlobalTempGetFileNumber(relid);
+			if (!RelFileNumberIsValid(rlocator.relNumber))
+			{
+				ReleaseSysCache(tuple);
+				PG_RETURN_NULL();
 			}
 			break;
 		default:

@@ -2071,6 +2071,10 @@ do_autovacuum(void)
 			classForm->relkind != RELKIND_MATVIEW)
 			continue;
 
+		/* Only the sessions can process their global temporary tables */
+		if (classForm->relpersistence == RELPERSISTENCE_GLOBAL_TEMP)
+			continue;
+
 		relid = classForm->oid;
 
 		/*
@@ -2174,7 +2178,8 @@ do_autovacuum(void)
 		/*
 		 * We cannot safely process other backends' temp tables, so skip 'em.
 		 */
-		if (classForm->relpersistence == RELPERSISTENCE_TEMP)
+		if (classForm->relpersistence == RELPERSISTENCE_TEMP ||
+			classForm->relpersistence == RELPERSISTENCE_GLOBAL_TEMP)
 			continue;
 
 		relid = classForm->oid;
@@ -3768,7 +3773,8 @@ pg_stat_get_autovacuum_scores(PG_FUNCTION_ARGS)
 			form->relkind != RELKIND_MATVIEW &&
 			form->relkind != RELKIND_TOASTVALUE)
 			continue;
-		if (form->relpersistence == RELPERSISTENCE_TEMP)
+		if (form->relpersistence == RELPERSISTENCE_TEMP ||
+			form->relpersistence == RELPERSISTENCE_GLOBAL_TEMP)
 			continue;
 
 		/*

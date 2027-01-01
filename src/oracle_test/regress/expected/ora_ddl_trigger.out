@@ -36,9 +36,6 @@ CREATE TABLE t1 (a number PRIMARY KEY, b varchar2(10));
 CREATE TABLE "Mixed Case" (a int);
 CREATE TABLE "UPPER" (a int);
 CREATE GLOBAL TEMPORARY TABLE gtt (a int);
-WARNING:  GLOBAL is deprecated in temporary table creation
-LINE 1: CREATE GLOBAL TEMPORARY TABLE gtt (a int);
-               ^
 CREATE TABLE t2 AS SELECT 1 AS a;
 ALTER TABLE t1 ADD (c date);
 ALTER TABLE t1 RENAME TO t3;

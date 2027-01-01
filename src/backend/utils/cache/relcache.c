@@ -43,6 +43,7 @@
 #include "catalog/binary_upgrade.h"
 #include "catalog/catalog.h"
 #include "catalog/dependency.h"
+#include "catalog/global_temp.h"
 #include "catalog/heap.h"
 #include "catalog/indexing.h"
 #include "catalog/namespace.h"
@@ -1251,6 +1252,9 @@ retry:
 				relation->rd_islocaltemp = false;
 			}
 			break;
+		case RELPERSISTENCE_GLOBAL_TEMP:
+			GlobalTempInitRelation(relation);
+			break;
 		default:
 			elog(ERROR, "invalid relpersistence: %c",
 				 relation->rd_rel->relpersistence);
@@ -1476,6 +1480,10 @@ RelationInitPhysicalAddr(Relation relation)
 		else
 			relation->rd_firstRelfilelocatorSubid = InvalidSubTransactionId;
 	}
+
+	/* A session has its own files for a global temporary table, if any */
+	if (relation->rd_globaltemp)
+		GlobalTempInitRelation(relation);
 }
 
 /*
@@ -3746,6 +3754,10 @@ RelationBuildLocalRelation(const char *relname,
 			rel->rd_backend = ProcNumberForTempRelations();
 			rel->rd_islocaltemp = true;
 			break;
+		case RELPERSISTENCE_GLOBAL_TEMP:
+			/* RelationInitPhysicalAddr() does the rest */
+			rel->rd_globaltemp = true;
+			break;
 		default:
 			elog(ERROR, "invalid relpersistence: %c", relpersistence);
 			break;
@@ -3843,6 +3855,31 @@ RelationBuildLocalRelation(const char *relname,
 
 
 /*
+ * RelationForgetStorage
+ *
+ * The files of a global temporary table were created or dropped, or came back
+ * by a rollback.  If there is a cache entry for it, let it know.
+ */
+void
+RelationForgetStorage(Oid relid)
+{
+	Relation	relation;
+
+	RelationIdCacheLookup(relid, relation);
+	if (!relation)
+		return;
+
+	RelationCloseSmgr(relation);
+	RelationInitPhysicalAddr(relation);
+
+	/* An index can have a copy of a page here */
+	if (relation->rd_amcache)
+		pfree(relation->rd_amcache);
+	relation->rd_amcache = NULL;
+}
+
+
+/*
  * RelationSetNewRelfilenumber
  *
  * Assign a new relfilenumber (physical file name), and possibly a new
@@ -3867,6 +3904,13 @@ RelationSetNewRelfilenumber(Relation relation, char persistence)
 	MultiXactId minmulti = InvalidMultiXactId;
 	TransactionId freezeXid = InvalidTransactionId;
 	RelFileLocator newrlocator;
+
+	if (relation->rd_globaltemp)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 relation->rd_rel->relkind == RELKIND_INDEX ?
+				 errmsg("ORA-14456: cannot rebuild index on a temporary table") :
+				 errmsg("ORA-14451: unsupported feature with temporary table")));
 
 	if (!IsBinaryUpgrade)
 	{

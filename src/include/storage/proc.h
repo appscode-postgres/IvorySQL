@@ -259,6 +259,15 @@ typedef struct PGPROC
 	bool		hasSuspendedXact;
 	TransactionId suspendedXmin;	/* xmin never gets newer than this */
 
+	/*
+	 * The oldest IDs that can be in this session's files of global temporary
+	 * tables.  They hold back datfrozenxid and datminmxid of the database, as
+	 * pg_class has no such values for these tables.  Only this process writes
+	 * them.
+	 */
+	TransactionId globalTempFrozenXid;
+	MultiXactId globalTempMinMulti;
+
 	XidCacheStatus subxidStatus;	/* mirrored with
 									 * ProcGlobal->subxidStates[i] */
 	struct XidCache subxids;	/* cache for subtransaction XIDs */
