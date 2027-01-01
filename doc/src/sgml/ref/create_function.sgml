@@ -772,6 +772,65 @@ SELECT * FROM dup(42);
   </para>
  </refsect1>
 
+ <refsect1 id="sql-createfunction-pipelined">
+  <title>Pipelined Table Functions</title>
+
+  <para>
+   In Oracle mode, a <application>PL/iSQL</application> function with the
+   <literal>PIPELINED</literal> clause returns a set of rows, which are the
+   elements of its result type.  That has to be a nested table or varray type,
+   made by <xref linkend="sql-createtype"/> or declared in a package:
+<programlisting>
+CREATE TYPE num_list AS TABLE OF NUMBER;
+
+CREATE FUNCTION squares(n NUMBER) RETURN num_list PIPELINED IS
+BEGIN
+  FOR i IN 1 .. n LOOP
+    PIPE ROW(i * i);
+  END LOOP;
+  RETURN;
+END;
+/
+
+SELECT COLUMN_VALUE FROM TABLE(squares(3));
+</programlisting>
+   <literal>PIPE ROW(<replaceable>expression</replaceable>)</literal> returns
+   one row.  <literal>RETURN</literal> without a value ends the function, and
+   can be left out.  If the elements are objects or records, the rows have
+   their attributes or fields as columns, otherwise the only column is
+   <literal>COLUMN_VALUE</literal>.  Each row has to fulfill the constraints of
+   the element type, like an element that is assigned to a collection.
+   Functions in packages can be pipelined
+   too; the clause must be in the package and in its body.
+  </para>
+
+  <para>
+   A pipelined function can only be called in the <literal>FROM</literal>
+   clause of a query, with or without <literal>TABLE()</literal>.  Declaring
+   the result of a <application>PL/iSQL</application> function as
+   <literal>SETOF</literal> a collection type means the same as
+   <literal>PIPELINED</literal>.
+  </para>
+
+  <para>
+   The rows are collected until the function ends.  It ends early, in
+   <literal>PIPE ROW</literal>, if the query needs only the first rows because
+   of <literal>ROWNUM</literal>, <literal>FETCH FIRST</literal> or
+   <literal>LIMIT</literal>.  An exception handler for
+   <literal>NO_DATA_NEEDED</literal> can clean up in this case; without one
+   the function just ends.  If the query filters, joins, sorts or aggregates
+   the rows before it counts them, or if a cursor is closed before its last
+   row, the function still runs to its end, so that a function with an endless
+   loop can only be used with a simple limit.
+  </para>
+
+  <para>
+   Parallel execution, <literal>PIPELINED USING</literal> and polymorphic table
+   functions are not supported.  Local functions of a block and methods of
+   object types cannot be pipelined.
+  </para>
+ </refsect1>
+
  <refsect1 id="sql-createfunction-security">
   <title>Writing <literal>SECURITY DEFINER</literal> Functions Safely</title>
 

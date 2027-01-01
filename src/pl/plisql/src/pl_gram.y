@@ -145,6 +145,7 @@ static	void			 complete_direction(PLiSQL_stmt_fetch *fetch,
 											bool *check_FROM, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
 static	PLiSQL_stmt	*make_return_stmt(int location, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
 static	PLiSQL_stmt	*make_return_next_stmt(int location, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
+static	PLiSQL_stmt	*make_pipe_row_stmt(int location, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
 static	PLiSQL_stmt	*make_return_query_stmt(int location, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
 static  PLiSQL_stmt	*make_case(int location, PLiSQL_expr *t_expr,
 								   List *case_when_list, List *else_stmts, yyscan_t yyscanner);
@@ -3149,12 +3150,22 @@ stmt_execsql	: K_IMPORT
 						if (tok == '=' || tok == COLON_EQUALS ||
 							tok == '[' || tok == '.')
 							word_is_not_variable(&($1), @1, yyscanner);
+
+						/*
+						 * PIPE ROW (expression).  The words are not keywords, so
+						 * that they stay usable as names.
+						 */
+						if (tok == T_WORD && !$1.quoted && !yylval.word.quoted &&
+							strcmp($1.ident, "pipe") == 0 &&
+							strcmp(yylval.word.ident, "row") == 0)
+							$$ = make_pipe_row_stmt(@1, &yylval, &yylloc, yyscanner);
+
 						/*
 						 * Check for SELECT keyword - must be treated as EXECSQL even
 						 * when followed by '(' to allow parenthesized expressions
 						 * like SELECT (100 - x) * 0.01 INTO ...
 						 */
-						if ((tok == '(' || tok == ';') &&
+						else if ((tok == '(' || tok == ';') &&
 							pg_strcasecmp($1.ident, "select") != 0)
 						{
 							PLiSQL_stmt_call *new;
@@ -6143,6 +6154,8 @@ make_return_stmt(int location, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yysc
 			ereport(ERROR,
 					(errcode(ERRCODE_DATATYPE_MISMATCH),
 					 errmsg("RETURN cannot have a parameter in function returning set"),
+					 plisql_curr_compile->fn_pipelined ?
+					 errhint("Use PIPE ROW.") :
 					 errhint("Use RETURN NEXT or RETURN QUERY."),
 					 parser_errposition(*yyllocp)));
 	}
@@ -6229,6 +6242,35 @@ make_return_stmt(int location, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yysc
 	return (PLiSQL_stmt *) new;
 }
 
+
+/*
+ * Parse PIPE ROW (expression), where PIPE has been read and ROW comes next.
+ */
+static PLiSQL_stmt *
+make_pipe_row_stmt(int location, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
+{
+	PLiSQL_stmt_pipe_row *new;
+
+	if (!plisql_curr_compile->fn_pipelined)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("PIPE ROW can only be used in a pipelined function"),
+				 parser_errposition(location)));
+
+	(void) yylex(yylvalp, yyllocp, yyscanner);	/* ROW */
+	if (yylex(yylvalp, yyllocp, yyscanner) != '(')
+		yyerror(yyllocp, NULL, yyscanner, "syntax error");
+
+	new = palloc0_object(PLiSQL_stmt_pipe_row);
+	new->cmd_type = PLISQL_STMT_PIPE_ROW;
+	new->lineno = plisql_location_to_lineno(location, yyscanner);
+	new->stmtid = ++plisql_curr_compile->nstatements;
+	new->expr = read_sql_expression(')', ")", yylvalp, yyllocp, yyscanner);
+	if (yylex(yylvalp, yyllocp, yyscanner) != ';')
+		yyerror(yyllocp, NULL, yyscanner, "syntax error");
+
+	return (PLiSQL_stmt *) new;
+}
 
 static PLiSQL_stmt *
 make_return_next_stmt(int location, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)

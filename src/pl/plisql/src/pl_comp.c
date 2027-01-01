@@ -452,6 +452,7 @@ do_compile(FunctionCallInfo fcinfo,
 	char	  **argtypenames = NULL;
 	char	   *rettypename = NULL;
 	PLiSQL_type *rettype = NULL;
+	int32		rowtypmod;
 
 	/*
 	 * Setup the scanner input and error info.
@@ -783,6 +784,13 @@ do_compile(FunctionCallInfo fcinfo,
 			}
 			else
 				rettypeid = procStruct->prorettype;
+
+			/* A pipelined function returns rows instead */
+			if (OidIsValid(get_func_pipelined_rowtype(procTup, &rowtypmod)))
+				rettypeid = plisql_make_pipelined(function,
+												  rettype != NULL ?
+												  rettype->tbltype :
+												  plisql_schema_collection_type(rettypeid));
 
 			/* Build a '_retval_' variable for the function return value */
 			if (num_out_args > 0 && is_plisql_function)

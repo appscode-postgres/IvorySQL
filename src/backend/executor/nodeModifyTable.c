@@ -1515,6 +1515,8 @@ ExecForPortionOfLeftovers(IvyModifyTableContext *context,
 	rsi.econtext = mtstate->ps.ps_ExprContext;
 	rsi.expectedDesc = NULL;
 	rsi.allowedModes = (int) (SFRM_ValuePerCall);
+	rsi.maxRows = 0;
+	rsi.stoppedEarly = false;
 	rsi.returnMode = SFRM_ValuePerCall;
 	/* isDone is filled below */
 	rsi.setResult = NULL;

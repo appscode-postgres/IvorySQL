@@ -523,6 +523,8 @@ set_pkginfo_from_funcexpr(FuncExpr *expr)
 
 		fn = makeNode(FuncCall);
 		pstate = make_parsestate(NULL);
+		if (expr->funcretset)
+			pstate->p_expr_kind = EXPR_KIND_FROM_FUNCTION;
 
 		fn->funcname = (List *) stringToNode(expr->function_name);
 		funcexpr = (FuncExpr *) ParseFuncOrColumn(pstate,
@@ -534,6 +536,13 @@ set_pkginfo_from_funcexpr(FuncExpr *expr)
 							 fn->location);
 		if (funcexpr->function_from != FUNC_FROM_PACKAGE)
 			elog(ERROR, "maybe search_path has changed from view create");
+
+		/* PIPELINED can have been added or removed */
+		if (funcexpr->funcretset != expr->funcretset)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("result type of function \"%s\" has changed",
+							strVal(llast(fn->funcname)))));
 
 		expr->parent_func = funcexpr->parent_func;
 		expr->funcid = funcexpr->funcid;
@@ -574,6 +583,8 @@ set_pkgtype_from_funcexpr(FuncExpr *expr)
 
 		fn = makeNode(FuncCall);
 		pstate = make_parsestate(NULL);
+		if (expr->funcretset)
+			pstate->p_expr_kind = EXPR_KIND_FROM_FUNCTION;
 
 		fn->funcname = list_make2(makeString(chema_name), makeString(func_name));
 		funcexpr = (FuncExpr *) ParseFuncOrColumn(pstate,
@@ -586,6 +597,13 @@ set_pkgtype_from_funcexpr(FuncExpr *expr)
 		if (funcexpr->function_from != FUNC_FROM_PG_PROC ||
 			funcexpr->funcid != expr->funcid)
 			elog(ERROR, "maybe search_path has changed from view create");
+
+		/* PIPELINED can have been added or removed */
+		if (funcexpr->funcretset != expr->funcretset)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("result type of function \"%s\" has changed",
+							strVal(llast(fn->funcname)))));
 
 		/*
 		 * maybe out parameter has change its resulttype

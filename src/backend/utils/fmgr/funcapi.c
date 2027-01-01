@@ -462,6 +462,7 @@ internal_get_result_type(Oid funcid,
 	Oid			rettype;
 	Oid			base_rettype;
 	TupleDesc	tupdesc;
+	int32		rowtypmod;
 
 	if (call_expr != NULL && nodeTag(call_expr) == T_FuncExpr)
 	{
@@ -479,6 +480,22 @@ internal_get_result_type(Oid funcid,
 	if (!HeapTupleIsValid(tp))
 		elog(ERROR, "cache lookup failed for function %u", funcid);
 	procform = (Form_pg_proc) GETSTRUCT(tp);
+
+	/*
+	 * The rows of a pipelined function can have a record type of a package,
+	 * which is known by its typmod.
+	 */
+	rettype = get_func_pipelined_rowtype(tp, &rowtypmod);
+	if (rettype == RECORDOID && rowtypmod >= 0)
+	{
+		tupdesc = lookup_rowtype_tupdesc_copy(rettype, rowtypmod);
+		if (resultTypeId)
+			*resultTypeId = rettype;
+		if (resultTupleDesc)
+			*resultTupleDesc = tupdesc;
+		ReleaseSysCache(tp);
+		return TYPEFUNC_COMPOSITE;
+	}
 
 	rettype = get_func_real_rettype(tp);
 

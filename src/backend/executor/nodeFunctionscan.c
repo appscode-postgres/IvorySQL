@@ -91,12 +91,20 @@ FunctionNext(FunctionScanState *node)
 		 */
 		if (tstore == NULL)
 		{
+			/*
+			 * With a limit above this node a pipelined function can stop
+			 * early, unless there is a qual that discards some rows.
+			 */
+			node->funcstates[0].setexpr->maxRows =
+				node->ss.ps.qual == NULL ? node->bound : 0;
+
 			node->funcstates[0].tstore = tstore =
 				ExecMakeTableFunctionResult(node->funcstates[0].setexpr,
 											node->ss.ps.ps_ExprContext,
 											node->argcontext,
 											node->funcstates[0].tupdesc,
 											node->eflags & EXEC_FLAG_BACKWARD);
+			node->stored_bound = node->funcstates[0].setexpr->maxRows;
 
 			/*
 			 * paranoia - cope if the function, which may have constructed the
@@ -602,6 +610,18 @@ ExecReScanFunctionScan(FunctionScanState *node)
 			}
 			i++;
 		}
+	}
+
+	/*
+	 * The function has to be called again as well if it stopped after fewer
+	 * rows than are needed now.
+	 */
+	if (node->simple && node->funcstates[0].tstore != NULL &&
+		node->stored_bound > 0 &&
+		(node->bound == 0 || node->bound > node->stored_bound))
+	{
+		tuplestore_end(node->funcstates[0].tstore);
+		node->funcstates[0].tstore = NULL;
 	}
 
 	/* Reset ordinality counter */

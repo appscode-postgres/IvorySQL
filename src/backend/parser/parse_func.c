@@ -90,6 +90,7 @@ static FuncDetailCode ora_lookup_converted(ParseState *pstate, List *funcname,
 										   Oid **true_typeids,
 										   List **argdefaults,
 										   char *function_from);
+static bool func_is_pipelined(Oid funcid);
 static Oid	FuncNameAsType(List *funcname);
 static Oid	FuncNameAsObjectType(List *funcname);
 static Oid	FuncNameAsCollectionType(List *funcname);
@@ -1475,6 +1476,22 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 					 parser_errposition(pstate,
 										exprLocation((Node *) llast(fargs)))));
 	}
+
+	/*
+	 * A pipelined function returns its rows one by one and not a collection,
+	 * thus it makes sense in FROM only.
+	 */
+	if (retset && ORA_PARSER == compatible_db &&
+		pstate->p_expr_kind != EXPR_KIND_FROM_FUNCTION &&
+		(function_from != FUNC_FROM_PG_PROC ||
+		 func_is_pipelined(funcid)))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("pipelined function \"%s\" can only be called in the FROM clause of a query",
+						NameListToString(funcname)),
+				 errhint("Use SELECT ... FROM TABLE(%s(...)).",
+						 NameListToString(funcname)),
+				 parser_errposition(pstate, location)));
 
 	/* if it returns a set, check that's OK */
 	if (retset)
@@ -3967,6 +3984,39 @@ LookupFuncWithArgs(ObjectType objtype, ObjectWithArgs *func, bool missing_ok)
 
 		return InvalidOid;
 	}
+}
+
+/*
+ * func_is_pipelined
+ *		Is this function of pg_proc a pipelined table function?
+ */
+static bool
+func_is_pipelined(Oid funcid)
+{
+	HeapTuple	tup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
+	int32		typmod;
+	bool		result;
+
+	if (!HeapTupleIsValid(tup))
+		elog(ERROR, "cache lookup failed for function %u", funcid);
+	result = OidIsValid(get_func_pipelined_rowtype(tup, &typmod));
+	ReleaseSysCache(tup);
+
+	return result;
+}
+
+/*
+ * IsPipelinedCall
+ *		Is the expression a call of a pipelined table function?
+ */
+bool
+IsPipelinedCall(Node *node)
+{
+	FuncExpr   *func = (FuncExpr *) node;
+
+	return node != NULL && IsA(node, FuncExpr) && func->funcretset &&
+		(!FUNC_EXPR_FROM_PG_PROC(func->function_from) ||
+		 func_is_pipelined(func->funcid));
 }
 
 /*

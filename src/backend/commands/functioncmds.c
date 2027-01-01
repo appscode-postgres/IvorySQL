@@ -1489,6 +1489,48 @@ config_sets_search_path(ArrayType *proconfig)
 }
 
 /*
+ * Is there a PIPELINED clause?  If so, check that the function can have it.
+ *
+ * The rows of a pipelined function are the elements of its result type, which
+ * has to be a collection type therefore.  PL/iSQL checks the details of a type
+ * that is declared in a package.
+ */
+static bool
+check_pipelined_clause(ParseState *pstate, List *options, Oid languageOid,
+					   Oid prorettype, const char *rettypename)
+{
+	ListCell   *lc;
+
+	foreach(lc, options)
+	{
+		DefElem    *defel = lfirst_node(DefElem, lc);
+
+		if (ORA_PARSER != compatible_db ||
+			strcmp(defel->defname, "pipelined") != 0)
+			continue;
+
+		if (defel->arg != NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("pipelined functions implemented by a type or a package are not supported"),
+					 parser_errposition(pstate, defel->location)));
+		if (languageOid != LANG_PLISQL_OID)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("only PL/iSQL functions can be pipelined"),
+					 parser_errposition(pstate, defel->location)));
+		if (get_typcollkind(prorettype) == TYPCOLL_NONE &&
+			(rettypename == NULL || !OidIsValid(get_element_type(prorettype))))
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
+					 errmsg("pipelined functions must have a supported collection return type"),
+					 parser_errposition(pstate, defel->location)));
+		return true;
+	}
+	return false;
+}
+
+/*
  * CreateFunction
  *	 Execute a CREATE FUNCTION (or CREATE PROCEDURE) utility statement.
  */
@@ -1684,6 +1726,11 @@ CreateFunction(ParseState *pstate, CreateFunctionStmt *stmt)
 		if (!stmt->is_procedure && stmt->returnType)
 			compute_return_type(stmt->returnType, languageOid,
 								&prorettype, &returnsSet, &rettypeName);
+
+		if (!stmt->is_procedure &&
+			check_pipelined_clause(pstate, stmt->options, languageOid,
+								   prorettype, rettypeName))
+			returnsSet = true;
 	}
 	PG_FINALLY();
 	{
@@ -1857,6 +1904,7 @@ CompileFunction(CompileFunctionStmt * stmt)
 	Form_pg_language langForm;
 	Oid			lanvalidator;
 	Oid			relrettypoid = InvalidOid;
+	int32		relrettypmod;
 	Oid			argtypes[FUNC_MAX_ARGS];
 	bool		argtypes_change = false;
 	ArrayType  *all_argtypes;
@@ -1933,7 +1981,7 @@ CompileFunction(CompileFunctionStmt * stmt)
 		 * tuple should be changed when its argumentstype or rettype is
 		 * changed.
 		 */
-		relrettypoid = get_func_real_rettype(tup);
+		relrettypoid = get_func_declared_rettype(tup, &relrettypmod);
 		if (procForm->pronargs != 0)
 		{
 			memcpy(argtypes, procForm->proargtypes.values,

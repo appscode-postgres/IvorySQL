@@ -522,7 +522,9 @@ SELECT CAST(COLLECT(id ORDER BY id) AS num_list) FROM orders;
     <literal>ALL</literal> or <literal>DISTINCT</literal>, combine two
     collections.  <literal>SET(<replaceable>collection</replaceable>)</literal>
     removes duplicates, <literal>CARDINALITY()</literal> counts the elements,
-    and <literal>IS [ NOT ] EMPTY</literal> tests for none.
+    and <literal>IS [ NOT ] EMPTY</literal> tests for none.  Functions can
+    return the elements one by one, see
+    <xref linkend="sql-createfunction-pipelined"/>.
    </para>
 
    <para>
