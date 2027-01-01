@@ -124,6 +124,12 @@ transformTargetEntry(ParseState *pstate,
 		 * 'AS ColumnName' clause.
 		 */
 		colname = FigureColname(node);
+
+		/* see findTargetlistEntrySQL92 */
+		if (compatible_db == ORA_PARSER && !IsA(node, ColumnRef) &&
+			!IsA(node, ColumnRefOrFuncCall))
+			pstate->p_invented_names = bms_add_member(pstate->p_invented_names,
+													  pstate->p_next_resno);
 	}
 
 	return makeTargetEntry((Expr *) expr,

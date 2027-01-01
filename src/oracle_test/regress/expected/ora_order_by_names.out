@@ -1,0 +1,113 @@
+--
+-- An expression without an alias has no name for ORDER BY, so that the name is
+-- the column of the table
+--
+CREATE TABLE obn (id int, a int);
+INSERT INTO obn VALUES (1, 30), (2, 20), (3, 10);
+SELECT CASE WHEN id = 1 THEN 9 ELSE id END FROM obn ORDER BY id;
+ id 
+----
+  9
+  2
+  3
+(3 rows)
+
+SELECT id, CASE id WHEN 2 THEN NULL ELSE id END FROM obn ORDER BY id;
+ id | id 
+----+----
+  1 |  1
+  2 |   
+  3 |  3
+(3 rows)
+
+SELECT id, count(*), CASE id WHEN 2 THEN NULL ELSE id END FROM obn GROUP BY id ORDER BY id;
+ id | count | id 
+----+-------+----
+  1 |     1 |  1
+  2 |     1 |   
+  3 |     1 |  3
+(3 rows)
+
+SELECT CAST(-id AS varchar2(5)), a FROM obn ORDER BY id DESC;
+ oravarcharbyte | a  
+----------------+----
+ -3             | 10
+ -2             | 20
+ -1             | 30
+(3 rows)
+
+-- an alias counts
+SELECT -id AS id, a FROM obn ORDER BY id;
+ id | a  
+----+----
+ -3 | 10
+ -2 | 20
+ -1 | 30
+(3 rows)
+
+SELECT id, -id AS id FROM obn ORDER BY id;
+ERROR:  ORDER BY "id" is ambiguous
+LINE 1: SELECT id, -id AS id FROM obn ORDER BY id;
+                                               ^
+-- so does the name of an expression if there is no such column
+SELECT max(a) FROM obn ORDER BY max;
+ max 
+-----
+  30
+(1 row)
+
+SELECT CASE WHEN id = 1 THEN 9 ELSE id END FROM obn UNION SELECT 5 FROM dual ORDER BY id;
+ id 
+----
+  2
+  3
+  5
+  9
+(4 rows)
+
+SELECT DISTINCT CASE WHEN id = 1 THEN 9 ELSE id END FROM obn ORDER BY id;
+ERROR:  for SELECT DISTINCT, ORDER BY expressions must appear in select list
+LINE 1: ...CT CASE WHEN id = 1 THEN 9 ELSE id END FROM obn ORDER BY id;
+                                                                    ^
+SELECT DISTINCT CASE WHEN id = 1 THEN 9 ELSE id END FROM obn ORDER BY 1;
+ id 
+----
+  2
+  3
+  9
+(3 rows)
+
+-- a view keeps the meaning
+CREATE VIEW obn_v AS SELECT CASE WHEN id = 1 THEN 9 ELSE id END FROM obn ORDER BY id;
+SELECT pg_get_viewdef('obn_v'::regclass);
+          pg_get_viewdef          
+----------------------------------
+  SELECT                         +
+         CASE                    +
+             WHEN (id = 1) THEN 9+
+             ELSE id             +
+         END AS id               +
+    FROM obn                     +
+   ORDER BY obn.id;
+(1 row)
+
+SET ivorysql.compatible_mode = pg;
+SELECT * FROM obn_v;
+ id 
+----
+  9
+  2
+  3
+(3 rows)
+
+SELECT CASE WHEN id = 1 THEN 9 ELSE id END FROM obn ORDER BY id;
+ id 
+----
+  2
+  3
+  9
+(3 rows)
+
+RESET ivorysql.compatible_mode;
+DROP VIEW obn_v;
+DROP TABLE obn;

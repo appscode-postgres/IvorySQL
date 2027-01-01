@@ -1380,6 +1380,20 @@ SELECT DECODE(status, 1, 0.5, 'unknown') FROM emp;
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-order-by">
+  <title>Names in <literal>ORDER BY</literal></title>
+
+  <para>
+   The client gets a name for each column of a query, also for an expression
+   without an alias.  For example, <literal>CASE WHEN id = 1 THEN 9 ELSE id
+   END</literal> has the name <literal>id</literal>.  In
+   <productname>PostgreSQL</productname> mode <literal>ORDER BY id</literal>
+   then sorts by this expression.  In <productname>Oracle</productname> mode it
+   sorts by the column <literal>id</literal> of the table.  The name of the
+   expression only counts if no table of the query has such a column.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-aggregates">
   <title>Aggregate and Analytic Functions</title>
 
