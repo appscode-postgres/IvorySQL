@@ -2234,6 +2234,18 @@ UPDATE orders o SET o.buyer.home.city = 'Bonn' WHERE o.buyer.name = 'Ann';
   </para>
 
   <para>
+   The package <literal>UTL_REF</literal> reads and changes an object, if a
+   PL/iSQL routine has the reference to it but doesn't know the table:
+   <literal>SELECT_OBJECT(reference, object)</literal> gets the object into a
+   variable, <literal>LOCK_OBJECT(reference [, object])</literal> locks its row
+   as well, <literal>UPDATE_OBJECT(reference, object)</literal> replaces it, and
+   <literal>DELETE_OBJECT(reference)</literal> deletes it.  They need the same
+   privileges of the caller as queries do.  If the reference is null,
+   the first two raise <literal>NO_DATA_FOUND</literal>, and the others do
+   nothing.  If it is dangling, all of them raise an error.
+  </para>
+
+  <para>
    In PL/iSQL, a query with one column of an object type stores the object in the
    variable as a whole.  This holds for <literal>SELECT INTO</literal>,
    <literal>FETCH</literal>, <literal>RETURNING</literal>, <command>EXECUTE
