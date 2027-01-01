@@ -647,8 +647,8 @@ ALTER TABLE docs ADD tsv tsvector
    </para>
 
    <para>
-    After <command>ROLLBACK TO SAVEPOINT</command>, and after a block whose
-    exception was handled, a LOB has the value again that it had at that time,
+    After <command>ROLLBACK TO SAVEPOINT</command>, and after a statement that
+    was undone because of an error, a LOB has the value again that it had before,
     in the table and in the variables that have written to it.  After
     <command>COMMIT</command> and <command>ROLLBACK</command> a program has to
     select the LOB again before it can write.

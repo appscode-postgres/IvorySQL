@@ -610,13 +610,13 @@ SELECT dn_app.f_undone() FROM dual;
 NOTICE:  other
  f_undone 
 ----------
- 10
+ other
 (1 row)
 
 SHOW search_path;
  search_path 
 -------------
- dn_empty
+ dn_other
 (1 row)
 
 -- COMMIT and ROLLBACK
@@ -654,7 +654,7 @@ END;
 NOTICE:  after commit: 11
 NOTICE:  after rollback: 11
 NOTICE:  caller: other
-NOTICE:  dn_empty
+NOTICE:  dn_other
 -- Changing the rights, the schema, or the settings of a function
 ALTER FUNCTION dn_app.f_dynamic() SECURITY INVOKER;
 SET search_path = dn_other;

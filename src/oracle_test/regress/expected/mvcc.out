@@ -18,6 +18,7 @@ INSERT INTO clean_aborted_self (key, data) VALUES (-1, 'just to allocate metapag
 -- save index size from before the changes, for comparison
 SELECT pg_relation_size('clean_aborted_self_key') AS clean_aborted_self_key_before \gset
 DO $$
+#statement_rollback off
 BEGIN
     -- iterate often enough to see index growth even on larger-than-default page sizes
     FOR i IN 1..100 LOOP

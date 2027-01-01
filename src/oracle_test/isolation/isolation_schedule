@@ -61,6 +61,7 @@ test: merge-updated-twice
 test: join-view-update
 test: lob-write
 test: ora-serializable
+test: plisql-statement-rollback
 test: delete-abort-savept
 test: delete-abort-savept-2
 test: aborted-keyrevoke

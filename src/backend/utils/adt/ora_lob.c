@@ -1039,6 +1039,16 @@ lob_subxact_callback(SubXactEvent event, SubTransactionId mySubid,
 }
 
 /*
+ * Has a LOB been written to since the current subtransaction started?
+ */
+bool
+OraLobChangedInSubXact(void)
+{
+	return lob_context != NULL &&
+		lob_last_version != lob_start_versions[GetCurrentTransactionNestLevel()];
+}
+
+/*
  * Keep the memory in the limit.  "keep" is the LOB in use.
  */
 static void

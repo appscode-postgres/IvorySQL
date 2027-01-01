@@ -502,6 +502,7 @@ static	PLiSQL_stmt		*make_coll_method_stmt(PLiSQL_path *path,
 %token <keyword>	K_SLICE
 %token <keyword>	K_SQLSTATE
 %token <keyword>	K_STACKED
+%token <keyword>	K_STATEMENT_ROLLBACK
 %token <keyword>	K_STATIC
 %token <keyword>	K_STRICT
 %token <keyword>	K_TABLE
@@ -620,6 +621,15 @@ comp_option		: '#' K_OPTION K_DUMP
 							plisql_curr_compile->print_strict_params = false;
 						else
 							elog(ERROR, "unrecognized print_strict_params option %s", $3);
+					}
+				| '#' K_STATEMENT_ROLLBACK option_value
+					{
+						if (strcmp($3, "on") == 0)
+							plisql_curr_compile->statement_rollback = PLISQL_STATEMENT_ROLLBACK_ON;
+						else if (strcmp($3, "off") == 0)
+							plisql_curr_compile->statement_rollback = PLISQL_STATEMENT_ROLLBACK_OFF;
+						else
+							elog(ERROR, "unrecognized statement_rollback option %s", $3);
 					}
 				| '#' K_VARIABLE_CONFLICT K_ERROR
 					{
@@ -1180,8 +1190,9 @@ decl_statement	: K_TYPE decl_varname K_IS K_RECORD '('
 						$1->global_cur = plisql_ns_top();
 						plisql_ns_push($1->func_name, PLISQL_LABEL_BLOCK);
 						plisql_start_subproc_func();
-						/* #variable_conflict can be in the package body only */
+						/* # options can be in the package body only */
 						$1->function->resolve_option = plisql_curr_compile->resolve_option;
+						$1->function->statement_rollback = plisql_curr_compile->statement_rollback;
 						plisql_curr_compile = $1->function;
 						$1->lastassignvardno = plisql_nDatums;
 						plisql_build_variable_from_funcargs($1, true, NULL, found_varno);
@@ -1226,8 +1237,9 @@ decl_statement	: K_TYPE decl_varname K_IS K_RECORD '('
 						$1->global_cur = plisql_ns_top();
 						plisql_ns_push($1->func_name, PLISQL_LABEL_BLOCK);
 						plisql_start_subproc_func();
-						/* #variable_conflict can be in the package body only */
+						/* # options can be in the package body only */
 						$1->function->resolve_option = plisql_curr_compile->resolve_option;
+						$1->function->statement_rollback = plisql_curr_compile->statement_rollback;
 						plisql_curr_compile = $1->function;
 						$1->lastassignvardno = plisql_nDatums;
 						plisql_build_variable_from_funcargs($1, true, NULL, found_varno);
@@ -4146,6 +4158,7 @@ unreserved_keyword	:
 				| K_SLICE
 				| K_SQLSTATE
 				| K_STACKED
+				| K_STATEMENT_ROLLBACK
 				| K_STATIC
 				| K_TABLE
 				| K_TABLE_NAME
@@ -4257,6 +4270,7 @@ unit_name_keyword:
 				| K_SLICE
 				| K_SQLSTATE
 				| K_STACKED
+				| K_STATEMENT_ROLLBACK
 				| K_TABLE
 				| K_TABLE_NAME
 				| K_USE_COLUMN

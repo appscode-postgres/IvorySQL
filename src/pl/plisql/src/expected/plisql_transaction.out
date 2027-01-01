@@ -408,12 +408,12 @@ BEGIN
     END;
 END;
 $$;
-ERROR:  cannot commit while a subtransaction is active
-CONTEXT:  PL/iSQL function inline_code_block line 5 at COMMIT
+NOTICE:  caught division_by_zero
 SELECT * FROM test1;
  a | b 
 ---+---
-(0 rows)
+ 1 | 
+(1 row)
 
 -- rollback inside block with exception handler
 TRUNCATE test1;
@@ -430,8 +430,7 @@ BEGIN
     END;
 END;
 $$;
-ERROR:  cannot roll back while a subtransaction is active
-CONTEXT:  PL/iSQL function inline_code_block line 5 at ROLLBACK
+NOTICE:  caught division_by_zero
 SELECT * FROM test1;
  a | b 
 ---+---
@@ -456,14 +455,21 @@ $$;
 SELECT * FROM test1;
  a  |     b     
 ----+-----------
+  1 | good
   1 | exception
+  2 | good
   2 | exception
+  4 | good
   4 | exception
+  5 | good
   5 | exception
+  7 | good
   7 | exception
+  8 | good
   8 | exception
+ 10 | good
  10 | exception
-(7 rows)
+(14 rows)
 
 -- detoast result of simple expression after commit
 CREATE TEMP TABLE test4(f1 text);

@@ -572,9 +572,19 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 {
 	Node	   *parsetree;
 	bool		isTopLevel = (context == PROCESS_UTILITY_TOPLEVEL);
-	bool		isAtomicContext = (!(context == PROCESS_UTILITY_TOPLEVEL || context == PROCESS_UTILITY_QUERY_NONATOMIC) || IsTransactionBlock());
+	bool		isAtomicContext;
 	ParseState *pstate;
 	int			readonly_flags;
+
+	/*
+	 * Can this statement end the transaction?  SPI has checked that already
+	 * before it says "nonatomic", and it can be true in a subtransaction, which
+	 * IsTransactionBlock() doesn't know.
+	 */
+	if (context == PROCESS_UTILITY_TOPLEVEL)
+		isAtomicContext = IsTransactionBlock();
+	else
+		isAtomicContext = (context != PROCESS_UTILITY_QUERY_NONATOMIC);
 
 	/* This can recurse, so check for excessive recursion */
 	check_stack_depth();

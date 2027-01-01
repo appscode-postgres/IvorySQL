@@ -231,6 +231,17 @@ typedef enum PLiSQL_resolve_option
 								 * Oracle does; the default */
 }			PLiSQL_resolve_option;
 
+/*
+ * Does an error that is handled undo only the statement that failed?  This is
+ * what a routine itself says; the default is the setting of the session.
+ */
+typedef enum PLiSQL_statement_rollback
+{
+	PLISQL_STATEMENT_ROLLBACK_DEFAULT,
+	PLISQL_STATEMENT_ROLLBACK_ON,
+	PLISQL_STATEMENT_ROLLBACK_OFF,
+}			PLiSQL_statement_rollback;
+
 typedef enum PLiSQL_rwopt
 {
 	PLISQL_RWOPT_UNKNOWN = 0,	/* applicability not determined yet */
@@ -1661,6 +1672,7 @@ typedef struct PLiSQL_function
 	PLiSQL_trigrefs *trigrefs;	/* set for that, and subprograms in it */
 
 	PLiSQL_resolve_option resolve_option;
+	PLiSQL_statement_rollback statement_rollback;
 
 	bool		print_strict_params;
 
@@ -1766,6 +1778,11 @@ typedef struct PLiSQL_execstate
 	bool		retpkgvar;		/* ret comes from a package'var */
 	PLiSQL_lobs *ret_lobs;		/* LOBs of tables in ret */
 	struct PLiSQL_execstate *caller;	/* other routine that is running */
+	int			chain_level;	/* nesting level where SQL called this routine,
+								 * or the PL/iSQL routines that called it */
+	Expr	   *running_expr;	/* simple expression that is being evaluated */
+	bool		statement_rollback; /* does an error that is handled undo
+									 * only the statement? */
 	OraLobRollback lob_rollback;	/* variables may have LOBs with writes
 									 * that were rolled back */
 	PLiSQL_lobs *written_lob;	/* this is a procedure of DBMS_LOB that
@@ -2256,13 +2273,20 @@ extern int	plisql_begin_inline_trigger(Oid funcoid);
  */
 typedef struct PLiSQL_subxact PLiSQL_subxact;
 
+extern bool plisql_statement_rollback;
+extern const SPIRenewSubXacts plisql_renew_subxacts;
+
+extern PLiSQL_statement_rollback plisql_statement_rollback_of_config(HeapTuple procTup);
+extern bool plisql_rolls_back_statements(PLiSQL_function * func);
+extern void plisql_keep_statement(PLiSQL_execstate * estate);
+extern void plisql_remember_cursor(void);
 extern PLiSQL_subxact *plisql_begin_block(PLiSQL_execstate * estate);
-extern int	plisql_block_level(PLiSQL_subxact * subxact);
 extern bool plisql_keep_block(PLiSQL_execstate * estate,
-							  PLiSQL_subxact * subxact);
-extern void plisql_abort_block(PLiSQL_execstate * estate,
+							  PLiSQL_subxact * block);
+extern bool plisql_abort_block(PLiSQL_execstate * estate,
 							   PLiSQL_subxact * block);
-extern void plisql_release_subxacts(PLiSQL_execstate * estate, int level);
+extern void plisql_release_block(PLiSQL_execstate * estate,
+								 PLiSQL_subxact * block);
 extern void plisql_release_savepoints(PLiSQL_execstate * estate);
 extern void plisql_abort_savepoints(PLiSQL_execstate * estate);
 extern void plisql_end_savepoints(PLiSQL_execstate * estate);

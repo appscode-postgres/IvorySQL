@@ -65,7 +65,7 @@ DECLARE n int := 0; BEGIN
 END;
 /
 NOTICE:  v 1, n 5
--- the changes of a block that is left stay, except if it fails
+-- the changes of a block that is left stay, also if it fails
 DECLARE n int := 0; BEGIN
   BEGIN INSERT INTO gt VALUES (1); GOTO out; EXCEPTION WHEN OTHERS THEN NULL; END;
   RAISE NOTICE 'not here';
@@ -79,8 +79,9 @@ SELECT * FROM gt ORDER BY a;
  a 
 ---
  1
+ 2
  3
-(2 rows)
+(3 rows)
 
 -- leaving a cursor loop closes the cursor
 CREATE FUNCTION goto_cursor RETURN int IS
@@ -99,7 +100,7 @@ END;
 SELECT goto_cursor() FROM dual;
  goto_cursor 
 -------------
-           4
+          12
 (1 row)
 
 -- savepoints
@@ -117,10 +118,11 @@ SELECT * FROM gt ORDER BY a;
  a  
 ----
   1
+  2
   3
  12
  20
-(4 rows)
+(5 rows)
 
 -- each routine has its own labels
 DECLARE

@@ -171,13 +171,13 @@ BEGIN
 END;
 /
 INFO:  in v=base12 w=base123
-INFO:  after v=base1 w=base
-INFO:  rb v=base1
-INFO:  w=base15
+INFO:  after v=base12 w=base123
+INFO:  rb v=base123
+INFO:  w=base1235
 SELECT c FROM lob_tab WHERE id = 1;
-   c    
---------
- base15
+    c     
+----------
+ base1235
 (1 row)
 
 -- lock taken in the subtransaction
@@ -192,8 +192,7 @@ BEGIN
   DBMS_LOB.WRITEAPPEND(v, 1, 'y');
 END;
 /
-INFO:  after v=base15
-ERROR:  row containing the LOB value is not locked
+INFO:  after v=base1235x
 -- full rollback and commit
 DECLARE v CLOB; r lob_tab%ROWTYPE; TYPE t IS TABLE OF CLOB; a t := t(); TYPE tr IS TABLE OF lob_tab%ROWTYPE; b tr;
 BEGIN
@@ -212,14 +211,14 @@ BEGIN
   DBMS_LOB.WRITEAPPEND(v, 1, 'D');
 END;
 /
-INFO:  base15R wR x-3BLdynR x-3BLdynRS
-INFO:  base15 w x-3BLdyn x-3BLdyn
-INFO:  base15C
+INFO:  base1235xyR wR x-3BLdynR x-3BLdynRS
+INFO:  base1235xy w x-3BLdyn x-3BLdyn
+INFO:  base1235xyC
 ERROR:  row containing the LOB value is not locked
 SELECT id, c FROM lob_tab ORDER BY id;
- id |     c      
-----+------------
-  1 | base15C
+ id |      c      
+----+-------------
+  1 | base1235xyC
   2 | w
   3 | x-3BLdyn
   4 | r1r2r3r4r5
@@ -238,27 +237,27 @@ BEGIN;
 CALL lob_pkg.ld(1); CALL lob_pkg.ad('P');
 SAVEPOINT a;
 CALL lob_pkg.ad('Q'); CALL lob_pkg.sh();
-INFO:  pkg base15CPQ
+INFO:  pkg base1235xyCPQ
 ROLLBACK TO a;
 CALL lob_pkg.sh();
-INFO:  pkg base15CP
+INFO:  pkg base1235xyCP
 CALL lob_pkg.ad('S'); CALL lob_pkg.sh();
-INFO:  pkg base15CPS
+INFO:  pkg base1235xyCPS
 SELECT c FROM lob_tab WHERE id = 1;
-     c     
------------
- base15CPS
+       c       
+---------------
+ base1235xyCPS
 (1 row)
 
 ROLLBACK;
 CALL lob_pkg.sh();
-INFO:  pkg base15C
+INFO:  pkg base1235xyC
 CALL lob_pkg.ad('S');
 ERROR:  row containing the LOB value is not locked
 SELECT c FROM lob_tab WHERE id = 1;
-    c    
----------
- base15C
+      c      
+-------------
+ base1235xyC
 (1 row)
 
 -- arguments that call others
@@ -270,11 +269,11 @@ BEGIN
   DBMS_LOB.WRITEAPPEND(v, 1, side('T')); RAISE INFO '%', v;
 END;
 /
-INFO:  base15CT
+INFO:  base1235xyCT
 SELECT id, c FROM lob_tab ORDER BY id;
- id |     c      
-----+------------
-  1 | base15CT
+ id |      c       
+----+--------------
+  1 | base1235xyCT
   2 | ws
   3 | x-3BLdyn
   4 | r1r2r3r4r5
@@ -287,7 +286,7 @@ DECLARE v CLOB; BEGIN SELECT c INTO v FROM lob_view WHERE id = 1 FOR UPDATE; DBM
 ERROR:  cannot write to a LOB that was not selected from a table directly
 DECLARE v CLOB; BEGIN SELECT c || 'x' INTO v FROM lob_tab WHERE id = 1 FOR UPDATE; DBMS_LOB.WRITEAPPEND(v, 1, 'V'); RAISE INFO '%', v; END;
 /
-INFO:  base15CTxV
+INFO:  base1235xyCTxV
 CREATE TABLE lob_elem(id number, c clob);
 INSERT INTO lob_elem SELECT level, 'r'||level FROM dual CONNECT BY level<=4;
 CREATE OR REPLACE PROCEDURE p_in(x clob, y clob) IS a clob := x; b clob := y; BEGIN
@@ -566,9 +565,9 @@ SELECT lob_cursor() FROM dual;
 (1 row)
 
 FETCH 1 FROM mycur;
- id |    c     |    b     
-----+----------+----------
-  1 | base15CT | \x0102ff
+ id |      c       |    b     
+----+--------------+----------
+  1 | base1235xyCT | \x0102ff
 (1 row)
 
 CALL lob_fetch('mycur');
@@ -584,15 +583,15 @@ FETCH 1 FROM mycur \gset
 SELECT length FROM ora_lob_append(:'lob_ref_2', 'client', false);
  length 
 --------
-     14
+     18
 (1 row)
 
 COMMIT;
 RESET ivorysql.lob_references;
 SELECT id, c FROM lob_tab ORDER BY id;
- id |       c        
-----+----------------
-  1 | base15CTclient
+ id |         c          
+----+--------------------
+  1 | base1235xyCTclient
   2 | wsPL/i
   3 | x-3BLdyn
   4 | r1r2r3r4r5

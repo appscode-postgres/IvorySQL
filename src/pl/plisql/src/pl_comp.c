@@ -536,6 +536,7 @@ do_compile(FunctionCallInfo fcinfo,
 	function->fn_cxt = func_cxt;
 	function->out_param_varno = -1; /* set up for no OUT param */
 	function->resolve_option = plisql_variable_conflict;
+	function->statement_rollback = plisql_statement_rollback_of_config(procTup);
 	function->print_strict_params = plisql_print_strict_params;
 	/* only promote extra warnings and errors at CREATE FUNCTION time */
 	function->extra_warnings = forValidator ? plisql_extra_warnings : 0;
