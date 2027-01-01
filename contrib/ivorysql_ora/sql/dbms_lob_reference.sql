@@ -1728,6 +1728,44 @@ BEGIN
 END;
 /
 
+-- queries in which a column of the result isn't simply a column of the table
+CREATE TABLE lob_ref_ot (o lob_ref_o);
+INSERT INTO lob_ref_ot VALUES (lob_ref_o(1, 'attribute'));
+DECLARE
+  l1 clob;
+  l2 clob;
+  TYPE list IS TABLE OF varchar2(200) INDEX BY varchar2(40);
+  q list;
+  name varchar2(40);
+BEGIN
+  -- the LOB of the table, but we can't tell
+  q('a union all, case') := 'SELECT CASE WHEN n = 1 THEN c END FROM lob_ref_t WHERE id = 1 UNION ALL SELECT to_clob(''q'') FROM dual WHERE 1 = 2';
+  q('b union all, coalesce') := 'SELECT to_clob(''q'') FROM dual WHERE 1 = 2 UNION ALL SELECT COALESCE(c, ''q'') FROM lob_ref_t WHERE id = 1';
+  q('c distinct, case') := 'SELECT DISTINCT CASE WHEN n = 1 THEN c END FROM lob_ref_t WHERE id = 1';
+  q('d group by, function') := 'SELECT lob_ref_f(c) FROM lob_ref_t WHERE id = 1 GROUP BY c';
+  q('e values') := 'SELECT x.c FROM lob_ref_t t, LATERAL (VALUES (t.c)) x(c) WHERE id = 1';
+  q('f attribute') := 'SELECT (o).c FROM lob_ref_ot';
+  q('g with, distinct') := 'WITH d AS (UPDATE lob_ref_t SET n = 1 WHERE id = 1 RETURNING c) SELECT DISTINCT c FROM d';
+  -- new ones
+  q('h union all, new') := 'SELECT c || ''q'' FROM lob_ref_t WHERE id = 1 UNION ALL SELECT to_clob(''q'') FROM dual WHERE 1 = 2';
+  q('i group by, new') := 'SELECT UPPER(c) FROM lob_ref_t WHERE id = 1 GROUP BY c';
+  q('j to_clob of a function') := 'SELECT TO_CLOB(lob_ref_f(c)) FROM lob_ref_t WHERE id = 1';
+  name := q.FIRST;
+  WHILE name IS NOT NULL LOOP
+    lob_ref_start(l1, l2);
+    BEGIN
+      EXECUTE IMMEDIATE q(name) INTO l1;
+      DBMS_LOB.WRITEAPPEND(l1, 1, 'x');
+      lob_ref_show('query, ' || name, l1, l2);
+    EXCEPTION WHEN OTHERS THEN
+      lob_ref_show('query, ' || name, l1, l2, SQLERRM);
+    END;
+    name := q.NEXT(name);
+  END LOOP;
+END;
+/
+DROP TABLE lob_ref_ot;
+
 -- long ones, which are stored out of line
 DECLARE
   l1 clob;
