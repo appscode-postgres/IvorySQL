@@ -151,6 +151,7 @@ tests += {
       'plisql_schema_collection',
       'plisql_declarations',
       'plisql_pipelined',
+      'plisql_pipelined_expr',
       'plisql_type_strictness',
       'plisql_object_values',
       'plisql_object_refs',

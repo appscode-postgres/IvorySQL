@@ -213,6 +213,7 @@ typedef struct
 					char ***p_argnames,
 					char **p_argmodes);
 	char (*get_subproc_prokind) (FuncExpr *fexpr);
+	Oid			(*get_subproc_collection_type) (void *parent_func, int fno);
 	bool (*subproc_should_change_return_type) (FuncExpr *fexpr,
 							Oid *rettype,
 							int32 *typmod,
@@ -292,6 +293,7 @@ extern int get_subproc_arg_info(FuncExpr *fexpr,
 					Oid **p_argtypes,
 					char ***p_argnames,
 					char **p_argmodes);
+extern Oid	get_subproc_collection_type(void *parent_func, int fno);
 extern bool subproc_should_change_return_type(FuncExpr *fexpr,
 						Oid *rettype,
 						int32 *typmod,

@@ -138,6 +138,7 @@ extern Oid	get_func_rettype(Oid funcid);
 extern Oid get_func_real_rettype(HeapTuple proc_tup);
 extern Oid get_func_declared_rettype(HeapTuple proc_tup, int32 *typmod);
 extern Oid get_func_pipelined_rowtype(HeapTuple proc_tup, int32 *typmod);
+extern bool get_func_ispipelined(Oid funcid);
 extern void repl_func_real_argtype(HeapTuple proc_tup, Oid *args, int nargs);
 extern ArrayType *get_func_real_allargtype(HeapTuple proc_tup);
 extern int	get_func_nargs(Oid funcid);

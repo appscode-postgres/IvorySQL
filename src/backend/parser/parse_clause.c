@@ -521,36 +521,34 @@ transformPipelinedCast(ParseState *pstate, Node *expr)
 {
 	TypeCast   *cast = (TypeCast *) expr;
 	Node	   *func;
-	HeapTuple	tup;
-	int32		typmod;
+	Node	   *rawfunc;
+	FuncExpr   *funcexpr;
 	Oid			rettype;
 	Node	   *save_last_srf = pstate->p_last_srf;
 
 	if (!IsA(expr, TypeCast) || !IsA(cast->arg, FuncCall))
 		return NULL;
 
-	func = transformExpr(pstate, copyObject(cast->arg),
-						 EXPR_KIND_FROM_FUNCTION);
+	rawfunc = copyObject(cast->arg);
+	pstate->p_from_function = rawfunc;
+	func = transformExpr(pstate, rawfunc, EXPR_KIND_FROM_FUNCTION);
+	pstate->p_from_function = NULL;
 	if (!IsPipelinedCall(func))
 	{
 		pstate->p_last_srf = save_last_srf;
 		return NULL;
 	}
 
-	if (!FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) func)->function_from))
+	funcexpr = (FuncExpr *) func;
+	rettype = PipelinedCollectionType(funcexpr->function_from,
+									  funcexpr->funcid,
+									  funcexpr->parent_func);
+	if (!OidIsValid(rettype))
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("cannot cast the result of a pipelined function in a package"),
+				 errmsg("cannot cast the result of a pipelined function whose type is declared in a package"),
 				 errhint("Use TABLE() without CAST."),
 				 parser_errposition(pstate, cast->location)));
-
-	tup = SearchSysCache1(PROCOID,
-						  ObjectIdGetDatum(((FuncExpr *) func)->funcid));
-	if (!HeapTupleIsValid(tup))
-		elog(ERROR, "cache lookup failed for function %u",
-			 ((FuncExpr *) func)->funcid);
-	rettype = get_func_declared_rettype(tup, &typmod);
-	ReleaseSysCache(tup);
 
 	if (typenameTypeId(pstate, cast->typeName) != rettype)
 		ereport(ERROR,
@@ -752,8 +750,17 @@ transformRangeFunction(ParseState *pstate, RangeFunction *r)
 		if (r->is_collection)
 			newfexpr = transformPipelinedCast(pstate, fexpr);
 		if (newfexpr == NULL)
+		{
+			/* a name without parentheses can be a function, too */
+			if (IsA(fexpr, ColumnRefOrFuncCall))
+				pstate->p_from_function =
+					(Node *) ((ColumnRefOrFuncCall *) fexpr)->func;
+			else
+				pstate->p_from_function = fexpr;
 			newfexpr = transformExpr(pstate, fexpr,
 									 EXPR_KIND_FROM_FUNCTION);
+			pstate->p_from_function = NULL;
+		}
 
 		/* nodeFunctionscan.c requires SRFs to be at top level */
 		if (pstate->p_last_srf != last_srf &&

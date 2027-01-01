@@ -93,7 +93,6 @@ static FuncDetailCode ora_lookup_converted(ParseState *pstate, List *funcname,
 										   Oid **true_typeids,
 										   List **argdefaults,
 										   char *function_from);
-static bool func_is_pipelined(Oid funcid);
 static Oid	FuncNameAsType(List *funcname);
 static Oid	FuncNameAsObjectType(List *funcname);
 static Oid	FuncNameAsCollectionType(List *funcname);
@@ -2040,20 +2039,29 @@ ParseFuncOrColumnInternal(ParseState *pstate, List *funcname, List *fargs,
 	}
 
 	/*
-	 * A pipelined function returns its rows one by one and not a collection,
-	 * thus it makes sense in FROM only.
+	 * A pipelined function returns its rows one by one in FROM.  Everywhere
+	 * else, also in the arguments of a function in FROM, the call is an
+	 * expression whose value is the collection of all rows.  That works like
+	 * any other function: PL/iSQL makes the collection if its caller doesn't
+	 * accept a set.
 	 */
 	if (retset && ORA_PARSER == compatible_db &&
-		pstate->p_expr_kind != EXPR_KIND_FROM_FUNCTION &&
+		(fn == NULL || (Node *) fn != pstate->p_from_function) &&
 		(function_from != FUNC_FROM_PG_PROC ||
-		 func_is_pipelined(funcid)))
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("pipelined function \"%s\" can only be called in the FROM clause of a query",
-						NameListToString(funcname)),
-				 errhint("Use SELECT ... FROM TABLE(%s(...)).",
-						 NameListToString(funcname)),
-				 parser_errposition(pstate, location)));
+		 get_func_ispipelined(funcid)))
+	{
+		rettype = PipelinedCollectionType(function_from, funcid, pfunc);
+		if (!OidIsValid(rettype))
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("pipelined function \"%s\" can only be called in the FROM clause of a query",
+							NameListToString(funcname)),
+					 errdetail("Its result type is declared in a package."),
+					 errhint("Use SELECT ... FROM TABLE(%s(...)).",
+							 NameListToString(funcname)),
+					 parser_errposition(pstate, location)));
+		retset = false;
+	}
 
 	/* if it returns a set, check that's OK */
 	if (retset)
@@ -4769,22 +4777,28 @@ LookupFuncWithArgs(ObjectType objtype, ObjectWithArgs *func, bool missing_ok)
 }
 
 /*
- * func_is_pipelined
- *		Is this function of pg_proc a pipelined table function?
+ * PipelinedCollectionType
+ *		Return the collection type of a pipelined table function, or
+ *		InvalidOid if that is a type of a package, which SQL doesn't know
  */
-static bool
-func_is_pipelined(Oid funcid)
+Oid
+PipelinedCollectionType(char function_from, Oid funcid,
+						void *parent_func)
 {
-	HeapTuple	tup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
+	HeapTuple	tup;
 	int32		typmod;
-	bool		result;
+	Oid			result;
 
+	if (function_from != FUNC_FROM_PG_PROC)
+		return get_subproc_collection_type(parent_func, funcid);
+
+	tup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
 	if (!HeapTupleIsValid(tup))
 		elog(ERROR, "cache lookup failed for function %u", funcid);
-	result = OidIsValid(get_func_pipelined_rowtype(tup, &typmod));
+	result = get_func_declared_rettype(tup, &typmod);
 	ReleaseSysCache(tup);
 
-	return result;
+	return get_typcollkind(result) != TYPCOLL_NONE ? result : InvalidOid;
 }
 
 /*
@@ -4798,7 +4812,7 @@ IsPipelinedCall(Node *node)
 
 	return node != NULL && IsA(node, FuncExpr) && func->funcretset &&
 		(!FUNC_EXPR_FROM_PG_PROC(func->function_from) ||
-		 func_is_pipelined(func->funcid));
+		 get_func_ispipelined(func->funcid));
 }
 
 /*
