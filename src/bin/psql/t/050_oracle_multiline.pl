@@ -86,6 +86,11 @@ subtest 'Readline multiline paste' => sub {
 	my $inputrc = $node->basedir . '/inputrc';
 	append_to_file($inputrc, "set enable-bracketed-paste on\n");
 	$h->query_safe("\\setenv INPUTRC '$inputrc'");
+	# The keys below may arrive before the library has switched the terminal to
+	# raw mode: libedit may do that after it has printed the prompt, so there
+	# is nothing to wait for.  Until then, the terminal itself would take the
+	# Ctrl-R as "reprint the line".  Without iexten it passes it on.
+	$h->query_safe('\\! stty -iexten');
 	$h->query_until(qr/^readline_ready\r?$/m,
 		"\030\022\\echo readline_ready\n");
 	# libedit and older Readline versions may not implement bracketed paste.
