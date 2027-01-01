@@ -28,5 +28,9 @@ extern void OraCheckPartitionTarget(Oid tableoid, AclMode perms);
 extern RTEPermissionInfo *OraTablePermissionInfo(RTEPermissionInfo *perminfo);
 extern Relation OraOpenPartition(ParseState *pstate, Relation rel,
 								 OraPartitionRef *ref, LOCKMODE lockmode);
+extern void CheckPartitionReplaceable(Relation parent, Oid partOid,
+									  List *newoptions);
+extern void CopyReplacedPartitionPrivileges(Relation parent, List *replaced,
+											Oid newPartOid);
 
 #endif							/* ORA_PARTITION_H */

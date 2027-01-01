@@ -46,6 +46,9 @@
  * from the constraint to the things it depends on.
  *
  * The new constraint's OID is returned.
+ *
+ * NB: Caller is responsible for ensuring the user has USAGE on all types
+ * conExpr depends on.
  */
 Oid
 CreateConstraintEntry(const char *constraintName,
@@ -773,8 +776,9 @@ AdjustNotNullInheritance(Oid relid, AttrNumber attnum, const char *new_conname,
 		if (!is_notvalid && !conform->convalidated)
 			ereport(ERROR,
 					errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-					errmsg("incompatible NOT VALID constraint \"%s\" on relation \"%s\"",
-						   NameStr(conform->conname), get_rel_name(relid)),
+			/*- translator: first %s is a constraint characteristic, eg. NOT VALID */
+					errmsg("incompatible %s constraint \"%s\" on relation \"%s\"",
+						   "NOT VALID", NameStr(conform->conname), get_rel_name(relid)),
 					errhint("You might need to validate it using %s.",
 							"ALTER TABLE ... VALIDATE CONSTRAINT"));
 
@@ -892,7 +896,7 @@ RelationGetNotNullConstraints(Oid relid, bool cooked, bool include_noinh)
 															 false)));
 			constr->is_enforced = true;
 			constr->skip_validation = !conForm->convalidated;
-			constr->initially_valid = conForm->convalidated;
+			constr->initially_valid = true;
 			constr->is_no_inherit = conForm->connoinherit;
 			notnulls = lappend(notnulls, constr);
 		}

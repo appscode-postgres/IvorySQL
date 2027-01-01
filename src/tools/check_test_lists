@@ -54,6 +54,9 @@ def make_variables(path):
         for other in re.findall(r'\$\((\w+)\)', value):
             value = value.replace('$(%s)' % other,
                                   ' '.join(result.get(other, [])))
+        # $(if condition,,test) is a test that some platforms don't run
+        value = re.sub(r'\$\(if \$\([^()]*(?:\$\(\w+\))?[^()]*\),,([\w -]+)\)',
+                       r'\1', value)
         result.setdefault(name, []).extend(value.split('#')[0].split())
     return result
 
@@ -64,6 +67,11 @@ def meson_lists(path, key):
     names = []
     for body in re.findall(r"'%s':\s*(?:files\()?\[(.*?)\]" % key, text, re.S):
         names += re.findall(r"'([^']+)'", body)
+    # the list can also be a variable
+    for var in re.findall(r"'%s':\s*(\w+)" % key, text):
+        for body in re.findall(r'\b%s\s*\+?=\s*(\[.*?\]|\'[^\']+\')' % var,
+                               text, re.S):
+            names += re.findall(r"'([^']+)'", body)
     return set(names)
 
 

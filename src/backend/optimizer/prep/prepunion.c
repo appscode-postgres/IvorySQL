@@ -847,6 +847,17 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 										NIL, NULL, 0, false, -1);
 
 	/*
+	 * Although we told create_append_path to assign NIL pathkeys to the
+	 * AppendPath, it may have overridden that (if there's just one surviving
+	 * child path, it will use that path's pathkeys).  However, createplan.c
+	 * will fail because the append relation's tlist contains "varno 0" Vars
+	 * (cf. generate_append_tlist), which won't match what is in the pathkeys.
+	 * We need to fix that someday, but for now, just force the AppendPath's
+	 * pathkeys back to NIL.
+	 */
+	apath->pathkeys = NIL;
+
+	/*
 	 * Estimate number of groups.  For now we just assume the output is unique
 	 * --- this is certainly true for the UNION case, and we want worst-case
 	 * estimates anyway.
@@ -892,6 +903,9 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 			create_append_path(root, result_rel, partial,
 							   NIL, NULL, parallel_workers,
 							   enable_parallel_append, -1);
+		/* See comment above about pathkeys vs. "varno 0" Vars */
+		papath->pathkeys = NIL;
+
 		gpath = (Path *)
 			create_gather_path(root, result_rel, papath,
 							   result_rel->reltarget, NULL, NULL);
@@ -903,6 +917,19 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 		bool		can_sort = grouping_is_sortable(groupList);
 		bool		can_hash = grouping_is_hashable(groupList);
 		Path	   *first_path = linitial(cheapest.subpaths);
+
+		/*
+		 * Check that the operators support sorting or hashing.  The parser
+		 * would have checked that individual grouping columns support at
+		 * least one, but it doesn't verify that they all support the same
+		 * method.
+		 */
+		if (!can_sort && !can_hash)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			/* translator: %s is UNION */
+					 errmsg("could not implement %s", "UNION"),
+					 errdetail("Some of the datatypes only support hashing, while others only support sorting.")));
 
 		/*
 		 * Estimate the number of UNION output rows.  In the case when only a
@@ -1232,6 +1259,8 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 				apath = (Path *) create_append_path(root, result_rel,
 													append, NIL, NULL, 0,
 													false, -1);
+				/* See comment in generate_union_paths about "varno 0" Vars */
+				apath->pathkeys = NIL;
 
 				add_path(result_rel, apath);
 

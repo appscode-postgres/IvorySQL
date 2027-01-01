@@ -1,0 +1,206 @@
+--
+-- SPLIT PARTITION and MERGE PARTITIONS replace partitions by new ones.  They are
+-- refused, before anything is changed, if a partition has something that the
+-- new ones wouldn't get.
+--
+CREATE SCHEMA split_merge;
+SET search_path = split_merge, public;
+CREATE USER regress_split_user;
+-- other tests leave some behind
+SET event_triggers = off;
+CREATE TABLE t (id int PRIMARY KEY, n int DEFAULT 1, v varchar2(20))
+  PARTITION BY RANGE (id);
+CREATE TABLE t1 PARTITION OF t FOR VALUES FROM (0) TO (10);
+CREATE TABLE t2 PARTITION OF t FOR VALUES FROM (10) TO (20);
+INSERT INTO t VALUES (1, 1, 'a'), (11, 2, 'b');
+GRANT SELECT ON t TO regress_split_user;
+-- Try both commands, and show that the partitions are still the same ones
+CREATE TABLE oids AS SELECT 't1'::regclass::oid AS o1, 't2'::regclass::oid AS o2;
+CREATE PROCEDURE try(what varchar2) LANGUAGE plisql AS $$
+DECLARE
+  same boolean;
+  msg text;
+  det text;
+BEGIN
+  BEGIN
+    EXECUTE 'ALTER TABLE split_merge.t MERGE PARTITIONS (t2, t1) INTO t12';
+    RAISE EXCEPTION 'MERGE PARTITIONS has lost: %', what;
+  EXCEPTION WHEN feature_not_supported THEN
+    GET STACKED DIAGNOSTICS msg = MESSAGE_TEXT, det = PG_EXCEPTION_DETAIL;
+    RAISE NOTICE '%: % %', what, msg, det;
+  END;
+  BEGIN
+    EXECUTE 'ALTER TABLE split_merge.t SPLIT PARTITION t1 INTO
+      (PARTITION ta FOR VALUES FROM (0) TO (5), PARTITION tb FOR VALUES FROM (5) TO (10))';
+    RAISE EXCEPTION 'SPLIT PARTITION has lost: %', what;
+  EXCEPTION WHEN feature_not_supported THEN
+    NULL;
+  END;
+  SELECT count(*) = 2 INTO same FROM split_merge.oids o, pg_inherits i
+    WHERE i.inhparent = 'split_merge.t'::regclass AND i.inhrelid IN (o.o1, o.o2);
+  IF NOT same THEN
+    RAISE EXCEPTION 'partitions were replaced';
+  END IF;
+END;
+$$;
+/
+-- row-level security
+ALTER TABLE t1 ENABLE ROW LEVEL SECURITY;
+CALL try('enabled row-level security');
+NOTICE:  enabled row-level security: cannot split or merge partition "t1" It has row-level security of its own, which would be lost.
+ALTER TABLE t1 DISABLE ROW LEVEL SECURITY;
+ALTER TABLE t1 FORCE ROW LEVEL SECURITY;
+CALL try('forced row-level security');
+NOTICE:  forced row-level security: cannot split or merge partition "t1" It has row-level security of its own, which would be lost.
+ALTER TABLE t1 NO FORCE ROW LEVEL SECURITY;
+CREATE POLICY p ON t1 USING (id > 5);
+CALL try('policy');
+NOTICE:  policy: cannot split or merge partition "t1" It has row-level security of its own, which would be lost.
+DROP POLICY p ON t1;
+-- privileges
+GRANT INSERT ON t1 TO regress_split_user;
+CALL try('privileges');
+NOTICE:  privileges: cannot split or merge partition "t1" It has other privileges than its table, which would be lost.
+REVOKE INSERT ON t1 FROM regress_split_user;
+GRANT SELECT (n) ON t1 TO regress_split_user;
+CALL try('privileges on a column');
+NOTICE:  privileges on a column: cannot split or merge partition "t1" It has privileges on columns, which would be lost.
+REVOKE SELECT (n) ON t1 FROM regress_split_user;
+-- triggers
+CREATE FUNCTION trig() RETURNS trigger LANGUAGE plisql AS $$ BEGIN RETURN new; END; $$;
+/
+CREATE TRIGGER tr BEFORE INSERT ON t1 FOR EACH ROW EXECUTE FUNCTION trig();
+CALL try('trigger');
+NOTICE:  trigger: cannot split or merge partition "t1" It has triggers of its own, which would be lost.
+DROP TRIGGER tr ON t1;
+CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION trig();
+ALTER TABLE t1 DISABLE TRIGGER tr;
+CALL try('disabled trigger');
+NOTICE:  disabled trigger: cannot split or merge partition "t1" It has triggers of its own, which would be lost.
+ALTER TABLE t1 ENABLE TRIGGER tr;
+-- indexes and constraints
+CREATE INDEX t1_v ON t1 (v);
+CALL try('index');
+NOTICE:  index: cannot split or merge partition "t1" It has indexes of its own, which would be lost.
+DROP INDEX t1_v;
+ALTER TABLE t1 ADD CONSTRAINT t1_unique UNIQUE (v);
+CALL try('unique constraint');
+NOTICE:  unique constraint: cannot split or merge partition "t1" It has indexes of its own, which would be lost.
+ALTER TABLE t1 DROP CONSTRAINT t1_unique;
+ALTER TABLE t1 ADD CONSTRAINT t1_check CHECK (n > 0);
+CALL try('check constraint');
+NOTICE:  check constraint: cannot split or merge partition "t1" It has constraints of its own, which would be lost.
+ALTER TABLE t1 DROP CONSTRAINT t1_check;
+ALTER TABLE t1 ALTER COLUMN n SET NOT NULL;
+CALL try('not null constraint');
+NOTICE:  not null constraint: cannot split or merge partition "t1" It has constraints of its own, which would be lost.
+ALTER TABLE t1 ALTER COLUMN n DROP NOT NULL;
+CREATE TABLE fk (id int PRIMARY KEY);
+INSERT INTO fk VALUES (1);
+ALTER TABLE t1 ADD CONSTRAINT t1_fk FOREIGN KEY (id) REFERENCES fk;
+CALL try('foreign key');
+NOTICE:  foreign key: cannot split or merge partition "t1" It has constraints of its own, which would be lost.
+ALTER TABLE t1 DROP CONSTRAINT t1_fk;
+-- publications
+SET client_min_messages = error;
+CREATE PUBLICATION regress_split_pub FOR TABLE t1;
+RESET client_min_messages;
+CALL try('publication');
+NOTICE:  publication: cannot split or merge partition "t1" It is in a publication, which the new partitions would not be.
+DROP PUBLICATION regress_split_pub;
+CREATE RULE r AS ON DELETE TO t1 DO INSTEAD NOTHING;
+CALL try('rule');
+NOTICE:  rule: cannot split or merge partition "t1" It has rules, which would be lost.
+DROP RULE r ON t1;
+-- other properties
+CREATE STATISTICS st ON n, v FROM t1;
+CALL try('extended statistics');
+NOTICE:  extended statistics: cannot split or merge partition "t1" It has extended statistics of its own, which would be lost.
+DROP STATISTICS st;
+ALTER TABLE t1 REPLICA IDENTITY FULL;
+CALL try('replica identity');
+NOTICE:  replica identity: cannot split or merge partition "t1" It has a replica identity of its own, which would be lost.
+ALTER TABLE t1 REPLICA IDENTITY DEFAULT;
+ALTER TABLE t1 SET (fillfactor = 50);
+CALL try('storage parameter');
+NOTICE:  storage parameter: cannot split or merge partition "t1" It has storage parameters, which would be lost.
+ALTER TABLE t1 RESET (fillfactor);
+COMMENT ON TABLE t1 IS 'x';
+CALL try('comment');
+NOTICE:  comment: cannot split or merge partition "t1" It has comments, which would be lost.
+COMMENT ON TABLE t1 IS NULL;
+COMMENT ON COLUMN t1.n IS 'x';
+CALL try('comment on a column');
+NOTICE:  comment on a column: cannot split or merge partition "t1" It has comments, which would be lost.
+COMMENT ON COLUMN t1.n IS NULL;
+-- columns
+ALTER TABLE t1 ALTER COLUMN n SET DEFAULT 7;
+CALL try('default');
+NOTICE:  default: cannot split or merge partition "t1" It has other column defaults than its table, which would be lost.
+ALTER TABLE t1 ALTER COLUMN n SET DEFAULT 1;
+ALTER TABLE t1 ALTER COLUMN v SET STORAGE PLAIN;
+CALL try('storage of a column');
+NOTICE:  storage of a column: cannot split or merge partition "t1" It has other storage options for its columns than its table, which would be lost.
+ALTER TABLE t1 ALTER COLUMN v SET STORAGE EXTENDED;
+ALTER TABLE t1 ALTER COLUMN n SET STATISTICS 5;
+CALL try('statistics target');
+NOTICE:  statistics target: cannot split or merge partition "t1" It has statistics targets for its columns, which would be lost.
+ALTER TABLE t1 ALTER COLUMN n SET STATISTICS DEFAULT;
+ALTER TABLE t1 ALTER COLUMN n SET (n_distinct = 5);
+CALL try('options of a column');
+NOTICE:  options of a column: cannot split or merge partition "t1" It has options for its columns, which would be lost.
+ALTER TABLE t1 ALTER COLUMN n RESET (n_distinct);
+-- a generated column with another expression
+CREATE TABLE g (id int, c int GENERATED ALWAYS AS (1) STORED) PARTITION BY RANGE (id);
+CREATE TABLE g1 (id int, c int GENERATED ALWAYS AS (2) STORED);
+ALTER TABLE g ATTACH PARTITION g1 FOR VALUES FROM (0) TO (10);
+ALTER TABLE g SPLIT PARTITION g1 INTO
+  (PARTITION ga FOR VALUES FROM (0) TO (5), PARTITION gb FOR VALUES FROM (5) TO (10));
+ERROR:  cannot split or merge partition "g1"
+DETAIL:  It has generated columns with other expressions than its table, which would be lost.
+DROP TABLE g;
+-- Now there's nothing left that would be lost
+ALTER TABLE t MERGE PARTITIONS (t2, t1) INTO t12;
+SELECT tableoid::regclass, * FROM t ORDER BY id;
+ tableoid | id | n | v 
+----------+----+---+---
+ t12      |  1 | 1 | a
+ t12      | 11 | 2 | b
+(2 rows)
+
+SELECT tgname FROM pg_trigger WHERE tgrelid = 't12'::regclass;
+ tgname 
+--------
+ tr
+(1 row)
+
+ALTER TABLE t SPLIT PARTITION t12 INTO
+  (PARTITION t1 FOR VALUES FROM (0) TO (10), PARTITION t2 FOR VALUES FROM (10) TO (20));
+SELECT tableoid::regclass, * FROM t ORDER BY id;
+ tableoid | id | n | v 
+----------+----+---+---
+ t1       |  1 | 1 | a
+ t2       | 11 | 2 | b
+(2 rows)
+
+-- Privileges like those of the table are kept
+GRANT SELECT ON t1, t2 TO regress_split_user;
+ALTER TABLE t MERGE PARTITIONS (t2, t1) INTO t12;
+SELECT has_table_privilege('regress_split_user', 't12', 'SELECT') AS sel,
+  has_table_privilege('regress_split_user', 't12', 'INSERT') AS ins;
+ sel | ins 
+-----+-----
+ t   | f
+(1 row)
+
+-- In PostgreSQL mode, neither command exists
+SET ivorysql.compatible_mode = pg;
+ALTER TABLE split_merge.t SPLIT PARTITION t12 INTO
+  (PARTITION t1 FOR VALUES FROM (0) TO (10), PARTITION t2 FOR VALUES FROM (10) TO (20));
+ERROR:  syntax error at or near "SPLIT"
+LINE 1: ALTER TABLE split_merge.t SPLIT PARTITION t12 INTO
+                                  ^
+RESET ivorysql.compatible_mode;
+SET client_min_messages = warning;
+DROP SCHEMA split_merge CASCADE;
+DROP USER regress_split_user;

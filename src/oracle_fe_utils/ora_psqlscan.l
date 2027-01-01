@@ -70,6 +70,9 @@ typedef int YYSTYPE;
 
 #define ECHO ora_psqlscan_emit(cur_state, yytext, yyleng)
 
+static void ora_psqlscan_track_copy(PsqlScanState state, const char *identifier);
+static void ora_psqlscan_finish_statement(PsqlScanState state);
+
 /*
  * Work around a bug in flex 2.5.35: it emits a couple of functions that
  * it forgets to emit declarations for.  Since we use -Wmissing-prototypes,
@@ -819,6 +822,7 @@ other			.
 						is_oracle_slash(cur_state, cur_state->scanline,
 										yytext - cur_state->curline))
 					{
+						ora_psqlscan_finish_statement(cur_state);
 						/* Terminate lexing temporarily */
 						cur_state->cancel_semicolon_terminator = false;
 						cur_state->in_condition = false;
@@ -907,6 +911,7 @@ other			.
 							cur_state->begin_depth == 0 &&
 							!cur_state->cancel_semicolon_terminator)
 					{
+						ora_psqlscan_finish_statement(cur_state);
 						/* Terminate lexing temporarily */
 						/* Paranoid */
 						cur_state->in_condition = false;
@@ -934,7 +939,11 @@ other			.
 					/* Force a semi-colon or colon into the query buffer */
 					ora_psqlscan_emit(cur_state, yytext + 1, 1);
 					if (yytext[1] == ';')
+					{
+						if (cur_state->paren_depth == 0)
+							ora_psqlscan_finish_statement(cur_state);
 						cur_state->init_idents_count = 0;
+					}
 				}
 
 "\\"			{
@@ -1169,6 +1178,8 @@ other			.
 
 
 {identifier}	{
+					ora_psqlscan_track_copy(cur_state, yytext);
+
 					/*
 					 * We need to track if we are inside a BEGIN .. END block
 					 * in a function definition, so that semicolons contained
@@ -1656,12 +1667,73 @@ ora_psql_scan_finish(PsqlScanState state)
 }
 
 /*
+ * Record the first few identifiers of a statement, to detect COPY FROM STDIN;
+ * see psqlscan_record_initial_keyword() and psqlscan_is_copy_from_stdin().
+ */
+static void
+ora_psqlscan_track_copy(PsqlScanState state, const char *identifier)
+{
+	char		c = '\0';
+
+	/* column lists and COPY (query) don't matter */
+	if (state->paren_depth != 0)
+		return;
+
+	if (state->copy_idents_count == 0)
+		memset(state->copy_idents, 0, sizeof(state->copy_idents));
+	if (state->copy_idents_count >= (int) lengthof(state->copy_idents))
+		return;
+
+	/* As in the backend, STDIN and STDOUT mean the same. */
+	if (pg_strcasecmp(identifier, "copy") == 0)
+		c = 'C';
+	else if (pg_strcasecmp(identifier, "from") == 0)
+		c = 'F';
+	else if (pg_strcasecmp(identifier, "stdin") == 0 ||
+			 pg_strcasecmp(identifier, "stdout") == 0)
+		c = 'S';
+	state->copy_idents[state->copy_idents_count++] = c;
+}
+
+/*
+ * At the end of a statement, count it if it was COPY FROM STDIN.
+ */
+static void
+ora_psqlscan_finish_statement(PsqlScanState state)
+{
+	if (state->copy_idents_count > 0 && state->copy_idents[0] == 'C')
+	{
+		for (int i = 1; i < (int) lengthof(state->copy_idents) - 1; i++)
+		{
+			if (state->copy_idents[i] != 'F')
+				continue;
+			if (state->copy_idents[i + 1] == 'S')
+				state->copy_stdin_count++;
+			break;
+		}
+	}
+	state->copy_idents_count = 0;
+}
+
+/*
+ * Return the number of COPY ... FROM STDIN commands in the input string.
+ *
+ * This should be called only after we've finished parsing a complete
+ * string and are ready to send it to the backend.
+ */
+int
+ora_psql_scan_count_copy_from_stdin(PsqlScanState state)
+{
+	ora_psqlscan_finish_statement(state);
+	return state->copy_stdin_count;
+}
+
+/*
  * Reset lexer scanning state to start conditions.  This is appropriate
  * for executing \r psql commands (or any other time that we discard the
- * prior contents of query_buf).  It is not, however, necessary to do this
- * when we execute and clear the buffer after getting a PSCAN_SEMICOLON or
- * PSCAN_EOL scan result, because the scan state must be INITIAL when those
- * conditions are returned.
+ * prior contents of query_buf).  Do not call this between ora_psql_scan()
+ * calls that are scanning successive chunks of a single query string;
+ * do call it when preparing to process a new query string.
  *
  * Note that this is unrelated to flushing unread input; that task is
  * done by psql_scan_finish().
@@ -1676,6 +1748,8 @@ ora_psql_scan_reset(PsqlScanState state)
 		free(state->dolqstart);
 	state->dolqstart = NULL;
 	state->init_idents_count = 0;
+	state->copy_idents_count = 0;
+	state->copy_stdin_count = 0;
 	state->begin_depth = 0;
 	state->maybe_anonymous_declare_start = false;
 	state->maybe_anonymous_begin_start = false;

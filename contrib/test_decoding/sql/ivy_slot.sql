@@ -9,7 +9,10 @@ SELECT 'init' FROM pg_create_logical_replication_slot('regression_slot_p', 'test
 
 SELECT 'init' FROM pg_create_logical_replication_slot('regression_slot_t2', 'test_decoding', true);
 
+BEGIN;
+SET LOCAL output_plugin_libraries = nonexistent;
 SELECT pg_create_logical_replication_slot('foo', 'nonexistent');
+ROLLBACK;
 
 -- here we want to start a new session and wait till old one is gone
 select pg_backend_pid() as oldpid \gset
@@ -107,6 +110,9 @@ ORDER BY o.slot_name, c.slot_name;
 -- released even when raise error during creating the target slot.
 SELECT 'copy' FROM pg_copy_logical_replication_slot('orig_slot1', 'failed'); -- error
 
+-- Cannot copy a logical slot to itself
+SELECT 'copy' FROM pg_copy_logical_replication_slot('orig_slot1', 'orig_slot1'); -- error
+
 -- temporary slots were dropped automatically
 SELECT pg_drop_replication_slot('orig_slot1');
 SELECT pg_drop_replication_slot('copied_slot1_no_change');
@@ -152,6 +158,9 @@ SELECT 'copy' FROM pg_copy_logical_replication_slot('orig_slot1', 'failed'); -- 
 
 -- Cannot copy a physical slot that doesn't reserve WAL
 SELECT 'copy' FROM pg_copy_physical_replication_slot('orig_slot2', 'failed'); -- error
+
+-- Cannot copy a physical slot to itself
+SELECT 'copy' FROM pg_copy_physical_replication_slot('orig_slot1', 'orig_slot1'); -- error
 
 -- temporary slots were dropped automatically
 SELECT pg_drop_replication_slot('orig_slot1');

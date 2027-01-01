@@ -8,9 +8,9 @@
  */
 #include "postgres.h"
 
-#include "common/string.h"
 #include "nodes/miscnodes.h"
 #include "parser/scansup.h"
+#include "utils/builtins.h"
 
 #include "pgpa_ast.h"
 #include "pgpa_parser.h"
@@ -34,9 +34,6 @@ typedef struct pgpa_yy_extra_type
 #define YY_DECL \
 	extern int pgpa_yylex(union YYSTYPE *yylval_param, List **result, \
 						  char **parse_error_msg_p, yyscan_t yyscanner)
-
-/* No reason to constrain amount of data slurped */
-#define YY_READ_BUF_SIZE 16777216
 
 /* Avoid exit() on fatal scanner errors (a bit ugly -- see yy_fatal_error) */
 #undef fprintf
@@ -82,6 +79,7 @@ identifier		{ident_start}{ident_cont}*
 
 decdigit		[0-9]
 decinteger		{decdigit}(_?{decdigit})*
+integer_junk	{decinteger}{identifier}
 
 space			[ \t\n\r\f\v]
 whitespace		{space}+
@@ -136,14 +134,20 @@ xcinside		[^*/]+
 				}
 
 {decinteger}	{
-					char   *endptr;
+					ErrorSaveContext escontext = {T_ErrorSaveContext};
 
-					errno = 0;
-					yylval->integer = strtoint(yytext, &endptr, 10);
-					if (*endptr != '\0' || errno == ERANGE)
+					yylval->integer = pg_strtoint32_safe(yytext,
+														 (Node *) &escontext);
+					if (escontext.error_occurred)
 						pgpa_yyerror(result, parse_error_msg_p, yyscanner,
 									 "integer out of range");
 					return TOK_INTEGER;
+				}
+
+{integer_junk}	{
+					BEGIN(INITIAL);
+					pgpa_yyerror(result, parse_error_msg_p, yyscanner,
+								 "trailing junk after numeric literal");
 				}
 
 {xcstart}		{

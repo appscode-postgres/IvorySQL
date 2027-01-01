@@ -303,6 +303,21 @@ pgstat_detach_shmem(void)
  */
 
 /*
+ * Allocate the DSA body for a new variable-numbered pgstats entry.
+ *
+ * Returns InvalidDsaPointer in the event of an allocation failure.
+ */
+dsa_pointer
+pgstat_alloc_entry_body(PgStat_Kind kind)
+{
+	const PgStat_KindInfo *kind_info = pgstat_get_kind_info(kind);
+
+	return dsa_allocate_extended(pgStatLocal.dsa,
+								 kind_info->shared_size,
+								 DSA_ALLOC_ZERO | DSA_ALLOC_NO_OOM);
+}
+
+/*
  * Initialize entry newly-created.
  *
  * Returns NULL in the event of an allocation failure, so as callers can
@@ -313,10 +328,30 @@ PgStatShared_Common *
 pgstat_init_entry(PgStat_Kind kind,
 				  PgStatShared_HashEntry *shhashent)
 {
-	/* Create new stats entry. */
 	dsa_pointer chunk;
+
+	chunk = pgstat_alloc_entry_body(kind);
+	if (chunk == InvalidDsaPointer)
+		return NULL;
+
+	return pgstat_init_entry_ext(kind, shhashent, chunk);
+}
+
+/*
+ * Initialize variable-numbered pgstats entry.
+ *
+ * "chunk" must be a valid pointer, allocated previously by
+ * pgstat_alloc_entry_body().
+ */
+PgStatShared_Common *
+pgstat_init_entry_ext(PgStat_Kind kind,
+					  PgStatShared_HashEntry *shhashent,
+					  dsa_pointer chunk)
+{
 	PgStatShared_Common *shheader;
 	const PgStat_KindInfo *kind_info = pgstat_get_kind_info(kind);
+
+	Assert(DsaPointerIsValid(chunk));
 
 	/*
 	 * Initialize refcount to 1, marking it as valid / not dropped. The entry
@@ -331,12 +366,6 @@ pgstat_init_entry(PgStat_Kind kind,
 	 */
 	pg_atomic_init_u32(&shhashent->generation, 0);
 	shhashent->dropped = false;
-
-	chunk = dsa_allocate_extended(pgStatLocal.dsa,
-								  kind_info->shared_size,
-								  DSA_ALLOC_ZERO | DSA_ALLOC_NO_OOM);
-	if (chunk == InvalidDsaPointer)
-		return NULL;
 
 	shheader = dsa_get_address(pgStatLocal.dsa, chunk);
 	shheader->magic = 0xdeadbeef;
@@ -526,6 +555,19 @@ pgstat_get_entry_ref(PgStat_Kind kind, Oid dboid, uint64 objid, bool create,
 	if (create && !shhashent)
 	{
 		bool		shfound;
+		dsa_pointer chunk;
+
+		/* Allocate the stats body before inserting a hash entry. */
+		chunk = pgstat_alloc_entry_body(kind);
+		if (chunk == InvalidDsaPointer)
+		{
+			pgstat_release_entry_ref(key, entry_ref, false);
+			ereport(ERROR,
+					(errcode(ERRCODE_OUT_OF_MEMORY),
+					 errmsg("out of memory"),
+					 errdetail("Failed while allocating entry %u/%u/%" PRIu64 ".",
+							   key.kind, key.dboid, key.objid)));
+		}
 
 		/*
 		 * It's possible that somebody created the entry since the above
@@ -535,21 +577,7 @@ pgstat_get_entry_ref(PgStat_Kind kind, Oid dboid, uint64 objid, bool create,
 		shhashent = dshash_find_or_insert(pgStatLocal.shared_hash, &key, &shfound);
 		if (!shfound)
 		{
-			shheader = pgstat_init_entry(kind, shhashent);
-			if (shheader == NULL)
-			{
-				/*
-				 * Failed the allocation of a new entry, so clean up the
-				 * shared hashtable before giving up.
-				 */
-				dshash_delete_entry(pgStatLocal.shared_hash, shhashent);
-
-				ereport(ERROR,
-						(errcode(ERRCODE_OUT_OF_MEMORY),
-						 errmsg("out of memory"),
-						 errdetail("Failed while allocating entry %u/%u/%" PRIu64 ".",
-								   key.kind, key.dboid, key.objid)));
-			}
+			shheader = pgstat_init_entry_ext(kind, shhashent, chunk);
 			pgstat_acquire_entry_ref(entry_ref, shhashent, shheader);
 
 			if (created_entry != NULL)
@@ -557,6 +585,9 @@ pgstat_get_entry_ref(PgStat_Kind kind, Oid dboid, uint64 objid, bool create,
 
 			return entry_ref;
 		}
+
+		/* Concurrent insert won; drop the unused body. */
+		dsa_free(pgStatLocal.dsa, chunk);
 	}
 
 	if (!shhashent)
@@ -640,39 +671,25 @@ pgstat_release_entry_ref(PgStat_HashKey key, PgStat_EntryRef *entry_ref,
 			PgStatShared_HashEntry *shent;
 
 			/*
-			 * We're the last referrer to this entry, try to drop the shared
-			 * entry.
+			 * We're the last referrer.  Before we get the lock, the entry may
+			 * have been reinitialized, or freed and created again, so look it
+			 * up by key.  If it is gone, it got already dropped and freed.
 			 */
+			shent = dshash_find(pgStatLocal.shared_hash, &key, true);
 
-			/* only dropped entries can reach a 0 refcount */
-			Assert(entry_ref->shared_entry->dropped);
-
-			shent = dshash_find(pgStatLocal.shared_hash,
-								&entry_ref->shared_entry->key,
-								true);
-			if (!shent)
-				elog(ERROR, "could not find just referenced shared stats entry");
-
-			/*
-			 * This entry may have been reinitialized while trying to release
-			 * it, so double-check that it has not been reused while holding a
-			 * lock on its shared entry.
-			 */
-			if (pg_atomic_read_u32(&entry_ref->shared_entry->generation) ==
-				entry_ref->generation)
+			if (shent)
 			{
-				/* Same "generation", so we're OK with the removal */
-				Assert(pg_atomic_read_u32(&entry_ref->shared_entry->refcount) == 0);
-				Assert(entry_ref->shared_entry == shent);
-				pgstat_free_entry(shent, NULL);
-			}
-			else
-			{
-				/*
-				 * Shared stats entry has been reinitialized, so do not drop
-				 * its shared entry, only release its lock.
-				 */
-				dshash_release_lock(pgStatLocal.shared_hash, shent);
+				if (shent->dropped &&
+					pg_atomic_read_u32(&shent->refcount) == 0)
+				{
+					/* Entry dropped and unreferenced, so free it. */
+					pgstat_free_entry(shent, NULL);
+				}
+				else
+				{
+					/* Entry reinitialized or created again, still in use. */
+					dshash_release_lock(pgStatLocal.shared_hash, shent);
+				}
 			}
 		}
 	}
@@ -789,6 +806,15 @@ pgstat_gc_entry_refs(void)
 
 		Assert(!entry_ref->shared_stats ||
 			   entry_ref->shared_stats->magic == 0xdeadbeef);
+
+		/* A NULL shared_entry marks a partial reference. */
+		if (entry_ref->shared_entry == NULL)
+		{
+			Assert(entry_ref->shared_stats == NULL);
+			Assert(entry_ref->pending == NULL);
+			pgstat_release_entry_ref(ent->key, entry_ref, false);
+			continue;
+		}
 
 		/*
 		 * "generation" checks for the case of entries being reinitialized,

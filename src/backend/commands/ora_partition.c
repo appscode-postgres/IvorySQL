@@ -47,6 +47,8 @@
  */
 #include "postgres.h"
 
+#include "access/attmap.h"
+#include "access/genam.h"
 #include "access/htup_details.h"
 #include "access/relation.h"
 #include "access/reloptions.h"
@@ -61,16 +63,23 @@
 #include "catalog/indexing.h"
 #include "catalog/namespace.h"
 #include "catalog/partition.h"
+#include "catalog/pg_am.h"
 #include "catalog/pg_class.h"
 #include "catalog/pg_collation.h"
+#include "catalog/pg_constraint.h"
+#include "catalog/pg_description.h"
 #include "catalog/pg_inherits.h"
 #include "catalog/pg_opclass.h"
 #include "catalog/pg_partitioned_table.h"
+#include "catalog/pg_publication_rel.h"
+#include "catalog/pg_seclabel.h"
+#include "catalog/pg_subscription_rel.h"
 #include "catalog/pg_trigger.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
 #include "commands/ora_partition.h"
+#include "commands/policy.h"
 #include "commands/repack.h"
 #include "commands/tablecmds.h"
 #include "commands/tablespace.h"
@@ -81,10 +90,12 @@
 #include "parser/parse_utilcmd.h"
 #include "partitioning/partbounds.h"
 #include "partitioning/partdesc.h"
+#include "rewrite/rewriteManip.h"
 #include "storage/lmgr.h"
 #include "tcop/utility.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
+#include "utils/catcache.h"
 #include "utils/datum.h"
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
@@ -122,6 +133,7 @@ static Oid	get_relation_owner(Oid relid);
 static void collect_command(OraAlterPartitionStmt *stmt, Oid relid);
 static RangeVar *relation_rangevar(Oid relid);
 static OraPartition *get_partition_info(Oid relid, Oid parentid);
+static List *get_other_reloptions(Oid relid);
 static List *get_partitions(Oid tableoid, bool subpartitions);
 static OraPartition *find_partition(ParseState *pstate, Relation rel,
 									OraPartitionRef *ref);
@@ -1610,6 +1622,214 @@ check_new_partitions(OraPartitionContext *cxt, Relation rel, List *defs,
 static List *
 replacement_options(Oid relid, char *partname)
 {
+	return lappend(get_other_reloptions(relid),
+				   makeDefElem(ORA_PARTITION_NAME_OPTION,
+									   (Node *) makeString(partname), -1));
+}
+
+/*
+ * Get the privileges on a table, or NULL if it has the default ones.
+ */
+static Acl *
+get_relation_acl(Oid relid)
+{
+	HeapTuple	tuple;
+	Datum		datum;
+	bool		isnull;
+	Acl		   *result = NULL;
+
+	tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for relation %u", relid);
+	datum = SysCacheGetAttr(RELOID, tuple, Anum_pg_class_relacl, &isnull);
+	if (!isnull)
+		result = DatumGetAclPCopy(datum);
+	ReleaseSysCache(tuple);
+
+	return result;
+}
+
+/*
+ * Does a catalog with the columns (objoid, classoid, ...) have a row for this
+ * relation or one of its columns?
+ */
+static bool
+relation_has_annotation(Oid catalog, Oid index, AttrNumber objoid,
+						AttrNumber classoid, Oid relid)
+{
+	Relation	rel = table_open(catalog, AccessShareLock);
+	ScanKeyData key[2];
+	SysScanDesc scan;
+	bool		found;
+
+	ScanKeyInit(&key[0], objoid,
+				BTEqualStrategyNumber, F_OIDEQ, ObjectIdGetDatum(relid));
+	ScanKeyInit(&key[1], classoid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(RelationRelationId));
+	scan = systable_beginscan(rel, index, true, NULL, 2, key);
+	found = HeapTupleIsValid(systable_getnext(scan));
+	systable_endscan(scan);
+	table_close(rel, AccessShareLock);
+
+	return found;
+}
+
+/*
+ * Does a partition have constraints that its table doesn't have?  Those with
+ * an index are left to the check of the indexes.
+ */
+static bool
+has_own_constraints(Oid partOid)
+{
+	Relation	conrel = table_open(ConstraintRelationId, AccessShareLock);
+	ScanKeyData key;
+	SysScanDesc scan;
+	HeapTuple	tuple;
+	bool		found = false;
+
+	ScanKeyInit(&key, Anum_pg_constraint_conrelid,
+				BTEqualStrategyNumber, F_OIDEQ, ObjectIdGetDatum(partOid));
+	scan = systable_beginscan(conrel, ConstraintRelidTypidNameIndexId, true,
+							  NULL, 1, &key);
+	while (!found && HeapTupleIsValid(tuple = systable_getnext(scan)))
+	{
+		Form_pg_constraint con = (Form_pg_constraint) GETSTRUCT(tuple);
+
+		if (con->contype == CONSTRAINT_CHECK ||
+			con->contype == CONSTRAINT_NOTNULL)
+			found = con->coninhcount == 0;
+		else if (con->contype == CONSTRAINT_FOREIGN)
+			found = !OidIsValid(con->conparentid);
+	}
+	systable_endscan(scan);
+	table_close(conrel, AccessShareLock);
+
+	return found;
+}
+
+/*
+ * Does a partition have indexes that aren't part of an index of its table?
+ */
+static bool
+has_own_indexes(Relation part)
+{
+	foreach_oid(indexoid, RelationGetIndexList(part))
+	{
+		if (!get_rel_relispartition(indexoid))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Does a partition have triggers that its table doesn't have, or has it
+ * enabled or disabled any of those that it got from there?
+ */
+static bool
+has_own_triggers(Relation parent, Relation part)
+{
+	TriggerDesc *partdesc = part->trigdesc;
+	TriggerDesc *parentdesc = parent->trigdesc;
+
+	for (int i = 0; partdesc && i < partdesc->numtriggers; i++)
+	{
+		Trigger    *trigger = &partdesc->triggers[i];
+		bool		found = false;
+
+		if (trigger->tgisinternal)
+			continue;
+		if (!trigger->tgisclone)
+			return true;
+		for (int j = 0; parentdesc && j < parentdesc->numtriggers; j++)
+		{
+			if (strcmp(parentdesc->triggers[j].tgname, trigger->tgname) == 0)
+				found = parentdesc->triggers[j].tgenabled == trigger->tgenabled;
+		}
+		if (!found)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Are the columns of a partition defined in a different way than those of its
+ * table?  Returns a description of the difference, or NULL.
+ */
+static const char *
+column_difference(Relation parent, Relation part)
+{
+	TupleDesc	parentdesc = RelationGetDescr(parent);
+	TupleDesc	partdesc = RelationGetDescr(part);
+	AttrMap    *map = build_attrmap_by_name(parentdesc, partdesc, false);
+	const char *result = NULL;
+
+	for (int i = 0; result == NULL && i < partdesc->natts; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(partdesc, i);
+		Form_pg_attribute parentatt;
+		HeapTuple	tuple;
+		Datum		options;
+		Node	   *expr;
+		bool		found_whole_row;
+		bool		isnull;
+
+		if (att->attisdropped)
+			continue;
+		parentatt = TupleDescAttr(parentdesc, map->attnums[i] - 1);
+
+		expr = TupleDescGetDefault(partdesc, i + 1);
+		if (expr != NULL)
+		{
+			expr = map_variable_attnos(expr, 1, 0, map, InvalidOid,
+									   &found_whole_row);
+			if (found_whole_row ||
+				!equal(expr, TupleDescGetDefault(parentdesc, map->attnums[i])))
+				result = att->attgenerated ?
+					gettext_noop("It has generated columns with other expressions than its table, which would be lost.") :
+					gettext_noop("It has other column defaults than its table, which would be lost.");
+		}
+		if (att->attstorage != parentatt->attstorage ||
+			att->attcompression != parentatt->attcompression)
+			result = gettext_noop("It has other storage options for its columns than its table, which would be lost.");
+
+		tuple = SearchSysCache2(ATTNUM,
+								ObjectIdGetDatum(RelationGetRelid(part)),
+								Int16GetDatum(i + 1));
+		if (!HeapTupleIsValid(tuple))
+			elog(ERROR, "cache lookup failed for attribute %d of relation %u",
+				 i + 1, RelationGetRelid(part));
+		(void) SysCacheGetAttr(ATTNUM, tuple, Anum_pg_attribute_attacl, &isnull);
+		if (!isnull)
+			result = gettext_noop("It has privileges on columns, which would be lost.");
+		(void) SysCacheGetAttr(ATTNUM, tuple, Anum_pg_attribute_attstattarget,
+							   &isnull);
+		if (!isnull)
+			result = gettext_noop("It has statistics targets for its columns, which would be lost.");
+		options = SysCacheGetAttr(ATTNUM, tuple, Anum_pg_attribute_attoptions,
+								  &isnull);
+		if (!isnull)
+		{
+			/* The version of the attribute is stored there, too */
+			foreach_node(DefElem, def, untransformRelOptions(options))
+			{
+				if (strcmp(def->defname, ATTRIBUTE_VERSION_ATTOPTION) != 0)
+					result = gettext_noop("It has options for its columns, which would be lost.");
+			}
+		}
+		ReleaseSysCache(tuple);
+	}
+	free_attrmap(map);
+
+	return result;
+}
+
+/*
+ * Get the reloptions of a relation, except for the partition name.
+ */
+static List *
+get_other_reloptions(Oid relid)
+{
 	HeapTuple	tuple;
 	Datum		datum;
 	bool		isnull;
@@ -1629,8 +1849,177 @@ replacement_options(Oid relid, char *partname)
 	}
 	ReleaseSysCache(tuple);
 
-	return lappend(result, makeDefElem(ORA_PARTITION_NAME_OPTION,
-									   (Node *) makeString(partname), -1));
+	return result;
+}
+
+/*
+ * Check if the only reloptions of a partition are ones that are in newoptions,
+ * which are those of its replacement.
+ */
+static bool
+reloptions_are_kept(Oid partOid, List *newoptions)
+{
+	foreach_node(DefElem, def, get_other_reloptions(partOid))
+	{
+		bool		found = false;
+
+		foreach_node(DefElem, newdef, newoptions)
+		{
+			if (strcmp(def->defname, newdef->defname) == 0 &&
+				strcmp(defGetString(def), defGetString(newdef)) == 0)
+				found = true;
+		}
+		if (!found)
+			return false;
+	}
+	return true;
+}
+
+/*
+ * CheckPartitionReplaceable
+ *		Check that SPLIT PARTITION and MERGE PARTITIONS can replace a partition.
+ *
+ * These make new partitions just like the table would have got them from
+ * ALTER TABLE ... ADD PARTITION, and drop the old ones.  In Oracle, this loses
+ * nothing, as all but the storage belongs to the table.  Here, a partition is
+ * a table with properties of its own.  If one has any, raise an error, rather
+ * than silently losing e.g. a security policy.
+ *
+ * newoptions are the reloptions that the new partition gets.  The caller must
+ * have locked the partition.
+ */
+void
+CheckPartitionReplaceable(Relation parent, Oid partOid, List *newoptions)
+{
+	Relation	part = table_open(partOid, NoLock);
+	Form_pg_class form = part->rd_rel;
+	Acl		   *acl = get_relation_acl(partOid);
+	const char *detail = NULL;
+	CatCList   *list;
+	int			npublications;
+	int			nsubscriptions;
+
+	list = SearchSysCacheList1(PUBLICATIONRELMAP, ObjectIdGetDatum(partOid));
+	npublications = list->n_members;
+	ReleaseSysCacheList(list);
+	list = SearchSysCacheList1(SUBSCRIPTIONRELMAP, ObjectIdGetDatum(partOid));
+	nsubscriptions = list->n_members;
+	ReleaseSysCacheList(list);
+
+	if (form->relrowsecurity || form->relforcerowsecurity ||
+		relation_has_policies(part))
+		detail = gettext_noop("It has row-level security of its own, which would be lost.");
+	else if (acl != NULL &&
+			 !aclequal(acl, get_relation_acl(RelationGetRelid(parent))) &&
+			 !aclequal(acl, acldefault(OBJECT_TABLE, form->relowner)) &&
+			 !aclequal(acl, get_user_default_acl(OBJECT_TABLE, form->relowner,
+												 form->relnamespace)))
+		detail = gettext_noop("It has other privileges than its table, which would be lost.");
+	else if (has_own_triggers(parent, part))
+		detail = gettext_noop("It has triggers of its own, which would be lost.");
+	else if (has_own_indexes(part))
+		detail = gettext_noop("It has indexes of its own, which would be lost.");
+	else if (has_own_constraints(partOid))
+		detail = gettext_noop("It has constraints of its own, which would be lost.");
+	else if (npublications > 0)
+		detail = gettext_noop("It is in a publication, which the new partitions would not be.");
+	else if (nsubscriptions > 0)
+		detail = gettext_noop("It is in a subscription, which the new partitions would not be.");
+	else if (part->rd_rules != NULL && part->rd_rules->numLocks > 0)
+		detail = gettext_noop("It has rules, which would be lost.");
+	else if (RelationGetStatExtList(part) != NIL)
+		detail = gettext_noop("It has extended statistics of its own, which would be lost.");
+	else if (form->relreplident != REPLICA_IDENTITY_DEFAULT)
+		detail = gettext_noop("It has a replica identity of its own, which would be lost.");
+	else if (form->relam != (OidIsValid(parent->rd_rel->relam) ?
+							 parent->rd_rel->relam : HEAP_TABLE_AM_OID))
+		detail = gettext_noop("It has another access method than its table.");
+	else if (!reloptions_are_kept(partOid, newoptions) ||
+			 (OidIsValid(form->reltoastrelid) &&
+			  get_other_reloptions(form->reltoastrelid) != NIL))
+		detail = gettext_noop("It has storage parameters, which would be lost.");
+	else if (relation_has_annotation(DescriptionRelationId,
+									 DescriptionObjIndexId,
+									 Anum_pg_description_objoid,
+									 Anum_pg_description_classoid, partOid))
+		detail = gettext_noop("It has comments, which would be lost.");
+	else if (relation_has_annotation(SecLabelRelationId,
+									 SecLabelObjectIndexId,
+									 Anum_pg_seclabel_objoid,
+									 Anum_pg_seclabel_classoid, partOid))
+		detail = gettext_noop("It has security labels, which would be lost.");
+	else
+		detail = column_difference(parent, part);
+
+	if (detail != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot split or merge partition \"%s\"",
+						get_partition_info(partOid, InvalidOid)->name),
+				 errdetail_internal("%s", _(detail))));
+
+	table_close(part, NoLock);
+}
+
+/*
+ * CopyReplacedPartitionPrivileges
+ *		Give a new partition the privileges that the replaced ones had.
+ *
+ * CheckPartitionReplaceable() allows two kinds: the default ones, which the new
+ * partition has already, and those of the table.
+ */
+void
+CopyReplacedPartitionPrivileges(Relation parent, List *replaced, Oid newPartOid)
+{
+	Acl		   *acl = get_relation_acl(RelationGetRelid(parent));
+	bool		copy = false;
+	Relation	classrel;
+	HeapTuple	tuple;
+	HeapTuple	newtuple;
+	Datum		values[Natts_pg_class] = {0};
+	bool		nulls[Natts_pg_class] = {0};
+	bool		replaces[Natts_pg_class] = {0};
+	Acl		   *oldacl;
+	Oid		   *oldmembers;
+	Oid		   *newmembers;
+	int			noldmembers;
+	int			nnewmembers;
+
+	if (acl == NULL)
+		return;
+	foreach_oid(partOid, replaced)
+	{
+		Acl		   *partacl = get_relation_acl(partOid);
+
+		if (partacl != NULL && aclequal(partacl, acl))
+			copy = true;
+	}
+	if (!copy)
+		return;
+
+	oldacl = get_relation_acl(newPartOid);
+	noldmembers = oldacl ? aclmembers(oldacl, &oldmembers) : 0;
+	if (oldacl == NULL)
+		oldmembers = NULL;
+	nnewmembers = aclmembers(acl, &newmembers);
+
+	classrel = table_open(RelationRelationId, RowExclusiveLock);
+	tuple = SearchSysCacheCopy1(RELOID, ObjectIdGetDatum(newPartOid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for relation %u", newPartOid);
+	values[Anum_pg_class_relacl - 1] = PointerGetDatum(acl);
+	replaces[Anum_pg_class_relacl - 1] = true;
+	newtuple = heap_modify_tuple(tuple, RelationGetDescr(classrel),
+								 values, nulls, replaces);
+	CatalogTupleUpdate(classrel, &newtuple->t_self, newtuple);
+	updateAclDependencies(RelationRelationId, newPartOid, 0,
+						  ((Form_pg_class) GETSTRUCT(tuple))->relowner,
+						  noldmembers, oldmembers,
+						  nnewmembers, newmembers);
+	heap_freetuple(tuple);
+	heap_freetuple(newtuple);
+	table_close(classrel, RowExclusiveLock);
+	CommandCounterIncrement();
 }
 
 /*

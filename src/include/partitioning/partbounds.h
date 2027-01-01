@@ -143,6 +143,7 @@ extern int	partition_range_datum_bsearch(FmgrInfo *partsupfunc,
 extern int	partition_hash_bsearch(PartitionBoundInfo boundinfo,
 								   int modulus, int remainder);
 
+/* in ora_partbounds.c.inc */
 extern void check_partitions_for_split(Relation parent,
 									   Oid splitPartOid,
 									   List *partlist,

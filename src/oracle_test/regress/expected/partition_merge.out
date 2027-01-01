@@ -947,34 +947,40 @@ Triggers:
     tp_0_1_before_insert_row_trigger BEFORE INSERT ON tp_0_1 FOR EACH ROW EXECUTE FUNCTION trigger_function('tp_0_1')
 
 ALTER TABLE t MERGE PARTITIONS (tp_0_1, tp_1_2) INTO tp_0_1;
+ERROR:  cannot split or merge partition "tp_0_1"
+DETAIL:  It has triggers of its own, which would be lost.
 \d+ tp_0_1
                                                                Table "partitions_merge_schema.tp_0_1"
- Column |      Type       | Collation | Nullable |                     Default                     | Invisible | Storage  | Compression | Stats target | Description 
---------+-----------------+-----------+----------+-------------------------------------------------+-----------+----------+-------------+--------------+-------------
- i      | integer         |           | not null |                                                 |           | plain    |             |              | 
- t      | text            |           |          | 'default_t'::text                               |           | extended | pglz        |              | 
- b      | pg_catalog.int8 |           | not null |                                                 |           | plain    |             |              | 
- d      | date            |           |          | generated always as ('2022-01-01'::date) stored |           | plain    |             |              | 
-Partition of: t FOR VALUES FROM (0) TO (2)
-Partition constraint: ((abs(i) IS NOT NULL) AND (abs(i) >= 0) AND (abs(i) < 2))
+ Column |      Type       | Collation | Nullable |                     Default                     | Invisible | Storage | Compression | Stats target | Description 
+--------+-----------------+-----------+----------+-------------------------------------------------+-----------+---------+-------------+--------------+-------------
+ i      | integer         |           | not null |                                                 |           | plain   |             |              | tp_0_1.i
+ t      | text            |           |          | 'default_tp_0_1'::text                          |           | main    |             |              | 
+ b      | pg_catalog.int8 |           | not null |                                                 |           | plain   |             |              | 
+ d      | date            |           |          | generated always as ('2022-02-02'::date) stored |           | plain   |             |              | 
+Partition of: t FOR VALUES FROM (0) TO (1)
+Partition constraint: ((abs(i) IS NOT NULL) AND (abs(i) >= 0) AND (abs(i) < 1))
 Check constraints:
     "t_b_check" CHECK (b > 0)
     "t_b_check1" CHECK (b > 0) NOT ENFORCED
     "t_b_check2" CHECK (b > 0) NOT VALID
+Statistics objects:
+    "partitions_merge_schema.tp_0_1_stat" (dependencies) ON i, b FROM tp_0_1
 Not-null constraints:
-    "t_i_not_null" NOT NULL "i" (inherited)
+    "tp_0_1_i_not_null" NOT NULL "i" (inherited)
     "t_b_nn" NOT NULL "b" (inherited) NOT VALID
 Triggers:
     t_before_insert_row_trigger BEFORE INSERT ON tp_0_1 FOR EACH ROW EXECUTE FUNCTION trigger_function('t'), ON TABLE t
+    tp_0_1_before_insert_row_trigger BEFORE INSERT ON tp_0_1 FOR EACH ROW EXECUTE FUNCTION trigger_function('tp_0_1')
 
 INSERT INTO t(i, t, b) VALUES(1, DEFAULT, 3);
 NOTICE:  trigger(t) called: action = INSERT, when = BEFORE, level = ROW
+NOTICE:  trigger(tp_1_2) called: action = INSERT, when = BEFORE, level = ROW
 SELECT tableoid::regclass, * FROM t ORDER BY b;
  tableoid | i |       t        | b |     d      
 ----------+---+----------------+---+------------
- tp_0_1   | 0 | default_tp_0_1 | 1 | 2022-01-01
- tp_0_1   | 1 | default_tp_1_2 | 2 | 2022-01-01
- tp_0_1   | 1 | default_t      | 3 | 2022-01-01
+ tp_0_1   | 0 | default_tp_0_1 | 1 | 2022-02-02
+ tp_1_2   | 1 | default_tp_1_2 | 2 | 2022-03-03
+ tp_1_2   | 1 | default_t      | 3 | 2022-03-03
 (3 rows)
 
 DROP TABLE t;

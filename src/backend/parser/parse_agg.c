@@ -691,21 +691,6 @@ check_agglevels_and_constraints(ParseState *pstate, Node *expr)
 		case EXPR_KIND_CONNECT_BY:
 			errkind = true;
 			break;
-		case EXPR_KIND_FOR_PORTION:
-			if (isAgg)
-				err = _("aggregate functions are not allowed in FOR PORTION OF expressions");
-			else
-				err = _("grouping operations are not allowed in FOR PORTION OF expressions");
-
-			break;
-
-		case EXPR_KIND_PROPGRAPH_PROPERTY:
-			if (isAgg)
-				err = _("aggregate functions are not allowed in property definition expressions");
-			else
-				err = _("grouping operations are not allowed in property definition expressions");
-
-			break;
 
 			/*
 			 * There is intentionally no default: case here, so that the
@@ -1148,12 +1133,6 @@ transformWindowFuncCall(ParseState *pstate, WindowFunc *wfunc,
 		case EXPR_KIND_CONNECT_BY:
 			errkind = true;
 			break;
-		case EXPR_KIND_PROPGRAPH_PROPERTY:
-			err = _("window functions are not allowed in property definition expressions");
-			break;
-		case EXPR_KIND_FOR_PORTION:
-			err = _("window functions are not allowed in FOR PORTION OF expressions");
-			break;
 
 			/*
 			 * There is intentionally no default: case here, so that the
@@ -1489,7 +1468,9 @@ parseCheckAggregates(ParseState *pstate, Query *qry)
 	/*
 	 * Detect whether any of the grouping expressions aren't simple Vars; if
 	 * they're all Vars then we don't have to work so hard in the recursive
-	 * scans.  (Note we have to flatten aliases before this.)
+	 * scans.  (Note we have to flatten aliases before this.)  Vars of outer
+	 * query levels don't count as simple Vars here, because they act like
+	 * constants within this query.
 	 *
 	 * Track Vars that are included in all grouping sets separately in
 	 * groupClauseCommonVars, since these are the only ones we can use to
@@ -1500,7 +1481,8 @@ parseCheckAggregates(ParseState *pstate, Query *qry)
 	{
 		TargetEntry *tle = lfirst(l);
 
-		if (!IsA(tle->expr, Var))
+		if (!IsA(tle->expr, Var) ||
+			((Var *) tle->expr)->varlevelsup != 0)
 		{
 			have_non_var_grouping = true;
 		}
@@ -1596,6 +1578,33 @@ substitute_grouped_columns(Node *node, ParseState *pstate, Query *qry,
 	return substitute_grouped_columns_mutator(node, &context);
 }
 
+/*
+ * Does the expression contain ROWNUM, or a pseudocolumn or an operator of a
+ * hierarchical query?
+ */
+static bool
+contain_ora_row_exprs_walker(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, RownumExpr) || IsA(node, ConnectByExpr))
+		return true;
+	return expression_tree_walker(node, contain_ora_row_exprs_walker, context);
+}
+
+/*
+ * Can the value of an expression be different for each row of the query at the
+ * given level?  That's so if it has Vars of this level, and for ROWNUM, LEVEL
+ * and the like, which have no level of their own and always belong to the query
+ * that they are in.
+ */
+static bool
+depends_on_input_row(Node *node, int sublevels_up)
+{
+	return contain_vars_of_level(node, sublevels_up) ||
+		(sublevels_up == 0 && contain_ora_row_exprs_walker(node, NULL));
+}
+
 static Node *
 substitute_grouped_columns_mutator(Node *node,
 								   substitute_grouped_columns_context *context)
@@ -1604,6 +1613,9 @@ substitute_grouped_columns_mutator(Node *node,
 
 	if (node == NULL)
 		return NULL;
+	if (IsA(node, Const) ||
+		IsA(node, Param))
+		return node;			/* constants are always acceptable */
 
 	if (IsA(node, Aggref))
 	{
@@ -1652,11 +1664,47 @@ substitute_grouped_columns_mutator(Node *node,
 	}
 
 	/*
+	 * If this is the targetlist entry of a GROUP BY item that contains no
+	 * Vars of the original query level, replace it with a GROUP Var.
+	 *
+	 * This is the only reference to such an item that we recognize.  The
+	 * item's value does not depend on the input rows, so an equal expression
+	 * elsewhere is not necessarily a reference to it.  For example, it could
+	 * be a constant that the parser generated internally, in a place where a
+	 * Var isn't allowed.
+	 */
+	if (IsA(node, TargetEntry) &&
+		context->have_non_var_grouping &&
+		context->sublevels_up == 0)
+	{
+		TargetEntry *tle = (TargetEntry *) node;
+		int			attnum = 0;
+
+		foreach(gl, context->groupClauses)
+		{
+			TargetEntry *gtle = (TargetEntry *) lfirst(gl);
+
+			attnum++;
+			if (tle->ressortgroupref == gtle->ressortgroupref &&
+				!depends_on_input_row((Node *) gtle->expr, 0))
+			{
+				tle = flatCopyTargetEntry(tle);
+				tle->expr = (Expr *) buildGroupedVar(attnum,
+													 gtle->ressortgroupref,
+													 context);
+				return (Node *) tle;
+			}
+		}
+	}
+
+	/*
 	 * If we have any GROUP BY items that are not simple Vars, check to see if
 	 * subexpression as a whole matches any GROUP BY item. We need to do this
 	 * at every recursion level so that we recognize GROUPed-BY expressions
 	 * before reaching variables within them.  (Since this approach is pretty
 	 * expensive, we don't do it this way if the items are all simple Vars.)
+	 * As explained above, we ignore items that contain no Vars of the
+	 * original query level.
 	 */
 	if (context->have_non_var_grouping)
 	{
@@ -1675,7 +1723,8 @@ substitute_grouped_columns_mutator(Node *node,
 			TargetEntry *tle = (TargetEntry *) lfirst(gl);
 
 			attnum++;
-			if (equal(node, tle->expr))
+			if (equal(node, tle->expr) &&
+				depends_on_input_row(node, context->sublevels_up))
 			{
 				/* acceptable, replace it with a GROUP Var */
 				return (Node *) buildGroupedVar(attnum,
@@ -1684,16 +1733,6 @@ substitute_grouped_columns_mutator(Node *node,
 			}
 		}
 	}
-
-	/*
-	 * Constants are always acceptable.  We have to do this after we checked
-	 * the subexpression as a whole for a match, because it is possible that
-	 * we have GROUP BY items that are constants, and the constants would
-	 * become not so constant after the grouping step.
-	 */
-	if (IsA(node, Const) ||
-		IsA(node, Param))
-		return node;
 
 	/*
 	 * For Oracle ROWNUM compatibility: ROWNUM must appear in the GROUP BY
@@ -2363,7 +2402,23 @@ get_aggregate_argtypes(Aggref *aggref, Oid *inputTypes)
 	int			numArguments = 0;
 	ListCell   *lc;
 
-	Assert(list_length(aggref->aggargtypes) <= FUNC_MAX_ARGS);
+	/*
+	 * Check the number of arguments to protect fixed-size arrays in callers.
+	 *
+	 * Aggregates can have at most FUNC_MAX_ARGS-1 args (compare
+	 * AggregateCreate, whose error message we want to match).  Ordinarily
+	 * this would have been checked while creating the Aggref, but it's
+	 * possible that we are looking at a parsetree from a stored view that was
+	 * made by a server executable with a different value of FUNC_MAX_ARGS, or
+	 * an executable in which parse_func.c didn't enforce the correct limit.
+	 */
+	if (list_length(aggref->aggargtypes) > FUNC_MAX_ARGS - 1)
+		ereport(ERROR,
+				(errcode(ERRCODE_TOO_MANY_ARGUMENTS),
+				 errmsg_plural("aggregates cannot have more than %d argument",
+							   "aggregates cannot have more than %d arguments",
+							   FUNC_MAX_ARGS - 1,
+							   FUNC_MAX_ARGS - 1)));
 
 	foreach(lc, aggref->aggargtypes)
 	{

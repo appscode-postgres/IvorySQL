@@ -38,6 +38,7 @@
 #include "catalog/partition.h"
 #include "catalog/pg_am.h"
 #include "catalog/pg_attrdef.h"
+#include "catalog/pg_cast.h"
 #include "catalog/pg_collation.h"
 #include "catalog/pg_constraint.h"
 #include "catalog/pg_depend.h"
@@ -48,6 +49,8 @@
 #include "catalog/pg_largeobject_metadata.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_opclass.h"
+#include "catalog/pg_operator.h"
+#include "catalog/pg_partitioned_table.h"
 #include "catalog/pg_policy.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_publication_rel.h"
@@ -64,6 +67,7 @@
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
 #include "commands/extension.h"
+#include "commands/ora_partition.h"
 #include "commands/ora_trigger.h"
 #include "commands/repack.h"
 #include "commands/sequence.h"
@@ -215,7 +219,7 @@ typedef struct AlteredTableInfo
 	Expr	   *partition_constraint;	/* for attach partition validation */
 	/* true, if validating default due to some other attach/detach */
 	bool		validate_default;
-	/* Objects to rebuild after completing ALTER TYPE operations */
+	/* Objects to rebuild after ALTER TYPE or SET EXPRESSION operations */
 	List	   *changedConstraintOids;	/* OIDs of constraints to rebuild */
 	List	   *changedConstraintDefs;	/* string definitions of same */
 	List	   *changedIndexOids;	/* OIDs of indexes to rebuild */
@@ -224,6 +228,7 @@ typedef struct AlteredTableInfo
 	char	   *clusterOnIndex; /* index to use for CLUSTER */
 	List	   *changedStatisticsOids;	/* OIDs of statistics to rebuild */
 	List	   *changedStatisticsDefs;	/* string definitions of same */
+	List	   *changedStatisticsOwners;	/* owners of same */
 } AlteredTableInfo;
 
 /* Struct describing one new constraint to check in Phase 3 scan */
@@ -324,12 +329,6 @@ static const struct dropmsgstrings dropmsgstringarray[] = {
 		gettext_noop("index \"%s\" does not exist, skipping"),
 		gettext_noop("\"%s\" is not an index"),
 	gettext_noop("Use DROP INDEX to remove an index.")},
-	{RELKIND_PROPGRAPH,
-		ERRCODE_UNDEFINED_OBJECT,
-		gettext_noop("property graph \"%s\" does not exist"),
-		gettext_noop("property graph \"%s\" does not exist, skipping"),
-		gettext_noop("\"%s\" is not a property graph"),
-	gettext_noop("Use DROP PROPERTY GRAPH to remove a property graph.")},
 	{'\0', 0, NULL, NULL, NULL, NULL}
 };
 
@@ -379,27 +378,6 @@ typedef enum addFkConstraintSides
 	addFkReferencingSide,
 	addFkBothSides,
 } addFkConstraintSides;
-
-/*
- * Hold extension dependencies of one partition index, during
- * MERGE/SPLIT PARTITION processing.
- *
- * collectPartitionIndexExtDeps() builds a list of these entries sorted by
- * parentIndexOid with exactly one entry per parent partitioned index; the
- * list is then consumed by applyPartitionIndexExtDeps() to re-record the
- * same dependencies on the newly created partition's indexes.
- *
- * extensionOids is kept sorted ascending so that equality checks between
- * entries from different partitions can be done in a single pass.
- * indexOid is carried only so that conflict errors can cite specific
- * partition index names.
- */
-typedef struct PartitionIndexExtDepEntry
-{
-	Oid			parentIndexOid; /* OID of the parent partitioned index */
-	Oid			indexOid;		/* OID of a representative partition index */
-	List	   *extensionOids;	/* OIDs of dependent extensions, sorted asc */
-} PartitionIndexExtDepEntry;
 
 /*
  * Partition tables are expected to be dropped when the parent partitioned
@@ -551,6 +529,17 @@ static void ATTypedTableRecursion(List **wqueue, Relation rel, AlterTableCmd *cm
 								  AlterTableUtilityContext *context);
 static List *find_typed_table_dependencies(Oid typeOid, const char *typeName,
 										   DropBehavior behavior);
+static void find_composite_type_dependencies_recurse(Oid typeOid, Relation origRelation,
+													 const char *origTypeName, HTAB *visited);
+static void check_composite_type_dependency(ObjectAddress *depobj, Oid typeOid,
+											Relation origRelation, const char *origTypeName,
+											HTAB *visited);
+static void report_type_used_in_column(const char *relname, const char *attname,
+									   Relation origRelation, const char *origTypeName);
+static void report_type_used_in_expr(const ObjectAddress *obj, Relation origRelation,
+									 const char *origTypeName);
+static Node *get_node_tree_attr(SysCacheIdentifier cacheId, HeapTuple tup, AttrNumber attnum);
+static void find_missing_composite_type_dependencies(HTAB *types, Relation origRelation, const char *origTypeName);
 static void ATPrepAddColumn(List **wqueue, Relation rel, bool recurse, bool recursing,
 							bool is_view, AlterTableCmd *cmd, LOCKMODE lockmode,
 							AlterTableUtilityContext *context);
@@ -566,10 +555,11 @@ static void add_column_collation_dependency(Oid relid, int32 attnum, Oid collid)
 static ObjectAddress ATExecDropNotNull(Relation rel, const char *colName, bool recurse,
 									   LOCKMODE lockmode);
 static void set_attnotnull(List **wqueue, Relation rel, AttrNumber attnum,
-						   bool is_valid, bool queue_validation);
+						   bool queue_validation);
 static ObjectAddress ATExecSetNotNull(List **wqueue, Relation rel,
 									  char *conName, char *colName,
 									  bool recurse, bool recursing,
+									  bool parent_validated,
 									  LOCKMODE lockmode);
 static bool NotNullImpliedByRelConstraints(Relation rel, Form_pg_attribute attr);
 static bool ConstraintImpliedByRelConstraint(Relation scanrel,
@@ -602,9 +592,8 @@ static ObjectAddress ATExecDropColumn(List **wqueue, Relation rel, const char *c
 									  bool recurse, bool recursing,
 									  bool missing_ok, LOCKMODE lockmode,
 									  ObjectAddresses *addrs);
-static void ATPrepAddPrimaryKey(List **wqueue, Relation rel, AlterTableCmd *cmd,
-								bool recurse, LOCKMODE lockmode,
-								AlterTableUtilityContext *context);
+static void ATPrepAddPrimaryKey(AlteredTableInfo *tab, Relation rel,
+								AlterTableCmd *cmd, LOCKMODE lockmode);
 static void verifyNotNullPKCompatible(HeapTuple tuple, const char *colname);
 static ObjectAddress ATExecAddIndex(AlteredTableInfo *tab, Relation rel,
 									IndexStmt *stmt, bool is_rebuild, LOCKMODE lockmode);
@@ -714,12 +703,13 @@ static void RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableT
 						Relation rel, AttrNumber attnum, const char *colName,
 						int *numDependentFuncPkgOids, int *maxDependentFuncPkgOids,
 						ObjectFunOrPkg **dependentFuncPkg);
+static void RememberWholeRowDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype, Relation rel);
 static void RememberConstraintForRebuilding(Oid conoid, AlteredTableInfo *tab);
 static void RememberIndexForRebuilding(Oid indoid, AlteredTableInfo *tab);
 static void RememberStatisticsForRebuilding(Oid stxoid, AlteredTableInfo *tab);
 static void ATPostAlterTypeCleanup(List **wqueue, AlteredTableInfo *tab,
 								   LOCKMODE lockmode);
-static void ATPostAlterTypeParse(Oid oldId, Oid oldRelId, Oid refRelId,
+static void ATPostAlterTypeParse(Oid oldId, Oid oldRelId, Oid refRelId, Oid ownerId,
 								 char *cmd, List **wqueue, LOCKMODE lockmode,
 								 bool rewrite);
 static void RebuildConstraintComment(AlteredTableInfo *tab, AlterTablePass pass,
@@ -806,19 +796,18 @@ static void ATDetachCheckNoForeignKeyRefs(Relation partition);
 static char GetAttributeCompression(Oid atttypid, const char *compression);
 static void check_function_dependency_internal(Relation	depRel, SysScanDesc scan);
 static char GetAttributeStorage(Oid atttypid, const char *storagemode);
-static ObjectAddress ATExecDropInvisible(Relation rel, const char *colName,
-									  LOCKMODE lockmode);
-static ObjectAddress ATExecSetInvisible(Relation rel, const char *colName,
-									  LOCKMODE lockmode);
 
+/* in ora_split_merge.c.inc */
 static void ATExecMergePartitions(List **wqueue, AlteredTableInfo *tab, Relation rel,
 								  PartitionCmd *cmd, AlterTableUtilityContext *context);
 static void ATExecSplitPartition(List **wqueue, AlteredTableInfo *tab,
 								 Relation rel, PartitionCmd *cmd,
 								 AlterTableUtilityContext *context);
-static List *collectPartitionIndexExtDeps(List *partitionOids);
-static void applyPartitionIndexExtDeps(Oid newPartOid, List *extDepState);
-static void freePartitionIndexExtDeps(List *extDepState);
+static ObjectAddress ATExecDropInvisible(Relation rel, const char *colName,
+									  LOCKMODE lockmode);
+static ObjectAddress ATExecSetInvisible(Relation rel, const char *colName,
+									  LOCKMODE lockmode);
+
 
 /* ----------------------------------------------------------------
  *		DefineRelation
@@ -1056,6 +1045,14 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 						stmt->partbound != NULL,
 						&old_constraints,
 						&parentRowIdCount, &old_notnulls);
+
+	/*
+	 * NB: The defaults and constraints we just inherited are already cooked,
+	 * so they don't get the USAGE checks that AddRelationNewConstraints()
+	 * applies to raw ones.  That's intentional: the parent's own catalog
+	 * entries already depend on those types, so copying them pins nothing
+	 * new, and creating a child requires owning the parent, anyway.
+	 */
 
 	/*
 	 * Create a tuple descriptor from the relation schema.  Note that this
@@ -1555,7 +1552,7 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 	nncols = AddRelationNotNullConstraints(rel, stmt->nnconstraints,
 										   old_notnulls, connames);
 	foreach_int(attrnum, nncols)
-		set_attnotnull(NULL, rel, attrnum, true, false);
+		set_attnotnull(NULL, rel, attrnum, false);
 
 	ObjectAddressSet(address, RelationRelationId, relationId);
 
@@ -1832,7 +1829,7 @@ add_referencing_constraints(Oid relid, AttrNumber attnum, ObjectAddresses *objec
 /*
  * RemoveRelations
  *		Implements DROP TABLE, DROP INDEX, DROP SEQUENCE, DROP VIEW,
- *		DROP MATERIALIZED VIEW, DROP FOREIGN TABLE, DROP PROPERTY GRAPH
+ *		DROP MATERIALIZED VIEW, DROP FOREIGN TABLE
  */
 void
 RemoveRelations(DropStmt *drop)
@@ -1894,10 +1891,6 @@ RemoveRelations(DropStmt *drop)
 
 		case OBJECT_FOREIGN_TABLE:
 			relkind = RELKIND_FOREIGN_TABLE;
-			break;
-
-		case OBJECT_PROPGRAPH:
-			relkind = RELKIND_PROPGRAPH;
 			break;
 
 		default:
@@ -4544,7 +4537,7 @@ RenameConstraint(RenameStmt *stmt)
 }
 
 /*
- * Execute ALTER TABLE/INDEX/SEQUENCE/VIEW/MATERIALIZED VIEW/FOREIGN TABLE/PROPERTY GRAPH
+ * Execute ALTER TABLE/INDEX/SEQUENCE/VIEW/MATERIALIZED VIEW/FOREIGN TABLE
  * RENAME
  */
 ObjectAddress
@@ -5463,7 +5456,6 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 		case AT_AddConstraint:	/* ADD CONSTRAINT */
 			ATSimplePermissions(cmd->subtype, rel,
 								ATT_TABLE | ATT_PARTITIONED_TABLE | ATT_FOREIGN_TABLE);
-			ATPrepAddPrimaryKey(wqueue, rel, cmd, recurse, lockmode, context);
 			if (recurse)
 			{
 				/* recurses at exec time; lock descendants and set flag */
@@ -5776,6 +5768,19 @@ ATRewriteCatalogs(List **wqueue, LOCKMODE lockmode,
 						  lockmode, pass, context);
 
 			/*
+			 * For ADD PRIMARY KEY without USING INDEX, queue any required NOT
+			 * NULL constraints after transforming all explicit constraints.
+			 * This lets a named NOT NULL constraint take precedence
+			 * regardless of subcommand order. USING INDEX is handled during
+			 * transformation.
+			 */
+			if (pass == AT_PASS_ADD_CONSTR)
+			{
+				foreach_node(AlterTableCmd, cmd, subcmds)
+					ATPrepAddPrimaryKey(tab, tab->rel, cmd, lockmode);
+			}
+
+			/*
 			 * After the ALTER TYPE or SET EXPRESSION pass, do cleanup work
 			 * (this is not done in ATExecAlterColumnType since it should be
 			 * done only once if multiple columns of a table are altered).
@@ -5860,7 +5865,7 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 			break;
 		case AT_SetNotNull:		/* ALTER COLUMN SET NOT NULL */
 			address = ATExecSetNotNull(wqueue, rel, NULL, cmd->name,
-									   cmd->recurse, false, lockmode);
+									   cmd->recurse, false, false, lockmode);
 			break;
 		case AT_SetExpression:
 			address = ATExecSetExpression(tab, rel, cmd->name, cmd->def, lockmode);
@@ -5940,7 +5945,7 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 			address =
 				AlterDomainAddConstraint(((AlterDomainStmt *) cmd->def)->typeName,
 										 ((AlterDomainStmt *) cmd->def)->def,
-										 NULL);
+										 NULL, true);
 			break;
 		case AT_ReAddComment:	/* Re-add existing comment */
 			address = CommentObject((CommentStmt *) cmd->def);
@@ -6382,7 +6387,9 @@ ATRewriteTables(AlterTableStmt *parsetree, List **wqueue, LOCKMODE lockmode,
 		 * constraints, so it's not necessary/appropriate to enforce them just
 		 * during ALTER.)
 		 */
-		if (tab->newvals != NIL || tab->rewrite > 0)
+		if (tab->newvals != NIL ||
+			((tab->rewrite & (AT_REWRITE_DEFAULT_VAL | AT_REWRITE_COLUMN_REWRITE)) != 0 &&
+			 tab->relkind != RELKIND_SEQUENCE))
 		{
 			Relation	rel;
 
@@ -7484,33 +7491,82 @@ ATTypedTableRecursion(List **wqueue, Relation rel, AlterTableCmd *cmd,
 /*
  * find_composite_type_dependencies
  *
- * Check to see if the type "typeOid" is being used as a column in some table
- * (possibly nested several levels deep in composite types, arrays, etc!).
- * Eventually, we'd like to propagate the check or rewrite operation
- * into such tables, but for now, just error out if we find any.
+ * Check to see if the type "typeOid" is being used in a way that prevents
+ * ALTER COLUMN / ALTER ATTRIBUTE on it.  For example, if it's used as a
+ * column in some table (possibly nested several levels deep in composite
+ * types, arrays, etc!), we must not allow it.  Eventually, we'd like to
+ * propagate the check or rewrite operation into such tables, but for now,
+ * just error out if we find any.
  *
- * Caller should provide either the associated relation of a rowtype,
- * or a type name (not both) for use in the error message, if any.
+ * Caller should provide either the associated relation of a rowtype, or a
+ * type name (not both) for use in the error message, if any.
  *
  * Note that "typeOid" is not necessarily a composite type; it could also be
  * another container type such as an array or range, or a domain over one of
  * these things.  The name of this function is therefore somewhat historical,
  * but it's not worth changing.
- *
- * We assume that functions and views depending on the type are not reasons
- * to reject the ALTER.  (How safe is this really?)
  */
 void
 find_composite_type_dependencies(Oid typeOid, Relation origRelation,
 								 const char *origTypeName)
 {
+	HASHCTL		hctl;
+	HTAB	   *visited;
+
+	memset(&hctl, 0, sizeof(HASHCTL));
+	hctl.keysize = sizeof(Oid);
+	hctl.entrysize = sizeof(Oid);
+	hctl.hcxt = CurrentMemoryContext;
+
+	visited = hash_create("visited types",
+						  32,	/* start small and extend */
+						  &hctl,
+						  HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
+
+	find_composite_type_dependencies_recurse(typeOid, origRelation, origTypeName,
+											 visited);
+
+	/*
+	 * We used to not record pg_depend entries in some cases where we really
+	 * should have.  Scan the catalog tables for those, too.
+	 */
+	find_missing_composite_type_dependencies(visited, origRelation, origTypeName);
+
+	hash_destroy(visited);
+}
+
+/*
+ * Recursive part of find_composite_type_dependencies.  'visited' keeps track
+ * of types that have already been visited, to avoid duplicating work.
+ */
+static void
+find_composite_type_dependencies_recurse(Oid typeOid, Relation origRelation,
+										 const char *origTypeName, HTAB *visited)
+{
 	Relation	depRel;
 	ScanKeyData key[2];
 	SysScanDesc depScan;
 	HeapTuple	depTup;
+	bool		visited_already;
+
+	Assert(OidIsValid(typeOid));
 
 	/* since this function recurses, it could be driven to stack overflow */
 	check_stack_depth();
+
+	/* skip if we visited this type already */
+	hash_search(visited, &typeOid, HASH_ENTER, &visited_already);
+	if (visited_already)
+		return;
+
+	/*
+	 * We already hold a lock on the relation being ALTERed, but also lock its
+	 * rowtype (on first call), and its array type, domains, composite types
+	 * etc. that depend on the ALTERed type (as we recurse).  This ensures
+	 * that if a concurrent command is adding a new dependency to any of those
+	 * types, we will see it.
+	 */
+	LockDatabaseObject(TypeRelationId, typeOid, 0, AccessExclusiveLock);
 
 	/*
 	 * We scan pg_depend to find those things that depend on the given type.
@@ -7533,123 +7589,13 @@ find_composite_type_dependencies(Oid typeOid, Relation origRelation,
 	while (HeapTupleIsValid(depTup = systable_getnext(depScan)))
 	{
 		Form_pg_depend pg_depend = (Form_pg_depend) GETSTRUCT(depTup);
-		Relation	rel;
-		TupleDesc	tupleDesc;
-		Form_pg_attribute att;
+		ObjectAddress depobj;
 
-		/* Check for directly dependent types */
-		if (pg_depend->classid == TypeRelationId)
-		{
-			/*
-			 * A generated REF domain stores an identifier, not an embedded
-			 * object value.  In particular, a self-REF would form a dependency
-			 * cycle here and recurse forever during CREATE OR REPLACE TYPE.
-			 */
-			if (get_typrefbase(pg_depend->objid) == typeOid)
-				continue;
-			/*
-			 * This must be an array, domain, or range containing the given
-			 * type, so recursively check for uses of this type.  Note that
-			 * any error message will mention the original type not the
-			 * container; this is intentional.
-			 */
-			find_composite_type_dependencies(pg_depend->objid,
-											 origRelation, origTypeName);
-			continue;
-		}
+		ObjectAddressSubSet(depobj, pg_depend->classid, pg_depend->objid,
+							pg_depend->objsubid);
 
-		/* Else, ignore dependees that aren't relations */
-		if (pg_depend->classid != RelationRelationId)
-			continue;
-
-		rel = relation_open(pg_depend->objid, AccessShareLock);
-		tupleDesc = RelationGetDescr(rel);
-
-		/*
-		 * If objsubid identifies a specific column, refer to that in error
-		 * messages.  Otherwise, search to see if there's a user column of the
-		 * type.  (We assume system columns are never of interesting types.)
-		 * The search is needed because an index containing an expression
-		 * column of the target type will just be recorded as a whole-relation
-		 * dependency.  If we do not find a column of the type, the dependency
-		 * must indicate that the type is transiently referenced in an index
-		 * expression but not stored on disk, which we assume is OK, just as
-		 * we do for references in views.  (It could also be that the target
-		 * type is embedded in some container type that is stored in an index
-		 * column, but the previous recursion should catch such cases.)
-		 */
-		if (pg_depend->objsubid > 0 && pg_depend->objsubid <= tupleDesc->natts)
-			att = TupleDescAttr(tupleDesc, pg_depend->objsubid - 1);
-		else
-		{
-			att = NULL;
-			for (int attno = 1; attno <= tupleDesc->natts; attno++)
-			{
-				att = TupleDescAttr(tupleDesc, attno - 1);
-				if (att->atttypid == typeOid && !att->attisdropped)
-					break;
-				att = NULL;
-			}
-			if (att == NULL)
-			{
-				/* No such column, so assume OK */
-				relation_close(rel, AccessShareLock);
-				continue;
-			}
-		}
-
-		/*
-		 * We definitely should reject if the relation has storage.  If it's
-		 * partitioned, then perhaps we don't have to reject: if there are
-		 * partitions then we'll fail when we find one, else there is no
-		 * stored data to worry about.  However, it's possible that the type
-		 * change would affect conclusions about whether the type is sortable
-		 * or hashable and thus (if it's a partitioning column) break the
-		 * partitioning rule.  For now, reject for partitioned rels too.
-		 */
-		if (RELKIND_HAS_STORAGE(rel->rd_rel->relkind) ||
-			RELKIND_HAS_PARTITIONS(rel->rd_rel->relkind))
-		{
-			if (origTypeName)
-				ereport(ERROR,
-						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-						 errmsg("cannot alter type \"%s\" because column \"%s.%s\" uses it",
-								origTypeName,
-								RelationGetRelationName(rel),
-								NameStr(att->attname))));
-			else if (origRelation->rd_rel->relkind == RELKIND_COMPOSITE_TYPE)
-				ereport(ERROR,
-						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-						 errmsg("cannot alter type \"%s\" because column \"%s.%s\" uses it",
-								RelationGetRelationName(origRelation),
-								RelationGetRelationName(rel),
-								NameStr(att->attname))));
-			else if (origRelation->rd_rel->relkind == RELKIND_FOREIGN_TABLE)
-				ereport(ERROR,
-						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-						 errmsg("cannot alter foreign table \"%s\" because column \"%s.%s\" uses its row type",
-								RelationGetRelationName(origRelation),
-								RelationGetRelationName(rel),
-								NameStr(att->attname))));
-			else
-				ereport(ERROR,
-						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-						 errmsg("cannot alter table \"%s\" because column \"%s.%s\" uses its row type",
-								RelationGetRelationName(origRelation),
-								RelationGetRelationName(rel),
-								NameStr(att->attname))));
-		}
-		else if (OidIsValid(rel->rd_rel->reltype))
-		{
-			/*
-			 * A view or composite type itself isn't a problem, but we must
-			 * recursively check for indirect dependencies via its rowtype.
-			 */
-			find_composite_type_dependencies(rel->rd_rel->reltype,
-											 origRelation, origTypeName);
-		}
-
-		relation_close(rel, AccessShareLock);
+		check_composite_type_dependency(&depobj, typeOid, origRelation, origTypeName,
+										visited);
 	}
 
 	systable_endscan(depScan);
@@ -7657,6 +7603,587 @@ find_composite_type_dependencies(Oid typeOid, Relation origRelation,
 	relation_close(depRel, AccessShareLock);
 }
 
+/*
+ * check_composite_type_dependency
+ *
+ * Subroutine of find_composite_type_dependencies, to check whether a
+ * dependency from "depobj" makes it unsafe to alter a column of "typeOid".
+ * Some dependencies that would prevent dropping a composite type entirely
+ * don't prevent ALTERing it.  This function is called after we have
+ * established that there is a dependency, to look closer at whether the
+ * dependency prevents ALTER or not.
+ *
+ * Caller should provide either the associated relation of a rowtype, or a
+ * type name (not both) for use in the error message, if any.
+ *
+ * Note that "typeOid" is not necessarily a composite type; it could also be
+ * another container type such as an array or range, or a domain over one of
+ * these things.
+ */
+static void
+check_composite_type_dependency(ObjectAddress *depobj, Oid typeOid,
+								Relation origRelation, const char *origTypeName,
+								HTAB *visited)
+{
+	Oid			classid = depobj->classId;
+	Oid			objid = depobj->objectId;
+	int32		objsubid = depobj->objectSubId;
+	HeapTuple	catalog_tup;
+	Node	   *expr;
+	Relation	rel;
+	TupleDesc	tupleDesc;
+	Form_pg_attribute att;
+	Form_pg_constraint cform;
+
+	/*
+	 * A generated REF domain stores an identifier, not an embedded object
+	 * value, so neither the domain nor its uses depend on the structure of the
+	 * type.
+	 */
+	if (classid == TypeRelationId && get_typrefbase(objid) == typeOid)
+		return;
+
+	/*
+	 * By default, a dependency on a type prevents ALTERing it.  But we make
+	 * many exceptions for cases that are safe:
+	 */
+	switch (classid)
+	{
+		case OperatorRelationId:
+
+			/*
+			 * Operators are OK.  The function implementing the operator will
+			 * have a dependency of its own and will be checked separately.
+			 */
+			break;
+
+		case CastRelationId:
+
+			/*
+			 * Casts are also OK.  If the cast uses a function, the function
+			 * will have a dependency of its own.
+			 */
+			break;
+
+		case ProcedureRelationId:
+
+			/*
+			 * A function that uses the composite type as its return or
+			 * argument type doesn't prevent ALTERing it.  But if the type is
+			 * used in the DEFAULT expressions or in a new-style SQL
+			 * function's body, we need to reject, because the expression
+			 * might contain Consts or other things that would become invalid.
+			 *
+			 * Fetch the procedure definition to see which parts are using the
+			 * type.  Lock it to make sure that a DEFAULT expression is not
+			 * added to it concurrently with CREATE OR REPLACE FUNCTION.
+			 */
+			LockDatabaseObject(ProcedureRelationId, objid, 0, AccessShareLock);
+			catalog_tup = SearchSysCache1(PROCOID, ObjectIdGetDatum(objid));
+			if (!HeapTupleIsValid(catalog_tup))
+				elog(ERROR, "cache lookup failed for function %u", objid);
+
+			/* Is it used in the argument DEFAULTs? */
+			expr = get_node_tree_attr(PROCOID, catalog_tup, Anum_pg_proc_proargdefaults);
+			if (expr && CheckTypeDependencyInExpr(expr, NIL, typeOid))
+				report_type_used_in_expr(depobj, origRelation, origTypeName);
+
+			/* Is it used in the SQL body? */
+			expr = get_node_tree_attr(PROCOID, catalog_tup, Anum_pg_proc_prosqlbody);
+			if (expr && CheckTypeDependencyInExpr(expr, NIL, typeOid))
+				report_type_used_in_expr(depobj, origRelation, origTypeName);
+
+			/*
+			 * Otherwise, it must be used as a return or parameter type, which
+			 * is OK.
+			 */
+			ReleaseSysCache(catalog_tup);
+			break;
+
+		case PackageRelationId:
+		case PackageBodyRelationId:
+
+			/*
+			 * Packages are OK.  They are stored as source text, and compiled
+			 * again when a type that they use has changed.
+			 */
+			break;
+
+		case ConstraintRelationId:
+
+			/*
+			 * Constraints referencing the type usually forbid ALTERing it,
+			 * but there's one exception: a CHECK constraint on a domain
+			 * referencing the type itself is ignored, if the expression
+			 * doesn't refer to the type.  In other words, if the dependency
+			 * exists just because it's a CHECK constraint on the domain, that
+			 * doesn't prevent altering the underlying type.  (We assume that
+			 * the constraint cannot be reassigned to a different type, so no
+			 * need to hold the lock just to check 'contypid'.)
+			 */
+			catalog_tup = SearchSysCache1(CONSTROID, ObjectIdGetDatum(objid));
+			if (!HeapTupleIsValid(catalog_tup))
+				elog(ERROR, "cache lookup failed for constraint %u", objid);
+			cform = (Form_pg_constraint) GETSTRUCT(catalog_tup);
+			if (cform->contypid == typeOid)
+			{
+				/*
+				 * This is a CHECK constraint on the domain.  Look closer if
+				 * the expression actually refers to the target type.
+				 */
+				LockDatabaseObject(ConstraintRelationId, objid, 0, AccessShareLock);
+				expr = get_node_tree_attr(CONSTROID, catalog_tup,
+										  Anum_pg_constraint_conbin);
+				if (expr && CheckTypeDependencyInExpr(expr, NIL, typeOid))
+					report_type_used_in_expr(depobj, origRelation, origTypeName);
+			}
+			else
+			{
+				/* This is some other constraint using the type */
+				report_type_used_in_expr(depobj, origRelation, origTypeName);
+			}
+			ReleaseSysCache(catalog_tup);
+			break;
+
+		case TypeRelationId:
+
+			/*
+			 * An array, domain, or range containing the given type doesn't
+			 * prevent altering it.  But recursively check for uses of this
+			 * type.  Note that any error message will mention the original
+			 * type not the container; this is intentional.
+			 */
+			find_composite_type_dependencies_recurse(objid,
+													 origRelation, origTypeName,
+													 visited);
+
+			/*
+			 * A domain's default expression can embed a Const of the altered
+			 * type, however.  We must reject that.
+			 *
+			 * find_composite_type_dependencies_recurse() acquired a lock on
+			 * the type, so we don't need to acquire it here again to inspect
+			 * the default.
+			 */
+			catalog_tup = SearchSysCache1(TYPEOID, ObjectIdGetDatum(objid));
+			if (!HeapTupleIsValid(catalog_tup))
+				elog(ERROR, "cache lookup failed for type %u", objid);
+
+			expr = get_node_tree_attr(TYPEOID, catalog_tup, Anum_pg_type_typdefaultbin);
+			if (expr && CheckTypeDependencyInExpr(expr, NIL, typeOid))
+				report_type_used_in_expr(depobj, origRelation, origTypeName);
+
+			ReleaseSysCache(catalog_tup);
+			break;
+
+		case RelationRelationId:
+			rel = relation_open(objid, AccessShareLock);
+			tupleDesc = RelationGetDescr(rel);
+
+			/*
+			 * First check for a dependency from a specific column.  (We
+			 * assume system columns are never of interesting types.)
+			 */
+			if (objsubid > 0 && objsubid <= tupleDesc->natts)
+				att = TupleDescAttr(tupleDesc, objsubid - 1);
+			else
+			{
+				/*
+				 * We treat a whole-row dependency the same as a dependency
+				 * from a specific column, if the relation also has a column
+				 * of the given type.  This is because we used to have a gap
+				 * in dependency tracking: expression indexes didn't store a
+				 * dependency on the indexed type returned by the expression.
+				 * That was a bug, but in many typical cases, the expression
+				 * still had a dependency on the row type, so we can often
+				 * still catch it here.  Treat it as if the dependency was on
+				 * the column.  (It could also be that the target type is
+				 * embedded in some container type that is stored in an index
+				 * column, but the previous recursion should catch such
+				 * cases.)
+				 *
+				 * Any cases of missing dependencies not caught here are
+				 * handled by find_missing_composite_type_dependencies().
+				 */
+				att = NULL;
+				for (int attno = 1; attno <= tupleDesc->natts; attno++)
+				{
+					att = TupleDescAttr(tupleDesc, attno - 1);
+					if (att->atttypid == typeOid && !att->attisdropped)
+						break;
+					att = NULL;
+				}
+			}
+			if (att)
+			{
+				/*
+				 * A column uses the datatype.
+				 *
+				 * We definitely should reject if the relation has storage.
+				 *
+				 * If it's partitioned, then perhaps we wouldn't have to
+				 * reject: if there are partitions then we'll fail when we
+				 * find one, else there is no stored data to worry about.
+				 * However, it's possible that the type change would affect
+				 * conclusions about whether the type is sortable or hashable
+				 * and thus (if it's a partitioning column) break the
+				 * partitioning rule.  For now, reject for partitioned rels
+				 * too.
+				 *
+				 * Foreign tables don't have storage as such, but they can
+				 * have statistics stored in the pg_statistic table.  (It
+				 * might be better to remove the statistics than fail the
+				 * operation, but with the current code structure, it'd be
+				 * inconvenient to memorize the need for removing the
+				 * statistics.  Note that if we allowed partitioned tables
+				 * here, they could also have statistics.)
+				 */
+				if (RELKIND_HAS_STORAGE(rel->rd_rel->relkind) ||
+					RELKIND_HAS_PARTITIONS(rel->rd_rel->relkind) ||
+					rel->rd_rel->relkind == RELKIND_FOREIGN_TABLE)
+				{
+					report_type_used_in_column(RelationGetRelationName(rel),
+											   NameStr(att->attname),
+											   origRelation, origTypeName);
+				}
+
+				if (OidIsValid(rel->rd_rel->reltype) && rel->rd_rel->reltype != typeOid)
+				{
+					/*
+					 * A view or composite type itself isn't a problem, but we
+					 * must recursively check for indirect dependencies via
+					 * its rowtype.
+					 */
+					find_composite_type_dependencies_recurse(rel->rd_rel->reltype,
+															 origRelation, origTypeName,
+															 visited);
+				}
+			}
+
+			/*
+			 * If it's a dependency on the type as whole, look closer what
+			 * exactly in the relation uses it.  Some uses don't prevent
+			 * ALTERing the rowtype, but others do.
+			 *
+			 * NOTE: We must not use the expressions cached in the relcache,
+			 * because they go through eval_const_expressions(), which could
+			 * fold away the thing that caused the dependency.
+			 */
+			if (objsubid == 0)
+			{
+				/*
+				 * If the type is used in a PARTITION BY expression, reject
+				 * it.  Otherwise we'd need to rewrite the expression stored
+				 * in the catalog, as well as the partition bounds of all the
+				 * partitions.  Also, the data might no longer be in the
+				 * correct partitions according to the new datatype's sort
+				 * order.
+				 *
+				 * (If it's merely the expression's return type, this could be
+				 * allowed as long as the table has no partitions, as in that
+				 * case the problem really only arises from the partition
+				 * bounds stored in the 'relpartbound' of the partitions.  But
+				 * it's not worth distinguishing that case.)
+				 *
+				 * We had a gap in our dependency tracking in the past, and
+				 * didn't record a pg_depend entry for the return type.  Any
+				 * missing dependencies not caught here are handled by
+				 * find_missing_composite_type_dependencies().
+				 */
+				if (rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
+				{
+					catalog_tup = SearchSysCache1(PARTRELID,
+												  ObjectIdGetDatum(RelationGetRelid(rel)));
+					if (!HeapTupleIsValid(catalog_tup))
+						elog(ERROR, "cache lookup failed for partition key of relation %u",
+							 RelationGetRelid(rel));
+					expr = get_node_tree_attr(PARTRELID, catalog_tup,
+											  Anum_pg_partitioned_table_partexprs);
+					if (expr && CheckTypeDependencyInSingleRelExpr(expr, RelationGetRelid(rel), typeOid))
+						report_type_used_in_expr(depobj, origRelation, origTypeName);
+					ReleaseSysCache(catalog_tup);
+				}
+
+				/*
+				 * If it's an expression or partial index, must reject if the
+				 * expressions use the rowtype (it might include Consts).
+				 *
+				 * If an index uses the target type as a column, we will
+				 * rebuild it, but RememberAllDependentForRebuilding() doesn't
+				 * handle whole-row dependencies.
+				 */
+				if (rel->rd_indextuple)
+				{
+					Oid			indrelid = rel->rd_index->indrelid;
+
+					expr = get_node_tree_attr(INDEXRELID, rel->rd_indextuple,
+											  Anum_pg_index_indexprs);
+					if (expr && CheckTypeDependencyInSingleRelExpr(expr, indrelid, typeOid))
+						report_type_used_in_expr(depobj, origRelation, origTypeName);
+
+					expr = get_node_tree_attr(INDEXRELID, rel->rd_indextuple,
+											  Anum_pg_index_indpred);
+					if (expr && CheckTypeDependencyInSingleRelExpr(expr, indrelid, typeOid))
+						report_type_used_in_expr(depobj, origRelation, origTypeName);
+				}
+
+				/*
+				 * We have now checked for all the known reasons that a
+				 * relation might depend on a type that prevents ALTERing it.
+				 * There are two reasons left that don't prevent ALTER: the
+				 * type is the table's reltype, or its TYPE OF type.  (The
+				 * TYPE OF case might still prevent the operation, but that's
+				 * handled separately by find_typed_table_dependencies())
+				 */
+				if (rel->rd_rel->reltype == typeOid || rel->rd_rel->reloftype == typeOid)
+				{
+					/* ok */
+				}
+				else
+				{
+					/*
+					 * We've covered all reasons for this dependency to exist,
+					 * so why are we here?  Better play safe and reject it.
+					 */
+					Assert(false);
+					report_type_used_in_expr(depobj, origRelation, origTypeName);
+				}
+			}
+
+			relation_close(rel, AccessShareLock);
+			break;
+
+		case PublicationRelRelationId:
+
+			/*
+			 * pg_publication_rel.prqual contains an expression.  It should
+			 * not contain user-defined types, but CREATE PUBLICATION's
+			 * definition of a user-defined type is different from a pinned
+			 * object, so we might see these.
+			 */
+			report_type_used_in_expr(depobj, origRelation, origTypeName);
+			break;
+
+		case RewriteRelationId:
+		case AttrDefaultRelationId:
+		case TriggerRelationId:
+		case PolicyRelationId:
+		case StatisticExtRelationId:
+		default:
+			/* Forbid anything else */
+			report_type_used_in_expr(depobj, origRelation, origTypeName);
+			break;
+	}
+}
+
+/*
+ * report_type_used_in_column
+ *
+ * Complain that the ALTER can't proceed because a column uses the type being
+ * altered.
+ */
+static void
+report_type_used_in_column(const char *relname, const char *attname,
+						   Relation origRelation, const char *origTypeName)
+{
+	if (origTypeName)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot alter type \"%s\" because column \"%s.%s\" uses it",
+						origTypeName,
+						relname, attname)));
+	else if (origRelation->rd_rel->relkind == RELKIND_COMPOSITE_TYPE)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot alter type \"%s\" because column \"%s.%s\" uses it",
+						RelationGetRelationName(origRelation),
+						relname, attname)));
+	else if (origRelation->rd_rel->relkind == RELKIND_FOREIGN_TABLE)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot alter foreign table \"%s\" because column \"%s.%s\" uses its row type",
+						RelationGetRelationName(origRelation),
+						relname, attname)));
+	else
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot alter table \"%s\" because column \"%s.%s\" uses its row type",
+						RelationGetRelationName(origRelation),
+						relname, attname)));
+}
+
+/*
+ * report_type_used_in_expr
+ *
+ * Complain that the ALTER can't proceed because a stored expression holds a
+ * value of the type being altered.
+ */
+static void
+report_type_used_in_expr(const ObjectAddress *obj, Relation origRelation,
+						 const char *origTypeName)
+{
+	char	   *objdesc = getObjectDescription(obj, false);
+
+	if (origTypeName)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot alter type \"%s\" because %s uses it",
+						origTypeName, objdesc)));
+
+	if (origRelation->rd_rel->relkind == RELKIND_COMPOSITE_TYPE)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot alter type \"%s\" because %s uses it",
+						RelationGetRelationName(origRelation), objdesc)));
+
+	if (origRelation->rd_rel->relkind == RELKIND_FOREIGN_TABLE)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot alter foreign table \"%s\" because %s uses its row type",
+						RelationGetRelationName(origRelation), objdesc)));
+
+	ereport(ERROR,
+			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			 errmsg("cannot alter table \"%s\" because %s uses its row type",
+					RelationGetRelationName(origRelation), objdesc)));
+}
+
+/* Read a pg_node_tree column's value as a Node */
+static Node *
+get_node_tree_attr(SysCacheIdentifier cacheId, HeapTuple tup, AttrNumber attnum)
+{
+	Datum		val;
+	bool		isnull;
+
+	val = SysCacheGetAttr(cacheId, tup, attnum, &isnull);
+	if (isnull)
+		return NULL;
+
+	return stringToNode(TextDatumGetCString(val));
+}
+
+/*
+ * find_missing_composite_type_dependencies
+ *
+ * In the past, we failed to record pg_depend entries for a few cases that
+ * clearly form a dependency and should prevent you from ALTERing a rowtype.
+ * This function scans the catalogs for the missing dependencies.
+ * Unfortunately, these need to resort to sequential scans, which is slow.
+ */
+static void
+find_missing_composite_type_dependencies(HTAB *types, Relation origRelation,
+										 const char *origTypeName)
+{
+	Relation	catalog_rel;
+	SysScanDesc scan;
+	HeapTuple	tup;
+
+	/*
+	 * A partition bound is stored as a Const of the PARTITION BY expression's
+	 * result type.  However, we used to not record a pg_depend entry for
+	 * that.  Often an expression depends on its result type for other
+	 * reasons, for example a Const does record a dependency on its type, but
+	 * as a counter-example, a function call records a dependency only on the
+	 * function, not on its return type.
+	 *
+	 * To find such missing dependencies, scan pg_partitioned_table directly
+	 * for a key expression that produces typeOid.
+	 *
+	 * The expression might return the target type directly, or wrapped in a
+	 * container such as an array or a range.  We only check for the direct
+	 * case here, containers are handled by the recursion from
+	 * find_composite_type_dependencies()
+	 */
+	catalog_rel = table_open(PartitionedRelationId, AccessShareLock);
+	scan = systable_beginscan(catalog_rel, InvalidOid, false, NULL, 0, NULL);
+	while (HeapTupleIsValid(tup = systable_getnext(scan)))
+	{
+		List	   *exprs;
+
+		/* Is the *result* of the PARTITION BY expression a problem? */
+		exprs = (List *) get_node_tree_attr(PARTRELID, tup,
+											Anum_pg_partitioned_table_partexprs);
+		foreach_ptr(Node, expr, exprs)
+		{
+			Oid			resultType = exprType(expr);
+
+			if (hash_search(types, &resultType, HASH_FIND, NULL))
+			{
+				Form_pg_partitioned_table form =
+					(Form_pg_partitioned_table) GETSTRUCT(tup);
+				ObjectAddress obj;
+
+				ObjectAddressSet(obj, RelationRelationId, form->partrelid);
+				report_type_used_in_expr(&obj, origRelation, origTypeName);
+			}
+		}
+	}
+	systable_endscan(scan);
+	table_close(catalog_rel, AccessShareLock);
+
+	/*
+	 * Similarly, an expression index whose expression returns the target type
+	 * stores datums of that type in the index, but we used to not record a
+	 * pg_depend entry for that.  Scan pg_index for those.
+	 *
+	 * The predicate of a partial index always returns a boolean, so we don't
+	 * need to worry about that here.
+	 */
+	catalog_rel = table_open(IndexRelationId, AccessShareLock);
+	scan = systable_beginscan(catalog_rel, InvalidOid, false, NULL, 0, NULL);
+	while (HeapTupleIsValid(tup = systable_getnext(scan)))
+	{
+		List	   *exprs;
+
+		exprs = (List *) get_node_tree_attr(INDEXRELID, tup, Anum_pg_index_indexprs);
+		foreach_ptr(Node, expr, exprs)
+		{
+			Oid			resultType = exprType(expr);
+
+			if (hash_search(types, &resultType, HASH_FIND, NULL))
+			{
+				Form_pg_index index = (Form_pg_index) GETSTRUCT(tup);
+				ObjectAddress obj;
+
+				ObjectAddressSet(obj, RelationRelationId, index->indexrelid);
+				report_type_used_in_expr(&obj, origRelation, origTypeName);
+			}
+		}
+	}
+	systable_endscan(scan);
+	table_close(catalog_rel, AccessShareLock);
+
+	/*
+	 * Similarly, extended statistics on an expression that returns the target
+	 * type stores a datum of the type into pg_statistic_ext_data at ANALYZE
+	 * time, and we used to not record a pg_depend entry for that either. Scan
+	 * pg_statistic_ext for those.
+	 */
+	catalog_rel = table_open(StatisticExtRelationId, AccessShareLock);
+	scan = systable_beginscan(catalog_rel, InvalidOid, false, NULL, 0, NULL);
+	while (HeapTupleIsValid(tup = systable_getnext(scan)))
+	{
+		List	   *exprs;
+
+		exprs = (List *) get_node_tree_attr(STATEXTOID, tup,
+											Anum_pg_statistic_ext_stxexprs);
+		foreach_ptr(Node, expr, exprs)
+		{
+			Oid			resultType = exprType(expr);
+
+			if (hash_search(types, &resultType, HASH_FIND, NULL))
+			{
+				Form_pg_statistic_ext form = (Form_pg_statistic_ext) GETSTRUCT(tup);
+				ObjectAddress obj;
+
+				ObjectAddressSet(obj, StatisticExtRelationId, form->oid);
+				report_type_used_in_expr(&obj, origRelation, origTypeName);
+			}
+		}
+	}
+	systable_endscan(scan);
+	table_close(catalog_rel, AccessShareLock);
+}
 
 /*
  * find_typed_table_dependencies
@@ -7816,6 +8343,8 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	AlterTableCmd *childcmd;
 	ObjectAddress address;
 	TupleDesc	tupdesc;
+	FormExtraData_pg_attribute attextra;
+	FormExtraData_pg_attribute *attextrap = NULL;
 
 	/* since this function recurses, it could be driven to stack overflow */
 	check_stack_depth();
@@ -8000,7 +8529,30 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 					   list_make1_oid(rel->rd_rel->reltype),
 					   (attribute->attgenerated == ATTRIBUTE_GENERATED_VIRTUAL ? CHKATYPE_IS_VIRTUAL : 0));
 
-	InsertPgAttributeTuples(attrdesc, tupdesc, myrelid, NULL, NULL);
+	/*
+	 * Set up information to set the new attribute's version, if needed (the
+	 * relation has a versioned rowtype).
+	 */
+	Assert(HasVersionedAttributes(rel) || allowSystemTableMods);
+	if (HasVersionedAttributes(rel))
+	{
+		XLogRecPtr	attversion = GetNextAttributeVersion();
+
+		/*
+		 * We rely on the version to be monotonic, so make sure that's true,
+		 * like SetAttributeVersionInTuple() does.
+		 */
+		if (attversion <= TupleDescGetVersion(rel->rd_att))
+			elog(ERROR, "version of attribute is not increasing");
+
+		attextra.attstattarget.isnull = true;
+		attextra.attoptions.value = attoptions_set_version((Datum) 0, true,
+														   attversion);
+		attextra.attoptions.isnull = false;
+		attextrap = &attextra;
+	}
+
+	InsertPgAttributeTuples(attrdesc, tupdesc, myrelid, attextrap, NULL);
 
 	table_close(attrdesc, RowExclusiveLock);
 
@@ -8647,10 +9199,9 @@ ATExecDropNotNull(Relation rel, const char *colName, bool recurse,
  */
 static void
 set_attnotnull(List **wqueue, Relation rel, AttrNumber attnum,
-			   bool is_valid, bool queue_validation)
+			   bool queue_validation)
 {
 	Form_pg_attribute attr;
-	CompactAttribute *thisatt;
 
 	Assert(!queue_validation || wqueue);
 
@@ -8675,9 +9226,6 @@ set_attnotnull(List **wqueue, Relation rel, AttrNumber attnum,
 		if (!HeapTupleIsValid(tuple))
 			elog(ERROR, "cache lookup failed for attribute %d of relation %u",
 				 attnum, RelationGetRelid(rel));
-
-		thisatt = TupleDescCompactAttr(RelationGetDescr(rel), attnum - 1);
-		thisatt->attnullability = ATTNULLABLE_VALID;
 
 		attr = (Form_pg_attribute) GETSTRUCT(tuple);
 
@@ -8717,10 +9265,19 @@ set_attnotnull(List **wqueue, Relation rel, AttrNumber attnum,
  *
  * We must recurse to child tables during execution, rather than using
  * ALTER TABLE's normal prep-time recursion.
+ *
+ * When recursing, parent_validated indicates that the constraint being
+ * propagated from the parent is validated.  A validated constraint on the
+ * parent guarantees that no row of any descendant is null, so it cannot be
+ * merged with an existing NOT VALID constraint on a child (that's an error).
+ * If the child has no constraint, one with matching validity is added, and
+ * that validity is also passed down when recursing.  parent_validated is
+ * not used at the top recursion level.
  */
 static ObjectAddress
 ATExecSetNotNull(List **wqueue, Relation rel, char *conName, char *colName,
-				 bool recurse, bool recursing, LOCKMODE lockmode)
+				 bool recurse, bool recursing, bool parent_validated,
+				 LOCKMODE lockmode)
 {
 	HeapTuple	tuple;
 	AttrNumber	attnum;
@@ -8779,6 +9336,21 @@ ATExecSetNotNull(List **wqueue, Relation rel, char *conName, char *colName,
 		 */
 		if (recursing)
 		{
+			/*
+			 * Throw an error if the existing constraint is NOT VALID but the
+			 * parent's constraint is validated; this is the same rule that
+			 * AdjustNotNullInheritance applies for ADD CONSTRAINT.
+			 */
+			if (parent_validated && !conForm->convalidated)
+				ereport(ERROR,
+						errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				/*- translator: first %s is a constraint characteristic, eg. NOT VALID */
+						errmsg("incompatible %s constraint \"%s\" on relation \"%s\"",
+							   "NOT VALID", NameStr(conForm->conname),
+							   RelationGetRelationName(rel)),
+						errhint("You might need to validate it using %s.",
+								"ALTER TABLE ... VALIDATE CONSTRAINT"));
+
 			if (pg_add_s16_overflow(conForm->coninhcount, 1,
 									&conForm->coninhcount))
 				ereport(ERROR,
@@ -8791,15 +9363,6 @@ ATExecSetNotNull(List **wqueue, Relation rel, char *conName, char *colName,
 			conForm->conislocal = true;
 			changed = true;
 		}
-		else if (!conForm->convalidated)
-		{
-			/*
-			 * Flip attnotnull and convalidated, and also validate the
-			 * constraint.
-			 */
-			return ATExecValidateConstraint(wqueue, rel, NameStr(conForm->conname),
-											recurse, recursing, lockmode);
-		}
 
 		if (changed)
 		{
@@ -8810,6 +9373,22 @@ ATExecSetNotNull(List **wqueue, Relation rel, char *conName, char *colName,
 			CatalogTupleUpdate(constr_rel, &tuple->t_self, tuple);
 			ObjectAddressSet(address, ConstraintRelationId, conForm->oid);
 			table_close(constr_rel, RowExclusiveLock);
+		}
+
+		/*
+		 * If the constraint is NOT VALID, SET NOT NULL on the target table
+		 * validates it, whether or not it was just made local above.
+		 * Validation reads the constraint again and rewrites it, so make our
+		 * own update visible first.
+		 */
+		if (!recursing && !conForm->convalidated)
+		{
+			if (changed)
+				CommandCounterIncrement();
+
+			/* Flip attnotnull and convalidated, and validate the constraint */
+			return ATExecValidateConstraint(wqueue, rel, NameStr(conForm->conname),
+											recurse, recursing, lockmode);
 		}
 
 		if (changed)
@@ -8853,14 +9432,27 @@ ATExecSetNotNull(List **wqueue, Relation rel, char *conName, char *colName,
 	constraint->is_no_inherit = is_no_inherit;
 	constraint->conname = conName;
 
+	/*
+	 * A constraint inherited from a NOT VALID one cannot be validated either,
+	 * since we don't scan for it here; create it NOT VALID too.
+	 */
+	if (recursing && !parent_validated)
+	{
+		constraint->skip_validation = true;
+		constraint->initially_valid = false;
+	}
+
 	/* and do it */
 	cooked = AddRelationNewConstraints(rel, NIL, list_make1(constraint),
 									   false, !recursing, false, NULL);
 	ccon = linitial(cooked);
 	ObjectAddressSet(address, ConstraintRelationId, ccon->conoid);
 
-	/* Mark pg_attribute.attnotnull for the column and queue validation */
-	set_attnotnull(wqueue, rel, attnum, true, true);
+	/*
+	 * Mark pg_attribute.attnotnull for the column, and queue validation if
+	 * the constraint is valid.
+	 */
+	set_attnotnull(wqueue, rel, attnum, !constraint->skip_validation);
 
 	InvokeObjectPostAlterHook(RelationRelationId,
 							  RelationGetRelid(rel), attnum);
@@ -8882,7 +9474,8 @@ ATExecSetNotNull(List **wqueue, Relation rel, char *conName, char *colName,
 			CommandCounterIncrement();
 
 			ATExecSetNotNull(wqueue, childrel, conName, colName,
-							 recurse, true, lockmode);
+							 recurse, true, !constraint->skip_validation,
+							 lockmode);
 			table_close(childrel, NoLock);
 		}
 	}
@@ -9022,7 +9615,14 @@ ATExecCookedColumnDefault(Relation rel, AttrNumber attnum,
 {
 	ObjectAddress address;
 
-	/* We assume no checking is required */
+	/*
+	 * This is used for a cooked default copied by CREATE TABLE ... LIKE,
+	 * which adds new type dependencies.  Such a default doesn't go through
+	 * AddRelationNewConstraints(), and StoreAttrDefault() leaves the
+	 * privilege checks to its caller, so we must check for USAGE on the types
+	 * here.
+	 */
+	CheckUsageOnTypesInSingleRelExpr(newDefault, RelationGetRelid(rel), GetUserId());
 
 	/*
 	 * Remove any old default for the column.  We use RESTRICT here for
@@ -9117,8 +9717,9 @@ ATExecAddIdentity(Relation rel, const char *colName,
 		if (!conForm->convalidated)
 			ereport(ERROR,
 					errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-					errmsg("incompatible NOT VALID constraint \"%s\" on relation \"%s\"",
-						   NameStr(conForm->conname), RelationGetRelationName(rel)),
+			/*- translator: first %s is a constraint characteristic, eg. NOT VALID */
+					errmsg("incompatible %s constraint \"%s\" on relation \"%s\"",
+						   "NOT VALID", NameStr(conForm->conname), RelationGetRelationName(rel)),
 					errhint("You might need to validate it using %s.",
 							"ALTER TABLE ... VALIDATE CONSTRAINT"));
 	}
@@ -9490,6 +10091,13 @@ ATExecSetExpression(AlteredTableInfo *tab, Relation rel, const char *colName,
 	RememberAllDependentForRebuilding(tab, AT_SetExpression, rel, attnum, colName, NULL, NULL, NULL);
 
 	/*
+	 * Find whole-row referenced objects that depend on the column
+	 * (constraints, indexes, etc.), and record enough information to let us
+	 * recreate the objects.
+	 */
+	RememberWholeRowDependentForRebuilding(tab, AT_SetExpression, rel);
+
+	/*
 	 * Drop the dependency records of the GENERATED expression, in particular
 	 * its INTERNAL dependency on the column, which would otherwise cause
 	 * dependency.c to refuse to perform the deletion.
@@ -9556,17 +10164,12 @@ static void
 ATPrepDropExpression(Relation rel, AlterTableCmd *cmd, bool recurse, bool recursing, LOCKMODE lockmode)
 {
 	/*
-	 * Reject ONLY if there are child tables.  We could implement this, but it
-	 * is a bit complicated.  GENERATED clauses must be attached to the column
-	 * definition and cannot be added later like DEFAULT, so if a child table
-	 * has a generation expression that the parent does not have, the child
-	 * column will necessarily be an attislocal column.  So to implement ONLY
-	 * here, we'd need extra code to update attislocal of the direct child
-	 * tables, somewhat similar to how DROP COLUMN does it, so that the
-	 * resulting state can be properly dumped and restored.
+	 * Reject ONLY if there are child tables -- but only, of course, at the
+	 * top of the tree, otherwise it'd be impossible to run this command with
+	 * trees deeper than two levels.  Caller already got lock.
 	 */
-	if (!recurse &&
-		find_inheritance_children(RelationGetRelid(rel), lockmode))
+	if (!recurse && !recursing &&
+		find_inheritance_children(RelationGetRelid(rel), NoLock))
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("ALTER TABLE / DROP EXPRESSION must be applied to child tables too")));
@@ -9881,6 +10484,43 @@ ATExecSetOptions(Relation rel, const char *colName, Node *options,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("cannot alter system column \"%s\"",
 						colName)));
+
+	/*
+	 * Build the list of column options, ignoring spuriously passed attribute
+	 * versions.
+	 *
+	 * See src/backend/catalog/README.attver.md's "Version storage in the
+	 * catalog" section.
+	 */
+	{
+		List	   *filtered = NIL;
+		ListCell   *lc;
+		bool		found = false;
+
+		foreach(lc, castNode(List, options))
+		{
+			DefElem    *def = lfirst_node(DefElem, lc);
+
+			if (def->defnamespace == NULL &&
+				strcmp(def->defname, ATTRIBUTE_VERSION_ATTOPTION) == 0)
+				found = true;
+			else
+				filtered = lappend(filtered, def);
+		}
+
+		if (found)
+		{
+			/*
+			 * It'd be too verbose to warn every time an option is ignored,
+			 * therefore just use DEBUG1 for now.
+			 */
+			ereport(DEBUG1,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("ignoring reserved attribute option \"%s\"",
+							ATTRIBUTE_VERSION_ATTOPTION)));
+			options = (Node *) filtered;
+		}
+	}
 
 	/* Generate new proposed attoptions (text array) */
 	datum = SysCacheGetAttr(ATTNAME, tuple, Anum_pg_attribute_attoptions,
@@ -10324,7 +10964,7 @@ ATExecDropColumn(List **wqueue, Relation rel, const char *colName,
  * hierarchy (failing to ensure that leads to funny corner cases).  For the
  * normal case where we're asked to recurse, this routine checks if the
  * not-null constraints exist already, and if not queues a requirement for
- * them to be created by phase 2.
+ * them to be created in the AT_PASS_COL_ATTRS pass.
  *
  * For the case where we're asked not to recurse, we verify that a not-null
  * constraint exists on each column of each (direct) child table, throwing an
@@ -10339,16 +10979,17 @@ ATExecDropColumn(List **wqueue, Relation rel, const char *colName,
  * deadlocks during parallel pg_restore of PKs on partitioned tables.
  */
 static void
-ATPrepAddPrimaryKey(List **wqueue, Relation rel, AlterTableCmd *cmd,
-					bool recurse, LOCKMODE lockmode,
-					AlterTableUtilityContext *context)
+ATPrepAddPrimaryKey(AlteredTableInfo *tab, Relation rel, AlterTableCmd *cmd,
+					LOCKMODE lockmode)
 {
 	Constraint *pkconstr;
 	List	   *children = NIL;
 	bool		got_children = false;
 
 	pkconstr = castNode(Constraint, cmd->def);
-	if (pkconstr->contype != CONSTR_PRIMARY)
+
+	/* USING INDEX queues its own NOT NULL constraints during transformation */
+	if (pkconstr->contype != CONSTR_PRIMARY || pkconstr->indexname != NULL)
 		return;
 
 	/* Verify that columns are not-null, or request that they be made so */
@@ -10372,7 +11013,7 @@ ATPrepAddPrimaryKey(List **wqueue, Relation rel, AlterTableCmd *cmd,
 			heap_freetuple(tuple);
 			continue;
 		}
-		else if (!recurse)
+		else if (!cmd->recurse)
 		{
 			/*
 			 * No constraint on this column.  Asked not to recurse, we won't
@@ -10409,7 +11050,8 @@ ATPrepAddPrimaryKey(List **wqueue, Relation rel, AlterTableCmd *cmd,
 		newcmd->recurse = true;
 		newcmd->def = (Node *) nnconstr;
 
-		ATPrepCmd(wqueue, rel, newcmd, true, false, lockmode, context);
+		tab->subcmds[AT_PASS_COL_ATTRS] =
+			lappend(tab->subcmds[AT_PASS_COL_ATTRS], newcmd);
 	}
 }
 
@@ -10534,7 +11176,11 @@ ATExecAddStatistics(AlteredTableInfo *tab, Relation rel,
 	/* The CreateStatsStmt has already been through transformStatsStmt */
 	Assert(stmt->transformed);
 
-	address = CreateStatistics(stmt, !is_rebuild);
+	/* The owner must be set to the original statistics owner */
+	Assert(OidIsValid(stmt->owner));
+
+	address = CreateStatistics(list_make1_oid(RelationGetRelid(rel)),
+							   stmt, !is_rebuild);
 
 	return address;
 }
@@ -10821,7 +11467,6 @@ ATAddCheckNNConstraint(List **wqueue, AlteredTableInfo *tab, Relation rel,
 		 */
 		if (constr->contype == CONSTR_NOTNULL)
 			set_attnotnull(wqueue, rel, ccon->attnum,
-						   !constr->skip_validation,
 						   !constr->skip_validation);
 
 		ObjectAddressSet(address, ConstraintRelationId, ccon->conoid);
@@ -13620,6 +14265,21 @@ ATExecAlterCheckConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 	}
 
 	/*
+	 * The constraint is about to be marked validated, so a descendant that is
+	 * enforced but not yet valid conflicts with it, as in ALTER TABLE ...
+	 * INHERIT.
+	 */
+	if (recursing && cmdcon->is_enforced &&
+		currcon->conenforced && !currcon->convalidated)
+		ereport(ERROR,
+				errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
+				errmsg("constraint \"%s\" conflicts with NOT VALID constraint on child table \"%s\"",
+					   NameStr(currcon->conname), RelationGetRelationName(rel)),
+				errhint("You may need to use %s on table \"%s\" first.",
+						"ALTER TABLE ... VALIDATE CONSTRAINT",
+						RelationGetRelationName(rel)));
+
+	/*
 	 * Update to the merged enforceability if needed. This may differ from the
 	 * requested enforceability when another matching parent constraint
 	 * remains enforced.
@@ -14053,7 +14713,8 @@ ATExecAlterConstrInheritability(List **wqueue, ATAlterConstraint *cmdcon,
 			Relation	childrel = table_open(childoid, NoLock);
 
 			addr = ATExecSetNotNull(wqueue, childrel, NameStr(currcon->conname),
-									colName, true, true, lockmode);
+									colName, true, true, currcon->convalidated,
+									lockmode);
 			if (OidIsValid(addr.objectId))
 				CommandCounterIncrement();
 			table_close(childrel, NoLock);
@@ -14672,7 +15333,7 @@ QueueNNConstraintValidation(List **wqueue, Relation conrel, Relation rel,
 	}
 
 	/* Set attnotnull appropriately without queueing another validation */
-	set_attnotnull(NULL, rel, attnum, true, false);
+	set_attnotnull(NULL, rel, attnum, false);
 
 	tab = ATGetQueueEntry(wqueue, rel);
 	tab->verify_new_notnull = true;
@@ -16150,6 +16811,7 @@ ATExecAlterColumnType(AlteredTableInfo *tab, Relation rel,
 	ObjectFunOrPkg		*dependentFuncPkgOids;
 	int			numDependentFuncPkgOids;
 	int			maxDependentFuncPkgOids;
+	XLogRecPtr	attversion = InvalidXLogRecPtr;
 
 	/*
 	 * Clear all the missing values if we're rewriting the table, since this
@@ -16462,9 +17124,58 @@ ATExecAlterColumnType(AlteredTableInfo *tab, Relation rel,
 	attTup->attstorage = tform->typstorage;
 	attTup->attcompression = InvalidCompressionMethod;
 
+	/*
+	 * Update the version of this attribute. Together with the update of the
+	 * version of following attributes (see SetAttributeVersions() call
+	 * below), this prevents old datums containing this, or a following
+	 * attribute, from being decoded - that would be unsafe.  See
+	 * src/backend/catalog/README.attver.md for details.
+	 *
+	 * This has to be done as part of the same command as the
+	 * CatalogTupleUpdate() for the type change, the row is not going to be
+	 * visible for a separate update before a CommandCounterIncrement(), and
+	 * we don't want to do the CommandCounterIncrement() before having updated
+	 * the versions of the subsequent columns, as that would be an
+	 * inconsistent view of the catalog.  It also would trigger unnecessarily
+	 * many cache entry rebuilds.
+	 *
+	 * NB: We could potentially skip increasing the version in a few cases,
+	 * e.g. changes with the same (or a binary coercible) source & target
+	 * type. But at the moment we don't allow such changes if there are
+	 * existing composite datums in the catalog, so avoiding the version bump
+	 * to protect non-catalog datums doesn't really seem worthwhile (note that
+	 * we can't rely on ATColumnChangeRequiresRewrite() having run).
+	 *
+	 * XXX: This would look a lot better if we made surrounding code also use
+	 * heap_modify_tuple(), given that we have very similar code above for
+	 * atthasmissing.
+	 */
+	Assert(HasVersionedAttributes(rel) || allowSystemTableMods);
+	if (HasVersionedAttributes(rel))
+	{
+		HeapTuple	newTup;
+
+		attversion = GetNextAttributeVersion();
+
+		newTup = SetAttributeVersionInTuple(attrelation,
+											heapTup,
+											attversion);
+		heap_freetuple(heapTup);
+		heapTup = newTup;
+		attTup = (Form_pg_attribute) GETSTRUCT(heapTup);
+	}
+
 	ReleaseSysCache(typeTuple);
 
 	CatalogTupleUpdate(attrelation, &heapTup->t_self, heapTup);
+
+	/*
+	 * Update version of all following columns (if any). See comment above
+	 * SetAttributeVersionInTuple() call for details.
+	 */
+	if (HasVersionedAttributes(rel) &&
+		attnum + 1 <= RelationGetNumberOfAttributes(rel))
+		SetAttributeVersions(rel, attnum + 1, attversion);
 
 	table_close(attrelation, RowExclusiveLock);
 
@@ -16620,7 +17331,23 @@ RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
 				break;
 
 			case ProcedureRelationId:
-				if(ORA_PARSER != compatible_db)
+				if (FuncPkgDepend && foundDep->deptype == DEPENDENCY_TYPE)
+				{
+					/* Add function Oid to the pending-oids list */
+					if (*numDependentFuncPkgOids >= *maxDependentFuncPkgOids)
+					{
+						/* enlarge array if needed */
+						(*maxDependentFuncPkgOids) *= 2;
+						dependentFuncPkgOids = (ObjectFunOrPkg *)
+							repalloc(dependentFuncPkgOids,
+									 (*maxDependentFuncPkgOids) * sizeof(ObjectFunOrPkg));
+					}
+
+					dependentFuncPkgOids[*numDependentFuncPkgOids].objectId = foundDep->objid;
+					dependentFuncPkgOids[*numDependentFuncPkgOids].flags = ProcedureRelationId;
+					(*numDependentFuncPkgOids)++;
+				}
+				else if (subtype == AT_AlterColumnType)
 				{
 					/*
 					 * A new-style SQL function can depend on a column, if that
@@ -16632,37 +17359,12 @@ RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
 					 * This is only a problem for AT_AlterColumnType, not
 					 * AT_SetExpression.
 					 */
-					if (subtype == AT_AlterColumnType)
-						ereport(ERROR,
+					ereport(ERROR,
 							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 							 errmsg("cannot alter type of a column used by a function or procedure"),
-							 errdetail("%s depends on column \"%s\"",
+							 errdetail("%s depends on column \"%s\".",
 									   getObjectDescription(&foundObject, false),
 									   colName)));
-				}
-				else if(FuncPkgDepend == true)
-				{
-					if(foundDep->deptype == DEPENDENCY_TYPE)
-					{
-						/* Add function Oid to the pending-oids list */
-						if (*numDependentFuncPkgOids >= *maxDependentFuncPkgOids)
-						{
-							/* enlarge array if needed */
-							(*maxDependentFuncPkgOids) *= 2;
-							dependentFuncPkgOids = (ObjectFunOrPkg *)
-								repalloc(dependentFuncPkgOids,
-									 (*maxDependentFuncPkgOids) * sizeof(ObjectFunOrPkg));
-						}
-
-						dependentFuncPkgOids[*numDependentFuncPkgOids].objectId = foundDep->objid;
-						dependentFuncPkgOids[*numDependentFuncPkgOids].flags = ProcedureRelationId;
-						(*numDependentFuncPkgOids)++;
-					}
-					else
-					{
-						elog(ERROR, "unexpected object depending on column: %s",
-							 getObjectDescription(&foundObject, false));
-					}
 				}
 				break;
 
@@ -16710,7 +17412,7 @@ RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
 						ereport(ERROR,
 								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 								 errmsg("cannot alter type of a column used by a view or rule"),
-								 errdetail("%s depends on column \"%s\"",
+								 errdetail("%s depends on column \"%s\".",
 										   getObjectDescription(&foundObject, false),
 										   colName)));
 						break;
@@ -16726,7 +17428,7 @@ RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
 						ereport(ERROR,
 								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 								errmsg("cannot alter type of a column used by a view or rule"),
-								errdetail("%s depends on column \"%s\"",
+								errdetail("%s depends on column \"%s\".",
 										getObjectDescription(&foundObject, false),
 										colName)));
 				}
@@ -16747,7 +17449,7 @@ RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
 					ereport(ERROR,
 							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 							 errmsg("cannot alter type of a column used in a trigger definition"),
-							 errdetail("%s depends on column \"%s\"",
+							 errdetail("%s depends on column \"%s\".",
 									   getObjectDescription(&foundObject, false),
 									   colName)));
 				break;
@@ -16766,7 +17468,7 @@ RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
 					ereport(ERROR,
 							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 							 errmsg("cannot alter type of a column used in a policy definition"),
-							 errdetail("%s depends on column \"%s\"",
+							 errdetail("%s depends on column \"%s\".",
 									   getObjectDescription(&foundObject, false),
 									   colName)));
 				break;
@@ -16825,7 +17527,7 @@ RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
 					ereport(ERROR,
 							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 							 errmsg("cannot alter type of a column used by a publication WHERE clause"),
-							 errdetail("%s depends on column \"%s\"",
+							 errdetail("%s depends on column \"%s\".",
 									   getObjectDescription(&foundObject, false),
 									   colName)));
 				break;
@@ -16904,6 +17606,174 @@ RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
 
 	systable_endscan(scan);
 	table_close(depRel, NoLock);
+}
+
+/*
+ * Record information about dependencies between objects with whole-row Var
+ * references (indexes, check constraints, etc.) and the relation.
+ *
+ * See also RememberAllDependentForRebuilding, which handles non-whole-row Var
+ * references.
+ *
+ * This function currently applies only to ALTER COLUMN SET EXPRESSION.
+ */
+static void
+RememberWholeRowDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype, Relation rel)
+{
+	ScanKeyData skey;
+	Relation	pg_constraint;
+	Relation	pg_index;
+	SysScanDesc conscan;
+	SysScanDesc indscan;
+	HeapTuple	constrTuple;
+	HeapTuple	indexTuple;
+	bool		isnull;
+
+	Assert(subtype == AT_SetExpression);
+
+	/*
+	 * Check CHECK constraints with whole-row references first.
+	 */
+	if (RelationGetDescr(rel)->constr &&
+		RelationGetDescr(rel)->constr->num_check > 0)
+	{
+		pg_constraint = table_open(ConstraintRelationId, AccessShareLock);
+
+		ScanKeyInit(&skey,
+					Anum_pg_constraint_conrelid,
+					BTEqualStrategyNumber, F_OIDEQ,
+					ObjectIdGetDatum(RelationGetRelid(rel)));
+
+		conscan = systable_beginscan(pg_constraint,
+									 ConstraintRelidTypidNameIndexId,
+									 true,
+									 NULL,
+									 1,
+									 &skey);
+
+		while (HeapTupleIsValid(constrTuple = systable_getnext(conscan)))
+		{
+			Form_pg_constraint conform = (Form_pg_constraint) GETSTRUCT(constrTuple);
+			Datum		exprDatum;
+
+			if (conform->contype != CONSTRAINT_CHECK)
+				continue;
+
+			exprDatum = heap_getattr(constrTuple,
+									 Anum_pg_constraint_conbin,
+									 RelationGetDescr(pg_constraint),
+									 &isnull);
+			if (isnull)
+				elog(ERROR, "null conbin for relation \"%s\"",
+					 RelationGetRelationName(rel));
+			else
+			{
+				char	   *exprString;
+				Node	   *expr;
+				Bitmapset  *expr_attrs = NULL;
+
+				exprString = TextDatumGetCString(exprDatum);
+				expr = stringToNode(exprString);
+				pfree(exprString);
+
+				/* Find all attributes referenced */
+				pull_varattnos(expr, 1, &expr_attrs);
+
+				/*
+				 * If the CHECK constraint contains whole-row reference then
+				 * remember it.
+				 */
+				if (bms_is_member(InvalidAttrNumber - FirstLowInvalidHeapAttributeNumber, expr_attrs))
+				{
+					RememberConstraintForRebuilding(conform->oid, tab);
+				}
+			}
+		}
+		systable_endscan(conscan);
+		table_close(pg_constraint, AccessShareLock);
+	}
+
+	/*
+	 * Now check indexes with whole-row references. Prepare to scan pg_index
+	 * for entries having indrelid matching this relation.
+	 */
+	ScanKeyInit(&skey,
+				Anum_pg_index_indrelid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(RelationGetRelid(rel)));
+
+	pg_index = table_open(IndexRelationId, AccessShareLock);
+
+	indscan = systable_beginscan(pg_index,
+								 IndexIndrelidIndexId,
+								 true,
+								 NULL,
+								 1,
+								 &skey);
+
+	while (HeapTupleIsValid(indexTuple = systable_getnext(indscan)))
+	{
+		Form_pg_index index = (Form_pg_index) GETSTRUCT(indexTuple);
+		Datum		exprDatum;
+
+		exprDatum = heap_getattr(indexTuple,
+								 Anum_pg_index_indexprs,
+								 RelationGetDescr(pg_index),
+								 &isnull);
+		if (!isnull)
+		{
+			char	   *exprString;
+			Node	   *expr;
+			Bitmapset  *expr_attrs = NULL;
+
+			exprString = TextDatumGetCString(exprDatum);
+			expr = stringToNode(exprString);
+			pfree(exprString);
+
+			/* Find all attributes referenced */
+			pull_varattnos(expr, 1, &expr_attrs);
+
+			/*
+			 * If the index expression contains a whole-row reference then
+			 * remember it.
+			 */
+			if (bms_is_member(InvalidAttrNumber - FirstLowInvalidHeapAttributeNumber, expr_attrs))
+			{
+				RememberIndexForRebuilding(index->indexrelid, tab);
+				continue;
+			}
+		}
+
+		exprDatum = heap_getattr(indexTuple,
+								 Anum_pg_index_indpred,
+								 RelationGetDescr(pg_index),
+								 &isnull);
+		if (!isnull)
+		{
+			char	   *exprString;
+			Node	   *expr;
+			Bitmapset  *expr_attrs = NULL;
+
+			exprString = TextDatumGetCString(exprDatum);
+			expr = stringToNode(exprString);
+			pfree(exprString);
+
+			/* Find all attributes referenced */
+			pull_varattnos(expr, 1, &expr_attrs);
+
+			/*
+			 * If the index predicate expression contains a whole-row
+			 * reference then remember it.
+			 */
+			if (bms_is_member(InvalidAttrNumber - FirstLowInvalidHeapAttributeNumber, expr_attrs))
+			{
+				RememberIndexForRebuilding(index->indexrelid, tab);
+			}
+		}
+	}
+
+	systable_endscan(indscan);
+	table_close(pg_index, AccessShareLock);
 }
 
 /*
@@ -17062,11 +17932,25 @@ RememberStatisticsForRebuilding(Oid stxoid, AlteredTableInfo *tab)
 	{
 		/* OK, capture the statistics object's existing definition string */
 		char	   *defstring = pg_get_statisticsobjdef_string(stxoid);
+		HeapTuple	tup;
+		Form_pg_statistic_ext statext;
+
+		tup = SearchSysCache1(STATEXTOID, ObjectIdGetDatum(stxoid));
+
+		if (!HeapTupleIsValid(tup)) /* should not happen */
+			elog(ERROR, "cache lookup failed for statistics object %u", stxoid);
+
+		statext = (Form_pg_statistic_ext) GETSTRUCT(tup);
 
 		tab->changedStatisticsOids = lappend_oid(tab->changedStatisticsOids,
 												 stxoid);
 		tab->changedStatisticsDefs = lappend(tab->changedStatisticsDefs,
 											 defstring);
+
+		tab->changedStatisticsOwners = lappend_oid(tab->changedStatisticsOwners,
+												   statext->stxowner);
+
+		ReleaseSysCache(tup);
 	}
 }
 
@@ -17084,6 +17968,7 @@ ATPostAlterTypeCleanup(List **wqueue, AlteredTableInfo *tab, LOCKMODE lockmode)
 	ObjectAddresses *objects;
 	ListCell   *def_item;
 	ListCell   *oid_item;
+	ListCell   *owner_item;
 
 	/*
 	 * Collect all the constraints and indexes to drop so we can process them
@@ -17157,7 +18042,7 @@ ATPostAlterTypeCleanup(List **wqueue, AlteredTableInfo *tab, LOCKMODE lockmode)
 		if (relid != tab->relid)
 			LockRelationOid(relid, AccessExclusiveLock);
 
-		ATPostAlterTypeParse(oldId, relid, confrelid,
+		ATPostAlterTypeParse(oldId, relid, confrelid, InvalidOid,
 							 (char *) lfirst(def_item),
 							 wqueue, lockmode, tab->rewrite);
 	}
@@ -17176,7 +18061,7 @@ ATPostAlterTypeCleanup(List **wqueue, AlteredTableInfo *tab, LOCKMODE lockmode)
 		if (relid != tab->relid)
 			LockRelationOid(relid, AccessExclusiveLock);
 
-		ATPostAlterTypeParse(oldId, relid, InvalidOid,
+		ATPostAlterTypeParse(oldId, relid, InvalidOid, InvalidOid,
 							 (char *) lfirst(def_item),
 							 wqueue, lockmode, tab->rewrite);
 
@@ -17185,8 +18070,9 @@ ATPostAlterTypeCleanup(List **wqueue, AlteredTableInfo *tab, LOCKMODE lockmode)
 	}
 
 	/* add dependencies for new statistics */
-	forboth(oid_item, tab->changedStatisticsOids,
-			def_item, tab->changedStatisticsDefs)
+	forthree(oid_item, tab->changedStatisticsOids,
+			 def_item, tab->changedStatisticsDefs,
+			 owner_item, tab->changedStatisticsOwners)
 	{
 		Oid			oldId = lfirst_oid(oid_item);
 		Oid			relid;
@@ -17206,7 +18092,7 @@ ATPostAlterTypeCleanup(List **wqueue, AlteredTableInfo *tab, LOCKMODE lockmode)
 		if (relid != tab->relid)
 			LockRelationOid(relid, ShareUpdateExclusiveLock);
 
-		ATPostAlterTypeParse(oldId, relid, InvalidOid,
+		ATPostAlterTypeParse(oldId, relid, InvalidOid, lfirst_oid(owner_item),
 							 (char *) lfirst(def_item),
 							 wqueue, lockmode, tab->rewrite);
 
@@ -17270,8 +18156,9 @@ ATPostAlterTypeCleanup(List **wqueue, AlteredTableInfo *tab, LOCKMODE lockmode)
  * operator that's not available for the new column type.
  */
 static void
-ATPostAlterTypeParse(Oid oldId, Oid oldRelId, Oid refRelId, char *cmd,
-					 List **wqueue, LOCKMODE lockmode, bool rewrite)
+ATPostAlterTypeParse(Oid oldId, Oid oldRelId, Oid refRelId, Oid ownerId,
+					 char *cmd, List **wqueue, LOCKMODE lockmode,
+					 bool rewrite)
 {
 	List	   *raw_parsetree_list;
 	List	   *querytree_list;
@@ -17311,10 +18198,14 @@ ATPostAlterTypeParse(Oid oldId, Oid oldRelId, Oid refRelId, char *cmd,
 			querytree_list = list_concat(querytree_list, afterStmts);
 		}
 		else if (IsA(stmt, CreateStatsStmt))
-			querytree_list = lappend(querytree_list,
-									 transformStatsStmt(oldRelId,
-														(CreateStatsStmt *) stmt,
-														cmd));
+		{
+			CreateStatsStmt *csstmt;
+
+			csstmt = transformStatsStmt(oldRelId, (CreateStatsStmt *) stmt, cmd);
+			csstmt->owner = ownerId;
+
+			querytree_list = lappend(querytree_list, csstmt);
+		}
 		else
 			querytree_list = lappend(querytree_list, stmt);
 	}
@@ -17743,7 +18634,6 @@ ATExecChangeOwner(Oid relationOid, Oid newOwnerId, bool recursing, LOCKMODE lock
 		case RELKIND_MATVIEW:
 		case RELKIND_FOREIGN_TABLE:
 		case RELKIND_PARTITIONED_TABLE:
-		case RELKIND_PROPGRAPH:
 			/* ok to change owner */
 			break;
 		case RELKIND_INDEX:
@@ -19872,6 +20762,7 @@ ATExecAddOf(Relation rel, const TypeName *ofTypename, LOCKMODE lockmode)
 	ObjectAddress tableobj,
 				typeobj;
 	HeapTuple	classtuple;
+	AclResult	aclresult;
 
 	/* Validate the type. */
 	typetuple = typenameType(NULL, ofTypename, NULL);
@@ -19883,6 +20774,10 @@ ATExecAddOf(Relation rel, const TypeName *ofTypename, LOCKMODE lockmode)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("partitioned object tables are not supported")));
+
+	aclresult = object_aclcheck(TypeRelationId, typeid, GetUserId(), ACL_USAGE);
+	if (aclresult != ACLCHECK_OK)
+		aclcheck_error_type(aclresult, typeid);
 
 	/* Fail if the table has any inheritance parents. */
 	inheritsRelation = table_open(InheritsRelationId, AccessShareLock);
@@ -20217,6 +21112,8 @@ ATExecReplicaIdentity(Relation rel, ReplicaIdentityStmt *stmt, LOCKMODE lockmode
 	{
 		int16		attno = indexRel->rd_index->indkey.values[key];
 		Form_pg_attribute attr;
+		HeapTuple	contup;
+		Form_pg_constraint conForm;
 
 		/*
 		 * Reject any other system columns.  (Going forward, we'll disallow
@@ -20236,6 +21133,26 @@ ATExecReplicaIdentity(Relation rel, ReplicaIdentityStmt *stmt, LOCKMODE lockmode
 					 errmsg("index \"%s\" cannot be used as replica identity because column \"%s\" is nullable",
 							RelationGetRelationName(indexRel),
 							NameStr(attr->attname))));
+
+		/*
+		 * Verify that the not-null constraint for the column is valid.
+		 */
+		contup = findNotNullConstraintAttnum(RelationGetRelid(rel), attno);
+		if (!HeapTupleIsValid(contup))
+			elog(ERROR, "cache lookup failed for not-null constraint on column \"%s\" of relation \"%s\"",
+				 NameStr(attr->attname), RelationGetRelationName(rel));
+		conForm = (Form_pg_constraint) GETSTRUCT(contup);
+		if (!conForm->convalidated)
+			ereport(ERROR,
+					errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					errmsg("cannot use index \"%s\" as replica identity",
+						   RelationGetRelationName(indexRel)),
+			/*- translator: third %s is a constraint characteristic such as NOT VALID */
+					errdetail("The constraint \"%s\" on column \"%s\" is marked %s.",
+							  NameStr(conForm->conname), NameStr(attr->attname), "NOT VALID"),
+					errhint("You might need to validate it using %s.",
+							"ALTER TABLE ... VALIDATE CONSTRAINT"));
+		heap_freetuple(contup);
 	}
 
 	/* This index is suitable for use as a replica identity. Mark it. */
@@ -20499,16 +21416,17 @@ ATPrepChangePersistence(AlteredTableInfo *tab, Relation rel, bool toLogged)
 	}
 
 	/*
-	 * Check that the table is not part of any publication when changing to
-	 * UNLOGGED, as UNLOGGED tables can't be published.
+	 * UNLOGGED tables can neither be published nor be named in a
+	 * publication's EXCEPT clause, so reject the change if the table is
+	 * referenced by any publication.
 	 */
-	if (!toLogged &&
-		GetRelationIncludedPublications(RelationGetRelid(rel)) != NIL)
+	if (!toLogged && RelationHasPublication(RelationGetRelid(rel)))
 		ereport(ERROR,
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-				 errmsg("cannot change table \"%s\" to unlogged because it is part of a publication",
+				 errmsg("cannot change table \"%s\" to unlogged because it is referenced by a publication",
 						RelationGetRelationName(rel)),
-				 errdetail("Unlogged relations cannot be replicated.")));
+				 errdetail("Unlogged relations cannot be published or excluded via an EXCEPT clause."),
+				 errhint("Drop the table from the publication, or remove it from the publication's EXCEPT clause, first.")));
 
 	/*
 	 * Check existing foreign key constraints to preserve the invariant that
@@ -21138,7 +22056,7 @@ AtEOSubXact_on_commit_actions(bool isCommit, SubTransactionId mySubid,
  * the relation to be locked only if (1) it's a plain or partitioned table,
  * materialized view, or TOAST table and (2) the current user is the owner (or
  * the superuser) or has been granted MAINTAIN.  This meets the
- * permission-checking needs of CLUSTER, REINDEX TABLE, and REFRESH
+ * permission-checking needs of CLUSTER, REPACK, REINDEX TABLE, and REFRESH
  * MATERIALIZED VIEW; we expose it here so that it can be used by all.
  */
 void
@@ -21335,11 +22253,6 @@ RangeVarCallbackForAlterRelation(const RangeVar *rv, Oid relid, Oid oldrelid,
 		ereport(ERROR,
 				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
 				 errmsg("\"%s\" is not a composite type", rv->relname)));
-
-	if (reltype == OBJECT_PROPGRAPH && relkind != RELKIND_PROPGRAPH)
-		ereport(ERROR,
-				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
-				 errmsg("\"%s\" is not a property graph", rv->relname)));
 
 	if (reltype == OBJECT_INDEX && relkind != RELKIND_INDEX &&
 		relkind != RELKIND_PARTITIONED_INDEX
@@ -21915,40 +22828,6 @@ QueuePartitionConstraintValidation(List **wqueue, Relation scanrel,
 }
 
 /*
- * attachPartitionTable: attach a new partition to the partitioned table
- *
- * wqueue: the ALTER TABLE work queue; can be NULL when not running as part
- *   of an ALTER TABLE sequence.
- * rel: partitioned relation;
- * attachrel: relation of attached partition;
- * bound: bounds of attached relation.
- */
-static void
-attachPartitionTable(List **wqueue, Relation rel, Relation attachrel, PartitionBoundSpec *bound)
-{
-	/*
-	 * Create an inheritance; the relevant checks are performed inside the
-	 * function.
-	 */
-	CreateInheritance(attachrel, rel, true);
-
-	/* Update the pg_class entry. */
-	StorePartitionBound(attachrel, rel, bound);
-
-	/* Ensure there exists a correct set of indexes in the partition. */
-	AttachPartitionEnsureIndexes(wqueue, rel, attachrel);
-
-	/* and triggers */
-	CloneRowTriggersToPartition(rel, attachrel);
-
-	/*
-	 * Clone foreign key constraints.  Callee is responsible for setting up
-	 * for phase 3 constraint verification.
-	 */
-	CloneForeignKeyConstraints(wqueue, rel, attachrel);
-}
-
-/*
  * ALTER TABLE <name> ATTACH PARTITION <partition-name> FOR VALUES
  *
  * Return the address of the newly attached partition.
@@ -22187,10 +23066,26 @@ ATExecAttachPartition(List **wqueue, Relation rel, PartitionCmd *cmd,
 	check_new_partition_bound(RelationGetRelationName(attachrel), rel,
 							  cmd->bound, pstate);
 
-	attachPartitionTable(wqueue, rel, attachrel, cmd->bound);
+	/* OK to create inheritance.  Rest of the checks performed there */
+	CreateInheritance(attachrel, rel, true);
+
+	/* Update the pg_class entry. */
+	StorePartitionBound(attachrel, rel, cmd->bound);
+
+	/* Ensure there exists a correct set of indexes in the partition. */
+	AttachPartitionEnsureIndexes(wqueue, rel, attachrel);
+
+	/* and triggers */
+	CloneRowTriggersToPartition(rel, attachrel);
 
 	/*
-	 * Generate a partition constraint from the partition bound specification.
+	 * Clone foreign key constraints.  Callee is responsible for setting up
+	 * for phase 3 constraint verification.
+	 */
+	CloneForeignKeyConstraints(wqueue, rel, attachrel);
+
+	/*
+	 * Generate partition constraint from the partition bound specification.
 	 * If the parent itself is a partition, make sure to include its
 	 * constraint as well.
 	 */
@@ -23614,8 +24509,13 @@ validatePartitionedIndex(Relation partedIdx, Relation partedTbl)
 
 		validatePartitionedIndex(parentIdx, parentTbl);
 
-		relation_close(parentIdx, AccessExclusiveLock);
-		relation_close(parentTbl, AccessExclusiveLock);
+		/*
+		 * Keep these locks until commit so that the concurrent validator of
+		 * another index partition cannot miss our uncommitted changes, which
+		 * would leave the parent index invalid.
+		 */
+		relation_close(parentIdx, NoLock);
+		relation_close(parentTbl, NoLock);
 	}
 }
 
@@ -23819,1560 +24719,8 @@ GetAttributeStorage(Oid atttypid, const char *storagemode)
 
 	return cstorage;
 }
-
-/*
- * buildExpressionExecutionStates: build the needed expression execution states
- * for new partition (newPartRel) checks and initialize expressions for
- * generated columns. All expressions should be created in "tab"
- * (AlteredTableInfo structure).
- */
-static void
-buildExpressionExecutionStates(AlteredTableInfo *tab, Relation newPartRel, EState *estate)
-{
-	/*
-	 * Build the needed expression execution states. Here, we expect only NOT
-	 * NULL and CHECK constraint.
-	 */
-	foreach_ptr(NewConstraint, con, tab->constraints)
-	{
-		switch (con->contype)
-		{
-			case CONSTR_CHECK:
-
-				/*
-				 * We already expanded virtual expression in
-				 * createTableConstraints.
-				 */
-				con->qualstate = ExecPrepareExpr((Expr *) con->qual, estate);
-				break;
-			case CONSTR_NOTNULL:
-				/* Nothing to do here. */
-				break;
-			default:
-				elog(ERROR, "unrecognized constraint type: %d",
-					 (int) con->contype);
-		}
-	}
-
-	/* Expression already planned in createTableConstraints */
-	foreach_ptr(NewColumnValue, ex, tab->newvals)
-		ex->exprstate = ExecInitExpr((Expr *) ex->expr, NULL);
-}
-
-/*
- * evaluateGeneratedExpressionsAndCheckConstraints: evaluate any generated
- * expressions for "tab" (AlteredTableInfo structure) whose inputs come from
- * the new tuple (insertslot) of the new partition (newPartRel).
- */
-static void
-evaluateGeneratedExpressionsAndCheckConstraints(AlteredTableInfo *tab,
-												Relation newPartRel,
-												TupleTableSlot *insertslot,
-												ExprContext *econtext)
-{
-	econtext->ecxt_scantuple = insertslot;
-
-	foreach_ptr(NewColumnValue, ex, tab->newvals)
-	{
-		if (!ex->is_generated)
-			continue;
-
-		insertslot->tts_values[ex->attnum - 1]
-			= ExecEvalExpr(ex->exprstate,
-						   econtext,
-						   &insertslot->tts_isnull[ex->attnum - 1]);
-	}
-
-	foreach_ptr(NewConstraint, con, tab->constraints)
-	{
-		switch (con->contype)
-		{
-			case CONSTR_CHECK:
-				if (!ExecCheck(con->qualstate, econtext))
-					ereport(ERROR,
-							errcode(ERRCODE_CHECK_VIOLATION),
-							errmsg("check constraint \"%s\" of relation \"%s\" is violated by some row",
-								   con->name, RelationGetRelationName(newPartRel)),
-							errtableconstraint(newPartRel, con->name));
-				break;
-			case CONSTR_NOTNULL:
-			case CONSTR_FOREIGN:
-				/* Nothing to do here */
-				break;
-			default:
-				elog(ERROR, "unrecognized constraint type: %d",
-					 (int) con->contype);
-		}
-	}
-}
-
-/*
- * getAttributesList: build a list of columns (ColumnDef) based on parent_rel
- */
-static List *
-getAttributesList(Relation parent_rel)
-{
-	AttrNumber	parent_attno;
-	TupleDesc	modelDesc;
-	List	   *colList = NIL;
-
-	modelDesc = RelationGetDescr(parent_rel);
-
-	for (parent_attno = 1; parent_attno <= modelDesc->natts;
-		 parent_attno++)
-	{
-		Form_pg_attribute attribute = TupleDescAttr(modelDesc,
-													parent_attno - 1);
-		ColumnDef  *def;
-
-		/* Ignore dropped columns in the parent. */
-		if (attribute->attisdropped)
-			continue;
-
-		def = makeColumnDef(NameStr(attribute->attname), attribute->atttypid,
-							attribute->atttypmod, attribute->attcollation);
-
-		def->is_not_null = attribute->attnotnull;
-
-		/* Copy identity. */
-		def->identity = attribute->attidentity;
-
-		/* Copy attgenerated. */
-		def->generated = attribute->attgenerated;
-
-		def->storage = attribute->attstorage;
-
-		/* Likewise, copy compression. */
-		if (CompressionMethodIsValid(attribute->attcompression))
-			def->compression =
-				pstrdup(GetCompressionMethodName(attribute->attcompression));
-		else
-			def->compression = NULL;
-
-		/* Add to column list. */
-		colList = lappend(colList, def);
-	}
-
-	return colList;
-}
-
-/*
- * createTableConstraints:
- * create check constraints, default values, and generated values for newRel
- * based on parent_rel.  tab is pending-work queue for newRel, we may need it in
- * MergePartitionsMoveRows.
- */
-static void
-createTableConstraints(List **wqueue, AlteredTableInfo *tab,
-					   Relation parent_rel, Relation newRel)
-{
-	TupleDesc	tupleDesc;
-	TupleConstr *constr;
-	AttrMap    *attmap;
-	AttrNumber	parent_attno;
-	int			ccnum;
-	List	   *constraints = NIL;
-	List	   *cookedConstraints = NIL;
-
-	tupleDesc = RelationGetDescr(parent_rel);
-	constr = tupleDesc->constr;
-
-	if (!constr)
-		return;
-
-	/*
-	 * Construct a map from the parent relation's attnos to the child rel's.
-	 * This re-checks type match, etc, although it shouldn't be possible to
-	 * have a failure since both tables are locked.
-	 */
-	attmap = build_attrmap_by_name(RelationGetDescr(newRel),
-								   tupleDesc,
-								   false);
-
-	/* Cycle for default values. */
-	for (parent_attno = 1; parent_attno <= tupleDesc->natts; parent_attno++)
-	{
-		Form_pg_attribute attribute = TupleDescAttr(tupleDesc,
-													parent_attno - 1);
-
-		/* Ignore dropped columns in the parent. */
-		if (attribute->attisdropped)
-			continue;
-
-		/* Copy the default, if present, and it should be copied. */
-		if (attribute->atthasdef)
-		{
-			Node	   *this_default = NULL;
-			bool		found_whole_row;
-			AttrNumber	num;
-			Node	   *def;
-			NewColumnValue *newval;
-
-			if (attribute->attgenerated == ATTRIBUTE_GENERATED_VIRTUAL)
-				this_default = build_generation_expression(parent_rel, attribute->attnum);
-			else
-			{
-				this_default = TupleDescGetDefault(tupleDesc, attribute->attnum);
-				if (this_default == NULL)
-					elog(ERROR, "default expression not found for attribute %d of relation \"%s\"",
-						 attribute->attnum, RelationGetRelationName(parent_rel));
-			}
-
-			num = attmap->attnums[parent_attno - 1];
-			def = map_variable_attnos(this_default, 1, 0, attmap, InvalidOid, &found_whole_row);
-
-			if (found_whole_row && attribute->attgenerated != '\0')
-				elog(ERROR, "cannot convert whole-row table reference");
-
-			/* Add a pre-cooked default expression. */
-			StoreAttrDefault(newRel, num, def, true);
-
-			/*
-			 * Stored generated column expressions in parent_rel might
-			 * reference the tableoid.  newRel, parent_rel tableoid clear is
-			 * not the same. If so, these stored generated columns require
-			 * recomputation for newRel within MergePartitionsMoveRows.
-			 */
-			if (attribute->attgenerated == ATTRIBUTE_GENERATED_STORED)
-			{
-				newval = palloc0_object(NewColumnValue);
-				newval->attnum = num;
-				newval->expr = expression_planner((Expr *) def);
-				newval->is_generated = (attribute->attgenerated != '\0');
-				tab->newvals = lappend(tab->newvals, newval);
-			}
-		}
-	}
-
-	/* Cycle for CHECK constraints. */
-	for (ccnum = 0; ccnum < constr->num_check; ccnum++)
-	{
-		char	   *ccname = constr->check[ccnum].ccname;
-		char	   *ccbin = constr->check[ccnum].ccbin;
-		bool		ccenforced = constr->check[ccnum].ccenforced;
-		bool		ccnoinherit = constr->check[ccnum].ccnoinherit;
-		bool		ccvalid = constr->check[ccnum].ccvalid;
-		Node	   *ccbin_node;
-		bool		found_whole_row;
-		Constraint *con;
-
-		/*
-		 * The partitioned table can not have a NO INHERIT check constraint
-		 * (see StoreRelCheck function for details).
-		 */
-		Assert(!ccnoinherit);
-
-		ccbin_node = map_variable_attnos(stringToNode(ccbin),
-										 1, 0,
-										 attmap,
-										 InvalidOid, &found_whole_row);
-
-		/*
-		 * For the moment we have to reject whole-row variables (as for CREATE
-		 * TABLE LIKE and inheritances).
-		 */
-		if (found_whole_row)
-			elog(ERROR, "Constraint \"%s\" contains a whole-row reference to table \"%s\".",
-				 ccname,
-				 RelationGetRelationName(parent_rel));
-
-		con = makeNode(Constraint);
-		con->contype = CONSTR_CHECK;
-		con->conname = pstrdup(ccname);
-		con->deferrable = false;
-		con->initdeferred = false;
-		con->is_enforced = ccenforced;
-		con->skip_validation = !ccvalid;
-		con->initially_valid = ccvalid;
-		con->is_no_inherit = ccnoinherit;
-		con->raw_expr = NULL;
-		con->cooked_expr = nodeToString(ccbin_node);
-		con->location = -1;
-		constraints = lappend(constraints, con);
-	}
-
-	/* Install all CHECK constraints. */
-	cookedConstraints = AddRelationNewConstraints(newRel, NIL, constraints,
-												  false, true, true, NULL);
-
-	/* Make the additional catalog changes visible. */
-	CommandCounterIncrement();
-
-	/*
-	 * parent_rel check constraint expression may reference tableoid, so later
-	 * in MergePartitionsMoveRows, we need to evaluate the check constraint
-	 * again for the newRel. We can check whether the check constraint
-	 * contains a tableoid reference via pull_varattnos.
-	 */
-	foreach_ptr(CookedConstraint, ccon, cookedConstraints)
-	{
-		if (!ccon->skip_validation)
-		{
-			Node	   *qual;
-			Bitmapset  *attnums = NULL;
-
-			Assert(ccon->contype == CONSTR_CHECK);
-			qual = expand_generated_columns_in_expr(ccon->expr, newRel, 1);
-			pull_varattnos(qual, 1, &attnums);
-
-			/*
-			 * Add a check only if it contains a tableoid
-			 * (TableOidAttributeNumber).
-			 */
-			if (bms_is_member(TableOidAttributeNumber - FirstLowInvalidHeapAttributeNumber,
-							  attnums))
-			{
-				NewConstraint *newcon;
-
-				newcon = palloc0_object(NewConstraint);
-				newcon->name = ccon->name;
-				newcon->contype = CONSTR_CHECK;
-				newcon->qual = qual;
-
-				tab->constraints = lappend(tab->constraints, newcon);
-			}
-		}
-	}
-
-	/* Don't need the cookedConstraints anymore. */
-	list_free_deep(cookedConstraints);
-
-	/* Reproduce not-null constraints. */
-	if (constr->has_not_null)
-	{
-		List	   *nnconstraints;
-
-		/*
-		 * The "include_noinh" argument is false because a partitioned table
-		 * can't have NO INHERIT constraint.
-		 */
-		nnconstraints = RelationGetNotNullConstraints(RelationGetRelid(parent_rel),
-													  false, false);
-
-		Assert(list_length(nnconstraints) > 0);
-
-		/*
-		 * We already set pg_attribute.attnotnull in createPartitionTable. No
-		 * need call set_attnotnull again.
-		 */
-		AddRelationNewConstraints(newRel, NIL, nnconstraints, false, true, true, NULL);
-	}
-}
-
-/*
- * createPartitionTable:
- *
- * Create a new partition (newPartName) for the partitioned table (parent_rel).
- * ownerId is determined by the partition on which the operation is performed,
- * so it is passed separately.  The new partition will inherit the access method
- * and persistence type from the parent table.  "options" are its reloptions,
- * and tablespacename is its tablespace or NULL for the default; Oracle's forms
- * of the commands use these.
- *
- * Returns the created relation (locked in AccessExclusiveLock mode).
- */
-static Relation
-createPartitionTable(List **wqueue, RangeVar *newPartName,
-					 Relation parent_rel, Oid ownerId,
-					 List *options, const char *tablespacename)
-{
-	Datum		reloptions;
-	Relation	newRel;
-	Oid			newRelId;
-	Oid			existingRelid;
-	Oid			tablespaceId;
-	TupleDesc	descriptor;
-	List	   *colList = NIL;
-	Oid			relamId;
-	Oid			namespaceId;
-	AlteredTableInfo *new_partrel_tab;
-	Form_pg_class parent_relform = parent_rel->rd_rel;
-
-	/* If the existing rel is temp, it must belong to this session. */
-	if (RELATION_IS_OTHER_TEMP(parent_rel))
-		ereport(ERROR,
-				errcode(ERRCODE_WRONG_OBJECT_TYPE),
-				errmsg("cannot create as partition of temporary relation of another session"));
-
-	/* Look up inheritance ancestors and generate the relation schema. */
-	colList = getAttributesList(parent_rel);
-
-	/* Create a tuple descriptor from the relation schema. */
-	descriptor = BuildDescForRelation(colList);
-
-	/* Look up the access method for the new relation. */
-	relamId = (parent_relform->relam != InvalidOid) ? parent_relform->relam : HEAP_TABLE_AM_OID;
-
-	/* Look up the namespace in which we are supposed to create the relation. */
-	namespaceId =
-		RangeVarGetAndCheckCreationNamespace(newPartName, NoLock, &existingRelid);
-	if (OidIsValid(existingRelid))
-		ereport(ERROR,
-				errcode(ERRCODE_DUPLICATE_TABLE),
-				errmsg("relation \"%s\" already exists", newPartName->relname));
-
-	/*
-	 * We intended to create the partition with the same persistence as the
-	 * parent table, but we still need to recheck because that might be
-	 * affected by the search_path.  If the parent is permanent, so must be
-	 * all of its partitions.
-	 */
-	if (parent_relform->relpersistence != RELPERSISTENCE_TEMP &&
-		newPartName->relpersistence == RELPERSISTENCE_TEMP)
-		ereport(ERROR,
-				errcode(ERRCODE_WRONG_OBJECT_TYPE),
-				errmsg("cannot create a temporary relation as partition of permanent relation \"%s\"",
-					   RelationGetRelationName(parent_rel)));
-
-	/* Permanent rels cannot be partitions belonging to a temporary parent. */
-	if (newPartName->relpersistence != RELPERSISTENCE_TEMP &&
-		parent_relform->relpersistence == RELPERSISTENCE_TEMP)
-		ereport(ERROR,
-				errcode(ERRCODE_WRONG_OBJECT_TYPE),
-				errmsg("cannot create a permanent relation as partition of temporary relation \"%s\"",
-					   RelationGetRelationName(parent_rel)));
-
-	/*
-	 * Select the tablespace for the new partition.  Mirror the logic that
-	 * CREATE TABLE foo PARTITION OF ... uses in DefineRelation: take the
-	 * partitioned parent's explicit tablespace if it has one, otherwise take
-	 * default_tablespace into account, and finally use the database default.
-	 */
-	if (tablespacename && !OraTablespaceIsMissing(tablespacename, false))
-		tablespaceId = get_tablespace_oid(tablespacename, false);
-	else
-		tablespaceId = parent_relform->reltablespace;
-	if (!OidIsValid(tablespaceId))
-		tablespaceId = GetDefaultTablespace(newPartName->relpersistence, false);
-
-	/* Check permissions except when using database's default */
-	if (OidIsValid(tablespaceId) && tablespaceId != MyDatabaseTableSpace)
-	{
-		AclResult	aclresult;
-
-		aclresult = object_aclcheck(TableSpaceRelationId, tablespaceId,
-									GetUserId(), ACL_CREATE);
-		if (aclresult != ACLCHECK_OK)
-			aclcheck_error(aclresult, OBJECT_TABLESPACE,
-						   get_tablespace_name(tablespaceId));
-	}
-
-	/* In all cases disallow placing user relations in pg_global */
-	if (tablespaceId == GLOBALTABLESPACE_OID)
-		ereport(ERROR,
-				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-				 errmsg("only shared relations can be placed in pg_global tablespace")));
-
-	/* The rows would lose their ROWIDs, and all get the same invalid one */
-	if (parent_rel->rd_rel->relhasrowid)
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("cannot split or merge partitions of table \"%s\", because it has ROWIDs",
-						RelationGetRelationName(parent_rel))));
-
-	reloptions = transformRelOptions((Datum) 0, options, NULL, NULL,
-									 true, false);
-	(void) heap_reloptions(RELKIND_RELATION, reloptions, true);
-
-	/* Create the relation. */
-	newRelId = heap_create_with_catalog(newPartName->relname,
-										namespaceId,
-										tablespaceId,
-										InvalidOid,
-										InvalidOid,
-										InvalidOid,
-										ownerId,
-										relamId,
-										descriptor,
-										NIL,
-										RELKIND_RELATION,
-										newPartName->relpersistence,
-										false,
-										false,
-										ONCOMMIT_NOOP,
-										reloptions,
-										true,
-										allowSystemTableMods,
-										true,
-										InvalidOid,
-										false,
-										NULL);
-
-	/*
-	 * We must bump the command counter to make the newly-created relation
-	 * tuple visible for opening.
-	 */
-	CommandCounterIncrement();
-
-	/*
-	 * Create a TOAST table if the table needs one.  MERGE/SPLIT PARTITION
-	 * moves rows from existing partition(s) into new partition(s), which may
-	 * carry out-of-line varlena values that the new relation must be able to
-	 * store.  Also, the new partition must be able to receive out-of-line
-	 * varlena values after the DDL operation is complete.
-	 */
-	NewRelationCreateToastTable(newRelId, (Datum) 0);
-
-	/*
-	 * Open the new partition with no lock, because we already have an
-	 * AccessExclusiveLock placed there after creation.
-	 */
-	newRel = table_open(newRelId, NoLock);
-
-	/* Find or create a work queue entry for the newly created table. */
-	new_partrel_tab = ATGetQueueEntry(wqueue, newRel);
-
-	/* Create constraints, default values, and generated values. */
-	createTableConstraints(wqueue, new_partrel_tab, parent_rel, newRel);
-
-	/*
-	 * Need to call CommandCounterIncrement, so a fresh relcache entry has
-	 * newly installed constraint info.
-	 */
-	CommandCounterIncrement();
-
-	return newRel;
-}
-
-/*
- * MergePartitionsMoveRows: scan partitions to be merged (mergingPartitions)
- * of the partitioned table and move rows into the new partition
- * (newPartRel). We also verify check constraints against these rows.
- */
-static void
-MergePartitionsMoveRows(List **wqueue, List *mergingPartitions, Relation newPartRel)
-{
-	CommandId	mycid;
-	EState	   *estate;
-	AlteredTableInfo *tab;
-	ListCell   *ltab;
-
-	/* The FSM is empty, so don't bother using it. */
-	uint32		ti_options = TABLE_INSERT_SKIP_FSM;
-	BulkInsertState bistate;	/* state of bulk inserts for partition */
-	TupleTableSlot *dstslot;
-
-	/* Find the work queue entry for the new partition table: newPartRel. */
-	tab = ATGetQueueEntry(wqueue, newPartRel);
-
-	/* Generate the constraint and default execution states. */
-	estate = CreateExecutorState();
-
-	buildExpressionExecutionStates(tab, newPartRel, estate);
-
-	mycid = GetCurrentCommandId(true);
-
-	/* Prepare a BulkInsertState for table_tuple_insert. */
-	bistate = GetBulkInsertState();
-
-	/* Create the necessary tuple slot. */
-	dstslot = table_slot_create(newPartRel, NULL);
-
-	foreach_oid(merging_oid, mergingPartitions)
-	{
-		ExprContext *econtext;
-		TupleTableSlot *srcslot;
-		TupleConversionMap *tuple_map;
-		TableScanDesc scan;
-		MemoryContext oldCxt;
-		Snapshot	snapshot;
-		Relation	mergingPartition;
-
-		econtext = GetPerTupleExprContext(estate);
-
-		/*
-		 * Partition is already locked in the transformPartitionCmdForMerge
-		 * function.
-		 */
-		mergingPartition = table_open(merging_oid, NoLock);
-
-		/* Create a source tuple slot for the partition being merged. */
-		srcslot = table_slot_create(mergingPartition, NULL);
-
-		/*
-		 * Map computing for moving attributes of the merged partition to the
-		 * new partition.
-		 */
-		tuple_map = convert_tuples_by_name(RelationGetDescr(mergingPartition),
-										   RelationGetDescr(newPartRel));
-
-		/* Scan through the rows. */
-		snapshot = RegisterSnapshot(GetLatestSnapshot());
-		scan = table_beginscan(mergingPartition, snapshot, 0, NULL,
-							   SO_NONE);
-
-		/*
-		 * Switch to per-tuple memory context and reset it for each tuple
-		 * produced, so we don't leak memory.
-		 */
-		oldCxt = MemoryContextSwitchTo(GetPerTupleMemoryContext(estate));
-
-		while (table_scan_getnextslot(scan, ForwardScanDirection, srcslot))
-		{
-			TupleTableSlot *insertslot;
-
-			CHECK_FOR_INTERRUPTS();
-
-			if (tuple_map)
-			{
-				/* Need to use a map to copy attributes. */
-				insertslot = execute_attr_map_slot(tuple_map->attrMap, srcslot, dstslot);
-			}
-			else
-			{
-				slot_getallattrs(srcslot);
-
-				/* Copy attributes directly. */
-				insertslot = dstslot;
-
-				ExecClearTuple(insertslot);
-
-				memcpy(insertslot->tts_values, srcslot->tts_values,
-					   sizeof(Datum) * srcslot->tts_nvalid);
-				memcpy(insertslot->tts_isnull, srcslot->tts_isnull,
-					   sizeof(bool) * srcslot->tts_nvalid);
-
-				ExecStoreVirtualTuple(insertslot);
-			}
-
-			/*
-			 * Constraints and GENERATED expressions might reference the
-			 * tableoid column, so fill tts_tableOid with the desired value.
-			 * (We must do this each time, because it gets overwritten with
-			 * newrel's OID during storing.)
-			 */
-			insertslot->tts_tableOid = RelationGetRelid(newPartRel);
-
-			/*
-			 * Now, evaluate any generated expressions whose inputs come from
-			 * the new tuple.  We assume these columns won't reference each
-			 * other, so that there's no ordering dependency.
-			 */
-			evaluateGeneratedExpressionsAndCheckConstraints(tab, newPartRel,
-															insertslot, econtext);
-
-			/* Write the tuple out to the new relation. */
-			table_tuple_insert(newPartRel, insertslot, mycid,
-							   ti_options, bistate);
-
-			ResetExprContext(econtext);
-		}
-
-		MemoryContextSwitchTo(oldCxt);
-		table_endscan(scan);
-		UnregisterSnapshot(snapshot);
-
-		if (tuple_map)
-			free_conversion_map(tuple_map);
-
-		ExecDropSingleTupleTableSlot(srcslot);
-		table_close(mergingPartition, NoLock);
-	}
-
-	FreeExecutorState(estate);
-	ExecDropSingleTupleTableSlot(dstslot);
-	FreeBulkInsertState(bistate);
-
-	table_finish_bulk_insert(newPartRel, ti_options);
-
-	/*
-	 * We don't need to process this newPartRel since we already processed it
-	 * here, so delete the ALTER TABLE queue for it.
-	 */
-	foreach(ltab, *wqueue)
-	{
-		tab = (AlteredTableInfo *) lfirst(ltab);
-		if (tab->relid == RelationGetRelid(newPartRel))
-		{
-			*wqueue = list_delete_cell(*wqueue, ltab);
-			break;
-		}
-	}
-}
-
-/*
- * detachPartitionTable: detach partition "child_rel" from partitioned table
- * "parent_rel" with default partition identifier "defaultPartOid"
- */
-static void
-detachPartitionTable(Relation parent_rel, Relation child_rel, Oid defaultPartOid)
-{
-	/* Remove the pg_inherits row first. */
-	RemoveInheritance(child_rel, parent_rel, false);
-
-	/*
-	 * Detaching the partition might involve TOAST table access, so ensure we
-	 * have a valid snapshot.
-	 */
-	PushActiveSnapshot(GetTransactionSnapshot());
-
-	/* Do the final part of detaching. */
-	DetachPartitionFinalize(parent_rel, child_rel, false, defaultPartOid);
-
-	PopActiveSnapshot();
-}
-
-/*
- * equal_oid_lists: return true if two OID lists, each sorted in ascending
- * order, contain the same OIDs in the same order.
- */
-static bool
-equal_oid_lists(const List *a, const List *b)
-{
-	ListCell   *la,
-			   *lb;
-
-	if (list_length(a) != list_length(b))
-		return false;
-
-	forboth(la, a, lb, b)
-	{
-		if (lfirst_oid(la) != lfirst_oid(lb))
-			return false;
-	}
-	return true;
-}
-
-/*
- * Comparator for list_sort() on a list of PartitionIndexExtDepEntry *.
- * Orders by parentIndexOid, then by indexOid as a tiebreaker so conflict
- * reports for different parent indexes are deterministic.
- */
-static int
-cmp_partition_index_ext_dep(const ListCell *a, const ListCell *b)
-{
-	const PartitionIndexExtDepEntry *ea = lfirst(a);
-	const PartitionIndexExtDepEntry *eb = lfirst(b);
-
-	if (ea->parentIndexOid != eb->parentIndexOid)
-		return pg_cmp_u32(ea->parentIndexOid, eb->parentIndexOid);
-	return pg_cmp_u32(ea->indexOid, eb->indexOid);
-}
-
-/*
- * collectPartitionIndexExtDeps: collect extension dependencies from indexes
- * on the given partitions.
- *
- * For each partition index that has a parent partitioned index, we collect
- * extension dependencies. All source partition indexes sharing the same
- * parent partitioned index must depend on exactly the same set of
- * extensions; otherwise an error is raised so that we neither silently drop
- * nor silently add dependencies on the merged partition's index.
- *
- * Indexes that don't have a parent partitioned index (i.e., indexes created
- * directly on a partition without a corresponding parent index) are skipped.
- *
- * The returned list is sorted by parentIndexOid with exactly one entry per
- * parent partitioned index, so applyPartitionIndexExtDeps() can scan it
- * linearly.
- */
-static List *
-collectPartitionIndexExtDeps(List *partitionOids)
-{
-	List	   *collected = NIL;
-	List	   *result = NIL;
-	PartitionIndexExtDepEntry *prev = NULL;
-
-	/*
-	 * Phase 1: collect one entry per (partition index -> parent index) pair,
-	 * with its extension dependency OIDs sorted ascending.
-	 */
-	foreach_oid(partOid, partitionOids)
-	{
-		Relation	partRel;
-		List	   *indexList;
-
-		/*
-		 * Use NoLock since the caller already holds AccessExclusiveLock on
-		 * these partitions.
-		 */
-		partRel = table_open(partOid, NoLock);
-		indexList = RelationGetIndexList(partRel);
-
-		foreach_oid(indexOid, indexList)
-		{
-			Oid			parentIndexOid;
-			PartitionIndexExtDepEntry *entry;
-
-			if (!get_rel_relispartition(indexOid))
-				continue;
-
-			parentIndexOid = get_partition_parent(indexOid, true);
-			if (!OidIsValid(parentIndexOid))
-				continue;
-
-			entry = palloc(sizeof(PartitionIndexExtDepEntry));
-			entry->parentIndexOid = parentIndexOid;
-			entry->indexOid = indexOid;
-			entry->extensionOids = getAutoExtensionsOfObject(RelationRelationId,
-															 indexOid);
-			list_sort(entry->extensionOids, list_oid_cmp);
-
-			collected = lappend(collected, entry);
-		}
-
-		list_free(indexList);
-		table_close(partRel, NoLock);
-	}
-
-	/*
-	 * Phase 2: sort by parentIndexOid so entries sharing a parent index sit
-	 * adjacent.
-	 */
-	list_sort(collected, cmp_partition_index_ext_dep);
-
-	/*
-	 * Phase 3: single linear pass verifying that adjacent entries sharing a
-	 * parent index have identical extension dependencies, and keeping one
-	 * representative entry per parent index.
-	 */
-	foreach_ptr(PartitionIndexExtDepEntry, entry, collected)
-	{
-		if (prev != NULL && prev->parentIndexOid == entry->parentIndexOid)
-		{
-			if (!equal_oid_lists(prev->extensionOids, entry->extensionOids))
-				ereport(ERROR,
-						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-						 errmsg("cannot merge partitions with conflicting extension dependencies"),
-						 errdetail("Partition indexes \"%s\" and \"%s\" depend on different extensions.",
-								   get_rel_name(prev->indexOid),
-								   get_rel_name(entry->indexOid))));
-
-			/* Duplicate entry for the same parent index; discard. */
-			list_free(entry->extensionOids);
-			pfree(entry);
-			continue;
-		}
-
-		result = lappend(result, entry);
-		prev = entry;
-	}
-
-	list_free(collected);
-
-	return result;
-}
-
-/*
- * applyPartitionIndexExtDeps: apply collected extension dependencies to
- * indexes on a new partition.
- *
- * For each index on the new partition, look up its parent index in the
- * extDepState list. If found, record extension dependencies on the new index.
- * extDepState is sorted by parentIndexOid, so the inner scan can bail out
- * as soon as it passes the target OID.
- */
-static void
-applyPartitionIndexExtDeps(Oid newPartOid, List *extDepState)
-{
-	Relation	partRel;
-	List	   *indexList;
-
-	if (extDepState == NIL)
-		return;
-
-	/*
-	 * Use NoLock since the caller already holds AccessExclusiveLock on the
-	 * new partition.
-	 */
-	partRel = table_open(newPartOid, NoLock);
-	indexList = RelationGetIndexList(partRel);
-
-	foreach_oid(indexOid, indexList)
-	{
-		Oid			parentIdxOid;
-
-		if (!get_rel_relispartition(indexOid))
-			continue;
-
-		parentIdxOid = get_partition_parent(indexOid, true);
-		if (!OidIsValid(parentIdxOid))
-			continue;
-
-		foreach_ptr(PartitionIndexExtDepEntry, entry, extDepState)
-		{
-			ObjectAddress indexAddr;
-
-			if (entry->parentIndexOid > parentIdxOid)
-				break;
-			if (entry->parentIndexOid < parentIdxOid)
-				continue;
-
-			ObjectAddressSet(indexAddr, RelationRelationId, indexOid);
-
-			foreach_oid(extOid, entry->extensionOids)
-			{
-				ObjectAddress extAddr;
-
-				ObjectAddressSet(extAddr, ExtensionRelationId, extOid);
-				recordDependencyOn(&indexAddr, &extAddr,
-								   DEPENDENCY_AUTO_EXTENSION);
-			}
-			break;
-		}
-	}
-
-	list_free(indexList);
-	table_close(partRel, NoLock);
-}
-
-/*
- * freePartitionIndexExtDeps: free memory allocated by collectPartitionIndexExtDeps.
- */
-static void
-freePartitionIndexExtDeps(List *extDepState)
-{
-	foreach_ptr(PartitionIndexExtDepEntry, entry, extDepState)
-	{
-		list_free(entry->extensionOids);
-		pfree(entry);
-	}
-	list_free(extDepState);
-}
-
-/*
- * ALTER TABLE <name> MERGE PARTITIONS <partition-list> INTO <partition-name>
- */
-static void
-ATExecMergePartitions(List **wqueue, AlteredTableInfo *tab, Relation rel,
-					  PartitionCmd *cmd, AlterTableUtilityContext *context)
-{
-	Relation	newPartRel;
-	List	   *mergingPartitions = NIL;
-	List	   *extDepState = NIL;
-	Oid			defaultPartOid;
-	Oid			existingRelid;
-	Oid			ownerId = InvalidOid;
-	Oid			save_userid;
-	int			save_sec_context;
-	int			save_nestlevel;
-
-	/*
-	 * Check ownership of merged partitions - partitions with different owners
-	 * cannot be merged. Also, collect the OIDs of these partitions during the
-	 * check.
-	 */
-	foreach_node(RangeVar, name, cmd->partlist)
-	{
-		Relation	mergingPartition;
-
-		/*
-		 * We are going to detach and remove this partition.  We already took
-		 * AccessExclusiveLock lock on transformPartitionCmdForMerge, so here,
-		 * NoLock is fine.
-		 */
-		mergingPartition = table_openrv_extended(name, NoLock, false);
-		Assert(CheckRelationLockedByMe(mergingPartition, AccessExclusiveLock, false));
-
-		if (OidIsValid(ownerId))
-		{
-			/* Do the partitions being merged have different owners? */
-			if (ownerId != mergingPartition->rd_rel->relowner)
-				ereport(ERROR,
-						errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-						errmsg("partitions being merged have different owners"));
-		}
-		else
-			ownerId = mergingPartition->rd_rel->relowner;
-
-		/* Store the next merging partition into the list. */
-		mergingPartitions = lappend_oid(mergingPartitions,
-										RelationGetRelid(mergingPartition));
-
-		table_close(mergingPartition, NoLock);
-	}
-
-	/* Look up the existing relation by the new partition name. */
-	RangeVarGetAndCheckCreationNamespace(cmd->name, NoLock, &existingRelid);
-
-	/*
-	 * Check if this name is already taken.  This helps us to detect the
-	 * situation when one of the merging partitions has the same name as the
-	 * new partition.  Otherwise, this would fail later on anyway, but
-	 * catching this here allows us to emit a nicer error message.
-	 */
-	if (OidIsValid(existingRelid))
-	{
-		if (list_member_oid(mergingPartitions, existingRelid))
-		{
-			/*
-			 * The new partition has the same name as one of the merging
-			 * partitions.
-			 */
-			char		tmpRelName[NAMEDATALEN];
-
-			/* Generate a temporary name. */
-			sprintf(tmpRelName, "merge-%u-%X-tmp", RelationGetRelid(rel), MyProcPid);
-
-			/*
-			 * Rename the existing partition with a temporary name, leaving it
-			 * free for the new partition.  We don't need to care about this
-			 * in the future because we're going to eventually drop the
-			 * existing partition anyway.
-			 */
-			RenameRelationInternal(existingRelid, tmpRelName, true, false);
-
-			/*
-			 * We must bump the command counter to make the new partition
-			 * tuple visible for rename.
-			 */
-			CommandCounterIncrement();
-		}
-		else
-		{
-			ereport(ERROR,
-					errcode(ERRCODE_DUPLICATE_TABLE),
-					errmsg("relation \"%s\" already exists", cmd->name->relname));
-		}
-	}
-
-	defaultPartOid =
-		get_default_oid_from_partdesc(RelationGetPartitionDesc(rel, true));
-
-	/*
-	 * Collect extension dependencies from indexes on the merging partitions.
-	 * We must do this before detaching them, so we can restore the
-	 * dependencies on the new partition's indexes later.
-	 */
-	extDepState = collectPartitionIndexExtDeps(mergingPartitions);
-
-	/* Detach all merging partitions. */
-	foreach_oid(mergingPartitionOid, mergingPartitions)
-	{
-		Relation	child_rel;
-
-		child_rel = table_open(mergingPartitionOid, NoLock);
-
-		detachPartitionTable(rel, child_rel, defaultPartOid);
-
-		table_close(child_rel, NoLock);
-	}
-
-	/*
-	 * Perform a preliminary check to determine whether it's safe to drop all
-	 * merging partitions before we actually do so later. After merging rows
-	 * into the new partitions via MergePartitionsMoveRows, all old partitions
-	 * need to be dropped. However, since the drop behavior is DROP_RESTRICT
-	 * and the merge process (MergePartitionsMoveRows) can be time-consuming,
-	 * performing an early check on the drop eligibility of old partitions is
-	 * preferable.
-	 */
-	foreach_oid(mergingPartitionOid, mergingPartitions)
-	{
-		ObjectAddress object;
-
-		/* Get oid of the later to be dropped relation. */
-		object.objectId = mergingPartitionOid;
-		object.classId = RelationRelationId;
-		object.objectSubId = 0;
-
-		performDeletionCheck(&object, DROP_RESTRICT, PERFORM_DELETION_INTERNAL);
-	}
-
-	/*
-	 * Create a table for the new partition, using the partitioned table as a
-	 * model.
-	 */
-	Assert(OidIsValid(ownerId));
-	newPartRel = createPartitionTable(wqueue, cmd->name, rel, ownerId,
-									  cmd->options, cmd->tablespacename);
-
-	/*
-	 * Switch to the table owner's userid, so that any index functions are run
-	 * as that user.  Also, lockdown security-restricted operations and
-	 * arrange to make GUC variable changes local to this command.
-	 *
-	 * Need to do it after determining the namespace in the
-	 * createPartitionTable() call.
-	 */
-	GetUserIdAndSecContext(&save_userid, &save_sec_context);
-	SetUserIdAndSecContext(ownerId,
-						   save_sec_context | SECURITY_RESTRICTED_OPERATION);
-	save_nestlevel = NewGUCNestLevel();
-	RestrictSearchPath();
-
-	/* Copy data from merged partitions to the new partition. */
-	MergePartitionsMoveRows(wqueue, mergingPartitions, newPartRel);
-
-	/* Drop the current partitions before attaching the new one. */
-	foreach_oid(mergingPartitionOid, mergingPartitions)
-	{
-		ObjectAddress object;
-
-		object.objectId = mergingPartitionOid;
-		object.classId = RelationRelationId;
-		object.objectSubId = 0;
-
-		performDeletion(&object, DROP_RESTRICT, 0);
-	}
-
-	list_free(mergingPartitions);
-
-	/*
-	 * Attach a new partition to the partitioned table. wqueue = NULL:
-	 * verification for each cloned constraint is not needed.
-	 */
-	attachPartitionTable(NULL, rel, newPartRel, cmd->bound);
-
-	/*
-	 * Apply extension dependencies to the new partition's indexes. This
-	 * preserves any "DEPENDS ON EXTENSION" settings from the merged
-	 * partitions.
-	 */
-	applyPartitionIndexExtDeps(RelationGetRelid(newPartRel), extDepState);
-
-	freePartitionIndexExtDeps(extDepState);
-
-	/* Keep the lock until commit. */
-	table_close(newPartRel, NoLock);
-
-	/* Roll back any GUC changes executed by index functions. */
-	AtEOXact_GUC(false, save_nestlevel);
-
-	/* Restore the userid and security context. */
-	SetUserIdAndSecContext(save_userid, save_sec_context);
-}
-
-/*
- * Struct with the context of the new partition for inserting rows from the
- * split partition.
- */
-typedef struct SplitPartitionContext
-{
-	ExprState  *partqualstate;	/* expression for checking a slot for a
-								 * partition (NULL for DEFAULT partition) */
-	BulkInsertState bistate;	/* state of bulk inserts for partition */
-	TupleTableSlot *dstslot;	/* slot for inserting row into partition */
-	AlteredTableInfo *tab;		/* structure with generated column expressions
-								 * and check constraint expressions. */
-	Relation	partRel;		/* relation for partition */
-} SplitPartitionContext;
-
-/*
- * createSplitPartitionContext: create context for partition and fill it
- */
-static SplitPartitionContext *
-createSplitPartitionContext(Relation partRel)
-{
-	SplitPartitionContext *pc;
-
-	pc = palloc0_object(SplitPartitionContext);
-	pc->partRel = partRel;
-
-	/*
-	 * Prepare a BulkInsertState for table_tuple_insert. The FSM is empty, so
-	 * don't bother using it.
-	 */
-	pc->bistate = GetBulkInsertState();
-
-	/* Create a destination tuple slot for the new partition. */
-	pc->dstslot = table_slot_create(pc->partRel, NULL);
-
-	return pc;
-}
-
-/*
- * deleteSplitPartitionContext: delete context for partition
- */
-static void
-deleteSplitPartitionContext(SplitPartitionContext *pc, List **wqueue, uint32 ti_options)
-{
-	ListCell   *ltab;
-
-	ExecDropSingleTupleTableSlot(pc->dstslot);
-	FreeBulkInsertState(pc->bistate);
-
-	table_finish_bulk_insert(pc->partRel, ti_options);
-
-	/*
-	 * We don't need to process this pc->partRel so delete the ALTER TABLE
-	 * queue of it.
-	 */
-	foreach(ltab, *wqueue)
-	{
-		AlteredTableInfo *tab = (AlteredTableInfo *) lfirst(ltab);
-
-		if (tab->relid == RelationGetRelid(pc->partRel))
-		{
-			*wqueue = list_delete_cell(*wqueue, ltab);
-			break;
-		}
-	}
-
-	pfree(pc);
-}
-
-/*
- * SplitPartitionMoveRows: scan split partition (splitRel) of partitioned table
- * (rel) and move rows into new partitions.
- *
- * New partitions description:
- * partlist: list of pointers to SinglePartitionSpec structures.  It contains
- * the partition specification details for all new partitions.
- * newPartRels: list of Relations, new partitions created in
- * ATExecSplitPartition.
- */
-static void
-SplitPartitionMoveRows(List **wqueue, Relation rel, Relation splitRel,
-					   List *partlist, List *newPartRels)
-{
-	/* The FSM is empty, so don't bother using it. */
-	uint32		ti_options = TABLE_INSERT_SKIP_FSM;
-	CommandId	mycid;
-	EState	   *estate;
-	ListCell   *listptr,
-			   *listptr2;
-	TupleTableSlot *srcslot;
-	ExprContext *econtext;
-	TableScanDesc scan;
-	Snapshot	snapshot;
-	MemoryContext oldCxt;
-	List	   *partContexts = NIL;
-	TupleConversionMap *tuple_map;
-	SplitPartitionContext *defaultPartCtx = NULL,
-			   *pc;
-
-	mycid = GetCurrentCommandId(true);
-
-	estate = CreateExecutorState();
-
-	forboth(listptr, partlist, listptr2, newPartRels)
-	{
-		SinglePartitionSpec *sps = (SinglePartitionSpec *) lfirst(listptr);
-
-		pc = createSplitPartitionContext((Relation) lfirst(listptr2));
-
-		/* Find the work queue entry for the new partition table: newPartRel. */
-		pc->tab = ATGetQueueEntry(wqueue, pc->partRel);
-
-		buildExpressionExecutionStates(pc->tab, pc->partRel, estate);
-
-		if (sps->bound->is_default)
-		{
-			/*
-			 * We should not create a structure to check the partition
-			 * constraint for the new DEFAULT partition.
-			 */
-			defaultPartCtx = pc;
-		}
-		else
-		{
-			List	   *partConstraint;
-
-			/* Build expression execution states for partition check quals. */
-			partConstraint = get_qual_from_partbound(rel, sps->bound);
-			partConstraint =
-				(List *) eval_const_expressions(NULL,
-												(Node *) partConstraint);
-			/* Make a boolean expression for ExecCheck(). */
-			partConstraint = list_make1(make_ands_explicit(partConstraint));
-
-			/*
-			 * Map the vars in the constraint expression from rel's attnos to
-			 * splitRel's.
-			 */
-			partConstraint = map_partition_varattnos(partConstraint,
-													 1, splitRel, rel);
-
-			pc->partqualstate =
-				ExecPrepareExpr((Expr *) linitial(partConstraint), estate);
-			Assert(pc->partqualstate != NULL);
-		}
-
-		/* Store partition context into a list. */
-		partContexts = lappend(partContexts, pc);
-	}
-
-	econtext = GetPerTupleExprContext(estate);
-
-	/* Create the necessary tuple slot. */
-	srcslot = table_slot_create(splitRel, NULL);
-
-	/*
-	 * Map computing for moving attributes of the split partition to the new
-	 * partition (for the first new partition, but other new partitions can
-	 * use the same map).
-	 */
-	pc = (SplitPartitionContext *) lfirst(list_head(partContexts));
-	tuple_map = convert_tuples_by_name(RelationGetDescr(splitRel),
-									   RelationGetDescr(pc->partRel));
-
-	/* Scan through the rows. */
-	snapshot = RegisterSnapshot(GetLatestSnapshot());
-	scan = table_beginscan(splitRel, snapshot, 0, NULL,
-						   SO_NONE);
-
-	/*
-	 * Switch to per-tuple memory context and reset it for each tuple
-	 * produced, so we don't leak memory.
-	 */
-	oldCxt = MemoryContextSwitchTo(GetPerTupleMemoryContext(estate));
-
-	while (table_scan_getnextslot(scan, ForwardScanDirection, srcslot))
-	{
-		bool		found = false;
-		TupleTableSlot *insertslot;
-
-		CHECK_FOR_INTERRUPTS();
-
-		econtext->ecxt_scantuple = srcslot;
-
-		/* Search partition for the current slot, srcslot. */
-		foreach(listptr, partContexts)
-		{
-			pc = (SplitPartitionContext *) lfirst(listptr);
-
-			/* skip DEFAULT partition */
-			if (pc->partqualstate && ExecCheck(pc->partqualstate, econtext))
-			{
-				found = true;
-				break;
-			}
-		}
-		if (!found)
-		{
-			/* Use the DEFAULT partition if it exists. */
-			if (defaultPartCtx)
-				pc = defaultPartCtx;
-			else
-				ereport(ERROR,
-						errcode(ERRCODE_CHECK_VIOLATION),
-						errmsg("cannot find partition for split partition row"),
-						errtable(splitRel));
-		}
-
-		if (tuple_map)
-		{
-			/* Need to use a map to copy attributes. */
-			insertslot = execute_attr_map_slot(tuple_map->attrMap, srcslot, pc->dstslot);
-		}
-		else
-		{
-			/* Extract data from the old tuple. */
-			slot_getallattrs(srcslot);
-
-			/* Copy attributes directly. */
-			insertslot = pc->dstslot;
-
-			ExecClearTuple(insertslot);
-
-			memcpy(insertslot->tts_values, srcslot->tts_values,
-				   sizeof(Datum) * srcslot->tts_nvalid);
-			memcpy(insertslot->tts_isnull, srcslot->tts_isnull,
-				   sizeof(bool) * srcslot->tts_nvalid);
-
-			ExecStoreVirtualTuple(insertslot);
-		}
-
-		/*
-		 * Constraints and GENERATED expressions might reference the tableoid
-		 * column, so fill tts_tableOid with the desired value. (We must do
-		 * this each time, because it gets overwritten with newrel's OID
-		 * during storing.)
-		 */
-		insertslot->tts_tableOid = RelationGetRelid(pc->partRel);
-
-		/*
-		 * Now, evaluate any generated expressions whose inputs come from the
-		 * new tuple.  We assume these columns won't reference each other, so
-		 * that there's no ordering dependency.
-		 */
-		evaluateGeneratedExpressionsAndCheckConstraints(pc->tab, pc->partRel,
-														insertslot, econtext);
-
-		/* Write the tuple out to the new relation. */
-		table_tuple_insert(pc->partRel, insertslot, mycid,
-						   ti_options, pc->bistate);
-
-		ResetExprContext(econtext);
-	}
-
-	MemoryContextSwitchTo(oldCxt);
-
-	table_endscan(scan);
-	UnregisterSnapshot(snapshot);
-
-	if (tuple_map)
-		free_conversion_map(tuple_map);
-
-	ExecDropSingleTupleTableSlot(srcslot);
-
-	FreeExecutorState(estate);
-
-	foreach_ptr(SplitPartitionContext, spc, partContexts)
-		deleteSplitPartitionContext(spc, wqueue, ti_options);
-}
-
-/*
- * ALTER TABLE <name> SPLIT PARTITION <partition-name> INTO <partition-list>
- */
-static void
-ATExecSplitPartition(List **wqueue, AlteredTableInfo *tab, Relation rel,
-					 PartitionCmd *cmd, AlterTableUtilityContext *context)
-{
-	Relation	splitRel;
-	Oid			splitRelOid;
-	ListCell   *listptr,
-			   *listptr2;
-	bool		isSameName = false;
-	char		tmpRelName[NAMEDATALEN];
-	List	   *newPartRels = NIL;
-	List	   *extDepState = NIL;
-	ObjectAddress object;
-	Oid			defaultPartOid;
-	Oid			save_userid;
-	int			save_sec_context;
-	int			save_nestlevel;
-	List	   *splitPartList;
-
-	defaultPartOid = get_default_oid_from_partdesc(RelationGetPartitionDesc(rel, true));
-
-	/*
-	 * Partition is already locked in the transformPartitionCmdForSplit
-	 * function.
-	 */
-	splitRel = table_openrv(cmd->name, NoLock);
-
-	splitRelOid = RelationGetRelid(splitRel);
-
-	/* Check descriptions of new partitions. */
-	foreach_node(SinglePartitionSpec, sps, cmd->partlist)
-	{
-		Oid			existingRelid;
-
-		/* Look up the existing relation by the new partition name. */
-		RangeVarGetAndCheckCreationNamespace(sps->name, NoLock, &existingRelid);
-
-		/*
-		 * This would fail later on anyway if the relation already exists. But
-		 * by catching it here, we can emit a nicer error message.
-		 */
-		if (existingRelid == splitRelOid && !isSameName)
-			/* One new partition can have the same name as a split partition. */
-			isSameName = true;
-		else if (OidIsValid(existingRelid))
-			ereport(ERROR,
-					errcode(ERRCODE_DUPLICATE_TABLE),
-					errmsg("relation \"%s\" already exists", sps->name->relname));
-	}
-
-	/*
-	 * Collect extension dependencies from indexes on the split partition. We
-	 * must do this before detaching it, so we can restore the dependencies on
-	 * the new partitions' indexes later.
-	 */
-	splitPartList = list_make1_oid(splitRelOid);
-
-	extDepState = collectPartitionIndexExtDeps(splitPartList);
-	list_free(splitPartList);
-
-	/* Detach the split partition. */
-	detachPartitionTable(rel, splitRel, defaultPartOid);
-
-	/*
-	 * Perform a preliminary check to determine whether it's safe to drop the
-	 * split partition before we actually do so later. After merging rows into
-	 * the new partitions via SplitPartitionMoveRows, all old partitions need
-	 * to be dropped. However, since the drop behavior is DROP_RESTRICT and
-	 * the merge process (SplitPartitionMoveRows) can be time-consuming,
-	 * performing an early check on the drop eligibility of old partitions is
-	 * preferable.
-	 */
-	object.objectId = splitRelOid;
-	object.classId = RelationRelationId;
-	object.objectSubId = 0;
-	performDeletionCheck(&object, DROP_RESTRICT, PERFORM_DELETION_INTERNAL);
-
-	/*
-	 * If a new partition has the same name as the split partition, then we
-	 * should rename the split partition to reuse its name.
-	 */
-	if (isSameName)
-	{
-		/*
-		 * We must bump the command counter to make the split partition tuple
-		 * visible for renaming.
-		 */
-		CommandCounterIncrement();
-		/* Rename partition. */
-		sprintf(tmpRelName, "split-%u-%X-tmp", RelationGetRelid(rel), MyProcPid);
-		RenameRelationInternal(splitRelOid, tmpRelName, true, false);
-
-		/*
-		 * We must bump the command counter to make the split partition tuple
-		 * visible after renaming.
-		 */
-		CommandCounterIncrement();
-	}
-
-	/* Create new partitions (like a split partition), without indexes. */
-	foreach_node(SinglePartitionSpec, sps, cmd->partlist)
-	{
-		Relation	newPartRel;
-
-		newPartRel = createPartitionTable(wqueue, sps->name, rel,
-										  splitRel->rd_rel->relowner,
-										  sps->options, sps->tablespacename);
-		newPartRels = lappend(newPartRels, newPartRel);
-	}
-
-	/*
-	 * Switch to the table owner's userid, so that any index functions are run
-	 * as that user.  Also, lockdown security-restricted operations and
-	 * arrange to make GUC variable changes local to this command.
-	 *
-	 * Need to do it after determining the namespace in the
-	 * createPartitionTable() call.
-	 */
-	GetUserIdAndSecContext(&save_userid, &save_sec_context);
-	SetUserIdAndSecContext(splitRel->rd_rel->relowner,
-						   save_sec_context | SECURITY_RESTRICTED_OPERATION);
-	save_nestlevel = NewGUCNestLevel();
-	RestrictSearchPath();
-
-	/* Copy data from the split partition to the new partitions. */
-	SplitPartitionMoveRows(wqueue, rel, splitRel, cmd->partlist, newPartRels);
-	/* Keep the lock until commit. */
-	table_close(splitRel, NoLock);
-
-	/* Attach new partitions to the partitioned table. */
-	forboth(listptr, cmd->partlist, listptr2, newPartRels)
-	{
-		SinglePartitionSpec *sps = (SinglePartitionSpec *) lfirst(listptr);
-		Relation	newPartRel = (Relation) lfirst(listptr2);
-
-		/*
-		 * wqueue = NULL: verification for each cloned constraint is not
-		 * needed.
-		 */
-		attachPartitionTable(NULL, rel, newPartRel, sps->bound);
-
-		/*
-		 * Apply extension dependencies to the new partition's indexes. This
-		 * preserves any "DEPENDS ON EXTENSION" settings from the split
-		 * partition.
-		 */
-		applyPartitionIndexExtDeps(RelationGetRelid(newPartRel), extDepState);
-
-		/* Keep the lock until commit. */
-		table_close(newPartRel, NoLock);
-	}
-
-	freePartitionIndexExtDeps(extDepState);
-
-	/* Drop the split partition. */
-	object.classId = RelationRelationId;
-	object.objectId = splitRelOid;
-	object.objectSubId = 0;
-	/* Probably DROP_CASCADE is not needed. */
-	performDeletion(&object, DROP_RESTRICT, 0);
-
-	/* Roll back any GUC changes executed by index functions. */
-	AtEOXact_GUC(false, save_nestlevel);
-
-	/* Restore the userid and security context. */
-	SetUserIdAndSecContext(save_userid, save_sec_context);
-}
+/* SPLIT PARTITION and MERGE PARTITIONS, for Oracle mode */
+#include "ora_split_merge.c.inc"
 
 /*
  * ValidateRelationForeignKeys

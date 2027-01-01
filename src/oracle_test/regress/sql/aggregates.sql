@@ -150,6 +150,18 @@ SELECT corr(g, 0.09), regr_r2(g, 0.09), regr_slope(g, 0.09), regr_intercept(g, 0
 SELECT corr(1.3 + g * 1e-16, 1.3 + g * 1e-16)
   FROM generate_series(1, 3) g;
 
+-- verify that we handle Inf/NaN the same regardless of position
+with data(x) as (values (1::float8),(2::float8),(3::float8))
+select covar_pop(x, 0::float8) from data;
+with data(x) as (values ('Inf'::float8),(2::float8),(3::float8))
+select covar_pop(x, 0::float8) from data;
+with data(x) as (values (1::float8),('Inf'::float8),(3::float8))
+select covar_pop(x, 0::float8) from data;
+with data(x) as (values ('NaN'::float8),(2::float8),(3::float8))
+select covar_pop(x, 0::float8) from data;
+with data(x) as (values (1::float8),('NaN'::float8),(3::float8))
+select covar_pop(x, 0::float8) from data;
+
 -- check some cases that formerly suffered from internal overflow/underflow
 SELECT corr(1e-100 + g * 1e-105, 1e-100 + g * 1e-105),
        regr_r2(1e-100 + g * 1e-105, 1e-100 + g * 1e-105)
@@ -169,6 +181,32 @@ SELECT corr(g, 'NaN'), regr_r2(g, 'NaN') FROM generate_series(1, 30) g;
 SELECT corr(0.1, 'NaN'), regr_r2(0.1, 'NaN') FROM generate_series(1, 30) g;
 SELECT corr('NaN', 0.1), regr_r2('NaN', 0.1) FROM generate_series(1, 30) g;
 SELECT corr('NaN', 'NaN'), regr_r2('NaN', 'NaN') FROM generate_series(1, 30) g;
+
+-- float8_regr_combine must treat constant inputs, and Inf/NaN with a
+-- constant other input, the same way float8_regr_accum does, so that
+-- partial aggregation gives the same results as a serial plan
+CREATE TABLE regr_part (k int, x float8, y float8) PARTITION BY LIST (k);
+CREATE TABLE regr_part_1 PARTITION OF regr_part FOR VALUES IN (1);
+CREATE TABLE regr_part_2 PARTITION OF regr_part FOR VALUES IN (2);
+CREATE TABLE regr_part_3 PARTITION OF regr_part FOR VALUES IN (3);
+INSERT INTO regr_part SELECT 1 + g % 3, 1.0 / 3, g FROM generate_series(1, 80) g;
+ANALYZE regr_part;
+SET enable_partitionwise_aggregate = on;
+EXPLAIN (COSTS OFF)
+SELECT corr(x, x) FROM regr_part;
+SELECT corr(x, x), regr_r2(x, x), regr_slope(y, x), regr_sxx(y, x), covar_pop(x, y)
+FROM regr_part;
+-- an Inf or NaN in one partition, the other input constant
+INSERT INTO regr_part VALUES (2, 'Infinity', 1);
+SELECT covar_pop(x, 0::float8), covar_pop(0::float8, x) FROM regr_part;
+UPDATE regr_part SET x = 'NaN' WHERE x = 'Infinity';
+SELECT covar_pop(x, 0::float8), covar_pop(0::float8, x) FROM regr_part;
+RESET enable_partitionwise_aggregate;
+SELECT covar_pop(x, 0::float8), covar_pop(0::float8, x) FROM regr_part;
+DELETE FROM regr_part WHERE x = 'NaN';
+SELECT corr(x, x), regr_r2(x, x), regr_slope(y, x), regr_sxx(y, x), covar_pop(x, y)
+FROM regr_part;
+DROP TABLE regr_part;
 
 -- test accum and combine functions directly
 CREATE TABLE regr_test (x float8, y float8);
@@ -190,8 +228,16 @@ SELECT float8_regr_combine('{3,60,200,750,20000,2000,1,NaN}'::float8[],
                            '{0,0,0,0,0,0,0,0}'::float8[]);
 SELECT float8_regr_combine('{0,0,0,0,0,0,0,0}'::float8[],
                            '{2,180,200,740,57800,-3400,NaN,1}'::float8[]);
-SELECT float8_regr_combine('{3,60,200,750,20000,2000,7,8}'::float8[],
-                           '{2,180,200,740,57800,-3400,7,9}'::float8[]);
+SELECT float8_regr_combine('{3,60,200,750,20000,2000,NaN,NaN}'::float8[],
+                           '{2,180,200,740,57800,-3400,NaN,NaN}'::float8[]);
+-- overflow of Sx, and of the Sxx correction term, must be reported
+SELECT float8_regr_combine('{1,1e308,0,1,0,0,1e308,1}'::float8[],
+                           '{1,1e308,0,1,0,0,1e308,1}'::float8[]);
+SELECT float8_regr_combine('{1,1e308,0,1,0,0,1e308,1}'::float8[],
+                           '{1,-1e308,0,1,0,0,-1e308,1}'::float8[]);
+-- but an infinite input is not an overflow
+SELECT float8_regr_combine('{1,Infinity,NaN,1,0,NaN,Infinity,1}'::float8[],
+                           '{1,1,0,1,0,0,1,1}'::float8[]);
 DROP TABLE regr_test;
 
 -- test count, distinct
@@ -589,27 +635,62 @@ alter table t2 alter column z drop not null;
 create unique index t2_z_uidx on t2(z) nulls not distinct;
 explain (costs off) select y,z from t2 group by y,z;
 
--- A unique index proves uniqueness only under its own opfamily.  When the
--- GROUP BY's eqop comes from a different opfamily with looser equality,
--- rows the index regards as distinct can collapse into one GROUP BY group,
--- so the index is not usable for removing redundant columns.
-create type t_rec as (x numeric);
-create temp table t_opf (a t_rec not null, b text);
-create unique index on t_opf (a record_image_ops);
--- (1.0) and (1.00) are bytewise distinct but logically equal as records;
--- the index admits both, but GROUP BY a (default record_ops) would merge
--- them, so b must be retained as a grouping key.
-insert into t_opf values (row(1.0)::t_rec, 'X'), (row(1.00)::t_rec, 'Y');
+-- But not if the table is nullable by an outer join, as null-extended rows
+-- would be conflated with the row having a NULL in the indexed column.
 explain (costs off)
-select a, b from t_opf group by a, b order by b;
-select a, b from t_opf group by a, b order by b;
-drop table t_opf;
-drop type t_rec;
+select t2.y,t2.z from t1 left join t2 on true group by t2.y,t2.z;
 
 drop table t1 cascade;
 drop table t2;
 drop table t3;
 drop table p_t1;
+
+-- A composite type used by the tests below to exercise the asymmetry
+-- between record_ops (per-field equality, the default) and record_image_ops
+-- (bytewise equality): values like row(1.0) and row(1.00) are field-equal
+-- but byte-distinct.
+create type avg_rec as (x numeric);
+
+-- A unique index proves uniqueness only under its own opfamily.  When the
+-- GROUP BY's eqop comes from a different opfamily with looser equality,
+-- rows the index regards as distinct can collapse into one GROUP BY group,
+-- so the index is not usable for removing redundant columns.
+create temp table t_opf (a avg_rec not null, b text);
+create unique index on t_opf (a record_image_ops);
+-- (1.0) and (1.00) are bytewise distinct but logically equal as records;
+-- the index admits both, but GROUP BY a (default record_ops) would merge
+-- them, so b must be retained as a grouping key.
+insert into t_opf values (row(1.0)::avg_rec, 'X'), (row(1.00)::avg_rec, 'Y');
+explain (costs off)
+select a, b from t_opf group by a, b order by b;
+select a, b from t_opf group by a, b order by b;
+drop table t_opf;
+
+-- A HAVING clause that uses an equality operator from a different opfamily
+-- than the GROUP BY's eqop must NOT be pushed down to WHERE.
+create temp table t_having (id int, a avg_rec);
+insert into t_having values
+  (1, row(1.0)::avg_rec),
+  (2, row(1.00)::avg_rec),
+  (3, row(2)::avg_rec);
+
+-- the clause must stay in HAVING
+explain (costs off)
+select a, count(*) from t_having group by a having a *= row(1.0)::avg_rec;
+select a, count(*) from t_having group by a having a *= row(1.0)::avg_rec;
+
+-- the clause must stay in HAVING
+explain (costs off)
+select a, count(*) from t_having group by a having a *= any (array[row(1.0)::avg_rec]);
+select a, count(*) from t_having group by a having a *= any (array[row(1.0)::avg_rec]);
+
+-- the clause can be pushed down to WHERE
+explain (costs off)
+select a, count(*) from t_having group by a having a = row(1.0)::avg_rec;
+select a, count(*) from t_having group by a having a = row(1.0)::avg_rec;
+
+drop table t_having;
+drop type avg_rec;
 
 --
 -- Test GROUP BY matching of join columns that are type-coerced due to USING
@@ -782,6 +863,23 @@ select aggfns(distinct a,a,c order by a)
 select aggfns(distinct a,b,c order by a,c using ~<~,b)
   from (values (1,3,'foo'),(0,null,null),(2,2,'bar'),(3,1,'baz')) v(a,b,c),
        generate_series(1,2) i;
+
+-- single input sorted on two keys; 0 and -0 differ only for *<
+select array_agg(distinct r order by r using <, r using *<)
+  from (values (row(-0.0::float8)), (row(0.0::float8))) v(r),
+       generate_series(1,2) i;
+
+-- check again for the non-presorted aggregate code
+set enable_presorted_aggregate to off;
+select array_agg(distinct r order by r using <, r using *<)
+  from (values (row(-0.0::float8)), (row(0.0::float8))) v(r),
+       generate_series(1,2) i;
+
+-- likewise, but without DISTINCT; the second sort key must not be ignored
+select array_agg(r order by r using <, r using *<)
+  from (values (row(-0.0::float8)), (row(0.0::float8))) v(r);
+
+reset enable_presorted_aggregate;
 
 -- test a more complex permutation that has previous caused issues
 select
@@ -1659,6 +1757,7 @@ analyze agg_data_20k;
 
 set enable_hashagg = false;
 
+set jit = on;
 set jit_above_cost = 0;
 
 explain (costs off)
@@ -1681,6 +1780,7 @@ select * from
     group by g/2) as s;
 
 set jit_above_cost to default;
+set jit to default;
 
 create table agg_group_3 as
 select (g/2)::numeric as c1, sum(7::int4) as c2, count(*) as c3
@@ -1695,6 +1795,7 @@ select (g/2)::numeric as c1, array_agg(g::numeric) as c2, count(*) as c3
 set enable_hashagg = true;
 set enable_sort = false;
 
+set jit = on;
 set jit_above_cost = 0;
 
 explain (costs off)
@@ -1717,6 +1818,7 @@ select * from
     group by g/2) as s;
 
 set jit_above_cost to default;
+set jit to default;
 
 create table agg_hash_3 as
 select (g/2)::numeric as c1, sum(7::int4) as c2, count(*) as c3

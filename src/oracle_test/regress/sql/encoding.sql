@@ -226,6 +226,18 @@ ALTER TABLE toast_3b_utf8 RENAME TO toast_4b_utf8;
 UPDATE toast_4b_utf8 SET c = repeat(U&'\+01F680', 3000);
 SELECT SUBSTRING(c FROM 3000 FOR 1) FROM toast_4b_utf8;
 
+-- ascii() and multibyte characters
+SELECT ascii(test_bytea_to_text('\xc3'));
+SELECT ascii(test_bytea_to_text('\xe2'));
+SELECT ascii(test_bytea_to_text('\xe282'));
+SELECT ascii(test_bytea_to_text('\xf0'));
+SELECT ascii(test_bytea_to_text('\xf09f'));
+SELECT ascii(test_bytea_to_text('\xf09f98'));
+-- invalid continuation byte
+SELECT ascii(test_bytea_to_text('\xc3ff'));
+-- invalid leading byte
+SELECT ascii(test_bytea_to_text('\x80'));
+
 DROP TABLE encoding_tests;
 DROP TABLE toast_4b_utf8;
 DROP FUNCTION test_encoding;
@@ -239,7 +251,17 @@ DROP FUNCTION test_text_to_bytea;
 
 -- substring slow path: multi-byte escape char vs. multi-byte pattern char.
 SELECT SUBSTRING('a' SIMILAR U&'\00AC' ESCAPE U&'\00A7');
+-- SIMILAR TO slow path: multi-byte character at the beginning of a
+-- character class, plain or escaped.
+EXPLAIN (COSTS OFF) SELECT * FROM TEXT_TBL WHERE f1 SIMILAR TO U&'[\00E9]_' ESCAPE U&'\00FC';
+EXPLAIN (COSTS OFF) SELECT * FROM TEXT_TBL WHERE f1 SIMILAR TO U&'[\00FC\00E9]_' ESCAPE U&'\00FC';
 -- Levenshtein distance metric: exercise character length cache.
 SELECT U&"real\00A7_name" FROM (select 1) AS x(real_name);
 -- JSON errcontext: truncate long data.
 SELECT repeat(U&'\00A7', 30)::json;
+
+-- GUC report with a value that cannot be converted to client_encoding.
+SET client_encoding = 'LATIN1';
+SET timezone = U&'<\20AC>-3';
+RESET timezone;
+RESET client_encoding;

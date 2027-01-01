@@ -563,8 +563,10 @@ strip_marks(const char *str)
 	chars = palloc((len + 1) * sizeof(char32_t));
 	for (n = 0; *str; n++)
 	{
+		int			clen = pg_mblen_cstr(str);
+
 		chars[n] = utf8_to_unicode((const unsigned char *) str);
-		str += pg_utf_mblen((const unsigned char *) str);
+		str += clen;
 	}
 	chars[n] = 0;
 

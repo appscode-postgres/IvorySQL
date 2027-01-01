@@ -110,12 +110,19 @@ $node_standby->append_conf(
 $node_standby->start;
 
 # 1. Make sure that WAIT FOR works: add new content to
-# primary and memorize primary's insert LSN, then wait for that LSN to be
+# primary and memorize primary's flush LSN, then wait for that LSN to be
 # replayed on standby.
+#
+# Here and in the other checks of standby modes that compare a position with
+# the target after WAIT, take the target from pg_current_wal_flush_lsn().  The
+# commit is flushed, and unlike pg_current_wal_insert_lsn(), the flush LSN
+# never points past a page header, which WAIT would treat as the page start
+# (see section 11e).  The checks of primary_flush mode need a target that
+# isn't flushed yet; see section 3.
 $node_primary->safe_psql('postgres',
 	"INSERT INTO wait_test VALUES (generate_series(11, 20))");
 my $lsn1 =
-  $node_primary->safe_psql('postgres', "SELECT pg_current_wal_insert_lsn()");
+  $node_primary->safe_psql('postgres', "SELECT pg_current_wal_flush_lsn()");
 my $output = $node_standby->safe_psql(
 	'postgres', qq[
 	WAIT FOR LSN '${lsn1}' WITH (timeout '1d');
@@ -147,7 +154,7 @@ ok((split("\n", $output))[-1] eq 30,
 $node_primary->safe_psql('postgres',
 	"INSERT INTO wait_test VALUES (generate_series(31, 40))");
 my $lsn_write =
-  $node_primary->safe_psql('postgres', "SELECT pg_current_wal_insert_lsn()");
+  $node_primary->safe_psql('postgres', "SELECT pg_current_wal_flush_lsn()");
 $output = $node_standby->safe_psql(
 	'postgres', qq[
 	WAIT FOR LSN '${lsn_write}' WITH (MODE 'standby_write', timeout '1d');
@@ -161,7 +168,7 @@ ok( (split("\n", $output))[-1] >= 0,
 $node_primary->safe_psql('postgres',
 	"INSERT INTO wait_test VALUES (generate_series(41, 50))");
 my $lsn_flush =
-  $node_primary->safe_psql('postgres', "SELECT pg_current_wal_insert_lsn()");
+  $node_primary->safe_psql('postgres', "SELECT pg_current_wal_flush_lsn()");
 $output = $node_standby->safe_psql(
 	'postgres', qq[
 	WAIT FOR LSN '${lsn_flush}' WITH (MODE 'standby_flush', timeout '1d');
@@ -172,11 +179,12 @@ ok( (split("\n", $output))[-1] >= 0,
 	"standby flushed WAL up to target LSN after WAIT FOR with MODE 'standby_flush'"
 );
 
-# Check primary_flush mode on primary
-$node_primary->safe_psql('postgres',
-	"INSERT INTO wait_test VALUES (generate_series(51, 60))");
-my $lsn_primary_flush =
-  $node_primary->safe_psql('postgres', "SELECT pg_current_wal_insert_lsn()");
+# Check primary_flush mode on primary.  The flush LSN would be reached
+# already, so take the target from the end of a nontransactional logical
+# message that isn't flushed when written.  Like the flush LSN, the end of a
+# record never points past a page header.
+my $lsn_primary_flush = $node_primary->safe_psql('postgres',
+	"SELECT pg_logical_emit_message(false, 'wait_test', 'x', false)");
 $output = $node_primary->safe_psql(
 	'postgres', qq[
 	WAIT FOR LSN '${lsn_primary_flush}' WITH (MODE 'primary_flush', timeout '1d');
@@ -282,14 +290,38 @@ $node_standby->psql(
 ok($stderr =~ /recovery is in progress/,
 	"get an error when running primary_flush on the standby");
 
+# A transaction-snapshot-mode transaction has no snapshot until its first
+# query, so WAIT FOR is allowed before that point.  The target is already
+# replayed here, so the command returns immediately.
+$output = $node_standby->safe_psql('postgres',
+	"BEGIN ISOLATION LEVEL REPEATABLE READ; WAIT FOR LSN '${lsn2}'; COMMIT;");
+ok($output eq "success",
+	"WAIT FOR is allowed before the transaction snapshot is taken");
+
 $node_standby->psql(
 	'postgres',
 	"BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1; WAIT FOR LSN '${lsn3}';",
 	stderr => \$stderr);
 ok( $stderr =~
-	  /WAIT FOR must be called without an active or registered snapshot/,
+	  /WAIT cannot be executed while the current transaction holds a snapshot/,
 	"get an error when running in a transaction with an isolation level higher than REPEATABLE READ"
 );
+ok( $stderr =~
+	  /isolation level higher than READ COMMITTED, so it holds a snapshot/,
+	"the isolation level is given as the reason when it is the reason");
+
+# The same error at READ COMMITTED must not blame the isolation level.
+$node_standby->psql(
+	'postgres',
+	"BEGIN; DECLARE c CURSOR FOR SELECT 1; WAIT FOR LSN '${lsn3}';",
+	stderr => \$stderr);
+ok( $stderr =~
+	  /WAIT cannot be executed while the current transaction holds a snapshot/,
+	"get an error when a cursor holds a snapshot");
+unlike(
+	$stderr,
+	qr/isolation level/,
+	"the isolation level is not blamed at READ COMMITTED");
 
 # Test wrapping WAIT FOR into function, procedure, and anonymous DO block --
 # should error
@@ -315,21 +347,21 @@ $node_standby->psql(
 	'postgres',
 	"SELECT pg_wal_replay_wait_wrap('${lsn3}');",
 	stderr => \$stderr);
-ok($stderr =~ /WAIT FOR can only be executed as a top-level statement/,
+ok($stderr =~ /WAIT can only be executed as a top-level statement/,
 	"get an error when running within a function");
 
 $node_standby->psql(
 	'postgres',
 	"CALL pg_wal_replay_wait_proc('${lsn3}');",
 	stderr => \$stderr);
-ok($stderr =~ /WAIT FOR can only be executed as a top-level statement/,
+ok($stderr =~ /WAIT can only be executed as a top-level statement/,
 	"get an error when running within a procedure");
 
 $node_standby->psql(
 	'postgres',
 	"DO \$\$ BEGIN EXECUTE format('WAIT FOR LSN %L;', '${lsn3}'); END \$\$;",
 	stderr => \$stderr);
-ok($stderr =~ /WAIT FOR can only be executed as a top-level statement/,
+ok($stderr =~ /WAIT can only be executed as a top-level statement/,
 	"get an error when running within a DO block");
 
 # 6. Check parameter validation error cases on standby before promotion
@@ -342,6 +374,14 @@ $node_standby->psql(
 	"WAIT FOR LSN '${test_lsn}' WITH (timeout '-1000ms');",
 	stderr => \$stderr);
 ok($stderr =~ /timeout cannot be negative/, "get error for negative timeout");
+
+# Test out of range timeout
+$node_standby->psql(
+	'postgres',
+	"WAIT FOR LSN '${test_lsn}' WITH (timeout '2147483648ms');",
+	stderr => \$stderr);
+ok($stderr =~ /invalid timeout value: "2147483648ms"/,
+	"get error for out of range timeout");
 
 # Test unknown parameter with WITH clause
 $node_standby->psql(
@@ -407,6 +447,12 @@ $output = $node_standby->safe_psql(
 ok($output eq "timeout",
 	"WAIT FOR WITH clause returns correct timeout status");
 
+# Test maximum timeout
+$output = $node_standby->safe_psql(
+	'postgres', qq[
+	WAIT FOR LSN '${lsn2}' WITH (timeout '2147483647ms', no_throw);]);
+ok($output eq "success", "maximum timeout value is accepted");
+
 # Test WITH clause error case - invalid option
 $node_standby->psql(
 	'postgres',
@@ -430,6 +476,42 @@ $node_standby->psql(
 	stderr => \$stderr);
 ok( $stderr =~ /conflicting or redundant options/,
 	"get error for duplicate MODE parameter");
+
+# An unsatisfied standby_replay wait must be rejected when the backend holds
+# a lock.  The relation lock covers the direct two-process cycle, while the
+# advisory lock is the return edge in the indirect three-process cycle.  The
+# short timeout keeps these tests bounded if the check regresses.
+$node_standby->psql(
+	'postgres', qq[
+	BEGIN;
+	SELECT count(*) FROM wait_test;
+	WAIT FOR LSN '${lsn3}' WITH (timeout '100ms');],
+	stderr => \$stderr);
+like(
+	$stderr,
+	qr/cannot wait for a standby LSN while holding locks/,
+	"reject replay wait while holding a relation lock");
+
+$node_standby->psql(
+	'postgres', qq[
+	BEGIN;
+	SELECT pg_advisory_xact_lock(42);
+	WAIT FOR LSN '${lsn3}' WITH (timeout '100ms');],
+	stderr => \$stderr);
+like(
+	$stderr,
+	qr/cannot wait for a standby LSN while holding locks/,
+	"reject replay wait while holding an advisory lock");
+
+# A wait whose target has already been reached returns without sleeping, so it
+# cannot join a cycle and stays allowed regardless of the locks held.
+my $reached = $node_standby->safe_psql(
+	'postgres', qq[
+	BEGIN;
+	LOCK TABLE wait_test IN ACCESS SHARE MODE;
+	WAIT FOR LSN '${lsn1}';]);
+is($reached, 'success',
+	"allow an already-reached wait while holding a relation lock");
 
 # 7a. Check the scenario of multiple standby_replay waiters.  We make 5
 # background psql sessions each waiting for a corresponding insertion.  When
@@ -498,7 +580,7 @@ for (my $i = 0; $i < 5; $i++)
 		"INSERT INTO wait_test VALUES (100 + ${i});");
 	$write_lsns[$i] =
 	  $node_primary->safe_psql('postgres',
-		"SELECT pg_current_wal_insert_lsn()");
+		"SELECT pg_current_wal_flush_lsn()");
 }
 
 # Start standby_write waiters (they will block since walreceiver is stopped)
@@ -550,7 +632,7 @@ for (my $i = 0; $i < 5; $i++)
 		"INSERT INTO wait_test VALUES (200 + ${i});");
 	$flush_lsns[$i] =
 	  $node_primary->safe_psql('postgres',
-		"SELECT pg_current_wal_insert_lsn()");
+		"SELECT pg_current_wal_flush_lsn()");
 }
 
 # Start standby_flush waiters (they will block since walreceiver is stopped)
@@ -608,7 +690,7 @@ $node_standby->safe_psql('postgres', "SELECT pg_wal_replay_pause();");
 $node_primary->safe_psql('postgres',
 	"INSERT INTO wait_test VALUES (generate_series(301, 310));");
 my $mixed_target_lsn =
-  $node_primary->safe_psql('postgres', "SELECT pg_current_wal_insert_lsn()");
+  $node_primary->safe_psql('postgres', "SELECT pg_current_wal_flush_lsn()");
 
 # Start 6 waiters: 2 for each mode
 my @mixed_sessions;
@@ -658,15 +740,13 @@ ok($output eq 't',
 
 # 7e. Check the scenario of multiple primary_flush waiters on primary.
 # We start 5 background sessions waiting for different LSNs with primary_flush
-# mode.  Each waiter logs when done.
+# mode.  Each waiter logs when done.  As in section 3, the targets are ends of
+# logical messages that aren't flushed when written.
 my @primary_flush_lsns;
 for (my $i = 0; $i < 5; $i++)
 {
-	$node_primary->safe_psql('postgres',
-		"INSERT INTO wait_test VALUES (400 + ${i});");
-	$primary_flush_lsns[$i] =
-	  $node_primary->safe_psql('postgres',
-		"SELECT pg_current_wal_insert_lsn()");
+	$primary_flush_lsns[$i] = $node_primary->safe_psql('postgres',
+		"SELECT pg_logical_emit_message(false, 'wait_test', '$i', false)");
 }
 
 my $primary_flush_log_offset = -s $node_primary->logfile;
@@ -684,7 +764,7 @@ for (my $i = 0; $i < 5; $i++)
 	]);
 }
 
-# The WAL should already be flushed, so waiters should complete quickly
+# The WAL writer flushes the messages soon, so waiters should complete quickly
 for (my $i = 0; $i < 5; $i++)
 {
 	$node_primary->wait_for_log("primary_flush_done $i",
@@ -997,16 +1077,40 @@ $rcv_primary->wait_for_catchup($rcv_standby);
 # currentLSN.  Stop the walreceiver before pausing replay (stopping
 # after pause can hang -- see section 7d) so both replay and
 # walreceiver positions are frozen.
-stop_walreceiver($rcv_standby);
-$rcv_standby->safe_psql('postgres', "SELECT pg_wal_replay_pause()");
-$rcv_standby->poll_query_until('postgres',
-	"SELECT pg_get_wal_replay_pause_state() = 'paused'")
-  or die "Timed out waiting for rcv_standby replay to pause";
+#
+# If a frozen position is at a WAL page start, current + 1 points into the
+# page header, which WAIT treats as current itself (see section 11e).  Avoid
+# that by generating more WAL and freezing again.
+my ($replay_lsn, $flush_lsn, $off_page_start);
+for (my $attempt = 0;; $attempt++)
+{
+	stop_walreceiver($rcv_standby);
+	$rcv_standby->safe_psql('postgres', "SELECT pg_wal_replay_pause()");
+	$rcv_standby->poll_query_until('postgres',
+		"SELECT pg_get_wal_replay_pause_state() = 'paused'")
+	  or die "Timed out waiting for rcv_standby replay to pause";
+
+	($replay_lsn, $flush_lsn, $off_page_start) = split(
+		/\|/,
+		$rcv_standby->safe_psql(
+			'postgres', q[
+		SELECT r, f, (r - '0/0') % b <> 0 AND (f - '0/0') % b <> 0
+		FROM pg_last_wal_replay_lsn() r, pg_last_wal_receive_lsn() f,
+			 CAST(current_setting('wal_block_size') AS int) b
+	]));
+	last if $off_page_start eq 't';
+
+	die "frozen rcv_standby positions keep landing on a WAL page start"
+	  if $attempt >= 10;
+	$rcv_standby->safe_psql('postgres', "SELECT pg_wal_replay_resume()");
+	resume_walreceiver($rcv_standby);
+	$rcv_primary->safe_psql('postgres',
+		"SELECT pg_logical_emit_message(false, 'p', 'x', true)");
+	$rcv_primary->wait_for_catchup($rcv_standby);
+}
 
 # 11a. standby_replay exact fencepost.  The replay position is frozen, so this
 # probes the standby_replay predicate directly.
-my $replay_lsn =
-  $rcv_standby->safe_psql('postgres', "SELECT pg_last_wal_replay_lsn()");
 my (undef, $replay_lsn_plus) =
   check_wait_for_lsn_fencepost($rcv_standby, 'standby_replay', $replay_lsn,
 	'standby_replay');
@@ -1016,8 +1120,6 @@ my (undef, $replay_lsn_plus) =
 # the standby_flush predicate directly.  standby_write has no stable
 # SQL-visible boundary once walreceiver is stopped; it is covered by the
 # replay-floor and waiter wakeup tests above.
-my $flush_lsn =
-  $rcv_standby->safe_psql('postgres', "SELECT pg_last_wal_receive_lsn()");
 my $flush_covers_replay = $rcv_standby->safe_psql('postgres',
 	"SELECT pg_wal_lsn_diff('$flush_lsn'::pg_lsn, '$replay_lsn'::pg_lsn) >= 0"
 );
@@ -1054,6 +1156,174 @@ chomp($boundary_session->{stdout});
 is($boundary_session->{stdout},
 	'success',
 	"standby_replay: waiter at current + 1 wakes when replay advances");
+
+# 11d. A standby_write waiter removed from the waiters heap by a stale wakeup
+# must re-register if its target has not actually been reached.
+SKIP:
+{
+	skip 'Required test extension is not installed', 2
+	  unless $rcv_primary->check_extension('test_wait_lsn');
+
+	$rcv_primary->safe_psql('postgres', 'CREATE EXTENSION test_wait_lsn');
+	$rcv_primary->wait_for_catchup($rcv_standby);
+
+	# Stop streaming before generating the target.  This keeps both the
+	# walreceiver write position and the replay position below the target.
+	stop_walreceiver($rcv_standby);
+	$rcv_primary->safe_psql('postgres', 'INSERT INTO rcv_test VALUES (300)');
+	# Take the target from the flush LSN, like section 1 does: the checks below
+	# compare the registered waiter with the target exactly.
+	my $stale_target = $rcv_primary->safe_psql('postgres',
+		'SELECT pg_current_wal_flush_lsn()');
+
+	# Keep WAIT FOR untimed.  After streaming resumes below, its own timeout
+	# could wake the backend and make the completion check pass even if the
+	# WAL-progress wakeup were lost.
+	my $stale_waiter_name = 'wait_for_lsn_stale_wakeup';
+	my $stale_session = $rcv_standby->background_psql('postgres',
+		connstr => $rcv_standby->connstr('postgres')
+		  . " application_name=$stale_waiter_name");
+
+	$stale_session->set_query_timer_restart();
+
+	my $stale_waiter_pid = $rcv_standby->safe_psql(
+		'postgres',
+		"SELECT pid FROM pg_stat_activity
+		 WHERE application_name = '$stale_waiter_name'");
+	die "could not determine stale waiter PID: '$stale_waiter_pid'"
+	  unless $stale_waiter_pid =~ /^[0-9]+$/;
+
+	$stale_session->query_until(
+		qr/started/, qq[
+		\\echo started
+		WAIT FOR LSN '$stale_target' WITH (MODE 'standby_write');
+		\\echo completed
+	]);
+
+	$rcv_standby->poll_query_until(
+		'postgres', qq[
+		SELECT test_wait_lsn_waiter_is_registered(
+			$stale_waiter_pid, 'standby_write', '$stale_target')
+	]
+	) or die "standby_write waiter did not register";
+
+	# The write position is below the target because the receiver was stopped
+	# before the target was generated.  Verify that replay is below it too.
+	$rcv_standby->safe_psql(
+		'postgres', qq[
+		SELECT pg_wal_lsn_diff(
+			'$stale_target'::pg_lsn, pg_last_wal_replay_lsn()) > 0
+	]) eq 't'
+	  or die "standby replay reached the target before the stale wakeup";
+
+	# Simulate the state left by a wakeup that became stale before the waiter
+	# could recheck its target.  The helper removes the waiter from the heap
+	# and wakes it without changing the actual write or replay positions.  To
+	# the waiter, this is indistinguishable from the position reaching the
+	# target and then decreasing before the recheck.
+	$rcv_standby->safe_psql('postgres',
+		"SELECT test_wait_lsn_wakeup('standby_write', '$stale_target')");
+
+	# The position is still below the target, so the waiter must restore its
+	# heap registration before sleeping again.
+	ok( $rcv_standby->poll_query_until(
+			'postgres', qq[
+		SELECT test_wait_lsn_waiter_is_registered(
+			$stale_waiter_pid, 'standby_write', '$stale_target')
+	]),
+		"standby_write waiter re-registers after a stale wakeup"
+	) or die "standby_write waiter did not re-register";
+
+	# Reach the target for real; WAL progress should wake the re-registered waiter.
+	resume_walreceiver($rcv_standby);
+
+	like(
+		$stale_session->query_until(qr/completed/, ''),
+		qr/^success\r?\ncompleted/m,
+		"standby_write waiter completes once the target is reached");
+	$stale_session->quit;
+}
+
+# 11e. When the last record ends exactly at a WAL page boundary,
+# pg_current_wal_insert_lsn() points past the next page's header, while the
+# flush, write, and replay positions stay at the boundary.  WAIT must treat
+# both positions as the same point instead of waiting for unrelated WAL.
+#
+# A WAL switch gets there without depending on record and header sizes: the
+# switch record is flushed up to the segment end, and the insert LSN then
+# points past the next segment's long page header.  Write a record first so
+# that the switch is not a no-op, and retry if other WAL gets in the way.  A
+# long page header takes at most 40 bytes, and any record after it would add
+# at least 24 more.
+#
+# Then freeze the standby at the boundary, so that the checks below cannot be
+# satisfied by WAL written later.  Stop the walreceiver before pausing replay,
+# as in section 11, and retry if the standby already got past the boundary.
+my $past_header_lsn;
+for (my $attempt = 0; $attempt < 10 && !defined($past_header_lsn); $attempt++)
+{
+	$rcv_primary->safe_psql('postgres',
+		"SELECT pg_logical_emit_message(false, 'p', 'x', false)");
+	$rcv_primary->safe_psql('postgres', "SELECT pg_switch_wal()");
+	my $lsns = $rcv_primary->safe_psql(
+		'postgres', qq[
+		SELECT insert_lsn, flush_lsn
+		FROM (SELECT pg_current_wal_insert_lsn() AS insert_lsn,
+					 pg_current_wal_flush_lsn() AS flush_lsn) s
+		WHERE (flush_lsn - '0/0'::pg_lsn) %
+			  pg_size_bytes(current_setting('wal_segment_size')) = 0
+		  AND insert_lsn - flush_lsn BETWEEN 1 AND 40
+	]);
+	next if $lsns eq '';
+	my ($insert_lsn, $flush_lsn) = split(/\|/, $lsns);
+
+	$rcv_standby->poll_query_until('postgres',
+		"SELECT pg_last_wal_replay_lsn() >= '$flush_lsn'::pg_lsn")
+	  or die "rcv_standby did not replay up to the page boundary";
+	stop_walreceiver($rcv_standby);
+	$rcv_standby->safe_psql('postgres', "SELECT pg_wal_replay_pause()");
+	$rcv_standby->poll_query_until('postgres',
+		"SELECT pg_get_wal_replay_pause_state() = 'paused'")
+	  or die "Timed out waiting for rcv_standby replay to pause";
+
+	my $frozen_at_boundary = $rcv_standby->safe_psql(
+		'postgres', qq[
+		SELECT pg_last_wal_replay_lsn() = '$flush_lsn'::pg_lsn AND
+			   pg_last_wal_receive_lsn() <= '$flush_lsn'::pg_lsn
+	]);
+	if ($frozen_at_boundary eq 't')
+	{
+		$past_header_lsn = $insert_lsn;
+	}
+	else
+	{
+		$rcv_standby->safe_psql('postgres', "SELECT pg_wal_replay_resume()");
+		resume_walreceiver($rcv_standby);
+	}
+}
+ok(defined($past_header_lsn),
+	"insert LSN points past a WAL page header after the last record")
+  or die "could not make the last WAL record end at a segment boundary";
+
+# The timeout only bounds the failure case; the targets are reached already.
+is( $rcv_primary->safe_psql(
+		'postgres', qq[
+		WAIT FOR LSN '$past_header_lsn'
+			WITH (MODE 'primary_flush', timeout '3s', no_throw);
+	]),
+	'success',
+	"primary_flush: target past a page header is reached at the boundary");
+
+foreach my $mode ('standby_replay', 'standby_write', 'standby_flush')
+{
+	is( $rcv_standby->safe_psql(
+			'postgres', qq[
+			WAIT FOR LSN '$past_header_lsn'
+				WITH (MODE '$mode', timeout '3s', no_throw);
+		]),
+		'success',
+		"$mode: target past a page header is reached at the boundary");
+}
 
 $rcv_standby->stop;
 $rcv_primary->stop;
@@ -1135,5 +1405,151 @@ is($tl_session->{stdout}, 'success',
 $tl_standby2->stop;
 $tl_standby1->stop;
 $tl_primary->stop;
+
+# This final test needs an injection-point-enabled build.  Earlier test nodes
+# have already been stopped, so check the extensions on its dedicated node.
+if ($ENV{enable_injection_points} ne 'yes')
+{
+	done_testing();
+	exit;
+}
+
+# 13. AdvanceXLInsertBuffer() asks XLogWrite() only to write WAL, but completing
+# a segment also advances the flush position.  Verify that this implicit flush
+# wakes primary_flush waiters.
+my $flush_wake_primary = PostgreSQL::Test::Cluster->new('flush_wake_primary');
+$flush_wake_primary->init(extra => ['--wal-segsize=1']);
+$flush_wake_primary->append_conf(
+	'postgresql.conf', qq[
+wal_buffers = 4
+autovacuum = off
+checkpoint_timeout = '1h'
+max_wal_size = '1GB'
+bgwriter_lru_maxpages = 0
+]);
+$flush_wake_primary->start;
+
+# The modules may be absent under installcheck.
+if (   !$flush_wake_primary->check_extension('injection_points')
+	|| !$flush_wake_primary->check_extension('test_wait_lsn'))
+{
+	$flush_wake_primary->stop;
+	done_testing();
+	exit;
+}
+
+is( $flush_wake_primary->safe_psql(
+		'postgres',
+		"SELECT setting::int FROM pg_settings WHERE name = 'wal_segment_size'"
+	),
+	1024 * 1024,
+	'dedicated node runs with 1MB WAL segments');
+
+# Keep the WAL writer out of XLogBackgroundFlush(), whose ordinary flush
+# wakeup would mask the path under test.
+$flush_wake_primary->safe_psql(
+	'postgres', q[
+	CREATE EXTENSION injection_points;
+	CREATE EXTENSION test_wait_lsn;
+	SELECT injection_points_attach('walwriter-before-background-flush', 'wait');
+]);
+$flush_wake_primary->wait_for_event('walwriter',
+	'walwriter-before-background-flush');
+
+my $writer = $flush_wake_primary->background_psql('postgres');
+$writer->set_query_timer_restart;
+
+# Begin in a fresh segment, then round the insert pointer up to its end.
+$writer->query_safe('SELECT pg_switch_wal()');
+my $target_lsn = $writer->query_safe(
+	q[
+	WITH p AS
+	(
+		SELECT pg_current_wal_insert_lsn() AS lsn,
+			   setting::numeric AS segsz
+		FROM pg_settings
+		WHERE name = 'wal_segment_size'
+	)
+	SELECT lsn + (segsz - (lsn - '0/0'::pg_lsn) % segsz)
+	FROM p
+]);
+
+is( $writer->query_safe(
+		"SELECT pg_current_wal_flush_lsn() < '$target_lsn'::pg_lsn"),
+	't',
+	'wakeup target is not flushed initially');
+
+my $waiter = $flush_wake_primary->background_psql('postgres');
+$waiter->set_query_timer_restart;
+my $waiter_pid = $waiter->query_safe('SELECT pg_backend_pid()');
+
+$flush_wake_primary->safe_psql(
+	'postgres', q[
+	SELECT injection_points_attach('wait-for-lsn-after-register', 'wait');
+]);
+
+$waiter->query_until(
+	qr/^wait_started\r?$/m, qq[
+	\\echo wait_started
+	WAIT FOR LSN '$target_lsn'
+		WITH (MODE 'primary_flush', no_throw);
+	\\echo wait_finished
+]);
+$flush_wake_primary->wait_for_event('client backend',
+	'wait-for-lsn-after-register');
+
+is( $flush_wake_primary->safe_psql(
+		'postgres', qq[
+		SELECT test_wait_lsn_waiter_is_registered(
+			$waiter_pid, 'primary_flush', '$target_lsn')
+	]),
+	't',
+	'primary_flush waiter is registered before the implicit flush');
+
+# A 2MB nontransactional, non-flushing logical message assigns no XID and
+# dirties no relation buffers.  With four WAL buffers, it must recycle through
+# the target.  Keep its transaction open so implicit transaction completion
+# cannot call XLogSetAsyncXactLSN(); the xid-less rollback writes no WAL.
+$writer->query_safe('BEGIN');
+$writer->query_safe(
+	q[
+	SELECT pg_logical_emit_message(
+		false, 'wfl', repeat('x', 2 * 1024 * 1024), false)
+]);
+
+is( $writer->query_safe(
+		"SELECT pg_current_wal_flush_lsn() >= '$target_lsn'::pg_lsn"),
+	't',
+	'finishing a segment advanced flush through the target');
+
+# The waiter is still parked, so only a progress waker can remove it.
+is( $flush_wake_primary->safe_psql(
+		'postgres', qq[
+		SELECT test_wait_lsn_waiter_is_registered(
+			$waiter_pid, 'primary_flush', '$target_lsn')
+	]),
+	'f',
+	'implicit segment flush removes the primary_flush waiter');
+
+$flush_wake_primary->safe_psql(
+	'postgres', q[
+	SELECT injection_points_detach('wait-for-lsn-after-register');
+	SELECT injection_points_wakeup('wait-for-lsn-after-register');
+]);
+
+like($waiter->query_until(qr/^wait_finished\r?$/m, ''),
+	qr/^success\r?$/m, 'primary_flush waiter returns success after release');
+
+# Detach first so that the WAL writer cannot immediately re-enter the point.
+$flush_wake_primary->safe_psql(
+	'postgres', q[
+	SELECT injection_points_detach('walwriter-before-background-flush');
+	SELECT injection_points_wakeup('walwriter-before-background-flush');
+]);
+
+$writer->query_safe('ROLLBACK');
+$writer->quit;
+$waiter->quit;
+$flush_wake_primary->stop;
 
 done_testing();

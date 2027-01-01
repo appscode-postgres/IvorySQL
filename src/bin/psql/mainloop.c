@@ -46,22 +46,22 @@ MainLoop(FILE *source)
 	PsqlScanState scan_state;	/* lexer working state */
 	PsqlScanState ora_scan_state;	/* oracle lexer working state */
 	ConditionalStack cond_stack;	/* \if status stack */
-	volatile PQExpBuffer query_buf; /* buffer for query being accumulated */
-	volatile PQExpBuffer previous_buf;	/* if there isn't anything in the new
-										 * buffer yet, use this one for \e,
-										 * etc. */
+	PQExpBuffer query_buf;		/* buffer for query being accumulated */
+	PQExpBuffer previous_buf;	/* if there isn't anything in the new buffer
+								 * yet, use this one for \e, etc. */
 	PQExpBuffer history_buf;	/* earlier lines of a multi-line command, not
 								 * yet saved to readline history */
 	char	   *line;			/* current line of input */
+	PromptInterruptContext prompt_ctx;	/* to let SIGINT cancel reading */
 	int			added_nl_pos;
 	bool		success;
 	bool		line_saved_in_history;
-	volatile int successResult = EXIT_SUCCESS;
-	volatile backslashResult slashCmdStatus = PSQL_CMD_UNKNOWN;
-	volatile promptStatus_t prompt_status = PROMPT_READY;
-	volatile bool need_redisplay = false;
-	volatile int count_eof = 0;
-	volatile bool die_on_error = false;
+	int			successResult = EXIT_SUCCESS;
+	backslashResult slashCmdStatus = PSQL_CMD_UNKNOWN;
+	promptStatus_t prompt_status = PROMPT_READY;
+	bool		need_redisplay = false;
+	int			count_eof = 0;
+	bool		die_on_error = false;
 	FILE	   *prev_cmd_source;
 	bool		prev_cmd_interactive;
 	uint64		prev_lineno;
@@ -117,54 +117,12 @@ MainLoop(FILE *source)
 			cancel_pressed = false;
 		}
 
-		/*
-		 * Establish longjmp destination for exiting from wait-for-input. We
-		 * must re-do this each time through the loop for safety, since the
-		 * jmpbuf might get changed during command execution.
-		 */
-		if (sigsetjmp(sigint_interrupt_jmp, 1) != 0)
-		{
-			/* got here with longjmp */
-
-			/* reset parsing state */
-			psql_scan_finish(scan_state);
-			psql_scan_reset(scan_state);
-
-			/* reset oracle parsing state */
-			ora_psql_scan_finish(ora_scan_state);
-			ora_psql_scan_reset(ora_scan_state);
-
-			resetPQExpBuffer(query_buf);
-			resetPQExpBuffer(history_buf);
-			count_eof = 0;
-			slashCmdStatus = PSQL_CMD_UNKNOWN;
-			prompt_status = PROMPT_READY;
-			need_redisplay = false;
-			pset.stmt_lineno = 1;
-			cancel_pressed = false;
-
-			if (pset.cur_cmd_interactive)
-			{
-				putc('\n', stdout);
-
-				/*
-				 * if interactive user is in an \if block, then Ctrl-C will
-				 * exit from the innermost \if.
-				 */
-				if (!conditional_stack_empty(cond_stack))
-				{
-					pg_log_error("\\if: escaped");
-					conditional_stack_pop(cond_stack);
-				}
-			}
-			else
-			{
-				successResult = EXIT_USER;
-				break;
-			}
-		}
-
 		fflush(stdout);
+
+		/* Set up to let SIGINT cancel waiting for input */
+		prompt_ctx.jmpbuf = sigint_interrupt_jmp;
+		prompt_ctx.enabled = &sigint_interrupt_enabled;
+		prompt_ctx.canceled = false;
 
 		/*
 		 * get another line
@@ -196,16 +154,64 @@ MainLoop(FILE *source)
 			/* Now we can fetch a line */
 			if (db_mode == DB_ORACLE)
 				line = gets_interactive(ora_get_prompt((Ora_promptStatus_t) prompt_status, cond_stack),
-									query_buf);
+									query_buf, &prompt_ctx);
 			else
 				line = gets_interactive(get_prompt(prompt_status, cond_stack),
-									query_buf);
+									query_buf, &prompt_ctx);
 		}
 		else
 		{
-			line = gets_fromFile(source);
-			if (!line && ferror(source))
+			line = gets_fromFile(source, &prompt_ctx);
+			if (!line && !prompt_ctx.canceled && ferror(source))
 				successResult = EXIT_FAILURE;
+		}
+
+		/* Did the user hit Ctrl-C while we were waiting for input? */
+		if (prompt_ctx.canceled)
+		{
+			/* reset parsing state */
+			psql_scan_finish(scan_state);
+			psql_scan_reset(scan_state);
+
+			/* reset oracle parsing state */
+			ora_psql_scan_finish(ora_scan_state);
+			ora_psql_scan_reset(ora_scan_state);
+
+			resetPQExpBuffer(query_buf);
+			resetPQExpBuffer(history_buf);
+			count_eof = 0;
+			slashCmdStatus = PSQL_CMD_UNKNOWN;
+			prompt_status = PROMPT_READY;
+			need_redisplay = false;
+			pset.stmt_lineno = 1;
+
+			if (pset.cur_cmd_interactive)
+			{
+				cancel_pressed = false;
+				putc('\n', stdout);
+
+				/*
+				 * if interactive user is in an \if block, then Ctrl-C will
+				 * exit from the innermost \if.
+				 */
+				if (!conditional_stack_empty(cond_stack))
+				{
+					pg_log_error("\\if: escaped");
+					conditional_stack_pop(cond_stack);
+				}
+				continue;
+			}
+			else
+			{
+				/*
+				 * Set cancel_pressed, so that any enclosing scripts are
+				 * aborted too.  The signal handler did not set it because
+				 * it longjmped.
+				 */
+				cancel_pressed = true;
+				successResult = EXIT_USER;
+				break;
+			}
 		}
 
 		/*
@@ -846,7 +852,9 @@ non_psqlplus_cmd:
 					/* execute query unless we're in an inactive \if branch */
 					if (conditional_active(cond_stack))
 					{
-						success = SendQuery(query_buf->data);
+						/* count_copy_from_stdin should be reliable here */
+						success = SendQuery(query_buf->data,
+											psql_scan_count_copy_from_stdin(scan_state));
 						slashCmdStatus = success ? PSQL_CMD_SEND : PSQL_CMD_ERROR;
 						pset.stmt_lineno = 1;
 
@@ -858,9 +866,10 @@ non_psqlplus_cmd:
 							query_buf = swap_buf;
 						}
 						resetPQExpBuffer(query_buf);
+						/* reset parsing state, too */
+						psql_scan_reset(scan_state);
 
 						added_nl_pos = -1;
-						/* we need not do psql_scan_reset() here */
 					}
 					else
 					{
@@ -922,7 +931,7 @@ non_psqlplus_cmd:
 						/* should not see this in inactive branch */
 						Assert(conditional_active(cond_stack));
 
-						success = SendQuery(query_buf->data);
+						success = SendQuery(query_buf->data, -1);
 
 						/* transfer query to previous_buf by pointer-swapping */
 						{
@@ -1088,7 +1097,8 @@ non_psqlplus_cmd:
 							if (haserror)
 								success = false;
 							else
-								success = SendQuery(query_buf->data);
+								success = SendQuery(query_buf->data,
+													ora_psql_scan_count_copy_from_stdin(ora_scan_state));
 						}
 						slashCmdStatus = success ? PSQL_CMD_SEND : PSQL_CMD_ERROR;
 						pset.stmt_lineno = 1;
@@ -1101,9 +1111,10 @@ non_psqlplus_cmd:
 							query_buf = swap_buf;
 						}
 						resetPQExpBuffer(query_buf);
+						/* reset parsing state, too */
+						ora_psql_scan_reset(ora_scan_state);
 
 						added_nl_pos = -1;
-						/* we need not do psql_scan_reset() here */
 					}
 					else
 					{
@@ -1165,7 +1176,7 @@ non_psqlplus_cmd:
 						/* should not see this in inactive branch */
 						Assert(conditional_active(cond_stack));
 
-						success = SendQuery(query_buf->data);
+						success = SendQuery(query_buf->data, -1);
 
 						/* transfer query to previous_buf by pointer-swapping */
 						{
@@ -1265,7 +1276,10 @@ non_psqlplus_cmd:
 		/* execute query unless we're in an inactive \if branch */
 		if (conditional_active(cond_stack))
 		{
-			success = SendQuery(query_buf->data);
+			success = SendQuery(query_buf->data,
+								db_mode == DB_ORACLE ?
+								ora_psql_scan_count_copy_from_stdin(ora_scan_state) :
+								psql_scan_count_copy_from_stdin(scan_state));
 		}
 		else
 		{
@@ -1292,15 +1306,6 @@ non_psqlplus_cmd:
 		if (die_on_error && !pset.cur_cmd_interactive)
 			successResult = EXIT_USER;
 	}
-
-	/*
-	 * Let's just make real sure the SIGINT handler won't try to use
-	 * sigint_interrupt_jmp after we exit this routine.  If there is an outer
-	 * MainLoop instance, it will reset sigint_interrupt_jmp to point to
-	 * itself at the top of its loop, before any further interactive input
-	 * happens.
-	 */
-	sigint_interrupt_enabled = false;
 
 	destroyPQExpBuffer(query_buf);
 	destroyPQExpBuffer(previous_buf);

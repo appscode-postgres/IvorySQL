@@ -401,6 +401,25 @@ SELECT SUBSTRING(c FROM 3000 FOR 1) FROM toast_4b_utf8;
  🚀
 (1 row)
 
+-- ascii() and multibyte characters
+SELECT ascii(test_bytea_to_text('\xc3'));
+ERROR:  invalid byte sequence for encoding "UTF8"
+SELECT ascii(test_bytea_to_text('\xe2'));
+ERROR:  invalid byte sequence for encoding "UTF8"
+SELECT ascii(test_bytea_to_text('\xe282'));
+ERROR:  invalid byte sequence for encoding "UTF8"
+SELECT ascii(test_bytea_to_text('\xf0'));
+ERROR:  invalid byte sequence for encoding "UTF8"
+SELECT ascii(test_bytea_to_text('\xf09f'));
+ERROR:  invalid byte sequence for encoding "UTF8"
+SELECT ascii(test_bytea_to_text('\xf09f98'));
+ERROR:  invalid byte sequence for encoding "UTF8"
+-- invalid continuation byte
+SELECT ascii(test_bytea_to_text('\xc3ff'));
+ERROR:  invalid byte sequence for encoding "UTF8"
+-- invalid leading byte
+SELECT ascii(test_bytea_to_text('\x80'));
+ERROR:  invalid byte sequence for encoding "UTF8"
 DROP TABLE encoding_tests;
 DROP TABLE toast_4b_utf8;
 DROP FUNCTION test_encoding;
@@ -417,6 +436,22 @@ SELECT SUBSTRING('a' SIMILAR U&'\00AC' ESCAPE U&'\00A7');
  
 (1 row)
 
+-- SIMILAR TO slow path: multi-byte character at the beginning of a
+-- character class, plain or escaped.
+EXPLAIN (COSTS OFF) SELECT * FROM TEXT_TBL WHERE f1 SIMILAR TO U&'[\00E9]_' ESCAPE U&'\00FC';
+             QUERY PLAN              
+-------------------------------------
+ Seq Scan on text_tbl
+   Filter: (f1 ~ '^(?:[é].)$'::text)
+(2 rows)
+
+EXPLAIN (COSTS OFF) SELECT * FROM TEXT_TBL WHERE f1 SIMILAR TO U&'[\00FC\00E9]_' ESCAPE U&'\00FC';
+              QUERY PLAN              
+--------------------------------------
+ Seq Scan on text_tbl
+   Filter: (f1 ~ '^(?:[\é].)$'::text)
+(2 rows)
+
 -- Levenshtein distance metric: exercise character length cache.
 SELECT U&"real\00A7_name" FROM (select 1) AS x(real_name);
 ERROR:  column "real§_name" does not exist
@@ -428,3 +463,10 @@ SELECT repeat(U&'\00A7', 30)::json;
 ERROR:  invalid input syntax for type json
 DETAIL:  Token "§§§§§§§§§§§§§§§§§§§§§§§§§§§§§§" is invalid.
 CONTEXT:  JSON data, line 1: ...§§§§§§§§§§§§§§§§§§§§§§§§
+-- GUC report with a value that cannot be converted to client_encoding.
+SET client_encoding = 'LATIN1';
+SET timezone = U&'<\20AC>-3';
+WARNING:  could not report value of parameter "TimeZone" to the client
+DETAIL:  The value cannot be converted to client encoding "LATIN1".
+RESET timezone;
+RESET client_encoding;

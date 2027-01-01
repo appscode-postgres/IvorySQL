@@ -3,7 +3,6 @@
 backend_sources += files(
   'oraJoinView.c',
   'rewriteDefine.c',
-  'rewriteGraphTable.c',
   'rewriteHandler.c',
   'rewriteManip.c',
   'rewriteRemove.c',

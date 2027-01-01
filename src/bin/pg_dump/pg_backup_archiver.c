@@ -2873,7 +2873,20 @@ ReadToc(ArchiveHandle *AH)
 					depSize *= 2;
 					deps = pg_realloc_array(deps, DumpId, depSize);
 				}
-				sscanf(tmp, "%d", &deps[depIdx]);
+
+				/*
+				 * Sanity check.  Dependencies are used as subscripts into
+				 * arrays indexed by dump ID, so we can't let a corrupt TOC
+				 * hand us a value that isn't a valid dump ID.  Pre-8.0
+				 * archives record OIDs here instead, which needn't fit in a
+				 * DumpId.  Those are only ever used with bounds checks, since
+				 * such archives can't be restored in parallel, so leave them
+				 * be.
+				 */
+				if (sscanf(tmp, "%d", &deps[depIdx]) != 1 ||
+					(AH->version >= K_VERS_1_8 && deps[depIdx] <= 0))
+					pg_fatal("dependency ID \"%s\" out of range -- perhaps a corrupt TOC",
+							 tmp);
 				free(tmp);
 				depIdx++;
 			}
@@ -3148,7 +3161,9 @@ _tocEntryRequired(TocEntry *te, teSection curSection, ArchiveHandle *AH)
 	}
 
 	/* If it's a subscription, maybe ignore it */
-	if (ropt->no_subscriptions && strcmp(te->desc, "SUBSCRIPTION") == 0)
+	if (ropt->no_subscriptions &&
+		(strcmp(te->desc, "SUBSCRIPTION") == 0 ||
+		 strcmp(te->desc, "SUBSCRIPTION TABLE") == 0))
 		return 0;
 
 	/* Ignore it if section is not to be dumped/restored */
@@ -3620,14 +3635,16 @@ _reconnectToDB(ArchiveHandle *AH, const char *dbname)
 		 * Anything added between this line and the following \restrict must
 		 * be careful to avoid any possible meta-command injection vectors.
 		 */
-		ahprintf(AH, "\\unrestrict %s\n", ropt->restrict_key);
+		if (ropt->restrict_key)
+			ahprintf(AH, "\\unrestrict %s\n", ropt->restrict_key);
 
 		initPQExpBuffer(&connectbuf);
 		appendPsqlMetaConnect(&connectbuf, dbname);
 		ahprintf(AH, "%s", connectbuf.data);
 		termPQExpBuffer(&connectbuf);
 
-		ahprintf(AH, "\\restrict %s\n\n", ropt->restrict_key);
+		if (ropt->restrict_key)
+			ahprintf(AH, "\\restrict %s\n\n", ropt->restrict_key);
 	}
 
 	/*
@@ -3915,7 +3932,6 @@ _getObjectDescription(PQExpBuffer buf, const TocEntry *te)
 		strcmp(type, "DOMAIN") == 0 ||
 		strcmp(type, "FOREIGN TABLE") == 0 ||
 		strcmp(type, "MATERIALIZED VIEW") == 0 ||
-		strcmp(type, "PROPERTY GRAPH") == 0 ||
 		strcmp(type, "SEQUENCE") == 0 ||
 		strcmp(type, "STATISTICS") == 0 ||
 		strcmp(type, "SYNONYM") == 0 ||
@@ -3958,9 +3974,15 @@ _getObjectDescription(PQExpBuffer buf, const TocEntry *te)
 			 strcmp(type, "OPERATOR FAMILY") == 0 ||
 			 strcmp(type, "PROCEDURE") == 0)
 	{
-		/* Chop "DROP " off the front and make a modifiable copy */
-		char	   *first = pg_strdup(te->dropStmt + 5);
+		char	   *first;
 		char	   *last;
+
+		if (strncmp(te->dropStmt, "DROP ", 5) != 0)
+			pg_fatal("unexpected DROP statement for object type \"%s\" -- perhaps a corrupt TOC",
+					 type);
+
+		/* Chop "DROP " off the front and make a modifiable copy */
+		first = pg_strdup(te->dropStmt + 5);
 
 		/* point to last character in string */
 		last = first + strlen(first) - 1;

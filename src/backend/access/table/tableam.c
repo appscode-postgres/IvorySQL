@@ -434,6 +434,17 @@ table_block_parallelscan_reinitialize(Relation rel, ParallelTableScanDesc pscan)
 {
 	ParallelBlockTableScanDesc bpscan = (ParallelBlockTableScanDesc) pscan;
 
+	/*
+	 * Reset the start block and block limit too.  These are set by the first
+	 * participant to call table_block_parallelscan_startblock_init(), and a
+	 * rescan may want to scan a different range of blocks, e.g. a TID Range
+	 * Scan with different TID bounds.
+	 */
+	SpinLockAcquire(&bpscan->phs_mutex);
+	bpscan->phs_startblock = InvalidBlockNumber;
+	bpscan->phs_numblock = InvalidBlockNumber;
+	SpinLockRelease(&bpscan->phs_mutex);
+
 	pg_atomic_write_u64(&bpscan->phs_nallocated, 0);
 }
 
@@ -680,16 +691,20 @@ table_block_parallelscan_nextpage(Relation rel,
 uint64
 table_block_relation_size(Relation rel, ForkNumber forkNumber)
 {
+	SMgrRelation smgr = RelationGetSmgr(rel);
 	uint64		nblocks = 0;
 
 	/* InvalidForkNumber indicates returning the size for all forks */
 	if (forkNumber == InvalidForkNumber)
 	{
-		for (int i = 0; i < MAX_FORKNUM; i++)
-			nblocks += smgrnblocks(RelationGetSmgr(rel), i);
+		for (ForkNumber fnum = MAIN_FORKNUM; fnum <= MAX_FORKNUM; fnum++)
+		{
+			if (fnum == MAIN_FORKNUM || smgrexists(smgr, fnum))
+				nblocks += smgrnblocks(smgr, fnum);
+		}
 	}
 	else
-		nblocks = smgrnblocks(RelationGetSmgr(rel), forkNumber);
+		nblocks = smgrnblocks(smgr, forkNumber);
 
 	return nblocks * BLCKSZ;
 }

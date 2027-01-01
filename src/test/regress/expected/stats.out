@@ -22,9 +22,11 @@ autovacuum launcher|relation|normal
 autovacuum launcher|wal|init
 autovacuum launcher|wal|normal
 autovacuum worker|relation|bulkread
+autovacuum worker|relation|bulkwrite
 autovacuum worker|relation|init
 autovacuum worker|relation|normal
 autovacuum worker|relation|vacuum
+autovacuum worker|temp relation|normal
 autovacuum worker|wal|init
 autovacuum worker|wal|normal
 background worker|relation|bulkread
@@ -51,22 +53,6 @@ client backend|relation|vacuum
 client backend|temp relation|normal
 client backend|wal|init
 client backend|wal|normal
-datachecksums launcher|relation|bulkread
-datachecksums launcher|relation|bulkwrite
-datachecksums launcher|relation|init
-datachecksums launcher|relation|normal
-datachecksums launcher|relation|vacuum
-datachecksums launcher|temp relation|normal
-datachecksums launcher|wal|init
-datachecksums launcher|wal|normal
-datachecksums worker|relation|bulkread
-datachecksums worker|relation|bulkwrite
-datachecksums worker|relation|init
-datachecksums worker|relation|normal
-datachecksums worker|relation|vacuum
-datachecksums worker|temp relation|normal
-datachecksums worker|wal|init
-datachecksums worker|wal|normal
 io worker|relation|bulkread
 io worker|relation|bulkwrite
 io worker|relation|init
@@ -88,6 +74,7 @@ standalone backend|relation|bulkwrite
 standalone backend|relation|init
 standalone backend|relation|normal
 standalone backend|relation|vacuum
+standalone backend|temp relation|normal
 standalone backend|wal|init
 standalone backend|wal|normal
 startup|relation|bulkread
@@ -111,7 +98,7 @@ walsummarizer|wal|init
 walsummarizer|wal|normal
 walwriter|wal|init
 walwriter|wal|normal
-(95 rows)
+(82 rows)
 \a
 -- ensure that both seqscan and indexscan plans are allowed
 SET enable_seqscan TO on;

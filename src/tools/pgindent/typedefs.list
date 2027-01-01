@@ -30,8 +30,6 @@ AddForeignUpdateTargets_function
 AddrInfo
 AffixNode
 AffixNodeData
-AfterTriggerBatchCallback
-AfterTriggerCallbackItem
 AfterTriggerEvent
 AfterTriggerEventChunk
 AfterTriggerEventData
@@ -93,8 +91,6 @@ AlterOpFamilyStmt
 AlterOperatorStmt
 AlterOwnerStmt
 AlterPolicyStmt
-AlterPropGraphElementKind
-AlterPropGraphStmt
 AlterPublicationAction
 AlterPublicationStmt
 AlterReplicationSlotCmd
@@ -275,6 +271,7 @@ BernoulliSamplerData
 BgWorkerStartTime
 BgwHandleStatus
 BinaryArithmFunc
+BinaryUpgradeAttributeVersions
 BinaryUpgradeClassOidItem
 BindParamCbData
 BipartiteMatchState
@@ -430,7 +427,6 @@ CatalogId
 CatalogIdMapEntry
 CatalogIndexState
 ChangeContext
-ChangeVarNodes_callback
 ChangeVarNodes_context
 ChannelName
 CheckPoint
@@ -438,7 +434,6 @@ CheckPointStmt
 CheckpointStatsData
 CheckpointerRequest
 CheckpointerShmemStruct
-ChecksumBarrierCondition
 ChecksumStateType
 Chromosome
 CkptSortItem
@@ -502,6 +497,7 @@ CompareScalarsContext
 CompareType
 CompiledExprState
 CompositeIOData
+CompositeTypeMismatchOptions
 CompositeTypeStmt
 CompoundAffixFlag
 CompressFileHandle
@@ -593,12 +589,12 @@ CreateOpClassStmt
 CreateOpFamilyStmt
 CreatePLangStmt
 CreatePolicyStmt
-CreatePropGraphStmt
 CreatePublicationStmt
 CreateRangeStmt
 CreateReplicationSlotCmd
 CreateRoleStmt
 CreateSchemaStmt
+CreateSchemaStmtContext
 CreateSeqStmt
 CreateStatsStmt
 CreateStmt
@@ -644,10 +640,6 @@ DSMRegistryCtxStruct
 DSMRegistryEntry
 DWORD
 DWORD64
-DataChecksumsStateStruct
-DataChecksumsWorkerDatabase
-DataChecksumsWorkerOperation
-DataChecksumsWorkerResult
 DataDirSyncMethod
 DataDumperPtr
 DataPageDeleteStack
@@ -881,6 +873,7 @@ First
 FixedParallelExecutorState
 FixedParallelState
 FixedParamState
+Fitness
 FlagMode
 Float
 FlushPosition
@@ -892,9 +885,6 @@ ForBothState
 ForEachState
 ForFiveState
 ForFourState
-ForPortionOfClause
-ForPortionOfExpr
-ForPortionOfState
 ForThreeState
 ForeignAsyncConfigureWait_function
 ForeignAsyncNotify_function
@@ -946,11 +936,6 @@ FormData_pg_opfamily
 FormData_pg_partitioned_table
 FormData_pg_policy
 FormData_pg_proc
-FormData_pg_propgraph_element
-FormData_pg_propgraph_element_label
-FormData_pg_propgraph_label
-FormData_pg_propgraph_label_property
-FormData_pg_propgraph_property
 FormData_pg_publication
 FormData_pg_publication_namespace
 FormData_pg_publication_rel
@@ -1013,11 +998,6 @@ Form_pg_opfamily
 Form_pg_partitioned_table
 Form_pg_policy
 Form_pg_proc
-Form_pg_propgraph_element
-Form_pg_propgraph_element_label
-Form_pg_propgraph_label
-Form_pg_propgraph_label_property
-Form_pg_propgraph_property
 Form_pg_publication
 Form_pg_publication_namespace
 Form_pg_publication_rel
@@ -1182,12 +1162,6 @@ GrantRoleOptions
 GrantRoleStmt
 GrantStmt
 GrantTargetType
-GraphElementPattern
-GraphElementPatternKind
-GraphLabelRef
-GraphPattern
-GraphPropertyRef
-GraphTableParseState
 Group
 GroupByColInfo
 GroupByOrdering
@@ -2113,6 +2087,8 @@ PLyResultObject
 PLySRFState
 PLySavedArgs
 PLyScalarToOb
+PLyStaticsEntry
+PLyStaticsKey
 PLySubtransactionData
 PLySubtransactionObject
 PLyTransformToOb
@@ -2246,7 +2222,6 @@ PartitionDirectoryEntry
 PartitionDispatch
 PartitionElem
 PartitionHashBound
-PartitionIndexExtDepEntry
 PartitionKey
 PartitionListValue
 PartitionMap
@@ -2281,6 +2256,7 @@ PatternInfo
 PatternInfoArray
 Pattern_Prefix_Status
 Pattern_Type
+PendingCancelRequest
 PendingFsyncEntry
 PendingListenAction
 PendingListenEntry
@@ -2480,10 +2456,6 @@ ProjectSetState
 ProjectionInfo
 ProjectionPath
 PromptInterruptContext
-PropGraphEdge
-PropGraphLabelAndProperties
-PropGraphProperties
-PropGraphVertex
 ProtocolVersion
 PrsStorage
 PruneFreezeParams
@@ -2496,6 +2468,7 @@ PsqlScanQuoteType
 PsqlScanResult
 PsqlScanState
 PsqlScanStateData
+PsqlScanStateSave
 PsqlSettings
 Publication
 PublicationActions
@@ -2555,7 +2528,7 @@ RIX
 RI_CompareHashEntry
 RI_CompareKey
 RI_ConstraintInfo
-RI_FastPathEntry
+RI_FastPathState
 RI_QueryHashEntry
 RI_QueryKey
 RTEKind
@@ -2568,7 +2541,6 @@ Range
 RangeBound
 RangeBox
 RangeFunction
-RangeGraphTable
 RangeIOData
 RangeQueryClause
 RangeSubselect
@@ -2732,6 +2704,8 @@ ResultState
 ResultType
 RetainDeadTuplesData
 RetainDeadTuplesPhase
+RetrievedObject
+RetrievedObjects
 ReturnSetInfo
 ReturnStmt
 ReturningClause
@@ -2957,7 +2931,6 @@ SimpleStats
 SimpleStringList
 SimpleStringListCell
 SingleBoundSortItem
-SinglePartitionSpec
 Size
 SkipPages
 SkipSupport
@@ -3029,7 +3002,6 @@ SpinDelayStatus
 SplitInterval
 SplitLR
 SplitPageLayout
-SplitPartitionContext
 SplitPoint
 SplitTextOutputData
 SplitVar
@@ -3309,6 +3281,7 @@ TupStoreStatus
 TupleConstr
 TupleConversionMap
 TupleDesc
+TupleDescVersionData
 TupleHashEntry
 TupleHashEntryData
 TupleHashIterator
@@ -3648,6 +3621,7 @@ array_unnest_fctx
 assign_collations_context
 astreamer
 astreamer_archive_context
+astreamer_decompression_state
 astreamer_extractor
 astreamer_gzip_decompressor
 astreamer_gzip_writer
@@ -3884,7 +3858,9 @@ gistxlogPageDelete
 gistxlogPageReuse
 gistxlogPageSplit
 gistxlogPageUpdate
+grouping_eqop_callback
 grouping_sets_data
+grouping_walker_ctx
 growable_trgm_array
 gseg_picksplit_item
 gss_OID_set
@@ -3897,7 +3873,7 @@ gss_key_value_set_desc
 gss_name_t
 gtrgm_consistent_cache
 gzFile
-having_collation_ctx
+having_grouping_ctx
 heap_page_items_state
 help_handler
 hlCheck
@@ -4134,6 +4110,7 @@ pgp_armor_headers_state
 pgpa_advice_item
 pgpa_advice_tag_type
 pgpa_advice_target
+pgpa_baserel_state
 pgpa_identifier
 pgpa_index_target
 pgpa_itm_type
@@ -4221,6 +4198,7 @@ postprocess_result_function
 pqbool
 pqsigfunc
 pqsigfunc_legacy
+preprocess_subquery_phvs_context
 printQueryOpt
 printTableContent
 printTableFooter
@@ -4244,6 +4222,7 @@ pthread_mutex_t
 pthread_once_t
 pthread_t
 ptrdiff_t
+publication_tables_state
 published_rel
 pull_var_clause_context
 pull_varattnos_context
@@ -4518,7 +4497,6 @@ xl_btree_unlink_page
 xl_btree_update
 xl_btree_vacuum
 xl_checkpoint_redo
-xl_checksum_state
 xl_clog_truncate
 xl_commit_ts_truncate
 xl_dbase_create_file_copy_rec

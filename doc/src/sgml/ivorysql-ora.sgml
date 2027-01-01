@@ -1386,6 +1386,49 @@ ALTER TABLE <replaceable>table</replaceable> MODIFY { CONSTRAINT <replaceable>na
   </sect3>
  </sect2>
 
+ <sect2 id="ivorysql-ora-split-merge">
+  <title>Splitting and Merging Partitions</title>
+
+  <para>
+   <command>ALTER TABLE ... SPLIT PARTITION</command> and
+   <command>ALTER TABLE ... MERGE PARTITIONS</command> exist in Oracle mode
+   only.  Besides the syntax of Oracle, they can have partition bounds as in
+   <command>CREATE TABLE ... PARTITION OF</command>:
+<programlisting>
+ALTER TABLE sales SPLIT PARTITION sales_2026 INTO
+  (PARTITION sales_2026a FOR VALUES FROM (1) TO (7),
+   PARTITION sales_2026b FOR VALUES FROM (7) TO (13));
+ALTER TABLE sales MERGE PARTITIONS (sales_2026a, sales_2026b) INTO sales_2026;
+</programlisting>
+   The commands move the rows to new partitions and drop the old ones, while
+   they hold an <literal>ACCESS EXCLUSIVE</literal> lock on the table.  The
+   table can't be partitioned by hash, and the partitions can't have partitions
+   themselves.
+  </para>
+
+  <para>
+   The new partitions get the columns, constraints, indexes, triggers and
+   privileges of the partitioned table.  What only an old partition has would
+   be lost, so the commands raise an error, before anything is changed, if it
+   has one of these:
+  </para>
+
+  <itemizedlist>
+   <listitem><para>row-level security, rules, or triggers of its own, or a
+    trigger in another state than that of the table</para></listitem>
+   <listitem><para>other privileges than the table, or privileges on
+    columns</para></listitem>
+   <listitem><para>indexes, constraints, or extended statistics of its
+    own</para></listitem>
+   <listitem><para>other column defaults or generated columns than the table,
+    or other options for columns</para></listitem>
+   <listitem><para>storage parameters, comments, or a replica
+    identity</para></listitem>
+   <listitem><para>an entry of its own in a publication or
+    subscription</para></listitem>
+  </itemizedlist>
+ </sect2>
+
  <sect2 id="ivorysql-ora-db-version">
   <title><literal>DBMS_DB_VERSION</literal></title>
 

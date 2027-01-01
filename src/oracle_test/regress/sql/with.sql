@@ -695,6 +695,15 @@ with recursive a as (
 ) cycle b set c using p
 select * from a;
 
+-- whole-row reference to a JOIN USING alias over a cycle column
+with recursive a as (
+	select 1 as b
+	union all
+	select b + 1 from a join (select false as c) s using (c) as x
+	where b < 2 and not (x).c
+) cycle b set c using p
+select * from a;
+
 -- search+cycle
 with recursive search_graph(f, t, label) as (
 	select * from graph g
@@ -715,6 +724,37 @@ with recursive search_graph(f, t, label) as (
 ) search breadth first by f, t set seq
   cycle f, t set is_cycle using path
 select * from search_graph;
+
+-- resjunk columns in the recursive term (from window functions or GROUP BY)
+with recursive t(x) as (
+	select 1
+	union all
+	select max(x) over (order by x) from t
+) cycle x set m using p
+select * from t;
+
+with recursive t(x) as (
+	select 1
+	union all
+	select max(x) over (order by x) + 1 from t where x < 3
+) search depth first by x set o
+select * from t;
+
+with recursive t(x) as (
+	select 1
+	union all
+	select x + 1 from t where x < 3 group by x
+) search breadth first by x set o
+  cycle x set m using p
+select * from t;
+
+-- DISTINCT in the recursive term
+with recursive t(x) as (
+	select 1
+	union all
+	select distinct x from t
+) cycle x set m using p
+select * from t;
 
 -- various syntax errors
 with recursive search_graph(f, t, label) as (

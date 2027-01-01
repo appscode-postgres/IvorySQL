@@ -2052,11 +2052,12 @@ GetSnapshotDataReuse(Snapshot snapshot)
 	 * contents:
 	 *
 	 * As explained in transam/README, the set of xids considered running by
-	 * GetSnapshotData() cannot change while ProcArrayLock is held. Snapshot
-	 * contents only depend on transactions with xids and xactCompletionCount
-	 * is incremented whenever a transaction with an xid finishes (while
-	 * holding ProcArrayLock exclusively). Thus the xactCompletionCount check
-	 * ensures we would detect if the snapshot would have changed.
+	 * GetSnapshotData() cannot change while ProcArrayLock is held.
+	 * xactCompletionCount is incremented whenever a transaction with an xid
+	 * finishes, and during end-of-recovery processing when snapshot contents
+	 * may change.  These changes and the counter increments are protected by
+	 * ProcArrayLock in exclusive mode, so an unchanged counter means that the
+	 * snapshot contents can be reused.
 	 *
 	 * As the snapshot contents are the same as it was before, it is safe to
 	 * re-enter the snapshot's xmin into the PGPROC array. None of the rows
@@ -2336,11 +2337,9 @@ GetSnapshotData(Snapshot snapshot)
 		 * depending upon when the snapshot was taken, or change normal
 		 * snapshot processing so it matches.
 		 *
-		 * Note: It is possible for recovery to end before we finish taking
-		 * the snapshot, and for newly assigned transaction ids to be added to
-		 * the ProcArray.  xmax cannot change while we hold ProcArrayLock, so
-		 * those newly added transaction ids would be filtered away, so we
-		 * need not be concerned about them.
+		 * Recovery cannot end while we hold ProcArrayLock, since
+		 * StartupXLOG() acquires it exclusively when setting
+		 * SharedRecoveryState to RECOVERY_STATE_DONE.
 		 */
 		subcount = KnownAssignedXidsGetAndSetXmin(snapshot->subxip, &xmin,
 												  xmax);
@@ -2488,8 +2487,13 @@ ProcArrayInstallImportedXmin(TransactionId xmin,
 	if (!sourcevxid)
 		return false;
 
-	/* Get lock so source xact can't end while we're doing this */
-	LWLockAcquire(ProcArrayLock, LW_SHARED);
+	/*
+	 * Take the lock in exclusive mode to ensure that installing xmin is
+	 * atomic with our check that the source transaction is still running.
+	 * (Using shared mode risks a concurrent VACUUM whose ComputeXidHorizons()
+	 * call fails to observe the xmin in either the source proc or our own.)
+	 */
+	LWLockAcquire(ProcArrayLock, LW_EXCLUSIVE);
 
 	/*
 	 * Find the PGPROC entry of the source transaction. (This could use
@@ -3878,8 +3882,9 @@ TerminateOtherDBBackends(Oid databaseId)
 		 * Permissions checks relax the pg_terminate_backend checks in two
 		 * ways, both by omitting the !OidIsValid(proc->roleId) check:
 		 *
-		 * - Accept terminating autovacuum workers, since DROP DATABASE
-		 * without FORCE terminates them.
+		 * - Accept terminating autovacuum workers and the parallel workers
+		 * launched by them, since DROP DATABASE without FORCE terminates
+		 * them.
 		 *
 		 * - Accept terminating bgworkers.  For bgworker authors, it's
 		 * convenient to be able to recommend FORCE if a worker is blocking
@@ -3896,14 +3901,30 @@ TerminateOtherDBBackends(Oid databaseId)
 
 			if (proc != NULL)
 			{
-				if (superuser_arg(proc->roleId) && !superuser())
+				PGPROC	   *leader = proc->lockGroupLeader;
+				Oid			roleId = proc->roleId;
+
+				/*
+				 * An autovacuum worker and a bgworker with no user name
+				 * advertise no role in PGPROC and run as the bootstrap
+				 * superuser (see InitializeSessionUserIdStandalone()
+				 * callsites in postinit.c). The parallel workers they launch
+				 * inherit the same superuser and advertise it in their
+				 * PGPROC. Accept such parallel workers for terminating as
+				 * well.
+				 */
+				if (leader != NULL && leader != proc &&
+					!OidIsValid(leader->roleId))
+					roleId = leader->roleId;
+
+				if (superuser_arg(roleId) && !superuser())
 					ereport(ERROR,
 							(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 							 errmsg("permission denied to terminate process"),
 							 errdetail("Only roles with the %s attribute may terminate processes of roles with the %s attribute.",
 									   "SUPERUSER", "SUPERUSER")));
 
-				if (!has_privs_of_role(GetUserId(), proc->roleId) &&
+				if (!has_privs_of_role(GetUserId(), roleId) &&
 					!has_privs_of_role(GetUserId(), ROLE_PG_SIGNAL_BACKEND))
 					ereport(ERROR,
 							(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),

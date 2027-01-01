@@ -47,7 +47,7 @@ DETAIL:  Specified lower bound ('2022-03-01') is greater than or equal to upper 
 --ERROR:  list of split partitions should contain at least two items
 ALTER TABLE sales_range SPLIT PARTITION sales_feb_mar_apr2022 INTO
   (PARTITION sales_feb2022 FOR VALUES FROM ('2022-02-01') TO ('2022-10-01'));
-ERROR:  list of new partitions should contain at least two partitions
+ERROR:  list of new partitions must contain at least two partitions
 -- ERROR:  lower bound of partition "sales_feb2022" is not equal to lower bound of split partition "sales_feb_mar_apr2022"
 -- HINT:  ALTER TABLE ... SPLIT PARTITION require combined bounds of new partitions must exactly match the bound of the split partition.
 ALTER TABLE sales_range SPLIT PARTITION sales_feb_mar_apr2022 INTO
@@ -1464,7 +1464,7 @@ ERROR:  partition of hash-partitioned table cannot be split
 -- ERROR:  list of new partitions should contain at least two partitions
 ALTER TABLE t SPLIT PARTITION tp1 INTO
   (PARTITION tp1_1 FOR VALUES WITH (MODULUS 4, REMAINDER 0));
-ERROR:  list of new partitions should contain at least two partitions
+ERROR:  list of new partitions must contain at least two partitions
 DROP TABLE t;
 -- Test for split partition properties:
 -- * STATISTICS is empty
@@ -1532,34 +1532,40 @@ Triggers:
 ALTER TABLE t SPLIT PARTITION tp_x INTO
   (PARTITION tp_0_1 FOR VALUES FROM (0) TO (1),
    PARTITION tp_x FOR VALUES FROM (1) TO (2));
+ERROR:  cannot split or merge partition "tp_x"
+DETAIL:  It has triggers of its own, which would be lost.
 \d+ tp_x
-                                                          Table "partition_split_schema.tp_x"
- Column |      Type       | Collation | Nullable |                     Default                     | Invisible | Storage  | Stats target | Description 
---------+-----------------+-----------+----------+-------------------------------------------------+-----------+----------+--------------+-------------
- i      | integer         |           | not null |                                                 |           | plain    |              | 
- t      | text            |           |          | 'default_t'::text                               |           | extended |              | 
- b      | pg_catalog.int8 |           | not null |                                                 |           | plain    |              | 
- d      | date            |           |          | generated always as ('2022-01-01'::date) stored |           | plain    |              | 
-Partition of: t FOR VALUES FROM (1) TO (2)
-Partition constraint: ((abs(i) IS NOT NULL) AND (abs(i) >= 1) AND (abs(i) < 2))
+                                                         Table "partition_split_schema.tp_x"
+ Column |      Type       | Collation | Nullable |                     Default                     | Invisible | Storage | Stats target | Description 
+--------+-----------------+-----------+----------+-------------------------------------------------+-----------+---------+--------------+-------------
+ i      | integer         |           | not null |                                                 |           | plain   |              | tp_x.i
+ t      | text            |           |          | 'default_tp_x'::text                            |           | main    |              | 
+ b      | pg_catalog.int8 |           | not null |                                                 |           | plain   |              | 
+ d      | date            |           |          | generated always as ('2022-02-02'::date) stored |           | plain   |              | 
+Partition of: t FOR VALUES FROM (0) TO (2)
+Partition constraint: ((abs(i) IS NOT NULL) AND (abs(i) >= 0) AND (abs(i) < 2))
 Check constraints:
     "t_b_check" CHECK (b > 0)
     "t_b_check1" CHECK (b > 0) NOT ENFORCED
     "t_b_check2" CHECK (b > 0) NOT VALID
+Statistics objects:
+    "partition_split_schema.tp_x_stat" (dependencies) ON i, b FROM tp_x
 Not-null constraints:
-    "t_i_not_null" NOT NULL "i" (inherited)
+    "tp_x_i_not_null" NOT NULL "i" (inherited)
     "t_b_nn" NOT NULL "b" (inherited) NOT VALID
 Triggers:
     t_before_insert_row_trigger BEFORE INSERT ON tp_x FOR EACH ROW EXECUTE FUNCTION trigger_function('t'), ON TABLE t
+    tp_x_before_insert_row_trigger BEFORE INSERT ON tp_x FOR EACH ROW EXECUTE FUNCTION trigger_function('tp_x')
 
 INSERT INTO t(i, t, b) VALUES(1, DEFAULT, 3);
 NOTICE:  trigger(t) called: action = INSERT, when = BEFORE, level = ROW
+NOTICE:  trigger(tp_x) called: action = INSERT, when = BEFORE, level = ROW
 SELECT tableoid::regclass, * FROM t ORDER BY tableoid::regclass::text COLLATE "C", b;
  tableoid | i |      t       | b |     d      
 ----------+---+--------------+---+------------
- tp_0_1   | 0 | default_tp_x | 1 | 2022-01-01
- tp_x     | 1 | default_tp_x | 2 | 2022-01-01
- tp_x     | 1 | default_t    | 3 | 2022-01-01
+ tp_x     | 0 | default_tp_x | 1 | 2022-02-02
+ tp_x     | 1 | default_tp_x | 2 | 2022-02-02
+ tp_x     | 1 | default_t    | 3 | 2022-02-02
 (3 rows)
 
 DROP TABLE t;

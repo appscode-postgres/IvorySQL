@@ -62,6 +62,8 @@ typedef struct IvyModifyTableContext
 typedef struct IvyUpdateContext
 {
 	bool		crossPartUpdate;	/* was it a cross-partition update? */
+	bool		cpUpdateDidInsert;	/* did the cross-partition update insert a
+									 * new tuple? */
 	TU_UpdateIndexes updateIndexes;	/* Which index updates are required? */
 
 	/*

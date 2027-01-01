@@ -151,6 +151,7 @@ tests += {
       'plisql_condcomp',
       'plisql_variable_conflict',
       'plisql_record_collections',
+      'plisql_row_type_changes',
       'plisql_open_records',
       'plisql_package_polymorphic',
     ],

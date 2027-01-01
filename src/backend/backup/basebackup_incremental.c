@@ -142,6 +142,7 @@ static void manifest_process_wal_range(JsonManifestParseContext *context,
 pg_noreturn static void manifest_report_error(JsonManifestParseContext *context,
 											  const char *fmt, ...)
 			pg_attribute_printf(2, 3);
+static int	compare_wal_summary_start_lsn(const ListCell *a, const ListCell *b);
 static int	compare_block_numbers(const void *a, const void *b);
 
 /*
@@ -426,6 +427,19 @@ PrepareForIncrementalBackup(IncrementalBackupInfo *ib,
 
 		if (range->tli == latest_wal_range_tli)
 		{
+			/*
+			 * If the prior backup's final timeline is now historic, its WAL
+			 * range must not extend past the switch point. Otherwise, the
+			 * backup may contain changes outside this server's history.
+			 */
+			if (XLogRecPtrIsValid(tlep[i]->end) && range->end_lsn > tlep[i]->end)
+				ereport(ERROR,
+						(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+						 errmsg("manifest requires WAL from final timeline %u ending at %X/%08X, but this server switched timelines at %X/%08X",
+								range->tli,
+								LSN_FORMAT_ARGS(range->end_lsn),
+								LSN_FORMAT_ARGS(tlep[i]->end))));
+
 			if (range->end_lsn > backup_state->startpoint)
 				ereport(ERROR,
 						(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
@@ -561,6 +575,12 @@ PrepareForIncrementalBackup(IncrementalBackupInfo *ib,
 	}
 
 	/*
+	 * Merge summaries in ascending start LSN order so that applying a limit
+	 * block does not discard block references from later summaries.
+	 */
+	list_sort(required_wslist, compare_wal_summary_start_lsn);
+
+	/*
 	 * Read all of the required block reference table files and merge all of
 	 * the data into a single in-memory block reference table.
 	 *
@@ -571,6 +591,9 @@ PrepareForIncrementalBackup(IncrementalBackupInfo *ib,
 	foreach(lc, required_wslist)
 	{
 		WalSummaryFile *ws = lfirst(lc);
+		XLogRecPtr	switchpoint = tliSwitchPoint(ws->tli, expectedTLEs, NULL);
+		bool		reaches_switchpoint = XLogRecPtrIsValid(switchpoint) &&
+			ws->end_lsn >= switchpoint;
 		WalSummaryIO wsio;
 		BlockRefTableReader *reader;
 		RelFileLocator rlocator;
@@ -589,6 +612,21 @@ PrepareForIncrementalBackup(IncrementalBackupInfo *ib,
 		while (BlockRefTableReaderNextRelation(reader, &rlocator, &forknum,
 											   &limit_block))
 		{
+			/*
+			 * A summary ending at or after the timeline switch point may
+			 * include truncations from WAL that was never replayed.  Even one
+			 * ending exactly at the switch point may contain such records,
+			 * since promotion can move its end LSN backwards.
+			 *
+			 * Summary entries have no LSNs, so we cannot identify these
+			 * truncations.  Ignoring the limit block is not enough:
+			 * processing the truncation may already have discarded needed
+			 * block references. Set the limit block to zero to force a full
+			 * backup of this fork.
+			 */
+			if (reaches_switchpoint && limit_block != InvalidBlockNumber)
+				limit_block = 0;
+
 			BlockRefTableSetLimitBlock(ib->brtab, &rlocator,
 									   forknum, limit_block);
 
@@ -669,6 +707,7 @@ GetFileBackupMethod(IncrementalBackupInfo *ib, const char *path,
 	BlockNumber limit_block;
 	BlockNumber start_blkno;
 	BlockNumber stop_blkno;
+	bool		add_last_block;
 	RelFileLocator rlocator;
 	BlockRefTableEntry *brtentry;
 	unsigned	i;
@@ -727,7 +766,11 @@ GetFileBackupMethod(IncrementalBackupInfo *ib, const char *path,
 		ipath = GetIncrementalFilePath(dboid, spcoid, relfilenumber,
 									   forknum, segno);
 		if (backup_file_lookup(ib->manifest_files, ipath) == NULL)
+		{
+			pfree(ipath);
 			return BACK_UP_FILE_FULLY;
+		}
+		pfree(ipath);
 	}
 
 	/*
@@ -794,11 +837,26 @@ GetFileBackupMethod(IncrementalBackupInfo *ib, const char *path,
 								segno, size));
 
 	/*
-	 * This will write *absolute* block numbers into the output array, but
-	 * we'll transpose them below.
+	 * When a relation grows again after being truncated, COPY can allocate
+	 * more blocks than it needs. The unused blocks at the end of the segment
+	 * contain only zeros, and the WAL summary may have no entry for them.
+	 *
+	 * Include the last block in the incremental backup so pg_combinebackup
+	 * knows how long the segment should be. If the restored segment is too
+	 * short, PostgreSQL treats it as the end of the relation and does not
+	 * read any later segments.
+	 *
+	 * When we add the last block ourselves, leave it out of the WAL summary
+	 * lookup so we do not include it twice.
 	 */
-	nblocks = BlockRefTableEntryGetBlocks(brtentry, start_blkno, stop_blkno,
+	add_last_block = limit_block < stop_blkno;
+	nblocks = BlockRefTableEntryGetBlocks(brtentry, start_blkno,
+										  add_last_block ? stop_blkno - 1 : stop_blkno,
 										  relative_block_numbers, RELSEG_SIZE);
+
+	if (add_last_block)
+		relative_block_numbers[nblocks++] = stop_blkno - 1;
+
 	Assert(nblocks <= RELSEG_SIZE);
 
 	/*
@@ -813,7 +871,7 @@ GetFileBackupMethod(IncrementalBackupInfo *ib, const char *path,
 	 * file fully when every single block must be sent, because there's
 	 * nothing good about sending an incremental file in that case.
 	 */
-	if (nblocks * BLCKSZ > size * 0.9)
+	if ((uint64) nblocks * BLCKSZ > size * 0.9)
 		return BACK_UP_FILE_FULLY;
 
 	/*
@@ -854,17 +912,11 @@ GetFileBackupMethod(IncrementalBackupInfo *ib, const char *path,
 		 * treat blocks from older backups as valid current contents even if
 		 * they were subsequently truncated away.
 		 */
-		if (*truncation_block_length < relative_limit)
+		if (*truncation_block_length > relative_limit)
 			*truncation_block_length = relative_limit;
-
-		/*
-		 * We also can't set a truncation_block_length in excess of the
-		 * segment size, since the reconstructed file can't be larger than
-		 * that.
-		 */
-		if (*truncation_block_length > RELSEG_SIZE)
-			*truncation_block_length = RELSEG_SIZE;
 	}
+
+	Assert(*truncation_block_length <= RELSEG_SIZE);
 
 	/* Send it incrementally. */
 	return BACK_UP_FILE_INCREMENTALLY;
@@ -917,7 +969,7 @@ GetIncrementalFileSize(unsigned num_blocks_required)
 	 * of BLCKSZ (for files with block data), followed by block contents.
 	 */
 	result = GetIncrementalHeaderSize(num_blocks_required);
-	result += BLCKSZ * num_blocks_required;
+	result += (size_t) num_blocks_required * BLCKSZ;
 
 	return result;
 }
@@ -1039,6 +1091,18 @@ manifest_report_error(JsonManifestParseContext *context, const char *fmt, ...)
 
 	ereport(ERROR,
 			errmsg_internal("%s", errbuf.data));
+}
+
+/*
+ * List comparator for WAL summary files, ordered by ascending start LSN.
+ */
+static int
+compare_wal_summary_start_lsn(const ListCell *a, const ListCell *b)
+{
+	WalSummaryFile *ws1 = lfirst(a);
+	WalSummaryFile *ws2 = lfirst(b);
+
+	return pg_cmp_u64(ws1->start_lsn, ws2->start_lsn);
 }
 
 /*

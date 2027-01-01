@@ -710,11 +710,6 @@ TransactionIdSetStatusBit(TransactionId xid, XidStatus status, XLogRecPtr lsn, i
 
 	/*
 	 * Update the group LSN if the transaction completion LSN is higher.
-	 *
-	 * Note: lsn will be invalid when supplied during InRecovery processing,
-	 * so we don't need to do anything special to avoid LSN updates during
-	 * recovery. After recovery completes the next clog change will set the
-	 * LSN correctly.
 	 */
 	if (XLogRecPtrIsValid(lsn))
 	{
@@ -1109,6 +1104,12 @@ clog_redo(XLogReaderState *record)
 
 		AdvanceOldestClogXid(xlrec.oldestXact);
 
+		/*
+		 * Truncation removes segment files for good, so advance
+		 * minRecoveryPoint past this record first, as the buffer manager does
+		 * for data pages.
+		 */
+		XLogFlush(record->EndRecPtr);
 		SimpleLruTruncate(XactCtl, xlrec.pageno);
 	}
 	else

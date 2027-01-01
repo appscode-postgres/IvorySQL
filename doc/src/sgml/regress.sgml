@@ -276,20 +276,6 @@ make check-world PG_TEST_EXTRA='kerberos ldap ssl load_balance libpq_encryption'
    The following values are currently supported:
    <variablelist>
     <varlistentry>
-     <term><literal>checksum</literal>, <literal>checksum_extended</literal></term>
-     <listitem>
-      <para>
-       Runs additional tests for enabling data checksums which inject faults
-       to cause re-tries in the processing, as well as tests that run pgbench
-       concurrently and randomly restarts the cluster.  Some of these test
-       suites require injection points enabled in the installation.
-       <literal>checksum_extended</literal> is an extended version with
-       longer runtime, injected random delays and larger datasets.
-      </para>
-     </listitem>
-    </varlistentry>
-
-    <varlistentry>
      <term><literal>kerberos</literal></term>
      <listitem>
       <para>
@@ -551,6 +537,16 @@ make check LANG=C ENCODING=EUC_JP
     <varname>work_mem</varname> setting, use:
 <screen>
 make check PG_TEST_INITDB_EXTRA_OPTS='-k --wal-segsize=4 -c work_mem=50MB'
+</screen>
+   </para>
+
+   <para>
+    Run-time server settings can be added to the
+    <filename>postgresql.conf</filename> using the environment variable
+    <envar>PG_TEST_SERVER_POSTGRES_OPTS</envar>.  The settings are given as
+    whitespace-separated <literal>name=value</literal> pairs.  For example:
+<screen>
+make check PG_TEST_SERVER_POSTGRES_OPTS='work_mem=50MB debug_discard_caches=1'
 </screen>
    </para>
 

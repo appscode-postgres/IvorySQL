@@ -512,6 +512,15 @@ EXPLAIN (COSTS OFF) SELECT a, b, count(*), max(a), max(b) FROM gstest3 GROUP BY 
 SELECT a, b, count(*), max(a), max(b) FROM gstest3 GROUP BY GROUPING SETS(a, b,()) ORDER BY a, b;
 COMMIT;
 
+-- Verify handling of injecting NULL values for the rollup row works correctly
+-- when additional columns need to be deformed from the tuple after the NULL
+-- is added.
+begin;
+insert into gstest3 values(3,4,null,5);
+set enable_hashagg = false;
+select b, c, d, grouping(b, c) AS g from gstest3 where a = 3 group by grouping sets ((a, b), (a, c));
+rollback;
+
 -- More rescan tests
 select * from (values (1),(2)) v(a) left join lateral (select v.a, four, ten, count(*) from onek group by cube(four,ten)) s on true order by v.a,four,ten;
 select array(select row(v.a,s1.*) from (select two,four, count(*) from onek group by cube(two,four) order by two,four) s1) from (values (1),(2)) v(a);
@@ -595,6 +604,7 @@ set work_mem='64kB';
 
 set enable_sort = true;
 set enable_hashagg = false;
+set jit = on;
 set jit_above_cost = 0;
 
 explain (costs off)
@@ -619,6 +629,8 @@ select g100, g10, sum(g::numeric), count(*), max(g::text)
 from gs_data_1 group by cube (g1000, g100,g10);
 
 set enable_sort = true;
+set jit_above_cost to default;
+set jit to default;
 set work_mem to default;
 set hash_mem_multiplier to default;
 
@@ -763,6 +775,17 @@ group by grouping sets((a, b), (a));
 select a, b, row_number() over (order by a, b nulls first)
 from (values (1, 1), (2, 2)) as t (a, b) where a = b
 group by grouping sets((a, b), (a));
+
+-- test handling of grouping items with no Vars of the current query level
+select array[]::varchar(500)[] group by rollup(cast('true' as boolean));
+
+select 1+2 as three, (1+2)*10 as x where false group by rollup(three);
+
+select s.*
+from (values (1), (2)) as o (a),
+  lateral (select o.a, coalesce(o.a, -1) as b
+           from gstest2 group by rollup(o.a)) s
+order by s.a, s.b;
 
 -- test handling of SRFs with grouping sets
 explain (verbose, costs off)

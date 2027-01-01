@@ -311,7 +311,8 @@ static void WalSndKeepaliveIfNecessary(void);
 static void WalSndCheckTimeOut(void);
 static void WalSndCheckShutdownTimeout(void);
 static long WalSndComputeSleeptime(TimestampTz now);
-static void WalSndWait(uint32 socket_events, long timeout, uint32 wait_event);
+static void WalSndWait(uint32 socket_events, long timeout, uint32 wait_event,
+					   XLogRecPtr target_lsn);
 static void WalSndPrepareWrite(LogicalDecodingContext *ctx, XLogRecPtr lsn, TransactionId xid, bool last_write);
 static void WalSndWriteData(LogicalDecodingContext *ctx, XLogRecPtr lsn, TransactionId xid, bool last_write);
 static void WalSndUpdateProgress(LogicalDecodingContext *ctx, XLogRecPtr lsn, TransactionId xid,
@@ -383,6 +384,9 @@ WalSndErrorCleanup(void)
 
 	if (xlogreader != NULL && xlogreader->seg.ws_file >= 0)
 		wal_segment_close(xlogreader);
+
+	xlogreader = NULL;
+	logical_decoding_ctx = NULL;
 
 	if (MyReplicationSlot != NULL)
 		ReplicationSlotRelease();
@@ -1016,6 +1020,9 @@ StartReplication(StartReplicationCmd *cmd)
 		Assert(streamingDoneSending && streamingDoneReceiving);
 	}
 
+	XLogReaderFree(xlogreader);
+	xlogreader = NULL;
+
 	if (cmd->slotname)
 		ReplicationSlotRelease();
 
@@ -1356,7 +1363,9 @@ CreateReplicationSlot(CreateReplicationSlotCmd *cmd)
 		 * logical decoding context.
 		 */
 		EnsureLogicalDecodingEnabled();
-		Assert(IsLogicalDecodingEnabled());
+
+		/* See the comment in create_logical_replication_slot() */
+		Assert(RecoveryInProgress() || IsLogicalDecodingEnabled());
 
 		ctx = CreateInitDecodingContext(cmd->plugin, NIL, need_full_snapshot,
 										false,
@@ -1583,6 +1592,8 @@ StartLogicalReplication(StartReplicationCmd *cmd)
 	WalSndLoop(XLogSendLogical);
 
 	FreeDecodingContext(logical_decoding_ctx);
+	logical_decoding_ctx = NULL;
+	xlogreader = NULL;
 	ReplicationSlotRelease();
 
 	replication_active = false;
@@ -1728,7 +1739,7 @@ ProcessPendingWrites(void)
 
 		/* Sleep until something happens or we time out */
 		WalSndWait(WL_SOCKET_WRITEABLE | WL_SOCKET_READABLE, sleeptime,
-				   WAIT_EVENT_WAL_SENDER_WRITE_DATA);
+				   WAIT_EVENT_WAL_SENDER_WRITE_DATA, InvalidXLogRecPtr);
 
 		/* Clear any already-pending wakeups */
 		ResetLatch(MyLatch);
@@ -2069,7 +2080,9 @@ WalSndWaitForWal(XLogRecPtr loc)
 			last_flush = now;
 		}
 
-		WalSndWait(wakeEvents, sleeptime, wait_event);
+		WalSndWait(wakeEvents, sleeptime, wait_event,
+				   wait_event == WAIT_EVENT_WAIT_FOR_STANDBY_CONFIRMATION ?
+				   RecentFlushPtr : loc);
 	}
 
 	/* reactivate latch so WalSndLoop knows to continue */
@@ -2119,6 +2132,9 @@ exec_replication_command(const char *cmd_string)
 	SnapBuildClearExportedSnapshot();
 
 	CHECK_FOR_INTERRUPTS();
+
+	Assert(xlogreader == NULL);
+	Assert(logical_decoding_ctx == NULL);
 
 	/*
 	 * Prepare to parse and execute the command.
@@ -2277,7 +2293,6 @@ exec_replication_command(const char *cmd_string)
 				/* dupe, but necessary per libpqrcv_endstreaming */
 				EndReplicationCommand(cmdtag);
 
-				Assert(xlogreader != NULL);
 				break;
 			}
 
@@ -2877,7 +2892,30 @@ ProcessStandbyPSRequestMessage(void)
 	nextFullXid = ReadNextFullTransactionId();
 	fullOldestXidInCommit = FullTransactionIdFromAllowableAt(nextFullXid,
 															 oldestXidInCommit);
-	lsn = GetXLogWriteRecPtr();
+
+	/*
+	 * Report the end of the last inserted WAL record rather than the WAL
+	 * write position.  A transaction that commits asynchronously (with
+	 * synchronous_commit = off) clears DELAY_CHKPT_IN_COMMIT without flushing
+	 * its commit record, so it is visible to neither the in-commit scan above
+	 * nor a write position that has not yet reached its commit record.  The
+	 * subscriber waits until it has applied and flushed up to the reported
+	 * position before advancing its non-removable transaction ID, so the
+	 * reported position must cover every transaction that has already
+	 * committed, as each of those already carries a commit timestamp earlier
+	 * than this reply.  A transaction's commit timestamp is written as part
+	 * of its commit record, so it cannot have committed without that record
+	 * already being at or before the insert position.  A transaction that has
+	 * determined its commit timestamp but not yet inserted the record is
+	 * still in the commit phase, and so is reported by the in-commit scan
+	 * above.
+	 *
+	 * GetXLogInsertEndRecPtr() is used rather than GetXLogInsertRecPtr()
+	 * because the latter can return a position past the page header when the
+	 * last record ends at a page boundary, which can never match a record end
+	 * and would needlessly stall the subscriber's wait.
+	 */
+	lsn = GetXLogInsertEndRecPtr();
 
 	elog(DEBUG2, "sending primary status");
 
@@ -3164,7 +3202,8 @@ WalSndLoop(WalSndSendDataCallback send_data)
 			}
 
 			/* Sleep until something happens or we time out */
-			WalSndWait(wakeEvents, sleeptime, WAIT_EVENT_WAL_SENDER_MAIN);
+			WalSndWait(wakeEvents, sleeptime, WAIT_EVENT_WAL_SENDER_MAIN,
+					   InvalidXLogRecPtr);
 		}
 	}
 }
@@ -3847,7 +3886,7 @@ WalSndDone(WalSndSendDataCallback send_data)
 
 			/* Sleep until something happens or we time out */
 			WalSndWait(WL_SOCKET_WRITEABLE, sleeptime,
-					   WAIT_EVENT_WAL_SENDER_WRITE_DATA);
+					   WAIT_EVENT_WAL_SENDER_WRITE_DATA, InvalidXLogRecPtr);
 
 			/* Clear any already-pending wakeups */
 			ResetLatch(MyLatch);
@@ -4050,9 +4089,15 @@ WalSndWakeup(bool physical, bool logical)
  * Wait for readiness on the FeBe socket, or a timeout.  The mask should be
  * composed of optional WL_SOCKET_WRITEABLE and WL_SOCKET_READABLE flags.  Exit
  * on postmaster death.
+ *
+ * target_lsn is the required WAL position for
+ * WAIT_EVENT_WAL_SENDER_WAIT_FOR_WAL and
+ * WAIT_EVENT_WAIT_FOR_STANDBY_CONFIRMATION, and is unused for other wait
+ * events.
  */
 static void
-WalSndWait(uint32 socket_events, long timeout, uint32 wait_event)
+WalSndWait(uint32 socket_events, long timeout, uint32 wait_event,
+		   XLogRecPtr target_lsn)
 {
 	WaitEvent	event;
 
@@ -4087,11 +4132,91 @@ WalSndWait(uint32 socket_events, long timeout, uint32 wait_event)
 	 * the receipt of the LSN.
 	 */
 	if (wait_event == WAIT_EVENT_WAIT_FOR_STANDBY_CONFIRMATION)
+	{
 		ConditionVariablePrepareToSleep(&WalSndCtl->wal_confirm_rcv_cv);
+
+		/*
+		 * Recheck the standby slots tested by NeedToWaitForStandbys() now
+		 * that we're on the waitlist. Otherwise, we could miss a wakeup for a
+		 * standby confirmation that occurred before we joined it. Pass
+		 * LOG_NEVER so we don't duplicate warnings already emitted there.
+		 */
+		Assert(XLogRecPtrIsValid(target_lsn));
+		if (StandbySlotsHaveCaughtup(target_lsn, LOG_NEVER))
+		{
+			ConditionVariableCancelSleep();
+			return;
+		}
+	}
 	else if (MyWalSnd->kind == REPLICATION_KIND_PHYSICAL)
+	{
 		ConditionVariablePrepareToSleep(&WalSndCtl->wal_flush_cv);
+
+		/*
+		 * Recheck the conditions tested by XLogSendPhysical() now that we're
+		 * on the waitlist. Otherwise, we could miss a wakeup for a WAL flush,
+		 * promotion, or timeline switch that occurred before we joined it.
+		 */
+		if (wait_event == WAIT_EVENT_WAL_SENDER_MAIN &&
+			!sendTimeLineIsHistoric && !pq_is_send_pending())
+		{
+			XLogRecPtr	flushPtr;
+			bool		becameHistoric = false;
+
+			Assert(WalSndCaughtUp);
+			Assert(!streamingDoneSending);
+
+			if (am_cascading_walsender)
+			{
+				TimeLineID	flushTLI;
+
+				flushPtr = GetStandbyFlushRecPtr(&flushTLI);
+
+				/*
+				 * Promotion or a timeline switch need not advance the flush
+				 * pointer.  Let XLogSendPhysical() handle the now-historic
+				 * timeline.
+				 */
+				becameHistoric = !RecoveryInProgress() ||
+					sendTimeLine != flushTLI;
+			}
+			else
+				flushPtr = GetFlushRecPtr(NULL);
+
+			if (flushPtr > sentPtr || becameHistoric)
+			{
+				ConditionVariableCancelSleep();
+				return;
+			}
+		}
+	}
 	else if (MyWalSnd->kind == REPLICATION_KIND_LOGICAL)
+	{
 		ConditionVariablePrepareToSleep(&WalSndCtl->wal_replay_cv);
+
+		/*
+		 * Recheck the WAL position tested by WalSndWaitForWal() now that
+		 * we're on the waitlist. Otherwise, we could miss a wakeup for a WAL
+		 * flush or replay that occurred before we joined it.
+		 */
+		if (wait_event == WAIT_EVENT_WAL_SENDER_WAIT_FOR_WAL)
+		{
+			XLogRecPtr	flushPtr;
+
+			Assert(XLogRecPtrIsValid(target_lsn));
+
+			if (!RecoveryInProgress())
+				flushPtr = GetFlushRecPtr(NULL);
+			else
+				flushPtr = GetXLogReplayRecPtr(NULL);
+
+			if (flushPtr >= target_lsn)
+			{
+				ConditionVariableCancelSleep();
+				return;
+			}
+		}
+	}
 
 	if (WaitEventSetWait(FeBeWaitSet, timeout, &event, 1, wait_event) == 1 &&
 		(event.events & WL_POSTMASTER_DEATH))

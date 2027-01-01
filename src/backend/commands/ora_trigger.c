@@ -168,6 +168,7 @@ CreateInlineTrigger(const CreateTrigStmt *stmt, const char *queryString)
 					 errhint("Add FOR EACH ROW.")));
 		whenClause = transform_when_clause(trigstmt, rel, newname, oldname,
 										   queryString, &whenRtable);
+		CheckUsageOnTypesInExpr(whenClause, whenRtable, GetUserId());
 	}
 
 	/* Replacing a trigger keeps its function, if it has one. */

@@ -117,7 +117,7 @@ ora_dotrim(const char *string, int stringlen, const char *set, int setlen, bool 
 			while (len > 0)
 			{
 				stringchars[stringnchars] = p;
-				stringmblen[stringnchars] = mblen = pg_mblen(p);
+				stringmblen[stringnchars] = mblen = pg_mblen_with_len(p, len);
 				stringnchars++;
 				p += mblen;
 				len -= mblen;
@@ -131,7 +131,7 @@ ora_dotrim(const char *string, int stringlen, const char *set, int setlen, bool 
 			while (len > 0)
 			{
 				setchars[setnchars] = p;
-				setmblen[setnchars] = mblen = pg_mblen(p);
+				setmblen[setnchars] = mblen = pg_mblen_with_len(p, len);
 				setnchars++;
 				p += mblen;
 				len -= mblen;
