@@ -1700,11 +1700,11 @@ generate_append_tlist(List *colTypes, List *colCollations,
 		Assert(curColType == NULL);
 	}
 
-	/* A TIMESTAMP of Oracle has the largest precision of the inputs */
+	/* Some of Oracle's types have the largest typmod of the inputs */
 	colindex = 0;
 	foreach(curColType, colTypes)
 	{
-		if (is_ora_timestamp(lfirst_oid(curColType)))
+		if (ora_typmod_is_largest(lfirst_oid(curColType)))
 		{
 			List	   *exprs = NIL;
 

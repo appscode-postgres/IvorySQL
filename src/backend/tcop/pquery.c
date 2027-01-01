@@ -662,6 +662,42 @@ count_block_out_params(Portal portal)
 }
 
 /*
+ * PortalSetResultTypmods
+ *		Use the typmods of this description for the result of a portal.
+ *
+ * In Oracle mode the typmod of an expression can depend on its arguments, and
+ * the planner may have simplified these since the statement was described.
+ */
+void
+PortalSetResultTypmods(Portal portal, TupleDesc desc)
+{
+	TupleDesc	result = portal->tupDesc;
+	bool		copied = false;
+
+	if (result == NULL || desc == NULL || result->natts != desc->natts)
+		return;
+	for (int i = 0; i < desc->natts; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(desc, i);
+
+		if (TupleDescAttr(result, i)->atttypid != att->atttypid ||
+			TupleDescAttr(result, i)->atttypmod == att->atttypmod)
+			continue;
+		if (!copied)
+		{
+			/* this one may belong to the executor */
+			MemoryContext oldcontext = MemoryContextSwitchTo(portal->portalContext);
+
+			result = CreateTupleDescCopy(result);
+			MemoryContextSwitchTo(oldcontext);
+			copied = true;
+		}
+		TupleDescAttr(result, i)->atttypmod = att->atttypmod;
+	}
+	portal->tupDesc = result;
+}
+
+/*
  * PortalSetResultFormat
  *		Select the format codes for a portal's output.
  *

@@ -32,6 +32,8 @@ extern List *FetchStatementTargetList(Node *stmt);
 extern void PortalStart(Portal portal, ParamListInfo params,
 						int eflags, Snapshot snapshot);
 
+extern void PortalSetResultTypmods(Portal portal, TupleDesc desc);
+
 extern void PortalSetResultFormat(Portal portal, int nFormats,
 								  int16 *formats);
 

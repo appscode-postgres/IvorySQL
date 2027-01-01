@@ -56,6 +56,7 @@ typedef Node *(*tree_mutator_callback) (Node *node, void *context);
 extern Oid	exprType(const Node *expr);
 extern int32 exprTypmod(const Node *expr);
 extern bool is_ora_timestamp(Oid type);
+extern bool ora_typmod_is_largest(Oid type);
 extern int32 ora_common_typmod(const List *results, Oid resulttype);
 extern bool exprIsLengthCoercion(const Node *expr, int32 *coercedTypmod);
 extern Node *applyRelabelType(Node *arg, Oid rtype, int32 rtypmod, Oid rcollid,

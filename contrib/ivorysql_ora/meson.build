@@ -126,6 +126,7 @@ tests += {
       'ora_number_functions',
       'ora_division',
       'ora_function_results',
+      'ora_expression_lengths',
       'ora_statement_time',
       'ora_to_number_hex',
       'ora_binary_float',

@@ -91,8 +91,8 @@ SELECT TO_CLOB('x') AS a, TO_NCLOB('x') AS b, TO_BLOB(r) AS c, EMPTY_CLOB() AS d
 	TO_LOB(l) AS f, NVL(c, 'x') AS g, COALESCE(c, c) AS h, CASE WHEN v = 'x' THEN c END AS i,
 	DECODE(v, 'x', c) AS j, MAX(r) OVER () AS k, (SELECT c || 'x' FROM dual) AS l
 FROM lob_types \gdesc
- Column | Type  
---------+-------
+ Column |  Type   
+--------+---------
  a      | clob
  b      | nclob
  c      | blob
@@ -103,7 +103,7 @@ FROM lob_types \gdesc
  h      | clob
  i      | clob
  j      | clob
- k      | raw
+ k      | raw(10)
  l      | clob
 (12 rows)
 
