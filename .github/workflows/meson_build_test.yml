@@ -82,6 +82,10 @@ jobs:
         meson test --verbose --no-rebuild --setup oracle
       timeout-minutes: 30
 
+    - name: show failures
+      if: failure()
+      run: src/tools/show_test_failures
+
     - name: collect test logs
       if: always()
       run: |

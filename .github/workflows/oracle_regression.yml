@@ -82,6 +82,10 @@ jobs:
       # use make -j: the servers of pg_regress would use the same Oracle port.
       run: make -k PROVE_FLAGS="-j$(nproc)" oracle-check-world
 
+    - name: show failures
+      if: failure()
+      run: src/tools/show_test_failures
+
     - name: collect files
       if: failure()
       run: |
