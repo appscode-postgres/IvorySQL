@@ -132,7 +132,8 @@
        <literal>PRODUCT_COMPONENT_VERSION</literal>,
        <literal>V$INSTANCE</literal>, <literal>V$DATABASE</literal>,
        <literal>V$PARAMETER</literal>, <literal>V$SESSION</literal>,
-       <literal>V$PROCESS</literal>, <literal>GLOBAL_NAME</literal></entry>
+       <literal>V$SESSION_LONGOPS</literal>, <literal>V$PROCESS</literal>,
+       <literal>GLOBAL_NAME</literal></entry>
       <entry>The server and its sessions</entry>
      </row>
      <row>
@@ -185,8 +186,8 @@
      <literal>DBA_</literal> and <literal>V$</literal> views can be read by
      everybody, but they show an ordinary user nothing that the
      <productname>PostgreSQL</productname> catalogs would not.
-     <literal>V$SESSION</literal> needs the privileges of
-     <literal>pg_read_all_stats</literal> to show what the sessions of others
+     <literal>V$SESSION</literal> and <literal>V$SESSION_LONGOPS</literal>
+     need the privileges of <literal>pg_read_all_stats</literal> to show what the sessions of others
      do, and the body of a package is only shown to its owner and to members of
      <literal>pg_read_all_data</literal>.  Statistics of columns are only shown
      for columns that the user can read.
@@ -741,7 +742,8 @@ SYS_CONTEXT(<replaceable>namespace</replaceable>, <replaceable>attribute</replac
    is 256.  The namespace <literal>USERENV</literal> has information about the
    session, such as <literal>SESSION_USER</literal>,
    <literal>CURRENT_SCHEMA</literal>, <literal>IP_ADDRESS</literal>,
-   <literal>SID</literal> or <literal>CLIENT_IDENTIFIER</literal>.  Attributes
+   <literal>SID</literal> or <literal>CLIENT_IDENTIFIER</literal> (see
+   <xref linkend="ivorysql-ora-application-info"/>).  Attributes
    that have no meaning here are null, and unknown ones are an error.  The
    namespace <literal>SYS_SESSION_ROLES</literal> tells whether a role is
    enabled.
@@ -752,6 +754,92 @@ SYS_CONTEXT(<replaceable>namespace</replaceable>, <replaceable>attribute</replac
    ROLE</command>, and so it changes the current user, while
    <productname>Oracle</productname> adds the privileges of the role to those of
    the user.
+  </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-application-info">
+  <title><literal>DBMS_APPLICATION_INFO</literal></title>
+
+  <indexterm>
+   <primary>DBMS_APPLICATION_INFO</primary>
+  </indexterm>
+  <indexterm>
+   <primary>ora_set_session_info</primary>
+  </indexterm>
+
+  <para>
+   A program can tell what it is doing, so that an administrator sees it in
+   <literal>V$SESSION</literal>, and <acronym>SQL</acronym> in
+   <function>SYS_CONTEXT</function>:
+  </para>
+
+  <table>
+   <title>Information about a Session</title>
+   <tgroup cols="2">
+    <thead>
+     <row>
+      <entry>Attribute of <literal>USERENV</literal></entry>
+      <entry>Set with</entry>
+     </row>
+    </thead>
+    <tbody>
+     <row>
+      <entry><literal>MODULE</literal></entry>
+      <entry><literal>DBMS_APPLICATION_INFO.SET_MODULE</literal></entry>
+     </row>
+     <row>
+      <entry><literal>ACTION</literal></entry>
+      <entry><literal>DBMS_APPLICATION_INFO.SET_MODULE</literal>,
+       <literal>SET_ACTION</literal></entry>
+     </row>
+     <row>
+      <entry><literal>CLIENT_INFO</literal></entry>
+      <entry><literal>DBMS_APPLICATION_INFO.SET_CLIENT_INFO</literal></entry>
+     </row>
+     <row>
+      <entry><literal>CLIENT_IDENTIFIER</literal></entry>
+      <entry><literal>DBMS_SESSION.SET_IDENTIFIER</literal>,
+       <literal>CLEAR_IDENTIFIER</literal></entry>
+     </row>
+    </tbody>
+   </tgroup>
+  </table>
+
+  <para>
+   A value can have up to 64 bytes.  A longer client identifier is an error.  The
+   other three are cut off without one, but never within a character, where
+   <productname>Oracle</productname> leaves a blank in place of its first half.
+   Every user can set the values of the own session, so don't base a decision
+   about access on them.  They don't belong to a transaction:
+   <command>ROLLBACK</command> doesn't change them, and a read-only transaction
+   can set them.  <command>DISCARD ALL</command> clears them.
+  </para>
+
+  <para>
+   As long as no module was set, <literal>MODULE</literal> is the name of the
+   program, <xref linkend="guc-application-name"/>, but
+   <literal>READ_MODULE</literal> returns null.  Setting the module doesn't change
+   that parameter, because everybody can read it in
+   <structname>pg_stat_activity</structname>, while <literal>V$SESSION</literal>
+   shows the four attributes only to the user of the session and to those with
+   the privileges of <literal>pg_read_all_stats</literal>.
+  </para>
+
+  <para>
+   <literal>DBMS_APPLICATION_INFO.SET_SESSION_LONGOPS</literal> reports the
+   progress of a long operation, which <literal>V$SESSION_LONGOPS</literal>
+   shows.  The server keeps the last 256 operations of all sessions.  Unlike
+   <productname>Oracle</productname>, it doesn't add operations of its own, such
+   as the scan of a large table; see <xref linkend="progress-reporting"/> for
+   the views about commands.
+  </para>
+
+  <para>
+   <literal>ora_set_session_info(<replaceable>name</replaceable>,
+   <replaceable>value</replaceable>)</literal> in the schema
+   <literal>sys</literal> sets any of the four attributes, and null clears it.
+   It is meant for connection pools and gateways that get them from a client
+   together with a request.  Any other name is an error.
   </para>
  </sect2>
 

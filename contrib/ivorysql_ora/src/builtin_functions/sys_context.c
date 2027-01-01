@@ -49,13 +49,7 @@
 #define DEFAULT_RESULT_LENGTH	256
 #define MAX_RESULT_LENGTH		4000
 
-#define MAX_CLIENT_IDENTIFIER	64
-
-/* DBMS_SESSION.SET_IDENTIFIER */
-static char client_identifier[MAX_CLIENT_IDENTIFIER + 1] = "";
-
 PG_FUNCTION_INFO_V1(ora_sys_context);
-PG_FUNCTION_INFO_V1(ora_session_set_identifier);
 PG_FUNCTION_INFO_V1(ora_session_role_enabled);
 PG_FUNCTION_INFO_V1(ora_session_unique_id);
 PG_FUNCTION_INFO_V1(ora_session_is_alive);
@@ -274,10 +268,11 @@ env_language(const char *arg)
 					GetConfigOption("nls_territory", false, false), charset);
 }
 
+/* See dbms_application_info.c */
 static char *
-env_client_identifier(const char *arg)
+env_session_info(const char *arg)
 {
-	return client_identifier[0] ? pstrdup(client_identifier) : NULL;
+	return ora_session_info(arg, true);
 }
 
 /* The path of the server's files is not for everybody */
@@ -316,7 +311,7 @@ static const struct
 	const char *arg;			/* of the function, or else the value */
 }			userenv[] =
 {
-	{"ACTION", NULL, NULL},
+	{"ACTION", env_session_info, "ACTION"},
 	{"AUDITED_CURSORID", NULL, NULL},
 	{"AUTHENTICATED_IDENTITY", NULL, NULL},
 	{"AUTHENTICATION_DATA", NULL, NULL},
@@ -324,8 +319,8 @@ static const struct
 	{"BG_JOB_ID", env_job, "bg"},
 	{"CDB_DOMAIN", NULL, NULL},
 	{"CDB_NAME", NULL, NULL},
-	{"CLIENT_IDENTIFIER", env_client_identifier, NULL},
-	{"CLIENT_INFO", NULL, NULL},
+	{"CLIENT_IDENTIFIER", env_session_info, "CLIENT_IDENTIFIER"},
+	{"CLIENT_INFO", env_session_info, "CLIENT_INFO"},
 	{"CLIENT_PROGRAM_NAME", env_setting, "application_name"},
 	{"CON_ID", NULL, "0"},
 	{"CON_NAME", env_database, NULL},
@@ -370,7 +365,7 @@ static const struct
 	{"LANG", NULL, "US"},
 	{"LANGUAGE", env_language, NULL},
 	{"LDAP_SERVER_TYPE", NULL, NULL},
-	{"MODULE", NULL, NULL},
+	{"MODULE", env_session_info, "MODULE"},
 	{"NETWORK_PROTOCOL", env_protocol, NULL},
 	{"NLS_CALENDAR", NULL, "GREGORIAN"},
 	{"NLS_CURRENCY", env_setting, "nls_currency"},
@@ -520,32 +515,6 @@ ora_sys_context(PG_FUNCTION_ARGS)
 	if (len > maxlen)
 		len = pg_mbcliplen(value, len, maxlen);
 	PG_RETURN_TEXT_P(cstring_to_text_with_len(value, len));
-}
-
-/*
- * DBMS_SESSION.SET_IDENTIFIER and CLEAR_IDENTIFIER
- */
-Datum
-ora_session_set_identifier(PG_FUNCTION_ARGS)
-{
-	if (PG_ARGISNULL(0))
-		client_identifier[0] = '\0';
-	else
-	{
-		char	   *value = text_to_cstring(PG_GETARG_TEXT_PP(0));
-		int			len = pg_mbcliplen(value, strlen(value), MAX_CLIENT_IDENTIFIER);
-
-		memcpy(client_identifier, value, len);
-		client_identifier[len] = '\0';
-	}
-	PG_RETURN_VOID();
-}
-
-/* For DISCARD ALL */
-void
-ora_sys_context_reset(void)
-{
-	client_identifier[0] = '\0';
 }
 
 /*

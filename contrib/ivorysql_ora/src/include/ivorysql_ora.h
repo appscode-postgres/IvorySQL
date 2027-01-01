@@ -56,7 +56,8 @@ extern void ora_dbms_output_reset(void);
 /* DBMS_SESSION */
 extern void ora_dbms_session_reset(void);
 extern char *ora_session_context_value(const char *ns, const char *attr);
-extern void ora_sys_context_reset(void);
+extern char *ora_session_info(const char *name, bool or_program);
+extern void ora_session_info_reset(void);
 
 /* DBMS_RANDOM */
 extern void ora_dbms_random_reset(void);

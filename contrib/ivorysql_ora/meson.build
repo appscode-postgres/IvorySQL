@@ -39,6 +39,7 @@ ivorysql_ora_sources = files(
   'src/builtin_packages/utl_encode/utl_encode.c',
   'src/builtin_packages/utl_url/utl_url.c',
   'src/builtin_packages/dbms_session/dbms_session.c',
+  'src/builtin_packages/dbms_application_info/dbms_application_info.c',
   'src/builtin_packages/dbms_transaction/dbms_transaction.c',
   'src/builtin_packages/dbms_random/dbms_random.c',
   'src/builtin_packages/utl_match/utl_match.c',
@@ -68,10 +69,12 @@ ivorysql_ora_sql_dependencies = {
     'src/sysview/sysview--1.1--1.2.sql',
     'src/sysview/dictionary--1.1--1.2.sql',
     'src/builtin_packages/dbms_session/dbms_session--1.1--1.2.sql',
+    'src/builtin_packages/dbms_application_info/dbms_application_info--1.1--1.2.sql',
     'src/builtin_packages/dbms_lob/dbms_lob--1.1--1.2.sql',
     'src/builtin_packages/utl_raw/utl_raw--1.1--1.2.sql',
     'src/builtin_packages/dbms_db_version/dbms_db_version--1.1--1.2.sql',
     'src/sysview/view_security--1.1--1.2.sql',
+    'src/builtin_packages/package_privileges--1.1--1.2.sql',
   ),
 }
 
@@ -157,6 +160,7 @@ tests += {
       'utl_encode',
       'utl_url',
       'dbms_session',
+      'dbms_application_info',
       'dbms_transaction',
       'dbms_random',
       'utl_match',
@@ -183,6 +187,7 @@ tests += {
       't/005_char_upgrade.pl',
       't/006_dictionary_upgrade.pl',
       't/007_rowid_tables.pl',
+      't/008_session_info.pl',
     ],
   },
 }
