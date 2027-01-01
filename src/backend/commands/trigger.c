@@ -2664,6 +2664,7 @@ ExecCallTriggerFunc(TriggerData *trigdata,
 	PgStat_FunctionCallUsage fcusage;
 	Datum		result;
 	MemoryContext oldContext;
+	ChangingStatementState state;
 
 	/*
 	 * Protect against code paths that may fail to initialize transition table
@@ -2711,6 +2712,7 @@ ExecCallTriggerFunc(TriggerData *trigdata,
 	pgstat_init_function_usage(fcinfo, &fcusage);
 
 	MyTriggerDepth++;
+	BeginTriggerOfStatement(trigdata, &state);
 	PG_TRY();
 	{
 		result = FunctionCallInvoke(fcinfo);
@@ -2718,6 +2720,7 @@ ExecCallTriggerFunc(TriggerData *trigdata,
 	PG_FINALLY();
 	{
 		MyTriggerDepth--;
+		EndTriggerOfStatement(&state);
 	}
 	PG_END_TRY();
 
@@ -7315,4 +7318,5 @@ void
 AtSuspend_Trigger(void)
 {
 	SET_ASIDE(afterTriggers);
+	AtSuspend_ChangingStatement();
 }

@@ -649,7 +649,8 @@ UPDATE OF <replaceable>column_name1</replaceable> [, <replaceable>column_name2</
    statement like one with a function.  So variables of a package have the
    values that <literal>BEFORE</literal> triggers have set for the same row.
    Queries in such a trigger see the rows that the statement has changed so far,
-   while <productname>Oracle</productname> raises the error ORA-04091.  Triggers
+   while <productname>Oracle</productname> raises the error ORA-04091.  Turn on
+   <xref linkend="guc-ivorysql-check-mutating-tables"/> to get this error.  Triggers
    with a transition table still fire at the end of the statement.
   </para>
 

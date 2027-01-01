@@ -1466,6 +1466,13 @@
   boot_val => 'false',
 },
 
+{ name => 'ivorysql.check_mutating_tables', type => 'bool', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
+  short_desc => 'Raises ORA-04091 if a trigger or function uses a table whose rows the calling statement is changing.',
+  flags => 'GUC_NOT_IN_SAMPLE',
+  variable => 'check_mutating_tables',
+  boot_val => 'false',
+},
+
 { name => 'ivorysql.compatible_mode', type => 'enum', context => 'PGC_USERSET', group => 'CLIENT_CONN_STATEMENT',
   short_desc => 'Set default sql parser compatibility mode',
   flags => 'GUC_REPORT | GUC_NOT_IN_SAMPLE | GUC_DISALLOW_IN_FILE | GUC_DISALLOW_IN_DB_ROLE_SETTING',

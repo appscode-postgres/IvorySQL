@@ -32,13 +32,18 @@
  */
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/genam.h"
 #include "access/htup_details.h"
 #include "access/table.h"
 #include "access/xact.h"
+#include "catalog/catalog.h"
 #include "catalog/dependency.h"
 #include "catalog/indexing.h"
 #include "catalog/namespace.h"
+#include "catalog/partition.h"
+#include "catalog/pg_class.h"
+#include "catalog/pg_constraint.h"
 #include "catalog/pg_depend.h"
 #include "catalog/pg_language.h"
 #include "catalog/pg_namespace.h"
@@ -53,6 +58,8 @@
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
+#include "nodes/parsenodes.h"
+#include "nodes/plannodes.h"
 #include "optimizer/optimizer.h"
 #include "parser/parse_clause.h"
 #include "parser/parse_collate.h"
@@ -69,6 +76,14 @@
 #include "utils/rel.h"
 #include "utils/syscache.h"
 #include "utils/varlena.h"
+
+bool		check_mutating_tables = false;
+
+/* The innermost statement that is changing rows, see CheckMutatingTables */
+static ChangingStatement *changing_statement = NULL;
+
+/* Is the innermost trigger one of a foreign key?  Its queries are exempt. */
+static bool in_ri_trigger = false;
 
 /* Passthrough data for inline_trigger_error_callback */
 typedef struct InlineTriggerErrorArg
@@ -816,6 +831,220 @@ GetInlineTriggerRowNames(HeapTuple proctup, char **newname, char **oldname)
 	if (oldname != NULL)
 		*oldname = (char *) lsecond(names);
 	return true;
+}
+
+/* ----------------------------------------------------------------
+ *		ORA-04091: tables that a running statement changes
+ *
+ * In Oracle, the code that a statement causes to run, in triggers for each row
+ * and in functions, can't use the table whose rows the statement changes, since
+ * the result would depend on the order of the rows.  PostgreSQL has no such
+ * rule: the code sees the rows that have been changed so far.  Applications
+ * can rely on either, so this is only checked with
+ * ivorysql.check_mutating_tables.
+ *
+ * As in Oracle, these can use the table:
+ *	- triggers of the statement itself that don't fire for each row
+ *	- INSERT with VALUES for a single row, until the row has been inserted
+ *	- autonomous transactions, which don't see the changes anyway
+ *
+ * The statements are remembered even if the parameter is off, as it can change
+ * while they run.
+ * ----------------------------------------------------------------
+ */
+
+/*
+ * The caller must call EndChangingStatement even if there is an error.
+ */
+void
+BeginChangingStatement(ChangingStatement *stmt, List *perminfos, bool single_row)
+{
+	stmt->perminfos = perminfos;
+	stmt->single_row = single_row;
+	stmt->active = !single_row;
+	stmt->save_in_ri_trigger = in_ri_trigger;
+	stmt->outer = changing_statement;
+	in_ri_trigger = false;
+	changing_statement = stmt;
+}
+
+void
+EndChangingStatement(ChangingStatement *stmt)
+{
+	changing_statement = stmt->outer;
+	in_ri_trigger = stmt->save_in_ri_trigger;
+}
+
+/*
+ * INSERT ... VALUES with more rows has a plan node for them.
+ */
+bool
+IsSingleRowInsert(PlannedStmt *pstmt)
+{
+	Plan	   *plan = pstmt->planTree;
+
+	return pstmt->commandType == CMD_INSERT && !pstmt->hasModifyingCTE &&
+		IsA(plan, ModifyTable) &&
+		IsA(outerPlan(plan), Result) && outerPlan(outerPlan(plan)) == NULL;
+}
+
+/*
+ * Called around each trigger.  It belongs to the innermost statement, if there
+ * is one: a deferred trigger can fire at the end of the transaction.
+ */
+void
+BeginTriggerOfStatement(TriggerData *trigdata, ChangingStatementState *state)
+{
+	ChangingStatement *stmt = changing_statement;
+
+	state->in_ri_trigger = in_ri_trigger;
+	in_ri_trigger =
+		RI_FKey_trigger_type(trigdata->tg_trigger->tgfoid) != RI_TRIGGER_NONE;
+
+	if (stmt == NULL)
+		return;
+	state->active = stmt->active;
+	if (!TRIGGER_FIRED_FOR_ROW(trigdata->tg_event))
+		stmt->active = false;
+	else
+		stmt->active = !stmt->single_row ||
+			TRIGGER_FIRED_AFTER(trigdata->tg_event);
+}
+
+void
+EndTriggerOfStatement(ChangingStatementState *state)
+{
+	in_ri_trigger = state->in_ri_trigger;
+	if (changing_statement != NULL)
+		changing_statement->active = state->active;
+}
+
+/* For rows, a partition is the same as its table */
+static Oid
+get_partition_root(Oid relid)
+{
+	if (get_rel_relispartition(relid))
+	{
+		List	   *ancestors = get_partition_ancestors(relid);
+
+		if (ancestors != NIL)
+			relid = llast_oid(ancestors);
+	}
+	return relid;
+}
+
+/*
+ * Does the statement change rows of the table, or can it do so by way of
+ * foreign keys?  *visited are the tables that were looked at already.
+ */
+static bool
+statement_changes_table(ChangingStatement *stmt, Oid relid, AclMode perms,
+						List **visited)
+{
+	Relation	conrel;
+	ScanKeyData key;
+	SysScanDesc scan;
+	HeapTuple	tuple;
+	List	   *parents = NIL;
+	List	   *parent_perms = NIL;
+	ListCell   *lc1,
+			   *lc2;
+
+	foreach_node(RTEPermissionInfo, perminfo, stmt->perminfos)
+	{
+		if ((perminfo->requiredPerms & perms) != 0 &&
+			get_rel_relkind(perminfo->relid) != RELKIND_VIEW &&
+			get_partition_root(perminfo->relid) == relid)
+			return true;
+	}
+
+	/* ON DELETE CASCADE, ON UPDATE CASCADE and so on of this table */
+	if (list_member_oid(*visited, relid))
+		return false;
+	*visited = lappend_oid(*visited, relid);
+
+	conrel = table_open(ConstraintRelationId, AccessShareLock);
+	ScanKeyInit(&key,
+				Anum_pg_constraint_conrelid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(relid));
+	scan = systable_beginscan(conrel, ConstraintRelidTypidNameIndexId, true,
+							  NULL, 1, &key);
+	while (HeapTupleIsValid(tuple = systable_getnext(scan)))
+	{
+		Form_pg_constraint con = (Form_pg_constraint) GETSTRUCT(tuple);
+		AclMode		by = 0;
+
+		if (con->contype != CONSTRAINT_FOREIGN)
+			continue;
+		if (con->confdeltype != FKCONSTR_ACTION_NOACTION &&
+			con->confdeltype != FKCONSTR_ACTION_RESTRICT)
+			by |= ACL_DELETE;
+		if (con->confupdtype != FKCONSTR_ACTION_NOACTION &&
+			con->confupdtype != FKCONSTR_ACTION_RESTRICT)
+			by |= ACL_UPDATE;
+		if (by != 0)
+		{
+			parents = lappend_oid(parents, get_partition_root(con->confrelid));
+			parent_perms = lappend_int(parent_perms, (int) by);
+		}
+	}
+	systable_endscan(scan);
+	table_close(conrel, AccessShareLock);
+
+	forboth(lc1, parents, lc2, parent_perms)
+	{
+		if (statement_changes_table(stmt, lfirst_oid(lc1),
+									(AclMode) lfirst_int(lc2), visited))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Raise an error if a query uses a table that a statement is changing that
+ * has caused the query.
+ */
+void
+CheckMutatingTables(List *perminfos)
+{
+	if (changing_statement == NULL || in_ri_trigger)
+		return;
+
+	foreach_node(RTEPermissionInfo, perminfo, perminfos)
+	{
+		Oid			relid;
+
+		if (IsCatalogRelationOid(perminfo->relid))
+			continue;
+		relid = get_partition_root(perminfo->relid);
+
+		for (ChangingStatement *stmt = changing_statement;
+			 stmt != NULL; stmt = stmt->outer)
+		{
+			List	   *visited = NIL;
+
+			if (stmt->active &&
+				statement_changes_table(stmt, relid,
+										ACL_INSERT | ACL_UPDATE | ACL_DELETE,
+										&visited))
+				ereport(ERROR,
+						(errcode(ERRCODE_TRIGGERED_DATA_CHANGE_VIOLATION),
+						 errmsg("ORA-04091: table %s is mutating, trigger/function may not see it",
+								quote_qualified_identifier(get_namespace_name(get_rel_namespace(relid)),
+														   get_rel_name(relid))),
+						 errdetail("The statement that has caused this query is still changing rows of the table."),
+						 errhint("Use a trigger for the whole statement, or a compound trigger, or turn off \"ivorysql.check_mutating_tables\".")));
+		}
+	}
+}
+
+/* An autonomous transaction can use the tables */
+void
+AtSuspend_ChangingStatement(void)
+{
+	SET_ASIDE(changing_statement);
+	SET_ASIDE(in_ri_trigger);
 }
 
 /*
