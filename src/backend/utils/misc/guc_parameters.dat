@@ -2569,7 +2569,7 @@
 
 { name => 'nls_sort', type => 'string', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
   short_desc => 'Compatible Oracle NLS parameter for NLS_SORT.',
-  long_desc => 'The order of strings in ORDER BY: BINARY for that of the database, GERMAN or FRENCH.',
+  long_desc => 'The order of strings in ORDER BY: BINARY for that of the database, or a sort such as GERMAN.',
   flags => 'GUC_NOT_IN_SAMPLE',
   variable => 'nls_sort',
   boot_val => '"BINARY"',

@@ -619,7 +619,8 @@ check_nls_sort(char **newval, void **extra, GucSource source)
 
 	if (name == NULL)
 	{
-		GUC_check_errdetail("The supported values are BINARY, GERMAN and FRENCH.");
+		GUC_check_errdetail("The supported values are in the view \"%s\".",
+							"V$NLS_VALID_VALUES");
 		return false;
 	}
 	/* The encoding is not known while the server starts */

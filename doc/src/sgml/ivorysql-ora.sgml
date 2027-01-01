@@ -398,7 +398,7 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
     <listitem>
      <para>
       <literal>NLS_SORT</literal> can be <literal>BINARY</literal>, the
-      default, <literal>GERMAN</literal> or <literal>FRENCH</literal>; see
+      default, or a sort such as <literal>GERMAN</literal>; see
       <xref linkend="ivorysql-ora-nls-sort"/>.  <literal>NLS_COMP</literal> can
       only be <literal>BINARY</literal>.
      </para>
@@ -545,9 +545,8 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
   <title>The Order of Strings: <literal>NLS_SORT</literal></title>
 
   <para>
-   With <literal>NLS_SORT = GERMAN</literal> or <literal>FRENCH</literal>,
-   queries sort strings in the order that <productname>Oracle</productname> has
-   for this language.  <literal>ALTER SESSION SET NLS_LANGUAGE</literal>, which
+   With a setting such as <literal>NLS_SORT = GERMAN</literal>, queries sort
+   strings in the order of this language.  <literal>ALTER SESSION SET NLS_LANGUAGE</literal>, which
    clients send when they connect, sets <literal>NLS_SORT</literal>, too, as in
    <productname>Oracle</productname>.  To keep the order of the database, set it
    back after the language:
@@ -561,7 +560,200 @@ ALTER SESSION SET NLS_SORT = BINARY;
   </para>
 
   <para>
-   The order is this:
+   These are the sorts.  Many have a variant with an <literal>X</literal> before
+   the name, such as <literal>XSPANISH</literal>, which has the special cases in
+   the last column, too.  As in <productname>Oracle</productname>,
+   <literal>_CI</literal> after the name of any sort, such as
+   <literal>SPANISH_CI</literal>, is the same order without the case, and
+   <literal>_AI</literal> that without accents and the case.  Strings that only
+   differ in these then come in any order.
+  </para>
+
+  <table id="ivorysql-ora-nls-sorts">
+   <title>Values of <literal>NLS_SORT</literal></title>
+   <tgroup cols="3">
+    <colspec colname="col1" colwidth="1*"/>
+    <colspec colname="col2" colwidth="2*"/>
+    <colspec colname="col3" colwidth="2*"/>
+    <thead>
+     <row>
+      <entry>Name</entry>
+      <entry>Letters of its own</entry>
+      <entry>Special cases with <literal>X</literal></entry>
+     </row>
+    </thead>
+    <tbody>
+     <row>
+      <entry><literal>ARABIC</literal></entry>
+      <entry>the Arabic alphabet</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>AZERBAIJANI</literal></entry>
+      <entry>&#231;, &#601;, &#287;, x after h, &#305;, q after k, &#246;, &#351;, &#252;; w after z</entry>
+      <entry>none</entry>
+     </row>
+     <row>
+      <entry><literal>BENGALI</literal></entry>
+      <entry>the Bengali alphabet</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>BINARY</literal></entry>
+      <entry>the order of the database</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>BULGARIAN</literal>, <literal>RUSSIAN</literal></entry>
+      <entry>the Cyrillic alphabet</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>CATALAN</literal></entry>
+      <entry>none</entry>
+      <entry>&#230; is like ae, &#223; like ss</entry>
+     </row>
+     <row>
+      <entry><literal>CROATIAN</literal></entry>
+      <entry>&#269;, &#263;, &#273;, &#353;, &#382;</entry>
+      <entry>d&#382;, lj and nj are letters, &#223; is like ss</entry>
+     </row>
+     <row>
+      <entry><literal>CZECH</literal></entry>
+      <entry>&#269;, &#345;, &#353;, &#382;</entry>
+      <entry>ch is a letter after h, &#223; is like ss</entry>
+     </row>
+     <row>
+      <entry><literal>DANISH</literal></entry>
+      <entry>&#230;, &#248;, &#229; after z; &#228; and &#246; are like &#230; and &#248;, and &#252; is like y</entry>
+      <entry>aa is like &#229;, &#223; like ss</entry>
+     </row>
+     <row>
+      <entry><literal>DUTCH</literal></entry>
+      <entry>none</entry>
+      <entry>ij is like y</entry>
+     </row>
+     <row>
+      <entry><literal>ESTONIAN</literal></entry>
+      <entry>&#353;, z, &#382; after s; &#245;, &#228;, &#246;, &#252; after w</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>FINNISH</literal></entry>
+      <entry>&#229;, &#228;, &#246; after z; &#230; and &#248; are like &#228; and &#246;, and &#252; is like y</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>FRENCH</literal></entry>
+      <entry>none</entry>
+      <entry>none</entry>
+     </row>
+     <row>
+      <entry><literal>GERMAN</literal>, <literal>GERMAN_DIN</literal></entry>
+      <entry>none</entry>
+      <entry>&#223; is like ss; in <literal>XGERMAN_DIN</literal>, &#228;, &#246; and &#252; are like ae, oe and ue.  <literal>XGERMAN_S</literal> and <literal>XGERMAN_DIN_S</literal> do the same with a capital &#223;</entry>
+     </row>
+     <row>
+      <entry><literal>GREEK</literal></entry>
+      <entry>the Greek alphabet</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>HEBREW</literal></entry>
+      <entry>the Hebrew alphabet</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>HUNGARIAN</literal></entry>
+      <entry>&#246;, &#252;; &#337; and &#369; are like them</entry>
+      <entry>cs, gy, ny, sz, ty and zs are letters, &#223; is like ss</entry>
+     </row>
+     <row>
+      <entry><literal>ICELANDIC</literal></entry>
+      <entry>&#225;, &#240;, &#233;, &#237;, &#243;, &#250;, &#253;; &#254;, &#230;, &#246;, &#229; after z</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>INDONESIAN</literal>, <literal>ITALIAN</literal>, <literal>LATIN</literal>, <literal>MALAY</literal></entry>
+      <entry>none</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>LATVIAN</literal></entry>
+      <entry>&#257;, &#269;, &#275;, &#291;, y and &#299; after i, &#311;, &#316;, &#326;, &#333;, &#343;, &#353;, &#363;, &#382;</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>LITHUANIAN</literal></entry>
+      <entry>&#269;, &#353;, &#382;; y is like i</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>NORWEGIAN</literal></entry>
+      <entry>&#230;, &#248;, &#229; after z; &#228; and &#246; are like &#230; and &#248;, and &#252; is like y</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>POLISH</literal></entry>
+      <entry>&#261;, &#263;, &#281;, &#322;, &#324;, &#243;, &#347;, &#378;, &#380;</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>ROMANIAN</literal></entry>
+      <entry>&#259;, &#226;, &#238;, &#351;, &#355;</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>SLOVAK</literal></entry>
+      <entry>&#228;, &#269;, &#244;, &#345;, &#353;, &#382;</entry>
+      <entry>ch, dz and d&#382; are letters, &#223; is like ss</entry>
+     </row>
+     <row>
+      <entry><literal>SLOVENIAN</literal></entry>
+      <entry>&#269;, &#263;, &#273;, &#353;, &#382;</entry>
+      <entry>&#223; is like ss</entry>
+     </row>
+     <row>
+      <entry><literal>SPANISH</literal></entry>
+      <entry>&#241;</entry>
+      <entry>ch and ll are letters after c and l</entry>
+     </row>
+     <row>
+      <entry><literal>SWEDISH</literal></entry>
+      <entry>&#229;, &#228;, &#246; after z; &#230; and &#248; are like &#228; and &#246;, and &#252; is like y</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>SWISS</literal>, <literal>WEST_EUROPEAN</literal></entry>
+      <entry>none</entry>
+      <entry>&#223; is like ss</entry>
+     </row>
+     <row>
+      <entry><literal>THAI_DICTIONARY</literal></entry>
+      <entry>the Thai alphabet; a vowel before a consonant counts after it</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>TURKISH</literal></entry>
+      <entry>&#231;, &#287;, &#305;, &#246;, &#351;, &#252;</entry>
+      <entry>&#230; is like ae, &#223; like ss</entry>
+     </row>
+     <row>
+      <entry><literal>UKRAINIAN</literal></entry>
+      <entry>the Cyrillic alphabet with &#1169;, &#1108;, &#1110;, &#1111;</entry>
+      <entry>no such sort</entry>
+     </row>
+     <row>
+      <entry><literal>VIETNAMESE</literal></entry>
+      <entry>&#259;, &#226;, &#273;, &#234;, &#244;, &#417;, &#432;</entry>
+      <entry>no such sort</entry>
+     </row>
+    </tbody>
+   </tgroup>
+  </table>
+
+  <para>
+   The order of <literal>GERMAN</literal> and <literal>FRENCH</literal> is this:
    <itemizedlist>
     <listitem>
      <para>
@@ -598,8 +790,67 @@ ALTER SESSION SET NLS_SORT = BINARY;
      </para>
     </listitem>
    </itemizedlist>
-   This is version 1 of this order.  As indexes depend on it, another version
-   would need a <command>REINDEX</command>.
+   <literal>XGERMAN</literal>, <literal>XGERMAN_S</literal> and
+   <literal>XFRENCH</literal> only differ from that in the special cases.
+  </para>
+
+  <para>
+   The other sorts also compare letters, digits and blanks first, and then all
+   characters, but their alphabets are public ones: the order of letters, digits
+   and accents is that of Unicode, and the letters of a language are those of the
+   Unicode Common Locale Data Repository (<acronym>CLDR</acronym>).  Digits are
+   less than letters, and Latin letters are less than those of other alphabets.
+   The small letter is first, and only <literal>DANISH</literal> has the capital
+   one first.  Characters that aren't letters of the sort are less than letters
+   if they belong to ISO 8859-1, and greater otherwise.
+  </para>
+
+  <para>
+   <literal>GERMAN</literal> and <literal>FRENCH</literal> have been compared with
+   <productname>Oracle</productname>.  The other sorts follow Unicode and the
+   <acronym>CLDR</acronym>, and <productname>Oracle</productname> can have another
+   order in these cases:
+   <itemizedlist>
+    <listitem>
+     <para>
+      digits against letters, such as <literal>a1</literal> and
+      <literal>ab</literal>
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      small against capital letters, if strings don't differ in anything else
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      accents against the case, such as <literal>&eacute;</literal> and
+      <literal>E</literal>
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      the alphabet of the language against Latin letters
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      letters that don't belong to the language
+     </para>
+    </listitem>
+   </itemizedlist>
+   The order of these sorts, unlike that of <literal>GERMAN</literal> and
+   <literal>FRENCH</literal>, can still change in the next release.  Indexes on
+   <function>NLSSORT</function> with one of them then have to be made again:
+   until then queries don't use them for <literal>ORDER BY</literal>.
+  </para>
+
+  <para>
+   The multilingual sorts, such as <literal>GENERIC_M</literal>, and
+   those of the Unicode Collation Algorithm, such as
+   <literal>UCA0700_DUCET</literal>, aren't supported, nor are orders by the code
+   of another character set, such as <literal>EBCDIC</literal>.  They raise an
+   error.
   </para>
 
   <para>
@@ -629,10 +880,13 @@ CREATE INDEX emp_name_german ON emp (NLSSORT(name, 'NLS_SORT=GERMAN'));
 </programlisting>
    Sessions with <literal>NLS_SORT = GERMAN</literal> use it for
    <literal>ORDER BY name</literal>.
+   The definition of the index then has a function
+   <function>sys._ora_sort_key</function> with the number of the sort, so that it
+   keeps this order even if the sort changes in another release.
   </para>
 
   <para>
-   <literal>GERMAN</literal> and <literal>FRENCH</literal> need to know the
+   Sorts other than <literal>BINARY</literal> need to know the
    encoding of the strings.  In a database with the encoding
    <literal>SQL_ASCII</literal>, <command>ALTER SESSION</command> accepts them
    with a warning, and the order stays binary.
@@ -829,10 +1083,12 @@ SELECT field, value, source FROM nls_locale_data
     </listitem>
     <listitem>
      <para>
-      Other names than <literal>BINARY</literal>, <literal>GERMAN</literal> and
-      <literal>FRENCH</literal> for <literal>NLS_SORT</literal>.
+      Other names for <literal>NLS_SORT</literal> than those in <xref
+      linkend="ivorysql-ora-nls-sort"/>, which are also in the view
+      <structname>V$NLS_VALID_VALUES</structname>.
       <literal>NLS_LANGUAGE</literal> sets <literal>NLS_SORT</literal> to
-      <literal>BINARY</literal> if the sort of the language isn't one of these.
+      <literal>BINARY</literal> if the sort of the language isn't one of these,
+      such as <literal>GENERIC_M</literal>.
      </para>
     </listitem>
    </itemizedlist>
@@ -2813,10 +3069,8 @@ VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
    </listitem>
    <listitem>
     <para>
-     <function>NLSSORT</function> supports the sorts
-     <literal>BINARY</literal>, <literal>BINARY_CI</literal>,
-     <literal>BINARY_AI</literal>, <literal>GERMAN</literal> and
-     <literal>FRENCH</literal>; others raise an error.  The result is only good
+     <function>NLSSORT</function> supports the sorts in <xref
+     linkend="ivorysql-ora-nls-sort"/>; others raise an error.  The result is only good
      for sorting: its bytes are not those of
      <productname>Oracle</productname>.  Without a second argument it uses
      <literal>NLS_SORT</literal> of the session in a query, but

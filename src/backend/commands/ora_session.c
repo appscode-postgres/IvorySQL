@@ -326,7 +326,8 @@ set_sort(const char *value)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("value \"%s\" of %s is not supported", value, "NLS_SORT"),
-				 errdetail("The supported values are BINARY, GERMAN and FRENCH.")));
+				 errdetail("The supported values are in the view \"%s\".",
+						   "V$NLS_VALID_VALUES")));
 	if (sort != ORA_SORT_BINARY && !ora_sort_supported())
 	{
 		ereport(WARNING,

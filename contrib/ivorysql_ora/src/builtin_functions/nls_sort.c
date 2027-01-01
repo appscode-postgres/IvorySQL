@@ -29,6 +29,7 @@
 
 #include "catalog/pg_collation.h"
 #include "catalog/pg_type.h"
+#include "common/unicode_case.h"
 #include "common/unicode_category.h"
 #include "common/unicode_norm.h"
 #include "fmgr.h"
@@ -72,7 +73,9 @@ typedef struct SortLetter
 {
 	char32_t	chars[MAX_LETTER_CHARS];	/* the letter, filled up with 0 */
 	uint8		first[MAX_LETTER_CHARS];	/* for the first part, as well */
-	uint8		accent;			/* accent and case, for the second part */
+	uint8		accent;			/* for the second part: an even number for the
+								 * accent, */
+	uint8		letter_case;	/* and one for the case that is added to it */
 } SortLetter;
 
 typedef struct SortTable
@@ -85,6 +88,61 @@ typedef struct SortTable
 } SortTable;
 
 #include "nls_sort_table.h"
+
+/*
+ * The key for BINARY_CI, which is the string in small letters, or BINARY_AI,
+ * where accents and other marks are also removed.  This doesn't depend on the
+ * locale of the database.  Oracle adds a zero byte.
+ */
+static bytea *
+make_binary_key(text *arg, OraSort sort)
+{
+	int			len = VARSIZE_ANY_EXHDR(arg);
+	char	   *str = pg_server_to_any(text_to_cstring(arg), len, PG_UTF8);
+	size_t		size;
+	size_t		needed;
+	bytea	   *result;
+
+	if (sort == ORA_SORT_AI)
+	{
+		char32_t   *chars = palloc((strlen(str) + 1) * sizeof(char32_t));
+		char32_t   *decomposed;
+		char	   *p;
+		int			n;
+
+		for (n = 0; *str; n++)
+		{
+			chars[n] = utf8_to_unicode((const unsigned char *) str);
+			str += pg_utf_mblen((const unsigned char *) str);
+		}
+		chars[n] = 0;
+
+		decomposed = unicode_normalize(UNICODE_NFKD, chars);
+		for (n = 0; decomposed[n]; n++)
+			;
+		str = p = palloc(n * MAX_UNICODE_EQUIVALENT_STRING + 1);
+		for (int i = 0; i < n; i++)
+		{
+			if (unicode_category(decomposed[i]) == PG_U_NONSPACING_MARK)
+				continue;
+			unicode_to_utf8(decomposed[i], (unsigned char *) p);
+			p += pg_utf_mblen((unsigned char *) p);
+		}
+		*p = '\0';
+	}
+
+	size = strlen(str) + 1;
+	result = palloc(VARHDRSZ + size);
+	needed = unicode_strlower(VARDATA(result), size, str, strlen(str), false);
+	if (needed >= size)
+	{
+		size = needed + 1;
+		result = palloc(VARHDRSZ + size);
+		needed = unicode_strlower(VARDATA(result), size, str, strlen(str), false);
+	}
+	SET_VARSIZE(result, VARHDRSZ + needed + 1);
+	return result;
+}
 
 /*
  * Find the longest letter that a string starts with, or return NULL.  Its number
@@ -153,20 +211,25 @@ make_sort_key(text *arg, OraSort sort)
 	uint8		second[MAX_WEIGHTS];
 	int			nfirst = 0;
 	int			nsecond = 0;
+	int			number = ORA_SORT_NUMBER(sort);
 	const SortTable *table;
 	bytea	   *result;
 
 	if (!ora_sort_supported())
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("the sorts GERMAN and FRENCH are not supported with the encoding %s",
+				 errmsg("sorts other than BINARY are not supported with the encoding %s",
 						GetDatabaseEncodingName())));
-	if ((int) sort <= 0 || (int) sort >= lengthof(sort_tables) ||
-		sort_tables[sort].letters == NULL)
+	if (number == ORA_SORT_BINARY && (sort == ORA_SORT_CI || sort == ORA_SORT_AI))
+		return make_binary_key(arg, sort);
+	if (number <= 0 || number >= lengthof(sort_tables) ||
+		sort_tables[number].letters == NULL ||
+		(sort & ~(ORA_SORT_CI | ORA_SORT_AI)) != number ||
+		sort == (number | ORA_SORT_CI | ORA_SORT_AI))
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-				 errmsg("invalid sort %d", (int) sort)));
-	table = &sort_tables[sort];
+				 errmsg("invalid sort %d", sort)));
+	table = &sort_tables[number];
 
 	/* Each letter has at least a byte in the second part */
 	if (len > MAX_WEIGHTS * MAX_LETTER_CHARS)
@@ -189,7 +252,11 @@ make_sort_key(text *arg, OraSort sort)
 		p += char_len;
 		if (letter != NULL)
 		{
-			weights[0] = WEIGHT_ACCENT + letter->accent;
+			weights[0] = WEIGHT_ACCENT;
+			if ((sort & ORA_SORT_AI) == 0)
+				weights[0] += letter->accent;
+			if ((sort & (ORA_SORT_AI | ORA_SORT_CI)) == 0)
+				weights[0] += letter->letter_case;
 			while (ncounts < MAX_LETTER_CHARS && letter->first[ncounts] != 0)
 				ncounts++;
 		}
@@ -479,47 +546,6 @@ parse_nls_sort(text *param)
 			 errmsg("ORA-12702: invalid NLS parameter string used in SQL function")));
 }
 
-/* Remove accents and other marks */
-static char *
-strip_marks(const char *str)
-{
-	int			len = strlen(str);
-	char32_t   *chars;
-	char32_t   *decomposed;
-	char	   *result;
-	char	   *p;
-	int			n;
-
-	if (GetDatabaseEncoding() != PG_UTF8)
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("the sort BINARY_AI is only supported if the server encoding is UTF8")));
-
-	chars = palloc((len + 1) * sizeof(char32_t));
-	for (n = 0; *str; n++)
-	{
-		int			clen = pg_mblen_cstr(str);
-
-		chars[n] = utf8_to_unicode((const unsigned char *) str);
-		str += clen;
-	}
-	chars[n] = 0;
-
-	decomposed = unicode_normalize(UNICODE_NFKD, chars);
-	for (n = 0; decomposed[n]; n++)
-		;
-	result = p = palloc(n * MAX_UNICODE_EQUIVALENT_STRING + 1);
-	for (int i = 0; i < n; i++)
-	{
-		if (unicode_category(decomposed[i]) == PG_U_NONSPACING_MARK)
-			continue;
-		unicode_to_utf8(decomposed[i], (unsigned char *) p);
-		p += pg_utf_mblen((unsigned char *) p);
-	}
-	*p = '\0';
-	return result;
-}
-
 /*
  * NLSSORT: the bytes that a string is sorted by.  With one argument, queries get
  * the sort of the session from ora_sort.c.
@@ -530,24 +556,22 @@ ora_nlssort(PG_FUNCTION_ARGS)
 	char	   *str;
 	char	   *sort = PG_NARGS() > 1 ? parse_nls_sort(PG_GETARG_TEXT_PP(1)) : "BINARY";
 	OraSort		known = ORA_SORT_BINARY;
+	const char *name = ora_find_sort(sort, &known);
 	bytea	   *result;
 	size_t		len;
 
-	if (ora_find_sort(sort, &known) != NULL && known != ORA_SORT_BINARY)
+	if (name != NULL && known != ORA_SORT_BINARY)
 		PG_RETURN_BYTEA_P(make_sort_key(PG_GETARG_TEXT_PP(0), known));
 
-	str = text_to_cstring(PG_GETARG_TEXT_PP(0));
-	if (pg_strcasecmp(sort, "BINARY_AI") == 0)
-		str = str_tolower(strip_marks(str), strlen(strip_marks(str)),
-						  DEFAULT_COLLATION_OID);
-	else if (pg_strcasecmp(sort, "BINARY_CI") == 0)
-		str = str_tolower(str, strlen(str), DEFAULT_COLLATION_OID);
-	else if (pg_strcasecmp(sort, "BINARY") != 0)
+	if (name == NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("the sort \"%s\" is not supported", sort),
-				 errdetail("The sorts that NLSSORT supports are BINARY, BINARY_CI, BINARY_AI, GERMAN and FRENCH."),
+				 errdetail("The supported values are in the view \"%s\".",
+						   "V$NLS_VALID_VALUES"),
 				 errhint("Use COLLATE in ORDER BY for the order of another language.")));
+
+	str = text_to_cstring(PG_GETARG_TEXT_PP(0));
 
 	/* Oracle adds a zero byte */
 	len = strlen(str) + 1;

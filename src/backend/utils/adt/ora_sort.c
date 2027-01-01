@@ -32,6 +32,7 @@
 #include "mb/pg_wchar.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
+#include "nodes/supportnodes.h"
 #include "optimizer/optimizer.h"
 #include "optimizer/tlist.h"
 #include "parser/parse_clause.h"
@@ -43,14 +44,74 @@
 #include "utils/ora_nls.h"
 #include "utils/syscache.h"
 
+#define SORT(name, number) \
+	{name, number}, \
+	{name "_CI", (number) | ORA_SORT_CI}, \
+	{name "_AI", (number) | ORA_SORT_AI}
+
+/* The numbers are those of nls_sort_rules.txt in contrib/ivorysql_ora */
 static const struct
 {
 	const char *name;
 	OraSort		sort;
 }			sorts[] = {
-	{"BINARY", ORA_SORT_BINARY},
-	{"GERMAN", ORA_SORT_GERMAN},
-	{"FRENCH", ORA_SORT_FRENCH},
+	SORT("BINARY", ORA_SORT_BINARY),
+	SORT("GERMAN", 1),
+	SORT("FRENCH", 2),
+	SORT("WEST_EUROPEAN", 3),
+	SORT("XWEST_EUROPEAN", 4),
+	SORT("XGERMAN", 5),
+	SORT("XGERMAN_S", 6),
+	SORT("GERMAN_DIN", 7),
+	SORT("XGERMAN_DIN", 8),
+	SORT("XGERMAN_DIN_S", 9),
+	SORT("SWISS", 10),
+	SORT("XSWISS", 11),
+	SORT("XFRENCH", 12),
+	SORT("ITALIAN", 13),
+	SORT("SPANISH", 14),
+	SORT("XSPANISH", 15),
+	SORT("CATALAN", 16),
+	SORT("XCATALAN", 17),
+	SORT("DANISH", 18),
+	SORT("XDANISH", 19),
+	SORT("NORWEGIAN", 20),
+	SORT("SWEDISH", 21),
+	SORT("FINNISH", 22),
+	SORT("ICELANDIC", 23),
+	SORT("DUTCH", 24),
+	SORT("XDUTCH", 25),
+	SORT("POLISH", 26),
+	SORT("CZECH", 27),
+	SORT("XCZECH", 28),
+	SORT("SLOVAK", 29),
+	SORT("XSLOVAK", 30),
+	SORT("SLOVENIAN", 31),
+	SORT("XSLOVENIAN", 32),
+	SORT("CROATIAN", 33),
+	SORT("XCROATIAN", 34),
+	SORT("HUNGARIAN", 35),
+	SORT("XHUNGARIAN", 36),
+	SORT("ROMANIAN", 37),
+	SORT("ESTONIAN", 38),
+	SORT("LATVIAN", 39),
+	SORT("LITHUANIAN", 40),
+	SORT("TURKISH", 41),
+	SORT("XTURKISH", 42),
+	SORT("AZERBAIJANI", 43),
+	SORT("XAZERBAIJANI", 44),
+	SORT("RUSSIAN", 45),
+	SORT("UKRAINIAN", 46),
+	SORT("BULGARIAN", 47),
+	SORT("GREEK", 48),
+	SORT("HEBREW", 49),
+	SORT("VIETNAMESE", 50),
+	SORT("INDONESIAN", 51),
+	SORT("MALAY", 52),
+	SORT("LATIN", 53),
+	SORT("ARABIC", 54),
+	SORT("BENGALI", 55),
+	SORT("THAI_DICTIONARY", 56),
 };
 
 /* Returns the name as it is written in the table, or NULL */
@@ -161,6 +222,49 @@ ora_sort_key_expr(Node *arg, OraSort sort)
 													  Int32GetDatum((int32) sort),
 													  false, true)),
 								 InvalidOid, InvalidOid, COERCE_EXPLICIT_CALL);
+}
+
+/*
+ * In the definition of an index, replace NLSSORT with the name of a sort by the
+ * function with its number.  If the sort gets another table, and so another
+ * number, the index still has the order that it was built with.
+ */
+static Node *
+ora_sort_index_expr_mutator(Node *node, void *context)
+{
+	if (node == NULL)
+		return NULL;
+	if (IsA(node, FuncExpr) &&
+		get_func_namespace(((FuncExpr *) node)->funcid) == PG_SYS_NAMESPACE)
+	{
+		FuncExpr   *expr = (FuncExpr *) node;
+		char	   *name = get_func_name(expr->funcid);
+		Oid			support = get_func_support(expr->funcid);
+
+		if (strcmp(name, "nlssort") == 0 && OidIsValid(support) &&
+			list_length(expr->args) == 2)
+		{
+			SupportRequestSimplify req;
+			Node	   *result;
+
+			expr = copyObject(expr);
+			lsecond(expr->args) = eval_const_expressions(NULL, lsecond(expr->args));
+
+			req.type = T_SupportRequestSimplify;
+			req.root = NULL;
+			req.fcall = expr;
+			result = (Node *) DatumGetPointer(OidFunctionCall1(support, PointerGetDatum(&req)));
+			if (result != NULL)
+				return result;
+		}
+	}
+	return expression_tree_mutator(node, ora_sort_index_expr_mutator, context);
+}
+
+Node *
+ora_sort_index_expr(Node *node)
+{
+	return ora_sort_index_expr_mutator(node, NULL);
 }
 
 /*
