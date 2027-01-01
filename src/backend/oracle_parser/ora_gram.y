@@ -188,6 +188,9 @@ static Node *makeFormattedCast(Node *value, TypeName *typename, Node *defvalue,
 static Node *makeValidateConversion(List *name, Node *value, TypeName *typename,
 									List *args, int location, int as_location,
 									ora_core_yyscan_t yyscanner);
+static VariableSetStmt *makeAlterSession(List *settings);
+static VariableSetStmt *makeNoSetting(const char *verb, const char *what);
+static List *joinIsolationLevel(List *settings, ora_core_yyscan_t yyscanner);
 static Node *makeFloatConst(char *str, int location);
 static Node *makeBoolAConst(bool state, int location);
 static Node *makeBitStringConst(char *str, int location);
@@ -601,6 +604,9 @@ static bool oracleJoinOpExists(const Node *expr);
 %type <node>	merge_when_clause merge_error_clause
 %type <list>	merge_when_list
 
+%type <list>	alter_session_list
+%type <vsetstmt> alter_session_setting alter_session_next oracle_session_set
+%type <str>		parallel_or_resumable
 %type <vsetstmt> generic_set set_rest set_rest_more generic_reset reset_rest
 				 SetResetClause FunctionSetResetClause
 
@@ -2198,8 +2204,37 @@ VariableSetStmt:
 			| ALTER SESSION SET set_rest
 				{
 					VariableSetStmt *n = $4;
+
+					/* some settings of Oracle are not parameters of the server */
+					if (n->kind == VAR_SET_VALUE || n->kind == VAR_SET_DEFAULT)
+						n = makeAlterSession(list_make1(n));
 					n->is_local = false;
 					$$ = (Node *) n;
+				}
+			| ALTER SESSION SET oracle_session_set
+				{
+					$$ = (Node *) makeAlterSession(list_make1($4));
+				}
+			| ALTER SESSION ENABLE_P parallel_or_resumable
+				{
+					$$ = (Node *) makeAlterSession(list_make1(makeNoSetting("enable", $4)));
+				}
+			| ALTER SESSION DISABLE_P parallel_or_resumable
+				{
+					$$ = (Node *) makeAlterSession(list_make1(makeNoSetting("disable", $4)));
+				}
+			| ALTER SESSION FORCE parallel_or_resumable
+				{
+					if (strcmp($4, "resumable") == 0)
+						ereport(ERROR,
+								(errcode(ERRCODE_SYNTAX_ERROR),
+								 errmsg("FORCE cannot be used with RESUMABLE"),
+								 parser_errposition(@3)));
+					$$ = (Node *) makeAlterSession(list_make1(makeNoSetting("force", $4)));
+				}
+			| ALTER SESSION SET alter_session_setting alter_session_list
+				{
+					$$ = (Node *) makeAlterSession(joinIsolationLevel(lcons($4, $5), yyscanner));
 				}
 			| SET LOCAL set_rest
 				{
@@ -2215,6 +2250,123 @@ VariableSetStmt:
 					n->is_local = false;
 					$$ = (Node *) n;
 				}
+		;
+
+/* Oracle separates the settings by blanks */
+alter_session_list:
+			alter_session_next					{ $$ = list_make1($1); }
+			| alter_session_list alter_session_next
+				{ $$ = lappend($1, $2); }
+		;
+
+alter_session_next:
+			alter_session_setting				{ $$ = $1; }
+			/* the second word of READ COMMITTED, see joinIsolationLevel() */
+			| COMMITTED
+				{
+					VariableSetStmt *n = makeNode(VariableSetStmt);
+
+					n->kind = VAR_RESET;
+					n->name = "committed";
+					n->location = @1;
+					$$ = n;
+				}
+		;
+
+alter_session_setting:
+			generic_set							{ $$ = $1; }
+			| oracle_session_set				{ $$ = $1; }
+		;
+
+/* What isn't a generic_set: reserved words, and no equals sign */
+oracle_session_set:
+			CURRENT_SCHEMA '=' var_value
+				{
+					VariableSetStmt *n = makeNode(VariableSetStmt);
+
+					n->kind = VAR_SET_VALUE;
+					n->name = "current_schema";
+					n->args = list_make1($3);
+					n->location = @3;
+					$$ = n;
+				}
+			| CONSTRAINT '=' var_value
+				{
+					VariableSetStmt *n = makeNode(VariableSetStmt);
+
+					n->kind = VAR_SET_VALUE;
+					n->name = "constraints";
+					n->args = list_make1($3);
+					n->location = @3;
+					$$ = n;
+				}
+			| CONSTRAINT '=' DEFAULT
+				{
+					VariableSetStmt *n = makeNode(VariableSetStmt);
+
+					n->kind = VAR_SET_DEFAULT;
+					n->name = "constraints";
+					n->location = -1;
+					$$ = n;
+				}
+			| var_name '=' ALL
+				{
+					VariableSetStmt *n = makeNode(VariableSetStmt);
+
+					n->kind = VAR_SET_VALUE;
+					n->name = $1;
+					n->args = list_make1(makeStringConst("all", @3));
+					n->location = @3;
+					$$ = n;
+				}
+			| IDENT Sconst
+				{
+					VariableSetStmt *n = makeNode(VariableSetStmt);
+
+					if (strcmp($1, "events") != 0)
+						parser_yyerror("syntax error");
+					n->kind = VAR_SET_VALUE;
+					n->name = $1;
+					n->args = list_make1(makeStringConst($2, @2));
+					n->location = @2;
+					$$ = n;
+				}
+		;
+
+/* Most of these words are not keywords */
+parallel_or_resumable:
+			PARALLEL IDENT opt_parallel_degree
+				{
+					if (strcmp($2, "dml") != 0 && strcmp($2, "ddl") != 0 &&
+						strcmp($2, "query") != 0)
+						parser_yyerror("syntax error");
+					$$ = psprintf("parallel %s", $2);
+				}
+			| IDENT opt_resumable_timeout opt_resumable_name
+				{
+					if (strcmp($1, "resumable") != 0)
+						parser_yyerror("syntax error");
+					$$ = $1;
+				}
+		;
+
+opt_parallel_degree:
+			/* EMPTY */
+			| PARALLEL Iconst
+		;
+
+opt_resumable_timeout:
+			/* EMPTY */
+			| IDENT Iconst
+				{
+					if (strcmp($1, "timeout") != 0)
+						parser_yyerror("syntax error");
+				}
+		;
+
+opt_resumable_name:
+			/* EMPTY */
+			| NAME_P Sconst
 		;
 
 set_rest:
@@ -25695,6 +25847,66 @@ makeValidateConversion(List *name, Node *value, TypeName *typename, List *args,
 								 lcons(makeStringConst(funcname, -1),
 									   lcons(make_conversion_text(value), args)),
 								 COERCE_EXPLICIT_CALL, location);
+}
+
+/* ALTER SESSION ENABLE and the like, which do nothing */
+static VariableSetStmt *
+makeNoSetting(const char *verb, const char *what)
+{
+	VariableSetStmt *n = makeNode(VariableSetStmt);
+
+	n->kind = VAR_SET_DEFAULT;
+	n->name = psprintf("%s %s", verb, what);
+	n->location = -1;
+	return n;
+}
+
+/*
+ * ISOLATION_LEVEL = READ COMMITTED is the only value of two words.  The grammar
+ * can't tell the second one from the name of the next setting, so it comes as
+ * a setting without a value.
+ */
+static List *
+joinIsolationLevel(List *settings, ora_core_yyscan_t yyscanner)
+{
+	List	   *result = NIL;
+
+	foreach_node(VariableSetStmt, n, settings)
+	{
+		if (n->kind == VAR_RESET)
+		{
+			VariableSetStmt *last = result ? llast_node(VariableSetStmt, result) : NULL;
+			A_Const    *value = NULL;
+
+			if (last != NULL && last->kind == VAR_SET_VALUE && list_length(last->args) == 1)
+				value = linitial_node(A_Const, last->args);
+			if (value == NULL || !IsA(&value->val, String) ||
+				strcmp(last->name, "isolation_level") != 0 ||
+				strcmp(strVal(&value->val), "read") != 0)
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("setting \"%s\" has no value", n->name),
+						 parser_errposition(n->location)));
+			last->args = list_make1(makeStringConst("read committed", last->location));
+			continue;
+		}
+		result = lappend(result, n);
+	}
+	return result;
+}
+
+/* ALTER SESSION SET with a list of VariableSetStmt nodes */
+static VariableSetStmt *
+makeAlterSession(List *settings)
+{
+	VariableSetStmt *n = makeNode(VariableSetStmt);
+
+	n->kind = VAR_SET_MULTI;
+	n->name = "ALTER SESSION";
+	n->args = settings;
+	n->jumble_args = true;
+	n->location = -1;
+	return n;
 }
 
 static Node *

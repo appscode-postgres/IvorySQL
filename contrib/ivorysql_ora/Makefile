@@ -145,6 +145,7 @@ ORA_REGRESS = \
 	dbms_scheduler \
 	dbms_lob \
 	dbms_lob_table \
+	alter_session \
 	dbms_db_version
 
 TAP_TESTS = 1

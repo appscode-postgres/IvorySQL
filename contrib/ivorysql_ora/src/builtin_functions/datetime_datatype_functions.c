@@ -797,17 +797,29 @@ ora_sys_extract_utc(PG_FUNCTION_ARGS)
 
 /*
  * returns the time zone of the current session.
+ *
+ * A time zone that was set as an offset from UTC has a POSIX name such as
+ * <+02:00>-02:00 or <+02>-02.  Oracle shows it as +02:00.
  */
 Datum
 ora_sessiontimezone(PG_FUNCTION_ARGS)
 {
-	char	   *res;
-	text	   *out;
+	const char *res = pg_get_timezone_name(session_timezone);
+	char		sign;
+	int			hours;
+	int			minutes = 0;
+	int			len = 0;
 
-	res = (char *) pg_get_timezone_name(session_timezone);
-	out = cstring_to_text(res);
+	if (sscanf(res, "<%c%2d>%n", &sign, &hours, &len) != 2 || len == 0)
+	{
+		len = 0;
+		if (sscanf(res, "<%c%2d:%2d>%n", &sign, &hours, &minutes, &len) != 3)
+			len = 0;
+	}
+	if (len > 0 && (sign == '+' || sign == '-'))
+		res = psprintf("%c%02d:%02d", sign, hours, minutes);
 
-	PG_RETURN_TEXT_P(out);
+	PG_RETURN_TEXT_P(cstring_to_text(res));
 }
 
 /*
