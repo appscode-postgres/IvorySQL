@@ -70,31 +70,35 @@ EXPLAIN (VERBOSE, COSTS OFF) SELECT c FROM lt ORDER BY id FOR UPDATE;
                Output: c, id, ctid
 (7 rows)
 
--- nor where rows don't stand for rows of the table, or in other statements
 SELECT DISTINCT c FROM lt \gdesc
- Column | Type 
---------+------
- c      | text
-(1 row)
+  Column   |    Type     
+-----------+-------------
+ c         | text
+ lob_ref_1 | ora_lob_ref
+(2 rows)
 
 SELECT c FROM lt UNION ALL SELECT c FROM lt \gdesc
- Column | Type 
---------+------
- c      | text
-(1 row)
+  Column   |    Type     
+-----------+-------------
+ c         | text
+ lob_ref_1 | ora_lob_ref
+(2 rows)
 
 SELECT c FROM lt GROUP BY c \gdesc
- Column | Type 
---------+------
- c      | text
-(1 row)
+  Column   |    Type     
+-----------+-------------
+ c         | text
+ lob_ref_1 | ora_lob_ref
+(2 rows)
 
 SELECT max(c::text)::clob FROM lt \gdesc
- Column | Type 
---------+------
- max    | text
-(1 row)
+  Column   |    Type     
+-----------+-------------
+ max       | text
+ lob_ref_1 | ora_lob_ref
+(2 rows)
 
+-- not in other statements
 CREATE TABLE lt_copy AS SELECT c FROM lt;
 \d lt_copy
             Table "lob_ref.lt_copy"
@@ -660,11 +664,180 @@ SELECT * FROM ora_lob_append(:'lob_ref_1', '1'::text, false);
 ERROR:  cannot write to a LOB in "lt_check"
 DETAIL:  The table has a rule for UPDATE.
 ROLLBACK;
--- the reference is NULL
-SELECT id, c FROM lt_view WHERE id = 1 \gset view_
-\echo :{?view_lob_ref_2}
-FALSE
 DROP TABLE lt_check;
+--
+-- Which LOBs are new (shown as such, it is null), and which ones could be those
+-- of a table without telling which (zeros)?
+--
+CREATE TYPE lob_object AS OBJECT (n int, c clob);
+/
+CREATE TABLE ot (id int, o lob_object);
+INSERT INTO ot VALUES (1, lob_object(1, 'attribute'));
+CREATE FUNCTION same_plisql(p clob) RETURN clob IS BEGIN RETURN p; END;
+/
+CREATE FUNCTION same_sql(p clob) RETURNS clob LANGUAGE sql RETURN p
+/
+\pset null new
+\pset expanded on
+SELECT c || 'x' AS concat, upper(c), substr(c, 1, 2), to_clob('x'), nvl(c, 'x'),
+  to_clob(same_plisql(c)) AS copied, CASE WHEN id = 1 THEN c || 'x' END AS "case"
+  FROM lt WHERE id = 1;
+-[ RECORD 1 ]------------------------
+concat    | J   o+ one four five sixx
+upper     | J   O+ ONE FOUR FIVE SIX
+substr    | J 
+to_clob   | x
+nvl       | J   o+ one four five six
+copied    | J   o+ one four five six
+case      | J   o+ one four five sixx
+lob_ref_1 | new
+lob_ref_2 | new
+lob_ref_3 | new
+lob_ref_4 | new
+lob_ref_5 | new
+lob_ref_6 | new
+lob_ref_7 | new
+
+SELECT same_plisql(c), same_sql(c), (SELECT c FROM dual) AS subquery,
+  (SELECT (o).c FROM ot) AS attribute, CASE WHEN id = 1 THEN same_sql(c) ELSE c END AS "case",
+  CASE WHEN random() < 2 THEN c END AS volatile_case
+  FROM lt WHERE id = 1;
+-[ RECORD 1 ]-+---------------------------------------------------------------------------------------------------------------------------------
+same_plisql   | J   o+ one four five six
+same_sql      | J   o+ one four five six
+subquery      | J   o+ one four five six
+attribute     | attribute
+case          | J   o+ one four five six
+volatile_case | J   o+ one four five six
+lob_ref_1     | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+lob_ref_2     | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+lob_ref_3     | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+lob_ref_4     | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+lob_ref_5     | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+lob_ref_6     | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+
+SELECT (o).c FROM ot;
+-[ RECORD 1 ]-------------------------------------------------------------------------------------------------------------------------------
+c         | attribute
+lob_ref_1 | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+
+SELECT v.c, upper(v.c), w.c AS with_c, x.c AS value, y.c AS new_value
+  FROM lt_view v, (SELECT c || 'x' AS c FROM lt WHERE id = 1) y, LATERAL (VALUES (v.c)) x(c),
+    (WITH w AS (SELECT id, c FROM lt) SELECT * FROM w) w
+  WHERE v.id = 1 AND w.id = 1;
+-[ RECORD 1 ]-------------------------------------------------------------------------------------------------------------------------------
+c         | J   o+ one four five six
+upper     | J   O+ ONE FOUR FIVE SIX
+with_c    | J   o+ one four five six
+value     | J   o+ one four five six
+new_value | J   o+ one four five sixx
+lob_ref_1 | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+lob_ref_2 | new
+lob_ref_3 | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+lob_ref_4 | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+lob_ref_5 | new
+
+SELECT DISTINCT c, upper(c), CASE WHEN id = 1 THEN c END AS "case" FROM lt WHERE id = 1;
+-[ RECORD 1 ]-------------------------------------------------------------------------------------------------------------------------------
+c         | J   o+ one four five six
+upper     | J   O+ ONE FOUR FIVE SIX
+case      | J   o+ one four five six
+lob_ref_1 | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+lob_ref_2 | new
+lob_ref_3 | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+
+SELECT c, upper(c), coalesce(c, 'x') FROM lt WHERE id = 1 GROUP BY c;
+-[ RECORD 1 ]-------------------------------------------------------------------------------------------------------------------------------
+c         | J   o+ one four five six
+upper     | J   O+ ONE FOUR FIVE SIX
+coalesce  | J   o+ one four five six
+lob_ref_1 | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+lob_ref_2 | new
+lob_ref_3 | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+
+SELECT count(*), to_clob(max(id)) FROM lt;
+-[ RECORD 1 ]--
+count     | 2
+to_clob   | 2
+lob_ref_2 | new
+
+SELECT CASE WHEN id = 1 THEN c END AS "case", upper(c), to_clob('x') FROM lt WHERE id = 1
+  UNION ALL SELECT to_clob('x'), to_clob('x'), to_clob('x') FROM dual WHERE false;
+-[ RECORD 1 ]-------------------------------------------------------------------------------------------------------------------------------
+case      | J   o+ one four five six
+upper     | J   O+ ONE FOUR FIVE SIX
+to_clob   | x
+lob_ref_1 | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+lob_ref_2 | new
+lob_ref_3 | new
+
+(SELECT to_clob('x') AS c FROM dual UNION SELECT to_clob('x') FROM dual) EXCEPT SELECT c FROM lt WHERE id = 1;
+-[ RECORD 1 ]-------------------------------------------------------------------------------------------------------------------------------
+c         | x
+lob_ref_1 | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+
+SELECT $1 AS param, $1 || 'x' AS concat FROM dual \bind x \g
+-[ RECORD 1 ]
+param  | x
+concat | xx
+
+BEGIN;
+ALTER TABLE lt DISABLE TRIGGER USER;
+-- the reference of a null, and of a deleted row
+INSERT INTO lt (id, c) VALUES (4, NULL);
+SELECT c, upper(c) FROM lt WHERE id = 4;
+-[ RECORD 1 ]--
+c         | new
+upper     | new
+lob_ref_1 | new
+lob_ref_2 | new
+
+DELETE FROM lt WHERE id = 1 RETURNING c, upper(c);
+-[ RECORD 1 ]-------------------------------------------------------------------------------------------------------------------------------
+c         | J   o+ one four five six
+upper     | J   O+ ONE FOUR FIVE SIX
+lob_ref_1 | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+lob_ref_2 | new
+
+ROLLBACK;
+-- WITH queries that change data stay at the top
+BEGIN;
+WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 3),
+  d AS (DELETE FROM lt WHERE id = 1 RETURNING id, c)
+  SELECT DISTINCT c, upper(c), (SELECT max(n) FROM r), (SELECT count(*) FROM (SELECT * FROM d, r) s) FROM d;
+-[ RECORD 1 ]-------------------------------------------------------------------------------------------------------------------------------
+c         | J   o+ one four five six
+upper     | J   O+ ONE FOUR FIVE SIX
+max       | 3
+count     | 3
+lob_ref_1 | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+lob_ref_2 | new
+
+ROLLBACK;
+-- CASE depends on the branch
+SELECT CASE WHEN id = 1 THEN c || 'x' ELSE c END AS "case" FROM lt WHERE id = 1;
+-[ RECORD 1 ]------------------------
+case      | J   o+ one four five sixx
+lob_ref_1 | new
+
+SELECT CASE WHEN id = 1 THEN c || 'x' ELSE c END AS "case" FROM lt WHERE id = 2 \gset case_
+SELECT :'case_lob_ref_1' = repeat('0', 128) AS unknown;
+-[ RECORD 1 ]
+unknown | f
+
+\pset expanded off
+\pset null ''
+SELECT id, c FROM lt_view WHERE id = 1 \gset view_
+SELECT * FROM ora_lob_append(:'view_lob_ref_2', 'x'::text, false);
+ERROR:  cannot use the reference of a LOB that was not selected from a table directly
+DETAIL:  It comes from a deleted row, a view, a subquery, a function, or a query with UNION, DISTINCT or GROUP BY.
+HINT:  Select the column from the table itself.
+SELECT * FROM ora_lob_length(:'view_lob_ref_2', false);
+ERROR:  cannot use the reference of a LOB that was not selected from a table directly
+DETAIL:  It comes from a deleted row, a view, a subquery, a function, or a query with UNION, DISTINCT or GROUP BY.
+HINT:  Select the column from the table itself.
+DROP TABLE ot;
+DROP TYPE lob_object;
 --
 -- Partitions with another order of the columns
 --
@@ -1077,10 +1250,12 @@ SELECT c FROM lt WHERE id = 1;
 RESET SESSION AUTHORIZATION;
 RESET client_min_messages;
 DROP SCHEMA lob_ref CASCADE;
-NOTICE:  drop cascades to 9 other objects
+NOTICE:  drop cascades to 11 other objects
 DETAIL:  drop cascades to table lt
 drop cascades to function lt_trigger()
 drop cascades to view lt_view
+drop cascades to function same_plisql(clob)
+drop cascades to function same_sql(clob)
 drop cascades to table secret
 drop cascades to function leak()
 drop cascades to function write_it(text)

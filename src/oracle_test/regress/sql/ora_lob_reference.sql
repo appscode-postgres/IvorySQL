@@ -34,11 +34,11 @@ SET ivorysql.lob_references = on;
 SELECT id, c, b FROM lt ORDER BY id \gdesc
 SELECT c, upper(c), length(c) FROM lt \gdesc
 EXPLAIN (VERBOSE, COSTS OFF) SELECT c FROM lt ORDER BY id FOR UPDATE;
--- nor where rows don't stand for rows of the table, or in other statements
 SELECT DISTINCT c FROM lt \gdesc
 SELECT c FROM lt UNION ALL SELECT c FROM lt \gdesc
 SELECT c FROM lt GROUP BY c \gdesc
 SELECT max(c::text)::clob FROM lt \gdesc
+-- not in other statements
 CREATE TABLE lt_copy AS SELECT c FROM lt;
 \d lt_copy
 COPY (SELECT c FROM lt ORDER BY id) TO STDOUT;
@@ -250,10 +250,65 @@ BEGIN;
 SELECT c FROM lt_check WHERE id = 1 FOR UPDATE \gset
 SELECT * FROM ora_lob_append(:'lob_ref_1', '1'::text, false);
 ROLLBACK;
--- the reference is NULL
-SELECT id, c FROM lt_view WHERE id = 1 \gset view_
-\echo :{?view_lob_ref_2}
 DROP TABLE lt_check;
+
+--
+-- Which LOBs are new (shown as such, it is null), and which ones could be those
+-- of a table without telling which (zeros)?
+--
+CREATE TYPE lob_object AS OBJECT (n int, c clob);
+/
+CREATE TABLE ot (id int, o lob_object);
+INSERT INTO ot VALUES (1, lob_object(1, 'attribute'));
+CREATE FUNCTION same_plisql(p clob) RETURN clob IS BEGIN RETURN p; END;
+/
+CREATE FUNCTION same_sql(p clob) RETURNS clob LANGUAGE sql RETURN p
+/
+\pset null new
+\pset expanded on
+SELECT c || 'x' AS concat, upper(c), substr(c, 1, 2), to_clob('x'), nvl(c, 'x'),
+  to_clob(same_plisql(c)) AS copied, CASE WHEN id = 1 THEN c || 'x' END AS "case"
+  FROM lt WHERE id = 1;
+SELECT same_plisql(c), same_sql(c), (SELECT c FROM dual) AS subquery,
+  (SELECT (o).c FROM ot) AS attribute, CASE WHEN id = 1 THEN same_sql(c) ELSE c END AS "case",
+  CASE WHEN random() < 2 THEN c END AS volatile_case
+  FROM lt WHERE id = 1;
+SELECT (o).c FROM ot;
+SELECT v.c, upper(v.c), w.c AS with_c, x.c AS value, y.c AS new_value
+  FROM lt_view v, (SELECT c || 'x' AS c FROM lt WHERE id = 1) y, LATERAL (VALUES (v.c)) x(c),
+    (WITH w AS (SELECT id, c FROM lt) SELECT * FROM w) w
+  WHERE v.id = 1 AND w.id = 1;
+SELECT DISTINCT c, upper(c), CASE WHEN id = 1 THEN c END AS "case" FROM lt WHERE id = 1;
+SELECT c, upper(c), coalesce(c, 'x') FROM lt WHERE id = 1 GROUP BY c;
+SELECT count(*), to_clob(max(id)) FROM lt;
+SELECT CASE WHEN id = 1 THEN c END AS "case", upper(c), to_clob('x') FROM lt WHERE id = 1
+  UNION ALL SELECT to_clob('x'), to_clob('x'), to_clob('x') FROM dual WHERE false;
+(SELECT to_clob('x') AS c FROM dual UNION SELECT to_clob('x') FROM dual) EXCEPT SELECT c FROM lt WHERE id = 1;
+SELECT $1 AS param, $1 || 'x' AS concat FROM dual \bind x \g
+BEGIN;
+ALTER TABLE lt DISABLE TRIGGER USER;
+-- the reference of a null, and of a deleted row
+INSERT INTO lt (id, c) VALUES (4, NULL);
+SELECT c, upper(c) FROM lt WHERE id = 4;
+DELETE FROM lt WHERE id = 1 RETURNING c, upper(c);
+ROLLBACK;
+-- WITH queries that change data stay at the top
+BEGIN;
+WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 3),
+  d AS (DELETE FROM lt WHERE id = 1 RETURNING id, c)
+  SELECT DISTINCT c, upper(c), (SELECT max(n) FROM r), (SELECT count(*) FROM (SELECT * FROM d, r) s) FROM d;
+ROLLBACK;
+-- CASE depends on the branch
+SELECT CASE WHEN id = 1 THEN c || 'x' ELSE c END AS "case" FROM lt WHERE id = 1;
+SELECT CASE WHEN id = 1 THEN c || 'x' ELSE c END AS "case" FROM lt WHERE id = 2 \gset case_
+SELECT :'case_lob_ref_1' = repeat('0', 128) AS unknown;
+\pset expanded off
+\pset null ''
+SELECT id, c FROM lt_view WHERE id = 1 \gset view_
+SELECT * FROM ora_lob_append(:'view_lob_ref_2', 'x'::text, false);
+SELECT * FROM ora_lob_length(:'view_lob_ref_2', false);
+DROP TABLE ot;
+DROP TYPE lob_object;
 
 --
 -- Partitions with another order of the columns

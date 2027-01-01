@@ -1181,14 +1181,50 @@ ALTER TABLE docs ADD tsv tsvector
     <type>ora_lob_ref</type> at the end for each column that is a
     <type>CLOB</type>, <type>NCLOB</type> or <type>BLOB</type>, in the same
     order.  Its name is <literal>lob_ref_<replaceable>n</replaceable></literal>,
-    where <replaceable>n</replaceable> is the number of the other column.  It is
-    null if the LOB doesn't come directly from a table.  Queries with
-    <literal>UNION</literal>, <literal>DISTINCT</literal>, <literal>GROUP
-    BY</literal> or aggregates have no such columns.  The setting applies to
+    where <replaceable>n</replaceable> is the number of the other column.  The
+    setting applies to
     statements that are parsed while it is on, and to <command>FETCH</command>
     from a cursor that was opened with it or by PL/iSQL.  It can't be set in
     <filename>postgresql.conf</filename> or for a user or database, and it has
     an effect only on the port for <productname>Oracle</productname>.
+   </para>
+
+   <para>
+    A value of this type has 64 bytes, which a client gets as 128 hexadecimal
+    digits in text format, and as they are in binary format.  There are three
+    cases:
+    <itemizedlist>
+     <listitem>
+      <para>
+       A reference to the LOB of a table, for the functions below.  Its contents
+       have no meaning for the client.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       All bytes are zero:  the LOB belongs to a table, or could belong to one,
+       but the server doesn't know which one.  This is so for a LOB from a view,
+       a subquery, a <literal>WITH</literal> query, a query with
+       <literal>UNION</literal>, <literal>DISTINCT</literal> or <literal>GROUP
+       BY</literal>, a deleted row, an attribute of an object, a parameter, and
+       the result of a function that isn't built in.  The functions below raise
+       an error for it.  A client should do the same when its program writes to
+       the LOB, and not write to a copy, as the program expects that the table
+       changes.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       Null:  the LOB is a new one, which belongs to no table, such as the result
+       of <literal>||</literal>, <function>SUBSTR</function> or
+       <function>TO_CLOB</function>.  In <productname>Oracle</productname>, this
+       is a temporary LOB.  The column is also null if the LOB itself is null,
+       unless the query doesn't tell which LOB it is.
+      </para>
+     </listitem>
+    </itemizedlist>
+    For <literal>CASE</literal> and <function>COALESCE</function>, the value
+    depends on the branch that was taken.
    </para>
 
    <table id="ivorysql-ora-lob-functions">
