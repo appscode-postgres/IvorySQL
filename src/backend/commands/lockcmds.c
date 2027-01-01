@@ -23,9 +23,11 @@
 #include "nodes/nodeFuncs.h"
 #include "rewrite/rewriteHandler.h"
 #include "storage/lmgr.h"
+#include "storage/proc.h"
 #include "utils/acl.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
+#include "utils/timestamp.h"
 
 static void LockTableRecurse(Oid reloid, LOCKMODE lockmode, bool nowait);
 static AclResult LockTableAclCheck(Oid reloid, LOCKMODE lockmode, Oid userid);
@@ -34,11 +36,9 @@ static void RangeVarCallbackForLockTable(const RangeVar *rv, Oid relid,
 static void LockViewRecurse(Oid reloid, LOCKMODE lockmode, bool nowait,
 							List *ancestor_views);
 
-/*
- * LOCK TABLE
- */
-void
-LockTableCommand(LockStmt *lockstmt)
+/* Lock the tables without a limit for the time, or with that of the caller */
+static void
+LockTables(LockStmt *lockstmt)
 {
 	ListCell   *p;
 
@@ -62,6 +62,35 @@ LockTableCommand(LockStmt *lockstmt)
 		else if (recurse)
 			LockTableRecurse(reloid, lockstmt->mode, lockstmt->nowait);
 	}
+}
+
+/*
+ * LOCK TABLE
+ */
+void
+LockTableCommand(LockStmt *lockstmt)
+{
+	TimestampTz save_deadline = LockWaitDeadline;
+
+	if (lockstmt->waitTimeout <= 0)
+	{
+		LockTables(lockstmt);
+		return;
+	}
+
+	LockWaitDeadline = TimestampTzPlusSeconds(GetCurrentTimestamp(),
+											  lockstmt->waitTimeout);
+	LockWaitForTable = true;
+	PG_TRY();
+	{
+		LockTables(lockstmt);
+	}
+	PG_FINALLY();
+	{
+		LockWaitDeadline = save_deadline;
+		LockWaitForTable = false;
+	}
+	PG_END_TRY();
 }
 
 /*

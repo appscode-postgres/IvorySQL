@@ -28,7 +28,9 @@
 #include "executor/nodeLockRows.h"
 #include "foreign/fdwapi.h"
 #include "miscadmin.h"
+#include "storage/proc.h"
 #include "utils/rel.h"
+#include "utils/timestamp.h"
 
 
 /*
@@ -234,11 +236,32 @@ lnext:
 		if (!IsolationUsesXactSnapshot())
 			lockflags |= TUPLE_LOCK_FLAG_FIND_LAST_VERSION;
 
-		test = table_tuple_lock(erm->relation, &tid, estate->es_snapshot,
-								markSlot, estate->es_output_cid,
-								lockmode, erm->waitPolicy,
-								lockflags,
-								&tmfd);
+		if (erm->waitTimeout > 0)
+		{
+			TimestampTz save_deadline = LockWaitDeadline;
+
+			LockWaitDeadline = TimestampTzPlusSeconds(GetCurrentTimestamp(),
+													  erm->waitTimeout);
+			PG_TRY();
+			{
+				test = table_tuple_lock(erm->relation, &tid, estate->es_snapshot,
+										markSlot, estate->es_output_cid,
+										lockmode, erm->waitPolicy,
+										lockflags,
+										&tmfd);
+			}
+			PG_FINALLY();
+			{
+				LockWaitDeadline = save_deadline;
+			}
+			PG_END_TRY();
+		}
+		else
+			test = table_tuple_lock(erm->relation, &tid, estate->es_snapshot,
+									markSlot, estate->es_output_cid,
+									lockmode, erm->waitPolicy,
+									lockflags,
+									&tmfd);
 
 		switch (test)
 		{

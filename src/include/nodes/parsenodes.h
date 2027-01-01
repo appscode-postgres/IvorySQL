@@ -157,7 +157,7 @@ typedef struct Query
 	bool		hasWindowFuncs pg_node_attr(query_jumble_ignore);
 	/* has set-returning functions in tlist */
 	bool		hasTargetSRFs pg_node_attr(query_jumble_ignore);
-	/* has subquery SubLink */
+	/* has subquery SubLink, or CursorExpr */
 	bool		hasSubLinks pg_node_attr(query_jumble_ignore);
 	/* distinctClause is from DISTINCT ON */
 	bool		hasDistinctOn pg_node_attr(query_jumble_ignore);
@@ -894,6 +894,9 @@ typedef struct DefElem
  * is a list of RangeVar nodes.  (We use RangeVar mainly because it carries
  * a location field --- currently, parse analysis insists on unqualified
  * names in LockingClause.)
+ *
+ * In Oracle mode, the names are those of columns, of which relname is the last
+ * part, and the tables of these columns are locked.
  */
 typedef struct LockingClause
 {
@@ -901,6 +904,7 @@ typedef struct LockingClause
 	List	   *lockedRels;		/* FOR [KEY] UPDATE/SHARE relations */
 	LockClauseStrength strength;
 	LockWaitPolicy waitPolicy;	/* NOWAIT and SKIP LOCKED */
+	int			waitTimeout;	/* WAIT n in seconds, or 0 */
 } LockingClause;
 
 /*
@@ -1756,6 +1760,7 @@ typedef struct RowMarkClause
 	Index		rti;			/* range table index of target relation */
 	LockClauseStrength strength;
 	LockWaitPolicy waitPolicy;	/* NOWAIT and SKIP LOCKED */
+	int			waitTimeout;	/* WAIT n in seconds, or 0 */
 	bool		pushedDown;		/* pushed down from higher query level? */
 } RowMarkClause;
 
@@ -4514,6 +4519,7 @@ typedef struct LockStmt
 	List	   *relations;		/* relations to lock */
 	int			mode;			/* lock mode */
 	bool		nowait;			/* no wait mode */
+	int			waitTimeout;	/* WAIT n in seconds, or 0 */
 } LockStmt;
 
 /* ----------------------

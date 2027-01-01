@@ -2141,6 +2141,10 @@ ScanQueryWalker(Node *node, bool *acquire)
 		/* Fall through to process lefthand args of SubLink */
 	}
 
+	if (IsA(node, CursorExpr))
+		ScanQueryForLocks(castNode(Query, ((CursorExpr *) node)->query),
+						  *acquire);
+
 	/*
 	 * Do NOT recurse into Query nodes, because ScanQueryForLocks already
 	 * processed subselects of subselects for us.

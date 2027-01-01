@@ -272,6 +272,7 @@ typedef enum ExprEvalOp
 	EEOP_SCALARARRAYOP,
 	EEOP_HASHED_SCALARARRAYOP,
 	EEOP_XMLEXPR,
+	EEOP_CURSOREXPR,
 	EEOP_JSON_CONSTRUCTOR,
 	EEOP_IS_JSON,
 	EEOP_JSONEXPR_PATH,
@@ -672,6 +673,18 @@ typedef struct ExprEvalStep
 			bool	   *argnull;
 		}			xmlexpr;
 
+		/* for EEOP_CURSOREXPR */
+		struct
+		{
+			CursorExpr *cexpr;	/* original expression node */
+			/* workspace for evaluating the parameters, if any */
+			Datum	   *argvalue;
+			bool	   *argnull;
+			/* query and plan, NULL until the first evaluation */
+			struct CachedPlanSource *plansource;
+			MemoryContext mcxt; /* plansource is dropped with this context */
+		}			cursorexpr;
+
 		/* for EEOP_JSON_CONSTRUCTOR */
 		struct
 		{
@@ -910,6 +923,9 @@ extern void ExecEvalHashedScalarArrayOp(ExprState *state, ExprEvalStep *op,
 extern void ExecEvalConstraintNotNull(ExprState *state, ExprEvalStep *op);
 extern void ExecEvalConstraintCheck(ExprState *state, ExprEvalStep *op);
 extern void ExecEvalXmlExpr(ExprState *state, ExprEvalStep *op);
+extern void ExecInitCursorExpr(CursorExpr *cexpr, EState *estate);
+extern void ExecEvalCursorExpr(ExprState *state, ExprEvalStep *op,
+							   ExprContext *econtext);
 extern void ExecEvalJsonConstructor(ExprState *state, ExprEvalStep *op,
 									ExprContext *econtext);
 extern void ExecEvalJsonIsPredicate(ExprState *state, ExprEvalStep *op);

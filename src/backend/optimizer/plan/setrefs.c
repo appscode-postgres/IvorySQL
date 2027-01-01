@@ -136,6 +136,7 @@ typedef struct
 static void add_rtes_to_flat_rtable(PlannerInfo *root, bool recursing);
 static void flatten_unplanned_rtes(PlannerGlobal *glob, RangeTblEntry *rte);
 static bool flatten_rtes_walker(Node *node, flatten_rtes_walker_context *cxt);
+static bool flatten_cursor_rtes_walker(Node *node, PlannerGlobal *glob);
 static void add_rte_to_flat_rtable(PlannerGlobal *glob, List *rteperminfos,
 								   RangeTblEntry *rte);
 static Plan *set_plan_refs(PlannerInfo *root, Plan *plan, int rtoffset);
@@ -560,6 +561,39 @@ flatten_rtes_walker(Node *node, flatten_rtes_walker_context *cxt)
 		return result;
 	}
 	return expression_tree_walker(node, flatten_rtes_walker, cxt);
+}
+
+/*
+ * Add the tables in the query of a CursorExpr to the final rangetable, so that
+ * they are locked when a cached plan is used.
+ *
+ * They get no RTEPermissionInfo.  The permissions are checked when the cursor is
+ * opened, which has the query with all its views and their owners.
+ *
+ * fix_expr_common() does the same for a CursorExpr within the query.
+ */
+static bool
+flatten_cursor_rtes_walker(Node *node, PlannerGlobal *glob)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, RangeTblEntry))
+	{
+		RangeTblEntry *rte = (RangeTblEntry *) node;
+
+		if (rte->rtekind == RTE_RELATION)
+		{
+			RangeTblEntry newrte = *rte;
+
+			newrte.perminfoindex = 0;
+			add_rte_to_flat_rtable(glob, NIL, &newrte);
+		}
+		return false;
+	}
+	if (IsA(node, Query))
+		return query_tree_walker((Query *) node, flatten_cursor_rtes_walker,
+								 glob, QTW_EXAMINE_RTES_BEFORE);
+	return expression_tree_walker(node, flatten_cursor_rtes_walker, glob);
 }
 
 /*
@@ -2162,6 +2196,17 @@ fix_expr_common(PlannerInfo *root, Node *node)
 	{
 		record_plan_function_dependency(root,
 										((Aggref *) node)->aggfnoid);
+	}
+	else if (IsA(node, CursorExpr))
+	{
+		/*
+		 * The plan depends on everything that the query of the cursor uses,
+		 * and its tables must be locked as long as the plan is executed.
+		 */
+		(void) flatten_cursor_rtes_walker(((CursorExpr *) node)->query,
+										  root->glob);
+		(void) extract_query_dependencies_walker(((CursorExpr *) node)->query,
+												 root);
 	}
 	else if (IsA(node, WindowFunc))
 	{

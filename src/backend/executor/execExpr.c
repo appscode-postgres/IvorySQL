@@ -2705,6 +2705,33 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				break;
 			}
 
+		case T_CursorExpr:
+			{
+				CursorExpr *cexpr = (CursorExpr *) node;
+				int			nargs = list_length(cexpr->args);
+				int			off = 0;
+
+				scratch.opcode = EEOP_CURSOREXPR;
+				scratch.d.cursorexpr.cexpr = cexpr;
+				scratch.d.cursorexpr.argvalue = palloc_array(Datum, nargs);
+				scratch.d.cursorexpr.argnull = palloc_array(bool, nargs);
+				scratch.d.cursorexpr.plansource = NULL;
+				scratch.d.cursorexpr.mcxt = CurrentMemoryContext;
+				if (state->parent != NULL)
+					ExecInitCursorExpr(cexpr, state->parent->state);
+
+				foreach_ptr(Expr, arg, cexpr->args)
+				{
+					ExecInitExprRec(arg, state,
+									&scratch.d.cursorexpr.argvalue[off],
+									&scratch.d.cursorexpr.argnull[off]);
+					off++;
+				}
+
+				ExprEvalPushStep(state, &scratch);
+				break;
+			}
+
 		case T_CurrentOfExpr:
 			{
 				scratch.opcode = EEOP_CURRENTOFEXPR;

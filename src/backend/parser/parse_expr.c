@@ -86,6 +86,7 @@ static Node *wrapMultisetQuery(Node *subselect);
 static void makeMultisetElements(ParseState *pstate, Query *qtree,
 								 TypeName *typeName, int location);
 static Node *transformSubLink(ParseState *pstate, SubLink *sublink);
+static Node *transformCursorExpr(ParseState *pstate, CursorExpr *cexpr);
 static Node *transformConnectByColumn(ParseState *pstate, ColumnRef *cref);
 static Node *transformConnectByOp(ParseState *pstate, ConnectByExpr *raw);
 static Node *transformConnectByPath(ParseState *pstate, FuncCall *fn);
@@ -395,6 +396,10 @@ transformExprRecurse(ParseState *pstate, Node *expr)
 
 		case T_SubLink:
 			result = transformSubLink(pstate, (SubLink *) expr);
+			break;
+
+		case T_CursorExpr:
+			result = transformCursorExpr(pstate, (CursorExpr *) expr);
 			break;
 
 		case T_CaseExpr:
@@ -2113,6 +2118,8 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 		is_oracle_name(strVal(linitial(fn->funcname)), "sys_connect_by_path"))
 		return transformConnectByPath(pstate, fn);
 
+	markCursorArguments(fn->args);
+
 	if (pstate->p_pre_funccall_hook != NULL)
 	{
 		result = pstate->p_pre_funccall_hook(pstate, fn);
@@ -3200,6 +3207,187 @@ transformConnectByPath(ParseState *pstate, FuncCall *fn)
 	result->arg = (Expr *) arg;
 	result->separator = (Expr *) sep;
 	/* resultcollid will be set by parse_collate.c */
+	return (Node *) result;
+}
+
+/* Note which arguments of a function are CURSOR(SELECT ...) expressions. */
+void
+markCursorArguments(List *args)
+{
+	foreach_ptr(Node, arg, args)
+	{
+		if (IsA(arg, NamedArgExpr))
+			arg = (Node *) ((NamedArgExpr *) arg)->arg;
+		if (arg != NULL && IsA(arg, CursorExpr))
+			((CursorExpr *) arg)->is_argument = true;
+	}
+}
+
+typedef struct
+{
+	ParseState *pstate;
+	int			sublevels_up;	/* depth below the cursor's query */
+	List	   *args;			/* expressions found so far */
+	ParseLoc	location;		/* of the CURSOR expression */
+} cursor_param_context;
+
+/*
+ * Check what a CURSOR expression's query takes from the query around it other
+ * than values.
+ */
+static bool
+check_cursor_query_walker(Node *node, cursor_param_context *context)
+{
+	const char *what = NULL;
+
+	if (node == NULL)
+		return false;
+	if (IsA(node, Query))
+	{
+		bool		result;
+
+		foreach_node(RangeTblEntry, rte, ((Query *) node)->rtable)
+		{
+			if (rte->rtekind == RTE_CTE &&
+				rte->ctelevelsup > context->sublevels_up)
+				what = "WITH queries of the outer query";
+			else if (rte->rtekind == RTE_NAMEDTUPLESTORE)
+				what = "transition tables";
+		}
+		if (what == NULL)
+		{
+			context->sublevels_up++;
+			result = query_tree_walker((Query *) node, check_cursor_query_walker,
+									   context, 0);
+			context->sublevels_up--;
+			return result;
+		}
+	}
+	else if ((IsA(node, Aggref) &&
+			  ((Aggref *) node)->agglevelsup >= context->sublevels_up) ||
+			 (IsA(node, GroupingFunc) &&
+			  ((GroupingFunc *) node)->agglevelsup >= context->sublevels_up))
+		what = "aggregate functions of the outer query";
+	else if (IsA(node, FuncExpr) &&
+			 (((FuncExpr *) node)->function_from == FUNC_FROM_SUBPROCFUNC ||
+			  ((FuncExpr *) node)->function_from == FUNC_FROM_WITH_CLAUSE))
+		what = "functions of a PL/iSQL block or a WITH clause";
+
+	if (what != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("a CURSOR expression cannot use %s", what),
+				 parser_errposition(context->pstate, context->location)));
+
+	return expression_tree_walker(node, check_cursor_query_walker, context);
+}
+
+/*
+ * Replace the values that a CURSOR expression's query takes from outside, which
+ * are columns of the outer query and parameters, by its own parameters.
+ */
+static Node *
+cursor_params_mutator(Node *node, cursor_param_context *context)
+{
+	if (node == NULL)
+		return NULL;
+	if ((IsA(node, Var) &&
+		 ((Var *) node)->varlevelsup >= context->sublevels_up) ||
+		(IsA(node, Param) && ((Param *) node)->paramkind == PARAM_EXTERN))
+	{
+		Node	   *arg = copyObject(node);
+		Param	   *param;
+		int			paramid = 0;
+
+		if (IsA(arg, Var))
+			((Var *) arg)->varlevelsup -= context->sublevels_up;
+
+		foreach_ptr(Node, old, context->args)
+		{
+			if (equal(old, arg))
+			{
+				paramid = foreach_current_index(old) + 1;
+				break;
+			}
+		}
+		if (paramid == 0)
+		{
+			context->args = lappend(context->args, arg);
+			paramid = list_length(context->args);
+		}
+
+		param = makeNode(Param);
+		param->paramkind = PARAM_EXTERN;
+		param->paramid = paramid;
+		param->paramtype = exprType(arg);
+		param->paramtypmod = exprTypmod(arg);
+		param->paramcollid = exprCollation(arg);
+		param->location = exprLocation(node);
+		return (Node *) param;
+	}
+	if (IsA(node, Query))
+	{
+		Query	   *result;
+
+		context->sublevels_up++;
+		result = query_tree_mutator((Query *) node, cursor_params_mutator,
+									context, 0);
+		context->sublevels_up--;
+		return (Node *) result;
+	}
+	return expression_tree_mutator(node, cursor_params_mutator, context);
+}
+
+/*
+ * CURSOR(SELECT ...)
+ *
+ * Oracle allows it in the select list of a query, but not in that of a subquery,
+ * and as an argument of a function.
+ */
+static Node *
+transformCursorExpr(ParseState *pstate, CursorExpr *cexpr)
+{
+	CursorExpr *result;
+	ParseState *sub_pstate;
+	Query	   *query;
+	cursor_param_context context;
+
+	if (!cexpr->is_argument &&
+		!(pstate->p_cursor_expr_ok &&
+		  pstate->p_expr_kind == EXPR_KIND_SELECT_TARGET))
+		ereport(ERROR,
+				(ora_errcode(22902),
+				 errmsg("ORA-22902: CURSOR expression not allowed"),
+				 errdetail("It can be in the select list of a query that is not a subquery, or an argument of a function."),
+				 parser_errposition(pstate, cexpr->location)));
+
+	sub_pstate = make_parsestate(pstate);
+	sub_pstate->p_resolve_unknowns = true;
+	sub_pstate->p_cursor_expr_ok = true;
+	query = transformStmt(sub_pstate, cexpr->query);
+	free_parsestate(sub_pstate);
+
+	if (!IsA(query, Query) || query->commandType != CMD_SELECT)
+		elog(ERROR, "unexpected statement in a CURSOR expression");
+
+	context.pstate = pstate;
+	context.sublevels_up = 0;
+	context.args = NIL;
+	context.location = cexpr->location;
+	(void) check_cursor_query_walker((Node *) query, &context);
+
+	/*
+	 * Mark the query like one with a subquery.  Then its expressions are
+	 * searched for what must be locked, and the procedural languages don't take
+	 * it for a simple expression that needs no locks.
+	 */
+	pstate->p_hasSubLinks = true;
+
+	result = makeNode(CursorExpr);
+	result->query = cursor_params_mutator((Node *) query, &context);
+	result->args = context.args;
+	result->is_argument = cexpr->is_argument;
+	result->location = cexpr->location;
 	return (Node *) result;
 }
 

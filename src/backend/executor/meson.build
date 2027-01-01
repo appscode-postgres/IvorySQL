@@ -4,6 +4,7 @@ backend_sources += files(
   'execAmi.c',
   'execAsync.c',
   'execCurrent.c',
+  'execCursorExpr.c',
   'execExpr.c',
   'execExprInterp.c',
   'execGrouping.c',

@@ -100,7 +100,7 @@ static bool rewriteValuesRTE(Query *parsetree, RangeTblEntry *rte, int rti,
 static void rewriteValuesRTEToNulls(Query *parsetree, RangeTblEntry *rte);
 static void markQueryForLocking(Query *qry, Node *jtnode,
 								LockClauseStrength strength, LockWaitPolicy waitPolicy,
-								bool pushedDown);
+								int waitTimeout, bool pushedDown);
 static List *matchLocks(CmdType event, Relation relation,
 						int varno, Query *parsetree, bool *hasUpdate);
 static Query *fireRIRrules(Query *parsetree, List *activeRIRs);
@@ -2265,7 +2265,8 @@ ApplyRetrieveRule(Query *parsetree,
 	 */
 	if (rc != NULL)
 		markQueryForLocking(rule_action, (Node *) rule_action->jointree,
-							rc->strength, rc->waitPolicy, true);
+							rc->strength, rc->waitPolicy, rc->waitTimeout,
+							true);
 
 	has_rowid = add_rowid_to_subquery(parsetree, rt_index,
 									  RelationGetRelationName(relation),
@@ -2447,7 +2448,7 @@ add_rowid_to_subquery(Query *parsetree, int rt_index, const char *name,
 static void
 markQueryForLocking(Query *qry, Node *jtnode,
 					LockClauseStrength strength, LockWaitPolicy waitPolicy,
-					bool pushedDown)
+					int waitTimeout, bool pushedDown)
 {
 	if (jtnode == NULL)
 		return;
@@ -2460,17 +2461,19 @@ markQueryForLocking(Query *qry, Node *jtnode,
 		{
 			RTEPermissionInfo *perminfo;
 
-			applyLockingClause(qry, rti, strength, waitPolicy, pushedDown);
+			applyLockingClause(qry, rti, strength, waitPolicy, waitTimeout,
+							   pushedDown);
 
 			perminfo = getRTEPermissionInfo(qry->rteperminfos, rte);
 			perminfo->requiredPerms |= ACL_SELECT_FOR_UPDATE;
 		}
 		else if (rte->rtekind == RTE_SUBQUERY)
 		{
-			applyLockingClause(qry, rti, strength, waitPolicy, pushedDown);
+			applyLockingClause(qry, rti, strength, waitPolicy, waitTimeout,
+							   pushedDown);
 			/* FOR UPDATE/SHARE of subquery is propagated to subquery's rels */
 			markQueryForLocking(rte->subquery, (Node *) rte->subquery->jointree,
-								strength, waitPolicy, true);
+								strength, waitPolicy, waitTimeout, true);
 		}
 		/* other RTE types are unaffected by FOR UPDATE */
 	}
@@ -2480,14 +2483,17 @@ markQueryForLocking(Query *qry, Node *jtnode,
 		ListCell   *l;
 
 		foreach(l, f->fromlist)
-			markQueryForLocking(qry, lfirst(l), strength, waitPolicy, pushedDown);
+			markQueryForLocking(qry, lfirst(l), strength, waitPolicy,
+							waitTimeout, pushedDown);
 	}
 	else if (IsA(jtnode, JoinExpr))
 	{
 		JoinExpr   *j = (JoinExpr *) jtnode;
 
-		markQueryForLocking(qry, j->larg, strength, waitPolicy, pushedDown);
-		markQueryForLocking(qry, j->rarg, strength, waitPolicy, pushedDown);
+		markQueryForLocking(qry, j->larg, strength, waitPolicy,
+							waitTimeout, pushedDown);
+		markQueryForLocking(qry, j->rarg, strength, waitPolicy,
+							waitTimeout, pushedDown);
 	}
 	else
 		elog(ERROR, "unrecognized node type: %d",

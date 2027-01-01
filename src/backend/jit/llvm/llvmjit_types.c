@@ -158,6 +158,7 @@ void	   *referenced_functions[] =
 	ExecEvalConstraintNotNull,
 	ExecEvalConvertRowtype,
 	ExecEvalCurrentOfExpr,
+	ExecEvalCursorExpr,
 	ExecEvalFieldSelect,
 	ExecEvalFieldStoreDeForm,
 	ExecEvalFieldStoreForm,

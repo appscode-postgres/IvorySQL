@@ -187,6 +187,9 @@ static Node *makeTableCollection(Node *collection, Alias *alias);
 static Node *makeIsEmptyExpr(Node *collection, int location);
 static Node *makeTypeCast(Node *arg, TypeName *typename, int location);
 static Node *makeDefaultTypeCast(Node *arg, TypeName *typename, int location);
+/* FOR UPDATE SKIP LOCKED in the time to wait for a lock */
+#define ORA_SKIP_LOCKED				(-2)
+
 /* location of the length of VARCHAR2 if none is given */
 #define DEFAULT_LENGTH_LOCATION		(-2)
 
@@ -468,7 +471,7 @@ static char *expression_name(Node *expr, int start, int end, ora_core_yyscan_t y
 %type <list>	grant_role_opt_list
 %type <defelt>	grant_role_opt
 %type <node>	grant_role_opt_value
-%type <ival>	opt_nowait_or_skip
+%type <ival>	opt_wait opt_ora_lock_wait
 
 %type <list>	OptRoleList AlterOptRoleList OraCreateUserOptList OraAlterUserOptList
 %type <defelt>	CreateOptRoleElem AlterOptRoleElem OraUserOptElem
@@ -1059,15 +1062,15 @@ static char *expression_name(Node *expr, int start, int end, ora_core_yyscan_t y
  * NOT_LA exists so that productions such as NOT LIKE can be given the same
  * precedence as LIKE; otherwise they'd effectively have the same precedence
  * as NOT, at least with respect to their left-hand subexpression.
- * FORMAT_LA, NULLS_LA, WITH_LA, and WITHOUT_LA are needed to make the grammar
- * LALR(1).
+ * COLLATION_LA, FORMAT_LA, NULLS_LA, WITH_LA, and WITHOUT_LA are needed to make
+ * the grammar LALR(1).
  *
  * PARTITION_LA and SUBPARTITION_LA stand for PARTITION and SUBPARTITION where
  * they introduce an Oracle partition operation, but could be mistaken for a
  * column or an alias of that name: after ADD, DROP and RENAME, and in
  * PARTITION FOR (...).
  */
-%token		CONNECT_BY_ROOT_LA CONNECT_LA CONSTRUCTOR_LA FORMAT_LA MEMBER_LA MEMBER_OF_LA
+%token		COLLATION_LA CONNECT_BY_ROOT_LA CONNECT_LA CONSTRUCTOR_LA CURSOR_LA FORMAT_LA MEMBER_LA MEMBER_OF_LA
 %token		FROM_LA IGNORE_LA KEEP_LA PIVOT_LA RESPECT_LA UNPIVOT_LA
 %token		ORA_STORAGE_CLAUSE
 %token		NOT_LA NULLS_LA ORDER_LA PARTITION_LA PRIOR_LA REF_LA START_LA
@@ -16964,13 +16967,14 @@ using_clause:
  *
  *****************************************************************************/
 
-LockStmt:	LOCK_P opt_table relation_expr_list opt_lock opt_nowait
+LockStmt:	LOCK_P opt_table relation_expr_list opt_lock opt_wait
 				{
 					LockStmt   *n = makeNode(LockStmt);
 
 					n->relations = $3;
 					n->mode = $4;
-					n->nowait = $5;
+					n->nowait = ($5 == 0);
+					n->waitTimeout = Max($5, 0);
 					$$ = (Node *) n;
 				}
 		;
@@ -16993,10 +16997,16 @@ opt_nowait:	NOWAIT							{ $$ = true; }
 			| /*EMPTY*/						{ $$ = false; }
 		;
 
-opt_nowait_or_skip:
-			NOWAIT							{ $$ = LockWaitError; }
-			| SKIP LOCKED					{ $$ = LockWaitSkip; }
-			| /*EMPTY*/						{ $$ = LockWaitBlock; }
+/* the time to wait in seconds, 0 for NOWAIT, or -1 for no limit */
+opt_wait:	NOWAIT							{ $$ = 0; }
+			| WAIT Iconst					{ $$ = $2; }
+			| /*EMPTY*/						{ $$ = -1; }
+		;
+
+/* like opt_wait, or ORA_SKIP_LOCKED */
+opt_ora_lock_wait:
+			opt_wait						{ $$ = $1; }
+			| SKIP LOCKED					{ $$ = ORA_SKIP_LOCKED; }
 		;
 
 
@@ -17833,8 +17843,14 @@ set_quantifier:
  * should be placed in the DISTINCT list during parsetree analysis.
  */
 distinct_clause:
-			DISTINCT								{ $$ = list_make1(NIL); }
+			distinct_or_unique						{ $$ = list_make1(NIL); }
 			| DISTINCT ON '(' expr_list ')'			{ $$ = $4; }
+		;
+
+/* Oracle has two words for the same */
+distinct_or_unique:
+			DISTINCT
+			| UNIQUE
 		;
 
 opt_all_clause:
@@ -18144,13 +18160,16 @@ for_locking_items:
 		;
 
 for_locking_item:
-			for_locking_strength locked_rels_list opt_nowait_or_skip
+			for_locking_strength locked_rels_list opt_ora_lock_wait
 				{
 					LockingClause *n = makeNode(LockingClause);
 
 					n->lockedRels = $2;
 					n->strength = $1;
-					n->waitPolicy = $3;
+					/* WAIT 0 is NOWAIT */
+					n->waitPolicy = ($3 == 0) ? LockWaitError :
+						($3 == ORA_SKIP_LOCKED) ? LockWaitSkip : LockWaitBlock;
+					n->waitTimeout = Max($3, 0);
 					$$ = (Node *) n;
 				}
 		;
@@ -21288,22 +21307,6 @@ a_expr:		c_expr									{ $$ = $1; }
 					else
 						$$ = (Node *) makeA_Expr(AEXPR_OP_ALL, $2, $1, $5, @2);
 				}
-			| UNIQUE opt_unique_null_treatment select_with_parens
-				{
-					/* Not sure how to get rid of the parentheses
-					 * but there are lots of shift/reduce errors without them.
-					 *
-					 * Should be able to implement this by plopping the entire
-					 * select into a node, then transforming the target expressions
-					 * from whatever they are into count(*), and testing the
-					 * entire result equal to one.
-					 * But, will probably implement a separate node in the executor.
-					 */
-					ereport(ERROR,
-							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-							 errmsg("UNIQUE predicate is not yet implemented"),
-							 parser_errposition(@1)));
-				}
 			| a_expr IS DOCUMENT_P					%prec IS
 				{
 					$$ = makeXmlExpr(IS_DOCUMENT, NULL, NIL,
@@ -21620,6 +21623,14 @@ c_expr:		columnref								{ $$ = $1; }
 					n->location = @1;
 					$$ = (Node *) n;
 				}
+			| CURSOR_LA '(' SelectStmt ')'
+				{
+					CursorExpr *n = makeNode(CursorExpr);
+
+					n->query = $3;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
 			| ARRAY select_with_parens
 				{
 					SubLink	   *n = makeNode(SubLink);
@@ -21756,7 +21767,7 @@ func_application: func_name '(' a_expr DEFAULT a_expr ON CONVERSION_P ERROR_P ')
 					 */
 					$$ = (Node *) n;
 				}
-			| func_name '(' DISTINCT func_arg_list opt_sort_clause ')'
+			| func_name '(' distinct_or_unique func_arg_list opt_sort_clause ')'
 				{
 					FuncCall   *n = makeFuncCall($1, $4,
 												 COERCE_EXPLICIT_CALL,
@@ -21972,7 +21983,7 @@ func_expr: func_application within_group_clause keep_clause filter_clause null_t
 		;
 
 opt_listagg_distinct:
-			DISTINCT		{ $$ = true; }
+			distinct_or_unique	{ $$ = true; }
 			| /*EMPTY*/		{ $$ = false; }
 		;
 
@@ -22031,7 +22042,7 @@ func_expr_windowless:
  * Special expressions that are considered to be functions.
  */
 func_expr_common_subexpr:
-			COLLATION FOR '(' a_expr ')'
+			COLLATION_LA FOR '(' a_expr ')'
 				{
 					$$ = (Node *) makeFuncCall(SystemFuncName("pg_collation_for"),
 											   list_make1($4),
@@ -24488,6 +24499,7 @@ unreserved_keyword:
 			| CLASS
 			| CLOSE
 			| CLUSTER
+			| COLLATION
 			| COLUMNS
 			| COMMENT
 			| COMMENTS
@@ -24893,6 +24905,7 @@ col_name_keyword:
 			| DEC
 			| DECIMAL_P
 			| DECODE
+			| DEFERRABLE
 			| EXISTS
 			| EXTRACT
 			| FLOAT_P
@@ -24970,7 +24983,6 @@ col_name_keyword:
 type_func_name_keyword:
 			  AUTHORIZATION
 			| BINARY
-			| COLLATION
 			| CONCURRENTLY
 			| CROSS
 			| CURRENT_SCHEMA
@@ -25030,7 +25042,6 @@ reserved_keyword:
 			| CURRENT_TIMESTAMP
 			| CURRENT_USER
 			| DEFAULT
-			| DEFERRABLE
 			| DESC
 			| DISTINCT
 			| DO

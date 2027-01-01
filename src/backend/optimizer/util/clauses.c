@@ -534,6 +534,12 @@ contain_mutable_functions_walker(Node *node, void *context)
 		return true;
 	}
 
+	if (IsA(node, CursorExpr))
+	{
+		/* each evaluation opens another cursor */
+		return true;
+	}
+
 	if (IsA(node, RownumExpr))
 	{
 		/* RownumExpr is volatile - changes for every row */
@@ -700,6 +706,12 @@ contain_volatile_functions_walker(Node *node, void *context)
 	if (IsA(node, NextValueExpr))
 	{
 		/* NextValueExpr is volatile */
+		return true;
+	}
+
+	if (IsA(node, CursorExpr))
+	{
+		/* each evaluation opens another cursor */
 		return true;
 	}
 
@@ -1002,7 +1014,7 @@ max_parallel_hazard_walker(Node *node, max_parallel_hazard_context *context)
 			return true;
 	}
 
-	else if (IsA(node, NextValueExpr))
+	else if (IsA(node, NextValueExpr) || IsA(node, CursorExpr))
 	{
 		if (max_parallel_hazard_test(PROPARALLEL_UNSAFE, context))
 			return true;
@@ -1179,6 +1191,11 @@ contain_nonstrict_functions_walker(Node *node, void *context)
 		 * A GroupingFunc doesn't evaluate its arguments, and therefore must
 		 * be treated as nonstrict.
 		 */
+		return true;
+	}
+	else if (IsA(node, CursorExpr))
+	{
+		/* the cursor is never null */
 		return true;
 	}
 	else if (IsA(node, WindowFunc))

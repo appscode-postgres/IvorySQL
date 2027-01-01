@@ -295,6 +295,9 @@ exprType(const Node *expr)
 		case T_NextValueExpr:
 			type = ((const NextValueExpr *) expr)->typeId;
 			break;
+		case T_CursorExpr:
+			type = REFCURSOROID;
+			break;
 		case T_RownumExpr:
 			/* ROWNUM returns a numeric value */
 			type = INT8OID;
@@ -1142,6 +1145,9 @@ exprCollation(const Node *expr)
 			/* NextValueExpr's result is an integer type ... */
 			coll = InvalidOid;	/* ... so it has no collation */
 			break;
+		case T_CursorExpr:
+			coll = InvalidOid;	/* REFCURSOR has no collation */
+			break;
 		case T_RownumExpr:
 			/* RownumExpr's result is an integer type ... */
 			coll = InvalidOid;	/* ... so it has no collation */
@@ -1405,6 +1411,10 @@ exprSetCollation(Node *expr, Oid collation)
 			/* NextValueExpr's result is an integer type ... */
 			Assert(!OidIsValid(collation)); /* ... so never set a collation */
 			break;
+		case T_CursorExpr:
+			/* REFCURSOR has no collation ... */
+			Assert(!OidIsValid(collation)); /* ... so never set a collation */
+			break;
 		case T_RownumExpr:
 			/* RownumExpr's result is an integer type ... */
 			Assert(!OidIsValid(collation)); /* ... so never set a collation */
@@ -1586,6 +1596,9 @@ exprLocation(const Node *expr)
 				loc = leftmostLoc(bexpr->location,
 								  exprLocation((Node *) bexpr->args));
 			}
+			break;
+		case T_CursorExpr:
+			loc = ((const CursorExpr *) expr)->location;
 			break;
 		case T_SubLink:
 			{
@@ -2369,6 +2382,9 @@ expression_tree_walker_impl(Node *node,
 					return true;
 			}
 			break;
+		case T_CursorExpr:
+			/* not its query, see there */
+			return WALK(((CursorExpr *) node)->args);
 		case T_SubLink:
 			{
 				SubLink    *sublink = (SubLink *) node;
@@ -3324,6 +3340,16 @@ expression_tree_mutator_impl(Node *node,
 				return (Node *) newnode;
 			}
 			break;
+		case T_CursorExpr:
+			{
+				CursorExpr *cexpr = (CursorExpr *) node;
+				CursorExpr *newnode;
+
+				FLATCOPY(newnode, cexpr, CursorExpr);
+				MUTATE(newnode->args, cexpr->args, List *);
+				return (Node *) newnode;
+			}
+			break;
 		case T_SubLink:
 			{
 				SubLink    *sublink = (SubLink *) node;
@@ -4224,6 +4250,8 @@ raw_expression_tree_walker_impl(Node *node,
 			return WALK(((OraInlineView *) node)->query);
 		case T_GroupingFunc:
 			return WALK(((GroupingFunc *) node)->args);
+		case T_CursorExpr:
+			return WALK(((CursorExpr *) node)->query);
 		case T_SubLink:
 			{
 				SubLink    *sublink = (SubLink *) node;

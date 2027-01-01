@@ -25,4 +25,6 @@ extern Node *transformColumnRefForObjectMethod(ParseState *pstate,
 extern const char *ParseExprKindName(ParseExprKind exprKind);
 extern const char *ConnectByOpName(ConnectByOp op);
 
+extern void markCursorArguments(List *args);
+
 #endif							/* PARSE_EXPR_H */

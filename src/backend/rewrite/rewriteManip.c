@@ -309,7 +309,7 @@ checkExprHasSubLink_walker(Node *node, void *context)
 {
 	if (node == NULL)
 		return false;
-	if (IsA(node, SubLink))
+	if (IsA(node, SubLink) || IsA(node, CursorExpr))
 		return true;			/* abort the tree traversal and return true */
 	return expression_tree_walker(node, checkExprHasSubLink_walker, context);
 }
