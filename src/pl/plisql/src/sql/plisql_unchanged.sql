@@ -1,0 +1,223 @@
+--
+-- What is left after an error, and what is evaluated only once
+--
+CREATE SCHEMA plu;
+SET search_path = plu;
+CREATE TYPE nums AS TABLE OF number;
+/
+CREATE TABLE t (id number PRIMARY KEY, name varchar2(10));
+INSERT INTO t SELECT level, 'n' || level FROM dual CONNECT BY level <= 5;
+CREATE SEQUENCE calls;
+-- returns 1, 2, 3, ...: the value shows how often it was called before
+CREATE FUNCTION next RETURN number IS
+  v number;
+BEGIN
+  v := calls.NEXTVAL;
+  RETURN v;
+END;
+/
+
+--
+-- Pipelined functions
+--
+CREATE FUNCTION two_rows(fail number) RETURN nums PIPELINED IS
+BEGIN
+  PIPE ROW (101);
+  PIPE ROW (102);
+  IF fail = 1 THEN
+    RAISE_APPLICATION_ERROR(-20009, 'failed after two rows');
+  END IF;
+END;
+/
+-- no row of a statement that fails is kept, and the function can be used again
+INSERT INTO t (id) SELECT column_value FROM TABLE(two_rows(1));
+SELECT count(*) FROM t WHERE id > 100;
+INSERT INTO t (id) SELECT column_value FROM TABLE(two_rows(0));
+SELECT count(*) FROM t WHERE id > 100;
+DELETE FROM t WHERE id > 100;
+-- a transaction can't end in a query
+CREATE FUNCTION commits RETURN nums PIPELINED IS
+BEGIN
+  PIPE ROW (1);
+  COMMIT;
+  PIPE ROW (2);
+END;
+/
+SELECT * FROM TABLE(commits());
+-- each level of a recursion has its own variables and rows
+CREATE FUNCTION countdown(n number) RETURN nums PIPELINED IS
+BEGIN
+  IF n > 0 THEN
+    PIPE ROW (n);
+    FOR r IN (SELECT column_value AS v FROM TABLE(countdown(n - 1))) LOOP
+      PIPE ROW (r.v);
+    END LOOP;
+    PIPE ROW (-n);
+  END IF;
+END;
+/
+SELECT column_value FROM TABLE(countdown(3));
+
+--
+-- Collections of collections
+--
+-- the subscripts of a target are evaluated once
+DECLARE
+  TYPE row_t IS TABLE OF number;
+  TYPE matrix_t IS TABLE OF row_t;
+  a matrix_t := matrix_t(row_t(1, 2), row_t(3, 4), row_t(5, 6));
+BEGIN
+  a(next())(2) := 20;
+  RAISE NOTICE '% calls %', a, calls.CURRVAL;
+  a(next()).EXTEND;
+  RAISE NOTICE '% calls %', a, calls.CURRVAL;
+  a(next()).DELETE(1);
+  RAISE NOTICE '% % calls %', a(3).COUNT, a(3).FIRST, calls.CURRVAL;
+END;
+/
+-- the value is not assigned if it, or a subscript, can't be evaluated
+DECLARE
+  TYPE row_t IS TABLE OF number;
+  TYPE matrix_t IS TABLE OF row_t INDEX BY varchar2(5);
+  a matrix_t;
+  zero number := 0;
+BEGIN
+  a('x') := row_t(1, 2);
+  BEGIN
+    a('x')(1) := 1 / zero;
+  EXCEPTION WHEN ZERO_DIVIDE THEN
+    RAISE NOTICE '%', a('x');
+  END;
+  BEGIN
+    a('x')(1 / zero) := 7;
+  EXCEPTION WHEN ZERO_DIVIDE THEN
+    RAISE NOTICE '%', a('x');
+  END;
+  BEGIN
+    a('too long') := row_t(7);
+  EXCEPTION WHEN VALUE_ERROR THEN
+    RAISE NOTICE '% element, first %', a.COUNT, a.FIRST;
+  END;
+  BEGIN
+    a('x')(3) := 7;
+  EXCEPTION WHEN SUBSCRIPT_BEYOND_COUNT THEN
+    RAISE NOTICE '% %', SQLCODE, a('x');
+  END;
+END;
+/
+-- to read a missing element doesn't make it, on any level
+DECLARE
+  TYPE row_t IS TABLE OF number INDEX BY PLS_INTEGER;
+  TYPE matrix_t IS TABLE OF row_t INDEX BY PLS_INTEGER;
+  a matrix_t;
+  n number := 5;
+BEGIN
+  BEGIN
+    n := a(1)(1);
+  EXCEPTION WHEN NO_DATA_FOUND THEN
+    RAISE NOTICE 'n % elements %', n, a.COUNT;
+  END;
+  a(1)(1) := NULL;
+  RAISE NOTICE 'elements % %', a.COUNT, a(1).COUNT;
+  BEGIN
+    n := a(1)(2);
+  EXCEPTION WHEN NO_DATA_FOUND THEN
+    RAISE NOTICE 'n % elements % %', n, a.COUNT, a(1).COUNT;
+  END;
+END;
+/
+-- FETCH ... LIMIT into an element: an empty result replaces the old one
+DECLARE
+  TYPE rows_t IS TABLE OF t%ROWTYPE;
+  TYPE list_t IS TABLE OF rows_t INDEX BY PLS_INTEGER;
+  a list_t;
+  CURSOR c IS SELECT * FROM t ORDER BY id;
+BEGIN
+  OPEN c;
+  LOOP
+    FETCH c BULK COLLECT INTO a(7) LIMIT 2;
+    EXIT WHEN a(7).COUNT = 0;
+    RAISE NOTICE '% rows, last %', a(7).COUNT, a(7)(a(7).LAST).name;
+  END LOOP;
+  CLOSE c;
+  RAISE NOTICE '% element, % rows', a.COUNT, a(7).COUNT;
+END;
+/
+-- a type can't contain itself
+DECLARE
+  TYPE m IS TABLE OF m;
+BEGIN
+  NULL;
+END;
+/
+
+--
+-- RAW in collections, in FORALL and in comparisons
+--
+CREATE TABLE raws (id number, r raw(4));
+INSERT INTO raws VALUES (1, 'AB'), (2, 'DEADBEEF'), (3, NULL);
+DECLARE
+  TYPE raws_t IS TABLE OF raw(4);
+  l raws_t;
+BEGIN
+  SELECT r BULK COLLECT INTO l FROM raws WHERE r IS NOT NULL ORDER BY id;
+  RAISE NOTICE '% %', l(1) || '', l(2) || '';
+  FORALL i IN 1 .. l.COUNT
+    UPDATE raws SET r = '0' || i WHERE r = l(i);
+  RAISE NOTICE '% rows', SQL%ROWCOUNT;
+  l(1) := 'cafe';
+  BEGIN
+    l(1) := '0102030405';
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE '%, still %', SQLERRM, l(1) || '';
+  END;
+  BEGIN
+    l(1) := 'XY';
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE '%, still %', SQLERRM, l(1) || '';
+  END;
+END;
+/
+SELECT id, r || '' AS r FROM raws ORDER BY id;
+
+--
+-- ROWID variables: a value of another type is an error, and not a crash
+--
+CREATE TABLE with_rowid (id number) WITH ROWID;
+INSERT INTO with_rowid VALUES (1), (2);
+DECLARE
+  r ROWID;
+  u UROWID;
+  n number := 0;
+BEGIN
+  FOR c IN (SELECT rowid AS rid, id FROM with_rowid ORDER BY id) LOOP
+    r := c.rid;
+    UPDATE with_rowid SET id = id + 10 WHERE rowid = r;
+    n := n + SQL%ROWCOUNT;
+  END LOOP;
+  RAISE NOTICE '% rows', n;
+  BEGIN
+    SELECT id INTO r FROM with_rowid WHERE id = 11;
+    RAISE NOTICE 'not allowed: %', r;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE '%', SQLERRM;
+  END;
+  BEGIN
+    SELECT ctid INTO r FROM t WHERE id = 1;
+    RAISE NOTICE 'not allowed: %', r;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE '%', SQLERRM;
+  END;
+  BEGIN
+    EXECUTE IMMEDIATE 'SELECT ctid FROM t WHERE id = 1' INTO u;
+    RAISE NOTICE 'not allowed: %', u;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE '%', SQLERRM;
+  END;
+END;
+/
+SELECT id FROM with_rowid ORDER BY id;
+
+RESET search_path;
+SET client_min_messages = warning;
+DROP SCHEMA plu CASCADE;

@@ -305,6 +305,13 @@ test: ora_system_privileges
 test: ora_decode
 
 # ----------
+# Rights of other users, DECODE in all kinds of expressions, and the limits
+# of collection types
+# ----------
+
+test: ora_rights ora_decode_use ora_collection_limits
+
+# ----------
 # MERGE and INSERT ALL into views
 # ----------
 
