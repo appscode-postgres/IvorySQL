@@ -171,6 +171,7 @@ ORA_REGRESS = \
 	ora_xml_methods \
 	dbms_lob_table \
 	dbms_lob_reference \
+	dbms_lob_objects \
 	alter_session \
 	client_login \
 	ora_context \

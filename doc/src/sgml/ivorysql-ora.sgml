@@ -1855,7 +1855,8 @@ DBMS_LOB.WRITEAPPEND(v, 5, 'Hello');
     of the table, too, but the server doesn't know which one.  Writing to it is
     an error, as the change would be lost.  <function>MAX</function>,
     <function>MIN</function> and <function>NULLIF</function> of a LOB return a
-    string, so a variable that gets it has a new LOB.
+    string, so a variable that gets it has a new LOB.  If the argument of any of
+    these functions is a new LOB, the result is one, too.
    </para>
 
    <para>
@@ -1880,7 +1881,9 @@ DBMS_LOB.WRITEAPPEND(v, 5, 'Hello');
     a query calls, if the function returns a LOB of a table, to a LOB column
     that a query passes to a function, and to a <literal>CASE</literal> in a
     query whose conditions contain a subquery or a function that isn't
-    <literal>DETERMINISTIC</literal>.  It is also one if the LOB is in a record that is
+    <literal>DETERMINISTIC</literal>.  It is also one if the LOB is in an object or a
+    collection that a query returns.  Change the variable, and store the object
+    with <command>UPDATE</command>.  The same applies to a LOB in a record that is
     a field of another record, in a collection that was an argument or the
     result of a routine, a field of a record or an operand of
     <literal>MULTISET</literal>, or if a constructor got it from an element of a
