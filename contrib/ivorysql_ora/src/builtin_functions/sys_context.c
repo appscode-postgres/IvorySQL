@@ -40,6 +40,7 @@
 #include "utils/builtins.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_nls.h"
 #include "utils/syscache.h"
 #include "utils/timestamp.h"
 
@@ -169,8 +170,11 @@ env_instance_name(const char *arg)
 static char *
 env_sort(const char *arg)
 {
-	char	   *locale = OraDatabaseLocale();
+	char	   *locale;
 
+	if (ora_session_sort() != ORA_SORT_BINARY)
+		return nls_sort;
+	locale = OraDatabaseLocale();
 	return locale ? locale : "BINARY";
 }
 

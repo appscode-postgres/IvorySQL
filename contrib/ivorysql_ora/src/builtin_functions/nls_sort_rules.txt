@@ -1,0 +1,53 @@
+# nls_sort_rules.txt
+#
+# The linguistic sorts of NLS_SORT, input of generate-nls_sort_table.pl.
+#
+# A line "sort" starts a sort.  The lines before the first one are for all
+# sorts, and a sort can replace each of them.
+#
+# sort NUMBER NAME
+#	The number is in the keys that indexes are made of, so it stands for exactly
+#	this table.  If a table has to change, it gets a new number, and the old one
+#	stays for the indexes that have it; the name then means the last one.
+# case lower | upper
+#	Which of two letters comes first if they only differ in their case.
+# characters FIRST-LAST ...
+#	The characters that can be letters of the sort, in hexadecimal.
+# order LETTER ...
+#	The letters, in lower case, in their order.  They can have several
+#	characters, like "ch", and "a-z" is a range.
+# before CHARACTER ..., after CHARACTER ...
+#	Characters that count as letters, too, before and after those of "order".
+# accents CHARACTER ...
+#	The combining characters that letters can be composed with, in their order.
+#	A letter with an accent is at the place of the letter without it, unless it
+#	is in "order" itself.
+# alike LETTER=LETTER ...
+#	Letters without a decomposition that are at the place of others, like
+#	letters with an accent that is greater than all others.
+# others mixed | last
+#	Where characters beyond ISO 8859-1 that aren't letters go if the letters of
+#	two strings are the same: among the accents, by the high byte of their code,
+#	or after them.
+#
+# What a letter is composed of, and its capital letter, come from
+# UnicodeData.txt.
+
+case lower
+order a-z
+
+# Conventions of these sorts that no standard has.  Each is on a line of its own,
+# so that it can be replaced alone.
+characters 00-FF
+before \t \s
+after 0-9
+# acute, grave, circumflex, diaeresis, tilde, ring, cedilla
+accents 0301 0300 0302 0308 0303 030A 0327
+alike æ=a ø=o ð=d þ=t ß=s
+others mixed
+
+sort 1 GERMAN
+
+sort 2 FRENCH
+# this is such a convention, too
+case upper

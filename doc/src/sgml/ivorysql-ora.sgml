@@ -388,7 +388,8 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
       <literal>AMERICAN</literal>, or <literal>ENGLISH</literal>, which means
       the same here, <literal>GERMAN</literal> or <literal>FRENCH</literal>, for
       the names of days and months.  <literal>NLS_LANGUAGE</literal> also sets
-      <literal>NLS_DATE_LANGUAGE</literal>, but messages stay English.  It
+      <literal>NLS_DATE_LANGUAGE</literal> and <literal>NLS_SORT</literal>, but
+      messages stay English.  It
       accepts the other languages of <productname>Oracle</productname> with a
       warning, since clients send it when they connect, and uses English names
       then.  For <literal>NLS_DATE_LANGUAGE</literal> they are an error.
@@ -400,12 +401,15 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
     <term><literal>NLS_SORT</literal>, <literal>NLS_COMP</literal></term>
     <listitem>
      <para>
-      Only <literal>BINARY</literal>, and for <literal>NLS_SORT</literal> also
-      <literal>GERMAN</literal> and <literal>FRENCH</literal>.  But strings are
-      always sorted and compared by
-      the locale of the database.  If that has another order, this is
-      accepted with a warning, since clients send it when they connect, but it
-      has no effect, and <literal>NLS_SESSION_PARAMETERS</literal> shows the
+      <literal>NLS_SORT</literal> can be <literal>BINARY</literal>, the
+      default, <literal>GERMAN</literal> or <literal>FRENCH</literal>; see
+      <xref linkend="ivorysql-ora-nls-sort"/>.  <literal>NLS_COMP</literal> can
+      only be <literal>BINARY</literal>.
+     </para>
+     <para>
+      <literal>BINARY</literal> stands for the locale of the database.  If that
+      has another order, this is accepted with a warning, since clients send it
+      when they connect, and <literal>NLS_SESSION_PARAMETERS</literal> shows the
       name of the locale as <literal>NLS_SORT</literal>, and
       <literal>LINGUISTIC</literal> as <literal>NLS_COMP</literal>.
      </para>
@@ -524,6 +528,103 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
    All other names are an error, for example those that would change results,
    such as <literal>APPROX_FOR_COUNT_DISTINCT</literal> and
    <literal>PLSQL_CCFLAGS</literal>.
+  </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-nls-sort">
+  <title>The Order of Strings: <literal>NLS_SORT</literal></title>
+
+  <para>
+   With <literal>NLS_SORT = GERMAN</literal> or <literal>FRENCH</literal>,
+   queries sort strings in the order that <productname>Oracle</productname> has
+   for this language.  <literal>ALTER SESSION SET NLS_LANGUAGE</literal>, which
+   clients send when they connect, sets <literal>NLS_SORT</literal>, too, as in
+   <productname>Oracle</productname>.  To keep the order of the database, set it
+   back after the language:
+<programlisting>
+ALTER SESSION SET NLS_LANGUAGE = 'GERMAN' NLS_TERRITORY = 'GERMANY';
+ALTER SESSION SET NLS_SORT = BINARY;
+</programlisting>
+   <literal>nls_sort</literal> is also a setting of the server, which
+   <command>SET</command>, <command>ALTER DATABASE</command> and
+   <command>ALTER ROLE</command> can change.
+  </para>
+
+  <para>
+   The order is this:
+   <itemizedlist>
+    <listitem>
+     <para>
+      At first only letters, digits and blanks count, and neither accents nor
+      the case: a tab is less than a blank, this is less than the letters, and
+      these are less than the digits.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      If that is the same, all characters are compared from left to right.
+      Punctuation and other characters are less than letters.  Letters are
+      ordered by their accent: none, acute, grave, circumflex, diaeresis, tilde,
+      ring and cedilla, and then by the case, where <literal>GERMAN</literal>
+      has the small letter first, and <literal>FRENCH</literal> the capital one.
+      <literal>&aelig;</literal>, <literal>&oslash;</literal>,
+      <literal>&eth;</literal>, <literal>&thorn;</literal> and
+      <literal>&szlig;</literal> are an <literal>a</literal>,
+      <literal>o</literal>, <literal>d</literal>, <literal>t</literal> and
+      <literal>s</literal> with an accent after the others.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Only the letters of ISO 8859-1 are known.  Others, such as
+      <literal>&Lstrok;</literal> or <literal>&oelig;</literal>, count like
+      punctuation in the first comparison.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Only the beginning of long strings counts, as the keys that they are
+      sorted by have at most 2000 bytes.  These are about 1000 letters.
+     </para>
+    </listitem>
+   </itemizedlist>
+   This is version 1 of this order.  As indexes depend on it, another version
+   would need a <command>REINDEX</command>.
+  </para>
+
+  <para>
+   This order applies to <literal>ORDER BY</literal>, also in window functions,
+   <function>LISTAGG</function> and other aggregates, <literal>KEEP</literal>
+   and <literal>ORDER SIBLINGS BY</literal>, to <literal>WITH TIES</literal>,
+   and to <function>NLSSORT</function> with one argument.  Everything else stays
+   as it is, as <literal>NLS_COMP</literal> is <literal>BINARY</literal>:
+   conditions such as <literal>name &lt; 'b'</literal>,
+   <function>MIN</function> and <function>MAX</function>, and which strings are
+   equal in <literal>DISTINCT</literal>, <literal>GROUP BY</literal>,
+   <literal>PARTITION BY</literal>, <literal>UNION</literal> and joins.  It
+   doesn't apply to LOBs, to expressions with <literal>COLLATE</literal>, to
+   <function>PERCENTILE_DISC</function> and the like, to
+   <productname>PostgreSQL</productname>'s <literal>DISTINCT ON</literal>, and in
+   <productname>PostgreSQL</productname> mode.
+   A function that an index or a generated column calls sorts in the order of
+   the session, so its result shouldn't depend on it.
+  </para>
+
+  <para>
+   An index on a column has the order of the database, so it doesn't help to sort
+   by another one.  For that, create an index with the keys:
+<programlisting>
+CREATE INDEX emp_name_german ON emp (NLSSORT(name, 'NLS_SORT=GERMAN'));
+</programlisting>
+   Sessions with <literal>NLS_SORT = GERMAN</literal> use it for
+   <literal>ORDER BY name</literal>.
+  </para>
+
+  <para>
+   <literal>GERMAN</literal> and <literal>FRENCH</literal> need to know the
+   encoding of the strings.  In a database with the encoding
+   <literal>SQL_ASCII</literal>, <command>ALTER SESSION</command> accepts them
+   with a warning, and the order stays binary.
   </para>
  </sect2>
 
@@ -2299,8 +2400,13 @@ VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
    <listitem>
     <para>
      <function>NLSSORT</function> supports the sorts
-     <literal>BINARY</literal>, <literal>BINARY_CI</literal> and
-     <literal>BINARY_AI</literal>; others raise an error.
+     <literal>BINARY</literal>, <literal>BINARY_CI</literal>,
+     <literal>BINARY_AI</literal>, <literal>GERMAN</literal> and
+     <literal>FRENCH</literal>; others raise an error.  The result is only good
+     for sorting: its bytes are not those of
+     <productname>Oracle</productname>.  Without a second argument it uses
+     <literal>NLS_SORT</literal> of the session in a query, but
+     <literal>BINARY</literal> in the definition of an index.
      <function>NLS_UPPER</function>, <function>NLS_LOWER</function> and
      <function>NLS_INITCAP</function> use the collation of the database.
     </para>

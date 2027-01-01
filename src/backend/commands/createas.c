@@ -30,6 +30,7 @@
 #include "access/xact.h"
 #include "catalog/index.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_collation.h"
 #include "catalog/toasting.h"
 #include "commands/createas.h"
 #include "commands/matview.h"
@@ -48,6 +49,7 @@
 #include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_nls.h"
 #include "utils/rls.h"
 #include "utils/snapmgr.h"
 #include "parser/parse_clause.h"
@@ -509,6 +511,10 @@ intorel_startup(DestReceiver *self, int operation, TupleDesc typeinfo)
 							attribute->atttypid,
 							attribute->atttypmod,
 							attribute->attcollation);
+
+		/* The collation that a string got for NLS_SORT is not its own one */
+		if (ora_collation_sort(col->collOid) != ORA_SORT_BINARY)
+			col->collOid = DEFAULT_COLLATION_OID;
 
 		/*
 		 * It's possible that the column is of a collatable type but the

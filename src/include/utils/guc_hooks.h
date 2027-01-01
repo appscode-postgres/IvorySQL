@@ -194,6 +194,8 @@ extern void assign_log_min_messages(const char *newval, void *extra);
 
 
 /* in ora_nls.c */
+extern bool check_nls_sort(char **newval, void **extra, GucSource source);
+extern void assign_nls_sort(const char *newval, void *extra);
 extern bool check_nls_currency(char **newval, void **extra, GucSource source);
 extern bool check_nls_language(char **newval, void **extra, GucSource source);
 extern bool check_nls_numeric_characters(char **newval, void **extra, GucSource source);

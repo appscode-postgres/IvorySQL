@@ -13,7 +13,7 @@
 #define ORA_NLS_H
 
 #include "fmgr.h"
-#include "nodes/primnodes.h"
+#include "nodes/parsenodes.h"
 
 /* NLS_DATE_LANGUAGE */
 typedef enum OraLanguage
@@ -22,6 +22,14 @@ typedef enum OraLanguage
 	ORA_LANG_GERMAN,
 	ORA_LANG_FRENCH,
 } OraLanguage;
+
+/* Values of NLS_SORT.  Indexes have the numbers, so they must not change. */
+typedef enum OraSort
+{
+	ORA_SORT_BINARY = 0,
+	ORA_SORT_GERMAN = 1,
+	ORA_SORT_FRENCH = 2,
+} OraSort;
 
 /* The form of the long date (DL) */
 typedef enum OraLongDate
@@ -82,6 +90,7 @@ extern PGDLLIMPORT char *nls_numeric_characters;
 extern PGDLLIMPORT char *nls_currency;
 extern PGDLLIMPORT char *nls_iso_currency;
 extern PGDLLIMPORT char *nls_dual_currency;
+extern PGDLLIMPORT char *nls_sort;
 extern PGDLLIMPORT char *nls_time_format;
 extern PGDLLIMPORT char *nls_time_tz_format;
 
@@ -102,11 +111,21 @@ extern Datum ora_nls_date_call(FunctionCallInfo fcinfo, PGFunction function);
 
 /* use of the settings of the session */
 extern bool ora_nls_in_use(void);
+extern OraSort ora_session_sort(void);
 extern Node *ora_nls_apply(Node *node);
 extern Node *ora_nls_original(FuncExpr *expr);
 extern Expr *ora_nls_prepare_expr(Expr *expr);
 extern List *ora_nls_prepare_exprs(List *exprs);
 extern bool ora_nls_converts(Oid type);
 extern Datum ora_nls_input(Oid type, char *str, int32 typmod);
+
+/* NLS_SORT, see ora_sort.c */
+extern const char *ora_find_sort(const char *name, OraSort *sort);
+extern bool ora_sort_supported(void);
+extern OraSort ora_collation_sort(Oid collation);
+extern Node *ora_sort_key_expr(Node *arg, OraSort sort);
+extern void ora_sort_aggref(Aggref *agg, OraSort sort);
+extern void ora_sort_windowfunc(WindowFunc *wfunc, OraSort sort);
+extern Query *ora_sort_query(Query *query, OraSort sort);
 
 #endif							/* ORA_NLS_H */

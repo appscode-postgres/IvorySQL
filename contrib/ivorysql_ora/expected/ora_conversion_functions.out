@@ -67,9 +67,11 @@ select nls_upper('abc') a, nls_lower('ABC','NLS_SORT = BINARY') b, nls_initcap('
 (1 row)
 
 select nlssort('a','NLS_SORT=GERMAN') from dual;
-ERROR:  the sort "GERMAN" is not supported
-DETAIL:  The sorts that NLSSORT supports are BINARY, BINARY_CI and BINARY_AI.
-HINT:  Use COLLATE in ORDER BY for the order of a language.
+ nlssort  
+----------
+ \x0400c0
+(1 row)
+
 select nchr(228) a, to_nchar(12) b, to_nchar(12,'099') c, to_nclob('x') d, length2('a😀') e, length4('a😀') f, bin_to_num(1,0,1) g, bin_to_num(1) h from dual;
  a | b  |  c   | d | e | f | g | h 
 ---+----+------+---+---+---+---+---

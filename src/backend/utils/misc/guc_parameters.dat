@@ -2557,6 +2557,16 @@
   assign_hook => 'assign_nls_numeric_characters',
 },
 
+{ name => 'nls_sort', type => 'string', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
+  short_desc => 'Compatible Oracle NLS parameter for NLS_SORT.',
+  long_desc => 'The order of strings in ORDER BY: BINARY for that of the database, GERMAN or FRENCH.',
+  flags => 'GUC_NOT_IN_SAMPLE',
+  variable => 'nls_sort',
+  boot_val => '"BINARY"',
+  check_hook => 'check_nls_sort',
+  assign_hook => 'assign_nls_sort',
+},
+
 { name => 'nls_territory', type => 'string', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
   short_desc => 'Compatible Oracle NLS parameter for NLS_TERRITORY.',
   flags => 'GUC_NOT_IN_SAMPLE',
