@@ -6314,7 +6314,30 @@ take_lob_arguments(PLiSQL_execstate * estate, PLiSQL_function * func,
 			MemoryContextSwitchTo(oldcontext);
 		}
 		if (call->nargs > 0 && call->vars[0] != NULL)
+		{
+			/*
+			 * The source can be the same variable.  It is going to have
+			 * another value, so let other parameters have a copy of this one.
+			 */
+			for (int i = 1; i < func->fn_nargs; i++)
+			{
+				PLiSQL_var *other = (PLiSQL_var *) estate->datums[func->fn_argvarnos[i]];
+
+				if (other->dtype == PLISQL_DTYPE_VAR && !other->isnull &&
+					!other->datatype->typbyval &&
+					other->value == call->vars[0]->value)
+				{
+					MemoryContext oldcontext = MemoryContextSwitchTo(estate->datum_context);
+
+					assign_simple_var(estate, other,
+									  datumCopy(other->value, false,
+												other->datatype->typlen),
+									  false, true);
+					MemoryContextSwitchTo(oldcontext);
+				}
+			}
 			share_lob_buffer(call->estate, call->vars[0], var);
+		}
 	}
 }
 
@@ -8821,6 +8844,7 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	estate->written_lob = NULL;
 	estate->lob_argument = NULL;
 	estate->lob_in_place = false;
+	estate->called_by_sql = false;
 
 	estate->func = func;
 	estate->compile_only = false;

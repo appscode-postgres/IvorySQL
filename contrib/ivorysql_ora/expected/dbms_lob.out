@@ -675,3 +675,20 @@ SELECT DBMS_LOB.SUBSTR('abc', 2, 2) AS a, DBMS_LOB.GETLENGTH(EMPTY_BLOB()) AS b 
 RESET SESSION AUTHORIZATION;
 DROP ROLE regress_lob_user;
 DROP TABLE lob_test;
+-- the source of a copy can be the destination, too
+DECLARE
+  c clob := 'abc';
+  d clob := rpad('x', 9000, 'y');
+BEGIN
+  DBMS_LOB.APPEND(c, c);
+  DBMS_LOB.APPEND(c, c);
+  RAISE INFO 'append: %', c;
+  DBMS_LOB.COPY(c, c, 3, 13, 2);
+  RAISE INFO 'copy: %', c;
+  DBMS_LOB.APPEND(d, d);
+  RAISE INFO 'long: % %', length(d), DBMS_LOB.SUBSTR(d, 3, 9000);
+END;
+/
+INFO:  append: abcabcabcabc
+INFO:  copy: abcabcabcabcbca
+INFO:  long: 18000 yxy

@@ -794,6 +794,14 @@ nextval_internal(Oid relid, bool check_permissions)
 	if (check_permissions)
 		check_not_rowid_sequence(seqrel);
 
+	if (check_permissions &&
+		pg_class_aclcheck(elm->relid, GetUserId(),
+						  ACL_USAGE | ACL_UPDATE) != ACLCHECK_OK)
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("permission denied for sequence %s",
+						RelationGetRelationName(seqrel))));
+
 	if(isSession)
 	{
 		if (!elm->last_valid)
@@ -828,14 +836,6 @@ nextval_internal(Oid relid, bool check_permissions)
 		return elm->last;
 	}
 
-	if (check_permissions &&
-		pg_class_aclcheck(elm->relid, GetUserId(),
-						  ACL_USAGE | ACL_UPDATE) != ACLCHECK_OK)
-		ereport(ERROR,
-				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
-				 errmsg("permission denied for sequence %s",
-						RelationGetRelationName(seqrel))));
-
 	/* read-only transactions may only modify temp sequences */
 	if (!seqrel->rd_islocaltemp)
 		PreventCommandIfReadOnly("nextval()");
@@ -856,8 +856,7 @@ nextval_internal(Oid relid, bool check_permissions)
 		Assert(elm->last_valid);
 		Assert(elm->increment != 0);
 		elm->last += elm->increment;
-		sequence_close(seqrel, NoLock);
-		ReleaseSysCache(pgstuple);
+		result = elm->last;
 
 		if (isScale)
 		{
@@ -913,7 +912,6 @@ nextval_internal(Oid relid, bool check_permissions)
 					elm->last = pgsform->seqmax;
 
 				result = elm->scale_value + elm->last;
-				return result;
 			}
 			else
 			{
@@ -934,13 +932,16 @@ nextval_internal(Oid relid, bool check_permissions)
 								RelationGetRelationName(seqrel), 6 + len - maxvalue_bits)));
 
 				result = elm->scale_value + elm->last;
-				return result;
 			}
 		}
 
 		if (!seqrel->rd_rel->relhasrowid)
 			last_used_seq = elm;
-		return elm->last;
+
+		sequence_close(seqrel, NoLock);
+		ReleaseSysCache(pgstuple);
+
+		return result;
 	}
 
 	incby = pgsform->seqincrement;
@@ -1124,8 +1125,6 @@ nextval_internal(Oid relid, bool check_permissions)
 
 	UnlockReleaseBuffer(buf);
 
-	sequence_close(seqrel, NoLock);
-
 	if (isScale)
 	{
 		int64	instanc_id;
@@ -1168,7 +1167,6 @@ nextval_internal(Oid relid, bool check_permissions)
 		if (isExtend)
 		{
 			result = elm->scale_value + elm->last;
-			return result;
 		}
 		else
 		{
@@ -1182,9 +1180,10 @@ nextval_internal(Oid relid, bool check_permissions)
 							RelationGetRelationName(seqrel), 6 + len - maxvalue_bits)));
 
 			result = elm->scale_value + elm->last;
-			return result;
 		}
 	}
+
+	sequence_close(seqrel, NoLock);
 
 	return result;
 }
@@ -1201,6 +1200,7 @@ currval_oid(PG_FUNCTION_ARGS)
 	bool		isScale = false;
 	bool		isExtend = false;
 	bool		isSession = false;
+	bool		is_called;
 	int		maxvalue_bits = 0;
 	int		minvalue_bits = 0;
 	char		maxstr[MAXINT8LEN + 1];
@@ -1224,6 +1224,13 @@ currval_oid(PG_FUNCTION_ARGS)
 	isScale = seq_is_scale(pgsform->flags);
 	isExtend = seq_is_extend(pgsform->flags);
 
+	if (pg_class_aclcheck(elm->relid, GetUserId(),
+						  ACL_SELECT | ACL_USAGE) != ACLCHECK_OK)
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("permission denied for sequence %s",
+						RelationGetRelationName(seqrel))));
+
 	seq = read_seq_tuple(seqrel, &buf, &seqdatatuple);
 
 	if (isSession)
@@ -1241,13 +1248,6 @@ currval_oid(PG_FUNCTION_ARGS)
 	}
 	ReleaseSysCache(pgstuple);
 
-	if (pg_class_aclcheck(elm->relid, GetUserId(),
-						  ACL_SELECT | ACL_USAGE) != ACLCHECK_OK)
-		ereport(ERROR,
-				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
-				 errmsg("permission denied for sequence %s",
-						RelationGetRelationName(seqrel))));
-
 	if (!elm->last_valid)
 		ereport(ERROR,
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
@@ -1256,10 +1256,12 @@ currval_oid(PG_FUNCTION_ARGS)
 
 	result = elm->last;
 
+	is_called = seq->is_called;
+
 	sequence_close(seqrel, NoLock);
 	UnlockReleaseBuffer(buf);
 
-	if (isScale && seq->is_called)
+	if (isScale && is_called)
 	{
 		int64	instanc_id;
 		int64	sessionid;

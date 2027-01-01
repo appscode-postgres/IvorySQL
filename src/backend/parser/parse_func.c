@@ -908,6 +908,9 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 		/* Update nargs to reflect the reordered/expanded argument list */
 		nargs = i;
 
+		/* ... which has the default arguments already */
+		argdefaults = NIL;
+
 		/* These lookups use the conversions of Oracle mode themselves */
 		convert_args = true;
 	}

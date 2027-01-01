@@ -3179,6 +3179,17 @@ plisql_set_package_compile_status(void)
 		Assert(nse->itemno >= 0 && nse->itemno < plisql_nDatums);
 		var = (PLiSQL_variable *) plisql_Datums[nse->itemno];
 
+		/* ignore exceptions and what belongs to another package */
+		if (var->dtype == PLISQL_DTYPE_EXCEPTION ||
+			var->dtype == PLISQL_DTYPE_PACKAGE_DATUM)
+			continue;
+
+		/* only these begin with the fields of PLiSQL_variable */
+		Assert(var->dtype == PLISQL_DTYPE_VAR ||
+			   var->dtype == PLISQL_DTYPE_PROMISE ||
+			   var->dtype == PLISQL_DTYPE_ROW ||
+			   var->dtype == PLISQL_DTYPE_REC);
+
 		if (!var->isconst)
 		{
 			status = PLISQL_PACKAGE_NO_INIT;
@@ -3203,7 +3214,7 @@ plisql_close_package_cursorvar(PLiSQL_var *var)
 	Portal		portal;
 	char	   *curname;
 
-	Assert(var->datatype->typoid == REFCURSOROID);
+	Assert(var->is_cursor);
 
 	curname = plisql_get_portal_from_var(var);
 	portal = SPI_cursor_find(curname);
@@ -3568,7 +3579,7 @@ plisql_cursor_is_open(PLiSQL_var *var)
 {
 	bool isopen = false;
 
-	if (var->datatype->typoid == REFCURSOROID)
+	if (var->is_cursor)
 		isopen = !var->isnull;
 
 	return isopen;

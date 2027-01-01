@@ -651,3 +651,49 @@ DROP SEQUENCE seq_scale2;
 create sequence seq_restart3 increment by 1 start with 32 minvalue 10 maxvalue 50;
 alter sequence seq_restart3 start with 20;
 SET ivorysql.enable_seq_scale_fixed = FALSE;
+
+-- privileges for session sequences
+CREATE ROLE regress_seq_user;
+CREATE SEQUENCE seq_private SESSION;
+CREATE VIEW seq_private_view AS SELECT seq_private.nextval AS n FROM dual;
+CREATE TABLE seq_private_default (id number DEFAULT seq_private.nextval, v int);
+CREATE TABLE seq_private_identity (id int GENERATED ALWAYS AS IDENTITY, v int);
+CREATE FUNCTION seq_private_definer RETURN number AUTHID DEFINER IS
+BEGIN
+  RETURN seq_private.nextval;
+END;
+/
+CREATE FUNCTION seq_private_invoker RETURN number AUTHID CURRENT_USER IS
+BEGIN
+  RETURN seq_private.nextval;
+END;
+/
+GRANT SELECT ON seq_private_view TO regress_seq_user;
+GRANT INSERT ON seq_private_default, seq_private_identity TO regress_seq_user;
+GRANT EXECUTE ON FUNCTION seq_private_definer, seq_private_invoker TO regress_seq_user;
+SELECT seq_private.nextval FROM dual;
+SET ROLE regress_seq_user;
+SELECT seq_private.nextval FROM dual;
+SELECT seq_private.currval FROM dual;
+SELECT nextval('seq_private');
+SELECT setval('seq_private', 5);
+SELECT n FROM seq_private_view;
+SELECT seq_private_invoker FROM dual;
+INSERT INTO seq_private_default (v) VALUES (1);
+-- with the rights of the owner
+SELECT seq_private_definer FROM dual;
+INSERT INTO seq_private_identity (v) VALUES (1);
+RESET ROLE;
+GRANT USAGE ON SEQUENCE seq_private TO regress_seq_user;
+SET ROLE regress_seq_user;
+SELECT seq_private.nextval FROM dual;
+SELECT seq_private.currval FROM dual;
+SELECT n FROM seq_private_view;
+INSERT INTO seq_private_default (v) VALUES (1);
+RESET ROLE;
+DROP TABLE seq_private_default, seq_private_identity;
+DROP VIEW seq_private_view;
+DROP FUNCTION seq_private_definer;
+DROP FUNCTION seq_private_invoker;
+DROP SEQUENCE seq_private;
+DROP ROLE regress_seq_user;

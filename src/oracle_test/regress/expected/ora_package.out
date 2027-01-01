@@ -6676,3 +6676,110 @@ SELECT count(*) FROM pg_init_privs WHERE objoid =
 (1 row)
 
 DROP PACKAGE pkg_init;
+-- exceptions, and references to other packages, are no variables of a package
+CREATE PACKAGE status_a IS
+  lim CONSTANT number := 5;
+END;
+/
+CREATE PACKAGE status_b IS
+  too_low EXCEPTION;
+  PRAGMA EXCEPTION_INIT(too_low, -20001);
+  twice CONSTANT number := 2 * status_a.lim;
+END;
+/
+BEGIN RAISE INFO '%', status_b.twice; END;
+/
+INFO:  10
+DROP PACKAGE status_b;
+DROP PACKAGE status_a;
+-- default arguments of a package function are counted once
+DECLARE
+  params varchar2(4000);
+BEGIN
+  FOR i IN 1 .. 60 LOOP
+    params := params || CASE WHEN i > 1 THEN ', ' END || 'p' || i || ' int DEFAULT ' || i;
+  END LOOP;
+  EXECUTE IMMEDIATE 'CREATE PACKAGE many_defaults IS FUNCTION f(' || params || ') RETURN int; END;';
+  EXECUTE IMMEDIATE 'CREATE PACKAGE BODY many_defaults IS FUNCTION f(' || params ||
+    ') RETURN int IS BEGIN RETURN p1 + p60; END; END;';
+END;
+/
+SELECT many_defaults.f AS a, many_defaults.f(5) AS b, many_defaults.f(p60 => 1) AS c FROM dual;
+ a  | b  | c 
+----+----+---
+ 61 | 65 | 2
+(1 row)
+
+DROP PACKAGE many_defaults;
+-- the cursors of a package are closed with it, also those of a block in it
+CREATE TABLE pkg_cursor_t (a integer);
+CREATE PACKAGE pkg_cursor IS
+  CURSOR c1 IS SELECT a FROM pkg_cursor_t;
+  PROCEDURE open_it;
+END;
+/
+CREATE PACKAGE BODY pkg_cursor IS
+  PROCEDURE open_it IS BEGIN OPEN c1; END;
+BEGIN
+  DECLARE
+    c2 SYS_REFCURSOR;
+    CURSOR c3 IS SELECT a + 3 FROM pkg_cursor_t;
+  BEGIN
+    OPEN c2 FOR SELECT a + 2 FROM pkg_cursor_t;
+    OPEN c3;
+  END;
+END;
+/
+BEGIN TRANSACTION;
+CALL pkg_cursor.open_it();
+SELECT statement FROM pg_cursors ORDER BY statement;
+           statement            
+--------------------------------
+ SELECT a + 2 FROM pkg_cursor_t
+ SELECT a + 3 FROM pkg_cursor_t
+ SELECT a FROM pkg_cursor_t
+(3 rows)
+
+DISCARD PACKAGE;
+SELECT statement FROM pg_cursors ORDER BY statement;
+ statement 
+-----------
+(0 rows)
+
+CALL pkg_cursor.open_it();
+SELECT count(*) FROM pg_cursors;
+ count 
+-------
+     3
+(1 row)
+
+CREATE OR REPLACE PACKAGE BODY pkg_cursor IS
+  PROCEDURE open_it IS BEGIN OPEN c1; END;
+BEGIN
+  DECLARE
+    c2 SYS_REFCURSOR;
+  BEGIN
+    OPEN c2 FOR SELECT a + 2 FROM pkg_cursor_t;
+  END;
+END;
+/
+SELECT statement FROM pg_cursors ORDER BY statement;
+ statement 
+-----------
+(0 rows)
+
+CALL pkg_cursor.open_it();
+SELECT count(*) FROM pg_cursors;
+ count 
+-------
+     2
+(1 row)
+
+DROP PACKAGE pkg_cursor;
+SELECT statement FROM pg_cursors ORDER BY statement;
+ statement 
+-----------
+(0 rows)
+
+COMMIT;
+DROP TABLE pkg_cursor_t;

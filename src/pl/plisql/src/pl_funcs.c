@@ -809,6 +809,7 @@ plisql_free_function_memory(PLiSQL_function * func,
 							int start_datum, int start_subprocfunc)
 {
 	int			i;
+	MemoryContext fn_cxt;
 
 	/* Better not call this on an in-use function */
 	Assert(func->use_count == 0);
@@ -830,9 +831,13 @@ plisql_free_function_memory(PLiSQL_function * func,
 
 					free_expr(var->default_val, NULL);
 					free_expr(var->cursor_explicit_expr, NULL);
-					/* Close package-level explicit cursor if open */
+
+					/*
+					 * Close the cursors of a package, also those that a block
+					 * in it has declared.  Don't look at the data type, it can
+					 * belong to another package that is free already.
+					 */
 					if (OidIsValid(var->pkgoid) &&
-						var->datatype->typoid == REFCURSOROID &&
 						plisql_cursor_is_open(var))
 						plisql_close_package_cursorvar(var);
 				}
@@ -921,12 +926,13 @@ plisql_free_function_memory(PLiSQL_function * func,
 	/*
 	 * And finally, release all memory except the PLiSQL_function struct
 	 * itself (which has to be kept around because there may be multiple
-	 * fn_extra pointers to it).
+	 * fn_extra pointers to it).  The struct of a package is a part of this
+	 * memory, so don't touch it after that.
 	 */
-	if (func->fn_cxt &&
-		start_datum == 0 && start_subprocfunc == 0)
-		MemoryContextDelete(func->fn_cxt);
+	fn_cxt = func->fn_cxt;
 	func->fn_cxt = NULL;
+	if (fn_cxt && start_datum == 0 && start_subprocfunc == 0)
+		MemoryContextDelete(fn_cxt);
 }
 
 

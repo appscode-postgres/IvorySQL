@@ -1586,7 +1586,8 @@ ora_setup_regexp_substr_matches(text *src_text,
 	{
 		use_subpatterns = true;
 		matchctx->use_subpatterns = true;
-		matchctx->npatterns = re->re_nsub;
+		/* pmatch holds the overall match and Oracle's first nine captures */
+		matchctx->npatterns = Min(re->re_nsub, lengthof(pmatch) - 1);
 	}
 	else
 	{
@@ -1610,7 +1611,7 @@ ora_setup_regexp_substr_matches(text *src_text,
 	if(start_posn > 1)
 		search_start = start_posn - 1;
 	while (RE_wchar_execute(re, data, data_len, search_start,
-							10, pmatch))
+							lengthof(pmatch), pmatch))
 	{
 		matchctx->nmatches++;
 

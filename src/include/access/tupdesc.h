@@ -157,11 +157,18 @@ typedef struct TupleDescData
 	int			firstNonGuaranteedAttr; /* index of the first nullable,
 										 * missing, dropped, or !attbyval
 										 * compact_attrs element. */
-	TupleConstr *constr;		/* constraints, or NULL if none */
 	bool		tdhasrowid;		/* tuples has rowid attribute in its header */
+	TupleConstr *constr;		/* constraints, or NULL if none */
 	/* compact_attrs[N] is the compact metadata of Attribute Number N+1 */
 	CompactAttribute compact_attrs[FLEXIBLE_ARRAY_MEMBER];
 }			TupleDescData;
+
+/*
+ * The FormData_pg_attribute elements behind the compact_attrs are only aligned
+ * if the array is.
+ */
+StaticAssertDecl(offsetof(TupleDescData, compact_attrs) % MAXIMUM_ALIGNOF == 0,
+				 "compact_attrs is not aligned");
 typedef struct TupleDescData *TupleDesc;
 
 extern void populate_compact_attribute(TupleDesc tupdesc, int attnum);
