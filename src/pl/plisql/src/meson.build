@@ -14,6 +14,7 @@ plisql_sources = files(
   'pl_scanner.c',
   'pl_subproc_function.c',
   'pl_package.c',
+  'pl_savepoint.c',
   'pl_exception_type.c',
   'pl_autonomous.c',
 )
@@ -95,6 +96,7 @@ install_headers(
 #       'plisql_cache',
 #       'plisql_simple',
 #       'plisql_transaction',
+#       'plisql_savepoint',
 #       'plisql_trap',
 #       'plisql_trigger',
 #       'plisql_varprops',

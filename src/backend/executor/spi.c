@@ -1457,6 +1457,28 @@ SPI_freetuptable(SPITupleTable *tuptable)
 	MemoryContextDelete(tuptable->tuptabcxt);
 }
 
+/*
+ * Keep the tuple tables of the current SPI context that were made in a
+ * subtransaction, or a later one, when it is rolled back.  They become those
+ * of another subtransaction.
+ */
+void
+SPI_reassign_tuptables(SubTransactionId subid, SubTransactionId newSubid)
+{
+	slist_iter	iter;
+
+	if (_SPI_current == NULL)
+		return;
+
+	slist_foreach(iter, &_SPI_current->tuptables)
+	{
+		SPITupleTable *tt = slist_container(SPITupleTable, next, iter.cur);
+
+		if (tt->subid >= subid)
+			tt->subid = newSubid;
+	}
+}
+
 
 /*
  * SPI_cursor_open()

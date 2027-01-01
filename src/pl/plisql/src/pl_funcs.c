@@ -310,6 +310,10 @@ plisql_stmt_typename(PLiSQL_stmt * stmt)
 			return "COMMIT";
 		case PLISQL_STMT_ROLLBACK:
 			return "ROLLBACK";
+		case PLISQL_STMT_SAVEPOINT:
+			return "SAVEPOINT";
+		case PLISQL_STMT_ROLLBACK_TO:
+			return "ROLLBACK TO SAVEPOINT";
 	}
 
 	return "unknown";
@@ -642,6 +646,8 @@ plisql_statement_tree_walker_impl(PLiSQL_stmt * stmt,
 			}
 		case PLISQL_STMT_COMMIT:
 		case PLISQL_STMT_ROLLBACK:
+		case PLISQL_STMT_SAVEPOINT:
+		case PLISQL_STMT_ROLLBACK_TO:
 			{
 				/* no interesting sub-structure */
 				break;
@@ -1053,6 +1059,12 @@ dump_stmt(PLiSQL_stmt * stmt)
 			break;
 		case PLISQL_STMT_ROLLBACK:
 			dump_rollback((PLiSQL_stmt_rollback *) stmt);
+			break;
+		case PLISQL_STMT_SAVEPOINT:
+		case PLISQL_STMT_ROLLBACK_TO:
+			dump_ind();
+			printf("%s %s\n", plisql_stmt_typename(stmt),
+				   ((PLiSQL_stmt_savepoint *) stmt)->name);
 			break;
 		default:
 			elog(ERROR, "unrecognized cmd_type: %d", stmt->cmd_type);

@@ -4736,6 +4736,28 @@ RollbackToSavepoint(const char *name)
 }
 
 /*
+ * ForgetSavepoint
+ *
+ * Make the savepoints with this name unusable.  Their subtransactions go on.
+ *
+ * In Oracle, a savepoint set by a PL/SQL routine replaces an earlier one with
+ * the same name.  We can't roll back to that one after the routine has ended,
+ * but we can make sure that nobody goes back to the wrong place.
+ */
+void
+ForgetSavepoint(const char *name)
+{
+	for (TransactionState s = CurrentTransactionState; s != NULL; s = s->parent)
+	{
+		if (s->name != NULL && strcmp(s->name, name) == 0)
+		{
+			pfree(s->name);
+			s->name = NULL;
+		}
+	}
+}
+
+/*
  * BeginInternalSubTransaction
  *		This is the same as DefineSavepoint except it allows TBLOCK_STARTED,
  *		TBLOCK_IMPLICIT_INPROGRESS, TBLOCK_PARALLEL_INPROGRESS, TBLOCK_END,

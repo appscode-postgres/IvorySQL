@@ -102,6 +102,8 @@ static	PLiSQL_expr	*read_sql_construct_ext(int until,
 											int *endtoken,
 											YYSTYPE *yylvalp, YYLTYPE *yyllocp,
 											yyscan_t yyscanner);
+static	PLiSQL_stmt	   *make_savepoint_stmt(PLiSQL_stmt_type cmd_type, char *name,
+											int location, yyscan_t yyscanner);
 static	bool			token_is_word(int tok, YYSTYPE *lval, const char *word);
 static	bool			is_forall_body(int tok, YYSTYPE *lval, yyscan_t yyscanner);
 static	bool			is_and(int tok, YYSTYPE *lval, yyscan_t yyscanner);
@@ -284,7 +286,7 @@ static	PLiSQL_stmt	*try_build_collection_method_stmt(PLcword *cword, int locatio
 %type <stmt>	stmt_return stmt_raise stmt_assert stmt_execsql
 %type <stmt>	stmt_dynexecute stmt_for stmt_perform stmt_call stmt_getdiag
 %type <stmt>	stmt_open stmt_fetch stmt_move stmt_close stmt_null
-%type <stmt>	stmt_commit stmt_rollback
+%type <stmt>	stmt_commit stmt_rollback stmt_savepoint
 %type <stmt>	stmt_case stmt_foreach_a
 %type <stmt>	stmt_forall forall_header forall_body
 
@@ -478,6 +480,7 @@ static	PLiSQL_stmt	*try_build_collection_method_stmt(PLcword *cword, int locatio
 %token <keyword>	K_ROLLBACK
 %token <keyword>	K_ROW_COUNT
 %token <keyword>	K_ROWTYPE
+%token <keyword>	K_SAVEPOINT
 %token <keyword>	K_SCHEMA
 %token <keyword>	K_SCHEMA_NAME
 %token <keyword>	K_SCROLL
@@ -1917,6 +1920,8 @@ proc_stmt		: pl_block ';'
 				| stmt_commit
 						{ $$ = $1; }
 				| stmt_rollback
+						{ $$ = $1; }
+				| stmt_savepoint
 						{ $$ = $1; }
 				;
 
@@ -3572,7 +3577,7 @@ stmt_null		: K_NULL ';'
 					}
 				;
 
-stmt_commit		: K_COMMIT opt_transaction_chain ';'
+stmt_commit		: K_COMMIT opt_work opt_transaction_chain ';'
 					{
 						PLiSQL_stmt_commit *new;
 
@@ -3580,13 +3585,13 @@ stmt_commit		: K_COMMIT opt_transaction_chain ';'
 						new->cmd_type = PLISQL_STMT_COMMIT;
 						new->lineno = plisql_location_to_lineno(@1, yyscanner);
 						new->stmtid = ++plisql_curr_compile->nstatements;
-						new->chain = $2;
+						new->chain = $3;
 
 						$$ = (PLiSQL_stmt *)new;
 					}
 				;
 
-stmt_rollback	: K_ROLLBACK opt_transaction_chain ';'
+stmt_rollback	: K_ROLLBACK opt_work opt_transaction_chain ';'
 					{
 						PLiSQL_stmt_rollback *new;
 
@@ -3594,10 +3599,38 @@ stmt_rollback	: K_ROLLBACK opt_transaction_chain ';'
 						new->cmd_type = PLISQL_STMT_ROLLBACK;
 						new->lineno = plisql_location_to_lineno(@1, yyscanner);
 						new->stmtid = ++plisql_curr_compile->nstatements;
-						new->chain = $2;
+						new->chain = $3;
 
 						$$ = (PLiSQL_stmt *)new;
 					}
+				;
+
+stmt_savepoint	: K_SAVEPOINT any_identifier ';'
+					{
+						$$ = make_savepoint_stmt(PLISQL_STMT_SAVEPOINT, $2, @1, yyscanner);
+					}
+				| K_ROLLBACK opt_work K_TO any_identifier ';'
+					{
+						$$ = make_savepoint_stmt(PLISQL_STMT_ROLLBACK_TO, $4, @1, yyscanner);
+					}
+				| K_ROLLBACK opt_work K_TO K_SAVEPOINT any_identifier ';'
+					{
+						$$ = make_savepoint_stmt(PLISQL_STMT_ROLLBACK_TO, $5, @1, yyscanner);
+					}
+				;
+
+opt_work		: T_WORD
+					{
+						if ($1.quoted || strcmp($1.ident, "work") != 0)
+							yyerror(&yylloc, NULL, yyscanner, "syntax error");
+					}
+				| T_DATUM
+					{
+						/* there is a variable with this name */
+						if ($1.quoted || $1.ident == NULL || strcmp($1.ident, "work") != 0)
+							yyerror(&yylloc, NULL, yyscanner, "syntax error");
+					}
+				| /* EMPTY */
 				;
 
 opt_transaction_chain:
@@ -3947,6 +3980,7 @@ unreserved_keyword	:
 				| K_ROLLBACK
 				| K_ROW_COUNT
 				| K_ROWTYPE
+				| K_SAVEPOINT
 				| K_SCHEMA
 				| K_SCHEMA_NAME
 				| K_SCROLL
@@ -4057,6 +4091,7 @@ unit_name_keyword:
 				| K_ROLLBACK
 				| K_ROW_COUNT
 				| K_ROWTYPE
+				| K_SAVEPOINT
 				| K_SCHEMA
 				| K_SCHEMA_NAME
 				| K_SCROLL
@@ -4329,6 +4364,26 @@ mark_expr_as_assignment_source(PLiSQL_expr *expr, PLiSQL_datum *target)
 		expr->target_param = -1; /* should be that already */
 		expr->target_is_local = false; /* ditto */
 	}
+}
+
+/*
+ * Build a statement for SAVEPOINT or ROLLBACK TO.
+ */
+static PLiSQL_stmt *
+make_savepoint_stmt(PLiSQL_stmt_type cmd_type, char *name, int location,
+					yyscan_t yyscanner)
+{
+	PLiSQL_stmt_savepoint *new = palloc_object(PLiSQL_stmt_savepoint);
+
+	new->cmd_type = cmd_type;
+	new->lineno = plisql_location_to_lineno(location, yyscanner);
+	new->stmtid = ++plisql_curr_compile->nstatements;
+	new->name = name;
+
+	/* See exec_toplevel_block() */
+	plisql_curr_compile->has_savepoints = true;
+
+	return (PLiSQL_stmt *) new;
 }
 
 /*

@@ -1273,7 +1273,15 @@ HoldPinnedPortals(void)
 			if (portal->status != PORTAL_READY)
 				elog(ERROR, "pinned portal is not ready to be auto-held");
 
-			HoldPortal(portal);
+			if (portal->holdStore == NULL)
+				HoldPortal(portal);
+			else
+			{
+				/* HoldSubXactPortals() has done the work already */
+				portal->createSubid = InvalidSubTransactionId;
+				portal->activeSubid = InvalidSubTransactionId;
+				portal->createLevel = 0;
+			}
 			portal->autoHeld = true;
 		}
 	}
@@ -1328,4 +1336,56 @@ ForgetPortalSnapshots(void)
 	if (numPortalSnaps != numActiveSnaps)
 		elog(ERROR, "portal snapshots (%d) did not account for all active snapshots (%d)",
 			 numPortalSnaps, numActiveSnaps);
+}
+
+/*
+ * Keep the cursors that were opened in a subtransaction, or a later one, when
+ * it is rolled back.  Afterwards they belong to its parent.
+ *
+ * This is for procedural languages in which a cursor stays open when they roll
+ * back to a savepoint.  It reads the remaining rows of the cursors, as for a
+ * cursor WITH HOLD.  A cursor that locks or changes rows can't be kept: the
+ * locks and changes go away.  That's an error if it drives a loop, otherwise
+ * the cursor gets closed.
+ */
+void
+HoldSubXactPortals(SubTransactionId subid, SubTransactionId parentSubid,
+				   int parentLevel)
+{
+	HASH_SEQ_STATUS status;
+	PortalHashEnt *hentry;
+
+	hash_seq_init(&status, PortalHashTable);
+
+	while ((hentry = (PortalHashEnt *) hash_seq_search(&status)) != NULL)
+	{
+		Portal		portal = hentry->portal;
+
+		if (portal->createSubid < subid || portal->status != PORTAL_READY)
+			continue;
+
+		if (portal->strategy != PORTAL_ONE_SELECT ||
+			linitial_node(PlannedStmt, portal->stmts)->rowMarks != NIL)
+		{
+			if (portal->portalPinned)
+				ereport(ERROR,
+						(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+						 errmsg("cannot roll back to a savepoint inside a cursor loop that is not read-only and was started after the savepoint")));
+			continue;
+		}
+
+		if (portal->holdStore == NULL)
+			HoldPortal(portal);
+
+		portal->createSubid = parentSubid;
+		portal->activeSubid = parentSubid;
+		portal->createLevel = parentLevel;
+
+		/*
+		 * Restart the iteration, because we could have run user-defined code
+		 * that dropped the next portal in the hash chain.
+		 */
+		hash_seq_term(&status);
+		hash_seq_init(&status, PortalHashTable);
+	}
 }

@@ -170,6 +170,8 @@ extern void SPI_pfree(void *pointer);
 extern Datum SPI_datumTransfer(Datum value, bool typByVal, int typLen);
 extern void SPI_freetuple(HeapTuple tuple);
 extern void SPI_freetuptable(SPITupleTable *tuptable);
+extern void SPI_reassign_tuptables(SubTransactionId subid,
+								   SubTransactionId newSubid);
 
 extern Portal SPI_cursor_open(const char *name, SPIPlanPtr plan,
 							  const Datum *Values, const char *Nulls, bool read_only);
