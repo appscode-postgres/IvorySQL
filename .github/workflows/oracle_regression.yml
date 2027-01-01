@@ -78,8 +78,9 @@ jobs:
         ./src/bin/pg_config/pg_config --configure
 
     - name: oracle_regression
-      # -k: show the failures of all directories, not only the first one
-      run: make -k oracle-check-world
+      # -k: show the failures of all directories, not only the first one.  Don't
+      # use make -j: the servers of pg_regress would use the same Oracle port.
+      run: make -k PROVE_FLAGS="-j$(nproc)" oracle-check-world
 
     - name: collect files
       if: failure()

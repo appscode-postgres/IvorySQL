@@ -23,6 +23,9 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
+    - name: compare the lists of tests for make and meson
+      run: src/tools/check_test_lists
+
     - name: dependency - linux
       run: |
         sudo apt-get update
@@ -73,15 +76,10 @@ jobs:
         meson test --verbose --no-rebuild
       timeout-minutes: 30
 
-    - name: run oracle meson smoke test
+    - name: run oracle test
       run: |
         cd build
-        # The aggregate oracle suite still contains modules with pre-existing
-        # Oracle-mode drift, so CI runs the shared setup and the postmaster
-        # scope that this change registers.
-        meson test --verbose --no-rebuild --setup oracle \
-          --suite oracle_setup \
-          --suite oracle_postmaster
+        meson test --verbose --no-rebuild --setup oracle
       timeout-minutes: 30
 
     - name: collect test logs

@@ -79,7 +79,7 @@ jobs:
 
     - name: pg_regression
       # -k: show the failures of all directories, not only the first one
-      run: make -k check-world
+      run: make -k -j"$(nproc)" -Otarget check-world
 
     - name: collect files
       if: failure()
