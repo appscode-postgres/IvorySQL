@@ -161,7 +161,8 @@ typedef enum PLiSQL_stmt_type
 	PLISQL_STMT_COLL_ASSIGN,
 	PLISQL_STMT_COLL_METHOD,
 	PLISQL_STMT_COLL_COPY,
-	PLISQL_STMT_FORALL
+	PLISQL_STMT_FORALL,
+	PLISQL_STMT_PIPE_ROW
 }			PLiSQL_stmt_type;
 
 /*
@@ -170,7 +171,8 @@ typedef enum PLiSQL_stmt_type
 enum
 {
 	PLISQL_RC_OK, PLISQL_RC_EXIT, PLISQL_RC_RETURN, PLISQL_RC_CONTINUE,
-	PLISQL_RC_BULK_ERROR		/* FORALL ... SAVE EXCEPTIONS had errors; see
+	PLISQL_RC_BULK_ERROR		/* FORALL ... SAVE EXCEPTIONS had errors, or
+								 * PIPE ROW needs no more rows; see
 								 * PLiSQL_execstate.bulk_error */
 };
 
@@ -1269,6 +1271,17 @@ typedef struct PLiSQL_stmt_return_next
 }			PLiSQL_stmt_return_next;
 
 /*
+ * PIPE ROW statement
+ */
+typedef struct PLiSQL_stmt_pipe_row
+{
+	PLiSQL_stmt_type cmd_type;
+	int			lineno;
+	unsigned int stmtid;
+	PLiSQL_expr *expr;
+}			PLiSQL_stmt_pipe_row;
+
+/*
  * RETURN QUERY statement
  */
 typedef struct PLiSQL_stmt_return_query
@@ -1456,6 +1469,14 @@ typedef struct PLiSQL_function
 	bool		fn_retistuple;
 	bool		fn_retisdomain;
 	bool		fn_retset;
+
+	/*
+	 * A pipelined function returns a set of the elements of its declared
+	 * result type.  fn_rettype etc. are about these rows.
+	 */
+	bool		fn_pipelined;
+	struct PLiSQL_tbl_type *fn_rowcoll; /* the declared result type */
+
 	bool		fn_readonly;
 	char		fn_prokind;
 	ObjectTypeMethodKind object_method_kind;
@@ -1632,9 +1653,15 @@ typedef struct PLiSQL_execstate
 
 	/*
 	 * Error of a FORALL ... SAVE EXCEPTIONS, which is on its way to a handler
-	 * as PLISQL_RC_BULK_ERROR
+	 * as PLISQL_RC_BULK_ERROR.  In a pipelined function it can also be
+	 * NO_DATA_NEEDED, which is no error if there is no handler for it.
 	 */
 	ErrorData  *bulk_error;
+
+	/* rows returned by PIPE ROW, and are these all that the caller needs? */
+	int64		rows_piped;
+	bool		rows_done;
+
 	ExprContext *eval_econtext; /* for executing simple expressions */
 
 	/* status information for error context reporting */
@@ -1896,6 +1923,8 @@ extern PGDLLEXPORT PLiSQL_type * plisql_build_datatype(Oid typeOid, int32 typmod
 extern PLiSQL_var *plisql_build_bulk_attribute(PLiSQL_cursor_attribute_kind kind);
 extern PLiSQL_type * plisql_build_tbl_datatype(PLiSQL_tbl_type * tbltype);
 extern PLiSQL_tbl_type * plisql_schema_collection_type(Oid typeoid);
+extern Oid	plisql_make_pipelined(PLiSQL_function * function,
+								  PLiSQL_tbl_type * tbltype);
 extern PLiSQL_type * plisql_build_cursor_datatype(PLiSQL_cursor_type * curtype);
 
 /*

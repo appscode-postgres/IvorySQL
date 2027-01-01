@@ -187,6 +187,8 @@ ExecMakeTableFunctionResult(SetExprState *setexpr,
 	rsinfo.allowedModes = (int) (SFRM_ValuePerCall | SFRM_Materialize | SFRM_Materialize_Preferred);
 	if (randomAccess)
 		rsinfo.allowedModes |= (int) SFRM_Materialize_Random;
+	rsinfo.maxRows = setexpr->maxRows;
+	rsinfo.stoppedEarly = false;
 	rsinfo.returnMode = SFRM_ValuePerCall;
 	/* isDone is filled below */
 	rsinfo.setResult = NULL;
@@ -424,6 +426,9 @@ ExecMakeTableFunctionResult(SetExprState *setexpr,
 
 no_function_result:
 
+	if (!rsinfo.stoppedEarly)
+		setexpr->maxRows = 0;
+
 	/*
 	 * If we got nothing from the function (ie, an empty-set or NULL result),
 	 * we have to create the tuplestore to return, and if it's a
@@ -632,6 +637,8 @@ restart:
 	rsinfo.expectedDesc = fcache->funcResultDesc;
 	rsinfo.allowedModes = (int) (SFRM_ValuePerCall | SFRM_Materialize);
 	/* note we do not set SFRM_Materialize_Random or _Preferred */
+	rsinfo.maxRows = 0;
+	rsinfo.stoppedEarly = false;
 	rsinfo.returnMode = SFRM_ValuePerCall;
 	/* isDone is filled below */
 	rsinfo.setResult = NULL;
@@ -790,7 +797,10 @@ init_sexpr(Oid foid, Oid input_collation, Expr *node,
 
 	/* Set up the primary fmgr lookup information */
 	if (is_subproc_func)
+	{
 		fmgr_subproc_info_cxt(foid, &(sexpr->func), sexprCxt);
+		sexpr->func.fn_retset = ((FuncExpr *) node)->funcretset;
+	}
 	else
 		fmgr_info_cxt(foid, &(sexpr->func), sexprCxt);
 	fmgr_info_set_expr((Node *) sexpr->expr, &(sexpr->func));

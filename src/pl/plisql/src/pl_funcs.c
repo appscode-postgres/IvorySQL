@@ -279,6 +279,8 @@ plisql_stmt_typename(PLiSQL_stmt * stmt)
 			return "RETURN";
 		case PLISQL_STMT_RETURN_NEXT:
 			return "RETURN NEXT";
+		case PLISQL_STMT_PIPE_ROW:
+			return "PIPE ROW";
 		case PLISQL_STMT_RETURN_QUERY:
 			return "RETURN QUERY";
 		case PLISQL_STMT_RAISE:
@@ -542,6 +544,9 @@ plisql_statement_tree_walker_impl(PLiSQL_stmt * stmt,
 				E_WALK(rstmt->expr);
 				break;
 			}
+		case PLISQL_STMT_PIPE_ROW:
+			E_WALK(((PLiSQL_stmt_pipe_row *) stmt)->expr);
+			break;
 		case PLISQL_STMT_RETURN_QUERY:
 			{
 				PLiSQL_stmt_return_query *rstmt = (PLiSQL_stmt_return_query *) stmt;
@@ -1000,6 +1005,12 @@ dump_stmt(PLiSQL_stmt * stmt)
 			break;
 		case PLISQL_STMT_RETURN_NEXT:
 			dump_return_next((PLiSQL_stmt_return_next *) stmt);
+			break;
+		case PLISQL_STMT_PIPE_ROW:
+			dump_ind();
+			printf("PIPE ROW ");
+			dump_expr(((PLiSQL_stmt_pipe_row *) stmt)->expr);
+			printf("\n");
 			break;
 		case PLISQL_STMT_RETURN_QUERY:
 			dump_return_query((PLiSQL_stmt_return_query *) stmt);

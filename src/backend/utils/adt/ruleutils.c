@@ -3675,6 +3675,7 @@ ivy_get_plisql_functiondef(PG_FUNCTION_ARGS)
 	const char *nsp;
 	float4		procost;
 	int			oldlen;
+	bool		pipelined = false;
 
 	initStringInfo(&buf);
 
@@ -3716,8 +3717,15 @@ ivy_get_plisql_functiondef(PG_FUNCTION_ARGS)
 /* Oracle uses the RETURN keyword in function return syntax */
 	if (isfunction)
 	{
-		appendStringInfoString(&buf, " RETURN ");
-		print_function_rettype(&buf, proctup);
+		StringInfoData result;
+		int32		typmod;
+
+		initStringInfo(&result);
+		print_function_rettype(&result, proctup);
+		pipelined = OidIsValid(get_func_pipelined_rowtype(proctup, &typmod));
+		appendStringInfo(&buf, " RETURN %s",
+						 pipelined ? result.data + strlen("SETOF ") :
+						 result.data);
 		appendStringInfoChar(&buf, '\n');
 	}
 
@@ -3742,6 +3750,9 @@ ivy_get_plisql_functiondef(PG_FUNCTION_ARGS)
 		appendStringInfoString(&buf, " AUTHID DEFINER");
 	else
 		appendStringInfoString(&buf, " AUTHID CURRENT_USER");
+
+	if (pipelined)
+		appendStringInfoString(&buf, " PIPELINED");
 
 	appendStringInfoChar(&buf, '\n');
 	print_function_trftypes(&buf, proctup);

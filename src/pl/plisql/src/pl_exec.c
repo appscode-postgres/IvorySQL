@@ -281,6 +281,9 @@ static HTAB *shared_cast_hash = NULL;
 	else \
 		Assert(rc == PLISQL_RC_OK)
 
+/* ORA-06548 */
+#define ERRNUM_NO_DATA_NEEDED	(-6548)
+
 /* State struct for count_param_references */
 typedef struct count_param_references_context
 {
@@ -377,6 +380,11 @@ static int	exec_stmt_return_next(PLiSQL_execstate * estate,
 								  PLiSQL_stmt_return_next * stmt);
 static int	exec_stmt_return_query(PLiSQL_execstate * estate,
 								   PLiSQL_stmt_return_query * stmt);
+static int	exec_stmt_pipe_row(PLiSQL_execstate * estate,
+							   PLiSQL_stmt_pipe_row * stmt);
+static void set_bulk_error(PLiSQL_execstate * estate, int sqlerrcode,
+						   const char *message, const char *detail);
+static bool is_no_data_needed(PLiSQL_execstate * estate, ErrorData *edata);
 static int	exec_stmt_raise(PLiSQL_execstate * estate,
 							PLiSQL_stmt_raise * stmt);
 static int	exec_stmt_assert(PLiSQL_execstate * estate,
@@ -2237,6 +2245,17 @@ exception_matches_conditions(ErrorData *edata, PLiSQL_condition * cond)
 }
 
 
+/*
+ * Is this the error that PIPE ROW made because the caller needs no more rows?
+ */
+static bool
+is_no_data_needed(PLiSQL_execstate * estate, ErrorData *edata)
+{
+	return estate->rows_done &&
+		edata->sqlerrcode == errnum_to_oracle_class_sqlstate(ERRNUM_NO_DATA_NEEDED);
+}
+
+
 /* ----------
  * exec_toplevel_block			Execute the toplevel block
  *
@@ -2265,9 +2284,16 @@ exec_toplevel_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 	if (*plisql_plugin_ptr && (*plisql_plugin_ptr)->stmt_end)
 		((*plisql_plugin_ptr)->stmt_end) (estate, (PLiSQL_stmt *) block);
 
-	/* No handler for the error of a FORALL: now it is an ordinary one */
+	/*
+	 * No handler for the error of a FORALL: now it is an ordinary one.  But a
+	 * pipelined function that is not needed any more just ends.
+	 */
 	if (rc == PLISQL_RC_BULK_ERROR)
-		ReThrowError(estate->bulk_error);
+	{
+		if (!is_no_data_needed(estate, estate->bulk_error))
+			ReThrowError(estate->bulk_error);
+		rc = PLISQL_RC_RETURN;
+	}
 
 	estate->err_stmt = NULL;
 
@@ -2810,6 +2836,10 @@ exec_stmts(PLiSQL_execstate * estate, List *stmts)
 
 			case PLISQL_STMT_RETURN_NEXT:
 				rc = exec_stmt_return_next(estate, (PLiSQL_stmt_return_next *) stmt);
+				break;
+
+			case PLISQL_STMT_PIPE_ROW:
+				rc = exec_stmt_pipe_row(estate, (PLiSQL_stmt_pipe_row *) stmt);
 				break;
 
 			case PLISQL_STMT_RETURN_QUERY:
@@ -4741,6 +4771,168 @@ exec_stmt_return(PLiSQL_execstate * estate, PLiSQL_stmt_return * stmt)
 	return PLISQL_RC_RETURN;
 }
 
+/*
+ * Add a value of any type to the result of a set-returning function, as the
+ * next row.
+ */
+static void
+put_result_row(PLiSQL_execstate * estate, Datum retval, bool isNull,
+			   Oid rettype, int32 rettypmod)
+{
+	TupleDesc	tupdesc = estate->tuple_store_desc;
+	int			natts = tupdesc->natts;
+	HeapTuple	tuple;
+	MemoryContext oldcontext;
+
+	if (estate->retistuple)
+	{
+		/* Expression should be of RECORD or composite type */
+		if (!isNull)
+		{
+			HeapTupleData tmptup;
+			TupleDesc	retvaldesc;
+			TupleConversionMap *tupmap;
+
+			if (!type_is_rowtype(rettype))
+				ereport(ERROR,
+						(errcode(ERRCODE_DATATYPE_MISMATCH),
+						 errmsg("cannot return non-composite value from function returning composite type")));
+
+			/* Use eval_mcontext for tuple conversion work */
+			oldcontext = MemoryContextSwitchTo(get_eval_mcontext(estate));
+			retvaldesc = deconstruct_composite_datum(retval, &tmptup);
+			tuple = &tmptup;
+			tupmap = convert_tuples_by_position(retvaldesc, tupdesc,
+												gettext_noop("returned record type does not match expected record type"));
+			if (tupmap)
+				tuple = execute_attr_map_tuple(tuple, tupmap);
+			tuplestore_puttuple(estate->tuple_store, tuple);
+			ReleaseTupleDesc(retvaldesc);
+			MemoryContextSwitchTo(oldcontext);
+		}
+		else
+		{
+			/* Composite NULL --- store a row of nulls */
+			Datum	   *nulldatums;
+			bool	   *nullflags;
+
+			nulldatums = (Datum *)
+				eval_mcontext_alloc0(estate, natts * sizeof(Datum));
+			nullflags = (bool *)
+				eval_mcontext_alloc(estate, natts * sizeof(bool));
+			memset(nullflags, true, natts * sizeof(bool));
+			tuplestore_putvalues(estate->tuple_store, tupdesc,
+								 nulldatums, nullflags);
+		}
+	}
+	else
+	{
+		Form_pg_attribute attr;
+
+		/* Simple scalar result */
+		if (natts != 1)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("wrong result type supplied in RETURN NEXT")));
+
+		/* coerce type if needed */
+		attr = TupleDescAttr(tupdesc, 0);
+		retval = exec_cast_value(estate,
+								 retval,
+								 &isNull,
+								 rettype,
+								 rettypmod,
+								 attr->atttypid,
+								 attr->atttypmod);
+
+		tuplestore_putvalues(estate->tuple_store, tupdesc,
+							 &retval, &isNull);
+	}
+}
+
+/*
+ * The caller of a pipelined function needs no more rows: leave the function.
+ *
+ * Oracle raises NO_DATA_NEEDED in the PIPE ROW statement then, so that the
+ * function can clean up, and nobody sees the error if there is no handler.
+ * For us it is not a real error either, as that would undo what was done since
+ * the beginning of a block with a handler.
+ */
+static int
+no_data_needed(PLiSQL_execstate * estate)
+{
+	estate->rows_done = true;
+	estate->rsi->stoppedEarly = true;
+	set_bulk_error(estate, errnum_to_oracle_class_sqlstate(ERRNUM_NO_DATA_NEEDED),
+				   "no more rows needed", NULL);
+
+	return PLISQL_RC_BULK_ERROR;
+}
+
+/* ----------
+ * exec_stmt_pipe_row		Return a row from a pipelined function
+ * ----------
+ */
+static int
+exec_stmt_pipe_row(PLiSQL_execstate * estate, PLiSQL_stmt_pipe_row * stmt)
+{
+	Datum		retval;
+	bool		isNull;
+	Oid			rettype;
+	int32		rettypmod;
+	int64		max_rows;
+	PLiSQL_tbl_type *tbltype = estate->func->fn_rowcoll;
+
+	if (estate->tuple_store == NULL)
+		exec_init_tuple_store(estate);
+
+	/* A handler for NO_DATA_NEEDED may have gone on. */
+	if (estate->rows_done)
+		return no_data_needed(estate);
+
+	retval = exec_eval_expr(estate, stmt->expr, &isNull, &rettype, &rettypmod);
+
+	/* Convert and check it like a new element of the collection. */
+	if (tbltype->elemtypoid == RECORDOID && !isNull && type_is_rowtype(rettype))
+	{
+		retval = coerce_to_coll_record_elem(estate, retval, tbltype->elemtypmod);
+		rettype = RECORDOID;
+	}
+	else if (estate->retistuple)
+	{
+		/*
+		 * Rows are converted by position.  That is right for records, but two
+		 * object types are different even if the attributes look the same.
+		 */
+		if (!isNull && rettype != RECORDOID &&
+			getBaseType(rettype) != getBaseType(tbltype->elemtypoid))
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("cannot pipe a value of type %s from a function that returns rows of type %s",
+							format_type_be(rettype),
+							format_type_be(tbltype->elemtypoid))));
+	}
+	else
+	{
+		/* The type of the elements can have a length that SQL doesn't know. */
+		retval = exec_cast_value(estate, retval, &isNull, rettype, rettypmod,
+								 tbltype->elemtypoid, tbltype->elemtypmod);
+		rettype = tbltype->elemtypoid;
+		rettypmod = -1;
+	}
+	check_collection_element(tbltype, retval, isNull);
+
+	put_result_row(estate, retval, isNull, rettype, rettypmod);
+	exec_eval_cleanup(estate);
+
+	estate->rows_piped++;
+	max_rows = estate->rsi->maxRows;
+	if (max_rows > 0 && estate->rows_piped >= max_rows)
+		return no_data_needed(estate);
+
+	return PLISQL_RC_OK;
+}
+
 /* ----------
  * exec_stmt_return_next		Evaluate an expression and add it to the
  *								list of tuples returned by the current
@@ -4909,70 +5101,7 @@ exec_stmt_return_next(PLiSQL_execstate * estate,
 								&rettype,
 								&rettypmod);
 
-		if (estate->retistuple)
-		{
-			/* Expression should be of RECORD or composite type */
-			if (!isNull)
-			{
-				HeapTupleData tmptup;
-				TupleDesc	retvaldesc;
-				TupleConversionMap *tupmap;
-
-				if (!type_is_rowtype(rettype))
-					ereport(ERROR,
-							(errcode(ERRCODE_DATATYPE_MISMATCH),
-							 errmsg("cannot return non-composite value from function returning composite type")));
-
-				/* Use eval_mcontext for tuple conversion work */
-				oldcontext = MemoryContextSwitchTo(get_eval_mcontext(estate));
-				retvaldesc = deconstruct_composite_datum(retval, &tmptup);
-				tuple = &tmptup;
-				tupmap = convert_tuples_by_position(retvaldesc, tupdesc,
-													gettext_noop("returned record type does not match expected record type"));
-				if (tupmap)
-					tuple = execute_attr_map_tuple(tuple, tupmap);
-				tuplestore_puttuple(estate->tuple_store, tuple);
-				ReleaseTupleDesc(retvaldesc);
-				MemoryContextSwitchTo(oldcontext);
-			}
-			else
-			{
-				/* Composite NULL --- store a row of nulls */
-				Datum	   *nulldatums;
-				bool	   *nullflags;
-
-				nulldatums = (Datum *)
-					eval_mcontext_alloc0(estate, natts * sizeof(Datum));
-				nullflags = (bool *)
-					eval_mcontext_alloc(estate, natts * sizeof(bool));
-				memset(nullflags, true, natts * sizeof(bool));
-				tuplestore_putvalues(estate->tuple_store, tupdesc,
-									 nulldatums, nullflags);
-			}
-		}
-		else
-		{
-			Form_pg_attribute attr;
-
-			/* Simple scalar result */
-			if (natts != 1)
-				ereport(ERROR,
-						(errcode(ERRCODE_DATATYPE_MISMATCH),
-						 errmsg("wrong result type supplied in RETURN NEXT")));
-
-			/* coerce type if needed */
-			attr = TupleDescAttr(tupdesc, 0);
-			retval = exec_cast_value(estate,
-									 retval,
-									 &isNull,
-									 rettype,
-									 rettypmod,
-									 attr->atttypid,
-									 attr->atttypmod);
-
-			tuplestore_putvalues(estate->tuple_store, tupdesc,
-								 &retval, &isNull);
-		}
+		put_result_row(estate, retval, isNull, rettype, rettypmod);
 	}
 	else
 	{
@@ -5196,6 +5325,10 @@ exec_stmt_raise(PLiSQL_execstate * estate, PLiSQL_stmt_raise * stmt)
 	if (stmt->condname == NULL && stmt->message == NULL &&
 		stmt->options == NIL && stmt->exception_var == NULL)
 	{
+		/* see no_data_needed() */
+		if (estate->cur_error != NULL &&
+			is_no_data_needed(estate, estate->cur_error))
+			return no_data_needed(estate);
 		if (estate->cur_error != NULL)
 			ReThrowError(estate->cur_error);
 		/* oops, we're not inside a handler */
@@ -5357,6 +5490,14 @@ exec_stmt_raise(PLiSQL_execstate * estate, PLiSQL_stmt_raise * stmt)
 	/* Default code if nothing specified */
 	if (err_code == 0 && stmt->elog_level >= ERROR)
 		err_code = ERRCODE_RAISE_EXCEPTION;
+
+	/* RAISE NO_DATA_NEEDED in the handler is the same as RAISE */
+	if (stmt->elog_level >= ERROR && estate->rows_done &&
+		err_code == errnum_to_oracle_class_sqlstate(ERRNUM_NO_DATA_NEEDED))
+	{
+		MemoryContextReset(stmt_mcontext);
+		return no_data_needed(estate);
+	}
 
 	/* Default error message if nothing specified */
 	if (err_message == NULL)
@@ -5570,6 +5711,8 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	estate->sql_rowcount = -1;
 	estate->forall_bulk = NULL;
 	estate->bulk_error = NULL;
+	estate->rows_piped = 0;
+	estate->rows_done = false;
 	estate->eval_tuptable = NULL;
 	estate->eval_processed = 0;
 	estate->eval_econtext = NULL;
@@ -6108,23 +6251,22 @@ add_bulk_exception(PLiSQL_execstate * estate, PLiSQL_var * var,
 }
 
 /*
- * Make the error of a FORALL ... SAVE EXCEPTIONS that had failures.  It is not
- * thrown, because that would undo the iterations without errors as well.
+ * Make the error of a FORALL ... SAVE EXCEPTIONS that had failures, or the one
+ * that ends a pipelined function.  It is not thrown, because that would undo
+ * the work that was done successfully as well.
  */
 static void
-set_bulk_error(PLiSQL_execstate * estate, int64 nfailed, int64 count,
-			   int64 iteration, const char *message)
+set_bulk_error(PLiSQL_execstate * estate, int sqlerrcode, const char *message,
+			   const char *detail)
 {
 	MemoryContext oldcontext = CurrentMemoryContext;
 
 	PG_TRY();
 	{
 		ereport(ERROR,
-				(errcode(errnum_to_oracle_class_sqlstate(-24381)),
-				 errmsg("error(s) in array DML"),
-				 errdetail("%lld of %lld iterations failed, the first one was iteration %lld: %s",
-						   (long long) nfailed, (long long) count,
-						   (long long) iteration, message)));
+				(errcode(sqlerrcode),
+				 errmsg_internal("%s", message),
+				 detail != NULL ? errdetail_internal("%s", detail) : 0));
 	}
 	PG_CATCH();
 	{
@@ -6224,7 +6366,11 @@ exec_stmt_forall(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt)
 		estate->forall_bulk = NULL;
 	}
 	if (nfailed > 0)
-		set_bulk_error(estate, nfailed, count, first_failed, message);
+		set_bulk_error(estate, errnum_to_oracle_class_sqlstate(-24381),
+					   _("error(s) in array DML"),
+					   psprintf(_("%lld of %lld iterations failed, the first one was iteration %lld: %s"),
+								(long long) nfailed, (long long) count,
+								(long long) first_failed, message));
 
 	pop_stmt_mcontext(estate);
 	MemoryContextReset(stmt_mcontext);

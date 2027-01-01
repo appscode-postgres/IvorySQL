@@ -4363,6 +4363,10 @@ plisql_subproc_should_change_return_type(FuncExpr *fexpr,
 	subprocfunc = function->subprocfuncs[fexpr->funcid];
 	real_retype = (subprocfunc->rettype == NULL ? VOIDOID : subprocfunc->rettype->typoid);
 
+	/* the collation and typmod of a pipelined function are not that of a row */
+	if (subprocfunc->function->fn_pipelined)
+		return false;
+
 	if (real_retype == RECORDOID)
 		return false;
 

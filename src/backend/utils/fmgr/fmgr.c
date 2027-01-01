@@ -157,7 +157,7 @@ fmgr_subproc_info_cxt(Oid functionId, FmgrInfo *finfo, MemoryContext mcxt)
 	finfo->fn_expr = NULL;		/* caller may set this later */
 
 	finfo->fn_strict = false;	/* inline functions are always not strict */
-
+	finfo->fn_retset = false;	/* caller sets this for a pipelined function */
 
 	languageTuple = SearchSysCache1(LANGOID, language);
 	if (!HeapTupleIsValid(languageTuple))

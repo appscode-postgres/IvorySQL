@@ -4391,8 +4391,9 @@ begin
   RETURN 1;
 end;
 /
-WARNING:  compilation error
-HINT:  aggregate/table functions are not allowed in PLi/SQL scope
+ERROR:  pipelined functions must have a supported collection return type
+LINE 1: ...place function test_f2(id integer) return integer pipelined ...
+                                                             ^
 --ok
 declare
   var1 integer;

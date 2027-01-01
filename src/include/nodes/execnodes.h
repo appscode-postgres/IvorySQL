@@ -373,7 +373,10 @@ typedef struct ReturnSetInfo
 	ExprContext *econtext;		/* context function is being called in */
 	TupleDesc	expectedDesc;	/* tuple descriptor expected by caller */
 	int			allowedModes;	/* bitmask: return modes caller can handle */
+	int64		maxRows;		/* caller needs only so many rows, 0 = all;
+								 * the function may return more */
 	/* result status from function (but pre-initialized by caller): */
+	bool		stoppedEarly;	/* did it leave out rows due to maxRows? */
 	SetFunctionReturnMode returnMode;	/* actual return mode */
 	ExprDoneCond isDone;		/* status for ValuePerCall mode */
 	/* fields filled by function in Materialize return mode: */
@@ -1031,6 +1034,12 @@ typedef struct SetExprState
 	 * by ExecInitExpr, and is valid even before the FmgrInfo is set up.
 	 */
 	bool		funcReturnsSet;
+
+	/*
+	 * How many rows the caller of a table function needs, 0 = all.  The call
+	 * resets it to 0 if the function returned all its rows nevertheless.
+	 */
+	int64		maxRows;
 
 	/*
 	 * setArgsValid is true when we are evaluating a set-returning function
@@ -1999,6 +2008,9 @@ typedef struct FunctionScanState
 	int			nfuncs;
 	struct FunctionScanPerFuncState *funcstates;	/* array of length nfuncs */
 	MemoryContext argcontext;
+	int64		bound;			/* how many rows are needed, 0 = all */
+	int64		stored_bound;	/* rows after which the function stopped,
+								 * 0 if it returned all */
 } FunctionScanState;
 
 /* ----------------

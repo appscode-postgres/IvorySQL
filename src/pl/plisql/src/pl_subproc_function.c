@@ -546,6 +546,8 @@ no_argument:
 
 	if (norigoutargs > 0)
 		rettypeid = RECORDOID;
+	else if (function->fn_pipelined)
+		rettypeid = subprocfunc->rettype->tbltype->elemtypoid;
 	else
 		rettypeid = origrettypeid;
 
@@ -588,7 +590,7 @@ no_argument:
 	if (subprocfunc->rettype != NULL && noutargs == 0 &&
 		plisql_type_has_constraints(subprocfunc->rettype))
 		function->ret_datatype = subprocfunc->rettype;
-	function->fn_retset = false;
+	function->fn_retset = function->fn_pipelined;
 	function->fn_nargs = nargs;
 
 	/*
@@ -777,6 +779,7 @@ plisql_check_subprocfunc_properties(PLiSQL_subproc_function * subprocfunc,
 	ListCell   *lc;
 	bool		has_result_cache = false;
 	bool		has_deterministic = false;
+	bool		is_pipelined = false;
 
 	/* Validate RESULT_CACHE consistency (only check RESULT_CACHE here) */
 	foreach(lc, subprocfunc->properties)
@@ -804,6 +807,20 @@ plisql_check_subprocfunc_properties(PLiSQL_subproc_function * subprocfunc,
 				 subprocfunc->func_name);
 	}
 
+	/* Callers only see the declaration, so PIPELINED has to be in both. */
+	foreach(lc, properties)
+	{
+		if (((PLiSQL_subprocfunc_proper *) lfirst(lc))->proper_type == FUNC_PROPER_PIPELINED)
+			is_pipelined = true;
+	}
+	if (!isdeclare && subprocfunc->has_declare &&
+		is_pipelined != subprocfunc->function->fn_pipelined)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
+				 errmsg("PIPELINED must be specified on \"%s\" declaration and definition",
+						subprocfunc->func_name)));
+	is_pipelined = false;
+
 	/* Check and merge new properties */
 	foreach(lc, properties)
 	{
@@ -830,7 +847,20 @@ plisql_check_subprocfunc_properties(PLiSQL_subproc_function * subprocfunc,
 				elog(ERROR, "illegal option for subprogram \"%s\"", subprocfunc->func_name);
 				break;
 			case FUNC_PROPER_PIPELINED:
-				elog(ERROR, "aggregate/table functions are not allowed in PLi/SQL scope");
+				/* only SQL can call it, and that doesn't see local functions */
+				if (!plisql_is_package_body(plisql_curr_compile) ||
+					subprocfunc->object_method_kind != OBJECT_METHOD_NONE)
+					elog(ERROR, "aggregate/table functions are not allowed in PLi/SQL scope");
+				if (is_pipelined)
+					elog(ERROR, "at most one declaration for 'PIPELINED' is permitted");
+				is_pipelined = true;
+				if (subprocfunc->noutargs > 0)
+					ereport(ERROR,
+							(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
+							 errmsg("pipelined function \"%s\" cannot have OUT parameters",
+									subprocfunc->func_name)));
+				plisql_make_pipelined(subprocfunc->function,
+									  subprocfunc->rettype->tbltype);
 				break;
 			case PROC_PROPER_ACCESSIBLE_BY:
 				elog(ERROR, "Only schema-level programs allow ACCESSIBLE BY");
@@ -1511,7 +1541,9 @@ plisql_get_subprocfunc_detail(ParseState *pstate,
 
 		*funcid = subprocfunc->fno;
 		*true_typeids = best_candidate->args;
-		if (subprocfunc->rettype != NULL)
+		if (subprocfunc->function->fn_pipelined)
+			*rettype = subprocfunc->rettype->tbltype->elemtypoid;
+		else if (subprocfunc->rettype != NULL)
 			*rettype = subprocfunc->rettype->typoid;
 		else
 		{
@@ -2594,8 +2626,15 @@ internal_get_subprocfunc_result_type(PLiSQL_subproc_function * subprocfunc,
 {
 	TypeFuncClass result;
 	Oid			rettype = (subprocfunc->rettype != NULL ? subprocfunc->rettype->typoid : InvalidOid);
+	int32		rettypmod = (subprocfunc->rettype != NULL ? subprocfunc->rettype->atttypmod : -1);
 	TupleDesc	tupdesc;
 	Oid			base_rettype;
+
+	if (subprocfunc->function->fn_pipelined)
+	{
+		rettype = subprocfunc->rettype->tbltype->elemtypoid;
+		rettypmod = subprocfunc->rettype->tbltype->elemtypmod;
+	}
 
 	tupdesc = build_subprocfunction_result_tupdesc_t(subprocfunc);
 	if (tupdesc)
@@ -2654,12 +2693,12 @@ internal_get_subprocfunc_result_type(PLiSQL_subproc_function * subprocfunc,
 	 * matching the convention used for named composite type TupleDescs.
 	 */
 	if (rettype == RECORDOID && subprocfunc->rettype != NULL &&
-		subprocfunc->rettype->atttypmod >= 0)
+		rettypmod >= 0)
 	{
 		TupleDesc	pinned;
 
 		pinned = lookup_rowtype_tupdesc_noerror(RECORDOID,
-												subprocfunc->rettype->atttypmod,
+												rettypmod,
 												true);
 		if (pinned != NULL)
 		{
@@ -3097,6 +3136,8 @@ plisql_dynamic_compile_subproc(FunctionCallInfo fcinfo,
 	function->nstatements = 0;
 	function->requires_procedure_resowner = false;
 	function->fn_nargs = subprocfunc->function->fn_nargs;
+	function->fn_pipelined = subprocfunc->function->fn_pipelined;
+	function->fn_rowcoll = subprocfunc->function->fn_rowcoll;
 
 	cur_compile_func_level = 0;
 

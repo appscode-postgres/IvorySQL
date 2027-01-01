@@ -227,6 +227,7 @@ plisql_predefined_exception_errnum(const char *name)
 		{"dup_val_on_index", -1},
 		{"invalid_cursor", -1001},
 		{"invalid_number", -1722},
+		{"no_data_needed", -6548},
 		{"program_error", -6501},
 		{"storage_error", -6500},
 		{"subscript_beyond_count", -6533},

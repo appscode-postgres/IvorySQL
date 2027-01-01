@@ -48,6 +48,7 @@
 #include "catalog/pg_transform.h"
 #include "catalog/pg_type.h"
 #include "commands/extension.h"
+#include "commands/proclang.h"
 #include "common/md5.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
@@ -1992,12 +1993,13 @@ get_func_rettype(Oid funcid)
  * so, this function created to get the realy type.
  */
 Oid
-get_func_real_rettype(HeapTuple proc_tup)
+get_func_declared_rettype(HeapTuple proc_tup, int32 *typmod)
 {
 	Oid retoid;
 	Form_pg_proc form_proc = ((Form_pg_proc) GETSTRUCT(proc_tup));
 
 	retoid = form_proc->prorettype;
+	*typmod = -1;
 
 	if (ORA_PARSER == compatible_db)
 	{
@@ -2038,12 +2040,66 @@ get_func_real_rettype(HeapTuple proc_tup)
 			else
 			{
 				retoid = pkgtype->basetypid;
+				*typmod = pkgtype->basetypmod;
 				pfree(pkgtype);
 			}
 			pfree(tname);
 		}
 	}
 	return retoid;
+}
+
+/*
+ * get_func_pipelined_rowtype
+ *		Return the type of the rows of a pipelined table function, or
+ *		InvalidOid if the function isn't one
+ *
+ * A pipelined function is a PL/iSQL function that is marked as returning a set
+ * and has a collection type as its result type.  The result type in the catalog
+ * is the one in the declaration, but the function returns elements of it.
+ */
+Oid
+get_func_pipelined_rowtype(HeapTuple proc_tup, int32 *typmod)
+{
+	Form_pg_proc form_proc = (Form_pg_proc) GETSTRUCT(proc_tup);
+	Oid			rettype;
+	char	   *rettypename = NULL;
+
+	*typmod = -1;
+	if (!form_proc->proretset || form_proc->prolang != LANG_PLISQL_OID)
+		return InvalidOid;
+
+	rettype = get_func_declared_rettype(proc_tup, typmod);
+	if (get_typcollkind(rettype) != TYPCOLL_NONE)
+		return get_element_type(getBaseTypeAndTypmod(rettype, typmod));
+
+	/* A collection type of a package is an array type with a name. */
+	get_func_typename_info(proc_tup, NULL, &rettypename);
+	if (rettypename != NULL)
+	{
+		TypeName   *tname = (TypeName *) stringToNode(rettypename);
+
+		if (!tname->pct_type && !tname->row_type)
+			return get_element_type(rettype);
+	}
+	*typmod = -1;
+	return InvalidOid;
+}
+
+/*
+ * get_func_real_rettype
+ *		Return the type of the values that a function returns: its result type
+ *		as it is now, or for a pipelined function the type of its rows
+ */
+Oid
+get_func_real_rettype(HeapTuple proc_tup)
+{
+	int32		typmod;
+	Oid			rowtype = get_func_pipelined_rowtype(proc_tup, &typmod);
+
+	if (OidIsValid(rowtype))
+		return rowtype;
+	return get_func_declared_rettype(proc_tup, &typmod);
 }
 
 /*

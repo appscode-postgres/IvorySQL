@@ -89,6 +89,26 @@ plisql_schema_collection_type(Oid typeoid)
 }
 
 /*
+ * Mark a function as pipelined, with this result type.  Returns the type of
+ * the rows.
+ */
+Oid
+plisql_make_pipelined(PLiSQL_function *function, PLiSQL_tbl_type *tbltype)
+{
+	if (tbltype == NULL || OidIsValid(tbltype->keytypoid))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
+				 errmsg("pipelined functions must have a supported collection return type"),
+				 errdetail("It has to be a nested table or a varray.")));
+
+	function->fn_pipelined = true;
+	function->fn_retset = true;
+	function->fn_rowcoll = tbltype;
+
+	return tbltype->elemtypoid;
+}
+
+/*
  * Bridge from the compiler's collection declaration to the runtime's
  * metadata.  This lives here, on the compiler side of the boundary, because
  * the runtime deliberately knows nothing about PLiSQL_tbl_type -- see the

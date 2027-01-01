@@ -75,6 +75,9 @@ static Node *transformJoinOnClause(ParseState *pstate, JoinExpr *j,
 static ParseNamespaceItem *transformTableEntry(ParseState *pstate, RangeVar *r);
 static ParseNamespaceItem *transformRangeSubselect(ParseState *pstate,
 												   RangeSubselect *r);
+static Node *transformPipelinedCast(ParseState *pstate, Node *expr);
+static void addPipelinedAlias(ParseState *pstate, RangeFunction *r,
+							  Node *func);
 static Node *transformTableCollection(ParseState *pstate, RangeFunction *r,
 									  Node *arg);
 static ParseNamespaceItem *transformRangeFunction(ParseState *pstate,
@@ -502,6 +505,79 @@ transformRangeSubselect(ParseState *pstate, RangeSubselect *r)
 
 
 /*
+ * transformPipelinedCast --- TABLE(CAST(f(...) AS type)) for a pipelined f
+ *
+ * In older Oracle versions the cast was necessary.  The function returns rows
+ * and not a collection, so there is nothing to cast, but the type has to be
+ * that of the function.  Returns NULL if the expression is something else.
+ */
+static Node *
+transformPipelinedCast(ParseState *pstate, Node *expr)
+{
+	TypeCast   *cast = (TypeCast *) expr;
+	Node	   *func;
+	HeapTuple	tup;
+	int32		typmod;
+	Oid			rettype;
+	Node	   *save_last_srf = pstate->p_last_srf;
+
+	if (!IsA(expr, TypeCast) || !IsA(cast->arg, FuncCall))
+		return NULL;
+
+	func = transformExpr(pstate, copyObject(cast->arg),
+						 EXPR_KIND_FROM_FUNCTION);
+	if (!IsPipelinedCall(func))
+	{
+		pstate->p_last_srf = save_last_srf;
+		return NULL;
+	}
+
+	if (!FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) func)->function_from))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot cast the result of a pipelined function in a package"),
+				 errhint("Use TABLE() without CAST."),
+				 parser_errposition(pstate, cast->location)));
+
+	tup = SearchSysCache1(PROCOID,
+						  ObjectIdGetDatum(((FuncExpr *) func)->funcid));
+	if (!HeapTupleIsValid(tup))
+		elog(ERROR, "cache lookup failed for function %u",
+			 ((FuncExpr *) func)->funcid);
+	rettype = get_func_declared_rettype(tup, &typmod);
+	ReleaseSysCache(tup);
+
+	if (typenameTypeId(pstate, cast->typeName) != rettype)
+		ereport(ERROR,
+				(errcode(ERRCODE_CANNOT_COERCE),
+				 errmsg("cannot cast the result of a pipelined function to another type than %s",
+						format_type_be(rettype)),
+				 parser_errposition(pstate, cast->location)));
+
+	return func;
+}
+
+/*
+ * addPipelinedAlias --- name the column of a pipelined function in FROM
+ *
+ * The column is called COLUMN_VALUE, unless the rows are objects or records,
+ * which have names for their attributes.
+ */
+static void
+addPipelinedAlias(ParseState *pstate, RangeFunction *r, Node *func)
+{
+	/* in ROWS FROM (...) the names are for all functions together */
+	if (list_length(r->functions) != 1 || r->ordinality)
+		return;
+
+	if (r->alias == NULL)
+		r->alias = makeAlias(psprintf("table_%d",
+									  list_length(pstate->p_rtable) + 1), NIL);
+	if (!type_is_rowtype(exprType(func)) && r->alias->colnames == NIL)
+		r->alias->colnames = list_make1(makeString("column_value"));
+}
+
+/*
  * transformTableCollection --- transform the argument of TABLE(collection)
  *
  * This is unnest(collection).  If the elements are not objects, the column is
@@ -666,8 +742,12 @@ transformRangeFunction(ParseState *pstate, RangeFunction *r)
 		/* normal case ... */
 		last_srf = pstate->p_last_srf;
 
-		newfexpr = transformExpr(pstate, fexpr,
-								 EXPR_KIND_FROM_FUNCTION);
+		newfexpr = NULL;
+		if (r->is_collection)
+			newfexpr = transformPipelinedCast(pstate, fexpr);
+		if (newfexpr == NULL)
+			newfexpr = transformExpr(pstate, fexpr,
+									 EXPR_KIND_FROM_FUNCTION);
 
 		/* nodeFunctionscan.c requires SRFs to be at top level */
 		if (pstate->p_last_srf != last_srf &&
@@ -678,7 +758,9 @@ transformRangeFunction(ParseState *pstate, RangeFunction *r)
 					 parser_errposition(pstate,
 										exprLocation(pstate->p_last_srf))));
 
-		if (r->is_collection)
+		if (IsPipelinedCall(newfexpr))
+			addPipelinedAlias(pstate, r, newfexpr);
+		else if (r->is_collection)
 			newfexpr = transformTableCollection(pstate, r, newfexpr);
 
 		funcexprs = lappend(funcexprs, newfexpr);

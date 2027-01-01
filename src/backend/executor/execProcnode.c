@@ -1015,6 +1015,17 @@ ExecSetTupleBound(int64 tuples_needed, PlanState *child_node)
 		ExecSetTupleBound(tuples_needed, outerPlanState(child_node));
 	}
 
+	else if (IsA(child_node, FunctionScanState))
+	{
+		/*
+		 * A pipelined table function can stop when it has returned as many
+		 * rows.  nodeFunctionscan.c knows when that isn't possible, and calls
+		 * the function again if more rows are needed in a rescan.
+		 */
+		((FunctionScanState *) child_node)->bound =
+			tuples_needed < 0 ? 0 : tuples_needed;
+	}
+
 	/*
 	 * In principle we could descend through any plan node type that is
 	 * certain not to discard or combine input rows; but on seeing a node that

@@ -2864,7 +2864,10 @@ ExecInitFunc(ExprEvalStep *scratch, Expr *node, List *args, Oid funcid,
 		flinfo->fn_extra = qstate;	/* override: EState, not NULL */
 	}
 	else if (is_subproc_func)
+	{
 		fmgr_subproc_info_cxt(funcid, flinfo, CurrentMemoryContext);
+		flinfo->fn_retset = ((FuncExpr *) node)->funcretset;
+	}
 	else
 		fmgr_info(funcid, flinfo);
 	fmgr_info_set_expr((Node *) node, flinfo);

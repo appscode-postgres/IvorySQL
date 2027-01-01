@@ -159,6 +159,35 @@ CREATE FUNCTION aa_count RETURN NUMBER IS
 BEGIN SELECT id BULK COLLECT INTO v FROM emp; RETURN v.COUNT; END;
 /
 CREATE VIEW uses_coll AS SELECT colls.join_names(colls.some_names(2)) AS a, colls.total() AS b FROM dual;
+-- Pipelined functions
+CREATE FUNCTION aa_pipe(n NUMBER DEFAULT 2) RETURN c_nums PIPELINED IS
+BEGIN FOR i IN 1 .. n LOOP PIPE ROW(i / 2); END LOOP; END;
+/
+CREATE PACKAGE pipes IS
+  TYPE t_row IS RECORD (id emp.id%TYPE, name zz_late.name%TYPE);
+  TYPE t_rows IS TABLE OF t_row;
+  FUNCTION f(n NUMBER) RETURN t_rows PIPELINED;
+  FUNCTION people RETURN c_people PIPELINED;
+  SUBTYPE t_small IS PLS_INTEGER RANGE 1 .. 2;
+  TYPE t_smalls IS TABLE OF t_small;
+END;
+/
+CREATE PACKAGE BODY pipes IS
+  FUNCTION f(n NUMBER) RETURN t_rows PIPELINED IS r t_row;
+  BEGIN
+    FOR i IN 1 .. n LOOP r.id := i; r.name := 'p' || i; PIPE ROW(r); END LOOP;
+  END;
+  FUNCTION people RETURN c_people PIPELINED IS
+  BEGIN PIPE ROW(person('ann', 'lee')); END;
+END;
+/
+CREATE FUNCTION aa_pipe_pkg RETURN pipes.t_rows PIPELINED IS
+BEGIN FOR r IN (SELECT * FROM TABLE(pipes.f(2))) LOOP PIPE ROW(r); END LOOP; END;
+/
+CREATE FUNCTION aa_pipe_small(n NUMBER) RETURN pipes.t_smalls PIPELINED IS BEGIN PIPE ROW(n); END;
+/
+CREATE VIEW aa_pipe_v AS SELECT COLUMN_VALUE AS v FROM TABLE(aa_pipe(3));
+CREATE VIEW aa_pipe_v2 AS SELECT a.id, b.name, c.* FROM TABLE(pipes.f(2)) a, TABLE(aa_pipe_pkg()) b, TABLE(pipes.people) c WHERE a.id = b.id;
 CREATE TABLE uses_fn (a NUMBER, b VARCHAR2(30) DEFAULT pkg.get_name(1), c VARCHAR2(10));
 CREATE VIEW uses_pkg AS SELECT id, pkg.get_name(id) nm FROM emp;
 

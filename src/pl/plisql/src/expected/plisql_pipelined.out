@@ -1,0 +1,884 @@
+--
+-- Pipelined table functions
+--
+SET client_min_messages = notice;
+CREATE TYPE pl_num AS TABLE OF NUMBER;
+/
+CREATE TYPE pl_str AS VARRAY(100) OF VARCHAR2(5) NOT NULL;
+/
+CREATE TYPE pl_obj AS OBJECT(id NUMBER, name VARCHAR2(10));
+/
+CREATE TYPE pl_obj2 AS OBJECT(id NUMBER, name VARCHAR2(10));
+/
+CREATE TYPE pl_objs AS TABLE OF pl_obj;
+/
+CREATE TYPE pl_nested AS TABLE OF pl_num;
+/
+CREATE TABLE pl_tab(a NUMBER, b VARCHAR2(10));
+INSERT INTO pl_tab SELECT i, 'row ' || i FROM generate_series(1, 5) i;
+CREATE FUNCTION pl_f(n NUMBER) RETURN pl_num PIPELINED IS
+BEGIN
+  FOR i IN 1..n LOOP
+    PIPE ROW(i * 1.5);
+  END LOOP;
+  RETURN;
+END;
+/
+SELECT * FROM TABLE(pl_f(3));
+ column_value 
+--------------
+ 1.5
+ 3
+ 4.5
+(3 rows)
+
+SELECT column_value + 1 AS c FROM TABLE(pl_f(3)) ORDER BY COLUMN_VALUE DESC;
+  c  
+-----
+ 5.5
+ 4
+ 2.5
+(3 rows)
+
+SELECT t.column_value FROM TABLE(pl_f(2)) t;
+ column_value 
+--------------
+ 1.5
+ 3
+(2 rows)
+
+SELECT * FROM pl_f(2);
+ column_value 
+--------------
+ 1.5
+ 3
+(2 rows)
+
+SELECT x.column_value FROM pl_f(2) x;
+ column_value 
+--------------
+ 1.5
+ 3
+(2 rows)
+
+SELECT * FROM TABLE(CAST(pl_f(2) AS pl_num));
+ column_value 
+--------------
+ 1.5
+ 3
+(2 rows)
+
+SELECT * FROM TABLE(pl_f(0));
+ column_value 
+--------------
+(0 rows)
+
+SELECT * FROM TABLE(pl_f(n => 1));
+ column_value 
+--------------
+ 1.5
+(1 row)
+
+-- the argument comes from another table
+SELECT a, column_value FROM pl_tab, TABLE(pl_f(a)) WHERE a < 3 ORDER BY 1, 2;
+ a | column_value 
+---+--------------
+ 1 | 1.5
+ 2 | 1.5
+ 2 | 3
+(3 rows)
+
+SELECT a FROM pl_tab WHERE a IN (SELECT column_value FROM TABLE(pl_f(5))) ORDER BY 1;
+ a 
+---
+ 3
+(1 row)
+
+INSERT INTO pl_tab(a) SELECT column_value FROM TABLE(pl_f(2));
+DELETE FROM pl_tab WHERE b IS NULL;
+-- in PL/iSQL
+DECLARE
+  c NUMBER; v pl_num;
+BEGIN
+  SELECT SUM(column_value) INTO c FROM TABLE(pl_f(4));
+  RAISE NOTICE '%', c;
+  SELECT column_value BULK COLLECT INTO v FROM TABLE(pl_f(4));
+  RAISE NOTICE '% %', v.COUNT, v(4);
+  FOR r IN (SELECT * FROM TABLE(pl_f(2))) LOOP
+    RAISE NOTICE '%', r.column_value;
+  END LOOP;
+END;
+/
+NOTICE:  15
+NOTICE:  4 6
+NOTICE:  1.5
+NOTICE:  3
+-- objects, record variables, nested collections
+CREATE FUNCTION pl_o(n NUMBER) RETURN pl_objs PIPELINED IS
+  o pl_obj := pl_obj(0, NULL);
+BEGIN
+  PIPE ROW(NULL);
+  FOR i IN 1..n LOOP
+    o.id := i; o.name := 'x' || i;
+    PIPE ROW(o);
+    PIPE ROW(pl_obj(i + 100, 'y'));
+  END LOOP;
+END;
+/
+SELECT * FROM TABLE(pl_o(2));
+ id  | name 
+-----+------
+     | 
+ 1   | x1
+ 101 | y
+ 2   | x2
+ 102 | y
+(5 rows)
+
+SELECT t.name FROM TABLE(pl_o(2)) t WHERE t.id > 100;
+ name 
+------
+ y
+ y
+(2 rows)
+
+CREATE FUNCTION pl_n RETURN pl_nested PIPELINED IS
+BEGIN
+  PIPE ROW(pl_num(1, 2)); PIPE ROW(pl_num()); PIPE ROW(NULL);
+END;
+/
+SELECT n.column_value, CARDINALITY(n.column_value) AS c FROM TABLE(pl_n()) n;
+ column_value | c 
+--------------+---
+ {1,2}        | 2
+ {}           | 0
+              |  
+(3 rows)
+
+SELECT b.column_value FROM TABLE(pl_n()) a, TABLE(a.column_value) b;
+ column_value 
+--------------
+ 1
+ 2
+(2 rows)
+
+-- length and NOT NULL of the elements
+CREATE FUNCTION pl_s(s VARCHAR2) RETURN pl_str PIPELINED IS
+BEGIN PIPE ROW('abc'); PIPE ROW(s); END;
+/
+SELECT * FROM TABLE(pl_s('12345'));
+ column_value 
+--------------
+ abc
+ 12345
+(2 rows)
+
+SELECT * FROM TABLE(pl_s('123456'));
+ERROR:  value too long for type varchar2(5 byte)
+CONTEXT:  PL/iSQL function pl_s(varchar2) line 1 at PIPE ROW
+SELECT * FROM TABLE(pl_s(NULL));
+ERROR:  null value cannot be assigned to an element of collection type "pl_str", whose elements are NOT NULL
+CONTEXT:  PL/iSQL function pl_s(varchar2) line 1 at PIPE ROW
+-- errors
+CREATE FUNCTION pl_e1 RETURN NUMBER PIPELINED IS BEGIN RETURN; END;
+/
+ERROR:  pipelined functions must have a supported collection return type
+LINE 1: CREATE FUNCTION pl_e1 RETURN NUMBER PIPELINED IS BEGIN RETUR...
+                                            ^
+CREATE FUNCTION pl_e2 RETURN pl_num PIPELINED IS BEGIN RETURN pl_num(1); END;
+/
+WARNING:  compilation error
+HINT:  RETURN cannot have a parameter in function returning set
+CREATE FUNCTION pl_e3 RETURN pl_num IS BEGIN PIPE ROW(1); RETURN NULL; END;
+/
+WARNING:  compilation error
+HINT:  PIPE ROW can only be used in a pipelined function
+CREATE PROCEDURE pl_e4 IS BEGIN PIPE ROW(1); END;
+/
+WARNING:  compilation error
+HINT:  PIPE ROW can only be used in a pipelined function
+CREATE FUNCTION pl_e5(a OUT NUMBER) RETURN pl_num PIPELINED IS BEGIN PIPE ROW(1); END;
+/
+ERROR:  plisql function with OUT parameter shouldn't return setof
+CREATE FUNCTION pl_e6 RETURN pl_num PIPELINED USING pl_obj IS BEGIN RETURN; END;
+/
+ERROR:  pipelined functions implemented by a type or a package are not supported
+LINE 1: CREATE FUNCTION pl_e6 RETURN pl_num PIPELINED USING pl_obj I...
+                                            ^
+CREATE FUNCTION pl_e7 RETURN pl_num PIPELINED IS
+  FUNCTION g RETURN pl_num PIPELINED IS BEGIN PIPE ROW(1); END;
+BEGIN PIPE ROW(1); END;
+/
+WARNING:  compilation error
+HINT:  aggregate/table functions are not allowed in PLi/SQL scope
+CREATE FUNCTION pl_e8 RETURN pl_objs PIPELINED IS BEGIN PIPE ROW(pl_obj2(1, 'a')); END;
+/
+SELECT * FROM TABLE(pl_e8());
+ERROR:  cannot pipe a value of type pl_obj2 from a function that returns rows of type pl_obj
+CONTEXT:  PL/iSQL function pl_e8() line 1 at PIPE ROW
+CREATE FUNCTION pl_e9 RETURN pl_num PIPELINED IS BEGIN PIPE ROW(1), 2; END;
+/
+WARNING:  compilation error
+HINT:  syntax error at or near ","
+CREATE FUNCTION pl_e10 RETURN pl_num PIPELINED IS BEGIN PIPE ROW(); END;
+/
+WARNING:  compilation error
+HINT:  missing expression at or near ")"
+CREATE FUNCTION pl_e11 RETURN pl_num PIPELINED IS BEGIN PIPE ROW('x'); END;
+/
+SELECT * FROM TABLE(pl_e11());
+ERROR:  invalid input syntax for type numeric: "x"
+CONTEXT:  PL/iSQL function pl_e11() line 1 at PIPE ROW
+SELECT pl_f(2) FROM dual;
+ERROR:  pipelined function "pl_f" can only be called in the FROM clause of a query
+LINE 1: SELECT pl_f(2) FROM dual;
+               ^
+HINT:  Use SELECT ... FROM TABLE(pl_f(...)).
+SELECT * FROM TABLE(CAST(pl_f(2) AS pl_nested));
+ERROR:  cannot cast the result of a pipelined function to another type than pl_num
+LINE 1: SELECT * FROM TABLE(CAST(pl_f(2) AS pl_nested));
+                            ^
+SELECT * FROM pl_tab WHERE pl_f(1) IS NOT NULL;
+ERROR:  pipelined function "pl_f" can only be called in the FROM clause of a query
+LINE 1: SELECT * FROM pl_tab WHERE pl_f(1) IS NOT NULL;
+                                   ^
+HINT:  Use SELECT ... FROM TABLE(pl_f(...)).
+DECLARE v pl_num; BEGIN v := pl_f(2); END;
+/
+ERROR:  pipelined function "pl_f" can only be called in the FROM clause of a query
+LINE 1: v := pl_f(2)
+             ^
+HINT:  Use SELECT ... FROM TABLE(pl_f(...)).
+QUERY:  v := pl_f(2)
+CONTEXT:  PL/iSQL function inline_code_block line 1 at assignment
+DROP FUNCTION pl_e2, pl_e3, pl_e7, pl_e8, pl_e9, pl_e10, pl_e11;
+DROP PROCEDURE pl_e4;
+-- PIPE and ROW are ordinary names
+DECLARE
+  PROCEDURE pipe(a NUMBER) IS BEGIN RAISE NOTICE 'pipe %', a; END;
+  PROCEDURE "row" IS BEGIN RAISE NOTICE 'row'; END;
+BEGIN pipe(1); "row"; END;
+/
+NOTICE:  pipe 1
+NOTICE:  row
+DECLARE pipe NUMBER := 1; BEGIN pipe := pipe + 1; RAISE NOTICE '%', pipe; END;
+/
+NOTICE:  2
+-- packages
+CREATE PACKAGE pl_pkg IS
+  TYPE rec IS RECORD(id NUMBER, name VARCHAR2(10));
+  TYPE recs IS TABLE OF rec;
+  TYPE nums IS TABLE OF NUMBER(5,1);
+  TYPE strs IS VARRAY(10) OF VARCHAR2(5);
+  TYPE rows_t IS TABLE OF pl_tab%ROWTYPE;
+  TYPE names IS TABLE OF pl_tab.b%TYPE;
+  TYPE assoc IS TABLE OF NUMBER INDEX BY VARCHAR2(5);
+  calls NUMBER := 0;
+  FUNCTION r(n NUMBER) RETURN recs PIPELINED;
+  FUNCTION f(s VARCHAR2) RETURN strs PIPELINED;
+  FUNCTION g(c SYS_REFCURSOR) RETURN rows_t PIPELINED;
+  FUNCTION f(n DATE) RETURN nums PIPELINED;
+  FUNCTION h RETURN nums PIPELINED;
+  FUNCTION o(n NUMBER) RETURN pl_objs PIPELINED;
+  FUNCTION twice(n NUMBER DEFAULT 2) RETURN NUMBER;
+END;
+/
+CREATE PACKAGE BODY pl_pkg IS
+  FUNCTION r(n NUMBER) RETURN recs PIPELINED IS
+    r rec;
+  BEGIN
+    calls := calls + 1;
+    FOR i IN 1..n LOOP
+      r.id := i; r.name := 'n' || i;
+      PIPE ROW(r);
+    END LOOP;
+  END;
+  FUNCTION f(s VARCHAR2) RETURN strs PIPELINED IS
+  BEGIN PIPE ROW(s); PIPE ROW(s || s); RETURN; END;
+  FUNCTION g(c SYS_REFCURSOR) RETURN rows_t PIPELINED IS
+    r pl_tab%ROWTYPE;
+  BEGIN
+    LOOP
+      FETCH c INTO r;
+      EXIT WHEN c%NOTFOUND;
+      r.b := UPPER(r.b);
+      PIPE ROW(r);
+    END LOOP;
+    CLOSE c;
+  END;
+  FUNCTION f(n DATE) RETURN nums PIPELINED IS BEGIN PIPE ROW(EXTRACT(YEAR FROM n)); END;
+  FUNCTION h RETURN nums PIPELINED IS BEGIN PIPE ROW(1.26); PIPE ROW(NULL); END;
+  FUNCTION o(n NUMBER) RETURN pl_objs PIPELINED IS
+  BEGIN
+    FOR r IN (SELECT * FROM TABLE(pl_o(n))) LOOP
+      PIPE ROW(pl_obj(r.id, r.name));
+    END LOOP;
+  END;
+  FUNCTION twice(n NUMBER) RETURN NUMBER IS
+    total NUMBER;
+  BEGIN
+    SELECT SUM(id) * 2 INTO total FROM TABLE(pl_pkg.r(n));
+    RETURN total;
+  END;
+END;
+/
+SELECT * FROM TABLE(pl_pkg.r(2));
+ id | name 
+----+------
+ 1  | n1
+ 2  | n2
+(2 rows)
+
+SELECT name, t.id + 1 AS i FROM TABLE(pl_pkg.r(n => 2)) t ORDER BY id DESC;
+ name | i 
+------+---
+ n2   | 3
+ n1   | 2
+(2 rows)
+
+SELECT * FROM pl_pkg.r(1);
+ id | name 
+----+------
+ 1  | n1
+(1 row)
+
+SELECT * FROM TABLE(pl_pkg.f('ab'));
+ column_value 
+--------------
+ ab
+ abab
+(2 rows)
+
+SELECT * FROM TABLE(pl_pkg.f('abc'));
+ERROR:  value too long for type varchar2(5 byte)
+CONTEXT:  PL/iSQL function public.pl_pkg.f line 11 at PIPE ROW
+SELECT * FROM TABLE(pl_pkg.f(DATE '2020-02-03'));
+ column_value 
+--------------
+ 2020
+(1 row)
+
+SELECT * FROM TABLE(pl_pkg.h());
+ column_value 
+--------------
+ 1.3
+ 
+(2 rows)
+
+SELECT * FROM TABLE(pl_pkg.h);
+ column_value 
+--------------
+ 1.3
+ 
+(2 rows)
+
+SELECT * FROM TABLE(pl_pkg.o(1));
+ id  | name 
+-----+------
+     | 
+ 1   | x1
+ 101 | y
+(3 rows)
+
+SELECT pl_pkg.twice(3) AS t, pl_pkg.twice AS d FROM dual;
+ t  | d 
+----+---
+ 12 | 6
+(1 row)
+
+SELECT a, t.name FROM pl_tab, TABLE(pl_pkg.r(a)) t WHERE a = 2;
+ a | name 
+---+------
+ 2 | n1
+ 2 | n2
+(2 rows)
+
+DECLARE
+  c SYS_REFCURSOR;
+  r pl_pkg.rec;
+  rs pl_pkg.recs;
+BEGIN
+  OPEN c FOR SELECT * FROM pl_tab WHERE a < 3;
+  FOR x IN (SELECT * FROM TABLE(pl_pkg.g(c))) LOOP
+    RAISE NOTICE '% %', x.a, x.b;
+  END LOOP;
+  SELECT * INTO r FROM TABLE(pl_pkg.r(1));
+  RAISE NOTICE '%', r;
+  SELECT * BULK COLLECT INTO rs FROM TABLE(pl_pkg.r(3));
+  RAISE NOTICE '% %', rs.COUNT, rs(3).name;
+END;
+/
+NOTICE:  1 ROW 1
+NOTICE:  2 ROW 2
+NOTICE:  (1,n1)
+NOTICE:  3 n3
+SELECT pl_pkg.r(2) FROM dual;
+ERROR:  pipelined function "pl_pkg.r" can only be called in the FROM clause of a query
+LINE 1: SELECT pl_pkg.r(2) FROM dual;
+               ^
+HINT:  Use SELECT ... FROM TABLE(pl_pkg.r(...)).
+-- views
+CREATE VIEW pl_v AS SELECT t.id, t.name FROM TABLE(pl_pkg.r(2)) t;
+CREATE VIEW pl_v2 AS SELECT * FROM TABLE(pl_f(2));
+SELECT * FROM pl_v;
+ id | name 
+----+------
+ 1  | n1
+ 2  | n2
+(2 rows)
+
+SELECT * FROM pl_v2;
+ column_value 
+--------------
+ 1.5
+ 3
+(2 rows)
+
+SELECT pg_get_viewdef('pl_v'::regclass) AS v, pg_get_viewdef('pl_v2'::regclass) AS v2 FROM dual;
+                         v                         |                        v2                        
+---------------------------------------------------+--------------------------------------------------
+  SELECT id,                                      +|  SELECT column_value                            +
+     name                                         +|    FROM pl_f((2)::number) table_1(column_value);
+    FROM public.pl_pkg.r((2)::number) t(id, name); | 
+(1 row)
+
+DROP VIEW pl_v, pl_v2;
+-- a standalone function with a type of a package
+CREATE FUNCTION pl_p(n NUMBER) RETURN pl_pkg.recs PIPELINED IS
+  r pl_pkg.rec;
+BEGIN
+  FOR i IN 1..n LOOP
+    r.id := i; r.name := 'p' || i;
+    PIPE ROW(r);
+  END LOOP;
+END;
+/
+SELECT * FROM TABLE(pl_p(2));
+ id | name 
+----+------
+ 1  | p1
+ 2  | p2
+(2 rows)
+
+CREATE FUNCTION pl_p2 RETURN pl_pkg.names PIPELINED IS BEGIN PIPE ROW('a'); END;
+/
+SELECT * FROM TABLE(pl_p2);
+ column_value 
+--------------
+ a
+(1 row)
+
+CREATE FUNCTION pl_e12 RETURN pl_pkg.assoc PIPELINED IS BEGIN PIPE ROW(1); END;
+/
+WARNING:  compilation error
+HINT:  pipelined functions must have a supported collection return type
+SELECT proname, proretset, pg_get_function_result(oid) AS result FROM pg_proc
+  WHERE proname IN ('pl_f', 'pl_p', 'pl_p2', 'pl_e12') ORDER BY 1;
+ proname | proretset |          result           
+---------+-----------+---------------------------
+ pl_e12  | t         | SETOF public.pl_pkg.assoc
+ pl_f    | t         | SETOF pl_num
+ pl_p    | t         | SETOF public.pl_pkg.recs
+ pl_p2   | t         | SETOF public.pl_pkg.names
+(4 rows)
+
+SELECT pg_get_functiondef('pl_p2'::regproc) AS def FROM dual;
+                    def                    
+-------------------------------------------
+ CREATE OR REPLACE FUNCTION public.pl_p2()+
+  RETURN public.pl_pkg.names              +
+  AUTHID DEFINER PIPELINED                +
+ IS                                       +
+ BEGIN PIPE ROW('a'); END;
+(1 row)
+
+-- constraints of the elements and their fields
+CREATE PACKAGE pl_con IS
+  SUBTYPE small IS PLS_INTEGER RANGE 1 .. 5;
+  TYPE smalls IS TABLE OF small;
+  TYPE some IS TABLE OF VARCHAR2(3) NOT NULL;
+  TYPE rec IS RECORD(id small, name VARCHAR2(3) NOT NULL := 'x');
+  TYPE recs IS TABLE OF rec;
+  TYPE loose IS RECORD(id NUMBER, name VARCHAR2(10));
+  FUNCTION s(n NUMBER) RETURN smalls PIPELINED;
+  FUNCTION v(t VARCHAR2) RETURN some PIPELINED;
+  FUNCTION r(n NUMBER, t VARCHAR2) RETURN recs PIPELINED;
+  FUNCTION d RETURN recs PIPELINED;
+END;
+/
+CREATE PACKAGE BODY pl_con IS
+  FUNCTION s(n NUMBER) RETURN smalls PIPELINED IS
+  BEGIN PIPE ROW(NULL); PIPE ROW(n); END;
+  FUNCTION v(t VARCHAR2) RETURN some PIPELINED IS BEGIN PIPE ROW(t); END;
+  FUNCTION r(n NUMBER, t VARCHAR2) RETURN recs PIPELINED IS l loose;
+  BEGIN l.id := n; l.name := t; PIPE ROW(l); END;
+  FUNCTION d RETURN recs PIPELINED IS l rec; BEGIN PIPE ROW(l); PIPE ROW(NULL); END;
+END;
+/
+SELECT * FROM TABLE(pl_con.s(5));
+ column_value 
+--------------
+             
+            5
+(2 rows)
+
+SELECT * FROM TABLE(pl_con.s(6));
+ERROR:  value 6 is out of range for an element of collection type "smalls"
+DETAIL:  The value must be between 1 and 5.
+CONTEXT:  PL/iSQL function public.pl_con.s line 2 at PIPE ROW
+SELECT * FROM TABLE(pl_con.v('abc'));
+ column_value 
+--------------
+ abc
+(1 row)
+
+SELECT * FROM TABLE(pl_con.v(NULL));
+ERROR:  null value cannot be assigned to an element of collection type "some", whose elements are NOT NULL
+CONTEXT:  PL/iSQL function public.pl_con.v line 3 at PIPE ROW
+SELECT * FROM TABLE(pl_con.r(1.2, 'abc'));
+ id | name 
+----+------
+  1 | abc
+(1 row)
+
+SELECT * FROM TABLE(pl_con.r(0, 'abc'));
+ERROR:  value 0 is out of range for record field "id"
+DETAIL:  The value must be between 1 and 5.
+CONTEXT:  PL/iSQL function public.pl_con.r line 5 at PIPE ROW
+SELECT * FROM TABLE(pl_con.r(1, 'abcd'));
+ERROR:  value too long for type varchar2(3 byte)
+CONTEXT:  PL/iSQL function public.pl_con.r line 5 at PIPE ROW
+SELECT * FROM TABLE(pl_con.r(1, NULL));
+ERROR:  null value cannot be assigned to record field "name" declared NOT NULL
+CONTEXT:  PL/iSQL function public.pl_con.r line 5 at PIPE ROW
+SELECT * FROM TABLE(pl_con.d) WHERE ROWNUM = 1;
+ id | name 
+----+------
+    | x
+(1 row)
+
+SELECT * FROM TABLE(pl_con.d);
+ERROR:  null value cannot be assigned to record field "name" declared NOT NULL
+CONTEXT:  PL/iSQL function public.pl_con.d line 6 at PIPE ROW
+CREATE FUNCTION pl_con_f(n NUMBER) RETURN pl_con.smalls PIPELINED IS
+BEGIN PIPE ROW(n); EXCEPTION WHEN VALUE_ERROR THEN PIPE ROW(1); END;
+/
+SELECT * FROM TABLE(pl_con_f(3));
+ column_value 
+--------------
+            3
+(1 row)
+
+SELECT * FROM TABLE(pl_con_f(7));
+ column_value 
+--------------
+            1
+(1 row)
+
+DROP FUNCTION pl_con_f;
+DROP PACKAGE pl_con;
+-- PIPELINED has to be in the declaration and in the definition
+CREATE PACKAGE pl_bad IS FUNCTION f RETURN pl_num; END;
+/
+CREATE PACKAGE BODY pl_bad IS
+  FUNCTION f RETURN pl_num PIPELINED IS BEGIN PIPE ROW(1); END;
+END;
+/
+ERROR:  PIPELINED must be specified on "f" declaration and definition
+CONTEXT:  compilation of PL/iSQL package "pl_bad" near line 1
+CREATE OR REPLACE PACKAGE pl_bad IS FUNCTION f RETURN pl_num PIPELINED; END;
+/
+CREATE PACKAGE BODY pl_bad IS
+  FUNCTION f RETURN pl_num IS BEGIN RETURN pl_num(1); END;
+END;
+/
+ERROR:  PIPELINED must be specified on "f" declaration and definition
+CONTEXT:  compilation of PL/iSQL package "pl_bad" near line 1
+CREATE OR REPLACE PACKAGE pl_bad IS FUNCTION f RETURN NUMBER PIPELINED; END;
+/
+ERROR:  pipelined functions must have a supported collection return type
+DETAIL:  It has to be a nested table or a varray.
+CONTEXT:  compilation of PL/iSQL package "pl_bad" near line 1
+CREATE OR REPLACE PACKAGE pl_bad IS
+  TYPE assoc IS TABLE OF NUMBER INDEX BY VARCHAR2(5);
+  FUNCTION f RETURN assoc PIPELINED;
+END;
+/
+ERROR:  pipelined functions must have a supported collection return type
+DETAIL:  It has to be a nested table or a varray.
+CONTEXT:  compilation of PL/iSQL package "pl_bad" near line 1
+DROP PACKAGE pl_bad;
+-- a change of the package is noticed
+CREATE OR REPLACE PACKAGE pl_pkg IS
+  TYPE rec IS RECORD(id NUMBER, name VARCHAR2(10), extra NUMBER);
+  TYPE recs IS TABLE OF rec;
+  TYPE names IS TABLE OF pl_tab.b%TYPE;
+END;
+/
+SELECT * FROM TABLE(pl_p(1));
+ id | name | extra 
+----+------+-------
+ 1  | p1   | 
+(1 row)
+
+--
+-- The function ends when no more rows are needed
+--
+CREATE ROLE regress_pl_owner;
+GRANT CREATE, USAGE ON SCHEMA public TO regress_pl_owner;
+CREATE TABLE pl_log(msg VARCHAR2(100));
+GRANT ALL ON pl_log TO PUBLIC;
+GRANT USAGE ON TYPE pl_num TO PUBLIC;
+SET ROLE regress_pl_owner;
+CREATE FUNCTION pl_inf RETURN pl_num PIPELINED IS
+  i NUMBER := 0;
+BEGIN
+  RAISE NOTICE 'start as %', CURRENT_USER;
+  LOOP
+    i := i + 1;
+    PIPE ROW(i);
+    RAISE NOTICE 'after %', i;
+  END LOOP;
+END;
+/
+RESET ROLE;
+SELECT * FROM TABLE(pl_inf()) WHERE ROWNUM <= 2;
+NOTICE:  start as regress_pl_owner
+NOTICE:  after 1
+ column_value 
+--------------
+ 1
+ 2
+(2 rows)
+
+SELECT CURRENT_USER = SESSION_USER AS restored FROM dual;
+ restored 
+----------
+ t
+(1 row)
+
+SELECT * FROM TABLE(pl_inf()) LIMIT 1;
+NOTICE:  start as regress_pl_owner
+ column_value 
+--------------
+ 1
+(1 row)
+
+SELECT * FROM TABLE(pl_inf()) OFFSET 1 FETCH FIRST 2 ROWS ONLY;
+NOTICE:  start as regress_pl_owner
+NOTICE:  after 1
+NOTICE:  after 2
+ column_value 
+--------------
+ 2
+ 3
+(2 rows)
+
+SELECT ROWNUM, column_value * 2 AS c FROM TABLE(pl_inf()) WHERE ROWNUM < 3;
+NOTICE:  start as regress_pl_owner
+NOTICE:  after 1
+ rownum | c 
+--------+---
+      1 | 2
+      2 | 4
+(2 rows)
+
+SELECT * FROM (SELECT * FROM TABLE(pl_inf())) WHERE ROWNUM = 1;
+NOTICE:  start as regress_pl_owner
+ column_value 
+--------------
+ 1
+(1 row)
+
+-- more rows needed in a rescan
+SELECT n, (SELECT SUM(x) FROM (SELECT column_value AS x FROM TABLE(pl_f(10)) LIMIT n) s) AS s
+  FROM generate_series(1, 4) n;
+ n |  s  
+---+-----
+ 1 | 1.5
+ 2 | 4.5
+ 3 | 9
+ 4 | 15
+(4 rows)
+
+-- handlers
+CREATE FUNCTION pl_h(how VARCHAR2) RETURN pl_num PIPELINED IS
+  CURSOR c IS SELECT a FROM pl_tab ORDER BY a;
+BEGIN
+  INSERT INTO pl_log VALUES ('started ' || how);
+  BEGIN
+    FOR r IN c LOOP
+      PIPE ROW(r.a);
+    END LOOP;
+    RAISE NOTICE 'all rows';
+  EXCEPTION
+    WHEN NO_DATA_NEEDED THEN
+      RAISE NOTICE 'clean up: % %, open %', SQLCODE, SQLERRM, c%ISOPEN;
+      INSERT INTO pl_log VALUES ('cleaned up ' || how);
+      IF how = 'raise' THEN RAISE; END IF;
+      IF how = 'name' THEN RAISE NO_DATA_NEEDED; END IF;
+      IF how = 'more' THEN PIPE ROW(100); END IF;
+      IF how = 'error' THEN RAISE_APPLICATION_ERROR(-20001, 'failed'); END IF;
+  END;
+  RAISE NOTICE 'after the block';
+EXCEPTION
+  WHEN OTHERS THEN
+    RAISE NOTICE 'others: %', SQLCODE;
+    RAISE;
+END;
+/
+SELECT * FROM TABLE(pl_h('goon')) WHERE ROWNUM <= 2;
+NOTICE:  clean up: -6548 no more rows needed, open f
+NOTICE:  after the block
+ column_value 
+--------------
+ 1
+ 2
+(2 rows)
+
+SELECT * FROM TABLE(pl_h('raise')) WHERE ROWNUM <= 2;
+NOTICE:  clean up: -6548 no more rows needed, open f
+NOTICE:  others: -6548
+ column_value 
+--------------
+ 1
+ 2
+(2 rows)
+
+SELECT * FROM TABLE(pl_h('name')) WHERE ROWNUM <= 2;
+NOTICE:  clean up: -6548 no more rows needed, open f
+NOTICE:  others: -6548
+ column_value 
+--------------
+ 1
+ 2
+(2 rows)
+
+SELECT * FROM TABLE(pl_h('more')) WHERE ROWNUM <= 2;
+NOTICE:  clean up: -6548 no more rows needed, open f
+NOTICE:  others: -6548
+ column_value 
+--------------
+ 1
+ 2
+(2 rows)
+
+SELECT * FROM TABLE(pl_h('error')) WHERE ROWNUM <= 2;
+NOTICE:  clean up: -6548 no more rows needed, open f
+NOTICE:  others: -20001
+ERROR:  ORA-20001: failed
+CONTEXT:  SQL statement "CALL RAISE_APPLICATION_ERROR(-20001, 'failed')"
+PL/iSQL function pl_h(varchar2) line 16 at CALL
+SELECT * FROM TABLE(pl_h('none'));
+NOTICE:  all rows
+NOTICE:  after the block
+ column_value 
+--------------
+ 1
+ 2
+ 3
+ 4
+ 5
+(5 rows)
+
+SELECT * FROM pl_log;
+       msg        
+------------------
+ started goon
+ cleaned up goon
+ started raise
+ cleaned up raise
+ started name
+ cleaned up name
+ started more
+ cleaned up more
+ started none
+(9 rows)
+
+-- an error without a limit is an ordinary one
+CREATE FUNCTION pl_r RETURN pl_num PIPELINED IS
+BEGIN PIPE ROW(1); RAISE NO_DATA_NEEDED; END;
+/
+SELECT * FROM TABLE(pl_r());
+ERROR:  no_data_needed
+CONTEXT:  PL/iSQL function pl_r() line 1 at RAISE
+SELECT * FROM TABLE(pl_r()) WHERE ROWNUM = 1;
+ column_value 
+--------------
+ 1
+(1 row)
+
+-- rows piped before a handled error are kept
+CREATE FUNCTION pl_k RETURN pl_num PIPELINED IS
+BEGIN
+  BEGIN PIPE ROW(1); PIPE ROW(1 / 0);
+  EXCEPTION WHEN ZERO_DIVIDE THEN PIPE ROW(-1); END;
+  PIPE ROW(2);
+END;
+/
+SELECT * FROM TABLE(pl_k());
+ column_value 
+--------------
+ 1
+ -1
+ 2
+(3 rows)
+
+-- exceptions and cursors of a package, also with the name of the schema
+CREATE PACKAGE pl_dots IS
+  exc EXCEPTION;
+  PRAGMA EXCEPTION_INIT(exc, -20005);
+  CURSOR cur(n NUMBER) IS SELECT a, b FROM pl_tab WHERE a < n ORDER BY a;
+  PROCEDURE p;
+END;
+/
+CREATE PACKAGE BODY pl_dots IS
+  PROCEDURE p IS BEGIN RAISE exc; END;
+END;
+/
+GRANT EXECUTE ON PACKAGE pl_dots TO regress_pl_owner;
+GRANT SELECT ON pl_tab TO regress_pl_owner;
+CREATE PROCEDURE pl_use AUTHID CURRENT_USER IS
+  r pl_dots.cur%ROWTYPE;
+BEGIN
+  BEGIN pl_dots.p; EXCEPTION WHEN pl_dots.exc THEN RAISE NOTICE 'caught %', SQLCODE; END;
+  BEGIN RAISE pl_dots.exc; EXCEPTION WHEN public.pl_dots.exc THEN RAISE NOTICE 'caught %', SQLCODE; END;
+  BEGIN RAISE public.pl_dots.exc; EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'caught %', SQLCODE; END;
+  FOR x IN pl_dots.cur(3) LOOP RAISE NOTICE '%', x.b; END LOOP;
+  FOR x IN public.pl_dots.cur(2) LOOP RAISE NOTICE '%', x.b; END LOOP;
+  OPEN pl_dots.cur(5);
+  FETCH pl_dots.cur INTO r;
+  RAISE NOTICE '% %', r.a, pl_dots.cur%ROWCOUNT;
+  CLOSE pl_dots.cur;
+  RAISE NOTICE '%', public.pl_dots.cur%ISOPEN;
+END;
+/
+CALL pl_use();
+NOTICE:  caught -20005
+NOTICE:  caught -20005
+NOTICE:  caught -20005
+NOTICE:  row 1
+NOTICE:  row 2
+NOTICE:  row 1
+NOTICE:  1 1
+NOTICE:  f
+SET ROLE regress_pl_owner;
+CALL pl_use();
+NOTICE:  caught -20005
+NOTICE:  caught -20005
+NOTICE:  caught -20005
+NOTICE:  row 1
+NOTICE:  row 2
+NOTICE:  row 1
+NOTICE:  1 1
+NOTICE:  f
+RESET ROLE;
+DROP PROCEDURE pl_use;
+DROP PACKAGE pl_dots;
+DROP FUNCTION pl_f, pl_o, pl_n, pl_s, pl_p, pl_p2, pl_inf, pl_h, pl_r, pl_k;
+DROP FUNCTION pl_e12;
+DROP PACKAGE pl_pkg;
+DROP TYPE pl_nested, pl_objs, pl_obj, pl_obj2, pl_str, pl_num;
+DROP TABLE pl_tab, pl_log;
+REVOKE ALL ON SCHEMA public FROM regress_pl_owner;
+DROP ROLE regress_pl_owner;
