@@ -14,11 +14,17 @@ my $node = PostgreSQL::Test::Cluster->new('dictionary_upgrade');
 $node->init(extra => [ '-m', 'oracle', '-C', 'interchange' ]);
 $node->start;
 
-# Through the PostgreSQL port, some operators in the views have other types.
 my $definitions_query = q{
 SELECT c.relname, c.reloptions, pg_get_viewdef(c.oid)
   FROM pg_class c WHERE relnamespace = 'sys'::regnamespace AND relkind = 'v'
   ORDER BY c.relname};
+my $routines_query = q{
+SELECT 'f', p.oid::regprocedure::text, p.prorettype::regtype::text, md5(p.prosrc), p.proconfig::text, p.proacl::text
+  FROM pg_proc p WHERE pronamespace = 'sys'::regnamespace
+UNION ALL
+SELECT 'p', k.pkgname::text, NULL, md5(k.pkgsrc || b.bodysrc), NULL, k.pkgacl::text
+  FROM pg_package k LEFT JOIN pg_package_body b ON b.pkgoid = k.oid WHERE k.pkgnamespace = 'sys'::regnamespace
+ORDER BY 1, 2};
 my $views_query = q{
 SELECT c.relname, c.reloptions, string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod), ', ' ORDER BY a.attnum)
   FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
@@ -43,31 +49,21 @@ foreach my $port ('Oracle', 'PostgreSQL')
 		CREATE VIEW mine AS SELECT sequence_name FROM sys.all_sequences;
 	}, %ora);
 
-	# A view of the user that depends on an old one is not dropped silently.
-	# In Oracle mode it is compiled again when it is used.
+	# A view of the user that depends on an old one is not dropped.  It is
+	# compiled again when it is used.
 	my ($ret, $stdout, $stderr) = $node->psql(@update);
-	if ($port eq 'Oracle')
-	{
-		is($ret, 0, "$port port: update with a dependent view")
-		  or diag $stderr;
-		is($node->safe_psql($db, q{SELECT * FROM mine WHERE sequence_name = 'S1'}, %ora),
-			'S1', "$port port: the view works after the update");
-		is( $node->safe_psql(
-				$db, q{SELECT status FROM user_objects WHERE object_name = 'MINE'},
-				%ora),
-			'VALID',
-			"$port port: status of the view");
-	}
-	else
-	{
-		isnt($ret, 0, "$port port: update with a dependent view");
-		like($stderr,
-			qr/view (public\.)?mine depends on view (sys\.)?all_sequences/,
-			"$port port: the message names the view");
-		$node->safe_psql($db, 'DROP VIEW mine', %ora);
-		($ret, $stdout, $stderr) = $node->psql(@update);
-		is($ret, 0, "$port port: update") or diag $stderr;
-	}
+	is($ret, 0, "$port port: update with a dependent view")
+	  or diag $stderr;
+	is( $node->safe_psql(
+			$db, q{SELECT * FROM mine WHERE sequence_name = 'S1'}, %ora),
+		'S1',
+		"$port port: the view works after the update");
+	is( $node->safe_psql(
+			$db,
+			q{SELECT status FROM user_objects WHERE object_name = 'MINE'},
+			%ora),
+		'VALID',
+		"$port port: status of the view");
 
 	is( $node->safe_psql(
 			$db,
@@ -99,8 +95,7 @@ foreach my $port ('Oracle', 'PostgreSQL')
 		"$port port: the views are those of a new database");
 	is( $node->safe_psql($db, $definitions_query),
 		$node->safe_psql('postgres', $definitions_query),
-		"$port port: definitions of the views")
-	  if $port eq 'Oracle';
+		"$port port: definitions of the views");
 
 	# DBMS_LOB is new, and every user may use it, unless this was revoked.
 	$node->safe_psql($db, 'CREATE ROLE lob_user', %ora) if $port eq 'Oracle';
@@ -147,6 +142,34 @@ foreach my $port ('Oracle', 'PostgreSQL')
 				WHERE relnamespace = 'sys'::regnamespace AND relkind = 'v')}),
 		0,
 		"$port port: nothing is left after DROP EXTENSION");
+}
+
+# The scripts make the same objects with all settings of the session.
+foreach my $case ('normal', 'interchange', 'lowercase')
+{
+	foreach my $port ('Oracle', 'PostgreSQL')
+	{
+		my $db = lc("${case}_$port");
+		my %ora = ($port eq 'Oracle') ? (connect_to_oraport => 1) : ();
+
+		$node->safe_psql('postgres', "CREATE DATABASE $db");
+		$node->safe_psql(
+			$db, qq{
+			DROP EXTENSION ivorysql_ora CASCADE;
+			SET ivorysql.identifier_case_switch = $case;
+			SET ivorysql.enable_emptystring_to_NULL = off;
+			SET nls_length_semantics = char;
+			SET search_path = pg_catalog;
+			CREATE EXTENSION ivorysql_ora;
+			SELECT 1/(current_setting('ivorysql.identifier_case_switch') = '$case')::int;
+		}, %ora);
+		is( $node->safe_psql($db, $definitions_query),
+			$node->safe_psql('postgres', $definitions_query),
+			"CREATE EXTENSION, $port port, $case: definitions of the views");
+		is( $node->safe_psql($db, $routines_query),
+			$node->safe_psql('postgres', $routines_query),
+			"CREATE EXTENSION, $port port, $case: functions and packages");
+	}
 }
 
 $node->stop;

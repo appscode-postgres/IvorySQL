@@ -16,7 +16,8 @@
   without a schema name.  A database that was made by an older release gets the
   current objects with <command>ALTER EXTENSION ivorysql_ora UPDATE</command>.
   After <xref linkend="pgupgrade"/> the databases have the version of the new
-  cluster.
+  cluster.  It can't move databases where the extension was dropped and created
+  again; use <xref linkend="app-pgdump"/> for them.
  </para>
 
  <sect2 id="ivorysql-ora-dictionary">

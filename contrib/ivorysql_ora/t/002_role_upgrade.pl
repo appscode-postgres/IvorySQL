@@ -3,6 +3,7 @@
 use strict;
 use warnings FATAL => 'all';
 
+use File::Basename;
 use PostgreSQL::Test::Cluster;
 use PostgreSQL::Test::Utils;
 use Test::More;
@@ -25,11 +26,29 @@ ora_sql(q{
 		LANGUAGE sql AS 'SELECT $1';
 });
 
+# The scripts of older releases used the NLS_LENGTH_SEMANTICS of the session.
+# The server sets it for them now, so use copies with the other types.
+my $sharedir = $node->config_data('--sharedir') . '/extension';
+my $extdir = PostgreSQL::Test::Utils::tempdir;
+mkdir "$extdir/extension" or die "could not create directory: $!";
+foreach my $file (glob("$sharedir/ivorysql_ora*"))
+{
+	my $contents = slurp_file($file);
+	if ($file =~ /--1\.0\.sql$|--1\.0--1\.1\.sql$/)
+	{
+		# The parser converts VARCHAR2 before the script runs.
+		$contents =~ s/(?<![\w."'])varchar2\b(?!["'])/sys.oravarcharchar/gi;
+		$contents = "SET LOCAL nls_length_semantics = char;\n$contents";
+	}
+	append_to_file("$extdir/extension/" . basename($file), $contents);
+}
+
 for my $unit (qw(byte char))
 {
+	my $path = $unit eq 'byte' ? '$system' : "$extdir:\$system";
 	my $other = $unit eq 'byte' ? 'char' : 'byte';
 	ora_sql(qq{
-		SET nls_length_semantics = $unit;
+		SET extension_control_path = '$path';
 		CREATE EXTENSION ivorysql_ora VERSION '1.0';
 		ALTER EXTENSION ivorysql_ora UPDATE TO '1.1';
 	});
