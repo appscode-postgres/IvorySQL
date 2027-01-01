@@ -473,6 +473,25 @@ is_without_effect(VariableSetStmt *stmt)
 }
 
 /*
+ * A format with an unknown element must be an error now, and not where the next
+ * date is read or written.  The format "pg" stands for PostgreSQL's syntax.
+ */
+static void
+check_format_setting(VariableSetStmt *stmt)
+{
+	const char *value;
+
+	if (stmt->kind != VAR_SET_VALUE ||
+		(pg_strcasecmp(stmt->name, "nls_date_format") != 0 &&
+		 pg_strcasecmp(stmt->name, "nls_timestamp_format") != 0 &&
+		 pg_strcasecmp(stmt->name, "nls_timestamp_tz_format") != 0))
+		return;
+	value = single_value(stmt);
+	if (strcmp(value, "pg") != 0)
+		ora_check_datetime_format(value);
+}
+
+/*
  * ISOLATION_LEVEL = SERIALIZABLE or READ COMMITTED
  *
  * Oracle's SERIALIZABLE is what REPEATABLE READ is here: a transaction sees one
@@ -600,6 +619,7 @@ ExecAlterSession(List *settings)
 		}
 		else
 		{
+			check_format_setting(stmt);
 			SetPGVariable(stmt->name,
 						  stmt->kind == VAR_SET_VALUE ? stmt->args : NIL,
 						  false);

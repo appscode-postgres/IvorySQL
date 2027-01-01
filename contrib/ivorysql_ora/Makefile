@@ -147,6 +147,7 @@ ORA_REGRESS = \
 	dbms_lob \
 	dbms_lob_table \
 	alter_session \
+	client_login \
 	dbms_db_version
 
 TAP_TESTS = 1
