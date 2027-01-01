@@ -6016,6 +6016,9 @@ json_categorize_type(Oid typoid, bool is_jsonb,
 		case FLOAT4OID:
 		case FLOAT8OID:
 		case NUMERICOID:
+		case NUMBEROID:
+		case BINARY_FLOATOID:
+		case BINARY_DOUBLEOID:
 			getTypeOutputInfo(typoid, outfuncoid, &typisvarlena);
 			*tcategory = JSONTYPE_NUMERIC;
 			break;

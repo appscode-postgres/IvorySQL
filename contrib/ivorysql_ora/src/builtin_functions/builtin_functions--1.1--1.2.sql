@@ -942,11 +942,15 @@ CREATE OR REPLACE AGGREGATE sys.variance(sys.number) (
   STYPE = internal,
   SSPACE = 128,
   FINALFUNC = sys.number_variance,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
   MSFUNC = sys.number_accum,
   MINVFUNC = sys.number_accum_inv,
   MSTYPE = internal,
   MSSPACE = 128,
-  MFINALFUNC = sys.number_variance
+  MFINALFUNC = sys.number_variance,
+  PARALLEL = SAFE
 );
 
 CREATE FUNCTION sys.float8_variance(pg_catalog.float8[]) RETURNS pg_catalog.float8
@@ -1192,11 +1196,15 @@ CREATE OR REPLACE AGGREGATE sys.stddev(sys.number) (
   STYPE = internal,
   SSPACE = 128,
   FINALFUNC = sys.number_stddev,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
   MSFUNC = sys.number_accum,
   MINVFUNC = sys.number_accum_inv,
   MSTYPE = internal,
   MSSPACE = 128,
-  MFINALFUNC = sys.number_stddev
+  MFINALFUNC = sys.number_stddev,
+  PARALLEL = SAFE
 );
 
 CREATE FUNCTION sys.float8_stddev(pg_catalog.float8[]) RETURNS pg_catalog.float8
@@ -1957,3 +1965,295 @@ CREATE OR REPLACE FUNCTION sys.substr(sys.number, pg_catalog.float8, pg_catalog.
 RETURNS pg_catalog.text
 LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
 RETURN sys.substr(sys.to_char($1)::pg_catalog.text, $2, $3);
+
+/*
+ * These aggregates were not marked as safe for parallel plans, which kept the
+ * whole query from using one, and had no functions to combine partial results.
+ */
+CREATE OR REPLACE AGGREGATE sys.max(sys.oracharchar) (
+  SFUNC = sys.oracharchar_larger,
+  STYPE = sys.oracharchar,
+  COMBINEFUNC = sys.oracharchar_larger,
+  SORTOP = OPERATOR(sys.>),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.min(sys.oracharchar) (
+  SFUNC = sys.oracharchar_smaller,
+  STYPE = sys.oracharchar,
+  COMBINEFUNC = sys.oracharchar_smaller,
+  SORTOP = OPERATOR(sys.<),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.max(sys.oracharbyte) (
+  SFUNC = sys.oracharbyte_larger,
+  STYPE = sys.oracharbyte,
+  COMBINEFUNC = sys.oracharbyte_larger,
+  SORTOP = OPERATOR(sys.>),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.min(sys.oracharbyte) (
+  SFUNC = sys.oracharbyte_smaller,
+  STYPE = sys.oracharbyte,
+  COMBINEFUNC = sys.oracharbyte_smaller,
+  SORTOP = OPERATOR(sys.<),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.max(sys.oravarcharchar) (
+  SFUNC = sys.oravarchar_larger,
+  STYPE = sys.oravarcharchar,
+  COMBINEFUNC = sys.oravarchar_larger,
+  SORTOP = OPERATOR(sys.>),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.min(sys.oravarcharchar) (
+  SFUNC = sys.oravarchar_smaller,
+  STYPE = sys.oravarcharchar,
+  COMBINEFUNC = sys.oravarchar_smaller,
+  SORTOP = OPERATOR(sys.<),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.max(sys.oravarcharbyte) (
+  SFUNC = sys.oravarchar_larger,
+  STYPE = sys.oravarcharbyte,
+  COMBINEFUNC = sys.oravarchar_larger,
+  SORTOP = OPERATOR(sys.>),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.min(sys.oravarcharbyte) (
+  SFUNC = sys.oravarchar_smaller,
+  STYPE = sys.oravarcharbyte,
+  COMBINEFUNC = sys.oravarchar_smaller,
+  SORTOP = OPERATOR(sys.<),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.max(sys.oradate) (
+  SFUNC = sys.oradate_larger,
+  STYPE = sys.oradate,
+  COMBINEFUNC = sys.oradate_larger,
+  SORTOP = OPERATOR(sys.>),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.min(sys.oradate) (
+  SFUNC = sys.oradate_smaller,
+  STYPE = sys.oradate,
+  COMBINEFUNC = sys.oradate_smaller,
+  SORTOP = OPERATOR(sys.<),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.max(sys.oratimestamp) (
+  SFUNC = sys.oratimestamp_larger,
+  STYPE = sys.oratimestamp,
+  COMBINEFUNC = sys.oratimestamp_larger,
+  SORTOP = OPERATOR(sys.>),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.min(sys.oratimestamp) (
+  SFUNC = sys.oratimestamp_smaller,
+  STYPE = sys.oratimestamp,
+  COMBINEFUNC = sys.oratimestamp_smaller,
+  SORTOP = OPERATOR(sys.<),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.max(sys.oratimestamptz) (
+  SFUNC = sys.oratimestamptz_larger,
+  STYPE = sys.oratimestamptz,
+  COMBINEFUNC = sys.oratimestamptz_larger,
+  SORTOP = OPERATOR(sys.>),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.min(sys.oratimestamptz) (
+  SFUNC = sys.oratimestamptz_smaller,
+  STYPE = sys.oratimestamptz,
+  COMBINEFUNC = sys.oratimestamptz_smaller,
+  SORTOP = OPERATOR(sys.<),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.max(sys.oratimestampltz) (
+  SFUNC = sys.oratimestampltz_larger,
+  STYPE = sys.oratimestampltz,
+  COMBINEFUNC = sys.oratimestampltz_larger,
+  SORTOP = OPERATOR(sys.>),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.min(sys.oratimestampltz) (
+  SFUNC = sys.oratimestampltz_smaller,
+  STYPE = sys.oratimestampltz,
+  COMBINEFUNC = sys.oratimestampltz_smaller,
+  SORTOP = OPERATOR(sys.<),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.max(sys.yminterval) (
+  SFUNC = sys.yminterval_larger,
+  STYPE = sys.yminterval,
+  COMBINEFUNC = sys.yminterval_larger,
+  SORTOP = OPERATOR(sys.>),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.min(sys.yminterval) (
+  SFUNC = sys.yminterval_smaller,
+  STYPE = sys.yminterval,
+  COMBINEFUNC = sys.yminterval_smaller,
+  SORTOP = OPERATOR(sys.<),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.max(sys.dsinterval) (
+  SFUNC = sys.dsinterval_larger,
+  STYPE = sys.dsinterval,
+  COMBINEFUNC = sys.dsinterval_larger,
+  SORTOP = OPERATOR(sys.>),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.min(sys.dsinterval) (
+  SFUNC = sys.dsinterval_smaller,
+  STYPE = sys.dsinterval,
+  COMBINEFUNC = sys.dsinterval_smaller,
+  SORTOP = OPERATOR(sys.<),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.max(sys.number) (
+  SFUNC = sys.number_larger,
+  STYPE = sys.number,
+  COMBINEFUNC = sys.number_larger,
+  SORTOP = OPERATOR(sys.>),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.min(sys.number) (
+  SFUNC = sys.number_smaller,
+  STYPE = sys.number,
+  COMBINEFUNC = sys.number_smaller,
+  SORTOP = OPERATOR(sys.<),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.max(sys.binary_float) (
+  SFUNC = sys.binary_float_larger,
+  STYPE = sys.binary_float,
+  COMBINEFUNC = sys.binary_float_larger,
+  SORTOP = OPERATOR(sys.>),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.min(sys.binary_float) (
+  SFUNC = sys.binary_float_smaller,
+  STYPE = sys.binary_float,
+  COMBINEFUNC = sys.binary_float_smaller,
+  SORTOP = OPERATOR(sys.<),
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.avg(sys.number) (
+  SFUNC = sys.number_avg_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_avg,
+  COMBINEFUNC = pg_catalog.numeric_avg_combine,
+  SERIALFUNC = pg_catalog.numeric_avg_serialize,
+  DESERIALFUNC = pg_catalog.numeric_avg_deserialize,
+  MSFUNC = sys.number_avg_accum,
+  MINVFUNC = sys.number_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_avg,
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.sum(sys.number) (
+  SFUNC = sys.number_avg_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_sum,
+  COMBINEFUNC = pg_catalog.numeric_avg_combine,
+  SERIALFUNC = pg_catalog.numeric_avg_serialize,
+  DESERIALFUNC = pg_catalog.numeric_avg_deserialize,
+  MSFUNC = sys.number_avg_accum,
+  MINVFUNC = sys.number_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_sum,
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.var_pop(sys.number) (
+  SFUNC = sys.number_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_var_pop,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
+  MSFUNC = sys.number_accum,
+  MINVFUNC = sys.number_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_var_pop,
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.var_samp(sys.number) (
+  SFUNC = sys.number_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_var_samp,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
+  MSFUNC = sys.number_accum,
+  MINVFUNC = sys.number_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_var_samp,
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.stddev_pop(sys.number) (
+  SFUNC = sys.number_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_stddev_pop,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
+  MSFUNC = sys.number_accum,
+  MINVFUNC = sys.number_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_stddev_pop,
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.stddev_samp(sys.number) (
+  SFUNC = sys.number_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_stddev_samp,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
+  MSFUNC = sys.number_accum,
+  MINVFUNC = sys.number_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_stddev_samp,
+  PARALLEL = SAFE
+);

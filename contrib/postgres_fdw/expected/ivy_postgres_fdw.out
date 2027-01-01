@@ -2017,32 +2017,32 @@ SELECT 1 FROM (SELECT c1 FROM ft4 WHERE c1 between 50 and 60) t1 FULL JOIN (SELE
 -- relation
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.c1, ss.a, ss.b FROM (SELECT c1 FROM ft4 WHERE c1 between 50 and 60) t1 FULL JOIN (SELECT t2.c1, t3.c1 FROM ft4 t2 LEFT JOIN ft5 t3 ON (t2.c1 = t3.c1) WHERE (t2.c1 between 50 and 60)) ss(a, b) ON (t1.c1 = ss.a) ORDER BY t1.c1, ss.a, ss.b;
-                                          QUERY PLAN                                           
------------------------------------------------------------------------------------------------
+                                     QUERY PLAN                                      
+-------------------------------------------------------------------------------------
  Sort
    Output: ft4.c1, t2.c1, t3.c1
    Sort Key: ft4.c1, t2.c1, t3.c1
    ->  Hash Full Join
          Output: ft4.c1, t2.c1, t3.c1
-         Hash Cond: (ft4.c1 = t2.c1)
-         ->  Foreign Scan on public.ft4
-               Output: ft4.c1, ft4.c2, ft4.c3
-               Filter: ((ft4.c1 >= '50'::number) AND (ft4.c1 <= '60'::number))
-               Remote SQL: SELECT c1 FROM "S 1"."T 3"
-         ->  Hash
+         Hash Cond: (t2.c1 = ft4.c1)
+         ->  Nested Loop Left Join
                Output: t2.c1, t3.c1
-               ->  Hash Right Join
-                     Output: t2.c1, t3.c1
-                     Hash Cond: (t3.c1 = t2.c1)
+               Join Filter: (t2.c1 = t3.c1)
+               ->  Foreign Scan on public.ft4 t2
+                     Output: t2.c1, t2.c2, t2.c3
+                     Filter: ((t2.c1 >= '50'::number) AND (t2.c1 <= '60'::number))
+                     Remote SQL: SELECT c1 FROM "S 1"."T 3"
+               ->  Materialize
+                     Output: t3.c1
                      ->  Foreign Scan on public.ft5 t3
-                           Output: t3.c1, t3.c2, t3.c3
+                           Output: t3.c1
                            Remote SQL: SELECT c1 FROM "S 1"."T 4"
-                     ->  Hash
-                           Output: t2.c1
-                           ->  Foreign Scan on public.ft4 t2
-                                 Output: t2.c1
-                                 Filter: ((t2.c1 >= '50'::number) AND (t2.c1 <= '60'::number))
-                                 Remote SQL: SELECT c1 FROM "S 1"."T 3"
+         ->  Hash
+               Output: ft4.c1
+               ->  Foreign Scan on public.ft4
+                     Output: ft4.c1
+                     Filter: ((ft4.c1 >= '50'::number) AND (ft4.c1 <= '60'::number))
+                     Remote SQL: SELECT c1 FROM "S 1"."T 3"
 (24 rows)
 
 SELECT t1.c1, ss.a, ss.b FROM (SELECT c1 FROM ft4 WHERE c1 between 50 and 60) t1 FULL JOIN (SELECT t2.c1, t3.c1 FROM ft4 t2 LEFT JOIN ft5 t3 ON (t2.c1 = t3.c1) WHERE (t2.c1 between 50 and 60)) ss(a, b) ON (t1.c1 = ss.a) ORDER BY t1.c1, ss.a, ss.b;
@@ -4933,15 +4933,15 @@ select t1.c2, sum(t2.c1) from ft1 t1 inner join ft2 t2 on (t1.c2 = t2.c2) where 
          Group Key: t1.c2
          ->  Hash Join
                Output: t1.c2, t2.c1
-               Hash Cond: (t2.c2 = t1.c2)
-               ->  Foreign Scan on public.ft2 t2
-                     Output: t2.c1, t2.c2
+               Hash Cond: (t1.c2 = t2.c2)
+               ->  Foreign Scan on public.ft1 t1
+                     Output: t1.c2
+                     Filter: (t1.c1 < '20'::number)
                      Remote SQL: SELECT "C 1", c2 FROM "S 1"."T 1"
                ->  Hash
-                     Output: t1.c2
-                     ->  Foreign Scan on public.ft1 t1
-                           Output: t1.c2
-                           Filter: (t1.c1 < '20'::number)
+                     Output: t2.c1, t2.c2
+                     ->  Foreign Scan on public.ft2 t2
+                           Output: t2.c1, t2.c2
                            Remote SQL: SELECT "C 1", c2 FROM "S 1"."T 1"
 (18 rows)
 
@@ -11205,10 +11205,10 @@ alter server loopback options (drop batch_size);
 -- test that COPY ... TO ... (FORMAT json) works
 -- once with a projection (due to dropped cols)
 COPY (SELECT * FROM ft1 ORDER BY c1 LIMIT 1) TO STDOUT (FORMAT json);
-{"c1":"1","c2":"2","c3":"00001_trig_update","c4":"1970-01-02 00:00:00.000000 -08:00","c5":"1970-01-02 00:00:00.000000","c6":"1","c7":"1         ","c8":"foo"}
+{"c1":1,"c2":2,"c3":"00001_trig_update","c4":"1970-01-02 00:00:00.000000 -08:00","c5":"1970-01-02 00:00:00.000000","c6":"1","c7":"1         ","c8":"foo"}
 -- and once without
 COPY (SELECT * FROM ft4 ORDER BY c1 LIMIT 1) TO STDOUT (FORMAT json);
-{"c1":"2","c2":"3","c3":"AAA002"}
+{"c1":2,"c2":3,"c3":"AAA002"}
 -- ===================================================================
 -- test for TRUNCATE
 -- ===================================================================
@@ -12135,18 +12135,24 @@ SELECT a, count(t1) FROM pagg_tab t1 GROUP BY a HAVING avg(b) < 22 ORDER BY 1;
 -- When GROUP BY clause does not match with PARTITION KEY.
 EXPLAIN (COSTS OFF)
 SELECT b, avg(a), max(a), count(*) FROM pagg_tab GROUP BY b HAVING sum(a) < 700 ORDER BY 1;
-                        QUERY PLAN                         
------------------------------------------------------------
- Sort
-   Sort Key: pagg_tab.b
-   ->  HashAggregate
-         Group Key: pagg_tab.b
-         Filter: (sum(pagg_tab.a) < '700'::number)
+                           QUERY PLAN                            
+-----------------------------------------------------------------
+ Finalize GroupAggregate
+   Group Key: pagg_tab.b
+   Filter: (sum(pagg_tab.a) < '700'::number)
+   ->  Sort
+         Sort Key: pagg_tab.b
          ->  Append
-               ->  Foreign Scan on fpagg_tab_p1 pagg_tab_1
-               ->  Foreign Scan on fpagg_tab_p2 pagg_tab_2
-               ->  Foreign Scan on fpagg_tab_p3 pagg_tab_3
-(9 rows)
+               ->  Partial HashAggregate
+                     Group Key: pagg_tab.b
+                     ->  Foreign Scan on fpagg_tab_p1 pagg_tab
+               ->  Partial HashAggregate
+                     Group Key: pagg_tab_1.b
+                     ->  Foreign Scan on fpagg_tab_p2 pagg_tab_1
+               ->  Partial HashAggregate
+                     Group Key: pagg_tab_2.b
+                     ->  Foreign Scan on fpagg_tab_p3 pagg_tab_2
+(15 rows)
 
 -- ===================================================================
 -- access rights and superuser
