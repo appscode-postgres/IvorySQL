@@ -40,6 +40,7 @@
 #include "catalog/pg_type.h"
 #include "commands/event_trigger.h"
 #include "commands/extension.h"
+#include "commands/ora_trigger.h"
 #include "commands/trigger.h"
 #include "funcapi.h"
 #include "lib/ilist.h"
@@ -206,6 +207,7 @@ CreateEventTrigger(CreateEventTrigStmt *stmt)
 				(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 				 errmsg("function %s must return type %s",
 						NameListToString(stmt->funcname), "event_trigger")));
+	CheckNotInlineTriggerFunction(funcoid);
 
 	/* Insert catalog entries. */
 	return insert_event_trigger_tuple(stmt->trigname, stmt->eventname,
@@ -2344,6 +2346,7 @@ stringify_grant_objtype(ObjectType objtype)
 		case OBJECT_SYNONYM:
 		case OBJECT_PUBLIC_SYNONYM:
 		case OBJECT_CONTEXT:
+		case OBJECT_SYSTEM_TRIGGER:
 		case OBJECT_SUBSCRIPTION:
 		case OBJECT_TABCONSTRAINT:
 		case OBJECT_TRANSFORM:
@@ -2436,6 +2439,7 @@ stringify_adefprivs_objtype(ObjectType objtype)
 		case OBJECT_SYNONYM:
 		case OBJECT_PUBLIC_SYNONYM:
 		case OBJECT_CONTEXT:
+		case OBJECT_SYSTEM_TRIGGER:
 		case OBJECT_SUBSCRIPTION:
 		case OBJECT_TABCONSTRAINT:
 		case OBJECT_TRANSFORM:

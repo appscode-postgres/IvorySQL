@@ -43,6 +43,7 @@
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_subscription.h"
 #include "catalog/pg_context.h"
+#include "catalog/pg_system_trigger.h"
 #include "catalog/pg_synonym.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_ts_config.h"
@@ -53,6 +54,7 @@
 #include "commands/dbcommands.h"
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
+#include "commands/ora_system_trigger.h"
 #include "commands/policy.h"
 #include "commands/publicationcmds.h"
 #include "commands/schemacmds.h"
@@ -1871,6 +1873,10 @@ shdepReassignOwned_Owner(Form_pg_shdepend sdepForm, Oid oldrole, Oid newrole)
 
 		case EventTriggerRelationId:
 			AlterEventTriggerOwner_oid(sdepForm->objid, newrole);
+			break;
+
+		case SystemTriggerRelationId:
+			ReassignSystemTrigger(sdepForm->objid, newrole);
 			break;
 
 		case PublicationRelationId:

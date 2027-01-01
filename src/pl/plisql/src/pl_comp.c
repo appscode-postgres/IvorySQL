@@ -544,8 +544,8 @@ do_compile(FunctionCallInfo fcinfo,
 	prosrcdatum = SysCacheGetAttrNotNull(PROCOID, procTup, Anum_pg_proc_prosrc);
 	proc_source = TextDatumGetCString(prosrcdatum);
 	/* The body of an Oracle-style trigger can be a single CALL */
-	if (is_dml_trigger && pg_strncasecmp(proc_source, "call", 4) == 0 &&
-		GetInlineTriggerRowNames(procTup, NULL, NULL))
+	if (pg_strncasecmp(proc_source, "call", 4) == 0 &&
+		IsTriggerBodyFunction(procTup))
 		proc_source = psprintf("%s%s%s", INLINE_TRIGGER_CALL_PREFIX,
 							   proc_source, INLINE_TRIGGER_CALL_SUFFIX);
 	scanner = plisql_scanner_init(proc_source);
@@ -1252,6 +1252,13 @@ do_compile(FunctionCallInfo fcinfo,
 				ereport(ERROR,
 						(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
 						 errmsg("event trigger functions cannot have declared arguments")));
+
+			/* A trigger ON SCHEMA or ON DATABASE calls functions instead */
+			if (IsTriggerBodyFunction(procTup))
+			{
+				function->fn_inline_trigger = true;
+				break;
+			}
 
 			/* Add the variable tg_event */
 			var = plisql_build_variable("tg_event", 0,

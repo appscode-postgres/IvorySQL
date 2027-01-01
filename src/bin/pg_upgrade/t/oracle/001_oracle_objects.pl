@@ -117,12 +117,25 @@ command_checks_all(
 $old->start;
 $old->safe_psql('postgres', 'DROP DATABASE refs');
 $old_dump = dump_cluster($old);
+
+# A trigger for LOGON, whose code must not run during the upgrade.
+$old->safe_psql('postgres', 'CREATE DATABASE logon');
+$old->safe_psql(
+	'logon', q{
+CREATE TABLE logons (who varchar2(64));
+CREATE TRIGGER note_logon AFTER LOGON ON DATABASE
+BEGIN INSERT INTO public.logons VALUES (ora_login_user); END;
+/
+}, connect_to_oraport => 1);
 $old->stop;
 
 command_ok([ @pg_upgrade, '--check' ], '--check');
 command_ok([@pg_upgrade], 'pg_upgrade');
 
 $new->start;
+is($new->safe_psql('logon', 'SELECT count(*) FROM logons'),
+	'1', 'a trigger for LOGON only fires after the upgrade');
+$new->safe_psql('postgres', 'DROP DATABASE logon');
 is(dump_cluster($new), $old_dump, 'definitions and data are the same');
 is($new->safe_psql('src', $expected_relations_query),
 	$old_relations, 'OIDs and names of relations are the same');

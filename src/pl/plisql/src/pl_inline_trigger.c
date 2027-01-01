@@ -489,62 +489,6 @@ plisql_trigger_updated_columns(TriggerData *trigdata)
 }
 
 /*
- * Prepare the session for running the body of an Oracle-style trigger.
- *
- * The body runs with the rights of the owner of the table, so the caller must
- * not be able to choose which objects the names in it refer to: look them up
- * in the schema of the table (and pg_catalog and sys), and in the temporary
- * schema only as a last resort.  Also, the body is in Oracle syntax, even if
- * the session that fires the trigger is in PostgreSQL mode.
- *
- * Returns the GUC nesting level to undo this with, or -1 if the function is
- * not the body of a trigger.
- */
-int
-plisql_begin_inline_trigger(Oid funcoid)
-{
-	HeapTuple	proctup;
-	bool		isnull;
-	Oid			nspoid;
-	int			nestlevel;
-
-	proctup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcoid));
-	if (!HeapTupleIsValid(proctup))
-		elog(ERROR, "cache lookup failed for function %u", funcoid);
-	if (!GetInlineTriggerRowNames(proctup, NULL, NULL))
-	{
-		ReleaseSysCache(proctup);
-		return -1;
-	}
-	nspoid = ((Form_pg_proc) GETSTRUCT(proctup))->pronamespace;
-
-	nestlevel = NewGUCNestLevel();
-
-	/* The trigger of a temporary table has its search path in proconfig. */
-	(void) SysCacheGetAttr(PROCOID, proctup, Anum_pg_proc_proconfig, &isnull);
-	if (isnull)
-	{
-		char	   *nspname = get_namespace_name(nspoid);
-
-		if (nspname == NULL)
-			elog(ERROR, "cache lookup failed for schema %u", nspoid);
-		(void) set_config_option("search_path",
-								 psprintf("%s, public, pg_temp",
-										  quote_identifier_normal(nspname)),
-								 PGC_USERSET, PGC_S_SESSION,
-								 GUC_ACTION_SAVE, true, 0, false);
-	}
-	ReleaseSysCache(proctup);
-
-	if (compatible_db != ORA_PARSER)
-		(void) set_config_option("ivorysql.compatible_mode", "oracle",
-								 PGC_USERSET, PGC_S_SESSION,
-								 GUC_ACTION_SAVE, true, 0, false);
-
-	return nestlevel;
-}
-
-/*
  * Tell whether the variable is INSERTING, UPDATING or DELETING.
  */
 bool

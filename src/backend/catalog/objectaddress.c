@@ -56,6 +56,7 @@
 #include "catalog/pg_subscription.h"
 #include "catalog/pg_context.h"
 #include "catalog/pg_synonym.h"
+#include "catalog/pg_system_trigger.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_transform.h"
 #include "catalog/pg_trigger.h"
@@ -72,6 +73,8 @@
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
 #include "commands/extension.h"
+#include "commands/ora_system_trigger.h"
+#include "commands/ora_trigger.h"
 #include "commands/policy.h"
 #include "commands/proclang.h"
 #include "commands/tablespace.h"
@@ -699,6 +702,20 @@ static const ObjectPropertyType ObjectProperty[] =
 		OBJECT_CONTEXT,
 		true
 	},
+	{
+		"system trigger",
+		SystemTriggerRelationId,
+		SystemTriggerOidIndexId,
+		SYSTEMTRIGGEROID,
+		SYSTEMTRIGGERNAMENSP,
+		Anum_pg_system_trigger_oid,
+		Anum_pg_system_trigger_stgname,
+		Anum_pg_system_trigger_stgnamespace,
+		Anum_pg_system_trigger_stgowner,
+		InvalidAttrNumber,
+		OBJECT_SYSTEM_TRIGGER,
+		true
+	},
 };
 
 /*
@@ -914,6 +931,9 @@ static const struct object_type_map
 	},
 	{
 		"context", OBJECT_CONTEXT
+	},
+	{
+		"system trigger", OBJECT_SYSTEM_TRIGGER
 	}
 };
 
@@ -1237,6 +1257,21 @@ get_object_address(ObjectType objtype, Node *object,
 												   missing_ok);
 				address.objectSubId = 0;
 				break;
+			case OBJECT_SYSTEM_TRIGGER:
+				{
+					Oid			relid;
+
+					address.classId = SystemTriggerRelationId;
+					FindOraTrigger(castNode(List, object), missing_ok,
+								   &relid, &address.objectId);
+					if (!OidIsValid(address.objectId) && !missing_ok)
+						ereport(ERROR,
+								(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+								 errmsg("trigger \"%s\" belongs to a table",
+										NameListToString(castNode(List, object)))));
+					address.objectSubId = 0;
+					break;
+				}
 				/* no default, to let compiler warn about missing case */
 		}
 
@@ -2527,6 +2562,7 @@ pg_get_object_address(PG_FUNCTION_ARGS)
 		case OBJECT_PACKAGE_BODY:
 		case OBJECT_SYNONYM:
 		case OBJECT_PUBLIC_SYNONYM:
+		case OBJECT_SYSTEM_TRIGGER:
 			objnode = (Node *) name;
 			break;
 			/* no default, to let compiler warn about missing case */
@@ -2643,6 +2679,7 @@ check_object_ownership(Oid roleid, ObjectType objtype, ObjectAddress address,
 		case OBJECT_TSCONFIGURATION:
 		case OBJECT_SYNONYM:
 		case OBJECT_PUBLIC_SYNONYM:
+		case OBJECT_SYSTEM_TRIGGER:
 			if (!object_ownercheck(address.classId, address.objectId, roleid))
 				aclcheck_error(ACLCHECK_NOT_OWNER, objtype,
 							   NameListToString(castNode(List, object)));
@@ -4333,6 +4370,22 @@ getObjectDescription(const ObjectAddress *object, bool missing_ok)
 				break;
 			}
 
+		case SystemTriggerRelationId:
+			{
+				char	   *nspname;
+				char	   *trigname = GetSystemTriggerName(object->objectId,
+															&nspname);
+
+				if (trigname)
+					appendStringInfo(&buffer, _("trigger %s"),
+									 quote_qualified_identifier(nspname,
+																trigname));
+				else if (!missing_ok)
+					elog(ERROR, "cache lookup failed for system trigger %u",
+						 object->objectId);
+				break;
+			}
+
 		default:
 			elog(ERROR, "unsupported object class: %u", object->classId);
 	}
@@ -4958,6 +5011,10 @@ getObjectTypeDescription(const ObjectAddress *object, bool missing_ok)
 
 		case ContextRelationId:
 			appendStringInfoString(&buffer, "context");
+			break;
+
+		case SystemTriggerRelationId:
+			appendStringInfoString(&buffer, "system trigger");
 			break;
 
 		default:
@@ -6451,6 +6508,26 @@ getObjectIdentityParts(const ObjectAddress *object,
 					if (objname)
 						*objname = list_make1(ctxname);
 				}
+				break;
+			}
+
+		case SystemTriggerRelationId:
+			{
+				char	   *nspname;
+				char	   *trigname = GetSystemTriggerName(object->objectId,
+															&nspname);
+
+				if (trigname)
+				{
+					appendStringInfoString(&buffer,
+										   quote_qualified_identifier(nspname,
+																	  trigname));
+					if (objname)
+						*objname = list_make2(nspname, trigname);
+				}
+				else if (!missing_ok)
+					elog(ERROR, "cache lookup failed for system trigger %u",
+						 object->objectId);
 				break;
 			}
 

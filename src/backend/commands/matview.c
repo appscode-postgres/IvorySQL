@@ -25,6 +25,7 @@
 #include "catalog/pg_am.h"
 #include "catalog/pg_opclass.h"
 #include "commands/matview.h"
+#include "commands/ora_system_trigger.h"
 #include "commands/repack.h"
 #include "commands/tablecmds.h"
 #include "commands/tablespace.h"
@@ -636,7 +637,7 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 
 	/* Analyze the temp table with the new contents. */
 	appendStringInfo(&querybuf, "ANALYZE %s", tempname);
-	if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
+	if (ExecInternalUtility(querybuf.data) != SPI_OK_UTILITY)
 		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
 
 	/*
@@ -692,7 +693,7 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 	appendStringInfo(&querybuf,
 					 "CREATE TEMP TABLE %s (tid pg_catalog.tid)",
 					 diffname);
-	if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
+	if (ExecInternalUtility(querybuf.data) != SPI_OK_UTILITY)
 		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
 	SetUserIdAndSecContext(relowner,
 						   save_sec_context | SECURITY_RESTRICTED_OPERATION);
@@ -700,7 +701,7 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 	appendStringInfo(&querybuf,
 					 "ALTER TABLE %s ADD COLUMN newdata %s",
 					 diffname, tempname);
-	if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
+	if (ExecInternalUtility(querybuf.data) != SPI_OK_UTILITY)
 		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
 
 	/* Start building the query for populating the diff table. */
@@ -848,7 +849,7 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 	/* Analyze the diff table. */
 	resetStringInfo(&querybuf);
 	appendStringInfo(&querybuf, "ANALYZE %s", diffname);
-	if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
+	if (ExecInternalUtility(querybuf.data) != SPI_OK_UTILITY)
 		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
 
 	OpenMatViewIncrementalMaintenance();
@@ -881,7 +882,7 @@ refresh_by_match_merge(Oid matviewOid, Oid tempOid, Oid relowner,
 	/* Clean up temp tables. */
 	resetStringInfo(&querybuf);
 	appendStringInfo(&querybuf, "DROP TABLE %s, %s", diffname, tempname);
-	if (SPI_exec(querybuf.data, 0) != SPI_OK_UTILITY)
+	if (ExecInternalUtility(querybuf.data) != SPI_OK_UTILITY)
 		elog(ERROR, "SPI_exec failed: %s", querybuf.data);
 
 	/* Close SPI context. */

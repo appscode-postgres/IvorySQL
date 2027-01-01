@@ -59,6 +59,7 @@
 #include "catalog/pg_type.h"
 #include "commands/alter.h"
 #include "commands/defrem.h"
+#include "commands/ora_system_trigger.h"
 #include "commands/event_trigger.h"
 #include "commands/packagecmds.h"
 #include "commands/tablecmds.h"
@@ -3236,7 +3237,7 @@ DefineCompositeType(RangeVar *typevar, List *coldeflist, bool is_object,
 						 refDomainOid);
 			if (SPI_connect() != SPI_OK_CONNECT)
 				elog(ERROR, "SPI_connect failed while defining REF type");
-			spiResult = SPI_execute(sql.data, false, 0);
+			spiResult = ExecInternalUtility(sql.data);
 			if (spiResult != SPI_OK_UTILITY)
 				elog(ERROR, "could not constrain REF type %u", refDomainOid);
 			SPI_finish();

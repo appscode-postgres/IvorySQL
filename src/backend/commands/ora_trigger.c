@@ -43,8 +43,10 @@
 #include "catalog/pg_language.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_system_trigger.h"
 #include "catalog/pg_trigger.h"
 #include "catalog/pg_type.h"
+#include "commands/ora_system_trigger.h"
 #include "commands/ora_trigger.h"
 #include "commands/proclang.h"
 #include "commands/trigger.h"
@@ -62,6 +64,7 @@
 #include "utils/guc.h"
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/ora_errnum.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
@@ -85,16 +88,12 @@ static Node *transform_when_clause(const CreateTrigStmt *stmt, Relation rel,
 								   const char *newname, const char *oldname,
 								   const char *queryString, List **rtable);
 static Oid	find_inline_function(Relation rel, const char *trigname);
-static Oid	create_trigger_function(const CreateTrigStmt *stmt, Relation rel,
-									Oid oldfuncoid, const char *newname,
-									const char *oldname);
 static char *choose_function_name(const char *trigname, Oid nspoid);
 static void update_trigger_function(Oid funcoid, const char *newname,
 									Oid newowner, Oid newnsp);
-static void validate_trigger_function(Oid funcoid, const char *queryString,
-									  int body_location);
 static void inline_trigger_error_callback(void *arg);
-static Oid	find_trigger_relation(List *names, bool missing_ok);
+static List *get_trigger_relations(const char *trigname);
+static Oid	get_trigger_of_function(Oid funcoid, Oid trigclass);
 
 
 /*
@@ -109,6 +108,7 @@ CreateInlineTrigger(const CreateTrigStmt *stmt, const char *queryString)
 	AclResult	aclresult;
 	char	   *newname;
 	char	   *oldname;
+	char	   *rownames;
 	Node	   *whenClause = NULL;
 	List	   *whenRtable = NIL;
 	Oid			funcoid;
@@ -171,12 +171,25 @@ CreateInlineTrigger(const CreateTrigStmt *stmt, const char *queryString)
 		CheckUsageOnTypesInExpr(whenClause, whenRtable, GetUserId());
 	}
 
+	if (OidIsValid(GetSystemTriggerOid(stmt->trigname, RelationGetNamespace(rel))))
+		ereport(ERROR,
+				(errcode(ERRCODE_DUPLICATE_OBJECT),
+				 errmsg("trigger \"%s\" already exists in schema \"%s\"",
+						stmt->trigname,
+						get_namespace_name(RelationGetNamespace(rel)))));
+
+	/* newname first; see GetInlineTriggerRowNames */
+	rownames = pstrdup(quote_identifier_normal(newname));
+	rownames = psprintf("%s, %s", rownames, quote_identifier_normal(oldname));
+
 	/* Replacing a trigger keeps its function, if it has one. */
-	funcoid = create_trigger_function(stmt, rel,
-									  stmt->replace ?
-									  find_inline_function(rel, stmt->trigname) :
-									  InvalidOid,
-									  newname, oldname);
+	funcoid = CreateTriggerBodyFunction(stmt->trigname,
+										RelationGetNamespace(rel),
+										rel->rd_rel->relowner,
+										stmt->replace ?
+										find_inline_function(rel, stmt->trigname) :
+										InvalidOid,
+										TRIGGEROID, stmt->body, rownames);
 	CommandCounterIncrement();
 
 	trigaddr = CreateTriggerFiringOn(trigstmt, queryString, relid, InvalidOid,
@@ -217,7 +230,7 @@ CreateInlineTrigger(const CreateTrigStmt *stmt, const char *queryString)
 	 * needs to check the references to the columns of NEW and OLD.
 	 */
 	if (check_function_bodies)
-		validate_trigger_function(funcoid, queryString, stmt->body_location);
+		ValidateTriggerBodyFunction(funcoid, queryString, stmt->body_location);
 
 	table_close(rel, NoLock);
 
@@ -544,26 +557,19 @@ find_inline_function(Relation rel, const char *trigname)
 /*
  * Create the function that holds the body, or replace oldfuncoid if valid.
  */
-static Oid
-create_trigger_function(const CreateTrigStmt *stmt, Relation rel,
-						Oid oldfuncoid, const char *newname,
-						const char *oldname)
+Oid
+CreateTriggerBodyFunction(const char *trigname, Oid nspoid, Oid owner,
+						  Oid oldfuncoid, Oid rettype, const char *body,
+						  const char *mark)
 {
-	Oid			nspoid = RelationGetNamespace(rel);
-	Oid			owner = rel->rd_rel->relowner;
 	char	   *funcname;
-	char	   *rownames;
 	ArrayType  *config = NULL;
 	ObjectAddress address;
 
 	if (OidIsValid(oldfuncoid))
 		funcname = get_func_name(oldfuncoid);
 	else
-		funcname = choose_function_name(stmt->trigname, nspoid);
-
-	/* newname first; see GetInlineTriggerRowNames */
-	rownames = pstrdup(quote_identifier_normal(newname));
-	rownames = psprintf("%s, %s", rownames, quote_identifier_normal(oldname));
+		funcname = choose_function_name(trigname, nspoid);
 
 	/*
 	 * PL/iSQL looks up names in the schema of the table, but a temporary
@@ -578,12 +584,12 @@ create_trigger_function(const CreateTrigStmt *stmt, Relation rel,
 							  nspoid,
 							  OidIsValid(oldfuncoid),	/* replace */
 							  false,	/* returns set */
-							  TRIGGEROID,
+							  rettype,
 							  owner,
 							  LANG_PLISQL_OID,
 							  InvalidOid,	/* validated by our caller */
-							  stmt->body,
-							  rownames, /* probin */
+							  body,
+							  mark, /* probin */
 							  NULL, /* prosqlbody */
 							  PROKIND_FUNCTION,
 							  true, /* security_definer */
@@ -696,7 +702,8 @@ update_trigger_function(Oid funcoid, const char *newname, Oid newowner,
 	CatalogTupleUpdate(procrel, &newtuple->t_self, newtuple);
 
 	/*
-	 * The dependency of the table on its owner covers the function as well.
+	 * The dependency of the table (or the trigger ON SCHEMA or ON DATABASE) on
+	 * its owner covers the function as well.
 	 * With one of its own, DROP OWNED would try to drop the function and fail
 	 * because the trigger needs it.
 	 */
@@ -717,9 +724,9 @@ update_trigger_function(Oid funcoid, const char *newname, Oid newowner,
  * Compile the body, and report errors with a position in the command, if it
  * contains the body.
  */
-static void
-validate_trigger_function(Oid funcoid, const char *queryString,
-						  int body_location)
+void
+ValidateTriggerBodyFunction(Oid funcoid, const char *queryString,
+							int body_location)
 {
 	HeapTuple	langtup;
 	Oid			validator;
@@ -768,8 +775,22 @@ inline_trigger_error_callback(void *arg)
 }
 
 /*
+ * Does the function hold the body of a trigger of any kind?
+ */
+bool
+IsTriggerBodyFunction(HeapTuple proctup)
+{
+	Form_pg_proc procform = (Form_pg_proc) GETSTRUCT(proctup);
+
+	return (procform->prorettype == TRIGGEROID ||
+			procform->prorettype == EVENT_TRIGGEROID) &&
+		procform->prolang == LANG_PLISQL_OID &&
+		!heap_attisnull(proctup, Anum_pg_proc_probin, NULL);
+}
+
+/*
  * If the function holds the body of a trigger, return true and the names that
- * NEW and OLD have in it.
+ * NEW and OLD have in it.  A trigger ON SCHEMA or ON DATABASE has no rows.
  */
 bool
 GetInlineTriggerRowNames(HeapTuple proctup, char **newname, char **oldname)
@@ -798,11 +819,11 @@ GetInlineTriggerRowNames(HeapTuple proctup, char **newname, char **oldname)
 }
 
 /*
- * If the function holds the body of a trigger, return true and that trigger.
+ * Get the trigger in the given catalog whose body the function holds, or
+ * InvalidOid if there is none.
  */
-bool
-GetInlineTriggerOfFunction(Oid funcoid, Oid *trigoid, Oid *relid,
-						   int16 *tgtype)
+static Oid
+get_trigger_of_function(Oid funcoid, Oid trigclass)
 {
 	Oid			result = InvalidOid;
 	HeapTuple	proctup;
@@ -814,11 +835,11 @@ GetInlineTriggerOfFunction(Oid funcoid, Oid *trigoid, Oid *relid,
 	/* Checking for the mark first avoids a scan for all other functions. */
 	proctup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcoid));
 	if (!HeapTupleIsValid(proctup))
-		return false;
-	if (!GetInlineTriggerRowNames(proctup, NULL, NULL))
+		return InvalidOid;
+	if (!IsTriggerBodyFunction(proctup))
 	{
 		ReleaseSysCache(proctup);
-		return false;
+		return InvalidOid;
 	}
 	ReleaseSysCache(proctup);
 
@@ -837,7 +858,7 @@ GetInlineTriggerOfFunction(Oid funcoid, Oid *trigoid, Oid *relid,
 	{
 		Form_pg_depend depform = (Form_pg_depend) GETSTRUCT(tuple);
 
-		if (depform->refclassid == TriggerRelationId &&
+		if (depform->refclassid == trigclass &&
 			depform->deptype == DEPENDENCY_INTERNAL)
 		{
 			result = depform->refobjid;
@@ -847,6 +868,29 @@ GetInlineTriggerOfFunction(Oid funcoid, Oid *trigoid, Oid *relid,
 	systable_endscan(scan);
 	table_close(rel, AccessShareLock);
 
+	return result;
+}
+
+/*
+ * If the function holds the body of a trigger ON SCHEMA or ON DATABASE, return
+ * that trigger, else InvalidOid.
+ */
+Oid
+GetSystemTriggerOfFunction(Oid funcoid)
+{
+	return get_trigger_of_function(funcoid, SystemTriggerRelationId);
+}
+
+/*
+ * If the function holds the body of a table trigger, return true and that
+ * trigger.
+ */
+bool
+GetInlineTriggerOfFunction(Oid funcoid, Oid *trigoid, Oid *relid,
+						   int16 *tgtype)
+{
+	Oid			result = get_trigger_of_function(funcoid, TriggerRelationId);
+
 	if (!OidIsValid(result))
 		return false;
 	if (trigoid != NULL)
@@ -854,6 +898,11 @@ GetInlineTriggerOfFunction(Oid funcoid, Oid *trigoid, Oid *relid,
 
 	if (relid != NULL || tgtype != NULL)
 	{
+		Relation	rel;
+		ScanKeyData key[1];
+		SysScanDesc scan;
+		HeapTuple	tuple;
+
 		rel = table_open(TriggerRelationId, AccessShareLock);
 		ScanKeyInit(&key[0],
 					Anum_pg_trigger_oid,
@@ -884,14 +933,20 @@ GetInlineTriggerOfFunction(Oid funcoid, Oid *trigoid, Oid *relid,
 void
 CheckNotInlineTriggerFunction(Oid funcoid)
 {
+	Oid			trigclass = TriggerRelationId;
 	Oid			trigoid;
-	Oid			relid;
 
-	if (GetInlineTriggerOfFunction(funcoid, &trigoid, &relid, NULL))
+	if (!GetInlineTriggerOfFunction(funcoid, &trigoid, NULL, NULL))
+	{
+		trigclass = SystemTriggerRelationId;
+		trigoid = GetSystemTriggerOfFunction(funcoid);
+	}
+
+	if (OidIsValid(trigoid))
 	{
 		ObjectAddress address;
 
-		ObjectAddressSet(address, TriggerRelationId, trigoid);
+		ObjectAddressSet(address, trigclass, trigoid);
 		ereport(ERROR,
 				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
 				 errmsg("function \"%s\" is the body of a trigger",
@@ -968,10 +1023,22 @@ RenameInlineTriggerFunction(Oid funcoid, Oid trigoid, const char *newtrigname)
 
 	if (GetInlineTriggerOfFunction(funcoid, &owntrigoid, NULL, NULL) &&
 		owntrigoid == trigoid)
-		update_trigger_function(funcoid,
-								choose_function_name(newtrigname,
-													 get_func_namespace(funcoid)),
-								InvalidOid, InvalidOid);
+		RenameTriggerBodyFunction(funcoid, newtrigname);
+}
+
+void
+RenameTriggerBodyFunction(Oid funcoid, const char *newtrigname)
+{
+	update_trigger_function(funcoid,
+							choose_function_name(newtrigname,
+												 get_func_namespace(funcoid)),
+							InvalidOid, InvalidOid);
+}
+
+void
+ChangeTriggerBodyFunctionOwner(Oid funcoid, Oid newowner)
+{
+	update_trigger_function(funcoid, NULL, newowner, InvalidOid);
 }
 
 /*
@@ -1001,7 +1068,8 @@ DropReplacedInlineTriggerFunction(Oid funcoid, Oid trigoid)
  * Execute ALTER TRIGGER or DROP TRIGGER without a table name.
  *
  * Find the table, and execute the equivalent command that names it.  That
- * command does all the permission checks.
+ * command does all the permission checks.  The caller has looked for triggers
+ * ON SCHEMA and ON DATABASE, see IsSystemTriggerCommand.
  */
 void
 ExecOraTrigStmt(OraTrigStmt *stmt, PlannedStmt *pstmt, const char *queryString,
@@ -1009,13 +1077,14 @@ ExecOraTrigStmt(OraTrigStmt *stmt, PlannedStmt *pstmt, const char *queryString,
 				QueryEnvironment *queryEnv, DestReceiver *dest)
 {
 	Oid			relid;
+	Oid			systrigoid;
 	char	   *nspname;
 	char	   *relname;
 	char	   *trigname = strVal(llast(stmt->trigname));
 	Node	   *newstmt = NULL;
 	PlannedStmt *wrapper;
 
-	relid = find_trigger_relation(stmt->trigname, stmt->missing_ok);
+	FindOraTrigger(stmt->trigname, stmt->missing_ok, &relid, &systrigoid);
 	if (!OidIsValid(relid))
 	{
 		ereport(NOTICE,
@@ -1044,7 +1113,7 @@ ExecOraTrigStmt(OraTrigStmt *stmt, PlannedStmt *pstmt, const char *queryString,
 				rel = table_open(relid, AccessShareLock);
 				funcoid = find_inline_function(rel, trigname);
 				if (OidIsValid(funcoid))
-					validate_trigger_function(funcoid, NULL, -1);
+					ValidateTriggerBodyFunction(funcoid, NULL, -1);
 				table_close(rel, NoLock);
 				return;
 			}
@@ -1074,6 +1143,12 @@ ExecOraTrigStmt(OraTrigStmt *stmt, PlannedStmt *pstmt, const char *queryString,
 				newstmt = (Node *) n;
 				break;
 			}
+		case ORA_TRIG_OWNER:
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("cannot change the owner of trigger \"%s\"", trigname),
+					 errdetail("It belongs to the owner of table \"%s\".", relname)));
+			break;
 		case ORA_TRIG_DROP:
 			{
 				DropStmt   *n = makeNode(DropStmt);
@@ -1096,49 +1171,24 @@ ExecOraTrigStmt(OraTrigStmt *stmt, PlannedStmt *pstmt, const char *queryString,
 	wrapper->stmt_location = pstmt->stmt_location;
 	wrapper->stmt_len = pstmt->stmt_len;
 
+	/* The DDL triggers fire for the command that the user gave */
+	SkipDDLEvent(newstmt);
+
 	ProcessUtility(wrapper, queryString, false, context, params, queryEnv,
 				   dest, NULL);
 }
 
 /*
- * Find the table of a trigger from the possibly schema-qualified name of the
- * trigger.  Without a schema, the first one in the search path that has such
- * a trigger counts, as for the names of other objects.
+ * Get the tables that have a trigger with this name.
  */
-static Oid
-find_trigger_relation(List *names, bool missing_ok)
+static List *
+get_trigger_relations(const char *trigname)
 {
-	const char *trigname = NULL;
-	List	   *schemas;
 	List	   *relids = NIL;
 	Relation	tgrel;
 	ScanKeyData key;
 	SysScanDesc scan;
 	HeapTuple	tuple;
-	ListCell   *lc;
-
-	switch (list_length(names))
-	{
-		case 1:
-			trigname = strVal(linitial(names));
-			schemas = fetch_search_path(true);
-			break;
-		case 2:
-			{
-				Oid			nspoid;
-
-				trigname = strVal(lsecond(names));
-				nspoid = LookupExplicitNamespace(strVal(linitial(names)),
-												 missing_ok);
-				schemas = OidIsValid(nspoid) ? list_make1_oid(nspoid) : NIL;
-				break;
-			}
-		default:
-			ereport(ERROR,
-					(errcode(ERRCODE_SYNTAX_ERROR),
-					 errmsg("improper qualified name (too many dotted names): %s",
-							NameListToString(names))));
-	}
 
 	/* No index has the name first, but pg_trigger is seldom large. */
 	tgrel = table_open(TriggerRelationId, AccessShareLock);
@@ -1158,29 +1208,100 @@ find_trigger_relation(List *names, bool missing_ok)
 	systable_endscan(scan);
 	table_close(tgrel, AccessShareLock);
 
-	foreach(lc, schemas)
+	return relids;
+}
+
+/*
+ * Does a table in the schema have a trigger with this name?
+ */
+bool
+SchemaHasTableTrigger(Oid nspoid, const char *trigname)
+{
+	foreach_oid(relid, get_trigger_relations(trigname))
 	{
-		Oid			result = InvalidOid;
-		ListCell   *lc2;
+		if (get_rel_namespace(relid) == nspoid)
+			return true;
+	}
+	return false;
+}
 
-		foreach(lc2, relids)
+/*
+ * Find a trigger from its possibly schema-qualified name.  This returns either
+ * its table, or the OID of a trigger ON SCHEMA or ON DATABASE.  The other one
+ * is InvalidOid, and both are if there is no such trigger.
+ *
+ * Without a schema, the first one in the search path that has such a trigger
+ * counts, as for the names of other objects.
+ */
+void
+FindOraTrigger(List *names, bool missing_ok, Oid *relid, Oid *systrigoid)
+{
+	char	   *nspname;
+	char	   *trigname;
+	List	   *schemas;
+	List	   *relids;
+
+	*relid = InvalidOid;
+	*systrigoid = InvalidOid;
+
+	switch (list_length(names))
+	{
+		case 1:
+			nspname = NULL;
+			trigname = strVal(linitial(names));
+			break;
+		case 2:
+			nspname = strVal(linitial(names));
+			trigname = strVal(lsecond(names));
+			break;
+		default:
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("improper qualified name (too many dotted names): %s",
+							NameListToString(names))));
+	}
+
+	if (nspname != NULL)
+	{
+		Oid			nspoid = LookupExplicitNamespace(nspname, missing_ok);
+
+		schemas = OidIsValid(nspoid) ? list_make1_oid(nspoid) : NIL;
+	}
+	else
+		schemas = fetch_search_path(true);
+
+	relids = get_trigger_relations(trigname);
+
+	foreach_oid(nspoid, schemas)
+	{
+		*systrigoid = GetSystemTriggerOid(trigname, nspoid);
+
+		foreach_oid(id, relids)
 		{
-			Oid			relid = lfirst_oid(lc2);
-
-			if (get_rel_namespace(relid) != lfirst_oid(lc))
+			if (get_rel_namespace(id) != nspoid)
 				continue;
-			if (OidIsValid(result))
+			if (OidIsValid(*relid))
 				ereport(ERROR,
 						(errcode(ERRCODE_AMBIGUOUS_ALIAS),
 						 errmsg("trigger name \"%s\" is not unique",
 								NameListToString(names)),
 						 errdetail("More than one table in schema \"%s\" has a trigger with this name.",
-								   get_namespace_name(lfirst_oid(lc))),
+								   get_namespace_name(nspoid)),
 						 errhint("Specify the table with ON table_name.")));
-			result = relid;
+			*relid = id;
 		}
-		if (OidIsValid(result))
-			return result;
+
+		/* Only CREATE TRIGGER with EXECUTE FUNCTION allows this */
+		if (OidIsValid(*relid) && OidIsValid(*systrigoid))
+			ereport(ERROR,
+					(errcode(ERRCODE_AMBIGUOUS_ALIAS),
+					 errmsg("trigger name \"%s\" is not unique",
+							NameListToString(names)),
+					 errdetail("Schema \"%s\" has a trigger ON SCHEMA or ON DATABASE and a table with a trigger of this name.",
+							   get_namespace_name(nspoid)),
+					 errhint("Rename the trigger of the table with ALTER TRIGGER ... ON table_name.")));
+		if (OidIsValid(*relid) || OidIsValid(*systrigoid))
+			return;
 	}
 
 	if (!missing_ok)
@@ -1188,5 +1309,66 @@ find_trigger_relation(List *names, bool missing_ok)
 				(errcode(ERRCODE_UNDEFINED_OBJECT),
 				 errmsg("trigger \"%s\" does not exist",
 						NameListToString(names))));
-	return InvalidOid;
+}
+
+/*
+ * Prepare the session for running the body of an Oracle-style trigger, or for
+ * its WHEN clause if that runs with the same rights.
+ *
+ * The body runs with the rights of the owner of the table, so the caller must
+ * not be able to choose which objects the names in it refer to: look them up
+ * in the schema of the table (and pg_catalog and sys), and in the temporary
+ * schema only as a last resort.  A trigger ON SCHEMA or ON DATABASE looks them
+ * up in its own schema, and not in the schema public, where others can perhaps
+ * create objects: everybody who uses the database can make it fire.  Also, the
+ * body is in Oracle syntax, even if the session that fires the trigger is in
+ * PostgreSQL mode.
+ *
+ * Returns the GUC nesting level to undo this with, or -1 if the function is
+ * not the body of a trigger.
+ */
+int
+BeginTriggerBody(Oid funcoid)
+{
+	HeapTuple	proctup;
+	bool		isnull;
+	Oid			nspoid;
+	int			nestlevel;
+
+	proctup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcoid));
+	if (!HeapTupleIsValid(proctup))
+		elog(ERROR, "cache lookup failed for function %u", funcoid);
+	if (!IsTriggerBodyFunction(proctup))
+	{
+		ReleaseSysCache(proctup);
+		return -1;
+	}
+	nspoid = ((Form_pg_proc) GETSTRUCT(proctup))->pronamespace;
+
+	nestlevel = NewGUCNestLevel();
+
+	/* The trigger of a temporary table has its search path in proconfig. */
+	(void) SysCacheGetAttr(PROCOID, proctup, Anum_pg_proc_proconfig, &isnull);
+	if (isnull)
+	{
+		char	   *nspname = get_namespace_name(nspoid);
+		bool		table_trigger = GetInlineTriggerRowNames(proctup, NULL, NULL);
+
+		if (nspname == NULL)
+			elog(ERROR, "cache lookup failed for schema %u", nspoid);
+		(void) set_config_option("search_path",
+								 psprintf(table_trigger ?
+										  "%s, public, pg_temp" : "%s, pg_temp",
+										  quote_identifier_normal(nspname)),
+								 PGC_USERSET, PGC_S_SESSION,
+								 GUC_ACTION_SAVE, true, 0, false);
+	}
+	ReleaseSysCache(proctup);
+
+	if (compatible_db != ORA_PARSER)
+		(void) set_config_option("ivorysql.compatible_mode", "oracle",
+								 PGC_USERSET, PGC_S_SESSION,
+								 GUC_ACTION_SAVE, true, 0, false);
+
+	return nestlevel;
 }

@@ -342,9 +342,9 @@ SELECT tgname FROM pg_trigger WHERE tgrelid = 'emp'::regclass;
 SELECT proname FROM pg_proc WHERE proname LIKE '%$trigger%';
 
 -- Not supported
-CREATE TRIGGER bad AFTER LOGON ON DATABASE BEGIN NULL; END;
+CREATE TRIGGER bad AFTER STARTUP ON DATABASE BEGIN NULL; END;
 /
-CREATE TRIGGER bad BEFORE DROP OR TRUNCATE ON SCHEMA BEGIN NULL; END;
+CREATE TRIGGER bad AFTER SERVERERROR ON SCHEMA BEGIN NULL; END;
 /
 
 -- An autonomous transaction, see also plisql_autonomous

@@ -321,6 +321,11 @@
      </row>
 
      <row>
+      <entry><link linkend="catalog-pg-system-trigger"><structname>pg_system_trigger</structname></link></entry>
+      <entry>triggers on schemas and databases</entry>
+     </row>
+
+     <row>
       <entry><link linkend="catalog-pg-tablespace"><structname>pg_tablespace</structname></link></entry>
       <entry>tablespaces within this database cluster</entry>
      </row>
@@ -8389,6 +8394,137 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
    </tgroup>
   </table>
  </sect1>
+
+ <sect1 id="catalog-pg-system-trigger">
+  <title><structname>pg_system_trigger</structname></title>
+
+  <indexterm zone="catalog-pg-system-trigger">
+   <primary>pg_system_trigger</primary>
+  </indexterm>
+
+  <para>
+   The catalog <structname>pg_system_trigger</structname> stores triggers
+   <literal>ON SCHEMA</literal> and <literal>ON DATABASE</literal>, which
+   <productname>Oracle</productname> mode has.  See <xref
+   linkend="ivorysql-ora-system-triggers"/>.
+  </para>
+
+  <table>
+   <title><structname>pg_system_trigger</structname> Columns</title>
+   <tgroup cols="1">
+    <thead>
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       Column Type
+      </para>
+      <para>
+       Description
+      </para></entry>
+     </row>
+    </thead>
+
+    <tbody>
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>oid</structfield> <type>oid</type>
+      </para>
+      <para>
+       Row identifier
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>stgname</structfield> <type>name</type>
+      </para>
+      <para>
+       Name of the trigger
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>stgnamespace</structfield> <type>oid</type>
+       (references <link linkend="catalog-pg-namespace"><structname>pg_namespace</structname></link>.<structfield>oid</structfield>)
+      </para>
+      <para>
+       The schema that contains the trigger
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>stgowner</structfield> <type>oid</type>
+       (references <link linkend="catalog-pg-authid"><structname>pg_authid</structname></link>.<structfield>oid</structfield>)
+      </para>
+      <para>
+       Owner of the trigger
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>stgfoid</structfield> <type>oid</type>
+       (references <link linkend="catalog-pg-proc"><structname>pg_proc</structname></link>.<structfield>oid</structfield>)
+      </para>
+      <para>
+       The function with the body of the trigger
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>stgschema</structfield> <type>oid</type>
+       (references <link linkend="catalog-pg-namespace"><structname>pg_namespace</structname></link>.<structfield>oid</structfield>)
+      </para>
+      <para>
+       The schema that the trigger is on, or zero for <literal>ON
+       DATABASE</literal>
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>stgevents</structfield> <type>int4</type>
+      </para>
+      <para>
+       Bit mask of the events for which the trigger fires
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>stgbefore</structfield> <type>bool</type>
+      </para>
+      <para>
+       True if the trigger fires before the event
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>stgenabled</structfield> <type>bool</type>
+      </para>
+      <para>
+       True if the trigger is enabled
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>stgqual</structfield> <type>pg_node_tree</type>
+      </para>
+      <para>
+       Expression tree (in <function>nodeToString()</function>
+       representation) for the trigger's <literal>WHEN</literal> condition, or null
+       if none
+      </para></entry>
+     </row>
+    </tbody>
+   </tgroup>
+  </table>
+ </sect1>
+
 
  <sect1 id="catalog-pg-tablespace">
   <title><structname>pg_tablespace</structname></title>

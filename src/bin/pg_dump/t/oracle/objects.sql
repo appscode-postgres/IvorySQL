@@ -444,7 +444,23 @@ CREATE TABLE own_table (id number PRIMARY KEY);
 INSERT INTO own_table VALUES (42);
 CREATE PROCEDURE own_proc IS BEGIN NULL; END;
 /
+-- triggers on the schema, one of them disabled
+CREATE TRIGGER own_ddl AFTER CREATE OR DROP ON SCHEMA
+BEGIN RAISE INFO '% % %', ora_sysevent, ora_dict_obj_type, ora_dict_obj_name; END;
+/
+CREATE TRIGGER own_off BEFORE DDL ON SCHEMA DISABLE
+BEGIN raise_application_error(-20001, 'no DDL'); END;
+/
+CREATE TRIGGER own_logon AFTER LOGON ON SCHEMA
+BEGIN EXECUTE IMMEDIATE 'ALTER SESSION SET nls_date_format = ''YYYY'''; END;
+/
+CREATE TRIGGER own_logoff BEFORE LOGOFF ON SCHEMA WHEN (1 = 2) BEGIN NULL; END;
+/
 RESET ROLE;
+-- and one on the database
+CREATE TRIGGER ora_user.db_comment BEFORE COMMENT ON DATABASE WHEN (ora_dict_obj_owner = 'ORA_USER')
+CALL raise_application_error(-20002, ora_dict_obj_name || ' gets no comment')
+/
 SET search_path = app;
 
 -- USER, and a default that follows an OUT argument

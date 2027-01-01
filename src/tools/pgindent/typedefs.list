@@ -601,6 +601,7 @@ CreateStmt
 CreateStmtContext
 CreateSubscriptionStmt
 CreateSynonymStmt
+CreateSystemTrigStmt
 CreateTableAsStmt
 CreateTableSpaceStmt
 CreateTransformStmt
@@ -653,6 +654,7 @@ DatumTupleFields
 DbInfo
 DbInfoArr
 DbLocaleInfo
+DDLObject
 DdlOptType
 DdlOption
 DeClonePtrType
@@ -951,6 +953,7 @@ FormData_pg_statistic_ext_data
 FormData_pg_subscription
 FormData_pg_subscription_rel
 FormData_pg_synonym
+FormData_pg_system_trigger
 FormData_pg_tablespace
 FormData_pg_transform
 FormData_pg_trigger
@@ -1013,6 +1016,7 @@ Form_pg_statistic_ext_data
 Form_pg_subscription
 Form_pg_subscription_rel
 Form_pg_synonym
+Form_pg_system_trigger
 Form_pg_tablespace
 Form_pg_transform
 Form_pg_trigger
@@ -1914,6 +1918,7 @@ OprProofCacheEntry
 OprProofCacheKey
 OrArgIndexMatch
 OraAlterPartitionStmt
+OraDDLEvent
 OraPartition
 OraPartitionAction
 OraPartitionBoundKind
@@ -1921,6 +1926,7 @@ OraPartitionContext
 OraPartitionDef
 OraPartitionDefs
 OraPartitionRef
+OraSystemEvent
 OraTrigAction
 OraTrigStmt
 OuterJoinClauseInfo
@@ -3092,6 +3098,7 @@ SysloggerStartupData
 SystemRowsSamplerData
 SystemSamplerData
 SystemTimeSamplerData
+SystemTriggerItem
 TAPtype
 TAR_MEMBER
 TBMIterateResult

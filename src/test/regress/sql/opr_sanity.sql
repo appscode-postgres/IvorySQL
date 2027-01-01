@@ -347,14 +347,16 @@ FROM pg_proc as p1
 WHERE proargmodes IS NOT NULL AND proargnames IS NOT NULL AND
     array_length(proargmodes,1) <> array_length(proargnames,1);
 
--- Check that proallargtypes matches proargtypes
+-- Check that proallargtypes matches proargtypes.  In PL/iSQL, OUT arguments
+-- belong to the signature.
 SELECT p1.oid, p1.proname, p1.proargtypes, p1.proallargtypes, p1.proargmodes
 FROM pg_proc as p1
 WHERE proallargtypes IS NOT NULL AND
   ARRAY(SELECT unnest(proargtypes)) <>
   ARRAY(SELECT proallargtypes[i]
         FROM generate_series(1, array_length(proallargtypes, 1)) g(i)
-        WHERE proargmodes IS NULL OR proargmodes[i] IN ('i', 'b', 'v'));
+        WHERE proargmodes IS NULL OR proargmodes[i] IN ('i', 'b', 'v')) AND
+  prolang NOT IN (SELECT oid FROM pg_language WHERE lanname = 'plisql');
 
 -- Check for type of the variadic array parameter's elements.
 -- provariadic should be ANYOID if the type of the last element is ANYOID,

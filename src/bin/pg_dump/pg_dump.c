@@ -328,6 +328,7 @@ static void dumpRule(Archive *fout, const RuleInfo *rinfo);
 static void dumpAgg(Archive *fout, const AggInfo *agginfo);
 static void dumpTrigger(Archive *fout, const TriggerInfo *tginfo);
 static void dumpEventTrigger(Archive *fout, const EventTriggerInfo *evtinfo);
+static void dumpSystemTrigger(Archive *fout, const SystemTriggerInfo *stginfo);
 static void dumpTable(Archive *fout, const TableInfo *tbinfo);
 static void dumpTableSchema(Archive *fout, const TableInfo *tbinfo);
 static void appendForceViewStmt(Archive *fout, PQExpBuffer q,
@@ -9907,6 +9908,69 @@ getEventTriggers(Archive *fout)
 }
 
 /*
+ * getSystemTriggers
+ *	  get information about Oracle's triggers ON SCHEMA and ON DATABASE
+ */
+void
+getSystemTriggers(Archive *fout)
+{
+	PGresult   *res;
+	int			ntups;
+	SystemTriggerInfo *stginfo;
+	int			i_tableoid;
+	int			i_oid;
+	int			i_stgname;
+	int			i_stgnamespace;
+	int			i_stgowner;
+	int			i_definition;
+
+	/* The catalog does not exist in all versions */
+	res = ExecuteSqlQuery(fout,
+						  "SELECT 1 FROM pg_catalog.pg_class c "
+						  "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+						  "WHERE n.nspname = 'pg_catalog' AND c.relname = 'pg_system_trigger'",
+						  PGRES_TUPLES_OK);
+	ntups = PQntuples(res);
+	PQclear(res);
+	if (ntups == 0)
+		return;
+
+	res = ExecuteSqlQuery(fout,
+						  "SELECT tableoid, oid, stgname, stgnamespace, stgowner, "
+						  "pg_catalog.pg_get_system_triggerdef(oid) AS definition "
+						  "FROM pg_catalog.pg_system_trigger "
+						  "ORDER BY oid",
+						  PGRES_TUPLES_OK);
+	ntups = PQntuples(res);
+	stginfo = pg_malloc0_array(SystemTriggerInfo, ntups);
+
+	i_tableoid = PQfnumber(res, "tableoid");
+	i_oid = PQfnumber(res, "oid");
+	i_stgname = PQfnumber(res, "stgname");
+	i_stgnamespace = PQfnumber(res, "stgnamespace");
+	i_stgowner = PQfnumber(res, "stgowner");
+	i_definition = PQfnumber(res, "definition");
+
+	for (int i = 0; i < ntups; i++)
+	{
+		stginfo[i].dobj.objType = DO_SYSTEM_TRIGGER;
+		stginfo[i].dobj.catId.tableoid = atooid(PQgetvalue(res, i, i_tableoid));
+		stginfo[i].dobj.catId.oid = atooid(PQgetvalue(res, i, i_oid));
+		AssignDumpId(&stginfo[i].dobj);
+		stginfo[i].dobj.name = pg_strdup(PQgetvalue(res, i, i_stgname));
+		stginfo[i].dobj.namespace =
+			findNamespace(atooid(PQgetvalue(res, i, i_stgnamespace)));
+		stginfo[i].rolname = getRoleName(PQgetvalue(res, i, i_stgowner));
+		stginfo[i].definition = pg_strdup(PQgetvalue(res, i, i_definition));
+
+		/* Decide whether we want to dump it */
+		selectDumpableObject(&(stginfo[i].dobj), fout);
+	}
+
+	PQclear(res);
+}
+
+/*
  * getProcLangs
  *	  get basic information about every procedural language in the system
  *
@@ -12850,6 +12914,9 @@ dumpDumpableObject(Archive *fout, DumpableObject *dobj)
 			break;
 		case DO_EVENT_TRIGGER:
 			dumpEventTrigger(fout, (const EventTriggerInfo *) dobj);
+			break;
+		case DO_SYSTEM_TRIGGER:
+			dumpSystemTrigger(fout, (const SystemTriggerInfo *) dobj);
 			break;
 		case DO_CONSTRAINT:
 			dumpConstraint(fout, (const ConstraintInfo *) dobj);
@@ -21807,6 +21874,85 @@ dumpTrigger(Archive *fout, const TriggerInfo *tginfo)
 }
 
 /*
+ * Append a statement that only Oracle mode knows.
+ */
+static void
+appendOracleStmt(Archive *fout, PQExpBuffer q, const char *stmt)
+{
+	if (db_mode == DB_ORACLE)
+		appendPQExpBuffer(q, "%s;\n", stmt);
+	else
+		appendOracleTriggerStmt(fout, q, stmt);
+}
+
+/*
+ * dumpSystemTrigger
+ *	  write the declaration of one trigger ON SCHEMA or ON DATABASE
+ *
+ * A trigger ON SCHEMA gets the owner of the schema when it is created.  That
+ * isn't always the owner that it had, and then it must not fire.  Therefore
+ * another entry sets the owner; a superuser has to restore it, unless it does
+ * nothing.  Neither entry names the owner, since pg_restore would execute them
+ * as that user if it uses SET SESSION AUTHORIZATION.
+ */
+static void
+dumpSystemTrigger(Archive *fout, const SystemTriggerInfo *stginfo)
+{
+	DumpOptions *dopt = fout->dopt;
+	PQExpBuffer query;
+	PQExpBuffer delqry;
+	char	   *qname;
+	char	   *stmt;
+
+	/* Do nothing if not dumping schema */
+	if (!dopt->dumpSchema)
+		return;
+	if ((stginfo->dobj.dump & DUMP_COMPONENT_DEFINITION) == 0)
+		return;
+
+	query = createPQExpBuffer();
+	delqry = createPQExpBuffer();
+	qname = pg_strdup(fmtQualifiedDumpable(stginfo));
+
+	appendOracleStmt(fout, query, stginfo->definition);
+	addStatementSlash(fout, query);
+
+	stmt = psprintf("DROP TRIGGER %s", qname);
+	appendOracleStmt(fout, delqry, stmt);
+	free(stmt);
+
+	ArchiveEntry(fout, stginfo->dobj.catId, stginfo->dobj.dumpId,
+				 ARCHIVE_OPTS(.tag = stginfo->dobj.name,
+							  .namespace = stginfo->dobj.namespace->dobj.name,
+							  .description = "SYSTEM TRIGGER",
+							  .section = SECTION_POST_DATA,
+							  .createStmt = query->data,
+							  .dropStmt = delqry->data));
+
+	if (!dopt->outputNoOwner)
+	{
+		resetPQExpBuffer(query);
+		stmt = psprintf("ALTER TRIGGER %s OWNER TO %s", qname,
+						fmtId(stginfo->rolname));
+		appendOracleStmt(fout, query, stmt);
+		free(stmt);
+
+		ArchiveEntry(fout, nilCatalogId, createDumpId(),
+					 ARCHIVE_OPTS(.tag = stginfo->dobj.name,
+								  .namespace = stginfo->dobj.namespace->dobj.name,
+								  .description = "SYSTEM TRIGGER OWNER",
+								  .section = SECTION_POST_DATA,
+								  .createStmt = query->data,
+								  .deps = &(stginfo->dobj.dumpId),
+								  .nDeps = 1));
+	}
+
+	destroyPQExpBuffer(query);
+	destroyPQExpBuffer(delqry);
+	free(qname);
+}
+
+/*
  * dumpEventTrigger
  *	  write the declaration of one user-defined event trigger
  */
@@ -22605,6 +22751,7 @@ addBoundaryDependencies(DumpableObject **dobjs, int numObjs,
 			case DO_REFRESH_MATVIEW:
 			case DO_TRIGGER:
 			case DO_EVENT_TRIGGER:
+			case DO_SYSTEM_TRIGGER:
 			case DO_DEFAULT_ACL:
 			case DO_POLICY:
 			case DO_PUBLICATION:

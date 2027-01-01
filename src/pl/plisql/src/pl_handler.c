@@ -20,6 +20,7 @@
 #include "catalog/namespace.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
+#include "commands/ora_trigger.h"
 #include "funcapi.h"
 #include "miscadmin.h"
 #include "plisql.h"
@@ -816,8 +817,8 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 		return get_deterministic_result(fcinfo, last_deterministic_call);
 
 	/* The body of an Oracle-style trigger is compiled and run in its own way */
-	if (CALLED_AS_TRIGGER(fcinfo))
-		save_nestlevel = plisql_begin_inline_trigger(fcinfo->flinfo->fn_oid);
+	if (CALLED_AS_TRIGGER(fcinfo) || CALLED_AS_EVENT_TRIGGER(fcinfo))
+		save_nestlevel = BeginTriggerBody(fcinfo->flinfo->fn_oid);
 
 	nonatomic = fcinfo->context &&
 		IsA(fcinfo->context, CallContext) &&
@@ -1317,13 +1318,14 @@ plisql_test_compile(void *arg)
 		MemSet(&trigdata, 0, sizeof(trigdata));
 		trigdata.type = T_TriggerData;
 		fake_fcinfo->context = (Node *) &trigdata;
-		save_nestlevel = plisql_begin_inline_trigger(test->funcoid);
+		save_nestlevel = BeginTriggerBody(test->funcoid);
 	}
 	else if (test->is_event_trigger)
 	{
 		MemSet(&etrigdata, 0, sizeof(etrigdata));
 		etrigdata.type = T_EventTriggerData;
 		fake_fcinfo->context = (Node *) &etrigdata;
+		save_nestlevel = BeginTriggerBody(test->funcoid);
 	}
 
 	PG_TRY();

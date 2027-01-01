@@ -1907,7 +1907,7 @@ plisql_exec_event_trigger(PLiSQL_function * func, EventTriggerData *trigdata)
 	 */
 	estate.err_text = NULL;
 	rc = exec_toplevel_block(&estate, func->action);
-	if (rc != PLISQL_RC_RETURN)
+	if (rc != PLISQL_RC_RETURN && !func->fn_inline_trigger)
 	{
 		estate.err_text = NULL;
 		ereport(ERROR,

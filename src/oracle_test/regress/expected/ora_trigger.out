@@ -563,12 +563,12 @@ SELECT proname FROM pg_proc WHERE proname LIKE '%$trigger%';
 (0 rows)
 
 -- Not supported
-CREATE TRIGGER bad AFTER LOGON ON DATABASE BEGIN NULL; END;
+CREATE TRIGGER bad AFTER STARTUP ON DATABASE BEGIN NULL; END;
 /
-ERROR:  triggers on DDL or database events are not supported in Oracle syntax at character 26
-CREATE TRIGGER bad BEFORE DROP OR TRUNCATE ON SCHEMA BEGIN NULL; END;
+ERROR:  triggers for the event STARTUP are not supported at character 26
+CREATE TRIGGER bad AFTER SERVERERROR ON SCHEMA BEGIN NULL; END;
 /
-ERROR:  triggers on DDL or database events are not supported in Oracle syntax at character 27
+ERROR:  triggers for the event SERVERERROR are not supported at character 26
 -- An autonomous transaction, see also plisql_autonomous
 CREATE TRIGGER autonomous AFTER UPDATE ON emp
 DECLARE

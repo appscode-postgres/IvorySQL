@@ -26,6 +26,7 @@
 #include "catalog/pg_database.h"
 #include "catalog/pg_namespace.h"
 #include "commands/event_trigger.h"
+#include "commands/ora_system_trigger.h"
 #include "commands/schemacmds.h"
 #include "miscadmin.h"
 #include "parser/parse_utilcmd.h"
@@ -589,6 +590,8 @@ AlterSchemaOwner_internal(HeapTuple tup, Relation rel, Oid newOwnerId)
 		/* Update owner dependency reference */
 		changeDependencyOnOwner(NamespaceRelationId, nspForm->oid,
 								newOwnerId);
+		ReportInactiveSystemTriggers(nspForm->oid, nspForm->nspowner,
+									 newOwnerId);
 	}
 
 	InvokeObjectPostAlterHook(NamespaceRelationId,

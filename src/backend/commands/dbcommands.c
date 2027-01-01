@@ -47,6 +47,7 @@
 #include "commands/dbcommands.h"
 #include "commands/dbcommands_xlog.h"
 #include "commands/defrem.h"
+#include "commands/ora_system_trigger.h"
 #include "commands/seclabel.h"
 #include "commands/tablespace.h"
 #include "common/file_perm.h"
@@ -2793,6 +2794,9 @@ AlterDatabaseOwner(const char *dbname, Oid newOwnerId)
 
 		/* Update owner dependency reference */
 		changeDependencyOnOwner(DatabaseRelationId, db_id, newOwnerId);
+		if (db_id == MyDatabaseId)
+			ReportInactiveSystemTriggers(InvalidOid, datForm->datdba,
+										 newOwnerId);
 	}
 
 	InvokeObjectPostAlterHook(DatabaseRelationId, db_id, 0);

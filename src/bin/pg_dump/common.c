@@ -216,6 +216,9 @@ getSchemaData(Archive *fout, int *numTablesPtr)
 	pg_log_info("reading event triggers");
 	getEventTriggers(fout);
 
+	pg_log_info("reading triggers on schemas and databases");
+	getSystemTriggers(fout);
+
 	/* Identify extension configuration tables that should be dumped */
 	pg_log_info("finding extension tables");
 	processExtensionTables(fout, extinfo, numExtensions);

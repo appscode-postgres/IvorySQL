@@ -87,7 +87,8 @@ CATALOG_HEADERS := \
 	pg_package_body.h \
 	pg_force_view.h \
 	pg_synonym.h \
-	pg_context.h
+	pg_context.h \
+	pg_system_trigger.h
 
 GENERATED_HEADERS := $(CATALOG_HEADERS:%.h=%_d.h)
 

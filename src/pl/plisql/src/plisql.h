@@ -2286,7 +2286,6 @@ extern bool plisql_trigger_rec_is_readonly(PLiSQL_rec *rec);
 extern int	plisql_trigger_rec_errmsg(PLiSQL_rec *rec);
 extern bool plisql_is_trigger_predicate(PLiSQL_datum *datum);
 extern Datum plisql_trigger_updated_columns(TriggerData *trigdata);
-extern int	plisql_begin_inline_trigger(Oid funcoid);
 
 /*
  * Functions in pl_savepoint.c

@@ -11099,6 +11099,11 @@ SET XML OPTION { DOCUMENT | CONTENT };
        is the default value. Only superusers and users with the appropriate
        <literal>SET</literal> privilege can change this setting.
       </para>
+      <para>
+       This also applies to triggers <literal>ON SCHEMA</literal> and
+       <literal>ON DATABASE</literal>, see <xref
+       linkend="ivorysql-ora-system-triggers"/>.
+      </para>
      </listitem>
      </varlistentry>
 
