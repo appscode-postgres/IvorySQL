@@ -88,7 +88,7 @@ SELECT sessiontimezone FROM dual;
  +01:00
 (1 row)
 
-SELECT parameter, value FROM nls_session_parameters WHERE parameter NOT IN ('NLS_SORT', 'NLS_COMP') ORDER BY parameter;
+SELECT parameter, value FROM nls_session_parameters WHERE parameter NOT IN ('NLS_SORT', 'NLS_COMP') ORDER BY parameter COLLATE "C";
         parameter        |            value             
 -------------------------+------------------------------
  NLS_CALENDAR            | GREGORIAN
@@ -102,9 +102,9 @@ SELECT parameter, value FROM nls_session_parameters WHERE parameter NOT IN ('NLS
  NLS_NCHAR_CONV_EXCP     | FALSE
  NLS_NUMERIC_CHARACTERS  | .,
  NLS_TERRITORY           | AMERICA
- NLS_TIME_FORMAT         | HH.MI.SSXFF AM
  NLS_TIMESTAMP_FORMAT    | DD-MON-RR HH.MI.SSXFF AM
  NLS_TIMESTAMP_TZ_FORMAT | DD-MON-RR HH.MI.SSXFF AM TZR
+ NLS_TIME_FORMAT         | HH.MI.SSXFF AM
  NLS_TIME_TZ_FORMAT      | HH.MI.SSXFF AM TZR
 (15 rows)
 

@@ -827,16 +827,17 @@ as               | YES
 ir               | NO
 
 \x
-SELECT * FROM user_trigger_ordering ORDER BY trigger_name, referenced_trigger_name;
- trigger_name | referenced_trigger_owner | referenced_trigger_name | ordering_type 
---------------+--------------------------+-------------------------+---------------
- AI           | UBUNTU                   | AF                      | PRECEDES
- TA           | UBUNTU                   | TZ                      | FOLLOWS
- TB           | UBUNTU                   | TA                      | FOLLOWS
- TB           | UBUNTU                   | TZ                      | FOLLOWS
- TD           | UBUNTU                   | TZ                      | PRECEDES
- TE           | UBUNTU                   | TA                      | FOLLOWS
- ZE           | UBUNTU                   | ZD                      | FOLLOWS
+SELECT trigger_name, referenced_trigger_owner = UPPER(USER) AS own, referenced_trigger_name, ordering_type
+  FROM user_trigger_ordering ORDER BY trigger_name, referenced_trigger_name;
+ trigger_name | own | referenced_trigger_name | ordering_type 
+--------------+-----+-------------------------+---------------
+ AI           | t   | AF                      | PRECEDES
+ TA           | t   | TZ                      | FOLLOWS
+ TB           | t   | TA                      | FOLLOWS
+ TB           | t   | TZ                      | FOLLOWS
+ TD           | t   | TZ                      | PRECEDES
+ TE           | t   | TA                      | FOLLOWS
+ ZE           | t   | ZD                      | FOLLOWS
 (7 rows)
 
 SELECT trigger_name, event_manipulation, action_order, action_condition, left(action_statement, 20), action_orientation, action_timing FROM information_schema.triggers WHERE event_object_table = 'z1' ORDER BY 1, 2, 7, 6;

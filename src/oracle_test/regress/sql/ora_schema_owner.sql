@@ -75,7 +75,7 @@ CREATE OPERATOR regress_so_user.=== (LEFTARG = int, RIGHTARG = int, FUNCTION = p
 CREATE OPERATOR CLASS regress_so_user.oc FOR TYPE int USING hash AS OPERATOR 1 pg_catalog.=;
 CREATE TEXT SEARCH CONFIGURATION regress_so_user.cfg (COPY = pg_catalog.simple);
 CREATE TEXT SEARCH DICTIONARY regress_so_user.dict (TEMPLATE = pg_catalog.simple);
-SELECT kind, name, owner FROM regress_so_admin_owners WHERE nspname = 'regress_so_user' AND owner::text LIKE 'regress%' ORDER BY 1, 2;
+SELECT kind, name, owner FROM regress_so_admin_owners WHERE nspname = 'regress_so_user' AND owner::text LIKE 'regress%' ORDER BY kind COLLATE "C", name COLLATE "C";
 
 -- the routines and the trigger have the rights of the user, and the query of
 -- a materialized view, too; that of CREATE TABLE AS has those of the creator
