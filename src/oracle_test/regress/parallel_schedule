@@ -302,3 +302,9 @@ test: ora_system_privileges
 # ----------
 
 test: ora_decode
+
+# ----------
+# MERGE and INSERT ALL into views
+# ----------
+
+test: ora_merge_view

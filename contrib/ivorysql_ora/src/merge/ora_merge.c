@@ -352,8 +352,38 @@ lmerge_matched:
 					Assert(oldtuple == NULL);
 
 					result = ExecUpdateAct(context, resultRelInfo, tupleid,
-										   NULL, newslot, mtstate->canSetTag,
+										   NULL, newslot, canSetTag,
 										   &updateCxt);
+
+					/*
+					 * As in ExecMergeMatched(), if the row was moved to
+					 * another partition, the UPDATE has been turned into a
+					 * DELETE and an INSERT: the row is counted, its triggers
+					 * are fired and the RETURNING tuple (if any) is projected
+					 * already.
+					 */
+					if (result == TM_Ok && updateCxt.crossPartUpdate)
+					{
+						mtstate->mt_merge_updated += 1;
+						rslot = context->cpUpdateReturningSlot;
+
+						/*
+						 * We don't know where the new row is, so it can't be
+						 * deleted.
+						 */
+						if (ld &&
+							((MergeActionState *) lfirst(ld))->mas_action->commandType == CMD_DELETE)
+						{
+							del = (MergeActionState *) lfirst(ld);
+							econtext->ecxt_scantuple = newslot;
+							if (ExecQual(del->mas_whenqual, econtext))
+								ereport(ERROR,
+										(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+										 errmsg("MERGE cannot delete a row that it moves to another partition"),
+										 errhint("Delete the row with a separate DELETE statement.")));
+						}
+						goto out;
+					}
 				}
 				if (result == TM_Ok)
 				{
@@ -374,13 +404,32 @@ lmerge_matched:
 						econtext->ecxt_scantuple = newslot;
 						if (ExecQual(del->mas_whenqual, econtext))
 						{
-							/* Fire row-level before delete trigger */
-							if (!ExecDeletePrologue(context, resultRelInfo, &newslot->tts_tid, NULL, NULL, &result))
-							{
-								if (result == TM_Ok)
-									goto out;	/* "do nothing" */
+							HeapTuple	deltuple;
+							bool		should_free;
+							bool		do_delete;
+
+							/* The DELETE policies apply to the updated row */
+							if (resultRelInfo->ri_WithCheckOptions)
+								ExecWithCheckOptions(WCO_RLS_MERGE_DELETE_CHECK,
+													 resultRelInfo, newslot,
+													 estate);
+
+							/*
+							 * Fire row-level before delete trigger.  Give it
+							 * the row itself: it was made by this command, so
+							 * it can't be locked and fetched by its TID.
+							 */
+							deltuple = ExecFetchSlotHeapTuple(newslot, true,
+															  &should_free);
+							do_delete = ExecDeletePrologue(context, resultRelInfo,
+														   NULL, deltuple, NULL,
+														   &result);
+							if (should_free)
+								heap_freetuple(deltuple);
+
+							/* If a trigger said "do nothing", the row stays */
+							if (!do_delete)
 								break;
-							}
 							result = execDelete4Merge(context, resultRelInfo, &newslot->tts_tid, false);
 							if (result == TM_Ok)
 							{
@@ -475,6 +524,11 @@ lmerge_matched:
 								*inputslot;
 					LockTupleMode lockmode;
 
+					if (IsolationUsesXactSnapshot())
+						ereport(ERROR,
+								(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+								 errmsg("could not serialize access due to concurrent update")));
+
 					/*
 					 * The target tuple was concurrently updated by some other
 					 * transaction.  If we are currently processing a MATCHED
@@ -514,7 +568,7 @@ lmerge_matched:
 							 * the tuple moved, and setting our current
 							 * resultRelInfo to that.
 							 */
-							if (ItemPointerIndicatesMovedPartitions(&context->tmfd.ctid))
+							if (ItemPointerIndicatesMovedPartitions(tupleid))
 								ereport(ERROR,
 										 (errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 										 errmsg("tuple to be merged was already moved to another partition due to concurrent update")));
@@ -562,12 +616,12 @@ lmerge_matched:
 									if (ItemPointerIsValid(&lockedtid))
 										UnlockTuple(resultRelInfo->ri_RelationDesc, &lockedtid,
 													InplaceUpdateTupleLock);
-									LockTuple(resultRelInfo->ri_RelationDesc, &context->tmfd.ctid,
+									LockTuple(resultRelInfo->ri_RelationDesc, tupleid,
 											  InplaceUpdateTupleLock);
-									lockedtid = context->tmfd.ctid;
+									lockedtid = *tupleid;
 								}
 								if (!table_tuple_fetch_row_version(resultRelationDesc,
-																   &context->tmfd.ctid,
+																   tupleid,
 																   SnapshotAny,
 																   resultRelInfo->ri_oldTupleSlot))
 									elog(ERROR, "failed to fetch the target tuple");
@@ -832,9 +886,12 @@ IvytransformMergeStmt(ParseState *pstate, MergeStmt *stmt)
 					   pstate->p_target_nsitem->p_names->aliasname),
 				errdetail("The name is used both as MERGE target table and data source."));
 
-	qry->targetList = expandNSItemAttrs(pstate, nsitem, 0, false,
-										exprLocation(stmt->sourceRelation));
-
+	/*
+	 * There's no need for a targetlist here; it'll be set up by
+	 * preprocess_targetlist later.  The rewriter would take one for a list of
+	 * target columns if the target is a view.
+	 */
+	qry->targetList = NIL;
 	qry->rtable = pstate->p_rtable;
 	qry->rteperminfos = pstate->p_rteperminfos;
 

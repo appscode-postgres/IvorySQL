@@ -232,6 +232,12 @@ UPDATE [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ * ]
       generated column, specifying this is permitted but merely specifies the
       normal behavior of computing the column from its generation expression.
      </para>
+     <para>
+      In Oracle compatibility mode, a column of a view can only be set to
+      <literal>DEFAULT</literal> if the view itself has a default for it
+      (see <xref linkend="sql-alterview"/>); otherwise
+      <literal>ORA-32575</literal> is raised.
+     </para>
     </listitem>
    </varlistentry>
 

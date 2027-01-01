@@ -1142,6 +1142,21 @@ rewriteTargetListIU(List *targetList,
 			new_expr = build_column_default(target_relation, attrno);
 
 			/*
+			 * The default of the base table's column isn't known here, and
+			 * storing a NULL instead would be wrong.  Oracle doesn't allow
+			 * DEFAULT here either.
+			 */
+			if (!new_expr && commandType == CMD_UPDATE &&
+				compatible_db == ORA_PARSER &&
+				target_relation->rd_rel->relkind == RELKIND_VIEW)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("ORA-32575: Explicit column default is not supported for modifying the views"),
+						 errdetail("Column \"%s\" of view \"%s\" has no default value of its own.",
+								   NameStr(att_tup->attname),
+								   RelationGetRelationName(target_relation))));
+
+			/*
 			 * If there is no default (ie, default is effectively NULL), we
 			 * can omit the tlist entry in the INSERT case, since the planner
 			 * can insert a NULL for itself, and there's no point in spending

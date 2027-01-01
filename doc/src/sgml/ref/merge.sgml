@@ -479,6 +479,12 @@ MERGE INTO [ ONLY ] <replaceable class="parameter">target_table_name</replaceabl
       Set the column to its default value (which will be <literal>NULL</literal>
       if no specific default expression has been assigned to it).
      </para>
+     <para>
+      In Oracle compatibility mode, <command>UPDATE</command> can only set a
+      column of a view to <literal>DEFAULT</literal> if the view itself has a default for it
+      (see <xref linkend="sql-alterview"/>); otherwise
+      <literal>ORA-32575</literal> is raised.
+     </para>
     </listitem>
    </varlistentry>
 

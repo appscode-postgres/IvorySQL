@@ -57,6 +57,7 @@ test: insert-conflict-specconflict
 test: insert-conflict-do-select
 test: merge-insert-update
 test: merge-join
+test: merge-updated-twice
 test: delete-abort-savept
 test: delete-abort-savept-2
 test: aborted-keyrevoke
