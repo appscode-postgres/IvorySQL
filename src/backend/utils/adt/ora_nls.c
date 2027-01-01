@@ -64,37 +64,38 @@
  * The first one is the default.  The values are those of Oracle's documentation
  * and what is usual in the country.  The short dates (DS) of Belgium and
  * Luxembourg are those of the Unicode CLDR 48, locales nl_BE, fr_BE, de_LU and
- * lb.  Strings are in UTF-8.
+ * lb.  The order of the long dates (DL) is that of Oracle's documentation for
+ * America and Germany, and of the CLDR for the others.  Strings are in UTF-8.
  */
 static const OraTerritory territories[] = {
 	{"AMERICA", "DD-MON-RR", "DD-MON-RR HH.MI.SSXFF AM", "DD-MON-RR HH.MI.SSXFF AM TZR",
 		"HH.MI.SSXFF AM", "HH.MI.SSXFF AM TZR", ".,", "$", "$", "USD",
-	0, false, false},
+	0, false, false, ORA_LONG_DATE_AMERICAN},
 	/* the currency is left alone: not every encoding has the sign */
 	{"CHINA", "DD-MON-RR", "DD-MON-RR HH.MI.SSXFF AM", "DD-MON-RR HH.MI.SSXFF AM TZR",
 		"HH.MI.SSXFF AM", "HH.MI.SSXFF AM TZR", ".,", NULL, NULL, "CNY",
-	0, false, false},
+	0, false, false, ORA_LONG_DATE_NONE},
 	{"GERMANY", "DD.MM.RR", "DD.MM.RR HH24:MI:SSXFF", "DD.MM.RR HH24:MI:SSXFF TZR",
 		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ",.", EURO, "EUR", "EUR",
-	'.', false, true},
+	'.', false, true, ORA_LONG_DATE_GERMAN},
 	{"AUSTRIA", "DD.MM.RR", "DD.MM.RR HH24:MI:SSXFF", "DD.MM.RR HH24:MI:SSXFF TZR",
 		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ",.", EURO, "EUR", "EUR",
-	'.', false, true},
+	'.', false, true, ORA_LONG_DATE_GERMAN},
 	{"SWITZERLAND", "DD.MM.RR", "DD.MM.RR HH24:MI:SSXFF", "DD.MM.RR HH24:MI:SSXFF TZR",
 		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ".'", "SFr.", "SFr.", "CHF",
-	'.', false, true},
+	'.', false, true, ORA_LONG_DATE_GERMAN},
 	{"FRANCE", "DD/MM/RR", "DD/MM/RR HH24:MI:SSXFF", "DD/MM/RR HH24:MI:SSXFF TZR",
 		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ", ", EURO, "EUR", "EUR",
-	'/', false, true},
+	'/', false, true, ORA_LONG_DATE_FRENCH},
 	{"BELGIUM", "DD/MM/RR", "DD/MM/RR HH24:MI:SSXFF", "DD/MM/RR HH24:MI:SSXFF TZR",
 		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ",.", EURO, "EUR", "EUR",
-	'/', true, true},
+	'/', true, true, ORA_LONG_DATE_FRENCH},
 	{"LUXEMBOURG", "DD/MM/RR", "DD/MM/RR HH24:MI:SSXFF", "DD/MM/RR HH24:MI:SSXFF TZR",
 		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ",.", EURO, "EUR", "EUR",
-	'.', false, true},
+	'.', false, true, ORA_LONG_DATE_GERMAN},
 	{"UNITED KINGDOM", "DD-MON-RR", "DD-MON-RR HH24.MI.SSXFF", "DD-MON-RR HH24.MI.SSXFF TZR",
 		"HH24.MI.SSXFF", "HH24.MI.SSXFF TZR", ".,", POUND, "GBP", "GBP",
-	'/', false, true},
+	'/', false, true, ORA_LONG_DATE_BRITISH},
 };
 
 static const struct
@@ -400,7 +401,8 @@ session_settings(void)
 			session_changes |= NLS_NUMBER;
 		if (nls->language != ORA_LANG_AMERICAN ||
 			nls->territory->week_starts_monday ||
-			nls->territory->date_separator != 0)
+			nls->territory->date_separator != 0 ||
+			nls->territory->long_date != ORA_LONG_DATE_AMERICAN)
 			session_changes |= NLS_DATE;
 		session_valid = true;
 	}

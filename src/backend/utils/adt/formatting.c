@@ -106,6 +106,7 @@
  * Maximal length of one node
  */
 #define DCH_MAX_ITEM_SIZ	   12	/* max localized day name		*/
+#define ORA_DCH_MAX_ITEM_SIZ   32	/* the same for Oracle, which has DL */
 #define NUM_MAX_ITEM_SIZ		8	/* roman number (RN has 15 chars)	*/
 
 #define MAX_L10N_DATA			80	/* max localized day or month name */
@@ -633,6 +634,7 @@ typedef enum
 	DCH_DAY,
 	DCH_DDD,
 	DCH_DD,
+	DCH_DL,
 	DCH_DS,
 	DCH_DY,
 	DCH_Day,
@@ -703,6 +705,7 @@ typedef enum
 	DCH_day,
 	DCH_ddd,
 	DCH_dd,
+	DCH_dl,
 	DCH_ds,
 	DCH_dy,
 	DCH_d,
@@ -822,6 +825,7 @@ static const KeyWord DCH_keywords[] = {
 	{"DAY", 3, DCH_DAY, false, FROM_CHAR_DATE_NONE},	/* D */
 	{"DDD", 3, DCH_DDD, true, FROM_CHAR_DATE_GREGORIAN},
 	{"DD", 2, DCH_DD, true, FROM_CHAR_DATE_GREGORIAN},
+	{"DL", 2, DCH_DL, false, FROM_CHAR_DATE_NONE},
 	{"DS", 2, DCH_DS, false, FROM_CHAR_DATE_NONE},
 	{"DY", 2, DCH_DY, false, FROM_CHAR_DATE_NONE},
 	{"Day", 3, DCH_Day, false, FROM_CHAR_DATE_NONE},
@@ -892,6 +896,7 @@ static const KeyWord DCH_keywords[] = {
 	{"day", 3, DCH_day, false, FROM_CHAR_DATE_NONE},	/* d */
 	{"ddd", 3, DCH_DDD, true, FROM_CHAR_DATE_GREGORIAN},
 	{"dd", 2, DCH_DD, true, FROM_CHAR_DATE_GREGORIAN},
+	{"dl", 2, DCH_DL, false, FROM_CHAR_DATE_NONE},
 	{"ds", 2, DCH_DS, false, FROM_CHAR_DATE_NONE},
 	{"dy", 2, DCH_dy, false, FROM_CHAR_DATE_NONE},
 	{"d", 1, DCH_D, true, FROM_CHAR_DATE_GREGORIAN},
@@ -1192,7 +1197,8 @@ index_seq_search(const char *str, const KeyWord *kw, const int *index)
 			 */
 			if (kw == DCH_keywords &&
 				((ORA_PARSER != compatible_db &&
-				  (k->id == DCH_X || k->id == DCH_TZR || k->id == DCH_TZD)) ||
+				  (k->id == DCH_X || k->id == DCH_TZR || k->id == DCH_TZD ||
+				   k->id == DCH_DL || k->id == DCH_DS || k->id == DCH_TS)) ||
 				 (k->id == DCH_X && pg_strncasecmp(str + 1, "FF", 2) != 0)))
 			{
 				k++;
@@ -2947,6 +2953,46 @@ ora_is_date_element(const FormatNode *node)
 }
 
 /*
+ * Write Oracle's long date.  The territory says in which order, and the language
+ * has the names.
+ */
+static void
+ora_long_date(char *s, int suffix, const struct fmt_tm *tm)
+{
+	char		letters = 'I';
+	char	   *day;
+	char	   *month;
+	int			year = ADJUST_YEAR(tm->tm_year, false);
+
+	if (ora_nls->territory->long_date == ORA_LONG_DATE_FRENCH)
+		letters = 'L';
+	day = ora_nls_day_name(tm->tm_wday, false, letters, false);
+	month = ora_nls_month_name(tm->tm_mon, false, letters, false);
+
+	switch (ora_nls->territory->long_date)
+	{
+		case ORA_LONG_DATE_AMERICAN:
+			sprintf(s, IS_SUFFIX_FM(suffix) ? "%s, %s %d, %d" : "%s, %s %02d, %d",
+					day, month, tm->tm_mday, year);
+			break;
+		case ORA_LONG_DATE_BRITISH:
+			sprintf(s, "%s, %d %s %d", day, tm->tm_mday, month, year);
+			break;
+		case ORA_LONG_DATE_GERMAN:
+			sprintf(s, "%s, %d. %s %d", day, tm->tm_mday, month, year);
+			break;
+		case ORA_LONG_DATE_FRENCH:
+			sprintf(s, "%s %d %s %d", day, tm->tm_mday, month, year);
+			break;
+		case ORA_LONG_DATE_NONE:
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("format element DL is not supported for NLS_TERRITORY %s",
+							ora_nls->territory->name)));
+	}
+}
+
+/*
  * Write an element of a format that depends on the language or the territory.
  * Returns false if it is as in the default.
  */
@@ -3563,28 +3609,23 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
-			case DCH_DS:
-				/*
-				 * Oracle's short date: month and day without leading zeroes.
-				 * PostgreSQL mode treats an unknown element as literal text, so
-				 * keep that output there.
-				 */
+			case DCH_DL:
 				INVALID_FOR_INTERVAL;
-				if (ORA_PARSER != compatible_db)
-					strcpy(s, "DS");
-				else
-					sprintf(s, "%d/%d/%d",
-							tm->tm_mon,
-							tm->tm_mday,
-							ADJUST_YEAR(tm->tm_year, is_interval));
+				ora_long_date(s, suffix, tm);
+				s += strlen(s);
+				break;
+			case DCH_DS:
+				/* Oracle's short date: month and day without leading zeroes */
+				INVALID_FOR_INTERVAL;
+				sprintf(s, "%d/%d/%d",
+						tm->tm_mon,
+						tm->tm_mday,
+						ADJUST_YEAR(tm->tm_year, is_interval));
 				s += strlen(s);
 				break;
 			case DCH_TS:
 				/* Oracle's time format: 12-hour clock with a bare hour */
 				INVALID_FOR_INTERVAL;
-				if (ORA_PARSER != compatible_db)
-					strcpy(s, "TS");
-				else
 				{
 					int			hour12 = tm->tm_hour % 12;
 
@@ -4292,6 +4333,14 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 							 errmsg("ORA-01861: literal does not match format string")));
 				else
 					no_fraction = true;
+				break;
+			case DCH_DL:
+			case DCH_DS:
+			case DCH_TS:
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("format element %s is only supported in TO_CHAR",
+								n->key->name)));
 				break;
 			case DCH_TZR:
 				if (isalpha((unsigned char) *s))
@@ -5261,7 +5310,8 @@ datetime_to_char_body(TmToChar *tmtc, const text *fmt, bool is_interval, Oid col
 	/*
 	 * Allocate workspace for result as C string
 	 */
-	result = palloc(mul_size(fmt_len, DCH_MAX_ITEM_SIZ) + 1);
+	result = palloc(mul_size(fmt_len, ORA_PARSER == compatible_db ?
+							 ORA_DCH_MAX_ITEM_SIZ : DCH_MAX_ITEM_SIZ) + 1);
 	*result = '\0';
 
 	if (fmt_len > DCH_CACHE_SIZE)

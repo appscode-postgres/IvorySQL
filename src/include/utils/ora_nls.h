@@ -23,6 +23,16 @@ typedef enum OraLanguage
 	ORA_LANG_FRENCH,
 } OraLanguage;
 
+/* The form of the long date (DL) */
+typedef enum OraLongDate
+{
+	ORA_LONG_DATE_NONE,
+	ORA_LONG_DATE_AMERICAN,
+	ORA_LONG_DATE_BRITISH,
+	ORA_LONG_DATE_GERMAN,
+	ORA_LONG_DATE_FRENCH,
+} OraLongDate;
+
 /* What NLS_TERRITORY stands for; strings are in UTF-8 */
 typedef struct OraTerritory
 {
@@ -40,6 +50,7 @@ typedef struct OraTerritory
 								 * HH24:MI:SS; or 0 for those of AMERICA */
 	bool		date_short_day; /* DS has no zero before a day below 10 */
 	bool		week_starts_monday;
+	OraLongDate long_date;
 } OraTerritory;
 
 /* The settings that a conversion between strings and other types depends on */

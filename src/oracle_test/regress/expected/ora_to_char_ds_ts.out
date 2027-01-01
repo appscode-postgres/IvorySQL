@@ -46,13 +46,34 @@ SELECT TO_CHAR(TIMESTAMP '2024-02-29 13:45:56', 'DS TS') AS combined;
  2/29/2024 1:45:56 PM
 (1 row)
 
--- PostgreSQL mode keeps treating them as literal text
+-- DL is the long date
+SELECT TO_CHAR(DATE '2026-03-05', 'DL') AS dl, TO_CHAR(DATE '2026-09-30', 'dl') AS dl_lower,
+       TO_CHAR(DATE '2026-03-05', 'fmDL') AS fm, TO_CHAR(DATE '2026-03-05', 'DL TS') AS dl_ts;
+            dl            |           dl_lower            |           fm            |                dl_ts                 
+--------------------------+-------------------------------+-------------------------+--------------------------------------
+ Thursday, March 05, 2026 | Wednesday, September 30, 2026 | Thursday, March 5, 2026 | Thursday, March 05, 2026 12:00:00 AM
+(1 row)
+
+SELECT TO_CHAR(DATE '2026-09-30', 'DLDLDLDL') AS many;
+                                                         many                                                         
+----------------------------------------------------------------------------------------------------------------------
+ Wednesday, September 30, 2026Wednesday, September 30, 2026Wednesday, September 30, 2026Wednesday, September 30, 2026
+(1 row)
+
+-- not for the conversion of a string
+SELECT TO_DATE('Thursday, March 05, 2026', 'DL');
+ERROR:  format element DL is only supported in TO_CHAR
+SELECT TO_DATE('3/5/2026', 'DS');
+ERROR:  format element DS is only supported in TO_CHAR
+SELECT TO_TIMESTAMP('1:02:03 PM', 'TS');
+ERROR:  format element TS is only supported in TO_CHAR
+-- PostgreSQL doesn't know them: D is the day of the week, and the rest is text
 SET ivorysql.compatible_mode = pg;
-SELECT TO_CHAR(DATE '2024-02-29', 'DS') AS pg_ds,
+SELECT TO_CHAR(DATE '2024-02-29', 'DS') AS pg_ds, TO_CHAR(DATE '2024-02-29', 'DL') AS pg_dl,
        TO_CHAR(TIMESTAMP '2024-02-29 13:45:56', 'TS') AS pg_ts;
- pg_ds | pg_ts 
--------+-------
- DS    | TS
+ pg_ds | pg_dl | pg_ts 
+-------+-------+-------
+ 5S    | 5L    | TS
 (1 row)
 
 RESET ivorysql.compatible_mode;
