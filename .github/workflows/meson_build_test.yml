@@ -6,9 +6,10 @@ on:
   pull_request:
     branches: [ master , IVORY_REL_4_STABLE ]
 
-# A new push to a pull request makes the runs for the former one useless.
+# A new push to a pull request cancels the runs for the former one.  On master,
+# only the newest push waits for the run that is in progress.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
