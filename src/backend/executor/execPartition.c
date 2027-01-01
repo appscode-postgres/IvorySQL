@@ -13,6 +13,7 @@
  */
 #include "postgres.h"
 
+#include "access/sysattr.h"
 #include "access/table.h"
 #include "access/tableam.h"
 #include "access/tupconvert.h"
@@ -24,6 +25,7 @@
 #include "foreign/fdwapi.h"
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
+#include "optimizer/optimizer.h"
 #include "partitioning/partbounds.h"
 #include "partitioning/partdesc.h"
 #include "partitioning/partprune.h"
@@ -167,6 +169,7 @@ static void ExecInitRoutingInfo(ModifyTableState *mtstate,
 								ResultRelInfo *partRelInfo,
 								int partidx,
 								bool is_borrowed_rel);
+static bool returning_has_rowid(ModifyTableState *mtstate);
 static PartitionDispatch ExecInitPartitionDispatchInfo(EState *estate,
 													   PartitionTupleRouting *proute,
 													   Oid partoid, PartitionDispatch parent_pd,
@@ -873,6 +876,26 @@ ExecInitPartitionInfo(ModifyTableState *mtstate, EState *estate,
 					rootResultRelInfo->ri_onConflict->oc_ProjInfo;
 				onconfl->oc_WhereClause =
 					rootResultRelInfo->ri_onConflict->oc_WhereClause;
+
+				/*
+				 * But the slot of a partitioned table is virtual, and knows
+				 * no ROWID.  RETURNING gets it from the slot.
+				 */
+				if (node->onConflictAction == ONCONFLICT_UPDATE &&
+					returning_has_rowid(mtstate))
+				{
+					onconfl->oc_ProjSlot =
+						table_slot_create(partrel,
+										  &mtstate->ps.state->es_tupleTable);
+					onconfl->oc_ProjInfo =
+						ExecBuildUpdateProjection(node->onConflictSet,
+												  true,
+												  node->onConflictCols,
+												  partrelDesc,
+												  econtext,
+												  onconfl->oc_ProjSlot,
+												  &mtstate->ps);
+				}
 			}
 			else
 			{
@@ -1097,6 +1120,26 @@ ExecInitPartitionInfo(ModifyTableState *mtstate, EState *estate,
 }
 
 /*
+ * Does the RETURNING clause contain the ROWID of the changed table?
+ */
+static bool
+returning_has_rowid(ModifyTableState *mtstate)
+{
+	ModifyTable *node = (ModifyTable *) mtstate->ps.plan;
+	Bitmapset  *attrs = NULL;
+
+	/* COPY and logical replication have no plan */
+	if (node == NULL || node->returningLists == NIL)
+		return false;
+
+	/* The lists for all result relations have the same columns */
+	pull_varattnos((Node *) linitial(node->returningLists),
+				   mtstate->resultRelInfo[0].ri_RangeTableIndex, &attrs);
+	return bms_is_member(RowIdAttributeNumber - FirstLowInvalidHeapAttributeNumber,
+						 attrs);
+}
+
+/*
  * ExecInitRoutingInfo
  *		Set up information needed for translating tuples between root
  *		partitioned table format and partition format, and keep track of it
@@ -1124,10 +1167,12 @@ ExecInitRoutingInfo(ModifyTableState *mtstate,
 	 * such as checking constraints, will refer to this slot.
 	 *
 	 * A partition WITH ROWID needs the slot too.  The one of the partitioned
-	 * table is virtual, and has no place for the row number.
+	 * table is virtual, and has no place for the row number.  Nor does it know
+	 * the ROWID of a row without a number, which RETURNING can ask for.
 	 */
 	if (ExecGetRootToChildMap(partRelInfo, estate) != NULL ||
-		partRelInfo->ri_RelationDesc->rd_rel->relhasrowid)
+		partRelInfo->ri_RelationDesc->rd_rel->relhasrowid ||
+		(partRelInfo->ri_FdwRoutine == NULL && returning_has_rowid(mtstate)))
 	{
 		Relation	partrel = partRelInfo->ri_RelationDesc;
 

@@ -343,4 +343,41 @@ SELECT rowid, t.id FROM own, t WHERE t.id = 1;
 UPDATE own SET b = 5 WHERE rowid = 1;
 SELECT * FROM own;
 
+--
+-- RETURNING for partitions that do not number their rows
+--
+CREATE TABLE ret (id int, v int) PARTITION BY RANGE (id) WITHOUT ROWID;
+CREATE TABLE ret1 PARTITION OF ret FOR VALUES FROM (0) TO (10) WITHOUT ROWID;
+CREATE TABLE ret2 (x int, v int, id int) WITHOUT ROWID;
+ALTER TABLE ret2 DROP COLUMN x;
+ALTER TABLE ret ATTACH PARTITION ret2 FOR VALUES FROM (10) TO (20);
+CREATE TABLE ret3 PARTITION OF ret FOR VALUES FROM (20) TO (30) WITH ROWID;
+CREATE TABLE ret_ids (id int, r rowid);
+WITH i AS (INSERT INTO ret VALUES (1, 0), (11, 0), (21, 0), (2, 0) RETURNING id, rowid AS r)
+  INSERT INTO ret_ids SELECT id, r FROM i;
+SELECT ret.tableoid::regclass, id, ret.rowid = r AS same FROM ret JOIN ret_ids USING (id) ORDER BY id;
+-- moved to another partition
+TRUNCATE ret_ids;
+WITH u AS (UPDATE ret SET id = CASE id WHEN 11 THEN 3 WHEN 21 THEN 4 ELSE 12 END WHERE id IN (2, 11, 21) RETURNING id, rowid AS r)
+  INSERT INTO ret_ids SELECT id, r FROM u;
+SELECT ret.tableoid::regclass, id, ret.rowid = r AS same FROM ret JOIN ret_ids USING (id) ORDER BY id;
+DECLARE
+  r rowid;
+  n int;
+BEGIN
+  INSERT INTO ret VALUES (5, 50) RETURNING rowid INTO r;
+  SELECT v INTO n FROM ret WHERE rowid = r;
+  RAISE NOTICE '%', n;
+END;
+/
+-- ON CONFLICT
+CREATE UNIQUE INDEX ret_idx ON ret (id);
+TRUNCATE ret_ids;
+WITH i AS (INSERT INTO ret VALUES (5, 0), (6, 0), (12, 0), (21, 0) ON CONFLICT (id) DO UPDATE SET v = ret.v + 1 RETURNING id, rowid AS r)
+  INSERT INTO ret_ids SELECT id, r FROM i;
+WITH i AS (INSERT INTO ret VALUES (21, 0) ON CONFLICT (id) DO UPDATE SET v = ret.v + 1 RETURNING id, rowid AS r)
+  INSERT INTO ret_ids SELECT id + 100, r FROM i;
+SELECT ret.tableoid::regclass, ret.id, v, ret.rowid = r AS same FROM ret JOIN ret_ids i ON ret.id = mod(i.id, 100) ORDER BY i.id;
+DROP TABLE ret, ret_ids;
+
 DROP SCHEMA rowid_tables CASCADE;
