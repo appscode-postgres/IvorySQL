@@ -134,12 +134,12 @@ CREATE TABLE tt (a int);
 CREATE TRIGGER trg BEFORE INSERT ON tt FOR EACH ROW BEGIN SAVEPOINT s; END;
 /
 INSERT INTO tt VALUES (1);
-ERROR:  SAVEPOINT is not allowed in a trigger
+ERROR:  ORA-04092: SAVEPOINT is not allowed in a trigger
 CONTEXT:  PL/iSQL function trg$trigger() line 1 at SAVEPOINT
 CREATE OR REPLACE TRIGGER trg BEFORE INSERT ON tt FOR EACH ROW BEGIN ROLLBACK TO s; END;
 /
 INSERT INTO tt VALUES (1);
-ERROR:  ROLLBACK TO SAVEPOINT is not allowed in a trigger
+ERROR:  ORA-04092: ROLLBACK TO SAVEPOINT is not allowed in a trigger
 CONTEXT:  PL/iSQL function trg$trigger() line 1 at ROLLBACK TO SAVEPOINT
 -- Functions from SQL
 CREATE FUNCTION f(n int) RETURN varchar2 IS v varchar2(100); BEGIN

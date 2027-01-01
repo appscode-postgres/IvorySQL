@@ -86,6 +86,9 @@ extern void InvalidateCatalogSnapshotConditionally(void);
 
 extern void PushActiveSnapshot(Snapshot snapshot);
 extern void PushActiveSnapshotWithLevel(Snapshot snapshot, int snap_level);
+extern uint64 PushExpressionSnapshot(Snapshot snapshot);
+extern void PopExpressionSnapshot(uint64 expression);
+extern void DropExpressionSnapshots(void);
 extern void PushCopiedSnapshot(Snapshot snapshot);
 extern void UpdateActiveSnapshotCommandId(void);
 extern void PopActiveSnapshot(void);

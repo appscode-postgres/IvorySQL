@@ -177,6 +177,7 @@ typedef struct ActiveSnapshotElt
 	Snapshot	as_snap;
 	int			as_level;
 	TimestampTz as_clock;		/* see GetStatementClockTimestamp() */
+	uint64		as_expression;	/* see PushExpressionSnapshot() */
 	struct ActiveSnapshotElt *as_next;
 } ActiveSnapshotElt;
 
@@ -718,10 +719,43 @@ PushActiveSnapshotWithLevel(Snapshot snapshot, int snap_level)
 	newactive->as_next = ActiveSnapshot;
 	newactive->as_level = snap_level;
 	newactive->as_clock = 0;
+	newactive->as_expression = 0;
 
 	newactive->as_snap->active_count++;
 
 	ActiveSnapshot = newactive;
+}
+
+/*
+ * PushExpressionSnapshot
+ *		Set the active snapshot for an expression that a PL evaluates
+ *
+ * If a function in the expression can end the transaction, it calls
+ * DropExpressionSnapshots() before that.  So the snapshot can be gone after the
+ * evaluation, and the caller has to remove it with PopExpressionSnapshot().
+ */
+uint64
+PushExpressionSnapshot(Snapshot snapshot)
+{
+	static uint64 last_expression = 0;
+
+	PushActiveSnapshot(snapshot);
+	ActiveSnapshot->as_expression = ++last_expression;
+	return last_expression;
+}
+
+void
+PopExpressionSnapshot(uint64 expression)
+{
+	if (ActiveSnapshot != NULL && ActiveSnapshot->as_expression == expression)
+		PopActiveSnapshot();
+}
+
+void
+DropExpressionSnapshots(void)
+{
+	while (ActiveSnapshot != NULL && ActiveSnapshot->as_expression != 0)
+		PopActiveSnapshot();
 }
 
 /*

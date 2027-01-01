@@ -4020,6 +4020,7 @@ typedef struct InlineCodeBlock
 	bool		toplevel;		/* sent by the client? */
 	bool		do_from_call;
 	ParamListInfo params;		
+	void	   *plCaller;		/* like that of ParamListInfo */
 } InlineCodeBlock;
 
 /* ----------------------

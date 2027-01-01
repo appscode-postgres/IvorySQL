@@ -622,7 +622,7 @@ ERROR:  cannot set parameter "role" within security-definer function
 CREATE OR REPLACE TRIGGER rights BEFORE CREATE ON SCHEMA BEGIN COMMIT; END;
 /
 CREATE TABLE t2 (a int);
-ERROR:  invalid transaction termination
+ERROR:  ORA-04092: COMMIT is not allowed in a trigger
 CONTEXT:  PL/iSQL function rights$trigger() line 1 at COMMIT
 SELECT current_user;
    current_user   

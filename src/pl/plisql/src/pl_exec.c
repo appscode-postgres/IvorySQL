@@ -22,6 +22,7 @@
 
 #include "access/autonomous.h"
 #include "access/detoast.h"
+#include "access/heaptoast.h"
 #include "access/htup_details.h"
 #include "access/transam.h"
 #include "access/tupconvert.h"
@@ -430,6 +431,7 @@ static int	exec_stmt_commit(PLiSQL_execstate * estate,
 static int	exec_stmt_rollback(PLiSQL_execstate * estate,
 							   PLiSQL_stmt_rollback * stmt);
 static void exec_transaction(bool is_commit, bool chain);
+static void free_kept_evaluations(PLiSQL_execstate * estate);
 static void keep_returned_cursors(PLiSQL_execstate * estate,
 								  PLiSQL_function * func);
 static void renew_econtext(PLiSQL_execstate * estate);
@@ -1059,6 +1061,11 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 			 */
 			if (!fcinfo->isnull && !func->fn_retbyval)
 			{
+				/* Another function in the expression can end the transaction */
+				if (!estate.atomic && func->fn_rettyplen == -1 &&
+					VARATT_IS_EXTERNAL_ONDISK(DatumGetPointer(estate.retval)))
+					estate.retval =
+						PointerGetDatum(detoast_external_attr((varlena *) DatumGetPointer(estate.retval)));
 				if (estate.retpkgvar)
 					estate.retval = package_datumTransfer(estate.retval,
 														  false,
@@ -3188,6 +3195,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 		volatile bool bulk_error = false;
 		MemoryContext stmt_mcontext;
 		int			loop_level = plisql_routine_state.loop_level;
+		struct PLiSQL_loop_rows *loop_rows = estate->loop_rows;
 
 		estate->err_text = gettext_noop("during statement block entry");
 
@@ -3247,6 +3255,8 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			plisql_routine_state.estate = estate;
 			plisql_routine_state.in_query = false;
 			estate->running_expr = NULL;
+			estate->paramLI->callArg = NULL;
+			estate->loop_rows = loop_rows;
 
 			estate->err_text = gettext_noop("during exception cleanup");
 
@@ -6659,7 +6669,8 @@ contains_node(Node *node, void *wanted)
  *
  * That's the case if it's the procedure of the CALL statement that runs in the
  * caller, or if the call is in the expression that the caller is evaluating.
- * Not so functions in the arguments of a CALL, which are evaluated by SQL.
+ * The latter can also be an argument of CALL.  A block or CALL that is run by
+ * EXECUTE IMMEDIATE counts as well, but not the functions in the arguments of that.
  */
 static bool
 is_called_by(PLiSQL_execstate * caller, FunctionCallInfo fcinfo)
@@ -6667,10 +6678,45 @@ is_called_by(PLiSQL_execstate * caller, FunctionCallInfo fcinfo)
 	Node	   *call = fcinfo->flinfo ? fcinfo->flinfo->fn_expr : NULL;
 
 	if (fcinfo->context != NULL && IsA(fcinfo->context, CallContext))
-		return castNode(CallContext, fcinfo->context)->params == caller->paramLI;
+	{
+		ParamListInfo params = castNode(CallContext, fcinfo->context)->params;
 
-	return call != NULL && caller->running_expr != NULL &&
-		contains_node((Node *) caller->running_expr, call);
+		return params != NULL && params->plCaller == caller;
+	}
+	if (fcinfo->context != NULL && IsA(fcinfo->context, InlineCodeBlock))
+		return castNode(InlineCodeBlock, fcinfo->context)->plCaller == caller;
+
+	return call != NULL &&
+		(contains_node((Node *) caller->running_expr, call) ||
+		 contains_node((Node *) caller->paramLI->callArg, call));
+}
+
+/*
+ * Can the routine that is being called end the transaction?
+ *
+ * CALL tells that.  As in Oracle, a function can do it if no SQL statement is
+ * involved: if it is called in an expression of a PL/iSQL routine that can do it
+ * itself.
+ */
+bool
+plisql_is_nonatomic_call(FunctionCallInfo fcinfo)
+{
+	PLiSQL_execstate *caller = plisql_routine_state.estate;
+	Oid			userid;
+	int			sec_context;
+
+	if (fcinfo->context != NULL)
+		return IsA(fcinfo->context, CallContext) &&
+			!castNode(CallContext, fcinfo->context)->atomic;
+
+	if (caller == NULL || caller->atomic || !is_called_by(caller, fcinfo))
+		return false;
+
+	/* These are the restrictions that ExecuteCallStmt() has for procedures */
+	if (GetGUCNestLevel() != caller->eval_guc_level)
+		return false;			/* the function has a SET clause */
+	GetUserIdAndSecContext(&userid, &sec_context);
+	return (sec_context & ~SECURITY_LOCAL_USERID_CHANGE) == 0;
 }
 
 /*
@@ -7521,6 +7567,8 @@ exec_stmt_call(PLiSQL_execstate * estate, PLiSQL_stmt_call * stmt)
 		paramLI = estate->paramLI;
 		paramLI->parserSetupArg = expr;
 	}
+
+	estate->eval_guc_level = GetGUCNestLevel();
 
 	/*
 	 * If we have a procedure-lifespan resowner, use that to hold the refcount
@@ -9691,6 +9739,8 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	estate->chain_level = GetCurrentTransactionNestLevel();
 	estate->start_lxid = MyLocalTransactionId;
 	estate->running_expr = NULL;
+	estate->kept_evaluations = NULL;
+	estate->loop_rows = NULL;
 	estate->statement_rollback = plisql_rolls_back_statements(func);
 	estate->lob_rollback.from = 0;
 	estate->written_lob = NULL;
@@ -9772,7 +9822,7 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	estate->paramLI->numParams = estate->ndatums * 2;	/* see PLISQL_PARAM_COLLECTION_VALUE */
 	estate->paramLI->outparamSetup = (OutParamSetupHook) plisql_out_param_setup;
 	estate->paramLI->paramnames = NULL;
-
+	estate->paramLI->plCaller = estate;
 
 	/* Create the session-wide cast-expression hash if we didn't already */
 	if (cast_expr_hash == NULL)
@@ -9895,6 +9945,9 @@ exec_eval_cleanup(PLiSQL_execstate * estate)
 	 */
 	if (estate->eval_econtext != NULL)
 		ResetExprContext(estate->eval_econtext);
+
+	if (unlikely(estate->kept_evaluations != NULL) && estate->running_expr == NULL)
+		free_kept_evaluations(estate);
 }
 
 
@@ -11005,6 +11058,46 @@ exec_dynamic_transaction(PLiSQL_execstate * estate, const char *querystr)
 	}
 }
 
+/*
+ * Is this the source of a block, or CALL?  Only a look at the first word.
+ */
+static bool
+is_block_or_call(const char *source)
+{
+	static const char *const words[] = {"begin", "declare", "call", "do"};
+
+	for (;;)
+	{
+		if (isspace((unsigned char) *source))
+			source++;
+		else if (source[0] == '-' && source[1] == '-')
+			source += strcspn(source, "\r\n");
+		else if (source[0] == '/' && source[1] == '*')
+		{
+			/* not nested, as in Oracle */
+			source = strstr(source + 2, "*/");
+			if (source == NULL)
+				return false;
+			source += 2;
+		}
+		else
+			break;
+	}
+
+	/* the label of a block */
+	if (source[0] == '<' && source[1] == '<')
+		return true;
+	for (int i = 0; i < lengthof(words); i++)
+	{
+		size_t		len = strlen(words[i]);
+
+		if (pg_strncasecmp(source, words[i], len) == 0 &&
+			!isalnum((unsigned char) source[len]) && source[len] != '_')
+			return true;
+	}
+	return false;
+}
+
 /* ----------
  * exec_stmt_dynexecute			Execute a dynamic SQL query
  *					(possibly with INTO).
@@ -11026,6 +11119,7 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 	SPIExecuteOptions options;
 	MemoryContext stmt_mcontext = get_stmt_mcontext(estate);
 	OraParamScope scope;
+	PLiSQL_subxact *dynamic = NULL;
 
 	/*
 	 * First we evaluate the string expression after the EXECUTE keyword. Its
@@ -11093,6 +11187,24 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 	if (stmt->into || stmt->bulk_targets != NIL)
 		options.lob_references = ORA_LOB_REFERENCES_PLISQL;
 
+	/*
+	 * A block or procedure can do the same as if we had called it, COMMIT for
+	 * example.  But if it fails, that undoes all of it.
+	 */
+	if (is_block_or_call(querystr))
+	{
+		if (paramLI == NULL)
+		{
+			MemoryContext oldcxt = MemoryContextSwitchTo(stmt_mcontext);
+
+			options.params = makeParamList(0);
+			MemoryContextSwitchTo(oldcxt);
+		}
+		options.params->plCaller = estate;
+		options.allow_nonatomic = true;
+		dynamic = plisql_begin_dynamic(estate);
+	}
+
 	EnterOraParamScope(&scope, stmt_mcontext);
 	returned = table_lobs_returned;
 	blocks_run = plisql_blocks_run;
@@ -11103,6 +11215,10 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 	plisql_routine_state.sql_running = false;
 	estate->lob_params = NULL;
 	CurrentOraParamScope = scope.prev;
+
+	if (dynamic != NULL)
+		plisql_release_block(estate, dynamic);
+	renew_econtext(estate);
 
 	switch (exec_res)
 	{
@@ -12294,6 +12410,175 @@ keep_open_cursors(void)
 }
 
 /*
+ * What a function leaves behind that has ended the transaction, while an
+ * expression in which it was called is being evaluated.  See keep_evaluations().
+ */
+typedef struct PLiSQL_kept_evaluation
+{
+	struct PLiSQL_kept_evaluation *next;
+	EState	   *simple_eval_estate;
+	ResourceOwner simple_eval_resowner;
+	MemoryContext context;
+	MemoryContextCallback callback;
+} PLiSQL_kept_evaluation;
+
+static void
+release_kept_plans(void *arg)
+{
+	PLiSQL_kept_evaluation *kept = (PLiSQL_kept_evaluation *) arg;
+
+	ReleaseAllPlanCacheRefsInOwner(kept->simple_eval_resowner);
+	ResourceOwnerDelete(kept->simple_eval_resowner);
+}
+
+static void
+free_kept_evaluations(PLiSQL_execstate * estate)
+{
+	while (estate->kept_evaluations != NULL)
+	{
+		PLiSQL_kept_evaluation *kept = estate->kept_evaluations;
+
+		estate->kept_evaluations = kept->next;
+		FreeExecutorState(kept->simple_eval_estate);
+		MemoryContextDelete(kept->context);
+	}
+}
+
+/*
+ * The transaction is about to end, and there can be expressions that go on
+ * after that, because a function that they call does it.  The execution trees,
+ * plans and values of these belong to the transaction.  Give them to the
+ * outermost routine that needs them, which frees them after the evaluation, or
+ * if an error prevents that, with its memory.
+ *
+ * Nothing is done if the transaction can't end here.
+ */
+static void
+keep_evaluations(void)
+{
+	PLiSQL_execstate *outermost = NULL;
+	bool		evaluating = false;
+	PLiSQL_kept_evaluation *kept;
+	MemoryContext context;
+
+	if (!SPI_inside_nonatomic_context())
+		return;
+
+	DropExpressionSnapshots();
+
+	for (PLiSQL_execstate *estate = plisql_routine_state.estate;
+		 estate != NULL; estate = estate->caller)
+	{
+		if (estate->running_expr == NULL)
+			continue;
+		evaluating = true;
+		if (shared_simple_eval_estate != NULL &&
+			estate->simple_eval_estate == shared_simple_eval_estate)
+			outermost = estate;
+	}
+
+	/* The end of subtransactions must not clean them up */
+	if (evaluating)
+		simple_econtext_stack = NULL;
+
+	if (outermost == NULL)
+		return;
+
+	context = AllocSetContextCreate(outermost->datum_context,
+									"PL/iSQL kept evaluation",
+									ALLOCSET_SMALL_SIZES);
+	kept = MemoryContextAlloc(context, sizeof(PLiSQL_kept_evaluation));
+	kept->context = context;
+	kept->simple_eval_estate = shared_simple_eval_estate;
+	kept->simple_eval_resowner = shared_simple_eval_resowner;
+	kept->next = outermost->kept_evaluations;
+
+	MemoryContextSetParent(kept->simple_eval_estate->es_query_cxt, context);
+	ResourceOwnerNewParent(kept->simple_eval_resowner, NULL);
+	kept->callback.func = release_kept_plans;
+	kept->callback.arg = kept;
+	MemoryContextRegisterResetCallback(context, &kept->callback);
+	outermost->kept_evaluations = kept;
+
+	shared_simple_eval_estate = NULL;
+	shared_simple_eval_resowner = NULL;
+}
+
+/*
+ * The rows that a loop has fetched, from the next one on.  The tuple table
+ * belongs to the routine, but values in TOAST tables could be gone after the
+ * end of the transaction.
+ */
+typedef struct PLiSQL_loop_rows
+{
+	struct PLiSQL_loop_rows *outer;
+	SPITupleTable *tuptab;
+	uint64		next;
+	uint64		nrows;
+} PLiSQL_loop_rows;
+
+static void
+detoast_fetched_rows(void)
+{
+	for (PLiSQL_execstate *estate = plisql_routine_state.estate;
+		 estate != NULL; estate = estate->caller)
+	{
+		for (PLiSQL_loop_rows *rows = estate->loop_rows; rows != NULL;
+			 rows = rows->outer)
+		{
+			for (uint64 i = rows->next; i < rows->nrows; i++)
+			{
+				HeapTuple	tuple = rows->tuptab->vals[i];
+				MemoryContext oldcontext;
+
+				if (!HeapTupleHasExternal(tuple))
+					continue;
+				EnsurePortalSnapshotExists();
+				oldcontext = MemoryContextSwitchTo(rows->tuptab->tuptabcxt);
+				rows->tuptab->vals[i] =
+					toast_flatten_tuple(tuple, rows->tuptab->tupdesc);
+				MemoryContextSwitchTo(oldcontext);
+			}
+		}
+	}
+}
+
+/*
+ * If the transaction can't end here, SPI raises an error.  For the two cases
+ * that Oracle has as well, use its error numbers.
+ */
+static void
+check_transaction_end(const char *command)
+{
+	PLiSQL_execstate *estate = plisql_routine_state.estate;
+
+	if (compatible_db != ORA_PARSER || SPI_inside_nonatomic_context())
+		return;
+
+	for (;;)
+	{
+		PLiSQL_execstate *caller;
+
+		if (estate->trigdata != NULL || estate->evtrigdata != NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TRANSACTION_TERMINATION),
+			/* translator: %s is an SQL statement name */
+					 errmsg("ORA-04092: %s is not allowed in a trigger", command)));
+		caller = plisql_direct_caller(estate);
+		if (caller == NULL)
+			break;
+		estate = caller;
+	}
+	if (estate->fcinfo != NULL && estate->fcinfo->context == NULL &&
+		!plisql_is_package_body(estate->func))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_TRANSACTION_TERMINATION),
+		/* translator: %s is an SQL statement name */
+				 errmsg("ORA-14552: %s is not allowed in a function that is called by an SQL statement",
+						command)));
+}
+
+/*
  * End the current transaction while preserving an Oracle security-definer
  * procedure's effective user.  A transaction must start with an empty
  * security context, so temporarily restore the outer user and then reinstate
@@ -12319,7 +12604,10 @@ exec_transaction(bool is_commit, bool chain)
 	GetUserIdAndSecContext(&save_userid, &save_sec_context);
 	restore_user = (save_sec_context & SECURITY_LOCAL_USERID_CHANGE) != 0;
 
+	check_transaction_end(is_commit ? "COMMIT" : "ROLLBACK");
 	keep_open_cursors();
+	detoast_fetched_rows();
+	keep_evaluations();
 	KeepClientPortals();
 
 	if (restore_user)
@@ -13592,6 +13880,7 @@ exec_for_query(PLiSQL_execstate * estate, PLiSQL_stmt_forq * stmt,
 	uint64		previous_id = INVALID_TUPLEDESC_IDENTIFIER;
 	bool		tupdescs_match = true;
 	uint64		n;
+	PLiSQL_loop_rows rows;
 
 	/* Fetch loop variable's datum entry */
 	var = (PLiSQL_variable *) plisql_get_datum(estate,
@@ -13606,14 +13895,19 @@ exec_for_query(PLiSQL_execstate * estate, PLiSQL_stmt_forq * stmt,
 	portal->loopLevel = ++plisql_routine_state.loop_level;
 
 	/*
-	 * In a non-atomic context, we dare not prefetch, even if it would
-	 * otherwise be safe.  Aside from any semantic hazards that that might
-	 * create, if we prefetch toasted data and then the user commits the
-	 * transaction, the toast references could turn into dangling pointers.
-	 * (Rows we haven't yet fetched from the cursor are safe, because the
-	 * PersistHoldablePortal mechanism handles this scenario.)
+	 * In a non-atomic context, the user can commit the transaction.  Then the
+	 * next row of a cursor FOR UPDATE must raise an error, so don't prefetch.
+	 * Other rows that we have prefetched can be used after that, see
+	 * detoast_fetched_rows().  (Those that we haven't yet fetched from the
+	 * cursor are safe, because of the PersistHoldablePortal mechanism.)
+	 *
+	 * But if the query fails for a later row, procedures and blocks should have
+	 * done and committed their work for the rows before it, as in Oracle.  So
+	 * only functions prefetch, which are called much more often.
 	 */
-	if (!estate->atomic)
+	if (!estate->atomic &&
+		(PortalLocksRows(portal) || estate->fcinfo == NULL ||
+		 estate->fcinfo->context != NULL))
 		prefetch_ok = false;
 
 	/*
@@ -13637,6 +13931,10 @@ exec_for_query(PLiSQL_execstate * estate, PLiSQL_stmt_forq * stmt,
 	else
 		found = true;			/* processed at least one tuple */
 
+	rows.outer = estate->loop_rows;
+	rows.nrows = 0;
+	estate->loop_rows = &rows;
+
 	/*
 	 * Now do the loop
 	 */
@@ -13644,8 +13942,13 @@ exec_for_query(PLiSQL_execstate * estate, PLiSQL_stmt_forq * stmt,
 	{
 		uint64		i;
 
+		rows.tuptab = tuptab;
+		rows.nrows = n;
+
 		for (i = 0; i < n; i++)
 		{
+			rows.next = i + 1;
+
 			/*
 			 * Assign the tuple to the target.  Here, because we know that all
 			 * loop iterations should be assigning the same tupdesc, we can
@@ -13710,6 +14013,7 @@ exec_for_query(PLiSQL_execstate * estate, PLiSQL_stmt_forq * stmt,
 			LOOP_RC_PROCESSING(stmt->label, goto loop_exit);
 		}
 
+		rows.nrows = 0;
 		SPI_freetuptable(tuptab);
 
 		/*
@@ -13721,6 +14025,8 @@ exec_for_query(PLiSQL_execstate * estate, PLiSQL_stmt_forq * stmt,
 	}
 
 loop_exit:
+
+	estate->loop_rows = rows.outer;
 
 	/*
 	 * Release last group of tuples (if any)
@@ -13801,6 +14107,7 @@ exec_eval_simple_expr(PLiSQL_execstate * estate,
 	ExprState  *exprstate;
 	Expr	   *save_running_expr;
 	MemoryContext oldcontext;
+	uint64		snapshot = 0;
 
 	/*
 	 * Forget it if expression wasn't simple before.
@@ -13987,7 +14294,7 @@ exec_eval_simple_expr(PLiSQL_execstate * estate,
 	{
 		OraLobFlushForExpr((Node *) expr->expr_simple_expr);
 		CommandCounterIncrement();
-		PushActiveSnapshot(GetTransactionSnapshot());
+		snapshot = PushExpressionSnapshot(GetTransactionSnapshot());
 	}
 
 	if (unlikely(in_use))
@@ -14006,6 +14313,7 @@ exec_eval_simple_expr(PLiSQL_execstate * estate,
 	 */
 	save_running_expr = estate->running_expr;
 	estate->running_expr = expr->expr_simple_expr;
+	estate->eval_guc_level = GetGUCNestLevel();
 	*result = ExecEvalExpr(exprstate,
 						   econtext,
 						   isNull);
@@ -14019,9 +14327,12 @@ exec_eval_simple_expr(PLiSQL_execstate * estate,
 	paramLI->parserSetupArg = save_setup_arg;
 
 	if (need_snapshot)
-		PopActiveSnapshot();
+		PopExpressionSnapshot(snapshot);
 
 	MemoryContextSwitchTo(oldcontext);
+
+	/* A function in the expression can have ended the transaction */
+	renew_econtext(estate);
 
 	/*
 	 * That's it.

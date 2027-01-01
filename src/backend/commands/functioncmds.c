@@ -3215,7 +3215,11 @@ ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic, bool toplevel,
 
 	ReleaseSysCache(languageTuple);
 
-	codeblock->params = params;
+	/* A PL can pass a list without parameters, only to tell who calls */
+	if (params != NULL && (params->numParams > 0 || params->plCaller == NULL))
+		codeblock->params = params;
+	if (params != NULL)
+		codeblock->plCaller = params->plCaller;
 
 	PG_TRY();
 	{
@@ -3318,6 +3322,7 @@ ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, bool toplevel
 	Datum		retval;
 	Oid			userid;
 	int			sec_context;
+	uint64		snapshot = 0;
 
 	fexpr = stmt->funcexpr;
 	Assert(fexpr);
@@ -3435,7 +3440,7 @@ SKIP_PG_PROC_CHECK:
 	 * destroying the snapshot makes higher-level management too complicated.
 	 */
 	if (!atomic)
-		PushActiveSnapshot(GetTransactionSnapshot());
+		snapshot = PushExpressionSnapshot(GetTransactionSnapshot());
 
 	i = 0;
 	foreach(lc, fexpr->args)
@@ -3446,7 +3451,12 @@ SKIP_PG_PROC_CHECK:
 
 		exprstate = ExecPrepareExpr(ora_nls_prepare_expr(lfirst(lc)), estate);
 
+		/* PL/iSQL wants to know that it is not SQL that calls a function */
+		if (params != NULL && params->plCaller != NULL)
+			params->callArg = exprstate->expr;
 		val = ExecEvalExprSwitchContext(exprstate, econtext, &isnull);
+		if (params != NULL)
+			params->callArg = NULL;
 
 		fcinfo->args[i].value = val;
 		fcinfo->args[i].isnull = isnull;
@@ -3456,7 +3466,7 @@ SKIP_PG_PROC_CHECK:
 
 	/* Get rid of temporary snapshot for arguments, if we made one */
 	if (!atomic)
-		PopActiveSnapshot();
+		PopExpressionSnapshot(snapshot);
 
 	/* Here we actually call the procedure */
 	pgstat_init_function_usage(fcinfo, &fcusage);

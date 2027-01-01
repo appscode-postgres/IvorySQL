@@ -770,8 +770,8 @@ HoldPortal(Portal portal)
  * Does the portal need the transaction that it was opened in, because it locks
  * the rows that it returns?
  */
-static bool
-portal_locks_rows(Portal portal)
+bool
+PortalLocksRows(Portal portal)
 {
 	/* If the rows have been read already, the plan is gone. */
 	return portal->strategy == PORTAL_ONE_SELECT && portal->holdStore == NULL &&
@@ -807,7 +807,7 @@ stop_portal(Portal portal)
 static void
 keep_portal(Portal portal)
 {
-	if (portal_locks_rows(portal) && (portal->plCursor || portal->keepAtXactEnd))
+	if (PortalLocksRows(portal) && (portal->plCursor || portal->keepAtXactEnd))
 		stop_portal(portal);
 	else if (portal->holdStore == NULL && !portal->outOfSequence)
 		HoldPortal(portal);
@@ -1588,7 +1588,7 @@ HoldMarkedPortals(void)
 		if (!portal->keepAtXactEnd)
 			continue;
 		if (portal->portalPinned || portal->status != PORTAL_READY ||
-			portal->strategy != PORTAL_ONE_SELECT || portal_locks_rows(portal))
+			portal->strategy != PORTAL_ONE_SELECT || PortalLocksRows(portal))
 		{
 			portal->keepAtXactEnd = false;
 			continue;
@@ -1716,7 +1716,7 @@ HoldSubXactPortals(SubTransactionId subid, SubTransactionId parentSubid,
 			continue;
 
 		if (portal->strategy != PORTAL_ONE_SELECT ||
-			portal_locks_rows(portal))
+			PortalLocksRows(portal))
 		{
 			if (portal->portalPinned)
 				ereport(ERROR,
