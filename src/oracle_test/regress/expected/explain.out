@@ -391,9 +391,9 @@ select explain_filter('explain (generic_plan) select unique1 from tenk1 where th
                                  explain_filter                                  
 ---------------------------------------------------------------------------------
  Bitmap Heap Scan on tenk1  (cost=N.N..N.N rows=N width=N)
-   Recheck Cond: (thousand = $N)
+   Recheck Cond: (thousand = number_int8_exact($N))
    ->  Bitmap Index Scan on tenk1_thous_tenthous  (cost=N.N..N.N rows=N width=N)
-         Index Cond: (thousand = $N)
+         Index Cond: (thousand = number_int8_exact($N))
 (4 rows)
 
 -- should fail
@@ -520,9 +520,9 @@ select explain_filter('explain (generic_plan) select key1, key2 from gen_part wh
 ---------------------------------------------------------------------------
  Append  (cost=N.N..N.N rows=N width=N)
    ->  Seq Scan on gen_part_1_1 gen_part_1  (cost=N.N..N.N rows=N width=N)
-         Filter: ((key1 = N) AND (key2 = $N))
+         Filter: ((key1 = N) AND (key2 = number_int8_exact($N)))
    ->  Seq Scan on gen_part_1_2 gen_part_2  (cost=N.N..N.N rows=N width=N)
-         Filter: ((key1 = N) AND (key2 = $N))
+         Filter: ((key1 = N) AND (key2 = number_int8_exact($N)))
 (5 rows)
 
 drop table gen_part;

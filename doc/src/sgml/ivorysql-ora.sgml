@@ -2110,6 +2110,41 @@ SELECT point(1, 2).add(5).total() FROM dual;
   </para>
 
   <para>
+   If an operator has operands of different types, a string is converted to the
+   type of the other one: to a number, or to a date with
+   <varname>nls_date_format</varname>.  A string that is added to a date or
+   subtracted from it is a number of days.  The comparison of a date, an interval
+   or a <type>RAW</type> with a number raises <literal>ORA-00932</literal>.
+  </para>
+
+  <para>
+   Parameters whose type the client doesn't give get the type that they are used
+   with, and are <type>VARCHAR2</type> if nothing decides.  In arithmetic, and if
+   they are compared with an <type>INTEGER</type>, they are
+   <type>NUMBER</type>.  So <literal>$1 + 1</literal> is <literal>3.5</literal>
+   for the value <literal>2.5</literal>, and <literal>id = $1</literal> is never
+   true for it.  Indexes on <type>INTEGER</type> and <type>SMALLINT</type>
+   columns can be used for a comparison with a <type>NUMBER</type>.  For a column
+   of type <type>BIGINT</type>, the parameter is a <type>BIGINT</type> and can't
+   have a fraction.  A literal such as <literal>'2.5'</literal> gets the type of
+   the other operand, and <literal>'2.5' + 1</literal> raises an error.
+  </para>
+
+  <para>
+   A parameter that is used in several places has the type of the first one.  If
+   that is a string, it is converted where a number or a date is needed.  In
+   <literal>name = $1 OR id = $1</literal> the parameter is a
+   <type>VARCHAR2</type>, and its value is converted for the comparison with
+   <literal>id</literal>, which can still use an index.  In <literal>id = $1 OR
+   name = $1</literal> it is a <type>NUMBER</type>, so <literal>name</literal>
+   is converted, as with a <type>NUMBER</type> bind variable in
+   <productname>Oracle</productname>.  This finds the name
+   <literal>007</literal> for the value <literal>7</literal>, and is an error for
+   a name that isn't a number.  To compare as strings, write
+   <literal>TO_CHAR($1)</literal>, or let the client give the type.
+  </para>
+
+  <para>
    These forms do not raise the error:
 <programlisting>
 TO_NUMBER(s DEFAULT 0 ON CONVERSION ERROR, '999')

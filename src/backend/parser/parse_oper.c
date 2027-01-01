@@ -329,6 +329,7 @@ binary_oper_exact(List *opname, Oid arg1, Oid arg2)
 		char	*opername;
 		Oid		result_arg1;
 		Oid		result_arg2;
+		Oid		input_types[2] = {arg1, arg2};
 
 		/* Get operator name */
 		DeconstructQualifiedName(opname, &schemaname, &opername);
@@ -342,7 +343,13 @@ binary_oper_exact(List *opname, Oid arg1, Oid arg2)
 
 			result = OpernameGetOprid(opname, arg1, arg2);
 			if (OidIsValid(result))
-				return result;
+			{
+				Oid			operand_types[2] = {arg1, arg2};
+
+				/* a date and a number, for example, can't be compared */
+				return can_coerce_type(2, input_types, operand_types,
+									   COERCION_IMPLICIT) ? result : InvalidOid;
+			}
 		}
 	}
 
@@ -710,6 +717,9 @@ op_error(ParseState *pstate, List *op,
 		 Oid arg1, Oid arg2,
 		 FuncDetailCode fdresult, int fgc_flags, int location)
 {
+	if (compatible_db == ORA_PARSER && OidIsValid(arg1) && OidIsValid(arg2))
+		OraCheckOperandTypes(pstate, op, arg1, arg2, location);
+
 	if (fdresult == FUNCDETAIL_MULTIPLE)
 		ereport(ERROR,
 				(errcode(ERRCODE_AMBIGUOUS_FUNCTION),
@@ -866,10 +876,23 @@ make_op(ParseState *pstate, List *opname, Node *ltree, Node *rtree,
 	{
 		/* otherwise, binary operator */
 		if (compatible_db == ORA_PARSER)
+		{
 			raw_result = OraConvertRawOperands(pstate, opname, &ltree, &rtree);
+			OraResolveOperandParams(pstate, opname, &ltree, &rtree);
+		}
 		ConvertRowIdOperands(pstate, opname, &ltree, &rtree);
+		if (compatible_db == ORA_PARSER)
+			OraConvertTextOperands(pstate, opname, &ltree, &rtree);
 		ltypeId = exprType(ltree);
 		rtypeId = exprType(rtree);
+
+		/*
+		 * A date isn't compared with a number.  Operators for other types that
+		 * both can be converted to must not be found for them.
+		 */
+		if (compatible_db == ORA_PARSER && OraIsComparison(opname) &&
+			!OidIsValid(OpernameGetOprid(opname, ltypeId, rtypeId)))
+			OraCheckOperandTypes(pstate, opname, ltypeId, rtypeId, location);
 		tup = oper(pstate, opname, ltypeId, rtypeId, false, location);
 	}
 

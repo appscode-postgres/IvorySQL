@@ -177,11 +177,11 @@ SELECT name, statement, parameter_types, result_types FROM pg_prepared_statement
  q5   | PREPARE q5(int, text) AS                                        +| {integer,text}                                                   | {integer,integer,integer,integer,integer,integer,integer,integer,integer,integer,integer,integer,integer,name,name,name}
       |         SELECT * FROM tenk1 WHERE unique1 = $1 OR stringu1 = $2 +|                                                                  | 
       |         ORDER BY unique1;                                        |                                                                  | 
- q6   | PREPARE q6 AS                                                   +| {integer,name}                                                   | {integer,integer,integer,integer,integer,integer,integer,integer,integer,integer,integer,integer,integer,name,name,name}
+ q6   | PREPARE q6 AS                                                   +| {number,name}                                                    | {integer,integer,integer,integer,integer,integer,integer,integer,integer,integer,integer,integer,integer,name,name,name}
       |     SELECT * FROM tenk1 WHERE unique1 = $1 AND stringu1 = $2;    |                                                                  | 
  q7   | PREPARE q7(unknown) AS                                          +| {path}                                                           | {text,path}
       |     SELECT * FROM road WHERE thepath = $1;                       |                                                                  | 
- q8   | PREPARE q8 AS                                                   +| {integer,name}                                                   | 
+ q8   | PREPARE q8 AS                                                   +| {number,name}                                                    | 
       |     UPDATE tenk1 SET stringu1 = $2 WHERE unique1 = $1;           |                                                                  | 
 (6 rows)
 

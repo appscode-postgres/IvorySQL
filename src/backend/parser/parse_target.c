@@ -25,6 +25,7 @@
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_coerce.h"
 #include "parser/parse_expr.h"
+#include "parser/parse_ora_args.h"
 #include "parser/parse_ora_rowid.h"
 #include "parser/parse_relation.h"
 #include "parser/parse_target.h"
@@ -666,6 +667,12 @@ transformAssignedExpr(ParseState *pstate,
 						 parser_errposition(pstate, location)));
 		}
 	}
+
+	/* A parameter can have a fraction, which is rounded like that of a NUMBER */
+	if (compatible_db == ORA_PARSER && indirection == NIL &&
+		OraIsUntypedParam((Node *) expr) &&
+		(attrtype == INT2OID || attrtype == INT4OID || attrtype == INT8OID))
+		expr = (Expr *) OraParamToNumber(pstate, (Node *) expr);
 
 	/* Now we can use exprType() safely. */
 	type_id = exprType((Node *) expr);

@@ -37,12 +37,15 @@
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_coerce.h"
+#include "parser/parse_func.h"
 #include "parser/parse_ora_args.h"
 #include "parser/parse_ora_raw.h"
+#include "utils/builtins.h"
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_errnum.h"
 
 /* The kinds of types we know conversions for */
 typedef enum
@@ -777,5 +780,304 @@ OraConvertArguments(ParseState *pstate, List *fargs,
 		else
 			lfirst(lc) = node;
 		actual_arg_types[i] = target;
+	}
+}
+
+/*
+ * OraIsComparison
+ *		Is this one of =, <>, <, <=, > and >=?
+ */
+bool
+OraIsComparison(List *opname)
+{
+	const char *name = strVal(llast(opname));
+
+	return strcmp(name, "=") == 0 || strcmp(name, "<>") == 0 ||
+		strcmp(name, "<") == 0 || strcmp(name, "<=") == 0 ||
+		strcmp(name, ">") == 0 || strcmp(name, ">=") == 0;
+}
+
+/*
+ * OraCheckOperandTypes
+ *		There is no operator for these types.  Raise Oracle's error if one of
+ *		them is a number and the other one a date, an interval or a RAW.
+ */
+void
+OraCheckOperandTypes(ParseState *pstate, List *opname, Oid ltype, Oid rtype,
+					 int location)
+{
+	const char *name = strVal(llast(opname));
+	Oid			lbase = getBaseType(ltype);
+	Oid			rbase = getBaseType(rtype);
+	bool		lnumber = (type_class(lbase) == ARGCLASS_NUMERIC);
+	bool		rnumber = (type_class(rbase) == ARGCLASS_NUMERIC);
+	Oid			other = lnumber ? rbase : lbase;
+	bool		left_is_wrong = false;
+
+	if (lnumber == rnumber ||
+		(type_class(other) != ARGCLASS_DATETIME &&
+		 other != DSINTERVALOID && other != YMINTERVALOID &&
+		 !OidIsValid(OraBinaryType(lnumber ? rtype : ltype))))
+		return;
+
+	/* only numbers can be multiplied */
+	if (strcmp(name, "*") == 0 || strcmp(name, "/") == 0)
+		left_is_wrong = rnumber;
+
+	ereport(ERROR,
+			(ora_errcode(932),
+			 errmsg("ORA-00932: expression is of data type %s, which is incompatible with expected data type %s",
+					format_type_be(left_is_wrong ? ltype : rtype),
+					format_type_be(left_is_wrong ? rtype : ltype)),
+			 parser_errposition(pstate, location)));
+}
+
+/*
+ * OraIsUntypedParam
+ *		Is this a parameter whose type the client hasn't given, and nothing else
+ *		has decided yet?
+ */
+bool
+OraIsUntypedParam(Node *node)
+{
+	return node != NULL && IsA(node, Param) &&
+		((Param *) node)->paramkind == PARAM_EXTERN &&
+		((Param *) node)->paramtype == UNKNOWNOID;
+}
+
+/*
+ * OraParamToNumber
+ *		Give such a parameter the type NUMBER.
+ */
+Node *
+OraParamToNumber(ParseState *pstate, Node *node)
+{
+	return coerce_type(pstate, node, UNKNOWNOID, NUMBEROID, -1,
+					   COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+}
+
+static bool
+is_exact_number(Oid type)
+{
+	return is_integer_type(type) || type == NUMERICOID || type == NUMBEROID;
+}
+
+/*
+ * Can a value with a fraction be compared with this integer without converting
+ * it to NUMBER?  See number_compare_support() in ivorysql_ora.  For a column of
+ * type BIGINT, there is no such way, so that the index could not be used.
+ */
+static bool
+compares_with_fraction(Node *node)
+{
+	Oid			type = getBaseType(exprType(node));
+
+	return type == INT2OID || type == INT4OID ||
+		(type == INT8OID && !IsA(strip_implicit_coercions(node), Var));
+}
+
+/*
+ * OraResolveOperandParams
+ *		Find the type of a parameter that is an operand of an operator.
+ *
+ * Oracle's drivers send numbers as strings, too.  Elsewhere, such a parameter
+ * gets the type of the other operand, but "2.5" isn't an INTEGER, and a number
+ * that is added to a date is no date.  So it's a NUMBER in arithmetic and if it
+ * is compared with an integer.
+ */
+void
+OraResolveOperandParams(ParseState *pstate, List *opname,
+						Node **ltree, Node **rtree)
+{
+	const char *name = strVal(llast(opname));
+	Node	  **param;
+	Node	   *other;
+	Oid			type;
+
+	if (list_length(opname) != 1)
+		return;
+	if (OraIsUntypedParam(*ltree) && !OraIsUntypedParam(*rtree))
+	{
+		param = ltree;
+		other = *rtree;
+	}
+	else if (OraIsUntypedParam(*rtree) && !OraIsUntypedParam(*ltree))
+	{
+		param = rtree;
+		other = *ltree;
+	}
+	else
+		return;
+
+	type = getBaseType(exprType(other));
+	if (strcmp(name, "+") == 0 || strcmp(name, "-") == 0)
+	{
+		if (!is_exact_number(type) &&
+			type != ORADATEOID && type != ORATIMESTAMPOID &&
+			type != ORATIMESTAMPTZOID && type != ORATIMESTAMPLTZOID)
+			return;
+	}
+	else if (strcmp(name, "*") == 0 || strcmp(name, "/") == 0)
+	{
+		if (!is_exact_number(type))
+			return;
+	}
+	else if (OraIsComparison(opname))
+	{
+		if (!compares_with_fraction(other))
+			return;
+	}
+	else
+		return;
+
+	*param = OraParamToNumber(pstate, *param);
+}
+
+static bool
+converts_from_string(Oid type)
+{
+	ArgClass	class = type_class(getBaseType(type));
+
+	return class == ARGCLASS_NUMERIC || class == ARGCLASS_DATETIME;
+}
+
+/*
+ * OraConvertTextOperands
+ *		Treat an operand of type text like a VARCHAR2 if the other one is a
+ *		number or a date, or both are operands of an arithmetic operator.
+ *
+ * The result of || and of many functions is text, which has no conversions like
+ * those of VARCHAR2.  A string that is added to a date, or subtracted from it, is
+ * a number of days.
+ */
+void
+OraConvertTextOperands(ParseState *pstate, List *opname,
+					   Node **ltree, Node **rtree)
+{
+	const char *name = strVal(llast(opname));
+	Oid			ltype = exprType(*ltree);
+	Oid			rtype = exprType(*rtree);
+	Oid			varchar2type;
+	bool		arithmetic;
+
+	if (list_length(opname) == 1 &&
+		(strcmp(name, "+") == 0 || strcmp(name, "-") == 0) &&
+		!OidIsValid(OpernameGetOprid(opname, ltype, rtype)))
+	{
+		bool		ldate = type_class(getBaseType(ltype)) == ARGCLASS_DATETIME;
+		bool		rdate = type_class(getBaseType(rtype)) == ARGCLASS_DATETIME;
+		Node	  **string = ldate ? rtree : ltree;
+		Oid			type = ldate ? rtype : ltype;
+
+		if (ldate != rdate &&
+			(type == UNKNOWNOID ||
+			 type_class(getBaseType(type)) == ARGCLASS_STRING))
+		{
+			Node	   *number = *string;
+
+			if (type == TEXTOID)
+				number = coerce_type(pstate, number, type, ora_varchar2_type(),
+									 -1, COERCION_IMPLICIT,
+									 COERCE_IMPLICIT_CAST, -1);
+			*string = coerce_type(pstate, number, exprType(number), NUMBEROID,
+								  -1, COERCION_IMPLICIT, COERCE_IMPLICIT_CAST,
+								  -1);
+			return;
+		}
+	}
+
+	if (ltype != TEXTOID && rtype != TEXTOID)
+		return;
+	arithmetic = strcmp(name, "+") == 0 || strcmp(name, "-") == 0 ||
+		strcmp(name, "*") == 0 || strcmp(name, "/") == 0;
+	if (!arithmetic &&
+		(!OraIsComparison(opname) ||
+		 !(converts_from_string(ltype) || converts_from_string(rtype))))
+		return;
+	if (OidIsValid(OpernameGetOprid(opname, ltype, rtype)))
+		return;
+
+	varchar2type = ora_varchar2_type();
+	if (ltype == TEXTOID)
+		*ltree = coerce_type(pstate, *ltree, TEXTOID, varchar2type, -1,
+							 COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+	if (rtype == TEXTOID)
+		*rtree = coerce_type(pstate, *rtree, TEXTOID, varchar2type, -1,
+							 COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+}
+
+/*
+ * OraResolveInParams
+ *		The same for IN with a list, which becomes an array.
+ *
+ * If the left side is an integer, the numbers are converted to bigint, such that
+ * the comparison has the same result and an index can be used.  This needs a
+ * bigint that is no possible value, hence the left side becomes a NUMBER if it is
+ * a bigint.
+ */
+void
+OraResolveInParams(ParseState *pstate, Node **lexpr, List *rexprs)
+{
+	bool		found = false;
+	Oid			argtype = NUMBEROID;
+	Oid			funcid;
+
+	foreach_ptr(Node, rexpr, rexprs)
+	{
+		if (OraIsUntypedParam(rexpr))
+			found = true;
+		else if (exprType(rexpr) != UNKNOWNOID &&
+				 !is_exact_number(getBaseType(exprType(rexpr))))
+			return;
+	}
+
+	if (OraIsUntypedParam(*lexpr))
+	{
+		foreach_ptr(Node, rexpr, rexprs)
+		{
+			if (exprType(rexpr) != UNKNOWNOID)
+			{
+				*lexpr = OraParamToNumber(pstate, *lexpr);
+				return;
+			}
+		}
+		return;
+	}
+
+	if (!found || !compares_with_fraction(*lexpr))
+		return;
+	if (getBaseType(exprType(*lexpr)) == INT8OID)
+	{
+		*lexpr = coerce_type(pstate, *lexpr, exprType(*lexpr), NUMBEROID, -1,
+							 COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+		foreach_ptr(Node, rexpr, rexprs)
+		{
+			if (OraIsUntypedParam(rexpr))
+				lfirst(list_nth_cell(rexprs, foreach_current_index(rexpr))) =
+					OraParamToNumber(pstate, rexpr);
+		}
+		return;
+	}
+	funcid = LookupFuncName(list_make2(makeString("sys"),
+									   makeString("number_int8_exact")),
+							1, &argtype, true);
+	if (!OidIsValid(funcid))
+		return;
+
+	foreach_ptr(Node, rexpr, rexprs)
+	{
+		Oid			type = getBaseType(exprType(rexpr));
+		Node	   *number;
+
+		if (OraIsUntypedParam(rexpr))
+			number = OraParamToNumber(pstate, rexpr);
+		else if (type == NUMERICOID || type == NUMBEROID)
+			number = coerce_type(pstate, rexpr, exprType(rexpr), NUMBEROID, -1,
+								 COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+		else
+			continue;
+		lfirst(list_nth_cell(rexprs, foreach_current_index(rexpr))) =
+			makeFuncExpr(funcid, INT8OID, list_make1(number),
+						 InvalidOid, InvalidOid, COERCE_EXPLICIT_CALL);
 	}
 }

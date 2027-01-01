@@ -205,3 +205,42 @@ LANGUAGE C
 PARALLEL SAFE
 STRICT
 IMMUTABLE;
+
+/*
+ * Compare a NUMBER with an integer column without converting the column, so that
+ * an index can be used.
+ */
+CREATE FUNCTION sys.number_int8_floor(sys.number) RETURNS pg_catalog.int8
+AS 'MODULE_PATHNAME','number_int8_floor'
+LANGUAGE C
+PARALLEL SAFE
+STRICT
+IMMUTABLE;
+
+CREATE FUNCTION sys.number_int8_ceil(sys.number) RETURNS pg_catalog.int8
+AS 'MODULE_PATHNAME','number_int8_ceil'
+LANGUAGE C
+PARALLEL SAFE
+STRICT
+IMMUTABLE;
+
+CREATE FUNCTION sys.number_int8_exact(sys.number) RETURNS pg_catalog.int8
+AS 'MODULE_PATHNAME','number_int8_exact'
+LANGUAGE C
+PARALLEL SAFE
+STRICT
+IMMUTABLE;
+
+CREATE FUNCTION sys.number_compare_support(pg_catalog.internal) RETURNS pg_catalog.internal
+AS 'MODULE_PATHNAME','number_compare_support'
+LANGUAGE C
+PARALLEL SAFE
+STRICT
+IMMUTABLE;
+
+ALTER FUNCTION sys.number_eq(sys.number, sys.number) SUPPORT sys.number_compare_support;
+ALTER FUNCTION sys.number_ne(sys.number, sys.number) SUPPORT sys.number_compare_support;
+ALTER FUNCTION sys.number_lt(sys.number, sys.number) SUPPORT sys.number_compare_support;
+ALTER FUNCTION sys.number_le(sys.number, sys.number) SUPPORT sys.number_compare_support;
+ALTER FUNCTION sys.number_gt(sys.number, sys.number) SUPPORT sys.number_compare_support;
+ALTER FUNCTION sys.number_ge(sys.number, sys.number) SUPPORT sys.number_compare_support;
