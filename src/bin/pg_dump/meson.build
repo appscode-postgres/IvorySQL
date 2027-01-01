@@ -135,6 +135,7 @@ tests += {
       't/oracle/009_package_rights.pl',
       't/oracle/010_schema_owner.pl',
       't/oracle/011_system_privileges.pl',
+      't/oracle/012_rowid_copy.pl',
     ],
   },
 }

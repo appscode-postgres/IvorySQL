@@ -2497,6 +2497,22 @@ heap_set_rowid(Relation relation, HeapTuple tuple, int64 rowno)
 }
 
 /*
+ * Set the row number of the tuple in a slot of this table, for an insert with
+ * HEAP_INSERT_KEEP_ROWNO.
+ */
+void
+heap_slot_set_rowno(Relation relation, TupleTableSlot *slot, int64 rowno)
+{
+	bool		shouldFree;
+	HeapTuple	tuple = heap_fetch_slot_tuple(relation, slot, &shouldFree);
+
+	/* We'd lose the number if the slot had the values in another form */
+	if (shouldFree)
+		elog(ERROR, "cannot set the row number in this kind of slot");
+	heap_set_rowid(relation, tuple, rowno);
+}
+
+/*
  * Subroutine for heap_insert(). Prepares a tuple for insertion. This sets the
  * tuple header fields and toasts the tuple if necessary.  Returns a toasted
  * version of the tuple if it was toasted, or the original tuple if not. Note
@@ -2519,7 +2535,14 @@ heap_prepare_insert(Relation relation, HeapTuple tup, TransactionId xid,
 				(errcode(ERRCODE_INVALID_TRANSACTION_STATE),
 				 errmsg("cannot insert tuples in a parallel worker")));
 
-	if (relation->rd_rel->relhasrowid && OidIsValid(relation->rd_rowdSeqid))
+	if (options & HEAP_INSERT_KEEP_ROWNO)
+	{
+		if (!(tup->t_data->t_infomask & HEAP_HASROWID) ||
+			HeapTupleGetRowId(tup) <= 0)
+			elog(ERROR, "tuple for table \"%s\" has no row number",
+				 RelationGetRelationName(relation));
+	}
+	else if (relation->rd_rel->relhasrowid && OidIsValid(relation->rd_rowdSeqid))
 	{
 		/* Never let a skipped/redirected insert affect a subsequent command. */
 		if (OidIsValid(ora_restore_relid) &&

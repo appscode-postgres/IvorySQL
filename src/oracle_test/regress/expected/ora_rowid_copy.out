@@ -1,0 +1,208 @@
+--
+-- COPY FROM ... (ROW_NUMBERS), and WITH ROWID together with other parameters
+--
+CREATE SCHEMA rowid_copy;
+SET search_path = rowid_copy, public;
+-- WITH ROWID and storage parameters, in both orders.  Older versions of pg_dump
+-- wrote the first form.
+CREATE TABLE w1 (a int) WITH ROWID
+WITH (fillfactor='50');
+CREATE TABLE w2 (a int) WITH (fillfactor = 50) WITH ROWID;
+CREATE TABLE w3 (a int) WITHOUT ROWID WITH (fillfactor = 50);
+CREATE TABLE w4 (a int) WITH (fillfactor = 50) WITHOUT ROWID;
+CREATE TABLE w5 (a int) WITH (rowid, fillfactor = 50);
+CREATE TABLE w6 (a int) WITH (rowid = 'true');
+CREATE TABLE w7 WITH ROWID WITH (fillfactor = 50) AS SELECT 1 AS a FROM dual;
+CREATE TABLE w8 (a int) PARTITION BY RANGE (a) WITH ROWID;
+CREATE TABLE w9 (a int) USING heap WITH ROWID WITH (fillfactor = 50) TABLESPACE pg_default;
+SELECT relname, relkind, relhasrowid, reloptions FROM pg_class
+  WHERE relnamespace = 'rowid_copy'::regnamespace AND relkind IN ('r', 'p') ORDER BY relname;
+ relname | relkind | relhasrowid |   reloptions    
+---------+---------+-------------+-----------------
+ w1      | r       | t           | {fillfactor=50}
+ w2      | r       | t           | {fillfactor=50}
+ w3      | r       | f           | {fillfactor=50}
+ w4      | r       | f           | {fillfactor=50}
+ w5      | r       | t           | {fillfactor=50}
+ w6      | r       | t           | 
+ w7      | r       | t           | {fillfactor=50}
+ w8      | p       | t           | 
+ w9      | r       | t           | {fillfactor=50}
+(9 rows)
+
+CREATE TABLE bad (a int) WITH ROWID WITHOUT ROWID;
+ERROR:  syntax error at or near "WITHOUT"
+LINE 1: CREATE TABLE bad (a int) WITH ROWID WITHOUT ROWID;
+                                            ^
+-- The first field is the row number
+CREATE TABLE t (id int PRIMARY KEY, c varchar2(20)) WITH ROWID;
+COPY t FROM stdin WITH (ROW_NUMBERS);
+SELECT (rowid).rowno, * FROM t ORDER BY id;
+   rowno    | id |  c   
+------------+----+------
+          5 |  1 | five
+          7 |  2 | 
+ 5000000000 |  3 | big
+(3 rows)
+
+-- new rows continue after the highest number
+INSERT INTO t VALUES (4, 'new') RETURNING (rowid).rowno;
+   rowno    
+------------
+ 5000000001
+(1 row)
+
+-- a lower number doesn't set the sequence back
+COPY t (c, id) FROM stdin WITH (ROW_NUMBERS, FORMAT csv, HEADER);
+INSERT INTO t VALUES (6, 'new') RETURNING (rowid).rowno;
+   rowno    
+------------
+ 5000000002
+(1 row)
+
+-- rows without a valid number get a new one
+COPY t FROM stdin WITH (ROW_NUMBERS);
+SELECT (rowid).rowno, * FROM t ORDER BY id;
+   rowno    | id |    c     
+------------+----+----------
+          5 |  1 | five
+          7 |  2 | 
+ 5000000000 |  3 | big
+ 5000000001 |  4 | new
+          6 |  5 | six
+ 5000000002 |  6 | new
+ 5000000003 | 10 | null
+ 5000000004 | 11 | zero
+ 5000000005 | 12 | negative
+(9 rows)
+
+-- the index has the numbers, too
+SET enable_seqscan = off;
+SELECT count(*) FROM t WHERE id = (SELECT x.id FROM t x WHERE x.rowid = t.rowid);
+ count 
+-------
+     9
+(1 row)
+
+RESET enable_seqscan;
+-- Single inserts because of a trigger, filtered and wrong rows
+CREATE FUNCTION trg() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF new.id = 21 THEN RETURN NULL; END IF;
+  new.c := new.c || ' trigger';
+  RETURN new;
+END $$;
+/
+CREATE TRIGGER trg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION trg();
+COPY t FROM stdin WITH (ROW_NUMBERS, ON_ERROR ignore) WHERE id <> 22;
+NOTICE:  1 row was skipped due to data type incompatibility
+SELECT (rowid).rowno, * FROM t WHERE id >= 20 ORDER BY id;
+   rowno    | id |     c     
+------------+----+-----------
+ 6000000020 | 20 | a trigger
+ 6000000024 | 24 | b trigger
+(2 rows)
+
+INSERT INTO t VALUES (30, 'new') RETURNING (rowid).rowno;
+   rowno    
+------------
+ 6000000025
+(1 row)
+
+DROP TRIGGER trg ON t;
+-- No columns, FREEZE, wide rows, object tables
+CREATE TABLE nocol () WITH ROWID;
+COPY nocol FROM stdin WITH (ROW_NUMBERS);
+SELECT (rowid).rowno FROM nocol ORDER BY 1;
+ rowno 
+-------
+     3
+     4
+(2 rows)
+
+BEGIN;
+TRUNCATE nocol;
+COPY nocol FROM stdin WITH (ROW_NUMBERS, FREEZE);
+COMMIT;
+SELECT (rowid).rowno FROM nocol ORDER BY 1;
+ rowno 
+-------
+     8
+(1 row)
+
+CREATE TYPE ty AS OBJECT (id int, n int);
+/
+CREATE TABLE ot OF ty;
+COPY ot FROM stdin WITH (ROW_NUMBERS);
+CREATE TABLE refs (r REF ty);
+INSERT INTO refs SELECT REF(o) FROM ot o;
+SELECT (DEREF(r)).id FROM refs ORDER BY 1;
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT r IS NULL FROM refs;
+ ?column? 
+----------
+ f
+ f
+(2 rows)
+
+-- each ROWID is only once in an object table (the message has an OID)
+\set VERBOSITY sqlstate
+COPY ot FROM stdin WITH (ROW_NUMBERS);
+ERROR:  23505
+\set VERBOSITY default
+-- Errors
+COPY t FROM stdin WITH (ROW_NUMBERS);
+ERROR:  invalid input syntax for type bigint: "x"
+CONTEXT:  COPY t, line 1, column rowid: "x"
+COPY t FROM stdin WITH (ROW_NUMBERS);
+ERROR:  value "99999999999999999999" is out of range for type bigint
+CONTEXT:  COPY t, line 1, column rowid: "99999999999999999999"
+COPY t FROM stdin WITH (ROW_NUMBERS);
+ERROR:  missing data for column "c"
+CONTEXT:  COPY t, line 1: "7000000000	40"
+COPY t FROM stdin WITH (ROW_NUMBERS);
+ERROR:  extra data after last expected column
+CONTEXT:  COPY t, line 1: "7000000000	40	a	b"
+COPY t FROM stdin WITH (ROW_NUMBERS, FORMAT binary);
+ERROR:  COPY ROW_NUMBERS requires the format text or csv
+COPY t FROM stdin WITH (ROW_NUMBERS, HEADER match);
+ERROR:  COPY ROW_NUMBERS cannot be used with HEADER MATCH
+COPY t FROM stdin WITH (ROW_NUMBERS, DEFAULT 'x');
+ERROR:  COPY ROW_NUMBERS cannot be used with DEFAULT
+COPY t FROM stdin WITH (ROW_NUMBERS, ROW_NUMBERS);
+ERROR:  conflicting or redundant options
+LINE 1: COPY t FROM stdin WITH (ROW_NUMBERS, ROW_NUMBERS);
+                                             ^
+COPY t TO stdout WITH (ROW_NUMBERS);
+ERROR:  COPY ROW_NUMBERS cannot be used with COPY TO
+COPY refs FROM stdin WITH (ROW_NUMBERS);
+ERROR:  COPY ROW_NUMBERS requires a table with ROWID
+COPY w8 FROM stdin WITH (ROW_NUMBERS);
+ERROR:  COPY ROW_NUMBERS requires a table with ROWID
+-- only the owner can choose the numbers
+CREATE USER regress_rowid_copy;
+GRANT USAGE ON SCHEMA rowid_copy TO regress_rowid_copy;
+GRANT ALL ON t TO regress_rowid_copy;
+SET ROLE regress_rowid_copy;
+COPY t FROM stdin WITH (ROW_NUMBERS);
+ERROR:  must be owner of table t
+RESET ROLE;
+-- Foreign tables have no row numbers
+CREATE FOREIGN DATA WRAPPER rowid_copy_fdw;
+CREATE SERVER rowid_copy_server FOREIGN DATA WRAPPER rowid_copy_fdw;
+CREATE FOREIGN TABLE ft (a int) SERVER rowid_copy_server;
+ALTER FOREIGN TABLE ft SET WITH ROWID;
+ERROR:  ALTER action ALTER TABLE ... SET WITH ROWID cannot be performed on relation "ft"
+DETAIL:  This operation is not supported for foreign tables.
+ALTER TABLE ft SET WITH ROWID;
+ERROR:  ALTER action ALTER TABLE ... SET WITH ROWID cannot be performed on relation "ft"
+DETAIL:  This operation is not supported for foreign tables.
+SET client_min_messages = warning;
+DROP SCHEMA rowid_copy CASCADE;
+DROP FOREIGN DATA WRAPPER rowid_copy_fdw CASCADE;
+DROP USER regress_rowid_copy;

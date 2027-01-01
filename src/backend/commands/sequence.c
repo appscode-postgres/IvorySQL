@@ -106,6 +106,8 @@ static void fill_seq_fork_with_data(Relation rel, HeapTuple tuple, ForkNumber fo
 static Relation lock_and_open_sequence(SeqTable seq);
 static void create_seq_hashtable(void);
 static void init_sequence(Oid relid, SeqTable *p_elm, Relation *p_rel);
+static void set_sequence(Oid relid, int64 next, bool iscalled,
+						 bool only_forward);
 static Form_pg_sequence_data read_seq_tuple(Relation rel,
 											Buffer *buf, HeapTuple seqdatatuple);
 static void init_params(ParseState *pstate, List *options, bool for_identity,
@@ -1266,6 +1268,24 @@ lastval(PG_FUNCTION_ARGS)
 void
 SetSequence(Oid relid, int64 next, bool iscalled)
 {
+	set_sequence(relid, next, iscalled, false);
+}
+
+/*
+ * Make sure that the next value of the sequence is greater than this one.
+ *
+ * This is for row numbers that were not taken from the sequence.  The caller
+ * has checked the privileges on the table.
+ */
+void
+AdvanceSequence(Oid relid, int64 last)
+{
+	set_sequence(relid, last, true, true);
+}
+
+static void
+set_sequence(Oid relid, int64 next, bool iscalled, bool only_forward)
+{
 	SeqTable	elm;
 	Relation	seqrel;
 	Buffer		buf;
@@ -1279,7 +1299,8 @@ SetSequence(Oid relid, int64 next, bool iscalled)
 	/* open and lock sequence */
 	init_sequence(relid, &elm, &seqrel);
 
-	if (pg_class_aclcheck(elm->relid, GetUserId(), ACL_UPDATE) != ACLCHECK_OK)
+	if (!only_forward &&
+		pg_class_aclcheck(elm->relid, GetUserId(), ACL_UPDATE) != ACLCHECK_OK)
 		ereport(ERROR,
 				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 				 errmsg("permission denied for sequence %s",
@@ -1306,6 +1327,14 @@ SetSequence(Oid relid, int64 next, bool iscalled)
 
 	/* lock page buffer and read tuple */
 	seq = read_seq_tuple(seqrel, &buf, &seqdatatuple);
+
+	if (only_forward && seq->last_value >= next &&
+		(seq->is_called || seq->last_value > next))
+	{
+		UnlockReleaseBuffer(buf);
+		sequence_close(seqrel, NoLock);
+		return;
+	}
 
 	if ((next < minv) || (next > maxv))
 		ereport(ERROR,

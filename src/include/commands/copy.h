@@ -96,6 +96,7 @@ typedef struct CopyFormatOptions
 	CopyOnErrorChoice on_error; /* what to do when error happened */
 	CopyLogVerbosityChoice log_verbosity;	/* verbosity of logged messages */
 	int64		reject_limit;	/* maximum tolerable number of errors */
+	bool		row_numbers;	/* first field is the row number of ROWID? */
 	List	   *convert_select; /* list of column names (can be NIL) */
 } CopyFormatOptions;
 

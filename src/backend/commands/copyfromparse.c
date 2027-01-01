@@ -174,7 +174,8 @@ void
 ReceiveCopyBegin(CopyFromState cstate)
 {
 	StringInfoData buf;
-	int			natts = list_length(cstate->attnumlist);
+	int			natts = list_length(cstate->attnumlist) +
+		(cstate->opts.row_numbers ? 1 : 0);
 	int16		format = (cstate->opts.format == COPY_FORMAT_BINARY ? 1 : 0);
 	int			i;
 
@@ -962,6 +963,7 @@ CopyFromTextLikeOneRow(CopyFromState cstate, ExprContext *econtext,
 	ListCell   *cur;
 	int			fldct;
 	int			fieldno;
+	int			rowno_fields = cstate->opts.row_numbers ? 1 : 0;
 	char	   *string;
 	bool		current_row_erroneous = false;
 
@@ -973,12 +975,34 @@ CopyFromTextLikeOneRow(CopyFromState cstate, ExprContext *econtext,
 		return false;
 
 	/* check for overflowing fields */
-	if (attr_count > 0 && fldct > attr_count)
+	if (attr_count + rowno_fields > 0 && fldct > attr_count + rowno_fields)
 		ereport(ERROR,
 				(errcode(ERRCODE_BAD_COPY_FILE_FORMAT),
 				 errmsg("extra data after last expected column")));
 
 	fieldno = 0;
+
+	/* The row number comes first */
+	if (cstate->opts.row_numbers)
+	{
+		if (fldct < 1)
+			ereport(ERROR,
+					(errcode(ERRCODE_BAD_COPY_FILE_FORMAT),
+					 errmsg("missing data for the row number")));
+		string = field_strings[fieldno++];
+		cstate->cur_attname = "rowid";
+		cstate->cur_attval = string;
+
+		/*
+		 * A row without a valid number gets a new one.  Older versions could
+		 * lose the number of a row, and such a row must be restorable, too.
+		 */
+		cstate->cur_rowno = string ? pg_strtoint64(string) : 0;
+		if (cstate->cur_rowno < 0)
+			cstate->cur_rowno = 0;
+		cstate->cur_attname = NULL;
+		cstate->cur_attval = NULL;
+	}
 
 	/* Loop to read the user attributes on the line. */
 	foreach(cur, cstate->attnumlist)
@@ -1154,7 +1178,7 @@ CopyFromTextLikeOneRow(CopyFromState cstate, ExprContext *econtext,
 		cstate->cur_attval = NULL;
 	}
 
-	Assert(fieldno == attr_count);
+	Assert(fieldno == attr_count + rowno_fields);
 
 	return true;
 }
