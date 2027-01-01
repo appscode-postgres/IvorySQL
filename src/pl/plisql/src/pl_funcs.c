@@ -795,6 +795,12 @@ plisql_free_function_memory(PLiSQL_function * func,
 				}
 				break;
 			case PLISQL_DTYPE_ROW:
+				{
+					PLiSQL_row *row = (PLiSQL_row *) d;
+
+					for (int j = 0; row->defaults != NULL && j < row->nfields; j++)
+						free_expr(row->defaults[j], NULL);
+				}
 				break;
 			case PLISQL_DTYPE_REC:
 				{

@@ -217,6 +217,7 @@ plisql_package_parse(ParseState *parsestate, PackageCacheItem *item, List *names
 		nse->itemtype != PLISQL_NSTYPE_ROWTYPE &&
 		nse->itemtype != PLISQL_NSTYPE_TBLTYPE &&
 		nse->itemtype != PLISQL_NSTYPE_CURTYPE &&
+		nse->itemtype != PLISQL_NSTYPE_SUBTYPE &&
 		list_size != name_start + 1)
 		elog(ERROR, "\"%s\" is not a row var", parse_first_name);
 
@@ -346,8 +347,7 @@ plisql_package_parse(ParseState *parsestate, PackageCacheItem *item, List *names
 				 * package's persistent memory context instead.
 				 */
 				oldcxt = MemoryContextSwitchTo(psource->source.fn_cxt);
-				value = (void *) plisql_build_datatype(RECORDOID, rec_typmod,
-													   InvalidOid, NULL);
+				value = (void *) plisql_build_record_datatype(row);
 				MemoryContextSwitchTo(oldcxt);
 
 				if (flags == PACKAGE_PARSE_ENTRY)
@@ -413,6 +413,32 @@ plisql_package_parse(ParseState *parsestate, PackageCacheItem *item, List *names
 
 				oldcxt = MemoryContextSwitchTo(psource->source.fn_cxt);
 				value = (void *) plisql_build_cursor_datatype(curtype);
+				MemoryContextSwitchTo(oldcxt);
+
+				if (flags == PACKAGE_PARSE_ENTRY)
+					*entry_type = PKG_TYPE;
+			}
+			break;
+		case PLISQL_NSTYPE_SUBTYPE:
+			{
+				/* SUBTYPE ... IS declaration */
+				PLiSQL_type *type =
+					((PLiSQL_subtype *) psource->source.datums[nse->itemno])->type;
+				MemoryContext oldcxt;
+
+				/* see TBLTYPE above */
+				if (flags != PACKAGE_PARSE_TYPE && flags != PACKAGE_PARSE_ENTRY)
+					elog(ERROR, "\"%s\" is a type, not a variable", parse_first_name);
+				if (list_size != name_start + 1)
+					elog(ERROR, "\"%s\" is a type and cannot be qualified further", parse_first_name);
+
+				if (basetypeid != NULL)
+					*basetypeid = type->typoid;
+				if (basetypmod != NULL)
+					*basetypmod = type->atttypmod;
+
+				oldcxt = MemoryContextSwitchTo(psource->source.fn_cxt);
+				value = (void *) plisql_copy_type(type);
 				MemoryContextSwitchTo(oldcxt);
 
 				if (flags == PACKAGE_PARSE_ENTRY)
@@ -570,7 +596,15 @@ plisql_get_package_datum_rowtype(const char *typename, PLiSQL_function *func,
 				PLiSQL_var *var = (PLiSQL_var *) datum;
 
 				if (flag == parse_by_var_type)
-					return var->datatype;
+				{
+					/* it must live as long as the type of the variable */
+					MemoryContext oldcxt = MemoryContextSwitchTo(func->fn_cxt);
+					PLiSQL_type *type = plisql_copy_type(var->datatype);
+
+					MemoryContextSwitchTo(oldcxt);
+					type->notnull = var->notnull;
+					return type;
+				}
 				if (flag == parse_by_var_rowtype)
 				{
 					if (var->datatype->typoid != REFCURSOROID)
@@ -1913,8 +1947,6 @@ static void
 plisql_check_package_status(PLiSQL_execstate *estate,
 									PLiSQL_pkg_datum *pkgdatum)
 {
-	bool isconst = false;
-	PLiSQL_package *newpsource;
 
 	/*
 	 * if package has status and if first referencing to var or function, we
@@ -1922,27 +1954,38 @@ plisql_check_package_status(PLiSQL_execstate *estate,
 	 */
 	Assert(pkgdatum->dtype == PLISQL_DTYPE_PACKAGE_DATUM);
 
-	isconst = is_const_datum(estate, (PLiSQL_datum *) pkgdatum);
+	plisql_prepare_package(pkgdatum->item,
+						   is_const_datum(estate, (PLiSQL_datum *) pkgdatum));
+}
+
+/*
+ * Make sure that a package is complete and initialized before using something
+ * of it at run time.  isconst is true if that is a constant.
+ */
+void
+plisql_prepare_package(PackageCacheItem *item, bool isconst)
+{
+	PLiSQL_package *newpsource;
 
 	/*
 	 * there, if package no valid or has no body
 	 * we should compile package body
 	 */
 	if (!isconst &&
-		(!PackageCacheIsValid(&pkgdatum->item->pkey, false) ||
-		!PACKAGE_HAS_BODY(pkgdatum->item->cachestatus) ||
-		!plisql_package_is_current(pkgdatum->item)))
+		(!PackageCacheIsValid(&item->pkey, false) ||
+		!PACKAGE_HAS_BODY(item->cachestatus) ||
+		!plisql_package_is_current(item)))
 	{
 		/*
 		 * we should build package body
 		 */
 		PackageCacheItem *newitem;
-		Oid bodyoid = get_package_bodyid(pkgdatum->item->pkey, true);
+		Oid bodyoid = get_package_bodyid(item->pkey, true);
 
 		if (OidIsValid(bodyoid))
 			newitem = plisql_package_body_compile(bodyoid, false, true);
 		else
-			newitem = plisql_package_compile(pkgdatum->item->pkey, false, true);
+			newitem = plisql_package_compile(item->pkey, false, true);
 
 		newpsource = (PLiSQL_package *) newitem->source;
 
@@ -1955,10 +1998,10 @@ plisql_check_package_status(PLiSQL_execstate *estate,
 	}
 	else
 	{
-		newpsource = (PLiSQL_package *) pkgdatum->item->source;
+		newpsource = (PLiSQL_package *) item->source;
 	}
 
-	Assert(newpsource == pkgdatum->item->source);
+	Assert(newpsource == item->source);
 
 	/* The initialization may call something that refers to the package. */
 	if (newpsource->initializing)

@@ -64,10 +64,10 @@ BEGIN
   RAISE NOTICE '%', x;
 END;
 /
+NOTICE:  null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
+NOTICE:  null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
 NOTICE:  elements of this collection type must not be null
-NOTICE:  elements of this collection type must not be null
-NOTICE:  elements of this collection type must not be null
-NOTICE:  elements of this collection type must not be null
+NOTICE:  null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
 NOTICE:  {1,1,1}
 -- SQL in PL/iSQL
 DECLARE

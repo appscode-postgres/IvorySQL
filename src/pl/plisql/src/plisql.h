@@ -51,6 +51,7 @@ typedef enum PLiSQL_nsitem_type
 	PLISQL_NSTYPE_ROWTYPE,		/* TYPE ... IS RECORD declaration */
 	PLISQL_NSTYPE_TBLTYPE,		/* TYPE ... IS TABLE OF / VARRAY declaration */
 	PLISQL_NSTYPE_CURTYPE,		/* TYPE ... IS REF CURSOR declaration */
+	PLISQL_NSTYPE_SUBTYPE,		/* SUBTYPE ... IS declaration */
 	PLISQL_NSTYPE_SUBPROC_FUNC, /* subproc function */
 	PLISQL_NSTYPE_SUBPROC_PROC	/* subproc proc */
 }			PLiSQL_nsitem_type;
@@ -272,7 +273,32 @@ typedef struct PLiSQL_type
 	 * the rows of the query must look like; otherwise NULL.
 	 */
 	struct PLiSQL_type *cursor_rowtype;
+
+	/*
+	 * The "TYPE ... IS RECORD" declaration that this type was resolved from,
+	 * which has the default values and the constraints of the fields; NULL for
+	 * every other type, including cursor%ROWTYPE.
+	 */
+	struct PLiSQL_row *rectype;
+
+	/* The remaining fields are for subtypes, see pl_subtype.c */
+	bool		is_subtype;		/* from a SUBTYPE declaration? */
+	char	   *unsized_name;	/* how the type was written, if a length or
+								 * precision can be added to it; else NULL */
+	bool		has_range;		/* RANGE range_low .. range_high? */
+	int32		range_low;
+	int32		range_high;
 }			PLiSQL_type;
+
+/* What is a value assigned to?  This is for error messages. */
+typedef enum PLiSQL_target_kind
+{
+	PLISQL_TARGET_VARIABLE,
+	PLISQL_TARGET_FIELD,
+	PLISQL_TARGET_ELEMENT,
+	PLISQL_TARGET_SUBSCRIPT,	/* the name is that of the variable */
+	PLISQL_TARGET_RESULT
+} PLiSQL_target_kind;
 
 /*
  * SQL Query to plan and execute
@@ -378,6 +404,9 @@ typedef struct PLiSQL_variable
 	bool		isconst;
 	bool		notnull;
 	PLiSQL_expr *default_val;
+	bool		no_init;		/* stands for a field of a record type or a cursor
+								 * parameter: not set to null or its default
+								 * value when its block starts */
 }			PLiSQL_variable;
 
 typedef enum PLiSQL_cursor_attribute_kind
@@ -412,6 +441,7 @@ typedef struct PLiSQL_var
 	bool		isconst;
 	bool		notnull;
 	PLiSQL_expr *default_val;
+	bool		no_init;
 	/* end of PLiSQL_variable fields */
 
 	PLiSQL_type *datatype;
@@ -541,6 +571,7 @@ typedef struct PLiSQL_row
 	bool		isconst;
 	bool		notnull;
 	PLiSQL_expr *default_val;
+	bool		no_init;
 	/* end of PLiSQL_variable fields */
 
 	/*
@@ -556,6 +587,19 @@ typedef struct PLiSQL_row
 
 	/* set if the row receives the OUT arguments of a call */
 	bool		is_call_args;
+
+	/*
+	 * Default values of the fields of a "TYPE ... IS RECORD" declaration, or
+	 * of the parameters of a cursor: an array with NULL for those that have
+	 * none, or NULL.  They are not in the variables that varnos points to,
+	 * because those get initialized along with the block.
+	 */
+	PLiSQL_expr **defaults;
+
+	/* These are only for declarations of types. */
+	PLiSQL_type **fieldtypes;
+	bool		has_defaults;	/* any defaults, also of nested records? */
+	bool		constrained;	/* any constraints of fields or elements? */
 }			PLiSQL_row;
 
 /*
@@ -598,9 +642,22 @@ typedef struct PLiSQL_tbl_type
 	int32		arraytypmod;	/* typmod carried by the array type */
 	Oid			keytypoid;		/* subscript type of an associative array */
 	int32		keytypmod;
-	bool		elemnotnull;	/* elements must not be null */
 	Oid			schematypoid;	/* type made by CREATE TYPE, else InvalidOid */
+	PLiSQL_type *elemtype;		/* element type as declared, with its
+								 * constraints and default values; can be NULL
+								 * if there are none */
+	PLiSQL_type *keytype;		/* the same for the subscripts */
 }			PLiSQL_tbl_type;
+
+/*
+ * Subtype declaration: "SUBTYPE t IS type"
+ */
+typedef struct PLiSQL_subtype
+{
+	PLiSQL_row	row;			/* must be first; dtype == PLISQL_DTYPE_ROW */
+
+	PLiSQL_type *type;
+}			PLiSQL_subtype;
 
 /*
  * Cursor type declaration: "TYPE t IS REF CURSOR [RETURN rowtype]"
@@ -639,6 +696,7 @@ typedef struct PLiSQL_rec
 	bool		isconst;
 	bool		notnull;
 	PLiSQL_expr *default_val;
+	bool		no_init;
 	/* end of PLiSQL_variable fields */
 
 	/*
@@ -1063,6 +1121,8 @@ typedef struct PLiSQL_stmt_forc
 	/* end of fields that must match PLiSQL_stmt_forq */
 	int			curvar;
 	PLiSQL_expr *argquery;		/* cursor arguments if any */
+	List	   *argdefaults;	/* numbers of the arguments to take the default
+								 * values for */
 }			PLiSQL_stmt_forc;
 
 /*
@@ -1107,6 +1167,7 @@ typedef struct PLiSQL_stmt_open
 	int			curvar;
 	int			cursor_options;
 	PLiSQL_expr *argquery;
+	List	   *argdefaults;	/* as in PLiSQL_stmt_forc */
 	PLiSQL_expr *query;
 	PLiSQL_expr *dynquery;
 	List	   *params;			/* USING expressions */
@@ -1272,6 +1333,8 @@ typedef struct PLiSQL_stmt_execsql
 	bool		into;			/* INTO supplied? */
 	bool		strict;			/* INTO STRICT flag */
 	PLiSQL_variable *target;	/* INTO target (record or row) */
+	bool		target_resolved;	/* use target itself, not the datum that
+									 * has its number? */
 	List	   *bulk_targets;	/* dnos of BULK COLLECT INTO collections;
 								 * "into" is not set then */
 }			PLiSQL_stmt_execsql;
@@ -1387,6 +1450,7 @@ typedef struct PLiSQL_function
 	Oid			fn_caller_schema;	/* see PLiSQL_func_hashkey */
 
 	Oid			fn_rettype;
+	PLiSQL_type *ret_datatype;	/* set if the result has constraints */
 	int			fn_rettyplen;
 	bool		fn_retbyval;
 	bool		fn_retistuple;
@@ -1833,6 +1897,22 @@ extern PLiSQL_var *plisql_build_bulk_attribute(PLiSQL_cursor_attribute_kind kind
 extern PLiSQL_type * plisql_build_tbl_datatype(PLiSQL_tbl_type * tbltype);
 extern PLiSQL_tbl_type * plisql_schema_collection_type(Oid typeoid);
 extern PLiSQL_type * plisql_build_cursor_datatype(PLiSQL_cursor_type * curtype);
+
+/*
+ * Functions in pl_subtype.c
+ */
+extern PLiSQL_type * plisql_copy_type(const PLiSQL_type * type);
+extern PLiSQL_type * plisql_build_record_datatype(PLiSQL_row * rectype);
+extern PLiSQL_type * plisql_parameter_type(PLiSQL_type * type);
+extern PLiSQL_type * plisql_predefined_subtype(const char *name);
+extern bool plisql_type_has_constraints(const PLiSQL_type * type);
+extern bool plisql_type_has_defaults(const PLiSQL_type * type);
+extern void plisql_check_type_constraints(const PLiSQL_type * type,
+										  Datum value, bool isnull,
+										  PLiSQL_target_kind kind,
+										  const char *name);
+extern void plisql_check_record_fields(const PLiSQL_row * rectype,
+									   const Datum *values, const bool *nulls);
 
 /*
  * Functions in pl_cursor_rowtype.c

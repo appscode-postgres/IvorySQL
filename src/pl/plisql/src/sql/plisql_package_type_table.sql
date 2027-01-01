@@ -211,14 +211,21 @@ SELECT test_local_tab();
 DROP FUNCTION test_local_tab();
 
 --
--- Rejections (compile-time), each with a clean error and no crash.
+-- Rejections, each with a clean error and no crash.
 --
 
--- element NOT NULL cannot be enforced yet
+-- element NOT NULL is checked when the program runs
 CREATE OR REPLACE PACKAGE test_reject_notnull AS
     TYPE nn_t IS TABLE OF NUMBER NOT NULL;
 END test_reject_notnull;
 /
+DECLARE
+    v test_reject_notnull.nn_t := test_reject_notnull.nn_t(1);
+BEGIN
+    v(1) := NULL;
+END;
+/
+DROP PACKAGE test_reject_notnull;
 
 -- VARRAY size limit must be positive
 CREATE OR REPLACE PACKAGE test_reject_varray0 AS

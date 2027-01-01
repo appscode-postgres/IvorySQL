@@ -69,13 +69,20 @@ plisql_schema_collection_type(Oid typeoid)
 	tbl->tbl_kind = (typform->typcollkind == TYPCOLL_VARRAY) ?
 		PLISQL_TBL_VARRAY : PLISQL_TBL_NESTED_TABLE;
 	tbl->varray_limit = typform->typcolllimit;
-	tbl->elemnotnull = typform->typcollnotnull;
 	tbl->arraytypoid = typform->typbasetype;
 	tbl->arraytypmod = typform->typtypmod;
 	tbl->elemtypoid = get_element_type(typform->typbasetype);
 	tbl->elemtypmod = typform->typtypmod;
 	tbl->elemcollation = typform->typcollation;
 	tbl->schematypoid = typeoid;
+	if (typform->typcollnotnull)
+	{
+		/* See plisql_check_type_constraints() */
+		tbl->elemtype = plisql_build_datatype(tbl->elemtypoid, tbl->elemtypmod,
+											  tbl->elemcollation, NULL);
+		tbl->elemtype->notnull = true;
+		tbl->row.constrained = true;
+	}
 	ReleaseSysCache(tup);
 
 	return tbl;
@@ -97,7 +104,6 @@ plisql_coll_meta_from_tbltype(const PLiSQL_tbl_type *tbltype,
 	meta->tbl_kind = tbltype->tbl_kind;
 	meta->varray_limit = (tbltype->tbl_kind == PLISQL_TBL_VARRAY) ?
 		tbltype->varray_limit : -1;
-	meta->elemnotnull = tbltype->elemnotnull;
 	meta->arraytypoid = tbltype->arraytypoid;
 	get_typlenbyvalalign(tbltype->elemtypoid, &meta->elmlen, &meta->elmbyval,
 						 &meta->elmalign);
