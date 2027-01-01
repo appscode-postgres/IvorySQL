@@ -429,6 +429,23 @@ SELECT rows() FROM dual;
  30,31
 (1 row)
 
+-- A cursor of a package stays open after ROLLBACK TO, and after COMMIT
+CREATE PACKAGE pcur IS CURSOR c IS SELECT g FROM generate_series(1, 5) g; END;
+/
+DECLARE v int;
+BEGIN SAVEPOINT s; OPEN pcur.c; FETCH pcur.c INTO v; ROLLBACK TO s; FETCH pcur.c INTO v; RAISE NOTICE '%', v; END;
+/
+NOTICE:  2
+DECLARE v int;
+BEGIN FETCH pcur.c INTO v; RAISE NOTICE '%', v; COMMIT; FETCH pcur.c INTO v; RAISE NOTICE '%', v; CLOSE pcur.c; END;
+/
+NOTICE:  3
+NOTICE:  4
+DECLARE v int;
+BEGIN SAVEPOINT s; OPEN pcur.c; ROLLBACK TO s; COMMIT; FETCH pcur.c INTO v; RAISE NOTICE '%', v; CLOSE pcur.c; END;
+/
+NOTICE:  1
+DROP PACKAGE pcur;
 SET client_min_messages = warning;
 DROP SCHEMA svp, o CASCADE;
 RESET client_min_messages;
