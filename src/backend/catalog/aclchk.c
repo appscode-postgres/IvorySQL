@@ -1806,8 +1806,8 @@ expand_all_col_privileges(Oid table_oid, Form_pg_class classForm,
 
 		ReleaseSysCache(attTuple);
 
-		/* ignore dropped columns */
-		if (isdropped)
+		/* ignore dropped columns, but not those of an invalid view */
+		if (isdropped && classForm->relkind != RELKIND_VIEW)
 			continue;
 
 		col_privileges[curr_att - FirstLowInvalidHeapAttributeNumber] |= this_privileges;

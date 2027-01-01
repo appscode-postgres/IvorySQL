@@ -18875,8 +18875,9 @@ change_owner_fix_column_acls(Oid relationOid, Oid oldOwnerId, Oid newOwnerId)
 		bool		isNull;
 		HeapTuple	newtuple;
 
-		/* Ignore dropped columns */
-		if (att->attisdropped)
+		/* Ignore dropped columns, but not those of an invalid view */
+		if (att->attisdropped &&
+			get_rel_relkind(relationOid) != RELKIND_VIEW)
 			continue;
 
 		aclDatum = heap_getattr(attributeTuple,

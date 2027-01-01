@@ -152,5 +152,94 @@ $node->command_ok(
 is($node->safe_psql('parallel_restore', $catalog_query), $expected_catalog,
 	'clean restore preserves invalid FORCE VIEW definitions');
 
+# A view that became invalid keeps its options, also if its definition was stored
+# without them by an earlier version.
+$node->safe_psql('postgres', 'CREATE DATABASE options_source');
+$node->safe_psql(
+	'options_source',
+	q{
+CREATE SCHEMA "my . AS schema";
+CREATE TABLE public.opt_base(a int);
+CREATE VIEW public.opt_new WITH (security_barrier, security_invoker)
+  AS SELECT a FROM public.opt_base WHERE a < 5 WITH LOCAL CHECK OPTION;
+CREATE VIEW "my . AS schema"."my "" view" WITH (security_invoker)
+  AS SELECT a FROM public.opt_base WHERE a < 5 WITH CHECK OPTION;
+CREATE VIEW public.opt_none AS SELECT a FROM public.opt_base;
+CREATE VIEW public.opt_read_only AS SELECT a FROM public.opt_base WITH READ ONLY;
+COMMENT ON COLUMN public.opt_none.a IS 'a column';
+DROP TABLE public.opt_base;
+},
+	connect_to_oraport => 1);
+my $options_query = q{
+SELECT c.relname, c.reloptions FROM pg_catalog.pg_class c
+WHERE c.relkind = 'v' AND (c.relname LIKE 'opt%' OR c.relname LIKE 'my%')
+ORDER BY c.relname COLLATE "C"};
+my $expected_options = $node->safe_psql('options_source', $options_query);
+is($expected_options,
+	qq(my " view|{security_invoker=true,check_option=cascaded}
+opt_new|{security_barrier=true,security_invoker=true,check_option=local}
+opt_none|
+opt_read_only|{read_only=true}),
+	'options of the invalid views');
+
+for my $stored ('with', 'without')
+{
+	if ($stored eq 'without')
+	{
+		$node->safe_psql('options_source',
+			q{UPDATE pg_catalog.pg_force_view
+SET source = regexp_replace(source, ' WITH \([^)]*\)', '')});
+		is($node->safe_psql('options_source',
+				q{SELECT count(*) FROM pg_catalog.pg_force_view WHERE source LIKE '% WITH (%'}),
+			'0', 'definitions have no options');
+	}
+	for my $source_port ($node->port, $node->oraport)
+	{
+		my $dump = "$tempdir/options_${stored}_$source_port";
+		my $label = "definitions $stored options, port $source_port";
+		$node->command_checks_all(
+			[
+				'pg_dump', "--port=$source_port", '--dbname=options_source',
+				'--format=custom', "--file=$dump", '--no-sync'
+			],
+			0,
+			[qr/^$/],
+			[qr/columns of the invalid view "public.opt_none" are not dumped/],
+			"dump of $label");
+		my $dbname = "options_${stored}_$source_port";
+		$node->safe_psql('postgres', "CREATE DATABASE $dbname");
+		$node->command_ok(
+			[
+				'pg_restore', "--port=$source_port", "--dbname=$dbname",
+				'--exit-on-error', $dump
+			],
+			"restore of $label");
+		$node->safe_psql(
+			$dbname, q{CREATE TABLE public.opt_base(a int);
+INSERT INTO public.opt_base VALUES (1);
+ALTER VIEW "my . AS schema"."my "" view" COMPILE;
+ALTER VIEW public.opt_new COMPILE;
+ALTER VIEW public.opt_none COMPILE;
+ALTER VIEW public.opt_read_only COMPILE;},
+			connect_to_oraport => 1);
+		is($node->safe_psql($dbname, $options_query), $expected_options,
+			"$label: options are kept");
+		is($node->safe_psql($dbname,
+				'SELECT count(*) FROM pg_catalog.pg_force_view'),
+			'0', "$label: the views are valid");
+	}
+}
+
+# The definitions have no options here, but the views do.
+$node->safe_psql('options_source', 'CREATE TABLE public.opt_base(a int)');
+$node->safe_psql(
+	'options_source', q{ALTER VIEW "my . AS schema"."my "" view" COMPILE;
+ALTER VIEW public.opt_new COMPILE;
+ALTER VIEW public.opt_none COMPILE;
+ALTER VIEW public.opt_read_only COMPILE;},
+	connect_to_oraport => 1);
+is($node->safe_psql('options_source', $options_query),
+	$expected_options, 'compiling keeps the options of the view');
+
 $node->stop;
 done_testing();

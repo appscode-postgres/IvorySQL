@@ -1625,6 +1625,38 @@ ALTER TABLE <replaceable>table</replaceable> MODIFY { CONSTRAINT <replaceable>na
   </sect3>
  </sect2>
 
+ <sect2 id="ivorysql-ora-invalid-views">
+  <title>Invalid Views</title>
+
+  <para>
+   As in <productname>Oracle</productname>, a table can be dropped although
+   there are views that use it.  The views become invalid, and are compiled
+   again when they are used for the first time, or with <command>ALTER VIEW ...
+   COMPILE</command>.  The same happens when the type of a column changes.
+  </para>
+
+  <para>
+   A view that is compiled again keeps its owner, its options such as
+   <literal>security_invoker</literal>, the clauses <literal>WITH CHECK
+   OPTION</literal> and <literal>WITH READ ONLY</literal>, its triggers and
+   rules, and all privileges, comments and security labels.  Privileges, default
+   values, comments and security labels of a column belong to the column that has
+   the same name afterwards.  If the type of the column is another one, and the
+   default value can't be assigned to it, a warning is raised, and the column
+   has no default value any more.
+  </para>
+
+  <para>
+   An invalid view has no columns.  So <application>pg_dump</application> can't
+   dump what belongs to its columns, and warns about it.  Compile such views
+   before a dump or an upgrade with <application>pg_upgrade</application>.
+   These are the invalid views of a database:
+<programlisting>
+SELECT fvoid::regclass FROM pg_force_view;
+</programlisting>
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-split-merge">
   <title>Splitting and Merging Partitions</title>
 
