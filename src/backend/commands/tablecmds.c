@@ -17604,6 +17604,10 @@ RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
 		}
 	}
 
+	/* The array could have been moved to enlarge it */
+	if (FuncPkgDepend)
+		*dependentFuncPkg = dependentFuncPkgOids;
+
 	systable_endscan(scan);
 	table_close(depRel, NoLock);
 }
