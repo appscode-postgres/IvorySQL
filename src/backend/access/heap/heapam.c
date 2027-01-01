@@ -2539,10 +2539,12 @@ heap_prepare_insert(Relation relation, HeapTuple tup, TransactionId xid,
 	{
 		if (!(tup->t_data->t_infomask & HEAP_HASROWID) ||
 			HeapTupleGetRowId(tup) <= 0)
-			elog(ERROR, "tuple for table \"%s\" has no row number",
-				 RelationGetRelationName(relation));
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("cannot copy a row that has no row number for its ROWID"),
+					 errhint("To number the rows, use ALTER TABLE ... SET WITHOUT ROWID and then ALTER TABLE ... SET WITH ROWID.")));
 	}
-	else if (relation->rd_rel->relhasrowid && OidIsValid(relation->rd_rowdSeqid))
+	else if (relation->rd_rel->relhasrowid)
 	{
 		/* Never let a skipped/redirected insert affect a subsequent command. */
 		if (OidIsValid(ora_restore_relid) &&
@@ -2559,7 +2561,7 @@ heap_prepare_insert(Relation relation, HeapTuple tup, TransactionId xid,
 			ora_reset_restore_rowid();
 		}
 		else
-			seqnum = nextval_internal(relation->rd_rowdSeqid, true);
+			seqnum = NextRowNumber(relation);
 		/* Set the HeapTupleHeader */
 		heap_set_rowid(relation, tup, seqnum);
 	}

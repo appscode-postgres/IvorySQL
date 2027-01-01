@@ -177,9 +177,6 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	ParseCallbackState pcbstate;
 
 	bool		like_found = false;
-	CreateSeqStmt *seqstmt;
-	AlterSeqStmt *altseqstmt;
-	List	   *relnamelist;
 
 	/* Set up pstate */
 	pstate = make_parsestate(NULL);
@@ -391,73 +388,6 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 										  (Node *) makeInteger(true),
 										  -1),
 							  stmt->options);
-
-	if (cxt.hasrowid)
-	{
-		Oid			snamespaceid;
-		char	   *snamespace;
-		char	   *sname;
-
-		if (cxt.rel)
-			snamespaceid = RelationGetNamespace(cxt.rel);
-		else
-		{
-			snamespaceid = RangeVarGetCreationNamespace(cxt.relation);
-			RangeVarAdjustRelationPersistence(cxt.relation, snamespaceid);
-		}
-
-		snamespace = get_namespace_name(snamespaceid);
-		sname = ChooseRelationName(cxt.relation->relname,
-								   "rowid",
-								   "seq",
-								   snamespaceid,
-								   false);
-
-		/*
-		 * Build a CREATE SEQUENCE command to create the sequence object, and
-		 * add it to the list of things to be done before this CREATE/ALTER
-		 * TABLE
-		 */
-		seqstmt = makeNode(CreateSeqStmt);
-		seqstmt->with_rowid = true;
-		seqstmt->sequence = makeRangeVar(snamespace, sname, -1);
-		seqstmt->options = lcons(makeDefElem("as",
-											 (Node *) makeTypeNameFromOid(INT8OID, -1),
-											 -1),
-								 seqstmt->options);
-		if (rowid_seq_cache > 1)
-		{
-			seqstmt->options = lcons(makeDefElem("cache",
-												 (Node *) makeInteger(rowid_seq_cache),
-												 -1),
-									 seqstmt->options);
-		}
-		else
-			seqstmt->options = lcons(makeDefElem("nocache",
-												 NULL,
-												 -1),
-									 seqstmt->options);
-
-		if (cxt.rel)
-			seqstmt->ownerId = cxt.rel->rd_rel->relowner;
-
-		cxt.blist = lappend(cxt.blist, seqstmt);
-
-		/*
-		 * Build an ALTER SEQUENCE ... OWNED BY command to mark the sequence
-		 * as owned by this table.
-		 */
-		altseqstmt = makeNode(AlterSeqStmt);
-		altseqstmt->sequence = makeRangeVar(snamespace, sname, -1);
-
-		relnamelist = list_make3(makeString(snamespace),
-								 makeString(cxt.relation->relname),
-								 makeString(sname));
-
-		altseqstmt->options = list_make1(makeDefElem("owned_by",
-													 (Node *) relnamelist, -1));
-		cxt.alist = lappend(cxt.alist, altseqstmt);
-	}
 
 	/*
 	 * Transfer anything we already have in cxt.alist into save_alist, to keep
@@ -4141,79 +4071,6 @@ transformAlterTableStmt(Oid relid, AlterTableStmt *stmt,
 					break;
 				}
 
-			case AT_AddRowidsRecurse:
-				{
-					Oid			snamespaceid;
-					char	   *snamespace;
-					char	   *sname;
-					List	   *relnamelist;
-					CreateSeqStmt *seqstmt;
-					AlterSeqStmt *altseqstmt;
-
-					if (cmd->is_rowid)
-					{
-						if (cxt.rel)
-							snamespaceid = RelationGetNamespace(cxt.rel);
-						else
-						{
-							snamespaceid = RangeVarGetCreationNamespace(cxt.relation);
-							RangeVarAdjustRelationPersistence(cxt.relation, snamespaceid);
-						}
-
-						snamespace = get_namespace_name(snamespaceid);
-						sname = ChooseRelationName(cxt.relation->relname,
-												   "rowid",
-												   "seq",
-												   snamespaceid,
-												   false);
-
-						/*
-						 * Build a CREATE SEQUENCE command to create the
-						 * sequence object, and add it to the list of things
-						 * to be done before this CREATE/ALTER TABLE
-						 */
-						seqstmt = makeNode(CreateSeqStmt);
-						seqstmt->with_rowid = true;
-						seqstmt->sequence = makeRangeVar(snamespace, sname, -1);
-						seqstmt->options = lcons(makeDefElem("as",
-															 (Node *) makeTypeNameFromOid(INT8OID, -1),
-															 -1), seqstmt->options);
-						if (rowid_seq_cache > 1)
-						{
-							seqstmt->options = lcons(makeDefElem("cache",
-																 (Node *) makeInteger(rowid_seq_cache),
-																 -1), seqstmt->options);
-						}
-						else
-							seqstmt->options = lcons(makeDefElem("nocache",
-																 NULL,
-																 -1),
-													 seqstmt->options);
-
-						if (cxt.rel)
-							seqstmt->ownerId = cxt.rel->rd_rel->relowner;
-
-						cxt.blist = lappend(cxt.blist, seqstmt);
-
-						/*
-						 * Build an ALTER SEQUENCE ... OWNED BY command to
-						 * mark the sequence as owned by this table.
-						 */
-						altseqstmt = makeNode(AlterSeqStmt);
-						altseqstmt->sequence = makeRangeVar(snamespace, sname, -1);
-
-						relnamelist = list_make3(makeString(snamespace),
-												 makeString(cxt.relation->relname),
-												 makeString(sname));
-
-						altseqstmt->options = list_make1(makeDefElem("owned_by",
-																	 (Node *) relnamelist, -1));
-						cxt.alist = lappend(cxt.alist, altseqstmt);
-
-						newcmds = lappend(newcmds, cmd);
-					}
-				}
-				break;
 			case AT_AddConstraint:
 
 				/*

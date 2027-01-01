@@ -27,6 +27,10 @@ $node->safe_psql(
 		g int GENERATED ALWAYS AS (id * 2) STORED) WITH ROWID;
 	INSERT INTO many (id, t) SELECT i, 'tab	and \ ' || i || chr(10) FROM generate_series(1, 3000) i;
 	DELETE FROM many WHERE mod(id, 7) = 0;
+	CREATE TABLE toasted (id int, t text, c clob) WITH ROWID;
+	ALTER TABLE toasted ALTER t SET STORAGE EXTERNAL;
+	INSERT INTO toasted SELECT i, rpad('t' || i, 9000 * i, 'x'), rpad('c' || i, 5000, 'y') FROM generate_series(1, 5) i;
+	DELETE FROM toasted WHERE id = 2;
 	CREATE TABLE nocol () WITH ROWID;
 	INSERT INTO nocol DEFAULT VALUES;
 	INSERT INTO nocol DEFAULT VALUES;
@@ -52,7 +56,9 @@ $node->safe_psql(
 	CREATE TYPE obj AS OBJECT (id int, n int);
 	CREATE TABLE ot OF obj;
 	INSERT INTO ot VALUES (1, 1), (2, 2), (3, 3);
-	CREATE TABLE refs (id int, r REF obj);
+	CREATE TABLE refs (id int, r REF obj) WITH ROWID;
+	INSERT INTO refs VALUES (0, NULL);
+	DELETE FROM refs;
 	INSERT INTO refs SELECT o.id, REF(o) FROM ot o;
 	DELETE FROM ot WHERE id = 1;
 }, connect_to_oraport => 1);
@@ -62,6 +68,7 @@ $node->safe_psql(
 my $state = q{
 	SELECT 'opt', id, (rowid).rowno FROM opt ORDER BY id;
 	SELECT 'many', count(*), md5(string_agg(t || g || ' ' || (rowid).rowno, ',' ORDER BY id)) FROM many;
+	SELECT 'toasted', id, (rowid).rowno, length(t), md5(t), md5(c::text) FROM toasted ORDER BY id;
 	SELECT 'nocol', (rowid).rowno FROM nocol ORDER BY 2;
 	SELECT 'par', tableoid::regclass, a, (rowid).rowno FROM par ORDER BY a;
 	SELECT 'unlogged', a, (rowid).rowno FROM "Un""logged" ORDER BY a;
@@ -72,11 +79,11 @@ my $state = q{
 	  WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') ORDER BY relname};
 my $part_state = q{SELECT tableoid::regclass, a, b, (rowid).rowno FROM pt ORDER BY a};
 my $part_rows = q{SELECT tableoid::regclass, a, b FROM pt ORDER BY a};
-my $refs = q{SELECT id, (DEREF(r)).n FROM refs ORDER BY id};
+my $refs = q{SELECT (rowid).rowno, id, (DEREF(r)).n FROM refs ORDER BY id};
 
 my %want = map { $_ => $node->safe_psql('src', $_) } ($state, $part_state, $part_rows);
 $want{$refs} = $node->safe_psql('src', $refs, connect_to_oraport => 1);
-is($want{$refs}, "1|\n2|2\n3|3", 'test data has a dangling REF');
+is($want{$refs}, "2|1|\n3|2|2\n4|3|3", 'test data has a dangling REF');
 
 sub check_restored
 {
@@ -197,6 +204,28 @@ $node->command_ok(
 	'restore the form of an older version');
 is($node->safe_psql('old_dump', 'SELECT id, (rowid).rowno FROM old ORDER BY id'),
 	"4|4\n5|5", 'rows and ROWIDs of the older version');
+
+# CREATE TABLE AS didn't make the sequence of the row numbers in older versions
+$node->safe_psql('postgres', 'CREATE DATABASE no_sequence');
+$node->safe_psql(
+	'no_sequence', q{
+	CREATE TABLE ctas WITH ROWID AS SELECT 1 AS a FROM dual;
+	DELETE FROM pg_depend WHERE refobjid = 'ctas'::regclass AND objid = 'ctas_rowid_seq'::regclass;
+	DROP SEQUENCE ctas_rowid_seq;
+}, connect_to_oraport => 1);
+$node->command_fails_like(
+	[ 'pg_dump', '--binary-upgrade', '--schema-only', '-f', "$tempdir/upgrade.sql", 'no_sequence' ],
+	qr/table "public.ctas" has no sequence for the row numbers of its ROWIDs.*SET WITHOUT ROWID/,
+	'pg_upgrade refuses a table that has no sequence');
+$node->command_ok([ 'pg_dump', '-f', "$tempdir/no_sequence.sql", 'no_sequence' ],
+	'but it can be dumped');
+$node->safe_psql('postgres', 'CREATE DATABASE with_sequence');
+$node->command_ok(
+	[ 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-f', "$tempdir/no_sequence.sql", 'with_sequence' ],
+	'and restored');
+is($node->safe_psql('with_sequence',
+		'INSERT INTO ctas VALUES (2); SELECT count(DISTINCT rowid) FROM ctas'),
+	'2', 'and then it has a sequence');
 
 $node->stop('fast');
 done_testing();

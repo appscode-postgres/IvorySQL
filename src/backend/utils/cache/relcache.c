@@ -919,62 +919,6 @@ RelationBuildRuleLock(Relation relation)
 	relation->rd_rules = rulelock;
 }
 
-static void
-RelationGetRowIdSeqId(Relation relation)
-{
-	ScanKeyData key[3];
-	int 	keycount;
-	HeapTuple		tuple;
-	TableScanDesc scan;
-	Relation  class_rel;
-	StringInfoData rowid_seq;
-	Oid 		seqoid = InvalidOid;
-
-	relation->rd_rowdSeqid = getRowIdSequence(RelationGetRelid(relation));
-	if (OidIsValid(relation->rd_rowdSeqid))
-		return;
-
-	/*
-	 * While the table or its ROWID column is being created, the sequence
-	 * doesn't belong to it yet, and has the name it was just given.
-	 */
-	initStringInfo(&rowid_seq);
-	appendStringInfo(&rowid_seq, "%s", RelationGetRelationName(relation));
-	appendStringInfoChar(&rowid_seq, '_');
-	appendStringInfo(&rowid_seq, "rowid");
-	appendStringInfoChar(&rowid_seq, '_');
-	appendStringInfo(&rowid_seq, "seq");
-
-	keycount = 0;
-	ScanKeyInit(&key[keycount++],
-			Anum_pg_class_relname,
-			BTEqualStrategyNumber, F_NAMEEQ,
-			CStringGetDatum(rowid_seq.data));
-
-	ScanKeyInit(&key[keycount++],
-			Anum_pg_class_relnamespace,
-			BTEqualStrategyNumber, F_OIDEQ,
-			ObjectIdGetDatum(relation->rd_rel->relnamespace));
-
-	ScanKeyInit(&key[keycount++],
-			Anum_pg_class_relowner,
-			BTEqualStrategyNumber, F_OIDEQ,
-			ObjectIdGetDatum(relation->rd_rel->relowner));
-
-	class_rel = table_open(RelationRelationId, AccessShareLock);
-	scan = table_beginscan_catalog(class_rel, keycount, key);
-	while ((tuple = heap_getnext(scan, ForwardScanDirection)) != NULL)
-	{
-		seqoid = ((Form_pg_class) GETSTRUCT(tuple))->oid;
-	}
-
-	relation->rd_rowdSeqid = seqoid;
-
-	pfree(rowid_seq.data);
-	table_endscan(scan);
-	table_close(class_rel, AccessShareLock);
-}
-
 /*
  *		equalRuleLocks
  *
@@ -1265,7 +1209,7 @@ retry:
 	if (relation->rd_rel->relhasrowid &&
 		(relation->rd_rel->relkind == RELKIND_RELATION ||
 		relation->rd_rel->relkind == RELKIND_PARTITIONED_TABLE))
-		RelationGetRowIdSeqId(relation);
+		relation->rd_rowdSeqid = getRowIdSequence(RelationGetRelid(relation));
 	else
 		relation->rd_rowdSeqid = InvalidOid;
 

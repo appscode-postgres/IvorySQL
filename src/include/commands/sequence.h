@@ -54,6 +54,8 @@ extern void SequenceChangePersistence(Oid relid, char newrelpersistence);
 extern void DeleteSequenceTuple(Oid relid);
 extern void ResetSequence(Oid seq_relid);
 extern void SetSequence(Oid relid, int64 next, bool iscalled);
+extern void CreateRowIdSequence(Relation rel);
+extern int64 NextRowNumber(Relation rel);
 extern void AdvanceSequence(Oid relid, int64 last);
 extern void ResetSequenceCaches(void);
 extern int64 get_sessionid(void);

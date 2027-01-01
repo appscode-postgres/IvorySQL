@@ -99,7 +99,7 @@ SELECT seq.nextval FROM dual;
 SELECT * FROM log;
 INSERT INTO ro (name) VALUES ('x');
 ROLLBACK;
-SELECT c.relname, attname, format_type(atttypid, atttypmod), attidentity, attnotnull, REPLACE(pg_get_expr(adbin, adrelid), 'varchar2(4000)', 'varchar2') AS expr FROM pg_class c JOIN pg_attribute a ON attrelid = c.oid LEFT JOIN pg_attrdef d ON adrelid = c.oid AND adnum = attnum WHERE relnamespace = 'app'::regnamespace AND attnum > 0 AND relkind IN ('r','p','v','m') ORDER BY 1, attnum;
+SELECT c.relname, attname, format_type(atttypid, atttypmod), attidentity, attnotnull, REPLACE(pg_get_expr(adbin, adrelid), 'varchar2(4000)', 'varchar2') AS expr FROM pg_class c JOIN pg_attribute a ON attrelid = c.oid LEFT JOIN pg_attrdef d ON adrelid = c.oid AND adnum = attnum WHERE relnamespace = 'app'::regnamespace AND attnum > 0 AND relkind IN ('r','p','v','m') AND NOT attisdropped ORDER BY 1, attnum;
 SELECT * FROM pg_sequences WHERE schemaname = 'app' AND sequencename NOT LIKE '%rowid_seq%' ORDER BY 2;
 
 INSERT INTO app.rw_ren VALUES (4,'new');
@@ -171,3 +171,25 @@ SELECT * FROM agg_view ORDER BY d;
 SELECT * FROM agg_window_view ORDER BY id;
 DECLARE o cc_type := cc_type(1); BEGIN RAISE NOTICE '% %', o.m(), cc_pkg.f(2, 'x'); END;
 /
+
+-- Each type of column in a table WITH ROWID
+SELECT (rowid).rowno, id, n, n1, n2, vb, vc, nv, ch, nc, r, dt, ts, tstz, tsltz, iy, ids, bf, bd FROM rk ORDER BY id;
+SELECT (rowid).rowno, id, o, nt, va, arr, gs, gv, ident, def, added FROM rk ORDER BY id;
+SELECT id, length(cl), md5(cl::text), length(cl_ext), md5(cl_ext::text), cl_plain, md5(bl::text), md5(bl_ext::text),
+	md5(r_ext::text) FROM rk ORDER BY id;
+SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'rk' AND indexname LIKE 'rk%' AND indexname NOT LIKE '%rowid_idx' ORDER BY 1;
+SET enable_seqscan = off;
+SELECT count(*) FROM rk a WHERE id = (SELECT id FROM rk b WHERE b.rowid = a.rowid);
+SELECT id FROM rk WHERE upper(vb) LIKE 'AB%' AND id > 2 ORDER BY id;
+RESET enable_seqscan;
+SELECT tableoid::regclass, (rowid).rowno, a, b, length(c), md5(c::text) FROM rk_part ORDER BY a;
+SELECT (rowid).rowno, id, length(t) FROM rk_log ORDER BY 1;
+SELECT (rowid).rowno, id FROM rk_logged ORDER BY 1;
+-- new rows never get a number that is in use
+INSERT INTO rk (id) SELECT i FROM generate_series(101, 150) i;
+INSERT INTO rk_part SELECT mod(i, 20), 'new', NULL FROM generate_series(0, 39) i;
+INSERT INTO rk_logged SELECT i, NULL FROM generate_series(101, 150) i;
+SELECT count(*), count(DISTINCT rowid), min((rowid).rowno) FROM rk;
+SELECT tableoid::regclass, count(*), count(DISTINCT rowid), min((rowid).rowno) FROM rk_part GROUP BY 1 ORDER BY 1;
+SELECT count(*), count(DISTINCT rowid), min((rowid).rowno) FROM rk_logged;
+SELECT count(*), count(DISTINCT rowid), min((rowid).rowno) FROM rk_log;

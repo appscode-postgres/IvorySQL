@@ -118,6 +118,9 @@ heap_toast_insert_or_update(Relation rel, HeapTuple newtup, HeapTuple oldtup,
 	 */
 	options &= ~HEAP_INSERT_SPECULATIVE;
 
+	/* The rows of the toast table have no row numbers */
+	options &= ~HEAP_INSERT_KEEP_ROWNO;
+
 	/*
 	 * We should only ever be called for tuples of plain relations or
 	 * materialized views --- recursing on a toast rel is bad news.

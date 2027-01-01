@@ -68,6 +68,30 @@ SELECT (rowid).rowno, * FROM t WHERE id >= 20 ORDER BY id;
 INSERT INTO t VALUES (30, 'new') RETURNING (rowid).rowno;
 DROP TRIGGER trg ON t;
 
+-- Only the rows of the COPY get the numbers of the file
+CREATE TABLE copy_log (id int, t text) WITH ROWID;
+ALTER TABLE copy_log ALTER t SET STORAGE EXTERNAL;
+CREATE TABLE copy_part (id int, t text) PARTITION BY RANGE (id) WITH ROWID;
+CREATE TABLE copy_part1 PARTITION OF copy_part FOR VALUES FROM (0) TO (100);
+CREATE FUNCTION trg_log() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO copy_log VALUES (new.id, rpad(TG_WHEN, 5000, 'x'));
+  INSERT INTO copy_part VALUES (new.id, TG_WHEN);
+  RETURN new;
+END $$;
+/
+CREATE TRIGGER trg1 BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION trg_log();
+CREATE TRIGGER trg2 AFTER INSERT ON t FOR EACH ROW EXECUTE FUNCTION trg_log();
+COPY t FROM stdin WITH (ROW_NUMBERS);
+7000000041	41	a
+7000000042	42	b
+\.
+SELECT (rowid).rowno, * FROM t WHERE id > 40 ORDER BY id;
+SELECT (rowid).rowno, id, length(t) FROM copy_log ORDER BY 1;
+SELECT (rowid).rowno, tableoid::regclass, * FROM copy_part ORDER BY 1;
+DROP TRIGGER trg1 ON t;
+DROP TRIGGER trg2 ON t;
+
 -- No columns, FREEZE, wide rows, object tables
 CREATE TABLE nocol () WITH ROWID;
 COPY nocol FROM stdin WITH (ROW_NUMBERS);
