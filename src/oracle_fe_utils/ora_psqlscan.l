@@ -80,6 +80,7 @@ extern int	ora_psql_yyget_column(yyscan_t yyscanner);
 extern void ora_psql_yyset_column(int column_no, yyscan_t yyscanner);
 
 static bool trigger_body_can_start(PsqlScanState state);
+static bool is_inquiry_directive(const char *name);
 
 %}
 
@@ -244,6 +245,13 @@ dolq_cont		[A-Za-z\200-\377_0-9]
 dolqdelim		\$({dolq_start}{dolq_cont}*)?\$
 dolqfailed		\${dolq_start}{dolq_cont}*
 dolqinside		[^$]+
+
+/*
+ * Inquiry directives for conditional compilation, like $$PLSQL_UNIT.  These
+ * are not the start of a dollar-quoted string.
+ */
+inquiry			\$\${dolq_start}{dolq_cont}*
+inquiryquote	{inquiry}\$
 /* q escape */
 dosymstart		[Qq]{quote}
 dosymnstart		[nN][Qq]{quote}
@@ -662,9 +670,39 @@ other			.
 					BEGIN(xdolq);
 					ECHO;
 				}
+{inquiry}		{
+					if (!cur_state->in_condition && !is_inquiry_directive(yytext + 2))
+					{
+						/* throw back all but the "$$", see {dolqdelim} */
+						yyless(2);
+						cur_state->dolqstart = pg_strdup(yytext);
+						BEGIN(xdolq);
+					}
+					ECHO;
+				}
+{inquiryquote}	{
+					yyless(2);
+					cur_state->dolqstart = pg_strdup(yytext);
+					BEGIN(xdolq);
+					ECHO;
+				}
 {dolqfailed}	{
-					/* throw back all but the initial "$" */
-					yyless(1);
+					/*
+					 * The directives for conditional compilation are not to be
+					 * confused with the keywords IF, END and so on.
+					 */
+					if (pg_strcasecmp(yytext, "$if") == 0 ||
+						pg_strcasecmp(yytext, "$elsif") == 0)
+						cur_state->in_condition = true;
+					else if (pg_strcasecmp(yytext, "$then") == 0)
+						cur_state->in_condition = false;
+					else if (pg_strcasecmp(yytext, "$else") != 0 &&
+							 pg_strcasecmp(yytext, "$end") != 0 &&
+							 pg_strcasecmp(yytext, "$error") != 0)
+					{
+						/* throw back all but the initial "$" */
+						yyless(1);
+					}
 					ECHO;
 				}
 <xdolq>{dolqdelim} {
@@ -783,6 +821,7 @@ other			.
 					{
 						/* Terminate lexing temporarily */
 						cur_state->cancel_semicolon_terminator = false;
+						cur_state->in_condition = false;
 						cur_state->maybe_anonymous_declare_start = false;
 						cur_state->maybe_anonymous_begin_start = false;
 						cur_state->anonymous_label_start = false;
@@ -794,6 +833,8 @@ other			.
 						cur_state->token_cursor_idx = 0;
 						cur_state->init_idents_count = 0;
 						cur_state->begin_depth = 0;
+						/* text that is not selected needs no balanced ones */
+						cur_state->paren_depth = 0;
 						cur_state->ora_plsql_expect_end_symbol = END_SYMBOL_INVALID;
 						return LEXRES_SEMI;
 					}
@@ -868,6 +909,7 @@ other			.
 					{
 						/* Terminate lexing temporarily */
 						/* Paranoid */
+						cur_state->in_condition = false;
 						cur_state->maybe_anonymous_declare_start = false;
 						cur_state->maybe_anonymous_begin_start = false;
 						cur_state->anonymous_label_start = false;
@@ -1300,6 +1342,28 @@ other			.
 /* LCOV_EXCL_STOP */
 
 /*
+ * Is $$name an inquiry directive for conditional compilation also outside of
+ * conditions?  See parse_ora_condcomp.c in the backend.
+ */
+static bool
+is_inquiry_directive(const char *name)
+{
+	static const char *const names[] = {
+		"nls_length_semantics", "permit_92_wrap_format", "plscope_settings",
+		"plsql_ccflags", "plsql_code_type", "plsql_debug", "plsql_line",
+		"plsql_optimize_level", "plsql_unit", "plsql_unit_owner",
+		"plsql_unit_type", "plsql_warnings"
+	};
+
+	for (int i = 0; i < lengthof(names); i++)
+	{
+		if (pg_strcasecmp(name, names[i]) == 0)
+			return true;
+	}
+	return false;
+}
+
+/*
  * Can the PL/iSQL body of a trigger start at the current token?
  *
  * The words that start a body can also be the name of the trigger, of a column
@@ -1616,6 +1680,7 @@ ora_psql_scan_reset(PsqlScanState state)
 	state->maybe_anonymous_declare_start = false;
 	state->maybe_anonymous_begin_start = false;
 	state->cancel_semicolon_terminator = false;
+	state->in_condition = false;
 	state->anonymous_label_start = false;
 	state->anonymous_label_ident = false;
 	state->anonymous_label_end = false;

@@ -17,6 +17,7 @@ backend_sources += files(
   'parse_node.c',
   'parse_oper.c',
   'parse_ora_args.c',
+  'parse_ora_condcomp.c',
   'parse_ora_raw.c',
   'parse_param.c',
   'parse_relation.c',

@@ -24,6 +24,7 @@
 #include "executor/spi.h"
 #include "nodes/parsenodes.h"
 #include "utils/expandedrecord.h"
+#include "parser/parse_ora_condcomp.h"
 #include "utils/packagecache.h"
 #include "utils/typcache.h"
 
@@ -160,6 +161,8 @@ typedef enum PLiSQL_stmt_type
 	PLISQL_STMT_ROLLBACK,
 	PLISQL_STMT_SAVEPOINT,
 	PLISQL_STMT_ROLLBACK_TO,
+	PLISQL_STMT_LABEL,
+	PLISQL_STMT_GOTO,
 	PLISQL_STMT_COLL_ASSIGN,
 	PLISQL_STMT_COLL_METHOD,
 	PLISQL_STMT_COLL_COPY,
@@ -174,6 +177,7 @@ typedef enum PLiSQL_stmt_type
 enum
 {
 	PLISQL_RC_OK, PLISQL_RC_EXIT, PLISQL_RC_RETURN, PLISQL_RC_CONTINUE,
+	PLISQL_RC_GOTO,
 	PLISQL_RC_BULK_ERROR		/* FORALL ... SAVE EXCEPTIONS had errors, or
 								 * PIPE ROW needs no more rows; see
 								 * PLiSQL_execstate.bulk_error */
@@ -1068,6 +1072,33 @@ typedef struct PLiSQL_stmt_savepoint
 }			PLiSQL_stmt_savepoint;
 
 /*
+ * A statement with a label.  This is not used for blocks and loops, which have
+ * their own, unless they have more than one.
+ */
+typedef struct PLiSQL_stmt_label
+{
+	PLiSQL_stmt_type cmd_type;
+	int			lineno;
+	unsigned int stmtid;
+	char	   *label;
+	List	   *body;			/* the one statement, or NIL if it is NULL */
+}			PLiSQL_stmt_label;
+
+/*
+ * GOTO statement
+ */
+typedef struct PLiSQL_stmt_goto
+{
+	PLiSQL_stmt_type cmd_type;
+	int			lineno;
+	unsigned int stmtid;
+	char	   *label;
+	int			location;
+	PLiSQL_stmt *target;		/* an element of a list of statements that this
+								 * one is in, see pl_goto.c */
+}			PLiSQL_stmt_goto;
+
+/*
  * GET DIAGNOSTICS item
  */
 typedef struct PLiSQL_diag_item
@@ -1712,6 +1743,7 @@ typedef struct PLiSQL_execstate
 	bool		readonly_func;
 	bool		atomic;
 
+	PLiSQL_stmt *goto_target;	/* the target of the current GOTO */
 	char	   *exitlabel;		/* the "target" label of the current EXIT or
 								 * CONTINUE stmt, if any */
 	ErrorData  *cur_error;		/* current exception handler's error */
@@ -2105,6 +2137,14 @@ extern PLiSQL_type * plisql_compile_cursor_rowtype(PLiSQL_var * cursor);
 extern void plisql_save_cursor_rowdescs(PLiSQL_function * func);
 extern void plisql_free_cursor_rowdescs(PLiSQL_function * func);
 extern bool plisql_cursor_rowdescs_current(PLiSQL_function * func);
+
+/*
+ * Functions in pl_condcomp.c
+ */
+extern yyscan_t plisql_conditional_compile(const char *source, yyscan_t scanner,
+										   const char *name, const char *type,
+										   Oid schema, Oid specoid);
+extern void plisql_reference_condition_packages(PLiSQL_function * func);
 extern void plisql_check_cursor_rowdesc(PLiSQL_var * cursor, TupleDesc tupdesc);
 extern bool plisql_is_pkg_collection_type(Oid typeoid, const char *typname);
 extern bool plisql_proc_returns_pkg_collection(HeapTuple procTup);
@@ -2195,6 +2235,11 @@ extern int	plisql_exec_rollback_to(PLiSQL_execstate * estate,
 									PLiSQL_stmt_savepoint * stmt);
 
 /*
+ * Functions in pl_goto.c
+ */
+extern void plisql_resolve_gotos(PLiSQL_stmt_block * block, yyscan_t yyscanner);
+
+/*
  * Functions in pl_exec.c
  */
 extern Datum plisql_exec_function(PLiSQL_function * func,
@@ -2274,6 +2319,10 @@ pg_noreturn extern void
 extern int	plisql_location_to_lineno(int location, yyscan_t yyscanner);
 extern int	plisql_latest_lineno(yyscan_t yyscanner);
 extern yyscan_t plisql_scanner_init(const char *str);
+extern yyscan_t plisql_scanner_init_processed(const char *str,
+											  const char *source,
+											  const OraCondShift *shifts,
+											  int nshifts);
 extern void plisql_scanner_finish(yyscan_t yyscanner);
 extern void *plisql_get_yylex_global_proper(void);
 extern void plisql_recover_yylex_global_proper(void *yylex_data);

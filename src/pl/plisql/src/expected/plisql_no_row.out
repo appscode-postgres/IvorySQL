@@ -1,0 +1,127 @@
+--
+-- Without a row, INTO leaves its targets as they are
+--
+CREATE TABLE nr (a int, b varchar2(10));
+CREATE PACKAGE nr_pkg IS x int := 7; r nr%ROWTYPE; END;
+/
+DECLARE
+  CURSOR c IS SELECT 5 AS a, 'five' AS b FROM dual;
+  TYPE t IS TABLE OF c%ROWTYPE;
+  x int; y varchar2(10); r c%ROWTYPE; s c%ROWTYPE; q record; v t := t();
+BEGIN
+  OPEN c;
+  FETCH c INTO x, y; RAISE NOTICE '% %', x, y;
+  x := 9; r.a := 1;
+  FETCH c INTO x, y; RAISE NOTICE '% % %', x, y, c%NOTFOUND;
+  FETCH c INTO r; RAISE NOTICE '%', r;
+  FETCH c INTO s; RAISE NOTICE '%', s.a;
+  -- this one has no fields without a row
+  FETCH c INTO q; RAISE NOTICE '%', q.a;
+  FETCH c INTO nr_pkg.x, y; RAISE NOTICE '%', nr_pkg.x;
+  nr_pkg.r.a := 3; FETCH c INTO nr_pkg.r; RAISE NOTICE '%', nr_pkg.r;
+  v.extend; v(1).a := 4; FETCH c INTO v(1); RAISE NOTICE '%', v(1);
+  FETCH c INTO v(1).a, y; RAISE NOTICE '%', v(1);
+  FETCH c BULK COLLECT INTO v; RAISE NOTICE '%', v.count;
+  CLOSE c;
+END;
+/
+NOTICE:  5 five
+NOTICE:  9 five t
+NOTICE:  (1,)
+NOTICE:  <NULL>
+NOTICE:  <NULL>
+NOTICE:  7
+NOTICE:  (3,)
+NOTICE:  (4,)
+NOTICE:  (4,)
+NOTICE:  0
+-- the usual loop
+DECLARE CURSOR c IS SELECT level AS l FROM dual CONNECT BY level <= 3; x int; BEGIN
+  OPEN c; LOOP FETCH c INTO x; EXIT WHEN c%NOTFOUND; END LOOP; CLOSE c;
+  RAISE NOTICE 'last %', x;
+END;
+/
+NOTICE:  last 3
+DECLARE x int := 1; y int := 2; r nr%ROWTYPE; BEGIN
+  r.b := 'r';
+  UPDATE nr SET a = 1 RETURNING a INTO x; RAISE NOTICE '% %', x, SQL%ROWCOUNT;
+  DELETE FROM nr RETURNING a, b INTO r; RAISE NOTICE '%', r;
+  EXECUTE IMMEDIATE 'UPDATE nr SET a = 1 RETURNING a INTO :1' RETURNING INTO y; RAISE NOTICE '%', y;
+  BEGIN SELECT a INTO x FROM nr; EXCEPTION WHEN NO_DATA_FOUND THEN RAISE NOTICE 'no data %', x; END;
+  BEGIN EXECUTE IMMEDIATE 'SELECT a FROM nr' INTO x; EXCEPTION WHEN NO_DATA_FOUND THEN RAISE NOTICE 'no data %', x; END;
+END;
+/
+NOTICE:  1 0
+NOTICE:  (,r)
+NOTICE:  2
+NOTICE:  no data 1
+NOTICE:  no data 1
+--
+-- Transaction commands in EXECUTE IMMEDIATE
+--
+CREATE PROCEDURE nr_tx IS n varchar2(10) := 'sp'; BEGIN
+  INSERT INTO nr VALUES (1); EXECUTE IMMEDIATE 'SAVEPOINT ' || n;
+  INSERT INTO nr VALUES (2); EXECUTE IMMEDIATE 'rollback to savepoint sp';
+  INSERT INTO nr VALUES (3); EXECUTE IMMEDIATE 'COMMIT';
+  INSERT INTO nr VALUES (4); EXECUTE IMMEDIATE 'ROLLBACK';
+  INSERT INTO nr VALUES (5); SAVEPOINT s2; INSERT INTO nr VALUES (6); EXECUTE IMMEDIATE 'ROLLBACK TO s2';
+  INSERT INTO nr VALUES (7); EXECUTE IMMEDIATE 'SAVEPOINT s3'; INSERT INTO nr VALUES (8); ROLLBACK TO s3;
+  BEGIN EXECUTE IMMEDIATE 'ROLLBACK TO sp'; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  FOR i IN 1..3 LOOP EXECUTE IMMEDIATE 'SAVEPOINT l'; INSERT INTO nr VALUES (10 + i); IF i < 3 THEN EXECUTE IMMEDIATE 'ROLLBACK TO l'; END IF; END LOOP;
+END;
+/
+CALL nr_tx();
+NOTICE:  savepoint "sp" does not exist
+SELECT a FROM nr ORDER BY a;
+ a  
+----
+  1
+  3
+  5
+  7
+ 13
+(5 rows)
+
+-- a savepoint ends with the routine
+CREATE PROCEDURE nr_sub IS BEGIN EXECUTE IMMEDIATE 'SAVEPOINT s'; INSERT INTO nr VALUES (20); END;
+/
+CREATE PROCEDURE nr_fail IS BEGIN EXECUTE IMMEDIATE 'SAVEPOINT s'; INSERT INTO nr VALUES (21); RAISE division_by_zero; END;
+/
+BEGIN
+  nr_sub;
+  BEGIN nr_fail; EXCEPTION WHEN division_by_zero THEN RAISE NOTICE 'failed'; END;
+  BEGIN ROLLBACK TO s; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+END;
+/
+NOTICE:  failed
+NOTICE:  savepoint "s" does not exist
+SELECT a FROM nr WHERE a >= 20;
+ a  
+----
+ 20
+(1 row)
+
+-- errors
+CREATE FUNCTION nr_f RETURN int IS BEGIN EXECUTE IMMEDIATE 'COMMIT'; RETURN 1; END;
+/
+SELECT nr_f() FROM dual;
+ERROR:  invalid transaction termination
+CONTEXT:  PL/iSQL function nr_f() line 1 at EXECUTE
+DECLARE x int; BEGIN EXECUTE IMMEDIATE 'SAVEPOINT s' INTO x; END;
+/
+ERROR:  EXECUTE of transaction commands is not implemented
+CONTEXT:  PL/iSQL function inline_code_block line 1 at EXECUTE
+BEGIN EXECUTE IMMEDIATE 'SAVEPOINT s' USING 1; END;
+/
+ERROR:  EXECUTE of transaction commands is not implemented
+CONTEXT:  PL/iSQL function inline_code_block line 1 at EXECUTE
+BEGIN EXECUTE IMMEDIATE 'PREPARE TRANSACTION ''x'''; END;
+/
+ERROR:  EXECUTE of transaction commands is not implemented
+CONTEXT:  PL/iSQL function inline_code_block line 1 at EXECUTE
+DROP FUNCTION nr_f;
+DROP PROCEDURE nr_tx;
+DROP PROCEDURE nr_sub;
+DROP PROCEDURE nr_fail;
+DROP PACKAGE nr_pkg;
+DROP TABLE nr;

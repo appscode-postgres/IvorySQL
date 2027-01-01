@@ -16,6 +16,8 @@ plisql_sources = files(
   'pl_scanner.c',
   'pl_subproc_function.c',
   'pl_package.c',
+  'pl_condcomp.c',
+  'pl_goto.c',
   'pl_savepoint.c',
   'pl_exception_type.c',
   'pl_autonomous.c',

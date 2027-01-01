@@ -119,6 +119,9 @@ extern int ResetAllPackagesContext(void);
 extern void plisql_internel_funcs_init(void);
 
 extern Oid get_top_function_info(FuncExpr *fexpr, bool *is_package);
+extern Node *make_default_argument(Oid argtype, List *nextnames);
+extern bool is_default_argument(Node *arg);
+extern List *remove_default_arguments(List *args);
 extern void set_pkginfo_from_funcexpr(FuncExpr *funcexpr);
 extern void set_pkgtype_from_funcexpr(FuncExpr *funcexpr);
 #endif

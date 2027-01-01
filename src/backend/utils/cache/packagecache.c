@@ -53,7 +53,9 @@
 #include "access/table.h"
 #include "commands/packagecmds.h"
 #include "commands/extension.h"
+#include "nodes/makefuncs.h"
 #include "parser/parse_func.h"
+#include "utils/fmgroids.h"
 
 
 static HTAB *PackageCache = NULL;
@@ -504,6 +506,90 @@ plisql_internel_funcs_init(void)
 
 
 /*
+ * Make a stand-in for an argument that the call of a subprogram in a package
+ * or another routine leaves out.
+ *
+ * The default value of the parameter can use names that only the package or
+ * routine knows, and can have another value for each call.  So the subprogram
+ * computes it itself, when it finds this in the place of the argument.
+ *
+ * nextnames has the names of the parameters after this one, as Strings.  They
+ * are needed to get the call without the stand-ins, see
+ * remove_default_arguments().
+ */
+Node *
+make_default_argument(Oid argtype, List *nextnames)
+{
+	Datum		names = CStringGetTextDatum(nodeToString(nextnames));
+
+	return (Node *) makeFuncExpr(F_PLISQL_DEFAULT_ARGUMENT, argtype,
+								 list_make1(makeConst(TEXTOID, -1, InvalidOid,
+													  -1, names, false, false)),
+								 InvalidOid, InvalidOid, COERCE_EXPLICIT_CALL);
+}
+
+bool
+is_default_argument(Node *arg)
+{
+	return IsA(arg, FuncExpr) &&
+		((FuncExpr *) arg)->funcid == F_PLISQL_DEFAULT_ARGUMENT &&
+		FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) arg)->function_from);
+}
+
+/*
+ * The stand-in has a value only because all arguments need one.
+ */
+Datum
+plisql_default_argument(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_NULL();
+}
+
+/*
+ * Get the arguments of a call as they have been written: without those that
+ * have been left out, and with the names of the parameters for the arguments
+ * after them.  This returns the list itself if none has been left out.
+ */
+List *
+remove_default_arguments(List *args)
+{
+	List	   *result = NIL;
+	List	   *names = NIL;
+	int			nextname = 0;
+	bool		found = false;
+
+	foreach_ptr(Node, arg, args)
+	{
+		if (is_default_argument(arg))
+		{
+			if (!found)
+			{
+				Const	   *value = linitial_node(Const, ((FuncExpr *) arg)->args);
+
+				names = (List *) stringToNode(TextDatumGetCString(value->constvalue));
+				found = true;
+			}
+			else
+				nextname++;
+		}
+		else if (found)
+		{
+			NamedArgExpr *named = makeNode(NamedArgExpr);
+
+			named->arg = (Expr *) arg;
+			named->name = strVal(list_nth(names, nextname++));
+			named->argnumber = -1;
+			named->location = -1;
+			result = lappend(result, named);
+		}
+		else
+			result = lappend(result, arg);
+	}
+
+	return found ? result : args;
+}
+
+/*
  * construct funcexpr maybe it is from a view
  */
 void
@@ -530,7 +616,7 @@ set_pkginfo_from_funcexpr(FuncExpr *expr)
 		fn->funcname = (List *) stringToNode(expr->function_name);
 		funcexpr = (FuncExpr *) ParseFuncOrColumn(pstate,
 							 fn->funcname,
-							 expr->args,
+							 list_copy(remove_default_arguments(expr->args)),
 							 NULL,
 							 fn,
 							 false,
@@ -538,18 +624,25 @@ set_pkginfo_from_funcexpr(FuncExpr *expr)
 		if (funcexpr->function_from != FUNC_FROM_PACKAGE)
 			elog(ERROR, "maybe search_path has changed from view create");
 
-		/* PIPELINED can have been added or removed */
-		if (funcexpr->funcretset != expr->funcretset)
+		/*
+		 * PIPELINED can have been added or removed.  The query around the
+		 * call has been made for the type that the function had.
+		 */
+		if (funcexpr->funcretset != expr->funcretset ||
+			funcexpr->funcresulttype != expr->funcresulttype)
 			ereport(ERROR,
 					(errcode(ERRCODE_DATATYPE_MISMATCH),
 					 errmsg("result type of function \"%s\" has changed",
-							strVal(llast(fn->funcname)))));
+							strVal(llast(fn->funcname))),
+					 errhint("Create the view or other object that calls the function again.")));
 
 		expr->parent_func = funcexpr->parent_func;
 		expr->funcid = funcexpr->funcid;
-		expr->funcresulttype = funcexpr->funcresulttype;
 		expr->funcvariadic = funcexpr->funcvariadic;
 		expr->pkgoid = funcexpr->pkgoid;
+
+		/* The parameters can have changed too */
+		expr->args = funcexpr->args;
 		list_free(fn->funcname);
 		pfree(fn);
 		pfree(pstate);

@@ -209,7 +209,7 @@ static HTAB *shared_cast_hash = NULL;
 
 /*
  * LOOP_RC_PROCESSING encapsulates common logic for looping statements to
- * handle return/exit/continue result codes from the loop body statement(s).
+ * handle return/exit/continue/goto result codes from the loop body statement(s).
  * It's meant to be used like this:
  *
  *		int rc = PLISQL_RC_OK;
@@ -231,9 +231,9 @@ static HTAB *shared_cast_hash = NULL;
  * estate->exitlabel is examined and possibly updated.
  */
 #define LOOP_RC_PROCESSING(looplabel, exit_action) \
-	if (rc == PLISQL_RC_RETURN) \
+	if (rc == PLISQL_RC_RETURN || rc == PLISQL_RC_GOTO) \
 	{ \
-		/* RETURN, so propagate RC_RETURN out */ \
+		/* RETURN, or GOTO to a statement outside, so propagate it */ \
 		exit_action; \
 	} \
 	else if (rc == PLISQL_RC_EXIT) \
@@ -535,6 +535,8 @@ static Datum eval_default_value(PLiSQL_execstate * estate, PLiSQL_expr * expr,
 static void exec_set_cursor_args(PLiSQL_execstate * estate, PLiSQL_var * curvar,
 								 PLiSQL_expr * argquery, List *argdefaults,
 								 int lineno);
+static bool assign_default_argument(PLiSQL_execstate * estate,
+									FunctionCallInfo fcinfo, int argno);
 static Datum make_default_record(PLiSQL_execstate * estate, PLiSQL_row * rectype,
 								 MemoryContext mcontext);
 static bool init_record_var(PLiSQL_execstate * estate, PLiSQL_rec * rec);
@@ -608,6 +610,10 @@ static char *format_expr_params(PLiSQL_execstate * estate,
 								const PLiSQL_expr * expr);
 static char *format_preparedparamsdata(PLiSQL_execstate * estate,
 									   ParamListInfo paramLI);
+static void keep_target(PLiSQL_execstate * estate, PLiSQL_variable * target,
+						TupleDesc tupdesc, bool keep);
+static bool exec_dynamic_transaction(PLiSQL_execstate * estate,
+									 const char *querystr);
 static bool find_element_outargs(PLiSQL_execstate * estate, PLiSQL_expr * expr,
 								 bool *has_outargs);
 static PLiSQL_variable * make_callstmt_target(PLiSQL_execstate * estate,
@@ -697,6 +703,9 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 	for (i = 0; i < func->fn_nargs; i++)
 	{
 		int			n = func->fn_argvarnos[i];
+
+		if (assign_default_argument(&estate, fcinfo, i))
+			continue;
 
 		switch (estate.datums[n]->dtype)
 		{
@@ -3128,6 +3137,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 		case PLISQL_RC_OK:
 		case PLISQL_RC_RETURN:
 		case PLISQL_RC_CONTINUE:
+		case PLISQL_RC_GOTO:
 		case PLISQL_RC_BULK_ERROR:
 			return rc;
 
@@ -3158,7 +3168,6 @@ static int
 exec_stmts(PLiSQL_execstate * estate, List *stmts)
 {
 	PLiSQL_stmt *save_estmt = estate->err_stmt;
-	ListCell   *s;
 
 	if (stmts == NIL)
 	{
@@ -3171,9 +3180,9 @@ exec_stmts(PLiSQL_execstate * estate, List *stmts)
 		return PLISQL_RC_OK;
 	}
 
-	foreach(s, stmts)
+	for (int i = 0; i < list_length(stmts); i++)
 	{
-		PLiSQL_stmt *stmt = (PLiSQL_stmt *) lfirst(s);
+		PLiSQL_stmt *stmt = (PLiSQL_stmt *) list_nth(stmts, i);
 		int			rc;
 
 		estate->err_stmt = stmt;
@@ -3326,6 +3335,15 @@ exec_stmts(PLiSQL_execstate * estate, List *stmts)
 				rc = plisql_exec_rollback_to(estate, (PLiSQL_stmt_savepoint *) stmt);
 				break;
 
+			case PLISQL_STMT_LABEL:
+				rc = exec_stmts(estate, ((PLiSQL_stmt_label *) stmt)->body);
+				break;
+
+			case PLISQL_STMT_GOTO:
+				estate->goto_target = ((PLiSQL_stmt_goto *) stmt)->target;
+				rc = PLISQL_RC_GOTO;
+				break;
+
 			default:
 				/* point err_stmt to parent, since this one seems corrupt */
 				estate->err_stmt = save_estmt;
@@ -3336,6 +3354,16 @@ exec_stmts(PLiSQL_execstate * estate, List *stmts)
 		/* Let the plugin know that we have finished executing this statement */
 		if (*plisql_plugin_ptr && (*plisql_plugin_ptr)->stmt_end)
 			((*plisql_plugin_ptr)->stmt_end) (estate, stmt);
+
+		if (rc == PLISQL_RC_GOTO &&
+			list_member_ptr(stmts, estate->goto_target))
+		{
+			/* go on with the target */
+			i = -1;
+			while (list_nth(stmts, i + 1) != estate->goto_target)
+				i++;
+			continue;
+		}
 
 		if (rc != PLISQL_RC_OK)
 		{
@@ -7519,6 +7547,7 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	estate->readonly_func = func->fn_readonly;
 	estate->atomic = true;
 
+	estate->goto_target = NULL;
 	estate->exitlabel = NULL;
 	estate->cur_error = NULL;
 	estate->savepoint_names = NIL;
@@ -8585,9 +8614,7 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 						 errmsg("query returned no rows"),
 						 errdetail ? errdetail_internal("parameters: %s", errdetail) : 0));
 			}
-			/* set the target to NULL(s) */
-			exec_move_row(estate, target, NULL, tuptab->tupdesc);
-			estate->no_row_for_target = true;
+			keep_target(estate, target, tuptab->tupdesc, stmt->mod_stmt);
 		}
 		else
 		{
@@ -8631,6 +8658,69 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 	return PLISQL_RC_OK;
 }
 
+
+/*
+ * There is no row for the INTO of a statement.
+ *
+ * Oracle leaves the target as it is, which is what keep asks for; otherwise it
+ * is set to NULL.  A variable of type RECORD that has no value yet needs one
+ * in any case, as it would not have any fields.
+ */
+static void
+keep_target(PLiSQL_execstate * estate, PLiSQL_variable * target,
+			TupleDesc tupdesc, bool keep)
+{
+	if (!keep || (target->dtype == PLISQL_DTYPE_REC &&
+				  ((PLiSQL_rec *) target)->rectypeid == RECORDOID &&
+				  ((PLiSQL_rec *) target)->erh == NULL))
+		exec_move_row(estate, target, NULL, tupdesc);
+	estate->no_row_for_target = true;
+}
+
+/*
+ * Execute a dynamic statement if it is a transaction command that has a static
+ * counterpart.  SPI can't do that for us, as the subtransactions of savepoints
+ * belong to the routine.  Returns false if it is something else.
+ */
+static bool
+exec_dynamic_transaction(PLiSQL_execstate * estate, const char *querystr)
+{
+	List	   *parsetrees = raw_parser(querystr, RAW_PARSE_DEFAULT);
+	TransactionStmt *command;
+	PLiSQL_stmt_savepoint savepoint = {0};
+	PLiSQL_stmt_commit commit = {0};
+	PLiSQL_stmt_rollback rollback = {0};
+
+	if (list_length(parsetrees) != 1)
+		return false;
+	command = (TransactionStmt *) linitial_node(RawStmt, parsetrees)->stmt;
+	if (!IsA(command, TransactionStmt))
+		return false;
+
+	switch (command->kind)
+	{
+		case TRANS_STMT_SAVEPOINT:
+			/* the name has to last as long as that of a static statement */
+			savepoint.name = MemoryContextStrdup(estate->datum_context,
+												 command->savepoint_name);
+			(void) plisql_exec_savepoint(estate, &savepoint);
+			return true;
+		case TRANS_STMT_ROLLBACK_TO:
+			savepoint.name = command->savepoint_name;
+			(void) plisql_exec_rollback_to(estate, &savepoint);
+			return true;
+		case TRANS_STMT_COMMIT:
+			commit.chain = command->chain;
+			(void) exec_stmt_commit(estate, &commit);
+			return true;
+		case TRANS_STMT_ROLLBACK:
+			rollback.chain = command->chain;
+			(void) exec_stmt_rollback(estate, &rollback);
+			return true;
+		default:
+			return false;
+	}
+}
 
 /* ----------
  * exec_stmt_dynexecute			Execute a dynamic SQL query
@@ -8764,6 +8854,13 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 			break;
 
 		case SPI_ERROR_TRANSACTION:
+			if (!stmt->into && stmt->bulk_targets == NIL && !stmt->haveout &&
+				stmt->params == NIL &&
+				exec_dynamic_transaction(estate, querystr))
+			{
+				MemoryContextReset(stmt_mcontext);
+				return PLISQL_RC_OK;
+			}
 			ereport(ERROR,
 					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 					 errmsg("EXECUTE of transaction commands is not implemented")));
@@ -8828,9 +8925,7 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 						 errmsg("query returned no rows"),
 						 errdetail ? errdetail_internal("parameters: %s", errdetail) : 0));
 			}
-			/* set the target to NULL(s) */
-			exec_move_row(estate, target, NULL, tuptab->tupdesc);
-			estate->no_row_for_target = true;
+			keep_target(estate, target, tuptab->tupdesc, stmt->returning);
 		}
 		else
 		{
@@ -9346,6 +9441,49 @@ exec_set_cursor_args(PLiSQL_execstate * estate, PLiSQL_var * curvar,
 }
 
 /*
+ * If a call leaves out an argument, assign the default value to the parameter.
+ * Returns false if the argument has been given.
+ */
+static bool
+assign_default_argument(PLiSQL_execstate * estate, FunctionCallInfo fcinfo,
+						int argno)
+{
+	FuncExpr   *call = (FuncExpr *) fcinfo->flinfo->fn_expr;
+	PLiSQL_function *parent;
+	PLiSQL_subproc_function *subprocfunc;
+	PLiSQL_function_argitem *argitem;
+	MemoryContext mcontext;
+	Datum		value;
+	bool		isnull;
+	Oid			typeid;
+	int32		typmod;
+
+	if (call == NULL || !IsA(call, FuncExpr) ||
+		FUNC_EXPR_FROM_PG_PROC(call->function_from) ||
+		argno >= list_length(call->args) ||
+		!is_default_argument(list_nth(call->args, argno)))
+		return false;
+
+	parent = (PLiSQL_function *) call->parent_func;
+	subprocfunc = parent->subprocfuncs[call->funcid];
+	argitem = list_nth(subprocfunc->arg, argno);
+	if (argitem->defexpr == NULL)
+		elog(ERROR, "parameter \"%s\" has no default value", argitem->argname);
+
+	mcontext = AllocSetContextCreate(get_stmt_mcontext(estate),
+									 "PL/iSQL default argument",
+									 ALLOCSET_SMALL_SIZES);
+	value = eval_default_value(estate, argitem->defexpr, mcontext,
+							   &isnull, &typeid, &typmod);
+	exec_assign_value(estate, estate->datums[estate->func->fn_argvarnos[argno]],
+					  value, isnull, typeid, typmod);
+	exec_eval_cleanup(estate);
+	MemoryContextDelete(mcontext);
+
+	return true;
+}
+
+/*
  * Build a record with the default values that its declaration gives to the
  * fields.  As eval_default_value(), this resets the eval_mcontext.
  */
@@ -9586,10 +9724,7 @@ exec_stmt_fetch(PLiSQL_execstate * estate, PLiSQL_stmt_fetch * stmt)
 													  estate->datums[stmt->target->dno]);
 
 		if (n == 0)
-		{
-			exec_move_row(estate, target, NULL, tuptab->tupdesc);
-			estate->no_row_for_target = true;
-		}
+			keep_target(estate, target, tuptab->tupdesc, true);
 		else
 		{
 			exec_move_row(estate, target, tuptab->vals[0], tuptab->tupdesc);

@@ -456,3 +456,41 @@ CREATE TABLE raws_part1 PARTITION OF raws_part FOR VALUES IN ('AB', 'CD');
 INSERT INTO raws_part VALUES ('cd');
 CREATE FUNCTION raw_arg(a raw DEFAULT 'C0DE') RETURN varchar2 IS BEGIN RETURN a; END;
 /
+
+-- Conditional compilation: the source is dumped with all its directives.  The
+-- package with the constants can be restored later than what uses them.
+CREATE PACKAGE zz_config IS debug CONSTANT boolean := true; lvl CONSTANT int := 2; END;
+/
+CREATE PACKAGE cc_pkg IS
+  $IF zz_config.debug $THEN c CONSTANT int := 1; $ELSE c CONSTANT int := 0; $END
+  FUNCTION f(a int DEFAULT c + zz_config.lvl, u varchar2 DEFAULT $$PLSQL_UNIT) RETURN varchar2;
+END;
+/
+CREATE PACKAGE BODY cc_pkg IS
+  $IF NOT zz_config.debug $THEN not valid $END
+  FUNCTION f(a int DEFAULT c + zz_config.lvl, u varchar2 DEFAULT $$PLSQL_UNIT) RETURN varchar2 IS
+  BEGIN RETURN a || u || $$PLSQL_UNIT_TYPE || $$PLSQL_LINE; END;
+END;
+/
+CREATE FUNCTION cc_func(a int $IF DBMS_DB_VERSION.VER_LE_12 $THEN , b int $END) RETURN varchar2 IS
+  $IF zz_config.debug $THEN x int := 1; $ELSE x int := 2; $END
+BEGIN
+  GOTO done;
+  x := 0;
+  <<done>>
+  $IF zz_config.lvl = 1 $THEN BEGIN $ELSIF zz_config.lvl = 2 $THEN RETURN $$PLSQL_UNIT || a || x; $END
+END;
+/
+CREATE TABLE cc_tab (a int);
+CREATE TRIGGER cc_trg BEFORE INSERT ON cc_tab FOR EACH ROW
+BEGIN $IF zz_config.debug $THEN :new.a := :new.a + $$PLSQL_LINE; $END NULL; END;
+/
+CREATE TYPE cc_type AS OBJECT (a int, MEMBER FUNCTION m(x int DEFAULT 5) RETURN varchar2);
+/
+CREATE TYPE BODY cc_type AS
+  MEMBER FUNCTION m(x int DEFAULT 5) RETURN varchar2 IS BEGIN $IF zz_config.debug $THEN RETURN $$PLSQL_UNIT || x; $END END;
+END;
+/
+
+-- A view keeps a call as it is, without the default values.
+CREATE VIEW cc_view AS SELECT cc_pkg.f() AS a, cc_pkg.f(u => 5) AS b, cc_pkg.f(7) AS c FROM dual;

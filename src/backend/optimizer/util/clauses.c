@@ -2942,7 +2942,17 @@ eval_const_expressions_mutator(Node *node,
 					return (Node *) simple;
 
 				if (FUNC_EXPR_FROM_PACKAGE(expr->function_from))
+				{
+					/* this can change the arguments */
 					set_pkginfo_from_funcexpr(expr);
+					args = expr->args;
+				}
+
+				/* simplify_function() does this for the other functions */
+				if (!FUNC_EXPR_FROM_PG_PROC(expr->function_from))
+					args = (List *) expression_tree_mutator((Node *) args,
+															eval_const_expressions_mutator,
+															context);
 
 				/*
 				 * The expression cannot be simplified any further, so build

@@ -89,7 +89,8 @@ static const uint16 UnreservedPLKeywordTokens[] = {
 	 (prev_token) == K_BEGIN || \
 	 (prev_token) == K_THEN || \
 	 (prev_token) == K_ELSE || \
-	 (prev_token) == K_LOOP)
+	 (prev_token) == K_LOOP || \
+	 (prev_token) == STMT_LABEL)
 
 
 /* Auxiliary data about a token (other than the token type) */
@@ -152,6 +153,14 @@ typedef struct PLiSQL_yylex_global_proper
 	/* The original input string */
 	const char *scanorig;
 
+	/*
+	 * If conditional compilation has made that, this is what the user has
+	 * written, and how the offsets in the two differ.  Otherwise it is NULL.
+	 */
+	const char *source;
+	const OraCondShift *shifts;
+	int			nshifts;
+
 	/* Current token's length (corresponds to plsql_yylval and plsql_yylloc) */
 	int			plisql_yyleng;
 
@@ -176,6 +185,8 @@ typedef struct PLiSQL_yylex_global_proper
 static int	internal_yylex(TokenAuxData *auxdata, yyscan_t yyscanner);
 static void push_back_token(int token, TokenAuxData *auxdata, yyscan_t yyscanner);
 static bool is_cursor_definition(yyscan_t yyscanner);
+static int	statement_label_token(int token, TokenAuxData *aux,
+								  yyscan_t yyscanner);
 static int	compound_trigger_token(int token, TokenAuxData *aux,
 								   yyscan_t yyscanner);
 static void location_lineno_init(yyscan_t yyscanner);
@@ -216,6 +227,9 @@ plisql_yylex(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 	if (tok1 == IDENT && plisql_curr_compile->trigrefs != NULL &&
 		plisql_curr_compile->trigrefs->sections != 0)
 		tok1 = compound_trigger_token(tok1, &aux1, yyscanner);
+
+	if (tok1 == LESS_LESS && AT_STMT_START(yyextra->plisql_yytoken))
+		tok1 = statement_label_token(tok1, &aux1, yyscanner);
 
 	if (tok1 == IDENT || tok1 == PARAM || tok1 == ORAPARAM)
 	{
@@ -574,6 +588,48 @@ is_cursor_definition(yyscan_t yyscanner)
 		push_back_token(tokens[count], &aux[count], yyscanner);
 	}
 	return is_definition;
+}
+
+/*
+ * Combine <<label>> before a statement to one token, except if it is a block
+ * or loop.  The grammar could not tell them apart with only one token of
+ * lookahead.
+ *
+ * Returns the token that *aux is for now.
+ */
+static int
+statement_label_token(int token, TokenAuxData *aux, yyscan_t yyscanner)
+{
+	TokenAuxData next[3];
+	int			tokens[3];
+	int			ntokens = 0;
+
+	tokens[ntokens] = internal_yylex(&next[ntokens], yyscanner);
+	if (tokens[ntokens++] == IDENT)
+	{
+		tokens[ntokens] = internal_yylex(&next[ntokens], yyscanner);
+		if (tokens[ntokens++] == GREATER_GREATER)
+		{
+			int			tok = internal_yylex(&next[ntokens], yyscanner);
+
+			tokens[ntokens++] = tok;
+			if (tok != K_BEGIN && tok != K_DECLARE && tok != K_LOOP &&
+				tok != K_WHILE && tok != K_FOR && tok != K_FOREACH)
+			{
+				push_back_token(tok, &next[2], yyscanner);
+				aux->lval.str = next[0].lval.str;
+				aux->leng = next[1].lloc + next[1].leng - aux->lloc;
+				return STMT_LABEL;
+			}
+		}
+	}
+
+	while (ntokens > 0)
+	{
+		ntokens--;
+		push_back_token(tokens[ntokens], &next[ntokens], yyscanner);
+	}
+	return token;
 }
 
 /*
@@ -941,16 +997,18 @@ int
 plisql_scanner_errposition(int location, yyscan_t yyscanner)
 {
 	int			pos;
+	const char *source = yyextra->source ? yyextra->source : yyextra->scanorig;
 
-	if (location < 0 || yyextra->scanorig == NULL)
+	if (location < 0 || source == NULL)
 		return 0;				/* no-op if location is unknown */
 
+	location = OraCondSourceOffset(yyextra->shifts, yyextra->nshifts, location);
 	/* Convert byte offset to character number */
-	pos = pg_mbstrlen_with_len(yyextra->scanorig, location) + 1;
+	pos = pg_mbstrlen_with_len(source, location) + 1;
 	/* And pass it to the ereport mechanism */
 	(void) internalerrposition(pos);
 	/* Also pass the function body string */
-	return internalerrquery(yyextra->scanorig);
+	return internalerrquery(source);
 }
 
 /*
@@ -1079,6 +1137,22 @@ plisql_scanner_init(const char *str)
 	yyext->num_pushbacks = 0;
 	location_lineno_init(yyscanner);
 
+	return yyscanner;
+}
+
+/*
+ * The same for text that conditional compilation has made from source, which
+ * also must remain valid.
+ */
+yyscan_t
+plisql_scanner_init_processed(const char *str, const char *source,
+							  const OraCondShift *shifts, int nshifts)
+{
+	yyscan_t	yyscanner = plisql_scanner_init(str);
+
+	yyextra->source = source;
+	yyextra->shifts = shifts;
+	yyextra->nshifts = nshifts;
 	return yyscanner;
 }
 

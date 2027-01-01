@@ -437,6 +437,7 @@ do_compile(FunctionCallInfo fcinfo,
 	int			parse_rc;
 	Oid			rettypeid;
 	int			numargs;
+	const char *unit_name;
 	int			num_in_args = 0;
 	int			num_out_args = 0;
 	Oid		   *argtypes;
@@ -477,6 +478,18 @@ do_compile(FunctionCallInfo fcinfo,
 	plerrcontext.arg = &cbarg;
 	plerrcontext.previous = error_context_stack;
 	error_context_stack = &plerrcontext;
+
+	/* The name of a trigger isn't that of its function */
+	unit_name = NameStr(procStruct->proname);
+	if (is_dml_trigger && fcinfo->context != NULL &&
+		((TriggerData *) fcinfo->context)->tg_trigger != NULL)
+		unit_name = ((TriggerData *) fcinfo->context)->tg_trigger->tgname;
+	scanner = plisql_conditional_compile(proc_source, scanner, unit_name,
+										 is_dml_trigger || is_event_trigger ? "TRIGGER" :
+										 procStruct->prokind == PROKIND_PROCEDURE ?
+										 "PROCEDURE" : "FUNCTION",
+										 procStruct->pronamespace, InvalidOid);
+	cbarg.yyscanner = scanner;
 
 	/*
 	 * Do extra syntax checks when validating the function definition. We skip
@@ -550,6 +563,7 @@ do_compile(FunctionCallInfo fcinfo,
 		is_plisql_function = true;
 
 	function->namelabel = pstrdup(NameStr(procStruct->proname));
+	plisql_reference_condition_packages(function);
 
 	check_referenced_objects = true;
 	plisql_referenced_objects = NIL;
@@ -1337,6 +1351,11 @@ plisql_compile_inline(char *proc_source, ParamListInfo inparams, bool fromcall,
 	plerrcontext.arg = &cbarg;
 	plerrcontext.previous = error_context_stack;
 	error_context_stack = &plerrcontext;
+
+	scanner = plisql_conditional_compile(proc_source, scanner, NULL,
+										 "ANONYMOUS BLOCK", InvalidOid,
+										 InvalidOid);
+	cbarg.yyscanner = scanner;
 
 	/* Do extra syntax checking if check_function_bodies is on */
 	plisql_check_syntax = check_function_bodies;
@@ -4342,6 +4361,11 @@ plisql_compile_inline_internal(char *proc_source)
 	plerrcontext.previous = error_context_stack;
 	plerrcontext.arg = &cbarg;
 	error_context_stack = &plerrcontext;
+
+	scanner = plisql_conditional_compile(proc_source, scanner, NULL,
+										 "ANONYMOUS BLOCK", InvalidOid,
+										 InvalidOid);
+	cbarg.yyscanner = scanner;
 
 	/* Do extra syntax check if check_function_bodies is on */
 	plisql_check_syntax = check_function_bodies;

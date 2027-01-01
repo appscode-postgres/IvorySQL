@@ -83,7 +83,6 @@ typedef struct PLiSQL_function_argitem
 	int			argmode;
 	bool		nocopy;
 	PLiSQL_expr *defexpr;
-	Node	   *default_sql_expr;
 }			PLiSQL_function_argitem;
 
 /*

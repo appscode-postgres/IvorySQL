@@ -1369,7 +1369,8 @@ ora_scanner_errposition(int location, ora_core_yyscan_t yyscanner)
 		return 0;				/* no-op if location is unknown */
 
 	/* Convert byte offset to character number */
-	pos = pg_mbstrlen_with_len(yyextra->scanbuf, location) + 1;
+	pos = pg_mbstrlen_with_len(yyextra->sourcetext ? yyextra->sourcetext :
+							   yyextra->scanbuf, location) + 1;
 	/* And pass it to the ereport mechanism */
 	return errposition(pos);
 }
@@ -1488,6 +1489,7 @@ ora_scanner_init(const char *str,
 
 	yyext->backslash_quote = backslash_quote;
 	yyext->special_token = ORA_TOKEN_NORMAL;
+	yyext->sourcetext = NULL;
 
 	/*
 	 * Make a scan buffer with special termination needed by flex.

@@ -195,7 +195,11 @@ CURSOR <replaceable>name</replaceable> ( <replaceable>parameter</replaceable> <r
   <para>
    The default values of fields and parameters are computed each time that they
    are needed, with the names that are visible at the declaration.  Those of a
-   package run with the rights of the package.
+   package run with the rights of the package.  This includes the parameters of
+   procedures and functions, except for those of a polymorphic type, whose
+   default values cannot use names of the package.  A view that calls a function
+   of a package uses the default values that the package has when the view is
+   queried.
   </para>
 
   <para>
@@ -240,7 +244,95 @@ ROLLBACK [ WORK ] TO [ SAVEPOINT ] <replaceable>savepoint_name</replaceable>;
     </listitem>
    </itemizedlist>
    Rolling back to a savepoint that cannot be used is an error, and so are both
-   statements in a trigger.
+   statements in a trigger.  <literal>EXECUTE IMMEDIATE</literal> can run these
+   statements too, and <command>COMMIT</command> and
+   <command>ROLLBACK</command>.
+  </para>
+
+  <para>
+   A label can stand before any statement, and <literal>GOTO</literal> continues
+   at a label:
+<synopsis>
+&lt;&lt;<replaceable>label</replaceable>&gt;&gt;
+GOTO <replaceable>label</replaceable>;
+</synopsis>
+   The label must be in the same list of statements as the
+   <literal>GOTO</literal>, or in one that encloses it in the same routine.  A
+   <literal>GOTO</literal> cannot lead into a block, a loop, a branch of
+   <literal>IF</literal> or <literal>CASE</literal>, or an exception handler, nor
+   from an exception handler into its own block.  As in
+   <productname>Oracle</productname>, there must be a statement after the label;
+   use <literal>NULL</literal> if there is nothing to do.
+  </para>
+
+  <para>
+   If <command>FETCH</command> finds no row, or if a statement with
+   <literal>RETURNING ... INTO</literal> has changed none, then the variables
+   keep their values.  Use <literal>%NOTFOUND</literal> to check for that.
+  </para>
+
+  <para>
+   The text of a package, routine, trigger or block can depend on conditions
+   that are evaluated when it is compiled:
+<synopsis>
+$IF <replaceable>condition</replaceable> $THEN <replaceable>text</replaceable>
+  [ $ELSIF <replaceable>condition</replaceable> $THEN <replaceable>text</replaceable> ] [ ... ]
+  [ $ELSE <replaceable>text</replaceable> ]
+$END
+$ERROR <replaceable>message</replaceable> $END
+</synopsis>
+   Text that is not selected is ignored, and does not have to be valid.
+   <literal>$ERROR</literal> in selected text makes the compilation fail with
+   that message.
+   A condition consists of literals, the constants of package specifications,
+   the directives below, <literal>AND</literal>, <literal>OR</literal>,
+   <literal>NOT</literal>, comparisons, <literal>IS [ NOT ] NULL</literal>,
+   <literal>+</literal>, <literal>-</literal>, <literal>*</literal>,
+   <literal>||</literal> and <function>TO_CHAR</function> of an integer.  The
+   values of the constants must be such expressions themselves.
+   <literal>DBMS_DB_VERSION</literal> has the constants
+   <literal>VERSION</literal>, <literal>RELEASE</literal> and
+   <literal>VER_LE_<replaceable>n</replaceable></literal>, which say that this is
+   release 19.
+   If a package with constants is replaced, the units that use them in
+   conditions are compiled again before their next use.
+  </para>
+
+  <para>
+   These directives stand for values, also outside of conditions:
+   <literal>$$PLSQL_LINE</literal>, the number of the line, counted as in error
+   messages from the beginning of the body;
+   <literal>$$PLSQL_UNIT</literal>, <literal>$$PLSQL_UNIT_OWNER</literal> and
+   <literal>$$PLSQL_UNIT_TYPE</literal>, the name of the package, routine or
+   trigger, its schema, and its type;
+   <literal>$$NLS_LENGTH_SEMANTICS</literal>,
+   <literal>$$PLSQL_CODE_TYPE</literal>, <literal>$$PLSQL_DEBUG</literal> and
+   <literal>$$PLSQL_OPTIMIZE_LEVEL</literal>.
+   Differences from <productname>Oracle</productname> are:
+   <itemizedlist>
+    <listitem>
+     <para>
+      There is no setting <literal>PLSQL_CCFLAGS</literal>.  In conditions, any
+      other <literal>$$<replaceable>name</replaceable></literal> is
+      <literal>NULL</literal>.  Elsewhere it is the beginning of a
+      dollar-quoted string, see <xref linkend="sql-syntax-dollar-quoting"/>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Before the body of a unit, for example in the list of parameters, and in
+      the specification of an object type, directives are processed only once,
+      by the command that creates the unit.  Conditions there cannot use the
+      constants of packages other than <literal>DBMS_DB_VERSION</literal>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Conditions in the specification of a package cannot use the constants of
+      the same package.
+     </para>
+    </listitem>
+   </itemizedlist>
   </para>
 
   <para>

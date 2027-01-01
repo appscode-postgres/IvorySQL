@@ -233,6 +233,9 @@ typedef struct PsqlScanStateData
 	int			begin_depth;	/* depth of begin/end pairs */
 	bool		cancel_semicolon_terminator; /* not send command when semicolon found */
 
+	/* between $IF or $ELSIF and $THEN of Oracle's conditional compilation? */
+	bool		in_condition;
+
 	/*
 	 * State to track boundaries of Oracle ANONYMOUS BLOCK.
 	 * Case 1: Statements starting with << ident >> is Oracle anonymous block.

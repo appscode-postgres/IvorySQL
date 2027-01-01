@@ -40,7 +40,7 @@ begin
   raise notice 'dml zero rows: v=%', v;
 end
 $$;
-NOTICE:  dml zero rows: v=<NULL>
+NOTICE:  dml zero rows: v=-99
 -- EXPLAIN ... INTO is not an implicit cursor.  Even a multi-line plan must
 -- keep the lax behavior instead of raising TOO_MANY_ROWS.
 do $$

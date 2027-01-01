@@ -520,4 +520,17 @@ VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
    </listitem>
   </itemizedlist>
  </sect2>
+
+ <sect2 id="ivorysql-ora-db-version">
+  <title><literal>DBMS_DB_VERSION</literal></title>
+
+  <para>
+   The constants <literal>VERSION</literal> and <literal>RELEASE</literal> of
+   this package are 19 and 0, as <structname>v$version</structname> says.
+   <literal>VER_LE_19</literal> is true, and the constants for older releases,
+   from <literal>VER_LE_9</literal> to <literal>VER_LE_18</literal>, are false.
+   They are mostly used for conditional compilation, see <xref
+   linkend="sql-createpackagebody"/>.
+  </para>
+ </sect2>
 </sect1>

@@ -78,6 +78,7 @@
 #include "utils/lsyscache.h"
 #include "oracle_parser/ora_parser_hook.h"
 #include "utils/ora_compatible.h"
+#include "utils/packagecache.h"
 #include "utils/partcache.h"
 #include "utils/rel.h"
 #include "utils/resowner.h"
@@ -12166,6 +12167,7 @@ get_func_expr(FuncExpr *expr, deparse_context *context,
 	Oid			funcoid = expr->funcid;
 	Oid			argtypes[FUNC_MAX_ARGS];
 	int			nargs;
+	List	   *args = expr->args;
 	List	   *argnames;
 	bool		use_variadic = false;
 	ListCell   *l;
@@ -12241,15 +12243,18 @@ get_func_expr(FuncExpr *expr, deparse_context *context,
 												&use_variadic,
 												context->inGroupBy));
 	else
+	{
 		appendStringInfo(buf, "%s(",
 						 get_internal_function_name(expr));
+		args = remove_default_arguments(args);
+	}
 
 	nargs = 0;
-	foreach(l, expr->args)
+	foreach(l, args)
 	{
 		if (nargs++ > 0)
 			appendStringInfoString(buf, ", ");
-		if (use_variadic && lnext(expr->args, l) == NULL)
+		if (use_variadic && lnext(args, l) == NULL)
 			appendStringInfoString(buf, "VARIADIC ");
 		get_rule_expr((Node *) lfirst(l), context, true);
 	}

@@ -86,6 +86,7 @@ typedef struct ora_base_yy_extra_type
 	char		lookahead_hold_char;	/* to be put back at *lookahead_end */
 	OraInsertTargetState insert_target_state;
 	int			prev_token;		/* last token returned to the grammar */
+	YYLTYPE		prev_location;	/* and where it begins */
 
 	/* was the previous token the password of IDENTIFIED BY? */
 	bool		prev_password;
@@ -110,6 +111,9 @@ typedef struct ora_base_yy_extra_type
 	int          body_start;
 	int          body_level;
 	int			trigger_sections;	/* of the last OraBody_COMPOUND_TRIGGER */
+
+	/* offsets of the $IFs whose condition isn't known, outside of bodies */
+	List	   *unknown_conditions;
 } ora_base_yy_extra_type;
 
 /*

@@ -158,3 +158,12 @@ END;
 /
 SELECT * FROM aa_lists_v;
 \df aa_nested
+
+-- Conditional compilation, and default values in packages
+SELECT cc_func(7) FROM dual;
+INSERT INTO cc_tab VALUES (1);
+SELECT * FROM cc_tab;
+SELECT * FROM cc_view;
+SELECT pg_get_viewdef('cc_view'::regclass);
+DECLARE o cc_type := cc_type(1); BEGIN RAISE NOTICE '% %', o.m(), cc_pkg.f(2, 'x'); END;
+/

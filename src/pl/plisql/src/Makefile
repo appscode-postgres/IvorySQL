@@ -52,6 +52,8 @@ OBJS = \
 	pl_scanner.o \
 	pl_subproc_function.o \
 	pl_package.o \
+	pl_condcomp.o \
+	pl_goto.o \
 	pl_savepoint.o \
 	pl_exception_type.o \
 	pl_collection.o \
@@ -80,7 +82,8 @@ REGRESS = plisql_array plisql_call plisql_control plisql_copy plisql_domain \
 	plisql_definer_names plisql_definer_attack plisql_package_rights plisql_sys_refcursor plisql_ref_cursor plisql_bind_scope \
 	plisql_cursor_rowtype plisql_schema_collection plisql_declarations plisql_pipelined \
 	plisql_type_strictness plisql_rowid plisql_nested_collections plisql_element_target \
-	plisql_conversion_errors
+	plisql_conversion_errors plisql_goto plisql_no_row plisql_default_args \
+	plisql_condcomp
 
 # where to find ora_gen_keywordlist.pl and subsidiary files
 TOOLSDIR = $(top_srcdir)/src/tools
@@ -124,7 +127,7 @@ uninstall-headers:
 
 
 # Force these dependencies to be known even without dependency info built:
-pl_gram.o pl_handler.o pl_inline_trigger.o pl_comp.o pl_exec.o pl_funcs.o pl_scanner.o pl_autonomous.o pl_savepoint.o: plisql.h pl_gram.h plerrcodes.h pl_subproc_function.h pl_package.h pl_autonomous.h
+pl_gram.o pl_handler.o pl_inline_trigger.o pl_comp.o pl_exec.o pl_funcs.o pl_scanner.o pl_autonomous.o pl_condcomp.o pl_goto.o pl_savepoint.o: plisql.h pl_gram.h plerrcodes.h pl_subproc_function.h pl_package.h pl_autonomous.h
 pl_scanner.o: pl_reserved_kwlist_d.h pl_unreserved_kwlist_d.h
 
 # See notes in src/backend/parser/Makefile about the following two rules
