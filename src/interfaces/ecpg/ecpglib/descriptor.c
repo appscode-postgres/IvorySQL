@@ -71,8 +71,12 @@ ecpg_dynamic_type_DDT(Oid type)
 		case TIMEOID:
 			return SQL3_DDT_TIME;
 		case TIMESTAMPOID:
+		case ORADATEOID:		/* has a time, too */
+		case ORATIMESTAMPOID:
 			return SQL3_DDT_TIMESTAMP;
 		case TIMESTAMPTZOID:
+		case ORATIMESTAMPTZOID:
+		case ORATIMESTAMPLTZOID:
 			return SQL3_DDT_TIMESTAMP_WITH_TIME_ZONE;
 		case TIMETZOID:
 			return SQL3_DDT_TIME_WITH_TIME_ZONE;

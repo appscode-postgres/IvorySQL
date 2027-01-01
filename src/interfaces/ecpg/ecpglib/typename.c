@@ -83,20 +83,29 @@ ecpg_dynamic_type(Oid type)
 		case TEXTOID:
 			return SQL3_CHARACTER;	/* text */
 		case FLOAT4OID:
+		case BINARY_FLOATOID:
 			return SQL3_REAL;	/* float4 */
 		case FLOAT8OID:
+		case BINARY_DOUBLEOID:
 			return SQL3_DOUBLE_PRECISION;	/* float8 */
 		case BPCHAROID:
+		case ORACHARCHAROID:
+		case ORACHARBYTEOID:
 			return SQL3_CHARACTER;	/* bpchar */
 		case VARCHAROID:
+		case ORAVARCHARCHAROID:
+		case ORAVARCHARBYTEOID:
 			return SQL3_CHARACTER_VARYING;	/* varchar */
 		case DATEOID:
 			return SQL3_DATE_TIME_TIMESTAMP;	/* date */
 		case TIMEOID:
 			return SQL3_DATE_TIME_TIMESTAMP;	/* time */
 		case TIMESTAMPOID:
+		case ORADATEOID:		/* has a time, too */
+		case ORATIMESTAMPOID:
 			return SQL3_DATE_TIME_TIMESTAMP;	/* datetime */
 		case NUMERICOID:
+		case NUMBEROID:
 			return SQL3_NUMERIC;	/* numeric */
 		default:
 			return 0;
@@ -118,10 +127,13 @@ sqlda_dynamic_type(Oid type, enum COMPAT_MODE compat)
 		case INT4OID:
 			return ECPGt_int;
 		case FLOAT8OID:
+		case BINARY_DOUBLEOID:
 			return ECPGt_double;
 		case FLOAT4OID:
+		case BINARY_FLOATOID:
 			return ECPGt_float;
 		case NUMERICOID:
+		case NUMBEROID:
 			return INFORMIX_MODE(compat) ? ECPGt_decimal : ECPGt_numeric;
 		case DATEOID:
 			return ECPGt_date;
@@ -138,7 +150,12 @@ sqlda_dynamic_type(Oid type, enum COMPAT_MODE compat)
 #else
 #error "cannot find integer type of the same size as INT8OID"
 #endif
-			/* Unhandled types always return a string */
+
+			/*
+			 * Unhandled types always return a string.  So do Oracle's DATE
+			 * and TIMESTAMP, whose text has the format that NLS_DATE_FORMAT
+			 * and the like say.
+			 */
 		default:
 			return ECPGt_char;
 	}

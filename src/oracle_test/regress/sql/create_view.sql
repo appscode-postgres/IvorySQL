@@ -67,7 +67,7 @@ CREATE VIEW key_dependent_view_no_cols AS
 -- CREATE OR REPLACE VIEW
 --
 
-CREATE TABLE viewtest_tbl (a int, b int, c numeric(10,1), d text COLLATE "C");
+CREATE TABLE viewtest_tbl (a int, b int, c pg_catalog.numeric(10,1), d text COLLATE "C");
 
 COPY viewtest_tbl FROM stdin;
 5	10	1.1	xy
@@ -410,7 +410,7 @@ select pg_get_viewdef('view_of_joins_2d', true);
 -- Test view decompilation in the face of column addition/deletion/renaming
 
 create table tt2 (a int, b int, c int);
-create table tt3 (ax int8, b int2, c numeric);
+create table tt3 (ax int8, b int2, c pg_catalog.numeric);
 create table tt4 (ay int, b int, q int);
 
 create view v1 as select * from tt2 natural join tt3;

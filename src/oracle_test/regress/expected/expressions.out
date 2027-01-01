@@ -116,7 +116,7 @@ RESET search_path;
 -- Test parsing of a no-op cast to a type with unspecified typmod
 --
 begin;
-create table numeric_tbl (f1 numeric(18,3), f2 numeric);
+create table numeric_tbl (f1 pg_catalog.numeric(18,3), f2 pg_catalog.numeric);
 create view numeric_view as
   select
     f1, f1::numeric(16,4) as f1164, f1::numeric as f1n,

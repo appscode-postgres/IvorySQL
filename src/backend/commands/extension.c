@@ -1158,7 +1158,8 @@ execute_sql_string(const char *sql, const char *filename)
 	/*
 	 * Parse the SQL string into a list of raw parse trees.
 	 */
-	raw_parsetree_list = pg_parse_query(sql);
+	raw_parsetree_list = pg_parse_query_mode(sql,
+										 RAW_PARSE_WITH_PG_NUMBERS(RAW_PARSE_DEFAULT));
 
 	/* All output from SELECTs goes to the bit bucket */
 	dest = CreateDestReceiver(DestNone);

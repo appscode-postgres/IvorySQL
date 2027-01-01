@@ -622,7 +622,7 @@ drop table lnnvl_tb;
 
 --LNNVL and the plain condition partition the table, so rows whose
 --condition is unknown are not lost by both of them
-create table lnnvl_tb (id int, v numeric);
+create table lnnvl_tb (id int, v number);
 insert into lnnvl_tb values (1,0.30),(2,0.10),(3,NULL),(4,0.25),(5,NULL);
 SELECT count(*) FROM lnnvl_tb WHERE v >= 0.2;
 SELECT count(*) FROM lnnvl_tb WHERE LNNVL(v >= 0.2);

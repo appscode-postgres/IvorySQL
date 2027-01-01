@@ -12,6 +12,7 @@
 #include <setjmp.h>
 #include <signal.h>
 
+#include "pqexpbuffer.h"
 #include "fe_utils/print.h"
 #include "fe_utils/psqlscan.h"
 #include "oracle_fe_utils/ora_psqlscan.h" 
@@ -54,6 +55,7 @@ extern void clean_extended_state(void);
 
 extern bool recognized_connection_string(const char *connstr);
 extern char *psqlplus_skip_space(char *query);
+extern void appendFormatType(PQExpBuffer buf, const char *args);
 extern HostVariable *get_hostvariables(const char *sql, bool *error);
 extern bool SendQuery_PBE(const char *query, HostVariable *hv);
 

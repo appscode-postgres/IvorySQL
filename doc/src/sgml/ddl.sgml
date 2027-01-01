@@ -5661,6 +5661,14 @@ INSERT INTO orders VALUES (1, DATE '2027-03-15');
    </para>
 
    <para>
+    The bounds must be values that the column can store.  A column <type>FLOAT(4)</type>
+    only has two digits, so it can have the values 99, 100 and 110, but not 101.  With
+    the interval 1, a row with the value 100 raises an error, because its partition
+    would end at 101.  The 38 digits of <type>FLOAT</type> and <type>DOUBLE
+    PRECISION</type> are enough for most intervals.
+   </para>
+
+   <para>
     The new partitions are called <literal>SYS_P<replaceable>n</replaceable></literal>.
     As with other partitions, the name of the table that stores one starts with that
     of the partitioned table.  <literal>orders PARTITION FOR (DATE

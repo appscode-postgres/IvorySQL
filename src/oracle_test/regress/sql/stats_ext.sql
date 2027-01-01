@@ -275,7 +275,7 @@ DROP FOREIGN DATA WRAPPER extstats_dummy_fdw CASCADE;
 -- n-distinct tests
 CREATE TABLE ndistinct (
     filler1 TEXT,
-    filler2 NUMERIC,
+    filler2 pg_catalog.numeric,
     a INT,
     b INT,
     filler3 DATE,
@@ -601,7 +601,7 @@ DROP STATISTICS s12;
 -- functional dependencies tests
 CREATE TABLE functional_dependencies (
     filler1 TEXT,
-    filler2 NUMERIC,
+    filler2 pg_catalog.numeric,
     a INT,
     b TEXT,
     filler3 DATE,
@@ -787,7 +787,7 @@ SELECT * FROM check_estimated_rows('SELECT * FROM functional_dependencies WHERE 
 -- changing the type of column c causes all its stats to be dropped, reverting
 -- to default estimates without any statistics, i.e. 0.5% selectivity for each
 -- condition
-ALTER TABLE functional_dependencies ALTER COLUMN c TYPE numeric;
+ALTER TABLE functional_dependencies ALTER COLUMN c TYPE pg_catalog.numeric;
 
 SELECT * FROM check_estimated_rows('SELECT * FROM functional_dependencies WHERE a = 1 AND b = ''1'' AND c = 1');
 
@@ -964,7 +964,7 @@ DROP TABLE functional_dependencies_multi;
 -- MCV lists
 CREATE TABLE mcv_lists (
     filler1 TEXT,
-    filler2 NUMERIC,
+    filler2 pg_catalog.numeric,
     a INT,
     b VARCHAR,
     filler3 DATE,
@@ -1137,7 +1137,7 @@ SELECT d.stxdmcv IS NOT NULL
    AND d.stxoid = s.oid;
 
 -- check change of column type resets the MCV statistics
-ALTER TABLE mcv_lists ALTER COLUMN c TYPE numeric;
+ALTER TABLE mcv_lists ALTER COLUMN c TYPE pg_catalog.numeric;
 
 SELECT * FROM check_estimated_rows('SELECT * FROM mcv_lists WHERE a = 1 AND b = ''1''');
 
@@ -1360,7 +1360,7 @@ DROP TABLE mcv_lists_uuid;
 -- mcv with arrays
 CREATE TABLE mcv_lists_arrays (
     a TEXT[],
-    b NUMERIC[],
+    b pg_catalog.numeric[],
     c INT[]
 )
 WITH (autovacuum_enabled = off);
@@ -1608,7 +1608,7 @@ DROP TABLE expr_stats;
 
 -- test handling of a mix of compatible and incompatible expressions
 CREATE TABLE expr_stats_incompatible_test (
-    c0 double precision,
+    c0 pg_catalog.float8,
     c1 boolean NOT NULL
 );
 

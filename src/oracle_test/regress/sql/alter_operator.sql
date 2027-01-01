@@ -97,24 +97,24 @@ RESET SESSION AUTHORIZATION;
 -- which can only be set if not already set
 --
 
-CREATE FUNCTION alter_op_test_fn_bool_real(boolean, real)
+CREATE FUNCTION alter_op_test_fn_bool_real(boolean, pg_catalog.float4)
 RETURNS boolean AS $$ SELECT NULL::BOOLEAN; $$ LANGUAGE sql IMMUTABLE;
 /
 
-CREATE FUNCTION alter_op_test_fn_real_bool(real, boolean)
+CREATE FUNCTION alter_op_test_fn_real_bool(pg_catalog.float4, boolean)
 RETURNS boolean AS $$ SELECT NULL::BOOLEAN; $$ LANGUAGE sql IMMUTABLE;
 /
 
 -- operator
 CREATE OPERATOR === (
     LEFTARG = boolean,
-    RIGHTARG = real,
+    RIGHTARG = pg_catalog.float4,
     PROCEDURE = alter_op_test_fn_bool_real
 );
 
 -- commutator
 CREATE OPERATOR ==== (
-    LEFTARG = real,
+    LEFTARG = pg_catalog.float4,
     RIGHTARG = boolean,
     PROCEDURE = alter_op_test_fn_real_bool
 );
@@ -122,23 +122,23 @@ CREATE OPERATOR ==== (
 -- negator
 CREATE OPERATOR !==== (
     LEFTARG = boolean,
-    RIGHTARG = real,
+    RIGHTARG = pg_catalog.float4,
     PROCEDURE = alter_op_test_fn_bool_real
 );
 
 -- No-op setting already false hashes and merges to false works
-ALTER OPERATOR === (boolean, real) SET (MERGES = false);
-ALTER OPERATOR === (boolean, real) SET (HASHES = false);
+ALTER OPERATOR === (boolean, pg_catalog.float4) SET (MERGES = false);
+ALTER OPERATOR === (boolean, pg_catalog.float4) SET (HASHES = false);
 
 -- Test setting merges and hashes
-ALTER OPERATOR === (boolean, real) SET (MERGES);
-ALTER OPERATOR === (boolean, real) SET (HASHES);
+ALTER OPERATOR === (boolean, pg_catalog.float4) SET (MERGES);
+ALTER OPERATOR === (boolean, pg_catalog.float4) SET (HASHES);
 SELECT oprcanmerge, oprcanhash
 FROM pg_operator WHERE oprname = '==='
   AND oprleft = 'boolean'::regtype AND oprright = 'real'::regtype;
 
 -- Test setting commutator
-ALTER OPERATOR === (boolean, real) SET (COMMUTATOR = ====);
+ALTER OPERATOR === (boolean, pg_catalog.float4) SET (COMMUTATOR = ====);
 
 -- Check that oprcom has been set on both the operator and commutator,
 -- that they reference each other, and that the operator used is the existing
@@ -151,10 +151,10 @@ SELECT op.oprname AS operator_name, com.oprname AS commutator_name,
   AND op.oprleft = 'boolean'::regtype AND op.oprright = 'real'::regtype;
 
 -- Cannot set self as negator
-ALTER OPERATOR === (boolean, real) SET (NEGATOR = ===);
+ALTER OPERATOR === (boolean, pg_catalog.float4) SET (NEGATOR = ===);
 
 -- Test setting negator
-ALTER OPERATOR === (boolean, real) SET (NEGATOR = !====);
+ALTER OPERATOR === (boolean, pg_catalog.float4) SET (NEGATOR = !====);
 
 -- Check that oprnegate has been set on both the operator and negator,
 -- that they reference each other, and that the operator used is the existing
@@ -167,10 +167,10 @@ SELECT op.oprname AS operator_name, neg.oprname AS negator_name,
   AND op.oprleft = 'boolean'::regtype AND op.oprright = 'real'::regtype;
 
 -- Test that no-op set succeeds
-ALTER OPERATOR === (boolean, real) SET (NEGATOR = !====);
-ALTER OPERATOR === (boolean, real) SET (COMMUTATOR = ====);
-ALTER OPERATOR === (boolean, real) SET (MERGES);
-ALTER OPERATOR === (boolean, real) SET (HASHES);
+ALTER OPERATOR === (boolean, pg_catalog.float4) SET (NEGATOR = !====);
+ALTER OPERATOR === (boolean, pg_catalog.float4) SET (COMMUTATOR = ====);
+ALTER OPERATOR === (boolean, pg_catalog.float4) SET (MERGES);
+ALTER OPERATOR === (boolean, pg_catalog.float4) SET (HASHES);
 
 -- Check that the final state of the operator is as we expect
 SELECT oprcanmerge, oprcanhash,
@@ -182,26 +182,26 @@ SELECT oprcanmerge, oprcanhash,
 -- Cannot change commutator, negator, merges, and hashes when already set
 
 CREATE OPERATOR @= (
-    LEFTARG = real,
+    LEFTARG = pg_catalog.float4,
     RIGHTARG = boolean,
     PROCEDURE = alter_op_test_fn_real_bool
 );
 CREATE OPERATOR @!= (
     LEFTARG = boolean,
-    RIGHTARG = real,
+    RIGHTARG = pg_catalog.float4,
     PROCEDURE = alter_op_test_fn_bool_real
 );
 
-ALTER OPERATOR === (boolean, real) SET (COMMUTATOR = @=);
-ALTER OPERATOR === (boolean, real) SET (NEGATOR = @!=);
-ALTER OPERATOR === (boolean, real) SET (MERGES = false);
-ALTER OPERATOR === (boolean, real) SET (HASHES = false);
+ALTER OPERATOR === (boolean, pg_catalog.float4) SET (COMMUTATOR = @=);
+ALTER OPERATOR === (boolean, pg_catalog.float4) SET (NEGATOR = @!=);
+ALTER OPERATOR === (boolean, pg_catalog.float4) SET (MERGES = false);
+ALTER OPERATOR === (boolean, pg_catalog.float4) SET (HASHES = false);
 
 -- Cannot set an operator that already has a commutator as the commutator
-ALTER OPERATOR @=(real, boolean) SET (COMMUTATOR = ===);
+ALTER OPERATOR @=(pg_catalog.float4, boolean) SET (COMMUTATOR = ===);
 
 -- Cannot set an operator that already has a negator as the negator
-ALTER OPERATOR @!=(boolean, real) SET (NEGATOR = ===);
+ALTER OPERATOR @!=(boolean, pg_catalog.float4) SET (NEGATOR = ===);
 
 -- Check no changes made
 SELECT oprcanmerge, oprcanhash,
@@ -211,17 +211,17 @@ SELECT oprcanmerge, oprcanhash,
   AND oprleft = 'boolean'::regtype AND oprright = 'real'::regtype;
 
 -- Check that a commutator can't be installed if it has the wrong result type
-CREATE FUNCTION alter_op_test_fn_real_bool_int(real, boolean)
+CREATE FUNCTION alter_op_test_fn_real_bool_int(pg_catalog.float4, boolean)
 RETURNS integer AS $$ SELECT NULL::INTEGER; $$ LANGUAGE sql IMMUTABLE;
 /
 
 CREATE OPERATOR @=@ (
-    LEFTARG = real,
+    LEFTARG = pg_catalog.float4,
     RIGHTARG = boolean,
     PROCEDURE = alter_op_test_fn_real_bool_int
 );
 
-ALTER OPERATOR @!=(boolean, real) SET (COMMUTATOR = @=@);
+ALTER OPERATOR @!=(boolean, pg_catalog.float4) SET (COMMUTATOR = @=@);
 
 --
 -- Clean up
@@ -230,15 +230,15 @@ ALTER OPERATOR @!=(boolean, real) SET (COMMUTATOR = @=@);
 DROP USER regress_alter_op_user;
 
 DROP OPERATOR === (boolean, boolean);
-DROP OPERATOR === (boolean, real);
-DROP OPERATOR ==== (real, boolean);
-DROP OPERATOR !==== (boolean, real);
-DROP OPERATOR @= (real, boolean);
-DROP OPERATOR @!= (boolean, real);
-DROP OPERATOR @=@ (real, boolean);
+DROP OPERATOR === (boolean, pg_catalog.float4);
+DROP OPERATOR ==== (pg_catalog.float4, boolean);
+DROP OPERATOR !==== (boolean, pg_catalog.float4);
+DROP OPERATOR @= (pg_catalog.float4, boolean);
+DROP OPERATOR @!= (boolean, pg_catalog.float4);
+DROP OPERATOR @=@ (pg_catalog.float4, boolean);
 
 DROP FUNCTION customcontsel(internal, oid, internal, integer);
 DROP FUNCTION alter_op_test_fn(boolean, boolean);
-DROP FUNCTION alter_op_test_fn_bool_real(boolean, real);
-DROP FUNCTION alter_op_test_fn_real_bool(real, boolean);
-DROP FUNCTION alter_op_test_fn_real_bool_int(real, boolean);
+DROP FUNCTION alter_op_test_fn_bool_real(boolean, pg_catalog.float4);
+DROP FUNCTION alter_op_test_fn_real_bool(pg_catalog.float4, boolean);
+DROP FUNCTION alter_op_test_fn_real_bool_int(pg_catalog.float4, boolean);

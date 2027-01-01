@@ -208,7 +208,7 @@ SELECT JSON_VALUE(jsonb '1.23', '$' RETURNING int);
            
 (1 row)
 
-SELECT JSON_VALUE(jsonb '"1.23"', '$' RETURNING numeric);
+SELECT JSON_VALUE(jsonb '"1.23"', '$' RETURNING pg_catalog.numeric);
  json_value 
 ------------
        1.23
@@ -441,12 +441,12 @@ LINE 1: ...CT JSON_VALUE(jsonb '["1"]', '$[*]' RETURNING int FORMAT JSO...
                                                              ^
 -- A DEFAULT expression must be coerced to the RETURNING type's typmod even
 -- when its base type already matches, but a matching NULL needs no coercion.
-SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING numeric(4,1) DEFAULT 99999.999 ON EMPTY);
+SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING pg_catalog.numeric(4,1) DEFAULT 99999.999 ON EMPTY);
 ERROR:  numeric field overflow
 DETAIL:  A field with precision 4, scale 1 must round to an absolute value less than 10^3.
 SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING varchar(3) DEFAULT 'toolong'::varchar(10) ON EMPTY);
 ERROR:  value too long for type varchar2(3 byte)
-SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING numeric(4,1) DEFAULT NULL::numeric ON EMPTY);
+SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING pg_catalog.numeric(4,1) DEFAULT NULL::numeric ON EMPTY);
  json_value 
 ------------
            
@@ -454,7 +454,7 @@ SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING numeric(4,1) DEFAULT NULL::numeric
 
 SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING bit(3) DEFAULT b'10101' ON EMPTY);
 ERROR:  bit string length 5 does not match type bit(3)
-SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING numeric(4,1) DEFAULT abs(NULL::numeric) ON EMPTY);
+SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING pg_catalog.numeric(4,1) DEFAULT abs(NULL::numeric) ON EMPTY);
  json_value 
 ------------
            
@@ -975,9 +975,9 @@ SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING int8 error on error);
 ERROR:  invalid input syntax for type bigint: ""123.1""
 SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING bool error on error);
 ERROR:  invalid input syntax for type boolean: ""123.1""
-SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING numeric error on error);
+SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING pg_catalog.numeric error on error);
 ERROR:  invalid input syntax for type numeric: ""123.1""
-SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING real error on error);
+SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING pg_catalog.float4 error on error);
 ERROR:  invalid input syntax for type real: ""123.1""
 SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING float8 error on error);
 ERROR:  invalid input syntax for type double precision: ""123.1""

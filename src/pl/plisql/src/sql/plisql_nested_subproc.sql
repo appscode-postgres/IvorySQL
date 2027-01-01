@@ -633,12 +633,12 @@ begin
 
  --test type exchange
  --test ok
- --print float mds2=24 529
+ --print double mds2=24 529
  do $$
  declare
   ret integer;
   function square(mds integer, mds2 varchar) return integer;
-  function square(mds integer, mds2 float) return integer;
+  function square(mds integer, mds2 binary_double) return integer;
   function square(mds integer, mds2 varchar) return integer
   AS
   declare
@@ -648,12 +648,12 @@ begin
        original_squared := mds * mds;
        return original_squared;
    end;
-  function square(mds integer, mds2 float) return integer
+  function square(mds integer, mds2 binary_double) return integer
   AS
   declare
        original_squared integer;
   begin
-       raise info 'float mds2=%', mds2;
+       raise info 'double mds2=%', mds2;
        original_squared := mds * mds;
        return original_squared;
    end;
@@ -663,12 +663,12 @@ begin
 end; $$ language plisql;
 
 --test ok
---print float mds2=24 529
+--print double mds2=24 529
 do $$
 declare
   ret integer;
   function square(mds integer, mds2 int8) return integer;
-  function square(mds integer, mds2 float) return integer;
+  function square(mds integer, mds2 binary_double) return integer;
   function square(mds integer, mds2 int8) return integer
   AS
   declare
@@ -678,12 +678,12 @@ declare
        original_squared := mds * mds;
        return original_squared;
    end;
-  function square(mds integer, mds2 float) return integer
+  function square(mds integer, mds2 binary_double) return integer
   AS
   declare
        original_squared integer;
   begin
-       raise info 'float mds2=%', mds2;
+       raise info 'double mds2=%', mds2;
        original_squared := mds * mds;
        return original_squared;
    end;

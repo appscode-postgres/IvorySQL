@@ -1194,7 +1194,8 @@ fmgr_sql_validator(PG_FUNCTION_ARGS)
 			 * We can run the text through the raw parser though; this will at
 			 * least catch silly syntactic errors.
 			 */
-			raw_parsetree_list = pg_parse_query(prosrc);
+			raw_parsetree_list = pg_parse_query_mode(prosrc,
+												 RAW_PARSE_WITH_PG_NUMBERS(RAW_PARSE_DEFAULT));
 			querytree_list = NIL;
 
 			if (!haspolyarg)

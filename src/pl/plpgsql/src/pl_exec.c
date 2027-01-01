@@ -3701,6 +3701,7 @@ exec_stmt_return_query(PLpgSQL_execstate *estate,
 		options.read_only = estate->readonly_func;
 		options.must_return_tuples = true;
 		options.dest = treceiver;
+		options.parseMode = RAW_PARSE_WITH_PG_NUMBERS(RAW_PARSE_DEFAULT);
 
 		rc = SPI_execute_extended(querystr, &options);
 		if (rc < 0)
@@ -4239,7 +4240,7 @@ exec_prepare_plan(PLpgSQL_execstate *estate,
 	memset(&options, 0, sizeof(options));
 	options.parserSetup = (ParserSetupHook) plpgsql_parser_setup;
 	options.parserSetupArg = expr;
-	options.parseMode = expr->parseMode;
+	options.parseMode = RAW_PARSE_WITH_PG_NUMBERS(expr->parseMode);
 	options.cursorOptions = cursorOptions;
 	plan = SPI_prepare_extended(expr->query, &options);
 	if (plan == NULL)
@@ -4608,6 +4609,7 @@ exec_stmt_dynexecute(PLpgSQL_execstate *estate,
 	memset(&options, 0, sizeof(options));
 	options.params = paramLI;
 	options.read_only = estate->readonly_func;
+	options.parseMode = RAW_PARSE_WITH_PG_NUMBERS(RAW_PARSE_DEFAULT);
 
 	exec_res = SPI_execute_extended(querystr, &options);
 
@@ -9234,6 +9236,7 @@ exec_dynquery_with_params(PLpgSQL_execstate *estate,
 	options.params = exec_eval_using_params(estate, params);
 	options.cursorOptions = cursorOptions;
 	options.read_only = estate->readonly_func;
+	options.parseMode = RAW_PARSE_WITH_PG_NUMBERS(RAW_PARSE_DEFAULT);
 
 	portal = SPI_cursor_parse_open(portalname, querystr, &options);
 

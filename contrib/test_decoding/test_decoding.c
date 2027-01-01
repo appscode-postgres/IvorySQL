@@ -491,6 +491,9 @@ print_literal(StringInfo s, Oid typid, char *outputstr)
 		case FLOAT4OID:
 		case FLOAT8OID:
 		case NUMERICOID:
+		case NUMBEROID:
+		case BINARY_FLOATOID:
+		case BINARY_DOUBLEOID:
 			/* NB: We don't care about Inf, NaN et al. */
 			appendStringInfoString(s, outputstr);
 			break;

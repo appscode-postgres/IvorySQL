@@ -3798,7 +3798,7 @@ check_sql_expr(const char *stmt, RawParseMode parseMode, int location, yyscan_t 
 	error_context_stack = &syntax_errcontext;
 
 	oldCxt = MemoryContextSwitchTo(plpgsql_compile_tmp_cxt);
-	(void) raw_parser(stmt, parseMode);
+	(void) raw_parser(stmt, RAW_PARSE_WITH_PG_NUMBERS(parseMode));
 	MemoryContextSwitchTo(oldCxt);
 
 	/* Restore former ereport callback */

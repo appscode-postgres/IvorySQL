@@ -174,8 +174,12 @@ ORA_REGRESS = \
 	ora_number_text \
 	ora_number_parallel \
 	ora_driver_sql \
+	ora_float_type \
 	ora_package_search_path \
 	dbms_db_version
+
+# for a test with CREATE EXTENSION
+EXTRA_INSTALL = contrib/tablefunc
 
 TAP_TESTS = 1
 

@@ -1446,6 +1446,7 @@ SELECT
 		WHEN t.oid = 'pg_catalog.record'::pg_catalog.regtype THEN 'PL/SQL RECORD'
 		WHEN t.oid = 'pg_catalog.refcursor'::pg_catalog.regtype THEN 'REF CURSOR'
 		WHEN t.oid = 'pg_catalog.bool'::pg_catalog.regtype THEN 'PL/SQL BOOLEAN'
+		WHEN t.typname = 'number' AND a.data_scale = -127 THEN 'FLOAT'
 		ELSE pg_catalog.regexp_replace(sys._ora_data_type(t.oid, -1)::pg_catalog.text, '\(\d+\)', pg_catalog.repeat(' ', 0), 'g')
 	END)::sys.oravarcharbyte(30) AS data_type,
 	(CASE WHEN a.defaulted THEN 'Y' ELSE 'N' END)::sys.oravarcharbyte(1) AS defaulted,

@@ -195,6 +195,9 @@ static Node *makeDefaultTypeCast(Node *arg, TypeName *typename, int location);
 /* location of the length of VARCHAR2 if none is given */
 #define DEFAULT_LENGTH_LOCATION		(-2)
 
+/* the precision of REAL in bits */
+#define ORA_REAL_PRECISION		63
+
 static TypeName *withoutDefaultLength(TypeName *typename);
 static RangeVar *makeInlineView(Node *query, ViewCheckOption option, int location);
 static void set_literal_precision(TypeName *type);
@@ -261,6 +264,10 @@ static Node *makeXmlExpr(XmlExprOp op, char *name, List *named_args,
 						 List *args, int location);
 static List *mergeTableFuncParameters(List *func_args, List *columns);
 static TypeName *TableFuncTypeName(List *columns);
+static TypeName *makeOraFloatType(int precision, int location,
+								  ora_core_yyscan_t yyscanner);
+static TypeName *makeOraNumericType(List *typmods, ora_core_yyscan_t yyscanner);
+static TypeName *pgNumberType(TypeName *type, ora_core_yyscan_t yyscanner);
 static RangeVar *makeRangeVarFromAnyName(List *names, int position, ora_core_yyscan_t yyscanner);
 static RangeVar *makeRangeVarFromQualifiedName(char *name, List *namelist, int location,
 											   ora_core_yyscan_t yyscanner);
@@ -19799,7 +19806,7 @@ Numeric:	INT_P
 				}
 			| REAL
 				{
-					$$ = SystemTypeName("float4");
+					$$ = makeOraFloatType(ORA_REAL_PRECISION, -1, yyscanner);
 					$$->location = @1;
 				}
 			| FLOAT_P opt_float
@@ -19809,19 +19816,17 @@ Numeric:	INT_P
 				}
 			| DOUBLE_P PRECISION
 				{
-					$$ = SystemTypeName("float8");
+					$$ = makeOraFloatType(NUMBER_FLOAT_MAX_PRECISION, -1, yyscanner);
 					$$->location = @1;
 				}
 			| DECIMAL_P numeric_opt_type_modifiers
 				{
-					$$ = SystemTypeName("numeric");
-					$$->typmods = $2;
+					$$ = makeOraNumericType($2, yyscanner);
 					$$->location = @1;
 				}
 			| DEC numeric_opt_type_modifiers
 				{
-					$$ = SystemTypeName("numeric");
-					$$->typmods = $2;
+					$$ = makeOraNumericType($2, yyscanner);
 					$$->location = @1;
 				}
 			| NUMBER_P numeric_opt_type_modifiers
@@ -19842,8 +19847,7 @@ Numeric:	INT_P
 				}
 			| NUMERIC numeric_opt_type_modifiers
 				{
-					$$ = SystemTypeName("numeric");
-					$$->typmods = $2;
+					$$ = makeOraNumericType($2, yyscanner);
 					$$->location = @1;
 				}
 			| BOOLEAN_P
@@ -19855,28 +19859,11 @@ Numeric:	INT_P
 
 opt_float:	'(' Iconst ')'
 				{
-					/*
-					 * Check FLOAT() precision limits assuming IEEE floating
-					 * types - thomas 1997-09-18
-					 */
-					if ($2 < 1)
-						ereport(ERROR,
-								(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-								 errmsg("precision for type float must be at least 1 bit"),
-								 parser_errposition(@2)));
-					else if ($2 <= 24)
-						$$ = SystemTypeName("float4");
-					else if ($2 <= 53)
-						$$ = SystemTypeName("float8");
-					else
-						ereport(ERROR,
-								(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-								 errmsg("precision for type float must be less than 54 bits"),
-								 parser_errposition(@2)));
+					$$ = makeOraFloatType($2, @2, yyscanner);
 				}
 			| /*EMPTY*/
 				{
-					$$ = SystemTypeName("float8");
+					$$ = makeOraFloatType(NUMBER_FLOAT_MAX_PRECISION, -1, yyscanner);
 				}
 		;
 
@@ -20939,7 +20926,7 @@ JsonType:
  */
 a_expr:		c_expr									{ $$ = $1; }
 			| a_expr TYPECAST Typename
-					{ $$ = makeDefaultTypeCast($1, withoutDefaultLength($3), @2); }
+					{ $$ = makeDefaultTypeCast($1, withoutDefaultLength(pgNumberType($3, yyscanner)), @2); }
 			| a_expr COLLATE any_name
 				{
 					CollateClause *n = makeNode(CollateClause);
@@ -21513,7 +21500,7 @@ a_expr:		c_expr									{ $$ = $1; }
 b_expr:		c_expr
 				{ $$ = $1; }
 			| b_expr TYPECAST Typename
-				{ $$ = makeDefaultTypeCast($1, withoutDefaultLength($3), @2); }
+				{ $$ = makeDefaultTypeCast($1, withoutDefaultLength(pgNumberType($3, yyscanner)), @2); }
 			| '+' b_expr					%prec UMINUS
 				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "+", NULL, $2, @1); }
 			| PRIOR_LA b_expr				%prec UMINUS
@@ -24215,9 +24202,9 @@ AexprConst: Iconst
 				{
 					set_literal_precision($1);
 					if (ORA_PARSER == compatible_db)
-						$$ = makeStringConstCast($2, -2, $1);
+						$$ = makeStringConstCast($2, -2, pgNumberType($1, yyscanner));
 					else
-						$$ = makeStringConstCast($2, @2, $1);
+						$$ = makeStringConstCast($2, @2, pgNumberType($1, yyscanner));
 				}
 			| ConstInterval Sconst opt_interval
 				{
@@ -26998,6 +26985,95 @@ doNegateFloat(Float *v)
 		v->fval = oldval+1;	/* just strip the '-' */
 	else
 		v->fval = psprintf("-%s", oldval);
+}
+
+/*
+ * makeOraFloatType() -
+ * FLOAT(p), or the types with a fixed precision, whose location is -1.
+ *
+ * In Oracle, these are NUMBERs with a precision in bits.  The type modifier is
+ * that of NUMBER(p,-127), see ora_number_typmod_in().
+ */
+static TypeName *
+makeOraFloatType(int precision, int location, ora_core_yyscan_t yyscanner)
+{
+	ora_base_yy_extra_type *yyextra = pg_yyget_extra(yyscanner);
+	TypeName   *type;
+
+	/* check the range of PostgreSQL's types only if it is them, see below */
+	yyextra->pg_number_location = location;
+	if (precision > 53 && location >= 0)
+		yyextra->pg_number_name = NULL;
+	else
+		yyextra->pg_number_name = (precision <= 24 || precision == ORA_REAL_PRECISION) ?
+			"float4" : "float8";
+
+	if (precision < 1 || precision > NUMBER_FLOAT_MAX_PRECISION)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("ORA-01724: floating point precision is out of range (1 to 126)"),
+				 parser_errposition(location)));
+
+	type = OracleSystemTypeName("number");
+	type->typmods = list_make2(makeIntConst(precision, location),
+							   makeIntConst(NUMBER_FLOAT_SCALE, location));
+	yyextra->number_type = type;
+	return yyextra->pg_number_names ? pgNumberType(type, yyscanner) : type;
+}
+
+/*
+ * makeOraNumericType() -
+ * NUMERIC, DECIMAL and DEC, which are NUMBER in Oracle, but without decimals
+ * if nothing is specified.
+ */
+static TypeName *
+makeOraNumericType(List *typmods, ora_core_yyscan_t yyscanner)
+{
+	ora_base_yy_extra_type *yyextra = pg_yyget_extra(yyscanner);
+	TypeName   *type = OracleSystemTypeName("number");
+
+	if (typmods != NIL)
+		type->typmods = typmods;
+	else
+		type->typmods = list_make2(makeIntConst(38, -1), makeIntConst(0, -1));
+
+	yyextra->number_type = type;
+	yyextra->pg_number_name = "numeric";
+	return yyextra->pg_number_names ? pgNumberType(type, yyscanner) : type;
+}
+
+/*
+ * pgNumberType() -
+ * If the type is a NUMBER from one of the functions above, return the type
+ * that its name has in PostgreSQL.
+ *
+ * This is for text that was written for PostgreSQL: where the caller of the
+ * parser says so, and for two kinds of syntax that Oracle doesn't have, which
+ * are x::type and type 'string'.
+ */
+static TypeName *
+pgNumberType(TypeName *type, ora_core_yyscan_t yyscanner)
+{
+	ora_base_yy_extra_type *yyextra = pg_yyget_extra(yyscanner);
+	TypeName   *result;
+
+	if (type != yyextra->number_type)
+		return type;
+
+	if (yyextra->pg_number_name == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("precision for type float must be less than 54 bits"),
+				 parser_errposition(yyextra->pg_number_location)));
+
+	result = SystemTypeName(pstrdup(yyextra->pg_number_name));
+	if (strcmp(yyextra->pg_number_name, "numeric") == 0 &&
+		exprLocation(linitial(type->typmods)) >= 0)
+		result->typmods = type->typmods;
+	result->arrayBounds = type->arrayBounds;
+	result->setof = type->setof;
+	result->location = type->location;
+	return result;
 }
 
 static Node *

@@ -38,7 +38,7 @@ create domain d_fail as int4 constraint cc check (velues > 1) deferrable;
 -- exercises CoerceToDomain while COPY exercises domain_in.
 
 create domain domainvarchar varchar(5);
-create domain domainnumeric numeric(8,2);
+create domain domainnumeric pg_catalog.numeric(8,2);
 create domain domainint4 int4;
 create domain domaintext text;
 
@@ -391,7 +391,7 @@ create domain ddef2 oid DEFAULT '12';
 create domain ddef3 text DEFAULT 5;
 create sequence ddef4_seq;
 create domain ddef4 int4 DEFAULT nextval('ddef4_seq');
-create domain ddef5 numeric(8,2) NOT NULL DEFAULT '12.12';
+create domain ddef5 pg_catalog.numeric(8,2) NOT NULL DEFAULT '12.12';
 
 create table defaulttest
             ( col1 ddef1
@@ -713,9 +713,9 @@ drop domain posint cascade;
 -- Check enforcement of domain-related typmod in plisql (bug #5717)
 --
 
-create or replace function array_elem_check(numeric) returns numeric as $$
+create or replace function array_elem_check(pg_catalog.numeric) returns pg_catalog.numeric as $$
 declare
-  x numeric(4,2)[1];
+  x pg_catalog.numeric(4,2)[1];
 begin
   x[1] := $1;
   return x[1];
@@ -725,9 +725,9 @@ end$$ language plisql;
 select array_elem_check(121.00);
 select array_elem_check(1.23456);
 
-create domain mynums as numeric(4,2)[1];
+create domain mynums as pg_catalog.numeric(4,2)[1];
 
-create or replace function array_elem_check(numeric) returns numeric as $$
+create or replace function array_elem_check(pg_catalog.numeric) returns pg_catalog.numeric as $$
 declare
   x mynums;
 begin
@@ -741,7 +741,7 @@ select array_elem_check(1.23456);
 
 create domain mynums2 as mynums;
 
-create or replace function array_elem_check(numeric) returns numeric as $$
+create or replace function array_elem_check(pg_catalog.numeric) returns pg_catalog.numeric as $$
 declare
   x mynums2;
 begin
@@ -753,7 +753,7 @@ end$$ language plisql;
 select array_elem_check(121.00);
 select array_elem_check(1.23456);
 
-drop function array_elem_check(numeric);
+drop function array_elem_check(pg_catalog.numeric);
 
 --
 -- Check enforcement of array-level domain constraints

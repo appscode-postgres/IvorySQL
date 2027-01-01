@@ -1576,7 +1576,7 @@ END;' language plpgsql;
 /
 
 SELECT * FROM test_ret_set_rec_dyn(1500) AS (a int, b int, c int);
-SELECT * FROM test_ret_set_rec_dyn(5) AS (a int, b numeric, c text);
+SELECT * FROM test_ret_set_rec_dyn(5) AS (a int, b pg_catalog.numeric, c text);
 
 create function test_ret_rec_dyn(int) returns record as '
 DECLARE
@@ -1593,7 +1593,7 @@ END;' language plpgsql;
 /
 
 SELECT * FROM test_ret_rec_dyn(1500) AS (a int, b int, c int);
-SELECT * FROM test_ret_rec_dyn(5) AS (a int, b numeric, c text);
+SELECT * FROM test_ret_rec_dyn(5) AS (a int, b pg_catalog.numeric, c text);
 
 --
 -- Test some simple polymorphism cases.
@@ -3675,8 +3675,8 @@ select vari(variadic array[5,6,7]);
 drop function vari(int[]);
 
 -- coercion test
-create or replace function pleast(variadic numeric[])
-returns numeric as $$
+create or replace function pleast(variadic pg_catalog.numeric[])
+returns pg_catalog.numeric as $$
 declare aux numeric = $1[array_lower($1,1)];
 begin
   for i in array_lower($1,1)+1..array_upper($1,1) loop
@@ -3693,8 +3693,8 @@ select pleast(10.2,10, -20);
 select pleast(10,20, -1.0);
 
 -- in case of conflict, non-variadic version is preferred
-create or replace function pleast(numeric)
-returns numeric as $$
+create or replace function pleast(pg_catalog.numeric)
+returns pg_catalog.numeric as $$
 begin
   raise notice 'non-variadic function called';
   return $1;
@@ -3704,8 +3704,8 @@ $$ language plpgsql immutable strict;
 
 select pleast(10);
 
-drop function pleast(numeric[]);
-drop function pleast(numeric);
+drop function pleast(pg_catalog.numeric[]);
+drop function pleast(pg_catalog.numeric);
 
 -- test table functions
 

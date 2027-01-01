@@ -196,3 +196,12 @@ CREATE CAST (sys.oravarcharbyte AS sys.urowid) WITH INOUT AS ASSIGNMENT;
 CREATE CAST (sys.oracharchar AS sys.urowid) WITH INOUT AS ASSIGNMENT;
 CREATE CAST (sys.oracharbyte AS sys.urowid) WITH INOUT AS ASSIGNMENT;
 CREATE CAST (pg_catalog.text AS sys.urowid) WITH INOUT AS ASSIGNMENT;
+
+/* A scale of -127 makes the NUMBER a FLOAT, whose precision is in bits. */
+CREATE OR REPLACE FUNCTION sys.numbertypmodin(cstring[])
+RETURNS integer
+AS 'MODULE_PATHNAME', 'ora_number_typmod_in'
+LANGUAGE C
+PARALLEL SAFE
+STRICT
+IMMUTABLE;

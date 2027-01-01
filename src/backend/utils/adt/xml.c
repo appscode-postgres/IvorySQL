@@ -99,6 +99,7 @@
 #include "utils/date.h"
 #include "utils/datetime.h"
 #include "utils/lsyscache.h"
+#include "utils/numeric.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
 #include "utils/xml.h"
@@ -3844,6 +3845,20 @@ map_sql_type_to_xml_name(Oid typeoid, int typmod)
 				appendStringInfo(&result, "NUMERIC_%d_%d",
 								 ((typmod - VARHDRSZ) >> 16) & 0xffff,
 								 (typmod - VARHDRSZ) & 0xffff);
+			break;
+		case NUMBEROID:
+			if (typmod == -1)
+				appendStringInfoString(&result, "NUMBER");
+			else if (is_number_float_typmod(typmod))
+				appendStringInfo(&result, "FLOAT_%d",
+								 ((typmod - VARHDRSZ) >> 16) & 0xffff);
+			else
+			{
+				/* the scale is a signed number of 11 bits */
+				appendStringInfo(&result, "NUMBER_%d_%d",
+								 ((typmod - VARHDRSZ) >> 16) & 0xffff,
+								 (((typmod - VARHDRSZ) & 0x7ff) ^ 1024) - 1024);
+			}
 			break;
 		case INT4OID:
 			appendStringInfoString(&result, "INTEGER");

@@ -827,8 +827,8 @@ select dfunc(1, 2, 3, 4);  -- ok
 drop function dfunc(int, int);
 drop function dfunc(int, int, int, int);
 
-create function xleast(x numeric, variadic arr numeric[])
-  returns numeric as $$
+create function xleast(x pg_catalog.numeric, variadic arr pg_catalog.numeric[])
+  returns pg_catalog.numeric as $$
   select least(x, min(arr[i])) from generate_subscripts(arr, 1) g(i);
 $$ language sql;
 /
@@ -846,7 +846,7 @@ select xleast(arr => array[1], variadic x => 3);  -- wrong arg is VARIADIC
 select xleast(arr => array[1], x => 3);  -- failed to use VARIADIC
 select xleast(arr => 1, variadic x => array[2,3]);  -- mixed-up args
 
-drop function xleast(x numeric, variadic arr numeric[]);
+drop function xleast(x pg_catalog.numeric, variadic arr pg_catalog.numeric[]);
 
 -- default values are not allowed for output parameters
 create function dfunc(out int = 20) returns int as $$
@@ -949,8 +949,8 @@ select * from dfunc(1,c := 2,d := 3); -- fail, no value for b
 drop function dfunc(int, int, int, int);
 
 -- test with different parameter types
-create function dfunc(a varchar, b numeric, c date = current_date)
-  returns table (a varchar, b numeric, c date) as $$
+create function dfunc(a varchar, b pg_catalog.numeric, c date = current_date)
+  returns table (a varchar, b pg_catalog.numeric, c date) as $$
   select $1, $2, $3;
 $$ language sql;
 /
@@ -962,10 +962,10 @@ select * from dfunc('Hello World', b := 20, c := '2009-07-25'::date);
 select * from dfunc('Hello World', c := '2009-07-25'::date, b := 20);
 select * from dfunc('Hello World', c := 20, b := '2009-07-25'::date);  -- fail
 
-drop function dfunc(varchar, numeric, date);
+drop function dfunc(varchar, pg_catalog.numeric, date);
 
 -- test out parameters with named params
-create function dfunc(a varchar = 'def a', out _a varchar, c numeric = NULL, out _c numeric)
+create function dfunc(a varchar = 'def a', out _a varchar, c pg_catalog.numeric = NULL, out _c pg_catalog.numeric)
 returns record as $$
   select $1, $2;
 $$ language sql;
@@ -981,19 +981,19 @@ select * from dfunc('Hello', c := 100);
 select * from dfunc(c := 100);
 
 -- fail, can no longer change an input parameter's name
-create or replace function dfunc(a varchar = 'def a', out _a varchar, x numeric = NULL, out _c numeric)
+create or replace function dfunc(a varchar = 'def a', out _a varchar, x pg_catalog.numeric = NULL, out _c pg_catalog.numeric)
 returns record as $$
   select $1, $2;
 $$ language sql;
 /
 
-create or replace function dfunc(a varchar = 'def a', out _a varchar, numeric = NULL, out _c numeric)
+create or replace function dfunc(a varchar = 'def a', out _a varchar, pg_catalog.numeric = NULL, out _c pg_catalog.numeric)
 returns record as $$
   select $1, $2;
 $$ language sql;
 /
 
-drop function dfunc(varchar, numeric);
+drop function dfunc(varchar, pg_catalog.numeric);
 
 --fail, named parameters are not unique
 create function testpolym(a int, a int) returns int as $$ select 1;$$ language sql;

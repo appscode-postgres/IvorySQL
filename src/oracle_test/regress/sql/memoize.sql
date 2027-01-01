@@ -103,7 +103,7 @@ WHERE s.c1 = s.c2 AND t1.unique1 < 1000;
 SET enable_mergejoin TO off;
 
 -- Test for varlena datatype with expr evaluation
-CREATE TABLE expr_key (x numeric, t text);
+CREATE TABLE expr_key (x pg_catalog.numeric, t text);
 INSERT INTO expr_key (x, t)
 SELECT d1::numeric, d1::text FROM (
     SELECT round((d / pi())::numeric, 7) AS d1 FROM generate_series(1, 20) AS d
@@ -133,7 +133,7 @@ SELECT COUNT(*),AVG(t1.unique1) FROM tenk1 t1
 INNER JOIN tenk1 t2 ON t1.unique1 = t2.thousand
 WHERE t2.unique1 < 1200;', true);
 
-CREATE TABLE flt (f float);
+CREATE TABLE flt (f pg_catalog.float8);
 CREATE INDEX flt_f_idx ON flt (f);
 INSERT INTO flt VALUES('-0.0'::float),('+0.0'::float);
 ANALYZE flt;

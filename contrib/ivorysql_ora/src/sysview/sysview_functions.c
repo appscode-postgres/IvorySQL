@@ -52,6 +52,7 @@
 #include "utils/formatting.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
+#include "utils/numeric.h"
 #include "utils/syscache.h"
 #include "utils/timestamp.h"
 
@@ -204,6 +205,8 @@ ora_dict_data_type(PG_FUNCTION_ARGS)
 			result = "CHAR";
 			break;
 		case NUMBEROID:
+			result = is_number_float_typmod(typmod) ? "FLOAT" : "NUMBER";
+			break;
 		case NUMERICOID:
 		case INT2OID:
 		case INT4OID:
@@ -391,6 +394,8 @@ ora_dict_type_size(PG_FUNCTION_ARGS)
 			if (typmod >= VARHDRSZ)
 			{
 				precision = ((typmod - VARHDRSZ) >> 16) & 0xffff;
+				if (is_number_float_typmod(typmod))
+					break;
 				/* the scale is a signed number of 11 bits */
 				scale = (((typmod - VARHDRSZ) & 0x7ff) ^ 1024) - 1024;
 				has_scale = true;

@@ -1470,7 +1470,7 @@ CREATE OR REPLACE FUNCTION rngfunc(in f1 int, out f2 int) RETURNS int
 AS 'select $1+1' LANGUAGE sql;
 /
 -- error, wrong result type
-CREATE OR REPLACE FUNCTION rngfunc(in f1 int, out f2 int) RETURNS float
+CREATE OR REPLACE FUNCTION rngfunc(in f1 int, out f2 int) RETURNS pg_catalog.float8
 AS 'select $1+1' LANGUAGE sql;
 /
 ERROR:  function result type must be integer because of OUT parameters
@@ -1918,7 +1918,7 @@ ERROR:  a column definition list is required for functions returning "record"
 LINE 1: select * from array_to_set(array['one', 'two']);
                       ^
 -- after-the-fact coercion of the columns is now possible, too
-select * from array_to_set(array['one', 'two']) as t(f1 numeric(4,2),f2 text);
+select * from array_to_set(array['one', 'two']) as t(f1 pg_catalog.numeric(4,2),f2 text);
   f1  | f2  
 ------+-----
  1.00 | one
@@ -1932,7 +1932,7 @@ DETAIL:  Final statement returns integer instead of point at column 1.
 CONTEXT:  SQL function "array_to_set" statement 1
 -- with "strict", this function can't be inlined in FROM
 explain (verbose, costs off)
-  select * from array_to_set(array['one', 'two']) as t(f1 numeric(4,2),f2 text);
+  select * from array_to_set(array['one', 'two']) as t(f1 pg_catalog.numeric(4,2),f2 text);
                      QUERY PLAN                     
 ----------------------------------------------------
  Function Scan on public.array_to_set t
@@ -1959,7 +1959,7 @@ select * from array_to_set(array['one', 'two']) as t(f1 int,f2 text);
   2 | two
 (2 rows)
 
-select * from array_to_set(array['one', 'two']) as t(f1 numeric(4,2),f2 text);
+select * from array_to_set(array['one', 'two']) as t(f1 pg_catalog.numeric(4,2),f2 text);
   f1  | f2  
 ------+-----
  1.00 | one
@@ -1971,7 +1971,7 @@ ERROR:  return type mismatch in function declared to return record
 DETAIL:  Final statement returns integer instead of point at column 1.
 CONTEXT:  SQL function "array_to_set" during inlining
 explain (verbose, costs off)
-  select * from array_to_set(array['one', 'two']) as t(f1 numeric(4,2),f2 text);
+  select * from array_to_set(array['one', 'two']) as t(f1 pg_catalog.numeric(4,2),f2 text);
                           QUERY PLAN                          
 --------------------------------------------------------------
  Function Scan on pg_catalog.generate_subscripts i
@@ -2025,7 +2025,7 @@ LINE 1: select * from testrngfunc();
                       ^
 drop function testrngfunc();
 -- Check that typmod imposed by a composite type is honored
-create type rngfunc_type as (f1 numeric(35,6), f2 numeric(35,2));
+create type rngfunc_type as (f1 pg_catalog.numeric(35,6), f2 pg_catalog.numeric(35,2));
 create function testrngfunc() returns rngfunc_type as $$
   select 7.136178319899999964, 7.136178319899999964;
 $$ language sql immutable;
@@ -2328,7 +2328,7 @@ ERROR:  column "moredrop" of relation "users" does not exist
 select * from usersview;  -- expect clean failure
 ERROR:  current transaction is aborted, commands ignored until end of transaction block
 rollback;
-alter table users alter column seq type numeric;  -- fail, view has reference
+alter table users alter column seq type pg_catalog.numeric;  -- fail, view has reference
 -- likewise, check we don't crash if the dependency goes wrong
 begin;
 -- destroy the dependency entry that prevents the ALTER:
@@ -2343,7 +2343,7 @@ returning pg_describe_object(classid, objid, objsubid) as obj,
 -----+-----+---------
 (0 rows)
 
-alter table users alter column seq type numeric;
+alter table users alter column seq type pg_catalog.numeric;
 select * from usersview;  -- expect clean failure
  userid | seq | email  | moredrop | enabled | generate_series | ordinality 
 --------+-----+--------+----------+---------+-----------------+------------
@@ -2390,7 +2390,7 @@ explain (verbose, costs off) select * from rngfuncbar();
 
 drop function rngfuncbar();
 -- check handling of a SQL function with multiple OUT params (bug #5777)
-create or replace function rngfuncbar(out integer, out numeric) as
+create or replace function rngfuncbar(out integer, out pg_catalog.numeric) as
 $$ select (1, 2.1) $$ language sql;
 /
 select * from rngfuncbar();
@@ -2399,13 +2399,13 @@ select * from rngfuncbar();
        1 |     2.1
 (1 row)
 
-create or replace function rngfuncbar(out integer, out numeric) as
+create or replace function rngfuncbar(out integer, out pg_catalog.numeric) as
 $$ select (1, 2) $$ language sql;
 /
 select * from rngfuncbar();  -- fail
 ERROR:  function return row and query-specified return row do not match
 DETAIL:  Returned type integer at ordinal position 2, but query expects pg_catalog.numeric.
-create or replace function rngfuncbar(out integer, out numeric) as
+create or replace function rngfuncbar(out integer, out pg_catalog.numeric) as
 $$ select (1, 2.1, 3) $$ language sql;
 /
 select * from rngfuncbar();  -- fail
@@ -2558,7 +2558,7 @@ select * from a, coalesce(b) as c(d int, e int, f int, g int);  -- fail
 ERROR:  function return row and query-specified return row do not match
 DETAIL:  Returned row contains 3 attributes, but query expects 4.
 with a(b) as (values (row(1,2,3)))
-select * from a, coalesce(b) as c(d int, e int, f float);  -- fail
+select * from a, coalesce(b) as c(d int, e int, f pg_catalog.float8);  -- fail
 ERROR:  function return row and query-specified return row do not match
 DETAIL:  Returned type integer at ordinal position 3, but query expects pg_catalog.float8.
 select * from int8_tbl, coalesce(row(1)) as (a int, b int);  -- fail

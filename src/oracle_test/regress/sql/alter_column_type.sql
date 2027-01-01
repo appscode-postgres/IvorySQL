@@ -5,13 +5,13 @@
 
 -- We disallow changing table's row type if it's used in a column of another
 -- table
-create table at_tab1 (a int, b numeric);
+create table at_tab1 (a int, b pg_catalog.numeric);
 create table at_tab2 (x int, y at_tab1);
 alter table at_tab1 alter column b type bigint; -- fails
 drop table at_tab1, at_tab2;
 
 -- The column is used in a CHECK constraint (bug #18970)
-create table attbl(a numeric);
+create table attbl(a pg_catalog.numeric);
 create table atref(b attbl check ((b).a is not null));
 alter table attbl alter column a type bigint;  -- someday this should work
 alter table atref drop constraint atref_b_check;
@@ -90,7 +90,7 @@ drop table atref;
 drop table attbl;
 
 -- in PARTITION BY clause
-create table attbl(a numeric);
+create table attbl(a pg_catalog.numeric);
 create table atref(b text) partition by range ((('(1)'::attbl).a + length(b)));
 create table atref_part(b text);
 alter table atref attach partition atref_part for values from (1) to (2);
@@ -120,7 +120,7 @@ DROP TYPE atcomp;
 -- which also rewrites the expression stored in the catalog.  (We used to allow
 -- this, but it was accidental, as we just failed to check for dependent
 -- expressions in general.)
-create table attbl(a numeric);
+create table attbl(a pg_catalog.numeric);
 create table atref(data text);
 create index atref_idx on atref ((('(1)'::attbl).a + length(data)));
 alter table attbl alter column a type bigint;
@@ -130,7 +130,7 @@ drop table atref, attbl;
 -- the rowtype, only on the function and on the column. ALTER TABLE command will
 -- rebuild the index since it refers to the altered column, even though the
 -- index is on a different table.
-create table attbl(a numeric);
+create table attbl(a pg_catalog.numeric);
 create table atref(data text);
 create function atconst() RETURNS attbl LANGUAGE sql IMMUTABLE AS $$
   SELECT '(1)'::public.attbl;
@@ -150,9 +150,9 @@ alter table attbl alter column a type text; -- someday this should work
 drop table atref, attbl;
 
 -- in an index expression, with a function returning the composite type
-CREATE TYPE atcomp AS (a numeric);
+CREATE TYPE atcomp AS (a pg_catalog.numeric);
 CREATE TABLE atref (c int);
-CREATE FUNCTION atfunc(numeric) RETURNS atcomp IMMUTABLE LANGUAGE plpgsql AS $$BEGIN RETURN ('('||$1||')')::atcomp; END$$;
+CREATE FUNCTION atfunc(pg_catalog.numeric) RETURNS atcomp IMMUTABLE LANGUAGE plpgsql AS $$BEGIN RETURN ('('||$1||')')::atcomp; END$$;
 /
 CREATE INDEX atref_idx ON atref(atfunc(c));
 ALTER TYPE atcomp ALTER ATTRIBUTE a TYPE bigint CASCADE; -- someday this should work
@@ -160,7 +160,7 @@ DROP INDEX atref_idx;
 CREATE INDEX atref_hash_idx ON atref USING hash (atfunc(c));
 ALTER TYPE atcomp ALTER ATTRIBUTE a TYPE bigint CASCADE; -- someday this should work
 DROP TABLE atref;
-DROP FUNCTION atfunc(numeric);
+DROP FUNCTION atfunc(pg_catalog.numeric);
 DROP TYPE atcomp;
 
 
@@ -226,7 +226,7 @@ DROP TYPE atcomp;
 
 -- If the rowtype is used in a CHECK constraint, cannot allow it. The constraint
 -- expression would need to be rewritten.
-create table at_tab1 (a int, b numeric);
+create table at_tab1 (a int, b pg_catalog.numeric);
 create table at_tab2 (x int, y text, check((x,y)::at_tab1 = (1,'42')::at_tab1));
 alter table at_tab1 alter column b type bigint; -- fails
 drop table at_tab1, at_tab2;

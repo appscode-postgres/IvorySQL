@@ -9,6 +9,7 @@ test: compat_informix/test_informix
 test: compat_informix/test_informix2
 test: compat_informix/intoasc
 test: compat_oracle/char_array
+test: compat_oracle/types
 test: connect/test2
 test: connect/test3
 test: connect/test4

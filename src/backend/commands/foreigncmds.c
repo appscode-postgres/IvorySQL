@@ -1645,7 +1645,8 @@ ImportForeignSchema(ImportForeignSchemaStmt *stmt)
 		/*
 		 * Parse the SQL string into a list of raw parse trees.
 		 */
-		raw_parsetree_list = pg_parse_query(cmd);
+		raw_parsetree_list = pg_parse_query_mode(cmd,
+											 RAW_PARSE_WITH_PG_NUMBERS(RAW_PARSE_DEFAULT));
 
 		/*
 		 * Process each parse tree (we allow the FDW to put more than one

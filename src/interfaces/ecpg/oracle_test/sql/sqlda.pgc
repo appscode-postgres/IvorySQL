@@ -83,7 +83,7 @@ exec sql end declare section;
 	exec sql create table t1(
 		id integer,
 		t text,
-		d1 numeric,
+		d1 number,
 		d2 float8,
 		c char(10),
 		big bigint

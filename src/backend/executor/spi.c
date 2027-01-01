@@ -741,7 +741,7 @@ SPI_execute_extended(const char *src,
 
 	memset(&plan, 0, sizeof(_SPI_plan));
 	plan.magic = _SPI_PLAN_MAGIC;
-	plan.parse_mode = RAW_PARSE_DEFAULT;
+	plan.parse_mode = options->parseMode;
 	plan.cursor_options = CURSOR_OPT_PARALLEL_OK;
 	plan.lob_references = options->lob_references;
 	if (options->params)
@@ -1694,7 +1694,7 @@ SPI_cursor_parse_open(const char *name,
 
 	memset(&plan, 0, sizeof(_SPI_plan));
 	plan.magic = _SPI_PLAN_MAGIC;
-	plan.parse_mode = RAW_PARSE_DEFAULT;
+	plan.parse_mode = options->parseMode;
 	plan.cursor_options = options->cursorOptions;
 	plan.lob_references = options->lob_references;
 	if (options->params)
@@ -3151,7 +3151,7 @@ _SPI_error_callback(void *arg)
 	else
 	{
 		/* Use the parse mode to decide how to describe the query */
-		switch (carg->mode)
+		switch (RAW_PARSE_WITHOUT_FLAGS(carg->mode))
 		{
 			case RAW_PARSE_PLPGSQL_EXPR:
 			case RAW_PARSE_PLISQL_EXPR:

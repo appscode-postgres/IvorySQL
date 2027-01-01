@@ -684,12 +684,12 @@ QUERY:  ret := square(23,24)
 CONTEXT:  PL/iSQL function inline_code_block line 18 at assignment
  --test type exchange
  --test ok
- --print float mds2=24 529
+ --print double mds2=24 529
  do $$
  declare
   ret integer;
   function square(mds integer, mds2 varchar) return integer;
-  function square(mds integer, mds2 float) return integer;
+  function square(mds integer, mds2 binary_double) return integer;
   function square(mds integer, mds2 varchar) return integer
   AS
   declare
@@ -699,12 +699,12 @@ CONTEXT:  PL/iSQL function inline_code_block line 18 at assignment
        original_squared := mds * mds;
        return original_squared;
    end;
-  function square(mds integer, mds2 float) return integer
+  function square(mds integer, mds2 binary_double) return integer
   AS
   declare
        original_squared integer;
   begin
-       raise info 'float mds2=%', mds2;
+       raise info 'double mds2=%', mds2;
        original_squared := mds * mds;
        return original_squared;
    end;
@@ -712,15 +712,15 @@ begin
     ret := square(23,24);
     raise info '%', ret;
 end; $$ language plisql;
-INFO:  float mds2=24
+INFO:  double mds2=2.4E+001
 INFO:  529
 --test ok
---print float mds2=24 529
+--print double mds2=24 529
 do $$
 declare
   ret integer;
   function square(mds integer, mds2 int8) return integer;
-  function square(mds integer, mds2 float) return integer;
+  function square(mds integer, mds2 binary_double) return integer;
   function square(mds integer, mds2 int8) return integer
   AS
   declare
@@ -730,12 +730,12 @@ declare
        original_squared := mds * mds;
        return original_squared;
    end;
-  function square(mds integer, mds2 float) return integer
+  function square(mds integer, mds2 binary_double) return integer
   AS
   declare
        original_squared integer;
   begin
-       raise info 'float mds2=%', mds2;
+       raise info 'double mds2=%', mds2;
        original_squared := mds * mds;
        return original_squared;
    end;
@@ -743,7 +743,7 @@ begin
     ret := square(23,24);
     raise info '%', ret;
 end; $$ language plisql;
-INFO:  float mds2=24
+INFO:  double mds2=2.4E+001
 INFO:  529
  --test ok
  --print text mds2=abc 529

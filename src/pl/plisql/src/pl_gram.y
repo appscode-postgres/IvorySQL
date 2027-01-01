@@ -27,6 +27,7 @@
 #include "parser/scansup.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
+#include "utils/numeric.h"
 
 #include "plisql.h"
 
@@ -7606,7 +7607,7 @@ parse_datatype(const char *string, int location, yyscan_t yyscanner)
 
 	/* Let the main parser try to parse it under standard SQL rules */
 	oldCxt = MemoryContextSwitchTo(plisql_compile_tmp_cxt);
-	typeName = typeStringToTypeName(string, NULL);
+	typeName = typeStringToTypeNameMode(string, RAW_PARSE_TYPE_NAME, NULL);
 
 	if (list_length(typeName->names) < 2 &&
 		!is_compile_standard_package())
@@ -7617,7 +7618,7 @@ parse_datatype(const char *string, int location, yyscan_t yyscanner)
 		TypeName *newtypName;
 
 		snprintf(refname, len, "standard.%s", string);
-		newtypName = typeStringToTypeName(refname, NULL);
+		newtypName = typeStringToTypeNameMode(refname, RAW_PARSE_TYPE_NAME, NULL);
 		pfree(refname);
 		result = plisql_parse_package_type(newtypName, parse_by_pkg_type, true);
 		pfree(newtypName);
@@ -7632,7 +7633,7 @@ parse_datatype(const char *string, int location, yyscan_t yyscanner)
 			TypeName *pkgtypName;
 
 			snprintf(pkgrefname, pkglen, "%s.%s", quoted_pkgname, string);
-			pkgtypName = typeStringToTypeName(pkgrefname, NULL);
+			pkgtypName = typeStringToTypeNameMode(pkgrefname, RAW_PARSE_TYPE_NAME, NULL);
 			pfree(pkgrefname);
 			result = plisql_parse_package_type(pkgtypName, parse_by_pkg_type, true);
 			pfree(pkgtypName);
@@ -7665,6 +7666,15 @@ parse_datatype(const char *string, int location, yyscan_t yyscanner)
 		}
 		MemoryContextSwitchTo(plisql_compile_tmp_cxt);
 	}
+
+	/*
+	 * A variable of FLOAT, REAL or DOUBLE PRECISION is a NUMBER.  Unlike for
+	 * columns, the precision of these types is applied only if it is given.
+	 */
+	if (list_length(typeName->typmods) == 2 &&
+		exprLocation(linitial(typeName->typmods)) < 0 &&
+		castNode(A_Const, lsecond(typeName->typmods))->val.ival.ival == NUMBER_FLOAT_SCALE)
+		typeName->typmods = NIL;
 
 	typenameTypeIdAndMod(NULL, typeName, &type_id, &typmod);
     MemoryContextSwitchTo(oldCxt);

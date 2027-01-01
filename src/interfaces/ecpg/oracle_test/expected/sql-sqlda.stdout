@@ -1,7 +1,7 @@
 FETCH RECORD 1
 name sqlda descriptor: 'id' value 1
 name sqlda descriptor: 't' value 'a'
-name sqlda descriptor: 'd1' value NUMERIC '1.0'
+name sqlda descriptor: 'd1' value NUMERIC '1'
 name sqlda descriptor: 'd2' value 1.000000
 name sqlda descriptor: 'c' value 'a         '
 name sqlda descriptor: 'big' value 1111111111111111111
@@ -15,7 +15,7 @@ name sqlda descriptor: 'big' value NULL'
 FETCH RECORD 3
 name sqlda descriptor: 'id' value 3
 name sqlda descriptor: 't' value 'c'
-name sqlda descriptor: 'd1' value NUMERIC '0.0'
+name sqlda descriptor: 'd1' value NUMERIC '0'
 name sqlda descriptor: 'd2' value 3.000000
 name sqlda descriptor: 'c' value 'c         '
 name sqlda descriptor: 'big' value 3333333333333333333
@@ -36,7 +36,7 @@ name sqlda descriptor: 'big' value 5555555555555555555
 FETCH RECORD 1
 name sqlda descriptor: 'id' value 1
 name sqlda descriptor: 't' value 'a'
-name sqlda descriptor: 'd1' value NUMERIC '1.0'
+name sqlda descriptor: 'd1' value NUMERIC '1'
 name sqlda descriptor: 'd2' value 1.000000
 name sqlda descriptor: 'c' value 'a         '
 name sqlda descriptor: 'big' value 1111111111111111111
@@ -50,7 +50,7 @@ name sqlda descriptor: 'big' value NULL'
 FETCH RECORD 3
 name sqlda descriptor: 'id' value 3
 name sqlda descriptor: 't' value 'c'
-name sqlda descriptor: 'd1' value NUMERIC '0.0'
+name sqlda descriptor: 'd1' value NUMERIC '0'
 name sqlda descriptor: 'd2' value 3.000000
 name sqlda descriptor: 'c' value 'c         '
 name sqlda descriptor: 'big' value 3333333333333333333

@@ -401,7 +401,7 @@ DROP TABLE tbl;
 /*
  * 10. Test coverage for names stored as cstrings in indexes
  */
-CREATE TABLE nametbl (c1 int, c2 name, c3 float);
+CREATE TABLE nametbl (c1 int, c2 name, c3 pg_catalog.float8);
 CREATE INDEX nametbl_c1_c2_idx ON nametbl (c2, c1) INCLUDE (c3);
 INSERT INTO nametbl VALUES(1, 'two', 3.0);
 VACUUM nametbl;

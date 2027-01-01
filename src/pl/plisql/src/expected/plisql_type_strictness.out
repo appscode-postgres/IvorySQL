@@ -575,16 +575,16 @@ DROP TABLE ts_t2;
 --
 CREATE TABLE ts_n(a NUMBER(*, 2), b NUMBER(*, 0), c NUMBER(*), d NUMBER(*, -2), e DECIMAL(*, 1), f NUMERIC(*, 1), g DEC(*, 1));
 \d ts_n
-                        Table "public.ts_n"
- Column |           Type           | Collation | Nullable | Default 
---------+--------------------------+-----------+----------+---------
- a      | number(38,2)             |           |          | 
- b      | number(38,0)             |           |          | 
- c      | number                   |           |          | 
- d      | number(38,-2)            |           |          | 
- e      | pg_catalog.numeric(38,1) |           |          | 
- f      | pg_catalog.numeric(38,1) |           |          | 
- g      | pg_catalog.numeric(38,1) |           |          | 
+                   Table "public.ts_n"
+ Column |     Type      | Collation | Nullable | Default 
+--------+---------------+-----------+----------+---------
+ a      | number(38,2)  |           |          | 
+ b      | number(38,0)  |           |          | 
+ c      | number        |           |          | 
+ d      | number(38,-2) |           |          | 
+ e      | number(38,1)  |           |          | 
+ f      | number(38,1)  |           |          | 
+ g      | number(38,1)  |           |          | 
 
 INSERT INTO ts_n VALUES (1.235, 1.6, 1.235, 1250, 1.25, 1.25, 1.25) RETURNING *;
   a   | b |   c   |  d   |  e  |  f  |  g  

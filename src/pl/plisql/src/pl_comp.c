@@ -3113,7 +3113,7 @@ plisql_parse_wordrowtype(char *ident)
     /* Avoid memory leaks in long-term function context */
 	oldCxt = MemoryContextSwitchTo(plisql_compile_tmp_cxt);
 
-	typname = typeStringToTypeName(ident, NULL);
+	typname = typeStringToTypeNameMode(ident, RAW_PARSE_TYPE_NAME, NULL);
 	if (list_length(typname->names) < 2 &&
 		!is_compile_standard_package())
 	{
@@ -3123,7 +3123,7 @@ plisql_parse_wordrowtype(char *ident)
 
 		snprintf(refname, len, "standard.%s", ident);
 		pfree(typname);
-		typname = typeStringToTypeName(refname, NULL);
+		typname = typeStringToTypeNameMode(refname, RAW_PARSE_TYPE_NAME, NULL);
 		pfree(refname);
 		missing_ok = true;
 	}

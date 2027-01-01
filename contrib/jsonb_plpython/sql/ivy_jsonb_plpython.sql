@@ -195,3 +195,13 @@ $$;
 /
 
 SELECT test_dict1();
+
+-- Oracle's numbers are a Decimal or a float, as those of PostgreSQL
+CREATE FUNCTION testNumberTypes(a number, b numeric, c float, d binary_float, e binary_double) RETURNS text
+LANGUAGE plpython3u
+AS $$
+return ' '.join('%s %s' % (type(x).__name__, x) for x in (a, b, c, d, e))
+$$;
+/
+
+SELECT testNumberTypes(0.1, 2.5, 0.25, 1.5, 2.5) AS types;

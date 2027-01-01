@@ -32,7 +32,7 @@ CREATE TABLE temptest(col int);
 
 INSERT INTO temptest VALUES (1);
 
-CREATE TEMP TABLE temptest(tcol float);
+CREATE TEMP TABLE temptest(tcol pg_catalog.float8);
 
 INSERT INTO temptest VALUES (2.1);
 

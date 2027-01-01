@@ -111,13 +111,13 @@ sched_execute_job(SchedJobDef *job)
 			 *
 			 * The declared type is free text that nothing validated when it
 			 * was recorded, so a name that does not resolve falls back to the
-			 * literal form rather than failing the run.  parseTypeString is
-			 * called under the oracle parser, so Oracle spellings such as
+			 * literal form rather than failing the run.  The string is
+			 * parsed by the oracle parser, so Oracle spellings such as
 			 * NUMBER and VARCHAR2(10) resolve here.
 			 */
 			if (typename != NULL &&
-				!parseTypeString(typename, &typid, &typmod,
-								 (Node *) &escontext))
+				!parseTypeStringMode(typename, RAW_PARSE_TYPE_NAME,
+									 &typid, &typmod, (Node *) &escontext))
 				typid = InvalidOid;
 
 			if (!OidIsValid(typid))

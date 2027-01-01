@@ -109,7 +109,7 @@ SELECT width_bucket(5.3::number, 0, 10, 100), width_bucket(0.3::number, 0, 1, 10
 --
 -- Mixed argument types: floating point only if an argument is
 --
-CREATE TABLE numfn_types (n number, d number(10,2), num numeric, i integer, b bigint,
+CREATE TABLE numfn_types (n number, d number(10,2), num pg_catalog.numeric, i integer, b bigint,
   f8 float8, f4 float4, bf binary_float, bd binary_double, v varchar2(10), c char(5), t text);
 INSERT INTO numfn_types VALUES (2.5, 2.5, 2.5, 2, 2, 2.5, 2.5, 2.5, 2.5, '2.5', '2.5', '2.5');
 

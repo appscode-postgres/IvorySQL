@@ -199,7 +199,7 @@ create temp table copyjsontest_types (
     js json,
     jsb jsonb,
     arr int[],
-    n numeric(10,2),
+    n pg_catalog.numeric(10,2),
     b boolean,
     ts timestamp,
     t text);

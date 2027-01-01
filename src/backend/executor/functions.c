@@ -1166,7 +1166,8 @@ sql_compile_callback(FunctionCallInfo fcinfo,
 	else
 	{
 		/* Source queries are raw parsetrees */
-		source_list = pg_parse_query(func->src);
+		source_list = pg_parse_query_mode(func->src,
+									  RAW_PARSE_WITH_PG_NUMBERS(RAW_PARSE_DEFAULT));
 		func->raw_source = true;
 	}
 

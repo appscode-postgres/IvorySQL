@@ -254,13 +254,13 @@ SELECT outer_function(60) AS nested_result;
 SELECT id, msg FROM autonomous_test WHERE id IN (60, 160) ORDER BY id;
 
 --
--- Test 18: Function returning NUMERIC (pass-by-reference, variable length)
--- Tests datumCopy() with NUMERIC type
+-- Test 18: Function returning NUMBER (pass-by-reference, variable length)
+-- Tests datumCopy() with NUMBER type
 --
-CREATE OR REPLACE FUNCTION test_function_numeric(p_amount NUMERIC) RETURN NUMERIC AS
+CREATE OR REPLACE FUNCTION test_function_numeric(p_amount NUMBER) RETURN NUMBER AS
 DECLARE
     PRAGMA AUTONOMOUS_TRANSACTION;
-    v_result NUMERIC;
+    v_result NUMBER;
 BEGIN
     v_result := p_amount * 1.15;  -- Add 15% tax
     INSERT INTO autonomous_test VALUES (53, 'numeric: ' || v_result::TEXT, 'committed');
@@ -1154,7 +1154,7 @@ DROP FUNCTION test_function_error();
 DROP FUNCTION test_function_text(TEXT);
 DROP FUNCTION inner_function(INT);
 DROP FUNCTION outer_function(INT);
-DROP FUNCTION test_function_numeric(NUMERIC);
+DROP FUNCTION test_function_numeric(NUMBER);
 DROP FUNCTION test_function_date(DATE, INT);
 DROP FUNCTION test_function_boolean(INT);
 DROP TYPE test_obj;

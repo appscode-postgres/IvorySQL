@@ -83,7 +83,7 @@ SELECT (((SELECT ARRAY[1,2,3])))[3];
 CREATE TABLE SUBSELECT_TBL (
   f1 integer,
   f2 integer,
-  f3 float
+  f3 pg_catalog.float8
 );
 INSERT INTO SUBSELECT_TBL VALUES (1, 2, 3);
 INSERT INTO SUBSELECT_TBL VALUES (2, 3, 4);
@@ -168,7 +168,7 @@ SELECT f1 AS "Correlated Field", f2 AS "Second Field"
 SELECT f1 AS "Correlated Field", f3 AS "Second Field"
   FROM SUBSELECT_TBL upper
   WHERE f1 IN
-    (SELECT f2 FROM SUBSELECT_TBL WHERE CAST(upper.f2 AS float) = f3);
+    (SELECT f2 FROM SUBSELECT_TBL WHERE CAST(upper.f2 AS pg_catalog.float8) = f3);
  Correlated Field | Second Field 
 ------------------+--------------
                 2 |            4
@@ -700,7 +700,7 @@ LINE 1: SELECT (array[1,2])[(SELECT g.i):(SELECT g.i + 1)] FROM gene...
 -- here might mean that some other plan type is being used, rendering the test
 -- pointless.)
 --
-create temp table numeric_table (num_col numeric);
+create temp table numeric_table (num_col pg_catalog.numeric);
 insert into numeric_table values (1), (1.000000000000000000001), (2), (3);
 create temp table float_table (float_col float8);
 insert into float_table values (1), (2), (3);
@@ -943,7 +943,7 @@ from tc;
 --
 -- Test case for 8.3 "failed to locate grouping columns" bug
 --
-create temp table t1 (f1 numeric(14,0), f2 varchar(30));
+create temp table t1 (f1 pg_catalog.numeric(14,0), f2 varchar(30));
 select * from
   (select distinct f1, f2, (select f2 from t1 x where x.f1 = up.f1) as fs
    from t1 up) ss
@@ -2123,7 +2123,7 @@ drop function tattle(x int, y int);
 -- different btree opfamily than the subquery's grouping eqop
 --
 BEGIN;
-CREATE TYPE t_rec AS (x numeric);
+CREATE TYPE t_rec AS (x pg_catalog.numeric);
 CREATE TEMP TABLE pdt (id int, a t_rec);
 INSERT INTO pdt VALUES
   (1, ROW(1.00)::t_rec),
@@ -3494,7 +3494,7 @@ SELECT ten FROM onek WHERE sin(two)+four IN (VALUES (sin(0.5)), (NULL), (2));
 -- VtA is supported for custom plans where params are substituted with
 -- constants.  VtA is not supported with generic plans where params prevent
 -- us from building a constant array.
-PREPARE test (int, numeric, text) AS
+PREPARE test (int, pg_catalog.numeric, text) AS
   SELECT ten FROM onek WHERE sin(two) * four / ($3::real) IN (VALUES (sin($2)), (2), ($1));
 EXPLAIN (COSTS OFF) EXECUTE test(42, 3.14, '-1.5');
                                                                           QUERY PLAN                                                                           

@@ -54,6 +54,7 @@ typedef struct SPIExecuteOptions
 	DestReceiver *dest;
 	ResourceOwner owner;
 	int			lob_references; /* as in RawStmt, if src is given */
+	RawParseMode parseMode;		/* if src is given */
 } SPIExecuteOptions;
 
 /* Optional arguments for SPI_cursor_parse_open */
@@ -63,6 +64,7 @@ typedef struct SPIParseOpenOptions
 	int			cursorOptions;
 	bool		read_only;
 	int			lob_references; /* as in RawStmt */
+	RawParseMode parseMode;
 } SPIParseOpenOptions;
 
 /* Plans are opaque structs for standard users of SPI */

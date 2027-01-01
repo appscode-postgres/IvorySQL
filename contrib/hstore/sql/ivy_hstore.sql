@@ -220,8 +220,8 @@ select pg_column_size(hstore(ARRAY['a','b','asd'], ARRAY['g','h','i']))
 -- records
 select hstore(v) from (values (1, 'foo', 1.2, 3::float8)) v(a,b,c,d);
 create domain hstestdom1 as integer not null default 0;
-create table testhstore0 (a integer, b text, c numeric, d float8);
-create table testhstore1 (a integer, b text, c numeric, d float8, e hstestdom1);
+create table testhstore0 (a integer, b text, c pg_catalog.numeric, d float8);
+create table testhstore1 (a integer, b text, c pg_catalog.numeric, d float8, e hstestdom1);
 insert into testhstore0 values (1, 'foo', 1.2, 3::float8);
 insert into testhstore1 values (1, 'foo', 1.2, 3::float8);
 select hstore(v) from testhstore1 v;

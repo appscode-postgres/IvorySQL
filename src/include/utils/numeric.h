@@ -38,6 +38,10 @@ typedef struct Node Node;
 #define NUMERIC_MIN_SCALE			(-1000)
 #define NUMERIC_MAX_SCALE			1000
 
+/* FLOAT(p) of Oracle is a NUMBER with a binary precision and this scale */
+#define NUMBER_FLOAT_MAX_PRECISION	126
+#define NUMBER_FLOAT_SCALE			(-127)
+
 /*
  * Internal limits on the scales chosen for calculation results
  */
@@ -104,6 +108,9 @@ extern int32 numeric_int4_safe(Numeric num, Node *escontext);
 extern int64 numeric_int8_safe(Numeric num, Node *escontext);
 extern int32 make_numeric_typmod_safe(int32 precision, int32 scale,
 									  Node *escontext);
+
+extern int32 make_number_float_typmod(int precision);
+extern bool is_number_float_typmod(int32 typmod);
 
 extern Numeric numeric_bitand(Numeric arg1, Numeric arg2);
 

@@ -2351,7 +2351,7 @@ select length(192.922) from dual;
       7
 (1 row)
 
-select length(cast(192.922 as numeric)) from dual;
+select length(cast(192.922 as pg_catalog.numeric)) from dual;
  length 
 --------
       7
@@ -2512,7 +2512,7 @@ select lengthb(192.922) from dual;
        7
 (1 row)
 
-select lengthb(cast(192.922 as numeric)) from dual;
+select lengthb(cast(192.922 as pg_catalog.numeric)) from dual;
  lengthb 
 ---------
        7
@@ -2897,7 +2897,7 @@ select length(cast(192 as int8)), lengthc(cast(192 as int8)) from dual;
       3 |       3
 (1 row)
 
-select length(cast(192.922 as numeric)), lengthc(cast(192.922 as numeric)) from dual;
+select length(cast(192.922 as pg_catalog.numeric)), lengthc(cast(192.922 as pg_catalog.numeric)) from dual;
  length | lengthc 
 --------+---------
       7 |       7
@@ -3006,13 +3006,13 @@ DROP TABLE TEST_LENGTHC_IDX;
 select round(cast(1.234 as double precision), 2), trunc(cast(1.234 as double precision), 2) from dual;
  round | trunc 
 -------+-------
-  1.23 | 1.23
+ 1.23  | 1.23
 (1 row)
 
 select round(cast(1.234 as float), 2), trunc(cast(1.234 as float), 2) from dual;
  round | trunc 
 -------+-------
-  1.23 | 1.23
+ 1.23  | 1.23
 (1 row)
 
 select round(cast('1.2345' as oravarcharchar)), trunc(cast('1.2345' as oravarcharchar)) from dual;
@@ -3111,7 +3111,7 @@ select to_char(cast(1234.5678 as double precision)) from dual;
  1234.5678
 (1 row)
 
-select to_char(cast(12345678901234567890 as numeric)) from dual;
+select to_char(cast(12345678901234567890 as pg_catalog.numeric)) from dual;
        to_char        
 ----------------------
  12345678901234567890
@@ -3123,13 +3123,13 @@ select to_char(1234567890.12345) from dual;
  1234567890.12345
 (1 row)
 
-select to_char(cast('4.00' as numeric)) from dual;
+select to_char(cast('4.00' as pg_catalog.numeric)) from dual;
  to_char 
 ---------
  4
 (1 row)
 
-select to_char(cast('4.0010' as numeric)) from dual;
+select to_char(cast('4.0010' as pg_catalog.numeric)) from dual;
  to_char 
 ---------
  4.001
@@ -3317,7 +3317,7 @@ SELECT to_number(cast(123 as bigint)) from dual;
  123
 (1 row)
 
-SELECT to_number(cast(123 as numeric)) from dual;
+SELECT to_number(cast(123 as pg_catalog.numeric)) from dual;
  to_number 
 -----------
  123
@@ -3362,7 +3362,7 @@ SELECT to_number(cast(1210 as bigint), cast(9999 as bigint)) from dual;
  1210
 (1 row)
 
-SELECT to_number(cast(1210.73 as numeric), cast(9999.99 as numeric)) from dual;
+SELECT to_number(cast(1210.73 as pg_catalog.numeric), cast(9999.99 as pg_catalog.numeric)) from dual;
  to_number 
 -----------
  1210.73
@@ -3496,31 +3496,31 @@ SELECT instrb(cast(20121212 as int8), cast(1212 as int8)) "instrb" FROM DUAL;
       3
 (1 row)
 
-SELECT instrb(cast(201212.09 as int),cast(12.9 as int), cast(1.9 as numeric), 2.99::numeric) "instrb" FROM DUAL;
+SELECT instrb(cast(201212.09 as int),cast(12.9 as int), cast(1.9 as pg_catalog.numeric), 2.99::numeric) "instrb" FROM DUAL;
  instrb 
 --------
       0
 (1 row)
 
-SELECT instrb(cast(201212.12 as numeric),cast(12.12 as numeric), cast(1.9 as int), cast(1.99 as int)) "instrb" FROM DUAL;
+SELECT instrb(cast(201212.12 as pg_catalog.numeric),cast(12.12 as pg_catalog.numeric), cast(1.9 as int), cast(1.99 as int)) "instrb" FROM DUAL;
  instrb 
 --------
       0
 (1 row)
 
-SELECT instrb(cast(201212.12 as numeric),cast(12.12 as numeric), cast(1.9 as numeric), cast(1.99 as numeric)) "instrb" FROM DUAL;
+SELECT instrb(cast(201212.12 as pg_catalog.numeric),cast(12.12 as pg_catalog.numeric), cast(1.9 as pg_catalog.numeric), cast(1.99 as pg_catalog.numeric)) "instrb" FROM DUAL;
  instrb 
 --------
       5
 (1 row)
 
-SELECT instrb(cast(201212.12 as numeric),cast(12.12 as numeric), cast(1.9 as numeric)) "instrb" FROM DUAL;
+SELECT instrb(cast(201212.12 as pg_catalog.numeric),cast(12.12 as pg_catalog.numeric), cast(1.9 as pg_catalog.numeric)) "instrb" FROM DUAL;
  instrb 
 --------
       5
 (1 row)
 
-SELECT instrb(cast(201212.12 as numeric),cast(12.12 as numeric)) "instrb" FROM DUAL;
+SELECT instrb(cast(201212.12 as pg_catalog.numeric),cast(12.12 as pg_catalog.numeric)) "instrb" FROM DUAL;
  instrb 
 --------
       5
