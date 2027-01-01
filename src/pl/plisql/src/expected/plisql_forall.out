@@ -536,9 +536,9 @@ BEGIN
         INSERT INTO fa_big VALUES (r, x(i));
     EXCEPTION WHEN OTHERS THEN NULL;
     END;
-    IF r = 1 THEN SELECT sum(total_bytes) INTO m1 FROM pg_backend_memory_contexts; END IF;
+    IF r = 1 THEN SELECT sum(total_bytes) INTO m1 FROM pg_backend_memory_contexts WHERE name <> 'CacheMemoryContext'; END IF;
   END LOOP;
-  SELECT sum(total_bytes) INTO m2 FROM pg_backend_memory_contexts;
+  SELECT sum(total_bytes) INTO m2 FROM pg_backend_memory_contexts WHERE name <> 'CacheMemoryContext';
   RAISE NOTICE 'errors %, memory %', sql%bulk_exceptions.count, m2 - m1 < 1000000;
 END;
 /

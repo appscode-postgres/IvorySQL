@@ -661,8 +661,10 @@ $node->wait_for_log(qr/scheduler for database "sched_broken" cannot continue, ex
   or die "worker did not exit on an error that cannot clear up";
 ok(1, 'an error that cannot clear up ends the worker');
 
+# The worker looks for the table at the start of a cycle.  If the table is renamed
+# after that, the query itself fails.
 my $errors = () = (PostgreSQL::Test::Utils::slurp_file($node->logfile, $logpos) =~
-	  /scheduler metadata table "sys\.scheduler_jobs" does not exist/g);
+	  /(?:scheduler metadata table|relation) "sys\.scheduler_jobs" does not exist/g);
 is($errors, 1, 'such an error is reported once, not retried to the cycle limit');
 
 $node->wait_for_log(qr/scheduler for database "sched_broken" stopped; not restarting it/,
