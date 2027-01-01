@@ -193,6 +193,7 @@ plisql_package_parse(ParseState *parsestate, PackageCacheItem *item, List *names
 	else if (nse->itemtype != PLISQL_NSTYPE_REC &&
 		nse->itemtype != PLISQL_NSTYPE_ROWTYPE &&
 		nse->itemtype != PLISQL_NSTYPE_TBLTYPE &&
+		nse->itemtype != PLISQL_NSTYPE_CURTYPE &&
 		list_size != name_start + 1)
 		elog(ERROR, "\"%s\" is not a row var", parse_first_name);
 
@@ -345,6 +346,32 @@ plisql_package_parse(ParseState *parsestate, PackageCacheItem *item, List *names
 				/* Build in the package's persistent context (see ROWTYPE above). */
 				oldcxt = MemoryContextSwitchTo(psource->source.fn_cxt);
 				value = (void *) plisql_build_tbl_datatype(tbltype);
+				MemoryContextSwitchTo(oldcxt);
+
+				if (flags == PACKAGE_PARSE_ENTRY)
+					*entry_type = PKG_TYPE;
+			}
+			break;
+		case PLISQL_NSTYPE_CURTYPE:
+			{
+				/* TYPE ... IS REF CURSOR declaration */
+				PLiSQL_cursor_type *curtype =
+					(PLiSQL_cursor_type *) psource->source.datums[nse->itemno];
+				MemoryContext oldcxt;
+
+				/* see TBLTYPE above */
+				if (flags != PACKAGE_PARSE_TYPE && flags != PACKAGE_PARSE_ENTRY)
+					elog(ERROR, "\"%s\" is a type, not a variable", parse_first_name);
+				if (list_size != name_start + 1)
+					elog(ERROR, "\"%s\" is a type and cannot be qualified further", parse_first_name);
+
+				if (basetypeid != NULL)
+					*basetypeid = REFCURSOROID;
+				if (basetypmod != NULL)
+					*basetypmod = -1;
+
+				oldcxt = MemoryContextSwitchTo(psource->source.fn_cxt);
+				value = (void *) plisql_build_cursor_datatype(curtype);
 				MemoryContextSwitchTo(oldcxt);
 
 				if (flags == PACKAGE_PARSE_ENTRY)

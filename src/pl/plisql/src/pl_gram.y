@@ -119,6 +119,9 @@ static void			 declare_explicit_cursor(const char *name, int lineno,
 											 PLiSQL_datum *args, PLiSQL_expr *query,
 											 int options);
 static	PLiSQL_type	*read_datatype(int tok, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
+static	void			make_cursor_type(const char *typname, int lineno,
+										 PLiSQL_type *rowtype, int location,
+										 yyscan_t yyscanner);
 static	void			make_tbl_type(const char *typname, int lineno,
 									   char tbl_kind, int32 varray_limit,
 									   PLiSQL_type *elemtype, bool elem_notnull,
@@ -241,7 +244,7 @@ static	PLiSQL_stmt	*try_build_collection_method_stmt(PLcword *cword, int locatio
 %type <varname> decl_varname
 %type <boolean>	decl_const decl_notnull exit_type
 %type <expr>	decl_defval decl_cursor_query
-%type <dtype>	decl_datatype
+%type <dtype>	decl_datatype opt_cursor_return
 %type <oid>		decl_collate
 %type <datum>	decl_cursor_args
 %type <list>	decl_cursor_arglist
@@ -903,6 +906,12 @@ decl_statement	: K_TYPE decl_varname K_IS K_RECORD '('
 						plisql_adddatum((PLiSQL_datum *) new);
 						plisql_ns_additem(PLISQL_NSTYPE_ROWTYPE, new->dno, new->refname);
 					}
+				| K_TYPE decl_varname K_IS ref_cursor opt_cursor_return ';'
+					{
+						make_cursor_type($2.name,
+										 plisql_location_to_lineno(@1, yyscanner),
+										 $5, @5, yyscanner);
+					}
 				| K_TYPE decl_varname K_IS K_TABLE K_OF decl_datatype decl_notnull ';'
 					{
 						make_tbl_type($2.name,
@@ -1112,6 +1121,24 @@ decl_statement	: K_TYPE decl_varname K_IS K_RECORD '('
 						$1->lastoutvardno = plisql_nDatums;
 						plisql_IdentifierLookup = IDENTIFIER_LOOKUP_DECLARE;
 					}
+				;
+
+ref_cursor		: T_WORD K_CURSOR
+					{
+						YYSTYPE		ref = {.word = $1};
+
+						if (!token_is_word(T_WORD, &ref, "ref"))
+							ereport(ERROR,
+									(errcode(ERRCODE_SYNTAX_ERROR),
+									 errmsg("syntax error, expected \"REF CURSOR\""),
+									 parser_errposition(@1)));
+					}
+				;
+
+opt_cursor_return :
+					{ $$ = NULL; }
+				| K_RETURN decl_datatype
+					{ $$ = $2; }
 				;
 
 opt_scrollable :
@@ -3341,10 +3368,22 @@ stmt_open		: K_OPEN cursor_variable
 							if (tok != K_FOR)
 								yyerror(&yylloc, NULL, yyscanner,  "syntax error, expected \"FOR\"");
 
-							tok = yylex(&yylval, &yylloc, yyscanner);
-							if (tok == K_EXECUTE)
+							if (plisql_peek(yyscanner) == K_EXECUTE ||
+								!plisql_peek_is_query(yyscanner))
 							{
 								int		endtoken;
+
+								/* Oracle has only the form without EXECUTE */
+								if (plisql_peek(yyscanner) == K_EXECUTE)
+									(void) yylex(&yylval, &yylloc, yyscanner);
+
+								if (cursorvar->datatype->cursor_rowtype != NULL)
+									ereport(ERROR,
+											(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+											 errmsg("cursor variable \"%s\" cannot be opened for a dynamic query",
+													cursorvar->refname),
+											 errdetail("Its type has a RETURN clause."),
+											 parser_errposition(@2)));
 
 								new->dynquery =
 									read_sql_expression2(K_USING, ';',
@@ -3358,6 +3397,13 @@ stmt_open		: K_OPEN cursor_variable
 
 									do
 									{
+										int			varno;
+
+										if (read_using_mode(&varno, &yylval, &yylloc, yyscanner) != PROARGMODE_IN)
+											ereport(ERROR,
+													(errcode(ERRCODE_SYNTAX_ERROR),
+													 errmsg("OPEN can only have IN bind arguments"),
+													 parser_errposition(yylloc)));
 										expr = read_sql_expression2(',', ';',
 																	", or ;",
 																	&endtoken, &yylval, &yylloc, yyscanner);
@@ -3368,7 +3414,6 @@ stmt_open		: K_OPEN cursor_variable
 							}
 							else
 							{
-								plisql_push_back_token(tok, &yylval, &yylloc, yyscanner);
 								new->query = read_sql_stmt(&yylval, &yylloc, yyscanner);
 							}
 						}
@@ -4741,6 +4786,14 @@ read_datatype(int tok, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 				plisql_push_back_token(tok, yylvalp, yyllocp, yyscanner);
 				return result;
 			}
+			/* handle the cursor type defined in PL block */
+			else if (rcns && rcns->itemtype == PLISQL_NSTYPE_CURTYPE)
+			{
+				result = plisql_build_cursor_datatype((PLiSQL_cursor_type *)
+													  plisql_Datums[rcns->itemno]);
+				plisql_push_back_token(tok, yylvalp, yyllocp, yyscanner);
+				return result;
+			}
 		}
 	}
 	else if (plisql_token_is_unreserved_keyword(tok))
@@ -4865,6 +4918,34 @@ read_datatype(int tok, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 	plisql_push_back_token(tok, yylvalp, yyllocp, yyscanner);
 
 	return result;
+}
+
+/*
+ * Record a cursor type declared as TYPE <name> IS REF CURSOR [RETURN rowtype].
+ */
+static void
+make_cursor_type(const char *typname, int lineno, PLiSQL_type *rowtype,
+				 int location, yyscan_t yyscanner)
+{
+	PLiSQL_cursor_type *curtype;
+
+	if (rowtype != NULL &&
+		(rowtype->ttype != PLISQL_TTYPE_REC ||
+		 (rowtype->typoid == RECORDOID && rowtype->atttypmod < 0) ||
+		 get_typisobject(rowtype->typoid)))
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("return type of a cursor must be a record type"),
+				 parser_errposition(location)));
+
+	curtype = palloc0_object(PLiSQL_cursor_type);
+	curtype->row.dtype = PLISQL_DTYPE_ROW;
+	curtype->row.refname = pstrdup(typname);
+	curtype->row.lineno = lineno;
+	curtype->rowtype = rowtype;
+
+	plisql_adddatum((PLiSQL_datum *) curtype);
+	plisql_ns_additem(PLISQL_NSTYPE_CURTYPE, curtype->row.dno, curtype->row.refname);
 }
 
 /*

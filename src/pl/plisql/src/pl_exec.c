@@ -473,6 +473,7 @@ static void exec_move_row(PLiSQL_execstate * estate,
 						  PLiSQL_variable * target,
 						  HeapTuple tup, TupleDesc tupdesc);
 static void revalidate_rectypeid(PLiSQL_rec * rec);
+static void check_cursor_rowtype(PLiSQL_var *curvar, Portal portal);
 static ExpandedRecordHeader *make_expanded_record_for_rec(PLiSQL_execstate * estate,
 														  PLiSQL_rec * rec,
 														  TupleDesc srctupdesc,
@@ -6824,6 +6825,7 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 
 	portal = exec_open_cursor_query(estate, query, query_pkgoid, curname,
 									cursor_options);
+	check_cursor_rowtype(curvar, portal);
 
 	/*
 	 * If cursor variable was NULL, store the generated portal name in it,
@@ -6849,6 +6851,71 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 	return PLISQL_RC_OK;
 }
 
+
+/*
+ * If the type of a cursor variable has a RETURN clause, check whether the rows
+ * of the query fit.  There must be as many columns, and their values must be
+ * assignable to the fields of the declared record type.
+ */
+static void
+check_cursor_rowtype(PLiSQL_var *curvar, Portal portal)
+{
+	PLiSQL_type *rowtype = curvar->datatype->cursor_rowtype;
+	TupleDesc	want;
+	TupleDesc	have = portal->tupDesc;
+	int			w = 0;
+	int			h = 0;
+	int			ncolumns = 0;
+
+	if (rowtype == NULL)
+		return;
+
+	/* the table can have been changed or replaced since the compilation */
+	if (rowtype->typoid != RECORDOID)
+	{
+		PLiSQL_rec	rec = {.datatype = rowtype, .rectypeid = rowtype->typoid};
+
+		revalidate_rectypeid(&rec);
+	}
+	want = lookup_rowtype_tupdesc_domain(rowtype->typoid, rowtype->atttypmod, false);
+
+	for (;;)
+	{
+		Oid			wanttype;
+		Oid			havetype;
+
+		while (w < want->natts && TupleDescAttr(want, w)->attisdropped)
+			w++;
+		while (h < have->natts && TupleDescAttr(have, h)->attisdropped)
+			h++;
+		if (w >= want->natts || h >= have->natts)
+			break;
+		ncolumns++;
+
+		wanttype = TupleDescAttr(want, w++)->atttypid;
+		havetype = TupleDescAttr(have, h++)->atttypid;
+		if (havetype != wanttype &&
+			!can_coerce_type(1, &havetype, &wanttype, COERCION_ASSIGNMENT))
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("query does not match the return type of cursor variable \"%s\"",
+							curvar->refname),
+					 errdetail("Column %d has type %s, but type %s is expected.",
+							   ncolumns, format_type_be(havetype),
+							   format_type_be(wanttype))));
+	}
+
+	if (w < want->natts || h < have->natts)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("query does not match the return type of cursor variable \"%s\"",
+						curvar->refname),
+				 h < have->natts ?
+				 errdetail("The query returns too many columns.") :
+				 errdetail("The query returns too few columns.")));
+
+	ReleaseTupleDesc(want);
+}
 
 /*
  * Plan and bind a cursor query in the scope where it was declared.
@@ -6976,6 +7043,10 @@ exec_stmt_fetch(PLiSQL_execstate * estate, PLiSQL_stmt_fetch * stmt)
 		ereport(ERROR,
 				(errcode(ERRCODE_UNDEFINED_CURSOR),
 				 errmsg("cursor \"%s\" does not exist", curname)));
+
+	/* It can have been opened with a variable of another type. */
+	if (!stmt->is_move)
+		check_cursor_rowtype(curvar, portal);
 
 	/* Calculate position for FETCH_RELATIVE or FETCH_ABSOLUTE */
 	if (stmt->expr)

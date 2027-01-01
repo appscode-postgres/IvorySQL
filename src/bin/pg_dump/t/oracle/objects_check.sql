@@ -40,6 +40,12 @@ SELECT pgfn(1), sqlfn(2);
 DECLARE c SYS_REFCURSOR := open_dept(1); BEGIN refcursors.p(c); refcursors.p(c); END;
 /
 CALL refcursors.log();
+DECLARE c refcursors.strong; d dept%ROWTYPE;
+BEGIN
+  c := aa_strong(NULL); FETCH c INTO d; RAISE NOTICE '%', d; CLOSE c;
+  c := refcursors.dyn(1); FETCH c INTO d; RAISE NOTICE '%', d; CLOSE c;
+END;
+/
 \d with_cursor
 SELECT count(*) FROM ALL_SYNONYMS WHERE synonym_name IN ('EMP_S','PKG_S','MISSING_S','EMP_PUB');
 SELECT synname, synnamespace::regnamespace, synobjschema, synobjname FROM pg_synonym ORDER BY 1;

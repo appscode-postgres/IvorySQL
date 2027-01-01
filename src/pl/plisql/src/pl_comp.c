@@ -2219,6 +2219,7 @@ resolve_column_ref(ParseState *pstate, PLiSQL_expr * expr,
 		case PLISQL_NSTYPE_SUBPROC_PROC:
 		case PLISQL_NSTYPE_ROWTYPE:
 		case PLISQL_NSTYPE_TBLTYPE:
+		case PLISQL_NSTYPE_CURTYPE:
 			break;
 		default:
 			elog(ERROR, "unrecognized plisql itemtype: %d", nse->itemtype);
@@ -2368,6 +2369,7 @@ plisql_parse_word(char *paramname, char *word1, const char *yytxt, bool lookup,
 				case PLISQL_NSTYPE_SUBPROC_PROC:
 				case PLISQL_NSTYPE_ROWTYPE:
 				case PLISQL_NSTYPE_TBLTYPE:
+				case PLISQL_NSTYPE_CURTYPE:
 					break;
 
 				default:
@@ -2788,10 +2790,11 @@ plisql_parse_wordtype(char *ident)
 				return ((PLiSQL_rec *) (plisql_Datums[nse->itemno]))->datatype;
 			case PLISQL_NSTYPE_ROWTYPE:
 			case PLISQL_NSTYPE_TBLTYPE:
+			case PLISQL_NSTYPE_CURTYPE:
 
 				/*
-				 * A "TYPE ... IS RECORD" or "TYPE ... IS TABLE OF / VARRAY"
-				 * declaration isn't a variable, so "t%TYPE" (where t names
+				 * A "TYPE ... IS RECORD", "IS TABLE OF / VARRAY" or "IS REF
+				 * CURSOR" declaration isn't a variable, so "t%TYPE" (where t names
 				 * the declaration itself, not a variable of that type)
 				 * doesn't resolve here; fall through to the "does not
 				 * exist" error below.
@@ -3563,6 +3566,7 @@ build_datatype(HeapTuple typeTup, int32 typmod,
 								 * palloc_object() does not zero memory, so
 								 * every other field below must likewise be
 								 * assigned explicitly */
+	typ->cursor_rowtype = NULL; /* the same for "TYPE ... IS REF CURSOR" */
 
 	typ->typname = pstrdup(NameStr(typeStruct->typname));
 	typ->typoid = typeStruct->oid;
@@ -3666,6 +3670,21 @@ build_datatype(HeapTuple typeTup, int32 typmod,
 	else
 		typ->pctrowtypname = NULL;
 
+	return typ;
+}
+
+/*
+ * plisql_build_cursor_datatype
+ *		Build the PLiSQL_type of a variable declared with a type that is a
+ *		"TYPE ... IS REF CURSOR" declaration
+ */
+PLiSQL_type *
+plisql_build_cursor_datatype(PLiSQL_cursor_type * curtype)
+{
+	PLiSQL_type *typ;
+
+	typ = plisql_build_datatype(REFCURSOROID, -1, InvalidOid, NULL);
+	typ->cursor_rowtype = curtype->rowtype;
 	return typ;
 }
 
