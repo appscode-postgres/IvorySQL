@@ -33,12 +33,14 @@
 #include "catalog/pg_type.h"
 #include "executor/executor.h"
 #include "funcapi.h"
+#include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "parser/analyze.h"
 #include "parser/parse_relation.h"
 #include "rewrite/rewriteHandler.h"
 #include "tcop/tcopprot.h"
+#include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/fmgrprotos.h"
 #include "utils/lsyscache.h"
@@ -430,4 +432,34 @@ ora_deref_internal(PG_FUNCTION_ARGS)
 	if (object == NULL)
 		PG_RETURN_NULL();
 	PG_RETURN_HEAPTUPLEHEADER(object);
+}
+
+/*
+ * reference IS DANGLING
+ *
+ * This is true if the object doesn't exist or if the user must not read it, and
+ * null for a null reference.
+ */
+Datum
+ora_ref_is_dangling(PG_FUNCTION_ARGS)
+{
+	Oid			userid = InvalidOid;
+	Relation	relation;
+	int64		rowno;
+	bool		found = false;
+
+	check_ref_argument(fcinfo, "IS DANGLING");
+	if (PG_ARGISNULL(0))
+		PG_RETURN_NULL();
+	if (PG_NARGS() > 1)
+		userid = DatumGetObjectId(PG_GETARG_DATUM(1));
+	relation = open_ref_table(fcinfo, AccessShareLock, &rowno);
+	if (relation == NULL)
+		PG_RETURN_BOOL(true);
+	if (pg_class_aclcheck(RelationGetRelid(relation),
+						  OidIsValid(userid) ? userid : GetUserId(),
+						  ACL_SELECT) == ACLCHECK_OK)
+		found = read_object(fcinfo, relation, rowno, false, userid, NULL);
+	relation_close(relation, AccessShareLock);
+	PG_RETURN_BOOL(!found);
 }

@@ -177,6 +177,28 @@ DROP SCHEMA orf_names;
 DELETE FROM orf_people WHERE id = 2;
 SELECT o.id, o.buyer.name AS buyer, o.buyer.parent.name AS parent, o.buyer IS NULL AS no_buyer
   FROM orf_orders o ORDER BY o.id;
+-- unknown for a null reference
+SELECT o.id, o.buyer IS DANGLING AS dangling, o.buyer IS NOT DANGLING AS "not", NOT o.buyer IS DANGLING OR o.id = 2 AS mixed
+  FROM orf_orders o ORDER BY o.id;
+SELECT o.id FROM orf_orders o WHERE o.buyer.parent IS DANGLING;
+CREATE VIEW orf_dangling AS SELECT id, buyer IS DANGLING AS dangling FROM orf_orders WHERE buyer IS NOT NULL;
+SELECT pg_get_viewdef('orf_dangling'::regclass);
+SELECT * FROM orf_dangling ORDER BY id;
+DECLARE r REF orf_person;
+BEGIN
+  SELECT buyer INTO r FROM orf_orders WHERE id = 2;
+  IF r IS DANGLING THEN RAISE INFO 'dangling'; END IF;
+END;
+/
+-- so is an object that the user must not read; in a view, that is the owner
+GRANT SELECT ON orf_dangling TO regress_orf_user;
+SET ROLE regress_orf_user;
+SELECT o.id, o.buyer IS DANGLING AS dangling FROM orf_orders o ORDER BY o.id;
+SELECT * FROM orf_dangling ORDER BY id;
+RESET ROLE;
+SELECT 1 IS DANGLING FROM dual;
+SELECT 1 AS dangling, x.dangling dangling FROM (SELECT 2 AS dangling FROM dual) x;
+DROP VIEW orf_dangling;
 
 DROP VIEW orf_view;
 DROP FUNCTION orf_definer;

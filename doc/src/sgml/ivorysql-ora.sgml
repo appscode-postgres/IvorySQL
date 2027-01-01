@@ -2227,6 +2227,13 @@ UPDATE orders o SET o.buyer.home.city = 'Bonn' WHERE o.buyer.name = 'Ann';
   </para>
 
   <para>
+   <literal><replaceable>reference</replaceable> IS [ NOT ] DANGLING</literal>
+   tests whether the object of a reference is missing, because it was deleted or
+   because the user must not read the table.  The result is null for a null
+   reference.
+  </para>
+
+  <para>
    In PL/iSQL, a query with one column of an object type stores the object in the
    variable as a whole.  This holds for <literal>SELECT INTO</literal>,
    <literal>FETCH</literal>, <literal>RETURNING</literal>, <command>EXECUTE
