@@ -1212,7 +1212,7 @@ exec_simple_query(const char *query_string)
 		size_t		cmdtaglen;
 
 		if (parsetree->stmt->type == T_CallStmt &&
-			((CallStmt *) parsetree->stmt)->callinto != NULL)
+			((CallStmt *) parsetree->stmt)->hostvariable != NULL)
 			ereport(ERROR,
 					(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
 					 errmsg("Simple query protocol does not support CALL INTO stmt")));

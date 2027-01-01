@@ -30,6 +30,17 @@ extern FuncCandidateList OraSelectNumericCandidate(int nargs,
 												   const Oid *argtypes,
 												   FuncCandidateList candidates);
 extern Node *OraTruncateToInt8(ParseState *pstate, Node *node);
+extern bool OraIsComparison(List *opname);
+extern void OraCheckOperandTypes(ParseState *pstate, List *opname,
+								 Oid ltype, Oid rtype, int location);
+extern bool OraIsUntypedParam(Node *node);
+extern bool OraIsNumberLiteral(Node *node, Oid integer_type);
+extern Node *OraParamToNumber(ParseState *pstate, Node *node);
+extern void OraResolveOperandParams(ParseState *pstate, List *opname,
+									Node **ltree, Node **rtree);
+extern void OraConvertTextOperands(ParseState *pstate, List *opname,
+								   Node **ltree, Node **rtree);
+extern void OraResolveInParams(ParseState *pstate, Node **lexpr, List *rexprs);
 extern void OraConvertArguments(ParseState *pstate, List *fargs,
 								Oid *actual_arg_types,
 								const Oid *declared_arg_types,

@@ -595,6 +595,14 @@ select regexp_substr('abcdefghijkl', '(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)', 1, 
 
 select regexp_substr('abcdefghijkl', '(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)', 1, 1, 'i', 11) from dual;
 
+--An empty match is NULL
+
+select nvl(regexp_substr('abc', 'x*'), 'null') a, nvl(regexp_substr('abc', '(x*)a', 1, 1, 'c', 1), 'null') b from dual;
+
+--A period doesn't match a line break, also with two arguments
+
+select nvl(regexp_substr('a' || chr(10) || 'b', 'a.b'), 'null') a, regexp_count('a' || chr(10) || 'b', 'a.b') b from dual;
+
 --Too many parameters
 
 select regexp_substr('foobarbequebazilbarfbonk', '(b[^b]+)(b[^b]+)', 1, 1, 'i',2,8) from dual;

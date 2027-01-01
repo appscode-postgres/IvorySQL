@@ -115,6 +115,15 @@ static Oid	LookupFuncNameInternal(ObjectType objtype, List *funcname,
 								   FuncLookupError *lookupError);
 
 
+static bool
+is_builtin_function(Oid funcid)
+{
+	Oid			namespace = get_func_namespace(funcid);
+
+	return namespace == PG_CATALOG_NAMESPACE || namespace == PG_SYS_NAMESPACE;
+}
+
+
 /*
  *	Parse a function call
  *
@@ -996,6 +1005,173 @@ ParseFuncOrColumnInternal(ParseState *pstate, List *funcname, List *fargs,
 									 proc_call, location);
 	}
 
+	/* ROUND(:1, :2) and TRUNC(:1, :2) are about a number, not a date */
+	if (fdresult == FUNCDETAIL_MULTIPLE && ORA_PARSER == compatible_db &&
+		!is_column && nargs == 2 && argnames == NIL &&
+		OraIsUntypedParam(linitial(fargs)) && OraIsUntypedParam(lsecond(fargs)) &&
+		(strcmp(strVal(llast(funcname)), "round") == 0 ||
+		 strcmp(strVal(llast(funcname)), "trunc") == 0))
+	{
+		linitial(fargs) = OraParamToNumber(pstate, linitial(fargs));
+		first_arg = linitial(fargs);
+		actual_arg_types[0] = NUMBEROID;
+		setup_parser_errposition_callback(&pcbstate, pstate, location);
+		fdresult = func_get_detail(funcname, fargs, argnames, nargs,
+								   actual_arg_types,
+								   !func_variadic, true, proc_call,
+								   &fgc_flags,
+								   &funcid, &rettype, &retset,
+								   &nvargs, &vatype,
+								   &declared_arg_types, &argdefaults);
+		cancel_parser_errposition_callback(&pcbstate);
+	}
+
+	/*
+	 * Parameters whose type is not known are VARCHAR2 in Oracle mode if there
+	 * is nothing else that decides.
+	 */
+	if ((fdresult == FUNCDETAIL_NOTFOUND || fdresult == FUNCDETAIL_MULTIPLE) &&
+		ORA_PARSER == compatible_db && !is_column)
+	{
+		Oid			types[FUNC_MAX_ARGS];
+		bool		found = false;
+
+		foreach_ptr(Node, arg, fargs)
+		{
+			int			i = foreach_current_index(arg);
+
+			types[i] = actual_arg_types[i];
+			if (types[i] == UNKNOWNOID && IsA(arg, Param))
+			{
+				types[i] = ora_varchar2_type();
+				found = true;
+			}
+		}
+
+		if (found)
+		{
+			FuncDetailCode result;
+
+			setup_parser_errposition_callback(&pcbstate, pstate, location);
+			result = func_get_detail(funcname, fargs, argnames, nargs, types,
+									 !func_variadic, true, proc_call,
+									 &fgc_flags,
+									 &funcid, &rettype, &retset,
+									 &nvargs, &vatype,
+									 &declared_arg_types, &argdefaults);
+			cancel_parser_errposition_callback(&pcbstate);
+
+			if (result != FUNCDETAIL_NOTFOUND &&
+				result != FUNCDETAIL_MULTIPLE)
+			{
+				fdresult = result;
+				foreach_ptr(Node, arg, fargs)
+				{
+					int			i = foreach_current_index(arg);
+
+					if (types[i] == actual_arg_types[i])
+						continue;
+					lfirst(list_nth_cell(fargs, i)) =
+						coerce_type(pstate, arg, UNKNOWNOID, types[i], -1,
+									COERCION_IMPLICIT, COERCE_IMPLICIT_CAST,
+									-1);
+					actual_arg_types[i] = types[i];
+				}
+				first_arg = linitial(fargs);
+			}
+		}
+	}
+
+	/*
+	 * If a built-in function takes an integer for such a parameter, or for a
+	 * string like '2.5', use the function for NUMBER, or else ignore the
+	 * fraction, as Oracle does.  For parameters, other functions are only looked
+	 * up with NUMBER if nothing was found.
+	 */
+	if (ORA_PARSER == compatible_db && !is_column && argnames == NIL &&
+		function_from == FUNC_FROM_PG_PROC &&
+		(fdresult == FUNCDETAIL_NOTFOUND || fdresult == FUNCDETAIL_MULTIPLE ||
+		 (fdresult == FUNCDETAIL_NORMAL && !retset && is_builtin_function(funcid))))
+	{
+		Oid			types[FUNC_MAX_ARGS];
+		bool		found = false;
+
+		foreach_ptr(Node, arg, fargs)
+		{
+			int			i = foreach_current_index(arg);
+
+			types[i] = actual_arg_types[i];
+			if ((OraIsUntypedParam(arg) &&
+				 (fdresult != FUNCDETAIL_NORMAL ||
+				  declared_arg_types[i] == INT2OID ||
+				  declared_arg_types[i] == INT4OID ||
+				  declared_arg_types[i] == INT8OID)) ||
+				(fdresult == FUNCDETAIL_NORMAL &&
+				 OraIsNumberLiteral(arg, declared_arg_types[i])))
+			{
+				types[i] = NUMBEROID;
+				found = true;
+			}
+		}
+
+		if (found)
+		{
+			FuncDetailCode result;
+			Oid			number_funcid;
+			Oid			number_rettype;
+			bool		number_retset;
+			int			number_nvargs;
+			Oid			number_vatype;
+			Oid		   *number_arg_types;
+			List	   *number_argdefaults;
+			int			number_flags;
+
+			setup_parser_errposition_callback(&pcbstate, pstate, location);
+			result = func_get_detail(funcname, fargs, argnames, nargs, types,
+									 !func_variadic, true, proc_call,
+									 &number_flags,
+									 &number_funcid, &number_rettype,
+									 &number_retset,
+									 &number_nvargs, &number_vatype,
+									 &number_arg_types, &number_argdefaults);
+			cancel_parser_errposition_callback(&pcbstate);
+
+			if (result != FUNCDETAIL_NOTFOUND && result != FUNCDETAIL_MULTIPLE &&
+				(fdresult != FUNCDETAIL_NORMAL ||
+				 (result == FUNCDETAIL_NORMAL && !number_retset &&
+				  is_builtin_function(number_funcid))))
+			{
+				fdresult = result;
+				funcid = number_funcid;
+				rettype = number_rettype;
+				retset = number_retset;
+				nvargs = number_nvargs;
+				vatype = number_vatype;
+				declared_arg_types = number_arg_types;
+				argdefaults = number_argdefaults;
+				fgc_flags = number_flags;
+			}
+			else if (fdresult == FUNCDETAIL_NORMAL)
+				convert_args = true;
+			else
+				found = false;
+		}
+
+		if (found)
+		{
+			foreach_ptr(Node, arg, fargs)
+			{
+				int			i = foreach_current_index(arg);
+
+				if (types[i] == actual_arg_types[i])
+					continue;
+				lfirst(list_nth_cell(fargs, i)) = OraParamToNumber(pstate, arg);
+				actual_arg_types[i] = types[i];
+			}
+			first_arg = linitial(fargs);
+		}
+	}
+
 	/*
 	 * Last resort in Oracle mode: convert arguments between NUMBER, integer
 	 * types, VARCHAR2 and DATE.
@@ -1013,7 +1189,7 @@ ParseFuncOrColumnInternal(ParseState *pstate, List *funcname, List *fargs,
 										&declared_arg_types, &argdefaults,
 										&function_from);
 		cancel_parser_errposition_callback(&pcbstate);
-		convert_args = (fdresult != FUNCDETAIL_NOTFOUND);
+		convert_args = convert_args || (fdresult != FUNCDETAIL_NOTFOUND);
 	}
 
 	/*
@@ -1615,12 +1791,7 @@ ParseFuncOrColumnInternal(ParseState *pstate, List *funcname, List *fargs,
 		bool		builtin = false;
 
 		if (function_from == FUNC_FROM_PG_PROC)
-		{
-			Oid			funcnamespace = get_func_namespace(funcid);
-
-			builtin = (funcnamespace == PG_CATALOG_NAMESPACE ||
-					   funcnamespace == PG_SYS_NAMESPACE);
-		}
+			builtin = is_builtin_function(funcid);
 		OraConvertArguments(pstate, fargs, actual_arg_types,
 							declared_arg_types, builtin,
 							proc_call ? COERCE_IMPLICIT_CAST : COERCE_EXPLICIT_CAST);

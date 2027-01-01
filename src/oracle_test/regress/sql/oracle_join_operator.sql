@@ -66,7 +66,8 @@ ORDER BY t2.c2;
 -- Test: Basic right outer join (+ on left side)
 SELECT t1.c2 AS t1_c2, t2.c2 AS t2_c2
 FROM t2, t1
-WHERE t2.c3(+) = t1.c1;
+WHERE t2.c3(+) = t1.c1
+ORDER BY t1.c2, t2.c2;
 
 -- Test: Filtered right outer join
 SELECT t1.c2 AS t1_c2, t2.c2 AS t2_c2
@@ -302,7 +303,7 @@ BEGIN
     $f$, dbname);
 END $$;
 
-SELECT * FROM fourpart_orajoin_result;
+SELECT * FROM fourpart_orajoin_result ORDER BY t1_c2, t2_c2;
 DROP TABLE fourpart_orajoin_result;
 
 --OR/NOT rejection, pair-direction conflict detection, and the multi-table chain refold

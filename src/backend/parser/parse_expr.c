@@ -35,6 +35,7 @@
 #include "parser/parse_expr.h"
 #include "parser/parse_func.h"
 #include "parser/parse_oper.h"
+#include "parser/parse_ora_args.h"
 #include "parser/parse_ora_raw.h"
 #include "parser/parse_relation.h"
 #include "parser/parse_target.h"
@@ -1698,6 +1699,10 @@ transformAExprIn(ParseState *pstate, A_Expr *a)
 		List	   *allexprs;
 		Oid			scalar_type;
 		Oid			array_type;
+
+		if (compatible_db == ORA_PARSER &&
+			list_length(a->name) == 1 && !IsA(lexpr, RowExpr))
+			OraResolveInParams(pstate, &lexpr, rnonvars);
 
 		/*
 		 * Try to select a common type for the array elements.  Note that

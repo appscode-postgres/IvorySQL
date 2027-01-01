@@ -25,6 +25,7 @@
 
 #include "postgres.h"
 
+#include "access/htup_details.h"
 #include "access/sysattr.h"
 #include "access/table.h"
 #include "catalog/dependency.h"
@@ -32,6 +33,7 @@
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
+#include "commands/proclang.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
@@ -84,6 +86,8 @@ static Query *transformDeleteStmt(ParseState *pstate, DeleteStmt *stmt);
 static Query *transformInsertStmt(ParseState *pstate, InsertStmt *stmt);
 static Query *transformMultiInsertStmt(ParseState *pstate,
 									   MultiInsertStmt *stmt);
+static Oid	multiInsertParamType(ParseState *pstate, MultiInsertStmt *stmt,
+								 TargetEntry *tle);
 static Query *transformMultiInsertInto(ParseState *pstate, InsertStmt *into,
 									   CommonTableExpr *source, int levelsup,
 									   List *constants);
@@ -118,6 +122,8 @@ static Query *transformCreateTableAsStmt(ParseState *pstate,
 										 CreateTableAsStmt *stmt);
 static Query *transformCallStmt(ParseState *pstate,
 								CallStmt *stmt);
+static Query *transformCallIntoStmt(ParseState *pstate,
+									CallStmt *stmt);
 static void transformLockingClause(ParseState *pstate, Query *qry,
 								   LockingClause *lc, bool pushedDown);
 static List *lockTablesOfColumns(ParseState *pstate, Query *qry,
@@ -472,8 +478,12 @@ transformStmt(ParseState *pstate, Node *parseTree)
 			break;
 
 		case T_CallStmt:
-			result = transformCallStmt(pstate,
-									   (CallStmt *) parseTree);
+			if (((CallStmt *) parseTree)->hostvariable != NULL)
+				result = transformCallIntoStmt(pstate,
+											   (CallStmt *) parseTree);
+			else
+				result = transformCallStmt(pstate,
+										   (CallStmt *) parseTree);
 			break;
 
 		default:
@@ -1267,6 +1277,22 @@ transformMultiInsertStmt(ParseState *pstate, MultiInsertStmt *stmt)
 		else
 			constants = lappend(constants, NULL);
 	}
+
+	/* A parameter without a type gets that of the column where it goes */
+	foreach_node(TargetEntry, tle, selectQuery->targetList)
+	{
+		if (!tle->resjunk && IsA(tle->expr, Param) &&
+			exprType((Node *) tle->expr) == UNKNOWNOID)
+		{
+			Oid			type = multiInsertParamType(pstate, stmt, tle);
+
+			if (OidIsValid(type))
+				tle->expr = (Expr *)
+					coerce_type(sub_pstate, (Node *) tle->expr, UNKNOWNOID,
+								type, -1, COERCION_IMPLICIT,
+								COERCE_IMPLICIT_CAST, -1);
+		}
+	}
 	resolveTargetListUnknowns(sub_pstate, selectQuery->targetList);
 	free_parsestate(sub_pstate);
 
@@ -1389,6 +1415,79 @@ transformMultiInsertStmt(ParseState *pstate, MultiInsertStmt *stmt)
 	qry->hasModifyingCTE = list_length(cteList) > 1;
 
 	return qry;
+}
+
+/*
+ * multiInsertParamType -
+ *	  find the type of a parameter in the select list of a multitable insert
+ *
+ * This is the type of the columns that the parameter is inserted into, or
+ * InvalidOid if there are none or they have different types.
+ */
+static Oid
+multiInsertParamType(ParseState *pstate, MultiInsertStmt *stmt,
+					 TargetEntry *tle)
+{
+	Oid			result = InvalidOid;
+
+	foreach_node(MultiInsertBranch, branch, stmt->branches)
+	{
+		foreach_node(InsertStmt, into, branch->intoClauses)
+		{
+			ParseState *into_pstate = make_parsestate(pstate);
+			Relation	rel;
+			List	   *attrnos;
+			List	   *values = NIL;
+			int			n = 0;
+
+			rel = parserOpenTable(pstate, into->relation, RowExclusiveLock);
+			into_pstate->p_target_relation = rel;
+			(void) checkInsertTargets(into_pstate, into->cols, &attrnos);
+			if (into->selectStmt != NULL)
+				values = linitial(castNode(SelectStmt,
+										   into->selectStmt)->valuesLists);
+
+			foreach_int(attno, attrnos)
+			{
+				Oid			type;
+
+				n++;
+				if (into->selectStmt == NULL)
+				{
+					if (n != tle->resno)
+						continue;
+				}
+				else
+				{
+					ColumnRef  *ref;
+
+					if (n > list_length(values))
+						break;
+					ref = (ColumnRef *) list_nth(values, n - 1);
+					if (IsA(ref, ColumnRefOrFuncCall))
+						ref = ((ColumnRefOrFuncCall *) ref)->cref;
+					if (!IsA(ref, ColumnRef) || tle->resname == NULL ||
+						!IsA(llast(ref->fields), String) ||
+						strcmp(strVal(llast(ref->fields)), tle->resname) != 0)
+						continue;
+				}
+
+				type = TupleDescAttr(RelationGetDescr(rel), attno - 1)->atttypid;
+				if (OidIsValid(result) && result != type)
+				{
+					table_close(rel, NoLock);
+					return InvalidOid;
+				}
+				result = type;
+			}
+
+			table_close(rel, NoLock);
+			into_pstate->p_target_relation = NULL;
+			free_parsestate(into_pstate);
+		}
+	}
+
+	return result;
 }
 
 /*
@@ -3991,6 +4090,88 @@ transformCreateTableAsStmt(ParseState *pstate, CreateTableAsStmt *stmt)
 	result = makeNode(Query);
 	result->commandType = CMD_UTILITY;
 	result->utilityStmt = (Node *) stmt;
+
+	return result;
+}
+
+/*
+ * Is this the call of a PL/iSQL function with OUT or IN OUT arguments?
+ */
+static bool
+has_output_arguments(Expr *expr)
+{
+	FuncExpr   *func = (FuncExpr *) expr;
+	Oid		   *argtypes;
+	char	  **argnames;
+	char	   *argmodes = NULL;
+	int			nargs;
+
+	if (!IsA(expr, FuncExpr) || func->function_from == FUNC_FROM_WITH_CLAUSE)
+		return false;
+	if (FUNC_EXPR_FROM_PG_PROC(func->function_from))
+	{
+		HeapTuple	tup = SearchSysCache1(PROCOID, ObjectIdGetDatum(func->funcid));
+
+		if (!HeapTupleIsValid(tup))
+			elog(ERROR, "cache lookup failed for function %u", func->funcid);
+		nargs = 0;
+		if (((Form_pg_proc) GETSTRUCT(tup))->prolang == LANG_PLISQL_OID)
+			nargs = get_func_arg_info(tup, &argtypes, &argnames, &argmodes);
+		ReleaseSysCache(tup);
+	}
+	else
+		nargs = get_subproc_arg_info(func, &argtypes, &argnames, &argmodes);
+
+	for (int i = 0; argmodes != NULL && i < nargs; i++)
+	{
+		if (argmodes[i] == PROARGMODE_OUT || argmodes[i] == PROARGMODE_INOUT)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * transform CALL function(...) INTO variable
+ *
+ * The result is a row with the value of the function.  This is what clients
+ * get for output arguments of procedures, too.  The variable is a parameter of
+ * the statement, but its value isn't used.
+ */
+static Query *
+transformCallIntoStmt(ParseState *pstate, CallStmt *stmt)
+{
+	SelectStmt *select = makeNode(SelectStmt);
+	ResTarget  *target = makeNode(ResTarget);
+	Query	   *result;
+	Node	   *param;
+
+	if (IsA(stmt->hostvariable, OraParamRef))
+	{
+		/* without the colon */
+		target->name = ((OraParamRef *) stmt->hostvariable)->name;
+		if (target->name[0] == ':')
+			target->name++;
+	}
+	target->val = (Node *) stmt->funccall;
+	target->location = stmt->funccall->location;
+	select->targetList = list_make1(target);
+
+	result = transformSelectStmt(pstate, select, NULL);
+
+	if (has_output_arguments(linitial_node(TargetEntry, result->targetList)->expr))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("CALL ... INTO is not supported for functions with OUT or IN OUT arguments"),
+				 errhint("Assign the result to the variable in a PL/iSQL block instead."),
+				 parser_errposition(pstate, stmt->funccall->location)));
+
+	/* the variable has the type of the function unless the client gives one */
+	param = transformExpr(pstate, stmt->hostvariable, EXPR_KIND_SELECT_TARGET);
+	if (exprType(param) == UNKNOWNOID)
+		(void) coerce_type(pstate, param, UNKNOWNOID,
+						   exprType((Node *) linitial_node(TargetEntry,
+														   result->targetList)->expr),
+						   -1, COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
 
 	return result;
 }

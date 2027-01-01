@@ -768,7 +768,8 @@ ora_regexp_substr(PG_FUNCTION_ARGS)
 						match_para,PG_GET_COLLATION(),
 						start_posn, occur_posn,
 						subexpr_pos,&substr );
-	if(find_subpattern == true)
+	/* an empty string is NULL in Oracle */
+	if (find_subpattern && VARSIZE_ANY_EXHDR(DatumGetPointer(substr)) > 0)
 		return substr;
 	else
 		PG_RETURN_NULL();

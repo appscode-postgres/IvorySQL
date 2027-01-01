@@ -1547,11 +1547,22 @@ CallStmt:	CALL exec_func_application
 					hostvar->number = 0;
 					hostvar->location = @4;
 					hostvar->name = $4;
-					n->hostvariable = hostvar;
+					n->hostvariable = (Node *) hostvar;
 					callstr = pnstrdup(pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf + @2, @3 - @2);
 					n->callinto = psprintf("%s := %s;", $4, callstr);
 					pfree(callstr);
 					$$ = (Node *)n;
+				}
+			| CALL exec_func_application INTO PARAM
+				{
+					CallStmt   *n = makeNode(CallStmt);
+					ParamRef   *hostvar = makeNode(ParamRef);
+
+					hostvar->number = $4;
+					hostvar->location = @4;
+					n->funccall = castNode(FuncCall, $2);
+					n->hostvariable = (Node *) hostvar;
+					$$ = (Node *) n;
 				}
 			| EXEC exec_func_application
 				{

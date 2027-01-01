@@ -3199,7 +3199,11 @@ transformLimitClause(ParseState *pstate, Node *clause,
 
 	/* Oracle ignores the fraction of a row count or offset */
 	if (ORA_PARSER == compatible_db)
+	{
+		if (OraIsUntypedParam(qual))
+			qual = OraParamToNumber(pstate, qual);
 		qual = OraTruncateToInt8(pstate, qual);
+	}
 
 	qual = coerce_to_specific_type(pstate, qual, INT8OID, constructName);
 

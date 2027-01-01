@@ -122,6 +122,7 @@ tests += {
       'ora_interval',
       'ora_number',
       'ora_number_output',
+      'ora_operand_types',
       'ora_number_functions',
       'ora_division',
       'ora_function_results',

@@ -126,7 +126,7 @@ INSERT INTO sr VALUES ($1) \bind 3 \g
 INSERT INTO sr VALUES ($1) \bind 3 \g
 ERROR:  duplicate key value violates unique constraint "sr_pkey"
 INSERT INTO sr VALUES ($1) \bind x \g
-ERROR:  invalid input syntax for type integer: "x"
+ERROR:  invalid input syntax for type numeric: "x"
 SELECT nothing \bind \g
 ERROR:  "nothing": invalid identifier at character 8
 INSERT INTO sr VALUES ($1) \bind 4 \g

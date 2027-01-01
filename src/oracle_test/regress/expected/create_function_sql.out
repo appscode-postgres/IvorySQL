@@ -383,7 +383,9 @@ CREATE FUNCTION functest_S_xx(x date) RETURNS boolean
     LANGUAGE SQL
     RETURN x > 1;
 /
-ERROR:  failed to find conversion function from integer to date
+ERROR:  ORA-00932: expression is of data type integer, which is incompatible with expected data type date
+LINE 3:     RETURN x > 1;
+                     ^
 -- tricky parsing
 CREATE FUNCTION functest_S_15(x int) RETURNS boolean
 LANGUAGE SQL

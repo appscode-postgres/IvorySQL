@@ -265,7 +265,7 @@ SELECT "Abc" FROM t_48; -- ERROR
 ERROR:  column "Abc" does not exist
 LINE 1: SELECT "Abc" FROM t_48;
                ^
-SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48');
+SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48') ORDER BY attname;
  attname  
 ----------
  ABC
@@ -303,7 +303,7 @@ SELECT "Abc" FROM t_48;
 -----
 (0 rows)
 
-SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48');
+SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48') ORDER BY attname;
  attname  
 ----------
  Abc
@@ -341,7 +341,7 @@ ERROR:  column "Abc" does not exist
 LINE 1: SELECT "Abc" FROM t_48;
                ^
 HINT:  Perhaps you meant to reference the column "t_48.abc".
-SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48');
+SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48') ORDER BY attname;
  attname  
 ----------
  abc
@@ -678,7 +678,7 @@ SELECT "Abc" FROM t_48;
 -----
 (0 rows)
 
-SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48');
+SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48') ORDER BY attname;
  attname  
 ----------
  Abc

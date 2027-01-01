@@ -3097,27 +3097,27 @@ union all
 ) ab where a = $1 and b = (select -10);
 -- Ensure the xy_1 subplan is not pruned.
 explain (analyze, costs off, summary off, timing off, buffers off) execute ab_q6(1);
-                         QUERY PLAN                          
--------------------------------------------------------------
+                                   QUERY PLAN                                   
+--------------------------------------------------------------------------------
  Append (actual rows=0.00 loops=1)
    Subplans Removed: 12
    InitPlan expr_1
      ->  Result (actual rows=1.00 loops=1)
    ->  Seq Scan on ab_a1_b1 ab_1 (never executed)
-         Filter: ((a = $1) AND (b = (InitPlan expr_1).col1))
+         Filter: ((b = (InitPlan expr_1).col1) AND (a = number_int8_exact($1)))
    ->  Seq Scan on ab_a1_b2 ab_2 (never executed)
-         Filter: ((a = $1) AND (b = (InitPlan expr_1).col1))
+         Filter: ((b = (InitPlan expr_1).col1) AND (a = number_int8_exact($1)))
    ->  Seq Scan on ab_a1_b3 ab_3 (never executed)
-         Filter: ((a = $1) AND (b = (InitPlan expr_1).col1))
+         Filter: ((b = (InitPlan expr_1).col1) AND (a = number_int8_exact($1)))
    ->  Seq Scan on xy_1 (actual rows=0.00 loops=1)
-         Filter: ((x = $1) AND (y = (InitPlan expr_1).col1))
+         Filter: ((y = (InitPlan expr_1).col1) AND (x = number_int8_exact($1)))
          Rows Removed by Filter: 1
    ->  Seq Scan on ab_a1_b1 ab_4 (never executed)
-         Filter: ((a = $1) AND (b = (InitPlan expr_1).col1))
+         Filter: ((b = (InitPlan expr_1).col1) AND (a = number_int8_exact($1)))
    ->  Seq Scan on ab_a1_b2 ab_5 (never executed)
-         Filter: ((a = $1) AND (b = (InitPlan expr_1).col1))
+         Filter: ((b = (InitPlan expr_1).col1) AND (a = number_int8_exact($1)))
    ->  Seq Scan on ab_a1_b3 ab_6 (never executed)
-         Filter: ((a = $1) AND (b = (InitPlan expr_1).col1))
+         Filter: ((b = (InitPlan expr_1).col1) AND (a = number_int8_exact($1)))
 (19 rows)
 
 -- Ensure we see just the xy_1 row.
@@ -3732,14 +3732,14 @@ prepare ps1 as
   select * from mc3p where a = $1 and abs(b) < (select 3);
 explain (analyze, costs off, summary off, timing off, buffers off)
 execute ps1(1);
-                            QUERY PLAN                            
-------------------------------------------------------------------
+                                     QUERY PLAN                                      
+-------------------------------------------------------------------------------------
  Append (actual rows=1.00 loops=1)
    Subplans Removed: 2
    InitPlan expr_1
      ->  Result (actual rows=1.00 loops=1)
    ->  Seq Scan on mc3p1 mc3p_1 (actual rows=1.00 loops=1)
-         Filter: ((a = $1) AND (abs(b) < (InitPlan expr_1).col1))
+         Filter: ((abs(b) < (InitPlan expr_1).col1) AND (a = number_int8_exact($1)))
 (6 rows)
 
 deallocate ps1;
@@ -3747,16 +3747,16 @@ prepare ps2 as
   select * from mc3p where a <= $1 and abs(b) < (select 3);
 explain (analyze, costs off, summary off, timing off, buffers off)
 execute ps2(1);
-                            QUERY PLAN                             
--------------------------------------------------------------------
+                                      QUERY PLAN                                      
+--------------------------------------------------------------------------------------
  Append (actual rows=2.00 loops=1)
    Subplans Removed: 1
    InitPlan expr_1
      ->  Result (actual rows=1.00 loops=1)
    ->  Seq Scan on mc3p0 mc3p_1 (actual rows=1.00 loops=1)
-         Filter: ((a <= $1) AND (abs(b) < (InitPlan expr_1).col1))
+         Filter: ((a <= number_int8_floor($1)) AND (abs(b) < (InitPlan expr_1).col1))
    ->  Seq Scan on mc3p1 mc3p_2 (actual rows=1.00 loops=1)
-         Filter: ((a <= $1) AND (abs(b) < (InitPlan expr_1).col1))
+         Filter: ((a <= number_int8_floor($1)) AND (abs(b) < (InitPlan expr_1).col1))
 (8 rows)
 
 deallocate ps2;
@@ -4809,8 +4809,8 @@ prepare update_part_abc_view as update part_abc_view set b = $2 where a = $1 ret
 -- Only the unpruned partition should be shown in the list of relations to be
 -- updated
 explain (verbose, costs off) execute update_part_abc_view (1, 'd');
-                                 QUERY PLAN                                  
------------------------------------------------------------------------------
+                                           QUERY PLAN                                           
+------------------------------------------------------------------------------------------------
  Update on public.part_abc
    Output: part_abc_1.a, part_abc_1.b, part_abc_1.c
    Update on public.part_abc_1
@@ -4818,7 +4818,7 @@ explain (verbose, costs off) execute update_part_abc_view (1, 'd');
          Subplans Removed: 1
          ->  Seq Scan on public.part_abc_1
                Output: $2, part_abc_1.tableoid, part_abc_1.ctid
-               Filter: ((part_abc_1.b <> 'a'::text) AND (part_abc_1.a = $1))
+               Filter: ((part_abc_1.b <> 'a'::text) AND (part_abc_1.a = number_int8_exact($1)))
 (8 rows)
 
 execute update_part_abc_view (1, 'd');
@@ -4828,8 +4828,8 @@ execute update_part_abc_view (1, 'd');
 (1 row)
 
 explain (verbose, costs off) execute update_part_abc_view (2, 'a');
-                                 QUERY PLAN                                  
------------------------------------------------------------------------------
+                                           QUERY PLAN                                           
+------------------------------------------------------------------------------------------------
  Update on public.part_abc
    Output: part_abc_1.a, part_abc_1.b, part_abc_1.c
    Update on public.part_abc_2
@@ -4837,7 +4837,7 @@ explain (verbose, costs off) execute update_part_abc_view (2, 'a');
          Subplans Removed: 1
          ->  Seq Scan on public.part_abc_2
                Output: $2, part_abc_2.tableoid, part_abc_2.ctid
-               Filter: ((part_abc_2.b <> 'a'::text) AND (part_abc_2.a = $1))
+               Filter: ((part_abc_2.b <> 'a'::text) AND (part_abc_2.a = number_int8_exact($1)))
 (8 rows)
 
 execute update_part_abc_view (2, 'a');

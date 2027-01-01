@@ -68,6 +68,7 @@ tests += {
       't/056_standby_snapshot_export.pl',
       't/057_snapshot_commit_race.pl',
       't/058_plisql_package_state.pl',
+      't/058_plisql_concurrent_crash.pl',
       't/059_remote_apply_status_interval.pl',
       't/060_multixact_crashed_updater.pl',
       't/061_recovery_target_prefetch.pl',

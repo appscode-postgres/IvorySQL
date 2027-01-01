@@ -2580,9 +2580,9 @@ begin
 end;
 /
 SELECT prostatus FROM PG_PROC WHERE PRONAME LIKE 'fun1';
-SELECT TEXT FROM SYS.ALL_SOURCE WHERE NAME LIKE 'FUN1';
+SELECT TEXT FROM SYS.ALL_SOURCE WHERE NAME LIKE 'FUN1' ORDER BY LINE;
 SELECT object_name,package_name,subprogram_id,argument_name,position,sequence,data_level,data_type,defaulted,default_value,default_length,in_out,data_length,data_precision,data_scale,
-  radix,type_name,type_subname,type_object_type,pls_type,char_length,char_used,origin_con_id FROM SYS.ALL_ARGUMENTS where OBJECT_NAME like 'FUN1';
+  radix,type_name,type_subname,type_object_type,pls_type,char_length,char_used,origin_con_id FROM SYS.ALL_ARGUMENTS where OBJECT_NAME like 'FUN1' ORDER BY POSITION;
 SELECT object_name,procedure_name,subprogram_id,object_type,authid FROM ALL_PROCEDURES WHERE OBJECT_NAME like 'FUN1' ORDER BY object_name,procedure_name;
 DROP FUNCTION fun1;
 
@@ -2593,9 +2593,9 @@ end;
 /
 SELECT prostatus FROM PG_PROC WHERE PRONAME LIKE 'fun2';
 
-SELECT TEXT FROM SYS.ALL_SOURCE WHERE NAME LIKE 'FUN2';
+SELECT TEXT FROM SYS.ALL_SOURCE WHERE NAME LIKE 'FUN2' ORDER BY LINE;
 SELECT object_name,package_name,subprogram_id,argument_name,position,sequence,data_level,data_type,defaulted,default_value,default_length,in_out,data_length,data_precision,data_scale,
-  radix,type_name,type_subname,type_object_type,pls_type,char_length,char_used,origin_con_id FROM SYS.ALL_ARGUMENTS where OBJECT_NAME like 'FUN2';
+  radix,type_name,type_subname,type_object_type,pls_type,char_length,char_used,origin_con_id FROM SYS.ALL_ARGUMENTS where OBJECT_NAME like 'FUN2' ORDER BY POSITION;
 SELECT object_name,procedure_name,subprogram_id,object_type,authid FROM ALL_PROCEDURES WHERE OBJECT_NAME like 'FUN2' ORDER BY object_name,procedure_name;
 
 
@@ -2606,9 +2606,9 @@ begin
 end;
 /
 SELECT prostatus FROM PG_PROC WHERE PRONAME LIKE 'fun2';
-SELECT TEXT FROM ALL_SOURCE WHERE NAME LIKE 'FUN2';
+SELECT TEXT FROM ALL_SOURCE WHERE NAME LIKE 'FUN2' ORDER BY LINE;
 SELECT object_name,package_name,subprogram_id,argument_name,position,sequence,data_level,data_type,defaulted,default_value,default_length,in_out,data_length,data_precision,data_scale,
-  radix,type_name,type_subname,type_object_type,pls_type,char_length,char_used,origin_con_id FROM SYS.ALL_ARGUMENTS where OBJECT_NAME like 'FUN2';
+  radix,type_name,type_subname,type_object_type,pls_type,char_length,char_used,origin_con_id FROM SYS.ALL_ARGUMENTS where OBJECT_NAME like 'FUN2' ORDER BY POSITION;
 SELECT object_name,procedure_name,subprogram_id,object_type,authid FROM ALL_PROCEDURES WHERE OBJECT_NAME like 'FUN2' ORDER BY object_name,procedure_name;
 
 DROP FUNCTION fun2;

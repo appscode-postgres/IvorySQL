@@ -81,7 +81,7 @@ SELECT ABC FROM t_48;
 SELECT "abc" FROM t_48; -- ERROR
 SELECT abc FROM t_48;
 SELECT "Abc" FROM t_48; -- ERROR
-SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48');
+SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48') ORDER BY attname;
 DROP TABLE t_48;
 
 CREATE TABLE t_48("Abc" int);
@@ -90,7 +90,7 @@ SELECT ABC FROM t_48; -- ERROR
 SELECT "abc" FROM t_48; -- ERROR
 SELECT abc FROM t_48; -- ERROR
 SELECT "Abc" FROM t_48;
-SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48');
+SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48') ORDER BY attname;
 DROP TABLE t_48;
 
 CREATE TABLE t_48("abc" int);
@@ -99,7 +99,7 @@ SELECT ABC FROM t_48; -- ERROR
 SELECT "abc" FROM t_48;
 SELECT abc FROM t_48; -- ERROR
 SELECT "Abc" FROM t_48; -- ERROR
-SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48');
+SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48') ORDER BY attname;
 DROP TABLE t_48;
 
 CREATE TABLE "ABC"(a INT, b INT);
@@ -332,7 +332,7 @@ SELECT ABC FROM t_48; -- ERROR
 SELECT "abc" FROM t_48; -- ERROR
 SELECT abc FROM t_48; -- ERROR
 SELECT "Abc" FROM t_48;
-SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48');
+SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48') ORDER BY attname;
 DROP TABLE t_48;
 
 RESET ivorysql.identifier_case_switch;

@@ -1074,3 +1074,10 @@ select insertchildxml(XMLtype('<a>A<b>B</b></a>'), '/', 'c', XMLType('<c>C</c>')
  <a>A<b>B</b><c>C</c></a>
 (1 row)
 
+-- a parameter without a type is a string
+SELECT xmltype($1) FROM dual \bind '<a>1</a>' \g
+ xmltype  
+----------
+ <a>1</a>
+(1 row)
+

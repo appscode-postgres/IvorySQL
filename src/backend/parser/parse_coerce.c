@@ -1986,6 +1986,16 @@ select_common_type(ParseState *pstate, List *exprs, const char *context,
 	return ptype;
 }
 
+/*
+ * The type VARCHAR2 without a length, for NLS_LENGTH_SEMANTICS.
+ */
+Oid
+ora_varchar2_type(void)
+{
+	return nls_length_semantics == NLS_LENGTH_CHAR ?
+		ORAVARCHARCHAROID : ORAVARCHARBYTEOID;
+}
+
 Oid
 select_common_type_for_nvl(ParseState *pstate, List *exprs, const char *context,
 				  Node **which_expr)

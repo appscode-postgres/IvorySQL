@@ -152,7 +152,7 @@ SELECT id, name FROM rownum_test WHERE ROWNUM <= 3 OR id = 10;
 -- ROWNUM with DISTINCT
 --
 
-SELECT DISTINCT dept_id FROM rownum_test WHERE ROWNUM <= 6;
+SELECT DISTINCT dept_id FROM rownum_test WHERE ROWNUM <= 6 ORDER BY dept_id;
 
 --
 -- ROWNUM with aggregate functions
@@ -180,7 +180,7 @@ SELECT id, name, value FROM rownum_test WHERE ROWNUM <= 5 ORDER BY value;
 -- NOT the same as "SELECT DISTINCT ... LIMIT 3" which distincts all rows first
 CREATE TABLE rownum_distinct_test (category varchar(10));
 INSERT INTO rownum_distinct_test VALUES ('A'), ('A'), ('B'), ('B'), ('C'), ('C');
-SELECT DISTINCT category FROM rownum_distinct_test WHERE ROWNUM <= 3;
+SELECT DISTINCT category FROM rownum_distinct_test WHERE ROWNUM <= 3 ORDER BY category;
 DROP TABLE rownum_distinct_test;
 
 -- Direct GROUP BY with ROWNUM (should group only first 4 rows)

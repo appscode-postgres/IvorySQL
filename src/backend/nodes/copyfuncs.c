@@ -120,6 +120,8 @@ _copyA_Const(const A_Const *from)
 				COPY_SCALAR_FIELD(val.ival.ival);
 				break;
 			case T_Float:
+			case T_BFloat:
+			case T_BDouble:
 				COPY_STRING_FIELD(val.fval.fval);
 				break;
 			case T_Boolean:

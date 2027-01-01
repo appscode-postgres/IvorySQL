@@ -48,9 +48,9 @@ END;
 /
 SET LOCAL search_path TO sys, pg_catalog;
 \pset format unaligned
-SELECT rtrim(text) FROM all_source WHERE name = 'ROWTYPE_SOURCE_FUN';
+SELECT rtrim(text) FROM all_source WHERE name = 'ROWTYPE_SOURCE_FUN' ORDER BY line;
 SELECT line, rtrim(text) FROM dba_source WHERE name = 'ROWTYPE_SOURCE_FUN' ORDER BY line;
-SELECT rtrim(text) FROM user_source WHERE name = 'ROWTYPE_SOURCE_FUN';
+SELECT rtrim(text) FROM user_source WHERE name = 'ROWTYPE_SOURCE_FUN' ORDER BY line;
 SELECT line, rtrim(text) FROM dba_source WHERE name = 'ROWTYPE_SOURCE_QUALIFIED'
   AND line IN (1, 2) ORDER BY line;
 \pset format aligned
@@ -84,7 +84,7 @@ BEGIN
 END;
 /
 -- select ... from all_source
-SELECT NAME, LINE, TEXT FROM ALL_SOURCE WHERE NAME = 'func_quotes_lower';
+SELECT NAME, LINE, TEXT FROM ALL_SOURCE WHERE NAME = 'func_quotes_lower' ORDER BY LINE;
 
 -- data_type and pls_type in all_arguments
 CREATE OR REPLACE FUNCTION FUNC_22_ARG_TYPES
@@ -130,7 +130,7 @@ END;
 /
 -- check arguments with default value
 SELECT ARGUMENT_NAME, IN_OUT, POSITION, DEFAULTED FROM ALL_ARGUMENTS
-WHERE OBJECT_NAME = 'FUNC_WITH_DEFAULT';
+WHERE OBJECT_NAME = 'FUNC_WITH_DEFAULT' ORDER BY SEQUENCE;
 -- clean data
 DROP FUNCTION IF EXISTS FUNC_WITH_DEFAULT;
 

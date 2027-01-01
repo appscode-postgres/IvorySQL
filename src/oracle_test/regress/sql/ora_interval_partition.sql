@@ -268,7 +268,7 @@ SET ROLE regress_iv_user;
 INSERT INTO own VALUES (15);
 SELECT current_user, has_table_privilege('own_sys_p1', 'SELECT, INSERT');
 RESET ROLE;
-SELECT relname, relowner::regrole, relacl FROM pg_class WHERE relname ~ '^own_(p|sys)' AND relkind = 'r' ORDER BY 1;
+SELECT relname, relowner::regrole, relacl FROM pg_class WHERE relnamespace = 'iv'::regnamespace AND relname ~ '^own_(p|sys)' AND relkind = 'r' ORDER BY 1;
 DROP TABLE own;
 DROP FUNCTION who;
 -- the owner must be able to create tables there
