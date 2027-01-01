@@ -18,6 +18,7 @@
 
 #include "access/htup_details.h"
 #include "access/multixact.h"
+#include "access/parallel.h"
 #include "access/relation.h"
 #include "access/sequence.h"
 #include "access/table.h"
@@ -119,6 +120,7 @@ static void init_params(ParseState *pstate, List *options, bool for_identity,
 						bool *need_seq_rewrite,
 						List **owned_by, SeqTable seqelm);
 static void process_owned_by(Relation seqrel, List *owned_by, bool for_identity);
+static void check_not_rowid_sequence(Relation seqrel);
 static bool seq_is_scale(int16 seq_flag);
 static bool seq_is_extend(int16 seq_flag);
 static bool seq_is_session(int16 seq_flag);
@@ -279,6 +281,76 @@ DefineSequence(ParseState *pstate, CreateSeqStmt *seq)
 	table_close(rel, RowExclusiveLock);
 
 	return address;
+}
+
+/*
+ * Create the sequence that numbers the rows of a table WITH ROWID.
+ *
+ * It belongs to the table like the sequence of an identity column: nobody can
+ * change or drop it on its own, and no rights on it are needed to insert rows.
+ */
+void
+CreateRowIdSequence(Relation rel)
+{
+	CreateSeqStmt *seqstmt = makeNode(CreateSeqStmt);
+	Oid			namespaceid = RelationGetNamespace(rel);
+	char	   *seqname;
+	ObjectAddress seqaddress;
+	ObjectAddress reladdress;
+
+	seqname = ChooseRelationName(RelationGetRelationName(rel), "rowid", "seq",
+								 namespaceid, false);
+
+	seqstmt->with_rowid = true;
+	seqstmt->sequence = makeRangeVar(get_namespace_name(namespaceid), seqname, -1);
+	seqstmt->ownerId = rel->rd_rel->relowner;
+	seqstmt->options =
+		list_make2(rowid_seq_cache > 1 ?
+				   makeDefElem("cache", (Node *) makeInteger(rowid_seq_cache), -1) :
+				   makeDefElem("nocache", NULL, -1),
+				   makeDefElem("as", (Node *) makeTypeNameFromOid(INT8OID, -1), -1));
+	seqaddress = DefineSequence(NULL, seqstmt);
+
+	ObjectAddressSet(reladdress, RelationRelationId, RelationGetRelid(rel));
+	recordDependencyOn(&seqaddress, &reladdress, DEPENDENCY_INTERNAL);
+
+	/* The relcache entry of the table has the OID of the sequence */
+	CacheInvalidateRelcache(rel);
+	CommandCounterIncrement();
+	Assert(OidIsValid(rel->rd_rowdSeqid));
+}
+
+/*
+ * Get the number for a new row of a table WITH ROWID.
+ *
+ * Without the sequence, all rows would silently get the same ROWID.
+ */
+int64
+NextRowNumber(Relation rel)
+{
+	if (!OidIsValid(rel->rd_rowdSeqid))
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("cannot make a ROWID for a row in table \"%s\"",
+						RelationGetRelationName(rel)),
+				 errdetail("The table has no sequence for its row numbers.  It was probably made by CREATE TABLE AS in an older version, and all its rows can have the same ROWID."),
+				 errhint("To number the rows, use ALTER TABLE ... SET WITHOUT ROWID and then ALTER TABLE ... SET WITH ROWID.")));
+
+	return nextval_internal(rel->rd_rowdSeqid, false);
+}
+
+/*
+ * The sequence that numbers the rows of a table is not for the user.
+ */
+static void
+check_not_rowid_sequence(Relation seqrel)
+{
+	if (seqrel->rd_rel->relhasrowid)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("cannot use sequence \"%s\"",
+						RelationGetRelationName(seqrel)),
+				 errdetail("It numbers the rows of a table WITH ROWID.")));
 }
 
 /*
@@ -502,6 +574,7 @@ AlterSequence(ParseState *pstate, AlterSeqStmt *stmt)
 	}
 
 	init_sequence(relid, &elm, &seqrel);
+	check_not_rowid_sequence(seqrel);
 
 	rel = table_open(SequenceRelationId, RowExclusiveLock);
 	seqtuple = SearchSysCacheCopy1(SEQRELID,
@@ -706,6 +779,9 @@ nextval_internal(Oid relid, bool check_permissions)
 	/* open and lock sequence */
 	init_sequence(relid, &elm, &seqrel);
 
+	if (check_permissions)
+		check_not_rowid_sequence(seqrel);
+
 	if(isSession)
 	{
 		if (!elm->last_valid)
@@ -756,8 +832,12 @@ nextval_internal(Oid relid, bool check_permissions)
 	 * Forbid this during parallel operation because, to make it work, the
 	 * cooperating backends would need to share the backend-local cached
 	 * sequence information.  Currently, we don't support that.
+	 *
+	 * Row numbers are no problem in the leader, because only the leader
+	 * inserts rows, as in CREATE TABLE AS with a parallel query.
 	 */
-	PreventCommandIfParallelMode("nextval()");
+	if (!seqrel->rd_rel->relhasrowid || IsParallelWorker())
+		PreventCommandIfParallelMode("nextval()");
 
 	if (elm->last != elm->cached)	/* some numbers were cached */
 	{
@@ -785,7 +865,8 @@ nextval_internal(Oid relid, bool check_permissions)
 						session_id = get_sessionid();
 					sessionid = session_id;
 					sessionid = sessionid%1000;
-					last_used_seq = elm;
+					if (!seqrel->rd_rel->relhasrowid)
+						last_used_seq = elm;
 					if (seq_scale_fixed)
 						scale_value = 199999;
 					else
@@ -845,7 +926,8 @@ nextval_internal(Oid relid, bool check_permissions)
 			}
 		}
 
-		last_used_seq = elm;
+		if (!seqrel->rd_rel->relhasrowid)
+			last_used_seq = elm;
 		return elm->last;
 	}
 
@@ -964,7 +1046,8 @@ nextval_internal(Oid relid, bool check_permissions)
 	elm->cached = last;			/* last fetched number */
 	elm->last_valid = true;
 
-	last_used_seq = elm;
+	if (!seqrel->rd_rel->relhasrowid)
+		last_used_seq = elm;
 
 	/*
 	 * If something needs to be WAL logged, acquire an xid, so this
@@ -1116,6 +1199,7 @@ currval_oid(PG_FUNCTION_ARGS)
 
 	/* open and lock sequence */
 	init_sequence(relid, &elm, &seqrel);
+	check_not_rowid_sequence(seqrel);
 
 	pgstuple = SearchSysCache1(SEQRELID, ObjectIdGetDatum(relid));
 	if (!HeapTupleIsValid(pgstuple))
@@ -1305,6 +1389,12 @@ set_sequence(Oid relid, int64 next, bool iscalled, bool only_forward)
 				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 				 errmsg("permission denied for sequence %s",
 						RelationGetRelationName(seqrel))));
+
+	/* pg_dump needs this for row numbers, but a mere grant isn't enough */
+	if (!only_forward && seqrel->rd_rel->relhasrowid &&
+		!object_ownercheck(RelationRelationId, relid, GetUserId()))
+		aclcheck_error(ACLCHECK_NOT_OWNER, OBJECT_SEQUENCE,
+					   RelationGetRelationName(seqrel));
 
 	pgstuple = SearchSysCache1(SEQRELID, ObjectIdGetDatum(relid));
 	if (!HeapTupleIsValid(pgstuple))

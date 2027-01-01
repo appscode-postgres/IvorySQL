@@ -1146,7 +1146,8 @@ getOwnedSequences(Oid relid)
  * Get the sequence that numbers the rows of a table WITH ROWID, or InvalidOid.
  *
  * It depends on the table as a whole, and has relhasrowid set.  Its name is no
- * help, because that doesn't follow when the table is renamed.
+ * help, because that doesn't follow when the table is renamed.  The dependency
+ * was an auto dependency in older versions.
  */
 Oid
 getRowIdSequence(Oid relid)
@@ -1181,7 +1182,7 @@ getRowIdSequence(Oid relid)
 		HeapTuple	classtup;
 
 		if (deprec->classid != RelationRelationId ||
-			deprec->deptype != DEPENDENCY_AUTO)
+			!(deprec->deptype == DEPENDENCY_INTERNAL || deprec->deptype == DEPENDENCY_AUTO))
 			continue;
 
 		classtup = SearchSysCache1(RELOID, ObjectIdGetDatum(deprec->objid));

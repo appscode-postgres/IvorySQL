@@ -2849,9 +2849,14 @@ static void
 apply_concurrent_insert(Relation rel, TupleTableSlot *slot,
 						ChangeContext *chgcxt)
 {
-	/* Put the tuple in the table, but make sure it won't be decoded */
+	/*
+	 * Put the tuple in the table, but make sure it won't be decoded.  In a
+	 * table WITH ROWID it has its row number already.
+	 */
 	table_tuple_insert(rel, slot, GetCurrentCommandId(true),
-					   TABLE_INSERT_NO_LOGICAL, NULL);
+					   TABLE_INSERT_NO_LOGICAL |
+					   (rel->rd_rel->relhasrowid ? TABLE_INSERT_KEEP_ROWNO : 0),
+					   NULL);
 
 	/* Update indexes with this new tuple. */
 	ExecInsertIndexTuples(chgcxt->cc_rri,

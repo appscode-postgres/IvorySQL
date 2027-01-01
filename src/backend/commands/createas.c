@@ -28,6 +28,7 @@
 #include "access/reloptions.h"
 #include "access/tableam.h"
 #include "access/xact.h"
+#include "catalog/index.h"
 #include "catalog/namespace.h"
 #include "catalog/toasting.h"
 #include "commands/createas.h"
@@ -614,7 +615,10 @@ intorel_receive(TupleTableSlot *slot, DestReceiver *self)
 						   myState->bistate);
 	}
 
-	/* We know this is a newly created relation, so there are no indexes */
+	/*
+	 * This is a newly created relation.  The only index it can have is the one
+	 * on ROWID, which intorel_shutdown() fills.
+	 */
 
 	return true;
 }
@@ -632,6 +636,14 @@ intorel_shutdown(DestReceiver *self)
 	{
 		FreeBulkInsertState(myState->bistate);
 		table_finish_bulk_insert(myState->rel, myState->ti_options);
+
+		/* A table WITH ROWID has an index, and it has no entries yet */
+		if (myState->rel->rd_rel->relhasindex)
+		{
+			ReindexParams params = {0};
+
+			reindex_relation(NULL, RelationGetRelid(myState->rel), 0, &params);
+		}
 	}
 
 	/* close rel, but keep lock until commit */

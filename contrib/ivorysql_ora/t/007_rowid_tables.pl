@@ -33,9 +33,17 @@ $publisher->safe_psql('postgres', $tables, %ora);
 $subscriber->safe_psql('postgres', $tables, %ora);
 $publisher->safe_psql('postgres', "INSERT INTO r1 VALUES (1, 'first')", %ora);
 
+# The initial copy fills a table that CREATE TABLE AS made
+$publisher->safe_psql('postgres',
+	'CREATE TABLE copied AS SELECT i AS id FROM generate_series(1, 1000) i; ALTER TABLE copied ADD PRIMARY KEY (id)',
+	%ora);
+$subscriber->safe_psql('postgres',
+	'CREATE TABLE copied WITH ROWID AS SELECT 0 AS id FROM dual WHERE 1 = 0; ALTER TABLE copied ADD PRIMARY KEY (id)',
+	%ora);
+
 my $connstr = $publisher->connstr . ' dbname=postgres';
 $publisher->safe_psql('postgres',
-	'CREATE PUBLICATION p FOR TABLE r1, r2 WITH (publish_via_partition_root = true)'
+	'CREATE PUBLICATION p FOR TABLE r1, r2, copied WITH (publish_via_partition_root = true)'
 );
 $subscriber->safe_psql('postgres',
 	"CREATE SUBSCRIPTION s CONNECTION '$connstr' PUBLICATION p");
@@ -51,6 +59,15 @@ $publisher->safe_psql(
 	DELETE FROM r1 WHERE id = 10;
 }, %ora);
 $publisher->wait_for_catchup('s');
+
+is( $subscriber->safe_psql(
+		'postgres', q{
+		SELECT count(*), count(DISTINCT rowid), min((rowid).rowno) > 0 FROM copied;
+		SET enable_seqscan = off;
+		SELECT count(*) FROM copied a WHERE id = (SELECT id FROM copied b WHERE b.rowid = a.rowid);
+	}),
+	"1000|1000|t\n1000",
+	'the initial copy makes ROWIDs and index entries');
 
 my $contents = q{
 	SELECT count(*), count(t), sum(id), sum(length(t)) FROM r1;
@@ -143,5 +160,36 @@ is( $publisher->safe_psql(
 
 $subscriber->stop;
 $publisher->stop;
+
+# A user with nothing but INSERT can insert through both ports, and can't use
+# the sequence
+$publisher->start if !$publisher->is_alive;
+foreach my $port ($publisher->port, $publisher->oraport)
+{
+	my $user = "ins_$port";
+	my @connect = ('psql', '-X', '-q', '-At', '-p', $port, '-d', 'postgres', '-U', $user);
+
+	$publisher->safe_psql(
+		'postgres', qq{
+		CREATE USER $user;
+		CREATE TABLE t_$port WITH (rowid) AS SELECT 1 AS a;
+		GRANT INSERT ON t_$port TO $user;
+	});
+	$publisher->command_ok(
+		[ @connect, '-c', "INSERT INTO t_$port VALUES (2), (3)" ],
+		"port $port: INSERT needs no right on the sequence");
+	is( $publisher->safe_psql('postgres',
+			"SELECT count(*), count(DISTINCT (rowid).rowno), min((rowid).rowno) > 0 FROM t_$port"),
+		'3|3|t',
+		"port $port: each row has its own ROWID");
+	foreach my $call ("nextval('t_${port}_rowid_seq')", "currval('t_${port}_rowid_seq')",
+		"setval('t_${port}_rowid_seq', 1)")
+	{
+		$publisher->command_fails_like(
+			[ @connect, '-c', "SELECT $call" ],
+			qr/cannot use sequence|permission denied for sequence/,
+			"port $port: no right to call $call");
+	}
+}
 
 done_testing();
