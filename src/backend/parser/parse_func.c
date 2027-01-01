@@ -17,6 +17,7 @@
 
 #include "access/htup_details.h"
 #include "catalog/pg_aggregate.h"
+#include "catalog/pg_namespace.h"
 #include "catalog/pg_package.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_synonym.h"
@@ -30,6 +31,7 @@
 #include "parser/parse_coerce.h"
 #include "parser/parse_expr.h"
 #include "parser/parse_func.h"
+#include "parser/parse_ora_args.h"
 #include "parser/parse_relation.h"
 #include "parser/parse_target.h"
 #include "oracle_parser/ora_with_function.h"
@@ -59,6 +61,31 @@ static int	func_lookup_failure_details(int fgc_flags, List *argnames,
 static void unify_hypothetical_args(ParseState *pstate,
 									List *fargs, int numAggregatedArgs,
 									Oid *actual_arg_types, Oid *declared_arg_types);
+static FuncCandidateList ora_select_candidate(int nargs, const Oid *argtypes,
+											  FuncCandidateList raw_candidates,
+											  int *ncandidates);
+static FuncDetailCode func_get_detail_internal(List *funcname, List *fargs,
+											   List *fargnames, int nargs,
+											   Oid *argtypes,
+											   bool expand_variadic,
+											   bool expand_defaults,
+											   bool include_out_arguments,
+											   bool ora_convert_args,
+											   int *fgc_flags, Oid *funcid,
+											   Oid *rettype, bool *retset,
+											   int *nvargs, Oid *vatype,
+											   Oid **true_typeids,
+											   List **argdefaults);
+static FuncDetailCode ora_lookup_converted(ParseState *pstate, List *funcname,
+										   List **fargs, List *argnames,
+										   int nargs, Oid *argtypes,
+										   bool expand_variadic, bool proc_call,
+										   int *fgc_flags, Oid *funcid,
+										   Oid *rettype, bool *retset,
+										   int *nvargs, Oid *vatype,
+										   Oid **true_typeids,
+										   List **argdefaults,
+										   char *function_from);
 static Oid	FuncNameAsType(List *funcname);
 static Oid	FuncNameAsObjectType(List *funcname);
 static Node *BuildObjectConstructorSelf(ParseState *pstate, Oid typeOid,
@@ -148,6 +175,7 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 	void	   *pfunc = NULL;
 	Oid			pkgoid = InvalidOid;
 	bool		subprocfunc_hook_redirected_to_pg_proc = false;
+	bool		convert_args = false;
 
 
 	/*
@@ -715,6 +743,26 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 	}
 
 	/*
+	 * Last resort in Oracle mode: convert arguments between NUMBER, integer
+	 * types, VARCHAR2 and DATE.
+	 */
+	if (fdresult == FUNCDETAIL_NOTFOUND && ORA_PARSER == compatible_db &&
+		!is_column)
+	{
+		setup_parser_errposition_callback(&pcbstate, pstate, location);
+		fdresult = ora_lookup_converted(pstate, funcname, &fargs, argnames,
+										nargs, actual_arg_types,
+										!func_variadic, proc_call,
+										&fgc_flags,
+										&funcid, &rettype, &retset,
+										&nvargs, &vatype,
+										&declared_arg_types, &argdefaults,
+										&function_from);
+		cancel_parser_errposition_callback(&pcbstate);
+		convert_args = (fdresult != FUNCDETAIL_NOTFOUND);
+	}
+
+	/*
 	 * If we found a package function/procedure or subprocedure, the fargs
 	 * list may have been reordered and expanded with default arguments. We
 	 * need to rebuild the actual_arg_types array to match the new argument
@@ -764,6 +812,9 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 		}
 		/* Update nargs to reflect the reordered/expanded argument list */
 		nargs = i;
+
+		/* These lookups use the conversions of Oracle mode themselves */
+		convert_args = true;
 	}
 
 	/*
@@ -1262,6 +1313,28 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 											   nargsplusdefs,
 											   rettype,
 											   false);
+
+	/*
+	 * Perform the conversions that only Oracle mode allows.  They become
+	 * visible casts, so that a view or index expression means the same when it
+	 * is restored.  A CALL needs them to be implicit: there an output argument
+	 * must be a plain variable, and with a cast written by the user it isn't.
+	 */
+	if (convert_args)
+	{
+		bool		builtin = false;
+
+		if (function_from == FUNC_FROM_PG_PROC)
+		{
+			Oid			funcnamespace = get_func_namespace(funcid);
+
+			builtin = (funcnamespace == PG_CATALOG_NAMESPACE ||
+					   funcnamespace == PG_SYS_NAMESPACE);
+		}
+		OraConvertArguments(pstate, fargs, actual_arg_types,
+							declared_arg_types, builtin,
+							proc_call ? COERCE_IMPLICIT_CAST : COERCE_EXPLICIT_CAST);
+	}
 
 	/* perform the necessary typecasting of arguments */
 	make_fn_arguments(pstate, fargs, actual_arg_types, declared_arg_types);
@@ -2206,6 +2279,115 @@ func_select_candidate(int nargs,
 
 
 /*
+ * ora_select_candidate()
+ *
+ * Find the function to call with the additional conversions of Oracle mode,
+ * see parse_ora_args.c.  *ncandidates is set to 2 if there is more than one
+ * and we can't decide, else to the number of functions found.
+ */
+static FuncCandidateList
+ora_select_candidate(int nargs, const Oid *argtypes,
+					 FuncCandidateList raw_candidates, int *ncandidates)
+{
+	FuncCandidateList candidate;
+	FuncCandidateList result = NULL;
+	Oid		  **declared;
+	int		   *pathpos;
+	int			n = 0;
+	int			choice;
+
+	/*
+	 * PostgreSQL's decode() has nothing in common with Oracle's.  Don't take
+	 * a DECODE with too few arguments for it.
+	 */
+	if (raw_candidates->oid == F_DECODE && raw_candidates->next == NULL)
+	{
+		*ncandidates = 0;
+		return NULL;
+	}
+
+	for (candidate = raw_candidates; candidate; candidate = candidate->next)
+		n++;
+	declared = palloc_array(Oid *, n);
+	pathpos = palloc_array(int, n);
+	n = 0;
+	for (candidate = raw_candidates; candidate; candidate = candidate->next)
+	{
+		declared[n] = candidate->args;
+		pathpos[n++] = candidate->pathpos;
+	}
+
+	choice = OraChooseCandidate(nargs, argtypes, n, declared, pathpos);
+	if (choice >= 0)
+	{
+		result = raw_candidates;
+		while (choice-- > 0)
+			result = result->next;
+		*ncandidates = 1;
+	}
+	else
+		*ncandidates = (choice == ORA_CANDIDATE_AMBIGUOUS) ? 2 : 0;
+
+	pfree(declared);
+	pfree(pathpos);
+
+	return result;
+}
+
+
+/*
+ * ora_lookup_converted()
+ *
+ * Nothing accepts the arguments of this call.  Look up the function again
+ * with the additional conversions of Oracle mode: first the functions in the
+ * WITH clauses of the query, and then the ones in the catalog.  The lookup of
+ * package routines and nested subprograms has done the same already, because
+ * the name is known to belong to the package or block there.
+ */
+static FuncDetailCode
+ora_lookup_converted(ParseState *pstate, List *funcname, List **fargs,
+					 List *argnames, int nargs, Oid *argtypes,
+					 bool expand_variadic, bool proc_call,
+					 int *fgc_flags, Oid *funcid, Oid *rettype, bool *retset,
+					 int *nvargs, Oid *vatype, Oid **true_typeids,
+					 List **argdefaults, char *function_from)
+{
+	FuncDetailCode result;
+	ParseState *ps;
+
+	if (nargs == 0)
+		return FUNCDETAIL_NOTFOUND;
+
+	for (ps = pstate; ps != NULL; ps = ps->parentParseState)
+	{
+		if (ps->p_with_func_list == NIL)
+			continue;
+		if (ps != pstate && ps->p_subprocfunc_hook != withFuncLookupHook)
+			continue;
+
+		result = withFuncLookupConverted(ps, funcname, fargs, argnames,
+										 nargs, argtypes,
+										 funcid, rettype, retset,
+										 nvargs, vatype, true_typeids,
+										 argdefaults);
+		if (result != FUNCDETAIL_NOTFOUND)
+		{
+			*function_from = FUNC_FROM_WITH_CLAUSE;
+			return result;
+		}
+	}
+
+	return func_get_detail_internal(funcname, *fargs, argnames,
+									nargs, argtypes,
+									expand_variadic, true, proc_call, true,
+									fgc_flags,
+									funcid, rettype, retset,
+									nvargs, vatype,
+									true_typeids, argdefaults);
+}
+
+
+/*
  * func_get_detail()
  *
  * Find the named function in the system catalogs.
@@ -2259,6 +2441,42 @@ func_get_detail(List *funcname,
 				Oid *vatype,	/* return value */
 				Oid **true_typeids, /* return value */
 				List **argdefaults) /* optional return value */
+{
+	return func_get_detail_internal(funcname, fargs, fargnames,
+									nargs, argtypes,
+									expand_variadic, expand_defaults,
+									include_out_arguments, false,
+									fgc_flags,
+									funcid, rettype, retset,
+									nvargs, vatype,
+									true_typeids, argdefaults);
+}
+
+/*
+ * Workhorse for func_get_detail
+ *
+ * If ora_convert_args is true, and no function accepts the arguments as they
+ * are, use the additional conversions of Oracle mode.  The caller then must
+ * use OraConvertArguments.
+ */
+static FuncDetailCode
+func_get_detail_internal(List *funcname,
+						 List *fargs,
+						 List *fargnames,
+						 int nargs,
+						 Oid *argtypes,
+						 bool expand_variadic,
+						 bool expand_defaults,
+						 bool include_out_arguments,
+						 bool ora_convert_args,
+						 int *fgc_flags, /* return value */
+						 Oid *funcid,	/* return value */
+						 Oid *rettype,	/* return value */
+						 bool *retset,	/* return value */
+						 int *nvargs,	/* return value */
+						 Oid *vatype,	/* return value */
+						 Oid **true_typeids, /* return value */
+						 List **argdefaults) /* optional return value */
 {
 	FuncCandidateList raw_candidates;
 	FuncCandidateList best_candidate;
@@ -2421,6 +2639,14 @@ func_get_detail(List *funcname,
 				 * Otherwise, ambiguous function call.
 				 */
 				if (!best_candidate)
+					return FUNCDETAIL_MULTIPLE;
+			}
+			else if (ora_convert_args)
+			{
+				best_candidate = ora_select_candidate(nargs, argtypes,
+													  raw_candidates,
+													  &ncandidates);
+				if (ncandidates > 1)
 					return FUNCDETAIL_MULTIPLE;
 			}
 		}

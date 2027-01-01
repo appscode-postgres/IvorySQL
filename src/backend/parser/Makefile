@@ -28,6 +28,7 @@ OBJS = \
 	parse_merge.o \
 	parse_node.o \
 	parse_oper.o \
+	parse_ora_args.o \
 	parse_param.o \
 	parse_relation.o \
 	parse_target.o \

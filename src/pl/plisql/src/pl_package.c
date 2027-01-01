@@ -389,6 +389,7 @@ plisql_package_parse(ParseState *parsestate, PackageCacheItem *item, List *names
 														nse, parse_first_name,
 														fargs, /* return value */
 														flags == PACKAGE_PARSE_FUNC ? false : true,
+														!(missing_ok && is_standard_package),
 														fargnames,
 														nargs,
 														argtypes,

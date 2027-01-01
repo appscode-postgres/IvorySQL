@@ -35,6 +35,7 @@
 #include "parser/parse_target.h"
 #include "parser/parse_expr.h"
 #include "parser/parse_func.h"
+#include "parser/parse_ora_args.h"
 #include "parser/parse_type.h"
 #include "nodes/nodeFuncs.h"
 #include "nodes/makefuncs.h"
@@ -118,6 +119,9 @@ static int	plisql_func_match_argtypes(int nargs, Oid *input_typeids,
 static subprocFuncCandidateList plisql_func_select_candidate(int nargs,
 															 Oid *input_typeids,
 															 subprocFuncCandidateList candidates);
+static subprocFuncCandidateList plisql_ora_select_candidate(int nargs,
+															const Oid *argtypes,
+															subprocFuncCandidateList candidates);
 static List *plisql_expand_and_reorder_functionargs(ParseState *pstate,
 													PLiSQL_subproc_function * subprocfunc,
 													int funcnarg, List *fargs,
@@ -1398,12 +1402,17 @@ plisql_subprocfunc_HashTableInit(void)
 
 /*
  * Similar to func_get_detail, but retrieve details from a subproc function.
+ *
+ * If ora_convert_args is true, and no function accepts the arguments as they
+ * are, use the conversions in parse_ora_args.c.  It must be false if the
+ * caller is going to look elsewhere if there is no match.
  */
 FuncDetailCode
 plisql_get_subprocfunc_detail(ParseState *pstate,
 							  PLiSQL_function * pfunc, PLiSQL_nsitem * nse,
 							  char *funcname, List **fargs, /* return value */
 							  bool proc_call,
+							  bool ora_convert_args,
 							  List *fargnames,
 							  int nargs,
 							  Oid *argtypes,
@@ -1483,6 +1492,9 @@ plisql_get_subprocfunc_detail(ParseState *pstate,
 			if (!best_candidate)
 				elog(ERROR, "more than one functions or procedures match this call");
 		}
+		else if (ora_convert_args)
+			best_candidate = plisql_ora_select_candidate(nargs, argtypes,
+														 raw_candidates);
 	}
 	if (best_candidate)
 	{
@@ -2463,6 +2475,39 @@ plisql_func_select_candidate(int nargs,
 	}
 
 	return NULL;				/* no unique best candidate */
+}
+
+/*
+ * Find the function that accepts the arguments after the conversions in
+ * parse_ora_args.c, or return NULL if there is none.
+ */
+static subprocFuncCandidateList
+plisql_ora_select_candidate(int nargs, const Oid *argtypes,
+							subprocFuncCandidateList candidates)
+{
+	subprocFuncCandidateList candidate;
+	Oid		  **declared;
+	int			n = 0;
+	int			choice;
+
+	for (candidate = candidates; candidate; candidate = candidate->next)
+		n++;
+	declared = palloc_array(Oid *, n);
+	n = 0;
+	for (candidate = candidates; candidate; candidate = candidate->next)
+		declared[n++] = candidate->args;
+
+	choice = OraChooseCandidate(nargs, argtypes, n, declared, NULL);
+	pfree(declared);
+
+	if (choice == ORA_CANDIDATE_AMBIGUOUS)
+		elog(ERROR, "more than one functions or procedures match this call");
+	if (choice == ORA_CANDIDATE_NONE)
+		return NULL;
+
+	while (choice-- > 0)
+		candidates = candidates->next;
+	return candidates;
 }
 
 /*
@@ -3745,6 +3790,7 @@ plisql_subprocfunc_ref(ParseState *pstate, List *funcname,
 	char	   *name2 = NULL;
 	char	   *name3 = NULL;
 	int			list_len = list_length(funcname);
+	bool		maybe_constructor;
 	FuncDetailCode detail;
 
 	{
@@ -3792,8 +3838,17 @@ plisql_subprocfunc_ref(ParseState *pstate, List *funcname,
 						nse->itemtype != PLISQL_NSTYPE_SUBPROC_PROC))
 		return FUNCDETAIL_NOTFOUND;
 
+	/*
+	 * An unqualified constructor call made inside an object method first
+	 * finds the constructor in the PL/iSQL subprogram namespace.  Its hidden
+	 * SELF argument makes the direct lookup fail.
+	 */
+	maybe_constructor = (!proc_call && list_len == 1 &&
+						 is_object_constructor_subproc(expr->func, nse, func_name));
+
 	detail = plisql_get_subprocfunc_detail(pstate, expr->func, nse, func_name, fargs,	/* return value */
 										   proc_call,
+										   !maybe_constructor,
 										   fargnames,
 										   nargs,
 										   argtypes,
@@ -3808,14 +3863,11 @@ plisql_subprocfunc_ref(ParseState *pstate, List *funcname,
 		detail != FUNCDETAIL_PROCEDURE)
 	{
 		/*
-		 * An unqualified constructor call made inside an object method first
-		 * finds the constructor in the PL/iSQL subprogram namespace.  Its
-		 * hidden SELF argument makes the direct lookup fail.  Let parse_func.c
-		 * continue with object-constructor lookup, which creates SELF and then
-		 * resolves the routine in the hidden object package.
+		 * Let parse_func.c continue with object-constructor lookup, which
+		 * creates SELF and then resolves the routine in the hidden object
+		 * package.
 		 */
-		if (detail == FUNCDETAIL_NOTFOUND && !proc_call && list_len == 1 &&
-			is_object_constructor_subproc(expr->func, nse, func_name))
+		if (detail == FUNCDETAIL_NOTFOUND && maybe_constructor)
 			return FUNCDETAIL_NOTFOUND;
 
 		elog(ERROR, "wrong number or types of arguments in call to \"%s\"", func_name);
