@@ -109,7 +109,8 @@
       <entry><literal><replaceable>x</replaceable>_TAB_PRIVS</literal>,
        <literal><replaceable>x</replaceable>_COL_PRIVS</literal>,
        <literal>DBA_ROLE_PRIVS</literal>, <literal>USER_ROLE_PRIVS</literal>,
-       <literal>SESSION_PRIVS</literal>, <literal>SESSION_ROLES</literal></entry>
+       <literal>USER_SYS_PRIVS</literal>, <literal>SESSION_PRIVS</literal>,
+       <literal>SESSION_ROLES</literal></entry>
       <entry>Privileges and roles</entry>
      </row>
      <row>

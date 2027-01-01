@@ -45,6 +45,7 @@ OBJS = \
 	opclasscmds.o \
 	ora_partition.o \
 	operatorcmds.o \
+	ora_sysprivs.o \
 	ora_trigger.o \
 	policy.o \
 	portalcmds.o \

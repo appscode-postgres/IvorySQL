@@ -134,6 +134,7 @@ tests += {
       't/oracle/008_definer_names.pl',
       't/oracle/009_package_rights.pl',
       't/oracle/010_schema_owner.pl',
+      't/oracle/011_system_privileges.pl',
     ],
   },
 }

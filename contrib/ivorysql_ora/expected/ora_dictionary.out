@@ -618,6 +618,11 @@ CREATE TYPE
 CREATE VIEW
 UNLIMITED TABLESPACE
 (11 rows)
+SELECT * FROM user_sys_privs WHERE privilege IN ('CREATE SESSION', 'CREATE TABLE') ORDER BY privilege;
+username|privilege|admin_option|common|inherited
+REGRESS_DICT_SCOTT|CREATE SESSION|NO|NO|NO
+REGRESS_DICT_SCOTT|CREATE TABLE|NO|NO|NO
+(2 rows)
 SELECT * FROM user_role_privs;
 username|granted_role|admin_option|delegate_option|default_role|os_granted|common|inherited
 (0 rows)

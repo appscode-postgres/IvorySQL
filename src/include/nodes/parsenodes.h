@@ -2947,6 +2947,7 @@ typedef struct AccessPriv
 	NodeTag		type;
 	char	   *priv_name;		/* string name of privilege */
 	List	   *cols;			/* list of String */
+	bool		is_system;		/* system privilege of Oracle? */
 } AccessPriv;
 
 /* ----------------------
@@ -2967,6 +2968,7 @@ typedef struct GrantRoleStmt
 	List	   *opt;			/* options e.g. WITH GRANT OPTION */
 	RoleSpec   *grantor;		/* set grantor to other than current role */
 	DropBehavior behavior;		/* drop behavior (for REVOKE) */
+	bool		ora_privileges; /* can have system privileges of Oracle? */
 } GrantRoleStmt;
 
 /* ----------------------
