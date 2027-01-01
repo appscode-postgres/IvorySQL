@@ -176,6 +176,8 @@ typedef struct Query
 	bool		hasGroupRTE pg_node_attr(query_jumble_ignore);
 	/* is a RETURN statement */
 	bool		isReturn pg_node_attr(query_jumble_ignore);
+	/* is this one of the INTO clauses of an Oracle multitable insert? */
+	bool		multiInsert;
 
 	List	   *cteList;		/* WITH list (of CommonTableExpr's) */
 	/* WITH clause inline functions/procedures (ORA_PARSER only) */
@@ -2357,6 +2359,32 @@ typedef struct InsertStmt
 	WithClause *withClause;		/* WITH clause */
 	OverridingKind override;	/* OVERRIDING clause */
 } InsertStmt;
+
+/* ----------------------
+ *		Oracle multitable insert, INSERT ALL and INSERT FIRST
+ *
+ * Each INTO clause is an InsertStmt with only a relation, perhaps a list of
+ * columns, and as selectStmt its VALUES clause.  If that is NULL, the columns
+ * of the subquery are inserted.
+ * ----------------------
+ */
+typedef struct MultiInsertStmt
+{
+	NodeTag		type;
+	bool		first;			/* INSERT FIRST, not INSERT ALL? */
+	List	   *branches;		/* list of MultiInsertBranch */
+	Node	   *selectStmt;		/* the source of the rows */
+} MultiInsertStmt;
+
+/* The INTO clauses after a WHEN condition, after ELSE, or without condition */
+typedef struct MultiInsertBranch
+{
+	NodeTag		type;
+	Node	   *condition;		/* condition after WHEN, or NULL */
+	bool		isElse;			/* is this the ELSE clause? */
+	List	   *intoClauses;	/* list of InsertStmt */
+	ParseLoc	location;		/* location of the clause, or -1 */
+} MultiInsertBranch;
 
 /* ----------------------
  *		Delete Statement

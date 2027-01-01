@@ -867,6 +867,26 @@ raw_calculate_oraparamnumbers_walker(Node *node,
 				 return true;
 		}
 			break;
+		case T_MultiInsertStmt:
+		{
+			MultiInsertStmt *stmt = (MultiInsertStmt *) node;
+
+			if (WALK(stmt->branches))
+				return true;
+			if (WALK(stmt->selectStmt))
+				return true;
+		}
+			break;
+		case T_MultiInsertBranch:
+		{
+			MultiInsertBranch *branch = (MultiInsertBranch *) node;
+
+			if (WALK(branch->condition))
+				return true;
+			if (WALK(branch->intoClauses))
+				return true;
+		}
+			break;
 		case T_CreateSchemaStmt:
 		{
 			 CreateSchemaStmt *stmt = (CreateSchemaStmt *)node;

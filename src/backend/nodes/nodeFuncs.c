@@ -4505,6 +4505,26 @@ raw_expression_tree_walker_impl(Node *node,
 					return true;
 			}
 			break;
+		case T_MultiInsertStmt:
+			{
+				MultiInsertStmt *stmt = (MultiInsertStmt *) node;
+
+				if (WALK(stmt->branches))
+					return true;
+				if (WALK(stmt->selectStmt))
+					return true;
+			}
+			break;
+		case T_MultiInsertBranch:
+			{
+				MultiInsertBranch *branch = (MultiInsertBranch *) node;
+
+				if (WALK(branch->condition))
+					return true;
+				if (WALK(branch->intoClauses))
+					return true;
+			}
+			break;
 		case T_DeleteStmt:
 			{
 				DeleteStmt *stmt = (DeleteStmt *) node;

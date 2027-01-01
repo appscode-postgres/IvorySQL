@@ -27,6 +27,7 @@
 
 #include "access/stratnum.h"
 #include "access/sysattr.h"
+#include "access/table.h"
 #include "catalog/dependency.h"
 #include "catalog/pg_am.h"
 #include "catalog/pg_operator.h"
@@ -37,6 +38,7 @@
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "nodes/queryjumble.h"
+#include "optimizer/clauses.h"
 #include "optimizer/optimizer.h"
 #include "parser/analyze.h"
 #include "parser/parse_agg.h"
@@ -59,6 +61,7 @@
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_errnum.h"
 #include "utils/rangetypes.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
@@ -79,6 +82,14 @@ post_parse_analyze_hook_type post_parse_analyze_hook = NULL;
 static Query *transformOptionalSelectInto(ParseState *pstate, Node *parseTree);
 static Query *transformDeleteStmt(ParseState *pstate, DeleteStmt *stmt);
 static Query *transformInsertStmt(ParseState *pstate, InsertStmt *stmt);
+static Query *transformMultiInsertStmt(ParseState *pstate,
+									   MultiInsertStmt *stmt);
+static Query *transformMultiInsertInto(ParseState *pstate, InsertStmt *into,
+									   CommonTableExpr *source, int levelsup,
+									   List *constants);
+static Node *multiInsertCondition(ParseState *pstate, MultiInsertBranch *branch,
+								  CommonTableExpr *source, int firstattno,
+								  int branchno, bool first);
 static OnConflictExpr *transformOnConflictClause(ParseState *pstate,
 												 OnConflictClause *onConflictClause);
 static ForPortionOfExpr *transformForPortionOfClause(ParseState *pstate,
@@ -356,6 +367,7 @@ transformStmt(ParseState *pstate, Node *parseTree)
 		{
 			case T_SelectStmt:
 			case T_InsertStmt:
+			case T_MultiInsertStmt:
 			case T_UpdateStmt:
 			case T_DeleteStmt:
 			case T_MergeStmt:
@@ -379,6 +391,11 @@ transformStmt(ParseState *pstate, Node *parseTree)
 			 */
 		case T_InsertStmt:
 			result = transformInsertStmt(pstate, (InsertStmt *) parseTree);
+			break;
+
+		case T_MultiInsertStmt:
+			result = transformMultiInsertStmt(pstate,
+											  (MultiInsertStmt *) parseTree);
 			break;
 
 		case T_DeleteStmt:
@@ -483,6 +500,7 @@ stmt_requires_parse_analysis(RawStmt *parseTree)
 			 * Optimizable statements
 			 */
 		case T_InsertStmt:
+		case T_MultiInsertStmt:
 		case T_DeleteStmt:
 		case T_UpdateStmt:
 		case T_MergeStmt:
@@ -1126,6 +1144,339 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 	assign_query_collations(pstate, qry);
 
 	return qry;
+}
+
+/*
+ * transformMultiInsertStmt -
+ *	  transform an Oracle multitable insert, INSERT ALL or INSERT FIRST
+ *
+ * The result is like that of
+ *
+ *		WITH source AS MATERIALIZED (subquery),
+ *			into_1 AS (INSERT INTO t1 SELECT ... FROM source WHERE ...),
+ *			...
+ *		INSERT INTO tn SELECT ... FROM source WHERE ...
+ *
+ * with multiInsert set in the Query of each INSERT.  That makes the executor
+ * process all targets for a row of the source before it reads the next one,
+ * see ExecMultiInsert(), and count the rows of all of them.
+ *
+ * The query of "source" is the subquery in the FROM list of a SELECT.  Its
+ * target list consists of the columns of the subquery and the results of the
+ * WHEN conditions.  The rewriter adds the next values of sequences, see
+ * rewriteMultiInsertSequences().
+ */
+static Query *
+transformMultiInsertStmt(ParseState *pstate, MultiInsertStmt *stmt)
+{
+	Query	   *qry = NULL;
+	Query	   *sourceQuery;
+	Query	   *selectQuery;
+	ParseState *source_pstate;
+	ParseState *sub_pstate;
+	ParseNamespaceItem *nsitem;
+	CommonTableExpr *source;
+	CaseExpr   *firstmatch = NULL;
+	List	   *constants = NIL;
+	List	   *cteList;
+	int			firstattno;
+	int			branchno;
+	int			intono;
+
+	/* Like transformInsertStmt(), lock the targets first */
+	foreach_node(MultiInsertBranch, branch, stmt->branches)
+	{
+		foreach_node(InsertStmt, into, branch->intoClauses)
+			table_close(parserOpenTable(pstate, into->relation,
+										RowExclusiveLock),
+						NoLock);
+	}
+
+	/*
+	 * Transform the subquery.  A string literal in its select list is kept
+	 * apart so that it can be converted to the type of a target column if an
+	 * INTO clause just refers to it.
+	 */
+	source_pstate = make_parsestate(pstate);
+	sub_pstate = make_parsestate(source_pstate);
+	sub_pstate->p_resolve_unknowns = false;
+	selectQuery = transformStmt(sub_pstate, stmt->selectStmt);
+	if (!IsA(selectQuery, Query) || selectQuery->commandType != CMD_SELECT)
+		elog(ERROR, "unexpected non-SELECT command in multitable INSERT");
+	foreach_node(TargetEntry, tle, selectQuery->targetList)
+	{
+		if (tle->resjunk)
+			continue;
+		if (IsA(tle->expr, Const) &&
+			exprType((Node *) tle->expr) == UNKNOWNOID)
+			constants = lappend(constants, copyObject(tle->expr));
+		else
+			constants = lappend(constants, NULL);
+	}
+	resolveTargetListUnknowns(sub_pstate, selectQuery->targetList);
+	free_parsestate(sub_pstate);
+
+	/* Put it into a query that also evaluates the conditions */
+	sourceQuery = makeNode(Query);
+	sourceQuery->commandType = CMD_SELECT;
+	sourceQuery->querySource = QSRC_ORIGINAL;
+	nsitem = addRangeTableEntryForSubquery(source_pstate, selectQuery, NULL,
+										   false, true);
+	addNSItemToQuery(source_pstate, nsitem, true, true, true);
+	sourceQuery->targetList = expandNSItemAttrs(source_pstate, nsitem, 0,
+												true, -1);
+	firstattno = list_length(sourceQuery->targetList) + 1;
+
+	if (stmt->first)
+	{
+		/* INSERT FIRST needs the number of the first branch that applies */
+		firstmatch = makeNode(CaseExpr);
+		firstmatch->casetype = INT4OID;
+		firstmatch->location = -1;
+	}
+	branchno = 0;
+	foreach_node(MultiInsertBranch, branch, stmt->branches)
+	{
+		Node	   *cond;
+		char	   *name;
+
+		branchno++;
+		if (branch->condition == NULL)
+			continue;
+
+		cond = transformWhereClause(source_pstate, branch->condition,
+									EXPR_KIND_WHERE, "WHEN");
+		if (stmt->first)
+		{
+			CaseWhen   *when = makeNode(CaseWhen);
+
+			when->expr = (Expr *) cond;
+			when->result = (Expr *) makeConst(INT4OID, -1, InvalidOid,
+											  sizeof(int32),
+											  Int32GetDatum(branchno),
+											  false, true);
+			when->location = -1;
+			firstmatch->args = lappend(firstmatch->args, when);
+		}
+		else
+		{
+			name = psprintf("?when %d?", branchno);
+			sourceQuery->targetList =
+				lappend(sourceQuery->targetList,
+						makeTargetEntry((Expr *) cond,
+										source_pstate->p_next_resno++,
+										name, false));
+		}
+	}
+	if (stmt->first)
+	{
+		/* the ELSE clause, which is the last one, or none at all */
+		if (!llast_node(MultiInsertBranch, stmt->branches)->isElse)
+			branchno = 0;
+		firstmatch->defresult = (Expr *) makeConst(INT4OID, -1, InvalidOid,
+												   sizeof(int32),
+												   Int32GetDatum(branchno),
+												   false, true);
+		sourceQuery->targetList =
+			lappend(sourceQuery->targetList,
+					makeTargetEntry((Expr *) firstmatch,
+									source_pstate->p_next_resno++,
+									pstrdup("?when?"), false));
+	}
+
+	sourceQuery->rtable = source_pstate->p_rtable;
+	sourceQuery->rteperminfos = source_pstate->p_rteperminfos;
+	sourceQuery->jointree = makeFromExpr(source_pstate->p_joinlist, NULL);
+	sourceQuery->hasSubLinks = source_pstate->p_hasSubLinks;
+	assign_query_collations(source_pstate, sourceQuery);
+	free_parsestate(source_pstate);
+
+	source = makeNode(CommonTableExpr);
+	source->ctename = pstrdup("source");
+	source->ctematerialized = CTEMaterializeAlways;
+	source->ctequery = (Node *) sourceQuery;
+	source->location = -1;
+	analyzeCTETargetList(pstate, source, sourceQuery->targetList);
+
+	/* Transform the INTO clauses.  The last one becomes the main query. */
+	cteList = list_make1(source);
+	branchno = intono = 0;
+	foreach_node(MultiInsertBranch, branch, stmt->branches)
+	{
+		branchno++;
+		foreach_node(InsertStmt, into, branch->intoClauses)
+		{
+			bool		last = branch == llast(stmt->branches) &&
+				into == llast(branch->intoClauses);
+			ParseState *into_pstate = last ? pstate : make_parsestate(pstate);
+
+			qry = transformMultiInsertInto(into_pstate, into, source,
+										   last ? 0 : 1, constants);
+			qry->jointree->quals =
+				multiInsertCondition(into_pstate, branch, source,
+									 firstattno, branchno, stmt->first);
+			qry->querySource = QSRC_ORIGINAL;
+
+			if (!last)
+			{
+				CommonTableExpr *cte = makeNode(CommonTableExpr);
+
+				cte->ctename = psprintf("into_%d", ++intono);
+				cte->ctematerialized = CTEMaterializeDefault;
+				cte->ctequery = (Node *) qry;
+				cte->location = -1;
+				cteList = lappend(cteList, cte);
+				free_parsestate(into_pstate);
+			}
+		}
+	}
+
+	qry->cteList = cteList;
+	qry->hasModifyingCTE = list_length(cteList) > 1;
+
+	return qry;
+}
+
+/*
+ * transformMultiInsertInto -
+ *	  transform one INTO clause of a multitable insert
+ *
+ * "source" is the CTE with the rows of the subquery, and "constants" has the
+ * string literals among the columns of the subquery, or NULLs.
+ */
+static Query *
+transformMultiInsertInto(ParseState *pstate, InsertStmt *into,
+						 CommonTableExpr *source, int levelsup,
+						 List *constants)
+{
+	Query	   *qry = makeNode(Query);
+	RangeVar   *rv = makeRangeVar(NULL, source->ctename, -1);
+	List	   *icolumns;
+	List	   *attrnos;
+	List	   *exprList;
+	ParseNamespaceItem *nsitem;
+	RTEPermissionInfo *perminfo;
+	ListCell   *lc;
+	ListCell   *icols;
+	ListCell   *attnos;
+
+	qry->commandType = CMD_INSERT;
+	qry->multiInsert = true;
+	qry->resultRelation = setTargetTable(pstate, into->relation,
+										 false, false, ACL_INSERT);
+	icolumns = checkInsertTargets(pstate, into->cols, &attrnos);
+
+	nsitem = addRangeTableEntryForCTE(pstate, source, levelsup, rv, true);
+	addNSItemToQuery(pstate, nsitem, true, true, true);
+
+	if (into->selectStmt != NULL)
+	{
+		/* only the columns of the subquery can be used here */
+		List	   *values = linitial(castNode(SelectStmt,
+											   into->selectStmt)->valuesLists);
+
+		exprList = transformExpressionList(pstate, values,
+										   EXPR_KIND_VALUES, true);
+		if (contain_rownum_expr((Node *) exprList))
+			ereport(ERROR,
+					(ora_errcode(976),
+					 errmsg("ORA-00976: ROWNUM not allowed here"),
+					 errhint("Select ROWNUM with an alias in the subquery."),
+					 parser_errposition(pstate, exprLocation((Node *) values))));
+	}
+	else
+	{
+		/* insert the columns of the subquery */
+		exprList = expandNSItemVars(pstate, nsitem, 0, -1, NULL);
+		exprList = list_truncate(exprList, list_length(constants));
+	}
+
+	/* Let string literals of the subquery take on the type of the column */
+	foreach(lc, exprList)
+	{
+		Var		   *var = (Var *) lfirst(lc);
+
+		if (IsA(var, Var) && var->varno == nsitem->p_rtindex &&
+			var->varlevelsup == 0 && var->varattno > 0 &&
+			var->varattno <= list_length(constants) &&
+			list_nth(constants, var->varattno - 1) != NULL)
+			lfirst(lc) = copyObject(list_nth(constants, var->varattno - 1));
+	}
+
+	exprList = transformInsertRow(pstate, exprList, into->cols,
+								  icolumns, attrnos, false);
+
+	perminfo = pstate->p_target_nsitem->p_perminfo;
+	forthree(lc, exprList, icols, icolumns, attnos, attrnos)
+	{
+		AttrNumber	attnum = (AttrNumber) lfirst_int(attnos);
+
+		qry->targetList = lappend(qry->targetList,
+								  makeTargetEntry((Expr *) lfirst(lc),
+												  attnum,
+												  lfirst_node(ResTarget, icols)->name,
+												  false));
+		perminfo->insertedCols = bms_add_member(perminfo->insertedCols,
+												attnum - FirstLowInvalidHeapAttributeNumber);
+	}
+
+	qry->rtable = pstate->p_rtable;
+	qry->rteperminfos = pstate->p_rteperminfos;
+	qry->jointree = makeFromExpr(pstate->p_joinlist, NULL);
+	qry->hasSubLinks = pstate->p_hasSubLinks;
+
+	assign_query_collations(pstate, qry);
+
+	return qry;
+}
+
+/*
+ * multiInsertCondition -
+ *	  make the condition on the source rows for a branch of a multitable insert
+ *
+ * The source has the results of the WHEN conditions, or the number of the
+ * branch to take, as columns beginning with firstattno.
+ */
+static Node *
+multiInsertCondition(ParseState *pstate, MultiInsertBranch *branch,
+					 CommonTableExpr *source, int firstattno, int branchno,
+					 bool first)
+{
+	/* setTargetTable() made the first RTE, and the source is the next one */
+	const int	varno = 2;
+	List	   *quals = NIL;
+
+	Assert(rt_fetch(varno, pstate->p_rtable)->rtekind == RTE_CTE);
+
+	if (branch->condition == NULL && !branch->isElse)
+		return NULL;
+
+	if (first)
+		return (Node *) make_opclause(Int4EqualOperator, BOOLOID, false,
+									  (Expr *) makeVar(varno, firstattno,
+													   INT4OID, -1,
+													   InvalidOid, 0),
+									  (Expr *) makeConst(INT4OID, -1, InvalidOid,
+														 sizeof(int32),
+														 Int32GetDatum(branchno),
+														 false, true),
+									  InvalidOid, InvalidOid);
+
+	if (!branch->isElse)
+		return (Node *) makeVar(varno, firstattno + branchno - 1,
+								BOOLOID, -1, InvalidOid, 0);
+
+	/* ELSE: none of the conditions is true */
+	for (int attno = firstattno; attno < firstattno + branchno - 1; attno++)
+	{
+		BooleanTest *test = makeNode(BooleanTest);
+
+		test->arg = (Expr *) makeVar(varno, attno, BOOLOID, -1, InvalidOid, 0);
+		test->booltesttype = IS_NOT_TRUE;
+		test->location = -1;
+		quals = lappend(quals, test);
+	}
+	return (Node *) make_ands_explicit(quals);
 }
 
 /*

@@ -1812,6 +1812,10 @@ ModifyTableState
 MonotonicFunction
 MorphOpaque
 MultiAssignRef
+MultiInsertBranch
+MultiInsertSequences
+MultiInsertState
+MultiInsertStmt
 MultiSortSupport
 MultiSortSupportData
 MultiXactId

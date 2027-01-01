@@ -343,6 +343,8 @@ typedef struct ModifyTable
 	CmdType		operation;
 	/* do we set the command tag/es_processed? */
 	bool		canSetTag;
+	/* is this part of an Oracle multitable insert? */
+	bool		multiInsert;
 	/* Parent RT index for use of EXPLAIN */
 	Index		nominalRelation;
 	/* Root RT index, if partitioned/inherited */
@@ -826,6 +828,8 @@ typedef struct CteScan
 	int			ctePlanId;
 	/* ID of Param representing CTE output */
 	int			cteParam;
+	/* is this the source of an Oracle multitable insert? */
+	bool		multiInsertSource;
 } CteScan;
 
 /* ----------------

@@ -88,14 +88,6 @@ typedef struct SequenceValue
 	bool		isnull;
 } SequenceValue;
 
-/* Is this FuncExpr a reference like sequence.NEXTVAL? */
-#define IsSequenceRef(func) \
-	((func)->funcformat == COERCE_SQL_SYNTAX && \
-	 ((func)->funcid == F_NEXTVAL || (func)->funcid == F_CURRVAL) && \
-	 IsA(linitial((func)->args), Const))
-#define SequenceRefOid(func) \
-	DatumGetObjectId(linitial_node(Const, (func)->args)->constvalue)
-
 static void ExecReadyExpr(ExprState *state);
 static void ExecInitExprRec(Expr *node, ExprState *state,
 							Datum *resv, bool *resnull);

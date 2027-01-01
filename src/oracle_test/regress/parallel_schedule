@@ -265,3 +265,9 @@ test: ora_collection_type
 # Names of types and routines; does not run with other tests that use schemas
 test: ora_constructor_names
 test: ora_package_schema_names
+
+# ----------
+# INSERT ALL and INSERT FIRST
+# ----------
+
+test: ora_multi_insert

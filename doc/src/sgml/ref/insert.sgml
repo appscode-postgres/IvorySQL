@@ -684,6 +684,79 @@ INSERT <replaceable>oid</replaceable> <replaceable class="parameter">count</repl
   </para>
  </refsect1>
 
+ <refsect1 id="sql-insert-multitable">
+  <title>Inserting into Several Tables</title>
+
+  <para>
+   In Oracle mode, a multitable insert can insert the rows of a subquery into
+   several tables, or several times into the same table:
+<synopsis>
+INSERT ALL <replaceable class="parameter">into_clause</replaceable> [ ... ] <replaceable class="parameter">subquery</replaceable>
+
+INSERT [ ALL | FIRST ]
+    { WHEN <replaceable class="parameter">condition</replaceable> THEN <replaceable class="parameter">into_clause</replaceable> [ ... ] } [ ... ]
+    [ ELSE <replaceable class="parameter">into_clause</replaceable> [ ... ] ]
+    <replaceable class="parameter">subquery</replaceable>
+
+<phrase>where <replaceable class="parameter">into_clause</replaceable> is:</phrase>
+
+    INTO <replaceable class="parameter">table_name</replaceable> [ <replaceable class="parameter">alias</replaceable> ] [ ( <replaceable class="parameter">column_name</replaceable> [, ...] ) ]
+        [ VALUES ( { <replaceable class="parameter">expression</replaceable> | DEFAULT } [, ...] ) ]
+</synopsis>
+   <literal>ALL</literal> without conditions executes every
+   <literal>INTO</literal> clause for each row of the subquery.  With
+   conditions, <literal>ALL</literal>, which is the default, executes the
+   clauses of every condition that is true, and <literal>FIRST</literal> only
+   those of the first one.  The clauses after <literal>ELSE</literal> are
+   executed if no condition is true.
+  </para>
+
+  <para>
+   The conditions and expressions can only refer to columns in the select list
+   of the subquery, by their names.  Without <literal>VALUES</literal>, all
+   columns of the subquery are inserted.  This example distributes rows by
+   size, and also shows a common way to insert several rows of constants:
+<programlisting>
+INSERT FIRST
+    WHEN amount &lt; 100 THEN INTO small_orders VALUES (id, amount)
+    WHEN amount &lt; 1000 THEN INTO medium_orders VALUES (id, amount)
+    ELSE INTO large_orders VALUES (id, amount)
+SELECT id, amount FROM new_orders;
+
+INSERT ALL
+    INTO colors (id, name) VALUES (1, 'red')
+    INTO colors (id, name) VALUES (2, 'green')
+SELECT * FROM dual;
+</programlisting>
+  </para>
+
+  <para>
+   This is a single statement: either all rows are inserted or none, the row
+   count is the sum for all tables, and foreign keys are checked at the end.
+   The clauses are executed in the order in which they are written, for one
+   row of the subquery after the other.
+  </para>
+
+  <para>
+   If any <literal>INTO</literal> clause, or the default of a column that it
+   fills, refers to
+   <replaceable>sequence</replaceable><literal>.NEXTVAL</literal>, the sequence
+   is advanced once for each row of the subquery, even for a row that the
+   conditions skip, and all references to <literal>NEXTVAL</literal> and
+   <literal>CURRVAL</literal> of that sequence give this value.  Identity
+   columns and calls of the function <function>nextval()</function> in an
+   expression get a new value for each row that is inserted.
+  </para>
+
+  <para>
+   <literal>RETURNING</literal>, <literal>ON CONFLICT</literal>,
+   <literal>LOG ERRORS</literal>, tables with <command>INSERT</command> rules,
+   and multitable inserts in rules or in the body of an SQL function that is
+   not a string constant are not supported.  <literal>ROWNUM</literal> can't be
+   used in <literal>VALUES</literal>; select it in the subquery instead.
+  </para>
+ </refsect1>
+
  <refsect1>
   <title>Examples</title>
 

@@ -2719,6 +2719,8 @@ create_modifytable_plan(PlannerInfo *root, ModifyTablePath *best_path)
 							best_path->forPortionOf,
 							best_path->epqParam);
 
+	plan->multiInsert = root->parse->multiInsert;
+
 	copy_generic_path_info(&plan->plan, &best_path->path);
 
 	return plan;
@@ -3855,6 +3857,9 @@ create_ctescan_plan(PlannerInfo *root, Path *best_path,
 
 	scan_plan = make_ctescan(tlist, scan_clauses, scan_relid,
 							 plan_id, cte_param_id);
+
+	/* The source of a multitable insert is always the first CTE */
+	scan_plan->multiInsertSource = cteroot->parse->multiInsert && ndx == 0;
 
 	copy_generic_path_info(&scan_plan->scan.plan, best_path);
 
