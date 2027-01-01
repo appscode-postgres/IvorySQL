@@ -21,6 +21,7 @@ OBJS = \
 	collationcmds.o \
 	comment.o \
 	constraint.o \
+	contextcmds.o \
 	conversioncmds.o \
 	copy.o \
 	copyfrom.o \
@@ -45,7 +46,6 @@ OBJS = \
 	opclasscmds.o \
 	ora_partition.o \
 	operatorcmds.o \
-	ora_session.o \
 	ora_sysprivs.o \
 	ora_trigger.o \
 	policy.o \
@@ -58,6 +58,7 @@ OBJS = \
 	repack_worker.o \
 	schemacmds.o \
 	seclabel.o \
+	ora_session.o \
 	sequence.o \
 	sequence_xlog.o \
 	statscmds.o \

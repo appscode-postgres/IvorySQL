@@ -7,15 +7,46 @@
 --
 
 --
+-- Only the package of a context may set its attributes, so give the contexts of
+-- this test to one that passes everything on.
+--
+create package ctx_pkg is
+    procedure set_context(namespace varchar2, attribute varchar2, value varchar2);
+    procedure clear_context(namespace varchar2, attribute varchar2 default null);
+    procedure clear_all_context(namespace varchar2);
+end;
+/
+create package body ctx_pkg is
+    procedure set_context(namespace varchar2, attribute varchar2, value varchar2) is
+    begin
+        dbms_session.set_context(namespace, attribute, value);
+    end;
+    procedure clear_context(namespace varchar2, attribute varchar2 default null) is
+    begin
+        dbms_session.clear_context(namespace, attribute => attribute);
+    end;
+    procedure clear_all_context(namespace varchar2) is
+    begin
+        dbms_session.clear_all_context(namespace);
+    end;
+end;
+/
+create context app_ctx using ctx_pkg;
+create context ns2 using ctx_pkg;
+create context other_ns using ctx_pkg;
+create context app using ctx_pkg;
+create context rp_ns using ctx_pkg;
+
+--
 -- SET_CONTEXT + SYS_CONTEXT read-back
 --
-call dbms_session.set_context('app_ctx', 'user_id', '42');
-call dbms_session.set_context('app_ctx', 'role', 'manager');
+call ctx_pkg.set_context('app_ctx', 'user_id', '42');
+call ctx_pkg.set_context('app_ctx', 'role', 'manager');
 select sys_context('app_ctx', 'user_id') as user_id,
        sys_context('app_ctx', 'role')    as role;
 
 -- overwrite an existing attribute
-call dbms_session.set_context('app_ctx', 'user_id', '99');
+call ctx_pkg.set_context('app_ctx', 'user_id', '99');
 select sys_context('app_ctx', 'user_id') as user_id;
 
 -- unknown attribute / namespace returns NULL
@@ -27,19 +58,19 @@ select sys_context('no_such_ns', 'x') is null as ns_is_null;
 -- value set with one case is readable in any case, an overwrite in a different
 -- case hits the same entry, and CLEAR matches regardless of case.
 --
-call dbms_session.set_context('app_ctx', 'mixedAttr', 'mval');
+call ctx_pkg.set_context('app_ctx', 'mixedAttr', 'mval');
 select sys_context('APP_CTX', 'MIXEDATTR') as upper_read,
        sys_context('app_ctx', 'mixedattr') as lower_read,
        sys_context('App_Ctx', 'MixedAttr') as mixed_read;
 -- overwrite through a different case reaches the same entry
-call dbms_session.set_context('APP_CTX', 'MIXEDATTR', 'mval2');
+call ctx_pkg.set_context('APP_CTX', 'MIXEDATTR', 'mval2');
 select sys_context('app_ctx', 'mixedattr') as overwritten;
 -- clear single attribute using a different case
-call dbms_session.clear_context('app_ctx', 'MIXEDATTR');
+call ctx_pkg.clear_context('app_ctx', 'MIXEDATTR');
 select sys_context('app_ctx', 'mixedattr') is null as attr_cleared;
 -- clear whole namespace using a different case
-call dbms_session.set_context('Ns2', 'a', '1');
-call dbms_session.clear_context('NS2');
+call ctx_pkg.set_context('Ns2', 'a', '1');
+call ctx_pkg.clear_context('NS2');
 select sys_context('ns2', 'a') is null as ns2_cleared;
 
 -- read path: an over-long name (>= 256 bytes) cannot match any stored key,
@@ -51,20 +82,20 @@ select sys_context('app_ctx', repeat('y', 300)) is null as overlong_attr_is_null
 -- LIST_CONTEXT (order by for stable output).
 -- Note: stored names are folded to upper case, matching Oracle.
 --
-call dbms_session.set_context('other_ns', 'k1', 'v1');
+call ctx_pkg.set_context('other_ns', 'k1', 'v1');
 select * from sys.dbms_session_list_context() order by namespace, attribute;
 
 --
 -- CLEAR_CONTEXT: single attribute
 --
-call dbms_session.clear_context('app_ctx', 'role');
+call ctx_pkg.clear_context('app_ctx', 'role');
 select sys_context('app_ctx', 'role') is null as role_cleared;
 select sys_context('app_ctx', 'user_id') as user_id_still_there;
 
 --
 -- CLEAR_CONTEXT: whole namespace (attribute omitted)
 --
-call dbms_session.clear_context('app_ctx');
+call ctx_pkg.clear_context('app_ctx');
 select sys_context('app_ctx', 'user_id') is null as app_ctx_cleared;
 -- other_ns is untouched
 select sys_context('other_ns', 'k1') as other_ns_value;
@@ -72,7 +103,7 @@ select sys_context('other_ns', 'k1') as other_ns_value;
 --
 -- CLEAR_ALL_CONTEXT
 --
-call dbms_session.clear_all_context('other_ns');
+call ctx_pkg.clear_all_context('other_ns');
 select sys_context('other_ns', 'k1') is null as other_ns_cleared;
 select count(*) as remaining from sys.dbms_session_list_context();
 
@@ -89,17 +120,17 @@ create policy p_owner on docs using (owner = sys_context('app', 'usr'));
 create role dbms_sess_rls nosuperuser;
 grant select on docs to dbms_sess_rls;
 
-call dbms_session.set_context('app', 'usr', 'alice');
+call ctx_pkg.set_context('app', 'usr', 'alice');
 set role dbms_sess_rls;
 select * from docs order by id;          -- only alice's row
 reset role;
 
-call dbms_session.set_context('app', 'usr', 'bob');
+call ctx_pkg.set_context('app', 'usr', 'bob');
 set role dbms_sess_rls;
 select * from docs order by id;          -- only bob's row
 reset role;
 
-call dbms_session.clear_context('app');
+call ctx_pkg.clear_context('app');
 set role dbms_sess_rls;
 select * from docs order by id;          -- predicate NULL -> no rows
 reset role;
@@ -107,7 +138,7 @@ reset role;
 --
 -- DISCARD ALL clears session context (connection-pool safety)
 --
-call dbms_session.set_context('app', 'usr', 'carol');
+call ctx_pkg.set_context('app', 'usr', 'carol');
 select sys_context('app', 'usr') as before_discard;
 discard all;
 select sys_context('app', 'usr') is null as after_discard;
@@ -151,8 +182,14 @@ call dbms_session.reset_package();
 SELECT rp_pkg.get_n;
 
 -- reset_package must not touch application-context values (non-package session state)
-call dbms_session.set_context('rp_ns', 'key', 'preserved');
+call ctx_pkg.set_context('rp_ns', 'key', 'preserved');
 call dbms_session.reset_package();
 select sys_context('rp_ns', 'key') as ctx_after_reset;
 
 DROP PACKAGE rp_pkg;
+drop context app_ctx;
+drop context ns2;
+drop context other_ns;
+drop context app;
+drop context rp_ns;
+drop package ctx_pkg;

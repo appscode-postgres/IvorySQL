@@ -514,6 +514,70 @@ COMMIT;                                                       -- both succeed
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-context">
+  <title>Application Contexts</title>
+
+<synopsis>
+CREATE [ OR REPLACE ] CONTEXT <replaceable>namespace</replaceable> USING [ <replaceable>schema</replaceable>. ] <replaceable>package</replaceable> [ ACCESSED LOCALLY ]
+DROP CONTEXT [ IF EXISTS ] <replaceable>namespace</replaceable>
+SYS_CONTEXT(<replaceable>namespace</replaceable>, <replaceable>attribute</replaceable> [, <replaceable>length</replaceable> ])
+</synopsis>
+
+  <para>
+   A context has attributes with values that last as long as the session, and
+   that <function>SYS_CONTEXT</function> reads.  Row-level security policies
+   often use them, so not everybody may set them:
+   <literal>DBMS_SESSION.SET_CONTEXT</literal>,
+   <literal>CLEAR_CONTEXT</literal> and <literal>CLEAR_ALL_CONTEXT</literal>
+   only work if the package of the context has called them, directly or through
+   other routines.  This also applies to superusers.  The package can also be a
+   standalone function or procedure, and it must be written in
+   <acronym>PL/iSQL</acronym>.  As in <productname>Oracle</productname>, it
+   doesn't have to exist when the context is created, and the context keeps the
+   name only: whoever can create a routine with that name in that schema can set
+   the attributes.  <literal>CLIENTCONTEXT</literal> is a context that always
+   exists, and everybody can set its attributes.
+  </para>
+
+  <para>
+   Upper and lower case make no difference in the names of contexts and
+   attributes.  A context belongs to the database, not to a schema.  Creating one
+   needs the <literal>CREATE</literal> privilege on the database, where
+   <productname>Oracle</productname> has the system privilege <literal>CREATE
+   ANY CONTEXT</literal>.  <literal>ACCESSED GLOBALLY</literal> and
+   <literal>INITIALIZED</literal> are not supported.  The views
+   <literal>SESSION_CONTEXT</literal>, <literal>ALL_CONTEXT</literal> and
+   <literal>DBA_CONTEXT</literal> show the attributes and the contexts.
+  </para>
+
+  <para>
+   If there is no context <replaceable>namespace</replaceable>,
+   <function>SYS_CONTEXT</function> returns null.  Earlier versions returned the
+   configuration parameter
+   <literal><replaceable>namespace</replaceable>.<replaceable>attribute</replaceable></literal>
+   then, which every user can set.
+  </para>
+
+  <para>
+   The result of <function>SYS_CONTEXT</function> is cut off after
+   <replaceable>length</replaceable> bytes, which can be up to 4000.  The default
+   is 256.  The namespace <literal>USERENV</literal> has information about the
+   session, such as <literal>SESSION_USER</literal>,
+   <literal>CURRENT_SCHEMA</literal>, <literal>IP_ADDRESS</literal>,
+   <literal>SID</literal> or <literal>CLIENT_IDENTIFIER</literal>.  Attributes
+   that have no meaning here are null, and unknown ones are an error.  The
+   namespace <literal>SYS_SESSION_ROLES</literal> tells whether a role is
+   enabled.
+  </para>
+
+  <para>
+   <literal>DBMS_SESSION.SET_ROLE</literal> is the command <command>SET
+   ROLE</command>, and so it changes the current user, while
+   <productname>Oracle</productname> adds the privileges of the role to those of
+   the user.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-lob">
   <title>LOBs and <literal>DBMS_LOB</literal></title>
 

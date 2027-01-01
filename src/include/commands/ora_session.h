@@ -25,5 +25,6 @@ typedef enum
 extern PGDLLIMPORT int ora_session_constraints;
 
 extern void ExecAlterSession(List *settings);
+extern char *OraDatabaseLocale(void);
 
 #endif							/* ORA_SESSION_H */

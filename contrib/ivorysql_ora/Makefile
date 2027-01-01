@@ -27,6 +27,7 @@ OBJS = \
 	src/builtin_functions/numeric_datatype_functions.o \
 	src/builtin_functions/number_math_functions.o \
 	src/builtin_functions/misc_functions.o \
+	src/builtin_functions/sys_context.o \
 	src/builtin_functions/conversion_functions.o \
 	src/builtin_functions/aggregate_functions.o \
 	src/builtin_packages/utl_raw/utl_raw.o \
@@ -65,6 +66,7 @@ ivorysql_ora--1.1--1.2.sql: src/datatype/datatype--1.1--1.2.sql \
 	src/builtin_functions/builtin_functions--1.1--1.2.sql \
 	src/sysview/sysview--1.1--1.2.sql \
 	src/sysview/dictionary--1.1--1.2.sql \
+	src/builtin_packages/dbms_session/dbms_session--1.1--1.2.sql \
 	src/builtin_packages/dbms_lob/dbms_lob--1.1--1.2.sql \
 	src/builtin_packages/utl_raw/utl_raw--1.1--1.2.sql \
 	src/builtin_packages/dbms_db_version/dbms_db_version--1.1--1.2.sql
@@ -148,6 +150,7 @@ ORA_REGRESS = \
 	dbms_lob_table \
 	alter_session \
 	client_login \
+	ora_context \
 	dbms_db_version
 
 TAP_TESTS = 1

@@ -208,7 +208,7 @@ CONTEXT:  PL/iSQL function dn_app.f_missing() line 3 at SQL statement
 SELECT dn_app.f_schema() FROM dual;
          f_schema         
 --------------------------
- dn_app, dn_app, dn_other
+ dn_app, DN_APP, dn_other
 (1 row)
 
 SELECT dn_app.pk.f(), dn_app.pk.f_private(), dn_app.pk.f_cursor(), dn_app.pk_poly.f(1), dn_app.pk_invoker.f() FROM dual;
@@ -264,7 +264,7 @@ SELECT t.o.f() FROM (SELECT dn_app.obj(5) o FROM dual) t;
 SELECT dn_app.f_schema() FROM dual;
          f_schema         
 --------------------------
- dn_app, dn_app, dn_empty
+ dn_app, DN_APP, dn_empty
 (1 row)
 
 SELECT dn_app.f_invoker() FROM dual;

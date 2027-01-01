@@ -314,6 +314,7 @@ static void dumpFunc(Archive *fout, const FuncInfo *finfo);
 static void dumpPackage(Archive *fout, const PkgInfo *pkginfo);
 static void dumpPackageBody(Archive *fout, const PkgBodyInfo *bodyinfo);
 static void dumpSynonym(Archive *fout, const SynonymInfo *syninfo);
+static void dumpContext(Archive *fout, const ContextInfo *ctxinfo);
 static void dumpCast(Archive *fout, const CastInfo *cast);
 static void dumpTransform(Archive *fout, const TransformInfo *transform);
 static void dumpOpr(Archive *fout, const OprInfo *oprinfo);
@@ -7893,6 +7894,67 @@ getSynonyms(Archive *fout)
 }
 
 
+/*
+ * getContexts:
+ *	  read all application contexts in the system catalogs
+ */
+void
+getContexts(Archive *fout)
+{
+	PGresult   *res;
+	int			ntups;
+	ContextInfo *ctxinfo;
+	int			i_tableoid;
+	int			i_oid;
+	int			i_ctxname;
+	int			i_ctxowner;
+	int			i_ctxschema;
+	int			i_ctxpackage;
+
+	/* The catalog does not exist in all versions */
+	res = ExecuteSqlQuery(fout,
+						  "SELECT 1 FROM pg_catalog.pg_class c "
+						  "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+						  "WHERE n.nspname = 'pg_catalog' AND c.relname = 'pg_context'",
+						  PGRES_TUPLES_OK);
+	ntups = PQntuples(res);
+	PQclear(res);
+	if (ntups == 0)
+		return;
+
+	res = ExecuteSqlQuery(fout,
+						  "SELECT tableoid, oid, ctxname, ctxowner, "
+						  "ctxschema, ctxpackage "
+						  "FROM pg_catalog.pg_context",
+						  PGRES_TUPLES_OK);
+	ntups = PQntuples(res);
+	ctxinfo = pg_malloc0_array(ContextInfo, ntups);
+
+	i_tableoid = PQfnumber(res, "tableoid");
+	i_oid = PQfnumber(res, "oid");
+	i_ctxname = PQfnumber(res, "ctxname");
+	i_ctxowner = PQfnumber(res, "ctxowner");
+	i_ctxschema = PQfnumber(res, "ctxschema");
+	i_ctxpackage = PQfnumber(res, "ctxpackage");
+
+	for (int i = 0; i < ntups; i++)
+	{
+		ctxinfo[i].dobj.objType = DO_CONTEXT;
+		ctxinfo[i].dobj.catId.tableoid = atooid(PQgetvalue(res, i, i_tableoid));
+		ctxinfo[i].dobj.catId.oid = atooid(PQgetvalue(res, i, i_oid));
+		AssignDumpId(&ctxinfo[i].dobj);
+		ctxinfo[i].dobj.name = pg_strdup(PQgetvalue(res, i, i_ctxname));
+		ctxinfo[i].rolname = getRoleName(PQgetvalue(res, i, i_ctxowner));
+		ctxinfo[i].pkgschema = pg_strdup(PQgetvalue(res, i, i_ctxschema));
+		ctxinfo[i].pkgname = pg_strdup(PQgetvalue(res, i, i_ctxpackage));
+
+		/* Decide whether we want to dump it */
+		selectDumpableObject(&(ctxinfo[i].dobj), fout);
+	}
+
+	PQclear(res);
+}
+
  /* getRelationStatistics
  *    register the statistics object as a dependent of the relation.
  *
@@ -12702,6 +12764,9 @@ dumpDumpableObject(Archive *fout, DumpableObject *dobj)
 		case DO_SYNONYM:
 			dumpSynonym(fout, (const SynonymInfo *) dobj);
 			break;
+		case DO_CONTEXT:
+			dumpContext(fout, (const ContextInfo *) dobj);
+			break;
 		case DO_FUNC:
 			dumpFunc(fout, (const FuncInfo *) dobj);
 			break;
@@ -14894,6 +14959,53 @@ dumpSynonym(Archive *fout, const SynonymInfo *syninfo)
 	destroyPQExpBuffer(delq);
 	free(qname);
 	free(qsynname);
+}
+
+/*
+ * dumpContext:
+ *	  dump out one application context
+ */
+static void
+dumpContext(Archive *fout, const ContextInfo *ctxinfo)
+{
+	DumpOptions *dopt = fout->dopt;
+	char	   *qname;
+	PQExpBuffer q;
+	PQExpBuffer delq;
+
+	/* Do nothing if not dumping schema */
+	if (!dopt->dumpSchema)
+		return;
+
+	qname = pg_strdup(fmtId(ctxinfo->dobj.name));
+	q = createPQExpBuffer();
+	delq = createPQExpBuffer();
+
+	appendPQExpBuffer(q, "CREATE CONTEXT %s USING ", qname);
+	appendPQExpBuffer(q, "%s;\n",
+					  fmtQualifiedId(ctxinfo->pkgschema, ctxinfo->pkgname));
+	appendPQExpBuffer(delq, "DROP CONTEXT %s;\n", qname);
+
+	if (dopt->binary_upgrade)
+		binary_upgrade_extension_member(q, &ctxinfo->dobj,
+										"CONTEXT", qname, NULL);
+
+	if (ctxinfo->dobj.dump & DUMP_COMPONENT_DEFINITION)
+		ArchiveEntry(fout, ctxinfo->dobj.catId, ctxinfo->dobj.dumpId,
+					 ARCHIVE_OPTS(.tag = ctxinfo->dobj.name,
+								  .owner = ctxinfo->rolname,
+								  .description = "CONTEXT",
+								  .section = SECTION_PRE_DATA,
+								  .createStmt = q->data,
+								  .dropStmt = delq->data));
+
+	if (ctxinfo->dobj.dump & DUMP_COMPONENT_COMMENT)
+		dumpComment(fout, "CONTEXT", qname, NULL, ctxinfo->rolname,
+					ctxinfo->dobj.catId, 0, ctxinfo->dobj.dumpId);
+
+	destroyPQExpBuffer(q);
+	destroyPQExpBuffer(delq);
+	free(qname);
 }
 
 /*
@@ -22275,6 +22387,7 @@ addBoundaryDependencies(DumpableObject **dobjs, int numObjs,
 			case DO_PACKAGE:
 			case DO_PACKAGE_BODY:
 			case DO_SYNONYM:
+			case DO_CONTEXT:
 			case DO_FUNC:
 			case DO_AGG:
 			case DO_OPERATOR:

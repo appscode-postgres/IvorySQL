@@ -1921,7 +1921,7 @@ FROM sys.session_privs p;
 /*
  * The locale that the database sorts and compares strings by, or NULL if it
  * does that in binary order.  ALTER SESSION SET NLS_SORT = BINARY must agree;
- * see database_order_is_binary().
+ * see OraDatabaseLocale().
  */
 CREATE VIEW sys._ora_database_order AS
 SELECT CASE WHEN d.datlocprovider = 'b' OR d.datlocprovider = 'c'
@@ -1929,6 +1929,27 @@ SELECT CASE WHEN d.datlocprovider = 'b' OR d.datlocprovider = 'c'
 	THEN NULL ELSE COALESCE(d.datlocale, d.datcollate) END AS locale
 FROM pg_catalog.pg_database d
 WHERE d.datname = pg_catalog.current_database();
+
+/* Application contexts, see CREATE CONTEXT */
+CREATE VIEW sys.session_context AS
+SELECT c.namespace::sys.oravarcharbyte(128) AS namespace, c.attribute::sys.oravarcharbyte(128) AS attribute,
+	c.value::sys.oravarcharbyte(4000) AS value
+FROM sys.ora_dbms_session_list_context() c;
+
+CREATE VIEW sys.dba_context AS
+SELECT pg_catalog.upper(c.ctxname)::sys.oravarcharbyte(128) AS namespace,
+	sys._ora_name(c.ctxschema)::sys.oravarcharbyte(128) AS schema,
+	sys._ora_name(c.ctxpackage)::sys.oravarcharbyte(128) AS package,
+	'ACCESSED LOCALLY'::sys.oravarcharbyte(22) AS type,
+	0::sys.number AS origin_con_id,
+	'YES'::sys.oravarcharbyte(5) AS tracking
+FROM pg_catalog.pg_context c;
+
+/* Those with attributes in this session */
+CREATE VIEW sys.all_context AS
+SELECT c.namespace, c.schema, c.package
+FROM sys.dba_context c
+WHERE c.namespace::pg_catalog.text IN (SELECT s.namespace FROM sys.ora_dbms_session_list_context() s);
 
 /* Settings of the national language support */
 CREATE VIEW sys._ora_nls_parameter_list AS
@@ -2111,7 +2132,7 @@ CREATE VIEW sys.v$session AS SELECT
 	(pg_catalog.decode(pg_catalog.lpad(pg_catalog.to_hex(a.pid), 16, '0'), 'hex'))::sys.raw(8) AS saddr,
 	a.pid::sys.number AS sid,
 	sys._ora_session_serial(a.backend_start)::sys.number AS U&"serial#",
-	NULL::sys.number AS audsid,
+	((pg_catalog.floor(EXTRACT(epoch FROM a.backend_start))::pg_catalog.int8 << 22) + a.pid)::sys.number AS audsid,
 	(pg_catalog.decode(pg_catalog.lpad(pg_catalog.to_hex(a.pid), 16, '0'), 'hex'))::sys.raw(8) AS paddr,
 	(a.usesysid::pg_catalog.int8)::sys.number AS U&"user#",
 	sys._ora_name(a.usename)::sys.oravarcharbyte(128) AS username,
@@ -2332,7 +2353,7 @@ END
 $$;
 
 GRANT SELECT ON sys.all_users, sys.dba_users, sys.user_users, sys.dba_role_privs, sys.user_role_privs,
-	sys.session_roles, sys.session_privs, sys.user_sys_privs, sys.nls_session_parameters, sys.nls_database_parameters,
+	sys.session_roles, sys.session_privs, sys.session_context, sys.all_context, sys.dba_context, sys.user_sys_privs, sys.nls_session_parameters, sys.nls_database_parameters,
 	sys.v$nls_parameters, sys.v$version, sys.product_component_version, sys.v$instance, sys.v$database,
 	sys.v$session, sys.v$process, sys.v$parameter, sys._ora_dictionary, sys._ora_dict_columns,
 	sys._ora_global_name TO PUBLIC;
@@ -2343,6 +2364,9 @@ COMMENT ON VIEW sys.user_users IS 'The current user';
 COMMENT ON VIEW sys.dba_role_privs IS 'Roles granted to users and roles';
 COMMENT ON VIEW sys.user_role_privs IS 'Roles granted to the current user';
 COMMENT ON VIEW sys.session_roles IS 'Roles enabled in the session';
+COMMENT ON VIEW sys.session_context IS 'Attributes of application contexts in the session';
+COMMENT ON VIEW sys.all_context IS 'Application contexts that have attributes in the session';
+COMMENT ON VIEW sys.dba_context IS 'Application contexts';
 COMMENT ON VIEW sys.session_privs IS 'System privileges of the current user';
 COMMENT ON VIEW sys.user_sys_privs IS 'System privileges of the current user, with ADMIN OPTION';
 COMMENT ON VIEW sys.nls_session_parameters IS 'NLS parameters of the session';

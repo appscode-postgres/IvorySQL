@@ -1,0 +1,434 @@
+--
+-- CREATE CONTEXT, DBMS_SESSION and SYS_CONTEXT
+--
+CREATE ROLE regress_ctx_app;
+CREATE ROLE regress_ctx_user;
+CREATE ROLE regress_ctx_role;
+CREATE SCHEMA regress_ctx AUTHORIZATION regress_ctx_app;
+GRANT USAGE ON SCHEMA regress_ctx TO PUBLIC;
+GRANT EXECUTE ON PACKAGE dbms_session TO regress_ctx_app, regress_ctx_user;
+-- who may create one
+SET ROLE regress_ctx_app;
+CREATE CONTEXT Regress_Ctx_Hr USING regress_ctx.hr_pkg;
+ERROR:  permission denied for database contrib_regression
+RESET ROLE;
+DO $$ BEGIN EXECUTE 'GRANT CREATE ON DATABASE ' || quote_ident(current_database()) || ' TO regress_ctx_app'; END $$;
+/
+SET ROLE regress_ctx_app;
+CREATE CONTEXT Regress_Ctx_Hr USING regress_ctx.hr_pkg;
+CREATE CONTEXT regress_ctx_hr USING regress_ctx.hr_pkg;
+ERROR:  context "regress_ctx_hr" already exists
+CREATE OR REPLACE CONTEXT regress_ctx_hr USING regress_ctx.hr_pkg ACCESSED LOCALLY;
+CREATE CONTEXT regress_ctx_g USING regress_ctx.hr_pkg ACCESSED GLOBALLY;
+ERROR:  only contexts that are local to a session are supported
+LINE 1: ...TE CONTEXT regress_ctx_g USING regress_ctx.hr_pkg ACCESSED G...
+                                                             ^
+CREATE CONTEXT regress_ctx_g USING regress_ctx.hr_pkg INITIALIZED EXTERNALLY;
+ERROR:  only contexts that are local to a session are supported
+LINE 1: ...TE CONTEXT regress_ctx_g USING regress_ctx.hr_pkg INITIALIZE...
+                                                             ^
+CREATE CONTEXT regress_ctx_g USING regress_ctx.hr_pkg SOMETHING ELSE;
+ERROR:  syntax error at or near "ELSE"
+LINE 1: ...NTEXT regress_ctx_g USING regress_ctx.hr_pkg SOMETHING ELSE;
+                                                                  ^
+CREATE CONTEXT userenv USING regress_ctx.hr_pkg;
+ERROR:  context name "userenv" is reserved
+CREATE CONTEXT ClientContext USING regress_ctx.hr_pkg;
+ERROR:  context name "clientcontext" is reserved
+CREATE CONTEXT regress_ctx_proc USING regress_ctx.set_it;
+CREATE PACKAGE regress_ctx.hr_pkg IS
+  PROCEDURE login(who varchar2);
+  PROCEDURE login_by_helper(who varchar2);
+  PROCEDURE logout;
+  FUNCTION f(who varchar2) RETURN varchar2;
+END;
+/
+CREATE PROCEDURE regress_ctx.helper(who varchar2) IS
+BEGIN
+  DBMS_SESSION.SET_CONTEXT('regress_ctx_hr', 'helper', who);
+END;
+/
+CREATE PACKAGE BODY regress_ctx.hr_pkg IS
+  PROCEDURE login(who varchar2) IS
+  BEGIN
+    DBMS_SESSION.SET_CONTEXT('REGRESS_CTX_HR', 'who', who);
+  END;
+  PROCEDURE login_by_helper(who varchar2) IS
+  BEGIN
+    helper(who);
+  END;
+  PROCEDURE logout IS
+  BEGIN
+    DBMS_SESSION.CLEAR_ALL_CONTEXT('regress_ctx_hr');
+  END;
+  FUNCTION f(who varchar2) RETURN varchar2 IS
+    PROCEDURE nested IS
+    BEGIN
+      DBMS_SESSION.SET_CONTEXT('regress_ctx_hr', 'nested', who);
+    END;
+  BEGIN
+    nested;
+    RETURN SYS_CONTEXT('regress_ctx_hr', 'nested');
+  END;
+END;
+/
+CREATE PROCEDURE regress_ctx.set_it(v varchar2) IS
+BEGIN
+  DBMS_SESSION.SET_CONTEXT('regress_ctx_proc', 'v', v);
+END;
+/
+GRANT EXECUTE ON PACKAGE regress_ctx.hr_pkg TO regress_ctx_user;
+CREATE TABLE regress_ctx.emp (name varchar2(20), owner varchar2(20));
+INSERT INTO regress_ctx.emp VALUES ('a', 'ann'), ('b', 'bob');
+ALTER TABLE regress_ctx.emp ENABLE ROW LEVEL SECURITY;
+CREATE POLICY p ON regress_ctx.emp USING (owner = SYS_CONTEXT('regress_ctx_hr', 'who'));
+GRANT SELECT ON regress_ctx.emp TO regress_ctx_user;
+SELECT namespace, schema, package, type FROM dba_context WHERE namespace LIKE 'REGRESS%' ORDER BY 1;
+    namespace     |   schema    | package |       type       
+------------------+-------------+---------+------------------
+ REGRESS_CTX_HR   | REGRESS_CTX | HR_PKG  | ACCESSED LOCALLY
+ REGRESS_CTX_PROC | REGRESS_CTX | SET_IT  | ACCESSED LOCALLY
+(2 rows)
+
+-- only the package can set it, directly or through what it calls
+SET ROLE regress_ctx_user;
+SELECT * FROM regress_ctx.emp;
+ name | owner 
+------+-------
+(0 rows)
+
+CALL regress_ctx.hr_pkg.login('ann');
+SELECT * FROM regress_ctx.emp;
+ name | owner 
+------+-------
+ a    | ann
+(1 row)
+
+CALL DBMS_SESSION.SET_CONTEXT('regress_ctx_hr', 'who', 'bob');
+ERROR:  permission denied for context regress_ctx_hr
+DETAIL:  Only "regress_ctx.hr_pkg" can change its attributes.
+CONTEXT:  SQL statement "SELECT sys.ora_dbms_session_set_context(namespace, attribute, value)"
+PL/iSQL function sys.dbms_session.set_context line 9 at PERFORM
+CALL DBMS_SESSION.CLEAR_CONTEXT('regress_ctx_hr');
+ERROR:  permission denied for context regress_ctx_hr
+DETAIL:  Only "regress_ctx.hr_pkg" can change its attributes.
+CONTEXT:  SQL statement "SELECT sys.ora_dbms_session_clear_context(namespace, attribute)"
+PL/iSQL function sys.dbms_session.clear_context line 21 at PERFORM
+CALL DBMS_SESSION.CLEAR_ALL_CONTEXT('regress_ctx_hr');
+ERROR:  permission denied for context regress_ctx_hr
+DETAIL:  Only "regress_ctx.hr_pkg" can change its attributes.
+CONTEXT:  SQL statement "SELECT sys.ora_dbms_session_clear_all_context(namespace)"
+PL/iSQL function sys.dbms_session.clear_all_context line 26 at PERFORM
+SELECT sys.ora_dbms_session_set_context('regress_ctx_hr', 'who', 'bob');
+ERROR:  permission denied for context regress_ctx_hr
+DETAIL:  Only "regress_ctx.hr_pkg" can change its attributes.
+BEGIN
+  DBMS_SESSION.SET_CONTEXT('regress_ctx_hr', 'who', 'bob');
+END;
+/
+ERROR:  permission denied for context regress_ctx_hr
+DETAIL:  Only "regress_ctx.hr_pkg" can change its attributes.
+CONTEXT:  SQL statement "SELECT sys.ora_dbms_session_set_context(namespace, attribute, value)"
+PL/iSQL function sys.dbms_session.set_context line 9 at PERFORM
+SQL statement "CALL DBMS_SESSION.SET_CONTEXT('regress_ctx_hr', 'who', 'bob')"
+PL/iSQL function inline_code_block line 2 at CALL
+-- a package with the same name somewhere else doesn't count, and neither does
+-- a setting of the server
+CREATE PACKAGE pg_temp.hr_pkg IS PROCEDURE login(who varchar2); END;
+/
+CREATE PACKAGE BODY pg_temp.hr_pkg IS
+  PROCEDURE login(who varchar2) IS
+  BEGIN
+    DBMS_SESSION.SET_CONTEXT('regress_ctx_hr', 'who', who);
+  END;
+END;
+/
+-- the context of the message has the number of the temporary schema
+\set VERBOSITY terse
+CALL pg_temp.hr_pkg.login('bob');
+ERROR:  permission denied for context regress_ctx_hr
+\set VERBOSITY default
+SET regress_ctx_hr.who = 'bob';
+SET regress_ctx_hr.other = 'set';
+SELECT SYS_CONTEXT('regress_ctx_hr', 'who') AS who, SYS_CONTEXT('regress_ctx_hr', 'other') AS other FROM dual;
+ who | other 
+-----+-------
+ ann | 
+(1 row)
+
+SELECT * FROM regress_ctx.emp;
+ name | owner 
+------+-------
+ a    | ann
+(1 row)
+
+CALL regress_ctx.hr_pkg.login_by_helper('x');
+SELECT regress_ctx.hr_pkg.f('y') FROM dual;
+ f 
+---
+ y
+(1 row)
+
+SELECT * FROM session_context ORDER BY 1, 2;
+   namespace    | attribute | value 
+----------------+-----------+-------
+ REGRESS_CTX_HR | HELPER    | x
+ REGRESS_CTX_HR | NESTED    | y
+ REGRESS_CTX_HR | WHO       | ann
+(3 rows)
+
+SELECT * FROM all_context;
+   namespace    |   schema    | package 
+----------------+-------------+---------
+ REGRESS_CTX_HR | REGRESS_CTX | HR_PKG
+(1 row)
+
+CREATE OR REPLACE CONTEXT regress_ctx_hr USING regress_ctx_user.mine;
+ERROR:  permission denied for database contrib_regression
+DROP CONTEXT regress_ctx_hr;
+ERROR:  must be owner of context regress_ctx_hr
+RESET ROLE;
+-- superusers are no exception
+CALL DBMS_SESSION.SET_CONTEXT('regress_ctx_hr', 'who', 'bob');
+ERROR:  permission denied for context regress_ctx_hr
+DETAIL:  Only "regress_ctx.hr_pkg" can change its attributes.
+CONTEXT:  SQL statement "SELECT sys.ora_dbms_session_set_context(namespace, attribute, value)"
+PL/iSQL function sys.dbms_session.set_context line 9 at PERFORM
+CALL regress_ctx.helper('z');
+ERROR:  permission denied for context regress_ctx_hr
+DETAIL:  Only "regress_ctx.hr_pkg" can change its attributes.
+CONTEXT:  SQL statement "SELECT sys.ora_dbms_session_set_context(namespace, attribute, value)"
+PL/iSQL function sys.dbms_session.set_context line 9 at PERFORM
+SQL statement "CALL DBMS_SESSION.SET_CONTEXT('regress_ctx_hr', 'helper', who)"
+PL/iSQL function regress_ctx.helper(varchar2) line 2 at CALL
+CALL regress_ctx.set_it('procedure');
+SELECT SYS_CONTEXT('regress_ctx_proc', 'v') FROM dual;
+ sys_context 
+-------------
+ procedure
+(1 row)
+
+CALL regress_ctx.hr_pkg.logout();
+SELECT * FROM session_context ORDER BY 1, 2;
+    namespace     | attribute |   value   
+------------------+-----------+-----------
+ REGRESS_CTX_PROC | V         | procedure
+(1 row)
+
+-- there must be a context, but CLIENTCONTEXT is for everybody
+CALL DBMS_SESSION.SET_CONTEXT('regress_ctx_none', 'a', 'b');
+ERROR:  permission denied for context regress_ctx_none
+DETAIL:  There is no such context.
+HINT:  Use CREATE CONTEXT to say which package may set its attributes.
+CONTEXT:  SQL statement "SELECT sys.ora_dbms_session_set_context(namespace, attribute, value)"
+PL/iSQL function sys.dbms_session.set_context line 9 at PERFORM
+CALL DBMS_SESSION.SET_CONTEXT('clientcontext', 'a', 'b');
+CALL DBMS_SESSION.SET_CONTEXT('clientcontext', 'c', 'd');
+SELECT SYS_CONTEXT('CLIENTCONTEXT', 'A') FROM dual;
+ sys_context 
+-------------
+ b
+(1 row)
+
+CALL DBMS_SESSION.SET_CONTEXT('clientcontext', 'a', 'b', 'somebody');
+ERROR:  USERNAME and CLIENT_ID of DBMS_SESSION.SET_CONTEXT are not supported
+DETAIL:  They are for contexts that are accessed globally.
+CONTEXT:  PL/iSQL function sys.dbms_session.set_context line 5 at RAISE
+CALL DBMS_SESSION.CLEAR_CONTEXT('clientcontext', 'a');
+ERROR:  CLIENT_IDENTIFIER of DBMS_SESSION.CLEAR_CONTEXT is not supported
+DETAIL:  It is for contexts that are accessed globally.
+HINT:  The attribute is the third argument.
+CONTEXT:  PL/iSQL function sys.dbms_session.clear_context line 16 at RAISE
+CALL DBMS_SESSION.CLEAR_CONTEXT('clientcontext', attribute => 'a');
+CALL DBMS_SESSION.CLEAR_CONTEXT('clientcontext', NULL, 'x');
+DECLARE
+  l DBMS_SESSION.AppCtxTabTyp;
+  n number;
+BEGIN
+  DBMS_SESSION.LIST_CONTEXT(l, n);
+  FOR i IN 1..n LOOP
+    RAISE NOTICE '% % %', l(i).namespace, l(i).attribute, l(i).value;
+  END LOOP;
+END;
+/
+NOTICE:  CLIENTCONTEXT C d
+NOTICE:  REGRESS_CTX_PROC V procedure
+-- results have at most 256 bytes, unless the call says something else
+CALL DBMS_SESSION.SET_CONTEXT('clientcontext', 'long', RPAD('x', 3000, 'x'));
+SELECT LENGTH(SYS_CONTEXT('clientcontext', 'long')) AS l1, LENGTH(SYS_CONTEXT('clientcontext', 'long', 1000)) AS l2,
+  LENGTH(SYS_CONTEXT('clientcontext', 'long', 4000)) AS l3, LENGTH(SYS_CONTEXT('clientcontext', 'long', 4001)) AS l4,
+  LENGTH(SYS_CONTEXT('clientcontext', 'long', 0)) AS l5 FROM dual;
+ l1  | l2  | l3  | l4  | l5 
+-----+-----+-----+-----+----
+ 256 | 256 | 256 | 256 |  0
+(1 row)
+
+-- a namespace that doesn't exist, also if there is a setting of that name
+SET regress_ctx_guc.a = 'from a setting';
+SELECT SYS_CONTEXT('regress_ctx_guc', 'a') IS NULL AS is_null FROM dual;
+ is_null 
+---------
+ t
+(1 row)
+
+-- USERENV
+SELECT SYS_CONTEXT('USERENV', 'CURRENT_USER') = USER AS cu, SYS_CONTEXT('userenv', 'session_user') = USER AS su,
+  SYS_CONTEXT('USERENV', 'PROXY_USER') IS NULL AS pu, SYS_CONTEXT('USERENV', 'SID') = pg_backend_pid() AS sid,
+  SYS_CONTEXT('USERENV', 'DB_NAME') = (SELECT name FROM v$database) AS db,
+  SYS_CONTEXT('USERENV', 'INSTANCE_NAME') = (SELECT instance_name FROM v$instance) AS inst,
+  SYS_CONTEXT('USERENV', 'SESSIONID') = (SELECT audsid FROM v$session WHERE sid = pg_backend_pid()) AS sessionid,
+  SYS_CONTEXT('USERENV', 'NLS_SORT') = (SELECT value FROM nls_session_parameters WHERE parameter = 'NLS_SORT') AS sort
+FROM dual;
+ cu | su | pu | sid | db | inst | sessionid | sort 
+----+----+----+-----+----+------+-----------+------
+ t  | t  | t  | t   | t  | t    | t         | t
+(1 row)
+
+SELECT SYS_CONTEXT('USERENV', 'LANGUAGE') AS language, SYS_CONTEXT('USERENV', 'LANG') AS lang,
+  SYS_CONTEXT('USERENV', 'NLS_TERRITORY') AS territory, SYS_CONTEXT('USERENV', 'CURRENT_EDITION_NAME') AS edition,
+  SYS_CONTEXT('USERENV', 'INSTANCE') AS instance, SYS_CONTEXT('USERENV', 'ISDBA') AS isdba FROM dual;
+         language          | lang | territory | edition  | instance | isdba 
+---------------------------+------+-----------+----------+----------+-------
+ AMERICAN_AMERICA.AL32UTF8 | US   | AMERICA   | ORA$BASE | 1        | TRUE
+(1 row)
+
+SELECT SYS_CONTEXT('USERENV', 'NO_SUCH_THING') FROM dual;
+ERROR:  invalid USERENV parameter: NO_SUCH_THING
+SET ROLE regress_ctx_user;
+SELECT SYS_CONTEXT('USERENV', 'CURRENT_USER') AS cu, SYS_CONTEXT('USERENV', 'ISDBA') AS isdba,
+  SYS_CONTEXT('USERENV', 'ORACLE_HOME') AS home FROM dual;
+        cu        | isdba | home 
+------------------+-------+------
+ REGRESS_CTX_USER | FALSE | 
+(1 row)
+
+RESET ROLE;
+CALL DBMS_SESSION.SET_IDENTIFIER('Client 1');
+SELECT SYS_CONTEXT('USERENV', 'CLIENT_IDENTIFIER') FROM dual;
+ sys_context 
+-------------
+ Client 1
+(1 row)
+
+CALL DBMS_SESSION.CLEAR_IDENTIFIER();
+SELECT SYS_CONTEXT('USERENV', 'CLIENT_IDENTIFIER') IS NULL AS cleared FROM dual;
+ cleared 
+---------
+ t
+(1 row)
+
+-- roles
+GRANT regress_ctx_role TO regress_ctx_user;
+GRANT EXECUTE ON PACKAGE dbms_session TO regress_ctx_role;
+SET ROLE regress_ctx_user;
+BEGIN
+  RAISE NOTICE '% % %', DBMS_SESSION.IS_ROLE_ENABLED('regress_ctx_role'),
+    DBMS_SESSION.IS_ROLE_ENABLED('regress_ctx_app'), DBMS_SESSION.IS_ROLE_ENABLED('regress_ctx_nobody');
+END;
+/
+NOTICE:  t f f
+SELECT SYS_CONTEXT('SYS_SESSION_ROLES', 'regress_ctx_role') AS r1, SYS_CONTEXT('SYS_SESSION_ROLES', 'REGRESS_CTX_APP') AS r2,
+  SYS_CONTEXT('SYS_SESSION_ROLES', 'DBA') AS dba FROM dual;
+  r1  |  r2   |  dba  
+------+-------+-------
+ TRUE | FALSE | FALSE
+(1 row)
+
+CALL DBMS_SESSION.SET_ROLE('regress_ctx_role');
+SELECT current_user;
+   current_user   
+------------------
+ regress_ctx_role
+(1 row)
+
+CALL DBMS_SESSION.SET_ROLE('none; DROP TABLE regress_ctx.emp');
+ERROR:  invalid argument of DBMS_SESSION.SET_ROLE
+CONTEXT:  PL/iSQL function sys.dbms_session.set_role line 56 at RAISE
+RESET ROLE;
+-- other procedures
+CALL DBMS_SESSION.SET_NLS('nls_date_format', '''DD.MM.YYYY''');
+SHOW nls_date_format;
+ nls_date_format 
+-----------------
+ DD.MM.YYYY
+(1 row)
+
+CALL DBMS_SESSION.SET_NLS('NLS_TERRITORY', 'AMERICA');
+SHOW nls_date_format;
+ nls_date_format 
+-----------------
+ DD-MON-RR
+(1 row)
+
+CALL DBMS_SESSION.SET_NLS('nls_date_format', 'DD.MM.YYYY');
+ERROR:  invalid argument of DBMS_SESSION.SET_NLS
+HINT:  A string needs quotes that are part of the value, such as '''DD.MM.YYYY'''.
+CONTEXT:  PL/iSQL function sys.dbms_session.set_nls line 68 at RAISE
+CALL DBMS_SESSION.SET_NLS('nls_date_format = ''x'' work_mem', '1');
+ERROR:  invalid argument of DBMS_SESSION.SET_NLS
+HINT:  A string needs quotes that are part of the value, such as '''DD.MM.YYYY'''.
+CONTEXT:  PL/iSQL function sys.dbms_session.set_nls line 68 at RAISE
+CALL DBMS_SESSION.SET_NLS('work_mem', '100');
+ERROR:  invalid argument of DBMS_SESSION.SET_NLS
+HINT:  A string needs quotes that are part of the value, such as '''DD.MM.YYYY'''.
+CONTEXT:  PL/iSQL function sys.dbms_session.set_nls line 68 at RAISE
+BEGIN
+  RAISE NOTICE '% % %', LENGTH(DBMS_SESSION.UNIQUE_SESSION_ID),
+    DBMS_SESSION.IS_SESSION_ALIVE(DBMS_SESSION.UNIQUE_SESSION_ID), DBMS_SESSION.IS_SESSION_ALIVE('00');
+  DBMS_SESSION.FREE_UNUSED_USER_MEMORY;
+  DBMS_SESSION.SLEEP(0.01);
+  DBMS_SESSION.MODIFY_PACKAGE_STATE(DBMS_SESSION.REINITIALIZE);
+END;
+/
+NOTICE:  22 t f
+-- the objects
+COMMENT ON CONTEXT regress_ctx_proc IS 'set by a procedure';
+SELECT obj_description(oid, 'pg_context') FROM pg_context WHERE ctxname = 'regress_ctx_proc';
+  obj_description   
+--------------------
+ set by a procedure
+(1 row)
+
+ALTER CONTEXT regress_ctx_proc OWNER TO regress_ctx_user;
+SELECT pg_describe_object('pg_context'::regclass, oid, 0), pg_get_userbyid(ctxowner) FROM pg_context WHERE ctxname = 'regress_ctx_proc';
+    pg_describe_object    | pg_get_userbyid  
+--------------------------+------------------
+ context regress_ctx_proc | regress_ctx_user
+(1 row)
+
+DROP CONTEXT regress_ctx_proc;
+DROP CONTEXT regress_ctx_proc;
+ERROR:  context "regress_ctx_proc" does not exist
+DROP CONTEXT IF EXISTS regress_ctx_proc;
+NOTICE:  context "regress_ctx_proc" does not exist, skipping
+DISCARD ALL;
+SELECT COUNT(*) FROM session_context;
+ count 
+-------
+     0
+(1 row)
+
+SET client_min_messages = warning;
+DROP ROLE regress_ctx_app;
+ERROR:  role "regress_ctx_app" cannot be dropped because some objects depend on it
+DETAIL:  privileges for package sys.dbms_session
+privileges for database contrib_regression
+owner of schema regress_ctx
+owner of context regress_ctx_hr
+owner of package regress_ctx.hr_pkg
+owner of function regress_ctx.helper(varchar2)
+owner of function regress_ctx.set_it(varchar2)
+owner of table regress_ctx.emp
+DROP OWNED BY regress_ctx_app, regress_ctx_user CASCADE;
+SELECT COUNT(*) FROM dba_context WHERE namespace LIKE 'REGRESS%';
+ count 
+-------
+     0
+(1 row)
+
+REVOKE ALL ON PACKAGE dbms_session FROM regress_ctx_app, regress_ctx_user;
+DROP ROLE regress_ctx_app;
+DROP ROLE regress_ctx_user;
+DROP ROLE regress_ctx_role;
+ERROR:  role "regress_ctx_role" cannot be dropped because some objects depend on it
+DETAIL:  privileges for package sys.dbms_session

@@ -30,6 +30,7 @@
 #include "commands/collationcmds.h"
 #include "commands/comment.h"
 #include "commands/conversioncmds.h"
+#include "commands/contextcmds.h"
 #include "commands/copy.h"
 #include "commands/createas.h"
 #include "commands/dbcommands.h"
@@ -190,6 +191,7 @@ ClassifyUtilityCommandAsReadOnly(Node *parsetree)
 		case T_CreateTypeBodyStmt:
 		case T_AlterPackageStmt:
 		case T_CreateSynonymStmt:
+		case T_CreateContextStmt:
 		case T_CreateOpClassStmt:
 		case T_CreateOpFamilyStmt:
 		case T_CreatePLangStmt:
@@ -2038,6 +2040,9 @@ ProcessUtilitySlow(ParseState *pstate,
 			case T_CreateSynonymStmt:
 				address = CreateSynonym((CreateSynonymStmt *) parsetree);
 				break;
+			case T_CreateContextStmt:
+				address = CreateContext((CreateContextStmt *) parsetree);
+				break;
 
 			default:
 				elog(ERROR, "unrecognized node type: %d",
@@ -2486,6 +2491,9 @@ AlterObjectTypeCommandTag(ObjectType objtype)
 		case OBJECT_PUBLIC_SYNONYM:
 			tag = CMDTAG_ALTER_SYNONYM;
 			break;
+		case OBJECT_CONTEXT:
+			tag = CMDTAG_ALTER_CONTEXT;
+			break;
 		default:
 			tag = CMDTAG_UNKNOWN;
 			break;
@@ -2811,6 +2819,9 @@ CreateCommandTag(Node *parsetree)
 				case OBJECT_SYNONYM:
 				case OBJECT_PUBLIC_SYNONYM:
 					tag = CMDTAG_DROP_SYNONYM;
+					break;
+				case OBJECT_CONTEXT:
+					tag = CMDTAG_DROP_CONTEXT;
 					break;
 				default:
 					tag = CMDTAG_UNKNOWN;
@@ -3459,6 +3470,9 @@ CreateCommandTag(Node *parsetree)
 		case T_CreateSynonymStmt:
 			tag = CMDTAG_CREATE_SYNONYM;
 			break;
+		case T_CreateContextStmt:
+			tag = CMDTAG_CREATE_CONTEXT;
+			break;
 
 		default:
 			elog(WARNING, "unrecognized node type: %d",
@@ -4028,6 +4042,7 @@ GetCommandLogLevel(Node *parsetree)
 		case T_CreateTypeBodyStmt:
 		case T_AlterPackageStmt:
 		case T_CreateSynonymStmt:
+		case T_CreateContextStmt:
 			lev = LOGSTMT_DDL;
 			break;
 
