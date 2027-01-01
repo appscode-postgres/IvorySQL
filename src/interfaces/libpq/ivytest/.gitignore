@@ -21,3 +21,5 @@
 /testlibpq_prepare_plsql.diffs
 /testlibpqstmt2
 /testlibpqstmt2.diffs
+/testlibpq_bind_size
+/testlibpq_bind_size.diffs

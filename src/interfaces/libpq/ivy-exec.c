@@ -68,6 +68,12 @@ static void assign_value_internel(PGresult *res, char *column,
 					int *indp, void *bindvar,
 					size_t bindvar_size, int dtype);
 static ivy_value_type get_paramvalue_type(int type);
+static void assign_bytes(const char *value, size_t len, int *indp,
+					void *bindvar, size_t bindvar_size);
+static void assign_integer(int64 value, size_t type_size, int *indp,
+					void *bindvar, size_t bindvar_size);
+static int print_bind_value(char *buf, size_t size, const void *var,
+					size_t var_size, ivy_value_type value_type);
 static int IvyhandleParamsValues(IvyPreparedStatement *stmtHandle,
 					char  ***paramValuesp,
 					int **paramLengthsp,
@@ -1124,7 +1130,11 @@ IvyerrorMessage(const Ivyconn *tconn)
  *		-1: the result value of this out parameter is null
  *		-2: the result value is more than the val_size plus INT_MAX
  *		positive integer: the result value is more than the
- *		val_size and the positive integer value = (result value - val_size) 
+ *		val_size and the positive integer value = (result value - val_size)
+ *
+ * A value that is longer than val_size is cut.
+ *
+ * A value that is longer than val_size is cut.
  *
  * replace_ok: this position can be binded repeatedly. 
  * if 1, it replaces original bind informations, 
@@ -1334,6 +1344,7 @@ IvybindOutParameterByPosInternel(IvyPreparedStatement *stmthandle,
 			return 0;
 		}
 
+		(*bindinfo)->dtype = 0;		/* not known yet */
 		free_bind = true;
 	}
 
@@ -1649,7 +1660,7 @@ get_result_off(PGresult *res)
 }
 
 /*
- * get the number of parameters
+ * get the number of parameters, which is the highest position that is bound
  */
 static int
 IvyGetParameterNum(IvyPreparedStatement *stmtHandle)
@@ -1661,7 +1672,7 @@ IvyGetParameterNum(IvyPreparedStatement *stmtHandle)
 		tmp != NULL; 
 		tmp = tmp->next)
 	{
-		ret++;
+		ret = Max(ret, tmp->position);
 	}
 
 	return ret;
@@ -1722,7 +1733,8 @@ IvyAssignParameterTypes(IvyError *errhp, IvyPreparedStatement *stmtHandle)
 					continue;
 
 				/* find the name in the namebind */
-				for (tmp = stmtHandle->namebind; tmp != NULL; tmp = tmp->next)
+				for (tmp = stmtHandle->paramNames != NULL ? stmtHandle->namebind : NULL;
+					 tmp != NULL; tmp = tmp->next)
 				{
 					if (strcmp(stmtHandle->paramNames[cur], tmp->name) == 0)
 					{
@@ -1733,7 +1745,7 @@ IvyAssignParameterTypes(IvyError *errhp, IvyPreparedStatement *stmtHandle)
 
 				if (!found)
 				{
-					snprintf(errhp->error_msg, errhp->err_buf_size, "placehold variable %d has no bind", cur);
+					snprintf(errhp->error_msg, errhp->err_buf_size, "placehold variable %d has no bind", cur + 1);
 					free(stmtHandle->paramTypes);
 					stmtHandle->paramTypes = NULL;
 
@@ -1907,6 +1919,16 @@ IvyHandleDostmt(Ivyconn *tconn,
 				{
 					if (info->position == i + 1)
 						break;
+				}
+
+				if (info == NULL)
+				{
+					snprintf(errmsg, err_buf_size,
+							 "placehold variable %d has no bind", i + 1);
+
+					destroyPQExpBuffer(query_buf);
+
+					return 0;
 				}
 
 				stmtHandle->paramTypes[i] = (Oid) info->dtype;
@@ -2765,11 +2787,13 @@ ERROR_HANDLE:
  * var: the address to save the OUT parameter value
  * val_size: the sizeof the var
  * indp: the index var like oci to save the OUT parameter
- *		0:  the result value is equal to or less then the val_size
+ *		0:  the result value is equal to or less than the val_size
  *		-1: the result value of this OUT parameter is null
  *		-2: the result value is more than the val_size plus INT_MAX
  *		positive integer: the result value is more than the
  *		val_size and the positive integer value = (result value - val_size)
+ *
+ * A value that is longer than val_size is cut.
  *
  * replace_ok: this position can be binded repeatedly, 
  * if 1, it replaces origin bind informations, 
@@ -2820,6 +2844,7 @@ IvybindOutParameterByName(IvyPreparedStatement *stmthandle,
 	bindname->name = (char *) name;
 	bindname->name_len = name_len;
 	bindname->replace = 0;
+	bindname->dtype = 0;		/* not known */
 	bindname->var = var;
 	bindname->next = NULL;
 	bindname->val_size = val_size;
@@ -2919,8 +2944,10 @@ IvyassignOutParameters(const Ivyresult *tres, IvyBindOutInfo *outbind)
 
 		for (serbind = outbind; serbind != NULL; serbind = serbind->next)
 		{
-			/* position is incorrect */
-			if (!check_field_number(res, serbind->resultcolumnno))
+			/* no row, or the position is incorrect */
+			if (res->ntups < 1 ||
+				!check_field_number(res, serbind->resultcolumnno) ||
+				res->tuples[0][serbind->resultcolumnno].len <= 0)
 			{
 				if (serbind->indp != NULL)
 					*(serbind->indp) = -1;
@@ -2930,37 +2957,8 @@ IvyassignOutParameters(const Ivyresult *tres, IvyBindOutInfo *outbind)
 				struct pgresAttValue *attrvalue;
 
 				attrvalue = &res->tuples[0][serbind->resultcolumnno];
-				if (attrvalue->len > 0 && attrvalue->len > serbind->val_size)
-				{
-					unsigned int diff = attrvalue->len - serbind->val_size;
-
-					if (diff > INT_MAX)
-					{
-						if (serbind->indp != NULL)
-							*(serbind->indp) = -2;
-					}
-					else if (serbind->indp != NULL)
-					{
-						*(serbind->indp) = diff;
-					}
-
-					memcpy(serbind->var, attrvalue->value, serbind->val_size);
-				}
-				else
-				{
-					if (attrvalue->len <= 0)
-					{	
-						if (serbind->indp != NULL)
-							*(serbind->indp) = -1;
-					}
-					else
-					{
-						if (serbind->indp != NULL)
-							*(serbind->indp) = 0;
-
-						memcpy(serbind->var, attrvalue->value, attrvalue->len);
-					}
-				}
+				assign_bytes(attrvalue->value, attrvalue->len, serbind->indp,
+							 serbind->var, serbind->val_size);
 			}
 		}
 	}
@@ -3226,7 +3224,7 @@ static void
 IvyassignOutParameters2(const Ivyresult *tres, IvyBindOutInfo *outbind)
 {
 	IvyBindOutInfo *serbind;
-	PGresult	*res = tres->result;
+	PGresult	*res;
 	PQExpBuffer	column_buf;
 
 	if (outbind == NULL)
@@ -3235,6 +3233,7 @@ IvyassignOutParameters2(const Ivyresult *tres, IvyBindOutInfo *outbind)
 	/* no result, we return */
 	if (tres == NULL || tres->result == NULL )
 		return;
+	res = tres->result;
 
 	column_buf = createPQExpBuffer();
 
@@ -3263,7 +3262,7 @@ static void
 IvyAssignPLISQLOutParameter(const Ivyresult *tres,
 				IvyPreparedStatement *stmtHandle)
 {
-	PGresult	*res = tres->result;
+	PGresult	*res;
 	PQExpBuffer 	column_buf;
 
 	if (stmtHandle->namebind == NULL && stmtHandle->outbind == NULL)
@@ -3272,6 +3271,7 @@ IvyAssignPLISQLOutParameter(const Ivyresult *tres,
 	/* no result, return */
 	if (tres == NULL || tres->result == NULL )
 		return;
+	res = tres->result;
 
 	column_buf = createPQExpBuffer();
 
@@ -3464,6 +3464,58 @@ get_paramvalue_type(int type)
 }
 
 /*
+ * Assign the bytes of a value to a bind variable, as many as fit.
+ */
+static void
+assign_bytes(const char *value, size_t len, int *indp,
+			void *bindvar, size_t bindvar_size)
+{
+	if (indp != NULL)
+	{
+		if (len <= bindvar_size)
+			*indp = 0;
+		else if (len - bindvar_size > INT_MAX)
+			*indp = -2;
+		else
+			*indp = (int) (len - bindvar_size);
+	}
+
+	memcpy(bindvar, value, Min(len, bindvar_size));
+}
+
+/*
+ * Assign an integer to a bind variable.
+ *
+ * type_size is the size of the integer type that belongs to the type of the
+ * parameter.  A variable that has the size of another integer type gets the
+ * value as such an integer, if it fits.  Otherwise, it gets as many bytes as it
+ * has, and the indicator tells how many are missing.
+ */
+static void
+assign_integer(int64 value, size_t type_size, int *indp,
+			void *bindvar, size_t bindvar_size)
+{
+	int8		value8 = (int8) value;
+	int16		value16 = (int16) value;
+	int32		value32 = (int32) value;
+
+	if (bindvar_size == sizeof(int64) ||
+		(bindvar_size > sizeof(int64) && type_size == sizeof(int64)))
+		assign_bytes((char *) &value, sizeof(int64), indp, bindvar, bindvar_size);
+	else if (bindvar_size >= sizeof(int32) &&
+			 (type_size == sizeof(int32) || value32 == value))
+		assign_bytes((char *) &value32, sizeof(int32), indp, bindvar, bindvar_size);
+	else if (bindvar_size == sizeof(int16) && value16 == value)
+		assign_bytes((char *) &value16, sizeof(int16), indp, bindvar, bindvar_size);
+	else if (bindvar_size == sizeof(int8) && value8 == value)
+		assign_bytes((char *) &value8, sizeof(int8), indp, bindvar, bindvar_size);
+	else if (type_size == sizeof(int32))
+		assign_bytes((char *) &value32, sizeof(int32), indp, bindvar, bindvar_size);
+	else
+		assign_bytes((char *) &value, sizeof(int64), indp, bindvar, bindvar_size);
+}
+
+/*
  * assign OUT parameter according to column value
  */
 static void
@@ -3471,93 +3523,91 @@ assign_value_internel(PGresult *res, char *column,
 			int *indp, void *bindvar,
 			size_t bindvar_size, int dtype)
 {
-	int resultcolumno = -1;
-	ivy_value_type	value_type;
+	int resultcolumno;
+	struct pgresAttValue *attrvalue;
 
 	resultcolumno = get_field_number_from_coluname(res, column);
-	value_type = get_paramvalue_type(dtype);
+	if (resultcolumno < 0)
+		return;
 
-	if (resultcolumno >= 0)
+	/* no row, or null value */
+	if (res->ntups < 1 || res->tuples[0][resultcolumno].len <= 0)
 	{
-		struct pgresAttValue *attrvalue;
+		if (indp != NULL)
+			*indp = -1;
 
-		attrvalue = &res->tuples[0][resultcolumno];
-
-		/* null value */
-		if (attrvalue->len <= 0)
-		{
-			if (indp != NULL)
-				*indp = -1;
-
-			return;
-		}
-
-		memset(bindvar, 0x00, bindvar_size);
-		switch (value_type)
-		{
-			case IVY_VALUE_BYTE:
-			{
-				if (attrvalue->len > bindvar_size)
-				{
-					unsigned int diff = attrvalue->len - bindvar_size;
-
-					if (diff > INT_MAX)
-					{
-						if (indp != NULL)
-							*indp = -2;
-					}
-					else if (indp != NULL)
-						*indp = diff;
-					memcpy(bindvar, attrvalue->value, bindvar_size);
-				}
-				else
-				{
-					if (indp != NULL)
-						*indp = 0;
-					memcpy(bindvar, attrvalue->value, attrvalue->len);
-				}
-			}
-			break;
-			case IVY_VALUE_INTEGER:
-			{
-				int int_value;
-				unsigned int diff = sizeof(int) - bindvar_size;
-
-				int_value = atoi(attrvalue->value);
-				if (indp != NULL)
-					*indp = diff;
-				*((int *) bindvar) = int_value;
-			}
-			break;
-			case IVY_VALUE_BIGINTEGER:
-			{
-				long long_value;
-				unsigned int diff = sizeof(long) - bindvar_size;
-
-				long_value = atol(attrvalue->value);
-				if (indp != NULL)
-					*indp = diff;
-				*((long *) bindvar) = long_value;
-			}
-			break;
-			case IVY_VALUE_FLOAT:
-			{
-				float float_value;
-				unsigned int diff = sizeof(float) - bindvar_size;
-
-				float_value = atof(attrvalue->value);
-				if (indp != NULL)
-					*indp = diff;
-				*((float *) bindvar) = float_value;
-			}
-			break;
-			default:
-			if (indp != NULL)
-				*indp = -2;
-			break;
-		}
+		return;
 	}
-	return;
+
+	attrvalue = &res->tuples[0][resultcolumno];
+	memset(bindvar, 0x00, bindvar_size);
+
+	switch (get_paramvalue_type(dtype))
+	{
+		case IVY_VALUE_BYTE:
+			assign_bytes(attrvalue->value, attrvalue->len, indp,
+						 bindvar, bindvar_size);
+			break;
+		case IVY_VALUE_INTEGER:
+			assign_integer(atoi(attrvalue->value), sizeof(int32), indp,
+						   bindvar, bindvar_size);
+			break;
+		case IVY_VALUE_BIGINTEGER:
+			assign_integer(strtoi64(attrvalue->value, NULL, 10), sizeof(int64),
+						   indp, bindvar, bindvar_size);
+			break;
+		case IVY_VALUE_FLOAT:
+			{
+				float		float_value = atof(attrvalue->value);
+
+				assign_bytes((char *) &float_value, sizeof(float), indp,
+							 bindvar, bindvar_size);
+			}
+			break;
+	}
+}
+
+/*
+ * Print the value of a numeric bind variable, whose size may differ from that of
+ * the type of the parameter, see assign_integer().
+ */
+static int
+print_bind_value(char *buf, size_t size, const void *var, size_t var_size,
+			ivy_value_type value_type)
+{
+	int64		value = 0;
+
+	if (value_type == IVY_VALUE_FLOAT)
+	{
+		float		float_value = 0;
+
+		memcpy(&float_value, var, Min(var_size, sizeof(float)));
+		return snprintf(buf, size, "%f", float_value);
+	}
+
+	if (var_size == sizeof(int64) ||
+		(var_size > sizeof(int64) && value_type == IVY_VALUE_BIGINTEGER))
+		memcpy(&value, var, sizeof(int64));
+	else if (var_size >= sizeof(int32))
+	{
+		int32		value32;
+
+		memcpy(&value32, var, sizeof(int32));
+		value = value32;
+	}
+	else if (var_size == sizeof(int16))
+	{
+		int16		value16;
+
+		memcpy(&value16, var, sizeof(int16));
+		value = value16;
+	}
+	else if (var_size == sizeof(int8))
+		value = *(const int8 *) var;
+	else
+		memcpy(&value, var, var_size);
+
+	return snprintf(buf, size, INT64_FORMAT, value);
 }
 
 /*
@@ -3612,7 +3662,7 @@ IvyhandleParamsValues(IvyPreparedStatement *stmtHandle,
 			int len;
 			char buf[256];
 
-			if (*tmp->indp == -1)
+			if (tmp->indp != NULL && *tmp->indp == -1)
 				continue;
 
 			memset(buf, 0x00, 256);
@@ -3620,7 +3670,8 @@ IvyhandleParamsValues(IvyPreparedStatement *stmtHandle,
 			switch (get_paramvalue_type(tmp->dtype))
 			{
 				case IVY_VALUE_BIGINTEGER:
-					len = snprintf(buf, 256, "%ld", *((long *)tmp->var));
+					len = print_bind_value(buf, sizeof(buf), tmp->var,
+										   tmp->val_size, IVY_VALUE_BIGINTEGER);
 					(*paramValuesp)[i] = (char *) malloc(len + 1);
 
 					if ((*paramValuesp)[i] == NULL)
@@ -3631,7 +3682,8 @@ IvyhandleParamsValues(IvyPreparedStatement *stmtHandle,
 					break;
 
 				case IVY_VALUE_INTEGER:
-					len = snprintf(buf, 256, "%d", *((int *) tmp->var));
+					len = print_bind_value(buf, sizeof(buf), tmp->var,
+										   tmp->val_size, IVY_VALUE_INTEGER);
 					(*paramValuesp)[i] = (char *) malloc(len + 1);
 
 					if ((*paramValuesp)[i] == NULL)
@@ -3642,7 +3694,8 @@ IvyhandleParamsValues(IvyPreparedStatement *stmtHandle,
 					break;
 
 				case IVY_VALUE_FLOAT:
-					len = snprintf(buf, 256, "%f", *((float *)tmp->var));
+					len = print_bind_value(buf, sizeof(buf), tmp->var,
+										   tmp->val_size, IVY_VALUE_FLOAT);
 					(*paramValuesp)[i] = (char *) malloc(len + 1);
 
 					if ((*paramValuesp)[i] == NULL)
@@ -3688,13 +3741,14 @@ IvyhandleParamsValues(IvyPreparedStatement *stmtHandle,
 			if (tmp1 == NULL)
 				goto ERROR_HANDLE;
 
-			if (*tmp1->indp == -1)
+			if (tmp1->indp != NULL && *tmp1->indp == -1)
 				continue;
 
 			switch (get_paramvalue_type(tmp1->dtype))
 			{
 				case IVY_VALUE_BIGINTEGER:
-					len = snprintf(buf, 256, "%ld", *((long *)tmp1->var));
+					len = print_bind_value(buf, sizeof(buf), tmp1->var,
+										   tmp1->val_size, IVY_VALUE_BIGINTEGER);
 					(*paramValuesp)[i] = (char *) malloc(len + 1);
 
 					if ((*paramValuesp)[i] == NULL)
@@ -3705,7 +3759,8 @@ IvyhandleParamsValues(IvyPreparedStatement *stmtHandle,
 					break;
 
 				case IVY_VALUE_INTEGER:
-					len = snprintf(buf, 256, "%d", *((int *)tmp1->var));
+					len = print_bind_value(buf, sizeof(buf), tmp1->var,
+										   tmp1->val_size, IVY_VALUE_INTEGER);
 					(*paramValuesp)[i] = (char *) malloc(len + 1);
 
 					if ((*paramValuesp)[i] == NULL)
@@ -3716,7 +3771,8 @@ IvyhandleParamsValues(IvyPreparedStatement *stmtHandle,
 					break;
 
 				case IVY_VALUE_FLOAT:
-					len = snprintf(buf, 256, "%f", *((float *)tmp1->var));
+					len = print_bind_value(buf, sizeof(buf), tmp1->var,
+										   tmp1->val_size, IVY_VALUE_FLOAT);
 					(*paramValuesp)[i] = (char *) malloc(len + 1);
 
 					if ((*paramValuesp)[i] == NULL)

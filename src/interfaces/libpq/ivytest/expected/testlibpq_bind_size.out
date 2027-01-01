@@ -1,0 +1,64 @@
+-- variables of 1 bytes
+-5, size 1: indicator 0, value -5, bytes changed outside: 0
+123456789, size 1: indicator 3, bytes changed outside: 0
+-5, size 1: indicator 0, value -5, bytes changed outside: 0
+1234567890123, size 1: indicator 7, bytes changed outside: 0
+1.5, size 1: indicator 3, bytes changed outside: 0
+'abcdef', size 1: indicator 5, value "a", bytes changed outside: 0
+null, size 1: indicator -1, bytes changed outside: 0
+-- variables of 2 bytes
+-5, size 2: indicator 0, value -5, bytes changed outside: 0
+123456789, size 2: indicator 2, bytes changed outside: 0
+-5, size 2: indicator 0, value -5, bytes changed outside: 0
+1234567890123, size 2: indicator 6, bytes changed outside: 0
+1.5, size 2: indicator 2, bytes changed outside: 0
+'abcdef', size 2: indicator 4, value "ab", bytes changed outside: 0
+null, size 2: indicator -1, bytes changed outside: 0
+-- variables of 3 bytes
+-5, size 3: indicator 1, bytes changed outside: 0
+123456789, size 3: indicator 1, bytes changed outside: 0
+-5, size 3: indicator 5, bytes changed outside: 0
+1234567890123, size 3: indicator 5, bytes changed outside: 0
+1.5, size 3: indicator 1, bytes changed outside: 0
+'abcdef', size 3: indicator 3, value "abc", bytes changed outside: 0
+null, size 3: indicator -1, bytes changed outside: 0
+-- variables of 4 bytes
+-5, size 4: indicator 0, value -5, bytes changed outside: 0
+123456789, size 4: indicator 0, value 123456789, bytes changed outside: 0
+-5, size 4: indicator 0, value -5, bytes changed outside: 0
+1234567890123, size 4: indicator 4, bytes changed outside: 0
+1.5, size 4: indicator 0, value 1.5, bytes changed outside: 0
+'abcdef', size 4: indicator 2, value "abcd", bytes changed outside: 0
+null, size 4: indicator -1, bytes changed outside: 0
+-- variables of 8 bytes
+-5, size 8: indicator 0, value -5, bytes changed outside: 0
+123456789, size 8: indicator 0, value 123456789, bytes changed outside: 0
+-5, size 8: indicator 0, value -5, bytes changed outside: 0
+1234567890123, size 8: indicator 0, value 1234567890123, bytes changed outside: 0
+1.5, size 8: indicator 0, value 1.5, bytes changed outside: 0
+'abcdef', size 8: indicator 0, value "abcdef", bytes changed outside: 0
+null, size 8: indicator -1, bytes changed outside: 0
+-- variables of 12 bytes
+-5, size 12: indicator 0, value -5, bytes changed outside: 0
+123456789, size 12: indicator 0, value 123456789, bytes changed outside: 0
+-5, size 12: indicator 0, value -5, bytes changed outside: 0
+1234567890123, size 12: indicator 0, value 1234567890123, bytes changed outside: 0
+1.5, size 12: indicator 0, value 1.5, bytes changed outside: 0
+'abcdef', size 12: indicator 0, value "abcdef", bytes changed outside: 0
+null, size 12: indicator -1, bytes changed outside: 0
+-- the value of the variable is read in its size, too
+:x - 1, size 1: indicator 0, value -101, bytes changed outside: 0
+:x - 1, size 1: indicator 0, value -101, bytes changed outside: 0
+:x - 1, size 2: indicator 0, value -101, bytes changed outside: 0
+:x - 1, size 2: indicator 0, value -101, bytes changed outside: 0
+:x - 1, size 4: indicator 0, value -101, bytes changed outside: 0
+:x - 1, size 4: indicator 0, value -101, bytes changed outside: 0
+:x - 1, size 8: indicator 0, value -101, bytes changed outside: 0
+:x - 1, size 8: indicator 0, value -101, bytes changed outside: 0
+:x - 1, size 12: indicator 0, value -101, bytes changed outside: 0
+:x - 1, size 12: indicator 0, value -101, bytes changed outside: 0
+-- OUT parameters of a statement
+size 4: indicator 2, value "abcd", bytes changed outside: 0
+size 8: indicator 0, value "abcdef  ", bytes changed outside: 0
+size 4: indicator -1, value "    ", bytes changed outside: 0
+parameter without a variable: placehold variable 1 has no bind
