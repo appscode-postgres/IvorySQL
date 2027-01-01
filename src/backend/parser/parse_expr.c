@@ -702,6 +702,7 @@ transformSequenceRef(ParseState *pstate, ColumnRef *cref)
 	A_Const    *arg = makeNode(A_Const);
 	TypeCast   *cast = makeNode(TypeCast);
 	FuncCall   *fcall;
+	Node	   *result;
 
 	if (nfields > 2)
 	{
@@ -742,7 +743,16 @@ transformSequenceRef(ParseState *pstate, ColumnRef *cref)
 									copyObject(llast(cref->fields))),
 						 list_make1(cast), COERCE_EXPLICIT_CALL,
 						 cref->location);
-	return transformFuncCall(pstate, fcall);
+	result = transformFuncCall(pstate, fcall);
+
+	/*
+	 * All references to a sequence in a row get the same value.  Let the
+	 * executor tell them from calls of the functions.
+	 */
+	if (IsA(result, FuncExpr))
+		((FuncExpr *) result)->funcformat = COERCE_SQL_SYNTAX;
+
+	return result;
 }
 
 /*

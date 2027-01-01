@@ -47,6 +47,7 @@
 #include "utils/acl.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
 #include "utils/jsonfuncs.h"
 #include "utils/jsonpath.h"
 #include "utils/lsyscache.h"
@@ -74,7 +75,25 @@ typedef struct ExprSetupInfo
 	AttrNumber	last_new;
 	/* MULTIEXPR SubPlan nodes appearing in the expression: */
 	List	   *multiexpr_subplans;
+	/* FuncExprs for Oracle's sequence.NEXTVAL and sequence.CURRVAL: */
+	List	   *sequence_refs;
 } ExprSetupInfo;
+
+/* Where the value of a sequence for the current row is stored */
+typedef struct SequenceValue
+{
+	Oid			seqid;
+	Datum		value;
+	bool		isnull;
+} SequenceValue;
+
+/* Is this FuncExpr a reference like sequence.NEXTVAL? */
+#define IsSequenceRef(func) \
+	((func)->funcformat == COERCE_SQL_SYNTAX && \
+	 ((func)->funcid == F_NEXTVAL || (func)->funcid == F_CURRVAL) && \
+	 IsA(linitial((func)->args), Const))
+#define SequenceRefOid(func) \
+	DatumGetObjectId(linitial_node(Const, (func)->args)->constvalue)
 
 static void ExecReadyExpr(ExprState *state);
 static void ExecInitExprRec(Expr *node, ExprState *state,
@@ -87,6 +106,8 @@ static void ExecInitSubPlanExpr(SubPlan *subplan,
 								Datum *resv, bool *resnull);
 static void ExecCreateExprSetupSteps(ExprState *state, Node *node);
 static void ExecPushExprSetupSteps(ExprState *state, ExprSetupInfo *info);
+static void ExecPushSequenceSteps(ExprState *state, List *sequence_refs);
+static SequenceValue *find_sequence_value(ExprState *state, Oid seqid);
 static bool expr_setup_walker(Node *node, ExprSetupInfo *info);
 static bool ExecComputeSlotInfo(ExprState *state, ExprEvalStep *op);
 static void ExecInitWholeRowVar(ExprEvalStep *scratch, Var *variable,
@@ -1203,6 +1224,22 @@ ExecInitExprRec(Expr *node, ExprState *state,
 		case T_FuncExpr:
 			{
 				FuncExpr   *func = (FuncExpr *) node;
+
+				if (state->sequence_values != NIL && IsSequenceRef(func))
+				{
+					SequenceValue *seqval;
+
+					seqval = find_sequence_value(state, SequenceRefOid(func));
+					if (seqval != NULL)
+					{
+						/* this step just reads a value */
+						scratch.opcode = EEOP_CASE_TESTVAL;
+						scratch.d.casetest.value = &seqval->value;
+						scratch.d.casetest.isnull = &seqval->isnull;
+						ExprEvalPushStep(state, &scratch);
+						break;
+					}
+				}
 
 				ExecInitFunc(&scratch, node,
 							 func->args, func->funcid, func->inputcollid,
@@ -2999,6 +3036,9 @@ ExecPushExprSetupSteps(ExprState *state, ExprSetupInfo *info)
 	scratch.resvalue = NULL;
 	scratch.resnull = NULL;
 
+	if (info->sequence_refs != NIL)
+		ExecPushSequenceSteps(state, info->sequence_refs);
+
 	/*
 	 * Add steps deforming the ExprState's inner/outer/scan/old/new slots as
 	 * much as required by any Vars appearing in the expression.
@@ -3074,6 +3114,103 @@ ExecPushExprSetupSteps(ExprState *state, ExprSetupInfo *info)
 }
 
 /*
+ * Add steps that fetch the next value of sequences used more than once
+ *
+ * In Oracle, all references to sequence.NEXTVAL in a row get the same value,
+ * and so does sequence.CURRVAL.  So if there are several, advance the sequence
+ * before anything else is evaluated, and let ExecInitExprRec() replace each
+ * reference by that value.
+ */
+static void
+ExecPushSequenceSteps(ExprState *state, List *sequence_refs)
+{
+	foreach_node(FuncExpr, func, sequence_refs)
+	{
+		Oid			seqid = SequenceRefOid(func);
+		int			nrefs = 0;
+		SequenceValue *seqval;
+
+		if (func->funcid != F_NEXTVAL || find_sequence_value(state, seqid))
+			continue;
+
+		foreach_node(FuncExpr, other, sequence_refs)
+		{
+			if (SequenceRefOid(other) == seqid)
+				nrefs++;
+		}
+		if (nrefs < 2)
+			continue;
+
+		seqval = palloc0_object(SequenceValue);
+		seqval->seqid = seqid;
+		ExecInitExprRec((Expr *) func, state, &seqval->value, &seqval->isnull);
+		state->sequence_values = lappend(state->sequence_values, seqval);
+	}
+}
+
+/*
+ * Find the value that ExecPushSequenceSteps() provides for a sequence, or NULL
+ */
+static SequenceValue *
+find_sequence_value(ExprState *state, Oid seqid)
+{
+	foreach_ptr(SequenceValue, seqval, state->sequence_values)
+	{
+		if (seqval->seqid == seqid)
+			return seqval;
+	}
+
+	return NULL;
+}
+
+/*
+ * ExecInitValuesRow: initialize the expressions of a row of a VALUES list
+ *
+ * This is like ExecInitExprList, but references to a sequence share a value.
+ * The expressions must be evaluated in the order of the list, because the
+ * first one advances the sequences.
+ */
+List *
+ExecInitValuesRow(List *nodes, PlanState *parent)
+{
+	List	   *result = NIL;
+	List	   *sequence_values = NIL;
+	ExprSetupInfo info = {0};
+	ListCell   *lc;
+
+	expr_setup_walker((Node *) nodes, &info);
+	if (list_length(info.sequence_refs) < 2)
+		return ExecInitExprList(nodes, parent);
+
+	foreach(lc, nodes)
+	{
+		Expr	   *e = lfirst(lc);
+		ExprState  *state = makeNode(ExprState);
+		ExprEvalStep scratch = {0};
+
+		state->expr = e;
+		state->parent = parent;
+		if (lc == list_head(nodes))
+		{
+			ExecPushSequenceSteps(state, info.sequence_refs);
+			sequence_values = state->sequence_values;
+		}
+		state->sequence_values = sequence_values;
+
+		ExecCreateExprSetupSteps(state, (Node *) e);
+		ExecInitExprRec(e, state, &state->resvalue, &state->resnull);
+
+		scratch.opcode = EEOP_DONE_RETURN;
+		ExprEvalPushStep(state, &scratch);
+		ExecReadyExpr(state);
+
+		result = lappend(result, state);
+	}
+
+	return result;
+}
+
+/*
  * expr_setup_walker: expression walker for ExecCreateExprSetupSteps
  */
 static bool
@@ -3125,6 +3262,10 @@ expr_setup_walker(Node *node, ExprSetupInfo *info)
 			info->multiexpr_subplans = lappend(info->multiexpr_subplans,
 											   subplan);
 	}
+
+	/* And all references to sequence pseudocolumns */
+	if (IsA(node, FuncExpr) && IsSequenceRef((FuncExpr *) node))
+		info->sequence_refs = lappend(info->sequence_refs, node);
 
 	/*
 	 * Don't examine the arguments or filters of Aggrefs or WindowFuncs,
