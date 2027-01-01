@@ -76,7 +76,7 @@ END
 $$;
 /
 SELECT transaction_test2();
-ERROR:  invalid transaction termination
+ERROR:  ORA-14552: COMMIT is not allowed in a function that is called by an SQL statement
 CONTEXT:  PL/iSQL function transaction_test2() line 6 at COMMIT
 SELECT * FROM test1;
  a | b 
@@ -94,7 +94,7 @@ END;
 $$;
 /
 SELECT transaction_test3();
-ERROR:  invalid transaction termination
+ERROR:  ORA-14552: COMMIT is not allowed in a function that is called by an SQL statement
 CONTEXT:  PL/iSQL function transaction_test1(integer,text) line 6 at COMMIT
 SQL statement "CALL transaction_test1(9, 'error')"
 PL/iSQL function transaction_test3() line 3 at CALL
@@ -114,7 +114,7 @@ END;
 $$;
 /
 SELECT transaction_test4();
-ERROR:  invalid transaction termination
+ERROR:  ORA-14552: COMMIT is not allowed in a function that is called by an SQL statement
 CONTEXT:  PL/iSQL function inline_code_block line 1 at COMMIT
 SQL statement "DO LANGUAGE plisql $x$ BEGIN COMMIT; END $x$"
 PL/iSQL function transaction_test4() line 3 at EXECUTE
@@ -192,10 +192,6 @@ END;
 $$;
 /
 CALL transaction_test8();
-ERROR:  invalid transaction termination
-CONTEXT:  PL/iSQL function transaction_test1(integer,text) line 6 at COMMIT
-SQL statement "CALL transaction_test1(10, $x$baz$x$)"
-PL/iSQL function transaction_test8() line 3 at EXECUTE
 -- commit inside cursor loop
 CREATE TABLE test2 (x int);
 INSERT INTO test2 VALUES (0), (1), (2), (3), (4);

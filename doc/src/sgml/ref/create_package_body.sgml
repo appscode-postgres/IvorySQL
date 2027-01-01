@@ -240,10 +240,9 @@ ROLLBACK [ WORK ] TO [ SAVEPOINT ] <replaceable>savepoint_name</replaceable>;
     <listitem>
      <para>
       The savepoints of a routine end with the routine if an SQL statement has
-      called it, if it has a <literal>SET</literal> clause, or if it is a block
-      that <literal>EXECUTE IMMEDIATE</literal> runs.  Such a block, and a
-      function that an SQL statement calls, can only roll back to savepoints
-      they have set.  <productname>Oracle</productname> does not allow
+      called it, or if it has a <literal>SET</literal> clause.  A function that
+      an SQL statement calls can only roll back to savepoints that it has
+      set.  <productname>Oracle</productname> does not allow
       savepoints in functions called by SQL statements at all
       (<literal>ORA-14552</literal>).
      </para>
@@ -295,9 +294,9 @@ END;
 </programlisting>
    A procedure or function that <application>PL/iSQL</application> calls is not
    a statement in this sense, but each of the statements in it is.  Undone as a
-   whole are SQL statements with all triggers and functions that they call, which
-   includes functions in the arguments of a procedure, and the blocks and calls
-   that <literal>EXECUTE IMMEDIATE</literal> runs.  <literal>FORALL</literal>
+   whole are SQL statements with all triggers and functions that they call, and
+   the blocks and calls that <literal>EXECUTE IMMEDIATE</literal> runs, except
+   for what these have committed.  <literal>FORALL</literal>
    keeps the changes of the iterations before the one that failed.  An error that
    no block handles undoes everything since the last <command>COMMIT</command>.
    Settings, cursors, and locks are kept like changes of rows: a row that was
@@ -308,13 +307,51 @@ END;
 
   <para>
    <command>COMMIT</command> and <command>ROLLBACK</command> are allowed in
-   blocks with exception handlers, in the handlers, and in the procedures that
-   are called there, but not in triggers, in functions, and in blocks that
-   <literal>EXECUTE IMMEDIATE</literal> runs, except if these have
-   <literal>PRAGMA AUTONOMOUS_TRANSACTION</literal>.  They end all savepoints.
-   They also end the transaction of a client that has begun one before it calls
-   the procedure or block; see <xref
-   linkend="ivorysql-ora-commit-in-transaction"/>.
+   blocks with exception handlers, in the handlers, in the procedures and
+   functions that are called there, and in blocks that
+   <literal>EXECUTE IMMEDIATE</literal> runs.  They end all savepoints.  Without
+   <literal>PRAGMA AUTONOMOUS_TRANSACTION</literal>, they raise an error
+   <itemizedlist>
+    <listitem>
+     <para>
+      in a trigger, with <literal>SQLCODE</literal> -4092,
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      in a function that an SQL statement calls, with
+      <literal>SQLCODE</literal> -14552.  The arguments of a
+      <command>CALL</command> command of the client or of
+      <literal>EXECUTE IMMEDIATE</literal> count as such a statement,
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      in a routine with a <literal>SET</literal> clause, and in everything that
+      it calls,
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      if <varname>ivorysql.commit_in_transaction</varname> is off and the client
+      is in a transaction block.
+     </para>
+    </listitem>
+   </itemizedlist>
+  </para>
+
+  <para>
+   Functions that <application>PL/iSQL</application> code calls can end the
+   transaction in assignments, conditions, the bounds of loops, subscripts,
+   <literal>RETURN</literal>, the <literal>USING</literal> clause, and the
+   arguments of procedures and functions.  This is not possible in the arguments
+   of a cursor, and while a package is initialized.
+  </para>
+
+  <para>
+   <command>COMMIT</command> and <command>ROLLBACK</command> also end the
+   transaction of a client that has begun one before it calls the procedure or
+   block; see <xref linkend="ivorysql-ora-commit-in-transaction"/>.
   </para>
 
   <para>
@@ -355,7 +392,7 @@ END;
    declarations has the same effect for an anonymous block, a function or
    procedure that is not in a package, or a package body, including everything in
    it, and needs no privilege.  What counts is the setting of the routine that
-   has the block, and not that of its callers.  But a procedure cannot commit if
+   has the block, and not that of its callers.  But a routine cannot commit if
    one of its callers is in a block that is to be undone as a whole.
   </para>
 

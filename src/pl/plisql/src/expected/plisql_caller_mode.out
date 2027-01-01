@@ -45,8 +45,8 @@ BEGIN
 END $$;
 INFO:  1 divisor is equal to zero, mode: pg
 INFO:  2 inserted, mode: pg
-INFO:  3 invalid transaction termination, mode: pg
-INFO:  4 invalid transaction termination, mode: pg
+INFO:  3 ORA-14552: ROLLBACK is not allowed in a function that is called by an SQL statement, mode: pg
+INFO:  4 ORA-14552: COMMIT is not allowed in a function that is called by an SQL statement, mode: pg
 INFO:  5 inserted, mode: pg
 INFO:  6 inserted, mode: pg
 SELECT line FROM cm_log ORDER BY id;

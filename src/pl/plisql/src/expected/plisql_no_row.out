@@ -104,7 +104,7 @@ SELECT a FROM nr WHERE a >= 20;
 CREATE FUNCTION nr_f RETURN int IS BEGIN EXECUTE IMMEDIATE 'COMMIT'; RETURN 1; END;
 /
 SELECT nr_f() FROM dual;
-ERROR:  invalid transaction termination
+ERROR:  ORA-14552: COMMIT is not allowed in a function that is called by an SQL statement
 CONTEXT:  PL/iSQL function nr_f() line 1 at EXECUTE
 DECLARE x int; BEGIN EXECUTE IMMEDIATE 'SAVEPOINT s' INTO x; END;
 /

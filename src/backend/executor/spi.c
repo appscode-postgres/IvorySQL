@@ -2700,6 +2700,7 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 		CachedPlanSource *plansource = (CachedPlanSource *) lfirst(lc1);
 		List	   *stmt_list;
 		ListCell   *lc2;
+		bool		nonatomic;
 
 		spicallbackarg.query = plansource->query_string;
 
@@ -2784,6 +2785,17 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 		foreach_node(PlannedStmt, pstmt, stmt_list)
 			OraLobFlushForStmt(pstmt);
 
+		/* The source of a dynamic statement can contain other ones than CALL */
+		nonatomic = allow_nonatomic && list_length(stmt_list) == 1 &&
+			linitial_node(PlannedStmt, stmt_list)->utilityStmt != NULL &&
+			(IsA(linitial_node(PlannedStmt, stmt_list)->utilityStmt, CallStmt) ||
+			 IsA(linitial_node(PlannedStmt, stmt_list)->utilityStmt, DoStmt));
+		if (nonatomic && pushed_active_snap)
+		{
+			PopActiveSnapshot();
+			pushed_active_snap = false;
+		}
+
 		/*
 		 * If we weren't given a specific snapshot to use, and the statement
 		 * list requires a snapshot, set that up.
@@ -2811,7 +2823,7 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 			 * Skip it when doing non-atomic execution, though (we rely
 			 * entirely on the Portal snapshot in that case).
 			 */
-			if (!options->read_only && !allow_nonatomic)
+			if (!options->read_only && !nonatomic)
 			{
 				if (pushed_active_snap)
 					PopActiveSnapshot();
@@ -2914,7 +2926,7 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 				 * If we're not allowing nonatomic operations, tell
 				 * ProcessUtility this is an atomic execution context.
 				 */
-				if (allow_nonatomic)
+				if (nonatomic)
 					context = PROCESS_UTILITY_QUERY_NONATOMIC;
 				else
 					context = PROCESS_UTILITY_QUERY;

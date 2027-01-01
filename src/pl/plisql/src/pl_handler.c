@@ -28,6 +28,7 @@
 #include "pl_package.h"
 #include "pl_autonomous.h"
 #include "storage/proc.h"
+#include "tcop/pquery.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
@@ -822,9 +823,7 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	if (CALLED_AS_TRIGGER(fcinfo) || CALLED_AS_EVENT_TRIGGER(fcinfo))
 		save_nestlevel = BeginTriggerBody(fcinfo->flinfo->fn_oid);
 
-	nonatomic = fcinfo->context &&
-		IsA(fcinfo->context, CallContext) &&
-		!castNode(CallContext, fcinfo->context)->atomic;
+	nonatomic = plisql_is_nonatomic_call(fcinfo);
 
 	/*
 	 * The caller can be in PostgreSQL mode.  A procedure that can end the
@@ -1014,6 +1013,10 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	 */
 	if ((rc = SPI_finish()) != SPI_OK_FINISH)
 		elog(ERROR, "SPI_finish failed: %s", SPI_result_code_string(rc));
+
+	/* The expression goes on, and needs one even if this was a new transaction */
+	if (nonatomic && fcinfo->context == NULL)
+		EnsurePortalSnapshotExists();
 
 	/* If an error occurs, (sub)transaction abort undoes this instead. */
 	if (save_nestlevel > 0)

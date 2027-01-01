@@ -56,7 +56,7 @@ BEGIN
 END;
 /
 SELECT * FROM TABLE(commits());
-ERROR:  invalid transaction termination
+ERROR:  ORA-14552: COMMIT is not allowed in a function that is called by an SQL statement
 CONTEXT:  PL/iSQL function commits() line 3 at COMMIT
 -- each level of a recursion has its own variables and rows
 CREATE FUNCTION countdown(n number) RETURN nums PIPELINED IS
