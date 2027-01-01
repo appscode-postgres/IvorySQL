@@ -65,6 +65,7 @@
 #include "utils/guc_hooks.h"
 #include "utils/injection_point.h"
 #include "utils/memutils.h"
+#include "utils/ora_nls.h"
 #include "utils/pg_locale.h"
 #include "utils/portal.h"
 #include "utils/ps_status.h"
@@ -780,6 +781,12 @@ InitPostgres(const char *in_dbname, Oid dboid,
 		RegisterTimeout(IDLE_STATS_UPDATE_TIMEOUT,
 						IdleStatsUpdateTimeoutHandler);
 	}
+
+	/* Languages and territories of Oracle, if the postmaster can't pass them on */
+#ifndef EXEC_BACKEND
+	if (!IsUnderPostmaster && !bootstrap)
+#endif
+		ora_nls_read_file();
 
 	/*
 	 * If this is either a bootstrap process or a standalone backend, start up

@@ -15,12 +15,57 @@
 #include "fmgr.h"
 #include "nodes/parsenodes.h"
 
-/* NLS_DATE_LANGUAGE */
-typedef enum OraLanguage
+/* Fields with a source of their own, see ora_nls_file.c */
+typedef enum OraLanguageField
 {
-	ORA_LANG_AMERICAN,
-	ORA_LANG_GERMAN,
-	ORA_LANG_FRENCH,
+	ORA_LANGUAGE_ABBREVIATION,
+	ORA_LANGUAGE_DEFAULT_SORT,
+	ORA_LANGUAGE_DEFAULT_TERRITORY,
+	ORA_LANGUAGE_MONTHS,		/* and after this all names */
+	ORA_LANGUAGE_DATE_MONTHS,
+	ORA_LANGUAGE_SHORT_MONTHS,
+	ORA_LANGUAGE_DAYS,
+	ORA_LANGUAGE_SHORT_DAYS,
+	ORA_LANGUAGE_AMPM,
+	ORA_LANGUAGE_ERA,
+} OraLanguageField;
+
+typedef enum OraTerritoryField
+{
+	ORA_TERRITORY_DATE_FORMAT,
+	ORA_TERRITORY_TIMESTAMP_FORMAT,
+	ORA_TERRITORY_TIME_FORMAT,
+	ORA_TERRITORY_NUMERIC_CHARACTERS,
+	ORA_TERRITORY_CURRENCY,
+	ORA_TERRITORY_DUAL_CURRENCY,
+	ORA_TERRITORY_ISO_CURRENCY,
+	ORA_TERRITORY_SHORT_DATE,
+	ORA_TERRITORY_LONG_DATE,
+	ORA_TERRITORY_SHORT_TIME,
+	ORA_TERRITORY_FIRST_DAY,
+} OraTerritoryField;
+
+/* What NLS_LANGUAGE stands for; strings are in UTF-8 */
+typedef struct OraLanguage
+{
+	const char *name;
+	const char *abbreviation;	/* of Oracle, not that of ISO 639 */
+	const char *default_sort;	/* value for NLS_SORT */
+	const char *default_territory;
+	bool		english;		/* has the names that are built in */
+	bool		dotless_i;		/* i and dotless i are different letters */
+	const char *months[12];
+	const char *date_months[12];	/* the form after a day, or NULLs */
+	const char *short_months[12];
+	const char *days[7];		/* from Sunday */
+	const char *short_days[7];
+	const char *ampm[2];
+	const char *era[2];			/* AD, BC */
+
+	/* bits for fields; the other ones are from the CLDR */
+	int			documented;		/* in the documentation of Oracle */
+	int			chosen;			/* by us */
+	int			local;			/* by this site */
 } OraLanguage;
 
 /* Values of NLS_SORT.  Indexes have the numbers, so they must not change. */
@@ -31,42 +76,82 @@ typedef enum OraSort
 	ORA_SORT_FRENCH = 2,
 } OraSort;
 
-/* The form of the long date (DL) */
-typedef enum OraLongDate
-{
-	ORA_LONG_DATE_NONE,
-	ORA_LONG_DATE_AMERICAN,
-	ORA_LONG_DATE_BRITISH,
-	ORA_LONG_DATE_GERMAN,
-	ORA_LONG_DATE_FRENCH,
-} OraLongDate;
-
-/* What NLS_TERRITORY stands for; strings are in UTF-8 */
+/*
+ * What NLS_TERRITORY stands for; strings are in UTF-8.  See ora_write_date()
+ * in formatting.c for the last three formats.
+ */
 typedef struct OraTerritory
 {
 	const char *name;
 	const char *date_format;
 	const char *timestamp_format;
-	const char *timestamp_tz_format;
 	const char *time_format;
-	const char *time_tz_format;
 	const char *numeric_characters;
-	const char *currency;		/* or NULL to leave the setting alone */
-	const char *ascii_currency; /* if the encoding doesn't have the sign */
+	const char *currency;
+	const char *dual_currency;
 	const char *iso_currency;
-	char		date_separator; /* DS is DD?MM?YYYY with this, and TS
-								 * HH24:MI:SS; or 0 for those of AMERICA */
-	bool		date_short_day; /* DS has no zero before a day below 10 */
-	bool		week_starts_monday;
-	OraLongDate long_date;
+	const char *short_date;		/* DS */
+	const char *long_date;		/* DL */
+	const char *short_time;		/* TS */
+	int			first_day;		/* of the week, 0 is Sunday */
+
+	int			documented;		/* as above */
+	int			chosen;
+	int			local;
 } OraTerritory;
+
+/* An obsolete name and the one that has replaced it */
+typedef struct OraNlsAlias
+{
+	const char *name;
+	const char *replacement;
+} OraNlsAlias;
+
+/* ora_nls_data.c; the first ones are the defaults */
+extern PGDLLIMPORT const OraLanguage ora_base_languages[];
+extern PGDLLIMPORT const int ora_base_language_count;
+extern PGDLLIMPORT const OraTerritory ora_base_territories[];
+extern PGDLLIMPORT const int ora_base_territory_count;
+extern PGDLLIMPORT const OraNlsAlias ora_language_aliases[];
+extern PGDLLIMPORT const int ora_language_alias_count;
+extern PGDLLIMPORT const OraNlsAlias ora_territory_aliases[];
+extern PGDLLIMPORT const int ora_territory_alias_count;
+
+/* ora_nls_file.c */
+extern PGDLLIMPORT uint32 ora_nls_file_version; /* 0 if there is no file */
+extern void ora_nls_read_file(void);
+extern int	ora_language_count(void);
+extern int	ora_territory_count(void);
+extern const OraLanguage *ora_get_language(int index);
+extern const OraTerritory *ora_get_territory(int index);
+extern bool ora_language_field(const OraLanguage *language, int field,
+							   const char **name, char **value, const char **source);
+extern bool ora_territory_field(const OraTerritory *territory, int field,
+								const char **name, char **value, const char **source);
+
+/* The fields of short_date and so on, see ora_write_date() */
+#define ORA_DATE_PATTERN_FIELDS "YmnBbhdeAaHkIlMSp"
+
+/* Kinds of names of a language */
+typedef enum OraNlsNames
+{
+	ORA_NLS_MONTH,
+	ORA_NLS_DATE_MONTH,
+	ORA_NLS_SHORT_MONTH,
+	ORA_NLS_DAY,
+	ORA_NLS_SHORT_DAY,
+	ORA_NLS_AMPM,
+	ORA_NLS_ERA,
+} OraNlsNames;
+
+#define ORA_NLS_NAME_KINDS	(ORA_NLS_ERA + 1)
 
 /* The settings that a conversion between strings and other types depends on */
 typedef struct OraNls
 {
 	char		decimal;
 	char		group;
-	OraLanguage language;
+	const OraLanguage *language;
 	const OraTerritory *territory;
 	const OraTerritory *iso_currency;
 	const char *currency;
@@ -95,15 +180,21 @@ extern PGDLLIMPORT char *nls_time_format;
 extern PGDLLIMPORT char *nls_time_tz_format;
 
 extern const OraTerritory *ora_find_territory(const char *name);
-extern const char *ora_find_language(const char *name, OraLanguage *language);
-extern char *ora_territory_currency(const OraTerritory *territory);
+extern const OraLanguage *ora_find_language(const char *name);
+extern bool ora_language_fits_encoding(const OraLanguage *language);
+extern const char *ora_territory_hint(const char *name);
+extern void ora_nls_settings_changed(void);
+extern char *ora_nls_from_utf8(const char *str);
+extern char *ora_nls_currency(const char *currency, const OraTerritory *territory);
 extern bool ora_valid_numeric_characters(const char *value);
 
 /* parts of conversions */
-extern char *ora_nls_month_name(int month, bool abbreviated, char letters, bool fill);
-extern char *ora_nls_day_name(int day, bool abbreviated, char letters, bool fill);
+extern char *ora_nls_write_name(char *s, OraNlsNames kind, int index,
+								char letters, bool fill);
+extern int	ora_nls_max_name_size(void);
 extern int	ora_nls_match_month(const char *str, size_t *len);
 extern int	ora_nls_match_day(const char *str, size_t *len);
+extern int	ora_nls_match_name(OraNlsNames kind, const char *str, size_t *len);
 extern char *ora_nls_number_in(const char *str);
 extern char *ora_nls_number_out(char *str);
 extern void ora_nls_parse_param(const char *param, bool is_number, OraNls *result);
@@ -121,6 +212,7 @@ extern Datum ora_nls_input(Oid type, char *str, int32 typmod);
 
 /* NLS_SORT, see ora_sort.c */
 extern const char *ora_find_sort(const char *name, OraSort *sort);
+extern const char *ora_get_sort(int index);
 extern bool ora_sort_supported(void);
 extern OraSort ora_collation_sort(Oid collation);
 extern Node *ora_sort_key_expr(Node *arg, OraSort sort);

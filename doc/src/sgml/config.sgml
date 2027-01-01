@@ -12210,7 +12210,8 @@ dynamic_library_path = '/usr/local/lib/postgresql:$libdir'
           <literal>BEFORE</literal> triggers and functions if the statement is an
           <command>INSERT</command> with <literal>VALUES</literal> for a single
           row.  Unlike in <productname>Oracle</productname>, this also applies to
-          each row of <literal>FORALL</literal>.
+          each row of <literal>FORALL</literal>, and to <literal>INSERT ...
+          SELECT</literal> without <literal>FROM</literal>.
          </para>
         </listitem>
         <listitem>

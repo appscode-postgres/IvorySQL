@@ -85,6 +85,8 @@ OBJS = \
 	ora_errnum.o \
 	ora_lob.o \
 	ora_nls.o \
+	ora_nls_data.o \
+	ora_nls_file.o \
 	ora_number.o \
 	ora_sort.o \
 	orderedsetaggs.o \
