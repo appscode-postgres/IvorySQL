@@ -31,6 +31,10 @@ typedef enum
 } FuncDetailCode;
 
 
+extern bool OraIsXmlType(Oid type);
+extern Node *ParseMethodCall(ParseState *pstate, Node *self, char *name,
+							 List *fargs, Node *last_srf, FuncCall *fn,
+							 int location);
 extern Node *ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 							   Node *last_srf, FuncCall *fn, bool proc_call,
 							   int location);

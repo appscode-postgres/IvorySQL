@@ -5,7 +5,6 @@ src/builtin_packages/utl_file/utl_file
 src/sysview/sysview
 src/sysview/dual
 src/sysview/dictionary
-src/xml_functions/xml_functions
 src/builtin_packages/dbms_utility/dbms_utility
 src/builtin_packages/dbms_lock/dbms_lock
 src/builtin_packages/utl_raw/utl_raw
@@ -18,6 +17,7 @@ src/builtin_packages/dbms_random/dbms_random
 src/builtin_packages/utl_match/utl_match
 src/builtin_packages/dbms_scheduler/dbms_scheduler
 src/builtin_packages/dbms_lob/dbms_lob
+src/xml_functions/xml_functions
 src/builtin_packages/dbms_db_version/dbms_db_version
 src/builtin_packages/dbms_assert/dbms_assert
 src/sysview/view_security

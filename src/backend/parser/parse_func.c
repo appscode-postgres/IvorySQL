@@ -104,6 +104,11 @@ static Node *BuildObjectConstructorSelf(ParseState *pstate, Oid typeOid,
 										int location);
 static Node *ParseComplexProjection(ParseState *pstate, const char *funcname,
 									Node *first_arg, int location);
+static Node *ParseFuncOrColumnInternal(ParseState *pstate, List *funcname,
+									   List *fargs, Node *last_srf,
+									   FuncCall *fn, bool proc_call,
+									   int location, Node *method_self);
+static List *OraXmlMethod(const char *name, bool is_static);
 static Oid	LookupFuncNameInternal(ObjectType objtype, List *funcname,
 								   int nargs, const Oid *argtypes,
 								   bool include_out_arguments, bool missing_ok,
@@ -145,6 +150,85 @@ static Oid	LookupFuncNameInternal(ObjectType objtype, List *funcname,
 Node *
 ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 				  Node *last_srf, FuncCall *fn, bool proc_call, int location)
+{
+	return ParseFuncOrColumnInternal(pstate, funcname, fargs, last_srf, fn,
+									 proc_call, location, NULL);
+}
+
+/*
+ * Parse "expression.name(arguments)" in Oracle mode, a call of a method of the
+ * object or XML value that the expression returns.
+ *
+ * The arguments must have been transformed already.
+ */
+Node *
+ParseMethodCall(ParseState *pstate, Node *self, char *name, List *fargs,
+				Node *last_srf, FuncCall *fn, int location)
+{
+	Oid			type = exprType(self);
+
+	if (!OraIsXmlType(type) && !get_typisobject(type))
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_FUNCTION),
+				 errmsg("method \"%s\" does not exist for type %s",
+						name, format_type_be(type)),
+				 parser_errposition(pstate, location)));
+
+	return ParseFuncOrColumnInternal(pstate, list_make1(makeString(name)),
+									 fargs, last_srf, fn, false, location,
+									 self);
+}
+
+/*
+ * Is this XMLTYPE, or the type of functions such as XMLELEMENT, which return
+ * XMLTYPE in Oracle?
+ */
+bool
+OraIsXmlType(Oid type)
+{
+	return type == XMLOID ||
+		(OidIsValid(type) &&
+		 type == GetSysCacheOid2(TYPENAMENSP, Anum_pg_type_oid,
+								 CStringGetDatum("xmltype"),
+								 ObjectIdGetDatum(PG_SYS_NAMESPACE)));
+}
+
+/*
+ * The name of the function behind a method of XMLTYPE, or NIL.  They are in
+ * schema sys, so that nobody can put another one in their place.
+ */
+static List *
+OraXmlMethod(const char *name, bool is_static)
+{
+	static const char *const methods[] = {
+		"existsnode", "extract", "getblobval", "getclobval", "getnumberval",
+		"getrootelement", "getstringval", "isfragment"
+	};
+
+	if (is_static)
+	{
+		if (strcmp(name, "createxml") == 0)
+			return list_make2(makeString("sys"),
+							  makeString("xmltype_createxml"));
+		return NIL;
+	}
+	for (int i = 0; i < lengthof(methods); i++)
+	{
+		if (strcmp(name, methods[i]) == 0)
+			return list_make2(makeString("sys"),
+							  makeString(psprintf("xmltype_%s", name)));
+	}
+	return NIL;
+}
+
+/*
+ * The work of the two functions above.  If method_self is given, the name is
+ * that of a method, and nothing else is looked for.
+ */
+static Node *
+ParseFuncOrColumnInternal(ParseState *pstate, List *funcname, List *fargs,
+						  Node *last_srf, FuncCall *fn, bool proc_call,
+						  int location, Node *method_self)
 {
 	bool		is_column = (fn == NULL);
 	List	   *agg_order = (fn ? fn->agg_order : NIL);
@@ -366,7 +450,7 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 
 	setup_parser_errposition_callback(&pcbstate, pstate, location);
 
-	if (pstate->p_subprocfunc_hook != NULL)
+	if (method_self == NULL && pstate->p_subprocfunc_hook != NULL)
 	{
 		pstate->p_subprocfunc_location = location;
 		fdresult = pstate->p_subprocfunc_hook(pstate, funcname, &fargs, argnames, nargs,
@@ -429,7 +513,7 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 	 * chain and retry the WITH-clause lookup.  Standard subproc hooks are
 	 * intentionally NOT propagated this way — only the WITH-clause hook.
 	 */
-	if (fdresult == FUNCDETAIL_NOTFOUND)
+	if (fdresult == FUNCDETAIL_NOTFOUND && method_self == NULL)
 	{
 		ParseState *ancestor = pstate->parentParseState;
 
@@ -458,7 +542,7 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 	 * recursively), try the WITH-clause lookup directly.  This covers T10
 	 * recursive and mutually-recursive WITH function calls.
 	 */
-	if (fdresult == FUNCDETAIL_NOTFOUND &&
+	if (fdresult == FUNCDETAIL_NOTFOUND && method_self == NULL &&
 		pstate->p_with_func_list != NIL &&
 		pstate->p_subprocfunc_hook != withFuncLookupHook)
 	{
@@ -478,6 +562,7 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 	 * functions that the user could replace.
 	 */
 	if (fdresult == FUNCDETAIL_NOTFOUND && ORA_PARSER == compatible_db &&
+		method_self == NULL &&
 		!is_column && !proc_call && nargs == 1 && argnames == NIL &&
 		!func_variadic && list_length(funcname) == 1 &&
 		(strcmp(strVal(linitial(funcname)), "set") == 0 ||
@@ -499,7 +584,7 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 								   &declared_arg_types, &argdefaults);
 	}
 
-	if (fdresult == FUNCDETAIL_NOTFOUND)
+	if (fdresult == FUNCDETAIL_NOTFOUND && method_self == NULL)
 	{
 		fdresult = LookupPkgFunc(pstate, funcname, &fargs, argnames, nargs,
 								 actual_arg_types,
@@ -524,7 +609,8 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 	 */
 	if (fdresult == FUNCDETAIL_NOTFOUND &&
 		ORA_PARSER == compatible_db &&
-		list_length(funcname) >= 2 && list_length(funcname) <= 4 &&
+		(method_self != NULL ||
+		 (list_length(funcname) >= 2 && list_length(funcname) <= 4)) &&
 		agg_order == NIL && agg_filter == NULL &&
 		!agg_star && !agg_distinct && over == NULL &&
 		!func_variadic && nargs < FUNC_MAX_ARGS)
@@ -533,11 +619,12 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 		ColumnRef  *selfref;
 		bool		explicit_namespace;
 
-		explicit_namespace = list_length(funcname) == 2 &&
+		explicit_namespace = method_self == NULL &&
+			list_length(funcname) == 2 &&
 			OidIsValid(LookupExplicitNamespace(strVal(linitial(funcname)), true));
-		self = NULL;
+		self = method_self;
 		selfref = NULL;
-		if (!explicit_namespace)
+		if (self == NULL && !explicit_namespace)
 		{
 			selfref = makeNode(ColumnRef);
 			selfref->fields = list_copy_head(funcname,
@@ -545,6 +632,41 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 			selfref->location = location;
 			self = transformColumnRefForObjectMethod(pstate, selfref);
 		}
+
+		/* XMLTYPE is not an object type here, so its methods are functions */
+		if (!proc_call)
+		{
+			char	   *name = strVal(llast(funcname));
+			List	   *sysname = NIL;
+
+			if (self != NULL && OraIsXmlType(exprType(self)))
+			{
+				sysname = OraXmlMethod(name, false);
+				if (sysname == NIL)
+					ereport(ERROR,
+							(errcode(ERRCODE_UNDEFINED_FUNCTION),
+							 errmsg("method \"%s\" of XMLTYPE does not exist or is not supported",
+									name),
+							 parser_errposition(pstate, location)));
+				fargs = lcons(self, list_copy(fargs));
+			}
+			else if (self == NULL &&
+					 strcmp(strVal(list_nth(funcname, list_length(funcname) - 2)),
+							"xmltype") == 0 &&
+					 (list_length(funcname) == 2 ? !explicit_namespace :
+					  (list_length(funcname) == 3 &&
+					   strcmp(strVal(linitial(funcname)), "sys") == 0)))
+				sysname = OraXmlMethod(name, true);
+
+			if (sysname != NIL)
+			{
+				cancel_parser_errposition_callback(&pcbstate);
+				return ParseFuncOrColumnInternal(pstate, sysname, fargs,
+												 last_srf, fn, false,
+												 location, NULL);
+			}
+		}
+
 		if (self != NULL && ISCOMPLEX(exprType(self)) &&
 			get_typisobject(exprType(self)))
 		{
@@ -621,6 +743,24 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 			return ParseFuncOrColumn(pstate, targetname, fargs, last_srf, fn,
 									 proc_call, location);
 		}
+	}
+
+	/*
+	 * XMLTYPE(x) checks that x is an XML document, which a mere conversion to
+	 * the type doesn't.
+	 */
+	if (fdresult == FUNCDETAIL_NOTFOUND && ORA_PARSER == compatible_db &&
+		!is_column && !proc_call && (nargs == 1 || nargs == 2) &&
+		argnames == NIL && agg_order == NIL && agg_filter == NULL &&
+		!agg_star && !agg_distinct && over == NULL && !func_variadic &&
+		list_length(funcname) <= 2 &&
+		strcmp(strVal(llast(funcname)), "xmltype") == 0 &&
+		!OraIsXmlType(actual_arg_types[0]) &&
+		OraIsXmlType(FuncNameAsType(funcname)))
+	{
+		cancel_parser_errposition_callback(&pcbstate);
+		return ParseFuncOrColumn(pstate, OraXmlMethod("createxml", true),
+								 fargs, last_srf, fn, false, location);
 	}
 
 	/*

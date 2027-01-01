@@ -98,6 +98,7 @@ static const ViewSetting view_settings[] = {
 	{"DateStyle", "ISO, MDY", "ISO, MDY"},
 	{"IntervalStyle", "postgres", "postgres"},
 	{"TimeZone", "GMT", "GMT"},
+	{"lc_monetary", "C", "C"},	/* for constants of type money */
 	{"extra_float_digits", "3", "1"},
 	{"array_nulls", "on", "on"},
 	{"transform_null_equals", "off", "off"},

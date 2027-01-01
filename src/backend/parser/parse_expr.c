@@ -39,6 +39,7 @@
 #include "parser/parse_relation.h"
 #include "parser/parse_target.h"
 #include "parser/parse_type.h"
+#include "parser/scansup.h"
 #include "parser/parser.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
@@ -597,6 +598,7 @@ transformIndirection(ParseState *pstate, A_Indirection *ind)
 	Node	   *last_srf = pstate->p_last_srf;
 	Node	   *result = NULL;
 	List	   *subscripts = NIL;
+	Node	   *arguments = NULL;
 	int			location;
 	int			first = 0;
 	ListCell   *i;
@@ -646,7 +648,11 @@ transformIndirection(ParseState *pstate, A_Indirection *ind)
 	for_each_from(i, ind->indirection, first)
 	{
 		Node	   *n = lfirst(i);
+		ListCell   *next_cell = lnext(ind->indirection, i);
+		Node	   *next = next_cell ? lfirst(next_cell) : NULL;
 
+		if (n == arguments)
+			continue;			/* of the method before it */
 		if (IsA(n, A_Indices))
 			subscripts = lappend(subscripts, n);
 		else if (IsA(n, A_Star))
@@ -702,6 +708,20 @@ transformIndirection(ParseState *pstate, A_Indirection *ind)
 								strVal(n)),
 						 errhint("Assign the result to a collection variable first."),
 						 parser_errposition(pstate, location)));
+
+			/* A method with parentheses, which only Oracle's grammar allows */
+			if (next != NULL && IsA(next, FuncCall))
+			{
+				FuncCall   *call = (FuncCall *) next;
+				List	   *args = NIL;
+
+				foreach_ptr(Node, arg, call->args)
+					args = lappend(args, transformExprRecurse(pstate, arg));
+				result = ParseMethodCall(pstate, result, strVal(n), args,
+										 last_srf, call, location);
+				arguments = next;
+				continue;
+			}
 
 			newresult = ParseFuncOrColumn(pstate,
 										  list_make1(n),
@@ -4109,6 +4129,21 @@ transformSQLValueFunction(ParseState *pstate, SQLValueFunction *svf)
 	return (Node *) svf;
 }
 
+/*
+ * The names of XML elements and attributes are data, so they need the case that
+ * they have in Oracle.  Depending on ivorysql.identifier_case_switch, the
+ * scanner has exchanged upper and lower case.  This undoes that, and does the
+ * same in the other direction when an expression is deparsed.
+ */
+char *
+ora_xml_name_case(char *name)
+{
+	if (compatible_db == ORA_PARSER && enable_case_switch &&
+		identifier_case_switch == INTERCHANGE)
+		return identifier_case_transform(name, strlen(name));
+	return name;
+}
+
 static Node *
 transformXmlExpr(ParseState *pstate, XmlExpr *x)
 {
@@ -4119,7 +4154,8 @@ transformXmlExpr(ParseState *pstate, XmlExpr *x)
 	newx = makeNode(XmlExpr);
 	newx->op = x->op;
 	if (x->name)
-		newx->name = map_sql_identifier_to_xml_name(x->name, false, false);
+		newx->name = map_sql_identifier_to_xml_name(ora_xml_name_case(x->name),
+													false, false);
 	else
 		newx->name = NULL;
 	newx->xmloption = x->xmloption;
@@ -4142,10 +4178,16 @@ transformXmlExpr(ParseState *pstate, XmlExpr *x)
 
 		expr = transformExprRecurse(pstate, r->val);
 
+		/* XMLTYPE is XML, too, and doesn't get escaped */
+		if (x->op == IS_XMLFOREST && compatible_db == ORA_PARSER &&
+			OraIsXmlType(exprType(expr)))
+			expr = coerce_to_specific_type(pstate, expr, XMLOID, "XMLFOREST");
+
 		if (r->name)
-			argname = map_sql_identifier_to_xml_name(r->name, false, false);
+			argname = map_sql_identifier_to_xml_name(ora_xml_name_case(r->name),
+													 false, false);
 		else if (IsA(r->val, ColumnRef) || IsA(r->val, ColumnRefOrFuncCall))
-			argname = map_sql_identifier_to_xml_name(FigureColname(r->val),
+			argname = map_sql_identifier_to_xml_name(ora_xml_name_case(FigureColname(r->val)),
 													 true, false);
 		else
 		{
@@ -4194,7 +4236,11 @@ transformXmlExpr(ParseState *pstate, XmlExpr *x)
 											   "XMLCONCAT");
 				break;
 			case IS_XMLELEMENT:
-				/* no coercion necessary */
+				/* no coercion necessary, except that XMLTYPE is XML, too */
+				if (compatible_db == ORA_PARSER &&
+					OraIsXmlType(exprType(newe)))
+					newe = coerce_to_specific_type(pstate, newe, XMLOID,
+												   "XMLELEMENT");
 				break;
 			case IS_XMLFOREST:
 				newe = coerce_to_specific_type(pstate, newe, XMLOID,

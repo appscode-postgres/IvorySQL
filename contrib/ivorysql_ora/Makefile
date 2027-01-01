@@ -71,6 +71,7 @@ ivorysql_ora--1.1--1.2.sql: src/datatype/datatype--1.1--1.2.sql \
 	src/builtin_packages/dbms_session/dbms_session--1.1--1.2.sql \
 	src/builtin_packages/dbms_application_info/dbms_application_info--1.1--1.2.sql \
 	src/builtin_packages/dbms_lob/dbms_lob--1.1--1.2.sql \
+	src/xml_functions/xml_functions--1.1--1.2.sql \
 	src/builtin_packages/utl_raw/utl_raw--1.1--1.2.sql \
 	src/builtin_packages/dbms_db_version/dbms_db_version--1.1--1.2.sql \
 	src/builtin_packages/dbms_assert/dbms_assert--1.1--1.2.sql \
@@ -160,6 +161,7 @@ ORA_REGRESS = \
 	dbms_lob \
 	dbms_assert \
 	ora_lob_types \
+	ora_xml_methods \
 	dbms_lob_table \
 	dbms_lob_reference \
 	alter_session \

@@ -43,6 +43,15 @@ INFO:  insertchildxmlafter: <r>  <a/>  <!--c-->  <b x="1">t</b>  <a/>  <!--c--> 
 INFO:  updatexml: <r>  <!--c-->  <c/>  <!--c-->  <c/></r>
 INFO:  updatexml of a text: <r>  <a>    <!--c-->    <b x="1">t</b>  </a>  <a/></r>
 INFO:  xmlisvalid: 1
+-- a value has the encoding of the database, whatever the declaration says
+SELECT appendchildxml(xmltype('<?xml version="1.0" encoding="ISO-8859-1"?><ä>größer</ä>'), '/ä', xmltype('<?xml version="1.0" encoding="UTF-16"?><b ö="é">€</b>')) AS a,
+  extractvalue(xmltype('<?xml version="1.0" encoding="WINDOWS-1252"?><a>Žluťoučký</a>'), '/a') AS b,
+  updatexml('<a>x</a>', '/a/text()', 'größer') AS c FROM dual;
+              a              |     b     |       c       
+-----------------------------+-----------+---------------
+ <ä>größer<b ö="é">€</b></ä> | Žluťoučký | <a>größer</a>
+(1 row)
+
 -- its own entities are replaced by their text
 CALL regress_xml_new_node('<!DOCTYPE b [<!ENTITY e "<i>v</i>w">]><b>&e;</b>');
 INFO:  existsnode: 1
@@ -88,11 +97,7 @@ ERROR:  could not parse XML new node
 DETAIL:  It refers to an entity that is not declared.
 -- entities that grow too much, or contain themselves
 SELECT xmlisvalid(xmltype('<!DOCTYPE b [<!ENTITY e "&f;"><!ENTITY f "&e;">]><b>&e;</b>')) AS valid FROM dual;
- valid 
--------
-     0
-(1 row)
-
+ERROR:  ORA-31011: XML parsing failed
 DECLARE
   s varchar2(4000) := '<!DOCTYPE b [<!ENTITY e0 "' || RPAD('x', 100, 'x') || '">';
 BEGIN
@@ -102,36 +107,37 @@ BEGIN
   RAISE INFO 'valid: %', xmlisvalid(xmltype(s || ']><b>&e8;</b>'));
 END;
 /
-INFO:  valid: 0
+ERROR:  ORA-31011: XML parsing failed
+CONTEXT:  PL/iSQL function inline_code_block line 7 at RAISE
 -- no document
 CALL regress_xml_new_node('<b/><b/>');
-INFO:  existsnode: could not parse XML document
-INFO:  extractvalue: could not parse XML document
-INFO:  deletexml: could not parse XML document
-INFO:  appendchildxml: could not parse XML new node
-INFO:  insertxmlbefore: could not parse XML new node
-INFO:  insertxmlafter: could not parse XML new node
-INFO:  insertchildxml: could not parse XML new node
-INFO:  insertchildxml with namespace: could not parse XML new node
-INFO:  insertchildxmlbefore: could not parse XML new node
-INFO:  insertchildxmlafter: could not parse XML new node
-INFO:  updatexml: could not parse XML new node
-INFO:  updatexml of a text: <r>  <a>&lt;b/&gt;&lt;b/&gt;</a>  <a/></r>
-INFO:  xmlisvalid: 0
+INFO:  existsnode: ORA-31011: XML parsing failed
+INFO:  extractvalue: ORA-31011: XML parsing failed
+INFO:  deletexml: ORA-31011: XML parsing failed
+INFO:  appendchildxml: ORA-31011: XML parsing failed
+INFO:  insertxmlbefore: ORA-31011: XML parsing failed
+INFO:  insertxmlafter: ORA-31011: XML parsing failed
+INFO:  insertchildxml: ORA-31011: XML parsing failed
+INFO:  insertchildxml with namespace: ORA-31011: XML parsing failed
+INFO:  insertchildxmlbefore: ORA-31011: XML parsing failed
+INFO:  insertchildxmlafter: ORA-31011: XML parsing failed
+INFO:  updatexml: ORA-31011: XML parsing failed
+INFO:  updatexml of a text: ORA-31011: XML parsing failed
+INFO:  xmlisvalid: ORA-31011: XML parsing failed
 CALL regress_xml_new_node('abc');
-INFO:  existsnode: could not parse XML document
-INFO:  extractvalue: could not parse XML document
-INFO:  deletexml: could not parse XML document
-INFO:  appendchildxml: could not parse XML new node
-INFO:  insertxmlbefore: could not parse XML new node
-INFO:  insertxmlafter: could not parse XML new node
-INFO:  insertchildxml: could not parse XML new node
-INFO:  insertchildxml with namespace: could not parse XML new node
-INFO:  insertchildxmlbefore: could not parse XML new node
-INFO:  insertchildxmlafter: could not parse XML new node
-INFO:  updatexml: could not parse XML new node
-INFO:  updatexml of a text: <r>  <a>abc</a>  <a/></r>
-INFO:  xmlisvalid: 0
+INFO:  existsnode: ORA-31011: XML parsing failed
+INFO:  extractvalue: ORA-31011: XML parsing failed
+INFO:  deletexml: ORA-31011: XML parsing failed
+INFO:  appendchildxml: ORA-31011: XML parsing failed
+INFO:  insertxmlbefore: ORA-31011: XML parsing failed
+INFO:  insertxmlafter: ORA-31011: XML parsing failed
+INFO:  insertchildxml: ORA-31011: XML parsing failed
+INFO:  insertchildxml with namespace: ORA-31011: XML parsing failed
+INFO:  insertchildxmlbefore: ORA-31011: XML parsing failed
+INFO:  insertchildxmlafter: ORA-31011: XML parsing failed
+INFO:  updatexml: ORA-31011: XML parsing failed
+INFO:  updatexml of a text: ORA-31011: XML parsing failed
+INFO:  xmlisvalid: ORA-31011: XML parsing failed
 DROP PROCEDURE regress_xml_new_node(varchar2);
 -- all kinds of nodes, also some that contain others of the result
 CREATE PROCEDURE regress_xml_nodes(path varchar2) AS
@@ -177,7 +183,7 @@ INFO:  /r insertxmlbefore: invalid XPath expression
 INFO:  /r insertxmlafter: invalid XPath expression
 INFO:  /r insertchildxml: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a></a>  <n:z n:q="5"/>  <new/></r>
 INFO:  /r updatexml with XML: <!--0--><new/>
-INFO:  /r updatexml with text: could not parse XML new node
+INFO:  /r updatexml with text: <!--0-->x&lt;"&amp;
 INFO:  /r updatexml with null: <!--0--><r xmlns:n="u"/>
 CALL regress_xml_nodes('/r/@id');
 INFO:  /r/@id existsnode: 1
@@ -199,7 +205,7 @@ INFO:  //a insertxmlbefore: <!--0--><r xmlns:n="u" id="1" k="2">  <new/>  <a at=
 INFO:  //a insertxmlafter: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b></a><new/></a>  <new/>  <n:z n:q="5"/></r>
 INFO:  //a insertchildxml: <!--0--><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><!--c-->two<a><b>3</b><new/></a><new/></a>  <n:z n:q="5"/></r>
 INFO:  //a updatexml with XML: <!--0--><r xmlns:n="u" id="1" k="2">  <new/>  <n:z n:q="5"/></r>
-INFO:  //a updatexml with text: could not parse XML new node
+INFO:  //a updatexml with text: <!--0--><r xmlns:n="u" id="1" k="2">x&lt;"&amp;<n:z n:q="5"/></r>
 INFO:  //a updatexml with null: <!--0--><r xmlns:n="u" id="1" k="2">  <a/>  <n:z n:q="5"/></r>
 CALL regress_xml_nodes('//node()');
 INFO:  //node() existsnode: 1
@@ -210,7 +216,7 @@ INFO:  //node() insertxmlbefore: invalid XPath expression
 INFO:  //node() insertxmlafter: invalid XPath expression
 INFO:  //node() insertchildxml: invalid XPath expression
 INFO:  //node() updatexml with XML: <new/><new/>
-INFO:  //node() updatexml with text: could not parse XML new node
+INFO:  //node() updatexml with text: x&lt;"&amp;x&lt;"&amp;
 INFO:  //node() updatexml with null: <r xmlns:n="u"/>
 CALL regress_xml_nodes('//a/text()');
 INFO:  //a/text() existsnode: 1
@@ -232,7 +238,7 @@ INFO:  //comment() insertxmlbefore: invalid XPath expression
 INFO:  //comment() insertxmlafter: invalid XPath expression
 INFO:  //comment() insertchildxml: invalid XPath expression
 INFO:  //comment() updatexml with XML: <new/><r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b><new/>two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
-INFO:  //comment() updatexml with text: could not parse XML new node
+INFO:  //comment() updatexml with text: x&lt;"&amp;<r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b>x&lt;"&amp;two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
 INFO:  //comment() updatexml with null: <r xmlns:n="u" id="1" k="2">  <a at="x">one<b>1</b>two<a><b>3</b></a></a>  <n:z n:q="5"/></r>
 CALL regress_xml_nodes('/r/namespace::n');
 INFO:  /r/namespace::n existsnode: 1
@@ -337,3 +343,43 @@ DROP VIEW regress_xml_view;
 DROP TABLE regress_xml;
 DROP DOMAIN regress_xml_schema.xmltype;
 DROP SCHEMA regress_xml_schema;
+-- UPDATEXML with null, and with a text
+SELECT updatexml(xmltype('<r x="1"><a k="1" l="2">t<b>1</b>u</a></r>'), '/r/a', NULL) AS element,
+  updatexml(xmltype('<r><n:a xmlns:n="u" k="1" n:l="2"><n:b/></n:a></r>'), '/r/n:a', NULL, 'xmlns:n="u"') AS namespace,
+  updatexml(xmltype('<r><a k="1">t</a></r>'), '/r/a/text()', NULL) AS text,
+  updatexml(xmltype('<r><a k="1">t</a></r>'), '/r/a/@k', NULL) AS attribute FROM dual;
+  element  |      namespace       |      text       |    attribute    
+-----------+----------------------+-----------------+-----------------
+ <r x="1">+| <r>                 +| <r>            +| <r>            +
+   <a/>   +|   <n:a xmlns:n="u"/>+|   <a k="1"></a>+|   <a k="">t</a>+
+ </r>      | </r>                 | </r>            | </r>
+(1 row)
+
+SELECT updatexml(xmltype('<r><a k="1"/>x<a>y</a></r>'), '/r/a', 'p<&') AS element,
+  updatexml(xmltype('<r><a k="1">t</a></r>'), '/r/a/@k', 'x<"&') AS attribute FROM dual;
+           element            |            attribute            
+------------------------------+---------------------------------
+ <r>p&lt;&amp;xp&lt;&amp;</r> | <r>                            +
+                              |   <a k="x&lt;&quot;&amp;">t</a>+
+                              | </r>
+(1 row)
+
+SELECT updatexml(xmltype('<r/>'), '/r', 'text') FROM dual;
+ updatexml 
+-----------
+ text
+(1 row)
+
+-- INSERTCHILDXML needs the name with its prefix, and cannot insert attributes
+SELECT insertchildxml(xmltype('<r/>'), '/r', 'n:b', xmltype('<n:b xmlns:n="u"/>')) FROM dual;
+    insertchildxml    
+----------------------
+ <r>                 +
+   <n:b xmlns:n="u"/>+
+ </r>
+(1 row)
+
+SELECT insertchildxml(xmltype('<r/>'), '/r', 'b', xmltype('<n:b xmlns:n="u"/>')) FROM dual;
+ERROR:  The document being inserted does not conform to specified child name
+SELECT insertchildxml(xmltype('<r/>'), '/r', '@k', '1') FROM dual;
+ERROR:  attributes cannot be inserted
