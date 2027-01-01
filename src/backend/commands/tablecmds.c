@@ -16983,6 +16983,10 @@ ATExecAlterColumnType(AlteredTableInfo *tab, Relation rel,
 	{
 		Oid objectId = dependentFuncPkgOids[i].objectId;
 
+		/* Views are made for the types of the routine, which can change */
+		if (dependentFuncPkgOids[i].flags != PackageBodyRelationId)
+			invalidate_views_of_routine(dependentFuncPkgOids[i].flags, objectId);
+
 		switch (dependentFuncPkgOids[i].flags)
 		{
 			case ProcedureRelationId:
@@ -17370,69 +17374,23 @@ RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
 				break;
 
 			case RewriteRelationId:
-				if (ORA_PARSER == compatible_db)
-				{
-					Relation	ruleDesc;
-					ScanKeyData skey[1];
-					SysScanDesc rcscan;
-					HeapTuple	tup;
-					Form_pg_rewrite rule;
+				/* IvorySQL: a view becomes invalid instead, as in Oracle */
+				if (ORA_PARSER == compatible_db &&
+					(subtype != AT_AlterColumnType ||
+					 invalidate_view_of_rule(foundObject.objectId)))
+					break;
 
-					ruleDesc = table_open(RewriteRelationId, AccessShareLock);
-
-					ScanKeyInit(&skey[0],
-								Anum_pg_rewrite_oid,
-								BTEqualStrategyNumber, F_OIDEQ,
-								ObjectIdGetDatum(foundObject.objectId));
-
-					rcscan = systable_beginscan(ruleDesc, RewriteOidIndexId, true,
-												NULL, 1, skey);
-
-					tup = systable_getnext(rcscan);
-
-					if (!HeapTupleIsValid(tup))
-					{
-						systable_endscan(rcscan);
-						table_close(ruleDesc, AccessShareLock);
-						elog(ERROR, "could not find tuple for rule %u",
-							 foundObject.objectId);
-					}
-
-					rule = (Form_pg_rewrite) GETSTRUCT(tup);
-
-					/* view ? */
-					if (strcmp(NameStr(rule->rulename), "_RETURN") == 0)
-					{
-						make_view_invalid(rule->ev_class);
-						systable_endscan(rcscan);
-						table_close(ruleDesc, AccessShareLock);
-						continue;
-					}
-					else
-					{
-						ereport(ERROR,
-								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-								 errmsg("cannot alter type of a column used by a view or rule"),
-								 errdetail("%s depends on column \"%s\".",
-										   getObjectDescription(&foundObject, false),
-										   colName)));
-						break;
-					}
-				}
-				else
-				{
-					/*
-					* View/rule bodies have pretty much the same issues as
-					* function bodies.  FIXME someday.
-					*/
-					if (subtype == AT_AlterColumnType)
-						ereport(ERROR,
-								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-								errmsg("cannot alter type of a column used by a view or rule"),
-								errdetail("%s depends on column \"%s\".",
-										getObjectDescription(&foundObject, false),
-										colName)));
-				}
+				/*
+				 * View/rule bodies have pretty much the same issues as
+				 * function bodies.  FIXME someday.
+				 */
+				if (subtype == AT_AlterColumnType)
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("cannot alter type of a column used by a view or rule"),
+							 errdetail("%s depends on column \"%s\".",
+									   getObjectDescription(&foundObject, false),
+									   colName)));
 				break;
 
 			case TriggerRelationId:
@@ -25036,6 +24994,10 @@ check_function_dependency_internal(Relation depRel, SysScanDesc scan)
 	for (int i = 0; i < numDependentFuncPkgOids; i++)
 	{
 		Oid objectId = dependentFuncPkgOids[i].objectId;
+
+		/* Views are made for the types of the routine, which can change */
+		if (dependentFuncPkgOids[i].flags != PackageBodyRelationId)
+			invalidate_views_of_routine(dependentFuncPkgOids[i].flags, objectId);
 
 		switch (dependentFuncPkgOids[i].flags)
 		{

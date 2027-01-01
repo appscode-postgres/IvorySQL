@@ -83,10 +83,12 @@ exprType(const Node *expr)
 
 				if (FUNC_EXPR_FROM_PACKAGE(funcexpr->function_from))
 					set_pkginfo_from_funcexpr(funcexpr);
-				if (funcexpr->ref_pkgtype &&
-					FUNC_EXPR_FROM_PG_PROC(funcexpr->function_from))
-					set_pkgtype_from_funcexpr(funcexpr);
 
+				/*
+				 * The type of a function with a %TYPE can have changed since
+				 * then, but the expression was made for this one.  The planner
+				 * and PL/iSQL make sure that it is still the same.
+				 */
 				type = funcexpr->funcresulttype;
 			}
 			break;

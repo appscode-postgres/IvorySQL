@@ -25,6 +25,7 @@ extern void AcquireRewriteLocks(Query *parsetree,
 extern Node *build_column_default(Relation rel, int attrno);
 
 extern Query *get_view_query(Relation view);
+pg_noreturn extern void report_invalid_view(Relation view);
 extern bool view_has_instead_trigger(Relation view, CmdType event,
 									 List *mergeActionList);
 extern const char *view_query_has_updatable_rows(Query *viewquery);

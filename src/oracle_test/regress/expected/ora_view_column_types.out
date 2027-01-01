@@ -1,0 +1,712 @@
+--
+-- The columns of a view that is compiled again can have other types
+--
+CREATE SCHEMA view_types;
+SET search_path = view_types, public;
+CREATE USER regress_view_types;
+GRANT USAGE ON SCHEMA view_types TO regress_view_types;
+-- All views that depend on the column become invalid, on all levels
+CREATE TABLE base (a int, b int);
+INSERT INTO base VALUES (1, 7);
+CREATE VIEW v1 AS SELECT * FROM base;
+CREATE VIEW v2 AS SELECT a, nvl(a, 0) AS c, b FROM v1;
+CREATE VIEW v3 AS SELECT v2.c, v1.b, v2.b || v1.b AS d FROM v2, v1;
+CREATE VIEW v_row AS SELECT (v1).b AS b FROM v1;
+CREATE VIEW v_other AS SELECT 1 AS one;
+ALTER TABLE base ALTER COLUMN b TYPE varchar2(10);
+SELECT relname, relnatts, pg_get_viewdef(oid) LIKE 'CREATE FORCE VIEW%' AS invalid FROM pg_class
+	WHERE relnamespace = 'view_types'::regnamespace AND relkind = 'v' ORDER BY relname COLLATE "C";
+ relname | relnatts | invalid 
+---------+----------+---------
+ v1      |        2 | t
+ v2      |        3 | t
+ v3      |        3 | t
+ v_other |        1 | f
+ v_row   |        1 | t
+(5 rows)
+
+UPDATE base SET b = 'abc';
+SELECT * FROM v3;
+ c |  b  |   d    
+---+-----+--------
+ 1 | abc | abcabc
+(1 row)
+
+SELECT * FROM v_row;
+  b  
+-----
+ abc
+(1 row)
+
+\d v3
+                  View "view_types.v3"
+ Column |     Type     | Collation | Nullable | Default 
+--------+--------------+-----------+----------+---------
+ c      | number       |           |          | 
+ b      | varchar2(10) |           |          | 
+ d      | text         |           |          | 
+
+-- the other order: first the view that the others use
+ALTER TABLE base ALTER COLUMN b TYPE int USING 8;
+SELECT * FROM v1;
+ a | b 
+---+---
+ 1 | 8
+(1 row)
+
+SELECT * FROM v_row;
+ b 
+---
+ 8
+(1 row)
+
+SELECT * FROM v3;
+ c | b | d  
+---+---+----
+ 1 | 8 | 88
+(1 row)
+
+-- b + 1 isn't possible for a date
+CREATE VIEW v_plus AS SELECT a, b + 1 AS c FROM v1;
+CREATE VIEW v_plus2 AS SELECT c FROM v_plus;
+ALTER TABLE base ALTER COLUMN b TYPE boolean USING true;
+SELECT * FROM v_plus2;
+ERROR:  view "view_types.v_plus2" has errors
+ALTER TABLE base ALTER COLUMN b TYPE int USING 9;
+SELECT * FROM v_plus2;
+ c  
+----
+ 10
+(1 row)
+
+-- the same when a view is replaced, and when its table is created again
+CREATE OR REPLACE FORCE VIEW v1 AS SELECT * FROM base2;
+WARNING:  View created with compilation errors
+CREATE TABLE base2 (a int, b varchar2(10));
+INSERT INTO base2 VALUES (2, 'base2');
+SELECT * FROM v3;
+ c |   b   |     d      
+---+-------+------------
+ 2 | base2 | base2base2
+(1 row)
+
+DROP TABLE base2;
+CREATE TABLE base2 (a int, b int);
+INSERT INTO base2 VALUES (3, 3);
+SELECT * FROM v3;
+ c | b | d  
+---+---+----
+ 3 | 3 | 33
+(1 row)
+
+ALTER TABLE base2 DROP COLUMN b;
+ALTER TABLE base2 ADD b varchar2(10) DEFAULT 'new';
+SELECT * FROM v3;
+ c |  b  |   d    
+---+-----+--------
+ 3 | new | newnew
+(1 row)
+
+-- Refuse to change a type that a materialized view uses
+CREATE TABLE mbase (a int, b int, g int GENERATED ALWAYS AS (a + 1) STORED);
+INSERT INTO mbase VALUES (1, 7);
+CREATE MATERIALIZED VIEW m1 AS SELECT b FROM mbase;
+ALTER TABLE mbase ALTER COLUMN b TYPE varchar2(10);
+ERROR:  cannot alter type of a column used by a view or rule
+DETAIL:  rule _RETURN on materialized view m1 depends on column "b".
+DROP MATERIALIZED VIEW m1;
+CREATE VIEW mv1 AS SELECT * FROM mbase;
+CREATE VIEW mv2 AS SELECT * FROM mv1;
+CREATE MATERIALIZED VIEW m2 AS SELECT b, g FROM mv2;
+ALTER TABLE mbase ALTER COLUMN b TYPE varchar2(10);
+ERROR:  cannot alter type of a column used by a view or rule
+DETAIL:  materialized view m2 depends on view mv2.
+SELECT pg_get_viewdef('mv1') LIKE 'CREATE FORCE VIEW%' AS invalid;
+ invalid 
+---------
+ f
+(1 row)
+
+-- a new expression doesn't change the type
+ALTER TABLE mbase ALTER COLUMN g SET EXPRESSION AS (a + 2);
+REFRESH MATERIALIZED VIEW m2;
+SELECT * FROM m2;
+ b | g 
+---+---
+ 7 | 3
+(1 row)
+
+SELECT * FROM mv2;
+ a | b | g 
+---+---+---
+ 1 | 7 | 3
+(1 row)
+
+CREATE OR REPLACE FORCE VIEW mv1 AS SELECT * FROM mbase2;
+WARNING:  View created with compilation errors
+REFRESH MATERIALIZED VIEW m2;
+ERROR:  view "mv2" is invalid
+HINT:  Compile it with ALTER VIEW ... COMPILE on the Oracle port.
+CREATE TABLE mbase2 (a int, b varchar2(10), g int);
+INSERT INTO mbase2 VALUES (1, 'x', 1);
+SELECT * FROM mv1;
+ a | b | g 
+---+---+---
+ 1 | x | 1
+(1 row)
+
+SELECT * FROM mv2;
+ERROR:  cannot change the columns of view "mv2" because other objects depend on them
+DETAIL:  rule _RETURN on materialized view m2 depends on column "b", which has another type or name now.
+HINT:  Drop the object, and create it again after the view has been compiled.
+DROP TABLE mbase2;
+CREATE TABLE mbase2 (a int, b int, g int);
+INSERT INTO mbase2 VALUES (1, 8, 1);
+SELECT * FROM mv1;
+ a | b | g 
+---+---+---
+ 1 | 8 | 1
+(1 row)
+
+SELECT * FROM mv2;
+ a | b | g 
+---+---+---
+ 1 | 8 | 1
+(1 row)
+
+REFRESH MATERIALIZED VIEW m2;
+SELECT * FROM m2;
+ b | g 
+---+---
+ 8 | 1
+(1 row)
+
+-- Other objects that depend on the columns
+CREATE TABLE obase (a int, b int);
+INSERT INTO obase VALUES (1, 7);
+CREATE TABLE log (x int);
+CREATE VIEW o1 AS SELECT * FROM obase;
+CREATE RULE o1_upd AS ON UPDATE TO o1 DO INSTEAD INSERT INTO log VALUES (NEW.b + 1);
+CREATE RULE o1_del AS ON DELETE TO o1 DO INSTEAD INSERT INTO log VALUES (OLD.a);
+ALTER TABLE obase ALTER COLUMN b TYPE varchar2(10);
+SELECT * FROM o1;
+ERROR:  cannot change the columns of view "o1" because other objects depend on them
+DETAIL:  rule o1_upd on view o1 depends on column "b", which has another type or name now.
+HINT:  Drop the object, and create it again after the view has been compiled.
+DROP RULE o1_upd ON o1;
+SELECT * FROM o1;
+ a | b 
+---+---
+ 1 | 7
+(1 row)
+
+DELETE FROM o1;
+SELECT * FROM log;
+ x 
+---
+ 1
+(1 row)
+
+-- the same types again are fine
+CREATE RULE o1_upd AS ON UPDATE TO o1 DO INSTEAD INSERT INTO log VALUES (length(NEW.b));
+DROP TABLE obase;
+CREATE TABLE obase (a int, b varchar2(10));
+INSERT INTO obase VALUES (1, 'abc');
+UPDATE o1 SET b = 'abcd';
+SELECT * FROM log;
+ x 
+---
+ 1
+ 4
+(2 rows)
+
+-- a table that has the row type of the view
+CREATE TABLE otab (r o1);
+ALTER TABLE obase ALTER COLUMN b TYPE int USING 7;
+SELECT * FROM o1;
+ERROR:  cannot alter table "o1" because column "otab.r" uses its row type
+DROP TABLE otab;
+DROP RULE o1_upd ON o1;
+SELECT * FROM o1;
+ a | b 
+---+---
+ 1 | 7
+(1 row)
+
+-- the whole row in a policy
+CREATE TABLE secured (x int);
+INSERT INTO secured VALUES (1);
+CREATE POLICY p ON secured USING (EXISTS (SELECT 1 FROM o1 WHERE (o1).b = 7));
+ALTER TABLE secured ENABLE ROW LEVEL SECURITY;
+GRANT SELECT ON secured, o1 TO regress_view_types;
+SET ROLE regress_view_types;
+SELECT * FROM secured;
+ x 
+---
+ 1
+(1 row)
+
+RESET ROLE;
+ALTER TABLE obase ALTER COLUMN b TYPE varchar2(10);
+SET ROLE regress_view_types;
+SELECT * FROM secured;
+ERROR:  view "o1" is invalid
+HINT:  Compile it with ALTER VIEW ... COMPILE on the Oracle port.
+RESET ROLE;
+SELECT * FROM o1;
+ERROR:  cannot change the columns of view "o1" because other objects depend on them
+DETAIL:  policy p on table secured depends on column "b", which has another type or name now.
+HINT:  Drop the object, and create it again after the view has been compiled.
+SET ROLE regress_view_types;
+SELECT * FROM secured;
+ERROR:  view "o1" is invalid
+HINT:  Compile it with ALTER VIEW ... COMPILE on the Oracle port.
+SET ivorysql.compatible_mode = pg;
+SELECT * FROM secured;
+ERROR:  view "o1" is invalid
+HINT:  Compile it with ALTER VIEW ... COMPILE on the Oracle port.
+RESET ROLE;
+SET ivorysql.compatible_mode = oracle;
+ALTER TABLE obase ALTER COLUMN b TYPE int USING 7;
+SELECT * FROM o1;
+ a | b 
+---+---
+ 1 | 7
+(1 row)
+
+SET ROLE regress_view_types;
+SELECT * FROM secured;
+ x 
+---
+ 1
+(1 row)
+
+RESET ROLE;
+-- Objects that were not invalidated, as in databases of earlier versions: the
+-- types are checked when the view is used
+CREATE TABLE gbase (a int, b int);
+INSERT INTO gbase VALUES (1, 7);
+CREATE VIEW g1 AS SELECT * FROM gbase;
+CREATE VIEW g2 AS SELECT a, b + 1 AS c FROM g1;
+CREATE VIEW g3 AS SELECT (g1).b AS b FROM g1;
+CREATE VIEW g4 AS SELECT a FROM g1;
+CREATE VIEW g5 AS SELECT 1 AS one WHERE EXISTS (SELECT 1 FROM gbase x WHERE EXISTS (SELECT 1 FROM g1 WHERE g1.b = x.a AND x.a IN (SELECT g1.b)));
+CREATE RULE g1_upd AS ON UPDATE TO g1 DO INSTEAD INSERT INTO log VALUES (NEW.b + 1);
+CREATE FUNCTION g1_ins() RETURNS void LANGUAGE sql BEGIN ATOMIC UPDATE g4 SET a = 2; INSERT INTO g1 (b) VALUES (1); DELETE FROM g1 WHERE b = 1; END;
+/
+DELETE FROM pg_depend WHERE refobjid = 'g1'::regclass AND deptype = 'n';
+ALTER TABLE gbase ALTER COLUMN b TYPE varchar2(10);
+SELECT * FROM g1;
+ a | b 
+---+---
+ 1 | 7
+(1 row)
+
+SELECT * FROM g2;
+ERROR:  the columns of view "g1" have changed
+HINT:  Create the view or other object that uses it again.
+SELECT * FROM g3;
+ERROR:  the columns of view "g1" have changed
+HINT:  Create the view or other object that uses it again.
+SELECT * FROM g4;
+ a 
+---
+ 1
+(1 row)
+
+SELECT * FROM g5;
+ERROR:  the columns of view "g1" have changed
+HINT:  Create the view or other object that uses it again.
+UPDATE g1 SET a = 1;
+ERROR:  the columns of view "g1" have changed
+HINT:  Create the view or other object that uses it again.
+SELECT g1_ins();
+ERROR:  the columns of view "g1" have changed
+HINT:  Create the view or other object that uses it again.
+CONTEXT:  SQL function "g1_ins" statement 1
+SET ivorysql.compatible_mode = pg;
+SELECT * FROM g2;
+ERROR:  the columns of view "g1" have changed
+HINT:  Create the view or other object that uses it again.
+SELECT * FROM g3;
+ERROR:  the columns of view "g1" have changed
+HINT:  Create the view or other object that uses it again.
+UPDATE g1 SET a = 1;
+ERROR:  the columns of view "g1" have changed
+HINT:  Create the view or other object that uses it again.
+SET ivorysql.compatible_mode = oracle;
+CREATE OR REPLACE VIEW g2 AS SELECT a, length(b) AS c FROM g1;
+SELECT * FROM g2;
+ a | c 
+---+---
+ 1 | 1
+(1 row)
+
+-- PL/iSQL routines are compiled again
+CREATE TABLE pbase (a int, b int);
+INSERT INTO pbase VALUES (1, 7);
+CREATE VIEW p1 AS SELECT * FROM pbase;
+CREATE VIEW p2 AS SELECT * FROM p1;
+CREATE FUNCTION f_row RETURN varchar2 IS r p2%ROWTYPE;
+BEGIN
+	SELECT * INTO r FROM p2;
+	RETURN r.b || '!';
+END;
+/
+CREATE FUNCTION f_type RETURN p2.b%TYPE IS r p2.b%TYPE;
+BEGIN
+	SELECT b INTO r FROM p2;
+	RETURN r;
+END;
+/
+NOTICE:  type reference p2.b%TYPE converted to integer
+CREATE FUNCTION f_arg(x p2.b%TYPE) RETURN varchar2 IS
+BEGIN
+	RETURN 'got ' || x;
+END;
+/
+NOTICE:  type reference p2.b%TYPE converted to integer
+CREATE PACKAGE pkg IS
+	FUNCTION g RETURN p2.b%TYPE;
+END;
+/
+CREATE PACKAGE BODY pkg IS
+	FUNCTION g RETURN p2.b%TYPE IS r p2.b%TYPE;
+	BEGIN
+		SELECT b INTO r FROM p2;
+		RETURN r;
+	END;
+END;
+/
+CREATE VIEW p_calls AS SELECT f_type() AS t, f_arg(7) AS a FROM dual;
+CREATE VIEW p_pkg AS SELECT pkg.g() AS t FROM dual;
+CREATE VIEW p_self AS SELECT p2.b, f_type() AS t FROM p2;
+CREATE MATERIALIZED VIEW p_mat AS SELECT f_type() AS t FROM dual;
+CREATE TABLE p_def (x int DEFAULT f_type(), y int);
+INSERT INTO p_def (y) VALUES (1);
+SELECT f_row(), f_type(), f_arg(7);
+ f_row | f_type | f_arg 
+-------+--------+-------
+ 7!    |      7 | got 7
+(1 row)
+
+SELECT * FROM p_calls;
+ t |   a   
+---+-------
+ 7 | got 7
+(1 row)
+
+ALTER TABLE pbase ALTER COLUMN b TYPE varchar2(10) USING 'abc';
+SELECT * FROM p2;
+ a |  b  
+---+-----
+ 1 | abc
+(1 row)
+
+SELECT f_row(), f_type(), f_arg('abc');
+ f_row | f_type |  f_arg  
+-------+--------+---------
+ abc!  | abc    | got abc
+(1 row)
+
+SELECT * FROM p_calls;
+  t  |   a   
+-----+-------
+ abc | got 7
+(1 row)
+
+SELECT * FROM p_pkg;
+  t  
+-----
+ abc
+(1 row)
+
+SELECT * FROM p_self;
+  b  |  t  
+-----+-----
+ abc | abc
+(1 row)
+
+REFRESH MATERIALIZED VIEW p_mat;
+ERROR:  result type of function "f_type" has changed
+HINT:  Create the view or other object that calls the function again.
+INSERT INTO p_def (y) VALUES (2);
+ERROR:  result type of function "f_type" has changed
+HINT:  Create the view or other object that calls the function again.
+SET ivorysql.compatible_mode = pg;
+SELECT * FROM p_calls;
+  t  |   a   
+-----+-------
+ abc | got 7
+(1 row)
+
+REFRESH MATERIALIZED VIEW p_mat;
+ERROR:  result type of function "f_type" has changed
+HINT:  Create the view or other object that calls the function again.
+INSERT INTO p_def (y) VALUES (2);
+ERROR:  result type of function "f_type" has changed
+HINT:  Create the view or other object that calls the function again.
+SET ivorysql.compatible_mode = oracle;
+ALTER TABLE p_def ALTER COLUMN x SET DEFAULT length(f_type());
+INSERT INTO p_def (y) VALUES (2);
+SELECT * FROM p_def;
+ x | y 
+---+---
+ 7 | 1
+ 3 | 2
+(2 rows)
+
+SELECT * FROM p_mat;
+ t 
+---
+ 7
+(1 row)
+
+-- Functions with the type of a variable of a package
+CREATE PACKAGE types_pkg IS
+	v1 int;
+	v2 int;
+END;
+/
+CREATE FUNCTION f_pkg1(x types_pkg.v1%TYPE) RETURN types_pkg.v1%TYPE IS
+BEGIN
+	RETURN x;
+END;
+/
+CREATE FUNCTION f_pkg2 RETURN types_pkg.v2%TYPE IS
+BEGIN
+	RETURN 2;
+END;
+/
+CREATE VIEW t1 AS SELECT f_pkg1(23) AS a FROM dual;
+CREATE VIEW t2 AS SELECT a, a || '!' AS b FROM t1;
+CREATE VIEW t3 AS SELECT f_pkg2() AS a FROM dual;
+CREATE VIEW t4 AS SELECT f_pkg1(24) AS a FROM dual;
+CREATE MATERIALIZED VIEW t5 AS SELECT a FROM t4;
+-- the same types
+CREATE OR REPLACE PACKAGE types_pkg IS
+	v0 int;
+	v1 int;
+	v2 int;
+END;
+/
+SELECT relname FROM pg_force_view JOIN pg_class c ON c.oid = fvoid WHERE relname IN ('t1', 't2', 't3', 't4');
+ relname 
+---------
+(0 rows)
+
+CREATE OR REPLACE PACKAGE types_pkg IS
+	v1 varchar2(10);
+END;
+/
+SELECT relname FROM pg_force_view JOIN pg_class c ON c.oid = fvoid WHERE relname IN ('t1', 't2', 't3', 't4') ORDER BY relname COLLATE "C";
+ relname 
+---------
+ t1
+ t2
+(2 rows)
+
+SELECT * FROM t2;
+ a  |  b  
+----+-----
+ 23 | 23!
+(1 row)
+
+SELECT * FROM t3;
+ERROR:  "v2" doesn't exist in package "types_pkg"
+SELECT * FROM t4;
+ERROR:  result type of function "f_pkg1" has changed
+HINT:  Create the view or other object that calls the function again.
+REFRESH MATERIALIZED VIEW t5;
+ERROR:  result type of function "f_pkg1" has changed
+HINT:  Create the view or other object that calls the function again.
+-- An invalid view in PostgreSQL mode
+CREATE FORCE VIEW inv (a, b) AS SELECT x, y FROM missing;
+WARNING:  View created with compilation errors
+CREATE VIEW inv2 AS SELECT * FROM v_other;
+SET ivorysql.compatible_mode = pg;
+SELECT * FROM inv;
+ERROR:  view "inv" is invalid
+HINT:  Compile it with ALTER VIEW ... COMPILE on the Oracle port.
+SELECT count(*) FROM inv;
+ERROR:  view "inv" is invalid
+HINT:  Compile it with ALTER VIEW ... COMPILE on the Oracle port.
+INSERT INTO inv DEFAULT VALUES;
+ERROR:  view "inv" is invalid
+HINT:  Compile it with ALTER VIEW ... COMPILE on the Oracle port.
+UPDATE inv SET a = 1;
+ERROR:  view "inv" is invalid
+HINT:  Compile it with ALTER VIEW ... COMPILE on the Oracle port.
+DELETE FROM inv;
+ERROR:  view "inv" is invalid
+HINT:  Compile it with ALTER VIEW ... COMPILE on the Oracle port.
+ALTER VIEW inv SET (security_barrier = true);
+ERROR:  view "inv" is invalid
+HINT:  Compile it with ALTER VIEW ... COMPILE on the Oracle port.
+BEGIN;
+LOCK TABLE inv;
+ERROR:  view "inv" is invalid
+HINT:  Compile it with ALTER VIEW ... COMPILE on the Oracle port.
+ROLLBACK;
+SELECT table_name, is_updatable, is_insertable_into FROM information_schema.views
+	WHERE table_schema = 'view_types' AND substr(table_name, 1, 3) = 'inv' ORDER BY 1;
+ table_name | is_updatable | is_insertable_into 
+------------+--------------+--------------------
+ inv        | NO           | NO
+ inv2       | NO           | NO
+(2 rows)
+
+SELECT pg_get_viewdef('inv');
+                      pg_get_viewdef                       
+-----------------------------------------------------------
+ CREATE FORCE VIEW inv (a, b) AS SELECT x, y FROM missing;
+(1 row)
+
+ALTER TABLE base ALTER COLUMN b TYPE numeric;
+ALTER TABLE mbase ALTER COLUMN b TYPE numeric;
+SET ivorysql.compatible_mode = oracle;
+SELECT * FROM inv;
+ERROR:  view "view_types.inv" has errors
+-- options can only be set while the view is valid
+ALTER VIEW inv SET (security_barrier = true);
+ERROR:  view "inv" is invalid
+HINT:  Compile it with ALTER VIEW ... COMPILE on the Oracle port.
+CREATE FORCE VIEW inv3 WITH (security_invoker = true) AS SELECT x FROM missing;
+WARNING:  View created with compilation errors
+CREATE TABLE missing (x int, y int);
+ALTER VIEW inv3 COMPILE;
+ALTER VIEW inv COMPILE;
+ALTER VIEW inv SET (security_barrier = true);
+ALTER VIEW inv3 RESET (security_invoker);
+ALTER TABLE missing ALTER COLUMN x TYPE varchar2(10);
+SELECT * FROM inv;
+ a | b 
+---+---
+(0 rows)
+
+SELECT * FROM inv3;
+ x 
+---
+(0 rows)
+
+SELECT relname, reloptions FROM pg_class WHERE relnamespace = 'view_types'::regnamespace
+	AND substr(relname, 1, 3) = 'inv' ORDER BY 1;
+ relname |       reloptions        
+---------+-------------------------
+ inv     | {security_barrier=true}
+ inv2    | 
+ inv3    | 
+(3 rows)
+
+-- The definition of an invalid view that gets another name or schema
+CREATE SCHEMA view_types2;
+CREATE SCHEMA "View ""3";
+CREATE FORCE VIEW n1 AS SELECT * FROM view_types.missing2;
+WARNING:  View created with compilation errors
+CREATE OR REPLACE FORCE VIEW view_types . /* a comment */ "N ""2" /* another */ (x, "Y") AS SELECT * FROM view_types.missing2;
+WARNING:  View created with compilation errors
+CREATE FORCE VIEW n3 AS SELECT 'n3' AS n3 FROM view_types.missing2 n3;
+WARNING:  View created with compilation errors
+CREATE VIEW n4 AS SELECT n4.* FROM missing n4;
+ALTER TABLE missing ALTER COLUMN y TYPE varchar2(10);
+SELECT pg_get_viewdef('n3');
+                             pg_get_viewdef                             
+------------------------------------------------------------------------
+ CREATE FORCE VIEW n3 AS SELECT 'n3' AS n3 FROM view_types.missing2 n3;
+(1 row)
+
+ALTER VIEW n1 RENAME TO "N1 new";
+ALTER VIEW "N ""2" SET SCHEMA view_types2;
+ALTER VIEW n3 RENAME TO n3b;
+ALTER VIEW n3b SET SCHEMA "View ""3";
+ALTER VIEW n4 RENAME TO n4b;
+ALTER SCHEMA view_types2 RENAME TO view_types4;
+SELECT pg_get_viewdef('"N1 new"');
+                                pg_get_viewdef                                 
+-------------------------------------------------------------------------------
+ CREATE FORCE VIEW "view_types"."N1 new" AS SELECT * FROM view_types.missing2;
+(1 row)
+
+SELECT pg_get_viewdef('view_types4."N ""2"');
+                                                 pg_get_viewdef                                                  
+-----------------------------------------------------------------------------------------------------------------
+ CREATE OR REPLACE FORCE VIEW "view_types4"."N ""2" /* another */ (x, "Y") AS SELECT * FROM view_types.missing2;
+(1 row)
+
+SELECT pg_get_viewdef('"View ""3".n3b');
+                                    pg_get_viewdef                                    
+--------------------------------------------------------------------------------------
+ CREATE FORCE VIEW "View ""3"."n3b" AS SELECT 'n3' AS n3 FROM view_types.missing2 n3;
+(1 row)
+
+SELECT pg_get_viewdef('n4b');
+              pg_get_viewdef              
+------------------------------------------
+ CREATE FORCE VIEW "view_types"."n4b" AS +
+  SELECT x,                              +
+     y                                   +
+    FROM missing n4;
+(1 row)
+
+SET ivorysql.identifier_case_switch = interchange;
+CREATE FORCE VIEW view_types."case1" AS SELECT * FROM view_types.missing2;
+WARNING:  View created with compilation errors
+SET ivorysql.identifier_case_switch = lowercase;
+CREATE FORCE VIEW view_types."CASE2" AS SELECT * FROM view_types.missing2;
+WARNING:  View created with compilation errors
+SET ivorysql.identifier_case_switch = normal;
+ALTER VIEW "CASE1" RENAME TO "Case1b";
+ALTER VIEW case2 RENAME TO case2b;
+SELECT pg_get_viewdef('"Case1b"');
+                                pg_get_viewdef                                 
+-------------------------------------------------------------------------------
+ CREATE FORCE VIEW "VIEW_TYPES"."Case1b" AS SELECT * FROM view_types.missing2;
+(1 row)
+
+SELECT pg_get_viewdef('case2b');
+                                pg_get_viewdef                                 
+-------------------------------------------------------------------------------
+ CREATE FORCE VIEW "view_types"."case2b" AS SELECT * FROM view_types.missing2;
+(1 row)
+
+CREATE TABLE missing2 (x int, y int);
+INSERT INTO missing2 VALUES (1, 2);
+SELECT * FROM "N1 new";
+ x | y 
+---+---
+ 1 | 2
+(1 row)
+
+SELECT * FROM view_types4."N ""2";
+ x | Y 
+---+---
+ 1 | 2
+(1 row)
+
+SELECT * FROM "View ""3".n3b;
+ n3 
+----
+ n3
+(1 row)
+
+SELECT * FROM n4b;
+ x | y 
+---+---
+(0 rows)
+
+SELECT * FROM "Case1b";
+ x | y 
+---+---
+ 1 | 2
+(1 row)
+
+SELECT * FROM case2b;
+ x | y 
+---+---
+ 1 | 2
+(1 row)
+
+\set VERBOSITY terse
+SET client_min_messages = warning;
+DROP SCHEMA view_types, view_types4, "View ""3" CASCADE;
+DROP USER regress_view_types;

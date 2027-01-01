@@ -340,6 +340,116 @@ acquireLocksOnSubLinks(Node *node, acquireLocksOnSubLinks_context *context)
 
 
 /*
+ * A stored query, such as that of a view or a policy, has the types that the
+ * columns of a view had when the query was made.  Make sure that they are still
+ * the same: nothing else would notice it after the view has been replaced by
+ * its own query.
+ */
+typedef struct check_view_vars_context
+{
+	Relation	view;
+	int			varno;
+	int			varno2;			/* or 0 */
+	int			sublevels_up;
+} check_view_vars_context;
+
+static bool
+check_view_vars_walker(Node *node, check_view_vars_context *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, Var) || IsA(node, FieldSelect))
+	{
+		Var		   *var = (Var *) node;
+		TupleDesc	tupdesc = RelationGetDescr(context->view);
+		AttrNumber	attno;
+		Oid			type;
+
+		/* a column, or a field of the whole row */
+		if (IsA(node, FieldSelect))
+		{
+			FieldSelect *fselect = (FieldSelect *) node;
+
+			var = (Var *) fselect->arg;
+			if (var == NULL || !IsA(var, Var) ||
+				var->varattno != InvalidAttrNumber)
+				return expression_tree_walker(node, check_view_vars_walker,
+											  context);
+			attno = fselect->fieldnum;
+			type = fselect->resulttype;
+		}
+		else
+		{
+			attno = var->varattno;
+			type = var->vartype;
+		}
+
+		if (var->varlevelsup == context->sublevels_up &&
+			(var->varno == context->varno || var->varno == context->varno2) &&
+			attno > 0 &&
+			(attno > tupdesc->natts ||
+			 TupleDescAttr(tupdesc, attno - 1)->attisdropped ||
+			 TupleDescAttr(tupdesc, attno - 1)->atttypid != type))
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("the columns of view \"%s\" have changed",
+							RelationGetRelationName(context->view)),
+					 errhint("Create the view or other object that uses it again.")));
+		return false;
+	}
+	if (IsA(node, Query))
+	{
+		bool		result;
+
+		context->sublevels_up++;
+		result = query_tree_walker((Query *) node, check_view_vars_walker,
+								   context, 0);
+		context->sublevels_up--;
+		return result;
+	}
+	return expression_tree_walker(node, check_view_vars_walker, context);
+}
+
+static void
+check_view_vars(Node *node, Relation view, int varno, int varno2)
+{
+	check_view_vars_context context;
+
+	context.view = view;
+	context.varno = varno;
+	context.varno2 = varno2;
+	context.sublevels_up = 0;
+	(void) query_or_expression_tree_walker(node, check_view_vars_walker,
+										   &context, 0);
+}
+
+/*
+ * Does this view have a query?  Otherwise it is invalid.
+ */
+static bool
+view_has_query(Relation view)
+{
+	for (int i = 0; view->rd_rules != NULL && i < view->rd_rules->numLocks; i++)
+	{
+		if (view->rd_rules->rules[i]->event == CMD_SELECT)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * The error for a view that became invalid, and hasn't been compiled yet
+ */
+void
+report_invalid_view(Relation view)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+			 errmsg("view \"%s\" is invalid", RelationGetRelationName(view)),
+			 errhint("Compile it with ALTER VIEW ... COMPILE on the Oracle port.")));
+}
+
+/*
  * rewriteRuleAction -
  *	  Rewrite the rule action with appropriate qualifiers (taken from
  *	  the triggering query).
@@ -386,6 +496,17 @@ rewriteRuleAction(Query *parsetree,
 	 */
 	AcquireRewriteLocks(rule_action, true, false);
 	(void) acquireLocksOnSubLinks(rule_qual, &context);
+
+	if (rt_fetch(rt_index, parsetree->rtable)->relkind == RELKIND_VIEW)
+	{
+		Relation	view = table_open(rt_fetch(rt_index, parsetree->rtable)->relid,
+									  NoLock);
+
+		check_view_vars((Node *) getInsertSelectQuery(rule_action, NULL), view,
+						PRS2_OLD_VARNO, PRS2_NEW_VARNO);
+		check_view_vars(rule_qual, view, PRS2_OLD_VARNO, PRS2_NEW_VARNO);
+		table_close(view, NoLock);
+	}
 
 	current_varno = rt_index;
 	rt_length = list_length(parsetree->rtable);
@@ -2041,6 +2162,9 @@ ApplyRetrieveRule(Query *parsetree,
 				 errmsg("access to non-system view \"%s\" is restricted",
 						RelationGetRelationName(relation))));
 
+	if (relation->rd_rel->relkind == RELKIND_VIEW)
+		check_view_vars((Node *) parsetree, relation, rt_index, 0);
+
 	if (rt_index == parsetree->resultRelation)
 	{
 		/*
@@ -2415,6 +2539,8 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 		 * Collect the RIR rules that we must apply
 		 */
 		rules = rel->rd_rules;
+		if (rel->rd_rel->relkind == RELKIND_VIEW && !view_has_query(rel))
+			report_invalid_view(rel);
 		if (rules != NULL)
 		{
 			locks = NIL;
@@ -2828,15 +2954,12 @@ get_view_query(Relation view)
 
 	/*
 	 * Safety check:
-	 * For force views, the rewrite rule is absent (NULL), but this function
-	 * accesses view->rd_rules without verifying its existence.
-	 *
-	 * To prevent a potential crash, we raise an error here. If you encounter
-	 * this error, your SQL statement likely does not account for force views.
-	 * This could indicate an area where further modification is needed.
+	 * An invalid view has no query.  If you encounter this error, your SQL
+	 * statement likely does not account for force views.  This could indicate
+	 * an area where further modification is needed.
 	 */
-	if (ORA_PARSER == compatible_db && rel_is_force_view(RelationGetRelid(view)))
-		elog(ERROR, "force view does not have a Query tree");
+	if (!view_has_query(view))
+		report_invalid_view(view);
 
 	for (i = 0; i < view->rd_rules->numLocks; i++)
 	{
@@ -3348,7 +3471,7 @@ relation_is_updatable(Oid reloid,
 	}
 
 	/* Check if this is an automatically updatable view */
-	if (rel->rd_rel->relkind == RELKIND_VIEW)
+	if (rel->rd_rel->relkind == RELKIND_VIEW && view_has_query(rel))
 	{
 		Query	   *viewquery = get_view_query(rel);
 
@@ -3731,6 +3854,7 @@ rewriteTargetView(Query *parsetree, Relation view)
 	 * have to treat it as read-only).
 	 */
 	viewquery = copyObject(get_view_query(view));
+	check_view_vars((Node *) parsetree, view, parsetree->resultRelation, 0);
 
 	/* Locate RTE and perminfo describing the view in the outer query */
 	view_rte = rt_fetch(parsetree->resultRelation, parsetree->rtable);

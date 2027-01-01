@@ -241,5 +241,82 @@ ALTER VIEW public.opt_read_only COMPILE;},
 is($node->safe_psql('options_source', $options_query),
 	$expected_options, 'compiling keeps the options of the view');
 
+# A view that got another name or schema while it was invalid is dumped with it
+$node->safe_psql('postgres', 'CREATE DATABASE renamed_source');
+$node->safe_psql(
+	'renamed_source',
+	q{
+CREATE SCHEMA first;
+CREATE SCHEMA second;
+CREATE TABLE first.base(a int, b int);
+CREATE VIEW first.v1 AS SELECT * FROM first.base;
+CREATE VIEW first.v2 AS SELECT b FROM first.v1;
+CREATE FORCE VIEW first.own /* mine */ ("B") WITH (security_invoker) AS SELECT b FROM first.base2;
+SET ivorysql.identifier_case_switch = interchange;
+CREATE FORCE VIEW "FIRST"."other" AS SELECT b FROM first.base2;
+SET ivorysql.identifier_case_switch = normal;
+ALTER TABLE first.base ALTER COLUMN b TYPE varchar2(10);
+ALTER VIEW first.v1 RENAME TO "New ""v1";
+ALTER VIEW first.v2 SET SCHEMA second;
+ALTER VIEW first.own RENAME TO "Own";
+ALTER VIEW first."Own" SET SCHEMA second;
+ALTER VIEW first."OTHER" RENAME TO other2;
+ALTER SCHEMA second RENAME TO "Third";
+},
+	connect_to_oraport => 1);
+my $names_query = q{
+SELECT n.nspname, c.relname FROM pg_catalog.pg_force_view f
+JOIN pg_catalog.pg_class c ON c.oid = f.fvoid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+ORDER BY n.nspname COLLATE "C", c.relname COLLATE "C"};
+my $expected_names = qq(Third|Own
+Third|v2
+first|New "v1
+first|other2);
+is($node->safe_psql('renamed_source', $names_query),
+	$expected_names, 'names of the invalid views');
+for my $source_port ($node->port, $node->oraport)
+{
+	my $dump = "$tempdir/renamed_$source_port";
+	my $dbname = "renamed_$source_port";
+	$node->command_ok(
+		[
+			'pg_dump', "--port=$source_port", '--dbname=renamed_source',
+			'--format=custom', "--file=$dump", '--no-sync'
+		],
+		"dump of renamed views, port $source_port");
+	$node->safe_psql('postgres', "CREATE DATABASE $dbname");
+	$node->command_ok(
+		[
+			'pg_restore', "--port=$source_port", "--dbname=$dbname",
+			'--exit-on-error', $dump
+		],
+		"restore of renamed views, port $source_port");
+	is($node->safe_psql($dbname, $names_query),
+		$expected_names, "names after restore, port $source_port");
+	$node->safe_psql(
+		$dbname, q{CREATE TABLE first.base2(b int);
+ALTER VIEW "Third"."Own" COMPILE;
+ALTER VIEW first.other2 COMPILE;},
+		connect_to_oraport => 1);
+	is($node->safe_psql($dbname, $names_query),
+		qq(Third|v2\nfirst|New "v1),
+		"compiled under the new names, port $source_port");
+}
+
+# Through the PostgreSQL port, an invalid view is a clean error.  The type of a
+# column that a view uses can't be changed there.
+my ($ret, $stdout, $stderr) =
+  $node->psql('renamed_source', 'SELECT * FROM first."New ""v1"');
+is($ret, 3, 'an invalid view on the PostgreSQL port');
+like($stderr, qr/view "New "v1" is invalid/, 'the error says so');
+is($node->safe_psql('renamed_source',
+		q{SELECT * FROM first."New ""v1"}, connect_to_oraport => 1),
+	'', 'the Oracle port compiles it');
+($ret, $stdout, $stderr) = $node->psql('renamed_source',
+	'ALTER TABLE first.base ALTER COLUMN b TYPE text');
+like($stderr, qr/cannot alter type of a column used by a view or rule/,
+	'the type of a used column on the PostgreSQL port');
+
 $node->stop;
 done_testing();

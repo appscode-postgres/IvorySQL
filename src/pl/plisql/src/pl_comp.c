@@ -32,6 +32,7 @@
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "parser/parse_param.h"
+#include "parser/parse_coerce.h"
 #include "parser/parse_type.h"
 #include "plisql.h"
 #include "pl_subproc_function.h"
@@ -108,6 +109,8 @@ List	   *plisql_referenced_objects = NIL;	/* the elements of list are
  * static prototypes
  * ----------
  */
+static void check_call_types(FunctionCallInfo fcinfo, Form_pg_proc procStruct,
+							 HeapTuple procTup, PLiSQL_function *function);
 static PLiSQL_function *do_compile(FunctionCallInfo fcinfo,
 					HeapTuple procTup,
 					PLiSQL_function *function,
@@ -375,6 +378,9 @@ recheck:
 			LeaveRoutineSchema(&schemaframe);
 	}
 
+	if (!forValidator)
+		check_call_types(fcinfo, procStruct, procTup, function);
+
 	ReleaseSysCache(procTup);
 
 	/*
@@ -388,6 +394,61 @@ recheck:
 	return function;
 }
 
+
+/*
+ * The result and the parameters can have other types than when the function was
+ * created, because of %TYPE.  A stored expression, such as that of an index or
+ * a default value, can have been made for the old types.
+ */
+static void
+check_call_types(FunctionCallInfo fcinfo, Form_pg_proc procStruct,
+				 HeapTuple procTup, PLiSQL_function *function)
+{
+	Node	   *call = fcinfo->flinfo->fn_expr;
+
+	if (call == NULL || CALLED_AS_TRIGGER(fcinfo) ||
+		CALLED_AS_EVENT_TRIGGER(fcinfo))
+		return;
+
+	if (OidIsValid(function->fn_rettype) &&
+		function->fn_rettype != procStruct->prorettype)
+	{
+		Oid			expected = InvalidOid;
+		char	   *rettypename = NULL;
+
+		if (IsA(call, FuncExpr))
+			expected = ((FuncExpr *) call)->funcresulttype;
+		else if (IsA(call, OpExpr))
+			expected = ((OpExpr *) call)->opresulttype;
+		if (OidIsValid(expected) && expected != function->fn_rettype)
+			get_func_typename_info(procTup, NULL, &rettypename);
+		if (rettypename != NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("result type of function \"%s\" has changed",
+							NameStr(procStruct->proname)),
+					 errhint("Create the view or other object that calls the function again.")));
+	}
+
+	if (function->fn_hashkey == NULL)
+		return;
+	for (int i = 0; i < procStruct->pronargs; i++)
+	{
+		Oid			argtype = function->fn_hashkey->argtypes[i];
+		Oid			given;
+
+		if (argtype == procStruct->proargtypes.values[i] ||
+			IsPolymorphicType(procStruct->proargtypes.values[i]))
+			continue;
+		given = get_fn_expr_argtype(fcinfo->flinfo, i);
+		if (OidIsValid(given) && !IsBinaryCoercible(given, argtype))
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("type of parameter %d of function \"%s\" has changed",
+							i + 1, NameStr(procStruct->proname)),
+					 errhint("Create the view or other object that calls the function again.")));
+	}
+}
 
 /*
  * This is the slow part of plisql_compile().

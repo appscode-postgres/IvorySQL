@@ -838,7 +838,9 @@ pg_get_viewdef_worker(Oid viewoid, int prettyFlags, int wrapColumn)
 	TupleDesc	rulettc;
 	StringInfoData buf;
 
-	if (ORA_PARSER == compatible_db && rel_is_force_view(viewoid))
+	if (rel_is_force_view(viewoid) &&
+		(ORA_PARSER == compatible_db ||
+		 SearchSysCacheExists1(FORCEVIEWOID, ObjectIdGetDatum(viewoid))))
 		return get_force_view_def(viewoid);
 
 	/*

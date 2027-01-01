@@ -28,6 +28,9 @@ extern bool rel_is_force_view(Oid relid);
 extern char *get_force_view_def(Oid viewoid);
 extern bool compile_force_view(Oid viewoid);
 extern bool make_view_invalid(Oid viewid);
+extern bool invalidate_view_of_rule(Oid ruleid);
+extern void invalidate_views_of_routine(Oid classid, Oid objid);
+extern void invalidate_views_of_package_types(Oid pkgoid);
 extern bool make_view_valid(List *tlist, Oid viewOid, List *options, Query *viewParse);
 
 #endif							/* VIEW_H */
