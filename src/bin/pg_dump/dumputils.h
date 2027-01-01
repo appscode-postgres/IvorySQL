@@ -51,6 +51,7 @@
 	"('nls_date_format', 'SYYYY-MM-DD HH24:MI:SS'), " \
 	"('nls_date_language', 'AMERICAN'), " \
 	"('nls_numeric_characters', '.,'), " \
+	"('nls_sort', 'BINARY'), " \
 	"('nls_territory', 'AMERICA'), " \
 	"('nls_timestamp_format', 'SYYYY-MM-DD HH24:MI:SS.FF6'), " \
 	"('nls_timestamp_tz_format', 'SYYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')) " \

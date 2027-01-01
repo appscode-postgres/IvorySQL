@@ -1237,10 +1237,13 @@ ORDER BY 1, 2;
  @@   | @@
  @@@  | @@@
  |    | |
+ |<=| | |>=|
+ |<|  | |>|
+ |=|  | |=|
  ~<=~ | ~>=~
  ~<~  | ~>~
  ~=   | ~=
-(31 rows)
+(34 rows)
 
 -- Likewise for negator pairs.
 SELECT DISTINCT o1.oprname AS op1, o2.oprname AS op2
@@ -1261,9 +1264,11 @@ ORDER BY 1, 2;
  <=   | >
  <>   | =
  <>   | ~=
+ |<=| | |>|
+ |<|  | |>=|
  ~<=~ | ~>~
  ~<~  | ~>=~
-(14 rows)
+(16 rows)
 
 -- A mergejoinable or hashjoinable operator must be binary, must return
 -- boolean, and must have a commutator (itself, unless it's a cross-type
@@ -2034,17 +2039,22 @@ ORDER BY 1, 2, 3;
 ------------+--------------+---------
         403 |            1 | *<
         403 |            1 | <
+        403 |            1 | |<|
         403 |            1 | ~<~
         403 |            2 | *<=
         403 |            2 | <=
+        403 |            2 | |<=|
         403 |            2 | ~<=~
         403 |            3 | *=
         403 |            3 | =
+        403 |            3 | |=|
         403 |            4 | *>=
         403 |            4 | >=
+        403 |            4 | |>=|
         403 |            4 | ~>=~
         403 |            5 | *>
         403 |            5 | >
+        403 |            5 | |>|
         403 |            5 | ~>~
         405 |            1 | =
         783 |            1 | <<
@@ -2156,7 +2166,7 @@ ORDER BY 1, 2, 3;
        4000 |           28 | ^@
        4000 |           29 | <^
        4000 |           30 | >^
-(124 rows)
+(129 rows)
 
 -- Check that all opclass search operators have selectivity estimators.
 -- This is not absolutely required, but it seems a reasonable thing
@@ -2267,44 +2277,48 @@ LEFT JOIN pg_amproc AS amp ON amp.amprocfamily = opf.oid AND
 WHERE am.amname = 'btree' AND
     amp.amproc IS DISTINCT FROM 'btequalimage'::regproc
 ORDER BY 1, 2, 3;
-           proc            |     opfamily_name      |        opclass_name        |       opcintype        
----------------------------+------------------------+----------------------------+------------------------
- btvarstrequalimage        | text_ops               | name_ops                   | name
- btvarstrequalimage        | text_ops               | text_ops                   | text
- btvarstrequalimage        | text_ops               | varchar_ops                | text
- sys.btoravarstrequalimage | orachar_ops            | oracharbyte_ops            | sys.oracharbyte
- sys.btoravarstrequalimage | orachar_ops            | oracharchar_ops            | sys.oracharchar
- sys.btoravarstrequalimage | oravarchar_ops         | oravarcharbyte_ops         | sys.oravarcharbyte
- sys.btoravarstrequalimage | oravarchar_ops         | oravarcharchar_ops         | sys.oravarcharchar
- sys.btoraequalimage       | dsinterval_ops         | dsinterval_ops             | interval day to second
- sys.btoraequalimage       | orachar_pattern_ops    | oracharbyte_pattern_ops    | sys.oracharbyte
- sys.btoraequalimage       | orachar_pattern_ops    | oracharchar_pattern_ops    | sys.oracharchar
- sys.btoraequalimage       | oradatetime_ops        | oradate_ops                | sys.oradate
- sys.btoraequalimage       | oradatetime_ops        | oratimestamp_ops           | sys.oratimestamp
- sys.btoraequalimage       | oradatetime_ops        | oratimestampltz_ops        | sys.oratimestampltz
- sys.btoraequalimage       | oravarchar_pattern_ops | oravarcharbyte_pattern_ops | sys.oravarcharbyte
- sys.btoraequalimage       | oravarchar_pattern_ops | oravarcharchar_pattern_ops | sys.oravarcharchar
- sys.btoraequalimage       | yminterval_ops         | yminterval_ops             | interval year to month
-                           | array_ops              | array_ops                  | anyarray
-                           | binary_ops             | binary_double_ops          | sys.binary_double
-                           | binary_ops             | binary_float_ops           | sys.binary_float
-                           | bpchar_ops             | bpchar_ops                 | character
-                           | bpchar_pattern_ops     | bpchar_pattern_ops         | character
-                           | float_ops              | float4_ops                 | real
-                           | float_ops              | float8_ops                 | double precision
-                           | interval_ops           | interval_ops               | interval
-                           | jsonb_ops              | jsonb_ops                  | jsonb
-                           | multirange_ops         | multirange_ops             | anymultirange
-                           | number_ops             | number_ops                 | sys.number
-                           | numeric_ops            | numeric_ops                | numeric
-                           | oidvector_ops          | oidvector_ops              | oidvector
-                           | oradatetime_ops        | oratimestamptz_ops         | sys.oratimestamptz
-                           | range_ops              | range_ops                  | anyrange
-                           | record_image_ops       | record_image_ops           | record
-                           | record_ops             | record_ops                 | record
-                           | tsquery_ops            | tsquery_ops                | tsquery
-                           | tsvector_ops           | tsvector_ops               | tsvector
-(35 rows)
+           proc            |       opfamily_name       |        opclass_name        |       opcintype        
+---------------------------+---------------------------+----------------------------+------------------------
+ btvarstrequalimage        | text_ops                  | name_ops                   | name
+ btvarstrequalimage        | text_ops                  | text_ops                   | text
+ btvarstrequalimage        | text_ops                  | varchar_ops                | text
+ sys.btoravarstrequalimage | orachar_ops               | oracharbyte_ops            | sys.oracharbyte
+ sys.btoravarstrequalimage | orachar_ops               | oracharchar_ops            | sys.oracharchar
+ sys.btoravarstrequalimage | oravarchar_ops            | oravarcharbyte_ops         | sys.oravarcharbyte
+ sys.btoravarstrequalimage | oravarchar_ops            | oravarcharchar_ops         | sys.oravarcharchar
+ sys.btoraequalimage       | dsinterval_ops            | dsinterval_ops             | interval day to second
+ sys.btoraequalimage       | orachar_pattern_ops       | oracharbyte_pattern_ops    | sys.oracharbyte
+ sys.btoraequalimage       | orachar_pattern_ops       | oracharchar_pattern_ops    | sys.oracharchar
+ sys.btoraequalimage       | oradatetime_ops           | oradate_ops                | sys.oradate
+ sys.btoraequalimage       | oradatetime_ops           | oratimestamp_ops           | sys.oratimestamp
+ sys.btoraequalimage       | oradatetime_ops           | oratimestampltz_ops        | sys.oratimestampltz
+ sys.btoraequalimage       | oravarchar_pattern_ops    | oravarcharbyte_pattern_ops | sys.oravarcharbyte
+ sys.btoraequalimage       | oravarchar_pattern_ops    | oravarcharchar_pattern_ops | sys.oravarcharchar
+ sys.btoraequalimage       | yminterval_ops            | yminterval_ops             | interval year to month
+                           | _ora_sort_bpchar_ops      | _ora_sort_bpchar_ops       | character
+                           | _ora_sort_oracharbyte_ops | _ora_sort_oracharbyte_ops  | sys.oracharbyte
+                           | _ora_sort_oracharchar_ops | _ora_sort_oracharchar_ops  | sys.oracharchar
+                           | _ora_sort_text_ops        | _ora_sort_text_ops         | text
+                           | array_ops                 | array_ops                  | anyarray
+                           | binary_ops                | binary_double_ops          | sys.binary_double
+                           | binary_ops                | binary_float_ops           | sys.binary_float
+                           | bpchar_ops                | bpchar_ops                 | character
+                           | bpchar_pattern_ops        | bpchar_pattern_ops         | character
+                           | float_ops                 | float4_ops                 | real
+                           | float_ops                 | float8_ops                 | double precision
+                           | interval_ops              | interval_ops               | interval
+                           | jsonb_ops                 | jsonb_ops                  | jsonb
+                           | multirange_ops            | multirange_ops             | anymultirange
+                           | number_ops                | number_ops                 | sys.number
+                           | numeric_ops               | numeric_ops                | numeric
+                           | oidvector_ops             | oidvector_ops              | oidvector
+                           | oradatetime_ops           | oratimestamptz_ops         | sys.oratimestamptz
+                           | range_ops                 | range_ops                  | anyrange
+                           | record_image_ops          | record_image_ops           | record
+                           | record_ops                | record_ops                 | record
+                           | tsquery_ops               | tsquery_ops                | tsquery
+                           | tsvector_ops              | tsvector_ops               | tsvector
+(39 rows)
 
 -- **************** pg_index ****************
 -- Look for illegal values in pg_index fields.

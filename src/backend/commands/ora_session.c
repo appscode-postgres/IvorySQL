@@ -30,6 +30,7 @@
 #include "commands/ora_system_trigger.h"
 #include "commands/trigger.h"
 #include "libpq/libpq-be.h"
+#include "mb/pg_wchar.h"
 #include "miscadmin.h"
 #include "pgtime.h"
 #include "utils/acl.h"
@@ -380,7 +381,34 @@ set_territory(const char *value)
 			 errhint("Set those that the application needs, such as NLS_DATE_FORMAT.")));
 }
 
-/* NLS_LANGUAGE also sets NLS_DATE_LANGUAGE */
+/*
+ * NLS_SORT
+ *
+ * Clients send this setting when they connect, without anybody having thought
+ * about it, so a database without an encoding only gives a warning.
+ */
+static void
+set_sort(const char *value)
+{
+	OraSort		sort;
+	const char *name = ora_find_sort(value, &sort);
+
+	if (name == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("value \"%s\" of %s is not supported", value, "NLS_SORT"),
+				 errdetail("The supported values are BINARY, GERMAN and FRENCH.")));
+	if (sort != ORA_SORT_BINARY && !ora_sort_supported())
+	{
+		ereport(WARNING,
+				(errmsg("NLS_SORT \"%s\" is not supported with the encoding %s, so strings are sorted in binary order",
+						name, GetDatabaseEncodingName())));
+		name = "BINARY";
+	}
+	set_option("nls_sort", name);
+}
+
+/* NLS_LANGUAGE also sets NLS_DATE_LANGUAGE and NLS_SORT */
 static void
 set_language(const char *value)
 {
@@ -399,57 +427,9 @@ set_language(const char *value)
 	}
 	set_option("nls_language", language);
 	set_option("nls_date_language", language);
-}
 
-/*
- * NLS_SORT
- *
- * Strings are always sorted by the locale of the database.  Clients send this
- * setting when they connect, without anybody having thought about it, so for
- * the languages that we know it is only a warning if the order differs.
- */
-static void
-check_sort(const char *value, bool *is_binary, bool *warned)
-{
-	static const struct
-	{
-		const char *name;
-		const char *locale;
-	}			orders[] = {
-		{"GERMAN", "de"},
-		{"FRENCH", "fr"},
-	};
-
-	if (pg_strcasecmp(value, "BINARY") == 0)
-	{
-		*is_binary = true;
-		return;
-	}
-	for (int i = 0; i < lengthof(orders); i++)
-	{
-		if (pg_strcasecmp(value, orders[i].name) == 0)
-		{
-			char	   *locale = OraDatabaseLocale();
-
-			*warned = true;
-			if (locale == NULL)
-				ereport(WARNING,
-						(errmsg("NLS_SORT \"%s\" is not supported, so strings are sorted in binary order",
-								value),
-						 errhint("Use COLLATE where the order matters.")));
-			else if (pg_strncasecmp(locale, orders[i].locale, 2) != 0 ||
-					 isalpha((unsigned char) locale[2]))
-				ereport(WARNING,
-						(errmsg("NLS_SORT \"%s\" is not supported, so strings are sorted by the locale of the database",
-								value),
-						 errhint("Use COLLATE where the order matters.")));
-			return;
-		}
-	}
-	ereport(ERROR,
-			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-			 errmsg("value \"%s\" of %s is not supported", value, "NLS_SORT"),
-			 errdetail("The supported values are BINARY, GERMAN and FRENCH.")));
+	/* The sort has the name of the language */
+	set_sort(ora_find_sort(language, NULL) ? language : "BINARY");
 }
 
 /*
@@ -637,7 +617,6 @@ void
 ExecAlterSession(List *settings)
 {
 	bool		is_order = false;
-	bool		sort_warned = false;
 	StringInfoData ignored;
 
 	initStringInfo(&ignored);
@@ -658,7 +637,13 @@ ExecAlterSession(List *settings)
 			pg_strcasecmp(stmt->name, "nls_language") == 0)
 			continue;
 		else if (pg_strcasecmp(stmt->name, "nls_sort") == 0)
-			check_sort(single_value(stmt), &is_order, &sort_warned);
+		{
+			const char *value = single_value(stmt);
+
+			set_sort(value);
+			if (pg_strcasecmp(value, "BINARY") == 0)
+				is_order = true;
+		}
 		else if (pg_strcasecmp(stmt->name, "time_zone") == 0)
 			set_time_zone(single_value(stmt));
 		else if (pg_strcasecmp(stmt->name, "current_schema") == 0)
@@ -709,9 +694,11 @@ ExecAlterSession(List *settings)
 	 * Clients send this when they connect, without anybody having thought
 	 * about it, so an error would only keep them out.
 	 */
-	if (is_order && !sort_warned && OraDatabaseLocale() != NULL)
+	if (is_order && OraDatabaseLocale() != NULL)
 		ereport(WARNING,
-				(errmsg("strings are sorted and compared by the locale of the database, not in binary order"),
+				(ora_session_sort() == ORA_SORT_BINARY ?
+				 errmsg("strings are sorted and compared by the locale of the database, not in binary order") :
+				 errmsg("strings are compared by the locale of the database, not in binary order"),
 				 errhint("Use COLLATE \"C\" where the order matters, or create the database with the locale C.")));
 }
 

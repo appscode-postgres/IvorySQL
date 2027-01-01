@@ -144,6 +144,7 @@ do
 	test "$f" = src/pl/tcl/pltclerrcodes.h && continue
 
 	# Also not meant to be included standalone.
+	test "$f" = contrib/ivorysql_ora/src/builtin_functions/nls_sort_table.h && continue
 	test "$f" = contrib/isn/EAN13.h && continue
 	test "$f" = contrib/isn/ISBN.h && continue
 	test "$f" = contrib/isn/ISMN.h && continue

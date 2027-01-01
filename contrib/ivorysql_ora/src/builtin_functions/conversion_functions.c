@@ -17,14 +17,12 @@
 
 #include "access/xact.h"
 #include "catalog/namespace.h"
-#include "catalog/pg_collation.h"
 #include "catalog/pg_type.h"
+#include "catalog/pg_collation.h"
 #include "common/cryptohash.h"
 #include "common/sha1.h"
 #include "common/sha2.h"
 #include "common/md5.h"
-#include "common/unicode_category.h"
-#include "common/unicode_norm.h"
 #include "fmgr.h"
 #include "mb/pg_wchar.h"
 #include "nodes/value.h"
@@ -33,7 +31,6 @@
 #include "utils/builtins.h"
 #include "utils/datetime.h"
 #include "utils/fmgrprotos.h"
-#include "utils/formatting.h"
 #include "utils/memutils.h"
 #include "utils/numeric.h"
 #include "utils/ora_errnum.h"
@@ -46,8 +43,6 @@ PG_FUNCTION_INFO_V1(ora_standard_hash_text);
 PG_FUNCTION_INFO_V1(ora_standard_hash_number);
 PG_FUNCTION_INFO_V1(ora_standard_hash_date);
 PG_FUNCTION_INFO_V1(ora_soundex);
-PG_FUNCTION_INFO_V1(ora_nlssort);
-PG_FUNCTION_INFO_V1(ora_check_nls_case);
 PG_FUNCTION_INFO_V1(ora_length2);
 PG_FUNCTION_INFO_V1(ora_bin_to_num);
 PG_FUNCTION_INFO_V1(ora_sys_guid_raw);
@@ -507,130 +502,6 @@ ora_soundex(PG_FUNCTION_ARGS)
 	if (len == 0)
 		PG_RETURN_NULL();
 	PG_RETURN_TEXT_P(cstring_to_text_with_len(result, 4));
-}
-
-/*
- * Get the name of the sort from 'NLS_SORT = name'.
- */
-static char *
-parse_nls_sort(text *param)
-{
-	char	   *str = text_to_cstring(param);
-	char	   *p = str;
-	char	   *end;
-
-	while (isspace((unsigned char) *p))
-		p++;
-	if (pg_strncasecmp(p, "nls_sort", 8) == 0)
-	{
-		p += 8;
-		while (isspace((unsigned char) *p))
-			p++;
-		if (*p == '=')
-		{
-			p++;
-			while (isspace((unsigned char) *p) || *p == '\'')
-				p++;
-			end = p;
-			while (isalnum((unsigned char) *end) || *end == '_')
-				end++;
-			if (end > p && strspn(end, " '") == strlen(end))
-				return pnstrdup(p, end - p);
-		}
-	}
-
-	ereport(ERROR,
-			(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-			 errmsg("ORA-12702: invalid NLS parameter string used in SQL function")));
-}
-
-/* Remove accents and other marks */
-static char *
-strip_marks(const char *str)
-{
-	int			len = strlen(str);
-	char32_t   *chars;
-	char32_t   *decomposed;
-	char	   *result;
-	char	   *p;
-	int			n;
-
-	if (GetDatabaseEncoding() != PG_UTF8)
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("the sort BINARY_AI is only supported if the server encoding is UTF8")));
-
-	chars = palloc((len + 1) * sizeof(char32_t));
-	for (n = 0; *str; n++)
-	{
-		int			clen = pg_mblen_cstr(str);
-
-		chars[n] = utf8_to_unicode((const unsigned char *) str);
-		str += clen;
-	}
-	chars[n] = 0;
-
-	decomposed = unicode_normalize(UNICODE_NFKD, chars);
-	for (n = 0; decomposed[n]; n++)
-		;
-	result = p = palloc(n * MAX_UNICODE_EQUIVALENT_STRING + 1);
-	for (int i = 0; i < n; i++)
-	{
-		if (unicode_category(decomposed[i]) == PG_U_NONSPACING_MARK)
-			continue;
-		unicode_to_utf8(decomposed[i], (unsigned char *) p);
-		p += pg_utf_mblen((unsigned char *) p);
-	}
-	*p = '\0';
-	return result;
-}
-
-/*
- * NLSSORT: the bytes that a string is sorted by.  Only the binary sorts are
- * supported, as the keys of linguistic ones would not be those of Oracle.
- */
-Datum
-ora_nlssort(PG_FUNCTION_ARGS)
-{
-	char	   *str = text_to_cstring(PG_GETARG_TEXT_PP(0));
-	char	   *sort = PG_NARGS() > 1 ? parse_nls_sort(PG_GETARG_TEXT_PP(1)) : "BINARY";
-	bytea	   *result;
-	size_t		len;
-
-	if (pg_strcasecmp(sort, "BINARY_AI") == 0)
-		str = str_tolower(strip_marks(str), strlen(strip_marks(str)),
-						  DEFAULT_COLLATION_OID);
-	else if (pg_strcasecmp(sort, "BINARY_CI") == 0)
-		str = str_tolower(str, strlen(str), DEFAULT_COLLATION_OID);
-	else if (pg_strcasecmp(sort, "BINARY") != 0)
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("the sort \"%s\" is not supported", sort),
-				 errdetail("The sorts that NLSSORT supports are BINARY, BINARY_CI and BINARY_AI."),
-				 errhint("Use COLLATE in ORDER BY for the order of a language.")));
-
-	/* Oracle adds a zero byte */
-	len = strlen(str) + 1;
-	result = palloc(VARHDRSZ + len);
-	SET_VARSIZE(result, VARHDRSZ + len);
-	memcpy(VARDATA(result), str, len);
-	PG_RETURN_BYTEA_P(result);
-}
-
-/*
- * The argument nlsparam of NLS_UPPER, NLS_LOWER and NLS_INITCAP only matters
- * for the extended sorts, such as XGERMAN, which have special cases.
- */
-Datum
-ora_check_nls_case(PG_FUNCTION_ARGS)
-{
-	char	   *sort = parse_nls_sort(PG_GETARG_TEXT_PP(1));
-
-	if (pg_toupper((unsigned char) sort[0]) == 'X')
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("the sort \"%s\" is not supported", sort)));
-	PG_RETURN_DATUM(PG_GETARG_DATUM(0));
 }
 
 /*
