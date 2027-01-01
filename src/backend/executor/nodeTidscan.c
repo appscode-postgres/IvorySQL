@@ -22,6 +22,8 @@
  */
 #include "postgres.h"
 
+#include "access/heapam.h"
+#include "access/htup_details.h"
 #include "access/sysattr.h"
 #include "access/tableam.h"
 #include "catalog/pg_type.h"
@@ -31,6 +33,9 @@
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
 #include "utils/array.h"
+#include "utils/guc.h"
+#include "utils/ora_compatible.h"
+#include "utils/ora_errnum.h"
 #include "utils/rel.h"
 
 
@@ -57,6 +62,7 @@ static void TidExprListCreate(TidScanState *tidstate);
 static void TidListEval(TidScanState *tidstate);
 static int	itemptr_comparator(const void *a, const void *b);
 static TupleTableSlot *TidNext(TidScanState *node);
+static void check_moved_row(Relation rel, ItemPointer tid, TupleTableSlot *slot);
 
 
 /*
@@ -300,6 +306,55 @@ itemptr_comparator(const void *a, const void *b)
 	return 0;
 }
 
+/*
+ * Raise Oracle's error if the row of WHERE CURRENT OF isn't there any more
+ * because it has been moved to another partition since.
+ *
+ * Without an error, a program would believe that it has changed the row.
+ */
+static void
+check_moved_row(Relation rel, ItemPointer tid, TupleTableSlot *slot)
+{
+	ItemPointerData next = *tid;
+	TransactionId xmax = InvalidTransactionId;
+	bool		moved = false;
+
+	if (!rel->rd_rel->relispartition)
+		return;
+
+	/* the row may have got newer versions here before it was moved */
+	while (table_tuple_fetch_row_version(rel, &next, SnapshotAny, slot) &&
+		   TTS_IS_BUFFERTUPLE(slot))
+	{
+		HeapTuple	tuple = ExecFetchSlotHeapTuple(slot, false, NULL);
+		HeapTupleHeader header = tuple->t_data;
+
+		if (TransactionIdIsValid(xmax) &&
+			!TransactionIdEquals(xmax, HeapTupleHeaderGetXmin(header)))
+			break;
+		if ((header->t_infomask & HEAP_XMAX_INVALID) ||
+			HeapTupleHeaderIsOnlyLocked(header))
+			break;
+		if (HeapTupleHeaderIndicatesMovedPartitions(header))
+		{
+			moved = true;
+			break;
+		}
+		if (ItemPointerEquals(&tuple->t_self, &header->t_ctid))
+			break;
+		xmax = HeapTupleHeaderGetUpdateXid(header);
+		next = header->t_ctid;
+		CHECK_FOR_INTERRUPTS();
+	}
+	ExecClearTuple(slot);
+
+	if (moved)
+		ereport(ERROR,
+				(ora_errcode(8006),
+				 errmsg("ORA-08006: specified row no longer exists"),
+				 errdetail("The row was moved to another partition.")));
+}
+
 /* ----------------------------------------------------------------
  *		TidNext
  *
@@ -379,6 +434,9 @@ TidNext(TidScanState *node)
 
 		if (table_tuple_fetch_row_version(heapRelation, &tid, snapshot, slot))
 			return slot;
+
+		if (node->tss_isCurrentOf && compatible_db == ORA_PARSER)
+			check_moved_row(heapRelation, &tid, slot);
 
 		/* Bad TID or failed snapshot qual; try next */
 		if (bBackward)

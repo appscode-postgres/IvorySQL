@@ -151,6 +151,7 @@ tests += {
       'plisql_no_row',
       'plisql_default_args',
       'plisql_condcomp',
+      'plisql_current_of',
       'plisql_variable_conflict',
       'plisql_record_collections',
       'plisql_row_type_changes',
