@@ -31,6 +31,7 @@
 
 #include "plisql.h"
 #include "pl_package.h"
+#include "parser/parse_param.h"
 #include "parser/parse_type.h"
 #include "catalog/pg_package.h"
 #include "catalog/pg_package_body.h"
@@ -193,6 +194,7 @@ plisql_package_parse(ParseState *parsestate, PackageCacheItem *item, List *names
 	else if (nse->itemtype != PLISQL_NSTYPE_REC &&
 		nse->itemtype != PLISQL_NSTYPE_ROWTYPE &&
 		nse->itemtype != PLISQL_NSTYPE_TBLTYPE &&
+		nse->itemtype != PLISQL_NSTYPE_CURTYPE &&
 		list_size != name_start + 1)
 		elog(ERROR, "\"%s\" is not a row var", parse_first_name);
 
@@ -345,6 +347,32 @@ plisql_package_parse(ParseState *parsestate, PackageCacheItem *item, List *names
 				/* Build in the package's persistent context (see ROWTYPE above). */
 				oldcxt = MemoryContextSwitchTo(psource->source.fn_cxt);
 				value = (void *) plisql_build_tbl_datatype(tbltype);
+				MemoryContextSwitchTo(oldcxt);
+
+				if (flags == PACKAGE_PARSE_ENTRY)
+					*entry_type = PKG_TYPE;
+			}
+			break;
+		case PLISQL_NSTYPE_CURTYPE:
+			{
+				/* TYPE ... IS REF CURSOR declaration */
+				PLiSQL_cursor_type *curtype =
+					(PLiSQL_cursor_type *) psource->source.datums[nse->itemno];
+				MemoryContext oldcxt;
+
+				/* see TBLTYPE above */
+				if (flags != PACKAGE_PARSE_TYPE && flags != PACKAGE_PARSE_ENTRY)
+					elog(ERROR, "\"%s\" is a type, not a variable", parse_first_name);
+				if (list_size != name_start + 1)
+					elog(ERROR, "\"%s\" is a type and cannot be qualified further", parse_first_name);
+
+				if (basetypeid != NULL)
+					*basetypeid = REFCURSOROID;
+				if (basetypmod != NULL)
+					*basetypmod = -1;
+
+				oldcxt = MemoryContextSwitchTo(psource->source.fn_cxt);
+				value = (void *) plisql_build_cursor_datatype(curtype);
 				MemoryContextSwitchTo(oldcxt);
 
 				if (flags == PACKAGE_PARSE_ENTRY)
@@ -1045,11 +1073,15 @@ package_compile_in_schema(HeapTuple pkgTup, HeapTuple pkgbodyTup,
 {
 	PackageCacheItem *volatile result = item;
 	RoutineSchemaFrame schemaframe;
+	OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 
 	EnterRoutineSchema(&schemaframe,
 					   ((Form_pg_package) GETSTRUCT(pkgTup))->pkgnamespace);
 	PG_TRY();
 	{
+		/* The bind variables of a caller have nothing to do with this. */
+		CurrentOraParamScope = NULL;
+
 		if (pkgbodyTup == NULL)
 			result = package_doCompile(pkgTup, forValidator);
 		else
@@ -1057,6 +1089,7 @@ package_compile_in_schema(HeapTuple pkgTup, HeapTuple pkgbodyTup,
 	}
 	PG_FINALLY();
 	{
+		CurrentOraParamScope = save_oraparam_scope;
 		LeaveRoutineSchema(&schemaframe);
 	}
 	PG_END_TRY();
@@ -1704,6 +1737,7 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 	PLiSQL_package *psource = (PLiSQL_package *) func->item->source;
 	Oid			fn_schema;
 	RoutineSchemaFrame schemaframe;
+	OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 
 	nonatomic = fcinfo->context &&
 		IsA(fcinfo->context, CallContext) &&
@@ -1767,6 +1801,7 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 
 	PG_TRY();
 	{
+		CurrentOraParamScope = NULL;
 		plisql_exec_function(func, fcinfo,
 									NULL, NULL,
 									procedure_resowner,
@@ -1774,6 +1809,7 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 	}
 	PG_FINALLY();
 	{
+		CurrentOraParamScope = save_oraparam_scope;
 		if (OidIsValid(fn_schema))
 			LeaveRoutineSchema(&schemaframe);
 
@@ -2806,6 +2842,7 @@ plisql_get_package_func(FunctionCallInfo fcinfo, bool forValidator)
 		{
 			/* function is not found, we should dynamic compile */
 			RoutineSchemaFrame schemaframe;
+			OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 
 			Assert(subprocfunc->src != NULL);
 			/* see package_compile_in_schema() */
@@ -2813,10 +2850,12 @@ plisql_get_package_func(FunctionCallInfo fcinfo, bool forValidator)
 							   get_package_namespace(psource->source.fn_oid));
 			PG_TRY();
 			{
+				CurrentOraParamScope = NULL;
 				func = plisql_dynamic_compile_subproc(fcinfo, subprocfunc, forValidator);
 			}
 			PG_FINALLY();
 			{
+				CurrentOraParamScope = save_oraparam_scope;
 				LeaveRoutineSchema(&schemaframe);
 			}
 			PG_END_TRY();

@@ -2400,8 +2400,7 @@ get_parameter_description(PG_FUNCTION_ARGS)
 
 	if (SRF_IS_FIRSTCALL())
 	{
-		int oraparam_top_level;
-		int oraparam_cur_level;
+		OraParamScope scope;
 		TupleDesc	tupdesc;
 		Datum		txt = PG_GETARG_DATUM(0);
 		char		*sql = TextDatumGetCString(txt);
@@ -2413,28 +2412,21 @@ get_parameter_description(PG_FUNCTION_ARGS)
 		funcctx = SRF_FIRSTCALL_INIT();
 		oldcxt = MemoryContextSwitchTo(funcctx->multi_call_memory_ctx);
 
-		push_oraparam_stack();
-		get_oraparam_level(&oraparam_top_level, &oraparam_cur_level);
-		forward_oraparam_stack();
-		set_ParseDynSql(true);
+		EnterOraParamScope(&scope, CurrentMemoryContext);
 		PG_TRY();
 		{
 			parsetree = raw_parser(sql, RAW_PARSE_DEFAULT);
 		}
 		PG_CATCH();
 		{
-			backward_oraparam_stack();
-			pop_oraparam_stack(oraparam_top_level - 1, oraparam_cur_level);
-			set_ParseDynSql(false);
+			CurrentOraParamScope = scope.prev;
 			PG_RE_THROW();
 		}
 		PG_END_TRY();
 
 		if (list_length(parsetree) != 1)
 		{
-			backward_oraparam_stack();
-			pop_oraparam_stack(oraparam_top_level - 1, oraparam_cur_level);
-			set_ParseDynSql(false);
+			CurrentOraParamScope = scope.prev;
 			elog(ERROR, "only one parse tree is supported");
 		}
 
@@ -2523,9 +2515,7 @@ get_parameter_description(PG_FUNCTION_ARGS)
 				}
 				PG_CATCH();
 				{
-					backward_oraparam_stack();
-					pop_oraparam_stack(oraparam_top_level - 1, oraparam_cur_level);
-					set_ParseDynSql(false);
+					CurrentOraParamScope = scope.prev;
 					PG_RE_THROW();
 				}
 				PG_END_TRY();
@@ -2539,9 +2529,7 @@ get_parameter_description(PG_FUNCTION_ARGS)
 			user_fctx->callintoexpr = stmt->callinto ? pstrdup(stmt->callinto) : NULL;
 		}
 
-		backward_oraparam_stack();
-		pop_oraparam_stack(oraparam_top_level - 1, oraparam_cur_level);
-		set_ParseDynSql(false);
+		CurrentOraParamScope = scope.prev;
 
 		if (!dostmt)
 		{

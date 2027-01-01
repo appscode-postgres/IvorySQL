@@ -62,6 +62,24 @@ END [ <replaceable class="parameter">name</replaceable> ]
    another name of the type <type>refcursor</type> in Oracle mode, for cursor
    variables, parameters and results.  If you have created a type or a synonym
    with this name, that is used instead, except for a temporary type.
+   A package specification or body, or the declarations of a block, can also
+   define such types:
+<synopsis>
+TYPE <replaceable>name</replaceable> IS REF CURSOR [ RETURN <replaceable>record_type</replaceable> ];
+</synopsis>
+   With <literal>RETURN</literal>, which takes the <literal>%ROWTYPE</literal>
+   of a table or view or a declared record type, <command>OPEN</command> and
+   <command>FETCH</command> raise an error if the query has another number of
+   columns than the record type, or a column whose type cannot be assigned to
+   that of the field.  This is checked at run time only, and names and lengths
+   are not compared.  Such a variable cannot be opened for a string.
+  </para>
+
+  <para>
+   <literal>OPEN <replaceable>cursor_variable</replaceable> FOR</literal> can
+   be followed by a query, or by an expression whose value is the text of the
+   query, optionally with <literal>USING</literal> and the values of its bind
+   variables, as for <literal>EXECUTE IMMEDIATE</literal>.
   </para>
 
   <para>

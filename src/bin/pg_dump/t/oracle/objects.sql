@@ -165,6 +165,9 @@ BEGIN OPEN c FOR SELECT name FROM dept WHERE id = p; RETURN c; END;
 /
 CREATE PACKAGE refcursors IS
   TYPE rec IS RECORD (c SYS_REFCURSOR);
+  TYPE weak IS REF CURSOR;
+  TYPE strong IS REF CURSOR RETURN dept%ROWTYPE;
+  FUNCTION dyn(p NUMBER) RETURN weak;
   PROCEDURE p(c IN OUT SYS.SYS_REFCURSOR);
   PROCEDURE log;
 END;
@@ -174,10 +177,20 @@ SET check_function_bodies = off;
 CREATE PACKAGE BODY refcursors IS
   PROCEDURE p(c IN OUT SYS.SYS_REFCURSOR) IS n VARCHAR2(20);
   BEGIN FETCH c INTO n; RAISE NOTICE 'fetched %', n; CLOSE c; c := open_dept(2); END;
+  FUNCTION dyn(p NUMBER) RETURN weak IS c weak;
+  BEGIN OPEN c FOR 'SELECT * FROM dept WHERE id = :1' USING p; RETURN c; END;
   PROCEDURE log IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN NULL; END;
 END;
 /
 RESET check_function_bodies;
+-- sorts before what it needs
+CREATE FUNCTION aa_strong(p refcursors.strong) RETURN refcursors.strong IS
+  c refcursors.strong := p;
+BEGIN
+  IF c IS NULL THEN OPEN c FOR SELECT * FROM dept WHERE id = 1; END IF;
+  RETURN c;
+END;
+/
 CREATE TABLE with_cursor (c SYS_REFCURSOR);
 CREATE FUNCTION pgfn(a integer) RETURNS integer LANGUAGE plpgsql AS $$ BEGIN RETURN a + 1; END $$;
 /

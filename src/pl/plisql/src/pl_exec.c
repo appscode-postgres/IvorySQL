@@ -473,6 +473,7 @@ static void exec_move_row(PLiSQL_execstate * estate,
 						  PLiSQL_variable * target,
 						  HeapTuple tup, TupleDesc tupdesc);
 static void revalidate_rectypeid(PLiSQL_rec * rec);
+static void check_cursor_rowtype(PLiSQL_var *curvar, Portal portal);
 static ExpandedRecordHeader *make_expanded_record_for_rec(PLiSQL_execstate * estate,
 														  PLiSQL_rec * rec,
 														  TupleDesc srctupdesc,
@@ -2368,8 +2369,6 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 
 	estate->err_var = NULL;
 
-	pop_oraparam_stack(block->ora_param_stack_top_level, block->ora_param_stack_cur_level);
-
 	if (block->exceptions)
 	{
 		/*
@@ -2379,6 +2378,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 		ResourceOwner oldowner = CurrentResourceOwner;
 		ExprContext *old_eval_econtext = estate->eval_econtext;
 		ErrorData  *save_cur_error = estate->cur_error;
+		OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 		volatile bool bulk_error = false;
 		MemoryContext stmt_mcontext;
 
@@ -2455,7 +2455,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 
 			bulk_error = false;
 
-			pop_oraparam_stack(block->ora_param_stack_top_level, block->ora_param_stack_cur_level);
+			CurrentOraParamScope = save_oraparam_scope;
 
 			estate->err_text = gettext_noop("during exception cleanup");
 
@@ -4872,6 +4872,7 @@ exec_stmt_return_query(PLiSQL_execstate * estate,
 		int32		restypmod;
 		char	   *querystr;
 		SPIExecuteOptions options;
+		OraParamScope scope;
 
 		/*
 		 * Evaluate the string expression after the EXECUTE keyword. Its
@@ -4893,8 +4894,6 @@ exec_stmt_return_query(PLiSQL_execstate * estate,
 
 		exec_eval_cleanup(estate);
 
-		forward_oraparam_stack();
-
 		/* Execute query, passing params if necessary */
 		memset(&options, 0, sizeof(options));
 		options.params = exec_eval_using_params(estate,
@@ -4903,12 +4902,12 @@ exec_stmt_return_query(PLiSQL_execstate * estate,
 		options.must_return_tuples = true;
 		options.dest = treceiver;
 
+		EnterOraParamScope(&scope, stmt_mcontext);
 		rc = SPI_execute_extended(querystr, &options);
+		CurrentOraParamScope = scope.prev;
 		if (rc < 0)
 			elog(ERROR, "SPI_execute_extended failed executing query \"%s\": %s",
 				 querystr, SPI_result_code_string(rc));
-
-		backward_oraparam_stack();
 	}
 
 	/* Clean up */
@@ -5827,11 +5826,8 @@ exec_forall_save_exceptions(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt
 	MemoryContext stmt_mcontext_parent = estate->stmt_mcontext_parent;
 	PLiSQL_bulk *bulk = estate->forall_bulk;
 	int			ncollected = bulk ? bulk->colls[0]->nentries : 0;
-	int			param_top;
-	int			param_cur;
+	OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 	ErrorData  *volatile result = NULL;
-
-	get_oraparam_level(&param_top, &param_cur);
 
 	/* See exec_stmt_block() for the reasons of the steps */
 	BeginInternalSubTransaction(NULL);
@@ -5850,7 +5846,7 @@ exec_forall_save_exceptions(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt
 	{
 		ErrorData  *edata;
 
-		pop_oraparam_stack(param_top, param_cur);
+		CurrentOraParamScope = save_oraparam_scope;
 
 		MemoryContextSwitchTo(stmt_mcontext);
 		edata = CopyErrorData();
@@ -6389,6 +6385,7 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 	ParamListInfo paramLI;
 	SPIExecuteOptions options;
 	MemoryContext stmt_mcontext = get_stmt_mcontext(estate);
+	OraParamScope scope;
 
 	/*
 	 * First we evaluate the string expression after the EXECUTE keyword. Its
@@ -6452,14 +6449,9 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 	options.params = paramLI;
 	options.read_only = estate->readonly_func;
 
-	forward_oraparam_stack();
-	set_ParseDynSql(true);
-	set_parseDynDoStmt(true);
-	set_haspgparam(false);
-
+	EnterOraParamScope(&scope, stmt_mcontext);
 	exec_res = SPI_execute_extended(querystr, &options);
-
-	backward_oraparam_stack();
+	CurrentOraParamScope = scope.prev;
 
 	switch (exec_res)
 	{
@@ -6666,11 +6658,8 @@ exec_stmt_dynfors(PLiSQL_execstate * estate, PLiSQL_stmt_dynfors * stmt)
 	Portal		portal;
 	int			rc;
 
-	forward_oraparam_stack();
-
 	portal = exec_dynquery_with_params(estate, stmt->query, stmt->params,
 									   NULL, CURSOR_OPT_NO_SCROLL);
-	backward_oraparam_stack();
 
 	/*
 	 * Execute the loop
@@ -6745,14 +6734,11 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 		 * This is an OPEN refcursor FOR EXECUTE ...
 		 * ----------
 		 */
-		forward_oraparam_stack();
-
 		portal = exec_dynquery_with_params(estate,
 										   stmt->dynquery,
 										   stmt->params,
 										   curname,
 										   stmt->cursor_options);
-		backward_oraparam_stack();
 
 		/*
 		 * If cursor variable was NULL, store the generated portal name in it.
@@ -6824,6 +6810,7 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 
 	portal = exec_open_cursor_query(estate, query, query_pkgoid, curname,
 									cursor_options);
+	check_cursor_rowtype(curvar, portal);
 
 	/*
 	 * If cursor variable was NULL, store the generated portal name in it,
@@ -6849,6 +6836,71 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 	return PLISQL_RC_OK;
 }
 
+
+/*
+ * If the type of a cursor variable has a RETURN clause, check whether the rows
+ * of the query fit.  There must be as many columns, and their values must be
+ * assignable to the fields of the declared record type.
+ */
+static void
+check_cursor_rowtype(PLiSQL_var *curvar, Portal portal)
+{
+	PLiSQL_type *rowtype = curvar->datatype->cursor_rowtype;
+	TupleDesc	want;
+	TupleDesc	have = portal->tupDesc;
+	int			w = 0;
+	int			h = 0;
+	int			ncolumns = 0;
+
+	if (rowtype == NULL)
+		return;
+
+	/* the table can have been changed or replaced since the compilation */
+	if (rowtype->typoid != RECORDOID)
+	{
+		PLiSQL_rec	rec = {.datatype = rowtype, .rectypeid = rowtype->typoid};
+
+		revalidate_rectypeid(&rec);
+	}
+	want = lookup_rowtype_tupdesc_domain(rowtype->typoid, rowtype->atttypmod, false);
+
+	for (;;)
+	{
+		Oid			wanttype;
+		Oid			havetype;
+
+		while (w < want->natts && TupleDescAttr(want, w)->attisdropped)
+			w++;
+		while (h < have->natts && TupleDescAttr(have, h)->attisdropped)
+			h++;
+		if (w >= want->natts || h >= have->natts)
+			break;
+		ncolumns++;
+
+		wanttype = TupleDescAttr(want, w++)->atttypid;
+		havetype = TupleDescAttr(have, h++)->atttypid;
+		if (havetype != wanttype &&
+			!can_coerce_type(1, &havetype, &wanttype, COERCION_ASSIGNMENT))
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("query does not match the return type of cursor variable \"%s\"",
+							curvar->refname),
+					 errdetail("Column %d has type %s, but type %s is expected.",
+							   ncolumns, format_type_be(havetype),
+							   format_type_be(wanttype))));
+	}
+
+	if (w < want->natts || h < have->natts)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("query does not match the return type of cursor variable \"%s\"",
+						curvar->refname),
+				 h < have->natts ?
+				 errdetail("The query returns too many columns.") :
+				 errdetail("The query returns too few columns.")));
+
+	ReleaseTupleDesc(want);
+}
 
 /*
  * Plan and bind a cursor query in the scope where it was declared.
@@ -6976,6 +7028,10 @@ exec_stmt_fetch(PLiSQL_execstate * estate, PLiSQL_stmt_fetch * stmt)
 		ereport(ERROR,
 				(errcode(ERRCODE_UNDEFINED_CURSOR),
 				 errmsg("cursor \"%s\" does not exist", curname)));
+
+	/* It can have been opened with a variable of another type. */
+	if (!stmt->is_move)
+		check_cursor_rowtype(curvar, portal);
 
 	/* Calculate position for FETCH_RELATIVE or FETCH_ABSOLUTE */
 	if (stmt->expr)
@@ -12299,6 +12355,7 @@ exec_dynquery_with_params(PLiSQL_execstate * estate,
 	char	   *querystr;
 	SPIParseOpenOptions options;
 	MemoryContext stmt_mcontext = get_stmt_mcontext(estate);
+	OraParamScope scope;
 
 	/*
 	 * Evaluate the string expression after the EXECUTE keyword. Its result is
@@ -12328,7 +12385,10 @@ exec_dynquery_with_params(PLiSQL_execstate * estate,
 	options.cursorOptions = cursorOptions;
 	options.read_only = estate->readonly_func;
 
+	/* The values for USING can refer to bind variables of the scope before. */
+	EnterOraParamScope(&scope, stmt_mcontext);
 	portal = SPI_cursor_parse_open(portalname, querystr, &options);
+	CurrentOraParamScope = scope.prev;
 
 	if (portal == NULL)
 		elog(ERROR, "could not open implicit cursor for query \"%s\": %s",

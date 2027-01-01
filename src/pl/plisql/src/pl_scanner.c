@@ -503,7 +503,7 @@ internal_yylex(TokenAuxData *auxdata, yyscan_t yyscanner)
 		else if (token == PARAM)
 		{
 			auxdata->lval.str = pstrdup(yytext);
-			set_haspgparam(true);
+			set_haspgparam();
 		}
 		else if (token == ORAPARAM && plisql_curr_compile->trigrefs == NULL)
 		{
@@ -650,6 +650,58 @@ plisql_peek_is_word(const char *word, yyscan_t yyscanner)
 	push_back_token(tok1, &aux1, yyscanner);
 	return tok1 == IDENT && strcmp(aux1.lval.str, word) == 0 &&
 		yyextra->scanorig[aux1.lloc] != '"';
+}
+
+/*
+ * Does an SQL statement follow, rather than an expression?
+ *
+ * This is for OPEN ... FOR, where the query can be written directly or be the
+ * value of a string expression.  Opening parentheses can precede both.  Like
+ * the other functions for peeking, this does not look up variables.  SELECT
+ * and WITH can't start an expression.  The other words with which a statement
+ * can start can also be names, which is clear from the next token.
+ */
+bool
+plisql_peek_is_query(yyscan_t yyscanner)
+{
+	static const char *const statements[] = {
+		"select", "with", "values", "table", "insert", "update", "delete",
+		"merge", "explain", "show", "fetch", "call"
+	};
+	TokenAuxData aux[MAX_PUSHBACKS - 1];
+	TokenAuxData next_aux;
+	int			n = 0;
+	int			tok;
+	int			next;
+	bool		result = false;
+
+	while ((tok = internal_yylex(&aux[n], yyscanner)) == '(' &&
+		   n < lengthof(aux) - 1)
+		n++;
+	next = internal_yylex(&next_aux, yyscanner);
+
+	if (tok == '(')
+		result = true;			/* too many parentheses to look further */
+	else if (tok == IDENT && yyextra->scanorig[aux[n].lloc] != '"')
+	{
+		for (int i = 0; i < lengthof(statements); i++)
+		{
+			if (strcmp(aux[n].lval.str, statements[i]) == 0)
+			{
+				result = i < 2 ||
+					(next != ';' && next != ')' && next != '.' &&
+					 next != K_USING && next != Op && next != TYPECAST);
+				break;
+			}
+		}
+	}
+
+	push_back_token(next, &next_aux, yyscanner);
+	push_back_token(tok, &aux[n], yyscanner);
+	while (--n >= 0)
+		push_back_token('(', &aux[n], yyscanner);
+
+	return result;
 }
 
 /*

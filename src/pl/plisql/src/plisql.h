@@ -50,6 +50,7 @@ typedef enum PLiSQL_nsitem_type
 	PLISQL_NSTYPE_REC,			/* composite variable */
 	PLISQL_NSTYPE_ROWTYPE,		/* TYPE ... IS RECORD declaration */
 	PLISQL_NSTYPE_TBLTYPE,		/* TYPE ... IS TABLE OF / VARRAY declaration */
+	PLISQL_NSTYPE_CURTYPE,		/* TYPE ... IS REF CURSOR declaration */
 	PLISQL_NSTYPE_SUBPROC_FUNC, /* subproc function */
 	PLISQL_NSTYPE_SUBPROC_PROC	/* subproc proc */
 }			PLiSQL_nsitem_type;
@@ -265,6 +266,12 @@ typedef struct PLiSQL_type
 	 * collection and recover its kind/bound/element type.
 	 */
 	struct PLiSQL_tbl_type *tbltype;
+
+	/*
+	 * For a type declared with "TYPE ... IS REF CURSOR RETURN rowtype", what
+	 * the rows of the query must look like; otherwise NULL.
+	 */
+	struct PLiSQL_type *cursor_rowtype;
 }			PLiSQL_type;
 
 /*
@@ -593,6 +600,19 @@ typedef struct PLiSQL_tbl_type
 }			PLiSQL_tbl_type;
 
 /*
+ * Cursor type declaration: "TYPE t IS REF CURSOR [RETURN rowtype]"
+ *
+ * A variable of the type is a variable of type refcursor.  Like a collection
+ * type, the declaration is an empty row, only there for the namespace.
+ */
+typedef struct PLiSQL_cursor_type
+{
+	PLiSQL_row	row;			/* must be first; dtype == PLISQL_DTYPE_ROW */
+
+	PLiSQL_type *rowtype;		/* NULL if there is no RETURN */
+}			PLiSQL_cursor_type;
+
+/*
  * Record variable (any composite type, including RECORD)
  */
 typedef struct PLiSQL_rec
@@ -731,8 +751,6 @@ typedef struct PLiSQL_stmt_block
 	int			n_initvars;		/* Length of initvarnos[] */
 	int		   *initvarnos;		/* dnos of variables declared in this block */
 	PLiSQL_exception_block *exceptions;
-	int			ora_param_stack_top_level;
-	int			ora_param_stack_cur_level;
 }			PLiSQL_stmt_block;
 
 /*
@@ -1790,6 +1808,7 @@ extern PGDLLEXPORT PLiSQL_type * plisql_build_datatype(Oid typeOid, int32 typmod
 													   TypeName *origtypname);
 extern PLiSQL_var *plisql_build_bulk_attribute(PLiSQL_cursor_attribute_kind kind);
 extern PLiSQL_type * plisql_build_tbl_datatype(PLiSQL_tbl_type * tbltype);
+extern PLiSQL_type * plisql_build_cursor_datatype(PLiSQL_cursor_type * curtype);
 extern bool plisql_is_pkg_collection_type(Oid typeoid, const char *typname);
 extern bool plisql_proc_returns_pkg_collection(HeapTuple procTup);
 extern PLiSQL_type * plisql_build_datatype_arrayof(PLiSQL_type * dtype);
@@ -1917,6 +1936,7 @@ extern void plisql_append_source_text(StringInfo buf, int startlocation,
 extern int	plisql_peek(yyscan_t yyscanner);
 extern char *plisql_strip_returning_into(const char *str);
 extern bool plisql_peek_is_word(const char *word, yyscan_t yyscanner);
+extern bool plisql_peek_is_query(yyscan_t yyscanner);
 extern void plisql_peek2(int *tok1_p, int *tok2_p, int *tok1_loc, int *tok2_loc,
 						 yyscan_t yyscanner);
 extern int	plisql_scanner_errposition(int location, yyscan_t yyscanner);

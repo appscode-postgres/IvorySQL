@@ -41,26 +41,37 @@ extern void ParseVarParamState(void *arg, Node *param, bool *isOut,
 				bool *isIn, bool *isLeftCall);
 extern void GetParamMode(Oid *paramTypes, int numParams, char *modes);
 
-extern int push_oraparam_stack(void);
-extern void pop_oraparam_stack(int top, int cur);
-extern void get_oraparam_level(int *top, int *cur);
 extern void SetVarParamState(void *arg, Param *param, int index);
 
-extern void forward_oraparam_stack(void);
-extern void backward_oraparam_stack(void);
+/*
+ * The bind variables (:x) of a dynamic SQL statement or an anonymous block.
+ * They get their numbers in the order in which the names first appear.
+ *
+ * Like error_context_stack, the current scope is a pointer to a local variable
+ * of the function that started it, which has to set it back to "prev".  Whoever
+ * catches an error must restore the scope that was current before.  There is
+ * none while a stored routine or a package is compiled or runs, because these
+ * can't refer to bind variables.
+ */
+typedef struct OraParamScope
+{
+	struct OraParamScope *prev;
+	MemoryContext mcontext;		/* where the names are kept */
+	char	  **names;			/* the variable names[i] has the number i + 1 */
+	int			nnames;
+	int			maxnames;
+	bool		has_pgparam;	/* are there parameters like $1, too? */
+	bool		bind_by_name;	/* is the caller going to bind by name? */
+} OraParamScope;
 
-extern bool calculate_oraparamnumbers(List *parsetree_list);
-extern  int calculate_oraparamnumber(const char* name);
-extern bool get_ParseDynSql(void);
-extern void set_ParseDynSql(bool value);
+extern PGDLLIMPORT OraParamScope *CurrentOraParamScope;
+
+extern void EnterOraParamScope(OraParamScope *scope, MemoryContext mcontext);
+extern void calculate_oraparamnumbers(List *parsetree_list);
+extern int	calculate_oraparamnumber(const char *name);
 extern void check_variables_does_match(int variables);
-extern void set_haspgparam(bool value);
-extern bool get_doStmtCheckVar(void);
-extern void set_doStmtCheckVar(bool values);
-extern void set_parseDynDoStmt(bool value);
+extern void set_haspgparam(void);
 extern bool get_bindByName(void);
-extern void set_bindByName(bool value);
-extern void setdynamic_callparser(bool value);
 extern int calculate_oraparamname(char ***paramnames);
 extern int calculate_oraparamname_position(Node *parsetree, char ***paramnames);
 
