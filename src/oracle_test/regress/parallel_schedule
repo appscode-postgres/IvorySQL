@@ -378,6 +378,9 @@ test: ora_view_column_types
 # ----------
 test: ora_definitions
 
+# invalid views are compiled when they are used
+test: ora_view_use
+
 # binds without types, and to statements made with PREPARE
 test: ora_bind_modes
 

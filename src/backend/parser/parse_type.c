@@ -19,6 +19,7 @@
 #include "catalog/namespace.h"
 #include "catalog/pg_synonym.h"
 #include "catalog/pg_type.h"
+#include "commands/view.h"
 #include "lib/stringinfo.h"
 #include "nodes/makefuncs.h"
 #include "parser/parse_type.h"
@@ -157,6 +158,7 @@ LookupTypeNameExtended(ParseState *pstate,
 										 RVR_FOLLOW_SYNONYM |
 										 (missing_ok ? RVR_MISSING_OK : 0),
 										 NULL, NULL);
+		compile_view_for_type(relid);
 		attnum = get_attnum(relid, field);
 		if (attnum == InvalidAttrNumber)
 		{
@@ -198,6 +200,7 @@ LookupTypeNameExtended(ParseState *pstate,
 										 (missing_ok ? RVR_MISSING_OK : 0),
 										 NULL, NULL);
 
+		compile_view_for_type(relid);
 		if (OidIsValid(relid))
 			typoid = get_rel_type_id(relid);
 		else
@@ -1122,6 +1125,7 @@ LookupOraTypeNameExtended(ParseState *pstate,
 										 RVR_FOLLOW_SYNONYM |
 										 (missing_ok ? RVR_MISSING_OK : 0),
 										 NULL, NULL);
+		compile_view_for_type(relid);
 		attnum = get_attnum(relid, field);
 		if (attnum == InvalidAttrNumber)
 		{
@@ -1157,6 +1161,7 @@ LookupOraTypeNameExtended(ParseState *pstate,
 										 (missing_ok ? RVR_MISSING_OK : 0),
 										 NULL, NULL);
 
+		compile_view_for_type(relid);
 		if (OidIsValid(relid))
 			typoid = get_rel_type_id(relid);
 		else

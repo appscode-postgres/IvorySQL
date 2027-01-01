@@ -71,7 +71,7 @@ CREATE VIEW v_plus AS SELECT a, b + 1 AS c FROM v1;
 CREATE VIEW v_plus2 AS SELECT c FROM v_plus;
 ALTER TABLE base ALTER COLUMN b TYPE boolean USING true;
 SELECT * FROM v_plus2;
-ERROR:  view "view_types.v_plus2" has errors
+ERROR:  ORA-04063: view "view_types.v_plus2" has errors
 ALTER TABLE base ALTER COLUMN b TYPE int USING 9;
 SELECT * FROM v_plus2;
  c  
@@ -145,8 +145,7 @@ SELECT * FROM mv2;
 CREATE OR REPLACE FORCE VIEW mv1 AS SELECT * FROM mbase2;
 WARNING:  View created with compilation errors
 REFRESH MATERIALIZED VIEW m2;
-ERROR:  view "mv2" is invalid
-HINT:  Compile it with ALTER VIEW ... COMPILE on the Oracle port.
+ERROR:  ORA-04063: view "view_types.mv2" has errors
 CREATE TABLE mbase2 (a int, b varchar2(10), g int);
 INSERT INTO mbase2 VALUES (1, 'x', 1);
 SELECT * FROM mv1;
@@ -250,8 +249,7 @@ RESET ROLE;
 ALTER TABLE obase ALTER COLUMN b TYPE varchar2(10);
 SET ROLE regress_view_types;
 SELECT * FROM secured;
-ERROR:  view "o1" is invalid
-HINT:  Compile it with ALTER VIEW ... COMPILE on the Oracle port.
+ERROR:  ORA-04063: view "view_types.o1" has errors
 RESET ROLE;
 SELECT * FROM o1;
 ERROR:  cannot change the columns of view "o1" because other objects depend on them
@@ -259,8 +257,7 @@ DETAIL:  policy p on table secured depends on column "b", which has another type
 HINT:  Drop the object, and create it again after the view has been compiled.
 SET ROLE regress_view_types;
 SELECT * FROM secured;
-ERROR:  view "o1" is invalid
-HINT:  Compile it with ALTER VIEW ... COMPILE on the Oracle port.
+ERROR:  ORA-04063: view "view_types.o1" has errors
 SET ivorysql.compatible_mode = pg;
 SELECT * FROM secured;
 ERROR:  view "o1" is invalid
@@ -566,7 +563,7 @@ ALTER TABLE base ALTER COLUMN b TYPE numeric;
 ALTER TABLE mbase ALTER COLUMN b TYPE numeric;
 SET ivorysql.compatible_mode = oracle;
 SELECT * FROM inv;
-ERROR:  view "view_types.inv" has errors
+ERROR:  ORA-04063: view "view_types.inv" has errors
 -- options can only be set while the view is valid
 ALTER VIEW inv SET (security_barrier = true);
 ERROR:  view "inv" is invalid
@@ -645,7 +642,7 @@ SELECT pg_get_viewdef('n4b');
  CREATE FORCE VIEW "view_types"."n4b" AS +
   SELECT x,                              +
      y                                   +
-    FROM missing n4;
+    FROM view_types.missing n4;
 (1 row)
 
 SET ivorysql.identifier_case_switch = interchange;

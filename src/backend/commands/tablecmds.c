@@ -16807,6 +16807,7 @@ ATExecAlterColumnType(AlteredTableInfo *tab, Relation rel,
 	int			numDependentFuncPkgOids;
 	int			maxDependentFuncPkgOids;
 	XLogRecPtr	attversion = InvalidXLogRecPtr;
+	bool		save_no_compilation;
 
 	/*
 	 * Clear all the missing values if we're rewriting the table, since this
@@ -16907,8 +16908,18 @@ ATExecAlterColumnType(AlteredTableInfo *tab, Relation rel,
 	 * the info before executing ALTER TYPE, though, else the deparser will
 	 * get confused.
 	 */
-	RememberAllDependentForRebuilding(tab, AT_AlterColumnType, rel, attnum, colName,
-		&numDependentFuncPkgOids, &maxDependentFuncPkgOids, &dependentFuncPkgOids);
+	save_no_compilation = no_view_compilation;
+	PG_TRY();
+	{
+		no_view_compilation = true;
+		RememberAllDependentForRebuilding(tab, AT_AlterColumnType, rel, attnum, colName,
+			&numDependentFuncPkgOids, &maxDependentFuncPkgOids, &dependentFuncPkgOids);
+	}
+	PG_FINALLY();
+	{
+		no_view_compilation = save_no_compilation;
+	}
+	PG_END_TRY();
 
 	/*
 	 * Now scan for dependencies of this column on other things.  The only

@@ -53,7 +53,7 @@ select pg_get_viewdef('bug193_ok');
 create or replace force view bug193_ok as select * from t_bug193_2;
 WARNING:  View created with compilation errors
 select * from bug193_ok;	-- error, view has errors
-ERROR:  view "public.bug193_ok" has errors
+ERROR:  ORA-04063: view "public.bug193_ok" has errors
 select pg_get_viewdef('bug193_ok');
                            pg_get_viewdef                            
 ---------------------------------------------------------------------
@@ -103,9 +103,9 @@ WARNING:  View created with compilation errors
 create force view bug193_ok_4 as select * from bug193_ok_3;
 WARNING:  View created with compilation errors
 select * from bug193_ok_3;
-ERROR:  view "public.bug193_ok_3" has errors
+ERROR:  ORA-04063: view "public.bug193_ok_3" has errors
 select * from bug193_ok_4;
-ERROR:  view "public.bug193_ok_4" has errors
+ERROR:  ORA-04063: view "public.bug193_ok_4" has errors
 alter view bug193_ok_4 compile;		--View altered with compilation errors
 WARNING:  View altered with compilation errors
 create table test_bug193_fail(a int);
@@ -146,9 +146,9 @@ select * from v2;
 
 drop table test_193;
 select * from v1;
-ERROR:  view "public.v1" has errors
+ERROR:  ORA-04063: view "public.v1" has errors
 select * from v2;
-ERROR:  view "public.v2" has errors
+ERROR:  ORA-04063: view "public.v2" has errors
 create table test_193(a int);
 insert into test_193 values(2024);
 select * from v1;
@@ -172,9 +172,9 @@ WARNING:  View created with compilation errors
 create force view v2 as select * from v1;
 WARNING:  View created with compilation errors
 select * from v1;
-ERROR:  view "public.v1" has errors
+ERROR:  ORA-04063: view "public.v1" has errors
 select * from v2;
-ERROR:  view "public.v2" has errors
+ERROR:  ORA-04063: view "public.v2" has errors
 ALTER VIEW V1 COMPILE;
 WARNING:  View altered with compilation errors
 ALTER VIEW V2 COMPILE;
@@ -206,9 +206,9 @@ select ftest193(1);
 
 drop table test_193;
 select * from v1;		-- err
-ERROR:  view "public.v1" has errors
+ERROR:  ORA-04063: view "public.v1" has errors
 select ftest193(1);		-- err
-ERROR:  view "public.v1" has errors
+ERROR:  ORA-04063: view "public.v1" has errors
 CONTEXT:  SQL statement "SELECT *          FROM v1"
 PL/iSQL function ftest193(integer) line 3 at SQL statement
 create table test_193(a int);

@@ -151,7 +151,7 @@ LINE 1: CREATE OR REPLACE VIEW cn_v AS SELECT nvl(a, 0) FROM cn_t;
 CREATE FORCE VIEW cn_f AS SELECT a+1 FROM cn_t;
 WARNING:  View created with compilation errors
 SELECT * FROM cn_f;
-ERROR:  view "public.cn_f" has errors
+ERROR:  ORA-04063: view "public.cn_f" has errors
 DROP VIEW cn_f;
 CREATE VIEW cn_v (x) AS SELECT a+1 FROM cn_t;
 CREATE VIEW cn_v2 AS SELECT * FROM (SELECT a+1 FROM cn_t);
@@ -193,7 +193,7 @@ DROP VIEW cn_v;
 DROP MATERIALIZED VIEW cn_m;
 DROP TABLE cn_t;
 SELECT * FROM cn_v2;
-ERROR:  view "public.cn_v2" has errors
+ERROR:  ORA-04063: view "public.cn_v2" has errors
 CREATE TABLE cn_t (id int, a int);
 INSERT INTO cn_t VALUES (1, 5);
 SELECT * FROM cn_v2;

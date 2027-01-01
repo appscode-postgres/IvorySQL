@@ -145,3 +145,4 @@ test: replace-collection-type
 test: ora_rowid
 test: for-update-wait
 test: cursor-expression
+test: ora-view-use

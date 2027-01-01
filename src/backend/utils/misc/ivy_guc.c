@@ -49,6 +49,7 @@ bool		default_with_rowids = true;
 bool		create_rowid_index = true;
 
 int			expression_names = EXPRESSION_NAMES_ORACLE;
+bool		exact_view_definitions = false;
 int			rowid_seq_cache = 20;
 
 #endif

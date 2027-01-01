@@ -1536,6 +1536,14 @@
   boot_val => 'false',
 },
 
+{ name => 'ivorysql.exact_view_definitions', type => 'bool', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
+  short_desc => 'The definitions of invalid views have been written by the server.',
+  long_desc => 'pg_dump sets this, so that the definition is read with the settings that it was written with.',
+  flags => 'GUC_NOT_IN_SAMPLE',
+  variable => 'exact_view_definitions',
+  boot_val => 'false',
+},
+
 { name => 'ivorysql.expression_names', type => 'enum', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
   short_desc => 'Sets the names of result columns that are expressions without an alias.',
   long_desc => 'Valid values are ORACLE (the text of the expression) and POSTGRES.',

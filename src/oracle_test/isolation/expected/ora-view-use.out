@@ -1,0 +1,89 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1b s1s s2s s1c s2n
+step s1b: BEGIN;
+step s1s: SELECT * FROM use_v2;
+b
+-
+7
+(1 row)
+
+step s2s: SELECT * FROM use_v2; <waiting ...>
+step s1c: COMMIT;
+step s2s: <... completed>
+b
+-
+7
+(1 row)
+
+step s2n: SELECT count(*) AS invalid FROM pg_force_view JOIN pg_class c ON c.oid = fvoid WHERE relname IN ('use_v1', 'use_v2');
+invalid
+-------
+      0
+(1 row)
+
+
+starting permutation: s1b s1s s2s s1r s2n
+step s1b: BEGIN;
+step s1s: SELECT * FROM use_v2;
+b
+-
+7
+(1 row)
+
+step s2s: SELECT * FROM use_v2; <waiting ...>
+step s1r: ROLLBACK;
+step s2s: <... completed>
+b
+-
+7
+(1 row)
+
+step s2n: SELECT count(*) AS invalid FROM pg_force_view JOIN pg_class c ON c.oid = fvoid WHERE relname IN ('use_v1', 'use_v2');
+invalid
+-------
+      0
+(1 row)
+
+
+starting permutation: s1b s1u s2s s1c s2n
+step s1b: BEGIN;
+step s1u: UPDATE use_v1 SET b = 'x';
+step s2s: SELECT * FROM use_v2; <waiting ...>
+step s1c: COMMIT;
+step s2s: <... completed>
+b
+-
+x
+(1 row)
+
+step s2n: SELECT count(*) AS invalid FROM pg_force_view JOIN pg_class c ON c.oid = fvoid WHERE relname IN ('use_v1', 'use_v2');
+invalid
+-------
+      0
+(1 row)
+
+
+starting permutation: s2s s1b s1a s2s s1c s2n
+step s2s: SELECT * FROM use_v2;
+b
+-
+7
+(1 row)
+
+step s1b: BEGIN;
+step s1a: ALTER TABLE use_base ALTER COLUMN b TYPE numeric USING 3;
+step s2s: SELECT * FROM use_v2; <waiting ...>
+step s1c: COMMIT;
+step s2s: <... completed>
+b
+-
+3
+(1 row)
+
+step s2n: SELECT count(*) AS invalid FROM pg_force_view JOIN pg_class c ON c.oid = fvoid WHERE relname IN ('use_v1', 'use_v2');
+invalid
+-------
+      0
+(1 row)
+
