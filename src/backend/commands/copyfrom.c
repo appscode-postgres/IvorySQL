@@ -1287,6 +1287,12 @@ CopyFrom(CopyFromState cstate)
 					new_slot = resultRelInfo->ri_PartitionTupleSlot;
 					myslot = execute_attr_map_slot(map->attrMap, myslot, new_slot);
 				}
+				else if (resultRelInfo->ri_RelationDesc->rd_rel->relhasrowid)
+				{
+					/* The other slot has no place for a row number */
+					myslot = ExecCopySlot(resultRelInfo->ri_PartitionTupleSlot,
+										  myslot);
+				}
 			}
 			else
 			{

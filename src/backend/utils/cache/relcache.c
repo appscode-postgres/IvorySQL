@@ -2769,7 +2769,8 @@ RelationRebuildRelation(Relation relation)
 		 */
 		Assert(relation->rd_rel->relkind == newrel->rd_rel->relkind);
 
-		keep_tupdesc = equalTupleDescs(relation->rd_att, newrel->rd_att);
+		keep_tupdesc = equalTupleDescs(relation->rd_att, newrel->rd_att) &&
+			relation->rd_att->tdhasrowid == newrel->rd_att->tdhasrowid;
 		keep_rules = equalRuleLocks(relation->rd_rules, newrel->rd_rules);
 		keep_policies = equalRSDesc(relation->rd_rsdesc, newrel->rd_rsdesc);
 		/* partkey is immutable once set up, so we can always keep it */

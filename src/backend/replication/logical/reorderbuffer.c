@@ -5224,6 +5224,8 @@ ReorderBufferToastReplace(ReorderBuffer *rb, ReorderBufferTXN *txn,
 	 * the tuplebuf because attrs[] will point back into the current content.
 	 */
 	tmphtup = heap_form_tuple(desc, attrs, isnull);
+	if (desc->tdhasrowid && (newtup->t_data->t_infomask & HEAP_HASROWID))
+		HeapTupleSetRowId(tmphtup, HeapTupleGetRowId(newtup));
 	Assert(newtup->t_len <= MaxHeapTupleSize);
 	Assert(newtup->t_data == (HeapTupleHeader) ((char *) newtup + HEAPTUPLESIZE));
 

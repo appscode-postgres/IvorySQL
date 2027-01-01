@@ -6551,7 +6551,6 @@ ATRewriteTable(AlteredTableInfo *tab, Oid OIDNewHeap)
 	if (newrel)
 	{
 		newrel->rd_rel->relhasrowid = oldrel->rd_rel->relhasrowid;
-		newrel->rd_rowdSeqid = oldrel->rd_rowdSeqid;
 
 		mycid = GetCurrentCommandId(true);
 		bistate = GetBulkInsertState();
@@ -6916,8 +6915,29 @@ ATRewriteTable(AlteredTableInfo *tab, Oid OIDNewHeap)
 
 			/* Write the tuple out to the new relation */
 			if (newrel)
+			{
+				/*
+				 * The row keeps its ROWID.  If the table did not have ROWIDs
+				 * before, this command numbers the rows.  The new heap has no
+				 * sequence, so heap_insert() takes the number from the tuple.
+				 */
+				if (newrel->rd_rel->relhasrowid)
+				{
+					HeapTuple	oldtuple;
+					HeapTuple	newtuple;
+					int64		rowno;
+
+					oldtuple = ExecFetchSlotHeapTuple(oldslot, false, NULL);
+					newtuple = heap_fetch_slot_tuple(newrel, insertslot, NULL);
+					rowno = HeapTupleGetRowId(oldtuple);
+					if (rowno <= 0)
+						rowno = nextval_internal(oldrel->rd_rowdSeqid, true);
+					HeapTupleSetRowId(newtuple, rowno);
+				}
+
 				table_tuple_insert(newrel, insertslot, mycid,
 								   ti_options, bistate);
+			}
 
 			ResetExprContext(econtext);
 

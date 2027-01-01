@@ -398,6 +398,8 @@ toast_flatten_tuple(HeapTuple tup, TupleDesc tupleDesc)
 	 * Form the reconfigured tuple.
 	 */
 	new_tuple = heap_form_tuple(tupleDesc, toast_values, toast_isnull);
+	if (tupleDesc->tdhasrowid && (tup->t_data->t_infomask & HEAP_HASROWID))
+		HeapTupleSetRowId(new_tuple, HeapTupleGetRowId(tup));
 
 	/*
 	 * Be sure to copy the tuple's identity fields.  We also make a point of

@@ -36,6 +36,7 @@
 #include "access/heapam.h"
 #include "access/multixact.h"
 #include "access/relscan.h"
+#include "access/sysattr.h"
 #include "access/tableam.h"
 #include "access/toast_internals.h"
 #include "access/transam.h"
@@ -180,8 +181,10 @@ static void apply_concurrent_update(Relation rel, TupleTableSlot *spilled_tuple,
 									TupleTableSlot *ondisk_tuple,
 									ChangeContext *chgcxt);
 static void apply_concurrent_delete(Relation rel, TupleTableSlot *slot);
-static void restore_tuple(BufFile *file, Relation relation,
+static int64 restore_tuple(BufFile *file, Relation relation,
 						  TupleTableSlot *slot);
+static TupleTableSlot *store_with_rowid(TupleTableSlot *slot,
+										TupleTableSlot *values, int64 rowno);
 static void adjust_toast_pointers(Relation relation, TupleTableSlot *dest,
 								  TupleTableSlot *src);
 static bool find_target_tuple(Relation rel, ChangeContext *chgcxt,
@@ -2708,6 +2711,7 @@ apply_concurrent_changes(BufFile *file, ChangeContext *chgcxt)
 	TupleTableSlot *spilled_tuple;
 	TupleTableSlot *old_update_tuple;
 	TupleTableSlot *ondisk_tuple;
+	TupleTableSlot *rowid_tuple = NULL;
 	bool		have_old_tuple = false;
 	MemoryContext oldcxt;
 
@@ -2718,12 +2722,21 @@ apply_concurrent_changes(BufFile *file, ChangeContext *chgcxt)
 	old_update_tuple = MakeSingleTupleTableSlot(RelationGetDescr(rel),
 												&TTSOpsVirtual);
 
+	/*
+	 * In a table WITH ROWID, the rows keep their numbers, which are indexed.
+	 * That needs a slot that has a tuple header.
+	 */
+	if (rel->rd_rel->relhasrowid)
+		rowid_tuple = MakeSingleTupleTableSlot(RelationGetDescr(rel),
+											   table_slot_callbacks(rel));
+
 	oldcxt = MemoryContextSwitchTo(GetPerTupleMemoryContext(chgcxt->cc_estate));
 
 	while (true)
 	{
 		size_t		nread;
 		ConcurrentChangeKind prevkind = kind;
+		int64		rowno;
 
 		CHECK_FOR_INTERRUPTS();
 
@@ -2763,11 +2776,13 @@ apply_concurrent_changes(BufFile *file, ChangeContext *chgcxt)
 		/*
 		 * Now restore the tuple into the slot and execute the change.
 		 */
-		restore_tuple(file, rel, spilled_tuple);
+		rowno = restore_tuple(file, rel, spilled_tuple);
 
 		if (kind == CHANGE_INSERT)
 		{
-			apply_concurrent_insert(rel, spilled_tuple, chgcxt);
+			apply_concurrent_insert(rel,
+									store_with_rowid(rowid_tuple, spilled_tuple, rowno),
+									chgcxt);
 		}
 		else if (kind == CHANGE_DELETE)
 		{
@@ -2803,7 +2818,9 @@ apply_concurrent_changes(BufFile *file, ChangeContext *chgcxt)
 			 */
 			adjust_toast_pointers(rel, spilled_tuple, ondisk_tuple);
 
-			apply_concurrent_update(rel, spilled_tuple, ondisk_tuple, chgcxt);
+			apply_concurrent_update(rel,
+									store_with_rowid(rowid_tuple, spilled_tuple, rowno),
+									ondisk_tuple, chgcxt);
 
 			ExecClearTuple(old_update_tuple);
 			have_old_tuple = false;
@@ -2818,6 +2835,8 @@ apply_concurrent_changes(BufFile *file, ChangeContext *chgcxt)
 	ExecDropSingleTupleTableSlot(spilled_tuple);
 	ExecDropSingleTupleTableSlot(ondisk_tuple);
 	ExecDropSingleTupleTableSlot(old_update_tuple);
+	if (rowid_tuple)
+		ExecDropSingleTupleTableSlot(rowid_tuple);
 
 	MemoryContextSwitchTo(oldcxt);
 }
@@ -2922,8 +2941,10 @@ apply_concurrent_delete(Relation rel, TupleTableSlot *slot)
  * External attributes are stored in separate memory chunks, in order to avoid
  * exceeding MaxAllocSize - that could happen if the individual attributes are
  * smaller than MaxAllocSize but the whole tuple is bigger.
+ *
+ * Returns the row number of the tuple, if the table was created WITH ROWID.
  */
-static void
+static int64
 restore_tuple(BufFile *file, Relation relation, TupleTableSlot *slot)
 {
 	uint32		t_len;
@@ -2990,6 +3011,28 @@ restore_tuple(BufFile *file, Relation relation, TupleTableSlot *slot)
 				 "unexpected number of attributes stored separately (%d remaining)",
 				 natt_ext);
 	}
+
+	return HeapTupleGetRowId(tup);
+}
+
+/*
+ * Put the row that is in 'values' into 'slot' with the given row number.  If
+ * the table has no row numbers, 'slot' is NULL, and 'values' is used as it is.
+ */
+static TupleTableSlot *
+store_with_rowid(TupleTableSlot *slot, TupleTableSlot *values, int64 rowno)
+{
+	HeapTuple	tuple;
+
+	if (slot == NULL)
+		return values;
+
+	tuple = heap_form_tuple(slot->tts_tupleDescriptor,
+							values->tts_values, values->tts_isnull);
+	HeapTupleSetRowId(tuple, rowno);
+	ExecForceStoreHeapTuple(tuple, slot, true);
+
+	return slot;
 }
 
 /*
@@ -3303,6 +3346,7 @@ rebuild_relation_finish_concurrent(Relation NewHeap, Relation OldHeap,
 	Oid			ident_idx_new;
 	XLogRecPtr	end_of_wal;
 	List	   *indexrels;
+	List	   *rowid_indexes = NIL;
 	ChangeContext chgcxt;
 
 	Assert(CheckRelationLockedByMe(OldHeap, ShareUpdateExclusiveLock, false));
@@ -3395,6 +3439,16 @@ rebuild_relation_finish_concurrent(Relation NewHeap, Relation OldHeap,
 		 * here to absorb those changes in the new index.
 		 */
 		indexrels = lappend(indexrels, index);
+
+		/* Remember the indexes on ROWID, see below */
+		for (int i = 0; i < index->rd_index->indnatts; i++)
+		{
+			if (index->rd_index->indkey.values[i] == RowIdAttributeNumber)
+			{
+				rowid_indexes = lappend_oid(rowid_indexes, ind_oid);
+				break;
+			}
+		}
 	}
 
 	/*
@@ -3491,6 +3545,20 @@ rebuild_relation_finish_concurrent(Relation NewHeap, Relation OldHeap,
 					 false,		/* reindex */
 					 frozenXid, cutoffMulti,
 					 relpersistence);
+
+	/*
+	 * A ROWID contains the OID of the table.  The new indexes were built on the
+	 * transient table, so they have the wrong one, and would find no rows.
+	 */
+	if (rowid_indexes != NIL)
+	{
+		ReindexParams reindex_params = {0};
+
+		CommandCounterIncrement();
+		foreach_oid(ind_oid, rowid_indexes)
+			reindex_index(NULL, ind_oid, false, relpersistence,
+						  &reindex_params);
+	}
 }
 
 /*
