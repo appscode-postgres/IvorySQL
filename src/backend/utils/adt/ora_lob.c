@@ -1790,18 +1790,19 @@ typedef enum
 } LobOrigin;
 
 /*
- * Is this a function of the server?  They make their results themselves, while
- * the functions of users can return a LOB that they have read from a table.
+ * What does a function return?  Those of the server make their results
+ * themselves, except for the ones that work with any type, such as LAG: they
+ * return what they got.  The functions of users can return a LOB that they have
+ * read from a table.
  */
-static bool
-makes_new_lob(FuncExpr *func)
+static LobOrigin
+function_origin(Oid funcid)
 {
-	Oid			nspid;
+	Oid			nspid = get_func_namespace(funcid);
 
-	if (!FUNC_EXPR_FROM_PG_PROC(func->function_from))
-		return false;
-	nspid = get_func_namespace(func->funcid);
-	return nspid == PG_CATALOG_NAMESPACE || nspid == PG_SYS_NAMESPACE;
+	if (nspid != PG_CATALOG_NAMESPACE && nspid != PG_SYS_NAMESPACE)
+		return LOB_OF_FUNCTION;
+	return IsPolymorphicType(get_func_rettype(funcid)) ? LOB_OF_TABLE : LOB_IS_NEW;
 }
 
 /*
@@ -1822,10 +1823,14 @@ lob_origin(Query *query, Node *node)
 	if (IsA(node, Param))
 		return LOB_OF_TABLE;
 	if (IsA(node, FuncExpr))
-		return makes_new_lob((FuncExpr *) node) ? LOB_IS_NEW : LOB_OF_FUNCTION;
-	/* an attribute of an object, or an element of an array */
-	if (IsA(node, FieldSelect) || IsA(node, SubscriptingRef))
-		return LOB_OF_TABLE;
+		return FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) node)->function_from) ?
+			function_origin(((FuncExpr *) node)->funcid) : LOB_OF_FUNCTION;
+	if (IsA(node, WindowFunc))
+		return function_origin(((WindowFunc *) node)->winfnoid);
+	if (IsA(node, Aggref))
+		return function_origin(((Aggref *) node)->aggfnoid);
+	if (IsA(node, OpExpr))
+		return function_origin(get_opcode(((OpExpr *) node)->opno));
 	if (IsA(node, Var))
 	{
 		Var		   *var = (Var *) node;
@@ -1884,8 +1889,39 @@ lob_origin(Query *query, Node *node)
 			branches = lappend(branches, when->result);
 		branches = lappend(branches, ((CaseExpr *) node)->defresult);
 	}
-	else if (IsA(node, CoalesceExpr) && !((CoalesceExpr *) node)->isnvl)
-		branches = ((CoalesceExpr *) node)->args;
+	else if (IsA(node, CoalesceExpr))
+	{
+		/* NVL makes a new LOB */
+		if (!((CoalesceExpr *) node)->isnvl)
+			branches = ((CoalesceExpr *) node)->args;
+	}
+	else if (IsA(node, NullIfExpr))
+		branches = list_make1(linitial(((NullIfExpr *) node)->args));
+	else if (IsA(node, CollateExpr))
+		branches = list_make1(((CollateExpr *) node)->arg);
+	else if (OraTypeIsLob(exprType(node), NULL))
+	{
+		switch (nodeTag(node))
+		{
+			case T_CoerceToDomain:
+				/* CAST(... AS CLOB) makes a new LOB from another type */
+				if (OraTypeIsLob(exprType((Node *) ((CoerceToDomain *) node)->arg), NULL))
+					return LOB_OF_TABLE;
+				break;
+			case T_Const:
+			case T_CoerceViaIO:
+			case T_RelabelType:
+			case T_JsonConstructorExpr:
+			case T_JsonExpr:
+			case T_JsonValueExpr:
+			case T_XmlExpr:
+				/* constants, and conversions from other types */
+				break;
+			default:
+				/* an attribute of an object, an element of an array, ... */
+				return LOB_OF_TABLE;
+		}
+	}
 	foreach_ptr(Node, branch, branches)
 		result = Max(result, lob_origin(query, branch));
 	return result;

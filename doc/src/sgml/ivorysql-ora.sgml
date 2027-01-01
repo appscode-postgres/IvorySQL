@@ -1085,6 +1085,17 @@ DBMS_LOB.WRITEAPPEND(v, 5, 'Hello');
    </para>
 
    <para>
+    Analytic functions that return a value of another row, such as
+    <function>LAG</function> and <function>FIRST_VALUE</function>,
+    <function>ANY_VALUE</function>, <function>UNNEST</function>,
+    <literal>PRIOR</literal> and <literal>CONNECT_BY_ROOT</literal> return a LOB
+    of the table, too, but the server doesn't know which one.  Writing to it is
+    an error, as the change would be lost.  <function>MAX</function>,
+    <function>MIN</function> and <function>NULLIF</function> of a LOB return a
+    string, so a variable that gets it has a new LOB.
+   </para>
+
+   <para>
     Several variables can have the same LOB of a table.  Each write starts with
     what the LOB has at that time, so the table gets the writes through all of
     them, while the other variables keep the value that they had.  There are two
@@ -1206,8 +1217,9 @@ ALTER TABLE docs ADD tsv tsvector
        but the server doesn't know which one.  This is so for a LOB from a view,
        a subquery, a <literal>WITH</literal> query, a query with
        <literal>UNION</literal>, <literal>DISTINCT</literal> or <literal>GROUP
-       BY</literal>, a deleted row, an attribute of an object, a parameter, and
-       the result of a function that isn't built in.  The functions below raise
+       BY</literal>, a deleted row, an attribute of an object, a parameter, the
+       result of a function that isn't built in, and of functions such as
+       <function>LAG</function> that return one of the values that they get.  The functions below raise
        an error for it.  A client should do the same when its program writes to
        the LOB, and not write to a copy, as the program expects that the table
        changes.

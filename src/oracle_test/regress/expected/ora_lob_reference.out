@@ -761,6 +761,21 @@ count     | 2
 to_clob   | 2
 lob_ref_2 | new
 
+SELECT lag(c, 0) OVER (ORDER BY id) AS lag, first_value(c || 'x') OVER (ORDER BY id) AS first,
+  CONNECT_BY_ROOT c AS root, CAST(id AS clob) AS "cast", json_array(c RETURNING clob) AS json
+  FROM lt WHERE id = 1 START WITH id = 1 CONNECT BY PRIOR id = -id;
+-[ RECORD 1 ]-------------------------------------------------------------------------------------------------------------------------------
+lag       | J   o+ one four five six
+first     | J   o+ one four five sixx
+root      | J   o+ one four five six
+cast      | 1
+json      | ["J   o+ one four five six"]
+lob_ref_1 | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+lob_ref_2 | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+lob_ref_3 | 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+lob_ref_4 | new
+lob_ref_5 | new
+
 SELECT CASE WHEN id = 1 THEN c END AS "case", upper(c), to_clob('x') FROM lt WHERE id = 1
   UNION ALL SELECT to_clob('x'), to_clob('x'), to_clob('x') FROM dual WHERE false;
 -[ RECORD 1 ]-------------------------------------------------------------------------------------------------------------------------------
