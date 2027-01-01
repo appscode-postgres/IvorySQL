@@ -46,5 +46,28 @@ SELECT '{"a":1}'::json#>'{a}' AS json_path_no_space;
 SELECT '{"b":2}'::jsonb#>>'{b}' AS jsonb_path_no_space;
 SELECT '{"a":1,"b":2}'::jsonb#-'{a}' AS jsonb_delete_no_space;
 
+-- A name with # before an operator or a comment
+SELECT statistic#>0 AS gt, statistic#-1 AS minus, statistic#--comment
+  , statistic#>=1 AS ge FROM test_hash_ident;
+SELECT j#>'{a}' AS path, j#>>ARRAY['a'] AS path_text, j#- '{a}' AS del
+  FROM (SELECT '{"a":1,"b":2}'::jsonb AS j) x;
+
+-- A name with # as the last word of a statement without a semicolon
+DO $$
+DECLARE
+  n int;
+BEGIN
+  EXECUTE 'SELECT 7 FROM test_hash_ident ORDER BY statistic#' INTO n;
+  RAISE NOTICE '%', n;
+  EXECUTE 'SELECT max(statistic#) FROM test_hash_ident GROUP BY statistic#' INTO n;
+  RAISE NOTICE '%', n;
+  EXECUTE 'SELECT 9 AS statistic#' INTO n;
+  RAISE NOTICE '%', n;
+  EXECUTE 'DELETE FROM test_hash_ident WHERE 1 = statistic#';
+END
+$$ LANGUAGE plpgsql;
+/
+SELECT count(*) FROM test_hash_ident;
+
 -- Clean up
 DROP TABLE test_hash_ident;
