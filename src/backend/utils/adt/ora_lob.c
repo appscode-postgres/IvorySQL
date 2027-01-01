@@ -1577,7 +1577,7 @@ open_lob_table(const OraLobRef *ref, LOCKMODE lockmode, bool for_restore)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("cannot write to a LOB that was not selected from a table directly"),
-				 errdetail("It comes from a view, a subquery, a query with UNION, DISTINCT or GROUP BY, a record in a record, or a collection that was passed between routines."),
+				 errdetail("It comes from a deleted row, a view, a subquery, a query with UNION, DISTINCT or GROUP BY, a record in a record, or a collection that was passed between routines."),
 				 errhint("Select the column from the table itself.")));
 	if (ref->lxid != MyProc->vxid.lxid && !for_restore)
 		ereport(ERROR,
@@ -1842,7 +1842,8 @@ OraLobAddReferences(Query *query, int how)
 		list = &query->targetList;
 	}
 	else if (query->commandType == CMD_INSERT || query->commandType == CMD_UPDATE ||
-			 query->commandType == CMD_MERGE)
+			 query->commandType == CMD_MERGE ||
+			 (query->commandType == CMD_DELETE && how == ORA_LOB_REFERENCES_PLISQL))
 		list = &query->returningList;
 	else
 		return;
@@ -1858,7 +1859,7 @@ OraLobAddReferences(Query *query, int how)
 	/*
 	 * Each column that is a LOB gets a reference, in the same order.  For
 	 * PL/iSQL, one without a table stands for a LOB from a view or the like, as
-	 * it must not take that for a new LOB.
+	 * it must not take that for a new LOB.  This is also what a deleted row has.
 	 */
 	foreach_node(TargetEntry, tle, visible)
 	{
@@ -1883,7 +1884,8 @@ OraLobAddReferences(Query *query, int how)
 									 PointerGetDatum(value), false, false);
 			found = true;
 		}
-		if (IsA(var, Var) && var->varlevelsup == 0 && var->varattno > 0)
+		if (IsA(var, Var) && var->varlevelsup == 0 && var->varattno > 0 &&
+			query->commandType != CMD_DELETE)
 		{
 			RangeTblEntry *rte = rt_fetch(var->varno, query->rtable);
 
