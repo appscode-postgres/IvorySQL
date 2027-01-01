@@ -132,7 +132,7 @@ get_procedure_name(Oid funcoid)
 	if (nspname == NULL)
 	{
 		Oid nspoid = procstruct->pronamespace;
-		ReleaseSysCache(proctup);
+
 		ereport(ERROR,
 				(errcode(ERRCODE_UNDEFINED_SCHEMA),
 				 errmsg("schema for function \"%s\" (OID %u) was dropped concurrently",
