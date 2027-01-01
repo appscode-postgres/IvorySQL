@@ -1183,32 +1183,32 @@ select lengthc(cast('Highgo DB!' as char(20))) from dual;
 select lengthc(cast('今天是Monday' as char(20))) from dual;
 select lengthc(cast('Highgo DB!' as varchar2(20))) from dual;
 -- padding kept + NFC composition + three different answers, all in one row
-select length(cast('e'||chr(769) as char(10 char))),
-       lengthb(cast('e'||chr(769) as char(10 char))),
-       lengthc(cast('e'||chr(769) as char(10 char))) from dual;
+select length(cast('e'||nchr(769) as char(10 char))),
+       lengthb(cast('e'||nchr(769) as char(10 char))),
+       lengthc(cast('e'||nchr(769) as char(10 char))) from dual;
 
 CREATE TABLE TEST_LENGTHC_CHAR(a char(5 byte), b char(5 char));
 INSERT INTO TEST_LENGTHC_CHAR VALUES('aaa', 'bbb');
-INSERT INTO TEST_LENGTHC_CHAR VALUES('e'||chr(769), 'e'||chr(769));
+INSERT INTO TEST_LENGTHC_CHAR VALUES('e'||nchr(769), 'e'||nchr(769));
 SELECT length(a), lengthc(a), length(b), lengthc(b) FROM TEST_LENGTHC_CHAR;
 DROP TABLE TEST_LENGTHC_CHAR;
 
 -- (3) actual normalization
-select length('e'||chr(769)), lengthb('e'||chr(769)), lengthc('e'||chr(769)) from dual;
-select length(chr(233)), lengthc(chr(233)) from dual;
+select length('e'||nchr(769)), lengthb('e'||nchr(769)), lengthc('e'||nchr(769)) from dual;
+select length(nchr(233)), lengthc(nchr(233)) from dual;
 select length(decompose('áéíóú')), lengthc(decompose('áéíóú')) from dual;
 -- QC_NO plus canonical reordering: U+0301 (ccc 230) before U+0328 (ccc 202)
-select length('a'||chr(769)||chr(808)), lengthc('a'||chr(769)||chr(808)) from dual;
+select length('a'||nchr(769)||nchr(808)), lengthc('a'||nchr(769)||nchr(808)) from dual;
 -- conjoining jamo L+V+T compose algorithmically into one syllable
-select length(chr(4370)||chr(4449)||chr(4523)), lengthc(chr(4370)||chr(4449)||chr(4523)) from dual;
+select length(nchr(4370)||nchr(4449)||nchr(4523)), lengthc(nchr(4370)||nchr(4449)||nchr(4523)) from dual;
 
 -- (4) NFC can also lengthen: U+0958 is a composition exclusion
-select length(chr(2392)), lengthb(chr(2392)), lengthc(chr(2392)) from dual;
-select asciistr(compose(chr(2392))) from dual;
+select length(nchr(2392)), lengthb(nchr(2392)), lengthc(nchr(2392)) from dual;
+select asciistr(compose(nchr(2392))) from dual;
 
 -- (5) supplementary plane / no UCS-2 confusion
-select length(chr(119070)), lengthb(chr(119070)), lengthc(chr(119070)) from dual;
-select lengthc(chr(119070)||chr(119070)) from dual;
+select length(chr(4036854942)), lengthb(chr(4036854942)), lengthc(chr(4036854942)) from dual;
+select lengthc(chr(4036854942)||chr(4036854942)) from dual;
 
 -- (6) NULL and empty string
 select lengthc(null) from dual;
@@ -1229,11 +1229,11 @@ select lengthc(' ') from dual;
 -- works here -- singling out lengthc would only diverge from length().
 select lengthc(cast('abc' as clob)) from dual;
 select lengthc(cast('abc' as nclob)) from dual;
-select lengthc(cast('e'||chr(769) as clob)) from dual;
+select lengthc(cast('e'||nchr(769) as clob)) from dual;
 select lengthc(cast(null as clob)) from dual;
 select lengthc(cast('abc' as long)) from dual;
 -- the supported route for LOB content, and the Oracle-portable spelling
-select lengthc(cast(cast('e'||chr(769) as clob) as text)) from dual;
+select lengthc(cast(cast('e'||nchr(769) as clob) as text)) from dual;
 
 -- (8) numeric/date overloads; binary_float and timestamptz resolve via
 -- the preferred types binary_double and oratimestamptz.
@@ -1274,13 +1274,13 @@ select length(cast('2019-12-12' as timestamp)), lengthc(cast('2019-12-12' as tim
 -- CHAR values must not go in here: cast(char as text) rtrims.
 select bool_and(sys.lengthc(s) = pg_catalog.length(pg_catalog.normalize(s, 'NFC'))) as lengthc_matches_nfc
 from (values ('abc'), (''), (' '), ('今天'),
-             ('e'||chr(769)), (chr(233)), (chr(2392)),
-             ('a'||chr(769)||chr(808)),
-             (chr(4370)||chr(4449)||chr(4523)),
-             (chr(119070)),
-             (repeat('a',5000)||'e'||chr(769)),
-             (repeat('今',5000)||'e'||chr(769)),
-             (repeat('e'||chr(769), 5000))
+             ('e'||nchr(769)), (nchr(233)), (nchr(2392)),
+             ('a'||nchr(769)||nchr(808)),
+             (nchr(4370)||nchr(4449)||nchr(4523)),
+             (chr(4036854942)),
+             (repeat('a',5000)||'e'||nchr(769)),
+             (repeat('今',5000)||'e'||nchr(769)),
+             (repeat('e'||nchr(769), 5000))
       ) t(s);
 
 -- (10) binary input.  Oracle accepts RAW here: it goes through the same
@@ -1538,19 +1538,19 @@ SELECT INSTR('Information for the information age requires information.', 'infor
  */
 
 select asciistr(decompose('é')) from dual;
-select asciistr(compose('e'||chr(769))) from dual;
+select asciistr(compose('e'||nchr(769))) from dual;
 select asciistr(decompose('áéíóú')) from dual;
-select asciistr(compose('a'||chr(769)||'e'||chr(769)||'i'||chr(769)||'o'||chr(769)||'u'||chr(769))) from dual;
+select asciistr(compose('a'||nchr(769)||'e'||nchr(769)||'i'||nchr(769)||'o'||nchr(769)||'u'||nchr(769))) from dual;
 select asciistr(decompose('àèìòù')) from dual;
-select asciistr(compose('a'||chr(768)||'e'||chr(768)||'i'||chr(768)||'o'||chr(768)||'u'||chr(768))) from dual;
+select asciistr(compose('a'||nchr(768)||'e'||nchr(768)||'i'||nchr(768)||'o'||nchr(768)||'u'||nchr(768))) from dual;
 select asciistr(decompose('áèíóú')) from dual;
-select asciistr(compose('a'||chr(769)||'e'||chr(768)||'i'||chr(769)||'o'||chr(769)||'u'||chr(769))) from dual;
+select asciistr(compose('a'||nchr(769)||'e'||nchr(768)||'i'||nchr(769)||'o'||nchr(769)||'u'||nchr(769))) from dual;
 select asciistr(decompose('hello')) from dual;
 select asciistr(compose('hello')) from dual;
-select asciistr(compose(chr(101)||chr(769))) from dual;
+select asciistr(compose(chr(101)||nchr(769))) from dual;
 select asciistr(decompose('é')) from dual;
 select unistr('\00e9') from dual;
-select compose('a'||chr(768)) from dual;
+select compose('a'||nchr(768)) from dual;
 
 -- Nested Composition and Decomposition 
 select asciistr(compose(decompose('é'))) from dual;

@@ -2390,11 +2390,11 @@ SELECT x, count(*) FROM test3ci GROUP BY x HAVING upper(x) = 'ABC' COLLATE case_
 -- integer, under no collation
 EXPLAIN (COSTS OFF)
 SELECT x, count(*) FROM test3ci GROUP BY x HAVING ascii(x) = 97;
-        QUERY PLAN         
----------------------------
+             QUERY PLAN              
+-------------------------------------
  HashAggregate
    Group Key: x
-   Filter: (ascii(x) = 97)
+   Filter: (ascii(x) = '97'::number)
    ->  Seq Scan on test3ci
 (4 rows)
 
@@ -2815,7 +2815,7 @@ WHERE ascii(x) = 97;
                            QUERY PLAN                           
 ----------------------------------------------------------------
  Subquery Scan on s
-   Filter: (ascii(s.x) = 97)
+   Filter: (ascii(s.x) = '97'::number)
    ->  WindowAgg
          Window: w1 AS (PARTITION BY pushdown_ci.x)
          ->  Sort
@@ -2835,10 +2835,10 @@ WHERE ascii(x) = 97;
 -- Same with DISTINCT
 EXPLAIN (COSTS OFF)
 SELECT * FROM (SELECT DISTINCT x FROM pushdown_ci) s WHERE ascii(x) = 97;
-             QUERY PLAN              
--------------------------------------
+              QUERY PLAN               
+---------------------------------------
  Subquery Scan on s
-   Filter: (ascii(s.x) = 97)
+   Filter: (ascii(s.x) = '97'::number)
    ->  HashAggregate
          Group Key: pushdown_ci.x
          ->  Seq Scan on pushdown_ci
@@ -2856,7 +2856,7 @@ WHERE ascii(x) = 97;
                  QUERY PLAN                 
 --------------------------------------------
  Subquery Scan on s
-   Filter: (ascii(s.x) = 97)
+   Filter: (ascii(s.x) = '97'::number)
    ->  HashAggregate
          Group Key: pushdown_ci.x
          ->  Append
