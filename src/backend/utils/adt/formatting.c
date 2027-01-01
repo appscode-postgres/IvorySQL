@@ -2963,7 +2963,8 @@ ora_nls_element(char *s, const FormatNode *node, int suffix,
 		case DCH_DS:
 			if (territory->date_separator == 0)
 				return false;
-			sprintf(s, "%02d%c%02d%c%04d", tm->tm_mday, territory->date_separator,
+			sprintf(s, territory->date_short_day ? "%d%c%02d%c%04d" : "%02d%c%02d%c%04d",
+					tm->tm_mday, territory->date_separator,
 					tm->tm_mon, territory->date_separator,
 					ADJUST_YEAR(tm->tm_year, false));
 			return true;

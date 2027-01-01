@@ -588,6 +588,19 @@ SELECT 1.5 || '', TO_NUMBER('1,5'), TO_CHAR(DATE '2026-12-02', 'DD MONTH') FROM 
    <literal>'NLS_NUMERIC_CHARACTERS = '',.'' NLS_CURRENCY = ''EUR'''</literal>
    for numbers.
   </para>
+
+  <para>
+   Some details differ from <productname>Oracle</productname>.  The format
+   elements <literal>AD</literal>, <literal>BC</literal>, <literal>AM</literal>
+   and <literal>PM</literal>, with or without points, are English in all
+   languages.  The format element <literal>DL</literal> is not supported.  The
+   dual currency, which the format element <literal>U</literal> shows, can be
+   different: it is <literal>SFr.</literal> for <literal>SWITZERLAND</literal>
+   and the pound sign for <literal>UNITED KINGDOM</literal>.  Set
+   <literal>NLS_DUAL_CURRENCY</literal> if a program needs another one.  The
+   format elements <literal>DS</literal> and <literal>TS</literal> only work in
+   <function>TO_CHAR</function>; <function>TO_DATE</function> raises an error.
+  </para>
  </sect2>
 
  <sect2 id="ivorysql-ora-number-text">
