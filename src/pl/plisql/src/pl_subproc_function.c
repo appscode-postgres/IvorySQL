@@ -3019,6 +3019,7 @@ plisql_dynamic_compile_subproc(FunctionCallInfo fcinfo,
 	ErrorContextCallback plerrcontext;
 	MemoryContext func_cxt;
 	PLiSQL_function *function;
+	PLiSQL_function *template = subprocfunc->function;
 	int			parse_rc;
 	int			found_varno = subprocfunc->function->found_varno;
 	Oid			define_useid = InvalidOid;
@@ -3126,19 +3127,32 @@ plisql_dynamic_compile_subproc(FunctionCallInfo fcinfo,
 	subprocfunc->function = function;
 	plisql_ns_push(subprocfunc->func_name, PLISQL_LABEL_BLOCK);
 
-	plisql_build_variable_from_funcargs(subprocfunc, forValidator,
-										fcinfo, found_varno);
+	PG_TRY();
+	{
+		plisql_build_variable_from_funcargs(subprocfunc, forValidator,
+											fcinfo, found_varno);
 
-	/* Parse the function body */
-	parse_rc = plisql_yyparse(&plisql_parse_result, scanner);
-	if (parse_rc != 0)
-		elog(ERROR, "plisql parser returned %d", parse_rc);
+		/* Parse the function body */
+		parse_rc = plisql_yyparse(&plisql_parse_result, scanner);
+		if (parse_rc != 0)
+			elog(ERROR, "plisql parser returned %d", parse_rc);
 
-	plisql_set_subprocfunc_action(subprocfunc, plisql_parse_result);
+		plisql_set_subprocfunc_action(subprocfunc, plisql_parse_result);
 
-	plisql_finish_datums(function);
+		plisql_finish_datums(function);
 
-	plisql_finish_subproc_func(function);
+		plisql_finish_subproc_func(function);
+	}
+	PG_CATCH();
+	{
+		/* Forget it, so that the next call tries again or uses other types */
+		subprocfunc->function = template;
+		if (function->fn_hashkey != NULL)
+			hash_search(subprocfunc->poly_tab, function->fn_hashkey,
+						HASH_REMOVE, NULL);
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
 
 	plisql_scanner_finish(scanner);
 
