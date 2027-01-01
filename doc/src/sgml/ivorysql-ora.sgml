@@ -798,11 +798,53 @@ ALTER SESSION SET NLS_SORT = BINARY;
    The other sorts also compare letters, digits and blanks first, and then all
    characters, but their alphabets are public ones: the order of letters, digits
    and accents is that of Unicode, and the letters of a language are those of the
-   Unicode Common Locale Data Repository (<acronym>CLDR</acronym>).  Digits are
+   Unicode Common Locale Data Repository (<acronym>CLDR</acronym>), release 49.1.
+   For example, the vowels with a macron are letters of their own in
+   <literal>LATVIAN</literal>, as in the standard LVS 24:1993, which the
+   <acronym>CLDR</acronym> follows since its release 45: <literal>az</literal> is
+   less than <literal>&amacr;b</literal>.  Digits are
    less than letters, and Latin letters are less than those of other alphabets.
    The small letter is first, and only <literal>DANISH</literal> has the capital
    one first.  Characters that aren't letters of the sort are less than letters
    if they belong to ISO 8859-1, and greater otherwise.
+  </para>
+
+  <para>
+   In these cases the sorts differ from the <acronym>CLDR</acronym>, as letters of
+   two characters are only in the sorts with an <literal>X</literal> in the
+   documentation of <productname>Oracle</productname>:
+   <itemizedlist>
+    <listitem>
+     <para>
+      <literal>CZECH</literal> and <literal>SLOVAK</literal> don't have
+      <literal>ch</literal> as a letter, but <literal>XCZECH</literal> and
+      <literal>XSLOVAK</literal> do.  The same goes for the letters of
+      <literal>XCROATIAN</literal> and <literal>XHUNGARIAN</literal>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <literal>aa</literal> is only like <literal>&aring;</literal> in
+      <literal>XDANISH</literal>, and not in <literal>DANISH</literal> and
+      <literal>NORWEGIAN</literal>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <literal>XHUNGARIAN</literal> doesn't have <literal>dz</literal>,
+      <literal>dzs</literal> and <literal>ly</literal>, which
+      <productname>Oracle</productname>'s documentation doesn't list.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <literal>&aelig;</literal>, <literal>&oelig;</literal> and
+      <literal>&szlig;</literal> are like <literal>a</literal>,
+      <literal>o</literal> and <literal>s</literal> with an accent, unless the
+      table says otherwise.
+     </para>
+    </listitem>
+   </itemizedlist>
   </para>
 
   <para>

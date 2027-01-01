@@ -83,8 +83,8 @@ while (my $line = <$fh>)
 		foreach my $item (@args)
 		{
 			my $letter = $item =~ s/=.*//sr;
-			my ($old) = grep { $alike[$_] =~ /^\Q$letter\E=/ } 0 .. $#alike;
-			$alike[ $old // @alike ] = $item;
+			@alike = grep { !/^\Q$letter\E=/ } @alike;
+			push @alike, $item;
 		}
 		$current->{alike} = \@alike;
 	}
@@ -110,6 +110,15 @@ sub codes
 	$str =~ s/\\t/\t/g;
 	$str =~ s/\\s/ /g;
 	return map { ord } split //, $str;
+}
+
+# The characters that a character is composed of, or only itself
+sub decompose
+{
+	my ($code) = @_;
+	my $parts = $decomposition{$code} or return ($code);
+
+	return map { decompose($_) } @$parts;
 }
 
 # All ways to write a letter in small and capital letters.  The first element of
@@ -151,7 +160,7 @@ sub make_table
 		my ($first, $last) = map { hex } split /-/, $range;
 		$allowed{$_} = 1 foreach $first .. ($last // $first);
 	}
-	$accent{ hex $sort->{accents}[$_] } = $_ + 1
+	$accent{ $sort->{accents}[$_] } = $_ + 1
 	  foreach 0 .. $#{ $sort->{accents} };
 	my $own_accent = @{ $sort->{accents} } + 1;
 	die "$sort->{name}: too many accents\n" if $own_accent > 27;
@@ -200,7 +209,8 @@ sub make_table
 		{
 			my ($case, @chars) = @$spelling;
 			$add->(\@chars, [$weight], 0, $case);
-			$major{ $chars[0] } = [ $weight, $case ] if @chars == 1;
+			# The capital letter of both i and ı is that of the first one
+			$major{ $chars[0] } //= [ $weight, $case ] if @chars == 1;
 		}
 		$weight++;
 	}
@@ -231,25 +241,41 @@ sub make_table
 		foreach my $spelling (spellings(codes($letter)))
 		{
 			my ($case, @chars) = @$spelling;
-			my $accent = $own_accent + ($alike{$base} // 0);
+			my $accent = $accent{$letter} // $own_accent + ($alike{$base} // 0);
 
 			if (defined $mark)
 			{
-				$accent = $accent{ hex $mark } // $own_accent - 1;
+				$accent = $accent{$mark} // $own_accent - 1;
 			}
+			die "$sort->{name}: too many letters like $base\n" if $accent > 30;
 			$add->(\@chars, \@majors, $accent * 2, $case);
 		}
-		$alike{$base} += 2**(length($letter) - 1) unless defined $mark;
+		$alike{$base} += 2**(length($letter) - 1) unless defined $mark || $accent{$letter};
 	}
 
-	# and composed ones
+	# And composed ones, which can have two accents.  If a letter with one of them
+	# is a letter of its own, only the other one is an accent.
+	my %composed;
+	$composed{ join ' ', decompose($_) } = $_ foreach sort { $a <=> $b } keys %major;
 	foreach my $code (sort { $a <=> $b } keys %allowed)
 	{
-		my $parts = $decomposition{$code} or next;
+		my ($base, @marks) = decompose($code);
 
-		next unless @$parts == 2 && $major{ $parts->[0] } && $accent{ $parts->[1] };
-		my ($base, $case) = @{ $major{ $parts->[0] } };
-		$add->([$code], [$base], $accent{ $parts->[1] } * 2, $case);
+		next if !@marks || @marks > 2;
+		foreach my $split ([ [0], [1] ], [ [1], [0] ], [ [], [ 0 .. $#marks ] ])
+		{
+			my ($in_letter, $accents) = @$split;
+
+			next if @marks == 1 && @$in_letter;
+			my $letter = $composed{ join ' ', $base, @marks[@$in_letter] };
+			my $accent = $accent{ chr($lower{$code} // $code) }
+			  // $accent{ join '+', map { sprintf '%04X', $marks[$_] } @$accents };
+
+			next unless defined $letter && defined $accent;
+			my ($weight, $case) = @{ $major{$letter} };
+			$add->([$code], [$weight], $accent * 2, $case);
+			last;
+		}
 	}
 
 	# By the first character, and long letters before their beginnings
