@@ -49,7 +49,8 @@ OBJS = \
 	src/builtin_packages/dbms_scheduler/scheduler_calendar.o \
 	src/builtin_packages/dbms_scheduler/scheduler_launcher.o \
 	src/builtin_packages/dbms_scheduler/scheduler_worker.o \
-	src/builtin_packages/dbms_lob/dbms_lob.o
+	src/builtin_packages/dbms_lob/dbms_lob.o \
+	src/builtin_packages/dbms_assert/dbms_assert.o
 
 EXTENSION = ivorysql_ora
 
@@ -72,6 +73,7 @@ ivorysql_ora--1.1--1.2.sql: src/datatype/datatype--1.1--1.2.sql \
 	src/builtin_packages/dbms_lob/dbms_lob--1.1--1.2.sql \
 	src/builtin_packages/utl_raw/utl_raw--1.1--1.2.sql \
 	src/builtin_packages/dbms_db_version/dbms_db_version--1.1--1.2.sql \
+	src/builtin_packages/dbms_assert/dbms_assert--1.1--1.2.sql \
 	src/sysview/view_security--1.1--1.2.sql \
 	src/builtin_packages/package_privileges--1.1--1.2.sql
 
@@ -155,6 +157,7 @@ ORA_REGRESS = \
 	utl_match \
 	dbms_scheduler \
 	dbms_lob \
+	dbms_assert \
 	dbms_lob_table \
 	dbms_lob_reference \
 	alter_session \

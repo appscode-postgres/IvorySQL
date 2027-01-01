@@ -2338,6 +2338,33 @@ plisql_func_select_candidate(int nargs,
 		return NULL;
 
 	/*
+	 * NULL and a string in quotes are a VARCHAR2 in PL/SQL.  So if just one
+	 * candidate has this type at all of these positions, take it, rather than
+	 * one with CLOB, for example.
+	 */
+	last_candidate = NULL;
+	nmatch = 0;
+	for (current_candidate = candidates;
+		 current_candidate != NULL;
+		 current_candidate = current_candidate->next)
+	{
+		for (i = 0; i < nargs; i++)
+		{
+			if (input_base_typeids[i] == UNKNOWNOID &&
+				current_candidate->args[i] != ORAVARCHARCHAROID &&
+				current_candidate->args[i] != ORAVARCHARBYTEOID)
+				break;
+		}
+		if (i == nargs)
+		{
+			last_candidate = current_candidate;
+			nmatch++;
+		}
+	}
+	if (nmatch == 1)
+		return last_candidate;
+
+	/*
 	 * For each unknown position, determine a common type category. Prefer
 	 * STRING if any candidate uses STRING there (unknown literals look like
 	 * strings). Otherwise, if all candidates agree on a category, use it; if

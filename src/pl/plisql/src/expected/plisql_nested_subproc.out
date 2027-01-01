@@ -784,7 +784,7 @@ begin
     ret := square(23,'abc');
     raise info '%', ret;
 end; $$ language plisql;
-INFO:  text mds2=abc
+INFO:  varchar mds2=abc
 INFO:  529
 ---global variable has the name as local variable
 --test ok

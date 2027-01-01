@@ -765,7 +765,7 @@ begin
     raise info '%', ret;
 end;
 /
-INFO:  text mds2=abc
+INFO:  varchar mds2=abc
 INFO:  529
 ---global variable has same name as local variable
 --test ok
