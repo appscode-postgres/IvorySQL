@@ -3042,9 +3042,7 @@ ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic,
 	HeapTuple	languageTuple;
 	Form_pg_language languageStruct;
 	Datum		result;
-	int			oraparam_top_level = -1;
-	int			oraparam_cur_level = -1;
-
+	OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 
 	/* Process options we got from gram.y */
 	foreach(arg, stmt->args)
@@ -3136,29 +3134,17 @@ ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic,
 
 	codeblock->params = params;
 
-	/* push stack for check_variables_does_match to check variables match */
-	if (stmt->paramsmode != NIL)
-	{
-		push_oraparam_stack();
-		get_oraparam_level(&oraparam_top_level, &oraparam_cur_level);
-	}
-
 	PG_TRY();
 	{
 		/* execute the inline handler */
 		result = OidFunctionCall1(laninline, PointerGetDatum(codeblock));
 	}
-	PG_CATCH();
+	PG_FINALLY();
 	{
-		if (stmt->paramsmode != NIL)
-			pop_oraparam_stack(oraparam_top_level - 1, oraparam_cur_level);
-
-		PG_RE_THROW();
+		/* the handler of PL/iSQL starts a new one */
+		CurrentOraParamScope = save_oraparam_scope;
 	}
 	PG_END_TRY();
-
-	if (stmt->paramsmode != NIL)
-		pop_oraparam_stack(oraparam_top_level - 1, oraparam_cur_level);
 
 	/* Anonymous block has OUT parameters, its return value will be not NULL */
 	if (result != 0 && dest != NULL && stmt->paramsmode != NIL)

@@ -503,7 +503,7 @@ internal_yylex(TokenAuxData *auxdata, yyscan_t yyscanner)
 		else if (token == PARAM)
 		{
 			auxdata->lval.str = pstrdup(yytext);
-			set_haspgparam(true);
+			set_haspgparam();
 		}
 		else if (token == ORAPARAM && plisql_curr_compile->trigrefs == NULL)
 		{

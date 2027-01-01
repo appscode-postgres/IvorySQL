@@ -2369,8 +2369,6 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 
 	estate->err_var = NULL;
 
-	pop_oraparam_stack(block->ora_param_stack_top_level, block->ora_param_stack_cur_level);
-
 	if (block->exceptions)
 	{
 		/*
@@ -2380,6 +2378,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 		ResourceOwner oldowner = CurrentResourceOwner;
 		ExprContext *old_eval_econtext = estate->eval_econtext;
 		ErrorData  *save_cur_error = estate->cur_error;
+		OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 		volatile bool bulk_error = false;
 		MemoryContext stmt_mcontext;
 
@@ -2456,7 +2455,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 
 			bulk_error = false;
 
-			pop_oraparam_stack(block->ora_param_stack_top_level, block->ora_param_stack_cur_level);
+			CurrentOraParamScope = save_oraparam_scope;
 
 			estate->err_text = gettext_noop("during exception cleanup");
 
@@ -4873,6 +4872,7 @@ exec_stmt_return_query(PLiSQL_execstate * estate,
 		int32		restypmod;
 		char	   *querystr;
 		SPIExecuteOptions options;
+		OraParamScope scope;
 
 		/*
 		 * Evaluate the string expression after the EXECUTE keyword. Its
@@ -4894,8 +4894,6 @@ exec_stmt_return_query(PLiSQL_execstate * estate,
 
 		exec_eval_cleanup(estate);
 
-		forward_oraparam_stack();
-
 		/* Execute query, passing params if necessary */
 		memset(&options, 0, sizeof(options));
 		options.params = exec_eval_using_params(estate,
@@ -4904,12 +4902,12 @@ exec_stmt_return_query(PLiSQL_execstate * estate,
 		options.must_return_tuples = true;
 		options.dest = treceiver;
 
+		EnterOraParamScope(&scope, stmt_mcontext);
 		rc = SPI_execute_extended(querystr, &options);
+		CurrentOraParamScope = scope.prev;
 		if (rc < 0)
 			elog(ERROR, "SPI_execute_extended failed executing query \"%s\": %s",
 				 querystr, SPI_result_code_string(rc));
-
-		backward_oraparam_stack();
 	}
 
 	/* Clean up */
@@ -5828,11 +5826,8 @@ exec_forall_save_exceptions(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt
 	MemoryContext stmt_mcontext_parent = estate->stmt_mcontext_parent;
 	PLiSQL_bulk *bulk = estate->forall_bulk;
 	int			ncollected = bulk ? bulk->colls[0]->nentries : 0;
-	int			param_top;
-	int			param_cur;
+	OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 	ErrorData  *volatile result = NULL;
-
-	get_oraparam_level(&param_top, &param_cur);
 
 	/* See exec_stmt_block() for the reasons of the steps */
 	BeginInternalSubTransaction(NULL);
@@ -5851,7 +5846,7 @@ exec_forall_save_exceptions(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt
 	{
 		ErrorData  *edata;
 
-		pop_oraparam_stack(param_top, param_cur);
+		CurrentOraParamScope = save_oraparam_scope;
 
 		MemoryContextSwitchTo(stmt_mcontext);
 		edata = CopyErrorData();
@@ -6390,6 +6385,7 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 	ParamListInfo paramLI;
 	SPIExecuteOptions options;
 	MemoryContext stmt_mcontext = get_stmt_mcontext(estate);
+	OraParamScope scope;
 
 	/*
 	 * First we evaluate the string expression after the EXECUTE keyword. Its
@@ -6453,14 +6449,9 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 	options.params = paramLI;
 	options.read_only = estate->readonly_func;
 
-	forward_oraparam_stack();
-	set_ParseDynSql(true);
-	set_parseDynDoStmt(true);
-	set_haspgparam(false);
-
+	EnterOraParamScope(&scope, stmt_mcontext);
 	exec_res = SPI_execute_extended(querystr, &options);
-
-	backward_oraparam_stack();
+	CurrentOraParamScope = scope.prev;
 
 	switch (exec_res)
 	{
@@ -6667,11 +6658,8 @@ exec_stmt_dynfors(PLiSQL_execstate * estate, PLiSQL_stmt_dynfors * stmt)
 	Portal		portal;
 	int			rc;
 
-	forward_oraparam_stack();
-
 	portal = exec_dynquery_with_params(estate, stmt->query, stmt->params,
 									   NULL, CURSOR_OPT_NO_SCROLL);
-	backward_oraparam_stack();
 
 	/*
 	 * Execute the loop
@@ -6746,14 +6734,11 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 		 * This is an OPEN refcursor FOR EXECUTE ...
 		 * ----------
 		 */
-		forward_oraparam_stack();
-
 		portal = exec_dynquery_with_params(estate,
 										   stmt->dynquery,
 										   stmt->params,
 										   curname,
 										   stmt->cursor_options);
-		backward_oraparam_stack();
 
 		/*
 		 * If cursor variable was NULL, store the generated portal name in it.
@@ -12370,6 +12355,7 @@ exec_dynquery_with_params(PLiSQL_execstate * estate,
 	char	   *querystr;
 	SPIParseOpenOptions options;
 	MemoryContext stmt_mcontext = get_stmt_mcontext(estate);
+	OraParamScope scope;
 
 	/*
 	 * Evaluate the string expression after the EXECUTE keyword. Its result is
@@ -12399,7 +12385,10 @@ exec_dynquery_with_params(PLiSQL_execstate * estate,
 	options.cursorOptions = cursorOptions;
 	options.read_only = estate->readonly_func;
 
+	/* The values for USING can refer to bind variables of the scope before. */
+	EnterOraParamScope(&scope, stmt_mcontext);
 	portal = SPI_cursor_parse_open(portalname, querystr, &options);
+	CurrentOraParamScope = scope.prev;
 
 	if (portal == NULL)
 		elog(ERROR, "could not open implicit cursor for query \"%s\": %s",

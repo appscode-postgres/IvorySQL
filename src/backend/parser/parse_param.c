@@ -55,42 +55,8 @@ typedef struct VarParamState
 	Oid		  *paramTypeWithMask; 	/* array of parameter type OIDs with mask */
 } VarParamState;
 
-typedef struct OraParamNumber
-{
-	int 	number;
-	char*	name;
-}OraParamNumber;
-
-typedef struct OraParamNumbers
-{
-	int  			param_max;
-	int   			param_count;
-	int             level;
-	OraParamNumber* params;
-	MemoryContext   mcontext;
-	struct OraParamNumbers* prev;
-}OraParamNumbers;
-
-static OraParamNumbers *TopOraParamNode = NULL;
-static OraParamNumbers *CurrentOraParamNode = NULL;
-
-/*
- * dynamic sql stmt parse information
- * IsParseDynSql: grammer is parsing dynamic sql.
- * IsParseDynDoStmt: grammer is parsing dynamic sql that is DoStmt.
- * HasPgParam: grammer found pg model variables like $1...$n.
- * DoStmtCheckVar: wether should check bound var matching.
- * Should not check var bound match for grammer:
- *     'select xxx; begin xxx end;begin xxx end;'
- * IsBindByName: the paramter is bound by name.
- * When compile DoStmt, DoStmt always gets compiled after other stmt.
- */
-static bool			IsParseDynSql = false;
-static bool			IsParseDynDoStmt = true;
-static bool			HasPgParam = false;
-static bool			DoStmtCheckVar = false;
-static bool			IsBindByName = false;
-static bool			IsDynCallStmt = false;
+/* The current scope of bind variables, or NULL if there can't be any */
+OraParamScope *CurrentOraParamScope = NULL;
 
 /*
  * store the OraParam name and position
@@ -110,6 +76,7 @@ static Node *variable_coerce_param_hook(ParseState *pstate, Param *param,
 										int location);
 static bool check_parameter_resolution_walker(Node *node, ParseState *pstate);
 static bool query_contains_extern_params_walker(Node *node, void *context);
+static int	add_oraparam(const char *name, bool is_call);
 static bool calculate_oraparamnumbers_walker(Node *node, void *context);
 static bool raw_calculate_oraparamnumbers_walker(Node *node,
 							tree_walker_callback walker,
@@ -538,179 +505,85 @@ SetVarParamState(void *arg, Param *param, int index)
 	return;
 }
 
+/*
+ * Start a new scope of bind variables.
+ *
+ * mcontext must live as long as the scope.
+ */
 void
-get_oraparam_level(int *top_level, int *cur_level)
+EnterOraParamScope(OraParamScope *scope, MemoryContext mcontext)
 {
-	if (top_level != NULL)
-	{
-		if (TopOraParamNode == NULL)
-			*top_level = 0;
-		else
-			*top_level = TopOraParamNode->level;
-	}
-	if (cur_level != NULL)
-	{
-		if (CurrentOraParamNode == NULL)
-			*cur_level = 0;
-		else
-			*cur_level = CurrentOraParamNode->level;
-	}
-
-	return;
+	memset(scope, 0, sizeof(OraParamScope));
+	scope->prev = CurrentOraParamScope;
+	scope->mcontext = mcontext;
+	CurrentOraParamScope = scope;
 }
 
-
+/*
+ * Get the number of a bind variable, which is added to the current scope if
+ * its name is new.  The result is 0 if there can't be bind variables.
+ */
 int
-push_oraparam_stack(void)
+calculate_oraparamnumber(const char *name)
 {
-	OraParamNumbers *new;
-
-	new = palloc0(sizeof(OraParamNumbers));
-	new->params = palloc0(sizeof(OraParamNumber)* 8);
-	new->param_max = 8;
-	new->mcontext = CurrentMemoryContext;
-
-	if (TopOraParamNode == NULL)
-	{
-		IsParseDynSql = false;
-		IsParseDynDoStmt = true;
-		HasPgParam = false;
-		DoStmtCheckVar = false;
-		IsDynCallStmt = false;
-		new->level = 1;
-	}
-	else
-	{
-		new->level = TopOraParamNode->level + 1;
-	}
-
-	new->prev = TopOraParamNode;
-	TopOraParamNode = new;
-
-	return new->level;
+	return add_oraparam(name, false);
 }
 
-void
-pop_oraparam_stack(int top, int cur)
+static int
+add_oraparam(const char *name, bool is_call)
 {
-	Assert(top >= cur);
+	OraParamScope *scope = CurrentOraParamScope;
 
-	while (TopOraParamNode != NULL && top >= 0 && TopOraParamNode->level > top)
+	if (scope == NULL)
+		return 0;
+
+	for (int i = 0; i < scope->nnames; i++)
 	{
-		int i;
-		OraParamNumbers *node = TopOraParamNode;
-		TopOraParamNode = TopOraParamNode->prev;
-
-		for (i = 0; i < node->param_count; ++i)
+		if (strcmp(scope->names[i], name) == 0)
 		{
-			pfree(node->params[i].name);
+			/* ORA-06578: output parameter cannot be a duplicate bind */
+			if (is_call)
+				ereport(ERROR,
+						(errcode(ERRCODE_AMBIGUOUS_PARAMETER),
+						 errmsg("output parameter cannot be a duplicate bind")));
+			return i + 1;
 		}
-		
-		pfree(node->params);
-		pfree(node);		
 	}
 
-	CurrentOraParamNode = TopOraParamNode;
-
-	while (CurrentOraParamNode != NULL && cur >= 0 && CurrentOraParamNode->level > cur)
-	{		
-		CurrentOraParamNode = CurrentOraParamNode->prev;		
-	}
-	
-	return;
-}
-
-void
-forward_oraparam_stack(void)
-{
-	CurrentOraParamNode = TopOraParamNode;
-
-	if (CurrentOraParamNode != NULL)
+	if (scope->nnames >= scope->maxnames)
 	{
-		CurrentOraParamNode->param_count = 0;
-	}
+		int			maxnames = Max(8, scope->maxnames * 2);
 
-	return;
+		if (scope->names == NULL)
+			scope->names = MemoryContextAlloc(scope->mcontext,
+											  maxnames * sizeof(char *));
+		else
+			scope->names = repalloc_array(scope->names, char *, maxnames);
+		scope->maxnames = maxnames;
+	}
+	scope->names[scope->nnames++] = MemoryContextStrdup(scope->mcontext, name);
+
+	return scope->nnames;
 }
 
+/*
+ * Number the bind variables in raw parse trees
+ */
 void
-backward_oraparam_stack(void)
-{	
-	if (CurrentOraParamNode != NULL)
-	{
-		CurrentOraParamNode = CurrentOraParamNode->prev;
-	}
-
-	return;
-}
-
-int
-calculate_oraparamnumber(const char* name)
-{
-	 int i = 0;
-	 int number = 0;
-	 MemoryContext oldcontext;
-
-	 if (CurrentOraParamNode == NULL)
-		 return 0;
-	 
-	 if (IsParseDynDoStmt)
-	 {
-		 for (i = 0; i < CurrentOraParamNode->param_count; ++i)
-		 {
-			 if (strcmp(CurrentOraParamNode->params[i].name, name) == 0)
-			 {
-				/* ORA-06578: output parameter cannot be a duplicate bind */
-			 	if (IsDynCallStmt)
-					ereport(ERROR,
-							(errcode(ERRCODE_AMBIGUOUS_PARAMETER),
-							 errmsg("output parameter cannot be a duplicate bind")));
-				else
-					return CurrentOraParamNode->params[i].number;
-			 }
-		 }
-	 }
-	 
-	 if (CurrentOraParamNode->param_count >= CurrentOraParamNode->param_max)
-	 {
-		 CurrentOraParamNode->params = (OraParamNumber*) repalloc(CurrentOraParamNode->params, 
-							sizeof(OraParamNumber)*CurrentOraParamNode->param_max * 2);
-		 CurrentOraParamNode->param_max *= 2;
-	 }
-	 
-	 number = CurrentOraParamNode->param_count + 1;
-	 
-	 oldcontext = MemoryContextSwitchTo(CurrentOraParamNode->mcontext);
-	 CurrentOraParamNode->params[CurrentOraParamNode->param_count].name = pstrdup(name);
-	 MemoryContextSwitchTo(oldcontext);
-	 
-	 CurrentOraParamNode->params[CurrentOraParamNode->param_count++].number = number;	 
-	 return number;  
-}
-
-bool
 calculate_oraparamnumbers(List *parsetree_list)
 {
-	ListCell *parsetree_item = NULL;
+	if (CurrentOraParamScope == NULL)
+		return;
 
-	foreach(parsetree_item, parsetree_list)
+	foreach_ptr(Node, parsetree, parsetree_list)
 	{
-		Node *parsetree = (Node *)lfirst(parsetree_item);
+		/* Each name can appear only once in a CALL on its own. */
+		bool		is_call = IsA(parsetree, RawStmt) &&
+			IsA(((RawStmt *) parsetree)->stmt, CallStmt) &&
+			CurrentOraParamScope->nnames == 0;
 
-		if (nodeTag(parsetree) == T_RawStmt &&
-			nodeTag(((RawStmt *)parsetree)->stmt) == T_CallStmt &&
-			CurrentOraParamNode &&
-			CurrentOraParamNode->param_count == 0)
-			setdynamic_callparser(true);
-		else
-			/* In any case, it should't affect other statements in the list */
-			setdynamic_callparser(false);
-
-		if (calculate_oraparamnumbers_walker(parsetree, NULL) == true)
-			return true;
+		(void) calculate_oraparamnumbers_walker(parsetree, &is_call);
 	}
-
-	return false;
 }
 
 static bool
@@ -720,34 +593,23 @@ calculate_oraparamnumbers_walker(Node *node, void *context)
 		return false;
 
 	if (IsA(node, OraParamRef))
-	{	
-		OraParamRef *pref = (OraParamRef*)node;
-		int number = calculate_oraparamnumber(pref->name);
+	{
+		OraParamRef *pref = (OraParamRef *) node;
+		int			number = add_oraparam(pref->name, *(bool *) context);
 
-		if (pref->number <= 0)
-		{
-			pref->number = number;
-		}
-		else
-		{
-			Assert(pref->number == number);
-		}
-
+		Assert(pref->number <= 0 || pref->number == number);
+		pref->number = number;
 		return false;
-	
 	}
-	else if (!HasPgParam && IsA(node, ParamRef))
+	if (IsA(node, ParamRef))
 	{
-		HasPgParam = true;
-	}
-	else
-	{
-		return raw_calculate_oraparamnumbers_walker(node, 
-				calculate_oraparamnumbers_walker,
-				context);
+		set_haspgparam();
+		return false;
 	}
 
-	return false;
+	return raw_calculate_oraparamnumbers_walker(node,
+												calculate_oraparamnumbers_walker,
+												context);
 }
 
 static bool
@@ -2564,98 +2426,39 @@ raw_calculate_oraparamnumbers_walker(Node *node,
 }
 
 void
-set_ParseDynSql(bool value)
-{
-	IsParseDynSql = value;
-}
-
-bool
-get_ParseDynSql(void)
-{
-	return IsParseDynSql;
-}
-
-void
 check_variables_does_match(int variables)
 {
-	if (CurrentOraParamNode != NULL &&
-		CurrentOraParamNode->param_count > 0 &&
-		HasPgParam)
-	{
-		ereport(ERROR,
-			(errcode(ERRCODE_SYNTAX_ERROR),
-			errmsg("$n and :x bindvar model cannot be used at the same time")));
-	}
+	OraParamScope *scope = CurrentOraParamScope;
 
-	if (!HasPgParam)
+	if (scope->has_pgparam)
 	{
-		if (NULL == CurrentOraParamNode)
-		{
-			if (variables > 0)
-				ereport(ERROR,
+		if (scope->nnames > 0)
+			ereport(ERROR,
 					(errcode(ERRCODE_SYNTAX_ERROR),
-					errmsg("bind variable does not exist")));
-		}
-		else if (CurrentOraParamNode->param_count > variables)
-		{
-			ereport(ERROR,
-				(errcode(ERRCODE_SYNTAX_ERROR),
-				errmsg("not all variables bound")));
-		}
-		else if (CurrentOraParamNode->param_count < variables)
-		{
-			ereport(ERROR,
-				(errcode(ERRCODE_SYNTAX_ERROR),
-				errmsg("bind variable does not exist")));
-		}
+					 errmsg("$n and :x bindvar model cannot be used at the same time")));
 	}
-
-	return;
+	else if (scope->nnames > variables)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("not all variables bound")));
+	else if (scope->nnames < variables)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("bind variable does not exist")));
 }
 
+/* Remember that there are parameters like $1 */
 void
-set_haspgparam(bool value)
+set_haspgparam(void)
 {
-	HasPgParam = value;
-}
-
-void
-set_parseDynDoStmt(bool value)
-{
-	IsParseDynDoStmt = value;
-}
-
-void
-set_doStmtCheckVar(bool values)
-{
-	DoStmtCheckVar = values;
-}
-
-void
-set_bindByName(bool value)
-{
-	IsBindByName = value;
-}
-
-bool
-get_doStmtCheckVar(void)
-{
-	return DoStmtCheckVar;
+	if (CurrentOraParamScope != NULL)
+		CurrentOraParamScope->has_pgparam = true;
 }
 
 bool
 get_bindByName(void)
 {
-	return IsBindByName;
-}
-
-/*
- * set dynamic CallStmt parser status
- */
-void
-setdynamic_callparser(bool value)
-{
-	IsDynCallStmt = value;
+	return CurrentOraParamScope != NULL && CurrentOraParamScope->bind_by_name;
 }
 
 int
@@ -2738,16 +2541,17 @@ calculate_oraparamname_walker(Node *node, void *state)
 int
 calculate_oraparamname(char ***paramnames)
 {
+	OraParamScope *scope = CurrentOraParamScope;
 	OraParamState state;
 	int	i;
 
-	state.numParams = CurrentOraParamNode->param_count;
-	state.maxparams = CurrentOraParamNode->param_count;
+	state.numParams = scope->nnames;
+	state.maxparams = scope->nnames;
 	state.paramNames = palloc0(sizeof(char *) * (state.maxparams + 1));
 
-	for (i = 0; i < CurrentOraParamNode->param_count; ++i)
+	for (i = 0; i < scope->nnames; ++i)
 	{
-		state.paramNames[i + 1] = pstrdup(CurrentOraParamNode->params[i].name);
+		state.paramNames[i + 1] = pstrdup(scope->names[i]);
 	}
 
 	*paramnames = state.paramNames;

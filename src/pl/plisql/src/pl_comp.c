@@ -30,6 +30,7 @@
 #include "catalog/pg_type.h"
 #include "funcapi.h"
 #include "nodes/makefuncs.h"
+#include "parser/parse_param.h"
 #include "parser/parse_type.h"
 #include "plisql.h"
 #include "pl_subproc_function.h"
@@ -308,12 +309,16 @@ recheck:
 		uint64		synonym_change_count = GetSynonymChangeCount();
 		Oid			fn_schema = plisql_get_routine_schema(procTup);
 		RoutineSchemaFrame schemaframe;
+		OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 
 		if (OidIsValid(fn_schema))
 			EnterRoutineSchema(&schemaframe, fn_schema);
 
 		PG_TRY();
 		{
+			/* The bind variables of a caller have nothing to do with this. */
+			CurrentOraParamScope = NULL;
+
 			if (!forValidator &&
 				procStruct->prostatus == PROSTATUS_INVALID)
 				ereport(ERROR,
@@ -346,6 +351,7 @@ recheck:
 
 		PG_CATCH();
 		{
+			CurrentOraParamScope = save_oraparam_scope;
 			if (OidIsValid(fn_schema))
 				LeaveRoutineSchema(&schemaframe);
 			ReleaseSysCache(procTup);
@@ -354,6 +360,7 @@ recheck:
 
 		PG_END_TRY();
 
+		CurrentOraParamScope = save_oraparam_scope;
 		if (OidIsValid(fn_schema))
 			LeaveRoutineSchema(&schemaframe);
 	}

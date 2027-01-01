@@ -36,7 +36,6 @@
 #include "utils/syscache.h"
 #include "utils/tuplestore.h"
 #include "utils/typcache.h"
-#include "parser/parse_param.h"
 
 
 /*
@@ -476,11 +475,6 @@ AtEOXact_SPI(bool isCommit)
 				(errcode(ERRCODE_WARNING),
 				 errmsg("transaction left non-empty SPI stack"),
 				 errhint("Check for missing \"SPI_finish\" calls.")));
-
-	set_parseDynDoStmt(true);
-	set_ParseDynSql(false);
-	set_haspgparam(false);
-	set_doStmtCheckVar(false);
 }
 
 /*

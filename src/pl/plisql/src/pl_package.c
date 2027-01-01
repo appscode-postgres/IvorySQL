@@ -31,6 +31,7 @@
 
 #include "plisql.h"
 #include "pl_package.h"
+#include "parser/parse_param.h"
 #include "parser/parse_type.h"
 #include "catalog/pg_package.h"
 #include "catalog/pg_package_body.h"
@@ -1072,11 +1073,15 @@ package_compile_in_schema(HeapTuple pkgTup, HeapTuple pkgbodyTup,
 {
 	PackageCacheItem *volatile result = item;
 	RoutineSchemaFrame schemaframe;
+	OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 
 	EnterRoutineSchema(&schemaframe,
 					   ((Form_pg_package) GETSTRUCT(pkgTup))->pkgnamespace);
 	PG_TRY();
 	{
+		/* The bind variables of a caller have nothing to do with this. */
+		CurrentOraParamScope = NULL;
+
 		if (pkgbodyTup == NULL)
 			result = package_doCompile(pkgTup, forValidator);
 		else
@@ -1084,6 +1089,7 @@ package_compile_in_schema(HeapTuple pkgTup, HeapTuple pkgbodyTup,
 	}
 	PG_FINALLY();
 	{
+		CurrentOraParamScope = save_oraparam_scope;
 		LeaveRoutineSchema(&schemaframe);
 	}
 	PG_END_TRY();
@@ -1731,6 +1737,7 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 	PLiSQL_package *psource = (PLiSQL_package *) func->item->source;
 	Oid			fn_schema;
 	RoutineSchemaFrame schemaframe;
+	OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 
 	nonatomic = fcinfo->context &&
 		IsA(fcinfo->context, CallContext) &&
@@ -1794,6 +1801,7 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 
 	PG_TRY();
 	{
+		CurrentOraParamScope = NULL;
 		plisql_exec_function(func, fcinfo,
 									NULL, NULL,
 									procedure_resowner,
@@ -1801,6 +1809,7 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 	}
 	PG_FINALLY();
 	{
+		CurrentOraParamScope = save_oraparam_scope;
 		if (OidIsValid(fn_schema))
 			LeaveRoutineSchema(&schemaframe);
 
@@ -2833,6 +2842,7 @@ plisql_get_package_func(FunctionCallInfo fcinfo, bool forValidator)
 		{
 			/* function is not found, we should dynamic compile */
 			RoutineSchemaFrame schemaframe;
+			OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 
 			Assert(subprocfunc->src != NULL);
 			/* see package_compile_in_schema() */
@@ -2840,10 +2850,12 @@ plisql_get_package_func(FunctionCallInfo fcinfo, bool forValidator)
 							   get_package_namespace(psource->source.fn_oid));
 			PG_TRY();
 			{
+				CurrentOraParamScope = NULL;
 				func = plisql_dynamic_compile_subproc(fcinfo, subprocfunc, forValidator);
 			}
 			PG_FINALLY();
 			{
+				CurrentOraParamScope = save_oraparam_scope;
 				LeaveRoutineSchema(&schemaframe);
 			}
 			PG_END_TRY();

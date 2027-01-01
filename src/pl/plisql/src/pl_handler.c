@@ -44,7 +44,6 @@
 static bool plisql_extra_checks_check_hook(char **newvalue, void **extra, GucSource source);
 static void plisql_extra_warnings_assign_hook(const char *newvalue, void *extra);
 static void plisql_extra_errors_assign_hook(const char *newvalue, void *extra);
-static void set_blocks_oraparam_level(PLiSQL_stmt_block * block, int top, int cur);
 
 PG_MODULE_MAGIC_EXT(
 					.name = "plisql",
@@ -485,6 +484,7 @@ buildWithFuncContainer(EState *estate)
 		Oid						 rettype;
 		ErrorContextCallback	 errcallback;
 		WithFuncCompileErrCtx	 errctx;
+		OraParamScope			*save_oraparam_scope = CurrentOraParamScope;
 
 		/*
 		 * Set up error context so compilation errors name the function.
@@ -509,8 +509,11 @@ buildWithFuncContainer(EState *estate)
 		rettype = (ifd->rettype != NULL)
 				  ? typenameTypeId(NULL, ifd->rettype)
 				  : InvalidOid;
+		/* the bind variables of the statement are not visible in there */
+		CurrentOraParamScope = NULL;
 		compiled = plisql_compile_inline(ifd->src, paramLI, false,
 										 rettype, ifd->is_proc);
+		CurrentOraParamScope = save_oraparam_scope;
 		fixupCompiledReturnType(compiled, rettype, ifd->is_proc);
 
 		/*
@@ -591,8 +594,7 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	int			rc;
 
 	char		function_from = plisql_function_from(fcinfo);
-	int			oraparam_top_level = -1;
-	int			oraparam_cur_level = -1;
+	OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 	volatile List *save_with_func_entries = NIL;
 	volatile EState *save_with_func_estate = NULL;
 	int			save_nestlevel = -1;
@@ -672,16 +674,19 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 		(nonatomic && func->requires_procedure_resowner) ?
 		ResourceOwnerCreate(NULL, "PL/iSQL procedure resources") : NULL;
 
-	push_oraparam_stack();
-	get_oraparam_level(&oraparam_top_level, &oraparam_cur_level);
-	set_blocks_oraparam_level(func->action, oraparam_top_level, oraparam_cur_level);
-
 	if (OidIsValid(fn_schema))
 		EnterRoutineSchema(&schemaframe, fn_schema);
 	memset(&package_frame, 0, sizeof(package_frame));
 
 	PG_TRY();
 	{
+		/*
+		 * The bind variables of an anonymous block can be used in its nested
+		 * subprograms, but in no other routine.
+		 */
+		if (function_from != FUNC_FROM_SUBPROCFUNC)
+			CurrentOraParamScope = NULL;
+
 		/* A subprogram of a package has the rights and names of the package. */
 		if (function_from == FUNC_FROM_PACKAGE)
 			plisql_enter_package(&package_frame, func->item->pkey);
@@ -711,7 +716,7 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 		if (OidIsValid(fn_schema))
 			LeaveRoutineSchema(&schemaframe);
 
-		pop_oraparam_stack(oraparam_top_level - 1, oraparam_cur_level);
+		CurrentOraParamScope = save_oraparam_scope;
 
 		/* Restore WITH-clause globals saved before WITH function execution */
 		if (function_from == FUNC_FROM_WITH_CLAUSE)
@@ -770,9 +775,7 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 	ResourceOwner simple_eval_resowner;
 	Datum		retval;
 	int			rc;
-	bool		ora_forward = false;
-	int			oraparam_top_level = -1;
-	int			oraparam_cur_level = -1;
+	OraParamScope scope;
 	MemoryContext oldcontext = CurrentMemoryContext;
 
 	/* fake_fcinfo has room for FUNC_MAX_ARGS arguments only */
@@ -787,29 +790,15 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 	 */
 	SPI_connect_ext(codeblock->atomic ? 0 : SPI_OPT_NONATOMIC);
 
+	/*
+	 * The names of the bind variables are needed until the end, since most
+	 * expressions are only parsed when they are evaluated.  ExecuteDoStmt()
+	 * restores the previous scope.
+	 */
 	if (codeblock->params != NULL)
 	{
-		bool		check_var = get_doStmtCheckVar();
-
-		set_ParseDynSql(true);
-		set_parseDynDoStmt(true);
-		set_haspgparam(false);
-		set_ParseDynSql(true);
-		set_doStmtCheckVar(check_var);
-
-		if (codeblock->params->paramnames != NULL)
-			set_bindByName(true);
-	}
-
-	/*
-	 * Anonymous block has parameters, call forward_oraparam_stack, 
-	 * so that we can check if the variable matches.
-	 */
-	if (codeblock->params != NULL &&
-		SPI_get_connected() == 0)
-	{
-		forward_oraparam_stack();
-		ora_forward = true;
+		EnterOraParamScope(&scope, CurrentMemoryContext);
+		scope.bind_by_name = (codeblock->params->paramnames != NULL);
 	}
 
 	/* Compile the anonymous code block */
@@ -820,11 +809,11 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 	SPI_remember_func(func);
 
 	/* check variables */
-	if (get_doStmtCheckVar() || ora_forward)
+	if (codeblock->params != NULL && SPI_get_connected() == 0)
 	{
 		PG_TRY();
 		{
-			check_variables_does_match(codeblock->params == NULL ? 0 : codeblock->params->numParams);
+			check_variables_does_match(codeblock->params->numParams);
 		}
 
 		PG_CATCH();
@@ -834,9 +823,6 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 							  0, NULL);
 
 			plisql_free_function_memory(func, 0, 0);
-
-			if (ora_forward)
-				backward_oraparam_stack();
 
 			/* throw out the error */
 			PG_RE_THROW();
@@ -890,9 +876,6 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 			fake_fcinfo->args[i].isnull = codeblock->params->params[i].isnull;
 		}
 	}
-	push_oraparam_stack();
-	get_oraparam_level(&oraparam_top_level, &oraparam_cur_level);
-	set_blocks_oraparam_level(func->action, oraparam_top_level, oraparam_cur_level);
 
 	/* And run the function */
 	PG_TRY();
@@ -921,11 +904,6 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 				ThrowErrorData(edata);
 			FreeErrorData(edata);
 		}
-
-		pop_oraparam_stack(oraparam_top_level - 1, oraparam_cur_level);
-		if (ora_forward)
-			backward_oraparam_stack();
-		set_bindByName(false);
 
 		/*
 		 * We need to clean up what would otherwise be long-lived resources
@@ -961,12 +939,6 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 		PG_RE_THROW();
 	}
 	PG_END_TRY();
-
-	pop_oraparam_stack(oraparam_top_level - 1, oraparam_cur_level);
-	if (ora_forward)
-		backward_oraparam_stack();
-
-	set_bindByName(false);
 
 	if (codeblock->params != NULL && codeblock->params->haveout)
 	{
@@ -1215,30 +1187,4 @@ plisql_validator(PG_FUNCTION_ARGS)
 	}
 
 	PG_RETURN_VOID();
-}
-
-static void
-set_blocks_oraparam_level(PLiSQL_stmt_block * block, int top, int cur)
-{
-	ListCell   *s;
-
-	if (block == NULL || block->body == NIL)
-	{
-		return;
-	}
-
-	block->ora_param_stack_top_level = top;
-	block->ora_param_stack_cur_level = cur;
-
-	foreach(s, block->body)
-	{
-		PLiSQL_stmt *stmt = (PLiSQL_stmt *) lfirst(s);
-
-		if (stmt != NULL && (enum PLiSQL_stmt_type) stmt->cmd_type == PLISQL_STMT_BLOCK)
-		{
-			set_blocks_oraparam_level((PLiSQL_stmt_block *) stmt, top, cur);
-		}
-	}
-
-	return;
 }

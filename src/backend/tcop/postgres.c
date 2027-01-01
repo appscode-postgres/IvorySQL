@@ -1548,28 +1548,18 @@ exec_parse_message(const char *query_string,	/* string to execute */
 	 */
 	if (compatible_db== ORA_PARSER)
 	{
-		int oraparam_top_level;
-		int oraparam_cur_level;
+		OraParamScope scope;
 
-		push_oraparam_stack();
-		get_oraparam_level(&oraparam_top_level, &oraparam_cur_level);
-		forward_oraparam_stack();
-		set_ParseDynSql(true);
+		EnterOraParamScope(&scope, CurrentMemoryContext);
 		PG_TRY();
 		{
 			parsetree_list = pg_parse_query(query_string);
 		}
-		PG_CATCH();
+		PG_FINALLY();
 		{
-			backward_oraparam_stack();
-			pop_oraparam_stack(oraparam_top_level - 1, oraparam_cur_level);
-			set_ParseDynSql(false);
-			PG_RE_THROW();
+			CurrentOraParamScope = scope.prev;
 		}
 		PG_END_TRY();
-		backward_oraparam_stack();
-		pop_oraparam_stack(oraparam_top_level - 1, oraparam_cur_level);
-		set_ParseDynSql(false);
 	}
 	else
 	{
