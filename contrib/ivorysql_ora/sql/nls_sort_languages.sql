@@ -14,16 +14,16 @@ INSERT INTO regress_sorts VALUES ('SWISS', 'zürich zug masse maße mast');
 INSERT INTO regress_sorts VALUES ('XSWISS', 'zürich zug masse maße mast');
 INSERT INTO regress_sorts VALUES ('XFRENCH', 'côté côte coté cote œuf ogre oeil');
 INSERT INTO regress_sorts VALUES ('ITALIAN', 'città cibo però pera perù');
-INSERT INTO regress_sorts VALUES ('SPANISH', 'ñu nube nz oso chico cuna llama luz Ñandú');
+INSERT INTO regress_sorts VALUES ('SPANISH', 'ñu nube nz oso chico cuna llama luz Ñandú Ícaro Ignacio Irene');
 INSERT INTO regress_sorts VALUES ('XSPANISH', 'ñu nube nz oso chico cuna llama luz CHICO Chico dos');
 INSERT INTO regress_sorts VALUES ('CATALAN', 'çanta cel cotó ela');
 INSERT INTO regress_sorts VALUES ('XCATALAN', 'llum lot luna çanta');
-INSERT INTO regress_sorts VALUES ('DANISH', 'åben æble øl zebra aand Ø ø abe');
+INSERT INTO regress_sorts VALUES ('DANISH', 'åben æble øl zebra aand Ø ø abe þing thy tid');
 INSERT INTO regress_sorts VALUES ('XDANISH', 'åben æble øl zebra aand abe Aarhus Århus');
 INSERT INTO regress_sorts VALUES ('NORWEGIAN', 'åre ære øre zoo ape');
 INSERT INTO regress_sorts VALUES ('SWEDISH', 'öl ärta ål zon adam vit wok x ü y z');
-INSERT INTO regress_sorts VALUES ('FINNISH', 'öljy äiti åbo zorro aamu');
-INSERT INTO regress_sorts VALUES ('ICELANDIC', 'þú ær ör ást at áður eð ed é ef zeta');
+INSERT INTO regress_sorts VALUES ('FINNISH', 'öljy äiti åbo zorro aamu þ zz ŋa nb na');
+INSERT INTO regress_sorts VALUES ('ICELANDIC', 'þú ær ör ást at áður eð ed é ef zeta Írland iðn íz');
 INSERT INTO regress_sorts VALUES ('DUTCH', 'ijs ik yoga idee');
 INSERT INTO regress_sorts VALUES ('XDUTCH', 'ijs ik yoga idee zee xi IJssel');
 INSERT INTO regress_sorts VALUES ('POLISH', 'łoś lot luz ćma cud cena żaba źle zupa ósmy oko osa');
@@ -39,21 +39,21 @@ INSERT INTO regress_sorts VALUES ('HUNGARIAN', 'öröm orom ősz ozora üveg uzs
 INSERT INTO regress_sorts VALUES ('XHUNGARIAN', 'cukor csak citrom dal gyors gzip szép suta tyúk tuba zseb zug');
 INSERT INTO regress_sorts VALUES ('ROMANIAN', 'ână ăla az apa bun în iz sus șase țap tu');
 INSERT INTO regress_sorts VALUES ('ESTONIAN', 'šokk suvi zoo žanr taevas õun ära öö üks vesi x');
-INSERT INTO regress_sorts VALUES ('LATVIAN', 'āda auto čau cena ēna eža ģimene gads iela yoga īss jā ķīna kaķis');
-INSERT INTO regress_sorts VALUES ('LITHUANIAN', 'yla ilgas į jau čia cukrus šuo sodas žmogus zoo');
+INSERT INTO regress_sorts VALUES ('LATVIAN', 'āda auto čau cena ēna eža ģimene gads iela yoga īss jā ķīna kaķis āzis ābele azote Īle Ila Izaks');
+INSERT INTO regress_sorts VALUES ('LITHUANIAN', 'yla ilgas į jau čia cukrus šuo sodas žmogus zoo ėda ęda eda ėdb eza ūsas ųsas usas uza ýa yb ia ib');
 INSERT INTO regress_sorts VALUES ('TURKISH', 'ılık Irmak ince İzmir hava jale çay cuma göz ğ gün öküz oya şeker su üzüm uzun');
 INSERT INTO regress_sorts VALUES ('XTURKISH', 'ılık Irmak ince İzmir hava jale');
 INSERT INTO regress_sorts VALUES ('AZERBAIJANI', 'əsas ev fil xəbər hava ışıq qara kitab lalə');
 INSERT INTO regress_sorts VALUES ('XAZERBAIJANI', 'əsas ev fil xəbər hava');
-INSERT INTO regress_sorts VALUES ('RUSSIAN', 'ёлка елка ель жук яма Анна анна zebra йод икра ўсе усы');
+INSERT INTO regress_sorts VALUES ('RUSSIAN', 'ёлка елка ель жук яма Анна анна zebra йод икра ўсе усы ґа га гб да');
 INSERT INTO regress_sorts VALUES ('UKRAINIAN', 'ґанок гора дім є ель їжак іній икс йод');
 INSERT INTO regress_sorts VALUES ('BULGARIAN', 'ябълка ъгъл щъркел вода');
-INSERT INTO regress_sorts VALUES ('GREEK', 'άλφα αλφα βήτα Ωμέγα ωμέγα σας σασ τέλος');
+INSERT INTO regress_sorts VALUES ('GREEK', 'άλφα αλφα βήτα Ωμέγα ωμέγα σας σασ τέλος υα ϋα ΰα ύβ ταΐζω ταιζω ταα');
 INSERT INTO regress_sorts VALUES ('HEBREW', 'שלום אבא מלך מלכה בית');
-INSERT INTO regress_sorts VALUES ('ARABIC', 'ياسر أحمد باب آدم كتاب سلمى إبراهيم ٣ 2');
-INSERT INTO regress_sorts VALUES ('BENGALI', 'কলম আম বই ইলিশ কাক');
+INSERT INTO regress_sorts VALUES ('ARABIC', 'ياسر أحمد باب آدم كتاب سلمى إبراهيم ٣ 2 تب ةا تا ىب يا');
+INSERT INTO regress_sorts VALUES ('BENGALI', 'কলম আম বই ইলিশ কাক ড়ক ডখ ডক ৰ ৱ র ল শ');
 INSERT INTO regress_sorts VALUES ('THAI_DICTIONARY', 'เกม กา แก ขา ไก่ กิน เขา ก้าง กาง');
-INSERT INTO regress_sorts VALUES ('VIETNAMESE', 'mạ mã má mả mà ma mă mâ đa da dz ơn ôn on ưa ua');
+INSERT INTO regress_sorts VALUES ('VIETNAMESE', 'mạ mã má mả mà ma mă mâ đa da dz ơn ôn on ưa ua một mua mốt môt mật mặt mạt Việt viet vua va');
 INSERT INTO regress_sorts VALUES ('INDONESIAN', 'buku apa Apa');
 INSERT INTO regress_sorts VALUES ('MALAY', 'buku apa Apa');
 INSERT INTO regress_sorts VALUES ('LATIN', 'ünus unus vir');
@@ -61,6 +61,10 @@ INSERT INTO regress_sorts VALUES ('LATIN', 'ünus unus vir');
 CREATE VIEW regress_sort_words AS SELECT name, regexp_split_to_table(words, ' ') AS w FROM regress_sorts;
 SELECT name, LISTAGG(w, ' ') WITHIN GROUP (ORDER BY NLSSORT(w, 'NLS_SORT=' || name), w COLLATE pg_catalog."C") AS words
   FROM regress_sort_words GROUP BY name ORDER BY name COLLATE pg_catalog."C";
+
+-- a capital letter with an accent is at the place of the letter without it
+SELECT name FROM regress_sorts WHERE name <> 'ICELANDIC' AND name <> 'ROMANIAN'
+  AND NOT (NLSSORT('Íb', 'NLS_SORT=' || name) < NLSSORT('Ic', 'NLS_SORT=' || name) AND NLSSORT('Ia', 'NLS_SORT=' || name) < NLSSORT('Íb', 'NLS_SORT=' || name));
 
 -- ORDER BY has the same order, and each sort has the variants _CI and _AI, whose
 -- keys never distinguish more
