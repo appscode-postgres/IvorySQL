@@ -8844,6 +8844,7 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	estate->written_lob = NULL;
 	estate->lob_argument = NULL;
 	estate->lob_in_place = false;
+	estate->called_by_sql = false;
 
 	estate->func = func;
 	estate->compile_only = false;
