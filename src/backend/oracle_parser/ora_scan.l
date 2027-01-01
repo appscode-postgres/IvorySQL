@@ -130,6 +130,7 @@ const uint16 OraScanKeywordTokens[] = {
 static void addlit(char *ytext, int yleng, ora_core_yyscan_t yyscanner);
 static void addlitchar(unsigned char ychar, ora_core_yyscan_t yyscanner);
 static char *litbufdup(ora_core_yyscan_t yyscanner);
+static bool is_json_path_operator(const char *p, char c);
 static unsigned char unescape_single_char(unsigned char c, ora_core_yyscan_t yyscanner);
 static int	process_integer_literal(const char *token, YYSTYPE *lval, int base);
 static void addunicode(char32_t c, yyscan_t yyscanner);
@@ -147,6 +148,7 @@ static void addunicode(char32_t c, yyscan_t yyscanner);
 %option 8bit
 %option never-interactive
 %option nodefault
+%option nounput
 %option noyywrap
 %option noyyalloc
 %option noyyrealloc
@@ -1250,32 +1252,14 @@ other			.
 					int			kwnum;
 					char	   *ident;
 					int			len = yyleng;
-					int			nextchar;
 
 					/*
-					 * Oracle mode: Check if identifier ends with # and is followed
-					 * by operator chars (>, -) which would make it a JSON path
-					 * operator (#>, #>>, #-). If so, push back the # so the operator
-					 * gets lexed as a whole.
-					 * This allows both "STATISTIC#" (identifier) and "json#>path"
-					 * to work without requiring spaces.
+					 * The # at the end can also begin an operator for JSON (#>,
+					 * #>>, #-), so that "json#>'{a}'" works without spaces.
 					 */
-					if (len >= 2 && yytext[len - 1] == '#')
-					{
-						/* Identifier ends with #. Peek at next character */
-						nextchar = input(yyscanner);
-						if (nextchar == '>' || nextchar == '-')
-						{
-							/* Followed by > or -, so this # starts an operator */
-							unput(nextchar);
-							yyless(len - 1);  /* Push back the # */
-						}
-						else if (nextchar != EOF)
-						{
-							/* Not an operator, keep the # as part of identifier */
-							unput(nextchar);
-						}
-					}
+					if (len >= 2 && yytext[len - 1] == '#' &&
+						is_json_path_operator(yytext + len, yyg->yy_hold_char))
+						yyless(len - 1);
 
 					SET_YYLLOC();
 
@@ -1286,7 +1270,6 @@ other			.
 					if (yyextra->special_token == ORA_TOKEN_PASSWORD &&
 						!(yyleng == 6 && pg_strncasecmp(yytext, "values", 6) == 0))
 					{
-						/* yytext may have lost its end in the check above */
 						yylval->str = pnstrdup(yytext, yyleng);
 						return IDENT;
 					}
@@ -1633,6 +1616,27 @@ unescape_single_char(unsigned char c, ora_core_yyscan_t yyscanner)
 
 			return c;
 	}
+}
+
+/*
+ * Does the # before p begin one of the operators #>, #>> and #-, or is it the
+ * end of a name as in "segment#>5" and "serial#-1"?
+ *
+ * The right operand of the operators is an array of text, so look for a string
+ * or ARRAY.  The scanner has replaced the character at p by a '\0', c is the
+ * original one.  There is another '\0' at the end of the text.
+ */
+static bool
+is_json_path_operator(const char *p, char c)
+{
+	if (c != '>' && c != '-')
+		return false;
+	p++;
+	if (c == '>' && *p == '>')
+		p++;
+	while (scanner_isspace(*p))
+		p++;
+	return *p == '\'' || pg_strncasecmp(p, "array", 5) == 0;
 }
 
 /* Skip a part of the text. */
