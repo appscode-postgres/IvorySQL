@@ -2029,6 +2029,18 @@ get_subproc_kind(FuncExpr *fexpr)
 }
 
 /*
+ * get the collection type of a pipelined function of a package, or InvalidOid
+ * if SQL doesn't know the type
+ */
+Oid
+get_subproc_collection_type(void *parent_func, int fno)
+{
+	plisql_internel_funcs_init();
+
+	return plisql_internal_funcs.get_subproc_collection_type(parent_func, fno);
+}
+
+/*
  * get subproc arginfo
  */
 int
