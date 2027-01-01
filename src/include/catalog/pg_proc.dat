@@ -3475,6 +3475,10 @@
   proname => 'pg_stop_making_pinned_objects', provolatile => 'v',
   proparallel => 'u', prorettype => 'void', proargtypes => '',
   prosrc => 'pg_stop_making_pinned_objects' },
+{ oid => '9716', descr => 'set OID counter for objects of users',
+  proname => 'pg_stop_making_initdb_objects', provolatile => 'v',
+  proparallel => 'u', prorettype => 'void', proargtypes => '',
+  prosrc => 'pg_stop_making_initdb_objects' },
 
 { oid => '1579', descr => 'I/O',
   proname => 'varbit_in', prorettype => 'varbit',

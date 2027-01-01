@@ -24,7 +24,9 @@
 #include "storage/pmsignal.h"
 #include "storage/proc.h"
 #include "storage/subsystems.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/syscache.h"
 
 
@@ -607,6 +609,19 @@ GetNewObjectId(void)
 	(TransamVariables->nextOid)++;
 	(TransamVariables->oidCount)--;
 
+	/*
+	 * If initdb has used all OIDs up to FirstNormalObjectId, it continues in
+	 * the range for more objects.  This can't happen in a standalone backend
+	 * later, because initdb leaves the counter at FirstNormalObjectId in Oracle
+	 * mode, and it doesn't come from below then.
+	 */
+	if (TransamVariables->nextOid == FirstNormalObjectId &&
+		!IsPostmasterEnvironment && database_mode == DB_ORACLE)
+	{
+		TransamVariables->nextOid = FirstExtraInitdbObjectId;
+		TransamVariables->oidCount = 0;
+	}
+
 	LWLockRelease(OidGenLock);
 
 	return result;
@@ -651,6 +666,40 @@ void
 StopGeneratingPinnedObjectIds(void)
 {
 	SetNextObjectId(FirstUnpinnedObjectId);
+}
+
+/*
+ * StopGeneratingInitdbObjectIds
+ *
+ * This is called at the end of initdb in Oracle mode (via
+ * pg_stop_making_initdb_objects()), so that the first object of a user gets
+ * FirstNormalObjectId, wherever initdb has put its own objects.
+ */
+void
+StopGeneratingInitdbObjectIds(void)
+{
+	Oid			nextOid;
+
+	if (IsPostmasterEnvironment)
+		elog(ERROR, "cannot set OID counter back anymore");
+
+	LWLockAcquire(OidGenLock, LW_EXCLUSIVE);
+
+	nextOid = TransamVariables->nextOid;
+	if (!(nextOid >= FirstUnpinnedObjectId && nextOid < FirstNormalObjectId) &&
+		!(nextOid >= FirstExtraInitdbObjectId && nextOid <= LastExtraInitdbObjectId))
+		elog(ERROR, "OID counter is at %u, which is not in a range for initdb",
+			 nextOid);
+
+	/*
+	 * The WAL may have a higher value already, so write this one, too, for a
+	 * recovery that comes before the next checkpoint.
+	 */
+	XLogPutNextOid(FirstNormalObjectId);
+	TransamVariables->nextOid = FirstNormalObjectId;
+	TransamVariables->oidCount = 0;
+
+	LWLockRelease(OidGenLock);
 }
 
 
