@@ -362,6 +362,7 @@ BuildPackageCache(void)
 	CacheRegisterSyscacheCallback(PKGOID, InvalidatePackageCacheCallback, (Datum) 0);
 	CacheRegisterSyscacheCallback(SYNONYMOID, InvalidatePackageCacheCallback, (Datum) 0);
 	CacheRegisterSyscacheCallback(TYPEOID, InvalidatePackageCacheCallback, (Datum) 0);
+	CacheRegisterSyscacheCallback(RELOID, InvalidatePackageCacheCallback, (Datum) 0);
 
 	/* Switch to correct memory context. */
 	oldcontext = MemoryContextSwitchTo(PackageCacheContext);
@@ -399,9 +400,9 @@ InvalidatePackageCacheCallback(Datum arg,
 	{
 		/*
 		 * We don't know if a synonym was used in the specification or in the
-		 * body.  The collection types used are in the same array.
+		 * body.  The collection and object types used are in the same array.
 		 */
-		if (cacheid == SYNONYMOID || cacheid == TYPEOID)
+		if (cacheid == SYNONYMOID || cacheid == TYPEOID || cacheid == RELOID)
 		{
 			for (int i = 0; i < entry->item->nsynonyms; i++)
 			{

@@ -288,9 +288,9 @@ BEGIN
   RAISE NOTICE '%', n;
 END;
 /
-NOTICE:  cannot assign a collection without string subscripts to an associative array indexed by strings
-NOTICE:  cannot assign an associative array indexed by strings to a collection of another type
-NOTICE:  cannot assign an associative array to a nested table or VARRAY
+NOTICE:  a value of collection type nt cannot be used as type st
+NOTICE:  a value of collection type st cannot be used as type nt
+NOTICE:  a value of collection type at cannot be used as type nt
 NOTICE:  {1,2}
 -- an empty constructor empties it; the others are for integer subscripts
 DECLARE

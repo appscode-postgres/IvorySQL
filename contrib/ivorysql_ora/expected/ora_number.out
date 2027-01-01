@@ -1570,7 +1570,7 @@ SELECT attname, atttypid, atttypmod FROM pg_attribute
   WHERE attrelid = (SELECT oid FROM pg_class WHERE relname LIKE 't0000045') AND attname LIKE 'a';
  attname | atttypid | atttypmod 
 ---------+----------+-----------
- a       |     9520 |        -1
+ a       |     9520 |   2490382
 (1 row)
 
 DROP TABLE t0000045;

@@ -188,6 +188,13 @@ CREATE FUNCTION aa_pipe_small(n NUMBER) RETURN pipes.t_smalls PIPELINED IS BEGIN
 /
 CREATE VIEW aa_pipe_v AS SELECT COLUMN_VALUE AS v FROM TABLE(aa_pipe(3));
 CREATE VIEW aa_pipe_v2 AS SELECT a.id, b.name, c.* FROM TABLE(pipes.f(2)) a, TABLE(aa_pipe_pkg()) b, TABLE(pipes.people) c WHERE a.id = b.id;
+-- Conversions between collection types, and expressions that keep the type
+CREATE TYPE c_other AS TABLE OF NUMBER;
+/
+CREATE TABLE aa_conv (a c_nums DEFAULT CAST(c_other(1.5, 2) AS c_nums), n NUMBER(*, 2) DEFAULT 1.256);
+CREATE VIEW aa_conv_v AS SELECT CASE WHEN n > 1 THEN a END AS a, NVL(a, c_nums()) AS b, CAST(a AS c_other) AS c, n FROM aa_conv
+UNION ALL SELECT NULL, c_nums(3), c_other(4), NULL FROM dual;
+INSERT INTO aa_conv(n) VALUES (DEFAULT);
 CREATE TABLE uses_fn (a NUMBER, b VARCHAR2(30) DEFAULT pkg.get_name(1), c VARCHAR2(10));
 CREATE VIEW uses_pkg AS SELECT id, pkg.get_name(id) nm FROM emp;
 

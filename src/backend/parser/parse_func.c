@@ -97,6 +97,8 @@ static Oid	FuncNameAsCollectionType(List *funcname);
 static Node *BuildCollectionConstructor(ParseState *pstate, Oid collType,
 										List *args, int location);
 static List *OrderConstructorArguments(Oid typeOid, List *args);
+static List *CoerceConstructorArguments(ParseState *pstate, Oid typeOid,
+										List *args);
 static Node *BuildObjectConstructorSelf(ParseState *pstate, Oid typeOid,
 										int location);
 static Node *ParseComplexProjection(ParseState *pstate, const char *funcname,
@@ -363,6 +365,7 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 
 	if (pstate->p_subprocfunc_hook != NULL)
 	{
+		pstate->p_subprocfunc_location = location;
 		fdresult = pstate->p_subprocfunc_hook(pstate, funcname, &fargs, argnames, nargs,
 											  actual_arg_types,
 											  !func_variadic, true, proc_call,
@@ -774,6 +777,8 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 		{
 			RowExpr    *row = makeNode(RowExpr);
 			Node	   *constructor;
+
+			attrs = CoerceConstructorArguments(pstate, targetType, attrs);
 
 			row->args = attrs;
 			row->row_typeid = RECORDOID;
@@ -3303,6 +3308,59 @@ OrderConstructorArguments(Oid typeOid, List *args)
 		}
 		if (natts != nused)
 			result = NIL;
+	}
+	ReleaseTupleDesc(tupdesc);
+
+	return result;
+}
+
+/*
+ * Convert the arguments of an object type's constructor to the types of the
+ * attributes, by the rules for assignments.
+ *
+ * The cast that makes the object is an explicit one.  Left to that, a string
+ * that is too long for its attribute would be cut off, and a collection of
+ * one type would be accepted for another.  An argument for which there is no
+ * assignment cast is still left to it.
+ */
+static List *
+CoerceConstructorArguments(ParseState *pstate, Oid typeOid, List *args)
+{
+	TupleDesc	tupdesc = lookup_rowtype_tupdesc(typeOid, -1);
+	List	   *result = NIL;
+	int			i = 0;
+
+	foreach_ptr(Node, arg, args)
+	{
+		Form_pg_attribute attribute;
+		Node	   *value;
+
+		while (i < tupdesc->natts && TupleDescAttr(tupdesc, i)->attisdropped)
+			i++;
+		if (i >= tupdesc->natts)
+		{
+			/* too many, the cast complains about that */
+			result = lappend(result, arg);
+			continue;
+		}
+		attribute = TupleDescAttr(tupdesc, i++);
+
+		if (different_collection_types(exprType(arg), attribute->atttypid))
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("argument \"%s\" of the constructor of object type %s is of type %s, but the attribute is of type %s",
+							NameStr(attribute->attname),
+							format_type_be(typeOid),
+							format_type_be(exprType(arg)),
+							format_type_be(attribute->atttypid)),
+					 parser_errposition(pstate, exprLocation(arg))));
+		value = coerce_to_target_type(pstate, arg, exprType(arg),
+									  attribute->atttypid,
+									  attribute->atttypmod,
+									  COERCION_ASSIGNMENT,
+									  COERCE_IMPLICIT_CAST,
+									  -1);
+		result = lappend(result, value != NULL ? value : arg);
 	}
 	ReleaseTupleDesc(tupdesc);
 

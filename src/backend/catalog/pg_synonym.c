@@ -572,10 +572,11 @@ GetSynonymUseCount(void)
  *		Which synonyms were followed since GetSynonymUseCount() returned this?
  *
  * Returns a palloc'd array of hash values, as passed to a syscache callback
- * for SYNONYMOID (or TYPEOID, see NoteCollectionTypeUse), or NULL if there are none.  A change of any other synonym
- * has no effect on the outcome of those lookups.  In particular, one that
- * takes precedence over a synonym in here has the same name, and
- * SynonymCheckNewObject() then sends an invalidation for the old one, too.
+ * for SYNONYMOID (or TYPEOID and RELOID, see NoteCollectionTypeUse and
+ * NoteObjectTypeUse), or NULL if there are none.  A change of any other synonym has no effect on the outcome of
+ * those lookups.  In particular, one that takes precedence over a synonym in
+ * here has the same name, and SynonymCheckNewObject() then sends an
+ * invalidation for the old one, too.
  */
 uint32 *
 GetSynonymsUsedSince(uint64 use_count, int *nsynonyms)
@@ -710,6 +711,19 @@ NoteCollectionTypeUse(Oid typeOid)
 	note_use(GetSysCacheHashValue1(TYPEOID, ObjectIdGetDatum(typeOid)));
 }
 
+/*
+ * NoteObjectTypeUse
+ *		The same for an object type, given the relation that has its attributes.
+ *
+ * Unlike the entry in pg_type, the one in pg_class isn't changed by a GRANT,
+ * which must not discard the state of packages.
+ */
+void
+NoteObjectTypeUse(Oid relationOid)
+{
+	note_use(GetSysCacheHashValue1(RELOID, ObjectIdGetDatum(relationOid)));
+}
+
 static void
 note_use(uint32 hashvalue)
 {
@@ -727,6 +741,8 @@ note_use(uint32 hashvalue)
 									  (Datum) 0);
 		CacheRegisterSyscacheCallback(TYPEOID, synonym_change_callback,
 									  (Datum) 0);
+		CacheRegisterSyscacheCallback(RELOID, synonym_change_callback,
+									  (Datum) 0);
 	}
 
 	entry = (SynonymUse *) hash_search(synonym_uses, &hashvalue, HASH_ENTER,
@@ -737,8 +753,8 @@ note_use(uint32 hashvalue)
 static void
 synonym_change_callback(Datum arg, SysCacheIdentifier cacheid, uint32 hashvalue)
 {
-	/* Types change all the time, think of temporary tables */
-	if (cacheid == TYPEOID && hashvalue != 0 &&
+	/* Types and relations change all the time, think of temporary tables */
+	if ((cacheid == TYPEOID || cacheid == RELOID) && hashvalue != 0 &&
 		hash_search(synonym_uses, &hashvalue, HASH_FIND, NULL) == NULL)
 		return;
 	synonym_change_count++;

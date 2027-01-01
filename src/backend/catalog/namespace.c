@@ -1794,8 +1794,13 @@ FuncnameGetCandidates(List *names, int nargs, List *argnames,
 		newResult->nargs = effective_nargs;
 		newResult->argnumbers = argnumbers;
 
-		/* maybe argtype from a package */
-		if (ORA_PARSER == compatible_db)
+		/*
+		 * Maybe an argtype from a package.  If the caller doesn't look for
+		 * certain arguments, don't compile the package: this has to work even
+		 * if something that the package needs is missing, so that the routine
+		 * can be dropped.
+		 */
+		if (ORA_PARSER == compatible_db && nargs >= 0)
 		{
 			Datum protypenames;
 			bool	isNull;

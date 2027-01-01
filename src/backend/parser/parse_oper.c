@@ -778,6 +778,13 @@ nested_table_opname(List *opname, Node *ltree, Node *rtree)
 		ereport(ERROR,
 				(errcode(ERRCODE_UNDEFINED_FUNCTION),
 				 errmsg("nested tables cannot be compared with %s", name)));
+	if (ltree && rtree &&
+		different_collection_types(exprType(ltree), exprType(rtree)))
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("values of the collection types %s and %s cannot be compared",
+						format_type_be(exprType(ltree)),
+						format_type_be(exprType(rtree)))));
 	return list_make2(makeString("pg_catalog"),
 					  makeString(name[0] == '=' ? "#=#" : "#<>#"));
 }

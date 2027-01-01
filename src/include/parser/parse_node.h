@@ -294,6 +294,8 @@ struct ParseState
 	ParseBindNameHook p_bindname_hook;
 	PreParseFuncCallHook p_pre_funccall_hook;
 	void	   *p_ref_hook_state;	/* common passthrough link for above */
+	int			p_subprocfunc_location; /* of the call p_subprocfunc_hook is
+										 * called for, or -1 */
 	uint16	    merge_on_attr_size;
 	uint8 	   *merge_on_attrno;
 	bool 		p_isVarParamState;

@@ -2119,6 +2119,7 @@ Node *
 transformColumnRefOrFunCall(ParseState *pstate, ColumnRefOrFuncCall *cref_func)
 {
 	Node *node = transformColumnRefInternal(pstate, cref_func->cref, true);
+	MemoryContext oldcontext = CurrentMemoryContext;
 
 	if (node == NULL)
 	{
@@ -2133,23 +2134,35 @@ transformColumnRefOrFunCall(ParseState *pstate, ColumnRefOrFuncCall *cref_func)
 		}
 		PG_CATCH();
 		{
-			char str[264] = {'\0'};
-			ListCell	*lc;
-			int			i = 1;
+			StringInfoData str;
+			int			sqlerrcode = geterrcode();
 
-			strcpy(str, "\"");
-			foreach(lc, cref_func->cref->fields)
-			{
-				if (i > 1)
-					strcat(str, "\".\"");
-				strcat(str, ((String *)lfirst(lc))->sval);
-				i++;
-			}
-			strcat(str, "\"");
+			/*
+			 * Only replace the message that there is no such thing, or that
+			 * the user may not know about it.  Another error, such as one in
+			 * the package that the name belongs to, is what the user has to
+			 * know.
+			 */
+			if (sqlerrcode != ERRCODE_UNDEFINED_FUNCTION &&
+				sqlerrcode != ERRCODE_UNDEFINED_TABLE &&
+				sqlerrcode != ERRCODE_UNDEFINED_COLUMN &&
+				sqlerrcode != ERRCODE_UNDEFINED_SCHEMA &&
+				sqlerrcode != ERRCODE_INSUFFICIENT_PRIVILEGE &&
+				sqlerrcode != ERRCODE_INTERNAL_ERROR)
+				PG_RE_THROW();
+
+			MemoryContextSwitchTo(oldcontext);
+			FlushErrorState();
+
+			initStringInfo(&str);
+			foreach_node(String, field, cref_func->cref->fields)
+				appendStringInfo(&str, "%s\"%s\"",
+								 foreach_current_index(field) > 0 ? "." : "",
+								 strVal(field));
 
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_NAME),
-					 errmsg("%s: invalid identifier", str),
+					 errmsg("%s: invalid identifier", str.data),
 					 parser_errposition(pstate, cref_func->cref->location)));
 		}
 		PG_END_TRY();
@@ -4262,6 +4275,16 @@ transformTypeCast(ParseState *pstate, TypeCast *tc)
 									ACL_USAGE);
 		if (aclresult != ACLCHECK_OK)
 			aclcheck_error_type(aclresult, targetType);
+
+		/* This is the way to get a collection of another type. */
+		if (different_collection_types(inputType, targetType))
+		{
+			Oid			arraytype = getBaseType(inputType);
+
+			expr = coerce_type(pstate, expr, inputType, arraytype, -1,
+							   COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+			inputType = arraytype;
+		}
 		result = coerce_to_target_type(pstate, expr, inputType,
 									   targetType, targetTypmod,
 									   COERCION_ASSIGNMENT,
