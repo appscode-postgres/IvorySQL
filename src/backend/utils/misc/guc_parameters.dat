@@ -2486,6 +2486,16 @@
   check_hook => 'check_multixact_offset_buffers',
 },
 
+{ name => 'nls_calendar', type => 'enum', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
+  short_desc => 'Compatible Oracle NLS parameter for NLS_CALENDAR.',
+  flags => 'GUC_NOT_IN_SAMPLE',
+  variable => 'nls_calendar',
+  boot_val => 'ORA_GREGORIAN',
+  options => 'nls_calendar_options',
+  check_hook => 'check_nls_calendar',
+  assign_hook => 'assign_nls_calendar',
+},
+
 { name => 'nls_currency', type => 'string', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
   short_desc => 'Compatible Oracle NLS parameter for NLS_CURRENCY.',
   flags => 'GUC_NOT_IN_SAMPLE',

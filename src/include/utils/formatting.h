@@ -52,6 +52,8 @@ typedef struct TmToChar
 	fsec_t		fsec;			/* fractional seconds */
 	const char *tzn;			/* timezone */
 	int			fsec_digits;	/* digits that FF of Oracle stands for */
+	int			era;			/* of a calendar of Oracle, from 0 */
+	int			day;			/* as date2j() gives it, only with a calendar */
 } TmToChar;
 
 #define tmtcTm(_X)	(&(_X)->tm)

@@ -454,7 +454,21 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
    </varlistentry>
 
    <varlistentry>
-    <term><literal>NLS_CALENDAR</literal>, <literal>NLS_NCHAR_CONV_EXCP</literal></term>
+    <term><literal>NLS_CALENDAR</literal></term>
+    <listitem>
+     <para>
+      <literal>GREGORIAN</literal> or one of the other calendars of
+      <productname>Oracle</productname>, see <xref
+      linkend="ivorysql-ora-nls-calendar"/>.  A change also sets
+      <literal>NLS_DATE_FORMAT</literal>: to the format that
+      <productname>Oracle</productname> documents for the calendar, or to that
+      of the territory for <literal>GREGORIAN</literal>.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>NLS_NCHAR_CONV_EXCP</literal></term>
     <listitem>
      <para>
       Only the value that <literal>NLS_SESSION_PARAMETERS</literal> shows.
@@ -815,11 +829,6 @@ SELECT field, value, source FROM nls_locale_data
     </listitem>
     <listitem>
      <para>
-      Other calendars than <literal>GREGORIAN</literal>.
-     </para>
-    </listitem>
-    <listitem>
-     <para>
       Other names than <literal>BINARY</literal>, <literal>GERMAN</literal> and
       <literal>FRENCH</literal> for <literal>NLS_SORT</literal>.
       <literal>NLS_LANGUAGE</literal> sets <literal>NLS_SORT</literal> to
@@ -834,6 +843,141 @@ SELECT field, value, source FROM nls_locale_data
     <filename>LICENSE.cldr</filename> in the documentation directory of the
     installation, as <literal>pg_config --docdir</literal> shows it.
    </para>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-nls-calendar">
+   <title>Calendars</title>
+
+   <para>
+    With <literal>NLS_CALENDAR</literal>, or the argument
+    <literal>'NLS_CALENDAR = ''Thai Buddha'''</literal> of
+    <function>TO_CHAR</function>, <function>TO_DATE</function> and the like,
+    the strings of dates are in another calendar:
+<programlisting>
+SELECT TO_CHAR(DATE '2026-01-02', 'DD Month YYYY', 'NLS_CALENDAR = ''English Hijrah''') FROM dual;
+       to_char
+---------------------
+ 13 Rajab       1447
+</programlisting>
+    The dates themselves, and functions such as <function>EXTRACT</function>,
+    <function>TRUNC</function> and <function>ADD_MONTHS</function>, stay
+    Gregorian.
+   </para>
+
+   <table id="ivorysql-ora-nls-calendars">
+    <title>Calendars</title>
+    <tgroup cols="4">
+     <colspec colname="col1" colwidth="2*"/>
+     <colspec colname="col2" colwidth="2*"/>
+     <colspec colname="col3" colwidth="2*"/>
+     <colspec colname="col4" colwidth="5*"/>
+     <thead>
+      <row>
+       <entry>Name</entry>
+       <entry>Format of dates</entry>
+       <entry>2 January 2026</entry>
+       <entry>How it is calculated</entry>
+      </row>
+     </thead>
+     <tbody>
+      <row>
+       <entry><literal>Thai Buddha</literal></entry>
+       <entry><literal>dd month EE yyyy</literal></entry>
+       <entry>2 January 2569</entry>
+       <entry>The Gregorian year and 543</entry>
+      </row>
+      <row>
+       <entry><literal>ROC Official</literal></entry>
+       <entry><literal>EEyymmdd</literal></entry>
+       <entry>year 115</entry>
+       <entry>The Gregorian year less 1911.  Dates before 1912 are an error.  As
+        <literal>YY</literal> has two digits, use <literal>YYY</literal> for
+        dates since 2011.</entry>
+      </row>
+      <row>
+       <entry><literal>Japanese Imperial</literal></entry>
+       <entry><literal>EEYYMMDD</literal></entry>
+       <entry>year 8 of Reiwa</entry>
+       <entry>A table with the first days of the eras since Meiji, from the
+        <acronym>CLDR</acronym>.  Dates before 23 October 1868 are an error.  A
+        new era needs a new release.</entry>
+      </row>
+      <row>
+       <entry><literal>Arabic Hijrah</literal>, <literal>English Hijrah</literal></entry>
+       <entry><literal>DD Month YYYY</literal></entry>
+       <entry>13 Rajab 1447</entry>
+       <entry>The tabular Islamic calendar, with the leap years and the first
+        day in <productname>Oracle</productname>'s documentation.  A calendar
+        that depends on the sight of the moon can differ by one or two
+        days.</entry>
+      </row>
+      <row>
+       <entry><literal>Persian</literal></entry>
+       <entry><literal>DD Month YYYY</literal></entry>
+       <entry>12 Dey 1404</entry>
+       <entry>A rule with a period of 33 years, from M. Heydari-Malayeri,
+        <citetitle>A concise review of the Iranian calendar</citetitle>, 2004.
+        For the years 1278 to 1498, which begin from 1899 to 2119, it gives the
+        same days as a calculation of the equinox in Tehran.  Only for 1309
+        (1930), where the equinox is less than a minute from noon, this
+        calculation is not exact enough to confirm the rule.  Other years are an
+        error.  Iran has used this calendar since 1925; earlier dates are the
+        rule applied backwards.</entry>
+      </row>
+      <row>
+       <entry><literal>Ethiopian</literal></entry>
+       <entry><literal>Month DD YYYY</literal></entry>
+       <entry>24 Tahsas 2018</entry>
+       <entry>A leap year every fourth year.  The year has a thirteenth month
+        with five or six days.</entry>
+      </row>
+     </tbody>
+    </tgroup>
+   </table>
+
+   <itemizedlist>
+    <listitem>
+     <para>
+      The Persian, Islamic and Ethiopian calendars have names for the months that
+      don't depend on <literal>NLS_DATE_LANGUAGE</literal>, but on the calendar:
+      in Persian, Arabic, English and Amharic.  The other calendars have the
+      months of the Gregorian one in the language of the session.  These names
+      and those of the eras are from the <acronym>CLDR</acronym>, and can differ
+      from those of <productname>Oracle</productname>.  If the encoding of the
+      database doesn't have their characters, the calendar is an error.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      The format element <literal>EE</literal> is the era, and
+      <literal>E</literal> its abbreviation, which is a letter for the Japanese
+      eras.  In <function>TO_DATE</function>, a Japanese date needs the era and
+      the year, and the date must be in this era.  Calendars without eras raise
+      an error.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Format elements that don't fit a calendar are an error.  For all calendars
+      but the Gregorian one these are <literal>AD</literal>,
+      <literal>BC</literal>, <literal>CC</literal>, and the weeks and years of
+      ISO 8601.  For the calendars with months of their own they are also
+      <literal>Q</literal>, <literal>WW</literal>, <literal>W</literal>,
+      <literal>DDD</literal> and <literal>RM</literal>, and for the calendars
+      with eras, except <literal>Thai Buddha</literal>, <literal>DL</literal> and
+      <literal>DS</literal>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Dates that are sent to the client as strings or come from it, also with
+      <command>COPY</command>, are in the calendar of the session, as they are
+      in its <literal>NLS_DATE_FORMAT</literal>.  The names of months of the
+      Gregorian calendar are English there.  <application>pg_dump</application>
+      and logical replication always use the Gregorian calendar.
+     </para>
+    </listitem>
+   </itemizedlist>
   </sect3>
 
   <sect3 id="ivorysql-ora-nls-file">

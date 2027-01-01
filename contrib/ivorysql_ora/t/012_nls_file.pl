@@ -268,16 +268,58 @@ my $round_trip = q{
 	END;
 	/
 };
+# Lists the calendars that can be set, too
+my $calendars = q{
+	SET client_min_messages = error;
+	DECLARE
+	  TYPE names IS TABLE OF varchar2(30);
+	  TYPE formats IS TABLE OF varchar2(50);
+	  c names := names('Japanese Imperial', 'ROC Official', 'Thai Buddha', 'Persian',
+	                   'Arabic Hijrah', 'English Hijrah', 'Ethiopian');
+	  f formats := formats('EE YY-MM-DD', 'E YYY-MM-DD', 'DD MONTH EE YYYY', 'DD Month YYYY',
+	                       'DD MON YYYY', 'DD mon YYYY', 'Month DD YYYY');
+	  d date;
+	  s varchar2(300);
+	  result varchar2(300);
+	BEGIN
+	  FOR i IN 1 .. c.count LOOP
+	    BEGIN
+	      EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_CALENDAR = ''' || c(i) || '''';
+	    EXCEPTION WHEN others THEN
+	      CONTINUE;
+	    END;
+	    result := result || c(i) || ',';
+	    FOR j IN 0 .. 30 LOOP
+	      d := to_date('2461043', 'J') + 13 * j;
+	      s := to_char(d, f(i));
+	      IF to_date(s, f(i)) <> d THEN
+	        RAISE INFO 'wrong: % %', c(i), s;
+	      END IF;
+	    END LOOP;
+	  END LOOP;
+	  RAISE INFO '%', result;
+	END;
+	/
+};
 my %languages = (
 	LATIN1 => [ 'GERMAN PORTUGUESE CATALAN', 'POLISH RUSSIAN JAPANESE' ],
 	LATIN2 => [ 'GERMAN POLISH CZECH ROMANIAN', 'FRENCH RUSSIAN TURKISH' ],
 	WIN1251 => [ 'RUSSIAN UKRAINIAN BULGARIAN', 'GERMAN GREEK' ],
 	WIN1254 => [ 'TURKISH GERMAN', 'RUSSIAN' ],
+	WIN1256 => [ 'ARABIC', 'RUSSIAN' ],
 	EUC_JP => [ 'JAPANESE RUSSIAN', 'THAI ARABIC' ],
 	EUC_KR => [ 'KOREAN', 'THAI' ],
 	WIN874 => [ 'THAI', 'JAPANESE' ],
 	EUC_TW => [ 'ENGLISH', 'THAI GREEK' ],
 	SQL_ASCII => [ 'GERMAN RUSSIAN JAPANESE ARABIC THAI', '' ]);
+# All have those with names in English
+my %calendars = (
+	WIN1256 => 'Arabic Hijrah,English Hijrah,',
+	EUC_JP => 'Japanese Imperial,ROC Official,English Hijrah,',
+	EUC_KR => 'Japanese Imperial,ROC Official,English Hijrah,',
+	EUC_TW => 'Japanese Imperial,ROC Official,English Hijrah,',
+	WIN874 => 'Thai Buddha,English Hijrah,',
+	SQL_ASCII => 'Japanese Imperial,ROC Official,Thai Buddha,Persian,Arabic Hijrah,English Hijrah,Ethiopian,');
 foreach my $encoding (sort keys %languages)
 {
 	my ($good, $bad) = map { [ split ' ', $_ ] } @{ $languages{$encoding} };
@@ -300,6 +342,9 @@ foreach my $encoding (sort keys %languages)
 	$node->psql($db, $round_trip, stderr => \$stderr, %ora);
 	$stderr =~ s/^.*INFO:  //mg;
 	is($stderr, 'done', "all names in $encoding");
+	$node->psql($db, $calendars, stderr => \$stderr, %ora);
+	$stderr =~ s/^.*INFO:  //mg;
+	is($stderr, $calendars{$encoding} // 'English Hijrah,', "calendars in $encoding");
 }
 is( $node->safe_psql(
 		'latin1', q{
@@ -325,6 +370,13 @@ $node->psql(
 	SELECT to_char(to_date('2026-03-01', 'YYYY-MM-DD'), 'DL') FROM dual;},
 	stderr => \$stderr, %ora);
 like($stderr, qr/ERROR: .*encoding "LATIN1" .* territory "JAPAN"/, 'an error for other characters');
+
+$node->psql(
+	'latin1', q{
+	ALTER SESSION SET NLS_CALENDAR = 'Thai Buddha';
+	SELECT to_char(to_date('2026-03-01', 'YYYY-MM-DD'), 'EE', 'NLS_CALENDAR = Persian') FROM dual;},
+	stderr => \$stderr, on_error_stop => 0, %ora);
+like($stderr, qr/ERROR: .*"nls_calendar".*\n.*The encoding "LATIN1" of the database/, 'a calendar that the encoding has no characters for');
 
 # Input that isn't valid doesn't match a name
 $node->psql(

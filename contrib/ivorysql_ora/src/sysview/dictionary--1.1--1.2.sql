@@ -2010,7 +2010,7 @@ FROM (VALUES
 	(3, 'NLS_CURRENCY', 'nls_currency', pg_catalog.current_setting('nls_currency')),
 	(4, 'NLS_ISO_CURRENCY', 'nls_iso_currency', pg_catalog.current_setting('nls_iso_currency')),
 	(5, 'NLS_NUMERIC_CHARACTERS', 'nls_numeric_characters', pg_catalog.current_setting('nls_numeric_characters')),
-	(6, 'NLS_CALENDAR', NULL, 'GREGORIAN'),
+	(6, 'NLS_CALENDAR', 'nls_calendar', pg_catalog.current_setting('nls_calendar')),
 	(7, 'NLS_DATE_FORMAT', 'nls_date_format', pg_catalog.current_setting('nls_date_format')),
 	(8, 'NLS_DATE_LANGUAGE', 'nls_date_language', pg_catalog.current_setting('nls_date_language')),
 	(9, 'NLS_SORT', 'nls_sort', CASE WHEN pg_catalog.current_setting('nls_sort') <> 'BINARY'

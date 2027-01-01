@@ -100,6 +100,49 @@ typedef struct OraTerritory
 	int			local;
 } OraTerritory;
 
+/* NLS_CALENDAR */
+typedef enum OraCalendar
+{
+	ORA_GREGORIAN,
+	ORA_JAPANESE_IMPERIAL,
+	ORA_ROC_OFFICIAL,
+	ORA_THAI_BUDDHA,
+	ORA_PERSIAN,
+	ORA_ARABIC_HIJRAH,
+	ORA_ENGLISH_HIJRAH,
+	ORA_ETHIOPIAN,
+} OraCalendar;
+
+#define ORA_CALENDAR_COUNT	(ORA_ETHIOPIAN + 1)
+
+/* What we know about a calendar; strings are in UTF-8 */
+typedef struct OraCalendarInfo
+{
+	const char *name;
+	const char *date_format;	/* NULL: that of the territory */
+	bool		own_months;		/* or those of the Gregorian calendar? */
+	const char *months[13];		/* the Ethiopian calendar has 13 */
+	const char *short_months[13];
+	int			neras;
+	const char *eras[5];
+	const char *short_eras[5];
+	int			era_starts[5];	/* the first day as YYYYMMDD */
+} OraCalendarInfo;
+
+extern PGDLLIMPORT const OraCalendarInfo ora_calendars[];
+
+typedef struct OraCalendarDate
+{
+	int			era;			/* from 0 */
+	int			year;
+	int			month;
+	int			day;
+} OraCalendarDate;
+
+/* ora_calendar.c */
+extern void ora_calendar_from_day(OraCalendar calendar, int jd, OraCalendarDate *date);
+extern int	ora_calendar_to_day(OraCalendar calendar, const OraCalendarDate *date);
+
 /* An obsolete name and the one that has replaced it */
 typedef struct OraNlsAlias
 {
@@ -142,9 +185,12 @@ typedef enum OraNlsNames
 	ORA_NLS_SHORT_DAY,
 	ORA_NLS_AMPM,
 	ORA_NLS_ERA,
+	/* not of a language, but of the calendar */
+	ORA_NLS_CALENDAR_ERA,
+	ORA_NLS_SHORT_CALENDAR_ERA,
 } OraNlsNames;
 
-#define ORA_NLS_NAME_KINDS	(ORA_NLS_ERA + 1)
+#define ORA_NLS_NAME_KINDS	(ORA_NLS_SHORT_CALENDAR_ERA + 1)
 
 /* The settings that a conversion between strings and other types depends on */
 typedef struct OraNls
@@ -156,6 +202,7 @@ typedef struct OraNls
 	const OraTerritory *iso_currency;
 	const char *currency;
 	const char *dual_currency;
+	OraCalendar calendar;
 } OraNls;
 
 /*
@@ -171,6 +218,7 @@ extern PGDLLIMPORT const OraNls ora_nls_default;
 extern PGDLLIMPORT char *nls_language;
 extern PGDLLIMPORT char *nls_territory;
 extern PGDLLIMPORT char *nls_date_language;
+extern PGDLLIMPORT int nls_calendar;
 extern PGDLLIMPORT char *nls_numeric_characters;
 extern PGDLLIMPORT char *nls_currency;
 extern PGDLLIMPORT char *nls_iso_currency;
@@ -182,6 +230,7 @@ extern PGDLLIMPORT char *nls_time_tz_format;
 extern const OraTerritory *ora_find_territory(const char *name);
 extern const OraLanguage *ora_find_language(const char *name);
 extern bool ora_language_fits_encoding(const OraLanguage *language);
+extern const char *ora_calendar_names(void);
 extern const char *ora_territory_hint(const char *name);
 extern void ora_nls_settings_changed(void);
 extern char *ora_nls_from_utf8(const char *str);
@@ -199,6 +248,8 @@ extern char *ora_nls_number_in(const char *str);
 extern char *ora_nls_number_out(char *str);
 extern void ora_nls_parse_param(const char *param, bool is_number, OraNls *result);
 extern Datum ora_nls_date_call(FunctionCallInfo fcinfo, PGFunction function);
+extern bool ora_nls_io_calendar(void);
+extern Datum ora_nls_io_call(FunctionCallInfo fcinfo, PGFunction function);
 
 /* use of the settings of the session */
 extern bool ora_nls_in_use(void);

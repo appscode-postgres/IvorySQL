@@ -78,6 +78,20 @@ like($expected, qr/-0044-03-15 12:00:01/, 'year BC in the source');
 like($expected, qr/part_am\|12:29:59\npart_pm\|12:30:00/,
 	'partitions in the source');
 
+# Another calendar in two of them, only while they are dumped and restored, as
+# the strings above are not in it
+$node->safe_psql(
+	$_,
+	"ALTER DATABASE $_ SET nls_calendar = 'English Hijrah'",
+	connect_to_oraport => 1)
+  foreach qw(nls_source nls_plain);
+is( $node->safe_psql(
+		'nls_source',
+		"SELECT to_char(d, 'YYYY') FROM times WHERE id = 1",
+		connect_to_oraport => 1),
+	'1445',
+	'calendar of the source');
+
 my @port = ('-p', $node->oraport);
 my $plain = "$tempdir/plain.sql";
 my $custom = "$tempdir/custom.dump";
@@ -107,6 +121,10 @@ $node->command_ok(
 		$directory
 	],
 	'parallel restore');
+$node->safe_psql(
+	'nls_plain',
+	'ALTER DATABASE nls_plain RESET nls_calendar',
+	connect_to_oraport => 1);
 for my $db (qw(nls_plain nls_custom nls_directory))
 {
 	is($node->safe_psql($db, $values, connect_to_oraport => 1),

@@ -382,7 +382,7 @@ static const struct
 	{"LDAP_SERVER_TYPE", NULL, NULL},
 	{"MODULE", env_session_info, "MODULE"},
 	{"NETWORK_PROTOCOL", env_protocol, NULL},
-	{"NLS_CALENDAR", NULL, "GREGORIAN"},
+	{"NLS_CALENDAR", env_setting, "nls_calendar"},
 	{"NLS_CURRENCY", env_setting, "nls_currency"},
 	{"NLS_DATE_FORMAT", env_setting, "nls_date_format"},
 	{"NLS_DATE_LANGUAGE", env_setting, "nls_date_language"},

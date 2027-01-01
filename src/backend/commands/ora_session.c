@@ -97,7 +97,6 @@ static const struct
 	{"error_on_overlap_time", "FALSE"},
 	{"flagger", "OFF"},
 	{"global_names", "FALSE"},
-	{"nls_calendar", "GREGORIAN"},
 	{"nls_comp", "BINARY"},
 	{"nls_nchar_conv_excp", "FALSE"},
 	{"plsql_v2_compatibility", "FALSE"},
@@ -338,6 +337,38 @@ set_sort(const char *value)
 	set_option("nls_sort", name);
 }
 
+/*
+ * NLS_CALENDAR also sets the date format that is usual for the calendar, if it
+ * is another one than before.
+ */
+static void
+set_calendar(const char *value)
+{
+	int			old_calendar = nls_calendar;
+	const OraTerritory *territory = ora_find_territory(nls_territory);
+	const char *format;
+	int			calendar;
+
+	for (calendar = 0; calendar < ORA_CALENDAR_COUNT; calendar++)
+	{
+		if (pg_strcasecmp(value, ora_calendars[calendar].name) == 0)
+			break;
+	}
+	if (calendar == ORA_CALENDAR_COUNT)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("value \"%s\" of %s is not supported", value, "NLS_CALENDAR"),
+				 errdetail("The supported values are: %s.", ora_calendar_names())));
+	set_option("nls_calendar", ora_calendars[calendar].name);
+	if (calendar == old_calendar)
+		return;
+	format = ora_calendars[calendar].date_format;
+	if (format == NULL && territory != NULL)
+		format = territory->date_format;
+	if (format != NULL)
+		set_option("nls_date_format", format);
+}
+
 /* NLS_LANGUAGE also sets NLS_DATE_LANGUAGE and NLS_SORT */
 static void
 set_language(const char *value)
@@ -556,11 +587,17 @@ ExecAlterSession(List *settings)
 		else if (pg_strcasecmp(stmt->name, "nls_language") == 0)
 			set_language(single_value(stmt));
 	}
+	foreach_node(VariableSetStmt, stmt, settings)
+	{
+		if (pg_strcasecmp(stmt->name, "nls_calendar") == 0)
+			set_calendar(single_value(stmt));
+	}
 
 	foreach_node(VariableSetStmt, stmt, settings)
 	{
 		if (pg_strcasecmp(stmt->name, "nls_territory") == 0 ||
-			pg_strcasecmp(stmt->name, "nls_language") == 0)
+			pg_strcasecmp(stmt->name, "nls_language") == 0 ||
+			pg_strcasecmp(stmt->name, "nls_calendar") == 0)
 			continue;
 		else if (pg_strcasecmp(stmt->name, "nls_sort") == 0)
 		{

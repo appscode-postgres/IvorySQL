@@ -5,7 +5,8 @@ Languages and territories of Oracle
 
 src/backend/utils/adt/ora_nls_data.c has what the values of NLS_LANGUAGE and
 NLS_TERRITORY stand for: names of months and days, formats of dates, currencies
-and so on.  It is generated from two sources:
+and so on.  It also has the names of months and eras for NLS_CALENDAR, and the
+first days of Japan's eras.  It is generated from two sources:
 
 * The Unicode Common Locale Data Repository (CLDR), in the version that the
   Makefile names.  It includes the codes of ISO 4217 and ISO 3166.  Its licence

@@ -90,6 +90,7 @@ typedef struct ViewSetting
 static const ViewSetting view_settings[] = {
 	{"nls_territory", "AMERICA", "AMERICA"},
 	{"nls_date_language", "AMERICAN", "AMERICAN"},
+	{"nls_calendar", "GREGORIAN", "GREGORIAN"},
 	{"nls_numeric_characters", ".,", ".,"},
 	{"nls_date_format", "SYYYY-MM-DD HH24:MI:SS", "YYYY-MM-DD"},
 	{"nls_timestamp_format", "SYYYY-MM-DD HH24:MI:SS.FF6", "YYYY-MM-DD HH24:MI:SS.FF6"},
