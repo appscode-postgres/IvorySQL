@@ -57,7 +57,7 @@ ch  | abc
 nv  | n-text
 d   | 01-MAR-26
 ts  | 01-MAR-26 12.11.12.123456 AM
-ts3 | 01-MAR-26 12.11.12.123000 PM
+ts3 | 01-MAR-26 12.11.12.123 PM
 tz  | 01-MAR-26 05.41.12.500000 PM +00:00
 ltz | 01-MAR-26 11.59.59.000000 AM
 ym  | +01-02
@@ -92,9 +92,9 @@ ALTER SESSION SET TIME_ZONE='Europe/Berlin' NLS_LANGUAGE='AMERICAN'  NLS_TERRITO
 CALL regress_login_check('JDBC');
 INFO:  JDBC: ok
 SELECT d, ts, ts3, tz, ltz FROM regress_login;
-     d     |              ts              |             ts3              |                 tz                  |             ltz              
------------+------------------------------+------------------------------+-------------------------------------+------------------------------
- 01-MAR-26 | 01-MAR-26 12.11.12.123456 AM | 01-MAR-26 12.11.12.123000 PM | 01-MAR-26 06.41.12.500000 PM +01:00 | 01-MAR-26 11.59.59.000000 AM
+     d     |              ts              |            ts3            |                 tz                  |             ltz              
+-----------+------------------------------+---------------------------+-------------------------------------+------------------------------
+ 01-MAR-26 | 01-MAR-26 12.11.12.123456 AM | 01-MAR-26 12.11.12.123 PM | 01-MAR-26 06.41.12.500000 PM +01:00 | 01-MAR-26 11.59.59.000000 AM
 (1 row)
 
 RESET ALL;
@@ -136,20 +136,20 @@ ALTER SESSION SET TIME_ZONE = '+02:00';
 SELECT to_char(to_timestamp('2026-03-01 10:11:12.123456', 'YYYY-MM-DD HH24:MI:SS.FF'), f) AS result, f
   FROM (VALUES ('HH24:MI:SSXFF'), ('HH24:MI:SSxff'), ('SSXFF1'), ('SSXFF2'), ('SSXFF3'), ('SSXFF4'), ('SSXFF5'),
     ('SSXFF6'), ('SSXFF7'), ('SSXFF8'), ('SSXFF9'), ('SSxFf')) AS t(f);
-     result      |       f       
------------------+---------------
- 10:11:12.123456 | HH24:MI:SSXFF
- 10:11:12.123456 | HH24:MI:SSxff
- 12.1            | SSXFF1
- 12.12           | SSXFF2
- 12.123          | SSXFF3
- 12.1234         | SSXFF4
- 12.12345        | SSXFF5
- 12.123456       | SSXFF6
- 12.1234560      | SSXFF7
- 12.12345600     | SSXFF8
- 12.123456000    | SSXFF9
- 12.123456       | SSxFf
+       result       |       f       
+--------------------+---------------
+ 10:11:12.123456000 | HH24:MI:SSXFF
+ 10:11:12.123456000 | HH24:MI:SSxff
+ 12.1               | SSXFF1
+ 12.12              | SSXFF2
+ 12.123             | SSXFF3
+ 12.1234            | SSXFF4
+ 12.12345           | SSXFF5
+ 12.123456          | SSXFF6
+ 12.1234560         | SSXFF7
+ 12.12345600        | SSXFF8
+ 12.123456000       | SSXFF9
+ 12.123456000       | SSxFf
 (12 rows)
 
 SELECT to_char(to_timestamp_tz('2026-03-01 10:11:12 -08:00', 'YYYY-MM-DD HH24:MI:SS TZR'), 'DD HH24:MI TZR|TZD|tzr') AS result FROM dual;
@@ -180,9 +180,9 @@ ERROR:  ORA-01830: date format picture ends before converting entire input strin
 SELECT to_timestamp('10:11:12:5', 'HH24:MI:SSXFF') FROM dual;
 ERROR:  ORA-01830: date format picture ends before converting entire input string
 SELECT to_char(to_timestamp('10:11:12.', 'HH24:MI:SSXFF'), 'HH24:MI:SSXFF') AS r FROM dual;
-        r        
------------------
- 10:11:12.000000
+         r          
+--------------------
+ 10:11:12.000000000
 (1 row)
 
 SELECT to_timestamp('10:11:12 5', 'FXHH24:MI:SSXFF') FROM dual;

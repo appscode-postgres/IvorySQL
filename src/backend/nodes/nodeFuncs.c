@@ -24,8 +24,10 @@
 #include "nodes/pathnodes.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
+#include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_nls.h"
 #include "utils/packagecache.h"
 #include "utils/syscache.h"
 
@@ -332,14 +334,108 @@ exprType(const Node *expr)
 	return type;
 }
 
+/* Is this one of Oracle's types TIMESTAMP [WITH [LOCAL] TIME ZONE]? */
+bool
+is_ora_timestamp(Oid type)
+{
+	return type == ORATIMESTAMPOID || type == ORATIMESTAMPTZOID ||
+		type == ORATIMESTAMPLTZOID;
+}
+
+/*
+ * ora_timestamp_typmod -
+ *	  the precision of the largest of these values, those of other types aside,
+ *	  or -1 if it isn't known from any of them
+ *
+ * A value without a typmod can have six digits, but not more.
+ */
+static int32
+ora_timestamp_typmod(const List *args)
+{
+	int32		result = -1;
+	bool		unknown = false;
+	ListCell   *lc;
+
+	foreach(lc, args)
+	{
+		const Node *arg = (const Node *) lfirst(lc);
+		int32		typmod;
+
+		if (arg != NULL && IsA(arg, TargetEntry))
+			arg = (const Node *) ((const TargetEntry *) arg)->expr;
+		if (arg == NULL || !is_ora_timestamp(exprType(arg)) ||
+			(IsA(arg, Const) && ((const Const *) arg)->constisnull))
+			continue;
+		typmod = exprTypmod(arg);
+		if (typmod < 0)
+			unknown = true;
+		result = Max(result, typmod);
+	}
+	return (unknown && result >= 0) ? Max(result, 6) : result;
+}
+
+/*
+ * ora_timestamp_func_typmod -
+ *	  the precision of a TIMESTAMP that a function or an aggregate returns
+ *
+ * As in Oracle, it is 9 for strings that are converted, and that of the
+ * arguments for functions that only choose one of them, or its time zone.
+ * LOCALTIMESTAMP and CURRENT_TIMESTAMP can have it as their argument.
+ */
+static int32
+ora_timestamp_func_typmod(Oid funcid, const List *args)
+{
+	static const char *const same[] = {
+		"any_value", "first_value", "lag", "last_value", "lead", "max", "min",
+		"nth_value", "oratimestamp_oratimestampltz", "oratimestamp_oratimestamptz",
+		"oratimestampltz_oratimestamp", "oratimestampltz_oratimestamptz",
+		"oratimestamptz_oratimestamp", "oratimestamptz_oratimestampltz",
+		"sys_extract_utc", "timezone"
+	};
+	static const char *const nine[] = {
+		"from_tz", "ora_to_timestamp_or_default", "ora_to_timestamp_tz_or_default",
+		"to_timestamp", "to_timestamp_tz"
+	};
+	Oid			namespace = get_func_namespace(funcid);
+	char	   *name;
+	int32		result = -1;
+
+	if (namespace != PG_SYS_NAMESPACE && namespace != PG_CATALOG_NAMESPACE)
+		return -1;
+	name = get_func_name(funcid);
+	for (int i = 0; i < lengthof(nine); i++)
+	{
+		if (strcmp(name, nine[i]) == 0)
+			result = 9;
+	}
+	for (int i = 0; i < lengthof(same); i++)
+	{
+		if (strcmp(name, same[i]) == 0)
+			result = ora_timestamp_typmod(args);
+	}
+	if ((strcmp(name, "localtimestamp") == 0 || strcmp(name, "current_timestamp") == 0) &&
+		list_length(args) == 1 && IsA(linitial(args), Const))
+	{
+		const Const *precision = linitial_node(Const, args);
+
+		if (precision->consttype == INT4OID && !precision->constisnull &&
+			DatumGetInt32(precision->constvalue) >= 0 &&
+			DatumGetInt32(precision->constvalue) <= 9)
+			result = DatumGetInt32(precision->constvalue);
+	}
+	pfree(name);
+	return result;
+}
+
 /*
  * ora_common_typmod -
  *	  the typmod that all the results of a CASE or COALESCE agree on, or -1
  *
  * As in Oracle, a NULL doesn't count: NVL(c, NULL) has the precision of c.
  * (The planner drops the NULL, and then has to keep the typmod seen here.)
+ * A TIMESTAMP has the largest precision of them.
  */
-static int32
+int32
 ora_common_typmod(const List *results, Oid resulttype)
 {
 	int32		typmod = -1;
@@ -358,12 +454,16 @@ ora_common_typmod(const List *results, Oid resulttype)
 			continue;
 		if (exprType(result) != resulttype)
 			return -1;
+		if (is_ora_timestamp(resulttype))
+			continue;
 		resulttypmod = exprTypmod(result);
 		if (resulttypmod < 0 || (typmod >= 0 && resulttypmod != typmod))
 			return -1;
 		typmod = resulttypmod;
 	}
 
+	if (is_ora_timestamp(resulttype))
+		return ora_timestamp_typmod(results);
 	return typmod;
 }
 
@@ -397,7 +497,31 @@ exprTypmod(const Node *expr)
 				/* Be smart about length-coercion functions... */
 				if (exprIsLengthCoercion(expr, &coercedTypmod))
 					return coercedTypmod;
+
+				if (is_ora_timestamp(((const FuncExpr *) expr)->funcresulttype))
+				{
+					const FuncExpr *fexpr = (const FuncExpr *) expr;
+
+					if (fexpr->funcid == F_ORA_NLS_CALL)
+						return exprTypmod(ora_nls_original(unconstify(FuncExpr *, fexpr)));
+					return ora_timestamp_func_typmod(fexpr->funcid, fexpr->args);
+				}
 			}
+			break;
+		case T_Aggref:
+			if (is_ora_timestamp(((const Aggref *) expr)->aggtype))
+				return ora_timestamp_func_typmod(((const Aggref *) expr)->aggfnoid,
+												 ((const Aggref *) expr)->args);
+			break;
+		case T_WindowFunc:
+			if (is_ora_timestamp(((const WindowFunc *) expr)->wintype))
+				return ora_timestamp_func_typmod(((const WindowFunc *) expr)->winfnoid,
+												 ((const WindowFunc *) expr)->args);
+			break;
+		case T_OpExpr:
+			/* adding or subtracting an interval */
+			if (is_ora_timestamp(((const OpExpr *) expr)->opresulttype))
+				return 9;
 			break;
 		case T_NamedArgExpr:
 			return exprTypmod((Node *) ((const NamedArgExpr *) expr)->arg);
@@ -579,6 +703,9 @@ exprTypmod(const Node *expr)
 				Oid			minmaxtype = mexpr->minmaxtype;
 				int32		typmod;
 				ListCell   *arg;
+
+				if (is_ora_timestamp(minmaxtype))
+					return ora_common_typmod(mexpr->args, minmaxtype);
 
 				if (exprType((Node *) linitial(mexpr->args)) != minmaxtype)
 					return -1;

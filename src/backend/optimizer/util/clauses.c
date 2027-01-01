@@ -25,6 +25,7 @@
 #include "catalog/pg_class.h"
 #include "catalog/pg_inherits.h"
 #include "catalog/pg_language.h"
+#include "catalog/pg_namespace.h"
 #include "catalog/pg_operator.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
@@ -87,6 +88,7 @@ typedef struct
 	int			nargs;
 	List	   *args;
 	int		   *usecounts;
+	bool		keep_precision; /* see keep_timestamp_typmod */
 } substitute_actual_parameters_context;
 
 typedef struct
@@ -181,13 +183,15 @@ static Expr *evaluate_function(Oid funcid, Oid result_type, int32 result_typmod,
 							   bool funcvariadic,
 							   HeapTuple func_tuple,
 							   eval_const_expressions_context *context);
-static Expr *inline_function(Oid funcid, Oid result_type, Oid result_collid,
+static Expr *inline_function(Oid funcid, Oid result_type, int32 result_typmod,
+							 Oid result_collid,
 							 Oid input_collid, List *args,
 							 bool funcvariadic,
 							 HeapTuple func_tuple,
 							 eval_const_expressions_context *context);
+static Node *keep_timestamp_typmod(Node *expr, int32 typmod);
 static Node *substitute_actual_parameters(Node *expr, int nargs, List *args,
-										  int *usecounts);
+										  int *usecounts, bool keep_precision);
 static Node *substitute_actual_parameters_mutator(Node *node,
 												  substitute_actual_parameters_context *context);
 static void sql_inline_error_callback(void *arg);
@@ -3338,7 +3342,7 @@ eval_const_expressions_mutator(Node *node,
 				 * as a separate function.
 				 */
 				simple = simplify_function(expr->opfuncid,
-										   expr->opresulttype, -1,
+										   expr->opresulttype, exprTypmod(node),
 										   expr->opcollid,
 										   expr->inputcollid,
 										   &args,
@@ -5222,7 +5226,8 @@ simplify_function(Oid funcid, Oid result_type, int32 result_typmod,
 	}
 
 	if (!newexpr && allow_non_const)
-		newexpr = inline_function(funcid, result_type, result_collid,
+		newexpr = inline_function(funcid, result_type, result_typmod,
+								  result_collid,
 								  input_collid, args, funcvariadic,
 								  func_tuple, context);
 
@@ -5999,7 +6004,8 @@ evaluate_function(Oid funcid, Oid result_type, int32 result_typmod,
  * simplify the function.
  */
 static Expr *
-inline_function(Oid funcid, Oid result_type, Oid result_collid,
+inline_function(Oid funcid, Oid result_type, int32 result_typmod,
+				Oid result_collid,
 				Oid input_collid, List *args,
 				bool funcvariadic,
 				HeapTuple func_tuple,
@@ -6261,7 +6267,9 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 	if (context->root != NULL)
 		newexpr = ora_nls_apply(newexpr);	/* the rest of the query has it */
 	newexpr = substitute_actual_parameters(newexpr, funcform->pronargs,
-										   args, usecounts);
+										   args, usecounts,
+										   funcform->pronamespace != PG_SYS_NAMESPACE &&
+										   funcform->pronamespace != PG_CATALOG_NAMESPACE);
 
 	/* Now check for parameter usage */
 	i = 0;
@@ -6335,6 +6343,8 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 		}
 	}
 
+	newexpr = keep_timestamp_typmod(newexpr, result_typmod);
+
 	/*
 	 * Since there is now no trace of the function in the plan tree, we must
 	 * explicitly record the plan's dependency on the function.
@@ -6364,17 +6374,34 @@ fail:
 }
 
 /*
+ * An expression that takes the place of another one in a function must not have
+ * another precision, if it is a TIMESTAMP of Oracle: TO_CHAR shows it.  The
+ * arguments of the system's own functions keep theirs, as with 'x' || column.
+ */
+static Node *
+keep_timestamp_typmod(Node *expr, int32 typmod)
+{
+	Oid			type = exprType(expr);
+
+	if (!is_ora_timestamp(type) || exprTypmod(expr) == typmod)
+		return expr;
+	return applyRelabelType(copyObject(expr), type, typmod, InvalidOid,
+							COERCE_IMPLICIT_CAST, -1, false);
+}
+
+/*
  * Replace Param nodes by appropriate actual parameters
  */
 static Node *
 substitute_actual_parameters(Node *expr, int nargs, List *args,
-							 int *usecounts)
+							 int *usecounts, bool keep_precision)
 {
 	substitute_actual_parameters_context context;
 
 	context.nargs = nargs;
 	context.args = args;
 	context.usecounts = usecounts;
+	context.keep_precision = keep_precision;
 
 	return substitute_actual_parameters_mutator(expr, &context);
 }
@@ -6399,6 +6426,9 @@ substitute_actual_parameters_mutator(Node *node,
 
 		/* Select the appropriate actual arg and replace the Param with it */
 		/* We don't need to copy at this time (it'll get done later) */
+		if (context->keep_precision)
+			return keep_timestamp_typmod(list_nth(context->args, param->paramid - 1),
+										 param->paramtypmod);
 		return list_nth(context->args, param->paramid - 1);
 	}
 	return expression_tree_mutator(node, substitute_actual_parameters_mutator, context);
@@ -6882,6 +6912,21 @@ inline_sql_function_in_from(PlannerInfo *root,
 	 */
 	querytree = linitial_node(Query, querytree_list);
 
+	if (querytree->setOperations == NULL)
+	{
+		int			attno = 0;
+
+		foreach_node(TargetEntry, tle, querytree->targetList)
+		{
+			if (!tle->resjunk)
+				tle->expr = (Expr *)
+					keep_timestamp_typmod((Node *) tle->expr,
+										  rettupdesc && attno < rettupdesc->natts ?
+										  TupleDescAttr(rettupdesc, attno)->atttypmod : -1);
+			attno++;
+		}
+	}
+
 	return querytree;
 }
 
@@ -6939,7 +6984,7 @@ substitute_actual_parameters_in_from_mutator(Node *node,
 			 */
 			result = copyObject(list_nth(context->args, param->paramid - 1));
 			IncrementVarSublevelsUp(result, context->sublevels_up, 0);
-			return result;
+			return keep_timestamp_typmod(result, param->paramtypmod);
 		}
 	}
 	return expression_tree_mutator(node,

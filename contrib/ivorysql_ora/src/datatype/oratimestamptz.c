@@ -122,15 +122,7 @@ anytimestamp_typmodin(bool istz, ArrayType *ta)
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg("TIMESTAMP(%d)%s precision must not be negative",
 						*tl, (istz ? " WITH TIME ZONE" : ""))));
-	if (*tl > MAX_TIMESTAMP_PRECISION && *tl <= ORACLE_MAX_TIMESTAMP_PRECISION)
-	{
-		ereport(WARNING,
-				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-				 errmsg("TIMESTAMP(%d)%s effective number of fractional seconds is 6, the part of excess is 0",
-						*tl, (istz ? " WITH TIME ZONE" : ""))));
-		typmod = *tl;
-	}
-	else if (*tl > ORACLE_MAX_TIMESTAMP_PRECISION)
+	if (*tl > ORACLE_MAX_TIMESTAMP_PRECISION)
 	{
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
@@ -251,15 +243,7 @@ oratimestamptz_out(PG_FUNCTION_ARGS)
 
 	if (strcmp(nls_timestamp_tz_format, "pg") != 0)
 	{
-		char	   *result;
-		text	   *date_str;
-
-		date_str = DatumGetTextP(DirectFunctionCall2(timestamptz_to_char,
-													 TimestampTzGetDatum(timestamp),
-													 PointerGetDatum(cstring_to_text(nls_timestamp_tz_format))));
-
-		result = text_to_cstring(date_str);
-		PG_RETURN_CSTRING(result);
+		PG_RETURN_CSTRING(ora_timestamp_output(fcinfo, true, nls_timestamp_tz_format));
 	}
 	else
 		return DirectFunctionCall1(timestamptz_out, TimestampTzGetDatum(timestamp));

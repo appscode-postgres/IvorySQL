@@ -114,7 +114,7 @@ SELECT pg_get_viewdef('view_use.v1');
      d,                                                                                                     +
      1.5 AS n,                                                                                              +
      '2026-01-02 00:00:00'::date AS d2,                                                                     +
-     '2026-01-02 03:04:05.678000'::timestamp(6) AS ts,                                                      +
+     '2026-01-02 03:04:05.678000'::timestamp(9) AS ts,                                                      +
      '+01 00:00:00'::interval day(2) to second(0) AS i,                                                     +
      'a\b'::text AS s                                                                                       +
     FROM view_use.base                                                                                      +

@@ -1653,9 +1653,9 @@ select to_date('-2022-09-21','syyyy-mm-dd') from dual;
 (1 row)
 
 select to_timestamp('-20220314121313222','syyyy/mm/dd hh:mi:ss:ff') from dual;
-        to_timestamp        
-----------------------------
- 2022-03-14 12:13:13.222000
+         to_timestamp          
+-------------------------------
+ 2022-03-14 12:13:13.222000000
 (1 row)
 
 select to_timestamp_tz('-2022-08-22 10:13:18. 1516 -08:00','SYYYY/MM/DD HH:MI:SS:ff TZH:TZM') from dual;
@@ -2000,7 +2000,6 @@ CREATE TABLE timestp_tb(timestp_clo timestamp(7));
 WARNING:  TIMESTAMP(7) effective number of fractional seconds is 6, the part of excess is 0
 LINE 1: CREATE TABLE timestp_tb(timestp_clo timestamp(7));
                                             ^
-WARNING:  TIMESTAMP(7) effective number of fractional seconds is 6, the part of excess is 0
 insert into timestp_tb values ('2022-08-19 03.37.05 PM');
 select * from timestp_tb;
          timestp_clo          

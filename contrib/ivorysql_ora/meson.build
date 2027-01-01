@@ -182,6 +182,7 @@ tests += {
       'client_login',
       'ora_context',
       'nls_german_french',
+      'ora_timestamp_digits',
       'ora_number_text',
       'ora_number_parallel',
       'ora_driver_sql',

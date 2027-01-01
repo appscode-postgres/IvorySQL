@@ -1053,77 +1053,28 @@ oradate_to_char3(PG_FUNCTION_ARGS)
 	return ora_nls_date_call(fcinfo, oradate_to_char2);
 }
 
+static Datum
+timestamp_to_varchar(FunctionCallInfo fcinfo, bool tz, const text *fmt)
+{
+	text	   *result = ora_timestamp_to_char(PG_GETARG_INT64(0), tz, fmt,
+											   ora_argument_digits(fcinfo),
+											   PG_GET_COLLATION());
+
+	if (result == NULL)
+		PG_RETURN_NULL();
+	PG_RETURN_TEXT_P(result);
+}
+
 Datum
 oratimestamp_to_char1(PG_FUNCTION_ARGS)
 {
-	Timestamp	dt = PG_GETARG_TIMESTAMP(0);
-	text	   *fmt = cstring_to_text(nls_timestamp_format),
-			   *res;
-	TmToChar	tmtc;
-	struct pg_tm pgtm;
-	struct pg_tm *tm;
-
-	int			thisdate;
-	VarChar    *vres;
-
-	if ((VARSIZE(fmt) - VARHDRSZ) <= 0 || TIMESTAMP_NOT_FINITE(dt))
-		PG_RETURN_NULL();
-
-	ORA_ZERO_tmtc(&tmtc);
-	tm = &pgtm;
-	ORA_ZERO_tm(tm);
-
-	if (timestamp2tm(dt, NULL, tm, &tmtcFsec(&tmtc), NULL, NULL) != 0)
-		ereport(ERROR,
-				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-				 errmsg("timestamp out of range")));
-
-	thisdate = date2j(tm->tm_year, tm->tm_mon, tm->tm_mday);
-	tm->tm_wday = (thisdate + 1) % 7;
-	tm->tm_yday = thisdate - date2j(tm->tm_year, 1, 1) + 1;
-
-	COPY_tm(tmtcTm(&tmtc), tm);
-	if (!(res = datetime_to_char_body(&tmtc, fmt, false, PG_GET_COLLATION())))
-		PG_RETURN_NULL();
-
-	vres = (VarChar *) res;
-	PG_RETURN_VARCHAR_P(vres);
+	return timestamp_to_varchar(fcinfo, false, cstring_to_text(nls_timestamp_format));
 }
 
 Datum
 oratimestamp_to_char2(PG_FUNCTION_ARGS)
 {
-	Timestamp	dt = PG_GETARG_TIMESTAMP(0);
-	text	   *fmt = PG_GETARG_TEXT_P(1),
-			   *res;
-	TmToChar	tmtc;
-	struct pg_tm pgtm;
-	struct pg_tm *tm;
-	int			thisdate;
-	VarChar    *vres;
-
-	if ((VARSIZE(fmt) - VARHDRSZ) <= 0 || TIMESTAMP_NOT_FINITE(dt))
-		PG_RETURN_NULL();
-
-	ORA_ZERO_tmtc(&tmtc);
-	ORA_ZERO_tm(&pgtm);
-	tm = &pgtm;
-
-	if (timestamp2tm(dt, NULL, tm, &tmtcFsec(&tmtc), NULL, NULL) != 0)
-		ereport(ERROR,
-				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-				 errmsg("timestamp out of range")));
-
-	thisdate = date2j(tm->tm_year, tm->tm_mon, tm->tm_mday);
-	tm->tm_wday = (thisdate + 1) % 7;
-	tm->tm_yday = thisdate - date2j(tm->tm_year, 1, 1) + 1;
-
-	COPY_tm(tmtcTm(&tmtc), tm);
-	if (!(res = datetime_to_char_body(&tmtc, fmt, false, PG_GET_COLLATION())))
-		PG_RETURN_NULL();
-
-	vres = (VarChar *) res;
-	PG_RETURN_VARCHAR_P(vres);
+	return timestamp_to_varchar(fcinfo, false, PG_GETARG_TEXT_PP(1));
 }
 
 Datum
@@ -1135,27 +1086,13 @@ oratimestamp_to_char3(PG_FUNCTION_ARGS)
 Datum
 oratimestamptz_to_char1(PG_FUNCTION_ARGS)
 {
-	TimestampTz dt = PG_GETARG_TIMESTAMP(0);
-	VarChar    *res;
-
-	res = DatumGetVarCharP(DirectFunctionCall2(timestamptz_to_char,
-											   TimestampGetDatum(dt),
-											   PointerGetDatum(cstring_to_text(nls_timestamp_tz_format))));
-
-	PG_RETURN_VARCHAR_P(res);
+	return timestamp_to_varchar(fcinfo, true, cstring_to_text(nls_timestamp_tz_format));
 }
 
 Datum
 oratimestamptz_to_char2(PG_FUNCTION_ARGS)
 {
-	TimestampTz dt = PG_GETARG_TIMESTAMP(0);
-	text	   *fmt = PG_GETARG_TEXT_P(1);
-	VarChar    *res;
-
-	res = DatumGetVarCharP(DirectFunctionCall2(timestamptz_to_char,
-											   TimestampGetDatum(dt),
-											   PointerGetDatum(fmt)));
-	PG_RETURN_VARCHAR_P(res);
+	return timestamp_to_varchar(fcinfo, true, PG_GETARG_TEXT_PP(1));
 }
 
 Datum
@@ -1167,28 +1104,13 @@ oratimestamptz_to_char3(PG_FUNCTION_ARGS)
 Datum
 oratimestampltz_to_char1(PG_FUNCTION_ARGS)
 {
-	TimestampTz dt = PG_GETARG_TIMESTAMP(0);
-	text	   *res;
-
-	res = DatumGetTextP(DirectFunctionCall2(timestamptz_to_char,
-											TimestampGetDatum(dt),
-											PointerGetDatum(cstring_to_text(nls_timestamp_format))));
-
-	PG_RETURN_VARCHAR_P(res);
+	return timestamp_to_varchar(fcinfo, true, cstring_to_text(nls_timestamp_format));
 }
 
 Datum
 oratimestampltz_to_char2(PG_FUNCTION_ARGS)
 {
-	TimestampTz dt = PG_GETARG_TIMESTAMP(0);
-	text	   *fmt = PG_GETARG_TEXT_P(1);
-	text	   *res;
-
-	res = DatumGetTextP(DirectFunctionCall2(timestamptz_to_char,
-											TimestampGetDatum(dt),
-											PointerGetDatum(fmt)));
-
-	PG_RETURN_VARCHAR_P(res);
+	return timestamp_to_varchar(fcinfo, true, PG_GETARG_TEXT_PP(1));
 }
 
 Datum

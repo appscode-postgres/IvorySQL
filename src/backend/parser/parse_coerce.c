@@ -2448,6 +2448,11 @@ select_common_typmod(ParseState *pstate, List *exprs, Oid common_type)
 	bool		first = true;
 	int32		result = -1;
 
+	/* Of values with different precisions, a TIMESTAMP has the largest one */
+	if (common_type == ORATIMESTAMPOID || common_type == ORATIMESTAMPTZOID ||
+		common_type == ORATIMESTAMPLTZOID)
+		return ora_common_typmod(exprs, common_type);
+
 	foreach(lc, exprs)
 	{
 		Node	   *expr = (Node *) lfirst(lc);

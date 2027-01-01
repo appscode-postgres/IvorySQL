@@ -41,6 +41,7 @@
 #include "miscadmin.h"
 #include "regex/regex.h"
 #include "utils/builtins.h"
+#include "utils/formatting.h"
 #include "utils/fmgrprotos.h"
 #include "utils/memutils.h"
 #include "utils/numeric.h"
@@ -2707,20 +2708,20 @@ ora_ascii(PG_FUNCTION_ARGS)
 			Timestamp 	val = PG_GETARG_TIMESTAMP(0);
 			text       *timestamp_str;
 
-			timestamp_str = DatumGetTextP(DirectFunctionCall2(timestamp_to_char, 
-			  							  TimestampGetDatum(val),
-								          PointerGetDatum(cstring_to_text(nls_timestamp_format))));
-			str = text_to_cstring(timestamp_str);
+			timestamp_str = ora_timestamp_to_char(val, false,
+												  cstring_to_text(nls_timestamp_format),
+												  ora_argument_digits(fcinfo), InvalidOid);
+			str = timestamp_str ? text_to_cstring(timestamp_str) : NULL;
             break;
 		}
 		case ORATIMESTAMPTZOID: {
 			TimestampTz val = PG_GETARG_TIMESTAMPTZ(0);
 			text       *timestamptz_str;
 			
-			timestamptz_str = DatumGetTextP(DirectFunctionCall2(timestamptz_to_char, 
-											 TimestampTzGetDatum(val),
-											 PointerGetDatum(cstring_to_text(nls_timestamp_tz_format))));
-			str = text_to_cstring(timestamptz_str);
+			timestamptz_str = ora_timestamp_to_char(val, true,
+													cstring_to_text(nls_timestamp_tz_format),
+													ora_argument_digits(fcinfo), InvalidOid);
+			str = timestamptz_str ? text_to_cstring(timestamptz_str) : NULL;
             break;
 		}
 
