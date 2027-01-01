@@ -61,7 +61,7 @@ CREATE TRIGGER ct_call2 BEFORE DELETE ON ct_t CALL ct_p(1, 'del');
 /
 INSERT INTO ct_t VALUES (7, 'seven');
 DELETE FROM ct_t;
-SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname LIKE 'ct_call%';
+SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname LIKE 'ct_call%' ORDER BY tgname;
 CREATE TRIGGER ct_call3 BEFORE DELETE ON ct_t CALL ct_p(1, :x.y);
 /
 CREATE TRIGGER ct_call3 BEFORE DELETE ON ct_t CALL ct_nop(1);
@@ -398,7 +398,7 @@ CREATE TRIGGER ze FOR INSERT OR UPDATE ON z1 FOLLOWS zd WHEN (NEW.id > 2) COMPOU
 \x
 SELECT trigger_name, trigger_type, triggering_event, when_clause, description, action_type, trigger_body, before_statement bs, before_row br, after_row ar, after_statement "as", instead_of_row ir FROM user_triggers WHERE table_name = 'Z1' ORDER BY 1;
 \x
-SELECT * FROM user_trigger_ordering;
+SELECT * FROM user_trigger_ordering ORDER BY trigger_name, referenced_trigger_name;
 SELECT trigger_name, event_manipulation, action_order, action_condition, left(action_statement, 20), action_orientation, action_timing FROM information_schema.triggers WHERE event_object_table = 'z1' ORDER BY 1, 2, 7, 6;
 
 -- A foreign key that makes changes after the last section
