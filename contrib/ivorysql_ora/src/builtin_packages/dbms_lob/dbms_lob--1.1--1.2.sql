@@ -30,6 +30,15 @@ CREATE FUNCTION sys.nls_charset_name(sys.number) RETURNS sys.oravarcharbyte
 AS 'MODULE_PATHNAME', 'ora_nls_charset_name'
 LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
+/* CONVERT(string, destination [, source]).  The parser keeps the type CLOB. */
+CREATE FUNCTION sys.convert(pg_catalog.text, pg_catalog.text) RETURNS sys.oravarcharbyte
+AS 'MODULE_PATHNAME', 'ora_convert'
+LANGUAGE C STABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.convert(pg_catalog.text, pg_catalog.text, pg_catalog.text) RETURNS sys.oravarcharbyte
+AS 'MODULE_PATHNAME', 'ora_convert'
+LANGUAGE C STABLE PARALLEL SAFE;
+
 /* The functions behind the package.  Amounts and offsets start with 1. */
 CREATE FUNCTION sys._ora_lob_substr(pg_catalog.bytea, sys.number, sys.number) RETURNS pg_catalog.bytea
 AS 'MODULE_PATHNAME', 'ora_lob_substr'

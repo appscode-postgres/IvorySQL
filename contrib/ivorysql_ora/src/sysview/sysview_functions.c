@@ -402,11 +402,11 @@ ora_dict_type_size(PG_FUNCTION_ARGS)
 			}
 			break;
 		case INT2OID:
+		case INT4OID:
+			/* SMALLINT and INTEGER are NUMBER(*,0), without a precision */
 			length = 22;
-			precision = 5;
 			has_scale = true;
 			break;
-		case INT4OID:
 		case OIDOID:
 			length = 22;
 			precision = 10;

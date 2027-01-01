@@ -95,3 +95,25 @@ drop view conv_view;
 select count(*) from (select level l from dual connect by level <= 2000) where to_number(to_char(l*37,'XXXXXX'),'XXXXXX') = l*37
   and to_number(to_char(l*3.17,'$99,999.99'),'$99,999.99') = l*3.17;
 \pset null ''
+
+-- CONVERT
+SELECT CONVERT('Ä Ê Í Õ Ø A B C D E €', 'US7ASCII') AS ascii, CONVERT('Ññ ç Ǻ Å', 'us7ascii', 'AL32UTF8') AS letters,
+  CONVERT('日本', 'US7ASCII') AS none, CONVERT('abc', 'WE8ISO8859P1') AS same, CONVERT('äöü', 'UTF8', 'AL32UTF8') AS utf8 FROM dual;
+-- a string that was stored in a wrong character set
+SELECT CONVERT('ä', 'AL32UTF8', 'WE8ISO8859P1') AS twice, CONVERT('Ã¤', 'WE8ISO8859P1') AS repaired, CONVERT('grÃ¼n', 'WE8MSWIN1252', 'AL32UTF8') AS repaired2 FROM dual;
+SELECT CONVERT('ä', 'WE8ISO8859P1') FROM dual;
+SELECT CONVERT('ä', 'KLINGON') FROM dual;
+SELECT CONVERT('ä', 'AL16UTF16') FROM dual;
+SELECT CONVERT(NULL, 'US7ASCII') AS a, CONVERT('a', NULL) AS b, CONVERT('a', 'UTF8', NULL) AS c, CONVERT('', 'UTF8') AS d FROM dual;
+CREATE TABLE regress_convert (v varchar2(20), c char(5), l clob, s varchar2(20));
+INSERT INTO regress_convert VALUES ('é', 'è', 'ê', 'US7ASCII');
+SELECT CONVERT(v, s) AS v, CONVERT(c, s) || '.' AS c, CONVERT(l, s) AS l, pg_typeof(CONVERT(v, s)) AS tv, pg_typeof(CONVERT(c, s)) AS tc, pg_typeof(CONVERT(l, s)) AS tl FROM regress_convert;
+DECLARE
+  x varchar2(20) := CONVERT('Élan', 'US7ASCII');
+  y clob := 'Ünder';
+BEGIN
+  y := CONVERT(y, 'US7ASCII', 'UTF8');
+  RAISE NOTICE '% %', x, y;
+END;
+/
+DROP TABLE regress_convert;

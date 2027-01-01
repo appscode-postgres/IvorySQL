@@ -119,3 +119,68 @@ SELECT INSTR('abc def', 'a', -5, 3) AS a, INSTR('äöäö', 'ä', -2, 3) AS b,
  0 | 0 | 0 | 0 | 1 | 1 | 1 | 0
 (1 row)
 
+-- these are a NUMBER, with its digits
+SELECT MONTHS_BETWEEN(DATE '1995-02-02', DATE '1995-01-01') AS months, pg_typeof(MONTHS_BETWEEN(DATE '1995-02-02', DATE '1995-01-01')) AS type FROM dual;
+                  months                  |  type  
+------------------------------------------+--------
+ 1.03225806451612903225806451612903225806 | number
+(1 row)
+
+SELECT MONTHS_BETWEEN(TO_DATE('2026-03-15 18:00:00', 'YYYY-MM-DD HH24:MI:SS'), DATE '2026-01-14') AS later,
+  MONTHS_BETWEEN(DATE '2026-01-14', TO_DATE('2026-03-15 18:00:00', 'YYYY-MM-DD HH24:MI:SS')) AS earlier,
+  MONTHS_BETWEEN(TO_DATE('2026-03-15 18:00:00', 'YYYY-MM-DD HH24:MI:SS'), DATE '2026-01-15') AS same_day,
+  MONTHS_BETWEEN(DATE '2026-02-28', DATE '2025-12-31') AS last_days, MONTHS_BETWEEN(DATE '2026-02-28', DATE '2025-12-30') AS not_last,
+  MONTHS_BETWEEN(NULL, SYSDATE) AS none FROM dual;
+                  later                   |                  earlier                  | same_day | last_days |                 not_last                 | none 
+------------------------------------------+-------------------------------------------+----------+-----------+------------------------------------------+------
+ 2.05645161290322580645161290322580645161 | -2.05645161290322580645161290322580645161 | 2        | 2         | 1.93548387096774193548387096774193548387 | 
+(1 row)
+
+CREATE TABLE regress_ranks AS SELECT level AS id, TRUNC(SQRT(level)) AS v, MOD(level, 2) AS p FROM dual CONNECT BY level <= 7;
+SELECT id, v, PERCENT_RANK() OVER (ORDER BY v) AS pr, CUME_DIST() OVER (ORDER BY v) AS cd,
+  PERCENT_RANK() OVER (PARTITION BY p ORDER BY v DESC) AS pr_p, CUME_DIST() OVER (PARTITION BY p ORDER BY v DESC) AS cd_p
+  FROM regress_ranks ORDER BY id;
+ id | v | pr  |                     cd                     |                    pr_p                    |                    cd_p                    
+----+---+-----+--------------------------------------------+--------------------------------------------+--------------------------------------------
+ 1  | 1 | 0   | 0.4285714285714285714285714285714285714286 | 0.6666666666666666666666666666666666666667 | 1
+ 2  | 1 | 0   | 0.4285714285714285714285714285714285714286 | 1                                          | 1
+ 3  | 1 | 0   | 0.4285714285714285714285714285714285714286 | 0.6666666666666666666666666666666666666667 | 1
+ 4  | 2 | 0.5 | 1                                          | 0                                          | 0.6666666666666666666666666666666666666667
+ 5  | 2 | 0.5 | 1                                          | 0                                          | 0.5
+ 6  | 2 | 0.5 | 1                                          | 0                                          | 0.6666666666666666666666666666666666666667
+ 7  | 2 | 0.5 | 1                                          | 0                                          | 0.5
+(7 rows)
+
+SELECT DISTINCT pg_typeof(PERCENT_RANK() OVER (ORDER BY v)) AS pr, pg_typeof(CUME_DIST() OVER (ORDER BY v)) AS cd FROM regress_ranks;
+   pr   |   cd   
+--------+--------
+ number | number
+(1 row)
+
+SELECT PERCENT_RANK() OVER (ORDER BY v) AS pr, CUME_DIST() OVER (ORDER BY v) AS cd FROM regress_ranks WHERE id = 1;
+ pr | cd 
+----+----
+ 0  | 1
+(1 row)
+
+SELECT COUNT(*) AS different FROM (SELECT PERCENT_RANK() OVER (ORDER BY v) AS a, pg_catalog.percent_rank() OVER (ORDER BY v) AS b,
+  CUME_DIST() OVER (ORDER BY v) AS c, pg_catalog.cume_dist() OVER (ORDER BY v) AS d FROM (SELECT MOD(level * 7919, 1000) AS v FROM dual CONNECT BY level <= 5000) t) t
+  WHERE ABS(a - b) > 0.000000001 OR ABS(c - d) > 0.000000001;
+ different 
+-----------
+         0
+(1 row)
+
+DROP TABLE regress_ranks;
+-- other types than NUMBER in the dictionary: INTEGER and SMALLINT have no precision
+CREATE TABLE regress_ints (i INTEGER, s SMALLINT, n NUMBER(5), m NUMBER);
+SELECT column_name, data_type, data_length, data_precision, data_scale, char_length FROM user_tab_columns WHERE table_name = 'REGRESS_INTS' ORDER BY column_id;
+ column_name | data_type | data_length | data_precision | data_scale | char_length 
+-------------+-----------+-------------+----------------+------------+-------------
+ I           | NUMBER    | 22          |                | 0          | 0
+ S           | NUMBER    | 22          |                | 0          | 0
+ N           | NUMBER    | 22          | 5              | 0          | 0
+ M           | NUMBER    | 22          |                |            | 0
+(4 rows)
+
+DROP TABLE regress_ints;

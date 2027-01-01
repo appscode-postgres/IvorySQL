@@ -2657,6 +2657,17 @@ VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
    </listitem>
    <listitem>
     <para>
+     <function>CONVERT</function> knows the character sets of
+     <function>NLS_CHARSET_ID</function> except those of UTF-16.  Its result is a
+     string of the database, so it is an error if its bytes aren't valid in the
+     character set of the database.  A letter with an accent becomes the letter in
+     <literal>US7ASCII</literal>, and every other character that isn't in the
+     destination a question mark.  <productname>Oracle</productname> can have
+     another replacement.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
      <function>NLSSORT</function> supports the sorts
      <literal>BINARY</literal>, <literal>BINARY_CI</literal>,
      <literal>BINARY_AI</literal>, <literal>GERMAN</literal> and
