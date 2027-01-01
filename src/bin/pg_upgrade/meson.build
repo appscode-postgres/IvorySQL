@@ -87,6 +87,7 @@ tests += {
     'tests': [
       't/oracle/001_oracle_objects.pl',
       't/oracle/002_number_text.pl',
+      't/oracle/003_initdb_oids.pl',
     ],
   },
 }

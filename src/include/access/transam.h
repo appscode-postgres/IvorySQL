@@ -179,6 +179,12 @@ FullTransactionIdAdvance(FullTransactionId *dest)
  *		during normal multiuser operation.  (We force the generator up to
  *		16384 as soon as we are in normal operation.)
  *
+ *		In Oracle mode, initdb makes more objects than there are OIDs up to
+ *		16383.  The generator continues at 2100000000 then, and initdb sets it
+ *		to 16384 at the end.  So the objects of the next version never have OIDs
+ *		that pg_upgrade needs for the first objects of users.  These OIDs are
+ *		below 2^31, since some clients keep an OID in a signed integer.
+ *
  * The choices of 8000, 10000 and 12000 are completely arbitrary, and can be
  * moved if we run low on OIDs in any category.  Changing the macros below,
  * and updating relevant documentation (see bki.sgml and RELEASE_CHANGES),
@@ -196,6 +202,9 @@ FullTransactionIdAdvance(FullTransactionId *dest)
 #define FirstGenbkiObjectId		10000
 #define FirstUnpinnedObjectId	12000
 #define FirstNormalObjectId		16384
+/* for more objects of initdb in Oracle mode, see above */
+#define FirstExtraInitdbObjectId	2100000000
+#define LastExtraInitdbObjectId		2100999999
 /* 1."MinTypeObjectId" specifies the minimum value
  *  to assign an OID to a new data type in IvorySQL
  * 2."MaxTypeObjectId" specifies the maximum value
@@ -362,6 +371,7 @@ extern void AdvanceOldestClogXid(TransactionId oldest_datfrozenxid);
 extern bool ForceTransactionIdLimitUpdate(void);
 extern Oid	GetNewObjectId(void);
 extern void StopGeneratingPinnedObjectIds(void);
+extern void StopGeneratingInitdbObjectIds(void);
 
 #ifdef USE_ASSERT_CHECKING
 extern void AssertTransactionIdInAllowableRange(TransactionId xid);

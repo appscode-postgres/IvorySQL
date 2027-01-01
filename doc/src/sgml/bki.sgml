@@ -463,6 +463,16 @@
     automatically-assigned OIDs are not considered stable, and may change
     from one installation to another.
    </para>
+
+   <para>
+    In Oracle mode, <application>initdb</application> creates more objects
+    than fit below 16384.  The others get OIDs from
+    <symbol>FirstExtraInitdbObjectId</symbol> (2100000000).  At the end,
+    <application>initdb</application> sets the OID counter to 16384.  So a
+    new version can have more such objects, and
+    <application>pg_upgrade</application> can still keep the OIDs of the
+    objects that users have created.
+   </para>
   </sect2>
 
   <sect2 id="system-catalog-oid-references">

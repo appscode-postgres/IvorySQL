@@ -3334,6 +3334,10 @@ initialize_data_directory(void)
 
 	make_ivorysql(cmdfd);
 
+	/* This must come last, since the next object gets the first OID for users. */
+	if (database_mode == DB_ORACLE)
+		PG_CMD_PUTS("SELECT pg_stop_making_initdb_objects();\n\n");
+
 	PG_CMD_CLOSE();
 	termPQExpBuffer(&cmd);
 
