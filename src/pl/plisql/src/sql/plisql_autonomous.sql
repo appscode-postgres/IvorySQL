@@ -1162,3 +1162,81 @@ DROP FUNCTION test_trigger;
 DROP PACKAGE BODY test_pkg;
 DROP PACKAGE test_pkg;
 DROP TABLE autonomous_test;
+--
+-- The values of bind arguments of an autonomous block
+--
+CREATE TABLE bind_log (a int, s varchar2(300));
+CREATE TYPE bind_obj AS OBJECT (a int, s varchar2(300));
+/
+CREATE TYPE bind_list AS TABLE OF varchar2(300);
+/
+CREATE PACKAGE bind_pkg IS
+  TYPE r IS RECORD (a int, s varchar2(300));
+  TYPE l IS TABLE OF varchar2(300);
+  TYPE m IS TABLE OF varchar2(300) INDEX BY varchar2(10);
+END;
+/
+CREATE PROCEDURE bind_all(pragma varchar2, work varchar2) IS
+  v varchar2(300) := 'abc'; c clob; n number := 1.5; d date := DATE '2026-01-02'; i int := 7;
+  r raw(200) := '0102'; o bind_obj := bind_obj(1, 'x'); iv INTERVAL DAY TO SECOND;
+  l bind_list := bind_list('p'); pl bind_pkg.l := bind_pkg.l('q'); rec bind_pkg.r;
+  head varchar2(300) := 'DECLARE ' || pragma || ' BEGIN '; tail varchar2(300) := work || ' END;';
+BEGIN
+  EXECUTE IMMEDIATE head || ':1 := :1 || rpad(''-'', 200, ''x''); :2 := rpad(''clob'', 250, ''y''); :3 := :3 * 1234567890123456789012345678901234567; :4 := :4 + 1; :5 := :5 + 1;' || tail
+    USING IN OUT v, OUT c, IN OUT n, IN OUT d, IN OUT i;
+  RAISE NOTICE '% % % % % % %', length(v), substr(v, 1, 6), length(c), substr(c, 1, 6), n, d, i;
+  EXECUTE IMMEDIATE head || ':1 := utl_raw.copies(:1, 50); :2.s := rpad(''o'', 260, ''z''); :2.a := 9; :3 := INTERVAL ''1 02:03:04'' DAY TO SECOND;' || tail
+    USING IN OUT r, IN OUT o, OUT iv;
+  RAISE NOTICE '% % % % %', length(r), o.a, length(o.s), substr(o.s, 255), iv;
+  rec.a := 1;
+  EXECUTE IMMEDIATE 'DECLARE l bind_list := :1; pl bind_pkg.l := :2; ' || pragma || ' BEGIN l.EXTEND; l(2) := rpad(''e'', 270, ''w''); :1 := l; pl.EXTEND; pl(2) := rpad(''f'', 280, ''w''); :2 := pl; :3.a := 2; :3.s := rpad(''r'', 290, ''s'');' || tail
+    USING IN OUT l, IN OUT pl, IN OUT rec;
+  RAISE NOTICE '% % % % % % % %', l.count, l(1), length(l(2)), pl.count, pl(1), length(pl(2)), rec.a, length(rec.s);
+  EXECUTE IMMEDIATE head || ':1 := NULL; :2 := NULL;' || tail USING OUT v, OUT c;
+  RAISE NOTICE '% %', v IS NULL, c IS NULL;
+END;
+/
+CALL bind_all('', '');
+CALL bind_all('PRAGMA AUTONOMOUS_TRANSACTION;', '');
+CALL bind_all('PRAGMA AUTONOMOUS_TRANSACTION;', ' INSERT INTO bind_log VALUES (1, ''x''); COMMIT;');
+CALL bind_all('PRAGMA AUTONOMOUS_TRANSACTION;', ' INSERT INTO bind_log VALUES (2, ''x''); ROLLBACK;');
+SELECT a, count(*) FROM bind_log GROUP BY a;
+-- No values after an error
+DECLARE v varchar2(300) := 'before';
+BEGIN EXECUTE IMMEDIATE 'DECLARE PRAGMA AUTONOMOUS_TRANSACTION; BEGIN :1 := rpad(''a'', 100, ''b''); INSERT INTO bind_log VALUES (5, :1); END;' USING IN OUT v;
+EXCEPTION WHEN OTHERS THEN RAISE NOTICE '% % %', SQLCODE, SQLERRM, v; END;
+/
+-- Results and arguments of autonomous routines
+CREATE FUNCTION bind_f_list RETURN bind_list IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN RETURN bind_list(rpad('a', 200, 'b'), 'c'); END;
+/
+CREATE FUNCTION bind_f_obj RETURN bind_obj IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN RETURN bind_obj(3, rpad('a', 200, 'b')); END;
+/
+CREATE FUNCTION bind_f_clob RETURN clob IS PRAGMA AUTONOMOUS_TRANSACTION; c clob;
+BEGIN INSERT INTO bind_log VALUES (6, rpad('a', 200, 'b')); SELECT s INTO c FROM bind_log WHERE a = 6; DELETE FROM bind_log WHERE a = 6; COMMIT; RETURN c; END;
+/
+CREATE PROCEDURE bind_out(v OUT varchar2, c IN OUT clob, l OUT bind_list, m OUT bind_pkg.m, r OUT bind_pkg.r) IS PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN v := rpad('v', 200, 'b'); c := c || rpad('c', 300, 'b'); l := bind_list(rpad('l', 210, 'b')); m('y') := rpad('m', 220, 'b'); r.s := rpad('r', 230, 'b'); END;
+/
+DECLARE l bind_list; o bind_obj; c clob; r bind_pkg.r; m bind_pkg.m; v varchar2(300);
+BEGIN
+  l := bind_f_list(); o := bind_f_obj(); c := bind_f_clob(); RAISE NOTICE '% % % % %', l.count, length(l(1)), o.a, length(o.s), length(c);
+  bind_out(v, c, l, m, r); RAISE NOTICE '% % % % %', length(v), length(c), length(l(1)), length(m('y')), length(r.s);
+END;
+/
+SELECT length(bind_f_clob()), (bind_f_obj()).a, (bind_f_list())[2] FROM dual;
+-- From the client
+VARIABLE v varchar2(300)
+VARIABLE n number
+EXEC :v := 'in'; :n := 3
+DECLARE PRAGMA AUTONOMOUS_TRANSACTION; BEGIN :v := :v || rpad('a', 50, 'b'); :n := :n * 12345678901234567890; INSERT INTO bind_log VALUES (8, :v); COMMIT; END;
+/
+PRINT v n
+DROP PROCEDURE bind_all;
+DROP PROCEDURE bind_out;
+DROP FUNCTION bind_f_list;
+DROP FUNCTION bind_f_obj;
+DROP FUNCTION bind_f_clob;
+DROP PACKAGE bind_pkg;
+DROP TYPE bind_obj;
+DROP TYPE bind_list;
+DROP TABLE bind_log;
