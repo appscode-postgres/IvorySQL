@@ -138,18 +138,25 @@ COPY t FROM stdin WITH (ROW_NUMBERS);
 7000000000	40	a	b
 \.
 COPY t FROM stdin WITH (ROW_NUMBERS, FORMAT binary);
+\.
 COPY t FROM stdin WITH (ROW_NUMBERS, HEADER match);
+\.
 COPY t FROM stdin WITH (ROW_NUMBERS, DEFAULT 'x');
+\.
 COPY t FROM stdin WITH (ROW_NUMBERS, ROW_NUMBERS);
+\.
 COPY t TO stdout WITH (ROW_NUMBERS);
 COPY refs FROM stdin WITH (ROW_NUMBERS);
+\.
 COPY w8 FROM stdin WITH (ROW_NUMBERS);
+\.
 -- only the owner can choose the numbers
 CREATE USER regress_rowid_copy;
 GRANT USAGE ON SCHEMA rowid_copy TO regress_rowid_copy;
 GRANT ALL ON t TO regress_rowid_copy;
 SET ROLE regress_rowid_copy;
 COPY t FROM stdin WITH (ROW_NUMBERS);
+\.
 RESET ROLE;
 
 -- Foreign tables have no row numbers

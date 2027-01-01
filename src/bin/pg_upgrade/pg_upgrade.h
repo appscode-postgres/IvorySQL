@@ -143,6 +143,12 @@ extern bool pg_cluster_within_oracle_mode;
 #define DEFAULT_CHAR_SIGNEDNESS_CAT_VER 202502212
 
 /*
+ * B-tree indexes on character and on the interval types of Oracle mode don't
+ * use deduplication since this catalog version, see char_indexes.c
+ */
+#define CHAR_DEDUPLICATION_CAT_VER 202701072
+
+/*
  * Each relation is represented by a relinfo structure.
  */
 typedef struct
@@ -223,6 +229,7 @@ typedef struct
 	char	   *db_ctype;
 	char		db_collprovider;
 	char	   *db_locale;
+	char	   *db_icu_rules;
 	int			db_encoding;
 } DbLocaleInfo;
 
@@ -502,6 +509,7 @@ void		cleanup_output_dirs(void);
 void		prep_status(const char *fmt, ...) pg_attribute_printf(1, 2);
 void		prep_status_progress(const char *fmt, ...) pg_attribute_printf(1, 2);
 unsigned int str2uint(const char *str);
+uint64		str2uint64(const char *str);
 
 
 /* version.c */
@@ -515,6 +523,9 @@ void		report_extension_updates(ClusterInfo *cluster);
 
 /* multixact_rewrite.c */
 MultiXactOffset rewrite_multixacts(MultiXactId from_multi, MultiXactId to_multi);
+
+/* char_indexes.c */
+void		check_for_char_indexes(ClusterInfo *cluster, bool check_mode);
 
 /* number_text.c */
 void		check_for_number_text(ClusterInfo *cluster);

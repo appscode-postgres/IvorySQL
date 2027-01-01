@@ -6,10 +6,9 @@
 #include "btree_gist.h"
 #include "btree_utils_num.h"
 #include "utils/builtins.h"
+#include "utils/fmgrprotos.h"
+#include "utils/rel.h"
 #include "utils/timestamp.h"
-
-
-#define SAMESIGN(a,b)	(((a) < 0) == ((b) < 0))
 
 
 typedef struct
@@ -120,53 +119,6 @@ dsinterval_cmp(PG_FUNCTION_ARGS)
 	PG_RETURN_INT32(dsinterval_cmp_internal(interval1, interval2));
 }
 
-/*
- * '-' operator function
- * left operand = interval day to second
- * right operand = interval day to second
- */
-static Datum
-dsinterval_mi(PG_FUNCTION_ARGS)
-{
-	Interval   *span1 = PG_GETARG_INTERVAL_P(0);
-	Interval   *span2 = PG_GETARG_INTERVAL_P(1);
-	Interval   *result;
-	TimeOffset	span1_usecs;
-	TimeOffset	span2_usecs;
-
-	span1_usecs = span1->time;
-	span1_usecs += span1->day * INT64CONST(24) * USECS_PER_HOUR;
-
-	span2_usecs = span2->time;
-	span2_usecs += span2->day * INT64CONST(24) * USECS_PER_HOUR;
-
-	result = (Interval *) palloc(sizeof(Interval));
-
-	/*
-	 * Compatible oracle
-	 * For Interval day to second, the field of datetime 'YEAR' 'MONTH' will be zero.
-	 * Recompute the value of result->day and result->time.
-	 */
-	result->month = 0;
-	result->day = (span1_usecs - span2_usecs) / USECS_PER_DAY;
-	result->time = (span1_usecs - span2_usecs) % USECS_PER_DAY;
-
-	/* overflow check copied from int4mi */
-	if (!SAMESIGN(span1->day, span2->day) &&
-		!SAMESIGN(result->day, span1->day))
-		ereport(ERROR,
-				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-				 errmsg("interval out of range")));
-
-	if (!SAMESIGN(span1->time, span2->time) &&
-		!SAMESIGN(result->time, span1->time))
-		ereport(ERROR,
-				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-				 errmsg("interval out of range")));
-
-	PG_RETURN_INTERVAL_P(result);
-}
-
 static bool
 gbt_dsintvgt(const void *a, const void *b, FmgrInfo *flinfo)
 {
@@ -221,14 +173,25 @@ gbt_dsintvkey_cmp(const void *a, const void *b, FmgrInfo *flinfo)
 static double
 intr2num(const Interval *i)
 {
-	return INTERVAL_TO_SEC(i);
+	if (INTERVAL_IS_NOEND(i))
+		return get_float8_infinity();
+	else if (INTERVAL_IS_NOBEGIN(i))
+		return -get_float8_infinity();
+	else
+		return INTERVAL_TO_SEC(i);
 }
 
 static float8
 gbt_dsintv_dist(const void *a, const void *b, FmgrInfo *flinfo)
 {
-	(void) flinfo;		/* not used */
-	return fabs(intr2num((const Interval *) a) - intr2num((const Interval *) b));
+	double		da = intr2num((const Interval *) a);
+	double		db = intr2num((const Interval *) b);
+
+	/* Inf - Inf would yield NaN, but we want to return zero instead */
+	if (da == db)
+		return 0.0;
+	else
+		return fabs(da - db);
 }
 
 /*
@@ -255,29 +218,55 @@ static const gbtree_ninfo tinfo =
 };
 
 
-static Interval *
-abs_dsinterval(Interval *a)
-{
-	static Interval zero = {0, 0, 0};
-
-	if (DatumGetBool(DirectFunctionCall2(dsinterval_lt,
-										 IntervalPGetDatum(a),
-										 IntervalPGetDatum(&zero))))
-		a = DatumGetIntervalP(DirectFunctionCall1(interval_um,
-												  IntervalPGetDatum(a)));
-
-	return a;
-}
-
 PG_FUNCTION_INFO_V1(dsinterval_dist);
 Datum
 dsinterval_dist(PG_FUNCTION_ARGS)
 {
-	Datum		diff = DirectFunctionCall2(dsinterval_mi,
-										   PG_GETARG_DATUM(0),
-										   PG_GETARG_DATUM(1));
+	Interval   *a = PG_GETARG_INTERVAL_P(0);
+	Interval   *b = PG_GETARG_INTERVAL_P(1);
+	Interval   *result = palloc_object(Interval);
+	int64		days = (int64) a->day - b->day;
+	int64		usecs;
 
-	PG_RETURN_INTERVAL_P(abs_dsinterval(DatumGetIntervalP(diff)));
+	/*
+	 * Return the absolute value of the difference.  This is only used for
+	 * ordering, so that we must not throw an out-of-range error here: a
+	 * distance that doesn't fit is reported as the largest possible one.
+	 */
+	days += a->time / USECS_PER_DAY - b->time / USECS_PER_DAY;
+	usecs = a->time % USECS_PER_DAY - b->time % USECS_PER_DAY;
+	days += usecs / USECS_PER_DAY;
+	usecs %= USECS_PER_DAY;
+
+	/* make both parts have the same sign */
+	if (days > 0 && usecs < 0)
+	{
+		days--;
+		usecs += USECS_PER_DAY;
+	}
+	else if (days < 0 && usecs > 0)
+	{
+		days++;
+		usecs -= USECS_PER_DAY;
+	}
+
+	if (days < 0 || usecs < 0)
+	{
+		days = -days;
+		usecs = -usecs;
+	}
+
+	if (days > PG_INT32_MAX)
+	{
+		days = PG_INT32_MAX;
+		usecs = USECS_PER_DAY - 1;
+	}
+
+	result->month = 0;
+	result->day = (int32) days;
+	result->time = usecs;
+
+	PG_RETURN_INTERVAL_P(result);
 }
 
 
@@ -417,7 +406,7 @@ gbt_dsintv_penalty(PG_FUNCTION_ARGS)
 	inew[0] = intr2num(&newentry->lower);
 	inew[1] = intr2num(&newentry->upper);
 
-	penalty_num(result, iorg[0], iorg[1], inew[0], inew[1]);
+	float_penalty_num(result, iorg[0], iorg[1], inew[0], inew[1]);
 
 	PG_RETURN_POINTER(result);
 }

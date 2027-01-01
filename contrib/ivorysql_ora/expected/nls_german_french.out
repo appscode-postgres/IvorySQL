@@ -523,9 +523,11 @@ DETAIL:  The supported values are BINARY, GERMAN and FRENCH.
 ALTER SESSION SET NLS_TIME_FORMAT = 'HH24:MI:SS NN';
 ERROR:  ORA-01821: date format not recognized
 SELECT ora_nls_call(NULL);
-ERROR:  cannot accept a value of type internal
+ERROR:  function ora_nls_call(unknown) does not exist
 LINE 1: SELECT ora_nls_call(NULL);
-                            ^
+               ^
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- PostgreSQL mode doesn't change
 SET ivorysql.compatible_mode = pg;
 SELECT 1.5 || '' AS n, to_char(1234.5, '9G999D9') AS f, to_char('2026-03-02'::pg_catalog.date, 'DAY') AS d, '2.5'::numeric AS i;

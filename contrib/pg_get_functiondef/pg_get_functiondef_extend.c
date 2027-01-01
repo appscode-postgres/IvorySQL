@@ -80,7 +80,10 @@ Datum pg_get_functiondef_extend(PG_FUNCTION_ARGS)
 		funcctx = SRF_FIRSTCALL_INIT();
 		old_context = MemoryContextSwitchTo(funcctx->multi_call_memory_ctx);
 
-		arguments_raw = PG_GETARG_ARRAYTYPE_P(0);
+		if (PG_ARGISNULL(0))
+			arguments_raw = construct_empty_array(TEXTOID);
+		else
+			arguments_raw = PG_GETARG_ARRAYTYPE_P(0);
 		deconstruct_array_builtin((ArrayType *)arguments_raw, TEXTOID, &arguments, NULL, &count_of_arguments);
 
 		info = (FunctionInfo)palloc0(sizeof(struct FunctionInfoData));

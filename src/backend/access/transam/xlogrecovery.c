@@ -388,7 +388,6 @@ static int	XLogFileReadAnyTLI(XLogSegNo segno, XLogSource source);
 
 static bool CheckForStandbyTrigger(void);
 static void SetPromoteIsTriggered(void);
-static bool HotStandbyActiveInReplay(void);
 
 static void SetCurrentChunkStartTime(TimestampTz xtime);
 static void SetLatestXTime(TimestampTz xtime);
@@ -468,6 +467,15 @@ InitWalRecovery(ControlFileData *ControlFile, bool *wasShutdown_ptr,
 	bool		backupFromStandby = false;
 
 	dbstate_at_startup = ControlFile->state;
+
+	/*
+	 * A startup process always starts with an inconsistent database. Set the
+	 * flag accordingly, even if it was inherited from a postmaster that had
+	 * already marked the database as consistent. This keeps the invariant
+	 * local to the startup process without requiring every fork path to clear
+	 * the flag.
+	 */
+	reachedConsistency = false;
 
 	/*
 	 * Initialize on the assumption we want to recover to the latest timeline
@@ -2140,6 +2148,7 @@ CheckTablespaceDirectory(void)
 							   PG_TBLSPC_DIR),
 					 errhint("Remove those directories, or set \"allow_in_place_tablespaces\" to ON transiently to let recovery complete.")));
 	}
+	FreeDir(dir);
 }
 
 /*
@@ -2464,7 +2473,12 @@ verifyBackupPageConsistency(XLogReaderState *record)
 			continue;
 		}
 
-		Assert(XLogRecHasBlockImage(record, block_id));
+		/*
+		 * Blocks registered with REGBUF_NO_CHANGE may have no image, see
+		 * XLogRecordAssemble().  Nothing to compare for these.
+		 */
+		if (!XLogRecHasBlockImage(record, block_id))
+			continue;
 
 		if (XLogRecBlockImageApply(record, block_id))
 		{
@@ -4482,6 +4496,32 @@ CheckPromoteSignal(void)
 }
 
 /*
+ * Has hot standby initialization started pg_subtrans?
+ */
+bool
+RecoverySubtransInitialized(void)
+{
+	bool		result;
+
+	SpinLockAcquire(&XLogRecoveryCtl->info_lck);
+	result = XLogRecoveryCtl->SharedRecoverySubtransInitialized;
+	SpinLockRelease(&XLogRecoveryCtl->info_lck);
+
+	return result;
+}
+
+/*
+ * Remember that hot standby initialization has started pg_subtrans.
+ */
+void
+SetRecoverySubtransInitialized(void)
+{
+	SpinLockAcquire(&XLogRecoveryCtl->info_lck);
+	XLogRecoveryCtl->SharedRecoverySubtransInitialized = true;
+	SpinLockRelease(&XLogRecoveryCtl->info_lck);
+}
+
+/*
  * Wake up startup process to replay newly arrived WAL, or to notice that
  * failover has been requested.
  */
@@ -4534,7 +4574,7 @@ HotStandbyActive(void)
  * Like HotStandbyActive(), but to be used only in WAL replay code,
  * where we don't need to ask any other process what the state is.
  */
-static bool
+bool
 HotStandbyActiveInReplay(void)
 {
 	Assert(AmStartupProcess() || !IsPostmasterEnvironment);

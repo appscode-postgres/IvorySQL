@@ -1159,15 +1159,15 @@ select * from bindvar_test;
 -- error, cannot use input host variables to supply SQL keywords or the names of database objects or data definition statements. 
 select * from :y;
 ERROR:  syntax error at or near ":y"
-LINE 1: select * from get_parameter_description('select * from :y;')...
+LINE 1: select * from pg_catalog.get_parameter_description('select *...
                       ^
 :z * from bindvar_test;
 ERROR:  syntax error at or near ":z"
-LINE 1: select * from get_parameter_description(':z * from bindvar_t...
+LINE 1: select * from pg_catalog.get_parameter_description(':z * fro...
         ^
 drop table :y;
 ERROR:  syntax error at or near ":y"
-LINE 1: select * from get_parameter_description('drop table :y;');
+LINE 1: select * from pg_catalog.get_parameter_description('drop tab...
                    ^
 drop table bindvar_test;
 -- Referencing bind variables in functions or procedures as input or output host variable.

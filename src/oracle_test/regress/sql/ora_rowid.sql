@@ -261,3 +261,7 @@ select * from v1;
 
 drop view v1;
 drop table t2;
+
+-- The types must not have a version, which would differ in another cluster
+SELECT count(*) FROM pg_attribute
+  WHERE attrelid IN (SELECT typrelid FROM pg_type WHERE oid IN (9538, 9539)) AND attoptions IS NOT NULL;

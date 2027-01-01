@@ -124,19 +124,30 @@ sched_metadata_owner(void)
 	return owner;
 }
 
-static void
+/*
+ * Switch to the metadata owner.  The queries must not find operators or
+ * functions of the caller, so search_path is set, too.  Returns the GUC nest
+ * level for sched_restore().
+ */
+static int
 sched_escalate(Oid *save_userid, int *save_sec_context)
 {
+	int			save_nestlevel = NewGUCNestLevel();
+
 	GetUserIdAndSecContext(save_userid, save_sec_context);
 	SetUserIdAndSecContext(sched_metadata_owner(),
 						   *save_sec_context |
 						   SECURITY_LOCAL_USERID_CHANGE |
 						   SECURITY_RESTRICTED_OPERATION);
+	RestrictSearchPath();
+
+	return save_nestlevel;
 }
 
 static void
-sched_restore(Oid save_userid, int save_sec_context)
+sched_restore(Oid save_userid, int save_sec_context, int save_nestlevel)
 {
+	AtEOXact_GUC(false, save_nestlevel);
 	SetUserIdAndSecContext(save_userid, save_sec_context);
 }
 
@@ -150,10 +161,11 @@ sched_meta_dml(const char *sql, int nargs, Oid *argtypes, Datum *values,
 {
 	Oid			save_userid;
 	int			save_sec_context;
+	int			save_nestlevel;
 	int			rc;
 	uint64		processed;
 
-	sched_escalate(&save_userid, &save_sec_context);
+	save_nestlevel = sched_escalate(&save_userid, &save_sec_context);
 
 	rc = SPI_execute_with_args(sql, nargs, argtypes, values, nulls,
 							   false, 0);
@@ -161,7 +173,7 @@ sched_meta_dml(const char *sql, int nargs, Oid *argtypes, Datum *values,
 		elog(ERROR, "SPI_execute_with_args failed: %s", SPI_result_code_string(rc));
 	processed = SPI_processed;
 
-	sched_restore(save_userid, save_sec_context);
+	sched_restore(save_userid, save_sec_context, save_nestlevel);
 
 	return processed;
 }
@@ -179,16 +191,17 @@ sched_meta_select(const char *sql, int nargs, Oid *argtypes, Datum *values,
 {
 	Oid			save_userid;
 	int			save_sec_context;
+	int			save_nestlevel;
 	int			rc;
 
-	sched_escalate(&save_userid, &save_sec_context);
+	save_nestlevel = sched_escalate(&save_userid, &save_sec_context);
 
 	rc = SPI_execute_with_args(sql, nargs, argtypes, values, nulls,
 							   false, 0);
 	if (rc < 0)
 		elog(ERROR, "SPI_execute_with_args failed: %s", SPI_result_code_string(rc));
 
-	sched_restore(save_userid, save_sec_context);
+	sched_restore(save_userid, save_sec_context, save_nestlevel);
 
 	return SPI_processed;
 }

@@ -14,13 +14,16 @@
  */
 #include "postgres.h"
 
+#include "access/genam.h"
 #include "access/htup_details.h"
 #include "access/relation.h"
 #include "access/xact.h"
 #include "access/table.h"
+#include "catalog/dependency.h"
 #include "catalog/heap.h"
 #include "catalog/indexing.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_depend.h"
 #include "catalog/pg_force_view.h"
 #include "catalog/pg_rewrite.h"		
 #include "commands/tablecmds.h"
@@ -34,6 +37,7 @@
 #include "rewrite/rewriteHandler.h"
 #include "rewrite/rewriteSupport.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
 #include "utils/memutils.h"
 #include "utils/syscache.h"
 #include "utils/lsyscache.h"
@@ -41,6 +45,7 @@
 #include "utils/ora_compatible.h"
 #include "utils/rel.h"
 #include "utils/regproc.h"
+#include "utils/snapmgr.h"
 
 static void checkViewColumns(TupleDesc newdesc, TupleDesc olddesc);
 
@@ -1092,6 +1097,40 @@ compile_force_view(Oid viewoid)
 	return res;
 }
 
+/*
+ * Delete what pg_depend knows about the columns of a view, such as their types.
+ * The dependencies of the view itself, such as its schema, are kept.
+ */
+static void
+delete_column_dependencies(Oid viewid)
+{
+	Relation	depRel;
+	ScanKeyData key[2];
+	SysScanDesc scan;
+	HeapTuple	tup;
+
+	depRel = table_open(DependRelationId, RowExclusiveLock);
+
+	ScanKeyInit(&key[0],
+				Anum_pg_depend_classid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(RelationRelationId));
+	ScanKeyInit(&key[1],
+				Anum_pg_depend_objid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(viewid));
+	scan = systable_beginscan(depRel, DependDependerIndexId, true,
+							  NULL, 2, key);
+	while (HeapTupleIsValid(tup = systable_getnext(scan)))
+	{
+		if (((Form_pg_depend) GETSTRUCT(tup))->objsubid != 0)
+			CatalogTupleDelete(depRel, &tup->t_self);
+	}
+	systable_endscan(scan);
+
+	table_close(depRel, RowExclusiveLock);
+}
+
 /* 
  * make_view_invalid
  *
@@ -1119,8 +1158,14 @@ make_view_invalid(Oid viewid)
 	 * This interface cannot be used directly, because the definition
 	 * of this view must be with a schema, otherwise other sessions
 	 * cannot compile the view, except the session that created the view.
+	 *
+	 * The view can be newer than our snapshot, if we waited for a lock that
+	 * the transaction creating the view held.
 	 */
+	PushActiveSnapshot(GetLatestSnapshot());
 	viewdef = DirectFunctionCall1(pg_get_viewdef, ObjectIdGetDatum(viewid));
+	PopActiveSnapshot();
+
 	viewrel = relation_open(viewid, AccessExclusiveLock);
 	CheckTableNotInUse(viewrel, "INVALID VIEW");
 
@@ -1129,6 +1174,7 @@ make_view_invalid(Oid viewid)
 	 * Create or replace force view maybe change targetlist of view.
 	 */
 	DeleteAttributeTuples(viewid);
+	delete_column_dependencies(viewid);
 
 	/*
 	 *  2.pg_class

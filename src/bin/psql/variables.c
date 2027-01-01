@@ -67,7 +67,7 @@ valid_bind_variable_value(const int typoid, const int typmod, const char *value)
 			{
 				appendPQExpBufferStr(query, "select sys.oracharcharin(");
 				appendStringLiteralConn(query, value, pset.db);
-				appendPQExpBuffer(query, ", 0 , %d) from dual;", typmod);
+				appendPQExpBuffer(query, ", 0 , %d) from sys.dual;", typmod);
 				res = PQexec(pset.db, query->data);
 
 				if (PQresultStatus(res) == PGRES_TUPLES_OK &&
@@ -86,7 +86,7 @@ valid_bind_variable_value(const int typoid, const int typmod, const char *value)
 			{
 				appendPQExpBufferStr(query, "select sys.oracharbytein(");
 				appendStringLiteralConn(query, value, pset.db);
-				appendPQExpBuffer(query, ", 0 , %d) from dual;", typmod);
+				appendPQExpBuffer(query, ", 0 , %d) from sys.dual;", typmod);
 				res = PQexec(pset.db, query->data);
 
 				if (PQresultStatus(res) == PGRES_TUPLES_OK &&
@@ -105,7 +105,7 @@ valid_bind_variable_value(const int typoid, const int typmod, const char *value)
 			{
 				appendPQExpBufferStr(query, "select sys.oravarcharcharin(");
 				appendStringLiteralConn(query, value, pset.db);
-				appendPQExpBuffer(query, ", 0 , %d) from dual;", typmod);
+				appendPQExpBuffer(query, ", 0 , %d) from sys.dual;", typmod);
 				res = PQexec(pset.db, query->data);
 
 				if (PQresultStatus(res) == PGRES_TUPLES_OK &&
@@ -124,7 +124,7 @@ valid_bind_variable_value(const int typoid, const int typmod, const char *value)
 			{
 				appendPQExpBufferStr(query, "select sys.oravarcharbytein(");
 				appendStringLiteralConn(query, value, pset.db);
-				appendPQExpBuffer(query, ", 0 , %d) from dual;", typmod);
+				appendPQExpBuffer(query, ", 0 , %d) from sys.dual;", typmod);
 				res = PQexec(pset.db, query->data);
 
 				if (PQresultStatus(res) == PGRES_TUPLES_OK &&
@@ -143,7 +143,7 @@ valid_bind_variable_value(const int typoid, const int typmod, const char *value)
 			{
 				appendPQExpBufferStr(query, "select sys.number_in(");
 				appendStringLiteralConn(query, value, pset.db);
-				appendPQExpBuffer(query, ", 0 , %d) from dual;", typmod);
+				appendPQExpBuffer(query, ", 0 , %d) from sys.dual;", typmod);
 				res = PQexec(pset.db, query->data);
 
 				if (PQresultStatus(res) == PGRES_TUPLES_OK &&
@@ -162,7 +162,7 @@ valid_bind_variable_value(const int typoid, const int typmod, const char *value)
 			{
 				appendPQExpBufferStr(query, "select sys.binary_float_in(");
 				appendStringLiteralConn(query, value, pset.db);
-				appendPQExpBufferStr(query, ") from dual;");
+				appendPQExpBufferStr(query, ") from sys.dual;");
 				res = PQexec(pset.db, query->data);
 
 				if (PQresultStatus(res) == PGRES_TUPLES_OK &&
@@ -181,7 +181,7 @@ valid_bind_variable_value(const int typoid, const int typmod, const char *value)
 			{
 				appendPQExpBufferStr(query, "select sys.binary_double_in(");
 				appendStringLiteralConn(query, value, pset.db);
-				appendPQExpBufferStr(query, ") from dual;");
+				appendPQExpBufferStr(query, ") from sys.dual;");
 				res = PQexec(pset.db, query->data);
 
 				if (PQresultStatus(res) == PGRES_TUPLES_OK &&
@@ -868,7 +868,7 @@ ListBindVariables(VariableSpace space, const char *name)
 			}
 
 			bindvar_num++;
-			appendPQExpBuffer(query, "SELECT format_type(%d, %d);", ptr->typoid, ptr->typmod);
+			appendPQExpBuffer(query, "SELECT pg_catalog.format_type(%d, %d);", ptr->typoid, ptr->typmod);
 			res = PQexec(pset.db, query->data);
 			if (PQresultStatus(res) == PGRES_TUPLES_OK &&
 				PQntuples(res) == 1 &&

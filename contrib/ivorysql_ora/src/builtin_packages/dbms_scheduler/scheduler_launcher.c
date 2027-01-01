@@ -1247,6 +1247,13 @@ SchedulerDatabaseWorkerMain(Datum main_arg)
 	pqsignal(SIGTERM, die);
 	BackgroundWorkerUnblockSignals();
 
+	/*
+	 * The queries of this process must not find operators or functions of
+	 * users, whatever search_path is set for the database.  Jobs run in other
+	 * processes.
+	 */
+	SetConfigOption("search_path", "", PGC_SUSET, PGC_S_OVERRIDE);
+
 	/* connect as the bootstrap superuser: sees and runs everyone's jobs */
 	BackgroundWorkerInitializeConnection(dbname, NULL, 0);
 

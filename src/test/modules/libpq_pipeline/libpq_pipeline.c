@@ -456,6 +456,52 @@ test_cancel(PGconn *conn)
 	fprintf(stderr, "ok\n");
 }
 
+/*
+ * Test Describe of a prepared FETCH statement after the cursor it
+ * references has been closed.
+ */
+static void
+test_describe_fetch(PGconn *conn)
+{
+	PGresult   *res;
+
+	fprintf(stderr, "test cursor describe and fetch... ");
+
+	res = PQexec(conn, "BEGIN");
+	if (PQresultStatus(res) != PGRES_COMMAND_OK)
+		pg_fatal("BEGIN failed: %s", PQerrorMessage(conn));
+	PQclear(res);
+
+	res = PQexec(conn, "DECLARE fetch_cursor CURSOR FOR SELECT 1");
+	if (PQresultStatus(res) != PGRES_COMMAND_OK)
+		pg_fatal("DECLARE CURSOR failed: %s", PQerrorMessage(conn));
+	PQclear(res);
+
+	/* prepare while the cursor exists, so that it caches a result desc */
+	res = PQprepare(conn, "fetch_one", "FETCH 1 FROM fetch_cursor", 0, NULL);
+	if (PQresultStatus(res) != PGRES_COMMAND_OK)
+		pg_fatal("PQprepare failed: %s", PQerrorMessage(conn));
+	PQclear(res);
+
+	res = PQexec(conn, "CLOSE fetch_cursor");
+	if (PQresultStatus(res) != PGRES_COMMAND_OK)
+		pg_fatal("CLOSE failed: %s", PQerrorMessage(conn));
+	PQclear(res);
+
+	/* describe fails after the cursor has been closed */
+	res = PQdescribePrepared(conn, "fetch_one");
+	if (PQresultStatus(res) != PGRES_FATAL_ERROR)
+		pg_fatal("expected FATAL_ERROR, got %s", PQresStatus(PQresultStatus(res)));
+	PQclear(res);
+
+	res = PQexec(conn, "ROLLBACK");
+	if (PQresultStatus(res) != PGRES_COMMAND_OK)
+		pg_fatal("ROLLBACK failed: %s", PQerrorMessage(conn));
+	PQclear(res);
+
+	fprintf(stderr, "ok\n");
+}
+
 static void
 test_disallowed_in_pipeline(PGconn *conn)
 {
@@ -1363,7 +1409,7 @@ test_protocol_version(PGconn *conn)
 	Assert(max_protocol_version_index >= 0);
 
 	/*
-	 * Test default protocol_version (GREASE - should negotiate down to 3.2)
+	 * Test default protocol_version
 	 */
 	vals[max_protocol_version_index] = "";
 	conn = PQconnectdbParams(keywords, vals, false);
@@ -1373,8 +1419,8 @@ test_protocol_version(PGconn *conn)
 				 PQerrorMessage(conn));
 
 	protocol_version = PQfullProtocolVersion(conn);
-	if (protocol_version != 30002)
-		pg_fatal("expected 30002, got %d", protocol_version);
+	if (protocol_version != 30000)
+		pg_fatal("expected 30000, got %d", protocol_version);
 
 	PQfinish(conn);
 
@@ -1507,6 +1553,77 @@ test_pipeline_idle(PGconn *conn)
 	if (PQexitPipelineMode(conn) != 1)
 		pg_fatal("failed to exit pipeline mode: %s", PQerrorMessage(conn));
 	fprintf(stderr, "ok - 2\n");
+}
+
+/*
+ * Check a sequence made of an Execute message, a simple Query message and
+ * a Sync message.  The Query message ends the implicit transaction block of
+ * the pipeline, committing its work.
+ */
+static void
+test_pipeline_simple_query(PGconn *conn)
+{
+	const char *dummy_params[1] = {"1"};
+	Oid			dummy_param_oids[1] = {INT4OID};
+	PGresult   *res;
+
+	fprintf(stderr, "simple query in pipeline... ");
+
+	res = PQexec(conn, drop_table_sql);
+	if (PQresultStatus(res) != PGRES_COMMAND_OK)
+		pg_fatal("dispatching DROP TABLE failed: %s", PQerrorMessage(conn));
+	PQclear(res);
+
+	res = PQexec(conn, create_table_sql);
+	if (PQresultStatus(res) != PGRES_COMMAND_OK)
+		pg_fatal("dispatching CREATE TABLE failed: %s", PQerrorMessage(conn));
+	PQclear(res);
+
+	/* INSERT in pipeline */
+	if (PQenterPipelineMode(conn) != 1)
+		pg_fatal("failed to enter pipeline mode: %s", PQerrorMessage(conn));
+	if (PQsendQueryParams(conn, insert_sql, 1, dummy_param_oids,
+						  dummy_params, NULL, NULL, 0) != 1)
+		pg_fatal("failed to send query: %s", PQerrorMessage(conn));
+	if (PQsendFlushRequest(conn) != 1)
+		pg_fatal("failed to send flush request");
+	if (PQflush(conn) != 0)
+		pg_fatal("failed to flush: %s", PQerrorMessage(conn));
+
+	consume_result_status(conn, PGRES_COMMAND_OK);
+	consume_null_result(conn);
+
+	if (PQexitPipelineMode(conn) != 1)
+		pg_fatal("failed to exit pipeline mode: %s", PQerrorMessage(conn));
+
+	/* Simple Query message, should commit the INSERT */
+	res = PQexec(conn, "SELECT 1");
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		pg_fatal("simple query failed: %s", PQerrorMessage(conn));
+	PQclear(res);
+
+	if (PQtransactionStatus(conn) != PQTRANS_IDLE)
+		pg_fatal("unexpected transaction status after simple query: %d",
+				 PQtransactionStatus(conn));
+
+	/* Sync message, nothing to do */
+	if (PQenterPipelineMode(conn) != 1)
+		pg_fatal("failed to enter pipeline mode: %s", PQerrorMessage(conn));
+	if (PQpipelineSync(conn) != 1)
+		pg_fatal("pipeline sync failed: %s", PQerrorMessage(conn));
+	consume_result_status(conn, PGRES_PIPELINE_SYNC);
+	if (PQexitPipelineMode(conn) != 1)
+		pg_fatal("failed to exit pipeline mode: %s", PQerrorMessage(conn));
+
+	/* The INSERT should be visible */
+	res = PQexec(conn, "SELECT count(*) FROM pq_pipeline_demo");
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		pg_fatal("count query failed: %s", PQerrorMessage(conn));
+	if (strcmp(PQgetvalue(res, 0, 0), "1") != 0)
+		pg_fatal("expected 1 row, got %s", PQgetvalue(res, 0, 0));
+	PQclear(res);
+
+	fprintf(stderr, "ok\n");
 }
 
 static void
@@ -2117,11 +2234,13 @@ static void
 print_test_list(void)
 {
 	printf("cancel\n");
+	printf("describe_fetch\n");
 	printf("disallowed_in_pipeline\n");
 	printf("multi_pipelines\n");
 	printf("nosync\n");
 	printf("pipeline_abort\n");
 	printf("pipeline_idle\n");
+	printf("pipeline_simple_query\n");
 	printf("pipelined_insert\n");
 	printf("prepared\n");
 	printf("protocol_version\n");
@@ -2223,6 +2342,8 @@ main(int argc, char **argv)
 
 	if (strcmp(testname, "cancel") == 0)
 		test_cancel(conn);
+	else if (strcmp(testname, "describe_fetch") == 0)
+		test_describe_fetch(conn);
 	else if (strcmp(testname, "disallowed_in_pipeline") == 0)
 		test_disallowed_in_pipeline(conn);
 	else if (strcmp(testname, "multi_pipelines") == 0)
@@ -2233,6 +2354,8 @@ main(int argc, char **argv)
 		test_pipeline_abort(conn);
 	else if (strcmp(testname, "pipeline_idle") == 0)
 		test_pipeline_idle(conn);
+	else if (strcmp(testname, "pipeline_simple_query") == 0)
+		test_pipeline_simple_query(conn);
 	else if (strcmp(testname, "pipelined_insert") == 0)
 		test_pipelined_insert(conn, numrows);
 	else if (strcmp(testname, "prepared") == 0)

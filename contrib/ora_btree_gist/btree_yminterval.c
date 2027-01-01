@@ -6,6 +6,8 @@
 #include "btree_gist.h"
 #include "btree_utils_num.h"
 #include "utils/builtins.h"
+#include "utils/fmgrprotos.h"
+#include "utils/rel.h"
 #include "utils/timestamp.h"
 
 
@@ -119,38 +121,6 @@ yminterval_cmp(PG_FUNCTION_ARGS)
 	PG_RETURN_INT32(yminterval_cmp_internal(interval1, interval2));
 }
 
-/*
- * '-' operator function
- * left operand = interval year to month
- * right operand = interval year to month
- */
-static Datum
-yminterval_mi(PG_FUNCTION_ARGS)
-{
-	Interval   *span1 = PG_GETARG_INTERVAL_P(0);
-	Interval   *span2 = PG_GETARG_INTERVAL_P(1);
-	Interval   *result;
-
-	result = (Interval *) palloc(sizeof(Interval));
-
-	result->month = span1->month - span2->month;
-	/* overflow check copied from int4mi */
-	if (!SAMESIGN(span1->month, span2->month) &&
-		!SAMESIGN(result->month, span1->month))
-		ereport(ERROR,
-				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-				 errmsg("interval out of range")));
-
-	/*
-	 * compatible oracle
-	 * For Interval year to month, the field of datetime 'DAY' 'HOUR' 'MINUTE' 'SECOND' will be zero.
-	 */
-	result->day = 0;
-	result->time = 0;
-
-	PG_RETURN_INTERVAL_P(result);
-}
-
 static bool
 gbt_ymintvgt(const void *a, const void *b, FmgrInfo *flinfo)
 {
@@ -205,14 +175,25 @@ gbt_ymintvkey_cmp(const void *a, const void *b, FmgrInfo *flinfo)
 static double
 intr2num(const Interval *i)
 {
-	return INTERVAL_TO_SEC(i);
+	if (INTERVAL_IS_NOEND(i))
+		return get_float8_infinity();
+	else if (INTERVAL_IS_NOBEGIN(i))
+		return -get_float8_infinity();
+	else
+		return INTERVAL_TO_SEC(i);
 }
 
 static float8
 gbt_ymintv_dist(const void *a, const void *b, FmgrInfo *flinfo)
 {
-	(void) flinfo;		/* not used */
-	return fabs(intr2num((const Interval *) a) - intr2num((const Interval *) b));
+	double		da = intr2num((const Interval *) a);
+	double		db = intr2num((const Interval *) b);
+
+	/* Inf - Inf would yield NaN, but we want to return zero instead */
+	if (da == db)
+		return 0.0;
+	else
+		return fabs(da - db);
 }
 
 /*
@@ -239,29 +220,26 @@ static const gbtree_ninfo tinfo =
 };
 
 
-static Interval *
-abs_yminterval(Interval *a)
-{
-	static Interval zero = {0, 0, 0};
-
-	if (DatumGetBool(DirectFunctionCall2(yminterval_lt,
-										 IntervalPGetDatum(a),
-										 IntervalPGetDatum(&zero))))
-		a = DatumGetIntervalP(DirectFunctionCall1(interval_um,
-												  IntervalPGetDatum(a)));
-
-	return a;
-}
-
 PG_FUNCTION_INFO_V1(yminterval_dist);
 Datum
 yminterval_dist(PG_FUNCTION_ARGS)
 {
-	Datum		diff = DirectFunctionCall2(yminterval_mi,
-										   PG_GETARG_DATUM(0),
-										   PG_GETARG_DATUM(1));
+	Interval   *a = PG_GETARG_INTERVAL_P(0);
+	Interval   *b = PG_GETARG_INTERVAL_P(1);
+	Interval   *result = palloc_object(Interval);
+	int64		months = (int64) a->month - b->month;
 
-	PG_RETURN_INTERVAL_P(abs_yminterval(DatumGetIntervalP(diff)));
+	/*
+	 * Return the absolute value of the difference.  This is only used for
+	 * ordering, so that we must not throw an out-of-range error here: a
+	 * distance that doesn't fit is reported as the largest possible one.
+	 */
+	months = Abs(months);
+	result->month = (int32) Min(months, PG_INT32_MAX);
+	result->day = 0;
+	result->time = 0;
+
+	PG_RETURN_INTERVAL_P(result);
 }
 
 
@@ -401,7 +379,7 @@ gbt_ymintv_penalty(PG_FUNCTION_ARGS)
 	inew[0] = intr2num(&newentry->lower);
 	inew[1] = intr2num(&newentry->upper);
 
-	penalty_num(result, iorg[0], iorg[1], inew[0], inew[1]);
+	float_penalty_num(result, iorg[0], iorg[1], inew[0], inew[1]);
 
 	PG_RETURN_POINTER(result);
 }

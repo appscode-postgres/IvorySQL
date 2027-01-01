@@ -1891,6 +1891,8 @@ exec_bind_message(StringInfo input_message)
 	else
 		portal = CreatePortal(portal_name, false, false);
 
+	INJECTION_POINT("bind-portal-created", NULL);
+
 	/*
 	 * Prepare to copy stuff into the portal's memory context.  We do all this
 	 * copying first, because it could possibly fail (out-of-memory) and we
@@ -2272,6 +2274,8 @@ exec_bind_message(StringInfo input_message)
 					  psrc->commandTag,
 					  cplan->stmt_list,
 					  cplan);
+
+	INJECTION_POINT("bind-portal-defined", NULL);
 
 	/* Portal is defined, set the plan ID based on its contents. */
 	foreach(lc, portal->stmts)
@@ -3062,6 +3066,14 @@ finish_xact_command(void)
 
 	if (xact_started)
 	{
+		/*
+		 * Outside the extended protocol, nothing else will end the implicit
+		 * block that pipelining may have opened, so close it here.
+		 */
+		if (!doing_extended_query_message &&
+			(MyXactFlags & XACT_FLAGS_PIPELINING))
+			EndImplicitTransactionBlock();
+
 		CommitTransactionCommand();
 
 #ifdef MEMORY_CONTEXT_CHECKING

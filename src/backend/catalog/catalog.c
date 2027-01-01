@@ -22,6 +22,7 @@
 
 #include "access/genam.h"
 #include "access/htup_details.h"
+#include "access/relscan.h"
 #include "access/table.h"
 #include "access/transam.h"
 #include "catalog/catalog.h"
@@ -194,6 +195,56 @@ IsInplaceUpdateOid(Oid relid)
 {
 	return (relid == RelationRelationId ||
 			relid == DatabaseRelationId);
+}
+
+/*
+ * HasVersionedAttributes
+ *		Return whether the relation has versioned attributes.
+ */
+bool
+HasVersionedAttributes(Relation relation)
+{
+	Assert(RelationGetRelid(relation) != InvalidOid);
+
+	/*
+	 * If the relation does not have a rowtype, its attributes obviously are
+	 * not versioned, since attribute versioning exists to protect against
+	 * deforming composite datums incompatible with the current type
+	 * definition.
+	 */
+	if (!RELKIND_HAS_ROWTYPE(relation->rd_rel->relkind))
+	{
+		Assert(relation->rd_rel->reltype == InvalidOid);
+		return false;
+	}
+
+	Assert(relation->rd_rel->reltype != InvalidOid);
+
+	/*
+	 * Bootstrapped relations are not versioned, for two reasons:
+	 *
+	 * First, they can't ever change, i.e. we never need to detect mismatches.
+	 *
+	 * Second, to determine an attribute's version, we might need to do
+	 * syscache lookups, which could lead to recursion dangers (this is not
+	 * the case right now, but might again be at a later point). As there's no
+	 * reason to version, it's not worth analyzing further.
+	 */
+	if (RelationGetRelid(relation) < FirstUnpinnedObjectId)
+		return false;
+
+	/*
+	 * The same is true for types whose OID is assigned by hand, which are
+	 * sys.rowid and sys.urowid.  User tables and their indexes contain them, and
+	 * pg_upgrade copies those to a cluster where initdb created the types at
+	 * another time, so a version would tell nothing.
+	 */
+	if (relation->rd_rel->reltype < FirstGenbkiObjectId)
+		return false;
+
+	Assert(!IsBootstrapProcessingMode());
+
+	return true;
 }
 
 /*
@@ -437,6 +488,11 @@ IsPinnedObject(Oid classId, Oid objectId)
  * recently-deleted row is live.  The risk is far higher when selecting TOAST
  * OIDs, because SnapshotToast considers dead rows as active indefinitely.)
  *
+ * For the same reason, the scan must check index entries marked as LP_DEAD,
+ * as their heap tuples may not have been pruned yet.  Other scans may still
+ * find these tuples, as LP_DEAD marks are not WAL-logged and are ignored
+ * during recovery.
+ *
  * Note that we are effectively assuming that the table has a relatively small
  * number of entries (much less than 2^32) and there aren't very long runs of
  * consecutive existing OIDs.  This is a mostly reasonable assumption for
@@ -484,6 +540,10 @@ GetNewOidWithIndex(Relation relation, Oid indexId, AttrNumber oidcolumn)
 		/* see notes above about using SnapshotAny */
 		scan = systable_beginscan(relation, indexId, true,
 								  SnapshotAny, 1, &key);
+
+		/* see notes above about LP_DEAD */
+		if (scan->iscan)
+			scan->iscan->ignore_killed_tuples = false;
 
 		collides = HeapTupleIsValid(systable_getnext(scan));
 

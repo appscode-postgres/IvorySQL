@@ -196,3 +196,22 @@ SELECT SUM('abc') FROM dual;
 CREATE TABLE ora_agg_null AS SELECT SUM(NULL) a, AVG(NULL) b, MAX(NULL) c, MIN('x') d, NVL(NULL, NULL) e FROM dual;
 SELECT attname::text, format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'ora_agg_null'::regclass AND attnum > 0 ORDER BY attnum;
 DROP TABLE ora_agg_null;
+
+--
+-- ivorysql.allow_functional_grouping: other columns with a grouped primary key
+--
+CREATE ROLE regress_grouping;
+CREATE TABLE grouping_test (id int PRIMARY KEY, v int, w int UNIQUE);
+GRANT SELECT ON grouping_test TO regress_grouping;
+INSERT INTO grouping_test VALUES (1, 10, 100), (2, 20, 200);
+SELECT id, v FROM grouping_test GROUP BY id;
+SET ROLE regress_grouping;
+SET ivorysql.allow_functional_grouping = on;
+SELECT id, v, count(*) FROM grouping_test GROUP BY id ORDER BY id;
+-- these are still wrong
+SELECT w, v FROM grouping_test GROUP BY w;
+SELECT id, count(*) FROM grouping_test;
+RESET ivorysql.allow_functional_grouping;
+RESET ROLE;
+DROP TABLE grouping_test;
+DROP ROLE regress_grouping;

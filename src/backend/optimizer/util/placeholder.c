@@ -212,7 +212,12 @@ find_placeholders_recurse(PlannerInfo *root, Node *jtnode)
 		return;
 	if (IsA(jtnode, RangeTblRef))
 	{
-		/* No quals to deal with here */
+		int			varno = ((RangeTblRef *) jtnode)->rtindex;
+		RangeTblEntry *rte = root->simple_rte_array[varno];
+
+		/* Process any securityQuals attached to the RTE */
+		if (root->qual_security_level > 0)
+			find_placeholders_in_expr(root, (Node *) rte->securityQuals);
 	}
 	else if (IsA(jtnode, FromExpr))
 	{
@@ -312,33 +317,6 @@ fix_placeholder_input_needed_levels(PlannerInfo *root)
 										   PVC_INCLUDE_PLACEHOLDERS);
 
 		add_vars_to_targetlist(root, vars, phinfo->ph_eval_at);
-		list_free(vars);
-	}
-}
-
-/*
- * rebuild_placeholder_attr_needed
- *	  Put back attr_needed bits for Vars/PHVs needed in PlaceHolderVars.
- *
- * This is used to rebuild attr_needed/ph_needed sets after removal of a
- * useless outer join.  It should match what
- * fix_placeholder_input_needed_levels did, except that we call
- * add_vars_to_attr_needed not add_vars_to_targetlist.
- */
-void
-rebuild_placeholder_attr_needed(PlannerInfo *root)
-{
-	ListCell   *lc;
-
-	foreach(lc, root->placeholder_list)
-	{
-		PlaceHolderInfo *phinfo = (PlaceHolderInfo *) lfirst(lc);
-		List	   *vars = pull_var_clause((Node *) phinfo->ph_var->phexpr,
-										   PVC_RECURSE_AGGREGATES |
-										   PVC_RECURSE_WINDOWFUNCS |
-										   PVC_INCLUDE_PLACEHOLDERS);
-
-		add_vars_to_attr_needed(root, vars, phinfo->ph_eval_at);
 		list_free(vars);
 	}
 }

@@ -153,6 +153,7 @@ ORA_REGRESS = \
 	ora_context \
 	nls_german_french \
 	ora_number_text \
+	ora_package_search_path \
 	dbms_db_version
 
 TAP_TESTS = 1

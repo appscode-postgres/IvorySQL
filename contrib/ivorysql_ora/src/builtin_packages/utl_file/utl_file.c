@@ -970,6 +970,7 @@ check_secure_locality(const char *path)
 
 	Datum	values[1];
 	char	nulls[1] = {' '};
+	int		save_nestlevel;
 
 	values[0] = CStringGetTextDatum(path);
 
@@ -981,6 +982,10 @@ check_secure_locality(const char *path)
 	 *     substring($1, 1, length(dir) + 1) = dir || '/'
 	 *   END
 	 */
+
+	/* the query must not find operators or functions of the user */
+	save_nestlevel = NewGUCNestLevel();
+	RestrictSearchPath();
 
 	if (SPI_connect() < 0)
 		ereport(ERROR,
@@ -1023,6 +1028,7 @@ check_secure_locality(const char *path)
 			 errdetail("File location is invalid."),
 			 errhint("locality is not found in sys.utl_file_directory table")));
 	SPI_finish();
+	AtEOXact_GUC(false, save_nestlevel);
 }
 
 static char *
@@ -1033,11 +1039,16 @@ safe_named_location(text *location)
 
 	Datum	values[1];
 	char	nulls[1] = {' '};
+	int		save_nestlevel;
 	char   *result;
 
 	old_cxt = CurrentMemoryContext;
 
 	values[0] = PointerGetDatum(location);
+
+	/* the query must not find operators or functions of the user */
+	save_nestlevel = NewGUCNestLevel();
+	RestrictSearchPath();
 
 	if (SPI_connect() < 0)
 		ereport(ERROR,
@@ -1077,6 +1088,7 @@ safe_named_location(text *location)
 		result = NULL;
 
 	SPI_finish();
+	AtEOXact_GUC(false, save_nestlevel);
 
 	return result;
 }

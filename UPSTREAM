@@ -1,0 +1,61 @@
+Upstream: https://github.com/postgres/postgres
+Branch: REL_19_STABLE
+Commit: 64e1c09dabf
+
+This tree contains everything that PostgreSQL has up to the commit above.  The
+commit is also in the history of this branch, which is that of PostgreSQL with
+our changes on top.
+
+The older history, with the single commits of IvorySQL and of our changes, is in
+the branch master-before-pg19.  The newest commit that both branches
+have is one of PostgreSQL of 2022, so git can't compare them by their history.
+
+How to take in newer changes
+----------------------------
+
+1. Fetch the upstream branch, and merge it.  git finds the common base in the
+   history:
+
+     git fetch https://github.com/postgres/postgres REL_19_STABLE
+     new=$(git rev-parse FETCH_HEAD)
+     old=$(git merge-base HEAD $new)
+     git merge --no-commit $new
+
+2. Many files are copies of an upstream file, with changes for Oracle mode, such
+   as the files of src/backend/oracle_parser, src/pl/plisql, src/oracle_test,
+   src/oracle_fe_utils and contrib/ora_btree_gist.  A fix in an upstream file is
+   often needed in its copy, too.  This merges the changes into the copies, and
+   leaves conflict markers where that isn't possible; it also lists the files
+   that upstream added to a directory that we have a copy of:
+
+     src/tools/sync_copies.py $old $new
+
+   Copies of a part of a file have to be looked at by hand.  The most important
+   ones are contrib/ivorysql_ora/src/merge/ora_merge.c (ExecMergeMatched and
+   heap_delete), src/bin/psql (common.c, mainloop.c), and
+   src/pl/plisql/src/pl_subproc_function.c (funccache.c and pl_comp.c).
+
+3. SPLIT PARTITION and MERGE PARTITIONS were removed from PostgreSQL 19, but
+   exist in Oracle mode.  Their code is in src/backend/commands/ora_partition.c
+   and in ora_split_merge.c.inc, ora_split_merge_utilcmd.c.inc and
+   ora_partbounds.c.inc.  Look at later changes of upstream's master branch to
+   these commands.
+
+4. Set CATALOG_VERSION_NO higher than in both versions.  Change the commit at the
+   top of this file to $new, and run autoconf if configure.ac has changed.
+
+5. Run all tests in both modes.  Expected files of src/oracle_test should only
+   change in the way that the files of src/test do.
+
+6. Commit the result as a merge, with the upstream commit as the second parent:
+
+     git add -A
+     git commit -s
+
+   IMPORTANT: this has to go into master as a real merge commit.  Don't squash
+   or rebase it, as is done with other pull requests.  That would drop the
+   second parent, and the next update would no longer find the common base and
+   would show conflicts for everything that had been taken in before.  To check
+   it, this has to print the upstream commit after the change is in master:
+
+     git merge-base master $new

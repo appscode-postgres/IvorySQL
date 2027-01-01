@@ -486,7 +486,7 @@ other			.
  * has been consumed through the leading backslash.
  *
  * The return value is a malloc'd copy of the command name, as parsed off
- * from the input.
+ * from the input, or NULL on out-of-memory.
  */
 char *
 ora_psql_scan_slash_command(PsqlScanState state)
@@ -525,6 +525,13 @@ ora_psql_scan_slash_command(PsqlScanState state)
 	 */
 	psql_scan_reselect_sql_lexer(state);
 
+	/* see psql_scan_slash_command() */
+	if (PQExpBufferDataBroken(mybuf))
+	{
+		pg_log_error("out of memory");
+		return NULL;
+	}
+
 	return mybuf.data;
 }
 /*
@@ -539,7 +546,8 @@ char *psql_scan_slash_option(PsqlScanState state,
 }
 /*
  * Parse off the next argument for a backslash command, and return it as a
- * malloc'd string.  If there are no more arguments, returns NULL.
+ * malloc'd string.  If there are no more arguments or on out-of-memory,
+ * returns NULL.
  *
  * type tells what processing, if any, to perform on the option string;
  * for example, if it's a SQL identifier, we want to downcase any unquoted
@@ -615,6 +623,13 @@ ora_psql_scan_slash_option(PsqlScanState state,
 	 * a quoted string, as indicated by final_state, EOL is an error.
 	 */
 	Assert(lexresult == LEXRES_EOL || lexresult == LEXRES_OK);
+
+	/* see pg_psql_scan_slash_option() */
+	if (PQExpBufferDataBroken(mybuf))
+	{
+		pg_log_error("out of memory");
+		return NULL;
+	}
 
 	switch (final_state)
 	{
@@ -779,13 +794,22 @@ static void
 evaluate_backtick(PsqlScanState state)
 {
 	PQExpBuffer output_buf = state->output_buf;
-	char	   *cmd = output_buf->data + backtick_start_offset;
+	char	   *cmd;
 	PQExpBufferData cmd_output;
 	FILE	   *fd;
 	bool		error = false;
 	int			exit_code = 0;
 	char		buf[512];
 	size_t		result;
+
+	/*
+	 * The option buffer is already broken; avoid touching the static
+	 * oom_buffer and let the caller return NULL.
+	 */
+	if (PQExpBufferBroken(output_buf))
+		return;
+
+	cmd = output_buf->data + backtick_start_offset;
 
 	initPQExpBuffer(&cmd_output);
 

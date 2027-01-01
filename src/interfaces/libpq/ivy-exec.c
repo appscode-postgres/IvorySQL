@@ -3802,7 +3802,7 @@ Ivyreplacenamebindtoposition(Ivyconn *tconn,
 		char	*ptr = NULL;
 		const char *query_ptr = NULL;
 
-		query_len = (stmtHandle->query_len * 2) + strlen("select * from get_parameter_description(") + 5;
+		query_len = (stmtHandle->query_len * 2) + strlen("select * from pg_catalog.get_parameter_description(") + 5;
 		query = (char *) malloc(query_len);
 
 		if (query == NULL)
@@ -3831,7 +3831,7 @@ Ivyreplacenamebindtoposition(Ivyconn *tconn,
 		*ptr = '\0';
 
 		memset(query, 0x00, query_len);
-		snprintf(query, query_len, "select * from get_parameter_description('%s');", newsql);
+		snprintf(query, query_len, "select * from pg_catalog.get_parameter_description('%s');", newsql);
 		free(newsql);
 
 		res = Ivyexec(tconn, query);
@@ -3999,7 +3999,9 @@ Ivyreplacenamebindtoposition(Ivyconn *tconn,
 			position = atoi(Ivygetvalue(res, i, 1)) - 1;
 			name = Ivygetvalue(res, i, 0);
 
-			if (stmtHandle->paramNames[position] != NULL)
+			/* don't trust the numbers that the server sends */
+			if (position < 0 || position >= stmtHandle->nParams ||
+				stmtHandle->paramNames[position] != NULL)
 				goto error_handle;
 
 			name_len = strlen(name) + 1;
@@ -4099,7 +4101,7 @@ Ivyreplacenamebindtoposition2(Ivyconn *tconn,
 		char	*ptr = NULL;
 		const char *query_ptr = NULL;
 
-		query_len = (strlen(stmtHandle->query) * 2) + strlen("select * from get_parameter_description(") + 5;
+		query_len = (strlen(stmtHandle->query) * 2) + strlen("select * from pg_catalog.get_parameter_description(") + 5;
 		query = (char *) malloc(query_len);
 
 		if (query == NULL)
@@ -4130,7 +4132,7 @@ Ivyreplacenamebindtoposition2(Ivyconn *tconn,
 		*ptr = '\0';
 
 		memset(query, 0x00, query_len);
-		snprintf(query, query_len, "select * from get_parameter_description('%s');", newsql);
+		snprintf(query, query_len, "select * from pg_catalog.get_parameter_description('%s');", newsql);
 		free(newsql);
 
 		res = Ivyexec(tconn, query);
@@ -4277,7 +4279,9 @@ Ivyreplacenamebindtoposition2(Ivyconn *tconn,
 			position = atoi(Ivygetvalue(res, i, 1)) - 1;
 			name = Ivygetvalue(res, i, 0);
 
-			if (stmtHandle->paramNames[position] != NULL)
+			/* don't trust the numbers that the server sends */
+			if (position < 0 || position >= stmtHandle->nParams ||
+				stmtHandle->paramNames[position] != NULL)
 				goto error_handle;
 
 			name_len = strlen(name) + 1;
@@ -4463,7 +4467,9 @@ Ivyreplacenamebindtoposition3(Ivyconn *tconn,
 			position = host->hostvars[i].position - 1;
 			name = host->hostvars[i].name;
 
-			if (stmtHandle->paramNames[position] != NULL)
+			/* don't trust the numbers that the server sends */
+			if (position < 0 || position >= stmtHandle->nParams ||
+				stmtHandle->paramNames[position] != NULL)
 				goto error_handle;
 			name_len = strlen(name) + 1;
 			stmtHandle->paramNames[position] = (char *) malloc(name_len);

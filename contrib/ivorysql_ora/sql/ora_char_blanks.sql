@@ -93,3 +93,17 @@ DROP VIEW cb_view;
 DROP FUNCTION cb_arg;
 DROP TABLE cb_v;
 DROP TABLE cb;
+
+-- An index-only scan gives the blanks of each row, also if the values are equal
+CREATE TABLE blanks_index (v sys.oracharchar);
+CREATE INDEX blanks_index_v ON blanks_index (v);
+INSERT INTO blanks_index
+  SELECT (CASE WHEN g > 1000 THEN 'a' ELSE 'a  ' END)::sys.oracharchar FROM generate_series(1, 2000) g;
+VACUUM ANALYZE blanks_index;
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+EXPLAIN (COSTS OFF) SELECT v FROM blanks_index ORDER BY v;
+SELECT lengthb(v) AS length, count(*) AS n FROM (SELECT v FROM blanks_index ORDER BY v) s GROUP BY lengthb(v) ORDER BY 1;
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+DROP TABLE blanks_index;

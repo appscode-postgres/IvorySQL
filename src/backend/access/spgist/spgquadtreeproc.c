@@ -42,6 +42,32 @@ spg_quad_config(PG_FUNCTION_ARGS)
 	DatumGetBool(DirectFunctionCall2(f, PointPGetDatum(x), PointPGetDatum(y)))
 
 /*
+ * Compare one coordinate of a point against that of the centroid
+ */
+static int
+getAxisSide(float8 tst, float8 centroid)
+{
+	/*
+	 * Test FPeq first so that points on a centroid axis get the same result
+	 * as getQuadrant.
+	 */
+	if (FPeq(tst, centroid))
+		return 0;
+	if (FPgt(tst, centroid))
+		return 1;
+	if (FPlt(tst, centroid))
+		return -1;
+	/* fall back to exact comparison */
+	if (tst > centroid)
+		return 1;
+	if (tst < centroid)
+		return -1;
+
+	elog(ERROR, "getQuadrant: impossible case");
+	return 0;
+}
+
+/*
  * Determine which quadrant a point falls into, relative to the centroid.
  *
  * Quadrants are identified like this:
@@ -56,6 +82,9 @@ spg_quad_config(PG_FUNCTION_ARGS)
 static int16
 getQuadrant(Point *centroid, Point *tst)
 {
+	int			xside;
+	int			yside;
+
 	if ((SPTEST(point_above, tst, centroid) ||
 		 SPTEST(point_horiz, tst, centroid)) &&
 		(SPTEST(point_right, tst, centroid) ||
@@ -76,8 +105,51 @@ getQuadrant(Point *centroid, Point *tst)
 		SPTEST(point_left, tst, centroid))
 		return 4;
 
-	elog(ERROR, "getQuadrant: impossible case");
-	return 0;
+	/*
+	 * The fuzzy tests above can all fail on one axis, because FPeq() rounds a
+	 * difference while FPlt() and FPgt() round a sum.  Compare exactly only
+	 * on that axis.  On the other axis, keep the result of the fuzzy tests,
+	 * because searches route by that result too.
+	 */
+	xside = getAxisSide(tst->x, centroid->x);
+	yside = getAxisSide(tst->y, centroid->y);
+
+	if (xside >= 0)
+		return (yside >= 0) ? 1 : 2;
+	return (yside <= 0) ? 3 : 4;
+}
+
+/*
+ * Return a bitmask of the quadrants around 'centroid' that can contain points
+ * inside 'boxQuery'.
+ */
+static int
+getBoxQuadrants(Point *centroid, BOX *boxQuery)
+{
+	if (DatumGetBool(DirectFunctionCall2(box_contain_pt,
+										 PointerGetDatum(boxQuery),
+										 PointerGetDatum(centroid))))
+	{
+		/* centroid is in box, so all quadrants are OK */
+		return (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4);
+	}
+	else
+	{
+		Point		p;
+		int			r = 0;
+
+		/* identify quadrant(s) containing any corner of the box */
+		p = boxQuery->low;
+		r |= 1 << getQuadrant(centroid, &p);
+		p.y = boxQuery->high.y;
+		r |= 1 << getQuadrant(centroid, &p);
+		p = boxQuery->high;
+		r |= 1 << getQuadrant(centroid, &p);
+		p.y = boxQuery->low.y;
+		r |= 1 << getQuadrant(centroid, &p);
+
+		return r;
+	}
 }
 
 /* Returns bounding box of a given quadrant inside given bounding box */
@@ -315,7 +387,23 @@ spg_quad_inner_consistent(PG_FUNCTION_ARGS)
 					which &= (1 << 1) | (1 << 2);
 				break;
 			case RTSameStrategyNumber:
-				which &= (1 << getQuadrant(centroid, query));
+
+				/*
+				 * getQuadrant() compares each point with the centroid, and
+				 * FPeq() is not transitive, so a point that is equal to the
+				 * query point can lie in a different quadrant than the query
+				 * point.  Search every quadrant that a box of such points
+				 * reaches, accounting for rounding.
+				 */
+				{
+					BOX			epsBox;
+
+					epsBox.low.x = query->x - TWO_EPSILON;
+					epsBox.low.y = query->y - TWO_EPSILON;
+					epsBox.high.x = query->x + TWO_EPSILON;
+					epsBox.high.y = query->y + TWO_EPSILON;
+					which &= getBoxQuadrants(centroid, &epsBox);
+				}
 				break;
 			case RTBelowStrategyNumber:
 			case RTOldBelowStrategyNumber:
@@ -335,30 +423,7 @@ spg_quad_inner_consistent(PG_FUNCTION_ARGS)
 				 * do anything that would be bad for a pointer-to-box.
 				 */
 				boxQuery = DatumGetBoxP(in->scankeys[i].sk_argument);
-
-				if (DatumGetBool(DirectFunctionCall2(box_contain_pt,
-													 PointerGetDatum(boxQuery),
-													 PointerGetDatum(centroid))))
-				{
-					/* centroid is in box, so all quadrants are OK */
-				}
-				else
-				{
-					/* identify quadrant(s) containing all corners of box */
-					Point		p;
-					int			r = 0;
-
-					p = boxQuery->low;
-					r |= 1 << getQuadrant(centroid, &p);
-					p.y = boxQuery->high.y;
-					r |= 1 << getQuadrant(centroid, &p);
-					p = boxQuery->high;
-					r |= 1 << getQuadrant(centroid, &p);
-					p.x = boxQuery->low.x;
-					r |= 1 << getQuadrant(centroid, &p);
-
-					which &= r;
-				}
+				which &= getBoxQuadrants(centroid, boxQuery);
 				break;
 			default:
 				elog(ERROR, "unrecognized strategy number: %d",

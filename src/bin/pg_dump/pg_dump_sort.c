@@ -165,7 +165,6 @@ static const int dbObjectTypePriority[] =
 StaticAssertDecl(lengthof(dbObjectTypePriority) == NUM_DUMPABLE_OBJECT_TYPES,
 				 "array length mismatch");
 
-static DumpId preDataBoundId;
 static DumpId postDataBoundId;
 
 
@@ -262,7 +261,8 @@ DOTypeNameCompare(const void *p1, const void *p2)
 	 * To have a stable sort order, break ties for some object types.  Most
 	 * catalogs have a natural key, e.g. pg_proc_proname_args_nsp_index. Where
 	 * the above "namespace" and "name" comparisons don't cover all natural
-	 * key columns, compare the rest here.
+	 * key columns, compare the rest here.  Add objType treatment in
+	 * DumpableObjectType order.
 	 *
 	 * The natural key usually refers to other catalogs by surrogate keys.
 	 * Hence, this translates each of those references to the natural key of
@@ -364,10 +364,24 @@ DOTypeNameCompare(const void *p1, const void *p2)
 	{
 		PolicyInfo *pobj1 = *(PolicyInfo *const *) p1;
 		PolicyInfo *pobj2 = *(PolicyInfo *const *) p2;
+		bool		enable1;
+		bool		enable2;
 
 		/* Sort by table name (table namespace was considered already) */
 		cmpval = strcmp(pobj1->poltable->dobj.name,
 						pobj2->poltable->dobj.name);
+		if (cmpval != 0)
+			return cmpval;
+
+		/*
+		 * Sort ENABLE ROW LEVEL SECURITY (polname == NULL) before CREATE
+		 * POLICY.  This preserves historical sorting for the typical case of
+		 * pg_class.oid < pg_policy.oid.  XXX It would be more principled to
+		 * sort the ENABLE before or after all policies of the table.
+		 */
+		enable1 = pobj1->polname == NULL;
+		enable2 = pobj2->polname == NULL;
+		cmpval = !enable1 - !enable2;
 		if (cmpval != 0)
 			return cmpval;
 	}
@@ -427,6 +441,19 @@ DOTypeNameCompare(const void *p1, const void *p2)
 				return cmpval;
 		}
 	}
+	else if (obj1->objType == DO_CAST)
+	{
+		CastInfo   *cobj1 = *(CastInfo *const *) p1;
+		CastInfo   *cobj2 = *(CastInfo *const *) p2;
+
+		/* Sort by source type name, then target type name. */
+		cmpval = pgTypeNameCompare(cobj1->castsource, cobj2->castsource);
+		if (cmpval != 0)
+			return cmpval;
+		cmpval = pgTypeNameCompare(cobj1->casttarget, cobj2->casttarget);
+		if (cmpval != 0)
+			return cmpval;
+	}
 	else if (obj1->objType == DO_DEFAULT_ACL)
 	{
 		DefaultACLInfo *daclobj1 = *(DefaultACLInfo *const *) p1;
@@ -437,6 +464,19 @@ DOTypeNameCompare(const void *p1, const void *p2)
 		 * (namespace, name) match (defaclnamespace, defaclobjtype).
 		 */
 		cmpval = strcmp(daclobj1->defaclrole, daclobj2->defaclrole);
+		if (cmpval != 0)
+			return cmpval;
+	}
+	else if (obj1->objType == DO_TRANSFORM)
+	{
+		TransformInfo *tobj1 = *(TransformInfo *const *) p1;
+		TransformInfo *tobj2 = *(TransformInfo *const *) p2;
+
+		/*
+		 * Sort by type name, per pg_transform_type_lang_index.  The ->name
+		 * comparison covered lanname.
+		 */
+		cmpval = pgTypeNameCompare(tobj1->trftype, tobj2->trftype);
 		if (cmpval != 0)
 			return cmpval;
 	}
@@ -577,7 +617,6 @@ sortDumpableObjects(DumpableObject **objs, int numObjs,
 	 * Saving the boundary IDs in static variables is a bit grotty, but seems
 	 * better than adding them to parameter lists of subsidiary functions.
 	 */
-	preDataBoundId = preBoundaryId;
 	postDataBoundId = postBoundaryId;
 
 	ordering = pg_malloc_array(DumpableObject *, numObjs);

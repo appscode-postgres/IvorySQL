@@ -36,6 +36,7 @@
 #include "catalog/dependency.h"
 #include "catalog/indexing.h"
 #include "catalog/objectaccess.h"
+#include "catalog/pg_am_d.h"
 #include "catalog/pg_authid.h"
 #include "catalog/pg_collation.h"
 #include "catalog/pg_database.h"
@@ -65,6 +66,7 @@
 #include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
+#include "utils/injection_point.h"
 #include "utils/lsyscache.h"
 #include "utils/pg_locale.h"
 #include "utils/relmapper.h"
@@ -109,6 +111,7 @@ typedef struct CreateDBRelInfo
 	RelFileLocator rlocator;	/* physical relation identifier */
 	Oid			reloid;			/* relation oid */
 	bool		permanent;		/* relation is permanent or unlogged */
+	bool		mainfork_page_std;	/* main fork has standard page layout */
 } CreateDBRelInfo;
 
 
@@ -216,7 +219,9 @@ CreateDatabaseUsingWalLog(Oid src_dboid, Oid dst_dboid,
 		LockRelationId(&dstrelid, AccessShareLock);
 
 		/* Copy relation storage from source to the destination. */
-		CreateAndCopyRelationData(srcrlocator, dstrlocator, relinfo->permanent);
+		CreateAndCopyRelationDataExtended(srcrlocator, dstrlocator,
+								  relinfo->permanent,
+								  relinfo->mainfork_page_std);
 
 		/* Release the relation locks. */
 		UnlockRelationId(&srcrelid, AccessShareLock);
@@ -447,6 +452,19 @@ ScanSourceDatabasePgClassTuple(HeapTupleData *tuple, Oid tbid, Oid dbid,
 	Assert(classForm->relpersistence != RELPERSISTENCE_TEMP);
 	relinfo->permanent =
 		(classForm->relpersistence == RELPERSISTENCE_PERMANENT) ? true : false;
+
+	/*
+	 * Heap tables and B-tree indexes are common cases whose main forks are
+	 * known to use the standard page layout. Other access methods may do so
+	 * as well, but some, such as GIN, have legacy page formats that differ
+	 * from their current format. Keep the classification conservative by
+	 * limiting it to heap and B-tree.
+	 */
+	relinfo->mainfork_page_std =
+		(RELKIND_HAS_TABLE_AM(classForm->relkind) &&
+		 classForm->relam == HEAP_TABLE_AM_OID) ||
+		(classForm->relkind == RELKIND_INDEX &&
+		 classForm->relam == BTREE_AM_OID);
 
 	return relinfo;
 }
@@ -1044,14 +1062,7 @@ createdb(ParseState *pstate, const CreatedbStmt *stmt)
 		if (pg_strcasecmp(strategy, "wal_log") == 0)
 			dbstrategy = CREATEDB_WAL_LOG;
 		else if (pg_strcasecmp(strategy, "file_copy") == 0)
-		{
-			if (DataChecksumsInProgressOn())
-				ereport(ERROR,
-						errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-						errmsg("create database strategy \"%s\" not allowed when data checksums are being enabled",
-							   strategy));
 			dbstrategy = CREATEDB_FILE_COPY;
-		}
 		else
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
@@ -1070,7 +1081,7 @@ createdb(ParseState *pstate, const CreatedbStmt *stmt)
 		dblocprovider = src_locprovider;
 	if (dblocale == NULL && dblocprovider == src_locprovider)
 		dblocale = src_locale;
-	if (dbicurules == NULL)
+	if (dbicurules == NULL && dblocprovider == COLLPROVIDER_ICU)
 		dbicurules = src_icurules;
 
 	/* Some encodings are client only */
@@ -1509,6 +1520,8 @@ createdb(ParseState *pstate, const CreatedbStmt *stmt)
 
 	tuple = heap_form_tuple(RelationGetDescr(pg_database_rel),
 							new_record, new_record_nulls);
+
+	INJECTION_POINT("createdb-before-catalog-insert", NULL);
 
 	CatalogTupleInsert(pg_database_rel, tuple);
 
@@ -3425,6 +3438,13 @@ dbase_redo(XLogReaderState *record)
 			LockSharedObjectForSession(DatabaseRelationId, xlrec->db_id, 0, AccessExclusiveLock);
 			ResolveRecoveryConflictWithDatabase(xlrec->db_id);
 		}
+
+		/*
+		 * First update minimum recovery point to cover this WAL record,
+		 * before doing anything that cannot be undone: dropping the
+		 * replication slots, discarding the buffers and removing the files.
+		 */
+		XLogFlush(record->EndRecPtr);
 
 		/* Drop any database-specific replication slots */
 		ReplicationSlotsDropDBSlots(xlrec->db_id);

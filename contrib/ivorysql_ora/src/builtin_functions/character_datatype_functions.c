@@ -1450,7 +1450,8 @@ text_substring_byte(Datum str, int32 start, int32 length, bool length_not_specif
 
 		sliceBegin = subStrBegin = VARDATA_ANY(slice);
 		while (subStrBegin < sliceBegin + S1 - 1)
-			subStrBegin += pg_mblen(subStrBegin);
+			subStrBegin += pg_mblen_range(subStrBegin,
+										  sliceBegin + slice_strlen);
 
 		if (subStrBegin > sliceBegin + S1 - 1)
 		{
@@ -1459,8 +1460,15 @@ text_substring_byte(Datum str, int32 start, int32 length, bool length_not_specif
 		}
 
 		subStrEnd = subStrBegin;
-		while (subStrEnd + pg_mblen(subStrEnd) <= sliceBegin + E1 - 1)
-			subStrEnd += pg_mblen(subStrEnd);
+		while (subStrEnd < sliceBegin + E1 - 1)
+		{
+			int			clen = pg_mblen_range(subStrEnd,
+											  sliceBegin + slice_strlen);
+
+			if (subStrEnd + clen > sliceBegin + E1 - 1)
+				break;
+			subStrEnd += clen;
+		}
 
 		if (subStrEnd < sliceBegin + E1 - 1)
 		{
@@ -2589,7 +2597,7 @@ ora_to_single_byte(PG_FUNCTION_ARGS)
 		int		clen;
 		int		mapindex;
 
-		clen = pg_mblen(u);
+		clen = pg_mblen_range(u, VARDATA_ANY(src) + srclen);
 		s += clen;
 
 		if (clen == 1)

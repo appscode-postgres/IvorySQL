@@ -255,7 +255,9 @@ void
 read_stream_enable_stats(ReadStream *stream, IOStats *stats)
 {
 	stream->stats = stats;
-	if (stream->stats)
+	/* The same accumulator may span recreated streams of different sizes. */
+	if (stream->stats &&
+		stream->stats->distance_capacity < stream->max_pinned_buffers)
 		stream->stats->distance_capacity = stream->max_pinned_buffers;
 }
 
@@ -1405,6 +1407,27 @@ read_stream_resume(ReadStream *stream)
 {
 	stream->readahead_distance = stream->resume_readahead_distance;
 	stream->combine_distance = stream->resume_combine_distance;
+}
+
+/*
+ * Stop using a buffer access strategy for reads from this stream.
+ *
+ * This clears the strategy for all of the stream's ReadBuffersOperations,
+ * including those with in-progress IOs. The completion of an IO whose
+ * strategy was cleared while it was in flight may have a small amount of its
+ * read time attributed to IOCONTEXT_NORMAL instead of the strategy's
+ * IOContext, because WaitReadBuffers() derives the IOContext from the (now
+ * cleared) strategy. This is bounded by the stream's look-ahead window and
+ * happens at most once, when the strategy is first cleared, so it is not worth
+ * the complexity of preserving the original IOContext for those IOs.
+ *
+ * Note that the caller is responsible for freeing the strategy's memory.
+ */
+void
+read_stream_clear_strategy(ReadStream *stream)
+{
+	for (int i = 0; i < stream->max_ios; ++i)
+		stream->ios[i].op.strategy = NULL;
 }
 
 /*

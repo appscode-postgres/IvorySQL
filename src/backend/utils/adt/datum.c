@@ -43,6 +43,7 @@
 #include "postgres.h"
 
 #include "access/detoast.h"
+#include "catalog/pg_type_d.h"
 #include "common/hashfn.h"
 #include "fmgr.h"
 #include "utils/datum.h"
@@ -432,9 +433,16 @@ datum_image_hash(Datum value, bool typByVal, int typLen)
 Datum
 btequalimage(PG_FUNCTION_ARGS)
 {
-#ifdef NOT_USED
 	Oid			opcintype = PG_GETARG_OID(0);
-#endif
+
+	/*
+	 * The operator classes of these types for Oracle mode use this function,
+	 * but equal values of CHAR can differ in the blanks at the end, and equal
+	 * intervals in the number of days and the time.
+	 */
+	if (opcintype == ORACHARCHAROID || opcintype == ORACHARBYTEOID ||
+		opcintype == YMINTERVALOID || opcintype == DSINTERVALOID)
+		PG_RETURN_BOOL(false);
 
 	PG_RETURN_BOOL(true);
 }

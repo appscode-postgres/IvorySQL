@@ -551,14 +551,21 @@ ReceiveXlogStream(PGconn *conn, StreamCtl *stream)
 			 */
 			if (PQnfields(res) != 2 || PQntuples(res) != 1)
 			{
-				pg_log_warning("unexpected response to TIMELINE_HISTORY command: got %d rows and %d fields, expected %d rows and %d fields",
-							   PQntuples(res), PQnfields(res), 1, 2);
+				pg_log_error("unexpected response to TIMELINE_HISTORY command: got %d rows and %d fields, expected %d rows and %d fields",
+							 PQntuples(res), PQnfields(res), 1, 2);
+				PQclear(res);
+				return false;
 			}
 
 			/* Write the history file to disk */
-			writeTimeLineHistoryFile(stream,
-									 PQgetvalue(res, 0, 0),
-									 PQgetvalue(res, 0, 1));
+			if (!writeTimeLineHistoryFile(stream,
+										  PQgetvalue(res, 0, 0),
+										  PQgetvalue(res, 0, 1)))
+			{
+				/* Error message written in writeTimeLineHistoryFile() */
+				PQclear(res);
+				return false;
+			}
 
 			PQclear(res);
 		}
@@ -581,21 +588,44 @@ ReceiveXlogStream(PGconn *conn, StreamCtl *stream)
 		appendPQExpBuffer(query, " %X/%08X TIMELINE %u",
 						  LSN_FORMAT_ARGS(stream->startpos),
 						  stream->timeline);
-		res = PQexec(conn, query->data);
+
+		if (!PQsendQuery(conn, query->data))
+		{
+			pg_log_error("could not send replication command \"%s\": %s",
+						 "START_REPLICATION", PQerrorMessage(conn));
+			destroyPQExpBuffer(query);
+			return false;
+		}
 		destroyPQExpBuffer(query);
-		if (PQresultStatus(res) != PGRES_COPY_BOTH)
+
+		/*
+		 * The server normally enters COPY mode to stream WAL.  At the end of
+		 * a historic timeline, it instead sends the next timeline's
+		 * information followed by CommandComplete without entering COPY mode.
+		 * Read the first result to determine which case to handle.
+		 */
+		res = PQgetResult(conn);
+		if (PQresultStatus(res) == PGRES_COPY_BOTH)
+		{
+			PQclear(res);
+
+			/* Stream the WAL */
+			res = HandleCopyStream(conn, stream, &stoppos);
+			if (res == NULL)
+				goto error;
+		}
+		else if (PQresultStatus(res) == PGRES_TUPLES_OK)
+		{
+			/* No WAL was streamed on this timeline. */
+			stoppos = stream->startpos;
+		}
+		else
 		{
 			pg_log_error("could not send replication command \"%s\": %s",
 						 "START_REPLICATION", PQresultErrorMessage(res));
 			PQclear(res);
 			return false;
 		}
-		PQclear(res);
-
-		/* Stream the WAL */
-		res = HandleCopyStream(conn, stream, &stoppos);
-		if (res == NULL)
-			goto error;
 
 		/*
 		 * Streaming finished.
@@ -603,9 +633,9 @@ ReceiveXlogStream(PGconn *conn, StreamCtl *stream)
 		 * There are two possible reasons for that: a controlled shutdown, or
 		 * we reached the end of the current timeline. In case of
 		 * end-of-timeline, the server sends a result set after Copy has
-		 * finished, containing information about the next timeline. Read
-		 * that, and restart streaming from the next timeline. In case of
-		 * controlled shutdown, stop here.
+		 * finished (or without entering Copy), containing information about
+		 * the next timeline. Read that, and restart streaming from the next
+		 * timeline. In case of controlled shutdown, stop here.
 		 */
 		if (PQresultStatus(res) == PGRES_TUPLES_OK)
 		{
@@ -652,6 +682,16 @@ ReceiveXlogStream(PGconn *conn, StreamCtl *stream)
 			}
 			PQclear(res);
 
+			/* Verify that there are no more results. */
+			res = PQgetResult(conn);
+			if (res != NULL)
+			{
+				pg_log_error("unexpected result after CommandComplete: %s",
+							 PQerrorMessage(conn));
+				PQclear(res);
+				goto error;
+			}
+
 			/*
 			 * Loop back to start streaming from the new timeline. Always
 			 * start streaming at the beginning of a segment.
@@ -690,9 +730,16 @@ ReceiveXlogStream(PGconn *conn, StreamCtl *stream)
 	}
 
 error:
-	if (walfile != NULL && stream->walmethod->ops->close(walfile, CLOSE_NO_RENAME) != 0)
-		pg_log_error("could not close file \"%s\": %s",
-					 walfile->pathname, GetLastWalMethodError(stream->walmethod));
+	if (walfile != NULL)
+	{
+		char		walfile_name[MAXPGPATH];
+
+		/* The close method can free walfile even on failure. */
+		strlcpy(walfile_name, walfile->pathname, sizeof(walfile_name));
+		if (stream->walmethod->ops->close(walfile, CLOSE_NO_RENAME) != 0)
+			pg_log_error("could not close file \"%s\": %s",
+						 walfile_name, GetLastWalMethodError(stream->walmethod));
+	}
 	walfile = NULL;
 	return false;
 }

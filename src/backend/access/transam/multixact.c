@@ -416,6 +416,7 @@ MultiXactIdExpand(MultiXactId multi, TransactionId xid, MultiXactStatus status)
 	int			nmembers;
 	int			i;
 	int			j;
+	bool		alreadyMember;
 
 	Assert(MultiXactIdIsValid(multi));
 	Assert(TransactionIdIsValid(xid));
@@ -454,22 +455,6 @@ MultiXactIdExpand(MultiXactId multi, TransactionId xid, MultiXactStatus status)
 	}
 
 	/*
-	 * If the TransactionId is already a member of the MultiXactId with the
-	 * same status, just return the existing MultiXactId.
-	 */
-	for (i = 0; i < nmembers; i++)
-	{
-		if (TransactionIdEquals(members[i].xid, xid) &&
-			(members[i].status == status))
-		{
-			debug_elog4(DEBUG2, "Expand: %u is already a member of %u",
-						xid, multi);
-			pfree(members);
-			return multi;
-		}
-	}
-
-	/*
 	 * Determine which of the members of the MultiXactId are still of
 	 * interest. This is any running transaction, and also any transaction
 	 * that grabbed something stronger than just a lock and was committed. (An
@@ -477,32 +462,62 @@ MultiXactIdExpand(MultiXactId multi, TransactionId xid, MultiXactStatus status)
 	 * update Xid in a multixact would cause errors elsewhere.)
 	 *
 	 * Removing dead members is not just an optimization: freezing of tuples
-	 * whose Xmax are multis depends on this behavior.
+	 * whose Xmax are multis depends on this behavior.  This can also help the
+	 * caller to calculate a weaker overall lock level for this multixid.  If
+	 * e.g. the caller has already determined that the updating transaction is
+	 * not running, it would be surprising for the result to still contain a
+	 * member with MultiXactStatusUpdate.
 	 *
 	 * Note we have the same race condition here as above: j could be 0 at the
 	 * end of the loop.
 	 */
 	newMembers = palloc_array(MultiXactMember, nmembers + 1);
 
+	alreadyMember = false;
 	for (i = 0, j = 0; i < nmembers; i++)
 	{
-		if (TransactionIdIsInProgress(members[i].xid) ||
-			(ISUPDATE_from_mxstatus(members[i].status) &&
-			 TransactionIdDidCommit(members[i].xid)))
+		if (TransactionIdEquals(members[i].xid, xid) &&
+			(members[i].status == status))
+		{
+			alreadyMember = true;
+			debug_elog4(DEBUG2, "Expand: %u is already a member of %u",
+						xid, multi);
+			newMembers[j].xid = xid;
+			newMembers[j++].status = status;
+		}
+		else if (TransactionIdIsInProgress(members[i].xid) ||
+				 (ISUPDATE_from_mxstatus(members[i].status) &&
+				  TransactionIdDidCommit(members[i].xid)))
 		{
 			newMembers[j].xid = members[i].xid;
 			newMembers[j++].status = members[i].status;
 		}
 	}
 
-	newMembers[j].xid = xid;
-	newMembers[j++].status = status;
-	newMulti = MultiXactIdCreateFromMembers(j, newMembers);
+	/*
+	 * If the TransactionId is already a member of the MultiXactId with the
+	 * same status, and there were no dead members to remove, just return the
+	 * existing MultiXactId.  (The caching in MultiXactIdCreateFromMembers()
+	 * would detect this case too, but let's save the effort.)
+	 */
+	if (alreadyMember && j == nmembers)
+	{
+		newMulti = multi;
+		debug_elog3(DEBUG2, "Expand: returning original multi %u", multi);
+	}
+	else
+	{
+		if (!alreadyMember)
+		{
+			newMembers[j].xid = xid;
+			newMembers[j++].status = status;
+		}
+		newMulti = MultiXactIdCreateFromMembers(j, newMembers);
+		debug_elog3(DEBUG2, "Expand: returning new multi %u", newMulti);
+	}
 
 	pfree(members);
 	pfree(newMembers);
-
-	debug_elog3(DEBUG2, "Expand: returning new multi %u", newMulti);
 
 	return newMulti;
 }
@@ -774,6 +789,16 @@ MultiXactIdCreateFromMembers(int nmembers, MultiXactMember *members)
 
 	INJECTION_POINT_CACHED("multixact-create-from-members", NULL);
 
+	/*
+	 * Prevent checkpoints from starting between the WAL record and the update
+	 * of the OFFSETs and MEMBERs pages.  Otherwise the checkpoint could flush
+	 * the pages before they hold the new multixact, while recovery after a
+	 * crash would begin after the WAL record, and the multixact would be lost
+	 * even though data pages might already refer to it.
+	 */
+	Assert((MyProc->delayChkptFlags & DELAY_CHKPT_START) == 0);
+	MyProc->delayChkptFlags |= DELAY_CHKPT_START;
+
 	/* Make an XLOG entry describing the new MXID. */
 	xlrec.mid = multi;
 	xlrec.moff = offset;
@@ -793,6 +818,8 @@ MultiXactIdCreateFromMembers(int nmembers, MultiXactMember *members)
 
 	/* Now enter the information into the OFFSETs and MEMBERs logs */
 	RecordNewMultiXact(multi, offset, nmembers, members);
+
+	MyProc->delayChkptFlags &= ~DELAY_CHKPT_START;
 
 	/* Done with critical section */
 	END_CRIT_SECTION();
@@ -997,9 +1024,7 @@ GetNewMultiXactId(int nmembers, MultiXactOffset *offset)
 	 * against catastrophic data loss due to multixact wraparound.  The basic
 	 * rules are:
 	 *
-	 * If we're past multiVacLimit or the safe threshold for member storage
-	 * space, or we don't know what the safe threshold for member storage is,
-	 * start trying to force autovacuum cycles.
+	 * If we're past multiVacLimit, start trying to force autovacuum cycles.
 	 * If we're past multiWarnLimit, start issuing warnings.
 	 * If we're past multiStopLimit, refuse to create new MultiXactIds.
 	 *
@@ -1040,14 +1065,14 @@ GetNewMultiXactId(int nmembers, MultiXactOffset *offset)
 						 errmsg("database is not accepting commands that assign new MultiXactIds to avoid wraparound data loss in database \"%s\"",
 								oldest_datname),
 						 errhint("Execute a database-wide VACUUM in that database.\n"
-								 "You might also need to commit or roll back old prepared transactions, or drop stale replication slots.")));
+								 "You might also need to commit or roll back old prepared transactions.")));
 			else
 				ereport(ERROR,
 						(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
 						 errmsg("database is not accepting commands that assign new MultiXactIds to avoid wraparound data loss in database with OID %u",
 								oldest_datoid),
 						 errhint("Execute a database-wide VACUUM in that database.\n"
-								 "You might also need to commit or roll back old prepared transactions, or drop stale replication slots.")));
+								 "You might also need to commit or roll back old prepared transactions.")));
 		}
 
 		/*
@@ -1070,10 +1095,10 @@ GetNewMultiXactId(int nmembers, MultiXactOffset *offset)
 									   multiWrapLimit - result,
 									   oldest_datname,
 									   multiWrapLimit - result),
-						 errdetail("Approximately %.2f%% of MultiXactIds are available for use.",
+						 errdetail("Approximately %.2f%% of MultiXactId space remains before wraparound.",
 								   (double) (multiWrapLimit - result) / (MaxMultiXactId / 2) * 100),
 						 errhint("Execute a database-wide VACUUM in that database.\n"
-								 "You might also need to commit or roll back old prepared transactions, or drop stale replication slots.")));
+								 "You might also need to commit or roll back old prepared transactions.")));
 			else
 				ereport(WARNING,
 						(errmsg_plural("database with OID %u must be vacuumed before %u more MultiXactId is used",
@@ -1081,10 +1106,10 @@ GetNewMultiXactId(int nmembers, MultiXactOffset *offset)
 									   multiWrapLimit - result,
 									   oldest_datoid,
 									   multiWrapLimit - result),
-						 errdetail("Approximately %.2f%% of MultiXactIds are available for use.",
+						 errdetail("Approximately %.2f%% of MultiXactId space remains before wraparound.",
 								   (double) (multiWrapLimit - result) / (MaxMultiXactId / 2) * 100),
 						 errhint("Execute a database-wide VACUUM in that database.\n"
-								 "You might also need to commit or roll back old prepared transactions, or drop stale replication slots.")));
+								 "You might also need to commit or roll back old prepared transactions.")));
 		}
 
 		/* Re-acquire lock and start over */
@@ -2167,7 +2192,7 @@ SetMultiXactIdLimit(MultiXactId oldest_datminmxid, Oid oldest_datoid)
 	 * Offsets are 64-bits wide and never wrap around, so we don't need to
 	 * consider them for emergency autovacuum purposes.  But now that we're in
 	 * a consistent state, determine MultiXactState->oldestOffset.  It will be
-	 * used to adjust the freezing cutoff, to keep the offsets disk usage in
+	 * used to adjust the freezing cutoff, to keep the members disk usage in
 	 * check.
 	 */
 	SetOldestOffset();
@@ -2208,10 +2233,10 @@ SetMultiXactIdLimit(MultiXactId oldest_datminmxid, Oid oldest_datoid)
 								   multiWrapLimit - curMulti,
 								   oldest_datname,
 								   multiWrapLimit - curMulti),
-					 errdetail("Approximately %.2f%% of MultiXactIds are available for use.",
+					 errdetail("Approximately %.2f%% of MultiXactId space remains before wraparound.",
 							   (double) (multiWrapLimit - curMulti) / (MaxMultiXactId / 2) * 100),
 					 errhint("To avoid MultiXactId assignment failures, execute a database-wide VACUUM in that database.\n"
-							 "You might also need to commit or roll back old prepared transactions, or drop stale replication slots.")));
+							 "You might also need to commit or roll back old prepared transactions.")));
 		else
 			ereport(WARNING,
 					(errmsg_plural("database with OID %u must be vacuumed before %u more MultiXactId is used",
@@ -2219,10 +2244,10 @@ SetMultiXactIdLimit(MultiXactId oldest_datminmxid, Oid oldest_datoid)
 								   multiWrapLimit - curMulti,
 								   oldest_datoid,
 								   multiWrapLimit - curMulti),
-					 errdetail("Approximately %.2f%% of MultiXactIds are available for use.",
+					 errdetail("Approximately %.2f%% of MultiXactId space remains before wraparound.",
 							   (double) (multiWrapLimit - curMulti) / (MaxMultiXactId / 2) * 100),
 					 errhint("To avoid MultiXactId assignment failures, execute a database-wide VACUUM in that database.\n"
-							 "You might also need to commit or roll back old prepared transactions, or drop stale replication slots.")));
+							 "You might also need to commit or roll back old prepared transactions.")));
 	}
 }
 
@@ -2642,8 +2667,16 @@ MultiXactMemberFreezeThreshold(void)
 static void
 PerformMembersTruncation(MultiXactOffset newOldestOffset)
 {
+	/*
+	 * We step back one entry to avoid passing a cutoff page that hasn't been
+	 * created yet in the rare case that oldestOffset would be the first item
+	 * on a page and oldestOffset == nextOffset.  In that case, if we didn't
+	 * subtract one, we'd trigger SimpleLruTruncate's wraparound detection.
+	 */
+	if (newOldestOffset <= 1)
+		return;
 	SimpleLruTruncate(MultiXactMemberCtl,
-					  MXOffsetToMemberPage(newOldestOffset));
+					  MXOffsetToMemberPage(newOldestOffset - 1));
 }
 
 /*
@@ -2653,11 +2686,8 @@ static void
 PerformOffsetsTruncation(MultiXactId newOldestMulti)
 {
 	/*
-	 * We step back one multixact to avoid passing a cutoff page that hasn't
-	 * been created yet in the rare case that oldestMulti would be the first
-	 * item on a page and oldestMulti == nextMulti.  In that case, if we
-	 * didn't subtract one, we'd trigger SimpleLruTruncate's wraparound
-	 * detection.
+	 * Like in PerformMembersTruncation(), step back one entry to avoid
+	 * passing a cutoff page that hasn't been created yet.
 	 */
 	SimpleLruTruncate(MultiXactOffsetCtl,
 					  MultiXactIdToOffsetPage(PreviousMultiXactId(newOldestMulti)));
@@ -2855,34 +2885,6 @@ MultiXactMemberIoErrorDetail(const void *opaque_data)
 						 context->offset);
 }
 
-/*
- * Decide which of two MultiXactIds is earlier.
- *
- * XXX do we need to do something special for InvalidMultiXactId?
- * (Doesn't look like it.)
- */
-bool
-MultiXactIdPrecedes(MultiXactId multi1, MultiXactId multi2)
-{
-	int32		diff = (int32) (multi1 - multi2);
-
-	return (diff < 0);
-}
-
-/*
- * MultiXactIdPrecedesOrEquals -- is multi1 logically <= multi2?
- *
- * XXX do we need to do something special for InvalidMultiXactId?
- * (Doesn't look like it.)
- */
-bool
-MultiXactIdPrecedesOrEquals(MultiXactId multi1, MultiXactId multi2)
-{
-	int32		diff = (int32) (multi1 - multi2);
-
-	return (diff <= 0);
-}
-
 
 /*
  * Write a TRUNCATE xlog record
@@ -2976,6 +2978,13 @@ multixact_redo(XLogReaderState *record)
 			 MultiXactIdToOffsetSegment(xlrec.oldestMulti),
 			 xlrec.oldestOffset,
 			 MXOffsetToMemberSegment(xlrec.oldestOffset));
+
+		/*
+		 * Truncation removes segment files for good, so advance
+		 * minRecoveryPoint past this record first, as the buffer manager does
+		 * for data pages.
+		 */
+		XLogFlush(record->EndRecPtr);
 
 		/* should not be required, but more than cheap enough */
 		LWLockAcquire(MultiXactTruncationLock, LW_EXCLUSIVE);

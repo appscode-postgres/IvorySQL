@@ -1124,7 +1124,7 @@ my %tests = (
 		col1 int NOT NULL NO INHERIT,
 		col2 int);
 		CREATE TABLE dump_test.test_table_nonn_chld1 (
-		   CONSTRAINT nn NOT NULL col2 NO INHERIT)
+		   CONSTRAINT "n n" NOT NULL col2 NO INHERIT)
 		INHERITS (dump_test.test_table_nonn); ',
 		regexp => qr/^
 			\QCREATE TABLE dump_test.test_table_nonn (\E \n^\s+
@@ -1144,7 +1144,7 @@ my %tests = (
 	'CONSTRAINT NOT NULL / NO INHERIT (child1)' => {
 		regexp => qr/^
 			\QCREATE TABLE dump_test.test_table_nonn_chld1 (\E \n^\s+
-			\QCONSTRAINT nn NOT NULL col2 NO INHERIT\E
+			\QCONSTRAINT "n n" NOT NULL col2 NO INHERIT\E
 			/xm,
 		like => {
 			%full_runs, %dump_test_schema_runs, section_pre_data => 1,
@@ -2203,6 +2203,34 @@ my %tests = (
 		like => { %full_runs, section_pre_data => 1, },
 	},
 
+	'CREATE CAST with typname shared across schemas' => {
+		create_order => 51,
+		create_sql => q{CREATE SCHEMA casts;
+						CREATE TYPE public.cast_src_for_target_test
+							AS ENUM ('a');
+						CREATE TYPE public.cast_tgt AS ENUM ('a');
+						CREATE TYPE casts.cast_tgt AS ENUM ('a');
+						CREATE TYPE public.cast_src_for_source_test
+							AS ENUM ('a');
+						CREATE TYPE casts.cast_src_for_source_test
+							AS ENUM ('a');
+						CREATE CAST (public.cast_src_for_target_test
+							AS public.cast_tgt) WITH INOUT;
+						CREATE CAST (public.cast_src_for_target_test
+							AS casts.cast_tgt) WITH INOUT;
+						CREATE CAST (public.cast_src_for_source_test
+							AS public.cast_tgt) WITH INOUT;
+						CREATE CAST (casts.cast_src_for_source_test
+							AS public.cast_tgt) WITH INOUT;},
+		regexp => qr/^
+			\QCREATE CAST (casts.cast_src_for_source_test AS public.cast_tgt) WITH INOUT;\E\n.+
+			\QCREATE CAST (public.cast_src_for_source_test AS public.cast_tgt) WITH INOUT;\E\n.+
+			\QCREATE CAST (public.cast_src_for_target_test AS casts.cast_tgt) WITH INOUT;\E\n.+
+			\QCREATE CAST (public.cast_src_for_target_test AS public.cast_tgt) WITH INOUT;\E
+			/xms,
+		like => { %full_runs, section_pre_data => 1, },
+	},
+
 	'CREATE DATABASE postgres' => {
 		regexp => qr/^
 			\QCREATE DATABASE postgres WITH TEMPLATE = template0 \E
@@ -2556,6 +2584,80 @@ my %tests = (
 			\n.*^
 			\QALTER TYPE dump_test.planets ADD VALUE 'mars';\E
 			\n/xms,
+		like => { binary_upgrade => 1, },
+	},
+
+	'CREATE TYPE dump_test.rowtype_type' => {
+		create_order => 38,
+		create_sql => '
+		    CREATE TYPE dump_test.rowtype_type AS (a int, b_dropme int);
+			ALTER TYPE dump_test.rowtype_type DROP ATTRIBUTE b_dropme;
+			ALTER TYPE dump_test.rowtype_type ADD ATTRIBUTE c int;',
+		regexp => qr/^\QCREATE TYPE dump_test.rowtype_type AS (\E/m,
+		like =>
+		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
+		unlike => {
+			exclude_dump_test_schema => 1,
+			only_dump_measurement => 1,
+		},
+	},
+
+	'CREATE TABLE dump_test.rowtype_table' => {
+		create_order => 38,
+		create_sql => '
+		    CREATE TABLE dump_test.rowtype_table(a int, b_dropme int);
+			ALTER TABLE dump_test.rowtype_table DROP COLUMN b_dropme;
+			ALTER TABLE dump_test.rowtype_table ADD COLUMN c int;',
+		regexp => qr/^\QCREATE TABLE dump_test.rowtype_table (\E/m,
+		like =>
+		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
+		unlike => {
+			exclude_dump_test_schema => 1,
+			only_dump_measurement => 1,
+		},
+	},
+
+	# Iff in binary upgrade mode, dropped attributes & columns must be included
+	# in the CREATE TABLE/TYPE.
+	'dropped attribute, binary upgrade only' => {
+		regexp => qr/^
+		    \QCREATE TYPE dump_test.rowtype_type AS (\E
+			[^;]*
+			\"\.+pg\.dropped\.\d\.+\"\Q INTEGER \/* dummy *\/,\E
+			[^;]*
+			/xms,
+		like => { binary_upgrade => 1, },
+	},
+	'dropped column, binary upgrade only' => {
+		regexp => qr/^
+		    \QCREATE TABLE dump_test.rowtype_table (\E
+			[^;]*
+			\"\.+pg\.dropped\.\d\.+\"\Q INTEGER \/* dummy *\/,\E
+			[^;]*
+			/xms,
+		like => { binary_upgrade => 1, },
+	},
+
+	# Attribute and column versions are supplied ahead of the CREATE that
+	# consumes them iff in binary-upgrade mode.
+	'attribute version, binary upgrade only' => {
+		regexp => qr/^
+			\QSELECT pg_catalog.binary_upgrade_set_next_heap_pg_class_oid(\E [^;]* \Q);\E
+			(?:(?!^CREATE\b).)*?
+			\QSELECT pg_catalog.binary_upgrade_set_next_attribute_versions(\E [^;]* \Q);\E
+			(?:(?!^CREATE\b).)*?
+			^CREATE\sTYPE\sdump_test\.rowtype_type
+			/xms,
+		like => { binary_upgrade => 1, },
+	},
+	'column version, binary upgrade only' => {
+		regexp => qr/^
+			\QSELECT pg_catalog.binary_upgrade_set_next_attribute_versions(\E [^;]* \Q);\E
+			(?:(?!^CREATE\b).)*?
+			\QSELECT pg_catalog.binary_upgrade_set_next_heap_pg_class_oid(\E [^;]* \Q);\E
+			(?:(?!^CREATE\b).)*?
+			^CREATE\sTABLE\sdump_test\.rowtype_table
+			/xms,
 		like => { binary_upgrade => 1, },
 	},
 
@@ -2926,6 +3028,22 @@ my %tests = (
 		like => { %full_runs, section_pre_data => 1, },
 	},
 
+	'CREATE TRANSFORM with typname shared across schemas' => {
+		create_order => 34,
+		create_sql => q{CREATE SCHEMA trf;
+						CREATE TYPE public.trf_type AS ENUM ('a');
+						CREATE TYPE trf.trf_type AS ENUM ('a');
+						CREATE TRANSFORM FOR trf.trf_type LANGUAGE sql
+							(FROM SQL WITH FUNCTION prsd_lextype(internal));
+						CREATE TRANSFORM FOR public.trf_type LANGUAGE sql
+							(FROM SQL WITH FUNCTION prsd_lextype(internal));},
+		regexp => qr/^
+			\QCREATE TRANSFORM FOR public.trf_type LANGUAGE sql (FROM SQL WITH FUNCTION pg_catalog.prsd_lextype(internal));\E\n.+
+			\QCREATE TRANSFORM FOR trf.trf_type LANGUAGE sql (FROM SQL WITH FUNCTION pg_catalog.prsd_lextype(internal));\E
+			/xms,
+		like => { %full_runs, section_pre_data => 1, },
+	},
+
 	'CREATE LANGUAGE pltestlang' => {
 		create_order => 18,
 		create_sql   => 'CREATE LANGUAGE pltestlang
@@ -3171,16 +3289,27 @@ my %tests = (
 		},
 	},
 
-	'CREATE PROPERTY GRAPH propgraph' => {
-		create_order => 20,
-		create_sql => 'CREATE PROPERTY GRAPH dump_test.propgraph;',
+	'CREATE POLICY test_table ON test_table' => {
+		create_order => 28,
+		create_sql => 'CREATE POLICY test_table ON dump_test.test_table
+						   USING (true);',
 		regexp => qr/^
-			\QCREATE PROPERTY GRAPH dump_test.propgraph\E;
-			/xm,
-		like =>
-		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
-		unlike =>
-		  { exclude_dump_test_schema => 1, only_dump_measurement => 1, },
+			\QALTER TABLE dump_test.test_table ENABLE ROW LEVEL SECURITY;\E\n.+
+			\QCREATE POLICY test_table ON dump_test.test_table USING (true);\E
+			/xms,
+		like => {
+			%full_runs,
+			%dump_test_schema_runs,
+			only_dump_test_table => 1,
+			section_post_data => 1,
+		},
+		unlike => {
+			exclude_dump_test_schema => 1,
+			exclude_test_table => 1,
+			no_policies => 1,
+			no_policies_restore => 1,
+			only_dump_measurement => 1,
+		},
 	},
 
 	'CREATE PUBLICATION pub1' => {
@@ -3973,6 +4102,31 @@ my %tests = (
 		},
 	},
 
+	'CREATE TABLE table_with_constraint_stats' => {
+		create_order => 98,
+		create_sql => 'CREATE TABLE dump_test.table_constraint_stats (
+						   col1 int,
+						   col2 int);
+						 ALTER TABLE dump_test.table_constraint_stats
+						   ADD CONSTRAINT ex_with_stats
+						   EXCLUDE USING btree ((col1 + 1) WITH =,
+							 col1 WITH =, (col2 + 1) WITH =);
+						 ALTER INDEX dump_test.ex_with_stats
+						   ALTER COLUMN 1 SET STATISTICS 100;
+						 ALTER INDEX dump_test.ex_with_stats
+						   ALTER COLUMN 3 SET STATISTICS 200;',
+		regexp => qr/^
+			\QALTER INDEX dump_test.ex_with_stats ALTER COLUMN 1 SET STATISTICS 100;\E\n
+			\QALTER INDEX dump_test.ex_with_stats ALTER COLUMN 3 SET STATISTICS 200;\E\n
+			/xms,
+		like =>
+		  { %full_runs, %dump_test_schema_runs, section_post_data => 1, },
+		unlike => {
+			exclude_dump_test_schema => 1,
+			only_dump_measurement => 1,
+		},
+	},
+
 	'CREATE TABLE test_inheritance_parent' => {
 		create_order => 90,
 		create_sql   => 'CREATE TABLE dump_test.test_inheritance_parent (
@@ -4068,7 +4222,7 @@ my %tests = (
 		create_sql   => 'CREATE STATISTICS dump_test.test_ext_stats_expr
 							ON (2 * col1) FROM dump_test.test_fifth_table',
 		regexp => qr/^
-			\QCREATE STATISTICS dump_test.test_ext_stats_expr ON (2 * col1) FROM dump_test.test_fifth_table;\E
+			\QCREATE STATISTICS dump_test.test_ext_stats_expr ON ((2 * col1)) FROM dump_test.test_fifth_table;\E
 		    /xms,
 		like =>
 		  { %full_runs, %dump_test_schema_runs, section_post_data => 1, },
@@ -4553,22 +4707,6 @@ my %tests = (
 			exclude_dump_test_schema => 1,
 			no_privs                 => 1,
 			only_dump_measurement    => 1,
-		},
-	},
-
-	'GRANT SELECT ON PROPERTY GRAPH propgraph' => {
-		create_order => 21,
-		create_sql =>
-		  'GRANT SELECT ON PROPERTY GRAPH dump_test.propgraph TO regress_dump_test_role;',
-		regexp => qr/^
-			\QGRANT ALL ON PROPERTY GRAPH dump_test.propgraph TO regress_dump_test_role;\E
-			/xm,
-		like =>
-		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
-		unlike => {
-			exclude_dump_test_schema => 1,
-			no_privs => 1,
-			only_dump_measurement => 1,
 		},
 	},
 

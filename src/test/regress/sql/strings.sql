@@ -827,6 +827,11 @@ SELECT decode('1234567890abcdef00', 'hex');
 SELECT encode(('\x' || repeat('1234567890abcdef0001', 7))::bytea, 'base64');
 SELECT decode(encode(('\x' || repeat('1234567890abcdef0001', 7))::bytea,
                      'base64'), 'base64');
+-- nothing but whitespace may follow base64 padding
+SELECT decode('YQ=', 'base64url');  -- error
+SELECT decode('YQ===', 'base64url');  -- error
+SELECT decode('YQ=A', 'base64url');  -- error
+SELECT decode('YQ==YQ==', 'base64url');  -- error
 SELECT encode('\x1234567890abcdef00', 'escape');
 SELECT decode(encode('\x1234567890abcdef00', 'escape'), 'escape');
 
@@ -908,6 +913,9 @@ SELECT decode('', 'base64url');  -- ''
 -- 1 byte input
 SELECT encode('\x01', 'base64url');  -- AQ
 SELECT decode('AQ', 'base64url');    -- \x01
+
+-- Make sure the same 1 byte input isn't accepted as base64
+SELECT decode('AQ', 'base64');    -- \x01
 
 -- 2 byte input
 SELECT encode('\x0102'::bytea, 'base64url');  -- AQI
