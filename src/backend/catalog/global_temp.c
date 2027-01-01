@@ -30,6 +30,13 @@
  * the end and the failure of a transaction.  So it has a lock method of its
  * own.
  *
+ * An autonomous transaction (see autonomous.c) has nothing to do with the rows
+ * that the transaction waiting for it has in a table with ON COMMIT DELETE ROWS.
+ * It gets files of its own, and the others are there again when it is over.  A
+ * table with ON COMMIT PRESERVE ROWS has the same files for both, as the rows
+ * that one of them commits are there for the other one.  Which rows each of them
+ * sees is decided as for any other table.
+ *
  * Portions Copyright (c) 2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
@@ -40,6 +47,7 @@
 #include "postgres.h"
 
 #include "access/amapi.h"
+#include "access/autonomous.h"
 #include "access/genam.h"
 #include "access/htup_details.h"
 #include "access/multixact.h"
@@ -53,6 +61,7 @@
 #include "catalog/global_temp.h"
 #include "catalog/index.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_depend.h"
 #include "catalog/pg_class.h"
 #include "catalog/storage.h"
 #include "commands/tablecmds.h"
@@ -62,6 +71,7 @@
 #include "storage/lock.h"
 #include "storage/proc.h"
 #include "storage/smgr.h"
+#include "utils/fmgroids.h"
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
@@ -91,6 +101,7 @@ typedef struct GlobalTempFile
 	Oid			toastid;		/* TOAST table of a table, if any */
 	char		relkind;
 	bool		delete_rows;	/* ON COMMIT DELETE ROWS? */
+	bool		new_table;		/* table made in this transaction? */
 	bool		session_lock;	/* do we hold the lock for the session? */
 	RelFileLocator locator;
 	SubTransactionId create_subid;
@@ -112,6 +123,17 @@ static bool locks_used = false;
 
 
 /*
+ * Was this file created or dropped by a transaction that waits for the current
+ * one?  Then it's the business of that one, and the file isn't ours.
+ */
+static bool
+is_suspended(GlobalTempFile *file)
+{
+	return SubTransactionIsSuspended(file->create_subid) ||
+		SubTransactionIsSuspended(file->drop_subid);
+}
+
+/*
  * Find the current files of a relation, NULL if it has none.
  */
 static GlobalTempFile *
@@ -119,7 +141,8 @@ find_file(Oid relid)
 {
 	foreach_ptr(GlobalTempFile, file, files)
 	{
-		if (file->relid == relid && file->drop_subid == InvalidSubTransactionId)
+		if (file->relid == relid &&
+			file->drop_subid == InvalidSubTransactionId && !is_suspended(file))
 			return file;
 	}
 	return NULL;
@@ -299,8 +322,46 @@ GlobalTempGetFileNumber(Oid relid)
 	return file ? file->locator.relNumber : InvalidRelFileNumber;
 }
 
+/*
+ * Find the table of a TOAST table.
+ */
+static Oid
+get_toasted_table(Oid toastid)
+{
+	Relation	depRel = table_open(DependRelationId, AccessShareLock);
+	ScanKeyData key[2];
+	SysScanDesc scan;
+	HeapTuple	tup;
+	Oid			result = InvalidOid;
+
+	ScanKeyInit(&key[0], Anum_pg_depend_classid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(RelationRelationId));
+	ScanKeyInit(&key[1], Anum_pg_depend_objid,
+				BTEqualStrategyNumber, F_OIDEQ, ObjectIdGetDatum(toastid));
+	scan = systable_beginscan(depRel, DependDependerIndexId, true, NULL, 2, key);
+	while (HeapTupleIsValid(tup = systable_getnext(scan)))
+	{
+		Form_pg_depend dep = (Form_pg_depend) GETSTRUCT(tup);
+
+		if (dep->refclassid == RelationRelationId &&
+			dep->deptype == DEPENDENCY_INTERNAL)
+			result = dep->refobjid;
+	}
+	systable_endscan(scan);
+	table_close(depRel, AccessShareLock);
+
+	if (!OidIsValid(result))
+		elog(ERROR, "could not find the table of TOAST table %u", toastid);
+	return result;
+}
+
+/*
+ * "table" is rel itself, or the table that an index or a TOAST table belongs to.
+ * But tableid is only for indexes, as a TOAST table has its files separately.
+ */
 static GlobalTempFile *
-create_file(Relation rel, Oid tableid)
+create_file(Relation rel, Oid tableid, Relation table)
 {
 	ProcNumber	backend = ProcNumberForTempRelations();
 	GlobalTempFile *file;
@@ -323,7 +384,8 @@ create_file(Relation rel, Oid tableid)
 	file->tableid = tableid;
 	file->toastid = rel->rd_rel->reltoastrelid;
 	file->relkind = rel->rd_rel->relkind;
-	file->delete_rows = RelationDeletesRowsOnCommit(rel);
+	file->delete_rows = RelationDeletesRowsOnCommit(table);
+	file->new_table = table->rd_createSubid != InvalidSubTransactionId;
 	file->locator = locator;
 	file->create_subid = GetCurrentSubTransactionId();
 	file->drop_subid = InvalidSubTransactionId;
@@ -353,11 +415,26 @@ void
 GlobalTempOpenStorage(Relation rel)
 {
 	GlobalTempFile *file = find_file(RelationGetRelid(rel));
+	Relation	table = rel;
 
 	if (file != NULL)
 	{
 		rel->rd_locator = file->locator;
 		return;
+	}
+
+	/*
+	 * A transaction that waits for this one has emptied the table, which can
+	 * still be undone.  Our rows would get lost then.
+	 */
+	foreach_ptr(GlobalTempFile, other, files)
+	{
+		if (other->relid == RelationGetRelid(rel) && !other->delete_rows &&
+			is_suspended(other))
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_IN_USE),
+					 errmsg("ORA-14450: attempt to access a transactional temp table already in use"),
+					 errdetail("The transaction that called this autonomous transaction has truncated the global temporary table.")));
 	}
 
 	if (IsParallelWorker())
@@ -407,18 +484,24 @@ GlobalTempOpenStorage(Relation rel)
 		}
 	}
 
-	create_file(rel, RelationGetRelid(rel));
+	if (rel->rd_rel->relkind == RELKIND_TOASTVALUE)
+		table = table_open(get_toasted_table(RelationGetRelid(rel)), AccessShareLock);
+
+	create_file(rel, RelationGetRelid(rel), table);
 
 	foreach_oid(indexid, RelationGetIndexList(rel))
 	{
 		Relation	index = index_open(indexid, AccessShareLock);
 
-		create_file(index, RelationGetRelid(rel));
+		create_file(index, RelationGetRelid(rel), table);
 
 		/* There are no rows, so the expressions of the index don't matter */
 		(void) index->rd_indam->ambuild(rel, index, BuildDummyIndexInfo(index));
 		index_close(index, NoLock);
 	}
+
+	if (table != rel)
+		table_close(table, NoLock);
 }
 
 static void
@@ -441,7 +524,7 @@ drop_files_of_table(Oid tableid)
 	foreach_ptr(GlobalTempFile, file, files)
 	{
 		if (file->tableid != tableid ||
-			file->drop_subid != InvalidSubTransactionId)
+			file->drop_subid != InvalidSubTransactionId || is_suspended(file))
 			continue;
 		if (OidIsValid(file->toastid))
 			toastid = file->toastid;
@@ -469,6 +552,18 @@ GlobalTempDropStorage(Relation rel)
 void
 GlobalTempTruncate(Relation rel)
 {
+	/* The rows of a transaction that waits for this one must stay */
+	if (InAutonomousTransaction() && !RelationDeletesRowsOnCommit(rel))
+	{
+		LOCKTAG		tag;
+
+		SET_LOCKTAG_RELATION(tag, MyDatabaseId, RelationGetRelid(rel));
+		if (LockConflictsWithMine(&tag, AccessExclusiveLock, true))
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_IN_USE),
+					 errmsg("ORA-14462: cannot TRUNCATE temporary table in an autonomous transaction which is already in use by the parent transaction")));
+	}
+
 	drop_files_of_table(RelationGetRelid(rel));
 
 	/* There can be one without files of the table */
@@ -509,7 +604,7 @@ GlobalTempDiscard(void)
 void
 GlobalTempCheckNotInUse(Oid relid, bool alter)
 {
-	bool		own;
+	bool		own = false;
 	LOCKTAG		tag;
 
 	if (get_rel_persistence(relid) != RELPERSISTENCE_GLOBAL_TEMP)
@@ -523,7 +618,11 @@ GlobalTempCheckNotInUse(Oid relid, bool alter)
 	if (get_rel_relkind(relid) != RELKIND_RELATION)
 		return;
 
-	own = find_file(relid) != NULL;
+	/* including those of a transaction that waits for this one */
+	foreach_ptr(GlobalTempFile, file, files)
+		own = own || (file->relid == relid &&
+					  (file->drop_subid == InvalidSubTransactionId ||
+					   is_suspended(file)));
 	locks_used = true;
 	set_locktag(&tag, relid);
 	if (own ||
@@ -594,7 +693,7 @@ PreCommit_GlobalTemp(void)
 	foreach_ptr(GlobalTempFile, file, files)
 	{
 		if (file->relkind != RELKIND_RELATION ||
-			file->drop_subid != InvalidSubTransactionId)
+			file->drop_subid != InvalidSubTransactionId || is_suspended(file))
 			continue;
 		if (file->delete_rows ||
 			(file->create_subid != InvalidSubTransactionId &&
@@ -617,12 +716,12 @@ PreCommit_GlobalTemp(void)
 		bool		found = false;
 
 		if (toast->relkind != RELKIND_TOASTVALUE ||
-			toast->drop_subid != InvalidSubTransactionId)
+			toast->drop_subid != InvalidSubTransactionId || is_suspended(toast))
 			continue;
 		foreach_ptr(GlobalTempFile, file, files)
 		{
 			if (file->toastid == toast->relid &&
-				file->drop_subid == InvalidSubTransactionId)
+				file->drop_subid == InvalidSubTransactionId && !is_suspended(file))
 				found = true;
 		}
 		if (!found)
@@ -651,6 +750,8 @@ AtEOXact_GlobalTemp(bool isCommit)
 		SubTransactionId back = isCommit ? InvalidSubTransactionId : file->drop_subid;
 		Oid			relid = file->relid;
 
+		if (is_suspended(file))
+			continue;
 		if (gone != InvalidSubTransactionId)
 		{
 			files = foreach_delete_current(files, file);
@@ -691,4 +792,78 @@ AtEOSubXact_GlobalTemp(bool isCommit, SubTransactionId mySubid,
 				RelationForgetStorage(relid);
 		}
 	}
+}
+
+/*
+ * Close all files that belong to the current transaction only, and let the
+ * relation cache ask which ones to open.
+ */
+static void
+forget_files_of_transaction(void)
+{
+	foreach_ptr(GlobalTempFile, file, files)
+	{
+		if (file->create_subid != InvalidSubTransactionId ||
+			file->drop_subid != InvalidSubTransactionId)
+			RelationForgetStorage(file->relid);
+	}
+}
+
+/*
+ * An autonomous transaction begins, and the current one will wait for it.
+ */
+void
+AtSuspend_GlobalTemp(void)
+{
+	bool		changed = false;
+
+	/*
+	 * Rows that the autonomous transaction commits into a table with ON COMMIT
+	 * PRESERVE ROWS must survive even if this transaction fails.  So the files
+	 * stay from now on, with dead rows if it does.  This isn't possible for
+	 * files that replace others, see GlobalTempOpenStorage(), and not necessary
+	 * for a table that the other one can't see.
+	 */
+	foreach_ptr(GlobalTempFile, file, files)
+	{
+		bool		replaced = false;
+
+		if (file->delete_rows || file->new_table || is_suspended(file) ||
+			file->create_subid == InvalidSubTransactionId ||
+			file->drop_subid != InvalidSubTransactionId)
+			continue;
+		foreach_ptr(GlobalTempFile, other, files)
+			replaced = replaced || (other != file && other->relid == file->relid);
+		if (replaced)
+			continue;
+
+		if (file->relkind == RELKIND_RELATION && !file->session_lock)
+		{
+			LOCKTAG		tag;
+
+			set_locktag(&tag, file->relid);
+			(void) LockAcquire(&tag, IN_USE_LOCK, true, false);
+			file->session_lock = true;
+		}
+		RelationPreserveStorage(file->locator, false);
+		file->create_subid = InvalidSubTransactionId;
+		changed = true;
+	}
+	if (changed)
+		publish_xids();
+
+	/*
+	 * For the other tables, the autonomous transaction shall open its own
+	 * files.  The relation cache doesn't ask for them as long as one is open.
+	 */
+	forget_files_of_transaction();
+}
+
+/*
+ * The transaction that waited goes on, and uses its own files again.
+ */
+void
+AtResume_GlobalTemp(void)
+{
+	forget_files_of_transaction();
 }
