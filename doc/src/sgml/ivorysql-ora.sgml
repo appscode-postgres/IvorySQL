@@ -1131,7 +1131,8 @@ END;
   <para>
    The body runs with the rights of the owner of the trigger, and finds names
    without a schema only in the schema of the trigger and among those of the
-   system, not in <literal>public</literal>.
+   system, not in <literal>public</literal>.  The same holds for functions that
+   the <literal>WHEN</literal> clause calls.
   </para>
 
   <itemizedlist>
@@ -1176,7 +1177,25 @@ END;
    50 levels.  Before <literal>VACUUM</literal> and
    <command>REFRESH MATERIALIZED VIEW</command> no trigger fires, and one command
    fires only once, even if it creates several objects, like a table with its
-   index.  The catalog is <link
+   index.
+  </para>
+
+  <para>
+   <literal>AFTER</literal> triggers don't fire for <command>CREATE</command> and
+   <command>DROP DATABASE</command>, <command>ALTER DATABASE ... SET
+   TABLESPACE</command>, <command>CREATE</command> and <command>DROP
+   TABLESPACE</command>, and commands for subscriptions, since an error in the
+   trigger could not undo all of their changes.  <literal>BEFORE</literal>
+   triggers do.  A command with <literal>CONCURRENTLY</literal> consists of several
+   transactions, and an error in an <literal>AFTER</literal> trigger only undoes
+   the last one.  <command>CREATE INDEX</command> then leaves an invalid index,
+   which <command>REINDEX</command> repairs, and <command>DROP INDEX</command> one
+   that has to be dropped again.  <command>DETACH PARTITION</command> has to be
+   completed with <literal>FINALIZE</literal>.
+  </para>
+
+  <para>
+   The catalog is <link
    linkend="catalog-pg-system-trigger"><structname>pg_system_trigger</structname></link>,
    and <function>pg_get_system_triggerdef</function>(<type>oid</type>) returns the
    command that creates a trigger.

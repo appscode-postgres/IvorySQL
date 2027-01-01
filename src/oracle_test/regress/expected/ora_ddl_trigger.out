@@ -1114,6 +1114,120 @@ DROP TABLE t2;
 ERROR:  ORA-20003: no DDL today
 CONTEXT:  SQL statement "CALL raise_application_error(-20003, 'no DDL today')"
 PL/iSQL function everything$trigger() line 1 at CALL
+-- an error after a command that uses several transactions
+ALTER TRIGGER ddl_admin.everything DISABLE;
+CREATE TABLE t2 (a int, b int);
+CREATE TABLE pt (a int) PARTITION BY RANGE (a);
+CREATE TABLE pt_1 PARTITION OF pt FOR VALUES FROM (1) TO (10);
+CREATE INDEX t2_b ON t2 (b);
+CREATE OR REPLACE TRIGGER ddl_admin.everything AFTER DDL ON DATABASE
+CALL raise_application_error(-20004, 'not after this')
+/
+CREATE INDEX CONCURRENTLY t2_a ON t2 (a);
+ERROR:  ORA-20004: not after this
+CONTEXT:  SQL statement "CALL raise_application_error(-20004, 'not after this')"
+PL/iSQL function everything$trigger() line 1 at CALL
+REINDEX INDEX CONCURRENTLY t2_b;
+ERROR:  ORA-20004: not after this
+CONTEXT:  SQL statement "CALL raise_application_error(-20004, 'not after this')"
+PL/iSQL function everything$trigger() line 1 at CALL
+DROP INDEX CONCURRENTLY t2_b;
+ERROR:  ORA-20004: not after this
+CONTEXT:  SQL statement "CALL raise_application_error(-20004, 'not after this')"
+PL/iSQL function everything$trigger() line 1 at CALL
+ALTER TABLE pt DETACH PARTITION pt_1 CONCURRENTLY;
+ERROR:  ORA-20004: not after this
+CONTEXT:  SQL statement "CALL raise_application_error(-20004, 'not after this')"
+PL/iSQL function everything$trigger() line 1 at CALL
+SELECT indexrelid::regclass, indisvalid, indisready, indislive FROM pg_index WHERE indrelid = 't2'::regclass ORDER BY 1;
+ indexrelid | indisvalid | indisready | indislive 
+------------+------------+------------+-----------
+ t2_a       | f          | t          | t
+ t2_b       | f          | f          | f
+(2 rows)
+
+SELECT inhrelid::regclass, inhdetachpending FROM pg_inherits WHERE inhparent = 'pt'::regclass;
+ inhrelid | inhdetachpending 
+----------+------------------
+ pt_1     | t
+(1 row)
+
+-- there are only BEFORE triggers for databases and the like
+ALTER DATABASE ddl_nowhere SET TABLESPACE pg_default;
+ERROR:  database "ddl_nowhere" does not exist
+CREATE OR REPLACE TRIGGER ddl_admin.everything BEFORE DDL ON DATABASE
+BEGIN RAISE INFO '% % %', ora_sysevent, ora_dict_obj_type, ora_dict_obj_name; END;
+/
+ALTER DATABASE ddl_nowhere SET TABLESPACE pg_default;
+INFO:  ALTER DATABASE DDL_NOWHERE
+ERROR:  database "ddl_nowhere" does not exist
+-- how to go on after the errors
+REINDEX INDEX CONCURRENTLY t2_a;
+INFO:  ALTER INDEX T2_A
+DROP INDEX CONCURRENTLY t2_b;
+INFO:  DROP INDEX T2_B
+ALTER TABLE pt DETACH PARTITION pt_1 FINALIZE;
+INFO:  ALTER TABLE PT
+SELECT indexrelid::regclass, indisvalid FROM pg_index WHERE indrelid = 't2'::regclass;
+ indexrelid | indisvalid 
+------------+------------
+ t2_a       | t
+(1 row)
+
+DROP TABLE t2, pt, pt_1;
+INFO:  DROP TABLE T2
+INFO:  DROP TABLE PT
+INFO:  DROP TABLE PT_1
+-- WHEN finds names as the body does
+ALTER TRIGGER ddl_admin.everything DISABLE;
+CREATE TABLE ddl_admin.place AS SELECT 'schema of the trigger' AS name;
+CREATE TABLE ddl_user.place AS SELECT 'schema of the session' AS name;
+CREATE FUNCTION ddl_admin.place(caller varchar2) RETURN boolean AUTHID CURRENT_USER IS
+  n varchar2(100);
+BEGIN
+  EXECUTE IMMEDIATE 'SELECT name FROM place' INTO n;
+  RAISE INFO '%: %, %, %', caller, n, current_setting('search_path'), current_setting('ivorysql.compatible_mode');
+  PERFORM set_config('work_mem', '123kB', false);
+  RETURN true;
+END;
+/
+CREATE OR REPLACE TRIGGER ddl_admin.everything AFTER DDL ON DATABASE WHEN (ddl_admin.place('WHEN'))
+DECLARE b boolean;
+BEGIN
+  RAISE INFO 'work_mem is changed: %', current_setting('work_mem') = '123kB';
+  b := ddl_admin.place('body');
+END;
+/
+SET search_path = ddl_user;
+CREATE TABLE for_place (a int);
+INFO:  WHEN: schema of the trigger, ddl_admin, pg_temp, oracle
+INFO:  work_mem is changed: f
+INFO:  body: schema of the trigger, ddl_admin, pg_temp, oracle
+SELECT current_setting('work_mem') = '123kB' AS changed, current_setting('search_path') AS path;
+ changed |   path   
+---------+----------
+ f       | ddl_user
+(1 row)
+
+SET ivorysql.compatible_mode = pg;
+DROP TABLE for_place;
+INFO:  WHEN: schema of the trigger, ddl_admin, pg_temp, oracle
+INFO:  work_mem is changed: f
+INFO:  body: schema of the trigger, ddl_admin, pg_temp, oracle
+SHOW ivorysql.compatible_mode;
+ ivorysql.compatible_mode 
+--------------------------
+ pg
+(1 row)
+
+SET ivorysql.compatible_mode = oracle;
+SET search_path = ddl_admin;
+CREATE OR REPLACE TRIGGER ddl_admin.everything BEFORE DDL ON DATABASE DISABLE
+CALL raise_application_error(-20003, 'no DDL today')
+/
+DROP FUNCTION ddl_admin.place(varchar2);
+DROP TABLE ddl_user.place, ddl_admin.place;
+ALTER TRIGGER ddl_admin.everything ENABLE;
 -- its owner must be a superuser
 ALTER TRIGGER ddl_admin.everything OWNER TO regress_ddl_other;
 ERROR:  permission denied to change owner of trigger "everything"
@@ -1245,7 +1359,7 @@ SELECT pg_get_system_triggerdef(oid) FROM pg_system_trigger ORDER BY stgname;
  END
 (2 rows)
 
--- see contrib/ivorysql_ora/t/009_system_triggers.pl for these
+-- see contrib/ivorysql_ora/t/011_system_triggers.pl for these
 CREATE TRIGGER for_logon AFTER LOGON ON SCHEMA DISABLE BEGIN NULL; END;
 /
 CREATE TRIGGER for_logoff BEFORE LOGOFF ON SCHEMA DISABLE BEGIN NULL; END;

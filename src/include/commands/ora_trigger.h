@@ -57,6 +57,7 @@ extern void RenameTriggerBodyFunction(Oid funcoid, const char *newtrigname);
 extern void ChangeTriggerBodyFunctionOwner(Oid funcoid, Oid newowner);
 
 extern bool IsTriggerBodyFunction(HeapTuple proctup);
+extern int	BeginTriggerBody(Oid funcoid);
 extern bool GetInlineTriggerRowNames(HeapTuple proctup,
 									 char **newname, char **oldname);
 extern bool GetInlineTriggerOfFunction(Oid funcoid, Oid *trigoid,

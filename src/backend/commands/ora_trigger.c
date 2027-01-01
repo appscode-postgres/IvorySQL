@@ -64,6 +64,7 @@
 #include "utils/guc.h"
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/ora_errnum.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
@@ -1308,4 +1309,66 @@ FindOraTrigger(List *names, bool missing_ok, Oid *relid, Oid *systrigoid)
 				(errcode(ERRCODE_UNDEFINED_OBJECT),
 				 errmsg("trigger \"%s\" does not exist",
 						NameListToString(names))));
+}
+
+/*
+ * Prepare the session for running the body of an Oracle-style trigger, or for
+ * its WHEN clause if that runs with the same rights.
+ *
+ * The body runs with the rights of the owner of the table, so the caller must
+ * not be able to choose which objects the names in it refer to: look them up
+ * in the schema of the table (and pg_catalog and sys), and in the temporary
+ * schema only as a last resort.  A trigger ON SCHEMA or ON DATABASE looks them
+ * up in its own schema, and not in the schema public, where others can perhaps
+ * create objects: everybody who uses the database can make it fire.  Also, the
+ * body is in Oracle syntax, even if the session that fires the trigger is in
+ * PostgreSQL mode.
+ *
+ * Returns the GUC nesting level to undo this with, or -1 if the function is
+ * not the body of a trigger.
+ */
+int
+BeginTriggerBody(Oid funcoid)
+{
+	HeapTuple	proctup;
+	bool		isnull;
+	Oid			nspoid;
+	int			nestlevel;
+
+	proctup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcoid));
+	if (!HeapTupleIsValid(proctup))
+		elog(ERROR, "cache lookup failed for function %u", funcoid);
+	if (!IsTriggerBodyFunction(proctup))
+	{
+		ReleaseSysCache(proctup);
+		return -1;
+	}
+	nspoid = ((Form_pg_proc) GETSTRUCT(proctup))->pronamespace;
+
+	nestlevel = NewGUCNestLevel();
+
+	/* The trigger of a temporary table has its search path in proconfig. */
+	(void) SysCacheGetAttr(PROCOID, proctup, Anum_pg_proc_proconfig, &isnull);
+	if (isnull)
+	{
+		char	   *nspname = get_namespace_name(nspoid);
+		bool		table_trigger = GetInlineTriggerRowNames(proctup, NULL, NULL);
+
+		if (nspname == NULL)
+			elog(ERROR, "cache lookup failed for schema %u", nspoid);
+		(void) set_config_option("search_path",
+								 psprintf(table_trigger ?
+										  "%s, public, pg_temp" : "%s, pg_temp",
+										  quote_identifier_normal(nspname)),
+								 PGC_USERSET, PGC_S_SESSION,
+								 GUC_ACTION_SAVE, true, 0, false);
+	}
+	ReleaseSysCache(proctup);
+
+	if (compatible_db != ORA_PARSER)
+		(void) set_config_option("ivorysql.compatible_mode", "oracle",
+								 PGC_USERSET, PGC_S_SESSION,
+								 GUC_ACTION_SAVE, true, 0, false);
+
+	return nestlevel;
 }

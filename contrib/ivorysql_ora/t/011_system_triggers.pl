@@ -91,6 +91,57 @@ $session->query_safe('CREATE TEMPORARY TABLE t (a int)');
 $session->quit;
 
 #
+# Databases, tablespaces and subscriptions: an error afterwards could not undo
+# everything, so there are only BEFORE triggers
+#
+$node->safe_psql(
+	'postgres', q{
+	CREATE TRIGGER public.before BEFORE DDL ON DATABASE
+	BEGIN RAISE INFO 'before % % %', ora_sysevent, ora_dict_obj_type, ora_dict_obj_name; END;
+/
+	CREATE TRIGGER public.after AFTER DDL ON DATABASE
+	CALL raise_application_error(-20001, 'after')
+/
+}, %ora);
+my $directory = $node->basedir . '/space';
+mkdir $directory or die "could not create $directory: $!";
+for my $case (
+	[ "CREATE TABLESPACE space LOCATION '$directory'", 'CREATE TABLESPACE SPACE' ],
+	[ 'CREATE DATABASE db', 'CREATE DATABASE DB' ],
+	[ 'ALTER DATABASE db SET TABLESPACE space', 'ALTER DATABASE DB' ],
+	[ 'DROP DATABASE db', 'DROP DATABASE DB' ],
+	[ 'DROP TABLESPACE space', 'DROP TABLESPACE SPACE' ],
+	[
+		q{CREATE SUBSCRIPTION sub CONNECTION 'dbname=none' PUBLICATION p WITH (connect = false)},
+		'CREATE SUBSCRIPTION SUB'
+	],
+	[ 'ALTER SUBSCRIPTION sub SET (slot_name = NONE)', 'ALTER SUBSCRIPTION SUB' ],
+	[ 'DROP SUBSCRIPTION sub', 'DROP SUBSCRIPTION SUB' ])
+{
+	($ret, $stdout, $stderr) = $node->psql('postgres', $case->[0]);
+	is($ret, 0, "$case->[1]: no AFTER trigger");
+	like($stderr, qr/INFO:  before \Q$case->[1]\E$/m,
+		"$case->[1]: BEFORE trigger");
+}
+is( $node->safe_psql(
+		'postgres',
+		q{SELECT count(*) FROM pg_tablespace WHERE spcname = 'space'
+		  UNION ALL SELECT count(*) FROM pg_database WHERE datname = 'db'}),
+	"0\n0",
+	'nothing is left in the catalogs');
+is(scalar(() = glob("$directory/*")), 0, 'nor in the directory');
+($ret, $stdout, $stderr) =
+  $node->psql('postgres', 'ALTER DATABASE template1 CONNECTION LIMIT 7');
+like($stderr, qr/ORA-20001: after/, 'AFTER trigger for other changes');
+is( $node->safe_psql(
+		'postgres',
+		q{SELECT datconnlimit FROM pg_database WHERE datname = 'template1'}),
+	'-1',
+	'the error has undone the change');
+$node->safe_psql('postgres',
+	'DROP TRIGGER public.before; DROP TRIGGER public.after', %ora);
+
+#
 # LOGON and LOGOFF
 #
 $node->safe_psql(
@@ -360,6 +411,52 @@ admin(q{
 		qr/WARNING:  LOGON trigger boss.logon failed: canceling statement due to user request/,
 		'he gets a warning');
 }
+
+# WHEN finds names as the body does, and the settings of a function there don't
+# stay
+admin(q{
+	CREATE TABLE boss.place AS SELECT 'trigger' AS name;
+	CREATE TABLE bob.place AS SELECT 'session' AS name;
+	GRANT SELECT ON bob.place TO PUBLIC;
+	CREATE FUNCTION boss.place() RETURN varchar2 AUTHID CURRENT_USER IS
+	  n varchar2(100);
+	BEGIN
+	  EXECUTE IMMEDIATE 'SELECT name FROM place' INTO n;
+	  PERFORM set_config('work_mem', '222kB', false);
+	  RETURN n || current_setting('ivorysql.compatible_mode');
+	END;
+/
+	CREATE OR REPLACE TRIGGER boss.logon AFTER LOGON ON DATABASE WHEN (boss.place() = 'triggeroracle')
+	BEGIN EXECUTE IMMEDIATE 'SET nls_date_format = ''' || place() || ''''; END;
+/
+	CREATE OR REPLACE TRIGGER boss.logoff BEFORE LOGOFF ON DATABASE WHEN (boss.place() = 'triggeroracle')
+	BEGIN INSERT INTO log (msg) VALUES (place()); END;
+/
+});
+read_log(0);
+for my $port ('PostgreSQL', 'Oracle')
+{
+	my %args = ($port eq 'Oracle') ? %ora : ();
+	local $ENV{PGOPTIONS} = '-c search_path=bob';
+
+	is( $node->safe_psql(
+			'postgres',
+			q{SELECT current_setting('nls_date_format'), current_setting('search_path')},
+			extra_params => [$bob], %args),
+		'triggeroracle|bob',
+		"$port port: names in WHEN and in the body of LOGON");
+}
+is(read_log(2), "triggeroracle\ntriggeroracle", 'the same for LOGOFF');
+admin(q{
+	CREATE OR REPLACE TRIGGER boss.logon AFTER LOGON ON DATABASE WHEN (boss.place() = 'triggeroracle')
+	BEGIN NULL; END;
+/
+	DROP TRIGGER boss.logoff;
+});
+is( $node->safe_psql(
+		'postgres', 'SHOW work_mem', extra_params => [$bob]),
+	'4MB',
+	'settings of a function in WHEN do not stay');
 
 # It can't change who the user is
 for my $command ('SET ROLE other', 'SET SESSION AUTHORIZATION bob', 'RESET ROLE')

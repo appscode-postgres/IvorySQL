@@ -1646,6 +1646,37 @@ get_command_text(PlannedStmt *pstmt, const char *queryString)
 }
 
 /*
+ * Does the command change something that an error afterwards could not undo:
+ * directories, or slots on another server?  There are no AFTER triggers for
+ * these.
+ */
+static bool
+cannot_be_undone(Node *stmt)
+{
+	switch (nodeTag(stmt))
+	{
+		case T_CreatedbStmt:
+		case T_DropdbStmt:
+		case T_CreateTableSpaceStmt:
+		case T_DropTableSpaceStmt:
+		case T_CreateSubscriptionStmt:
+		case T_AlterSubscriptionStmt:
+		case T_DropSubscriptionStmt:
+			return true;
+		case T_AlterDatabaseStmt:
+			/* SET TABLESPACE, which has no other options beside it */
+			foreach_node(DefElem, option, ((AlterDatabaseStmt *) stmt)->options)
+			{
+				if (strcmp(option->defname, "tablespace") == 0)
+					return true;
+			}
+			return false;
+		default:
+			return false;
+	}
+}
+
+/*
  * Can the text contain a password?
  */
 static bool
@@ -1805,7 +1836,8 @@ BeginDDLEvent(PlannedStmt *pstmt, const char *queryString,
 	/* A trigger that the command creates must not fire for it */
 	foreach_ptr(SystemTriggerItem, item, system_triggers)
 	{
-		if (trigger_matches(item, event, GetUserId()))
+		if ((item->before || !cannot_be_undone(stmt)) &&
+			trigger_matches(item, event, GetUserId()))
 		{
 			SystemTriggerItem *copy = palloc_object(SystemTriggerItem);
 
@@ -1989,11 +2021,17 @@ run_system_trigger(Oid trigoid, const OraSystemEvent *event, CommandTag tag,
 			ExprContext *econtext = GetPerTupleExprContext(estate);
 			ExprState  *exprstate;
 			Datum		result;
+			int			nestlevel;
 
+			/* WHEN finds names as the body does */
+			nestlevel = BeginTriggerBody(funcoid);
 			exprstate = ExecPrepareExpr((Expr *) stringToNode(qual), estate);
 			result = ExecEvalExprSwitchContext(exprstate, econtext, &isnull);
 			fires = !isnull && DatumGetBool(result);
 			FreeExecutorState(estate);
+
+			/* A function there can't change settings, not even for LOGON */
+			AtEOXact_GUC(false, nestlevel);
 		}
 
 		if (fires)
