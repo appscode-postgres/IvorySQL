@@ -17,6 +17,7 @@
 #include "access/htup_details.h"
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_constraint.h"
+#include "catalog/pg_namespace.h"
 #include "catalog/pg_type.h"
 #include "common/int.h"
 #include "nodes/makefuncs.h"
@@ -30,7 +31,10 @@
 #include "parser/parsetree.h"
 #include "rewrite/rewriteManip.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/syscache.h"
 
 typedef struct
@@ -84,33 +88,97 @@ static List *expand_groupingset_node(GroupingSet *gs);
 static Node *make_agg_arg(Oid argtype, Oid argcollation);
 
 
+/* Get at the value behind casts, whether they are explicit or not. */
+static Node *
+strip_conversions(Node *node)
+{
+	for (;;)
+	{
+		if (IsA(node, RelabelType))
+			node = (Node *) ((RelabelType *) node)->arg;
+		else if (IsA(node, CoerceViaIO))
+			node = (Node *) ((CoerceViaIO *) node)->arg;
+		else if (IsA(node, FuncExpr) &&
+				 (((FuncExpr *) node)->funcformat == COERCE_EXPLICIT_CAST ||
+				  ((FuncExpr *) node)->funcformat == COERCE_IMPLICIT_CAST ||
+				  ((FuncExpr *) node)->funcid == F_ORA_RAW_TO_CHAR))
+			node = linitial(((FuncExpr *) node)->args);
+		else
+			return node;
+	}
+}
+
 /*
- * transformAggregateCall -
- *		Finish initial transformation of an aggregate call
- *
- * parse_func.c has recognized the function as an aggregate, and has set up
- * all the fields of the Aggref except aggargtypes, aggdirectargs, args,
- * aggorder, aggdistinct and agglevelsup.  The passed-in args list has been
- * through standard expression transformation and type coercion to match the
- * agg's declared arg types, while the passed-in aggorder list hasn't been
- * transformed at all.
- *
- * Here we separate the args list into direct and aggregated args, storing the
- * former in agg->aggdirectargs and the latter in agg->args.  The regular
- * args, but not the direct args, are converted into a targetlist by inserting
- * TargetEntry nodes.  We then transform the aggorder and agg_distinct
- * specifications to produce lists of SortGroupClause nodes for agg->aggorder
- * and agg->aggdistinct.  (For a regular aggregate, this might result in
- * adding resjunk expressions to the targetlist; but for ordered-set
- * aggregates the aggorder list will always be one-to-one with the aggregated
- * args.)
- *
- * We must also determine which query level the aggregate actually belongs to,
- * set agglevelsup accordingly, and mark p_hasAggs true in the corresponding
- * pstate level.
+ * Is each expression of the ORDER BY of Oracle's LISTAGG an argument, if we look
+ * behind the conversion to the type of the parameter, as in
+ * LISTAGG(DISTINCT n, ',') WITHIN GROUP (ORDER BY n) with a NUMBER n?  The
+ * conversion is an explicit one if this comes from the definition of a view.
  */
-void
-transformAggregateCall(ParseState *pstate, Aggref *agg,
+static bool
+listagg_order_is_of_arguments(Aggref *agg, List *torder, List *tlist)
+{
+	char	   *name;
+
+	if (compatible_db != ORA_PARSER ||
+		get_func_namespace(agg->aggfnoid) != PG_SYS_NAMESPACE)
+		return false;
+	name = get_func_name(agg->aggfnoid);
+	if (strcmp(name, "listagg") != 0 && strcmp(name, "listagg_truncate") != 0)
+		return false;
+
+	foreach_node(SortGroupClause, sortcl, torder)
+	{
+		TargetEntry *tle = get_sortgroupclause_tle(sortcl, tlist);
+		bool		found = false;
+
+		if (!tle->resjunk)
+			continue;
+		foreach_node(TargetEntry, arg, tlist)
+		{
+			if (!arg->resjunk &&
+				equal(strip_conversions((Node *) arg->expr),
+					  strip_conversions((Node *) tle->expr)))
+			{
+				found = true;
+				break;
+			}
+		}
+		if (!found)
+			return false;
+	}
+	return true;
+}
+
+/*
+ * DISTINCT of an aggregate where the ORDER BY can have expressions that are
+ * not arguments.  Rows are distinct if they differ in these or an argument.
+ *
+ * That's right for KEEP, as all rows with the first or last sort key have the
+ * same one, and for an argument that was converted from the sort key, as
+ * Oracle looks for duplicates before the conversion.
+ */
+static List *
+transformOraAggDistinct(ParseState *pstate, List **targetlist, List *torder)
+{
+	List	   *result = list_copy(torder);
+
+	foreach_node(TargetEntry, tle, *targetlist)
+	{
+		if (!tle->resjunk)
+			result = addTargetToGroupList(pstate, tle, result, *targetlist,
+										  exprLocation((Node *) tle->expr));
+	}
+	return result;
+}
+
+/*
+ * transformAggregateArgs -
+ *		The part of transformAggregateCall that also applies to an aggregate
+ *		over a window partition: set aggargtypes, aggdirectargs, args, aggorder
+ *		and aggdistinct
+ */
+static void
+transformAggregateArgs(ParseState *pstate, Aggref *agg,
 					   List *args, List *aggorder, bool agg_distinct)
 {
 	List	   *argtypes = NIL;
@@ -200,7 +268,11 @@ transformAggregateCall(ParseState *pstate, Aggref *agg,
 		 */
 		if (agg_distinct)
 		{
-			tdistinct = transformDistinctClause(pstate, &tlist, torder, true);
+			if (agg->aggkeep != AGGKEEP_NONE ||
+				listagg_order_is_of_arguments(agg, torder, tlist))
+				tdistinct = transformOraAggDistinct(pstate, &tlist, torder);
+			else
+				tdistinct = transformDistinctClause(pstate, &tlist, torder, true);
 
 			/*
 			 * Remove this check if executor support for hashed distinct for
@@ -254,6 +326,39 @@ transformAggregateCall(ParseState *pstate, Aggref *agg,
 		argtypes = lappend_oid(argtypes, exprType((Node *) tle->expr));
 	}
 	agg->aggargtypes = argtypes;
+
+}
+
+/*
+ * transformAggregateCall -
+ *		Finish initial transformation of an aggregate call
+ *
+ * parse_func.c has recognized the function as an aggregate, and has set up
+ * all the fields of the Aggref except aggargtypes, aggdirectargs, args,
+ * aggorder, aggdistinct and agglevelsup.  The passed-in args list has been
+ * through standard expression transformation and type coercion to match the
+ * agg's declared arg types, while the passed-in aggorder list hasn't been
+ * transformed at all.
+ *
+ * Here we separate the args list into direct and aggregated args, storing the
+ * former in agg->aggdirectargs and the latter in agg->args.  The regular
+ * args, but not the direct args, are converted into a targetlist by inserting
+ * TargetEntry nodes.  We then transform the aggorder and agg_distinct
+ * specifications to produce lists of SortGroupClause nodes for agg->aggorder
+ * and agg->aggdistinct.  (For a regular aggregate, this might result in
+ * adding resjunk expressions to the targetlist; but for ordered-set
+ * aggregates the aggorder list will always be one-to-one with the aggregated
+ * args.)
+ *
+ * We must also determine which query level the aggregate actually belongs to,
+ * set agglevelsup accordingly, and mark p_hasAggs true in the corresponding
+ * pstate level.
+ */
+void
+transformAggregateCall(ParseState *pstate, Aggref *agg,
+					   List *args, List *aggorder, bool agg_distinct)
+{
+	transformAggregateArgs(pstate, agg, args, aggorder, agg_distinct);
 
 	check_agglevels_and_constraints(pstate, (Node *) agg);
 }
@@ -1144,6 +1249,103 @@ transformWindowFuncCall(ParseState *pstate, WindowFunc *wfunc,
 	}
 
 	pstate->p_hasWindowFuncs = true;
+}
+
+/*
+ * Translate references to target entries into positions in a list that has the
+ * given number of direct arguments before them.
+ */
+static List *
+sort_clause_for_window(List *clause, List *tlist, int ndirectargs)
+{
+	List	   *result = NIL;
+
+	foreach_node(SortGroupClause, sortcl, clause)
+	{
+		TargetEntry *tle = get_sortgroupclause_tle(sortcl, tlist);
+		SortGroupClause *copy = copyObject(sortcl);
+
+		copy->tleSortGroupRef = ndirectargs + tle->resno;
+		result = lappend(result, copy);
+	}
+	return result;
+}
+
+/*
+ * transformOraWindowAggregate -
+ *		Transform an aggregate over a whole window partition in Oracle mode
+ *
+ * agg is set up as for transformAggregateCall.  The result is a WindowFunc that
+ * has everything of it, see executor/oraWindowAgg.c.
+ */
+Node *
+transformOraWindowAggregate(ParseState *pstate, Aggref *agg, List *args,
+							List *aggorder, bool agg_distinct,
+							WindowDef *windef)
+{
+	WindowFunc *wfunc = makeNode(WindowFunc);
+	WindowDef  *def;
+
+	transformAggregateArgs(pstate, agg, args, aggorder, agg_distinct);
+
+	wfunc->winfnoid = agg->aggfnoid;
+	wfunc->wintype = agg->aggtype;
+	/* wincollid and inputcollid will be set by parse_collate.c */
+	wfunc->aggfilter = agg->aggfilter;
+	wfunc->winstar = agg->aggstar;
+	wfunc->winagg = false;
+	wfunc->winaggkind = agg->aggkind;
+	wfunc->winkeep = agg->aggkeep;
+	wfunc->location = agg->location;
+
+	wfunc->args = list_copy(agg->aggdirectargs);
+	wfunc->winndirectargs = list_length(agg->aggdirectargs);
+	wfunc->winnargs = list_length(agg->aggargtypes);
+	foreach_node(TargetEntry, tle, agg->args)
+		wfunc->args = lappend(wfunc->args, tle->expr);
+	wfunc->winorder = sort_clause_for_window(agg->aggorder, agg->args,
+											 wfunc->winndirectargs);
+	wfunc->windistinct = sort_clause_for_window(agg->aggdistinct, agg->args,
+												wfunc->winndirectargs);
+
+	/* They are evaluated only once for a partition. */
+	if (contain_vars_of_level((Node *) agg->aggdirectargs, 0))
+		ereport(ERROR,
+				(errcode(ERRCODE_GROUPING_ERROR),
+				 errmsg("direct arguments of an aggregate with OVER must be constant"),
+				 parser_errposition(pstate,
+									locate_var_of_level((Node *) agg->aggdirectargs, 0))));
+
+	transformWindowFuncCall(pstate, wfunc, windef);
+
+	/* Look through names of windows for an ORDER BY or a frame. */
+	def = list_nth(pstate->p_windowdefs, wfunc->winref - 1);
+	while (def != NULL)
+	{
+		char	   *refname = def->refname;
+
+		if (def->orderClause != NIL ||
+			def->frameOptions != FRAMEOPTION_DEFAULTS)
+			ereport(ERROR,
+					(errcode(ERRCODE_WINDOWING_ERROR),
+					 errmsg("ORA-30487: ORDER BY not allowed here"),
+					 errdetail("The window of an aggregate with DISTINCT, ORDER BY, WITHIN GROUP or KEEP can only have PARTITION BY."),
+					 parser_errposition(pstate, windef->location)));
+		def = NULL;
+		if (refname != NULL)
+		{
+			foreach_node(WindowDef, other, pstate->p_windowdefs)
+			{
+				if (other->name && strcmp(other->name, refname) == 0)
+				{
+					def = other;
+					break;
+				}
+			}
+		}
+	}
+
+	return (Node *) wfunc;
 }
 
 /*

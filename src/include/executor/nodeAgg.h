@@ -97,6 +97,12 @@ typedef struct AggStatePerTransData
 	/* number of sorting columns */
 	int			numSortCols;
 
+	/*
+	 * For Oracle's KEEP, the number of sorting columns that decide which rows
+	 * are the first ones, otherwise 0.  For LAST, we sort the other way round.
+	 */
+	int			numKeepCols;
+
 	/* number of sorting columns to consider in DISTINCT comparisons */
 	/* (this is either zero or the same as numSortCols) */
 	int			numDistinctCols;
@@ -114,6 +120,7 @@ typedef struct AggStatePerTransData
 	 */
 	FmgrInfo	equalfnOne;
 	ExprState  *equalfnMulti;
+	ExprState  *equalfnKeep;	/* for numKeepCols */
 
 	/*
 	 * initial value from pg_aggregate entry
@@ -140,6 +147,7 @@ typedef struct AggStatePerTransData
 	 */
 	TupleTableSlot *sortslot;	/* current input tuple */
 	TupleTableSlot *uniqslot;	/* used for multi-column DISTINCT */
+	TupleTableSlot *keepslot;	/* first row, used for KEEP */
 	TupleDesc	sortdesc;		/* descriptor of input tuples */
 	Datum		lastdatum;		/* used for single-column DISTINCT */
 	bool		lastisnull;		/* used for single-column DISTINCT */

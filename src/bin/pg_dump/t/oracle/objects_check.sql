@@ -166,5 +166,8 @@ INSERT INTO cc_tab VALUES (1);
 SELECT * FROM cc_tab;
 SELECT * FROM cc_view;
 SELECT pg_get_viewdef('cc_view'::regclass);
+SELECT pg_get_viewdef('agg_view'::regclass), pg_get_viewdef('agg_window_view'::regclass);
+SELECT * FROM agg_view ORDER BY d;
+SELECT * FROM agg_window_view ORDER BY id;
 DECLARE o cc_type := cc_type(1); BEGIN RAISE NOTICE '% %', o.m(), cc_pkg.f(2, 'x'); END;
 /

@@ -1164,6 +1164,15 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					if (wfunc->winagg)
 						winstate->numaggs++;
 
+					/* an Agg node will evaluate the arguments of these */
+					if (wfunc->winaggkind)
+					{
+						scratch.opcode = EEOP_WINDOW_FUNC;
+						scratch.d.window_func.wfstate = wfstate;
+						ExprEvalPushStep(state, &scratch);
+						break;
+					}
+
 					/* for now initialize agg using old style expressions */
 					wfstate->args = ExecInitExprList(wfunc->args,
 													 state->parent);
@@ -4086,7 +4095,7 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 			}
 			Assert(pertrans->numTransInputs == argno);
 		}
-		else if (pertrans->numInputs == 1)
+		else if (pertrans->numInputs == 1 && pertrans->numKeepCols == 0)
 		{
 			/*
 			 * Non-presorted DISTINCT and/or ORDER BY case, with a single
@@ -4131,9 +4140,11 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 		/*
 		 * For a strict transfn, nothing happens when there's a NULL input; we
 		 * just keep the prior transValue. This is true for both plain and
-		 * sorted/distinct aggregates.
+		 * sorted/distinct aggregates.  With KEEP, however, a row can be the
+		 * first one even if the input is NULL, so we need it for the sort.
 		 */
-		if (trans_fcinfo->flinfo->fn_strict && pertrans->numTransInputs > 0)
+		if (trans_fcinfo->flinfo->fn_strict && pertrans->numTransInputs > 0 &&
+			pertrans->numKeepCols == 0)
 		{
 			if (strictnulls)
 				scratch.opcode = EEOP_AGG_STRICT_INPUT_CHECK_NULLS;
@@ -4335,7 +4346,7 @@ ExecBuildAggTransCall(ExprState *state, AggState *aggstate,
 				scratch->opcode = EEOP_AGG_PLAIN_TRANS_BYREF;
 		}
 	}
-	else if (pertrans->numInputs == 1)
+	else if (pertrans->numInputs == 1 && pertrans->numKeepCols == 0)
 		scratch->opcode = EEOP_AGG_ORDERED_TRANS_DATUM;
 	else
 		scratch->opcode = EEOP_AGG_ORDERED_TRANS_TUPLE;

@@ -63,6 +63,7 @@ backend_sources += files(
   'nodeUnique.c',
   'nodeValuesscan.c',
   'nodeWindowAgg.c',
+  'oraWindowAgg.c',
   'nodeWorktablescan.c',
   'spi.c',
   'tqueue.c',

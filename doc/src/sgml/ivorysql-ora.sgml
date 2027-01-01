@@ -788,6 +788,90 @@ VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
   </itemizedlist>
  </sect2>
 
+ <sect2 id="ivorysql-ora-aggregates">
+  <title>Aggregate and Analytic Functions</title>
+
+  <para>
+   Aggregates can have Oracle's <literal>KEEP</literal> clause.  Then only the
+   rows that are the first or the last ones in the given order are aggregated:
+<programlisting>
+SELECT dept, MAX(sal) KEEP (DENSE_RANK FIRST ORDER BY hired) FROM emp GROUP BY dept;
+</programlisting>
+  </para>
+
+  <para>
+   Any aggregate can also be used for a partition, even with
+   <literal>DISTINCT</literal>, <literal>KEEP</literal> or
+   <literal>WITHIN GROUP</literal>:
+<programlisting>
+SELECT name, LISTAGG(name, ',') WITHIN GROUP (ORDER BY name) OVER (PARTITION BY dept),
+       COUNT(DISTINCT job) OVER (PARTITION BY dept) FROM emp;
+</programlisting>
+   In these cases, the window can only have <literal>PARTITION BY</literal>, as
+   in Oracle; otherwise <literal>ORA-30487</literal> is raised.
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     <function>LISTAGG</function> has the clauses <literal>ON OVERFLOW
+     ERROR</literal>, which is the default and raises
+     <literal>ORA-01489</literal> if the result is longer than 4000 bytes, and
+     <literal>ON OVERFLOW TRUNCATE</literal> with an optional indicator and
+     <literal>WITH COUNT</literal> or <literal>WITHOUT COUNT</literal>.
+     <literal>WITHIN GROUP</literal> is optional.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>MEDIAN</function> works for numbers, dates and timestamps,
+     and so does <function>PERCENTILE_CONT</function>.
+     <function>MEDIAN</function>, <function>STATS_MODE</function> and
+     <function>GROUPING_ID</function> are stored as
+     <function>PERCENTILE_CONT</function>, <function>MODE</function> and
+     <function>GROUPING</function> in the definition of a view.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>RATIO_TO_REPORT</function> returns <literal>NULL</literal> if the
+     sum is zero.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>BIT_AND_AGG</function>, <function>BIT_OR_AGG</function> and
+     <function>BIT_XOR_AGG</function> treat numbers as integers of 128 bits.
+     <function>APPROX_COUNT_DISTINCT</function> has a typical error of 1.6
+     percent, and its result can differ from that of Oracle.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>IGNORE NULLS</literal> and <literal>RESPECT NULLS</literal> can be
+     inside or after the parentheses of <function>FIRST_VALUE</function>,
+     <function>LAST_VALUE</function>, <function>NTH_VALUE</function>,
+     <function>LAG</function> and <function>LEAD</function>.
+     <function>NTH_VALUE</function> can have <literal>FROM FIRST</literal> or
+     <literal>FROM LAST</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     In a window over a <type>DATE</type>, <literal>RANGE</literal> can have a
+     number of days or an interval, and over a <type>TIMESTAMP</type>, an
+     interval.  If a month is too short for the day, subtracting months gives
+     its last day.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>GROUP_ID</function> is not supported.
+    </para>
+   </listitem>
+  </itemizedlist>
+ </sect2>
+
  <sect2 id="ivorysql-ora-db-version">
   <title><literal>DBMS_DB_VERSION</literal></title>
 

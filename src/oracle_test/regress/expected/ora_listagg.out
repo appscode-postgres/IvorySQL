@@ -22,7 +22,7 @@ INSERT INTO listagg_test VALUES
 -- Test 1: basic ordered concatenation (measure == sort key)
 SELECT LISTAGG(ename, ',') WITHIN GROUP (ORDER BY ename)
 FROM listagg_test WHERE deptno = 10;
- ora_listagg_check 
+      listagg      
 -------------------
  CLARK,KING,MILLER
 (1 row)
@@ -30,7 +30,7 @@ FROM listagg_test WHERE deptno = 10;
 -- Test 2: sort column differs from measure column (sort by salary DESC)
 SELECT LISTAGG(ename, ', ') WITHIN GROUP (ORDER BY sal DESC)
 FROM listagg_test WHERE deptno = 10;
-  ora_listagg_check  
+       listagg       
 ---------------------
  KING, CLARK, MILLER
 (1 row)
@@ -38,7 +38,7 @@ FROM listagg_test WHERE deptno = 10;
 -- Test 3: grouped aggregation
 SELECT deptno, LISTAGG(ename, '|') WITHIN GROUP (ORDER BY ename)
 FROM listagg_test GROUP BY deptno ORDER BY deptno;
- deptno | ora_listagg_check  
+ deptno |      listagg       
 --------+--------------------
      10 | CLARK|KING|MILLER
      20 | ADAMS|FORD|JONES
@@ -48,8 +48,8 @@ FROM listagg_test GROUP BY deptno ORDER BY deptno;
 -- Test 4: no delimiter (single-argument form, defaults to empty string)
 SELECT LISTAGG(ename) WITHIN GROUP (ORDER BY ename)
 FROM listagg_test WHERE deptno = 10;
- ora_listagg_check 
--------------------
+     listagg     
+-----------------
  CLARKKINGMILLER
 (1 row)
 
@@ -57,7 +57,7 @@ FROM listagg_test WHERE deptno = 10;
 INSERT INTO listagg_test VALUES (10, NULL, 999);
 SELECT LISTAGG(ename, ',') WITHIN GROUP (ORDER BY ename)
 FROM listagg_test WHERE deptno = 10;
- ora_listagg_check 
+      listagg      
 -------------------
  CLARK,KING,MILLER
 (1 row)
@@ -65,7 +65,7 @@ FROM listagg_test WHERE deptno = 10;
 -- Test 6: multi-column ORDER BY
 SELECT LISTAGG(ename, ',') WITHIN GROUP (ORDER BY deptno, ename)
 FROM listagg_test;
-                   ora_listagg_check                   
+                        listagg                        
 -------------------------------------------------------
  CLARK,KING,MILLER,ADAMS,FORD,JONES,ALLEN,BLAKE,MARTIN
 (1 row)
@@ -73,8 +73,8 @@ FROM listagg_test;
 -- Test 7: empty result set returns NULL
 SELECT LISTAGG(ename, ',') WITHIN GROUP (ORDER BY ename)
 FROM listagg_test WHERE deptno = 99;
- ora_listagg_check 
--------------------
+ listagg 
+---------
  
 (1 row)
 
@@ -90,7 +90,7 @@ FROM listagg_test WHERE deptno = 10;
 SELECT LISTAGG(ename, ',') WITHIN GROUP (ORDER BY ename)
     FILTER (WHERE sal > 1500)
 FROM listagg_test WHERE deptno IS NOT NULL;
-         ora_listagg_check         
+              listagg              
 -----------------------------------
  ALLEN,BLAKE,CLARK,FORD,JONES,KING
 (1 row)
@@ -121,18 +121,18 @@ SELECT deptno,
 FROM listagg_test
 GROUP BY deptno
 ORDER BY deptno;
-ERROR:  syntax error at or near "ORDER"
+ERROR:  cannot use multiple ORDER BY clauses with WITHIN GROUP
 LINE 2:        LISTAGG(ename ORDER by ename ) WITHIN GROUP(ORDER BY ...
-                             ^
+                                              ^
 -- Test 13: LISTAGG with GROUP BY and multi-column ORDER BY, with delimiter
 SELECT deptno,
        LISTAGG(ename, ',' ORDER BY ename) WITHIN GROUP(ORDER BY ename) AS employees
 FROM listagg_test
 GROUP BY deptno
 ORDER BY deptno;
-ERROR:  syntax error at or near "ORDER"
+ERROR:  cannot use multiple ORDER BY clauses with WITHIN GROUP
 LINE 2:        LISTAGG(ename, ',' ORDER BY ename) WITHIN GROUP(ORDER...
-                                  ^
+                                                  ^
 -- DISTINCT skips duplicate and NULL measures and respects sort order per group.
 INSERT INTO listagg_test VALUES (10, 'CLARK', 900), (20, 'FORD', 800), (40, NULL, 700);
 \pset format unaligned

@@ -73,6 +73,7 @@ static Node *transformAExprIn(ParseState *pstate, A_Expr *a);
 static Node *transformAExprBetween(ParseState *pstate, A_Expr *a);
 static Node *transformMergeSupportFunc(ParseState *pstate, MergeSupportFunc *f);
 static Node *transformBoolExpr(ParseState *pstate, BoolExpr *a);
+static Node *transformOraAggregateName(ParseState *pstate, FuncCall **fn);
 static Node *transformFuncCall(ParseState *pstate, FuncCall *fn);
 static Node *transformMultiAssignRef(ParseState *pstate, MultiAssignRef *maref);
 static Node *transformCaseExpr(ParseState *pstate, CaseExpr *c);
@@ -1945,6 +1946,92 @@ transformBoolExpr(ParseState *pstate, BoolExpr *a)
 	return (Node *) makeBoolExpr(a->boolop, args, a->location);
 }
 
+/*
+ * transformOraAggregateName
+ *		MEDIAN, STATS_MODE and GROUPING_ID of Oracle have another name here
+ *
+ * MEDIAN(x) is PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x), and STATS_MODE(x)
+ * is MODE() WITHIN GROUP (ORDER BY x).  For these, *fn is replaced.
+ * GROUPING_ID(...) is GROUPING(...), which is not a function call, so the
+ * transformed expression is returned.  Functions that a user has made with one
+ * of the names take precedence, if they have the right number of arguments.
+ */
+static Node *
+transformOraAggregateName(ParseState *pstate, FuncCall **fn)
+{
+	char	   *name = strVal(linitial((*fn)->funcname));
+	bool		median = is_oracle_name(name, "median");
+	int			fgc_flags;
+	FuncCall   *result;
+	SortBy	   *sortby;
+
+	if (!median && !is_oracle_name(name, "stats_mode") &&
+		!is_oracle_name(name, "grouping_id"))
+		return NULL;
+	if (FuncnameGetCandidates((*fn)->funcname, list_length((*fn)->args), NIL,
+							  true, true, false, true, &fgc_flags) != NULL)
+		return NULL;
+
+	if (is_oracle_name(name, "grouping_id"))
+	{
+		GroupingFunc *grouping;
+
+		if ((*fn)->args == NIL || (*fn)->agg_order != NIL ||
+			(*fn)->agg_filter != NULL || (*fn)->agg_distinct ||
+			(*fn)->over != NULL)
+			return NULL;
+		grouping = makeNode(GroupingFunc);
+		grouping->args = (*fn)->args;
+		grouping->location = (*fn)->location;
+		return transformGroupingFunc(pstate, grouping);
+	}
+
+	if (list_length((*fn)->args) != 1 || (*fn)->agg_star ||
+		(*fn)->func_variadic || IsA(linitial((*fn)->args), NamedArgExpr))
+		return NULL;
+	if ((*fn)->agg_distinct)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("ORA-30482: DISTINCT option not allowed for this function"),
+				 parser_errposition(pstate, (*fn)->location)));
+	if ((*fn)->agg_order != NIL)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("ORDER BY, WITHIN GROUP and KEEP are not allowed for %s",
+						median ? "MEDIAN" : "STATS_MODE"),
+				 parser_errposition(pstate, (*fn)->location)));
+
+	sortby = makeNode(SortBy);
+	sortby->node = linitial((*fn)->args);
+	sortby->sortby_dir = SORTBY_DEFAULT;
+	sortby->sortby_nulls = SORTBY_NULLS_DEFAULT;
+	sortby->useOp = NIL;
+	sortby->location = -1;
+
+	/* don't scribble on the raw parse tree */
+	result = makeNode(FuncCall);
+	memcpy(result, *fn, sizeof(FuncCall));
+	result->agg_within_group = true;
+	result->agg_order = list_make1(sortby);
+	if (median)
+	{
+		A_Const    *half = makeNode(A_Const);
+
+		half->val.fval.type = T_Float;
+		half->val.fval.fval = "0.5";
+		half->location = -1;
+		result->funcname = list_make1(makeString("percentile_cont"));
+		result->args = list_make1(half);
+	}
+	else
+	{
+		result->funcname = list_make1(makeString("mode"));
+		result->args = NIL;
+	}
+	*fn = result;
+	return NULL;
+}
+
 static Node *
 transformFuncCall(ParseState *pstate, FuncCall *fn)
 {
@@ -1964,6 +2051,13 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 	if (pstate->p_pre_funccall_hook != NULL)
 	{
 		result = pstate->p_pre_funccall_hook(pstate, fn);
+		if (result != NULL)
+			return result;
+	}
+
+	if (compatible_db == ORA_PARSER && list_length(fn->funcname) == 1)
+	{
+		result = transformOraAggregateName(pstate, &fn);
 		if (result != NULL)
 			return result;
 	}

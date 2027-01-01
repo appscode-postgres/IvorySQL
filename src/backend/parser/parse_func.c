@@ -151,6 +151,8 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 	Expr	   *agg_filter = NULL;
 	WindowDef  *over = (fn ? fn->over : NULL);
 	bool		agg_within_group = (fn ? fn->agg_within_group : false);
+	char		agg_keep = (fn ? fn->agg_keep : AGGKEEP_NONE);
+	bool		agg_modifies_state = false;
 	bool		agg_star = (fn ? fn->agg_star : false);
 	bool		agg_distinct = (fn ? fn->agg_distinct : false);
 	bool		func_variadic = (fn ? fn->func_variadic : false);
@@ -978,6 +980,12 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 					 errmsg("WITHIN GROUP specified, but %s is not an aggregate function",
 							NameListToString(funcname)),
 					 parser_errposition(pstate, location)));
+		if (agg_keep != AGGKEEP_NONE)
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("KEEP specified, but %s is not an aggregate function",
+							NameListToString(funcname)),
+					 parser_errposition(pstate, location)));
 		if (agg_order != NIL)
 			ereport(ERROR,
 					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
@@ -1056,6 +1064,8 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 		classForm = (Form_pg_aggregate) GETSTRUCT(tup);
 		aggkind = classForm->aggkind;
 		catDirectArgs = classForm->aggnumdirectargs;
+		agg_modifies_state =
+			classForm->aggfinalmodify == AGGMODIFY_READ_WRITE;
 		ReleaseSysCache(tup);
 
 		/* Now check various disallowed cases. */
@@ -1070,7 +1080,7 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 						 errmsg("WITHIN GROUP is required for ordered-set aggregate %s",
 								NameListToString(funcname)),
 						 parser_errposition(pstate, location)));
-			if (over)
+			if (over && compatible_db != ORA_PARSER)
 				ereport(ERROR,
 						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 						 errmsg("OVER is not supported for ordered-set aggregate %s",
@@ -1602,7 +1612,11 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 
 		retval = (Node *) funcexpr;
 	}
-	else if (fdresult == FUNCDETAIL_AGGREGATE && !over)
+	else if (fdresult == FUNCDETAIL_AGGREGATE &&
+			 (!over ||
+			  (compatible_db == ORA_PARSER &&
+			   (agg_order != NIL || agg_distinct || agg_modifies_state ||
+				AGGKIND_IS_ORDERED_SET(aggkind)))))
 	{
 		/* aggregate function */
 		Aggref	   *aggref = makeNode(Aggref);
@@ -1618,6 +1632,7 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 		aggref->aggstar = agg_star;
 		aggref->aggvariadic = func_variadic;
 		aggref->aggkind = aggkind;
+		aggref->aggkeep = agg_keep;
 		aggref->aggpresorted = false;
 		/* agglevelsup will be set by transformAggregateCall */
 		aggref->aggsplit = AGGSPLIT_SIMPLE; /* planner might change this */
@@ -1658,9 +1673,30 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 					 parser_errposition(pstate, location)));
 
 		/* parse_agg.c does additional aggregate-specific processing */
-		transformAggregateCall(pstate, aggref, fargs, agg_order, agg_distinct);
+		if (!over)
+		{
+			transformAggregateCall(pstate, aggref, fargs, agg_order, agg_distinct);
 
-		retval = (Node *) aggref;
+			retval = (Node *) aggref;
+		}
+		else
+		{
+			/* In Oracle mode, all of them can be used for a partition. */
+			if (func_variadic)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("VARIADIC is not supported for an aggregate with DISTINCT, ORDER BY or WITHIN GROUP, and OVER"),
+						 parser_errposition(pstate, location)));
+			if (pstate->p_last_srf != last_srf)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("window function calls cannot contain set-returning function calls"),
+						 parser_errposition(pstate,
+											exprLocation(pstate->p_last_srf))));
+
+			retval = transformOraWindowAggregate(pstate, aggref, fargs,
+												 agg_order, agg_distinct, over);
+		}
 	}
 	else
 	{
@@ -1699,6 +1735,14 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 			ereport(ERROR,
 					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
 					 errmsg("%s(*) must be used to call a parameterless aggregate function",
+							NameListToString(funcname)),
+					 parser_errposition(pstate, location)));
+
+		/* Oracle's KEEP is for aggregates */
+		if (fn && fn->agg_keep != AGGKEEP_NONE)
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("KEEP specified, but %s is not an aggregate function",
 							NameListToString(funcname)),
 					 parser_errposition(pstate, location)));
 

@@ -952,6 +952,10 @@ foreign_expr_walker(Node *node,
 				if (agg->aggsplit != AGGSPLIT_SIMPLE)
 					return false;
 
+				/* The other server may not know Oracle's KEEP. */
+				if (agg->aggkeep != AGGKEEP_NONE)
+					return false;
+
 				/* As usual, it must be shippable. */
 				if (!is_shippable(agg->aggfnoid, ProcedureRelationId, fpinfo))
 					return false;

@@ -484,6 +484,15 @@ typedef struct Param
  * 'aggno' can share the same transition state, only the final function needs
  * to be called separately.
  */
+
+/*
+ * Oracle's KEEP (DENSE_RANK FIRST | LAST ORDER BY ...): only the input rows
+ * that are first or last in the order of aggorder are aggregated.
+ */
+#define AGGKEEP_NONE	'\0'
+#define AGGKEEP_FIRST	'f'
+#define AGGKEEP_LAST	'l'
+
 typedef struct Aggref
 {
 	Expr		xpr;
@@ -535,6 +544,9 @@ typedef struct Aggref
 
 	/* aggregate kind (see pg_aggregate.h) */
 	char		aggkind pg_node_attr(query_jumble_ignore);
+
+	/* aggregate only the first or last rows of aggorder? (AGGKEEP_xxx) */
+	char		aggkeep;
 
 	/* aggregate input already sorted */
 	bool		aggpresorted pg_node_attr(equal_ignore, query_jumble_ignore);
@@ -613,6 +625,13 @@ typedef struct GroupingFunc
   * WindowFunc
   *
   * Node type to represent a call to a window function.
+  *
+  * In Oracle mode, this can also be an aggregate over a whole partition that is
+  * more than a simple aggregate, see executor/oraWindowAgg.c.  Then winaggkind
+  * is set, and winagg is not.  The args are all expressions that an Aggref
+  * would have: winndirectargs direct arguments, the aggregated ones up to
+  * winnargs, and then expressions that are only in the ORDER BY.  The
+  * tleSortGroupRef in winorder and windistinct is a position in args.
   */
 typedef struct WindowFunc
 {
@@ -639,6 +658,18 @@ typedef struct WindowFunc
 	bool		winagg pg_node_attr(query_jumble_ignore);
 	/* ignore nulls. One of the Null Treatment options */
 	int			ignore_nulls;
+	/* ORDER BY of an aggregate over a partition (list of SortGroupClause) */
+	List	   *winorder;
+	/* DISTINCT of an aggregate over a partition (list of SortGroupClause) */
+	List	   *windistinct;
+	/* number of args that are direct arguments of an ordered-set aggregate */
+	int			winndirectargs;
+	/* number of args that are not just there for winorder */
+	int			winnargs;
+	/* aggregate kind (see pg_aggregate.h), or 0 */
+	char		winaggkind pg_node_attr(query_jumble_ignore);
+	/* aggregate only the first or last rows of winorder? (AGGKEEP_xxx) */
+	char		winkeep;
 	/* token location, or -1 if unknown */
 	ParseLoc	location;
 } WindowFunc;

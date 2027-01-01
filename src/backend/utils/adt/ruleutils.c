@@ -510,6 +510,7 @@ static void get_agg_expr_helper(Aggref *aggref, deparse_context *context,
 static void get_agg_combine_expr(Node *node, deparse_context *context,
 								 void *callback_arg);
 static void get_windowfunc_expr(WindowFunc *wfunc, deparse_context *context);
+static void get_windowfunc_window(WindowFunc *wfunc, deparse_context *context);
 static void get_windowfunc_expr_helper(WindowFunc *wfunc, deparse_context *context,
 									   const char *funcname, const char *options,
 									   bool is_json_objectagg);
@@ -12380,6 +12381,9 @@ get_agg_expr_helper(Aggref *aggref, deparse_context *context,
 
 		if (aggref->aggorder != NIL)
 		{
+			if (aggref->aggkeep != AGGKEEP_NONE)
+				appendStringInfo(buf, ") KEEP (DENSE_RANK %s",
+								 aggref->aggkeep == AGGKEEP_FIRST ? "FIRST" : "LAST");
 			appendStringInfoString(buf, " ORDER BY ");
 			get_rule_orderby(aggref->aggorder, aggref->args, false, context);
 		}
@@ -12440,6 +12444,45 @@ get_windowfunc_expr_helper(WindowFunc *wfunc, deparse_context *context,
 	List	   *argnames;
 	ListCell   *l;
 
+	if (wfunc->winaggkind)
+	{
+		/* It has all there is in an Aggref, see oraWindowAgg.c. */
+		Aggref	   *aggref = makeNode(Aggref);
+		int			argno = 0;
+
+		aggref->aggfnoid = wfunc->winfnoid;
+		aggref->aggtype = wfunc->wintype;
+		aggref->aggorder = wfunc->winorder;
+		aggref->aggdistinct = wfunc->windistinct;
+		aggref->aggfilter = wfunc->aggfilter;
+		aggref->aggstar = wfunc->winstar;
+		aggref->aggkind = wfunc->winaggkind;
+		aggref->aggkeep = wfunc->winkeep;
+		aggref->aggsplit = AGGSPLIT_SIMPLE;
+		foreach_ptr(Expr, arg, wfunc->args)
+		{
+			if (argno < wfunc->winnargs)
+				aggref->aggargtypes = lappend_oid(aggref->aggargtypes,
+												  exprType((Node *) arg));
+			argno++;
+			if (argno <= wfunc->winndirectargs)
+				aggref->aggdirectargs = lappend(aggref->aggdirectargs, arg);
+			else
+			{
+				TargetEntry *tle;
+
+				tle = makeTargetEntry(arg, argno - wfunc->winndirectargs, NULL,
+									  argno > wfunc->winnargs);
+				tle->ressortgroupref = argno;
+				aggref->args = lappend(aggref->args, tle);
+			}
+		}
+		get_agg_expr_helper(aggref, context, aggref, NULL, NULL, false);
+		appendStringInfoString(buf, " OVER ");
+		get_windowfunc_window(wfunc, context);
+		return;
+	}
+
 	if (list_length(wfunc->args) > FUNC_MAX_ARGS)
 		ereport(ERROR,
 				(errcode(ERRCODE_TOO_MANY_ARGUMENTS),
@@ -12493,6 +12536,17 @@ get_windowfunc_expr_helper(WindowFunc *wfunc, deparse_context *context,
 		appendStringInfoString(buf, "IGNORE NULLS ");
 
 	appendStringInfoString(buf, "OVER ");
+	get_windowfunc_window(wfunc, context);
+}
+
+/*
+ * get_windowfunc_window	- print the window of a WindowFunc, after OVER
+ */
+static void
+get_windowfunc_window(WindowFunc *wfunc, deparse_context *context)
+{
+	StringInfo	buf = context->buf;
+	ListCell   *l;
 
 	if (context->windowClause)
 	{

@@ -2869,9 +2869,13 @@ eval_const_expressions_mutator(Node *node,
 				if (!HeapTupleIsValid(func_tuple))
 					elog(ERROR, "cache lookup failed for function %u", funcid);
 
-				args = expand_function_arguments(expr->args,
-												 false, expr->wintype,
-												 func_tuple);
+				/* An Aggref doesn't need it, neither does what stands for one. */
+				if (expr->winaggkind)
+					args = expr->args;
+				else
+					args = expand_function_arguments(expr->args,
+													 false, expr->wintype,
+													 func_tuple);
 
 				ReleaseSysCache(func_tuple);
 
@@ -2898,6 +2902,12 @@ eval_const_expressions_mutator(Node *node,
 				newexpr->winstar = expr->winstar;
 				newexpr->winagg = expr->winagg;
 				newexpr->ignore_nulls = expr->ignore_nulls;
+				newexpr->winorder = expr->winorder;
+				newexpr->windistinct = expr->windistinct;
+				newexpr->winndirectargs = expr->winndirectargs;
+				newexpr->winnargs = expr->winnargs;
+				newexpr->winaggkind = expr->winaggkind;
+				newexpr->winkeep = expr->winkeep;
 				newexpr->location = expr->location;
 
 				return (Node *) newexpr;

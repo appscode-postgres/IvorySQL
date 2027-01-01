@@ -1830,6 +1830,14 @@ FigureColnameInternal(Node *node, char **name)
 			break;
 		case T_FuncCall:
 			*name = strVal(llast(((FuncCall *) node)->funcname));
+			/* ora_gram.y uses these for clauses of the real functions */
+			if (compatible_db == ORA_PARSER)
+			{
+				if (strcmp(*name, "nth_value_from_last") == 0)
+					*name = "nth_value";
+				else if (strcmp(*name, "listagg_truncate") == 0)
+					*name = "listagg";
+			}
 			return 2;
 		case T_ConnectByExpr:
 			*name = ((ConnectByExpr *) node)->op == CBOP_PRIOR ?
