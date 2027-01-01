@@ -2775,6 +2775,100 @@ LINE 1: test_tab_ctor.t_rec(1)
         ^
 QUERY:  test_tab_ctor.t_rec(1)
 CONTEXT:  PL/iSQL function inline_code_block line 3 at RAISE
+-- a type is no variable, also when its name starts with the schema
+DO $$
+BEGIN
+    public.test_tab_ctor.i_tbl := 1;
+END;
+$$;
+ERROR:  "public.test_tab_ctor.i_tbl" is not a known variable
+LINE 3:     public.test_tab_ctor.i_tbl := 1;
+            ^
+DO $$
+BEGIN
+    public.test_tab_ctor.i_tbl(1) := 1;
+END;
+$$;
+ERROR:  syntax error at or near ":="
+LINE 3:     public.test_tab_ctor.i_tbl(1) := 1;
+                                               ^
+DO $$
+BEGIN
+    public.test_tab_ctor.i_tbl(1, 2);
+END;
+$$;
+ERROR:  "i_tbl" is not a function or procedure
+LINE 1: CALL public.test_tab_ctor.i_tbl(1, 2)
+             ^
+QUERY:  CALL public.test_tab_ctor.i_tbl(1, 2)
+CONTEXT:  PL/iSQL function inline_code_block line 3 at CALL
+DO $$
+BEGIN
+    public.test_tab_ctor.t_rec := 1;
+END;
+$$;
+ERROR:  "public.test_tab_ctor.t_rec" is not a known variable
+LINE 3:     public.test_tab_ctor.t_rec := 1;
+            ^
+DO $$
+BEGIN
+    SELECT 1 INTO public.test_tab_ctor.i_tbl;
+END;
+$$;
+ERROR:  "public.test_tab_ctor.i_tbl" is not a known variable
+LINE 3:     SELECT 1 INTO public.test_tab_ctor.i_tbl;
+                          ^
+DO $$
+BEGIN
+    OPEN public.test_tab_ctor.i_tbl;
+END;
+$$;
+ERROR:  "public.test_tab_ctor.i_tbl" is not a known variable
+LINE 3:     OPEN public.test_tab_ctor.i_tbl;
+                 ^
+DO $$
+DECLARE
+    c SYS_REFCURSOR;
+BEGIN
+    OPEN c FOR SELECT 1; FETCH c INTO public.test_tab_ctor.i_tbl;
+END;
+$$;
+ERROR:  "public.test_tab_ctor.i_tbl" is not a known variable
+LINE 5:     OPEN c FOR SELECT 1; FETCH c INTO public.test_tab_ctor.i...
+                                              ^
+DO $$
+BEGIN
+    GET DIAGNOSTICS public.test_tab_ctor.i_tbl = ROW_COUNT;
+END;
+$$;
+ERROR:  "public.test_tab_ctor.i_tbl" is not a known variable
+LINE 3:     GET DIAGNOSTICS public.test_tab_ctor.i_tbl = ROW_COUNT;
+                            ^
+DO $$
+BEGIN
+    FOR public.test_tab_ctor.i_tbl IN 1 .. 2 LOOP NULL; END LOOP;
+END;
+$$;
+ERROR:  "public.test_tab_ctor.i_tbl" is not a known variable
+LINE 3:     FOR public.test_tab_ctor.i_tbl IN 1 .. 2 LOOP NULL; END ...
+                ^
+DO $$
+BEGIN
+    public."test_tab_ctor"."t_rec".a := 1;
+END;
+$$;
+ERROR:  "public.test_tab_ctor.t_rec" is not a known variable
+LINE 3:     public."test_tab_ctor"."t_rec".a := 1;
+            ^
+DO $$
+DECLARE
+    x public.test_tab_ctor.i_tbl%TYPE;
+BEGIN
+    NULL;
+END;
+$$;
+ERROR:  "i_tbl" is a type, not a variable
+CONTEXT:  compilation of PL/iSQL function "inline_code_block" near line 3
 DROP PACKAGE test_tab_ctor;
 SELECT 1 AS session_still_usable_after_recelem_tests;
  session_still_usable_after_recelem_tests 

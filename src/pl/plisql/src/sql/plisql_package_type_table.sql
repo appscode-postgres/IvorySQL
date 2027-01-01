@@ -2464,6 +2464,77 @@ BEGIN
 END;
 $$;
 
+-- a type is no variable, also when its name starts with the schema
+DO $$
+BEGIN
+    public.test_tab_ctor.i_tbl := 1;
+END;
+$$;
+
+DO $$
+BEGIN
+    public.test_tab_ctor.i_tbl(1) := 1;
+END;
+$$;
+
+DO $$
+BEGIN
+    public.test_tab_ctor.i_tbl(1, 2);
+END;
+$$;
+
+DO $$
+BEGIN
+    public.test_tab_ctor.t_rec := 1;
+END;
+$$;
+
+DO $$
+BEGIN
+    SELECT 1 INTO public.test_tab_ctor.i_tbl;
+END;
+$$;
+
+DO $$
+BEGIN
+    OPEN public.test_tab_ctor.i_tbl;
+END;
+$$;
+
+DO $$
+DECLARE
+    c SYS_REFCURSOR;
+BEGIN
+    OPEN c FOR SELECT 1; FETCH c INTO public.test_tab_ctor.i_tbl;
+END;
+$$;
+
+DO $$
+BEGIN
+    GET DIAGNOSTICS public.test_tab_ctor.i_tbl = ROW_COUNT;
+END;
+$$;
+
+DO $$
+BEGIN
+    FOR public.test_tab_ctor.i_tbl IN 1 .. 2 LOOP NULL; END LOOP;
+END;
+$$;
+
+DO $$
+BEGIN
+    public."test_tab_ctor"."t_rec".a := 1;
+END;
+$$;
+
+DO $$
+DECLARE
+    x public.test_tab_ctor.i_tbl%TYPE;
+BEGIN
+    NULL;
+END;
+$$;
+
 DROP PACKAGE test_tab_ctor;
 
 SELECT 1 AS session_still_usable_after_recelem_tests;
