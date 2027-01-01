@@ -78,7 +78,8 @@ jobs:
         ./src/bin/pg_config/pg_config --configure
 
     - name: pg_regression
-      run: make check-world
+      # -k: show the failures of all directories, not only the first one
+      run: make -k check-world
 
     - name: collect files
       if: failure()

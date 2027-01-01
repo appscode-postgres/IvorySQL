@@ -73,9 +73,8 @@ jobs:
         ./src/bin/pg_config/pg_config --configure
 
     - name: contrib_regression
-      run: |
-        cd contrib && make oracle-check
-        make check
+      # -k: show the failures of all directories, not only the first one
+      run: make -k -C contrib oracle-check check
 
     - name: collect files
       if: failure()

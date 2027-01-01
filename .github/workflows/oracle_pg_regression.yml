@@ -81,7 +81,8 @@ jobs:
       run: make check
 
     - name: oracle_pg_regression
-      run: make oracle-pg-check-world
+      # -k: show the failures of all directories, not only the first one
+      run: make -k oracle-pg-check-world
 
     - name: collect files
       if: failure()
