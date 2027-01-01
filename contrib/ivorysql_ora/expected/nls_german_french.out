@@ -142,6 +142,12 @@ SELECT TO_CHAR(TIMESTAMP '2026-03-02 13:14:15.25', 'DS TS SSXFF2') AS ds FROM du
  02.03.2026 13:14:15 15,25
 (1 row)
 
+SELECT TO_CHAR(DATE '2026-03-05', 'DL') AS dl, TO_CHAR(DATE '2026-03-05', 'DL TS') AS dl_ts FROM dual;
+            dl            |               dl_ts               
+--------------------------+-----------------------------------
+ Donnerstag, 5. März 2026 | Donnerstag, 5. März 2026 00:00:00
+(1 row)
+
 SELECT TO_DATE('2. März 2026', 'DD. MONTH YYYY') AS a, TO_DATE('02-DEZ-26', 'DD-MON-RR') AS b,
   TO_DATE('Montag, 02 mrz 2026', 'DAY, DD MON YYYY') AS c, TO_TIMESTAMP('01.OKT.26 01:02:03,5', 'DD.MON.RR HH24:MI:SSXFF') AS d FROM dual;
     a     |    b     |    c     |            d             
@@ -548,3 +554,28 @@ DROP FUNCTION regress_nls_f(number);
 DROP FUNCTION regress_nls_sql(number);
 DROP FUNCTION regress_nls_set(number);
 DROP FUNCTION regress_nls_own(number);
+-- the long date of all territories
+DECLARE
+  TYPE names IS TABLE OF varchar2(30);
+  t names := names('AMERICA', 'AUSTRIA', 'BELGIUM', 'FRANCE', 'GERMANY', 'LUXEMBOURG', 'SWITZERLAND', 'UNITED KINGDOM', 'CHINA');
+  s varchar2(60);
+BEGIN
+  FOR i IN 1 .. t.COUNT LOOP
+    EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_TERRITORY = "' || t(i) || '"';
+    EXECUTE IMMEDIATE 'SELECT TO_CHAR(DATE ''2026-03-05'', ''DL'') FROM dual' INTO s;
+    RAISE INFO '%: %', t(i), s;
+  END LOOP;
+EXCEPTION
+  WHEN OTHERS THEN RAISE INFO '%', SQLERRM;
+END;
+/
+INFO:  AMERICA: Thursday, March 05, 2026
+INFO:  AUSTRIA: Thursday, 5. March 2026
+INFO:  BELGIUM: thursday 5 march 2026
+INFO:  FRANCE: thursday 5 march 2026
+INFO:  GERMANY: Thursday, 5. March 2026
+INFO:  LUXEMBOURG: Thursday, 5. March 2026
+INFO:  SWITZERLAND: Thursday, 5. March 2026
+INFO:  UNITED KINGDOM: Thursday, 5 March 2026
+INFO:  format element DL is not supported for NLS_TERRITORY CHINA
+ALTER SESSION SET NLS_TERRITORY = AMERICA;

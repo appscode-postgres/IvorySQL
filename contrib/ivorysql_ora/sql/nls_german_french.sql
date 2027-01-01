@@ -42,6 +42,7 @@ SELECT DATE '2026-03-02' || '' AS d, TO_CHAR(TIMESTAMP '2026-03-02 13:14:15.25')
 SELECT TO_CHAR(DATE '2026-03-02' + level - 1, 'DAY|Day|day|DY|Dy|dy|fmDay|D') AS days FROM dual CONNECT BY level <= 7;
 SELECT TO_CHAR(ADD_MONTHS(DATE '2026-01-15', level - 1), 'MONTH|Month|month|MON|Mon|mon|fmMonth') AS months FROM dual CONNECT BY level <= 12;
 SELECT TO_CHAR(TIMESTAMP '2026-03-02 13:14:15.25', 'DS TS SSXFF2') AS ds FROM dual;
+SELECT TO_CHAR(DATE '2026-03-05', 'DL') AS dl, TO_CHAR(DATE '2026-03-05', 'DL TS') AS dl_ts FROM dual;
 SELECT TO_DATE('2. März 2026', 'DD. MONTH YYYY') AS a, TO_DATE('02-DEZ-26', 'DD-MON-RR') AS b,
   TO_DATE('Montag, 02 mrz 2026', 'DAY, DD MON YYYY') AS c, TO_TIMESTAMP('01.OKT.26 01:02:03,5', 'DD.MON.RR HH24:MI:SSXFF') AS d FROM dual;
 SELECT TO_DATE('02-DEC-26', 'DD-MON-RR') FROM dual;
@@ -233,3 +234,20 @@ DROP FUNCTION regress_nls_f(number);
 DROP FUNCTION regress_nls_sql(number);
 DROP FUNCTION regress_nls_set(number);
 DROP FUNCTION regress_nls_own(number);
+
+-- the long date of all territories
+DECLARE
+  TYPE names IS TABLE OF varchar2(30);
+  t names := names('AMERICA', 'AUSTRIA', 'BELGIUM', 'FRANCE', 'GERMANY', 'LUXEMBOURG', 'SWITZERLAND', 'UNITED KINGDOM', 'CHINA');
+  s varchar2(60);
+BEGIN
+  FOR i IN 1 .. t.COUNT LOOP
+    EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_TERRITORY = "' || t(i) || '"';
+    EXECUTE IMMEDIATE 'SELECT TO_CHAR(DATE ''2026-03-05'', ''DL'') FROM dual' INTO s;
+    RAISE INFO '%: %', t(i), s;
+  END LOOP;
+EXCEPTION
+  WHEN OTHERS THEN RAISE INFO '%', SQLERRM;
+END;
+/
+ALTER SESSION SET NLS_TERRITORY = AMERICA;
