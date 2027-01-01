@@ -3092,7 +3092,14 @@ _SPI_pquery(QueryDesc *queryDesc, bool fire_triggers, uint64 tcount)
 
 	_SPI_current->processed = queryDesc->estate->es_processed;
 
-	if ((res == SPI_OK_SELECT || queryDesc->plannedstmt->hasReturning) &&
+	/*
+	 * With aggregates in RETURNING, there is another plan node on top of the
+	 * ModifyTable, and the number of rows differs from that of the changed
+	 * ones.
+	 */
+	if ((res == SPI_OK_SELECT ||
+		 (queryDesc->plannedstmt->hasReturning &&
+		  IsA(queryDesc->plannedstmt->planTree, ModifyTable))) &&
 		queryDesc->dest->mydest == DestSPI)
 	{
 		if (_SPI_checktuples())

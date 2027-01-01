@@ -16,6 +16,7 @@ OBJS = \
 	prepagg.o \
 	prepjointree.o \
 	prepqual.o \
+	prepreturning.o \
 	preptlist.o \
 	prepunion.o
 

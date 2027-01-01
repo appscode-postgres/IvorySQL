@@ -5606,6 +5606,16 @@ set_row_lobs(PLiSQL_execstate * estate, PLiSQL_variable * target,
 }
 
 /*
+ * The number of rows that INTO gets.  SPI_processed is the number of changed
+ * rows, which differs if the RETURNING clause has aggregates.
+ */
+static uint64
+returned_rows(SPITupleTable *tuptab)
+{
+	return tuptab != NULL ? tuptab->numvals : SPI_processed;
+}
+
+/*
  * Take the columns with references from the result of a query, see
  * plisql_take_lob_columns().  If a column is just a parameter, it has what the
  * variable has.  "is_static" tells that the parameters are our variables, and
@@ -9329,7 +9339,7 @@ exec_bulk_collect(PLiSQL_execstate * estate, List *targets, bool is_static,
 {
 	SPITupleTable *tuptab = SPI_tuptable;
 	PLiSQL_lobs **lobs = take_lob_columns(estate, tuptab, is_static, returned);
-	uint64		n = SPI_processed;
+	uint64		n = returned_rows(tuptab);
 	PLiSQL_bulk *bulk;
 
 	/* FORALL collects the rows of all iterations */
@@ -9942,7 +9952,7 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 	{
 		SPITupleTable *tuptab = SPI_tuptable;
 		PLiSQL_lobs **lobs = take_lob_columns(estate, tuptab, true, returned);
-		uint64		n = SPI_processed;
+		uint64		n = returned_rows(tuptab);
 		PLiSQL_variable *target;
 
 		/* If the statement did not return a tuple table, complain */
@@ -10252,7 +10262,7 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 	{
 		SPITupleTable *tuptab = SPI_tuptable;
 		PLiSQL_lobs **lobs = take_lob_columns(estate, tuptab, false, returned);
-		uint64		n = SPI_processed;
+		uint64		n = returned_rows(tuptab);
 		PLiSQL_variable *target;
 
 		/* If the statement did not return a tuple table, complain */

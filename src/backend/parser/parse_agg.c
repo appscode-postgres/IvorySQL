@@ -581,6 +581,14 @@ check_agglevels_and_constraints(ParseState *pstate, Node *expr)
 			errkind = true;
 			break;
 		case EXPR_KIND_RETURNING:
+
+			/*
+			 * Oracle allows them, see transformReturningClause(), but it has
+			 * no such commands in WITH.
+			 */
+			errkind = (compatible_db != ORA_PARSER ||
+					   pstate->p_parent_cte != NULL);
+			break;
 		case EXPR_KIND_MERGE_RETURNING:
 			errkind = true;
 			break;

@@ -3342,6 +3342,86 @@ addNSItemForReturning(ParseState *pstate, const char *aliasname,
 }
 
 /*
+ * Check a RETURNING clause that has aggregates.
+ *
+ * There is no GROUP BY, so that a column must be in an aggregate.  INSERT may
+ * not have aggregates, as in Oracle.
+ */
+typedef struct returning_aggregates_context
+{
+	ParseState *pstate;
+	CmdType		command;
+	int			sublevels_up;
+} returning_aggregates_context;
+
+static bool
+check_returning_aggregates_walker(Node *node,
+								  returning_aggregates_context *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, Aggref))
+	{
+		Aggref	   *agg = (Aggref *) node;
+
+		if (agg->agglevelsup == context->sublevels_up)
+		{
+			if (context->command != CMD_UPDATE &&
+				context->command != CMD_DELETE)
+				ereport(ERROR,
+						(errcode(ERRCODE_GROUPING_ERROR),
+						 errmsg("ORA-00934: group function is not allowed here"),
+						 errdetail("Only the RETURNING clause of UPDATE and DELETE can have aggregates."),
+						 parser_errposition(context->pstate, agg->location)));
+			if (context->sublevels_up > 0)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("aggregates of the RETURNING clause cannot be in a subquery"),
+						 parser_errposition(context->pstate, agg->location)));
+
+			/* the arguments can refer to the command */
+			return check_returning_aggregates_walker((Node *) agg->aggdirectargs,
+													 context);
+		}
+	}
+	else if (IsA(node, Var))
+	{
+		Var		   *var = (Var *) node;
+
+		if (var->varlevelsup == context->sublevels_up)
+			ereport(ERROR,
+					(errcode(ERRCODE_GROUPING_ERROR),
+					 errmsg("ORA-00937: not a single-group group function"),
+					 errdetail("A column next to aggregates in the RETURNING clause must be the argument of an aggregate."),
+					 parser_errposition(context->pstate, var->location)));
+	}
+	else if (IsA(node, RangeTblEntry))
+	{
+		RangeTblEntry *rte = (RangeTblEntry *) node;
+
+		if (rte->rtekind == RTE_CTE && context->sublevels_up > 0 &&
+			rte->ctelevelsup == context->sublevels_up)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("a subquery next to aggregates in the RETURNING clause cannot refer to the WITH clause of the command")));
+		return false;			/* query_tree_walker visits the rest */
+	}
+	else if (IsA(node, Query))
+	{
+		bool		result;
+
+		context->sublevels_up++;
+		result = query_tree_walker((Query *) node,
+								   check_returning_aggregates_walker, context,
+								   QTW_EXAMINE_RTES_BEFORE);
+		context->sublevels_up--;
+		return result;
+	}
+	return expression_tree_walker(node, check_returning_aggregates_walker,
+								  context);
+}
+
+/*
  * transformReturningClause -
  *	handle a RETURNING clause in INSERT/UPDATE/DELETE/MERGE
  */
@@ -3449,6 +3529,19 @@ transformReturningClause(ParseState *pstate, Query *qry,
 	/* resolve any still-unresolved output columns as being type text */
 	if (pstate->p_resolve_unknowns)
 		resolveTargetListUnknowns(pstate, qry->returningList);
+
+	/* Oracle has aggregates over all changed rows here */
+	if (pstate->p_hasAggs)
+	{
+		returning_aggregates_context context;
+
+		context.pstate = pstate;
+		context.command = qry->commandType;
+		context.sublevels_up = 0;
+		(void) check_returning_aggregates_walker((Node *) qry->returningList,
+												 &context);
+		qry->hasAggs = true;
+	}
 
 	/* restore state */
 	pstate->p_namespace = list_truncate(pstate->p_namespace, save_nslen);

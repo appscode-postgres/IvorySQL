@@ -1,0 +1,239 @@
+--
+-- Aggregates in the RETURNING clause of UPDATE and DELETE
+--
+CREATE TABLE ragg (id number PRIMARY KEY, v number, s varchar2(10));
+CREATE PROCEDURE ragg_fill IS
+BEGIN
+  DELETE FROM ragg;
+  INSERT INTO ragg VALUES (1, 10, 'a'), (2, 20, 'b'), (3, NULL, 'c'), (4, 40, 'd');
+END;
+/
+-- They are calculated over all changed rows, with the new values
+DECLARE
+  c number := -1; t number := -1; m varchar2(10) := 'old'; a number := -1;
+BEGIN
+  FOR i IN REVERSE 0 .. 3 LOOP
+    ragg_fill;
+    UPDATE ragg SET v = v + 1 WHERE id <= i RETURNING COUNT(*), SUM(v), MAX(s), AVG(v) INTO c, t, m, a;
+    RAISE NOTICE 'update: count %, sum %, max %, avg %, rowcount %, found %', c, t, m, a, SQL%ROWCOUNT, SQL%FOUND;
+    ragg_fill;
+    DELETE FROM ragg WHERE id <= i RETURNING COUNT(v), SUM(v), MIN(s), AVG(v) INTO c, t, m, a;
+    RAISE NOTICE 'delete: count %, sum %, min %, avg %, rowcount %, found %', c, t, m, a, SQL%ROWCOUNT, SQL%FOUND;
+  END LOOP;
+  SELECT count(*) INTO c FROM ragg;
+  RAISE NOTICE '% rows left', c;
+END;
+/
+NOTICE:  update: count 3, sum 32, max c, avg 16, rowcount 3, found t
+NOTICE:  delete: count 2, sum 30, min a, avg 15, rowcount 3, found t
+NOTICE:  update: count 2, sum 32, max b, avg 16, rowcount 2, found t
+NOTICE:  delete: count 2, sum 30, min a, avg 15, rowcount 2, found t
+NOTICE:  update: count 1, sum 11, max a, avg 11, rowcount 1, found t
+NOTICE:  delete: count 1, sum 10, min a, avg 10, rowcount 1, found t
+NOTICE:  update: count 0, sum <NULL>, max <NULL>, avg <NULL>, rowcount 0, found f
+NOTICE:  delete: count 0, sum <NULL>, min <NULL>, avg <NULL>, rowcount 0, found f
+NOTICE:  4 rows left
+-- The plan can be used again
+DECLARE
+  c number; t number; total number := 0;
+BEGIN
+  ragg_fill;
+  FOR i IN 1 .. 20 LOOP
+    UPDATE ragg SET v = v + i WHERE id <= MOD(i, 3) RETURNING COUNT(*), SUM(v) INTO c, t;
+    total := total + NVL(t, 0) + c;
+  END LOOP;
+  RAISE NOTICE '%', total;
+END;
+/
+NOTICE:  1288
+-- In expressions, and with variables and subqueries
+DECLARE
+  x number := 3; l varchar2(100); n1 number; n2 number; n3 number; r varchar2(10);
+BEGIN
+  ragg_fill;
+  UPDATE ragg SET v = v * 2 WHERE id <= x
+    RETURNING LISTAGG(s, ',') WITHIN GROUP (ORDER BY id DESC), SUM(v) * 2 + x, NVL(MAX(v), 0),
+      STDDEV(v), MAX(s) || 'x' INTO l, n1, n2, n3, r;
+  RAISE NOTICE '% % % % %', l, n1, n2, n3, r;
+  DELETE FROM ragg r1 WHERE id > 1
+    RETURNING SUM(CASE WHEN id > x THEN 1 ELSE 0 END), COUNT(DISTINCT v), SUM((SELECT r2.id FROM ragg r2 WHERE r2.id = r1.id)) + (SELECT 100 FROM dual)
+    INTO n1, n2, n3;
+  RAISE NOTICE '% % %', n1, n2, n3;
+END;
+/
+NOTICE:  c,b,a 123 40 14.1421356237309504880168872420969807857 cx
+NOTICE:  1 1 109
+-- EXECUTE IMMEDIATE
+DECLARE
+  c number; t number;
+BEGIN
+  ragg_fill;
+  EXECUTE IMMEDIATE 'UPDATE ragg SET v = v + 1 WHERE id <= :1 RETURNING COUNT(*), SUM(v) INTO :2, :3' USING 3 RETURNING INTO c, t;
+  RAISE NOTICE '% % %', c, t, SQL%ROWCOUNT;
+  EXECUTE IMMEDIATE 'DELETE FROM ragg WHERE id > 5 RETURNING COUNT(*), SUM(v) INTO :1, :2' RETURNING INTO c, t;
+  RAISE NOTICE '% % %', c, t, SQL%ROWCOUNT;
+END;
+/
+NOTICE:  3 32 3
+NOTICE:  0 <NULL> 0
+-- BULK COLLECT gets one element, and one for each iteration of FORALL
+DECLARE
+  TYPE numbers IS TABLE OF number INDEX BY PLS_INTEGER;
+  ids numbers; n numbers; t numbers;
+BEGIN
+  ragg_fill;
+  UPDATE ragg SET v = v + 1 WHERE id <= 3 RETURNING SUM(v) BULK COLLECT INTO n;
+  RAISE NOTICE '% element, %, rowcount %', n.COUNT, n(1), SQL%ROWCOUNT;
+  DELETE FROM ragg WHERE id = 99 RETURNING SUM(v) BULK COLLECT INTO n;
+  RAISE NOTICE '% element, %, rowcount %', n.COUNT, n(1), SQL%ROWCOUNT;
+  ids(1) := 2; ids(2) := 0; ids(3) := 4;
+  FORALL i IN 1 .. 3
+    UPDATE ragg SET v = v + 1 WHERE id <= ids(i) RETURNING COUNT(*), SUM(v) BULK COLLECT INTO n, t;
+  RAISE NOTICE '% elements: % %, % %, % %, rowcount %', n.COUNT, n(1), t(1), n(2), t(2), n(3), t(3), SQL%ROWCOUNT;
+END;
+/
+NOTICE:  1 element, 32, rowcount 3
+NOTICE:  1 element, <NULL>, rowcount 0
+NOTICE:  3 elements: 2 34, 0 <NULL>, 4 77, rowcount 6
+-- As a statement of its own: the command tag has the number of changed rows
+CALL ragg_fill();
+UPDATE ragg SET v = v + 1 WHERE id < 3 RETURNING COUNT(*), SUM(v) AS total;
+ count | total 
+-------+-------
+     2 | 32
+(1 row)
+
+\echo :ROW_COUNT
+2
+DELETE FROM ragg WHERE id = 99 RETURNING COUNT(*);
+ count 
+-------
+     0
+(1 row)
+
+\echo :ROW_COUNT
+0
+EXPLAIN (COSTS OFF) UPDATE ragg SET v = v + 1 WHERE id < 3 RETURNING COUNT(*), SUM(v);
+                 QUERY PLAN                 
+--------------------------------------------
+ Aggregate
+   CTE changes
+     ->  Update on ragg
+           ->  Seq Scan on ragg
+                 Filter: (id < '3'::number)
+   ->  CTE Scan on changes
+(6 rows)
+
+-- Triggers, partitions and views
+CREATE TABLE ragg_part (id number, v number) PARTITION BY RANGE (id);
+CREATE TABLE ragg_p1 PARTITION OF ragg_part FOR VALUES FROM (0) TO (10);
+CREATE TABLE ragg_p2 PARTITION OF ragg_part FOR VALUES FROM (10) TO (20);
+INSERT INTO ragg_part SELECT LEVEL, LEVEL FROM dual CONNECT BY LEVEL < 20;
+CREATE TRIGGER ragg_trg BEFORE UPDATE ON ragg_part FOR EACH ROW
+BEGIN
+  :NEW.v := :NEW.v + 100;
+END;
+/
+UPDATE ragg_part SET id = 12 WHERE id IN (1, 2, 11) RETURNING COUNT(*), SUM(v), MIN(id);
+ count | sum | min 
+-------+-----+-----
+     3 | 314 | 12
+(1 row)
+
+CREATE VIEW ragg_view AS SELECT v AS w, id AS i FROM ragg_part WHERE id > 11;
+DELETE FROM ragg_view WHERE i = 12 RETURNING COUNT(*), SUM(w);
+ count | sum 
+-------+-----
+     4 | 326
+(1 row)
+
+DELETE FROM (SELECT id + 1 AS i, v FROM ragg_part) WHERE i < 6 RETURNING COUNT(*), SUM(i);
+ count | sum 
+-------+-----
+     2 | 9
+(1 row)
+
+-- A stored function keeps the clause
+CREATE FUNCTION ragg_func(x number) RETURNS bigint LANGUAGE sql
+BEGIN ATOMIC
+  DELETE FROM ragg_part WHERE id = x RETURNING COUNT(*) + 1;
+END;
+/
+SELECT pg_get_function_sqlbody('ragg_func'::regproc);
+        pg_get_function_sqlbody        
+---------------------------------------
+ BEGIN ATOMIC                         +
+  DELETE FROM ragg_part               +
+    WHERE (ragg_part.id = ragg_func.x)+
+    RETURNING (count(*) + 1);         +
+ END
+(1 row)
+
+SELECT ragg_func(13), ragg_func(99) FROM dual;
+ ragg_func | ragg_func 
+-----------+-----------
+         2 |         1
+(1 row)
+
+-- Errors
+UPDATE ragg SET v = 1 RETURNING id, COUNT(*);
+ERROR:  ORA-00937: not a single-group group function
+LINE 1: UPDATE ragg SET v = 1 RETURNING id, COUNT(*);
+                                        ^
+DETAIL:  A column next to aggregates in the RETURNING clause must be the argument of an aggregate.
+UPDATE ragg SET v = 1 RETURNING COUNT(*), (SELECT d.dummy FROM dual d WHERE ragg.id = 1);
+ERROR:  ORA-00937: not a single-group group function
+LINE 1: ...RNING COUNT(*), (SELECT d.dummy FROM dual d WHERE ragg.id = ...
+                                                             ^
+DETAIL:  A column next to aggregates in the RETURNING clause must be the argument of an aggregate.
+UPDATE ragg SET v = 1 RETURNING COUNT(*), (SELECT SUM(ragg.id) FROM dual);
+ERROR:  aggregates of the RETURNING clause cannot be in a subquery
+LINE 1: UPDATE ragg SET v = 1 RETURNING COUNT(*), (SELECT SUM(ragg.i...
+                                                          ^
+WITH w AS (SELECT 1 AS a FROM dual) DELETE FROM ragg RETURNING COUNT(*), (SELECT a FROM w);
+ERROR:  a subquery next to aggregates in the RETURNING clause cannot refer to the WITH clause of the command
+WITH w AS (DELETE FROM ragg RETURNING COUNT(*) AS n) SELECT n FROM w;
+ERROR:  aggregate functions are not allowed in RETURNING
+LINE 1: WITH w AS (DELETE FROM ragg RETURNING COUNT(*) AS n) SELECT ...
+                                              ^
+UPDATE ragg SET v = COUNT(*);
+ERROR:  aggregate functions are not allowed in UPDATE
+LINE 1: UPDATE ragg SET v = COUNT(*);
+                            ^
+INSERT INTO ragg VALUES (9, 90, 'z') RETURNING COUNT(*);
+ERROR:  ORA-00934: group function is not allowed here
+LINE 1: INSERT INTO ragg VALUES (9, 90, 'z') RETURNING COUNT(*);
+                                                       ^
+DETAIL:  Only the RETURNING clause of UPDATE and DELETE can have aggregates.
+INSERT INTO ragg SELECT 9, 90, 'z' FROM dual RETURNING SUM(v);
+ERROR:  ORA-00934: group function is not allowed here
+LINE 1: ...SERT INTO ragg SELECT 9, 90, 'z' FROM dual RETURNING SUM(v);
+                                                                ^
+DETAIL:  Only the RETURNING clause of UPDATE and DELETE can have aggregates.
+DECLARE
+  i number; c number;
+BEGIN
+  DELETE FROM ragg RETURNING id, COUNT(*) INTO i, c;
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE '% %', SQLCODE, SQLERRM;
+END;
+/
+NOTICE:  -937 ORA-00937: not a single-group group function
+SELECT COUNT(*) FROM ragg;
+ count 
+-------
+     4
+(1 row)
+
+-- PostgreSQL has no such clause
+SET ivorysql.compatible_mode TO pg;
+DELETE FROM ragg RETURNING count(*);
+ERROR:  aggregate functions are not allowed in RETURNING
+LINE 1: DELETE FROM ragg RETURNING count(*);
+                                   ^
+RESET ivorysql.compatible_mode;
+DROP FUNCTION ragg_func;
+DROP VIEW ragg_view;
+DROP TABLE ragg_part;
+DROP PROCEDURE ragg_fill;
+DROP TABLE ragg;

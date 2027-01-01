@@ -835,8 +835,18 @@ PortalRun(Portal portal, long count, bool isTopLevel,
 				 */
 				if (qc && portal->qc.commandTag != CMDTAG_UNKNOWN)
 				{
+					PlannedStmt *pstmt = PortalGetPrimaryStmt(portal);
+
 					CopyQueryCompletion(qc, &portal->qc);
-					qc->nprocessed = nprocessed;
+
+					/*
+					 * An UPDATE or DELETE with aggregates in its RETURNING
+					 * clause returns one row, but the number of changed rows
+					 * is of interest.
+					 */
+					if (portal->strategy != PORTAL_ONE_RETURNING ||
+						pstmt == NULL || IsA(pstmt->planTree, ModifyTable))
+						qc->nprocessed = nprocessed;
 				}
 
 				/* Mark portal not active */

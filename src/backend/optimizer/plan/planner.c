@@ -370,9 +370,18 @@ standard_planner(Query *parse, const char *query_string, int cursorOptions,
 	RelOptInfo *final_rel;
 	Path	   *best_path;
 	Plan	   *top_plan;
+	CmdType		commandType = parse->commandType;
+	bool		hasReturning = (parse->returningList != NIL);
 	ListCell   *lp,
 			   *lr,
 			   *lc;
+
+	/*
+	 * A command with aggregates in RETURNING is planned as a SELECT, but the
+	 * PlannedStmt keeps its type.
+	 */
+	if (commandType != CMD_SELECT && parse->hasAggs)
+		parse = preprocess_returning_aggregates(parse);
 
 	/*
 	 * Set up global state for this planner invocation.  This data is needed
@@ -671,10 +680,10 @@ standard_planner(Query *parse, const char *query_string, int cursorOptions,
 	/* build the PlannedStmt result */
 	result = makeNode(PlannedStmt);
 
-	result->commandType = parse->commandType;
+	result->commandType = commandType;
 	result->queryId = parse->queryId;
 	result->planOrigin = PLAN_STMT_STANDARD;
-	result->hasReturning = (parse->returningList != NIL);
+	result->hasReturning = hasReturning;
 	result->hasModifyingCTE = parse->hasModifyingCTE;
 	result->canSetTag = parse->canSetTag;
 	result->transientPlan = glob->transientPlan;
