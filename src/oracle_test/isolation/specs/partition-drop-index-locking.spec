@@ -1,6 +1,11 @@
 # Verify that DROP INDEX properly locks all downward sub-partitions
 # and partitions before locking the indexes.
 
+# The output has catalog entries or statistics, which the index on ROWID changes
+setup
+{
+  SET ivorysql.default_with_rowids = off;
+}
 setup
 {
   CREATE TABLE part_drop_index_locking (id int) PARTITION BY RANGE(id);

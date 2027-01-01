@@ -139,11 +139,12 @@ ora_deref_internal(PG_FUNCTION_ARGS)
 	initStringInfo(&sql);
 	appendStringInfo(&sql,
 					 "SELECT ROW(t.*)::%s FROM %s AS t "
-					 "WHERE (t.rowid).rowno = $1",
+					 "WHERE t.rowid = sys.make_stored_rowid(%u, $1)",
 					 format_type_be_qualified(targetType),
 					 quote_qualified_identifier(
 						 get_namespace_name(RelationGetNamespace(relation)),
-						 RelationGetRelationName(relation)));
+						 RelationGetRelationName(relation)),
+					 tableId);
 	values[0] = Int64GetDatum(rowNo);
 	if (SPI_connect() != SPI_OK_CONNECT)
 		elog(ERROR, "SPI_connect failed while dereferencing object");

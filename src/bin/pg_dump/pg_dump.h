@@ -478,6 +478,7 @@ typedef struct _indxInfo
 	bool		indisclustered;
 	bool		indisreplident;
 	bool		indnullsnotdistinct;
+	bool		isrowidindex;	/* belongs to its table WITH ROWID */
 	Oid			parentidx;		/* if a partition, parent index OID */
 	SimplePtrList partattaches; /* if partitioned, partition attach objects */
 

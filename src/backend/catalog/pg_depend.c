@@ -1143,14 +1143,12 @@ getOwnedSequences(Oid relid)
 }
 
 /*
- * Get the sequence that numbers the rows of a table WITH ROWID, or InvalidOid.
- *
- * It depends on the table as a whole, and has relhasrowid set.  Its name is no
- * help, because that doesn't follow when the table is renamed.  The dependency
- * was an auto dependency in older versions.
+ * Find the index or the sequence that belongs to a table WITH ROWID.  It
+ * depends on the table as a whole.  Names are no help, because they don't
+ * follow when the table is renamed.
  */
-Oid
-getRowIdSequence(Oid relid)
+static Oid
+getRowIdPart(Oid relid, char relkind)
 {
 	Oid			result = InvalidOid;
 	Relation	depRel;
@@ -1182,7 +1180,7 @@ getRowIdSequence(Oid relid)
 		HeapTuple	classtup;
 
 		if (deprec->classid != RelationRelationId ||
-			!(deprec->deptype == DEPENDENCY_INTERNAL || deprec->deptype == DEPENDENCY_AUTO))
+			deprec->deptype != DEPENDENCY_INTERNAL)
 			continue;
 
 		classtup = SearchSysCache1(RELOID, ObjectIdGetDatum(deprec->objid));
@@ -1190,7 +1188,8 @@ getRowIdSequence(Oid relid)
 		{
 			Form_pg_class classform = (Form_pg_class) GETSTRUCT(classtup);
 
-			if (classform->relkind == RELKIND_SEQUENCE && classform->relhasrowid)
+			if (classform->relkind == relkind &&
+				(relkind != RELKIND_SEQUENCE || classform->relhasrowid))
 				result = deprec->objid;
 			ReleaseSysCache(classtup);
 		}
@@ -1201,6 +1200,20 @@ getRowIdSequence(Oid relid)
 	table_close(depRel, AccessShareLock);
 
 	return result;
+}
+
+/* Get the sequence that numbers the rows of a table, or InvalidOid */
+Oid
+getRowIdSequence(Oid relid)
+{
+	return getRowIdPart(relid, RELKIND_SEQUENCE);
+}
+
+/* Get the index that finds the rows by their numbers, or InvalidOid */
+Oid
+getRowIdIndex(Oid relid)
+{
+	return getRowIdPart(relid, RELKIND_INDEX);
 }
 
 /*

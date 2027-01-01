@@ -754,14 +754,131 @@ SELECT DISTINCT mode FROM pg_locks WHERE relation = 'comp_p1'::regclass AND pid 
 (1 row)
 
 COMMIT;
--- the ROWIDs would get lost
+-- new partitions number the rows that move to them
 CREATE TABLE rid (a NUMBER) PARTITION BY RANGE (a) (
   PARTITION p1 VALUES LESS THAN (10), PARTITION p2 VALUES LESS THAN (20)) WITH ROWID;
-ALTER TABLE rid SPLIT PARTITION p1 AT (5);
-ERROR:  cannot split or merge partitions of table "rid", because it has ROWIDs
-ALTER TABLE rid MERGE PARTITIONS p1, p2;
-ERROR:  cannot split or merge partitions of table "rid", because it has ROWIDs
-DROP TABLE rid;
+CREATE VIEW rid_rows AS SELECT tableoid::regclass AS part, (rowid).rowno, a FROM rid;
+CREATE VIEW rid_indexes AS SELECT indrelid::regclass AS part, indkey, indisunique, indisvalid
+  FROM pg_index WHERE indrelid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = 'rid'::regclass);
+INSERT INTO rid VALUES (1), (2), (6), (7), (11), (12);
+DELETE FROM rid WHERE a = 1;
+CREATE TABLE rid_old AS SELECT a, rowid AS r FROM rid;
+ALTER TABLE rid SPLIT PARTITION p1 AT (5) INTO (PARTITION p1a, PARTITION p1b);
+SELECT * FROM rid_rows ORDER BY a;
+  part   | rowno | a  
+---------+-------+----
+ rid_p1a |     1 | 2
+ rid_p1b |     1 | 6
+ rid_p1b |     2 | 7
+ rid_p2  |     1 | 11
+ rid_p2  |     2 | 12
+(5 rows)
+
+ALTER TABLE rid MERGE PARTITIONS p1b, p2 INTO PARTITION p2;
+INSERT INTO rid VALUES (3), (13);
+SELECT * FROM rid_rows ORDER BY a;
+  part   | rowno | a  
+---------+-------+----
+ rid_p1a |     1 | 2
+ rid_p1a |     2 | 3
+ rid_p2  |     1 | 6
+ rid_p2  |     2 | 7
+ rid_p2  |     3 | 11
+ rid_p2  |     4 | 12
+ rid_p2  |     5 | 13
+(7 rows)
+
+SELECT * FROM rid_indexes ORDER BY part::text;
+  part   | indkey | indisunique | indisvalid 
+---------+--------+-------------+------------
+ rid_p1a | -7     | t           | t
+ rid_p2  | -7     | t           | t
+(2 rows)
+
+-- a ROWID from before finds no other row
+SELECT o.a, rid.a FROM rid_old o JOIN rid ON ROWIDTOCHAR(rid.rowid) = ROWIDTOCHAR(o.r) ORDER BY 1;
+ a | a 
+---+---
+(0 rows)
+
+-- both tables of an exchange get new numbers
+CREATE TABLE rid_stage (a NUMBER) WITH ROWID;
+CREATE TABLE rid_plain (a NUMBER);
+INSERT INTO rid_stage VALUES (4);
+INSERT INTO rid_plain VALUES (0), (1);
+TRUNCATE rid_old;
+INSERT INTO rid_old SELECT a, rowid FROM rid UNION ALL SELECT a, rowid FROM rid_stage;
+ALTER TABLE rid EXCHANGE PARTITION p1a WITH TABLE rid_stage;
+SELECT * FROM rid_rows ORDER BY a;
+  part   | rowno | a  
+---------+-------+----
+ rid_p1a |     3 | 4
+ rid_p2  |     1 | 6
+ rid_p2  |     2 | 7
+ rid_p2  |     3 | 11
+ rid_p2  |     4 | 12
+ rid_p2  |     5 | 13
+(6 rows)
+
+SELECT (rowid).rowno, a FROM rid_stage ORDER BY a;
+ rowno | a 
+-------+---
+     2 | 2
+     3 | 3
+(2 rows)
+
+SELECT o.a, t.a FROM rid_old o JOIN (SELECT rowid AS r, a FROM rid UNION ALL SELECT rowid, a FROM rid_stage) t ON t.r = o.r ORDER BY 1;
+ a  | a  
+----+----
+ 6  | 6
+ 7  | 7
+ 11 | 11
+ 12 | 12
+ 13 | 13
+(5 rows)
+
+-- also if only one of them had some
+ALTER TABLE rid EXCHANGE PARTITION p1a WITH TABLE rid_plain;
+SELECT * FROM rid_rows ORDER BY a;
+  part   | rowno | a  
+---------+-------+----
+ rid_p1a |     4 | 0
+ rid_p1a |     5 | 1
+ rid_p2  |     1 | 6
+ rid_p2  |     2 | 7
+ rid_p2  |     3 | 11
+ rid_p2  |     4 | 12
+ rid_p2  |     5 | 13
+(7 rows)
+
+SELECT a FROM rid_plain;
+ a 
+---
+ 4
+(1 row)
+
+SELECT p.a FROM rid_plain p WHERE rowid = (SELECT rowid FROM rid_plain);
+ a 
+---
+ 4
+(1 row)
+
+INSERT INTO rid VALUES (3);
+SELECT count(*), count(DISTINCT rowid) FROM rid;
+ count | count 
+-------+-------
+     8 |     8
+(1 row)
+
+SELECT * FROM rid_indexes ORDER BY part::text;
+  part   | indkey | indisunique | indisvalid 
+---------+--------+-------------+------------
+ rid_p1a | -7     | t           | t
+ rid_p2  | -7     | t           | t
+(2 rows)
+
+DROP VIEW rid_rows, rid_indexes;
+DROP TABLE rid, rid_old, rid_stage, rid_plain;
 -- exchange
 CREATE TABLE ref (id NUMBER PRIMARY KEY);
 INSERT INTO ref VALUES (1), (2);

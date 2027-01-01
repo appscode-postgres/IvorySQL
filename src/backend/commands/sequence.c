@@ -37,6 +37,7 @@
 #include "commands/sequence.h"
 #include "commands/sequence_xlog.h"
 #include "commands/tablecmds.h"
+#include "commands/tablespace.h"
 #include "funcapi.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
@@ -217,7 +218,9 @@ DefineSequence(ParseState *pstate, CreateSeqStmt *seq)
 	stmt->constraints = NIL;
 	stmt->options = NIL;
 	stmt->oncommit = ONCOMMIT_NOOP;
-	stmt->tablespacename = NULL;
+	/* A table WITH ROWID must not depend on rights on default_tablespace */
+	stmt->tablespacename = seq->with_rowid ?
+		get_tablespace_name(MyDatabaseTableSpace) : NULL;
 	stmt->if_not_exists = seq->if_not_exists;
 	stmt->with_rowid_seq = seq->with_rowid;
 

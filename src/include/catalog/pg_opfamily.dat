@@ -308,5 +308,10 @@
   opfmethod => 'hash', opfname => 'multirange_ops' },
 { oid => '6158',
   opfmethod => 'gist', opfname => 'multirange_ops' },
-
+/*BEGIN Oracle Compatibility Metadatas*/
+{ oid => '9571',
+  opfmethod => 'btree', opfname => 'rowid_ops' },
+{ oid => '9572',
+  opfmethod => 'hash', opfname => 'rowid_ops' },
+/*END Oracle Compatibility Metadatas*/
 ]

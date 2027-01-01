@@ -331,7 +331,6 @@ get_altertable_subcmdinfo(PG_FUNCTION_ARGS)
 				strtype = "ALTER COLUMN SET INVISIBLE";
 				break;
 			case AT_AddRowids:
-			case AT_AddRowidsRecurse:
 				strtype = "SET WITH ROWID";
 				break;
 			case AT_DropRowids:

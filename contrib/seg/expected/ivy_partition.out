@@ -41,6 +41,7 @@ Indexes:
 Partitions:
     pt12 FOR VALUES IN (1, 2)
     pt34 FOR VALUES IN (3, 4)
+Has ROWID: yes
 
 \d+ pt12
                                            Table "public.pt12"
@@ -55,4 +56,5 @@ Indexes:
     "pt12_expr_idx" btree ((mydouble(category) + 1))
     "pt12_sdata_idx" btree (sdata)
     "pt12_tdata_idx" btree (tdata COLLATE mycollation)
+Has ROWID: yes
 

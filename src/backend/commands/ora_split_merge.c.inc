@@ -530,12 +530,8 @@ createPartitionTable(List **wqueue, RangeVar *newPartName,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg("only shared relations can be placed in pg_global tablespace")));
 
-	/* The rows would lose their ROWIDs, and all get the same invalid one */
-	if (parent_rel->rd_rel->relhasrowid)
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("cannot split or merge partitions of table \"%s\", because it has ROWIDs",
-						RelationGetRelationName(parent_rel))));
+	/* The new partition numbers the rows that move to it */
+	descriptor->tdhasrowid = parent_relform->relhasrowid;
 
 	reloptions = transformRelOptions((Datum) 0, options, NULL, NULL,
 									 true, false);
@@ -585,6 +581,9 @@ createPartitionTable(List **wqueue, RangeVar *newPartName,
 	 * AccessExclusiveLock placed there after creation.
 	 */
 	newRel = table_open(newRelId, NoLock);
+
+	if (newRel->rd_rel->relhasrowid)
+		CreateRowIdSequence(newRel);
 
 	/* Find or create a work queue entry for the newly created table. */
 	new_partrel_tab = ATGetQueueEntry(wqueue, newRel);
@@ -1162,6 +1161,8 @@ ATExecMergePartitions(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 	/* Copy data from merged partitions to the new partition. */
 	MergePartitionsMoveRows(wqueue, mergingPartitions, newPartRel);
+	if (newPartRel->rd_rel->relhasrowid)
+		CreateRowIdIndex(newPartRel, false);
 
 	/* Drop the current partitions before attaching the new one. */
 	foreach_oid(mergingPartitionOid, mergingPartitions)
@@ -1611,6 +1612,9 @@ ATExecSplitPartition(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	{
 		SinglePartitionSpec *sps = (SinglePartitionSpec *) lfirst(listptr);
 		Relation	newPartRel = (Relation) lfirst(listptr2);
+
+		if (newPartRel->rd_rel->relhasrowid)
+			CreateRowIdIndex(newPartRel, false);
 
 		/*
 		 * wqueue = NULL: verification for each cloned constraint is not

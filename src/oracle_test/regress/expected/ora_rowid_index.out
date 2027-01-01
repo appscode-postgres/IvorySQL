@@ -66,10 +66,10 @@ SELECT rename_index();
 -- All versions have the same ROWID, and the index finds the newest one
 SET enable_seqscan = off;
 EXPLAIN (COSTS OFF) SELECT t.n FROM t1 t WHERE t.rowid = (SELECT x.rowid FROM t1 x WHERE x.id = 7);
-                   QUERY PLAN                   
-------------------------------------------------
+                    QUERY PLAN                    
+--------------------------------------------------
  Index Scan using t1_rowid on t1 t
-   Index Cond: (rowid = (InitPlan expr_1).col1)
+   Index Cond: (t.rowid = (InitPlan expr_1).col1)
    InitPlan expr_1
      ->  Index Scan using t1_pkey on t1 x
            Index Cond: (id = 7)
@@ -178,25 +178,25 @@ SELECT attrelid::regclass, atttypid::regtype, attlen, attbyval, attalign, attsto
   FROM pg_attribute WHERE attrelid IN ('t1'::regclass, 't2'::regclass) AND attname = 'rowid' ORDER BY 1;
  attrelid | atttypid | attlen | attbyval | attalign | attstorage | attnotnull 
 ----------+----------+--------+----------+----------+------------+------------
- t1       | rowid    |     -1 | f        | s        | p          | t
- t2       | rowid    |     -1 | f        | s        | p          | t
+ t1       | rowid    |     16 | f        | i        | p          | t
+ t2       | rowid    |     16 | f        | i        | p          | t
 (2 rows)
 
 INSERT INTO t2 SELECT i FROM generate_series(1, 1000) i;
 CREATE UNIQUE INDEX t2_r ON t2 (rowid);
 SELECT indexrelid::regclass, opcintype::regtype FROM pg_index JOIN pg_opclass o ON o.oid = indclass[0]
-  WHERE indrelid = 't2'::regclass;
+  WHERE indexrelid = 't2_r'::regclass;
  indexrelid | opcintype 
 ------------+-----------
- t2_r       | record
+ t2_r       | rowid
 (1 row)
 
 ANALYZE t2;
 EXPLAIN (COSTS OFF) SELECT t.a FROM t2 t WHERE t.rowid = (SELECT x.rowid FROM t2 x WHERE x.a = 500);
-                   QUERY PLAN                   
-------------------------------------------------
+                    QUERY PLAN                    
+--------------------------------------------------
  Index Scan using t2_r on t2 t
-   Index Cond: (rowid = (InitPlan expr_1).col1)
+   Index Cond: (t.rowid = (InitPlan expr_1).col1)
    InitPlan expr_1
      ->  Seq Scan on t2 x
            Filter: (a = 500)
@@ -239,8 +239,8 @@ SELECT attrelid::regclass, atttypid::regtype, attinhcount FROM pg_attribute
  attrelid | atttypid | attinhcount 
 ----------+----------+-------------
  par      | rowid    |           0
- chi      | rowid    |           1
- chi2     | rowid    |           1
+ chi      | rowid    |           0
+ chi2     | rowid    |           0
 (3 rows)
 
 ALTER TABLE t2 SET WITHOUT ROWID;

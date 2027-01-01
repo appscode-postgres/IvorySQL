@@ -1710,13 +1710,16 @@ has_own_constraints(Oid partOid)
 
 /*
  * Does a partition have indexes that aren't part of an index of its table?
+ * The one for ROWID doesn't count, as the new partitions have their own.
  */
 static bool
 has_own_indexes(Relation part)
 {
+	Oid			rowidindex = getRowIdIndex(RelationGetRelid(part));
+
 	foreach_oid(indexoid, RelationGetIndexList(part))
 	{
-		if (!get_rel_relispartition(indexoid))
+		if (!get_rel_relispartition(indexoid) && indexoid != rowidindex)
 			return true;
 	}
 	return false;
@@ -2297,10 +2300,6 @@ check_exchange_layout(Relation rel1, Relation rel2)
 		ereport(ERROR,
 				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
 				 errmsg("tables in EXCHANGE PARTITION must have the same access method")));
-	if (rel1->rd_rel->relhasrowid || rel2->rd_rel->relhasrowid)
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("EXCHANGE PARTITION is not supported for tables with ROWID")));
 
 	if (desc1->natts != desc2->natts)
 		ereport(ERROR,
@@ -2414,6 +2413,10 @@ validate_exchanged_rows(Relation rel, const char *source)
  * All indexes are rebuilt, no matter if INCLUDING INDEXES is given.  WITHOUT
  * VALIDATION is ignored: with rows that are in the wrong partition, queries
  * would give wrong results.
+ *
+ * If one of the tables is WITH ROWID, both are rewritten.  The ROWIDs contain
+ * the table, so a ROWID from before the exchange would find another row, if the
+ * rows kept their numbers.  Like this, it finds none.
  */
 static Oid
 exchange_partition(OraPartitionContext *cxt, OraPartition *part,
@@ -2426,6 +2429,7 @@ exchange_partition(OraPartitionContext *cxt, OraPartition *part,
 	Oid			save_userid;
 	int			save_sec_context;
 	int			save_nestlevel;
+	bool		hasrowid[2];
 
 	relids[0] = part->relid;
 	relids[1] = RangeVarGetRelidExtended(table, AccessExclusiveLock, 0,
@@ -2435,6 +2439,7 @@ exchange_partition(OraPartitionContext *cxt, OraPartition *part,
 	{
 		rels[i] = table_open(relids[i], AccessExclusiveLock);
 		names[i] = pstrdup(RelationGetRelationName(rels[i]));
+		hasrowid[i] = rels[i]->rd_rel->relhasrowid;
 
 		if (rels[i]->rd_rel->relkind == RELKIND_PARTITIONED_TABLE && i == 0)
 			ereport(ERROR,
@@ -2489,10 +2494,32 @@ exchange_partition(OraPartitionContext *cxt, OraPartition *part,
 
 		/* The statistics describe the rows that are in the other table now */
 		RemoveStatistics(relids[i], 0);
-		reindex_relation(NULL, relids[i],
-						 REINDEX_REL_SUPPRESS_INDEX_USE |
-						 REINDEX_REL_CHECK_CONSTRAINTS,
-						 &reindex_params);
+		if (hasrowid[0] || hasrowid[1])
+		{
+			AlterTableCmd *cmd = makeNode(AlterTableCmd);
+
+			/* This also rebuilds the indexes */
+			CommandCounterIncrement();
+			cmd->subtype = hasrowid[i] ? AT_AddRowids : AT_DropRowids;
+			cmd->def = (Node *) makeBoolean(true);
+
+			/* The event triggers get the whole command, not this part of it */
+			EventTriggerInhibitCommandCollection();
+			PG_TRY();
+			{
+				AlterTableInternal(relids[i], list_make1(cmd), false);
+			}
+			PG_FINALLY();
+			{
+				EventTriggerUndoInhibitCommandCollection();
+			}
+			PG_END_TRY();
+		}
+		else
+			reindex_relation(NULL, relids[i],
+							 REINDEX_REL_SUPPRESS_INDEX_USE |
+							 REINDEX_REL_CHECK_CONSTRAINTS,
+							 &reindex_params);
 		CommandCounterIncrement();
 	}
 

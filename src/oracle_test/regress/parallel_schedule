@@ -255,7 +255,9 @@ test: rownum_join
 # ----------
 
 test: ora_rowid
-test: ora_rowid_sequence ora_rowid_insert ora_rowid_index ora_rowid_copy ora_rowid_create
+test: ora_rowid_tables ora_rowid_sequence ora_rowid_insert ora_rowid_index ora_rowid_copy ora_rowid_create
+test: ora_rowid_default
+test: ora_rowid_view
 
 # ----------
 # sequence.NEXTVAL and sequence.CURRVAL in a row

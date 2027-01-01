@@ -1,0 +1,481 @@
+--
+-- The ROWID of views and subqueries in FROM: as in Oracle, a view on one table
+-- passes on the ROWIDs of the table's rows
+--
+CREATE SCHEMA rowid_view;
+SET search_path = rowid_view, public;
+SET ivorysql.default_with_rowids = on;
+CREATE TABLE t (id int PRIMARY KEY, v varchar2(10), g int);
+CREATE TABLE p (id int, v varchar2(10), g int) WITHOUT ROWID;
+INSERT INTO t SELECT i, 'v' || i, i % 3 FROM generate_series(1, 9) i;
+INSERT INTO p SELECT * FROM t;
+CREATE VIEW vt AS SELECT id, v FROM t WHERE id > 2;
+CREATE VIEW vp AS SELECT id + 0 AS i, id, v FROM p WHERE id > 2;
+CREATE VIEW vv AS SELECT v, id FROM vt WHERE id < 8;
+CREATE VIEW vb WITH (security_barrier) AS SELECT id, v FROM t;
+CREATE VIEW vg AS SELECT g, count(*) AS n FROM t GROUP BY g;
+CREATE VIEW vd AS SELECT DISTINCT g FROM t;
+CREATE VIEW vj AS SELECT t.id FROM t, p WHERE t.id = p.id;
+CREATE VIEW vu AS SELECT id FROM t UNION ALL SELECT id FROM p;
+CREATE VIEW vs AS SELECT id, rowid AS rid, (SELECT count(*) FROM vt) n FROM vv;
+-- the same as of the table
+SELECT count(*) FROM vt JOIN t ON t.id = vt.id WHERE vt.rowid = t.rowid;
+ count 
+-------
+     7
+(1 row)
+
+SELECT count(*) FROM vp JOIN p ON p.id = vp.id WHERE vp.rowid = p.rowid;
+ count 
+-------
+     7
+(1 row)
+
+SELECT count(*) FROM vv, t WHERE vv.rowid = t.rowid AND vv.id = t.id;
+ count 
+-------
+     5
+(1 row)
+
+SELECT count(*) FROM vb, t WHERE vb.rowid = t.rowid AND vb.id = t.id;
+ count 
+-------
+     9
+(1 row)
+
+SELECT count(*) FROM vs, t WHERE vs.rowid = t.rowid AND vs.rid = t.rowid AND vs.id = t.id;
+ count 
+-------
+     5
+(1 row)
+
+SELECT * FROM vv ORDER BY id;
+ v  | id 
+----+----
+ v3 |  3
+ v4 |  4
+ v5 |  5
+ v6 |  6
+ v7 |  7
+(5 rows)
+
+SELECT x, x.rowid IS NOT NULL AS r FROM vb x WHERE id < 3 ORDER BY id;
+   x    | r 
+--------+---
+ (1,v1) | t
+ (2,v2) | t
+(2 rows)
+
+SELECT x, x.rowid IS NOT NULL AS r FROM vt x WHERE id < 4 ORDER BY id;
+   x    | r 
+--------+---
+ (3,v3) | t
+(1 row)
+
+SELECT to_json(x) FROM vb x WHERE id < 3 AND rowid IS NOT NULL ORDER BY id;
+      to_json      
+-------------------
+ {"id":1,"v":"v1"}
+ {"id":2,"v":"v2"}
+(2 rows)
+
+SELECT id FROM vt WHERE rowid = (SELECT max(rowid) FROM vv);
+ id 
+----
+  7
+(1 row)
+
+-- plans go to the row
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT * FROM vp WHERE rowid = (SELECT max(rowid) FROM p);
+                         QUERY PLAN                          
+-------------------------------------------------------------
+ Tid Scan on p
+   TID Cond: (p.rowid = (InitPlan expr_1).col1)
+   Filter: ((id > 2) AND (p.rowid = (InitPlan expr_1).col1))
+   InitPlan expr_1
+     ->  Aggregate
+           ->  Seq Scan on p p_1
+                 Disabled: true
+(7 rows)
+
+-- the name of the index has the number of the table
+CREATE FUNCTION plan_has(query text, what text) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE l text;
+BEGIN
+  FOR l IN EXECUTE 'EXPLAIN ' || query LOOP
+    IF l LIKE '%' || what || '%' THEN RETURN true; END IF;
+  END LOOP;
+  RETURN false;
+END $$;
+/
+-- (a value from a subquery could be a leak in the one with the security barrier)
+SELECT plan_has('SELECT * FROM vt WHERE rowid = (SELECT max(rowid) FROM t)', 'Index Scan using t_') AS vt,
+  plan_has('SELECT * FROM vb WHERE rowid = ''AAAEAAAAAAAAAAAAAB''', 'Index Scan using t_') AS vb;
+ vt | vb 
+----+----
+ t  | t
+(1 row)
+
+EXPLAIN (COSTS OFF, VERBOSE) SELECT id, rowid FROM vb;
+                    QUERY PLAN                     
+---------------------------------------------------
+ Subquery Scan on vb
+   Output: vb.id, vb.rowid
+   ->  Seq Scan on rowid_view.t
+         Disabled: true
+         Output: t.id, NULL::varchar2(10), t.rowid
+(5 rows)
+
+EXPLAIN (COSTS OFF, VERBOSE) SELECT id, rowid FROM vb OFFSET 0;
+                    QUERY PLAN                     
+---------------------------------------------------
+ Subquery Scan on vb
+   Output: vb.id, vb.rowid
+   ->  Seq Scan on rowid_view.t
+         Disabled: true
+         Output: t.id, NULL::varchar2(10), t.rowid
+(5 rows)
+
+RESET enable_seqscan;
+-- outer joins, subqueries at other levels
+SELECT t.id, vt.rowid IS NULL AS null FROM t LEFT JOIN vt ON vt.id = t.id ORDER BY 1 FETCH FIRST 4 ROWS ONLY;
+ id | null 
+----+------
+  1 | t
+  2 | t
+  3 | f
+  4 | f
+(4 rows)
+
+SELECT id FROM t WHERE EXISTS (SELECT 1 FROM vt WHERE vt.rowid = t.rowid) ORDER BY 1;
+ id 
+----
+  3
+  4
+  5
+  6
+  7
+  8
+  9
+(7 rows)
+
+SELECT id, (SELECT count(*) FROM t x WHERE x.rowid = vt.rowid) n FROM vt ORDER BY 1 FETCH FIRST 2 ROWS ONLY;
+ id | n 
+----+---
+  3 | 1
+  4 | 1
+(2 rows)
+
+-- changes
+UPDATE vt SET v = 'new' WHERE rowid = (SELECT rowid FROM vt WHERE id = 3) RETURNING id, v, rowid = (SELECT rowid FROM t WHERE id = 3) AS same;
+ id |  v  | same 
+----+-----+------
+  3 | new | t
+(1 row)
+
+UPDATE vv SET v = 'vv' WHERE rowid = (SELECT rowid FROM t WHERE id = 4) RETURNING *;
+ v  | id 
+----+----
+ vv |  4
+(1 row)
+
+DELETE FROM vp WHERE rowid = (SELECT rowid FROM p WHERE id = 5) RETURNING id, v;
+ id | v  
+----+----
+  5 | v5
+(1 row)
+
+INSERT INTO vt VALUES (20, 'ins') RETURNING id, rowid IS NOT NULL;
+ id | ?column? 
+----+----------
+ 20 | t
+(1 row)
+
+MERGE INTO vt USING (SELECT rowid AS r FROM t WHERE id = 6) s ON (vt.rowid = s.r) WHEN MATCHED THEN UPDATE SET v = 'merged';
+SELECT * FROM t WHERE v LIKE '%e%' OR v LIKE 'vv' ORDER BY id;
+ id |   v    | g 
+----+--------+---
+  3 | new    | 0
+  4 | vv     | 1
+  6 | merged | 0
+(3 rows)
+
+-- an old ROWID
+DECLARE
+  r ROWID; n int;
+BEGIN
+  SELECT rowid INTO r FROM vp WHERE id = 7;
+  UPDATE vp SET v = 'a' WHERE rowid = r;
+  UPDATE vp SET v = 'b' WHERE rowid = r;
+  RAISE NOTICE '% row', SQL%ROWCOUNT;
+  FOR x IN (SELECT rowid AS r, v.* FROM vt v FOR UPDATE) LOOP UPDATE vt SET v = x.id WHERE rowid = x.r; END LOOP;
+END;
+/
+NOTICE:  1 row
+SELECT * FROM vt ORDER BY id;
+ id | v  
+----+----
+  3 | 3
+  4 | 4
+  5 | 5
+  6 | 6
+  7 | 7
+  8 | 8
+  9 | 9
+ 20 | 20
+(8 rows)
+
+-- INSTEAD OF
+CREATE FUNCTION tr() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE NOTICE '% %', OLD, NEW; RETURN NEW; END $$;
+/
+CREATE VIEW vi AS SELECT id, v FROM t;
+CREATE TRIGGER tr INSTEAD OF UPDATE ON vi FOR EACH ROW EXECUTE FUNCTION tr();
+UPDATE vi SET v = 'x' WHERE rowid = (SELECT rowid FROM t WHERE id = 1);
+NOTICE:  (1,v1) (1,x)
+UPDATE vi SET v = 'y' WHERE id = 1 RETURNING id;
+NOTICE:  (1,v1) (1,y)
+ id 
+----
+  1
+(1 row)
+
+-- no ROWID
+SELECT rowid FROM vg;
+ERROR:  "rowid": invalid identifier
+LINE 1: SELECT rowid FROM vg;
+               ^
+SELECT vd.rowid FROM vd;
+ERROR:  "vd"."rowid": invalid identifier
+LINE 1: SELECT vd.rowid FROM vd;
+               ^
+SELECT rowid FROM vj;
+ERROR:  "rowid": invalid identifier
+LINE 1: SELECT rowid FROM vj;
+               ^
+SELECT rowid FROM vu;
+ERROR:  "rowid": invalid identifier
+LINE 1: SELECT rowid FROM vu;
+               ^
+-- a column of its own has precedence
+SET ivorysql.compatible_mode = pg;
+CREATE VIEW rowid_view.vown AS SELECT id AS rowid, v FROM rowid_view.t;
+RESET ivorysql.compatible_mode;
+SET search_path = rowid_view, public;
+SELECT rowid, v FROM vown WHERE rowid = 2;
+ rowid | v  
+-------+----
+     2 | v2
+(1 row)
+
+-- rights: any column of the view, and the owner needs one of the table
+CREATE USER regress_rowid_view_user;
+GRANT USAGE ON SCHEMA rowid_view TO regress_rowid_view_user;
+GRANT SELECT (id) ON vt TO regress_rowid_view_user;
+SET ROLE regress_rowid_view_user;
+SELECT count(rowid) FROM vt;
+ count 
+-------
+     8
+(1 row)
+
+SELECT rowid FROM vb;
+ERROR:  permission denied for view vb
+RESET ROLE;
+-- definitions
+SELECT pg_get_viewdef('vs'::regclass);
+         pg_get_viewdef         
+--------------------------------
+  SELECT id,                   +
+     vv.rowid AS rid,          +
+     ( SELECT count(*) AS count+
+            FROM vt) AS n      +
+    FROM vv;
+(1 row)
+
+SET ivorysql.compatible_mode = pg;
+SET search_path = rowid_view, public;
+SELECT count(*) FROM (SELECT vt.rowid FROM vt) x;
+ count 
+-------
+     8
+(1 row)
+
+SELECT rowid FROM vt;
+ERROR:  column "rowid" does not exist
+LINE 1: SELECT rowid FROM vt;
+               ^
+RESET ivorysql.compatible_mode;
+SET search_path = rowid_view, public;
+CREATE OR REPLACE VIEW vv AS SELECT max(v)::varchar2(10) AS v, max(id) AS id FROM vt;
+SELECT * FROM vs;
+ERROR:  the rows of "vv" have no ROWID
+DETAIL:  A view has the ROWID of its table, if it has one table, and no DISTINCT, GROUP BY, aggregate function or set operation.
+SELECT pg_get_viewdef('vs'::regclass);
+         pg_get_viewdef         
+--------------------------------
+  SELECT id,                   +
+     vv.rowid AS rid,          +
+     ( SELECT count(*) AS count+
+            FROM vt) AS n      +
+    FROM vv;
+(1 row)
+
+--
+-- Subqueries in FROM
+--
+TRUNCATE t, p;
+INSERT INTO t SELECT i, 'v' || i, i % 3 FROM generate_series(1, 9) i;
+INSERT INTO p SELECT * FROM t;
+SELECT count(*) FROM (SELECT id FROM t) x, t WHERE x.rowid = t.rowid AND x.id = t.id;
+ count 
+-------
+     9
+(1 row)
+
+SELECT count(*) FROM (SELECT id FROM (SELECT * FROM p WHERE id > 1)) x, p WHERE x.rowid = p.rowid AND x.id = p.id;
+ count 
+-------
+     8
+(1 row)
+
+SELECT x, rowid IS NULL FROM (SELECT id FROM p ORDER BY id DESC FETCH FIRST 2 ROWS ONLY) x;
+  x  | ?column? 
+-----+----------
+ (9) | f
+ (8) | f
+(2 rows)
+
+SELECT x FROM (SELECT id, v FROM t WHERE rownum < 3) x WHERE rowid IS NOT NULL;
+   x    
+--------
+ (1,v1)
+ (2,v2)
+(2 rows)
+
+SELECT id, rowid IS NULL FROM (SELECT rownum rn, a.* FROM (SELECT id, rowid AS rid FROM p ORDER BY id) a) WHERE rn BETWEEN 2 AND 3;
+ id | ?column? 
+----+----------
+  2 | f
+  3 | f
+(2 rows)
+
+SELECT g, count(rowid) FROM (SELECT * FROM t) GROUP BY g ORDER BY g;
+ g | count 
+---+-------
+ 0 |     3
+ 1 |     3
+ 2 |     3
+(3 rows)
+
+SELECT rowid = min(rowid) OVER () FROM (SELECT * FROM t ORDER BY id) FETCH FIRST 1 ROW ONLY;
+ ?column? 
+----------
+ t
+(1 row)
+
+SELECT count(*) FROM (SELECT rowid FROM (SELECT * FROM t) GROUP BY rowid);
+ count 
+-------
+     9
+(1 row)
+
+SELECT rowid FROM (SELECT g FROM t GROUP BY g);
+ERROR:  "rowid": invalid identifier
+LINE 1: SELECT rowid FROM (SELECT g FROM t GROUP BY g);
+               ^
+SELECT rowid FROM (SELECT t.id FROM t, p);
+ERROR:  "rowid": invalid identifier
+LINE 1: SELECT rowid FROM (SELECT t.id FROM t, p);
+               ^
+SELECT rowid FROM (SELECT id FROM t) a, (SELECT id FROM p) b;
+ERROR:  column reference "rowid" is ambiguous
+LINE 1: SELECT rowid FROM (SELECT id FROM t) a, (SELECT id FROM p) b...
+               ^
+SELECT a.id FROM (SELECT id FROM t) a LEFT JOIN (SELECT id FROM p WHERE id < 8) b ON a.id = b.id WHERE b.rowid IS NULL ORDER BY 1;
+ id 
+----
+  8
+  9
+(2 rows)
+
+SELECT max(rowid) IS NOT NULL FROM (SELECT 1 FROM t);
+ ?column? 
+----------
+ t
+(1 row)
+
+-- changes through a subquery, also of a table without the number
+DECLARE r ROWID;
+BEGIN
+  SELECT rowid INTO r FROM (SELECT * FROM p WHERE id = 3);
+  UPDATE (SELECT id, v FROM p) SET v = 'a' WHERE rowid = r;
+  UPDATE (SELECT id, v FROM p) SET v = v || 'b' WHERE rowid = r RETURNING rowid INTO r;
+  RAISE NOTICE '%', SQL%ROWCOUNT;
+  DELETE FROM (SELECT id, v FROM p) WHERE rowid = r;
+  RAISE NOTICE '%', SQL%ROWCOUNT;
+END;
+/
+NOTICE:  1
+NOTICE:  1
+-- definitions, in both modes
+CREATE VIEW w1 AS SELECT x.id, x.rowid AS r FROM (SELECT id FROM t) x;
+CREATE VIEW w2 AS SELECT rowid AS r, id FROM (SELECT id FROM (SELECT * FROM p) y) x;
+CREATE VIEW w3 AS SELECT w1.id, w1.rowid AS r FROM w1, p WHERE w1.id = p.id AND w1.rowid IS NOT NULL;
+SELECT pg_get_viewdef('w1'::regclass), pg_get_viewdef('w2'::regclass), pg_get_viewdef('w3'::regclass);
+    pg_get_viewdef     |          pg_get_viewdef          |                    pg_get_viewdef                    
+-----------------------+----------------------------------+------------------------------------------------------
+  SELECT id,          +|  SELECT x.rowid AS r,           +|  SELECT w1.id,                                      +
+     x.rowid AS r     +|     id                          +|     w1.rowid AS r                                   +
+    FROM ( SELECT t.id+|    FROM ( SELECT y.id           +|    FROM w1,                                         +
+            FROM t) x; |            FROM ( SELECT p.id,  +|     p                                               +
+                       |                     p.v,        +|   WHERE ((w1.id = p.id) AND (w1.rowid IS NOT NULL));
+                       |                     p.g         +| 
+                       |                    FROM p) y) x; | 
+(1 row)
+
+SELECT count(*) FROM w1 JOIN t USING (id) WHERE w1.r = t.rowid AND w1.rowid = t.rowid;
+ count 
+-------
+     9
+(1 row)
+
+SELECT count(r) FROM w3;
+ count 
+-------
+     8
+(1 row)
+
+SET ivorysql.compatible_mode = pg;
+SET search_path = rowid_view, public;
+CREATE VIEW w4 AS SELECT x.id, x.rowid AS r FROM (SELECT id FROM t) x;
+CREATE VIEW w5 AS SELECT x.rowid AS r, x.id FROM (SELECT y.id FROM (SELECT p.id FROM p) y) x;
+CREATE VIEW w6 AS SELECT w1.id, w1.rowid AS r FROM w1, p WHERE w1.id = p.id AND w1.rowid IS NOT NULL;
+SELECT count(r) FROM w5;
+ count 
+-------
+     8
+(1 row)
+
+SELECT count(r) FROM w6;
+ count 
+-------
+     8
+(1 row)
+
+RESET ivorysql.compatible_mode;
+SET search_path = rowid_view, public;
+EXPLAIN (VERBOSE, COSTS OFF) SELECT id, rowid FROM (SELECT id FROM t OFFSET 0);
+                      QUERY PLAN                       
+-------------------------------------------------------
+ Subquery Scan on unnamed_subquery
+   Output: unnamed_subquery.id, unnamed_subquery.rowid
+   ->  Seq Scan on rowid_view.t
+         Output: t.id, t.rowid
+(4 rows)
+
+RESET ivorysql.default_with_rowids;
+RESET search_path;
+SET client_min_messages = warning;
+DROP SCHEMA rowid_view CASCADE;
+DROP USER regress_rowid_view_user;

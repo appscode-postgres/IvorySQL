@@ -38,6 +38,8 @@ extern RangeTblEntry *GetRTEByRangeTablePosn(ParseState *pstate,
 											 int sublevels_up);
 extern CommonTableExpr *GetCTEForRTE(ParseState *pstate, RangeTblEntry *rte,
 									 int rtelevelsup);
+extern Node *scanNSItemForRowId(ParseState *pstate, ParseNamespaceItem *nsitem,
+								int sublevels_up, const char *colname, int location);
 extern Node *scanNSItemForColumn(ParseState *pstate, ParseNamespaceItem *nsitem,
 								 int sublevels_up, const char *colname,
 								 int location);

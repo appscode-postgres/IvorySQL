@@ -126,6 +126,18 @@ $new->start;
 is(dump_cluster($new), $old_dump, 'definitions and data are the same');
 is($new->safe_psql('src', $expected_relations_query),
 	$old_relations, 'OIDs and names of relations are the same');
+is( $new->safe_psql(
+		'src',
+		'SELECT id, v FROM app.rid_join ORDER BY id',
+		connect_to_oraport => 1),
+	"1|a\n2|new\n3|c",
+	'ROWIDs from the old cluster find the rows, also an updated one');
+is( $new->safe_psql(
+		'src',
+		'SELECT count(*) FROM app.rd_def d JOIN app.rd_saved s ON d.rowid = s.r AND d.id = s.id',
+		connect_to_oraport => 1),
+	'5',
+	'ROWIDs of numbered rows from the old cluster');
 my $contents = check_database($new);
 $new->stop;
 

@@ -1072,6 +1072,9 @@ transformColumnRefInternal(ParseState *pstate, ColumnRef *cref, bool missing_ok)
 											 false,
 											 cref->location);
 				}
+				if (node == NULL)
+					node = scanNSItemForRowId(pstate, nsitem, levels_up,
+											  colname, cref->location);
 
 				record_orajoin_operand(pstate, node, cref);
 
@@ -1127,6 +1130,9 @@ transformColumnRefInternal(ParseState *pstate, ColumnRef *cref, bool missing_ok)
 											 false,
 											 cref->location);
 				}
+				if (node == NULL)
+					node = scanNSItemForRowId(pstate, nsitem, levels_up,
+											  colname, cref->location);
 
 				record_orajoin_operand(pstate, node, cref);
 
@@ -1194,6 +1200,9 @@ transformColumnRefInternal(ParseState *pstate, ColumnRef *cref, bool missing_ok)
 											 false,
 											 cref->location);
 				}
+				if (node == NULL)
+					node = scanNSItemForRowId(pstate, nsitem, levels_up,
+											  colname, cref->location);
 
 				record_orajoin_operand(pstate, node, cref);
 
@@ -1447,22 +1456,9 @@ transformAExprOp(ParseState *pstate, A_Expr *a)
 	{
 		/* Ordinary scalar operator */
 		Node	   *last_srf = pstate->p_last_srf;
-		Oid 	   ltypeId = InvalidOid;
 
 		lexpr = transformExprRecurse(pstate, lexpr);
-		ltypeId = exprType(lexpr);
-
-		if (compatible_db == ORA_PARSER && ltypeId == ROWIDOID && nodeTag(rexpr) != T_TypeCast)
-		{
-			TypeCast   *castnode = makeNode(TypeCast);
-			castnode->typeName = makeTypeNameFromNameList(list_make2(makeString("sys"), makeString("rowid")));
-			castnode->arg = rexpr;
-			castnode->location = -1;
-
-			rexpr = transformExprRecurse(pstate, (Node *)castnode);
-		}
-		else
-			rexpr = transformExprRecurse(pstate, rexpr);
+		rexpr = transformExprRecurse(pstate, rexpr);
 
 		if (compatible_db == ORA_PARSER && a->kind == AEXPR_LIKE)
 		{

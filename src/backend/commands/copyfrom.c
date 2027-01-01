@@ -28,6 +28,8 @@
 #include "access/tableam.h"
 #include "access/tupconvert.h"
 #include "access/xact.h"
+#include "catalog/dependency.h"
+#include "catalog/index.h"
 #include "catalog/namespace.h"
 #include "commands/copyapi.h"
 #include "commands/copyfrom_internal.h"
@@ -796,6 +798,50 @@ CopySetRowNumber(CopyFromState cstate, TupleTableSlot *slot)
 }
 
 /*
+ * If the index on ROWID that belongs to the table can wait until COPY has
+ * inserted all rows, tell the executor to leave it alone, and return its OID.
+ * CopyFrom() has to build it then, which takes a fraction of the time.
+ *
+ * This is for empty tables that our transaction has created or truncated.  In
+ * others, other sessions could be inserting rows, and it would take a lock that
+ * makes them wait to keep them from doing that.  The caller has checked that
+ * COPY calls nothing that could look for the new rows.  A statement trigger that
+ * is called first could leave a cursor open that uses the index.
+ */
+static Oid
+postpone_rowid_index(ResultRelInfo *resultRelInfo)
+{
+	Relation	rel = resultRelInfo->ri_RelationDesc;
+	Oid			indexOid;
+
+	if (!rel->rd_rel->relhasrowid ||
+		rel->rd_rel->relkind != RELKIND_RELATION ||
+		(rel->rd_createSubid == InvalidSubTransactionId &&
+		 rel->rd_firstRelfilelocatorSubid == InvalidSubTransactionId) ||
+		(rel->trigdesc && rel->trigdesc->trig_insert_before_statement) ||
+		RelationGetNumberOfBlocks(rel) > 0)
+		return InvalidOid;
+
+	indexOid = getRowIdIndex(RelationGetRelid(rel));
+
+	for (int i = 0; i < resultRelInfo->ri_NumIndices; i++)
+	{
+		Relation	index = resultRelInfo->ri_IndexRelationDescs[i];
+
+		if (RelationGetRelid(index) != indexOid)
+			continue;
+
+		/* A cursor may have it open */
+		if (index->rd_refcnt != 1 || !index->rd_index->indisvalid)
+			return InvalidOid;
+
+		resultRelInfo->ri_IndexRelationInfo[i]->ii_ReadyForInserts = false;
+		return indexOid;
+	}
+	return InvalidOid;
+}
+
+/*
  * Copy FROM file to relation.
  */
 uint64
@@ -816,6 +862,7 @@ CopyFrom(CopyFromState cstate)
 	uint32		ti_options = 0; /* start with default options for insert */
 	BulkInsertState bistate = NULL;
 	CopyInsertMethod insertMethod;
+	Oid			rowidIndex = InvalidOid;
 	CopyMultiInsertInfo multiInsertInfo = {0};	/* pacify compiler */
 	int64		processed = 0;
 	int64		excluded = 0;
@@ -1100,6 +1147,10 @@ CopyFrom(CopyFromState cstate)
 		CopyMultiInsertInfoInit(&multiInsertInfo, resultRelInfo, cstate,
 								estate, mycid, ti_options);
 	}
+
+	/* If possible, build the index on ROWID when all rows are there */
+	if (insertMethod == CIM_MULTI)
+		rowidIndex = postpone_rowid_index(resultRelInfo);
 
 	/*
 	 * If not using batch mode (which allocates slots as needed) set up a
@@ -1505,6 +1556,18 @@ CopyFrom(CopyFromState cstate)
 	/* New rows must not get the same numbers */
 	if (cstate->max_rowno > 0)
 		AdvanceSequence(cstate->rel->rd_rowdSeqid, cstate->max_rowno);
+
+	if (OidIsValid(rowidIndex))
+	{
+		ReindexParams params = {0};
+
+		/* REINDEX requires that nobody uses the index, including us */
+		ExecCloseIndices(resultRelInfo);
+		resultRelInfo->ri_NumIndices = 0;
+		reindex_index(NULL, rowidIndex, false,
+					  resultRelInfo->ri_RelationDesc->rd_rel->relpersistence,
+					  &params);
+	}
 
 	if (cstate->num_errors > 0 &&
 		cstate->opts.log_verbosity >= COPY_LOG_VERBOSITY_DEFAULT)

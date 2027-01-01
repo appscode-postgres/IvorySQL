@@ -11,7 +11,7 @@ DECLARE
   CURSOR c IS SELECT rowid AS other FROM rowid_var ORDER BY id;
   PROCEDURE show(what VARCHAR2) IS
   BEGIN
-    RAISE NOTICE '%: row % %', what, r.rowno, r IS NULL;
+    RAISE NOTICE '%: row % %', what, rowno(r), r IS NULL;
   END;
 BEGIN
   SELECT rowid INTO r FROM rowid_var WHERE id = 1;
@@ -55,3 +55,67 @@ BEGIN
 END;
 /
 DROP TABLE rowid_var, rowid_log;
+
+--
+-- Autonomous transactions number the rows in the same sequence, and find a row
+-- by its ROWID in the version that they can see
+--
+CREATE TABLE rowid_auto (id int, v int);
+INSERT INTO rowid_auto VALUES (1, 0), (2, 0);
+CREATE PROCEDURE rowid_auto_ins(p int, ok boolean) AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  r rowid;
+BEGIN
+  INSERT INTO rowid_auto VALUES (p, -1) RETURNING rowid INTO r;
+  UPDATE rowid_auto SET v = -2 WHERE rowid = r;
+  RAISE NOTICE 'changed %', SQL%ROWCOUNT;
+  IF ok THEN COMMIT; ELSE ROLLBACK; END IF;
+END;
+/
+CREATE PROCEDURE rowid_auto_see(r rowid) AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  n int;
+BEGIN
+  SELECT v INTO n FROM rowid_auto WHERE rowid = r;
+  RAISE NOTICE 'inner sees %', n;
+  COMMIT;
+END;
+/
+CREATE PROCEDURE rowid_auto_upd(r rowid) AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  UPDATE rowid_auto SET v = v + 1000 WHERE rowid = r;
+  COMMIT;
+END;
+/
+BEGIN;
+INSERT INTO rowid_auto VALUES (10, 1);
+CALL rowid_auto_ins(11, true);
+INSERT INTO rowid_auto VALUES (12, 1);
+CALL rowid_auto_ins(13, false);
+INSERT INTO rowid_auto VALUES (14, 1);
+SELECT id, v, (rowid).rowno FROM rowid_auto ORDER BY id;
+ROLLBACK;
+INSERT INTO rowid_auto VALUES (15, 1);
+SELECT id, v, (rowid).rowno FROM rowid_auto ORDER BY id;
+DECLARE
+  r rowid;
+  n int;
+BEGIN
+  SELECT rowid INTO r FROM rowid_auto WHERE id = 1;
+  UPDATE rowid_auto SET v = 99 WHERE rowid = r;
+  rowid_auto_see(r);
+  SELECT v INTO n FROM rowid_auto WHERE rowid = r;
+  RAISE NOTICE 'outer sees %', n;
+  SELECT rowid INTO r FROM rowid_auto WHERE id = 2;
+  rowid_auto_upd(r);
+  rowid_auto_upd(r);
+  UPDATE rowid_auto SET v = v + 1 WHERE rowid = r;
+  RAISE NOTICE 'changed %', SQL%ROWCOUNT;
+END;
+/
+SELECT id, v, (rowid).rowno FROM rowid_auto ORDER BY id;
+DROP PROCEDURE rowid_auto_ins(int, boolean);
+DROP PROCEDURE rowid_auto_see(rowid);
+DROP PROCEDURE rowid_auto_upd(rowid);
+DROP TABLE rowid_auto;

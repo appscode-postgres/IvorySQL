@@ -80,6 +80,7 @@
 #include "utils/syscache.h"
 #include "utils/ora_compatible.h"
 #include "utils/guc.h"
+#include "utils/ora_rowid.h"
 
 
 /* Potentially set by pg_upgrade_support functions */
@@ -240,11 +241,11 @@ static const FormData_pg_attribute a6 = {
 static const FormData_pg_attribute a7 = {
    .attname = {"rowid"},
    .atttypid = ROWIDOID,
-   .attlen = -1,
+   .attlen = sizeof(RowIdData),
    .attnum = RowIdAttributeNumber,
    .atttypmod = -1,
    .attbyval = false,
-   .attalign = TYPALIGN_SHORT,
+   .attalign = TYPALIGN_INT,
    .attstorage = TYPSTORAGE_PLAIN,
    .attnotnull = true,
    .attislocal = true,

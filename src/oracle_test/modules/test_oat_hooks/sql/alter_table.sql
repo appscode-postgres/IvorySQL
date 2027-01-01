@@ -7,6 +7,8 @@
 -- resulting in more NOTICE messages than are in the expected output.
 SET debug_discard_caches = 0;
 
+-- The index for ROWID would add more messages
+SET ivorysql.default_with_rowids = off;
 LOAD 'test_oat_hooks';
 SET test_oat_hooks.audit = true;
 

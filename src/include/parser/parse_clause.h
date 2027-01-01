@@ -57,7 +57,8 @@ extern List *addTargetToSortList(ParseState *pstate, TargetEntry *tle,
 extern Index assignSortGroupRef(TargetEntry *tle, List *tlist);
 extern bool targetIsInSortList(TargetEntry *tle, Oid sortop, List *sortList);
 
-extern bool	interpretRowidOption(List *defList, bool allowRowid);
+extern bool getRowidOption(List *defList, bool *value);
+extern bool interpretRowidOption(List *defList, bool allowRowid, char relpersistence);
 
 /* functions in parse_jsontable.c */
 extern ParseNamespaceItem *transformJsonTable(ParseState *pstate, JsonTable *jt);

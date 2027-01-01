@@ -685,4 +685,13 @@
 { aggfnoid => 'any_value(anyelement)', aggtransfn => 'any_value_transfn',
   aggcombinefn => 'any_value_transfn', aggtranstype => 'anyelement' },
 
+/*BEGIN Oracle Compatibility Metadatas*/
+# min and max of ROWIDs
+{ aggfnoid => 'max(rowid)', aggtransfn => 'rowidlarger',
+  aggcombinefn => 'rowidlarger', aggsortop => '>(rowid,rowid)',
+  aggtranstype => 'rowid' },
+{ aggfnoid => 'min(rowid)', aggtransfn => 'rowidsmaller',
+  aggcombinefn => 'rowidsmaller', aggsortop => '<(rowid,rowid)',
+  aggtranstype => 'rowid' },
+/*END Oracle Compatibility Metadatas*/
 ]
