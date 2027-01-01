@@ -16003,7 +16003,7 @@ dumpOpclass(Archive *fout, const OpclassInfo *opcinfo)
 					  "WHERE refclassid = 'pg_catalog.pg_opclass'::pg_catalog.regclass "
 					  "AND refobjid = '%u'::pg_catalog.oid "
 					  "AND amopfamily = '%s'::pg_catalog.oid "
-					  "ORDER BY amopstrategy",
+					  "ORDER BY amopstrategy, amoplefttype, amoprighttype",
 					  opcinfo->dobj.catId.oid,
 					  opcfamily);
 
@@ -16062,7 +16062,7 @@ dumpOpclass(Archive *fout, const OpclassInfo *opcinfo)
 					  "AND refobjid = '%u'::pg_catalog.oid "
 					  "AND classid = 'pg_catalog.pg_amproc'::pg_catalog.regclass "
 					  "AND objid = ap.oid "
-					  "ORDER BY amprocnum",
+					  "ORDER BY amprocnum, ap.amproclefttype, ap.amprocrighttype",
 					  opcinfo->dobj.catId.oid);
 
 	res = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
@@ -16192,7 +16192,8 @@ dumpOpfamily(Archive *fout, const OpfamilyInfo *opfinfo)
 
 	/*
 	 * Fetch only those opfamily members that are tied directly to the
-	 * opfamily by pg_depend entries.
+	 * opfamily by pg_depend entries.  Order them by all that identifies them,
+	 * since otherwise the output depends on where their rows happen to be.
 	 */
 	appendPQExpBuffer(query, "SELECT amopstrategy, "
 					  "amopopr::pg_catalog.regoperator, "
@@ -16205,7 +16206,7 @@ dumpOpfamily(Archive *fout, const OpfamilyInfo *opfinfo)
 					  "WHERE refclassid = 'pg_catalog.pg_opfamily'::pg_catalog.regclass "
 					  "AND refobjid = '%u'::pg_catalog.oid "
 					  "AND amopfamily = '%u'::pg_catalog.oid "
-					  "ORDER BY amopstrategy",
+					  "ORDER BY amopstrategy, amoplefttype, amoprighttype",
 					  opfinfo->dobj.catId.oid,
 					  opfinfo->dobj.catId.oid);
 
@@ -16222,7 +16223,7 @@ dumpOpfamily(Archive *fout, const OpfamilyInfo *opfinfo)
 					  "AND refobjid = '%u'::pg_catalog.oid "
 					  "AND classid = 'pg_catalog.pg_amproc'::pg_catalog.regclass "
 					  "AND objid = ap.oid "
-					  "ORDER BY amprocnum",
+					  "ORDER BY amprocnum, ap.amproclefttype, ap.amprocrighttype",
 					  opfinfo->dobj.catId.oid);
 
 	res_procs = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
