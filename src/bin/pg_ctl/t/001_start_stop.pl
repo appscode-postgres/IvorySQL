@@ -1,4 +1,5 @@
 
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 2021-2026, PostgreSQL Global Development Group
 
 use strict;
@@ -8,7 +9,7 @@ use PostgreSQL::Test::Cluster;
 use PostgreSQL::Test::Utils;
 use Test::More;
 
-my $tempdir = PostgreSQL::Test::Utils::tempdir;
+my $tempdir       = PostgreSQL::Test::Utils::tempdir;
 my $tempdir_short = PostgreSQL::Test::Utils::tempdir_short;
 
 program_help_ok('pg_ctl');
@@ -28,9 +29,12 @@ command_ok(
 command_ok([ $ENV{PG_REGRESS}, '--config-auth', "$tempdir/data" ],
 	'configure authentication');
 my $node_port = PostgreSQL::Test::Cluster::get_free_port();
+my $ivr_node_port = PostgreSQL::Test::Cluster::get_free_port();
 open my $conf, '>>', "$tempdir/data/postgresql.conf" or die $!;
+open my $ivrconf, '>>', "$tempdir/data/ivorysql.conf" or die $!;
 print $conf "fsync = off\n";
 print $conf "port = $node_port\n";
+print $ivrconf "\nivorysql.port = $ivr_node_port\n";
 print $conf PostgreSQL::Test::Utils::slurp_file($ENV{TEMP_CONFIG})
   if defined $ENV{TEMP_CONFIG};
 
@@ -45,6 +49,7 @@ else
 	print $conf "listen_addresses = '127.0.0.1'\n";
 }
 close $conf;
+close $ivrconf;
 my $ctlcmd = [
 	'pg_ctl', 'start',
 	'--pgdata' => "$tempdir/data",

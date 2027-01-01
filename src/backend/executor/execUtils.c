@@ -158,6 +158,7 @@ CreateExecutorState(void)
 	estate->es_subplanstates = NIL;
 
 	estate->es_auxmodifytables = NIL;
+	estate->es_multi_insert = NULL;
 
 	estate->es_per_tuple_exprcontext = NULL;
 
@@ -166,6 +167,8 @@ CreateExecutorState(void)
 	estate->es_use_parallel_mode = false;
 	estate->es_parallel_workers_to_launch = 0;
 	estate->es_parallel_workers_launched = 0;
+
+	estate->es_rownum_counter = NULL;
 
 	estate->es_jit_flags = 0;
 	estate->es_jit = NULL;
@@ -636,6 +639,7 @@ tlist_matches_tupdesc(PlanState *ps, List *tlist, int varno, TupleDesc tupdesc)
 {
 	int			numattrs = tupdesc->natts;
 	int			attrno;
+	bool			hasrowid;
 	ListCell   *tlist_item = list_head(tlist);
 
 	/* Check the tlist attributes */
@@ -679,6 +683,14 @@ tlist_matches_tupdesc(PlanState *ps, List *tlist, int varno, TupleDesc tupdesc)
 
 	if (tlist_item)
 		return false;			/* tlist too long */
+
+	/*
+	 * If the plan context requires a particular hasrowid setting, then that
+	 * has to match, too.
+	 */
+	if (ExecContextForcesRowId(ps, &hasrowid) &&
+		hasrowid != tupdesc->tdhasrowid)
+		return false;
 
 	return true;
 }

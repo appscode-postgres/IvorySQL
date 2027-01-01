@@ -1,3 +1,4 @@
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 2022-2026, PostgreSQL Global Development Group
 
 backend_sources += files(
@@ -9,6 +10,7 @@ backend_sources += files(
   'collationcmds.c',
   'comment.c',
   'constraint.c',
+  'contextcmds.c',
   'conversioncmds.c',
   'copy.c',
   'copyfrom.c',
@@ -31,7 +33,10 @@ backend_sources += files(
   'lockcmds.c',
   'matview.c',
   'opclasscmds.c',
+  'ora_partition.c',
   'operatorcmds.c',
+  'ora_sysprivs.c',
+  'ora_trigger.c',
   'policy.c',
   'portalcmds.c',
   'prepare.c',
@@ -41,10 +46,12 @@ backend_sources += files(
   'repack_worker.c',
   'schemacmds.c',
   'seclabel.c',
+  'ora_session.c',
   'sequence.c',
   'sequence_xlog.c',
   'statscmds.c',
   'subscriptioncmds.c',
+  'synonymcmds.c',
   'tablecmds.c',
   'tablespace.c',
   'trigger.c',
@@ -55,5 +62,6 @@ backend_sources += files(
   'vacuumparallel.c',
   'variable.c',
   'view.c',
+  'packagecmds.c',
   'wait.c',
 )

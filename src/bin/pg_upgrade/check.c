@@ -115,6 +115,9 @@ static DataTypesUsageChecks data_types_usage_checks[] =
 	 * because, if that #define is ever changed, our own version's value is
 	 * NOT what to use.  Eventually we may need a test on the source cluster's
 	 * version to select the correct value.
+	 *
+	 * sys.rowid and sys.urowid have hand-assigned OIDs, which never change, so
+	 * tables with ROWIDs can be upgraded.
 	 */
 	{
 		.status = gettext_noop("Checking for system-defined composite types in user tables"),
@@ -122,7 +125,8 @@ static DataTypesUsageChecks data_types_usage_checks[] =
 		.base_query =
 		"SELECT t.oid FROM pg_catalog.pg_type t "
 		"LEFT JOIN pg_catalog.pg_namespace n ON t.typnamespace = n.oid "
-		" WHERE typtype = 'c' AND (t.oid < 16384 OR nspname = 'information_schema')",
+		" WHERE typtype = 'c' AND (t.oid < 16384 OR nspname = 'information_schema')"
+		" AND NOT (nspname = 'sys' AND t.oid IN (9538, 9539))",
 		.report_text =
 		gettext_noop("Your installation contains system-defined composite types in user tables.\n"
 					 "These type OIDs are not stable across PostgreSQL versions,\n"
@@ -663,6 +667,13 @@ check_and_dump_old_cluster(void)
 	 */
 	check_for_unicode_update(&old_cluster);
 
+	/* In Oracle mode, strings made of numbers have changed. */
+	check_for_number_text(&old_cluster);
+
+	/* B-tree indexes on character don't use deduplication anymore. */
+	if (user_opts.check)
+		check_for_char_indexes(&old_cluster, true);
+
 	/*
 	 * PG 14 changed the function signature of encoding conversion functions.
 	 * Conversions from older versions cannot be upgraded automatically
@@ -838,6 +849,10 @@ issue_warnings_and_set_wal_level(void)
 	/* Reindex hash indexes for old < 10.0 */
 	if (GET_MAJOR_VERSION(old_cluster.major_version) <= 906)
 		old_9_6_invalidate_hash_indexes(&new_cluster, false);
+
+	invalidate_number_text(&new_cluster);
+
+	check_for_char_indexes(&new_cluster, false);
 
 	report_extension_updates(&new_cluster);
 

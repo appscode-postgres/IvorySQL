@@ -1266,7 +1266,7 @@ include_dir 'conf.d'
       </listitem>
      </varlistentry>
 
-     <varlistentry id="guc-gss-accept-delegation" xreflabel="gss_accept_delegation">
+     <varlistentry id="guc-gss-accept-deleg" xreflabel="gss_accept_delegation">
       <term><varname>gss_accept_delegation</varname> (<type>boolean</type>)
       <indexterm>
        <primary><varname>gss_accept_delegation</varname> configuration parameter</primary>
@@ -12098,6 +12098,85 @@ dynamic_library_path = '/usr/local/lib/postgresql:$libdir'
         <literal>off</literal> ensures the pre-8.3 behavior in which a sequential
         scan always starts from the beginning of the table.  The default
         is <literal>on</literal>.
+       </para>
+      </listitem>
+     </varlistentry>
+
+     </variablelist>
+    </sect2>
+
+    <sect2 id="runtime-config-compatible-oracle">
+     <title>Oracle Mode</title>
+     <variablelist>
+
+     <varlistentry id="guc-ivorysql-allow-functional-grouping" xreflabel="ivorysql.allow_functional_grouping">
+      <term><varname>ivorysql.allow_functional_grouping</varname> (<type>boolean</type>)
+      <indexterm>
+       <primary><varname>ivorysql.allow_functional_grouping</varname> configuration parameter</primary>
+      </indexterm>
+      </term>
+      <listitem>
+       <para>
+        Accepts a query in Oracle mode that groups by the primary key of a table,
+        and uses other columns of the table outside of aggregate functions.
+        <productname>PostgreSQL</productname> mode always accepts it, see <xref
+        linkend="queries-group"/>, and Oracle never does.  The default is
+        <literal>off</literal>.  <application>pg_dump</application> turns it on
+        in its output, because the database can have views with such a query that
+        were created in <productname>PostgreSQL</productname> mode.
+       </para>
+      </listitem>
+     </varlistentry>
+
+     <varlistentry id="guc-ivorysql-schema-object-owner" xreflabel="ivorysql.schema_object_owner">
+      <term><varname>ivorysql.schema_object_owner</varname> (<type>enum</type>)
+      <indexterm>
+       <primary><varname>ivorysql.schema_object_owner</varname> configuration parameter</primary>
+      </indexterm>
+      </term>
+      <listitem>
+       <para>
+        Selects who owns a new object in the schema of another user.  With
+        <literal>schema_user</literal>, which is the default, this is the user,
+        as in Oracle.  With <literal>creator</literal> it is the role that
+        creates the object, as in <productname>PostgreSQL</productname>.
+       </para>
+       <para>
+        This applies to all kinds of objects in a schema that has the name of
+        its owner, as <link linkend="sql-createuser"><command>CREATE
+        USER</command></link> makes it in Oracle mode.  In other schemas, such
+        as <literal>public</literal>, and in <productname>PostgreSQL</productname>
+        mode the creator always owns the object.  <command>CREATE OR
+        REPLACE</command> never changes the owner of an existing object, and
+        the parameter has no effect on objects that already exist.
+       </para>
+       <para>
+        The parameter doesn't give anybody more rights.  The creator needs the
+        privilege <literal>CREATE</literal> on the schema with both values.  The
+        object only goes to the user if the creator is a superuser, or a member
+        of the user's role that inherits its privileges and can use
+        <command>SET ROLE</command>.  Otherwise it belongs to the creator.  The
+        default privileges (see <xref linkend="sql-alterdefaultprivileges"/>)
+        are those for objects of the new owner.  The query of <command>CREATE
+        TABLE AS</command> runs with the rights of the creator, but that of a
+        materialized view and the expressions of an index with those of the
+        owner.
+       </para>
+       <para>
+        It can be set for a session, a transaction, a role, a database or the
+        server.  In a routine that has the rights of its owner, the setting of
+        the caller doesn't count, because the routine might create something
+        that the caller must not own.  The routine can choose the value with a
+        <literal>SET</literal> clause in <command>CREATE FUNCTION</command> or
+        with <command>SET</command> in its body.  Otherwise, a PL/iSQL routine
+        uses the value of the server or the database, without those of the role
+        and the session, and in a routine in another language the creator owns
+        the object.
+       </para>
+       <para>
+        Scripts of extensions, <application>pg_dump</application>,
+        <application>pg_restore</application> and
+        <application>pg_upgrade</application> don't depend on this parameter.
        </para>
       </listitem>
      </varlistentry>

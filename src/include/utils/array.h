@@ -348,6 +348,9 @@ typedef struct ArrayIteratorData *ArrayIterator;
  */
 extern PGDLLIMPORT bool Array_nulls;
 
+/* has this session made an array that array_drop_gap() would change? */
+extern PGDLLIMPORT bool array_gaps_used;
+
 /*
  * prototypes for functions defined in arrayfuncs.c
  */
@@ -412,6 +415,7 @@ extern void deconstruct_array(const ArrayType *array,
 extern void deconstruct_array_builtin(const ArrayType *array,
 									  Oid elmtype,
 									  Datum **elemsp, bool **nullsp, int *nelemsp);
+extern ArrayType *array_drop_gap(ArrayType *array);
 extern bool array_contains_nulls(const ArrayType *array);
 
 extern ArrayBuildState *initArrayResult(Oid element_type,

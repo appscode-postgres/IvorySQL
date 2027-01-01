@@ -39,6 +39,15 @@ CREATE USER <replaceable class="parameter">name</replaceable> [ [ WITH ] <replac
     | ROLE <replaceable class="parameter">role_name</replaceable> [, ...]
     | ADMIN <replaceable class="parameter">role_name</replaceable> [, ...]
     | SYSID <replaceable class="parameter">uid</replaceable>
+
+<phrase>and in Oracle mode also:</phrase>
+
+      IDENTIFIED BY { <replaceable class="parameter">password</replaceable> | "<replaceable class="parameter">password</replaceable>" }
+    | ACCOUNT { LOCK | UNLOCK }
+    | DEFAULT TABLESPACE <replaceable class="parameter">tablespace</replaceable>
+    | [ LOCAL ] TEMPORARY TABLESPACE <replaceable class="parameter">tablespace</replaceable>
+    | QUOTA { <replaceable class="parameter">integer</replaceable> [ K | M | G | T | P | E ] | UNLIMITED } ON <replaceable class="parameter">tablespace</replaceable>
+    | PROFILE { <replaceable class="parameter">profile</replaceable> | DEFAULT }
 </synopsis>
  </refsynopsisdiv>
 
@@ -53,6 +62,117 @@ CREATE USER <replaceable class="parameter">name</replaceable> [ [ WITH ] <replac
    by default, whereas <literal>NOLOGIN</literal> is assumed when
    the command is spelled
    <command>CREATE ROLE</command>.
+  </para>
+
+  <para>
+   In Oracle mode, <command>CREATE USER</command> also creates a schema, as in
+   Oracle.  It has the name of the user and belongs to the user.  Because the
+   default of <xref linkend="guc-search-path"/> begins with
+   <literal>"$user"</literal>, the user creates and finds objects there if no
+   schema is given.  This needs the privilege <literal>CREATE</literal> on the
+   current database.  It is an error if there is already a schema with this
+   name, such as <literal>sys</literal>.
+   <command>CREATE ROLE ... LOGIN</command> does not create a schema.
+  </para>
+
+  <para>
+   Users belong to the whole database cluster, but a schema to one database.
+   The schema is only created in the current database.  In another database,
+   the user has no schema of their own, so that a name without a schema is
+   looked up in <literal>public</literal>, and new objects are created there if
+   the user may do that.  To create the schema there, use
+<programlisting>
+CREATE SCHEMA <replaceable class="parameter">name</replaceable> AUTHORIZATION <replaceable class="parameter">name</replaceable>;
+</programlisting>
+   in that database.  <command>ALTER USER ... RENAME</command> does not rename
+   the schema.
+  </para>
+
+  <para>
+   As in Oracle, an object that an administrator creates in the schema belongs
+   to the user.  A function, a view or a trigger there has the rights of the
+   user then, and not those of the administrator.  The same is true if a role
+   that is a member of the user's role creates the object, provided that it
+   inherits the privileges of the user and can use <command>SET ROLE</command>
+   to become the user.  If anybody else has the privilege
+   <literal>CREATE</literal> on the schema, they own what they create.  This
+   can be changed with <xref linkend="guc-ivorysql-schema-object-owner"/>.
+  </para>
+ </refsect1>
+
+ <refsect1 id="sql-createuser-oracle">
+  <title>Clauses of Oracle</title>
+
+  <para>
+   <command>CREATE USER</command> and
+   <link linkend="sql-alteruser"><command>ALTER USER</command></link> accept
+   these clauses in Oracle mode, in any order and together with the options
+   above.  <command>CREATE ROLE</command> and <command>ALTER ROLE</command> do
+   not, but <command>CREATE ROLE</command> accepts <literal>NOT
+   IDENTIFIED</literal>.  A role that is <literal>IDENTIFIED BY</literal> a
+   password is an error: in Oracle, the password is needed to enable the role,
+   while here the members always have its privileges.
+
+   <variablelist>
+    <varlistentry>
+     <term><literal>IDENTIFIED BY</literal> <replaceable class="parameter">password</replaceable></term>
+     <listitem>
+      <para>
+       Sets the password, like <literal>PASSWORD</literal>.  Upper and lower
+       case matter, whether or not the password is in double quotes.  The
+       quotes are needed unless the password begins with a letter and consists
+       of letters, digits, <literal>_</literal>, <literal>$</literal> and
+       <literal>#</literal>.  A password cannot contain double quotes or line
+       breaks.  As with <literal>PASSWORD</literal>, the password is sent to
+       the server as it is, and can appear in the server log and in
+       <structname>pg_stat_activity</structname> as part of the command.
+      </para>
+      <para>
+       <literal>IDENTIFIED BY VALUES</literal>,
+       <literal>IDENTIFIED EXTERNALLY</literal> and
+       <literal>IDENTIFIED GLOBALLY</literal> are not supported.
+      </para>
+     </listitem>
+    </varlistentry>
+
+    <varlistentry>
+     <term><literal>ACCOUNT LOCK</literal></term>
+     <term><literal>ACCOUNT UNLOCK</literal></term>
+     <listitem>
+      <para>
+       The same as <literal>NOLOGIN</literal> and <literal>LOGIN</literal>.
+       Sessions that the user already has continue.
+      </para>
+     </listitem>
+    </varlistentry>
+
+    <varlistentry>
+     <term><literal>DEFAULT TABLESPACE</literal></term>
+     <term><literal>TEMPORARY TABLESPACE</literal></term>
+     <term><literal>QUOTA</literal></term>
+     <term><literal>PROFILE</literal></term>
+     <listitem>
+      <para>
+       These are accepted so that scripts run, but have no effect.  A notice
+       says so.  If the default tablespace doesn't exist, there is a warning
+       instead, as for the clauses of other commands (see <xref
+       linkend="ivorysql-ora-ddl"/>).  It is not checked whether the temporary
+       tablespace or the profile exists.  In particular, the space that a user can take is not limited,
+       and neither are failed logins or the age of a password.
+      </para>
+     </listitem>
+    </varlistentry>
+
+    <varlistentry>
+     <term><literal>PASSWORD EXPIRE</literal></term>
+     <listitem>
+      <para>
+       This is an error, because the server cannot make a user change the
+       password at the next login.
+      </para>
+     </listitem>
+    </varlistentry>
+   </variablelist>
   </para>
  </refsect1>
 

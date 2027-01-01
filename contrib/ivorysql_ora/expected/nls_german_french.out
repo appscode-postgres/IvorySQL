@@ -1,0 +1,550 @@
+--
+-- NLS settings of German and French clients
+--
+SET client_encoding = 'UTF8';
+SET client_min_messages = error;
+-- what OCI sends on a German computer
+ALTER SESSION SET NLS_LANGUAGE= 'GERMAN' NLS_TERRITORY= 'GERMANY' NLS_CURRENCY= '€' NLS_ISO_CURRENCY= 'GERMANY' NLS_NUMERIC_CHARACTERS= ',.' NLS_CALENDAR= 'GREGORIAN' NLS_DATE_FORMAT= 'DD.MM.RR' NLS_DATE_LANGUAGE= 'GERMAN' NLS_SORT= 'GERMAN' TIME_ZONE= '+00:00' NLS_COMP= 'BINARY' NLS_DUAL_CURRENCY= '€' NLS_TIME_FORMAT= 'HH24:MI:SSXFF' NLS_TIMESTAMP_FORMAT= 'DD.MM.RR HH24:MI:SSXFF' NLS_TIME_TZ_FORMAT= 'HH24:MI:SSXFF TZR' NLS_TIMESTAMP_TZ_FORMAT= 'DD.MM.RR HH24:MI:SSXFF TZR';
+SELECT parameter, value FROM nls_session_parameters
+  WHERE parameter NOT IN ('NLS_SORT', 'NLS_COMP', 'NLS_LENGTH_SEMANTICS') ORDER BY parameter COLLATE "C";
+        parameter        |           value            
+-------------------------+----------------------------
+ NLS_CALENDAR            | GREGORIAN
+ NLS_CURRENCY            | €
+ NLS_DATE_FORMAT         | DD.MM.RR
+ NLS_DATE_LANGUAGE       | GERMAN
+ NLS_DUAL_CURRENCY       | €
+ NLS_ISO_CURRENCY        | GERMANY
+ NLS_LANGUAGE            | GERMAN
+ NLS_NCHAR_CONV_EXCP     | FALSE
+ NLS_NUMERIC_CHARACTERS  | ,.
+ NLS_TERRITORY           | GERMANY
+ NLS_TIMESTAMP_FORMAT    | DD.MM.RR HH24:MI:SSXFF
+ NLS_TIMESTAMP_TZ_FORMAT | DD.MM.RR HH24:MI:SSXFF TZR
+ NLS_TIME_FORMAT         | HH24:MI:SSXFF
+ NLS_TIME_TZ_FORMAT      | HH24:MI:SSXFF TZR
+(14 rows)
+
+-- implicit conversions of numbers
+SELECT 1.5 AS num, 1.5 || 'x' AS concat, TO_CHAR(1.5) AS to_char, CAST(-0.25 AS VARCHAR2(10)) AS cast,
+  TO_CHAR(1.5f) AS binary_float, 2.25d || '' AS binary_double, CONCAT(1.5, 2.5) AS concat2, LENGTH(10.25) AS len,
+  SUBSTR(1.75, 2) AS sub, TO_NCHAR(3.5) AS nchar, TO_CLOB(4.5) AS clob, 7 || '' AS int FROM dual;
+ num | concat | to_char | cast | binary_float | binary_double | concat2 | len | sub | nchar | clob | int 
+-----+--------+---------+------+--------------+---------------+---------+-----+-----+-------+------+-----
+ 1.5 | 1,5x   | 1,5     | -,25 | 1,5E+000     | 2,25E+000     | 1,52,5  |   5 | ,75 | 3,5   | 4,5  | 7
+(1 row)
+
+SELECT TO_NUMBER('1,5') AS a, CAST('2,5' AS NUMBER) AS b, TO_BINARY_DOUBLE('3,5') AS c, CAST('-4,5' AS BINARY_FLOAT) AS d,
+  '2.5'::number AS pg, NVL(TO_NUMBER(',5'), 0) AS e FROM dual;
+  a  |  b  |    c     |     d     | pg  |  e  
+-----+-----+----------+-----------+-----+-----
+ 1.5 | 2.5 | 3.5E+000 | -4.5E+000 | 2.5 | 0.5
+(1 row)
+
+SELECT TO_NUMBER('1.5') FROM dual;
+ERROR:  ORA-01722: invalid number
+SELECT CAST('1.5' AS NUMBER) FROM dual;
+ERROR:  ORA-01722: invalid number
+LINE 1: SELECT CAST('1.5' AS NUMBER) FROM dual;
+                    ^
+SELECT TO_NUMBER('1.234,5') FROM dual;
+ERROR:  ORA-01722: invalid number
+SELECT * FROM dual WHERE '1,5' = 1.5;
+ dummy 
+-------
+ X
+(1 row)
+
+SELECT LISTAGG(n, ';') WITHIN GROUP (ORDER BY n) AS list FROM (SELECT 1.5 AS n FROM dual UNION ALL SELECT 2.5 FROM dual);
+  list   
+---------
+ 1,5;2,5
+(1 row)
+
+SELECT TO_NUMBER('1,5' DEFAULT 0 ON CONVERSION ERROR) AS a, TO_NUMBER('1.5' DEFAULT '-1,5' ON CONVERSION ERROR) AS b,
+  VALIDATE_CONVERSION('1,5' AS NUMBER) AS c, VALIDATE_CONVERSION('1.5' AS NUMBER) AS d FROM dual;
+  a  |  b   | c | d 
+-----+------+---+---
+ 1.5 | -1.5 | 1 | 0
+(1 row)
+
+-- formats
+SELECT TO_CHAR(1234567.891, '9G999G999D99') AS dg, TO_CHAR(1234.5, '9,999.99') AS fixed, TO_CHAR(1234.5, 'TM') AS tm,
+  TO_CHAR(-1234.5, 'L9G999D99') AS l, TO_CHAR(1234.5, 'FM9G999D99L') AS l2, TO_CHAR(1234.5, '9G999D99C') AS c,
+  TO_CHAR(-5, 'FMU990D00PR') AS u, TO_CHAR(12345, 'L999') AS full FROM dual;
+      dg       |   fixed   |   tm   |         l         |    l2    |        c         |    u    |      full      
+---------------+-----------+--------+-------------------+----------+------------------+---------+----------------
+  1.234.567,89 |  1,234.50 | 1234,5 |        -€1.234,50 | 1.234,5€ |      1.234,50EUR | <€5,00> | ##############
+(1 row)
+
+SELECT TO_NUMBER('1.234,5', '9G999D9') AS a, TO_NUMBER('-€5,5', 'L9D9') AS b, TO_NUMBER('7,25 €', '9D99') AS c FROM dual;
+ERROR:  ORA-01722: invalid number
+SELECT TO_NUMBER('1.234,50€', '9G999D99L') AS a, TO_NUMBER('EUR5', 'C9') AS b,
+  TO_BINARY_FLOAT('1,5', '9D9') AS c FROM dual;
+   a    | b |    c     
+--------+---+----------
+ 1234.5 | 5 | 1.5E+000
+(1 row)
+
+SELECT TO_NUMBER('5', 'L9') FROM dual;
+ERROR:  ORA-01722: invalid number
+DETAIL:  The format has a currency, but the value doesn't have "€" there.
+SELECT TO_CHAR(1234.5, '9G999D99', 'NLS_NUMERIC_CHARACTERS = ''.,''') AS a,
+  TO_CHAR(-10000, 'L99G999D99MI', 'NLS_NUMERIC_CHARACTERS = '',.'' NLS_CURRENCY = ''AusDollars'' ') AS b,
+  TO_CHAR(5, 'FMC9', 'NLS_ISO_CURRENCY = AMERICA') AS c, TO_NUMBER('1,234.5', '9G999D9', 'NLS_NUMERIC_CHARACTERS = ''.,''') AS d FROM dual;
+     a     |          b           |  c   |   d    
+-----------+----------------------+------+--------
+  1,234.50 | AusDollars10.000,00- | USD5 | 1234.5
+(1 row)
+
+SELECT TO_CHAR(1, '9', 'NLS_DATE_LANGUAGE = GERMAN') FROM dual;
+ERROR:  ORA-12702: invalid NLS parameter string used in SQL function
+-- dates
+SELECT DATE '2026-03-02' || '' AS d, TO_CHAR(TIMESTAMP '2026-03-02 13:14:15.25') AS ts,
+  TIMESTAMP '2026-03-02 13:14:15.25 +02:00' || '' AS tz, TO_DATE('24.12.26') AS td, CAST('24.12.26' AS DATE) AS c FROM dual;
+    d     |            ts            |               tz                |    td    |    c     
+----------+--------------------------+---------------------------------+----------+----------
+ 02.03.26 | 02.03.26 13:14:15,250000 | 02.03.26 11:14:15,250000 +00:00 | 24.12.26 | 24.12.26
+(1 row)
+
+SELECT TO_CHAR(DATE '2026-03-02' + level - 1, 'DAY|Day|day|DY|Dy|dy|fmDay|D') AS days FROM dual CONNECT BY level <= 7;
+                          days                          
+--------------------------------------------------------
+ MONTAG    |Montag    |montag    |MO|Mo|mo|Montag|1
+ DIENSTAG  |Dienstag  |dienstag  |DI|Di|di|Dienstag|2
+ MITTWOCH  |Mittwoch  |mittwoch  |MI|Mi|mi|Mittwoch|3
+ DONNERSTAG|Donnerstag|donnerstag|DO|Do|do|Donnerstag|4
+ FREITAG   |Freitag   |freitag   |FR|Fr|fr|Freitag|5
+ SAMSTAG   |Samstag   |samstag   |SA|Sa|sa|Samstag|6
+ SONNTAG   |Sonntag   |sonntag   |SO|So|so|Sonntag|7
+(7 rows)
+
+SELECT TO_CHAR(ADD_MONTHS(DATE '2026-01-15', level - 1), 'MONTH|Month|month|MON|Mon|mon|fmMonth') AS months FROM dual CONNECT BY level <= 12;
+                       months                        
+-----------------------------------------------------
+ JANUAR   |Januar   |januar   |JAN|Jan|jan|Januar
+ FEBRUAR  |Februar  |februar  |FEB|Feb|feb|Februar
+ MÄRZ     |März     |märz     |MRZ|Mrz|mrz|März
+ APRIL    |April    |april    |APR|Apr|apr|April
+ MAI      |Mai      |mai      |MAI|Mai|mai|Mai
+ JUNI     |Juni     |juni     |JUN|Jun|jun|Juni
+ JULI     |Juli     |juli     |JUL|Jul|jul|Juli
+ AUGUST   |August   |august   |AUG|Aug|aug|August
+ SEPTEMBER|September|september|SEP|Sep|sep|September
+ OKTOBER  |Oktober  |oktober  |OKT|Okt|okt|Oktober
+ NOVEMBER |November |november |NOV|Nov|nov|November
+ DEZEMBER |Dezember |dezember |DEZ|Dez|dez|Dezember
+(12 rows)
+
+SELECT TO_CHAR(TIMESTAMP '2026-03-02 13:14:15.25', 'DS TS SSXFF2') AS ds FROM dual;
+            ds             
+---------------------------
+ 02.03.2026 13:14:15 15,25
+(1 row)
+
+SELECT TO_DATE('2. März 2026', 'DD. MONTH YYYY') AS a, TO_DATE('02-DEZ-26', 'DD-MON-RR') AS b,
+  TO_DATE('Montag, 02 mrz 2026', 'DAY, DD MON YYYY') AS c, TO_TIMESTAMP('01.OKT.26 01:02:03,5', 'DD.MON.RR HH24:MI:SSXFF') AS d FROM dual;
+    a     |    b     |    c     |            d             
+----------+----------+----------+--------------------------
+ 02.03.26 | 02.12.26 | 02.03.26 | 01.10.26 01:02:03.500000
+(1 row)
+
+SELECT TO_DATE('02-DEC-26', 'DD-MON-RR') FROM dual;
+ERROR:  ORA-01843: not a valid month
+DETAIL:  The value "DEC-26" is invalid for "MON".
+SELECT NEXT_DAY(DATE '2026-03-02', 'MITTWOCH') AS a, NEXT_DAY(DATE '2026-03-02', 'So') AS b,
+  TRUNC(DATE '2026-03-01', 'D') AS c, ROUND(DATE '2026-03-06', 'DAY') AS d FROM dual;
+    a     |    b     |    c     |    d     
+----------+----------+----------+----------
+ 04.03.26 | 08.03.26 | 23.02.26 | 09.03.26
+(1 row)
+
+SELECT NEXT_DAY(DATE '2026-03-02', 'WEDNESDAY') FROM dual;
+ERROR:  invalid value for DAY/Day/day
+SELECT TO_CHAR(DATE '2026-12-02', 'DD-MON-YYYY', 'NLS_DATE_LANGUAGE=AMERICAN') AS a,
+  TO_CHAR(DATE '2026-12-02', 'fmDay DD Month', 'NLS_DATE_LANGUAGE = FRENCH') AS b,
+  TO_DATE('02-DEC-26', 'DD-MON-RR', 'NLS_DATE_LANGUAGE = ''ENGLISH''') AS c,
+  TO_TIMESTAMP('02-AOÛT-26', 'DD-MON-RR', 'NLS_DATE_LANGUAGE = FRENCH') AS d FROM dual;
+      a      |          b          |    c     |            d             
+-------------+---------------------+----------+--------------------------
+ 02-DEC-2026 | Mercredi 2 Décembre | 02.12.26 | 02.08.26 00:00:00.000000
+(1 row)
+
+SELECT TO_CHAR(SYSDATE, 'MON', 'NLS_DATE_LANGUAGE = DUTCH') FROM dual;
+ERROR:  value "DUTCH" of NLS_DATE_LANGUAGE is not supported
+SELECT TO_CHAR(SYSDATE, 'MON', 'NLS_CURRENCY = X') FROM dual;
+ERROR:  ORA-12702: invalid NLS parameter string used in SQL function
+-- what belongs to a table always has the default settings
+CREATE TABLE regress_nls (id int PRIMARY KEY, n number, d date, f binary_double, v varchar2(30),
+  g varchar2(30) GENERATED ALWAYS AS (TO_CHAR(n)) STORED, w varchar2(30) GENERATED ALWAYS AS ('v' || n) VIRTUAL,
+  CONSTRAINT regress_nls_c CHECK (TO_CHAR(n) <> '7.5'));
+CREATE INDEX regress_nls_i ON regress_nls (TO_CHAR(n));
+CREATE UNIQUE INDEX regress_nls_u ON regress_nls ((id || ':' || n));
+CREATE INDEX regress_nls_p ON regress_nls (id) WHERE TO_CHAR(n) = '1.5';
+CREATE STATISTICS regress_nls_s ON (TO_CHAR(n)), (n || '') FROM regress_nls;
+INSERT INTO regress_nls (id, n, d, f, v) VALUES (1, '1,5', '24.12.26', '2,25', 3.75);
+INSERT INTO regress_nls (id, n) VALUES (2, 7.5);
+ERROR:  new row for relation "regress_nls" violates check constraint "regress_nls_c"
+DETAIL:  Failing row contains (2, 7.5, null, null, null, 7.5, virtual).
+INSERT INTO regress_nls (id, n) SELECT i, i + 0.5 FROM generate_series(10, 20) i;
+ANALYZE regress_nls;
+SELECT id, n, d, f, v, g, w FROM regress_nls WHERE id = 1;
+ id |  n  |    d     |     f     |  v   |  g  |  w   
+----+-----+----------+-----------+------+-----+------
+  1 | 1.5 | 24.12.26 | 2.25E+000 | 3,75 | 1.5 | v1.5
+(1 row)
+
+SELECT id || '|' || n || '|' || d || '|' || f AS line FROM regress_nls WHERE v = '3,75' AND TO_CHAR(n) = '1,5' AND w = 'v1.5';
+           line           
+--------------------------
+ 1|1,5|24.12.26|2,25E+000
+(1 row)
+
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT id FROM regress_nls WHERE TO_CHAR(n) = '1,5';
+                QUERY PLAN                
+------------------------------------------
+ Seq Scan on regress_nls
+   Disabled: true
+   Filter: (to_char(n) = '1,5'::varchar2)
+(3 rows)
+
+SELECT id FROM regress_nls WHERE TO_CHAR(n) = '1,5';
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM regress_nls WHERE TO_CHAR(n) = '1.5';
+ id 
+----
+(0 rows)
+
+SELECT id FROM regress_nls WHERE id || ':' || n = '1:1,5';
+ id 
+----
+  1
+(1 row)
+
+INSERT INTO regress_nls (id, n) VALUES (1, 1.5) ON CONFLICT ((id || ':' || n)) DO UPDATE SET v = excluded.n RETURNING v;
+  v  
+-----
+ 1,5
+(1 row)
+
+REINDEX TABLE regress_nls;
+SET constraint_exclusion = on;
+SELECT COUNT(*) FROM regress_nls WHERE TO_CHAR(n) = '7.5';
+ count 
+-------
+     0
+(1 row)
+
+RESET constraint_exclusion;
+-- only the decimal character matters here
+ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '.,';
+EXPLAIN (COSTS OFF) SELECT id FROM regress_nls WHERE TO_CHAR(n) = '1.5';
+                     QUERY PLAN                     
+----------------------------------------------------
+ Index Only Scan using regress_nls_p on regress_nls
+(1 row)
+
+SELECT id FROM regress_nls WHERE TO_CHAR(n) = '1.5';
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM regress_nls WHERE id || ':' || n = '1:1.5';
+ id 
+----
+  1
+(1 row)
+
+ALTER SESSION SET NLS_NUMERIC_CHARACTERS = ',.';
+RESET enable_seqscan;
+-- views and SQL functions have the settings of the session, constants those of the time when they were made
+CREATE VIEW regress_nls_v AS SELECT id, n || '' AS t FROM regress_nls WHERE n > '0,5' AND d = '24.12.26';
+SELECT pg_get_viewdef('regress_nls_v'::regclass);
+                      pg_get_viewdef                       
+-----------------------------------------------------------
+  SELECT id,                                              +
+     ((n)::text || NULL::text) AS t                       +
+    FROM regress_nls                                      +
+   WHERE ((n > '0.5'::number) AND (d = '24.12.26'::date));
+(1 row)
+
+SELECT * FROM regress_nls_v;
+ id |  t  
+----+-----
+  1 | 1,5
+(1 row)
+
+CREATE FUNCTION regress_nls_sql(a number) RETURNS text LANGUAGE sql IMMUTABLE AS $$SELECT a || '!'$$;
+CREATE FUNCTION regress_nls_set(a number) RETURNS SETOF text LANGUAGE sql STABLE AS $$SELECT a || '?'$$;
+SELECT regress_nls_sql(1.5) AS a, regress_nls_sql(n) AS b, c FROM regress_nls, regress_nls_set(2.5) c WHERE id = 1;
+EXPLAIN (VERBOSE, COSTS OFF) SELECT TO_CHAR(n, '9D9'), CAST(n AS varchar2(20)), n || d FROM regress_nls;
+-- partitions
+CREATE TABLE regress_nls_part (n number, v varchar2(10)) PARTITION BY LIST ((TO_CHAR(n)));
+CREATE TABLE regress_nls_part1 PARTITION OF regress_nls_part FOR VALUES IN ('1.5');
+CREATE TABLE regress_nls_part2 PARTITION OF regress_nls_part FOR VALUES IN ('1,5', '2.5');
+INSERT INTO regress_nls_part VALUES (1.5, 'a'), (2.5, 'b');
+SELECT tableoid::regclass, n, v FROM regress_nls_part WHERE TO_CHAR(n) = '1,5';
+SELECT COUNT(*) FROM regress_nls_part WHERE TO_CHAR(n) = '1.5';
+-- PL/iSQL, with a change in between
+CREATE FUNCTION regress_nls_f(a number) RETURN varchar2 IS BEGIN RETURN a; END;
+/
+  a   |  b   |  c   
+------+------+------
+ 1,5! | 1,5! | 2,5?
+(1 row)
+
+                                       QUERY PLAN                                       
+----------------------------------------------------------------------------------------
+ Seq Scan on public.regress_nls
+   Output: to_char(n, '9D9'::text), (n)::varchar2(20), ((n)::varchar2 || (d)::varchar2)
+(2 rows)
+
+     tableoid      |  n  | v 
+-------------------+-----+---
+ regress_nls_part1 | 1.5 | a
+(1 row)
+
+ count 
+-------
+     0
+(1 row)
+
+CREATE PROCEDURE regress_nls_show(s varchar2) IS BEGIN RAISE INFO '%', s; END;
+/
+DECLARE
+  x NUMBER := '1,25';
+  s VARCHAR2(40);
+  d DATE := '24.12.26';
+  TYPE tab IS TABLE OF VARCHAR2(10) INDEX BY PLS_INTEGER;
+  t tab;
+  CURSOR c IS SELECT n || '' AS a FROM regress_nls WHERE id IN (1, 10) ORDER BY id;
+  r c%ROWTYPE;
+BEGIN
+  FOR i IN 1 .. 2 LOOP
+    s := x;
+    t(1) := x * 2;
+    RAISE INFO '% % % % %', s, t(1), x || '|' || d, TO_CHAR(d, 'DD MON'), regress_nls_f(x);
+    regress_nls_show(x);
+    EXECUTE IMMEDIATE 'SELECT :1 || '''' FROM dual' INTO s USING x;
+    RAISE INFO '%', s;
+    EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_NUMERIC_CHARACTERS = ''.,'' NLS_DATE_LANGUAGE = AMERICAN';
+  END LOOP;
+  -- an open cursor keeps the settings that it was opened with
+  OPEN c;
+  FETCH c INTO r;
+  EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '',.'' NLS_DATE_LANGUAGE = GERMAN';
+  RAISE INFO '%', r.a;
+  FETCH c INTO r;
+  RAISE INFO '%', r.a;
+  CLOSE c;
+  x := '1.25';
+EXCEPTION WHEN INVALID_NUMBER OR VALUE_ERROR THEN
+  RAISE INFO 'invalid number';
+END;
+/
+INFO:  1,25 2,5 1,25|24.12.26 24 DEZ 1,25
+INFO:  1,25
+INFO:  1,25
+INFO:  1.25 2.5 1.25|24.12.26 24 DEC 1.25
+INFO:  1.25
+INFO:  1.25
+INFO:  1.5
+INFO:  10.5
+INFO:  invalid number
+CALL regress_nls_show(2.5);
+INFO:  2,5
+CREATE FUNCTION regress_nls_own(a number) RETURNS text LANGUAGE sql AS $$SELECT a || ''$$ SET nls_numeric_characters = '.,';
+/
+SELECT regress_nls_own(1.5) AS own, 1.5 || '' AS session FROM dual;
+ own | session 
+-----+---------
+ 1.5 | 1,5
+(1 row)
+
+-- prepared statements, whose parameters have the point
+SET plan_cache_mode = force_generic_plan;
+SELECT $1::number || '' AS a, TO_NUMBER($1::number || '') + 1 AS b, TO_CHAR(DATE '2026-12-02', 'MON') AS c FROM dual \parse regress_nls_ps
+\bind_named regress_nls_ps 1.5 \g
+  a  |  b  |  c  
+-----+-----+-----
+ 1,5 | 2.5 | DEZ
+(1 row)
+
+ALTER SESSION SET NLS_LANGUAGE = FRENCH NLS_TERRITORY = FRANCE;
+\bind_named regress_nls_ps 1.5 \g
+  a  |  b  |   c   
+-----+-----+-------
+ 1,5 | 2.5 | DÉC. 
+(1 row)
+
+ALTER SESSION SET NLS_LANGUAGE = AMERICAN NLS_TERRITORY = AMERICA;
+\bind_named regress_nls_ps 1.5 \g
+  a  |  b  |  c  
+-----+-----+-----
+ 1.5 | 2.5 | DEC
+(1 row)
+
+ALTER SESSION SET NLS_LANGUAGE = GERMAN NLS_TERRITORY = GERMANY;
+\bind_named regress_nls_ps 1.5 \g
+  a  |  b  |  c  
+-----+-----+-----
+ 1,5 | 2.5 | DEZ
+(1 row)
+
+\close_prepared regress_nls_ps
+RESET plan_cache_mode;
+-- parallel workers
+CREATE TABLE regress_nls_big AS SELECT i + 0.5 AS n FROM generate_series(1, 5000) i;
+ALTER TABLE regress_nls_big SET (parallel_workers = 2);
+BEGIN;
+SET LOCAL parallel_setup_cost = 0;
+SET LOCAL parallel_tuple_cost = 0;
+SET LOCAL min_parallel_table_scan_size = 0;
+SET LOCAL debug_parallel_query = on;
+SELECT MIN((n || '') COLLATE "C") AS min, SUM(TO_NUMBER(n || '')) AS sum FROM regress_nls_big WHERE TO_CHAR(n) LIKE '%,5';
+ min |   sum    
+-----+----------
+ 1,5 | 12505000
+(1 row)
+
+COMMIT;
+-- COPY has the point
+COPY (SELECT n, f, n || '' FROM regress_nls WHERE id = 1) TO STDOUT;
+1.5	2.25E+000	1,5
+CREATE TABLE regress_nls_copy (n number, d date);
+COPY regress_nls_copy FROM STDIN;
+SELECT n || '', TO_CHAR(d, 'DD MON YYYY') FROM regress_nls_copy;
+ ?column? |   to_char   
+----------+-------------
+ 1,5      | 24 DEZ 2026
+(1 row)
+
+-- other territories
+CREATE PROCEDURE regress_nls_territory(t varchar2) IS
+  s VARCHAR2(200);
+BEGIN
+  EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_TERRITORY = ''' || t || '''';
+  s := TIMESTAMP '2026-03-01 13:14:15.5';
+  RAISE INFO '%: % % % % % %', t, TO_CHAR(DATE '2026-03-01', 'DS D'), s, 1.5 || '', TO_CHAR(1234567.5, 'FM9G999G999D00'),
+    TO_CHAR(1, 'FML9'), TO_CHAR(1, 'FMC9');
+END;
+/
+BEGIN
+  regress_nls_territory('AMERICA');
+  regress_nls_territory('GERMANY');
+  regress_nls_territory('AUSTRIA');
+  regress_nls_territory('SWITZERLAND');
+  regress_nls_territory('FRANCE');
+  regress_nls_territory('BELGIUM');
+  regress_nls_territory('LUXEMBOURG');
+  regress_nls_territory('UNITED KINGDOM');
+END;
+/
+INFO:  AMERICA: 3/1/2026 1 01-MRZ-26 01.14.15.500000 PM 1.5 1,234,567.50 $1 USD1
+INFO:  GERMANY: 01.03.2026 7 01.03.26 13:14:15,500000 1,5 1.234.567,50 €1 EUR1
+INFO:  AUSTRIA: 01.03.2026 7 01.03.26 13:14:15,500000 1,5 1.234.567,50 €1 EUR1
+INFO:  SWITZERLAND: 01.03.2026 7 01.03.26 13:14:15.500000 1.5 1'234'567.50 SFr.1 CHF1
+INFO:  FRANCE: 01/03/2026 7 01/03/26 13:14:15,500000 1,5 1 234 567,50 €1 EUR1
+INFO:  BELGIUM: 01/03/2026 7 01/03/26 13:14:15,500000 1,5 1.234.567,50 €1 EUR1
+INFO:  LUXEMBOURG: 01/03/2026 7 01/03/26 13:14:15,500000 1,5 1.234.567,50 €1 EUR1
+INFO:  UNITED KINGDOM: 01/03/2026 7 01-MRZ-26 13.14.15.500000 1.5 1,234,567.50 £1 GBP1
+-- French
+ALTER SESSION SET TIME_ZONE='Etc/UTC' NLS_LANGUAGE='FRENCH'  NLS_TERRITORY='FRANCE';
+SELECT TO_CHAR(1234567.891, '9G999G999D99') AS n, 1.5 || '' AS i, TO_NUMBER('1 234,5', '9G999D9') AS t FROM dual;
+       n       |  i  |   t    
+---------------+-----+--------
+  1 234 567,89 | 1,5 | 1234.5
+(1 row)
+
+SELECT TO_CHAR(DATE '2026-03-02' + level - 1, 'DAY|Day|dy|fmDy') AS days FROM dual CONNECT BY level <= 7;
+            days             
+-----------------------------
+ LUNDI   |Lundi   |lun.|Lun.
+ MARDI   |Mardi   |mar.|Mar.
+ MERCREDI|Mercredi|mer.|Mer.
+ JEUDI   |Jeudi   |jeu.|Jeu.
+ VENDREDI|Vendredi|ven.|Ven.
+ SAMEDI  |Samedi  |sam.|Sam.
+ DIMANCHE|Dimanche|dim.|Dim.
+(7 rows)
+
+SELECT TO_CHAR(ADD_MONTHS(DATE '2026-01-15', level - 1), 'MONTH|MON|fmMon') AS months FROM dual CONNECT BY level <= 12;
+        months         
+-----------------------
+ JANVIER  |JANV.|Janv.
+ FÉVRIER  |FÉVR.|Févr.
+ MARS     |MARS |Mars
+ AVRIL    |AVR. |Avr.
+ MAI      |MAI  |Mai
+ JUIN     |JUIN |Juin
+ JUILLET  |JUIL.|Juil.
+ AOÛT     |AOÛT |Août
+ SEPTEMBRE|SEPT.|Sept.
+ OCTOBRE  |OCT. |Oct.
+ NOVEMBRE |NOV. |Nov.
+ DÉCEMBRE |DÉC. |Déc.
+(12 rows)
+
+SELECT TO_DATE('14 JUILLET 2026', 'DD MONTH YYYY') AS a, TO_DATE('01-AOÛT-26', 'DD-MON-RR') AS b,
+  TO_DATE('15 févr. 2026', 'DD MON YYYY') AS c, NEXT_DAY(DATE '2026-03-02', 'DIMANCHE') AS d FROM dual;
+    a     |    b     |    c     |    d     
+----------+----------+----------+----------
+ 14/07/26 | 01/08/26 | 15/02/26 | 08/03/26
+(1 row)
+
+SELECT SYS_CONTEXT('USERENV', 'NLS_DATE_LANGUAGE') AS lang, SYS_CONTEXT('USERENV', 'NLS_CURRENCY') AS currency FROM dual;
+  lang  | currency 
+--------+----------
+ FRENCH | €
+(1 row)
+
+-- what is wrong
+ALTER SESSION SET NLS_NUMERIC_CHARACTERS = ',,';
+ERROR:  invalid value for parameter "nls_numeric_characters": ",,"
+DETAIL:  These must be the decimal character and the group separator, two different characters that are not letters, digits or one of + - < >.
+ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '1.';
+ERROR:  invalid value for parameter "nls_numeric_characters": "1."
+DETAIL:  These must be the decimal character and the group separator, two different characters that are not letters, digits or one of + - < >.
+ALTER SESSION SET NLS_NUMERIC_CHARACTERS = ',';
+ERROR:  invalid value for parameter "nls_numeric_characters": ","
+DETAIL:  These must be the decimal character and the group separator, two different characters that are not letters, digits or one of + - < >.
+ALTER SESSION SET NLS_DATE_LANGUAGE = DUTCH;
+ERROR:  invalid value for parameter "nls_date_language": "dutch"
+DETAIL:  The supported values are AMERICAN, ENGLISH, GERMAN and FRENCH.
+ALTER SESSION SET NLS_SORT = XGERMAN;
+ERROR:  value "xgerman" of NLS_SORT is not supported
+DETAIL:  The supported values are BINARY, GERMAN and FRENCH.
+ALTER SESSION SET NLS_TIME_FORMAT = 'HH24:MI:SS NN';
+ERROR:  ORA-01821: date format not recognized
+SELECT ora_nls_call(NULL);
+ERROR:  function ora_nls_call(unknown) does not exist
+LINE 1: SELECT ora_nls_call(NULL);
+               ^
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+-- PostgreSQL mode doesn't change
+SET ivorysql.compatible_mode = pg;
+SELECT 1.5 || '' AS n, to_char(1234.5, '9G999D9') AS f, to_char('2026-03-02'::pg_catalog.date, 'DAY') AS d, '2.5'::numeric AS i;
+  n  |    f     |     d     |  i  
+-----+----------+-----------+-----
+ 1.5 |  1,234.5 | MONDAY    | 2.5
+(1 row)
+
+SET ivorysql.compatible_mode = oracle;
+RESET ALL;
+SET client_min_messages = error;
+DROP PROCEDURE regress_nls_territory(varchar2);
+DROP TABLE regress_nls_copy, regress_nls_big, regress_nls_part;
+DROP VIEW regress_nls_v;
+DROP TABLE regress_nls;
+DROP PROCEDURE regress_nls_show(varchar2);
+DROP FUNCTION regress_nls_f(number);
+DROP FUNCTION regress_nls_sql(number);
+DROP FUNCTION regress_nls_set(number);
+DROP FUNCTION regress_nls_own(number);

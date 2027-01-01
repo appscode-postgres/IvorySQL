@@ -1,3 +1,4 @@
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 2022-2026, PostgreSQL Global Development Group
 
 # Note: the order of this list determines the order in which the catalog
@@ -69,6 +70,11 @@ catalog_headers = [
   'pg_publication_rel.h',
   'pg_subscription.h',
   'pg_subscription_rel.h',
+  'pg_package.h',
+  'pg_package_body.h',
+  'pg_force_view.h',
+  'pg_synonym.h',
+  'pg_context.h',
 ]
 
 # The .dat files we need can just be listed alphabetically.
@@ -139,12 +145,59 @@ generated_catalog_headers = custom_target('generated_catalog_headers',
     files('../../backend/catalog/genbki.pl'),
     '--include-path=@SOURCE_ROOT@/src/include',
     '--set-version=' + pg_version_major.to_string(),
-    '--output=@OUTDIR@', '@INPUT@'
+    '--output=@OUTDIR@',
+    '@INPUT@',
+    '-M=pg'
   ],
 )
 
-generated_headers += generated_catalog_headers.to_list()
+#temp code to compatible
+ara_output_files = ['tmp_postgres_oracle.bki']
+ara_output_install = [dir_data]
+ara_generated_catalog_headers = custom_target('ara_generated_catalog_headers',
+  output: ara_output_files,
+  install_dir: ara_output_install,
+  input: input,
+  depend_files: bki_data_f + catalog_pm,
+  build_by_default: true,
+  install: false,
+  command: [
+    perl,
+    files('../../backend/catalog/genbki.pl'),
+    '--include-path=@SOURCE_ROOT@/src/include',
+    '--set-version=' + pg_version_major.to_string(),
+    '--output=@OUTDIR@',
+    '@INPUT@',
+    '-M=oracle'
+  ],
+  depends: [generated_catalog_headers]
+)
 
+# Target for Oracle
+ora_output_files = ['postgres_oracle.bki']
+ora_output_install = [dir_data]
+ora_generated_catalog_headers = custom_target('ora_generated_catalog_headers',
+  output: ora_output_files,
+  install_dir: ora_output_install,
+  input: input,
+  depend_files: bki_data_f + catalog_pm,
+  build_by_default: true,
+  install: true,
+  command: [
+    perl,
+    files('../../backend/catalog/genbki.pl'),
+    '--include-path=@SOURCE_ROOT@/src/include',
+    '--set-version=' + pg_version_major.to_string(),
+    '--output=@OUTDIR@',
+    '@INPUT@',
+    '-M=oracle'
+  ],
+  depends: [ara_generated_catalog_headers]
+)
+
+
+generated_headers += ora_generated_catalog_headers.to_list()
+generated_headers += generated_catalog_headers.to_list()
 # autoconf generates the file there, ensure we get a conflict
 generated_sources_ac += {'src/include/catalog': output_files + ['bki-stamp']}
 

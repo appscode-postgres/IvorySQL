@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/commands/defrem.h
  *
@@ -38,6 +39,11 @@ extern ObjectAddress DefineIndex(ParseState *pstate,
 								 bool skip_build,
 								 bool quiet);
 extern void ExecReindex(ParseState *pstate, const ReindexStmt *stmt, bool isTopLevel);
+extern void ExecOraAlterIndexRebuild(ParseState *pstate,
+									 const OraAlterIndexRebuildStmt *stmt,
+									 bool isTopLevel);
+extern ObjectAddress ExecOraAlterIndexUnusable(ParseState *pstate,
+											   const OraAlterIndexUnusableStmt *stmt);
 extern char *makeObjectName(const char *name1, const char *name2,
 							const char *label);
 extern char *ChooseRelationName(const char *name1, const char *name2,
@@ -58,11 +64,12 @@ extern void GetOperatorFromCompareType(Oid opclass, Oid rhstype, CompareType cmp
 extern ObjectAddress CreateFunction(ParseState *pstate, CreateFunctionStmt *stmt);
 extern void RemoveFunctionById(Oid funcOid);
 extern ObjectAddress AlterFunction(ParseState *pstate, AlterFunctionStmt *stmt);
+extern ObjectAddress CompileFunction(CompileFunctionStmt *stmt);
 extern ObjectAddress CreateCast(CreateCastStmt *stmt);
 extern ObjectAddress CreateTransform(CreateTransformStmt *stmt);
 extern void IsThereFunctionInNamespace(const char *proname, int pronargs,
 									   oidvector *proargtypes, Oid nspOid);
-extern void ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic);
+extern void ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic, ParamListInfo params, DestReceiver *dest);
 extern void ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, DestReceiver *dest);
 extern TupleDesc CallStmtResultDesc(CallStmt *stmt);
 extern Oid	get_transform_oid(Oid type_id, Oid lang_id, bool missing_ok);
@@ -78,7 +85,8 @@ extern void interpret_function_parameter_list(ParseState *pstate,
 											  List **inParameterNames_list,
 											  List **parameterDefaults,
 											  Oid *variadicArgType,
-											  Oid *requiredResultType);
+											  Oid *requiredResultType,
+											  ArrayType **paramtertypeNames);
 
 /* commands/operatorcmds.c */
 extern ObjectAddress DefineOperator(List *names, List *parameters);

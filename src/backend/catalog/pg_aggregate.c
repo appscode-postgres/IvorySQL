@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -18,6 +19,7 @@
 #include "access/table.h"
 #include "catalog/dependency.h"
 #include "catalog/indexing.h"
+#include "catalog/namespace.h"
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_language.h"
 #include "catalog/pg_operator.h"
@@ -648,7 +650,7 @@ AggregateCreate(const char *aggName,
 							 replace,	/* maybe replacement */
 							 false, /* doesn't return a set */
 							 finaltype, /* returnType */
-							 GetUserId(),	/* proowner */
+							 GetNewObjectOwner(aggNamespace),	/* proowner */
 							 INTERNALlanguageId,	/* languageObjectId */
 							 InvalidOid,	/* no validator */
 							 "aggregate_dummy", /* placeholder (no such proc) */
@@ -672,7 +674,10 @@ AggregateCreate(const char *aggName,
 							 PointerGetDatum(NULL), /* proconfig */
 							 supportfn, /* prosupport */
 							 1, /* procost */
-							 0);	/* prorows */
+							 0, /* prorows */
+							 PointerGetDatum(NULL),
+							 NULL);
+
 	procOid = myself.objectId;
 
 	/*

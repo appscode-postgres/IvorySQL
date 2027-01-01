@@ -24,6 +24,7 @@
 #include "utils/datum.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "catalog/pg_proc.h"
 
 
 static void paramlist_parser_setup(ParseState *pstate, void *arg);
@@ -45,6 +46,7 @@ makeParamList(int numParams)
 {
 	ParamListInfo retval;
 	Size		size;
+	int		i;
 
 	size = offsetof(ParamListInfoData, params) +
 		numParams * sizeof(ParamExternData);
@@ -58,6 +60,19 @@ makeParamList(int numParams)
 	retval->parserSetupArg = retval;
 	retval->paramValuesStr = NULL;
 	retval->numParams = numParams;
+	retval->outparamSetup = NULL;
+
+	/* Initialize all parameters to IN mode with typmod -1 */
+	for (i = 0; i < numParams; i++)
+	{
+		retval->params[i].pmode = PROARGMODE_IN;
+		retval->params[i].ptypmod = -1;
+	}
+
+	retval->outctext = NULL;
+	retval->paramnames = NULL;
+	retval->haveout = false;
+	retval->outassigned = false;
 
 	return retval;
 }
@@ -83,6 +98,11 @@ copyParamList(ParamListInfo from)
 		return NULL;
 
 	retval = makeParamList(from->numParams);
+
+	retval->outparamSetup = from->outparamSetup; /* handle OUT parameters */
+	retval->haveout = from->haveout;
+	retval->outctext = from->outctext;
+	retval->paramnames = from->paramnames;
 
 	for (int i = 0; i < from->numParams; i++)
 	{

@@ -7,6 +7,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/bin/pg_dump/dumputils.c
  *
@@ -511,7 +512,9 @@ do { \
 		CONVERT_PRIV('w', "UPDATE");
 	}
 	else if (strcmp(type, "FUNCTION") == 0 ||
-			 strcmp(type, "FUNCTIONS") == 0)
+			strcmp(type, "FUNCTIONS") == 0 ||
+			 strcmp(type, "PACKAGE") == 0 ||
+			 strcmp(type, "PACKAGES") == 0)
 		CONVERT_PRIV('X', "EXECUTE");
 	else if (strcmp(type, "PROCEDURE") == 0 ||
 			 strcmp(type, "PROCEDURES") == 0)

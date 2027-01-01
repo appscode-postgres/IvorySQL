@@ -1,3 +1,4 @@
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 2022-2026, PostgreSQL Global Development Group
 
 # libraries that other subsystems might depend upon first, in their respective
@@ -14,7 +15,6 @@ subdir('pl')
 subdir('interfaces')
 
 subdir('tools/pg_bsd_indent')
-
 
 ### Generate a Makefile.global that's complete enough for PGXS to work.
 #

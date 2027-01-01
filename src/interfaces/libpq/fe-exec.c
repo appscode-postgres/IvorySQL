@@ -77,11 +77,8 @@ static int	PQsendQueryGuts(PGconn *conn,
 							int resultFormat);
 static void parseInput(PGconn *conn);
 static PGresult *getCopyResult(PGconn *conn, ExecStatusType copytype);
-static bool PQexecStart(PGconn *conn);
-static PGresult *PQexecFinish(PGconn *conn);
 static int	PQsendTypedCommand(PGconn *conn, char command, char type,
 							   const char *target);
-static int	check_field_number(const PGresult *res, int field_num);
 static void pqPipelineProcessQueue(PGconn *conn);
 static int	pqPipelineSyncInternal(PGconn *conn, bool immediate_flush);
 static int	pqPipelineFlush(PGconn *conn);
@@ -1459,7 +1456,7 @@ PQsendQueryInternal(PGconn *conn, const char *query, bool newQuery)
 	if (conn->pipelineStatus != PQ_PIPELINE_OFF)
 	{
 		libpq_append_conn_error(conn, "%s not allowed in pipeline mode",
-								"PQsendQuery");
+						  "PQsendQuery");
 		return 0;
 	}
 
@@ -1527,7 +1524,7 @@ PQsendQueryParams(PGconn *conn,
 	if (nParams < 0 || nParams > PQ_QUERY_PARAM_MAX_LIMIT)
 	{
 		libpq_append_conn_error(conn, "number of parameters must be between 0 and %d",
-								PQ_QUERY_PARAM_MAX_LIMIT);
+						   PQ_QUERY_PARAM_MAX_LIMIT);
 		return 0;
 	}
 
@@ -1573,7 +1570,7 @@ PQsendPrepare(PGconn *conn,
 	if (nParams < 0 || nParams > PQ_QUERY_PARAM_MAX_LIMIT)
 	{
 		libpq_append_conn_error(conn, "number of parameters must be between 0 and %d",
-								PQ_QUERY_PARAM_MAX_LIMIT);
+						   PQ_QUERY_PARAM_MAX_LIMIT);
 		return 0;
 	}
 
@@ -1667,7 +1664,7 @@ PQsendQueryPrepared(PGconn *conn,
 	if (nParams < 0 || nParams > PQ_QUERY_PARAM_MAX_LIMIT)
 	{
 		libpq_append_conn_error(conn, "number of parameters must be between 0 and %d",
-								PQ_QUERY_PARAM_MAX_LIMIT);
+						   PQ_QUERY_PARAM_MAX_LIMIT);
 		return 0;
 	}
 
@@ -2147,9 +2144,10 @@ PQgetResult(PGconn *conn)
 
 			/*
 			 * We're about to return the NULL that terminates the round of
-			 * results from the current query; prepare to send the results of
-			 * the next query, if any, when we're called next.  If there's no
-			 * next element in the command queue, this gets us in IDLE state.
+			 * results from the current query; prepare to send the results
+			 * of the next query, if any, when we're called next.  If there's
+			 * no next element in the command queue, this gets us in IDLE
+			 * state.
 			 */
 			pqPipelineProcessQueue(conn);
 			res = NULL;			/* query is complete */
@@ -2357,7 +2355,7 @@ PQexecPrepared(PGconn *conn,
 /*
  * Common code for PQexec and sibling routines: prepare to send command
  */
-static bool
+bool
 PQexecStart(PGconn *conn)
 {
 	PGresult   *result;
@@ -2423,7 +2421,7 @@ PQexecStart(PGconn *conn)
 /*
  * Common code for PQexec and sibling routines: wait for command result
  */
-static PGresult *
+PGresult *
 PQexecFinish(PGconn *conn)
 {
 	PGresult   *result;
@@ -3222,7 +3220,6 @@ pqPipelineProcessQueue(PGconn *conn)
 			return;
 
 		case PGASYNC_IDLE:
-
 			/*
 			 * If we're in IDLE mode and there's some command in the queue,
 			 * get us into PIPELINE_IDLE mode and process normally.  Otherwise
@@ -3537,7 +3534,7 @@ PQbinaryTuples(const PGresult *res)
  * Return true if OK, false if not
  */
 
-static int
+int
 check_field_number(const PGresult *res, int field_num)
 {
 	if (!res)
@@ -3552,7 +3549,7 @@ check_field_number(const PGresult *res, int field_num)
 	return true;
 }
 
-static int
+int
 check_tuple_field_number(const PGresult *res,
 						 int tup_num, int field_num)
 {

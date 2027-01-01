@@ -19,6 +19,7 @@
 
 #include "common/connect.h"
 #include "common/string.h"
+#include "oracle_fe_utils/ora_string_utils.h"
 #include "connectdb.h"
 #include "parallel.h"
 #include "pg_backup_archiver.h"
@@ -90,6 +91,10 @@ ReconnectToServer(ArchiveHandle *AH, const char *dbname)
 	AH->connection = NULL;		/* dodge error check in ConnectDatabaseAhx */
 
 	ConnectDatabaseAhx((Archive *) AH, &ropt->cparams, true);
+
+	/* old archives of an Oracle-mode cluster depend on the port */
+	if (AH->public.oraclemode == NULL)
+		getDbCompatibleMode(AH->connection);
 
 	PQfinish(oldConn);
 }

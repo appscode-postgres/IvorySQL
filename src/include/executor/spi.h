@@ -40,6 +40,7 @@ typedef struct SPIPrepareOptions
 	void	   *parserSetupArg;
 	RawParseMode parseMode;
 	int			cursorOptions;
+	int			lob_references; /* as in RawStmt */
 } SPIPrepareOptions;
 
 /* Optional arguments for SPI_execute[_plan]_extended */
@@ -52,6 +53,7 @@ typedef struct SPIExecuteOptions
 	uint64		tcount;
 	DestReceiver *dest;
 	ResourceOwner owner;
+	int			lob_references; /* as in RawStmt, if src is given */
 } SPIExecuteOptions;
 
 /* Optional arguments for SPI_cursor_parse_open */
@@ -60,6 +62,7 @@ typedef struct SPIParseOpenOptions
 	ParamListInfo params;
 	int			cursorOptions;
 	bool		read_only;
+	int			lob_references; /* as in RawStmt */
 } SPIParseOpenOptions;
 
 /* Plans are opaque structs for standard users of SPI */
@@ -170,6 +173,8 @@ extern void SPI_pfree(void *pointer);
 extern Datum SPI_datumTransfer(Datum value, bool typByVal, int typLen);
 extern void SPI_freetuple(HeapTuple tuple);
 extern void SPI_freetuptable(SPITupleTable *tuptable);
+extern void SPI_reassign_tuptables(SubTransactionId subid,
+								   SubTransactionId newSubid);
 
 extern Portal SPI_cursor_open(const char *name, SPIPlanPtr plan,
 							  const Datum *Values, const char *Nulls, bool read_only);
@@ -195,6 +200,23 @@ extern int	SPI_unregister_relation(const char *name);
 extern int	SPI_register_trigger_data(TriggerData *tdata);
 
 extern void SPI_start_transaction(void);
+
+/*
+ * For a PL that can call SPI_commit() and SPI_rollback() in subtransactions.
+ * It has to end them before, and can begin them again in the new transaction.
+ * It tells SPI their old and new IDs with SPI_renew_subids().
+ */
+typedef struct SPIRenewSubXacts
+{
+	bool		(*allowed) (void);	/* are all subtransactions of this kind? */
+	void		(*end) (void);	/* commit them all */
+	void		(*begin) (void);
+} SPIRenewSubXacts;
+
+extern PGDLLIMPORT const SPIRenewSubXacts *SPI_renew_subxacts;
+extern void SPI_renew_subids(int n, const SubTransactionId *oldids,
+							 const SubTransactionId *newids);
+
 extern void SPI_commit(void);
 extern void SPI_commit_and_chain(void);
 extern void SPI_rollback(void);
@@ -203,5 +225,11 @@ extern void SPI_rollback_and_chain(void);
 extern void AtEOXact_SPI(bool isCommit);
 extern void AtEOSubXact_SPI(bool isCommit, SubTransactionId mySubid);
 extern bool SPI_inside_nonatomic_context(void);
+
+extern int SPI_get_connected(void);
+extern void SPI_remember_func(void *func);
+extern void *SPI_get_func(int level);
+extern MemoryContext SPI_get_proccxt(int level);
+extern MemoryContext Ora_spi_saved_memorycontext(void);
 
 #endif							/* SPI_H */

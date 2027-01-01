@@ -41,6 +41,29 @@ CREATE [ OR REPLACE ] [ CONSTRAINT ] TRIGGER <replaceable class="parameter">name
     UPDATE [ OF <replaceable class="parameter">column_name</replaceable> [, ... ] ]
     DELETE
     TRUNCATE
+
+<phrase>in <productname>Oracle</productname> mode also, see <xref linkend="sql-createtrigger-oracle"/>:</phrase>
+
+CREATE [ OR REPLACE ] TRIGGER <replaceable class="parameter">name</replaceable> { BEFORE | AFTER | INSTEAD OF | FOR } { <replaceable class="parameter">event</replaceable> [ OR ... ] }
+    ON <replaceable class="parameter">table_name</replaceable>
+    [ REFERENCING { { OLD | NEW } [ TABLE ] [ AS ] <replaceable class="parameter">name</replaceable> } [ ... ] ]
+    [ FOR EACH { ROW | STATEMENT } ]
+    [ { FOLLOWS | PRECEDES } <replaceable class="parameter">trigger_name</replaceable> [, ...] ] [ ENABLE | DISABLE ]
+    [ WHEN ( <replaceable class="parameter">condition</replaceable> ) ]
+    { <replaceable class="parameter">plsql_block</replaceable> | CALL <replaceable class="parameter">procedure_call</replaceable> | <replaceable class="parameter">compound_trigger</replaceable> }
+
+<phrase>where <replaceable class="parameter">compound_trigger</replaceable> is:</phrase>
+
+COMPOUND TRIGGER
+    [ <replaceable class="parameter">declarations</replaceable> ]
+    { <replaceable class="parameter">timing_point</replaceable> IS [ <replaceable class="parameter">declarations</replaceable> ]
+      BEGIN <replaceable class="parameter">statements</replaceable> [ EXCEPTION <replaceable class="parameter">handlers</replaceable> ]
+      END <replaceable class="parameter">timing_point</replaceable>; } [ ... ]
+END [ <replaceable class="parameter">name</replaceable> ];
+
+<phrase>and <replaceable class="parameter">timing_point</replaceable> is:</phrase>
+
+    { BEFORE | AFTER } { STATEMENT | EACH ROW } | INSTEAD OF EACH ROW
 </synopsis>
  </refsynopsisdiv>
 
@@ -590,6 +613,94 @@ UPDATE OF <replaceable>column_name1</replaceable> [, <replaceable>column_name2</
    There are a few built-in trigger functions that can be used to
    solve common problems without having to write your own trigger code;
    see <xref linkend="functions-trigger"/>.
+  </para>
+ </refsect1>
+
+ <refsect1 id="sql-createtrigger-oracle">
+  <title>Triggers in Oracle Mode</title>
+
+  <para>
+   In <productname>Oracle</productname> mode, a trigger can have a
+   <application>PL/iSQL</application> block as its body instead of the name of a
+   function.  It refers to the rows as <literal>:NEW</literal> and
+   <literal>:OLD</literal>, or with the names of the
+   <literal>REFERENCING</literal> clause.  It runs with the rights of the owner
+   of the table.  The body can also be <literal>CALL</literal> and a
+   procedure with its arguments.
+  </para>
+
+  <para>
+   An <literal>AFTER</literal> trigger <literal>FOR EACH ROW</literal> with such
+   a body fires right after each row is changed, and not at the end of the
+   statement like one with a function.  So variables of a package have the
+   values that <literal>BEFORE</literal> triggers have set for the same row.
+   Queries in such a trigger see the rows that the statement has changed so far,
+   while <productname>Oracle</productname> raises the error ORA-04091.  Triggers
+   with a transition table still fire at the end of the statement.
+  </para>
+
+  <para>
+   A compound trigger, which has <literal>FOR</literal> instead of a time, runs
+   different code at several points.  The declarations before the first section
+   belong to all sections.  These variables are initialized when the first
+   section runs, and last until the end of the statement that fired the
+   trigger, whether it succeeds or not.  Each statement has its own ones, even if
+   the trigger itself executes a statement that fires the same trigger again.
+   Only the sections for each row can use <literal>:NEW</literal> and
+   <literal>:OLD</literal>, and the <literal>WHEN</literal> clause only applies to
+   these.  <literal>INSTEAD OF EACH ROW</literal> is for views, where it can be
+   combined with the sections for the statement.  Every section can occur only
+   once.  Compound triggers cannot fire for <command>TRUNCATE</command>, and
+   cannot have transition tables.
+  </para>
+
+  <para>
+   If a statement does more than one operation, like <command>MERGE</command> or
+   <command>INSERT</command> with <literal>ON CONFLICT DO UPDATE</literal>, the
+   sections for the statement run once for each of these, with the same variables.
+   If cascading foreign keys change more rows after the <literal>AFTER
+   STATEMENT</literal> section ran, that counts as a new statement: the trigger
+   starts again with new variables.  If a compound trigger is on a partitioned
+   table, the sections for the statement only run if the statement names that
+   table, not if it names a partition.  <literal>FORALL</literal> in
+   <application>PL/iSQL</application> executes a statement for every element, so
+   the sections for the statement run for each of them as well.
+  </para>
+
+  <para>
+   Triggers of the same kind fire in the order of their names.
+   <literal>FOLLOWS</literal> makes a trigger fire after the named ones, and
+   <literal>PRECEDES</literal> before them.  These must be on the same table and
+   fire at the same point for at least one section.  If a named trigger is
+   dropped, its name stays in the clause, and counts again if a trigger with
+   this name is created later.  <productname>Oracle</productname> allows
+   <literal>PRECEDES</literal> only for crossedition triggers.
+  </para>
+
+  <para>
+   This trigger records all changes of salaries with one statement:
+<programlisting>
+CREATE TRIGGER log_salaries FOR UPDATE OF salary ON employees
+COMPOUND TRIGGER
+  TYPE log_t IS TABLE OF salary_log%ROWTYPE INDEX BY PLS_INTEGER;
+  entries log_t;
+
+  AFTER EACH ROW IS
+    i PLS_INTEGER := entries.COUNT + 1;
+  BEGIN
+    entries(i).employee_id := :NEW.id;
+    entries(i).old_salary := :OLD.salary;
+    entries(i).new_salary := :NEW.salary;
+  END AFTER EACH ROW;
+
+  AFTER STATEMENT IS
+  BEGIN
+    FORALL i IN 1 .. entries.COUNT
+      INSERT INTO salary_log VALUES entries(i);
+  END AFTER STATEMENT;
+END log_salaries;
+/
+</programlisting>
   </para>
  </refsect1>
 

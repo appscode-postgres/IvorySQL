@@ -1,6 +1,7 @@
 /*
  *	pg_upgrade.h
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *	Copyright (c) 2010-2026, PostgreSQL Global Development Group
  *	src/bin/pg_upgrade/pg_upgrade.h
  */
@@ -18,6 +19,7 @@
 
 /* Use port in the private/dynamic port number range */
 #define DEF_PGUPORT			50432
+#define DEF_ORAUPORT		50433
 
 #define MAX_STRING			1024
 #define QUERY_ALLOC			8192
@@ -46,6 +48,8 @@
 #define INTERNAL_LOG_FILE	"pg_upgrade_internal.log"
 
 extern char *output_files[];
+
+extern bool pg_cluster_within_oracle_mode;
 
 /*
  * WIN32 files do not accept writes from multiple processes
@@ -137,6 +141,12 @@ extern char *output_files[];
  * commit 44fe30fdab6746a287163e7cc093fd36cda8eb92
  */
 #define DEFAULT_CHAR_SIGNEDNESS_CAT_VER 202502212
+
+/*
+ * B-tree indexes on character and on the interval types of Oracle mode don't
+ * use deduplication since this catalog version, see char_indexes.c
+ */
+#define CHAR_DEDUPLICATION_CAT_VER 202701072
 
 /*
  * Each relation is represented by a relinfo structure.
@@ -258,6 +268,7 @@ typedef struct
 	bool		date_is_int;
 	bool		float8_pass_by_value;
 	uint32		data_checksum_version;
+	bool		database_mode_is_oracle;
 	bool		default_char_signedness;
 } ControlData;
 
@@ -305,6 +316,7 @@ typedef struct
 								 * -o */
 	char	   *sockdir;		/* directory for Unix Domain socket, if any */
 	unsigned short port;		/* port number where postmaster is waiting */
+	unsigned short oraport;		/* port number where postmaster is waiting for oracle mode */
 	uint32		major_version;	/* PG_VERSION of cluster */
 	char	   *major_version_str;	/* string PG_VERSION of cluster */
 	uint32		bin_version;	/* version returned from pg_ctl */
@@ -511,6 +523,13 @@ void		report_extension_updates(ClusterInfo *cluster);
 
 /* multixact_rewrite.c */
 MultiXactOffset rewrite_multixacts(MultiXactId from_multi, MultiXactId to_multi);
+
+/* char_indexes.c */
+void		check_for_char_indexes(ClusterInfo *cluster, bool check_mode);
+
+/* number_text.c */
+void		check_for_number_text(ClusterInfo *cluster);
+void		invalidate_number_text(ClusterInfo *cluster);
 
 /* parallel.c */
 void		parallel_exec_prog(const char *log_file, const char *opt_log_file,

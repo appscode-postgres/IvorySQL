@@ -548,7 +548,7 @@ psql_scan_slash_command(PsqlScanState state)
  * need to worry about flushing remaining input.
  */
 char *
-psql_scan_slash_option(PsqlScanState state,
+pg_psql_scan_slash_option(PsqlScanState state,
 					   enum slash_option_type type,
 					   char *quote,
 					   bool semicolon)
@@ -745,6 +745,22 @@ psql_scan_get_lex_state(PsqlScanState state)
 	lex_state->init_idents_count = state->init_idents_count;
 	memcpy(lex_state->init_idents, state->init_idents,
 		   sizeof(lex_state->init_idents));
+
+	/* the lexer for Oracle mode has some more */
+	lex_state->cancel_semicolon_terminator = state->cancel_semicolon_terminator;
+	lex_state->in_condition = state->in_condition;
+	lex_state->token_count = state->token_count;
+	lex_state->anonymous_label_start = state->anonymous_label_start;
+	lex_state->anonymous_label_ident = state->anonymous_label_ident;
+	lex_state->anonymous_label_end = state->anonymous_label_end;
+	lex_state->maybe_anonymous_declare_start = state->maybe_anonymous_declare_start;
+	lex_state->token_cursor_idx = state->token_cursor_idx;
+	lex_state->maybe_anonymous_begin_start = state->maybe_anonymous_begin_start;
+	lex_state->trigger_on_seen = state->trigger_on_seen;
+	lex_state->ora_plsql_expect_end_symbol = state->ora_plsql_expect_end_symbol;
+	lex_state->copy_idents_count = state->copy_idents_count;
+	memcpy(lex_state->copy_idents, state->copy_idents,
+		   sizeof(lex_state->copy_idents));
 	return lex_state;
 }
 
@@ -761,6 +777,22 @@ psql_scan_set_lex_state(PsqlScanState state,
 	state->init_idents_count = lex_state->init_idents_count;
 	memcpy(state->init_idents, lex_state->init_idents,
 		   sizeof(state->init_idents));
+
+	/* the lexer for Oracle mode has some more */
+	state->cancel_semicolon_terminator = lex_state->cancel_semicolon_terminator;
+	state->in_condition = lex_state->in_condition;
+	state->token_count = lex_state->token_count;
+	state->anonymous_label_start = lex_state->anonymous_label_start;
+	state->anonymous_label_ident = lex_state->anonymous_label_ident;
+	state->anonymous_label_end = lex_state->anonymous_label_end;
+	state->maybe_anonymous_declare_start = lex_state->maybe_anonymous_declare_start;
+	state->token_cursor_idx = lex_state->token_cursor_idx;
+	state->maybe_anonymous_begin_start = lex_state->maybe_anonymous_begin_start;
+	state->trigger_on_seen = lex_state->trigger_on_seen;
+	state->ora_plsql_expect_end_symbol = lex_state->ora_plsql_expect_end_symbol;
+	state->copy_idents_count = lex_state->copy_idents_count;
+	memcpy(state->copy_idents, lex_state->copy_idents,
+		   sizeof(state->copy_idents));
 }
 
 /*

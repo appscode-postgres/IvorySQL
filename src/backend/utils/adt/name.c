@@ -26,6 +26,7 @@
 #include "libpq/pqformat.h"
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
+#include "parser/scansup.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
@@ -269,6 +270,29 @@ Datum
 session_user(PG_FUNCTION_ARGS)
 {
 	PG_RETURN_DATUM(DirectFunctionCall1(namein, CStringGetDatum(GetUserNameFromId(GetSessionUserId(), false))));
+}
+
+/*
+ * ora_user
+ *		USER of Oracle: the name of the user in the case in which Oracle and
+ *		the dictionary views show it, i.e. in upper case unless it was quoted.
+ *
+ * In Oracle, USER is the user who has logged in, also in a routine that runs
+ * as its owner, unlike CURRENT_USER.  So ignore the local change of the user
+ * there.  It is not ignored in operations like REFRESH MATERIALIZED VIEW,
+ * whose result must not depend on who does them.
+ */
+Datum
+ora_user(PG_FUNCTION_ARGS)
+{
+	Oid			userid = GetUserId();
+	char	   *name;
+
+	if (InLocalUserIdChange() && !InSecurityRestrictedOperation())
+		userid = GetOuterUserId();
+	name = GetUserNameFromId(userid, false);
+
+	PG_RETURN_TEXT_P(cstring_to_text(identifier_case_transform(name, strlen(name))));
 }
 
 

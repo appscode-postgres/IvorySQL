@@ -23,8 +23,8 @@
 #define DEFAULT_EDITOR_LINENUMBER_ARG "+"
 #endif
 
-#define DEFAULT_PROMPT1 "%/%R%x%# "
-#define DEFAULT_PROMPT2 "%/%R%x%# "
+#define DEFAULT_PROMPT1 "%o%/%R%x%# "
+#define DEFAULT_PROMPT2 "%o%/%R%x%# "
 #define DEFAULT_PROMPT3 ">> "
 
 #define DEFAULT_WATCH_INTERVAL "2"
@@ -145,6 +145,7 @@ typedef struct _psqlSettings
 	uint64		stmt_lineno;	/* line number inside the current statement */
 
 	bool		timing;			/* enable timing of all queries */
+	bool		show_invisible_columns; /* SQL*Plus COLINVISIBLE setting */
 
 	FILE	   *logfile;		/* session log file handle */
 
@@ -169,6 +170,7 @@ typedef struct _psqlSettings
 	bool		singlestep;
 	bool		hide_compression;
 	bool		hide_tableam;
+	bool		execute_run_prepare;
 	int			fetch_count;
 	int			histsize;
 	int			ignoreeof;

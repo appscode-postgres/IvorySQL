@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -30,6 +31,7 @@
 #include "tcop/tcopprot.h"
 #include "utils/acl.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_lob.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 
@@ -156,6 +158,8 @@ fetch_fp_info(Oid func_id, struct fp_info *fip)
 	fip->namespace = pp->pronamespace;
 	fip->rettype = pp->prorettype;
 	memcpy(fip->argtypes, pp->proargtypes.values, pp->pronargs * sizeof(Oid));
+	repl_func_real_argtype(func_htp, fip->argtypes, pp->pronargs);
+	fip->rettype = get_func_real_rettype(func_htp);
 	strlcpy(fip->fname, NameStr(pp->proname), NAMEDATALEN);
 
 	ReleaseSysCache(func_htp);
@@ -212,6 +216,7 @@ HandleFunctionRequest(StringInfo msgBuf)
 	 * Now that we know we are in a valid transaction, set snapshot in case
 	 * needed by function itself or one of the datatype I/O routines.
 	 */
+	OraLobFlush();
 	PushActiveSnapshot(GetTransactionSnapshot());
 
 	/*

@@ -85,27 +85,59 @@ pg_restore = executable('pg_restore',
 )
 bin_targets += pg_restore
 
+pg_dump_test_env = {
+  'GZIP_PROGRAM': gzip.found() ? gzip.full_path() : '',
+  'TAR': tar.found() ? tar.full_path() : '',
+  'LZ4': program_lz4.found() ? program_lz4.full_path() : '',
+  'ZSTD': program_zstd.found() ? program_zstd.full_path() : '',
+  'with_icu': icu.found() ? 'yes' : 'no',
+}
+
+pg_dump_tests = [
+  't/001_basic.pl',
+  't/002_pg_dump.pl',
+  't/003_pg_dump_with_server.pl',
+  't/004_pg_dump_parallel.pl',
+  't/005_pg_dump_filterfile.pl',
+  't/006_pg_dump_compress.pl',
+  't/010_dump_connstr.pl',
+  't/011_restore.pl',
+]
+
 tests += {
   'name': 'pg_dump',
   'sd': meson.current_source_dir(),
   'bd': meson.current_build_dir(),
   'tap': {
-    'env': {
-      'GZIP_PROGRAM': gzip.found() ? gzip.full_path() : '',
-      'TAR': tar.found() ? tar.full_path() : '',
-      'LZ4': program_lz4.found() ? program_lz4.full_path() : '',
-      'ZSTD': program_zstd.found() ? program_zstd.full_path() : '',
-      'with_icu': icu.found() ? 'yes' : 'no',
-    },
-    'tests': [
-      't/001_basic.pl',
-      't/002_pg_dump.pl',
-      't/003_pg_dump_with_server.pl',
-      't/004_pg_dump_parallel.pl',
-      't/005_pg_dump_filterfile.pl',
-      't/006_pg_dump_compress.pl',
-      't/010_dump_connstr.pl',
-      't/011_restore.pl',
+    'env': pg_dump_test_env,
+    'tests': pg_dump_tests,
+  },
+}
+
+# Like "make oracle-check", run the same tests on a cluster in Oracle mode, too.
+tests += {
+  'name': 'pg_dump',
+  'sd': meson.current_source_dir(),
+  'bd': meson.current_build_dir(),
+  'oracle': true,
+  'tap': {
+    'env': pg_dump_test_env,
+    'tests': pg_dump_tests + [
+      't/oracle/001_pg_dump_ora_specific.pl',
+      't/oracle/002_force_view.pl',
+      't/oracle/002_ref_type_dump.pl',
+      't/oracle/003_ref_safety.pl',
+      't/oracle/003_rowid_index.pl',
+      't/oracle/004_rowid_restore.pl',
+      't/oracle/005_synonym.pl',
+      't/oracle/006_nls_formats.pl',
+      't/oracle/006_trigger.pl',
+      't/oracle/007_round_trip.pl',
+      't/oracle/008_definer_names.pl',
+      't/oracle/009_package_rights.pl',
+      't/oracle/010_schema_owner.pl',
+      't/oracle/011_system_privileges.pl',
+      't/oracle/012_rowid_copy.pl',
     ],
   },
 }

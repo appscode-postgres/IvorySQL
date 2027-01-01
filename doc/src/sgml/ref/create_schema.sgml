@@ -64,6 +64,13 @@ CREATE SCHEMA IF NOT EXISTS AUTHORIZATION <replaceable class="parameter">role_sp
    schema, except that if the <literal>AUTHORIZATION</literal> clause is used,
    all the created objects will be owned by that user.
   </para>
+
+  <para>
+   In Oracle mode, <command>CREATE USER</command> creates a schema for the user.
+   Then <command>CREATE SCHEMA AUTHORIZATION</command>
+   <replaceable class="parameter">user_name</replaceable> without a schema name
+   creates the objects in this schema, as in Oracle.
+  </para>
  </refsect1>
 
  <refsect1>

@@ -13,6 +13,8 @@
 #ifndef VARIABLES_H
 #define VARIABLES_H
 
+#include "fe_utils/psqlscan_int.h"
+
 /*
  * Variables can be given "assign hook" functions.  The assign hook can
  * prevent invalid values from being assigned, and can update internal C
@@ -54,21 +56,45 @@ typedef bool (*VariableAssignHook) (const char *newval);
 typedef char *(*VariableSubstituteHook) (char *newval);
 
 /*
- * Data structure representing one variable.
+ * Variable Types
+ * 
+ * Differentiates between native PostgreSQL shell variables and
+ * Oracle SQL*Plus bind variables.
+ */
+typedef enum
+{
+	PSQL_SHELL_VAR,		/* Native Postgres shell variables */
+	PSQL_BIND_VAR,		/* Oracle SQL*PLUS bind variables */
+	PSQL_UNKNOWN_VAR	/* Currently used for the header of variable list */
+} PsqlVarKind;
+
+/*
+ * Variable Data Structure
  *
- * Note: if value == NULL then the variable is logically unset, but we are
- * keeping the struct around so as not to forget about its hook function(s).
+ * Represents a single variable in the repository.
+ *
+ * Note: For shell variables, value == NULL indicates the variable is logically
+ *       unset, but we keep the struct to preserve hook functions.
+ *
+ * Side Effect: Shell variables and bind variables cannot share names because
+ *              we cannot determine the variable type by name alone when
+ *              referenced by a colon prefix.
  */
 struct _variable
 {
-	char	   *name;
-	char	   *value;
-	VariableSubstituteHook substitute_hook;
-	VariableAssignHook assign_hook;
-	struct _variable *next;
+    char                   *name;             /* Variable name */
+    char                   *value;            /* Variable value (NULL = unset) */
+    PsqlVarKind             varkind;          /* Variable type */
+    
+    /* Fields specific to bind variables */
+    Oid                     typoid;           /* Type OID for bind variables */
+    int                     typmod;           /* Type modifier for bind variables */
+    VariableSubstituteHook  substitute_hook;  /* Value substitution hook */
+    VariableAssignHook      assign_hook;      /* Value assignment hook */
+    struct _variable       *next;             /* Next variable in linked list */
 };
 
-/* Data structure representing a set of variables */
+/* Variable space - a collection of variables */
 typedef struct _variable *VariableSpace;
 
 
@@ -96,5 +122,14 @@ void		SetVariableHooks(VariableSpace space, const char *name,
 bool		VariableHasHook(VariableSpace space, const char *name);
 
 void		PsqlVarEnumError(const char *name, const char *value, const char *suggestions);
+
+bool		SetBindVariable(VariableSpace space, const char *name, 
+							const int typoid, const int typmod,
+							const char *initval, bool notnull);
+void		ListBindVariables(VariableSpace space, const char *name);
+void		PrintBindVariables(VariableSpace space, print_list *bvlist);
+bool		AssignBindVariable(VariableSpace space, const char *name, const char *value);
+bool		ValidBindVariableName(const char *name);
+struct _variable *BindVariableExist(VariableSpace space, const char *name);
 
 #endif							/* VARIABLES_H */

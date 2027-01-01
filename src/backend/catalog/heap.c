@@ -53,6 +53,7 @@
 #include "catalog/pg_partitioned_table.h"
 #include "catalog/pg_statistic.h"
 #include "catalog/pg_subscription_rel.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_type.h"
 #include "catalog/storage.h"
@@ -77,6 +78,8 @@
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
+#include "utils/ora_compatible.h"
+#include "utils/guc.h"
 
 
 /* Potentially set by pg_upgrade_support functions */
@@ -103,7 +106,8 @@ static ObjectAddress AddNewRelationType(const char *typeName,
 										char new_rel_kind,
 										Oid ownerid,
 										Oid new_row_type,
-										Oid new_array_type);
+										Oid new_array_type,
+										bool is_object);
 static void RelationRemoveInheritance(Oid relid);
 static Oid	StoreRelCheck(Relation rel, const char *ccname, Node *expr,
 						  bool is_enforced, bool is_validated, bool is_local,
@@ -228,7 +232,25 @@ static const FormData_pg_attribute a6 = {
 	.attislocal = true,
 };
 
-static const FormData_pg_attribute *const SysAtt[] = {&a1, &a2, &a3, &a4, &a5, &a6};
+/*
+ * Oracle-compatible ROWID pseudo-column.
+ * This system column provides a unique identifier for each row,
+ * compatible with Oracle's ROWID functionality.
+ */
+static const FormData_pg_attribute a7 = {
+   .attname = {"rowid"},
+   .atttypid = ROWIDOID,
+   .attlen = -1,
+   .attnum = RowIdAttributeNumber,
+   .atttypmod = -1,
+   .attbyval = false,
+   .attalign = TYPALIGN_SHORT,
+   .attstorage = TYPSTORAGE_PLAIN,
+   .attnotnull = true,
+   .attislocal = true,
+};
+
+static const FormData_pg_attribute *const SysAtt[] = {&a1, &a2, &a3, &a4, &a5, &a6, &a7};
 
 /*
  * This function returns a Form_pg_attribute pointer for a system attribute.
@@ -325,6 +347,8 @@ heap_create(const char *relname,
 				 errmsg("permission denied to create \"%s.%s\"",
 						get_namespace_name(relnamespace), relname),
 				 errdetail("System catalog modifications are currently disallowed.")));
+
+	SynonymCheckNewObject(relname, relnamespace);
 
 	*relfrozenxid = InvalidTransactionId;
 	*relminmxid = InvalidMultiXactId;
@@ -478,6 +502,9 @@ CheckAttributeNamesTypes(TupleDesc tupdesc, char relkind,
 		for (i = 0; i < natts; i++)
 		{
 			Form_pg_attribute attr = TupleDescAttr(tupdesc, i);
+
+			if (strcmp(NameStr(attr->attname), "rowid") == 0 && compatible_db != ORA_PARSER)
+				continue;
 
 			if (SystemAttributeByName(NameStr(attr->attname)) != NULL)
 				ereport(ERROR,
@@ -797,6 +824,7 @@ InsertPgAttributeTuples(Relation pg_attribute_rel,
 		slot[slotCount]->tts_values[Anum_pg_attribute_attlen - 1] = Int16GetDatum(attrs->attlen);
 		slot[slotCount]->tts_values[Anum_pg_attribute_attnum - 1] = Int16GetDatum(attrs->attnum);
 		slot[slotCount]->tts_values[Anum_pg_attribute_atttypmod - 1] = Int32GetDatum(attrs->atttypmod);
+		slot[slotCount]->tts_values[Anum_pg_attribute_attisinvisible - 1] = BoolGetDatum(attrs->attisinvisible);
 		slot[slotCount]->tts_values[Anum_pg_attribute_attndims - 1] = Int16GetDatum(attrs->attndims);
 		slot[slotCount]->tts_values[Anum_pg_attribute_attbyval - 1] = BoolGetDatum(attrs->attbyval);
 		slot[slotCount]->tts_values[Anum_pg_attribute_attalign - 1] = CharGetDatum(attrs->attalign);
@@ -980,7 +1008,7 @@ AddNewAttributeTuples(Oid new_rel_oid,
 	{
 		TupleDesc	td;
 
-		td = CreateTupleDesc(lengthof(SysAtt), (FormData_pg_attribute **) &SysAtt);
+		td = CreateTupleDescWithRowId(lengthof(SysAtt), (FormData_pg_attribute **) &SysAtt, tupdesc->tdhasrowid, true);
 
 		InsertPgAttributeTuples(rel, td, new_rel_oid, NULL, indstate);
 		FreeTupleDesc(td);
@@ -1253,6 +1281,7 @@ InsertPgClassTuple(Relation pg_class_desc,
 	values[Anum_pg_class_relkind - 1] = CharGetDatum(rd_rel->relkind);
 	values[Anum_pg_class_relnatts - 1] = Int16GetDatum(rd_rel->relnatts);
 	values[Anum_pg_class_relchecks - 1] = Int16GetDatum(rd_rel->relchecks);
+	values[Anum_pg_class_relhasrowid - 1] = BoolGetDatum(rd_rel->relhasrowid);
 	values[Anum_pg_class_relhasrules - 1] = BoolGetDatum(rd_rel->relhasrules);
 	values[Anum_pg_class_relhastriggers - 1] = BoolGetDatum(rd_rel->relhastriggers);
 	values[Anum_pg_class_relrowsecurity - 1] = BoolGetDatum(rd_rel->relrowsecurity);
@@ -1357,7 +1386,8 @@ AddNewRelationType(const char *typeName,
 				   char new_rel_kind,
 				   Oid ownerid,
 				   Oid new_row_type,
-				   Oid new_array_type)
+				   Oid new_array_type,
+				   bool is_object)
 {
 	return
 		TypeCreate(new_row_type,	/* optional predetermined OID */
@@ -1391,7 +1421,9 @@ AddNewRelationType(const char *typeName,
 				   -1,			/* typmod */
 				   0,			/* array dimensions for typBaseType */
 				   false,		/* Type NOT NULL */
-				   InvalidOid); /* rowtypes never have a collation */
+				   InvalidOid, /* rowtypes never have a collation */
+				   is_object,
+				   TYPCOLL_NONE, -1, false); /* Oracle object type */
 }
 
 /* --------------------------------
@@ -1421,6 +1453,7 @@ AddNewRelationType(const char *typeName,
  *	allow_system_table_mods: true to allow creation in system namespaces
  *	is_internal: is this a system-generated catalog?
  *	relrewrite: link to original relation during a table rewrite
+ *	is_object: should the relation's row type be an Oracle object type?
  *
  * Output parameters:
  *	typaddress: if not null, gets the object address of the new pg_type entry
@@ -1450,6 +1483,7 @@ heap_create_with_catalog(const char *relname,
 						 bool allow_system_table_mods,
 						 bool is_internal,
 						 Oid relrewrite,
+						 bool is_object,
 						 ObjectAddress *typaddress)
 {
 	Relation	pg_class_desc;
@@ -1471,6 +1505,7 @@ heap_create_with_catalog(const char *relname,
 	 * sanity checks
 	 */
 	Assert(IsNormalProcessingMode() || IsBootstrapProcessingMode());
+	Assert(!is_object || relkind == RELKIND_COMPOSITE_TYPE);
 
 	/*
 	 * Validate proposed tupdesc for the desired relkind.  If
@@ -1652,6 +1687,12 @@ heap_create_with_catalog(const char *relname,
 
 	Assert(relid == RelationGetRelid(new_rel_desc));
 
+	if (tupdesc->tdhasrowid)
+	{
+		new_rel_desc->rd_att->tdhasrowid = tupdesc->tdhasrowid;
+		new_rel_desc->rd_rel->relhasrowid = tupdesc->tdhasrowid;
+	}
+
 	new_rel_desc->rd_rel->relrewrite = relrewrite;
 
 	/* Create a pg_type entry for the relation's rowtype, if required */
@@ -1682,7 +1723,8 @@ heap_create_with_catalog(const char *relname,
 										   relkind,
 										   ownerid,
 										   reltypeid,
-										   new_array_oid);
+										   new_array_oid,
+										   is_object);
 		new_type_oid = new_type_addr.objectId;
 		if (typaddress)
 			*typaddress = new_type_addr;
@@ -1721,7 +1763,9 @@ heap_create_with_catalog(const char *relname,
 				   -1,			/* typmod */
 				   0,			/* array dimensions for typBaseType */
 				   false,		/* Type NOT NULL */
-				   InvalidOid); /* rowtypes never have a collation */
+				   InvalidOid, /* rowtypes never have a collation */
+				   false,		/* array is not an object type */
+				   TYPCOLL_NONE, -1, false);
 
 		pfree(relarrayname);
 	}
@@ -2040,6 +2084,15 @@ RemoveAttributeById(Oid relid, AttrNumber attnum)
 			 attnum, relid);
 	attStruct = (Form_pg_attribute) GETSTRUCT(tuple);
 
+	if (attnum < 0)
+	{
+		/* System attribute (probably OID) ... just delete the row */
+
+		CatalogTupleDelete(attr_rel, &tuple->t_self);
+	}
+	else
+	{
+
 	/* Mark the attribute as dropped */
 	attStruct->attisdropped = true;
 
@@ -2111,6 +2164,7 @@ RemoveAttributeById(Oid relid, AttrNumber attnum)
 							  valuesAtt, nullsAtt, replacesAtt);
 
 	CatalogTupleUpdate(attr_rel, &tuple->t_self, tuple);
+	}
 
 	/*
 	 * Because updating the pg_attribute row will trigger a relcache flush for
@@ -2120,7 +2174,8 @@ RemoveAttributeById(Oid relid, AttrNumber attnum)
 
 	table_close(attr_rel, RowExclusiveLock);
 
-	RemoveStatistics(relid, attnum);
+	if (attnum > 0)
+		RemoveStatistics(relid, attnum);
 
 	relation_close(rel, NoLock);
 }
@@ -3656,7 +3711,11 @@ check_nested_generated(ParseState *pstate, Node *node)
 static bool
 contains_user_functions_checker(Oid func_id, void *context)
 {
-	return (func_id >= FirstUnpinnedObjectId);
+	if (compatible_db != ORA_PARSER)
+		return (func_id >= FirstUnpinnedObjectId);
+	else
+		return (func_id >= FirstNormalObjectId &&
+				!is_ora_builtin_expr_function(func_id));
 }
 
 /*

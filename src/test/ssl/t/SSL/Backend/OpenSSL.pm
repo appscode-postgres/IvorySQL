@@ -86,11 +86,11 @@ sub init
 	# the tests. To get the full path for inclusion in connection strings, the
 	# %key hash can be interrogated.
 	my $cert_tempdir = PostgreSQL::Test::Utils::tempdir();
-	my @keys = (
-		"client.key", "client-revoked.key",
-		"client-der.key", "client-encrypted-pem.key",
+	my @keys         = (
+		"client.key",               "client-revoked.key",
+		"client-der.key",           "client-encrypted-pem.key",
 		"client-encrypted-der.key", "client-dn.key",
-		"client_ext.key", "client-long.key",
+		"client_ext.key",           "client-long.key",
 		"client-revoked-utf8.key");
 	foreach my $keyfile (@keys)
 	{
@@ -177,7 +177,7 @@ sub set_server_cert
 {
 	my ($self, $params) = @_;
 
-	$params->{cafile} = 'root+client_ca' unless defined $params->{cafile};
+	$params->{cafile}  = 'root+client_ca'  unless defined $params->{cafile};
 	$params->{crlfile} = 'root+client.crl' unless defined $params->{crlfile};
 	$params->{keyfile} = $params->{certfile}
 	  unless defined $params->{keyfile};

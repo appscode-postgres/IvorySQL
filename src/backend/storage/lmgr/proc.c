@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -1449,7 +1450,7 @@ ProcSleep(LOCALLOCK *locallock)
 		if (InHotStandby)
 		{
 			bool		maybe_log_conflict =
-				(standbyWaitStart != 0 && !logged_recovery_conflict);
+			(standbyWaitStart != 0 && !logged_recovery_conflict);
 
 			/* Set a timer and wait for that or for the lock to be granted */
 			ResolveRecoveryConflictWithLock(locallock->tag.lock,

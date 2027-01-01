@@ -1,6 +1,7 @@
 # Copyright (c) 2022-2026, PostgreSQL Global Development Group
 
 pg_upgrade_sources = files(
+  'char_indexes.c',
   'check.c',
   'controldata.c',
   'dump.c',
@@ -10,6 +11,7 @@ pg_upgrade_sources = files(
   'info.c',
   'multixact_read_v18.c',
   'multixact_rewrite.c',
+  'number_text.c',
   'option.c',
   'parallel.c',
   'pg_upgrade.c',
@@ -73,6 +75,19 @@ tests += {
     ],
     'deps': [test_ext],
     'test_kwargs': {'priority': 40}, # pg_upgrade tests are slow
+  },
+}
+
+tests += {
+  'name': 'pg_upgrade',
+  'sd': meson.current_source_dir(),
+  'bd': meson.current_build_dir(),
+  'oracle': true,
+  'tap': {
+    'tests': [
+      't/oracle/001_oracle_objects.pl',
+      't/oracle/002_number_text.pl',
+    ],
   },
 }
 

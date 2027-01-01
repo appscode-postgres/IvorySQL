@@ -28,6 +28,7 @@
 #include "access/reloptions.h"
 #include "access/tableam.h"
 #include "access/xact.h"
+#include "catalog/index.h"
 #include "catalog/namespace.h"
 #include "catalog/toasting.h"
 #include "commands/createas.h"
@@ -37,16 +38,19 @@
 #include "commands/view.h"
 #include "executor/execdesc.h"
 #include "executor/executor.h"
+#include "executor/nodeModifyTable.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "nodes/queryjumble.h"
 #include "parser/analyze.h"
 #include "rewrite/rewriteHandler.h"
 #include "tcop/tcopprot.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
 #include "utils/rls.h"
 #include "utils/snapmgr.h"
+#include "parser/parse_clause.h"
 
 typedef struct
 {
@@ -376,6 +380,12 @@ GetIntoRelEFlags(IntoClause *intoClause)
 {
 	int			flags = 0;
 
+	if (interpretRowidOption(intoClause->options,
+					 (intoClause->viewQuery == NULL)))
+		flags = EXEC_FLAG_WITH_ROWID;
+	else
+		flags = EXEC_FLAG_WITHOUT_ROWID;
+
 	if (intoClause->skipData)
 		flags |= EXEC_FLAG_WITH_NO_DATA;
 
@@ -587,6 +597,9 @@ intorel_receive(TupleTableSlot *slot, DestReceiver *self)
 	/* Nothing to insert if WITH NO DATA is specified. */
 	if (!myState->into->skipData)
 	{
+		if (array_gaps_used)
+			ExecDropArrayGaps(slot);
+
 		/*
 		 * Note that the input slot might not be of the type of the target
 		 * relation. That's supported by table_tuple_insert(), but slightly
@@ -602,7 +615,10 @@ intorel_receive(TupleTableSlot *slot, DestReceiver *self)
 						   myState->bistate);
 	}
 
-	/* We know this is a newly created relation, so there are no indexes */
+	/*
+	 * This is a newly created relation.  The only index it can have is the one
+	 * on ROWID, which intorel_shutdown() fills.
+	 */
 
 	return true;
 }
@@ -620,6 +636,14 @@ intorel_shutdown(DestReceiver *self)
 	{
 		FreeBulkInsertState(myState->bistate);
 		table_finish_bulk_insert(myState->rel, myState->ti_options);
+
+		/* A table WITH ROWID has an index, and it has no entries yet */
+		if (myState->rel->rd_rel->relhasindex)
+		{
+			ReindexParams params = {0};
+
+			reindex_relation(NULL, RelationGetRelid(myState->rel), 0, &params);
+		}
 	}
 
 	/* close rel, but keep lock until commit */

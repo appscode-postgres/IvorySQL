@@ -101,6 +101,11 @@ GRANT <replaceable class="parameter">role_name</replaceable> [, ...] TO <replace
     [ WITH { ADMIN | INHERIT | SET } { OPTION | TRUE | FALSE } ]
     [ GRANTED BY <replaceable class="parameter">role_specification</replaceable> ]
 
+<phrase>and in Oracle mode also:</phrase>
+
+GRANT { <replaceable class="parameter">system_privilege</replaceable> | <replaceable class="parameter">role_name</replaceable> } [, ...] TO <replaceable class="parameter">role_specification</replaceable> [, ...]
+    [ WITH ADMIN OPTION ]
+
 <phrase>where <replaceable class="parameter">role_specification</replaceable> can be:</phrase>
 
     [ GROUP ] <replaceable class="parameter">role_name</replaceable>
@@ -428,6 +433,121 @@ GRANT <replaceable class="parameter">role_name</replaceable> [, ...] TO <replace
     See <xref linkend="ddl-priv"/> for more information about specific
     privilege types, as well as how to inspect objects' privileges.
    </para>
+ </refsect1>
+
+ <refsect1 id="sql-grant-oracle">
+  <title>System Privileges of Oracle</title>
+
+  <para>
+   In Oracle mode, <command>GRANT</command> and <command>REVOKE</command> accept
+   those system privileges of Oracle that have an equivalent, and the roles
+   <literal>CONNECT</literal> and <literal>RESOURCE</literal>, which every Oracle
+   database has.  They can be in one list with other roles.
+
+   <variablelist>
+    <varlistentry>
+     <term><literal>CREATE SESSION</literal></term>
+     <term><literal>CONNECT</literal></term>
+     <listitem>
+      <para>
+       The privilege <literal>CONNECT</literal> on the current database, and only
+       on that one.  <literal>WITH ADMIN OPTION</literal> is the same as
+       <literal>WITH GRANT OPTION</literal> for the privilege.  In contrast to
+       Oracle, <literal>PUBLIC</literal> has this privilege by default, so that
+       every user can connect.  To allow only users with <literal>CREATE
+       SESSION</literal>, use <literal>REVOKE CONNECT ON DATABASE
+       <replaceable>name</replaceable> FROM PUBLIC</literal>.
+       <command>REVOKE</command> raises a warning if the user can still connect.
+      </para>
+      <para>
+       <literal>CREATE SESSION</literal> and <literal>CONNECT</literal> are one
+       privilege.  If both were granted, revoking one of them takes away both.
+      </para>
+      <para>
+       Like all privileges on a database, it is part of the output of
+       <application>pg_dumpall</application> and of <literal>pg_dump
+       --create</literal>, but not of <application>pg_dump</application> without
+       this option.
+      </para>
+     </listitem>
+    </varlistentry>
+
+    <varlistentry>
+     <term><literal>CREATE TABLE</literal></term>
+     <term><literal>CREATE VIEW</literal></term>
+     <term><literal>CREATE MATERIALIZED VIEW</literal></term>
+     <term><literal>CREATE PROCEDURE</literal></term>
+     <term><literal>CREATE SEQUENCE</literal></term>
+     <term><literal>CREATE TRIGGER</literal></term>
+     <term><literal>CREATE TYPE</literal></term>
+     <term><literal>CREATE SYNONYM</literal></term>
+     <term><literal>RESOURCE</literal></term>
+     <listitem>
+      <para>
+       The privilege <literal>CREATE</literal> on the schema that has the name of
+       the user and belongs to the user.  As <command>CREATE USER</command> makes
+       this schema, the user normally has the privilege already, for all kinds
+       of objects.  Then nothing changes, and a notice says so.  Nothing is
+       granted on other schemas such as <literal>public</literal>.  A user that
+       can log in, but has no such schema, is an error.
+      </para>
+      <para>
+       If such a privilege is granted to a role, nothing changes either, because
+       the members of the role can create objects in their own schemas.
+      </para>
+      <para>
+       <command>REVOKE</command> raises an error, because the user could still
+       create objects.  The owner of a schema can always do so.
+      </para>
+     </listitem>
+    </varlistentry>
+
+    <varlistentry>
+     <term><literal>ALTER SESSION</literal></term>
+     <term><literal>UNLIMITED TABLESPACE</literal></term>
+     <listitem>
+      <para>
+       Every user has these.  <command>GRANT</command> changes nothing and raises
+       a notice, and <command>REVOKE</command> raises an error.
+      </para>
+     </listitem>
+    </varlistentry>
+
+    <varlistentry>
+     <term><literal>CREATE PUBLIC SYNONYM</literal></term>
+     <listitem>
+      <para>
+       Membership in the predefined role
+       <literal>pg_create_public_synonym</literal>.
+      </para>
+     </listitem>
+    </varlistentry>
+   </variablelist>
+  </para>
+
+  <para>
+   All other system privileges raise an error, in particular those with
+   <literal>ANY</literal>, and so do <literal>ALL PRIVILEGES</literal> without
+   <literal>ON</literal>, and the roles and administrative privileges
+   <literal>DBA</literal>, <literal>SYSDBA</literal> and the like.  If one
+   privilege in the list is not possible, nothing is granted.
+   <command>GRANT ... IDENTIFIED BY</command> is an error, too.
+  </para>
+
+  <para>
+   If a role with the name <literal>connect</literal>,
+   <literal>resource</literal> or <literal>dba</literal> exists, the name means
+   this role, and <command>GRANT</command> makes the user a member of it.
+   <literal>GRANT CREATE SESSION</literal> does not depend on that.
+  </para>
+
+  <para>
+   The rules for who can grant are the same as for the native commands.  For
+   <literal>CREATE SESSION</literal>, this is the owner of the database, a
+   superuser, or a role that has the privilege with the grant option.  Where
+   <command>GRANT</command> changes nothing, the <literal>ADMIN</literal> option
+   on the role of the user is needed.
+  </para>
  </refsect1>
 
  <refsect1 id="sql-grant-examples">

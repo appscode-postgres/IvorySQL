@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -29,6 +30,8 @@
 #include "utils/datum.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
+#include "utils/ora_lob.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
@@ -168,6 +171,8 @@ SPI_connect_ext(int options)
 	/* ... and switch to procedure's context */
 	_SPI_current->savedcxt = MemoryContextSwitchTo(_SPI_current->procCxt);
 
+	_SPI_current->current_func = NULL;
+
 	/*
 	 * Reset API global variables so that current caller cannot accidentally
 	 * depend on state of an outer caller.
@@ -228,11 +233,63 @@ SPI_start_transaction(void)
 {
 }
 
+const SPIRenewSubXacts *SPI_renew_subxacts = NULL;
+
+/*
+ * Are we in subtransactions that don't forbid COMMIT and ROLLBACK, because the
+ * PL that made them can end them before, and begin them again after it?
+ */
+static bool
+subxacts_can_be_renewed(void)
+{
+	return IsSubTransaction() && SPI_renew_subxacts != NULL &&
+		SPI_renew_subxacts->allowed();
+}
+
+/*
+ * Subtransactions were replaced by new ones, outermost first.  What belonged to
+ * one that was inside of them, and is over, goes to the innermost around it.
+ */
+static SubTransactionId
+renewed_subid(SubTransactionId subid, int n, const SubTransactionId *oldids,
+			  const SubTransactionId *newids)
+{
+	if (subid == InvalidSubTransactionId)
+		return subid;
+	for (int i = n - 1; i >= 0; i--)
+	{
+		if (subid >= oldids[i])
+			return newids[i];
+	}
+	return TopSubTransactionId;
+}
+
+void
+SPI_renew_subids(int n, const SubTransactionId *oldids,
+				 const SubTransactionId *newids)
+{
+	for (int i = 0; i <= _SPI_connected; i++)
+	{
+		_SPI_connection *connection = &_SPI_stack[i];
+		slist_iter	iter;
+
+		connection->connectSubid = renewed_subid(connection->connectSubid, n, oldids, newids);
+		connection->execSubid = renewed_subid(connection->execSubid, n, oldids, newids);
+		slist_foreach(iter, &connection->tuptables)
+		{
+			SPITupleTable *tuptable = slist_container(SPITupleTable, next, iter.cur);
+
+			tuptable->subid = renewed_subid(tuptable->subid, n, oldids, newids);
+		}
+	}
+}
+
 static void
 _SPI_commit(bool chain)
 {
 	MemoryContext oldcontext = CurrentMemoryContext;
 	SavedTransactionCharacteristics savetc;
+	bool		renew;
 
 	/*
 	 * Complain if we are in a context that doesn't permit transaction
@@ -254,8 +311,12 @@ _SPI_commit(bool chain)
 	 * this restriction would have to be refined or the check possibly be
 	 * moved out of SPI into the PLs.  Note however that the code below relies
 	 * on not being within a subtransaction.
+	 *
+	 * PL/iSQL is such a PL: its subtransactions are there to undo the statement
+	 * that fails, and not the block.  See SPI_renew_subxacts.
 	 */
-	if (IsSubTransaction())
+	renew = subxacts_can_be_renewed();
+	if (IsSubTransaction() && !renew)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_TRANSACTION_TERMINATION),
 				 errmsg("cannot commit while a subtransaction is active")));
@@ -268,6 +329,10 @@ _SPI_commit(bool chain)
 	{
 		/* Protect current SPI stack entry against deletion */
 		_SPI_current->internal_xact = true;
+
+		/* If this fails, we are still in some of the subtransactions */
+		if (renew)
+			SPI_renew_subxacts->end();
 
 		/*
 		 * Hold any pinned portals that any PLs might be using.  We have to do
@@ -286,6 +351,8 @@ _SPI_commit(bool chain)
 		StartTransactionCommand();
 		if (chain)
 			RestoreTransactionCharacteristics(&savetc);
+		if (renew)
+			SPI_renew_subxacts->begin();
 
 		MemoryContextSwitchTo(oldcontext);
 
@@ -304,12 +371,17 @@ _SPI_commit(bool chain)
 		 * Abort the failed transaction.  If this fails too, we'll just
 		 * propagate the error out ... there's not that much we can do.
 		 */
-		AbortCurrentTransaction();
+		if (renew)
+			AbortOutOfAnyTransaction();
+		else
+			AbortCurrentTransaction();
 
 		/* ... and start a new one */
 		StartTransactionCommand();
 		if (chain)
 			RestoreTransactionCharacteristics(&savetc);
+		if (renew)
+			SPI_renew_subxacts->begin();
 
 		MemoryContextSwitchTo(oldcontext);
 
@@ -338,6 +410,7 @@ _SPI_rollback(bool chain)
 {
 	MemoryContext oldcontext = CurrentMemoryContext;
 	SavedTransactionCharacteristics savetc;
+	bool		renew;
 
 	/* see comments in _SPI_commit() */
 	if (_SPI_current->atomic)
@@ -346,7 +419,8 @@ _SPI_rollback(bool chain)
 				 errmsg("invalid transaction termination")));
 
 	/* see comments in _SPI_commit() */
-	if (IsSubTransaction())
+	renew = subxacts_can_be_renewed();
+	if (IsSubTransaction() && !renew)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_TRANSACTION_TERMINATION),
 				 errmsg("cannot roll back while a subtransaction is active")));
@@ -359,6 +433,10 @@ _SPI_rollback(bool chain)
 	{
 		/* Protect current SPI stack entry against deletion */
 		_SPI_current->internal_xact = true;
+
+		/* If this fails, we are still in some of the subtransactions */
+		if (renew)
+			SPI_renew_subxacts->end();
 
 		/*
 		 * Hold any pinned portals that any PLs might be using.  We have to do
@@ -378,6 +456,8 @@ _SPI_rollback(bool chain)
 		StartTransactionCommand();
 		if (chain)
 			RestoreTransactionCharacteristics(&savetc);
+		if (renew)
+			SPI_renew_subxacts->begin();
 
 		MemoryContextSwitchTo(oldcontext);
 
@@ -397,12 +477,17 @@ _SPI_rollback(bool chain)
 		 * we'll just propagate the error out ... there's not that much we can
 		 * do.
 		 */
-		AbortCurrentTransaction();
+		if (renew)
+			AbortOutOfAnyTransaction();
+		else
+			AbortCurrentTransaction();
 
 		/* ... and start a new one */
 		StartTransactionCommand();
 		if (chain)
 			RestoreTransactionCharacteristics(&savetc);
+		if (renew)
+			SPI_renew_subxacts->begin();
 
 		MemoryContextSwitchTo(oldcontext);
 
@@ -590,7 +675,7 @@ SPI_inside_nonatomic_context(void)
 	/* these tests must match _SPI_commit's opinion of what's atomic: */
 	if (_SPI_current->atomic)
 		return false;			/* it's atomic (ie function not procedure) */
-	if (IsSubTransaction())
+	if (IsSubTransaction() && !subxacts_can_be_renewed())
 		return false;			/* if within subtransaction, it's atomic */
 	return true;
 }
@@ -656,6 +741,7 @@ SPI_execute_extended(const char *src,
 	plan.magic = _SPI_PLAN_MAGIC;
 	plan.parse_mode = RAW_PARSE_DEFAULT;
 	plan.cursor_options = CURSOR_OPT_PARALLEL_OK;
+	plan.lob_references = options->lob_references;
 	if (options->params)
 	{
 		plan.parserSetup = options->params->parserSetup;
@@ -923,6 +1009,7 @@ SPI_prepare_extended(const char *src,
 	memset(&plan, 0, sizeof(_SPI_plan));
 	plan.magic = _SPI_PLAN_MAGIC;
 	plan.parse_mode = options->parseMode;
+	plan.lob_references = options->lob_references;
 	plan.cursor_options = options->cursorOptions;
 	plan.nargs = 0;
 	plan.argtypes = NULL;
@@ -1176,6 +1263,9 @@ SPI_modifytuple(Relation rel, HeapTuple tuple, int natts, int *attnum,
 			mtuple->t_data->t_ctid = tuple->t_data->t_ctid;
 		mtuple->t_self = tuple->t_self;
 		mtuple->t_tableOid = tuple->t_tableOid;
+
+		if (rel->rd_att->tdhasrowid)
+			HeapTupleSetRowId(mtuple, HeapTupleGetRowId(tuple));
 	}
 	else
 	{
@@ -1244,6 +1334,7 @@ SPI_getvalue(HeapTuple tuple, TupleDesc tupdesc, int fnumber)
 	Oid			typoid,
 				foutoid;
 	bool		typisvarlena;
+	char	   *value;
 
 	SPI_result = 0;
 
@@ -1265,7 +1356,20 @@ SPI_getvalue(HeapTuple tuple, TupleDesc tupdesc, int fnumber)
 
 	getTypeOutputInfo(typoid, &foutoid, &typisvarlena);
 
-	return OidOutputFunctionCall(foutoid, val);
+	/* Oracle compatibility: pass typmod to the output function */
+	if (fnumber > 0 &&
+		ORA_PARSER == compatible_db &&
+		(typoid == YMINTERVALOID ||
+		 typoid == DSINTERVALOID))
+	{
+		value = OidOutputFunctionCallWithTypmod(foutoid, val, TupleDescAttr(tupdesc, fnumber - 1)->atttypmod);
+	}
+	else
+	{
+		value = OidOutputFunctionCall(foutoid, val);
+	}
+
+	return value;
 }
 
 Datum
@@ -1455,6 +1559,28 @@ SPI_freetuptable(SPITupleTable *tuptable)
 	MemoryContextDelete(tuptable->tuptabcxt);
 }
 
+/*
+ * Keep the tuple tables of the current SPI context that were made in a
+ * subtransaction, or a later one, when it is rolled back.  They become those
+ * of another subtransaction.
+ */
+void
+SPI_reassign_tuptables(SubTransactionId subid, SubTransactionId newSubid)
+{
+	slist_iter	iter;
+
+	if (_SPI_current == NULL)
+		return;
+
+	slist_foreach(iter, &_SPI_current->tuptables)
+	{
+		SPITupleTable *tt = slist_container(SPITupleTable, next, iter.cur);
+
+		if (tt->subid >= subid)
+			tt->subid = newSubid;
+	}
+}
+
 
 /*
  * SPI_cursor_open()
@@ -1568,6 +1694,7 @@ SPI_cursor_parse_open(const char *name,
 	plan.magic = _SPI_PLAN_MAGIC;
 	plan.parse_mode = RAW_PARSE_DEFAULT;
 	plan.cursor_options = options->cursorOptions;
+	plan.lob_references = options->lob_references;
 	if (options->params)
 	{
 		plan.parserSetup = options->params->parserSetup;
@@ -1791,6 +1918,8 @@ SPI_cursor_open_internal(const char *name, SPIPlanPtr plan,
 	 * Start portal execution.
 	 */
 	PortalStart(portal, paramLI, 0, snapshot);
+	if (plan->lob_references != ORA_LOB_REFERENCES_NONE && portal->tupDesc != NULL)
+		portal->lobRefs = OraLobCountReferences(portal->tupDesc);
 
 	Assert(portal->strategy != PORTAL_MULTI_QUERY);
 
@@ -2272,6 +2401,8 @@ _SPI_prepare_plan(const char *src, SPIPlanPtr plan)
 		List	   *stmt_list;
 		CachedPlanSource *plansource;
 
+		parsetree->lob_references = plan->lob_references;
+
 		/*
 		 * Create the CachedPlanSource before we do parse analysis, since it
 		 * needs to see the unmodified raw parse tree.
@@ -2307,6 +2438,7 @@ _SPI_prepare_plan(const char *src, SPIPlanPtr plan)
 						   stmt_list,
 						   NULL,
 						   plan->argtypes,
+						   NULL,
 						   plan->nargs,
 						   plan->parserSetup,
 						   plan->parserSetupArg,
@@ -2378,6 +2510,8 @@ _SPI_prepare_oneshot_plan(const char *src, SPIPlanPtr plan)
 		RawStmt    *parsetree = lfirst_node(RawStmt, list_item);
 		CachedPlanSource *plansource;
 
+		parsetree->lob_references = plan->lob_references;
+
 		plansource = CreateOneShotCachedPlan(parsetree,
 											 src,
 											 CreateCommandTag(parsetree->stmt));
@@ -2438,7 +2572,8 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 	 * _SPI_commit() would allow a commit; see there for more commentary.
 	 */
 	allow_nonatomic = options->allow_nonatomic &&
-		!_SPI_current->atomic && !IsSubTransaction();
+		!_SPI_current->atomic &&
+		(!IsSubTransaction() || subxacts_can_be_renewed());
 
 	/*
 	 * Setup error traceback support for ereport()
@@ -2560,6 +2695,7 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 							   querytree_list,
 							   NULL,
 							   plan->argtypes,
+							   NULL,
 							   plan->nargs,
 							   plan->parserSetup,
 							   plan->parserSetupArg,
@@ -2597,6 +2733,10 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 							  plan_owner, _SPI_current->queryEnv);
 
 		stmt_list = cplan->stmt_list;
+
+		/* Changes of LOBs have to be in the table before we take a snapshot */
+		foreach_node(PlannedStmt, pstmt, stmt_list)
+			OraLobFlushForStmt(pstmt);
 
 		/*
 		 * If we weren't given a specific snapshot to use, and the statement
@@ -3003,12 +3143,18 @@ _SPI_error_callback(void *arg)
 		switch (carg->mode)
 		{
 			case RAW_PARSE_PLPGSQL_EXPR:
-				errcontext("PL/pgSQL expression \"%s\"", query);
+			case RAW_PARSE_PLISQL_EXPR:
+				errcontext("SQL expression \"%s\"", query);
 				break;
 			case RAW_PARSE_PLPGSQL_ASSIGN1:
 			case RAW_PARSE_PLPGSQL_ASSIGN2:
 			case RAW_PARSE_PLPGSQL_ASSIGN3:
 				errcontext("PL/pgSQL assignment \"%s\"", query);
+				break;
+			case RAW_PARSE_PLISQL_ASSIGN1:
+			case RAW_PARSE_PLISQL_ASSIGN2:
+			case RAW_PARSE_PLISQL_ASSIGN3:
+				errcontext("PL/iSQL assignment \"%s\"", query);
 				break;
 			default:
 				errcontext("SQL statement \"%s\"", query);
@@ -3185,6 +3331,7 @@ _SPI_make_plan_non_temp(SPIPlanPtr plan)
 	newplan->magic = _SPI_PLAN_MAGIC;
 	newplan->plancxt = plancxt;
 	newplan->parse_mode = plan->parse_mode;
+	newplan->lob_references = plan->lob_references;
 	newplan->cursor_options = plan->cursor_options;
 	newplan->nargs = plan->nargs;
 	if (plan->nargs > 0)
@@ -3250,6 +3397,7 @@ _SPI_save_plan(SPIPlanPtr plan)
 	newplan->magic = _SPI_PLAN_MAGIC;
 	newplan->plancxt = plancxt;
 	newplan->parse_mode = plan->parse_mode;
+	newplan->lob_references = plan->lob_references;
 	newplan->cursor_options = plan->cursor_options;
 	newplan->nargs = plan->nargs;
 	if (plan->nargs > 0)
@@ -3430,4 +3578,56 @@ SPI_register_trigger_data(TriggerData *tdata)
 	}
 
 	return SPI_OK_TD_REGISTER;
+}
+
+/*
+ * get _SPI_connected
+ */
+int
+SPI_get_connected(void)
+{
+	return _SPI_connected;
+}
+
+/*
+ * record this level SPI execute func
+ */
+void
+SPI_remember_func(void *func)
+{
+	Assert(_SPI_current != NULL);
+	_SPI_current->current_func = func;
+}
+
+/*
+ * get current_func according to level
+ */
+void *
+SPI_get_func(int level)
+{
+	if (level > _SPI_connected ||
+		level < 0)
+		elog(ERROR, "invalid SPI level");
+
+	return _SPI_stack[level].current_func;
+}
+
+/*
+ * get procCxt according to level
+ */
+MemoryContext
+SPI_get_proccxt(int level)
+{
+	if (level > _SPI_connected ||
+		level < 0)
+		elog(ERROR, "invalid SPI level");
+
+	return _SPI_stack[level].procCxt;
+}
+
+/* return saved memory context of current spi */
+MemoryContext
+Ora_spi_saved_memorycontext(void)
+{
+	return _SPI_current->savedcxt;
 }

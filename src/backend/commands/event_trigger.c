@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
  *	  src/backend/commands/event_trigger.c
@@ -2184,7 +2185,9 @@ pg_event_trigger_ddl_commands(PG_FUNCTION_ARGS)
 								elog(ERROR,
 									 "invalid null namespace in object %u/%u/%d",
 									 addr.classId, addr.objectId, addr.objectSubId);
-							schema = get_namespace_name_or_temp(schema_oid);
+							/* a public synonym is in no schema */
+							if (OidIsValid(schema_oid))
+								schema = get_namespace_name_or_temp(schema_oid);
 
 							table_close(catalog, AccessShareLock);
 						}
@@ -2290,6 +2293,10 @@ stringify_grant_objtype(ObjectType objtype)
 			return "FOREIGN SERVER";
 		case OBJECT_FUNCTION:
 			return "FUNCTION";
+		case OBJECT_PACKAGE:
+			return "PACKAGE";
+		case OBJECT_PACKAGE_BODY:
+			return "PACKAGE BODY";
 		case OBJECT_LANGUAGE:
 			return "LANGUAGE";
 		case OBJECT_LARGEOBJECT:
@@ -2334,6 +2341,9 @@ stringify_grant_objtype(ObjectType objtype)
 		case OBJECT_ROLE:
 		case OBJECT_RULE:
 		case OBJECT_STATISTIC_EXT:
+		case OBJECT_SYNONYM:
+		case OBJECT_PUBLIC_SYNONYM:
+		case OBJECT_CONTEXT:
 		case OBJECT_SUBSCRIPTION:
 		case OBJECT_TABCONSTRAINT:
 		case OBJECT_TRANSFORM:
@@ -2376,6 +2386,10 @@ stringify_adefprivs_objtype(ObjectType objtype)
 			return "FOREIGN SERVERS";
 		case OBJECT_FUNCTION:
 			return "FUNCTIONS";
+		case OBJECT_PACKAGE:
+			return "PACKAGE";
+		case OBJECT_PACKAGE_BODY:
+			return "PACKAGE BODY";
 		case OBJECT_LANGUAGE:
 			return "LANGUAGES";
 		case OBJECT_LARGEOBJECT:
@@ -2419,6 +2433,9 @@ stringify_adefprivs_objtype(ObjectType objtype)
 		case OBJECT_ROLE:
 		case OBJECT_RULE:
 		case OBJECT_STATISTIC_EXT:
+		case OBJECT_SYNONYM:
+		case OBJECT_PUBLIC_SYNONYM:
+		case OBJECT_CONTEXT:
 		case OBJECT_SUBSCRIPTION:
 		case OBJECT_TABCONSTRAINT:
 		case OBJECT_TRANSFORM:

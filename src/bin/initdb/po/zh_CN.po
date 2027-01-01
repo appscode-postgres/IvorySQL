@@ -855,6 +855,11 @@ msgstr "%s 主页: <%s>\n"
 msgid "invalid authentication method \"%s\" for \"%s\" connections"
 msgstr "\"%s\" 是用于 \"%s\" 连接的无效认证方法"
 
+#: initdb.c:2521
+#, c-format
+msgid "NOTICE: If you set this to gb18030, the database will initilized with gb18030_2000,but not gb18030_2022, if you want to use gb18030_2022,please set this option to gb18030_2022,\n"
+msgstr "注意: 如果设置了这个参数为gb18030, 数据库会以gb18030_2000标准进行初始化, 如果想要使用gb18030_2022标准,将此选项设置为gb18030_2022\n"
+
 #: initdb.c:2608
 #, c-format
 msgid ""
@@ -993,6 +998,11 @@ msgstr "无法为区域设置 \"%s\" 找到合适的文本搜索配置"
 #, c-format
 msgid "suitable text search configuration for locale \"%s\" is unknown"
 msgstr "无法确定适用于区域设置 \"%s\" 的文本搜索配置"
+
+#: initdb.c:2780
+#, c-format
+msgid "Could not find gb18030_2022--1.0.sql,the gb18030_2022 will not be loaded!\n"
+msgstr "无法找到文件gb18030_2022--1.0.sql,gb18030_2022将不会被加载\n"
 
 #: initdb.c:2863
 #, c-format

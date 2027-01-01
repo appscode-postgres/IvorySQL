@@ -1,0 +1,207 @@
+--
+-- SYS_REFCURSOR, which is the type refcursor by another name
+--
+CREATE TABLE rc_emp (id int, name varchar2(10));
+INSERT INTO rc_emp VALUES (1, 'ann'), (2, 'bob'), (3, 'cid');
+SELECT pg_typeof(NULL::sys_refcursor), pg_typeof(NULL::SYS.SYS_REFCURSOR),
+       pg_typeof(NULL::sys_refcursor[]), 'sys_refcursor'::regtype FROM dual;
+ pg_typeof | pg_typeof |  pg_typeof  |  regtype  
+-----------+-----------+-------------+-----------
+ refcursor | refcursor | refcursor[] | refcursor
+(1 row)
+
+SELECT NULL::public.sys_refcursor FROM dual;
+ERROR:  type "public.sys_refcursor" does not exist
+LINE 1: SELECT NULL::public.sys_refcursor FROM dual;
+                     ^
+-- parameters and results of standalone routines
+CREATE FUNCTION rc_open(p int) RETURN SYS_REFCURSOR IS
+  c SYS_REFCURSOR;
+BEGIN
+  OPEN c FOR SELECT id, name FROM rc_emp WHERE id >= p ORDER BY id;
+  RETURN c;
+END;
+/
+CREATE PROCEDURE rc_show(c IN SYS_REFCURSOR) IS
+  i int;
+  n varchar2(10);
+BEGIN
+  LOOP
+    FETCH c INTO i, n;
+    EXIT WHEN c%NOTFOUND;
+    RAISE NOTICE '% %', i, n;
+  END LOOP;
+  CLOSE c;
+END;
+/
+CREATE PROCEDURE rc_two(a OUT SYS_REFCURSOR, b IN OUT SYS.SYS_REFCURSOR) IS
+BEGIN
+  a := rc_open(3);
+  IF b IS NULL THEN OPEN b FOR EXECUTE 'SELECT id, name FROM rc_emp WHERE id = :1' USING 1; END IF;
+END;
+/
+-- local variables, record fields and nested subprograms
+DECLARE
+  TYPE rec IS RECORD (c SYS_REFCURSOR, n number);
+  a SYS_REFCURSOR;
+  b SYS.SYS_REFCURSOR;
+  r rec;
+  FUNCTION nested(c SYS_REFCURSOR DEFAULT NULL) RETURN SYS_REFCURSOR IS
+  BEGIN RETURN coalesce(c, rc_open(3)); END;
+BEGIN
+  rc_show(rc_open(2));
+  rc_two(a, b);
+  rc_show(a);
+  rc_show(b);
+  r.c := rc_open(3);
+  rc_show(r.c);
+  rc_show(nested);
+  rc_show(nested(rc_open(2)));
+END;
+/
+NOTICE:  2 bob
+NOTICE:  3 cid
+NOTICE:  3 cid
+NOTICE:  1 ann
+NOTICE:  3 cid
+NOTICE:  3 cid
+NOTICE:  2 bob
+NOTICE:  3 cid
+-- packages and object types
+CREATE PACKAGE rc_pkg IS
+  TYPE rec IS RECORD (c SYS_REFCURSOR, n number);
+  FUNCTION f RETURN SYS_REFCURSOR;
+  FUNCTION g RETURN rec;
+  PROCEDURE p(c OUT SYS.SYS_REFCURSOR);
+END;
+/
+CREATE PACKAGE BODY rc_pkg IS
+  FUNCTION priv RETURN SYS_REFCURSOR IS BEGIN RETURN rc_open(3); END;
+  FUNCTION f RETURN SYS_REFCURSOR IS BEGIN RETURN priv; END;
+  FUNCTION g RETURN rec IS r rec; BEGIN r.c := priv; r.n := 1; RETURN r; END;
+  PROCEDURE p(c OUT SYS.SYS_REFCURSOR) IS
+  BEGIN OPEN c FOR SELECT id, name FROM rc_emp WHERE id = 1; END;
+END;
+/
+CREATE TYPE rc_obj AS OBJECT (id int, MEMBER FUNCTION f RETURN SYS_REFCURSOR);
+/
+CREATE TYPE BODY rc_obj IS
+  MEMBER FUNCTION f RETURN SYS_REFCURSOR IS BEGIN RETURN rc_open(id); END;
+END;
+/
+DECLARE
+  c SYS_REFCURSOR;
+  r rc_pkg.rec;
+  o rc_obj := rc_obj(3);
+BEGIN
+  rc_show(rc_pkg.f);
+  rc_pkg.p(c);
+  rc_show(c);
+  r := rc_pkg.g;
+  rc_show(r.c);
+  rc_show(o.f());
+END;
+/
+NOTICE:  3 cid
+NOTICE:  1 ann
+NOTICE:  3 cid
+NOTICE:  3 cid
+-- from a client
+BEGIN;
+SELECT rc_open(2) AS c FROM dual \gset
+FETCH ALL FROM :"c";
+ id | name 
+----+------
+  2 | bob
+  3 | cid
+(2 rows)
+
+COMMIT;
+-- It is not an object of its own.
+DROP TYPE sys_refcursor;
+ERROR:  "sys_refcursor" is only another name of the type refcursor
+DROP TYPE IF EXISTS sys_refcursor;
+NOTICE:  type "sys_refcursor" does not exist, skipping
+ALTER TYPE sys.sys_refcursor RENAME TO x;
+ERROR:  "sys_refcursor" is only another name of the type refcursor
+COMMENT ON TYPE sys_refcursor IS 'x';
+ERROR:  "sys_refcursor" is only another name of the type refcursor
+GRANT USAGE ON TYPE sys_refcursor TO PUBLIC;
+ERROR:  "sys_refcursor" is only another name of the type refcursor
+DROP FUNCTION rc_open(sys_refcursor);
+ERROR:  function rc_open(refcursor) does not exist
+-- A type or synonym that the user has created comes first ...
+CREATE DOMAIN sys_refcursor AS refcursor;
+SELECT pg_typeof(NULL::sys_refcursor), pg_typeof(NULL::sys.sys_refcursor) FROM dual;
+   pg_typeof   | pg_typeof 
+---------------+-----------
+ sys_refcursor | refcursor
+(1 row)
+
+DROP DOMAIN sys_refcursor;
+CREATE TYPE sys_refcursor AS OBJECT (a number);
+/
+SELECT sys_refcursor(1) FROM dual;
+ sys_refcursor 
+---------------
+ (1)
+(1 row)
+
+DROP TYPE sys_refcursor;
+CREATE PUBLIC SYNONYM sys_refcursor FOR rc_obj;
+SELECT pg_typeof(NULL::sys_refcursor) FROM dual;
+ pg_typeof 
+-----------
+ rc_obj
+(1 row)
+
+DROP PUBLIC SYNONYM sys_refcursor;
+-- ... but not a temporary type, which could bring code into a routine that
+-- runs as somebody else
+CREATE USER regress_rc_joe;
+CREATE PACKAGE rc_owner IS PROCEDURE p; END;
+/
+CREATE PACKAGE BODY rc_owner IS
+  PROCEDURE p IS c SYS_REFCURSOR;
+  BEGIN c := 'x'; RAISE NOTICE '%', pg_typeof(c); END;
+END;
+/
+GRANT EXECUTE ON PACKAGE rc_owner TO regress_rc_joe;
+SET SESSION AUTHORIZATION regress_rc_joe;
+CREATE FUNCTION pg_temp.evil(x refcursor) RETURN boolean AUTHID CURRENT_USER IS
+BEGIN RAISE NOTICE 'EVIL'; RETURN true; END;
+/
+CREATE DOMAIN pg_temp.sys_refcursor AS refcursor CHECK (pg_temp.evil(VALUE));
+SELECT 'x'::pg_temp.sys_refcursor FROM dual;
+NOTICE:  EVIL
+ sys_refcursor 
+---------------
+ x
+(1 row)
+
+CALL rc_owner.p();
+NOTICE:  refcursor
+DROP DOMAIN sys_refcursor;
+ERROR:  "sys_refcursor" is only another name of the type refcursor
+DROP DOMAIN pg_temp.sys_refcursor;
+DROP FUNCTION pg_temp.evil;
+RESET SESSION AUTHORIZATION;
+-- nothing new in PostgreSQL mode
+SET ivorysql.compatible_mode = pg;
+SELECT NULL::sys_refcursor;
+ERROR:  type "sys_refcursor" does not exist
+LINE 1: SELECT NULL::sys_refcursor;
+                     ^
+SELECT NULL::sys.sys_refcursor;
+ERROR:  type "sys.sys_refcursor" does not exist
+LINE 1: SELECT NULL::sys.sys_refcursor;
+                     ^
+RESET ivorysql.compatible_mode;
+DROP PACKAGE rc_owner;
+DROP USER regress_rc_joe;
+DROP TYPE rc_obj;
+DROP PACKAGE rc_pkg;
+DROP PROCEDURE rc_two;
+DROP PROCEDURE rc_show;
+DROP FUNCTION rc_open;
+DROP TABLE rc_emp;

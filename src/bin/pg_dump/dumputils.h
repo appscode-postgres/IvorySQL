@@ -36,6 +36,48 @@
 #define PGDUMP_STRFTIME_FMT  "%Y-%m-%d %H:%M:%S"
 #endif
 
+/*
+ * Query that makes the output of Oracle's datetime types exact.
+ *
+ * Their text format depends on these settings, and the default for DATE leaves
+ * out the time of day.  SYYYY rather than YYYY keeps the sign of years BC.
+ * Literals for numbers and dates also depend on the other settings.  A
+ * dump must be restored with the same formats, so this query is also put into
+ * the archive.  Servers that don't know the settings are left alone.
+ */
+#define SET_EXACT_NLS_FORMATS_SQL \
+	"SELECT pg_catalog.set_config(s.name, f.format, false) " \
+	"FROM pg_catalog.pg_settings s JOIN (VALUES " \
+	"('nls_date_format', 'SYYYY-MM-DD HH24:MI:SS'), " \
+	"('nls_date_language', 'AMERICAN'), " \
+	"('nls_numeric_characters', '.,'), " \
+	"('nls_territory', 'AMERICA'), " \
+	"('nls_timestamp_format', 'SYYYY-MM-DD HH24:MI:SS.FF6'), " \
+	"('nls_timestamp_tz_format', 'SYYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')) " \
+	"f(name, format) ON s.name = f.name"
+
+/*
+ * Is this an Oracle-mode cluster, i.e. one made by initdb -m oracle?  Returns
+ * no row if the server doesn't know the parameter.
+ */
+#define DATABASE_MODE_SQL \
+	"SELECT setting FROM pg_catalog.pg_settings " \
+	"WHERE name = 'ivorysql.database_mode'"
+
+/*
+ * Commands that give a session the settings on which the definitions in an
+ * Oracle-mode cluster depend.
+ *
+ * The port decides which grammar a session starts with, and the statements
+ * for synonyms, packages and the like exist in Oracle's only.  With these
+ * settings a dump is the same whichever port it is taken from, and can be
+ * restored through either.  They must come before the search_path is set,
+ * because Oracle mode would turn the empty string into NULL.
+ */
+#define SET_ORACLE_MODE_SQL \
+	"SET ivorysql.compatible_mode = oracle;\n" \
+	"SET ivorysql.enable_emptystring_to_NULL = off;\n" \
+	"SET nls_length_semantics = byte;\n"
 
 extern char *sanitize_line(const char *str, bool want_hyphen);
 extern bool buildACLCommands(const char *name, const char *subname, const char *nspname,

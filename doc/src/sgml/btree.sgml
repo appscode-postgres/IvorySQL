@@ -886,7 +886,9 @@ options(<replaceable>relopts</replaceable> <type>local_relopts *</type>) returns
       <type>character</type> (and its aliases <type>char</type> and
       <type>bpchar</type>) cannot use deduplication.  Trailing spaces are
       disregarded when comparing two values, but must be preserved among
-      equal datums.
+      equal datums.  This is also true for <type>CHAR</type> in Oracle mode,
+      and the types <type>INTERVAL DAY TO SECOND</type> and <type>INTERVAL
+      YEAR TO MONTH</type> can't use it either.
      </para>
     </listitem>
 

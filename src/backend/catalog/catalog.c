@@ -233,6 +233,15 @@ HasVersionedAttributes(Relation relation)
 	if (RelationGetRelid(relation) < FirstUnpinnedObjectId)
 		return false;
 
+	/*
+	 * The same is true for types whose OID is assigned by hand, which are
+	 * sys.rowid and sys.urowid.  User tables and their indexes contain them, and
+	 * pg_upgrade copies those to a cluster where initdb created the types at
+	 * another time, so a version would tell nothing.
+	 */
+	if (relation->rd_rel->reltype < FirstGenbkiObjectId)
+		return false;
+
 	Assert(!IsBootstrapProcessingMode());
 
 	return true;

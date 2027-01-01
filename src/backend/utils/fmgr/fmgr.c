@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -21,6 +22,7 @@
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
 #include "executor/functions.h"
+#include "executor/spi.h"
 #include "lib/stringinfo.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
@@ -33,7 +35,9 @@
 #include "utils/guc.h"
 #include "utils/hsearch.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_lob.h"
 #include "utils/syscache.h"
+#include "commands/proclang.h"
 
 /*
  * Hooks for function calls
@@ -129,6 +133,51 @@ void
 fmgr_info(Oid functionId, FmgrInfo *finfo)
 {
 	fmgr_info_cxt_security(functionId, finfo, CurrentMemoryContext, false);
+}
+
+/*
+ * Similar to fmgr_info, but handles functions not present in pg_proc by
+ * resolving to the PL/iSQL call handler.
+ */
+void
+fmgr_subproc_info_cxt(Oid functionId, FmgrInfo *finfo, MemoryContext mcxt)
+{
+	Oid			language = get_language_oid("plisql", false);
+	HeapTuple	languageTuple;
+	Form_pg_language languageStruct;
+	FmgrInfo	plfinfo;
+
+	/*
+	 * fn_oid *must* be filled in last.  Some code assumes that if fn_oid is
+	 * valid, the whole struct is valid.  Some FmgrInfo struct's do survive
+	 * elogs.
+	 */
+	finfo->fn_oid = InvalidOid;
+	finfo->fn_extra = NULL;
+	finfo->fn_mcxt = mcxt;
+	finfo->fn_expr = NULL;		/* caller may set this later */
+
+	finfo->fn_strict = false;	/* inline functions are always not strict */
+	finfo->fn_retset = false;	/* caller sets this for a pipelined function */
+
+	languageTuple = SearchSysCache1(LANGOID, language);
+	if (!HeapTupleIsValid(languageTuple))
+		elog(ERROR, "cache lookup failed for language %u", language);
+	languageStruct = (Form_pg_language) GETSTRUCT(languageTuple);
+
+	/*
+	 * Look up the language's call handler function, ignoring any attributes
+	 * that would normally cause insertion of fmgr_security_definer.  We need
+	 * to get back a bare pointer to the actual C-language function.
+	 */
+	fmgr_info_cxt_security(languageStruct->lanplcallfoid, &plfinfo,
+						   CurrentMemoryContext, true);
+	finfo->fn_addr = plfinfo.fn_addr;
+
+	ReleaseSysCache(languageTuple);
+	finfo->fn_stats = TRACK_FUNC_OFF;	/* ie, track if not OFF */
+
+	finfo->fn_oid = functionId;
 }
 
 /*
@@ -701,6 +750,9 @@ fmgr_security_definer(PG_FUNCTION_ARGS)
 	else
 		fcache = fcinfo->flinfo->fn_extra;
 
+	/* Nobody else's LOBs may be stored with our settings or by our user */
+	OraLobFlush();
+
 	/* GetUserIdAndSecContext is cheap enough that no harm in a wasted call */
 	GetUserIdAndSecContext(&save_userid, &save_sec_context);
 	if (fcache->configNames != NIL) /* Need a new GUC nesting level */
@@ -767,6 +819,9 @@ fmgr_security_definer(PG_FUNCTION_ARGS)
 	PG_END_TRY();
 
 	fcinfo->flinfo = save_flinfo;
+
+	/* ... and our LOBs not with those of the caller */
+	OraLobFlush();
 
 	if (fcache->configNames != NIL)
 		AtEOXact_GUC(true, save_nestlevel);
@@ -1687,6 +1742,15 @@ OutputFunctionCall(FmgrInfo *flinfo, Datum val)
 }
 
 /*
+ * Pass typmod to output function.
+ */
+char *
+OutputFunctionCallWithTypmod(FmgrInfo *flinfo, Datum val, Datum typmod)
+{
+	return DatumGetCString(FunctionCall2(flinfo, val, typmod));
+}
+
+/*
  * Call a previously-looked-up datatype binary-input function.
  *
  * "buf" may be NULL to indicate we are reading a NULL.  In this case
@@ -1767,6 +1831,18 @@ OidOutputFunctionCall(Oid functionId, Datum val)
 
 	fmgr_info(functionId, &flinfo);
 	return OutputFunctionCall(&flinfo, val);
+}
+
+/*
+ * Pass typmod to output function .
+ */
+char *
+OidOutputFunctionCallWithTypmod(Oid functionId, Datum val, Datum typmod)
+{
+	FmgrInfo	flinfo;
+
+	fmgr_info(functionId, &flinfo);
+	return OutputFunctionCallWithTypmod(&flinfo, val, typmod);
 }
 
 Datum

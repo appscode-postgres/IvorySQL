@@ -22,6 +22,10 @@ PostgreSQL documentation
  <refsynopsisdiv>
 <synopsis>
 DROP USER [ IF EXISTS ] <replaceable class="parameter">name</replaceable> [, ...]
+
+<phrase>in Oracle mode:</phrase>
+
+DROP USER [ IF EXISTS ] <replaceable class="parameter">name</replaceable> [, ...] [ CASCADE | RESTRICT ]
 </synopsis>
  </refsynopsisdiv>
 
@@ -32,6 +36,46 @@ DROP USER [ IF EXISTS ] <replaceable class="parameter">name</replaceable> [, ...
    <command>DROP USER</command> is simply an alternate spelling of
    <link linkend="sql-droprole"><command>DROP ROLE</command></link>.
   </para>
+
+  <para>
+   In Oracle mode, <command>DROP USER</command> also drops the schema in the
+   current database that has the name of the user and belongs to the user.
+   Without <literal>CASCADE</literal> this schema must be empty.  With
+   <literal>CASCADE</literal> the objects in it are dropped, and the privileges
+   on other objects that the user has or has granted to others are revoked.
+   Default privileges (see <xref linkend="sql-alterdefaultprivileges"/>) that
+   apply to what the user creates, or that the user gets, are removed.
+  </para>
+
+  <para>
+   An error is raised, and nothing is dropped, if
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     an object that belongs to somebody else would have to be dropped or changed:
+     an object in the schema, or for example a view, a foreign key or a default
+     value that uses an object in the schema.  Oracle drops such foreign keys
+     and makes such views invalid.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     an object without an owner, such as a cast, depends on the schema, or an
+     extension in the schema has objects that belong to a superuser.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     the user owns objects in other schemas or in other databases, or has
+     privileges or default privileges in other databases.  Connect to each of these
+     databases and use <link linkend="sql-reassign-owned"><command>REASSIGN
+     OWNED</command></link> or <link linkend="sql-drop-owned"><command>DROP
+     OWNED</command></link>.
+    </para>
+   </listitem>
+  </itemizedlist>
  </refsect1>
 
  <refsect1>

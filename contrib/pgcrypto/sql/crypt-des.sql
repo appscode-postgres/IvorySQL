@@ -2,6 +2,7 @@
 -- crypt() and gen_salt(): crypt-des
 --
 
+SET ivorysql.enable_emptystring_to_null to off;
 SELECT crypt('', 'NB');
 
 SELECT crypt('foox', 'NB');
@@ -25,3 +26,4 @@ UPDATE ctest SET res = crypt(data, salt);
 RESET pgcrypto.builtin_crypto_enabled;
 
 DROP TABLE ctest;
+RESET ivorysql.enable_emptystring_to_null;

@@ -1,3 +1,4 @@
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 2022-2026, PostgreSQL Global Development Group
 
 pgport_sources = [
@@ -26,6 +27,7 @@ pgport_sources = [
   'snprintf.c',
   'strerror.c',
   'tar.c',
+  'identifier_alpha_transfor.c',
 ]
 
 if host_system == 'windows'

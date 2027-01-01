@@ -34,6 +34,7 @@ extern void PreCommit_Notify(void);
 extern void AtCommit_Notify(void);
 extern void AtAbort_Notify(void);
 extern void AtSubCommit_Notify(void);
+extern bool AsyncPendingInSubXact(void);
 extern void AtSubAbort_Notify(void);
 extern void AtPrepare_Notify(void);
 

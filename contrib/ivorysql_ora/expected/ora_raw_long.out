@@ -1,0 +1,248 @@
+CREATE TABLE RW_TEXT(a raw(32768));
+ERROR:  length for type raw cannot exceed 32767
+LINE 1: CREATE TABLE RW_TEXT(a raw(32768));
+                               ^
+CREATE TABLE RW_TEXT(II INT, a raw(32767));
+INSERT INTO RW_TEXT VALUES(1,'\xFFFF');
+INSERT INTO RW_TEXT VALUES(2,'\xFFFFFF');
+INSERT INTO RW_TEXT VALUES(3,'\xFF');
+INSERT INTO RW_TEXT VALUES(4,'\xFFFF');
+INSERT INTO RW_TEXT VALUES(5,'\xFFFF');
+INSERT INTO RW_TEXT VALUES(6,'\xFFFE');
+-- TO_BLOB accepts binary input and keeps the VARCHAR2 overload.
+\pset format unaligned
+SELECT TO_BLOB(HEXTORAW('ff')) FROM dual;
+to_blob
+\xff
+(1 row)
+SELECT pg_typeof(TO_BLOB(HEXTORAW('00ff80'))) AS result_type,
+       pg_catalog.encode(TO_BLOB(HEXTORAW('00ff80'))::bytea, 'hex') AS binary_value;
+result_type|binary_value
+blob|00ff80
+(1 row)
+SELECT pg_catalog.encode(TO_BLOB(a)::bytea, 'hex') AS raw_column FROM RW_TEXT WHERE ii = 1;
+raw_column
+ffff
+(1 row)
+SELECT TO_BLOB(NULL::bytea) IS NULL AS null_result,
+       pg_catalog.encode(TO_BLOB('ff')::bytea, 'hex') AS literal_value,
+       pg_catalog.encode(TO_BLOB('ff'::varchar2)::bytea, 'hex') AS varchar2_value;
+null_result|literal_value|varchar2_value
+t|ff|ff
+(1 row)
+\pset format aligned
+SELECT * FROM RW_TEXT WHERE a = '\xFFFF';
+ ii |   a    
+----+--------
+  1 | \xffff
+  4 | \xffff
+  5 | \xffff
+(3 rows)
+
+SELECT * FROM RW_TEXT WHERE a <> '\xFFFF';
+ ii |    a     
+----+----------
+  2 | \xffffff
+  3 | \xff
+  6 | \xfffe
+(3 rows)
+
+SELECT * FROM RW_TEXT WHERE a > '\xFFFF';
+ ii |    a     
+----+----------
+  2 | \xffffff
+(1 row)
+
+SELECT * FROM RW_TEXT WHERE a >= '\xFFFF';
+ ii |    a     
+----+----------
+  1 | \xffff
+  2 | \xffffff
+  4 | \xffff
+  5 | \xffff
+(4 rows)
+
+SELECT * FROM RW_TEXT WHERE a < '\xFFFF';
+ ii |   a    
+----+--------
+  3 | \xff
+  6 | \xfffe
+(2 rows)
+
+SELECT * FROM RW_TEXT WHERE a <= '\xFFFF';
+ ii |   a    
+----+--------
+  1 | \xffff
+  3 | \xff
+  4 | \xffff
+  5 | \xffff
+  6 | \xfffe
+(5 rows)
+
+SELECT *FROM RW_TEXT;
+ ii |    a     
+----+----------
+  1 | \xffff
+  2 | \xffffff
+  3 | \xff
+  4 | \xffff
+  5 | \xffff
+  6 | \xfffe
+(6 rows)
+
+-- Arithmetic operator
+SELECT '1234'::raw(3) + '1234'::raw(3);
+ERROR:  operator does not exist: raw + raw
+LINE 1: SELECT '1234'::raw(3) + '1234'::raw(3);
+                              ^
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT '123'::bytea + '123'::bytea;
+ERROR:  operator does not exist: bytea + bytea
+LINE 1: SELECT '123'::bytea + '123'::bytea;
+                            ^
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT '1234'::raw(3) - '1234'::raw(3);
+ERROR:  operator does not exist: raw - raw
+LINE 1: SELECT '1234'::raw(3) - '1234'::raw(3);
+                              ^
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT '123'::bytea - '123'::bytea;
+ERROR:  operator does not exist: bytea - bytea
+LINE 1: SELECT '123'::bytea - '123'::bytea;
+                            ^
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT '1234'::raw(3) * '1234'::raw(3);
+ERROR:  operator does not exist: raw * raw
+LINE 1: SELECT '1234'::raw(3) * '1234'::raw(3);
+                              ^
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT '123'::bytea * '123'::bytea;
+ERROR:  operator does not exist: bytea * bytea
+LINE 1: SELECT '123'::bytea * '123'::bytea;
+                            ^
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT '1234'::raw(3) / '1234'::raw(3);
+ERROR:  operator does not exist: raw / raw
+LINE 1: SELECT '1234'::raw(3) / '1234'::raw(3);
+                              ^
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT '123'::bytea / '123'::bytea;
+ERROR:  operator does not exist: bytea / bytea
+LINE 1: SELECT '123'::bytea / '123'::bytea;
+                            ^
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+select '313233'::raw = '123'::bytea;
+ ?column? 
+----------
+ t
+(1 row)
+
+select '313233'::raw(2) = '123'::bytea;
+ ?column? 
+----------
+ f
+(1 row)
+
+select '\xff'::bytea = '\xff'::raw(2);
+ ?column? 
+----------
+ t
+(1 row)
+
+select 'ff'::text = 'ff'::long(2);
+ ?column? 
+----------
+ t
+(1 row)
+
+DELETE FROM RW_TEXT;
+CREATE INDEX test_orachar_btree ON RW_TEXT(a);
+INSERT INTO RW_TEXT VALUES(3,'\xFF');
+INSERT INTO RW_TEXT SELECT generate_series(1,10000), md5( generate_series(1,10000)::text)::bytea;
+SELECT * FROM RW_TEXT WHERE a='\xFF';
+ ii |  a   
+----+------
+  3 | \xff
+(1 row)
+
+VACUUM ANALYZE RW_TEXT;
+set enable_seqscan = false;
+explain (costs off) SELECT * FROM RW_TEXT WHERE a='\xFF';
+                   QUERY PLAN                   
+------------------------------------------------
+ Index Scan using test_orachar_btree on rw_text
+   Index Cond: ((a)::bytea = '\xff'::bytea)
+(2 rows)
+
+-- drop table
+DROP TABLE RW_TEXT;
+CREATE TABLE LONG_TEXT(II INT, INAME LONG);
+INSERT INTO LONG_TEXT VALUES(1,'ABCDEFGH');
+INSERT INTO LONG_TEXT VALUES(2,'ABCDE');
+INSERT INTO LONG_TEXT VALUES(3,repeat('ABCDEFGH',10));
+SELECT * FROM LONG_TEXT ORDER BY II DESC;
+ ii |                                      iname                                       
+----+----------------------------------------------------------------------------------
+  3 | ABCDEFGHABCDEFGHABCDEFGHABCDEFGHABCDEFGHABCDEFGHABCDEFGHABCDEFGHABCDEFGHABCDEFGH
+  2 | ABCDE
+  1 | ABCDEFGH
+(3 rows)
+
+DROP TABLE LONG_TEXT;
+-- rawtohex
+SELECT sys.rawtohex('\xDEADBEEF'::bytea);
+ rawtohex 
+----------
+ DEADBEEF
+(1 row)
+
+SELECT sys.rawtohex('\xFF'::raw);
+ rawtohex 
+----------
+ FF
+(1 row)
+
+SELECT sys.rawtohex('hello'::text);
+  rawtohex  
+------------
+ 68656C6C6F
+(1 row)
+
+SELECT sys.rawtohex('hello'::varchar2);
+  rawtohex  
+------------
+ 68656C6C6F
+(1 row)
+
+SELECT sys.rawtohex(sys.hextoraw('DEADBEEF'));
+ rawtohex 
+----------
+ DEADBEEF
+(1 row)
+
+SELECT sys.rawtohex(NULL) IS NULL;
+ ?column? 
+----------
+ t
+(1 row)
+
+SELECT sys.rawtohex('') IS NULL;
+ ?column? 
+----------
+ t
+(1 row)
+
+SELECT sys.rawtohex('\x'::bytea) IS NULL;
+ ?column? 
+----------
+ t
+(1 row)
+

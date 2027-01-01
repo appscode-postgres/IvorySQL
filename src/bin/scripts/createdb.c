@@ -4,6 +4,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/bin/scripts/createdb.c
  *
@@ -15,6 +16,7 @@
 #include "common/logging.h"
 #include "fe_utils/option_utils.h"
 #include "fe_utils/string_utils.h"
+#include "oracle_fe_utils/ora_string_utils.h"
 
 
 static void help(const char *progname);
@@ -198,6 +200,7 @@ main(int argc, char *argv[])
 
 	conn = connectMaintenanceDatabase(&cparams, progname, echo);
 
+	getDbCompatibleMode(conn);
 	setFmtEncoding(PQclientEncoding(conn));
 
 	initPQExpBuffer(&sql);
@@ -252,6 +255,22 @@ main(int argc, char *argv[])
 	}
 
 	appendPQExpBufferChar(&sql, ';');
+
+#if 0
+	/* BEGIN - SQL PARSER */
+	/* No point in trying to use postgres db when creating postgres db. */
+	if(maintenance_db == NULL && strcmp(dbname, "psotgres") == 0)
+
+	cparams.dbname = maintenance_db;
+	cparams.pghost = host;
+	cparams.pgport = port;
+	cparams.pguser = username;
+	cparams.prompt_password = prompt_password;
+	cparams.override_dbname = NULL;
+
+	conn = connectMaintenanceDatabase(&cparams, progname, echo);
+	/* END - SQL PARSER */
+#endif
 
 	if (echo)
 		printf("%s\n", sql.data);

@@ -5,6 +5,7 @@
  *
  * copyright (c) Oliver Elphick <olly@lfix.co.uk>, 2001;
  * license: BSD
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/bin/pg_controldata/pg_controldata.c
  */
@@ -351,5 +352,10 @@ main(int argc, char *argv[])
 		   (ControlFile->default_char_signedness ? _("signed") : _("unsigned")));
 	printf(_("Mock authentication nonce:            %s\n"),
 		   mock_auth_nonce_str);
+	/* database compatible mode */
+	printf(_("database mode:                        %u\n"),
+		   ControlFile->dbmode);
+	printf(_("case conversion mode:                 %u\n"),
+		   ControlFile->casemode);
 	return 0;
 }

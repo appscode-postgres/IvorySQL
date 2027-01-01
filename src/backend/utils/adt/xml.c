@@ -683,7 +683,7 @@ xmltotext_with_options(xmltype *data, XmlOptionType xmloption_arg, bool indent)
 	XmlOptionType parsed_xmloptiontype;
 	xmlNodePtr	content_nodes;
 	volatile xmlBufferPtr buf = NULL;
-	volatile xmlSaveCtxtPtr ctxt = NULL;
+	volatile	xmlSaveCtxtPtr ctxt = NULL;
 	ErrorSaveContext escontext = {T_ErrorSaveContext};
 	PgXmlErrorContext *volatile xmlerrcxt = NULL;
 #endif
@@ -3123,7 +3123,7 @@ query_to_xmlschema(PG_FUNCTION_ARGS)
 	if ((portal = SPI_cursor_open(NULL, plan, NULL, NULL, true)) == NULL)
 		elog(ERROR, "SPI_cursor_open(\"%s\") failed", query);
 
-	result = _SPI_strdup(map_sql_table_to_xmlschema(portal->tupDesc,
+	result = _SPI_strdup(map_sql_table_to_xmlschema(PortalVisibleTupleDesc(portal),
 													InvalidOid, nulls,
 													tableforest, targetns));
 	SPI_cursor_close(portal);
@@ -3154,7 +3154,7 @@ cursor_to_xmlschema(PG_FUNCTION_ARGS)
 				(errcode(ERRCODE_INVALID_CURSOR_STATE),
 				 errmsg("portal \"%s\" does not return tuples", name)));
 
-	xmlschema = _SPI_strdup(map_sql_table_to_xmlschema(portal->tupDesc,
+	xmlschema = _SPI_strdup(map_sql_table_to_xmlschema(PortalVisibleTupleDesc(portal),
 													   InvalidOid, nulls,
 													   tableforest, targetns));
 	SPI_finish();
@@ -3204,7 +3204,7 @@ query_to_xml_and_xmlschema(PG_FUNCTION_ARGS)
 	if ((portal = SPI_cursor_open(NULL, plan, NULL, NULL, true)) == NULL)
 		elog(ERROR, "SPI_cursor_open(\"%s\") failed", query);
 
-	xmlschema = _SPI_strdup(map_sql_table_to_xmlschema(portal->tupDesc,
+	xmlschema = _SPI_strdup(map_sql_table_to_xmlschema(PortalVisibleTupleDesc(portal),
 													   InvalidOid, nulls, tableforest, targetns));
 	SPI_cursor_close(portal);
 	SPI_finish();

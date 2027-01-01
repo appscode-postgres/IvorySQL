@@ -1205,6 +1205,14 @@ AddQual(Query *parsetree, Node *qual)
 				 errmsg("conditional UNION/INTERSECT/EXCEPT statements are not implemented")));
 	}
 
+	if (parsetree->connectBy != NULL)
+	{
+		/* The qual might be taken for a join condition of the hierarchy. */
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("conditional CONNECT BY statements are not implemented")));
+	}
+
 	/* INTERSECT wants the original, but we need to copy - Jan */
 	copy = copyObject(qual);
 

@@ -262,7 +262,9 @@ CREATE [ UNIQUE ] INDEX [ CONCURRENTLY ] [ [ IF NOT EXISTS ] <replaceable class=
         An expression based on one or more columns of the table.  The
         expression usually must be written with surrounding parentheses,
         as shown in the syntax.  However, the parentheses can be omitted
-        if the expression has the form of a function call.
+        if the expression has the form of a function call.  In Oracle mode
+        they can be omitted for every expression, as in
+        <literal>(DECODE(a, 1, 'one', 'more'), b + 1 DESC)</literal>.
        </para>
       </listitem>
      </varlistentry>

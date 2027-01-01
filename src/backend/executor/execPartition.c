@@ -1122,8 +1122,12 @@ ExecInitRoutingInfo(ModifyTableState *mtstate,
 	 * initialize a slot dedicated to storing this partition's converted
 	 * tuples.  Various operations that are applied to tuples after routing,
 	 * such as checking constraints, will refer to this slot.
+	 *
+	 * A partition WITH ROWID needs the slot too.  The one of the partitioned
+	 * table is virtual, and has no place for the row number.
 	 */
-	if (ExecGetRootToChildMap(partRelInfo, estate) != NULL)
+	if (ExecGetRootToChildMap(partRelInfo, estate) != NULL ||
+		partRelInfo->ri_RelationDesc->rd_rel->relhasrowid)
 	{
 		Relation	partrel = partRelInfo->ri_RelationDesc;
 

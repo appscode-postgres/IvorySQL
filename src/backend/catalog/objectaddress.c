@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -53,6 +54,8 @@
 #include "catalog/pg_rewrite.h"
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_subscription.h"
+#include "catalog/pg_context.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_transform.h"
 #include "catalog/pg_trigger.h"
@@ -62,6 +65,10 @@
 #include "catalog/pg_ts_template.h"
 #include "catalog/pg_type.h"
 #include "catalog/pg_user_mapping.h"
+#include "catalog/pg_package.h"
+#include "catalog/pg_package_body.h"
+#include "commands/packagecmds.h"
+#include "commands/contextcmds.h"
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
 #include "commands/extension.h"
@@ -636,6 +643,62 @@ static const ObjectPropertyType ObjectProperty[] =
 		OBJECT_USER_MAPPING,
 		false
 	},
+	{
+		"package",
+		PackageRelationId,
+		PackageObjectIndexId,
+		PKGOID,
+		PKGNAMEARGSNSP,
+		Anum_pg_package_oid,
+		Anum_pg_package_pkgname,
+		Anum_pg_package_pkgnamespace,
+		Anum_pg_package_pkgowner,
+		Anum_pg_package_pkgacl,
+		OBJECT_PACKAGE,
+		true
+	},
+	{
+		"package BODY",
+		PackageBodyRelationId,
+		PackageBodyObjectIndexId,
+		PKGBODYOID,
+		-1,
+		Anum_pg_package_body_oid,
+		InvalidAttrNumber,
+		InvalidAttrNumber,
+		InvalidAttrNumber,
+		InvalidAttrNumber,
+		OBJECT_PACKAGE_BODY,
+		false
+	},
+	{
+		"synonym",
+		SynonymRelationId,
+		SynonymOidIndexId,
+		SYNONYMOID,
+		SYNONYMNAMENSP,
+		Anum_pg_synonym_oid,
+		Anum_pg_synonym_synname,
+		Anum_pg_synonym_synnamespace,
+		Anum_pg_synonym_synowner,
+		InvalidAttrNumber,		/* no ACL (same as target) */
+		OBJECT_SYNONYM,
+		true
+	},
+	{
+		"context",
+		ContextRelationId,
+		ContextOidIndexId,
+		CONTEXTOID,
+		CONTEXTNAME,
+		Anum_pg_context_oid,
+		Anum_pg_context_ctxname,
+		InvalidAttrNumber,
+		Anum_pg_context_ctxowner,
+		InvalidAttrNumber,
+		OBJECT_CONTEXT,
+		true
+	},
 };
 
 /*
@@ -834,6 +897,23 @@ static const struct object_type_map
 	},
 	{
 		"statistics object", OBJECT_STATISTIC_EXT
+	},
+	/* OCLASS_PACKAGE */
+	{
+		"package", OBJECT_PACKAGE
+	},
+	/* OCLASS_PACKAGE_BODY */
+	{
+		"package body", OBJECT_PACKAGE_BODY
+	},
+	{
+		"synonym", OBJECT_SYNONYM
+	},
+	{
+		"public synonym", OBJECT_PUBLIC_SYNONYM
+	},
+	{
+		"context", OBJECT_CONTEXT
 	}
 };
 
@@ -882,6 +962,8 @@ static void getOpFamilyDescription(StringInfo buffer, Oid opfid,
 								   bool missing_ok);
 static void getRelationTypeDescription(StringInfo buffer, Oid relid,
 									   int32 objectSubId, bool missing_ok);
+static void getSynonymTypeDescription(StringInfo buffer, Oid synid,
+									  bool missing_ok);
 static void getProcedureTypeDescription(StringInfo buffer, Oid procid,
 										bool missing_ok);
 static void getPublicationRelationTypeDescription(StringInfo buffer,
@@ -1012,6 +1094,7 @@ get_object_address(ObjectType objtype, Node *object,
 			case OBJECT_ACCESS_METHOD:
 			case OBJECT_PUBLICATION:
 			case OBJECT_SUBSCRIPTION:
+			case OBJECT_CONTEXT:
 				address = get_object_address_unqualified(objtype,
 														 castNode(String, object), missing_ok);
 				break;
@@ -1134,6 +1217,24 @@ get_object_address(ObjectType objtype, Node *object,
 				address.classId = StatisticExtRelationId;
 				address.objectId = get_statistics_object_oid(castNode(List, object),
 															 missing_ok);
+				address.objectSubId = 0;
+				break;
+			case OBJECT_PACKAGE:
+				address.classId = PackageRelationId;
+				address.objectId = LookupPackageByNames(castNode(List, object), missing_ok);
+				address.objectSubId = 0;
+				break;
+			case OBJECT_PACKAGE_BODY:
+				address.classId = PackageBodyRelationId;
+				address.objectId = LookupPackageBodyByNames(castNode(List, object), missing_ok);
+				address.objectSubId = 0;
+				break;
+			case OBJECT_SYNONYM:
+			case OBJECT_PUBLIC_SYNONYM:
+				address.classId = SynonymRelationId;
+				address.objectId = get_synonym_oid(castNode(List, object),
+												   objtype == OBJECT_PUBLIC_SYNONYM,
+												   missing_ok);
 				address.objectSubId = 0;
 				break;
 				/* no default, to let compiler warn about missing case */
@@ -1317,6 +1418,11 @@ get_object_address_unqualified(ObjectType objtype,
 		case OBJECT_PARAMETER_ACL:
 			address.classId = ParameterAclRelationId;
 			address.objectId = ParameterAclLookup(name, missing_ok);
+			address.objectSubId = 0;
+			break;
+		case OBJECT_CONTEXT:
+			address.classId = ContextRelationId;
+			address.objectId = get_context_oid(name, missing_ok);
 			address.objectSubId = 0;
 			break;
 		case OBJECT_PUBLICATION:
@@ -1622,6 +1728,17 @@ get_object_address_type(ObjectType objtype, TypeName *typename, bool missing_ok)
 	address.classId = TypeRelationId;
 	address.objectId = InvalidOid;
 	address.objectSubId = 0;
+
+	/* a synonym will do to use a type, but not to define or drop it */
+	if (typename->names != NIL && !typename->pct_type && !typename->row_type)
+	{
+		char	   *schemaname;
+		char	   *name;
+
+		DeconstructQualifiedName(typename->names, &schemaname, &name);
+		if (RejectSynonym(schemaname, name, SYNONYM_TARGET_TYPE, missing_ok))
+			return address;
+	}
 
 	tup = LookupTypeName(NULL, typename, NULL, missing_ok);
 	if (!HeapTupleIsValid(tup))
@@ -2347,6 +2464,7 @@ pg_get_object_address(PG_FUNCTION_ARGS)
 			objnode = (Node *) name;
 			break;
 		case OBJECT_ACCESS_METHOD:
+		case OBJECT_CONTEXT:
 		case OBJECT_DATABASE:
 		case OBJECT_EVENT_TRIGGER:
 		case OBJECT_EXTENSION:
@@ -2404,6 +2522,12 @@ pg_get_object_address(PG_FUNCTION_ARGS)
 			}
 		case OBJECT_LARGEOBJECT:
 			/* already handled above */
+			break;
+		case OBJECT_PACKAGE:
+		case OBJECT_PACKAGE_BODY:
+		case OBJECT_SYNONYM:
+		case OBJECT_PUBLIC_SYNONYM:
+			objnode = (Node *) name;
 			break;
 			/* no default, to let compiler warn about missing case */
 	}
@@ -2495,6 +2619,7 @@ check_object_ownership(Oid roleid, ObjectType objtype, ObjectAddress address,
 				aclcheck_error(ACLCHECK_NOT_OWNER, objtype,
 							   NameListToString((castNode(ObjectWithArgs, object))->objname));
 			break;
+		case OBJECT_CONTEXT:
 		case OBJECT_DATABASE:
 		case OBJECT_EVENT_TRIGGER:
 		case OBJECT_EXTENSION:
@@ -2516,6 +2641,8 @@ check_object_ownership(Oid roleid, ObjectType objtype, ObjectAddress address,
 		case OBJECT_STATISTIC_EXT:
 		case OBJECT_TSDICTIONARY:
 		case OBJECT_TSCONFIGURATION:
+		case OBJECT_SYNONYM:
+		case OBJECT_PUBLIC_SYNONYM:
 			if (!object_ownercheck(address.classId, address.objectId, roleid))
 				aclcheck_error(ACLCHECK_NOT_OWNER, objtype,
 							   NameListToString(castNode(List, object)));
@@ -2610,6 +2737,19 @@ check_object_ownership(Oid roleid, ObjectType objtype, ObjectAddress address,
 			/* These are currently not supported or don't make sense here. */
 			elog(ERROR, "unsupported object type: %d", (int) objtype);
 			break;
+		case OBJECT_PACKAGE:
+			if (!pg_package_ownercheck(address.objectId, roleid))
+				aclcheck_error(ACLCHECK_NOT_OWNER, objtype,
+							   NameListToString(castNode(List, object)));
+			break;
+		case OBJECT_PACKAGE_BODY:
+			if (!pg_packagebody_ownercheck(address.objectId, roleid))
+				aclcheck_error(ACLCHECK_NOT_OWNER, objtype,
+							   NameListToString(castNode(List, object)));
+			break;
+		default:
+			elog(ERROR, "unrecognized object type: %d",
+				 (int) objtype);
 	}
 }
 
@@ -4127,6 +4267,72 @@ getObjectDescription(const ObjectAddress *object, bool missing_ok)
 				break;
 			}
 
+		case PackageRelationId:
+			{
+				char *schema_name;
+				char *pkg_name;
+
+				get_package_nameinfo(object->objectId,
+					&pkg_name, &schema_name);
+				appendStringInfo(&buffer, _("package %s.%s"), schema_name, pkg_name);
+				pfree(pkg_name);
+				pfree(schema_name);
+
+				break;
+			}
+
+		case PackageBodyRelationId:
+			{
+				char *schema_name;
+				char *pkg_name;
+
+				get_package_nameinfo_bybodyid(object->objectId,
+					&pkg_name, &schema_name);
+				appendStringInfo(&buffer, _("package body %s.%s"), schema_name, pkg_name);
+				pfree(pkg_name);
+				pfree(schema_name);
+				break;
+			}
+
+		case SynonymRelationId:
+			{
+				HeapTuple	synTup;
+				Form_pg_synonym synForm;
+
+				synTup = SearchSysCache1(SYNONYMOID,
+										 ObjectIdGetDatum(object->objectId));
+				if (!HeapTupleIsValid(synTup))
+				{
+					if (!missing_ok)
+						elog(ERROR, "cache lookup failed for synonym %u",
+							 object->objectId);
+					break;
+				}
+				synForm = (Form_pg_synonym) GETSTRUCT(synTup);
+
+				if (OidIsValid(synForm->synnamespace))
+					appendStringInfo(&buffer, _("synonym %s"),
+									 quote_qualified_identifier(get_namespace_name(synForm->synnamespace),
+																NameStr(synForm->synname)));
+				else
+					appendStringInfo(&buffer, _("public synonym %s"),
+									 quote_identifier(NameStr(synForm->synname)));
+
+				ReleaseSysCache(synTup);
+				break;
+			}
+
+		case ContextRelationId:
+			{
+				char	   *ctxname = get_context_name(object->objectId,
+													   missing_ok);
+
+				if (ctxname)
+					appendStringInfo(&buffer, _("context %s"),
+									 quote_identifier(ctxname));
+				break;
+			}
+
 		default:
 			elog(ERROR, "unsupported object class: %u", object->classId);
 	}
@@ -4738,6 +4944,22 @@ getObjectTypeDescription(const ObjectAddress *object, bool missing_ok)
 			appendStringInfoString(&buffer, "transform");
 			break;
 
+		case PackageRelationId:
+			appendStringInfoString(&buffer, "package");
+			break;
+
+		case PackageBodyRelationId:
+			appendStringInfoString(&buffer, "package body");
+			break;
+
+		case SynonymRelationId:
+			getSynonymTypeDescription(&buffer, object->objectId, missing_ok);
+			break;
+
+		case ContextRelationId:
+			appendStringInfoString(&buffer, "context");
+			break;
+
 		default:
 			elog(ERROR, "unsupported object class: %u", object->classId);
 	}
@@ -4846,6 +5068,33 @@ getConstraintTypeDescription(StringInfo buffer, Oid constroid, bool missing_ok)
 		elog(ERROR, "invalid constraint %u", constrForm->oid);
 
 	table_close(constrRel, AccessShareLock);
+}
+
+/*
+ * subroutine for getObjectTypeDescription: describe a synonym type
+ */
+static void
+getSynonymTypeDescription(StringInfo buffer, Oid synid, bool missing_ok)
+{
+	HeapTuple	synTup;
+
+	synTup = SearchSysCache1(SYNONYMOID, ObjectIdGetDatum(synid));
+	if (!HeapTupleIsValid(synTup))
+	{
+		if (!missing_ok)
+			elog(ERROR, "cache lookup failed for synonym %u", synid);
+
+		/* fallback to "synonym" for an undefined object */
+		appendStringInfoString(buffer, "synonym");
+		return;
+	}
+
+	if (OidIsValid(((Form_pg_synonym) GETSTRUCT(synTup))->synnamespace))
+		appendStringInfoString(buffer, "synonym");
+	else
+		appendStringInfoString(buffer, "public synonym");
+
+	ReleaseSysCache(synTup);
 }
 
 /*
@@ -6126,6 +6375,84 @@ getObjectIdentityParts(const ObjectAddress *object,
 				table_close(transformDesc, AccessShareLock);
 			}
 			break;
+
+		case PackageRelationId:
+			{
+				char *schema_name;
+				char *pkg_name;
+
+				get_package_nameinfo(object->objectId, &pkg_name, &schema_name);
+				appendStringInfo(&buffer, "%s.%s", schema_name, pkg_name);
+				if (objname)
+					*objname = lappend(list_make1(pstrdup(schema_name)),
+							list_make1(pstrdup(pkg_name)));
+				pfree(schema_name);
+				pfree(pkg_name);
+			}
+			break;
+
+		case PackageBodyRelationId:
+			{
+				char *schema_name;
+				char *pkg_name;
+
+				get_package_nameinfo_bybodyid(object->objectId, &pkg_name,
+							&schema_name);
+				appendStringInfo(&buffer, "%s.%s", schema_name, pkg_name);
+				if (objname)
+					*objname = lappend(list_make1(pstrdup(schema_name)),
+						list_make1(pstrdup(pkg_name)));
+				pfree(schema_name);
+				pfree(pkg_name);
+			}
+			break;
+
+		case SynonymRelationId:
+			{
+				HeapTuple	synTup;
+				Form_pg_synonym synForm;
+				char	   *nspname = NULL;
+
+				synTup = SearchSysCache1(SYNONYMOID,
+										 ObjectIdGetDatum(object->objectId));
+				if (!HeapTupleIsValid(synTup))
+				{
+					if (!missing_ok)
+						elog(ERROR, "cache lookup failed for synonym %u",
+							 object->objectId);
+					break;
+				}
+				synForm = (Form_pg_synonym) GETSTRUCT(synTup);
+
+				if (OidIsValid(synForm->synnamespace))
+					nspname = get_namespace_name_or_temp(synForm->synnamespace);
+				appendStringInfoString(&buffer,
+									   quote_qualified_identifier(nspname,
+																  NameStr(synForm->synname)));
+				if (objname)
+				{
+					*objname = list_make1(pstrdup(NameStr(synForm->synname)));
+					if (nspname)
+						*objname = lcons(nspname, *objname);
+				}
+
+				ReleaseSysCache(synTup);
+			}
+			break;
+
+		case ContextRelationId:
+			{
+				char	   *ctxname = get_context_name(object->objectId,
+													   missing_ok);
+
+				if (ctxname)
+				{
+					appendStringInfoString(&buffer, quote_identifier(ctxname));
+					if (objname)
+						*objname = list_make1(ctxname);
+				}
+				break;
+			}
 
 		default:
 			elog(ERROR, "unsupported object class: %u", object->classId);

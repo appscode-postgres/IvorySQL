@@ -2,6 +2,7 @@
  *
  * reindexdb
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  *
  * src/bin/scripts/reindexdb.c
@@ -23,6 +24,8 @@
 #include "fe_utils/query_utils.h"
 #include "fe_utils/simple_list.h"
 #include "fe_utils/string_utils.h"
+
+#include "oracle_fe_utils/ora_string_utils.h"
 
 typedef enum ReindexType
 {
@@ -312,6 +315,8 @@ reindex_one_database(ConnParams *cparams, ReindexType type,
 		pg_fatal("cannot use the \"%s\" option on server versions older than PostgreSQL %s",
 				 "tablespace", "14");
 	}
+
+	getDbCompatibleMode(conn);
 
 	if (!parallel)
 	{

@@ -7,6 +7,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/utils/plancache.h
  *
@@ -110,6 +111,7 @@ typedef struct CachedPlanSource
 	const char *query_string;	/* source text of query */
 	CommandTag	commandTag;		/* command tag for query */
 	Oid		   *param_types;	/* array of parameter type OIDs, or NULL */
+	char 	   	*param_modes;	/* array of parameter modes */
 	int			num_params;		/* length of param_types array */
 	ParserSetupHook parserSetup;	/* alternative parameter spec method */
 	void	   *parserSetupArg;
@@ -129,6 +131,9 @@ typedef struct CachedPlanSource
 	Oid			rewriteRoleId;	/* Role ID we did rewriting for */
 	bool		rewriteRowSecurity; /* row_security used during rewrite */
 	bool		dependsOnRLS;	/* is rewritten query specific to the above? */
+	uint64		packageOwnerChecks; /* GetPackageOwnerChecks() before parse
+									 * analysis; if it has changed after that,
+									 * dependsOnRLS is set, too */
 	/* If we have a generic plan, this is a reference-counted link to it: */
 	struct CachedPlan *gplan;	/* generic plan, or NULL if not valid */
 	/* Some state flags: */
@@ -215,6 +220,7 @@ extern void CompleteCachedPlan(CachedPlanSource *plansource,
 							   List *querytree_list,
 							   MemoryContext querytree_context,
 							   Oid *param_types,
+							   char *param_modes,
 							   int num_params,
 							   ParserSetupHook parserSetup,
 							   void *parserSetupArg,
@@ -253,4 +259,5 @@ extern bool CachedPlanIsSimplyValid(CachedPlanSource *plansource,
 extern CachedExpression *GetCachedExpression(Node *expr);
 extern void FreeCachedExpression(CachedExpression *cexpr);
 
+extern void setPlanCacheInvalidForPackage(Oid pkgoid);
 #endif							/* PLANCACHE_H */

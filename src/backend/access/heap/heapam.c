@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -37,24 +38,161 @@
 #include "access/multixact.h"
 #include "access/subtrans.h"
 #include "access/syncscan.h"
+#include "access/table.h"
 #include "access/valid.h"
 #include "access/visibilitymap.h"
+#include "access/xact.h"
 #include "access/xloginsert.h"
 #include "catalog/pg_database.h"
 #include "catalog/pg_database_d.h"
+#include "catalog/pg_trigger.h"
+#include "commands/trigger.h"
 #include "commands/vacuum.h"
 #include "executor/instrument_node.h"
+#include "miscadmin.h"
 #include "pgstat.h"
 #include "port/pg_bitutils.h"
+#include "rewrite/prs2lock.h"
+#include "rewrite/rewriteDefine.h"
 #include "storage/lmgr.h"
 #include "storage/predicate.h"
 #include "storage/proc.h"
 #include "storage/procarray.h"
+#include "utils/acl.h"
 #include "utils/datum.h"
 #include "utils/injection_point.h"
 #include "utils/inval.h"
 #include "utils/spccache.h"
+#include "utils/ora_compatible.h"
+#include "commands/sequence.h"
 #include "utils/syscache.h"
+
+/* One-shot ROWID override used by pg_dump's object-table restore stream. */
+static Oid	ora_restore_relid = InvalidOid;
+static int64 ora_restore_rowno = 0;
+static CommandId ora_restore_cid = InvalidCommandId;
+static SubTransactionId ora_restore_subid = InvalidSubTransactionId;
+static bool ora_restore_callbacks_registered = false;
+
+static void
+ora_reset_restore_rowid(void)
+{
+	ora_restore_relid = InvalidOid;
+	ora_restore_rowno = 0;
+	ora_restore_cid = InvalidCommandId;
+	ora_restore_subid = InvalidSubTransactionId;
+}
+
+static void
+ora_restore_xact_callback(XactEvent event, void *arg)
+{
+	ora_reset_restore_rowid();
+}
+
+static void
+ora_restore_subxact_callback(SubXactEvent event, SubTransactionId mySubid,
+							 SubTransactionId parentSubid, void *arg)
+{
+	if (event == SUBXACT_EVENT_ABORT_SUB || event == SUBXACT_EVENT_COMMIT_SUB)
+		ora_reset_restore_rowid();
+}
+
+Datum		ora_set_next_rowid(PG_FUNCTION_ARGS);
+
+/* Only hooks that can run for this INSERT can consume or redirect its ROWID. */
+static bool
+ora_restore_rowid_has_insert_hooks(Relation rel)
+{
+	int			i;
+
+	if (rel->trigdesc != NULL && rel->trigdesc->trig_insert_before_row)
+	{
+		for (i = 0; i < rel->trigdesc->numtriggers; i++)
+		{
+			Trigger    *trigger = &rel->trigdesc->triggers[i];
+
+			if (!TRIGGER_TYPE_MATCHES(trigger->tgtype, TRIGGER_TYPE_ROW,
+									  TRIGGER_TYPE_BEFORE, TRIGGER_TYPE_INSERT))
+				continue;
+			if (trigger->tgenabled == TRIGGER_DISABLED)
+				continue;
+			if (SessionReplicationRole == SESSION_REPLICATION_ROLE_REPLICA)
+			{
+				if (trigger->tgenabled == TRIGGER_FIRES_ON_ORIGIN)
+					continue;
+			}
+			else if (trigger->tgenabled == TRIGGER_FIRES_ON_REPLICA)
+				continue;
+			return true;
+		}
+	}
+
+	if (rel->rd_rules != NULL)
+	{
+		for (i = 0; i < rel->rd_rules->numLocks; i++)
+		{
+			RewriteRule *rule = rel->rd_rules->rules[i];
+
+			if (rule->event != CMD_INSERT || rule->enabled == RULE_DISABLED)
+				continue;
+			if (SessionReplicationRole == SESSION_REPLICATION_ROLE_REPLICA)
+			{
+				if (rule->enabled == RULE_FIRES_ON_ORIGIN)
+					continue;
+			}
+			else if (rule->enabled == RULE_FIRES_ON_REPLICA)
+				continue;
+			return true;
+		}
+	}
+
+	return false;
+}
+
+Datum
+ora_set_next_rowid(PG_FUNCTION_ARGS)
+{
+	Oid			relid = PG_GETARG_OID(0);
+	int64		rowno = PG_GETARG_INT64(1);
+	Relation	rel;
+
+	ora_reset_restore_rowid();
+	if (rowno <= 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_NUMERIC_VALUE_OUT_OF_RANGE),
+				 errmsg("ROWID value is out of range")));
+	rel = table_open(relid, RowExclusiveLock);
+
+	/*
+	 * Restoring identities is an owner operation, like resetting the ROWID
+	 * sequence.  An INSERT or EXECUTE grant alone must not allow ROWID reuse.
+	 */
+	if (!object_ownercheck(RelationRelationId, relid, GetUserId()))
+		aclcheck_error(ACLCHECK_NOT_OWNER, OBJECT_TABLE,
+					   RelationGetRelationName(rel));
+	if (rel->rd_rel->relkind != RELKIND_RELATION ||
+		!rel->rd_rel->relhasrowid)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("ROWID restoration requires a heap table with ROWID")));
+	if (ora_restore_rowid_has_insert_hooks(rel))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot restore ROWID values with enabled BEFORE INSERT triggers or INSERT rules")));
+	table_close(rel, NoLock);
+	if (!ora_restore_callbacks_registered)
+	{
+		RegisterXactCallback(ora_restore_xact_callback, NULL);
+		RegisterSubXactCallback(ora_restore_subxact_callback, NULL);
+		ora_restore_callbacks_registered = true;
+	}
+	ora_restore_relid = relid;
+	ora_restore_rowno = rowno;
+	/* pg_dump calls this in the FROM clause of the INSERT being restored. */
+	ora_restore_cid = GetCurrentCommandId(true);
+	ora_restore_subid = GetCurrentSubTransactionId();
+	PG_RETURN_VOID();
+}
 
 
 static HeapTuple heap_prepare_insert(Relation relation, HeapTuple tup,
@@ -76,19 +214,11 @@ static Bitmapset *HeapDetermineColumnsInfo(Relation relation,
 										   Bitmapset *external_cols,
 										   HeapTuple oldtup, HeapTuple newtup,
 										   bool *has_external);
-static bool heap_acquire_tuplock(Relation relation, const ItemPointerData *tid,
-								 LockTupleMode mode, LockWaitPolicy wait_policy,
-								 bool *have_tuple_lock);
 static inline BlockNumber heapgettup_advance_block(HeapScanDesc scan,
 												   BlockNumber block,
 												   ScanDirection dir);
 static pg_noinline BlockNumber heapgettup_initial_block(HeapScanDesc scan,
 														ScanDirection dir);
-static void compute_new_xmax_infomask(TransactionId xmax, uint16 old_infomask,
-									  uint16 old_infomask2, TransactionId add_to_xmax,
-									  LockTupleMode mode, bool is_update,
-									  TransactionId *result_xmax, uint16 *result_infomask,
-									  uint16 *result_infomask2);
 static TM_Result heap_lock_updated_tuple(Relation rel,
 										 uint16 prior_infomask,
 										 TransactionId prior_raw_xmax,
@@ -99,80 +229,11 @@ static void GetMultiXactIdHintBits(MultiXactId multi, uint16 *new_infomask,
 								   uint16 *new_infomask2);
 static TransactionId MultiXactIdGetUpdateXid(TransactionId xmax,
 											 uint16 t_infomask);
-static bool DoesMultiXactIdConflict(MultiXactId multi, uint16 infomask,
-									LockTupleMode lockmode, bool *current_is_member);
-static void MultiXactIdWait(MultiXactId multi, MultiXactStatus status, uint16 infomask,
-							Relation rel, const ItemPointerData *ctid, XLTW_Oper oper,
-							int *remaining);
 static bool ConditionalMultiXactIdWait(MultiXactId multi, MultiXactStatus status,
 									   uint16 infomask, Relation rel, int *remaining,
 									   bool logLockFailure);
 static void index_delete_sort(TM_IndexDeleteOp *delstate);
 static int	bottomup_sort_and_shrink(TM_IndexDeleteOp *delstate);
-static XLogRecPtr log_heap_new_cid(Relation relation, HeapTuple tup);
-static HeapTuple ExtractReplicaIdentity(Relation relation, HeapTuple tp, bool key_required,
-										bool *copy);
-
-
-/*
- * This table lists the heavyweight lock mode that corresponds to each tuple
- * lock mode, as well as one or two corresponding MultiXactStatus values:
- * .lockstatus to merely lock tuples, and .updstatus to update them.  The
- * latter is set to -1 if the corresponding tuple lock mode does not allow
- * updating tuples -- see get_mxact_status_for_lock().
- *
- * These interact with InplaceUpdateTupleLock, an alias for ExclusiveLock.
- *
- * Don't look at lockstatus/updstatus directly!  Use get_mxact_status_for_lock
- * instead.
- */
-static const struct
-{
-	LOCKMODE	hwlock;
-	int			lockstatus;
-	int			updstatus;
-}			tupleLockExtraInfo[] =
-
-{
-	[LockTupleKeyShare] = {
-		.hwlock = AccessShareLock,
-		.lockstatus = MultiXactStatusForKeyShare,
-		/* KeyShare does not allow updating tuples */
-		.updstatus = -1
-	},
-	[LockTupleShare] = {
-		.hwlock = RowShareLock,
-		.lockstatus = MultiXactStatusForShare,
-		/* Share does not allow updating tuples */
-		.updstatus = -1
-	},
-	[LockTupleNoKeyExclusive] = {
-		.hwlock = ExclusiveLock,
-		.lockstatus = MultiXactStatusForNoKeyUpdate,
-		.updstatus = MultiXactStatusNoKeyUpdate
-	},
-	[LockTupleExclusive] = {
-		.hwlock = AccessExclusiveLock,
-		.lockstatus = MultiXactStatusForUpdate,
-		.updstatus = MultiXactStatusUpdate
-	}
-};
-
-/* Get the LOCKMODE for a given MultiXactStatus */
-#define LOCKMODE_from_mxstatus(status) \
-			(tupleLockExtraInfo[TUPLOCK_from_mxstatus((status))].hwlock)
-
-/*
- * Acquire heavyweight locks on tuples, using a LockTupleMode strength value.
- * This is more readable than having every caller translate it to lock.h's
- * LOCKMODE.
- */
-#define LockTupleTuplock(rel, tup, mode) \
-	LockTuple((rel), (tup), tupleLockExtraInfo[mode].hwlock)
-#define UnlockTupleTuplock(rel, tup, mode) \
-	UnlockTuple((rel), (tup), tupleLockExtraInfo[mode].hwlock)
-#define ConditionalLockTupleTuplock(rel, tup, mode, log) \
-	ConditionalLockTuple((rel), (tup), tupleLockExtraInfo[mode].hwlock, (log))
 
 #ifdef USE_PREFETCH
 /*
@@ -1912,6 +1973,173 @@ heap_get_latest_tid(TableScanDesc sscan,
 
 
 /*
+ *	heap_own_version - what became of a version of a row in our transaction?
+ *
+ * "tid" and "xmin" (InvalidTransactionId if it isn't known) identify the
+ * version.  If "copy" isn't NULL, it gets a copy of the tuple, unless the
+ * version doesn't exist.  If "locked" isn't NULL, it is set to whether our
+ * transaction created the version or has locked the row in a mode that keeps
+ * others from updating it.
+ *
+ * If our transaction replaced it, *next_tid and *next_xmin are those of the
+ * version that follows.  Our own old versions are not removed while we run, so
+ * the chain is complete.
+ */
+HeapOwnVersion
+heap_own_version(Relation relation, const ItemPointerData *tid, TransactionId xmin,
+				 HeapTuple *copy, bool *locked,
+				 ItemPointer next_tid, TransactionId *next_xmin)
+{
+	Buffer		buffer;
+	Page		page;
+	ItemId		lp;
+	HeapTupleData tuple;
+	HeapTupleHeader htup;
+	TransactionId update_xid = InvalidTransactionId;
+	HeapOwnVersion result = HEAP_OWN_NONE;
+	bool		is_locked = false;
+
+	if (!ItemPointerIsValid(tid) ||
+		ItemPointerGetBlockNumber(tid) >= RelationGetNumberOfBlocks(relation))
+		return HEAP_OWN_NONE;
+
+	buffer = ReadBuffer(relation, ItemPointerGetBlockNumber(tid));
+	LockBuffer(buffer, BUFFER_LOCK_SHARE);
+	page = BufferGetPage(buffer);
+	if (ItemPointerGetOffsetNumber(tid) > PageGetMaxOffsetNumber(page))
+		goto done;
+	lp = PageGetItemId(page, ItemPointerGetOffsetNumber(tid));
+	if (!ItemIdIsNormal(lp))
+		goto done;
+
+	htup = (HeapTupleHeader) PageGetItem(page, lp);
+	if (TransactionIdIsValid(xmin) &&
+		!TransactionIdEquals(HeapTupleHeaderGetRawXmin(htup), xmin))
+		goto done;
+	xmin = HeapTupleHeaderGetRawXmin(htup);
+	if (TransactionIdIsCurrentTransactionId(xmin))
+		is_locked = true;
+	else if (!HeapTupleHeaderXminCommitted(htup) &&
+			 (HeapTupleHeaderXminInvalid(htup) ||
+			  TransactionIdIsInProgress(xmin) ||
+			  !TransactionIdDidCommit(xmin)))
+		goto done;
+
+	result = HEAP_OWN_NEWEST;
+	if (!(htup->t_infomask & HEAP_XMAX_INVALID))
+	{
+		if (htup->t_infomask & HEAP_XMAX_IS_MULTI)
+		{
+			MultiXactMember *members;
+			int			nmembers;
+
+			nmembers = GetMultiXactIdMembers(HeapTupleHeaderGetRawXmax(htup), &members,
+											 false,
+											 HEAP_XMAX_IS_LOCKED_ONLY(htup->t_infomask));
+			for (int i = 0; i < nmembers; i++)
+			{
+				if (members[i].status >= MultiXactStatusForNoKeyUpdate &&
+					TransactionIdIsCurrentTransactionId(members[i].xid))
+					is_locked = true;
+			}
+			if (nmembers > 0)
+				pfree(members);
+		}
+		else if (HEAP_XMAX_IS_LOCKED_ONLY(htup->t_infomask) &&
+				 HEAP_XMAX_IS_EXCL_LOCKED(htup->t_infomask) &&
+				 TransactionIdIsCurrentTransactionId(HeapTupleHeaderGetRawXmax(htup)))
+			is_locked = true;
+
+		if (!HEAP_XMAX_IS_LOCKED_ONLY(htup->t_infomask))
+			update_xid = HeapTupleHeaderGetUpdateXid(htup);
+	}
+
+	if (TransactionIdIsValid(update_xid))
+	{
+		if (TransactionIdIsCurrentTransactionId(update_xid))
+		{
+			if (HeapTupleHeaderIndicatesMovedPartitions(htup))
+				result = HEAP_OWN_MOVED;
+			else if (ItemPointerEquals(&htup->t_ctid, tid))
+				result = HEAP_OWN_DELETED;
+			else
+			{
+				result = HEAP_OWN_UPDATED;
+				if (next_tid != NULL)
+					*next_tid = htup->t_ctid;
+				if (next_xmin != NULL)
+					*next_xmin = update_xid;
+			}
+		}
+		else if (TransactionIdIsInProgress(update_xid) ||
+				 TransactionIdDidCommit(update_xid))
+			result = HEAP_OWN_OTHER;
+	}
+
+	if (copy != NULL)
+	{
+		tuple.t_data = htup;
+		tuple.t_len = ItemIdGetLength(lp);
+		tuple.t_self = *tid;
+		tuple.t_tableOid = RelationGetRelid(relation);
+		*copy = heap_copytuple(&tuple);
+	}
+
+done:
+	UnlockReleaseBuffer(buffer);
+	if (locked != NULL)
+		*locked = is_locked;
+	return result;
+}
+
+/*
+ *	heap_get_own_latest_tid - follow the updates that our transaction made
+ *
+ * On entry, *tid is a version of a row and *xmin its xmin, if it's known, or
+ * InvalidTransactionId.  They are replaced by those of the newest version that
+ * our own transaction made of it, which can be the same.  Updates by others,
+ * and those of a subtransaction that was rolled back, are not followed.
+ *
+ * Returns false if there is no such version, or if our transaction deleted the
+ * row or moved it to another partition.
+ */
+bool
+heap_get_own_latest_tid(Relation relation, ItemPointer tid, TransactionId *xmin)
+{
+	ItemPointerData cur = *tid;
+	TransactionId cur_xmin = *xmin;
+
+	for (;;)
+	{
+		ItemPointerData next;
+		TransactionId next_xmin;
+		HeapTuple	tuple;
+
+		CHECK_FOR_INTERRUPTS();
+		switch (heap_own_version(relation, &cur, cur_xmin, &tuple, NULL, &next, &next_xmin))
+		{
+			case HEAP_OWN_NEWEST:
+			case HEAP_OWN_OTHER:
+				*tid = cur;
+				*xmin = HeapTupleHeaderGetRawXmin(tuple->t_data);
+				heap_freetuple(tuple);
+				return true;
+			case HEAP_OWN_UPDATED:
+				heap_freetuple(tuple);
+				cur = next;
+				cur_xmin = next_xmin;
+				break;
+			case HEAP_OWN_DELETED:
+			case HEAP_OWN_MOVED:
+				heap_freetuple(tuple);
+				return false;
+			case HEAP_OWN_NONE:
+				return false;
+		}
+	}
+}
+
+/*
  * UpdateXmaxHintBits - update tuple hint bits after xmax transaction ends
  *
  * This is called after we have waited for the XMAX transaction to terminate.
@@ -1927,7 +2155,7 @@ heap_get_latest_tid(TableScanDesc sscan,
  *
  * Note this is not allowed for tuples whose xmax is a multixact.
  */
-static void
+void
 UpdateXmaxHintBits(HeapTupleHeader tuple, Buffer buffer, TransactionId xid)
 {
 	Assert(TransactionIdEquals(HeapTupleHeaderGetRawXmax(tuple), xid));
@@ -2234,6 +2462,98 @@ heap_insert(Relation relation, HeapTuple tup, CommandId cid,
 }
 
 /*
+ * Get the tuple in a slot, to store it in a heap.
+ *
+ * The tuples of a table WITH ROWID have space for the row number in their
+ * header.  Most tuples are formed with the table's descriptor, and have that
+ * space.  But a tuple can also come from a plan node that did not know which
+ * table it is for:  a query can insert into several tables, and a partition is
+ * only chosen for each row.  So add the space here if it's missing.
+ *
+ * See ExecFetchSlotHeapTuple() about shouldFree.
+ */
+HeapTuple
+heap_fetch_slot_tuple(Relation relation, TupleTableSlot *slot,
+					  bool *shouldFree)
+{
+	bool		free_old;
+	HeapTuple	tuple = ExecFetchSlotHeapTuple(slot, true, &free_old);
+	HeapTuple	newtuple;
+	HeapTupleHeader td = tuple->t_data;
+	HeapTupleHeader newtd;
+	Size		header_len;
+	Size		data_len;
+	Size		hoff;
+	MemoryContext oldcontext;
+
+	if (shouldFree)
+		*shouldFree = free_old;
+	if (!relation->rd_rel->relhasrowid || (td->t_infomask & HEAP_HASROWID))
+		return tuple;
+
+	header_len = offsetof(HeapTupleHeaderData, t_bits);
+	if (td->t_infomask & HEAP_HASNULL)
+		header_len += BITMAPLEN(HeapTupleHeaderGetNatts(td));
+	hoff = MAXALIGN(header_len + sizeof(int64));
+	data_len = tuple->t_len - td->t_hoff;
+
+	oldcontext = MemoryContextSwitchTo(slot->tts_mcxt);
+	newtuple = (HeapTuple) palloc0(HEAPTUPLESIZE + hoff + data_len);
+	MemoryContextSwitchTo(oldcontext);
+	newtuple->t_len = hoff + data_len;
+	newtuple->t_self = tuple->t_self;
+	newtuple->t_tableOid = tuple->t_tableOid;
+	newtuple->t_data = newtd =
+		(HeapTupleHeader) ((char *) newtuple + HEAPTUPLESIZE);
+	memcpy(newtd, td, header_len);
+	newtd->t_infomask |= HEAP_HASROWID;
+	newtd->t_hoff = hoff;
+	memcpy((char *) newtd + hoff, (char *) td + td->t_hoff, data_len);
+
+	if (free_old)
+	{
+		/* The slot has the values in another form, which needs no change */
+		pfree(tuple);
+		return newtuple;
+	}
+
+	/* RETURNING and triggers get the ROWID of the new row from the slot */
+	ExecForceStoreHeapTuple(newtuple, slot, true);
+	tuple = ExecFetchSlotHeapTuple(slot, true, &free_old);
+	Assert(!free_old);
+	return tuple;
+}
+
+/*
+ * Set the row number of a tuple that is about to be stored.  Without space for
+ * it in the header, this would overwrite the header, and destroy the row.
+ */
+static void
+heap_set_rowid(Relation relation, HeapTuple tuple, int64 rowno)
+{
+	if (!(tuple->t_data->t_infomask & HEAP_HASROWID))
+		elog(ERROR, "tuple for table \"%s\" has no space for a row number",
+			 RelationGetRelationName(relation));
+	HeapTupleSetRowId(tuple, rowno);
+}
+
+/*
+ * Set the row number of the tuple in a slot of this table, for an insert with
+ * HEAP_INSERT_KEEP_ROWNO.
+ */
+void
+heap_slot_set_rowno(Relation relation, TupleTableSlot *slot, int64 rowno)
+{
+	bool		shouldFree;
+	HeapTuple	tuple = heap_fetch_slot_tuple(relation, slot, &shouldFree);
+
+	/* We'd lose the number if the slot had the values in another form */
+	if (shouldFree)
+		elog(ERROR, "cannot set the row number in this kind of slot");
+	heap_set_rowid(relation, tuple, rowno);
+}
+
+/*
  * Subroutine for heap_insert(). Prepares a tuple for insertion. This sets the
  * tuple header fields and toasts the tuple if necessary.  Returns a toasted
  * version of the tuple if it was toasted, or the original tuple if not. Note
@@ -2243,6 +2563,8 @@ static HeapTuple
 heap_prepare_insert(Relation relation, HeapTuple tup, TransactionId xid,
 					CommandId cid, uint32 options)
 {
+	int64		seqnum;
+
 	/*
 	 * To allow parallel inserts, we need to ensure that they are safe to be
 	 * performed in workers. We have the infrastructure to allow parallel
@@ -2253,6 +2575,37 @@ heap_prepare_insert(Relation relation, HeapTuple tup, TransactionId xid,
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_TRANSACTION_STATE),
 				 errmsg("cannot insert tuples in a parallel worker")));
+
+	if (options & HEAP_INSERT_KEEP_ROWNO)
+	{
+		if (!(tup->t_data->t_infomask & HEAP_HASROWID) ||
+			HeapTupleGetRowId(tup) <= 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("cannot copy a row that has no row number for its ROWID"),
+					 errhint("To number the rows, use ALTER TABLE ... SET WITHOUT ROWID and then ALTER TABLE ... SET WITH ROWID.")));
+	}
+	else if (relation->rd_rel->relhasrowid)
+	{
+		/* Never let a skipped/redirected insert affect a subsequent command. */
+		if (OidIsValid(ora_restore_relid) &&
+			(ora_restore_cid != cid ||
+			 ora_restore_subid != GetCurrentSubTransactionId()))
+			ora_reset_restore_rowid();
+		if (ora_restore_relid == RelationGetRelid(relation))
+		{
+			/*
+			 * pg_dump restores sequence state separately after the table
+			 * data.
+			 */
+			seqnum = ora_restore_rowno;
+			ora_reset_restore_rowid();
+		}
+		else
+			seqnum = NextRowNumber(relation);
+		/* Set the HeapTupleHeader */
+		heap_set_rowid(relation, tup, seqnum);
+	}
 
 	/* don't need to unset HEAP_IS_DATUM, it's part of HEAP_XACT_MASK */
 
@@ -2355,7 +2708,7 @@ heap_multi_insert(Relation relation, TupleTableSlot **slots, int ntuples,
 	{
 		HeapTuple	tuple;
 
-		tuple = ExecFetchSlotHeapTuple(slots[i], true, NULL);
+		tuple = heap_fetch_slot_tuple(relation, slots[i], NULL);
 		slots[i]->tts_tableOid = RelationGetRelid(relation);
 		tuple->t_tableOid = slots[i]->tts_tableOid;
 		heaptuples[i] = heap_prepare_insert(relation, tuple, xid, cid,
@@ -2727,7 +3080,7 @@ simple_heap_insert(Relation relation, HeapTuple tup)
  *
  * See fix_infomask_from_infobits.
  */
-static uint8
+uint8
 compute_infobits(uint16 infomask, uint16 infomask2)
 {
 	return
@@ -2738,27 +3091,6 @@ compute_infobits(uint16 infomask, uint16 infomask2)
 		((infomask & HEAP_XMAX_KEYSHR_LOCK) != 0 ? XLHL_XMAX_KEYSHR_LOCK : 0) |
 		((infomask2 & HEAP_KEYS_UPDATED) != 0 ?
 		 XLHL_KEYS_UPDATED : 0);
-}
-
-/*
- * Given two versions of the same t_infomask for a tuple, compare them and
- * return whether the relevant status for a tuple Xmax has changed.  This is
- * used after a buffer lock has been released and reacquired: we want to ensure
- * that the tuple state continues to be the same it was when we previously
- * examined it.
- *
- * Note the Xmax field itself must be compared separately.
- */
-static inline bool
-xmax_infomask_changed(uint16 new_infomask, uint16 old_infomask)
-{
-	const uint16 interesting =
-		HEAP_XMAX_IS_MULTI | HEAP_XMAX_LOCK_ONLY | HEAP_LOCK_MASK;
-
-	if ((new_infomask & interesting) != (old_infomask & interesting))
-		return true;
-
-	return false;
 }
 
 /*
@@ -3457,6 +3789,12 @@ heap_update(Relation relation, const ItemPointerData *otid, HeapTuple newtup,
 
 	/* the new tuple is ready, except for this: */
 	newtup->t_tableOid = RelationGetRelid(relation);
+
+	/* Fill in ROWID for newtup */
+	if (relation->rd_rel->relhasrowid)
+	{
+		heap_set_rowid(relation, newtup, HeapTupleGetRowId(&oldtup));
+	}
 
 	/*
 	 * Determine columns modified by the update.  Additionally, identify
@@ -4615,7 +4953,14 @@ HeapDetermineColumnsInfo(Relation relation,
 		 * Likewise, automatically say "not equal" for any system attribute
 		 * other than tableOID; we cannot expect these to be consistent in a
 		 * HOT chain, or even to be set correctly yet in the new tuple.
+		 *
+		 * The ROWID is different: heap_update() gives the new tuple the row
+		 * number of the old one, so it's the same in all versions of a row.
+		 * Tables WITH ROWID have an index on it, and would never get a HOT
+		 * update otherwise.
 		 */
+		if (attrnum == RowIdAttributeNumber)
+			continue;
 		if (attrnum < 0)
 		{
 			if (attrnum != TableOidAttributeNumber)
@@ -5483,7 +5828,7 @@ out_unlocked:
  * Returns false if it was unable to obtain the lock; this can only happen if
  * wait_policy is Skip.
  */
-static bool
+bool
 heap_acquire_tuplock(Relation relation, const ItemPointerData *tid, LockTupleMode mode,
 					 LockWaitPolicy wait_policy, bool *have_tuple_lock)
 {
@@ -5532,7 +5877,7 @@ heap_acquire_tuplock(Relation relation, const ItemPointerData *tid, LockTupleMod
  * window, but it's still possible to end up creating an unnecessary
  * MultiXactId.  Fortunately this is harmless.
  */
-static void
+void
 compute_new_xmax_infomask(TransactionId xmax, uint16 old_infomask,
 						  uint16 old_infomask2, TransactionId add_to_xmax,
 						  LockTupleMode mode, bool is_update,
@@ -7845,7 +8190,7 @@ HeapTupleGetUpdateXid(const HeapTupleHeaderData *tup)
  * If current_is_member is not NULL, it is set to 'true' if the current
  * transaction is a member of the given multixact.
  */
-static bool
+bool
 DoesMultiXactIdConflict(MultiXactId multi, uint16 infomask,
 						LockTupleMode lockmode, bool *current_is_member)
 {
@@ -8024,7 +8369,7 @@ Do_MultiXactIdWait(MultiXactId multi, MultiXactStatus status,
  * We return (in *remaining, if not NULL) the number of members that are still
  * running, including any (non-aborted) subtransactions of our own transaction.
  */
-static void
+void
 MultiXactIdWait(MultiXactId multi, MultiXactStatus status, uint16 infomask,
 				Relation rel, const ItemPointerData *ctid, XLTW_Oper oper,
 				int *remaining)
@@ -9287,7 +9632,7 @@ log_heap_update(Relation reln, Buffer oldbuf, Buffer vmbuffer_old,
  * This is only used when effective_wal_level is logical, and only for
  * catalog tuples.
  */
-static XLogRecPtr
+XLogRecPtr
 log_heap_new_cid(Relation relation, HeapTuple tup)
 {
 	xl_heap_new_cid xlrec;
@@ -9368,7 +9713,7 @@ log_heap_new_cid(Relation relation, HeapTuple tup)
  * *copy is set to true if the returned tuple is a modified copy rather than
  * the same tuple that was passed in.
  */
-static HeapTuple
+HeapTuple
 ExtractReplicaIdentity(Relation relation, HeapTuple tp, bool key_required,
 					   bool *copy)
 {
@@ -9441,6 +9786,14 @@ ExtractReplicaIdentity(Relation relation, HeapTuple tp, bool key_required,
 	*copy = true;
 
 	bms_free(idattrs);
+
+	/*
+	 * Always copy rowid if the table has them, even if not included in the
+	 * index. The space in the logged tuple is used anyway, so there's little
+	 * point in not including the information.
+	 */
+	if (relation->rd_rel->relhasrowid)
+		heap_set_rowid(relation, key_tuple, HeapTupleGetRowId(tp));
 
 	/*
 	 * If the tuple, which by here only contains indexed columns, still has

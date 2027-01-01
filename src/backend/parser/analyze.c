@@ -16,6 +16,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *	src/backend/parser/analyze.c
  *
@@ -25,7 +26,9 @@
 #include "postgres.h"
 
 #include "access/sysattr.h"
+#include "access/table.h"
 #include "catalog/dependency.h"
+#include "catalog/pg_operator_d.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
@@ -33,6 +36,7 @@
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "nodes/queryjumble.h"
+#include "optimizer/clauses.h"
 #include "optimizer/optimizer.h"
 #include "parser/analyze.h"
 #include "parser/parse_agg.h"
@@ -43,6 +47,8 @@
 #include "parser/parse_expr.h"
 #include "parser/parse_func.h"
 #include "parser/parse_merge.h"
+#include "parser/parse_ora_pivot.h"
+#include "parser/parse_ora_view.h"
 #include "parser/parse_oper.h"
 #include "parser/parse_param.h"
 #include "parser/parse_relation.h"
@@ -52,8 +58,12 @@
 #include "utils/backend_status.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
+#include "utils/ora_compatible.h"
+#include "utils/ora_errnum.h"
+#include "utils/ora_lob.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
+#include "funcapi.h"
 
 
 /* Passthrough data for transformPLAssignStmtTarget */
@@ -70,6 +80,14 @@ post_parse_analyze_hook_type post_parse_analyze_hook = NULL;
 static Query *transformOptionalSelectInto(ParseState *pstate, Node *parseTree);
 static Query *transformDeleteStmt(ParseState *pstate, DeleteStmt *stmt);
 static Query *transformInsertStmt(ParseState *pstate, InsertStmt *stmt);
+static Query *transformMultiInsertStmt(ParseState *pstate,
+									   MultiInsertStmt *stmt);
+static Query *transformMultiInsertInto(ParseState *pstate, InsertStmt *into,
+									   CommonTableExpr *source, int levelsup,
+									   List *constants);
+static Node *multiInsertCondition(ParseState *pstate, MultiInsertBranch *branch,
+								  CommonTableExpr *source, int firstattno,
+								  int branchno, bool first);
 static OnConflictExpr *transformOnConflictClause(ParseState *pstate,
 												 OnConflictClause *onConflictClause);
 static int	count_rowexpr_columns(ParseState *pstate, Node *expr);
@@ -103,6 +121,9 @@ static void transformLockingClause(ParseState *pstate, Query *qry,
 #ifdef DEBUG_NODE_TESTS_ENABLED
 static bool test_raw_expression_coverage(Node *node, void *context);
 #endif
+
+static List *transformUpdateRowTargetList(ParseState *pstate, List *origTlist);
+static List *transformIvyUpdateTargetList(ParseState *pstate, List *origTlist);
 
 
 /*
@@ -268,6 +289,22 @@ transformTopLevelStmt(ParseState *pstate, RawStmt *parseTree)
 	/* We're at top level, so allow SELECT INTO */
 	result = transformOptionalSelectInto(pstate, parseTree->stmt);
 
+	if (parseTree->lob_references == ORA_LOB_REFERENCES_CLIENT)
+	{
+		if (IsA(parseTree->stmt, FetchStmt))
+			((FetchStmt *) parseTree->stmt)->lob_references = true;
+		else if (result->commandType == CMD_UTILITY &&
+				 IsA(result->utilityStmt, DeclareCursorStmt))
+		{
+			DeclareCursorStmt *cursor = (DeclareCursorStmt *) result->utilityStmt;
+
+			OraLobAddReferences(castNode(Query, cursor->query), parseTree->lob_references);
+			cursor->lob_references = true;
+		}
+	}
+	if (parseTree->lob_references != ORA_LOB_REFERENCES_NONE)
+		OraLobAddReferences(result, parseTree->lob_references);
+
 	result->stmt_location = parseTree->stmt_location;
 	result->stmt_len = parseTree->stmt_len;
 
@@ -342,6 +379,7 @@ transformStmt(ParseState *pstate, Node *parseTree)
 		{
 			case T_SelectStmt:
 			case T_InsertStmt:
+			case T_MultiInsertStmt:
 			case T_UpdateStmt:
 			case T_DeleteStmt:
 			case T_MergeStmt:
@@ -367,6 +405,11 @@ transformStmt(ParseState *pstate, Node *parseTree)
 			result = transformInsertStmt(pstate, (InsertStmt *) parseTree);
 			break;
 
+		case T_MultiInsertStmt:
+			result = transformMultiInsertStmt(pstate,
+											  (MultiInsertStmt *) parseTree);
+			break;
+
 		case T_DeleteStmt:
 			result = transformDeleteStmt(pstate, (DeleteStmt *) parseTree);
 			break;
@@ -376,7 +419,7 @@ transformStmt(ParseState *pstate, Node *parseTree)
 			break;
 
 		case T_MergeStmt:
-			result = transformMergeStmt(pstate, (MergeStmt *) parseTree);
+			result = (*pg_transform_merge_stmt_hook) (pstate, (MergeStmt *) parseTree);
 			break;
 
 		case T_SelectStmt:
@@ -469,6 +512,7 @@ stmt_requires_parse_analysis(RawStmt *parseTree)
 			 * Optimizable statements
 			 */
 		case T_InsertStmt:
+		case T_MultiInsertStmt:
 		case T_DeleteStmt:
 		case T_UpdateStmt:
 		case T_MergeStmt:
@@ -570,6 +614,7 @@ transformDeleteStmt(ParseState *pstate, DeleteStmt *stmt)
 	Query	   *qry = makeNode(Query);
 	ParseNamespaceItem *nsitem;
 	Node	   *qual;
+	OraInlineTarget *inlinetarget = NULL;
 
 	qry->commandType = CMD_DELETE;
 
@@ -579,19 +624,29 @@ transformDeleteStmt(ParseState *pstate, DeleteStmt *stmt)
 		qry->hasRecursive = stmt->withClause->recursive;
 		qry->cteList = transformWithClause(pstate, stmt->withClause);
 		qry->hasModifyingCTE = pstate->p_hasModifyingCTE;
+		qry->withFuncDefs = stmt->withClause->plsql_defs;
 	}
 
 	/* set up range table with just the result rel */
-	qry->resultRelation = setTargetTable(pstate, stmt->relation,
-										 stmt->relation->inh,
-										 true,
-										 ACL_DELETE);
+	if (stmt->relation->orainlineview)
+	{
+		inlinetarget = OraSetInlineViewTarget(pstate, stmt->relation, CMD_DELETE,
+											  NIL);
+		qry->resultRelation = inlinetarget->base_nsitem->p_rtindex;
+		pstate->p_target_nsitem = inlinetarget->view_nsitem;
+	}
+	else
+		qry->resultRelation = setTargetTable(pstate, stmt->relation,
+											 stmt->relation->inh,
+											 true,
+											 ACL_DELETE);
 	nsitem = pstate->p_target_nsitem;
 
 	/* disallow DELETE ... WHERE CURRENT OF on a view */
 	if (stmt->whereClause &&
 		IsA(stmt->whereClause, CurrentOfExpr) &&
-		pstate->p_target_relation->rd_rel->relkind == RELKIND_VIEW)
+		(inlinetarget ||
+		 pstate->p_target_relation->rd_rel->relkind == RELKIND_VIEW))
 		ereport(ERROR,
 				errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				errmsg("WHERE CURRENT OF on a view is not implemented"));
@@ -637,6 +692,9 @@ transformDeleteStmt(ParseState *pstate, DeleteStmt *stmt)
 	if (pstate->p_hasAggs)
 		parseCheckAggregates(pstate, qry);
 
+	if (inlinetarget)
+		qry = OraFinishInlineView(qry, inlinetarget);
+
 	return qry;
 }
 
@@ -663,6 +721,8 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 	ListCell   *lc;
 	bool		requiresUpdatePerm;
 	AclMode		targetPerms;
+	List	   *cols = stmt->cols;
+	OraInlineTarget *inlinetarget = NULL;
 
 	/* There can't be any outer WITH to worry about */
 	Assert(pstate->p_ctenamespace == NIL);
@@ -675,6 +735,7 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 		qry->hasRecursive = stmt->withClause->recursive;
 		qry->cteList = transformWithClause(pstate, stmt->withClause);
 		qry->hasModifyingCTE = pstate->p_hasModifyingCTE;
+		qry->withFuncDefs = stmt->withClause->plsql_defs;
 	}
 
 	qry->override = stmt->override;
@@ -738,11 +799,24 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 	targetPerms = ACL_INSERT;
 	if (requiresUpdatePerm)
 		targetPerms |= ACL_UPDATE;
-	qry->resultRelation = setTargetTable(pstate, stmt->relation,
-										 false, false, targetPerms);
+	if (stmt->relation->orainlineview)
+	{
+		if (stmt->onConflictClause)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("ON CONFLICT is not supported for an inline view"),
+					 parser_errposition(pstate, stmt->relation->location)));
+		inlinetarget = OraSetInlineViewTarget(pstate, stmt->relation, CMD_INSERT,
+											  cols);
+		qry->resultRelation = inlinetarget->base_nsitem->p_rtindex;
+		cols = OraInlineViewTargetColumns(pstate, inlinetarget, cols);
+	}
+	else
+		qry->resultRelation = setTargetTable(pstate, stmt->relation,
+											 false, false, targetPerms);
 
-	/* Validate stmt->cols list, or build default list if no list given */
-	icolumns = checkInsertTargets(pstate, stmt->cols, &attrnos);
+	/* Validate cols list, or build default list if no list given */
+	icolumns = checkInsertTargets(pstate, cols, &attrnos);
 	Assert(list_length(icolumns) == list_length(attrnos));
 
 	/*
@@ -848,7 +922,7 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 
 		/* Prepare row for assignment to target table */
 		exprList = transformInsertRow(pstate, exprList,
-									  stmt->cols,
+									  cols,
 									  icolumns, attrnos,
 									  false);
 	}
@@ -910,7 +984,7 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 			 * transformAssignmentIndirection.)
 			 */
 			sublist = transformInsertRow(pstate, sublist,
-										 stmt->cols,
+										 cols,
 										 icolumns, attrnos,
 										 true);
 
@@ -974,7 +1048,7 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 		 * Re-apply any indirection on the target column specs to the Vars
 		 */
 		exprList = transformInsertRow(pstate, exprList,
-									  stmt->cols,
+									  cols,
 									  icolumns, attrnos,
 									  false);
 	}
@@ -987,22 +1061,52 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 		 * works just like a SELECT without any FROM.
 		 */
 		List	   *valuesLists = selectStmt->valuesLists;
+		int			nattrs;
+		int			nvalues;
 
 		Assert(list_length(valuesLists) == 1);
 		Assert(selectStmt->intoClause == NULL);
 
-		/*
-		 * Do basic expression transformation (same as a ROW() expr, but allow
-		 * SetToDefault at top level)
-		 */
-		exprList = transformExpressionList(pstate,
-										   (List *) linitial(valuesLists),
-										   EXPR_KIND_VALUES_SINGLE,
-										   true);
+		if (selectStmt->valuesIsrow == true)
+		{
+			/*
+			 * Transform the row variable into its fields form. For example:
+			 * INSERT INTO tablename VALUES row_variable; convert it to the
+			 * equivalent statement: INSERT INTO tablename VALUES
+			 * (row_variable.field1,...,row_variable.fieldN);
+			 */
+			exprList = transformRowExpression(pstate,
+											  (List *) linitial(valuesLists),
+											  EXPR_KIND_VALUES_SINGLE,
+											  true);
+
+			nattrs = list_length(icolumns);
+			nvalues = list_length(exprList);
+
+			if (nattrs > nvalues)
+			{
+				elog(ERROR, "no enough values");
+			}
+			else if (nattrs < nvalues)
+			{
+				elog(ERROR, "too many values");
+			}
+		}
+		else
+		{
+			/*
+			 * Do basic expression transformation (same as a ROW() expr, but
+			 * allow SetToDefault at top level)
+			 */
+			exprList = transformExpressionList(pstate,
+											   (List *) linitial(valuesLists),
+											   EXPR_KIND_VALUES_SINGLE,
+											   true);
+		}
 
 		/* Prepare row for assignment to target table */
 		exprList = transformInsertRow(pstate, exprList,
-									  stmt->cols,
+									  cols,
 									  icolumns, attrnos,
 									  false);
 	}
@@ -1039,6 +1143,8 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 	if (stmt->onConflictClause || stmt->returningClause)
 	{
 		pstate->p_namespace = NIL;
+		if (inlinetarget)
+			pstate->p_target_nsitem = inlinetarget->view_nsitem;
 		addNSItemToQuery(pstate, pstate->p_target_nsitem,
 						 false, true, true);
 	}
@@ -1072,7 +1178,350 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 
 	assign_query_collations(pstate, qry);
 
+	if (inlinetarget)
+		qry = OraFinishInlineView(qry, inlinetarget);
+
 	return qry;
+}
+
+/*
+ * transformMultiInsertStmt -
+ *	  transform an Oracle multitable insert, INSERT ALL or INSERT FIRST
+ *
+ * The result is like that of
+ *
+ *		WITH source AS MATERIALIZED (subquery),
+ *			into_1 AS (INSERT INTO t1 SELECT ... FROM source WHERE ...),
+ *			...
+ *		INSERT INTO tn SELECT ... FROM source WHERE ...
+ *
+ * with multiInsert set in the Query of each INSERT.  That makes the executor
+ * process all targets for a row of the source before it reads the next one,
+ * see ExecMultiInsert(), and count the rows of all of them.
+ *
+ * The query of "source" is the subquery in the FROM list of a SELECT.  Its
+ * target list consists of the columns of the subquery and the results of the
+ * WHEN conditions.  The rewriter adds the next values of sequences, see
+ * rewriteMultiInsertSequences().
+ */
+static Query *
+transformMultiInsertStmt(ParseState *pstate, MultiInsertStmt *stmt)
+{
+	Query	   *qry = NULL;
+	Query	   *sourceQuery;
+	Query	   *selectQuery;
+	ParseState *source_pstate;
+	ParseState *sub_pstate;
+	ParseNamespaceItem *nsitem;
+	CommonTableExpr *source;
+	CaseExpr   *firstmatch = NULL;
+	List	   *constants = NIL;
+	List	   *cteList;
+	int			firstattno;
+	int			branchno;
+	int			intono;
+
+	/* Like transformInsertStmt(), lock the targets first */
+	foreach_node(MultiInsertBranch, branch, stmt->branches)
+	{
+		foreach_node(InsertStmt, into, branch->intoClauses)
+		{
+			if (into->relation->orainlineview)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("a multitable INSERT into an inline view is not supported"),
+						 parser_errposition(pstate, into->relation->location)));
+			table_close(parserOpenTable(pstate, into->relation,
+										RowExclusiveLock),
+						NoLock);
+		}
+	}
+
+	/*
+	 * Transform the subquery.  A string literal in its select list is kept
+	 * apart so that it can be converted to the type of a target column if an
+	 * INTO clause just refers to it.
+	 */
+	source_pstate = make_parsestate(pstate);
+	sub_pstate = make_parsestate(source_pstate);
+	sub_pstate->p_resolve_unknowns = false;
+	selectQuery = transformStmt(sub_pstate, stmt->selectStmt);
+	if (!IsA(selectQuery, Query) || selectQuery->commandType != CMD_SELECT)
+		elog(ERROR, "unexpected non-SELECT command in multitable INSERT");
+	foreach_node(TargetEntry, tle, selectQuery->targetList)
+	{
+		if (tle->resjunk)
+			continue;
+		if (IsA(tle->expr, Const) &&
+			exprType((Node *) tle->expr) == UNKNOWNOID)
+			constants = lappend(constants, copyObject(tle->expr));
+		else
+			constants = lappend(constants, NULL);
+	}
+	resolveTargetListUnknowns(sub_pstate, selectQuery->targetList);
+	free_parsestate(sub_pstate);
+
+	/* Put it into a query that also evaluates the conditions */
+	sourceQuery = makeNode(Query);
+	sourceQuery->commandType = CMD_SELECT;
+	sourceQuery->querySource = QSRC_ORIGINAL;
+	nsitem = addRangeTableEntryForSubquery(source_pstate, selectQuery, NULL,
+										   false, true);
+	addNSItemToQuery(source_pstate, nsitem, true, true, true);
+	sourceQuery->targetList = expandNSItemAttrs(source_pstate, nsitem, 0,
+												true, -1);
+	firstattno = list_length(sourceQuery->targetList) + 1;
+
+	if (stmt->first)
+	{
+		/* INSERT FIRST needs the number of the first branch that applies */
+		firstmatch = makeNode(CaseExpr);
+		firstmatch->casetype = INT4OID;
+		firstmatch->location = -1;
+	}
+	branchno = 0;
+	foreach_node(MultiInsertBranch, branch, stmt->branches)
+	{
+		Node	   *cond;
+		char	   *name;
+
+		branchno++;
+		if (branch->condition == NULL)
+			continue;
+
+		cond = transformWhereClause(source_pstate, branch->condition,
+									EXPR_KIND_WHERE, "WHEN");
+		if (stmt->first)
+		{
+			CaseWhen   *when = makeNode(CaseWhen);
+
+			when->expr = (Expr *) cond;
+			when->result = (Expr *) makeConst(INT4OID, -1, InvalidOid,
+											  sizeof(int32),
+											  Int32GetDatum(branchno),
+											  false, true);
+			when->location = -1;
+			firstmatch->args = lappend(firstmatch->args, when);
+		}
+		else
+		{
+			name = psprintf("?when %d?", branchno);
+			sourceQuery->targetList =
+				lappend(sourceQuery->targetList,
+						makeTargetEntry((Expr *) cond,
+										source_pstate->p_next_resno++,
+										name, false));
+		}
+	}
+	if (stmt->first)
+	{
+		/* the ELSE clause, which is the last one, or none at all */
+		if (!llast_node(MultiInsertBranch, stmt->branches)->isElse)
+			branchno = 0;
+		firstmatch->defresult = (Expr *) makeConst(INT4OID, -1, InvalidOid,
+												   sizeof(int32),
+												   Int32GetDatum(branchno),
+												   false, true);
+		sourceQuery->targetList =
+			lappend(sourceQuery->targetList,
+					makeTargetEntry((Expr *) firstmatch,
+									source_pstate->p_next_resno++,
+									pstrdup("?when?"), false));
+	}
+
+	sourceQuery->rtable = source_pstate->p_rtable;
+	sourceQuery->rteperminfos = source_pstate->p_rteperminfos;
+	sourceQuery->jointree = makeFromExpr(source_pstate->p_joinlist, NULL);
+	sourceQuery->hasSubLinks = source_pstate->p_hasSubLinks;
+	assign_query_collations(source_pstate, sourceQuery);
+	free_parsestate(source_pstate);
+
+	source = makeNode(CommonTableExpr);
+	source->ctename = pstrdup("source");
+	source->ctematerialized = CTEMaterializeAlways;
+	source->ctequery = (Node *) sourceQuery;
+	source->location = -1;
+	analyzeCTETargetList(pstate, source, sourceQuery->targetList);
+
+	/* Transform the INTO clauses.  The last one becomes the main query. */
+	cteList = list_make1(source);
+	branchno = intono = 0;
+	foreach_node(MultiInsertBranch, branch, stmt->branches)
+	{
+		branchno++;
+		foreach_node(InsertStmt, into, branch->intoClauses)
+		{
+			bool		last = branch == llast(stmt->branches) &&
+				into == llast(branch->intoClauses);
+			ParseState *into_pstate = last ? pstate : make_parsestate(pstate);
+
+			qry = transformMultiInsertInto(into_pstate, into, source,
+										   last ? 0 : 1, constants);
+			qry->jointree->quals =
+				multiInsertCondition(into_pstate, branch, source,
+									 firstattno, branchno, stmt->first);
+			qry->querySource = QSRC_ORIGINAL;
+
+			if (!last)
+			{
+				CommonTableExpr *cte = makeNode(CommonTableExpr);
+
+				cte->ctename = psprintf("into_%d", ++intono);
+				cte->ctematerialized = CTEMaterializeDefault;
+				cte->ctequery = (Node *) qry;
+				cte->location = -1;
+				cteList = lappend(cteList, cte);
+				free_parsestate(into_pstate);
+			}
+		}
+	}
+
+	qry->cteList = cteList;
+	qry->hasModifyingCTE = list_length(cteList) > 1;
+
+	return qry;
+}
+
+/*
+ * transformMultiInsertInto -
+ *	  transform one INTO clause of a multitable insert
+ *
+ * "source" is the CTE with the rows of the subquery, and "constants" has the
+ * string literals among the columns of the subquery, or NULLs.
+ */
+static Query *
+transformMultiInsertInto(ParseState *pstate, InsertStmt *into,
+						 CommonTableExpr *source, int levelsup,
+						 List *constants)
+{
+	Query	   *qry = makeNode(Query);
+	RangeVar   *rv = makeRangeVar(NULL, source->ctename, -1);
+	List	   *icolumns;
+	List	   *attrnos;
+	List	   *exprList;
+	ParseNamespaceItem *nsitem;
+	RTEPermissionInfo *perminfo;
+	ListCell   *lc;
+	ListCell   *icols;
+	ListCell   *attnos;
+
+	qry->commandType = CMD_INSERT;
+	qry->multiInsert = true;
+	qry->resultRelation = setTargetTable(pstate, into->relation,
+										 false, false, ACL_INSERT);
+	icolumns = checkInsertTargets(pstate, into->cols, &attrnos);
+
+	nsitem = addRangeTableEntryForCTE(pstate, source, levelsup, rv, true);
+	addNSItemToQuery(pstate, nsitem, true, true, true);
+
+	if (into->selectStmt != NULL)
+	{
+		/* only the columns of the subquery can be used here */
+		List	   *values = linitial(castNode(SelectStmt,
+											   into->selectStmt)->valuesLists);
+
+		exprList = transformExpressionList(pstate, values,
+										   EXPR_KIND_VALUES, true);
+		if (contain_rownum_expr((Node *) exprList))
+			ereport(ERROR,
+					(ora_errcode(976),
+					 errmsg("ORA-00976: ROWNUM not allowed here"),
+					 errhint("Select ROWNUM with an alias in the subquery."),
+					 parser_errposition(pstate, exprLocation((Node *) values))));
+	}
+	else
+	{
+		/* insert the columns of the subquery */
+		exprList = expandNSItemVars(pstate, nsitem, 0, -1, NULL);
+		exprList = list_truncate(exprList, list_length(constants));
+	}
+
+	/* Let string literals of the subquery take on the type of the column */
+	foreach(lc, exprList)
+	{
+		Var		   *var = (Var *) lfirst(lc);
+
+		if (IsA(var, Var) && var->varno == nsitem->p_rtindex &&
+			var->varlevelsup == 0 && var->varattno > 0 &&
+			var->varattno <= list_length(constants) &&
+			list_nth(constants, var->varattno - 1) != NULL)
+			lfirst(lc) = copyObject(list_nth(constants, var->varattno - 1));
+	}
+
+	exprList = transformInsertRow(pstate, exprList, into->cols,
+								  icolumns, attrnos, false);
+
+	perminfo = pstate->p_target_nsitem->p_perminfo;
+	forthree(lc, exprList, icols, icolumns, attnos, attrnos)
+	{
+		AttrNumber	attnum = (AttrNumber) lfirst_int(attnos);
+
+		qry->targetList = lappend(qry->targetList,
+								  makeTargetEntry((Expr *) lfirst(lc),
+												  attnum,
+												  lfirst_node(ResTarget, icols)->name,
+												  false));
+		perminfo->insertedCols = bms_add_member(perminfo->insertedCols,
+												attnum - FirstLowInvalidHeapAttributeNumber);
+	}
+
+	qry->rtable = pstate->p_rtable;
+	qry->rteperminfos = pstate->p_rteperminfos;
+	qry->jointree = makeFromExpr(pstate->p_joinlist, NULL);
+	qry->hasSubLinks = pstate->p_hasSubLinks;
+
+	assign_query_collations(pstate, qry);
+
+	return qry;
+}
+
+/*
+ * multiInsertCondition -
+ *	  make the condition on the source rows for a branch of a multitable insert
+ *
+ * The source has the results of the WHEN conditions, or the number of the
+ * branch to take, as columns beginning with firstattno.
+ */
+static Node *
+multiInsertCondition(ParseState *pstate, MultiInsertBranch *branch,
+					 CommonTableExpr *source, int firstattno, int branchno,
+					 bool first)
+{
+	/* setTargetTable() made the first RTE, and the source is the next one */
+	const int	varno = 2;
+	List	   *quals = NIL;
+
+	Assert(rt_fetch(varno, pstate->p_rtable)->rtekind == RTE_CTE);
+
+	if (branch->condition == NULL && !branch->isElse)
+		return NULL;
+
+	if (first)
+		return (Node *) make_opclause(Int4EqualOperator, BOOLOID, false,
+									  (Expr *) makeVar(varno, firstattno,
+													   INT4OID, -1,
+													   InvalidOid, 0),
+									  (Expr *) makeConst(INT4OID, -1, InvalidOid,
+														 sizeof(int32),
+														 Int32GetDatum(branchno),
+														 false, true),
+									  InvalidOid, InvalidOid);
+
+	if (!branch->isElse)
+		return (Node *) makeVar(varno, firstattno + branchno - 1,
+								BOOLOID, -1, InvalidOid, 0);
+
+	/* ELSE: none of the conditions is true */
+	for (int attno = firstattno; attno < firstattno + branchno - 1; attno++)
+	{
+		BooleanTest *test = makeNode(BooleanTest);
+
+		test->arg = (Expr *) makeVar(varno, attno, BOOLOID, -1, InvalidOid, 0);
+		test->booltesttype = IS_NOT_TRUE;
+		test->location = -1;
+		quals = lappend(quals, test);
+	}
+	return (Node *) make_ands_explicit(quals);
 }
 
 /*
@@ -1429,6 +1878,8 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 {
 	Query	   *qry = makeNode(Query);
 	Node	   *qual;
+	Node	   *pivotqual = NULL;
+	List	   *pivotgroup = NIL;
 	ListCell   *l;
 
 	qry->commandType = CMD_SELECT;
@@ -1439,6 +1890,7 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 		qry->hasRecursive = stmt->withClause->recursive;
 		qry->cteList = transformWithClause(pstate, stmt->withClause);
 		qry->hasModifyingCTE = pstate->p_hasModifyingCTE;
+		qry->withFuncDefs = stmt->withClause->plsql_defs;
 	}
 
 	/* Complain if we get called from someplace where INTO is not allowed */
@@ -1455,12 +1907,41 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 	/* make WINDOW info available for window functions, too */
 	pstate->p_windowdefs = stmt->windowClause;
 
-	/* process the FROM clause */
-	transformFromClause(pstate, stmt->fromClause);
+	/*
+	 * process the FROM clause
+	 *
+	 * With Oracle's (+), transformOraJoinClause() rewrites and transforms it
+	 * again.  The first pass has to leave the raw tree of a subquery in FROM
+	 * alone for that.
+	 */
+	if (stmt->ora_join_op_exists)
+	{
+		transformFromClause(pstate, copyObject(stmt->fromClause));
+		transformOraJoinClause(pstate, stmt);
+	}
+	else if (stmt->pivot)
+		transformFromClause(pstate, OraPivotFromClause(pstate, stmt->pivot,
+													   stmt->fromClause));
+	else
+		transformFromClause(pstate, stmt->fromClause);
+
+	/*
+	 * From here on, LEVEL, PRIOR etc refer to the hierarchy.  This must not be
+	 * set earlier, because joins are evaluated before the hierarchy is built.
+	 */
+	if (stmt->connectBy)
+	{
+		pstate->p_hierarchical = true;
+		pstate->p_nocycle = stmt->connectBy->nocycle;
+	}
 
 	/* transform targetlist */
-	qry->targetList = transformTargetList(pstate, stmt->targetList,
-										  EXPR_KIND_SELECT_TARGET);
+	if (stmt->pivot)
+		qry->targetList = OraTransformPivot(pstate, stmt->pivot,
+											&pivotgroup, &pivotqual);
+	else
+		qry->targetList = transformTargetList(pstate, stmt->targetList,
+											  EXPR_KIND_SELECT_TARGET);
 
 	/*
 	 * If we're within a PLAssignStmt, do further transformation of the
@@ -1474,8 +1955,24 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 		markTargetListOrigins(pstate, qry->targetList);
 
 	/* transform WHERE */
-	qual = transformWhereClause(pstate, stmt->whereClause,
-								EXPR_KIND_WHERE, "WHERE");
+	if (stmt->pivot)
+		qual = pivotqual;
+	else
+		qual = transformWhereClause(pstate, stmt->whereClause,
+									EXPR_KIND_WHERE, "WHERE");
+
+	/* transform START WITH, CONNECT BY and ORDER SIBLINGS BY */
+	if (stmt->connectBy)
+	{
+		if (stmt->sortClause && stmt->connectBy->siblings)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("ORDER BY and ORDER SIBLINGS BY cannot be used together"),
+					 parser_errposition(pstate,
+										exprLocation((Node *) stmt->sortClause))));
+		qry->connectBy = transformConnectByClause(pstate, stmt->connectBy,
+												  qry->targetList);
+	}
 
 	/* initial processing of HAVING clause is much like WHERE clause */
 	qry->havingQual = transformWhereClause(pstate, stmt->havingClause,
@@ -1500,6 +1997,8 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 											qry->sortClause,
 											EXPR_KIND_GROUP_BY,
 											false /* allow SQL92 rules */ );
+	if (stmt->pivot)
+		qry->groupClause = pivotgroup;
 	qry->groupDistinct = stmt->groupDistinct;
 
 	if (stmt->distinctClause == NIL)
@@ -1610,6 +2109,7 @@ transformValuesClause(ParseState *pstate, SelectStmt *stmt)
 		qry->hasRecursive = stmt->withClause->recursive;
 		qry->cteList = transformWithClause(pstate, stmt->withClause);
 		qry->hasModifyingCTE = pstate->p_hasModifyingCTE;
+		qry->withFuncDefs = stmt->withClause->plsql_defs;
 	}
 
 	/*
@@ -1877,6 +2377,7 @@ transformSetOperationStmt(ParseState *pstate, SelectStmt *stmt)
 		qry->hasRecursive = withClause->recursive;
 		qry->cteList = transformWithClause(pstate, withClause);
 		qry->hasModifyingCTE = pstate->p_hasModifyingCTE;
+		qry->withFuncDefs = withClause->plsql_defs;
 	}
 
 	/*
@@ -2538,6 +3039,7 @@ transformUpdateStmt(ParseState *pstate, UpdateStmt *stmt)
 	Query	   *qry = makeNode(Query);
 	ParseNamespaceItem *nsitem;
 	Node	   *qual;
+	OraInlineTarget *inlinetarget = NULL;
 
 	qry->commandType = CMD_UPDATE;
 
@@ -2547,17 +3049,27 @@ transformUpdateStmt(ParseState *pstate, UpdateStmt *stmt)
 		qry->hasRecursive = stmt->withClause->recursive;
 		qry->cteList = transformWithClause(pstate, stmt->withClause);
 		qry->hasModifyingCTE = pstate->p_hasModifyingCTE;
+		qry->withFuncDefs = stmt->withClause->plsql_defs;
 	}
 
-	qry->resultRelation = setTargetTable(pstate, stmt->relation,
-										 stmt->relation->inh,
-										 true,
-										 ACL_UPDATE);
+	if (stmt->relation->orainlineview)
+	{
+		inlinetarget = OraSetInlineViewTarget(pstate, stmt->relation, CMD_UPDATE,
+											  stmt->targetList);
+		qry->resultRelation = inlinetarget->base_nsitem->p_rtindex;
+		pstate->p_target_nsitem = inlinetarget->view_nsitem;
+	}
+	else
+		qry->resultRelation = setTargetTable(pstate, stmt->relation,
+											 stmt->relation->inh,
+											 true,
+											 ACL_UPDATE);
 
 	/* disallow UPDATE ... WHERE CURRENT OF on a view */
 	if (stmt->whereClause &&
 		IsA(stmt->whereClause, CurrentOfExpr) &&
-		pstate->p_target_relation->rd_rel->relkind == RELKIND_VIEW)
+		(inlinetarget ||
+		 pstate->p_target_relation->rd_rel->relkind == RELKIND_VIEW))
 		ereport(ERROR,
 				errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				errmsg("WHERE CURRENT OF on a view is not implemented"));
@@ -2584,11 +3096,39 @@ transformUpdateStmt(ParseState *pstate, UpdateStmt *stmt)
 	transformReturningClause(pstate, qry, stmt->returningClause,
 							 EXPR_KIND_RETURNING);
 
-	/*
-	 * Now we are done with SELECT-like processing, and can get on with
-	 * transforming the target list to match the UPDATE target columns.
-	 */
-	qry->targetList = transformUpdateTargetList(pstate, stmt->targetList);
+	if (ORA_PARSER == compatible_db)
+	{
+		ListCell   *o_target;
+
+		foreach(o_target, stmt->targetList)
+		{
+			ResTarget  *origTarget = (ResTarget *) lfirst(o_target);
+
+			if (strcmp(origTarget->name, "rowid") == 0)
+				elog(ERROR, "cannot specify system column name \"%s\"", origTarget->name);
+		}
+	}
+
+	if (ORA_PARSER == compatible_db)
+	{
+		List	   *targetlist = stmt->targetList;
+
+		if (inlinetarget)
+		{
+			targetlist = OraInlineViewTargetColumns(pstate, inlinetarget,
+													targetlist);
+			pstate->p_target_nsitem = inlinetarget->base_nsitem;
+		}
+		qry->targetList = transformIvyUpdateTargetList(pstate, targetlist);
+	}
+	else
+	{
+		/*
+		 * Now we are done with SELECT-like processing, and can get on with
+		 * transforming the target list to match the UPDATE target columns.
+		 */
+		qry->targetList = transformUpdateTargetList(pstate, stmt->targetList);
+	}
 
 	qry->rtable = pstate->p_rtable;
 	qry->rteperminfos = pstate->p_rteperminfos;
@@ -2598,6 +3138,9 @@ transformUpdateStmt(ParseState *pstate, UpdateStmt *stmt)
 	qry->hasSubLinks = pstate->p_hasSubLinks;
 
 	assign_query_collations(pstate, qry);
+
+	if (inlinetarget)
+		qry = OraFinishInlineView(qry, inlinetarget);
 
 	return qry;
 }
@@ -2630,6 +3173,8 @@ transformUpdateTargetList(ParseState *pstate, List *origTlist)
 		TargetEntry *tle = (TargetEntry *) lfirst(tl);
 		ResTarget  *origTarget;
 		int			attrno;
+		char	   *colname_temp = NULL;
+		RangeTblEntry *alias_temp = NULL;
 
 		if (tle->resjunk)
 		{
@@ -2649,7 +3194,76 @@ transformUpdateTargetList(ParseState *pstate, List *origTlist)
 
 		attrno = attnameAttNum(pstate->p_target_relation,
 							   origTarget->name, true);
-		if (attrno == InvalidAttrNumber)
+		if (attrno == InvalidAttrNumber && compatible_db == ORA_PARSER)
+		{
+			if (origTarget->indirection)
+			{
+				Node	   *ind0 = linitial(origTarget->indirection);
+
+				if (!IsA(ind0, String))
+					ereport(ERROR,
+							(errcode(ERRCODE_UNDEFINED_COLUMN),
+							 errmsg("column \"%s\" of relation \"%s\" does not exist",
+									origTarget->name,
+									RelationGetRelationName(pstate->p_target_relation)),
+							 parser_errposition(pstate, origTarget->location)));
+
+				colname_temp = strVal(ind0);
+				alias_temp = lfirst(list_head(pstate->p_rtable));
+
+				if (alias_temp->alias)
+				{
+					if (alias_temp->alias->aliasname)
+					{
+						if (strcmp(origTarget->name, alias_temp->alias->aliasname))
+						{
+							ereport(ERROR,
+									(errcode(ERRCODE_UNDEFINED_COLUMN),
+									 errmsg("Perhaps you meant to reference the table alias \"%s\"",
+											alias_temp->alias->aliasname)));
+						}
+						else
+						{
+							if (colname_temp)
+							{
+								attrno = attnameAttNum(pstate->p_target_relation, colname_temp, true);
+							}
+						}
+					}
+				}
+				else
+				{
+					if (origTarget->name && strcmp(origTarget->name, pstate->p_target_nsitem->p_names->aliasname))
+					{
+						ereport(ERROR,
+								(errcode(ERRCODE_UNDEFINED_COLUMN),
+								 errmsg("Perhaps you meant to assign the table alias \"%s\"",
+										origTarget->name)));
+					}
+					else
+					{
+						if (colname_temp)
+						{
+							attrno = attnameAttNum(pstate->p_target_relation, colname_temp, true);
+						}
+					}
+				}
+			}
+			else
+			{
+				ereport(ERROR,
+						(errcode(ERRCODE_UNDEFINED_COLUMN),
+						 errmsg("column \"%s\" of relation \"%s\" does not exist",
+								origTarget->name,
+								RelationGetRelationName(pstate->p_target_relation)),
+						 (origTarget->indirection != NIL &&
+						  strcmp(origTarget->name, pstate->p_target_nsitem->p_names->aliasname) == 0) ?
+						 errhint("SET target columns cannot be qualified with the relation name.") : 0,
+						 parser_errposition(pstate, origTarget->location)));
+			}
+		}
+		if (attrno == InvalidAttrNumber && compatible_db == PG_PARSER)
+		{
 			ereport(ERROR,
 					(errcode(ERRCODE_UNDEFINED_COLUMN),
 					 errmsg("column \"%s\" of relation \"%s\" does not exist",
@@ -2659,11 +3273,22 @@ transformUpdateTargetList(ParseState *pstate, List *origTlist)
 					  strcmp(origTarget->name, pstate->p_target_nsitem->p_names->aliasname) == 0) ?
 					 errhint("SET target columns cannot be qualified with the relation name.") : 0,
 					 parser_errposition(pstate, origTarget->location)));
+		}
 
-		updateTargetListEntry(pstate, tle, origTarget->name,
-							  attrno,
-							  origTarget->indirection,
-							  origTarget->location);
+		if (colname_temp)
+		{
+			updateTargetListEntry(pstate, tle, colname_temp,
+								  attrno,
+								  list_copy_tail(origTarget->indirection, 1),
+								  origTarget->location);
+		}
+		else
+		{
+			updateTargetListEntry(pstate, tle, origTarget->name,
+								  attrno,
+								  origTarget->indirection,
+								  origTarget->location);
+		}
 
 		/* Mark the target column as requiring update permissions */
 		target_perminfo->updatedCols = bms_add_member(target_perminfo->updatedCols,
@@ -2852,13 +3477,16 @@ transformPLAssignStmt(ParseState *pstate, PLAssignStmt *stmt)
 	Node	   *target;
 	SelectStmtPassthrough passthru;
 	bool		save_resolve_unknowns;
+	char	   *name = NULL;
 
 	/*
 	 * First, construct a ColumnRef for the target variable.  If the target
 	 * has more than one dotted name, we have to pull the extra names out of
 	 * the indirection list.
 	 */
-	cref->fields = list_make1(makeString(stmt->name));
+	if (stmt->bindname != NULL && pstate->p_bindname_hook != NULL)
+		name = pstate->p_bindname_hook(pstate, stmt->bindname);
+	cref->fields = list_make1(makeString(name ? name : stmt->name));
 	cref->location = stmt->location;
 	if (nnames > 1)
 	{
@@ -2988,13 +3616,26 @@ transformPLAssignStmtTarget(ParseState *pstate, List *tlist,
 		 */
 		Node	   *orig_expr = (Node *) tle->expr;
 
-		tle->expr = (Expr *)
-			coerce_to_target_type(pstate,
-								  orig_expr, type_id,
-								  targettype, targettypmod,
-								  COERCION_PLPGSQL,
-								  COERCE_IMPLICIT_CAST,
-								  -1);
+		if (pstate->do_from_call &&
+			(((type_id == ORACHARCHAROID || type_id == ORACHARBYTEOID) &&
+				(targettype == ORACHARCHAROID || targettype == ORACHARBYTEOID)) ||
+			((targettype == ORAVARCHARCHAROID || targettype == ORAVARCHARBYTEOID))))
+			tle->expr = (Expr *)
+				coerce_to_target_type(pstate,
+									  orig_expr, type_id,
+									  targettype, targettypmod,
+									  COERCION_EXPLICIT,
+									  COERCE_IMPLICIT_CAST,
+									  -1);
+		else
+		/* End - ReqID:SRS-SQL-CALL */
+			tle->expr = (Expr *)
+				coerce_to_target_type(pstate,
+									  orig_expr, type_id,
+									  targettype, targettypmod,
+									  COERCION_PLPGSQL,
+									  COERCE_IMPLICIT_CAST,
+									  -1);
 		/* With COERCION_PLPGSQL, this error is probably unreachable */
 		if (tle->expr == NULL)
 			ereport(ERROR,
@@ -3261,6 +3902,10 @@ transformCallStmt(ParseState *pstate, CallStmt *stmt)
 	List	   *outargs = NIL;
 	Query	   *result;
 
+	/* In PL/iSQL, the arguments are expressions of this language */
+	if (pstate->p_pre_funccall_hook != NULL)
+		pstate->p_plisql_expr = true;
+
 	/*
 	 * First, do standard parse analysis on the procedure call and its
 	 * arguments, allowing us to identify the called procedure.
@@ -3284,6 +3929,36 @@ transformCallStmt(ParseState *pstate, CallStmt *stmt)
 	assign_expr_collations(pstate, node);
 
 	fexpr = castNode(FuncExpr, node);
+
+	if (!FUNC_EXPR_FROM_PG_PROC(fexpr->function_from))
+	{
+		stmt->funcexpr = fexpr;
+		stmt->outargs = get_internal_function_outargs(fexpr);
+
+		/*
+		 * The routine does not see the old value of an OUT argument.  If the
+		 * variable is of another type than the parameter, don't try to convert
+		 * the value, as that could fail.
+		 */
+		if (stmt->outargs != NIL)
+		{
+			Oid		   *argtypes;
+			char	  **argnames;
+			char	   *argmodes;
+
+			(void) get_subproc_arg_info(fexpr, &argtypes, &argnames, &argmodes);
+			foreach(lc, fexpr->args)
+			{
+				Node	   *arg = (Node *) lfirst(lc);
+
+				if (argmodes[foreach_current_index(lc)] == PROARGMODE_OUT &&
+					strip_implicit_coercions(arg) != arg)
+					lfirst(lc) = makeNullConst(exprType(arg), -1,
+											   exprCollation(arg));
+			}
+		}
+		goto SKIP_PG_PROC_CHECK;
+	}
 
 	proctup = SearchSysCache1(PROCOID, ObjectIdGetDatum(fexpr->funcid));
 	if (!HeapTupleIsValid(proctup))
@@ -3361,6 +4036,14 @@ transformCallStmt(ParseState *pstate, CallStmt *stmt)
 
 	ReleaseSysCache(proctup);
 
+/*
+ * Fast exit for non-pg_proc routines:
+ * when the target is resolved outside the pg_proc catalog, we have already
+ * prepared funcexpr and any OUT arguments; skip catalog-based checks and
+ * finalize the CALL as a utility Query node.
+ */
+SKIP_PG_PROC_CHECK:
+
 	/* represent the command as a utility Query */
 	result = makeNode(Query);
 	result->commandType = CMD_UTILITY;
@@ -3409,6 +4092,13 @@ CheckSelectLocking(Query *qry, LockClauseStrength strength)
 		/*------
 		  translator: %s is a SQL row locking clause such as FOR UPDATE */
 				 errmsg("%s is not allowed with UNION/INTERSECT/EXCEPT",
+						LCS_asString(strength))));
+	if (qry->connectBy)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+		/*------
+		  translator: %s is a SQL row locking clause such as FOR UPDATE */
+				 errmsg("%s is not supported with CONNECT BY",
 						LCS_asString(strength))));
 	if (qry->distinctClause != NIL)
 		ereport(ERROR,
@@ -3758,3 +4448,201 @@ test_raw_expression_coverage(Node *node, void *context)
 									  context);
 }
 #endif							/* DEBUG_NODE_TESTS_ENABLED */
+
+
+/*
+ * transformUpdateRowTargetList
+ * Statement: UPDATE tablename SET ROW = value,.. colN = value..[WHERE ..] STATEMENT
+ */
+static List *
+transformUpdateRowTargetList(ParseState *pstate, List *origTlist)
+{
+	List	   *tlist = NIL;
+	RTEPermissionInfo *target_perminfo = NULL;
+	ListCell   *tl;
+	int			nattrs;
+	int			nvalues;
+	int			attrno;
+	int			location;
+	ResTarget  *origTarget;
+
+	nvalues = list_length(origTlist);
+	origTarget = (ResTarget *) linitial(origTlist);
+	location = ((ResTarget *) lfirst_node(ResTarget, list_head(origTlist)))->location;
+
+	/*
+	 * some checkings
+	 */
+	if (nvalues != 1)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("too many values"),
+				 parser_errposition(pstate,
+									location)));
+
+	if (nodeTag(origTarget->val) == T_FuncCall ||
+		nodeTag(origTarget->val) == T_OraParamRef ||
+		nodeTag(origTarget->val) == T_ParamRef)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("unsupported target"),
+				 parser_errposition(pstate,
+									location)));
+
+	/* Transform the target list */
+	tlist = transformRowTargetList(pstate, origTlist,
+								   EXPR_KIND_UPDATE_SOURCE);
+
+	location = ((ResTarget *) lfirst_node(ResTarget, list_head(origTlist)))->location;
+
+	nattrs = RelationGetNumberOfAttributes(pstate->p_target_relation);
+	nvalues = list_length(tlist);
+
+	if (nattrs > nvalues)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("no enough values"),
+				 parser_errposition(pstate,
+									location)));
+
+	else if (nattrs < nvalues)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("too many values"),
+				 parser_errposition(pstate,
+									location)));
+
+	if (pstate->p_next_resno <= RelationGetNumberOfAttributes(pstate->p_target_relation))
+		pstate->p_next_resno = RelationGetNumberOfAttributes(pstate->p_target_relation) + 1;
+
+	target_perminfo = pstate->p_target_nsitem->p_perminfo;
+
+	attrno = 0;
+	foreach(tl, tlist)
+	{
+		TargetEntry *tle = (TargetEntry *) lfirst(tl);
+		Form_pg_attribute att;
+
+		att = TupleDescAttr(pstate->p_target_relation->rd_att, attrno);
+		updateTargetListEntry(pstate, tle, NameStr(att->attname),
+							  attrno + 1,
+							  NIL,
+							  location);
+
+		/* Mark the target column as requiring update permissions */
+		target_perminfo->updatedCols = bms_add_member(target_perminfo->updatedCols, attrno - FirstLowInvalidHeapAttributeNumber);
+
+		attrno++;
+
+	}
+
+	return tlist;
+}
+
+/*
+ *  transformIvyUpdateTargetList
+ *  process SET clause of UPDATE STATEENT.
+ *  the difference between transformUpdateTargetList and transformIvyUpdateTargetList is:
+ *  transformIvyUpdateTargetList supports UPDATE tablename SET ROW = record_var[WHERE ..] statement,
+ *  and record_var is a record variable that represents a row.
+ *
+ *  so far, ROW keyword is a col_name_keyword, it can be column, table, etc names.
+ *  UPDATE tablename SET ROW = value, colN = value..[WHERE ..] STATEMENT and
+ *  UPDATE tablename SET ROW = record_var[WHERE ..] STATEMENT are both supported.
+ */
+static List *
+transformIvyUpdateTargetList(ParseState *pstate, List *origTlist)
+{
+	List	   *tlist = NIL;
+	ListCell   *o_target;
+	int			target_has_row = false;
+	bool		cols_has_row = false;
+	int			col_is_complex = false;
+	int			row_no;
+	Oid			attrrowtype;
+
+	target_has_row = 0;
+	row_no = 0;
+
+	/* Check if the target name is "row" */
+	foreach(o_target, origTlist)
+	{
+		ResTarget  *origTarget = (ResTarget *) lfirst(o_target);
+		int			attrno;
+
+		/* Check if there is a column named "row" */
+		if (pg_strcasecmp(origTarget->name, "row") == 0)
+		{
+			target_has_row = true;
+			attrno = attnameAttNum(pstate->p_target_relation,
+								   origTarget->name, true);
+
+			if (attrno != InvalidAttrNumber)
+			{
+				cols_has_row = true;
+				attrrowtype = attnumTypeId(pstate->p_target_relation, attrno);
+
+				if (ISCOMPLEX(attrrowtype))
+					col_is_complex = true;
+			}
+
+			break;
+		}
+
+		row_no++;
+	}
+
+	/*
+	 * If target_has_row is false, there should be no SET ROW = xx clause,
+	 * call transformUpdateTargetList to transform the targetlist.
+	 */
+	if (!target_has_row)
+		return transformUpdateTargetList(pstate, origTlist);
+
+	/*
+	 * cols_has_row is false, there should be no column named "row". the
+	 * UPDATE statment is UPDATE tablename SET ROW = record_var[WHERE ..]
+	 * statement.
+	 */
+	if (!cols_has_row)
+	{
+		tlist = transformUpdateRowTargetList(pstate, origTlist);
+	}
+	else
+	{
+		TargetEntry *row_tle;
+		Oid			value_type;
+
+		tlist = transformTargetList(pstate, origTlist,
+									EXPR_KIND_UPDATE_SOURCE);
+
+		/* Get the transformed value of the target row */
+		row_tle = (TargetEntry *) list_nth(tlist, row_no);
+		value_type = exprType((Node *) (row_tle->expr));
+
+		if (ISCOMPLEX(value_type))
+		{
+			if (!col_is_complex)
+			{
+				tlist = transformUpdateRowTargetList(pstate, origTlist);
+			}
+			else
+			{
+				if (attrrowtype == value_type)
+					tlist = transformUpdateTargetList(pstate, origTlist);
+				else
+					tlist = transformUpdateRowTargetList(pstate, origTlist);
+			}
+		}
+		else
+		{
+			/*
+			 * It is UPDATE tablename SET ROW = value,.. colN = value..[WHERE
+			 * ..] statement
+			 */
+			tlist = transformUpdateTargetList(pstate, origTlist);
+		}
+	}
+
+	return tlist;
+}

@@ -45,6 +45,14 @@ typedef bool (*planstate_tree_walker_callback) (PlanState *planstate,
 typedef Node *(*tree_mutator_callback) (Node *node, void *context);
 
 
+/* Is this FuncExpr a reference like sequence.NEXTVAL?  (Needs utils/fmgroids.h) */
+#define IsSequenceRef(func) \
+	((func)->funcformat == COERCE_SQL_SYNTAX && \
+	 ((func)->funcid == F_NEXTVAL || (func)->funcid == F_CURRVAL) && \
+	 IsA(linitial((func)->args), Const))
+#define SequenceRefOid(func) \
+	DatumGetObjectId(linitial_node(Const, (func)->args)->constvalue)
+
 extern Oid	exprType(const Node *expr);
 extern int32 exprTypmod(const Node *expr);
 extern bool exprIsLengthCoercion(const Node *expr, int32 *coercedTypmod);

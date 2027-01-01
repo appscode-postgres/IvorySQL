@@ -11,6 +11,7 @@
  * Transactions on Mathematical Software, Vol. 24, No. 4, December 1998,
  * pages 359-367.
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  * Copyright (c) 1998-2026, PostgreSQL Global Development Group
  *
  * IDENTIFICATION
@@ -102,6 +103,9 @@ typedef signed char NumericDigit;
 
 typedef int16 NumericDigit;
 #endif
+
+/* decimal places of an Oracle NUMBER that is at least 1 and less than 100 */
+#define NUMBER_UNIT_SCALE	38
 
 #define NBASE_SQR	(NBASE * NBASE)
 
@@ -560,6 +564,9 @@ static void div_var_int(const NumericVar *var, int ival, int ival_weight,
 static void div_var_int64(const NumericVar *var, int64 ival, int ival_weight,
 						  NumericVar *result, int rscale, bool round);
 #endif
+static void div_var_number(const NumericVar *var1, const NumericVar *var2,
+						   NumericVar *result);
+static int	get_min_scale(NumericVar *var);
 static int	select_div_scale(const NumericVar *var1, const NumericVar *var2);
 static void mod_var(const NumericVar *var1, const NumericVar *var2,
 					NumericVar *result);
@@ -616,6 +623,54 @@ static void accum_sum_combine(NumericSumAccum *accum, NumericSumAccum *accum2);
  * ----------------------------------------------------------------------
  */
 
+/* ----------------------------------------------------------------------
+ *
+ * global function
+ *
+ * ----------------------------------------------------------------------
+ */
+Numeric
+numeric_bitand(Numeric arg1, Numeric arg2)
+{
+	int64		i1, i2;
+	NumericVar	num1, num2, result;
+	Numeric		res;
+
+	if (NUMERIC_IS_NAN(arg1) || NUMERIC_IS_NAN(arg2))
+		return make_result(&const_nan);
+
+	init_var(&num1);
+	init_var(&num2);
+	init_var(&result);
+
+	set_var_from_num(arg1, &num1);
+	set_var_from_num(arg2, &num2);
+
+	if (!numericvar_to_int64(&num1, &i1) )
+	{
+		if (NUMERIC_POS == num1.sign)
+			i1 = PG_INT64_MAX;
+		else
+			i1 = PG_INT64_MIN;
+	}
+
+	if (!numericvar_to_int64(&num2, &i2) )
+	{
+		if (NUMERIC_POS == num2.sign)
+			i2 = PG_INT64_MAX;
+		else
+			i2 = PG_INT64_MIN;
+	}
+
+	int64_to_numericvar(i1 & i2, &result);
+
+	res = make_result(&result);
+	free_var(&result);
+	free_var(&num1);
+	free_var(&num2);
+
+	return res;
+}
 
 /*
  * numeric_in() -
@@ -3247,6 +3302,37 @@ division_by_zero:
 	ereturn(escontext, NULL,
 			errcode(ERRCODE_DIVISION_BY_ZERO),
 			errmsg("division by zero"));
+}
+
+
+/*
+ * numeric_div_number() -
+ *
+ *	Divide one value of Oracle's NUMBER type into another.
+ */
+Numeric
+numeric_div_number(Numeric num1, Numeric num2)
+{
+	NumericVar	arg1;
+	NumericVar	arg2;
+	NumericVar	result;
+	Numeric		res;
+
+	/* there are no digits to choose in these cases, or it is an error */
+	if (NUMERIC_IS_SPECIAL(num1) || NUMERIC_IS_SPECIAL(num2) ||
+		numeric_sign_internal(num2) == 0)
+		return numeric_div_safe(num1, num2, NULL);
+
+	init_var_from_num(num1, &arg1);
+	init_var_from_num(num2, &arg2);
+	init_var(&result);
+
+	div_var_number(&arg1, &arg2, &result);
+	res = make_result(&result);
+
+	free_var(&result);
+
+	return res;
 }
 
 
@@ -6322,6 +6408,123 @@ numeric_poly_stddev_pop(PG_FUNCTION_ARGS)
 		PG_RETURN_NULL();
 	else
 		PG_RETURN_NUMERIC(res);
+}
+
+/*
+ * numeric_agg_avg_number() -
+ *
+ *	Average of finite values, from the transition state of an aggregate, with
+ *	the precision of Oracle's NUMBER type.  poly tells that the state is one of
+ *	the aggregates of integers.
+ *
+ *	Returns NULL if there was no input, or if any was NaN or infinite.
+ */
+Numeric
+numeric_agg_avg_number(void *transstate, bool poly)
+{
+	NumericVar	count;
+	NumericVar	sum;
+	Numeric		res;
+	int64		N;
+
+	init_var(&count);
+	init_var(&sum);
+
+	if (poly)
+	{
+		Int128AggState *state = (Int128AggState *) transstate;
+
+		N = state->N;
+		if (N == 0)
+			return NULL;
+		int128_to_numericvar(state->sumX, &sum);
+	}
+	else
+	{
+		NumericAggState *state = (NumericAggState *) transstate;
+
+		N = state->N;
+		if (N == 0 || N != NA_TOTAL_COUNT(state))
+			return NULL;
+		accum_sum_final(&state->sumX, &sum);
+	}
+
+	int64_to_numericvar(N, &count);
+	div_var_number(&sum, &count, &sum);
+	res = make_result(&sum);
+
+	free_var(&count);
+	free_var(&sum);
+
+	return res;
+}
+
+/*
+ * numeric_agg_variance_number() -
+ *
+ *	The same for the variance.  The result is also NULL for the sample variance
+ *	of a single value.  *single tells whether there was only one.
+ */
+Numeric
+numeric_agg_variance_number(void *transstate, bool poly, bool sample,
+							bool *single)
+{
+	NumericVar	count;
+	NumericVar	divisor;
+	NumericVar	sumX;
+	NumericVar	sumX2;
+	Numeric		res;
+	int64		N;
+
+	*single = false;
+
+	init_var(&count);
+	init_var(&divisor);
+	init_var(&sumX);
+	init_var(&sumX2);
+
+	if (poly)
+	{
+		Int128AggState *state = (Int128AggState *) transstate;
+
+		N = state->N;
+		if (N == 0)
+			return NULL;
+		int128_to_numericvar(state->sumX, &sumX);
+		int128_to_numericvar(state->sumX2, &sumX2);
+	}
+	else
+	{
+		NumericAggState *state = (NumericAggState *) transstate;
+
+		N = state->N;
+		if (N == 0 || N != NA_TOTAL_COUNT(state))
+			return NULL;
+		accum_sum_final(&state->sumX, &sumX);
+		accum_sum_final(&state->sumX2, &sumX2);
+	}
+
+	*single = (N == 1);
+	if (sample && N == 1)
+		return NULL;
+
+	/* (N * sumX2 - sumX * sumX) / (N * (N - 1)) or / (N * N) */
+	int64_to_numericvar(N, &count);
+	int64_to_numericvar(sample ? N - 1 : N, &divisor);
+	mul_var(&count, &divisor, &divisor, 0);
+	mul_var(&sumX, &sumX, &sumX, sumX.dscale * 2);
+	mul_var(&count, &sumX2, &sumX2, sumX2.dscale);
+	sub_var(&sumX2, &sumX, &sumX2);
+	div_var_number(&sumX2, &divisor, &sumX2);
+
+	res = make_result(&sumX2);
+
+	free_var(&count);
+	free_var(&divisor);
+	free_var(&sumX);
+	free_var(&sumX2);
+
+	return res;
 }
 
 /*
@@ -9787,6 +9990,65 @@ select_div_scale(const NumericVar *var1, const NumericVar *var2)
 	rscale = Min(rscale, NUMERIC_MAX_DISPLAY_SCALE);
 
 	return rscale;
+}
+
+
+/*
+ * div_var_number() -
+ *
+ *	Divide with the precision of Oracle's NUMBER type.
+ *
+ *	A NUMBER consists of 20 base-100 digits, which are aligned to the decimal
+ *	point, and so are the 39 or 40 significant digits of the quotient.  As
+ *	everywhere in this file, there are more if the arguments have more decimal
+ *	places.  A NUMBER has no display scale, hence trailing zeros are removed.
+ */
+static void
+div_var_number(const NumericVar *var1, const NumericVar *var2,
+			   NumericVar *result)
+{
+	int			arg_scale = Max(var1->dscale, var2->dscale);
+	int			qweight;
+	int			rscale;
+
+	Assert(var2->ndigits > 0 && var2->digits[0] != 0);
+
+	if (var1->ndigits == 0)
+	{
+		zero_var(result);
+		result->dscale = 0;
+		return;
+	}
+
+	/*
+	 * Estimate the weight of the quotient like select_div_scale() does.  It
+	 * can only be too low, and then we get more digits than necessary.
+	 */
+	qweight = var1->weight - var2->weight;
+	if (var1->digits[0] <= var2->digits[0])
+		qweight--;
+
+	/*
+	 * Truncate after at least one extra digit.  We know the magnitude of the
+	 * quotient then, and can round it correctly.
+	 */
+	rscale = Max(NUMBER_UNIT_SCALE - qweight * DEC_DIGITS, arg_scale) + 1;
+	rscale = Min(rscale, NUMERIC_MAX_DISPLAY_SCALE);
+	div_var(var1, var2, result, rscale, false, true);
+
+	if (result->ndigits > 0)
+	{
+		int			exponent = result->weight * DEC_DIGITS;
+
+		for (int digit = result->digits[0]; digit >= 10; digit /= 10)
+			exponent++;
+		exponent -= exponent & 1;	/* round down to a base-100 digit */
+
+		rscale = Max(NUMBER_UNIT_SCALE - exponent, arg_scale);
+		rscale = Min(rscale, NUMERIC_MAX_DISPLAY_SCALE);
+		round_var(result, rscale);
+	}
+	result->dscale = get_min_scale(result);
 }
 
 

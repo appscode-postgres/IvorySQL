@@ -441,6 +441,7 @@ static Size hashagg_spill_tuple(AggState *aggstate, HashAggSpill *spill,
 static void hashagg_spill_finish(AggState *aggstate, HashAggSpill *spill,
 								 int setno);
 static Datum GetAggInitVal(Datum textInitVal, Oid transtype);
+static Oid	reverse_ordering_op(Oid sortop);
 static void build_pertrans_for_aggref(AggStatePerTrans pertrans,
 									  AggState *aggstate, EState *estate,
 									  Aggref *aggref, Oid transfn_oid,
@@ -599,7 +600,8 @@ initialize_aggregate(AggState *aggstate, AggStatePerTrans pertrans,
 		 * a single sort key; otherwise sort the full tuple.  (See comments
 		 * for process_ordered_aggregate_single.)
 		 */
-		if (pertrans->numInputs == 1 && pertrans->numSortCols == 1)
+		if (pertrans->numInputs == 1 && pertrans->numSortCols == 1 &&
+			pertrans->numKeepCols == 0)
 		{
 			Form_pg_attribute attr = TupleDescAttr(pertrans->sortdesc, 0);
 
@@ -974,6 +976,24 @@ process_ordered_aggregate_multi(AggState *aggstate,
 		CHECK_FOR_INTERRUPTS();
 
 		tmpcontext->ecxt_outertuple = slot1;
+
+		/* With KEEP, we want only rows with the sort key of the first one. */
+		if (pertrans->numKeepCols > 0)
+		{
+			if (TupIsNull(pertrans->keepslot))
+				ExecCopySlot(pertrans->keepslot, slot1);
+			else
+			{
+				tmpcontext->ecxt_innertuple = pertrans->keepslot;
+				if (!ExecQual(pertrans->equalfnKeep, tmpcontext))
+				{
+					ResetExprContext(tmpcontext);
+					ExecClearTuple(slot1);
+					break;
+				}
+			}
+		}
+
 		tmpcontext->ecxt_innertuple = slot2;
 
 		if (numDistinctCols == 0 ||
@@ -1018,6 +1038,8 @@ process_ordered_aggregate_multi(AggState *aggstate,
 
 	if (slot2)
 		ExecClearTuple(slot2);
+	if (pertrans->keepslot)
+		ExecClearTuple(pertrans->keepslot);
 
 	tuplesort_end(pertrans->sortstates[aggstate->current_set]);
 	pertrans->sortstates[aggstate->current_set] = NULL;
@@ -1329,7 +1351,8 @@ finalize_aggregates(AggState *aggstate,
 			Assert(aggstate->aggstrategy != AGG_HASHED &&
 				   aggstate->aggstrategy != AGG_MIXED);
 
-			if (pertrans->numInputs == 1 && pertrans->numSortCols == 1)
+			if (pertrans->numInputs == 1 && pertrans->numSortCols == 1 &&
+				pertrans->numKeepCols == 0)
 				process_ordered_aggregate_single(aggstate,
 												 pertrans,
 												 pergroupstate);
@@ -1689,7 +1712,7 @@ find_hash_columns(AggState *aggstate)
 				Max(varNumber + 1, perhash->largestGrpColIdx);
 		}
 
-		hashDesc = ExecTypeFromTL(hashTlist);
+		hashDesc = ExecTypeFromTLWithRowId(hashTlist, false);
 
 		execTuplesHashPrepare(perhash->numCols,
 							  perhash->aggnode->grpOperators,
@@ -3815,7 +3838,7 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 
 		/* Check permission to call aggregate function */
 		aclresult = object_aclcheck(ProcedureRelationId, aggref->aggfnoid, GetUserId(),
-									ACL_EXECUTE);
+									 ACL_EXECUTE);
 		if (aclresult != ACLCHECK_OK)
 			aclcheck_error(aclresult, OBJECT_AGGREGATE,
 						   get_func_name(aggref->aggfnoid));
@@ -3882,7 +3905,7 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 			if (OidIsValid(finalfn_oid))
 			{
 				aclresult = object_aclcheck(ProcedureRelationId, finalfn_oid, aggOwner,
-											ACL_EXECUTE);
+											 ACL_EXECUTE);
 				if (aclresult != ACLCHECK_OK)
 					aclcheck_error(aclresult, OBJECT_FUNCTION,
 								   get_func_name(finalfn_oid));
@@ -3891,7 +3914,7 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 			if (OidIsValid(serialfn_oid))
 			{
 				aclresult = object_aclcheck(ProcedureRelationId, serialfn_oid, aggOwner,
-											ACL_EXECUTE);
+											 ACL_EXECUTE);
 				if (aclresult != ACLCHECK_OK)
 					aclcheck_error(aclresult, OBJECT_FUNCTION,
 								   get_func_name(serialfn_oid));
@@ -3900,7 +3923,7 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 			if (OidIsValid(deserialfn_oid))
 			{
 				aclresult = object_aclcheck(ProcedureRelationId, deserialfn_oid, aggOwner,
-											ACL_EXECUTE);
+											 ACL_EXECUTE);
 				if (aclresult != ACLCHECK_OK)
 					aclcheck_error(aclresult, OBJECT_FUNCTION,
 								   get_func_name(deserialfn_oid));
@@ -4303,6 +4326,8 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 
 	pertrans->numSortCols = numSortCols;
 	pertrans->numDistinctCols = numDistinctCols;
+	pertrans->numKeepCols = (aggref->aggkeep != AGGKEEP_NONE) ?
+		list_length(aggref->aggorder) : 0;
 
 	/*
 	 * If we have either sorting or filtering to do, create a tupledesc and
@@ -4311,7 +4336,7 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 	 */
 	if (numSortCols > 0 || aggref->aggfilter)
 	{
-		pertrans->sortdesc = ExecTypeFromTL(aggref->args);
+		pertrans->sortdesc = ExecTypeFromTLWithRowId(aggref->args, false);
 		pertrans->sortslot =
 			ExecInitExtraTupleSlot(estate, pertrans->sortdesc,
 								   &TTSOpsMinimalTuple);
@@ -4329,7 +4354,7 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 		Assert(!DO_AGGSPLIT_COMBINE(aggstate->aggsplit));
 
 		/* If we have only one input, we need its len/byval info. */
-		if (numInputs == 1)
+		if (numInputs == 1 && pertrans->numKeepCols == 0)
 		{
 			get_typlenbyval(inputTypes[numDirectArgs],
 							&pertrans->inputtypeLen,
@@ -4372,9 +4397,34 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 			pertrans->sortOperators[i] = sortcl->sortop;
 			pertrans->sortCollations[i] = exprCollation((Node *) tle->expr);
 			pertrans->sortNullsFirst[i] = sortcl->nulls_first;
+			if (aggref->aggkeep == AGGKEEP_LAST && i < pertrans->numKeepCols)
+			{
+				pertrans->sortOperators[i] = reverse_ordering_op(sortcl->sortop);
+				pertrans->sortNullsFirst[i] = !sortcl->nulls_first;
+			}
 			i++;
 		}
 		Assert(i == numSortCols);
+	}
+
+	if (pertrans->numKeepCols > 0)
+	{
+		Oid		   *ops = palloc_array(Oid, pertrans->numKeepCols);
+
+		i = 0;
+		foreach(lc, aggref->aggorder)
+			ops[i++] = ((SortGroupClause *) lfirst(lc))->eqop;
+
+		pertrans->keepslot = ExecInitExtraTupleSlot(estate, pertrans->sortdesc,
+													&TTSOpsMinimalTuple);
+		pertrans->equalfnKeep =
+			execTuplesMatchPrepare(pertrans->sortdesc,
+								   pertrans->numKeepCols,
+								   pertrans->sortColIdx,
+								   ops,
+								   pertrans->sortCollations,
+								   &aggstate->ss.ps);
+		pfree(ops);
 	}
 
 	if (aggref->aggdistinct)
@@ -4391,7 +4441,7 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 			ops[i++] = ((SortGroupClause *) lfirst(lc))->eqop;
 
 		/* lookup / build the necessary comparators */
-		if (numDistinctCols == 1)
+		if (numDistinctCols == 1 && pertrans->numKeepCols == 0)
 			fmgr_info(get_opcode(ops[0]), &pertrans->equalfnOne);
 		else
 			pertrans->equalfnMulti =
@@ -4405,6 +4455,25 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 	}
 
 	pertrans->sortstates = palloc0_array(Tuplesortstate *, numGroupingSets);
+}
+
+
+/* The operator that sorts the other way round */
+static Oid
+reverse_ordering_op(Oid sortop)
+{
+	Oid			opfamily;
+	Oid			opcintype;
+	CompareType cmptype;
+	Oid			result = InvalidOid;
+
+	if (get_ordering_op_properties(sortop, &opfamily, &opcintype, &cmptype))
+		result = get_opfamily_member_for_cmptype(opfamily, opcintype, opcintype,
+												 cmptype == COMPARE_LT ?
+												 COMPARE_GT : COMPARE_LT);
+	if (!OidIsValid(result))
+		elog(ERROR, "could not find the reverse of ordering operator %u", sortop);
+	return result;
 }
 
 

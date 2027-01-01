@@ -8646,7 +8646,9 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
        <structfield>tgtype</structfield> <type>int2</type>
       </para>
       <para>
-       Bit mask identifying trigger firing conditions
+       Bit mask identifying trigger firing conditions.  A compound trigger
+       of <productname>Oracle</productname> mode has a bit for each of its
+       sections.
       </para></entry>
      </row>
 
@@ -8783,6 +8785,26 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
       <para>
        <literal>REFERENCING</literal> clause name for <literal>NEW TABLE</literal>,
        or null if none
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>tgfollows</structfield> <type>text[]</type>
+      </para>
+      <para>
+       Names of the triggers in the <literal>FOLLOWS</literal> clause, or null
+       if none.  A name stays here when that trigger is dropped.
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>tgprecedes</structfield> <type>text[]</type>
+      </para>
+      <para>
+       Names of the triggers in the <literal>PRECEDES</literal> clause, or null
+       if none
       </para></entry>
      </row>
     </tbody>
@@ -9442,6 +9464,37 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
        entry for a not-yet-defined type.  When
        <structfield>typisdefined</structfield> is false, nothing
        except the type name, namespace, and OID can be relied on.
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>typcollkind</structfield> <type>char</type>
+      </para>
+      <para>
+       <literal>t</literal> for a nested table type and <literal>v</literal>
+       for a <literal>VARRAY</literal> type made by <command>CREATE TYPE</command>
+       in Oracle mode, <literal>n</literal> for all other types.  Collection
+       types are domains over the array type of their elements.
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>typcollnotnull</structfield> <type>bool</type>
+      </para>
+      <para>
+       True if the elements of a collection type must not be null
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>typcolllimit</structfield> <type>int4</type>
+      </para>
+      <para>
+       The largest number of elements of a <literal>VARRAY</literal> type,
+       -1 for all other types
       </para></entry>
      </row>
 

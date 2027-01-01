@@ -10,6 +10,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/fmgr.h
  *
@@ -122,6 +123,9 @@ typedef struct FunctionCallInfoBaseData
  * of the function to be called.
  */
 extern void fmgr_info(Oid functionId, FmgrInfo *finfo);
+
+extern void fmgr_subproc_info_cxt(Oid functionId, FmgrInfo *finfo,
+						  MemoryContext mcxt);
 
 /*
  * Same, when the FmgrInfo struct is in a memory context longer-lived than
@@ -772,6 +776,8 @@ extern Datum OidReceiveFunctionCall(Oid functionId, StringInfo buf,
 									Oid typioparam, int32 typmod);
 extern bytea *SendFunctionCall(FmgrInfo *flinfo, Datum val);
 extern bytea *OidSendFunctionCall(Oid functionId, Datum val);
+extern char *OutputFunctionCallWithTypmod(FmgrInfo *flinfo, Datum val, Datum typmod);
+extern char *OidOutputFunctionCallWithTypmod(Oid functionId, Datum val, Datum typmod);
 
 
 /*

@@ -14,6 +14,7 @@
  *	plan --- consider improving this someday.
  *
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  *
  * src/backend/utils/adt/ri_triggers.c
@@ -46,6 +47,7 @@
 #include "miscadmin.h"
 #include "parser/parse_coerce.h"
 #include "parser/parse_relation.h"
+#include "parser/scansup.h"
 #include "tcop/utility.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
@@ -57,6 +59,7 @@
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
 #include "utils/rel.h"
 #include "utils/rls.h"
 #include "utils/ruleutils.h"
@@ -2136,16 +2139,32 @@ RI_PartitionRemove_Check(Trigger *trigger, Relation fk_rel, Relation pk_rel)
 static void
 quoteOneName(char *buffer, const char *name)
 {
+	char *new_name = NULL, *prev;
+
 	/* Rather than trying to be smart, just always quote it. */
 	*buffer++ = '"';
-	while (*name)
+
+	if (compatible_db == ORA_PARSER && enable_case_switch
+		 && identifier_case_switch == INTERCHANGE)
+		new_name = identifier_case_transform(name, strlen(name));
+	else
 	{
-		if (*name == '"')
+		int	len = strlen(name) + 1;
+		new_name = palloc0(len);
+		memcpy(new_name, name, len);
+	}
+
+	prev = new_name;
+	while (*new_name)
+	{
+		if (*new_name == '"')
 			*buffer++ = '"';
-		*buffer++ = *name++;
+		*buffer++ = *new_name++;
 	}
 	*buffer++ = '"';
 	*buffer = '\0';
+
+	pfree(prev);
 }
 
 /*

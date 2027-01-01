@@ -7,6 +7,10 @@ REGRESS = ddl xact rewrite toast permissions decoding_in_xact \
 	decoding_into_rel binary prepared replorigin time messages \
 	repack spill slot truncate stream stats twophase twophase_stream \
 	rowtypes_alter
+ORA_REGRESS = ivy_ddl xact ivy_rewrite ivy_toast permissions decoding_in_xact \
+	ivy_decoding_into_rel binary prepared replorigin ivy_time messages \
+	repack spill ivy_slot truncate stream stats twophase twophase_stream \
+	ivy_rowtypes_alter
 
 # slot_creation_error terminates another backend, whose FATAL message can be
 # lost on Windows, making the test unstable there.
@@ -18,9 +22,17 @@ ISOLATION = mxact delayed_startup ondisk_startup concurrent_ddl_dml \
 	twophase_snapshot $(SLOT_CREATION_TST) catalog_change_snapshot \
 	skip_snapshot_restore invalidation_distribution parallel_session_origin \
 	tuplecid_restart tuplecid_nested
+ORA_ISOLATION = mxact delayed_startup ondisk_startup concurrent_ddl_dml \
+	oldest_xmin snapshot_transfer subxact_without_top concurrent_stream \
+	twophase_snapshot $(SLOT_CREATION_TST) catalog_change_snapshot \
+	skip_snapshot_restore invalidation_distribution parallel_session_origin \
+	tuplecid_restart tuplecid_nested
+
+ISOLATION_OPTS = --temp-config $(top_srcdir)/contrib/test_decoding/logical.conf
+ORA_ISOLATION_OPTS = --temp-config $(top_srcdir)/contrib/test_decoding/logical.conf
 
 REGRESS_OPTS = --temp-config $(top_srcdir)/contrib/test_decoding/logical.conf
-ISOLATION_OPTS = --temp-config $(top_srcdir)/contrib/test_decoding/logical.conf
+ORACLE_REGRESS_OPTS = --temp-config $(top_srcdir)/contrib/test_decoding/logical.conf
 
 # Disabled because these tests require "wal_level=logical", which
 # typical installcheck users do not have (e.g. buildfarm clients).

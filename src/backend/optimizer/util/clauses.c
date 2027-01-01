@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -59,10 +60,15 @@
 #include "utils/jsonb.h"
 #include "utils/jsonpath.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_nls.h"
 #include "utils/memutils.h"
 #include "utils/rel.h"
+#include "utils/ora_compatible.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
+#include "commands/proclang.h"
+#include "utils/guc.h"
+
 
 typedef struct
 {
@@ -71,6 +77,7 @@ typedef struct
 	List	   *active_fns;
 	Node	   *case_val;
 	bool		estimate;
+	bool		defer_evaluation;	/* later arguments of an Oracle MinMaxExpr */
 } eval_const_expressions_context;
 
 typedef struct
@@ -329,6 +336,14 @@ expression_returns_set_rows(PlannerInfo *root, Node *clause)
 	{
 		FuncExpr   *expr = (FuncExpr *) clause;
 
+		if (!FUNC_EXPR_FROM_PG_PROC(expr->function_from))
+		{
+			if (expr->funcretset)
+				return 100.0;
+			else
+				return 1.0;
+		}
+
 		if (expr->funcretset)
 			return clamp_row_est(get_function_rows(root, expr->funcid, clause));
 	}
@@ -379,6 +394,33 @@ contain_subplans_walker(Node *node, void *context)
 	return expression_tree_walker(node, contain_subplans_walker, context);
 }
 
+
+/*****************************************************************************
+ *		Check clauses for ROWNUM
+ *****************************************************************************/
+
+/*
+ * contain_rownum_expr
+ *	  Check whether a node tree contains any ROWNUM expressions of the current
+ *	  query level, but not inside of subqueries.
+ */
+static bool
+contain_rownum_expr_walker(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+
+	if (IsA(node, RownumExpr))
+		return true;
+
+	return expression_tree_walker(node, contain_rownum_expr_walker, context);
+}
+
+bool
+contain_rownum_expr(Node *node)
+{
+	return contain_rownum_expr_walker(node, NULL);
+}
 
 /*****************************************************************************
  *		Check clauses for mutable functions
@@ -488,6 +530,12 @@ contain_mutable_functions_walker(Node *node, void *context)
 		return true;
 	}
 
+	if (IsA(node, RownumExpr))
+	{
+		/* RownumExpr is volatile - changes for every row */
+		return true;
+	}
+
 	/*
 	 * It should be safe to treat MinMaxExpr as immutable, because it will
 	 * depend on a non-cross-type btree comparison function, and those should
@@ -530,6 +578,7 @@ xmlexpr_is_immutable(XmlExpr *xexpr)
 
 		case IS_XMLELEMENT:
 		case IS_XMLFOREST:
+		case IS_UPDATEXML:
 
 			/*
 			 * These variants invoke I/O conversion functions for a wide range
@@ -630,6 +679,15 @@ contain_volatile_functions_walker(Node *node, void *context)
 {
 	if (node == NULL)
 		return false;
+
+	if (IsA(node, FuncExpr))
+	{
+		FuncExpr   *expr = (FuncExpr *) node;
+
+		if (!FUNC_EXPR_FROM_PG_PROC(expr->function_from))
+			return true;
+	}
+
 	/* Check for volatile functions in node itself */
 	if (check_functions_in_node(node, contain_volatile_functions_checker,
 								context))
@@ -638,6 +696,12 @@ contain_volatile_functions_walker(Node *node, void *context)
 	if (IsA(node, NextValueExpr))
 	{
 		/* NextValueExpr is volatile */
+		return true;
+	}
+
+	if (IsA(node, RownumExpr))
+	{
+		/* RownumExpr is volatile - changes for every row */
 		return true;
 	}
 
@@ -935,6 +999,17 @@ max_parallel_hazard_walker(Node *node, max_parallel_hazard_context *context)
 	}
 
 	else if (IsA(node, NextValueExpr))
+	{
+		if (max_parallel_hazard_test(PROPARALLEL_UNSAFE, context))
+			return true;
+	}
+
+	/*
+	 * Each process would count the rows it has seen.  It doesn't help to
+	 * restrict ROWNUM to the leader, because the rows are counted by the nodes
+	 * that scan or join the tables.
+	 */
+	else if (IsA(node, RownumExpr))
 	{
 		if (max_parallel_hazard_test(PROPARALLEL_UNSAFE, context))
 			return true;
@@ -1812,7 +1887,8 @@ find_nonnullable_rels_walker(Node *node, bool top_level)
 	{
 		FuncExpr   *expr = (FuncExpr *) node;
 
-		if (func_strict(expr->funcid))
+		if (FUNC_EXPR_FROM_PG_PROC(expr->function_from) &&
+			func_strict(expr->funcid))
 			result = find_nonnullable_rels_walker((Node *) expr->args, false);
 	}
 	else if (IsA(node, OpExpr))
@@ -2065,7 +2141,8 @@ find_nonnullable_vars_walker(Node *node, bool top_level)
 	{
 		FuncExpr   *expr = (FuncExpr *) node;
 
-		if (func_strict(expr->funcid))
+		if (FUNC_EXPR_FROM_PG_PROC(expr->function_from) &&
+			func_strict(expr->funcid))
 			result = find_nonnullable_vars_walker((Node *) expr->args, false);
 	}
 	else if (IsA(node, OpExpr))
@@ -2360,7 +2437,7 @@ query_outputs_are_not_nullable(Query *query)
 	 * info.  We could get an answer by recursing to examine each leaf query,
 	 * but for the moment it doesn't seem worth the extra complication.
 	 */
-	if (query->setOperations)
+	if (query->setOperations || query->connectBy)
 		return false;
 
 	/*
@@ -2808,6 +2885,7 @@ eval_const_expressions(PlannerInfo *root, Node *node)
 	context.active_fns = NIL;	/* nothing being recursively simplified */
 	context.case_val = NULL;	/* no CASE being examined */
 	context.estimate = false;	/* safe transformations only */
+	context.defer_evaluation = false;
 	return eval_const_expressions_mutator(node, &context);
 }
 
@@ -2950,6 +3028,7 @@ estimate_expression_value(PlannerInfo *root, Node *node)
 	context.active_fns = NIL;	/* nothing being recursively simplified */
 	context.case_val = NULL;	/* no CASE being examined */
 	context.estimate = true;	/* unsafe transformations OK */
+	context.defer_evaluation = false;
 	return eval_const_expressions_mutator(node, &context);
 }
 
@@ -2976,7 +3055,8 @@ estimate_expression_value(PlannerInfo *root, Node *node)
 
 /* Generic macro for applying evaluate_expr */
 #define ece_evaluate_expr(node) \
-	((Node *) evaluate_expr((Expr *) (node), \
+	(context->defer_evaluation ? (Node *) (node) : \
+	 (Node *) evaluate_expr((Expr *) (node), \
 							exprType((Node *) (node)), \
 							exprTypmod((Node *) (node)), \
 							exprCollation((Node *) (node))))
@@ -3090,9 +3170,13 @@ eval_const_expressions_mutator(Node *node,
 				if (!HeapTupleIsValid(func_tuple))
 					elog(ERROR, "cache lookup failed for function %u", funcid);
 
-				args = expand_function_arguments(expr->args,
-												 false, expr->wintype,
-												 func_tuple);
+				/* An Aggref doesn't need it, neither does what stands for one. */
+				if (expr->winaggkind)
+					args = expr->args;
+				else
+					args = expand_function_arguments(expr->args,
+													 false, expr->wintype,
+													 func_tuple);
 
 				ReleaseSysCache(func_tuple);
 
@@ -3119,6 +3203,12 @@ eval_const_expressions_mutator(Node *node,
 				newexpr->winstar = expr->winstar;
 				newexpr->winagg = expr->winagg;
 				newexpr->ignore_nulls = expr->ignore_nulls;
+				newexpr->winorder = expr->winorder;
+				newexpr->windistinct = expr->windistinct;
+				newexpr->winndirectargs = expr->winndirectargs;
+				newexpr->winnargs = expr->winnargs;
+				newexpr->winaggkind = expr->winaggkind;
+				newexpr->winkeep = expr->winkeep;
 				newexpr->location = expr->location;
 
 				return (Node *) newexpr;
@@ -3127,7 +3217,7 @@ eval_const_expressions_mutator(Node *node,
 			{
 				FuncExpr   *expr = (FuncExpr *) node;
 				List	   *args = expr->args;
-				Expr	   *simple;
+				Expr	   *simple = NULL;
 				FuncExpr   *newexpr;
 
 				/*
@@ -3137,18 +3227,43 @@ eval_const_expressions_mutator(Node *node,
 				 * length coercion; we want to preserve the typmod in the
 				 * eventual Const if so.
 				 */
-				simple = simplify_function(expr->funcid,
-										   expr->funcresulttype,
-										   exprTypmod(node),
-										   expr->funccollid,
-										   expr->inputcollid,
-										   &args,
-										   expr->funcvariadic,
-										   true,
-										   true,
-										   context);
+
+				/*
+				 * Only fold functions that originate from pg_proc.
+				 * Package/subprocedure invocations are engine-specific and
+				 * are not simplified here.
+				 */
+				if (FUNC_EXPR_FROM_PG_PROC(expr->function_from))
+				{
+					if (expr->ref_pkgtype)
+						set_pkgtype_from_funcexpr(expr);
+
+					simple = simplify_function(expr->funcid,
+											   expr->funcresulttype,
+											   exprTypmod(node),
+											   expr->funccollid,
+											   expr->inputcollid,
+											   &args,
+											   expr->funcvariadic,
+											   true,
+											   true,
+											   context);
+				}
 				if (simple)		/* successfully simplified it */
 					return (Node *) simple;
+
+				if (FUNC_EXPR_FROM_PACKAGE(expr->function_from))
+				{
+					/* this can change the arguments */
+					set_pkginfo_from_funcexpr(expr);
+					args = expr->args;
+				}
+
+				/* simplify_function() does this for the other functions */
+				if (!FUNC_EXPR_FROM_PG_PROC(expr->function_from))
+					args = (List *) expression_tree_mutator((Node *) args,
+															eval_const_expressions_mutator,
+															context);
 
 				/*
 				 * The expression cannot be simplified any further, so build
@@ -3165,6 +3280,15 @@ eval_const_expressions_mutator(Node *node,
 				newexpr->funccollid = expr->funccollid;
 				newexpr->inputcollid = expr->inputcollid;
 				newexpr->args = args;
+				newexpr->function_from = expr->function_from;
+				newexpr->parent_func = expr->parent_func;
+				newexpr->ref_pkgtype = expr->ref_pkgtype;
+				if (expr->function_name != NULL)
+					newexpr->function_name = pstrdup(expr->function_name);
+				else
+					newexpr->function_name = NULL;
+				newexpr->pkgoid = expr->pkgoid;
+
 				newexpr->location = expr->location;
 				return (Node *) newexpr;
 			}
@@ -3940,6 +4064,7 @@ eval_const_expressions_mutator(Node *node,
 				newcase->args = newargs;
 				newcase->defresult = (Expr *) defresult;
 				newcase->location = caseexpr->location;
+				newcase->is_decode = caseexpr->is_decode;
 				return (Node *) newcase;
 			}
 		case T_CaseTestExpr:
@@ -3954,10 +4079,56 @@ eval_const_expressions_mutator(Node *node,
 				else
 					return copyObject(node);
 			}
+		case T_MinMaxExpr:
+			{
+				MinMaxExpr *minmax = (MinMaxExpr *) node;
+				MinMaxExpr *newminmax;
+				bool		saved_defer = context->defer_evaluation;
+				bool		all_const = true;
+				ListCell   *lc;
+
+				if (minmax->op != IS_ORACLE_GREATEST &&
+					minmax->op != IS_ORACLE_LEAST)
+				{
+					/* Assume the btree comparison function is immutable. */
+					node = ece_generic_processing(node);
+					if (ece_all_arguments_const(node))
+						return ece_evaluate_expr(node);
+					return node;
+				}
+
+				newminmax = makeNode(MinMaxExpr);
+				*newminmax = *minmax;
+				newminmax->args = NIL;
+				foreach(lc, minmax->args)
+				{
+					Node	   *arg;
+
+					/*
+					 * A nonconstant argument could be NULL at execution time.
+					 * Canonicalize subsequent arguments (including defaults and
+					 * named arguments), but do not execute them while planning.
+					 */
+					context->defer_evaluation = saved_defer || !all_const;
+					arg = eval_const_expressions_mutator(lfirst(lc), context);
+					newminmax->args = lappend(newminmax->args, arg);
+					if (IsA(arg, Const))
+					{
+						/* Later arguments are unreachable after a known NULL. */
+						if (((Const *) arg)->constisnull)
+							break;
+					}
+					else
+						all_const = false;
+				}
+				context->defer_evaluation = saved_defer;
+				if (all_const)
+					return ece_evaluate_expr(newminmax);
+				return (Node *) newminmax;
+			}
 		case T_SubscriptingRef:
 		case T_ArrayExpr:
 		case T_RowExpr:
-		case T_MinMaxExpr:
 			{
 				/*
 				 * Generic handling for node types whose own processing is
@@ -3968,10 +4139,6 @@ eval_const_expressions_mutator(Node *node,
 				 * fetch and assignment are both immutable.  This constrains
 				 * type-specific subscripting implementations; maybe we should
 				 * relax it someday.
-				 *
-				 * Treating MinMaxExpr this way amounts to assuming that the
-				 * btree comparison function it calls is immutable; see the
-				 * reasoning in contain_mutable_functions_walker.
 				 */
 
 				/* Copy the node and const-simplify its arguments */
@@ -4046,6 +4213,7 @@ eval_const_expressions_mutator(Node *node,
 				newcoalesce->coalescetype = coalesceexpr->coalescetype;
 				newcoalesce->coalescecollid = coalesceexpr->coalescecollid;
 				newcoalesce->args = newargs;
+				newcoalesce->isnvl = coalesceexpr->isnvl;
 				newcoalesce->location = coalesceexpr->location;
 				return (Node *) newcoalesce;
 			}
@@ -4058,7 +4226,7 @@ eval_const_expressions_mutator(Node *node,
 				 */
 				SQLValueFunction *svf = (SQLValueFunction *) node;
 
-				if (context->estimate)
+				if (context->estimate && !context->defer_evaluation)
 					return (Node *) evaluate_expr((Expr *) svf,
 												  svf->type,
 												  svf->typmod,
@@ -4558,6 +4726,9 @@ ece_function_is_safe(Oid funcid, eval_const_expressions_context *context)
 {
 	char		provolatile = func_volatile(funcid);
 
+	if (context->defer_evaluation)
+		return false;
+
 	/*
 	 * Ordinarily we are only allowed to simplify immutable functions. But for
 	 * purposes of estimation, we consider it okay to simplify functions that
@@ -4905,6 +5076,11 @@ simplify_function(Oid funcid, Oid result_type, int32 result_typmod,
 	}
 
 	/* Now attempt simplification of the function call proper. */
+	if (context->defer_evaluation)
+	{
+		ReleaseSysCache(func_tuple);
+		return NULL;
+	}
 
 	newexpr = evaluate_function(funcid, result_type, result_typmod,
 								result_collid, input_collid,
@@ -4932,6 +5108,11 @@ simplify_function(Oid funcid, Oid result_type, int32 result_typmod,
 		fexpr.funccollid = result_collid;
 		fexpr.inputcollid = input_collid;
 		fexpr.args = args;
+		fexpr.function_from = FUNC_FROM_PG_PROC;
+		fexpr.parent_func = NULL;
+		fexpr.function_name = NULL;
+		fexpr.ref_pkgtype = false;
+		fexpr.pkgoid = InvalidOid;
 		fexpr.location = -1;
 
 		req.type = T_SupportRequestSimplify;
@@ -5199,19 +5380,22 @@ expr_is_nonnullable(PlannerInfo *root, Expr *expr, NotNullSource source)
 			break;
 		case T_MinMaxExpr:
 			{
-				/*
-				 * Like CoalesceExpr, a MinMaxExpr returns NULL only if all
-				 * its arguments evaluate to NULL.
-				 */
 				MinMaxExpr *minmaxexpr = (MinMaxExpr *) expr;
+				bool		is_oracle = minmaxexpr->op == IS_ORACLE_GREATEST ||
+					minmaxexpr->op == IS_ORACLE_LEAST;
 
+				/* Oracle returns NULL if any argument is NULL. */
 				foreach_ptr(Expr, arg, minmaxexpr->args)
 				{
-					if (expr_is_nonnullable(root, arg, source))
+					bool		nonnullable = expr_is_nonnullable(root, arg, source);
+
+					if (is_oracle && !nonnullable)
+						return false;
+					if (!is_oracle && nonnullable)
 						return true;
 				}
+				return is_oracle;
 			}
-			break;
 		case T_CaseExpr:
 			{
 				/*
@@ -5308,6 +5492,12 @@ expand_function_arguments(List *args, bool include_out_arguments,
 	bool		has_named_args = false;
 	ListCell   *lc;
 
+	if (ORA_PARSER == compatible_db &&
+		funcform->prolang == LANG_PLISQL_OID)
+	{
+		include_out_arguments = true;
+	}
+
 	/*
 	 * If we are asked to match to OUT arguments, then use the proallargtypes
 	 * array (which includes those); otherwise use proargtypes (which
@@ -5337,6 +5527,17 @@ expand_function_arguments(List *args, bool include_out_arguments,
 			Assert(pronargs >= funcform->pronargs);
 			proargtypes = (Oid *) ARR_DATA_PTR(arr);
 		}
+	}
+
+	/* argtype maybe from a package */
+	if (ORA_PARSER == compatible_db)
+	{
+		Size		size_len = sizeof(Oid) * pronargs;
+		Oid		   *rel_proargtypes = palloc0(size_len);
+
+		memcpy(rel_proargtypes, proargtypes, size_len);
+		repl_func_real_argtype(func_tuple, rel_proargtypes, pronargs);
+		proargtypes = rel_proargtypes;
 	}
 
 	/* Do we have any named arguments? */
@@ -5508,11 +5709,11 @@ recheck_cast_function_args(List *args, Oid result_type,
 						   Oid *proargtypes, int pronargs,
 						   HeapTuple func_tuple)
 {
-	Form_pg_proc funcform = (Form_pg_proc) GETSTRUCT(func_tuple);
 	int			nargs;
 	Oid			actual_arg_types[FUNC_MAX_ARGS] = {0};
 	Oid			declared_arg_types[FUNC_MAX_ARGS];
 	Oid			rettype;
+	Oid			declared_rettype;
 	ListCell   *lc;
 
 	if (list_length(args) > FUNC_MAX_ARGS)
@@ -5524,10 +5725,13 @@ recheck_cast_function_args(List *args, Oid result_type,
 	}
 	Assert(nargs == pronargs);
 	memcpy(declared_arg_types, proargtypes, pronargs * sizeof(Oid));
+
+	declared_rettype = get_func_real_rettype(func_tuple);
+
 	rettype = enforce_generic_type_consistency(actual_arg_types,
 											   declared_arg_types,
 											   nargs,
-											   funcform->prorettype,
+											   declared_rettype,
 											   false);
 	/* let's just check we got the same answer as the parser did ... */
 	if (rettype != result_type)
@@ -5577,7 +5781,7 @@ evaluate_function(Oid funcid, Oid result_type, int32 result_typmod,
 	 * null constant with no remaining indication of which concrete record
 	 * type it is.  For now, seems best to leave the function call unreduced.
 	 */
-	if (funcform->prorettype == RECORDOID)
+	if (get_func_real_rettype(func_tuple) == RECORDOID)
 		return NULL;
 
 	/*
@@ -5624,6 +5828,15 @@ evaluate_function(Oid funcid, Oid result_type, int32 result_typmod,
 		return NULL;
 
 	/*
+	 * An expression that belongs to a table always uses the default settings
+	 * of ora_nls.h, but the query of an SQL function doesn't.  It can be
+	 * inlined.
+	 */
+	if (context->root == NULL && funcform->prolang == SQLlanguageId &&
+		ora_nls_in_use())
+		return NULL;
+
+	/*
 	 * OK, looks like we can simplify this operator/function.
 	 *
 	 * Build a new FuncExpr node containing the already-simplified arguments.
@@ -5637,6 +5850,11 @@ evaluate_function(Oid funcid, Oid result_type, int32 result_typmod,
 	newexpr->funccollid = result_collid;	/* doesn't matter */
 	newexpr->inputcollid = input_collid;
 	newexpr->args = args;
+	newexpr->function_from = FUNC_FROM_PG_PROC;
+	newexpr->parent_func = NULL;
+	newexpr->function_name = NULL;
+	newexpr->ref_pkgtype = false;
+	newexpr->pkgoid = InvalidOid;
 	newexpr->location = -1;
 
 	return evaluate_expr((Expr *) newexpr, result_type, result_typmod,
@@ -5709,7 +5927,7 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 		funcform->prokind != PROKIND_FUNCTION ||
 		funcform->prosecdef ||
 		funcform->proretset ||
-		funcform->prorettype == RECORDOID ||
+		get_func_real_rettype(func_tuple) == RECORDOID ||
 		!heap_attisnull(func_tuple, Anum_pg_proc_proconfig, NULL) ||
 		funcform->pronargs != list_length(args))
 		return NULL;
@@ -5749,6 +5967,11 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 	fexpr->funccollid = result_collid;	/* doesn't matter */
 	fexpr->inputcollid = input_collid;
 	fexpr->args = args;
+	fexpr->function_from = FUNC_FROM_PG_PROC;
+	fexpr->parent_func = NULL;
+	fexpr->function_name = NULL;
+	fexpr->ref_pkgtype = false;
+	fexpr->pkgoid = InvalidOid;
 	fexpr->location = -1;
 
 	/* Fetch the function body */
@@ -5845,6 +6068,7 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 		querytree->limitOffset ||
 		querytree->limitCount ||
 		querytree->setOperations ||
+		querytree->connectBy ||
 		list_length(querytree->targetList) != 1)
 		goto fail;
 
@@ -5906,6 +6130,10 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 			 contain_volatile_functions(newexpr))
 		goto fail;
 
+	/* ROWNUM would count the rows of the calling query */
+	if (contain_rownum_expr(newexpr))
+		goto fail;
+
 	if (funcform->proisstrict &&
 		contain_nonstrict_functions(newexpr))
 		goto fail;
@@ -5924,6 +6152,8 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 	 * substituted.
 	 */
 	usecounts = (int *) palloc0(funcform->pronargs * sizeof(int));
+	if (context->root != NULL)
+		newexpr = ora_nls_apply(newexpr);	/* the rest of the query has it */
 	newexpr = substitute_actual_parameters(newexpr, funcform->pronargs,
 										   args, usecounts);
 
@@ -6226,6 +6456,9 @@ inline_function_in_from(PlannerInfo *root, RangeTblEntry *rte)
 
 	func_oid = fexpr->funcid;
 
+	if (!FUNC_EXPR_FROM_PG_PROC(fexpr->function_from))
+		return NULL;
+
 	/*
 	 * Refuse to inline if the arguments contain any volatile functions or
 	 * sub-selects.  Volatile functions are rejected because inlining may
@@ -6332,6 +6565,7 @@ inline_function_in_from(PlannerInfo *root, RangeTblEntry *rte)
 	/*
 	 * Looks good --- substitute parameters into the query.
 	 */
+	querytree = (Query *) ora_nls_apply((Node *) querytree);
 	querytree = substitute_actual_parameters_in_from(querytree,
 													 funcform->pronargs,
 													 fexpr->args);

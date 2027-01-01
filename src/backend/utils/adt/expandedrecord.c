@@ -41,9 +41,13 @@ static const ExpandedObjectMethods ER_methods =
 	ER_flatten_into
 };
 
+/* The last er_version that was used */
+static uint64 er_version_counter = 0;
+
 /* Other local functions */
 static void ER_mc_callback(void *arg);
 static MemoryContext get_short_term_cxt(ExpandedRecordHeader *erh);
+static void fetch_pending_field(ExpandedRecordHeader *erh, int fnumber);
 static void build_dummy_expanded_header(ExpandedRecordHeader *main_erh);
 static pg_noinline void check_domain_for_new_field(ExpandedRecordHeader *erh,
 												   int fnumber,
@@ -541,6 +545,9 @@ expanded_record_set_tuple(ExpandedRecordHeader *erh,
 	}
 
 	erh->flags = newflags;
+	erh->er_version = ++er_version_counter;
+	bms_free(erh->er_pending);
+	erh->er_pending = NULL;
 
 	/* Reset flat-size info; we don't bother to make it valid now */
 	erh->flat_size = 0;
@@ -803,6 +810,10 @@ expanded_record_get_tuple(ExpandedRecordHeader *erh)
 	if (erh->flags & ER_FLAG_FVALUE_VALID)
 		return erh->fvalue;
 
+	/* Get the values of pending fields */
+	if (erh->er_pending != NULL)
+		deconstruct_expanded_record(erh);
+
 	/* Else just build a tuple from datums */
 	if (erh->flags & ER_FLAG_DVALUES_VALID)
 		return heap_form_tuple(erh->er_tupdesc, erh->dvalues, erh->dnulls);
@@ -874,6 +885,14 @@ deconstruct_expanded_record(ExpandedRecordHeader *erh)
 
 	if (erh->flags & ER_FLAG_DVALUES_VALID)
 		return;					/* already valid, nothing to do */
+
+	if (erh->er_pending != NULL)
+	{
+		/* Only these fields are missing */
+		while (erh->er_pending != NULL)
+			fetch_pending_field(erh, bms_next_member(erh->er_pending, -1));
+		return;
+	}
 
 	Assert(dvalues != NULL && dnulls != NULL);
 	Assert(nfields == tupdesc->natts);
@@ -958,8 +977,11 @@ expanded_record_fetch_field(ExpandedRecordHeader *erh, int fnumber,
 			*isnull = true;
 			return (Datum) 0;
 		}
-		/* Make sure we have deconstructed form */
-		deconstruct_expanded_record(erh);
+		/* Make sure we have deconstructed form, as far as we need it */
+		if (erh->er_pending == NULL)
+			deconstruct_expanded_record(erh);
+		else if (bms_is_member(fnumber, erh->er_pending))
+			fetch_pending_field(erh, fnumber);
 		/* Out-of-range field number reads as null */
 		if (unlikely(fnumber > erh->nfields))
 		{
@@ -1017,8 +1039,11 @@ expanded_record_set_field_internal(ExpandedRecordHeader *erh, int fnumber,
 	if ((erh->flags & ER_FLAG_IS_DOMAIN) && check_constraints)
 		check_domain_for_new_field(erh, fnumber, newValue, isnull);
 
-	/* If we haven't yet deconstructed the tuple, do that */
-	if (!(erh->flags & ER_FLAG_DVALUES_VALID))
+	/*
+	 * If we haven't yet deconstructed the tuple, do that.  But the values of
+	 * pending fields are not needed for this.
+	 */
+	if (!(erh->flags & ER_FLAG_DVALUES_VALID) && erh->er_pending == NULL)
 		deconstruct_expanded_record(erh);
 
 	tupdesc = erh->er_tupdesc;
@@ -1083,6 +1108,7 @@ expanded_record_set_field_internal(ExpandedRecordHeader *erh, int fnumber,
 
 	/* Flattened value will no longer represent record accurately */
 	erh->flags &= ~ER_FLAG_FVALUE_VALID;
+	erh->er_version = ++er_version_counter;
 	/* And we don't know the flattened size either */
 	erh->flat_size = 0;
 
@@ -1095,6 +1121,14 @@ expanded_record_set_field_internal(ExpandedRecordHeader *erh, int fnumber,
 	/* And finally we can insert the new field. */
 	dvalues[fnumber - 1] = newValue;
 	dnulls[fnumber - 1] = isnull;
+
+	/* A pending value doesn't matter any more */
+	if (erh->er_pending != NULL)
+	{
+		erh->er_pending = bms_del_member(erh->er_pending, fnumber);
+		if (erh->er_pending == NULL)
+			erh->flags |= ER_FLAG_DVALUES_VALID;
+	}
 
 	/*
 	 * Free old field if needed; this keeps repeated field replacements from
@@ -1113,6 +1147,84 @@ expanded_record_set_field_internal(ExpandedRecordHeader *erh, int fnumber,
 		if (oldValue < erh->fstartptr || oldValue >= erh->fendptr)
 			pfree(oldValue);
 	}
+}
+
+/*
+ * Tell that the value of a field has changed, without giving the new value.
+ *
+ * This is for a caller that keeps the value in another form and changes it
+ * often.  The value is only asked for, by calling fetch, when somebody reads
+ * the field or the record as a whole, and then this has to be called again
+ * after the next change.  The caller has to ensure that fetch can be called
+ * as long as the record exists or until the field is set.
+ *
+ * The caller is also responsible for checking constraints, so this cannot be
+ * used if the record is of a domain type.
+ */
+void
+expanded_record_set_pending(ExpandedRecordHeader *erh, int fnumber,
+							ExpandedRecordFetchPending fetch, void *arg)
+{
+	MemoryContext oldcxt;
+
+	Assert(!(erh->flags & (ER_FLAG_IS_DUMMY | ER_FLAG_IS_DOMAIN)));
+
+	/* Nobody has read the last value */
+	if (bms_is_member(fnumber, erh->er_pending))
+		return;
+
+	if (erh->er_pending == NULL)
+		deconstruct_expanded_record(erh);
+	if (unlikely(fnumber <= 0 || fnumber > erh->nfields))
+		elog(ERROR, "cannot assign to field %d of expanded record", fnumber);
+
+	oldcxt = MemoryContextSwitchTo(erh->hdr.eoh_context);
+	erh->er_pending = bms_add_member(erh->er_pending, fnumber);
+	MemoryContextSwitchTo(oldcxt);
+	erh->er_fetch_pending = fetch;
+	erh->er_fetch_arg = arg;
+
+	erh->flags &= ~(ER_FLAG_FVALUE_VALID | ER_FLAG_DVALUES_VALID);
+	erh->er_version = ++er_version_counter;
+	erh->flat_size = 0;
+}
+
+/*
+ * Get the value of a pending field.  This doesn't change the contents of the
+ * record, so er_version stays the same.
+ */
+static void
+fetch_pending_field(ExpandedRecordHeader *erh, int fnumber)
+{
+	CompactAttribute *attr = TupleDescCompactAttr(erh->er_tupdesc, fnumber - 1);
+	MemoryContext oldcxt;
+	Datum		value;
+	bool		isnull;
+	char	   *oldValue = NULL;
+
+	value = erh->er_fetch_pending(erh, fnumber, erh->er_fetch_arg, &isnull);
+	if (!isnull && !attr->attbyval)
+	{
+		oldcxt = MemoryContextSwitchTo(erh->hdr.eoh_context);
+		value = datumCopy(value, false, attr->attlen);
+		MemoryContextSwitchTo(oldcxt);
+		erh->flags |= ER_FLAG_DVALUES_ALLOCED;
+		if (attr->attlen == -1 && VARATT_IS_EXTERNAL(DatumGetPointer(value)))
+			erh->flags |= ER_FLAG_HAVE_EXTERNAL;
+	}
+
+	if (!attr->attbyval && !erh->dnulls[fnumber - 1])
+		oldValue = (char *) DatumGetPointer(erh->dvalues[fnumber - 1]);
+	erh->dvalues[fnumber - 1] = value;
+	erh->dnulls[fnumber - 1] = isnull;
+
+	erh->er_pending = bms_del_member(erh->er_pending, fnumber);
+	if (erh->er_pending == NULL)
+		erh->flags |= ER_FLAG_DVALUES_VALID;
+
+	/* See expanded_record_set_field_internal() */
+	if (oldValue && (oldValue < erh->fstartptr || oldValue >= erh->fendptr))
+		pfree(oldValue);
 }
 
 /*
@@ -1154,6 +1266,7 @@ expanded_record_set_fields(ExpandedRecordHeader *erh,
 
 	/* Flattened value will no longer represent record accurately */
 	erh->flags &= ~ER_FLAG_FVALUE_VALID;
+	erh->er_version = ++er_version_counter;
 	/* And we don't know the flattened size either */
 	erh->flat_size = 0;
 

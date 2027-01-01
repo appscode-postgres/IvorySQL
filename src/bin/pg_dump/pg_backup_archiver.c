@@ -9,6 +9,7 @@
  * Copyright (c) 2000, Philip Warner
  *	Rights are granted to use this software in any way so long
  *	as this notice is not removed.
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *	The author is not responsible for loss or damages that may
  *	result from its use.
@@ -40,6 +41,7 @@
 #include "lib/binaryheap.h"
 #include "lib/stringinfo.h"
 #include "libpq/libpq-fs.h"
+#include "oracle_fe_utils/ora_string_utils.h"
 #include "parallel.h"
 #include "pg_backup_archiver.h"
 #include "pg_backup_db.h"
@@ -340,6 +342,25 @@ ProcessArchiveRestoreOptions(Archive *AHX)
 		StrictNamesCheck(ropt);
 }
 
+/*
+ * Refuse to restore a dump of an Oracle-mode cluster to any other.
+ *
+ * Its types and functions are missing there, so nearly everything would fail.
+ */
+static void
+check_oracle_mode_target(Archive *AHX)
+{
+	PGresult   *res = ExecuteSqlQuery(AHX, DATABASE_MODE_SQL, PGRES_TUPLES_OK);
+
+	if (PQntuples(res) != 1 || strcmp(PQgetvalue(res, 0, 0), "oracle") != 0)
+	{
+		pg_log_error("cannot restore a dump of an Oracle-mode cluster to a cluster in PostgreSQL mode");
+		pg_log_error_hint("Create the target cluster with \"initdb -m oracle\".");
+		exit_nicely(1);
+	}
+	PQclear(res);
+}
+
 /* Public */
 void
 RestoreArchive(Archive *AHX)
@@ -382,11 +403,10 @@ RestoreArchive(Archive *AHX)
 		{
 			if (te->hadDumper && (te->reqs & REQ_DATA) != 0)
 			{
-				char	   *errmsg = supports_compression(AH->compression_spec);
-
+				char *errmsg = supports_compression(AH->compression_spec);
 				if (errmsg)
 					pg_fatal("cannot restore from compressed archive (%s)",
-							 errmsg);
+							  errmsg);
 				else
 					break;
 			}
@@ -418,6 +438,9 @@ RestoreArchive(Archive *AHX)
 		AHX->maxRemoteVersion = 9999999;
 
 		ConnectDatabaseAhx(AHX, &ropt->cparams, false);
+
+		if (AHX->oraclemode)
+			check_oracle_mode_target(AHX);
 
 		/*
 		 * If we're talking to the DB directly, don't send comments since they
@@ -462,6 +485,17 @@ RestoreArchive(Archive *AHX)
 		SetOutput(AH, ropt->filename, ropt->compression_spec);
 
 	ahprintf(AH, "--\n-- PostgreSQL database dump\n--\n\n");
+
+	/*
+	 * Make psql read the script like the server does.  In Oracle mode, a line
+	 * with a slash is the end of PL/iSQL code.  This must precede restricted
+	 * mode, which allows no meta-commands.
+	 */
+	if (AHX->oraclemode && !RestoringToDB(AH))
+		ahprintf(AH,
+				 "-- The target must be a cluster in Oracle mode (initdb -m oracle).\n"
+				 "%s\\parser\n\n",
+				 AHX->oraclemode);
 
 	/*
 	 * If generating plain-text output, enter restricted mode to block any
@@ -821,6 +855,16 @@ RestoreArchive(Archive *AHX)
 	 */
 	if (ropt->restrict_key)
 		ahprintf(AH, "\\unrestrict %s\n\n", ropt->restrict_key);
+
+	/* What follows the script in the same session is not ours */
+	if (AHX->oraclemode && !RestoringToDB(AH))
+		ahprintf(AH,
+				 "RESET nls_length_semantics;\n"
+				 "RESET ivorysql.enable_emptystring_to_NULL;\n"
+				 "RESET ivorysql.schema_object_owner;\n"
+				 "RESET ivorysql.allow_functional_grouping;\n"
+				 "RESET ivorysql.compatible_mode;\n"
+				 "\\parser\n\n");
 
 	/*
 	 * Clean up & we're done.
@@ -2887,6 +2931,14 @@ ReadToc(ArchiveHandle *AH)
 			processStdStringsEntry(AH, te);
 		else if (strcmp(te->desc, "SEARCHPATH") == 0)
 			processSearchPathEntry(AH, te);
+		else if (strcmp(te->desc, "NLSFORMATS") == 0)
+			AH->public.nlsformats = pg_strdup(te->defn);
+		else if (strcmp(te->desc, "ORACLEMODE") == 0)
+		{
+			AH->public.oraclemode = pg_strdup(te->defn);
+			/* our own statements must be quoted for this mode, too */
+			db_mode = DB_ORACLE;
+		}
 	}
 }
 
@@ -3015,7 +3067,9 @@ _tocEntryRequired(TocEntry *te, teSection curSection, ArchiveHandle *AH)
 	/* These items are treated specially */
 	if (strcmp(te->desc, "ENCODING") == 0 ||
 		strcmp(te->desc, "STDSTRINGS") == 0 ||
-		strcmp(te->desc, "SEARCHPATH") == 0)
+		strcmp(te->desc, "SEARCHPATH") == 0 ||
+		strcmp(te->desc, "NLSFORMATS") == 0 ||
+		strcmp(te->desc, "ORACLEMODE") == 0)
 		return REQ_SPECIAL;
 
 	if ((strcmp(te->desc, "STATISTICS DATA") == 0) ||
@@ -3453,6 +3507,10 @@ _doSetFixedOutputState(ArchiveHandle *AH)
 	ahprintf(AH, "SET idle_in_transaction_session_timeout = 0;\n");
 	ahprintf(AH, "SET transaction_timeout = 0;\n");
 
+	/* Select the grammar, and what else definitions in Oracle mode depend on */
+	if (AH->public.oraclemode)
+		ahprintf(AH, "%s", AH->public.oraclemode);
+
 	/* Select the correct character set encoding */
 	ahprintf(AH, "SET client_encoding = '%s';\n",
 			 pg_encoding_to_char(AH->public.encoding));
@@ -3483,6 +3541,25 @@ _doSetFixedOutputState(ArchiveHandle *AH)
 		ahprintf(AH, "SET row_security = on;\n");
 	else
 		ahprintf(AH, "SET row_security = off;\n");
+
+	ahprintf(AH, "SET ivorysql.identifier_case_switch = normal;\n");
+
+	/*
+	 * Whoever creates an object owns it, until ALTER ... OWNER TO.  With
+	 * --no-owner there is none, and the result must not depend on settings.
+	 */
+	ahprintf(AH, "SET ivorysql.schema_object_owner = creator;\n");
+
+	if (AH->public.oraclemode == NULL)
+		ahprintf(AH, "SET ivorysql.enable_emptystring_to_NULL = off;\n");
+
+	/* Views from PostgreSQL mode can have a GROUP BY that Oracle doesn't */
+	if (AH->public.oraclemode)
+		ahprintf(AH, "SET ivorysql.allow_functional_grouping = on;\n");
+
+	/* Select the dump-time formats of Oracle's datetime types */
+	if (AH->public.nlsformats)
+		ahprintf(AH, "%s", AH->public.nlsformats);
 
 	/*
 	 * In --transaction-size mode, we should always be in a transaction when
@@ -3862,6 +3939,7 @@ _getObjectDescription(PQExpBuffer buf, const TocEntry *te)
 		strcmp(type, "MATERIALIZED VIEW") == 0 ||
 		strcmp(type, "SEQUENCE") == 0 ||
 		strcmp(type, "STATISTICS") == 0 ||
+		strcmp(type, "SYNONYM") == 0 ||
 		strcmp(type, "TABLE") == 0 ||
 		strcmp(type, "TEXT SEARCH DICTIONARY") == 0 ||
 		strcmp(type, "TEXT SEARCH CONFIGURATION") == 0 ||
@@ -3874,6 +3952,8 @@ _getObjectDescription(PQExpBuffer buf, const TocEntry *te)
 		strcmp(type, "EVENT TRIGGER") == 0 ||
 		strcmp(type, "FOREIGN DATA WRAPPER") == 0 ||
 		strcmp(type, "SERVER") == 0 ||
+		strcmp(type, "PUBLIC SYNONYM") == 0 ||
+		strcmp(type, "CONTEXT") == 0 ||
 		strcmp(type, "PUBLICATION") == 0 ||
 		strcmp(type, "SUBSCRIPTION") == 0)
 	{
@@ -3887,13 +3967,13 @@ _getObjectDescription(PQExpBuffer buf, const TocEntry *te)
 	{
 		appendPQExpBuffer(buf, "LARGE OBJECT %s", te->tag);
 	}
-
 	/*
 	 * These object types require additional decoration.  Fortunately, the
 	 * information needed is exactly what's in the DROP command.
 	 */
 	else if (strcmp(type, "AGGREGATE") == 0 ||
 			 strcmp(type, "FUNCTION") == 0 ||
+			 strcmp(type, "PACKAGE") == 0 || 
 			 strcmp(type, "OPERATOR") == 0 ||
 			 strcmp(type, "OPERATOR CLASS") == 0 ||
 			 strcmp(type, "OPERATOR FAMILY") == 0 ||
@@ -4086,7 +4166,11 @@ _printTocEntry(ArchiveHandle *AH, TocEntry *te, const char *pfx)
 	}
 	else if (te->defn && strlen(te->defn) > 0)
 	{
-		ahprintf(AH, "%s\n\n", te->defn);
+		ahprintf(AH, "%s", te->defn);
+		if (!RestoringToDB(AH) &&
+			strncmp(te->defn, PLISQL_DEFN_MARK, strlen(PLISQL_DEFN_MARK)) == 0)
+			ahprintf(AH, "/\n");
+		ahprintf(AH, "\n\n");
 
 		/*
 		 * If the defn string contains multiple SQL commands, txn_size mode
@@ -4277,7 +4361,7 @@ ReadHead(ArchiveHandle *AH)
 	if (errmsg)
 	{
 		pg_log_warning("archive is compressed, but this installation does not support compression (%s) -- no data will be available",
-					   errmsg);
+						errmsg);
 		pg_free(errmsg);
 	}
 

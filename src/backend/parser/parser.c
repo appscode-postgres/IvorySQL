@@ -12,6 +12,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
  *	  src/backend/parser/parser.c
@@ -26,10 +27,32 @@
 #include "parser/parser.h"
 #include "parser/scansup.h"
 
+#include "utils/ora_compatible.h"
+
+/* Hook for plugins to get control in raw_parser() */
+raw_parser_hook_type sql_raw_parser= standard_raw_parser;
+raw_parser_hook_type ora_raw_parser= NULL;
+
 static bool check_uescapechar(unsigned char escape);
 static char *str_udeescape(const char *str, char escape,
 						   int position, core_yyscan_t yyscanner);
 
+List *
+raw_parser(const char *str, RawParseMode mode)
+{
+	/*
+	 * sql_raw_parser should always be initialized to a valid parser
+	 * (standard_raw_parser by default, or a hook installed by a plugin).
+	 * A defensive NULL check is kept here in case a plugin ever clears it.
+	 */
+	if (sql_raw_parser == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYSTEM_ERROR),
+				 errmsg("raw parser hook is not initialized"),
+				 errhint("The sql_raw_parser hook must be set before parsing SQL.")));
+
+	return (*sql_raw_parser)(str, mode);
+}
 
 /*
  * raw_parser
@@ -39,7 +62,7 @@ static char *str_udeescape(const char *str, char escape,
  * list have the form required by the specified RawParseMode.
  */
 List *
-raw_parser(const char *str, RawParseMode mode)
+standard_raw_parser(const char *str, RawParseMode mode)
 {
 	core_yyscan_t yyscanner;
 	base_yy_extra_type yyextra;
@@ -62,7 +85,20 @@ raw_parser(const char *str, RawParseMode mode)
 			[RAW_PARSE_PLPGSQL_ASSIGN1] = MODE_PLPGSQL_ASSIGN1,
 			[RAW_PARSE_PLPGSQL_ASSIGN2] = MODE_PLPGSQL_ASSIGN2,
 			[RAW_PARSE_PLPGSQL_ASSIGN3] = MODE_PLPGSQL_ASSIGN3,
+			[RAW_PARSE_PLISQL_EXPR] = MODE_PLISQL_EXPR,
+			[RAW_PARSE_PLISQL_ASSIGN1] = MODE_PLISQL_ASSIGN1,
+			[RAW_PARSE_PLISQL_ASSIGN2] = MODE_PLISQL_ASSIGN2,
+			[RAW_PARSE_PLISQL_ASSIGN3] = MODE_PLISQL_ASSIGN3,
 		};
+
+		if (mode > RAW_PARSE_PLPGSQL_ASSIGN3)
+		{
+			/* Clean up (release memory) */
+			scanner_finish(yyscanner);
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("when ivorysql.compatible_mode is set to pg, any plisql procedural language function statement is not supported.")));
+		}
 
 		yyextra.have_lookahead = true;
 		yyextra.lookahead_token = mode_token[mode];

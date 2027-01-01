@@ -35,7 +35,11 @@
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
+#include "utils/ora_compatible.h"
+#include "utils/guc.h"
 
+/* ivorysql.allow_functional_grouping */
+bool		allow_functional_grouping = false;
 
 /*
  * CreateConstraintEntry
@@ -1756,6 +1760,10 @@ check_functional_grouping(Oid relid,
 	/* If the rel has no PK, then we can't prove functional dependency */
 	pkattnos = get_primary_key_attnos(relid, false, &constraintOid);
 	if (pkattnos == NULL)
+		return false;
+
+	/* Oracle doesn't accept it, but a dump can have views that need it */
+	if (compatible_db == ORA_PARSER && !allow_functional_grouping)
 		return false;
 
 	/* Identify all the rel's columns that appear in grouping_columns */

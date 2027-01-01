@@ -174,7 +174,8 @@ void
 ReceiveCopyBegin(CopyFromState cstate)
 {
 	StringInfoData buf;
-	int			natts = list_length(cstate->attnumlist);
+	int			natts = list_length(cstate->attnumlist) +
+		(cstate->opts.row_numbers ? 1 : 0);
 	int16		format = (cstate->opts.format == COPY_FORMAT_BINARY ? 1 : 0);
 	int			i;
 
@@ -1007,6 +1008,7 @@ CopyFromTextLikeOneRow(CopyFromState cstate, ExprContext *econtext,
 	ListCell   *cur;
 	int			fldct;
 	int			fieldno;
+	int			rowno_fields = cstate->opts.row_numbers ? 1 : 0;
 	char	   *string;
 	bool		current_row_erroneous = false;
 
@@ -1018,12 +1020,34 @@ CopyFromTextLikeOneRow(CopyFromState cstate, ExprContext *econtext,
 		return false;
 
 	/* check for overflowing fields */
-	if (attr_count > 0 && fldct > attr_count)
+	if (attr_count + rowno_fields > 0 && fldct > attr_count + rowno_fields)
 		ereport(ERROR,
 				(errcode(ERRCODE_BAD_COPY_FILE_FORMAT),
 				 errmsg("extra data after last expected column")));
 
 	fieldno = 0;
+
+	/* The row number comes first */
+	if (cstate->opts.row_numbers)
+	{
+		if (fldct < 1)
+			ereport(ERROR,
+					(errcode(ERRCODE_BAD_COPY_FILE_FORMAT),
+					 errmsg("missing data for the row number")));
+		string = field_strings[fieldno++];
+		cstate->cur_attname = "rowid";
+		cstate->cur_attval = string;
+
+		/*
+		 * A row without a valid number gets a new one.  Older versions could
+		 * lose the number of a row, and such a row must be restorable, too.
+		 */
+		cstate->cur_rowno = string ? pg_strtoint64(string) : 0;
+		if (cstate->cur_rowno < 0)
+			cstate->cur_rowno = 0;
+		cstate->cur_attname = NULL;
+		cstate->cur_attval = NULL;
+	}
 
 	/* Loop to read the user attributes on the line. */
 	foreach(cur, cstate->attnumlist)
@@ -1205,7 +1229,7 @@ CopyFromTextLikeOneRow(CopyFromState cstate, ExprContext *econtext,
 		cstate->cur_attval = NULL;
 	}
 
-	Assert(fieldno == attr_count);
+	Assert(fieldno == attr_count + rowno_fields);
 
 	return true;
 }
@@ -1924,6 +1948,7 @@ CopyReadAttributesText(CopyFromState cstate)
 		char	   *end_ptr;
 		int			input_len;
 		bool		saw_non_ascii = false;
+		int 		byte_count = 0;
 
 		/* Make sure there is enough space for the next value */
 		if (fieldno >= cstate->max_fields)
@@ -1956,6 +1981,39 @@ CopyReadAttributesText(CopyFromState cstate)
 			if (cur_ptr >= line_end_ptr)
 				break;
 			c = *cur_ptr++;
+			/*
+			* Special case for GB18030:
+			* We must process the entire multi-byte character in this block and
+			* copy it to the output buffer. If we were to let this fall through,
+			* the generic validation logic below would incorrectly flag the character's
+			* second byte as an invalid standalone character.
+			*/
+			if (GetDatabaseEncoding() == PG_GB18030)
+			{
+				if ((byte_count = pg_encoding_mblen(GetDatabaseEncoding(), cur_ptr - 1)) != 1)
+				{
+					switch (byte_count)
+					{
+					case 2:
+						*output_ptr++ = c;
+						*output_ptr++ = *cur_ptr++;
+						continue;
+					case 4:
+						if (cur_ptr + 3 > line_end_ptr)
+							continue;
+						else
+						{
+							*output_ptr++ = c;
+							*output_ptr++ = *cur_ptr++;
+							*output_ptr++ = *cur_ptr++;
+							*output_ptr++ = *cur_ptr++;
+						}
+						continue;
+					default:
+						continue; /* This should not happen! */
+					}
+				}
+			}
 			if (c == delimc)
 			{
 				found_delim = true;
@@ -2203,6 +2261,7 @@ CopyReadAttributesCSV(CopyFromState cstate)
 		for (;;)
 		{
 			char		c;
+			int 		byte_count = 0; 
 
 			/* Not in quote */
 			for (;;)
@@ -2211,6 +2270,39 @@ CopyReadAttributesCSV(CopyFromState cstate)
 				if (cur_ptr >= line_end_ptr)
 					goto endfield;
 				c = *cur_ptr++;
+				/*
+				* Special case for GB18030/GBK:
+				* We must process the entire multi-byte character in this block and
+				* copy it to the output buffer. If we were to let this fall through,
+				* the generic validation logic below would incorrectly flag the character's
+				* second byte as an invalid standalone character.
+				*/
+				if (GetDatabaseEncoding() == PG_GB18030)
+				{
+					if ((byte_count = pg_encoding_mblen(GetDatabaseEncoding(), cur_ptr - 1)) != 1)
+					{
+						switch (byte_count)
+						{
+						case 2:
+							*output_ptr++ = c;
+							*output_ptr++ = *cur_ptr++;
+							continue;
+						case 4:
+							if (cur_ptr + 3 > line_end_ptr)
+								goto endfield;
+							else
+							{
+								*output_ptr++ = c;
+								*output_ptr++ = *cur_ptr++;
+								*output_ptr++ = *cur_ptr++;
+								*output_ptr++ = *cur_ptr++;
+							}
+							continue;
+						default:
+							goto endfield; /* This should not happen! */
+						}
+					}
+				}
 				/* unquoted field delimiter */
 				if (c == delimc)
 				{
@@ -2237,6 +2329,41 @@ CopyReadAttributesCSV(CopyFromState cstate)
 							 errmsg("unterminated CSV quoted field")));
 
 				c = *cur_ptr++;
+				/*
+				* Special case for GB18030/GBK:
+				* We must process the entire multi-byte character in this block and
+				* copy it to the output buffer. If we were to let this fall through,
+				* the generic validation logic below would incorrectly flag the character's
+				* second byte as an invalid standalone character.
+				*/
+				if (GetDatabaseEncoding() == PG_GB18030)
+				{
+					if ((byte_count = pg_encoding_mblen(GetDatabaseEncoding(), cur_ptr - 1)) != 1)
+					{
+						switch (byte_count)
+						{
+						case 2:
+							*output_ptr++ = c;
+							*output_ptr++ = *cur_ptr++;
+							continue;
+						case 4:
+							if (cur_ptr + 3 > line_end_ptr)
+								ereport(ERROR,
+										(errcode(ERRCODE_BAD_COPY_FILE_FORMAT),
+										 errmsg("unterminated CSV quoted field")));
+							else
+							{
+								*output_ptr++ = c;
+								*output_ptr++ = *cur_ptr++;
+								*output_ptr++ = *cur_ptr++;
+								*output_ptr++ = *cur_ptr++;
+							}
+							continue;
+						default:
+							continue; /* This should not happen! */
+						}
+					}
+				}
 
 				/* escape within a quoted field */
 				if (c == escapec)

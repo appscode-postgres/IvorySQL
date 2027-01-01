@@ -14,6 +14,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *	src/backend/parser/parse_utilcmd.c
  *
@@ -33,6 +34,7 @@
 #include "catalog/heap.h"
 #include "catalog/index.h"
 #include "catalog/namespace.h"
+#include "catalog/partition.h"
 #include "catalog/pg_am.h"
 #include "catalog/pg_collation.h"
 #include "catalog/pg_constraint.h"
@@ -42,6 +44,7 @@
 #include "catalog/pg_type.h"
 #include "commands/comment.h"
 #include "commands/defrem.h"
+#include "commands/ora_partition.h"
 #include "commands/sequence.h"
 #include "commands/tablecmds.h"
 #include "commands/tablespace.h"
@@ -59,6 +62,8 @@
 #include "parser/parse_type.h"
 #include "parser/parse_utilcmd.h"
 #include "parser/parser.h"
+#include "partitioning/partbounds.h"
+#include "partitioning/partdesc.h"
 #include "rewrite/rewriteManip.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
@@ -68,6 +73,9 @@
 #include "utils/ruleutils.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
+#include <math.h>
+#include "utils/guc.h"
+#include "utils/ora_compatible.h"
 
 
 /* State shared by transformCreateStmt and its subroutines */
@@ -80,6 +88,7 @@ typedef struct
 	List	   *inhRelations;	/* relations to inherit from */
 	bool		isforeign;		/* true if CREATE/ALTER FOREIGN TABLE */
 	bool		isalter;		/* true if altering existing table */
+	bool		hasrowid;		/* does relation have an ROWID column */
 	List	   *columns;		/* ColumnDef items */
 	List	   *ckconstraints;	/* CHECK constraints */
 	List	   *nnconstraints;	/* NOT NULL constraints */
@@ -126,6 +135,8 @@ static CreateStatsStmt *generateClonedExtStatsStmt(RangeVar *heapRel,
 static List *get_collation(Oid collation, Oid actual_datatype);
 static List *get_opclass(Oid opclass, Oid actual_datatype);
 static void transformIndexConstraints(CreateStmtContext *cxt);
+static void choose_ora_constraint_index(Constraint *constraint,
+										CreateStmtContext *cxt, bool explicit);
 static IndexStmt *transformIndexConstraint(Constraint *constraint,
 										   CreateStmtContext *cxt);
 static void transformFKConstraints(CreateStmtContext *cxt,
@@ -141,6 +152,8 @@ static CreateStmt *transformCreateSchemaCreateTable(ParseState *pstate,
 													CreateStmt *stmt,
 													List **fk_elements);
 static void transformPartitionCmd(CreateStmtContext *cxt, PartitionCmd *cmd);
+static void transformPartitionCmdForSplit(CreateStmtContext *cxt, PartitionCmd *partcmd);
+static void transformPartitionCmdForMerge(CreateStmtContext *cxt, PartitionCmd *partcmd);
 static List *transformPartitionRangeBounds(ParseState *pstate, List *blist,
 										   Relation parent);
 static void validateInfiniteBounds(ParseState *pstate, List *blist);
@@ -176,7 +189,10 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	ListCell   *elements;
 	Oid			namespaceid;
 	Oid			existing_relid;
+	int			ora_identity_cnt = 0;
 	ParseCallbackState pcbstate;
+
+	bool		like_found = false;
 
 	/* Set up pstate */
 	pstate = make_parsestate(NULL);
@@ -257,11 +273,38 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	cxt.ispartitioned = stmt->partspec != NULL;
 	cxt.partbound = stmt->partbound;
 	cxt.ofType = (stmt->ofTypename != NULL);
+	cxt.hasrowid = interpretRowidOption(stmt->options, !cxt.isforeign);
 
 	Assert(!stmt->ofTypename || !stmt->inhRelations);	/* grammar enforces */
 
 	if (stmt->ofTypename)
+	{
 		transformOfType(&cxt, stmt->ofTypename);
+		if (get_typisobject(stmt->ofTypename->typeOid))
+		{
+			ListCell   *option;
+
+			if (stmt->partspec != NULL)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("partitioned object tables are not supported")));
+			foreach(option, stmt->options)
+			{
+				DefElem    *def = lfirst_node(DefElem, option);
+
+				if (def->defnamespace == NULL &&
+					strcmp(def->defname, "rowid") == 0 &&
+					!defGetBoolean(def))
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("object tables cannot be created WITHOUT ROWID")));
+			}
+			cxt.hasrowid = true;
+			stmt->options = lcons(makeDefElem("rowid",
+											 (Node *) makeInteger(true), -1),
+									 stmt->options);
+		}
+	}
 
 	if (stmt->partspec)
 	{
@@ -269,6 +312,21 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 					 errmsg("cannot create partitioned table as inheritance child")));
+	}
+
+	if (cxt.inhRelations)
+	{
+		ListCell   *inher;
+
+		foreach(inher, cxt.inhRelations)
+		{
+			RangeVar   *inh = lfirst_node(RangeVar, inher);
+			Relation	prel;
+
+			prel = table_openrv(inh, AccessShareLock);
+			cxt.hasrowid = cxt.hasrowid || prel->rd_rel->relhasrowid;
+			table_close(prel, NoLock);
+		}
 	}
 
 	/*
@@ -282,7 +340,14 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 		switch (nodeTag(element))
 		{
 			case T_ColumnDef:
-				transformColumnDefinition(&cxt, (ColumnDef *) element);
+				{
+					ColumnDef  *col = (ColumnDef *) element;
+
+					if (compatible_db == ORA_PARSER && strcmp(col->colname, "rowid") == 0)
+						elog(ERROR, "column name \"%s\" conflicts with a system column name", col->colname);
+					else
+						transformColumnDefinition(&cxt, (ColumnDef *) element);
+				}
 				break;
 
 			case T_Constraint:
@@ -290,6 +355,7 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 				break;
 
 			case T_TableLikeClause:
+				like_found = true;
 				transformTableLikeClause(&cxt, (TableLikeClause *) element);
 				break;
 
@@ -299,6 +365,45 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 				break;
 		}
 	}
+
+	/* NESTED TABLE ... STORE AS is for columns of such types only */
+	foreach_node(String, colname, stmt->nested_tables)
+	{
+		bool		found = false;
+
+		foreach_node(ColumnDef, col, cxt.columns)
+		{
+			if (strcmp(col->colname, strVal(colname)) == 0 &&
+				get_typcollkind(typenameTypeId(pstate, col->typeName)) == TYPCOLL_TABLE)
+				found = true;
+		}
+		if (!found)
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("column \"%s\" is not of a nested table type",
+							strVal(colname))));
+	}
+
+	/*
+	 * Count the number of compatible identity columns when create table.
+	 */
+	foreach(elements, cxt.columns)
+	{
+		ColumnDef  *element = lfirst(elements);
+
+		if (element->identity == ATTRIBUTE_IDENTITY_DEFAULT_ON_NULL ||
+			element->identity == ATTRIBUTE_ORA_IDENTITY_ALWAYS ||
+			element->identity == ATTRIBUTE_ORA_IDENTITY_BY_DEFAULT)
+			ora_identity_cnt++;
+	}
+	if (ora_identity_cnt > 1)
+		elog(ERROR, "table can have only one identity column");
+
+	if (like_found && cxt.hasrowid)
+		stmt->options = lcons(makeDefElem("rowid",
+										  (Node *) makeInteger(true),
+										  -1),
+							  stmt->options);
 
 	/*
 	 * Transfer anything we already have in cxt.alist into save_alist, to keep
@@ -380,6 +485,18 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	result = list_concat(result, cxt.alist);
 	result = list_concat(result, save_alist);
 
+	/*
+	 * If partitions are to be created along with the table, do that last, so
+	 * that they inherit all indexes and constraints made above.
+	 */
+	if (stmt->partspec && stmt->partspec->oraparts)
+	{
+		OraPartitionDefs *oraparts = stmt->partspec->oraparts;
+
+		stmt->partspec->oraparts = NULL;
+		result = lappend(result, oraparts);
+	}
+
 	return result;
 }
 
@@ -396,7 +513,7 @@ static void
 generateSerialExtraStmts(CreateStmtContext *cxt, ColumnDef *column,
 						 Oid seqtypid, List *seqoptions,
 						 bool for_identity, bool col_exists,
-						 char **snamespace_p, char **sname_p)
+						 char **snamespace_p, char **sname_p, char seq_type)
 {
 	ListCell   *option;
 	DefElem    *nameEl = NULL;
@@ -525,6 +642,21 @@ generateSerialExtraStmts(CreateStmtContext *cxt, ColumnDef *column,
 	seqstmt->sequence->relpersistence = seqpersistence;
 	seqstmt->options = seqoptions;
 
+	if (compatible_db == ORA_PARSER && !for_identity)
+	{
+		/*
+		 * In Oracle-compatible mode, sequences created implicitly for
+		 * non-identity columns (SERIAL, etc.) default to NOCACHE.  Don't
+		 * synthesize NOCACHE for identity columns: doing so would mask an
+		 * explicit NOCACHE, and init_params() already picks the appropriate
+		 * default for an identity sequence that has no CACHE/NOCACHE option.
+		 */
+		seqstmt->options = lcons(makeDefElem("nocache", NULL, -1), seqstmt->options);
+	}
+
+	if (seq_type)
+		seqstmt->seq_type = seq_type;
+
 	/*
 	 * If a sequence data type was specified, add it to the options.  Prepend
 	 * to the list rather than append; in case a user supplied their own AS
@@ -611,7 +743,9 @@ transformColumnDefinition(CreateStmtContext *cxt, ColumnDef *column)
 	is_serial = false;
 	if (column->typeName
 		&& list_length(column->typeName->names) == 1
-		&& !column->typeName->pct_type)
+		&& !column->typeName->pct_type
+		&& !column->typeName->row_type)
+
 	{
 		char	   *typname = strVal(linitial(column->typeName->names));
 
@@ -668,7 +802,7 @@ transformColumnDefinition(CreateStmtContext *cxt, ColumnDef *column)
 		generateSerialExtraStmts(cxt, column,
 								 column->typeName->typeOid, NIL,
 								 false, false,
-								 &snamespace, &sname);
+								 &snamespace, &sname, 0);
 
 		/*
 		 * Create appropriate constraints for SERIAL.  We do this in full,
@@ -837,6 +971,7 @@ transformColumnDefinition(CreateStmtContext *cxt, ColumnDef *column)
 				{
 					Type		ctype;
 					Oid			typeOid;
+					int32		typmod;
 
 					if (cxt->ofType)
 						ereport(ERROR,
@@ -847,8 +982,22 @@ transformColumnDefinition(CreateStmtContext *cxt, ColumnDef *column)
 								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 								 errmsg("identity columns are not supported on partitions")));
 
-					ctype = typenameType(cxt->pstate, column->typeName, NULL);
+					ctype = typenameType(cxt->pstate, column->typeName, &typmod);
 					typeOid = ((Form_pg_type) GETSTRUCT(ctype))->oid;
+
+					/*
+					 * Convert compatible identity smallint/int type column to
+					 * bigint type
+					 */
+					if ((constraint->generated_when == ATTRIBUTE_IDENTITY_DEFAULT_ON_NULL
+						 || constraint->generated_when == ATTRIBUTE_ORA_IDENTITY_ALWAYS
+						 || constraint->generated_when == ATTRIBUTE_ORA_IDENTITY_BY_DEFAULT)
+						&& (typeOid == INT4OID || typeOid == INT2OID))
+					{
+						column->typeName = makeTypeName("int8");
+						typeOid = INT8OID;
+					}
+
 					ReleaseSysCache(ctype);
 
 					if (saw_identity)
@@ -862,7 +1011,7 @@ transformColumnDefinition(CreateStmtContext *cxt, ColumnDef *column)
 					generateSerialExtraStmts(cxt, column,
 											 typeOid, constraint->options,
 											 true, false,
-											 NULL, NULL);
+											 NULL, NULL, constraint->generated_when);
 
 					column->identity = constraint->generated_when;
 					saw_identity = true;
@@ -1236,7 +1385,7 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 			generateSerialExtraStmts(cxt, def,
 									 InvalidOid, seq_options,
 									 true, false,
-									 NULL, NULL);
+									 NULL, NULL, 0);
 			def->identity = attribute->attidentity;
 		}
 
@@ -1246,6 +1395,12 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 			def->storage = attribute->attstorage;
 		else
 			def->storage = 0;
+
+		/* Likewise, copy invisible if requested */
+		if (table_like_clause->options & CREATE_TABLE_LIKE_INVISIBLE)
+			def->is_invisible = attribute->attisinvisible;
+		else
+			def->is_invisible = false;
 
 		/* Likewise, copy compression if requested */
 		if ((table_like_clause->options & CREATE_TABLE_LIKE_COMPRESSION) != 0 &&
@@ -1273,6 +1428,9 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 			cxt->alist = lappend(cxt->alist, stmt);
 		}
 	}
+
+	/* We use ROWID if at least on LIKE'ed table has ROWID */
+	cxt->hasrowid |= relation->rd_rel->relhasrowid;
 
 	/*
 	 * Reproduce not-null constraints, if any, by copying them.  We do this
@@ -2351,6 +2509,76 @@ transformIndexConstraints(CreateStmtContext *cxt)
 }
 
 /*
+ * In Oracle, a constraint can name both its columns and an existing index.  Use
+ * the index if it is the same as the one that the constraint would create.
+ * Otherwise the constraint gets its own index, which has the same effect.
+ */
+static void
+choose_ora_constraint_index(Constraint *constraint, CreateStmtContext *cxt,
+							bool explicit)
+{
+	Oid			indexoid = InvalidOid;
+	HeapTuple	tuple;
+	Form_pg_index index;
+	bool		usable;
+
+	if (cxt->rel != NULL)
+		indexoid = get_relname_relid(constraint->indexname,
+									 RelationGetNamespace(cxt->rel));
+	tuple = SearchSysCache1(INDEXRELID, ObjectIdGetDatum(indexoid));
+	if (!HeapTupleIsValid(tuple))
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 errmsg("ORA-01418: specified index does not exist"),
+				 errdetail("There is no index \"%s\".", constraint->indexname),
+				 parser_errposition(cxt->pstate, constraint->location)));
+	index = (Form_pg_index) GETSTRUCT(tuple);
+	if (index->indrelid != RelationGetRelid(cxt->rel))
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("index \"%s\" does not belong to table \"%s\"",
+						constraint->indexname, RelationGetRelationName(cxt->rel)),
+				 parser_errposition(cxt->pstate, constraint->location)));
+
+	usable = index->indisunique && index->indimmediate && index->indisvalid &&
+		!index->indisunusable && !constraint->deferrable &&
+		index->indnatts == list_length(constraint->keys) &&
+		!OidIsValid(get_index_constraint(indexoid)) &&
+		heap_attisnull(tuple, Anum_pg_index_indpred, NULL) &&
+		heap_attisnull(tuple, Anum_pg_index_indexprs, NULL);
+	foreach_node(String, key, constraint->keys)
+	{
+		int			i = foreach_current_index(key);
+
+		if (usable && index->indkey.values[i] !=
+			get_attnum(RelationGetRelid(cxt->rel), strVal(key)))
+			usable = false;
+	}
+	if (usable)
+	{
+		/* the sort order has to be the default */
+		Relation	rel = index_open(indexoid, AccessShareLock);
+
+		for (int i = 0; i < index->indnatts; i++)
+			usable &= rel->rd_indoption[i] == 0;
+		usable &= rel->rd_rel->relam == get_index_am_oid(DEFAULT_INDEX_TYPE, false);
+		index_close(rel, NoLock);
+	}
+	ReleaseSysCache(tuple);
+
+	if (usable)
+		constraint->keys = NIL;
+	else
+	{
+		if (explicit)
+			ereport(NOTICE,
+					(errmsg("index \"%s\" is not used for the constraint, which gets its own index",
+							constraint->indexname)));
+		constraint->indexname = NULL;
+	}
+}
+
+/*
  * transformIndexConstraint
  *		Transform one UNIQUE, PRIMARY KEY, or EXCLUDE constraint for
  *		transformIndexConstraints. An IndexStmt is returned.
@@ -2361,6 +2589,7 @@ transformIndexConstraints(CreateStmtContext *cxt)
 static IndexStmt *
 transformIndexConstraint(Constraint *constraint, CreateStmtContext *cxt)
 {
+	bool		explicit_index;
 	IndexStmt  *index;
 	ListCell   *lc;
 
@@ -2411,6 +2640,29 @@ transformIndexConstraint(Constraint *constraint, CreateStmtContext *cxt)
 	index->concurrent = false;
 	index->if_not_exists = false;
 	index->reset_default_tblspc = constraint->reset_default_tblspc;
+
+	explicit_index = constraint->indexname != NULL;
+
+	/*
+	 * Scripts for Oracle can create a unique index first, and then a constraint
+	 * with the same name.  In Oracle, the constraint uses the index.
+	 */
+	if (compatible_db == ORA_PARSER && constraint->indexname == NULL &&
+		constraint->conname != NULL && constraint->keys != NIL && cxt->rel != NULL)
+	{
+		Oid			indexoid = get_relname_relid(constraint->conname,
+												 RelationGetNamespace(cxt->rel));
+
+		if (OidIsValid(indexoid) &&
+			get_rel_relkind(indexoid) == RELKIND_INDEX &&
+			IndexGetRelation(indexoid, true) == RelationGetRelid(cxt->rel) &&
+			!OidIsValid(get_index_constraint(indexoid)))
+			constraint->indexname = constraint->conname;
+	}
+
+	/* USING INDEX of Oracle, after the columns */
+	if (constraint->indexname != NULL && constraint->keys != NIL)
+		choose_ora_constraint_index(constraint, cxt, explicit_index);
 
 	/*
 	 * If it's ALTER TABLE ADD CONSTRAINT USING INDEX, look up the index and
@@ -2476,6 +2728,18 @@ transformIndexConstraint(Constraint *constraint, CreateStmtContext *cxt)
 			ereport(ERROR,
 					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 					 errmsg("index \"%s\" is not valid", index_name),
+					 parser_errposition(cxt->pstate, constraint->location)));
+
+		/*
+		 * Likewise reject an index manually disabled via the Oracle-
+		 * compatible ALTER INDEX ... UNUSABLE: it is no longer maintained
+		 * by DML, so its uniqueness can't be trusted to back a new
+		 * constraint.
+		 */
+		if (index_form->indisunusable)
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("index \"%s\" is unusable", index_name),
 					 parser_errposition(cxt->pstate, constraint->location)));
 
 		/*
@@ -3736,7 +4000,7 @@ transformAlterTableStmt(Oid relid, AlterTableStmt *stmt,
 					generateSerialExtraStmts(&cxt, newdef,
 											 get_atttype(relid, attnum),
 											 def->options, true, true,
-											 NULL, NULL);
+											 NULL, NULL, 0);
 
 					newcmds = lappend(newcmds, cmd);
 					break;
@@ -3814,6 +4078,16 @@ transformAlterTableStmt(Oid relid, AlterTableStmt *stmt,
 					partcmd->bound = cxt.partbound;
 				}
 
+				newcmds = lappend(newcmds, cmd);
+				break;
+
+			case AT_MergePartitions:
+				transformPartitionCmdForMerge(&cxt, (PartitionCmd *) cmd->def);
+				newcmds = lappend(newcmds, cmd);
+				break;
+
+			case AT_SplitPartition:
+				transformPartitionCmdForSplit(&cxt, (PartitionCmd *) cmd->def);
 				newcmds = lappend(newcmds, cmd);
 				break;
 
@@ -4583,9 +4857,13 @@ transformPartitionBound(ParseState *pstate, Relation parent,
 			ListCell   *cell2;
 			bool		duplicate;
 
-			value = transformPartitionBoundValue(pstate, expr,
-												 colname, coltype, coltypmod,
-												 partcollation);
+			/* The value may be transformed already, see ora_partition.c */
+			if (IsA(expr, Const))
+				value = copyObject((Const *) expr);
+			else
+				value = transformPartitionBoundValue(pstate, expr,
+													 colname, coltype, coltypmod,
+													 partcollation);
 
 			/* Don't add to the result if the value is a duplicate */
 			duplicate = false;
@@ -4664,14 +4942,29 @@ transformPartitionRangeBounds(ParseState *pstate, List *blist,
 
 		i = foreach_current_index(lc);
 
+		/* The bound may be transformed already, see ora_partition.c */
+		if (IsA(expr, PartitionRangeDatum))
+		{
+			if (key->partattrs[i] == 0)
+				++j;
+			result = lappend(result, copyObject(expr));
+			continue;
+		}
+
 		/*
 		 * Infinite range bounds -- "minvalue" and "maxvalue" -- get passed in
 		 * as ColumnRefs.
 		 */
-		if (IsA(expr, ColumnRef))
+		if (IsA(expr, ColumnRef) ||
+			IsA(expr, ColumnRefOrFuncCall))
 		{
-			ColumnRef  *cref = (ColumnRef *) expr;
+			ColumnRef  *cref = NULL;
 			char	   *cname = NULL;
+
+			if (IsA(expr, ColumnRef))
+				cref = (ColumnRef *) expr;
+			else
+				cref = ((ColumnRefOrFuncCall *) expr)->cref;
 
 			/*
 			 * There should be a single field named either "minvalue" or
@@ -4800,6 +5093,29 @@ validateInfiniteBounds(ParseState *pstate, List *blist)
 }
 
 /*
+ * Transform a value for the keyno'th column of the partition key of "parent"
+ * (counting from 0), which can be NULL, producing a constant.
+ */
+Const *
+transformPartitionKeyValue(ParseState *pstate, Relation parent, int keyno,
+						   Node *val)
+{
+	PartitionKey key = RelationGetPartitionKey(parent);
+	char	   *colname;
+
+	if (key->partattrs[keyno] != 0)
+		colname = get_attname(RelationGetRelid(parent),
+							  key->partattrs[keyno], false);
+	else
+		colname = psprintf("%d", keyno + 1);
+
+	return transformPartitionBoundValue(pstate, val, colname,
+										get_partition_col_typid(key, keyno),
+										get_partition_col_typmod(key, keyno),
+										get_partition_col_collation(key, keyno));
+}
+
+/*
  * Transform one entry in a partition bound spec, producing a constant.
  */
 static Const *
@@ -4872,3 +5188,6 @@ transformPartitionBoundValue(ParseState *pstate, Node *val,
 
 	return (Const *) value;
 }
+
+/* SPLIT PARTITION and MERGE PARTITIONS, for Oracle mode */
+#include "ora_split_merge_utilcmd.c.inc"

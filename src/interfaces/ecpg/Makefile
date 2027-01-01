@@ -30,7 +30,11 @@ install-ecpglib-recurse: install-pgtypeslib-recurse
 
 clean distclean:
 	$(MAKE) -C test clean
+	$(MAKE) -C oracle_test clean
 
 checktcp: | temp-install
 check checktcp installcheck:
 	$(MAKE) -C test $@
+
+oracle-check oracle-checktcp oracle-installcheck:
+	$(MAKE) -C oracle_test $@

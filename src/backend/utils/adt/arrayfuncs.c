@@ -36,12 +36,20 @@
 #include "utils/memutils.h"
 #include "utils/selfuncs.h"
 #include "utils/typcache.h"
+#include "utils/guc.h"
+#include "utils/ora_compatible.h"
 
 
 /*
  * GUC parameter
  */
 bool		Array_nulls = true;
+
+/*
+ * Set when this session makes an array with a gap in front of its data, see
+ * array_drop_gap().
+ */
+bool		array_gaps_used = false;
 
 /*
  * Local definitions
@@ -454,6 +462,20 @@ ReadArrayDimensions(char **srcptr, int *ndim_p, int *dim, int *lBound,
 				return false;
 			if (p == q)			/* no digits? */
 				ereturn(escontext, false,
+						(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
+						 errmsg("malformed array literal: \"%s\"", origStr),
+						 errdetail("Missing array dimension value.")));
+		}
+		else if (strncmp(p, "..", 2) == 0)
+		{
+			/* [m..n] format */
+			lBound[ndim] = i;
+			p = p + 2;
+			q = p;
+			if (!ReadDimensionInt(&p, &ub, origStr, escontext))
+				return false;
+			if (p == q)			/* no digits? */
+				ereturn(escontext, false, 
 						(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
 						 errmsg("malformed array literal: \"%s\"", origStr),
 						 errdetail("Missing array dimension value.")));
@@ -1678,7 +1700,7 @@ array_dims(PG_FUNCTION_ARGS)
 			   *lb;
 
 	/*
-	 * 33 since we assume 15 digits per number + ':' +'[]'
+	 * 33 since we assume 15 digits per number + '..' +'[]'
 	 *
 	 * +1 for trailing null
 	 */
@@ -1694,7 +1716,11 @@ array_dims(PG_FUNCTION_ARGS)
 	p = buf;
 	for (i = 0; i < AARR_NDIM(v); i++)
 	{
-		sprintf(p, "[%d:%d]", lb[i], dimv[i] + lb[i] - 1);
+		if (ORA_PARSER == compatible_db)
+			sprintf(p, "[%d..%d]", lb[i], dimv[i] + lb[i] - 1);
+		else
+			sprintf(p, "[%d:%d]", lb[i], dimv[i] + lb[i] - 1);
+
 		p += strlen(p);
 	}
 
@@ -3797,6 +3823,41 @@ deconstruct_array_builtin(const ArrayType *array,
 	}
 
 	deconstruct_array(array, elmtype, elmlen, elmbyval, elmalign, elemsp, nullsp, nelemsp);
+}
+
+/*
+ * array_drop_gap --- remove unused space between the header and the data
+ *
+ * PL/iSQL keeps the subscripts of a sparse collection there, to hand them over
+ * to another PL/iSQL function.  They must not get into a table: a stored
+ * collection has the subscripts 1 to n, and a dump would not keep them.
+ *
+ * Returns the array itself if there is no such space.
+ */
+ArrayType *
+array_drop_gap(ArrayType *array)
+{
+	int			ndim = ARR_NDIM(array);
+	Size		overhead;
+	Size		datalen;
+	ArrayType  *result;
+
+	/* such an array always has a null bitmap */
+	if (!ARR_HASNULL(array))
+		return array;
+
+	overhead = ARR_OVERHEAD_WITHNULLS(ndim, ArrayGetNItems(ndim, ARR_DIMS(array)));
+	if (ARR_DATA_OFFSET(array) <= overhead)
+		return array;
+
+	datalen = ARR_SIZE(array) - ARR_DATA_OFFSET(array);
+	result = (ArrayType *) palloc(overhead + datalen);
+	memcpy(result, array, overhead);
+	SET_VARSIZE(result, overhead + datalen);
+	result->dataoffset = overhead;
+	memcpy(ARR_DATA_PTR(result), ARR_DATA_PTR(array), datalen);
+
+	return result;
 }
 
 /*

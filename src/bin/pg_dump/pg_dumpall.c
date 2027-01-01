@@ -4,6 +4,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * pg_dumpall forces all pg_dump output to be text, since it also outputs
  * text into the same output stream.
@@ -28,6 +29,7 @@
 #include "connectdb.h"
 #include "dumputils.h"
 #include "fe_utils/string_utils.h"
+#include "oracle_fe_utils/ora_string_utils.h"
 #include "filter.h"
 #include "getopt_long.h"
 
@@ -202,6 +204,7 @@ main(int argc, char *argv[])
 	bool		globals_only = false;
 	bool		roles_only = false;
 	bool		tablespaces_only = false;
+	PGresult   *mode_res;
 	PGconn	   *conn;
 	int			encoding;
 	int			c,
@@ -542,6 +545,17 @@ main(int argc, char *argv[])
 		}
 	}
 
+	/* Dump an Oracle-mode cluster in the same way through either port */
+	mode_res = executeQuery(conn, DATABASE_MODE_SQL);
+	if (PQntuples(mode_res) == 1 &&
+		strcmp(PQgetvalue(mode_res, 0, 0), "oracle") == 0)
+	{
+		executeCommand(conn, SET_ORACLE_MODE_SQL);
+		PQclear(executeQuery(conn, ALWAYS_SECURE_SEARCH_PATH_SQL));
+		db_mode = DB_ORACLE;
+	}
+	PQclear(mode_res);
+
 	/*
 	 * Get a list of database names that match the exclude patterns
 	 */
@@ -619,6 +633,11 @@ main(int argc, char *argv[])
 	 * database we're connected to at the moment is fine.
 	 */
 
+	if (db_mode == DB_ORACLE)
+		fprintf(OPF,
+				"-- The target must be a cluster in Oracle mode (initdb -m oracle).\n"
+				"%s\n", SET_ORACLE_MODE_SQL);
+
 	/* Restore will need to write to the target cluster */
 	fprintf(OPF, "SET default_transaction_read_only = off;\n\n");
 
@@ -626,6 +645,7 @@ main(int argc, char *argv[])
 	fprintf(OPF, "SET client_encoding = '%s';\n",
 			pg_encoding_to_char(encoding));
 	fprintf(OPF, "SET standard_conforming_strings = on;\n");
+	fprintf(OPF, "SET ivorysql.identifier_case_switch = normal;\n");
 	fprintf(OPF, "\n");
 
 	if (!data_only && !statistics_only && !no_schema)
@@ -1103,8 +1123,8 @@ dumpRoleMembership(PGconn *conn)
 
 	/*
 	 * We can't dump these GRANT commands in arbitrary order, because a role
-	 * that is named as a grantor must already have ADMIN OPTION on the role
-	 * for which it is granting permissions, except for the bootstrap
+	 * that is named as a grantor must already have ADMIN OPTION on the
+	 * role for which it is granting permissions, except for the bootstrap
 	 * superuser, who can always be named as the grantor.
 	 *
 	 * We handle this by considering these grants role by role. For each role,
@@ -1112,8 +1132,8 @@ dumpRoleMembership(PGconn *conn)
 	 * superuser. Every time we grant ADMIN OPTION on the role to some user,
 	 * that user also becomes an allowable grantor. We make repeated passes
 	 * over the grants for the role, each time dumping those whose grantors
-	 * are allowable and which we haven't done yet. Eventually this should let
-	 * us dump all the grants.
+	 * are allowable and which we haven't done yet. Eventually this should
+	 * let us dump all the grants.
 	 */
 	total = PQntuples(res);
 	while (start < total)
@@ -1137,7 +1157,7 @@ dumpRoleMembership(PGconn *conn)
 		/* All memberships for a single role should be adjacent. */
 		for (end = start; end < total; ++end)
 		{
-			char	   *otherrole;
+			char   *otherrole;
 
 			otherrole = PQgetvalue(res, end, i_role);
 			if (strcmp(role, otherrole) != 0)
@@ -1251,7 +1271,7 @@ dumpRoleMembership(PGconn *conn)
 					appendPQExpBufferStr(optbuf, "ADMIN OPTION");
 				if (dump_grant_options)
 				{
-					char	   *inherit_option;
+					char   *inherit_option;
 
 					if (optbuf->data[0] != '\0')
 						appendPQExpBufferStr(optbuf, ", ");
@@ -1511,12 +1531,13 @@ dropDBs(PGconn *conn)
 		char	   *dbname = PQgetvalue(res, i, 0);
 
 		/*
-		 * Skip "postgres" and "template1"; dumpDatabases() will deal with
+		 * Skip "postgres", "ivorysql", and "template1"; dumpDatabases() will deal with
 		 * them specially.  Also, be sure to skip "template0", even if for
 		 * some reason it's not marked !datallowconn.
 		 */
 		if (strcmp(dbname, "template1") != 0 &&
 			strcmp(dbname, "template0") != 0 &&
+			strcmp(dbname, "ivorysql") != 0 &&
 			strcmp(dbname, "postgres") != 0)
 		{
 			fprintf(OPF, "DROP DATABASE %s%s;\n",
@@ -1680,14 +1701,16 @@ dumpDatabases(PGconn *conn)
 		free(sanitized);
 
 		/*
-		 * We assume that "template1" and "postgres" already exist in the
+		 * We assume that "template1", "postgres", and "ivorysql" already exist in the
 		 * target installation.  dropDBs() won't have removed them, for fear
 		 * of removing the DB the restore script is initially connected to. If
 		 * --clean was specified, tell pg_dump to drop and recreate them;
 		 * otherwise we'll merely restore their contents.  Other databases
 		 * should simply be created.
 		 */
-		if (strcmp(dbname, "template1") == 0 || strcmp(dbname, "postgres") == 0)
+		if (strcmp(dbname, "template1") == 0 ||
+			strcmp(dbname, "postgres") == 0 ||
+			strcmp(dbname, "ivorysql") == 0)
 		{
 			if (output_clean)
 				create_opts = "--clean --create";

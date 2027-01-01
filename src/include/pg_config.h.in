@@ -30,6 +30,15 @@
 /* Saved arguments from configure */
 #undef CONFIGURE_ARGS
 
+/* Define the default TCP port number on which the server listens and to
+   which clients will try to connect. This can be overridden at run-time, but
+   it's convenient if your clients have the right default compiled in.
+   (--with-oraport=PORTNUM) */
+
+#undef DEF_ORAPORT
+
+#undef DEF_ORAPORT_STR
+
 /* Define to the default TCP port number on which the server listens and to
    which clients will try to connect. This can be overridden at run-time, but
    it's convenient if your clients have the right default compiled in.
@@ -565,6 +574,9 @@
 /* Define as the maximum alignment requirement of any C data type. */
 #undef MAXIMUM_ALIGNOF
 
+/* Set maximum number of function arguments. */
+#undef MAXIMUM_FUNARG
+
 /* Define bytes to use libc memset(). */
 #undef MEMSET_LOOP_LIMIT
 
@@ -619,6 +631,9 @@
 
 /* PostgreSQL version as a number */
 #undef PG_VERSION_NUM
+
+/*IvorySQL version as a string*/
+#undef PACKAGE_IVORYSQL_VERSION
 
 /* A string containing the version number, platform, and C compiler */
 #undef PG_VERSION_STR

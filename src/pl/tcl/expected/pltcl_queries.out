@@ -480,7 +480,7 @@ $tcl$);
  column: my column                                           +
  condition: raise_exception                                  +
  constraint: my constraint                                   +
- context: PL/pgSQL function inline_code_block line 3 at RAISE+
+ context: PL/iSQL function inline_code_block line 3 at RAISE +
          SQL statement "DO $$                                +
          BEGIN                                               +
          RAISE 'my message'                                  +

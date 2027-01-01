@@ -48,6 +48,7 @@ SELECT encrypt(
 'aes-cbc');
 
 -- empty data
+SET ivorysql.enable_emptystring_to_null to off;
 select encrypt('', 'foo', 'aes');
 -- 10 bytes key
 select encrypt('foo', '0123456789', 'aes');
@@ -123,3 +124,4 @@ select encode(decrypt_iv('\xfea064', '0123456', 'abcd', 'aes-cfb'), 'escape');
 -- long message
 select encrypt('Lets try a longer message.', '0123456789', 'aes-cfb');
 select encode(decrypt(encrypt('Lets try a longer message.', '0123456789', 'aes-cfb'), '0123456789', 'aes-cfb'), 'escape');
+RESET ivorysql.enable_emptystring_to_null;

@@ -22,9 +22,9 @@ use strict;
 use warnings FATAL => 'all';
 use Getopt::Long;
 
-my $srcdir = '.';
+my $srcdir  = '.';
 my $outfile = '';
-my $parser = '';
+my $parser  = '';
 
 GetOptions(
 	'srcdir=s' => \$srcdir,
@@ -43,8 +43,8 @@ my %replace_token = (
 	'FCONST' => 'ecpg_fconst',
 	'Sconst' => 'ecpg_sconst',
 	'XCONST' => 'ecpg_xconst',
-	'IDENT' => 'ecpg_ident',
-	'PARAM' => 'ecpg_param',);
+	'IDENT'  => 'ecpg_ident',
+	'PARAM'  => 'ecpg_param',);
 
 my %replace_token_used;
 
@@ -53,8 +53,8 @@ my %replace_token_used;
 # for that nonterminal.  (In either case, ecpg.trailer had better provide
 # a substitute rule, since the default won't do.)
 my %replace_types = (
-	'PrepareStmt' => '<prep>',
-	'ExecuteStmt' => '<exec>',
+	'PrepareStmt'      => '<prep>',
+	'ExecuteStmt'      => '<exec>',
 	'opt_array_bounds' => '<index>',
 
 	# "ignore" means: do not create type and rules for this nonterminal
@@ -67,10 +67,10 @@ my %replace_types = (
 	'ColLabel' => 'ignore',
 	'Sconst' => 'ignore',
 	'opt_distinct_clause' => 'ignore',
-	'PLpgSQL_Expr' => 'ignore',
-	'PLAssignStmt' => 'ignore',
-	'plassign_target' => 'ignore',
-	'plassign_equals' => 'ignore',);
+	'PLpgSQL_Expr'        => 'ignore',
+	'PLAssignStmt'        => 'ignore',
+	'plassign_target'     => 'ignore',
+	'plassign_equals'     => 'ignore',);
 
 my %replace_types_used;
 
@@ -192,7 +192,7 @@ dump_buffer('tokens');
 dump_buffer('types');
 dump_buffer('ecpgtype');
 dump_buffer('orig_tokens');
-print $outfh '%%', "\n";
+print $outfh '%%',                "\n";
 print $outfh 'prog: statements;', "\n";
 dump_buffer('rules');
 dump_buffer('trailer');
@@ -729,7 +729,7 @@ sub preload_addons
 				{
 					push(@{ $x->{lines} }, @code);
 				}
-				@code = ();
+				@code       = ();
 				@needsRules = ();
 			}
 			my $record = {};

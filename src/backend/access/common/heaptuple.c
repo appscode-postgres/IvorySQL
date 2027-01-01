@@ -71,6 +71,8 @@
 #include "utils/memutils.h"
 #include "utils/typcache.h"
 
+#include "utils/typcache.h"
+#include "funcapi.h"
 
 /*
  * Does att's datatype allow packing into the 1-byte-header varlena format?
@@ -530,6 +532,7 @@ heap_attisnull(HeapTuple tup, int attnum, TupleDesc tupleDesc)
 		case MinCommandIdAttributeNumber:
 		case MaxTransactionIdAttributeNumber:
 		case MaxCommandIdAttributeNumber:
+		case RowIdAttributeNumber:
 			/* these are never null */
 			break;
 
@@ -717,6 +720,36 @@ heap_getsysattr(HeapTuple tup, int attnum, TupleDesc tupleDesc, bool *isnull)
 		case TableOidAttributeNumber:
 			result = ObjectIdGetDatum(tup->t_tableOid);
 			break;
+		case RowIdAttributeNumber:
+			{
+				HeapTupleHeader ret;
+				TupleDesc	rd_tupdesc;
+				HeapTuple	rd_tuple;
+				Datum	   *values;
+				bool	   *nulls;
+
+				rd_tupdesc = lookup_rowtype_tupdesc(ROWIDOID, -1);
+				values = (Datum *) palloc(rd_tupdesc->natts * sizeof(Datum));
+				nulls = (bool *) palloc(rd_tupdesc->natts * sizeof(bool));
+
+				values[0] = tup->t_tableOid;
+				values[1] = DatumGetUInt64(HeapTupleGetRowId(tup));
+				nulls[0] = false;
+				nulls[1] = false;
+
+				rd_tuple = heap_form_tuple(rd_tupdesc, values, nulls);
+
+				ret = (HeapTupleHeader) palloc(rd_tuple->t_len);
+				memcpy(ret, rd_tuple->t_data, rd_tuple->t_len);
+
+				heap_freetuple(rd_tuple);
+				pfree(values);
+				pfree(nulls);
+				ReleaseTupleDesc(rd_tupdesc);
+
+				result = HeapTupleHeaderGetDatum(ret);
+			}
+			break;
 		default:
 			elog(ERROR, "invalid attnum: %d", attnum);
 			result = 0;			/* keep compiler quiet */
@@ -810,6 +843,7 @@ expand_tuple(HeapTuple *targetHeapTuple,
 	int			bitMask = 0;
 	char	   *targetData;
 	uint16	   *infoMask;
+	bool		hasRowId = (sourceTHeader->t_infomask & HEAP_HASROWID) != 0;
 
 	Assert((targetHeapTuple && !targetMinimalTuple)
 		   || (!targetHeapTuple && targetMinimalTuple));
@@ -906,6 +940,8 @@ expand_tuple(HeapTuple *targetHeapTuple,
 	if (targetHeapTuple)
 	{
 		len += offsetof(HeapTupleHeaderData, t_bits);
+		if (hasRowId)
+			len += sizeof(int64);
 		hoff = len = MAXALIGN(len); /* align user data safely */
 		len += targetDataLen;
 
@@ -932,6 +968,8 @@ expand_tuple(HeapTuple *targetHeapTuple,
 	else
 	{
 		len += SizeofMinimalTupleHeader;
+		if (hasRowId)
+			len += sizeof(int64);
 		hoff = len = MAXALIGN(len); /* align user data safely */
 		len += targetDataLen;
 
@@ -951,6 +989,11 @@ expand_tuple(HeapTuple *targetHeapTuple,
 		targetData = (char *) *targetMinimalTuple + hoff;
 		infoMask = &((*targetMinimalTuple)->t_infomask);
 	}
+
+	/* The ROWID is in front of the user data, in both kinds of tuples */
+	if (hasRowId)
+		*((int64 *) (targetData - sizeof(int64))) =
+			HeapTupleHeaderGetRowId(sourceTHeader);
 
 	if (targetNullLen > 0)
 	{
@@ -1125,6 +1168,9 @@ heap_form_tuple(TupleDesc tupleDescriptor,
 	if (hasnull)
 		len += BITMAPLEN(numberOfAttributes);
 
+	if (tupleDescriptor->tdhasrowid)
+		len += sizeof(int64);
+
 	hoff = len = MAXALIGN(len); /* align user data safely */
 
 	data_len = heap_compute_data_size(tupleDescriptor, values, isnull);
@@ -1159,6 +1205,9 @@ heap_form_tuple(TupleDesc tupleDescriptor,
 	 */
 	HeapTupleHeaderSetNatts(td, numberOfAttributes);
 	td->t_hoff = hoff;
+
+	if (tupleDescriptor->tdhasrowid)
+		td->t_infomask |= HEAP_HASROWID;
 
 	heap_tuple_set_datum(td, tupleDescriptor, len);
 
@@ -1239,6 +1288,8 @@ heap_modify_tuple(HeapTuple tuple,
 	 */
 	newTuple->t_self = tuple->t_self;
 	newTuple->t_tableOid = tuple->t_tableOid;
+	if (tupleDesc->tdhasrowid && (tuple->t_data->t_infomask & HEAP_HASROWID))
+		HeapTupleSetRowId(newTuple, HeapTupleGetRowId(tuple));
 
 	return newTuple;
 }
@@ -1299,6 +1350,8 @@ heap_modify_tuple_by_cols(HeapTuple tuple,
 	/* see equivalent code in heap_modify_tuple() */
 	newTuple->t_self = tuple->t_self;
 	newTuple->t_tableOid = tuple->t_tableOid;
+	if (tupleDesc->tdhasrowid && (tuple->t_data->t_infomask & HEAP_HASROWID))
+		HeapTupleSetRowId(newTuple, HeapTupleGetRowId(tuple));
 
 	return newTuple;
 }
@@ -2156,6 +2209,9 @@ heap_form_minimal_tuple(TupleDesc tupleDescriptor,
 	if (hasnull)
 		len += BITMAPLEN(numberOfAttributes);
 
+	if (tupleDescriptor->tdhasrowid)
+		len += sizeof(int64);
+
 	hoff = len = MAXALIGN(len); /* align user data safely */
 
 	data_len = heap_compute_data_size(tupleDescriptor, values, isnull);
@@ -2174,6 +2230,9 @@ heap_form_minimal_tuple(TupleDesc tupleDescriptor,
 	tuple->t_len = len;
 	HeapTupleHeaderSetNatts(tuple, numberOfAttributes);
 	tuple->t_hoff = hoff + MINIMAL_TUPLE_OFFSET;
+
+	if (tupleDescriptor->tdhasrowid)
+		tuple->t_infomask = HEAP_HASROWID;
 
 	heap_fill_tuple(tupleDescriptor,
 					values,

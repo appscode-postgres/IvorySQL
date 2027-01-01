@@ -4,6 +4,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/bin/scripts/dropdb.c
  *
@@ -15,6 +16,7 @@
 #include "common/logging.h"
 #include "fe_utils/option_utils.h"
 #include "fe_utils/string_utils.h"
+#include "oracle_fe_utils/ora_string_utils.h"
 
 
 static void help(const char *progname);
@@ -142,6 +144,7 @@ main(int argc, char *argv[])
 
 	conn = connectMaintenanceDatabase(&cparams, progname, echo);
 
+	getDbCompatibleMode(conn);
 	initPQExpBuffer(&sql);
 	appendPQExpBuffer(&sql, "DROP DATABASE %s%s%s;",
 					  (if_exists ? "IF EXISTS " : ""),

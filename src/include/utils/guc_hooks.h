@@ -7,6 +7,7 @@
  * declare them all here to avoid having to propagate guc.h into
  * a lot of unrelated header files.
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  *
  *	  src/include/utils/guc_hooks.h
@@ -127,6 +128,9 @@ extern const char *show_role(void);
 extern bool check_restrict_nonsystem_relation_kind(char **newval, void **extra,
 												   GucSource source);
 extern void assign_restrict_nonsystem_relation_kind(const char *newval, void *extra);
+extern bool check_schema_object_owner(int *newval, void **extra,
+									  GucSource source);
+extern void assign_schema_object_owner(int newval, void *extra);
 extern bool check_search_path(char **newval, void **extra, GucSource source);
 extern void assign_search_path(const char *newval, void *extra);
 extern bool check_serial_buffers(int *newval, void **extra, GucSource source);
@@ -185,5 +189,21 @@ extern bool check_synchronized_standby_slots(char **newval, void **extra,
 extern void assign_synchronized_standby_slots(const char *newval, void *extra);
 extern bool check_log_min_messages(char **newval, void **extra, GucSource source);
 extern void assign_log_min_messages(const char *newval, void *extra);
+
+
+/* in ora_nls.c */
+extern bool check_nls_currency(char **newval, void **extra, GucSource source);
+extern bool check_nls_language(char **newval, void **extra, GucSource source);
+extern bool check_nls_numeric_characters(char **newval, void **extra, GucSource source);
+extern bool check_nls_territory(char **newval, void **extra, GucSource source);
+extern void assign_nls_currency(const char *newval, void *extra);
+extern void assign_nls_date_format(const char *newval, void *extra);
+extern void assign_nls_date_language(const char *newval, void *extra);
+extern void assign_nls_dual_currency(const char *newval, void *extra);
+extern void assign_nls_iso_currency(const char *newval, void *extra);
+extern void assign_nls_numeric_characters(const char *newval, void *extra);
+extern void assign_nls_territory(const char *newval, void *extra);
+extern void assign_nls_timestamp_format(const char *newval, void *extra);
+extern void assign_nls_timestamp_tz_format(const char *newval, void *extra);
 
 #endif							/* GUC_HOOKS_H */

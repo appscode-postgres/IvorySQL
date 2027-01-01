@@ -1,0 +1,1228 @@
+--
+-- Synonyms (Oracle mode)
+--
+CREATE ROLE regress_syn_owner;
+CREATE ROLE regress_syn_app;
+CREATE ROLE regress_syn_other;
+CREATE SCHEMA syn_hr;
+CREATE SCHEMA syn_app;
+GRANT ALL ON SCHEMA syn_hr TO regress_syn_owner;
+GRANT ALL ON SCHEMA syn_app TO regress_syn_app;
+CREATE TABLE syn_hr.emp (id number PRIMARY KEY, name varchar2(20));
+INSERT INTO syn_hr.emp VALUES (1, 'Ann'), (2, 'Bob');
+CREATE VIEW syn_hr.emp_v AS SELECT name FROM syn_hr.emp;
+CREATE MATERIALIZED VIEW syn_hr.emp_mv AS SELECT id FROM syn_hr.emp;
+CREATE SEQUENCE syn_hr.emp_seq;
+-- not public, other tests leave tables there
+SET search_path = syn_app;
+--
+-- Definition
+--
+CREATE SYNONYM emp FOR syn_hr.emp;
+CREATE SYNONYM syn_app.emp_v FOR syn_hr.emp_v;
+CREATE SYNONYM emp_mv FOR syn_hr.emp_mv;
+CREATE SYNONYM emp_seq FOR syn_hr.emp_seq;
+CREATE PUBLIC SYNONYM syn_pub FOR syn_hr.emp;
+SELECT synname, synnamespace::regnamespace, synobjschema, synobjname
+  FROM pg_synonym WHERE synobjschema <> 'sys' ORDER BY synname;
+ synname | synnamespace | synobjschema | synobjname 
+---------+--------------+--------------+------------
+ emp     | syn_app      | syn_hr       | emp
+ emp_mv  | syn_app      | syn_hr       | emp_mv
+ emp_seq | syn_app      | syn_hr       | emp_seq
+ emp_v   | syn_app      | syn_hr       | emp_v
+ syn_pub | -            | syn_hr       | emp
+(5 rows)
+
+-- the name is taken
+CREATE SYNONYM emp FOR syn_hr.emp_v;
+ERROR:  synonym "emp" already exists
+CREATE PUBLIC SYNONYM syn_pub FOR syn_hr.emp_v;
+ERROR:  public synonym "syn_pub" already exists
+CREATE TABLE syn_app.t1 (a number);
+CREATE SYNONYM t1 FOR syn_hr.emp;
+ERROR:  name "t1" is already used by an existing object
+CREATE SYNONYM syn_hr.emp FOR syn_app.t1;
+ERROR:  name "emp" is already used by an existing object
+CREATE TABLE emp (a number);
+ERROR:  name "emp" is already used by an existing object
+DETAIL:  There is a synonym of this name in schema "syn_app".
+CREATE VIEW emp AS SELECT 1 AS a FROM dual;
+ERROR:  name "emp" is already used by an existing object
+DETAIL:  There is a synonym of this name in schema "syn_app".
+CREATE SEQUENCE emp;
+ERROR:  name "emp" is already used by an existing object
+DETAIL:  There is a synonym of this name in schema "syn_app".
+CREATE TYPE emp AS OBJECT (a number);
+ERROR:  name "emp" is already used by an existing object
+DETAIL:  There is a synonym of this name in schema "syn_app".
+/
+CREATE DOMAIN emp AS int;
+ERROR:  name "emp" is already used by an existing object
+DETAIL:  There is a synonym of this name in schema "syn_app".
+CREATE FUNCTION emp RETURN number IS BEGIN RETURN 1; END;
+/
+ERROR:  name "emp" is already used by an existing object
+DETAIL:  There is a synonym of this name in schema "syn_app".
+CREATE PACKAGE emp IS a number; END;
+/
+ERROR:  name "emp" is already used by an existing object
+DETAIL:  There is a synonym of this name in schema "syn_app".
+ALTER TABLE t1 RENAME TO emp;
+ERROR:  name "emp" is already used by an existing object
+DETAIL:  There is a synonym of this name in schema "syn_app".
+ALTER TABLE syn_hr.emp SET SCHEMA syn_app;
+ERROR:  name "emp" is already used by an existing object
+DETAIL:  There is a synonym of this name in schema "syn_app".
+-- a public synonym shares its name with anything
+CREATE PUBLIC SYNONYM t1 FOR syn_hr.emp;
+SELECT * FROM t1;
+ a 
+---
+(0 rows)
+
+DROP PUBLIC SYNONYM t1;
+-- not possible
+CREATE SYNONYM self FOR self;
+ERROR:  cannot create a synonym with same name as object
+CREATE SYNONYM syn_app.self FOR syn_app.self;
+ERROR:  cannot create a synonym with same name as object
+CREATE PUBLIC SYNONYM syn_app.p FOR syn_hr.emp;
+ERROR:  name of public synonym "syn_app.p" cannot be qualified
+CREATE SYNONYM remote FOR syn_hr.emp@db2;
+ERROR:  synonyms for objects of a remote database are not supported
+LINE 1: CREATE SYNONYM remote FOR syn_hr.emp@db2;
+                                            ^
+CREATE SYNONYM remote FOR emp@db2.example.com;
+ERROR:  synonyms for objects of a remote database are not supported
+LINE 1: CREATE SYNONYM remote FOR emp@db2.example.com;
+                                     ^
+CREATE SYNONYM pg_temp.tt FOR syn_hr.emp;
+ERROR:  temporary synonyms are not supported
+CREATE TEMP TABLE syn_temp (a number);
+CREATE SYNONYM tt FOR syn_temp;
+ERROR:  synonyms for temporary objects are not supported
+CREATE SYNONYM syn_nowhere.x FOR syn_hr.emp;
+ERROR:  schema "syn_nowhere" does not exist
+DROP SYNONYM nosuch;
+ERROR:  synonym "nosuch" does not exist
+DROP PUBLIC SYNONYM nosuch;
+ERROR:  public synonym "nosuch" does not exist
+DROP SYNONYM syn_pub;
+ERROR:  synonym "syn_pub" does not exist
+DROP PUBLIC SYNONYM emp;
+ERROR:  public synonym "emp" does not exist
+DROP SYNONYM IF EXISTS nosuch;
+NOTICE:  synonym "nosuch" does not exist, skipping
+DROP SYNONYM IF EXISTS syn_nowhere.nosuch;
+NOTICE:  schema "syn_nowhere" does not exist, skipping
+DROP PUBLIC SYNONYM IF EXISTS nosuch;
+NOTICE:  public synonym "nosuch" does not exist, skipping
+--
+-- Relations
+--
+SELECT * FROM emp ORDER BY id;
+ id | name 
+----+------
+ 1  | Ann
+ 2  | Bob
+(2 rows)
+
+SELECT emp.name, syn_app.emp.id FROM syn_app.emp ORDER BY 2;
+ name | id 
+------+----
+ Ann  | 1
+ Bob  | 2
+(2 rows)
+
+SELECT emp.* FROM emp ORDER BY emp.id;
+ id | name 
+----+------
+ 1  | Ann
+ 2  | Bob
+(2 rows)
+
+SELECT e.name, syn_pub.id FROM emp e JOIN syn_pub ON e.id = syn_pub.id ORDER BY 2;
+ name | id 
+------+----
+ Ann  | 1
+ Bob  | 2
+(2 rows)
+
+SELECT emp.id, syn_hr.emp.id FROM emp, syn_hr.emp WHERE emp.id < syn_hr.emp.id;
+ERROR:  table name "emp" specified more than once
+SELECT * FROM emp_v ORDER BY 1;
+ name 
+------
+ Ann
+ Bob
+(2 rows)
+
+SELECT * FROM emp_mv ORDER BY 1;
+ id 
+----
+ 1
+ 2
+(2 rows)
+
+SELECT * FROM emp, emp;
+ERROR:  table name "emp" specified more than once
+CREATE TABLE syn_hr.rid (a number) WITH ROWID;
+INSERT INTO syn_hr.rid VALUES (1);
+CREATE SYNONYM rid FOR syn_hr.rid;
+SELECT count(rid.rowid) FROM rid WHERE rowid IS NOT NULL;
+ count 
+-------
+     1
+(1 row)
+
+SELECT syn_hr.emp.id FROM emp;
+ id 
+----
+ 1
+ 2
+(2 rows)
+
+INSERT INTO emp VALUES (3, 'Cid');
+INSERT INTO emp (id, name) VALUES (4, 'Dan') RETURNING id, emp.name;
+ id | name 
+----+------
+ 4  | Dan
+(1 row)
+
+UPDATE emp SET name = 'Eve' WHERE emp.id = 3;
+UPDATE syn_app.emp SET emp.name = 'Fay' WHERE syn_app.emp.id = 4;
+DELETE FROM syn_pub WHERE syn_pub.id = 1;
+MERGE INTO emp USING (SELECT 2 AS id FROM dual UNION ALL SELECT 5 FROM dual) s
+  ON (emp.id = s.id)
+  WHEN MATCHED THEN UPDATE SET emp.name = 'Gus'
+  WHEN NOT MATCHED THEN INSERT VALUES (s.id, 'Hal');
+SELECT * FROM emp ORDER BY id FOR UPDATE OF emp;
+ id | name 
+----+------
+ 2  | Gus
+ 3  | Eve
+ 4  | Fay
+ 5  | Hal
+(4 rows)
+
+COPY emp (id) TO stdout;
+3
+4
+2
+5
+SELECT emp_seq.NEXTVAL FROM dual;
+ nextval 
+---------
+       1
+(1 row)
+
+SELECT syn_app.emp_seq.NEXTVAL, emp_seq.CURRVAL FROM dual;
+ nextval | currval 
+---------+---------
+       2 |       2
+(1 row)
+
+SELECT syn_hr.emp_seq.CURRVAL FROM dual;
+ currval 
+---------
+       2
+(1 row)
+
+BEGIN;
+LOCK TABLE emp IN EXCLUSIVE MODE;
+SELECT relation::regclass, mode FROM pg_locks
+  WHERE relation = 'syn_hr.emp'::regclass;
+  relation  |     mode      
+------------+---------------
+ syn_hr.emp | ExclusiveLock
+(1 row)
+
+ROLLBACK;
+-- a view stands on the target, and survives the synonym
+CREATE VIEW v_emp AS SELECT emp.id, name FROM emp;
+SELECT pg_get_viewdef('v_emp'::regclass);
+   pg_get_viewdef    
+---------------------
+  SELECT id,        +
+     name           +
+    FROM syn_hr.emp;
+(1 row)
+
+CREATE SYNONYM tmp_emp FOR syn_hr.emp;
+CREATE VIEW v_tmp AS SELECT id FROM tmp_emp;
+DROP SYNONYM tmp_emp FORCE;
+SELECT count(*) FROM v_tmp;
+ count 
+-------
+     4
+(1 row)
+
+DROP VIEW v_tmp;
+BEGIN;
+TRUNCATE TABLE emp;
+SELECT count(*) FROM syn_hr.emp;
+ count 
+-------
+     0
+(1 row)
+
+ROLLBACK;
+-- DDL does not follow a synonym
+DROP TABLE emp;
+ERROR:  "emp" is a synonym
+DETAIL:  This operation is not supported for synonyms.
+HINT:  Use the name of the object it stands for, "syn_hr.emp".
+DROP TABLE IF EXISTS emp;
+NOTICE:  table "emp" does not exist, skipping
+DROP TABLE syn_pub;
+ERROR:  "syn_pub" is a synonym
+DETAIL:  This operation is not supported for synonyms.
+HINT:  Use the name of the object it stands for, "syn_hr.emp".
+DROP VIEW emp_v;
+ERROR:  "emp_v" is a synonym
+DETAIL:  This operation is not supported for synonyms.
+HINT:  Use the name of the object it stands for, "syn_hr.emp_v".
+DROP SEQUENCE emp_seq;
+ERROR:  "emp_seq" is a synonym
+DETAIL:  This operation is not supported for synonyms.
+HINT:  Use the name of the object it stands for, "syn_hr.emp_seq".
+ALTER TABLE emp ADD x number;
+ERROR:  "emp" is a synonym
+DETAIL:  This operation is not supported for synonyms.
+HINT:  Use the name of the object it stands for, "syn_hr.emp".
+ALTER TABLE emp RENAME TO emp2;
+ERROR:  "emp" is a synonym
+DETAIL:  This operation is not supported for synonyms.
+HINT:  Use the name of the object it stands for, "syn_hr.emp".
+ALTER SEQUENCE emp_seq RESTART;
+ERROR:  "emp_seq" is a synonym
+DETAIL:  This operation is not supported for synonyms.
+HINT:  Use the name of the object it stands for, "syn_hr.emp_seq".
+CREATE INDEX ON emp (name);
+ERROR:  "emp" is a synonym
+DETAIL:  This operation is not supported for synonyms.
+HINT:  Use the name of the object it stands for, "syn_hr.emp".
+CREATE TABLE emp_ref (id number REFERENCES emp);
+ERROR:  "emp" is a synonym
+DETAIL:  This operation is not supported for synonyms.
+HINT:  Use the name of the object it stands for, "syn_hr.emp".
+COMMENT ON TABLE emp IS 'x';
+ERROR:  "emp" is a synonym
+DETAIL:  This operation is not supported for synonyms.
+HINT:  Use the name of the object it stands for, "syn_hr.emp".
+SELECT count(*) FROM syn_hr.emp;
+ count 
+-------
+     4
+(1 row)
+
+--
+-- Chains and missing targets
+--
+CREATE SYNONYM c1 FOR c2;
+SELECT * FROM c1;
+ERROR:  ORA-00980: synonym translation is no longer valid
+LINE 1: SELECT * FROM c1;
+                      ^
+DETAIL:  Synonym "c1" stands for "syn_app.c2", which does not exist.
+CREATE SYNONYM c2 FOR syn_pub;
+SELECT * FROM c1;
+ id | name 
+----+------
+ 3  | Eve
+ 4  | Fay
+ 2  | Gus
+ 5  | Hal
+(4 rows)
+
+CREATE OR REPLACE SYNONYM c2 FOR emp;
+SELECT count(*) FROM c1;
+ count 
+-------
+     4
+(1 row)
+
+CREATE OR REPLACE SYNONYM c2 FOR c1;
+SELECT * FROM c1;
+ERROR:  ORA-01775: looping chain of synonyms
+LINE 1: SELECT * FROM c1;
+                      ^
+DETAIL:  Synonym "c1" leads back to itself.
+INSERT INTO c2 VALUES (1);
+ERROR:  ORA-01775: looping chain of synonyms
+LINE 1: INSERT INTO c2 VALUES (1);
+                    ^
+DETAIL:  Synonym "c2" leads back to itself.
+SELECT c1.NEXTVAL FROM dual;
+ERROR:  ORA-01775: looping chain of synonyms
+LINE 1: SELECT c1.NEXTVAL FROM dual;
+               ^
+DETAIL:  Synonym "c1" leads back to itself.
+SELECT c1(1) FROM dual;
+ERROR:  ORA-01775: looping chain of synonyms
+LINE 1: SELECT c1(1) FROM dual;
+               ^
+DETAIL:  Synonym "c1" leads back to itself.
+DECLARE
+  x c1%ROWTYPE;
+BEGIN
+  NULL;
+END;
+/
+ERROR:  ORA-01775: looping chain of synonyms
+DETAIL:  Synonym "c1" leads back to itself.
+CONTEXT:  compilation of PL/iSQL function "inline_code_block" near line 2
+BEGIN
+  EXECUTE IMMEDIATE 'SELECT 1 FROM c1';
+EXCEPTION WHEN others THEN
+  RAISE NOTICE '%: %', SQLCODE, SQLERRM;
+END;
+/
+NOTICE:  -1775: ORA-01775: looping chain of synonyms
+CREATE OR REPLACE SYNONYM c2 FOR syn_nowhere.x;
+BEGIN
+  EXECUTE IMMEDIATE 'SELECT 1 FROM c1';
+EXCEPTION WHEN others THEN
+  RAISE NOTICE '%: %', SQLCODE, SQLERRM;
+END;
+/
+NOTICE:  -980: ORA-00980: synonym translation is no longer valid
+-- if the object is gone, a public synonym can lead back to itself
+CREATE TABLE gone (a number);
+CREATE PUBLIC SYNONYM gone FOR gone;
+DROP TABLE gone;
+SELECT * FROM gone;
+ERROR:  ORA-01775: looping chain of synonyms
+LINE 1: SELECT * FROM gone;
+                      ^
+DETAIL:  Synonym "gone" leads back to itself.
+DROP PUBLIC SYNONYM gone;
+DROP SYNONYM c1;
+DROP SYNONYM c2;
+--
+-- Routines, packages and types
+--
+CREATE FUNCTION syn_hr.inc(a number) RETURN number IS BEGIN RETURN a + 1; END;
+/
+CREATE FUNCTION syn_hr.one RETURN number IS BEGIN RETURN 1; END;
+/
+CREATE PROCEDURE syn_hr.hello(who varchar2 DEFAULT 'you') IS
+BEGIN
+  RAISE NOTICE 'hello %', who;
+END;
+/
+CREATE PACKAGE syn_hr.pkg IS
+  counter number := 10;
+  TYPE rec IS RECORD (a number, b varchar2(10));
+  r rec;
+  PROCEDURE bump(n number);
+  FUNCTION cur RETURN number;
+  FUNCTION mk RETURN rec;
+END;
+/
+CREATE PACKAGE BODY syn_hr.pkg IS
+  PROCEDURE bump(n number) IS BEGIN counter := counter + n; END;
+  FUNCTION cur RETURN number IS BEGIN RETURN counter; END;
+  FUNCTION mk RETURN rec IS x rec; BEGIN x.a := 1; x.b := 'mk'; RETURN x; END;
+END;
+/
+CREATE TYPE syn_hr.pair AS OBJECT (a number, b number, MEMBER FUNCTION total RETURN number);
+/
+CREATE TYPE BODY syn_hr.pair AS
+  MEMBER FUNCTION total RETURN number IS BEGIN RETURN SELF.a + SELF.b; END;
+END;
+/
+CREATE DOMAIN syn_hr.posint AS int CHECK (VALUE > 0);
+CREATE SYNONYM inc FOR syn_hr.inc;
+CREATE SYNONYM one FOR syn_hr.one;
+CREATE SYNONYM hello FOR syn_hr.hello;
+CREATE SYNONYM pkg FOR syn_hr.pkg;
+CREATE PUBLIC SYNONYM syn_pkg FOR syn_hr.pkg;
+CREATE SYNONYM pair FOR syn_hr.pair;
+CREATE SYNONYM posint FOR syn_hr.posint;
+SELECT inc(1), syn_app.inc(a => 2), one, one() FROM dual;
+ inc | inc | one | one 
+-----+-----+-----+-----
+ 2   | 3   | 1   | 1
+(1 row)
+
+SELECT inc('a', 'b') FROM dual;
+ERROR:  function syn_hr.inc(unknown, unknown) does not exist
+LINE 1: SELECT inc('a', 'b') FROM dual;
+               ^
+DETAIL:  No function of that name accepts the given number of arguments.
+CALL hello('Ann');
+NOTICE:  hello Ann
+EXEC hello;
+NOTICE:  hello you
+EXEC hello('Bob');
+NOTICE:  hello Bob
+SELECT pkg.cur, pkg.cur(), syn_app.pkg.cur(), syn_pkg.cur() FROM dual;
+ cur | cur | cur | cur 
+-----+-----+-----+-----
+ 10  | 10  | 10  | 10
+(1 row)
+
+CALL pkg.bump(1);
+EXEC syn_pkg.bump(2);
+SELECT pkg.nosuch() FROM dual;
+ERROR:  "nosuch" doesn't exist in package "pkg"
+LINE 1: SELECT pkg.nosuch() FROM dual;
+               ^
+DECLARE
+  n pkg.counter%TYPE;
+  r pkg.rec;
+  r2 syn_app.pkg.rec;
+  e emp%ROWTYPE;
+  e2 syn_app.emp%ROWTYPE;
+  nam emp.name%TYPE;
+  p pair := pair(3, 4);
+BEGIN
+  hello;
+  hello('PL/iSQL');
+  pkg.bump(3);
+  n := pkg.counter;
+  syn_pkg.counter := inc(syn_app.pkg.counter);
+  pkg.r.a := 7;
+  r := pkg.mk();
+  r2.b := 'r2';
+  RAISE NOTICE '% % % % %', n, pkg.cur(), pkg.r.a, r, r2;
+  SELECT * INTO e FROM emp WHERE id = 5;
+  nam := e.name;
+  e2.id := 6;
+  e2.name := nam || '2';
+  INSERT INTO emp VALUES (e2.id, e2.name);
+  UPDATE emp SET name = name || pkg.counter WHERE id = e2.id;
+  SELECT emp.name INTO nam FROM emp WHERE emp.id = 6;
+  RAISE NOTICE '% %', nam, p.total();
+END;
+/
+NOTICE:  hello you
+NOTICE:  hello PL/iSQL
+NOTICE:  16 17 7 (1,mk) (,r2)
+NOTICE:  Hal217 7
+CREATE TABLE typed (p pair, n posint);
+INSERT INTO typed VALUES (pair(1, 2), 1);
+INSERT INTO typed VALUES (pair(1, 2), -1);
+ERROR:  value for domain syn_hr.posint violates check constraint "posint_check"
+SELECT t.p.total(), n FROM typed t;
+ total | n 
+-------+---
+ 3     | 1
+(1 row)
+
+DROP TABLE typed;
+-- a function does not depend on a synonym in its signature
+CREATE FUNCTION sig(r pkg.rec, i emp.id%TYPE, e emp%ROWTYPE) RETURN pkg.rec IS
+BEGIN
+  RETURN r;
+END;
+/
+NOTICE:  type reference syn_hr.emp.id%TYPE converted to number
+SELECT pg_get_function_arguments(oid), pg_get_function_result(oid)
+  FROM pg_proc WHERE proname = 'sig';
+        pg_get_function_arguments         | pg_get_function_result 
+------------------------------------------+------------------------
+ r syn_hr.pkg.rec, i number, e syn_hr.emp | syn_hr.pkg.rec
+(1 row)
+
+DROP FUNCTION sig;
+-- DDL and other uses that need the name of the object itself
+DROP FUNCTION inc;
+ERROR:  could not find a function named "inc"
+DROP PROCEDURE hello;
+ERROR:  could not find a procedure named "hello"
+DROP PACKAGE pkg;
+ERROR:  package "pkg" does not exist
+ALTER PACKAGE pkg RENAME TO pkg2;
+ERROR:  package "pkg" does not exist
+DROP TYPE pair;
+ERROR:  "pair" is a synonym
+DETAIL:  This operation is not supported for synonyms.
+HINT:  Use the name of the object it stands for, "syn_hr.pair".
+DROP TYPE IF EXISTS pair;
+NOTICE:  type "pair" does not exist, skipping
+ALTER TYPE pair RENAME TO pair2;
+ERROR:  "pair" is a synonym
+DETAIL:  This operation is not supported for synonyms.
+HINT:  Use the name of the object it stands for, "syn_hr.pair".
+DROP DOMAIN posint;
+ERROR:  "posint" is a synonym
+DETAIL:  This operation is not supported for synonyms.
+HINT:  Use the name of the object it stands for, "syn_hr.posint".
+ALTER DOMAIN posint DROP NOT NULL;
+ERROR:  "posint" is a synonym
+DETAIL:  This operation is not supported for synonyms.
+HINT:  Use the name of the object it stands for, "syn_hr.posint".
+SELECT * FROM inc;
+ERROR:  synonym "inc" does not stand for a table, view or sequence
+LINE 1: SELECT * FROM inc;
+                      ^
+SELECT emp(1) FROM dual;
+ERROR:  function emp(integer) does not exist
+LINE 1: SELECT emp(1) FROM dual;
+               ^
+DETAIL:  There is no function of that name.
+DECLARE
+  x inc;
+BEGIN
+  NULL;
+END;
+/
+ERROR:  type "inc" does not exist
+LINE 2:   x inc;
+            ^
+QUERY:  DECLARE
+  x inc;
+BEGIN
+  NULL;
+END
+--
+-- An existing object always comes first
+--
+-- also if it is in a later schema of the search path
+CREATE TABLE syn_app.both_t (a varchar2(10));
+CREATE TABLE syn_hr.prec (a varchar2(10));
+INSERT INTO both_t VALUES ('synonym');
+INSERT INTO syn_hr.prec VALUES ('table');
+CREATE SYNONYM syn_app.prec FOR syn_app.both_t;
+SELECT * FROM prec;
+    a    
+---------
+ synonym
+(1 row)
+
+SET search_path = syn_app, syn_hr;
+SELECT * FROM prec;
+   a   
+-------
+ table
+(1 row)
+
+SELECT * FROM syn_app.prec;
+    a    
+---------
+ synonym
+(1 row)
+
+SET search_path = syn_app;
+DROP SYNONYM prec;
+DROP TABLE both_t;
+DROP TABLE syn_hr.prec;
+CREATE SYNONYM syn_hr.loc FOR syn_hr.pkg;
+CREATE PUBLIC SYNONYM loc FOR syn_hr.pkg;
+CREATE TABLE cols (counter number, cur number);
+INSERT INTO cols VALUES (100, 200);
+DECLARE
+  n number;
+BEGIN
+  -- the alias, not the package
+  SELECT loc.counter INTO n FROM cols loc;
+  RAISE NOTICE 'column %', n;
+  SELECT loc.counter INTO n FROM dual;
+  RAISE NOTICE 'variable %', n;
+END;
+/
+NOTICE:  column 100
+NOTICE:  variable 17
+CREATE TABLE loc (counter varchar2(5));
+DECLARE
+  x loc.counter%TYPE := 'abc';
+BEGIN
+  RAISE NOTICE '%', x;
+END;
+/
+NOTICE:  abc
+DROP TABLE loc;
+DROP PUBLIC SYNONYM loc;
+DROP SYNONYM syn_hr.loc;
+DROP TABLE cols;
+--
+-- Cached plans and compiled code follow a change
+--
+CREATE TABLE d1 (a number);
+CREATE TABLE d2 (a number, b varchar2(5));
+INSERT INTO d1 VALUES (1);
+INSERT INTO d2 VALUES (2, 'two');
+CREATE SYNONYM syn_d FOR d1;
+CREATE FUNCTION get_a RETURN number IS
+  n number;
+BEGIN
+  SELECT a INTO n FROM syn_d;
+  RETURN n;
+END;
+/
+CREATE FUNCTION get_row RETURN varchar2 IS
+  r syn_d%ROWTYPE;
+BEGIN
+  SELECT * INTO r FROM syn_d;
+  RETURN r;
+END;
+/
+CREATE PACKAGE uses_d IS
+  r syn_d%ROWTYPE;
+  hits number := 0;
+  FUNCTION f RETURN varchar2;
+END;
+/
+CREATE PACKAGE BODY uses_d IS
+  FUNCTION f RETURN varchar2 IS
+  BEGIN
+    hits := hits + 1;
+    SELECT * INTO r FROM syn_d;
+    RETURN r || ' ' || hits;
+  END;
+END;
+/
+SELECT * FROM syn_d \parse syn_stmt
+\bind_named syn_stmt \g
+ a 
+---
+ 1
+(1 row)
+
+SELECT get_a(), get_row(), uses_d.f() FROM dual;
+ get_a | get_row |   f   
+-------+---------+-------
+ 1     | (1)     | (1) 1
+(1 row)
+
+SELECT get_a(), get_row(), uses_d.f() FROM dual;
+ get_a | get_row |   f   
+-------+---------+-------
+ 1     | (1)     | (1) 2
+(1 row)
+
+-- some other synonym does not matter to the state of the package
+CREATE SYNONYM unrelated FOR d1;
+DROP SYNONYM unrelated;
+SELECT uses_d.f() FROM dual;
+   f   
+-------
+ (1) 3
+(1 row)
+
+CREATE OR REPLACE SYNONYM syn_d FOR d2;
+SELECT a FROM syn_d \parse syn_stmt2
+\bind_named syn_stmt2 \g
+ a 
+---
+ 2
+(1 row)
+
+SELECT get_a(), get_row() FROM dual;
+ get_a | get_row 
+-------+---------
+ 2     | (2,two)
+(1 row)
+
+SELECT uses_d.f() FROM dual;
+ERROR:  existing state of packages has been discarded
+SELECT uses_d.f() FROM dual;
+     f     
+-----------
+ (2,two) 1
+(1 row)
+
+-- the columns are other ones now
+\bind_named syn_stmt \g
+ERROR:  cached plan must not change result type
+DROP SYNONYM syn_d;
+\bind_named syn_stmt2 \g
+ERROR:  relation "syn_d" does not exist at character 15
+SELECT get_a() FROM dual;
+ERROR:  relation "syn_d" does not exist
+LINE 1: SELECT a        FROM syn_d
+                             ^
+QUERY:  SELECT a        FROM syn_d
+CONTEXT:  PL/iSQL function get_a() line 3 at SQL statement
+SELECT get_row() FROM dual;
+ERROR:  relation "syn_d" does not exist
+CONTEXT:  compilation of PL/iSQL function "get_row" near line 1
+CREATE PUBLIC SYNONYM syn_d FOR syn_app.d1;
+\bind_named syn_stmt2 \g
+ a 
+---
+ 1
+(1 row)
+
+SELECT get_a(), get_row() FROM dual;
+ get_a | get_row 
+-------+---------
+ 1     | (1)
+(1 row)
+
+-- a new object hides a public synonym
+CREATE TABLE syn_d (a number, b number, c number);
+INSERT INTO syn_d VALUES (3, 4, 5);
+\bind_named syn_stmt2 \g
+ a 
+---
+ 3
+(1 row)
+
+SELECT get_a(), get_row() FROM dual;
+ get_a | get_row 
+-------+---------
+ 3     | (3,4,5)
+(1 row)
+
+DROP TABLE syn_d;
+SELECT get_a(), get_row() FROM dual;
+ get_a | get_row 
+-------+---------
+ 1     | (1)
+(1 row)
+
+CREATE SYNONYM syn_d FOR d2;
+SELECT get_a(), get_row() FROM dual;
+ get_a | get_row 
+-------+---------
+ 2     | (2,two)
+(1 row)
+
+DROP SYNONYM syn_d;
+DROP PUBLIC SYNONYM syn_d;
+DROP PACKAGE uses_d;
+DROP FUNCTION get_a;
+DROP FUNCTION get_row;
+--
+-- A force view can wait for a synonym
+--
+CREATE FORCE VIEW v_later AS SELECT * FROM later;
+WARNING:  View created with compilation errors
+CREATE SYNONYM later FOR d1;
+SELECT * FROM v_later;
+ a 
+---
+ 1
+(1 row)
+
+DROP VIEW v_later;
+DROP SYNONYM later;
+--
+-- Dictionary, comments, object addresses, event triggers
+--
+COMMENT ON SYNONYM emp IS 'employees';
+COMMENT ON PUBLIC SYNONYM syn_pub IS 'employees for all';
+SELECT synname, obj_description(oid, 'pg_synonym') FROM pg_synonym
+  WHERE obj_description(oid, 'pg_synonym') IS NOT NULL ORDER BY 1;
+ synname |  obj_description  
+---------+-------------------
+ emp     | employees
+ syn_pub | employees for all
+(2 rows)
+
+CREATE SYNONYM "Mixed Case" FOR syn_hr."No Such";
+SELECT * FROM user_synonyms ORDER BY synonym_name;
+ synonym_name | table_owner | table_name | db_link | origin_con_id 
+--------------+-------------+------------+---------+---------------
+ EMP          | SYN_HR      | EMP        |         | 0
+ EMP_MV       | SYN_HR      | EMP_MV     |         | 0
+ EMP_SEQ      | SYN_HR      | EMP_SEQ    |         | 0
+ EMP_V        | SYN_HR      | EMP_V      |         | 0
+ HELLO        | SYN_HR      | HELLO      |         | 0
+ INC          | SYN_HR      | INC        |         | 0
+ Mixed Case   | SYN_HR      | No Such    |         | 0
+ ONE          | SYN_HR      | ONE        |         | 0
+ PAIR         | SYN_HR      | PAIR       |         | 0
+ PKG          | SYN_HR      | PKG        |         | 0
+ POSINT       | SYN_HR      | POSINT     |         | 0
+ RID          | SYN_HR      | RID        |         | 0
+(12 rows)
+
+SELECT synonym_name, table_owner, table_name, db_link FROM all_synonyms
+  WHERE owner = 'PUBLIC' AND table_owner <> 'SYS' ORDER BY 1;
+ synonym_name | table_owner | table_name | db_link 
+--------------+-------------+------------+---------
+ SYN_PKG      | SYN_HR      | PKG        | 
+ SYN_PUB      | SYN_HR      | EMP        | 
+(2 rows)
+
+SELECT count(*) FROM dba_synonyms WHERE table_owner <> 'SYS';
+ count 
+-------
+    14
+(1 row)
+
+SELECT * FROM "Mixed Case";
+ERROR:  ORA-00980: synonym translation is no longer valid
+LINE 1: SELECT * FROM "Mixed Case";
+                      ^
+DETAIL:  Synonym "Mixed Case" stands for "syn_hr.No Such", which does not exist.
+SELECT pg_describe_object(classid, objid, objsubid), i.*
+  FROM (SELECT 'pg_synonym'::regclass::oid AS classid, oid AS objid, 0 AS objsubid
+          FROM pg_synonym WHERE synname IN ('emp', 'syn_pub', 'Mixed Case')) s,
+       LATERAL pg_identify_object(classid, objid, objsubid) i
+  ORDER BY pg_describe_object(classid, objid, objsubid) COLLATE "C";
+      pg_describe_object      |      type      | schema  |     name     |       identity       
+------------------------------+----------------+---------+--------------+----------------------
+ public synonym syn_pub       | public synonym |         | syn_pub      | syn_pub
+ synonym syn_app."Mixed Case" | synonym        | syn_app | "Mixed Case" | syn_app."Mixed Case"
+ synonym syn_app.emp          | synonym        | syn_app | emp          | syn_app.emp
+(3 rows)
+
+SELECT a.classid::regclass, s.synname
+  FROM pg_get_object_address('synonym', '{syn_app,emp}', '{}') a
+  JOIN pg_synonym s ON s.oid = a.objid;
+  classid   | synname 
+------------+---------
+ pg_synonym | emp
+(1 row)
+
+SELECT a.classid::regclass, s.synname
+  FROM pg_get_object_address('public synonym', '{syn_pub}', '{}') a
+  JOIN pg_synonym s ON s.oid = a.objid;
+  classid   | synname 
+------------+---------
+ pg_synonym | syn_pub
+(1 row)
+
+CREATE FUNCTION syn_evt() RETURNS event_trigger LANGUAGE plpgsql AS $$
+DECLARE
+  r record;
+BEGIN
+  IF tg_event = 'sql_drop' THEN
+    FOR r IN SELECT * FROM pg_event_trigger_dropped_objects() LOOP
+      RAISE NOTICE '% %: % % %', tg_event, tg_tag, r.object_type, r.schema_name, r.object_identity;
+    END LOOP;
+  ELSE
+    FOR r IN SELECT * FROM pg_event_trigger_ddl_commands() LOOP
+      RAISE NOTICE '% %: % % %', tg_event, tg_tag, r.object_type, r.schema_name, r.object_identity;
+    END LOOP;
+  END IF;
+END $$;
+/
+CREATE EVENT TRIGGER syn_end ON ddl_command_end WHEN tag IN ('CREATE SYNONYM', 'ALTER SYNONYM')
+  EXECUTE FUNCTION syn_evt();
+CREATE EVENT TRIGGER syn_drop ON sql_drop WHEN tag IN ('DROP SYNONYM')
+  EXECUTE FUNCTION syn_evt();
+CREATE SYNONYM evt FOR syn_hr.emp;
+NOTICE:  ddl_command_end CREATE SYNONYM: synonym syn_app syn_app.evt
+CREATE PUBLIC SYNONYM syn_evt_pub FOR syn_hr.emp;
+NOTICE:  ddl_command_end CREATE SYNONYM: public synonym <NULL> syn_evt_pub
+ALTER PUBLIC SYNONYM syn_evt_pub OWNER TO CURRENT_USER;
+NOTICE:  ddl_command_end ALTER SYNONYM: public synonym <NULL> syn_evt_pub
+DROP SYNONYM evt;
+NOTICE:  sql_drop DROP SYNONYM: synonym syn_app syn_app.evt
+DROP PUBLIC SYNONYM syn_evt_pub;
+NOTICE:  sql_drop DROP SYNONYM: public synonym <NULL> syn_evt_pub
+DROP EVENT TRIGGER syn_end;
+DROP EVENT TRIGGER syn_drop;
+DROP FUNCTION syn_evt();
+ALTER EXTENSION plisql ADD SYNONYM emp;
+DROP SYNONYM emp;
+ERROR:  cannot drop synonym syn_app.emp because extension plisql requires it
+HINT:  You can drop extension plisql instead.
+ALTER EXTENSION plisql DROP SYNONYM emp;
+DROP SYNONYM "Mixed Case";
+--
+-- Privileges: a synonym gives no right on its target
+--
+REVOKE EXECUTE ON FUNCTION syn_hr.inc(number) FROM PUBLIC;
+REVOKE EXECUTE ON PACKAGE syn_hr.pkg FROM PUBLIC;
+SET ROLE regress_syn_app;
+CREATE SYNONYM syn_hr.x FOR syn_app.d1;
+ERROR:  permission denied for schema syn_hr
+CREATE PUBLIC SYNONYM syn_mine FOR syn_app.d1;
+ERROR:  permission denied to create public synonym
+DETAIL:  Only roles with privileges of the "pg_create_public_synonym" role may create public synonyms.
+CREATE OR REPLACE PUBLIC SYNONYM syn_pub FOR syn_app.d1;
+ERROR:  permission denied to create public synonym
+DETAIL:  Only roles with privileges of the "pg_create_public_synonym" role may create public synonyms.
+CREATE OR REPLACE SYNONYM emp FOR syn_app.d1;
+ERROR:  must be owner of synonym emp
+DROP SYNONYM emp;
+ERROR:  must be owner of synonym emp
+DROP PUBLIC SYNONYM syn_pub;
+ERROR:  must be owner of public synonym syn_pub
+COMMENT ON SYNONYM emp IS 'x';
+ERROR:  must be owner of synonym emp
+ALTER SYNONYM emp OWNER TO regress_syn_app;
+ERROR:  must be owner of synonym emp
+CREATE SYNONYM my_emp FOR syn_hr.emp;
+CREATE SYNONYM my_seq FOR syn_hr.emp_seq;
+SELECT synonym_name, table_owner, table_name FROM user_synonyms ORDER BY 1;
+ synonym_name | table_owner | table_name 
+--------------+-------------+------------
+ MY_EMP       | SYN_HR      | EMP
+ MY_SEQ       | SYN_HR      | EMP_SEQ
+(2 rows)
+
+-- no USAGE on the schema
+SELECT * FROM my_emp;
+ERROR:  permission denied for schema syn_hr
+LINE 1: SELECT * FROM my_emp;
+                      ^
+SELECT * FROM syn_pub;
+ERROR:  permission denied for schema syn_hr
+LINE 1: SELECT * FROM syn_pub;
+                      ^
+SELECT inc(1) FROM dual;
+ERROR:  permission denied for schema syn_hr
+LINE 1: SELECT inc(1) FROM dual;
+               ^
+SELECT pkg.cur() FROM dual;
+ERROR:  permission denied for schema syn_hr
+LINE 1: SELECT pkg.cur() FROM dual;
+               ^
+SELECT my_seq.NEXTVAL FROM dual;
+ERROR:  permission denied for schema syn_hr
+LINE 1: SELECT my_seq.NEXTVAL FROM dual;
+               ^
+RESET ROLE;
+GRANT USAGE ON SCHEMA syn_hr TO regress_syn_app;
+SET ROLE regress_syn_app;
+-- no rights on the objects
+SELECT * FROM my_emp;
+ERROR:  permission denied for table emp
+SELECT * FROM syn_pub;
+ERROR:  permission denied for table emp
+INSERT INTO my_emp VALUES (9, 'x');
+ERROR:  permission denied for table emp
+TRUNCATE TABLE my_emp;
+ERROR:  permission denied for table emp
+BEGIN;
+LOCK TABLE my_emp IN EXCLUSIVE MODE;
+ERROR:  permission denied for table my_emp
+ROLLBACK;
+COPY my_emp TO stdout;
+ERROR:  permission denied for table emp
+GRANT SELECT ON my_emp TO regress_syn_other;
+ERROR:  permission denied for table emp
+SELECT inc(1) FROM dual;
+ERROR:  permission denied for function inc
+SELECT pkg.cur() FROM dual;
+ERROR:  permission denied for package pkg
+LINE 1: SELECT pkg.cur() FROM dual;
+               ^
+BEGIN
+  pkg.bump(1);
+END;
+/
+ERROR:  permission denied for package pkg
+LINE 1: CALL pkg.bump(1)
+             ^
+QUERY:  CALL pkg.bump(1)
+CONTEXT:  PL/iSQL function inline_code_block line 2 at CALL
+DECLARE
+  n number;
+BEGIN
+  n := pkg.counter;
+END;
+/
+ERROR:  "pkg"."counter": invalid identifier
+LINE 1: n := pkg.counter
+             ^
+QUERY:  n := pkg.counter
+CONTEXT:  PL/iSQL function inline_code_block line 4 at assignment
+SELECT my_seq.NEXTVAL FROM dual;
+ERROR:  permission denied for sequence emp_seq
+RESET ROLE;
+-- GRANT and REVOKE act on the target
+GRANT SELECT, INSERT ON emp TO regress_syn_app;
+GRANT USAGE ON SEQUENCE emp_seq TO regress_syn_app;
+GRANT EXECUTE ON FUNCTION inc TO regress_syn_app;
+GRANT EXECUTE ON PACKAGE pkg TO regress_syn_app;
+REVOKE USAGE ON TYPE posint FROM PUBLIC;
+SELECT has_table_privilege('regress_syn_app', 'syn_hr.emp', 'SELECT') AS sel,
+       has_table_privilege('regress_syn_app', 'syn_hr.emp', 'DELETE') AS del,
+       has_sequence_privilege('regress_syn_app', 'syn_hr.emp_seq', 'USAGE') AS seq,
+       has_function_privilege('regress_syn_app', 'syn_hr.inc(number)', 'EXECUTE') AS fun,
+       has_type_privilege('regress_syn_app', 'syn_hr.posint', 'USAGE') AS typ;
+ sel | del | seq | fun | typ 
+-----+-----+-----+-----+-----
+ t   | f   | t   | t   | f
+(1 row)
+
+SET ROLE regress_syn_app;
+SELECT count(*) FROM my_emp;
+ count 
+-------
+     5
+(1 row)
+
+DELETE FROM my_emp;
+ERROR:  permission denied for table emp
+SELECT inc(1) FROM dual;
+ inc 
+-----
+ 2
+(1 row)
+
+SELECT pkg.cur() FROM dual;
+ cur 
+-----
+ 10
+(1 row)
+
+RESET ROLE;
+-- a role for public synonyms
+GRANT pg_create_public_synonym TO regress_syn_app;
+SET ROLE regress_syn_app;
+CREATE PUBLIC SYNONYM syn_mine FOR syn_app.d1;
+CREATE OR REPLACE PUBLIC SYNONYM syn_mine FOR syn_app.d2;
+CREATE OR REPLACE PUBLIC SYNONYM syn_pub FOR syn_app.d1;
+ERROR:  must be owner of public synonym syn_pub
+DROP PUBLIC SYNONYM syn_pub;
+ERROR:  must be owner of public synonym syn_pub
+RESET ROLE;
+-- others see what they can use
+SET ROLE regress_syn_other;
+SELECT owner, synonym_name FROM all_synonyms WHERE owner = 'REGRESS_SYN_APP' ORDER BY 2;
+ owner | synonym_name 
+-------+--------------
+(0 rows)
+
+SELECT owner, synonym_name FROM all_synonyms WHERE synonym_name = 'SYN_MINE';
+ owner  | synonym_name 
+--------+--------------
+ PUBLIC | SYN_MINE
+(1 row)
+
+SELECT * FROM syn_app.my_emp;
+ERROR:  permission denied for schema syn_app
+LINE 1: SELECT * FROM syn_app.my_emp;
+                      ^
+RESET ROLE;
+--
+-- Ownership and dependencies
+--
+DROP ROLE regress_syn_app;
+ERROR:  role "regress_syn_app" cannot be dropped because some objects depend on it
+DETAIL:  privileges for schema syn_hr
+privileges for schema syn_app
+privileges for table syn_hr.emp
+privileges for sequence syn_hr.emp_seq
+privileges for function syn_hr.inc(number)
+privileges for package syn_hr.pkg
+owner of synonym syn_app.my_emp
+owner of synonym syn_app.my_seq
+owner of public synonym syn_mine
+ALTER SYNONYM my_seq OWNER TO regress_syn_other;
+SELECT synowner::regrole FROM pg_synonym WHERE synname = 'my_seq';
+     synowner      
+-------------------
+ regress_syn_other
+(1 row)
+
+REASSIGN OWNED BY regress_syn_other TO regress_syn_app;
+SELECT synowner::regrole FROM pg_synonym WHERE synname = 'my_seq';
+    synowner     
+-----------------
+ regress_syn_app
+(1 row)
+
+REVOKE EXECUTE ON PACKAGE pkg FROM regress_syn_app;
+DROP OWNED BY regress_syn_app;
+SELECT count(*) FROM pg_synonym WHERE synname LIKE 'my\_%' OR synname = 'syn_mine';
+ count 
+-------
+     0
+(1 row)
+
+CREATE SCHEMA syn_tmp;
+CREATE SYNONYM syn_tmp.s FOR syn_hr.emp;
+DROP SCHEMA syn_tmp;
+ERROR:  cannot drop schema syn_tmp because other objects depend on it
+DETAIL:  synonym syn_tmp.s depends on schema syn_tmp
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP SCHEMA syn_tmp CASCADE;
+NOTICE:  drop cascades to synonym syn_tmp.s
+--
+-- The user's objects win over system functions and types of the same name
+--
+SELECT count(*) > 0 AS log_is_a_function FROM pg_proc
+  WHERE proname = 'log' AND pronamespace = 'pg_catalog'::regnamespace;
+ log_is_a_function 
+-------------------
+ t
+(1 row)
+
+CREATE TABLE syn_app.log (msg varchar2(10));
+CREATE FUNCTION syn_app.lower RETURN number IS BEGIN RETURN 1; END;
+/
+CREATE SYNONYM sys_1 FOR log;
+CREATE SYNONYM sys_2 FOR lower;
+CREATE PUBLIC SYNONYM sys_3 FOR log;
+CREATE SYNONYM sys_4 FOR upper;		-- only exists in the system schemas
+CREATE SYNONYM sys_5 FOR dual;
+CREATE SYNONYM sys_6 FOR pg_catalog.log;
+CREATE SYNONYM sys_7 FOR pg_class;
+SELECT synname, synobjschema, synobjname FROM pg_synonym
+  WHERE synname LIKE 'sys__' ORDER BY synname;
+ synname | synobjschema | synobjname 
+---------+--------------+------------
+ sys_1   | syn_app      | log
+ sys_2   | syn_app      | lower
+ sys_3   | syn_app      | log
+ sys_4   | pg_catalog   | upper
+ sys_5   | sys          | dual
+ sys_6   | pg_catalog   | log
+ sys_7   | pg_catalog   | pg_class
+(7 rows)
+
+INSERT INTO sys_1 VALUES ('hello');
+SELECT * FROM sys_3;
+  msg  
+-------
+ hello
+(1 row)
+
+SELECT sys_2 FROM sys_5;
+ sys_2 
+-------
+ 1
+(1 row)
+
+DROP PUBLIC SYNONYM sys_3;
+DROP TABLE syn_app.log;
+--
+-- PostgreSQL mode knows no synonyms
+--
+SET ivorysql.compatible_mode TO pg;
+SELECT * FROM emp;
+ERROR:  relation "emp" does not exist
+LINE 1: SELECT * FROM emp;
+                      ^
+SELECT * FROM syn_pub;
+ERROR:  relation "syn_pub" does not exist
+LINE 1: SELECT * FROM syn_pub;
+                      ^
+CREATE SYNONYM pg_syn FOR syn_hr.emp;
+ERROR:  syntax error at or near "SYNONYM"
+LINE 1: CREATE SYNONYM pg_syn FOR syn_hr.emp;
+               ^
+DROP SYNONYM emp;
+ERROR:  syntax error at or near "SYNONYM"
+LINE 1: DROP SYNONYM emp;
+             ^
+CREATE TABLE emp (a int);
+ERROR:  name "emp" is already used by an existing object
+DETAIL:  There is a synonym of this name in schema "syn_app".
+SET ivorysql.compatible_mode TO oracle;
+SELECT count(*) FROM emp;
+ count 
+-------
+     5
+(1 row)
+
+--
+-- Clean up
+--
+SET client_min_messages TO warning;
+RESET search_path;
+DROP PUBLIC SYNONYM syn_pub;
+DROP PUBLIC SYNONYM syn_pkg;
+DROP SCHEMA syn_app CASCADE;
+DROP SCHEMA syn_hr CASCADE;
+SELECT count(*) FROM pg_synonym WHERE synobjschema <> 'sys';
+ count 
+-------
+     0
+(1 row)
+
+DROP ROLE regress_syn_owner;
+DROP ROLE regress_syn_app;
+DROP ROLE regress_syn_other;

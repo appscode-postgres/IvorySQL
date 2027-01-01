@@ -8,6 +8,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/fe_utils/string_utils.c
  *
@@ -20,6 +21,9 @@
 #include "common/keywords.h"
 #include "fe_utils/string_utils.h"
 #include "mb/pg_wchar.h"
+
+#include "oracle_fe_utils/ora_string_utils.h"
+#include "oracle_parser/ora_keywords.h"
 
 static PQExpBuffer defaultGetLocalPQExpBuffer(void);
 
@@ -100,11 +104,15 @@ getFmtEncoding(void)
 const char *
 fmtIdEnc(const char *rawid, int encoding)
 {
-	PQExpBuffer id_return = getLocalPQExpBuffer();
-
+	PQExpBuffer id_return;
 	const char *cp;
 	bool		need_quotes = false;
 	size_t		remaining = strlen(rawid);
+
+	if (DB_ORACLE == db_mode)
+		return ora_fmtId(rawid);
+
+	id_return = getLocalPQExpBuffer();
 
 	/*
 	 * These checks need to match the identifier production in scan.l. Don't

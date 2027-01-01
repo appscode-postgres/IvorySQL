@@ -47,10 +47,20 @@
 #include "utils/acl.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
 #include "utils/jsonfuncs.h"
 #include "utils/jsonpath.h"
 #include "utils/lsyscache.h"
 #include "utils/typcache.h"
+#include "commands/proclang.h"
+#include "utils/guc.h"
+#include "utils/ora_compatible.h"
+#include "executor/spi.h"
+#include "utils/syscache.h"
+#include "parser/parse_package.h"
+#include "parser/parse_param.h"
+#include "oracle_parser/ora_with_function.h"
+
 
 
 typedef struct ExprSetupInfo
@@ -66,7 +76,17 @@ typedef struct ExprSetupInfo
 	AttrNumber	last_new;
 	/* MULTIEXPR SubPlan nodes appearing in the expression: */
 	List	   *multiexpr_subplans;
+	/* FuncExprs for Oracle's sequence.NEXTVAL and sequence.CURRVAL: */
+	List	   *sequence_refs;
 } ExprSetupInfo;
+
+/* Where the value of a sequence for the current row is stored */
+typedef struct SequenceValue
+{
+	Oid			seqid;
+	Datum		value;
+	bool		isnull;
+} SequenceValue;
 
 static void ExecReadyExpr(ExprState *state);
 static void ExecInitExprRec(Expr *node, ExprState *state,
@@ -79,6 +99,8 @@ static void ExecInitSubPlanExpr(SubPlan *subplan,
 								Datum *resv, bool *resnull);
 static void ExecCreateExprSetupSteps(ExprState *state, Node *node);
 static void ExecPushExprSetupSteps(ExprState *state, ExprSetupInfo *info);
+static void ExecPushSequenceSteps(ExprState *state, List *sequence_refs);
+static SequenceValue *find_sequence_value(ExprState *state, Oid seqid);
 static bool expr_setup_walker(Node *node, ExprSetupInfo *info);
 static bool ExecComputeSlotInfo(ExprState *state, ExprEvalStep *op);
 static void ExecInitWholeRowVar(ExprEvalStep *scratch, Var *variable,
@@ -96,6 +118,9 @@ static void ExecBuildAggTransCall(ExprState *state, AggState *aggstate,
 								  FunctionCallInfo fcinfo, AggStatePerTrans pertrans,
 								  int transno, int setno, int setoff, bool ishash,
 								  bool nullcheck);
+static void ExecInitFuncWithOutParams(Expr *node, ExprState *state,
+									  Datum *resvalue, bool *resnull);
+
 static void ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 							 Datum *resv, bool *resnull,
 							 ExprEvalStep *scratch);
@@ -1139,6 +1164,15 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					if (wfunc->winagg)
 						winstate->numaggs++;
 
+					/* an Agg node will evaluate the arguments of these */
+					if (wfunc->winaggkind)
+					{
+						scratch.opcode = EEOP_WINDOW_FUNC;
+						scratch.d.window_func.wfstate = wfstate;
+						ExprEvalPushStep(state, &scratch);
+						break;
+					}
+
 					/* for now initialize agg using old style expressions */
 					wfstate->args = ExecInitExprList(wfunc->args,
 													 state->parent);
@@ -1193,10 +1227,28 @@ ExecInitExprRec(Expr *node, ExprState *state,
 			{
 				FuncExpr   *func = (FuncExpr *) node;
 
+				if (state->sequence_values != NIL && IsSequenceRef(func))
+				{
+					SequenceValue *seqval;
+
+					seqval = find_sequence_value(state, SequenceRefOid(func));
+					if (seqval != NULL)
+					{
+						/* this step just reads a value */
+						scratch.opcode = EEOP_CASE_TESTVAL;
+						scratch.d.casetest.value = &seqval->value;
+						scratch.d.casetest.isnull = &seqval->isnull;
+						ExprEvalPushStep(state, &scratch);
+						break;
+					}
+				}
+
 				ExecInitFunc(&scratch, node,
 							 func->args, func->funcid, func->inputcollid,
 							 state);
 				ExprEvalPushStep(state, &scratch);
+
+				ExecInitFuncWithOutParams(node, state, resv, resnull);
 				break;
 			}
 
@@ -2239,6 +2291,9 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				FmgrInfo   *finfo;
 				FunctionCallInfo fcinfo;
 				ListCell   *lc;
+				List	   *null_jumps = NIL;
+				bool		is_oracle = minmaxexpr->op == IS_ORACLE_GREATEST ||
+					minmaxexpr->op == IS_ORACLE_LEAST;
 				int			off;
 
 				/* Look up the btree comparison function for the datatype */
@@ -2284,11 +2339,39 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					ExecInitExprRec(e, state,
 									&scratch.d.minmax.values[off],
 									&scratch.d.minmax.nulls[off]);
+					if (is_oracle)
+					{
+						ExprEvalStep nullcheck = scratch;
+
+						/* Oracle stops evaluating arguments at the first NULL. */
+						nullcheck.opcode = EEOP_JUMP_IF_NULL;
+						nullcheck.resnull = &scratch.d.minmax.nulls[off];
+						nullcheck.d.jump.jumpdone = -1;
+						null_jumps = lappend_int(null_jumps, state->steps_len);
+						ExprEvalPushStep(state, &nullcheck);
+					}
 					off++;
 				}
 
 				/* and push the final comparison */
 				ExprEvalPushStep(state, &scratch);
+				if (is_oracle)
+				{
+					int			endjump;
+
+					/* The normal result skips the NULL-result step. */
+					scratch.opcode = EEOP_JUMP;
+					scratch.d.jump.jumpdone = -1;
+					endjump = state->steps_len;
+					ExprEvalPushStep(state, &scratch);
+					foreach(lc, null_jumps)
+						state->steps[lfirst_int(lc)].d.jump.jumpdone = state->steps_len;
+					scratch.opcode = EEOP_CONST;
+					scratch.d.constval.value = (Datum) 0;
+					scratch.d.constval.isnull = true;
+					ExprEvalPushStep(state, &scratch);
+					state->steps[endjump].d.jump.jumpdone = state->steps_len;
+				}
 				break;
 			}
 
@@ -2633,6 +2716,17 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				break;
 			}
 
+		case T_RownumExpr:
+			{
+				/* Oracle ROWNUM pseudocolumn, the parent has to count rows */
+				if (state->parent)
+					state->parent->uses_rownum = true;
+
+				scratch.opcode = EEOP_ROWNUM;
+				ExprEvalPushStep(state, &scratch);
+				break;
+			}
+
 		case T_ReturningExpr:
 			{
 				ReturningExpr *rexpr = (ReturningExpr *) node;
@@ -2710,12 +2804,30 @@ ExecInitFunc(ExprEvalStep *scratch, Expr *node, List *args, Oid funcid,
 	FunctionCallInfo fcinfo;
 	int			argno;
 	ListCell   *lc;
+	bool		is_subproc_func = false;
+	bool		is_with_func = false;
 
-	/* Check permission to call function */
-	aclresult = object_aclcheck(ProcedureRelationId, funcid, GetUserId(), ACL_EXECUTE);
-	if (aclresult != ACLCHECK_OK)
-		aclcheck_error(aclresult, OBJECT_FUNCTION, get_func_name(funcid));
-	InvokeFunctionExecuteHook(funcid);
+	if (nodeTag(node) == T_FuncExpr)
+	{
+		FuncExpr   *funcexpr = (FuncExpr *) node;
+
+		if (funcexpr->function_from == FUNC_FROM_WITH_CLAUSE)
+			is_with_func = true;
+		else if (!FUNC_EXPR_FROM_PG_PROC(funcexpr->function_from))
+			is_subproc_func = true;
+	}
+
+	if (!is_subproc_func && !is_with_func)
+	{
+		/* Verify EXECUTE privilege before invoking the function. */
+		aclresult = object_aclcheck(ProcedureRelationId, funcid, GetUserId(), ACL_EXECUTE);
+		if (aclresult != ACLCHECK_OK)
+			aclcheck_error(aclresult, OBJECT_FUNCTION, get_func_name(funcid));
+		InvokeFunctionExecuteHook(funcid);
+	}
+	else if (is_subproc_func &&
+			 FUNC_EXPR_FROM_PACKAGE(((FuncExpr *) node)->function_from))
+		CheckPackageExecute(((FuncExpr *) node)->pkgoid);
 
 	/*
 	 * Safety check on nargs.  Under normal circumstances this should never
@@ -2738,7 +2850,42 @@ ExecInitFunc(ExprEvalStep *scratch, Expr *node, List *args, Oid funcid,
 	fcinfo = scratch->d.func.fcinfo_data;
 
 	/* Set up the primary fmgr lookup information */
-	fmgr_info(funcid, flinfo);
+	if (is_with_func)
+	{
+		/*
+		 * WITH-clause inline functions dispatch through the plisql call
+		 * handler.  fn_oid stores the function's index within the WITH clause
+		 * (not a real pg_proc OID), and fn_extra stores the query EState so
+		 * the handler can find/build the WithFuncContainer.
+		 *
+		 * We must store the EState of the outermost query that owns the WITH
+		 * clause, NOT the EState of any intermediate SPI execution.
+		 * plisql_active_with_func_estate (set by plisql_call_handler before
+		 * invoking each WITH function) always points to the correct EState, so
+		 * use it whenever it is available.  The fallback via state->parent->state
+		 * handles the initial call from the outer query before any WITH function
+		 * has started executing.
+		 */
+		EState	   *qstate;
+
+		if (plisql_active_with_func_estate != NULL)
+			qstate = plisql_active_with_func_estate;
+		else if (state->parent && state->parent->state)
+			qstate = state->parent->state;
+		else
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("cannot execute WITH clause function outside a query")));
+		fmgr_subproc_info_cxt(funcid, flinfo, CurrentMemoryContext);
+		flinfo->fn_extra = qstate;	/* override: EState, not NULL */
+	}
+	else if (is_subproc_func)
+	{
+		fmgr_subproc_info_cxt(funcid, flinfo, CurrentMemoryContext);
+		flinfo->fn_retset = ((FuncExpr *) node)->funcretset;
+	}
+	else
+		fmgr_info(funcid, flinfo);
 	fmgr_info_set_expr((Node *) node, flinfo);
 
 	/* Initialize function call parameter structure too */
@@ -2919,6 +3066,9 @@ ExecPushExprSetupSteps(ExprState *state, ExprSetupInfo *info)
 	scratch.resvalue = NULL;
 	scratch.resnull = NULL;
 
+	if (info->sequence_refs != NIL)
+		ExecPushSequenceSteps(state, info->sequence_refs);
+
 	/*
 	 * Add steps deforming the ExprState's inner/outer/scan/old/new slots as
 	 * much as required by any Vars appearing in the expression.
@@ -2994,6 +3144,103 @@ ExecPushExprSetupSteps(ExprState *state, ExprSetupInfo *info)
 }
 
 /*
+ * Add steps that fetch the next value of sequences used more than once
+ *
+ * In Oracle, all references to sequence.NEXTVAL in a row get the same value,
+ * and so does sequence.CURRVAL.  So if there are several, advance the sequence
+ * before anything else is evaluated, and let ExecInitExprRec() replace each
+ * reference by that value.
+ */
+static void
+ExecPushSequenceSteps(ExprState *state, List *sequence_refs)
+{
+	foreach_node(FuncExpr, func, sequence_refs)
+	{
+		Oid			seqid = SequenceRefOid(func);
+		int			nrefs = 0;
+		SequenceValue *seqval;
+
+		if (func->funcid != F_NEXTVAL || find_sequence_value(state, seqid))
+			continue;
+
+		foreach_node(FuncExpr, other, sequence_refs)
+		{
+			if (SequenceRefOid(other) == seqid)
+				nrefs++;
+		}
+		if (nrefs < 2)
+			continue;
+
+		seqval = palloc0_object(SequenceValue);
+		seqval->seqid = seqid;
+		ExecInitExprRec((Expr *) func, state, &seqval->value, &seqval->isnull);
+		state->sequence_values = lappend(state->sequence_values, seqval);
+	}
+}
+
+/*
+ * Find the value that ExecPushSequenceSteps() provides for a sequence, or NULL
+ */
+static SequenceValue *
+find_sequence_value(ExprState *state, Oid seqid)
+{
+	foreach_ptr(SequenceValue, seqval, state->sequence_values)
+	{
+		if (seqval->seqid == seqid)
+			return seqval;
+	}
+
+	return NULL;
+}
+
+/*
+ * ExecInitValuesRow: initialize the expressions of a row of a VALUES list
+ *
+ * This is like ExecInitExprList, but references to a sequence share a value.
+ * The expressions must be evaluated in the order of the list, because the
+ * first one advances the sequences.
+ */
+List *
+ExecInitValuesRow(List *nodes, PlanState *parent)
+{
+	List	   *result = NIL;
+	List	   *sequence_values = NIL;
+	ExprSetupInfo info = {0};
+	ListCell   *lc;
+
+	expr_setup_walker((Node *) nodes, &info);
+	if (list_length(info.sequence_refs) < 2)
+		return ExecInitExprList(nodes, parent);
+
+	foreach(lc, nodes)
+	{
+		Expr	   *e = lfirst(lc);
+		ExprState  *state = makeNode(ExprState);
+		ExprEvalStep scratch = {0};
+
+		state->expr = e;
+		state->parent = parent;
+		if (lc == list_head(nodes))
+		{
+			ExecPushSequenceSteps(state, info.sequence_refs);
+			sequence_values = state->sequence_values;
+		}
+		state->sequence_values = sequence_values;
+
+		ExecCreateExprSetupSteps(state, (Node *) e);
+		ExecInitExprRec(e, state, &state->resvalue, &state->resnull);
+
+		scratch.opcode = EEOP_DONE_RETURN;
+		ExprEvalPushStep(state, &scratch);
+		ExecReadyExpr(state);
+
+		result = lappend(result, state);
+	}
+
+	return result;
+}
+
+/*
  * expr_setup_walker: expression walker for ExecCreateExprSetupSteps
  */
 static bool
@@ -3045,6 +3292,10 @@ expr_setup_walker(Node *node, ExprSetupInfo *info)
 			info->multiexpr_subplans = lappend(info->multiexpr_subplans,
 											   subplan);
 	}
+
+	/* And all references to sequence pseudocolumns */
+	if (IsA(node, FuncExpr) && IsSequenceRef((FuncExpr *) node))
+		info->sequence_refs = lappend(info->sequence_refs, node);
 
 	/*
 	 * Don't examine the arguments or filters of Aggrefs or WindowFuncs,
@@ -3245,7 +3496,8 @@ ExecInitWholeRowVar(ExprEvalStep *scratch, Var *variable, ExprState *state)
 			if (junk_filter_needed)
 			{
 				scratch->d.wholerow.junkFilter =
-					ExecInitJunkFilter(subplan->plan->targetlist,
+					ExecInitJunkFilterWithRowId(subplan->plan->targetlist,
+									   ExecGetResultType(subplan)->tdhasrowid,
 									   ExecInitExtraTupleSlot(parent->state, NULL,
 															  &TTSOpsVirtual));
 			}
@@ -3888,7 +4140,8 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 			}
 			Assert(pertrans->numTransInputs == argno);
 		}
-		else if (pertrans->numInputs == 1 && pertrans->numSortCols == 1)
+		else if (pertrans->numInputs == 1 && pertrans->numSortCols == 1 &&
+					 pertrans->numKeepCols == 0)
 		{
 			/*
 			 * Non-presorted DISTINCT and/or ORDER BY case, with a single
@@ -3933,9 +4186,11 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 		/*
 		 * For a strict transfn, nothing happens when there's a NULL input; we
 		 * just keep the prior transValue. This is true for both plain and
-		 * sorted/distinct aggregates.
+		 * sorted/distinct aggregates.  With KEEP, however, a row can be the
+		 * first one even if the input is NULL, so we need it for the sort.
 		 */
-		if (trans_fcinfo->flinfo->fn_strict && pertrans->numTransInputs > 0)
+		if (trans_fcinfo->flinfo->fn_strict && pertrans->numTransInputs > 0 &&
+			pertrans->numKeepCols == 0)
 		{
 			if (strictnulls)
 				scratch.opcode = EEOP_AGG_STRICT_INPUT_CHECK_NULLS;
@@ -4137,7 +4392,8 @@ ExecBuildAggTransCall(ExprState *state, AggState *aggstate,
 				scratch->opcode = EEOP_AGG_PLAIN_TRANS_BYREF;
 		}
 	}
-	else if (pertrans->numInputs == 1 && pertrans->numSortCols == 1)
+	else if (pertrans->numInputs == 1 && pertrans->numSortCols == 1 &&
+				 pertrans->numKeepCols == 0)
 		scratch->opcode = EEOP_AGG_ORDERED_TRANS_DATUM;
 	else
 		scratch->opcode = EEOP_AGG_ORDERED_TRANS_TUPLE;
@@ -5101,4 +5357,181 @@ ExecInitJsonCoercion(ExprState *state, JsonReturning *returning,
 	scratch.d.jsonexpr_coercion.exists_check_domain = exists_coerce &&
 		DomainHasConstraints(returning->typid, NULL);
 	ExprEvalPushStep(state, &scratch);
+}
+
+/*
+ * ExecInitFuncWithOutParams
+ * Init function that has OUT parameters
+ */
+static void
+ExecInitFuncWithOutParams(Expr *node, ExprState *state,
+						  Datum *resvalue, bool *resnull)
+{
+	if (compatible_db == ORA_PARSER)
+	{
+		FuncExpr   *funcexpr = (FuncExpr *) node;
+		Oid			funcOid = funcexpr->funcid;
+		HeapTuple	func_tuple = NULL;
+		Oid		   *argtypes = NULL;
+		char	  **argnames = NULL;
+		char	   *argmodes = NULL;
+		int			i = 0;
+		int			num_out_args = 0;
+		int			num_all_args = 0;
+		Oid			rettype;
+		char	   *funcname = NULL;
+
+		if (FUNC_EXPR_FROM_PG_PROC(funcexpr->function_from))
+		{
+			func_tuple = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcOid));
+
+			if (!HeapTupleIsValid(func_tuple))
+				return;
+
+			if (((Form_pg_proc) GETSTRUCT(func_tuple))->prokind != PROKIND_FUNCTION ||
+				LANG_PLISQL_OID != ((Form_pg_proc) GETSTRUCT(func_tuple))->prolang)
+			{
+				ReleaseSysCache(func_tuple);
+				return;
+			}
+
+			/*
+			 * Get the argument names and modes
+			 */
+			num_all_args = get_func_arg_info(func_tuple, &argtypes,
+								&argnames, &argmodes);
+			rettype = get_func_real_rettype(func_tuple);
+			funcname = NameStr(((Form_pg_proc) GETSTRUCT(func_tuple))->proname);
+		}
+		else if (funcexpr->function_from == FUNC_FROM_WITH_CLAUSE)
+		{
+			/* WITH-clause inline functions have no OUT params */
+			return;
+		}
+		else
+		{
+			/* skip procedure */
+			if (get_subproc_kind(funcexpr) != PROKIND_FUNCTION)
+				return;
+			num_all_args = get_subproc_arg_info(funcexpr, &argtypes,
+										&argnames, &argmodes);
+			rettype = funcexpr->funcresulttype;
+			funcname = get_internal_function_name(funcexpr);
+		}
+
+		num_out_args = 0;
+		for (i = 0; i < num_all_args; i++)
+		{
+			if (argmodes &&
+				(argmodes[i] == PROARGMODE_INOUT ||
+				 argmodes[i] == PROARGMODE_OUT))
+				num_out_args++;
+		}
+
+		if (num_out_args > 0)
+		{
+			ListCell   *lc;
+
+			if (SPI_get_connected() >= 0)
+			{
+				ExprEvalStep scratch = {0};
+				ParamListInfo params = NULL;
+				int			nout = 0;
+				int		   *paramids = NULL;
+
+				if (state->ext_params &&
+					state->ext_params->outparamSetup)
+					params = state->ext_params;
+				else if (state->parent &&
+						 state->parent->state)
+					params = state->parent->state->es_param_list_info;
+
+				if (!params || !params->outparamSetup)
+				{
+					if (FUNC_EXPR_FROM_PG_PROC(funcexpr->function_from))
+						ReleaseSysCache(func_tuple);
+					if (!allow_out_parameter_const)
+						ereport(ERROR,
+								(errcode(ERRCODE_DATA_EXCEPTION),
+								 errmsg("OUT or IN OUT arguments of the function %s must be variables",
+										funcname)));
+					return;
+				}
+
+				paramids = palloc0(sizeof(int) * num_out_args);
+				MemSet(paramids, -1, sizeof(int) * num_out_args);
+
+				i = 0;
+				foreach(lc, funcexpr->args)
+				{
+					Node	   *arg = (Node *) lfirst(lc);
+
+					if (argmodes[i] == PROARGMODE_OUT ||
+						argmodes[i] == PROARGMODE_INOUT)
+					{
+						arg = ParseParamVariable(arg);
+
+						if (!IsA(arg, Param))
+						{
+							if (!allow_out_parameter_const)
+								ereport(ERROR,
+										(errcode(ERRCODE_DATA_EXCEPTION),
+										 errmsg("OUT or IN OUT arguments of the function %s must be variables ",
+												funcname)));
+						}
+						else
+							paramids[nout++] = ((Param *) arg)->paramid - 1;
+					}
+
+					i++;
+				}
+
+				scratch.opcode = EEOP_OUT_PARAM_CALLBACK;
+				scratch.resvalue = resvalue;
+				scratch.resnull = resnull;
+
+				scratch.d.out_params.paramids = paramids;
+				scratch.d.out_params.nout = nout;
+				scratch.d.out_params.rettype = rettype;
+
+				scratch.d.out_params.pestate = params->paramFetchArg;
+				params->outparamSetup(&scratch);
+				ExprEvalPushStep(state, &scratch);
+			}
+			else
+			{
+				/*
+				 * a funciton in SQL, not in psql, is called. If
+				 * allow_out_parameter_const is false, the out parameter of
+				 * the function must be variable. Else if
+				 * allow_out_parameter_const is true, the out parameter of the
+				 * function can be const.
+				 */
+				i = 0;
+				foreach(lc, funcexpr->args)
+				{
+					Node	   *arg = (Node *) lfirst(lc);
+
+					if (argmodes[i] == PROARGMODE_OUT ||
+						argmodes[i] == PROARGMODE_INOUT)
+					{
+						arg = ParseParamVariable(arg);
+
+						if (!IsA(arg, Param) && !allow_out_parameter_const)
+							ereport(ERROR,
+									(errcode(ERRCODE_DATA_EXCEPTION),
+									 errmsg("OUT or IN OUT arguments of the function %s must be variables ",
+											funcname)));
+					}
+
+					i++;
+				}
+			}
+		}
+		
+		if (FUNC_EXPR_FROM_PG_PROC(funcexpr->function_from))
+			ReleaseSysCache(func_tuple);
+	}
+
+	return;
 }

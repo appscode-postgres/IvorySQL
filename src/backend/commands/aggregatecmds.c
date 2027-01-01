@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -300,6 +301,8 @@ DefineAggregate(ParseState *pstate,
 		 * 'em).  We share functioncmds.c's code for processing them.
 		 */
 		Oid			requiredResultType;
+		ArrayType	*parametertypeNames;
+
 
 		if (baseType != NULL)
 			ereport(ERROR,
@@ -319,7 +322,11 @@ DefineAggregate(ParseState *pstate,
 										  NULL,
 										  &parameterDefaults,
 										  &variadicArgType,
-										  &requiredResultType);
+										  &requiredResultType,
+										  &parametertypeNames); 
+		if (parametertypeNames != NULL)
+			elog(ERROR, "aggreate function doesn't support package'type as argtype");
+
 		/* Parameter defaults are not currently allowed by the grammar */
 		Assert(parameterDefaults == NIL);
 		/* There shouldn't have been any OUT parameters, either */

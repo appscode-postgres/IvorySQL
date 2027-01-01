@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -34,6 +35,7 @@
 #include "access/parallel.h"
 #include "access/printtup.h"
 #include "access/xact.h"
+#include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
 #include "commands/async.h"
 #include "commands/event_trigger.h"
@@ -51,6 +53,7 @@
 #include "nodes/print.h"
 #include "optimizer/optimizer.h"
 #include "parser/analyze.h"
+#include "parser/parse_ora_raw.h"
 #include "parser/parser.h"
 #include "pg_trace.h"
 #include "pgstat.h"
@@ -77,14 +80,19 @@
 #include "tcop/pquery.h"
 #include "tcop/tcopprot.h"
 #include "tcop/utility.h"
+#include "utils/guc.h"
 #include "utils/guc_hooks.h"
 #include "utils/injection_point.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
+#include "utils/ora_lob.h"
+#include "utils/ora_raw.h"
 #include "utils/ps_status.h"
 #include "utils/snapmgr.h"
 #include "utils/timeout.h"
 #include "utils/timestamp.h"
+#include "parser/parse_param.h"
 #include "utils/varlena.h"
 
 /* ----------------
@@ -198,6 +206,7 @@ static void report_recovery_conflict(RecoveryConflictReason reason);
 static void log_disconnections(int code, Datum arg);
 static void enable_statement_timeout(void);
 static void disable_statement_timeout(void);
+static void InitIvorysql(void);
 
 
 /* ----------------------------------------------------------------
@@ -1021,6 +1030,20 @@ pg_plan_queries(List *querytrees, const char *query_string, int cursorOptions,
 
 
 /*
+ * Note in the statements of a client whether it wants references to LOBs.  It
+ * is done here, because a prepared statement must not change its result when
+ * it's planned again, and other statements must not have them.
+ */
+static void
+request_lob_references(List *parsetree_list)
+{
+	if (!ora_lob_references || compatible_db != ORA_PARSER)
+		return;
+	foreach_node(RawStmt, parsetree, parsetree_list)
+		parsetree->lob_references = ORA_LOB_REFERENCES_CLIENT;
+}
+
+/*
  * exec_simple_query
  *
  * Execute a "simple Query" protocol message.
@@ -1036,6 +1059,9 @@ exec_simple_query(const char *query_string)
 	bool		was_logged = false;
 	bool		use_implicit_block;
 	char		msec_str[32];
+	/* anonymous block supports out parameters */
+	ParamListInfo	params = NULL;
+	Oid			*paramtypes = NULL;
 
 	/*
 	 * Report query to various monitoring facilities.
@@ -1080,6 +1106,7 @@ exec_simple_query(const char *query_string)
 	 * we are in aborted transaction state!)
 	 */
 	parsetree_list = pg_parse_query(query_string);
+	request_lob_references(parsetree_list);
 
 	/* Log immediately if dictated by log_statement */
 	if (check_log_statement(parsetree_list))
@@ -1107,6 +1134,52 @@ exec_simple_query(const char *query_string)
 	use_implicit_block = (list_length(parsetree_list) > 1);
 
 	/*
+	 * Anonymous block wthi OUT parameters
+	 */
+	if (list_length(parsetree_list) == 1)
+	{
+		Node *node = (Node *) linitial(parsetree_list);
+		ParamListInfo paramsinfo;
+
+		if (node->type == T_RawStmt &&
+			((RawStmt *) node)->stmt->type == T_DoStmt &&
+			((DoStmt *)(((RawStmt *) node)->stmt))->paramsmode != NIL)
+		{
+			DoStmt *dostmt = (DoStmt *)(((RawStmt *) node)->stmt);
+			int	i = 0;
+			int	nargs;
+
+			nargs = list_length(dostmt->paramsmode);
+
+			paramsinfo = (ParamListInfo) palloc(offsetof(ParamListInfoData, params) +
+								nargs * sizeof(ParamExternData));
+			paramtypes = (Oid *) palloc(nargs * sizeof(Oid));
+
+			paramsinfo->paramFetchArg = NULL;
+			paramsinfo->paramFetch = NULL;
+			paramsinfo->parserSetupArg = NULL;
+			paramsinfo->parserSetup = NULL;
+			paramsinfo->numParams = nargs;
+			paramsinfo->haveout = true;
+			paramsinfo->outctext = NULL;
+			paramsinfo->paramnames = NULL;
+
+			for (i = 0; i < nargs; i++)
+			{
+				paramsinfo->params[i].isnull = true;
+				paramsinfo->params[i].pflags = PARAM_FLAG_OUT;
+				paramsinfo->params[i].ptype = 23;
+				paramsinfo->params[i].value = (Datum) 0;
+				paramtypes[i] = 23;
+				paramsinfo->params[i].pmode = 'o';
+				paramsinfo->params[i].ptypmod = -1;
+			}
+
+			params = paramsinfo;
+		}
+	}
+
+	/*
 	 * Run through the raw parsetree(s) and process each one.
 	 */
 	foreach(parsetree_item, parsetree_list)
@@ -1123,6 +1196,12 @@ exec_simple_query(const char *query_string)
 		int16		format;
 		const char *cmdtagname;
 		size_t		cmdtaglen;
+
+		if (parsetree->stmt->type == T_CallStmt &&
+			((CallStmt *) parsetree->stmt)->callinto != NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+					 errmsg("Simple query protocol does not support CALL INTO stmt")));
 
 		pgstat_report_query_id(0, true);
 		pgstat_report_plan_id(0, true);
@@ -1203,11 +1282,15 @@ exec_simple_query(const char *query_string)
 		else
 			oldcontext = MemoryContextSwitchTo(MessageContext);
 
-		querytree_list = pg_analyze_and_rewrite_fixedparams(parsetree, query_string,
-															NULL, 0, NULL);
+		if (params != NULL)
+			querytree_list = pg_analyze_and_rewrite_fixedparams(parsetree, query_string,
+									paramtypes, params->numParams, NULL);
+		else
+			querytree_list = pg_analyze_and_rewrite_fixedparams(parsetree, query_string, 
+									NULL, 0, NULL);
 
 		plantree_list = pg_plan_queries(querytree_list, query_string,
-										CURSOR_OPT_PARALLEL_OK, NULL);
+										CURSOR_OPT_PARALLEL_OK, params);
 
 		/*
 		 * Done with the snapshot used for parsing/planning.
@@ -1248,7 +1331,7 @@ exec_simple_query(const char *query_string)
 		/*
 		 * Start the portal.  No parameters here.
 		 */
-		PortalStart(portal, NULL, 0, InvalidSnapshot);
+		PortalStart(portal, params, 0, InvalidSnapshot);
 
 		/*
 		 * Select the appropriate output format: text unless we are doing a
@@ -1417,6 +1500,11 @@ exec_parse_message(const char *query_string,	/* string to execute */
 	bool		is_named;
 	bool		save_log_statement_stats = log_statement_stats;
 	char		msec_str[32];
+	int			numSpecified = numParams;
+	char	   *paramModes = palloc0(sizeof(char) * numParams);
+
+	/* get the parameter type mode */
+	GetParamMode(paramTypes, numParams, paramModes);
 
 	/*
 	 * Report query to various monitoring facilities.
@@ -1478,7 +1566,26 @@ exec_parse_message(const char *query_string,	/* string to execute */
 	 * Do basic parsing of the query or queries (this should be safe even if
 	 * we are in aborted transaction state!)
 	 */
-	parsetree_list = pg_parse_query(query_string);
+	if (compatible_db== ORA_PARSER)
+	{
+		OraParamScope scope;
+
+		EnterOraParamScope(&scope, CurrentMemoryContext);
+		PG_TRY();
+		{
+			parsetree_list = pg_parse_query(query_string);
+		}
+		PG_FINALLY();
+		{
+			CurrentOraParamScope = scope.prev;
+		}
+		PG_END_TRY();
+	}
+	else
+	{
+		parsetree_list = pg_parse_query(query_string);
+	}
+	request_lob_references(parsetree_list);
 
 	/*
 	 * We only allow a single user statement in a prepared statement. This is
@@ -1552,6 +1659,16 @@ exec_parse_message(const char *query_string,	/* string to execute */
 	}
 
 	/*
+	 * Parse analysis adds the parameters whose types the client has not
+	 * specified.  These are input parameters.
+	 */
+	if (numParams > numSpecified)
+	{
+		paramModes = repalloc_array(paramModes, char, numParams);
+		memset(paramModes + numSpecified, PROARGMODE_IN, numParams - numSpecified);
+	}
+
+	/*
 	 * CachedPlanSource must be a direct child of MessageContext before we
 	 * reparent unnamed_stmt_context under it, else we have a disconnected
 	 * circular subgraph.  Klugy, but less so than flipping contexts even more
@@ -1565,6 +1682,7 @@ exec_parse_message(const char *query_string,	/* string to execute */
 					   querytree_list,
 					   unnamed_stmt_context,
 					   paramTypes,
+					   paramModes,
 					   numParams,
 					   NULL,
 					   NULL,
@@ -1658,6 +1776,8 @@ exec_bind_message(StringInfo input_message)
 	char		msec_str[32];
 	ParamsErrorCbData params_data;
 	ErrorContextCallback params_errcxt;
+	List		*dostmt_modes = NIL;
+	List		*dostmt_plength = NIL;
 	ListCell   *lc;
 
 	/* Get the fixed part of the message */
@@ -1805,6 +1925,19 @@ exec_bind_message(StringInfo input_message)
 		snapshot_set = true;
 	}
 
+	/* anonymous block with OUT parameters */
+	if (psrc->raw_parse_tree != NULL &&
+		nodeTag(psrc->raw_parse_tree) == T_RawStmt &&
+		nodeTag((RawStmt *)(psrc->raw_parse_tree)->stmt) == T_DoStmt &&
+		((DoStmt *)(((RawStmt *) psrc->raw_parse_tree)->stmt))->paramsmode != NIL)
+	{
+		DoStmt *dostmt = (DoStmt *)((RawStmt *)(psrc->raw_parse_tree)->stmt);
+		dostmt_modes = dostmt->paramsmode;
+
+		if (dostmt->paramslen)
+			dostmt_plength = dostmt->paramslen;
+	}
+
 	/*
 	 * Fetch parameters, if any, and store in the portal's memory context.
 	 */
@@ -1826,6 +1959,15 @@ exec_bind_message(StringInfo input_message)
 		error_context_stack = &params_errcxt;
 
 		params = makeParamList(numParams);
+		
+		if (dostmt_modes != NIL && list_length(dostmt_modes) != numParams)
+		{
+			elog(ERROR, "number of parameters modes isn't same as of params");
+		}
+
+		/* Validate parameter length list length matches parameter count */
+		if (dostmt_plength != NIL && list_length(dostmt_plength) != numParams)
+			elog(ERROR, "the specified parameter length list does not match the number of parameters");
 
 		for (int paramno = 0; paramno < numParams; paramno++)
 		{
@@ -1836,9 +1978,41 @@ exec_bind_message(StringInfo input_message)
 			StringInfoData pbuf;
 			char		csave;
 			int16		pformat;
+			char		pmode = psrc->param_modes[paramno];
 
 			one_param_data.paramno = paramno;
 			one_param_data.paramval = NULL;
+
+			if (dostmt_modes != NIL)
+			{
+				DefElem *def = (DefElem *) list_nth(dostmt_modes, paramno);
+
+				/* process paramname */
+				if (def->defname != NULL)
+				{
+					if (params->paramnames == NULL)
+					{
+						params->paramnames = palloc0(sizeof(char *) * numParams);
+					}
+
+					params->paramnames[paramno] = pstrdup(def->defname);
+				}
+
+				if (pg_strcasecmp(strVal(def->arg), "inout") == 0)
+				{
+					if (!params->haveout)
+					{
+						params->haveout = true;
+					}
+				}
+				else if (pg_strcasecmp(strVal(def->arg), "out") == 0)
+				{
+					if (!params->haveout)
+					{
+						params->haveout = true;
+					}
+				}
+			}
 
 			plength = pq_getmsgint(input_message, 4);
 			isNull = (plength == -1);
@@ -1854,10 +2028,22 @@ exec_bind_message(StringInfo input_message)
 				 * add a trailing NUL which is required for the input function
 				 * call.
 				 */
-				pvalue = unconstify(char *, pq_getmsgbytes(input_message, plength));
-				csave = pvalue[plength];
-				pvalue[plength] = '\0';
-				initReadOnlyStringInfo(&pbuf, pvalue, plength);
+				if (compatible_db == ORA_PARSER &&
+					enable_emptystring_to_NULL &&
+					plength == 0)
+				{
+					pbuf.data = NULL;		/* keep compiler quiet */
+					csave = 0;
+					isNull = true;
+					plength = -1;
+				}
+				else
+				{
+					pvalue = unconstify(char *, pq_getmsgbytes(input_message, plength));
+					csave = pvalue[plength];
+					pvalue[plength] = '\0';
+					initReadOnlyStringInfo(&pbuf, pvalue, plength);
+				}
 			}
 			else
 			{
@@ -1871,6 +2057,18 @@ exec_bind_message(StringInfo input_message)
 				pformat = pformats[0];
 			else
 				pformat = 0;	/* default = text */
+
+			if (compatible_db == ORA_PARSER &&
+				pmode == 'o')
+			{
+				/* virtual type awalys has null value */
+				params->params[paramno].isnull = true;
+				params->params[paramno].value = (Datum) 0;
+				params->params[paramno].pflags |= PARAM_FLAG_OUT;
+				params->params[paramno].pmode = pmode;
+				params->params[paramno].ptype = ptype;
+				continue;
+			}
 
 			if (pformat == 0)	/* text mode */
 			{
@@ -1888,6 +2086,13 @@ exec_bind_message(StringInfo input_message)
 					pstring = NULL;
 				else
 					pstring = pg_client_to_server(pbuf.data, plength);
+
+				/* RAW and BLOB have hexadecimal digits in Oracle mode */
+				if (pstring && OidIsValid(OraBinaryType(ptype)))
+				{
+					one_param_data.paramval = pstring;
+					pstring = OraHexToByteaInput(pstring);
+				}
 
 				/* Now we can log the input string in case of error */
 				one_param_data.paramval = pstring;
@@ -1982,6 +2187,30 @@ exec_bind_message(StringInfo input_message)
 			 */
 			params->params[paramno].pflags = PARAM_FLAG_CONST;
 			params->params[paramno].ptype = ptype;
+			params->params[paramno].pmode = pmode;
+
+			if (dostmt_plength != NIL)
+			{
+				Integer *v= NULL;
+
+				v = (Integer *) list_nth(dostmt_plength, paramno);
+
+				switch(ptype)
+				{
+					case ORACHARCHAROID:
+					case ORACHARBYTEOID:
+					case ORAVARCHARCHAROID:
+					case ORAVARCHARBYTEOID:
+						/* Hard-code typmod for Oracle char/varchar types to avoid ArrayType construction */
+						params->params[paramno].ptypmod = intVal(v) + VARHDRSZ;
+						break;
+					default:
+						params->params[paramno].ptypmod = -1;
+						break;
+				}
+			}
+			else
+				params->params[paramno].ptypmod = -1;
 		}
 
 		/* Pop the per-parameter error callback */
@@ -2225,8 +2454,14 @@ exec_execute_message(const char *portal_name, long max_rows)
 	 * context, because that may get deleted if portal contains VACUUM).
 	 */
 	receiver = CreateDestReceiver(dest);
+
 	if (dest == DestRemoteExecute)
+	{
 		SetRemoteDestReceiverParams(receiver, portal);
+
+		if (portalParams != NULL && portalParams->haveout)
+			SetDestSendDescription(receiver);
+	}
 
 	/*
 	 * Ensure we are in a transaction command (this should normally be the
@@ -2773,7 +3008,7 @@ exec_describe_portal_message(const char *portal_name)
 
 	if (portal->tupDesc)
 		SendRowDescriptionMessage(&row_description_buf,
-								  portal->tupDesc,
+								  PortalVisibleTupleDesc(portal),
 								  FetchPortalTargetList(portal),
 								  portal->formats);
 	else
@@ -4187,6 +4422,7 @@ PostgresSingleUserMain(int argc, char *argv[],
 	 */
 	CreateDataDirLockFile(false);
 
+
 	/* read control file (error checking and contains config ) */
 	LocalProcessControlFile(false);
 
@@ -4402,6 +4638,11 @@ PostgresMain(const char *dbname, const char *username)
 		MemoryContextDelete(PostmasterContext);
 		PostmasterContext = NULL;
 	}
+
+	/*
+	 * Initialize backend ivorysql parser
+	 */
+	InitIvorysql();
 
 	SetProcessingMode(NormalProcessing);
 
@@ -5329,4 +5570,27 @@ disable_statement_timeout(void)
 {
 	if (get_timeout_active(STATEMENT_TIMEOUT))
 		disable_timeout(STATEMENT_TIMEOUT, false);
+}
+
+/*
+ * Initialize backend ivorysql parser
+ */
+static void
+InitIvorysql(void)
+{
+	if (MyProcPort)
+	{
+		if (MyProcPort->connmode == 'p')
+		{
+			SetConfigOption("ivorysql.compatible_mode", "pg", PGC_USERSET, PGC_S_OVERRIDE);
+		}
+		else if (MyProcPort->connmode == 'o')
+		{
+			SetConfigOption("ivorysql.compatible_mode", "oracle", PGC_USERSET, PGC_S_OVERRIDE);
+			if (NULL == ora_raw_parser)
+				ereport(ERROR,
+						(errmsg("Invalid Oracle compatibility mode syntax library.")));
+		}
+	}
+
 }

@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -30,8 +31,10 @@
 #include "storage/bufmgr.h"
 #include "storage/procarray.h"
 #include "utils/acl.h"
+#include "utils/guc.h"
 #include "utils/injection_point.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/rel.h"
 #include "utils/rls.h"
 #include "utils/ruleutils.h"
@@ -262,7 +265,21 @@ BuildIndexValueDescription(Relation indexRelation,
 			 */
 			getTypeOutputInfo(indexRelation->rd_opcintype[i],
 							  &foutoid, &typisvarlena);
-			val = OidOutputFunctionCall(foutoid, values[i]);
+
+			/*
+			 * Compatible oracle , pass typmod to output function
+			 */
+			if (ORA_PARSER == compatible_db &&
+				indexRelation->rd_att != NULL &&
+				(TupleDescAttr(indexRelation->rd_att, i)->atttypid == YMINTERVALOID ||
+				 TupleDescAttr(indexRelation->rd_att, i)->atttypid == DSINTERVALOID))
+			{
+				val = OidOutputFunctionCallWithTypmod(foutoid, values[i], TupleDescAttr(indexRelation->rd_att, i)->atttypmod);
+			}
+			else
+			{
+				val = OidOutputFunctionCall(foutoid, values[i]);
+			}
 		}
 
 		if (i > 0)

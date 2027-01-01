@@ -20,6 +20,7 @@ extern "C"
 {
 #endif
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -354,6 +355,11 @@ extern PGconn *PQsetdbLogin(const char *pghost, const char *pgport,
 
 /* close the current connection and free the PGconn data structure */
 extern void PQfinish(PGconn *conn);
+
+extern PGresult *PQexecFinish(PGconn *conn);
+extern bool PQexecStart(PGconn *conn);
+extern int	check_field_number(const PGresult *res, int field_num);
+extern int	check_tuple_field_number(const PGresult *res, int tup_num, int field_num);
 
 /* get info about connection options known to PQconnectdb */
 extern PQconninfoOption *PQconndefaults(void);

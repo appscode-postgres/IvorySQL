@@ -12,6 +12,7 @@
  * Currently this infrastructure is used to share:
  * - typemod registry for ephemeral row-types, i.e. BlessTupleDesc etc.
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  * Portions Copyright (c) 2017-2026, PostgreSQL Global Development Group
  *
  * src/backend/access/common/session.c
@@ -25,6 +26,7 @@
 #include "storage/shm_toc.h"
 #include "utils/memutils.h"
 #include "utils/typcache.h"
+#include "utils/dsa.h"
 
 /* Magic number for per-session DSM TOC. */
 #define SESSION_MAGIC						0xabb0fbc9

@@ -158,6 +158,7 @@ typedef struct TupleDescData
 										 * missing, dropped, or !attbyval
 										 * compact_attrs element. */
 	TupleConstr *constr;		/* constraints, or NULL if none */
+	bool		tdhasrowid;		/* tuples has rowid attribute in its header */
 	/* compact_attrs[N] is the compact metadata of Attribute Number N+1 */
 	CompactAttribute compact_attrs[FLEXIBLE_ARRAY_MEMBER];
 }			TupleDescData;
@@ -208,7 +209,21 @@ TupleDescCompactAttr(TupleDesc tupdesc, int i)
 
 extern TupleDesc CreateTemplateTupleDesc(int natts);
 
+/*
+ * CreateTupleDesc preserves the upstream PostgreSQL signature
+ * (int, Form_pg_attribute *) for source and ABI compatibility with
+ * extensions written against standard PostgreSQL; the resulting tuple
+ * descriptor carries no rowid attribute (tdhasrowid=false).
+ *
+ * IvorySQL exposes the rowid-aware variant under a separate name,
+ * CreateTupleDescWithRowId, so the caller can control the rowid attribute
+ * (Oracle compatibility) and indicate whether the trailing attribute is a
+ * system attribute.  Internal code that needs rowid control should use
+ * the WithRowId variant.
+ */
 extern TupleDesc CreateTupleDesc(int natts, Form_pg_attribute *attrs);
+extern TupleDesc CreateTupleDescWithRowId(int natts, Form_pg_attribute *attrs,
+										  bool tdhasrowid, bool is_sysattr);
 
 extern TupleDesc CreateTupleDescCopy(TupleDesc tupdesc);
 

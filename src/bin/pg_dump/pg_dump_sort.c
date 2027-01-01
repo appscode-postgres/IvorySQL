@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -58,8 +59,10 @@ enum dbObjectTypePriorities
 	PRIO_COLLATION,
 	PRIO_TRANSFORM,
 	PRIO_EXTENSION,
+	PRIO_SYNONYM,				/* before all that may look one up */
 	PRIO_TYPE,					/* used for DO_TYPE and DO_SHELL_TYPE */
 	PRIO_CAST,
+	PRIO_PACKAGE,
 	PRIO_FUNC,
 	PRIO_AGG,
 	PRIO_ACCESS_METHOD,
@@ -76,6 +79,7 @@ enum dbObjectTypePriorities
 	PRIO_TABLE_ATTACH,
 	PRIO_DUMMY_TYPE,
 	PRIO_ATTRDEF,
+	PRIO_PACKAGE_BODY,			/* can refer to any of the above */
 	PRIO_PRE_DATA_BOUNDARY,		/* boundary! */
 	PRIO_TABLE_DATA,
 	PRIO_SEQUENCE_SET,
@@ -108,6 +112,10 @@ static const int dbObjectTypePriority[] =
 	[DO_EXTENSION] = PRIO_EXTENSION,
 	[DO_TYPE] = PRIO_TYPE,
 	[DO_SHELL_TYPE] = PRIO_TYPE,
+	[DO_PACKAGE] = PRIO_PACKAGE,
+	[DO_PACKAGE_BODY] = PRIO_PACKAGE_BODY,
+	[DO_SYNONYM] = PRIO_SYNONYM,
+	[DO_CONTEXT] = PRIO_SYNONYM,
 	[DO_FUNC] = PRIO_FUNC,
 	[DO_AGG] = PRIO_AGG,
 	[DO_OPERATOR] = PRIO_OPERATOR,
@@ -1572,6 +1580,26 @@ describeDumpableObject(DumpableObject *obj, char *buf, int bufsize)
 		case DO_SHELL_TYPE:
 			snprintf(buf, bufsize,
 					 "SHELL TYPE %s  (ID %d OID %u)",
+					 obj->name, obj->dumpId, obj->catId.oid);
+			return;
+		case DO_PACKAGE:
+			snprintf(buf, bufsize,
+					 "PACKAGE %s  (ID %d OID %u)",
+					 obj->name, obj->dumpId, obj->catId.oid);
+			return;
+		case DO_PACKAGE_BODY:
+			snprintf(buf, bufsize,
+					 "PACKAGE BODY %s  (ID %d OID %u)",
+					 obj->name, obj->dumpId, obj->catId.oid);
+			return;
+		case DO_SYNONYM:
+			snprintf(buf, bufsize,
+					 "SYNONYM %s  (ID %d OID %u)",
+					 obj->name, obj->dumpId, obj->catId.oid);
+			return;
+		case DO_CONTEXT:
+			snprintf(buf, bufsize,
+					 "CONTEXT %s  (ID %d OID %u)",
 					 obj->name, obj->dumpId, obj->catId.oid);
 			return;
 		case DO_FUNC:

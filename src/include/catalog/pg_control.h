@@ -7,6 +7,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/catalog/pg_control.h
  *
@@ -242,6 +243,10 @@ typedef struct ControlFileData
 	 * failed at an early stage.
 	 */
 	char		mock_authentication_nonce[MOCK_AUTH_NONCE_LEN];
+
+	/* database compatible mode */
+	int8		dbmode;
+	int8		casemode;/* case conversion mode 0 normal,1 interchange, 2 lowercase */
 
 	/* CRC of all above ... MUST BE LAST! */
 	pg_crc32c	crc;

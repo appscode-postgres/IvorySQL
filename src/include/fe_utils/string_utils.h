@@ -8,6 +8,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/fe_utils/string_utils.h
  *
@@ -18,6 +19,7 @@
 
 #include "libpq-fe.h"
 #include "pqexpbuffer.h"
+#include "utils/ora_compatible.h"
 
 /* Global variables controlling behavior of fmtId() and fmtQualifiedId() */
 extern PGDLLIMPORT int quote_all_identifiers;

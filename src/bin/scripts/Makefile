@@ -4,6 +4,7 @@
 #
 # Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
 # Portions Copyright (c) 1994, Regents of the University of California
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 #
 # src/bin/scripts/Makefile
 #
@@ -68,3 +69,9 @@ check:
 
 installcheck:
 	$(prove_installcheck)
+
+oracle-check:
+	$(oracle_prove_check)
+
+oracle-installcheck:
+	$(oracle_prove_installcheck)

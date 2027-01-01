@@ -518,6 +518,16 @@ ConnCacheKey
 ConnParams
 ConnStatusType
 ConnType
+ConnectBy
+ConnectByClause
+ConnectByExpr
+ConnectByFrame
+ConnectByOp
+ConnectByPath
+ConnectByPrior
+ConnectByRow
+ConnectBySibling
+ConnectByState
 ConnectionStateEnum
 ConnectionTiming
 ConnectionWarning
@@ -562,6 +572,7 @@ CoverExt
 CoverPos
 CreateAmStmt
 CreateCastStmt
+CreateContextStmt
 CreateConversionStmt
 CreateDBRelInfo
 CreateDBStrategy
@@ -589,6 +600,7 @@ CreateStatsStmt
 CreateStmt
 CreateStmtContext
 CreateSubscriptionStmt
+CreateSynonymStmt
 CreateTableAsStmt
 CreateTableSpaceStmt
 CreateTransformStmt
@@ -900,6 +912,7 @@ FormData_pg_cast
 FormData_pg_class
 FormData_pg_collation
 FormData_pg_constraint
+FormData_pg_context
 FormData_pg_conversion
 FormData_pg_database
 FormData_pg_db_role_setting
@@ -937,6 +950,7 @@ FormData_pg_statistic_ext
 FormData_pg_statistic_ext_data
 FormData_pg_subscription
 FormData_pg_subscription_rel
+FormData_pg_synonym
 FormData_pg_tablespace
 FormData_pg_transform
 FormData_pg_trigger
@@ -960,6 +974,7 @@ Form_pg_cast
 Form_pg_class
 Form_pg_collation
 Form_pg_constraint
+Form_pg_context
 Form_pg_conversion
 Form_pg_database
 Form_pg_db_role_setting
@@ -997,6 +1012,7 @@ Form_pg_statistic_ext
 Form_pg_statistic_ext_data
 Form_pg_subscription
 Form_pg_subscription_rel
+Form_pg_synonym
 Form_pg_tablespace
 Form_pg_transform
 Form_pg_trigger
@@ -1346,6 +1362,7 @@ InjectionPointEntry
 InjectionPointSharedState
 InjectionPointsCtl
 InlineCodeBlock
+InlineTriggerErrorArg
 InsertStmt
 Instrumentation
 Int128AggState
@@ -1766,12 +1783,16 @@ MinimalTupleTableSlot
 MinmaxMultiOpaque
 MinmaxOpaque
 ModifyTable
-ModifyTableContext
+IvyModifyTableContext
 ModifyTablePath
 ModifyTableState
 MonotonicFunction
 MorphOpaque
 MultiAssignRef
+MultiInsertBranch
+MultiInsertSequences
+MultiInsertState
+MultiInsertStmt
 MultiSortSupport
 MultiSortSupportData
 MultiXactId
@@ -1892,6 +1913,16 @@ OprInfo
 OprProofCacheEntry
 OprProofCacheKey
 OrArgIndexMatch
+OraAlterPartitionStmt
+OraPartition
+OraPartitionAction
+OraPartitionBoundKind
+OraPartitionContext
+OraPartitionDef
+OraPartitionDefs
+OraPartitionRef
+OraTrigAction
+OraTrigStmt
 OuterJoinClauseInfo
 OutputPluginCallbacks
 OutputPluginOptions
@@ -1971,6 +2002,9 @@ PIO_STATUS_BLOCK
 PLAINTREE
 PLAssignStmt
 PLcword
+PLiSQL_cursor_attribute_kind
+PLiSQL_trigrec_type
+PLiSQL_trigrefs
 PLpgSQL_case_when
 PLpgSQL_condition
 PLpgSQL_datum
@@ -2158,6 +2192,7 @@ ParamPathInfo
 ParamRef
 ParamsErrorCbData
 ParentMapEntry
+ParseBindNameHook
 ParseCallbackState
 ParseExprKind
 ParseLoc
@@ -2380,6 +2415,7 @@ PostRewriteHook
 PostgresPollingStatusType
 PostingItem
 PreParseColumnRefHook
+PreParseFuncCallHook
 PredClass
 PredIterInfo
 PredIterInfoData
@@ -2692,6 +2728,7 @@ RoleSpec
 RoleSpecType
 RoleStmtType
 RollupData
+RoutineSchemaFrame
 RowCompareExpr
 RowExpr
 RowIdentityVarInfo
@@ -3042,6 +3079,10 @@ SyncRequestHandler
 SyncRequestType
 SyncStandbySlotsConfigData
 SyncingRelationsState
+SynonymInfo
+SynonymResult
+SynonymTarget
+SynonymTargetKind
 SysCacheIdentifier
 SysFKRelationship
 SysScanDesc
@@ -3304,7 +3345,7 @@ UniqueState
 UnlistenStmt
 UnresolvedTup
 UnresolvedTupData
-UpdateContext
+IvyUpdateContext
 UpdateStmt
 UpgradeTask
 UpgradeTaskProcessCB
@@ -3658,6 +3699,7 @@ cmpEntriesArg
 codes_t
 collation_cache_entry
 collation_cache_hash
+collect_context
 color
 colormaprange
 compare_context
@@ -3745,6 +3787,7 @@ eval_const_expressions_context
 exec_thread_arg
 execution_state
 exit_function
+expand_context
 explain_get_index_name_hook_type
 explain_per_node_hook_type
 explain_per_plan_hook_type
@@ -3883,6 +3926,7 @@ itemIdCompact
 itemIdCompactData
 iterator
 jmp_buf
+join_condition_context
 join_path_setup_hook_type
 join_search_hook_type
 joinrel_setup_hook_type

@@ -66,6 +66,12 @@ DROP TYPE [ IF EXISTS ] <replaceable class="parameter">name</replaceable> [, ...
       and in turn all objects that depend on those objects
       (see <xref linkend="ddl-depend"/>).
      </para>
+     <para>
+      A function that has the type in its signature depends on it.  One that
+      only uses it in its body, a package, and a trigger don't, so they are
+      neither dropped nor a reason to refuse the command.  Using them raises
+      an error until there is a type of that name again.
+     </para>
     </listitem>
    </varlistentry>
 

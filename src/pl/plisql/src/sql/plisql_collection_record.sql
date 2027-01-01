@@ -1,0 +1,169 @@
+--
+-- Collections of records
+--
+CREATE TABLE coll_emp(id number, name varchar2(20), sal number);
+INSERT INTO coll_emp SELECT i, 'emp' || i, i * 100 FROM generate_series(1, 4) i;
+
+-- fields can be read and written in place
+DECLARE
+  TYPE rt IS RECORD(id number, name varchar2(10), born date);
+  TYPE nt IS TABLE OF rt;
+  x nt := nt();
+  r rt;
+  i int := 2;
+BEGIN
+  x.extend(2);
+  RAISE NOTICE '% %', x(1).id IS NULL, x(1).name IS NULL;
+  x(1).id := 5;
+  x(1).name := 'one';
+  x(i).id := x(i - 1).id * 2;
+  x(i).name := x(1).name || x(i).id;
+  RAISE NOTICE '% % %', x(1).id + 1, x(i).name, length(x(x.last).name);
+  r := x(2);
+  r.name := 'changed';
+  RAISE NOTICE '% %', r.name, x(2).name;
+  x(1) := r;
+  RAISE NOTICE '% %', x(1).id, x(1).name;
+  IF x(1).name = 'changed' AND x(2).id BETWEEN 9 AND 11 THEN
+    RAISE NOTICE '%', x(1);
+  END IF;
+  BEGIN x(1).name := 'much too long'; EXCEPTION WHEN value_error THEN RAISE NOTICE '%', sqlerrm; END;
+  BEGIN x(3).id := 1; EXCEPTION WHEN subscript_beyond_count THEN RAISE NOTICE '%', sqlerrm; END;
+  BEGIN r.id := x(3).id; EXCEPTION WHEN subscript_beyond_count THEN RAISE NOTICE '%', sqlerrm; END;
+  x.delete(1);
+  BEGIN r.id := x(1).id; EXCEPTION WHEN no_data_found THEN RAISE NOTICE '%', sqlerrm; END;
+  RAISE NOTICE '%', x(2).nofield;
+END;
+/
+
+-- %ROWTYPE elements
+DECLARE
+  TYPE nt IS TABLE OF coll_emp%ROWTYPE;
+  TYPE va IS VARRAY(2) OF coll_emp%ROWTYPE;
+  x nt := nt();
+  v va := va();
+  e coll_emp%ROWTYPE;
+  total number := 0;
+BEGIN
+  FOR r IN (SELECT * FROM coll_emp ORDER BY id) LOOP
+    x.extend;
+    x(x.last) := r;
+  END LOOP;
+  FOR i IN 1 .. x.count LOOP
+    total := total + x(i).sal;
+    x(i).sal := x(i).sal * 1.5;
+  END LOOP;
+  RAISE NOTICE '% % %', total, x(4).name, x(4).sal;
+  SELECT * INTO e FROM coll_emp WHERE id = 3;
+  v.extend;
+  v(1) := e;
+  v(1).name := upper(v(1).name);
+  RAISE NOTICE '%', v(1).name;
+
+  -- in SQL
+  SELECT name INTO e.name FROM coll_emp WHERE id = x(2).id;
+  RAISE NOTICE '%', e.name;
+  UPDATE coll_emp SET sal = x(2).sal, name = x(2).name || '!' WHERE id = x(2).id;
+  x(1).id := 10;
+  INSERT INTO coll_emp VALUES x(1);
+  INSERT INTO coll_emp VALUES (x(3).id + 8, x(3).name, x(3).sal);
+END;
+/
+SELECT * FROM coll_emp ORDER BY id;
+
+-- passed to subprograms, and in a package
+CREATE PACKAGE coll_rec AS
+  TYPE rt IS RECORD(k number, v varchar2(10));
+  TYPE nt IS TABLE OF rt;
+  g nt := nt();
+  PROCEDURE add(x IN OUT nt, k number, v varchar2);
+  FUNCTION total(x nt) RETURN number;
+END;
+/
+CREATE PACKAGE BODY coll_rec AS
+  PROCEDURE add(x IN OUT nt, k number, v varchar2) IS
+  BEGIN
+    x.extend;
+    x(x.last).k := k;
+    x(x.last).v := v;
+  END;
+  FUNCTION total(x nt) RETURN number IS
+    s number := 0;
+    i int := x.first;
+  BEGIN
+    WHILE i IS NOT NULL LOOP
+      s := s + x(i).k;
+      i := x.next(i);
+    END LOOP;
+    RETURN s;
+  END;
+END;
+/
+DECLARE
+  x coll_rec.nt := coll_rec.nt();
+BEGIN
+  coll_rec.add(x, 1, 'a');
+  coll_rec.add(x, 2, 'b');
+  coll_rec.add(x, 4, 'c');
+  x.delete(2);
+  RAISE NOTICE '% % %', coll_rec.total(x), x(3).v, x.exists(2);
+  coll_rec.add(coll_rec.g, 7, 'g');
+  coll_rec.g(1).v := coll_rec.g(1).v || 'h';
+  RAISE NOTICE '% % %', coll_rec.g(1).k, coll_rec.g(1).v, coll_rec.g.count;
+END;
+/
+
+-- a field of a function result
+CREATE FUNCTION coll_emp_of(n number) RETURN coll_emp%ROWTYPE IS
+  e coll_emp%ROWTYPE;
+BEGIN
+  SELECT * INTO e FROM coll_emp WHERE id = n;
+  RETURN e;
+END;
+/
+SELECT coll_emp_of(3).name, coll_emp_of(4).sal + 1 AS sal FROM dual;
+SELECT coll_emp_of(3).nofield FROM dual;
+INSERT INTO coll_emp VALUES coll_emp_of(3);
+
+
+-- records with other field types than the element type
+DECLARE
+  TYPE rt IS RECORD (a int, b varchar2(20));
+  TYPE nt IS TABLE OF rt;
+  x nt := nt();
+  r record;
+BEGIN
+  x.extend(2);
+  FOR i IN 1 .. 2 LOOP
+    IF i = 1 THEN SELECT 1 AS p, 'one'::text AS q INTO r;
+    ELSE SELECT 2.0 AS p, 7 AS q INTO r;
+    END IF;
+    x(i) := r;
+    x(i).a := x(i).a + 1;
+    RAISE NOTICE '% %', x(i), x(i).b;
+  END LOOP;
+END;
+/
+CREATE PACKAGE coll_forged IS
+  TYPE rt IS RECORD (a int, b varchar2(20));
+  TYPE nt IS TABLE OF rt;
+  FUNCTION f(x nt) RETURN varchar2;
+END;
+/
+CREATE PACKAGE BODY coll_forged IS
+  FUNCTION f(x nt) RETURN varchar2 IS
+    y nt := x;
+  BEGIN
+    y(1).a := 3;
+    RETURN y(1).a || y(1).b;
+  END;
+END;
+/
+SELECT coll_forged.f(ARRAY[row(1::numeric, 'q'::text)]) FROM dual;
+SELECT coll_forged.f(ARRAY[row(1, 1000000)]) FROM dual;
+SELECT coll_forged.f(ARRAY[row(1, 'q'::text, 4)]) FROM dual;
+DROP PACKAGE coll_forged;
+
+DROP FUNCTION coll_emp_of(number);
+DROP PACKAGE coll_rec;
+DROP TABLE coll_emp;

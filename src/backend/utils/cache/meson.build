@@ -1,3 +1,4 @@
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 2022-2026, PostgreSQL Global Development Group
 
 backend_sources += files(
@@ -16,4 +17,5 @@ backend_sources += files(
   'syscache.c',
   'ts_cache.c',
   'typcache.c',
+  'packagecache.c',
 )

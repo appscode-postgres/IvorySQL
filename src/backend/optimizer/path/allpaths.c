@@ -1629,14 +1629,23 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 	 * if we have zero or one live subpath due to constraint exclusion.)
 	 */
 	if (unparameterized_valid)
-		add_path(rel, (Path *) create_append_path(root, rel, unparameterized,
-												  NIL, NULL, 0, false,
-												  -1));
+	{
+		AppendPath *appendpath;
+
+		appendpath = create_append_path(root, rel, unparameterized,
+										NIL, NULL, 0, false, -1);
+		add_path(rel, (Path *) appendpath);
+	}
 
 	/* build an AppendPath for the cheap startup paths, if valid */
 	if (startup_valid)
-		add_path(rel, (Path *) create_append_path(root, rel, startup,
-												  NIL, NULL, 0, false, -1));
+	{
+		AppendPath *appendpath;
+
+		appendpath = create_append_path(root, rel, startup,
+										NIL, NULL, 0, false, -1);
+		add_path(rel, (Path *) appendpath);
+	}
 
 	/*
 	 * Consider an append of unordered, unparameterized partial paths.  Make
@@ -1862,6 +1871,16 @@ generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
 	List	   *partition_pathkeys_desc = NIL;
 	bool		partition_pathkeys_partial = true;
 	bool		partition_pathkeys_desc_partial = true;
+	bool		rownum_above;
+
+	/*
+	 * A MergeAppend reads rows that it returns much later.  So if this relation
+	 * provides the rows that ROWNUM counts, the numbers that its children use
+	 * for conditions wouldn't be those of the rows returned.
+	 */
+	rownum_above = root->hasRownum && !IS_UPPER_REL(rel) &&
+		bms_equal(IS_OTHER_REL(rel) ? rel->top_parent_relids : rel->relids,
+				  root->all_query_rels);
 
 	/*
 	 * Some partitioned table setups may allow us to use an Append node
@@ -2133,7 +2152,7 @@ generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
 														  false,
 														  -1));
 		}
-		else
+		else if (!rownum_above)
 		{
 			/* We need MergeAppend */
 			add_path(rel, (Path *) create_merge_append_path(root,
@@ -4173,6 +4192,21 @@ subquery_is_pushdown_safe(Query *subquery, Query *topquery,
 	if (subquery->limitOffset != NULL || subquery->limitCount != NULL)
 		return false;
 
+	/*
+	 * The rows of a hierarchy depend on each other, so a condition can only be
+	 * applied to its result.
+	 */
+	if (subquery->connectBy != NULL)
+		return false;
+
+	/*
+	 * ROWNUM numbers the rows of the subquery before the outer condition is
+	 * applied.
+	 */
+	if (contain_rownum_expr((Node *) subquery->targetList) ||
+		contain_rownum_expr((Node *) subquery->jointree))
+		return false;
+
 	/* Check point 6 */
 	if (subquery->groupClause && subquery->groupingSets)
 		return false;
@@ -4491,6 +4525,10 @@ qual_is_pushdown_safe(Query *subquery, Index rti, RestrictInfo *rinfo,
 	/* Refuse volatile quals if we found they'd be unsafe (point 2) */
 	if (safetyInfo->unsafeVolatile &&
 		contain_volatile_functions((Node *) rinfo))
+		return PUSHDOWN_UNSAFE;
+
+	/* Refuse ROWNUM, it counts the rows that this query finds */
+	if (contain_rownum_expr(qual))
 		return PUSHDOWN_UNSAFE;
 
 	/* Refuse leaky quals if told to (point 3) */

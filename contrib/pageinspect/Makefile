@@ -33,6 +33,7 @@ REGRESS = \
 	gist \
 	hash \
 	oldextversions
+ORA_REGRESS = ivy_page btree ivy_brin ivy_gin ivy_gist ivy_hash checksum ivy_oldextversions
 
 ifdef USE_PGXS
 PG_CONFIG = pg_config

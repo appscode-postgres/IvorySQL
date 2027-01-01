@@ -83,7 +83,7 @@ if ($ENV{with_icu} eq 'yes')
 
 	# additional node, which uses the icu provider
 	my $node2 = PostgreSQL::Test::Cluster->new('icu');
-	$node2->init(extra => [ '--locale-provider=icu', '--icu-locale=en' ]);
+	$node2->init(extra => ['--locale-provider=icu', '--icu-locale=en']);
 	$node2->start;
 
 	$node2->command_ok(

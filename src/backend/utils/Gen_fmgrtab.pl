@@ -7,6 +7,7 @@
 #
 # Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
 # Portions Copyright (c) 1994, Regents of the University of California
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 #
 #
 # IDENTIFICATION
@@ -59,7 +60,7 @@ foreach my $datfile (@ARGV)
 	my $schema = $catalog->{columns};
 
 	$catalogs{$catname} = $catalog;
-	$catalog_data{$catname} = Catalog::ParseData($datfile, $schema, 0);
+	$catalog_data{$catname} = Catalog::ParseData($datfile, $schema, 0, "oracle");
 }
 
 # Collect certain fields from pg_proc.dat.

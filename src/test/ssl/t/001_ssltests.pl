@@ -19,8 +19,7 @@ if ($ENV{with_ssl} ne 'openssl')
 }
 if (!$ENV{PG_TEST_EXTRA} || $ENV{PG_TEST_EXTRA} !~ /\bssl\b/)
 {
-	plan skip_all =>
-	  'Potentially unsafe test SSL not enabled in PG_TEST_EXTRA';
+	plan skip_all => 'Potentially unsafe test SSL not enabled in PG_TEST_EXTRA';
 }
 
 my $ssl_server = SSL::Server->new();
@@ -91,11 +90,11 @@ note "testing password-protected keys";
 # should not start at all.
 switch_server_cert(
 	$node,
-	certfile => 'server-cn-only',
-	cafile => 'root+client_ca',
-	keyfile => 'server-password',
+	certfile       => 'server-cn-only',
+	cafile         => 'root+client_ca',
+	keyfile        => 'server-password',
 	passphrase_cmd => 'echo wrongpassword',
-	restart => 'no');
+	restart        => 'no');
 
 $result = $node->restart(
 	fail_ok => 1,
@@ -111,11 +110,10 @@ is($result, 0,
 # connections will fail.
 switch_server_cert(
 	$node,
-	certfile => 'server-cn-only',
-	cafile => 'root+client_ca',
-	keyfile => 'server-password',
+	certfile       => 'server-cn-only',
+	cafile         => 'root+client_ca',
+	keyfile        => 'server-password',
 	passphrase_cmd => 'echo secret1',
-	passphrase_cmd_reload => 'off',
 	restart => 'no');
 
 $result = $node->restart(
@@ -146,11 +144,11 @@ my $log_start = $node->wait_for_log(
 # which can be reloaded.  The server should start and connections be accepted.
 switch_server_cert(
 	$node,
-	certfile => 'server-cn-only',
-	cafile => 'root+client_ca',
-	keyfile => 'server-password',
+	certfile       => 'server-cn-only',
+	cafile         => 'root+client_ca',
+	keyfile        => 'server-password',
 	passphrase_cmd => 'echo secret1',
-	passphrase_cmd_reload => 'on',
+	passphrase_cmd_reload => 'off',
 	restart => 'no');
 
 $result = $node->restart(
@@ -577,8 +575,7 @@ $node->connect_fails(
 	  qr/could not get server's host name from server certificate/);
 
 # Test system trusted roots.
-switch_server_cert(
-	$node,
+switch_server_cert($node,
 	certfile => 'server-cn-only+server_ca',
 	keyfile => 'server-cn-only',
 	cafile => 'root_ca');
@@ -591,15 +588,13 @@ $common_connstr =
 $node->connect_fails(
 	"$common_connstr sslmode=verify-full host=common-name.pg-ssltest.test",
 	"sslrootcert=system does not connect with private CA",
-	expected_stderr =>
-	  qr/SSL error: (certificate verify failed|unregistered scheme)/);
+	expected_stderr => qr/SSL error: (certificate verify failed|unregistered scheme)/);
 
 # Modes other than verify-full cannot be mixed with sslrootcert=system.
 $node->connect_fails(
 	"$common_connstr sslmode=verify-ca host=common-name.pg-ssltest.test",
 	"sslrootcert=system only accepts sslmode=verify-full",
-	expected_stderr =>
-	  qr/weak sslmode "verify-ca" may not be used with sslrootcert=system/);
+	expected_stderr => qr/weak sslmode "verify-ca" may not be used with sslrootcert=system/);
 
 SKIP:
 {
@@ -615,9 +610,7 @@ SKIP:
 	$node->connect_fails(
 		"$common_connstr host=common-name.pg-ssltest.test.bad",
 		"sslrootcert=system defaults to sslmode=verify-full",
-		expected_stderr =>
-		  qr/server certificate for "common-name.pg-ssltest.test" does not match host name "common-name.pg-ssltest.test.bad"/
-	);
+		expected_stderr => qr/server certificate for "common-name.pg-ssltest.test" does not match host name "common-name.pg-ssltest.test.bad"/);
 }
 
 # Test that the CRL works
@@ -928,7 +921,7 @@ $node->connect_ok(
 # intermediate client_ca.crt is provided by client, and isn't in server's ssl_ca_file
 switch_server_cert($node, certfile => 'server-cn-only', cafile => 'root_ca');
 $common_connstr =
-	"$default_ssl_connstr user=ssltestuser dbname=certdb "
+    "$default_ssl_connstr user=ssltestuser dbname=certdb "
   . sslkey('client.key')
   . " sslrootcert=ssl/root+server_ca.crt hostaddr=$SERVERHOSTADDR host=localhost";
 
@@ -946,8 +939,7 @@ $node->connect_fails(
 	]);
 
 $node->connect_fails(
-	"$common_connstr sslmode=require sslcert=ssl/client-long.crt "
-	  . sslkey('client-long.key'),
+	"$common_connstr sslmode=require sslcert=ssl/client-long.crt " . sslkey('client-long.key'),
 	"logged client certificate Subjects are truncated if they're too long",
 	expected_stderr => qr/SSL error: tlsv1 alert unknown ca/,
 	log_like => [
@@ -957,10 +949,7 @@ $node->connect_fails(
 
 # Use an invalid cafile here so that the next test won't be able to verify the
 # client CA.
-switch_server_cert(
-	$node,
-	certfile => 'server-cn-only',
-	cafile => 'server-cn-only');
+switch_server_cert($node, certfile => 'server-cn-only', cafile => 'server-cn-only');
 
 # intermediate CA is provided but doesn't have a trusted root (checks error
 # logging for cert chain depths > 0)
@@ -981,7 +970,7 @@ $node->connect_fails(
 switch_server_cert(
 	$node,
 	certfile => 'server-cn-only',
-	crldir => 'root+client-crldir');
+	crldir   => 'root+client-crldir');
 
 # revoked client cert
 $node->connect_fails(

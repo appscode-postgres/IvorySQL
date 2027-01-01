@@ -132,6 +132,13 @@ typedef struct PortalData
 	SubTransactionId activeSubid;	/* the last subxact with activity */
 	int			createLevel;	/* creating subxact's nesting level */
 
+	/*
+	 * The user and the security context when the portal was started, see
+	 * BecomePortalUser().
+	 */
+	Oid			startUserId;
+	int			startSecContext;
+
 	/* The query or queries the portal will execute */
 	const char *sourceText;		/* text of query (as of 8.4, never NULL) */
 	CommandTag	commandTag;		/* command tag for original query */
@@ -159,6 +166,9 @@ typedef struct PortalData
 	TupleDesc	tupDesc;		/* descriptor for result tuples */
 	/* and these are the format codes to use for the columns: */
 	int16	   *formats;		/* a format code for each column */
+	int			lobRefs;		/* the last columns are references to LOBs for
+								 * PL/iSQL, which nobody else may see ... */
+	bool		showLobRefs;	/* ... unless it has asked for them */
 
 	/*
 	 * Outermost ActiveSnapshot for execution of the portal's queries.  For
@@ -202,6 +212,11 @@ typedef struct PortalData
 	/* Presentation data, primarily used by the pg_cursors system view */
 	TimestampTz creation_time;	/* time at which this portal was defined */
 	bool		visible;		/* include this portal in pg_cursors? */
+
+	/* 最近一次取数的结果与累计取出的行数。 */
+	uint64		rowsFetched;
+	bool		fetchAttempted;
+	bool		lastFetchFound;
 }			PortalData;
 
 /*
@@ -213,6 +228,7 @@ typedef struct PortalData
 
 /* Prototypes for functions in utils/mmgr/portalmem.c */
 extern void EnablePortalManager(void);
+extern TupleDesc PortalVisibleTupleDesc(Portal portal);
 extern bool PreCommit_Portals(bool isPrepare);
 extern void AtAbort_Portals(void);
 extern void AtCleanup_Portals(void);
@@ -221,6 +237,10 @@ extern void AtSubCommit_Portals(SubTransactionId mySubid,
 								SubTransactionId parentSubid,
 								int parentLevel,
 								ResourceOwner parentXactOwner);
+extern void AtSubKeep_Portals(SubTransactionId mySubid,
+							  SubTransactionId parentSubid,
+							  int parentLevel,
+							  ResourceOwner parentXactOwner);
 extern void AtSubAbort_Portals(SubTransactionId mySubid,
 							   SubTransactionId parentSubid,
 							   ResourceOwner myXactOwner,
@@ -234,6 +254,8 @@ extern void MarkPortalActive(Portal portal);
 extern void MarkPortalDone(Portal portal);
 extern void MarkPortalFailed(Portal portal);
 extern void PortalDrop(Portal portal, bool isTopCommit);
+extern bool BecomePortalUser(Portal portal, Oid *save_userid,
+							 int *save_sec_context);
 extern Portal GetPortalByName(const char *name);
 extern void PortalDefineQuery(Portal portal,
 							  const char *prepStmtName,
@@ -247,6 +269,8 @@ extern void DropQueryEnvPortals(QueryEnvironment *queryEnv);
 extern void PortalHashTableDeleteAll(void);
 extern bool ThereAreNoReadyPortals(void);
 extern void HoldPinnedPortals(void);
+extern void HoldSubXactPortals(SubTransactionId subid,
+							   SubTransactionId parentSubid, int parentLevel);
 extern void ForgetPortalSnapshots(void);
 
 #endif							/* PORTAL_H */

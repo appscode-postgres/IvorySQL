@@ -19,7 +19,11 @@
 #
 # Meta configuration
 
-standard_targets = all install installdirs uninstall clean distclean coverage check checkprep installcheck init-po update-po
+#standard_targets = all install installdirs uninstall clean distclean coverage check checkprep installcheck init-po update-po
+# IvorySQL:BEGIN - SQL oracle_test
+standard_targets = all install installdirs uninstall clean distclean coverage check oracle-check checkprep oracle-checkprep installcheck oracle-installcheck init-po update-po \
+                    oracle-pg-check oracle-pg-checkprep
+# IvorySQL:END - SQL oracle_test
 # these targets should recurse even into subdirectories not being built:
 standard_always_targets = clean distclean
 
@@ -392,7 +396,10 @@ CLDR_VERSION = 48.2
 # If a particular subdirectory knows this isn't needed in itself or its
 # children, it can set NO_GENERATED_HEADERS.
 
-all install check installcheck: submake-generated-headers
+#all install check installcheck: submake-generated-headers
+#IvorySQL:BEGIN - SQL oracle_test
+all install check oracle-check installcheck oracle-installcheck: submake-generated-headers
+#IvoryrSQL:END - SQL oracle_test
 
 .PHONY: submake-generated-headers
 
@@ -411,8 +418,15 @@ endif
 # on abs_top_builddir prevents doing anything foolish to the root directory.
 
 check: temp-install
+#IvorySQL:BEGIN - SQL oracle_test
+oracle-check: oracle-temp-install
+oracle-pg-check: oracle-temp-install
+# Run the PostgreSQL test scripts against an Oracle-initialized cluster using
+# their PostgreSQL extension fixtures, rather than the Oracle script variants.
+oracle-pg-check oracle-pg-check-world: ORACLE_CHECKPREP = checkprep
+#IvorySQL:END - SQL oracle_test
 
-.PHONY: temp-install
+.PHONY: temp-install oracle-temp-install
 
 
 # prepend to path if already set, else just set it
@@ -442,21 +456,42 @@ ifeq ($(MAKELEVEL),0)
 	$(MAKE) -C '$(top_builddir)' DESTDIR='$(abs_top_builddir)'/tmp_install install >'$(abs_top_builddir)'/tmp_install/log/install.log 2>&1
 	$(MAKE) -j1 $(if $(CHECKPREP_TOP),-C $(CHECKPREP_TOP),) checkprep >>'$(abs_top_builddir)'/tmp_install/log/install.log 2>&1
 
-	$(with_temp_install) initdb --auth trust --no-sync --no-instructions --lc-messages=C --no-clean '$(abs_top_builddir)'/tmp_install/initdb-template >>'$(abs_top_builddir)'/tmp_install/log/initdb-template.log 2>&1
+	$(with_temp_install) initdb --auth trust --no-sync -m pg --no-instructions --lc-messages=C --no-clean '$(abs_top_builddir)'/tmp_install/initdb-template >>'$(abs_top_builddir)'/tmp_install/log/initdb-template.log 2>&1
 endif
 endif
 endif
 
+oracle-temp-install: | submake-generated-headers
+ifndef NO_TEMP_INSTALL
+ifneq ($(abs_top_builddir),)
+ifeq ($(MAKELEVEL),0)
+	rm -rf '$(abs_top_builddir)'/tmp_install
+	$(MKDIR_P) '$(abs_top_builddir)'/tmp_install/log
+	$(MAKE) -C '$(top_builddir)' DESTDIR='$(abs_top_builddir)'/tmp_install install >'$(abs_top_builddir)'/tmp_install/log/install.log 2>&1
+	$(MAKE) -j1 $(if $(CHECKPREP_TOP),-C $(CHECKPREP_TOP),) $(if $(ORACLE_CHECKPREP),$(ORACLE_CHECKPREP),oracle-checkprep) >>'$(abs_top_builddir)'/tmp_install/log/install.log 2>&1
+
+	$(with_temp_install) initdb --auth trust --no-sync -m oracle -C normal --no-instructions --lc-messages=C --no-clean '$(abs_top_builddir)'/tmp_install/initdb-template >>'$(abs_top_builddir)'/tmp_install/log/initdb-template.log 2>&1
+endif
+endif
+endif
 # Tasks to run serially at the end of temp-install.  Some EXTRA_INSTALL
 # entries appear more than once in the tree, and parallel installs of the same
 # file can fail with EEXIST.
 checkprep:
 	$(if $(EXTRA_INSTALL),for extra in $(EXTRA_INSTALL); do $(MAKE) -C '$(top_builddir)'/$$extra DESTDIR='$(abs_top_builddir)'/tmp_install install || exit; done)
 
+#IvorySQL:BEGIN - SQL oracle_test
+oracle-checkprep:
+	$(if $(EXTRA_INSTALL),for extra in $(EXTRA_INSTALL); do $(MAKE) -C '$(top_builddir)'/$$extra DESTDIR='$(abs_top_builddir)'/tmp_install install || exit; done)
+#IvorySQL:END - SQL oracle_test
+
 PROVE = @PROVE@
 # There are common routines in src/test/perl, and some test suites have
 # extra perl modules in their own directory.
 PG_PROVE_FLAGS = -I $(top_srcdir)/src/test/perl/ -I $(srcdir)
+#IvorySQL:BEGIN - SQL oracle_test
+ORACLE_PROVE_FLAGS = -I $(top_srcdir)/src/oracle_test/perl/ -I $(srcdir)
+#IvorySQL:END - SQL oracle_test
 # User-supplied prove flags such as --verbose can be provided in PROVE_FLAGS.
 PROVE_FLAGS =
 
@@ -476,6 +511,20 @@ cd $(srcdir) && \
    share_contrib_dir='$(DESTDIR)$(datadir)/$(datamoduledir)' \
    $(PROVE) $(PG_PROVE_FLAGS) $(PROVE_FLAGS) $(if $(PROVE_TESTS),$(PROVE_TESTS),t/*.pl)
 endef
+#IvorySQL:BEGIN - SQL oracle_test
+define oracle_prove_installcheck
+echo "# +++ tap install-check in $(subdir) +++" && \
+rm -rf '$(CURDIR)'/tmp_check && \
+$(MKDIR_P) '$(CURDIR)'/tmp_check && \
+cd $(srcdir) && \
+   TESTLOGDIR='$(CURDIR)/tmp_check/log' \
+   TESTDATADIR='$(CURDIR)/tmp_check' \
+   TESTDIR='$(CURDIR)' PATH="$(bindir):$(CURDIR):$$PATH" \
+   PGPORT='6$(DEF_PGPORT)' top_builddir='$(CURDIR)/$(top_builddir)' \
+   PG_REGRESS='$(CURDIR)/$(top_builddir)/src/oracle_test/regress/pg_regress' \
+   $(PROVE) $(ORACLE_PROVE_FLAGS) $(PROVE_FLAGS) $(if $(PROVE_TESTS),$(PROVE_TESTS),t/*.pl $(wildcard t/oracle/*.pl))
+endef
+#IvorySQL:END - SQL oracle_test
 else # PGXS case
 define prove_installcheck
 echo "# +++ tap install-check in $(subdir) +++" && \
@@ -489,6 +538,20 @@ cd $(srcdir) && \
    PG_REGRESS='$(top_builddir)/src/test/regress/pg_regress' \
    $(PROVE) $(PG_PROVE_FLAGS) $(PROVE_FLAGS) $(if $(PROVE_TESTS),$(PROVE_TESTS),t/*.pl)
 endef
+#IvorySQL:BEGIN - SQL oracle_test
+define oracle_prove_installcheck
+echo "# +++ tap install-check in $(subdir) +++" && \
+rm -rf '$(CURDIR)'/tmp_check && \
+$(MKDIR_P) '$(CURDIR)'/tmp_check && \
+cd $(srcdir) && \
+   TESTLOGDIR='$(CURDIR)/tmp_check/log' \
+   TESTDATADIR='$(CURDIR)/tmp_check' \
+   PATH="$(bindir):$(CURDIR):$$PATH" \
+   PGPORT='6$(DEF_PGPORT)' \
+   PG_REGRESS='$(top_builddir)/src/oracle_test/regress/pg_regress' \
+   $(PROVE) $(ORACLE_PROVE_FLAGS) $(PROVE_FLAGS) $(if $(PROVE_TESTS),$(PROVE_TESTS),t/*.pl $(wildcard t/oracle/*.pl))
+endef
+#IvorySQL:END - SQL oracle_test
 endif # PGXS
 
 define prove_check
@@ -504,10 +567,28 @@ cd $(srcdir) && \
    share_contrib_dir='$(abs_top_builddir)/tmp_install$(datadir)/$(datamoduledir)' \
    $(PROVE) $(PG_PROVE_FLAGS) $(PROVE_FLAGS) $(if $(PROVE_TESTS),$(PROVE_TESTS),t/*.pl)
 endef
+#IvorySQL:BEGIN - SQL oracle_test
+define oracle_prove_check
+echo "# +++ tap check in $(subdir) +++" && \
+rm -rf '$(CURDIR)'/tmp_check && \
+$(MKDIR_P) '$(CURDIR)'/tmp_check && \
+cd $(srcdir) && \
+   TESTLOGDIR='$(CURDIR)/tmp_check/log' \
+   TESTDATADIR='$(CURDIR)/tmp_check' \
+   $(with_temp_install) \
+   PGPORT='6$(DEF_PGPORT)' top_builddir='$(CURDIR)/$(top_builddir)' \
+   PG_REGRESS='$(CURDIR)/$(top_builddir)/src/oracle_test/regress/pg_regress' \
+   $(PROVE) $(ORACLE_PROVE_FLAGS) $(PROVE_FLAGS) $(if $(PROVE_TESTS),$(PROVE_TESTS),t/*.pl $(wildcard t/oracle/*.pl))
+endef
+#IvorySQL:END - SQL oracle_test
 
 else
 prove_installcheck = @echo "TAP tests not enabled. Try configuring with --enable-tap-tests"
 prove_check = $(prove_installcheck)
+#IvorySQL:BEGIN - SQL oracle_test
+oracle_prove_installcheck = @echo "TAP tests not enabled. Try configuring with --enable-tap-tests"
+oracle_prove_check = $(oracle_prove_installcheck)
+#IvorySQL:END - SQL oracle_test
 endif
 
 # Installation.
@@ -702,7 +783,13 @@ TEMP_CONF += --temp-config=$(TEMP_CONFIG)
 endif
 
 pg_regress_locale_flags = $(if $(ENCODING),--encoding=$(ENCODING)) $(NOLOCALE)
+#IvorySQL:BEGIN - SQL oracle_test
+oracle_regress_locale_flags = $(if $(ENCODING),--encoding=$(ENCODING)) $(NOLOCALE)
+#IvorySQL:END - SQL oracle_test
 pg_regress_clean_files = results/ regression.diffs regression.out tmp_check/ tmp_check_iso/ log/ output_iso/
+#IvorySQL:BEGIN - SQL oracle_test
+oracle_regress_clean_files = results/ regression.diffs regression.out tmp_check/ tmp_check_iso/ log/ output_iso/
+#IvorySQL:END - SQL oracle_test
 
 pg_regress_check = \
     echo "\# +++ regress check in $(subdir) +++" && \
@@ -735,6 +822,59 @@ pg_isolation_regress_installcheck = \
     --inputdir=$(srcdir) --outputdir=output_iso \
     --bindir='$(bindir)' \
     $(pg_regress_locale_flags) $(EXTRA_REGRESS_OPTS)
+
+#IvorySQL:BEGIN - SQL oracle_test
+ora_pg_regress_check = \
+    echo "\# +++ ora pg regress check in $(subdir) +++" && \
+    $(with_temp_install) \
+    $(top_builddir)/src/test/regress/ora_pg_regress \
+    --temp-instance=./tmp_check \
+    --inputdir=$(srcdir) \
+    --bindir= \
+    $(TEMP_CONF) \
+    $(pg_regress_locale_flags) $(EXTRA_REGRESS_OPTS)
+
+oracle_pg_isolation_regress_check = \
+    echo "\# +++ ora pg isolation regress check in $(subdir) +++" && \
+    $(with_temp_install) \
+    $(top_builddir)/src/test/isolation/pg_isolation_regress \
+    --temp-instance=./tmp_check_iso \
+    --inputdir=$(srcdir) --outputdir=output_iso \
+    --bindir= \
+    $(TEMP_CONF) \
+    $(pg_regress_locale_flags) $(EXTRA_REGRESS_OPTS)
+
+oracle_regress_check = \
+    echo "\# +++ ora regress check in $(subdir) +++" && \
+    $(with_temp_install) \
+    $(top_builddir)/src/oracle_test/regress/pg_regress \
+    --temp-instance=./tmp_check \
+    --inputdir=$(srcdir) \
+    --bindir= \
+    $(TEMP_CONF) \
+    $(oracle_regress_locale_flags) $(EXTRA_REGRESS_OPTS)
+oracle_regress_installcheck = \
+    echo "\# +++ ora installcheck regress check in $(subdir) +++" && \
+    $(top_builddir)/src/oracle_test/regress/pg_regress \
+    --inputdir=$(srcdir) \
+    --bindir='$(bindir)' \
+    $(oracle_regress_locale_flags) $(EXTRA_REGRESS_OPTS)
+
+oracle_isolation_regress_check = \
+    echo "\# +++ ora isolation regress check in $(subdir) +++" && \
+    $(with_temp_install) \
+    $(top_builddir)/src/oracle_test/isolation/pg_isolation_regress \
+    --temp-instance=./tmp_check_iso \
+    --inputdir=$(srcdir) --outputdir=output_iso \
+    --bindir= \
+    $(TEMP_CONF) \
+    $(oracle_regress_locale_flags) $(EXTRA_REGRESS_OPTS)
+oracle_isolation_regress_installcheck = \
+    $(top_builddir)/src/oracle_test/isolation/pg_isolation_regress \
+    --inputdir=$(srcdir) --outputdir=output_iso \
+    --bindir='$(bindir)' \
+    $(oracle_regress_locale_flags) $(EXTRA_REGRESS_OPTS)
+#IvorySQL:END - SQL oracle_test
 
 ##########################################################################
 #
@@ -806,6 +946,12 @@ endif
 %.c: %.l
 	$(FLEX) $(if $(FLEX_NO_BACKUP),-b) $(FLEXFLAGS) -o'$@' $<
 	@$(if $(FLEX_NO_BACKUP),if [ `wc -l <lex.backup` -eq 1 ]; then rm lex.backup; else echo "Scanner requires backup; see lex.backup." 1>&2; exit 1; fi)
+	@# Flex marks the intentional fallthrough in its generated input()/
+	@# yy_get_next_buffer() with an old-style "/*FALLTHROUGH*/" comment,
+	@# which -Wimplicit-fallthrough=5 (see configure.ac) does not honor.
+	@# Rewrite it to a real annotation for scanners that call input()
+	@# themselves and thus cannot use "%option noinput" to suppress it.
+	$(if $(FLEX_FIX_WARNING),sed -e 's|/\*FALLTHROUGH\*/|pg_fallthrough;|g' $@ >$@.tmp && mv $@.tmp $@ || rm -f $@.tmp)
 
 %.c: %.y
 	$(if $(BISON_CHECK_CMD),$(BISON_CHECK_CMD))
@@ -914,7 +1060,10 @@ endif
 define _create_recursive_target
 .PHONY: $(1)-$(2)-recurse
 $(1): $(1)-$(2)-recurse
-$(1)-$(2)-recurse: $(if $(filter all install check installcheck, $(3)), submake-generated-headers) $(if $(filter check, $(3)), temp-install)
+#$(1)-$(2)-recurse: $(if $(filter all install check installcheck, $(3)), submake-generated-headers) $(if $(filter check, $(3)), temp-install)
+#IvorySQL:BEGIN - SQL oracle_test
+$(1)-$(2)-recurse: $(if $(filter all install check oracle-check installcheck oracle-installcheck oracle-pg-check, $(3)), submake-generated-headers) $(if $(filter check, $(3)), temp-install) $(if $(filter oracle-check oracle-pg-check, $(3)), oracle-temp-install)
+#IvorySQL:END - SQL oracle_test
 	$$(MAKE) -C $(2) $(3)
 endef
 # Note that the use of $$ on the last line above is important; we want

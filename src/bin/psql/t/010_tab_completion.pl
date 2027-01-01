@@ -52,8 +52,7 @@ $node->safe_psql('postgres',
 # completion tests is too variable.
 if ($ENV{TESTDATADIR})
 {
-	chdir $ENV{TESTDATADIR}
-	  or die "could not chdir to \"$ENV{TESTDATADIR}\": $!";
+	chdir $ENV{TESTDATADIR} or die "could not chdir to \"$ENV{TESTDATADIR}\": $!";
 }
 
 # Create some junk files for filename completion testing.
@@ -306,8 +305,8 @@ clear_line();
 # check completion of a keyword offered in addition to object names;
 # such a keyword should obey COMP_KEYWORD_CASE
 foreach (
-	[ 'lower', 'CO', 'column' ],
-	[ 'upper', 'co', 'COLUMN' ],
+	[ 'lower',          'CO', 'column' ],
+	[ 'upper',          'co', 'COLUMN' ],
 	[ 'preserve-lower', 'co', 'column' ],
 	[ 'preserve-upper', 'CO', 'COLUMN' ],)
 {
@@ -352,6 +351,28 @@ check_completion(
 	"DROP PUBLIC\t \t\t",
 	qr/DROP PUBLICATION\s+some_publication /,
 	"check VersionedQuery");
+
+clear_query();
+
+# PUBLIC needs a space after it to be the start of PUBLIC SYNONYM
+check_completion(
+	"DROP PUBLIC \t",
+	qr/DROP PUBLIC SYNONYM /,
+	"complete DROP PUBLIC with SYNONYM");
+
+clear_query();
+
+check_completion(
+	"CREATE OR REPLACE PUBLIC \t",
+	qr/CREATE OR REPLACE PUBLIC SYNONYM /,
+	"complete CREATE OR REPLACE PUBLIC with SYNONYM");
+
+clear_query();
+
+check_completion(
+	"CREATE SYN\t",
+	qr/CREATE SYNONYM /,
+	"complete CREATE SYNONYM");
 
 clear_query();
 

@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/storage/lwlock.h
  *
@@ -27,11 +28,10 @@ struct PGPROC;
 /* what state of the wait process is a backend in */
 typedef enum LWLockWaitState
 {
-	LW_WS_NOT_WAITING,			/* not currently waiting / woken up */
-	LW_WS_WAITING,				/* currently waiting */
-	LW_WS_PENDING_WAKEUP,		/* removed from waitlist, but not yet
-								 * signalled */
-}			LWLockWaitState;
+	LW_WS_NOT_WAITING, /* not currently waiting / woken up */
+	LW_WS_WAITING, /* currently waiting */
+	LW_WS_PENDING_WAKEUP, /* removed from waitlist, but not yet signalled */
+} LWLockWaitState;
 
 /*
  * Code outside of lwlock.c should not manipulate the contents of this

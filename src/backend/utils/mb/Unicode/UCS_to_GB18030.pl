@@ -49,11 +49,11 @@ while (<$in>)
 	{
 		push @mapping,
 		  {
-			ucs => $ucs,
-			code => $code,
+			ucs       => $ucs,
+			code      => $code,
 			direction => BOTH,
-			f => $in_file,
-			l => $.
+			f         => $in_file,
+			l         => $.
 		  };
 	}
 }

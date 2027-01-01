@@ -1,7 +1,8 @@
 /*-------------------------------------------------------------------------
  *
  * spi_priv.h
- *				Server Programming Interface private declarations
+ *				Server Programming Interface private
+ *declarations
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -16,8 +17,7 @@
 #include "executor/spi.h"
 #include "utils/queryenvironment.h"
 
-
-#define _SPI_PLAN_MAGIC		569278163
+#define _SPI_PLAN_MAGIC 569278163
 
 typedef struct
 {
@@ -46,6 +46,9 @@ typedef struct
 	uint64		outer_processed;
 	SPITupleTable *outer_tuptable;
 	int			outer_result;
+
+	/* remember current invoke func */
+	void	   *current_func;
 } _SPI_connection;
 
 /*
@@ -95,6 +98,7 @@ typedef struct _SPI_plan
 	List	   *plancache_list; /* one CachedPlanSource per parsetree */
 	MemoryContext plancxt;		/* Context containing _SPI_plan and data */
 	RawParseMode parse_mode;	/* raw_parser() mode */
+	int			lob_references; /* as in RawStmt */
 	int			cursor_options; /* Cursor options used for planning */
 	int			nargs;			/* number of plan arguments */
 	Oid		   *argtypes;		/* Argument types (NULL if nargs is 0) */

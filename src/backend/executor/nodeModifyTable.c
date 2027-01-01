@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -63,6 +64,7 @@
 #include "executor/instrument.h"
 #include "executor/nodeModifyTable.h"
 #include "foreign/fdwapi.h"
+#include "funcapi.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
 #include "optimizer/optimizer.h"
@@ -70,74 +72,23 @@
 #include "rewrite/rewriteHandler.h"
 #include "rewrite/rewriteManip.h"
 #include "storage/lmgr.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/datum.h"
+#include "utils/ora_compatible.h"
+#include "utils/guc.h"
 #include "utils/injection_point.h"
+#include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
-
+#include "utils/tuplestore.h"
+#include "utils/typcache.h"
 
 typedef struct MTTargetRelLookup
 {
 	Oid			relationOid;	/* hash key, must be first */
 	int			relationIndex;	/* rel's index in resultRelInfo[] array */
 } MTTargetRelLookup;
-
-/*
- * Context struct for a ModifyTable operation, containing basic execution
- * state and some output variables populated by ExecUpdateAct() and
- * ExecDeleteAct() to report the result of their actions to callers.
- */
-typedef struct ModifyTableContext
-{
-	/* Operation state */
-	ModifyTableState *mtstate;
-	EPQState   *epqstate;
-	EState	   *estate;
-
-	/*
-	 * Slot containing tuple obtained from ModifyTable's subplan.  Used to
-	 * access "junk" columns that are not going to be stored.
-	 */
-	TupleTableSlot *planSlot;
-
-	/*
-	 * Information about the changes that were made concurrently to a tuple
-	 * being updated or deleted
-	 */
-	TM_FailureData tmfd;
-
-	/*
-	 * The tuple deleted when doing a cross-partition UPDATE with a RETURNING
-	 * clause that refers to OLD columns (converted to the root's tuple
-	 * descriptor).
-	 */
-	TupleTableSlot *cpDeletedSlot;
-
-	/*
-	 * The tuple projected by the INSERT's RETURNING clause, when doing a
-	 * cross-partition UPDATE
-	 */
-	TupleTableSlot *cpUpdateReturningSlot;
-} ModifyTableContext;
-
-/*
- * Context struct containing output data specific to UPDATE operations.
- */
-typedef struct UpdateContext
-{
-	bool		crossPartUpdate;	/* was it a cross-partition update? */
-	bool		cpUpdateDidInsert;	/* did the cross-partition update insert a
-									 * new tuple? */
-	TU_UpdateIndexes updateIndexes; /* Which index updates are required? */
-
-	/*
-	 * Lock mode to acquire on the latest tuple version before performing
-	 * EvalPlanQual on it
-	 */
-	LockTupleMode lockmode;
-} UpdateContext;
-
 
 static void ExecBatchInsert(ModifyTableState *mtstate,
 							ResultRelInfo *resultRelInfo,
@@ -147,25 +98,25 @@ static void ExecBatchInsert(ModifyTableState *mtstate,
 							EState *estate,
 							bool canSetTag);
 static void ExecPendingInserts(EState *estate);
-static void ExecCrossPartitionUpdateForeignKey(ModifyTableContext *context,
+static void ExecCrossPartitionUpdateForeignKey(IvyModifyTableContext *context,
 											   ResultRelInfo *sourcePartInfo,
 											   ResultRelInfo *destPartInfo,
 											   ItemPointer tupleid,
 											   TupleTableSlot *oldslot,
 											   TupleTableSlot *newslot);
-static bool ExecOnConflictLockRow(ModifyTableContext *context,
+static bool ExecOnConflictLockRow(IvyModifyTableContext *context,
 								  TupleTableSlot *existing,
 								  ItemPointer conflictTid,
 								  Relation relation,
 								  LockTupleMode lockmode,
 								  bool isUpdate);
-static bool ExecOnConflictUpdate(ModifyTableContext *context,
+static bool ExecOnConflictUpdate(IvyModifyTableContext *context,
 								 ResultRelInfo *resultRelInfo,
 								 ItemPointer conflictTid,
 								 TupleTableSlot *excludedSlot,
 								 bool canSetTag,
 								 TupleTableSlot **returning);
-static bool ExecOnConflictSelect(ModifyTableContext *context,
+static bool ExecOnConflictSelect(IvyModifyTableContext *context,
 								 ResultRelInfo *resultRelInfo,
 								 ItemPointer conflictTid,
 								 TupleTableSlot *excludedSlot,
@@ -179,22 +130,18 @@ static TupleTableSlot *ExecPrepareTupleRouting(ModifyTableState *mtstate,
 											   ResultRelInfo **partRelInfo,
 											   TupleTableSlot **tcs_original_insert_tuple);
 
-static TupleTableSlot *ExecMerge(ModifyTableContext *context,
+static TupleTableSlot *ExecMerge(IvyModifyTableContext *context,
 								 ResultRelInfo *resultRelInfo,
 								 ItemPointer tupleid,
 								 HeapTuple oldtuple,
 								 bool canSetTag);
 static void ExecInitMerge(ModifyTableState *mtstate, EState *estate);
-static TupleTableSlot *ExecMergeMatched(ModifyTableContext *context,
-										ResultRelInfo *resultRelInfo,
-										ItemPointer tupleid,
-										HeapTuple oldtuple,
-										bool canSetTag,
-										bool *matched);
-static TupleTableSlot *ExecMergeNotMatched(ModifyTableContext *context,
+static TupleTableSlot *ExecMergeNotMatched(IvyModifyTableContext *context,
 										   ResultRelInfo *resultRelInfo,
 										   bool canSetTag);
 
+exec_merge_matched_hook_type pg_exec_merge_matched_hook = ExecMergeMatched;
+exec_merge_matched_hook_type ora_exec_merge_matched_hook = NULL;
 
 /*
  * Verify that the tuples to be produced by INSERT match the
@@ -308,7 +255,7 @@ ExecCheckPlanOutput(Relation resultRel, List *targetList)
  * Returns a slot holding the result tuple
  */
 static TupleTableSlot *
-ExecProcessReturning(ModifyTableContext *context,
+ExecProcessReturning(IvyModifyTableContext *context,
 					 ResultRelInfo *resultRelInfo,
 					 bool isDelete,
 					 TupleTableSlot *oldSlot,
@@ -552,6 +499,170 @@ ExecInitGenerated(ResultRelInfo *resultRelInfo,
 	}
 
 	MemoryContextSwitchTo(oldContext);
+}
+
+/*
+ * Remove the subscripts of sparse collections from a value and from what it
+ * consists of.  Returns the value itself if there are none.
+ */
+static Datum
+drop_array_gaps(Datum value, Oid typid)
+{
+	Oid			basetype;
+	Oid			elemtype;
+	TypeCacheEntry *typentry;
+	Datum	   *values;
+	bool	   *nulls;
+	bool		changed = false;
+
+	/* what is compressed or toasted was in a table before */
+	if (VARATT_IS_COMPRESSED(DatumGetPointer(value)) ||
+		VARATT_IS_EXTERNAL_ONDISK(DatumGetPointer(value)))
+		return value;
+
+	check_stack_depth();
+
+	basetype = getBaseType(typid);
+	elemtype = get_element_type(basetype);
+	if (OidIsValid(elemtype))
+	{
+		ArrayType  *array = DatumGetArrayTypeP(value);
+		ArrayType  *result = array_drop_gap(array);
+		int			nelems;
+
+		if (result != array)
+			value = PointerGetDatum(result);
+		if (!type_is_array_domain(elemtype) && !type_is_rowtype(elemtype))
+			return value;
+
+		typentry = lookup_type_cache(elemtype, 0);
+		deconstruct_array(result, elemtype, typentry->typlen,
+						  typentry->typbyval, typentry->typalign,
+						  &values, &nulls, &nelems);
+		for (int i = 0; i < nelems; i++)
+		{
+			Datum		elem = values[i];
+
+			if (!nulls[i])
+				values[i] = drop_array_gaps(elem, elemtype);
+			changed |= (values[i] != elem);
+		}
+		if (changed)
+			value = PointerGetDatum(construct_md_array(values, nulls,
+													   ARR_NDIM(result),
+													   ARR_DIMS(result),
+													   ARR_LBOUND(result),
+													   elemtype,
+													   typentry->typlen,
+													   typentry->typbyval,
+													   typentry->typalign));
+	}
+	else if (type_is_rowtype(basetype))
+	{
+		HeapTupleHeader header = DatumGetHeapTupleHeader(value);
+		TupleDesc	tupdesc;
+		HeapTupleData tuple;
+
+		tupdesc = lookup_rowtype_tupdesc(HeapTupleHeaderGetTypeId(header),
+										 HeapTupleHeaderGetTypMod(header));
+		tuple.t_len = HeapTupleHeaderGetDatumLength(header);
+		ItemPointerSetInvalid(&tuple.t_self);
+		tuple.t_tableOid = InvalidOid;
+		tuple.t_data = header;
+		values = palloc_array(Datum, tupdesc->natts);
+		nulls = palloc_array(bool, tupdesc->natts);
+		heap_deform_tuple(&tuple, tupdesc, values, nulls);
+		for (int i = 0; i < tupdesc->natts; i++)
+		{
+			Form_pg_attribute att = TupleDescAttr(tupdesc, i);
+			Datum		field = values[i];
+
+			if (nulls[i] || att->attisdropped || att->attlen != -1)
+				continue;
+			values[i] = drop_array_gaps(field, att->atttypid);
+			changed |= (values[i] != field);
+		}
+		if (changed)
+			value = HeapTupleGetDatum(heap_form_tuple(tupdesc, values, nulls));
+		ReleaseTupleDesc(tupdesc);
+	}
+
+	return value;
+}
+
+/*
+ * Before a tuple goes into a table, remove the subscripts that PL/iSQL adds to
+ * the array of a sparse collection (see array_drop_gap).  The caller checks
+ * array_gaps_used, so that this costs nothing where no such array exists.
+ */
+void
+ExecDropArrayGaps(TupleTableSlot *slot)
+{
+	TupleDesc	tupdesc = slot->tts_tupleDescriptor;
+	int			natts = tupdesc->natts;
+	MemoryContext tmpcontext = NULL;
+	MemoryContext oldcontext = CurrentMemoryContext;
+	Datum	   *values = NULL;
+	bool	   *nulls;
+
+	slot_getallattrs(slot);
+
+	for (int i = 0; i < natts; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(tupdesc, i);
+		Datum		value = slot->tts_values[i];
+		Datum		result;
+
+		if (slot->tts_isnull[i] || att->attisdropped || att->attlen != -1 ||
+			(!type_is_array_domain(att->atttypid) &&
+			 !type_is_rowtype(att->atttypid)))
+			continue;
+
+		if (tmpcontext == NULL)
+			tmpcontext = AllocSetContextCreate(CurrentMemoryContext,
+											   "array gaps",
+											   ALLOCSET_SMALL_SIZES);
+		MemoryContextSwitchTo(tmpcontext);
+
+		result = drop_array_gaps(value, att->atttypid);
+		if (result != value)
+		{
+			if (values == NULL)
+			{
+				values = palloc_array(Datum, natts);
+				memcpy(values, slot->tts_values, natts * sizeof(Datum));
+			}
+			values[i] = result;
+		}
+		MemoryContextSwitchTo(oldcontext);
+	}
+
+	if (values != NULL)
+	{
+		MemoryContextSwitchTo(tmpcontext);
+
+		/* the other values may be in the tuple that the slot gives up now */
+		nulls = palloc_array(bool, natts);
+		memcpy(nulls, slot->tts_isnull, natts * sizeof(bool));
+		for (int i = 0; i < natts; i++)
+		{
+			CompactAttribute *att = TupleDescCompactAttr(tupdesc, i);
+
+			if (!nulls[i] && values[i] == slot->tts_values[i])
+				values[i] = datumCopy(values[i], att->attbyval, att->attlen);
+		}
+
+		ExecClearTuple(slot);
+		memcpy(slot->tts_values, values, natts * sizeof(Datum));
+		memcpy(slot->tts_isnull, nulls, natts * sizeof(bool));
+		ExecStoreVirtualTuple(slot);
+		ExecMaterializeSlot(slot);
+
+		MemoryContextSwitchTo(oldcontext);
+	}
+
+	if (tmpcontext != NULL)
+		MemoryContextDelete(tmpcontext);
 }
 
 /*
@@ -860,7 +971,7 @@ ExecGetUpdateNewTuple(ResultRelInfo *relinfo,
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
-ExecInsert(ModifyTableContext *context,
+ExecInsert(IvyModifyTableContext *context,
 		   ResultRelInfo *resultRelInfo,
 		   TupleTableSlot *slot,
 		   bool canSetTag,
@@ -992,7 +1103,7 @@ ExecInsert(ModifyTableContext *context,
 			{
 				TupleDesc	tdesc = CreateTupleDescCopy(slot->tts_tupleDescriptor);
 				TupleDesc	plan_tdesc =
-					CreateTupleDescCopy(planSlot->tts_tupleDescriptor);
+				CreateTupleDescCopy(planSlot->tts_tupleDescriptor);
 
 				resultRelInfo->ri_Slots[resultRelInfo->ri_NumSlots] =
 					MakeSingleTupleTableSlot(tdesc, slot->tts_ops);
@@ -1074,6 +1185,9 @@ ExecInsert(ModifyTableContext *context,
 			resultRelationDesc->rd_att->constr->has_generated_stored)
 			ExecComputeStoredGenerated(resultRelInfo, estate, slot,
 									   CMD_INSERT);
+
+		if (array_gaps_used)
+			ExecDropArrayGaps(slot);
 
 		/*
 		 * Check any RLS WITH CHECK policies.
@@ -1506,8 +1620,8 @@ ExecPendingInserts(EState *estate)
  * here is execute BEFORE ROW triggers.  We return false if one of them makes
  * the delete a no-op; otherwise, return true.
  */
-static bool
-ExecDeletePrologue(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
+bool
+ExecDeletePrologue(IvyModifyTableContext *context, ResultRelInfo *resultRelInfo,
 				   ItemPointer tupleid, HeapTuple oldtuple,
 				   TupleTableSlot **epqreturnslot, TM_Result *result)
 {
@@ -1538,8 +1652,8 @@ ExecDeletePrologue(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
  *
  * Caller is in charge of doing EvalPlanQual as necessary
  */
-static TM_Result
-ExecDeleteAct(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
+TM_Result
+ExecDeleteAct(IvyModifyTableContext *context, ResultRelInfo *resultRelInfo,
 			  ItemPointer tupleid, bool changingPart)
 {
 	EState	   *estate = context->estate;
@@ -1564,8 +1678,8 @@ ExecDeleteAct(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
  * including the UPDATE triggers if the deletion is being done as part of a
  * cross-partition tuple move.
  */
-static void
-ExecDeleteEpilogue(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
+void
+ExecDeleteEpilogue(IvyModifyTableContext *context, ResultRelInfo *resultRelInfo,
 				   ItemPointer tupleid, HeapTuple oldtuple, bool changingPart)
 {
 	ModifyTableState *mtstate = context->mtstate;
@@ -1620,7 +1734,7 @@ ExecDeleteEpilogue(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
-ExecDelete(ModifyTableContext *context,
+ExecDelete(IvyModifyTableContext *context,
 		   ResultRelInfo *resultRelInfo,
 		   ItemPointer tupleid,
 		   HeapTuple oldtuple,
@@ -1978,12 +2092,12 @@ ldelete:
  * logic.
  */
 static bool
-ExecCrossPartitionUpdate(ModifyTableContext *context,
+ExecCrossPartitionUpdate(IvyModifyTableContext *context,
 						 ResultRelInfo *resultRelInfo,
 						 ItemPointer tupleid, HeapTuple oldtuple,
 						 TupleTableSlot *slot,
 						 bool canSetTag,
-						 UpdateContext *updateCxt,
+						 IvyUpdateContext *updateCxt,
 						 TM_Result *tmresult,
 						 TupleTableSlot **retry_slot,
 						 TupleTableSlot **inserted_tuple,
@@ -2132,8 +2246,8 @@ ExecCrossPartitionUpdate(ModifyTableContext *context,
  * triggers.  We return false if one of them makes the update a no-op;
  * otherwise, return true.
  */
-static bool
-ExecUpdatePrologue(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
+bool
+ExecUpdatePrologue(IvyModifyTableContext *context, ResultRelInfo *resultRelInfo,
 				   ItemPointer tupleid, HeapTuple oldtuple, TupleTableSlot *slot,
 				   TM_Result *result)
 {
@@ -2175,7 +2289,7 @@ ExecUpdatePrologue(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
  * Apply the final modifications to the tuple slot before the update.
  * (This is split out because we also need it in the foreign-table code path.)
  */
-static void
+void
 ExecUpdatePrepareSlot(ResultRelInfo *resultRelInfo,
 					  TupleTableSlot *slot,
 					  EState *estate)
@@ -2195,6 +2309,9 @@ ExecUpdatePrepareSlot(ResultRelInfo *resultRelInfo,
 		resultRelationDesc->rd_att->constr->has_generated_stored)
 		ExecComputeStoredGenerated(resultRelInfo, estate, slot,
 								   CMD_UPDATE);
+
+	if (array_gaps_used)
+		ExecDropArrayGaps(slot);
 }
 
 /*
@@ -2210,10 +2327,10 @@ ExecUpdatePrepareSlot(ResultRelInfo *resultRelInfo,
  * be concurrently updated.  However, in case of a cross-partition update,
  * this routine does it.
  */
-static TM_Result
-ExecUpdateAct(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
+TM_Result
+ExecUpdateAct(IvyModifyTableContext *context, ResultRelInfo *resultRelInfo,
 			  ItemPointer tupleid, HeapTuple oldtuple, TupleTableSlot *slot,
-			  bool canSetTag, UpdateContext *updateCxt)
+			  bool canSetTag, IvyUpdateContext *updateCxt)
 {
 	EState	   *estate = context->estate;
 	Relation	resultRelationDesc = resultRelInfo->ri_RelationDesc;
@@ -2364,8 +2481,8 @@ lreplace:
  * Closing steps of updating a tuple.  Must be called if ExecUpdateAct
  * returns indicating that the tuple was updated.
  */
-static void
-ExecUpdateEpilogue(ModifyTableContext *context, UpdateContext *updateCxt,
+void
+ExecUpdateEpilogue(IvyModifyTableContext *context, IvyUpdateContext *updateCxt,
 				   ResultRelInfo *resultRelInfo, ItemPointer tupleid,
 				   HeapTuple oldtuple, TupleTableSlot *slot)
 {
@@ -2416,7 +2533,7 @@ ExecUpdateEpilogue(ModifyTableContext *context, UpdateContext *updateCxt,
  * keys pointing into it.
  */
 static void
-ExecCrossPartitionUpdateForeignKey(ModifyTableContext *context,
+ExecCrossPartitionUpdateForeignKey(IvyModifyTableContext *context,
 								   ResultRelInfo *sourcePartInfo,
 								   ResultRelInfo *destPartInfo,
 								   ItemPointer tupleid,
@@ -2509,13 +2626,13 @@ ExecCrossPartitionUpdateForeignKey(ModifyTableContext *context,
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
-ExecUpdate(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
+ExecUpdate(IvyModifyTableContext *context, ResultRelInfo *resultRelInfo,
 		   ItemPointer tupleid, HeapTuple oldtuple, TupleTableSlot *oldSlot,
 		   TupleTableSlot *slot, bool canSetTag)
 {
 	EState	   *estate = context->estate;
 	Relation	resultRelationDesc = resultRelInfo->ri_RelationDesc;
-	UpdateContext updateCxt = {0};
+	IvyUpdateContext updateCxt = {0};
 	TM_Result	result;
 
 	/*
@@ -2778,7 +2895,7 @@ redo_act:
  * retry the INSERT from scratch.
  */
 static bool
-ExecOnConflictLockRow(ModifyTableContext *context,
+ExecOnConflictLockRow(IvyModifyTableContext *context,
 					  TupleTableSlot *existing,
 					  ItemPointer conflictTid,
 					  Relation relation,
@@ -2900,7 +3017,7 @@ ExecOnConflictLockRow(ModifyTableContext *context,
  * the caller must retry the INSERT from scratch.
  */
 static bool
-ExecOnConflictUpdate(ModifyTableContext *context,
+ExecOnConflictUpdate(IvyModifyTableContext *context,
 					 ResultRelInfo *resultRelInfo,
 					 ItemPointer conflictTid,
 					 TupleTableSlot *excludedSlot,
@@ -3048,7 +3165,7 @@ ExecOnConflictUpdate(ModifyTableContext *context,
  * caller must retry the INSERT from scratch.
  */
 static bool
-ExecOnConflictSelect(ModifyTableContext *context,
+ExecOnConflictSelect(IvyModifyTableContext *context,
 					 ResultRelInfo *resultRelInfo,
 					 ItemPointer conflictTid,
 					 TupleTableSlot *excludedSlot,
@@ -3185,7 +3302,7 @@ ExecOnConflictSelect(ModifyTableContext *context,
  * Perform MERGE.
  */
 static TupleTableSlot *
-ExecMerge(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
+ExecMerge(IvyModifyTableContext *context, ResultRelInfo *resultRelInfo,
 		  ItemPointer tupleid, HeapTuple oldtuple, bool canSetTag)
 {
 	TupleTableSlot *rslot = NULL;
@@ -3254,7 +3371,7 @@ ExecMerge(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	 */
 	matched = tupleid != NULL || oldtuple != NULL;
 	if (matched)
-		rslot = ExecMergeMatched(context, resultRelInfo, tupleid, oldtuple,
+		rslot = (*pg_exec_merge_matched_hook)(context, resultRelInfo, tupleid, oldtuple,
 								 canSetTag, &matched);
 
 	/*
@@ -3311,8 +3428,8 @@ ExecMerge(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
  * MATCHED BY SOURCE action, and set "*matched" to false, causing the caller
  * to also execute a WHEN NOT MATCHED [BY TARGET] action.
  */
-static TupleTableSlot *
-ExecMergeMatched(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
+TupleTableSlot *
+ExecMergeMatched(IvyModifyTableContext *context, ResultRelInfo *resultRelInfo,
 				 ItemPointer tupleid, HeapTuple oldtuple, bool canSetTag,
 				 bool *matched)
 {
@@ -3403,7 +3520,7 @@ lmerge_matched:
 		MergeActionState *relaction = (MergeActionState *) lfirst(l);
 		CmdType		commandType = relaction->mas_action->commandType;
 		TM_Result	result;
-		UpdateContext updateCxt = {0};
+		IvyUpdateContext updateCxt = {0};
 
 		/*
 		 * Test condition, if any.
@@ -3909,7 +4026,7 @@ out:
  * Execute the first qualifying NOT MATCHED [BY TARGET] action.
  */
 static TupleTableSlot *
-ExecMergeNotMatched(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
+ExecMergeNotMatched(IvyModifyTableContext *context, ResultRelInfo *resultRelInfo,
 					bool canSetTag)
 {
 	ModifyTableState *mtstate = context->mtstate;
@@ -4365,15 +4482,30 @@ fireASTriggers(ModifyTableState *node)
 								 node->mt_transition_capture);
 			break;
 		case CMD_MERGE:
-			if (node->mt_merge_subcommands & MERGE_DELETE)
-				ExecASDeleteTriggers(node->ps.state, resultRelInfo,
-									 node->mt_transition_capture);
-			if (node->mt_merge_subcommands & MERGE_UPDATE)
-				ExecASUpdateTriggers(node->ps.state, resultRelInfo,
-									 node->mt_transition_capture);
-			if (node->mt_merge_subcommands & MERGE_INSERT)
-				ExecASInsertTriggers(node->ps.state, resultRelInfo,
-									 node->mt_transition_capture);
+			if (compatible_db == ORA_PARSER)
+			{
+				if (node->mt_merge_subcommands & MERGE_UPDATE)
+					ExecASUpdateTriggers(node->ps.state, resultRelInfo,
+										 node->mt_transition_capture);
+				if (node->mt_merge_subcommands & MERGE_DELETE)
+					ExecASDeleteTriggers(node->ps.state, resultRelInfo,
+										 node->mt_transition_capture);
+				if (node->mt_merge_subcommands & MERGE_INSERT)
+					ExecASInsertTriggers(node->ps.state, resultRelInfo,
+										 node->mt_transition_capture);
+			}
+			else
+			{
+				if (node->mt_merge_subcommands & MERGE_DELETE)
+					ExecASDeleteTriggers(node->ps.state, resultRelInfo,
+										 node->mt_transition_capture);
+				if (node->mt_merge_subcommands & MERGE_UPDATE)
+					ExecASUpdateTriggers(node->ps.state, resultRelInfo,
+										 node->mt_transition_capture);
+				if (node->mt_merge_subcommands & MERGE_INSERT)
+					ExecASInsertTriggers(node->ps.state, resultRelInfo,
+										 node->mt_transition_capture);
+			}
 			break;
 		default:
 			elog(ERROR, "unknown operation");
@@ -4463,6 +4595,11 @@ ExecPrepareTupleRouting(ModifyTableState *mtstate,
 
 		slot = execute_attr_map_slot(map->attrMap, slot, new_slot);
 	}
+	else if (partrel->ri_RelationDesc->rd_rel->relhasrowid)
+	{
+		/* The slot of the partitioned table has no place for a row number */
+		slot = ExecCopySlot(partrel->ri_PartitionTupleSlot, slot);
+	}
 
 	*partRelInfo = partrel;
 	return slot;
@@ -4479,7 +4616,7 @@ static TupleTableSlot *
 ExecModifyTable(PlanState *pstate)
 {
 	ModifyTableState *node = castNode(ModifyTableState, pstate);
-	ModifyTableContext context;
+	IvyModifyTableContext context;
 	EState	   *estate = node->ps.state;
 	CmdType		operation = node->operation;
 	ResultRelInfo *resultRelInfo;
@@ -4587,6 +4724,9 @@ ExecModifyTable(PlanState *pstate)
 		/* No more tuples to process? */
 		if (TupIsNull(context.planSlot))
 			break;
+
+		/* Count it in case that a MERGE action or RETURNING uses ROWNUM */
+		node->ps.rownum++;
 
 		/*
 		 * When there are multiple result relations, each tuple contains a
@@ -4883,6 +5023,13 @@ ExecModifyTable(PlanState *pstate)
 	}
 
 	/*
+	 * In a multitable insert, we get no row if it's the turn of another
+	 * target.  ExecMultiInsert() will call us again.
+	 */
+	if (estate->es_multi_insert != NULL && !estate->es_multi_insert->done)
+		return NULL;
+
+	/*
 	 * Insert remaining tuples for batch insert.
 	 */
 	if (estate->es_insert_pending_result_relations != NIL)
@@ -4896,6 +5043,54 @@ ExecModifyTable(PlanState *pstate)
 	node->mt_done = true;
 
 	return NULL;
+}
+
+/*
+ * ExecMultiInsert
+ *		Run the ModifyTable nodes of an Oracle multitable insert
+ *
+ * Each INTO clause has a ModifyTable node, which reads the rows of the source
+ * from a CTE.  If they ran one after the other, rows would not be inserted in
+ * the order of the source, which matters for triggers, sequences and the
+ * physical order, in particular if INTO clauses have the same target.  So let
+ * the nodes do their work for a row of the source before the next one is
+ * fetched.  That also allows to forget rows of the source at once.
+ */
+void
+ExecMultiInsert(EState *estate)
+{
+	MultiInsertState *state = estate->es_multi_insert;
+	ListCell   *lc;
+
+	Assert(state->targets != NIL);
+
+	if (state->done)
+		return;
+
+	/* As long as no row is released, this just fires BEFORE triggers */
+	foreach(lc, state->targets)
+		(void) ExecProcNode((PlanState *) lfirst(lc));
+
+	/* There is no scan if the planner found out that there are no rows */
+	while (state->source != NULL && !state->source->eof_cte)
+	{
+		CHECK_FOR_INTERRUPTS();
+
+		state->nrows++;
+		foreach(lc, state->targets)
+		{
+			TupleTableSlot *slot PG_USED_FOR_ASSERTS_ONLY;
+
+			slot = ExecProcNode((PlanState *) lfirst(lc));
+			Assert(TupIsNull(slot));
+		}
+		tuplestore_trim(state->source->cte_table);
+	}
+
+	/* Complete the nodes */
+	state->done = true;
+	foreach(lc, state->targets)
+		(void) ExecProcNode((PlanState *) lfirst(lc));
 }
 
 /*
@@ -5560,6 +5755,18 @@ ExecInitModifyTable(ModifyTable *node, EState *estate, int eflags)
 	if (!mtstate->canSetTag)
 		estate->es_auxmodifytables = lcons(mtstate,
 										   estate->es_auxmodifytables);
+
+	/*
+	 * All nodes of a multitable insert count rows, so they are canSetTag.
+	 * They are initialized in the order of the INTO clauses.
+	 */
+	if (node->multiInsert)
+	{
+		if (estate->es_multi_insert == NULL)
+			estate->es_multi_insert = palloc0_object(MultiInsertState);
+		estate->es_multi_insert->targets =
+			lappend(estate->es_multi_insert->targets, mtstate);
+	}
 
 	return mtstate;
 }

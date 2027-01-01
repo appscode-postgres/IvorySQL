@@ -4,12 +4,13 @@
 # Usage: check_keywords.pl gram.y kwlist.h
 
 # src/backend/parser/check_keywords.pl
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 2009-2026, PostgreSQL Global Development Group
 
 use strict;
 use warnings FATAL => 'all';
 
-my $gram_filename = $ARGV[0];
+my $gram_filename   = $ARGV[0];
 my $kwlist_filename = $ARGV[1];
 
 my $errors = 0;
@@ -47,10 +48,10 @@ $, = ' ';     # set output field separator
 $\ = "\n";    # set output record separator
 
 my %keyword_categories;
-$keyword_categories{'unreserved_keyword'} = 'UNRESERVED_KEYWORD';
-$keyword_categories{'col_name_keyword'} = 'COL_NAME_KEYWORD';
+$keyword_categories{'unreserved_keyword'}     = 'UNRESERVED_KEYWORD';
+$keyword_categories{'col_name_keyword'}       = 'COL_NAME_KEYWORD';
 $keyword_categories{'type_func_name_keyword'} = 'TYPE_FUNC_NAME_KEYWORD';
-$keyword_categories{'reserved_keyword'} = 'RESERVED_KEYWORD';
+$keyword_categories{'reserved_keyword'}       = 'RESERVED_KEYWORD';
 
 open(my $gram, '<', $gram_filename) || die("Could not open : $gram_filename");
 
@@ -183,7 +184,7 @@ kwlist_line: while (<$kwlist>)
 	if ($line =~ /^PG_KEYWORD\(\"(.*)\", (.*), (.*), (.*)\)/)
 	{
 		my ($kwstring) = $1;
-		my ($kwname) = $2;
+		my ($kwname)   = $2;
 		my ($kwcat_id) = $3;
 		my ($collabel) = $4;
 
@@ -196,14 +197,14 @@ kwlist_line: while (<$kwlist>)
 		$prevkwstring = $kwstring;
 
 		# Check that the keyword string is valid: all lower-case ASCII chars
-		if ($kwstring !~ /^[a-z_]+$/)
+		if ($kwstring !~ /^[a-z_]+$/ and $kwstring !~ /^n?varchar2$/ and $kwstring ne "nvl2")
 		{
 			error
 			  "'$kwstring' is not a valid keyword string, must be all lower-case ASCII chars";
 		}
 
 		# Check that the keyword name is valid: all upper-case ASCII chars
-		if ($kwname !~ /^[A-Z_]+$/)
+		if ($kwname !~ /^[A-Z_]+$/ and $kwname !~ /^N?VARCHAR2$/ and $kwname ne "NVL2")
 		{
 			error
 			  "'$kwname' is not a valid keyword name, must be all upper-case ASCII chars";

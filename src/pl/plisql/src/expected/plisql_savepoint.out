@@ -1,0 +1,436 @@
+--
+-- SAVEPOINT and ROLLBACK TO SAVEPOINT in PL/iSQL
+--
+CREATE SCHEMA svp;
+SET search_path = svp;
+CREATE TABLE t (a int);
+CREATE FUNCTION rows RETURN varchar2 IS s varchar2(200); BEGIN SELECT string_agg(a::text, ',' ORDER BY a) INTO s FROM t; RETURN s; END;
+/
+-- Basic
+DECLARE work int := 1;
+BEGIN
+  INSERT INTO t VALUES (1); SAVEPOINT s1; INSERT INTO t VALUES (2); SAVEPOINT s2; INSERT INTO t VALUES (3);
+  RAISE NOTICE '%', rows(); ROLLBACK TO s2; RAISE NOTICE '%', rows(); INSERT INTO t VALUES (4);
+  ROLLBACK TO SAVEPOINT s2; RAISE NOTICE '%', rows(); ROLLBACK WORK TO s1; RAISE NOTICE '%', rows();
+  BEGIN ROLLBACK TO s2; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '% %', SQLCODE, SQLERRM; END;
+  ROLLBACK TO SAVEPOINT s1;
+END;
+/
+NOTICE:  1,2,3
+NOTICE:  1,2
+NOTICE:  1,2
+NOTICE:  1
+NOTICE:  -1086 savepoint "s2" does not exist
+SELECT rows() FROM dual;
+ rows 
+------
+ 1
+(1 row)
+
+-- Move, loop, names
+DECLARE savepoint1 int := 5;
+BEGIN
+  savepoint1 := savepoint1 + 1;
+  SAVEPOINT s; INSERT INTO t VALUES (10); SAVEPOINT s; INSERT INTO t VALUES (11); ROLLBACK TO s; RAISE NOTICE '% %', rows(), savepoint1;
+  FOR i IN 1 .. 1000 LOOP SAVEPOINT "S"; INSERT INTO t VALUES (20 + i); IF i > 2 THEN ROLLBACK TO "S"; END IF; END LOOP;
+  RAISE NOTICE '%', rows();
+  SAVEPOINT savepoint; INSERT INTO t VALUES (99); ROLLBACK TO savepoint; INSERT INTO t VALUES (98); ROLLBACK TO SAVEPOINT savepoint; RAISE NOTICE '%', rows();
+  ROLLBACK TO s; RAISE NOTICE '%', rows();
+END;
+/
+NOTICE:  1,10 6
+NOTICE:  1,10,21,22
+NOTICE:  1,10,21,22
+NOTICE:  1,10
+-- Exceptions
+TRUNCATE t;
+DECLARE
+BEGIN
+  INSERT INTO t VALUES (1);
+  BEGIN
+    SAVEPOINT s; INSERT INTO t VALUES (2); RAISE no_data_found;
+  EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', rows(); ROLLBACK TO s; RAISE NOTICE '%', rows(); INSERT INTO t VALUES (3); ROLLBACK TO s;
+  END;
+  ROLLBACK TO s; RAISE NOTICE '%', rows();
+  BEGIN
+    INSERT INTO t VALUES (4); SAVEPOINT s; INSERT INTO t VALUES (2); RAISE no_data_found;
+  EXCEPTION WHEN OTHERS THEN ROLLBACK TO s;
+  END;
+EXCEPTION WHEN OTHERS THEN RAISE NOTICE '% %', SQLERRM, rows();
+END;
+/
+NOTICE:  1,2
+NOTICE:  1
+NOTICE:  savepoint "s" does not exist 1
+DECLARE x int := 0;
+BEGIN
+  SAVEPOINT s; INSERT INTO t VALUES (1);
+  BEGIN INSERT INTO t VALUES (2); x := 1; ROLLBACK TO s; x := 2; INSERT INTO t VALUES (3); RAISE no_data_found;
+  EXCEPTION WHEN OTHERS THEN RAISE NOTICE '% %', x, rows(); END;
+  INSERT INTO t VALUES (5);
+  BEGIN BEGIN SAVEPOINT q; INSERT INTO t VALUES (6); ROLLBACK TO s; INSERT INTO t VALUES (7); EXCEPTION WHEN too_many_rows THEN NULL; END;
+    RAISE NOTICE '%', rows(); ROLLBACK TO q;
+  EXCEPTION WHEN OTHERS THEN RAISE NOTICE '% %', SQLERRM, rows(); END;
+  ROLLBACK TO s; RAISE NOTICE '%', rows();
+END;
+/
+NOTICE:  2 1,3
+NOTICE:  1,7
+NOTICE:  savepoint "q" does not exist 1,7
+NOTICE:  1
+-- Cursors
+TRUNCATE t; INSERT INTO t SELECT generate_series(1, 30);
+DECLARE c SYS_REFCURSOR; v int; n int := 0; u SYS_REFCURSOR; CURSOR fu IS SELECT a FROM t ORDER BY a FOR UPDATE;
+BEGIN
+  SAVEPOINT s;
+  FOR r IN (SELECT a FROM t ORDER BY a) LOOP
+    n := n + r.a; DELETE FROM t WHERE a = r.a; IF MOD(r.a, 3) = 0 THEN ROLLBACK TO s; END IF;
+  END LOOP;
+  RAISE NOTICE '%', n;
+  ROLLBACK TO s;
+  OPEN c FOR SELECT a FROM t ORDER BY a; FETCH c INTO v; SAVEPOINT x; FETCH c INTO v; ROLLBACK TO x; FETCH c INTO v; RAISE NOTICE '%', v;
+  ROLLBACK TO s; FETCH c INTO v; RAISE NOTICE '%', v; CLOSE c;
+  FOR i IN 1..2 LOOP FOR r IN (SELECT a FROM t ORDER BY a) LOOP FOR q IN (SELECT a FROM t WHERE a < 4) LOOP n := n + 1; ROLLBACK TO s; END LOOP; END LOOP; END LOOP;
+  RAISE NOTICE '%', n;
+  FOR r IN fu LOOP UPDATE t SET a = a + 100 WHERE CURRENT OF fu; SAVEPOINT y; DELETE FROM t WHERE CURRENT OF fu; ROLLBACK TO y; END LOOP;
+  RAISE NOTICE '%', rows();
+  OPEN u FOR SELECT a FROM t FOR UPDATE; FETCH u INTO v;
+  ROLLBACK TO s;
+  BEGIN FETCH u INTO v; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', regexp_replace(SQLERRM, '[0-9]+', 'N'); END;
+  FOR r IN fu LOOP ROLLBACK TO s; END LOOP;
+END;
+/
+NOTICE:  465
+NOTICE:  3
+NOTICE:  4
+NOTICE:  645
+NOTICE:  101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130
+NOTICE:  cursor "<unnamed portal N>" does not exist
+ERROR:  cannot roll back to a savepoint inside a cursor loop that is not read-only and was started after the savepoint
+CONTEXT:  PL/iSQL function inline_code_block line 18 at ROLLBACK TO SAVEPOINT
+TRUNCATE t;
+-- Variable named savepoint
+DECLARE savepoint int := 5;
+BEGIN savepoint := 6; SAVEPOINT s; INSERT INTO t VALUES (savepoint); ROLLBACK TO s; RAISE NOTICE '% %', savepoint, rows(); END;
+/
+NOTICE:  6 <NULL>
+-- Trigger
+CREATE TABLE tt (a int);
+CREATE TRIGGER trg BEFORE INSERT ON tt FOR EACH ROW BEGIN SAVEPOINT s; END;
+/
+INSERT INTO tt VALUES (1);
+ERROR:  SAVEPOINT is not allowed in a trigger
+CONTEXT:  PL/iSQL function trg$trigger() line 1 at SAVEPOINT
+CREATE OR REPLACE TRIGGER trg BEFORE INSERT ON tt FOR EACH ROW BEGIN ROLLBACK TO s; END;
+/
+INSERT INTO tt VALUES (1);
+ERROR:  ROLLBACK TO SAVEPOINT is not allowed in a trigger
+CONTEXT:  PL/iSQL function trg$trigger() line 1 at ROLLBACK TO SAVEPOINT
+-- Functions from SQL
+CREATE FUNCTION f(n int) RETURN varchar2 IS v varchar2(100); BEGIN
+  INSERT INTO t VALUES (n); SAVEPOINT s; INSERT INTO t VALUES (n + 100); v := rows(); ROLLBACK TO s; RETURN v || '/' || rows(); END;
+/
+SELECT f(g) FROM generate_series(1, 3) g;
+        f        
+-----------------
+ 1,101/1
+ 1,2,102/1,2
+ 1,2,3,103/1,2,3
+(3 rows)
+
+SELECT rows() FROM dual;
+ rows  
+-------
+ 1,2,3
+(1 row)
+
+SELECT f(7) || f(8) FROM dual;
+                  ?column?                  
+--------------------------------------------
+ 1,2,3,7,107/1,2,3,71,2,3,7,8,108/1,2,3,7,8
+(1 row)
+
+CREATE FUNCTION fr RETURN int IS BEGIN SAVEPOINT s; INSERT INTO t VALUES (1000); RETURN 5/0; END;
+/
+BEGIN; SAVEPOINT a; SELECT fr(); ROLLBACK TO a; SELECT rows() FROM dual; COMMIT;
+ERROR:  division by zero
+CONTEXT:  SQL expression "5/0"
+PL/iSQL function fr() line 1 at RETURN
+   rows    
+-----------
+ 1,2,3,7,8
+(1 row)
+
+-- Procedures and COMMIT
+TRUNCATE t;
+CREATE PROCEDURE p1 IS BEGIN
+  INSERT INTO t VALUES (1); SAVEPOINT s; INSERT INTO t VALUES (2); COMMIT; INSERT INTO t VALUES (3);
+  BEGIN ROLLBACK TO s; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  INSERT INTO t VALUES (4); SAVEPOINT s; INSERT INTO t VALUES (5); ROLLBACK TO s; COMMIT WORK; SAVEPOINT s; INSERT INTO t VALUES (6); ROLLBACK; INSERT INTO t VALUES (7);
+  FOR r IN (SELECT a FROM t ORDER BY a) LOOP SAVEPOINT s; INSERT INTO t VALUES (r.a * 10); IF r.a = 2 THEN ROLLBACK TO s; END IF; COMMIT; END LOOP;
+  SAVEPOINT s;
+  FOR r IN (SELECT a FROM t ORDER BY a) LOOP INSERT INTO t VALUES (r.a * 7);  ROLLBACK TO s; INSERT INTO t VALUES (r.a + 1000); COMMIT; SAVEPOINT s; END LOOP;
+END;
+/
+CALL p1(); SELECT rows() FROM dual;
+NOTICE:  savepoint "s" does not exist
+                                rows                                
+--------------------------------------------------------------------
+ 1,2,3,4,7,10,30,40,70,1001,1002,1003,1004,1007,1010,1030,1040,1070
+(1 row)
+
+CREATE PROCEDURE pc IS BEGIN INSERT INTO t VALUES (-1); COMMIT; END;
+/
+CREATE PROCEDURE p2 IS BEGIN SAVEPOINT s; pc; END;
+/
+CALL p2();
+-- Names in several routines
+TRUNCATE t;
+CREATE PROCEDURE inner_s IS BEGIN INSERT INTO t VALUES (2); SAVEPOINT s; INSERT INTO t VALUES (3); END;
+/
+CREATE PROCEDURE inner_e IS BEGIN INSERT INTO t VALUES (2); SAVEPOINT s; INSERT INTO t VALUES (3); RAISE no_data_found; END;
+/
+CREATE PROCEDURE inner_r IS BEGIN ROLLBACK TO s; END;
+/
+BEGIN SAVEPOINT s; INSERT INTO t VALUES (1);
+  BEGIN inner_e; EXCEPTION WHEN no_data_found THEN RAISE NOTICE '%', rows(); ROLLBACK TO s; RAISE NOTICE '%', rows(); END;
+  BEGIN inner_r; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  INSERT INTO t VALUES (1); SAVEPOINT q; inner_s; RAISE NOTICE '%', rows(); ROLLBACK TO q; RAISE NOTICE '%', rows(); ROLLBACK TO s;
+END;
+/
+NOTICE:  1,2,3
+NOTICE:  <NULL>
+NOTICE:  savepoint "s" does not exist
+NOTICE:  1,2,3
+NOTICE:  1
+ERROR:  savepoint "s" is no longer valid
+DETAIL:  A routine that was called since has set a savepoint with the same name.
+CONTEXT:  PL/iSQL function inline_code_block line 4 at ROLLBACK TO SAVEPOINT
+DECLARE x int; PROCEDURE n IS BEGIN SAVEPOINT z; INSERT INTO t VALUES (50); ROLLBACK TO z; ROLLBACK TO s; END;
+BEGIN SAVEPOINT s; n; END;
+/
+ERROR:  savepoint "s" does not exist
+DETAIL:  PL/iSQL can only roll back to a savepoint that was set by the same execution of the routine, and not in a block with exception handlers that has ended.
+CONTEXT:  PL/iSQL function n line 1 at ROLLBACK TO SAVEPOINT
+SQL statement "CALL n()"
+PL/iSQL function inline_code_block line 2 at CALL
+BEGIN; SAVEPOINT s; INSERT INTO t VALUES (1); CALL inner_r(); ROLLBACK TO s; CALL inner_e(); ROLLBACK TO s; SELECT rows() FROM dual; INSERT INTO t VALUES (1); SAVEPOINT r; CALL inner_s(); ROLLBACK TO s; ROLLBACK TO r; SELECT rows() FROM dual; ROLLBACK;
+ERROR:  savepoint "s" does not exist
+DETAIL:  PL/iSQL can only roll back to a savepoint that was set by the same execution of the routine, and not in a block with exception handlers that has ended.
+CONTEXT:  PL/iSQL function inner_r() line 1 at ROLLBACK TO SAVEPOINT
+ERROR:  no_data_found
+CONTEXT:  PL/iSQL function inner_e() line 1 at RAISE
+ rows 
+------
+ 
+(1 row)
+
+ERROR:  savepoint "s" does not exist
+ rows 
+------
+ 1
+(1 row)
+
+-- Forall
+TRUNCATE t; ALTER TABLE t ADD CHECK (a <> 2);
+DECLARE TYPE l IS TABLE OF int; x l := l(1, 2, 3); bulk_errors EXCEPTION; PRAGMA EXCEPTION_INIT(bulk_errors, -24381);
+BEGIN
+  INSERT INTO t VALUES (9);
+  FOR i IN 1..3 LOOP
+  BEGIN
+    INSERT INTO t VALUES (10 + i); SAVEPOINT s;
+    FORALL i IN 1..3 SAVE EXCEPTIONS INSERT INTO t VALUES (x(i));
+  EXCEPTION WHEN bulk_errors THEN RAISE NOTICE '% %', SQL%BULK_EXCEPTIONS.COUNT, rows(); ROLLBACK TO s; RAISE NOTICE '%', rows();
+    IF i = 3 THEN COMMIT; INSERT INTO t VALUES (77); SAVEPOINT s; INSERT INTO t VALUES (78); ROLLBACK TO s; END IF;
+  END; END LOOP;
+  BEGIN ROLLBACK TO s; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+END;
+/
+NOTICE:  1 1,3,9,11
+NOTICE:  9,11
+NOTICE:  1 1,3,9,11,12
+NOTICE:  9,11,12
+NOTICE:  1 1,3,9,11,12,13
+NOTICE:  9,11,12,13
+SELECT rows() FROM dual;
+     rows      
+---------------
+ 9,11,12,13,77
+(1 row)
+
+CREATE FUNCTION fb RETURN varchar2 IS TYPE l IS TABLE OF int; x l := l(1, 2, 3);
+BEGIN SAVEPOINT a; BEGIN SAVEPOINT b; FORALL i IN 1..3 SAVE EXCEPTIONS INSERT INTO t VALUES (x(i)); EXCEPTION WHEN OTHERS THEN ROLLBACK TO b; RETURN 'r' || rows(); END; END;
+/
+SELECT fb() FROM dual;
+       fb       
+----------------
+ r9,11,12,13,77
+(1 row)
+
+-- Others
+ALTER TABLE t DROP CONSTRAINT t_a_check;
+DO LANGUAGE plpgsql $$
+BEGIN
+  BEGIN CALL inner_e(); EXCEPTION WHEN no_data_found THEN RAISE NOTICE 'caught'; END;
+  BEGIN PERFORM fr(); EXCEPTION WHEN division_by_zero THEN RAISE NOTICE 'caught'; END;
+  RAISE NOTICE '%', rows();
+END $$;
+NOTICE:  caught
+NOTICE:  caught
+NOTICE:  9,11,12,13,77
+/
+CREATE FUNCTION srf RETURN SETOF int IS BEGIN SAVEPOINT s; INSERT INTO t VALUES (500); RETURN NEXT 1; ROLLBACK TO s; RETURN NEXT 2; RETURN QUERY SELECT a FROM t WHERE a = 500; RETURN; END;
+/
+SELECT * FROM srf();
+ srf 
+-----
+   1
+   2
+(2 rows)
+
+DECLARE v varchar2(20); BEGIN EXECUTE IMMEDIATE 'BEGIN SAVEPOINT s; INSERT INTO t VALUES (600); ROLLBACK TO s; :a := rows(); END;' USING OUT v; RAISE NOTICE '%', v; EXECUTE IMMEDIATE 'SAVEPOINT s'; END;
+/
+NOTICE:  9,11,12,13,77
+TRUNCATE t;
+-- statement_timeout in a savepoint, then the session goes on
+SET statement_timeout = '200ms';
+BEGIN SAVEPOINT s; INSERT INTO t VALUES (9); PERFORM pg_sleep(3); EXCEPTION WHEN OTHERS THEN ROLLBACK TO s; END;
+/
+ERROR:  canceling statement due to statement timeout
+CONTEXT:  SQL statement "SELECT pg_sleep(3)"
+PL/iSQL function inline_code_block line 1 at PERFORM
+RESET statement_timeout;
+CALL inner_s(); SELECT count(*) FROM t;
+ count 
+-------
+     2
+(1 row)
+
+DECLARE PROCEDURE r(d int) IS BEGIN INSERT INTO t VALUES (100 + d); SAVEPOINT s; IF d < 2 THEN r(d + 1); END IF; ROLLBACK TO s; END;
+BEGIN r(1); END;
+/
+ERROR:  savepoint "s" is no longer valid
+DETAIL:  A routine that was called since has set a savepoint with the same name.
+CONTEXT:  PL/iSQL function r line 1 at ROLLBACK TO SAVEPOINT
+SQL statement "CALL r(1)"
+PL/iSQL function inline_code_block line 2 at CALL
+-- deep mix
+DECLARE n int;
+PROCEDURE r(d int) IS BEGIN
+  INSERT INTO t VALUES (100 + d); CASE d WHEN 1 THEN SAVEPOINT s1; WHEN 2 THEN SAVEPOINT s2; WHEN 3 THEN SAVEPOINT s3; WHEN 4 THEN SAVEPOINT s4; ELSE SAVEPOINT s5; END CASE;
+  BEGIN
+    INSERT INTO t VALUES (200 + d);
+    IF d < 5 THEN r(d + 1); ELSE RAISE no_data_found; END IF;
+    CASE d WHEN 1 THEN ROLLBACK TO s1; WHEN 2 THEN ROLLBACK TO s2; WHEN 3 THEN ROLLBACK TO s3; WHEN 4 THEN ROLLBACK TO s4; ELSE NULL; END CASE;
+    INSERT INTO t VALUES (300 + d);
+    IF d = 2 THEN RAISE too_many_rows; END IF;
+  EXCEPTION WHEN no_data_found THEN INSERT INTO t VALUES (400 + d);
+  END;
+  IF MOD(d, 2) = 0 THEN IF d = 2 THEN ROLLBACK TO s2; ELSE ROLLBACK TO s4; END IF; INSERT INTO t VALUES (500 + d); END IF;
+END;
+BEGIN
+  DELETE FROM t;
+  BEGIN r(3); EXCEPTION WHEN too_many_rows THEN RAISE NOTICE 'tmr'; END;
+  FOR x IN (SELECT a FROM t ORDER BY a) LOOP RAISE NOTICE '%', x.a; END LOOP;
+  BEGIN r(1); EXCEPTION WHEN too_many_rows THEN RAISE NOTICE 'tmr'; END;
+  SELECT count(*) INTO n FROM t; RAISE NOTICE 'n %', n;
+END;
+/
+NOTICE:  103
+NOTICE:  303
+NOTICE:  tmr
+NOTICE:  n 6
+-- Packages and nested subprograms
+CREATE SCHEMA o; CREATE TABLE o.pt (a int);
+CREATE PACKAGE o.pk IS PROCEDURE ok; PROCEDURE bad; FUNCTION cnt RETURN int; g int := 0; END;
+/
+CREATE PACKAGE BODY o.pk IS
+  PROCEDURE ok IS PROCEDURE loc IS BEGIN SAVEPOINT l; INSERT INTO pt VALUES (5); ROLLBACK TO l; g := g + 1; END;
+  BEGIN INSERT INTO pt VALUES (1); SAVEPOINT s; INSERT INTO pt VALUES (2); ROLLBACK TO s; INSERT INTO pt VALUES (3); loc; END;
+  PROCEDURE bad IS PROCEDURE loc IS BEGIN SAVEPOINT l; INSERT INTO pt VALUES (5); RAISE no_data_found; END;
+  BEGIN SAVEPOINT s; INSERT INTO pt VALUES (2); loc; END;
+  FUNCTION cnt RETURN int IS n int; BEGIN SELECT COUNT(*) INTO n FROM pt; RETURN n; END;
+END;
+/
+BEGIN o.pk.ok; RAISE NOTICE '% %', o.pk.cnt(), o.pk.g; BEGIN o.pk.bad; EXCEPTION WHEN no_data_found THEN RAISE NOTICE 'caught %', o.pk.cnt(); END; o.pk.ok;  RAISE NOTICE '% %', o.pk.cnt(), o.pk.g; END;
+/
+NOTICE:  2 1
+NOTICE:  caught 4
+NOTICE:  6 2
+-- A pipelined function that ends early keeps its changes
+TRUNCATE t;
+CREATE TYPE ntab AS TABLE OF int;
+/
+CREATE FUNCTION pipe_s(h int) RETURN ntab PIPELINED IS BEGIN
+  INSERT INTO t VALUES (1);
+  BEGIN
+    SAVEPOINT s;
+    FOR i IN 1 .. 5 LOOP INSERT INTO t VALUES (10 + i); PIPE ROW (i); END LOOP;
+  EXCEPTION WHEN no_data_needed THEN
+    IF h = 1 THEN ROLLBACK TO s; END IF;
+    INSERT INTO t VALUES (20); RAISE;
+  END;
+END;
+/
+CREATE FUNCTION pipe_n RETURN ntab PIPELINED IS BEGIN
+  SAVEPOINT s; INSERT INTO t VALUES (30);
+  PIPE ROW (1); PIPE ROW (2); ROLLBACK TO s; INSERT INTO t VALUES (31);
+END;
+/
+SELECT * FROM TABLE(pipe_s(0)) WHERE ROWNUM <= 2;
+ column_value 
+--------------
+            1
+            2
+(2 rows)
+
+SELECT rows() FROM dual;
+    rows    
+------------
+ 1,11,12,20
+(1 row)
+
+TRUNCATE t;
+SELECT * FROM TABLE(pipe_s(1)) WHERE ROWNUM <= 2;
+ column_value 
+--------------
+            1
+            2
+(2 rows)
+
+SELECT rows() FROM dual;
+ rows 
+------
+ 1,20
+(1 row)
+
+TRUNCATE t;
+SELECT * FROM TABLE(pipe_n()) WHERE ROWNUM <= 1;
+ column_value 
+--------------
+            1
+(1 row)
+
+SELECT rows() FROM dual;
+ rows 
+------
+ 30
+(1 row)
+
+SELECT * FROM TABLE(pipe_n());
+ column_value 
+--------------
+            1
+            2
+(2 rows)
+
+SELECT rows() FROM dual;
+ rows  
+-------
+ 30,31
+(1 row)
+
+SET client_min_messages = warning;
+DROP SCHEMA svp, o CASCADE;
+RESET client_min_messages;
+RESET search_path;

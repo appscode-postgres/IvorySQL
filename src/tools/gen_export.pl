@@ -11,8 +11,8 @@ my $input;
 my $output;
 
 GetOptions(
-	'format:s' => \$format,
-	'libname:s' => \$libname,
+	'format:s'   => \$format,
+	'libname:s'    => \$libname,
 	'input:s' => \$input,
 	'output:s' => \$output) or die "wrong arguments";
 

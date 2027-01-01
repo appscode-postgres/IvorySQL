@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/access/xlog.h
  */
@@ -301,6 +302,9 @@ extern void SetInstallXLogFileSegmentActive(void);
 extern bool IsInstallXLogFileSegmentActive(void);
 extern void ResetInstallXLogFileSegmentActive(void);
 extern void XLogShutdownWalRcv(void);
+extern void SetCaseGucOption(char* path);
+extern int GetDatabaseStyleFromControl(char* path);
+extern int GetCaseSwitchModeFromControl(char* path);
 
 /*
  * Routines to start, stop, and get status of a base backup.

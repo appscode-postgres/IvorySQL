@@ -32,6 +32,7 @@
 #include "commands/copyapi.h"
 #include "commands/copyfrom_internal.h"
 #include "commands/progress.h"
+#include "commands/sequence.h"
 #include "commands/trigger.h"
 #include "executor/execPartition.h"
 #include "executor/executor.h"
@@ -46,6 +47,7 @@
 #include "rewrite/rewriteHandler.h"
 #include "storage/fd.h"
 #include "tcop/tcopprot.h"
+#include "utils/acl.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/portal.h"
@@ -193,8 +195,8 @@ CopyFromTextLikeStart(CopyFromState cstate, TupleDesc tupDesc)
 	 * format.
 	 */
 	attr_count = list_length(cstate->attnumlist);
-	cstate->max_fields = attr_count;
-	cstate->raw_fields = (char **) palloc(attr_count * sizeof(char *));
+	cstate->max_fields = attr_count + (cstate->opts.row_numbers ? 1 : 0);
+	cstate->raw_fields = (char **) palloc(cstate->max_fields * sizeof(char *));
 }
 
 /*
@@ -778,6 +780,22 @@ CopyMultiInsertInfoStore(CopyMultiInsertInfo *miinfo, ResultRelInfo *rri,
 }
 
 /*
+ * Give the tuple in the slot, which is about to be stored, the row number from
+ * the file, or a new one if the file has none for it.
+ */
+static void
+CopySetRowNumber(CopyFromState cstate, TupleTableSlot *slot)
+{
+	int64		rowno = cstate->cur_rowno;
+
+	if (rowno == 0)
+		rowno = NextRowNumber(cstate->rel);
+	else
+		cstate->max_rowno = Max(cstate->max_rowno, rowno);
+	heap_slot_set_rowno(cstate->rel, slot, rowno);
+}
+
+/*
  * Copy FROM file to relation.
  */
 uint64
@@ -912,6 +930,10 @@ CopyFrom(CopyFromState cstate)
 
 		ti_options |= TABLE_INSERT_FROZEN;
 	}
+
+	/* We set the row numbers ourselves */
+	if (cstate->opts.row_numbers)
+		ti_options |= TABLE_INSERT_KEEP_ROWNO;
 
 	/*
 	 * We need a ResultRelInfo so we can use the regular executor's
@@ -1290,6 +1312,12 @@ CopyFrom(CopyFromState cstate)
 					new_slot = resultRelInfo->ri_PartitionTupleSlot;
 					myslot = execute_attr_map_slot(map->attrMap, myslot, new_slot);
 				}
+				else if (resultRelInfo->ri_RelationDesc->rd_rel->relhasrowid)
+				{
+					/* The other slot has no place for a row number */
+					myslot = ExecCopySlot(resultRelInfo->ri_PartitionTupleSlot,
+										  myslot);
+				}
 			}
 			else
 			{
@@ -1381,6 +1409,9 @@ CopyFrom(CopyFromState cstate)
 					 */
 					ExecMaterializeSlot(myslot);
 
+					if (cstate->opts.row_numbers)
+						CopySetRowNumber(cstate, myslot);
+
 					/* Add this tuple to the tuple buffer */
 					CopyMultiInsertInfoStore(&multiInsertInfo,
 											 resultRelInfo, myslot,
@@ -1428,6 +1459,9 @@ CopyFrom(CopyFromState cstate)
 					}
 					else
 					{
+						if (cstate->opts.row_numbers)
+							CopySetRowNumber(cstate, myslot);
+
 						/* OK, store the tuple and create index entries for it */
 						table_tuple_insert(resultRelInfo->ri_RelationDesc,
 										   myslot, mycid, ti_options, bistate);
@@ -1467,6 +1501,10 @@ CopyFrom(CopyFromState cstate)
 
 	/* Done, clean up */
 	error_context_stack = errcallback.previous;
+
+	/* New rows must not get the same numbers */
+	if (cstate->max_rowno > 0)
+		AdvanceSequence(cstate->rel->rd_rowdSeqid, cstate->max_rowno);
 
 	if (cstate->num_errors > 0 &&
 		cstate->opts.log_verbosity >= COPY_LOG_VERBOSITY_DEFAULT)
@@ -1587,6 +1625,25 @@ BeginCopyFrom(ParseState *pstate,
 
 	/* Process the target relation */
 	cstate->rel = rel;
+
+	if (cstate->opts.row_numbers)
+	{
+		if (rel->rd_rel->relkind != RELKIND_RELATION ||
+			!rel->rd_rel->relhasrowid)
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("COPY ROW_NUMBERS requires a table with ROWID")));
+
+		/*
+		 * The privilege to insert rows is not enough, because one could give
+		 * a row the ROWID that belonged to another row.  See
+		 * ora_set_next_rowid().
+		 */
+		if (!object_ownercheck(RelationRelationId, RelationGetRelid(rel),
+							   GetUserId()))
+			aclcheck_error(ACLCHECK_NOT_OWNER, OBJECT_TABLE,
+						   RelationGetRelationName(rel));
+	}
 
 	tupDesc = RelationGetDescr(cstate->rel);
 

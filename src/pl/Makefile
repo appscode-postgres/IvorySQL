@@ -3,6 +3,7 @@
 # Makefile for src/pl (procedural languages)
 #
 # Copyright (c) 1994, Regents of the University of California
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 #
 # src/pl/Makefile
 #
@@ -12,7 +13,7 @@ subdir = src/pl
 top_builddir = ../..
 include $(top_builddir)/src/Makefile.global
 
-SUBDIRS = plpgsql
+SUBDIRS = plpgsql plisql
 
 ifeq ($(with_perl), yes)
 SUBDIRS += plperl

@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -25,8 +26,10 @@
 #include "catalog/pg_language.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_transform.h"
 #include "catalog/pg_type.h"
+#include "commands/packagecmds.h"
 #include "executor/functions.h"
 #include "funcapi.h"
 #include "mb/pg_wchar.h"
@@ -44,6 +47,10 @@
 #include "utils/regproc.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
+#include "commands/ora_trigger.h"
+#include "commands/proclang.h"
+#include "utils/guc.h"
+#include "utils/ora_compatible.h"
 
 
 typedef struct
@@ -124,13 +131,16 @@ ProcedureCreate(const char *procedureName,
 				Datum proconfig,
 				Oid prosupport,
 				float4 procost,
-				float4 prorows)
+				float4 prorows,
+				Datum parametertypeNames,
+				char *rettypeName)
 {
 	Oid			retval;
 	int			parameterCount;
 	int			allParamCount;
 	Oid		   *allParams;
 	char	   *paramModes = NULL;
+	bool		hasInOut = false;
 	Oid			variadicType = InvalidOid;
 	Acl		   *proacl = NULL;
 	Relation	rel;
@@ -148,6 +158,8 @@ ProcedureCreate(const char *procedureName,
 	char	   *detailmsg;
 	int			i;
 	ObjectAddresses *addrs;
+	bool	package_update_rettype = false;
+
 
 	/*
 	 * sanity checks
@@ -276,8 +288,10 @@ ProcedureCreate(const char *procedureName,
 		{
 			switch (paramModes[i])
 			{
-				case PROARGMODE_IN:
 				case PROARGMODE_INOUT:
+					hasInOut = true;
+					pg_fallthrough;
+				case PROARGMODE_IN:
 					if (OidIsValid(variadicType))
 						elog(ERROR, "variadic parameter must be last");
 					break;
@@ -314,6 +328,17 @@ ProcedureCreate(const char *procedureName,
 					break;
 			}
 		}
+	}
+
+	/*
+	 * call plisql function which has out parameters
+	 */
+	if (compatible_db == ORA_PARSER &&
+		prokind == PROKIND_FUNCTION &&
+		LANG_PLISQL_OID == languageObjectId)
+	{
+		parameterTypes = buildoidvector(allParams, allParamCount);
+		parameterCount = allParamCount;
 	}
 
 	/*
@@ -382,6 +407,17 @@ ProcedureCreate(const char *procedureName,
 		nulls[Anum_pg_proc_proconfig - 1] = true;
 	/* proacl will be determined later */
 
+	if (parametertypeNames != PointerGetDatum(NULL))
+		values[Anum_pg_proc_protypenames - 1] = parametertypeNames;
+	else
+		nulls[Anum_pg_proc_protypenames - 1] = true;
+
+	if (rettypeName != NULL)
+		values[Anum_pg_proc_rettypename - 1] = CStringGetTextDatum(rettypeName);
+	else
+		nulls[Anum_pg_proc_rettypename - 1] = true;
+
+
 	rel = table_open(ProcedureRelationId, RowExclusiveLock);
 	tupDesc = RelationGetDescr(rel);
 
@@ -390,6 +426,23 @@ ProcedureCreate(const char *procedureName,
 							 PointerGetDatum(procedureName),
 							 PointerGetDatum(parameterTypes),
 							 ObjectIdGetDatum(procNamespace));
+	if (parametertypeNames != PointerGetDatum(NULL) &&
+		!HeapTupleIsValid(oldtup))
+	{
+		oldtup = get_functup_bytypenames(procNamespace, procedureName,
+						parametertypeNames, parameterTypes, allParameterTypes);
+		if (rettypeName != NULL &&
+			HeapTupleIsValid(oldtup))
+		{
+			char *old_rettypename;
+
+			get_func_typename_info(oldtup,
+									NULL, &old_rettypename);
+			/* new and old always reference a package'type */
+			if (old_rettypename != NULL)
+				package_update_rettype = true;
+		}
+	}
 
 	if (HeapTupleIsValid(oldtup))
 	{
@@ -397,6 +450,7 @@ ProcedureCreate(const char *procedureName,
 		Form_pg_proc oldproc = (Form_pg_proc) GETSTRUCT(oldtup);
 		Datum		proargnames;
 		bool		isnull;
+		bool		adding_out_parameters;
 		const char *dropcmd;
 
 		if (!replace)
@@ -416,9 +470,12 @@ ProcedureCreate(const char *procedureName,
 		 */
 		LockDatabaseObject(ProcedureRelationId, oldproc->oid, 0, AccessExclusiveLock);
 
-		if (!object_ownercheck(ProcedureRelationId, oldproc->oid, proowner))
+		if (!object_ownercheck(ProcedureRelationId, oldproc->oid, GetUserId()))
 			aclcheck_error(ACLCHECK_NOT_OWNER, OBJECT_FUNCTION,
 						   procedureName);
+		/* Only CREATE TRIGGER, which sets probin, may replace a body */
+		if (probin == NULL)
+			CheckNotInlineTriggerFunction(oldproc->oid);
 
 		/* Not okay to change routine kind */
 		if (oldproc->prokind != prokind)
@@ -439,6 +496,11 @@ ProcedureCreate(const char *procedureName,
 				   prokind == PROKIND_AGGREGATE ? "DROP AGGREGATE" :
 				   "DROP FUNCTION");
 
+		/* Oracle procedures can gain their first OUT parameters in place. */
+		adding_out_parameters = ORA_PARSER == compatible_db &&
+			prokind == PROKIND_PROCEDURE && oldproc->prorettype == VOIDOID &&
+			returnType == RECORDOID && !hasInOut;
+
 		/*
 		 * Not okay to change the return type of the existing proc, since
 		 * existing rules, views, etc may depend on the return type.
@@ -447,7 +509,8 @@ ProcedureCreate(const char *procedureName,
 		 * the procedure has output parameters was changed.  Since there is no
 		 * user visible return type, we produce a more specific error message.
 		 */
-		if (returnType != oldproc->prorettype ||
+		if ((returnType != oldproc->prorettype &&
+			 !package_update_rettype && !adding_out_parameters) ||
 			returnsSet != oldproc->proretset)
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
@@ -467,7 +530,7 @@ ProcedureCreate(const char *procedureName,
 		 * If it returns RECORD, check for possible change of record type
 		 * implied by OUT parameters
 		 */
-		if (returnType == RECORDOID)
+		if (returnType == RECORDOID && !adding_out_parameters)
 		{
 			TupleDesc	olddesc;
 			TupleDesc	newdesc;
@@ -476,7 +539,8 @@ ProcedureCreate(const char *procedureName,
 			newdesc = build_function_result_tupdesc_d(prokind,
 													  allParameterTypes,
 													  parameterModes,
-													  parameterNames);
+													  parameterNames,
+													  parametertypeNames); 
 			if (olddesc == NULL && newdesc == NULL)
 				 /* ok, both are runtime-defined RECORDs */ ;
 			else if (olddesc == NULL || newdesc == NULL ||
@@ -588,6 +652,19 @@ ProcedureCreate(const char *procedureName,
 			}
 		}
 
+		if (ORA_PARSER == compatible_db &&
+			languageObjectId == get_language_oid("plisql", true))
+		{
+			if (check_function_bodies)
+				values[Anum_pg_proc_prostatus - 1] = CharGetDatum(PROSTATUS_VALID);
+			else
+				values[Anum_pg_proc_prostatus - 1] = CharGetDatum(PROSTATUS_NA);
+		}
+		else
+		{
+			values[Anum_pg_proc_prostatus - 1] = CharGetDatum(PROSTATUS_VALID);
+		}
+
 		/*
 		 * Do not change existing oid, ownership or permissions, either.  Note
 		 * dependency-update code below has to agree with this decision.
@@ -608,6 +685,8 @@ ProcedureCreate(const char *procedureName,
 		/* Creating a new procedure */
 		Oid			newOid;
 
+		SynonymCheckNewObject(procedureName, procNamespace);
+
 		/* First, get default permissions and set up proacl */
 		proacl = get_user_default_acl(OBJECT_FUNCTION, proowner,
 									  procNamespace);
@@ -619,6 +698,20 @@ ProcedureCreate(const char *procedureName,
 		newOid = GetNewOidWithIndex(rel, ProcedureOidIndexId,
 									Anum_pg_proc_oid);
 		values[Anum_pg_proc_oid - 1] = ObjectIdGetDatum(newOid);
+
+		if (ORA_PARSER == compatible_db &&
+			languageObjectId == get_language_oid("plisql", true))
+		{
+			if (check_function_bodies)
+				values[Anum_pg_proc_prostatus - 1] = CharGetDatum(PROSTATUS_VALID);
+			else
+				values[Anum_pg_proc_prostatus - 1] = CharGetDatum(PROSTATUS_NA);
+		}
+		else
+		{
+			values[Anum_pg_proc_prostatus - 1] = CharGetDatum(PROSTATUS_VALID);
+		}
+
 		tup = heap_form_tuple(tupDesc, values, nulls);
 		CatalogTupleInsert(rel, tup);
 		is_update = false;
@@ -648,15 +741,25 @@ ProcedureCreate(const char *procedureName,
 	ObjectAddressSet(referenced, LanguageRelationId, languageObjectId);
 	add_exact_object_address(&referenced, addrs);
 
-	/* dependency on return type */
-	ObjectAddressSet(referenced, TypeRelationId, returnType);
-	add_exact_object_address(&referenced, addrs);
+	if (!(ORA_PARSER == compatible_db &&
+		LANG_PLISQL_OID == languageObjectId &&
+		get_typtype(returnType) == TYPTYPE_COMPOSITE))
+	{
+		/* dependency on return type */
+		ObjectAddressSet(referenced, TypeRelationId, returnType);
+		add_exact_object_address(&referenced, addrs);
+	}
 
 	/* dependency on parameter types */
 	for (i = 0; i < allParamCount; i++)
 	{
-		ObjectAddressSet(referenced, TypeRelationId, allParams[i]);
-		add_exact_object_address(&referenced, addrs);
+		if (!(ORA_PARSER == compatible_db &&
+			LANG_PLISQL_OID == languageObjectId &&
+			get_typtype(allParams[i]) == TYPTYPE_COMPOSITE))
+		{
+			ObjectAddressSet(referenced, TypeRelationId, allParams[i]);
+			add_exact_object_address(&referenced, addrs);
+		}
 	}
 
 	/* dependency on transforms, if any */
@@ -723,8 +826,13 @@ ProcedureCreate(const char *procedureName,
 		recordDependencyOnNewAcl(ProcedureRelationId, retval, 0,
 								 proowner, proacl);
 
-	/* dependency on extension */
-	recordDependencyOnCurrentExtension(&myself, is_update);
+	/*
+	 * Dependency on extension.  The function with the body of an Oracle-style
+	 * trigger, which has probin, is not a member, just as the trigger is not:
+	 * the table is.  Otherwise the trigger could not be dropped.
+	 */
+	if (languageObjectId != LANG_PLISQL_OID || probin == NULL)
+		recordDependencyOnCurrentExtension(&myself, is_update);
 
 	heap_freetuple(tup);
 
@@ -737,7 +845,10 @@ ProcedureCreate(const char *procedureName,
 	if (OidIsValid(languageValidator))
 	{
 		ArrayType  *set_items = NULL;
-		int			save_nestlevel = 0;
+		int	save_nestlevel = 0;
+		MemoryContext oldcontext = CurrentMemoryContext;
+		ResourceOwner oldowner = CurrentResourceOwner;
+		bool	plisql_check_body = false;
 
 		/* Advance command counter so new tuple can be seen by validator */
 		CommandCounterIncrement();
@@ -765,7 +876,93 @@ ProcedureCreate(const char *procedureName,
 			}
 		}
 
-		OidFunctionCall1(languageValidator, ObjectIdGetDatum(retval));
+		if (ORA_PARSER == compatible_db &&
+			languageObjectId == LANG_PLISQL_OID &&
+			check_function_bodies)
+		{
+			plisql_check_body = true;
+		}
+
+		/*
+		 * perform the function validator in a sub-transaction
+		 */
+		if (plisql_check_body)
+		{
+			BeginInternalSubTransaction(NULL);
+			MemoryContextSwitchTo(oldcontext);
+		}
+
+		PG_TRY();
+		{
+			OidFunctionCall1(languageValidator, ObjectIdGetDatum(retval));
+
+			if (plisql_check_body)
+			{
+				/* Commit the inner transaction, return to outer xact context */
+				ReleaseCurrentSubTransaction();
+				MemoryContextSwitchTo(oldcontext);
+				CurrentResourceOwner = oldowner;
+			}
+		}
+		PG_CATCH();
+		{
+			if (set_items)
+			{
+				AtEOXact_GUC(true, save_nestlevel);
+			}
+
+			if (plisql_check_body)
+			{
+				HeapTuple	old_tup;
+				HeapTuple	newtup;
+				bool		nulls_array[Natts_pg_proc];
+				Datum		values_array[Natts_pg_proc];
+				bool		replaces_array[Natts_pg_proc];
+				int		j;
+				ErrorData  	*edata;
+
+				MemoryContextSwitchTo(oldcontext);
+				edata = CopyErrorData();
+				FlushErrorState();
+
+				/* Abort the inner transaction */
+				RollbackAndReleaseCurrentSubTransaction();
+				MemoryContextSwitchTo(oldcontext);
+				CurrentResourceOwner = oldowner;
+
+				/*
+				 * If failed to validator the function body,
+				 * update the tuple in pg_proc catatlog,
+				 * and mark function's status as invalid.
+				 * Like Oracle, if fails to compile function,
+				 * the function's status is set as invalid.
+				 */
+				ereport(WARNING,
+						(errmsg("compilation error"),
+						 errhint("%s", edata->message),
+						 errposition(edata->cursorpos)));
+
+				for (j = 0; j < Natts_pg_proc; ++j)
+				{
+					nulls_array[j] = false;
+					replaces_array[j] = false;
+					values_array[j] = (Datum) 0;
+				}
+
+				nulls_array[Anum_pg_proc_prostatus - 1] = false;
+				replaces_array[Anum_pg_proc_prostatus - 1] = true;
+				values_array[Anum_pg_proc_prostatus - 1] = CharGetDatum(PROSTATUS_INVALID);
+
+				old_tup = SearchSysCache1(PROCOID, ObjectIdGetDatum(retval));
+				newtup = heap_modify_tuple(old_tup, tupDesc, values_array, nulls_array, replaces_array);
+				CatalogTupleUpdate(rel, &newtup->t_self, newtup);
+
+				ReleaseSysCache(old_tup);
+			}
+			else
+				PG_RE_THROW();
+		}
+		PG_END_TRY();
 
 		if (set_items)
 			AtEOXact_GUC(true, save_nestlevel);

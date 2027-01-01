@@ -40,6 +40,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/bin/initdb/initdb.c
  *
@@ -81,6 +82,7 @@
 #include "getopt_long.h"
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
+#include "utils/ora_compatible.h"
 
 
 /* Ideally this would be in a .h file, but it hardly seems worth the trouble */
@@ -195,6 +197,10 @@ static bool caught_signal = false;
 static bool output_failed = false;
 static int	output_errno = 0;
 static char *pgdata_native;
+static char *preload_ora_misc;
+
+static char *switchmode = "interchange";
+static int   caseswitchmode = INTERCHANGE;
 
 /* defaults */
 static int	n_connections = 10;
@@ -203,6 +209,11 @@ static int	n_buffers = 50;
 static const char *dynamic_shared_memory_type = NULL;
 static const char *default_timezone = NULL;
 
+static const char *ora_options = "-c session_preload_libraries=liboracle_parser ";
+
+static char  *dbmode = "oracle";
+static char  *ora_conf_file;
+static int	database_mode = DB_ORACLE;
 /*
  * Warning messages for authentication methods
  */
@@ -290,9 +301,12 @@ static void setup_privileges(FILE *cmdfd);
 static void set_info_version(void);
 static void setup_schema(FILE *cmdfd);
 static void load_plpgsql(FILE *cmdfd);
+static void load_plisql(FILE *cmdfd);
+static void load_ivorysql_ora(FILE *cmdfd);
 static void vacuum_db(FILE *cmdfd);
 static void make_template0(FILE *cmdfd);
 static void make_postgres(FILE *cmdfd);
+static void make_ivorysql(FILE *cmdfd);
 static void trapsig(SIGNAL_ARGS);
 static void check_ok(void);
 static char *escape_quotes(const char *src);
@@ -839,10 +853,15 @@ static int
 get_encoding_id(const char *encoding_name)
 {
 	int			enc;
+	const char *encoding_name_modify = encoding_name;
 
 	if (encoding_name && *encoding_name)
 	{
-		if ((enc = pg_valid_server_encoding(encoding_name)) >= 0)
+		/* Keep GB18030_2022 as an alias for the server encoding name. */
+		if (pg_strcasecmp(encoding_name, "gb18030_2022") == 0)
+			encoding_name_modify = "gb18030";
+
+		if ((enc = pg_valid_server_encoding(encoding_name_modify)) >= 0)
 			return enc;
 	}
 	pg_fatal("\"%s\" is not a valid server encoding name",
@@ -1051,6 +1070,23 @@ set_null_conf(void)
 	if (fclose(conf_file))
 		pg_fatal("could not write file \"%s\": %m", path);
 	free(path);
+
+	if (database_mode == DB_ORACLE)
+	{
+		path = psprintf("%s/ivorysql.conf", pg_data);
+		conf_file = fopen(path, PG_BINARY_W);
+		if (conf_file == NULL)
+		{
+			pg_log_error("could not open file \"%s\" for writing: %m", path);
+			exit(1);
+		}
+		if (fclose(conf_file))
+		{
+			pg_log_error("could not write file \"%s\": %m", path);
+			exit(1);
+		}
+		free(path);
+	}
 }
 
 /*
@@ -1294,6 +1330,12 @@ setup_config(void)
 	conflines = replace_guc_value(conflines, "max_connections",
 								  repltok, false);
 
+
+	if (database_mode == DB_PG)
+		conflines = replace_token(conflines,
+								  "#shared_preload_libraries = ''",
+								  "shared_preload_libraries = 'gb18030_2022'");
+
 	snprintf(repltok, sizeof(repltok), "%d", n_av_slots);
 	conflines = replace_guc_value(conflines, "autovacuum_worker_slots",
 								  repltok, false);
@@ -1389,6 +1431,11 @@ setup_config(void)
 								  repltok, true);
 #endif
 
+#ifndef USE_PREFETCH
+	conflines = replace_guc_value(conflines, "effective_io_concurrency",
+								  "0", true);
+#endif
+
 #ifdef WIN32
 	conflines = replace_guc_value(conflines, "update_process_title",
 								  "off", true);
@@ -1435,6 +1482,17 @@ setup_config(void)
 									  gvalues->str, false);
 	}
 
+
+	/*
+	 * In this mode we don't need ivorysql configuration file
+	 */
+	if (database_mode == DB_PG)
+	{
+		conflines = replace_token(conflines,
+							  "include_if_exists = 'ivorysql.conf'",
+							  "#include_if_exists = 'ivorysql.conf'");
+	}
+
 	/* ... and write out the finished postgresql.conf file */
 	snprintf(path, sizeof(path), "%s/postgresql.conf", pg_data);
 
@@ -1442,6 +1500,30 @@ setup_config(void)
 	if (chmod(path, pg_file_create_mode) != 0)
 		pg_fatal("could not change permissions of \"%s\": %m", path);
 
+	if (database_mode == DB_ORACLE)
+	{
+		/* oracle compatibility conf file */
+		conflines = readfile(ora_conf_file);
+
+		snprintf(path, sizeof(path), "%s/ivorysql.conf", pg_data);
+
+		if (DEF_ORAPORT != 1521)
+		{
+			snprintf(repltok, sizeof(repltok), "ivorysql.port = %d", DEF_ORAPORT);
+			conflines = replace_token(conflines, "#ivorysql.port = 1521", repltok);
+		}
+
+		conflines = replace_token(conflines,
+								  "shared_preload_libraries = 'liboracle_parser, ivorysql_ora'",
+								  "shared_preload_libraries = 'gb18030_2022, liboracle_parser, ivorysql_ora'");
+
+		writefile(path, conflines);
+		if (chmod(path, pg_file_create_mode) != 0)
+		{
+			pg_log_error("could not change permissions of \"%s\": %m", path);
+			exit(1);
+		}
+	}
 
 	/* postgresql.auto.conf */
 
@@ -1611,7 +1693,8 @@ bootstrap_template1(void)
 
 	initPQExpBuffer(&cmd);
 
-	printfPQExpBuffer(&cmd, "\"%s\" --boot %s %s", backend_exec, boot_options, extra_options);
+	printfPQExpBuffer(&cmd, "\"%s\" --boot -C ivorysql.identifier_case_switch=%d %s %s %s", 
+			 backend_exec, caseswitchmode, boot_options, extra_options, pg_strcasecmp(dbmode, "pg") ? "-y oracle" : "-y pg");
 	appendPQExpBuffer(&cmd, " -X %d", wal_segment_size_mb * (1024 * 1024));
 	if (data_checksums)
 		appendPQExpBufferStr(&cmd, " -k");
@@ -1642,8 +1725,8 @@ static void
 setup_auth(FILE *cmdfd)
 {
 	/*
-	 * The authid table shouldn't be readable except through views, to ensure
-	 * passwords are not publicly visible.
+	 * The authid table shouldn't be readable except through views, to
+	 * ensure passwords are not publicly visible.
 	 */
 	PG_CMD_PUTS("REVOKE ALL ON pg_authid FROM public;\n\n");
 
@@ -1997,6 +2080,37 @@ load_plpgsql(FILE *cmdfd)
 }
 
 /*
+ * load plisql language
+ */
+static void
+load_plisql(FILE *cmdfd)
+{
+	/* Switch to oracle mode to allow CREATE PACKAGE in extension SQL */
+	PG_CMD_PUTS("set ivorysql.compatible_mode to oracle;\n\n");
+	PG_CMD_PUTS("CREATE EXTENSION plisql;\n\n");
+	PG_CMD_PUTS("set ivorysql.compatible_mode to pg;\n\n");
+}
+
+static void
+load_gb18030_2022(FILE *cmdfd)
+{
+	PG_CMD_PUTS("CREATE EXTENSION gb18030_2022;\n\n");
+}
+
+/*
+ *
+ * load PL/pgSQL server-side language
+ */
+static void
+load_ivorysql_ora(FILE *cmdfd)
+{
+	/* switch to oracle parser and load extension */
+	PG_CMD_PUTS("set ivorysql.compatible_mode to oracle;\n\n");
+	PG_CMD_PUTS("CREATE EXTENSION ivorysql_ora;\n\n");
+	PG_CMD_PUTS("set ivorysql.compatible_mode to pg;\n\n");
+}
+
+/*
  * clean everything up in template1
  */
 static void
@@ -2034,9 +2148,9 @@ make_template0(FILE *cmdfd)
 				" STRATEGY = file_copy;\n\n");
 
 	/*
-	 * template0 shouldn't have any collation-dependent objects, so unset the
-	 * collation version.  This disables collation version checks when making
-	 * a new database from it.
+	 * template0 shouldn't have any collation-dependent objects, so unset
+	 * the collation version.  This disables collation version checks when
+	 * making a new database from it.
 	 */
 	PG_CMD_PUTS("UPDATE pg_database SET datcollversion = NULL WHERE datname = 'template0';\n\n");
 
@@ -2046,8 +2160,9 @@ make_template0(FILE *cmdfd)
 	PG_CMD_PUTS("UPDATE pg_database SET datcollversion = pg_database_collation_actual_version(oid) WHERE datname = 'template1';\n\n");
 
 	/*
-	 * Explicitly revoke public create-schema and create-temp-table privileges
-	 * in template1 and template0; else the latter would be on by default
+	 * Explicitly revoke public create-schema and create-temp-table
+	 * privileges in template1 and template0; else the latter would be on
+	 * by default
 	 */
 	PG_CMD_PUTS("REVOKE CREATE,TEMPORARY ON DATABASE template1 FROM public;\n\n");
 	PG_CMD_PUTS("REVOKE CREATE,TEMPORARY ON DATABASE template0 FROM public;\n\n");
@@ -2073,6 +2188,16 @@ make_postgres(FILE *cmdfd)
 	PG_CMD_PUTS("CREATE DATABASE postgres OID = " CppAsString2(PostgresDbOid)
 				" STRATEGY = file_copy;\n\n");
 	PG_CMD_PUTS("COMMENT ON DATABASE postgres IS 'default administrative connection database';\n\n");
+}
+
+/*
+ * copy template1 to ivorysql
+ */
+static void
+make_ivorysql(FILE *cmdfd)
+{
+	PG_CMD_PUTS("CREATE DATABASE ivorysql;\n\n");
+	PG_CMD_PUTS("COMMENT ON DATABASE ivorysql IS 'default administrative connection database';\n\n");
 }
 
 /*
@@ -2322,14 +2447,15 @@ static char *
 icu_language_tag(const char *loc_str)
 {
 #ifdef USE_ICU
-	UErrorCode	status;
-	char	   *langtag;
-	size_t		buflen = 32;	/* arbitrary starting buffer size */
-	const bool	strict = true;
+	UErrorCode	 status;
+	char		*langtag;
+	size_t		 buflen = 32;	/* arbitrary starting buffer size */
+	const bool	 strict = true;
+
 
 	/*
-	 * A BCP47 language tag doesn't have a clearly-defined upper limit (cf.
-	 * RFC5646 section 4.4). Additionally, in older ICU versions,
+	 * A BCP47 language tag doesn't have a clearly-defined upper limit
+	 * (cf. RFC5646 section 4.4). Additionally, in older ICU versions,
 	 * uloc_toLanguageTag() doesn't always return the ultimate length on the
 	 * first call, necessitating a loop.
 	 */
@@ -2362,7 +2488,7 @@ icu_language_tag(const char *loc_str)
 	return langtag;
 #else
 	pg_fatal("ICU is not supported in this build");
-	return NULL;				/* keep compiler quiet */
+	return NULL;		/* keep compiler quiet */
 #endif
 }
 
@@ -2375,9 +2501,9 @@ static void
 icu_validate_locale(const char *loc_str)
 {
 #ifdef USE_ICU
-	UErrorCode	status;
-	char		lang[ULOC_LANG_CAPACITY];
-	bool		found = false;
+	UErrorCode	 status;
+	char		 lang[ULOC_LANG_CAPACITY];
+	bool		 found	 = false;
 
 	/* validate that we can extract the language */
 	status = U_ZERO_ERROR;
@@ -2397,8 +2523,8 @@ icu_validate_locale(const char *loc_str)
 	/* search for matching language within ICU */
 	for (int32_t i = 0; !found && i < uloc_countAvailable(); i++)
 	{
-		const char *otherloc = uloc_getAvailable(i);
-		char		otherlang[ULOC_LANG_CAPACITY];
+		const char	*otherloc = uloc_getAvailable(i);
+		char		 otherlang[ULOC_LANG_CAPACITY];
 
 		status = U_ZERO_ERROR;
 		uloc_getLanguage(otherloc, otherlang, ULOC_LANG_CAPACITY, &status);
@@ -2491,7 +2617,7 @@ setlocales(void)
 	}
 	else if (locale_provider == COLLPROVIDER_ICU)
 	{
-		char	   *langtag;
+		char *langtag;
 
 		/* canonicalize to a language tag */
 		langtag = icu_language_tag(datlocale);
@@ -2527,6 +2653,7 @@ usage(const char *progname)
 	printf(_("      --auth-local=METHOD   default authentication method for local-socket connections\n"));
 	printf(_(" [-D, --pgdata=]DATADIR     location for this database cluster\n"));
 	printf(_("  -E, --encoding=ENCODING   set default encoding for new databases\n"));
+	printf(_("      GB18030 conversions always use GB18030-2022 mappings.\n"));
 	printf(_("  -g, --allow-group-access  allow group read/execute on data directory\n"));
 	printf(_("      --icu-locale=LOCALE   set ICU locale ID for new databases\n"));
 	printf(_("      --icu-rules=RULES     set additional ICU collation rules for new databases\n"));
@@ -2549,6 +2676,12 @@ usage(const char *progname)
 	printf(_("  -W, --pwprompt            prompt for a password for the new superuser\n"));
 	printf(_("  -X, --waldir=WALDIR       location for the write-ahead log directory\n"));
 	printf(_("      --wal-segsize=SIZE    size of WAL segments, in megabytes\n"));
+	printf(_("  -m, --dbmode=MODE 	    set database mode, oracle/pg , default is oracle\n"));
+	printf(_("  -C, --case-conversion-mode=MODE\n"
+                 "                            set case conversion mode,\n"
+                 "                            normal/interchange/lowercase,\n"
+                 "                            default is interchange\n"));
+
 	printf(_("\nLess commonly used options:\n"));
 	printf(_("  -c, --set NAME=VALUE      override default setting for server parameter\n"));
 	printf(_("  -d, --debug               generate lots of debugging output\n"));
@@ -2793,7 +2926,10 @@ setup_locale_encoding(void)
 void
 setup_data_file_paths(void)
 {
-	set_input(&bki_file, "postgres.bki");
+	if (DB_PG == database_mode)
+		set_input(&bki_file, "postgres.bki");
+	else
+		set_input(&bki_file, "postgres_oracle.bki");
 	set_input(&hba_file, "pg_hba.conf.sample");
 	set_input(&ident_file, "pg_ident.conf.sample");
 	set_input(&hosts_file, "pg_hosts.conf.sample");
@@ -2804,7 +2940,11 @@ setup_data_file_paths(void)
 	set_input(&system_constraints_file, "system_constraints.sql");
 	set_input(&system_functions_file, "system_functions.sql");
 	set_input(&system_views_file, "system_views.sql");
-
+	if (database_mode == DB_ORACLE)
+	{
+		set_input(&ora_conf_file, "ivorysql.conf.sample");
+		set_input(&preload_ora_misc, "preload_ora_misc.sql");
+	}
 	if (show_setting || debug)
 	{
 		fprintf(stderr,
@@ -2833,6 +2973,11 @@ setup_data_file_paths(void)
 	check_input(system_constraints_file);
 	check_input(system_functions_file);
 	check_input(system_views_file);
+	if (database_mode == DB_ORACLE)
+	{
+		check_input(ora_conf_file);
+		check_input(preload_ora_misc);
+	}
 }
 
 
@@ -3112,15 +3257,27 @@ initialize_data_directory(void)
 	fputs(_("performing post-bootstrap initialization ... "), stdout);
 	fflush(stdout);
 
-	initPQExpBuffer(&cmd);
-	printfPQExpBuffer(&cmd, "\"%s\" %s %s template1 >%s",
-					  backend_exec, backend_options, extra_options, DEVNULL);
+	if (strcmp(dbmode, "pg") == 0)
+	{
+		initPQExpBuffer(&cmd);
+		printfPQExpBuffer(&cmd, "\"%s\" %s %s template1 >%s",
+						  backend_exec, backend_options, extra_options, DEVNULL);
+	}
+	else
+	{
+		initPQExpBuffer(&cmd);
+		printfPQExpBuffer(&cmd, "\"%s\" %s %s %s template1 >%s",
+						  backend_exec, backend_options, extra_options, ora_options, DEVNULL);
+	}
 
 	PG_CMD_OPEN(cmd.data);
 
 	setup_auth(cmdfd);
 
 	setup_run_file(cmdfd, system_constraints_file);
+
+	if (database_mode == DB_ORACLE)
+		PG_CMD_PUTS("set ivorysql.compatible_mode to pg;\n\n");
 
 	setup_run_file(cmdfd, system_functions_file);
 
@@ -3143,13 +3300,25 @@ initialize_data_directory(void)
 
 	setup_schema(cmdfd);
 
+	load_gb18030_2022(cmdfd);
+
 	load_plpgsql(cmdfd);
+
+  /* load oracle compatible objects and plisql language */
+	if (database_mode == DB_ORACLE)
+	{
+		setup_run_file(cmdfd, preload_ora_misc);
+		load_plisql(cmdfd);
+		load_ivorysql_ora(cmdfd);
+	}
 
 	vacuum_db(cmdfd);
 
 	make_template0(cmdfd);
 
 	make_postgres(cmdfd);
+
+	make_ivorysql(cmdfd);
 
 	PG_CMD_CLOSE();
 	termPQExpBuffer(&cmd);
@@ -3194,6 +3363,8 @@ main(int argc, char *argv[])
 		{"wal-segsize", required_argument, NULL, 12},
 		{"data-checksums", no_argument, NULL, 'k'},
 		{"allow-group-access", no_argument, NULL, 'g'},
+		{"dbmode", required_argument, NULL, 'm'},
+		{"case-conversion-mode", required_argument, NULL, 'C'},
 		{"discard-caches", no_argument, NULL, 14},
 		{"locale-provider", required_argument, NULL, 15},
 		{"builtin-locale", required_argument, NULL, 16},
@@ -3242,8 +3413,8 @@ main(int argc, char *argv[])
 	}
 
 	/* process command-line options */
-
-	while ((c = getopt_long(argc, argv, "A:c:dD:E:gkL:nNsST:U:WX:",
+	/* add "-C" option for specifing case conversion mode */
+	while ((c = getopt_long(argc, argv, "A:c:C:dD:E:gkL:m:nNsST:U:WX:",
 							long_options, &option_index)) != -1)
 	{
 		switch (c)
@@ -3285,6 +3456,28 @@ main(int argc, char *argv[])
 					pfree(buf);
 				}
 				break;
+			case 'C':
+				switchmode = pg_strdup(optarg);
+
+				if(0 == strcmp(switchmode,"normal")||0 == strcmp(switchmode,"0"))
+				{
+					caseswitchmode = NORMAL; /* Case conversion is prohibited. */
+				}
+				else if (0 == strcmp(switchmode,"interchange")||0 == strcmp(switchmode,"1"))
+				{
+					caseswitchmode = INTERCHANGE; /* Uppercase and lowercase characters convert to each other. */
+				}
+				else if (0 == strcmp(switchmode,"lowercase")||0 == strcmp(switchmode,"2"))
+				{
+					caseswitchmode = LOWERCASE; /* The characters are all converted to lowercase. */
+				}
+				else
+				{
+					pg_log_error("Unknown case conversion mode: %s", switchmode);
+					pg_log_error_hint("Valid case conversion mode values are normal, interchange, lowercase.");
+					exit(1);
+				}
+				break;
 			case 'D':
 				pg_data = pg_strdup(optarg);
 				break;
@@ -3301,6 +3494,21 @@ main(int argc, char *argv[])
 				debug = true;
 				printf(_("Running in debug mode.\n"));
 				break;
+			case 'm':
+				dbmode = pg_strdup(optarg);
+
+				if (pg_strcasecmp(dbmode, "pg") == 0 || pg_strcasecmp(dbmode, "0") == 0)
+					database_mode = DB_PG;
+				else if (pg_strcasecmp(dbmode, "oracle") == 0 || pg_strcasecmp(dbmode, "1") == 0)
+					database_mode = DB_ORACLE;
+				else
+				{
+					pg_log_error("Unknown database mode: %s", dbmode);
+                                        pg_log_error_hint("Valid database mode values are pg, oracle.");
+
+					exit(1);
+				}
+			break;
 			case 'n':
 				noclean = true;
 				printf(_("Running in no-clean mode.  Mistakes will not be cleaned up.\n"));
@@ -3481,6 +3689,15 @@ main(int argc, char *argv[])
 
 	if (strncmp(username, "pg_", 3) == 0)
 		pg_fatal("superuser name \"%s\" is disallowed; role names cannot begin with \"pg_\"", username);
+
+	/* Oracle compatibility: transform uppercase usernames to lowercase. */
+	if (database_mode == DB_ORACLE && username != NULL
+		&& is_all_upper(username, strlen(username)))
+	{
+		char *lowerusername = username;
+		username = down_character(username, strlen(username));
+		free(lowerusername);
+	}
 
 	printf(_("The files belonging to this database system will be owned "
 			 "by user \"%s\".\n"

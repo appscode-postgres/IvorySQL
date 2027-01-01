@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/catalog/pg_proc.h
  *
@@ -88,6 +89,11 @@ CATALOG(pg_proc,1255,ProcedureRelationId) BKI_BOOTSTRAP BKI_ROWTYPE_OID(81,Proce
 	/* OID of result type */
 	Oid			prorettype BKI_LOOKUP(pg_type);
 
+	/* procedure status: N/A, VALID, INVALID 
+	 * see PROSTATUS_NA, PROSTATUS_VALID and PROSTATUS_INVALID below.
+	 */
+	char		prostatus	BKI_DEFAULT(v);
+
 	/*
 	 * variable-length fields start here, but we allow direct access to
 	 * proargtypes
@@ -112,6 +118,11 @@ CATALOG(pg_proc,1255,ProcedureRelationId) BKI_BOOTSTRAP BKI_ROWTYPE_OID(81,Proce
 
 	/* types for which to apply transforms */
 	Oid			protrftypes[1] BKI_DEFAULT(_null_) BKI_LOOKUP(pg_type);
+
+	/* function return type'name (NOT NULL for package types) */
+	text		rettypename BKI_DEFAULT(_null_);
+	/* parameter type names (NOT NULL for package types) */
+	text		protypenames[1] BKI_DEFAULT(_null_);
 
 	/* procedure source text */
 	text		prosrc BKI_FORCE_NOT_NULL;
@@ -156,6 +167,9 @@ MAKE_SYSCACHE(PROCNAMEARGSNSP, pg_proc_proname_args_nsp_index, 128);
 #define PROKIND_AGGREGATE 'a'
 #define PROKIND_WINDOW 'w'
 #define PROKIND_PROCEDURE 'p'
+#define PROKIND_ANONYMOUS_BLOCK 'b'
+#define PROKIND_ANONYMOUS_BLOCK_ONLY_PARSE 'o'
+
 
 /*
  * Symbolic values for provolatile column: these indicate whether the result
@@ -189,6 +203,21 @@ MAKE_SYSCACHE(PROCNAMEARGSNSP, pg_proc_proname_args_nsp_index, 128);
 #define PROARGMODE_VARIADIC 'v'
 #define PROARGMODE_TABLE	't'
 
+/*
+ * Symbolic values for prostatus column.
+ */
+#define PROSTATUS_NA		'n'	/* procedure status is unknown,
+					 * must call ALTER FUNCTION COMPILE statement to
+					 * validate te procedure, otherwise failed to
+					 * call the procedure
+					 */
+#define PROSTATUS_VALID		'v'	/* procedure can be called */
+#define PROSTATUS_INVALID	'i'	/* procedure status is invalid,
+					 * must call ALTER FUNCTION COMPILE statement to
+					 * validate te procedure, otherwise failed to
+					 * call the procedure
+					 */
+
 #endif							/* EXPOSE_TO_CLIENT_CODE */
 
 
@@ -219,7 +248,9 @@ extern ObjectAddress ProcedureCreate(const char *procedureName,
 									 Datum proconfig,
 									 Oid prosupport,
 									 float4 procost,
-									 float4 prorows);
+									 float4 prorows,
+									 Datum parametertypeNames,
+									 char *rettypeName);
 
 extern bool function_parse_error_transpose(const char *prosrc);
 

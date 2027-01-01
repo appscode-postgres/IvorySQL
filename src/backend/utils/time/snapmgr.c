@@ -124,6 +124,7 @@
 #include "utils/resowner.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
+#include "utils/timestamp.h"
 
 
 /*
@@ -174,6 +175,7 @@ typedef struct ActiveSnapshotElt
 {
 	Snapshot	as_snap;
 	int			as_level;
+	TimestampTz as_clock;		/* see GetStatementClockTimestamp() */
 	struct ActiveSnapshotElt *as_next;
 } ActiveSnapshotElt;
 
@@ -714,6 +716,7 @@ PushActiveSnapshotWithLevel(Snapshot snapshot, int snap_level)
 
 	newactive->as_next = ActiveSnapshot;
 	newactive->as_level = snap_level;
+	newactive->as_clock = 0;
 
 	newactive->as_snap->active_count++;
 
@@ -802,6 +805,39 @@ GetActiveSnapshot(void)
 	Assert(ActiveSnapshot != NULL);
 
 	return ActiveSnapshot->as_snap;
+}
+
+/*
+ * GetStatementClockTimestamp
+ *		Return the current time, but the same one while the statement runs.
+ *
+ * This is for functions like Oracle's SYSDATE.  In contrast to
+ * GetCurrentStatementStartTimestamp(), which only knows the commands that the
+ * client sends, each SQL statement and expression in a procedure has a time of
+ * its own, as it has a snapshot of its own.
+ */
+TimestampTz
+GetStatementClockTimestamp(void)
+{
+	if (ActiveSnapshot == NULL)
+		return GetCurrentTimestamp();
+
+	if (ActiveSnapshot->as_clock == 0)
+		ActiveSnapshot->as_clock = GetCurrentTimestamp();
+
+	return ActiveSnapshot->as_clock;
+}
+
+/*
+ * SetStatementClockTimestamp
+ *		Use the time of the leader in a parallel worker.
+ */
+void
+SetStatementClockTimestamp(TimestampTz clock)
+{
+	Assert(ActiveSnapshot != NULL);
+
+	ActiveSnapshot->as_clock = clock;
 }
 
 /*
@@ -1810,7 +1846,7 @@ SerializeSnapshot(Snapshot snapshot, char *start_address)
 	if (serialized_snapshot.subxcnt > 0)
 	{
 		Size		subxipoff = sizeof(SerializedSnapshotData) +
-			snapshot->xcnt * sizeof(TransactionId);
+		snapshot->xcnt * sizeof(TransactionId);
 
 		memcpy((TransactionId *) (start_address + subxipoff),
 			   snapshot->subxip, snapshot->subxcnt * sizeof(TransactionId));

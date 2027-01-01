@@ -21,6 +21,9 @@
 #include "access/table.h"
 #include "catalog/heap.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_synonym.h"
+#include "commands/ora_partition.h"
+#include "commands/view.h"
 #include "funcapi.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
@@ -33,6 +36,8 @@
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
 #include "utils/varlena.h"
+#include "utils/guc.h"
+#include "utils/ora_compatible.h"
 
 
 /*
@@ -76,6 +81,7 @@ static ParseNamespaceItem *scanNameSpaceForRefname(ParseState *pstate,
 												   const char *refname,
 												   int location);
 static ParseNamespaceItem *scanNameSpaceForRelid(ParseState *pstate, Oid relid,
+												 const char *refname,
 												 int location);
 static void check_lateral_ref_ok(ParseState *pstate, ParseNamespaceItem *nsitem,
 								 int location);
@@ -155,6 +161,8 @@ refnameNamespaceItem(ParseState *pstate,
 			return NULL;
 		relId = get_relname_relid(refname, namespaceId);
 		if (!OidIsValid(relId))
+			relId = ResolveSynonymRelation(schemaname, refname, true);
+		if (!OidIsValid(relId))
 			return NULL;
 	}
 
@@ -163,7 +171,7 @@ refnameNamespaceItem(ParseState *pstate,
 		ParseNamespaceItem *result;
 
 		if (OidIsValid(relId))
-			result = scanNameSpaceForRelid(pstate, relId, location);
+			result = scanNameSpaceForRelid(pstate, relId, refname, location);
 		else
 			result = scanNameSpaceForRefname(pstate, refname, location);
 
@@ -238,7 +246,8 @@ scanNameSpaceForRefname(ParseState *pstate, const char *refname, int location)
  * acts the way it does.
  */
 static ParseNamespaceItem *
-scanNameSpaceForRelid(ParseState *pstate, Oid relid, int location)
+scanNameSpaceForRelid(ParseState *pstate, Oid relid, const char *refname,
+					  int location)
 {
 	ParseNamespaceItem *result = NULL;
 	ListCell   *l;
@@ -258,10 +267,14 @@ scanNameSpaceForRelid(ParseState *pstate, Oid relid, int location)
 		if (nsitem->p_returning_type != VAR_RETURNING_DEFAULT)
 			continue;
 
-		/* yes, the test for alias == NULL should be there... */
+		/*
+		 * yes, the test for alias == NULL should be there... and comparing
+		 * the name tells a table from a synonym for it in the same query
+		 */
 		if (rte->rtekind == RTE_RELATION &&
 			rte->relid == relid &&
-			rte->alias == NULL)
+			rte->alias == NULL &&
+			strcmp(rte->eref->aliasname, refname) == 0)
 		{
 			if (result)
 				ereport(ERROR,
@@ -1301,11 +1314,15 @@ chooseScalarFunctionAlias(Node *funcexpr, char *funcname,
 
 	/*
 	 * If the expression is a simple function call, and the function has a
-	 * single OUT parameter that is named, use the parameter's name.
+	 * single named OUT parameter, use the parameter's name.
 	 */
 	if (funcexpr && IsA(funcexpr, FuncExpr))
 	{
-		pname = get_func_result_name(((FuncExpr *) funcexpr)->funcid);
+		if (FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) funcexpr)->function_from))
+			pname = get_func_result_name(((FuncExpr *) funcexpr)->funcid);
+		else
+			pname = get_internal_function_result_name((FuncExpr *) funcexpr);
+
 		if (pname)
 			return pname;
 	}
@@ -1365,6 +1382,13 @@ buildNSItemFromTupleDesc(RangeTblEntry *rte, Index rtindex,
 		nscolumns[varattno].p_varcollid = attr->attcollation;
 		nscolumns[varattno].p_varnosyn = rtindex;
 		nscolumns[varattno].p_varattnosyn = varattno + 1;
+
+		/*
+		 * For an invisible column, the entry will not be included in star
+		 * expansion.
+		 */
+		if (attr->attisinvisible)
+			nscolumns[varattno].p_dontexpand = true;
 	}
 
 	/* ... and build the nsitem */
@@ -1461,8 +1485,37 @@ parserOpenTable(ParseState *pstate, const RangeVar *relation, LOCKMODE lockmode)
 	Relation	rel;
 	ParseCallbackState pcbstate;
 
+	/*
+	 * For "tab PARTITION (p)", look up the table first and then its
+	 * partition, which is what gets opened.
+	 */
+	if (relation->orapartition != NULL)
+	{
+		RangeVar   *tablerv = copyObject(relation);
+
+		tablerv->orapartition = NULL;
+		rel = parserOpenTable(pstate, tablerv, AccessShareLock);
+		return OraOpenPartition(pstate, rel, relation->orapartition, lockmode);
+	}
+
 	setup_parser_errposition_callback(&pcbstate, pstate, relation->location);
 	rel = table_openrv_extended(relation, lockmode, true);
+	if (rel == NULL && compatible_db == ORA_PARSER)
+	{
+		Oid			relid;
+
+		relid = RangeVarGetRelidExtended(relation, lockmode,
+										 RVR_MISSING_OK | RVR_FOLLOW_SYNONYM,
+										 NULL, NULL);
+		if (OidIsValid(relid))
+			rel = table_open(relid, NoLock);
+		else
+		{
+			/* complain if there is a synonym but it is of no use */
+			(void) ResolveSynonymRelation(relation->schemaname,
+										  relation->relname, false);
+		}
+	}
 	if (rel == NULL)
 	{
 		if (relation->schemaname)
@@ -1490,7 +1543,8 @@ parserOpenTable(ParseState *pstate, const RangeVar *relation, LOCKMODE lockmode)
 				ereport(ERROR,
 						(errcode(ERRCODE_UNDEFINED_TABLE),
 						 errmsg("relation \"%s\" does not exist",
-								relation->relname)));
+								relation->relname),
+						 routine_schema_hint(relation->relname, OBJECT_TABLE)));
 		}
 	}
 	cancel_parser_errposition_callback(&pcbstate);
@@ -1523,6 +1577,25 @@ addRangeTableEntry(ParseState *pstate,
 
 	Assert(pstate != NULL);
 
+	/*
+	 * In Oracle compatibility mode, reject ROWNUM and ROWID as explicit
+	 * table aliases. Oracle treats these as reserved pseudocolumns that
+	 * cannot be used as table aliases.
+	 */
+	if (compatible_db == ORA_PARSER && alias != NULL)
+	{
+		if (pg_strcasecmp(alias->aliasname, "rownum") == 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("ROWNUM cannot be used as a table alias"),
+					 parser_errposition(pstate, relation->location)));
+		if (pg_strcasecmp(alias->aliasname, "rowid") == 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("ROWID cannot be used as a table alias"),
+					 parser_errposition(pstate, relation->location)));
+	}
+
 	rte->rtekind = RTE_RELATION;
 	rte->alias = alias;
 
@@ -1540,6 +1613,41 @@ addRangeTableEntry(ParseState *pstate,
 	 * to a rel in a statement, we must open the rel with the proper lockmode.
 	 */
 	rel = parserOpenTable(pstate, relation, lockmode);
+
+	/*
+	 * The force view is compiled at this point. Although performing
+	 * compilation here may not be ideal, since it is a DDL operation,
+	 * Oracle's SELECT statements will recursively compile force views. For
+	 * now, we handle the compilation in this location as a temporary
+	 * solution.
+	 */
+	if (ORA_PARSER == compatible_db && rel_is_force_view(RelationGetRelid(rel)))
+	{
+		bool		compile_res;
+		char	   *nspname;
+		char	   *viewname;
+		Oid			viewoid;
+
+		viewoid = RelationGetRelid(rel);
+		nspname = get_namespace_name(RelationGetNamespace(rel));
+		viewname = RelationGetRelationName(rel);
+		table_close(rel, lockmode);
+
+		compile_res = compile_force_view(viewoid);
+
+		if (compile_res)
+		{
+			/* reopen the view */
+			lockmode = isLockedRefname(pstate, refname) ? RowShareLock : AccessShareLock;
+			rel = parserOpenTable(pstate, relation, lockmode);
+		}
+		else
+		{
+			/* ORA-04063: view "xxx.xxx" has errors */
+			elog(ERROR, "view \"%s.%s\" has errors", nspname, viewname);
+		}
+	}
+
 	rte->relid = RelationGetRelid(rel);
 	rte->inh = inh;
 	rte->relkind = rel->rd_rel->relkind;
@@ -1563,6 +1671,8 @@ addRangeTableEntry(ParseState *pstate,
 
 	perminfo = addRTEPermissionInfo(&pstate->p_rteperminfos, rte);
 	perminfo->requiredPerms = ACL_SELECT;
+	if (relation->orapartition)
+		perminfo->oratable = relation->orapartition->tableoid;
 
 	/*
 	 * Add completed RTE to pstate's range table list, so that we know its
@@ -1689,6 +1799,23 @@ addRangeTableEntryForSubquery(ParseState *pstate,
 	ParseNamespaceItem *nsitem;
 
 	Assert(pstate != NULL);
+
+	/*
+	 * In Oracle compatibility mode, reject ROWNUM and ROWID as explicit
+	 * subquery aliases. Oracle treats these as reserved pseudocolumns that
+	 * cannot be used as table aliases.
+	 */
+	if (compatible_db == ORA_PARSER && alias != NULL)
+	{
+		if (pg_strcasecmp(alias->aliasname, "rownum") == 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("ROWNUM cannot be used as a table alias")));
+		if (pg_strcasecmp(alias->aliasname, "rowid") == 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("ROWID cannot be used as a table alias")));
+	}
 
 	rte->rtekind = RTE_SUBQUERY;
 	rte->subquery = subquery;

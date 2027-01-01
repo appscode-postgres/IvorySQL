@@ -38,36 +38,31 @@ $node->safe_psql('postgres', q(CREATE TABLE tbl(i int, j jsonb)));
 
 my $main_h = $node->background_psql('postgres');
 
-$main_h->query_safe(
-	q(
+$main_h->query_safe(q(
 BEGIN;
 INSERT INTO tbl VALUES(0, '[[14,2,3]]');
 ));
 
 my $cic_h = $node->background_psql('postgres');
 
-$cic_h->query_until(
-	qr/start/, q(
+$cic_h->query_until(qr/start/, q(
 \echo start
 CREATE INDEX CONCURRENTLY idx ON tbl(i);
 CREATE INDEX CONCURRENTLY ginidx ON tbl USING gin(j);
 ));
 
-$main_h->query_safe(
-	q(
+$main_h->query_safe(q(
 PREPARE TRANSACTION 'a';
 ));
 
-$main_h->query_safe(
-	q(
+$main_h->query_safe(q(
 BEGIN;
 INSERT INTO tbl VALUES(0, '[[14,2,3]]');
 ));
 
 $node->safe_psql('postgres', q(COMMIT PREPARED 'a';));
 
-$main_h->query_safe(
-	q(
+$main_h->query_safe(q(
 PREPARE TRANSACTION 'b';
 BEGIN;
 INSERT INTO tbl VALUES(0, '"mary had a little lamb"');
@@ -75,8 +70,7 @@ INSERT INTO tbl VALUES(0, '"mary had a little lamb"');
 
 $node->safe_psql('postgres', q(COMMIT PREPARED 'b';));
 
-$main_h->query_safe(
-	q(
+$main_h->query_safe(q(
 PREPARE TRANSACTION 'c';
 COMMIT PREPARED 'c';
 ));
@@ -107,8 +101,7 @@ PREPARE TRANSACTION 'persists_forever';
 $node->restart;
 
 my $reindex_h = $node->background_psql('postgres');
-$reindex_h->query_until(
-	qr/start/, q(
+$reindex_h->query_until(qr/start/, q(
 \echo start
 DROP INDEX CONCURRENTLY idx;
 CREATE INDEX CONCURRENTLY idx ON tbl(i);

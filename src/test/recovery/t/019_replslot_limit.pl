@@ -407,7 +407,7 @@ $node_primary3->poll_query_until('postgres',
   or die "timed out waiting for slot to be lost";
 $checkpoint->quit;
 
-$msg_logged = 0;
+$msg_logged   = 0;
 $max_attempts = $PostgreSQL::Test::Utils::timeout_default;
 while ($max_attempts-- >= 0)
 {

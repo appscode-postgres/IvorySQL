@@ -18,14 +18,17 @@
 #include <limits.h>
 
 #include "access/xact.h"
+#include "catalog/pg_proc.h"
 #include "commands/prepare.h"
 #include "executor/executor.h"
 #include "executor/tstoreReceiver.h"
 #include "miscadmin.h"
+#include "nodes/plannodes.h"
 #include "pg_trace.h"
 #include "tcop/pquery.h"
 #include "tcop/utility.h"
 #include "utils/memutils.h"
+#include "utils/ora_lob.h"
 #include "utils/snapmgr.h"
 
 
@@ -59,7 +62,7 @@ static uint64 DoPortalRunFetch(Portal portal,
 							   long count,
 							   DestReceiver *dest);
 static void DoPortalRewind(Portal portal);
-
+static TupleDesc CreateTupleDescFromParams(ParamListInfo params);
 
 /*
  * CreateQueryDesc
@@ -444,6 +447,8 @@ PortalStart(Portal portal, ParamListInfo params,
 	Assert(PortalIsValid(portal));
 	Assert(portal->status == PORTAL_DEFINED);
 
+	GetUserIdAndSecContext(&portal->startUserId, &portal->startSecContext);
+
 	/*
 	 * Set up global portal context pointers.
 	 */
@@ -466,6 +471,10 @@ PortalStart(Portal portal, ParamListInfo params,
 		 * Determine the portal execution strategy
 		 */
 		portal->strategy = ChoosePortalStrategy(portal->stmts);
+
+		/* Changes of LOBs have to be in the table before we take a snapshot */
+		foreach_node(PlannedStmt, pstmt, portal->stmts)
+			OraLobFlushForStmt(pstmt);
 
 		/*
 		 * Fire her up according to the strategy
@@ -549,7 +558,7 @@ PortalStart(Portal portal, ParamListInfo params,
 
 					pstmt = PortalGetPrimaryStmt(portal);
 					portal->tupDesc =
-						ExecCleanTypeFromTL(pstmt->planTree->targetlist);
+						ExecCleanTypeFromTLWithRowId(pstmt->planTree->targetlist, false);
 				}
 
 				/*
@@ -584,6 +593,19 @@ PortalStart(Portal portal, ParamListInfo params,
 			case PORTAL_MULTI_QUERY:
 				/* Need do nothing now */
 				portal->tupDesc = NULL;
+
+				/* DoStmt has OUT parameters, build output tupdesc */
+				if (portal->stmts != NIL)
+				{
+					Node	   *node = linitial(portal->stmts);
+
+					if (nodeTag(node) == T_RawStmt &&
+						nodeTag(((RawStmt *) node)->stmt) == T_DoStmt)
+					{
+						portal->tupDesc = CreateTupleDescFromParams(params);
+					}
+				}
+
 				break;
 		}
 	}
@@ -611,6 +633,35 @@ PortalStart(Portal portal, ParamListInfo params,
 }
 
 /*
+ * Count the values that an anonymous block returns to the client: one for each
+ * OUT and IN OUT parameter, see plisql_anonymous_return_out_parameter().
+ */
+static int
+count_block_out_params(Portal portal)
+{
+	ParamListInfo params = portal->portalParams;
+	PlannedStmt *pstmt;
+	int			count = 0;
+
+	if (params == NULL || !params->haveout || list_length(portal->stmts) != 1)
+		return 0;
+
+	pstmt = (PlannedStmt *) linitial(portal->stmts);
+	if (!IsA(pstmt, PlannedStmt) || pstmt->utilityStmt == NULL ||
+		!IsA(pstmt->utilityStmt, DoStmt))
+		return 0;
+
+	for (int i = 0; i < params->numParams; i++)
+	{
+		if (params->params[i].pmode == PROARGMODE_OUT ||
+			params->params[i].pmode == PROARGMODE_INOUT)
+			count++;
+	}
+
+	return count;
+}
+
+/*
  * PortalSetResultFormat
  *		Select the format codes for a portal's output.
  *
@@ -626,10 +677,19 @@ PortalSetResultFormat(Portal portal, int nFormats, int16 *formats)
 	int			natts;
 	int			i;
 
-	/* Do nothing if portal won't return tuples */
-	if (portal->tupDesc == NULL)
+	/*
+	 * Do nothing if portal won't return tuples.  An anonymous block with OUT
+	 * parameters returns one, although it has no tupDesc: the client gets the
+	 * row description when the block is executed.  Setting a tupDesc would
+	 * send another one in reply to Describe, which clients such as libpq take
+	 * as the start of a separate result.
+	 */
+	if (portal->tupDesc != NULL)
+		natts = portal->tupDesc->natts;
+	else
+		natts = count_block_out_params(portal);
+	if (portal->tupDesc == NULL && natts == 0)
 		return;
-	natts = portal->tupDesc->natts;
 	portal->formats = (int16 *)
 		MemoryContextAlloc(portal->portalContext,
 						   natts * sizeof(int16));
@@ -688,6 +748,7 @@ PortalRun(Portal portal, long count, bool isTopLevel,
 {
 	bool		result;
 	uint64		nprocessed;
+	OraLobFilter lob_filter;
 	ResourceOwner saveTopTransactionResourceOwner;
 	MemoryContext saveTopTransactionContext;
 	Portal		saveActivePortal;
@@ -714,6 +775,9 @@ PortalRun(Portal portal, long count, bool isTopLevel,
 	 * Check for improper portal use, and mark portal active.
 	 */
 	MarkPortalActive(portal);
+
+	if (portal->lobRefs > 0 && !portal->showLobRefs)
+		dest = OraLobInitFilter(&lob_filter, dest, portal->lobRefs);
 
 	/*
 	 * Set up global portal context pointers.
@@ -1190,6 +1254,31 @@ PortalRunMulti(Portal portal,
 {
 	bool		active_snapshot_set = false;
 	ListCell   *stmtlist_item;
+	bool		anonymous_has_outparamter = false;
+
+	/* check if anonymous block has OUT parameters */
+	if (portal->stmts != NIL &&
+		list_length(portal->stmts) == 1)
+	{
+		Node	   *node = (Node *) linitial(portal->stmts);
+
+		if (nodeTag(node) == T_PlannedStmt &&
+			((PlannedStmt *) node)->utilityStmt != NULL &&
+			nodeTag(((PlannedStmt *) node)->utilityStmt) == T_DoStmt &&
+			portal->portalParams != NULL &&
+			portal->portalParams->haveout)
+		{
+			anonymous_has_outparamter = true;
+		}
+		else if (nodeTag(node) == T_RawStmt &&
+				 nodeTag(((RawStmt *) node)->stmt) == T_DoStmt &&
+				 portal->portalParams != NULL &&
+				 portal->portalParams->haveout)
+		{
+			anonymous_has_outparamter = true;
+		}
+	}
+
 
 	/*
 	 * If the destination is DestRemoteExecute, change to DestNone.  The
@@ -1201,9 +1290,9 @@ PortalRunMulti(Portal portal,
 	 * but the results will be discarded unless you use "simple Query"
 	 * protocol.
 	 */
-	if (dest->mydest == DestRemoteExecute)
+	if (dest->mydest == DestRemoteExecute && !anonymous_has_outparamter)
 		dest = None_Receiver;
-	if (altdest->mydest == DestRemoteExecute)
+	if (altdest->mydest == DestRemoteExecute && !anonymous_has_outparamter)
 		altdest = None_Receiver;
 
 	/*
@@ -1381,10 +1470,14 @@ PortalRunFetch(Portal portal,
 			   DestReceiver *dest)
 {
 	uint64		result;
+	OraLobFilter lob_filter;
 	Portal		saveActivePortal;
 	ResourceOwner saveResourceOwner;
 	MemoryContext savePortalContext;
 	MemoryContext oldContext;
+	Oid			save_userid;
+	int			save_sec_context;
+	bool		user_changed;
 
 	Assert(PortalIsValid(portal));
 
@@ -1393,12 +1486,16 @@ PortalRunFetch(Portal portal,
 	 */
 	MarkPortalActive(portal);
 
+	if (portal->lobRefs > 0 && !portal->showLobRefs)
+		dest = OraLobInitFilter(&lob_filter, dest, portal->lobRefs);
+
 	/*
 	 * Set up global portal context pointers.
 	 */
 	saveActivePortal = ActivePortal;
 	saveResourceOwner = CurrentResourceOwner;
 	savePortalContext = PortalContext;
+	user_changed = BecomePortalUser(portal, &save_userid, &save_sec_context);
 	PG_TRY();
 	{
 		ActivePortal = portal;
@@ -1443,6 +1540,8 @@ PortalRunFetch(Portal portal,
 		MarkPortalFailed(portal);
 
 		/* Restore global vars and propagate error */
+		if (user_changed)
+			SetUserIdAndSecContext(save_userid, save_sec_context);
 		ActivePortal = saveActivePortal;
 		CurrentResourceOwner = saveResourceOwner;
 		PortalContext = savePortalContext;
@@ -1451,10 +1550,21 @@ PortalRunFetch(Portal portal,
 	}
 	PG_END_TRY();
 
+	if (user_changed)
+		SetUserIdAndSecContext(save_userid, save_sec_context);
+
 	MemoryContextSwitchTo(oldContext);
 
 	/* Mark portal not active */
 	portal->status = PORTAL_READY;
+
+	/* MOVE 只改变位置，游标属性记录实际取数。 */
+	if (dest->mydest != DestNone)
+	{
+		portal->rowsFetched += result;
+		portal->fetchAttempted = true;
+		portal->lastFetchFound = (result != 0);
+	}
 
 	ActivePortal = saveActivePortal;
 	CurrentResourceOwner = saveResourceOwner;
@@ -1789,4 +1899,50 @@ EnsurePortalSnapshotExists(void)
 	PushActiveSnapshotWithLevel(GetTransactionSnapshot(), portal->createLevel);
 	/* PushActiveSnapshotWithLevel might have copied the snapshot */
 	portal->portalSnapshot = GetActiveSnapshot();
+}
+
+/*
+ * build tupledesc from params.
+ */
+static TupleDesc
+CreateTupleDescFromParams(ParamListInfo params)
+{
+	int			i = 0;
+	int			j = 0;
+	int			natts = 0;
+	TupleDesc	desc = NULL;
+
+	if (params == NULL || !params->haveout)
+		return NULL;
+
+	for (i = 0; i < params->numParams; i++)
+	{
+		if (params->params[i].pflags & PARAM_FLAG_OUT)
+			natts++;
+	}
+
+	if (natts == 0)
+		return NULL;
+
+	desc = CreateTemplateTupleDesc(natts);
+	for (i = 0, j = 0; i < natts; i++, j++)
+	{
+		for (; j < params->numParams; j++)
+		{
+			char		buf[23];
+
+			if (params->params[j].pflags & PARAM_FLAG_OUT)
+			{
+				snprintf(buf, 23, "$%d", j + 1);
+				TupleDescInitEntry(desc, i + 1,
+								   buf,
+								   params->params[j].ptype,
+								   -1,
+								   0);
+				break;
+			}
+		}
+	}
+
+	return desc;
 }

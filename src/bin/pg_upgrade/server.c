@@ -3,6 +3,7 @@
  *
  *	database server functions
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *	Copyright (c) 2010-2026, PostgreSQL Global Development Group
  *	src/bin/pg_upgrade/server.c
  */
@@ -66,7 +67,10 @@ get_db_conn(ClusterInfo *cluster, const char *db_name)
 	appendConnStrVal(&conn_opts, db_name);
 	appendPQExpBufferStr(&conn_opts, " user=");
 	appendConnStrVal(&conn_opts, os_info.user);
-	appendPQExpBuffer(&conn_opts, " port=%d", cluster->port);
+	if (pg_cluster_within_oracle_mode)
+		appendPQExpBuffer(&conn_opts, " port=%d", cluster->port);
+	else
+		appendPQExpBuffer(&conn_opts, " port=%d", cluster->controldata.database_mode_is_oracle ? cluster->oraport : cluster->port);
 	if (cluster->sockdir)
 	{
 		appendPQExpBufferStr(&conn_opts, " host=");
@@ -107,7 +111,10 @@ cluster_conn_opts(ClusterInfo *cluster)
 		appendShellString(buf, cluster->sockdir);
 		appendPQExpBufferChar(buf, ' ');
 	}
-	appendPQExpBuffer(buf, "--port %d --username ", cluster->port);
+	if (pg_cluster_within_oracle_mode)
+		appendPQExpBuffer(buf, "--port %d --username ", cluster->port);
+	else
+		appendPQExpBuffer(buf, "--port %d --username ", cluster->controldata.database_mode_is_oracle ? cluster->oraport : cluster->port);
 	appendShellString(buf, os_info.user);
 
 	return buf->data;
@@ -192,6 +199,9 @@ start_postmaster(ClusterInfo *cluster, bool report_and_exit_on_error)
 	/* prevent TCP/IP connections, restrict socket access */
 	strcat(socket_string,
 		   " -c listen_addresses='' -c unix_socket_permissions=0700");
+	/* the Oracle port has its own list of addresses */
+	if (cluster->controldata.database_mode_is_oracle)
+		strcat(socket_string, " -c ivorysql.listen_addresses=''");
 
 	/* Have a sockdir?	Tell the postmaster. */
 	if (cluster->sockdir)
@@ -212,6 +222,9 @@ start_postmaster(ClusterInfo *cluster, bool report_and_exit_on_error)
 	 * we only modify the new cluster, so only use it there.  If there is a
 	 * crash, the new cluster has to be recreated anyway.  fsync=off is a big
 	 * win on ext4.
+	 *
+	 * Force vacuum_defer_cleanup_age to 0 on the new cluster, so that
+	 * vacuumdb --freeze actually freezes the tuples.
 	 */
 	if (cluster == &new_cluster)
 		appendPQExpBufferStr(&pgoptions, " -c synchronous_commit=off -c fsync=off -c full_page_writes=off");
@@ -220,13 +233,26 @@ start_postmaster(ClusterInfo *cluster, bool report_and_exit_on_error)
 	 * Use -b to disable autovacuum and logical replication launcher
 	 * (effective in PG17 or later for the latter).
 	 */
-	snprintf(cmd, sizeof(cmd),
-			 "\"%s/pg_ctl\" -w -l \"%s/%s\" -D \"%s\" -o \"-p %d -b%s %s%s\" start",
-			 cluster->bindir,
-			 log_opts.logdir,
-			 SERVER_LOG_FILE, cluster->pgconfig, cluster->port,
-			 pgoptions.data,
-			 cluster->pgopts ? cluster->pgopts : "", socket_string);
+	if (cluster->controldata.database_mode_is_oracle)
+	{
+		snprintf(cmd, sizeof(cmd),
+				 "\"%s/pg_ctl\" -w -l \"%s/%s\" -D \"%s\" -o \"-p %d -o %d -b%s %s%s\" start",
+				 cluster->bindir,
+				 log_opts.logdir,
+				 SERVER_LOG_FILE, cluster->pgconfig, cluster->port, cluster->oraport,
+				 pgoptions.data,
+				 cluster->pgopts ? cluster->pgopts : "", socket_string);
+	}
+	else
+	{
+		snprintf(cmd, sizeof(cmd),
+				 "\"%s/pg_ctl\" -w -l \"%s/%s\" -D \"%s\" -o \"-p %d -b%s %s%s\" start",
+				 cluster->bindir,
+				 log_opts.logdir,
+				 SERVER_LOG_FILE, cluster->pgconfig, cluster->port,
+				 pgoptions.data,
+				 cluster->pgopts ? cluster->pgopts : "", socket_string);
+	}
 
 	termPQExpBuffer(&pgoptions);
 

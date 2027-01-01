@@ -1,0 +1,547 @@
+--
+-- Collection types: CREATE TYPE ... AS TABLE OF and AS VARRAY(n) OF,
+-- TABLE(), MULTISET, COLLECT, MEMBER OF
+--
+CREATE SCHEMA coll;
+SET search_path = coll;
+SET client_min_messages = warning;
+-- The types
+CREATE TYPE nt AS TABLE OF NUMBER;
+/
+CREATE TYPE names IS TABLE OF VARCHAR2(5) NOT NULL;
+CREATE TYPE va AS VARRAY(3) OF VARCHAR2(5);
+CREATE TYPE vd AS VARYING ARRAY(2) OF DATE;
+CREATE TYPE ob AS OBJECT (a NUMBER, b VARCHAR2(10));
+/
+CREATE TYPE obt AS TABLE OF ob;
+CREATE TYPE nested AS TABLE OF nt;
+SELECT typname, typcollkind, typcolllimit, typcollnotnull,
+       format_type(typbasetype, typtypmod) AS base
+  FROM pg_type WHERE typnamespace = 'coll'::regnamespace AND typcollkind <> 'n'
+  ORDER BY typname COLLATE "C";
+ typname | typcollkind | typcolllimit | typcollnotnull |     base      
+---------+-------------+--------------+----------------+---------------
+ names   | t           |           -1 | t              | varchar2(5)[]
+ nested  | t           |           -1 | f              | nt[]
+ nt      | t           |           -1 | f              | number[]
+ obt     | t           |           -1 | f              | ob[]
+ va      | v           |            3 | f              | varchar2(5)[]
+ vd      | v           |            2 | f              | date[]
+(6 rows)
+
+-- Errors
+CREATE TYPE nt AS TABLE OF DATE;
+ERROR:  type "nt" already exists
+CREATE TYPE bad AS VARRAY(0) OF NUMBER;
+ERROR:  the limit of a VARRAY must be at least 1
+LINE 1: CREATE TYPE bad AS VARRAY(0) OF NUMBER;
+                                  ^
+CREATE TYPE bad AS TABLE OF nosuch;
+ERROR:  type "nosuch" does not exist
+LINE 1: CREATE TYPE bad AS TABLE OF nosuch;
+                                    ^
+CREATE TYPE bad AS TABLE OF NUMBER[];
+ERROR:  a collection type cannot have elements of an array type
+LINE 1: CREATE TYPE bad AS TABLE OF NUMBER[];
+                                    ^
+CREATE TYPE bad AS TABLE OF RECORD;
+ERROR:  a collection type cannot have elements of type record
+LINE 1: CREATE TYPE bad AS TABLE OF RECORD;
+                                    ^
+CREATE TYPE bad AS TABLE OF bad;
+ERROR:  type "bad" does not exist
+LINE 1: CREATE TYPE bad AS TABLE OF bad;
+                                    ^
+CREATE FUNCTION nt RETURN NUMBER IS BEGIN RETURN 1; END;
+/
+ERROR:  name "nt" is already used by a collection type
+CREATE FUNCTION fn RETURN NUMBER IS BEGIN RETURN 1; END;
+/
+CREATE TYPE fn AS TABLE OF NUMBER;
+ERROR:  name "fn" is already used by a function or procedure
+ALTER DOMAIN va DROP CONSTRAINT va_check;
+ERROR:  va is a collection type, not a domain
+ALTER DOMAIN nt ADD CHECK (VALUE IS NOT NULL);
+ERROR:  nt is a collection type, not a domain
+-- Constructors
+SELECT nt(1, 2.5, NULL), nt(), nt(7), va('a', 'b'), obt(ob(1, 'x'), ob(2, 'y')),
+       coll.nt(3), nested(nt(1), nt(2, 3)) FROM dual;
+      nt      | nt | nt  |  va   |        obt        | nt  |     nested      
+--------------+----+-----+-------+-------------------+-----+-----------------
+ {1,2.5,NULL} | {} | {7} | {a,b} | {"(1,x)","(2,y)"} | {3} | {"{1}","{2,3}"}
+(1 row)
+
+SELECT va('a', 'b', 'c', 'd') FROM dual;
+ERROR:  the limit of the VARRAY type is 3 elements, but the value has 4
+SELECT va('too long') FROM dual;
+ERROR:  value too long for type varchar2(5 byte)
+SELECT names('a', NULL) FROM dual;
+ERROR:  elements of this collection type must not be null
+SELECT nt(DATE '2020-01-01') FROM dual;
+ERROR:  argument 1 of the constructor of collection type nt is of type date, but the elements are of type number
+-- TABLE()
+SELECT * FROM TABLE(nt(3, 1, 2)) ORDER BY 1;
+ column_value 
+--------------
+ 1
+ 2
+ 3
+(3 rows)
+
+SELECT COLUMN_VALUE FROM TABLE(nt(3, 1, 2)) WHERE COLUMN_VALUE > 1;
+ column_value 
+--------------
+ 3
+ 2
+(2 rows)
+
+SELECT t.COLUMN_VALUE, ROWNUM FROM TABLE(nt(3, 1, 2)) t;
+ column_value | rownum 
+--------------+--------
+ 3            |      1
+ 1            |      2
+ 2            |      3
+(3 rows)
+
+SELECT * FROM TABLE(obt(ob(1, 'x'), ob(2, 'y')));
+ a | b 
+---+---
+ 1 | x
+ 2 | y
+(2 rows)
+
+SELECT t.b, t.a, VALUE(t) FROM TABLE(obt(ob(1, 'x'), ob(2, 'y'))) t;
+ b | a | value 
+---+---+-------
+ x | 1 | (1,x)
+ y | 2 | (2,y)
+(2 rows)
+
+SELECT * FROM TABLE(nt(1, 2)) a JOIN TABLE(nt(2, 3)) b ON a.COLUMN_VALUE = b.COLUMN_VALUE;
+ column_value | column_value 
+--------------+--------------
+ 2            | 2
+(1 row)
+
+SELECT * FROM TABLE(nt());
+ column_value 
+--------------
+(0 rows)
+
+SELECT * FROM TABLE(CAST(NULL AS nt));
+ column_value 
+--------------
+(0 rows)
+
+SELECT * FROM TABLE(3);
+ERROR:  the argument of TABLE() must be a collection, not type integer
+LINE 1: SELECT * FROM TABLE(3);
+                            ^
+-- Columns
+CREATE TABLE tab (id NUMBER, n nt DEFAULT nt(0), o obt, v va)
+  NESTED TABLE n STORE AS n_store NESTED TABLE o STORE AS o_store RETURN AS VALUE;
+CREATE TABLE bad (id NUMBER, v va) NESTED TABLE id STORE AS x;
+ERROR:  column "id" is not of a nested table type
+CREATE TABLE bad (id NUMBER, v va) NESTED TABLE v STORE AS x;
+ERROR:  column "v" is not of a nested table type
+CREATE TABLE bad (id NUMBER, v va) NESTED TABLE nosuch STORE AS x;
+ERROR:  column "nosuch" is not of a nested table type
+INSERT INTO tab VALUES (1, nt(1, 2), obt(ob(1, 'x'), ob(2, 'y')), va('v'));
+INSERT INTO tab (id) VALUES (2);
+INSERT INTO tab VALUES (3, NULL, obt(), va());
+SELECT * FROM tab ORDER BY id;
+ id |   n   |         o         |  v  
+----+-------+-------------------+-----
+ 1  | {1,2} | {"(1,x)","(2,y)"} | {v}
+ 2  | {0}   |                   | 
+ 3  |       | {}                | {}
+(3 rows)
+
+SELECT t.id, c.COLUMN_VALUE FROM tab t, TABLE(t.n) c ORDER BY 1, 2;
+ id | column_value 
+----+--------------
+ 1  | 1
+ 1  | 2
+ 2  | 0
+(3 rows)
+
+SELECT t.id, c.a, c.b FROM tab t, TABLE(t.o) c ORDER BY 1, 2;
+ id | a | b 
+----+---+---
+ 1  | 1 | x
+ 1  | 2 | y
+(2 rows)
+
+SELECT t.id, c.COLUMN_VALUE FROM tab t LEFT JOIN TABLE(t.n) c ON 1 = 1 ORDER BY 1, 2;
+ id | column_value 
+----+--------------
+ 1  | 1
+ 1  | 2
+ 2  | 0
+ 3  | 
+(4 rows)
+
+SELECT * FROM TABLE(SELECT n FROM tab WHERE id = 1);
+ column_value 
+--------------
+ 1
+ 2
+(2 rows)
+
+SELECT id, (SELECT COUNT(*) FROM TABLE(t.o)) cnt FROM tab t ORDER BY id;
+ id | cnt 
+----+-----
+ 1  |   2
+ 2  |   0
+ 3  |   0
+(3 rows)
+
+SELECT id FROM tab t WHERE EXISTS (SELECT 1 FROM TABLE(t.n) WHERE COLUMN_VALUE = 2);
+ id 
+----
+ 1
+(1 row)
+
+UPDATE tab SET n = nt(7, 8) WHERE id = 2;
+SELECT id, n IS EMPTY AS e, n IS NOT EMPTY AS ne, n IS NULL AS isnull, CARDINALITY(n), CARDINALITY(o)
+  FROM tab ORDER BY id;
+ id | e | ne | isnull | cardinality | cardinality 
+----+---+----+--------+-------------+-------------
+ 1  | f | t  | f      |           2 |           2
+ 2  | f | t  | f      |           2 |            
+ 3  |   |    | t      |             |           0
+(3 rows)
+
+-- MEMBER OF, and comparisons
+SELECT id FROM tab WHERE 7 MEMBER OF n;
+ id 
+----
+ 2
+(1 row)
+
+SELECT id FROM tab WHERE 7 NOT MEMBER OF n;
+ id 
+----
+ 1
+(1 row)
+
+SELECT id FROM tab WHERE NOT 7 MEMBER OF n;
+ id 
+----
+ 1
+(1 row)
+
+SELECT CASE WHEN 1 MEMBER OF nt() THEN 'yes' ELSE 'no' END FROM dual;
+ case 
+------
+ no
+(1 row)
+
+SELECT nt(1, 2) = nt(2, 1) AS t1, nt(1, 2) <> nt(2, 1) AS f1, nt(1, 2, 2) = nt(1, 1, 2) AS f2,
+       nt(1) = nt(1, NULL) AS f3, nt(1, NULL) = nt(NULL, 1) AS n1,
+       nt(1, 2) IN (nt(3), nt(2, 1)) AS t2
+  FROM dual;
+ t1 | f1 | f2 | f3 | n1 | t2 
+----+----+----+----+----+----
+ t  | f  | f  | f  |    | t
+(1 row)
+
+-- as in Oracle, objects need a MAP or ORDER method for this
+SELECT obt(ob(1, 'x'), ob(2, 'y')) = obt(ob(2, 'y'), ob(1, 'x')) FROM dual;
+ERROR:  object type ob has no MAP or ORDER method
+SELECT ob(1, 'x') MEMBER OF obt(ob(1, 'x'), ob(2, 'y')) AS m FROM dual;
+ m 
+---
+ t
+(1 row)
+
+SELECT nt(2, 1) MEMBER OF nested(nt(3), nt(1, 2)) AS m FROM dual;
+ m 
+---
+ t
+(1 row)
+
+SELECT nt(1) < nt(2) FROM dual;
+ERROR:  nested tables cannot be compared with <
+SELECT DISTINCT n FROM tab;
+ERROR:  values of nested table type nt cannot be sorted or grouped
+LINE 1: SELECT DISTINCT n FROM tab;
+                        ^
+SELECT n FROM tab ORDER BY n;
+ERROR:  values of nested table type nt cannot be sorted or grouped
+LINE 1: SELECT n FROM tab ORDER BY n;
+                                   ^
+SELECT n, COUNT(*) FROM tab GROUP BY n;
+ERROR:  values of nested table type nt cannot be sorted or grouped
+LINE 1: SELECT n, COUNT(*) FROM tab GROUP BY n;
+                                             ^
+-- these words are not reserved
+CREATE TABLE member (member NUMBER, store NUMBER, varray NUMBER, empty NUMBER);
+SELECT member, store, varray, empty FROM member member WHERE NOT member = 1;
+ member | store | varray | empty 
+--------+-------+--------+-------
+(0 rows)
+
+DROP TABLE member;
+-- CAST(MULTISET()) and COLLECT
+SELECT CAST(MULTISET(SELECT id FROM tab ORDER BY id DESC) AS nt) FROM dual;
+  array  
+---------
+ {3,2,1}
+(1 row)
+
+SELECT CAST(MULTISET(SELECT id, 'n' || id FROM tab ORDER BY id) AS obt) FROM dual;
+            array             
+------------------------------
+ {"(1,n1)","(2,n2)","(3,n3)"}
+(1 row)
+
+SELECT CAST(MULTISET(SELECT ob(id, 'z') FROM tab ORDER BY id) AS obt) FROM dual;
+           array           
+---------------------------
+ {"(1,z)","(2,z)","(3,z)"}
+(1 row)
+
+SELECT CAST(MULTISET(SELECT id FROM tab WHERE 1 = 0) AS nt) FROM dual;
+ array 
+-------
+ {}
+(1 row)
+
+SELECT t.id, CAST(MULTISET(SELECT COLUMN_VALUE * 2 FROM TABLE(t.n)) AS nt) AS doubled FROM tab t ORDER BY id;
+ id | doubled 
+----+---------
+ 1  | {2,4}
+ 2  | {14,16}
+ 3  | {}
+(3 rows)
+
+SELECT CAST(MULTISET(SELECT id, id FROM tab) AS nt) FROM dual;
+ERROR:  subquery must return only one column
+LINE 1: SELECT CAST(MULTISET(SELECT id, id FROM tab) AS nt) FROM dua...
+                    ^
+SELECT CAST(MULTISET(SELECT id, id, id FROM tab) AS obt) FROM dual;
+ERROR:  cannot cast type record to ob
+LINE 1: SELECT CAST(MULTISET(SELECT id, id, id FROM tab) AS obt) FRO...
+                    ^
+DETAIL:  Input has too many columns.
+SELECT CAST(MULTISET(SELECT 'too long' FROM dual) AS va) FROM dual;
+ERROR:  value too long for type varchar2(5 byte)
+SELECT CAST(MULTISET(SELECT id FROM tab) AS NUMBER) FROM dual;
+ERROR:  MULTISET must be cast to a collection type, not to number
+LINE 1: SELECT CAST(MULTISET(SELECT id FROM tab) AS NUMBER) FROM dua...
+                                                    ^
+SELECT CAST(COLLECT(id ORDER BY id DESC) AS nt) FROM tab;
+ collect 
+---------
+ {3,2,1}
+(1 row)
+
+SELECT MOD(id, 2) AS k, CAST(COLLECT(id ORDER BY id) AS nt) AS ids FROM tab GROUP BY MOD(id, 2) ORDER BY k;
+ k |  ids  
+---+-------
+ 0 | {2}
+ 1 | {1,3}
+(2 rows)
+
+SELECT CAST(COLLECT(DISTINCT MOD(id, 2)) AS nt) FROM tab;
+ collect 
+---------
+ {0,1}
+(1 row)
+
+SELECT CAST(COLLECT(id) AS nt) FROM tab WHERE 1 = 0;
+ collect 
+---------
+ {}
+(1 row)
+
+SELECT CAST(COLLECT(ob(id, 'c') ORDER BY id) AS obt) FROM tab;
+          collect          
+---------------------------
+ {"(1,c)","(2,c)","(3,c)"}
+(1 row)
+
+SELECT CAST(COLLECT('too long' || id) AS va) FROM tab;
+ERROR:  value too long for type varchar2(5 byte)
+SELECT CAST(MULTISET(SELECT n FROM tab ORDER BY id) AS nested) FROM dual;
+         array          
+------------------------
+ {"{1,2}","{7,8}",NULL}
+(1 row)
+
+-- MULTISET operators and SET()
+SELECT nt(1, 2, 2) MULTISET UNION nt(2, 3) AS u, nt(1, 2, 2) MULTISET UNION ALL nt(2, 3) AS ua,
+       nt(1, 2, 2, NULL, NULL) MULTISET UNION DISTINCT nt(2, 3) AS ud FROM dual;
+      u      |     ua      |      ud      
+-------------+-------------+--------------
+ {1,2,2,2,3} | {1,2,2,2,3} | {1,2,NULL,3}
+(1 row)
+
+SELECT nt(1, 2, 2, NULL, 3) MULTISET EXCEPT nt(2) AS e,
+       nt(1, 1, 2, 2, NULL, NULL) MULTISET EXCEPT DISTINCT nt(2) AS ed FROM dual;
+      e       |    ed    
+--------------+----------
+ {1,2,NULL,3} | {1,NULL}
+(1 row)
+
+SELECT nt(1, 2, 2, NULL, 3) MULTISET INTERSECT nt(2, 2, 2, NULL, NULL) AS i,
+       nt(1, 2, 2, NULL, 3) MULTISET INTERSECT DISTINCT nt(2, 2, NULL) AS id FROM dual;
+     i      |    id    
+------------+----------
+ {2,2,NULL} | {2,NULL}
+(1 row)
+
+SELECT SET(nt(3, 1, 3, NULL, NULL)) AS s, CAST(NULL AS nt) MULTISET UNION nt(1) AS n FROM dual;
+     s      | n 
+------------+---
+ {3,1,NULL} | 
+(1 row)
+
+SELECT * FROM TABLE(nt(1, 2) MULTISET UNION nt(3)) WHERE COLUMN_VALUE > 1;
+ column_value 
+--------------
+ 2
+ 3
+(2 rows)
+
+SELECT nt(1) MULTISET UNION nt(2) MULTISET EXCEPT nt(1) AS r FROM dual;
+  r  
+-----
+ {2}
+(1 row)
+
+-- Views
+CREATE VIEW vw AS
+  SELECT t.id, c.COLUMN_VALUE, nt(1, 2) AS arr,
+         CAST(MULTISET(SELECT id, 'abc' FROM tab ORDER BY id) AS obt) AS m, n = nt(2, 1) AS eq
+    FROM tab t, TABLE(t.n) c WHERE 1 MEMBER OF n;
+SELECT * FROM vw ORDER BY 2;
+ id | column_value |  arr  |                m                | eq 
+----+--------------+-------+---------------------------------+----
+ 1  | 1            | {1,2} | {"(1,abc)","(2,abc)","(3,abc)"} | t
+ 1  | 2            | {1,2} | {"(1,abc)","(2,abc)","(3,abc)"} | t
+(2 rows)
+
+SELECT pg_get_viewdef('vw');
+                                      pg_get_viewdef                                       
+-------------------------------------------------------------------------------------------
+  SELECT t.id,                                                                            +
+     c.column_value,                                                                      +
+     (ARRAY[(1)::number, (2)::number])::nt AS arr,                                        +
+     (ARRAY( SELECT ROW("multiset".id, ("multiset"."?column?")::varchar2(10))::ob AS "row"+
+            FROM ( SELECT tab.id,                                                         +
+                     'abc'::text AS "?column?"                                            +
+                    FROM tab                                                              +
+                   ORDER BY tab.id) "multiset"))::obt AS m,                               +
+     ((t.n)::number[] #=# ((ARRAY[(2)::number, (1)::number])::nt)::number[]) AS eq        +
+    FROM tab t,                                                                           +
+     LATERAL unnest((t.n)::number[]) c(column_value)                                      +
+   WHERE ((1)::number = ANY ((t.n)::number[]));
+(1 row)
+
+DROP VIEW vw;
+-- OR REPLACE keeps the owner and the grants, but not if the type is used
+CREATE ROLE regress_coll_user;
+CREATE TYPE free AS TABLE OF NUMBER;
+GRANT EXECUTE ON free TO regress_coll_user;
+CREATE OR REPLACE TYPE free AS VARRAY(2) OF VARCHAR2(3);
+SELECT typcollkind, has_type_privilege('regress_coll_user', oid, 'usage') FROM pg_type WHERE typname = 'free';
+ typcollkind | has_type_privilege 
+-------------+--------------------
+ v           | t
+(1 row)
+
+SELECT free('a') FROM dual;
+ free 
+------
+ {a}
+(1 row)
+
+CREATE OR REPLACE TYPE nt AS TABLE OF NUMBER;
+\set VERBOSITY terse
+CREATE OR REPLACE TYPE nt AS TABLE OF DATE;
+ERROR:  cannot drop type nt because other objects depend on it
+CREATE OR REPLACE TYPE ob AS TABLE OF NUMBER;
+ERROR:  type "ob" already exists
+-- Privileges: as for an object type, other users need a grant
+GRANT USAGE ON SCHEMA coll TO regress_coll_user;
+GRANT SELECT ON tab TO regress_coll_user;
+CREATE FUNCTION get_nt RETURN nt IS BEGIN RETURN nt(4, 5); END;
+/
+SET ROLE regress_coll_user;
+SELECT nt(1) FROM dual;
+ERROR:  permission denied for type nt
+SELECT CAST(NULL AS nt) FROM dual;
+ERROR:  permission denied for type nt
+SELECT CAST(MULTISET(SELECT 1 FROM dual) AS nt) FROM dual;
+ERROR:  permission denied for type nt
+CREATE TEMP TABLE bad (n nt);
+ERROR:  permission denied for type nt
+DROP TYPE nt;
+ERROR:  must be owner of type nt
+SELECT * FROM TABLE(get_nt());
+ column_value 
+--------------
+ 4
+ 5
+(2 rows)
+
+SELECT c.COLUMN_VALUE FROM tab t, TABLE(t.n) c WHERE t.id = 1;
+ column_value 
+--------------
+ 1
+ 2
+(2 rows)
+
+RESET ROLE;
+GRANT EXECUTE ON nt TO regress_coll_user;
+SET ROLE regress_coll_user;
+SELECT nt(1) FROM dual;
+ nt  
+-----
+ {1}
+(1 row)
+
+RESET ROLE;
+REVOKE EXECUTE ON nt FROM regress_coll_user;
+SET ROLE regress_coll_user;
+SELECT nt(1) FROM dual;
+ERROR:  permission denied for type nt
+RESET ROLE;
+-- Synonyms
+CREATE SYNONYM syn FOR coll.nt;
+SELECT syn(1, 2), CAST(MULTISET(SELECT 3 FROM dual) AS syn) FROM dual;
+  syn  | array 
+-------+-------
+ {1,2} | {3}
+(1 row)
+
+DROP SYNONYM syn;
+-- PostgreSQL mode can use such types, but not make them
+SET ivorysql.compatible_mode = pg;
+SELECT ARRAY[1, 2]::nt AS n, '{a,b}'::va AS v;
+   n   |   v   
+-------+-------
+ {1,2} | {a,b}
+(1 row)
+
+SELECT '{a,b,c,d}'::va;
+ERROR:  the limit of the VARRAY type is 3 elements, but the value has 4
+CREATE TYPE bad AS TABLE OF int;
+ERROR:  syntax error at or near "TABLE" at character 20
+SELECT id FROM tab, unnest(n) u WHERE u = 2;
+ id 
+----
+ 1
+(1 row)
+
+SET ivorysql.compatible_mode = oracle;
+DROP TYPE nt;
+ERROR:  cannot drop type nt because other objects depend on it
+DROP TYPE nested;
+DROP SCHEMA coll CASCADE;
+DROP ROLE regress_coll_user;
+\set VERBOSITY default
+RESET client_min_messages;
+RESET search_path;

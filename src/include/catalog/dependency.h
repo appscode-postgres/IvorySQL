@@ -37,6 +37,7 @@ typedef enum DependencyType
 	DEPENDENCY_PARTITION_SEC = 'S',
 	DEPENDENCY_EXTENSION = 'e',
 	DEPENDENCY_AUTO_EXTENSION = 'x',
+	DEPENDENCY_TYPE = 't'
 } DependencyType;
 
 /*
@@ -94,8 +95,22 @@ typedef struct ObjectAddresses ObjectAddresses;
 #define PERFORM_DELETION_QUIETLY			0x0004	/* suppress notices */
 #define PERFORM_DELETION_SKIP_ORIGINAL		0x0008	/* keep original obj */
 #define PERFORM_DELETION_SKIP_EXTENSIONS	0x0010	/* keep extensions */
+#define PERFORM_DELETION_SAME_OWNER		0x0040	/* fail if objects of
+												 * others would be dropped */
 #define PERFORM_DELETION_CONCURRENT_LOCK	0x0020	/* normal drop with
 													 * concurrent lock mode */
+
+/*
+ * Used to store the functions or packages found in pg_depend.
+ * If arguments or return datatype of functions(package subprocedures) reference %TYPE and %ROWTYPE,
+ * record the dependencies between function(or package) and the relation.
+ */
+typedef struct
+{
+	Oid		objectId;	/* function, package and package body to be invalidated --- MUST BE FIRST */
+	Oid		flags;		/* flags used to identify function, package and package body */
+} ObjectFunOrPkg;
+
 
 
 /* in dependency.c */
@@ -107,6 +122,8 @@ extern void ReleaseDeletionLock(const ObjectAddress *object);
 extern void performDeletion(const ObjectAddress *object,
 							DropBehavior behavior, int flags);
 
+extern void performDeletionCheck(const ObjectAddress *object,
+								 DropBehavior behavior, int flags);
 extern void performMultipleDeletions(const ObjectAddresses *objects,
 									 DropBehavior behavior, int flags);
 
@@ -153,6 +170,8 @@ extern void sort_object_addresses(ObjectAddresses *addrs);
 
 extern void free_object_addresses(ObjectAddresses *addrs);
 
+extern int object_funpkgoid_comparator(const void *a, const void *b);
+
 /* in pg_depend.c */
 
 extern void recordDependencyOn(const ObjectAddress *depender,
@@ -196,6 +215,7 @@ extern Oid	getExtensionType(Oid extensionOid, const char *typname);
 
 extern bool sequenceIsOwned(Oid seqId, char deptype, Oid *tableId, int32 *colId);
 extern List *getOwnedSequences(Oid relid);
+extern Oid	getRowIdSequence(Oid relid);
 extern Oid	getIdentitySequence(Relation rel, AttrNumber attnum, bool missing_ok);
 
 extern Oid	get_index_constraint(Oid indexId);
@@ -241,6 +261,8 @@ extern void copyTemplateDependencies(Oid templateDbId, Oid newDbId);
 extern void dropDatabaseDependencies(Oid databaseId);
 
 extern void shdepDropOwned(List *roleids, DropBehavior behavior);
+
+extern void shdepDropGrants(Oid roleid);
 
 extern void shdepReassignOwned(List *roleids, Oid newrole);
 

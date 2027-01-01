@@ -3,6 +3,7 @@
  *
  *	information support functions
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *	Copyright (c) 2010-2026, PostgreSQL Global Development Group
  *	src/bin/pg_upgrade/info.c
  */
@@ -65,9 +66,9 @@ gen_db_file_maps(DbInfo *old_db, DbInfo *new_db,
 		   new_relnum < new_db->rel_arr.nrels)
 	{
 		RelInfo    *old_rel = (old_relnum < old_db->rel_arr.nrels) ?
-			&old_db->rel_arr.rels[old_relnum] : NULL;
+		&old_db->rel_arr.rels[old_relnum] : NULL;
 		RelInfo    *new_rel = (new_relnum < new_db->rel_arr.nrels) ?
-			&new_db->rel_arr.rels[new_relnum] : NULL;
+		&new_db->rel_arr.rels[new_relnum] : NULL;
 
 		/* handle running off one array before the other */
 		if (!new_rel)
@@ -523,7 +524,7 @@ get_rel_infos_query(void)
 					  "    ((n.nspname !~ '^pg_temp_' AND "
 					  "      n.nspname !~ '^pg_toast_temp_' AND "
 					  "      n.nspname NOT IN ('pg_catalog', 'information_schema', "
-					  "                        'binary_upgrade', 'pg_toast') AND "
+					  "                        'binary_upgrade', 'pg_toast', 'sys') AND "
 					  "      c.oid >= %u::pg_catalog.oid) OR "
 					  "     (n.nspname = 'pg_catalog' AND "
 					  "      relname IN ('pg_largeobject'%s) ))), ",

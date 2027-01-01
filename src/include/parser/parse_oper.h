@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/parser/parse_oper.h
  *
@@ -20,6 +21,9 @@
 
 
 typedef HeapTuple Operator;
+
+typedef bool (*oracle_datatype_precedence_hook_type) (Oid arg1, Oid arg2, char *opname_p, Oid *result_arg1, Oid *result_arg2);
+extern PGDLLIMPORT oracle_datatype_precedence_hook_type oracle_datatype_precedence_hook;
 
 /* Routines to look up an operator given name and exact input type(s) */
 extern Oid	LookupOperName(ParseState *pstate, List *opername,

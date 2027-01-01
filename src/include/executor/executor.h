@@ -70,7 +70,9 @@
 #define EXEC_FLAG_BACKWARD			0x0008	/* need backward scan */
 #define EXEC_FLAG_MARK				0x0010	/* need mark/restore */
 #define EXEC_FLAG_SKIP_TRIGGERS		0x0020	/* skip AfterTrigger setup */
-#define EXEC_FLAG_WITH_NO_DATA		0x0040	/* REFRESH ... WITH NO DATA */
+#define EXEC_FLAG_WITH_ROWID		0x0040	/* force ROWID in returned tuples */
+#define EXEC_FLAG_WITHOUT_ROWID		0x0080	/* force no ROWID in returned tuples */
+#define EXEC_FLAG_WITH_NO_DATA		0x0100	/* REFRESH ... WITH NO DATA */
 
 
 /* Hook for plugins to get control in ExecutorStart() */
@@ -201,9 +203,18 @@ TupleHashEntryGetAdditional(TupleHashTable hashtable, TupleHashEntry entry)
 
 /*
  * prototypes from functions in execJunk.c
+ *
+ * ExecInitJunkFilter preserves the upstream PostgreSQL signature
+ * (List *, TupleTableSlot *) and builds the clean tuple descriptor with
+ * hasrowid=false.  IvorySQL exposes the rowid-aware variant under a
+ * separate name, ExecInitJunkFilterWithRowId, so the caller can control
+ * the rowid attribute (Oracle compatibility).  Internal code that needs
+ * rowid control should use the WithRowId variant.
  */
 extern JunkFilter *ExecInitJunkFilter(List *targetList,
 									  TupleTableSlot *slot);
+extern JunkFilter *ExecInitJunkFilterWithRowId(List *targetList, bool hasrowid,
+											   TupleTableSlot *slot);
 extern JunkFilter *ExecInitJunkFilterConversion(List *targetList,
 												TupleDesc cleanTupType,
 												TupleTableSlot *slot);
@@ -257,6 +268,7 @@ extern void InitResultRelInfo(ResultRelInfo *resultRelInfo,
 							  int instrument_options);
 extern ResultRelInfo *ExecGetTriggerResultRel(EState *estate, Oid relid,
 											  ResultRelInfo *rootRelInfo);
+extern bool ExecContextForcesRowId(PlanState *planstate, bool *hasrowid);
 extern List *ExecGetAncestorResultRels(EState *estate, ResultRelInfo *resultRelInfo);
 extern void ExecConstraints(ResultRelInfo *resultRelInfo,
 							TupleTableSlot *slot, EState *estate);
@@ -336,6 +348,7 @@ extern ExprState *ExecInitExprWithParams(Expr *node, ParamListInfo ext_params);
 extern ExprState *ExecInitQual(List *qual, PlanState *parent);
 extern ExprState *ExecInitCheck(List *qual, PlanState *parent);
 extern List *ExecInitExprList(List *nodes, PlanState *parent);
+extern List *ExecInitValuesRow(List *nodes, PlanState *parent);
 extern ExprState *ExecBuildAggTrans(AggState *aggstate, struct AggStatePerPhaseData *phase,
 									bool doSort, bool doHash, bool nullcheck);
 extern ExprState *ExecBuildHash32FromAttrs(TupleDesc desc,
@@ -610,8 +623,22 @@ extern TupleTableSlot *ExecInitExtraTupleSlot(EState *estate,
 											  const TupleTableSlotOps *tts_ops);
 extern TupleTableSlot *ExecInitNullTupleSlot(EState *estate, TupleDesc tupType,
 											 const TupleTableSlotOps *tts_ops);
+/*
+ * ExecTypeFromTL / ExecCleanTypeFromTL preserve the upstream PostgreSQL
+ * signatures (single List * argument) for source and ABI compatibility
+ * with extensions written against standard PostgreSQL.  The resulting
+ * tuple descriptor carries no rowid attribute.
+ *
+ * IvorySQL exposes the rowid-aware variants under separate names
+ * (ExecTypeFromTLWithRowId / ExecCleanTypeFromTLWithRowId) so the caller
+ * can control whether the tuple descriptor carries an Oracle-style rowid
+ * attribute.  Internal code that needs rowid control should use the
+ * WithRowId variants.
+ */
 extern TupleDesc ExecTypeFromTL(List *targetList);
+extern TupleDesc ExecTypeFromTLWithRowId(List *targetList, bool hasrowid);
 extern TupleDesc ExecCleanTypeFromTL(List *targetList);
+extern TupleDesc ExecCleanTypeFromTLWithRowId(List *targetList, bool hasrowid);
 extern TupleDesc ExecTypeFromExprList(List *exprList);
 extern void ExecTypeSetColNames(TupleDesc typeInfo, List *namesList);
 extern void UpdateChangedParamSet(PlanState *node, Bitmapset *newchg);

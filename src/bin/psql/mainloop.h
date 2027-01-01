@@ -1,6 +1,7 @@
 /*
  * psql - the PostgreSQL interactive terminal
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  * Copyright (c) 2000-2026, PostgreSQL Global Development Group
  *
  * src/bin/psql/mainloop.h
@@ -11,6 +12,7 @@
 #include "fe_utils/psqlscan.h"
 
 extern const PsqlScanCallbacks psqlscan_callbacks;
+extern const Ora_psqlScanCallbacks Ora_psqlscan_callbacks;
 
 extern int	MainLoop(FILE *source);
 

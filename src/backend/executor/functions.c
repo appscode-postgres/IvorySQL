@@ -34,6 +34,7 @@
 #include "utils/funccache.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_lob.h"
 #include "utils/plancache.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
@@ -831,7 +832,7 @@ init_execution_state(SQLFunctionCachePtr fcache)
 															  fcache->func->rettupdesc,
 															  slot);
 		else
-			fcache->junkFilter = ExecInitJunkFilter(resulttlist, slot);
+			fcache->junkFilter = ExecInitJunkFilterWithRowId(resulttlist, false, slot);
 
 		/*
 		 * The resulttlist tree belongs to the plancache and might disappear
@@ -985,6 +986,7 @@ prepare_next_query(SQLFunctionHashEntry *func)
 	CompleteCachedPlan(plansource,
 					   queryTree_list,
 					   NULL,
+					   &func->rettype,
 					   NULL,
 					   0,
 					   (ParserSetupHook) sql_fn_parser_setup,
@@ -1674,6 +1676,9 @@ fmgr_sql(PG_FUNCTION_ARGS)
 
 		if (es->status == F_EXEC_START)
 		{
+			/* Changes of LOBs have to be in the table */
+			OraLobFlush();
+
 			/*
 			 * If not read-only, be sure to advance the command counter for
 			 * each command, so that all work to date in this transaction is

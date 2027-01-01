@@ -3,6 +3,7 @@
  *
  *	controldata functions
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *	Copyright (c) 2010-2026, PostgreSQL Global Development Group
  *	src/bin/pg_upgrade/controldata.c
  */
@@ -63,6 +64,7 @@ get_control_data(ClusterInfo *cluster)
 	bool		got_large_object = false;
 	bool		got_date_is_int = false;
 	bool		got_data_checksum_version = false;
+	bool		got_database_mode_is_oracle = false;
 	bool		got_cluster_state = false;
 	bool		got_default_char_signedness = false;
 	char	   *lc_collate = NULL;
@@ -504,25 +506,37 @@ get_control_data(ClusterInfo *cluster)
 			cluster->controldata.data_checksum_version = str2uint(p);
 			got_data_checksum_version = true;
 		}
-		else if ((p = strstr(bufin, "Default char data signedness:")) != NULL)
+		else if ((p = strstr(bufin, "database mode:")) != NULL)
 		{
 			p = strchr(p, ':');
 
 			if (p == NULL || strlen(p) <= 1)
-				pg_fatal("%d: controldata retrieval problem", __LINE__);
+				pg_fatal("%d: controldata retrieval problem\n", __LINE__);
 
-			/* Skip the colon and any whitespace after it */
-			p++;
-			while (isspace((unsigned char) *p))
-				p++;
-
-			/* The value should be either 'signed' or 'unsigned' */
-			if (strcmp(p, "signed") != 0 && strcmp(p, "unsigned") != 0)
-				pg_fatal("%d: controldata retrieval problem", __LINE__);
-
-			cluster->controldata.default_char_signedness = strcmp(p, "signed") == 0;
-			got_default_char_signedness = true;
+			p++;				/* remove ':' char */
+			cluster->controldata.database_mode_is_oracle = str2uint(p);
+			got_database_mode_is_oracle = true;
 		}
+		else if ((p = strstr(bufin, "Default char data signedness:")) != NULL)
+		{
+				p = strchr(p, ':');
+
+				if (p == NULL || strlen(p) <= 1)
+						pg_fatal("%d: controldata retrieval problem", __LINE__);
+
+				/* Skip the colon and any whitespace after it */
+				p++;
+				while (isspace((unsigned char) *p))
+						p++;
+
+				/* The value should be either 'signed' or 'unsigned' */
+				if (strcmp(p, "signed") != 0 && strcmp(p, "unsigned") != 0)
+						pg_fatal("%d: controldata retrieval problem", __LINE__);
+
+				cluster->controldata.default_char_signedness = strcmp(p, "signed") == 0;
+				got_default_char_signedness = true;
+		}
+
 	}
 
 	rc = pclose(output);
@@ -610,8 +624,9 @@ get_control_data(ClusterInfo *cluster)
 		(!got_large_object &&
 		 cluster->controldata.ctrl_ver >= LARGE_OBJECT_SIZE_PG_CONTROL_VER) ||
 		!got_date_is_int || !got_data_checksum_version ||
-		(!got_default_char_signedness &&
-		 cluster->controldata.cat_ver >= DEFAULT_CHAR_SIGNEDNESS_CAT_VER))
+		//!got_database_mode_is_oracle ||
+        (!got_default_char_signedness &&
+            cluster->controldata.cat_ver >= DEFAULT_CHAR_SIGNEDNESS_CAT_VER))	
 	{
 		if (cluster == &old_cluster)
 			pg_log(PG_REPORT,
@@ -680,9 +695,12 @@ get_control_data(ClusterInfo *cluster)
 		if (!got_data_checksum_version)
 			pg_log(PG_REPORT, "  data checksum version");
 
+		if (!got_database_mode_is_oracle)
+			pg_log(PG_REPORT, "  database mode\n");
+		
 		/* value added in Postgres 18 */
 		if (!got_default_char_signedness)
-			pg_log(PG_REPORT, "  default char signedness");
+				pg_log(PG_REPORT, "  default char signedness");
 
 		pg_fatal("Cannot continue without required control information, terminating");
 	}
@@ -748,6 +766,9 @@ check_control_data(ControlData *oldctrl,
 		pg_fatal("old cluster uses data checksums but the new one does not");
 	else if (oldctrl->data_checksum_version != newctrl->data_checksum_version)
 		pg_fatal("old and new cluster pg_controldata checksum versions do not match");
+
+//	if (oldctrl->database_mode_is_oracle != newctrl->database_mode_is_oracle)
+//		pg_fatal("old and new pg_controldata database mode do not match\n");
 }
 
 

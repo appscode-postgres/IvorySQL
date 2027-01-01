@@ -27,6 +27,11 @@ OBJS = \
 	parse_merge.o \
 	parse_node.o \
 	parse_oper.o \
+	parse_ora_args.o \
+	parse_ora_condcomp.o \
+	parse_ora_pivot.o \
+	parse_ora_raw.o \
+	parse_ora_view.o \
 	parse_param.o \
 	parse_relation.o \
 	parse_target.o \
@@ -34,7 +39,9 @@ OBJS = \
 	parse_utilcmd.o \
 	parser.o \
 	scan.o \
-	scansup.o
+	scansup.o \
+	parse_package.o \
+	parse_with_plsql.o
 
 include $(top_srcdir)/src/backend/common.mk
 

@@ -11,6 +11,7 @@
 # This configure script is free software; the Free Software Foundation
 # gives unlimited permission to copy, distribute and modify it.
 #
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 1996-2026, PostgreSQL Global Development Group
 ## -------------------- ##
 ## M4sh Initialization. ##
@@ -783,6 +784,7 @@ LCOV
 GCOV
 enable_debug
 enable_rpath
+default_ora_port
 default_port
 WANTED_LANGUAGES
 enable_nls
@@ -844,7 +846,9 @@ with_libraries
 with_libs
 enable_integer_datetimes
 enable_nls
+enable_cursor_unname
 with_pgport
+with_oraport
 enable_rpath
 enable_debug
 enable_profiling
@@ -856,6 +860,7 @@ with_blocksize
 with_segsize
 with_segsize_blocks
 with_wal_blocksize
+with_max_funarg
 with_llvm
 enable_depend
 enable_cassert
@@ -1545,6 +1550,7 @@ Optional Features:
                           obsolete option, no longer supported
   --enable-nls[=LANGUAGES]
                           enable Native Language Support
+  --enable-cursor-unname  enable explicit cursor uname
   --disable-rpath         do not embed shared library search path in
                           executables
   --enable-debug          build with debugging symbols (-g)
@@ -1568,6 +1574,7 @@ Optional Packages:
   --with-libraries=DIRS   look for additional libraries in DIRS
   --with-libs=DIRS        alternative spelling of --with-libraries
   --with-pgport=PORTNUM   set default port number [5432]
+  --with-oraport=PORTNUM   set default port number oracle [1521] # IvorySQL
   --with-blocksize=BLOCKSIZE
                           set table block size in kB [8]
   --with-segsize=SEGSIZE  set table segment size in GB [1]
@@ -1575,6 +1582,8 @@ Optional Packages:
                           set table segment size in blocks [0]
   --with-wal-blocksize=BLOCKSIZE
                           set WAL block size in kB [8]
+  --with-max-funarg=MAXFUNARG
+                          set maximum number of function arguments[100]
   --with-llvm             build with LLVM based JIT support
   --without-icu           build without ICU support
   --with-tcl              build Tcl modules (PL/Tcl)
@@ -3214,6 +3223,32 @@ $as_echo "$enable_nls" >&6; }
 
 
 #
+# CURSOR_UNNAME
+#
+{ $as_echo "$as_me:${as_lineno-$LINENO}: checking whether CURSOR_UNNAME is wanted" >&5
+$as_echo_n "checking whether CURSOR_UNNAME is wanted... " >&6; }
+# Check whether --enable-cursor-unname was given.
+if test "${enable_cursor_unname+set}" = set; then :
+  enableval=$enable_cursor_unname;
+  case $enableval in
+    yes)
+$as_echo "#define ENABLE_CURSOR_UNNAME 1" >>confdefs.h
+      ;;
+    no)
+      :
+      ;;
+    *)
+      as_fn_error $? "no argument expected for --enable-cursor-unname option" "$LINENO" 5
+      ;;
+  esac
+else
+  enable_cursor_unname=no
+fi
+
+
+
+
+#
 # Default port number (--with-pgport), default 5432
 #
 { $as_echo "$as_me:${as_lineno-$LINENO}: checking for default port number" >&5
@@ -3266,6 +3301,56 @@ elif test ! x`echo "$default_port" | sed -e 's/^0.//'` = x"$default_port"; then
 elif test "$default_port" -lt "1" -o "$default_port" -gt "65535"; then
   as_fn_error $? "invalid --with-pgport specification: must be between 1 and 65535" "$LINENO" 5
 fi
+
+# IvorySQL:BEGIN - IYHOST IYPORT
+# Default port number (--with-oraport), default 1521
+#
+{ $as_echo "$as_me:${as_lineno-$LINENO}: checking for default port number in oracle compatible mode" >&5
+$as_echo_n "checking for default port number in oracle compatible mode... " >&6; }
+# Check whether --with-oraport was given.
+if test "${with_oraport+set}" = set; then :
+  withval=$with_oraport;
+  case $withval in
+    yes)
+      as_fn_error $? "argument required for --with-oraport option" "$LINENO" 5
+      ;;
+    no)
+      as_fn_error $? "argument required for --with-oraport option" "$LINENO" 5
+      ;;
+    *)
+      default_ora_port=$withval
+      ;;
+  esac
+else
+  default_ora_port=1521
+fi
+
+
+{ $as_echo "$as_me:${as_lineno-$LINENO}: result: $default_ora_port" >&5
+$as_echo "$default_ora_port" >&6; }
+# Need both of these because some places want an integer and some a string
+
+cat >>confdefs.h <<_ACEOF
+#define DEF_ORAPORT ${default_ora_port}
+_ACEOF
+cat >>confdefs.h <<_ACEOF
+#define DEF_ORAPORT_STR "${default_ora_port}"
+_ACEOF
+
+
+
+# It's worth validating port; you can get very confusing errors otherwise
+if test x"$default_ora_port" = x""; then
+  as_fn_error $? "invalid --with-oraport specification: empty string" "$LINENO" 5
+elif test ! x`echo "$default_ora_port" | sed -e 's/[0-9]*//'` = x""; then
+  as_fn_error $? "invalid --with-oraport specification: must be a number" "$LINENO" 5
+elif test ! x`echo "$default_ora_port" | sed -e 's/^0.//'` = x"$default_ora_port"; then
+  as_fn_error $? "invalid --with-oraport specification: must not have leading 0" "$LINENO" 5
+elif test "$default_ora_port" -lt "1" -o "$default_ora_port" -gt "65535"; then
+  as_fn_error $? "invalid --with-oraport specification: must be between 1 and 65535" "$LINENO" 5
+fi
+
+# IvorySQL:END - IYHOST IYPORT
 
 #
 # '-rpath'-like feature can be disabled
@@ -3863,6 +3948,69 @@ cat >>confdefs.h <<_ACEOF
 #define XLOG_BLCKSZ ${XLOG_BLCKSZ}
 _ACEOF
 
+#
+# Max function arguments
+#
+{ $as_echo "$as_me:${as_lineno-$LINENO}: checking for maximum number of arguments to a function" >&5
+$as_echo_n "checking for maximum number of arguments to a function... " >&6; }
+
+# Check whether --with-max-funarg was given.
+if test "${with_max_funarg+set}" = set; then :
+  withval=$with_max_funarg;
+  case $withval in
+    yes)
+      as_fn_error $? "argument required for --with-max-funarg option" "$LINENO" 5
+      ;;
+    no)
+      as_fn_error $? "argument required for --with-max-funarg option" "$LINENO" 5
+      ;;
+    *)
+      max_funarg=$withval
+      ;;
+  esac
+
+else
+  max_funarg=100
+fi
+
+# Maximum check
+case ${blocksize} in
+  1 | 2 | 4)
+	if test $max_funarg -gt 100; then
+		as_fn_error $? "maximum number of function arguments is 100, when blocksize is 1,2,4 kb." "$LINENO" 5
+	fi
+	;;
+  8)
+	if test $max_funarg -gt 600; then
+		as_fn_error $? "maximum number of function arguments is 600, when blocksize is 8 kb." "$LINENO" 5
+	fi
+	;;
+ 16)
+	if test $max_funarg -gt 1200; then
+		as_fn_error $? "maximum number of function arguments is 1200, when blocksize is 16 kb." "$LINENO" 5
+	fi
+	;;
+ 32)
+	if test $max_funarg -gt 2400; then
+		as_fn_error $? "maximum number of function arguments is 2400, when blocksize is 32 kb." "$LINENO" 5
+	fi
+	;;
+  *) as_fn_error $? "Invalid block size. Allowed values are 1,2,4,8,16,32." "$LINENO" 5
+esac
+
+{ $as_echo "$as_me:${as_lineno-$LINENO}: result: ${max_funarg}" >&5
+$as_echo "${max_funarg}" >&6; }
+
+
+cat >>confdefs.h <<_ACEOF
+#define MAXIMUM_FUNARG $max_funarg
+_ACEOF
+
+# The maximum value of function arguments is affected by blocksize
+# Minimum check
+if test $max_funarg -lt 8; then
+	as_fn_error $? "minimum number of function arguments is 8." "$LINENO" 5
+fi
 
 #
 # C compiler
@@ -18687,6 +18835,7 @@ $as_echo_n "checking which semaphore API to use... " >&6; }
 $as_echo "#define USE_NAMED_POSIX_SEMAPHORES 1" >>confdefs.h
 
     SEMA_IMPLEMENTATION="src/backend/port/posix_sema.c"
+        LIBPQ_SEMA_IMPLEMENTATION="src/interfaces/libpq/posix_ivysema.c"
     sematype="named POSIX"
   else
     if test x"$USE_UNNAMED_POSIX_SEMAPHORES" = x"1" ; then
@@ -18694,12 +18843,14 @@ $as_echo "#define USE_NAMED_POSIX_SEMAPHORES 1" >>confdefs.h
 $as_echo "#define USE_UNNAMED_POSIX_SEMAPHORES 1" >>confdefs.h
 
       SEMA_IMPLEMENTATION="src/backend/port/posix_sema.c"
+          LIBPQ_SEMA_IMPLEMENTATION="src/interfaces/libpq/posix_ivysema.c"
       sematype="unnamed POSIX"
     else
 
 $as_echo "#define USE_SYSV_SEMAPHORES 1" >>confdefs.h
 
       SEMA_IMPLEMENTATION="src/backend/port/sysv_sema.c"
+          LIBPQ_SEMA_IMPLEMENTATION="src/interfaces/libpq/sysv_ivysema.c"
       sematype="System V"
     fi
   fi
@@ -18710,6 +18861,7 @@ else
 $as_echo "#define USE_WIN32_SEMAPHORES 1" >>confdefs.h
 
   SEMA_IMPLEMENTATION="src/backend/port/win32_sema.c"
+  LIBPQ_SEMA_IMPLEMENTATION="src/interfaces/libpq/win32_ivysema.c"
 fi
 
 
@@ -19751,9 +19903,15 @@ else
   cc_string=$CC
 fi
 
+# IvorySQL version
+PACKAGE_IVORYSQL_VERSION='6.0'
 
 cat >>confdefs.h <<_ACEOF
-#define PG_VERSION_STR "PostgreSQL $PG_VERSION on $host, compiled by $cc_string, `expr $ac_cv_sizeof_void_p \* 8`-bit"
+#define PACKAGE_IVORYSQL_VERSION "$PACKAGE_IVORYSQL_VERSION"
+_ACEOF
+
+cat >>confdefs.h <<_ACEOF
+#define PG_VERSION_STR "PostgreSQL $PG_VERSION (IvorySQL $PACKAGE_IVORYSQL_VERSION) on $host, compiled by $cc_string, `expr $ac_cv_sizeof_void_p \* 8`-bit"
 _ACEOF
 
 
@@ -19777,7 +19935,6 @@ if test x"$PG_SYSROOT" != x; then
   CPPFLAGS=`echo "$CPPFLAGS" | sed -e "s| $PG_SYSROOT | \\\$(PG_SYSROOT) |"`
   LDFLAGS=`echo "$LDFLAGS" | sed -e "s| $PG_SYSROOT | \\\$(PG_SYSROOT) |"`
 fi
-
 
 
 # Begin output steps
@@ -19827,7 +19984,7 @@ fi
 ac_config_files="$ac_config_files GNUmakefile src/Makefile.global"
 
 
-ac_config_links="$ac_config_links src/backend/port/pg_sema.c:${SEMA_IMPLEMENTATION} src/backend/port/pg_shmem.c:${SHMEM_IMPLEMENTATION} src/include/pg_config_os.h:src/include/port/${template}.h src/Makefile.port:src/makefiles/Makefile.${template}"
+ac_config_links="$ac_config_links src/backend/port/pg_sema.c:${SEMA_IMPLEMENTATION} src/interfaces/libpq/ivy_sema.c:${LIBPQ_SEMA_IMPLEMENTATION} src/backend/port/pg_shmem.c:${SHMEM_IMPLEMENTATION} src/include/pg_config_os.h:src/include/port/${template}.h src/Makefile.port:src/makefiles/Makefile.${template}"
 
 
 if test "$PORTNAME" = "win32"; then
@@ -20546,6 +20703,7 @@ do
     "GNUmakefile") CONFIG_FILES="$CONFIG_FILES GNUmakefile" ;;
     "src/Makefile.global") CONFIG_FILES="$CONFIG_FILES src/Makefile.global" ;;
     "src/backend/port/pg_sema.c") CONFIG_LINKS="$CONFIG_LINKS src/backend/port/pg_sema.c:${SEMA_IMPLEMENTATION}" ;;
+    "src/interfaces/libpq/ivy_sema.c") CONFIG_LINKS="$CONFIG_LINKS src/interfaces/libpq/ivy_sema.c:${LIBPQ_SEMA_IMPLEMENTATION}" ;;
     "src/backend/port/pg_shmem.c") CONFIG_LINKS="$CONFIG_LINKS src/backend/port/pg_shmem.c:${SHMEM_IMPLEMENTATION}" ;;
     "src/include/pg_config_os.h") CONFIG_LINKS="$CONFIG_LINKS src/include/pg_config_os.h:src/include/port/${template}.h" ;;
     "src/Makefile.port") CONFIG_LINKS="$CONFIG_LINKS src/Makefile.port:src/makefiles/Makefile.${template}" ;;

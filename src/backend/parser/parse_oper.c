@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -22,14 +23,21 @@
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_coerce.h"
 #include "parser/parse_func.h"
+#include "parser/parse_ora_args.h"
+#include "parser/parse_ora_raw.h"
 #include "parser/parse_oper.h"
 #include "parser/parse_type.h"
 #include "utils/builtins.h"
+#include "utils/guc.h"
+#include "utils/fmgroids.h"
 #include "utils/hsearch.h"
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
+#include "utils/ora_number.h"
+#include "utils/regproc.h"
 
 
 /*
@@ -65,6 +73,14 @@ typedef struct OprCacheEntry
 	Oid			opr_oid;		/* OID of the resolved operator */
 } OprCacheEntry;
 
+/* Hook to compatible-oracle datatype precedence */
+oracle_datatype_precedence_hook_type oracle_datatype_precedence_hook = NULL;
+
+#define IsOraCharType(type) \
+	((type) == ORACHARCHAROID || (type) == ORACHARBYTEOID)
+#define IsOraVarcharOrText(type) \
+	((type) == ORAVARCHARCHAROID || (type) == ORAVARCHARBYTEOID || \
+	 (type) == VARCHAROID || (type) == TEXTOID)
 
 static Oid	binary_oper_exact(List *opname, Oid arg1, Oid arg2);
 static FuncDetailCode oper_select_candidate(int nargs,
@@ -74,7 +90,8 @@ static FuncDetailCode oper_select_candidate(int nargs,
 static void op_error(ParseState *pstate, List *op,
 					 Oid arg1, Oid arg2,
 					 FuncDetailCode fdresult, int fgc_flags, int location);
-static int	oper_lookup_failure_details(int fgc_flags, bool is_unary_op);
+static int	oper_lookup_failure_details(List *op, int fgc_flags,
+										bool is_unary_op);
 static bool make_oper_cache_key(ParseState *pstate, OprCacheKey *key,
 								List *opname, Oid ltypeId, Oid rtypeId,
 								int location);
@@ -192,6 +209,14 @@ get_sort_group_operators(Oid argtype,
 	Oid			gt_opr;
 	bool		hashable;
 
+	/* As in Oracle; an array comparison would depend on the order */
+	if (compatible_db == ORA_PARSER && (needLT || needEQ || needGT) &&
+		get_typcollkind(argtype) == TYPCOLL_TABLE)
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_FUNCTION),
+				 errmsg("values of nested table type %s cannot be sorted or grouped",
+						format_type_be(argtype))));
+
 	/*
 	 * Look up the operators using the type cache.
 	 *
@@ -284,6 +309,42 @@ binary_oper_exact(List *opname, Oid arg1, Oid arg2)
 	if (OidIsValid(result))
 		return result;
 
+	/*
+	 * Compare an Oracle CHAR with another string as two CHARs.  The values may
+	 * only differ in the blanks at the end, because CHAR has them even if the
+	 * other string doesn't.  That also allows to use an index of a CHAR column.
+	 */
+	if (IsOraCharType(getBaseType(arg1)) && IsOraVarcharOrText(getBaseType(arg2)))
+		result = OpernameGetOprid(opname, getBaseType(arg1), getBaseType(arg1));
+	else if (IsOraCharType(getBaseType(arg2)) && IsOraVarcharOrText(getBaseType(arg1)))
+		result = OpernameGetOprid(opname, getBaseType(arg2), getBaseType(arg2));
+	if (OidIsValid(result))
+		return result;
+
+	if (oracle_datatype_precedence_hook && ORA_PARSER == compatible_db)
+	{
+		bool	rewrite_args = false;
+		char	*schemaname;
+		char	*opername;
+		Oid		result_arg1;
+		Oid		result_arg2;
+
+		/* Get operator name */
+		DeconstructQualifiedName(opname, &schemaname, &opername);
+
+		rewrite_args = (*oracle_datatype_precedence_hook) (arg1, arg2, opername, &result_arg1, &result_arg2);
+
+		if (rewrite_args)
+		{
+			arg1 = result_arg1;
+			arg2 = result_arg2;
+
+			result = OpernameGetOprid(opname, arg1, arg2);
+			if (OidIsValid(result))
+				return result;
+		}
+	}
+
 	if (was_unknown)
 	{
 		/* arg1 and arg2 are the same here, need only look at arg1 */
@@ -344,6 +405,18 @@ oper_select_candidate(int nargs,
 	 * Use the same heuristics as for ambiguous functions to resolve the
 	 * conflict.
 	 */
+	if (compatible_db == ORA_PARSER)
+	{
+		/* a minus sign in front of NULL or a string in quotes */
+		FuncCandidateList number = OraSelectUnknownCandidate(nargs, input_typeids,
+															 candidates);
+
+		if (number != NULL)
+		{
+			*operOid = number->oid;
+			return FUNCDETAIL_NORMAL;
+		}
+	}
 	candidates = func_select_candidate(nargs, input_typeids, candidates);
 
 	if (candidates)
@@ -649,7 +722,8 @@ op_error(ParseState *pstate, List *op,
 				(errcode(ERRCODE_UNDEFINED_FUNCTION),
 				 errmsg("operator does not exist: %s",
 						op_signature_string(op, arg1, arg2)),
-				 oper_lookup_failure_details(fgc_flags, (!arg1 || !arg2)),
+				 oper_lookup_failure_details(op, fgc_flags,
+											 (!arg1 || !arg2)),
 				 parser_errposition(pstate, location)));
 }
 
@@ -657,7 +731,7 @@ op_error(ParseState *pstate, List *op,
  * Interpret the fgc_flags and issue a suitable detail or hint message.
  */
 static int
-oper_lookup_failure_details(int fgc_flags, bool is_unary_op)
+oper_lookup_failure_details(List *op, int fgc_flags, bool is_unary_op)
 {
 	/*
 	 * If not FGC_NAME_VISIBLE, we shouldn't raise the question of whether the
@@ -677,7 +751,10 @@ oper_lookup_failure_details(int fgc_flags, bool is_unary_op)
 		else if (!(fgc_flags & FGC_NAME_EXISTS))
 			return errdetail("There is no operator of that name.");
 		else
+		{
+			(void) routine_schema_hint(strVal(llast(op)), OBJECT_OPERATOR);
 			return errdetail("An operator of that name exists, but it is not in the search_path.");
+		}
 	}
 
 	/*
@@ -693,6 +770,51 @@ oper_lookup_failure_details(int fgc_flags, bool is_unary_op)
 		(void) errdetail("No operator of that name accepts the given argument types.");
 		return errhint("You might need to add explicit type casts.");
 	}
+}
+
+static bool
+is_nested_table(ParseState *pstate, Node *node)
+{
+	if (node == NULL)
+		return false;
+	if (get_typcollkind(exprType(node)) == TYPCOLL_TABLE)
+		return true;
+	/* the types of PL/iSQL are only arrays here */
+	return pstate->p_nested_table_hook != NULL &&
+		OidIsValid(get_element_type(exprType(node))) &&
+		pstate->p_nested_table_hook(pstate, node);
+}
+
+/*
+ * Oracle's nested tables are equal if they have the same elements in any
+ * order, so replace = and <> by operators that work like this.  There are no
+ * other comparisons.
+ */
+static List *
+nested_table_opname(ParseState *pstate, List *opname, Node *ltree, Node *rtree)
+{
+	char	   *name = strVal(llast(opname));
+	bool		equality = strcmp(name, "=") == 0 || strcmp(name, "<>") == 0;
+
+	if (compatible_db != ORA_PARSER ||
+		(!equality && strcmp(name, "<") != 0 && strcmp(name, "<=") != 0 &&
+		 strcmp(name, ">") != 0 && strcmp(name, ">=") != 0))
+		return opname;
+	if (!is_nested_table(pstate, ltree) && !is_nested_table(pstate, rtree))
+		return opname;
+	if (!equality)
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_FUNCTION),
+				 errmsg("nested tables cannot be compared with %s", name)));
+	if (ltree && rtree &&
+		different_collection_types(exprType(ltree), exprType(rtree)))
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("values of the collection types %s and %s cannot be compared",
+						format_type_be(exprType(ltree)),
+						format_type_be(exprType(rtree)))));
+	return list_make2(makeString("pg_catalog"),
+					  makeString(name[0] == '=' ? "#=#" : "#<>#"));
 }
 
 /*
@@ -721,6 +843,9 @@ make_op(ParseState *pstate, List *opname, Node *ltree, Node *rtree,
 	List	   *args;
 	Oid			rettype;
 	OpExpr	   *result;
+	bool		raw_result = false;
+
+	opname = nested_table_opname(pstate, opname, ltree, rtree);
 
 	/* Check it's not a postfix operator */
 	if (rtree == NULL)
@@ -739,12 +864,39 @@ make_op(ParseState *pstate, List *opname, Node *ltree, Node *rtree,
 	else
 	{
 		/* otherwise, binary operator */
+		if (compatible_db == ORA_PARSER)
+			raw_result = OraConvertRawOperands(pstate, opname, &ltree, &rtree);
 		ltypeId = exprType(ltree);
 		rtypeId = exprType(rtree);
 		tup = oper(pstate, opname, ltypeId, rtypeId, false, location);
 	}
 
 	opform = (Form_pg_operator) GETSTRUCT(tup);
+
+	/*
+	 * Oracle writes a number that is part of a string in its own way, but not if
+	 * the operator of PostgreSQL is named
+	 */
+	if (compatible_db == ORA_PARSER && ltree != NULL && list_length(opname) == 1 &&
+		(opform->oprcode == F_TEXTANYCAT || opform->oprcode == F_ANYTEXTCAT))
+	{
+		Node	  **number = (opform->oprcode == F_TEXTANYCAT) ? &rtree : &ltree;
+		Node	   *string = OraCoerceNumberToString(pstate, *number, TEXTOID, -1,
+													 COERCION_IMPLICIT,
+													 COERCE_IMPLICIT_CAST, -1);
+
+		if (string != NULL)
+		{
+			*number = string;
+			ltypeId = exprType(ltree);
+			rtypeId = exprType(rtree);
+			ReleaseSysCache(tup);
+			tup = SearchSysCache1(OPEROID, ObjectIdGetDatum(OID_TEXT_CONCAT_OP));
+			if (!HeapTupleIsValid(tup))
+				elog(ERROR, "cache lookup failed for operator %u", OID_TEXT_CONCAT_OP);
+			opform = (Form_pg_operator) GETSTRUCT(tup);
+		}
+	}
 
 	/* Check it's not a shell */
 	if (!RegProcedureIsValid(opform->oprcode))
@@ -832,6 +984,10 @@ make_op(ParseState *pstate, List *opname, Node *ltree, Node *rtree,
 
 	ReleaseSysCache(tup);
 
+	/* RAW concatenated with RAW is RAW, and not just any bytea */
+	if (raw_result && rettype == BYTEAOID)
+		return (Expr *) OraLabelRaw((Node *) result, RAWOID);
+
 	return (Expr *) result;
 }
 
@@ -857,8 +1013,21 @@ make_scalar_array_op(ParseState *pstate, List *opname,
 	Oid			rettype;
 	ScalarArrayOpExpr *result;
 
+	opname = nested_table_opname(pstate, opname, ltree, NULL);
 	ltypeId = exprType(ltree);
+	if (compatible_db == ORA_PARSER)
+		rtree = OraConvertRawArray(pstate, ltypeId, rtree);
 	atypeId = exprType(rtree);
+
+	/* the conversions of arrays below don't look through a domain */
+	if (get_typcollkind(atypeId) != TYPCOLL_NONE)
+	{
+		Oid			arraytype = getBaseType(atypeId);
+
+		rtree = coerce_type(pstate, rtree, atypeId, arraytype, -1,
+							COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+		atypeId = arraytype;
+	}
 
 	/*
 	 * The right-hand input of the operator will be the element type of the

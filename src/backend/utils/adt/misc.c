@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -44,6 +45,9 @@
 #include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
 #include "utils/ruleutils.h"
+#include "oracle_parser/ora_parser_hook.h"
+#include "utils/guc.h"
+#include "utils/ora_compatible.h"
 #include "utils/syscache.h"
 #include "utils/timestamp.h"
 #include "utils/tuplestore.h"
@@ -65,6 +69,11 @@ static bool pg_input_is_valid_common(FunctionCallInfo fcinfo,
 									 text *txt, text *typname,
 									 ErrorSaveContext *escontext);
 
+/* Hook for plugins to get control in get_keywords() */
+get_keywords_hook_type get_keywords_hook = NULL;
+fill_in_constant_lengths_hook_type fill_in_constant_lengths_hook = NULL;
+
+static Datum standard_pg_get_keywords(PG_FUNCTION_ARGS);
 
 /*
  * Common subroutine for num_nulls() and num_nonnulls().
@@ -387,6 +396,26 @@ pg_sleep(PG_FUNCTION_ARGS)
 /* Function to return the list of grammar keywords */
 Datum
 pg_get_keywords(PG_FUNCTION_ARGS)
+{
+	/* Slove the issue of using the same global variable in static lib and dynamic lib */
+	if (get_keywords_hook && compatible_db != PG_PARSER)
+	{
+		if (((ReturnSetInfo *) (fcinfo->resultinfo))->isDone != ExprEndResult)
+			PG_RETURN_DATUM((*get_keywords_hook) (fcinfo));
+		else
+			PG_RETURN_NULL();
+	}
+	else
+	{
+		if (((ReturnSetInfo *) (fcinfo->resultinfo))->isDone != ExprEndResult)
+			PG_RETURN_DATUM(standard_pg_get_keywords(fcinfo));
+		else
+			PG_RETURN_NULL();
+	}
+}
+
+static Datum
+standard_pg_get_keywords(PG_FUNCTION_ARGS)
 {
 	FuncCallContext *funcctx;
 

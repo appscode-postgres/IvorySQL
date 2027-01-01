@@ -25,6 +25,7 @@
 #include "catalog/pg_rewrite.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
+#include "parser/parse_ora_view.h"
 #include "parser/parse_utilcmd.h"
 #include "rewrite/rewriteDefine.h"
 #include "rewrite/rewriteManip.h"
@@ -197,6 +198,7 @@ DefineRule(RuleStmt *stmt, const char *queryString)
 
 	/* Parse analysis. */
 	transformRuleStmt(stmt, queryString, &actions, &whereClause);
+	OraRejectStoredInlineView((Node *) actions);
 
 	/*
 	 * Find and lock the relation.  Lock level should match

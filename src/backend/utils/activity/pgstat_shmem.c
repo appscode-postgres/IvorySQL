@@ -1042,7 +1042,7 @@ pgstat_drop_entry(PgStat_Kind kind, Oid dboid, uint64 objid,
 	if (pgStatEntryRefHash)
 	{
 		PgStat_EntryRefHashEntry *lohashent =
-			pgstat_entry_ref_hash_lookup(pgStatEntryRefHash, key);
+		pgstat_entry_ref_hash_lookup(pgStatEntryRefHash, key);
 
 		if (lohashent)
 			pgstat_release_entry_ref(lohashent->key, lohashent->entry_ref,

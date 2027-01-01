@@ -8,7 +8,7 @@ subdir =
 top_builddir = .
 include $(top_builddir)/src/Makefile.global
 
-$(call recurse,all install,src config)
+$(call recurse,all install,src config contrib/gb18030_2022 contrib/ivorysql_ora contrib/uuid-ossp contrib/ora_btree_gist contrib/ora_btree_gin)
 
 docs:
 	$(MAKE) -C doc all
@@ -45,7 +45,7 @@ $(call recurse,coverage,doc src config contrib)
 
 # clean, distclean, etc should apply to contrib too, even though
 # it's not built by default
-$(call recurse,clean,doc contrib src config)
+$(call recurse,clean,doc contrib contrib/ivorysql_ora contrib/uuid-ossp contrib/ora_btree_gist contrib/ora_btree_gin src config)
 clean:
 	rm -rf tmp_install/ portlock/
 # Garbage from autoconf:
@@ -63,10 +63,43 @@ distclean:
 	@rm -rf autom4te.cache/
 	rm -f config.cache config.log config.status GNUmakefile
 
+# Generated files added by IvorySQL are intentionally kept by distclean, but
+# must not remain after maintainer-clean because they conflict with an
+# out-of-tree Meson build.
+maintainer-clean: distclean
+	rm -f src/backend/oracle_parser/ora_scan.c \
+		src/backend/oracle_parser/ora_gram.c \
+		src/backend/oracle_parser/ora_gram.h \
+		src/backend/oracle_parser/ora_kwlist_d.h \
+		src/oracle_fe_utils/ora_psqlscan.c \
+		src/oracle_test/isolation/specparse.h \
+		src/oracle_test/isolation/specparse.c \
+		src/oracle_test/isolation/specscanner.c \
+		src/pl/plisql/src/pl_gram.c \
+		src/pl/plisql/src/pl_gram.h \
+		src/pl/plisql/src/plerrcodes.h \
+		src/pl/plisql/src/pl_reserved_kwlist_d.h \
+		src/pl/plisql/src/pl_unreserved_kwlist_d.h
+
 check-tests: | temp-install
-check check-tests installcheck installcheck-parallel installcheck-tests: CHECKPREP_TOP=src/test/regress
-check check-tests installcheck installcheck-parallel installcheck-tests: submake-generated-headers
+
+check check-tests installcheck installcheck-parallel installcheck-tests oracle-pg-check: CHECKPREP_TOP=src/test/regress
+check check-tests installcheck installcheck-parallel installcheck-tests oracle-pg-check: submake-generated-headers
 	$(MAKE) -C src/test/regress $@
+
+oracle-check-tests: | oracle-temp-install
+
+# add oracle regression
+oracle-check oracle-check-tests oracle-installcheck oracle-installcheck-parallel oracle-installcheck-tests: CHECKPREP_TOP=src/oracle_test/regress
+oracle-check oracle-check-tests oracle-installcheck oracle-installcheck-parallel oracle-installcheck-tests: submake-generated-headers
+	$(MAKE) -C src/oracle_test/regress $@
+
+#add all check regression
+all-check: check oracle-check
+all-installcheck: installcheck oracle-installcheck
+all-check-world:check-world oracle-pg-check-world oracle-check-world
+all-installcheck-world:installcheck-world oracle-installcheck-world
+
 
 $(call recurse,check-world,src/test src/pl src/interfaces contrib src/bin src/tools/pg_bsd_indent,check)
 $(call recurse,checkprep,  src/test src/pl src/interfaces contrib src/bin)
@@ -76,6 +109,15 @@ $(call recurse,install-tests,src/test/regress,install-tests)
 
 GNUmakefile: GNUmakefile.in $(top_builddir)/config.status
 	./config.status $@
+
+
+$(call recurse,oracle-pg-check-world,src/test,oracle-pg-check)
+#add oracle regression
+$(call recurse,oracle-check-world,src/oracle_test src/pl src/interfaces/ecpg src/interfaces/libpq/ivytest contrib contrib/ivorysql_ora contrib/uuid-ossp contrib/ora_btree_gist contrib/ora_btree_gin src/bin,oracle-check)
+$(call recurse,oracle-checkprep,  src/oracle_test src/pl src/interfaces/ecpg contrib src/bin)
+
+$(call recurse,oracle-installcheck-world,src/oracle_test src/pl src/interfaces/ecpg contrib src/bin,oracle-installcheck)
+
 
 update-unicode: | submake-generated-headers submake-libpgport
 	$(MAKE) -C src/common/unicode $@
@@ -134,4 +176,11 @@ headerscheck: submake-generated-headers
 cpluspluscheck: submake-generated-headers
 	$(top_srcdir)/src/tools/pginclude/headerscheck --cplusplus $(top_srcdir) $(abs_top_builddir)
 
-.PHONY: dist distcheck docs install-docs world check-world install-world installcheck-world headerscheck cpluspluscheck
+# ivorysql code format
+code-format: submake-generated-headers
+	@bash tools/enable-git-hooks.sh
+
+#.PHONY: dist distdir distcheck docs install-docs world check-world install-world installcheck-world headerscheck cpluspluscheck
+
+.PHONY: dist distcheck docs install-docs world check-world install-world installcheck-world headerscheck cpluspluscheck oracle-pg-check-world oracle-check-world oracle-installcheck-world all-check all-check-world all-installcheck-world code-format
+

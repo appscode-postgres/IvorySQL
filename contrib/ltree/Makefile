@@ -21,6 +21,7 @@ PGFILEDESC = "ltree - hierarchical label data type"
 HEADERS = ltree.h
 
 REGRESS = ltree
+ORA_REGRESS = ivy_ltree
 
 ISOLATION = schema-rename-attack
 

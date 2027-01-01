@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -16,16 +17,25 @@
 
 #include "access/htup_details.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_type.h"
 #include "lib/stringinfo.h"
 #include "nodes/makefuncs.h"
 #include "parser/parse_type.h"
+#include "parser/parse_package.h"
 #include "parser/parser.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
+#include "utils/guc.h"
+#include "utils/ora_compatible.h"
+#include "catalog/pg_class.h"
+#include "access/table.h"
 
+static Oid	lookup_type_synonym(ParseState *pstate, const char *schemaname,
+								const char *typname, int location,
+								bool missing_ok);
 static int32 typenameTypeMod(ParseState *pstate, const TypeName *typeName,
 							 Type typ);
 
@@ -78,7 +88,18 @@ LookupTypeNameExtended(ParseState *pstate,
 	HeapTuple	tup;
 	int32		typmod;
 
-	if (typeName->names == NIL)
+	if (typeName->refTypeName != NULL)
+	{
+		Oid		object_type;
+
+		if (compatible_db != ORA_PARSER)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("REF types require Oracle compatibility mode")));
+		object_type = typenameTypeId(pstate, typeName->refTypeName);
+		typoid = get_object_ref_domain_oid(object_type, missing_ok);
+	}
+	else if (typeName->names == NIL)
 	{
 		/* We have the OID already if it's an internally generated TypeName */
 		typoid = typeName->typeOid;
@@ -132,7 +153,10 @@ LookupTypeNameExtended(ParseState *pstate,
 		 * concurrent DDL.  But taking a lock would carry a performance
 		 * penalty and would also require a permissions check.
 		 */
-		relid = RangeVarGetRelid(rel, NoLock, missing_ok);
+		relid = RangeVarGetRelidExtended(rel, NoLock,
+										 RVR_FOLLOW_SYNONYM |
+										 (missing_ok ? RVR_MISSING_OK : 0),
+										 NULL, NULL);
 		attnum = get_attnum(relid, field);
 		if (attnum == InvalidAttrNumber)
 		{
@@ -158,6 +182,26 @@ LookupTypeNameExtended(ParseState *pstate,
 							TypeNameToString(typeName),
 							format_type_be(typoid))));
 		}
+	}
+	else if (ORA_PARSER == compatible_db && typeName->row_type)
+	{
+		char		*schema_name = NULL;
+		char		*relname = NULL;
+		RangeVar   	*rel;
+		Oid 		relid;
+
+		DeconstructQualifiedName(typeName->names, &schema_name, &relname);
+		rel = makeRangeVar(schema_name, relname, typeName->location);
+
+		relid = RangeVarGetRelidExtended(rel, NoLock,
+										 RVR_FOLLOW_SYNONYM |
+										 (missing_ok ? RVR_MISSING_OK : 0),
+										 NULL, NULL);
+
+		if (OidIsValid(relid))
+			typoid = get_rel_type_id(relid);
+		else
+			typoid = InvalidOid;
 	}
 	else
 	{
@@ -188,9 +232,21 @@ LookupTypeNameExtended(ParseState *pstate,
 		}
 		else
 		{
-			/* Unqualified type name, so search the search path */
-			typoid = TypenameGetTypidExtended(typname, temp_ok);
+			/*
+			 * Unqualified type name, so search the search path.  A temporary
+			 * type must not replace a built-in one, in particular not in the
+			 * routines of other users.
+			 */
+			typoid = TypenameGetTypidExtended(typname, temp_ok &&
+											  !OidIsValid(get_type_alias(schemaname, typname)));
 		}
+
+		if (!OidIsValid(typoid) && compatible_db == ORA_PARSER)
+			typoid = lookup_type_synonym(pstate, schemaname, typname,
+										 typeName->location, missing_ok);
+
+		if (!OidIsValid(typoid))
+			typoid = get_type_alias(schemaname, typname);
 
 		/* If an array reference, return the array type instead */
 		if (typeName->arrayBounds != NIL)
@@ -217,6 +273,44 @@ LookupTypeNameExtended(ParseState *pstate,
 }
 
 /*
+ * get_type_alias
+ *		Get the type that is known by another name in Oracle mode.
+ *
+ * SYS_REFCURSOR is just the type refcursor.  It can't be a domain, because
+ * PL/iSQL wants the type itself for cursor variables.  This is the last place
+ * to look for a name, so a type or a synonym that the user has created with
+ * this name is found first.
+ */
+Oid
+get_type_alias(const char *schemaname, const char *typname)
+{
+	if (compatible_db == ORA_PARSER &&
+		strcmp(typname, "sys_refcursor") == 0 &&
+		(schemaname == NULL || strcmp(schemaname, "sys") == 0))
+		return REFCURSOROID;
+	return InvalidOid;
+}
+
+/*
+ * Find the type that a synonym stands for, if there is such a synonym.
+ */
+static Oid
+lookup_type_synonym(ParseState *pstate, const char *schemaname,
+					const char *typname, int location, bool missing_ok)
+{
+	SynonymTarget target;
+	SynonymResult result;
+	ParseCallbackState pcbstate;
+
+	setup_parser_errposition_callback(&pcbstate, pstate, location);
+	result = ResolveSynonym(schemaname, typname, SYNONYM_TARGET_TYPE,
+							missing_ok, &target);
+	cancel_parser_errposition_callback(&pcbstate);
+
+	return (result == SYNONYM_RESOLVED) ? target.objectId : InvalidOid;
+}
+
+/*
  * LookupTypeNameOid
  *		Given a TypeName object, lookup the pg_type syscache entry of the type.
  *		Returns InvalidOid if no such type can be found.  If the type is found,
@@ -234,6 +328,15 @@ LookupTypeNameOid(ParseState *pstate, const TypeName *typeName, bool missing_ok)
 	Oid			typoid;
 	Type		tup;
 
+	/* maybe comes from a package */
+	PkgType		*pkgtype = LookupPkgTypeByTypename(typeName, missing_ok);
+	if (pkgtype != NULL)
+	{
+		typoid = pkgtype->basetypid;
+		pfree(pkgtype);
+		return typoid;
+	}
+
 	tup = LookupTypeName(pstate, typeName, NULL, missing_ok);
 	if (tup == NULL)
 	{
@@ -242,6 +345,7 @@ LookupTypeNameOid(ParseState *pstate, const TypeName *typeName, bool missing_ok)
 					(errcode(ERRCODE_UNDEFINED_OBJECT),
 					 errmsg("type \"%s\" does not exist",
 							TypeNameToString(typeName)),
+					 routine_type_hint(typeName),
 					 parser_errposition(pstate, typeName->location)));
 
 		return InvalidOid;
@@ -251,6 +355,31 @@ LookupTypeNameOid(ParseState *pstate, const TypeName *typeName, bool missing_ok)
 	ReleaseSysCache(tup);
 
 	return typoid;
+}
+
+/*
+ * routine_type_hint - add a hint to the error about a type that was not found
+ *
+ * The name can be qualified with a package, and the name before %TYPE or
+ * %ROWTYPE is that of a table.
+ */
+int
+routine_type_hint(const TypeName *typeName)
+{
+	const char *name;
+	int			nnames = list_length(typeName->names);
+
+	if (nnames == 0)
+		return 0;
+	name = strVal(linitial(typeName->names));
+
+	if (typeName->row_type && nnames == 1)
+		return routine_schema_hint(name, OBJECT_TABLE);
+	if (typeName->pct_type)
+		return nnames == 2 ? routine_schema_hint(name, OBJECT_TABLE) : 0;
+	if (nnames == 2)
+		return routine_schema_hint(name, OBJECT_PACKAGE);
+	return nnames == 1 ? routine_schema_hint(name, OBJECT_TYPE) : 0;
 }
 
 /*
@@ -271,6 +400,7 @@ typenameType(ParseState *pstate, const TypeName *typeName, int32 *typmod_p)
 				(errcode(ERRCODE_UNDEFINED_OBJECT),
 				 errmsg("type \"%s\" does not exist",
 						TypeNameToString(typeName)),
+				 routine_type_hint(typeName),
 				 parser_errposition(pstate, typeName->location)));
 	if (!((Form_pg_type) GETSTRUCT(tup))->typisdefined)
 		ereport(ERROR,
@@ -462,6 +592,8 @@ appendTypeNameToBuffer(const TypeName *typeName, StringInfo string)
 	 */
 	if (typeName->pct_type)
 		appendStringInfoString(string, "%TYPE");
+	else if (typeName->row_type)
+		appendStringInfoString(string, "%ROWTYPE");
 
 	if (typeName->arrayBounds != NIL)
 		appendStringInfoString(string, "[]");
@@ -482,6 +614,94 @@ TypeNameToString(const TypeName *typeName)
 	initStringInfo(&string);
 	appendTypeNameToBuffer(typeName, &string);
 	return string.data;
+}
+
+
+/*
+ * like appendTypeNameToBuffer, but quote TypeName
+ */
+static void
+appendQuoteTypeNameToBuffer(const TypeName *typeName, StringInfo string)
+{
+	if (typeName->names != NIL)
+	{
+		/* Emit possibly-qualified name as-is */
+		ListCell   *l;
+
+		foreach(l, typeName->names)
+		{
+			if (l != list_head(typeName->names))
+				appendStringInfoChar(string, '.');
+			appendStringInfoString(string, quote_identifier(strVal(lfirst(l))));
+		}
+	}
+	else
+	{
+		/* Look up internally-specified type */
+		appendStringInfoString(string, format_type_be(typeName->typeOid));
+	}
+
+	/*
+	 * Add decoration as needed, but only for fields considered by
+	 * LookupTypeName
+	 */
+	if (typeName->pct_type)
+		appendStringInfoString(string, "%TYPE");
+	else if (typeName->row_type)
+		appendStringInfoString(string, "%ROWTYPE");
+
+	if (typeName->arrayBounds != NIL)
+		appendStringInfoString(string, "[]");
+}
+
+/*
+ * like TypeNameToString
+ * but quote name
+ */
+char *
+TypeNameToQuoteString(const TypeName *typeName)
+{
+	StringInfoData string;
+
+	initStringInfo(&string);
+	appendQuoteTypeNameToBuffer(typeName, &string);
+	return string.data;
+}
+
+/*
+ * Print the name of an argument or result type as it is kept in pg_proc.
+ *
+ * The relation in %TYPE and %ROWTYPE has been qualified with its schema when
+ * the function was created.  Leave the schema out if the relation is visible,
+ * like we do with any other type.
+ */
+char *
+SignatureTypeNameToString(const TypeName *typeName)
+{
+	int			nnames = list_length(typeName->names);
+
+	/* schema.relation, followed by a column in case of %TYPE */
+	if ((typeName->pct_type && nnames == 3) ||
+		(typeName->row_type && nnames == 2))
+	{
+		char	   *relname = strVal(lsecond(typeName->names));
+		Oid			namespaceId;
+		Oid			relid;
+
+		namespaceId = LookupNamespaceNoError(strVal(linitial(typeName->names)));
+		relid = OidIsValid(namespaceId) ?
+			get_relname_relid(relname, namespaceId) : InvalidOid;
+
+		if (OidIsValid(relid) && RelnameGetRelid(relname) == relid)
+		{
+			TypeName	unqualified = *typeName;
+
+			unqualified.names = list_copy_tail(typeName->names, 1);
+			return TypeNameToQuoteString(&unqualified);
+		}
+	}
+
+	return TypeNameToQuoteString(typeName);
 }
 
 /*
@@ -818,4 +1038,191 @@ parseTypeString(const char *str, Oid *typeid_p, int32 *typmod_p,
 	}
 
 	return true;
+}
+
+/*
+ * Similar to LookupTypeName, but call LookupOraTypeNameExtended.
+ */
+Type
+LookupOraTypeName(ParseState *pstate, const TypeName *typeName,
+			   int32 *typmod_p, bool missing_ok)
+{
+	return LookupOraTypeNameExtended(pstate,
+				  typeName, typmod_p, true, missing_ok);
+}
+
+/*
+ * Given a TypeName object, lookup the pg_type syscache of the type.
+ * Similar to LookupTypeNameExtended, but do not emit nuisance notice.
+ */
+Type
+LookupOraTypeNameExtended(ParseState *pstate,
+			   const TypeName *typeName, int32 *typmod_p,
+			   bool temp_ok, bool missing_ok)
+{
+	Oid		typoid;
+	HeapTuple	tup;
+	int32		typmod;
+
+	if (typeName->names == NIL)
+	{
+		/* We have the OID already for internally generated TypeName */
+		typoid = typeName->typeOid;
+	}
+	else if (typeName->pct_type)
+	{
+		/* Handle %TYPE reference */
+		RangeVar   *rel = makeRangeVar(NULL, NULL, typeName->location);
+		char	   *field = NULL;
+		Oid	   relid;
+		AttrNumber	attnum;
+
+		/* deconstruct the name list */
+		switch (list_length(typeName->names))
+		{
+			case 1:
+				ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("improper %%TYPE reference (too few dotted names): %s",
+							NameListToString(typeName->names)),
+							 parser_errposition(pstate, typeName->location)));
+				break;
+			case 2:
+				rel->relname = strVal(linitial(typeName->names));
+				field = strVal(lsecond(typeName->names));
+				break;
+			case 3:
+				rel->schemaname = strVal(linitial(typeName->names));
+				rel->relname = strVal(lsecond(typeName->names));
+				field = strVal(lthird(typeName->names));
+				break;
+			case 4:
+				rel->catalogname = strVal(linitial(typeName->names));
+				rel->schemaname = strVal(lsecond(typeName->names));
+				rel->relname = strVal(lthird(typeName->names));
+				field = strVal(lfourth(typeName->names));
+				break;
+			default:
+				ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("improper %%TYPE reference (too many dotted names): %s",
+							NameListToString(typeName->names)),
+							 parser_errposition(pstate, typeName->location)));
+				break;
+		}
+
+		/*
+		 * Look up the field.
+		 *
+		 * XXX: As no lock is taken here, this might fail in the presence of
+		 * concurrent DDL.  But taking a lock would carry a performance
+		 * penalty and would also require a permissions check.
+		 */
+		relid = RangeVarGetRelidExtended(rel, NoLock,
+										 RVR_FOLLOW_SYNONYM |
+										 (missing_ok ? RVR_MISSING_OK : 0),
+										 NULL, NULL);
+		attnum = get_attnum(relid, field);
+		if (attnum == InvalidAttrNumber)
+		{
+			if (missing_ok)
+				typoid = InvalidOid;
+			else
+				ereport(ERROR,
+					(errcode(ERRCODE_UNDEFINED_COLUMN),
+					 errmsg("column \"%s\" of relation \"%s\" does not exist",
+							field, rel->relname),
+							 parser_errposition(pstate, typeName->location)));
+		}
+		else
+		{
+			typoid = get_atttype(relid, attnum);
+
+			/* this construct should never have an array indicator */
+			Assert(typeName->arrayBounds == NIL);
+		}
+	}
+	else if (ORA_PARSER == compatible_db && typeName->row_type)
+	{
+		char		*schema_name = NULL;
+		char		*relname = NULL;
+		RangeVar   	*rel;
+		Oid 		relid;
+
+		DeconstructQualifiedName(typeName->names, &schema_name, &relname);
+		rel = makeRangeVar(schema_name, relname, typeName->location);
+
+		relid = RangeVarGetRelidExtended(rel, NoLock,
+										 RVR_FOLLOW_SYNONYM |
+										 (missing_ok ? RVR_MISSING_OK : 0),
+										 NULL, NULL);
+
+		if (OidIsValid(relid))
+			typoid = get_rel_type_id(relid);
+		else
+			typoid = InvalidOid;
+	}
+	else
+	{
+		/* Normal reference to a type name */
+		char	   *schemaname;
+		char	   *typname;
+
+		/* deconstruct the name list */
+		DeconstructQualifiedName(typeName->names, &schemaname, &typname);
+
+		if (schemaname)
+		{
+			/* Look in specific schema */
+			Oid			namespaceId;
+			ParseCallbackState 	pcbstate;
+
+			setup_parser_errposition_callback(&pcbstate, pstate, typeName->location);
+
+			namespaceId = LookupExplicitNamespace(schemaname, missing_ok);
+
+			if (OidIsValid(namespaceId))
+				typoid = GetSysCacheOid2(TYPENAMENSP, Anum_pg_type_oid,
+							 PointerGetDatum(typname),
+							 ObjectIdGetDatum(namespaceId));
+			else
+				typoid = InvalidOid;
+
+			cancel_parser_errposition_callback(&pcbstate);
+		}
+		else
+		{
+			/* Unqualified type name, so search in the search path */
+			typoid = TypenameGetTypidExtended(typname, temp_ok);
+		}
+
+		if (!OidIsValid(typoid) && compatible_db == ORA_PARSER)
+			typoid = lookup_type_synonym(pstate, schemaname, typname,
+										 typeName->location, missing_ok);
+
+		/* If this is an array reference, return the array type instead */
+		if (typeName->arrayBounds != NIL)
+			typoid = get_array_type(typoid);
+	}
+
+	if (!OidIsValid(typoid))
+	{
+		if (typmod_p)
+			*typmod_p = -1;
+
+		return NULL;
+	}
+
+	tup = SearchSysCache1(TYPEOID, ObjectIdGetDatum(typoid));
+
+	/* should not happen */
+	if (!HeapTupleIsValid(tup)) 
+		elog(ERROR, "cache lookup failed for type %u", typoid);
+
+	typmod = typenameTypeMod(pstate, typeName, (Type) tup);
+
+	if (typmod_p)
+		*typmod_p = typmod;
+
+	return (Type) tup;
 }

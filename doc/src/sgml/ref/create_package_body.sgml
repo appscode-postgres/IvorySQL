@@ -1,0 +1,537 @@
+<!--
+doc/src/sgml/ref/create_package_body.sgml
+PostgreSQL documentation
+-->
+
+<refentry id="sql-createpackagebody">
+ <indexterm zone="sql-createpackagebody">
+  <primary>CREATE PACKAGE BODY</primary>
+ </indexterm>
+
+ <refmeta>
+  <refentrytitle>CREATE PACKAGE BODY</refentrytitle>
+  <manvolnum>7</manvolnum>
+  <refmiscinfo>SQL - Language Statements</refmiscinfo>
+ </refmeta>
+
+ <refnamediv>
+  <refname>CREATE PACKAGE BODY</refname>
+  <refpurpose>define a package body</refpurpose>
+ </refnamediv>
+
+ <refsynopsisdiv>
+<synopsis>
+CREATE [ OR REPLACE ] [ EDITIONABLE | NONEDITIONABLE ] PACKAGE BODY <replaceable class="parameter">name</replaceable>
+    [ SHARING = { METADATA | NONE } ]
+    { IS | AS }
+    [ <replaceable class="parameter">package_body_item</replaceable> ... ]
+    [ BEGIN
+        <replaceable class="parameter">statement</replaceable> ...
+      [ EXCEPTION
+        <replaceable class="parameter">exception_handler</replaceable> ... ] ]
+END [ <replaceable class="parameter">name</replaceable> ]
+</synopsis>
+ </refsynopsisdiv>
+
+ <refsect1 id="sql-createpackagebody-description">
+  <title>Description</title>
+
+  <para>
+   <command>CREATE PACKAGE BODY</command> defines the implementation of a
+   package.  It supplies definitions for public procedures and functions
+   declared by the package specification, and can also contain private
+   declarations and definitions.  An optional <literal>BEGIN</literal> block
+   provides package initialization code.
+  </para>
+
+  <para>
+   A package specification of the same name must already exist.  If a schema
+   name is included, the package is looked up in that schema; otherwise the
+   current schema is used.  The body and specification must have the same
+   editionability property.
+  </para>
+
+  <para>
+   The user must have <literal>CREATE</literal> privilege on the target schema.
+   Replacing an existing package body additionally requires ownership of the
+   package.
+  </para>
+
+  <para>
+   <literal>SYS_REFCURSOR</literal>, or <literal>SYS.SYS_REFCURSOR</literal>, is
+   another name of the type <type>refcursor</type> in Oracle mode, for cursor
+   variables, parameters and results.  If you have created a type or a synonym
+   with this name, that is used instead, except for a temporary type.
+   A package specification or body, or the declarations of a block, can also
+   define such types:
+<synopsis>
+TYPE <replaceable>name</replaceable> IS REF CURSOR [ RETURN <replaceable>record_type</replaceable> ];
+</synopsis>
+   With <literal>RETURN</literal>, which takes the <literal>%ROWTYPE</literal>
+   of a table, view or cursor or a declared record type, <command>OPEN</command> and
+   <command>FETCH</command> raise an error if the query has another number of
+   columns than the record type, or a column whose type cannot be assigned to
+   that of the field.  This is checked at run time only, and names and lengths
+   are not compared.  Such a variable cannot be opened for a string.
+  </para>
+
+  <para>
+   <literal>OPEN <replaceable>cursor_variable</replaceable> FOR</literal> can
+   be followed by a query, or by an expression whose value is the text of the
+   query, optionally with <literal>USING</literal> and the values of its bind
+   variables, as for <literal>EXECUTE IMMEDIATE</literal>.
+  </para>
+
+  <para>
+   <literal><replaceable>cursor</replaceable>%ROWTYPE</literal> is a record
+   type with the names and types of the columns of a cursor's query.  It can be
+   used for variables, parameters, results, record fields and the elements of
+   collections, in the same block or package and those inside it, and elsewhere
+   as <literal><replaceable>package</replaceable>.<replaceable>cursor</replaceable>%ROWTYPE</literal>
+   for a cursor of a package specification.  The name can also be that of a
+   cursor variable whose type has a <literal>RETURN</literal> clause.  Each
+   column needs a name of its own, so give expressions an alias.  If a table
+   that the query uses changes so that the row type is another one, routines
+   are compiled again on their next use; a package then loses its state, which
+   raises an error once in each session that had used it.  A routine that is
+   running at that time gets an error when it opens the cursor.
+  </para>
+
+  <para>
+   A subtype is another name of a type, which can add constraints to it:
+<synopsis>
+SUBTYPE <replaceable>name</replaceable> IS <replaceable>type</replaceable> [ RANGE <replaceable>low</replaceable> .. <replaceable>high</replaceable> ] [ NOT NULL ];
+</synopsis>
+   <replaceable>type</replaceable> is any type that a variable can have,
+   including <literal>%TYPE</literal>, <literal>%ROWTYPE</literal> and declared
+   types.  If it is given without a length or precision, one can be added where
+   the subtype is used, as in <literal>name(10)</literal>.
+   <literal>RANGE</literal> is for <type>PLS_INTEGER</type> and
+   <type>BINARY_INTEGER</type>, and can be used in the declaration of a
+   variable, too.  The declarations of a package specification can be used
+   elsewhere as <literal><replaceable>package</replaceable>.<replaceable>name</replaceable></literal>.
+   A value that does not meet a constraint raises the exception
+   <literal>VALUE_ERROR</literal>.  Parameters and results of functions have
+   the range and <literal>NOT NULL</literal> of a subtype, but not its length,
+   precision and scale.  The subtypes <type>NATURAL</type>,
+   <type>NATURALN</type>, <type>POSITIVE</type>, <type>POSITIVEN</type>,
+   <type>SIGNTYPE</type> and <type>SIMPLE_INTEGER</type> are predefined in
+   PL/iSQL declarations, unless there is a type with this name.
+  </para>
+
+  <para>
+   The fields of a record type can have default values and be
+   <literal>NOT NULL</literal>, and the elements of a collection type can be
+   <literal>NOT NULL</literal>:
+<synopsis>
+TYPE <replaceable>name</replaceable> IS RECORD ( <replaceable>field</replaceable> <replaceable>type</replaceable> [ [ NOT NULL ] { := | DEFAULT } <replaceable>expression</replaceable> ] [, ...] );
+TYPE <replaceable>name</replaceable> IS { TABLE | VARRAY ( <replaceable>limit</replaceable> ) } OF <replaceable>type</replaceable> [ NOT NULL ] [ INDEX BY <replaceable>type</replaceable> ];
+</synopsis>
+   A variable of the record type without a value of its own, an
+   <literal>OUT</literal> parameter, and an element that
+   <literal>EXTEND</literal> or the assignment to one of its fields adds to a
+   collection start with the default values.  Assigning
+   <literal>NULL</literal> to a record sets all fields to null, and so is an
+   error if one of them is <literal>NOT NULL</literal>.
+  </para>
+
+  <para>
+   The elements of a collection can be collections or records, and the fields of
+   a record can be collections, on any number of levels.  What is inside is
+   used like a variable, as in
+   <literal>a(i)(j)</literal>, <literal>r.list(i).name</literal>,
+   <literal>a(i).COUNT</literal> or <literal>r.list.EXTEND</literal>.  Such an
+   element or field can also be the target of an assignment, of
+   <literal>INTO</literal>, <literal>BULK COLLECT INTO</literal> and
+   <literal>RETURNING INTO</literal>, and the argument for an
+   <literal>OUT</literal> or <literal>IN OUT</literal> parameter of a procedure.
+   Its subscripts are evaluated once, before the statement, and if the statement
+   fails or finds no row, nothing is changed.  Subscripts and methods can also
+   follow the call of a function that returns a collection, as in
+   <literal>f(x)(i)</literal>.
+   <itemizedlist>
+    <listitem>
+     <para>
+      Assigning to an element of an associative array that does not exist
+      creates it, and also an associative array or record that it is in.  A
+      nested table or <literal>VARRAY</literal> has to be assigned first.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Nested tables are equal if they have the same elements in any order.
+      Associative arrays, and collections whose elements are collections, cannot
+      be compared.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Reading from a collection copies it if it is in a record that is itself
+      an element of a collection or a field of another record, as in
+      <literal>x := a(i).list(j)</literal> or
+      <literal>a(i).list.COUNT</literal>, so it is faster to assign a big one to
+      a variable before reading all its elements.  This does not apply to
+      collections in a record variable or directly in other collections.
+      Changing an element, as in <literal>a(i).list(j) := 1</literal>, does not
+      copy the collection, unless the record or the elements have
+      constraints.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      The <literal>OUT</literal> and <literal>IN OUT</literal> arguments of
+      functions that are called in expressions have to be variables or fields of
+      record variables.
+     </para>
+    </listitem>
+   </itemizedlist>
+  </para>
+
+  <para>
+   The parameters of a cursor can have default values:
+<synopsis>
+CURSOR <replaceable>name</replaceable> ( <replaceable>parameter</replaceable> <replaceable>type</replaceable> [ { := | DEFAULT } <replaceable>expression</replaceable> ] [, ...] ) IS <replaceable>query</replaceable>;
+</synopsis>
+   <command>OPEN</command> and the cursor <literal>FOR</literal> loop can then
+   leave them out, and can use named notation,
+   <literal><replaceable>parameter</replaceable> =&gt; <replaceable>value</replaceable></literal>,
+   for the others.
+  </para>
+
+  <para>
+   The default values of fields and parameters are computed each time that they
+   are needed, with the names that are visible at the declaration.  Those of a
+   package run with the rights of the package.  This includes the parameters of
+   procedures and functions, except for those of a polymorphic type, whose
+   default values cannot use names of the package.  A view that calls a function
+   of a package uses the default values that the package has when the view is
+   queried.
+  </para>
+
+  <para>
+   The statements of packages, other <application>PL/iSQL</application>
+   routines and blocks can set savepoints and roll back to them:
+<synopsis>
+SAVEPOINT <replaceable>savepoint_name</replaceable>;
+ROLLBACK [ WORK ] TO [ SAVEPOINT ] <replaceable>savepoint_name</replaceable>;
+</synopsis>
+   Setting a savepoint again moves it.  A cursor that was opened after the
+   savepoint stays open, except if its query has <literal>FOR UPDATE</literal>.
+   Differences from <productname>Oracle</productname> are:
+   <itemizedlist>
+    <listitem>
+     <para>
+      A routine can only roll back to the savepoints that it has set itself
+      in the same call.  They end with the call, and with the block if they
+      were set in one that has exception handlers.  If a routine sets a
+      savepoint with the same name as an earlier one of its caller or of the
+      session, the earlier one can no longer be used.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      If <varname>plisql.statement_rollback</varname> is off for a routine, a
+      handler can roll back to a savepoint that was set in the block only if the
+      block had changed nothing before it.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      A loop that changes rows and sets several savepoints in turn needs more
+      resources with each iteration until the routine ends or commits, and may
+      fail with an <quote>out of shared memory</quote> error after some
+      thousands.  This does not happen with one savepoint.
+     </para>
+    </listitem>
+   </itemizedlist>
+   Rolling back to a savepoint that cannot be used is an error, and so are both
+   statements in a trigger.  <literal>EXECUTE IMMEDIATE</literal> can run these
+   statements too, and <command>COMMIT</command> and
+   <command>ROLLBACK</command>.
+  </para>
+
+  <para>
+   An error in a block with exception handlers undoes only the statement that
+   failed.  The handler sees what the block has done before, and if it does not
+   raise an exception, those changes stay:
+<programlisting>
+BEGIN
+  INSERT INTO emp VALUES (1);
+  INSERT INTO emp VALUES (1);     -- violates the primary key
+EXCEPTION WHEN DUP_VAL_ON_INDEX THEN
+  NULL;                           -- the first row is still there
+END;
+</programlisting>
+   A procedure or function that <application>PL/iSQL</application> calls is not
+   a statement in this sense, but each of the statements in it is.  Undone as a
+   whole are SQL statements with all triggers and functions that they call, which
+   includes functions in the arguments of a procedure, and the blocks and calls
+   that <literal>EXECUTE IMMEDIATE</literal> runs.  <literal>FORALL</literal>
+   keeps the changes of the iterations before the one that failed.  An error that
+   no block handles undoes everything since the last <command>COMMIT</command>.
+   Settings, cursors, and locks are kept like changes of rows: a row that was
+   changed or locked before the error stays locked until the transaction ends.
+   To undo a whole block, set a savepoint at its start and roll back to it in the
+   handler.
+  </para>
+
+  <para>
+   <command>COMMIT</command> and <command>ROLLBACK</command> are allowed in
+   blocks with exception handlers, in the handlers, and in the procedures that
+   are called there, but not in triggers, in functions, and in blocks that
+   <literal>EXECUTE IMMEDIATE</literal> runs.  They end all savepoints.
+  </para>
+
+  <para>
+   In such a block, each statement that changes something needs its own
+   transaction ID, and so does each iteration of <literal>FORALL</literal>.
+   When there are more than 64 of them, other sessions need much more time to
+   read the rows that the transaction has written, until it ends, and a standby
+   server that is started meanwhile accepts no connections before that.  A
+   program that changes many rows one by one should use a single statement
+   instead, or <command>COMMIT</command> after every few hundred rows.
+  </para>
+
+  <para>
+   In <productname>PostgreSQL</productname> and its
+   <application>PL/pgSQL</application>, an error undoes the whole block, and a
+   block with exception handlers cannot commit.  For programs that rely on this,
+   <varname>plisql.statement_rollback</varname> can be set to
+   <literal>off</literal>.  The default is <literal>on</literal>.  Only
+   superusers, and users with the <literal>SET</literal> privilege on the
+   parameter, can change it.  It can also be set for a single function or
+   procedure, with <literal>ALTER PROCEDURE ... SET plisql.statement_rollback =
+   off</literal>.  The line <literal>#statement_rollback off</literal> before the
+   declarations has the same effect for an anonymous block, a function or
+   procedure that is not in a package, or a package body, including everything in
+   it, and needs no privilege.  What counts is the setting of the routine that
+   has the block, and not that of its callers.  But a procedure cannot commit if
+   one of its callers is in a block that is to be undone as a whole.
+  </para>
+
+  <para>
+   If a name in a SQL statement can be that of a column and of a variable or
+   parameter, the column is meant, as in <productname>Oracle</productname>.  So
+   <literal>DELETE FROM emp WHERE id = id</literal> deletes all rows with an
+   <structfield>id</structfield>, even if there is a parameter
+   <literal>id</literal>.  Use another name for the parameter, or qualify it
+   with the name of the procedure or the label of the block, as in
+   <literal>id = remove_emp.id</literal>.  The targets of
+   <literal>INTO</literal> and the subscripts of collections are always
+   variables.  <literal>FETCH FIRST id ROWS ONLY</literal> is an error if there
+   is such a column.  A variable is also preferred to the name of a table and
+   to system columns such as <structfield>xmin</structfield>.
+  </para>
+
+  <para>
+   To find such names, a superuser can set
+   <varname>plisql.variable_conflict</varname> to <literal>error</literal>; then
+   they raise an error when the statement is first executed.  The other values
+   are <literal>use_column</literal>, which is the default, and
+   <literal>use_variable</literal>.  The line
+   <literal>#variable_conflict error</literal> before the declarations has the
+   same effect for an anonymous block, a function or procedure that is not in a
+   package, or a package body, including everything in it.
+  </para>
+
+  <para>
+   A label can stand before any statement, and <literal>GOTO</literal> continues
+   at a label:
+<synopsis>
+&lt;&lt;<replaceable>label</replaceable>&gt;&gt;
+GOTO <replaceable>label</replaceable>;
+</synopsis>
+   The label must be in the same list of statements as the
+   <literal>GOTO</literal>, or in one that encloses it in the same routine.  A
+   <literal>GOTO</literal> cannot lead into a block, a loop, a branch of
+   <literal>IF</literal> or <literal>CASE</literal>, or an exception handler, nor
+   from an exception handler into its own block.  As in
+   <productname>Oracle</productname>, there must be a statement after the label;
+   use <literal>NULL</literal> if there is nothing to do.
+  </para>
+
+  <para>
+   If <command>FETCH</command> finds no row, or if a statement with
+   <literal>RETURNING ... INTO</literal> has changed none, then the variables
+   keep their values.  Use <literal>%NOTFOUND</literal> to check for that.
+  </para>
+
+  <para>
+   The text of a package, routine, trigger or block can depend on conditions
+   that are evaluated when it is compiled:
+<synopsis>
+$IF <replaceable>condition</replaceable> $THEN <replaceable>text</replaceable>
+  [ $ELSIF <replaceable>condition</replaceable> $THEN <replaceable>text</replaceable> ] [ ... ]
+  [ $ELSE <replaceable>text</replaceable> ]
+$END
+$ERROR <replaceable>message</replaceable> $END
+</synopsis>
+   Text that is not selected is ignored, and does not have to be valid.
+   <literal>$ERROR</literal> in selected text makes the compilation fail with
+   that message.
+   A condition consists of literals, the constants of package specifications,
+   the directives below, <literal>AND</literal>, <literal>OR</literal>,
+   <literal>NOT</literal>, comparisons, <literal>IS [ NOT ] NULL</literal>,
+   <literal>+</literal>, <literal>-</literal>, <literal>*</literal>,
+   <literal>||</literal> and <function>TO_CHAR</function> of an integer.  The
+   values of the constants must be such expressions themselves.
+   <literal>DBMS_DB_VERSION</literal> has the constants
+   <literal>VERSION</literal>, <literal>RELEASE</literal> and
+   <literal>VER_LE_<replaceable>n</replaceable></literal>, which say that this is
+   release 19.
+   If a package with constants is replaced, the units that use them in
+   conditions are compiled again before their next use.
+  </para>
+
+  <para>
+   These directives stand for values, also outside of conditions:
+   <literal>$$PLSQL_LINE</literal>, the number of the line, counted as in error
+   messages from the beginning of the body;
+   <literal>$$PLSQL_UNIT</literal>, <literal>$$PLSQL_UNIT_OWNER</literal> and
+   <literal>$$PLSQL_UNIT_TYPE</literal>, the name of the package, routine or
+   trigger, its schema, and its type;
+   <literal>$$NLS_LENGTH_SEMANTICS</literal>,
+   <literal>$$PLSQL_CODE_TYPE</literal>, <literal>$$PLSQL_DEBUG</literal> and
+   <literal>$$PLSQL_OPTIMIZE_LEVEL</literal>.
+   Differences from <productname>Oracle</productname> are:
+   <itemizedlist>
+    <listitem>
+     <para>
+      There is no setting <literal>PLSQL_CCFLAGS</literal>.  In conditions, any
+      other <literal>$$<replaceable>name</replaceable></literal> is
+      <literal>NULL</literal>.  Elsewhere it is the beginning of a
+      dollar-quoted string, see <xref linkend="sql-syntax-dollar-quoting"/>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Before the body of a unit, for example in the list of parameters, and in
+      the specification of an object type, directives are processed only once,
+      by the command that creates the unit.  Conditions there cannot use the
+      constants of packages other than <literal>DBMS_DB_VERSION</literal>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Conditions in the specification of a package cannot use the constants of
+      the same package.
+     </para>
+    </listitem>
+   </itemizedlist>
+  </para>
+
+  <para>
+   <literal>PRAGMA AUTONOMOUS_TRANSACTION</literal> is not supported in
+   packages.  It is an error to use it there, because the changes would be lost
+   if the calling transaction is rolled back.
+  </para>
+ </refsect1>
+
+ <refsect1 id="sql-createpackagebody-parameters">
+  <title>Parameters</title>
+
+  <variablelist>
+   <varlistentry>
+    <term><literal>OR REPLACE</literal></term>
+    <listitem>
+     <para>
+      Replace the body if one already exists.  Without this clause, an
+      existing package body causes an error.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>EDITIONABLE</literal></term>
+    <term><literal>NONEDITIONABLE</literal></term>
+    <listitem>
+     <para>
+      Specify the editionability expected by the package specification.  The
+      default is <literal>EDITIONABLE</literal>.  Use
+      <literal>NONEDITIONABLE</literal> explicitly for a noneditionable
+      specification.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><replaceable class="parameter">name</replaceable></term>
+    <listitem>
+     <para>
+      The name (optionally schema-qualified) of the package whose body is being
+      defined.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>SHARING = { METADATA | NONE }</literal></term>
+    <listitem>
+     <para>
+      This clause is accepted for Oracle syntax compatibility and currently
+      has no effect on package behavior.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><replaceable class="parameter">package_body_item</replaceable></term>
+    <listitem>
+     <para>
+      A PL/iSQL declaration or definition.  Public procedure and function
+      definitions must agree with their declarations in the package
+      specification.  Additional declarations are private to the body.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><replaceable class="parameter">statement</replaceable></term>
+    <term><replaceable class="parameter">exception_handler</replaceable></term>
+    <listitem>
+     <para>
+      Statements in the optional package initialization block and handlers for
+      exceptions raised by that block.
+     </para>
+    </listitem>
+   </varlistentry>
+  </variablelist>
+ </refsect1>
+
+ <refsect1 id="sql-createpackagebody-examples">
+  <title>Examples</title>
+
+  <para>
+   Define the body for the <literal>inventory_api</literal> specification:
+<programlisting>
+CREATE OR REPLACE PACKAGE BODY inventory_api AS
+  PROCEDURE add_item(p_id INT, p_label TEXT) AS
+  BEGIN
+    RAISE NOTICE 'adding item %: %', p_id, p_label;
+  END add_item;
+END inventory_api;
+</programlisting>
+  </para>
+ </refsect1>
+
+ <refsect1 id="sql-createpackagebody-compatibility">
+  <title>Compatibility</title>
+
+  <para>
+   <command>CREATE PACKAGE BODY</command> is an
+   <productname>IvorySQL</productname> extension for Oracle compatibility.  It
+   is not defined by the SQL standard.  The supported syntax is a subset of
+   Oracle package body syntax.
+  </para>
+ </refsect1>
+
+ <refsect1 id="sql-createpackagebody-see-also">
+  <title>See Also</title>
+
+  <simplelist type="inline">
+   <member><xref linkend="sql-createpackage"/></member>
+   <member><xref linkend="sql-alterpackage"/></member>
+   <member><xref linkend="sql-droppackage"/></member>
+  </simplelist>
+ </refsect1>
+</refentry>

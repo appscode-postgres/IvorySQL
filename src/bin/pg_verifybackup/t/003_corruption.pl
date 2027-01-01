@@ -21,7 +21,7 @@ $primary->start;
 
 # Include a user-defined tablespace in the hopes of detecting problems in that
 # area.
-my $source_ts_path = PostgreSQL::Test::Utils::tempdir_short();
+my $source_ts_path   = PostgreSQL::Test::Utils::tempdir_short();
 my $source_ts_prefix = $source_ts_path;
 $source_ts_prefix =~ s!(^[A-Z]:/[^/]*)/.*!$1!;
 
@@ -35,25 +35,25 @@ EOM
 
 my @scenario = (
 	{
-		'name' => 'extra_file',
+		'name'     => 'extra_file',
 		'mutilate' => \&mutilate_extra_file,
 		'fails_like' =>
 		  qr/extra_file.*present (on disk|in archive "[^"]+") but not in the manifest/
 	},
 	{
-		'name' => 'extra_tablespace_file',
+		'name'     => 'extra_tablespace_file',
 		'mutilate' => \&mutilate_extra_tablespace_file,
 		'fails_like' =>
 		  qr/extra_ts_file.*present (on disk|in archive "[^"]+") but not in the manifest/
 	},
 	{
-		'name' => 'missing_file',
+		'name'     => 'missing_file',
 		'mutilate' => \&mutilate_missing_file,
 		'fails_like' =>
 		  qr/pg_xact\/0000.*present in the manifest but not (on disk|in archive "[^"]+")/
 	},
 	{
-		'name' => 'missing_tablespace',
+		'name'     => 'missing_tablespace',
 		'mutilate' => \&mutilate_missing_tablespace,
 		'fails_like' =>
 		  qr/pg_tblspc.*present in the manifest but not (on disk|in archive "[^"]+")/
@@ -71,8 +71,8 @@ my @scenario = (
 		  qr/has size 0 (on disk|in archive "[^"]+") but size \d+ in the manifest/
 	},
 	{
-		'name' => 'replace_file',
-		'mutilate' => \&mutilate_replace_file,
+		'name'       => 'replace_file',
+		'mutilate'   => \&mutilate_replace_file,
 		'fails_like' => qr/checksum mismatch for file/
 	},
 	{
@@ -118,7 +118,7 @@ for my $scenario (@scenario)
 			&& ($windows_os || $Config::Config{osname} eq 'cygwin'));
 
 		# Take a backup and check that it verifies OK.
-		my $backup_path = $primary->backup_dir . '/' . $name;
+		my $backup_path    = $primary->backup_dir . '/' . $name;
 		my $backup_ts_path = PostgreSQL::Test::Utils::tempdir_short();
 		# The tablespace map parameter confuses Msys2, which tries to mangle
 		# it. Tell it not to.
@@ -313,8 +313,8 @@ sub mutilate_truncate_file
 sub mutilate_replace_file
 {
 	my ($backup_path) = @_;
-	my $pathname = "$backup_path/PG_VERSION";
-	my $contents = slurp_file($pathname);
+	my $pathname      = "$backup_path/PG_VERSION";
+	my $contents      = slurp_file($pathname);
 	open(my $fh, '>', $pathname) || die "open $pathname: $!";
 	print $fh 'q' x length($contents);
 	close($fh);

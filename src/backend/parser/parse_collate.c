@@ -31,6 +31,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -441,6 +442,16 @@ assign_collations_walker(Node *node, assign_collations_context *context)
 					exprSetCollation(node, collation);
 			}
 			break;
+		case T_ConnectByClause:
+			{
+				ConnectByClause *cb = (ConnectByClause *) node;
+
+				(void) assign_collations_walker(cb->startWith, &loccontext);
+				(void) assign_collations_walker(cb->condition, &loccontext);
+				/* the sort keys are independent of each other */
+				assign_list_collations(context->pstate, cb->siblingTlist);
+			}
+			return false;
 		case T_TargetEntry:
 			(void) expression_tree_walker(node,
 										  assign_collations_walker,
@@ -634,6 +645,15 @@ assign_collations_walker(Node *node, assign_collations_context *context)
 							assign_expr_collations(context->pstate,
 												   (Node *) wfunc->aggfilter);
 						}
+						break;
+					case T_ConnectByExpr:
+
+						/*
+						 * The separator of SYS_CONNECT_BY_PATH has no
+						 * influence on the result's collation.
+						 */
+						(void) assign_collations_walker((Node *) ((ConnectByExpr *) node)->arg,
+														&loccontext);
 						break;
 					case T_CaseExpr:
 						{

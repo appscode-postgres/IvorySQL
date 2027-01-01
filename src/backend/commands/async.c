@@ -2428,6 +2428,21 @@ AtAbort_Notify(void)
 }
 
 /*
+ * AsyncPendingInSubXact
+ *
+ *		Has the current subtransaction sent notifies, or started or stopped to
+ *		listen?
+ */
+bool
+AsyncPendingInSubXact(void)
+{
+	int			my_level = GetCurrentTransactionNestLevel();
+
+	return (pendingActions != NULL && pendingActions->nestingLevel >= my_level) ||
+		(pendingNotifies != NULL && pendingNotifies->nestingLevel >= my_level);
+}
+
+/*
  * AtSubCommit_Notify() --- Take care of subtransaction commit.
  *
  * Reassign all items in the pending lists to the parent transaction.

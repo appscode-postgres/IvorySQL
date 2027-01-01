@@ -1,0 +1,76 @@
+--
+-- The quotient of two integers is a NUMBER in PL/iSQL
+--
+declare
+  i int;
+  n number;
+  p pls_integer := 7;
+  q int := 2;
+  a int[] := array[10, 20, 30];
+begin
+  n := 7/2;
+  raise notice 'number: %', n;
+  n := p/q;
+  raise notice 'variables: %', n;
+  i := 7/2;
+  raise notice 'rounded: %', i;
+  i := -7/2;
+  raise notice 'rounded: %', i;
+  i := 5;
+  i := i/2;
+  raise notice 'rounded: %', i;
+  raise notice 'truncated: %, remainder: %', trunc(p/q), mod(p, q);
+  raise notice 'inverse: %', 1/3*3;
+  if 1/2 > 0 then
+    raise notice 'one half is positive';
+  end if;
+  raise notice 'subscript: %', a[5/2];
+  for k in 1..5/2 loop
+    raise notice 'k = %', k;
+  end loop;
+end;
+/
+
+-- division by zero
+declare
+  n number;
+  z int := 0;
+begin
+  n := 1/z;
+exception
+  when zero_divide then
+    raise notice 'zero_divide, sqlcode %', sqlcode;
+end;
+/
+declare
+  n number := 0;
+begin
+  n := 1/n;
+exception
+  when division_by_zero then
+    raise notice 'division_by_zero';
+end;
+/
+
+-- a loop over integers with an accumulator
+declare
+  total number := 0;
+begin
+  for k in 1..4 loop
+    total := total + k/4;
+  end loop;
+  raise notice 'total: %', total;
+end;
+/
+
+-- the types of parameters and results
+create function pdiv_f(a int, b int) return int is begin return a/b; end;
+/
+create function pdiv_n(a int, b int) return number is begin return a/b; end;
+/
+create function pdiv_arg(a int) return int is begin return a; end;
+/
+select pdiv_f(7, 2), pdiv_n(7, 2), pdiv_arg(7/2) from dual;
+drop function pdiv_f(int, int);
+drop function pdiv_n(int, int);
+drop function pdiv_arg(int);

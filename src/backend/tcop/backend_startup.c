@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -26,6 +27,7 @@
 #include "libpq/pqformat.h"
 #include "libpq/pqsignal.h"
 #include "miscadmin.h"
+#include "parser/scansup.h"
 #include "postmaster/postmaster.h"
 #include "replication/walsender.h"
 #include "storage/fd.h"
@@ -38,6 +40,7 @@
 #include "utils/guc_hooks.h"
 #include "utils/injection_point.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
 #include "utils/ps_status.h"
 #include "utils/timeout.h"
 #include "utils/varlena.h"
@@ -155,9 +158,11 @@ BackendInitialize(ClientSocket *client_sock, CAC_state cac)
 {
 	int			status;
 	int			ret;
+	int			localport;
 	Port	   *port;
 	char		remote_host[NI_MAXHOST];
 	char		remote_port[NI_MAXSERV];
+	char		service[NI_MAXHOST];
 	StringInfoData ps_data;
 	MemoryContext oldcontext;
 	PendingCancelRequest cancel_req = {0};
@@ -231,6 +236,53 @@ BackendInitialize(ClientSocket *client_sock, CAC_state cac)
 	 */
 	port->remote_host = MemoryContextStrdup(TopMemoryContext, remote_host);
 	port->remote_port = MemoryContextStrdup(TopMemoryContext, remote_port);
+
+	/*
+	 * Get the local(server) port number to determine whether the current
+	 * connection is in oracle mode or postgres mode.
+	 */
+	service[0] = '\0';
+	if ((ret = pg_getnameinfo_all(&port->laddr.addr, port->laddr.salen,
+									NULL, 0,
+									service, sizeof(service),
+									NI_NUMERICSERV)) != 0)
+		ereport(WARNING,
+				(errmsg_internal("pg_getnameinfo_all() failed: %s",
+								 gai_strerror(ret))));
+
+	localport = atoi(service);
+	if (localport == 0)
+	{
+		char	PostPortNumberStr[32];
+		char	OraPortNumberStr[32];
+
+		snprintf(PostPortNumberStr, sizeof(PostPortNumberStr), "%d", PostPortNumber);
+		snprintf(OraPortNumberStr, sizeof(OraPortNumberStr), "%d", OraPortNumber);
+
+		if (strstr(service, PostPortNumberStr) != NULL)
+		{
+			port->connmode = 'p';
+		}
+		else if (strstr(service, OraPortNumberStr) != NULL)
+		{
+			port->connmode = 'o';
+		}
+		else
+			port->connmode = 'u';
+	}
+	else
+	{
+		if (localport == PostPortNumber)
+		{
+			port->connmode = 'p';
+		}
+		else if (localport == OraPortNumber)
+		{
+			port->connmode = 'o';
+		}
+		else
+			port->connmode = 'u';
+	}
 
 	/* And now we can log that the connection was received, if enabled */
 	if (log_connections & LOG_CONNECTION_RECEIPT)
@@ -804,9 +856,111 @@ retry:
 			valptr = buf + valoffset;
 
 			if (strcmp(nameptr, "database") == 0)
-				port->database_name = pstrdup(valptr);
+			{
+				/* Oracle compatibility: transform uppercase identifiers to lowercase. */
+				char *database_name = pstrdup(valptr);
+
+				if (DB_ORACLE == database_mode && database_name != NULL)
+				{
+					if (identifier_case_switch == LOWERCASE &&
+						is_all_upper(database_name, strlen(database_name)))
+					{
+						port->database_name = down_character(database_name, strlen(database_name));
+						pfree(database_name);
+					}
+					else if (identifier_case_switch == INTERCHANGE)
+					{
+						if (database_name[0] == '"')
+						{
+							const char *cp;
+							int   length;
+							char  *result;
+							char  *casename;
+
+							/* delete the double quote */
+							casename = identifier_case_transform(database_name, strlen(database_name));
+							result = (char *) palloc(strlen(database_name) + 1);
+							length = 0;
+							for (cp = casename; *cp != '\0'; cp++)
+							{
+								if (!(*cp == '"'))
+								{
+									result[length++] = *cp;
+								}
+							}
+							result[length] = '\0';
+
+							port->database_name = result;
+							pfree(database_name);
+							pfree(casename);
+						}
+						else if (is_all_upper(database_name, strlen(database_name)))
+						{
+							port->database_name = down_character(database_name, strlen(database_name));
+							pfree(database_name);
+						}
+						else
+							port->database_name = database_name;
+					}
+					else
+						port->database_name = database_name;
+				}
+				else
+					port->database_name = database_name;
+			}
 			else if (strcmp(nameptr, "user") == 0)
-				port->user_name = pstrdup(valptr);
+			{
+				/* Oracle compatibility: transform uppercase identifiers to lowercase. */
+				char *user_name = pstrdup(valptr);
+
+				if (DB_ORACLE == database_mode && user_name != NULL)
+				{
+					if (identifier_case_switch == LOWERCASE &&
+						is_all_upper(user_name, strlen(user_name)))
+					{
+						port->user_name = down_character(user_name, strlen(user_name));
+						pfree(user_name);
+					}
+					else if (identifier_case_switch == INTERCHANGE)
+					{
+						if (user_name[0] == '"')
+						{
+							char  *casename;
+							const char *cp;
+							int	  length;
+							char  *result;
+
+							/* delete the double quote */
+							casename = identifier_case_transform(user_name, strlen(user_name));
+							result = (char *) palloc(strlen(user_name) + 1);
+							length = 0;
+							for (cp = casename; *cp != '\0'; cp++)
+							{
+								if (!(*cp == '"'))
+								{
+									result[length++] = *cp;
+								}
+							}
+							result[length] = '\0';
+
+							port->user_name = result;
+							pfree(user_name);
+							pfree(casename);
+						}
+						else if (is_all_upper(user_name, strlen(user_name)))
+						{
+							port->user_name = down_character(user_name, strlen(user_name));
+							pfree(user_name);
+						}
+						else
+							port->user_name = user_name;
+					}
+					else
+						port->user_name = user_name;
+				}
+				else
+					port->user_name = user_name;
+			}
 			else if (strcmp(nameptr, "options") == 0)
 				port->cmdline_options = pstrdup(valptr);
 			else if (strcmp(nameptr, "replication") == 0)

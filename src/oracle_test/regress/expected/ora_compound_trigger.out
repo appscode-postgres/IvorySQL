@@ -1,0 +1,982 @@
+--
+-- ORA_COMPOUND_TRIGGER
+-- Compound triggers, CALL as the body of a trigger, the order of triggers, and
+-- when AFTER EACH ROW triggers fire
+--
+CREATE SCHEMA cptrg;
+SET search_path = cptrg;
+-- All sections, which share their variables
+CREATE TABLE ct_t(id NUMBER, name VARCHAR2(20));
+CREATE TABLE ct_log(n NUMBER, msg VARCHAR2(100));
+CREATE TRIGGER ct_tr FOR INSERT OR UPDATE OR DELETE ON ct_t
+COMPOUND TRIGGER
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  ids ids_t;
+  cnt PLS_INTEGER := 0;
+  cur NUMBER;
+  PROCEDURE note(m VARCHAR2) IS
+  BEGIN
+    RAISE NOTICE '% (cnt %)', m, cnt;
+  END note;
+  BEFORE STATEMENT IS
+    w VARCHAR2(10) := 'start';
+  BEGIN
+    note('before statement ' || w);
+  END BEFORE STATEMENT;
+  BEFORE EACH ROW IS
+  BEGIN
+    cnt := cnt + 1;
+    cur := NVL(:NEW.id, :OLD.id);
+    IF INSERTING THEN :NEW.name := UPPER(:NEW.name); END IF;
+    note('before row ' || cur);
+  END BEFORE EACH ROW;
+  AFTER EACH ROW IS
+  BEGIN
+    ids(ids.COUNT + 1) := cur;
+    note('after row ' || cur || ' new ' || :NEW.id || ' ' || :NEW.name || ' old ' || :OLD.id);
+  END AFTER EACH ROW;
+  AFTER STATEMENT IS
+  BEGIN
+    FOR i IN 1 .. ids.COUNT LOOP
+      INSERT INTO ct_log VALUES (ids(i), CASE WHEN INSERTING THEN 'ins' WHEN UPDATING THEN 'upd' ELSE 'del' END);
+    END LOOP;
+    note('after statement');
+  END AFTER STATEMENT;
+END ct_tr;
+/
+INSERT INTO ct_t SELECT i, 'n' || i FROM generate_series(1, 3) i;
+NOTICE:  before statement start (cnt 0)
+NOTICE:  before row 1 (cnt 1)
+NOTICE:  after row 1 new 1 N1 old  (cnt 1)
+NOTICE:  before row 2 (cnt 2)
+NOTICE:  after row 2 new 2 N2 old  (cnt 2)
+NOTICE:  before row 3 (cnt 3)
+NOTICE:  after row 3 new 3 N3 old  (cnt 3)
+NOTICE:  after statement (cnt 3)
+UPDATE ct_t SET id = id + 10 WHERE id > 1;
+NOTICE:  before statement start (cnt 0)
+NOTICE:  before row 12 (cnt 1)
+NOTICE:  after row 12 new 12 N2 old 2 (cnt 1)
+NOTICE:  before row 13 (cnt 2)
+NOTICE:  after row 13 new 13 N3 old 3 (cnt 2)
+NOTICE:  after statement (cnt 2)
+DELETE FROM ct_t WHERE id = 1;
+NOTICE:  before statement start (cnt 0)
+NOTICE:  before row 1 (cnt 1)
+NOTICE:  after row 1 new   old 1 (cnt 1)
+NOTICE:  after statement (cnt 1)
+SELECT * FROM ct_t;
+ id | name 
+----+------
+ 12 | N2
+ 13 | N3
+(2 rows)
+
+SELECT * FROM ct_log;
+ n  | msg 
+----+-----
+ 1  | ins
+ 2  | ins
+ 3  | ins
+ 12 | upd
+ 13 | upd
+ 1  | del
+(6 rows)
+
+SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'ct_tr';
+                                                 pg_get_triggerdef                                                 
+-------------------------------------------------------------------------------------------------------------------
+ CREATE TRIGGER ct_tr FOR INSERT OR DELETE OR UPDATE ON cptrg.ct_t                                                +
+ COMPOUND TRIGGER                                                                                                 +
+   TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;                                                            +
+   ids ids_t;                                                                                                     +
+   cnt PLS_INTEGER := 0;                                                                                          +
+   cur NUMBER;                                                                                                    +
+   PROCEDURE note(m VARCHAR2) IS                                                                                  +
+   BEGIN                                                                                                          +
+     RAISE NOTICE '% (cnt %)', m, cnt;                                                                            +
+   END note;                                                                                                      +
+   BEFORE STATEMENT IS                                                                                            +
+     w VARCHAR2(10) := 'start';                                                                                   +
+   BEGIN                                                                                                          +
+     note('before statement ' || w);                                                                              +
+   END BEFORE STATEMENT;                                                                                          +
+   BEFORE EACH ROW IS                                                                                             +
+   BEGIN                                                                                                          +
+     cnt := cnt + 1;                                                                                              +
+     cur := NVL(:NEW.id, :OLD.id);                                                                                +
+     IF INSERTING THEN :NEW.name := UPPER(:NEW.name); END IF;                                                     +
+     note('before row ' || cur);                                                                                  +
+   END BEFORE EACH ROW;                                                                                           +
+   AFTER EACH ROW IS                                                                                              +
+   BEGIN                                                                                                          +
+     ids(ids.COUNT + 1) := cur;                                                                                   +
+     note('after row ' || cur || ' new ' || :NEW.id || ' ' || :NEW.name || ' old ' || :OLD.id);                   +
+   END AFTER EACH ROW;                                                                                            +
+   AFTER STATEMENT IS                                                                                             +
+   BEGIN                                                                                                          +
+     FOR i IN 1 .. ids.COUNT LOOP                                                                                 +
+       INSERT INTO ct_log VALUES (ids(i), CASE WHEN INSERTING THEN 'ins' WHEN UPDATING THEN 'upd' ELSE 'del' END);+
+     END LOOP;                                                                                                    +
+     note('after statement');                                                                                     +
+   END AFTER STATEMENT;                                                                                           +
+ END
+(1 row)
+
+SELECT tgname, tgtype FROM pg_trigger WHERE tgrelid = 'ct_t'::regclass;
+ tgname | tgtype 
+--------+--------
+ ct_tr  |   3997
+(1 row)
+
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF) INSERT INTO ct_t VALUES (1, 'x');
+NOTICE:  before statement start (cnt 0)
+NOTICE:  before row 1 (cnt 1)
+NOTICE:  after row 1 new 1 X old  (cnt 1)
+NOTICE:  after statement (cnt 1)
+                QUERY PLAN                 
+-------------------------------------------
+ Insert on ct_t (actual rows=0.00 loops=1)
+   ->  Result (actual rows=1.00 loops=1)
+ Trigger ct_tr: calls=1
+ Trigger ct_tr: calls=1
+ Trigger ct_tr: calls=1
+ Trigger ct_tr: calls=1
+(6 rows)
+
+CREATE PROCEDURE ct_p(a NUMBER, b VARCHAR2) IS BEGIN RAISE NOTICE 'ct_p % %', a, b; END;
+/
+CREATE TRIGGER ct_call AFTER INSERT ON ct_t FOR EACH ROW CALL ct_p(:NEW.id, 'x;y')
+/
+CREATE TRIGGER ct_call2 BEFORE DELETE ON ct_t CALL ct_p(1, 'del');
+/
+INSERT INTO ct_t VALUES (7, 'seven');
+NOTICE:  before statement start (cnt 0)
+NOTICE:  before row 7 (cnt 1)
+NOTICE:  ct_p 7 x;y
+NOTICE:  after row 7 new 7 SEVEN old  (cnt 1)
+NOTICE:  after statement (cnt 1)
+DELETE FROM ct_t;
+NOTICE:  ct_p 1 del
+NOTICE:  before statement start (cnt 0)
+NOTICE:  before row 12 (cnt 1)
+NOTICE:  after row 12 new   old 12 (cnt 1)
+NOTICE:  before row 13 (cnt 2)
+NOTICE:  after row 13 new   old 13 (cnt 2)
+NOTICE:  before row 1 (cnt 3)
+NOTICE:  after row 1 new   old 1 (cnt 3)
+NOTICE:  before row 7 (cnt 4)
+NOTICE:  after row 7 new   old 7 (cnt 4)
+NOTICE:  after statement (cnt 4)
+SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname LIKE 'ct_call%' ORDER BY tgname;
+                           pg_get_triggerdef                            
+------------------------------------------------------------------------
+ CREATE TRIGGER ct_call AFTER INSERT ON cptrg.ct_t FOR EACH ROW        +
+ CALL ct_p(:NEW.id, 'x;y')
+ CREATE TRIGGER ct_call2 BEFORE DELETE ON cptrg.ct_t FOR EACH STATEMENT+
+ CALL ct_p(1, 'del')
+(2 rows)
+
+CREATE TRIGGER ct_call3 BEFORE DELETE ON ct_t CALL ct_p(1, :x.y);
+/
+ERROR:  bad bind variable "x"
+LINE 1: ...E TRIGGER ct_call3 BEFORE DELETE ON ct_t CALL ct_p(1, :x.y);
+                                                                 ^
+DETAIL:  The bind variables of this trigger are ":new" and ":old".
+CREATE TRIGGER ct_call3 BEFORE DELETE ON ct_t CALL ct_nop(1);
+/
+-- Each statement has its own variables, also in a nested one
+CREATE TABLE ct_n(id NUMBER, lvl NUMBER);
+CREATE TRIGGER ct_n_tr FOR INSERT ON ct_n
+COMPOUND TRIGGER
+  cnt PLS_INTEGER := 0;
+  lv NUMBER;
+  AFTER EACH ROW IS BEGIN cnt := cnt + 1; lv := :NEW.lvl; END AFTER EACH ROW;
+  AFTER STATEMENT IS
+  BEGIN
+    IF lv < 2 THEN INSERT INTO ct_n SELECT i, lv + 1 FROM generate_series(1, 2 + lv) i; END IF;
+    RAISE NOTICE 'level % count %', lv, cnt;
+  END AFTER STATEMENT;
+END;
+/
+INSERT INTO ct_n VALUES (1, 0);
+NOTICE:  level 2 count 3
+NOTICE:  level 1 count 2
+NOTICE:  level 0 count 1
+-- errors: state is gone
+CREATE TABLE ct_e(id NUMBER);
+CREATE TRIGGER ct_e_tr FOR INSERT ON ct_e
+COMPOUND TRIGGER
+  cnt PLS_INTEGER := 0;
+  BEFORE EACH ROW IS BEGIN
+    cnt := cnt + 1;
+    IF :NEW.id < 0 THEN RAISE_APPLICATION_ERROR(-20001, 'negative after ' || cnt); END IF;
+  END BEFORE EACH ROW;
+  AFTER STATEMENT IS BEGIN RAISE NOTICE 'count %', cnt; END AFTER STATEMENT;
+END ct_e_tr;
+/
+INSERT INTO ct_e SELECT 2 - i FROM generate_series(1, 5) i;
+ERROR:  ORA-20001: negative after 3
+CONTEXT:  SQL statement "CALL RAISE_APPLICATION_ERROR(-20001, 'negative after ' || cnt)"
+PL/iSQL function ct_e_tr$trigger() line 5 at CALL
+INSERT INTO ct_e VALUES (1);
+NOTICE:  count 1
+DECLARE
+  n INT;
+BEGIN
+  FOR k IN 1 .. 3 LOOP
+    BEGIN
+      INSERT INTO ct_e SELECT 2 - i FROM generate_series(1, 2 + k) i;
+    EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'caught %', SQLERRM;
+    END;
+    INSERT INTO ct_e VALUES (k);
+  END LOOP;
+END;
+/
+NOTICE:  caught ORA-20001: negative after 3
+NOTICE:  count 1
+NOTICE:  caught ORA-20001: negative after 3
+NOTICE:  count 1
+NOTICE:  caught ORA-20001: negative after 3
+NOTICE:  count 1
+BEGIN;
+SAVEPOINT s;
+INSERT INTO ct_e VALUES (-1);
+ERROR:  ORA-20001: negative after 1
+CONTEXT:  SQL statement "CALL RAISE_APPLICATION_ERROR(-20001, 'negative after ' || cnt)"
+PL/iSQL function ct_e_tr$trigger() line 5 at CALL
+ROLLBACK TO s;
+INSERT INTO ct_e VALUES (5);
+NOTICE:  count 1
+COMMIT;
+SELECT count(*) FROM ct_e;
+ count 
+-------
+     5
+(1 row)
+
+-- no rows
+INSERT INTO ct_e SELECT 1 WHERE false;
+NOTICE:  count 0
+-- exception section in a section, and exit before
+CREATE OR REPLACE TRIGGER ct_e_tr FOR INSERT ON ct_e
+COMPOUND TRIGGER
+  cnt PLS_INTEGER := 10;
+  BEFORE EACH ROW IS BEGIN
+    cnt := cnt / :NEW.id;
+  EXCEPTION WHEN ZERO_DIVIDE THEN :NEW.id := 99; cnt := 0;
+  END BEFORE EACH ROW;
+  AFTER STATEMENT AS BEGIN IF cnt = 0 THEN RETURN; END IF; RAISE NOTICE 'count %', cnt; END AFTER STATEMENT;
+END ct_e_tr;
+/
+INSERT INTO ct_e VALUES (0);
+INSERT INTO ct_e VALUES (2);
+NOTICE:  count 5
+SELECT * FROM ct_e;
+ id 
+----
+ 1
+ 1
+ 2
+ 3
+ 5
+ 99
+ 2
+(7 rows)
+
+-- errors
+CREATE TRIGGER x FOR INSERT ON ct_e BEGIN NULL; END;
+/
+ERROR:  a trigger without BEFORE, AFTER or INSTEAD OF must be a compound trigger
+LINE 1: CREATE TRIGGER x FOR INSERT ON ct_e BEGIN NULL; END;
+                         ^
+CREATE TRIGGER x BEFORE INSERT ON ct_e COMPOUND TRIGGER BEFORE STATEMENT IS BEGIN NULL; END BEFORE STATEMENT; END;
+/
+ERROR:  a compound trigger cannot be BEFORE, AFTER or INSTEAD OF
+LINE 1: CREATE TRIGGER x BEFORE INSERT ON ct_e COMPOUND TRIGGER BEFO...
+                         ^
+HINT:  Use FOR before the events.
+CREATE TRIGGER x FOR INSERT ON ct_e COMPOUND TRIGGER a NUMBER; END;
+/
+ERROR:  a compound trigger must have at least one section
+LINE 1: CREATE TRIGGER x FOR INSERT ON ct_e COMPOUND TRIGGER a NUMBE...
+                                            ^
+HINT:  A section starts with BEFORE STATEMENT, BEFORE EACH ROW, AFTER EACH ROW, AFTER STATEMENT or INSTEAD OF EACH ROW, and IS.
+CREATE TRIGGER x FOR INSERT ON ct_e COMPOUND TRIGGER
+ BEFORE STATEMENT IS BEGIN NULL; END BEFORE STATEMENT;
+ BEFORE STATEMENT IS BEGIN NULL; END BEFORE STATEMENT;
+END;
+/
+ERROR:  duplicate BEFORE STATEMENT section
+LINE 3:  BEFORE STATEMENT IS BEGIN NULL; END BEFORE STATEMENT;
+         ^
+CREATE TRIGGER x FOR INSERT ON ct_e COMPOUND TRIGGER
+ BEFORE STATEMENT IS BEGIN NULL; END AFTER STATEMENT;
+END;
+/
+ERROR:  END AFTER STATEMENT does not match BEFORE STATEMENT
+LINE 2:  BEFORE STATEMENT IS BEGIN NULL; END AFTER STATEMENT;
+                                             ^
+CREATE TRIGGER x FOR INSERT ON ct_e COMPOUND TRIGGER
+ BEFORE STATEMENT IS BEGIN NULL; END;
+END;
+/
+ERROR:  syntax error at or near ";"
+LINE 2:  BEFORE STATEMENT IS BEGIN NULL; END;
+                                            ^
+CREATE TRIGGER x FOR INSERT ON ct_e COMPOUND TRIGGER
+ v NUMBER := :NEW.id;
+ BEFORE EACH ROW IS BEGIN NULL; END BEFORE EACH ROW;
+END;
+/
+ERROR:  NEW or OLD references not allowed in table level triggers
+LINE 2:  v NUMBER := :NEW.id;
+                     ^
+HINT:  Only the sections for each row can use them.
+CREATE TRIGGER x FOR INSERT ON ct_e COMPOUND TRIGGER
+ BEFORE STATEMENT IS BEGIN :NEW.id := 1; END BEFORE STATEMENT;
+END;
+/
+ERROR:  NEW or OLD references not allowed in table level triggers
+LINE 2:  BEFORE STATEMENT IS BEGIN :NEW.id := 1; END BEFORE STATEMEN...
+                                   ^
+HINT:  Only the sections for each row can use them.
+CREATE TRIGGER x FOR INSERT ON ct_e COMPOUND TRIGGER
+ AFTER EACH ROW IS BEGIN :NEW.id := 1; END AFTER EACH ROW;
+END;
+/
+ERROR:  cannot change NEW values for this trigger type
+LINE 2:  AFTER EACH ROW IS BEGIN :NEW.id := 1; END AFTER EACH ROW;
+                                 ^
+DETAIL:  NEW values can only be changed in BEFORE ... FOR EACH ROW triggers, for INSERT and UPDATE.
+CREATE TRIGGER x FOR INSERT ON ct_e COMPOUND TRIGGER
+ INSTEAD OF EACH ROW IS BEGIN NULL; END INSTEAD OF EACH ROW;
+END;
+/
+ERROR:  "ct_e" is a table
+DETAIL:  Tables cannot have INSTEAD OF triggers.
+CREATE TRIGGER x FOR TRUNCATE ON ct_e COMPOUND TRIGGER
+ BEFORE STATEMENT IS BEGIN NULL; END BEFORE STATEMENT;
+END;
+/
+ERROR:  compound triggers for TRUNCATE are not supported
+CREATE TRIGGER x FOR INSERT ON ct_e WHEN (NEW.id > 1) COMPOUND TRIGGER
+ BEFORE STATEMENT IS BEGIN NULL; END BEFORE STATEMENT;
+END;
+/
+ERROR:  WHEN clause cannot be used with statement-level triggers
+HINT:  It needs a section for each row.
+CREATE TRIGGER x FOR INSERT ON ct_e FOR EACH ROW COMPOUND TRIGGER
+ BEFORE STATEMENT IS BEGIN NULL; END BEFORE STATEMENT;
+END;
+/
+ERROR:  a compound trigger cannot have a FOR EACH clause
+LINE 1: CREATE TRIGGER x FOR INSERT ON ct_e FOR EACH ROW COMPOUND TR...
+                                            ^
+DETAIL:  Its sections are for a row or for the statement.
+CREATE TRIGGER x FOR INSERT ON ct_e REFERENCING NEW TABLE AS nt COMPOUND TRIGGER
+ AFTER STATEMENT IS BEGIN NULL; END AFTER STATEMENT;
+END;
+/
+ERROR:  compound triggers cannot have transition tables
+HINT:  Collect the rows in a variable of the trigger.
+CREATE TRIGGER x FOR INSERT ON ct_e COMPOUND TRIGGER
+ PRAGMA AUTONOMOUS_TRANSACTION;
+ AFTER STATEMENT IS BEGIN NULL; END AFTER STATEMENT;
+END;
+/
+ERROR:  PRAGMA AUTONOMOUS_TRANSACTION is not supported in a trigger
+LINE 2:  PRAGMA AUTONOMOUS_TRANSACTION;
+         ^
+HINT:  Call a procedure with this pragma from the trigger.
+CREATE TRIGGER x FOR INSERT ON ct_e COMPOUND TRIGGER
+ v NUMBER;
+ AFTER STATEMENT IS BEGIN COMMIT; END AFTER STATEMENT;
+END;
+/
+INSERT INTO ct_e VALUES (7);
+NOTICE:  count 1
+ERROR:  invalid transaction termination
+CONTEXT:  PL/iSQL function x$trigger() line 3 at COMMIT
+DROP TRIGGER x ON ct_e;
+-- the words are not reserved
+DECLARE before NUMBER := 1; after NUMBER := 2; compound NUMBER := 3; BEGIN before := after; RAISE NOTICE '% %', before, compound; END;
+/
+NOTICE:  2 3
+CREATE TRIGGER x FOR INSERT ON ct_e REFERENCING NEW AS n WHEN (n.id > 3) COMPOUND TRIGGER
+ c NUMBER := 0; "before" NUMBER := 1; after NUMBER := 2;
+ BEFORE EACH ROW IS BEGIN c := c + :n.id; "before" := c; after := "before"; END BEFORE EACH ROW;
+ AFTER STATEMENT IS BEGIN RAISE NOTICE 'sum % %', c, after; END AFTER STATEMENT;
+END x;
+/
+INSERT INTO ct_e VALUES (2), (4), (5);
+NOTICE:  sum 9 9
+-- Partitions with other columns
+CREATE TABLE cp(id NUMBER, dropme INT, name VARCHAR2(20)) PARTITION BY RANGE (id);
+CREATE TABLE cp1 PARTITION OF cp FOR VALUES FROM (0) TO (10);
+CREATE TABLE cp2(name VARCHAR2(20), dropme INT, x INT, id NUMBER);
+ALTER TABLE cp2 DROP COLUMN x;
+CREATE TRIGGER cp_tr FOR INSERT OR UPDATE OR DELETE ON cp
+COMPOUND TRIGGER
+  cnt PLS_INTEGER := 0;
+  BEFORE STATEMENT IS BEGIN RAISE NOTICE 'bs'; END BEFORE STATEMENT;
+  BEFORE EACH ROW IS BEGIN cnt := cnt + 1;
+    IF NOT DELETING THEN :NEW.name := :NEW.name || cnt; END IF; END BEFORE EACH ROW;
+  AFTER EACH ROW IS BEGIN RAISE NOTICE 'ar % new % % old % %', cnt, :NEW.id, :NEW.name, :OLD.id, :OLD.name; END AFTER EACH ROW;
+  AFTER STATEMENT IS BEGIN RAISE NOTICE 'as %', cnt; END AFTER STATEMENT;
+END;
+/
+ALTER TABLE cp ATTACH PARTITION cp2 FOR VALUES FROM (10) TO (20);
+CREATE TABLE cp3 PARTITION OF cp FOR VALUES FROM (20) TO (30);
+SELECT tgrelid::regclass, tgname, tgtype, tgisinternal, tgparentid <> 0 AS child FROM pg_trigger WHERE tgname = 'cp_tr' ORDER BY 1;
+ tgrelid | tgname | tgtype | tgisinternal | child 
+---------+--------+--------+--------------+-------
+ cp      | cp_tr  |   3997 | f            | f
+ cp1     | cp_tr  |   1693 | f            | t
+ cp2     | cp_tr  |   1693 | f            | t
+ cp3     | cp_tr  |   1693 | f            | t
+(4 rows)
+
+INSERT INTO cp VALUES (1, 1, 'a'), (11, 1, 'b'), (21, 1, 'c');
+NOTICE:  bs
+NOTICE:  ar 1 new 1 a1 old <NULL> <NULL>
+NOTICE:  ar 2 new 11 b2 old <NULL> <NULL>
+NOTICE:  ar 3 new 21 c3 old <NULL> <NULL>
+NOTICE:  as 3
+UPDATE cp SET name = name || 'u';
+NOTICE:  bs
+NOTICE:  ar 1 new 1 a1u1 old 1 a1
+NOTICE:  ar 2 new 11 b2u2 old 11 b2
+NOTICE:  ar 3 new 21 c3u3 old 21 c3
+NOTICE:  as 3
+UPDATE cp SET id = id + 10 WHERE id = 1;
+NOTICE:  bs
+NOTICE:  ar 2 new <NULL> <NULL> old 1 a1u1
+NOTICE:  ar 3 new 11 a1u113 old <NULL> <NULL>
+NOTICE:  as 3
+INSERT INTO cp1 VALUES (2, 2, 'direct');
+NOTICE:  ar 1 new 2 direct1 old <NULL> <NULL>
+MERGE INTO cp USING (SELECT 2 AS id FROM dual UNION ALL SELECT 3 FROM dual) s ON (cp.id = s.id)
+ WHEN MATCHED THEN UPDATE SET name = 'm' WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, 'mi');
+NOTICE:  bs
+NOTICE:  bs
+NOTICE:  ar 1 new 2 m1 old 2 direct1
+NOTICE:  ar 2 new 3 mi2 old <NULL> <NULL>
+NOTICE:  as 2
+NOTICE:  as 2
+DELETE FROM cp;
+NOTICE:  bs
+NOTICE:  ar 1 new <NULL> <NULL> old 2 m1
+NOTICE:  ar 2 new <NULL> <NULL> old 3 mi2
+NOTICE:  ar 3 new <NULL> <NULL> old 11 b2u2
+NOTICE:  ar 4 new <NULL> <NULL> old 11 a1u113
+NOTICE:  ar 5 new <NULL> <NULL> old 21 c3u3
+NOTICE:  as 5
+SELECT * FROM cp;
+ id | dropme | name 
+----+--------+------
+(0 rows)
+
+COPY cp FROM stdin;
+NOTICE:  bs
+NOTICE:  ar 1 new 4 x1 old <NULL> <NULL>
+NOTICE:  ar 2 new 14 y2 old <NULL> <NULL>
+NOTICE:  as 2
+SELECT tableoid::regclass, * FROM cp;
+ tableoid | id | dropme | name 
+----------+----+--------+------
+ cp1      | 4  |      1 | x1
+ cp2      | 14 |      1 | y2
+(2 rows)
+
+-- Views
+CREATE TABLE vb1(id NUMBER, name VARCHAR2(10));
+CREATE VIEW vv1 AS SELECT id, name FROM vb1;
+CREATE TRIGGER vv_tr FOR INSERT OR UPDATE OR DELETE ON vv1
+COMPOUND TRIGGER
+  cnt INT := 0;
+  INSTEAD OF EACH ROW IS
+  BEGIN
+    cnt := cnt + 1;
+    IF INSERTING THEN INSERT INTO vb1 VALUES (:NEW.id, :NEW.name);
+    ELSIF UPDATING THEN UPDATE vb1 SET id = :NEW.id, name = :NEW.name WHERE id = :OLD.id;
+    ELSE DELETE FROM vb1 WHERE id = :OLD.id; END IF;
+    RAISE NOTICE 'instead %', cnt;
+  END INSTEAD OF EACH ROW;
+END;
+/
+INSERT INTO vv1 VALUES (1, 'a'), (2, 'b');
+NOTICE:  instead 1
+NOTICE:  instead 2
+UPDATE vv1 SET name = 'z' WHERE id = 2;
+NOTICE:  instead 1
+DELETE FROM vv1 WHERE id = 1;
+NOTICE:  instead 1
+SELECT * FROM vb1;
+ id | name 
+----+------
+ 2  | z
+(1 row)
+
+CREATE TRIGGER vv_tr2 FOR INSERT ON vv1 COMPOUND TRIGGER
+ BEFORE EACH ROW IS BEGIN NULL; END BEFORE EACH ROW; INSTEAD OF EACH ROW IS BEGIN NULL; END INSTEAD OF EACH ROW; END;
+/
+ERROR:  a compound trigger cannot have both an INSTEAD OF EACH ROW and a BEFORE or AFTER EACH ROW section
+DETAIL:  The first is for views, and the others are for tables.
+CREATE TRIGGER vv_tr2 FOR INSERT ON vv1 COMPOUND TRIGGER
+ BEFORE EACH ROW IS BEGIN NULL; END BEFORE EACH ROW; END;
+/
+ERROR:  "vv1" is a view
+DETAIL:  Views cannot have row-level BEFORE or AFTER triggers.
+-- FOLLOWS and PRECEDES
+CREATE TABLE ord(id NUMBER);
+CREATE TRIGGER tc BEFORE INSERT ON ord FOR EACH ROW BEGIN RAISE NOTICE 'tc'; END;
+/
+CREATE TRIGGER ta BEFORE INSERT ON ord FOR EACH ROW FOLLOWS tc BEGIN RAISE NOTICE 'ta'; END;
+/
+CREATE TRIGGER tb BEFORE INSERT ON ord FOR EACH ROW FOLLOWS cptrg.ta, tc BEGIN RAISE NOTICE 'tb'; END;
+/
+CREATE TRIGGER td BEFORE INSERT ON ord FOR EACH ROW PRECEDES tc WHEN (NEW.id > 0) BEGIN RAISE NOTICE 'td'; END;
+/
+INSERT INTO ord VALUES (1);
+NOTICE:  td
+NOTICE:  tc
+NOTICE:  ta
+NOTICE:  tb
+CREATE OR REPLACE TRIGGER tc BEFORE INSERT ON ord FOR EACH ROW FOLLOWS tb BEGIN RAISE NOTICE 'tc'; END;
+/
+ERROR:  trigger "tc" would both follow and precede another trigger
+DETAIL:  There is a cycle in the FOLLOWS and PRECEDES clauses of the triggers of "ord".
+CREATE TRIGGER te BEFORE INSERT ON ord FOR EACH ROW FOLLOWS te BEGIN NULL; END;
+/
+ERROR:  trigger "te" cannot follow itself
+CREATE TRIGGER te BEFORE INSERT ON ord FOR EACH ROW FOLLOWS nope BEGIN NULL; END;
+/
+ERROR:  trigger "nope" for table "ord" does not exist
+CREATE TRIGGER te AFTER INSERT ON ord FOR EACH ROW FOLLOWS ta BEGIN NULL; END;
+/
+ERROR:  trigger "te" cannot follow trigger "ta"
+DETAIL:  They have no timing point in common.
+CREATE TRIGGER te BEFORE INSERT ON ord FOR EACH ROW FOLLOWS pg_catalog.ta BEGIN NULL; END;
+/
+ERROR:  trigger "ta" in the FOLLOWS clause must be in the same schema as table "ord"
+CREATE TRIGGER te FOR INSERT ON ord FOLLOWS ta COMPOUND TRIGGER BEFORE EACH ROW IS BEGIN RAISE NOTICE 'te'; END BEFORE EACH ROW; END;
+/
+ALTER TRIGGER tc ON ord RENAME TO tz;
+SELECT tgname, tgfollows, tgprecedes FROM pg_trigger WHERE tgrelid = 'ord'::regclass ORDER BY 1;
+ tgname | tgfollows | tgprecedes 
+--------+-----------+------------
+ ta     | {tz}      | 
+ tb     | {ta,tz}   | 
+ td     |           | {tz}
+ te     | {ta}      | 
+ tz     |           | 
+(5 rows)
+
+SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid = 'ord'::regclass ORDER BY tgname;
+                                          pg_get_triggerdef                                          
+-----------------------------------------------------------------------------------------------------
+ CREATE TRIGGER ta BEFORE INSERT ON cptrg.ord FOR EACH ROW FOLLOWS tz                               +
+ BEGIN RAISE NOTICE 'ta'; END
+ CREATE TRIGGER tb BEFORE INSERT ON cptrg.ord FOR EACH ROW FOLLOWS ta, tz                           +
+ BEGIN RAISE NOTICE 'tb'; END
+ CREATE TRIGGER td BEFORE INSERT ON cptrg.ord FOR EACH ROW PRECEDES tz WHEN ((new.id > (0)::number))+
+ BEGIN RAISE NOTICE 'td'; END
+ CREATE TRIGGER te FOR INSERT ON cptrg.ord FOLLOWS ta                                               +
+ COMPOUND TRIGGER BEFORE EACH ROW IS BEGIN RAISE NOTICE 'te'; END BEFORE EACH ROW; END
+ CREATE TRIGGER tz BEFORE INSERT ON cptrg.ord FOR EACH ROW                                          +
+ BEGIN RAISE NOTICE 'tc'; END
+(5 rows)
+
+INSERT INTO ord VALUES (1);
+NOTICE:  td
+NOTICE:  tc
+NOTICE:  ta
+NOTICE:  tb
+NOTICE:  te
+-- ENABLE and DISABLE
+ALTER TRIGGER te DISABLE;
+ALTER TRIGGER tz ON ord DISABLE;
+ERROR:  syntax error at or near "DISABLE"
+LINE 1: ALTER TRIGGER tz ON ord DISABLE;
+                                ^
+INSERT INTO ord VALUES (1);
+NOTICE:  td
+NOTICE:  tc
+NOTICE:  ta
+NOTICE:  tb
+ALTER TABLE ord DISABLE ALL TRIGGERS;
+INSERT INTO ord VALUES (1);
+ALTER TABLE ord ENABLE ALL TRIGGERS;
+INSERT INTO ord VALUES (1);
+NOTICE:  td
+NOTICE:  tc
+NOTICE:  ta
+NOTICE:  tb
+NOTICE:  te
+ALTER TABLE ord ENABLE ALL TRIGGER;
+ERROR:  syntax error at or near "TRIGGER"
+LINE 1: ALTER TABLE ord ENABLE ALL TRIGGER;
+                                   ^
+ALTER TABLE ord ENABLE ALL nonsense;
+ERROR:  syntax error at or near "nonsense"
+LINE 1: ALTER TABLE ord ENABLE ALL nonsense;
+                                   ^
+DROP TRIGGER tz ON ord;
+INSERT INTO ord VALUES (1);
+NOTICE:  ta
+NOTICE:  tb
+NOTICE:  td
+NOTICE:  te
+-- constraints still work
+CREATE TABLE fp(id INT PRIMARY KEY);
+CREATE TABLE fc(id INT REFERENCES fp ON DELETE CASCADE, v INT);
+ALTER TABLE fc DISABLE ALL TRIGGERS;
+INSERT INTO fc VALUES (1, 1);
+ERROR:  insert or update on table "fc" violates foreign key constraint "fc_id_fkey"
+DETAIL:  Key (id)=(1) is not present in table "fp".
+CREATE TRIGGER fc_tr FOR DELETE ON fc COMPOUND TRIGGER cnt INT := 0;
+ BEFORE STATEMENT IS BEGIN RAISE NOTICE 'bs %', cnt; END BEFORE STATEMENT;
+ AFTER EACH ROW IS BEGIN cnt := cnt + 1; END AFTER EACH ROW;
+ AFTER STATEMENT IS BEGIN RAISE NOTICE 'as %', cnt; END AFTER STATEMENT; END;
+/
+INSERT INTO fp VALUES (1), (2);
+INSERT INTO fc VALUES (1, 1), (1, 2), (2, 3);
+DELETE FROM fp;
+NOTICE:  bs 0
+NOTICE:  as 3
+-- changed table
+ALTER TABLE fc ADD COLUMN w INT;
+INSERT INTO fp VALUES (1); INSERT INTO fc VALUES (1);
+DELETE FROM fc;
+NOTICE:  bs 0
+NOTICE:  as 1
+-- two events in a statement
+CREATE TABLE oc(id INT PRIMARY KEY, v INT);
+CREATE TRIGGER oc_tr FOR INSERT OR UPDATE OF v ON oc COMPOUND TRIGGER c INT := 0;
+ BEFORE STATEMENT IS BEGIN RAISE NOTICE 'bs % %', INSERTING, UPDATING; END BEFORE STATEMENT;
+ BEFORE EACH ROW IS BEGIN c := c + 1; :NEW.v := :NEW.v * 2; END BEFORE EACH ROW;
+ AFTER EACH ROW IS BEGIN RAISE NOTICE 'row % ins % upd % v %', c, INSERTING, UPDATING('v'), :NEW.v; END AFTER EACH ROW;
+ AFTER STATEMENT IS BEGIN RAISE NOTICE 'as % % %', c, INSERTING, UPDATING; END AFTER STATEMENT; END;
+/
+INSERT INTO oc VALUES (1, 1);
+NOTICE:  bs t f
+NOTICE:  row 1 ins t upd f v 2
+NOTICE:  as 1 t f
+INSERT INTO oc VALUES (1, 1), (2, 2) ON CONFLICT (id) DO UPDATE SET v = 50;
+NOTICE:  bs t f
+NOTICE:  bs f t
+NOTICE:  row 2 ins f upd t v 100
+NOTICE:  row 3 ins t upd f v 4
+NOTICE:  as 3 f t
+NOTICE:  as 3 t f
+UPDATE oc SET id = id + 1000;
+-- Triggers with a function are queued
+CREATE TABLE f1(id INT);
+CREATE FUNCTION f1_f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE NOTICE 'function %', TG_NAME; RETURN NEW; END $$;
+/
+CREATE TRIGGER zf BEFORE INSERT ON f1 FOR EACH ROW EXECUTE FUNCTION f1_f();
+CREATE TRIGGER af AFTER INSERT ON f1 FOR EACH ROW EXECUTE FUNCTION f1_f();
+CREATE TRIGGER a1 BEFORE INSERT ON f1 FOR EACH ROW FOLLOWS zf EXECUTE FUNCTION f1_f();
+ERROR:  ENABLE, DISABLE, FOLLOWS and PRECEDES are only allowed for a trigger with a PL/iSQL body
+LINE 1: ...REATE TRIGGER a1 BEFORE INSERT ON f1 FOR EACH ROW FOLLOWS zf...
+                                                             ^
+CREATE TRIGGER b1 FOR INSERT ON f1 EXECUTE FUNCTION f1_f();
+ERROR:  a trigger without BEFORE, AFTER or INSTEAD OF must be a compound trigger
+LINE 1: CREATE TRIGGER b1 FOR INSERT ON f1 EXECUTE FUNCTION f1_f();
+                          ^
+CREATE TRIGGER ai AFTER INSERT ON f1 FOR EACH ROW FOLLOWS af BEGIN NULL; END;
+/
+ERROR:  trigger "ai" cannot follow trigger "af"
+DETAIL:  An AFTER EACH ROW trigger that uses EXECUTE FUNCTION or a transition table only fires at the end of the statement.
+CREATE TRIGGER ai AFTER INSERT ON f1 FOR EACH ROW PRECEDES af BEGIN RAISE NOTICE 'ai'; END;
+/
+INSERT INTO f1 VALUES (1);
+NOTICE:  function zf
+NOTICE:  ai
+NOTICE:  function af
+-- self referencing cascade
+CREATE TABLE tree(id INT PRIMARY KEY, p INT REFERENCES tree ON DELETE CASCADE);
+INSERT INTO tree VALUES (1, NULL), (2, 1), (3, 2), (4, 3);
+CREATE TRIGGER tree_tr FOR DELETE ON tree COMPOUND TRIGGER cnt INT := 0;
+ BEFORE STATEMENT IS BEGIN RAISE NOTICE 'bs %', cnt; END BEFORE STATEMENT;
+ BEFORE EACH ROW IS BEGIN cnt := cnt + 1; RAISE NOTICE 'br % %', :OLD.id, cnt; END BEFORE EACH ROW;
+ AFTER STATEMENT IS BEGIN RAISE NOTICE 'as %', cnt; END AFTER STATEMENT; END;
+/
+DELETE FROM tree WHERE id = 1;
+NOTICE:  bs 0
+NOTICE:  br 1 1
+NOTICE:  br 2 2
+NOTICE:  br 3 3
+NOTICE:  br 4 4
+NOTICE:  as 4
+-- view with statement sections
+CREATE TABLE vb(id INT); CREATE VIEW vv AS SELECT * FROM vb;
+CREATE TRIGGER vv_tr FOR INSERT ON vv COMPOUND TRIGGER c INT := 0;
+ BEFORE STATEMENT IS BEGIN c := 100; END BEFORE STATEMENT;
+ INSTEAD OF EACH ROW IS BEGIN c := c + 1; INSERT INTO vb VALUES (:NEW.id + c); END INSTEAD OF EACH ROW;
+ AFTER STATEMENT IS BEGIN RAISE NOTICE 'as %', c; END AFTER STATEMENT; END;
+/
+INSERT INTO vv VALUES (1), (2) RETURNING id;
+NOTICE:  as 102
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT * FROM vb;
+ id  
+-----
+ 102
+ 104
+(2 rows)
+
+-- Collections
+CREATE TABLE big(id NUMBER, v VARCHAR2(100));
+CREATE TABLE biglog(id NUMBER, v VARCHAR2(100));
+CREATE TRIGGER big_tr FOR INSERT ON big COMPOUND TRIGGER
+  TYPE t IS TABLE OF big%ROWTYPE INDEX BY PLS_INTEGER;
+  rows t;
+  BEFORE EACH ROW IS r big%ROWTYPE; l t; s VARCHAR2(1000);
+  BEGIN r.id := :NEW.id; r.v := :NEW.v || 'x'; l(1) := r; l(2) := r; s := RPAD('a', 900); :NEW.v := l(2).v; END BEFORE EACH ROW;
+  AFTER EACH ROW IS BEGIN
+    rows(rows.COUNT + 1).id := :NEW.id; rows(rows.COUNT).v := :NEW.v;
+    IF rows.COUNT >= 1000 THEN FORALL i IN 1 .. rows.COUNT INSERT INTO biglog VALUES rows(i); rows.DELETE; END IF;
+  END AFTER EACH ROW;
+  AFTER STATEMENT IS BEGIN FORALL i IN 1 .. rows.COUNT INSERT INTO biglog VALUES rows(i);
+   RAISE NOTICE 'left %', rows.COUNT; END AFTER STATEMENT;
+END;
+/
+INSERT INTO big SELECT i, 'v' || i FROM generate_series(1, 2500) i;
+NOTICE:  left 500
+SELECT count(*), sum(id) FROM biglog;
+ count |   sum   
+-------+---------
+  2500 | 3126250
+(1 row)
+
+-- The catalog views
+CREATE TABLE z1(id INT, v INT);
+CREATE PROCEDURE p(x NUMBER) IS BEGIN NULL; END;
+/
+CREATE TRIGGER zc BEFORE INSERT ON z1 CALL p(1)
+/
+CREATE TRIGGER zd AFTER INSERT ON z1 FOR EACH ROW WHEN (NEW.id > 1) CALL p(:NEW.id)
+/
+CREATE TRIGGER ze FOR INSERT OR UPDATE ON z1 FOLLOWS zd WHEN (NEW.id > 2) COMPOUND TRIGGER
+ BEFORE STATEMENT IS BEGIN NULL; END BEFORE STATEMENT; BEFORE EACH ROW IS BEGIN NULL; END BEFORE EACH ROW;
+ AFTER EACH ROW IS BEGIN NULL; END AFTER EACH ROW; AFTER STATEMENT IS BEGIN NULL; END AFTER STATEMENT; END;
+/
+\d z1
+                 Table "cptrg.z1"
+ Column |  Type   | Collation | Nullable | Default 
+--------+---------+-----------+----------+---------
+ id     | integer |           |          | 
+ v      | integer |           |          | 
+Triggers:
+    zc BEFORE INSERT ON z1 FOR EACH STATEMENT CALL p(1)
+    zd AFTER INSERT ON z1 FOR EACH ROW WHEN (new.id > 1) CALL p(:NEW.id)
+    ze FOR INSERT OR UPDATE ON z1 FOLLOWS zd WHEN (new.id > 2) COMPOUND TRIGGER ... END
+
+\x
+SELECT trigger_name, trigger_type, triggering_event, when_clause, description, action_type, trigger_body, before_statement bs, before_row br, after_row ar, after_statement "as", instead_of_row ir FROM user_triggers WHERE table_name = 'Z1' ORDER BY 1;
+-[ RECORD 1 ]----+------------------------------------------------------------------------------------------------------------
+trigger_name     | ZC
+trigger_type     | BEFORE STATEMENT
+triggering_event | INSERT
+when_clause      | 
+description      | zc BEFORE INSERT ON cptrg.z1 FOR EACH STATEMENT                                                            +
+                 | 
+action_type      | CALL
+trigger_body     | CALL p(1)
+bs               | YES
+br               | NO
+ar               | NO
+as               | NO
+ir               | NO
+-[ RECORD 2 ]----+------------------------------------------------------------------------------------------------------------
+trigger_name     | ZD
+trigger_type     | AFTER EACH ROW
+triggering_event | INSERT
+when_clause      | (new.id > 1)
+description      | zd AFTER INSERT ON cptrg.z1 FOR EACH ROW WHEN ((new.id > 1))                                               +
+                 | 
+action_type      | CALL
+trigger_body     | CALL p(:NEW.id)
+bs               | NO
+br               | NO
+ar               | YES
+as               | NO
+ir               | NO
+-[ RECORD 3 ]----+------------------------------------------------------------------------------------------------------------
+trigger_name     | ZE
+trigger_type     | COMPOUND
+triggering_event | INSERT OR UPDATE
+when_clause      | (new.id > 2)
+description      | ze FOR INSERT OR UPDATE ON cptrg.z1 FOLLOWS zd WHEN ((new.id > 2))                                         +
+                 | 
+action_type      | PL/SQL
+trigger_body     | COMPOUND TRIGGER                                                                                           +
+                 |  BEFORE STATEMENT IS BEGIN NULL; END BEFORE STATEMENT; BEFORE EACH ROW IS BEGIN NULL; END BEFORE EACH ROW; +
+                 |  AFTER EACH ROW IS BEGIN NULL; END AFTER EACH ROW; AFTER STATEMENT IS BEGIN NULL; END AFTER STATEMENT; END;
+bs               | YES
+br               | YES
+ar               | YES
+as               | YES
+ir               | NO
+
+\x
+SELECT trigger_name, referenced_trigger_owner = UPPER(USER) AS own, referenced_trigger_name, ordering_type
+  FROM user_trigger_ordering ORDER BY trigger_name, referenced_trigger_name;
+ trigger_name | own | referenced_trigger_name | ordering_type 
+--------------+-----+-------------------------+---------------
+ AI           | t   | AF                      | PRECEDES
+ TA           | t   | TZ                      | FOLLOWS
+ TB           | t   | TA                      | FOLLOWS
+ TB           | t   | TZ                      | FOLLOWS
+ TD           | t   | TZ                      | PRECEDES
+ TE           | t   | TA                      | FOLLOWS
+ ZE           | t   | ZD                      | FOLLOWS
+(7 rows)
+
+SELECT trigger_name, event_manipulation, action_order, action_condition, left(action_statement, 20), action_orientation, action_timing FROM information_schema.triggers WHERE event_object_table = 'z1' ORDER BY 1, 2, 7, 6;
+ trigger_name | event_manipulation | action_order | action_condition |       left       | action_orientation | action_timing 
+--------------+--------------------+--------------+------------------+------------------+--------------------+---------------
+ zc           | INSERT             |            1 |                  | CALL p(1)        | STATEMENT          | BEFORE
+ zd           | INSERT             |            1 | (new.id > 1)     | CALL p(:NEW.id)  | ROW                | AFTER
+ ze           | INSERT             |            2 | (new.id > 2)     | COMPOUND TRIGGER+| ROW                | AFTER
+              |                    |              |                  |  BE              |                    | 
+ ze           | INSERT             |            1 |                  | COMPOUND TRIGGER+| STATEMENT          | AFTER
+              |                    |              |                  |  BE              |                    | 
+ ze           | INSERT             |            1 | (new.id > 2)     | COMPOUND TRIGGER+| ROW                | BEFORE
+              |                    |              |                  |  BE              |                    | 
+ ze           | INSERT             |            2 |                  | COMPOUND TRIGGER+| STATEMENT          | BEFORE
+              |                    |              |                  |  BE              |                    | 
+ ze           | UPDATE             |            1 | (new.id > 2)     | COMPOUND TRIGGER+| ROW                | AFTER
+              |                    |              |                  |  BE              |                    | 
+ ze           | UPDATE             |            1 |                  | COMPOUND TRIGGER+| STATEMENT          | AFTER
+              |                    |              |                  |  BE              |                    | 
+ ze           | UPDATE             |            1 | (new.id > 2)     | COMPOUND TRIGGER+| ROW                | BEFORE
+              |                    |              |                  |  BE              |                    | 
+ ze           | UPDATE             |            1 |                  | COMPOUND TRIGGER+| STATEMENT          | BEFORE
+              |                    |              |                  |  BE              |                    | 
+(10 rows)
+
+-- A foreign key that makes changes after the last section
+CREATE TABLE r(id INT PRIMARY KEY);
+CREATE TABLE z(id INT PRIMARY KEY, r INT REFERENCES r ON DELETE CASCADE);
+CREATE TABLE m(id INT PRIMARY KEY, r INT REFERENCES r ON DELETE CASCADE);
+ALTER TABLE z ADD m INT REFERENCES m ON DELETE CASCADE;
+INSERT INTO r VALUES (1);
+INSERT INTO m VALUES (1, 1);
+INSERT INTO z VALUES (1, 1, NULL), (2, NULL, 1), (3, NULL, 1);
+CREATE TRIGGER z_tr FOR DELETE ON z COMPOUND TRIGGER cnt INT := 0;
+ BEFORE STATEMENT IS BEGIN RAISE NOTICE 'bs %', cnt; END BEFORE STATEMENT;
+ BEFORE EACH ROW IS BEGIN cnt := cnt + 1; RAISE NOTICE 'br % %', :OLD.id, cnt; END BEFORE EACH ROW;
+ AFTER STATEMENT IS BEGIN RAISE NOTICE 'as %', cnt; END AFTER STATEMENT; END;
+/
+DELETE FROM r;
+NOTICE:  bs 0
+NOTICE:  br 1 1
+NOTICE:  as 1
+NOTICE:  bs 0
+NOTICE:  br 2 1
+NOTICE:  br 3 2
+NOTICE:  as 2
+DROP TABLE z, m, r;
+-- An AFTER EACH ROW trigger sees the changes so far, and cannot change a row
+-- that the statement changes later
+CREATE TABLE q(id INT PRIMARY KEY, v INT, n INT DEFAULT 0);
+CREATE TRIGGER q_tr AFTER INSERT ON q FOR EACH ROW BEGIN UPDATE q SET n = n + 1 WHERE id <> :NEW.id; END;
+/
+INSERT INTO q SELECT i, i FROM generate_series(1, 4) i;
+SELECT * FROM q ORDER BY 1;
+ id | v | n 
+----+---+---
+  1 | 1 | 3
+  2 | 2 | 2
+  3 | 3 | 1
+  4 | 4 | 0
+(4 rows)
+
+CREATE TABLE q2(id INT PRIMARY KEY, v INT, n INT DEFAULT 0);
+INSERT INTO q2 SELECT i, i FROM generate_series(1, 4) i;
+CREATE TRIGGER q_tr2 AFTER UPDATE OF v ON q2 FOR EACH ROW DECLARE x INT; BEGIN SELECT sum(v) INTO x FROM q2; RAISE NOTICE 'row % sum %', :NEW.id, x; UPDATE q2 SET n = 100 WHERE id = :NEW.id + 1; END;
+/
+UPDATE q2 SET v = v + 1;
+NOTICE:  row 1 sum 11
+ERROR:  tuple to be updated was already modified by an operation triggered by the current command
+HINT:  Consider using an AFTER trigger instead of a BEFORE trigger to propagate changes to other rows.
+-- Exceptions don't reset the variables
+CREATE TABLE sv(id INT);
+CREATE TABLE sv2(id INT CHECK (id > 0));
+CREATE TRIGGER sv_tr FOR INSERT ON sv COMPOUND TRIGGER ok INT := 0; bad INT := 0;
+ AFTER EACH ROW IS BEGIN
+   INSERT INTO sv2 VALUES (:NEW.id); ok := ok + 1;
+ EXCEPTION WHEN OTHERS THEN bad := bad + 1; END AFTER EACH ROW;
+ AFTER STATEMENT IS BEGIN RAISE NOTICE 'ok % bad %', ok, bad; END AFTER STATEMENT; END;
+/
+INSERT INTO sv VALUES (1), (0), (-1), (4);
+NOTICE:  ok 2 bad 2
+-- two inserts in one statement
+WITH a AS (INSERT INTO sv VALUES (1) RETURNING id), b AS (INSERT INTO sv VALUES (2) RETURNING id) SELECT * FROM a, b;
+NOTICE:  ok 2 bad 0
+ id | id 
+----+----
+  1 |  2
+(1 row)
+
+-- All kinds of declarations
+CREATE TABLE nn(id INT, t VARCHAR2(20));
+CREATE TRIGGER nn_tr FOR INSERT ON nn COMPOUND TRIGGER
+ CURSOR c IS SELECT id FROM nn ORDER BY id;
+ TYPE r_t IS RECORD (a NUMBER, b VARCHAR2(10));
+ r r_t; prev nn%ROWTYPE; k CONSTANT NUMBER := 5; e EXCEPTION;
+ FUNCTION f(x NUMBER) RETURN NUMBER IS BEGIN r.a := NVL(r.a, 0) + x; RETURN r.a * k; END f;
+ BEFORE EACH ROW IS BEGIN
+   IF prev.id IS NOT NULL THEN RAISE NOTICE 'prev % %', prev.id, prev.t; END IF;
+   prev.id := :NEW.id; prev.t := :NEW.t; RAISE NOTICE 'f %', f(:NEW.id);
+   IF :NEW.id = 99 THEN RAISE e; END IF;
+ END BEFORE EACH ROW;
+ AFTER STATEMENT IS BEGIN FOR x IN c LOOP RAISE NOTICE 'row %', x.id; END LOOP; OPEN c; CLOSE c; END AFTER STATEMENT; END;
+/
+INSERT INTO nn VALUES (1, 'a'), (2, 'b');
+NOTICE:  f 5
+NOTICE:  prev 1 a
+NOTICE:  f 15
+NOTICE:  row 1
+NOTICE:  row 2
+INSERT INTO nn VALUES (99, 'a');
+NOTICE:  f 495
+ERROR:  User-Defined Exception
+CONTEXT:  PL/iSQL function nn_tr$trigger() line 9 at RAISE
+ALTER TABLE nn ADD z NUMBER;
+INSERT INTO nn VALUES (3, 'c', 4);
+NOTICE:  f 15
+NOTICE:  row 1
+NOTICE:  row 2
+NOTICE:  row 3
+DROP TABLE nn;
+-- PostgreSQL mode can use the tables
+SET ivorysql.compatible_mode = pg;
+INSERT INTO ct_t VALUES (8, 'pg');
+NOTICE:  before statement start (cnt 0)
+NOTICE:  before row 8 (cnt 1)
+NOTICE:  ct_p 8 x;y
+NOTICE:  after row 8 new 8 PG old  (cnt 1)
+NOTICE:  after statement (cnt 1)
+ALTER TABLE ord DISABLE TRIGGER USER;
+CREATE TRIGGER x FOR INSERT ON ct_e EXECUTE FUNCTION f1_f();
+ERROR:  syntax error at or near "FOR"
+LINE 1: CREATE TRIGGER x FOR INSERT ON ct_e EXECUTE FUNCTION f1_f();
+                         ^
+SELECT 1 AS compound;
+ compound 
+----------
+        1
+(1 row)
+
+SET ivorysql.compatible_mode = oracle;
+-- The objects stay for the tests of pg_dump and pg_upgrade.
+RESET search_path;

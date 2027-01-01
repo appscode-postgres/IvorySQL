@@ -1,3 +1,4 @@
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 2022-2026, PostgreSQL Global Development Group
 
 contrib_mod_args = pg_mod_args
@@ -35,12 +36,15 @@ subdir('hstore_plpython')
 subdir('intagg')
 subdir('intarray')
 subdir('isn')
+subdir('ivorysql_ora')
 subdir('jsonb_plperl')
 subdir('jsonb_plpython')
 subdir('lo')
 subdir('ltree')
 subdir('ltree_plpython')
 subdir('oid2name')
+subdir('ora_btree_gist')
+subdir('ora_btree_gin')
 subdir('pageinspect')
 subdir('passwordcheck')
 subdir('pg_buffercache')
@@ -72,4 +76,5 @@ subdir('tsm_system_time')
 subdir('unaccent')
 subdir('uuid-ossp')
 subdir('vacuumlo')
+subdir('gb18030_2022')
 subdir('xml2')

@@ -53,12 +53,13 @@ our @languages = qw(
 
 our %ascii_languages = (
 	'hindi' => 'english',
-	'russian' => 'english',);
+	'russian' => 'english',
+);
 
 GetOptions(
-	'depfile' => \$depfile,
-	'outdir:s' => \$outdir_path,
-	'input:s' => \$input_path) || usage();
+	'depfile'    => \$depfile,
+	'outdir:s'   => \$outdir_path,
+	'input:s'    => \$input_path) || usage();
 
 # Make sure input_path ends in a slash if needed.
 if ($input_path ne '' && substr($input_path, -1) ne '/')
@@ -114,8 +115,8 @@ sub GenerateTsearchFiles
 	foreach my $lang (@languages)
 	{
 		my $asclang = $ascii_languages{$lang} || $lang;
-		my $txt = $tmpl;
-		my $stop = '';
+		my $txt     = $tmpl;
+		my $stop    = '';
 		my $stopword_path = "$input_path/stopwords/$lang.stop";
 
 		if (-s "$stopword_path")

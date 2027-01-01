@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
  *	  src/backend/catalog/dependency.c
@@ -57,6 +58,8 @@
 #include "catalog/pg_rewrite.h"
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_subscription.h"
+#include "catalog/pg_context.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_transform.h"
 #include "catalog/pg_trigger.h"
@@ -66,6 +69,9 @@
 #include "catalog/pg_ts_template.h"
 #include "catalog/pg_type.h"
 #include "catalog/pg_user_mapping.h"
+#include "catalog/pg_package.h"
+#include "catalog/pg_package_body.h"
+#include "commands/packagecmds.h"
 #include "commands/comment.h"
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
@@ -76,6 +82,8 @@
 #include "commands/sequence.h"
 #include "commands/trigger.h"
 #include "commands/typecmds.h"
+#include "commands/tablecmds.h"
+#include "commands/view.h"
 #include "funcapi.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
@@ -85,6 +93,11 @@
 #include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
+#include "utils/packagecache.h"
+#include "lib/qunique.h"
+#include "utils/ora_compatible.h"
+#include "utils/guc.h"
+
 
 
 /*
@@ -108,6 +121,7 @@ typedef struct
 #define DEPFLAG_REVERSE		0x0040	/* reverse internal/extension link */
 #define DEPFLAG_IS_PART		0x0080	/* has a partition dependency */
 #define DEPFLAG_SUBOBJECT	0x0100	/* subobject of another deletable object */
+#define DEPFLAG_TYPE		0x0200	/* reached via table type dependency */
 
 
 /* expansible list of ObjectAddresses */
@@ -143,7 +157,6 @@ typedef struct
 	List	   *rtables;		/* list of rangetables to resolve Vars */
 } find_expr_references_context;
 
-
 static void findDependentObjects(const ObjectAddress *object,
 								 int objflags,
 								 int flags,
@@ -154,7 +167,10 @@ static void findDependentObjects(const ObjectAddress *object,
 static void reportDependentObjects(const ObjectAddresses *targetObjects,
 								   DropBehavior behavior,
 								   int flags,
-								   const ObjectAddress *origObject);
+								   const ObjectAddress *origObject,
+								   bool *refinddepobjects);
+static void checkOwnerOfObjects(const ObjectAddresses *targetObjects,
+								const ObjectAddress *origObject);
 static void deleteOneObject(const ObjectAddress *object,
 							Relation *depRel, int32 flags);
 static void doDeletion(const ObjectAddress *object, int flags);
@@ -268,6 +284,9 @@ deleteObjectsInList(ObjectAddresses *targetObjects, Relation *depRel,
  * deleting objects that are part of an extension.  This should generally
  * be used only when dropping temporary objects.
  *
+ * PERFORM_DELETION_SAME_OWNER: fail if the deletion includes an object that
+ * doesn't belong to the owner of the specified object.
+ *
  * PERFORM_DELETION_CONCURRENT_LOCK: perform the drop normally but with a lock
  * as if it were concurrent.  This is used by REINDEX CONCURRENTLY.
  *
@@ -278,6 +297,7 @@ performDeletion(const ObjectAddress *object,
 {
 	Relation	depRel;
 	ObjectAddresses *targetObjects;
+	bool		need_refinddepobj = false;
 
 	/*
 	 * We save some cycles by opening pg_depend just once and passing the
@@ -305,13 +325,31 @@ performDeletion(const ObjectAddress *object,
 						 NULL,	/* no pendingObjects */
 						 &depRel);
 
+	if (flags & PERFORM_DELETION_SAME_OWNER)
+		checkOwnerOfObjects(targetObjects, object);
+
 	/*
 	 * Check if deletion is allowed, and report about cascaded deletes.
 	 */
 	reportDependentObjects(targetObjects,
 						   behavior,
 						   flags,
-						   object);
+						   object,
+						   &need_refinddepobj);
+
+	if (ORA_PARSER == compatible_db && need_refinddepobj)
+	{
+		free_object_addresses(targetObjects);
+		targetObjects = new_object_addresses();
+
+		findDependentObjects(object,
+							 DEPFLAG_ORIGINAL,
+							 flags,
+							 NULL,	/* empty stack */
+							 targetObjects,
+							 NULL,	/* no pendingObjects */
+							 &depRel);
+	}
 
 	/* do the deed */
 	deleteObjectsInList(targetObjects, &depRel, flags);
@@ -338,6 +376,7 @@ performMultipleDeletions(const ObjectAddresses *objects,
 	Relation	depRel;
 	ObjectAddresses *targetObjects;
 	int			i;
+	bool		need_refinddepobj = false;
 
 	/* No work if no objects... */
 	if (objects->numrefs <= 0)
@@ -387,7 +426,35 @@ performMultipleDeletions(const ObjectAddresses *objects,
 	reportDependentObjects(targetObjects,
 						   behavior,
 						   flags,
-						   (objects->numrefs == 1 ? objects->refs : NULL));
+						   (objects->numrefs == 1 ? objects->refs : NULL),
+						   &need_refinddepobj);
+
+
+	if (ORA_PARSER == compatible_db && need_refinddepobj)
+	{
+		free_object_addresses(targetObjects);
+		targetObjects = new_object_addresses();
+
+		for (i = 0; i < objects->numrefs; i++)
+		{
+			const ObjectAddress *thisobj = objects->refs + i;
+
+			/*
+			 * Obtain a deletion lock for every target object.  (Preferably,
+			 * this should have been handled by the caller, but in reality,
+			 * many callers neglect to do so.)
+			 */
+			AcquireDeletionLock(thisobj, flags);
+
+			findDependentObjects(thisobj,
+								 DEPFLAG_ORIGINAL,
+								 flags,
+								 NULL,	/* empty stack */
+								 targetObjects,
+								 objects,
+								 &depRel);
+		}
+	}
 
 	/* do the deed */
 	deleteObjectsInList(targetObjects, &depRel, flags);
@@ -452,6 +519,9 @@ findDependentObjects(const ObjectAddress *object,
 	int			maxDependentObjects;
 	ObjectAddressStack mystack;
 	ObjectAddressExtra extra;
+	ObjectFunOrPkg *dependentFuncPkgOids;
+	int			numDependentFuncPkgOids;
+	int			maxDependentFuncPkgOids;
 
 	/*
 	 * If the target object is already being visited in an outer recursion
@@ -763,6 +833,10 @@ findDependentObjects(const ObjectAddress *object,
 				objflags |= DEPFLAG_IS_PART;
 				break;
 
+			case DEPENDENCY_TYPE:
+
+				break;
+
 			default:
 				elog(ERROR, "unrecognized dependency type '%c' for %s",
 					 foundDep->deptype, getObjectDescription(object, false));
@@ -805,6 +879,11 @@ findDependentObjects(const ObjectAddress *object,
 	maxDependentObjects = 128;	/* arbitrary initial allocation */
 	dependentObjects = palloc_array(ObjectAddressAndFlags, maxDependentObjects);
 	numDependentObjects = 0;
+
+	maxDependentFuncPkgOids = 128;	/* arbitrary initial allocation */
+	dependentFuncPkgOids = (ObjectFunOrPkg *)
+		palloc(maxDependentFuncPkgOids * sizeof(ObjectFunOrPkg));
+	numDependentFuncPkgOids = 0;
 
 	ScanKeyInit(&key[0],
 				Anum_pg_depend_refclassid,
@@ -906,11 +985,98 @@ findDependentObjects(const ObjectAddress *object,
 			case DEPENDENCY_EXTENSION:
 				subflags = DEPFLAG_EXTENSION;
 				break;
+			case DEPENDENCY_TYPE:
+				subflags = DEPFLAG_TYPE;
+				break;
 			default:
 				elog(ERROR, "unrecognized dependency type '%c' for %s",
 					 foundDep->deptype, getObjectDescription(object, false));
 				subflags = 0;	/* keep compiler quiet */
 				break;
+		}
+
+		if (foundDep->deptype == DEPENDENCY_TYPE &&
+			(object->classId == RelationRelationId ||
+			 object->classId == PackageRelationId ||
+			 object->classId == PackageBodyRelationId))
+		{
+			if (foundDep->classid == 0)
+				continue;
+
+			switch ((&otherObject)->classId)
+			{
+				case ProcedureRelationId:
+
+					if (foundDep->deptype == DEPENDENCY_TYPE)
+					{
+						/* Add function Oid to the dependency-oids list */
+						if (numDependentFuncPkgOids >= maxDependentFuncPkgOids)
+						{
+							/* enlarge array if needed */
+							maxDependentFuncPkgOids *= 2;
+							dependentFuncPkgOids = (ObjectFunOrPkg *)
+								repalloc(dependentFuncPkgOids,
+										 maxDependentFuncPkgOids * sizeof(ObjectFunOrPkg));
+						}
+
+						dependentFuncPkgOids[numDependentFuncPkgOids].objectId = foundDep->objid;
+						dependentFuncPkgOids[numDependentFuncPkgOids].flags = ProcedureRelationId;
+						numDependentFuncPkgOids++;
+
+						/* delete the tuple */
+						CatalogTupleDelete(*depRel, &tup->t_self);
+					}
+					break;
+
+				case PackageRelationId:
+
+					if (foundDep->deptype == DEPENDENCY_TYPE)
+					{
+						/* Add package Oid to the dependency-oids list */
+						if (numDependentFuncPkgOids >= maxDependentFuncPkgOids)
+						{
+							/* enlarge array if needed */
+							maxDependentFuncPkgOids *= 2;
+							dependentFuncPkgOids = (ObjectFunOrPkg *)
+								repalloc(dependentFuncPkgOids,
+										 maxDependentFuncPkgOids * sizeof(ObjectFunOrPkg));
+						}
+
+						dependentFuncPkgOids[numDependentFuncPkgOids].objectId = foundDep->objid;
+						dependentFuncPkgOids[numDependentFuncPkgOids].flags = PackageRelationId;
+						numDependentFuncPkgOids++;
+
+						/* delete the tuple */
+						CatalogTupleDelete(*depRel, &tup->t_self);
+					}
+					break;
+				case PackageBodyRelationId:
+
+					if (foundDep->deptype == DEPENDENCY_TYPE)
+					{
+						/* Add package body Oid to the dependency-oids list */
+						if (numDependentFuncPkgOids >= maxDependentFuncPkgOids)
+						{
+							/* enlarge array if needed */
+							maxDependentFuncPkgOids *= 2;
+							dependentFuncPkgOids = (ObjectFunOrPkg *)
+								repalloc(dependentFuncPkgOids,
+										 maxDependentFuncPkgOids * sizeof(ObjectFunOrPkg));
+						}
+
+						dependentFuncPkgOids[numDependentFuncPkgOids].objectId = foundDep->objid;
+						dependentFuncPkgOids[numDependentFuncPkgOids].flags = PackageBodyRelationId;
+						numDependentFuncPkgOids++;
+
+						/* delete the tuple */
+						CatalogTupleDelete(*depRel, &tup->t_self);
+					}
+					break;
+				default:
+					break;
+			}
+
+			continue;
 		}
 
 		/* And add it to the pending-objects list */
@@ -963,6 +1129,97 @@ findDependentObjects(const ObjectAddress *object,
 
 	pfree(dependentObjects);
 
+	/* sort to avoid OID counter reverses */
+	if (numDependentFuncPkgOids > 1)
+	{
+		/* Sort and de-dup OID arrays, so we can use binary search. */
+		pg_qsort(dependentFuncPkgOids, numDependentFuncPkgOids,
+				 sizeof(ObjectFunOrPkg), object_funpkgoid_comparator);
+
+		numDependentFuncPkgOids = qunique((void *) dependentFuncPkgOids, numDependentFuncPkgOids,
+										  sizeof(ObjectFunOrPkg), object_funpkgoid_comparator);
+	}
+
+	/*
+	 * Find out the dependent function which uses %TYPE or %ROWTYPE in
+	 * parameters datatype or return datatype.
+	 */
+	for (int i = 0; i < numDependentFuncPkgOids; i++)
+	{
+		Oid			objectId = dependentFuncPkgOids[i].objectId;
+
+		switch (dependentFuncPkgOids[i].flags)
+		{
+			case ProcedureRelationId:
+				{
+					/* invalidate function */
+					plisql_internel_funcs_init();
+					plisql_internal_funcs.function_free(objectId);
+
+					/* use PROSTATUS_NA for the pg_proc prostatus */
+					change_func_prostatus(objectId, PROSTATUS_NA);
+				}
+				break;
+			case PackageRelationId:
+				{
+					PackageCacheKey pkey;
+					PackageCacheItem *item;
+
+					pkey = objectId;
+
+					if (PackageCacheIsValid(&pkey, false))
+						item = PackageCacheLookup(&pkey);
+					else
+						item = PackageHandle(pkey, false);
+
+					if (item != NULL)
+						item->cachestatus = PACKAGE_SET_SPECIFICATION_UPDATE_FLAG(item->cachestatus);
+				}
+				break;
+			case PackageBodyRelationId:
+				{
+					PackageCacheKey pkey;
+					PackageCacheItem *item;
+					HeapTuple	pkgbodyTup;
+					Form_pg_package_body pkgbodyStruct;
+
+					/*
+					 * Find the pg_package_body tuple by Oid
+					 */
+					pkgbodyTup = SearchSysCache1(PKGBODYOID, ObjectIdGetDatum(objectId));
+					if (!HeapTupleIsValid(pkgbodyTup))
+						elog(ERROR, "cache lookup failed for package body %u", objectId);
+
+					pkgbodyStruct = (Form_pg_package_body) GETSTRUCT(pkgbodyTup);
+					pkey = pkgbodyStruct->pkgoid;
+
+					if (PackageCacheIsValid(&pkey, false))
+						item = PackageCacheLookup(&pkey);
+					else
+						item = PackageHandle(pkey, false);
+
+					if (item != NULL)
+						item->cachestatus = PACKAGE_SET_BODY_UPDATE_FLAG(item->cachestatus);
+
+					ReleaseSysCache(pkgbodyTup);
+				}
+				break;
+
+			default:
+				break;
+		}
+	}
+
+	pfree(dependentFuncPkgOids);
+
+	/*
+	 * Such a function can be one of the objects to delete, for example when it
+	 * is in the same schema, or is the body of a trigger of the table.  Then
+	 * its rows in pg_proc and pg_depend must not be seen as they were.
+	 */
+	if (numDependentFuncPkgOids > 0)
+		CommandCounterIncrement();
+
 	/*
 	 * Finally, we can add the target object to targetObjects.  Be careful to
 	 * include any flags that were passed back down to us from inner recursion
@@ -982,6 +1239,236 @@ findDependentObjects(const ObjectAddress *object,
 }
 
 /*
+ * Get the owner of an object, or of the object that it is a part of.  Returns
+ * InvalidOid if there is none.
+ */
+static Oid
+getOwnerOfObject(const ObjectAddress *object)
+{
+	static const struct
+	{
+		Oid			classId;
+		Oid			indexId;	/* unique index on the OID */
+		AttrNumber	attnum_parent;
+		Oid			parentClassId;
+	}			parts[] =
+	{
+		{AccessMethodOperatorRelationId, AccessMethodOperatorOidIndexId,
+		Anum_pg_amop_amopfamily, OperatorFamilyRelationId},
+		{AccessMethodProcedureRelationId, AccessMethodProcedureOidIndexId,
+		Anum_pg_amproc_amprocfamily, OperatorFamilyRelationId},
+		{AttrDefaultRelationId, AttrDefaultOidIndexId,
+		Anum_pg_attrdef_adrelid, RelationRelationId},
+		{ConstraintRelationId, ConstraintOidIndexId,
+		Anum_pg_constraint_conrelid, RelationRelationId},
+		{ConstraintRelationId, ConstraintOidIndexId,
+		Anum_pg_constraint_contypid, TypeRelationId},
+		{DefaultAclRelationId, DefaultAclOidIndexId,
+		Anum_pg_default_acl_defaclrole, AuthIdRelationId},
+		{PackageBodyRelationId, PackageBodyObjectIndexId,
+		Anum_pg_package_body_pkgoid, PackageRelationId},
+		{PolicyRelationId, PolicyOidIndexId,
+		Anum_pg_policy_polrelid, RelationRelationId},
+		/* the owner of a table or schema may take it out of a publication */
+		{PublicationNamespaceRelationId, PublicationNamespaceObjectIndexId,
+		Anum_pg_publication_namespace_pnnspid, NamespaceRelationId},
+		{PublicationRelRelationId, PublicationRelObjectIndexId,
+		Anum_pg_publication_rel_prrelid, RelationRelationId},
+		{RewriteRelationId, RewriteOidIndexId,
+		Anum_pg_rewrite_ev_class, RelationRelationId},
+		/* a foreign key has triggers on the referenced table, too */
+		{TriggerRelationId, TriggerOidIndexId,
+		Anum_pg_trigger_tgconstraint, ConstraintRelationId},
+		{TriggerRelationId, TriggerOidIndexId,
+		Anum_pg_trigger_tgrelid, RelationRelationId},
+	};
+	ObjectAddress parent;
+	Oid			result = InvalidOid;
+
+	check_stack_depth();
+
+	if (object->classId == AuthIdRelationId)
+		return object->objectId;
+
+	parent.classId = InvalidOid;
+	parent.objectSubId = 0;
+
+	/*
+	 * The functions of a range type belong to the bootstrap superuser, and
+	 * its cast to nobody, but they are a part of the type.
+	 */
+	if (object->classId == ProcedureRelationId ||
+		object->classId == CastRelationId)
+	{
+		Relation	rel = table_open(DependRelationId, AccessShareLock);
+		ScanKeyData key[2];
+		SysScanDesc scan;
+		HeapTuple	tup;
+
+		ScanKeyInit(&key[0], Anum_pg_depend_classid, BTEqualStrategyNumber,
+					F_OIDEQ, ObjectIdGetDatum(object->classId));
+		ScanKeyInit(&key[1], Anum_pg_depend_objid, BTEqualStrategyNumber,
+					F_OIDEQ, ObjectIdGetDatum(object->objectId));
+		scan = systable_beginscan(rel, DependDependerIndexId, true, NULL, 2,
+								  key);
+		while (HeapTupleIsValid(tup = systable_getnext(scan)))
+		{
+			Form_pg_depend dep = (Form_pg_depend) GETSTRUCT(tup);
+
+			if (dep->deptype == DEPENDENCY_INTERNAL &&
+				dep->refclassid == TypeRelationId)
+			{
+				parent.classId = dep->refclassid;
+				parent.objectId = dep->refobjid;
+				break;
+			}
+		}
+		systable_endscan(scan);
+		table_close(rel, AccessShareLock);
+		if (OidIsValid(parent.classId))
+			return getOwnerOfObject(&parent);
+	}
+
+	for (int i = 0; i < lengthof(parts) && !OidIsValid(result); i++)
+	{
+		Relation	rel;
+		ScanKeyData key;
+		SysScanDesc scan;
+		HeapTuple	tup;
+
+		if (parts[i].classId != object->classId)
+			continue;
+		parent.classId = parts[i].parentClassId;
+
+		rel = table_open(object->classId, AccessShareLock);
+		/* the OID is the first column of all of these catalogs */
+		ScanKeyInit(&key, 1, BTEqualStrategyNumber, F_OIDEQ,
+					ObjectIdGetDatum(object->objectId));
+		scan = systable_beginscan(rel, parts[i].indexId, true, NULL, 1, &key);
+		tup = systable_getnext(scan);
+		parent.objectId = InvalidOid;
+		if (HeapTupleIsValid(tup))
+		{
+			bool		isnull;
+			Datum		value = heap_getattr(tup, parts[i].attnum_parent,
+											 RelationGetDescr(rel), &isnull);
+
+			if (!isnull)
+				parent.objectId = DatumGetObjectId(value);
+		}
+		systable_endscan(scan);
+		table_close(rel, AccessShareLock);
+
+		/* otherwise try the next entry: a constraint can belong to a domain */
+		if (OidIsValid(parent.objectId))
+			result = getOwnerOfObject(&parent);
+	}
+	if (OidIsValid(parent.classId))
+		return result;
+
+	if (is_objectclass_supported(object->classId) &&
+		get_object_attnum_owner(object->classId) != InvalidAttrNumber)
+	{
+		Relation	rel = table_open(object->classId, AccessShareLock);
+		HeapTuple	tup = get_catalog_object_by_oid(rel,
+													get_object_attnum_oid(object->classId),
+													object->objectId);
+
+		if (HeapTupleIsValid(tup))
+		{
+			bool		isnull;
+			Datum		value = heap_getattr(tup,
+											 get_object_attnum_owner(object->classId),
+											 RelationGetDescr(rel), &isnull);
+
+			if (!isnull)
+				result = DatumGetObjectId(value);
+		}
+		table_close(rel, AccessShareLock);
+	}
+	return result;
+}
+
+/*
+ * Fail if one of the objects to delete doesn't belong to the owner of the
+ * original object.  This includes columns, constraints, defaults etc. of a
+ * table of somebody else.  Objects without an owner, such as casts, can't be
+ * attributed to anybody, so it is an error, too.
+ */
+static void
+checkOwnerOfObjects(const ObjectAddresses *targetObjects,
+					const ObjectAddress *origObject)
+{
+	Oid			owner = getOwnerOfObject(origObject);
+	StringInfoData detail;
+	int			nobjects = 0;
+	bool		found = false;
+	List	   *extensions = NIL;
+
+	initStringInfo(&detail);
+	for (int i = targetObjects->numrefs - 1; i >= 0; i--)
+	{
+		const ObjectAddress *object = &targetObjects->refs[i];
+		Oid			other = getOwnerOfObject(object);
+		Oid			extension;
+		char	   *desc;
+
+		if (other == owner && OidIsValid(other))
+			continue;
+		found = true;
+
+		/* an extension can have objects of a superuser: report it once */
+		extension = getExtensionOfObject(object->classId, object->objectId);
+		if (OidIsValid(extension))
+		{
+			if (!list_member_oid(extensions, extension))
+			{
+				extensions = lappend_oid(extensions, extension);
+				if (nobjects++ > 0)
+					appendStringInfoChar(&detail, '\n');
+				appendStringInfo(&detail, _("extension %s has objects that belong to others"),
+								 get_extension_name(extension));
+			}
+			continue;
+		}
+
+		/*
+		 * Report only what depends directly on an object of the owner, not the
+		 * parts of such an object, its indexes, and so on.
+		 */
+		if (OidIsValid(targetObjects->extras[i].dependee.classId) &&
+			getOwnerOfObject(&targetObjects->extras[i].dependee) != owner)
+			continue;
+		desc = getObjectDescription(object, true);
+		if (desc == NULL)
+			continue;
+		if (++nobjects > 20)
+			continue;
+		if (nobjects > 1)
+			appendStringInfoChar(&detail, '\n');
+		if (OidIsValid(other))
+			appendStringInfo(&detail, _("%s belongs to %s"),
+							 desc, GetUserNameFromId(other, false));
+		else
+			appendStringInfo(&detail, _("%s has no owner"), desc);
+		pfree(desc);
+	}
+	if (nobjects > 20)
+		appendStringInfo(&detail, ngettext("\nand %d other object",
+										   "\nand %d other objects",
+										   nobjects - 20),
+						 nobjects - 20);
+	if (found)
+		ereport(ERROR,
+				(errcode(ERRCODE_DEPENDENT_OBJECTS_STILL_EXIST),
+				 errmsg("cannot drop %s because this would also drop objects that do not belong to its owner",
+						getObjectDescription(origObject, false)),
+				 nobjects > 0 ? errdetail_internal("%s", detail.data) : 0,
+				 errhint("Drop these objects first, or change them so that they do not depend on it.")));
+	pfree(detail.data);
+}
+
+/*
  * reportDependentObjects - report about dependencies, and fail if RESTRICT
  *
  * Tell the user about dependent objects that we are going to delete
@@ -998,7 +1485,8 @@ static void
 reportDependentObjects(const ObjectAddresses *targetObjects,
 					   DropBehavior behavior,
 					   int flags,
-					   const ObjectAddress *origObject)
+					   const ObjectAddress *origObject,
+					   bool *refinddepobj)
 {
 	int			msglevel = (flags & PERFORM_DELETION_QUIETLY) ? DEBUG2 : NOTICE;
 	bool		ok = true;
@@ -1045,6 +1533,98 @@ reportDependentObjects(const ObjectAddresses *targetObjects,
 	if (behavior == DROP_CASCADE &&
 		!message_level_is_interesting(msglevel))
 		return;
+
+	if (ORA_PARSER == compatible_db && behavior == DROP_RESTRICT &&
+		!(flags & PERFORM_DELETION_SAME_OWNER))
+	{
+		/* Check if all dependencies that require CASCADE are views */
+		bool		all_cascade_dep_is_view = true;
+		ObjectAddresses *viewObjects;
+
+		viewObjects = new_object_addresses();
+
+		for (i = targetObjects->numrefs - 1; i >= 0; i--)
+		{
+			const ObjectAddress *obj = &targetObjects->refs[i];
+			const ObjectAddressExtra *extra = &targetObjects->extras[i];
+			char	   *objDesc;
+
+			/* Skip the initial objects requested for deletion */
+			if (extra->flags & DEPFLAG_ORIGINAL)
+				continue;
+
+			/* Skip reporting for subcomponents, handled elsewhere */
+			if (extra->flags & DEPFLAG_SUBOBJECT)
+				continue;
+
+			objDesc = getObjectDescription(obj, false);
+
+			/* Ignore objects that are being dropped concurrently */
+			if (objDesc == NULL)
+				continue;
+
+			/*
+			 * If the object was found via an automatic, internal, partition,
+			 * or extension dependency, it is permitted to be removed even
+			 * with RESTRICT.
+			 */
+			if (extra->flags & (DEPFLAG_AUTO |
+								DEPFLAG_INTERNAL |
+								DEPFLAG_PARTITION |
+								DEPFLAG_EXTENSION))
+			{
+				/*
+				 * Log automatic cascades at DEBUG2 level for clarity.
+				 */
+				ereport(DEBUG2,
+						(errmsg_internal("drop auto-cascades to %s",
+										 objDesc)));
+			}
+			else if (extra->flags & DEPFLAG_TYPE)
+			{
+				pfree(objDesc);
+				continue;
+			}
+			else
+			{
+				/*
+				 * If any dependent object is not a view, set flag and exit
+				 * loop
+				 */
+				if (get_rel_relkind(obj->objectId) != RELKIND_VIEW)
+				{
+					all_cascade_dep_is_view = false;
+					pfree(objDesc);
+					break;
+				}
+				else
+					add_exact_object_address(obj, viewObjects);
+			}
+			pfree(objDesc);
+		}
+
+		/*
+		 * If all dependencies are views, mark them as invalid and trigger a
+		 * recheck
+		 */
+		if (all_cascade_dep_is_view && viewObjects->numrefs > 0)
+		{
+			for (i = viewObjects->numrefs - 1; i >= 0; i--)
+			{
+				make_view_invalid(viewObjects->refs[i].objectId);
+			}
+
+			/*
+			 * After invalidating views, re-evaluate dependencies to ensure
+			 * consistency.
+			 */
+			if (refinddepobj)
+				*refinddepobj = true;
+			return;
+		}
+
+		free_object_addresses(viewObjects);
+	}
 
 	/*
 	 * We limit the number of dependencies reported to the client to
@@ -1099,6 +1679,11 @@ reportDependentObjects(const ObjectAddresses *targetObjects,
 			ereport(DEBUG2,
 					(errmsg_internal("drop auto-cascades to %s",
 									 objDesc)));
+		}
+		else if (extra->flags & DEPFLAG_TYPE)
+		{
+			pfree(objDesc);
+			continue;
 		}
 		else if (behavior == DROP_RESTRICT)
 		{
@@ -1399,11 +1984,23 @@ doDeletion(const ObjectAddress *object, int flags)
 				 */
 				if (relKind == RELKIND_SEQUENCE)
 					DeleteSequenceTuple(object->objectId);
+
+				if (ORA_PARSER == compatible_db && relKind == RELKIND_VIEW)
+					DeleteForceView(object->objectId);
+
 				break;
 			}
 
 		case ProcedureRelationId:
 			RemoveFunctionById(object->objectId);
+			break;
+
+		case PackageRelationId:
+			DropPackageById(object->objectId);
+			break;
+
+		case PackageBodyRelationId:
+			DropPackageBodyById(object->objectId);
 			break;
 
 		case TypeRelationId:
@@ -1482,6 +2079,8 @@ doDeletion(const ObjectAddress *object, int flags)
 		case EventTriggerRelationId:
 		case TransformRelationId:
 		case AuthMemRelationId:
+		case SynonymRelationId:
+		case ContextRelationId:
 			DropObjectById(object);
 			break;
 
@@ -1531,7 +2130,7 @@ AcquireDeletionLock(const ObjectAddress *object, int flags)
 						 AccessExclusiveLock);
 	else
 	{
-		/* assume we should lock the whole object not a sub-object */
+		/* Assume we lock the whole object, not a sub-object */
 		LockDatabaseObject(object->classId, object->objectId, 0,
 						   AccessExclusiveLock);
 	}
@@ -1551,7 +2150,7 @@ ReleaseDeletionLock(const ObjectAddress *object)
 		UnlockSharedObject(object->classId, object->objectId, 0,
 						   AccessExclusiveLock);
 	else
-		/* assume we should lock the whole object not a sub-object */
+		/* Assume we lock the whole object, not a sub-object */
 		UnlockDatabaseObject(object->classId, object->objectId, 0,
 							 AccessExclusiveLock);
 }
@@ -2123,8 +2722,26 @@ find_expr_references_walker(Node *node,
 	{
 		FuncExpr   *funcexpr = (FuncExpr *) node;
 
-		add_object_address(ProcedureRelationId, funcexpr->funcid, 0,
-						   context->addrs);
+		if (FUNC_EXPR_FROM_PG_PROC(funcexpr->function_from))
+			add_object_address(ProcedureRelationId, funcexpr->funcid, 0,
+							   context->addrs);
+		else
+		{
+			Oid			funcoid = InvalidOid;
+			bool		is_package = false;
+
+			funcoid = get_top_function_info(funcexpr, &is_package);
+			if (OidIsValid(funcoid))
+			{
+				if (is_package)
+					add_object_address(PackageRelationId, funcoid, 0,
+									   context->addrs);
+				else
+					add_object_address(ProcedureRelationId, funcoid, 0,
+									   context->addrs);
+			}
+		}
+
 		/* fall through to examine arguments */
 	}
 	else if (IsA(node, OpExpr))
@@ -2582,6 +3199,8 @@ find_expr_references_walker(Node *node,
 						   context->addrs);
 		/* fall through to examine arguments */
 	}
+	else if (IsA(node, NonDefValNode))
+		return false;
 
 	return expression_tree_walker(node, find_expr_references_walker,
 								  context);
@@ -2820,6 +3439,24 @@ object_address_comparator(const void *a, const void *b)
 		return 1;
 	return 0;
 }
+
+/*
+ * sort ObjectFunOrPkg items
+ */
+int
+object_funpkgoid_comparator(const void *a, const void *b)
+{
+	const		ObjectFunOrPkg *obja = (const ObjectFunOrPkg *) a;
+	const		ObjectFunOrPkg *objb = (const ObjectFunOrPkg *) b;
+
+	if (obja->objectId > objb->objectId)
+		return -1;
+	if (obja->objectId < objb->objectId)
+		return 1;
+
+	return 0;
+}
+
 
 /*
  * Routines for handling an expansible array of ObjectAddress items.
@@ -3162,4 +3799,56 @@ DeleteInitPrivs(const ObjectAddress *object)
 	systable_endscan(scan);
 
 	table_close(relation, RowExclusiveLock);
+}
+
+/*
+ * performDeletionCheck: Check whether a specific object can be safely deleted.
+ * This function does not perform any deletion; instead, it raises an error
+ * if the object cannot be deleted due to existing dependencies.
+ *
+ * It can be useful when you need to delete some objects later.  See comments
+ * in performDeletion too.  Only SPLIT PARTITION and MERGE PARTITIONS, which
+ * exist in Oracle mode, use this.
+ * The behavior must be specified as DROP_RESTRICT.
+ */
+void
+performDeletionCheck(const ObjectAddress *object,
+					 DropBehavior behavior, int flags)
+{
+	Relation	depRel;
+	ObjectAddresses *targetObjects;
+
+	Assert(behavior == DROP_RESTRICT);
+
+	depRel = table_open(DependRelationId, RowExclusiveLock);
+
+	AcquireDeletionLock(object, 0);
+
+	/*
+	 * Construct a list of objects we want to delete later (ie, the given
+	 * object plus everything directly or indirectly dependent on it).
+	 */
+	targetObjects = new_object_addresses();
+
+	findDependentObjects(object,
+						 DEPFLAG_ORIGINAL,
+						 flags,
+						 NULL,	/* empty stack */
+						 targetObjects,
+						 NULL,	/* no pendingObjects */
+						 &depRel);
+
+	/*
+	 * Check if deletion is allowed.
+	 */
+	reportDependentObjects(targetObjects,
+						   behavior,
+						   flags,
+						   object,
+						   NULL);
+
+	/* And clean up */
+	free_object_addresses(targetObjects);
+
+	table_close(depRel, RowExclusiveLock);
 }

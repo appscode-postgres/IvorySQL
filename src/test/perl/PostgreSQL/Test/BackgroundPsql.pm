@@ -95,9 +95,8 @@ sub new
 	my $run;
 
 	# This constructor should only be called from PostgreSQL::Test::Cluster
-	my ($package, $file, $line) = caller;
-	die
-	  "Forbidden caller of constructor: package: $package, file: $file:$line"
+    my ($package, $file, $line) = caller;
+    die "Forbidden caller of constructor: package: $package, file: $file:$line"
 	  unless $package->isa('PostgreSQL::Test::Cluster');
 
 	$psql->{timeout} = IPC::Run::timeout(
@@ -216,7 +215,7 @@ sub reconnect_and_clear
 
 	# restart
 	$self->{run}->run();
-	$self->{stdin} = '';
+	$self->{stdin}  = '';
 	$self->{stdout} = '';
 
 	$self->wait_connect();
@@ -299,7 +298,7 @@ sub query
 
 	$ret = $self->{stderr} eq "" ? 0 : 1;
 
-	return wantarray ? ($output, $ret) : $output;
+	return wantarray ? ( $output, $ret ) : $output;
 }
 
 =pod

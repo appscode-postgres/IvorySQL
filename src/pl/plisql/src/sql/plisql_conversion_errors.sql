@@ -1,0 +1,50 @@
+--
+-- Errors of conversions: VALUE_ERROR for an expression in PL/SQL and
+-- INVALID_NUMBER in a SQL statement
+--
+create table conv_t(n number, v varchar2(10)); insert into conv_t values (1,'abc');
+create function bad return number is n number; begin n := 'abc'; return n; end;
+/
+create function badsql return number is n number; begin select to_number(v) into n from conv_t; return n; end;
+/
+declare n number; d date; r raw(4); i int; e exception; pragma exception_init(e,-1843);
+begin
+  begin n := 'abc'; exception when invalid_number then raise notice 'IN %', sqlerrm; when value_error then raise notice 'VE % %', sqlcode, sqlerrm; end;
+  begin n := to_number('abc'); exception when invalid_number then raise notice 'IN %', sqlerrm; when value_error then raise notice 'VE % %', sqlcode, sqlerrm; end;
+  begin insert into conv_t values ('abc',null); exception when value_error then raise notice 'VE %', sqlerrm; when invalid_number then raise notice 'IN % %', sqlcode, sqlerrm; end;
+  begin select to_number(v) into n from conv_t; exception when value_error then raise notice 'VE %', sqlerrm; when invalid_number then raise notice 'IN % %', sqlcode, sqlerrm; end;
+  begin select v into n from conv_t; exception when invalid_number then raise notice 'IN %', sqlerrm; when value_error then raise notice 'VE % %', sqlcode, sqlerrm; end;
+  begin execute immediate 'select to_number(:1) from dual' into n using 'x'; exception when value_error then raise notice 'VE %', sqlerrm; when invalid_number then raise notice 'IN % %', sqlcode, sqlerrm; end;
+  begin r := 'xx'; exception when invalid_number then raise notice 'IN %', sqlerrm; when value_error then raise notice 'VE % %', sqlcode, sqlerrm; end;
+  begin insert into conv_t(v) select hextoraw('xx') from dual; exception when value_error or invalid_number then raise notice 'wrong %', sqlerrm; when others then raise notice 'OT % %', sqlcode, sqlerrm; end;
+  begin n := bad; exception when value_error then raise notice 'VE % %', sqlcode, sqlerrm; end;
+  begin n := badsql; exception when value_error then raise notice 'VE %', sqlerrm; when invalid_number then raise notice 'IN % %', sqlcode, sqlerrm; end;
+  begin select bad into n from dual; exception when value_error then raise notice 'VE % %', sqlcode, sqlerrm; end;
+  begin d := to_date('2024-13-01','YYYY-MM-DD'); exception when e then raise notice 'E % %', sqlcode, sqlerrm; end;
+  begin d := to_date('2024-02-30','YYYY-MM-DD'); exception when e then raise notice 'E %', sqlerrm; when others then raise notice 'OT % %', sqlcode, sqlerrm; end;
+  begin raise invalid_number; exception when value_error then raise notice 'VE'; when invalid_number then raise notice 'IN % %', sqlcode, sqlerrm; end;
+  begin raise value_error; exception when invalid_number then raise notice 'IN'; when value_error then raise notice 'VE % %', sqlcode, sqlerrm; end;
+  begin n := 'abc'; exception when invalid_text_representation then raise notice 'PG % %', sqlcode, sqlerrm; end;
+  begin for x in (select to_number(v) from conv_t) loop null; end loop; exception when value_error then raise notice 'VE'; when invalid_number then raise notice 'IN % %', sqlcode, sqlerrm; end;
+  begin for x in (select v from conv_t) loop n := x.v; end loop; exception when invalid_number then raise notice 'IN'; when value_error then raise notice 'VE % %', sqlcode, sqlerrm; end;
+  begin i := 'x1'; exception when value_error then raise notice 'VE % %', sqlcode, sqlerrm; end;
+  begin n := to_number('12','zz'); exception when value_error or invalid_number then raise notice 'wrong'; when others then raise notice 'OT % %', sqlcode, sqlerrm; end;
+  begin if 'a' > 1 then null; end if; exception when value_error then raise notice 'VE % %', sqlcode, sqlerrm; end;
+  begin begin n := 'q'; exception when value_error then raise; end; exception when value_error then raise notice 'VE again % %', sqlcode, sqlerrm; end;
+  begin begin n := 'q'; exception when value_error then insert into conv_t values ('w', 1); end; exception when value_error then raise notice 'VE'; when invalid_number then raise notice 'IN after % %', sqlcode, sqlerrm; end;
+end;
+/
+declare n number := 'abc'; begin null; end;
+/
+
+-- bulk exceptions
+declare type nums is table of varchar2(5); l nums := nums('1','x','3');
+begin
+  forall i in 1..3 save exceptions insert into conv_t(n) values (l(i));
+exception when others then
+  raise notice '% %', sqlcode, sql%bulk_exceptions.count;
+  raise notice '% %', sql%bulk_exceptions(1).error_index, sql%bulk_exceptions(1).error_code;
+end;
+/
+drop function badsql(); drop function bad();
+drop table conv_t;

@@ -34,6 +34,7 @@
 #include "fe_utils/cancel.h"
 #include "fe_utils/print.h"
 #include "fe_utils/string_utils.h"
+#include "oracle_fe_utils/ora_string_utils.h"
 #include "help.h"
 #include "input.h"
 #include "large_obj.h"
@@ -41,6 +42,7 @@
 #include "mainloop.h"
 #include "pqexpbuffer.h"
 #include "psqlscanslash.h"
+#include "ora_psqlscanslash.h"
 #include "settings.h"
 #include "variables.h"
 
@@ -52,6 +54,8 @@ typedef enum EditableObjectType
 	EditableFunction,
 	EditableView,
 } EditableObjectType;
+
+psql_scan_slash_option_hook_type psql_scan_slash_option_parser = pg_psql_scan_slash_option;
 
 /* local function declarations */
 static backslashResult exec_command(const char *cmd,
@@ -158,6 +162,7 @@ static backslashResult exec_command_z(PsqlScanState scan_state, bool active_bran
 									  const char *cmd);
 static backslashResult exec_command_shell_escape(PsqlScanState scan_state, bool active_branch);
 static backslashResult exec_command_slash_command_help(PsqlScanState scan_state, bool active_branch);
+static backslashResult exec_command_parser(PsqlScanState scan_state, bool active_branch);
 static char *read_connect_arg(PsqlScanState scan_state);
 static PQExpBuffer gather_boolean_expression(PsqlScanState scan_state);
 static bool is_true_boolean_expression(PsqlScanState scan_state, const char *name);
@@ -234,14 +239,24 @@ HandleSlashCmds(PsqlScanState scan_state,
 				PQExpBuffer previous_buf)
 {
 	backslashResult status;
-	char	   *cmd;
-	char	   *arg;
+	char	   *cmd = NULL;
+	char	   *arg = NULL;
+	DBMode		scan_mode = db_mode;
 
 	Assert(scan_state != NULL);
 	Assert(cstack != NULL);
 
 	/* Parse off the command name */
-	cmd = psql_scan_slash_command(scan_state);
+	if (db_mode == DB_PG)
+	{
+		cmd = psql_scan_slash_command(scan_state);
+		psql_scan_slash_option_parser = pg_psql_scan_slash_option;
+	}
+	else if (db_mode == DB_ORACLE)
+	{
+		cmd = ora_psql_scan_slash_command(scan_state);
+		psql_scan_slash_option_parser = ora_psql_scan_slash_option;
+	}
 
 	/*
 	 * And try to execute it.
@@ -266,6 +281,10 @@ HandleSlashCmds(PsqlScanState scan_state,
 			pg_log_error_hint("Try \\? for help.");
 		status = PSQL_CMD_ERROR;
 	}
+
+	/* \parser may have changed db_mode, but this line has the old scanner */
+	psql_scan_slash_option_parser = scan_mode == DB_ORACLE ?
+		ora_psql_scan_slash_option : pg_psql_scan_slash_option;
 
 	if (status != PSQL_CMD_ERROR)
 	{
@@ -295,7 +314,10 @@ HandleSlashCmds(PsqlScanState scan_state,
 	}
 
 	/* if there is a trailing \\, swallow it */
-	psql_scan_slash_command_end(scan_state);
+	if (scan_mode == DB_PG)
+		psql_scan_slash_command_end(scan_state);
+	else if (scan_mode == DB_ORACLE)
+		ora_psql_scan_slash_command_end(scan_state);
 
 	free(cmd);
 
@@ -479,6 +501,8 @@ exec_command(const char *cmd,
 		status = exec_command_shell_escape(scan_state, active_branch);
 	else if (strcmp(cmd, "?") == 0)
 		status = exec_command_slash_command_help(scan_state, active_branch);
+	else if (strcmp(cmd, "parser") == 0)
+		status = exec_command_parser(scan_state, active_branch);
 	else
 		status = PSQL_CMD_UNKNOWN;
 
@@ -1039,6 +1063,8 @@ exec_command_d(PsqlScanState scan_state, bool active_branch, const char *cmd)
 		show_verbose = strchr(cmd, '+') ? true : false;
 		show_system = strchr(cmd, 'S') ? true : false;
 
+		getDbCompatibleMode(pset.db);
+
 		/*
 		 * The 'x' option turns expanded mode on for this command only. This
 		 * is allowed in all \d* commands, except \d by itself, since \dx is a
@@ -1145,6 +1171,9 @@ exec_command_d(PsqlScanState scan_state, bool active_branch, const char *cmd)
 			case 'g':
 				/* no longer distinct from \du */
 				success = describeRoles(pattern, show_verbose, show_system);
+				break;
+			case 'k':
+				success = describePackages(pattern, show_verbose, show_system);
 				break;
 			case 'l':
 				success = listLargeObjects(show_verbose);
@@ -2557,6 +2586,8 @@ exec_command_password(PsqlScanState scan_state, bool active_branch)
 		PQExpBufferData buf;
 		PromptInterruptContext prompt_ctx;
 
+		getDbCompatibleMode(pset.db);
+
 		if (user == NULL)
 		{
 			/* By default, the command applies to CURRENT_USER */
@@ -3614,6 +3645,35 @@ exec_command_shell_escape(PsqlScanState scan_state, bool active_branch)
 	else
 		ignore_slash_whole_line(scan_state);
 
+	return success ? PSQL_CMD_SKIP_LINE : PSQL_CMD_ERROR;
+}
+
+/*
+ * \parser -- switch the psql parser
+ */
+static backslashResult
+exec_command_parser(PsqlScanState scan_state, bool active_branch)
+{
+	bool		success = true;
+
+	if (active_branch)
+	{
+		getDbCompatibleMode(pset.db);
+		if (db_mode == DB_PG)
+		{
+			psql_scan_slash_option_parser = pg_psql_scan_slash_option;
+			printf(_("PG parser.\n"));
+		}
+		else if (db_mode == DB_ORACLE)
+		{
+			psql_scan_slash_option_parser = ora_psql_scan_slash_option;
+			printf(_("Oracle parser.\n"));
+		}
+		else
+			success = false;
+	}
+	else
+		ignore_slash_options(scan_state);
 	return success ? PSQL_CMD_SKIP_LINE : PSQL_CMD_ERROR;
 }
 
@@ -5848,11 +5908,11 @@ pset_value_string(const char *param, printQueryOpt *popt)
 	else if (strcmp(param, "xheader_width") == 0)
 	{
 		if (popt->topt.expanded_header_width_type == PRINT_XHEADER_FULL)
-			return pstrdup("full");
+			return (pstrdup("full"));
 		else if (popt->topt.expanded_header_width_type == PRINT_XHEADER_COLUMN)
-			return pstrdup("column");
+			return (pstrdup("column"));
 		else if (popt->topt.expanded_header_width_type == PRINT_XHEADER_PAGE)
-			return pstrdup("page");
+			return (pstrdup("page"));
 		else
 		{
 			/* must be PRINT_XHEADER_EXACT_WIDTH */
@@ -6371,6 +6431,8 @@ get_create_object_cmd(EditableObjectType obj_type, Oid oid,
 							result = false;
 							break;
 					}
+
+					getDbCompatibleMode(pset.db);
 					appendPQExpBuffer(buf, "%s.", fmtId(nspname));
 					appendPQExpBufferStr(buf, fmtId(relname));
 

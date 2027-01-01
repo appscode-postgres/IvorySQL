@@ -41,6 +41,7 @@
 #include "executor/executor.h"
 #include "executor/instrument.h"
 #include "executor/nodeWindowAgg.h"
+#include "executor/oraWindowAgg.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
 #include "optimizer/clauses.h"
@@ -108,6 +109,13 @@ typedef struct WindowStatePerFuncData
 	bool		resulttypeByVal;
 
 	bool		plain_agg;		/* is it just a plain aggregate function? */
+
+	/*
+	 * For an aggregate over the whole partition (Oracle mode).  Then there is
+	 * no winobj, only a read pointer.
+	 */
+	OraWindowAggState *partagg;
+	int			partagg_ptr;
 	int			aggno;			/* if so, index of its WindowStatePerAggData */
 
 	WindowObject winobj;		/* object used in window function API */
@@ -1192,7 +1200,10 @@ prepare_tuplestore(WindowAggState *winstate)
 	{
 		WindowStatePerFunc perfuncstate = &(winstate->perfunc[i]);
 
-		if (!perfuncstate->plain_agg)
+		if (perfuncstate->partagg)
+			perfuncstate->partagg_ptr =
+				tuplestore_alloc_read_pointer(winstate->buffer, 0);
+		else if (!perfuncstate->plain_agg)
 		{
 			WindowObject winobj = perfuncstate->winobj;
 
@@ -1322,7 +1333,7 @@ begin_partition(WindowAggState *winstate)
 	{
 		WindowStatePerFunc perfuncstate = &(winstate->perfunc[i]);
 
-		if (!perfuncstate->plain_agg)
+		if (!perfuncstate->plain_agg && !perfuncstate->partagg)
 		{
 			WindowObject winobj = perfuncstate->winobj;
 
@@ -1464,6 +1475,8 @@ release_partition(WindowAggState *winstate)
 		/* Release any partition-local state of this window function */
 		if (perfuncstate->winobj)
 			perfuncstate->winobj->localmem = NULL;
+		if (perfuncstate->partagg)
+			OraResetWindowAgg(perfuncstate->partagg);
 	}
 
 	/*
@@ -2422,6 +2435,21 @@ ExecWindowAgg(PlanState *pstate)
 
 				if (perfuncstate->plain_agg)
 					continue;
+				if (perfuncstate->partagg)
+				{
+					int			wfuncno = perfuncstate->wfuncstate->wfuncno;
+
+					/* the first row of a partition needs all the others */
+					if (OraWindowAggNeedsInput(perfuncstate->partagg))
+						spool_tuples(winstate, -1);
+					econtext->ecxt_aggvalues[wfuncno] =
+						OraEvalWindowAgg(perfuncstate->partagg,
+										 winstate->buffer,
+										 perfuncstate->partagg_ptr,
+										 winstate->partcontext,
+										 &econtext->ecxt_aggnulls[wfuncno]);
+					continue;
+				}
 				eval_windowfunction(winstate, perfuncstate,
 									&(econtext->ecxt_aggvalues[perfuncstate->wfuncstate->wfuncno]),
 									&(econtext->ecxt_aggnulls[perfuncstate->wfuncstate->wfuncno]));
@@ -2775,7 +2803,7 @@ ExecInitWindowAgg(WindowAgg *node, EState *estate, int eflags)
 
 		/* Check permission to call window function */
 		aclresult = object_aclcheck(ProcedureRelationId, wfunc->winfnoid, GetUserId(),
-									ACL_EXECUTE);
+									 ACL_EXECUTE);
 		if (aclresult != ACLCHECK_OK)
 			aclcheck_error(aclresult, OBJECT_FUNCTION,
 						   get_func_name(wfunc->winfnoid));
@@ -2805,6 +2833,10 @@ ExecInitWindowAgg(WindowAgg *node, EState *estate, int eflags)
 			initialize_peragg(winstate, wfunc, peraggstate);
 			peraggstate->wfuncno = wfuncno;
 		}
+		else if (wfunc->winaggkind)
+			perfuncstate->partagg =
+				OraInitWindowAgg(wfunc, outerPlan(node)->targetlist, estate,
+								 eflags);
 		else
 		{
 			WindowObject winobj = makeNode(WindowObjectData);
@@ -2892,6 +2924,11 @@ ExecEndWindowAgg(WindowAggState *node)
 		if (node->peragg[i].aggcontext != node->aggcontext)
 			MemoryContextDelete(node->peragg[i].aggcontext);
 	}
+	for (i = 0; i < node->numfuncs; i++)
+	{
+		if (node->perfunc[i].partagg)
+			OraEndWindowAgg(node->perfunc[i].partagg);
+	}
 	MemoryContextDelete(node->partcontext);
 	MemoryContextDelete(node->aggcontext);
 
@@ -2917,6 +2954,12 @@ ExecReScanWindowAgg(WindowAggState *node)
 
 	/* release tuplestore et al */
 	release_partition(node);
+
+	for (int i = 0; i < node->numfuncs; i++)
+	{
+		if (node->perfunc[i].partagg)
+			OraReScanWindowAgg(node->perfunc[i].partagg, node->ss.ps.chgParam);
+	}
 
 	/* release all temp tuples, but especially first_part_slot */
 	ExecClearTuple(node->ss.ss_ScanTupleSlot);
@@ -3024,7 +3067,7 @@ initialize_peragg(WindowAggState *winstate, WindowFunc *wfunc,
 	if (!OidIsValid(aggform->aggminvtransfn))
 		use_ma_code = false;	/* sine qua non */
 	else if (aggform->aggmfinalmodify == AGGMODIFY_READ_ONLY &&
-			 aggform->aggfinalmodify != AGGMODIFY_READ_ONLY)
+		aggform->aggfinalmodify != AGGMODIFY_READ_ONLY)
 		use_ma_code = true;		/* decision forced by safety */
 	else if (winstate->frameOptions & FRAMEOPTION_START_UNBOUNDED_PRECEDING)
 		use_ma_code = false;	/* non-moving frame head */
@@ -3074,7 +3117,7 @@ initialize_peragg(WindowAggState *winstate, WindowFunc *wfunc,
 		ReleaseSysCache(procTuple);
 
 		aclresult = object_aclcheck(ProcedureRelationId, transfn_oid, aggOwner,
-									ACL_EXECUTE);
+									 ACL_EXECUTE);
 		if (aclresult != ACLCHECK_OK)
 			aclcheck_error(aclresult, OBJECT_FUNCTION,
 						   get_func_name(transfn_oid));
@@ -3083,7 +3126,7 @@ initialize_peragg(WindowAggState *winstate, WindowFunc *wfunc,
 		if (OidIsValid(invtransfn_oid))
 		{
 			aclresult = object_aclcheck(ProcedureRelationId, invtransfn_oid, aggOwner,
-										ACL_EXECUTE);
+										 ACL_EXECUTE);
 			if (aclresult != ACLCHECK_OK)
 				aclcheck_error(aclresult, OBJECT_FUNCTION,
 							   get_func_name(invtransfn_oid));
@@ -3093,7 +3136,7 @@ initialize_peragg(WindowAggState *winstate, WindowFunc *wfunc,
 		if (OidIsValid(finalfn_oid))
 		{
 			aclresult = object_aclcheck(ProcedureRelationId, finalfn_oid, aggOwner,
-										ACL_EXECUTE);
+										 ACL_EXECUTE);
 			if (aclresult != ACLCHECK_OK)
 				aclcheck_error(aclresult, OBJECT_FUNCTION,
 							   get_func_name(finalfn_oid));

@@ -4,6 +4,7 @@
  *	  implementation of value nodes
  *
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  * Copyright (c) 2003-2026, PostgreSQL Global Development Group
  *
  *

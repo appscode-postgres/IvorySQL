@@ -33,6 +33,7 @@
 #include "verify_common.h"
 #include "catalog/index.h"
 #include "catalog/pg_am.h"
+#include "catalog/pg_type_d.h"
 #include "common/pg_prng.h"
 #include "lib/bloomfilter.h"
 #include "miscadmin.h"
@@ -2862,6 +2863,23 @@ bt_normalize_tuple(BtreeCheckState *state, IndexTuple itup)
 									  &isnull[i]);
 		if (att->attbyval || att->attlen != -1 || isnull[i])
 			continue;
+
+		/*
+		 * A ROWID is made from the heap tuple, but an index that pg_upgrade
+		 * copied can have it with the header of older versions.
+		 */
+		if (att->atttypid == ROWIDOID || att->atttypid == UROWIDOID)
+		{
+			HeapTupleHeader rowid = DatumGetHeapTupleHeader(normalized[i]);
+
+			if (PointerGetDatum(rowid) != normalized[i])
+			{
+				formnewtup = true;
+				normalized[i] = PointerGetDatum(rowid);
+				need_free[i] = true;
+			}
+			continue;
+		}
 
 		/*
 		 * Callers always pass a tuple that could safely be inserted into the

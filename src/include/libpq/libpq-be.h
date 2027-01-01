@@ -10,6 +10,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/libpq/libpq-be.h
  *
@@ -225,6 +226,17 @@ typedef struct Port
 	void	   *ssl;
 	void	   *peer;
 #endif
+
+	/*
+	 * Connection Mode.
+	 *
+	 * Use single-byte characters to identify the mode information of the
+	 * current connection. The valid characters are as follows:
+	 *	'p' =  PostgreSQL mode,
+	 *	'o' =  Oracle mode,
+	 *	'u' = Unkonw mode, shouldn't happen.
+	 */
+	char	connmode;
 
 	/*
 	 * This is a bit of a hack. raw_buf is data that was previously read and

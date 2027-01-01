@@ -5,6 +5,7 @@
  *
  * See src/backend/utils/misc/README for design notes.
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  *
  *	  src/include/utils/guc_tables.h
@@ -103,6 +104,7 @@ enum config_group
 	PRESET_OPTIONS,
 	CUSTOM_OPTIONS,
 	DEVELOPER_OPTIONS,
+	COMPAT_ORACLE_OPTIONS,
 };
 
 /*

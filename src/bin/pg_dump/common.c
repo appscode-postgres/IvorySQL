@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -37,6 +38,8 @@
 static DumpableObject **dumpIdMap = NULL;
 static int	allocedDumpIds = 0;
 static DumpId lastDumpId = 0;	/* Note: 0 is InvalidDumpId */
+
+static int	numPkgs;
 
 /*
  * Infrastructure for mapping CatalogId to DumpableObject
@@ -118,6 +121,18 @@ getSchemaData(Archive *fout, int *numTablesPtr)
 	pg_log_info("reading schemas");
 	getNamespaces(fout);
 
+	if(fout->remoteVersion > 170000)
+	{
+		pg_log_info("reading user-defined packages");
+		getPackages(fout, &numPkgs);
+
+		pg_log_info("reading synonyms");
+		getSynonyms(fout);
+
+		pg_log_info("reading application contexts");
+		getContexts(fout);
+	}
+
 	/*
 	 * getTables should be done as soon as possible, so as to minimize the
 	 * window between starting our transaction and acquiring per-table locks.
@@ -135,6 +150,13 @@ getSchemaData(Archive *fout, int *numTablesPtr)
 	/* this must be after getTables and getFuncs */
 	pg_log_info("reading user-defined types");
 	getTypes(fout);
+
+	/* this must be after getTypes, because object types have a body, too */
+	if (fout->remoteVersion > 170000)
+	{
+		pg_log_info("reading package bodies");
+		getPackageBodies(fout);
+	}
 
 	/* this must be after getFuncs, too */
 	pg_log_info("reading procedural languages");

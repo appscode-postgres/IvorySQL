@@ -16,6 +16,7 @@
  *
  * Copyright (c) 2000-2026, PostgreSQL Global Development Group
  * Written by Peter Eisentraut <peter_e@gmx.net>.
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
  *	  src/backend/utils/misc/guc.c
@@ -53,6 +54,10 @@
 #include "utils/memutils.h"
 #include "utils/timestamp.h"
 
+#include "executor/nodeModifyTable.h"
+#include "parser/parse_node.h"
+#include "access/heapam.h"
+#include "parser/parse_merge.h"
 
 #define CONFIG_FILENAME "postgresql.conf"
 #define HBA_FILENAME	"pg_hba.conf"
@@ -1384,8 +1389,8 @@ check_GUC_init(const struct config_generic *gconf)
 	/* Flag combinations */
 
 	/*
-	 * GUC_NO_SHOW_ALL requires GUC_NOT_IN_SAMPLE, as a parameter not part of
-	 * SHOW ALL should not be hidden in postgresql.conf.sample.
+	 * GUC_NO_SHOW_ALL requires GUC_NOT_IN_SAMPLE, as a parameter not part
+	 * of SHOW ALL should not be hidden in postgresql.conf.sample.
 	 */
 	if ((gconf->flags & GUC_NO_SHOW_ALL) &&
 		!(gconf->flags & GUC_NOT_IN_SAMPLE))
@@ -2146,6 +2151,34 @@ NewGUCNestLevel(void)
 }
 
 /*
+ * The current nesting level, as NewGUCNestLevel() returned it
+ */
+int
+GetGUCNestLevel(void)
+{
+	return GUCNestLevel;
+}
+
+/*
+ * Has a parameter been set since this nesting level was entered?
+ */
+bool
+GUCNestLevelHasChanges(int nestLevel)
+{
+	slist_iter	iter;
+
+	slist_foreach(iter, &guc_stack_list)
+	{
+		struct config_generic *gconf = slist_container(struct config_generic,
+													   stack_link, iter.cur);
+
+		if (gconf->stack->nest_level >= nestLevel)
+			return true;
+	}
+	return false;
+}
+
+/*
  * Set search_path to a fixed value for maintenance operations. No effect
  * during bootstrap, when the search_path is already set to a fixed value and
  * cannot be changed.
@@ -2156,6 +2189,33 @@ RestrictSearchPath(void)
 	if (!IsBootstrapProcessingMode())
 		set_config_option("search_path", GUC_SAFE_SEARCH_PATH, PGC_USERSET,
 						  PGC_S_SESSION, GUC_ACTION_SAVE, true, 0, false);
+}
+
+/*
+ * Keep the current value of a setting, even if the transaction or the
+ * subtransactions that are running are rolled back.
+ *
+ * This forgets the values that would be restored, including the one before the
+ * SET clause of a function, which a plain SET in the function overrides, too.
+ * Don't use it where a caller undoes settings on purpose, as the commands that
+ * run functions of other users with a safe search_path do.
+ */
+void
+KeepGUCValue(const char *name)
+{
+	struct config_generic *gconf = find_option(name, false, false, ERROR);
+	GucStack   *stack;
+
+	if (gconf->stack == NULL)
+		return;
+	while ((stack = gconf->stack) != NULL)
+	{
+		discard_stack_value(gconf, &stack->prior);
+		discard_stack_value(gconf, &stack->masked);
+		gconf->stack = stack->prev;
+		pfree(stack);
+	}
+	slist_delete(&guc_stack_list, &gconf->stack_link);
 }
 
 /*

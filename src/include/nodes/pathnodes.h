@@ -642,6 +642,8 @@ struct PlannerInfo
 	bool		placeholdersFrozen;
 	/* true if planning a recursive WITH item */
 	bool		hasRecursion;
+	/* true if this query level uses Oracle's ROWNUM */
+	bool		hasRownum;
 	/* true if a planner extension may replan this subquery */
 	bool		assumeReplanning;
 
@@ -2697,6 +2699,15 @@ typedef struct SetOpPath
 	List	   *groupList;		/* SortGroupClauses identifying target cols */
 	Cardinality numGroups;		/* estimated number of groups in left input */
 } SetOpPath;
+
+/*
+ * ConnectByPath represents the walk through the hierarchy of a CONNECT BY query
+ */
+typedef struct ConnectByPath
+{
+	Path		path;
+	Path	   *subpath;		/* path representing input source */
+} ConnectByPath;
 
 /*
  * RecursiveUnionPath represents a recursive UNION node

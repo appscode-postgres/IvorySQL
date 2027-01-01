@@ -97,6 +97,7 @@ SubqueryScanState *
 ExecInitSubqueryScan(SubqueryScan *node, EState *estate, int eflags)
 {
 	SubqueryScanState *subquerystate;
+	int64	   *save_rownum_counter;
 
 	/* check for unsupported flags */
 	Assert(!(eflags & EXEC_FLAG_MARK));
@@ -121,9 +122,12 @@ ExecInitSubqueryScan(SubqueryScan *node, EState *estate, int eflags)
 	ExecAssignExprContext(estate, &subquerystate->ss.ps);
 
 	/*
-	 * initialize subquery
+	 * initialize subquery, which has its own ROWNUM counter
 	 */
+	save_rownum_counter = estate->es_rownum_counter;
+	estate->es_rownum_counter = &subquerystate->sub_rownum;
 	subquerystate->subplan = ExecInitNode(node->subplan, estate, eflags);
+	estate->es_rownum_counter = save_rownum_counter;
 
 	/*
 	 * Initialize scan slot and type (needed by ExecAssignScanProjectionInfo)
@@ -199,4 +203,6 @@ ExecReScanSubqueryScan(SubqueryScanState *node)
 	 */
 	if (node->subplan->chgParam == NULL)
 		ExecReScan(node->subplan);
+
+	node->sub_rownum = 0;
 }

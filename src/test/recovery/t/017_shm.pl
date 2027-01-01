@@ -145,7 +145,7 @@ log_ipcs();
 my $pre_existing_msg = qr/pre-existing shared memory block/;
 {
 	my $max_attempts = 10 * $PostgreSQL::Test::Utils::timeout_default;
-	my $attempts = 0;
+	my $attempts     = 0;
 	while ($attempts < $max_attempts)
 	{
 		last
@@ -192,7 +192,7 @@ sub poll_start
 	my ($node) = @_;
 
 	my $max_attempts = 10 * $PostgreSQL::Test::Utils::timeout_default;
-	my $attempts = 0;
+	my $attempts     = 0;
 
 	while ($attempts < $max_attempts)
 	{

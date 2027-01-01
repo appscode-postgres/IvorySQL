@@ -23,6 +23,10 @@ PostgreSQL documentation
 <synopsis>
 ALTER TRIGGER <replaceable class="parameter">name</replaceable> ON <replaceable class="parameter">table_name</replaceable> RENAME TO <replaceable class="parameter">new_name</replaceable>
 ALTER TRIGGER <replaceable class="parameter">name</replaceable> ON <replaceable class="parameter">table_name</replaceable> [ NO ] DEPENDS ON EXTENSION <replaceable class="parameter">extension_name</replaceable>
+
+<phrase>in <productname>Oracle</productname> mode also:</phrase>
+
+ALTER TRIGGER <replaceable class="parameter">name</replaceable> { ENABLE | DISABLE | COMPILE | RENAME TO <replaceable class="parameter">new_name</replaceable> }
 </synopsis>
  </refsynopsisdiv>
 
@@ -47,6 +51,15 @@ ALTER TRIGGER <replaceable class="parameter">name</replaceable> ON <replaceable 
    The <literal>DEPENDS ON EXTENSION</literal> clause marks
    the trigger as dependent on an extension, such that if the extension is
    dropped, the trigger will automatically be dropped as well.
+  </para>
+
+  <para>
+   In <productname>Oracle</productname> mode, the name of the table is not
+   needed.  <literal>ENABLE</literal> and <literal>DISABLE</literal> do the same
+   as <command>ALTER TABLE ... ENABLE TRIGGER</command> and <command>ALTER TABLE
+   ... DISABLE TRIGGER</command>.  If a trigger is renamed, its name also
+   changes in the <literal>FOLLOWS</literal> and <literal>PRECEDES</literal>
+   clauses of the other triggers on the table.
   </para>
 
   <para>

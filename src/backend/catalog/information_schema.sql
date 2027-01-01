@@ -751,8 +751,8 @@ CREATE VIEW columns AS
            CAST(a.attnum AS sql_identifier) AS dtd_identifier,
            CAST('NO' AS yes_or_no) AS is_self_referencing,
 
-           CAST(CASE WHEN a.attidentity IN ('a', 'd') THEN 'YES' ELSE 'NO' END AS yes_or_no) AS is_identity,
-           CAST(CASE a.attidentity WHEN 'a' THEN 'ALWAYS' WHEN 'd' THEN 'BY DEFAULT' END AS character_data) AS identity_generation,
+           CAST(CASE WHEN a.attidentity IN ('a', 'd', 'n', 'i', 'o') THEN 'YES' ELSE 'NO' END AS yes_or_no) AS is_identity, /* IvorySQL: sql-sequence */
+           CAST(CASE WHEN a.attidentity IN ('a', 'i') THEN 'ALWAYS' WHEN a.attidentity IN ('d', 'o') THEN 'BY DEFAULT' END AS character_data) AS identity_generation, /* IvorySQL: sql-sequence */
            CAST(seq.seqstart AS character_data) AS identity_start,
            CAST(seq.seqincrement AS character_data) AS identity_increment,
            CAST(seq.seqmax AS character_data) AS identity_maximum,
@@ -2128,26 +2128,32 @@ CREATE VIEW triggers AS
              rank() OVER (PARTITION BY CAST(n.nspname AS sql_identifier),
                                        CAST(c.relname AS sql_identifier),
                                        em.num,
-                                       t.tgtype & 1,
-                                       t.tgtype & 66
+                                       s.type & 1,
+                                       s.type & 66
                                        ORDER BY t.tgname)
              AS cardinal_number) AS action_order,
            CAST(
-             CASE WHEN pg_has_role(c.relowner, 'USAGE')
-               THEN (regexp_match(pg_get_triggerdef(t.oid), E'.{35,} WHEN \\((.+)\\) EXECUTE FUNCTION'))[1]
+             -- The sections of a compound trigger for the statement ignore it.
+             CASE WHEN pg_has_role(c.relowner, 'USAGE') AND (t.tgtype & 7936 = 0 OR s.type & 1 = 1)
+               THEN (CASE WHEN b.body IS NULL
+                     THEN regexp_match(pg_get_triggerdef(t.oid), E'.{35,} WHEN \\((.+)\\) EXECUTE FUNCTION')
+                     ELSE regexp_match(left(pg_get_triggerdef(t.oid), - length(b.body)), E'^.{35,}? WHEN \\((.+)\\)\\n$')
+                     END)[1]
                ELSE null END
              AS character_data) AS action_condition,
            CAST(
-             substring(pg_get_triggerdef(t.oid) from
-                       position('EXECUTE FUNCTION' in substring(pg_get_triggerdef(t.oid) from 48)) + 47)
+             CASE WHEN b.body IS NULL
+               THEN substring(pg_get_triggerdef(t.oid) from
+                              position('EXECUTE FUNCTION' in substring(pg_get_triggerdef(t.oid) from 48)) + 47)
+               ELSE b.body END
              AS character_data) AS action_statement,
            CAST(
              -- hard-wired reference to TRIGGER_TYPE_ROW
-             CASE t.tgtype & 1 WHEN 1 THEN 'ROW' ELSE 'STATEMENT' END
+             CASE s.type & 1 WHEN 1 THEN 'ROW' ELSE 'STATEMENT' END
              AS character_data) AS action_orientation,
            CAST(
              -- hard-wired refs to TRIGGER_TYPE_BEFORE, TRIGGER_TYPE_INSTEAD
-             CASE t.tgtype & 66 WHEN 2 THEN 'BEFORE' WHEN 64 THEN 'INSTEAD OF' ELSE 'AFTER' END
+             CASE s.type & 66 WHEN 2 THEN 'BEFORE' WHEN 64 THEN 'INSTEAD OF' ELSE 'AFTER' END
              AS character_data) AS action_timing,
            CAST(tgoldtable AS sql_identifier) AS action_reference_old_table,
            CAST(tgnewtable AS sql_identifier) AS action_reference_new_table,
@@ -2155,7 +2161,22 @@ CREATE VIEW triggers AS
            CAST(null AS sql_identifier) AS action_reference_new_row,
            CAST(null AS time_stamp) AS created
 
-    FROM pg_namespace n, pg_class c, pg_trigger t,
+    FROM pg_namespace n, pg_class c,
+         pg_trigger t LEFT JOIN
+         -- Oracle-style triggers with a body, see pg_get_triggerdef
+         (SELECT p.oid, p.prosrc
+          FROM pg_proc p JOIN pg_language l ON p.prolang = l.oid
+          WHERE l.lanname = 'plisql' AND p.probin IS NOT NULL) AS b (oid, body)
+         ON b.oid = t.tgfoid
+         CROSS JOIN LATERAL
+         -- A compound trigger has one row for each of its sections:
+         -- hard-wired refs to TRIGGER_TYPE_BEFORE_STATEMENT and so on, with
+         -- the type of a simple trigger that fires at the same time
+         (SELECT t.tgtype WHERE t.tgtype & 7936 = 0
+          UNION ALL
+          SELECT v.type
+          FROM (VALUES (256, 2), (512, 3), (1024, 1), (2048, 0), (4096, 65)) AS v (section, type)
+          WHERE t.tgtype & v.section <> 0) AS s (type),
          -- hard-wired refs to TRIGGER_TYPE_INSERT, TRIGGER_TYPE_DELETE,
          -- TRIGGER_TYPE_UPDATE; we intentionally omit TRIGGER_TYPE_TRUNCATE
          (VALUES (4, 'INSERT'),
@@ -2195,7 +2216,11 @@ CREATE VIEW udt_privileges AS
                   THEN 'YES' ELSE 'NO' END AS yes_or_no) AS is_grantable
 
     FROM (
-            SELECT oid, typname, typnamespace, typtype, typowner, (aclexplode(coalesce(typacl, acldefault('T', typowner)))).* FROM pg_type
+            SELECT oid, typname, typnamespace, typtype, typowner, (aclexplode(coalesce(typacl,
+                     -- object types are not for PUBLIC by default
+                     CASE WHEN typisobject
+                          THEN ARRAY[makeaclitem(typowner, typowner, 'USAGE', false)]
+                          ELSE acldefault('T', typowner) END))).* FROM pg_type
          ) AS t (oid, typname, typnamespace, typtype, typowner, grantor, grantee, prtype, grantable),
          pg_namespace n,
          pg_authid u_grantor,

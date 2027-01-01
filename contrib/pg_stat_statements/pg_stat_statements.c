@@ -34,6 +34,7 @@
  * in the file to be read or written while holding only shared lock.
  *
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  * Copyright (c) 2008-2026, PostgreSQL Global Development Group
  *
  * IDENTIFICATION
@@ -67,9 +68,12 @@
 #include "tcop/utility.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
+#include "utils/guc.h"
 #include "utils/memutils.h"
 #include "utils/timestamp.h"
 #include "utils/tuplestore.h"
+#include "oracle_parser/ora_parser_hook.h"
+#include "utils/ora_compatible.h"
 
 PG_MODULE_MAGIC_EXT(
 					.name = "pg_stat_statements",
@@ -382,6 +386,17 @@ static TimestampTz entry_reset(Oid userid, Oid dbid, int64 queryid, bool minmax_
 static char *generate_normalized_query(const JumbleState *jstate,
 									   const char *query,
 									   int query_loc, int *query_len_p);
+
+/*
+ * IvorySQL extension: in Oracle compatible mode the Oracle parser's own
+ * scanner must be used to compute the constant lengths, so keep a dispatcher
+ * wrapper around the core ComputeConstantLengths() that the
+ * fill_in_constant_lengths_hook (installed in
+ * src/backend/oracle_parser/liboracle_parser.c) can override.
+ */
+static LocationLen *fill_in_constant_lengths(const JumbleState *jstate,
+											 const char *query,
+											 int query_loc);
 
 /*
  * Module load callback
@@ -2831,9 +2846,10 @@ generate_normalized_query(const JumbleState *jstate, const char *query,
 	/*
 	 * Determine constants' lengths (core system only gives us locations), and
 	 * return a sorted copy of jstate's LocationLen data with lengths filled
-	 * in.
+	 * in.  IvorySQL routes this through fill_in_constant_lengths() so that
+	 * Oracle compatible mode can use the Oracle parser's scanner.
 	 */
-	locs = ComputeConstantLengths(jstate, query, query_loc);
+	locs = fill_in_constant_lengths(jstate, query, query_loc);
 
 	for (int i = 0; i < jstate->clocations_count; i++)
 	{
@@ -2897,4 +2913,41 @@ generate_normalized_query(const JumbleState *jstate, const char *query,
 
 	*query_len_p = norm_query.len;
 	return norm_query.data;
+}
+
+/*
+ * fill_in_constant_lengths: return a palloc'd, location-sorted LocationLen
+ * array with the textual lengths of the query's constants filled in, or NULL
+ * when there are no constants.  The caller must pfree() the result.
+ *
+ * IvorySQL extension: in Oracle compatible mode (compatible_db != PG_PARSER)
+ * the Oracle parser's scanner must be used to compute the lengths, because
+ * Oracle has different lexical rules.  Defer to fill_in_constant_lengths_hook
+ * (installed by src/backend/oracle_parser/liboracle_parser.c) in that case;
+ * the hook fills in the lengths on jstate->clocations directly, so we copy
+ * them out afterwards to match ComputeConstantLengths()'s interface.
+ * Otherwise fall back to the core ComputeConstantLengths() that PG upstream
+ * introduced in queryjumblefuncs.c.
+ */
+static LocationLen *
+fill_in_constant_lengths(const JumbleState *jstate, const char *query,
+							 int query_loc)
+{
+	if (fill_in_constant_lengths_hook && compatible_db != PG_PARSER)
+	{
+		LocationLen *locs;
+
+		if (jstate->clocations_count == 0)
+			return NULL;
+
+		/* The Oracle hook fills in the lengths on jstate->clocations. */
+		(*fill_in_constant_lengths_hook)((void *) jstate, query, query_loc);
+		locs = (LocationLen *) palloc(jstate->clocations_count *
+							  sizeof(LocationLen));
+		memcpy(locs, jstate->clocations,
+			   jstate->clocations_count * sizeof(LocationLen));
+		return locs;
+	}
+
+	return ComputeConstantLengths(jstate, query, query_loc);
 }

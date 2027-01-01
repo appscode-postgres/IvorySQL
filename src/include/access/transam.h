@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/access/transam.h
  *
@@ -195,6 +196,13 @@ FullTransactionIdAdvance(FullTransactionId *dest)
 #define FirstGenbkiObjectId		10000
 #define FirstUnpinnedObjectId	12000
 #define FirstNormalObjectId		16384
+/* 1."MinTypeObjectId" specifies the minimum value
+ *  to assign an OID to a new data type in IvorySQL
+ * 2."MaxTypeObjectId" specifies the maximum value
+ *  to assign an OID to a new data type in IvorySQL
+ */
+#define MinTypeObjectId			9000
+#define MaxTypeObjectId			9100
 
 /*
  * TransamVariables is a data structure in shared memory that is used to track

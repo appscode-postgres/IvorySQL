@@ -1,0 +1,145 @@
+--
+-- Default values of the parameters of subprograms.  The subprogram computes
+-- them for each call, with the names that are visible where it is declared.
+--
+CREATE SCHEMA plisql_defargs;
+SET search_path = plisql_defargs, public;
+
+CREATE PACKAGE defs IS
+  c int := 7;
+  TYPE r IS RECORD (a int DEFAULT 3, b varchar2(10));
+  TYPE n IS TABLE OF int;
+  SUBTYPE nn IS int NOT NULL;
+  vr r;
+  FUNCTION nextc RETURN int;
+  FUNCTION one(x int DEFAULT c) RETURN int;
+  FUNCTION two(x r DEFAULT vr, y int DEFAULT nextc) RETURN varchar2;
+  FUNCTION three(x n DEFAULT n(1, 2, 3)) RETURN int;
+  FUNCTION four(x varchar2 DEFAULT 'a' || defs.c, y number DEFAULT 1.5, z varchar2 DEFAULT 'z') RETURN varchar2;
+  FUNCTION five(x nn DEFAULT NULL) RETURN int;
+  FUNCTION six(x int DEFAULT 1 / 0) RETURN int;
+  PROCEDURE p(a IN int DEFAULT c, b OUT int, d IN OUT int, e int DEFAULT (SELECT count(*) FROM dual));
+  FUNCTION pipe(x int DEFAULT c) RETURN n PIPELINED;
+  PROCEDURE inside(c int);
+END;
+/
+CREATE PACKAGE BODY defs IS
+  FUNCTION nextc RETURN int IS BEGIN c := c + 1; RETURN c; END;
+  FUNCTION one(x int DEFAULT c) RETURN int IS BEGIN RETURN x; END;
+  FUNCTION two(x r DEFAULT vr, y int DEFAULT nextc) RETURN varchar2 IS BEGIN RETURN x.a || '-' || y; END;
+  FUNCTION three(x n DEFAULT n(1, 2, 3)) RETURN int IS BEGIN RETURN x(3); END;
+  FUNCTION four(x varchar2 DEFAULT 'a' || defs.c, y number DEFAULT 1.5, z varchar2 DEFAULT 'z') RETURN varchar2 IS
+  BEGIN RETURN x || ',' || y || ',' || z; END;
+  FUNCTION five(x nn DEFAULT NULL) RETURN int IS BEGIN RETURN x; END;
+  FUNCTION six(x int DEFAULT 1 / 0) RETURN int IS BEGIN RETURN x; EXCEPTION WHEN OTHERS THEN RETURN -1; END;
+  PROCEDURE p(a IN int DEFAULT c, b OUT int, d IN OUT int, e int DEFAULT (SELECT count(*) FROM dual)) IS
+  BEGIN b := a; d := d + e; END;
+  FUNCTION pipe(x int DEFAULT c) RETURN n PIPELINED IS BEGIN PIPE ROW (x); PIPE ROW (x + 1); END;
+  -- this c is not the one that the default value uses
+  PROCEDURE inside(c int) IS BEGIN RAISE NOTICE '% % %', c, one, one(); END;
+END;
+/
+-- from SQL and from PL/iSQL
+SELECT defs.one() FROM dual;
+SELECT defs.three(), defs.four(), defs.four(y => 2), defs.four('q', z => 'Z') FROM dual;
+SELECT * FROM TABLE(defs.pipe());
+CALL defs.inside(77);
+DECLARE b int; d int := 4; c int := 1000; BEGIN
+  RAISE NOTICE '% % %', defs.one, defs.two(), defs.two(y => 1);
+  RAISE NOTICE '%', defs.two;
+  defs.c := 20;
+  defs.p(b => b, d => d);
+  RAISE NOTICE '% %', b, d;
+  defs.p(1, b, d, 10);
+  RAISE NOTICE '% %', b, d;
+END;
+/
+-- the exception handler of the function is not for its parameters
+SELECT defs.five() FROM dual;
+SELECT defs.six() FROM dual;
+
+-- nested subprograms
+DECLARE c int := 100;
+  FUNCTION f(x int DEFAULT c) RETURN int IS BEGIN RETURN x; END;
+BEGIN
+  DECLARE c int := 200; BEGIN RAISE NOTICE '% %', f, c; END;
+  c := 5;
+  RAISE NOTICE '%', f;
+END;
+/
+DECLARE i int := 3;
+  FUNCTION g(a int DEFAULT i * 2) RETURN int IS
+    i int := 1000;
+    FUNCTION h(b int DEFAULT i + a) RETURN int IS
+    BEGIN
+      IF b > 5000 THEN RETURN b; END IF;
+      i := i + 5000;
+      RETURN h;
+    END;
+  BEGIN RETURN h(); END;
+BEGIN RAISE NOTICE '%', g(); i := 4; RAISE NOTICE '% %', g, g(1); END;
+/
+
+-- A view keeps the call as it has been written.
+CREATE FUNCTION plain(a int, b int DEFAULT 2, c int DEFAULT 3) RETURN int IS BEGIN RETURN a * 100 + b * 10 + c; END;
+/
+CREATE VIEW v AS SELECT defs.one() a, defs.four(plain(c => 9, a => 1)) b, defs.four(z => 'Z', x => defs.four(y => 7)) c FROM dual;
+SELECT pg_get_viewdef('v'::regclass);
+SELECT * FROM v;
+\c
+SET search_path = plisql_defargs, public;
+SELECT * FROM v;
+-- So it follows the package, also if a parameter is added.
+CREATE OR REPLACE PACKAGE defs IS
+  FUNCTION one(y int DEFAULT 42) RETURN int;
+  FUNCTION four(x varchar2 DEFAULT 'b', n varchar2 DEFAULT 'new', y number DEFAULT 2.5, z varchar2 DEFAULT 'z') RETURN varchar2;
+END;
+/
+CREATE OR REPLACE PACKAGE BODY defs IS
+  FUNCTION one(y int DEFAULT 42) RETURN int IS BEGIN RETURN y; END;
+  FUNCTION four(x varchar2 DEFAULT 'b', n varchar2 DEFAULT 'new', y number DEFAULT 2.5, z varchar2 DEFAULT 'z') RETURN varchar2 IS
+  BEGIN RETURN x || ',' || n || ',' || y || ',' || z; END;
+END;
+/
+SELECT * FROM v;
+\c
+SET search_path = plisql_defargs, public;
+SELECT * FROM v;
+-- but the type of the column can't change
+CREATE OR REPLACE PACKAGE defs IS
+  FUNCTION one(y int DEFAULT 42) RETURN varchar2;
+  FUNCTION four(x varchar2 DEFAULT 'b', y number DEFAULT 2.5, z varchar2 DEFAULT 'z') RETURN varchar2;
+END;
+/
+CREATE OR REPLACE PACKAGE BODY defs IS
+  FUNCTION one(y int DEFAULT 42) RETURN varchar2 IS BEGIN RETURN y; END;
+  FUNCTION four(x varchar2 DEFAULT 'b', y number DEFAULT 2.5, z varchar2 DEFAULT 'z') RETURN varchar2 IS BEGIN RETURN x; END;
+END;
+/
+SELECT * FROM v;
+
+-- The type of a parameter can depend on the call.
+CREATE PACKAGE poly IS
+  FUNCTION f(a anyelement DEFAULT 5, b int DEFAULT 6) RETURN varchar2;
+END;
+/
+CREATE PACKAGE BODY poly IS
+  FUNCTION f(a anyelement DEFAULT 5, b int DEFAULT 6) RETURN varchar2 IS BEGIN RETURN a || '/' || b; END;
+END;
+/
+SELECT poly.f(), poly.f(1.5), poly.f(b => 7), poly.f('x'::varchar2, 8) FROM dual;
+
+-- constructors and methods
+CREATE TYPE ob AS OBJECT (a int, MEMBER FUNCTION f(x int DEFAULT length('five!')) RETURN int,
+  CONSTRUCTOR FUNCTION ob(x int DEFAULT 77, z int DEFAULT 2) RETURN SELF AS RESULT);
+/
+CREATE TYPE BODY ob AS
+  MEMBER FUNCTION f(x int DEFAULT length('five!')) RETURN int IS BEGIN RETURN x + SELF.a; END;
+  CONSTRUCTOR FUNCTION ob(x int DEFAULT 77, z int DEFAULT 2) RETURN SELF AS RESULT IS BEGIN SELF.a := x + z; RETURN; END;
+END;
+/
+DECLARE o ob := ob(); BEGIN RAISE NOTICE '% %', o.a, o.f(); END;
+/
+
+SET client_min_messages = warning;
+DROP SCHEMA plisql_defargs CASCADE;

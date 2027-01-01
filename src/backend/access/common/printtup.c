@@ -7,6 +7,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
  *	  src/backend/access/common/printtup.c
@@ -16,13 +17,16 @@
 #include "postgres.h"
 
 #include "access/printtup.h"
+#include "catalog/pg_type_d.h"
 #include "libpq/pqformat.h"
 #include "libpq/protocol.h"
 #include "tcop/pquery.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/memdebug.h"
 #include "utils/memutils.h"
 #include "varatt.h"
+#include "utils/ora_compatible.h"
 
 
 static void printtup_startup(DestReceiver *self, int operation,
@@ -358,7 +362,20 @@ printtup(TupleTableSlot *slot, DestReceiver *self)
 			/* Text output */
 			char	   *outputstr;
 
-			outputstr = OutputFunctionCall(&thisState->finfo, attr);
+			/*
+			 * Compatible oracle , pass typmod to output function
+			 */
+			if (ORA_PARSER == compatible_db &&
+				(TupleDescAttr(typeinfo, i)->atttypid == YMINTERVALOID ||
+				TupleDescAttr(typeinfo, i)->atttypid == DSINTERVALOID))
+			{
+				outputstr = OutputFunctionCallWithTypmod(&thisState->finfo, attr, TupleDescAttr(typeinfo, i)->atttypmod);
+			}
+			else
+			{
+				outputstr = OutputFunctionCall(&thisState->finfo, attr);
+			}
+
 			pq_sendcountedtext(buf, outputstr, strlen(outputstr));
 		}
 		else
@@ -479,7 +496,19 @@ debugtup(TupleTableSlot *slot, DestReceiver *self)
 		getTypeOutputInfo(TupleDescAttr(typeinfo, i)->atttypid,
 						  &typoutput, &typisvarlena);
 
-		value = OidOutputFunctionCall(typoutput, attr);
+		/*
+		 * Compatible oracle , pass typmod to output function
+		 */
+		if (ORA_PARSER == compatible_db &&
+			(TupleDescAttr(typeinfo, i)->atttypid == YMINTERVALOID ||
+			TupleDescAttr(typeinfo, i)->atttypid == DSINTERVALOID))
+		{
+			value = OidOutputFunctionCallWithTypmod(typoutput, attr, TupleDescAttr(typeinfo, i)->atttypmod);
+		}
+		else
+		{
+			value = OidOutputFunctionCall(typoutput, attr);
+		}
 
 		printatt((unsigned) i + 1, TupleDescAttr(typeinfo, i), value);
 	}
@@ -487,3 +516,35 @@ debugtup(TupleTableSlot *slot, DestReceiver *self)
 
 	return true;
 }
+
+/*
+ * SetDestSendDescription:
+ * During PBE executing, we should set send_description to be true for 
+ * a anonymous block which has out parameter.
+ */
+void
+SetDestSendDescription(DestReceiver *dest)
+{
+	DR_printtup *myState = (DR_printtup *) dest;
+
+	Assert(dest->mydest == DestRemoteExecute);
+
+	myState->sendDescrip = true;
+}
+
+/*
+ * Change sendDescrip for a DestRemote (or DestRemoteExecute) receiver
+ */
+void
+ChangeRemoteDestReceiverSendDescription(DestReceiver *self, bool send_info)
+{
+	DR_printtup *myState = (DR_printtup *) self;
+
+	Assert(myState->pub.mydest == DestRemote ||
+		   myState->pub.mydest == DestRemoteExecute);
+
+	myState->sendDescrip = send_info;
+
+	return;
+}
+

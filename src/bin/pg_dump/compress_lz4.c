@@ -45,8 +45,8 @@ typedef struct LZ4State
 
 	LZ4F_preferences_t prefs;
 
-	LZ4F_compressionContext_t ctx;
-	LZ4F_decompressionContext_t dtx;
+	LZ4F_compressionContext_t	ctx;
+	LZ4F_decompressionContext_t	dtx;
 
 	/*
 	 * Used by the Stream API's lazy initialization.
@@ -158,8 +158,8 @@ ReadDataFromArchiveLZ4(ArchiveHandle *AH, CompressorState *cs)
 	char	   *outbuf;
 	char	   *readbuf;
 	LZ4F_decompressionContext_t ctx = NULL;
-	LZ4F_decompressOptions_t dec_opt;
-	LZ4F_errorCode_t status;
+	LZ4F_decompressOptions_t	dec_opt;
+	LZ4F_errorCode_t			status;
 
 	/*
 	 * cs->private_data is an LZ4State for compression, whereas this function
@@ -632,8 +632,8 @@ LZ4Stream_gets(char *ptr, int size, CompressFileHandle *CFH)
 		return NULL;
 
 	/*
-	 * Our caller expects the return string to be NULL terminated and we know
-	 * that ret is greater than zero.
+	 * Our caller expects the return string to be NULL terminated
+	 * and we know that ret is greater than zero.
 	 */
 	ptr[ret - 1] = '\0';
 

@@ -30,7 +30,7 @@ elsif (!$LdapServer::setup)
 my $clear_ldap_rootpw = "FooBaR1";
 my $rot13_ldap_rootpw = "SbbOnE1";
 
-my $ldap = LdapServer->new($clear_ldap_rootpw, 'users');   # no anonymous auth
+my $ldap = LdapServer->new($clear_ldap_rootpw, 'users');    # no anonymous auth
 $ldap->ldapadd_file("$FindBin::RealBin/../../../ldap/authdata.ldif");
 $ldap->ldapsetpw('uid=test1,dc=example,dc=net', 'secret1');
 
@@ -80,8 +80,7 @@ $node->append_conf('pg_hba.conf',
 );
 $node->restart;
 
-test_access($node, 'test1', 2,
-	'search+bind authentication fails with wrong ldapbindpasswd');
+test_access($node, 'test1', 2, 'search+bind authentication fails with wrong ldapbindpasswd');
 
 unlink($node->data_dir . '/pg_hba.conf');
 $node->append_conf('pg_hba.conf',
@@ -89,8 +88,7 @@ $node->append_conf('pg_hba.conf',
 );
 $node->restart;
 
-test_access($node, 'test1', 2,
-	'search+bind authentication fails with clear password');
+test_access($node, 'test1', 2, 'search+bind authentication fails with clear password');
 
 unlink($node->data_dir . '/pg_hba.conf');
 $node->append_conf('pg_hba.conf',
@@ -98,7 +96,6 @@ $node->append_conf('pg_hba.conf',
 );
 $node->restart;
 
-test_access($node, 'test1', 0,
-	'search+bind authentication succeeds with rot13ed password');
+test_access($node, 'test1', 0, 'search+bind authentication succeeds with rot13ed password');
 
 done_testing();

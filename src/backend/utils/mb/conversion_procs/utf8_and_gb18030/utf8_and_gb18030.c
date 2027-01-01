@@ -209,12 +209,15 @@ gb18030_to_utf8(PG_FUNCTION_ARGS)
 
 	CHECK_ENCODING_CONVERSION_ARGS(PG_GB18030, PG_UTF8);
 
-	converted = LocalToUtf(src, len, dest,
-						   &gb18030_to_unicode_tree,
-						   NULL, 0,
-						   conv_18030_to_utf8,
-						   PG_GB18030,
-						   noError);
+	if (gb18030_2022_to_utf8_hook)
+		converted= gb18030_2022_to_utf8_hook(src,len,dest,noError);
+	else
+		converted = LocalToUtf(src, len, dest,
+							&gb18030_to_unicode_tree,
+							NULL, 0,
+							conv_18030_to_utf8,
+							PG_GB18030,
+							noError);
 
 	PG_RETURN_INT32(converted);
 }
@@ -230,12 +233,15 @@ utf8_to_gb18030(PG_FUNCTION_ARGS)
 
 	CHECK_ENCODING_CONVERSION_ARGS(PG_UTF8, PG_GB18030);
 
-	converted = UtfToLocal(src, len, dest,
-						   &gb18030_from_unicode_tree,
-						   NULL, 0,
-						   conv_utf8_to_18030,
-						   PG_GB18030,
-						   noError);
+	if (utf8_to_gb18030_2022_hook)
+		return utf8_to_gb18030_2022_hook(src,len,dest,noError);
+	else
+		converted = UtfToLocal(src, len, dest,
+							&gb18030_from_unicode_tree,
+							NULL, 0,
+							conv_utf8_to_18030,
+							PG_GB18030,
+							noError);
 
 	PG_RETURN_INT32(converted);
 }

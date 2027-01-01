@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/catalog/namespace.h
  *
@@ -14,6 +15,7 @@
 #ifndef NAMESPACE_H
 #define NAMESPACE_H
 
+#include "nodes/parsenodes.h"
 #include "nodes/primnodes.h"
 #include "storage/lockdefs.h"
 #include "storage/procnumber.h"
@@ -79,6 +81,7 @@ typedef struct SearchPathMatcher
 	List	   *schemas;		/* OIDs of explicitly named schemas */
 	bool		addCatalog;		/* implicitly prepend pg_catalog? */
 	bool		addTemp;		/* implicitly prepend temp schema? */
+	bool		addSys;			/* implicitly prepend sys schema? */
 	uint64		generation;		/* for quick detection of equality to active */
 } SearchPathMatcher;
 
@@ -90,6 +93,7 @@ typedef enum RVROption
 	RVR_MISSING_OK = 1 << 0,	/* don't error if relation doesn't exist */
 	RVR_NOWAIT = 1 << 1,		/* error if relation cannot be locked */
 	RVR_SKIP_LOCKED = 1 << 2,	/* skip if relation cannot be locked */
+	RVR_FOLLOW_SYNONYM = 1 << 3,	/* accept a synonym for a relation */
 }			RVROption;
 
 typedef void (*RangeVarGetRelidCallback) (const RangeVar *relation, Oid relId,
@@ -98,6 +102,14 @@ typedef void (*RangeVarGetRelidCallback) (const RangeVar *relation, Oid relId,
 #define RangeVarGetRelid(relation, lockmode, missing_ok) \
 	RangeVarGetRelidExtended(relation, lockmode, \
 							 (missing_ok) ? RVR_MISSING_OK : 0, NULL, NULL)
+
+/* What is a name like a.b used for?  See SchemaHidesPackage() */
+typedef enum DottedNameUse
+{
+	DOTTED_NAME_CALL,			/* a.b(...) */
+	DOTTED_NAME_VALUE,			/* a.b in an expression */
+	DOTTED_NAME_TYPE,			/* data type, also with %TYPE or %ROWTYPE */
+} DottedNameUse;
 
 extern Oid	RangeVarGetRelidExtended(const RangeVar *relation,
 									 LOCKMODE lockmode, uint32 flags,
@@ -109,6 +121,14 @@ extern Oid	RangeVarGetAndCheckCreationNamespace(RangeVar *relation,
 												 Oid *existing_relation_id);
 extern void RangeVarAdjustRelationPersistence(RangeVar *newRelation, Oid nspid);
 extern Oid	RelnameGetRelid(const char *relname);
+extern Oid PkgnameGetPkgid(const char *pkgname);
+extern Oid SynnameGetSynid(const char *synname);
+extern Oid	OraConstructorGetTypid(const char *name, bool check_routines,
+								   int *pathpos);
+extern bool SchemaHidesPackage(const List *names, Oid pkgoid,
+							   DottedNameUse use);
+extern uint64 GetPackageOwnerChecks(void);
+extern bool PackageIsVisible(Oid pkgoid);
 extern bool RelationIsVisible(Oid relid);
 
 extern Oid	TypenameGetTypid(const char *typname);
@@ -199,6 +219,34 @@ extern void InitializeSearchPath(void);
 extern void AtEOXact_Namespace(bool isCommit, bool parallel);
 extern void AtEOSubXact_Namespace(bool isCommit, SubTransactionId mySubid,
 								  SubTransactionId parentSubid);
+
+/* looking up names in the schema of the running routine first */
+typedef struct RoutineSchemaFrame
+{
+	Oid			namespaceId;
+	uint64		searchPathId;	/* number of the search_path it applies to */
+	Oid			userid;			/* the owner of the routine */
+	struct RoutineSchemaFrame *previous;
+} RoutineSchemaFrame;
+
+extern Oid	GetRoutineSchema(void);
+extern void EnterRoutineSchema(RoutineSchemaFrame *frame, Oid namespaceId);
+extern void LeaveRoutineSchema(RoutineSchemaFrame *frame);
+extern int	routine_schema_hint(const char *name, ObjectType objtype);
+extern uint64 GetSearchPathId(void);
+extern void SetCurrentSchema(const char *searchPath);
+extern void ReplaceSearchPathId(uint64 oldId);
+extern void SetParallelRoutineSchema(Oid namespaceId);
+
+/* values of ivorysql.schema_object_owner */
+typedef enum SchemaObjectOwner
+{
+	SCHEMA_OBJECT_OWNER_SCHEMA_USER,
+	SCHEMA_OBJECT_OWNER_CREATOR,
+} SchemaObjectOwner;
+
+extern PGDLLIMPORT int schema_object_owner;
+extern Oid	GetNewObjectOwner(Oid namespaceId);
 
 /* stuff for search_path GUC variable */
 extern PGDLLIMPORT char *namespace_search_path;

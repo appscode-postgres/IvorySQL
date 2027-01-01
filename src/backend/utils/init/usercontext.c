@@ -61,7 +61,7 @@ SwitchToUntrustedUser(Oid userid, UserContext *context)
 	}
 	else
 	{
-		int			sec_context = context->save_sec_context;
+		int	sec_context = context->save_sec_context;
 
 		/*
 		 * This user can SET ROLE to the target user, but not the other way

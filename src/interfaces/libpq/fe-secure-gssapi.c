@@ -645,11 +645,11 @@ pqsecure_open_gss(PGconn *conn)
 			conn->gcred = pg_GSS_get_cred_cache();
 
 		/*
-		 * We have credentials and gssdelegation is enabled, so request
-		 * credential delegation.  This may or may not actually result in
-		 * credentials being delegated- it depends on if the forwardable flag
-		 * has been set in the credential and if the server is configured to
-		 * accept delegated credentials.
+		 * We have credentials and gssdeleg is enabled, so request credential
+		 * delegation.  This may or may not actually result in credentials
+		 * being delegated- it depends on if the forwardable flag has been set
+		 * in the credential and if the server is configured to accept
+		 * delegated credentials.
 		 */
 		if (conn->gcred != GSS_C_NO_CREDENTIAL)
 			gss_flags |= GSS_C_DELEG_FLAG;

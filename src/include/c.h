@@ -11,6 +11,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/c.h
  *
@@ -681,6 +682,8 @@ typedef unsigned PG_INT128_TYPE uint128
 #define PG_INT64_MIN	INT64_MIN
 #define PG_INT64_MAX	INT64_MAX
 #define PG_UINT64_MAX	UINT64_MAX
+#define PG_SCALE_MAX	9999999999999	
+#define PG_SCALE_MIN	-9999999999999	
 
 /*
  * We now always use int64 timestamps, but keep this symbol defined for the
@@ -1096,6 +1099,11 @@ pg_noreturn extern void ExceptionalCondition(const char *conditionName,
  */
 #define Min(x, y)		((x) < (y) ? (x) : (y))
 
+/*
+ * Abs
+ *		Return the absolute value of the argument.
+ */
+#define Abs(x)			((x) >= 0 ? (x) : -(x))
 
 /* Get a bit mask of the bits set in non-size_t aligned addresses */
 #define SIZE_T_ALIGN_MASK (sizeof(size_t) - 1)

@@ -114,7 +114,8 @@ extern Expr *expression_planner_with_deps(Expr *expr,
 										  List **invalItems);
 
 extern bool plan_cluster_use_sort(Oid tableOid, Oid indexOid);
-extern int	plan_create_index_workers(Oid tableOid, Oid indexOid);
+extern int	plan_create_index_workers(Oid tableOid, Oid indexOid,
+									  int override_workers);	/* 0 = auto-detect, >0 = explicit worker count */
 
 /* in plan/setrefs.c: */
 
@@ -202,6 +203,8 @@ extern SortGroupClause *get_sortgroupref_clause_noerr(Index sortref,
 											 * output list */
 #define PVC_RECURSE_PLACEHOLDERS	0x0020	/* recurse into PlaceHolderVar
 											 * arguments */
+#define PVC_INCLUDE_ROWNUM		0x0040	/* include Oracle's ROWNUM in output
+										 * list */
 
 extern Bitmapset *pull_varnos(PlannerInfo *root, Node *node);
 extern Bitmapset *pull_varnos_of_level(PlannerInfo *root, Node *node, int levelsup);

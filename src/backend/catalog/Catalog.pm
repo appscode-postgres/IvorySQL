@@ -6,6 +6,7 @@
 #
 # Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
 # Portions Copyright (c) 1994, Regents of the University of California
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 #
 # src/backend/catalog/Catalog.pm
 #
@@ -307,7 +308,7 @@ sub ParseHeader
 # are strings not hashes, so extra code is needed to deal with that.)
 sub ParseData
 {
-	my ($input_file, $schema, $preserve_comments) = @_;
+	my ($input_file, $schema, $preserve_comments, $compatible_type) = @_;
 
 	open(my $ifd, '<', $input_file) || die "$input_file: $!";
 	$input_file =~ /(\w+)\.dat$/
@@ -315,10 +316,35 @@ sub ParseData
 	my $catname = $1;
 	my $data = [];
 
+	my	$match_oracle_regex_begin = 0;
+	my	$match_oracle_regex_end = 0;
+
 	# Scan the input file.
 	while (<$ifd>)
 	{
 		my $hash_ref;
+
+		die "$input_file: Oracle Compatibility comments more than once and mismatching.\n"
+			if ($match_oracle_regex_begin > 1 || $match_oracle_regex_end > 1);
+
+		if (/^\/\*BEGIN\sOracle\sCompatibility\sMetadatas\*\//)
+		{
+			$match_oracle_regex_begin++;
+			next;
+		}
+		if (/^\/\*END\sOracle\sCompatibility\sMetadatas\*\//)
+		{
+			$match_oracle_regex_end++;
+			next;
+		}
+
+		if ($match_oracle_regex_begin == 1 && $match_oracle_regex_end < 1)
+		{
+			if ($compatible_type eq 'pg')
+			{
+				next;
+			}
+		}
 
 		if (/{/)
 		{
@@ -382,6 +408,9 @@ sub ParseData
 	}
 
 	close $ifd;
+
+	die "$input_file: Oracle Compatibility comments missing and can't generate BKI file successfully.\n"
+		if ($match_oracle_regex_begin != $match_oracle_regex_end);
 
 	# If this is pg_type, auto-generate array types too.
 	GenerateArrayTypes($schema, $data) if $catname eq 'pg_type';
@@ -599,7 +628,7 @@ sub FindAllOidsFromHeaders
 		if (-e $datfile)
 		{
 			my $catdata =
-			  Catalog::ParseData($datfile, $catalog->{columns}, 0);
+				Catalog::ParseData($datfile, $catalog->{columns}, 0, "oracle");
 
 			foreach my $row (@$catdata)
 			{

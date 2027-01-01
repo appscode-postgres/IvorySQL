@@ -3746,6 +3746,11 @@ msgstr "  \\dg[Sx+] [PATTERN]     列出角色\n"
 msgid "  \\di[Sx+] [PATTERN]     list indexes\n"
 msgstr "  \\di[Sx+] [PATTERN]     列出索引\n"
 
+#: help.c:253
+#, c-format
+msgid "  \\dk[S+] [PATTERN]      list packages\n"
+msgstr "  \\dk[S+] [模式]         列出包\n"
+
 #: help.c:251
 msgid "  \\dl[x+]                list large objects, same as \\lo_list\n"
 msgstr "  \\dl[x+]                列出大对象，与 \\lo_list 相同\n"

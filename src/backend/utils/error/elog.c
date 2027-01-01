@@ -1772,6 +1772,25 @@ set_errdata_field(MemoryContextData *cxt, char **ptr, const char *str)
 }
 
 /*
+ * err_ora_exception_id --- identify the PL/iSQL user-defined exception raised
+ *
+ * User-defined exceptions without an Oracle error number all share one
+ * SQLSTATE; this tells them apart when a handler is looked up.
+ */
+int
+err_ora_exception_id(uint64 exception_id)
+{
+	ErrorData  *edata = &errordata[errordata_stack_depth];
+
+	/* we don't bother incrementing recursion_depth */
+	CHECK_STACK_DEPTH();
+
+	edata->ora_exception_id = exception_id;
+
+	return 0;					/* return value does not matter */
+}
+
+/*
  * geterrcode --- return the currently set SQLSTATE error code
  *
  * This is only intended for use in error callback subroutines, since there
@@ -1786,6 +1805,22 @@ geterrcode(void)
 	CHECK_STACK_DEPTH();
 
 	return edata->sqlerrcode;
+}
+
+/*
+ * geterrmessage --- return the currently set primary message (NULL if none)
+ *
+ * This is only intended for use in error callback subroutines.
+ */
+const char *
+geterrmessage(void)
+{
+	ErrorData  *edata = &errordata[errordata_stack_depth];
+
+	/* we don't bother incrementing recursion_depth */
+	CHECK_STACK_DEPTH();
+
+	return edata->message;
 }
 
 /*

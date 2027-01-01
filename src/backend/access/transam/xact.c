@@ -68,6 +68,7 @@
 #include "utils/injection_point.h"
 #include "utils/inval.h"
 #include "utils/memutils.h"
+#include "utils/ora_lob.h"
 #include "utils/relmapper.h"
 #include "utils/snapmgr.h"
 #include "utils/timeout.h"
@@ -218,6 +219,8 @@ typedef struct TransactionStateData
 	bool		parallelChildXact;	/* is any parent transaction parallel? */
 	bool		chain;			/* start a new block after this one */
 	bool		topXidLogged;	/* for a subxact: is top-level XID logged? */
+	int			workLevel;		/* level that gets the work of this subxact,
+								 * or 0; see SetSubTransactionWorkLevel() */
 	struct TransactionStateData *parent;	/* back link to parent */
 } TransactionStateData;
 
@@ -329,9 +332,13 @@ typedef struct SubXactCallbackItem
 
 static SubXactCallbackItem *SubXact_callbacks = NULL;
 
+/* Are callbacks called by KeepSubTransactionWork()? */
+static bool keepingSubTransactionWork = false;
+
 
 /* local function prototypes */
 static void AssignTransactionId(TransactionState s);
+static void EnlargeChildXids(TransactionState parent, int new_nChildXids);
 static void AbortTransaction(void);
 static void AtAbort_Memory(void);
 static void AtCleanup_Memory(void);
@@ -626,13 +633,30 @@ GetStableLatestTransactionId(void)
 }
 
 /*
+ * WorkParent
+ *
+ * The transaction that gets the work of this one when it is done.  That is the
+ * parent, unless SetSubTransactionWorkLevel() was called.
+ */
+static TransactionState
+WorkParent(TransactionState s)
+{
+	TransactionState p = s->parent;
+
+	while (s->workLevel > 0 && p->nestingLevel > s->workLevel)
+		p = p->parent;
+	return p;
+}
+
+/*
  * AssignTransactionId
  *
  * Assigns a new permanent FullTransactionId to the given TransactionState.
  * We do not assign XIDs to transactions until/unless this is called.
  * Also, any parent TransactionStates that don't yet have XIDs are assigned
  * one; this maintains the invariant that a child transaction has an XID
- * following its parent's.
+ * following its parent's.  "Parent" means WorkParent() here: the levels that
+ * it skips are not going to get this XID.
  */
 static void
 AssignTransactionId(TransactionState s)
@@ -660,9 +684,9 @@ AssignTransactionId(TransactionState s)
 	 * overflow if we're at the bottom of a huge stack of subtransactions none
 	 * of which have XIDs yet.
 	 */
-	if (isSubXact && !FullTransactionIdIsValid(s->parent->fullTransactionId))
+	if (isSubXact && !FullTransactionIdIsValid(WorkParent(s)->fullTransactionId))
 	{
-		TransactionState p = s->parent;
+		TransactionState p = WorkParent(s);
 		TransactionState *parents;
 		size_t		parentOffset = 0;
 
@@ -670,7 +694,7 @@ AssignTransactionId(TransactionState s)
 		while (p != NULL && !FullTransactionIdIsValid(p->fullTransactionId))
 		{
 			parents[parentOffset++] = p;
-			p = p->parent;
+			p = WorkParent(p);
 		}
 
 		/*
@@ -712,7 +736,7 @@ AssignTransactionId(TransactionState s)
 
 	if (isSubXact)
 		SubTransSetParent(XidFromFullTransactionId(s->fullTransactionId),
-						  XidFromFullTransactionId(s->parent->fullTransactionId));
+						  XidFromFullTransactionId(WorkParent(s)->fullTransactionId));
 
 	/*
 	 * If it's a top-level transaction, the predicate locking system needs to
@@ -1707,27 +1731,70 @@ AtSubCommit_Memory(void)
 	}
 }
 
+/* How much memory is in use in a context, without its children? */
+static Size
+ContextMemUsed(MemoryContext context)
+{
+	MemoryContextCounters totals = {0};
+
+	context->methods->stats(context, NULL, NULL, &totals, false);
+	return totals.totalspace - totals.freespace;
+}
+
 /*
- * AtSubCommit_childXids
+ * AtSubKeep_Memory
  *
- * Pass my own XID and my child XIDs up to my parent as committed children.
+ * For KeepSubTransactionWork(): like AtSubCommit_Memory(), but the levels go on
+ * with empty contexts.
+ *
+ * It is usual that nothing is in a context, or that it has all been freed, for
+ * example by statement-level triggers.  Then use it again, since this may be
+ * called a million times in a transaction.
  */
 static void
-AtSubCommit_childXids(void)
+AtSubKeep_Memory(TransactionState base)
 {
-	TransactionState s = CurrentTransactionState;
-	int			new_nChildXids;
+	static Size emptySize = 0;
+	TransactionState inner = NULL;
 
-	Assert(s->parent != NULL);
+	for (TransactionState s = CurrentTransactionState; s != base; s = s->parent)
+	{
+		MemoryContext old = s->curTransactionContext;
+		MemoryContext new;
 
-	/*
-	 * The parent childXids array will need to hold my XID and all my
-	 * childXids, in addition to the XIDs already there.
-	 */
-	new_nChildXids = s->parent->nChildXids + s->nChildXids + 1;
+		if (!MemoryContextIsEmpty(old))
+		{
+			new = AllocSetContextCreate(s->parent->curTransactionContext,
+										"CurTransactionContext",
+										ALLOCSET_DEFAULT_SIZES);
+			if (emptySize == 0)
+				emptySize = ContextMemUsed(new);
 
-	/* Allocate or enlarge the parent array if necessary */
-	if (s->parent->maxChildXids < new_nChildXids)
+			/* the context of an inner level is a child of this one */
+			if (inner != NULL)
+				MemoryContextSetParent(inner->curTransactionContext, new);
+
+			if (old->firstchild == NULL && ContextMemUsed(old) <= emptySize)
+				MemoryContextDelete(old);
+			else
+				MemoryContextSetParent(old, base->curTransactionContext);
+			s->curTransactionContext = new;
+			if (s == CurrentTransactionState)
+				CurTransactionContext = new;
+		}
+		inner = s;
+	}
+}
+
+/*
+ * EnlargeChildXids
+ *
+ * Make sure that the childXids array has room for so many XIDs.
+ */
+static void
+EnlargeChildXids(TransactionState parent, int new_nChildXids)
+{
+	if (parent->maxChildXids < new_nChildXids)
 	{
 		int			new_maxChildXids;
 		TransactionId *new_childXids;
@@ -1752,17 +1819,38 @@ AtSubCommit_childXids(void)
 		 * setting up child-transaction contexts for what might be just a few
 		 * bytes of grandchild XIDs.
 		 */
-		if (s->parent->childXids == NULL)
+		if (parent->childXids == NULL)
 			new_childXids =
 				MemoryContextAlloc(TopTransactionContext,
 								   new_maxChildXids * sizeof(TransactionId));
 		else
-			new_childXids = repalloc(s->parent->childXids,
+			new_childXids = repalloc(parent->childXids,
 									 new_maxChildXids * sizeof(TransactionId));
 
-		s->parent->childXids = new_childXids;
-		s->parent->maxChildXids = new_maxChildXids;
+		parent->childXids = new_childXids;
+		parent->maxChildXids = new_maxChildXids;
 	}
+}
+
+/*
+ * AtSubCommit_childXids
+ *
+ * Pass my own XID and my child XIDs up to my parent as committed children.
+ */
+static void
+AtSubCommit_childXids(void)
+{
+	TransactionState s = CurrentTransactionState;
+	int			new_nChildXids;
+
+	Assert(s->parent != NULL);
+
+	/*
+	 * The parent childXids array will need to hold my XID and all my
+	 * childXids, in addition to the XIDs already there.
+	 */
+	new_nChildXids = s->parent->nChildXids + s->nChildXids + 1;
+	EnlargeChildXids(s->parent, new_nChildXids);
 
 	/*
 	 * Copy all my XIDs to parent's array.
@@ -2314,6 +2402,9 @@ CommitTransaction(void)
 	 */
 	for (;;)
 	{
+		/* Store the LOBs that were written to, which can queue triggers. */
+		OraLobFlush();
+
 		/*
 		 * Fire all currently pending deferred triggers.
 		 */
@@ -2599,6 +2690,9 @@ PrepareTransaction(void)
 	 */
 	for (;;)
 	{
+		/* Store the LOBs that were written to, which can queue triggers. */
+		OraLobFlush();
+
 		/*
 		 * Fire all currently pending deferred triggers.
 		 */
@@ -3373,9 +3467,10 @@ CommitTransactionCommandInternal(void)
 			break;
 
 			/*
-			 * The user issued a SAVEPOINT inside a transaction block. Start a
-			 * subtransaction.  (DefineSavepoint already did PushTransaction,
-			 * so as to have someplace to put the SUBBEGIN state.)
+			 * The user issued a SAVEPOINT inside a transaction block.
+			 * Start a subtransaction.  (DefineSavepoint already did
+			 * PushTransaction, so as to have someplace to put the SUBBEGIN
+			 * state.)
 			 */
 		case TBLOCK_SUBBEGIN:
 			StartSubTransaction();
@@ -4779,6 +4874,28 @@ RollbackToSavepoint(const char *name)
 }
 
 /*
+ * ForgetSavepoint
+ *
+ * Make the savepoints with this name unusable.  Their subtransactions go on.
+ *
+ * In Oracle, a savepoint set by a PL/SQL routine replaces an earlier one with
+ * the same name.  We can't roll back to that one after the routine has ended,
+ * but we can make sure that nobody goes back to the wrong place.
+ */
+void
+ForgetSavepoint(const char *name)
+{
+	for (TransactionState s = CurrentTransactionState; s != NULL; s = s->parent)
+	{
+		if (s->name != NULL && strcmp(s->name, name) == 0)
+		{
+			pfree(s->name);
+			s->name = NULL;
+		}
+	}
+}
+
+/*
  * BeginInternalSubTransaction
  *		This is the same as DefineSavepoint except it allows TBLOCK_STARTED,
  *		TBLOCK_IMPLICIT_INPROGRESS, TBLOCK_PARALLEL_INPROGRESS, TBLOCK_END,
@@ -5211,6 +5328,13 @@ CommitSubTransaction(void)
 		elog(WARNING, "CommitSubTransaction while in %s state",
 			 TransStateAsString(s->state));
 
+	/*
+	 * If the XID belongs to an outer level than the parent's, give it to that
+	 * one.  The parent may have no XID, and then its childXids would be lost.
+	 */
+	if (s->workLevel > 0 && FullTransactionIdIsValid(s->fullTransactionId))
+		KeepSubTransactionWork();
+
 	/* Pre-commit processing goes here */
 
 	CallSubXactCallbacks(SUBXACT_EVENT_PRE_COMMIT_SUB, s->subTransactionId,
@@ -5310,6 +5434,239 @@ CommitSubTransaction(void)
 	s->state = TRANS_DEFAULT;
 
 	PopTransaction();
+}
+
+/*
+ * SetSubTransactionWorkLevel
+ *
+ * Say that the work of the current subtransaction belongs to the (sub)transaction
+ * with this nesting level, when it is done.  The levels between them are only
+ * there for resources, and for the code that is running in them.  They are
+ * skipped when the XID is assigned, so that nested subtransactions don't need
+ * an XID each for one change.
+ */
+void
+SetSubTransactionWorkLevel(int level)
+{
+	TransactionState s = CurrentTransactionState;
+
+	Assert(level >= 1 && level < s->nestingLevel);
+	Assert(!FullTransactionIdIsValid(s->fullTransactionId));
+	s->workLevel = level;
+}
+
+/*
+ * SubTransactionHasWork
+ *
+ * Has the current subtransaction done anything that would be undone with it?
+ *
+ * This doesn't look for cursors and large object descriptors, which it costs
+ * too much to find.  The code that opens them has to know.  Locks that only
+ * protect from changes of a table's definition don't count.
+ */
+bool
+SubTransactionHasWork(void)
+{
+	TransactionState s = CurrentTransactionState;
+
+	return FullTransactionIdIsValid(s->fullTransactionId) ||
+		ResourceOwnerHasLastingLocks(s->curTransactionOwner) ||
+		(GUCNestLevelHasChanges(s->gucNestLevel) &&
+		 GetGUCNestLevel() == s->gucNestLevel) ||
+		OraLobChangedInSubXact() ||
+		AfterTriggerStateSavedInSubXact() ||
+		AsyncPendingInSubXact();
+}
+
+/*
+ * Is this the event of a subtransaction that hands over its work?
+ */
+bool
+SubTransactionGoesOn(void)
+{
+	return keepingSubTransactionWork;
+}
+
+/*
+ * KeepSubTransactionWork
+ *
+ * Make what the current subtransaction has done so far a part of the one that
+ * SetSubTransactionWorkLevel() named, as if it had been committed.  If it is
+ * rolled back later, only what it does from now on is undone.
+ *
+ * But it goes on, with the same SubTransactionId, resource owner and memory.
+ * Committing it and starting another would not do, because the callers of the
+ * code that runs here can have SPI connections, active snapshots, portals, and
+ * so on that belong to it.  For PL/iSQL, which uses this after each statement
+ * in a block with exception handlers, these are the callers of the procedure
+ * whose statement it was.  No query may be running in this subtransaction, nor
+ * in one of the levels up to the other one.
+ *
+ * XIDs: the work has been done under the XID of this subtransaction, or of its
+ * own children.  They become committed children of the other transaction, as in
+ * AtSubCommit_childXids(), and the next change gets a new XID.  The entry in
+ * pg_subtrans points to the XID of that transaction from the beginning, see
+ * AssignTransactionId(), so others see nothing that is different from a
+ * subtransaction that was committed.  See also "Handing Over the Work of a
+ * Subtransaction" in the README.
+ *
+ * Callbacks see the events of a commit and of a start, with the same
+ * SubTransactionId.  Code that has state of callers, and not only of finished
+ * work, can use SubTransactionGoesOn() to tell them from real ones.
+ */
+void
+KeepSubTransactionWork(void)
+{
+	TransactionState top = CurrentTransactionState;
+	TransactionState base = WorkParent(top);
+	TransactionState s;
+	ResourceOwner oldowner = CurrentResourceOwner;
+	int			nlevels = top->nestingLevel - base->nestingLevel;
+	int			outerGUCLevel = 0;
+	int			nxids = 0;
+	int			pos;
+
+	Assert(top->workLevel > 0 && top->state == TRANS_INPROGRESS);
+	Assert(!IsInParallelMode());
+
+	/*
+	 * First what can fail.  Then this subtransaction can be aborted as usual,
+	 * with all that it has done since the last time.
+	 */
+	PG_TRY();
+	{
+		keepingSubTransactionWork = true;
+		for (s = top; s != base; s = s->parent)
+		{
+			/* callbacks look at the nesting level */
+			CurrentTransactionState = s;
+			CallSubXactCallbacks(SUBXACT_EVENT_PRE_COMMIT_SUB, s->subTransactionId,
+								 s->parent->subTransactionId);
+		}
+	}
+	PG_CATCH();
+	{
+		keepingSubTransactionWork = false;
+		CurrentTransactionState = top;
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
+	CurrentTransactionState = top;
+
+	for (s = top; s != base; s = s->parent)
+	{
+		nxids += s->nChildXids;
+		if (FullTransactionIdIsValid(s->fullTransactionId))
+			nxids++;
+		outerGUCLevel = s->gucNestLevel;
+	}
+	if (nxids > 0)
+		EnlargeChildXids(base, base->nChildXids + nxids);
+	AtSubKeep_Memory(base);
+
+	/* The commands that are done must be seen as done */
+	CommandCounterIncrement();
+
+	/*
+	 * Hand over the XIDs.  The array has to stay sorted.  All that are in it
+	 * are older, because a level that is not skipped has to end before the
+	 * base gets another child.  Among the levels here, an outer one got its
+	 * XIDs before an inner one, which was started later; and the XID of a
+	 * level is older than those of its children.
+	 */
+	base->nChildXids += nxids;
+	pos = base->nChildXids;
+	for (s = top; s != base; s = s->parent)
+	{
+		TransactionId xid;
+
+		if (s->nChildXids > 0)
+		{
+			pos -= s->nChildXids;
+			memcpy(&base->childXids[pos], s->childXids,
+				   s->nChildXids * sizeof(TransactionId));
+			/* keep the array for the next time */
+			s->nChildXids = 0;
+		}
+		if (!FullTransactionIdIsValid(s->fullTransactionId))
+			continue;
+
+		xid = XidFromFullTransactionId(s->fullTransactionId);
+		base->childXids[--pos] = xid;
+		s->fullTransactionId = InvalidFullTransactionId;
+
+		/* these are about the XID, and logical decoding needs them */
+		s->didLogXid = false;
+		s->topXidLogged = false;
+
+		/*
+		 * Like the end of a subtransaction, this wakes up those who wait for
+		 * the XID.  They find it in progress, and wait for the top one.
+		 */
+		CurrentResourceOwner = s->curTransactionOwner;
+		XactLockTableDelete(xid);
+	}
+
+	/*
+	 * Then the things that CommitSubTransaction() gives to the parent, in the
+	 * same order, one level at a time.  What it cleans up because the code
+	 * that used it must be done by now is left alone: that code is not done.
+	 * These are the resources other than locks, snapshots, SPI connections,
+	 * open files, hash table scans, and the states of parallel operations and
+	 * the type cache.  If memory is needed, it has to last as long as the base.
+	 */
+	CurTransactionContext = base->curTransactionContext;
+	for (s = top; s != base; s = s->parent)
+	{
+		SubTransactionId mySubid = s->subTransactionId;
+		SubTransactionId parentSubid = s->parent->subTransactionId;
+
+		CurrentTransactionState = s;
+		AfterTriggerEndSubXact(true);
+		AtSubKeep_Portals(mySubid, parentSubid, s->parent->nestingLevel,
+						  s->parent->curTransactionOwner);
+		AtEOSubXact_LargeObject(true, mySubid, parentSubid);
+		AtSubCommit_Notify();
+		CallSubXactCallbacks(SUBXACT_EVENT_COMMIT_SUB, mySubid, parentSubid);
+		AtEOSubXact_RelationCache(true, mySubid, parentSubid);
+		AtEOSubXact_Inval(true);
+		AtSubCommit_smgr();
+		ResourceOwnerReassignLocks(s->curTransactionOwner);
+		AtEOSubXact_on_commit_actions(true, mySubid, parentSubid);
+		AtEOSubXact_Namespace(true, mySubid, parentSubid);
+		AtEOSubXact_PgStat(true, s->nestingLevel);
+	}
+
+	/*
+	 * Settings.  If a function with a SET clause is running in one of the
+	 * levels, its settings have to be restored at its end, and we can't get at
+	 * the ones below.  Then they are handed over after that.
+	 */
+	if (GetGUCNestLevel() == top->gucNestLevel &&
+		top->gucNestLevel - outerGUCLevel == nlevels - 1)
+	{
+		AtEOXact_GUC(true, outerGUCLevel);
+		for (int i = 0; i < nlevels; i++)
+			NewGUCNestLevel();
+		Assert(GetGUCNestLevel() == top->gucNestLevel);
+	}
+
+	/* And all levels begin again, outermost first */
+	for (int level = base->nestingLevel + 1; level <= top->nestingLevel; level++)
+	{
+		for (s = top; s->nestingLevel > level; s = s->parent)
+			;
+		CurrentTransactionState = s;
+		CurTransactionContext = s->curTransactionContext;
+		AfterTriggerBeginSubXact();
+		CallSubXactCallbacks(SUBXACT_EVENT_START_SUB, s->subTransactionId,
+							 s->parent->subTransactionId);
+	}
+
+	CurrentTransactionState = top;
+	CurTransactionContext = top->curTransactionContext;
+	CurrentResourceOwner = oldowner;
+	keepingSubTransactionWork = false;
 }
 
 /*

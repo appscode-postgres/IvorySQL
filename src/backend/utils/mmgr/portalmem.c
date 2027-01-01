@@ -24,8 +24,10 @@
 #include "miscadmin.h"
 #include "storage/ipc.h"
 #include "utils/builtins.h"
+#include "utils/guc.h"
 #include "utils/hsearch.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
 #include "utils/snapmgr.h"
 #include "utils/timestamp.h"
 #include "utils/tuplestore.h"
@@ -139,6 +141,19 @@ GetPortalByName(const char *name)
 		portal = NULL;
 
 	return portal;
+}
+
+/*
+ * PortalVisibleTupleDesc
+ *		Get the descriptor of the columns that a portal shows.
+ */
+TupleDesc
+PortalVisibleTupleDesc(Portal portal)
+{
+	if (portal->lobRefs == 0 || portal->showLobRefs)
+		return portal->tupDesc;
+	return CreateTupleDescTruncatedCopy(portal->tupDesc,
+										portal->tupDesc->natts - portal->lobRefs);
 }
 
 /*
@@ -646,6 +661,40 @@ PortalHashTableDeleteAll(void)
 }
 
 /*
+ * BecomePortalUser
+ *		Switch to the user who has started a portal, in order to run it.
+ *
+ * In Oracle mode, routines normally run as their owner.  A cursor can be
+ * opened in such a routine and fetched outside of it, and the other way
+ * round.  Like in Oracle, the query keeps the rights of the user who opened
+ * the cursor.  In particular, a function in the query of a cursor that the
+ * caller passes to a routine must not get the rights of the routine's owner.
+ *
+ * Returns false if there is nothing to do.  Otherwise the caller must restore
+ * the user and the security context that are returned.
+ */
+bool
+BecomePortalUser(Portal portal, Oid *save_userid, int *save_sec_context)
+{
+	GetUserIdAndSecContext(save_userid, save_sec_context);
+
+	if (compatible_db != ORA_PARSER ||
+		!OidIsValid(portal->startUserId) ||
+		portal->startUserId == *save_userid)
+		return false;
+
+	/* After a mere SET ROLE, an open cursor goes on as in PostgreSQL. */
+	if (((*save_sec_context | portal->startSecContext) &
+		 SECURITY_LOCAL_USERID_CHANGE) == 0)
+		return false;
+
+	SetUserIdAndSecContext(portal->startUserId,
+						   *save_sec_context | portal->startSecContext |
+						   SECURITY_LOCAL_USERID_CHANGE);
+	return true;
+}
+
+/*
  * Drop portals dependent on the given queryEnv.
  */
 void
@@ -1033,6 +1082,43 @@ AtSubCommit_Portals(SubTransactionId mySubid,
 }
 
 /*
+ * The same when a subtransaction only hands over its work and goes on, see
+ * KeepSubTransactionWork().
+ *
+ * Cursors that have been opened go to the parent, and so stay open if the
+ * subtransaction fails later.  But portals that are in use stay with it: the
+ * CALL that is running, and the ones of loops, which the PLs pin.
+ */
+void
+AtSubKeep_Portals(SubTransactionId mySubid,
+				  SubTransactionId parentSubid,
+				  int parentLevel,
+				  ResourceOwner parentXactOwner)
+{
+	HASH_SEQ_STATUS status;
+	PortalHashEnt *hentry;
+
+	hash_seq_init(&status, PortalHashTable);
+
+	while ((hentry = (PortalHashEnt *) hash_seq_search(&status)) != NULL)
+	{
+		Portal		portal = hentry->portal;
+
+		if (portal->portalPinned || portal->status == PORTAL_ACTIVE)
+			continue;
+		if (portal->createSubid == mySubid)
+		{
+			portal->createSubid = parentSubid;
+			portal->createLevel = parentLevel;
+			if (portal->resowner)
+				ResourceOwnerNewParent(portal->resowner, parentXactOwner);
+		}
+		if (portal->activeSubid == mySubid)
+			portal->activeSubid = parentSubid;
+	}
+}
+
+/*
  * Subtransaction abort handling for portals.
  *
  * Deactivate portals created or used during the failed subtransaction.
@@ -1303,7 +1389,15 @@ HoldPinnedPortals(void)
 			if (portal->status != PORTAL_READY)
 				elog(ERROR, "pinned portal is not ready to be auto-held");
 
-			HoldPortal(portal);
+			if (portal->holdStore == NULL)
+				HoldPortal(portal);
+			else
+			{
+				/* HoldSubXactPortals() has done the work already */
+				portal->createSubid = InvalidSubTransactionId;
+				portal->activeSubid = InvalidSubTransactionId;
+				portal->createLevel = 0;
+			}
 			portal->autoHeld = true;
 		}
 	}
@@ -1358,4 +1452,56 @@ ForgetPortalSnapshots(void)
 	if (numPortalSnaps != numActiveSnaps)
 		elog(ERROR, "portal snapshots (%d) did not account for all active snapshots (%d)",
 			 numPortalSnaps, numActiveSnaps);
+}
+
+/*
+ * Keep the cursors that were opened in a subtransaction, or a later one, when
+ * it is rolled back.  Afterwards they belong to its parent.
+ *
+ * This is for procedural languages in which a cursor stays open when they roll
+ * back to a savepoint.  It reads the remaining rows of the cursors, as for a
+ * cursor WITH HOLD.  A cursor that locks or changes rows can't be kept: the
+ * locks and changes go away.  That's an error if it drives a loop, otherwise
+ * the cursor gets closed.
+ */
+void
+HoldSubXactPortals(SubTransactionId subid, SubTransactionId parentSubid,
+				   int parentLevel)
+{
+	HASH_SEQ_STATUS status;
+	PortalHashEnt *hentry;
+
+	hash_seq_init(&status, PortalHashTable);
+
+	while ((hentry = (PortalHashEnt *) hash_seq_search(&status)) != NULL)
+	{
+		Portal		portal = hentry->portal;
+
+		if (portal->createSubid < subid || portal->status != PORTAL_READY)
+			continue;
+
+		if (portal->strategy != PORTAL_ONE_SELECT ||
+			linitial_node(PlannedStmt, portal->stmts)->rowMarks != NIL)
+		{
+			if (portal->portalPinned)
+				ereport(ERROR,
+						(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+						 errmsg("cannot roll back to a savepoint inside a cursor loop that is not read-only and was started after the savepoint")));
+			continue;
+		}
+
+		if (portal->holdStore == NULL)
+			HoldPortal(portal);
+
+		portal->createSubid = parentSubid;
+		portal->activeSubid = parentSubid;
+		portal->createLevel = parentLevel;
+
+		/*
+		 * Restart the iteration, because we could have run user-defined code
+		 * that dropped the next portal in the hash chain.
+		 */
+		hash_seq_term(&status);
+		hash_seq_init(&status, PortalHashTable);
+	}
 }

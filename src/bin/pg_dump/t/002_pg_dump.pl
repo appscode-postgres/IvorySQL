@@ -43,7 +43,7 @@ my $tempdir = PostgreSQL::Test::Utils::tempdir;
 # database and then pg_dump *that* database (or something along
 # those lines) to validate that part of the process.
 
-my $supports_icu = ($ENV{with_icu} eq 'yes');
+my $supports_icu  = ($ENV{with_icu} eq 'yes');
 my $supports_gzip = check_pg_config("#define HAVE_LIBZ 1");
 
 my %pgdump_runs = (
@@ -68,7 +68,6 @@ my %pgdump_runs = (
 			"$tempdir/binary_upgrade.dump",
 		],
 	},
-
 	clean => {
 		dump_cmd => [
 			'pg_dump', '--no-sync',
@@ -687,8 +686,8 @@ my %pgdump_runs = (
 
 # Tests which target the 'dump_test' schema, specifically.
 my %dump_test_schema_runs = (
-	only_dump_test_schema => 1,
-	only_dump_measurement => 1,
+	only_dump_test_schema  => 1,
+	only_dump_measurement  => 1,
 	test_schema_plus_large_objects => 1,);
 
 # Tests which are considered 'full' dumps by pg_dump, but there
@@ -700,9 +699,9 @@ my %full_runs = (
 	createdb => 1,
 	defaults => 1,
 	exclude_dump_test_schema => 1,
-	exclude_test_table => 1,
-	exclude_test_table_data => 1,
-	exclude_measurement => 1,
+	exclude_test_table       => 1,
+	exclude_test_table_data  => 1,
+	exclude_measurement      => 1,
 	exclude_measurement_data => 1,
 	no_toast_compression => 1,
 	no_large_objects => 1,
@@ -732,7 +731,7 @@ my %tests = (
 
 	'ALTER DEFAULT PRIVILEGES FOR ROLE regress_dump_test_role GRANT' => {
 		create_order => 14,
-		create_sql => 'ALTER DEFAULT PRIVILEGES
+		create_sql   => 'ALTER DEFAULT PRIVILEGES
 					   FOR ROLE regress_dump_test_role IN SCHEMA dump_test
 					   GRANT SELECT ON TABLES TO regress_dump_test_role;',
 		regexp => qr/^
@@ -744,15 +743,15 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_post_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			no_privs => 1,
-			only_dump_measurement => 1,
+			no_privs                 => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'ALTER DEFAULT PRIVILEGES FOR ROLE regress_dump_test_role GRANT EXECUTE ON FUNCTIONS'
 	  => {
 		create_order => 15,
-		create_sql => 'ALTER DEFAULT PRIVILEGES
+		create_sql   => 'ALTER DEFAULT PRIVILEGES
 					   FOR ROLE regress_dump_test_role IN SCHEMA dump_test
 					   GRANT EXECUTE ON FUNCTIONS TO regress_dump_test_role;',
 		regexp => qr/^
@@ -764,14 +763,14 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_post_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			no_privs => 1,
-			only_dump_measurement => 1,
+			no_privs                 => 1,
+			only_dump_measurement    => 1,
 		},
 	  },
 
 	'ALTER DEFAULT PRIVILEGES FOR ROLE regress_dump_test_role REVOKE' => {
 		create_order => 55,
-		create_sql => 'ALTER DEFAULT PRIVILEGES
+		create_sql   => 'ALTER DEFAULT PRIVILEGES
 					   FOR ROLE regress_dump_test_role
 					   REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;',
 		regexp => qr/^
@@ -786,7 +785,7 @@ my %tests = (
 	'ALTER DEFAULT PRIVILEGES FOR ROLE regress_dump_test_role REVOKE SELECT'
 	  => {
 		create_order => 56,
-		create_sql => 'ALTER DEFAULT PRIVILEGES
+		create_sql   => 'ALTER DEFAULT PRIVILEGES
 					   FOR ROLE regress_dump_test_role
 					   REVOKE SELECT ON TABLES FROM regress_dump_test_role;',
 		regexp => qr/^
@@ -808,15 +807,15 @@ my %tests = (
 			\QNOREPLICATION NOBYPASSRLS;\E
 			/xm,
 		like => {
-			pg_dumpall_dbprivs => 1,
-			pg_dumpall_globals => 1,
+			pg_dumpall_dbprivs       => 1,
+			pg_dumpall_globals       => 1,
 			pg_dumpall_globals_clean => 1,
-			pg_dumpall_exclude => 1,
+			pg_dumpall_exclude       => 1,
 		},
 	},
 
 	'ALTER COLLATION test0 OWNER TO' => {
-		regexp => qr/^\QALTER COLLATION public.test0 OWNER TO \E.+;/m,
+		regexp    => qr/^\QALTER COLLATION public.test0 OWNER TO \E.+;/m,
 		collation => 1,
 		like => { %full_runs, section_pre_data => 1, },
 		unlike => { no_owner => 1, },
@@ -824,13 +823,13 @@ my %tests = (
 
 	'ALTER FOREIGN DATA WRAPPER dummy OWNER TO' => {
 		regexp => qr/^ALTER FOREIGN DATA WRAPPER dummy OWNER TO .+;/m,
-		like => { %full_runs, section_pre_data => 1, },
+		like   => { %full_runs, section_pre_data => 1, },
 		unlike => { no_owner => 1, },
 	},
 
 	'ALTER SERVER s1 OWNER TO' => {
 		regexp => qr/^ALTER SERVER s1 OWNER TO .+;/m,
-		like => { %full_runs, section_pre_data => 1, },
+		like   => { %full_runs, section_pre_data => 1, },
 		unlike => { no_owner => 1, },
 	},
 
@@ -843,8 +842,8 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			no_owner => 1,
-			only_dump_measurement => 1,
+			no_owner                 => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -857,8 +856,8 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			no_owner => 1,
-			only_dump_measurement => 1,
+			no_owner                 => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -893,7 +892,7 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -906,20 +905,20 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			no_owner => 1,
-			only_dump_measurement => 1,
+			no_owner                 => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'ALTER PUBLICATION pub1 OWNER TO' => {
 		regexp => qr/^ALTER PUBLICATION pub1 OWNER TO .+;/m,
-		like => { %full_runs, section_post_data => 1, },
+		like   => { %full_runs, section_post_data => 1, },
 		unlike => { no_owner => 1, },
 	},
 
 	'ALTER LARGE OBJECT ... OWNER TO' => {
 		regexp => qr/^ALTER LARGE OBJECT \d+ OWNER TO .+;/m,
-		like => {
+		like   => {
 			%full_runs,
 			column_inserts => 1,
 			data_only => 1,
@@ -931,14 +930,14 @@ my %tests = (
 		unlike => {
 			binary_upgrade => 1,
 			no_large_objects => 1,
-			no_owner => 1,
+			no_owner    => 1,
 			schema_only => 1,
 		},
 	},
 
 	'ALTER PROCEDURAL LANGUAGE pltestlang OWNER TO' => {
 		regexp => qr/^ALTER PROCEDURAL LANGUAGE pltestlang OWNER TO .+;/m,
-		like => { %full_runs, section_pre_data => 1, },
+		like   => { %full_runs, section_pre_data => 1, },
 		unlike => { no_owner => 1, },
 	},
 
@@ -948,16 +947,16 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			no_owner => 1,
-			only_dump_measurement => 1,
+			no_owner                 => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'ALTER SCHEMA dump_test_second_schema OWNER TO' => {
 		regexp => qr/^ALTER SCHEMA dump_test_second_schema OWNER TO .+;/m,
-		like => {
+		like   => {
 			%full_runs,
-			role => 1,
+			role             => 1,
 			section_pre_data => 1,
 		},
 		unlike => { no_owner => 1, },
@@ -968,14 +967,14 @@ my %tests = (
 		create_sql =>
 		  'ALTER SCHEMA public OWNER TO "regress_quoted  \"" role";',
 		regexp => qr/^ALTER SCHEMA public OWNER TO .+;/m,
-		like => {
+		like   => {
 			%full_runs, section_pre_data => 1,
 		},
 		unlike => { no_owner => 1, },
 	},
 
 	'ALTER SCHEMA public OWNER TO (w/o ACL changes)' => {
-		database => 'regress_public_owner',
+		database     => 'regress_public_owner',
 		create_order => 100,
 		create_sql =>
 		  'ALTER SCHEMA public OWNER TO "regress_quoted  \"" role";',
@@ -991,12 +990,12 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_pre_data => 1,
+			section_pre_data     => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			exclude_test_table => 1,
-			only_dump_measurement => 1,
+			exclude_test_table       => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -1009,12 +1008,12 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_post_data => 1,
+			section_post_data    => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			exclude_test_table => 1,
-			only_dump_measurement => 1,
+			exclude_test_table       => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -1195,7 +1194,7 @@ my %tests = (
 
 	'ALTER TABLE (partitioned) ADD CONSTRAINT ... FOREIGN KEY' => {
 		create_order => 4,
-		create_sql => 'CREATE TABLE dump_test.test_table_fk (
+		create_sql   => 'CREATE TABLE dump_test.test_table_fk (
 							col1 int references dump_test.test_table)
 							PARTITION BY RANGE (col1);
 							CREATE TABLE dump_test.test_table_fk_1
@@ -1209,7 +1208,7 @@ my %tests = (
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -1224,12 +1223,12 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_pre_data => 1,
+			section_pre_data     => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			exclude_test_table => 1,
-			only_dump_measurement => 1,
+			exclude_test_table       => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -1244,12 +1243,12 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_pre_data => 1,
+			section_pre_data     => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			exclude_test_table => 1,
-			only_dump_measurement => 1,
+			exclude_test_table       => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -1264,12 +1263,12 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_pre_data => 1,
+			section_pre_data     => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			exclude_test_table => 1,
-			only_dump_measurement => 1,
+			exclude_test_table       => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -1284,12 +1283,12 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_pre_data => 1,
+			section_pre_data     => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			exclude_test_table => 1,
-			only_dump_measurement => 1,
+			exclude_test_table       => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -1301,9 +1300,9 @@ my %tests = (
 			/xm,
 		like => {
 			%full_runs,
-			role => 1,
+			role             => 1,
 			section_pre_data => 1,
-			binary_upgrade => 1,
+			binary_upgrade   => 1,
 			only_dump_measurement => 1,
 		},
 		unlike => {
@@ -1322,12 +1321,12 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_post_data => 1,
+			section_post_data    => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			exclude_test_table => 1,
-			only_dump_measurement => 1,
+			exclude_test_table       => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -1351,29 +1350,29 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'ALTER TABLE test_table OWNER TO' => {
 		regexp => qr/^\QALTER TABLE dump_test.test_table OWNER TO \E.+;/m,
-		like => {
+		like   => {
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_pre_data => 1,
+			section_pre_data     => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			exclude_test_table => 1,
-			only_dump_measurement => 1,
-			no_owner => 1,
+			exclude_test_table       => 1,
+			only_dump_measurement    => 1,
+			no_owner                 => 1,
 		},
 	},
 
 	'ALTER TABLE test_table ENABLE ROW LEVEL SECURITY' => {
 		create_order => 23,
-		create_sql => 'ALTER TABLE dump_test.test_table
+		create_sql   => 'ALTER TABLE dump_test.test_table
 					   ENABLE ROW LEVEL SECURITY;',
 		regexp =>
 		  qr/^\QALTER TABLE dump_test.test_table ENABLE ROW LEVEL SECURITY;\E/m,
@@ -1381,7 +1380,7 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_post_data => 1,
+			section_post_data    => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
@@ -1399,8 +1398,8 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			no_owner => 1,
-			only_dump_measurement => 1,
+			no_owner                 => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -1414,8 +1413,8 @@ my %tests = (
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			no_owner => 1,
-			exclude_measurement => 1,
+			no_owner                 => 1,
+			exclude_measurement      => 1,
 		},
 	},
 
@@ -1424,7 +1423,7 @@ my %tests = (
 		  qr/^\QALTER TABLE dump_test_second_schema.measurement_y2006m2 OWNER TO \E.+;/m,
 		like => {
 			%full_runs,
-			role => 1,
+			role             => 1,
 			section_pre_data => 1,
 			only_dump_measurement => 1,
 		},
@@ -1441,8 +1440,8 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			no_owner => 1,
-			only_dump_measurement => 1,
+			no_owner                 => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -1453,8 +1452,8 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			no_owner => 1,
-			only_dump_measurement => 1,
+			no_owner                 => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -1475,7 +1474,7 @@ my %tests = (
 		create_sql =>
 		  'SELECT pg_catalog.lo_from_bytea(0, \'\\x310a320a330a340a350a360a370a380a390a\');',
 		regexp => qr/^SELECT pg_catalog\.lo_create\('\d+'\);/m,
-		like => {
+		like   => {
 			%full_runs,
 			column_inserts => 1,
 			data_only => 1,
@@ -1515,12 +1514,13 @@ my %tests = (
 	},
 
 	'LO create (with no data)' => {
-		create_sql => 'SELECT pg_catalog.lo_create(0);',
+		create_sql =>
+		  'SELECT pg_catalog.lo_create(0);',
 		regexp => qr/^
 			\QSELECT pg_catalog.lo_open\E \('\d+',\ \d+\);\n
 			\QSELECT pg_catalog.lo_close(0);\E
 			/xm,
-		like => {
+		like   => {
 			%full_runs,
 			column_inserts => 1,
 			data_only => 1,
@@ -1560,16 +1560,16 @@ my %tests = (
 	},
 
 	'COMMENT ON SCHEMA public IS NULL' => {
-		database => 'regress_public_owner',
+		database     => 'regress_public_owner',
 		create_order => 100,
-		create_sql => 'COMMENT ON SCHEMA public IS NULL;',
-		regexp => qr/^COMMENT ON SCHEMA public IS '';/m,
-		like => { defaults_public_owner => 1 },
+		create_sql   => 'COMMENT ON SCHEMA public IS NULL;',
+		regexp       => qr/^COMMENT ON SCHEMA public IS '';/m,
+		like         => { defaults_public_owner => 1 },
 	},
 
 	'COMMENT ON TABLE dump_test.test_table' => {
 		create_order => 36,
-		create_sql => 'COMMENT ON TABLE dump_test.test_table
+		create_sql   => 'COMMENT ON TABLE dump_test.test_table
 					   IS \'comment on table\';',
 		regexp =>
 		  qr/^\QCOMMENT ON TABLE dump_test.test_table IS 'comment on table';\E/m,
@@ -1577,18 +1577,18 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_pre_data => 1,
+			section_pre_data     => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			exclude_test_table => 1,
-			only_dump_measurement => 1,
+			exclude_test_table       => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'COMMENT ON COLUMN dump_test.test_table.col1' => {
 		create_order => 36,
-		create_sql => 'COMMENT ON COLUMN dump_test.test_table.col1
+		create_sql   => 'COMMENT ON COLUMN dump_test.test_table.col1
 					   IS \'comment on column\';',
 		regexp => qr/^
 			\QCOMMENT ON COLUMN dump_test.test_table.col1 IS 'comment on column';\E
@@ -1597,18 +1597,18 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_pre_data => 1,
+			section_pre_data     => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			exclude_test_table => 1,
-			only_dump_measurement => 1,
+			exclude_test_table       => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'COMMENT ON COLUMN dump_test.composite.f1' => {
 		create_order => 44,
-		create_sql => 'COMMENT ON COLUMN dump_test.composite.f1
+		create_sql   => 'COMMENT ON COLUMN dump_test.composite.f1
 					   IS \'comment on column of type\';',
 		regexp => qr/^
 			\QCOMMENT ON COLUMN dump_test.composite.f1 IS 'comment on column of type';\E
@@ -1617,13 +1617,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'COMMENT ON COLUMN dump_test.test_second_table.col1' => {
 		create_order => 63,
-		create_sql => 'COMMENT ON COLUMN dump_test.test_second_table.col1
+		create_sql   => 'COMMENT ON COLUMN dump_test.test_second_table.col1
 					   IS \'comment on column col1\';',
 		regexp => qr/^
 			\QCOMMENT ON COLUMN dump_test.test_second_table.col1 IS 'comment on column col1';\E
@@ -1632,13 +1632,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'COMMENT ON COLUMN dump_test.test_second_table.col2' => {
 		create_order => 64,
-		create_sql => 'COMMENT ON COLUMN dump_test.test_second_table.col2
+		create_sql   => 'COMMENT ON COLUMN dump_test.test_second_table.col2
 					   IS \'comment on column col2\';',
 		regexp => qr/^
 			\QCOMMENT ON COLUMN dump_test.test_second_table.col2 IS 'comment on column col2';\E
@@ -1647,13 +1647,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'COMMENT ON CONVERSION dump_test.test_conversion' => {
 		create_order => 79,
-		create_sql => 'COMMENT ON CONVERSION dump_test.test_conversion
+		create_sql   => 'COMMENT ON CONVERSION dump_test.test_conversion
 					   IS \'comment on test conversion\';',
 		regexp =>
 		  qr/^\QCOMMENT ON CONVERSION dump_test.test_conversion IS 'comment on test conversion';\E/m,
@@ -1661,23 +1661,23 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'COMMENT ON COLLATION test0' => {
 		create_order => 77,
-		create_sql => 'COMMENT ON COLLATION test0
+		create_sql   => 'COMMENT ON COLLATION test0
 					   IS \'comment on test0 collation\';',
 		regexp =>
 		  qr/^\QCOMMENT ON COLLATION public.test0 IS 'comment on test0 collation';\E/m,
 		collation => 1,
-		like => { %full_runs, section_pre_data => 1, },
+		like      => { %full_runs, section_pre_data => 1, },
 	},
 
 	'COMMENT ON LARGE OBJECT ...' => {
 		create_order => 65,
-		create_sql => 'DO $$
+		create_sql   => 'DO $$
 						 DECLARE myoid oid;
 						 BEGIN
 							SELECT loid FROM pg_largeobject INTO myoid;
@@ -1725,7 +1725,7 @@ my %tests = (
 
 	'COMMENT ON PUBLICATION pub1' => {
 		create_order => 55,
-		create_sql => 'COMMENT ON PUBLICATION pub1
+		create_sql   => 'COMMENT ON PUBLICATION pub1
 					   IS \'comment on publication\';',
 		regexp =>
 		  qr/^COMMENT ON PUBLICATION pub1 IS 'comment on publication';/m,
@@ -1734,7 +1734,7 @@ my %tests = (
 
 	'COMMENT ON SUBSCRIPTION sub1' => {
 		create_order => 55,
-		create_sql => 'COMMENT ON SUBSCRIPTION sub1
+		create_sql   => 'COMMENT ON SUBSCRIPTION sub1
 					   IS \'comment on subscription\';',
 		regexp =>
 		  qr/^COMMENT ON SUBSCRIPTION sub1 IS 'comment on subscription';/m,
@@ -1756,7 +1756,7 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -1771,13 +1771,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'COMMENT ON TEXT SEARCH PARSER dump_test.alt_ts_prs1' => {
 		create_order => 84,
-		create_sql => 'COMMENT ON TEXT SEARCH PARSER dump_test.alt_ts_prs1
+		create_sql   => 'COMMENT ON TEXT SEARCH PARSER dump_test.alt_ts_prs1
 					   IS \'comment on text search parser\';',
 		regexp =>
 		  qr/^\QCOMMENT ON TEXT SEARCH PARSER dump_test.alt_ts_prs1 IS 'comment on text search parser';\E/m,
@@ -1785,7 +1785,7 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -1799,13 +1799,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'COMMENT ON TYPE dump_test.planets - ENUM' => {
 		create_order => 68,
-		create_sql => 'COMMENT ON TYPE dump_test.planets
+		create_sql   => 'COMMENT ON TYPE dump_test.planets
 					   IS \'comment on enum type\';',
 		regexp =>
 		  qr/^\QCOMMENT ON TYPE dump_test.planets IS 'comment on enum type';\E/m,
@@ -1813,13 +1813,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'COMMENT ON TYPE dump_test.textrange - RANGE' => {
 		create_order => 69,
-		create_sql => 'COMMENT ON TYPE dump_test.textrange
+		create_sql   => 'COMMENT ON TYPE dump_test.textrange
 					   IS \'comment on range type\';',
 		regexp =>
 		  qr/^\QCOMMENT ON TYPE dump_test.textrange IS 'comment on range type';\E/m,
@@ -1827,13 +1827,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'COMMENT ON TYPE dump_test.int42 - Regular' => {
 		create_order => 70,
-		create_sql => 'COMMENT ON TYPE dump_test.int42
+		create_sql   => 'COMMENT ON TYPE dump_test.int42
 					   IS \'comment on regular type\';',
 		regexp =>
 		  qr/^\QCOMMENT ON TYPE dump_test.int42 IS 'comment on regular type';\E/m,
@@ -1841,13 +1841,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'COMMENT ON TYPE dump_test.undefined - Undefined' => {
 		create_order => 71,
-		create_sql => 'COMMENT ON TYPE dump_test.undefined
+		create_sql   => 'COMMENT ON TYPE dump_test.undefined
 					   IS \'comment on undefined type\';',
 		regexp =>
 		  qr/^\QCOMMENT ON TYPE dump_test.undefined IS 'comment on undefined type';\E/m,
@@ -1855,13 +1855,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'COPY test_table' => {
 		create_order => 4,
-		create_sql => 'INSERT INTO dump_test.test_table (col1) '
+		create_sql   => 'INSERT INTO dump_test.test_table (col1) '
 		  . 'SELECT generate_series FROM generate_series(1,9);',
 		regexp => qr/^
 			\QCOPY dump_test.test_table (col1, col2, col3, col4) FROM stdin;\E
@@ -1873,10 +1873,10 @@ my %tests = (
 			data_only => 1,
 			no_schema => 1,
 			only_dump_test_table => 1,
-			section_data => 1,
+			section_data         => 1,
 		},
 		unlike => {
-			binary_upgrade => 1,
+			binary_upgrade           => 1,
 			exclude_dump_test_schema => 1,
 			exclude_test_table => 1,
 			exclude_test_table_data => 1,
@@ -1896,14 +1896,14 @@ my %tests = (
 		like => {
 			%full_runs,
 			%dump_test_schema_runs,
-			data_only => 1,
-			exclude_test_table => 1,
+			data_only               => 1,
+			exclude_test_table      => 1,
 			exclude_test_table_data => 1,
 			no_schema => 1,
 			section_data => 1,
 		},
 		unlike => {
-			binary_upgrade => 1,
+			binary_upgrade           => 1,
 			exclude_dump_test_schema => 1,
 			schema_only => 1,
 			only_dump_measurement => 1,
@@ -1943,7 +1943,7 @@ my %tests = (
 			section_data => 1,
 		},
 		unlike => {
-			binary_upgrade => 1,
+			binary_upgrade           => 1,
 			exclude_dump_test_schema => 1,
 			schema_only => 1,
 			only_dump_measurement => 1,
@@ -1966,7 +1966,7 @@ my %tests = (
 			section_data => 1,
 		},
 		unlike => {
-			binary_upgrade => 1,
+			binary_upgrade           => 1,
 			exclude_dump_test_schema => 1,
 			schema_only => 1,
 			only_dump_measurement => 1,
@@ -1990,7 +1990,7 @@ my %tests = (
 			section_data => 1,
 		},
 		unlike => {
-			binary_upgrade => 1,
+			binary_upgrade           => 1,
 			exclude_dump_test_schema => 1,
 			schema_only => 1,
 			only_dump_measurement => 1,
@@ -2013,7 +2013,7 @@ my %tests = (
 			section_data => 1,
 		},
 		unlike => {
-			binary_upgrade => 1,
+			binary_upgrade           => 1,
 			exclude_dump_test_schema => 1,
 			schema_only => 1,
 			only_dump_measurement => 1,
@@ -2036,7 +2036,7 @@ my %tests = (
 			section_data => 1,
 		},
 		unlike => {
-			binary_upgrade => 1,
+			binary_upgrade           => 1,
 			exclude_dump_test_schema => 1,
 			schema_only => 1,
 			only_dump_measurement => 1,
@@ -2102,24 +2102,24 @@ my %tests = (
 
 	'CREATE ROLE regress_dump_test_role' => {
 		create_order => 1,
-		create_sql => 'CREATE ROLE regress_dump_test_role;',
-		regexp => qr/^CREATE ROLE regress_dump_test_role;/m,
-		like => {
-			pg_dumpall_dbprivs => 1,
-			pg_dumpall_exclude => 1,
-			pg_dumpall_globals => 1,
+		create_sql   => 'CREATE ROLE regress_dump_test_role;',
+		regexp       => qr/^CREATE ROLE regress_dump_test_role;/m,
+		like         => {
+			pg_dumpall_dbprivs       => 1,
+			pg_dumpall_exclude       => 1,
+			pg_dumpall_globals       => 1,
 			pg_dumpall_globals_clean => 1,
 		},
 	},
 
 	'CREATE ROLE regress_quoted...' => {
 		create_order => 1,
-		create_sql => 'CREATE ROLE "regress_quoted  \"" role";',
-		regexp => qr/^CREATE ROLE "regress_quoted  \\"" role";/m,
-		like => {
-			pg_dumpall_dbprivs => 1,
-			pg_dumpall_exclude => 1,
-			pg_dumpall_globals => 1,
+		create_sql   => 'CREATE ROLE "regress_quoted  \"" role";',
+		regexp       => qr/^CREATE ROLE "regress_quoted  \\"" role";/m,
+		like         => {
+			pg_dumpall_dbprivs       => 1,
+			pg_dumpall_exclude       => 1,
+			pg_dumpall_globals       => 1,
 			pg_dumpall_globals_clean => 1,
 		},
 	},
@@ -2178,21 +2178,20 @@ my %tests = (
 
 	'CREATE COLLATION test0 FROM "C"' => {
 		create_order => 76,
-		create_sql => 'CREATE COLLATION test0 FROM "C";',
+		create_sql   => 'CREATE COLLATION test0 FROM "C";',
 		regexp =>
 		  qr/CREATE COLLATION public.test0 \(provider = libc, locale = 'C'(, version = '[^']*')?\);/m,
 		collation => 1,
-		like => { %full_runs, section_pre_data => 1, },
+		like      => { %full_runs, section_pre_data => 1, },
 	},
 
 	'CREATE COLLATION icu_collation' => {
 		create_order => 76,
-		create_sql =>
-		  "CREATE COLLATION icu_collation (PROVIDER = icu, LOCALE = 'en-US-u-va-posix');",
+		create_sql   => "CREATE COLLATION icu_collation (PROVIDER = icu, LOCALE = 'en-US-u-va-posix');",
 		regexp =>
 		  qr/CREATE COLLATION public.icu_collation \(provider = icu, locale = 'en-US-u-va-posix'(, version = '[^']*')?\);/m,
 		icu => 1,
-		like => { %full_runs, section_pre_data => 1, },
+		like      => { %full_runs, section_pre_data => 1, },
 	},
 
 	'CREATE CAST FOR timestamptz' => {
@@ -2241,8 +2240,8 @@ my %tests = (
 
 	'CREATE DATABASE dump_test' => {
 		create_order => 47,
-		create_sql => 'CREATE DATABASE dump_test;',
-		regexp => qr/^
+		create_sql   => 'CREATE DATABASE dump_test;',
+		regexp       => qr/^
 			\QCREATE DATABASE dump_test WITH TEMPLATE = template0 \E
 			.+;/xm,
 		like => { pg_dumpall_dbprivs => 1, },
@@ -2269,7 +2268,7 @@ my %tests = (
 
 	'CREATE AGGREGATE dump_test.newavg' => {
 		create_order => 25,
-		create_sql => 'CREATE AGGREGATE dump_test.newavg (
+		create_sql   => 'CREATE AGGREGATE dump_test.newavg (
 						  sfunc = int4_avg_accum,
 						  basetype = int4,
 						  stype = _int8,
@@ -2289,11 +2288,11 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			exclude_test_table => 1,
-			section_pre_data => 1,
+			section_pre_data   => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -2307,13 +2306,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE DOMAIN dump_test.us_postal_code' => {
 		create_order => 29,
-		create_sql => 'CREATE DOMAIN dump_test.us_postal_code AS TEXT
+		create_sql   => 'CREATE DOMAIN dump_test.us_postal_code AS TEXT
 		               COLLATE "C"
 					   DEFAULT \'10014\'
 					   CONSTRAINT nn NOT NULL
@@ -2334,7 +2333,7 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -2364,7 +2363,7 @@ my %tests = (
 
 	'CREATE FUNCTION dump_test.pltestlang_call_handler' => {
 		create_order => 17,
-		create_sql => 'CREATE FUNCTION dump_test.pltestlang_call_handler()
+		create_sql   => 'CREATE FUNCTION dump_test.pltestlang_call_handler()
 					   RETURNS LANGUAGE_HANDLER AS \'$libdir/plpgsql\',
 					   \'plpgsql_call_handler\' LANGUAGE C;',
 		regexp => qr/^
@@ -2378,13 +2377,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE FUNCTION dump_test.trigger_func' => {
 		create_order => 30,
-		create_sql => 'CREATE FUNCTION dump_test.trigger_func()
+		create_sql   => 'CREATE FUNCTION dump_test.trigger_func()
 					   RETURNS trigger LANGUAGE plpgsql
 					   AS $$ BEGIN RETURN NULL; END;$$;',
 		regexp => qr/^
@@ -2397,13 +2396,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE FUNCTION dump_test.event_trigger_func' => {
 		create_order => 32,
-		create_sql => 'CREATE FUNCTION dump_test.event_trigger_func()
+		create_sql   => 'CREATE FUNCTION dump_test.event_trigger_func()
 					   RETURNS event_trigger LANGUAGE plpgsql
 					   AS $$ BEGIN RETURN; END;$$;',
 		regexp => qr/^
@@ -2416,7 +2415,7 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -2431,13 +2430,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE OPERATOR CLASS dump_test.op_class' => {
 		create_order => 74,
-		create_sql => 'CREATE OPERATOR CLASS dump_test.op_class
+		create_sql   => 'CREATE OPERATOR CLASS dump_test.op_class
 		                 FOR TYPE bigint USING btree FAMILY dump_test.op_family
 						 AS STORAGE bigint,
 						 OPERATOR 1 <(bigint,bigint),
@@ -2464,14 +2463,14 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	# verify that a custom operator/opclass/range type is dumped in right order
 	'CREATE OPERATOR CLASS dump_test.op_class_custom' => {
 		create_order => 74,
-		create_sql => 'CREATE OPERATOR dump_test.~~ (
+		create_sql   => 'CREATE OPERATOR dump_test.~~ (
 							 PROCEDURE = int4eq,
 							 LEFTARG = int,
 							 RIGHTARG = int);
@@ -2503,7 +2502,7 @@ my %tests = (
 
 	'CREATE OPERATOR CLASS dump_test.op_class_empty' => {
 		create_order => 89,
-		create_sql => 'CREATE OPERATOR CLASS dump_test.op_class_empty
+		create_sql   => 'CREATE OPERATOR CLASS dump_test.op_class_empty
 		                 FOR TYPE bigint USING btree FAMILY dump_test.op_family
 						 AS STORAGE bigint;',
 		regexp => qr/^
@@ -2515,13 +2514,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE EVENT TRIGGER test_event_trigger' => {
 		create_order => 33,
-		create_sql => 'CREATE EVENT TRIGGER test_event_trigger
+		create_sql   => 'CREATE EVENT TRIGGER test_event_trigger
 					   ON ddl_command_start
 					   EXECUTE FUNCTION dump_test.event_trigger_func();',
 		regexp => qr/^
@@ -2534,7 +2533,7 @@ my %tests = (
 
 	'CREATE TRIGGER test_trigger' => {
 		create_order => 31,
-		create_sql => 'CREATE TRIGGER test_trigger
+		create_sql   => 'CREATE TRIGGER test_trigger
 					   BEFORE INSERT ON dump_test.test_table
 					   FOR EACH ROW WHEN (NEW.col1 > 10)
 					   EXECUTE FUNCTION dump_test.trigger_func();',
@@ -2547,18 +2546,18 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_post_data => 1,
+			section_post_data    => 1,
 		},
 		unlike => {
-			exclude_test_table => 1,
+			exclude_test_table       => 1,
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TYPE dump_test.planets AS ENUM' => {
 		create_order => 37,
-		create_sql => 'CREATE TYPE dump_test.planets
+		create_sql   => 'CREATE TYPE dump_test.planets
 					   AS ENUM ( \'venus\', \'earth\', \'mars\' );',
 		regexp => qr/^
 			\QCREATE TYPE dump_test.planets AS ENUM (\E
@@ -2569,9 +2568,9 @@ my %tests = (
 		like =>
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
-			binary_upgrade => 1,
+			binary_upgrade           => 1,
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -2664,7 +2663,7 @@ my %tests = (
 
 	'CREATE TYPE dump_test.textrange AS RANGE' => {
 		create_order => 38,
-		create_sql => 'CREATE TYPE dump_test.textrange
+		create_sql   => 'CREATE TYPE dump_test.textrange
 					   AS RANGE (subtype=text, collation="C");',
 		regexp => qr/^
 			\QCREATE TYPE dump_test.textrange AS RANGE (\E
@@ -2676,19 +2675,19 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TYPE dump_test.int42' => {
 		create_order => 39,
-		create_sql => 'CREATE TYPE dump_test.int42;',
-		regexp => qr/^\QCREATE TYPE dump_test.int42;\E/m,
+		create_sql   => 'CREATE TYPE dump_test.int42;',
+		regexp       => qr/^\QCREATE TYPE dump_test.int42;\E/m,
 		like =>
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -2703,7 +2702,7 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -2771,7 +2770,7 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -2786,13 +2785,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TEXT SEARCH PARSER dump_test.alt_ts_prs1' => {
 		create_order => 82,
-		create_sql => 'CREATE TEXT SEARCH PARSER dump_test.alt_ts_prs1
+		create_sql   => 'CREATE TEXT SEARCH PARSER dump_test.alt_ts_prs1
 		(start = prsd_start, gettoken = prsd_nexttoken, end = prsd_end, lextypes = prsd_lextype);',
 		regexp => qr/^
 			\QCREATE TEXT SEARCH PARSER dump_test.alt_ts_prs1 (\E\n
@@ -2805,7 +2804,7 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -2821,13 +2820,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE FUNCTION dump_test.int42_in' => {
 		create_order => 40,
-		create_sql => 'CREATE FUNCTION dump_test.int42_in(cstring)
+		create_sql   => 'CREATE FUNCTION dump_test.int42_in(cstring)
 					   RETURNS dump_test.int42 AS \'int4in\'
 					   LANGUAGE internal STRICT IMMUTABLE;',
 		regexp => qr/^
@@ -2839,13 +2838,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE FUNCTION dump_test.int42_out' => {
 		create_order => 41,
-		create_sql => 'CREATE FUNCTION dump_test.int42_out(dump_test.int42)
+		create_sql   => 'CREATE FUNCTION dump_test.int42_out(dump_test.int42)
 					   RETURNS cstring AS \'int4out\'
 					   LANGUAGE internal STRICT IMMUTABLE;',
 		regexp => qr/^
@@ -2857,7 +2856,7 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -2874,7 +2873,7 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -2901,7 +2900,7 @@ my %tests = (
 
 	'CREATE PROCEDURE dump_test.ptest1' => {
 		create_order => 41,
-		create_sql => 'CREATE PROCEDURE dump_test.ptest1(a int)
+		create_sql   => 'CREATE PROCEDURE dump_test.ptest1(a int)
 					   LANGUAGE SQL AS $$ INSERT INTO dump_test.test_table (col1) VALUES (a) $$;',
 		regexp => qr/^
 			\QCREATE PROCEDURE dump_test.ptest1(IN a integer)\E
@@ -2912,13 +2911,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TYPE dump_test.int42 populated' => {
 		create_order => 42,
-		create_sql => 'CREATE TYPE dump_test.int42 (
+		create_sql   => 'CREATE TYPE dump_test.int42 (
 						   internallength = 4,
 						   input = dump_test.int42_in,
 						   output = dump_test.int42_out,
@@ -2939,13 +2938,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TYPE dump_test.composite' => {
 		create_order => 43,
-		create_sql => 'CREATE TYPE dump_test.composite AS (
+		create_sql   => 'CREATE TYPE dump_test.composite AS (
 						   f1 int,
 						   f2 dump_test.int42
 					   );',
@@ -2959,34 +2958,34 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TYPE dump_test.undefined' => {
 		create_order => 39,
-		create_sql => 'CREATE TYPE dump_test.undefined;',
-		regexp => qr/^\QCREATE TYPE dump_test.undefined;\E/m,
+		create_sql   => 'CREATE TYPE dump_test.undefined;',
+		regexp       => qr/^\QCREATE TYPE dump_test.undefined;\E/m,
 		like =>
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE FOREIGN DATA WRAPPER dummy' => {
 		create_order => 35,
-		create_sql => 'CREATE FOREIGN DATA WRAPPER dummy;',
-		regexp => qr/CREATE FOREIGN DATA WRAPPER dummy;/m,
-		like => { %full_runs, section_pre_data => 1, },
+		create_sql   => 'CREATE FOREIGN DATA WRAPPER dummy;',
+		regexp       => qr/CREATE FOREIGN DATA WRAPPER dummy;/m,
+		like         => { %full_runs, section_pre_data => 1, },
 	},
 
 	'CREATE SERVER s1 FOREIGN DATA WRAPPER dummy' => {
 		create_order => 36,
-		create_sql => 'CREATE SERVER s1 FOREIGN DATA WRAPPER dummy;',
-		regexp => qr/CREATE SERVER s1 FOREIGN DATA WRAPPER dummy;/m,
-		like => { %full_runs, section_pre_data => 1, },
+		create_sql   => 'CREATE SERVER s1 FOREIGN DATA WRAPPER dummy;',
+		regexp       => qr/CREATE SERVER s1 FOREIGN DATA WRAPPER dummy;/m,
+		like         => { %full_runs, section_pre_data => 1, },
 	},
 
 	'CREATE FOREIGN TABLE dump_test.foreign_table SERVER s1' => {
@@ -3007,7 +3006,7 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -3047,7 +3046,7 @@ my %tests = (
 
 	'CREATE LANGUAGE pltestlang' => {
 		create_order => 18,
-		create_sql => 'CREATE LANGUAGE pltestlang
+		create_sql   => 'CREATE LANGUAGE pltestlang
 					   HANDLER dump_test.pltestlang_call_handler;',
 		regexp => qr/^
 			\QCREATE PROCEDURAL LANGUAGE pltestlang \E
@@ -3059,7 +3058,7 @@ my %tests = (
 
 	'CREATE MATERIALIZED VIEW matview' => {
 		create_order => 20,
-		create_sql => 'CREATE MATERIALIZED VIEW dump_test.matview (col1) AS
+		create_sql   => 'CREATE MATERIALIZED VIEW dump_test.matview (col1) AS
 					   SELECT col1 FROM dump_test.test_table;',
 		regexp => qr/^
 			\QCREATE MATERIALIZED VIEW dump_test.matview AS\E
@@ -3071,13 +3070,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE MATERIALIZED VIEW matview_second' => {
 		create_order => 21,
-		create_sql => 'CREATE MATERIALIZED VIEW
+		create_sql   => 'CREATE MATERIALIZED VIEW
 						   dump_test.matview_second (col1) AS
 						   SELECT * FROM dump_test.matview;',
 		regexp => qr/^
@@ -3090,13 +3089,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE MATERIALIZED VIEW matview_third' => {
 		create_order => 58,
-		create_sql => 'CREATE MATERIALIZED VIEW
+		create_sql   => 'CREATE MATERIALIZED VIEW
 						   dump_test.matview_third (col1) AS
 						   SELECT * FROM dump_test.matview_second WITH NO DATA;',
 		regexp => qr/^
@@ -3109,13 +3108,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE MATERIALIZED VIEW matview_fourth' => {
 		create_order => 59,
-		create_sql => 'CREATE MATERIALIZED VIEW
+		create_sql   => 'CREATE MATERIALIZED VIEW
 						   dump_test.matview_fourth (col1) AS
 						   SELECT * FROM dump_test.matview_third WITH NO DATA;',
 		regexp => qr/^
@@ -3128,7 +3127,7 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -3153,7 +3152,7 @@ my %tests = (
 
 	'CREATE POLICY p1 ON test_table' => {
 		create_order => 22,
-		create_sql => 'CREATE POLICY p1 ON dump_test.test_table
+		create_sql   => 'CREATE POLICY p1 ON dump_test.test_table
 						   USING (true)
 						   WITH CHECK (true);',
 		regexp => qr/^
@@ -3164,7 +3163,7 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_post_data => 1,
+			section_post_data    => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
@@ -3177,7 +3176,7 @@ my %tests = (
 
 	'CREATE POLICY p2 ON test_table FOR SELECT' => {
 		create_order => 24,
-		create_sql => 'CREATE POLICY p2 ON dump_test.test_table
+		create_sql   => 'CREATE POLICY p2 ON dump_test.test_table
 						   FOR SELECT TO regress_dump_test_role USING (true);',
 		regexp => qr/^
 			\QCREATE POLICY p2 ON dump_test.test_table FOR SELECT TO regress_dump_test_role \E
@@ -3187,7 +3186,7 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_post_data => 1,
+			section_post_data    => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
@@ -3200,7 +3199,7 @@ my %tests = (
 
 	'CREATE POLICY p3 ON test_table FOR INSERT' => {
 		create_order => 25,
-		create_sql => 'CREATE POLICY p3 ON dump_test.test_table
+		create_sql   => 'CREATE POLICY p3 ON dump_test.test_table
 						   FOR INSERT TO regress_dump_test_role WITH CHECK (true);',
 		regexp => qr/^
 			\QCREATE POLICY p3 ON dump_test.test_table FOR INSERT \E
@@ -3210,7 +3209,7 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_post_data => 1,
+			section_post_data    => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
@@ -3223,7 +3222,7 @@ my %tests = (
 
 	'CREATE POLICY p4 ON test_table FOR UPDATE' => {
 		create_order => 26,
-		create_sql => 'CREATE POLICY p4 ON dump_test.test_table FOR UPDATE
+		create_sql   => 'CREATE POLICY p4 ON dump_test.test_table FOR UPDATE
 						   TO regress_dump_test_role USING (true) WITH CHECK (true);',
 		regexp => qr/^
 			\QCREATE POLICY p4 ON dump_test.test_table FOR UPDATE TO regress_dump_test_role \E
@@ -3233,7 +3232,7 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_post_data => 1,
+			section_post_data    => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
@@ -3246,7 +3245,7 @@ my %tests = (
 
 	'CREATE POLICY p5 ON test_table FOR DELETE' => {
 		create_order => 27,
-		create_sql => 'CREATE POLICY p5 ON dump_test.test_table
+		create_sql   => 'CREATE POLICY p5 ON dump_test.test_table
 						   FOR DELETE TO regress_dump_test_role USING (true);',
 		regexp => qr/^
 			\QCREATE POLICY p5 ON dump_test.test_table FOR DELETE \E
@@ -3256,7 +3255,7 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_post_data => 1,
+			section_post_data    => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
@@ -3279,7 +3278,7 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_post_data => 1,
+			section_post_data    => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
@@ -3315,8 +3314,8 @@ my %tests = (
 
 	'CREATE PUBLICATION pub1' => {
 		create_order => 50,
-		create_sql => 'CREATE PUBLICATION pub1;',
-		regexp => qr/^
+		create_sql   => 'CREATE PUBLICATION pub1;',
+		regexp       => qr/^
 			\QCREATE PUBLICATION pub1 WITH (publish = 'insert, update, delete, truncate');\E
 			/xm,
 		like => { %full_runs, section_post_data => 1, },
@@ -3324,7 +3323,7 @@ my %tests = (
 
 	'CREATE PUBLICATION pub2' => {
 		create_order => 50,
-		create_sql => 'CREATE PUBLICATION pub2
+		create_sql   => 'CREATE PUBLICATION pub2
 						 FOR ALL TABLES
 						 WITH (publish = \'\');',
 		regexp => qr/^
@@ -3335,8 +3334,8 @@ my %tests = (
 
 	'CREATE PUBLICATION pub3' => {
 		create_order => 50,
-		create_sql => 'CREATE PUBLICATION pub3;',
-		regexp => qr/^
+		create_sql   => 'CREATE PUBLICATION pub3;',
+		regexp       => qr/^
 			\QCREATE PUBLICATION pub3 WITH (publish = 'insert, update, delete, truncate');\E
 			/xm,
 		like => { %full_runs, section_post_data => 1, },
@@ -3344,8 +3343,8 @@ my %tests = (
 
 	'CREATE PUBLICATION pub4' => {
 		create_order => 50,
-		create_sql => 'CREATE PUBLICATION pub4;',
-		regexp => qr/^
+		create_sql   => 'CREATE PUBLICATION pub4;',
+		regexp       => qr/^
 			\QCREATE PUBLICATION pub4 WITH (publish = 'insert, update, delete, truncate');\E
 			/xm,
 		like => { %full_runs, section_post_data => 1, },
@@ -3414,7 +3413,7 @@ my %tests = (
 
 	'CREATE SUBSCRIPTION sub1' => {
 		create_order => 50,
-		create_sql => 'CREATE SUBSCRIPTION sub1
+		create_sql   => 'CREATE SUBSCRIPTION sub1
 						 CONNECTION \'dbname=doesnotexist\' PUBLICATION pub1
 						 WITH (connect = false);',
 		regexp => qr/^
@@ -3429,7 +3428,7 @@ my %tests = (
 
 	'CREATE SUBSCRIPTION sub2' => {
 		create_order => 50,
-		create_sql => 'CREATE SUBSCRIPTION sub2
+		create_sql   => 'CREATE SUBSCRIPTION sub2
 						 CONNECTION \'dbname=doesnotexist\' PUBLICATION pub1
 						 WITH (connect = false, origin = none, streaming = off);',
 		regexp => qr/^
@@ -3444,7 +3443,7 @@ my %tests = (
 
 	'CREATE SUBSCRIPTION sub3' => {
 		create_order => 50,
-		create_sql => 'CREATE SUBSCRIPTION sub3
+		create_sql   => 'CREATE SUBSCRIPTION sub3
 						 CONNECTION \'dbname=doesnotexist\' PUBLICATION pub1
 						 WITH (connect = false, origin = any, streaming = on);',
 		regexp => qr/^
@@ -3529,8 +3528,8 @@ my %tests = (
 	# perform table and schema exclusion via full_runs.
 	'ALTER PUBLICATION pub3 ADD TABLES IN SCHEMA public' => {
 		create_order => 52,
-		create_sql => 'ALTER PUBLICATION pub3 ADD TABLES IN SCHEMA public;',
-		regexp => qr/^
+		create_sql   => 'ALTER PUBLICATION pub3 ADD TABLES IN SCHEMA public;',
+		regexp       => qr/^
 			\QALTER PUBLICATION pub3 ADD TABLES IN SCHEMA public;\E
 			/xm,
 		like => { %full_runs, section_post_data => 1, },
@@ -3585,30 +3584,30 @@ my %tests = (
 
 	'CREATE SCHEMA dump_test' => {
 		create_order => 2,
-		create_sql => 'CREATE SCHEMA dump_test;',
-		regexp => qr/^CREATE SCHEMA dump_test;/m,
+		create_sql   => 'CREATE SCHEMA dump_test;',
+		regexp       => qr/^CREATE SCHEMA dump_test;/m,
 		like =>
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE SCHEMA dump_test_second_schema' => {
 		create_order => 9,
-		create_sql => 'CREATE SCHEMA dump_test_second_schema;',
-		regexp => qr/^CREATE SCHEMA dump_test_second_schema;/m,
-		like => {
+		create_sql   => 'CREATE SCHEMA dump_test_second_schema;',
+		regexp       => qr/^CREATE SCHEMA dump_test_second_schema;/m,
+		like         => {
 			%full_runs,
-			role => 1,
+			role             => 1,
 			section_pre_data => 1,
 		},
 	},
 
 	'CREATE TABLE test_table' => {
 		create_order => 3,
-		create_sql => 'CREATE TABLE dump_test.test_table (
+		create_sql   => 'CREATE TABLE dump_test.test_table (
 						   col1 serial primary key,
 						   col2 text COMPRESSION pglz,
 						   col3 text,
@@ -3632,18 +3631,18 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_pre_data => 1,
+			section_pre_data     => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			exclude_test_table => 1,
-			only_dump_measurement => 1,
+			exclude_test_table       => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TABLE fk_reference_test_table' => {
 		create_order => 21,
-		create_sql => 'CREATE TABLE dump_test.fk_reference_test_table (
+		create_sql   => 'CREATE TABLE dump_test.fk_reference_test_table (
 						   col1 int primary key references dump_test.test_table
 					   );',
 		regexp => qr/^
@@ -3655,13 +3654,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TABLE test_second_table' => {
 		create_order => 6,
-		create_sql => 'CREATE TABLE dump_test.test_second_table (
+		create_sql   => 'CREATE TABLE dump_test.test_second_table (
 						   col1 int,
 						   col2 text
 					   );',
@@ -3675,13 +3674,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TABLE measurement PARTITIONED BY' => {
 		create_order => 90,
-		create_sql => 'CREATE TABLE dump_test.measurement (
+		create_sql   => 'CREATE TABLE dump_test.measurement (
 						city_id serial not null,
 						logdate date not null,
 						peaktemp int CHECK (peaktemp >= -460),
@@ -3706,7 +3705,7 @@ my %tests = (
 			only_dump_measurement => 1,
 		},
 		unlike => {
-			binary_upgrade => 1,
+			binary_upgrade           => 1,
 			exclude_dump_test_schema => 1,
 			exclude_measurement => 1,
 		},
@@ -3733,8 +3732,8 @@ my %tests = (
 		like => {
 			%full_runs,
 			section_pre_data => 1,
-			role => 1,
-			binary_upgrade => 1,
+			role             => 1,
+			binary_upgrade   => 1,
 			only_dump_measurement => 1,
 		},
 		unlike => {
@@ -3744,7 +3743,7 @@ my %tests = (
 
 	'Creation of row-level trigger in partitioned table' => {
 		create_order => 92,
-		create_sql => 'CREATE TRIGGER test_trigger
+		create_sql   => 'CREATE TRIGGER test_trigger
 		   AFTER INSERT ON dump_test.measurement
 		   FOR EACH ROW EXECUTE PROCEDURE dump_test.trigger_func()',
 		regexp => qr/^
@@ -3753,8 +3752,7 @@ my %tests = (
 			\QEXECUTE FUNCTION dump_test.trigger_func();\E
 			/xm,
 		like => {
-			%full_runs, %dump_test_schema_runs,
-			section_post_data => 1,
+			%full_runs, %dump_test_schema_runs, section_post_data => 1,
 			only_dump_measurement => 1,
 		},
 		unlike => {
@@ -3765,8 +3763,7 @@ my %tests = (
 
 	'COPY measurement' => {
 		create_order => 93,
-		create_sql =>
-		  'INSERT INTO dump_test.measurement (city_id, logdate, peaktemp, unitsales) '
+		create_sql   => 'INSERT INTO dump_test.measurement (city_id, logdate, peaktemp, unitsales) '
 		  . "VALUES (1, '2006-02-12', 35, 1);",
 		regexp => qr/^
 			\QCOPY dump_test_second_schema.measurement_y2006m2 (city_id, logdate, peaktemp, unitsales) FROM stdin;\E
@@ -3778,7 +3775,7 @@ my %tests = (
 			data_only => 1,
 			no_schema => 1,
 			only_dump_measurement => 1,
-			section_data => 1,
+			section_data         => 1,
 			only_dump_test_schema => 1,
 			role_parallel => 1,
 			role => 1,
@@ -3789,7 +3786,7 @@ my %tests = (
 			exclude_measurement => 1,
 			only_dump_test_schema => 1,
 			test_schema_plus_large_objects => 1,
-			exclude_measurement => 1,
+			exclude_measurement      => 1,
 			exclude_measurement_data => 1,
 		},
 	},
@@ -3816,8 +3813,8 @@ my %tests = (
 		like => {
 			%full_runs,
 			section_post_data => 1,
-			role => 1,
-			binary_upgrade => 1,
+			role              => 1,
+			binary_upgrade    => 1,
 			only_dump_measurement => 1,
 		},
 		unlike => {
@@ -3832,8 +3829,8 @@ my %tests = (
 		like => {
 			%full_runs,
 			section_post_data => 1,
-			role => 1,
-			binary_upgrade => 1,
+			role              => 1,
+			binary_upgrade    => 1,
 			only_dump_measurement => 1,
 		},
 		unlike => {
@@ -3848,8 +3845,8 @@ my %tests = (
 		like => {
 			%full_runs,
 			section_post_data => 1,
-			role => 1,
-			binary_upgrade => 1,
+			role              => 1,
+			binary_upgrade    => 1,
 			only_dump_measurement => 1,
 		},
 		unlike => {
@@ -3866,12 +3863,12 @@ my %tests = (
 	# Triggers on partitions should not be dropped individually
 	'Triggers on partitions are not dropped' => {
 		regexp => qr/DROP TRIGGER test_trigger.*ON dump_test_second_schema/,
-		like => {}
+		like   => {}
 	},
 
 	'CREATE TABLE test_third_table_generated_cols' => {
 		create_order => 6,
-		create_sql => 'CREATE TABLE dump_test.test_third_table (
+		create_sql   => 'CREATE TABLE dump_test.test_third_table (
 						f1 int, junk int,
 						g1 int generated always as (f1 * 2) stored,
 						"F3" int,
@@ -3897,7 +3894,7 @@ my %tests = (
 
 	'CREATE TABLE test_fourth_table_zero_col' => {
 		create_order => 6,
-		create_sql => 'CREATE TABLE dump_test.test_fourth_table (
+		create_sql   => 'CREATE TABLE dump_test.test_fourth_table (
 					   );',
 		regexp => qr/^
 			\QCREATE TABLE dump_test.test_fourth_table (\E
@@ -3907,13 +3904,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TABLE test_fifth_table' => {
 		create_order => 53,
-		create_sql => 'CREATE TABLE dump_test.test_fifth_table (
+		create_sql   => 'CREATE TABLE dump_test.test_fifth_table (
 							col1 integer,
 							col2 boolean,
 							col3 boolean,
@@ -3933,13 +3930,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TABLE test_sixth_table' => {
 		create_order => 6,
-		create_sql => 'CREATE TABLE dump_test.test_sixth_table (
+		create_sql   => 'CREATE TABLE dump_test.test_sixth_table (
 						   col1 int,
 						   col2 text,
 						   col3 bytea
@@ -3955,13 +3952,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TABLE test_seventh_table' => {
 		create_order => 6,
-		create_sql => 'CREATE TABLE dump_test.test_seventh_table (
+		create_sql   => 'CREATE TABLE dump_test.test_seventh_table (
 						   col1 int,
 						   col2 text,
 						   col3 bytea
@@ -3977,13 +3974,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TABLE test_table_identity' => {
 		create_order => 3,
-		create_sql => 'CREATE TABLE dump_test.test_table_identity (
+		create_sql   => 'CREATE TABLE dump_test.test_table_identity (
 						   col1 int generated always as identity primary key,
 						   col2 text
 					   );',
@@ -4006,13 +4003,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TABLE test_table_generated' => {
 		create_order => 3,
-		create_sql => 'CREATE TABLE dump_test.test_table_generated (
+		create_sql   => 'CREATE TABLE dump_test.test_table_generated (
 						   col1 int primary key,
 						   col2 int generated always as (col1 * 2) stored,
 						   col3 int generated always as (col1 * 3) virtual
@@ -4028,13 +4025,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TABLE test_table_generated_child1 (without local columns)' => {
 		create_order => 4,
-		create_sql => 'CREATE TABLE dump_test.test_table_generated_child1 ()
+		create_sql   => 'CREATE TABLE dump_test.test_table_generated_child1 ()
 						 INHERITS (dump_test.test_table_generated);',
 		regexp => qr/^
 			\QCREATE TABLE dump_test.test_table_generated_child1 (\E\n
@@ -4044,9 +4041,9 @@ my %tests = (
 		like =>
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
-			binary_upgrade => 1,
+			binary_upgrade           => 1,
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -4060,7 +4057,7 @@ my %tests = (
 
 	'CREATE TABLE test_table_generated_child2 (with local columns)' => {
 		create_order => 4,
-		create_sql => 'CREATE TABLE dump_test.test_table_generated_child2 (
+		create_sql   => 'CREATE TABLE dump_test.test_table_generated_child2 (
 						   col1 int,
 						   col2 int
 						 ) INHERITS (dump_test.test_table_generated);',
@@ -4074,15 +4071,15 @@ my %tests = (
 		like =>
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
-			binary_upgrade => 1,
+			binary_upgrade           => 1,
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TABLE table_with_stats' => {
 		create_order => 98,
-		create_sql => 'CREATE TABLE dump_test.table_index_stats (
+		create_sql   => 'CREATE TABLE dump_test.table_index_stats (
 						   col1 int,
 						   col2 int,
 						   col3 int);
@@ -4101,7 +4098,7 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_post_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -4132,7 +4129,7 @@ my %tests = (
 
 	'CREATE TABLE test_inheritance_parent' => {
 		create_order => 90,
-		create_sql => 'CREATE TABLE dump_test.test_inheritance_parent (
+		create_sql   => 'CREATE TABLE dump_test.test_inheritance_parent (
 						   col1 int NOT NULL,
 						   col2 int CHECK (col2 >= 42)
 						 );',
@@ -4147,13 +4144,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE TABLE test_inheritance_child' => {
 		create_order => 91,
-		create_sql => 'CREATE TABLE dump_test.test_inheritance_child (
+		create_sql   => 'CREATE TABLE dump_test.test_inheritance_child (
 						    col1 int NOT NULL,
 						    CONSTRAINT test_inheritance_child CHECK (col2 >= 142857)
 						) INHERITS (dump_test.test_inheritance_parent);',
@@ -4168,9 +4165,9 @@ my %tests = (
 			%full_runs, %dump_test_schema_runs, section_pre_data => 1,
 		},
 		unlike => {
-			binary_upgrade => 1,
+			binary_upgrade           => 1,
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -4192,7 +4189,7 @@ my %tests = (
 
 	'CREATE STATISTICS extended_stats_options' => {
 		create_order => 97,
-		create_sql => 'CREATE STATISTICS dump_test.test_ext_stats_opts
+		create_sql   => 'CREATE STATISTICS dump_test.test_ext_stats_opts
 							(ndistinct) ON col1, col2 FROM dump_test.test_fifth_table',
 		regexp => qr/^
 			\QCREATE STATISTICS dump_test.test_ext_stats_opts (ndistinct) ON col1, col2 FROM dump_test.test_fifth_table;\E
@@ -4201,7 +4198,7 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_post_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -4216,13 +4213,13 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_post_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE STATISTICS extended_stats_expression' => {
 		create_order => 99,
-		create_sql => 'CREATE STATISTICS dump_test.test_ext_stats_expr
+		create_sql   => 'CREATE STATISTICS dump_test.test_ext_stats_expr
 							ON (2 * col1) FROM dump_test.test_fifth_table',
 		regexp => qr/^
 			\QCREATE STATISTICS dump_test.test_ext_stats_expr ON ((2 * col1)) FROM dump_test.test_fifth_table;\E
@@ -4231,7 +4228,7 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_post_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -4249,11 +4246,11 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_pre_data => 1,
+			section_pre_data     => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -4290,7 +4287,7 @@ my %tests = (
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			exclude_measurement => 1,
+			exclude_measurement      => 1,
 		},
 	},
 
@@ -4300,12 +4297,12 @@ my %tests = (
 		/xm,
 		like => {
 			%full_runs,
-			role => 1,
+			role              => 1,
 			section_post_data => 1,
 			only_dump_measurement => 1,
 		},
 		unlike => {
-			exclude_measurement => 1,
+			exclude_measurement      => 1,
 		},
 	},
 
@@ -4315,18 +4312,18 @@ my %tests = (
 		/xm,
 		like => {
 			%full_runs,
-			role => 1,
+			role              => 1,
 			section_post_data => 1,
 			only_dump_measurement => 1,
 		},
 		unlike => {
-			exclude_measurement => 1,
+			exclude_measurement      => 1,
 		},
 	},
 
 	'ALTER INDEX ... ATTACH PARTITION (primary key)' => {
 		catch_all => 'CREATE ... commands',
-		regexp => qr/^
+		regexp    => qr/^
 		\QALTER INDEX dump_test.measurement_pkey ATTACH PARTITION dump_test_second_schema.measurement_y2006m2_pkey\E
 		/xm,
 		like => {
@@ -4342,7 +4339,7 @@ my %tests = (
 
 	'CREATE VIEW test_view' => {
 		create_order => 61,
-		create_sql => 'CREATE VIEW dump_test.test_view
+		create_sql   => 'CREATE VIEW dump_test.test_view
 		                   WITH (check_option = \'local\', security_barrier = true) AS
 		                   SELECT col1 FROM dump_test.test_table;',
 		regexp => qr/^
@@ -4354,7 +4351,7 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -4368,17 +4365,17 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	# FIXME
 	'DROP SCHEMA public (for testing without public schema)' => {
-		database => 'regress_pg_dump_test',
+		database     => 'regress_pg_dump_test',
 		create_order => 100,
-		create_sql => 'DROP SCHEMA public;',
-		regexp => qr/^DROP SCHEMA public;/m,
-		like => {},
+		create_sql   => 'DROP SCHEMA public;',
+		regexp       => qr/^DROP SCHEMA public;/m,
+		like         => {},
 	},
 
 	'DROP SCHEMA public' => {
@@ -4404,37 +4401,37 @@ my %tests = (
 
 	'DROP FUNCTION dump_test.pltestlang_call_handler()' => {
 		regexp => qr/^DROP FUNCTION dump_test\.pltestlang_call_handler\(\);/m,
-		like => { clean => 1, },
+		like   => { clean => 1, },
 	},
 
 	'DROP LANGUAGE pltestlang' => {
 		regexp => qr/^DROP PROCEDURAL LANGUAGE pltestlang;/m,
-		like => { clean => 1, },
+		like   => { clean => 1, },
 	},
 
 	'DROP SCHEMA dump_test' => {
 		regexp => qr/^DROP SCHEMA dump_test;/m,
-		like => { clean => 1, },
+		like   => { clean => 1, },
 	},
 
 	'DROP SCHEMA dump_test_second_schema' => {
 		regexp => qr/^DROP SCHEMA dump_test_second_schema;/m,
-		like => { clean => 1, },
+		like   => { clean => 1, },
 	},
 
 	'DROP TABLE test_table' => {
 		regexp => qr/^DROP TABLE dump_test\.test_table;/m,
-		like => { clean => 1, },
+		like   => { clean => 1, },
 	},
 
 	'DROP TABLE fk_reference_test_table' => {
 		regexp => qr/^DROP TABLE dump_test\.fk_reference_test_table;/m,
-		like => { clean => 1, },
+		like   => { clean => 1, },
 	},
 
 	'DROP TABLE test_second_table' => {
 		regexp => qr/^DROP TABLE dump_test\.test_second_table;/m,
-		like => { clean => 1, },
+		like   => { clean => 1, },
 	},
 
 	'DROP EXTENSION IF EXISTS plpgsql' => {
@@ -4453,27 +4450,27 @@ my %tests = (
 
 	'DROP LANGUAGE IF EXISTS pltestlang' => {
 		regexp => qr/^DROP PROCEDURAL LANGUAGE IF EXISTS pltestlang;/m,
-		like => { clean_if_exists => 1, },
+		like   => { clean_if_exists => 1, },
 	},
 
 	'DROP SCHEMA IF EXISTS dump_test' => {
 		regexp => qr/^DROP SCHEMA IF EXISTS dump_test;/m,
-		like => { clean_if_exists => 1, },
+		like   => { clean_if_exists => 1, },
 	},
 
 	'DROP SCHEMA IF EXISTS dump_test_second_schema' => {
 		regexp => qr/^DROP SCHEMA IF EXISTS dump_test_second_schema;/m,
-		like => { clean_if_exists => 1, },
+		like   => { clean_if_exists => 1, },
 	},
 
 	'DROP TABLE IF EXISTS test_table' => {
 		regexp => qr/^DROP TABLE IF EXISTS dump_test\.test_table;/m,
-		like => { clean_if_exists => 1, },
+		like   => { clean_if_exists => 1, },
 	},
 
 	'DROP TABLE IF EXISTS test_second_table' => {
 		regexp => qr/^DROP TABLE IF EXISTS dump_test\.test_second_table;/m,
-		like => { clean_if_exists => 1, },
+		like   => { clean_if_exists => 1, },
 	},
 
 	'DROP ROLE regress_dump_test_role' => {
@@ -4494,14 +4491,14 @@ my %tests = (
 
 	'GRANT USAGE ON SCHEMA dump_test_second_schema' => {
 		create_order => 10,
-		create_sql => 'GRANT USAGE ON SCHEMA dump_test_second_schema
+		create_sql   => 'GRANT USAGE ON SCHEMA dump_test_second_schema
 						   TO regress_dump_test_role;',
 		regexp => qr/^
 			\QGRANT USAGE ON SCHEMA dump_test_second_schema TO regress_dump_test_role;\E
 			/xm,
 		like => {
 			%full_runs,
-			role => 1,
+			role             => 1,
 			section_pre_data => 1,
 		},
 		unlike => { no_privs => 1, },
@@ -4509,7 +4506,7 @@ my %tests = (
 
 	'GRANT USAGE ON FOREIGN DATA WRAPPER dummy' => {
 		create_order => 85,
-		create_sql => 'GRANT USAGE ON FOREIGN DATA WRAPPER dummy
+		create_sql   => 'GRANT USAGE ON FOREIGN DATA WRAPPER dummy
 						   TO regress_dump_test_role;',
 		regexp => qr/^
 			\QGRANT ALL ON FOREIGN DATA WRAPPER dummy TO regress_dump_test_role;\E
@@ -4520,7 +4517,7 @@ my %tests = (
 
 	'GRANT USAGE ON FOREIGN SERVER s1' => {
 		create_order => 85,
-		create_sql => 'GRANT USAGE ON FOREIGN SERVER s1
+		create_sql   => 'GRANT USAGE ON FOREIGN SERVER s1
 						   TO regress_dump_test_role;',
 		regexp => qr/^
 			\QGRANT ALL ON FOREIGN SERVER s1 TO regress_dump_test_role;\E
@@ -4540,8 +4537,8 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			no_privs => 1,
-			only_dump_measurement => 1,
+			no_privs                 => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -4556,8 +4553,8 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			no_privs => 1,
-			only_dump_measurement => 1,
+			no_privs                 => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -4572,8 +4569,8 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			no_privs => 1,
-			only_dump_measurement => 1,
+			no_privs                 => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -4588,8 +4585,8 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			no_privs => 1,
-			only_dump_measurement => 1,
+			no_privs                 => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -4605,7 +4602,7 @@ my %tests = (
 
 	'GRANT SELECT ON TABLE test_table' => {
 		create_order => 5,
-		create_sql => 'GRANT SELECT ON TABLE dump_test.test_table
+		create_sql   => 'GRANT SELECT ON TABLE dump_test.test_table
 						   TO regress_dump_test_role;',
 		regexp =>
 		  qr/^\QGRANT SELECT ON TABLE dump_test.test_table TO regress_dump_test_role;\E/m,
@@ -4613,13 +4610,13 @@ my %tests = (
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			section_pre_data => 1,
+			section_pre_data     => 1,
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			exclude_test_table => 1,
-			no_privs => 1,
-			only_dump_measurement => 1,
+			exclude_test_table       => 1,
+			no_privs                 => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -4640,14 +4637,14 @@ my %tests = (
 		},
 		unlike => {
 			exclude_dump_test_schema => 1,
-			no_privs => 1,
-			exclude_measurement => 1,
+			no_privs                 => 1,
+			exclude_measurement      => 1,
 		},
 	},
 
 	'GRANT SELECT ON TABLE measurement_y2006m2' => {
 		create_order => 94,
-		create_sql => 'GRANT SELECT ON TABLE
+		create_sql   => 'GRANT SELECT ON TABLE
 						   dump_test_second_schema.measurement_y2006m2,
 						   dump_test_second_schema.measurement_y2006m3,
 						   dump_test_second_schema.measurement_y2006m4,
@@ -4657,19 +4654,19 @@ my %tests = (
 		  qr/^\QGRANT SELECT ON TABLE dump_test_second_schema.measurement_y2006m2 TO regress_dump_test_role;\E/m,
 		like => {
 			%full_runs,
-			role => 1,
+			role             => 1,
 			section_pre_data => 1,
 			only_dump_measurement => 1,
 		},
 		unlike => {
 			no_privs => 1,
-			exclude_measurement => 1,
+			exclude_measurement      => 1,
 		},
 	},
 
 	'GRANT ALL ON LARGE OBJECT ...' => {
 		create_order => 60,
-		create_sql => 'DO $$
+		create_sql   => 'DO $$
 						 DECLARE myoid oid;
 						 BEGIN
 							SELECT loid FROM pg_largeobject INTO myoid;
@@ -4691,7 +4688,7 @@ my %tests = (
 		unlike => {
 			binary_upgrade => 1,
 			no_large_objects => 1,
-			no_privs => 1,
+			no_privs    => 1,
 			schema_only => 1,
 		},
 	},
@@ -4708,14 +4705,14 @@ my %tests = (
 		  { %full_runs, %dump_test_schema_runs, section_pre_data => 1, },
 		unlike => {
 			exclude_dump_test_schema => 1,
-			no_privs => 1,
-			only_dump_measurement => 1,
+			no_privs                 => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'GRANT EXECUTE ON FUNCTION pg_sleep() TO regress_dump_test_role' => {
 		create_order => 16,
-		create_sql => 'GRANT EXECUTE ON FUNCTION pg_sleep(float8)
+		create_sql   => 'GRANT EXECUTE ON FUNCTION pg_sleep(float8)
 						   TO regress_dump_test_role;',
 		regexp => qr/^
 			\QGRANT ALL ON FUNCTION pg_catalog.pg_sleep(double precision) TO regress_dump_test_role;\E
@@ -4726,7 +4723,7 @@ my %tests = (
 
 	'GRANT SELECT (proname ...) ON TABLE pg_proc TO public' => {
 		create_order => 46,
-		create_sql => 'GRANT SELECT (
+		create_sql   => 'GRANT SELECT (
 						   tableoid,
 						   oid,
 						   proname,
@@ -4808,7 +4805,7 @@ my %tests = (
 		like =>
 		  { %full_runs, %dump_test_schema_runs, section_post_data => 1, },
 		unlike => {
-			binary_upgrade => 1,
+			binary_upgrade           => 1,
 			exclude_dump_test_schema => 1,
 			schema_only => 1,
 			only_dump_measurement => 1,
@@ -4824,7 +4821,7 @@ my %tests = (
 		like =>
 		  { %full_runs, %dump_test_schema_runs, section_post_data => 1, },
 		unlike => {
-			binary_upgrade => 1,
+			binary_upgrade           => 1,
 			exclude_dump_test_schema => 1,
 			schema_only => 1,
 			only_dump_measurement => 1,
@@ -4849,8 +4846,8 @@ my %tests = (
 
 	'REVOKE CONNECT ON DATABASE dump_test FROM public' => {
 		create_order => 49,
-		create_sql => 'REVOKE CONNECT ON DATABASE dump_test FROM public;',
-		regexp => qr/^
+		create_sql   => 'REVOKE CONNECT ON DATABASE dump_test FROM public;',
+		regexp       => qr/^
 			\QREVOKE CONNECT,TEMPORARY ON DATABASE dump_test FROM PUBLIC;\E\n
 			\QGRANT TEMPORARY ON DATABASE dump_test TO PUBLIC;\E\n
 			\QGRANT CREATE ON DATABASE dump_test TO regress_dump_test_role;\E
@@ -4860,7 +4857,7 @@ my %tests = (
 
 	'REVOKE EXECUTE ON FUNCTION pg_sleep() FROM public' => {
 		create_order => 15,
-		create_sql => 'REVOKE EXECUTE ON FUNCTION pg_sleep(float8)
+		create_sql   => 'REVOKE EXECUTE ON FUNCTION pg_sleep(float8)
 						   FROM public;',
 		regexp => qr/^
 			\QREVOKE ALL ON FUNCTION pg_catalog.pg_sleep(double precision) FROM PUBLIC;\E
@@ -4876,7 +4873,7 @@ my %tests = (
 	'REVOKE EXECUTE ON FUNCTION pg_stat_reset FROM regress_dump_test_role' =>
 	  {
 		create_order => 15,
-		create_sql => '
+		create_sql   => '
 			ALTER FUNCTION pg_stat_reset OWNER TO regress_dump_test_role;
 			REVOKE EXECUTE ON FUNCTION pg_stat_reset
 			  FROM regress_dump_test_role;',
@@ -4888,7 +4885,7 @@ my %tests = (
 
 	'REVOKE SELECT ON TABLE pg_proc FROM public' => {
 		create_order => 45,
-		create_sql => 'REVOKE SELECT ON TABLE pg_proc FROM public;',
+		create_sql   => 'REVOKE SELECT ON TABLE pg_proc FROM public;',
 		regexp =>
 		  qr/^\QREVOKE SELECT ON TABLE pg_catalog.pg_proc FROM PUBLIC;\E/m,
 		like => { %full_runs, section_pre_data => 1, },
@@ -4907,14 +4904,14 @@ my %tests = (
 
 	'REVOKE USAGE ON LANGUAGE plpgsql FROM public' => {
 		create_order => 16,
-		create_sql => 'REVOKE USAGE ON LANGUAGE plpgsql FROM public;',
-		regexp => qr/^REVOKE ALL ON LANGUAGE plpgsql FROM PUBLIC;/m,
-		like => {
+		create_sql   => 'REVOKE USAGE ON LANGUAGE plpgsql FROM public;',
+		regexp       => qr/^REVOKE ALL ON LANGUAGE plpgsql FROM PUBLIC;/m,
+		like         => {
 			%full_runs,
 			%dump_test_schema_runs,
 			only_dump_test_table => 1,
-			role => 1,
-			section_pre_data => 1,
+			role                 => 1,
+			section_pre_data     => 1,
 			only_dump_measurement => 1,
 		},
 		unlike => { no_privs => 1, },
@@ -4941,7 +4938,7 @@ my %tests = (
 	# pretty, but seems hard to do better in this framework.
 	'CREATE TABLE regress_pg_dump_table_am' => {
 		create_order => 12,
-		create_sql => '
+		create_sql   => '
 			CREATE TABLE dump_test.regress_pg_dump_table_am_0() USING heap;
 			CREATE TABLE dump_test.regress_pg_dump_table_am_1 (col1 int) USING regress_table_am;
 			CREATE TABLE dump_test.regress_pg_dump_table_am_2() USING heap;',
@@ -4957,13 +4954,13 @@ my %tests = (
 		unlike => {
 			exclude_dump_test_schema => 1,
 			no_table_access_method => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
 	'CREATE MATERIALIZED VIEW regress_pg_dump_matview_am' => {
 		create_order => 13,
-		create_sql => '
+		create_sql   => '
 			CREATE MATERIALIZED VIEW dump_test.regress_pg_dump_matview_am_0 USING heap AS SELECT 1;
 			CREATE MATERIALIZED VIEW dump_test.regress_pg_dump_matview_am_1
 				USING regress_table_am AS SELECT count(*) FROM pg_class;
@@ -4981,7 +4978,7 @@ my %tests = (
 		unlike => {
 			exclude_dump_test_schema => 1,
 			no_table_access_method => 1,
-			only_dump_measurement => 1,
+			only_dump_measurement    => 1,
 		},
 	},
 
@@ -5145,7 +5142,7 @@ $node->psql(
 	'postgres',
 	"CREATE COLLATION testing FROM \"C\"; DROP COLLATION testing;",
 	on_error_stop => 0,
-	stderr => \$collation_check_stderr);
+	stderr        => \$collation_check_stderr);
 
 if ($collation_check_stderr !~ /ERROR: /)
 {
@@ -5387,6 +5384,29 @@ command_fails_like(
 	'pg_dump: option --table rejects cross-database three part table names with embedded dots'
 );
 
+# The expected definitions are in PostgreSQL's spelling.  In an Oracle-mode
+# cluster, pg_dump writes some types and options as Oracle's grammar needs them.
+my $oracle_mode = $node->safe_psql('postgres',
+	"SELECT count(*) FROM pg_settings WHERE name = 'ivorysql.database_mode' AND setting = 'oracle'"
+);
+
+sub pg_spelling
+{
+	my ($dump) = @_;
+	my %name = (
+		'bool' => 'boolean',
+		'bit' => 'bit',
+		'date' => 'date',
+		'float8' => 'double precision',
+		'int8' => 'bigint',
+		'timestamptz' => 'timestamp with time zone');
+
+	$dump =~ s/\bpg_catalog\.(bool|bit|date|float8|int8|timestamptz)\b(?!')/$name{$1}/g;
+	$dump =~ s/^    NO(MINVALUE|MAXVALUE)$/    NO $1/mg;
+	$dump =~ s/^    NOCACHE ?/    CACHE 1/mg;
+	return $dump;
+}
+
 #########################################
 # Run all runs
 
@@ -5416,10 +5436,9 @@ foreach my $run (sort keys %pgdump_runs)
 	if ($pgdump_runs{$run}->{command_like})
 	{
 		my $cmd_like = $pgdump_runs{$run}->{command_like};
-		$node->command_like(
-			\@{ $cmd_like->{command} },
-			$cmd_like->{expected},
-			"$run: " . $cmd_like->{name});
+		$node->command_like(\@{ $cmd_like->{command} },
+				$cmd_like->{expected},
+				"$run: " . $cmd_like->{name})
 	}
 
 	if ($pgdump_runs{$run}->{restore_cmd})
@@ -5434,6 +5453,9 @@ foreach my $run (sort keys %pgdump_runs)
 	}
 
 	my $output_file = slurp_file("$tempdir/${run}.sql");
+
+	# An Oracle-mode cluster is dumped in Oracle's dialect.
+	$output_file = pg_spelling($output_file) if $oracle_mode;
 
 	#########################################
 	# Run all tests where this run is included

@@ -85,67 +85,67 @@ ADD
 ALTER OPERATOR FAMILY text_ops USING gin
 ADD
     -- Code 1: RHS is name
-    OPERATOR        0x11    < (text, name),
-    OPERATOR        0x12    <= (text, name),
-    OPERATOR        0x13    = (text, name),
-    OPERATOR        0x14    >= (text, name),
-    OPERATOR        0x15    > (text, name)
+    OPERATOR        0x11    < (pg_catalog.text, name),
+    OPERATOR        0x12    <= (pg_catalog.text, name),
+    OPERATOR        0x13    = (pg_catalog.text, name),
+    OPERATOR        0x14    >= (pg_catalog.text, name),
+    OPERATOR        0x15    > (pg_catalog.text, name)
 ;
 
 ALTER OPERATOR FAMILY name_ops USING gin
 ADD
     -- Code 1: RHS is text
-    OPERATOR        0x11    < (name, text),
-    OPERATOR        0x12    <= (name, text),
-    OPERATOR        0x13    = (name, text),
-    OPERATOR        0x14    >= (name, text),
-    OPERATOR        0x15    > (name, text)
+    OPERATOR        0x11    < (name, pg_catalog.text),
+    OPERATOR        0x12    <= (name, pg_catalog.text),
+    OPERATOR        0x13    = (name, pg_catalog.text),
+    OPERATOR        0x14    >= (name, pg_catalog.text),
+    OPERATOR        0x15    > (name, pg_catalog.text)
 ;
 
 ALTER OPERATOR FAMILY date_ops USING gin
 ADD
     -- Code 1: RHS is timestamp
-    OPERATOR        0x11    < (date, timestamp),
-    OPERATOR        0x12    <= (date, timestamp),
-    OPERATOR        0x13    = (date, timestamp),
-    OPERATOR        0x14    >= (date, timestamp),
-    OPERATOR        0x15    > (date, timestamp),
+    OPERATOR        0x11    < (pg_catalog.date, pg_catalog.timestamp),
+    OPERATOR        0x12    <= (pg_catalog.date, pg_catalog.timestamp),
+    OPERATOR        0x13    = (pg_catalog.date, pg_catalog.timestamp),
+    OPERATOR        0x14    >= (pg_catalog.date, pg_catalog.timestamp),
+    OPERATOR        0x15    > (pg_catalog.date, pg_catalog.timestamp),
     -- Code 2: RHS is timestamptz
-    OPERATOR        0x21    < (date, timestamptz),
-    OPERATOR        0x22    <= (date, timestamptz),
-    OPERATOR        0x23    = (date, timestamptz),
-    OPERATOR        0x24    >= (date, timestamptz),
-    OPERATOR        0x25    > (date, timestamptz)
+    OPERATOR        0x21    < (pg_catalog.date, pg_catalog.timestamptz),
+    OPERATOR        0x22    <= (pg_catalog.date, pg_catalog.timestamptz),
+    OPERATOR        0x23    = (pg_catalog.date, pg_catalog.timestamptz),
+    OPERATOR        0x24    >= (pg_catalog.date, pg_catalog.timestamptz),
+    OPERATOR        0x25    > (pg_catalog.date, pg_catalog.timestamptz)
 ;
 
 ALTER OPERATOR FAMILY timestamp_ops USING gin
 ADD
     -- Code 1: RHS is date
-    OPERATOR        0x11    < (timestamp, date),
-    OPERATOR        0x12    <= (timestamp, date),
-    OPERATOR        0x13    = (timestamp, date),
-    OPERATOR        0x14    >= (timestamp, date),
-    OPERATOR        0x15    > (timestamp, date),
+    OPERATOR        0x11    < (pg_catalog.timestamp, pg_catalog.date),
+    OPERATOR        0x12    <= (pg_catalog.timestamp, pg_catalog.date),
+    OPERATOR        0x13    = (pg_catalog.timestamp, pg_catalog.date),
+    OPERATOR        0x14    >= (pg_catalog.timestamp, pg_catalog.date),
+    OPERATOR        0x15    > (pg_catalog.timestamp, pg_catalog.date),
     -- Code 2: RHS is timestamptz
-    OPERATOR        0x21    < (timestamp, timestamptz),
-    OPERATOR        0x22    <= (timestamp, timestamptz),
-    OPERATOR        0x23    = (timestamp, timestamptz),
-    OPERATOR        0x24    >= (timestamp, timestamptz),
-    OPERATOR        0x25    > (timestamp, timestamptz)
+    OPERATOR        0x21    < (pg_catalog.timestamp, pg_catalog.timestamptz),
+    OPERATOR        0x22    <= (pg_catalog.timestamp, pg_catalog.timestamptz),
+    OPERATOR        0x23    = (pg_catalog.timestamp, pg_catalog.timestamptz),
+    OPERATOR        0x24    >= (pg_catalog.timestamp, pg_catalog.timestamptz),
+    OPERATOR        0x25    > (pg_catalog.timestamp, pg_catalog.timestamptz)
 ;
 
 ALTER OPERATOR FAMILY timestamptz_ops USING gin
 ADD
     -- Code 1: RHS is date
-    OPERATOR        0x11    < (timestamptz, date),
-    OPERATOR        0x12    <= (timestamptz, date),
-    OPERATOR        0x13    = (timestamptz, date),
-    OPERATOR        0x14    >= (timestamptz, date),
-    OPERATOR        0x15    > (timestamptz, date),
+    OPERATOR        0x11    < (pg_catalog.timestamptz, pg_catalog.date),
+    OPERATOR        0x12    <= (pg_catalog.timestamptz, pg_catalog.date),
+    OPERATOR        0x13    = (pg_catalog.timestamptz, pg_catalog.date),
+    OPERATOR        0x14    >= (pg_catalog.timestamptz, pg_catalog.date),
+    OPERATOR        0x15    > (pg_catalog.timestamptz, pg_catalog.date),
     -- Code 2: RHS is timestamp
-    OPERATOR        0x21    < (timestamptz, timestamp),
-    OPERATOR        0x22    <= (timestamptz, timestamp),
-    OPERATOR        0x23    = (timestamptz, timestamp),
-    OPERATOR        0x24    >= (timestamptz, timestamp),
-    OPERATOR        0x25    > (timestamptz, timestamp)
+    OPERATOR        0x21    < (pg_catalog.timestamptz, pg_catalog.timestamp),
+    OPERATOR        0x22    <= (pg_catalog.timestamptz, pg_catalog.timestamp),
+    OPERATOR        0x23    = (pg_catalog.timestamptz, pg_catalog.timestamp),
+    OPERATOR        0x24    >= (pg_catalog.timestamptz, pg_catalog.timestamp),
+    OPERATOR        0x25    > (pg_catalog.timestamptz, pg_catalog.timestamp)
 ;

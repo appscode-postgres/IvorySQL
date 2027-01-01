@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/utils/lsyscache.h
  *
@@ -17,6 +18,8 @@
 #include "access/cmptype.h"
 #include "access/htup.h"
 #include "nodes/pg_list.h"
+#include "utils/array.h"
+
 
 /* avoid including subscripting.h here */
 typedef struct SubscriptRoutines SubscriptRoutines;
@@ -132,12 +135,18 @@ extern RegProcedure get_oprjoin(Oid opno);
 extern char *get_func_name(Oid funcid);
 extern Oid	get_func_namespace(Oid funcid);
 extern Oid	get_func_rettype(Oid funcid);
+extern Oid get_func_real_rettype(HeapTuple proc_tup);
+extern Oid get_func_declared_rettype(HeapTuple proc_tup, int32 *typmod);
+extern Oid get_func_pipelined_rowtype(HeapTuple proc_tup, int32 *typmod);
+extern void repl_func_real_argtype(HeapTuple proc_tup, Oid *args, int nargs);
+extern ArrayType *get_func_real_allargtype(HeapTuple proc_tup);
 extern int	get_func_nargs(Oid funcid);
 extern Oid	get_func_signature(Oid funcid, Oid **argtypes, int *nargs);
 extern Oid	get_func_variadictype(Oid funcid);
 extern bool get_func_retset(Oid funcid);
 extern bool func_strict(Oid funcid);
 extern char func_volatile(Oid funcid);
+extern bool is_ora_builtin_expr_function(Oid funcid);
 extern char func_parallel(Oid funcid);
 extern char get_func_prokind(Oid funcid);
 extern bool get_func_leakproof(Oid funcid);
@@ -154,6 +163,11 @@ extern Oid	get_rel_relam(Oid relid);
 extern Oid	get_transform_fromsql(Oid typid, Oid langid, List *trftypes);
 extern Oid	get_transform_tosql(Oid typid, Oid langid, List *trftypes);
 extern bool get_typisdefined(Oid typid);
+extern bool get_typisobject(Oid typid);
+extern char get_typcollkind(Oid typid);
+extern Oid get_typrefbase(Oid typid);
+extern char *get_object_ref_domain_name(const char *object_name);
+extern Oid get_object_ref_domain_oid(Oid object_type, bool missing_ok);
 extern int16 get_typlen(Oid typid);
 extern bool get_typbyval(Oid typid);
 extern void get_typlenbyval(Oid typid, int16 *typlen, bool *typbyval);
@@ -178,6 +192,7 @@ extern bool type_is_multirange(Oid typid);
 extern void get_type_category_preferred(Oid typid,
 										char *typcategory,
 										bool *typispreferred);
+extern Oid get_preferred_type(Oid typid);
 extern Oid	get_typ_typrelid(Oid typid);
 extern Oid	get_element_type(Oid typid);
 extern Oid	get_array_type(Oid typid);

@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/catalog/pg_sequence.h
  *
@@ -32,6 +33,7 @@ CATALOG(pg_sequence,2224,SequenceRelationId)
 	int64		seqmin;
 	int64		seqcache;
 	bool		seqcycle;
+	int16		flags;
 } FormData_pg_sequence;
 
 END_CATALOG_STRUCT

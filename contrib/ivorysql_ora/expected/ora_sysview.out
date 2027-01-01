@@ -1,0 +1,963 @@
+-- compatible_mode
+SET IVORYSQL.COMPATIBLE_MODE TO ORACLE;
+SHOW IVORYSQL.COMPATIBLE_MODE;
+ ivorysql.compatible_mode 
+--------------------------
+ oracle
+(1 row)
+
+SET IVORYSQL.IDENTIFIER_CASE_SWITCH = INTERCHANGE;
+SHOW IVORYSQL.IDENTIFIER_CASE_SWITCH;
+ ivorysql.identifier_case_switch 
+---------------------------------
+ interchange
+(1 row)
+
+-- Protect SYS.DUAL from writes by both superusers and ordinary users.
+\pset format unaligned
+INSERT INTO dual VALUES ('a');
+ERROR:  SYS.DUAL is read-only
+CONTEXT:  PL/pgSQL function _ora_dual_read_only() line 3 at RAISE
+UPDATE sys.dual SET dummy = 'a';
+ERROR:  SYS.DUAL is read-only
+CONTEXT:  PL/pgSQL function _ora_dual_read_only() line 3 at RAISE
+DELETE FROM sys.dual;
+ERROR:  SYS.DUAL is read-only
+CONTEXT:  PL/pgSQL function _ora_dual_read_only() line 3 at RAISE
+TRUNCATE TABLE sys.dual;
+ERROR:  SYS.DUAL is read-only
+CONTEXT:  PL/pgSQL function _ora_dual_read_only() line 3 at RAISE
+SET session_replication_role = replica;
+INSERT INTO sys.dual VALUES ('a');
+ERROR:  SYS.DUAL is read-only
+CONTEXT:  PL/pgSQL function _ora_dual_read_only() line 3 at RAISE
+RESET session_replication_role;
+CREATE USER regress_ora_dual;
+SET SESSION AUTHORIZATION regress_ora_dual;
+SELECT dummy FROM dual;
+dummy
+X
+(1 row)
+INSERT INTO dual VALUES ('a');
+ERROR:  permission denied for table dual
+RESET SESSION AUTHORIZATION;
+DROP USER regress_ora_dual;
+CREATE TEMP TABLE dual (dummy char(1));
+INSERT INTO pg_temp.dual VALUES ('a');
+SELECT dummy FROM pg_temp.dual;
+dummy
+a
+(1 row)
+DROP TABLE pg_temp.dual;
+SELECT dummy FROM sys.dual;
+dummy
+X
+(1 row)
+SELECT 1 AS one FROM dual;
+one
+1
+(1 row)
+\pset format aligned
+-- Source views display stored ROWTYPE signatures, even outside the table's search path.
+BEGIN;
+SET LOCAL search_path TO public, sys, pg_catalog;
+CREATE TABLE rowtype_source_table(id int, name varchar(20));
+CREATE FUNCTION rowtype_source_fun(col rowtype_source_table%ROWTYPE)
+  RETURN rowtype_source_table%ROWTYPE IS
+BEGIN
+  RETURN col;
+END;
+/
+CREATE FUNCTION rowtype_source_qualified(col public.rowtype_source_table%ROWTYPE)
+  RETURN public.rowtype_source_table%ROWTYPE IS
+BEGIN
+  RETURN col;
+END;
+/
+SET LOCAL search_path TO sys, pg_catalog;
+\pset format unaligned
+SELECT rtrim(text) FROM all_source WHERE name = 'ROWTYPE_SOURCE_FUN';
+rtrim
+FUNCTION public.rowtype_source_fun(col public.rowtype_source_table%ROWTYPE)
+
+ RETURN public.rowtype_source_table%ROWTYPE
+
+ AUTHID DEFINER
+
+IS 
+
+BEGIN
+
+  RETURN col;
+
+END;
+(7 rows)
+SELECT line, rtrim(text) FROM dba_source WHERE name = 'ROWTYPE_SOURCE_FUN' ORDER BY line;
+line|rtrim
+1|FUNCTION public.rowtype_source_fun(col public.rowtype_source_table%ROWTYPE)
+
+2| RETURN public.rowtype_source_table%ROWTYPE
+
+3| AUTHID DEFINER
+
+4|IS 
+
+5|BEGIN
+
+6|  RETURN col;
+
+7|END;
+(7 rows)
+SELECT rtrim(text) FROM user_source WHERE name = 'ROWTYPE_SOURCE_FUN';
+rtrim
+FUNCTION public.rowtype_source_fun(col public.rowtype_source_table%ROWTYPE)
+
+ RETURN public.rowtype_source_table%ROWTYPE
+
+ AUTHID DEFINER
+
+IS 
+
+BEGIN
+
+  RETURN col;
+
+END;
+(7 rows)
+SELECT line, rtrim(text) FROM dba_source WHERE name = 'ROWTYPE_SOURCE_QUALIFIED'
+  AND line IN (1, 2) ORDER BY line;
+line|rtrim
+1|FUNCTION public.rowtype_source_qualified(col public.rowtype_source_table%ROWTYPE)
+
+2| RETURN public.rowtype_source_table%ROWTYPE
+
+(2 rows)
+\pset format aligned
+ROLLBACK;
+-- create a procedure
+CREATE TABLE TB_TODEL(ID INT);
+CREATE OR REPLACE PROCEDURE PROC_DEL_TB(I INT) IS
+BEGIN
+	DROP TABLE TB_TODEL;
+END;
+/
+-- create a function with security definer
+CREATE OR REPLACE FUNCTION FUNC_AUTHID(P VARCHAR2)
+RETURN INT DETERMINISTIC IS
+BEGIN
+	RETURN 123;
+END;
+/
+-- select ... from all_procedures
+SELECT OBJECT_NAME, OBJECT_TYPE, DETERMINISTIC, PARALLEL, AUTHID
+FROM ALL_PROCEDURES
+WHERE OBJECT_NAME = 'PROC_DEL_TB' OR OBJECT_NAME = 'FUNC_AUTHID' ORDER BY 1;
+ object_name | object_type | deterministic | parallel | authid  
+-------------+-------------+---------------+----------+---------
+ FUNC_AUTHID | FUNCTION    | YES           | NO       | DEFINER
+ PROC_DEL_TB | PROCEDURE   | NO            | NO       | DEFINER
+(2 rows)
+
+-- create a function with all-lowercase name
+CREATE OR REPLACE FUNCTION "func_quotes_lower"(ID INT)
+RETURN VARCHAR2 IS
+BEGIN
+	RETURN 'func_quotes_lower'::VARCHAR2;
+END;
+/
+-- select ... from all_source
+SELECT NAME, LINE, TEXT FROM ALL_SOURCE WHERE NAME = 'func_quotes_lower';
+       name        | line |                      text                       
+-------------------+------+-------------------------------------------------
+ func_quotes_lower | 1    | FUNCTION public."FUNC_QUOTES_LOWER"(id integer)+
+                   |      | 
+ func_quotes_lower | 2    |  RETURN varchar2                               +
+                   |      | 
+ func_quotes_lower | 3    |  AUTHID DEFINER                                +
+                   |      | 
+ func_quotes_lower | 4    | IS                                             +
+                   |      | 
+ func_quotes_lower | 5    | BEGIN                                          +
+                   |      | 
+ func_quotes_lower | 6    |         RETURN 'func_quotes_lower'::VARCHAR2;  +
+                   |      | 
+ func_quotes_lower | 7    | END;
+(7 rows)
+
+-- data_type and pls_type in all_arguments
+CREATE OR REPLACE FUNCTION FUNC_22_ARG_TYPES
+(
+	T1 CHAR, T2 NCHAR, T3 VARCHAR2, T4 INTEGER, T5 NUMBER, T6 NUMERIC,
+	T7 BINARY_FLOAT, T8 BINARY_DOUBLE, T9 REAL, T10 FLOAT, T11 DOUBLE PRECISION,
+	T12 DATE, T13 TIMESTAMP, T14 TIMESTAMP WITH TIME ZONE,
+	T15 TIMESTAMP WITH LOCAL TIME ZONE,
+	T16 CLOB, T17 BLOB, T18 NCLOB, T19 LONG, T20 LONG RAW, T21 BOOLEAN
+)
+RETURN RAW IS
+BEGIN
+	RETURN CAST('FUNC_22_ARG_TYPES' AS RAW);
+END;
+/
+-- select ... from all_arguments
+SELECT
+	ARGUMENT_NAME || ',' || POSITION || ',' || SEQUENCE || ',' || 
+	IN_OUT || ',' || DATA_TYPE || ',' || PLS_TYPE
+FROM ALL_ARGUMENTS WHERE OBJECT_NAME = 'FUNC_22_ARG_TYPES'
+ORDER BY OBJECT_ID, POSITION;
+                                  ?column?                                  
+----------------------------------------------------------------------------
+ ,0,1,OUT,RAW,RAW
+ T1,1,2,IN,CHAR,CHAR
+ T2,2,3,IN,CHAR,CHAR
+ T3,3,4,IN,VARCHAR2,VARCHAR2
+ T4,4,5,IN,NUMBER,INTEGER
+ T5,5,6,IN,NUMBER,NUMBER
+ T6,6,7,IN,NUMBER,PG_CATALOG.NUMERIC
+ T7,7,8,IN,BINARY_FLOAT,BINARY_FLOAT
+ T8,8,9,IN,BINARY_DOUBLE,BINARY_DOUBLE
+ T9,9,10,IN,FLOAT,PG_CATALOG.FLOAT4
+ T10,10,11,IN,FLOAT,PG_CATALOG.FLOAT8
+ T11,11,12,IN,FLOAT,PG_CATALOG.FLOAT8
+ T12,12,13,IN,DATE,DATE
+ T13,13,14,IN,TIMESTAMP,TIMESTAMP
+ T14,14,15,IN,TIMESTAMP WITH TIME ZONE,TIMESTAMP WITH TIME ZONE
+ T15,15,16,IN,TIMESTAMP WITH LOCAL TIME ZONE,TIMESTAMP WITH LOCAL TIME ZONE
+ T16,16,17,IN,CLOB,CLOB
+ T17,17,18,IN,BLOB,BLOB
+ T18,18,19,IN,NCLOB,CLOB
+ T19,19,20,IN,LONG,LONG
+ T20,20,21,IN,LONG RAW,LONG RAW
+ T21,21,22,IN,PL/SQL BOOLEAN,BOOLEAN
+(22 rows)
+
+-- clean data
+DROP TABLE IF EXISTS TB_TODEL;
+DROP PROCEDURE IF EXISTS PROC_DEL_TB;
+DROP FUNCTION IF EXISTS FUNC_AUTHID;
+DROP FUNCTION IF EXISTS "func_quotes_lower";
+DROP FUNCTION IF EXISTS FUNC_22_ARG_TYPES;
+-- create a function with arguments defaulted
+CREATE OR REPLACE FUNCTION FUNC_WITH_DEFAULT
+(
+	ARG1 IN INT DEFAULT 10,
+	ARG2 OUT INT,
+	ARG3 IN OUT INT,
+	ARG4 IN VARCHAR2(10) DEFAULT NULL
+)
+RETURN void IS
+BEGIN
+	ARG2 := ARG1 + 10;
+	ARG3 := ARG1 / 2;
+END;
+/
+-- check arguments with default value
+SELECT ARGUMENT_NAME, IN_OUT, POSITION, DEFAULTED FROM ALL_ARGUMENTS
+WHERE OBJECT_NAME = 'FUNC_WITH_DEFAULT';
+ argument_name | in_out | position | defaulted 
+---------------+--------+----------+-----------
+               | OUT    | 0        | N
+ ARG1          | IN     | 1        | Y
+ ARG2          | OUT    | 2        | N
+ ARG3          | IN/OUT | 3        | N
+ ARG4          | IN     | 4        | Y
+(5 rows)
+
+-- clean data
+DROP FUNCTION IF EXISTS FUNC_WITH_DEFAULT;
+-- Oracle dynamic views
+\d SYS.V$SESSION
+                                  View "sys.v$session"
+            Column             |          Type          | Collation | Nullable | Default 
+-------------------------------+------------------------+-----------+----------+---------
+ saddr                         | raw(8)                 |           |          | 
+ sid                           | number                 |           |          | 
+ serial#                       | number                 |           |          | 
+ audsid                        | number                 |           |          | 
+ paddr                         | raw(8)                 |           |          | 
+ user#                         | number                 |           |          | 
+ username                      | varchar2(128)          | C         |          | 
+ command                       | number                 |           |          | 
+ ownerid                       | number                 |           |          | 
+ taddr                         | varchar2(16)           |           |          | 
+ lockwait                      | varchar2(16)           |           |          | 
+ status                        | varchar2(8)            |           |          | 
+ server                        | varchar2(9)            |           |          | 
+ schema#                       | number                 |           |          | 
+ schemaname                    | varchar2(128)          | C         |          | 
+ osuser                        | varchar2(128)          |           |          | 
+ process                       | varchar2(24)           |           |          | 
+ machine                       | varchar2(256)          |           |          | 
+ port                          | number                 |           |          | 
+ terminal                      | varchar2(30)           |           |          | 
+ program                       | varchar2(64)           |           |          | 
+ type                          | varchar2(10)           |           |          | 
+ sql_address                   | raw(8)                 |           |          | 
+ sql_hash_value                | number                 |           |          | 
+ sql_id                        | varchar2(20)           |           |          | 
+ sql_child_number              | number                 |           |          | 
+ sql_exec_start                | date                   |           |          | 
+ sql_exec_id                   | number                 |           |          | 
+ prev_sql_addr                 | raw(8)                 |           |          | 
+ prev_hash_value               | number                 |           |          | 
+ prev_sql_id                   | varchar2(13)           |           |          | 
+ prev_child_number             | number                 |           |          | 
+ prev_exec_start               | date                   |           |          | 
+ prev_exec_id                  | number                 |           |          | 
+ plsql_entry_object_id         | number                 |           |          | 
+ plsql_entry_subprogram_id     | number                 |           |          | 
+ plsql_object_id               | number                 |           |          | 
+ plsql_subprogram_id           | number                 |           |          | 
+ module                        | varchar2(64)           |           |          | 
+ module_hash                   | number                 |           |          | 
+ action                        | varchar2(64)           |           |          | 
+ action_hash                   | number                 |           |          | 
+ client_info                   | varchar2(64)           |           |          | 
+ fixed_table_sequence          | number                 |           |          | 
+ row_wait_obj#                 | number                 |           |          | 
+ row_wait_file#                | number                 |           |          | 
+ row_wait_block#               | number                 |           |          | 
+ row_wait_row#                 | number                 |           |          | 
+ top_level_call#               | number                 |           |          | 
+ logon_time                    | date                   |           |          | 
+ last_call_et                  | number                 |           |          | 
+ pdml_enabled                  | varchar2(3)            |           |          | 
+ failover_type                 | varchar2(13)           |           |          | 
+ failover_method               | varchar2(10)           |           |          | 
+ failed_over                   | varchar2(3)            |           |          | 
+ resource_consumer_group       | varchar2(32)           |           |          | 
+ pdml_status                   | varchar2(8)            |           |          | 
+ pddl_status                   | varchar2(8)            |           |          | 
+ pq_status                     | varchar2(8)            |           |          | 
+ current_queue_duration        | number                 |           |          | 
+ client_identifier             | varchar2(64)           |           |          | 
+ blocking_session_status       | varchar2(11)           |           |          | 
+ blocking_instance             | number                 |           |          | 
+ blocking_session              | number                 |           |          | 
+ final_blocking_session_status | varchar2(11)           |           |          | 
+ final_blocking_instance       | number                 |           |          | 
+ final_blocking_session        | number                 |           |          | 
+ seq#                          | number                 |           |          | 
+ event#                        | number                 |           |          | 
+ event                         | varchar2(64)           |           |          | 
+ p1text                        | varchar2(64)           |           |          | 
+ p1                            | number                 |           |          | 
+ p1raw                         | raw(8)                 |           |          | 
+ p2text                        | varchar2(64)           |           |          | 
+ p2                            | number                 |           |          | 
+ p2raw                         | raw(8)                 |           |          | 
+ p3text                        | varchar2(64)           |           |          | 
+ p3                            | number                 |           |          | 
+ p3raw                         | raw(8)                 |           |          | 
+ wait_class_id                 | number                 |           |          | 
+ wait_class#                   | number                 |           |          | 
+ wait_class                    | varchar2(64)           |           |          | 
+ wait_time                     | number                 |           |          | 
+ seconds_in_wait               | number                 |           |          | 
+ state                         | varchar2(19)           |           |          | 
+ wait_time_micro               | number                 |           |          | 
+ time_remaining_micro          | number                 |           |          | 
+ time_since_last_wait_micro    | number                 |           |          | 
+ service_name                  | varchar2(128)          | C         |          | 
+ sql_trace                     | varchar2(8)            |           |          | 
+ sql_trace_waits               | varchar2(5)            |           |          | 
+ sql_trace_binds               | varchar2(5)            |           |          | 
+ sql_trace_plan_stats          | varchar2(10)           |           |          | 
+ session_edition_id            | number                 |           |          | 
+ creator_addr                  | raw(8)                 |           |          | 
+ creator_serial#               | number                 |           |          | 
+ ecid                          | varchar2(64)           |           |          | 
+ sql_translation_profile_id    | number                 |           |          | 
+ pga_tunable_mem               | number                 |           |          | 
+ shard_ddl_status              | varchar2(8)            |           |          | 
+ con_id                        | number                 |           |          | 
+ external_name                 | varchar2(1024)         |           |          | 
+ plsql_debugger_connected      | varchar2(5)            |           |          | 
+ sql_text                      | varchar2(4000)         |           |          | 
+ transaction_start             | pg_catalog.timestamptz |           |          | 
+
+\d SYS.V$PROCESS
+                       View "sys.v$process"
+      Column      |     Type      | Collation | Nullable | Default 
+------------------+---------------+-----------+----------+---------
+ addr             | raw(8)        |           |          | 
+ pid              | number        |           |          | 
+ sosid            | varchar2(24)  |           |          | 
+ spid             | varchar2(24)  |           |          | 
+ stid             | varchar2(24)  |           |          | 
+ execution_type   | varchar2(10)  |           |          | 
+ pname            | varchar2(64)  |           |          | 
+ username         | varchar2(128) | C         |          | 
+ serial#          | number        |           |          | 
+ terminal         | varchar2(30)  |           |          | 
+ program          | varchar2(64)  |           |          | 
+ traceid          | varchar2(255) |           |          | 
+ tracefile        | varchar2(513) |           |          | 
+ background       | varchar2(1)   |           |          | 
+ latchwait        | varchar2(16)  |           |          | 
+ latchspin        | varchar2(16)  |           |          | 
+ pga_used_mem     | number        |           |          | 
+ pga_alloc_mem    | number        |           |          | 
+ pga_freeable_mem | number        |           |          | 
+ pga_max_mem      | number        |           |          | 
+ numa_default     | number        |           |          | 
+ numa_curr        | number        |           |          | 
+ cpu_used         | number        |           |          | 
+ con_id           | number        |           |          | 
+
+SELECT NAME, TYPE, VALUE, DEFAULT_VALUE, ISDEFAULT, ISSES_MODIFIABLE, ISSYS_MODIFIABLE, DESCRIPTION
+FROM SYS.V$PARAMETER 
+WHERE NAME IN ('listen_addresses','application_name','archive_command','archive_mode','block_size')
+ORDER BY NAME;
+       name       | type |         value          | default_value | isdefault | isses_modifiable | issys_modifiable |                            description                            
+------------------+------+------------------------+---------------+-----------+------------------+------------------+-------------------------------------------------------------------
+ application_name | 2    | pg_regress/ora_sysview |               | FALSE     | TRUE             | IMMEDIATE        | Sets the application name to be reported in statistics and logs.
+ archive_command  | 2    | (disabled)             |               | FALSE     | FALSE            | IMMEDIATE        | Sets the shell command that will be called to archive a WAL file.
+ archive_mode     | 2    | off                    | off           | TRUE      | FALSE            | FALSE            | Allows archiving of WAL files using "archive_command".
+ block_size       | 3    | 8192                   | 8192          | TRUE      | FALSE            | FALSE            | Shows the size of a disk block.
+ listen_addresses | 2    |                        | localhost     | FALSE     | FALSE            | FALSE            | Sets the host name or IP address(es) to listen to.
+(5 rows)
+
+CREATE TABLE t_pk_single (id NUMBER PRIMARY KEY, name VARCHAR2(50));
+CREATE TABLE t_pk_composite (id1 NUMBER, id2 NUMBER, CONSTRAINT pk_composite PRIMARY KEY (id1, id2));
+CREATE TABLE t_unique (col1 INT, col2 VARCHAR2(20), CONSTRAINT uk_col1 UNIQUE (col1));
+CREATE TABLE t_parent (pid INT PRIMARY KEY, pname VARCHAR2(50));
+CREATE TABLE t_child (cid INT, pid INT, CONSTRAINT fk_child_parent FOREIGN KEY (pid) REFERENCES t_parent(pid));
+CREATE TABLE t_check (
+    age INT,
+    salary NUMERIC(10,2),
+    CONSTRAINT chk_age CHECK (age >= 0),
+    CONSTRAINT chk_salary_range CHECK (salary BETWEEN 1000 AND 100000)
+);
+-- t_partitioned removed as unnecessary
+CREATE VIEW v_dummy AS SELECT 1 AS col FROM DUAL;
+CREATE MATERIALIZED VIEW mv_dummy AS SELECT 2 AS col FROM DUAL;
+CREATE TABLE t_data_types (
+    c_varchar VARCHAR2(100),
+    c_char CHAR(10),
+    c_number NUMBER,
+    c_int INT,
+    c_numeric NUMERIC,
+    c_float FLOAT,
+    c_double DOUBLE PRECISION,
+    c_date DATE,
+    c_ts TIMESTAMP,
+    c_tstz TIMESTAMP WITH TIME ZONE,
+    c_text TEXT,
+    CONSTRAINT pk_data_types PRIMARY KEY (c_varchar, c_char)
+);
+-- Convert CURRENT_USER to varchar2 then uppercase to match view's owner
+SELECT table_name, constraint_name, column_name, position
+FROM all_cons_columns
+WHERE owner = SYS.ORA_CASE_TRANS(CURRENT_USER::VARCHAR2)
+ORDER BY table_name, constraint_name, position;
+   table_name   |      constraint_name       | column_name | position 
+----------------+----------------------------+-------------+----------
+ NULL_SPECIAL   | NULL_SPECIAL_ID_NOT_NULL   | ID          | 
+ NULL_SPECIALBK | NULL_SPECIALBK_ID_NOT_NULL | ID          | 
+ T_CHECK        | CHK_AGE                    | AGE         | 
+ T_CHECK        | CHK_SALARY_RANGE           | SALARY      | 
+ T_CHILD        | FK_CHILD_PARENT            | PID         | 1
+ T_DATA_TYPES   | PK_DATA_TYPES              | C_VARCHAR   | 1
+ T_DATA_TYPES   | PK_DATA_TYPES              | C_CHAR      | 2
+ T_PARENT       | T_PARENT_PKEY              | PID         | 1
+ T_PK_COMPOSITE | PK_COMPOSITE               | ID1         | 1
+ T_PK_COMPOSITE | PK_COMPOSITE               | ID2         | 2
+ T_PK_SINGLE    | T_PK_SINGLE_PKEY           | ID          | 1
+ T_UNIQUE       | UK_COL1                    | COL1        | 1
+(12 rows)
+
+SELECT constraint_name, COUNT(*) AS column_count
+FROM all_cons_columns
+WHERE owner = SYS.ORA_CASE_TRANS(CURRENT_USER::VARCHAR2)
+GROUP BY constraint_name
+ORDER BY constraint_name;
+      constraint_name       | column_count 
+----------------------------+--------------
+ CHK_AGE                    |            1
+ CHK_SALARY_RANGE           |            1
+ FK_CHILD_PARENT            |            1
+ NULL_SPECIALBK_ID_NOT_NULL |            1
+ NULL_SPECIAL_ID_NOT_NULL   |            1
+ PK_COMPOSITE               |            2
+ PK_DATA_TYPES              |            2
+ T_PARENT_PKEY              |            1
+ T_PK_SINGLE_PKEY           |            1
+ UK_COL1                    |            1
+(10 rows)
+
+DROP VIEW IF EXISTS v_dummy;
+DROP MATERIALIZED VIEW IF EXISTS mv_dummy;
+DROP TABLE IF EXISTS t_child;
+DROP TABLE IF EXISTS t_parent;
+DROP TABLE IF EXISTS t_pk_single;
+DROP TABLE IF EXISTS t_pk_composite;
+DROP TABLE IF EXISTS t_unique;
+DROP TABLE IF EXISTS t_check;
+DROP TABLE IF EXISTS t_data_types;
+-- USER_CONS_COLUMNS
+CREATE TABLE TEST_USER_CONS_COLUMNS (
+    ID INT NOT NULL,
+    NAME VARCHAR2(30) NOT NULL,
+    AGE INT NOT NULL,
+    EMAIL VARCHAR2(50),
+    CONSTRAINT PK_TEST PRIMARY KEY (ID, NAME),
+    CONSTRAINT UQ_EMAIL UNIQUE (EMAIL)
+);
+SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, POSITION
+FROM SYS.USER_CONS_COLUMNS
+WHERE TABLE_NAME = 'TEST_USER_CONS_COLUMNS'
+AND CONSTRAINT_NAME LIKE '%NOT_NULL%'
+ORDER BY CONSTRAINT_NAME, COLUMN_NAME;
+       table_name       |           constraint_name           | column_name | position 
+------------------------+-------------------------------------+-------------+----------
+ TEST_USER_CONS_COLUMNS | TEST_USER_CONS_COLUMNS_AGE_NOT_NULL | AGE         | 
+(1 row)
+
+SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, POSITION
+FROM SYS.USER_CONS_COLUMNS
+WHERE TABLE_NAME = 'TEST_USER_CONS_COLUMNS'
+AND CONSTRAINT_NAME = 'PK_TEST'
+ORDER BY CONSTRAINT_NAME, POSITION;
+       table_name       | constraint_name | column_name | position 
+------------------------+-----------------+-------------+----------
+ TEST_USER_CONS_COLUMNS | PK_TEST         | ID          | 1
+ TEST_USER_CONS_COLUMNS | PK_TEST         | NAME        | 2
+(2 rows)
+
+SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, POSITION
+FROM SYS.USER_CONS_COLUMNS
+WHERE TABLE_NAME = 'TEST_USER_CONS_COLUMNS'
+AND CONSTRAINT_NAME = 'UQ_EMAIL'
+ORDER BY CONSTRAINT_NAME, COLUMN_NAME;
+       table_name       | constraint_name | column_name | position 
+------------------------+-----------------+-------------+----------
+ TEST_USER_CONS_COLUMNS | UQ_EMAIL        | EMAIL       | 1
+(1 row)
+
+-- Clean
+DROP TABLE IF EXISTS TEST_USER_CONS_COLUMNS;
+-- Test NOT NULL constraint in all_cons_columns
+CREATE TABLE t_notnull_test (
+    id INT,
+    name VARCHAR2(50) NOT NULL,
+    age INT
+);
+SELECT table_name, constraint_name, column_name, position
+FROM all_cons_columns
+WHERE table_name = 'T_NOTNULL_TEST'
+ORDER BY constraint_name, column_name;
+   table_name   |       constraint_name        | column_name | position 
+----------------+------------------------------+-------------+----------
+ T_NOTNULL_TEST | T_NOTNULL_TEST_NAME_NOT_NULL | NAME        | 
+(1 row)
+
+DROP TABLE IF EXISTS t_notnull_test;
+-- Test DBA_CONS_COLUMNS view
+SELECT count(*) > 0 AS view_exists
+FROM information_schema.views
+WHERE table_schema = 'sys' AND table_name = 'dba_cons_columns';
+ view_exists 
+-------------
+ t
+(1 row)
+
+-- Restricted to tables this test owns: the unrestricted form reported
+-- whichever rows happened to sort first in the whole cluster, so any new
+-- catalog or test table anywhere rewrote the expected output.
+CREATE TABLE t_dba_cons_cols (
+    id INT,
+    code VARCHAR2(10),
+    CONSTRAINT pk_dba_cons_cols PRIMARY KEY (id),
+    CONSTRAINT uq_dba_cons_cols UNIQUE (code)
+);
+SELECT constraint_name, table_name, column_name, position
+FROM sys.dba_cons_columns
+WHERE table_name = 'T_DBA_CONS_COLS'
+AND constraint_name IN ('PK_DBA_CONS_COLS', 'UQ_DBA_CONS_COLS')
+ORDER BY constraint_name, table_name, column_name;
+ constraint_name  |   table_name    | column_name | position 
+------------------+-----------------+-------------+----------
+ PK_DBA_CONS_COLS | T_DBA_CONS_COLS | ID          | 1
+ UQ_DBA_CONS_COLS | T_DBA_CONS_COLS | CODE        | 1
+(2 rows)
+
+DROP TABLE t_dba_cons_cols;
+-- ALL_TAB_COLUMNS
+DROP TABLE IF EXISTS TEST_ALL_TAB_COLUMNS;
+NOTICE:  table "test_all_tab_columns" does not exist, skipping
+CREATE TABLE TEST_ALL_TAB_COLUMNS (
+    ID INT PRIMARY KEY,
+    NAME VARCHAR2(50) NOT NULL,
+    AGE NUMERIC(5,2),
+    CREATE_TIME DATE
+);
+ANALYZE TEST_ALL_TAB_COLUMNS;
+SELECT 
+    TABLE_NAME,
+    COLUMN_NAME,
+    COLUMN_ID,
+    DATA_TYPE,
+    DATA_TYPE_MOD,
+    DATA_LENGTH,
+    DATA_PRECISION,
+    DATA_SCALE,
+    NULLABLE,
+    DATA_DEFAULT,
+    NUM_DISTINCT,
+    LOW_VALUE,
+    HIGH_VALUE,
+    DENSITY,
+    NUM_NULLS,
+    NUM_BUCKETS,
+    SAMPLE_SIZE,
+    CHARACTER_SET_NAME,
+    CHAR_COL_DECL_LENGTH,
+    GLOBAL_STATS,
+    USER_STATS,
+    AVG_COL_LEN,
+    CHAR_LENGTH,
+    CHAR_USED,
+    V80_FMT_IMAGE,
+    DATA_UPGRADED,
+    HISTOGRAM,
+    DEFAULT_LENGTH,
+    "COLLATION",
+    IDENTITY_COLUMN,
+    DEFAULT_ON_NULL
+FROM SYS.ALL_TAB_COLUMNS
+WHERE TABLE_NAME = 'TEST_ALL_TAB_COLUMNS'
+AND OWNER = USER
+ORDER BY COLUMN_ID;
+      table_name      | column_name | column_id | data_type | data_type_mod | data_length | data_precision | data_scale | nullable | data_default | num_distinct | low_value | high_value | density | num_nulls | num_buckets | sample_size | character_set_name | char_col_decl_length | global_stats | user_stats | avg_col_len | char_length | char_used | v80_fmt_image | data_upgraded | histogram | default_length | collation | identity_column | default_on_null 
+----------------------+-------------+-----------+-----------+---------------+-------------+----------------+------------+----------+--------------+--------------+-----------+------------+---------+-----------+-------------+-------------+--------------------+----------------------+--------------+------------+-------------+-------------+-----------+---------------+---------------+-----------+----------------+-----------+-----------------+-----------------
+ TEST_ALL_TAB_COLUMNS | ID          | 1         | NUMBER    |               | 22          | 10             | 0          | N        |              |              |           |            |         |           |             |             |                    |                      | YES          | NO         |             | 0           |           | NO            | YES           | NONE      |                |           | NO              | NO
+ TEST_ALL_TAB_COLUMNS | NAME        | 2         | VARCHAR2  |               | 50          |                |            | N        |              |              |           |            |         |           |             |             | CHAR_CS            | 50                   | YES          | NO         |             | 50          | B         | NO            | YES           | NONE      |                |           | NO              | NO
+ TEST_ALL_TAB_COLUMNS | AGE         | 3         | NUMBER    |               | 22          | 5              | 2          | Y        |              |              |           |            |         |           |             |             |                    |                      | YES          | NO         |             | 0           |           | NO            | YES           | NONE      |                |           | NO              | NO
+ TEST_ALL_TAB_COLUMNS | CREATE_TIME | 4         | DATE      |               | 7           |                |            | Y        |              |              |           |            |         |           |             |             |                    |                      | YES          | NO         |             | 0           |           | NO            | YES           | NONE      |                |           | NO              | NO
+(4 rows)
+
+\set ON_ERROR_STOP off
+SELECT COLLATION_NAME FROM SYS.ALL_TAB_COLUMNS WHERE TABLE_NAME = 'TEST_ALL_TAB_COLUMNS';
+ERROR:  "collation_name": invalid identifier
+LINE 1: SELECT COLLATION_NAME FROM SYS.ALL_TAB_COLUMNS WHERE TABLE_N...
+               ^
+\set ON_ERROR_STOP on
+DROP TABLE IF EXISTS TEST_ALL_TAB_COLUMNS;
+--
+-- USER_* views and SYS_CONTEXT must work for roles whose names are not
+-- plain lowercase identifiers.  They used to cast CURRENT_USER to regrole,
+-- which parses the name as an identifier (or as an OID if it is all digits).
+--
+CREATE ROLE "1234567" NOLOGIN NOCREATEDB NOCREATEROLE;
+CREATE ROLE "regress_Mixed-Case" LOGIN CREATEDB CREATEROLE;
+GRANT CREATE ON SCHEMA public TO "1234567", "regress_Mixed-Case";
+GRANT "regress_Mixed-Case" TO "1234567";
+-- a table with a constraint, a function and a trigger owned by each role
+SET ROLE "1234567";
+CREATE TABLE test_numeric_role (id int PRIMARY KEY);
+CREATE FUNCTION func_numeric_role(p int) RETURN int IS
+BEGIN
+	RETURN p;
+END;
+/
+CREATE FUNCTION trgfunc_numeric_role() RETURNS trigger AS $$
+BEGIN
+	RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+/
+CREATE TRIGGER trg_numeric_role BEFORE INSERT ON test_numeric_role
+	FOR EACH ROW EXECUTE FUNCTION trgfunc_numeric_role();
+RESET ROLE;
+SET ROLE "regress_Mixed-Case";
+CREATE TABLE test_mixed_role (id int PRIMARY KEY);
+CREATE FUNCTION func_mixed_role(p int) RETURN int IS
+BEGIN
+	RETURN p;
+END;
+/
+CREATE FUNCTION trgfunc_mixed_role() RETURNS trigger AS $$
+BEGIN
+	RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+/
+CREATE TRIGGER trg_mixed_role BEFORE INSERT ON test_mixed_role
+	FOR EACH ROW EXECUTE FUNCTION trgfunc_mixed_role();
+RESET ROLE;
+-- each role sees only its own objects
+SET ROLE "1234567";
+SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, POSITION
+FROM SYS.USER_CONS_COLUMNS ORDER BY 1, 2;
+    table_name     |    constraint_name     | column_name | position 
+-------------------+------------------------+-------------+----------
+ TEST_NUMERIC_ROLE | TEST_NUMERIC_ROLE_PKEY | ID          | 1
+(1 row)
+
+SELECT OBJECT_NAME, OBJECT_TYPE FROM SYS.USER_PROCEDURES ORDER BY 1;
+     object_name      | object_type 
+----------------------+-------------
+ FUNC_NUMERIC_ROLE    | FUNCTION
+ TRGFUNC_NUMERIC_ROLE | FUNCTION
+ TRG_NUMERIC_ROLE     | TRIGGER
+(3 rows)
+
+SELECT NAME, TYPE, COUNT(*) > 0 AS has_text
+FROM SYS.USER_SOURCE GROUP BY NAME, TYPE ORDER BY 1;
+         name         |   type   | has_text 
+----------------------+----------+----------
+ FUNC_NUMERIC_ROLE    | FUNCTION | t
+ TRGFUNC_NUMERIC_ROLE | FUNCTION | t
+ TRG_NUMERIC_ROLE     | TRIGGER  | t
+(3 rows)
+
+SELECT SYS_CONTEXT('USERENV', 'CURRENT_USERID') =
+       (SELECT oid::text FROM pg_roles WHERE rolname = '1234567') AS userid_ok,
+       SYS_CONTEXT('SYS_SESSION_ROLES', 'LOGIN') AS can_login,
+       SYS_CONTEXT('SYS_SESSION_ROLES', 'CREATEROLE') AS can_createrole,
+       SYS_CONTEXT('SYS_SESSION_ROLES', 'CREATEDB') AS can_createdb
+FROM DUAL;
+ userid_ok | can_login | can_createrole | can_createdb 
+-----------+-----------+----------------+--------------
+ t         | FALSE     | FALSE          | FALSE
+(1 row)
+
+RESET ROLE;
+SET ROLE "regress_Mixed-Case";
+SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, POSITION
+FROM SYS.USER_CONS_COLUMNS ORDER BY 1, 2;
+   table_name    |   constraint_name    | column_name | position 
+-----------------+----------------------+-------------+----------
+ TEST_MIXED_ROLE | TEST_MIXED_ROLE_PKEY | ID          | 1
+(1 row)
+
+SELECT OBJECT_NAME, OBJECT_TYPE FROM SYS.USER_PROCEDURES ORDER BY 1;
+    object_name     | object_type 
+--------------------+-------------
+ FUNC_MIXED_ROLE    | FUNCTION
+ TRGFUNC_MIXED_ROLE | FUNCTION
+ TRG_MIXED_ROLE     | TRIGGER
+(3 rows)
+
+SELECT NAME, TYPE, COUNT(*) > 0 AS has_text
+FROM SYS.USER_SOURCE GROUP BY NAME, TYPE ORDER BY 1;
+        name        |   type   | has_text 
+--------------------+----------+----------
+ FUNC_MIXED_ROLE    | FUNCTION | t
+ TRGFUNC_MIXED_ROLE | FUNCTION | t
+ TRG_MIXED_ROLE     | TRIGGER  | t
+(3 rows)
+
+SELECT SYS_CONTEXT('USERENV', 'CURRENT_USERID') =
+       (SELECT oid::text FROM pg_roles WHERE rolname = 'regress_Mixed-Case') AS userid_ok,
+       SYS_CONTEXT('SYS_SESSION_ROLES', 'LOGIN') AS can_login,
+       SYS_CONTEXT('SYS_SESSION_ROLES', 'CREATEROLE') AS can_createrole,
+       SYS_CONTEXT('SYS_SESSION_ROLES', 'CREATEDB') AS can_createdb
+FROM DUAL;
+ userid_ok | can_login | can_createrole | can_createdb 
+-----------+-----------+----------------+--------------
+ t         | TRUE      | TRUE           | TRUE
+(1 row)
+
+RESET ROLE;
+-- session user and current user differ
+SET SESSION AUTHORIZATION "1234567";
+SET ROLE "regress_Mixed-Case";
+SELECT SYS_CONTEXT('USERENV', 'SESSION_USERID') =
+       (SELECT oid::text FROM pg_roles WHERE rolname = '1234567') AS session_userid_ok,
+       SYS_CONTEXT('USERENV', 'PROXY_USERID') =
+       (SELECT usesysid::text FROM pg_stat_activity WHERE pid = pg_backend_pid()) AS proxy_userid_ok,
+       SYS_CONTEXT('USERENV', 'CURRENT_USERID') =
+       (SELECT oid::text FROM pg_roles WHERE rolname = 'regress_Mixed-Case') AS current_userid_ok
+FROM DUAL;
+ session_userid_ok | proxy_userid_ok | current_userid_ok 
+-------------------+-----------------+-------------------
+ t                 | t               | t
+(1 row)
+
+RESET ROLE;
+RESET SESSION AUTHORIZATION;
+DROP OWNED BY "1234567", "regress_Mixed-Case";
+DROP ROLE "1234567";
+DROP ROLE "regress_Mixed-Case";
+-- ALL_SEQUENCES must follow the current user's schema and sequence privileges.
+\pset format unaligned
+CREATE USER regress_ora_seq_1;
+CREATE USER regress_ora_seq_2;
+SET SESSION AUTHORIZATION regress_ora_seq_1;
+CREATE SEQUENCE regress_ora_seq_1.visible_seq_1 START WITH 101 NOCACHE;
+SELECT nextval('regress_ora_seq_1.visible_seq_1');
+nextval
+101
+(1 row)
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION regress_ora_seq_2;
+CREATE SEQUENCE regress_ora_seq_2.visible_seq_2 START WITH 201 NOCACHE;
+SELECT nextval('regress_ora_seq_2.visible_seq_2');
+nextval
+201
+(1 row)
+SELECT sequence_owner, sequence_name, last_number FROM all_sequences
+WHERE sequence_name IN ('VISIBLE_SEQ_1', 'VISIBLE_SEQ_2') ORDER BY sequence_name;
+sequence_owner|sequence_name|last_number
+REGRESS_ORA_SEQ_2|VISIBLE_SEQ_2|202
+(1 row)
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION regress_ora_seq_1;
+SELECT sequence_owner, sequence_name, last_number FROM all_sequences
+WHERE sequence_name IN ('VISIBLE_SEQ_1', 'VISIBLE_SEQ_2') ORDER BY sequence_name;
+sequence_owner|sequence_name|last_number
+REGRESS_ORA_SEQ_1|VISIBLE_SEQ_1|102
+(1 row)
+GRANT SELECT ON SEQUENCE regress_ora_seq_1.visible_seq_1 TO regress_ora_seq_2;
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION regress_ora_seq_2;
+SELECT sequence_name FROM all_sequences
+WHERE sequence_name = 'VISIBLE_SEQ_1';
+sequence_name
+(0 rows)
+RESET SESSION AUTHORIZATION;
+GRANT USAGE ON SCHEMA regress_ora_seq_1 TO regress_ora_seq_2;
+SET SESSION AUTHORIZATION regress_ora_seq_2;
+SELECT sequence_owner, sequence_name, last_number FROM all_sequences
+WHERE sequence_name IN ('VISIBLE_SEQ_1', 'VISIBLE_SEQ_2') ORDER BY sequence_name;
+sequence_owner|sequence_name|last_number
+REGRESS_ORA_SEQ_1|VISIBLE_SEQ_1|102
+REGRESS_ORA_SEQ_2|VISIBLE_SEQ_2|202
+(2 rows)
+RESET SESSION AUTHORIZATION;
+REVOKE SELECT ON SEQUENCE regress_ora_seq_1.visible_seq_1 FROM regress_ora_seq_2;
+SET SESSION AUTHORIZATION regress_ora_seq_2;
+SELECT sequence_name FROM all_sequences
+WHERE sequence_name IN ('VISIBLE_SEQ_1', 'VISIBLE_SEQ_2') ORDER BY sequence_name;
+sequence_name
+VISIBLE_SEQ_2
+(1 row)
+RESET SESSION AUTHORIZATION;
+DROP SEQUENCE regress_ora_seq_1.visible_seq_1;
+DROP SEQUENCE regress_ora_seq_2.visible_seq_2;
+DROP SCHEMA regress_ora_seq_1;
+DROP SCHEMA regress_ora_seq_2;
+DROP USER regress_ora_seq_1;
+DROP USER regress_ora_seq_2;
+-- Package source is available line by line, subject to schema and package access.
+CREATE USER regress_ora_source_owner;
+CREATE USER regress_ora_source_reader;
+CREATE SCHEMA regress_ora_source AUTHORIZATION regress_ora_source_owner;
+SET SESSION AUTHORIZATION regress_ora_source_owner;
+CREATE TABLE regress_ora_source.source_row(id int, label varchar(10));
+CREATE PACKAGE regress_ora_source.source_pkg IS
+  item regress_ora_source.source_row%ROWTYPE;
+  FUNCTION get_row(item regress_ora_source.source_row%ROWTYPE)
+    RETURN regress_ora_source.source_row%ROWTYPE;
+  PROCEDURE add_row(item regress_ora_source.source_row%ROWTYPE);
+END;
+/
+CREATE PACKAGE BODY regress_ora_source.source_pkg IS
+  FUNCTION get_row(item regress_ora_source.source_row%ROWTYPE)
+    RETURN regress_ora_source.source_row%ROWTYPE IS
+  BEGIN
+    RETURN item;
+  END;
+  PROCEDURE add_row(item regress_ora_source.source_row%ROWTYPE) IS
+  BEGIN
+    INSERT INTO regress_ora_source.source_row VALUES item;
+  END;
+END;
+/
+SELECT line, text FROM all_source WHERE name = 'SOURCE_PKG' AND type = 'PACKAGE' ORDER BY line;
+line|text
+1|PACKAGE SOURCE_PKG IS
+
+2|item regress_ora_source.source_row%ROWTYPE;
+
+3|  FUNCTION get_row(item regress_ora_source.source_row%ROWTYPE)
+
+4|    RETURN regress_ora_source.source_row%ROWTYPE;
+
+5|  PROCEDURE add_row(item regress_ora_source.source_row%ROWTYPE);
+
+6|END;
+(6 rows)
+SELECT line, text FROM all_source WHERE name = 'SOURCE_PKG' AND type = 'PACKAGE BODY' ORDER BY line;
+line|text
+1|PACKAGE BODY SOURCE_PKG IS
+
+2|FUNCTION get_row(item regress_ora_source.source_row%ROWTYPE)
+
+3|    RETURN regress_ora_source.source_row%ROWTYPE IS
+
+4|  BEGIN
+
+5|    RETURN item;
+
+6|  END;
+
+7|  PROCEDURE add_row(item regress_ora_source.source_row%ROWTYPE) IS
+
+8|  BEGIN
+
+9|    INSERT INTO regress_ora_source.source_row VALUES item;
+
+10|  END;
+
+11|END;
+(11 rows)
+SELECT 'ALL_SOURCE' AS source_view, count(*) AS lines FROM all_source WHERE name = 'SOURCE_PKG'
+UNION ALL
+SELECT 'DBA_SOURCE', count(*) FROM dba_source WHERE name = 'SOURCE_PKG'
+UNION ALL
+SELECT 'USER_SOURCE', count(*) FROM user_source WHERE 'SOURCE_PKG' = name
+ORDER BY source_view;
+source_view|lines
+ALL_SOURCE|17
+DBA_SOURCE|17
+USER_SOURCE|17
+(3 rows)
+SELECT type, line, text FROM user_source WHERE name = 'SOURCE_PKG' AND line = 1 ORDER BY type;
+type|line|text
+PACKAGE|1|PACKAGE SOURCE_PKG IS
+
+PACKAGE BODY|1|PACKAGE BODY SOURCE_PKG IS
+
+(2 rows)
+GRANT EXECUTE ON PACKAGE regress_ora_source.source_pkg TO regress_ora_source_reader;
+RESET SESSION AUTHORIZATION;
+SELECT type, line, text FROM dba_source WHERE name = 'SOURCE_PKG' AND line = 1 ORDER BY type;
+type|line|text
+PACKAGE|1|PACKAGE SOURCE_PKG IS
+
+PACKAGE BODY|1|PACKAGE BODY SOURCE_PKG IS
+
+(2 rows)
+SET SESSION AUTHORIZATION regress_ora_source_reader;
+SELECT DISTINCT type FROM all_source WHERE name = 'SOURCE_PKG' ORDER BY type;
+type
+(0 rows)
+SELECT DISTINCT type FROM dba_source WHERE name = 'SOURCE_PKG' ORDER BY type;
+type
+PACKAGE
+(1 row)
+SELECT DISTINCT type FROM user_source WHERE name = 'SOURCE_PKG' ORDER BY type;
+type
+(0 rows)
+RESET SESSION AUTHORIZATION;
+GRANT USAGE ON SCHEMA regress_ora_source TO regress_ora_source_reader;
+SET SESSION AUTHORIZATION regress_ora_source_reader;
+SELECT DISTINCT type FROM all_source WHERE name = 'SOURCE_PKG' ORDER BY type;
+type
+PACKAGE
+(1 row)
+RESET SESSION AUTHORIZATION;
+REVOKE EXECUTE ON PACKAGE regress_ora_source.source_pkg FROM regress_ora_source_reader;
+SET SESSION AUTHORIZATION regress_ora_source_reader;
+SELECT DISTINCT type FROM all_source WHERE name = 'SOURCE_PKG' ORDER BY type;
+type
+(0 rows)
+RESET SESSION AUTHORIZATION;
+DROP PACKAGE regress_ora_source.source_pkg;
+DROP TABLE regress_ora_source.source_row;
+DROP SCHEMA regress_ora_source;
+DROP USER regress_ora_source_reader;
+DROP USER regress_ora_source_owner;
+\pset format aligned

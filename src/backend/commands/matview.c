@@ -29,12 +29,14 @@
 #include "commands/tablecmds.h"
 #include "commands/tablespace.h"
 #include "executor/executor.h"
+#include "executor/nodeModifyTable.h"
 #include "executor/spi.h"
 #include "miscadmin.h"
 #include "pgstat.h"
 #include "rewrite/rewriteHandler.h"
 #include "storage/lmgr.h"
 #include "tcop/tcopprot.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
@@ -442,7 +444,7 @@ refresh_matview_datafill(DestReceiver *dest, Query *query,
 								dest, NULL, NULL, 0);
 
 	/* call ExecutorStart to prepare the plan for execution */
-	ExecutorStart(queryDesc, 0);
+	ExecutorStart(queryDesc, EXEC_FLAG_WITHOUT_ROWID);
 
 	/* run the plan */
 	ExecutorRun(queryDesc, ForwardScanDirection, 0);
@@ -508,6 +510,9 @@ static bool
 transientrel_receive(TupleTableSlot *slot, DestReceiver *self)
 {
 	DR_transientrel *myState = (DR_transientrel *) self;
+
+	if (array_gaps_used)
+		ExecDropArrayGaps(slot);
 
 	/*
 	 * Note that the input slot might not be of the type of the target
@@ -907,11 +912,16 @@ is_usable_unique_index(Relation indexRel)
 
 	/*
 	 * Must be unique, valid, immediate, non-partial, and be defined over
-	 * plain user columns (not expressions).
+	 * plain user columns (not expressions).  Also exclude an index
+	 * manually disabled via the Oracle-compatible ALTER INDEX ...
+	 * UNUSABLE: it isn't maintained by DML, so its contents may already
+	 * have drifted from the heap, making it unsafe to use as the diff key
+	 * for REFRESH MATERIALIZED VIEW CONCURRENTLY.
 	 */
 	if (indexStruct->indisunique &&
 		indexStruct->indimmediate &&
 		indexStruct->indisvalid &&
+		!indexStruct->indisunusable &&
 		RelationGetIndexPredicate(indexRel) == NIL &&
 		indexStruct->indnatts > 0)
 	{

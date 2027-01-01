@@ -4,6 +4,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/bin/scripts/vacuumdb.c
  *
@@ -18,6 +19,7 @@
 #include "common/logging.h"
 #include "fe_utils/option_utils.h"
 #include "vacuuming.h"
+#include "oracle_fe_utils/ora_string_utils.h"
 
 static void help(const char *progname);
 static void check_objfilter(uint32 objfilter);

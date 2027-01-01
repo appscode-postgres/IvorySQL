@@ -4,6 +4,7 @@
  *	  Utility and convenience functions for fmgr functions that return
  *	  sets and/or composite types, or deal with VARIADIC inputs.
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  * Copyright (c) 2002-2026, PostgreSQL Global Development Group
  *
  * IDENTIFICATION
@@ -30,6 +31,16 @@
 #include "utils/syscache.h"
 #include "utils/tuplestore.h"
 #include "utils/typcache.h"
+#include "utils/ora_compatible.h"
+#include "utils/guc.h"
+#include "commands/packagecmds.h"
+#include "parser/parse_package.h"
+#include "commands/proclang.h"
+#include "executor/spi.h"
+#include "parser/parse_type.h"
+#include "access/table.h"
+#include "catalog/indexing.h"
+
 
 
 typedef struct polymorphic_actuals
@@ -39,6 +50,8 @@ typedef struct polymorphic_actuals
 	Oid			anyrange_type;	/* anyrange mapping, if known */
 	Oid			anymultirange_type; /* anymultirange mapping, if known */
 } polymorphic_actuals;
+
+PLiSQL_funcs_call plisql_internal_funcs = {0};
 
 static void shutdown_MultiFuncCall(Datum arg);
 static TypeFuncClass internal_get_result_type(Oid funcid,
@@ -50,11 +63,6 @@ static void resolve_anyelement_from_others(polymorphic_actuals *actuals);
 static void resolve_anyarray_from_others(polymorphic_actuals *actuals);
 static void resolve_anyrange_from_others(polymorphic_actuals *actuals);
 static void resolve_anymultirange_from_others(polymorphic_actuals *actuals);
-static bool resolve_polymorphic_tupdesc(TupleDesc tupdesc,
-										oidvector *declared_args,
-										Node *call_expr);
-static TypeFuncClass get_type_func_class(Oid typid, Oid *base_typeid);
-
 
 /*
  * InitMaterializedSRF
@@ -382,6 +390,19 @@ get_expr_result_type(Node *expr,
 			return TYPEFUNC_RECORD;
 		}
 	}
+	else if (expr && exprType(expr) == RECORDOID && exprTypmod(expr) >= 0)
+	{
+		/*
+		 * A PL/iSQL variable or collection element of a declared record type
+		 * has a registered typmod, which tells its fields.
+		 */
+		if (resultTypeId)
+			*resultTypeId = RECORDOID;
+		if (resultTupleDesc)
+			*resultTupleDesc = lookup_rowtype_tupdesc_copy(RECORDOID,
+														   exprTypmod(expr));
+		return TYPEFUNC_COMPOSITE;
+	}
 	else
 	{
 		/* handle as a generic expression; no chance to resolve RECORD */
@@ -441,6 +462,18 @@ internal_get_result_type(Oid funcid,
 	Oid			rettype;
 	Oid			base_rettype;
 	TupleDesc	tupdesc;
+	int32		rowtypmod;
+
+	if (call_expr != NULL && nodeTag(call_expr) == T_FuncExpr)
+	{
+		FuncExpr   *funcexpr = (FuncExpr *) call_expr;
+
+		if (!FUNC_EXPR_FROM_PG_PROC(funcexpr->function_from))
+			return get_internal_function_result_type(funcexpr,
+													 rsinfo,
+													 resultTypeId,
+													 resultTupleDesc);
+	}
 
 	/* First fetch the function's pg_proc row to inspect its rettype */
 	tp = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
@@ -448,7 +481,23 @@ internal_get_result_type(Oid funcid,
 		elog(ERROR, "cache lookup failed for function %u", funcid);
 	procform = (Form_pg_proc) GETSTRUCT(tp);
 
-	rettype = procform->prorettype;
+	/*
+	 * The rows of a pipelined function can have a record type of a package,
+	 * which is known by its typmod.
+	 */
+	rettype = get_func_pipelined_rowtype(tp, &rowtypmod);
+	if (rettype == RECORDOID && rowtypmod >= 0)
+	{
+		tupdesc = lookup_rowtype_tupdesc_copy(rettype, rowtypmod);
+		if (resultTypeId)
+			*resultTypeId = rettype;
+		if (resultTupleDesc)
+			*resultTupleDesc = tupdesc;
+		ReleaseSysCache(tp);
+		return TYPEFUNC_COMPOSITE;
+	}
+
+	rettype = get_func_real_rettype(tp);
 
 	/* Check for OUT parameters defining a RECORD result */
 	tupdesc = build_function_result_tupdesc_t(tp);
@@ -481,6 +530,19 @@ internal_get_result_type(Oid funcid,
 		}
 
 		ReleaseSysCache(tp);
+
+		/*
+		 * Outside of PL/iSQL, a function with OUT parameters returns them
+		 * along with its result.  Within it, see ExecInitFuncWithOutParams().
+		 */
+		if (!type_is_rowtype(rettype) && SPI_get_connected() < 0 &&
+			call_expr != NULL && IsA(call_expr, FuncExpr))
+		{
+			FuncExpr   *func = (FuncExpr *) call_expr;
+
+			func->funcresulttype = RECORDOID;
+			func->funccollid = 0;
+		}
 
 		return result;
 	}
@@ -742,7 +804,7 @@ resolve_anymultirange_from_others(polymorphic_actuals *actuals)
  * Returns true if able to deduce all types, false if necessary information
  * is not provided (call_expr is NULL or arg types aren't identifiable).
  */
-static bool
+bool
 resolve_polymorphic_tupdesc(TupleDesc tupdesc, oidvector *declared_args,
 							Node *call_expr)
 {
@@ -1327,7 +1389,7 @@ resolve_polymorphic_argtypes(int numargs, Oid *argtypes, char *argmodes,
  * classifying types.  The categories used here are useful for deciding
  * how to handle functions returning the datatype.
  */
-static TypeFuncClass
+TypeFuncClass
 get_type_func_class(Oid typid, Oid *base_typeid)
 {
 	*base_typeid = typid;
@@ -1369,6 +1431,22 @@ get_type_func_class(Oid typid, Oid *base_typeid)
 /*
  * get_func_arg_info
  *
+ * Fetch the argument information and resolve stored type references.
+ */
+int
+get_func_arg_info(HeapTuple procTup,
+				  Oid **p_argtypes, char ***p_argnames, char **p_argmodes)
+{
+	int			numargs;
+
+	numargs = get_func_arg_info_raw(procTup, p_argtypes, p_argnames, p_argmodes);
+	repl_func_real_argtype(procTup, *p_argtypes, numargs);
+	return numargs;
+}
+
+/*
+ * get_func_arg_info_raw
+ *
  * Fetch info about the argument types, names, and IN/OUT modes from the
  * pg_proc tuple.  Return value is the total number of arguments.
  * Other results are palloc'd.  *p_argtypes is always filled in, but
@@ -1378,12 +1456,12 @@ get_type_func_class(Oid typid, Oid *base_typeid)
  * If there are both named and unnamed arguments, p_argnames[] will
  * contain empty strings (not NULLs) for the unnamed ones.
  *
- * Note that this function simply fetches what is in the pg_proc tuple;
- * it doesn't do any interpretation of polymorphic types.
+ * This function returns the stored OIDs without resolving type references
+ * such as %ROWTYPE or interpreting polymorphic types.
  */
 int
-get_func_arg_info(HeapTuple procTup,
-				  Oid **p_argtypes, char ***p_argnames, char **p_argmodes)
+get_func_arg_info_raw(HeapTuple procTup,
+					  Oid **p_argtypes, char ***p_argnames, char **p_argmodes)
 {
 	Form_pg_proc procStruct = (Form_pg_proc) GETSTRUCT(procTup);
 	Datum		proallargtypes;
@@ -1716,9 +1794,12 @@ build_function_result_tupdesc_t(HeapTuple procTuple)
 	Datum		proargmodes;
 	Datum		proargnames;
 	bool		isnull;
+	Datum		proargtypenames;
+	Oid			rettype = get_func_real_rettype(procTuple);
 
 	/* Return NULL if the function isn't declared to return RECORD */
-	if (procform->prorettype != RECORDOID)
+	if (rettype != RECORDOID &&
+		LANG_PLISQL_OID != procform->prolang)
 		return NULL;
 
 	/* If there are no OUT parameters, return NULL */
@@ -1737,11 +1818,225 @@ build_function_result_tupdesc_t(HeapTuple procTuple)
 	if (isnull)
 		proargnames = PointerGetDatum(NULL);	/* just to be sure */
 
-	return build_function_result_tupdesc_d(procform->prokind,
-										   proallargtypes,
-										   proargmodes,
-										   proargnames);
+	/* maybe argtype from a package */
+	if (ORA_PARSER == compatible_db)
+	{
+		proargtypenames = SysCacheGetAttr(PROCOID, procTuple,
+										  Anum_pg_proc_protypenames,
+										  &isnull);
+		if (isnull)
+			proargtypenames = PointerGetDatum(NULL);
+	}
+	else
+		proargtypenames = PointerGetDatum(NULL);
+
+	if (compatible_db == ORA_PARSER &&
+		LANG_PLISQL_OID == procform->prolang &&
+		procform->prokind == PROKIND_FUNCTION)
+		return build_plisql_function_result_tupdesc_d(procform->prokind,
+													  proallargtypes,
+													  proargmodes,
+													  proargnames,
+													  rettype,
+													  proargtypenames);
+	else
+		return build_function_result_tupdesc_d(procform->prokind,
+											   proallargtypes,
+											   proargmodes,
+											   proargnames,
+											   proargtypenames);
 }
+
+/*
+ * build internal function result tupdesc
+ */
+TupleDesc
+build_internal_function_result_tupdesc_t(FuncExpr *fexpr)
+{
+	plisql_internel_funcs_init();
+
+	return plisql_internal_funcs.get_internal_func_result_tupdesc(fexpr);
+}
+
+/*
+ * get internal func name
+ */
+char *
+get_internal_function_name(FuncExpr *fexpr)
+{
+	plisql_internel_funcs_init();
+
+	if (fexpr->function_from == FUNC_FROM_PACKAGE &&
+		fexpr->function_name != NULL)
+	{
+		char	   *function_name;
+		List	   *namelist = stringToNode(fexpr->function_name);
+
+		function_name = NameListToQuotedString(namelist);
+
+		pfree(namelist);
+
+		return function_name;
+	}
+
+	if (FUNC_EXPR_FROM_PACKAGE(fexpr->function_from))
+		set_pkginfo_from_funcexpr(fexpr);
+
+	return plisql_internal_funcs.get_internal_func_name(fexpr);
+}
+
+/*
+ * get inernal func result type class
+ */
+TypeFuncClass
+get_internal_function_result_type(FuncExpr *fexpr,
+								  ReturnSetInfo *rsinfo,
+								  Oid *resultTypeId,
+								  TupleDesc *resultTupleDesc)
+{
+	/*
+	 * WITH-clause inline functions are scalar-only by design (the lookup hook
+	 * forces retset = false).  This function is reached when a FuncExpr is
+	 * used in a context that needs to inspect a composite/SRF result type —
+	 * typical examples are FROM-clause table function references or SELECT
+	 * list SRF calls.  Reject with a clear message rather than letting the
+	 * call fall through to the PL/iSQL subproc machinery, which would surface
+	 * the confusing internal error "parent_func has not set".
+	 */
+	if (fexpr->function_from == FUNC_FROM_WITH_CLAUSE)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("WITH clause function cannot be used as a table or set-returning function"),
+				 errhint("WITH FUNCTION/PROCEDURE definitions can only be invoked from scalar expression contexts.")));
+
+	plisql_internel_funcs_init();
+
+	if (FUNC_EXPR_FROM_PACKAGE(fexpr->function_from))
+		set_pkginfo_from_funcexpr(fexpr);
+
+	return plisql_internal_funcs.get_internal_func_result_type(fexpr,
+															   NULL,
+															   resultTypeId,
+															   resultTupleDesc);
+}
+
+/*
+ * get plisql internal function out args for call procedure
+ */
+List *
+get_internal_function_outargs(FuncExpr *fexpr)
+{
+	plisql_internel_funcs_init();
+
+	return plisql_internal_funcs.get_internal_func_outargs(fexpr);
+}
+
+/*
+ * Get the result name of a PL/iSQL internal function.
+ */
+char *
+get_internal_function_result_name(FuncExpr *fexpr)
+{
+	plisql_internel_funcs_init();
+
+	return plisql_internal_funcs.get_inernal_func_result_name(fexpr);
+}
+
+/*
+ * Similar to get_func_typename_info: return argument type names and
+ * return type name.
+ */
+void
+get_func_typename_info(HeapTuple procTup,
+					   char ***p_argtypeNames,
+					   char **rettypeName)
+
+{
+	Datum		protypenames;
+	Datum		prorettypename;
+	bool		isNull;
+	Datum	   *elems;
+	int			nelems;
+	int			i;
+
+	/* Get argument type names, if available */
+	if (p_argtypeNames != NULL)
+	{
+		protypenames = SysCacheGetAttr(PROCOID, procTup,
+									   Anum_pg_proc_protypenames,
+									   &isNull);
+		if (isNull)
+			*p_argtypeNames = NULL;
+		else
+		{
+			deconstruct_array(DatumGetArrayTypeP(protypenames),
+							  TEXTOID, -1, false, 'i',
+							  &elems, NULL, &nelems);
+			*p_argtypeNames = (char **) palloc(sizeof(char *) * nelems);
+			for (i = 0; i < nelems; i++)
+				(*p_argtypeNames)[i] = TextDatumGetCString(elems[i]);
+		}
+	}
+
+	/* Get function return typename, if available */
+	if (rettypeName != NULL)
+	{
+		prorettypename = SysCacheGetAttr(PROCOID, procTup,
+										 Anum_pg_proc_rettypename,
+										 &isNull);
+		if (isNull)
+			*rettypeName = NULL;
+		else
+			*rettypeName = TextDatumGetCString(prorettypename);
+	}
+
+}
+
+/*
+ * get subproc prokind
+ */
+char
+get_subproc_kind(FuncExpr *fexpr)
+{
+	plisql_internel_funcs_init();
+
+	return plisql_internal_funcs.get_subproc_prokind(fexpr);
+}
+
+/*
+ * get subproc arginfo
+ */
+int
+get_subproc_arg_info(FuncExpr *fexpr,
+			Oid **p_argtypes,
+			char ***p_argnames,
+			char **p_argmodes)
+{
+	plisql_internel_funcs_init();
+
+	return plisql_internal_funcs.get_subproc_arg_info(fexpr,
+								p_argtypes,
+								p_argnames,
+								p_argmodes);
+}
+
+/*
+ * check if subproc should chanage its return type
+ */
+bool
+subproc_should_change_return_type(FuncExpr *fexpr,
+					Oid *rettype,
+					int32 *typmod,
+					Oid *collationoid)
+{
+	plisql_internel_funcs_init();
+
+	return plisql_internal_funcs.subproc_should_change_return_type(fexpr,
+								rettype,
+								typmod,
+								collationoid);
+}
+
 
 /*
  * build_function_result_tupdesc_d
@@ -1758,7 +2053,8 @@ TupleDesc
 build_function_result_tupdesc_d(char prokind,
 								Datum proallargtypes,
 								Datum proargmodes,
-								Datum proargnames)
+								Datum proargnames,
+								Datum proargtypenames)
 {
 	TupleDesc	desc;
 	ArrayType  *arr;
@@ -1771,6 +2067,7 @@ build_function_result_tupdesc_d(char prokind,
 	int			numoutargs;
 	int			nargnames;
 	int			i;
+	char	  **argtypenames = NULL;
 
 	/* Can't have output args if columns are null */
 	if (proallargtypes == PointerGetDatum(NULL) ||
@@ -1811,6 +2108,20 @@ build_function_result_tupdesc_d(char prokind,
 		Assert(nargnames == numargs);
 	}
 
+	if (ORA_PARSER == compatible_db &&
+		proargtypenames != PointerGetDatum(NULL))
+	{
+		Datum	   *elems;
+		int			nelems;
+
+		deconstruct_array(DatumGetArrayTypeP(proargtypenames),
+						  TEXTOID, -1, false, 'i',
+						  &elems, NULL, &nelems);
+		argtypenames = (char **) palloc(sizeof(char *) * nelems);
+		for (i = 0; i < nelems; i++)
+			argtypenames[i] = TextDatumGetCString(elems[i]);
+	}
+
 	/* zero elements probably shouldn't happen, but handle it gracefully */
 	if (numargs <= 0)
 		return NULL;
@@ -1829,8 +2140,51 @@ build_function_result_tupdesc_d(char prokind,
 		Assert(argmodes[i] == PROARGMODE_OUT ||
 			   argmodes[i] == PROARGMODE_INOUT ||
 			   argmodes[i] == PROARGMODE_TABLE);
+
 		outargtypes[numoutargs] = argtypes[i];
-		if (argnames)
+		if (argtypenames != NULL && strcmp(argtypenames[i], "") != 0)
+		{
+			TypeName   *tname;
+			PkgType    *pkgtype;
+
+			tname = (TypeName *) stringToNode(argtypenames[i]);
+
+			pkgtype = LookupPkgTypeByTypename(tname, false);
+			if (pkgtype != NULL)
+			{
+				outargtypes[numoutargs] = pkgtype->basetypid;
+				pfree(pkgtype);
+			}
+			else
+			{
+				Type		typtup;
+
+				typtup = LookupOraTypeName(NULL, tname, NULL, false);
+
+				if (typtup)
+				{
+					if (!((Form_pg_type) GETSTRUCT(typtup))->typisdefined)
+					{
+						pfree(tname);
+						elog(ERROR, "package, relation or view does not exist");
+					}
+
+					outargtypes[numoutargs] = typeTypeId(typtup);
+					ReleaseSysCache(typtup);
+				}
+			}
+
+			pfree(tname);
+		}
+
+		/*
+		 * If the guc pararmeter out_parameter_column_position is set to true,
+		 * make out parameter column name to special,
+		 * so we can distinguish it from the return value
+		 */
+		if (out_parameter_column_position)
+			pname = psprintf("_column_%d", i + 1);
+		else if (argnames)
 			pname = TextDatumGetCString(argnames[i]);
 		else
 			pname = NULL;
@@ -1865,6 +2219,234 @@ build_function_result_tupdesc_d(char prokind,
 	return desc;
 }
 
+/*
+ * build_plisql_function_result_tupdesc_d
+ *
+ * Build a RECORD function's tupledesc from the pg_proc proallargtypes,
+ * proargmodes, proargnames arrays, and prorettype.  This is split out for the
+ * convenience of ProcedureCreate, which needs to be able to compute the
+ * tupledesc before actually creating the function.
+ *
+ * For functions (but not for procedures), returns NULL if there are not at
+ * least one OUT or INOUT arguments.
+ */
+TupleDesc
+build_plisql_function_result_tupdesc_d(char prokind,
+									   Datum proallargtypes,
+									   Datum proargmodes,
+									   Datum proargnames,
+									   Oid prorettype,
+									   Datum proargtypenames)
+{
+	int			i = 0;
+	int			j = 0;
+	TupleDesc	desc;
+	ArrayType  *arr = NULL;
+	int			numargs;
+	Oid		   *argtypes = NULL;
+	char	   *argmodes = NULL;
+	Datum	   *argnames = NULL;
+	Oid		   *outargtypes = NULL;
+	char	  **outargnames = NULL;
+	char	  **argtypenames = NULL;
+	int			numoutargs;
+	int			nargnames;
+
+	/*
+	 * Can't have output args if columns are null, plisql function call return
+	 * null
+	 */
+	if (proallargtypes == PointerGetDatum(NULL) ||
+		proargmodes == PointerGetDatum(NULL))
+		return NULL;
+
+	/*
+	 * We expect the arrays to be 1-D arrays of the right types; verify that.
+	 * For the OID and char arrays, we don't need to use deconstruct_array()
+	 * since the array data is just going to look like a C array of values.
+	 */
+	arr = DatumGetArrayTypeP(proallargtypes);	/* ensure not toasted */
+	numargs = ARR_DIMS(arr)[0];
+	if (ARR_NDIM(arr) != 1 ||
+		numargs < 0 ||
+		ARR_HASNULL(arr) ||
+		ARR_ELEMTYPE(arr) != OIDOID)
+		elog(ERROR, "proallargtypes is not a 1-D Oid array or it contains nulls");
+	argtypes = (Oid *) ARR_DATA_PTR(arr);
+
+	arr = DatumGetArrayTypeP(proargmodes);	/* ensure not toasted */
+	if (ARR_NDIM(arr) != 1 ||
+		ARR_DIMS(arr)[0] != numargs ||
+		ARR_HASNULL(arr) ||
+		ARR_ELEMTYPE(arr) != CHAROID)
+		elog(ERROR, "proargmodes is not a 1-D char array of length %d or it contains nulls",
+			 numargs);
+	argmodes = (char *) ARR_DATA_PTR(arr);
+	if (proargnames != PointerGetDatum(NULL))
+	{
+		arr = DatumGetArrayTypeP(proargnames);	/* ensure not toasted */
+		if (ARR_NDIM(arr) != 1 ||
+			ARR_DIMS(arr)[0] != numargs ||
+			ARR_HASNULL(arr) ||
+			ARR_ELEMTYPE(arr) != TEXTOID)
+			elog(ERROR, "proargnames is not a 1-D text array of length %d or it contains nulls",
+				 numargs);
+		deconstruct_array(arr, TEXTOID, -1, false, TYPALIGN_INT,
+						  &argnames, NULL, &nargnames);
+		Assert(nargnames == numargs);
+	}
+
+	if (ORA_PARSER == compatible_db &&
+		proargtypenames != PointerGetDatum(NULL))
+	{
+		Datum	   *elems;
+		int			nelems;
+
+		deconstruct_array(DatumGetArrayTypeP(proargtypenames),
+						  TEXTOID, -1, false, 'i',
+						  &elems, NULL, &nelems);
+
+		argtypenames = (char **) palloc(sizeof(char *) * nelems);
+
+		for (i = 0; i < nelems; i++)
+		{
+			argtypenames[i] = TextDatumGetCString(elems[i]);
+		}
+	}
+
+	/* zero elements probably shouldn't happen, but handle it gracefully */
+	if (numargs <= 0)
+		return NULL;
+
+	/* extract output-argument types and names */
+	outargtypes = (Oid *) palloc0(numargs * sizeof(Oid));
+	outargnames = (char **) palloc0(numargs * sizeof(char *));
+	numoutargs = 0;
+	for (i = 0; i < numargs; i++)
+	{
+		char	   *pname;
+
+		if (argmodes[i] == PROARGMODE_IN ||
+			argmodes[i] == PROARGMODE_VARIADIC)
+			continue;
+		Assert(argmodes[i] == PROARGMODE_OUT ||
+			   argmodes[i] == PROARGMODE_INOUT ||
+			   argmodes[i] == PROARGMODE_TABLE);
+		outargtypes[numoutargs] = argtypes[i];
+
+		if (argtypenames != NULL && strcmp(argtypenames[i], "") != 0)
+		{
+			TypeName   *tname;
+			PkgType    *pkgtype;
+
+			tname = (TypeName *) stringToNode(argtypenames[i]);
+			pkgtype = LookupPkgTypeByTypename(tname, false);
+
+			if (NULL != pkgtype)
+			{
+				outargtypes[numoutargs] = pkgtype->basetypid;
+				pfree(pkgtype);
+			}
+			else
+			{
+				Type		typtup;
+
+				typtup = LookupOraTypeName(NULL, tname, NULL, false);
+
+				if (typtup)
+				{
+					if (!((Form_pg_type) GETSTRUCT(typtup))->typisdefined)
+					{
+						pfree(tname);
+						elog(ERROR, "package, relation or view does not exist");
+					}
+
+					outargtypes[numoutargs] = typeTypeId(typtup);
+					ReleaseSysCache(typtup);
+				}
+			}
+
+			pfree(tname);
+		}
+
+		/*
+		 * If the out_parameter_column_position is set to true, give out
+		 * parameter column a special name, so that we can distinguish it in
+		 * the return values
+		 */
+		if (out_parameter_column_position)
+			pname = psprintf("_column_%d", i + 1);
+		else if (argnames)
+			pname = TextDatumGetCString(argnames[i]);
+		else
+			pname = NULL;
+
+		if (pname == NULL || pname[0] == '\0')
+		{
+			/* Parameter is not named, so gin up a column name */
+			pname = psprintf("column%d", numoutargs + 1);
+		}
+
+		outargnames[numoutargs] = pname;
+		numoutargs++;
+	}
+
+	/*
+	 * If there is no output argument, do not return tuples.
+	 */
+	if (numoutargs < 1)
+	{
+		pfree(outargtypes);
+
+		for (i = 0; i < numargs; i++)
+		{
+			if (outargnames[i] != NULL)
+				pfree(outargnames[i]);
+		}
+
+		pfree(outargnames);
+
+		return NULL;
+	}
+
+	if (prorettype != VOIDOID)
+		desc = CreateTemplateTupleDesc(numoutargs + 1);
+	else
+		desc = CreateTemplateTupleDesc(numoutargs);
+
+	i = 0;
+
+	/* put the result value to be after all out parameters */
+	for (j = 0; j < numoutargs; j++)
+	{
+		TupleDescInitEntry(desc, ++i,
+						   outargnames[j],
+						   outargtypes[j],
+						   -1,
+						   0);
+	}
+
+	if (prorettype != VOIDOID)
+	{
+		TupleDescInitEntry(desc, ++i,
+						   "_RETVAL_",
+						   prorettype,
+						   -1,
+						   0);
+	}
+
+	pfree(outargtypes);
+
+	for (i = 0; i < numargs; i++)
+	{
+		if (outargnames[i] != NULL)
+			pfree(outargnames[i]);
+	}
+
+	pfree(outargnames);
+
+	return desc;
+}
 
 /*
  * RelationNameGetTupleDesc
@@ -2108,4 +2690,217 @@ extract_variadic_args(FunctionCallInfo fcinfo, int variadic_start,
 	*types = types_res;
 
 	return nargs;
+}
+
+/*
+ * func_should_change_return_type
+ *
+ * a plisql function has out parameters and the return type is not a record,
+ * should change its return type if it is called from SQL, so that we can
+ * return out parameters and the return value.
+ *
+ * we use function' informations to decide whether the return type should
+ * be changed or not.
+ */
+bool
+func_should_change_return_type(Oid functionId, Oid *rettype, int32 *typmod, Oid *collationoid)
+{
+	bool		result = false;
+	HeapTuple	procTuple;
+	Form_pg_proc procStruct;
+	Datum		proargmodes;
+	Datum		proargtypes;
+	bool		isnull;
+	ArrayType  *arr = NULL;
+	ArrayType  *typearr = NULL;
+	char	   *argmodes = NULL;
+	Oid		   *argtypes = NULL;
+	int			numargs = 0;
+	int			nargtypes = 0;
+	int			i = 0;
+	int			outnargs = 0;
+	int			outdno = -1;
+	Oid			rettypeoid;
+
+	/* fetch the pg_proc info of function */
+	procTuple = SearchSysCache1(PROCOID, ObjectIdGetDatum(functionId));
+
+	if (!HeapTupleIsValid(procTuple))
+		elog(ERROR, "cache lookup failed for function %u", functionId);
+
+	procStruct = (Form_pg_proc) GETSTRUCT(procTuple);
+	rettypeoid = get_func_real_rettype(procTuple);
+
+	if (rettypeoid == RECORDOID ||
+		LANG_PLISQL_OID != procStruct->prolang)
+	{
+		ReleaseSysCache(procTuple);
+		return false;
+	}
+
+	/* If no named OUT parameters, return false */
+	if (!heap_attisnull(procTuple, Anum_pg_proc_proargmodes, NULL) &&
+		!heap_attisnull(procTuple, Anum_pg_proc_proallargtypes, NULL))
+	{
+		/* Get the data out of the tuple */
+		proargmodes = SysCacheGetAttr(PROCOID, procTuple,
+									  Anum_pg_proc_proargmodes,
+									  &isnull);
+		Assert(!isnull);
+
+		/*
+		 * The arrays should be 1-D arrays of the right types. For the char
+		 * array, don't bother to call deconstruct_array()
+		 */
+		arr = DatumGetArrayTypeP(proargmodes);
+		numargs = ARR_DIMS(arr)[0];
+
+		if (ARR_NDIM(arr) != 1 ||
+			numargs < 0 ||
+			ARR_HASNULL(arr) ||
+			ARR_ELEMTYPE(arr) != CHAROID)
+			elog(ERROR, "proargmodes is not a 1-D char array");
+
+		argmodes = (char *) ARR_DATA_PTR(arr);
+		proargtypes = SysCacheGetAttr(PROCOID, procTuple,
+									  Anum_pg_proc_proallargtypes,
+									  &isnull);
+
+		/*
+		 * The arrays should be 1-D arrays of the right types. For the OID and
+		 * char array, don't bother to call deconstruct_array()
+		 */
+		typearr = DatumGetArrayTypeP(proargtypes);
+		nargtypes = ARR_DIMS(typearr)[0];
+
+		if (ARR_NDIM(typearr) != 1 ||
+			nargtypes < 0 ||
+			ARR_HASNULL(typearr) ||
+			ARR_ELEMTYPE(typearr) != OIDOID)
+			elog(ERROR, "proallargtypes is not a 1-D Oid array");
+
+		Assert(nargtypes == numargs);
+		argtypes = (Oid *) ARR_DATA_PTR(typearr);
+
+		for (i = 0; i < numargs; i++)
+		{
+			if (argmodes[i] == PROARGMODE_IN ||
+				argmodes[i] == PROARGMODE_VARIADIC)
+				continue;
+
+			Assert(argmodes[i] == PROARGMODE_OUT ||
+				   argmodes[i] == PROARGMODE_INOUT ||
+				   argmodes[i] == PROARGMODE_TABLE);
+
+			outnargs++;
+			outdno = i;
+		}
+	}
+
+	/*
+	 * There are more than one out-parameters, or only one out-parameter but
+	 * with return type, change the return type to be record
+	 */
+	if (outnargs >= 2 || (outnargs == 1 && rettypeoid != VOIDOID))
+	{
+		result = true;
+		*rettype = RECORDOID;
+		*typmod = -1;
+		*collationoid = 0;
+	}
+	else if (outnargs == 1 && rettypeoid == VOIDOID)
+	{
+		/*
+		 * one out-parameter without return type, change the return type to be
+		 * out-parameter type
+		 */
+		Form_pg_type pt;
+		HeapTuple	typeTuple;
+
+		typeTuple = SearchSysCache1(TYPEOID, ObjectIdGetDatum(argtypes[outdno]));
+
+		if (!HeapTupleIsValid(typeTuple))
+			elog(ERROR, "cache lookup failed for type %u", argtypes[outdno]);
+
+		pt = (Form_pg_type) GETSTRUCT(typeTuple);
+		result = true;
+		*rettype = argtypes[outdno];
+		*typmod = pt->typtypmod;
+		*collationoid = pt->typcollation;
+
+		ReleaseSysCache(typeTuple);
+	}
+	ReleaseSysCache(procTuple);
+
+	return result;
+}
+
+/*
+ * get_func_prostatus
+ * get function prostatus from the pg_proc catatlog
+ */
+char
+get_func_prostatus(HeapTuple procTup)
+
+{
+	char		result;
+	bool		isNull;
+	Datum		prostaus_datum;
+
+	/* Get prostatus */
+	prostaus_datum = SysCacheGetAttr(PROCOID, procTup, Anum_pg_proc_prostatus,
+									 &isNull);
+
+	if (isNull)
+		result = PROSTATUS_NA;
+	else
+		result = DatumGetChar(prostaus_datum);
+
+	return result;
+}
+
+/*
+ * change the prostatus
+ */
+void
+change_func_prostatus(Oid funcOid, char prostatus)
+{
+	bool		nulls[Natts_pg_proc];
+	Datum		values[Natts_pg_proc];
+	bool		replaces[Natts_pg_proc];
+	int			i;
+	HeapTuple	newtuple;
+	Relation	rel;
+	HeapTuple	oldprocTup;
+	char		ori_prostatus;
+
+	oldprocTup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcOid));
+	if (!HeapTupleIsValid(oldprocTup))
+		elog(ERROR, "cache lookup failed for function %u", funcOid);
+
+	ori_prostatus = get_func_prostatus(oldprocTup);
+	if (ori_prostatus == PROSTATUS_INVALID ||
+		ori_prostatus == PROSTATUS_NA)
+	{
+		ReleaseSysCache(oldprocTup);
+		return;
+	}
+
+	for (i = 0; i < Natts_pg_proc; ++i)
+	{
+		nulls[i] = true;
+		values[i] = (Datum) 0;
+		replaces[i] = false;
+	}
+
+	nulls[Anum_pg_proc_prostatus - 1] = false;
+	values[Anum_pg_proc_prostatus - 1] = CharGetDatum(prostatus);
+	replaces[Anum_pg_proc_prostatus - 1] = true;
+
+	rel = table_open(ProcedureRelationId, RowExclusiveLock);
+	newtuple = heap_modify_tuple(oldprocTup, RelationGetDescr(rel), values, nulls, replaces);
+	CatalogTupleUpdate(rel, &newtuple->t_self, newtuple);
+
+	ReleaseSysCache(oldprocTup);
+	table_close(rel, RowExclusiveLock);
 }

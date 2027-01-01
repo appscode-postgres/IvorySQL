@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/bin/pg_dump/pg_dump.h
  *
@@ -42,6 +43,10 @@ typedef enum
 	DO_EXTENSION,
 	DO_TYPE,
 	DO_SHELL_TYPE,
+	DO_PACKAGE,
+	DO_PACKAGE_BODY,
+	DO_SYNONYM,
+	DO_CONTEXT,
 	DO_FUNC,
 	DO_AGG,
 	DO_OPERATOR,
@@ -220,6 +225,10 @@ typedef struct _typeInfo
 	bool		isArray;		/* true if auto-generated array type */
 	bool		isMultirange;	/* true if auto-generated multirange type */
 	bool		isDefined;		/* true if typisdefined */
+	bool		isObject;		/* true if declared with Oracle AS OBJECT */
+	Oid			refBaseOid;		/* target of an internally generated REF domain */
+	char		collkind;		/* typcollkind, TYPCOLL_NONE if not an Oracle
+								 * collection type */
 	/* If needed, we'll create a "shell type" entry for it; link that here: */
 	struct _shellTypeInfo *shellType;	/* shell-type entry, or NULL */
 	/* If it's a domain, its not-null constraint is here: */
@@ -235,6 +244,37 @@ typedef struct _shellTypeInfo
 
 	TypeInfo   *baseType;		/* back link to associated base type */
 } ShellTypeInfo;
+
+typedef struct _pkgInfo
+{
+	DumpableObject dobj;
+	DumpableAcl dacl;
+	const char *rolname;		/* name of owner */
+} PkgInfo;
+
+/* The body of a package, or the methods of an object type */
+typedef struct _pkgBodyInfo
+{
+	DumpableObject dobj;
+	const DumpableObject *parent;	/* the package or type */
+	const char *rolname;		/* name of owner */
+} PkgBodyInfo;
+
+typedef struct _synonymInfo
+{
+	DumpableObject dobj;		/* namespace is NULL for a public synonym */
+	const char *rolname;		/* name of owner */
+	char	   *objschema;		/* schema and name of the target */
+	char	   *objname;
+} SynonymInfo;
+
+typedef struct _contextInfo
+{
+	DumpableObject dobj;
+	const char *rolname;		/* name of owner */
+	char	   *pkgschema;		/* schema and name of the package */
+	char	   *pkgname;
+} ContextInfo;
 
 typedef struct _funcInfo
 {
@@ -314,6 +354,7 @@ typedef struct _tableInfo
 	char	   *reltablespace;	/* relation tablespace */
 	char	   *reloptions;		/* options specified by WITH (...) */
 	char	   *checkoption;	/* WITH CHECK OPTION, if any */
+	bool		readOnly;		/* WITH READ ONLY (Oracle compat) */
 	char	   *toast_reloptions;	/* WITH options for the TOAST table */
 	bool		hasindex;		/* does it have any indexes? */
 	bool		hasrules;		/* does it have any rules? */
@@ -322,6 +363,8 @@ typedef struct _tableInfo
 	bool		rowsec;			/* is row security enabled? */
 	bool		forcerowsec;	/* is row security forced? */
 	bool		hasoids;		/* does it have OIDs? */
+	bool		relhasrowid;
+	char		forceview_case; /* identifier case of invalid FORCE VIEW, or zero */
 	uint32		frozenxid;		/* table's relfrozenxid */
 	uint32		minmxid;		/* table's relminmxid */
 	Oid			toast_oid;		/* toast table's OID, or 0 if none */
@@ -368,6 +411,7 @@ typedef struct _tableInfo
 								 * restored only in binary-upgrade mode */
 	Oid		   *attcollation;	/* per-attribute collation selection */
 	char	   *attcompression; /* per-attribute compression method */
+	bool	   *attisinvisible;	/* invisible column */
 	char	  **attfdwoptions;	/* per-attribute fdw options */
 	char	  **attmissingval;	/* per attribute missing value */
 	char	  **notnull_constrs;	/* NOT NULL constraint names. If null,
@@ -415,6 +459,7 @@ typedef struct _tableDataInfo
 	DumpableObject dobj;
 	TableInfo  *tdtable;		/* link to table to dump */
 	char	   *filtercond;		/* WHERE condition to limit rows dumped */
+	DumpId		rowidSeqDataId; /* data of the sequence of row numbers, or 0 */
 } TableDataInfo;
 
 typedef struct _indxInfo
@@ -796,6 +841,10 @@ extern void sortDumpableObjectsByTypeName(DumpableObject **objs, int numObjs);
  */
 extern void getNamespaces(Archive *fout);
 extern ExtensionInfo *getExtensions(Archive *fout, int *numExtensions);
+extern PkgInfo *getPackages(Archive *fout, int *numPkgs);
+extern void getPackageBodies(Archive *fout);
+extern void getSynonyms(Archive *fout);
+extern void getContexts(Archive *fout);
 extern void getTypes(Archive *fout);
 extern void getFuncs(Archive *fout);
 extern void getAggregates(Archive *fout);

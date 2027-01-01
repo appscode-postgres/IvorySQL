@@ -127,7 +127,6 @@ BEGIN
 	  PGCONNECT_TIMEOUT
 	  PGDATA
 	  PGDATABASE
-	  PGGSSDELEGATION
 	  PGGSSENCMODE
 	  PGGSSLIB
 	  PGHOSTADDR
@@ -161,7 +160,7 @@ BEGIN
 	$windows_os = $Config{osname} eq 'MSWin32' || $Config{osname} eq 'msys';
 	# Check if this environment is MSYS2.
 	$is_msys2 =
-		 $windows_os
+	     $windows_os
 	  && -x '/usr/bin/uname'
 	  && `uname -or` =~ /^[2-9].*Msys/;
 
@@ -239,7 +238,7 @@ INIT
 	# real time. But also copy it to the log file, to provide more context
 	# in the log.
 	my $builder = Test::More->builder;
-	my $fh = $builder->output;
+	my $fh      = $builder->output;
 	tie *$fh, "PostgreSQL::Test::SimpleTee", $orig_stdout, $testlog;
 	$fh = $builder->failure_output;
 	tie *$fh, "PostgreSQL::Test::SimpleTee", $orig_stderr, $testlog;
@@ -360,7 +359,7 @@ https://postgr.es/m/20220116210241.GC756210@rfd.leadboat.com for details.
 sub has_wal_read_bug
 {
 	return
-		 $Config{osname} eq 'linux'
+	     $Config{osname} eq 'linux'
 	  && $Config{archname} =~ /^sparc/
 	  && !run_log([ qw(df -x ext4), $tmp_check ], '&>' => '/dev/null');
 }
@@ -605,7 +604,7 @@ sub string_replace_file
 	while (<$in>)
 	{
 		$_ =~ s/$find/$replace/;
-		$content = $content . $_;
+		$content = $content.$_;
 	}
 	close $in;
 	open(my $out, '>', $filename) or croak $!;
@@ -683,7 +682,7 @@ sub check_mode_recursive
 	find(
 		{
 			follow_fast => 1,
-			wanted => sub {
+			wanted      => sub {
 				# Is file in the ignore list?
 				foreach my $ignore ($ignore_list ? @{$ignore_list} : [])
 				{
@@ -699,7 +698,7 @@ sub check_mode_recursive
 				unless (defined($file_stat))
 				{
 					my $is_ENOENT = $!{ENOENT};
-					my $msg = "unable to stat $File::Find::name: $!";
+					my $msg       = "unable to stat $File::Find::name: $!";
 					if ($is_ENOENT)
 					{
 						warn $msg;
@@ -770,7 +769,7 @@ sub chmod_recursive
 	find(
 		{
 			follow_fast => 1,
-			wanted => sub {
+			wanted      => sub {
 				my $file_stat = stat($File::Find::name);
 
 				if (defined($file_stat))

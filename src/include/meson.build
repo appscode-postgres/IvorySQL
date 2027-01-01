@@ -1,3 +1,4 @@
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 2022-2026, PostgreSQL Global Development Group
 
 pg_config_os = configure_file(
@@ -141,6 +142,7 @@ header_subdirs = [
   'mb',
   'nodes',
   'optimizer',
+  'oracle_parser',
   'parser',
   'partitioning',
   'postmaster',

@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -27,7 +28,10 @@
 #include "parser/parse_type.h"
 #include "parser/parsetree.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/rel.h"
 
 static void markTargetListOrigin(ParseState *pstate, TargetEntry *tle,
@@ -90,6 +94,25 @@ transformTargetEntry(ParseState *pstate,
 			expr = node;
 		else
 			expr = transformExpr(pstate, node, exprKind);
+	}
+
+	/*
+	 * In Oracle compatibility mode, reject ROWNUM and ROWID as explicit
+	 * column aliases. Oracle treats these as reserved pseudocolumns that
+	 * cannot be used as aliases.
+	 */
+	if (compatible_db == ORA_PARSER && colname != NULL)
+	{
+		if (pg_strcasecmp(colname, "rownum") == 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("ROWNUM cannot be used as a column alias"),
+					 parser_errposition(pstate, exprLocation(node))));
+		if (pg_strcasecmp(colname, "rowid") == 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("ROWID cannot be used as a column alias"),
+					 parser_errposition(pstate, exprLocation(node))));
 	}
 
 	if (colname == NULL && !resjunk)
@@ -1036,7 +1059,7 @@ checkInsertTargets(ParseState *pstate, List *cols, List **attrnos)
 
 			attr = TupleDescAttr(pstate->p_target_relation->rd_att, i);
 
-			if (attr->attisdropped)
+			if (attr->attisdropped || attr->attisinvisible)
 				continue;
 
 			col = makeNode(ResTarget);
@@ -1311,7 +1334,6 @@ ExpandAllTables(ParseState *pstate, int location)
 		Assert(!nsitem->p_lateral_only);
 		/* Remember we found a p_cols_visible item */
 		found_table = true;
-
 		target = list_concat(target,
 							 expandNSItemAttrs(pstate,
 											   nsitem,
@@ -1803,6 +1825,21 @@ FigureColnameInternal(Node *node, char **name)
 			break;
 		case T_FuncCall:
 			*name = strVal(llast(((FuncCall *) node)->funcname));
+			/* ora_gram.y uses these for clauses of the real functions */
+			if (compatible_db == ORA_PARSER)
+			{
+				if (strcmp(*name, "nth_value_from_last") == 0)
+					*name = "nth_value";
+				else if (strcmp(*name, "listagg_truncate") == 0)
+					*name = "listagg";
+			}
+			return 2;
+		case T_ConnectByExpr:
+			*name = ((ConnectByExpr *) node)->op == CBOP_PRIOR ?
+				"prior" : "connect_by_root";
+			return 2;
+		case T_ColumnRefOrFuncCall:
+			*name = strVal(llast(((ColumnRefOrFuncCall *)node)->func->funcname));
 			return 2;
 		case T_A_Expr:
 			if (((A_Expr *) node)->kind == AEXPR_NULLIF)
@@ -1903,9 +1940,11 @@ FigureColnameInternal(Node *node, char **name)
 			switch (((MinMaxExpr *) node)->op)
 			{
 				case IS_GREATEST:
+				case IS_ORACLE_GREATEST:
 					*name = "greatest";
 					return 2;
 				case IS_LEAST:
+				case IS_ORACLE_LEAST:
 					*name = "least";
 					return 2;
 			}
@@ -1978,6 +2017,9 @@ FigureColnameInternal(Node *node, char **name)
 				case IS_XMLSERIALIZE:
 					*name = "xmlserialize";
 					return 2;
+				case IS_UPDATEXML:
+					*name = "updatexml";
+					return 2;
 				case IS_DOCUMENT:
 					/* nothing */
 					break;
@@ -2041,3 +2083,169 @@ FigureColnameInternal(Node *node, char **name)
 
 	return strength;
 }
+
+/*
+ * transformRowExpression
+ *	Transforms a row variable into a list of expressions.
+ */
+List *
+transformRowExpression(ParseState *pstate, List *exprlist,
+				ParseExprKind exprKind, bool allowDefault)
+{
+	List	   *result = NIL;
+	ListCell   *lc;
+
+	if (list_length(exprlist) != 1)
+		ereport(ERROR,
+			(errcode(ERRCODE_SYNTAX_ERROR),
+			 errmsg("row has more expressions"),
+			 parser_errposition(pstate,
+						exprLocation(list_nth(exprlist,
+									0)))));
+
+	foreach(lc, exprlist)
+	{
+		Node	   *e = (Node *) lfirst(lc);
+
+		/*
+		 * Check "sth.*".  Depending on the complexity of the
+		 * "sth", the star could appear as the last field in ColumnRef,
+		 * or as the last indirection item in A_Indirection.
+		 */
+		if (IsA(e, ColumnRef))
+		{
+			ColumnRef  *cref = (ColumnRef *) e;
+
+			if (IsA(llast(cref->fields), A_Star))
+				ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("invalid user.table.column, table.column, or column specification"),
+					 parser_errposition(pstate,
+								exprLocation(list_nth(exprlist,
+										0)))));
+
+		}
+		else if (IsA(e, A_Indirection))
+		{
+			A_Indirection *ind = (A_Indirection *) e;
+
+			if (IsA(llast(ind->indirection), A_Star))
+				ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("unsupported syntax"),
+					 parser_errposition(pstate,
+								exprLocation(list_nth(exprlist,
+										0)))));
+		}
+
+		if (IsA(e, SetToDefault))
+			ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("unsupported syntax"),
+				 parser_errposition(pstate,
+				   			exprLocation(list_nth(exprlist,
+								 		  0)))));
+		/* transform it */
+		e = transformExpr(pstate, e, exprKind);
+
+		/*
+		 * Something that looks like a function call must be an element of a
+		 * PL/iSQL collection.  The expression is evaluated once per field, so
+		 * a function call would be repeated.
+		 */
+		if (IsA((Node *) lfirst(lc), FuncCall))
+		{
+			Node	   *func = e;
+
+			/* ParseFuncOrColumn() relabels an element of a record type */
+			if (IsA(func, RelabelType))
+				func = (Node *) ((RelabelType *) func)->arg;
+
+			if (!IsA(func, FuncExpr) ||
+				(((FuncExpr *) func)->funcid != F_PLISQL_COLL_GET_INTERNAL &&
+				 ((FuncExpr *) func)->funcid != F_PLISQL_COLL_GET_STRING_INTERNAL))
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("VALUES without parentheses requires a record variable or an element of a collection"),
+						 parser_errposition(pstate, exprLocation(e))));
+		}
+
+		/* Expand the rowtype expression into independent fields */
+		result = list_concat(result,
+					 ExpandRowReference(pstate, e,
+							 false));
+	}
+
+	return result;
+}
+
+/*
+ * transformRowTargetList
+ * Turns a row which may be a single row variable, an array element,
+ * or a row.filed into a list of TargetEntry.
+ */
+List *
+transformRowTargetList(ParseState *pstate, List *targetlist,
+			ParseExprKind exprKind)
+{
+	ListCell   *lc;
+	List	   *p_target = NIL;
+
+	foreach(lc, targetlist)
+	{
+		Node	   *e = (Node *) lfirst(lc);
+
+		/*
+		 * Check for "sth.*".
+		 */
+		if (IsA(e, ColumnRef))
+		{
+			ColumnRef  *cref = (ColumnRef *) e;
+
+			if (IsA(llast(cref->fields), A_Star))
+			{
+				/* It is sth.*, throw an error. */
+				ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("unsupported syntax"),
+					 parser_errposition(pstate,
+								cref->location)));
+			}
+		}
+		else if (IsA(e, A_Indirection))
+		{
+			A_Indirection *ind = (A_Indirection *) e;
+
+			if (IsA(llast(ind->indirection), A_Star))
+			{
+				/* It is sth.*, throw an error. */
+				ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("unsupported syntax")));
+			}
+		}
+
+		/*
+		 * Not "sth.*", so transform as a single expression.  
+		 * If it's a SetToDefault node, throw an error.
+		 */
+		if (IsA(e, SetToDefault))
+			ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("unsupported syntax")));
+
+		e = transformExpr(pstate, e, exprKind);
+		p_target =  list_concat(p_target, ExpandRowReference(pstate, e, true));
+	}
+
+	/*
+	 * If any multiassign items were created, throw an error.
+	 */
+	if (pstate->p_multiassign_exprs)
+		ereport(ERROR,
+			(errcode(ERRCODE_SYNTAX_ERROR),
+			 errmsg("unsupported syntax")));
+
+	return p_target;
+}
+

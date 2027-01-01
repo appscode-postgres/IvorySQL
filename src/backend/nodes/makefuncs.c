@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -580,6 +581,7 @@ makeColumnDef(const char *colname, Oid typeOid, int32 typmod, Oid collOid)
 	n->constraints = NIL;
 	n->fdwoptions = NIL;
 	n->location = -1;
+	n->is_invisible = false;
 
 	return n;
 }
@@ -605,6 +607,18 @@ makeFuncExpr(Oid funcid, Oid rettype, List *args,
 	funcexpr->funccollid = funccollid;
 	funcexpr->inputcollid = inputcollid;
 	funcexpr->args = args;
+
+	/*
+	 * Initialize origin and parent linkage: - function_from defaults to
+	 * pg_proc-backed functions; callers may override for package/subprocedure
+	 * cases. - parent_func is NULL since this node is not nested under
+	 * another routine unless explicitly linked by the caller.
+	 */
+	funcexpr->function_from = FUNC_FROM_PG_PROC;
+	funcexpr->parent_func = NULL;
+	funcexpr->function_name = NULL;
+	funcexpr->ref_pkgtype = false;
+	funcexpr->pkgoid = InvalidOid;
 	funcexpr->location = -1;
 
 	return funcexpr;
@@ -683,6 +697,7 @@ makeFuncCall(List *name, List *args, CoercionForm funcformat, int location)
 	n->agg_filter = NULL;
 	n->over = NULL;
 	n->agg_within_group = false;
+	n->agg_keep = AGGKEEP_NONE;
 	n->agg_star = false;
 	n->agg_distinct = false;
 	n->func_variadic = false;

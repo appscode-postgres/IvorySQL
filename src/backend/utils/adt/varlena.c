@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -39,6 +40,7 @@
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
 #include "utils/pg_locale.h"
 #include "utils/sortsupport.h"
 #include "utils/tuplestore.h"
@@ -447,8 +449,28 @@ textoctetlen(PG_FUNCTION_ARGS)
 Datum
 textcat(PG_FUNCTION_ARGS)
 {
-	text	   *t1 = PG_GETARG_TEXT_PP(0);
-	text	   *t2 = PG_GETARG_TEXT_PP(1);
+	text	   *t1 = NULL;
+	text	   *t2 = NULL;
+
+	if (ORA_PARSER == compatible_db)
+	{
+		if (PG_ARGISNULL(0) && PG_ARGISNULL(1))
+			PG_RETURN_NULL();
+		else if (!PG_ARGISNULL(0) && PG_ARGISNULL(1))
+			PG_RETURN_TEXT_P(PG_GETARG_TEXT_PP(0));
+		else if (!PG_ARGISNULL(1) && PG_ARGISNULL(0))
+			PG_RETURN_TEXT_P(PG_GETARG_TEXT_PP(1));
+	}
+	else
+	{
+		if (PG_ARGISNULL(0) || PG_ARGISNULL(1))
+		{
+			PG_RETURN_NULL();
+		}
+	}
+
+	t1 = PG_GETARG_TEXT_PP(0);
+	t2 = PG_GETARG_TEXT_PP(1);
 
 	PG_RETURN_TEXT_P(text_catenate(t1, t2));
 }
@@ -502,8 +524,10 @@ text_catenate(text *t1, text *t2)
  * pg_mb2wchar_with_len() skips any trailing incomplete character, so regex
  * matches will end no later than the last complete character.  (The string
  * need not be null-terminated.)
+ *
+ * remove static.
  */
-static int
+int
 charlen_to_bytelen(const char *p, int n)
 {
 	if (pg_database_encoding_max_length() == 1)
@@ -1695,7 +1719,8 @@ varstr_sortsupport(SortSupport ssup, Oid typid, Oid collid)
 	 */
 	if (locale->collate_is_c)
 	{
-		if (typid == BPCHAROID)
+		if (typid == BPCHAROID ||
+			(database_mode == DB_ORACLE && (typid == ORACHARCHAROID || typid == ORACHARBYTEOID)))
 			ssup->comparator = bpcharfastcmp_c;
 		else if (typid == NAMEOID)
 		{
@@ -1957,7 +1982,8 @@ varstrfastcmp_locale(char *a1p, int len1, char *a2p, int len2, SortSupport ssup)
 		return 0;
 	}
 
-	if (sss->typid == BPCHAROID)
+	if (sss->typid == BPCHAROID ||
+		(database_mode == DB_ORACLE && (sss->typid == ORACHARCHAROID || sss->typid == ORACHARBYTEOID)))
 	{
 		/* Get true number of bytes, ignoring trailing spaces */
 		len1 = bpchartruelen(a1p, len1);
@@ -2051,7 +2077,8 @@ varstr_abbrev_convert(Datum original, SortSupport ssup)
 	len = VARSIZE_ANY_EXHDR(authoritative);
 
 	/* Get number of bytes, ignoring trailing spaces */
-	if (sss->typid == BPCHAROID)
+	if (sss->typid == BPCHAROID ||
+		(database_mode == DB_ORACLE && (sss->typid == ORACHARCHAROID || sss->typid == ORACHARBYTEOID)))	
 		len = bpchartruelen(authoritative_data, len);
 
 	/*
@@ -2089,7 +2116,8 @@ varstr_abbrev_convert(Datum original, SortSupport ssup)
 		memcpy(sss->buf1, authoritative_data, len);
 
 		/*
-		 * pg_strxfrm() and pg_strxfrm_prefix expect NUL-terminated strings.
+		 * pg_strxfrm() and pg_strxfrm_prefix expect NUL-terminated
+		 * strings.
 		 */
 		sss->buf1[len] = '\0';
 		sss->last_len1 = len;
@@ -2315,13 +2343,15 @@ varstr_abbrev_abort(int memtupcount, SortSupport ssup)
 Datum
 btvarstrequalimage(PG_FUNCTION_ARGS)
 {
-#ifdef NOT_USED
 	Oid			opcintype = PG_GETARG_OID(0);
-#endif
 	Oid			collid = PG_GET_COLLATION();
 	pg_locale_t locale;
 
 	check_collation_set(collid);
+
+	/* Equal values of CHAR can differ in the blanks at the end */
+	if (opcintype == ORACHARCHAROID || opcintype == ORACHARBYTEOID)
+		PG_RETURN_BOOL(false);
 
 	locale = pg_newlocale_from_collation(collid);
 
@@ -2886,6 +2916,78 @@ SplitIdentifierString(char *rawstring, char separator,
 	{
 		char	   *curname;
 		char	   *endp;
+		bool	    need_case_switch = (*nextp == '"');
+
+		curname = scan_identifier(&endp, &nextp, separator, true);
+		if (curname == NULL)
+			return false;		/* mismatched quotes or empty name */
+
+		while (scanner_isspace(*nextp))
+			nextp++;			/* skip trailing whitespace */
+
+		if (*nextp == separator)
+		{
+			nextp++;
+			while (scanner_isspace(*nextp))
+				nextp++;		/* skip leading whitespace for next */
+			/* we expect another name, so done remains false */
+		}
+		else if (*nextp == '\0')
+			done = true;
+		else
+			return false;		/* invalid syntax */
+
+		/* Now safe to overwrite separator with a null */
+		*endp = '\0';
+
+		/* transform the case for the identifier that is
+		 * quoted by double quotes.
+		 */
+		if (compatible_db == ORA_PARSER && enable_case_switch
+			 && identifier_case_switch == INTERCHANGE && need_case_switch)
+		{
+			char	   *new_name;
+
+			new_name = identifier_case_transform(curname, strlen(curname));
+			strncpy(curname, new_name, strlen(curname));
+			pfree(new_name);
+		}
+
+		/* Truncate name if it's overlength */
+		truncate_identifier(curname, strlen(curname), false);
+
+		/*
+		 * Finished isolating current name --- add it to list
+		 */
+		*namelist = lappend(*namelist, curname);
+
+		/* Loop back if we didn't reach end of string */
+	} while (!done);
+
+	return true;
+}
+
+
+bool
+SplitIdentifierStringForSearchPath(char *rawstring, char separator,
+					  				List **namelist)
+{
+	char	   *nextp = rawstring;
+	bool		done = false;
+
+	*namelist = NIL;
+
+	while (scanner_isspace(*nextp))
+		nextp++;				/* skip leading whitespace */
+
+	if (*nextp == '\0')
+		return true;			/* allow empty string */
+
+	/* At the top of the loop, we are at start of a new identifier. */
+	do
+	{
+		char	   *curname;
+		char	   *endp;
 
 		curname = scan_identifier(&endp, &nextp, separator, true);
 		if (curname == NULL)
@@ -3079,6 +3181,7 @@ SplitGUCList(char *rawstring, char separator,
 	{
 		char	   *curname;
 		char	   *endp;
+		bool	    need_case_switch = (*nextp == '"');
 
 		curname = scan_identifier(&endp, &nextp, separator, false);
 		if (curname == NULL)
@@ -3101,6 +3204,20 @@ SplitGUCList(char *rawstring, char separator,
 
 		/* Now safe to overwrite separator with a null */
 		*endp = '\0';
+
+		/* transform the case for the identifier that is
+		 * quoted by double quotes.
+		 */
+		if (compatible_db == ORA_PARSER && enable_case_switch
+			 && identifier_case_switch == INTERCHANGE && need_case_switch)
+		{
+			char	   *new_name;
+
+			new_name = identifier_case_transform(curname, strlen(curname));
+			memcpy(curname, new_name, strlen(new_name));
+			curname[strlen(new_name)] = '\0';
+			pfree(new_name);
+		}
 
 		/*
 		 * Finished isolating current name --- add it to list
@@ -3329,6 +3446,8 @@ appendStringInfoRegexpSubstr(StringInfo str, text *replace_text,
 		}
 	}
 }
+
+#define REGEXP_REPLACE_BACKREF_CNT		10
 
 /*
  * replace_text_regexp
@@ -3666,7 +3785,7 @@ text_to_array(PG_FUNCTION_ARGS)
 		PG_RETURN_ARRAYTYPE_P(construct_empty_array(TEXTOID));
 
 	PG_RETURN_DATUM(makeArrayResult(tstate.astate,
-									CurrentMemoryContext));
+										  CurrentMemoryContext));
 }
 
 /*
@@ -3717,6 +3836,227 @@ text_to_table_null(PG_FUNCTION_ARGS)
 {
 	return text_to_table(fcinfo);
 }
+
+
+/*
+ * ora_replace_text_regexp
+ *
+ * Find the string that matches the regular rule expression from the source string,
+ * replace it, replace all by default
+ *
+ *src_text is a character expression that serves as the search value.
+ *
+ *regexp is the regular expression.
+ *
+ *replace_text can be of any of the data types CHAR, VARCHAR2, NCHAR, NVARCHAR2, CLOB, or NCLOB.
+ *
+ *start_posn is a positive integer indicating the character of source_char where Oracle
+ *should begin the search. The default is 1.
+ *
+ *occurr_posn is a nonnegative integer indicating the occurrence of the replace operation
+ *
+ */
+text *
+ora_replace_text_regexp(text *src_text, regex_t *regexp,
+					text *replace_text, int start_posn,int occur_posn)
+{
+	text		*ret_text = NULL;
+	regex_t		*re = regexp;
+	int			 src_text_len = VARSIZE_ANY_EXHDR(src_text);
+	StringInfoData buf;
+	regmatch_t	 pmatch[REGEXP_REPLACE_BACKREF_CNT];
+	pg_wchar	*data;
+	size_t		 data_len;
+	int			 search_start;
+	int			 data_pos;
+	char		*start_ptr;
+	int			 escape_status;
+	int			 replace_occur_posn = 1;
+
+	initStringInfo(&buf);
+
+	/* Convert data string to wide characters. */
+	data = (pg_wchar *) palloc((src_text_len + 1) * sizeof(pg_wchar));
+	data_len = pg_mb2wchar_with_len(VARDATA_ANY(src_text), data, src_text_len);
+
+	/* Check whether replace_text has escape char. */
+	if (replace_text)
+		escape_status = check_replace_text_has_escape(replace_text);
+
+	/* start_ptr points to the data_pos'th character of src_text */
+	start_ptr = (char *) VARDATA_ANY(src_text);
+	data_pos = 0;
+
+	search_start = 0;
+	if(start_posn > 1)
+		search_start = start_posn - 1;
+
+	while (search_start <= data_len)
+	{
+		int			regexec_result;
+
+		CHECK_FOR_INTERRUPTS();
+
+		regexec_result = pg_regexec(re,
+									data,
+									data_len,
+									search_start,
+									NULL,		/* no details */
+									REGEXP_REPLACE_BACKREF_CNT,
+									pmatch,
+									0);
+
+		if (regexec_result == REG_NOMATCH)
+			break;
+
+		if (regexec_result != REG_OKAY)
+		{
+			char		errMsg[100];
+
+			CHECK_FOR_INTERRUPTS();
+			pg_regerror(regexec_result, re, errMsg, sizeof(errMsg));
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_REGULAR_EXPRESSION),
+					 errmsg("regular expression failed: %s", errMsg)));
+		}
+
+		if (occur_posn >= 1)
+		{
+			if(replace_occur_posn != occur_posn)
+			{
+				replace_occur_posn += 1;
+				//search_start = pmatch[0].rm_eo;
+				if (pmatch[0].rm_eo == search_start)
+					search_start++;
+				else
+					search_start = pmatch[0].rm_eo;
+				continue;
+			}
+			else
+			{
+				replace_occur_posn += 1;
+			}
+		}
+
+		/*
+		 * Copy the text to the left of the match position.  Note we are given
+		 * character not byte indexes.
+		 */
+		if (pmatch[0].rm_so - data_pos > 0)
+		{
+			int			chunk_len;
+
+			chunk_len = charlen_to_bytelen(start_ptr,
+										   pmatch[0].rm_so - data_pos);
+			appendBinaryStringInfo(&buf, start_ptr, chunk_len);
+
+			/*
+			 * Advance start_ptr over that text, to avoid multiple rescans of
+			 * it if the replace_text contains multiple back-references.
+			 */
+			start_ptr += chunk_len;
+			data_pos = pmatch[0].rm_so;
+		}
+
+		/*
+		 * Copy the replace_text. Process back references when the
+		 * replace_text has escape characters.
+		 */
+		if(replace_text != NULL)
+		{
+			if (escape_status > 0)
+				appendStringInfoRegexpSubstr(&buf, replace_text, pmatch,
+											 start_ptr, data_pos);
+			else
+				appendStringInfoText(&buf, replace_text);
+		}
+
+		/* Advance start_ptr and data_pos over the matched text. */
+		start_ptr += charlen_to_bytelen(start_ptr,
+										pmatch[0].rm_eo - data_pos);
+		data_pos = pmatch[0].rm_eo;
+
+		/*
+		 * Advance search position.  Normally we start the next search at the
+		 * end of the previous match; but if the match was of zero length, we
+		 * have to advance by one character, or we'd just find the same match
+		 * again.
+		 */
+		search_start = data_pos;
+		if (pmatch[0].rm_so == pmatch[0].rm_eo)
+			search_start++;
+	}
+
+	/*
+	 * Copy the text to the right of the last match.
+	 */
+	if (data_pos < data_len)
+	{
+		int			chunk_len;
+
+		chunk_len = ((char *) src_text + VARSIZE_ANY(src_text)) - start_ptr;
+		appendBinaryStringInfo(&buf, start_ptr, chunk_len);
+	}
+
+	ret_text = cstring_to_text_with_len(buf.data, buf.len);
+	pfree(buf.data);
+	pfree(data);
+
+	return ret_text;
+}
+
+/*
+ * ora_substr_text_substr
+ * src_text is a character expression that serves as the search value.
+ *
+ * regexp is the regular expression.
+ *
+ * start_posn is a positive integer indicating the character of source_char where Oracle
+ * should begin the search. The default is 1, meaning that Oracle begins the
+ * search at the first character of source_char.
+ *
+ * occur_posn is a positive integer indicating which occurrence of pattern in source_char
+ * Oracle should search for. The default is 1, meaning that Oracle searches for
+ * the first occurrence of pattern.
+ *
+ * */
+bool
+ora_substr_text_regexp(text *src_text, text *pattern_arg,
+								text *match_para, Oid collation,
+								int start_posn, int occur_posn,
+								int subexpr_pos, Datum *substr)
+{
+	regex_t    *re;
+	pg_re_flags flags;
+
+	ora_parse_re_flags(&flags, match_para);
+	re = ora_re_compile_and_cache(pattern_arg, flags.cflags, collation);
+	return ora_setup_regexp_substr_matches(src_text,re,flags,start_posn,
+											occur_posn,subexpr_pos,
+											substr,false);
+}
+
+/* Keep the text result for older versions of the Oracle extension library. */
+bool
+ora_instr_text_regexp(text *src_text, text *pattern_arg, text *match_para,
+					 Oid collation, int start_posn, int occur_posn,
+					 int ret_opt, int subexpr_pos, Datum *substr)
+{
+	int32		position;
+	char		buffer[12];
+
+	position = ora_regexp_instr_position(src_text, pattern_arg, match_para,
+										 collation, start_posn, occur_posn,
+										 ret_opt, subexpr_pos);
+	if (position == 0)
+		return false;
+
+	pg_ltoa(position, buffer);
+	*substr = PointerGetDatum(cstring_to_text(buffer));
+	return true;
+}
+
+
 
 /*
  * Common code for text_to_array, text_to_array_null, text_to_table

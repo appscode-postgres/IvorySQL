@@ -36,6 +36,16 @@ ALTER USER <replaceable class="parameter">role_specification</replaceable> [ WIT
     | [ ENCRYPTED ] PASSWORD '<replaceable class="parameter">password</replaceable>' | PASSWORD NULL
     | VALID UNTIL '<replaceable class="parameter">timestamp</replaceable>'
 
+<phrase>and in Oracle mode also:</phrase>
+
+      IDENTIFIED BY { <replaceable class="parameter">password</replaceable> | "<replaceable class="parameter">password</replaceable>" } [ REPLACE <replaceable class="parameter">old_password</replaceable> ]
+    | ACCOUNT { LOCK | UNLOCK }
+    | DEFAULT TABLESPACE <replaceable class="parameter">tablespace</replaceable>
+    | [ LOCAL ] TEMPORARY TABLESPACE <replaceable class="parameter">tablespace</replaceable>
+    | QUOTA { <replaceable class="parameter">integer</replaceable> [ K | M | G | T | P | E ] | UNLIMITED } ON <replaceable class="parameter">tablespace</replaceable>
+    | PROFILE { <replaceable class="parameter">profile</replaceable> | DEFAULT }
+    | DEFAULT ROLE { <replaceable class="parameter">role_name</replaceable> [, ...] | ALL }
+
 ALTER USER <replaceable class="parameter">name</replaceable> RENAME TO <replaceable>new_name</replaceable>
 
 ALTER USER { <replaceable class="parameter">role_specification</replaceable> | ALL } [ IN DATABASE <replaceable class="parameter">database_name</replaceable> ] SET <replaceable>configuration_parameter</replaceable> { TO | = } { <replaceable>value</replaceable> | DEFAULT }
@@ -58,6 +68,25 @@ ALTER USER { <replaceable class="parameter">role_specification</replaceable> | A
   <para>
    <command>ALTER USER</command> is now an alias for
    <link linkend="sql-alterrole"><command>ALTER ROLE</command></link>.
+  </para>
+
+  <para>
+   In Oracle mode, <command>ALTER USER</command> also accepts the clauses that
+   are described in <xref linkend="sql-createuser-oracle"/>.  If users change
+   their own password and give the old one after <literal>REPLACE</literal>, it
+   must be correct.  The old password is not needed, and it is not checked if
+   the password of another user is changed.
+  </para>
+
+  <para>
+   <literal>DEFAULT ROLE</literal> changes nothing.  In Oracle, it sets which
+   roles of the user are enabled at login.  Here, these are always all roles,
+   unless a role was granted <literal>WITH INHERIT FALSE</literal>.  The clause is
+   accepted if it asks for this, with <literal>ALL</literal> or with the names of
+   all these roles, and raises an error otherwise.  The roles
+   <literal>CONNECT</literal> and <literal>RESOURCE</literal> of Oracle can be in
+   the list, see <xref linkend="sql-grant-oracle"/>.
+   <literal>NONE</literal> and <literal>ALL EXCEPT</literal> are not supported.
   </para>
  </refsect1>
 

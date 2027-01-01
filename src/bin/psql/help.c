@@ -249,6 +249,7 @@ slashUsage(unsigned short int pager)
 	HELP0("  \\dg[Sx+] [PATTERN]     list roles\n");
 	HELP0("  \\di[Sx+] [PATTERN]     list indexes\n");
 	HELP0("  \\dl[x+]                list large objects, same as \\lo_list\n");
+	HELP0("  \\dk[S+] [PATTERN]      list packages\n");
 	HELP0("  \\dL[Sx+] [PATTERN]     list procedural languages\n");
 	HELP0("  \\dm[Sx+] [PATTERN]     list materialized views\n");
 	HELP0("  \\dn[Sx+] [PATTERN]     list schemas\n");
@@ -274,6 +275,7 @@ slashUsage(unsigned short int pager)
 	HELP0("  \\sf[+]   FUNCNAME      show a function's definition\n");
 	HELP0("  \\sv[+]   VIEWNAME      show a view's definition\n");
 	HELP0("  \\z[Sx]   [PATTERN]     same as \\dp\n");
+	HELP0("  \\parser                synchronize psql with the backend parser or display the psql parser\n");
 	HELP0("\n");
 
 	HELP0("Large Objects\n");
@@ -713,9 +715,19 @@ helpSQL(const char *topic, unsigned short int pager)
 
 					initPQExpBuffer(&buffer);
 					QL_HELP[i].syntaxfunc(&buffer);
-					url = psprintf("https://www.postgresql.org/docs/%s/%s.html",
+					if (pg_strncasecmp(QL_HELP[i].docbook_id, "sql-createpackage", 17) == 0 || 
+					    pg_strncasecmp(QL_HELP[i].docbook_id, "sql-droppackage", 15) == 0 || 
+					    pg_strncasecmp(QL_HELP[i].docbook_id, "sql-alterpackage", 16) == 0) 
+					{
+						url= psprintf("https://docs.ivorysql.org/en/ivorysql-doc");
+					}
+					else
+					{
+						url = psprintf("https://www.postgresql.org/docs/%s/%s.html",
 								   strstr(PG_VERSION, "devel") ? "devel" : PG_MAJORVERSION,
 								   QL_HELP[i].docbook_id);
+					}
+
 					/* # of newlines in format must match constant above! */
 					fprintf(output, _("Command:     %s\n"
 									  "Description: %s\n"

@@ -1,3 +1,4 @@
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 2022-2026, PostgreSQL Global Development Group
 
 backend_sources += files(
@@ -14,12 +15,19 @@ backend_sources += files(
   'parse_merge.c',
   'parse_node.c',
   'parse_oper.c',
+  'parse_ora_args.c',
+  'parse_ora_condcomp.c',
+  'parse_ora_pivot.c',
+  'parse_ora_raw.c',
+  'parse_ora_view.c',
   'parse_param.c',
   'parse_relation.c',
   'parse_target.c',
   'parse_type.c',
   'parse_utilcmd.c',
   'scansup.c',
+  'parse_package.c',
+  'parse_with_plsql.c',
 )
 
 # Build a small utility static lib for the parser. The generation of the

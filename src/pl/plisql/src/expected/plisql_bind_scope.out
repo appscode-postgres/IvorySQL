@@ -1,0 +1,370 @@
+--
+-- The bind variables of dynamic SQL belong to one statement or anonymous
+-- block, whatever else is compiled or runs in between.
+--
+CREATE TABLE bs_emp (id int, name varchar2(20));
+INSERT INTO bs_emp VALUES (1, 'x''y'), (2, 'bob');
+CREATE PACKAGE bs_pk IS
+  v int := 5;
+  k CONSTANT int := 6;
+  TYPE t IS REF CURSOR;
+  FUNCTION f(a int) RETURN int;
+  FUNCTION cur RETURN t;
+  PROCEDURE p;
+END;
+/
+CREATE PACKAGE BODY bs_pk IS
+  FUNCTION f(a int) RETURN int IS r int;
+  BEGIN
+    IF true THEN
+      BEGIN
+        EXECUTE IMMEDIATE 'SELECT :q + :w FROM dual' INTO r USING a, 100;
+      END;
+    END IF;
+    RETURN r;
+  END;
+  FUNCTION cur RETURN t IS c t;
+  BEGIN
+    OPEN c FOR 'SELECT id FROM bs_emp WHERE id <= :1' USING 2;
+    RETURN c;
+  END;
+  PROCEDURE p IS BEGIN NULL; END;
+BEGIN
+  EXECUTE IMMEDIATE 'BEGIN bs_pk.v := :z; END;' USING 9;
+END;
+/
+-- a package without an initialization block
+CREATE PACKAGE bs_plain IS
+  v int := 5;
+  k CONSTANT int := 6;
+  PROCEDURE p;
+END;
+/
+CREATE PACKAGE BODY bs_plain IS
+  PROCEDURE p IS BEGIN NULL; END;
+END;
+/
+CREATE SYNONYM bs_syn FOR bs_pk;
+CREATE TYPE bs_obj AS OBJECT (a int, MEMBER FUNCTION m RETURN int);
+/
+CREATE TYPE BODY bs_obj AS
+  MEMBER FUNCTION m RETURN int IS r int;
+  BEGIN
+    IF true THEN
+      BEGIN EXECUTE IMMEDIATE 'SELECT :q + :w FROM dual' INTO r USING SELF.a, bs_plain.v; END;
+    END IF;
+    RETURN r;
+  END;
+END;
+/
+CREATE TABLE bs_tab (id int, v int);
+CREATE TRIGGER bs_trg BEFORE INSERT ON bs_tab FOR EACH ROW
+BEGIN
+  IF :new.id > 0 THEN
+    BEGIN :new.v := bs_pk.k + :new.id; END;
+  END IF;
+END;
+/
+-- Each block is the first one in the session that uses the package.
+\c -
+DECLARE c SYS_REFCURSOR; n int;
+BEGIN
+  c := bs_pk.cur();
+  FETCH c INTO n;
+  CLOSE c;
+  OPEN c FOR 'SELECT count(*) FROM bs_emp WHERE name = :x' USING 'x''y';
+  FETCH c INTO n;
+  RAISE NOTICE 'function: % (1)', n;
+  CLOSE c;
+END;
+/
+NOTICE:  function: 1 (1)
+\c -
+DECLARE n int;
+BEGIN
+  bs_pk.p;
+  EXECUTE IMMEDIATE 'SELECT id FROM bs_emp WHERE name = :x AND id = :y' INTO n USING 'bob', 2;
+  RAISE NOTICE 'procedure: % (2)', n;
+END;
+/
+NOTICE:  procedure: 2 (2)
+\c -
+DECLARE n int; i int;
+BEGIN
+  i := bs_pk.v;
+  EXECUTE IMMEDIATE 'SELECT id * 100 + :y FROM bs_emp WHERE name = :x' INTO n USING i, 'bob';
+  RAISE NOTICE 'variable: % (209)', n;
+END;
+/
+NOTICE:  variable: 209 (209)
+\c -
+DECLARE n int; i int;
+BEGIN
+  i := bs_plain.k;
+  EXECUTE IMMEDIATE 'SELECT id * 100 + :y FROM bs_emp WHERE name = :x' INTO n USING i, 'bob';
+  RAISE NOTICE 'constant: % (206)', n;
+END;
+/
+NOTICE:  constant: 206 (206)
+\c -
+DECLARE n int; i int;
+BEGIN
+  bs_plain.p;
+  FOR r IN EXECUTE 'SELECT :x - :y AS d FROM dual' USING 7, 3 LOOP
+    RAISE NOTICE 'no initialization block: % (4)', r.d;
+  END LOOP;
+END;
+/
+NOTICE:  no initialization block: 4 (4)
+\c -
+DECLARE n int; i int;
+BEGIN
+  i := bs_syn.f(1);
+  EXECUTE IMMEDIATE 'SELECT :x - :y FROM dual' INTO n USING i, 1;
+  RAISE NOTICE 'synonym: % (100)', n;
+END;
+/
+NOTICE:  synonym: 100 (100)
+\c -
+DECLARE n int; i int; o bs_obj := bs_obj(3);
+BEGIN
+  i := o.m();
+  EXECUTE IMMEDIATE 'SELECT :x - :y FROM dual' INTO n USING i, 1;
+  RAISE NOTICE 'method: % (7)', n;
+END;
+/
+NOTICE:  method: 7 (7)
+\c -
+DECLARE n int;
+BEGIN
+  INSERT INTO bs_tab (id) VALUES (1);
+  EXECUTE IMMEDIATE 'INSERT INTO bs_tab (id) VALUES (:x) RETURNING v INTO :y' USING 2 RETURNING INTO n;
+  RAISE NOTICE 'trigger: % (8)', n;
+  EXECUTE IMMEDIATE 'SELECT sum(v) FROM bs_tab WHERE id = :b OR id = :a' INTO n USING 1, 2;
+  RAISE NOTICE 'trigger: % (15)', n;
+END;
+/
+NOTICE:  trigger: 8 (8)
+NOTICE:  trigger: 15 (15)
+\c -
+SELECT bs_pk.f(1) FROM dual;
+  f  
+-----
+ 101
+(1 row)
+
+DECLARE n int; i int;
+BEGIN
+  SELECT bs_plain.v + bs_pk.f(2) INTO i FROM dual;
+  EXECUTE IMMEDIATE 'SELECT :x - :y FROM dual' INTO n USING i, 1;
+  RAISE NOTICE 'static SQL: % (106)', n;
+END;
+/
+NOTICE:  static SQL: 106 (106)
+-- an error while a package is compiled
+SET check_function_bodies = off;
+CREATE PACKAGE bs_bad IS FUNCTION f RETURN int; END;
+/
+CREATE PACKAGE BODY bs_bad IS FUNCTION f RETURN int IS BEGIN RETURN nosuch +; END; END;
+/
+RESET check_function_bodies;
+BEGIN
+  EXECUTE IMMEDIATE 'DECLARE n int;
+    BEGIN
+      BEGIN
+        n := bs_bad.f();
+      EXCEPTION WHEN OTHERS THEN
+        BEGIN RAISE NOTICE ''caught, % (2)'', :b; END;
+      END;
+      EXECUTE IMMEDIATE ''SELECT :p * 10 + :q FROM dual'' INTO n USING :a, :b;
+      RAISE NOTICE ''% (12)'', n;
+    END;' USING 2, 1;
+END;
+/
+NOTICE:  caught, 2 (2)
+NOTICE:  12 (12)
+-- blocks inside of other statements
+DECLARE n int;
+BEGIN
+  FOR i IN 1 .. 2 LOOP
+    BEGIN n := i; END;
+    EXECUTE IMMEDIATE 'SELECT :x - :y FROM dual' INTO n USING 10, i;
+    RAISE NOTICE 'loop: %', n;
+  END LOOP;
+  BEGIN
+    EXECUTE IMMEDIATE 'SELECT :x / :y FROM dual' INTO n USING 1, 0;
+  EXCEPTION WHEN OTHERS THEN
+    BEGIN EXECUTE IMMEDIATE 'SELECT :x - :y FROM dual' INTO n USING 10, 3; END;
+    RAISE NOTICE 'handler: % (7)', n;
+  END;
+  COMMIT;
+  EXECUTE IMMEDIATE 'SELECT :x - :y FROM dual' INTO n USING 10, 4;
+  RAISE NOTICE 'after COMMIT: % (6)', n;
+END;
+/
+NOTICE:  loop: 9
+NOTICE:  loop: 8
+NOTICE:  handler: 7 (7)
+NOTICE:  after COMMIT: 6 (6)
+-- The bind variables of a block get their numbers in the order of the text,
+-- even if they are used in another order, or only in an inner block.
+\c -
+BEGIN
+  EXECUTE IMMEDIATE 'DECLARE n int;
+      PROCEDURE q IS BEGIN IF true THEN BEGIN RAISE NOTICE ''% (1)'', :c; END; END IF; END;
+    BEGIN
+      IF :a = 0 THEN RAISE NOTICE ''%'', :b; END IF;
+      n := bs_pk.v;
+      IF true THEN
+        BEGIN RAISE NOTICE ''% % % (3 2 1)'', :b, :a, :c; END;
+      END IF;
+      q;
+      RAISE NOTICE ''% % % (1 102 3)'', :c, bs_pk.f(:a), :b;
+    END;' USING 1, 2, 3;
+END;
+/
+NOTICE:  3 2 1 (3 2 1)
+NOTICE:  1 (1)
+NOTICE:  1 102 3 (1 102 3)
+-- The values for USING are those of the block around the statement.
+BEGIN
+  EXECUTE IMMEDIATE 'DECLARE c SYS_REFCURSOR; v int; w int;
+    BEGIN
+      IF :a = 0 THEN NULL; END IF;
+      OPEN c FOR ''SELECT :b, :a FROM dual'' USING :b, :a;
+      FETCH c INTO v, w; CLOSE c;
+      RAISE NOTICE ''OPEN: % % (2 1)'', v, w;
+    END;' USING 1, 2;
+  EXECUTE IMMEDIATE 'DECLARE c SYS_REFCURSOR; v int;
+    BEGIN
+      IF :a = 0 THEN NULL; END IF;
+      OPEN c FOR EXECUTE ''SELECT 10 * $1 FROM dual'' USING :b;
+      FETCH c INTO v; CLOSE c;
+      RAISE NOTICE ''OPEN: % (20)'', v;
+    END;' USING 1, 2;
+  EXECUTE IMMEDIATE '
+    BEGIN
+      IF :a = 0 THEN NULL; END IF;
+      FOR r IN EXECUTE ''SELECT 10 * $1 AS v FROM dual'' USING :b LOOP
+        RAISE NOTICE ''FOR: % (20)'', r.v;
+      END LOOP;
+    END;' USING 1, 2;
+  EXECUTE IMMEDIATE 'DECLARE v int;
+    BEGIN
+      IF :a = 0 THEN NULL; END IF;
+      EXECUTE IMMEDIATE ''BEGIN :a := :b * 10 + bs_pk.f(:b); END;'' USING OUT v, :b;
+      RAISE NOTICE ''EXECUTE: % % (122 1)'', v, :a;
+    END;' USING 1, 2;
+END;
+/
+NOTICE:  OPEN: 2 1 (2 1)
+NOTICE:  OPEN: 20 (20)
+NOTICE:  FOR: 20 (20)
+NOTICE:  EXECUTE: 122 1 (122 1)
+CREATE FUNCTION bs_set(a int, b int) RETURN SETOF int IS
+BEGIN
+  RETURN QUERY EXECUTE 'SELECT :x - :y FROM dual' USING bs_pk.f(a), b;
+END;
+/
+SELECT * FROM bs_set(1, 2);
+ bs_set 
+--------
+     99
+(1 row)
+
+-- dynamic SQL in a package that a dynamic statement calls
+\c -
+DECLARE a int; b int; c SYS_REFCURSOR;
+BEGIN
+  EXECUTE IMMEDIATE 'SELECT bs_pk.f(:b), :a FROM dual' INTO a, b USING 7, 5;
+  RAISE NOTICE '% % (107 5)', a, b;
+  OPEN c FOR 'SELECT bs_pk.f(:b), :a FROM dual' USING bs_pk.f(1), bs_pk.v;
+  FETCH c INTO a, b;
+  RAISE NOTICE '% % (201 9)', a, b;
+  CLOSE c;
+END;
+/
+NOTICE:  107 5 (107 5)
+NOTICE:  201 9 (201 9)
+-- A CALL before the first bind variable of a block
+BEGIN
+  EXECUTE IMMEDIATE 'BEGIN bs_pk.p(); RAISE NOTICE ''% (5)'', :x; END;' USING 5;
+END;
+/
+NOTICE:  5 (5)
+-- A stored function cannot refer to the bind variables of a statement that
+-- creates or calls it, and these are not mistaken for its parameters.
+CREATE FUNCTION bs_f1(a int) RETURN int IS BEGIN RETURN :a; END;
+/
+BEGIN
+  EXECUTE IMMEDIATE 'BEGIN IF :a = 1 THEN RAISE NOTICE ''%'', bs_f1(77); END IF; END;' USING 1;
+END;
+/
+ERROR:  no parameter :a
+LINE 1: :a
+        ^
+QUERY:  :a
+CONTEXT:  PL/iSQL function bs_f1(integer) line 1 at RETURN
+PL/iSQL function inline_code_block line 1 at RAISE
+SQL statement "BEGIN IF :a = 1 THEN RAISE NOTICE '%', bs_f1(77); END IF; END;"
+PL/iSQL function inline_code_block line 2 at EXECUTE
+BEGIN
+  EXECUTE IMMEDIATE 'BEGIN
+      IF :a = 1 THEN
+        EXECUTE IMMEDIATE ''CREATE FUNCTION bs_f2(a int) RETURN int IS BEGIN RETURN :a; END;'';
+      END IF;
+    END;' USING 1;
+END;
+/
+SELECT bs_f2(77) FROM dual;
+ERROR:  no parameter :a
+LINE 1: :a
+        ^
+QUERY:  :a
+CONTEXT:  PL/iSQL function bs_f2(integer) line 1 at RETURN
+DECLARE n int;
+BEGIN
+  EXECUTE IMMEDIATE 'WITH FUNCTION f(a int) RETURN int IS BEGIN RETURN :x; END; SELECT f(5) FROM dual' INTO n USING 7;
+END;
+/
+ERROR:  no parameter :x
+LINE 1: :x
+        ^
+QUERY:  :x
+CONTEXT:  PL/iSQL function inline_code_block line 1 at RETURN
+SQL statement "WITH FUNCTION f(a int) RETURN int IS BEGIN RETURN :x; END; SELECT f(5) FROM dual"
+PL/iSQL function inline_code_block line 3 at EXECUTE
+SET client_min_messages = warning;
+DROP FUNCTION bs_f1;
+DROP FUNCTION IF EXISTS bs_f2;
+DROP FUNCTION bs_set;
+DROP TABLE bs_tab;
+DROP TYPE bs_obj;
+DROP SYNONYM bs_syn;
+DROP PACKAGE bs_bad;
+DROP PACKAGE bs_plain;
+DROP PACKAGE bs_pk;
+DROP TABLE bs_emp;
+RESET client_min_messages;
+--
+-- OUT bind variables of a block with an object type or a collection type
+--
+CREATE TYPE bso_ob AS OBJECT (a NUMBER, b VARCHAR2(10));
+/
+CREATE TYPE bso_nt AS TABLE OF NUMBER;
+/
+DECLARE x bso_ob; l bso_nt; n NUMBER := 1;
+BEGIN
+  EXECUTE IMMEDIATE 'BEGIN :a := bso_ob(:b, ''y''); :b := 5; END;' USING OUT x, IN OUT n;
+  RAISE NOTICE '% % %', x.a, x.b, n;
+  EXECUTE IMMEDIATE 'BEGIN :a := NULL; END;' USING IN OUT x;
+  RAISE NOTICE '%', x;
+  EXECUTE IMMEDIATE 'BEGIN :a := bso_nt(1, 2); END;' USING OUT l;
+  RAISE NOTICE '%', l;
+END;
+/
+NOTICE:  1 y 5
+NOTICE:  <NULL>
+NOTICE:  {1,2}
+DROP TYPE bso_ob;
+DROP TYPE bso_nt;

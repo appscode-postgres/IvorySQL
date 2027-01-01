@@ -4,6 +4,7 @@
 #
 # Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
 # Portions Copyright (c) 1994, Regents of the University of California
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 #
 # src/include/catalog/Makefile
 #
@@ -81,7 +82,12 @@ CATALOG_HEADERS := \
 	pg_publication_namespace.h \
 	pg_publication_rel.h \
 	pg_subscription.h \
-	pg_subscription_rel.h
+	pg_subscription_rel.h \
+	pg_package.h \
+	pg_package_body.h \
+	pg_force_view.h \
+	pg_synonym.h \
+	pg_context.h
 
 GENERATED_HEADERS := $(CATALOG_HEADERS:%.h=%_d.h)
 
@@ -118,6 +124,7 @@ POSTGRES_BKI_DATA = \
 GENBKI_OUTPUT_FILES = \
 	$(GENERATED_HEADERS) \
 	postgres.bki \
+	postgres_oracle.bki \
 	system_constraints.sql \
 	schemapg.h \
 	syscache_ids.h \
@@ -139,12 +146,15 @@ generated-headers: bki-stamp
 # instead is cheating a bit, but it will achieve the goal of updating the
 # version number when it changes.
 bki-stamp: $(top_srcdir)/src/backend/catalog/genbki.pl $(top_srcdir)/src/backend/catalog/Catalog.pm $(POSTGRES_BKI_SRCS) $(POSTGRES_BKI_DATA) $(top_srcdir)/configure.ac $(top_srcdir)/src/include/access/transam.h
-	$(PERL) $< --include-path=$(top_srcdir)/src/include/ \
+	$(PERL) $< -M pg --include-path=$(top_srcdir)/src/include/ \
+		--set-version=$(MAJORVERSION) $(POSTGRES_BKI_SRCS)
+	$(PERL) $< -M oracle --include-path=$(top_srcdir)/src/include/ \
 		--set-version=$(MAJORVERSION) $(POSTGRES_BKI_SRCS)
 	touch $@
 
 install: all installdirs
 	$(INSTALL_DATA) postgres.bki '$(DESTDIR)$(datadir)/postgres.bki'
+	$(INSTALL_DATA) postgres_oracle.bki '$(DESTDIR)$(datadir)/postgres_oracle.bki'
 	$(INSTALL_DATA) system_constraints.sql '$(DESTDIR)$(datadir)/system_constraints.sql'
 # In non-vpath builds, src/include/Makefile already installs all headers.
 ifeq ($(vpath_build),yes)
@@ -161,7 +171,7 @@ installdirs:
 	$(MKDIR_P) '$(DESTDIR)$(datadir)' '$(DESTDIR)$(includedir_server)'
 
 uninstall:
-	rm -f $(addprefix '$(DESTDIR)$(datadir)'/, postgres.bki system_constraints.sql)
+	rm -f $(addprefix '$(DESTDIR)$(datadir)'/, postgres.bki postgres_oracle.bki system_constraints.sql)
 	rm -f $(addprefix '$(DESTDIR)$(includedir_server)'/catalog/, schemapg.h syscache_ids.h syscache_info.h system_fk_info.h $(GENERATED_HEADERS))
 
 clean:

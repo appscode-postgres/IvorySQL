@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * -------------------------------------------------------------------------
  */
@@ -93,6 +94,11 @@ SecLabelSupportsObjectType(ObjectType objtype)
 		case OBJECT_TSPARSER:
 		case OBJECT_TSTEMPLATE:
 		case OBJECT_USER_MAPPING:
+		case OBJECT_PACKAGE:
+		case OBJECT_PACKAGE_BODY:
+		case OBJECT_SYNONYM:
+		case OBJECT_PUBLIC_SYNONYM:
+		case OBJECT_CONTEXT:
 			return false;
 
 			/*

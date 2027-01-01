@@ -8,8 +8,8 @@
  * well as functions to construct the query text to be sent.  The latter
  * functionality is annoyingly duplicative of ruleutils.c, but there are
  * enough special considerations that it seems best to keep this separate.
- * One saving grace is that we only need deparse logic for node types that
- * we consider safe to send.
+ * One saving grace is that deparse logic is required only for node types
+ * considered safe to send.
  *
  * We assume that the remote session's search_path is exactly "pg_catalog",
  * and thus we need schema-qualify all and only names outside pg_catalog.
@@ -60,6 +60,7 @@
 #include "utils/rel.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
+#include "funcapi.h"
 
 /*
  * Global context for foreign_expr_walker's search of an expression tree.
@@ -558,6 +559,9 @@ foreign_expr_walker(Node *node,
 			{
 				FuncExpr   *fe = (FuncExpr *) node;
 
+				if (!FUNC_EXPR_FROM_PG_PROC(fe->function_from))
+					return false;
+
 				/*
 				 * If function used by the expression is not shippable, it
 				 * can't be sent to remote because it might have incompatible
@@ -966,6 +970,10 @@ foreign_expr_walker(Node *node,
 
 				/* Only non-split aggregates are pushable. */
 				if (agg->aggsplit != AGGSPLIT_SIMPLE)
+					return false;
+
+				/* The other server may not know Oracle's KEEP. */
+				if (agg->aggkeep != AGGKEEP_NONE)
 					return false;
 
 				/* As usual, it must be shippable. */
@@ -3031,7 +3039,7 @@ deparseVar(Var *node, deparse_expr_cxt *context)
 						 qualify_col);
 	else
 	{
-		/* Treat like a Param */
+		/* Treat as a Param */
 		if (context->params_list)
 		{
 			int			pindex = 0;
@@ -3464,7 +3472,7 @@ deparseOperatorName(StringInfo buf, Form_pg_operator opform)
 {
 	char	   *opname;
 
-	/* opname is not a SQL identifier, so we should not quote it. */
+/* opname is not a SQL identifier, so do not quote it. */
 	opname = NameStr(opform->oprname);
 
 	/* Print schema name only if it's not pg_catalog */

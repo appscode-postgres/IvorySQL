@@ -8,6 +8,7 @@
  * or call FUNCAPI-callable functions or macros.
  *
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  * Copyright (c) 2002-2026, PostgreSQL Global Development Group
  *
  * src/include/funcapi.h
@@ -20,6 +21,8 @@
 #include "access/tupdesc.h"
 #include "executor/executor.h"
 #include "executor/tuptable.h"
+#include "utils/packagecache.h"
+#include "parser/parse_node.h"
 #include "fmgr.h"
 
 /*-------------------------------------------------------------------------
@@ -152,6 +155,75 @@ typedef enum TypeFuncClass
 	TYPEFUNC_OTHER,				/* bogus type, eg pseudotype */
 } TypeFuncClass;
 
+/*
+ * Subproc-provided function hooks
+ *
+ * Use function pointers to retrieve information about subproc-provided
+ * functions, since their concrete structures are PLiSQL_* and not visible
+ * to generic callers.
+ */
+typedef struct
+{
+	TupleDesc	(*get_internal_func_result_tupdesc) (FuncExpr *fexpr);
+	char	   *(*get_internal_func_name) (FuncExpr *fexpr);
+	TypeFuncClass (*get_internal_func_result_type) (FuncExpr *fexpr,
+													ReturnSetInfo *rsinfo,
+													Oid *resultTypeId,
+													TupleDesc *resultTupleDesc);
+	List	   *(*get_internal_func_outargs) (FuncExpr *fexpr);
+	char	   *(*get_inernal_func_result_name) (FuncExpr *fexpr);
+	void		(*package_validator) (Oid objectId, bool is_body,
+									  bool check);
+	PackageCacheItem *(*package_handle) (Oid objectId, bool is_body);
+	bool		(*package_is_current) (PackageCacheItem * item);
+	void	   *(*package_parse) (ParseState *pstate,
+								  PackageCacheItem * item,
+								  List *names,
+								  int name_start,
+								  package_parse_flags flag,
+								  Oid *basetypeid,	/* return value */
+								  int32 *basetypmod,
+								  int *entry_type,	/* return value */
+								  List **fargs, /* return value */
+								  List *fargnames,
+								  int nargs,
+								  Oid *argtypes,
+								  bool expand_variadic,
+								  bool expand_defaults,
+								  Oid *funcid,	/* return value */
+								  Oid *rettype, /* return value */
+								  bool *retset, /* return value */
+								  int *nvargs,	/* return value */
+								  Oid *vatype,	/* return value */
+								  Oid **true_typeids,	/* return value */
+								  List **argdefaults,	/* return value */
+								  void **pfunc, /* return value */
+								  bool missing_ok);
+	void		(*package_free) (PackageCacheItem * item);
+	void		(*package_free_list) (List *pkglist);
+	bool		(*package_reset_context) (Oid pkg_oid);
+	Oid			(*get_top_function_id) (void *function, bool *is_package);
+	void		(*get_subprocs_from_package) (Oid pkgoid, TupleDesc tupdesc,
+											  Tuplestorestate *tupstore);
+	void		(*get_types_from_package) (Oid pkgoid, TupleDesc tupdesc,
+										   Tuplestorestate *tupstore);
+	char		(*get_package_type_kind) (void *type, Oid *pkgoid, char **name);
+	int (*get_subproc_arg_info) (FuncExpr *fexpr,
+					Oid **p_argtypes,
+					char ***p_argnames,
+					char **p_argmodes);
+	char (*get_subproc_prokind) (FuncExpr *fexpr);
+	bool (*subproc_should_change_return_type) (FuncExpr *fexpr,
+							Oid *rettype,
+							int32 *typmod,
+							Oid *collationoid);
+	void		(*compile_inline_internal) (char *proc_source);
+	void		(*function_free) (Oid funcOid);
+	bool		isload;
+}			PLiSQL_funcs_call;
+
+extern PGDLLIMPORT PLiSQL_funcs_call plisql_internal_funcs;
+
 extern TypeFuncClass get_call_result_type(FunctionCallInfo fcinfo,
 										  Oid *resultTypeId,
 										  TupleDesc *resultTupleDesc);
@@ -171,6 +243,9 @@ extern bool resolve_polymorphic_argtypes(int numargs, Oid *argtypes,
 extern int	get_func_arg_info(HeapTuple procTup,
 							  Oid **p_argtypes, char ***p_argnames,
 							  char **p_argmodes);
+extern int	get_func_arg_info_raw(HeapTuple procTup,
+								  Oid **p_argtypes, char ***p_argnames,
+								  char **p_argmodes);
 
 extern int	get_func_input_arg_names(Datum proargnames, Datum proargmodes,
 									 char ***arg_names);
@@ -181,9 +256,49 @@ extern char *get_func_result_name(Oid functionId);
 extern TupleDesc build_function_result_tupdesc_d(char prokind,
 												 Datum proallargtypes,
 												 Datum proargmodes,
-												 Datum proargnames);
+												 Datum proargnames,
+												 Datum proargtypenames);
 extern TupleDesc build_function_result_tupdesc_t(HeapTuple procTuple);
+extern TupleDesc build_plisql_function_result_tupdesc_d(char prokind,
+														Datum proallargtypes,
+														Datum proargmodes,
+														Datum proargnames,
+														Oid prorettype,
+														Datum proargtypenames);
 
+
+extern bool resolve_polymorphic_tupdesc(TupleDesc tupdesc,
+										oidvector *declared_args,
+										Node *call_expr);
+extern TypeFuncClass get_type_func_class(Oid typid, Oid *base_typeid);
+extern TupleDesc build_internal_function_result_tupdesc_t(FuncExpr *fexpr);
+extern char *get_internal_function_name(FuncExpr *fexpr);
+extern TypeFuncClass get_internal_function_result_type(FuncExpr *fexpr,
+													   ReturnSetInfo *rsinfo,
+													   Oid *resultTypeId,
+													   TupleDesc *resultTupleDesc);
+extern List *get_internal_function_outargs(FuncExpr *fexpr);
+extern char *get_internal_function_result_name(FuncExpr *fexpr);
+extern bool func_should_change_return_type(Oid functionId, Oid *rettype,
+										   int32 *typmod, Oid *collationoid);
+
+
+extern void get_func_typename_info(HeapTuple procTup,
+								   char ***p_argtypeNames,
+								   char **rettypeName);
+extern char get_subproc_kind(FuncExpr *fexpr);
+extern int get_subproc_arg_info(FuncExpr *fexpr,
+					Oid **p_argtypes,
+					char ***p_argnames,
+					char **p_argmodes);
+extern bool subproc_should_change_return_type(FuncExpr *fexpr,
+						Oid *rettype,
+						int32 *typmod,
+						Oid *collationoid);
+
+
+extern char get_func_prostatus(HeapTuple procTup);
+extern void change_func_prostatus(Oid funcOid, char prostatus);
 
 /*----------
  *	Support to ease writing functions returning composite types

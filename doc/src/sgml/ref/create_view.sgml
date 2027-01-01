@@ -481,6 +481,10 @@ CREATE VIEW vista AS SELECT text 'Hello World' AS hello;
     user performing the update, rather than the view owner, must have the
     relevant privileges on the underlying base relations.
    </para>
+   <para>
+    In Oracle mode, a view with a join is automatically updatable, too, if it
+    has a key-preserved table; see <xref linkend="sql-update-join-view"/>.
+   </para>
   </refsect2>
  </refsect1>
 

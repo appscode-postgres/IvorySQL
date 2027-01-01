@@ -19,6 +19,7 @@
 #include "access/sysattr.h"
 #include "access/transam.h"
 #include "catalog/pg_class.h"
+#include "catalog/pg_type_d.h"
 #include "foreign/fdwapi.h"
 #include "miscadmin.h"
 #include "nodes/extensible.h"
@@ -104,6 +105,8 @@ static Sort *create_sort_plan(PlannerInfo *root, SortPath *best_path, int flags)
 static IncrementalSort *create_incrementalsort_plan(PlannerInfo *root,
 													IncrementalSortPath *best_path, int flags);
 static Group *create_group_plan(PlannerInfo *root, GroupPath *best_path);
+static ConnectBy *create_connectby_plan(PlannerInfo *root,
+										ConnectByPath *best_path);
 static Unique *create_unique_plan(PlannerInfo *root, UniquePath *best_path, int flags);
 static Agg *create_agg_plan(PlannerInfo *root, AggPath *best_path);
 static Plan *create_groupingsets_plan(PlannerInfo *root, GroupingSetsPath *best_path);
@@ -515,6 +518,10 @@ create_plan_recurse(PlannerInfo *root, Path *best_path, int flags)
 											  (SetOpPath *) best_path,
 											  flags);
 			break;
+		case T_ConnectBy:
+			plan = (Plan *) create_connectby_plan(root,
+												  (ConnectByPath *) best_path);
+			break;
 		case T_RecursiveUnion:
 			plan = (Plan *) create_recursiveunion_plan(root,
 													   (RecursiveUnionPath *) best_path);
@@ -897,6 +904,12 @@ use_physical_tlist(PlannerInfo *root, Path *path, int flags)
 	 * pathtarget that way.)
 	 */
 	if (IsA(path, CustomPath))
+		return false;
+
+	/*
+	 * ROWNUM has to be computed by the node that finds the rows.
+	 */
+	if (root->hasRownum && contain_rownum_expr((Node *) path->pathtarget->exprs))
 		return false;
 
 	/*
@@ -1291,8 +1304,12 @@ create_append_plan(PlannerInfo *root, AppendPath *best_path, int flags)
 		tlist_was_changed = (orig_tlist_length != list_length(plan->plan.targetlist));
 	}
 
-	/* If appropriate, consider async append */
+	/*
+	 * If appropriate, consider async append.  Its children run ahead, so they
+	 * can't count rows for ROWNUM.
+	 */
 	consider_async = (enable_async_append && pathkeys == NIL &&
+					  !root->hasRownum &&
 					  !best_path->path.parallel_safe &&
 					  list_length(best_path->subpaths) > 1);
 
@@ -1951,6 +1968,7 @@ create_projection_plan(PlannerInfo *root, ProjectionPath *best_path, int flags)
 	 * of the sortcolumn setup logic into Path creation, but that would add
 	 * expense to creating Paths we might end up not using.)
 	 */
+
 	if (!needs_result_node)
 	{
 		/* Don't need a separate Result, just assign tlist to subplan */
@@ -2135,6 +2153,28 @@ create_group_plan(PlannerInfo *root, GroupPath *best_path)
 												  subplan->targetlist),
 					  subplan);
 
+	copy_generic_path_info(&plan->plan, (Path *) best_path);
+
+	return plan;
+}
+
+/*
+ * create_connectby_plan
+ *	  Create a ConnectBy plan for 'best_path' and (recursively) plans
+ *	  for its subpaths.
+ */
+static ConnectBy *
+create_connectby_plan(PlannerInfo *root, ConnectByPath *best_path)
+{
+	ConnectBy  *plan;
+	Plan	   *subplan;
+
+	/* All rows are copied, so extra columns are not welcome */
+	subplan = create_plan_recurse(root, best_path->subpath, CP_SMALL_TLIST);
+
+	plan = make_connect_by_plan(root,
+								build_path_tlist(root, &best_path->path),
+								subplan);
 	copy_generic_path_info(&plan->plan, (Path *) best_path);
 
 	return plan;
@@ -2707,6 +2747,8 @@ create_modifytable_plan(PlannerInfo *root, ModifyTablePath *best_path)
 							best_path->mergeActionLists,
 							best_path->mergeJoinConditions,
 							best_path->epqParam);
+
+	plan->multiInsert = root->parse->multiInsert;
 
 	copy_generic_path_info(&plan->plan, &best_path->path);
 
@@ -3616,6 +3658,13 @@ create_subqueryscan_plan(PlannerInfo *root, SubqueryScanPath *best_path,
 
 	copy_generic_path_info(&scan_plan->scan.plan, &best_path->path);
 
+	/*
+	 * The SubqueryScan node provides the ROWNUM counter of the subquery, so it
+	 * can't be omitted if the subquery uses ROWNUM.
+	 */
+	if (rel->subroot->hasRownum)
+		scan_plan->scanstatus = SUBQUERY_SCAN_NONTRIVIAL;
+
 	return scan_plan;
 }
 
@@ -3837,6 +3886,9 @@ create_ctescan_plan(PlannerInfo *root, Path *best_path,
 
 	scan_plan = make_ctescan(tlist, scan_clauses, scan_relid,
 							 plan_id, cte_param_id);
+
+	/* The source of a multitable insert is always the first CTE */
+	scan_plan->multiInsertSource = cteroot->parse->multiInsert && ndx == 0;
 
 	copy_generic_path_info(&scan_plan->scan.plan, best_path);
 

@@ -21,6 +21,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/bin/pg_resetwal/pg_resetwal.c
  *
@@ -59,6 +60,7 @@
 #include "getopt_long.h"
 #include "pg_getopt.h"
 #include "storage/large_object.h"
+#include "utils/ora_compatible.h"
 
 static ControlFileData ControlFile; /* pg_control values */
 static XLogSegNo newXlogSegNo;	/* new XLOG segment # */
@@ -126,6 +128,7 @@ main(int argc, char *argv[])
 		{"pgdata", required_argument, NULL, 'D'},
 		{"epoch", required_argument, NULL, 'e'},
 		{"force", no_argument, NULL, 'f'},
+		{"dbmode", required_argument, NULL, 'g'},
 		{"next-wal-file", required_argument, NULL, 'l'},
 		{"multixact-ids", required_argument, NULL, 'm'},
 		{"dry-run", no_argument, NULL, 'n'},
@@ -146,6 +149,8 @@ main(int argc, char *argv[])
 	char	   *DataDir = NULL;
 	char	   *log_fname = NULL;
 	int			fd;
+	char *dbmode = "oracle";
+	bool		is_named = false;
 
 	pg_logging_init(argv[0]);
 	set_pglocale_pgservice(argv[0], PG_TEXTDOMAIN("pg_resetwal"));
@@ -165,8 +170,7 @@ main(int argc, char *argv[])
 		}
 	}
 
-
-	while ((c = getopt_long(argc, argv, "c:D:e:fl:m:no:O:u:x:", long_options, NULL)) != -1)
+	while ((c = getopt_long(argc, argv, "c:D:e:fg:l:m:no:O:u:x:", long_options, NULL)) != -1)
 	{
 		switch (c)
 		{
@@ -324,6 +328,10 @@ main(int argc, char *argv[])
 				 */
 				log_fname = pg_strdup(optarg);
 				break;
+			case 'g':
+				is_named = true;
+				dbmode = pg_strdup(optarg);
+				break;
 
 			case 1:
 				{
@@ -452,6 +460,20 @@ main(int argc, char *argv[])
 	 * Also look at existing segment files to set up newXlogSegNo
 	 */
 	FindEndOfXLOG();
+
+	if (is_named)
+	{
+		if (pg_strcasecmp(dbmode, "oracle") == 0 || pg_strcasecmp(dbmode, "1") == 0)
+		{
+			ControlFile.dbmode = DB_ORACLE;
+			ControlFile.casemode = INTERCHANGE;
+		}
+		else
+		{
+			ControlFile.dbmode = DB_PG;
+			ControlFile.casemode = NORMAL;
+		}
+	}
 
 	/*
 	 * If we're not going to proceed with the reset, print the current control
@@ -825,6 +847,10 @@ PrintControlValues(bool guessed)
 		   (ControlFile.float8ByVal ? _("by value") : _("by reference")));
 	printf(_("Data page checksum version:           %u\n"),
 		   ControlFile.data_checksum_version);
+	printf(_("database mode:                        %u\n"),
+		   ControlFile.dbmode);
+	printf(_("case conversion mode:                 %u\n"),
+		   ControlFile.casemode);
 	printf(_("Default char data signedness:         %s\n"),
 		   (ControlFile.default_char_signedness ? _("signed") : _("unsigned")));
 }
@@ -1236,6 +1262,7 @@ usage(void)
 			 "                                   set oldest and newest transactions bearing\n"
 			 "                                   commit timestamp (zero means no change)\n"));
 	printf(_("  -e, --epoch=XIDEPOCH             set next transaction ID epoch\n"));
+	printf(_("  -g, --dbmode                   set database mode\n"));
 	printf(_("  -l, --next-wal-file=WALFILE      set minimum starting location for new WAL\n"));
 	printf(_("  -m, --multixact-ids=MXID,MXID    set next and oldest multitransaction ID\n"));
 	printf(_("  -o, --next-oid=OID               set next OID\n"));

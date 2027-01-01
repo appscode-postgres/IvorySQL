@@ -34,6 +34,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -98,6 +99,7 @@
 #include "libpq/libpq.h"
 #include "libpq/pqsignal.h"
 #include "pgstat.h"
+#include "parser/scansup.h"
 #include "port/pg_bswap.h"
 #include "port/pg_getopt_ctx.h"
 #include "postmaster/autovacuum.h"
@@ -119,16 +121,22 @@
 #include "tcop/backend_startup.h"
 #include "tcop/tcopprot.h"
 #include "utils/datetime.h"
+#include "utils/guc.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
 #include "utils/pidfile.h"
 #include "utils/timestamp.h"
 #include "utils/varlena.h"
+#include "parser/parser.h"
 
 #ifdef EXEC_BACKEND
 #include "common/file_utils.h"
 #include "storage/pg_shmem.h"
 #endif
 
+#include "executor/nodeModifyTable.h"
+#include "access/heapam.h"
+#include "parser/parse_merge.h"
 
 /*
  * CountChildren and SignalChildren take a bitmask argument to represent
@@ -202,12 +210,14 @@ BackgroundWorker *MyBgworkerEntry = NULL;
 
 /* The socket number we are listening for connections on */
 int			PostPortNumber = DEF_PGPORT;
+int			OraPortNumber;
 
 /* The directory names for Unix socket(s) */
 char	   *Unix_socket_directories;
 
 /* The TCP listen address(es) */
 char	   *ListenAddresses;
+char	   *OraListenAddresses;
 
 /*
  * SuperuserReservedConnections is the number of backends reserved for
@@ -597,7 +607,7 @@ PostmasterMain(int argc, char *argv[])
 	 * tcop/postgres.c (the option sets should not conflict) and with the
 	 * common help() function in main/main.c.
 	 */
-	pg_getopt_start(&optctx, argc, argv, "B:bC:c:D:d:EeFf:h:ijk:lN:OPp:r:S:sTt:W:-:");
+	pg_getopt_start(&optctx, argc, argv, "B:bc:C:D:d:EeFf:h:ijk:lN:nOo:Pp:r:S:sTt:W:-:");
 	optctx.opterr = 1;
 	while ((opt = pg_getopt_next(&optctx)) != -1)
 	{
@@ -713,6 +723,9 @@ PostmasterMain(int argc, char *argv[])
 				SetConfigOption("allow_system_table_mods", "true", PGC_POSTMASTER, PGC_S_ARGV);
 				break;
 
+			case 'o':
+				SetConfigOption("ivorysql.port", optctx.optarg, PGC_POSTMASTER, PGC_S_ARGV);
+				break;
 			case 'P':
 				SetConfigOption("ignore_system_indexes", "true", PGC_POSTMASTER, PGC_S_ARGV);
 				break;
@@ -781,6 +794,9 @@ PostmasterMain(int argc, char *argv[])
 					 progname);
 		ExitPostmaster(1);
 	}
+
+	/* set database_style here */
+	SetCaseGucOption(userDoption);
 
 	/*
 	 * Locate the proper configuration files and data directory, and read
@@ -1182,7 +1198,70 @@ PostmasterMain(int argc, char *argv[])
 
 		if (!success && elemlist != NIL)
 			ereport(FATAL,
-					(errmsg("could not create any TCP/IP sockets")));
+					(errmsg("could not create any PostgreSQL TCP/IP sockets")));
+
+		list_free(elemlist);
+		pfree(rawstring);
+	}
+
+	if (DB_ORACLE == database_mode && OraListenAddresses)
+	{
+		char	   *rawstring;
+		List	   *elemlist;
+		ListCell   *l;
+		int 		success = 0;
+
+		/* Need a modifiable copy of ListenAddresses */
+		rawstring = pstrdup(OraListenAddresses);
+
+		/* Parse string into list of hostnames */
+		if (!SplitGUCList(rawstring, ',', &elemlist))
+		{
+			/* syntax error in list */
+			ereport(FATAL,
+					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					 errmsg("invalid list syntax in parameter \"%s\"",
+							"listen_addresses")));
+		}
+
+		foreach(l, elemlist)
+		{
+			char	   *curhost = (char *) lfirst(l);
+
+			if (strcmp(curhost, "*") == 0)
+				status = ListenServerPort(AF_UNSPEC, NULL,
+										  (unsigned short) OraPortNumber,
+										  NULL,
+										  ListenSockets,
+										  &NumListenSockets,
+										  MAXLISTEN);
+			else
+				status = ListenServerPort(AF_UNSPEC, curhost,
+										  (unsigned short) OraPortNumber,
+										  NULL,
+										  ListenSockets,
+										  &NumListenSockets,
+										  MAXLISTEN);
+
+			if (status == STATUS_OK)
+			{
+				success++;
+				/* record the first successful host addr in lockfile */
+				if (!listen_addr_saved)
+				{
+					AddToDataDirLockFile(LOCK_FILE_LINE_LISTEN_ADDR, curhost);
+					listen_addr_saved = true;
+				}
+			}
+			else
+				ereport(WARNING,
+						(errmsg("could not create listen socket for \"%s\"",
+								curhost)));
+		}
+
+		if (!success && elemlist != NIL)
+			ereport(FATAL,
+					(errmsg("could not create any Oracle TCP/IP sockets")));
 
 		list_free(elemlist);
 		pfree(rawstring);
@@ -1273,8 +1352,41 @@ PostmasterMain(int argc, char *argv[])
 
 		if (!success && elemlist != NIL)
 			ereport(FATAL,
-					(errmsg("could not create any Unix-domain sockets")));
+					(errmsg("could not create any PostgreSQL Unix-domain sockets")));
 
+		/* Oracle unix domain socket */
+		if (DB_ORACLE == database_mode)
+		{
+			success = 0;
+			foreach(l, elemlist)
+			{
+				char	   *socketdir = (char *) lfirst(l);
+
+				status = ListenServerPort(AF_UNIX, NULL,
+										  (unsigned short) OraPortNumber,
+										  socketdir,
+									  ListenSockets,
+									  &NumListenSockets,
+									  MAXLISTEN);
+
+				if (status == STATUS_OK)
+				{
+					success++;
+					/* record the first successful Unix socket in lockfile */
+					if (success == 1)
+						AddToDataDirLockFile(LOCK_FILE_LINE_SOCKET_DIR, socketdir);
+				}
+				else
+					ereport(WARNING,
+							(errmsg("could not create Oracle Unix-domain socket in directory \"%s\"",
+									socketdir)));
+			}
+
+			if (!success && elemlist != NIL)
+				ereport(FATAL,
+						(errmsg("could not create any Oracle Unix-domain sockets")));
+		}
+		
 		list_free_deep(elemlist);
 		pfree(rawstring);
 	}

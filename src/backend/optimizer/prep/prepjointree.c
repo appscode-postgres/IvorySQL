@@ -42,6 +42,7 @@
 #include "optimizer/tlist.h"
 #include "parser/parse_relation.h"
 #include "parser/parsetree.h"
+#include "utils/ora_nls.h"
 #include "rewrite/rewriteHandler.h"
 #include "rewrite/rewriteManip.h"
 #include "utils/rel.h"
@@ -550,6 +551,8 @@ expand_virtual_generated_columns(PlannerInfo *root, Query *parse,
 
 				defexpr = build_generation_expression(relation, i + 1);
 				ChangeVarNodes(defexpr, 1, rt_index, 0);
+				if (ora_nls_in_use())
+					defexpr = eval_const_expressions(NULL, defexpr);	/* see ora_nls.c */
 
 				tle = makeTargetEntry((Expr *) defexpr, i + 1, 0, false);
 				tlist = lappend(tlist, tle);
@@ -766,6 +769,8 @@ pull_up_sublinks_jointree_recurse(PlannerInfo *root, Node *jtnode,
 		Relids		frelids = NULL;
 		FromExpr   *newf;
 		Node	   *jtlink;
+		Node	   *quals = f->quals;
+		List	   *rownum_quals = NIL;
 		ListCell   *l;
 
 		/* First, recurse to process children and collect their relids */
@@ -784,8 +789,29 @@ pull_up_sublinks_jointree_recurse(PlannerInfo *root, Node *jtnode,
 		newf = makeFromExpr(newfromlist, NULL);
 		/* Set up a link representing the rebuilt jointree */
 		jtlink = (Node *) newf;
+
+		/*
+		 * ROWNUM counts the rows that satisfy all other conditions, so
+		 * conditions on it must be applied after the joins that are made from
+		 * sublinks.
+		 */
+		if (contain_rownum_expr(quals))
+		{
+			List	   *other_quals = NIL;
+
+			foreach(l, is_andclause(quals) ? ((BoolExpr *) quals)->args :
+					list_make1(quals))
+			{
+				if (contain_rownum_expr(lfirst(l)))
+					rownum_quals = lappend(rownum_quals, lfirst(l));
+				else
+					other_quals = lappend(other_quals, lfirst(l));
+			}
+			quals = other_quals ? (Node *) make_ands_explicit(other_quals) : NULL;
+		}
+
 		/* Now process qual --- all children are available for use */
-		newf->quals = pull_up_sublinks_qual_recurse(root, f->quals,
+		newf->quals = pull_up_sublinks_qual_recurse(root, quals,
 													&jtlink, frelids,
 													NULL, NULL);
 
@@ -800,6 +826,16 @@ pull_up_sublinks_jointree_recurse(PlannerInfo *root, Node *jtnode,
 		 */
 		*relids = frelids;
 		jtnode = jtlink;
+
+		if (rownum_quals != NIL)
+		{
+			if (jtlink == (Node *) newf)
+				newf->quals = make_and_qual(newf->quals,
+											(Node *) make_ands_explicit(rownum_quals));
+			else
+				jtnode = (Node *) makeFromExpr(list_make1(jtlink),
+											   (Node *) make_ands_explicit(rownum_quals));
+		}
 	}
 	else if (IsA(jtnode, JoinExpr))
 	{
@@ -1269,6 +1305,9 @@ pull_up_subqueries(PlannerInfo *root)
 {
 	/* Top level of jointree must always be a FromExpr */
 	Assert(IsA(root->parse->jointree, FromExpr));
+	/* plan_connect_by() expects its input to stay a subquery */
+	if (root->parse->connectBy)
+		return;
 	/* Recursion starts with no containing join nor appendrel */
 	root->parse->jointree = (FromExpr *)
 		pull_up_subqueries_recurse(root, (Node *) root->parse->jointree,
@@ -2032,6 +2071,10 @@ is_simple_subquery(PlannerInfo *root, Query *subquery, RangeTblEntry *rte,
 	if (subquery->setOperations)
 		return false;
 
+	/* The hierarchy of CONNECT BY must be built on its own */
+	if (subquery->connectBy)
+		return false;
+
 	/*
 	 * Can't pull up a subquery involving grouping, aggregation, SRFs,
 	 * sorting, limiting, or WITH.  (XXX WITH could possibly be allowed later)
@@ -2134,6 +2177,13 @@ is_simple_subquery(PlannerInfo *root, Query *subquery, RangeTblEntry *rte,
 	 * and just wrap such items in PlaceHolderVars ...)
 	 */
 	if (contain_volatile_functions((Node *) subquery->targetList))
+		return false;
+
+	/*
+	 * ROWNUM in the subquery's conditions counts the rows of the subquery, not
+	 * those of the upper query.
+	 */
+	if (contain_rownum_expr((Node *) subquery->jointree))
 		return false;
 
 	return true;

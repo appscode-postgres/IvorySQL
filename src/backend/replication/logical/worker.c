@@ -1020,6 +1020,18 @@ slot_fill_defaults(LogicalRepRelMapEntry *rel, EState *estate,
 }
 
 /*
+ * The kind of slot for the rows of a target relation.
+ *
+ * After a row was stored in a table WITH ROWID, its number must be in the slot,
+ * because that is indexed.  A virtual slot has no place for it.
+ */
+static const TupleTableSlotOps *
+remote_slot_callbacks(Relation rel)
+{
+	return rel->rd_rel->relhasrowid ? table_slot_callbacks(rel) : &TTSOpsVirtual;
+}
+
+/*
  * Store tuple data into slot.
  *
  * Incoming data can be either text or binary format.
@@ -2661,7 +2673,7 @@ apply_handle_insert(StringInfo s)
 	LogicalRepRelMapEntry *rel;
 	LogicalRepTupleData newtup;
 	LogicalRepRelId relid;
-	UserContext ucxt;
+	UserContext		ucxt;
 	ApplyExecutionData *edata;
 	EState	   *estate;
 	TupleTableSlot *remoteslot;
@@ -2707,7 +2719,7 @@ apply_handle_insert(StringInfo s)
 	estate = edata->estate;
 	remoteslot = ExecInitExtraTupleSlot(estate,
 										RelationGetDescr(rel->localrel),
-										&TTSOpsVirtual);
+										remote_slot_callbacks(rel->localrel));
 
 	/* Process and store remote tuple in the slot */
 	oldctx = MemoryContextSwitchTo(GetPerTupleMemoryContext(estate));
@@ -2814,7 +2826,7 @@ apply_handle_update(StringInfo s)
 {
 	LogicalRepRelMapEntry *rel;
 	LogicalRepRelId relid;
-	UserContext ucxt;
+	UserContext		ucxt;
 	ApplyExecutionData *edata;
 	EState	   *estate;
 	LogicalRepTupleData oldtup;
@@ -2868,7 +2880,7 @@ apply_handle_update(StringInfo s)
 	estate = edata->estate;
 	remoteslot = ExecInitExtraTupleSlot(estate,
 										RelationGetDescr(rel->localrel),
-										&TTSOpsVirtual);
+										remote_slot_callbacks(rel->localrel));
 
 	/*
 	 * Populate updatedCols so that per-column triggers can fire, and so
@@ -3044,7 +3056,7 @@ apply_handle_delete(StringInfo s)
 	LogicalRepRelMapEntry *rel;
 	LogicalRepTupleData oldtup;
 	LogicalRepRelId relid;
-	UserContext ucxt;
+	UserContext		ucxt;
 	ApplyExecutionData *edata;
 	EState	   *estate;
 	TupleTableSlot *remoteslot;
@@ -3093,7 +3105,7 @@ apply_handle_delete(StringInfo s)
 	estate = edata->estate;
 	remoteslot = ExecInitExtraTupleSlot(estate,
 										RelationGetDescr(rel->localrel),
-										&TTSOpsVirtual);
+										remote_slot_callbacks(rel->localrel));
 
 	/* Build the search tuple. */
 	oldctx = MemoryContextSwitchTo(GetPerTupleMemoryContext(estate));
@@ -3621,8 +3633,8 @@ apply_handle_tuple_routing(ApplyExecutionData *edata,
 					if (map)
 					{
 						TupleConversionMap *PartitionToRootMap =
-							convert_tuples_by_name(RelationGetDescr(partrel),
-												   RelationGetDescr(parentrel));
+						convert_tuples_by_name(RelationGetDescr(partrel),
+											   RelationGetDescr(parentrel));
 
 						remoteslot =
 							execute_attr_map_slot(PartitionToRootMap->attrMap,
@@ -3959,7 +3971,7 @@ get_flush_position(XLogRecPtr *write, XLogRecPtr *flush,
 	dlist_foreach_modify(iter, &lsn_mapping)
 	{
 		FlushPosition *pos =
-			dlist_container(FlushPosition, node, iter.cur);
+		dlist_container(FlushPosition, node, iter.cur);
 
 		*write = pos->remote_end;
 
@@ -6503,10 +6515,10 @@ get_transaction_apply_action(TransactionId xid, ParallelApplyWorkerInfo **winfo)
 	}
 
 	/*
-	 * If we are processing this transaction using a parallel apply worker
-	 * then either we send the changes to the parallel worker or if the worker
-	 * is busy then serialize the changes to the file which will later be
-	 * processed by the parallel worker.
+	 * If we are processing this transaction using a parallel apply worker then
+	 * either we send the changes to the parallel worker or if the worker is busy
+	 * then serialize the changes to the file which will later be processed by
+	 * the parallel worker.
 	 */
 	*winfo = pa_find_worker(xid);
 
@@ -6520,10 +6532,9 @@ get_transaction_apply_action(TransactionId xid, ParallelApplyWorkerInfo **winfo)
 	}
 
 	/*
-	 * If there is no parallel worker involved to process this transaction
-	 * then we either directly apply the change or serialize it to a file
-	 * which will later be applied when the transaction finish message is
-	 * processed.
+	 * If there is no parallel worker involved to process this transaction then
+	 * we either directly apply the change or serialize it to a file which will
+	 * later be applied when the transaction finish message is processed.
 	 */
 	else if (in_streamed_transaction)
 	{

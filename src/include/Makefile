@@ -34,6 +34,8 @@ SUBDIRS = \
 	mb \
 	nodes \
 	optimizer \
+	oracle_fe_utils \
+	oracle_parser \
 	parser \
 	partitioning \
 	postmaster \
@@ -87,6 +89,8 @@ ifeq ($(vpath_build),yes)
 	for file in storage/lwlocknames.h utils/probes.h utils/wait_event_types.h; do \
 	  $(INSTALL_DATA) $$file '$(DESTDIR)$(includedir_server)'/$$file || exit; \
 	done
+	$(INSTALL_DATA) $(top_builddir)/src/backend/oracle_parser/ora_gram.h '$(DESTDIR)$(includedir_server)/oracle_parser/ora_gram.h'
+	$(INSTALL_DATA) $(top_builddir)/src/backend/parser/gram.h '$(DESTDIR)$(includedir_server)/parser/gram.h'
 endif
 	$(MAKE) -C catalog install
 

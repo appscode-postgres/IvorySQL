@@ -1,0 +1,1508 @@
+<!-- doc/src/sgml/ivorysql-ora.sgml -->
+
+<sect1 id="ivorysql-ora" xreflabel="ivorysql_ora">
+ <title>ivorysql_ora &mdash; Oracle-compatible types, functions, packages and dictionary views</title>
+
+ <indexterm zone="ivorysql-ora">
+  <primary>ivorysql_ora</primary>
+ </indexterm>
+
+ <para>
+  The <filename>ivorysql_ora</filename> extension holds the parts of Oracle
+  compatibility that are not in the server itself.  It is installed by
+  <application>initdb</application> in every database of a cluster that was
+  made for Oracle mode.  Its objects are in the schema
+  <literal>sys</literal>, which is always searched first, so they are used
+  without a schema name.  A database that was made by an older release gets the
+  current objects with <command>ALTER EXTENSION ivorysql_ora UPDATE</command>.
+ </para>
+
+ <sect2 id="ivorysql-ora-dictionary">
+  <title>Dictionary Views</title>
+
+  <para>
+   <xref linkend="ivorysql-ora-dictionary-table"/> shows the dictionary views.
+   They have the columns of Oracle's views, in the same order.  A view whose
+   name is given as <literal><replaceable>x</replaceable>_TABLES</literal>
+   exists three times: <literal>USER_TABLES</literal> has the objects that the
+   current user owns, without the column <literal>OWNER</literal>,
+   <literal>ALL_TABLES</literal> the objects that the current user has a
+   privilege on, and <literal>DBA_TABLES</literal> all objects.  The public
+   synonyms <literal>DICTIONARY</literal>, <literal>DICT</literal>,
+   <literal>DICT_COLUMNS</literal> and <literal>GLOBAL_NAME</literal> can be
+   hidden by a table of a user, as in Oracle.
+  </para>
+
+  <table id="ivorysql-ora-dictionary-table">
+   <title>Dictionary Views</title>
+   <tgroup cols="2">
+    <thead>
+     <row>
+      <entry>Views</entry>
+      <entry>Contents</entry>
+     </row>
+    </thead>
+    <tbody>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_OBJECTS</literal></entry>
+      <entry>All kinds of objects</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_TABLES</literal>,
+       <literal><replaceable>x</replaceable>_TAB_COLUMNS</literal>,
+       <literal><replaceable>x</replaceable>_TAB_COLS</literal>,
+       <literal><replaceable>x</replaceable>_TAB_IDENTITY_COLS</literal>,
+       <literal><replaceable>x</replaceable>_TAB_COMMENTS</literal>,
+       <literal><replaceable>x</replaceable>_COL_COMMENTS</literal></entry>
+      <entry>Tables and their columns</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_PART_TABLES</literal>,
+       <literal><replaceable>x</replaceable>_TAB_PARTITIONS</literal>,
+       <literal><replaceable>x</replaceable>_PART_KEY_COLUMNS</literal></entry>
+      <entry>Partitioned tables</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_INDEXES</literal>,
+       <literal><replaceable>x</replaceable>_IND_COLUMNS</literal>,
+       <literal><replaceable>x</replaceable>_IND_EXPRESSIONS</literal></entry>
+      <entry>Indexes</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_CONSTRAINTS</literal>,
+       <literal><replaceable>x</replaceable>_CONS_COLUMNS</literal></entry>
+      <entry>Constraints</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_VIEWS</literal>,
+       <literal><replaceable>x</replaceable>_MVIEWS</literal>,
+       <literal><replaceable>x</replaceable>_SEQUENCES</literal>,
+       <literal><replaceable>x</replaceable>_SYNONYMS</literal></entry>
+      <entry>Views, materialized views, sequences and synonyms</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_PROCEDURES</literal>,
+       <literal><replaceable>x</replaceable>_ARGUMENTS</literal>,
+       <literal><replaceable>x</replaceable>_TRIGGERS</literal>,
+       <literal><replaceable>x</replaceable>_SOURCE</literal>,
+       <literal><replaceable>x</replaceable>_ERRORS</literal></entry>
+      <entry>Functions, procedures, packages and triggers</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_TYPES</literal>,
+       <literal><replaceable>x</replaceable>_TYPE_ATTRS</literal>,
+       <literal><replaceable>x</replaceable>_COLL_TYPES</literal></entry>
+      <entry>Object and collection types</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_PLSQL_TYPES</literal>,
+       <literal><replaceable>x</replaceable>_PLSQL_TYPE_ATTRS</literal>,
+       <literal><replaceable>x</replaceable>_PLSQL_COLL_TYPES</literal></entry>
+      <entry>Records and collections declared in the specifications of
+       packages</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_DEPENDENCIES</literal></entry>
+      <entry>Dependencies between objects</entry>
+     </row>
+     <row>
+      <entry><literal><replaceable>x</replaceable>_TAB_PRIVS</literal>,
+       <literal><replaceable>x</replaceable>_COL_PRIVS</literal>,
+       <literal>DBA_ROLE_PRIVS</literal>, <literal>USER_ROLE_PRIVS</literal>,
+       <literal>USER_SYS_PRIVS</literal>, <literal>SESSION_PRIVS</literal>,
+       <literal>SESSION_ROLES</literal></entry>
+      <entry>Privileges and roles</entry>
+     </row>
+     <row>
+      <entry><literal>ALL_USERS</literal>, <literal>DBA_USERS</literal>,
+       <literal>USER_USERS</literal></entry>
+      <entry>Users, that is, roles that can log in or that own a schema</entry>
+     </row>
+     <row>
+      <entry><literal>NLS_SESSION_PARAMETERS</literal>,
+       <literal>NLS_DATABASE_PARAMETERS</literal>,
+       <literal>V$NLS_PARAMETERS</literal></entry>
+      <entry>Language and format settings</entry>
+     </row>
+     <row>
+      <entry><literal>V$VERSION</literal>,
+       <literal>PRODUCT_COMPONENT_VERSION</literal>,
+       <literal>V$INSTANCE</literal>, <literal>V$DATABASE</literal>,
+       <literal>V$PARAMETER</literal>, <literal>V$SESSION</literal>,
+       <literal>V$PROCESS</literal>, <literal>GLOBAL_NAME</literal></entry>
+      <entry>The server and its sessions</entry>
+     </row>
+     <row>
+      <entry><literal>DICTIONARY</literal>, <literal>DICT</literal>,
+       <literal>DICT_COLUMNS</literal></entry>
+      <entry>These views</entry>
+     </row>
+    </tbody>
+   </tgroup>
+  </table>
+
+  <para>
+   The following differs from <productname>PostgreSQL</productname>'s catalogs
+   or from Oracle:
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     Names are shown as in Oracle: in upper case if they were written without
+     quotes.  The catalogs have such names in lower case.  A name that has both
+     cases is shown as it is.  This does not depend on
+     <varname>ivorysql.identifier_case_switch</varname>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>OWNER</literal> is the role that owns the object, and
+     <literal>SYS</literal> for the schema <literal>sys</literal>.  Oracle has
+     one schema for each user.  Programs that put
+     <literal>OWNER</literal> and <literal>TABLE_NAME</literal> together to a
+     qualified name need the same here.  <link
+     linkend="sql-createuser"><command>CREATE USER</command></link> in Oracle
+     mode gives each user a schema with the name of the user.  Roles from
+     <command>CREATE ROLE</command> don't have one.  An object in the schema
+     of a user can still belong to somebody else, see <xref
+     linkend="guc-ivorysql-schema-object-owner"/>.  It is shown with the name of
+     its owner, not with that of the schema.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     The objects of the schemas <literal>pg_catalog</literal> and
+     <literal>information_schema</literal> and temporary objects of other
+     sessions are not shown.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>DBA_</literal> and <literal>V$</literal> views can be read by
+     everybody, but they show an ordinary user nothing that the
+     <productname>PostgreSQL</productname> catalogs would not.
+     <literal>V$SESSION</literal> needs the privileges of
+     <literal>pg_read_all_stats</literal> to show what the sessions of others
+     do, and the body of a package is only shown to its owner and to members of
+     <literal>pg_read_all_data</literal>.  Statistics of columns are only shown
+     for columns that the user can read.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Columns without an equivalent are null, among them
+     <literal>CREATED</literal> and <literal>LAST_DDL_TIME</literal>, because
+     the server does not record these times.  Physical attributes that are never
+     null in Oracle have the value of an Oracle table with the default
+     attributes.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Default values, conditions and the text of views are shown as the server
+     has them after parsing.  Simple default values, such as constants,
+     <literal>SYSDATE</literal> and <literal>USER</literal>, look as they were
+     written.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal><replaceable>x</replaceable>_ERRORS</literal> is always empty:
+     errors are reported by the <literal>CREATE</literal> command and not
+     stored.  <literal><replaceable>x</replaceable>_DEPENDENCIES</literal> does
+     not have the objects that are only used in the body of a routine.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     A parameter or field that is declared with a subtype of a package is shown
+     with the type that the subtype is based on, and with its size.  The
+     subtypes themselves are only in
+     <literal><replaceable>x</replaceable>_SOURCE</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     The types of a package are only shown to users who may execute the
+     package.  For others, <literal>ALL_ARGUMENTS</literal> has the type that
+     the server uses for the parameter, such as <literal>NUMBER[]</literal> for
+     a collection, and a null <literal>TYPE_NAME</literal>.  The same is shown
+     if the package has been dropped or cannot be compiled.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>V$VERSION</literal> and
+     <literal>PRODUCT_COMPONENT_VERSION</literal> have the version
+     <literal>19.0.0.0.0</literal>, because drivers and tools compare it with
+     Oracle's versions to choose their queries.  The banner also has the real
+     versions.  <literal>SID</literal> in <literal>V$SESSION</literal> is the
+     process ID of the session.
+    </para>
+   </listitem>
+  </itemizedlist>
+
+  <para>
+   The update of the extension from version 1.1 replaces the dictionary views of
+   that version.  If a view of a user depends on one of them, the update fails
+   on the <productname>PostgreSQL</productname> port.  On the Oracle port it
+   succeeds, and the view becomes invalid and is compiled again when it is used
+   for the first time.
+  </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-user">
+  <title><literal>USER</literal></title>
+
+  <para>
+   In Oracle mode, <literal>USER</literal> is a
+   <type>VARCHAR2(128)</type> with the name as the dictionary views show it, so
+   that <literal>WHERE owner = USER</literal> works.  For a user
+   <literal>scott</literal> this is <literal>SCOTT</literal>.  In a routine with
+   the rights of its owner it is the user who called the routine.
+   <literal>CURRENT_USER</literal> and <literal>SESSION_USER</literal> are as in
+   <productname>PostgreSQL</productname>.
+  </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-alter-session">
+  <title><literal>ALTER SESSION SET</literal></title>
+
+<synopsis>
+ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replaceable> [ <replaceable>name</replaceable> = <replaceable>value</replaceable> ... ]
+</synopsis>
+
+  <para>
+   Several settings in a command are separated by blanks.  If one of them is an
+   error, none is changed.
+  </para>
+
+  <para>
+   As in <productname>Oracle</productname>, the command isn't part of the
+   transaction: the settings described here stay in effect after
+   <command>ROLLBACK</command>, <command>ROLLBACK TO SAVEPOINT</command> and
+   when an exception handler has caught an error.  There are two exceptions.
+   <literal>CURRENT_SCHEMA</literal> goes back to the old schema if the
+   transaction that is rolled back has created or altered the new one.  And
+   functions that run on behalf of another user, for example for an index in
+   <command>REINDEX</command>, can't change the session.  The configuration
+   parameters of the server can also be set with this command, but they follow
+   the rules of <xref linkend="sql-set"/>, and so does everything that is set
+   with <command>SET</command>.
+  </para>
+
+  <para>
+   These names are known, besides the configuration parameters of the server:
+  </para>
+
+  <variablelist>
+   <varlistentry>
+    <term><literal>TIME_ZONE</literal></term>
+    <listitem>
+     <para>
+      An offset such as <literal>'+02:00'</literal>, the name of a region,
+      <literal>LOCAL</literal> for the time zone that the session started with,
+      or <literal>DBTIMEZONE</literal>.  As in <productname>Oracle</productname>,
+      <literal>'+02:00'</literal> is east of Greenwich.  Beware that
+      <literal>SET timezone = '+02:00'</literal> means the opposite.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>CURRENT_SCHEMA</literal></term>
+    <listitem>
+     <para>
+      The schema in which names are looked up, before <literal>public</literal>.
+      This sets <xref linkend="guc-search-path"/>.  It gives no privileges, and
+      does not affect names in routines with the rights of their owner.  The
+      schema must exist, and the user needs the <literal>USAGE</literal>
+      privilege for it; otherwise it is an error, while
+      <productname>Oracle</productname> reports it only when an object is used.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>NLS_TERRITORY</literal></term>
+    <listitem>
+     <para>
+      <literal>AMERICA</literal>, <literal>AUSTRIA</literal>,
+      <literal>BELGIUM</literal>, <literal>CHINA</literal>,
+      <literal>FRANCE</literal>, <literal>GERMANY</literal>,
+      <literal>LUXEMBOURG</literal>, <literal>SWITZERLAND</literal> or
+      <literal>UNITED KINGDOM</literal>.  This also sets the formats for dates
+      and timestamps, <literal>NLS_NUMERIC_CHARACTERS</literal> and the
+      currencies to the defaults of the territory, except those that are set in
+      the same command.  The format elements <literal>D</literal>,
+      <literal>DS</literal> and <literal>TS</literal>, and
+      <literal>TRUNC</literal> and <literal>ROUND</literal> to a week, follow
+      the territory, too.
+     </para>
+     <para>
+      Clients send the territory of the computer that they run on when they
+      connect.  Therefore the other territories of
+      <productname>Oracle</productname> are not an error, but give a warning and
+      change nothing.  Applications that rely on the formats of such a territory
+      have to set them, for example <literal>NLS_DATE_FORMAT</literal>.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>NLS_DATE_FORMAT</literal>, <literal>NLS_TIMESTAMP_FORMAT</literal>,
+     <literal>NLS_TIMESTAMP_TZ_FORMAT</literal></term>
+    <listitem>
+     <para>
+      A format with an unknown element is an error.  The formats can have
+      <literal>X</literal>, the decimal character, directly before
+      <literal>FF</literal>.  If it is missing in a string that is converted, the
+      fraction must be missing, too.  <literal>FF</literal> without a digit
+      always writes six digits.  <literal>TZR</literal> reads an offset such as
+      <literal>+02:00</literal> or the name of a region, but it always writes the
+      offset, because a value doesn't know the region that it was entered with.
+      <literal>TZD</literal>, the abbreviation of the time zone of the session,
+      is only for <function>TO_CHAR</function>.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>NLS_LANGUAGE</literal>, <literal>NLS_DATE_LANGUAGE</literal></term>
+    <listitem>
+     <para>
+      <literal>AMERICAN</literal>, or <literal>ENGLISH</literal>, which means
+      the same here, <literal>GERMAN</literal> or <literal>FRENCH</literal>, for
+      the names of days and months.  <literal>NLS_LANGUAGE</literal> also sets
+      <literal>NLS_DATE_LANGUAGE</literal>, but messages stay English.  It
+      accepts the other languages of <productname>Oracle</productname> with a
+      warning, since clients send it when they connect, and uses English names
+      then.  For <literal>NLS_DATE_LANGUAGE</literal> they are an error.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>NLS_SORT</literal>, <literal>NLS_COMP</literal></term>
+    <listitem>
+     <para>
+      Only <literal>BINARY</literal>, and for <literal>NLS_SORT</literal> also
+      <literal>GERMAN</literal> and <literal>FRENCH</literal>.  But strings are
+      always sorted and compared by
+      the locale of the database.  If that has another order, this is
+      accepted with a warning, since clients send it when they connect, but it
+      has no effect, and <literal>NLS_SESSION_PARAMETERS</literal> shows the
+      name of the locale as <literal>NLS_SORT</literal>, and
+      <literal>LINGUISTIC</literal> as <literal>NLS_COMP</literal>.
+     </para>
+     <para>
+      The default of <productname>Oracle</productname> is
+      <literal>BINARY</literal>.  A database that replaces one of
+      <productname>Oracle</productname> should therefore be created with a
+      binary locale, which is <literal>C</literal>, or
+      <literal>C.UTF-8</literal> of the provider <literal>builtin</literal>; see
+      <xref linkend="locale-providers"/>.  Otherwise rows come in another
+      order, and conditions such as <literal>name &lt; 'a'</literal> or
+      <literal>BETWEEN</literal> can find other rows.  The locale of a database
+      can't be changed afterwards.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>NLS_NUMERIC_CHARACTERS</literal></term>
+    <listitem>
+     <para>
+      The decimal character and the group separator, for example
+      <literal>',.'</literal>; see <xref linkend="ivorysql-ora-nls"/>.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>NLS_CURRENCY</literal>, <literal>NLS_DUAL_CURRENCY</literal>,
+     <literal>NLS_ISO_CURRENCY</literal></term>
+    <listitem>
+     <para>
+      What the format elements <literal>L</literal>, <literal>U</literal> and
+      <literal>C</literal> stand for.  The last one is the name of a territory.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>NLS_TIME_FORMAT</literal>, <literal>NLS_TIME_TZ_FORMAT</literal></term>
+    <listitem>
+     <para>
+      These have no effect, as there are no types that would use them.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>NLS_CALENDAR</literal>, <literal>NLS_NCHAR_CONV_EXCP</literal></term>
+    <listitem>
+     <para>
+      Only the value that <literal>NLS_SESSION_PARAMETERS</literal> shows.
+      Others are an error.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>ISOLATION_LEVEL</literal></term>
+    <listitem>
+     <para>
+      <literal>READ COMMITTED</literal>, or <literal>SERIALIZABLE</literal>,
+      which is <literal>REPEATABLE READ</literal> here: this is the level that
+      behaves like <productname>Oracle</productname>'s.  It sets <xref
+      linkend="guc-default-transaction-isolation"/>, and also applies to the
+      current transaction if that has not run a query yet.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>CONSTRAINTS</literal>, <literal>CONSTRAINT</literal></term>
+    <listitem>
+     <para>
+      <literal>IMMEDIATE</literal> or <literal>DEFERRED</literal> is like
+      <link linkend="sql-set-constraints"><command>SET CONSTRAINTS ALL</command></link>
+      in the current and at the beginning of each later transaction.  With
+      <literal>DEFAULT</literal>, later transactions check each constraint as it
+      was declared.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>RECYCLEBIN</literal>, <literal>GLOBAL_NAMES</literal>,
+     <literal>ERROR_ON_OVERLAP_TIME</literal>, <literal>FLAGGER</literal>,
+     <literal>PLSQL_V2_COMPATIBILITY</literal>,
+     <literal>STANDBY_MAX_DATA_DELAY</literal></term>
+    <listitem>
+     <para>
+      Only <literal>OFF</literal>, <literal>FALSE</literal> or
+      <literal>NONE</literal>, as there are no such features.
+     </para>
+    </listitem>
+   </varlistentry>
+  </variablelist>
+
+  <para>
+   Settings of <productname>Oracle</productname> that can't change a result have
+   no effect, and a notice says so.  These are the settings of the optimizer
+   (<literal>OPTIMIZER_MODE</literal>, <literal>CURSOR_SHARING</literal>), for
+   parallel execution (<literal>PARALLEL_DEGREE_POLICY</literal>), for memory
+   (<literal>SORT_AREA_SIZE</literal>), for tracing and statistics
+   (<literal>SQL_TRACE</literal>, <literal>EVENTS</literal>,
+   <literal>TIMED_STATISTICS</literal>), of the <acronym>PL/SQL</acronym>
+   compiler (<literal>PLSQL_OPTIMIZE_LEVEL</literal>), and the like, and all
+   names that start with an underscore.  <literal>DDL_LOCK_TIMEOUT</literal> is
+   one of them, too: commands wait for locks as long as <xref
+   linkend="guc-lock-timeout"/> says.  The same goes for <literal>ALTER SESSION
+   ENABLE</literal>, <literal>DISABLE</literal> and <literal>FORCE PARALLEL
+   DML</literal>, <literal>DDL</literal> and <literal>QUERY</literal>, and for
+   <literal>ENABLE</literal> and <literal>DISABLE RESUMABLE</literal>.
+  </para>
+
+  <para>
+   All other names are an error, for example those that would change results,
+   such as <literal>APPROX_FOR_COUNT_DISTINCT</literal> and
+   <literal>PLSQL_CCFLAGS</literal>.
+  </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-nls">
+  <title>Languages and Territories</title>
+
+  <para>
+   As in <productname>Oracle</productname>, conversions between strings and
+   numbers or dates follow the settings of the session, also if they are
+   implicit:
+<programlisting>
+ALTER SESSION SET NLS_LANGUAGE = GERMAN NLS_TERRITORY = GERMANY;
+SELECT 1.5 || '', TO_NUMBER('1,5'), TO_CHAR(DATE '2026-12-02', 'DD MONTH') FROM dual;
+ ?column? | to_number |  to_char
+----------+-----------+--------------
+ 1,5      |       1.5 | 02 DEZEMBER
+</programlisting>
+   A string with the wrong decimal character is an error.  Numbers in
+   <acronym>SQL</acronym> such as <literal>1.5</literal> always have a point.
+   <literal>NLS_LANGUAGE</literal> and <literal>NLS_TERRITORY</literal> only set
+   the others with <command>ALTER SESSION</command>.  In the configuration file,
+   or with <command>ALTER DATABASE</command>, each one has to be set.
+  </para>
+
+  <para>
+   Some conversions don't follow these settings and always have the point and
+   English names:
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     Values that are sent to the client or come from it as parameters, and
+     <command>COPY</command>.  Only the formats for dates and timestamps apply
+     there.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Constants with the syntax <literal>'1.5'::number</literal> of
+     <productname>PostgreSQL</productname>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Expressions that belong to a table: of indexes, constraints, generated
+     columns, partition keys and extended statistics, and in the
+     <literal>WHEN</literal> condition of triggers.  A session with other
+     settings doesn't use an index on such an expression for its queries, as
+     the results differ.  <acronym>PL/iSQL</acronym> functions that are called
+     there use the settings of the session, so that, as for
+     <literal>DETERMINISTIC</literal> functions in
+     <productname>Oracle</productname>, a conversion in them should have an
+     explicit format and language.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Everything in <productname>PostgreSQL</productname> mode.
+    </para>
+   </listitem>
+  </itemizedlist>
+
+  <para>
+   The conversion functions have a last argument for the settings, such as
+   <literal>'NLS_DATE_LANGUAGE = GERMAN'</literal> for dates and
+   <literal>'NLS_NUMERIC_CHARACTERS = '',.'' NLS_CURRENCY = ''EUR'''</literal>
+   for numbers.
+  </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-number-text">
+  <title>Numbers as Strings</title>
+
+  <para>
+   As in <productname>Oracle</productname>, a number that becomes a string has no
+   zero before the point and none at the end, with <function>TO_CHAR</function>
+   without a format as well as in implicit conversions and casts:
+<programlisting>
+SELECT TO_CHAR(0.50), -0.5 || 'x', CAST(1/3 AS VARCHAR2(40)) FROM dual;
+ to_char | ?column? |                 varchar2
+---------+----------+------------------------------------------
+ .5      | -.5x     | .333333333333333333333333333333333333333
+</programlisting>
+   The string has at most 40 characters in <acronym>SQL</acronym>, 100 in
+   <acronym>PL/iSQL</acronym> expressions, and 64 with the format
+   <literal>TM</literal>.  A number that needs more is rounded or written with an
+   exponent, such as <literal>1.0000000000000000000000000000000000E+40</literal>.
+   Explicit casts to a string type that is too short are the error
+   <literal>ORA-25137</literal>.  <type>BINARY_DOUBLE</type> and
+   <type>BINARY_FLOAT</type> are written with an exponent, such as
+   <literal>5.0E-001</literal>.  Intervals have as many digits as their type
+   declares, for example <literal>+01 02:03:04.500000</literal>.
+  </para>
+
+  <para>
+   This applies to strings that are made on the
+   <productname>Oracle</productname> port.  Values that are sent to the client as
+   numbers or intervals, <command>COPY</command>, <acronym>JSON</acronym> and
+   <acronym>XML</acronym> keep the form <literal>0.5</literal>, and so does
+   <productname>PostgreSQL</productname> mode.
+  </para>
+
+  <para>
+   The results of functions and operators with intervals have no declared
+   precision and are written with nine digits, where
+   <productname>Oracle</productname> uses fewer digits for the seconds in some
+   cases.
+  </para>
+
+  <para>
+   Expressions in views, indexes and so on keep the form of the mode in which they
+   were created.  In <productname>Oracle</productname> mode, those that write
+   <literal>0.5</literal> are displayed with the type
+   <literal>pg_catalog.text</literal> or the operator
+   <literal>OPERATOR(pg_catalog.||)</literal>, which can also be used in queries
+   to get this form.
+  </para>
+
+  <note>
+   <para>
+    Earlier versions wrote <literal>0.5</literal>.  Strings that are stored in
+    tables are unchanged.  After a dump and restore, expressions have the new
+    form.  <xref linkend="pgupgrade"/> finds indexes, constraints and stored
+    generated columns that convert numbers or intervals to strings, or call a
+    function of the user that could do it.  It marks the indexes and constraints
+    as not valid and writes the script <filename>rebuild_number_text.sql</filename>,
+    which rebuilds or checks them.  Until the script has run, such indexes
+    aren't used.  <application>pg_upgrade</application> refuses partitioned
+    tables with such a conversion in the partition key, as their rows can belong
+    to other partitions now.
+   </para>
+  </note>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-serializable">
+  <title><literal>SET TRANSACTION ISOLATION LEVEL SERIALIZABLE</literal></title>
+
+  <para>
+   In <productname>Oracle</productname>, a serializable transaction sees the
+   data as they were when it began, and gets an error if it changes a row that
+   another transaction has changed since.  This is what <literal>REPEATABLE
+   READ</literal> does here.  Therefore, on the <productname>Oracle</productname>
+   port, <literal>SET TRANSACTION ISOLATION LEVEL SERIALIZABLE</literal> sets
+   <literal>REPEATABLE READ</literal>, and so does <literal>ALTER SESSION SET
+   ISOLATION_LEVEL = SERIALIZABLE</literal>.
+  </para>
+
+  <para>
+   This level doesn't prevent a <firstterm>write skew</firstterm>, in
+   <productname>Oracle</productname> or here.  Suppose that at least one doctor
+   must be on call, and both of them sign off at the same time:
+<programlisting>
+-- two sessions, each in a transaction with this level
+SELECT COUNT(*) FROM doctors WHERE on_call = 'Y';             -- both see 2
+UPDATE doctors SET on_call = 'N' WHERE name = 'Alice';        -- the other: 'Bob'
+COMMIT;                                                       -- both succeed
+</programlisting>
+   Afterwards nobody is on call.  To prevent this, a program can lock the rows
+   with <literal>SELECT ... FOR UPDATE</literal>, as in
+   <productname>Oracle</productname>, or use the stricter
+   <literal>SERIALIZABLE</literal> of <productname>PostgreSQL</productname>,
+   which makes one of the two fail; see <xref linkend="xact-serializable"/>.  It
+   is available on both ports with <literal>BEGIN ISOLATION LEVEL
+   SERIALIZABLE</literal>, <literal>START TRANSACTION ISOLATION LEVEL
+   SERIALIZABLE</literal>, <literal>SET SESSION CHARACTERISTICS</literal> and
+   <xref linkend="guc-default-transaction-isolation"/>.  In a transaction that has
+   this level already, <command>SET TRANSACTION</command> doesn't lower it, and
+   with further modes, as in <literal>SET TRANSACTION ISOLATION LEVEL
+   SERIALIZABLE, READ ONLY</literal>, it means the stricter level, too.
+  </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-context">
+  <title>Application Contexts</title>
+
+<synopsis>
+CREATE [ OR REPLACE ] CONTEXT <replaceable>namespace</replaceable> USING [ <replaceable>schema</replaceable>. ] <replaceable>package</replaceable> [ ACCESSED LOCALLY ]
+DROP CONTEXT [ IF EXISTS ] <replaceable>namespace</replaceable>
+SYS_CONTEXT(<replaceable>namespace</replaceable>, <replaceable>attribute</replaceable> [, <replaceable>length</replaceable> ])
+</synopsis>
+
+  <para>
+   A context has attributes with values that last as long as the session, and
+   that <function>SYS_CONTEXT</function> reads.  Row-level security policies
+   often use them, so not everybody may set them:
+   <literal>DBMS_SESSION.SET_CONTEXT</literal>,
+   <literal>CLEAR_CONTEXT</literal> and <literal>CLEAR_ALL_CONTEXT</literal>
+   only work if the package of the context has called them, directly or through
+   other routines.  This also applies to superusers.  The package can also be a
+   standalone function or procedure, and it must be written in
+   <acronym>PL/iSQL</acronym>.  As in <productname>Oracle</productname>, it
+   doesn't have to exist when the context is created, and the context keeps the
+   name only: whoever can create a routine with that name in that schema can set
+   the attributes.  <literal>CLIENTCONTEXT</literal> is a context that always
+   exists, and everybody can set its attributes.
+  </para>
+
+  <para>
+   Upper and lower case make no difference in the names of contexts and
+   attributes.  A context belongs to the database, not to a schema.  Creating one
+   needs the <literal>CREATE</literal> privilege on the database, where
+   <productname>Oracle</productname> has the system privilege <literal>CREATE
+   ANY CONTEXT</literal>.  <literal>ACCESSED GLOBALLY</literal> and
+   <literal>INITIALIZED</literal> are not supported.  The views
+   <literal>SESSION_CONTEXT</literal>, <literal>ALL_CONTEXT</literal> and
+   <literal>DBA_CONTEXT</literal> show the attributes and the contexts.
+  </para>
+
+  <para>
+   If there is no context <replaceable>namespace</replaceable>,
+   <function>SYS_CONTEXT</function> returns null.  Earlier versions returned the
+   configuration parameter
+   <literal><replaceable>namespace</replaceable>.<replaceable>attribute</replaceable></literal>
+   then, which every user can set.
+  </para>
+
+  <para>
+   The result of <function>SYS_CONTEXT</function> is cut off after
+   <replaceable>length</replaceable> bytes, which can be up to 4000.  The default
+   is 256.  The namespace <literal>USERENV</literal> has information about the
+   session, such as <literal>SESSION_USER</literal>,
+   <literal>CURRENT_SCHEMA</literal>, <literal>IP_ADDRESS</literal>,
+   <literal>SID</literal> or <literal>CLIENT_IDENTIFIER</literal>.  Attributes
+   that have no meaning here are null, and unknown ones are an error.  The
+   namespace <literal>SYS_SESSION_ROLES</literal> tells whether a role is
+   enabled.
+  </para>
+
+  <para>
+   <literal>DBMS_SESSION.SET_ROLE</literal> is the command <command>SET
+   ROLE</command>, and so it changes the current user, while
+   <productname>Oracle</productname> adds the privileges of the role to those of
+   the user.
+  </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-lob">
+  <title>LOBs and <literal>DBMS_LOB</literal></title>
+
+  <indexterm>
+   <primary>DBMS_LOB</primary>
+  </indexterm>
+  <indexterm>
+   <primary>EMPTY_CLOB</primary>
+  </indexterm>
+  <indexterm>
+   <primary>EMPTY_BLOB</primary>
+  </indexterm>
+
+  <para>
+   <type>CLOB</type>, <type>NCLOB</type> and <type>BLOB</type> hold up to 1 GB.
+   <function>EMPTY_CLOB()</function> and <function>EMPTY_BLOB()</function>
+   return a LOB of length 0, which is not null, in contrast to an empty string.
+  </para>
+
+  <para>
+   The package <literal>DBMS_LOB</literal> has <function>APPEND</function>,
+   <function>CLOSE</function>, <function>COMPARE</function>,
+   <function>CONVERTTOBLOB</function>, <function>CONVERTTOCLOB</function>,
+   <function>COPY</function>, <function>CREATETEMPORARY</function>,
+   <function>ERASE</function>, <function>FREETEMPORARY</function>,
+   <function>GETCHUNKSIZE</function>, <function>GETLENGTH</function>,
+   <function>INSTR</function>, <function>ISOPEN</function>,
+   <function>ISTEMPORARY</function>, <function>OPEN</function>,
+   <function>READ</function>, <function>SUBSTR</function>,
+   <function>TRIM</function>, <function>WRITE</function> and
+   <function>WRITEAPPEND</function>, and the exceptions
+   <literal>INVALID_ARGVAL</literal> and <literal>ACCESS_ERROR</literal>.
+   There is no type <type>BFILE</type>, and nothing for SecureFiles.
+   <function>NLS_CHARSET_ID</function> and
+   <function>NLS_CHARSET_NAME</function> know the character sets that the
+   conversions support.
+  </para>
+
+  <sect3 id="ivorysql-ora-lob-values">
+   <title>Variables</title>
+
+   <para>
+    In <productname>Oracle</productname>, a variable has a locator of a LOB.
+    Here it has the LOB itself, like a string.  An assignment makes a copy, as
+    it does with a temporary LOB in <productname>Oracle</productname> once one
+    of the two is changed.  For temporary LOBs, programs work the same way.
+   </para>
+
+   <para>
+    Along with a LOB of a table, a variable has a reference to the row and
+    column that it comes from.  <literal>DBMS_LOB</literal> changes the table,
+    too, if the program got the LOB from a <command>SELECT</command>, a cursor,
+    or the <literal>RETURNING</literal> of an <command>INSERT</command>,
+    <command>UPDATE</command> or <command>MERGE</command>:
+<programlisting>
+INSERT INTO docs (id, body) VALUES (1, EMPTY_CLOB()) RETURNING body INTO v;
+DBMS_LOB.WRITEAPPEND(v, 5, 'Hello');
+</programlisting>
+    The transaction needs a lock on the row, from <literal>SELECT ... FOR
+    UPDATE</literal> or an earlier change.  Otherwise the write fails with
+    <literal>ORA-22920</literal>.  It fails with <literal>ORA-22922</literal> if
+    another statement has replaced the LOB since it was selected, or if the
+    table was truncated, rewritten or dropped, and with
+    <literal>ORA-22275</literal> if the row was deleted.
+   </para>
+
+   <para>
+    The reference stays with the LOB if the variable is assigned to another one,
+    also in a record or a collection, if it is an argument or the result of a
+    routine of PL/iSQL, or the result of <literal>CASE</literal>,
+    <function>COALESCE</function>, <function>NVL2</function> or
+    <function>DECODE</function>, in a query and in PL/iSQL.  Other expressions
+    make a new, temporary LOB, and so does <function>NVL</function>, as in
+    <productname>Oracle</productname>.
+   </para>
+
+   <para>
+    Writing is an error if the LOB was selected from a view or a subquery, from
+    a query with <literal>UNION</literal>, <literal>DISTINCT</literal> or
+    <literal>GROUP BY</literal>, or from a table with a rule for
+    <command>UPDATE</command>.  The same applies to the result of a function that
+    a query calls, if the function returns a LOB of a table, to a LOB column
+    that a query passes to a function, and to a <literal>CASE</literal> in a
+    query whose conditions contain a subquery or a function that isn't
+    <literal>DETERMINISTIC</literal>.  It is also one if the LOB is in a record that is
+    a field of another record, or in a collection that was an argument or the
+    result of a routine, or a field of a record.  To change only the variable
+    in these cases, copy the LOB to a temporary one with
+    <function>DBMS_LOB.COPY</function> first.
+   </para>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-lob-writing">
+   <title>Writing to LOBs in Tables</title>
+
+   <para>
+    The changes of a LOB are collected in memory.  They are stored in the table
+    before the next statement that could see them, before the current user
+    changes, and at <command>COMMIT</command>.  So many small writes in a row
+    are cheap, while each change of writing and other statements stores the
+    whole LOB.  <varname>ivorysql.lob_write_buffers</varname> limits the memory
+    for this in a session; the default is 64 MB.  If it is exceeded, the LOBs
+    that were not written to for the longest time are stored.  The LOB in use
+    can need more.
+   </para>
+
+   <para>
+    Storing a LOB is an <command>UPDATE</command> of its column by the current
+    user.  The user needs the rights to select and to update the column, and
+    policies for row-level security, constraints, generated columns, indexes and
+    logical replication work as for any other <command>UPDATE</command>.  If it
+    violates a constraint, then the statement or the <command>COMMIT</command>
+    that stores the LOB fails.  <productname>Oracle</productname> doesn't check
+    <literal>CHECK</literal> constraints in this case.
+   </para>
+
+   <para>
+    As in <productname>Oracle</productname>, <emphasis>triggers don't
+    fire</emphasis> for writes to a LOB, except constraint triggers.  If a
+    trigger computes something from the LOB, this gets out of date:
+<programlisting>
+CREATE TRIGGER docs_tsv BEFORE INSERT OR UPDATE ON docs
+  FOR EACH ROW EXECUTE FUNCTION tsvector_update_trigger(tsv, 'pg_catalog.english', body);
+</programlisting>
+    Use a generated column instead, which is always right:
+<programlisting>
+ALTER TABLE docs ADD tsv tsvector
+  GENERATED ALWAYS AS (to_tsvector('pg_catalog.english', body)) STORED;
+</programlisting>
+    Triggers for an audit or a queue don't see these writes, either.
+   </para>
+
+   <para>
+    After <command>ROLLBACK TO SAVEPOINT</command>, and after a statement that
+    was undone because of an error, a LOB has the value again that it had before,
+    in the table and in the variables that have written to it.  After
+    <command>COMMIT</command> and <command>ROLLBACK</command> a program has to
+    select the LOB again before it can write.
+   </para>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-lob-references">
+   <title>References for Client Programs</title>
+
+   <indexterm>
+    <primary>ora_lob_ref</primary>
+   </indexterm>
+
+   <para>
+    A client program, such as a driver for <productname>Oracle</productname>
+    programs, can write to a LOB in a table through a reference.  If it sets
+    <varname>ivorysql.lob_references</varname> to <literal>on</literal>, the
+    results of its queries have an additional column of type
+    <type>ora_lob_ref</type> at the end for each column that is a
+    <type>CLOB</type>, <type>NCLOB</type> or <type>BLOB</type>, in the same
+    order.  Its name is <literal>lob_ref_<replaceable>n</replaceable></literal>,
+    where <replaceable>n</replaceable> is the number of the other column.  It is
+    null if the LOB doesn't come directly from a table.  Queries with
+    <literal>UNION</literal>, <literal>DISTINCT</literal>, <literal>GROUP
+    BY</literal> or aggregates have no such columns.  The setting applies to
+    statements that are parsed while it is on, and to <command>FETCH</command>
+    from a cursor that was opened with it or by PL/iSQL.  It can't be set in
+    <filename>postgresql.conf</filename> or for a user or database, and it has
+    an effect only on the port for <productname>Oracle</productname>.
+   </para>
+
+   <table id="ivorysql-ora-lob-functions">
+    <title>Functions for LOB References</title>
+    <tgroup cols="2">
+     <thead>
+      <row>
+       <entry>Function</entry>
+       <entry>Description</entry>
+      </row>
+     </thead>
+     <tbody>
+      <row>
+       <entry><function>ora_lob_write</function>(<parameter>ref</parameter>, <parameter>offset</parameter> <type>bigint</type>, <parameter>data</parameter> <type>text</type> or <type>bytea</type>, <parameter>utf16</parameter> <type>boolean</type>)</entry>
+       <entry>Overwrites the LOB from the offset on, which starts at 1.  A gap after the old end is filled with spaces or zero bytes.</entry>
+      </row>
+      <row>
+       <entry><function>ora_lob_append</function>(<parameter>ref</parameter>, <parameter>data</parameter> <type>text</type> or <type>bytea</type>, <parameter>utf16</parameter> <type>boolean</type>)</entry>
+       <entry>Appends to the LOB.</entry>
+      </row>
+      <row>
+       <entry><function>ora_lob_trim</function>(<parameter>ref</parameter>, <parameter>newlen</parameter> <type>bigint</type>, <parameter>utf16</parameter> <type>boolean</type>)</entry>
+       <entry>Shortens the LOB.</entry>
+      </row>
+      <row>
+       <entry><function>ora_lob_erase</function>(<parameter>ref</parameter>, <parameter>offset</parameter> <type>bigint</type>, <parameter>amount</parameter> <type>bigint</type>, <parameter>utf16</parameter> <type>boolean</type>)</entry>
+       <entry>Overwrites a part with spaces or zero bytes.  The result also has the column <structfield>erased</structfield> with the amount.</entry>
+      </row>
+      <row>
+       <entry><function>ora_lob_length</function>(<parameter>ref</parameter>, <parameter>utf16</parameter> <type>boolean</type>)</entry>
+       <entry>Returns <structfield>length</structfield> and <structfield>version</structfield>.</entry>
+      </row>
+      <row>
+       <entry><function>ora_lob_read_clob</function>(<parameter>ref</parameter>, <parameter>offset</parameter> <type>bigint</type>, <parameter>amount</parameter> <type>bigint</type>, <parameter>utf16</parameter> <type>boolean</type>), <function>ora_lob_read_blob</function></entry>
+       <entry>Returns <structfield>data</structfield> and <structfield>version</structfield>.</entry>
+      </row>
+     </tbody>
+    </tgroup>
+   </table>
+
+   <para>
+    The functions that write return the new <structfield>length</structfield>, a
+    <structfield>version</structfield> that changes with each write, and
+    <structfield>is_current</structfield>, which is false if the LOB had been
+    changed through another reference since this one was made or last written to.
+    Lengths and offsets are in characters for a <type>CLOB</type>, or in units
+    of UTF-16 if <parameter>utf16</parameter> is true, as in
+    <productname>Oracle</productname>.  It is an error to cut a surrogate pair
+    in half (<literal>ORA-22831</literal>).
+   </para>
+
+   <para>
+    A reference is valid until the end of the transaction, in the session and
+    for the user that it was made for.  The server signs references, and
+    rejects any that it didn't make.  Reading through one returns the LOB as it
+    was selected or, once something has been written through this reference, as
+    it is now.
+   </para>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-lob-differences">
+   <title>Other Differences</title>
+
+   <itemizedlist>
+    <listitem>
+     <para>
+      <function>OPEN</function> and <function>CLOSE</function> only check their
+      arguments, and <function>ISOPEN</function> always returns 0.  Writing to a
+      LOB that was opened with <literal>LOB_READONLY</literal> is not an error.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <function>ISTEMPORARY</function> returns 1 for every LOB that is not null,
+      also for one in a table.  <function>FREETEMPORARY</function> sets the
+      variable to null.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      If <function>READ</function> raises <literal>NO_DATA_FOUND</literal>, the
+      variable for the amount keeps its value, and is not set to 0.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <function>SUBSTR</function> returns as many characters as were asked for,
+      even if they have more than 32767 bytes.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <function>CONVERTTOCLOB</function> replaces a zero byte with a question
+      mark and sets the warning, because a <type>CLOB</type> can't have one.
+     </para>
+    </listitem>
+   </itemizedlist>
+  </sect3>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-functions">
+  <title>Conversions and Other Functions</title>
+
+  <para>
+   Errors of conversions have the numbers of Oracle, such as
+   <literal>ORA-01722: invalid number</literal>,
+   <literal>ORA-01481: invalid number format model</literal> and
+   <literal>ORA-01843: not a valid month</literal>.  In PL/iSQL,
+   a string that is not a number raises <literal>VALUE_ERROR</literal> in an
+   assignment or another expression of the language, and
+   <literal>INVALID_NUMBER</literal> in a SQL statement.
+   Errors of a format model and of dates keep their own number in both cases.
+  </para>
+
+  <para>
+   These forms do not raise the error:
+<programlisting>
+TO_NUMBER(s DEFAULT 0 ON CONVERSION ERROR, '999')
+CAST(s AS DATE DEFAULT NULL ON CONVERSION ERROR, 'YYYY-MM-DD')
+VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
+</programlisting>
+   <literal>DEFAULT</literal> also works for <function>TO_DATE</function>,
+   <function>TO_TIMESTAMP</function> and
+   <function>TO_TIMESTAMP_TZ</function>.  It is not supported for
+   <type>NUMBER</type> with a precision, and a query that uses it does not run
+   in parallel.
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     <function>TO_CHAR</function> and <function>TO_NUMBER</function> of numbers
+     have the format elements <literal>$</literal> and
+     <literal>X</literal>, for <function>TO_CHAR</function> also
+     <literal>EEEE</literal>, <literal>TM</literal> and
+     <literal>TM9</literal>.  The currencies <literal>L</literal>,
+     <literal>C</literal> and <literal>U</literal> can only be the first or the
+     last element, apart from the one for the sign.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>TO_DATE</function> and <function>TO_TIMESTAMP</function> accept
+     the name of a month where the format has <literal>MM</literal>, and the
+     long or the short name for both <literal>MON</literal> and
+     <literal>MONTH</literal>, unless the format has <literal>FX</literal>.
+     <literal>FM</literal> is a switch that holds for all elements that
+     follow, until the next <literal>FM</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>DECODE</function> compares strings if the first search value
+     that is not <literal>NULL</literal> is a string.  So
+     <literal>DECODE(1, '01', ...)</literal> does not match, a date is
+     converted with <varname>nls_date_format</varname>, and the blanks of a
+     <type>CHAR</type> column count: use <function>RTRIM</function> to ignore
+     them.  If that value is not a string, each value is compared as
+     the operator <literal>=</literal> would do it.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>NVL2(a, b, c)</literal> has the type of <literal>b</literal>, as
+     <function>NVL</function> has that of its first argument, and
+     <literal>c</literal> is converted to it.  So <literal>c</literal> can be a
+     number or a date if <literal>b</literal> is a string.  If both are numbers
+     of different types, the result has the one with the higher precedence.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>SYS_GUID</function> returns <type>RAW(16)</type>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>NLSSORT</function> supports the sorts
+     <literal>BINARY</literal>, <literal>BINARY_CI</literal> and
+     <literal>BINARY_AI</literal>; others raise an error.
+     <function>NLS_UPPER</function>, <function>NLS_LOWER</function> and
+     <function>NLS_INITCAP</function> use the collation of the database.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>STANDARD_HASH</function> of a number or a date uses Oracle's
+     internal format of the value.  A number with more than 20 pairs of
+     decimal digits raises an error.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>UTL_RAW</literal> has the functions
+     <function>BIT_AND</function>, <function>BIT_COMPLEMENT</function>,
+     <function>BIT_OR</function>, <function>BIT_XOR</function>,
+     <function>CAST_FROM_BINARY_INTEGER</function>,
+     <function>CAST_FROM_NUMBER</function>,
+     <function>CAST_TO_BINARY_INTEGER</function>,
+     <function>CAST_TO_NUMBER</function>, <function>CAST_TO_RAW</function>,
+     <function>CAST_TO_VARCHAR2</function>, <function>COMPARE</function>,
+     <function>CONCAT</function>, <function>COPIES</function>,
+     <function>LENGTH</function>, <function>REVERSE</function> and
+     <function>SUBSTR</function>.
+    </para>
+   </listitem>
+  </itemizedlist>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-aggregates">
+  <title>Aggregate and Analytic Functions</title>
+
+  <para>
+   Aggregates can have Oracle's <literal>KEEP</literal> clause.  Then only the
+   rows that are the first or the last ones in the given order are aggregated:
+<programlisting>
+SELECT dept, MAX(sal) KEEP (DENSE_RANK FIRST ORDER BY hired) FROM emp GROUP BY dept;
+</programlisting>
+  </para>
+
+  <para>
+   Any aggregate can also be used for a partition, even with
+   <literal>DISTINCT</literal>, <literal>KEEP</literal> or
+   <literal>WITHIN GROUP</literal>:
+<programlisting>
+SELECT name, LISTAGG(name, ',') WITHIN GROUP (ORDER BY name) OVER (PARTITION BY dept),
+       COUNT(DISTINCT job) OVER (PARTITION BY dept) FROM emp;
+</programlisting>
+   In these cases, the window can only have <literal>PARTITION BY</literal>, as
+   in Oracle; otherwise <literal>ORA-30487</literal> is raised.
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     <function>LISTAGG</function> has the clauses <literal>ON OVERFLOW
+     ERROR</literal>, which is the default and raises
+     <literal>ORA-01489</literal> if the result is longer than 4000 bytes, and
+     <literal>ON OVERFLOW TRUNCATE</literal> with an optional indicator and
+     <literal>WITH COUNT</literal> or <literal>WITHOUT COUNT</literal>.
+     <literal>WITHIN GROUP</literal> is optional.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>MEDIAN</function> works for numbers, dates and timestamps,
+     and so does <function>PERCENTILE_CONT</function>.
+     <function>MEDIAN</function>, <function>STATS_MODE</function> and
+     <function>GROUPING_ID</function> are stored as
+     <function>PERCENTILE_CONT</function>, <function>MODE</function> and
+     <function>GROUPING</function> in the definition of a view.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>RATIO_TO_REPORT</function> returns <literal>NULL</literal> if the
+     sum is zero.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>BIT_AND_AGG</function>, <function>BIT_OR_AGG</function> and
+     <function>BIT_XOR_AGG</function> treat numbers as integers of 128 bits.
+     <function>APPROX_COUNT_DISTINCT</function> has a typical error of 1.6
+     percent, and its result can differ from that of Oracle.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>IGNORE NULLS</literal> and <literal>RESPECT NULLS</literal> can be
+     inside or after the parentheses of <function>FIRST_VALUE</function>,
+     <function>LAST_VALUE</function>, <function>NTH_VALUE</function>,
+     <function>LAG</function> and <function>LEAD</function>.
+     <function>NTH_VALUE</function> can have <literal>FROM FIRST</literal> or
+     <literal>FROM LAST</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     In a window over a <type>DATE</type>, <literal>RANGE</literal> can have a
+     number of days or an interval, and over a <type>TIMESTAMP</type>, an
+     interval.  If a month is too short for the day, subtracting months gives
+     its last day.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     An aggregate whose only argument is <literal>NULL</literal> or a string in
+     quotes, as in <literal>SUM(NULL)</literal>, treats it as a
+     <type>VARCHAR2</type>, or as a <type>NUMBER</type> if it needs a number.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>GROUP_ID</function> is not supported.
+    </para>
+   </listitem>
+  </itemizedlist>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-pivot">
+  <title><literal>PIVOT</literal> and <literal>UNPIVOT</literal></title>
+
+  <indexterm>
+   <primary>PIVOT</primary>
+  </indexterm>
+
+  <indexterm>
+   <primary>UNPIVOT</primary>
+  </indexterm>
+
+  <para>
+   In Oracle mode, a table, view, subquery or <literal>WITH</literal> query in a
+   <literal>FROM</literal> clause can be followed by one of these clauses, which
+   turn rows into columns and columns into rows:
+<synopsis>
+PIVOT ( <replaceable>aggregate</replaceable> [ [ AS ] <replaceable>alias</replaceable> ] [, ...]
+    FOR { <replaceable>column</replaceable> | ( <replaceable>column</replaceable> [, ...] ) }
+    IN ( { <replaceable>value</replaceable> | ( <replaceable>value</replaceable> [, ...] ) } [ [ AS ] <replaceable>alias</replaceable> ] [, ...] ) ) [ <replaceable>alias</replaceable> ]
+
+UNPIVOT [ { INCLUDE | EXCLUDE } NULLS ] ( { <replaceable>new_column</replaceable> | ( <replaceable>new_column</replaceable> [, ...] ) }
+    FOR { <replaceable>name_column</replaceable> | ( <replaceable>name_column</replaceable> [, ...] ) }
+    IN ( { <replaceable>column</replaceable> | ( <replaceable>column</replaceable> [, ...] ) } [ AS { <replaceable>value</replaceable> | ( <replaceable>value</replaceable> [, ...] ) } ] [, ...] ) ) [ <replaceable>alias</replaceable> ]
+</synopsis>
+   For example:
+<programlisting>
+SELECT * FROM (SELECT deptno, job, sal FROM emp)
+    PIVOT (SUM(sal) AS total, COUNT(*) AS n FOR job IN ('CLERK' AS clerks, 'MANAGER' AS managers));
+
+ deptno | clerks_total | clerks_n | managers_total | managers_n
+--------+--------------+----------+----------------+------------
+     10 |         1300 |        1 |           2450 |          1
+     20 |         1900 |        2 |           2975 |          1
+
+SELECT * FROM quarters UNPIVOT (amount FOR quarter IN (q1, q2, q3 AS 'third'));
+</programlisting>
+  </para>
+
+  <para>
+   <literal>PIVOT</literal> makes one row for each combination of values in the
+   columns that are neither used in an aggregate nor named after
+   <literal>FOR</literal>, so a subquery is usually needed to leave out the
+   others.  These columns come first in the result, followed by a column for
+   each value and aggregate.  The value <literal>NULL</literal> stands for the
+   rows where the column is null.  The new columns are called like the alias of
+   the value, or else like its text, in upper case and without spaces except in
+   quotes, for example <literal>"'CLERK'"</literal>, followed by an underscore
+   and the alias of the aggregate if it has one.  Such a name without an alias
+   has to be written with double quotes.  The names have to be unique.
+  </para>
+
+  <para>
+   <literal>UNPIVOT</literal> makes a row for each item of the list, with the
+   columns that are not in the list, the name of the column or the value after
+   <literal>AS</literal>, and the contents of the column or columns.  A row
+   where all of the contents are null is left out, except with <literal>INCLUDE
+   NULLS</literal>.  The columns that end up in the same new column need
+   compatible types.
+  </para>
+
+  <para>
+   The values have to be constant; a bind variable or a variable of PL/iSQL
+   raises an error, as in Oracle.  <literal>PIVOT XML</literal>, and therefore a
+   subquery or <literal>ANY</literal> in the list, is not supported, neither are
+   <literal>JSON_OBJECTAGG</literal> and <literal>JSON_ARRAYAGG</literal>.  A
+   name longer than <symbol>NAMEDATALEN</symbol> allows is truncated.  The
+   definition of a view shows the equivalent query with
+   <literal>GROUP BY</literal> and <literal>FILTER</literal>, or with a
+   <literal>LATERAL</literal> list of <literal>VALUES</literal>.
+  </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-ddl">
+  <title>Clauses in <acronym>DDL</acronym> Scripts of Oracle</title>
+
+  <para>
+   Scripts for Oracle, such as those that <literal>DBMS_METADATA.GET_DDL</literal>
+   and Data Pump write, contain many clauses about the physical storage.  In Oracle
+   mode, they are accepted in <command>CREATE TABLE</command>, <command>CREATE
+   INDEX</command>, <command>CREATE MATERIALIZED VIEW</command>,
+   <command>ALTER TABLE</command>, <command>ALTER INDEX</command>, in partition
+   definitions, and after <literal>USING INDEX</literal> of a constraint.
+  </para>
+
+  <para>
+   These clauses have no effect, and no message says so, because they do not change
+   the result of any query:
+   <literal>PCTFREE</literal>, <literal>PCTUSED</literal>,
+   <literal>INITRANS</literal>, <literal>MAXTRANS</literal>,
+   <literal>STORAGE (...)</literal>, <literal>LOGGING</literal>,
+   <literal>NOLOGGING</literal>, <literal>COMPRESS</literal> in all of its forms,
+   <literal>NOCOMPRESS</literal>, <literal>CACHE</literal>,
+   <literal>NOCACHE</literal>, <literal>RESULT_CACHE</literal>,
+   <literal>PARALLEL</literal>, <literal>NOPARALLEL</literal>,
+   <literal>MONITORING</literal>, <literal>INMEMORY</literal>,
+   <literal>SEGMENT CREATION</literal>, <literal>ROWDEPENDENCIES</literal>,
+   <literal>ENABLE</literal> and <literal>DISABLE ROW MOVEMENT</literal>,
+   <literal>ORGANIZATION HEAP</literal> and <literal>ORGANIZATION INDEX</literal>,
+   <literal>LOB (...) STORE AS</literal>, and for indexes
+   <literal>BITMAP</literal>, <literal>REVERSE</literal>,
+   <literal>LOCAL</literal>, <literal>GLOBAL</literal>,
+   <literal>COMPUTE STATISTICS</literal>, <literal>NOSORT</literal>,
+   <literal>VISIBLE</literal> and <literal>INVISIBLE</literal>.  The same is true
+   for <literal>DEFAULT COLLATION USING_NLS_COMP</literal>, for <command>ALTER
+   TABLE</command> with <literal>MOVE</literal>, <literal>SHRINK SPACE</literal>,
+   <literal>ALLOCATE EXTENT</literal>, <literal>DEALLOCATE UNUSED</literal> and
+   <literal>DROP UNUSED COLUMNS</literal>, for <literal>DROP STORAGE</literal> and
+   <literal>REUSE STORAGE</literal> of <command>TRUNCATE</command>, and for
+   <literal>PURGE</literal>, as there is no recycle bin.  To reserve space in the
+   pages of a table, use <literal>WITH (fillfactor = ...)</literal>.
+  </para>
+
+  <para>
+   <literal>TABLESPACE</literal> works as usual if the tablespace exists.
+   Otherwise a warning with its name is raised, and the default tablespace is used.
+   <command>ALTER TABLE ... MOVE</command> and <command>ALTER INDEX ...
+   REBUILD</command> change nothing if the tablespace doesn't exist.  A tablespace
+   for a <acronym>LOB</acronym> column is never used, as the column is stored with
+   the table.
+  </para>
+
+  <para>
+   Clauses that would change a result or a guarantee are errors, for example
+   <literal>ORGANIZATION EXTERNAL</literal>, <literal>ENCRYPT</literal>,
+   <literal>FLASHBACK ARCHIVE</literal>, <literal>INDEXTYPE</literal>, global
+   partitioned indexes, <literal>SUPPLEMENTAL LOG</literal> and
+   <command>ALTER TABLE ... READ ONLY</command>.
+  </para>
+
+  <sect3 id="ivorysql-ora-ddl-constraints">
+   <title>States of Constraints</title>
+
+   <para>
+    In a definition of a constraint, and in
+<synopsis>
+ALTER TABLE <replaceable>table</replaceable> { ENABLE | DISABLE } [ VALIDATE | NOVALIDATE ]
+    { CONSTRAINT <replaceable>name</replaceable> | PRIMARY KEY | UNIQUE ( <replaceable>column</replaceable> [, ...] ) }
+ALTER TABLE <replaceable>table</replaceable> MODIFY { CONSTRAINT <replaceable>name</replaceable> | PRIMARY KEY | UNIQUE ( <replaceable>column</replaceable> [, ...] ) } <replaceable>state</replaceable>
+</synopsis>
+    the states of Oracle have this meaning:
+    <itemizedlist>
+     <listitem>
+      <para>
+       <literal>ENABLE</literal> checks the existing rows and all changes.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       <literal>ENABLE NOVALIDATE</literal> only checks changes, like <literal>NOT
+       VALID</literal>.  For <literal>PRIMARY KEY</literal> and
+       <literal>UNIQUE</literal> constraints, the existing rows are checked
+       nevertheless.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       <literal>DISABLE</literal> checks nothing, like <literal>NOT
+       ENFORCED</literal>.  This is possible for <literal>CHECK</literal> and
+       <literal>FOREIGN KEY</literal> constraints, and for <literal>NOT
+       NULL</literal> in the definition of a column, which then becomes a
+       <literal>CHECK</literal> constraint.  <literal>PRIMARY KEY</literal> and
+       <literal>UNIQUE</literal> constraints cannot be disabled: drop them, and add
+       them again later.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       <literal>DISABLE VALIDATE</literal> is not supported.
+       <literal>RELY</literal> and <literal>NORELY</literal> have no effect.
+      </para>
+     </listitem>
+    </itemizedlist>
+   </para>
+
+   <para>
+    The index of a <literal>PRIMARY KEY</literal> or <literal>UNIQUE</literal>
+    constraint always has the name of the constraint.  <literal>USING INDEX
+    <replaceable>name</replaceable></literal> turns an existing unique index with
+    exactly the same columns into the index of the constraint and renames it.  With
+    any other index, or with <literal>USING INDEX (CREATE INDEX ...)</literal>, the
+    constraint gets its own index, and a notice says so.  An existing unique index
+    with the name and the columns of the constraint is used even without that clause.
+   </para>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-ddl-alter">
+   <title>Forms of <command>ALTER TABLE</command> and <command>DROP TABLE</command></title>
+
+   <para>
+    <literal>ADD (...)</literal> takes a list of columns and constraints, and
+    <literal>MODIFY (...)</literal> a list of columns.  Both can follow another
+    command without a comma.  These forms are available as well:
+    <itemizedlist>
+     <listitem>
+      <para>
+       <literal>DROP (<replaceable>column</replaceable> [, ...])</literal> and
+       <literal>SET UNUSED</literal>, which both drop the columns.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       <literal>DROP PRIMARY KEY</literal> and <literal>DROP UNIQUE
+       (<replaceable>column</replaceable> [, ...])</literal>, with
+       <literal>CASCADE</literal> and <literal>DROP INDEX</literal>.
+       <literal>KEEP INDEX</literal> is not supported.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       <literal>CASCADE CONSTRAINTS</literal> after <command>DROP TABLE</command>
+       and when dropping columns.  It drops the foreign keys that reference the
+       table or the column, but unlike <literal>CASCADE</literal> no other objects.
+      </para>
+     </listitem>
+    </itemizedlist>
+   </para>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-ddl-matview">
+   <title>Materialized Views</title>
+
+   <para>
+    <command>CREATE MATERIALIZED VIEW</command> accepts <literal>BUILD
+    IMMEDIATE</literal>, <literal>BUILD DEFERRED</literal> (the same as
+    <literal>WITH NO DATA</literal>, so a query is an error until the first
+    refresh), <literal>REFRESH</literal> with <literal>FAST</literal>,
+    <literal>COMPLETE</literal> or <literal>FORCE</literal> and <literal>ON
+    DEMAND</literal>, <literal>NEVER REFRESH</literal>, and <literal>ENABLE</literal>
+    or <literal>DISABLE QUERY REWRITE</literal>.  A refresh always computes the whole
+    content, and queries are never rewritten to use a materialized view.
+    <literal>REFRESH ON COMMIT</literal>, <literal>ON STATEMENT</literal>,
+    <literal>START WITH</literal> and <literal>NEXT</literal> are errors, as the
+    content would become outdated without a message.  A clause that begins with
+    <literal>USING</literal> or <literal>WITH</literal> cannot be the first one.
+   </para>
+  </sect3>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-split-merge">
+  <title>Splitting and Merging Partitions</title>
+
+  <para>
+   <command>ALTER TABLE ... SPLIT PARTITION</command> and
+   <command>ALTER TABLE ... MERGE PARTITIONS</command> exist in Oracle mode
+   only.  Besides the syntax of Oracle, they can have partition bounds as in
+   <command>CREATE TABLE ... PARTITION OF</command>:
+<programlisting>
+ALTER TABLE sales SPLIT PARTITION sales_2026 INTO
+  (PARTITION sales_2026a FOR VALUES FROM (1) TO (7),
+   PARTITION sales_2026b FOR VALUES FROM (7) TO (13));
+ALTER TABLE sales MERGE PARTITIONS (sales_2026a, sales_2026b) INTO sales_2026;
+</programlisting>
+   The commands move the rows to new partitions and drop the old ones, while
+   they hold an <literal>ACCESS EXCLUSIVE</literal> lock on the table.  The
+   table can't be partitioned by hash, and the partitions can't have partitions
+   themselves.
+  </para>
+
+  <para>
+   The new partitions get the columns, constraints, indexes, triggers and
+   privileges of the partitioned table.  What only an old partition has would
+   be lost, so the commands raise an error, before anything is changed, if it
+   has one of these:
+  </para>
+
+  <itemizedlist>
+   <listitem><para>row-level security, rules, or triggers of its own, or a
+    trigger in another state than that of the table</para></listitem>
+   <listitem><para>other privileges than the table, or privileges on
+    columns</para></listitem>
+   <listitem><para>indexes, constraints, or extended statistics of its
+    own</para></listitem>
+   <listitem><para>other column defaults or generated columns than the table,
+    or other options for columns</para></listitem>
+   <listitem><para>storage parameters, comments, or a replica
+    identity</para></listitem>
+   <listitem><para>an entry of its own in a publication or
+    subscription</para></listitem>
+  </itemizedlist>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-db-version">
+  <title><literal>DBMS_DB_VERSION</literal></title>
+
+  <para>
+   The constants <literal>VERSION</literal> and <literal>RELEASE</literal> of
+   this package are 19 and 0, as <structname>v$version</structname> says.
+   <literal>VER_LE_19</literal> is true, and the constants for older releases,
+   from <literal>VER_LE_9</literal> to <literal>VER_LE_18</literal>, are false.
+   They are mostly used for conditional compilation, see <xref
+   linkend="sql-createpackagebody"/>.
+  </para>
+ </sect2>
+</sect1>

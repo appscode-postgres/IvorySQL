@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
  *	  src/backend/bootstrap/bootstrap.c
@@ -46,7 +47,9 @@
 #include "utils/memutils.h"
 #include "utils/rel.h"
 #include "utils/relmapper.h"
+#include "utils/ora_compatible.h"
 
+int			bootstrap_database_mode = DB_ORACLE;
 
 static void CheckerModeMain(void);
 static void bootstrap_signals(void);
@@ -207,7 +210,7 @@ typedef struct _IndexList
 } IndexList;
 
 static IndexList *ILHead = NULL;
-
+static char  *bootstrap_dbmode = "pg";
 
 /*
  * In shared memory checker mode, all we really want to do is create shared
@@ -258,7 +261,8 @@ BootstrapModeMain(int argc, char *argv[], bool check_only)
 	argv++;
 	argc--;
 
-	pg_getopt_start(&optctx, argc, argv, "B:c:d:D:Fkr:X:-:");
+	/* add parameter "-y" for sql parser mode option */
+	pg_getopt_start(&optctx, argc, argv, "B:C:c:d:D:Fkr:X:-:y:");
 	while ((flag = pg_getopt_next(&optctx)) != -1)
 	{
 		switch (flag)
@@ -280,6 +284,7 @@ BootstrapModeMain(int argc, char *argv[], bool check_only)
 							 errmsg("--%s must be first argument", optctx.optarg)));
 
 				pg_fallthrough;
+			case 'C':
 			case 'c':
 				{
 					char	   *name,
@@ -330,6 +335,20 @@ BootstrapModeMain(int argc, char *argv[], bool check_only)
 			case 'r':
 				strlcpy(OutputFileName, optctx.optarg, MAXPGPATH);
 				break;
+			case 'y':
+			{
+				bootstrap_dbmode = strdup(optctx.optarg);
+
+				if (pg_strcasecmp(bootstrap_dbmode, "pg") == 0 || pg_strcasecmp(bootstrap_dbmode, "0") == 0)
+					bootstrap_database_mode = DB_PG;
+				else if (pg_strcasecmp(bootstrap_dbmode, "oracle") == 0 || pg_strcasecmp(bootstrap_dbmode, "1") == 0)
+					bootstrap_database_mode = DB_ORACLE;
+				else
+					ereport(ERROR,
+							(errcode(ERRCODE_SYNTAX_ERROR),
+							 errmsg("unrecognized database mode in bootstrap mode.\n")));
+			}
+			break;
 			case 'X':
 				SetConfigOption("wal_segment_size", optctx.optarg, PGC_INTERNAL, PGC_S_DYNAMIC_DEFAULT);
 				break;
@@ -678,7 +697,7 @@ InsertOneTuple(void)
 
 	elog(DEBUG4, "inserting row with %d columns", numattr);
 
-	tupDesc = CreateTupleDesc(numattr, attrtypes);
+	tupDesc = CreateTupleDescWithRowId(numattr, attrtypes, false, false);
 	tuple = heap_form_tuple(tupDesc, values, Nulls);
 	pfree(tupDesc);				/* just free's tupDesc, not the attrtypes */
 

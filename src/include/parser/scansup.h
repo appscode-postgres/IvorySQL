@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/parser/scansup.h
  *
@@ -19,6 +20,10 @@ extern char *downcase_truncate_identifier(const char *ident, int len,
 
 extern char *downcase_identifier(const char *ident, int len,
 								 bool warn, bool truncate);
+
+extern char *upcase_identifier(const char *ident, int len,
+							bool warn, bool truncate);
+extern char *identifier_case_transform(const char *ident, int len);
 
 extern void truncate_identifier(char *ident, int len, bool warn);
 

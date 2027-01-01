@@ -1,0 +1,18 @@
+#------------------------------------------------------------------------------
+#Oracle COMPATIBLE Mode GUC parameters
+#
+#Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
+#------------------------------------------------------------------------------
+
+#ivorysql.listen_addresses = 'localhost'		# what IP address(es) of Oracle mode to listen on;
+					# comma-separated list of addresses;
+					# defaults to 'localhost'; use '*' for all
+					# (change requires restart)
+#ivorysql.port = 1521		# (change requires restart)
+
+ivorysql.enable_emptystring_to_NULL = 'on'
+shared_preload_libraries = 'liboracle_parser, ivorysql_ora'		# (change requires restart)
+#ivorysql.schema_object_owner = schema_user	# owner of new objects in the
+					# schema of another user:
+					# schema_user or creator
+#ivorysql.identifier_case_switch = interchange				# set the case conversion mode. range [normal,interchange,lowercase]

@@ -297,6 +297,8 @@ extern void FindFKPeriodOpers(Oid opclass,
 							  Oid *aggedcontainedbyoperoid,
 							  Oid *intersectoperoid);
 
+extern PGDLLIMPORT bool allow_functional_grouping;
+
 extern bool check_functional_grouping(Oid relid,
 									  Index varno, Index varlevelsup,
 									  List *grouping_columns,

@@ -9,6 +9,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/nodes/primnodes.h
  *
@@ -63,6 +64,30 @@ typedef enum OnCommitAction
 } OnCommitAction;
 
 /*
+ * OraPartitionRef - reference to a partition of a table by the name that it
+ * has within that table, or by a partition key value, as in Oracle
+ */
+typedef struct OraPartitionRef
+{
+	NodeTag		type;
+
+	/* partition name, or NULL for PARTITION FOR (values) */
+	char	   *partname;
+
+	/* is it the name of a subpartition? */
+	bool		subpartition;
+
+	/* untransformed partition key values for PARTITION FOR */
+	List	   *values;
+
+	/* the table, once it has been looked up in parse analysis */
+	Oid			tableoid;
+
+	/* token location, or -1 if unknown */
+	ParseLoc	location;
+} OraPartitionRef;
+
+/*
  * RangeVar - range variable, used in FROM clauses
  *
  * Also used to represent table names in utility statements; there, the alias
@@ -91,6 +116,12 @@ typedef struct RangeVar
 
 	/* table alias & optional column aliases */
 	Alias	   *alias;
+
+	/* if set, only this partition of the relation is meant */
+	OraPartitionRef *orapartition;
+
+	/* OraInlineView, if the target of a command is a subquery */
+	Node	   *orainlineview;
 
 	/* token location, or -1 if unknown */
 	ParseLoc	location;
@@ -457,6 +488,15 @@ typedef struct Param
  * 'aggno' can share the same transition state, only the final function needs
  * to be called separately.
  */
+
+/*
+ * Oracle's KEEP (DENSE_RANK FIRST | LAST ORDER BY ...): only the input rows
+ * that are first or last in the order of aggorder are aggregated.
+ */
+#define AGGKEEP_NONE	'\0'
+#define AGGKEEP_FIRST	'f'
+#define AGGKEEP_LAST	'l'
+
 typedef struct Aggref
 {
 	Expr		xpr;
@@ -508,6 +548,9 @@ typedef struct Aggref
 
 	/* aggregate kind (see pg_aggregate.h) */
 	char		aggkind pg_node_attr(query_jumble_ignore);
+
+	/* aggregate only the first or last rows of aggorder? (AGGKEEP_xxx) */
+	char		aggkeep;
 
 	/* aggregate input already sorted */
 	bool		aggpresorted pg_node_attr(equal_ignore, query_jumble_ignore);
@@ -586,6 +629,13 @@ typedef struct GroupingFunc
   * WindowFunc
   *
   * Node type to represent a call to a window function.
+  *
+  * In Oracle mode, this can also be an aggregate over a whole partition that is
+  * more than a simple aggregate, see executor/oraWindowAgg.c.  Then winaggkind
+  * is set, and winagg is not.  The args are all expressions that an Aggref
+  * would have: winndirectargs direct arguments, the aggregated ones up to
+  * winnargs, and then expressions that are only in the ORDER BY.  The
+  * tleSortGroupRef in winorder and windistinct is a position in args.
   */
 typedef struct WindowFunc
 {
@@ -612,6 +662,18 @@ typedef struct WindowFunc
 	bool		winagg pg_node_attr(query_jumble_ignore);
 	/* ignore nulls. One of the Null Treatment options */
 	int			ignore_nulls;
+	/* ORDER BY of an aggregate over a partition (list of SortGroupClause) */
+	List	   *winorder;
+	/* DISTINCT of an aggregate over a partition (list of SortGroupClause) */
+	List	   *windistinct;
+	/* number of args that are direct arguments of an ordered-set aggregate */
+	int			winndirectargs;
+	/* number of args that are not just there for winorder */
+	int			winnargs;
+	/* aggregate kind (see pg_aggregate.h), or 0 */
+	char		winaggkind pg_node_attr(query_jumble_ignore);
+	/* aggregate only the first or last rows of winorder? (AGGKEEP_xxx) */
+	char		winkeep;
 	/* token location, or -1 if unknown */
 	ParseLoc	location;
 } WindowFunc;
@@ -764,6 +826,22 @@ typedef enum CoercionForm
 	COERCE_SQL_SYNTAX,			/* display with SQL-mandated special syntax */
 } CoercionForm;
 
+#define FUNC_FROM_SUBPROCFUNC	'i'
+#define FUNC_FROM_PG_PROC		's'
+
+#define FUNC_FROM_PACKAGE		'p'
+#define FUNC_FROM_PACKGE_INITBODY 'b'
+#define FUNC_FROM_WITH_CLAUSE	'w'	/* WITH clause inline function/procedure */
+
+#define FUNC_EXPR_FROM_PG_PROC(function_from) \
+	(function_from != FUNC_FROM_SUBPROCFUNC && function_from != FUNC_FROM_PACKAGE \
+	&& function_from != FUNC_FROM_PACKGE_INITBODY \
+	&& function_from != FUNC_FROM_WITH_CLAUSE)
+
+#define FUNC_EXPR_FROM_PACKAGE(function_from) \
+	(function_from == FUNC_FROM_PACKAGE)
+
+
 /*
  * FuncExpr - expression node for a function call
  */
@@ -790,6 +868,11 @@ typedef struct FuncExpr
 	Oid			inputcollid pg_node_attr(query_jumble_ignore);
 	/* arguments to the function */
 	List	   *args;
+	char		function_from;	/* proc func, subproc func, package func */
+	void 		*parent_func;	/* subproc funcs'parent func address */
+	char		*function_name;	/* package'func used in view */
+	bool		ref_pkgtype;	/* common'func has reference a package'type */
+	Oid			pkgoid;			/* package'oid */
 	/* token location, or -1 if unknown */
 	ParseLoc	location;
 } FuncExpr;
@@ -1334,6 +1417,8 @@ typedef struct CaseExpr
 	List	   *args;			/* the arguments (list of WHEN clauses) */
 	Expr	   *defresult;		/* the default result (ELSE clause) */
 	ParseLoc	location;		/* token location, or -1 if unknown */
+	/* Oracle's DECODE, where NULL matches NULL; without arg, a raw NVL2 */
+	bool		is_decode;
 } CaseExpr;
 
 /*
@@ -1502,6 +1587,8 @@ typedef struct CoalesceExpr
 	Oid			coalescecollid pg_node_attr(query_jumble_ignore);
 	/* the arguments */
 	List	   *args;
+	/* was it written as NVL?  This only matters for LOBs, and isn't stored. */
+	bool		isnvl pg_node_attr(equal_ignore, query_jumble_ignore, read_write_ignore, read_as(false));
 	/* token location, or -1 if unknown */
 	ParseLoc	location;
 } CoalesceExpr;
@@ -1512,7 +1599,10 @@ typedef struct CoalesceExpr
 typedef enum MinMaxOp
 {
 	IS_GREATEST,
-	IS_LEAST
+	IS_LEAST,
+	/* Append variants so existing stored expressions keep their semantics. */
+	IS_ORACLE_GREATEST,
+	IS_ORACLE_LEAST
 } MinMaxOp;
 
 typedef struct MinMaxExpr
@@ -1566,7 +1656,6 @@ typedef struct SQLValueFunction
 {
 	Expr		xpr;
 	SQLValueFunctionOp op;		/* which function this is */
-
 	/*
 	 * Result type/typmod.  Type is fully determined by "op", so no need to
 	 * include this Oid in the query jumbling.
@@ -1596,7 +1685,9 @@ typedef enum XmlExprOp
 	IS_XMLPI,					/* XMLPI(name [, args]) */
 	IS_XMLROOT,					/* XMLROOT(xml, version, standalone) */
 	IS_XMLSERIALIZE,			/* XMLSERIALIZE(is_document, xmlval, indent) */
-	IS_DOCUMENT,				/* xmlval IS DOCUMENT */
+	IS_DOCUMENT,					/* xmlval IS DOCUMENT */
+	IS_UPDATEXML					/* updatexml(args) */
+
 } XmlExprOp;
 
 typedef enum XmlOptionType
@@ -2144,6 +2235,58 @@ typedef struct NextValueExpr
 } NextValueExpr;
 
 /*
+ * RownumExpr - Oracle ROWNUM pseudocolumn
+ *
+ * Returns a number indicating the order in which a row was selected from
+ * a table or set of joined rows. The first row selected has a ROWNUM of 1,
+ * the second has 2, and so on.
+ *
+ * Only active when compatible_mode = 'oracle'.
+ */
+typedef struct RownumExpr
+{
+	pg_node_attr(no_query_jumble)
+	Expr		xpr;
+	ParseLoc	location;		/* token location, or -1 if unknown */
+} RownumExpr;
+
+/*
+ * ConnectByExpr - pseudocolumns and operators of Oracle hierarchical queries
+ *
+ * arg is the operand of PRIOR, CONNECT_BY_ROOT and SYS_CONNECT_BY_PATH, and
+ * separator is the second argument of SYS_CONNECT_BY_PATH.  The grammar
+ * produces this node for the two operators, with an untransformed arg.
+ *
+ * The node always belongs to the query level it appears in.  The planner
+ * replaces it by a Var that refers to an output column of a ConnectBy plan
+ * node, so the executor never sees it.  CBOP_ROWNUM is made by the planner
+ * for ROWNUM in a CONNECT BY condition, where it counts the rows of the
+ * hierarchy and not those of a scan.
+ */
+typedef enum ConnectByOp
+{
+	CBOP_LEVEL,
+	CBOP_ROWNUM,
+	CBOP_ISLEAF,
+	CBOP_ISCYCLE,
+	CBOP_PRIOR,
+	CBOP_ROOT,
+	CBOP_PATH,
+} ConnectByOp;
+
+typedef struct ConnectByExpr
+{
+	Expr		xpr;
+	ConnectByOp op;
+	Expr	   *arg;
+	Expr	   *separator;
+	Oid			resulttype pg_node_attr(query_jumble_ignore);
+	int32		resulttypmod pg_node_attr(query_jumble_ignore);
+	Oid			resultcollid pg_node_attr(query_jumble_ignore);
+	ParseLoc	location;		/* token location, or -1 if unknown */
+} ConnectByExpr;
+
+/*
  * InferenceElem - an element of a unique index inference specification
  *
  * This mostly matches the structure of IndexElems, but having a dedicated
@@ -2395,5 +2538,7 @@ typedef struct OnConflictExpr
 	int			exclRelIndex;	/* RT index of 'excluded' relation */
 	List	   *exclRelTlist;	/* tlist of the EXCLUDED pseudo relation */
 } OnConflictExpr;
+
+typedef Expr NonDefValNode;
 
 #endif							/* PRIMNODES_H */

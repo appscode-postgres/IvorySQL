@@ -14,6 +14,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/nodes/parsenodes.h
  *
@@ -28,6 +29,7 @@
 #include "nodes/primnodes.h"
 #include "nodes/value.h"
 #include "partitioning/partdefs.h"
+#include "nodes/params.h"
 
 
 /* Possible sources of a Query */
@@ -167,12 +169,18 @@ typedef struct Query
 	bool		hasForUpdate pg_node_attr(query_jumble_ignore);
 	/* rewriter has applied some RLS policy */
 	bool		hasRowSecurity pg_node_attr(query_jumble_ignore);
+	/* is the target a key-preserved table of a view? (Oracle mode) */
+	bool		hasOraJoinTarget pg_node_attr(query_jumble_ignore);
 	/* parser has added an RTE_GROUP RTE */
 	bool		hasGroupRTE pg_node_attr(query_jumble_ignore);
 	/* is a RETURN statement */
 	bool		isReturn pg_node_attr(query_jumble_ignore);
+	/* is this one of the INTO clauses of an Oracle multitable insert? */
+	bool		multiInsert;
 
 	List	   *cteList;		/* WITH list (of CommonTableExpr's) */
+	/* WITH clause inline functions/procedures (ORA_PARSER only) */
+	List	   *withFuncDefs pg_node_attr(query_jumble_ignore);
 
 	List	   *rtable;			/* list of range table entries */
 
@@ -183,6 +191,8 @@ typedef struct Query
 	List	   *rteperminfos pg_node_attr(query_jumble_ignore);
 	FromExpr   *jointree;		/* table join tree (FROM and WHERE clauses);
 								 * also USING clause for MERGE */
+
+	struct ConnectByClause *connectBy;	/* Oracle hierarchical query clause */
 
 	List	   *mergeActionList;	/* list of actions for MERGE (only) */
 
@@ -277,8 +287,10 @@ typedef struct Query
  * be prespecified in typemod, otherwise typemod is unused.
  *
  * If pct_type is true, then names is actually a field name and we look up
- * the type of that field.  Otherwise (the normal case), names is a type
- * name possibly qualified with schema and database name.
+ * the type of that field.  If row_type is true, then names is actually a
+ * relation name and we look up the type of that relation.
+ * Otherwise (the normal case), names is a type name possibly qualified 
+ * with the schema and database name.
  */
 typedef struct TypeName
 {
@@ -287,7 +299,9 @@ typedef struct TypeName
 	Oid			typeOid;		/* type identified by OID */
 	bool		setof;			/* is a set? */
 	bool		pct_type;		/* %TYPE specified? */
+	bool		row_type;		/* %ROWTYPE specified? */
 	List	   *typmods;		/* type modifier expression(s) */
+	struct TypeName *refTypeName; /* target of Oracle REF target-type syntax */
 	int32		typemod;		/* prespecified type modifier */
 	List	   *arrayBounds;	/* array bounds */
 	ParseLoc	location;		/* token location, or -1 if unknown */
@@ -311,6 +325,7 @@ typedef struct ColumnRef
 	NodeTag		type;
 	List	   *fields;			/* field names (String nodes) or A_Star */
 	ParseLoc	location;		/* token location, or -1 if unknown */
+	bool		ora_join_op_exists;	/* If Oracle Join operator was used (+) */
 } ColumnRef;
 
 /*
@@ -322,6 +337,17 @@ typedef struct ParamRef
 	int			number;			/* the number of the parameter */
 	ParseLoc	location;		/* token location, or -1 if unknown */
 } ParamRef;
+
+/*
+ * OraParamRef - specifies a :a parameter reference
+ */
+typedef struct OraParamRef
+{
+	NodeTag		type;
+	int			number;			/* the number of the parameter */
+	ParseLoc		location;		/* token location, or -1 if unknown */	
+	char			*name;			/* placeholder variable name */	
+} OraParamRef;
 
 /*
  * A_Expr - infix, prefix, and postfix expressions
@@ -398,6 +424,8 @@ typedef struct TypeCast
 	NodeTag		type;
 	Node	   *arg;			/* the expression being casted */
 	TypeName   *typeName;		/* the target type */
+	bool		nls_default;	/* read a literal with the default settings of
+								 * ora_nls.h, not those of the session */
 	ParseLoc	location;		/* token location, or -1 if unknown */
 } TypeCast;
 
@@ -443,6 +471,8 @@ typedef struct RoleSpec
  * aggregate or some other kind of function.  However, if FILTER or OVER is
  * present it had better be an aggregate or window function.
  *
+ * If agg_keep is set, agg_order is that of Oracle's KEEP clause.
+ *
  * Normally, you'd initialize this via makeFuncCall() and then only change the
  * parts of the struct its defaults don't match afterwards, as needed.
  */
@@ -459,6 +489,7 @@ typedef struct FuncCall
 	bool		agg_star;		/* argument was really '*' */
 	bool		agg_distinct;	/* arguments were labeled DISTINCT */
 	bool		func_variadic;	/* last argument was labeled VARIADIC */
+	char		agg_keep;		/* KEEP clause? (AGGKEEP_xxx) */
 	CoercionForm funcformat;	/* how to display this node */
 	ParseLoc	location;		/* token location, or -1 if unknown */
 } FuncCall;
@@ -669,6 +700,7 @@ typedef struct RangeFunction
 	bool		lateral;		/* does it have LATERAL prefix? */
 	bool		ordinality;		/* does it have WITH ORDINALITY suffix? */
 	bool		is_rowsfrom;	/* is result of ROWS FROM() syntax? */
+	bool		is_collection;	/* is it Oracle's TABLE(collection)? */
 	List	   *functions;		/* per-function information, see above */
 	Alias	   *alias;			/* table alias & optional column aliases */
 	List	   *coldeflist;		/* list of ColumnDef nodes to describe result
@@ -772,6 +804,8 @@ typedef struct ColumnDef
 	List	   *constraints;	/* other constraints on column */
 	List	   *fdwoptions;		/* per-column FDW options */
 	ParseLoc	location;		/* parse location, or -1 if none/unknown */
+	bool	is_invisible;		/* column is not included in star expansion?
+						   				(invisible column) */
 } ColumnDef;
 
 /*
@@ -796,6 +830,7 @@ typedef enum TableLikeOption
 	CREATE_TABLE_LIKE_INDEXES = 1 << 6,
 	CREATE_TABLE_LIKE_STATISTICS = 1 << 7,
 	CREATE_TABLE_LIKE_STORAGE = 1 << 8,
+	CREATE_TABLE_LIKE_INVISIBLE = 1 << 9,
 	CREATE_TABLE_LIKE_ALL = PG_INT32_MAX
 } TableLikeOption;
 
@@ -914,8 +949,55 @@ typedef struct PartitionSpec
 	NodeTag		type;
 	PartitionStrategy strategy;
 	List	   *partParams;		/* List of PartitionElems */
+	struct OraPartitionDefs *oraparts;	/* partitions to create along with the
+										 * table (Oracle mode), or NULL */
 	ParseLoc	location;		/* token location, or -1 if unknown */
 } PartitionSpec;
+
+/* Form of an Oracle partition bound */
+typedef enum OraPartitionBoundKind
+{
+	ORA_PARTBOUND_NONE,			/* none given, as for hash partitions */
+	ORA_PARTBOUND_LESS_THAN,	/* VALUES LESS THAN (...) */
+	ORA_PARTBOUND_VALUES,		/* VALUES (...) */
+} OraPartitionBoundKind;
+
+/*
+ * OraPartitionDef - definition of one partition or subpartition in Oracle's
+ * CREATE TABLE and ALTER TABLE
+ */
+typedef struct OraPartitionDef
+{
+	NodeTag		type;
+	char	   *partname;		/* partition name, or NULL to generate one */
+	OraPartitionBoundKind boundkind;
+	List	   *values;			/* untransformed bound expressions */
+	char	   *tablespacename; /* tablespace, or NULL */
+	struct OraPartitionDefs *subparts;	/* own subpartitions, or NULL */
+	ParseLoc	location;		/* token location, or -1 if unknown */
+} OraPartitionDef;
+
+/*
+ * OraPartitionDefs - the partitions of a table, or the subpartitions of a
+ * partition
+ *
+ * transformCreateStmt() moves this node from the PartitionSpec to the end of
+ * the list of statements that make up the CREATE TABLE, as the partitions can
+ * only be created once the table exists.
+ */
+typedef struct OraPartitionDefs
+{
+	NodeTag		type;
+	List	   *parts;			/* list of OraPartitionDef, or NIL */
+	int			count;			/* if parts is NIL, number of partitions */
+	List	   *tablespaces;	/* and their tablespaces in turn, or NIL */
+	PartitionSpec *subspec;		/* SUBPARTITION BY, or NULL */
+	struct OraPartitionDefs *subtemplate;	/* subpartitions of the partitions
+											 * that don't list any, or NULL */
+	char	   *tablename;		/* name to derive relation names from; set
+								 * once the definitions are complete */
+	ParseLoc	location;		/* token location, or -1 if unknown */
+} OraPartitionDefs;
 
 /*
  * PartitionBoundSpec - a partition bound specification
@@ -968,6 +1050,20 @@ typedef struct PartitionRangeDatum
 } PartitionRangeDatum;
 
 /*
+ * SinglePartitionSpec - info about a single new partition for the ALTER TABLE
+ *	  SPLIT PARTITION command, which exists in Oracle mode
+ */
+typedef struct SinglePartitionSpec
+{
+	NodeTag		type;
+
+	RangeVar   *name;			/* name of partition */
+	PartitionBoundSpec *bound;	/* FOR VALUES */
+	List	   *options;		/* reloptions, only set internally */
+	char	   *tablespacename; /* tablespace, only set internally */
+} SinglePartitionSpec;
+
+/*
  * PartitionCmd - info for ALTER TABLE/INDEX ATTACH/DETACH PARTITION commands
  */
 typedef struct PartitionCmd
@@ -976,7 +1072,49 @@ typedef struct PartitionCmd
 	RangeVar   *name;			/* name of partition to attach/detach */
 	PartitionBoundSpec *bound;	/* FOR VALUES, if attaching */
 	bool		concurrent;
+
+	/*
+	 * For SPLIT PARTITION and MERGE PARTITIONS, in Oracle mode.  For MERGE,
+	 * partlist is a list of RangeVar with the partitions to be merged, and name
+	 * is the new one.  For SPLIT, it is a list of SinglePartitionSpec with the
+	 * new ones.
+	 */
+	List	   *partlist;
+
+	/* reloptions and tablespace of a merged partition, only set internally */
+	List	   *options;
+	char	   *tablespacename;
 } PartitionCmd;
+
+/* Oracle's partition maintenance operations */
+typedef enum OraPartitionAction
+{
+	ORA_PART_ADD,
+	ORA_PART_DROP,
+	ORA_PART_TRUNCATE,
+	ORA_PART_RENAME,
+	ORA_PART_SPLIT,
+	ORA_PART_MERGE,
+	ORA_PART_EXCHANGE,
+} OraPartitionAction;
+
+/*
+ * OraAlterPartitionStmt - ALTER TABLE ... { ADD | DROP | ... } PARTITION
+ */
+typedef struct OraAlterPartitionStmt
+{
+	NodeTag		type;
+	OraPartitionAction action;
+	RangeVar   *relation;		/* partitioned table */
+	bool		missing_ok;		/* skip error if table is missing? */
+	List	   *targets;		/* affected partitions: OraPartitionRef */
+	List	   *defs;			/* new partitions: OraPartitionDef */
+	OraPartitionBoundKind splitkind;	/* SPLIT AT or SPLIT VALUES */
+	List	   *splitvalues;	/* the values given there */
+	char	   *newname;		/* new name, for RENAME */
+	RangeVar   *exchange;		/* other table, for EXCHANGE */
+	ParseLoc	location;		/* token location, or -1 if unknown */
+} OraAlterPartitionStmt;
 
 /****************************************************************************
  *	Nodes for a Query tree
@@ -1314,6 +1452,9 @@ typedef struct RangeTblEntry
  * updatedCols is also used in some other places, for example, to determine
  * which triggers to fire and in FDWs to know which changed columns they need
  * to ship off.
+ *
+ * If the relation was given as "table PARTITION (...)" in Oracle mode,
+ * oratable is that table.  Permissions on it are sufficient, too.
  */
 typedef struct RTEPermissionInfo
 {
@@ -1326,6 +1467,7 @@ typedef struct RTEPermissionInfo
 	Bitmapset  *selectedCols;	/* columns needing SELECT permission */
 	Bitmapset  *insertedCols;	/* columns needing INSERT permission */
 	Bitmapset  *updatedCols;	/* columns needing UPDATE permission */
+	Oid			oratable;		/* table that has this partition, or 0 */
 } RTEPermissionInfo;
 
 /*
@@ -1616,15 +1758,45 @@ typedef struct RowMarkClause
 } RowMarkClause;
 
 /*
+ * InlineFunctionDef -
+ *	   representation of a FUNCTION or PROCEDURE definition in a WITH clause
+ *	   (Oracle compatibility, ORA_PARSER mode only)
+ *
+ * The function body source text is captured by the Oracle lexer via the
+ * OraBody_FUNC mechanism and stored verbatim in 'src'.  It is compiled at
+ * query execution time and never written to the system catalog.
+ *
+ * The nodetag number is pinned above the PG auto-numbered NodeTag range so
+ * that adding this IvorySQL-only node does not renumber existing PG node
+ * tags.  It must stay greater than the highest auto-generated tag (see
+ * nodetags.h); bump it if the PG range grows past it.
+ */
+typedef struct InlineFunctionDef
+{
+	pg_node_attr(nodetag_number(600))
+	NodeTag		type;
+	char	   *funcname;		/* function/procedure name (unqualified) */
+	List	   *args;			/* list of FunctionParameter nodes */
+	TypeName   *rettype;		/* return type, or NULL for procedures */
+	bool		is_proc;		/* true = procedure, false = function */
+	char	   *src;			/* body source text (IS/AS ... END) */
+	ParseLoc	location pg_node_attr(query_jumble_ignore);
+} InlineFunctionDef;
+
+/*
  * WithClause -
  *	   representation of WITH clause
  *
- * Note: WithClause does not propagate into the Query representation;
- * but CommonTableExpr does.
+ * Note: the WithClause node itself does not propagate into the Query
+ * representation, but data derived from it does: CommonTableExpr entries
+ * are carried in Query.cteList as before, and (for ORA_PARSER) inline
+ * function/procedure definitions from plsql_defs are carried in
+ * Query.withFuncDefs.
  */
 typedef struct WithClause
 {
 	NodeTag		type;
+	List	   *plsql_defs;		/* list of InlineFunctionDef (ORA_PARSER only) */
 	List	   *ctes;			/* list of CommonTableExprs */
 	bool		recursive;		/* true = WITH RECURSIVE */
 	ParseLoc	location;		/* token location, or -1 if unknown */
@@ -1758,6 +1930,7 @@ typedef struct MergeWhenClause
 	List	   *targetList;		/* INSERT/UPDATE targetlist */
 	/* the following members are only used in INSERT actions */
 	List	   *values;			/* VALUES to INSERT, or NULL */
+	struct MergeWhenClause *update_delete; /* ora_merge delete clause */
 } MergeWhenClause;
 
 /*
@@ -2091,7 +2264,13 @@ typedef struct RawStmt
 	Node	   *stmt;			/* raw parse tree */
 	ParseLoc	stmt_location;	/* start location, or -1 if unknown */
 	ParseLoc	stmt_len;		/* length in bytes; 0 means "rest of string" */
+	int			lob_references; /* add references to the LOBs in the result? */
 } RawStmt;
+
+/* Values of RawStmt.lob_references */
+#define ORA_LOB_REFERENCES_NONE		0
+#define ORA_LOB_REFERENCES_CLIENT	1	/* signed ones */
+#define ORA_LOB_REFERENCES_PLISQL	2
 
 /*****************************************************************************
  *		Optimizable Statements
@@ -2116,6 +2295,32 @@ typedef struct InsertStmt
 	WithClause *withClause;		/* WITH clause */
 	OverridingKind override;	/* OVERRIDING clause */
 } InsertStmt;
+
+/* ----------------------
+ *		Oracle multitable insert, INSERT ALL and INSERT FIRST
+ *
+ * Each INTO clause is an InsertStmt with only a relation, perhaps a list of
+ * columns, and as selectStmt its VALUES clause.  If that is NULL, the columns
+ * of the subquery are inserted.
+ * ----------------------
+ */
+typedef struct MultiInsertStmt
+{
+	NodeTag		type;
+	bool		first;			/* INSERT FIRST, not INSERT ALL? */
+	List	   *branches;		/* list of MultiInsertBranch */
+	Node	   *selectStmt;		/* the source of the rows */
+} MultiInsertStmt;
+
+/* The INTO clauses after a WHEN condition, after ELSE, or without condition */
+typedef struct MultiInsertBranch
+{
+	NodeTag		type;
+	Node	   *condition;		/* condition after WHEN, or NULL */
+	bool		isElse;			/* is this the ELSE clause? */
+	List	   *intoClauses;	/* list of InsertStmt */
+	ParseLoc	location;		/* location of the clause, or -1 */
+} MultiInsertBranch;
 
 /* ----------------------
  *		Delete Statement
@@ -2195,6 +2400,8 @@ typedef struct SelectStmt
 	List	   *targetList;		/* the target list (of ResTarget) */
 	List	   *fromClause;		/* the FROM clause */
 	Node	   *whereClause;	/* WHERE qualification */
+	struct ConnectByClause *connectBy;	/* Oracle hierarchical query clause */
+	struct OraPivot *pivot;		/* [UN]PIVOT of Oracle, instead of targetList */
 	List	   *groupClause;	/* GROUP BY clauses */
 	bool		groupDistinct;	/* Is this GROUP BY DISTINCT? */
 	Node	   *havingClause;	/* HAVING conditional-expression */
@@ -2209,6 +2416,8 @@ typedef struct SelectStmt
 	 * analysis to reject that where not valid.
 	 */
 	List	   *valuesLists;	/* untransformed list of expression lists */
+
+	bool	valuesIsrow;	/* values clause is of ROW type */
 
 	/*
 	 * These fields are used in both "leaf" SelectStmts and upper-level
@@ -2229,7 +2438,36 @@ typedef struct SelectStmt
 	struct SelectStmt *larg;	/* left child */
 	struct SelectStmt *rarg;	/* right child */
 	/* Eventually add fields for CORRESPONDING spec here */
+
+	bool		ora_join_op_exists;
 } SelectStmt;
+
+
+/* ----------------------
+ *		START WITH ... CONNECT BY ... ORDER SIBLINGS BY ...
+ *
+ * Used both in raw parse trees and in Queries.  Parse analysis replaces
+ * siblings, a list of SortBy, by siblingClause, a list of SortGroupClause that
+ * refers to siblingTlist.  These sort expressions have a target list of their
+ * own because they are evaluated while the hierarchy is built, before any
+ * other part of the query sees its rows.
+ *
+ * "core" is only set by the planner: see optimizer/plan/connectby.c.
+ * ----------------------
+ */
+typedef struct ConnectByClause
+{
+	NodeTag		type;
+	Node	   *startWith;		/* START WITH condition, or NULL */
+	Node	   *condition;		/* CONNECT BY condition */
+	bool		nocycle;		/* NOCYCLE specified? */
+	List	   *siblings;		/* raw ORDER SIBLINGS BY */
+	List	   *siblingTlist;	/* expressions of ORDER SIBLINGS BY */
+	List	   *siblingClause;	/* a list of SortGroupClause's */
+	/* does this Query do nothing but build the hierarchy? */
+	bool		core pg_node_attr(query_jumble_ignore);
+	ParseLoc	location;		/* token location, or -1 if unknown */
+} ConnectByClause;
 
 
 /* ----------------------
@@ -2295,6 +2533,7 @@ typedef struct PLAssignStmt
 	NodeTag		type;
 
 	char	   *name;			/* initial column name */
+	char	   *bindname;		/* the same as written, if it was a :name */
 	List	   *indirection;	/* subscripts and field names, if any */
 	int			nnames;			/* number of names to use in ColumnRef */
 	SelectStmt *val;			/* the PL/pgSQL expression to assign */
@@ -2377,6 +2616,11 @@ typedef enum ObjectType
 	OBJECT_TYPE,
 	OBJECT_USER_MAPPING,
 	OBJECT_VIEW,
+	OBJECT_PACKAGE,
+	OBJECT_PACKAGE_BODY,
+	OBJECT_SYNONYM,				/* private synonym */
+	OBJECT_PUBLIC_SYNONYM,
+	OBJECT_CONTEXT,				/* application context */
 } ObjectType;
 
 /* ----------------------
@@ -2449,6 +2693,9 @@ typedef enum AlterTableType
 	AT_SetLogged,				/* SET LOGGED */
 	AT_SetUnLogged,				/* SET UNLOGGED */
 	AT_DropOids,				/* SET WITHOUT OIDS */
+	AT_AddRowids,				/* SET WITH ROWID */
+	AT_AddRowidsRecurse,		/* internal to commands/tablecmds.c */
+	AT_DropRowids,				/* SET WITHOUT ROWID */
 	AT_SetAccessMethod,			/* SET ACCESS METHOD */
 	AT_SetTableSpace,			/* SET TABLESPACE */
 	AT_SetRelOptions,			/* SET (...) -- AM specific parameters */
@@ -2479,10 +2726,15 @@ typedef enum AlterTableType
 	AT_AttachPartition,			/* ATTACH PARTITION */
 	AT_DetachPartition,			/* DETACH PARTITION */
 	AT_DetachPartitionFinalize, /* DETACH PARTITION FINALIZE */
+	AT_SplitPartition,			/* SPLIT PARTITION, in Oracle mode */
+	AT_MergePartitions,			/* MERGE PARTITIONS, in Oracle mode */
 	AT_AddIdentity,				/* ADD IDENTITY */
 	AT_SetIdentity,				/* SET identity column options */
 	AT_DropIdentity,			/* DROP IDENTITY */
 	AT_ReAddStatistics,			/* internal to commands/tablecmds.c */
+	AT_DropInvisible,			/* alter column drop invisible */
+	AT_SetInvisible,			/* alter column set invisible */
+	AT_ForceViewCompile			/* compile force view */
 } AlterTableType;
 
 typedef struct AlterTableCmd	/* one subcommand of an ALTER TABLE */
@@ -2499,6 +2751,7 @@ typedef struct AlterTableCmd	/* one subcommand of an ALTER TABLE */
 	DropBehavior behavior;		/* RESTRICT or CASCADE for DROP cases */
 	bool		missing_ok;		/* skip error if missing? */
 	bool		recurse;		/* exec-time recursion */
+	bool        is_rowid;
 } AlterTableCmd;
 
 /* Ad-hoc node for AT_AlterConstraint */
@@ -2513,6 +2766,10 @@ typedef struct ATAlterConstraint
 	bool		initdeferred;	/* INITIALLY DEFERRED? */
 	bool		alterInheritability;	/* changing inheritability properties */
 	bool		noinherit;
+	bool		ora_state;		/* ENABLE or DISABLE of Oracle? */
+	bool		skip_validation;	/* ENABLE NOVALIDATE? */
+	List	   *ora_keys;		/* without a name: columns of the unique
+								 * constraint, or NIL for the primary key */
 } ATAlterConstraint;
 
 /* Ad-hoc node for AT_ReplicaIdentity */
@@ -2629,6 +2886,7 @@ typedef struct AccessPriv
 	NodeTag		type;
 	char	   *priv_name;		/* string name of privilege */
 	List	   *cols;			/* list of String */
+	bool		is_system;		/* system privilege of Oracle? */
 } AccessPriv;
 
 /* ----------------------
@@ -2649,6 +2907,7 @@ typedef struct GrantRoleStmt
 	List	   *opt;			/* options e.g. WITH GRANT OPTION */
 	RoleSpec   *grantor;		/* set grantor to other than current role */
 	DropBehavior behavior;		/* drop behavior (for REVOKE) */
+	bool		ora_privileges; /* can have system privileges of Oracle? */
 } GrantRoleStmt;
 
 /* ----------------------
@@ -2764,6 +3023,10 @@ typedef struct CreateStmt
 	char	   *tablespacename; /* table space to use, or NULL */
 	char	   *accessMethod;	/* table access method */
 	bool		if_not_exists;	/* just do nothing if it already exists? */
+	bool		with_rowid_seq;
+	bool		is_object;		/* internal: Oracle object type relation */
+	List	   *nested_tables;	/* columns of NESTED TABLE ... STORE AS */
+	List	   *ora_lob_tablespaces;	/* of LOB (...) STORE AS, names */
 } CreateStmt;
 
 /* ----------
@@ -3128,7 +3391,42 @@ typedef struct CreateTrigStmt
 	bool		deferrable;		/* [NOT] DEFERRABLE */
 	bool		initdeferred;	/* INITIALLY {DEFERRED|IMMEDIATE} */
 	RangeVar   *constrrel;		/* opposite relation, if RI trigger */
+	/* The remaining fields are only used for Oracle triggers with a body */
+	char	   *trigschema;		/* schema given with the name, or NULL */
+	char	   *body;			/* PL/iSQL block, or NULL if funcname is used */
+	bool		disabled;		/* DISABLE was given */
+	ParseLoc	body_location;	/* start of body, or -1 if unknown */
+	/* TRIGGER_TYPE_INLINE and the bits for the sections of a compound trigger */
+	int16		bodytype;
+	List	   *follows;		/* names of triggers (see grammar), or NIL */
+	List	   *precedes;		/* likewise */
 } CreateTrigStmt;
+
+/* ----------------------
+ *		Oracle ALTER TRIGGER and DROP TRIGGER without a table name
+ *
+ * The table is looked up from the trigger name, and then the command is
+ * executed like the equivalent one that names the table.
+ * ----------------------
+ */
+typedef enum OraTrigAction
+{
+	ORA_TRIG_ENABLE,
+	ORA_TRIG_DISABLE,
+	ORA_TRIG_COMPILE,
+	ORA_TRIG_RENAME,
+	ORA_TRIG_DROP
+} OraTrigAction;
+
+typedef struct OraTrigStmt
+{
+	NodeTag		type;
+	OraTrigAction action;
+	List	   *trigname;		/* possibly schema-qualified name */
+	char	   *newname;		/* for ORA_TRIG_RENAME */
+	bool		missing_ok;		/* for ORA_TRIG_DROP: IF EXISTS */
+	DropBehavior behavior;		/* for ORA_TRIG_DROP: RESTRICT or CASCADE */
+} OraTrigStmt;
 
 /* ----------------------
  *		Create EVENT TRIGGER Statement
@@ -3192,6 +3490,7 @@ typedef struct CreateRoleStmt
 	RoleStmtType stmt_type;		/* ROLE/USER/GROUP */
 	char	   *role;			/* role name */
 	List	   *options;		/* List of DefElem nodes */
+	bool		with_schema;	/* Oracle's CREATE USER: make a schema, too */
 } CreateRoleStmt;
 
 typedef struct AlterRoleStmt
@@ -3215,6 +3514,8 @@ typedef struct DropRoleStmt
 	NodeTag		type;
 	List	   *roles;			/* List of roles to remove */
 	bool		missing_ok;		/* skip error if a role is missing? */
+	bool		with_schema;	/* Oracle's DROP USER: drop its schema, too */
+	DropBehavior behavior;		/* what to do with objects in the schema */
 } DropRoleStmt;
 
 /* ----------------------
@@ -3230,6 +3531,8 @@ typedef struct CreateSeqStmt
 	Oid			ownerId;		/* ID of owner, or InvalidOid for default */
 	bool		for_identity;
 	bool		if_not_exists;	/* just do nothing if it already exists? */
+	bool		with_rowid;		/* created by create table ... with rowid */
+	char		seq_type;	/* is oracle compatible type or original type */
 } CreateSeqStmt;
 
 typedef struct AlterSeqStmt
@@ -3268,7 +3571,27 @@ typedef struct CreateDomainStmt
 	TypeName   *typeName;		/* the base type */
 	CollateClause *collClause;	/* untransformed COLLATE spec, if any */
 	List	   *constraints;	/* constraints (list of Constraint nodes) */
+	/* for an Oracle collection type, see CreateCollectionTypeStmt: */
+	char		collkind;		/* its kind, or 0 */
+	int			colllimit;		/* limit of a VARRAY, else -1 */
+	bool		collnotnull;	/* elements are NOT NULL */
 } CreateDomainStmt;
+
+/* ----------------------
+ *		Oracle's CREATE [OR REPLACE] TYPE ... AS TABLE OF or AS VARRAY(n) OF
+ * ----------------------
+ */
+typedef struct CreateCollectionTypeStmt
+{
+	NodeTag		type;
+	RangeVar   *typevar;		/* the type to be created */
+	TypeName   *elemType;		/* type of the elements */
+	char		collkind;		/* TYPCOLL_TABLE or TYPCOLL_VARRAY */
+	int			colllimit;		/* limit of a VARRAY, else -1 */
+	bool		collnotnull;	/* elements are NOT NULL */
+	bool		replace;		/* CREATE OR REPLACE */
+	ParseLoc	location;		/* of the limit, or -1 */
+} CreateCollectionTypeStmt;
 
 /* ----------------------
  *		Create Operator Class Statement
@@ -3339,6 +3662,7 @@ typedef struct DropStmt
 	DropBehavior behavior;		/* RESTRICT or CASCADE behavior */
 	bool		missing_ok;		/* skip error if object is missing? */
 	bool		concurrent;		/* drop index concurrently? */
+	bool		cascade_constraints;	/* drop foreign keys to the table? */
 } DropStmt;
 
 /* ----------------------
@@ -3404,6 +3728,8 @@ typedef struct DeclareCursorStmt
 	char	   *portalname;		/* name of the portal (cursor) */
 	int			options;		/* bitmask of options (see above) */
 	Node	   *query;			/* the query (see comments above) */
+	/* the query has references to LOBs, see RawStmt */
+	bool		lob_references pg_node_attr(query_jumble_ignore);
 } DeclareCursorStmt;
 
 /* ----------------------
@@ -3459,6 +3785,8 @@ typedef struct FetchStmt
 	char	   *portalname;
 	/* true if MOVE */
 	bool		ismove;
+	/* show references to LOBs, see RawStmt */
+	bool		lob_references pg_node_attr(query_jumble_ignore);
 
 	/*
 	 * Set when a direction_keyword (e.g., FETCH FORWARD) is used, to
@@ -3486,6 +3814,7 @@ typedef struct IndexStmt
 {
 	NodeTag		type;
 	char	   *idxname;		/* name of new index, or NULL for default */
+	char	   *ora_idxschema;	/* schema in front of the name, or NULL */
 	RangeVar   *relation;		/* relation to build index on */
 	char	   *accessMethod;	/* name of access method (eg. btree) */
 	char	   *tableSpace;		/* tablespace, or NULL for default */
@@ -3510,6 +3839,7 @@ typedef struct IndexStmt
 	bool		initdeferred;	/* is the constraint INITIALLY DEFERRED? */
 	bool		transformed;	/* true when transformIndexStmt is finished */
 	bool		concurrent;		/* should this be a concurrent index build? */
+	bool		online_keyword; /* was ONLINE keyword used (not CONCURRENTLY)? */
 	bool		if_not_exists;	/* just do nothing if index already exists? */
 	bool		reset_default_tblspc;	/* reset default_tablespace prior to
 										 * executing */
@@ -3615,6 +3945,9 @@ typedef struct DoStmt
 {
 	NodeTag		type;
 	List	   *args;			/* List of DefElem nodes */
+	List		*paramsmode;	/* List of parameter mode */
+	List		*paramslen;		/* List of length for parameter datatypes */
+	bool		do_from_call;	/* T if DoStmt is come from CallStmt */
 } DoStmt;
 
 typedef struct InlineCodeBlock
@@ -3626,6 +3959,8 @@ typedef struct InlineCodeBlock
 	Oid			langOid;		/* OID of selected language */
 	bool		langIsTrusted;	/* trusted property of the language */
 	bool		atomic;			/* atomic execution context */
+	bool		do_from_call;
+	ParamListInfo params;		
 } InlineCodeBlock;
 
 /* ----------------------
@@ -3646,6 +3981,8 @@ typedef struct CallStmt
 	FuncExpr   *funcexpr;
 	/* transformed output-argument expressions */
 	List	   *outargs;
+	OraParamRef	*hostvariable;	/* only used for get_parameter_descr() */
+	char	   *callinto;		/* rewrite CALL INTO to a PL assign stmt */
 } CallStmt;
 
 typedef struct CallContext
@@ -3654,6 +3991,7 @@ typedef struct CallContext
 
 	NodeTag		type;
 	bool		atomic;
+	struct ParamListInfoData *params;	/* of the CALL, tells who called */
 } CallContext;
 
 /* ----------------------
@@ -3672,6 +4010,7 @@ typedef struct RenameStmt
 	char	   *newname;		/* the new name */
 	DropBehavior behavior;		/* RESTRICT or CASCADE behavior */
 	bool		missing_ok;		/* skip error if missing? */
+	bool		ora_rename;		/* RENAME a TO b of Oracle? */
 } RenameStmt;
 
 /* ----------------------
@@ -3825,7 +4164,48 @@ typedef struct CompositeTypeStmt
 	NodeTag		type;
 	RangeVar   *typevar;		/* the composite type to be created */
 	List	   *coldeflist;		/* list of ColumnDef nodes */
+	bool		is_object;		/* Oracle CREATE TYPE ... AS OBJECT */
+	bool		replace;		/* Oracle CREATE OR REPLACE TYPE */
+	bool		instantiable;	/* Oracle INSTANTIABLE property */
+	bool		final;			/* Oracle FINAL property */
+	bool		invoker_rights; /* Oracle AUTHID CURRENT_USER */
+	List	   *methods;		/* list of ObjectTypeMethod nodes */
 } CompositeTypeStmt;
+
+typedef enum ObjectTypeMethodKind
+{
+	OBJECT_METHOD_NONE = -1,
+	OBJECT_METHOD_MEMBER_FUNCTION = 0,
+	OBJECT_METHOD_MEMBER_PROCEDURE,
+	OBJECT_METHOD_STATIC_FUNCTION,
+	OBJECT_METHOD_STATIC_PROCEDURE,
+	OBJECT_METHOD_CONSTRUCTOR,
+	OBJECT_METHOD_MAP,
+	OBJECT_METHOD_ORDER
+} ObjectTypeMethodKind;
+
+/* A routine declaration embedded in an Oracle object type specification. */
+typedef struct ObjectTypeMethod
+{
+	NodeTag		type;
+	ObjectTypeMethodKind kind;
+	char	   *name;
+	List	   *parameters;		/* list of FunctionParameter nodes */
+	TypeName   *returnType;		/* NULL for a procedure */
+	bool		deterministic;
+	ParseLoc	location;
+	ParseLoc	end_location;	/* first byte after the declaration */
+	char	   *source;			/* original declaration text */
+} ObjectTypeMethod;
+
+/* CREATE [OR REPLACE] TYPE name BODY AS ... END */
+typedef struct CreateTypeBodyStmt
+{
+	NodeTag		type;
+	bool		replace;
+	List	   *typeName;
+	char	   *body;
+} CreateTypeBodyStmt;
 
 /* ----------------------
  *		Create Type Statement, enum types
@@ -3873,7 +4253,44 @@ typedef enum ViewCheckOption
 	NO_CHECK_OPTION,
 	LOCAL_CHECK_OPTION,
 	CASCADED_CHECK_OPTION,
+	READ_ONLY_OPTION,			/* WITH READ ONLY (Oracle compat); only set
+								 * transiently in grammar actions, never stored
+								 * in ViewStmt.withCheckOption */
 } ViewCheckOption;
+
+/* PIVOT or UNPIVOT of Oracle, in a SelectStmt that has only a FROM item */
+typedef struct OraPivot
+{
+	NodeTag		type;
+	bool		unpivot;
+	bool		include_nulls;	/* UNPIVOT INCLUDE NULLS? */
+	List	   *aggs;			/* PIVOT: aggregates (list of ResTarget) */
+	List	   *measures;		/* UNPIVOT: new columns (list of String) */
+	List	   *names;			/* columns after FOR (list of String) */
+	List	   *items;			/* IN list (list of OraPivotItem) */
+	ParseLoc	location;
+} OraPivot;
+
+/* An item in the IN list of these */
+typedef struct OraPivotItem
+{
+	NodeTag		type;
+	List	   *columns;		/* UNPIVOT: columns (list of String) */
+	Node	   *val;			/* value, or NULL for UNPIVOT without AS */
+	bool		isrow;			/* is val a list of values in parentheses? */
+	char	   *name;			/* PIVOT: alias, or NULL */
+	ParseLoc	location;
+	ParseLoc	end;			/* end of the text of the value */
+} OraPivotItem;
+
+/* subquery as the target of INSERT, UPDATE or DELETE, as in Oracle */
+typedef struct OraInlineView
+{
+	NodeTag		type;
+	Node	   *query;			/* the SELECT query (as a raw parse tree) */
+	ViewCheckOption option;		/* also READ_ONLY_OPTION */
+	ParseLoc	location;
+} OraInlineView;
 
 typedef struct ViewStmt
 {
@@ -3882,8 +4299,11 @@ typedef struct ViewStmt
 	List	   *aliases;		/* target column names */
 	Node	   *query;			/* the SELECT query (as a raw parse tree) */
 	bool		replace;		/* replace an existing view? */
+	bool		force;			/* force view */
+	char	   *stmt_literal;	/* the original text that defines the force view */
 	List	   *options;		/* options from WITH clause */
 	ViewCheckOption withCheckOption;	/* WITH CHECK OPTION */
+	bool		readOnly;		/* WITH READ ONLY (Oracle compat) */
 } ViewStmt;
 
 /* ----------------------
@@ -4075,6 +4495,7 @@ typedef enum DiscardMode
 	DISCARD_PLANS,
 	DISCARD_SEQUENCES,
 	DISCARD_TEMP,
+	DISCARD_PACKAGES,
 } DiscardMode;
 
 typedef struct DiscardStmt
@@ -4128,6 +4549,39 @@ typedef struct ReindexStmt
 	const char *name;			/* name of database to reindex */
 	List	   *params;			/* list of DefElem nodes */
 } ReindexStmt;
+
+/* ----------------------
+ *		Oracle-compatible ALTER INDEX ... REBUILD Statement
+ *
+ * Represents Oracle-compatible ALTER INDEX ... REBUILD syntax.
+ * options is a List of DefElem nodes:
+ *   "online"     -> Boolean true      -- REBUILD ONLINE
+ *   "tablespace" -> String name       -- REBUILD TABLESPACE tbs
+ *   "partition"  -> String name       -- REBUILD PARTITION p
+ *   "parallel"   -> Integer degree    -- REBUILD PARALLEL [N] (0 = auto)
+ *   "noparallel" -> Boolean true      -- REBUILD NOPARALLEL
+ * ----------------------
+ */
+typedef struct OraAlterIndexRebuildStmt
+{
+	NodeTag		type;
+	RangeVar   *relation;		/* index to rebuild */
+	List	   *options;		/* List of DefElem */
+} OraAlterIndexRebuildStmt;
+
+/* ----------------------
+ *		Oracle-compatible ALTER INDEX ... UNUSABLE Statement
+ *
+ * Represents Oracle-compatible ALTER INDEX ... UNUSABLE syntax.  Marks the
+ * index unusable: skipped by the planner and unmaintained by DML until it
+ * is rebuilt via ALTER INDEX ... REBUILD (or plain REINDEX).
+ * ----------------------
+ */
+typedef struct OraAlterIndexUnusableStmt
+{
+	NodeTag		type;
+	RangeVar   *relation;		/* index to mark unusable */
+} OraAlterIndexUnusableStmt;
 
 /* ----------------------
  *		CREATE CONVERSION Statement
@@ -4415,5 +4869,129 @@ typedef struct WaitStmt
 	ParseLoc	lsn_location pg_node_attr(query_jumble_location);
 } WaitStmt;
 
+
+typedef enum AccessorItemUnitKind
+{
+	ACCESSOR_FUNCTION,
+	ACCESSOR_PROCEDURE,
+	ACCESSOR_PACKAGE,
+	ACCESSOR_TRIGGER,
+	ACCESSOR_TYPE,
+	ACCESSOR_UNKNOW
+} AccessorItemUnitKind;
+
+typedef struct AccessorItem
+{
+	NodeTag		type;
+	List		*unitname;			/* qualified name (list of Value strings) */
+	AccessorItemUnitKind unitkind;	/* ACCESSOR_FUNCTION, etc */
+} AccessorItem;
+
+typedef struct AccessibleByClause
+{
+	NodeTag		type;
+	List		*accessors;		/* List of AccessorItem nodes */
+} AccessibleByClause;
+
+/*
+ * support alter a function like:
+ * alter function func editable|noneditable or compile
+ * we don't use the AlterFunctionStmt, because we don't
+ * want to use AlterFunction function, which will modify the
+ * pg_proc catalog table,compile doesn't change the system catalog.
+ * another reason is AlterFunction which should
+ * bring function arguments and find function rely on its
+ * arguments, this struct will not consider function arguments.
+ */
+typedef struct CompileFunctionStmt
+{
+	NodeTag		type;
+	ObjectType	objtype;
+	ObjectWithArgs *func;		/* name and args of function */
+	bool		is_compile;		
+	bool		editable;
+	List		*parameters;
+} CompileFunctionStmt;
+
+typedef struct ColumnRefOrFuncCall
+{
+	NodeTag		type;
+	ColumnRef	*cref;
+	FuncCall	*func;
+} ColumnRefOrFuncCall;
+
+/* ----------------------
+ *		Create Package Statement
+ * ----------------------
+ */
+typedef struct CreatePackageStmt
+{
+	NodeTag		type;
+	bool		replace;		/* T => replace if already exists */
+	List		*pkgname;
+	List		*propers;		/* invok rigth or access by or default collation */
+	bool		editable;		/* EDITIONABLE */
+	char		*pkgsrc;
+} CreatePackageStmt;
+
+typedef enum PackageBodyEdition
+{
+	PACKAGE_BODY_EDITION_INHERIT,
+	PACKAGE_BODY_EDITIONABLE,
+	PACKAGE_BODY_NONEDITIONABLE
+} PackageBodyEdition;
+
+typedef struct CreatePackageBodyStmt
+{
+	NodeTag		type;
+	bool		replace;
+	List		*pkgname;
+	PackageBodyEdition edition;
+	char		*bodysrc;
+} CreatePackageBodyStmt;
+
+typedef enum package_alter_flag
+{
+	alter_editable_flag = 0,
+	alter_compile_all,
+	alter_compile_body,
+	alter_compile_package,
+	alter_compile_specification,
+	alter_compile_parameter
+} package_alter_flag;
+
+typedef struct AlterPackageStmt
+{
+	NodeTag					type;
+	List					*pkgname;
+	package_alter_flag		alter_flag;
+	bool					editable;
+	List					*parameters;
+} AlterPackageStmt;
+
+/* ----------------------
+ *		Create Synonym Statement
+ * ----------------------
+ */
+typedef struct CreateSynonymStmt
+{
+	NodeTag		type;
+	bool		replace;		/* T => replace if already exists */
+	bool		is_public;		/* PUBLIC synonym? */
+	List	   *synonym;		/* name of the synonym (list of String) */
+	List	   *target;			/* name of its target (list of String) */
+} CreateSynonymStmt;
+
+/* ----------------------
+ *		Create Context Statement
+ * ----------------------
+ */
+typedef struct CreateContextStmt
+{
+	NodeTag		type;
+	bool		replace;		/* T => replace if already exists */
+	char	   *name;			/* name of the context */
+	List	   *package;		/* package that may set it (list of String) */
+} CreateContextStmt;
 
 #endif							/* PARSENODES_H */

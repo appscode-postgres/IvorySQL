@@ -48,6 +48,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
  *	  src/backend/executor/execExprInterp.c
@@ -81,6 +82,14 @@
 #include "utils/tuplesort.h"
 #include "utils/typcache.h"
 #include "utils/xml.h"
+#include "commands/proclang.h"
+#include "utils/guc.h"
+#include "utils/ora_compatible.h"
+#include "catalog/pg_proc.h"
+#include "parser/parse_param.h"
+#include "executor/spi.h"
+
+
 
 /*
  * Use computed-goto-based opcode dispatch when computed gotos are available.
@@ -244,6 +253,10 @@ typedef struct ScalarArrayOpExprHashTable
 #define SH_GET_HASH(tb, a) a->hash
 #define SH_DEFINE
 #include "lib/simplehash.h"
+
+/* Begin - ReqID:SRS-SQL-XML */
+ora_updatexml_hook_type ora_updatexml_hook = NULL;
+/* End - ReqID:SRS-SQL-XML */
 
 /*
  * Prepare ExprState for interpreted execution.
@@ -549,6 +562,7 @@ ExecInterpExpr(ExprState *state, ExprContext *econtext, bool *isnull)
 		&&CASE_EEOP_SQLVALUEFUNCTION,
 		&&CASE_EEOP_CURRENTOFEXPR,
 		&&CASE_EEOP_NEXTVALUEEXPR,
+		&&CASE_EEOP_ROWNUM,
 		&&CASE_EEOP_RETURNINGEXPR,
 		&&CASE_EEOP_ARRAYEXPR,
 		&&CASE_EEOP_ARRAYCOERCE,
@@ -602,6 +616,7 @@ ExecInterpExpr(ExprState *state, ExprContext *econtext, bool *isnull)
 		&&CASE_EEOP_AGG_PRESORTED_DISTINCT_MULTI,
 		&&CASE_EEOP_AGG_ORDERED_TRANS_DATUM,
 		&&CASE_EEOP_AGG_ORDERED_TRANS_TUPLE,
+		&&CASE_EEOP_OUT_PARAM_CALLBACK,
 		&&CASE_EEOP_LAST
 	};
 
@@ -1589,6 +1604,18 @@ ExecInterpExpr(ExprState *state, ExprContext *econtext, bool *isnull)
 			EEO_NEXT();
 		}
 
+		EEO_CASE(EEOP_ROWNUM)
+		{
+			/*
+			 * Oracle ROWNUM pseudocolumn: return the current row number.
+			 * The row number is incremented by the executor for each row
+			 * emitted.
+			 */
+			ExecEvalRownum(state, op);
+
+			EEO_NEXT();
+		}
+
 		EEO_CASE(EEOP_RETURNINGEXPR)
 		{
 			/*
@@ -2098,7 +2125,7 @@ ExecInterpExpr(ExprState *state, ExprContext *econtext, bool *isnull)
 		{
 			AggState   *aggstate = castNode(AggState, state->parent);
 			AggStatePerGroup pergroup_allaggs =
-				aggstate->all_pergroups[op->d.agg_plain_pergroup_nullcheck.setoff];
+			aggstate->all_pergroups[op->d.agg_plain_pergroup_nullcheck.setoff];
 
 			if (pergroup_allaggs == NULL)
 				EEO_JUMP(op->d.agg_plain_pergroup_nullcheck.jumpnull);
@@ -2123,7 +2150,7 @@ ExecInterpExpr(ExprState *state, ExprContext *econtext, bool *isnull)
 			AggState   *aggstate = castNode(AggState, state->parent);
 			AggStatePerTrans pertrans = op->d.agg_trans.pertrans;
 			AggStatePerGroup pergroup =
-				&aggstate->all_pergroups[op->d.agg_trans.setoff][op->d.agg_trans.transno];
+			&aggstate->all_pergroups[op->d.agg_trans.setoff][op->d.agg_trans.transno];
 
 			Assert(pertrans->transtypeByVal);
 
@@ -2151,7 +2178,7 @@ ExecInterpExpr(ExprState *state, ExprContext *econtext, bool *isnull)
 			AggState   *aggstate = castNode(AggState, state->parent);
 			AggStatePerTrans pertrans = op->d.agg_trans.pertrans;
 			AggStatePerGroup pergroup =
-				&aggstate->all_pergroups[op->d.agg_trans.setoff][op->d.agg_trans.transno];
+			&aggstate->all_pergroups[op->d.agg_trans.setoff][op->d.agg_trans.transno];
 
 			Assert(pertrans->transtypeByVal);
 
@@ -2169,7 +2196,7 @@ ExecInterpExpr(ExprState *state, ExprContext *econtext, bool *isnull)
 			AggState   *aggstate = castNode(AggState, state->parent);
 			AggStatePerTrans pertrans = op->d.agg_trans.pertrans;
 			AggStatePerGroup pergroup =
-				&aggstate->all_pergroups[op->d.agg_trans.setoff][op->d.agg_trans.transno];
+			&aggstate->all_pergroups[op->d.agg_trans.setoff][op->d.agg_trans.transno];
 
 			Assert(pertrans->transtypeByVal);
 
@@ -2186,7 +2213,7 @@ ExecInterpExpr(ExprState *state, ExprContext *econtext, bool *isnull)
 			AggState   *aggstate = castNode(AggState, state->parent);
 			AggStatePerTrans pertrans = op->d.agg_trans.pertrans;
 			AggStatePerGroup pergroup =
-				&aggstate->all_pergroups[op->d.agg_trans.setoff][op->d.agg_trans.transno];
+			&aggstate->all_pergroups[op->d.agg_trans.setoff][op->d.agg_trans.transno];
 
 			Assert(!pertrans->transtypeByVal);
 
@@ -2207,7 +2234,7 @@ ExecInterpExpr(ExprState *state, ExprContext *econtext, bool *isnull)
 			AggState   *aggstate = castNode(AggState, state->parent);
 			AggStatePerTrans pertrans = op->d.agg_trans.pertrans;
 			AggStatePerGroup pergroup =
-				&aggstate->all_pergroups[op->d.agg_trans.setoff][op->d.agg_trans.transno];
+			&aggstate->all_pergroups[op->d.agg_trans.setoff][op->d.agg_trans.transno];
 
 			Assert(!pertrans->transtypeByVal);
 
@@ -2224,7 +2251,7 @@ ExecInterpExpr(ExprState *state, ExprContext *econtext, bool *isnull)
 			AggState   *aggstate = castNode(AggState, state->parent);
 			AggStatePerTrans pertrans = op->d.agg_trans.pertrans;
 			AggStatePerGroup pergroup =
-				&aggstate->all_pergroups[op->d.agg_trans.setoff][op->d.agg_trans.transno];
+			&aggstate->all_pergroups[op->d.agg_trans.setoff][op->d.agg_trans.transno];
 
 			Assert(!pertrans->transtypeByVal);
 
@@ -2272,6 +2299,13 @@ ExecInterpExpr(ExprState *state, ExprContext *econtext, bool *isnull)
 			/* too complex for an inline implementation */
 			ExecEvalAggOrderedTransTuple(state, op, econtext);
 
+			EEO_NEXT();
+		}
+
+		EEO_CASE(EEOP_OUT_PARAM_CALLBACK)
+		{
+			/* process OUT paramerters value */
+			op->d.out_params.outparam_func(state, op);
 			EEO_NEXT();
 		}
 
@@ -3234,9 +3268,9 @@ ExecEvalSQLValueFunction(ExprState *state, ExprEvalStep *op)
 		case SVFOP_LOCALTIMESTAMP_N:
 			*op->resvalue = TimestampGetDatum(GetSQLLocalTimestamp(svf->typmod));
 			break;
+		case SVFOP_USER:		/* in Oracle mode, this is sys."user"() */
 		case SVFOP_CURRENT_ROLE:
 		case SVFOP_CURRENT_USER:
-		case SVFOP_USER:
 			InitFunctionCallInfoData(*fcinfo, NULL, 0, InvalidOid, NULL, NULL);
 			*op->resvalue = current_user(fcinfo);
 			*op->resnull = fcinfo->isnull;
@@ -3295,10 +3329,32 @@ ExecEvalNextValueExpr(ExprState *state, ExprEvalStep *op)
 		case INT8OID:
 			*op->resvalue = Int64GetDatum(newval);
 			break;
+		case FLOAT4OID:
+			*op->resvalue = Float4GetDatum((float4) newval);
+			break;
+		case FLOAT8OID:
+			*op->resvalue = Float8GetDatum((float8) newval);
+			break;
+		case NUMBEROID:
+			*op->resvalue = NumericGetDatum(int64_to_numeric(newval));
+			break;
 		default:
 			elog(ERROR, "unsupported sequence type %u",
 				 op->d.nextvalueexpr.seqtypid);
 	}
+	*op->resnull = false;
+}
+
+/*
+ * Evaluate Oracle ROWNUM pseudocolumn.
+ *
+ * The plan node determines the number of the row, see ExecProcNodeRownum().
+ * An expression that doesn't belong to a plan has only one row.
+ */
+void
+ExecEvalRownum(ExprState *state, ExprEvalStep *op)
+{
+	*op->resvalue = Int64GetDatum(state->parent ? state->parent->rownum : 1);
 	*op->resnull = false;
 }
 
@@ -3696,6 +3752,10 @@ ExecEvalMinMax(ExprState *state, ExprEvalStep *op)
 	bool	   *nulls = op->d.minmax.nulls;
 	FunctionCallInfo fcinfo = op->d.minmax.fcinfo_data;
 	MinMaxOp	operator = op->d.minmax.op;
+	bool		is_greatest = operator == IS_GREATEST ||
+		operator == IS_ORACLE_GREATEST;
+	bool		null_propagates = operator == IS_ORACLE_GREATEST ||
+		operator == IS_ORACLE_LEAST;
 
 	/* set at initialization */
 	Assert(fcinfo->args[0].isnull == false);
@@ -3706,9 +3766,16 @@ ExecEvalMinMax(ExprState *state, ExprEvalStep *op)
 
 	for (int off = 0; off < op->d.minmax.nelems; off++)
 	{
-		/* ignore NULL inputs */
+		/* Oracle propagates NULL; PostgreSQL ignores NULL inputs. */
 		if (nulls[off])
+		{
+			if (null_propagates)
+			{
+				*op->resnull = true;
+				return;
+			}
 			continue;
+		}
 
 		if (*op->resnull)
 		{
@@ -3729,9 +3796,9 @@ ExecEvalMinMax(ExprState *state, ExprEvalStep *op)
 			if (fcinfo->isnull) /* probably should not happen */
 				continue;
 
-			if (cmpresult > 0 && operator == IS_LEAST)
+			if (cmpresult > 0 && !is_greatest)
 				*op->resvalue = values[off];
-			else if (cmpresult < 0 && operator == IS_GREATEST)
+			else if (cmpresult < 0 && is_greatest)
 				*op->resvalue = values[off];
 		}
 	}
@@ -4719,6 +4786,33 @@ ExecEvalXmlExpr(ExprState *state, ExprEvalStep *op)
 				*op->resnull = false;
 			}
 			break;
+
+		/* Begin - ReqID:SRS-SQL-XML */
+		case IS_UPDATEXML:
+		{
+			Datum	   *argvalue = op->d.xmlexpr.argvalue;
+			List	   *values = NIL;
+
+			if (list_length(xexpr->args) < 3)
+				ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
+						errmsg("invalid number of arguments")));
+
+			for (int i = 0; i < list_length(xexpr->args); i++)
+			{
+				values = lappend(values, DatumGetPointer(argvalue[i]));
+			}
+
+			if (values != NIL)
+			{
+				if (ora_updatexml_hook && compatible_db == ORA_PARSER)
+					*op->resvalue = PointerGetDatum((*ora_updatexml_hook)(values));
+				else
+					*op->resvalue = (Datum) 0;
+				*op->resnull = false;
+			}
+		}
+		break;
+		/* End - ReqID:SRS-SQL-XML */
 
 		default:
 			elog(ERROR, "unrecognized XML operation");

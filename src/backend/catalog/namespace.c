@@ -11,6 +11,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
  *	  src/backend/catalog/namespace.c
@@ -36,16 +37,21 @@
 #include "catalog/pg_opfamily.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_statistic_ext.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_ts_config.h"
 #include "catalog/pg_ts_dict.h"
 #include "catalog/pg_ts_parser.h"
 #include "catalog/pg_ts_template.h"
 #include "catalog/pg_type.h"
+#include "catalog/pg_package.h"
+#include "commands/extension.h"
+#include "commands/packagecmds.h"
 #include "common/hashfn_unstable.h"
 #include "funcapi.h"
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
+#include "parser/parse_package.h"
 #include "storage/ipc.h"
 #include "storage/lmgr.h"
 #include "storage/proc.h"
@@ -57,9 +63,13 @@
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"	/* IvorySQL: SQL PARSER */
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 #include "utils/varlena.h"
+#include "commands/proclang.h"
+#include "utils/guc.h"
+#include "parser/parse_type.h"
 
 
 /*
@@ -154,7 +164,10 @@ static bool baseTempCreationPending = false;
 
 static Oid	namespaceUser = InvalidOid;
 
-/* The above four values are valid only if baseSearchPathValid */
+/* the routine schema (see below) that baseSearchPath was computed for */
+static Oid	namespaceRoutine = InvalidOid;
+
+/* The above five values are valid only if baseSearchPathValid */
 static bool baseSearchPathValid = true;
 
 /*
@@ -168,6 +181,8 @@ typedef struct SearchPathCacheKey
 {
 	const char *searchPath;
 	Oid			roleid;
+	Oid			routineNamespace;	/* or InvalidOid */
+	int			dialect;		/* compatible_db; decides about schema sys */
 } SearchPathCacheKey;
 
 typedef struct SearchPathCacheEntry
@@ -210,6 +225,53 @@ static SubTransactionId myTempNamespaceSubID = InvalidSubTransactionId;
  */
 char	   *namespace_search_path = NULL;
 
+/*
+ * Routine schemas.
+ *
+ * In a PL/iSQL routine with definer's rights, names are looked up in the
+ * schema of the routine, whatever search_path its caller has; see
+ * routineNamespacePath() and EnterRoutineSchema().  We do not change the GUC
+ * variable for that, because a change would have to be undone when the routine
+ * returns.  That would also confine any SET LOCAL in the body to the routine,
+ * and it cannot work across a COMMIT in a procedure.
+ *
+ * The schema only counts as long as search_path is the same as when the
+ * routine was entered.  If a new value is assigned, by a command in the body
+ * or by the SET clause of a function that it calls, then that value is meant
+ * literally.  To notice this, each value that is set gets a number, which the
+ * GUC machinery saves and restores along with the value.  Strings cannot be
+ * compared instead: setting the same value again has to count, too.
+ */
+static RoutineSchemaFrame *currentRoutineSchema = NULL;
+
+/* see GetPackageOwnerChecks() */
+static uint64 packageOwnerChecks = 0;
+static uint64 currentSearchPathId = 0;
+static uint64 lastSearchPathId = 0;
+static bool keepSearchPathId = false;	/* see SetCurrentSchema() */
+
+
+/*
+ * ivorysql.schema_object_owner, see GetNewObjectOwner()
+ *
+ * Besides the value, we need to know who has set it, as this is a parameter
+ * that the caller of a routine with owner's rights must not decide on.  The
+ * GUC machinery saves and restores that along with the value.
+ */
+typedef struct SchemaObjectOwnerExtra
+{
+	bool		is_default;		/* from the server or database settings? */
+	Oid			userid;			/* if not, who has set it? */
+} SchemaObjectOwnerExtra;
+
+int			schema_object_owner = SCHEMA_OBJECT_OWNER_SCHEMA_USER;
+static SchemaObjectOwnerExtra schemaObjectOwnerSetBy = {true, InvalidOid};
+
+/* What the server and database settings say, even if it is overridden */
+static int	schemaObjectOwnerServer = SCHEMA_OBJECT_OWNER_SCHEMA_USER;
+static GucSource schemaObjectOwnerServerSource = PGC_S_DEFAULT;
+static int	schemaObjectOwnerDatabase;
+static GucSource schemaObjectOwnerDatabaseSource = PGC_S_DEFAULT;
 
 /* Local functions */
 static bool RelationIsVisibleExt(Oid relid, bool *is_missing);
@@ -226,6 +288,11 @@ static bool TSDictionaryIsVisibleExt(Oid dictId, bool *is_missing);
 static bool TSTemplateIsVisibleExt(Oid tmplId, bool *is_missing);
 static bool TSConfigIsVisibleExt(Oid cfgid, bool *is_missing);
 static void recomputeNamespacePath(void);
+static FuncCandidateList preferRoutineSchema(const char *funcname,
+											  FuncCandidateList candidates);
+static bool namespaceHasObject(Oid namespaceId, const char *name,
+							   ObjectType objtype);
+static bool number_search_path(void **extra);
 static void AccessTempTableNamespace(bool force);
 static void InitTempTableNamespace(void);
 static void RemoveTempRelations(Oid tempNamespaceId);
@@ -235,7 +302,7 @@ static void InvalidationCallback(Datum arg, SysCacheIdentifier cacheid,
 static bool MatchNamedCall(HeapTuple proctup, int nargs, List *argnames,
 						   bool include_out_arguments, int pronargs,
 						   int **argnumbers, int *fgc_flags);
-
+static Bitmapset  *get_nodefvalargposition(HeapTuple proctup, int pronargs);
 /*
  * Recomputing the namespace path can be costly when done frequently, such as
  * when a function has search_path set in proconfig. Add a search path cache
@@ -261,6 +328,8 @@ spcachekey_hash(SearchPathCacheKey key)
 
 	hs.accum = key.roleid;
 	fasthash_combine(&hs);
+	hs.accum = ((uint64) key.routineNamespace << 32) | (uint32) key.dialect;
+	fasthash_combine(&hs);
 
 	/*
 	 * Combine search path into the hash and save the length for tweaking the
@@ -275,6 +344,8 @@ static inline bool
 spcachekey_equal(SearchPathCacheKey a, SearchPathCacheKey b)
 {
 	return a.roleid == b.roleid &&
+		a.routineNamespace == b.routineNamespace &&
+		a.dialect == b.dialect &&
 		strcmp(a.searchPath, b.searchPath) == 0;
 }
 
@@ -342,21 +413,23 @@ spcache_init(void)
  * present.
  */
 static SearchPathCacheEntry *
-spcache_lookup(const char *searchPath, Oid roleid)
+spcache_lookup(const char *searchPath, Oid roleid, Oid routineNamespace)
 {
+	SearchPathCacheKey cachekey = {
+		.searchPath = searchPath,
+		.roleid = roleid,
+		.routineNamespace = routineNamespace,
+		.dialect = compatible_db
+	};
+
 	if (LastSearchPathCacheEntry &&
-		LastSearchPathCacheEntry->key.roleid == roleid &&
-		strcmp(LastSearchPathCacheEntry->key.searchPath, searchPath) == 0)
+		spcachekey_equal(LastSearchPathCacheEntry->key, cachekey))
 	{
 		return LastSearchPathCacheEntry;
 	}
 	else
 	{
 		SearchPathCacheEntry *entry;
-		SearchPathCacheKey cachekey = {
-			.searchPath = searchPath,
-			.roleid = roleid
-		};
 
 		entry = nsphash_lookup(SearchPathCache, cachekey);
 		if (entry)
@@ -372,21 +445,23 @@ spcache_lookup(const char *searchPath, Oid roleid)
  * key. Caller must ensure that non-key contents are properly initialized.
  */
 static SearchPathCacheEntry *
-spcache_insert(const char *searchPath, Oid roleid)
+spcache_insert(const char *searchPath, Oid roleid, Oid routineNamespace)
 {
+	SearchPathCacheKey cachekey = {
+		.searchPath = searchPath,
+		.roleid = roleid,
+		.routineNamespace = routineNamespace,
+		.dialect = compatible_db
+	};
+
 	if (LastSearchPathCacheEntry &&
-		LastSearchPathCacheEntry->key.roleid == roleid &&
-		strcmp(LastSearchPathCacheEntry->key.searchPath, searchPath) == 0)
+		spcachekey_equal(LastSearchPathCacheEntry->key, cachekey))
 	{
 		return LastSearchPathCacheEntry;
 	}
 	else
 	{
 		SearchPathCacheEntry *entry;
-		SearchPathCacheKey cachekey = {
-			.searchPath = searchPath,
-			.roleid = roleid
-		};
 
 		/*
 		 * searchPath is not saved in SearchPathCacheContext. First perform a
@@ -430,6 +505,11 @@ spcache_insert(const char *searchPath, Oid roleid)
  * for a lock.
  *
  * flags cannot contain both RVR_NOWAIT and RVR_SKIP_LOCKED.
+ *
+ * If flags contains RVR_FOLLOW_SYNONYM and there is no such relation, the
+ * name can be that of a synonym for one (in Oracle mode).  Only commands that
+ * use a relation should ask for this; one that defines, alters or drops it
+ * must be given the real name.
  *
  * Note that if RVR_MISSING_OK and RVR_SKIP_LOCKED are both specified, a
  * return value of InvalidOid could either mean the relation is missing or it
@@ -540,6 +620,10 @@ RangeVarGetRelidExtended(const RangeVar *relation, LOCKMODE lockmode,
 			relId = RelnameGetRelid(relation->relname);
 		}
 
+		if (!OidIsValid(relId) && (flags & RVR_FOLLOW_SYNONYM) != 0)
+			relId = ResolveSynonymRelation(relation->schemaname,
+										   relation->relname, missing_ok);
+
 		/*
 		 * Invoke caller-supplied callback, if any.
 		 *
@@ -628,6 +712,11 @@ RangeVarGetRelidExtended(const RangeVar *relation, LOCKMODE lockmode,
 	{
 		int			elevel = missing_ok ? DEBUG1 : ERROR;
 
+		/* Say so if the name is that of a synonym we don't accept here */
+		if (!missing_ok && (flags & RVR_FOLLOW_SYNONYM) == 0)
+			RejectSynonym(relation->schemaname, relation->relname,
+						  SYNONYM_TARGET_RELATION, false);
+
 		if (relation->schemaname)
 			ereport(elevel,
 					(errcode(ERRCODE_UNDEFINED_TABLE),
@@ -637,7 +726,8 @@ RangeVarGetRelidExtended(const RangeVar *relation, LOCKMODE lockmode,
 			ereport(elevel,
 					(errcode(ERRCODE_UNDEFINED_TABLE),
 					 errmsg("relation \"%s\" does not exist",
-							relation->relname)));
+							relation->relname),
+					 routine_schema_hint(relation->relname, OBJECT_TABLE)));
 	}
 	return relId;
 }
@@ -878,6 +968,143 @@ RangeVarAdjustRelationPersistence(RangeVar *newRelation, Oid nspid)
 }
 
 /*
+ * OraConstructorGetTypid
+ *		Which object or collection type does an unqualified name(...) construct
+ *		a value of, in Oracle mode?
+ *
+ * Returns InvalidOid if the name does not denote such a type.  Otherwise
+ * *pathpos is the position in the search path of the schema where the type,
+ * or a private synonym for it, was found.  As Oracle has one namespace for
+ * types and routines, routines from that position on are hidden by the type.
+ *
+ * If check_routines, a routine in an earlier schema hides the type, whatever
+ * its arguments are.  Built-in functions don't, for a type can have the name
+ * of one that Oracle does not have.
+ */
+Oid
+OraConstructorGetTypid(const char *name, bool check_routines, int *pathpos)
+{
+	Oid			typid;
+	Oid			namespaceId = InvalidOid;
+	HeapTuple	tuple;
+	bool		found;
+
+	*pathpos = 0;
+	if (compatible_db != ORA_PARSER)
+		return InvalidOid;
+
+	typid = TypenameGetTypidExtended(name, false);
+	if (!OidIsValid(typid))
+	{
+		SynonymTarget target;
+		Oid			synonymOid = SynnameGetSynid(name);
+
+		if (ResolveSynonym(NULL, name, SYNONYM_TARGET_TYPE, true,
+						   &target) != SYNONYM_RESOLVED)
+			return InvalidOid;
+		typid = target.objectId;
+
+		/* A public synonym comes after all schemas */
+		if (OidIsValid(synonymOid))
+		{
+			tuple = SearchSysCache1(SYNONYMOID, ObjectIdGetDatum(synonymOid));
+			if (!HeapTupleIsValid(tuple))
+				elog(ERROR, "cache lookup failed for synonym %u", synonymOid);
+			namespaceId = ((Form_pg_synonym) GETSTRUCT(tuple))->synnamespace;
+			ReleaseSysCache(tuple);
+		}
+		found = false;
+	}
+	else
+		found = true;
+
+	tuple = SearchSysCache1(TYPEOID, ObjectIdGetDatum(typid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for type %u", typid);
+	if (found)
+		namespaceId = ((Form_pg_type) GETSTRUCT(tuple))->typnamespace;
+	found = ((Form_pg_type) GETSTRUCT(tuple))->typisdefined &&
+		(((Form_pg_type) GETSTRUCT(tuple))->typisobject ||
+		 ((Form_pg_type) GETSTRUCT(tuple))->typcollkind != TYPCOLL_NONE);
+	ReleaseSysCache(tuple);
+	if (!found)
+		return InvalidOid;
+
+	recomputeNamespacePath();
+	foreach_oid(nsp, activeSearchPath)
+	{
+		if (nsp == namespaceId)
+			break;
+		(*pathpos)++;
+	}
+
+	if (check_routines)
+	{
+		CatCList   *routines;
+
+		routines = SearchSysCacheList1(PROCNAMEARGSNSP, CStringGetDatum(name));
+		for (int i = 0; i < routines->n_members && OidIsValid(typid); i++)
+		{
+			Oid			procnsp;
+			int			pos = 0;
+
+			procnsp = ((Form_pg_proc) GETSTRUCT(&routines->members[i]->tuple))->pronamespace;
+			if (procnsp == myTempNamespace ||
+				procnsp == PG_CATALOG_NAMESPACE || procnsp == PG_SYS_NAMESPACE)
+				continue;
+			foreach_oid(nsp, activeSearchPath)
+			{
+				if (pos++ >= *pathpos)
+					break;
+				if (nsp == procnsp)
+				{
+					typid = InvalidOid;
+					break;
+				}
+			}
+		}
+		ReleaseSysCacheList(routines);
+	}
+
+	return typid;
+}
+
+/*
+ * SynonymHidesObject
+ *		Does a synonym take precedence over an object in this schema?
+ *
+ * Synonyms are tried after all schemas in the search path, with two exceptions.
+ *
+ * In a routine that uses its own schema, a synonym in there is as good as an
+ * object.  An object that somebody puts into the schema public, for whatever
+ * reason, must not replace it.
+ *
+ * pg_temp at the end of search_path means that temporary objects come last, so
+ * that nobody can use one to replace an object that a security definer function
+ * refers to.  That has to include the objects that it refers to by a synonym.
+ */
+static bool
+SynonymHidesObject(const char *name, Oid namespaceId)
+{
+	Oid			routineNamespace;
+
+	if (compatible_db != ORA_PARSER)
+		return false;
+
+	if (namespaceId == myTempNamespace &&
+		namespaceId == llast_oid(activeSearchPath))
+		return SynonymExists(name);
+
+	routineNamespace = GetRoutineSchema();
+	return OidIsValid(routineNamespace) &&
+		namespaceId != routineNamespace &&
+		namespaceId != PG_CATALOG_NAMESPACE &&
+		namespaceId != PG_SYS_NAMESPACE &&
+		SearchSysCacheExists2(SYNONYMNAMENSP, CStringGetDatum(name),
+							  ObjectIdGetDatum(routineNamespace));
+}
+
+/*
  * RelnameGetRelid
  *		Try to resolve an unqualified relation name.
  *		Returns OID if relation found in search path, else InvalidOid.
@@ -896,13 +1123,143 @@ RelnameGetRelid(const char *relname)
 
 		relid = get_relname_relid(relname, namespaceId);
 		if (OidIsValid(relid))
-			return relid;
+			return SynonymHidesObject(relname, namespaceId) ?
+				InvalidOid : relid;
 	}
 
 	/* Not found in path */
 	return InvalidOid;
 }
 
+/*
+ * like RelnameGetRelid
+ * we get package oid according to its name
+ *
+ * As for functions, a package in the temp namespace is only found by its
+ * qualified name: its routines must not take the place of those that a
+ * security definer function means to call.
+ */
+Oid
+PkgnameGetPkgid(const char *pkgname)
+{
+	Oid 		pkgoid;
+	ListCell   *l;
+
+	recomputeNamespacePath();
+
+	foreach(l, activeSearchPath)
+	{
+		Oid 		namespaceId = lfirst_oid(l);
+
+		if (namespaceId == myTempNamespace)
+			continue;			/* do not look in temp namespace */
+
+		pkgoid = get_package_pkgid(pkgname, namespaceId);
+		if (OidIsValid(pkgoid))
+			return SynonymHidesObject(pkgname, namespaceId) ?
+				InvalidOid : pkgoid;
+	}
+
+	/* Not found in path */
+	return InvalidOid;
+}
+
+
+/*
+ * SynnameGetSynid
+ *		Try to resolve an unqualified name of a private synonym.
+ *		Returns OID if synonym found in search path, else InvalidOid.
+ *
+ * As for relations, the temp namespace is not special here: there are no
+ * synonyms in it.
+ */
+Oid
+SynnameGetSynid(const char *synname)
+{
+	ListCell   *l;
+
+	recomputeNamespacePath();
+
+	foreach(l, activeSearchPath)
+	{
+		Oid			synoid;
+
+		synoid = GetSysCacheOid2(SYNONYMNAMENSP, Anum_pg_synonym_oid,
+								 CStringGetDatum(synname),
+								 ObjectIdGetDatum(lfirst_oid(l)));
+		if (OidIsValid(synoid))
+			return synoid;
+	}
+
+	/* Not found in path */
+	return InvalidOid;
+}
+
+
+/*
+ * like RelationIsVisible,we check package is visible
+ */
+bool
+PackageIsVisible(Oid pkgoid)
+{
+	HeapTuple	pkgtup;
+	Form_pg_package pkgform;
+	Oid 		pkgnamespace;
+	bool		visible;
+
+	pkgtup = SearchSysCache1(PKGOID, ObjectIdGetDatum(pkgoid));
+	if (!HeapTupleIsValid(pkgtup))
+		elog(ERROR, "cache lookup failed for package %u", pkgoid);
+	pkgform = (Form_pg_package) GETSTRUCT(pkgtup);
+
+	recomputeNamespacePath();
+
+	/*
+	 * Quick check: if it ain't in the path at all, it ain't visible. Items in
+	 * the system namespace are surely in the path and so we needn't even do
+	 * list_member_oid() for them.
+	 */
+	pkgnamespace = pkgform->pkgnamespace;
+	if (pkgnamespace != PG_CATALOG_NAMESPACE &&
+		pkgnamespace != PG_SYS_NAMESPACE &&
+		!list_member_oid(activeSearchPath, pkgnamespace))
+		visible = false;
+	else
+	{
+		/*
+		 * If it is in the path, it might still not be visible; it could be
+		 * hidden by another relation of the same name earlier in the path. So
+		 * we must do a slow check for conflicting relations.
+		 */
+		char	   *pkgname = NameStr(pkgform->pkgname);
+		ListCell   *l;
+
+		visible = false;
+		foreach(l, activeSearchPath)
+		{
+			Oid 		namespaceId = lfirst_oid(l);
+
+			if (namespaceId == myTempNamespace)
+				continue;		/* PkgnameGetPkgid ignores it */
+
+			if (namespaceId == pkgnamespace)
+			{
+				/* Found it first in path */
+				visible = true;
+				break;
+			}
+			if (OidIsValid(get_package_pkgid(pkgname, namespaceId)))
+			{
+				/* Found something else first in path */
+				break;
+			}
+		}
+	}
+
+	ReleaseSysCache(pkgtup);
+
+	return visible;
+}
 
 /*
  * RelationIsVisible
@@ -1024,7 +1381,8 @@ TypenameGetTypidExtended(const char *typname, bool temp_ok)
 								PointerGetDatum(typname),
 								ObjectIdGetDatum(namespaceId));
 		if (OidIsValid(typid))
-			return typid;
+			return SynonymHidesObject(typname, namespaceId) ?
+				InvalidOid : typid;
 	}
 
 	/* Not found in path */
@@ -1251,6 +1609,8 @@ FuncnameGetCandidates(List *names, int nargs, List *argnames,
 		int		   *argnumbers = NULL;
 		FuncCandidateList newResult;
 
+		char		**argtypenames = NULL;
+
 		*fgc_flags |= FGC_NAME_EXISTS;	/* the name is present in pg_proc */
 
 		if (OidIsValid(namespaceId))
@@ -1279,6 +1639,12 @@ FuncnameGetCandidates(List *names, int nargs, List *argnames,
 		}
 
 		*fgc_flags |= FGC_NAME_VISIBLE; /* routine is in the right schema */
+
+		if (ORA_PARSER == compatible_db && 
+			LANG_PLISQL_OID == procform->prolang)
+		{
+			include_out_arguments = true;
+		}
 
 		/*
 		 * If we are asked to match to OUT arguments, then use the
@@ -1388,9 +1754,40 @@ FuncnameGetCandidates(List *names, int nargs, List *argnames,
 			 */
 			if (pronargs > nargs && expand_defaults)
 			{
-				/* Ignore if not enough default expressions */
-				if (nargs + procform->pronargdefaults < pronargs)
-					continue;
+				if (compatible_db == PG_PARSER)
+				{
+					/* Ignore if no enough default expressions */
+					if (nargs + procform->pronargdefaults < pronargs)
+						continue;
+				}
+				else
+				{
+					Bitmapset  *nodefvalargposition;
+					bool is_have_nondefarg = false;
+					int pp;
+
+					nodefvalargposition = get_nodefvalargposition(proctup, pronargs);
+					if (nargs + procform->pronargdefaults < pronargs)
+						is_have_nondefarg = true;
+
+					/*
+					 * For parameters that have default values, if they are not continuous 
+					 * and in the last case, check which parameter has no default value
+					 */
+					for (pp = nargs; is_have_nondefarg != true && pp < pronargs; ++pp)
+					{
+						if (bms_is_member(pp, nodefvalargposition))
+							is_have_nondefarg = true;
+					}
+
+					if (is_have_nondefarg)
+					{
+						bms_free(nodefvalargposition);
+						continue;
+					}
+
+				}
+
 				use_defaults = true;
 				any_special = true;
 			}
@@ -1420,17 +1817,130 @@ FuncnameGetCandidates(List *names, int nargs, List *argnames,
 		newResult->nominalnargs = pronargs;
 		newResult->nargs = effective_nargs;
 		newResult->argnumbers = argnumbers;
+
+		/*
+		 * Maybe an argtype from a package.  If the caller doesn't look for
+		 * certain arguments, don't compile the package: this has to work even
+		 * if something that the package needs is missing, so that the routine
+		 * can be dropped.
+		 */
+		if (ORA_PARSER == compatible_db && nargs >= 0)
+		{
+			Datum protypenames;
+			bool	isNull;
+			Datum	   *elems;
+			int			nelems;
+
+			protypenames = SysCacheGetAttr(PROCNAMEARGSNSP, proctup,
+										Anum_pg_proc_protypenames,
+										&isNull);
+			if (!isNull)
+			{
+				deconstruct_array(DatumGetArrayTypeP(protypenames),
+									TEXTOID, -1, false, 'i',
+									&elems, NULL, &nelems);
+				argtypenames = (char **) palloc(sizeof(char *) * nelems);
+				for (int j = 0; j < nelems; j++)
+					argtypenames[j] = TextDatumGetCString(elems[j]);
+			}
+		}
+
 		if (argnumbers)
 		{
 			/* Re-order the argument types into call's logical order */
 			for (int j = 0; j < pronargs; j++)
+			{
 				newResult->args[j] = proargtypes[argnumbers[j]];
+
+				if (argtypenames != NULL && strcmp(argtypenames[argnumbers[j]], "") != 0)
+				{
+					TypeName	*tname;
+					PkgType *pkgtype;
+
+					tname = (TypeName *) stringToNode(argtypenames[argnumbers[j]]);
+
+					pkgtype = LookupPkgTypeByTypename(tname, false);
+					if (pkgtype != NULL)
+					{
+						newResult->args[j] = pkgtype->basetypid;
+						pfree(pkgtype);
+					}
+					else
+					{
+						Type	typtup;
+
+						typtup = LookupOraTypeName(NULL, tname, NULL, false);
+
+						if (typtup)
+						{
+							if (!((Form_pg_type) GETSTRUCT(typtup))->typisdefined)
+								ereport(NOTICE,
+									(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+									 errmsg("argument type %s is invalid",
+										TypeNameToString(tname))));
+
+							newResult->args[j] = typeTypeId(typtup);
+							ReleaseSysCache(typtup);
+						}
+					}
+
+					pfree(tname);
+				}
+			}
 		}
 		else
 		{
 			/* Simple positional case, just copy proargtypes as-is */
-			memcpy(newResult->args, proargtypes, pronargs * sizeof(Oid));
+			if (argtypenames != NULL)
+			{
+				int j;
+
+				for (j = 0; j < pronargs; j++)
+				{
+					newResult->args[j] = proargtypes[j];
+
+					if (strcmp(argtypenames[j], "") != 0)
+					{
+						TypeName	*tname;
+						PkgType *pkgtype;
+
+						tname = (TypeName *) stringToNode(argtypenames[j]);
+
+						pkgtype = LookupPkgTypeByTypename(tname, false);
+						if (pkgtype != NULL)
+						{
+							newResult->args[j] = pkgtype->basetypid;
+							pfree(pkgtype);
+						}
+						else
+						{
+							Type	typtup;
+
+							typtup = LookupOraTypeName(NULL, tname, NULL, true);
+
+							if (typtup)
+							{
+								if (!((Form_pg_type) GETSTRUCT(typtup))->typisdefined)
+									ereport(NOTICE,
+										(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+										 errmsg("argument type %s is invalid",
+											TypeNameToString(tname))));
+
+								newResult->args[j] = typeTypeId(typtup);
+								ReleaseSysCache(typtup);
+							}
+						}
+
+						pfree(tname);
+					}
+				}
+			}
+			else
+				memcpy(newResult->args, proargtypes, pronargs * sizeof(Oid));
 		}
+		if (argtypenames != NULL)
+			pfree(argtypenames);
+
 		if (variadic)
 		{
 			newResult->nvargs = effective_nargs - pronargs + 1;
@@ -1588,7 +2098,57 @@ FuncnameGetCandidates(List *names, int nargs, List *argnames,
 
 	ReleaseSysCacheList(catlist);
 
+	if (!OidIsValid(namespaceId) && resultList != NULL &&
+		OidIsValid(GetRoutineSchema()))
+		resultList = preferRoutineSchema(funcname, resultList);
+
 	return resultList;
+}
+
+/*
+ * preferRoutineSchema
+ *		If the schema of the running routine has a function that could be
+ *		meant, or a synonym, forget those in the schemas after it.
+ *
+ * As in Oracle, a function in the schema hides those of the same name that are
+ * outside, even if the argument types of these are a better match.
+ */
+static FuncCandidateList
+preferRoutineSchema(const char *funcname, FuncCandidateList candidates)
+{
+	FuncCandidateList *link;
+	Oid			schema = GetRoutineSchema();
+	int			schemapos = 0;
+	bool		found = false;
+
+	foreach_oid(nsp, activeSearchPath)
+	{
+		if (nsp == schema)
+			break;
+		schemapos++;
+	}
+
+	for (FuncCandidateList cand = candidates; cand; cand = cand->next)
+	{
+		if (cand->pathpos == schemapos)
+			found = true;
+	}
+	if (!found &&
+		!(compatible_db == ORA_PARSER &&
+		  SearchSysCacheExists2(SYNONYMNAMENSP, CStringGetDatum(funcname),
+								ObjectIdGetDatum(schema))))
+		return candidates;
+
+	link = &candidates;
+	while (*link != NULL)
+	{
+		if ((*link)->pathpos > schemapos)
+			*link = (*link)->next;
+		else
+			link = &(*link)->next;
+	}
+
+	return candidates;
 }
 
 /*
@@ -3613,7 +4173,8 @@ get_namespace_oid(const char *nspname, bool missing_ok)
 	if (!OidIsValid(oid) && !missing_ok)
 		ereport(ERROR,
 				(errcode(ERRCODE_UNDEFINED_SCHEMA),
-				 errmsg("schema \"%s\" does not exist", nspname)));
+				 errmsg("schema \"%s\" does not exist", nspname),
+				 routine_schema_hint(nspname, OBJECT_PACKAGE)));
 
 	return oid;
 }
@@ -3939,8 +4500,39 @@ GetSearchPathMatcher(MemoryContext context)
 			result->addTemp = true;
 		else
 		{
-			Assert(linitial_oid(schemas) == PG_CATALOG_NAMESPACE);
-			result->addCatalog = true;
+			if (PG_PARSER == compatible_db)
+			{
+				Assert(linitial_oid(schemas) == PG_CATALOG_NAMESPACE);
+				result->addCatalog = true;
+
+			}
+			else if (ORA_PARSER == compatible_db)
+			{
+				/*
+				 * When the search_path is specified by the user, and the pg_catalog namespace is
+				 * behind some user defined namespace, then the pg_catalog namespace isn't close to
+				 * the sys namespace. For example, "SET search_path = sch,pg_catalog", then the
+				 * schemas is the oid of sys namespace, the oid of the sch namespace, and the oid
+				 * of the pg_catalog namespace. So, before reaching the activeCreationNamespace, check
+				 * then sys namespace and the pg_catalog namespace respectively.
+				 */
+				if (!IsNormalProcessingMode())
+				{
+					Assert(linitial_oid(schemas) == PG_CATALOG_NAMESPACE);
+					result->addCatalog = true;
+				}
+				else
+				{
+					if (linitial_oid(schemas) == PG_SYS_NAMESPACE)
+					{
+						result->addSys = true;
+					}
+					else if (linitial_oid(schemas) == PG_CATALOG_NAMESPACE)
+					{
+						result->addCatalog = true;
+					}
+				}
+			}
 		}
 		schemas = list_delete_first(schemas);
 	}
@@ -3966,6 +4558,7 @@ CopySearchPathMatcher(SearchPathMatcher *path)
 	result->schemas = list_copy(path->schemas);
 	result->addCatalog = path->addCatalog;
 	result->addTemp = path->addTemp;
+	result->addSys = path->addSys;
 	result->generation = path->generation;
 
 	return result;
@@ -4002,6 +4595,15 @@ SearchPathMatchesCurrentEnvironment(SearchPathMatcher *path)
 		else
 			return false;
 	}
+	/* If path->addSys, next item should be sys; see finalNamespacePath(). */
+	if (path->addSys)
+	{
+		if (lc && lfirst_oid(lc) == PG_SYS_NAMESPACE)
+			lc = lnext(activeSearchPath, lc);
+		else
+			return false;
+	}
+
 	/* If path->addCatalog, next item should be pg_catalog. */
 	if (path->addCatalog)
 	{
@@ -4010,6 +4612,7 @@ SearchPathMatchesCurrentEnvironment(SearchPathMatcher *path)
 		else
 			return false;
 	}
+
 	/* We should now be looking at the activeCreationNamespace. */
 	if (activeCreationNamespace != (lc ? lfirst_oid(lc) : InvalidOid))
 		return false;
@@ -4188,7 +4791,7 @@ preprocessNamespacePath(const char *searchPath, Oid roleid,
 	rawname = pstrdup(searchPath);
 
 	/* Parse string into list of identifiers */
-	if (!SplitIdentifierString(rawname, ',', &namelist))
+	if (!SplitIdentifierStringForSearchPath(rawname, ',', &namelist))
 	{
 		/* syntax error in name list */
 		/* this should not happen if GUC checked check_search_path */
@@ -4221,7 +4824,9 @@ preprocessNamespacePath(const char *searchPath, Oid roleid,
 		 * RENAME.  Until then, PostgreSQL code cannot assume the ability to
 		 * construct a search_path containing an arbitrary object's schema.
 		 */
-		if (strcmp(curname, "$user") == 0)
+		if ((compatible_db == ORA_PARSER && enable_case_switch && 
+		         identifier_case_switch != NORMAL) ?	/* IvorySQL: case-sensitive indentifier support */
+			pg_strcasecmp(curname, "$user") == 0 : strcmp(curname, "$user") == 0)
 		{
 			/* $user --- substitute namespace matching user name, if any */
 			HeapTuple	tuple;
@@ -4265,6 +4870,40 @@ preprocessNamespacePath(const char *searchPath, Oid roleid,
 
 	pfree(rawname);
 	list_free(namelist);
+
+	return oidlist;
+}
+
+/*
+ * Get the list of namespace OIDs for a routine that uses its own schema.
+ *
+ * The caller of the routine must have no influence on it, because the routine
+ * can have more rights than the caller.  So search_path does not count at all.
+ * The schema public is included since extensions are usually there, and only
+ * its owner can create objects in it by default.  The temporary namespace must
+ * come last: the routine finds the temporary tables that it creates, but those
+ * of the caller cannot hide any permanent object.  It also must be mentioned,
+ * or finalNamespacePath() would put it first.
+ *
+ * As with search_path, public is left out without USAGE privilege.  But that
+ * is not checked for the schema of the routine.  The code of a package runs
+ * with the privileges of the caller, and ignoring the schema would silently
+ * make the names in it refer to something else.  The objects have privileges
+ * of their own.
+ */
+static List *
+routineNamespacePath(Oid routineNamespace, Oid roleid)
+{
+	List	   *oidlist = list_make1_oid(routineNamespace);
+	Oid			publicNamespace = get_namespace_oid("public", true);
+
+	if (OidIsValid(publicNamespace) &&
+		object_aclcheck(NamespaceRelationId, publicNamespace, roleid,
+						ACL_USAGE) == ACLCHECK_OK)
+		oidlist = lappend_oid(oidlist, publicNamespace);
+
+	if (OidIsValid(myTempNamespace))
+		oidlist = lappend_oid(oidlist, myTempNamespace);
 
 	return oidlist;
 }
@@ -4314,6 +4953,12 @@ finalNamespacePath(List *oidlist, Oid *firstNS)
 	if (!list_member_oid(finalPath, PG_CATALOG_NAMESPACE))
 		finalPath = lcons_oid(PG_CATALOG_NAMESPACE, finalPath);
 
+	if (IsNormalProcessingMode() && ORA_PARSER == compatible_db)
+	{
+		if (!list_member_oid(finalPath, PG_SYS_NAMESPACE))
+			finalPath = lcons_oid(PG_SYS_NAMESPACE, finalPath);
+	}
+
 	if (OidIsValid(myTempNamespace) &&
 		!list_member_oid(finalPath, myTempNamespace))
 		finalPath = lcons_oid(myTempNamespace, finalPath);
@@ -4326,14 +4971,18 @@ finalNamespacePath(List *oidlist, Oid *firstNS)
  * it. The returned entry is valid only until the next call to this function.
  */
 static const SearchPathCacheEntry *
-cachedNamespacePath(const char *searchPath, Oid roleid)
+cachedNamespacePath(const char *searchPath, Oid roleid, Oid routineNamespace)
 {
 	MemoryContext oldcxt;
 	SearchPathCacheEntry *entry;
 
 	spcache_init();
 
-	entry = spcache_insert(searchPath, roleid);
+	/* In a routine that uses its own schema, search_path doesn't matter. */
+	if (OidIsValid(routineNamespace))
+		searchPath = "";
+
+	entry = spcache_insert(searchPath, roleid, routineNamespace);
 
 	/*
 	 * An OOM may have resulted in a cache entry with missing 'oidlist' or
@@ -4343,8 +4992,11 @@ cachedNamespacePath(const char *searchPath, Oid roleid)
 	if (entry->oidlist == NIL)
 	{
 		oldcxt = MemoryContextSwitchTo(SearchPathCacheContext);
-		entry->oidlist = preprocessNamespacePath(searchPath, roleid,
-												 &entry->temp_missing);
+		if (OidIsValid(routineNamespace))
+			entry->oidlist = routineNamespacePath(routineNamespace, roleid);
+		else
+			entry->oidlist = preprocessNamespacePath(searchPath, roleid,
+													 &entry->temp_missing);
 		MemoryContextSwitchTo(oldcxt);
 	}
 
@@ -4355,7 +5007,7 @@ cachedNamespacePath(const char *searchPath, Oid roleid)
 	 * checks).
 	 */
 	if (entry->finalPath == NIL || object_access_hook ||
-		entry->forceRecompute)
+		entry->forceRecompute || baseSearchPathValid == false)
 	{
 		list_free(entry->finalPath);
 		entry->finalPath = NIL;
@@ -4378,20 +5030,509 @@ cachedNamespacePath(const char *searchPath, Oid roleid)
 }
 
 /*
+ * GetRoutineSchema - get the schema of the running routine if names are looked
+ * up there instead of in search_path, or InvalidOid.
+ */
+Oid
+GetRoutineSchema(void)
+{
+	if (currentRoutineSchema != NULL &&
+		currentRoutineSchema->searchPathId == currentSearchPathId)
+		return currentRoutineSchema->namespaceId;
+	return InvalidOid;
+}
+
+/*
+ * schema_has_object
+ *		Is there something in the schema that a dotted name can denote?
+ *
+ * use tells where the name was found.  A table counts only where a type is
+ * wanted: a call or an expression cannot mean its row type.
+ */
+static bool
+schema_has_object(Oid schema, const char *name, DottedNameUse use)
+{
+	HeapTuple	tuple;
+
+	if (OidIsValid(GetSysCacheOid2(SYNONYMNAMENSP, Anum_pg_synonym_oid,
+								   CStringGetDatum(name),
+								   ObjectIdGetDatum(schema))))
+		return true;
+
+	tuple = SearchSysCache2(TYPENAMENSP, CStringGetDatum(name),
+							ObjectIdGetDatum(schema));
+	if (HeapTupleIsValid(tuple))
+	{
+		Oid			relid = ((Form_pg_type) GETSTRUCT(tuple))->typrelid;
+
+		ReleaseSysCache(tuple);
+		if (use == DOTTED_NAME_TYPE || !OidIsValid(relid) ||
+			get_rel_relkind(relid) == RELKIND_COMPOSITE_TYPE)
+			return true;
+	}
+
+	if (use != DOTTED_NAME_TYPE)
+	{
+		CatCList   *routines;
+		bool		found = false;
+
+		routines = SearchSysCacheList1(PROCNAMEARGSNSP, CStringGetDatum(name));
+		for (int i = 0; i < routines->n_members && !found; i++)
+		{
+			tuple = &routines->members[i]->tuple;
+			found = ((Form_pg_proc) GETSTRUCT(tuple))->pronamespace == schema;
+		}
+		ReleaseSysCacheList(routines);
+		if (found)
+			return true;
+	}
+
+	/* schema.sequence.NEXTVAL */
+	return use == DOTTED_NAME_VALUE &&
+		get_rel_relkind(get_relname_relid(name, schema)) == RELKIND_SEQUENCE;
+}
+
+/*
+ * SchemaHidesPackage
+ *		Does a dotted name refer to the schema that its first part denotes,
+ *		although there is a package of the same name?
+ *
+ * In Oracle a package in the current schema comes before the schema.  Here
+ * the current schema is often one where others can create objects, too: for
+ * most users it is "public".  If that were enough, they could take over the
+ * calls of routines in all other schemas.  So the package comes first only if
+ * it belongs to the current user, which is the owner of the routine within a
+ * routine with owner's rights.  Being a member of the owner or a superuser
+ * doesn't count, as these are the ones to be protected.
+ *
+ * A package that is in the schema of its own name can't be used to take over
+ * something from elsewhere.  It comes second, after the objects in the schema.
+ *
+ * schema.package.name wins over package.variable.field, except in expressions.
+ * The names of types that are kept in the catalogs have that form, and they
+ * must have the same meaning for everybody.
+ */
+bool
+SchemaHidesPackage(const List *names, Oid pkgoid, DottedNameUse use)
+{
+	const char *second = strVal(lsecond(names));
+	Oid			schema = get_namespace_oid(strVal(linitial(names)), true);
+	HeapTuple	tuple;
+	Oid			pkgnamespace;
+	Oid			pkgowner;
+	Oid			current = InvalidOid;
+	Oid			other_package;
+
+	if (!OidIsValid(schema))
+		return false;
+	if (schema == PG_CATALOG_NAMESPACE || schema == PG_SYS_NAMESPACE)
+		return true;
+	other_package = list_length(names) > 2 ?
+		get_package_pkgid(second, schema) : InvalidOid;
+	if (OidIsValid(other_package) &&
+		(use != DOTTED_NAME_VALUE || other_package == pkgoid))
+		return true;
+
+	tuple = SearchSysCache1(PKGOID, ObjectIdGetDatum(pkgoid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for package %u", pkgoid);
+	pkgnamespace = ((Form_pg_package) GETSTRUCT(tuple))->pkgnamespace;
+	pkgowner = ((Form_pg_package) GETSTRUCT(tuple))->pkgowner;
+	ReleaseSysCache(tuple);
+
+	recomputeNamespacePath();
+	foreach_oid(nsp, activeSearchPath)
+	{
+		if (nsp != PG_CATALOG_NAMESPACE && nsp != PG_SYS_NAMESPACE &&
+			nsp != myTempNamespace)
+		{
+			current = nsp;
+			break;
+		}
+	}
+	if (pkgnamespace != current)
+		return true;
+
+	packageOwnerChecks++;
+	if (pkgowner == GetUserId())
+		return false;
+
+	return pkgnamespace != schema || OidIsValid(other_package) ||
+		schema_has_object(schema, second, use);
+}
+
+/*
+ * GetPackageOwnerChecks
+ *		Changes whenever the meaning of a name depended on the current user
+ *
+ * Whoever keeps the outcome of name lookups has to do them again for another
+ * user if this has changed in the meantime.
+ */
+uint64
+GetPackageOwnerChecks(void)
+{
+	return packageOwnerChecks;
+}
+
+/*
+ * EnterRoutineSchema - look up names in the given schema from now on.
+ *
+ * The frame belongs to the caller, who must undo this with
+ * LeaveRoutineSchema(), also after an error.  Until then, or until search_path
+ * is set to something else, the schema is used instead of those in search_path,
+ * also as the one where new objects are created by default.
+ * If it is InvalidOid, just search_path applies.
+ *
+ * This is cheap: the path is only computed when it is needed, and not again
+ * if the same schema is entered next time.
+ */
+void
+EnterRoutineSchema(RoutineSchemaFrame *frame, Oid namespaceId)
+{
+	frame->namespaceId = namespaceId;
+	frame->searchPathId = currentSearchPathId;
+	frame->userid = GetUserId();
+	frame->previous = currentRoutineSchema;
+	currentRoutineSchema = frame;
+}
+
+/*
+ * LeaveRoutineSchema - undo EnterRoutineSchema().
+ */
+void
+LeaveRoutineSchema(RoutineSchemaFrame *frame)
+{
+	Assert(currentRoutineSchema == frame);
+	currentRoutineSchema = frame->previous;
+}
+
+/*
+ * schema_user_owns_objects - is it Oracle's rule that applies to new objects?
+ *
+ * At top level, and in a routine with the rights of the caller, this is up to
+ * the session.  In a routine with owner's rights it is up to the owner: if the
+ * callers could choose, they could make themselves the owner of something that
+ * the routine creates for its owner, or the other way round.  So a value only
+ * counts there if it was set with the rights of that owner, which is the case
+ * for the SET clause of the routine.  Otherwise, a PL/iSQL routine follows the
+ * settings of the server and the database, and a routine in another language
+ * the rule of PostgreSQL.  ivorysql.compatible_mode must not matter either, as
+ * it is also chosen by the caller.
+ */
+static bool
+schema_user_owns_objects(Oid userid)
+{
+	bool		in_plisql = currentRoutineSchema != NULL &&
+		OidIsValid(currentRoutineSchema->namespaceId) &&
+		currentRoutineSchema->userid == userid;
+	int			rule;
+
+	if (!in_plisql && userid == GetOuterUserId())
+	{
+		if (compatible_db != ORA_PARSER)
+			return false;
+		rule = schema_object_owner;
+	}
+	else if (!schemaObjectOwnerSetBy.is_default &&
+			 schemaObjectOwnerSetBy.userid == userid)
+		rule = schema_object_owner;
+	else if (!in_plisql)
+		return false;
+	else if (schemaObjectOwnerDatabaseSource != PGC_S_DEFAULT)
+		rule = schemaObjectOwnerDatabase;
+	else
+		rule = schemaObjectOwnerServer;
+
+	return rule == SCHEMA_OBJECT_OWNER_SCHEMA_USER;
+}
+
+/*
+ * GetNewObjectOwner - who will own an object that the current user is about to
+ * create in the given schema?
+ *
+ * In Oracle, this is the user whose schema it is.  We follow that for a schema
+ * that has the name of its owner, as those made by CREATE USER.
+ *
+ * This must not be a way to get at the rights of somebody else, by creating a
+ * function or a view, for example.  So the current user must be allowed to act
+ * as the owner anyway: by SET ROLE, and without, because what follows in the
+ * same command may need the ownership.  For anybody else the object belongs to
+ * its creator, even if there is the privilege to create it in this schema.
+ *
+ * The caller checks that privilege.
+ */
+Oid
+GetNewObjectOwner(Oid namespaceId)
+{
+	Oid			userid = GetUserId();
+	Oid			ownerId;
+	HeapTuple	tuple;
+	bool		own_name;
+
+	/*
+	 * Extension scripts and pg_upgrade give the same result whatever the
+	 * settings are.
+	 */
+	if (database_mode != DB_ORACLE || IsBootstrapProcessingMode() ||
+		IsBinaryUpgrade || creating_extension || !OidIsValid(namespaceId))
+		return userid;
+
+	tuple = SearchSysCache1(NAMESPACEOID, ObjectIdGetDatum(namespaceId));
+	if (!HeapTupleIsValid(tuple))
+		return userid;
+	ownerId = ((Form_pg_namespace) GETSTRUCT(tuple))->nspowner;
+	if (ownerId == userid)
+		own_name = false;		/* makes no difference */
+	else
+	{
+		char	   *ownername = GetUserNameFromId(ownerId, true);
+
+		own_name = ownername != NULL &&
+			strcmp(ownername,
+				   NameStr(((Form_pg_namespace) GETSTRUCT(tuple))->nspname)) == 0;
+	}
+	ReleaseSysCache(tuple);
+
+	if (own_name && schema_user_owns_objects(userid) &&
+		has_privs_of_role(userid, ownerId) &&
+		member_can_set_role(userid, ownerId))
+		return ownerId;
+	return userid;
+}
+
+/*
+ * check_hook for ivorysql.schema_object_owner: note where the value is from
+ */
+bool
+check_schema_object_owner(int *newval, void **extra, GucSource source)
+{
+	SchemaObjectOwnerExtra *setby;
+
+	setby = guc_malloc(LOG, sizeof(SchemaObjectOwnerExtra));
+	if (setby == NULL)
+		return false;
+	setby->is_default = source <= PGC_S_DATABASE;
+	setby->userid = InvalidOid;
+
+	/*
+	 * We are also called for a value that doesn't take effect because the
+	 * role or the client has chosen another one.
+	 */
+	if (source <= PGC_S_ARGV)
+	{
+		/* PGC_S_DEFAULT: it was removed from the configuration file */
+		if (source == PGC_S_DEFAULT || source >= schemaObjectOwnerServerSource)
+		{
+			schemaObjectOwnerServer = *newval;
+			schemaObjectOwnerServerSource = source;
+		}
+	}
+	else if (source <= PGC_S_DATABASE)
+	{
+		if (source >= schemaObjectOwnerDatabaseSource)
+		{
+			schemaObjectOwnerDatabase = *newval;
+			schemaObjectOwnerDatabaseSource = source;
+		}
+	}
+	else
+	{
+		int			sec_context;
+
+		GetUserIdAndSecContext(&setby->userid, &sec_context);
+	}
+
+	*extra = setby;
+	return true;
+}
+
+void
+assign_schema_object_owner(int newval, void *extra)
+{
+	if (extra != NULL)
+		schemaObjectOwnerSetBy = *(SchemaObjectOwnerExtra *) extra;
+}
+
+/*
+ * routine_schema_hint - add a hint to an error about a name that was not found
+ * if the reason is that the running routine doesn't use search_path.
+ *
+ * Only the kinds of objects that routines usually refer to are supported.
+ * Nothing is added if the name is not found with search_path either.  That is
+ * examined with the privileges of the caller of the routine, so the hint tells
+ * nothing that the caller couldn't find out.
+ */
+int
+routine_schema_hint(const char *name, ObjectType objtype)
+{
+	List	   *path;
+	bool		found = false;
+
+	if (!OidIsValid(GetRoutineSchema()))
+		return 0;
+
+	/* The cache entry could go away while we look at the catalogs */
+	path = list_copy(cachedNamespacePath(namespace_search_path,
+										 GetOuterUserId(),
+										 InvalidOid)->finalPath);
+	foreach_oid(namespaceId, path)
+	{
+		if (!list_member_oid(activeSearchPath, namespaceId) &&
+			namespaceHasObject(namespaceId, name, objtype))
+		{
+			found = true;
+			break;
+		}
+	}
+	list_free(path);
+
+	if (!found)
+		return 0;
+	return errhint("Names in a routine that has the rights of its owner are looked up in the schema of the routine, not in \"search_path\". Qualify the name, create a synonym, or use AUTHID CURRENT_USER or SET search_path.");
+}
+
+/*
+ * Does the namespace have an object of this name, or a synonym?
+ */
+static bool
+namespaceHasObject(Oid namespaceId, const char *name, ObjectType objtype)
+{
+	CatCList   *catlist;
+	bool		found = false;
+
+	if (compatible_db == ORA_PARSER && objtype != OBJECT_OPERATOR &&
+		SearchSysCacheExists2(SYNONYMNAMENSP, CStringGetDatum(name),
+							  ObjectIdGetDatum(namespaceId)))
+		return true;
+
+	switch (objtype)
+	{
+		case OBJECT_TABLE:
+			return OidIsValid(get_relname_relid(name, namespaceId));
+
+		case OBJECT_TYPE:
+			return SearchSysCacheExists2(TYPENAMENSP, CStringGetDatum(name),
+										 ObjectIdGetDatum(namespaceId));
+
+		case OBJECT_PACKAGE:
+			return OidIsValid(get_package_pkgid(name, namespaceId));
+
+		case OBJECT_FUNCTION:
+			catlist = SearchSysCacheList1(PROCNAMEARGSNSP,
+										  CStringGetDatum(name));
+			for (int i = 0; i < catlist->n_members && !found; i++)
+			{
+				HeapTuple	tup = &catlist->members[i]->tuple;
+
+				found = ((Form_pg_proc) GETSTRUCT(tup))->pronamespace ==
+					namespaceId;
+			}
+			ReleaseSysCacheList(catlist);
+			return found;
+
+		case OBJECT_OPERATOR:
+			catlist = SearchSysCacheList1(OPERNAMENSP, CStringGetDatum(name));
+			for (int i = 0; i < catlist->n_members && !found; i++)
+			{
+				HeapTuple	tup = &catlist->members[i]->tuple;
+
+				found = ((Form_pg_operator) GETSTRUCT(tup))->oprnamespace ==
+					namespaceId;
+			}
+			ReleaseSysCacheList(catlist);
+			return found;
+
+		default:
+			elog(ERROR, "unsupported object type: %d", (int) objtype);
+	}
+
+	return false;				/* keep compiler quiet */
+}
+
+/*
+ * GetSearchPathId - get the number of the value that search_path has.
+ */
+uint64
+GetSearchPathId(void)
+{
+	return currentSearchPathId;
+}
+
+/*
+ * SetCurrentSchema - set search_path for ALTER SESSION SET CURRENT_SCHEMA.
+ *
+ * As in Oracle, this has no effect on the names in routines with owner's
+ * rights that are running, so the value gets the same number as the one before
+ * it.  An abort of the transaction brings back that number, too.
+ */
+void
+SetCurrentSchema(const char *searchPath)
+{
+	Assert(!keepSearchPathId);
+	keepSearchPathId = true;
+	PG_TRY();
+	{
+		SetConfigOption("search_path", searchPath, PGC_USERSET, PGC_S_SESSION);
+	}
+	PG_FINALLY();
+	{
+		keepSearchPathId = false;
+	}
+	PG_END_TRY();
+}
+
+/*
+ * ReplaceSearchPathId - keep the routine schemas across a transaction end.
+ *
+ * COMMIT and ROLLBACK in a procedure can reset search_path to the value it had
+ * before the procedure was called.  For the routines that were entered with
+ * the value numbered oldId that is not a new setting.
+ */
+void
+ReplaceSearchPathId(uint64 oldId)
+{
+	for (RoutineSchemaFrame *frame = currentRoutineSchema;
+		 frame != NULL; frame = frame->previous)
+	{
+		if (frame->searchPathId == oldId)
+			frame->searchPathId = currentSearchPathId;
+	}
+}
+
+/*
+ * SetParallelRoutineSchema - set the routine schema in a parallel worker.
+ *
+ * The worker must have got the search_path of the leader before.
+ */
+void
+SetParallelRoutineSchema(Oid namespaceId)
+{
+	static RoutineSchemaFrame frame;
+
+	Assert(currentRoutineSchema == NULL);
+
+	if (OidIsValid(namespaceId))
+		EnterRoutineSchema(&frame, namespaceId);
+}
+
+/*
  * recomputeNamespacePath - recompute path derived variables if needed.
  */
 static void
 recomputeNamespacePath(void)
 {
 	Oid			roleid = GetUserId();
+	Oid			routineNamespace = GetRoutineSchema();
 	bool		pathChanged;
 	const SearchPathCacheEntry *entry;
 
 	/* Do nothing if path is already valid. */
-	if (baseSearchPathValid && namespaceUser == roleid)
+	if (baseSearchPathValid && namespaceUser == roleid &&
+		namespaceRoutine == routineNamespace)
 		return;
 
-	entry = cachedNamespacePath(namespace_search_path, roleid);
+	entry = cachedNamespacePath(namespace_search_path, roleid,
+								routineNamespace);
 
 	if (baseCreationNamespace == entry->firstNS &&
 		baseTempCreationPending == entry->temp_missing &&
@@ -4421,6 +5562,7 @@ recomputeNamespacePath(void)
 	/* Mark the path valid. */
 	baseSearchPathValid = true;
 	namespaceUser = roleid;
+	namespaceRoutine = routineNamespace;
 
 	/* And make it active. */
 	activeSearchPath = baseSearchPath;
@@ -4491,7 +5633,7 @@ InitTempTableNamespace(void)
 	 * temp table creation request is made by someone with appropriate rights.
 	 */
 	if (object_aclcheck(DatabaseRelationId, MyDatabaseId, GetUserId(),
-						ACL_CREATE_TEMP) != ACLCHECK_OK)
+							 ACL_CREATE_TEMP) != ACLCHECK_OK)
 		ereport(ERROR,
 				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 				 errmsg("permission denied to create temporary tables in database \"%s\"",
@@ -4772,8 +5914,8 @@ check_search_path(char **newval, void **extra, GucSource source)
 
 		roleid = GetUserId();
 
-		if (spcache_lookup(searchPath, roleid) != NULL)
-			return true;
+		if (spcache_lookup(searchPath, roleid, InvalidOid) != NULL)
+			return number_search_path(extra);
 	}
 
 	/*
@@ -4796,8 +5938,23 @@ check_search_path(char **newval, void **extra, GucSource source)
 
 	/* OK to create empty cache entry */
 	if (use_cache)
-		(void) spcache_insert(searchPath, roleid);
+		(void) spcache_insert(searchPath, roleid, InvalidOid);
 
+	return number_search_path(extra);
+}
+
+/*
+ * Number a new value of search_path, for currentSearchPathId.
+ */
+static bool
+number_search_path(void **extra)
+{
+	uint64	   *id = guc_malloc(LOG, sizeof(uint64));
+
+	if (id == NULL)
+		return false;
+	*id = keepSearchPathId ? currentSearchPathId : ++lastSearchPathId;
+	*extra = id;
 	return true;
 }
 
@@ -4818,6 +5975,10 @@ assign_search_path(const char *newval, void *extra)
 	 * recomputation may not be necessary.
 	 */
 	baseSearchPathValid = false;
+
+	/* There is no value if we are called because of ivorysql.compatible_mode */
+	if (extra != NULL)
+		currentSearchPathId = *(uint64 *) extra;
 }
 
 /*
@@ -4995,6 +6156,17 @@ pg_table_is_visible(PG_FUNCTION_ARGS)
 	if (is_missing)
 		PG_RETURN_NULL();
 	PG_RETURN_BOOL(result);
+}
+
+Datum
+pg_package_is_visible(PG_FUNCTION_ARGS)
+{
+	Oid			oid = PG_GETARG_OID(0);
+
+	if (!SearchSysCacheExists1(PKGOID, ObjectIdGetDatum(oid)))
+		PG_RETURN_NULL();
+
+	PG_RETURN_BOOL(PackageIsVisible(oid));
 }
 
 Datum
@@ -5177,4 +6349,50 @@ pg_is_other_temp_schema(PG_FUNCTION_ARGS)
 	Oid			oid = PG_GETARG_OID(0);
 
 	PG_RETURN_BOOL(isOtherTempNamespace(oid));
+}
+
+/*
+ * get_nodefvalargposition
+ * Get position of parameters that have no default value, 
+ * the result is saved in the Bitmap Set type. 
+ * The position of parameters with no default value is set to be 1. 
+ * create function f(num1 int = 5, num2 int = 10, num3 int)
+ * the position of num3 is set to 1
+*/
+static Bitmapset *
+get_nodefvalargposition(HeapTuple proctup, int pronargs)
+{
+	Form_pg_proc procform = (Form_pg_proc)GETSTRUCT(proctup);
+	Bitmapset  *nodefvalargposition;
+	Datum		proargdefaults;
+	char	   *string = NULL;
+	List	   *defaults = NULL;
+	ListCell   *lc = NULL;
+	int	i = 0;
+	bool        isnull;
+
+	proargdefaults = SysCacheGetAttr(PROCOID, proctup,
+						Anum_pg_proc_proargdefaults,
+						&isnull);
+	if (isnull)
+		return NULL;
+
+	string = TextDatumGetCString(proargdefaults);
+	defaults = (List *)stringToNode(string);
+	Assert(IsA(defaults, List));
+	pfree(string);
+
+	i = pronargs - procform->pronargdefaults;
+	nodefvalargposition = NULL;
+	foreach(lc, defaults)
+	{
+		Node *def = (Node*)lfirst(lc);
+		if (IsA(def, NonDefValNode))
+		{
+			nodefvalargposition = bms_add_member(nodefvalargposition, i);
+		}
+
+		i++;
+	}
+	return nodefvalargposition;
 }

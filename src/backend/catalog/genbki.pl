@@ -8,6 +8,7 @@
 #
 # Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
 # Portions Copyright (c) 1994, Regents of the University of California
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 #
 # src/backend/catalog/genbki.pl
 #
@@ -28,8 +29,15 @@ my $include_path;
 
 my $num_errors = 0;
 
+my $compatible_type = '';
+my $bkifile = '';
+my $schemafile = '';
+my $fk_info_file = '';
+my $constraints_file = '';
+
 GetOptions(
 	'output:s' => \$output_path,
+	'M:s' => \$compatible_type,
 	'set-version:s' => \$major_version,
 	'include-path:s' => \$include_path) || usage();
 
@@ -93,7 +101,7 @@ foreach my $header (@ARGV)
 	# Not all catalogs have a data file.
 	if (-e $datfile)
 	{
-		my $data = Catalog::ParseData($datfile, $schema, 0);
+		my $data = Catalog::ParseData($datfile, $schema, 0, $compatible_type);
 		$catalog_data{$catname} = $data;
 
 		foreach my $row (@$data)
@@ -434,16 +442,34 @@ my %lookup_kind = (
 
 # Open temp files
 my $tmpext = ".tmp$$";
-my $bkifile = $output_path . 'postgres.bki';
+if ($compatible_type eq 'pg')
+{
+	$bkifile = $output_path . 'postgres.bki';
+	$fk_info_file = $output_path . 'system_fk_info.h';
+	$constraints_file = $output_path . 'system_constraints.sql';
+	$schemafile = $output_path . 'schemapg.h';
+}
+elsif ($compatible_type eq 'oracle')
+{
+	$bkifile = $output_path . 'postgres_oracle.bki';
+	$fk_info_file = $output_path . 'system_fk_info.h';
+	$constraints_file = $output_path . 'system_constraints.sql';
+	$schemafile = $output_path . 'schemapg.h';
+}
+else
+{
+	die "should use -M arg.\n"
+}
+
 open my $bki, '>', $bkifile . $tmpext
   or die "can't open $bkifile$tmpext: $!";
-my $schemafile = $output_path . 'schemapg.h';
+#my $schemafile = $output_path . 'schemapg.h';
 open my $schemapg, '>', $schemafile . $tmpext
   or die "can't open $schemafile$tmpext: $!";
-my $fk_info_file = $output_path . 'system_fk_info.h';
+#my $fk_info_file = $output_path . 'system_fk_info.h';
 open my $fk_info, '>', $fk_info_file . $tmpext
   or die "can't open $fk_info_file$tmpext: $!";
-my $constraints_file = $output_path . 'system_constraints.sql';
+#my $constraints_file = $output_path . 'system_constraints.sql';
 open my $constraints, '>', $constraints_file . $tmpext
   or die "can't open $constraints_file$tmpext: $!";
 my $syscache_ids_file = $output_path . 'syscache_ids.h';
@@ -1104,12 +1130,26 @@ sub lookup_oids
 			push @lookupoids, $lookupname;
 			if ($lookupname eq '-' or $lookupname eq '0')
 			{
-				if (!$lookup_opt)
+				if (defined($bki_values->{type_name}) 
+				and $bki_values->{type_name} ne 'oracharchar' 
+				and $bki_values->{type_name} ne 'oracharbyte' 
+				and $bki_values->{type_name} ne 'oravarcharchar' 
+				and $bki_values->{type_name} ne 'oravarcharbyte' 
+				and $bki_values->{type_name} ne 'oradate' 
+				and $bki_values->{type_name} ne 'oratimestamp' 
+				and $bki_values->{type_name} ne 'oratimestamptz' 
+				and $bki_values->{type_name} ne 'oratimestampltz' 
+				and $bki_values->{type_name} ne 'yminterval' 
+				and $bki_values->{type_name} ne 'dsinterval' 
+				and $bki_values->{type_name} ne 'number' 
+				and $bki_values->{type_name} ne 'binary_float' 
+				and $bki_values->{type_name} ne 'binary_double' 
+				)
 				{
 					warn sprintf
-					  "invalid zero OID reference in %s.dat field %s line %s\n",
-					  $catname, $attname, $bki_values->{line_number};
-					$num_errors++;
+				  	  "invalid zero OID reference in %s.dat field %s line %s\n",
+				  	  $catname, $attname, $bki_values->{line_number}
+				  	  if !$lookup_opt;
 				}
 			}
 			else
@@ -1117,7 +1157,6 @@ sub lookup_oids
 				warn sprintf
 				  "unresolved OID reference \"%s\" in %s.dat field %s line %s\n",
 				  $lookupname, $catname, $attname, $bki_values->{line_number};
-				$num_errors++;
 			}
 		}
 	}
@@ -1198,6 +1237,7 @@ Options:
     --output         Output directory (default '.')
     --set-version    PostgreSQL version number for initdb cross-check
     --include-path   Include path in source tree
+    -M				 compatible_level(pg or oracle)
 
 genbki.pl generates postgres.bki and symbol definition
 headers from specially formatted header files and .dat

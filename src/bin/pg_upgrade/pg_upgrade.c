@@ -3,6 +3,7 @@
  *
  *	main source file
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *	Copyright (c) 2010-2026, PostgreSQL Global Development Group
  *	src/bin/pg_upgrade/pg_upgrade.c
  */
@@ -74,6 +75,16 @@ ClusterInfo old_cluster,
 			new_cluster;
 OSInfo		os_info;
 
+/*
+ * When we upgrade a cluster initialized to Oracle and connect using as PG mode,
+ * the parser of the database server has been switched to the PG hook, so we should
+ * use the PG port for the upgrade, but the control file of the cluster currently only
+ * identifies the current cluster as Oralce or PG, so we add a '-g' option to upgrade
+ * the PG database in Oracle mode. Due to the variability of the compatible_mode, so,
+ * we cannot automatically check the old cluster and the new cluster are compatibility,
+ * which is currently the responsibility of the caller.
+ */
+bool		pg_cluster_within_oracle_mode = false;
 char	   *output_files[] = {
 	SERVER_LOG_FILE,
 #ifdef WIN32
@@ -659,11 +670,12 @@ create_new_objects(void)
 		snprintf(log_file_name, sizeof(log_file_name), DB_DUMP_LOG_FILE_MASK, old_db->db_oid);
 
 		/*
-		 * postgres database will already exist in the target installation, so
+		 * postgres database and ivorysql database will already exist in the target installation, so
 		 * tell pg_restore to drop and recreate it; otherwise we would fail to
 		 * propagate its database-level properties.
 		 */
-		if (strcmp(old_db->db_name, "postgres") == 0)
+		if (strcmp(old_db->db_name, "postgres") == 0 ||
+			strcmp(old_db->db_name, "ivorysql") == 0)
 			create_opts = "--clean --create";
 		else
 			create_opts = "--create";
@@ -928,6 +940,9 @@ set_frozenxids(bool minmxid_only)
 		prep_status("Setting minmxid counter in new cluster");
 
 	conn_template1 = connectToServer(&new_cluster, "template1");
+
+	PQclear(executeQueryOrDie(conn_template1,
+							  "set ivorysql.identifier_case_switch = normal;"));
 
 	if (!minmxid_only)
 		/* set pg_database.datfrozenxid */

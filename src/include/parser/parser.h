@@ -7,6 +7,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/parser/parser.h
  *
@@ -42,6 +43,10 @@ typedef enum
 	RAW_PARSE_PLPGSQL_ASSIGN1,
 	RAW_PARSE_PLPGSQL_ASSIGN2,
 	RAW_PARSE_PLPGSQL_ASSIGN3,
+	RAW_PARSE_PLISQL_EXPR,
+	RAW_PARSE_PLISQL_ASSIGN1,
+	RAW_PARSE_PLISQL_ASSIGN2,
+	RAW_PARSE_PLISQL_ASSIGN3,
 } RawParseMode;
 
 /* Values for the backslash_quote GUC */
@@ -55,12 +60,21 @@ typedef enum
 /* GUC variable in scan.l */
 extern PGDLLIMPORT int backslash_quote;
 
+/* Hook for plugins to get control in raw_parser() */
+typedef List *(*raw_parser_hook_type) (const char *str, RawParseMode mode);
+extern PGDLLIMPORT raw_parser_hook_type sql_raw_parser;
+extern PGDLLIMPORT raw_parser_hook_type ora_raw_parser;
 
 /* Primary entry point for the raw parsing functions */
 extern List *raw_parser(const char *str, RawParseMode mode);
 
+extern List *standard_raw_parser(const char *str, RawParseMode mode);
+
 /* Utility functions exported by gram.y (perhaps these should be elsewhere) */
 extern List *SystemFuncName(char *name);
 extern TypeName *SystemTypeName(char *name);
+extern List *OracleSystemFuncName(char *name);
+extern TypeName *OracleSystemTypeName(char *name);
+
 
 #endif							/* PARSER_H */

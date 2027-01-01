@@ -1,3 +1,4 @@
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 2022-2026, PostgreSQL Global Development Group
 
 backend_sources += files(
@@ -34,6 +35,8 @@ backend_link_with += static_library('guc-file',
   kwargs: internal_lib_args,
 )
 
-install_data('postgresql.conf.sample',
+install_data(
+ 'postgresql.conf.sample',
+ 'ivorysql.conf.sample',
   install_dir: dir_data,
 )

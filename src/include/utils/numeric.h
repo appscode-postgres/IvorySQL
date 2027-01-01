@@ -5,6 +5,7 @@
  *
  * Original coding 1998, Jan Wieck.  Heavily revised 2003, Tom Lane.
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  * Copyright (c) 1998-2026, PostgreSQL Global Development Group
  *
  * src/include/utils/numeric.h
@@ -103,6 +104,19 @@ extern int32 numeric_int4_safe(Numeric num, Node *escontext);
 extern int64 numeric_int8_safe(Numeric num, Node *escontext);
 extern int32 make_numeric_typmod_safe(int32 precision, int32 scale,
 									  Node *escontext);
+
+extern Numeric numeric_bitand(Numeric arg1, Numeric arg2);
+
+/* for the operators and aggregates of Oracle's NUMBER */
+extern Numeric numeric_div_number(Numeric num1, Numeric num2);
+extern Numeric numeric_agg_avg_number(void *transstate, bool poly);
+extern Numeric numeric_agg_variance_number(void *transstate, bool poly,
+										   bool sample, bool *single);
+
+/* in orderedsetaggs.c, for the aggregates of Oracle's NUMBER */
+extern Datum percentile_cont_number_final(PG_FUNCTION_ARGS);
+extern Datum percentile_cont_datetime_final(PG_FUNCTION_ARGS);
+extern Datum percentile_disc_number_final(PG_FUNCTION_ARGS);
 
 extern Numeric random_numeric(pg_prng_state *state,
 							  Numeric rmin, Numeric rmax);

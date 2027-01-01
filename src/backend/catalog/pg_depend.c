@@ -1143,6 +1143,67 @@ getOwnedSequences(Oid relid)
 }
 
 /*
+ * Get the sequence that numbers the rows of a table WITH ROWID, or InvalidOid.
+ *
+ * It depends on the table as a whole, and has relhasrowid set.  Its name is no
+ * help, because that doesn't follow when the table is renamed.  The dependency
+ * was an auto dependency in older versions.
+ */
+Oid
+getRowIdSequence(Oid relid)
+{
+	Oid			result = InvalidOid;
+	Relation	depRel;
+	ScanKeyData key[3];
+	SysScanDesc scan;
+	HeapTuple	tup;
+
+	depRel = table_open(DependRelationId, AccessShareLock);
+
+	ScanKeyInit(&key[0],
+				Anum_pg_depend_refclassid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(RelationRelationId));
+	ScanKeyInit(&key[1],
+				Anum_pg_depend_refobjid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(relid));
+	ScanKeyInit(&key[2],
+				Anum_pg_depend_refobjsubid,
+				BTEqualStrategyNumber, F_INT4EQ,
+				Int32GetDatum(0));
+
+	scan = systable_beginscan(depRel, DependReferenceIndexId, true,
+							  NULL, 3, key);
+
+	while (!OidIsValid(result) && HeapTupleIsValid(tup = systable_getnext(scan)))
+	{
+		Form_pg_depend deprec = (Form_pg_depend) GETSTRUCT(tup);
+		HeapTuple	classtup;
+
+		if (deprec->classid != RelationRelationId ||
+			!(deprec->deptype == DEPENDENCY_INTERNAL || deprec->deptype == DEPENDENCY_AUTO))
+			continue;
+
+		classtup = SearchSysCache1(RELOID, ObjectIdGetDatum(deprec->objid));
+		if (HeapTupleIsValid(classtup))
+		{
+			Form_pg_class classform = (Form_pg_class) GETSTRUCT(classtup);
+
+			if (classform->relkind == RELKIND_SEQUENCE && classform->relhasrowid)
+				result = deprec->objid;
+			ReleaseSysCache(classtup);
+		}
+	}
+
+	systable_endscan(scan);
+
+	table_close(depRel, AccessShareLock);
+
+	return result;
+}
+
+/*
  * Get owned identity sequence, error if not exactly one.
  */
 Oid

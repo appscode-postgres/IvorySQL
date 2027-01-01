@@ -10,6 +10,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/catalog/pg_attribute.h
  *
@@ -150,6 +151,13 @@ CATALOG(pg_attribute,1249,AttributeRelationId) BKI_BOOTSTRAP BKI_ROWTYPE_OID(75,
 	 */
 	bool		attislocal BKI_DEFAULT(t);
 
+	/*
+	 * This flag specifies whether this column is visible in
+	 * a SELECT *, an INSERT without column list, or not. It is true when
+	 * a column is defined with the INVISIBLE attribute, false otherwise.
+	 */
+	bool		attisinvisible BKI_DEFAULT(f);
+
 	/* Number of times inherited from direct parent relation(s) */
 	int16		attinhcount BKI_DEFAULT(0);
 
@@ -232,6 +240,14 @@ MAKE_SYSCACHE(ATTNUM, pg_attribute_relid_attnum_index, 128);
 
 #define		  ATTRIBUTE_GENERATED_STORED	's'
 #define		  ATTRIBUTE_GENERATED_VIRTUAL	'v'
+
+/* for compatibel oracle identity column */
+/* n=self increasing columns can be inserted and NULL */
+#define		  ATTRIBUTE_IDENTITY_DEFAULT_ON_NULL	'n'
+/* i=self increasing columns cannot be inserted and can only be generated */
+#define		  ATTRIBUTE_ORA_IDENTITY_ALWAYS	'i'
+/* o=self increasing columns can be inserted but cannot be NULL */
+#define		  ATTRIBUTE_ORA_IDENTITY_BY_DEFAULT 'o'
 
 /*
  * Reserved attoptions key used, in the back branches, to store the attribute

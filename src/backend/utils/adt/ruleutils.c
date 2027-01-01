@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -23,6 +24,7 @@
 #include "access/htup_details.h"
 #include "access/relation.h"
 #include "access/table.h"
+#include "access/xact.h"
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_am.h"
 #include "catalog/pg_authid.h"
@@ -37,8 +39,12 @@
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_trigger.h"
 #include "catalog/pg_type.h"
+#include "catalog/pg_package.h"
 #include "commands/defrem.h"
+#include "commands/ora_trigger.h"
 #include "commands/tablespace.h"
+#include "commands/trigger.h"
+#include "commands/view.h"
 #include "common/keywords.h"
 #include "executor/spi.h"
 #include "funcapi.h"
@@ -49,11 +55,13 @@
 #include "nodes/pathnodes.h"
 #include "optimizer/optimizer.h"
 #include "parser/parse_agg.h"
+#include "parser/parse_expr.h"
 #include "parser/parse_func.h"
 #include "parser/parse_oper.h"
 #include "parser/parse_relation.h"
 #include "parser/parser.h"
 #include "parser/parsetree.h"
+#include "parser/parse_type.h"
 #include "rewrite/rewriteHandler.h"
 #include "rewrite/rewriteManip.h"
 #include "rewrite/rewriteSupport.h"
@@ -63,14 +71,22 @@
 #include "utils/guc.h"
 #include "utils/hsearch.h"
 #include "utils/lsyscache.h"
+#include "oracle_parser/ora_parser_hook.h"
+#include "utils/ora_compatible.h"
+#include "utils/packagecache.h"
 #include "utils/partcache.h"
 #include "utils/rel.h"
+#include "utils/resowner.h"
 #include "utils/ruleutils.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
+#include "utils/tuplestore.h"
 #include "utils/typcache.h"
 #include "utils/varlena.h"
 #include "utils/xml.h"
+#include "parser/parse_package.h"
+#include "utils/ora_nls.h"
+#include "utils/ora_number.h"
 
 /* ----------
  * Pretty formatting constants
@@ -330,6 +346,7 @@ typedef void (*rsv_callback) (Node *node, deparse_context *context,
  * Global data
  * ----------
  */
+quote_identifier_hook_type quote_identifier_hook = NULL;
 static SPIPlanPtr plan_getrulebyoid = NULL;
 static const char *const query_getrulebyoid = "SELECT * FROM pg_catalog.pg_rewrite WHERE oid = $1";
 static SPIPlanPtr plan_getviewrule = NULL;
@@ -352,6 +369,8 @@ static char *deparse_expression_pretty(Node *expr, List *dpcontext,
 									   int prettyFlags, int startIndent);
 static char *pg_get_viewdef_worker(Oid viewoid,
 								   int prettyFlags, int wrapColumn);
+static char *get_inline_trigger_body(Oid funcid, char **newname,
+									 char **oldname);
 static char *pg_get_triggerdef_worker(Oid trigid, bool pretty);
 static int	decompile_column_index_array(Datum column_index_array, Oid relId,
 										 bool withPeriod, StringInfo buf);
@@ -463,6 +482,8 @@ static bool isSimpleNode(Node *node, Node *parentNode, int prettyFlags);
 static void appendContextKeyword(deparse_context *context, const char *str,
 								 int indentBefore, int indentAfter, int indentPlus);
 static void removeStringInfoSpaces(StringInfo str);
+static bool get_decode_expr(CaseExpr *caseexpr, deparse_context *context);
+static bool is_case_test_expr(Node *node);
 static void get_rule_expr(Node *node, deparse_context *context,
 						  bool showimplicit);
 static void get_rule_expr_toplevel(Node *node, deparse_context *context,
@@ -483,6 +504,7 @@ static void get_agg_expr_helper(Aggref *aggref, deparse_context *context,
 static void get_agg_combine_expr(Node *node, deparse_context *context,
 								 void *callback_arg);
 static void get_windowfunc_expr(WindowFunc *wfunc, deparse_context *context);
+static void get_windowfunc_window(WindowFunc *wfunc, deparse_context *context);
 static void get_windowfunc_expr_helper(WindowFunc *wfunc, deparse_context *context,
 									   const char *funcname, const char *options,
 									   bool is_json_objectagg);
@@ -540,6 +562,8 @@ static char *generate_qualified_type_name(Oid typid);
 static text *string_to_text(char *str);
 static char *flatten_reloptions(Oid relid);
 static void get_reloptions(StringInfo buf, Datum reloptions);
+static const char *standard_quote_identifier(const char *ident);
+Datum		pg_get_functiondef_internal(PG_FUNCTION_ARGS);
 static void get_json_path_spec(Node *path_spec, deparse_context *context,
 							   bool showimplicit);
 static void get_json_table_columns(TableFunc *tf, JsonTablePathScan *scan,
@@ -551,6 +575,22 @@ static void get_json_table_nested_columns(TableFunc *tf, JsonTablePlan *plan,
 										  bool needcomma);
 
 #define only_marker(rte)  ((rte)->inh ? "" : "ONLY ")
+
+static bool signature_has_out_args(Form_pg_proc proc, int numargs,
+								   const char *argmodes);
+
+#define NUM_RETURN_COLUMNS		11
+static void get_arg_reference_type_if_valid(Tuplestorestate **tupstore, TupleDesc tupdesc,
+											char *typename, int position, Oid funcOid,
+											Datum values[NUM_RETURN_COLUMNS],
+											bool nulls[NUM_RETURN_COLUMNS]);
+static void pg_get_function_arg_reference_typerowtype_internal(Tuplestorestate **tupstore,
+															   TupleDesc tupdesc,
+															   char *typename,
+															   int position,
+															   Oid funcOid,
+															   Datum values[NUM_RETURN_COLUMNS],
+															   bool nulls[NUM_RETURN_COLUMNS]);
 
 
 /* ----------
@@ -798,6 +838,9 @@ pg_get_viewdef_worker(Oid viewoid, int prettyFlags, int wrapColumn)
 	TupleDesc	rulettc;
 	StringInfoData buf;
 
+	if (ORA_PARSER == compatible_db && rel_is_force_view(viewoid))
+		return get_force_view_def(viewoid);
+
 	/*
 	 * Do this first so that string is alloc'd in outer context not SPI's.
 	 */
@@ -899,6 +942,49 @@ pg_get_triggerdef_ext(PG_FUNCTION_ARGS)
 	PG_RETURN_TEXT_P(string_to_text(res));
 }
 
+/*
+ * If the function holds the body of an Oracle-style trigger, return the body,
+ * else NULL.  Either way, get the names of the NEW and OLD rows.
+ */
+static char *
+get_inline_trigger_body(Oid funcid, char **newname, char **oldname)
+{
+	HeapTuple	proctup;
+	char	   *result = NULL;
+
+	*newname = "new";
+	*oldname = "old";
+
+	proctup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
+	if (!HeapTupleIsValid(proctup))
+		elog(ERROR, "cache lookup failed for function %u", funcid);
+	if (GetInlineTriggerRowNames(proctup, newname, oldname))
+		result = TextDatumGetCString(SysCacheGetAttrNotNull(PROCOID, proctup,
+															Anum_pg_proc_prosrc));
+	ReleaseSysCache(proctup);
+
+	return result;
+}
+
+/*
+ * Add a FOLLOWS or PRECEDES clause, if there are any names.
+ */
+static void
+append_trigger_order(StringInfo buf, const char *clause, List *names)
+{
+	const char *sep = " ";
+
+	if (names == NIL)
+		return;
+	appendStringInfoString(buf, clause);
+	foreach_node(String, name, names)
+	{
+		appendStringInfo(buf, "%s%s", sep, quote_identifier(strVal(name)));
+		sep = ", ";
+	}
+	appendStringInfoChar(buf, ' ');
+}
+
 static char *
 pg_get_triggerdef_worker(Oid trigid, bool pretty)
 {
@@ -912,6 +998,9 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 	char	   *tgname;
 	char	   *tgoldtable;
 	char	   *tgnewtable;
+	char	   *tgoldname;
+	char	   *tgnewname;
+	char	   *tgbody;
 	Datum		value;
 	bool		isnull;
 
@@ -950,7 +1039,9 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 					 OidIsValid(trigrec->tgconstraint) ? "CONSTRAINT " : "",
 					 quote_identifier(tgname));
 
-	if (TRIGGER_FOR_BEFORE(trigrec->tgtype))
+	if (TRIGGER_IS_COMPOUND(trigrec->tgtype))
+		appendStringInfoString(&buf, "FOR");
+	else if (TRIGGER_FOR_BEFORE(trigrec->tgtype))
 		appendStringInfoString(&buf, "BEFORE");
 	else if (TRIGGER_FOR_AFTER(trigrec->tgtype))
 		appendStringInfoString(&buf, "AFTER");
@@ -1041,9 +1132,15 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 		tgnewtable = NameStr(*DatumGetName(value));
 	else
 		tgnewtable = NULL;
-	if (tgoldtable != NULL || tgnewtable != NULL)
+	tgbody = get_inline_trigger_body(trigrec->tgfoid, &tgnewname, &tgoldname);
+	if (tgoldtable != NULL || tgnewtable != NULL ||
+		strcmp(tgnewname, "new") != 0 || strcmp(tgoldname, "old") != 0)
 	{
 		appendStringInfoString(&buf, "REFERENCING ");
+		if (strcmp(tgnewname, "new") != 0)
+			appendStringInfo(&buf, "NEW AS %s ", quote_identifier(tgnewname));
+		if (strcmp(tgoldname, "old") != 0)
+			appendStringInfo(&buf, "OLD AS %s ", quote_identifier(tgoldname));
 		if (tgoldtable != NULL)
 			appendStringInfo(&buf, "OLD TABLE AS %s ",
 							 quote_identifier(tgoldtable));
@@ -1052,10 +1149,19 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 							 quote_identifier(tgnewtable));
 	}
 
-	if (TRIGGER_FOR_ROW(trigrec->tgtype))
+	if (TRIGGER_IS_COMPOUND(trigrec->tgtype))
+		 /* each section tells that itself */ ;
+	else if (TRIGGER_FOR_ROW(trigrec->tgtype))
 		appendStringInfoString(&buf, "FOR EACH ROW ");
 	else
 		appendStringInfoString(&buf, "FOR EACH STATEMENT ");
+
+	append_trigger_order(&buf, "FOLLOWS",
+						 get_trigger_names(tgrel, ht_trig,
+										   Anum_pg_trigger_tgfollows));
+	append_trigger_order(&buf, "PRECEDES",
+						 get_trigger_names(tgrel, ht_trig,
+										   Anum_pg_trigger_tgprecedes));
 
 	/* If the trigger has a WHEN qualification, add that */
 	value = fastgetattr(ht_trig, Anum_pg_trigger_tgqual,
@@ -1081,7 +1187,7 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 		oldrte->relid = trigrec->tgrelid;
 		oldrte->relkind = relkind;
 		oldrte->rellockmode = AccessShareLock;
-		oldrte->alias = makeAlias("old", NIL);
+		oldrte->alias = makeAlias(tgoldname, NIL);
 		oldrte->eref = oldrte->alias;
 		oldrte->lateral = false;
 		oldrte->inh = false;
@@ -1092,7 +1198,7 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 		newrte->relid = trigrec->tgrelid;
 		newrte->relkind = relkind;
 		newrte->rellockmode = AccessShareLock;
-		newrte->alias = makeAlias("new", NIL);
+		newrte->alias = makeAlias(tgnewname, NIL);
 		newrte->eref = newrte->alias;
 		newrte->lateral = false;
 		newrte->inh = false;
@@ -1125,6 +1231,21 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 		get_rule_expr(qual, &context, false);
 
 		appendStringInfoString(&buf, ") ");
+	}
+
+	/*
+	 * The body of an Oracle-style trigger starts on a line of its own.  Note
+	 * that pg_dump recognizes it by that CALL or the END that it ends with.
+	 */
+	if (tgbody != NULL)
+	{
+		buf.data[--buf.len] = '\0'; /* remove the space */
+		appendStringInfo(&buf, "\n%s", tgbody);
+
+		systable_endscan(tgscan);
+		table_close(tgrel, AccessShareLock);
+
+		return buf.data;
 	}
 
 	appendStringInfo(&buf, "EXECUTE FUNCTION %s(",
@@ -2915,6 +3036,47 @@ pg_get_serial_sequence(PG_FUNCTION_ARGS)
 	PG_RETURN_NULL();
 }
 
+/*
+ * pg_get_functiondef
+ *		Returns the complete "CREATE OR REPLACE FUNCTION ..." statement for
+ *		the specified function.
+ *
+ * Note: An wrap of native postgres pg_get_functiondef, creating syntax
+ * for different functions selected by language.
+ */
+Datum
+pg_get_functiondef(PG_FUNCTION_ARGS)
+{
+	Datum		funcid = PG_GETARG_DATUM(0);
+	Datum		result;
+	HeapTuple	proctup;
+	Form_pg_proc proc;
+	Oid			trigid;
+
+	proctup = SearchSysCache1(PROCOID, funcid);
+	if (!HeapTupleIsValid(proctup))
+		PG_RETURN_NULL();
+
+	proc = (Form_pg_proc) GETSTRUCT(proctup);
+
+	/* The body of an Oracle-style trigger is replaced with the trigger. */
+	if (GetInlineTriggerOfFunction(DatumGetObjectId(funcid), &trigid,
+								   NULL, NULL))
+	{
+		char	   *def = pg_get_triggerdef_worker(trigid, false);
+
+		Assert(strncmp(def, "CREATE ", 7) == 0);
+		result = PointerGetDatum(cstring_to_text(psprintf("CREATE OR REPLACE %s;\n",
+														  def + 7)));
+	}
+	else if (strcmp("plisql", get_language_name(proc->prolang, false)) == 0)
+		result = DirectFunctionCall1(ivy_get_plisql_functiondef, funcid);
+	else
+		result = DirectFunctionCall1(pg_get_functiondef_internal, funcid);
+
+	ReleaseSysCache(proctup);
+	PG_RETURN_DATUM(result);
+}
 
 /*
  * pg_get_functiondef
@@ -2925,9 +3087,12 @@ pg_get_serial_sequence(PG_FUNCTION_ARGS)
  * to break psql's rules (in \ef and \sf) for identifying the start of the
  * function body.  To wit: the function body starts on a line that begins with
  * "AS ", "BEGIN ", or "RETURN ", and no preceding line will look like that.
+ *
+ * We rename pg_get_functiondef to pg_get_functiondef_internal to wrap
+ * a new pg_get_functiondef function.
  */
 Datum
-pg_get_functiondef(PG_FUNCTION_ARGS)
+pg_get_functiondef_internal(PG_FUNCTION_ARGS)
 {
 	Oid			funcid = PG_GETARG_OID(0);
 	StringInfoData buf;
@@ -3177,6 +3342,384 @@ pg_get_functiondef(PG_FUNCTION_ARGS)
 }
 
 /*
+ * ivy_get_plisql_functiondef
+ *		Returns the complete "CREATE OR REPLACE FUNCTION ..." statement for
+ *		the specified PL/iSQL function.
+ *
+ * Note: if you change the output format of this function, be careful not
+ * to break psql's rules (in \ef and \sf) for identifying the start of the
+ * function body.  To wit: the function body starts on a line that begins
+ * with "AS ", and no preceding line will look like that.
+ */
+Datum
+ivy_get_plisql_functiondef(PG_FUNCTION_ARGS)
+{
+	Oid			funcid = PG_GETARG_OID(0);
+	StringInfoData buf;
+	HeapTuple	proctup;
+	Form_pg_proc proc;
+	bool		isfunction;
+	Datum		tmp;
+	bool		isnull;
+	const char *prosrc;
+	const char *name;
+	const char *nsp;
+	float4		procost;
+	int			oldlen;
+	bool		pipelined = false;
+
+	initStringInfo(&buf);
+
+	/* Look up the function */
+	proctup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
+	if (!HeapTupleIsValid(proctup))
+		PG_RETURN_NULL();
+
+	proc = (Form_pg_proc) GETSTRUCT(proctup);
+	name = NameStr(proc->proname);
+
+	/*
+	 * Sanity check: only functions created with the PL/iSQL language are
+	 * allowed.
+	 */
+	if (strcmp("plisql", get_language_name(proc->prolang, false)))
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("\"%s\" is not an plisql function", name)));
+
+	if (proc->prokind == PROKIND_AGGREGATE)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("\"%s\" is an aggregate function", name)));
+
+	isfunction = (proc->prokind != PROKIND_PROCEDURE);
+
+	/*
+	 * We always qualify the function name, to ensure the right function gets
+	 * replaced.
+	 */
+	nsp = get_namespace_name(proc->pronamespace);
+	appendStringInfo(&buf, "CREATE OR REPLACE %s %s(",
+					 isfunction ? "FUNCTION" : "PROCEDURE",
+					 quote_qualified_identifier(nsp, name));
+	(void) print_function_arguments(&buf, proctup, false, true);
+	appendStringInfoString(&buf, ")\n");
+
+/* Oracle uses the RETURN keyword in function return syntax */
+	if (isfunction)
+	{
+		StringInfoData result;
+		int32		typmod;
+
+		initStringInfo(&result);
+		print_function_rettype(&result, proctup);
+		pipelined = OidIsValid(get_func_pipelined_rowtype(proctup, &typmod));
+		appendStringInfo(&buf, " RETURN %s",
+						 pipelined ? result.data + strlen("SETOF ") :
+						 result.data);
+		appendStringInfoChar(&buf, '\n');
+	}
+
+	/*
+	 * Deal with the opt_ora_function_source_clause_list of ora_gram.y.
+	 * DETERMINISTIC, PARALLEL_ENABLE and AUTHID parsed in here and doesn't
+	 * need to be parsed later.
+	 */
+	if (proc->provolatile == PROVOLATILE_IMMUTABLE)
+		appendStringInfoString(&buf, " DETERMINISTIC"); /* IMMUTABLE =>
+														 * DETERMINISTIC */
+
+	if (proc->proparallel == PROPARALLEL_SAFE)
+		appendStringInfoString(&buf, " PARALLEL_ENABLE");	/* PARALLEL SAFE =>
+															 * PARALLEL_ENABLE */
+
+	/*
+	 * SECURITY DEFINER => AUTHID DEFINER SECURITY INVOKER => AUTHID
+	 * CURRENT_USER
+	 */
+	if (proc->prosecdef)
+		appendStringInfoString(&buf, " AUTHID DEFINER");
+	else
+		appendStringInfoString(&buf, " AUTHID CURRENT_USER");
+
+	if (pipelined)
+		appendStringInfoString(&buf, " PIPELINED");
+
+	appendStringInfoChar(&buf, '\n');
+	print_function_trftypes(&buf, proctup);
+
+	/*
+	 * No LANGUAGE clause is required for PL/iSQL; the language is determined
+	 * automatically in ora_gram.y. This makes the function definition look
+	 * more like Oracle.
+	 */
+	/* appendStringInfo(&buf, " LANGUAGE %s\n", "plisql"); */
+
+	/* Emit some miscellaneous options on one line */
+	oldlen = buf.len;
+
+	if (proc->prokind == PROKIND_WINDOW)
+		appendStringInfoString(&buf, " WINDOW");
+	switch (proc->provolatile)
+	{
+		case PROVOLATILE_IMMUTABLE:
+			/* This has been parsed before */
+			break;
+		case PROVOLATILE_STABLE:
+			appendStringInfoString(&buf, " STABLE");
+			break;
+		case PROVOLATILE_VOLATILE:
+			break;
+	}
+
+	switch (proc->proparallel)
+	{
+		case PROPARALLEL_SAFE:
+			/* This has been parsed before */
+			break;
+		case PROPARALLEL_RESTRICTED:
+			appendStringInfoString(&buf, " PARALLEL RESTRICTED");
+			break;
+		case PROPARALLEL_UNSAFE:
+			break;
+	}
+
+	if (proc->proisstrict)
+		appendStringInfoString(&buf, " STRICT");
+
+	if (proc->proleakproof)
+		appendStringInfoString(&buf, " LEAKPROOF");
+
+	/* This code for the default cost and rows should match functioncmds.c */
+	if (proc->prolang == INTERNALlanguageId ||
+		proc->prolang == ClanguageId)
+		procost = 1;
+	else
+		procost = 100;
+	if (proc->procost != procost)
+		appendStringInfo(&buf, " COST %g", proc->procost);
+
+	if (proc->prorows > 0 && proc->prorows != 1000)
+		appendStringInfo(&buf, " ROWS %g", proc->prorows);
+
+	if (proc->prosupport)
+	{
+		Oid			argtypes[1];
+
+		/*
+		 * We should qualify the support function's name if it wouldn't be
+		 * resolved by lookup in the current search path.
+		 */
+		argtypes[0] = INTERNALOID;
+		appendStringInfo(&buf, " SUPPORT %s",
+						 generate_function_name(proc->prosupport, 1,
+												NIL, argtypes,
+												false, NULL, EXPR_KIND_NONE));
+	}
+
+	if (oldlen != buf.len)
+		appendStringInfoChar(&buf, '\n');
+
+	/* Emit any proconfig options, one per line */
+	tmp = SysCacheGetAttr(PROCOID, proctup, Anum_pg_proc_proconfig, &isnull);
+	if (!isnull)
+	{
+		ArrayType  *a = DatumGetArrayTypeP(tmp);
+		int			i;
+
+		Assert(ARR_ELEMTYPE(a) == TEXTOID);
+		Assert(ARR_NDIM(a) == 1);
+		Assert(ARR_LBOUND(a)[0] == 1);
+
+		for (i = 1; i <= ARR_DIMS(a)[0]; i++)
+		{
+			Datum		d;
+
+			d = array_ref(a, 1, &i,
+						  -1 /* varlenarray */ ,
+						  -1 /* TEXT's typlen */ ,
+						  false /* TEXT's typbyval */ ,
+						  TYPALIGN_INT /* TEXT's typalign */ ,
+						  &isnull);
+			if (!isnull)
+			{
+				char	   *configitem = TextDatumGetCString(d);
+				char	   *pos;
+
+				pos = strchr(configitem, '=');
+				if (pos == NULL)
+					continue;
+				*pos++ = '\0';
+
+				appendStringInfo(&buf, " SET %s TO ",
+								 quote_identifier(configitem));
+
+				/*
+				 * Variables that are marked GUC_LIST_QUOTE were already fully
+				 * quoted by flatten_set_variable_args() before they were put
+				 * into the proconfig array.	However, because the quoting
+				 * rules used there aren't exactly like SQL's, we have to
+				 * break the list value apart and then quote the elements as
+				 * string literals.  (The elements may be double-quoted as-is,
+				 * but we can't just feed them to the SQL parser; it would do
+				 * the wrong thing with elements that are zero-length or
+				 * longer than NAMEDATALEN.)
+				 *
+				 * Variables that are not so marked should just be emitted as
+				 * simple string literals.	If the variable is not known to
+				 * guc.c, we'll do that; this makes it unsafe to use
+				 * GUC_LIST_QUOTE for extension variables.
+				 */
+				if (GetConfigOptionFlags(configitem, true) & GUC_LIST_QUOTE)
+				{
+					List	   *namelist;
+					ListCell   *lc;
+
+					/* Parse string into list of identifiers */
+					if (!SplitGUCList(pos, ',', &namelist))
+					{
+						/* this shouldn't fail really */
+						elog(ERROR, "invalid list syntax in proconfig item");
+					}
+					foreach(lc, namelist)
+					{
+						char	   *curname = (char *) lfirst(lc);
+
+						simple_quote_literal(&buf, curname);
+						if (lnext(namelist, lc))
+							appendStringInfoString(&buf, ", ");
+					}
+				}
+				else
+					simple_quote_literal(&buf, pos);
+				appendStringInfoChar(&buf, '\n');
+			}
+		}
+	}
+
+	/* And finally the function definition ... */
+	/* AS => IS */
+	appendStringInfoString(&buf, "IS ");
+	appendStringInfoChar(&buf, '\n');
+
+	tmp = SysCacheGetAttr(PROCOID, proctup, Anum_pg_proc_prosrc, &isnull);
+	if (isnull)
+		elog(ERROR, "null prosrc");
+	prosrc = TextDatumGetCString(tmp);
+
+	/*
+	 * Plisql body no need dollar quoting, append directly.
+	 */
+	appendStringInfoString(&buf, prosrc);
+
+	if (buf.data[buf.len - 1] != ';')
+		appendStringInfoChar(&buf, ';');
+
+	ReleaseSysCache(proctup);
+
+	PG_RETURN_TEXT_P(string_to_text(buf.data));
+}
+
+/*
+ * like pg_get_functiondef
+ * we use this function to return the head of package like
+ * "CREATE OR REPLACE PACKAGE xxx is"
+ */
+Datum
+pg_get_package_head(PG_FUNCTION_ARGS)
+{
+	Oid			pkgid = PG_GETARG_OID(0);
+	StringInfoData buf;
+	HeapTuple	pkgtup;
+	Form_pg_package pkg_form;
+	Datum		accesssource;
+	bool		isnull;
+	const char *name;
+	const char *nsp;
+
+	initStringInfo(&buf);
+
+	pkgtup = SearchSysCache1(PKGOID, ObjectIdGetDatum(pkgid));
+	if (!HeapTupleIsValid(pkgtup))
+		elog(ERROR, "cache lookup failed for package %u", pkgid);
+	pkg_form = (Form_pg_package) GETSTRUCT(pkgtup);
+	name = NameStr(pkg_form->pkgname);
+	nsp = get_namespace_name(pkg_form->pkgnamespace);
+
+	appendStringInfo(&buf, "CREATE %s PACKAGE %s",
+					 pkg_form->editable ? "EDITIONABLE" : "NONEDITIONABLE",
+					 quote_qualified_identifier(nsp, name));
+
+	appendStringInfo(&buf, " AUTHID %s",
+					 pkg_form->define_invok ? "DEFINER" : "CURRENT_USER");
+
+	if (pkg_form->use_collation)
+		appendStringInfo(&buf, " DEFAULT COLLATION %s",
+						 "USING_NLS_COMP");
+
+	accesssource = SysCacheGetAttr(PKGOID, pkgtup,
+								   Anum_pg_package_accesssource,
+								   &isnull);
+	if (!isnull)
+	{
+		char	   *str;
+		List	   *sourcelist;
+		ListCell   *lc;
+		char	   *access_tag;
+
+		appendStringInfo(&buf, " ACCESSIBLE BY (");
+
+		str = TextDatumGetCString(accesssource);
+		sourcelist = (List *) stringToNode(str);
+
+		foreach(lc, sourcelist)
+		{
+			AccessorItem *access = (AccessorItem *) lfirst(lc);
+			char	   *unitname;
+
+			Assert(access->type == T_AccessorItem);
+
+			switch (access->unitkind)
+			{
+				case ACCESSOR_FUNCTION:
+					access_tag = "FUNCTION";
+					break;
+				case ACCESSOR_PROCEDURE:
+					access_tag = "PROCEDURE";
+					break;
+				case ACCESSOR_PACKAGE:
+					access_tag = "PACKAGE";
+					break;
+				case ACCESSOR_TRIGGER:
+					access_tag = "TRIGGER";
+					break;
+				case ACCESSOR_TYPE:
+					access_tag = "TYPE";
+					break;
+				case ACCESSOR_UNKNOW:
+					access_tag = " ";
+					break;
+				default:
+					elog(ERROR, "unknown proper type %u", access->unitkind);
+					break;
+			}
+
+			unitname = NameListToString(access->unitname);
+			appendStringInfo(&buf, "%s %s,",
+							 access_tag,
+							 unitname);
+			pfree(unitname);
+		}
+		/* replace last ',' to )' */
+		buf.data[buf.len] = ')';
+	}
+
+	ReleaseSysCache(pkgtup);
+
+	PG_RETURN_TEXT_P(string_to_text(buf.data));
+}
+
+/*
  * pg_get_function_arguments
  *		Get a nicely-formatted list of arguments for a function.
  *		This is everything that would go between the parentheses in
@@ -3269,8 +3812,11 @@ print_function_rettype(StringInfo buf, HeapTuple proctup)
 	Form_pg_proc proc = (Form_pg_proc) GETSTRUCT(proctup);
 	int			ntabargs = 0;
 	StringInfoData rbuf;
+	char	   *rettypename;
 
 	initStringInfo(&rbuf);
+
+	get_func_typename_info(proctup, NULL, &rettypename);
 
 	if (proc->proretset)
 	{
@@ -3288,7 +3834,22 @@ print_function_rettype(StringInfo buf, HeapTuple proctup)
 		/* Not a table function, so do the normal thing */
 		if (proc->proretset)
 			appendStringInfoString(&rbuf, "SETOF ");
-		appendStringInfoString(&rbuf, format_type_be(proc->prorettype));
+
+		/*
+		 * if type comes from a package, we use rettypename
+		 */
+		if (rettypename != NULL)
+		{
+			TypeName   *t = (TypeName *) stringToNode(rettypename);
+			char	   *tname = SignatureTypeNameToString(t);
+
+			appendStringInfoString(&rbuf, tname);
+			pfree(tname);
+			pfree(t);
+			pfree(rettypename);
+		}
+		else
+			appendStringInfoString(&rbuf, format_type_be(proc->prorettype));
 	}
 
 	appendBinaryStringInfo(buf, rbuf.data, rbuf.len);
@@ -3317,9 +3878,15 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 	List	   *argdefaults = NIL;
 	ListCell   *nextargdefault = NULL;
 	int			i;
+	char	  **argtypenames;
+	bool		count_out;
 
-	numargs = get_func_arg_info(proctup,
-								&argtypes, &argnames, &argmodes);
+	/* Print stored type references without looking them up in search_path. */
+	numargs = get_func_arg_info_raw(proctup, &argtypes, &argnames, &argmodes);
+
+	get_func_typename_info(proctup, &argtypenames, NULL);
+
+	count_out = signature_has_out_args(proc, numargs, argmodes);
 
 	nlackdefaults = numargs;
 	if (print_defaults && proc->pronargdefaults > 0)
@@ -3368,6 +3935,7 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 		char		argmode = argmodes ? argmodes[i] : PROARGMODE_IN;
 		const char *modename;
 		bool		isinput;
+		bool		can_default;	/* has an element in proargdefaults? */
 
 		switch (argmode)
 		{
@@ -3405,7 +3973,8 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 				isinput = false;
 				break;
 		}
-		if (isinput)
+		can_default = isinput || (count_out && argmode == PROARGMODE_OUT);
+		if (can_default)
 			inputargno++;		/* this is a 1-based counter */
 
 		if (print_table_args != (argmode == PROARGMODE_TABLE))
@@ -3423,8 +3992,23 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 		appendStringInfoString(buf, modename);
 		if (argname && argname[0])
 			appendStringInfo(buf, "%s ", quote_identifier(argname));
-		appendStringInfoString(buf, format_type_be(argtype));
-		if (print_defaults && isinput && inputargno > nlackdefaults)
+
+		/*
+		 * construct argtypname, if it comes from a package, we use
+		 * argtypenames
+		 */
+		if (argtypenames != NULL && strcmp(argtypenames[i], "") != 0)
+		{
+			TypeName   *t = (TypeName *) stringToNode(argtypenames[i]);
+			char	   *tname = SignatureTypeNameToString(t);
+
+			appendStringInfoString(buf, tname);
+			pfree(t);
+			pfree(tname);
+		}
+		else
+			appendStringInfoString(buf, format_type_be(argtype));
+		if (print_defaults && can_default && inputargno > nlackdefaults)
 		{
 			Node	   *expr;
 
@@ -3432,8 +4016,9 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 			expr = (Node *) lfirst(nextargdefault);
 			nextargdefault = lnext(argdefaults, nextargdefault);
 
-			appendStringInfo(buf, " DEFAULT %s",
-							 deparse_expression(expr, NIL, false, false));
+			if (!IsA(expr, NonDefValNode))
+				appendStringInfo(buf, " DEFAULT %s",
+								 deparse_expression(expr, NIL, false, false));
 		}
 		argsprinted++;
 
@@ -3444,6 +4029,13 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 			/* aggs shouldn't have defaults anyway, but just to be sure ... */
 			print_defaults = false;
 		}
+	}
+
+	if (argtypenames != NULL)
+	{
+		for (i = 0; i < numargs; i++)
+			pfree(argtypenames[i]);
+		pfree(argtypenames);
 	}
 
 	return argsprinted;
@@ -3484,6 +4076,24 @@ print_function_trftypes(StringInfo buf, HeapTuple proctup)
 }
 
 /*
+ * Functions, unlike procedures, that are made in PL/iSQL have their OUT
+ * arguments in proargtypes, as these are passed by the caller.  They then
+ * count for pronargs, pronargdefaults and proargdefaults, too.
+ */
+static bool
+signature_has_out_args(Form_pg_proc proc, int numargs, const char *argmodes)
+{
+	int			ninput = 0;
+
+	if (argmodes == NULL)
+		return false;
+	for (int i = 0; i < numargs; i++)
+		if (is_input_argument(i, argmodes))
+			ninput++;
+	return proc->pronargs > ninput;
+}
+
+/*
  * Get textual representation of a function argument's default value.  The
  * second argument of this function is the argument number among all arguments
  * (i.e. proallargtypes, *not* proargtypes), starting with 1, because that's
@@ -3508,21 +4118,27 @@ pg_get_function_arg_default(PG_FUNCTION_ARGS)
 	Datum		proargdefaults;
 	bool		isnull;
 	int			nth_default;
+	bool		count_out;
 
 	proctup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
 	if (!HeapTupleIsValid(proctup))
 		PG_RETURN_NULL();
 
-	numargs = get_func_arg_info(proctup, &argtypes, &argnames, &argmodes);
+	/* the types are not needed, so don't look up type references */
+	numargs = get_func_arg_info_raw(proctup, &argtypes, &argnames, &argmodes);
 	if (nth_arg < 1 || nth_arg > numargs || !is_input_argument(nth_arg - 1, argmodes))
 	{
 		ReleaseSysCache(proctup);
 		PG_RETURN_NULL();
 	}
 
+	proc = (Form_pg_proc) GETSTRUCT(proctup);
+	count_out = signature_has_out_args(proc, numargs, argmodes);
+
 	nth_inputarg = 0;
 	for (i = 0; i < nth_arg; i++)
-		if (is_input_argument(i, argmodes))
+		if (is_input_argument(i, argmodes) ||
+			(count_out && argmodes[i] == PROARGMODE_OUT))
 			nth_inputarg++;
 
 	proargdefaults = SysCacheGetAttr(PROCOID, proctup,
@@ -3538,8 +4154,6 @@ pg_get_function_arg_default(PG_FUNCTION_ARGS)
 	argdefaults = castNode(List, stringToNode(str));
 	pfree(str);
 
-	proc = (Form_pg_proc) GETSTRUCT(proctup);
-
 	/*
 	 * Calculate index into proargdefaults: proargdefaults corresponds to the
 	 * last N input arguments, where N = pronargdefaults.
@@ -3552,6 +4166,12 @@ pg_get_function_arg_default(PG_FUNCTION_ARGS)
 		PG_RETURN_NULL();
 	}
 	node = list_nth(argdefaults, nth_default);
+	if (IsA(node, NonDefValNode))
+	{
+		/* an argument without a default after one that has a default */
+		ReleaseSysCache(proctup);
+		PG_RETURN_NULL();
+	}
 	str = deparse_expression(node, NIL, false, false);
 
 	ReleaseSysCache(proctup);
@@ -5213,10 +5833,17 @@ set_deparse_plan(deparse_namespace *dpns, Plan *plan)
 		else
 			dpns->inner_plan = plan;
 	}
+	else if (IsA(plan, ConnectBy))
+	{
+		/* INNER_VAR stands for pseudocolumns, whose operands are our Vars */
+		dpns->inner_plan = plan;
+	}
 	else
 		dpns->inner_plan = innerPlan(plan);
 
-	if (IsA(plan, ModifyTable) && ((ModifyTable *) plan)->operation == CMD_INSERT)
+	if (IsA(plan, ConnectBy))
+		dpns->inner_tlist = ((ConnectBy *) plan)->pseudoTlist;
+	else if (IsA(plan, ModifyTable) && ((ModifyTable *) plan)->operation == CMD_INSERT)
 		dpns->inner_tlist = ((ModifyTable *) plan)->exclRelTlist;
 	else if (dpns->inner_plan)
 		dpns->inner_tlist = dpns->inner_plan->targetlist;
@@ -5687,8 +6314,10 @@ get_query_def(Query *query, StringInfo buf, List *parentnamespace,
 	context.resultDesc = NULL;
 	context.targetList = NIL;
 	context.windowClause = NIL;
+	/* an unqualified "level" is not a column in a hierarchical query */
 	context.varprefix = (parentnamespace != NIL ||
-						 rtable_size != 1);
+						 rtable_size != 1 ||
+						 query->connectBy != NULL);
 	context.prettyFlags = prettyFlags;
 	context.wrapColumn = wrapColumn;
 	context.indentLevel = startIndent;
@@ -6197,6 +6826,22 @@ get_basic_select_query(Query *query, deparse_context *context)
 		get_rule_expr(query->jointree->quals, context, false);
 	}
 
+	/* Add the START WITH and CONNECT BY clauses if given */
+	if (query->connectBy != NULL)
+	{
+		if (query->connectBy->startWith != NULL)
+		{
+			appendContextKeyword(context, " START WITH ",
+								 -PRETTYINDENT_STD, PRETTYINDENT_STD, 1);
+			get_rule_expr(query->connectBy->startWith, context, false);
+		}
+		appendContextKeyword(context, " CONNECT BY ",
+							 -PRETTYINDENT_STD, PRETTYINDENT_STD, 1);
+		if (query->connectBy->nocycle)
+			appendStringInfoString(buf, "NOCYCLE ");
+		get_rule_expr(query->connectBy->condition, context, false);
+	}
+
 	/* Add the GROUP BY clause if given */
 	if (query->groupClause != NULL || query->groupingSets != NULL)
 	{
@@ -6250,6 +6895,15 @@ get_basic_select_query(Query *query, deparse_context *context)
 	/* Add the WINDOW clause if needed */
 	if (query->windowClause != NIL)
 		get_rule_windowclause(query, context);
+
+	/* Add the ORDER SIBLINGS BY clause if given */
+	if (query->connectBy != NULL && query->connectBy->siblingClause != NIL)
+	{
+		appendContextKeyword(context, " ORDER SIBLINGS BY ",
+							 -PRETTYINDENT_STD, PRETTYINDENT_STD, 1);
+		get_rule_orderby(query->connectBy->siblingClause,
+						 query->connectBy->siblingTlist, false, context);
+	}
 }
 
 /* ----------
@@ -8927,6 +9581,7 @@ isSimpleNode(Node *node, Node *parentNode, int prettyFlags)
 		case T_MinMaxExpr:
 		case T_SQLValueFunction:
 		case T_NextValueExpr:
+		case T_RownumExpr:
 		case T_NullIfExpr:
 		case T_Aggref:
 		case T_GroupingFunc:
@@ -8937,6 +9592,11 @@ isSimpleNode(Node *node, Node *parentNode, int prettyFlags)
 		case T_JsonExpr:
 			/* function-like: name(..) or name[..] */
 			return true;
+
+		case T_ConnectByExpr:
+			/* the operators are not, as :: and field selection bind tighter */
+			return ((ConnectByExpr *) node)->op != CBOP_PRIOR &&
+				((ConnectByExpr *) node)->op != CBOP_ROOT;
 
 			/* CASE keywords act as parentheses */
 		case T_CaseExpr:
@@ -9302,6 +9962,96 @@ get_json_expr_options(JsonExpr *jsexpr, deparse_context *context,
 
 	if (jsexpr->on_error && jsexpr->on_error->btype != default_behavior)
 		get_json_behavior(jsexpr->on_error, context, "ERROR");
+}
+
+/*
+ * Is this the placeholder for the test expression of a CASE, maybe with an
+ * implicit conversion?
+ */
+static bool
+is_case_test_expr(Node *node)
+{
+	node = strip_implicit_coercions(node);
+
+	/* The conversions between strings and RAW are calls, but implicit, too. */
+	while (node != NULL && IsA(node, FuncExpr) &&
+		   (((FuncExpr *) node)->funcid == F_ORA_CHAR_TO_RAW ||
+			((FuncExpr *) node)->funcid == F_ORA_RAW_TO_CHAR))
+		node = strip_implicit_coercions(linitial(((FuncExpr *) node)->args));
+
+	return node != NULL && IsA(node, CaseTestExpr);
+}
+
+/*
+ * Get the search value from a WHEN clause that the parser made for DECODE.
+ *
+ * Returns false if the clause looks different, as it can after the optimizer.
+ * *search is NULL for a NULL literal.
+ */
+static bool
+get_decode_search(CaseWhen *when, Node **search)
+{
+	Node	   *cond = (Node *) when->expr;
+
+	if (IsA(cond, NullTest) &&
+		((NullTest *) cond)->nulltesttype == IS_NULL &&
+		is_case_test_expr((Node *) ((NullTest *) cond)->arg))
+	{
+		*search = NULL;
+		return true;
+	}
+
+	if (IsA(cond, BoolExpr) && ((BoolExpr *) cond)->boolop == NOT_EXPR)
+	{
+		cond = linitial(((BoolExpr *) cond)->args);
+		if (IsA(cond, DistinctExpr) &&
+			is_case_test_expr(linitial(((DistinctExpr *) cond)->args)))
+		{
+			*search = lsecond(((DistinctExpr *) cond)->args);
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * Parse back a DECODE.  Returns false if this must be shown as a CASE.
+ */
+static bool
+get_decode_expr(CaseExpr *caseexpr, deparse_context *context)
+{
+	StringInfo	buf = context->buf;
+	ListCell   *lc;
+	Node	   *search;
+
+	if (!caseexpr->is_decode || caseexpr->arg == NULL)
+		return false;
+	foreach(lc, caseexpr->args)
+	{
+		if (!get_decode_search(lfirst_node(CaseWhen, lc), &search))
+			return false;
+	}
+
+	/* The conversion to the type of the search values is made again. */
+	appendStringInfoString(buf, "DECODE(");
+	get_rule_expr((Node *) caseexpr->arg, context, false);
+	foreach(lc, caseexpr->args)
+	{
+		CaseWhen   *when = lfirst_node(CaseWhen, lc);
+
+		appendStringInfoString(buf, ", ");
+		(void) get_decode_search(when, &search);
+		if (search == NULL)
+			appendStringInfoString(buf, "NULL");
+		else
+			get_rule_expr(search, context, false);
+		appendStringInfoString(buf, ", ");
+		get_rule_expr((Node *) when->result, context, true);
+	}
+	appendStringInfoString(buf, ", ");
+	get_rule_expr((Node *) caseexpr->defresult, context, true);
+	appendStringInfoChar(buf, ')');
+	return true;
 }
 
 /* ----------
@@ -9798,7 +10548,19 @@ get_rule_expr(Node *node, deparse_context *context,
 				CoerceViaIO *iocoerce = (CoerceViaIO *) node;
 				Node	   *arg = (Node *) iocoerce->arg;
 
-				if (iocoerce->coerceformat == COERCE_IMPLICIT_CAST &&
+				if (OraIsPostgresNumberText(arg, iocoerce->resulttype))
+				{
+					bool		cast = iocoerce->resulttype != TEXTOID &&
+						iocoerce->coerceformat != COERCE_IMPLICIT_CAST;
+
+					appendStringInfoString(buf, cast ? "((" : "(");
+					get_rule_expr_paren(arg, context, false, node);
+					appendStringInfoString(buf, ")::pg_catalog.text");
+					if (cast)
+						appendStringInfo(buf, ")::%s",
+										 format_type_with_typemod(iocoerce->resulttype, -1));
+				}
+				else if (iocoerce->coerceformat == COERCE_IMPLICIT_CAST &&
 					!showimplicit)
 				{
 					/* don't show the implicit cast */
@@ -9875,6 +10637,9 @@ get_rule_expr(Node *node, deparse_context *context,
 				CaseExpr   *caseexpr = (CaseExpr *) node;
 				ListCell   *temp;
 
+				if (get_decode_expr(caseexpr, context))
+					break;
+
 				appendContextKeyword(context, "CASE",
 									 0, PRETTYINDENT_VAR, 0);
 				if (caseexpr->arg)
@@ -9906,8 +10671,7 @@ get_rule_expr(Node *node, deparse_context *context,
 							List	   *args = ((OpExpr *) w)->args;
 
 							if (list_length(args) == 2 &&
-								IsA(strip_implicit_coercions(linitial(args)),
-									CaseTestExpr))
+								is_case_test_expr(linitial(args)))
 								w = (Node *) lsecond(args);
 						}
 					}
@@ -10072,13 +10836,22 @@ get_rule_expr(Node *node, deparse_context *context,
 				switch (minmaxexpr->op)
 				{
 					case IS_GREATEST:
+					case IS_ORACLE_GREATEST:
 						appendStringInfoString(buf, "GREATEST(");
 						break;
 					case IS_LEAST:
+					case IS_ORACLE_LEAST:
 						appendStringInfoString(buf, "LEAST(");
 						break;
 				}
-				get_rule_expr((Node *) minmaxexpr->args, context, true);
+				/*
+				 * Oracle chooses conversions from the original first argument.
+				 * Showing our implicit CHAR relabel as an explicit VARCHAR2
+				 * cast would trim padding when the definition is restored.
+				 */
+				get_rule_expr((Node *) minmaxexpr->args, context,
+							  minmaxexpr->op != IS_ORACLE_GREATEST &&
+							  minmaxexpr->op != IS_ORACLE_LEAST);
 				appendStringInfoChar(buf, ')');
 			}
 			break;
@@ -10180,6 +10953,11 @@ get_rule_expr(Node *node, deparse_context *context,
 						if (!PRETTY_PAREN(context))
 							appendStringInfoChar(buf, '(');
 						break;
+						/* Begin - ReqID:SRS-SQL-XML */
+					case IS_UPDATEXML:
+						appendStringInfoString(buf, "UPDATEXML(");
+						break;
+						/* End - ReqID:SRS-SQL-XML */
 				}
 				if (xexpr->op == IS_XMLPARSE || xexpr->op == IS_XMLSERIALIZE)
 				{
@@ -10229,6 +11007,7 @@ get_rule_expr(Node *node, deparse_context *context,
 						case IS_XMLFOREST:
 						case IS_XMLPI:
 						case IS_XMLSERIALIZE:
+						case IS_UPDATEXML:	/* ReqID:SRS-SQL-XML */
 							/* no extra decoration needed */
 							get_rule_expr((Node *) xexpr->args, context, true);
 							break;
@@ -10455,6 +11234,39 @@ get_rule_expr(Node *node, deparse_context *context,
 									 generate_relation_name(nvexpr->seqid,
 															NIL));
 				appendStringInfoChar(buf, ')');
+			}
+			break;
+
+		case T_RownumExpr:
+			/* Oracle ROWNUM pseudocolumn */
+			appendStringInfoString(buf, "ROWNUM");
+			break;
+
+		case T_ConnectByExpr:
+			{
+				ConnectByExpr *cbexpr = (ConnectByExpr *) node;
+
+				appendStringInfoString(buf, ConnectByOpName(cbexpr->op));
+				if (cbexpr->op == CBOP_PATH)
+				{
+					appendStringInfoChar(buf, '(');
+					get_rule_expr((Node *) cbexpr->arg, context, false);
+					appendStringInfoString(buf, ", ");
+					get_rule_expr((Node *) cbexpr->separator, context, false);
+					appendStringInfoChar(buf, ')');
+				}
+				else if (cbexpr->arg != NULL)
+				{
+					/* These bind as tightly as a unary minus */
+					bool		need_parens = !IsA(cbexpr->arg, Var);
+
+					appendStringInfoChar(buf, ' ');
+					if (need_parens)
+						appendStringInfoChar(buf, '(');
+					get_rule_expr((Node *) cbexpr->arg, context, true);
+					if (need_parens)
+						appendStringInfoChar(buf, ')');
+				}
 			}
 			break;
 
@@ -10707,6 +11519,9 @@ get_rule_expr(Node *node, deparse_context *context,
 			get_tablefunc((TableFunc *) node, context, showimplicit);
 			break;
 
+		case T_NonDefValNode:
+			break;
+
 		default:
 			elog(ERROR, "unrecognized node type: %d", (int) nodeTag(node));
 			break;
@@ -10886,10 +11701,14 @@ get_oper_expr(OpExpr *expr, deparse_context *context)
 		Node	   *arg2 = (Node *) lsecond(args);
 
 		get_rule_expr_paren(arg1, context, true, (Node *) expr);
-		appendStringInfo(buf, " %s ",
-						 generate_operator_name(opno,
-												exprType(arg1),
-												exprType(arg2)));
+		if ((get_opcode(opno) == F_TEXTANYCAT && OraIsPostgresNumberText(arg2, TEXTOID)) ||
+			(get_opcode(opno) == F_ANYTEXTCAT && OraIsPostgresNumberText(arg1, TEXTOID)))
+			appendStringInfoString(buf, " OPERATOR(pg_catalog.||) ");
+		else
+			appendStringInfo(buf, " %s ",
+							 generate_operator_name(opno,
+													exprType(arg1),
+													exprType(arg2)));
 		get_rule_expr_paren(arg2, context, true, (Node *) expr);
 	}
 	else
@@ -10918,9 +11737,16 @@ get_func_expr(FuncExpr *expr, deparse_context *context,
 	Oid			funcoid = expr->funcid;
 	Oid			argtypes[FUNC_MAX_ARGS];
 	int			nargs;
+	List	   *args = expr->args;
 	List	   *argnames;
-	bool		use_variadic;
+	bool		use_variadic = false;
 	ListCell   *l;
+
+	if (funcoid == F_ORA_NLS_CALL)
+	{
+		get_rule_expr(ora_nls_original(expr), context, showimplicit);
+		return;
+	}
 
 	/*
 	 * If the function call came from an implicit coercion, then just show the
@@ -10985,18 +11811,26 @@ get_func_expr(FuncExpr *expr, deparse_context *context,
 		nargs++;
 	}
 
-	appendStringInfo(buf, "%s(",
-					 generate_function_name(funcoid, nargs,
-											argnames, argtypes,
-											expr->funcvariadic,
-											&use_variadic,
-											context->inGroupBy));
+	if (FUNC_EXPR_FROM_PG_PROC(expr->function_from))
+		appendStringInfo(buf, "%s(",
+						 generate_function_name(funcoid, nargs,
+												argnames, argtypes,
+												expr->funcvariadic,
+												&use_variadic,
+												context->inGroupBy));
+	else
+	{
+		appendStringInfo(buf, "%s(",
+						 get_internal_function_name(expr));
+		args = remove_default_arguments(args);
+	}
+
 	nargs = 0;
-	foreach(l, expr->args)
+	foreach(l, args)
 	{
 		if (nargs++ > 0)
 			appendStringInfoString(buf, ", ");
-		if (use_variadic && lnext(expr->args, l) == NULL)
+		if (use_variadic && lnext(args, l) == NULL)
 			appendStringInfoString(buf, "VARIADIC ");
 		get_rule_expr((Node *) lfirst(l), context, true);
 	}
@@ -11122,6 +11956,9 @@ get_agg_expr_helper(Aggref *aggref, deparse_context *context,
 
 		if (aggref->aggorder != NIL)
 		{
+			if (aggref->aggkeep != AGGKEEP_NONE)
+				appendStringInfo(buf, ") KEEP (DENSE_RANK %s",
+								 aggref->aggkeep == AGGKEEP_FIRST ? "FIRST" : "LAST");
 			appendStringInfoString(buf, " ORDER BY ");
 			get_rule_orderby(aggref->aggorder, aggref->args, false, context);
 		}
@@ -11182,6 +12019,45 @@ get_windowfunc_expr_helper(WindowFunc *wfunc, deparse_context *context,
 	List	   *argnames;
 	ListCell   *l;
 
+	if (wfunc->winaggkind)
+	{
+		/* It has all there is in an Aggref, see oraWindowAgg.c. */
+		Aggref	   *aggref = makeNode(Aggref);
+		int			argno = 0;
+
+		aggref->aggfnoid = wfunc->winfnoid;
+		aggref->aggtype = wfunc->wintype;
+		aggref->aggorder = wfunc->winorder;
+		aggref->aggdistinct = wfunc->windistinct;
+		aggref->aggfilter = wfunc->aggfilter;
+		aggref->aggstar = wfunc->winstar;
+		aggref->aggkind = wfunc->winaggkind;
+		aggref->aggkeep = wfunc->winkeep;
+		aggref->aggsplit = AGGSPLIT_SIMPLE;
+		foreach_ptr(Expr, arg, wfunc->args)
+		{
+			if (argno < wfunc->winnargs)
+				aggref->aggargtypes = lappend_oid(aggref->aggargtypes,
+												  exprType((Node *) arg));
+			argno++;
+			if (argno <= wfunc->winndirectargs)
+				aggref->aggdirectargs = lappend(aggref->aggdirectargs, arg);
+			else
+			{
+				TargetEntry *tle;
+
+				tle = makeTargetEntry(arg, argno - wfunc->winndirectargs, NULL,
+									  argno > wfunc->winnargs);
+				tle->ressortgroupref = argno;
+				aggref->args = lappend(aggref->args, tle);
+			}
+		}
+		get_agg_expr_helper(aggref, context, aggref, NULL, NULL, false);
+		appendStringInfoString(buf, " OVER ");
+		get_windowfunc_window(wfunc, context);
+		return;
+	}
+
 	if (list_length(wfunc->args) > FUNC_MAX_ARGS)
 		ereport(ERROR,
 				(errcode(ERRCODE_TOO_MANY_ARGUMENTS),
@@ -11235,6 +12111,17 @@ get_windowfunc_expr_helper(WindowFunc *wfunc, deparse_context *context,
 		appendStringInfoString(buf, "IGNORE NULLS ");
 
 	appendStringInfoString(buf, "OVER ");
+	get_windowfunc_window(wfunc, context);
+}
+
+/*
+ * get_windowfunc_window	- print the window of a WindowFunc, after OVER
+ */
+static void
+get_windowfunc_window(WindowFunc *wfunc, deparse_context *context)
+{
+	StringInfo	buf = context->buf;
+	ListCell   *l;
 
 	if (context->windowClause)
 	{
@@ -11299,6 +12186,9 @@ get_func_sql_syntax(FuncExpr *expr, deparse_context *context)
 {
 	StringInfo	buf = context->buf;
 	Oid			funcoid = expr->funcid;
+
+	if (!FUNC_EXPR_FROM_PG_PROC(expr->function_from))
+		return false;
 
 	switch (funcoid)
 	{
@@ -11640,7 +12530,19 @@ get_const_expr(Const *constval, deparse_context *context, int showtype)
 	getTypeOutputInfo(constval->consttype,
 					  &typoutput, &typIsVarlena);
 
-	extval = OidOutputFunctionCall(typoutput, constval->constvalue);
+	/*
+	 * Oracle compatibility: pass typmod to the output function
+	 */
+	if (ORA_PARSER == compatible_db &&
+		(constval->consttype == YMINTERVALOID ||
+		 constval->consttype == DSINTERVALOID))
+	{
+		extval = OidOutputFunctionCallWithTypmod(typoutput, constval->constvalue, constval->consttypmod);
+	}
+	else
+	{
+		extval = OidOutputFunctionCall(typoutput, constval->constvalue);
+	}
 
 	switch (constval->consttype)
 	{
@@ -13224,6 +14126,23 @@ printSubscripts(SubscriptingRef *sbsref, deparse_context *context)
 const char *
 quote_identifier(const char *ident)
 {
+	char	   *result;
+
+	/*
+	 * Slove the issue of using the same global variable in static lib and
+	 * dynamic lib
+	 */
+	if (quote_identifier_hook && compatible_db != PG_PARSER)
+		result = (char *) (*quote_identifier_hook) (ident);
+	else
+		result = (char *) standard_quote_identifier(ident);
+
+	return result;
+}
+
+static const char *
+standard_quote_identifier(const char *ident)
+{
 	/*
 	 * Can avoid quoting if ident starts with a lowercase letter or underscore
 	 * and contains only lowercase letters, digits, and underscores, *and* is
@@ -13897,4 +14816,410 @@ get_range_partbound_string(List *bound_datums)
 	appendStringInfoChar(&buf, ')');
 
 	return buf.data;
+}
+
+/*
+ * pg_get_function_arg_reference_typerowtype
+ *
+ * get the type information of a function arguments or returned value
+ * which reference %TYPE or %ROWTYPE value, or a type of a package.
+ */
+Datum
+pg_get_function_arg_reference_typerowtype(PG_FUNCTION_ARGS)
+{
+	ReturnSetInfo *rsinfo = (ReturnSetInfo *) fcinfo->resultinfo;
+	TupleDesc	tupdesc;
+	Tuplestorestate *tupstore;
+	MemoryContext per_query_ctx;
+	MemoryContext oldcontext;
+	Relation	proc_rel;
+	SysScanDesc proc_sd;
+	HeapTuple	proc_tuple;
+
+	/* check to see if caller accepts a tuplestore */
+	if (rsinfo == NULL || !IsA(rsinfo, ReturnSetInfo))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("set-valued function called in context that cannot accept a set")));
+
+	if (!(rsinfo->allowedModes & SFRM_Materialize))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("materialize mode required, but it is not allowed in this context")));
+
+	/* switch context to build tuplestore */
+	per_query_ctx = rsinfo->econtext->ecxt_per_query_memory;
+	oldcontext = MemoryContextSwitchTo(per_query_ctx);
+
+	/*
+	 * build tupdesc for result tuples.
+	 */
+	tupdesc = CreateTemplateTupleDesc(NUM_RETURN_COLUMNS);
+	TupleDescInitEntry(tupdesc, (AttrNumber) 1, "oid",
+					   OIDOID, -1, 0);
+	TupleDescInitEntry(tupdesc, (AttrNumber) 2, "position",
+					   INT4OID, -1, 0);
+	TupleDescInitEntry(tupdesc, (AttrNumber) 3, "type_name",
+					   TEXTOID, -1, 0);
+	TupleDescInitEntry(tupdesc, (AttrNumber) 4, "type_subname",
+					   TEXTOID, -1, 0);
+	TupleDescInitEntry(tupdesc, (AttrNumber) 5, "type_object_type",
+					   TEXTOID, -1, 0);
+	TupleDescInitEntry(tupdesc, (AttrNumber) 6, "data_length",
+					   INT4OID, -1, 0);
+	TupleDescInitEntry(tupdesc, (AttrNumber) 7, "data_precision",
+					   INT4OID, -1, 0);
+	TupleDescInitEntry(tupdesc, (AttrNumber) 8, "data_scale",
+					   INT4OID, -1, 0);
+	TupleDescInitEntry(tupdesc, (AttrNumber) 9, "pls_type",
+					   TEXTOID, -1, 0);
+	TupleDescInitEntry(tupdesc, (AttrNumber) 10, "type_kind",
+					   CHAROID, -1, 0);
+	TupleDescInitEntry(tupdesc, (AttrNumber) 11, "type_package",
+					   OIDOID, -1, 0);
+
+	/*
+	 * put all the tuples into a tuplestore by one scan of the hashtable. this
+	 * way we can avoid the possible issue of the hashtable changing between
+	 * calls.
+	 */
+	tupstore =
+		tuplestore_begin_heap(rsinfo->allowedModes & SFRM_Materialize_Random,
+							  false, work_mem);
+
+	MemoryContextSwitchTo(oldcontext);
+
+	proc_rel = table_open(ProcedureRelationId, AccessShareLock);
+
+	proc_sd = systable_beginscan(proc_rel, InvalidOid, false,
+								 NULL, 0, NULL);
+
+	while ((proc_tuple = systable_getnext(proc_sd)) != NULL)
+	{
+		Form_pg_proc form_proc = (Form_pg_proc) GETSTRUCT(proc_tuple);
+		int			numargs = form_proc->pronargs;
+		char	  **p_argtypeNames = NULL;
+		char	   *rettypename = NULL;
+		int			nth_arg;
+		Datum		values[NUM_RETURN_COLUMNS];
+		bool		nulls[NUM_RETURN_COLUMNS];
+
+		get_func_typename_info(proc_tuple, &p_argtypeNames, &rettypename);
+
+		if (p_argtypeNames == NULL && rettypename == NULL)
+			continue;
+
+		MemSet(nulls, 0, sizeof(nulls));
+
+		if (rettypename != NULL)
+			get_arg_reference_type_if_valid(&tupstore, tupdesc, rettypename, 0,
+											form_proc->oid, values, nulls);
+
+		if (p_argtypeNames != NULL)
+		{
+			for (nth_arg = 0; nth_arg < numargs; nth_arg++)
+			{
+				MemSet(nulls, 0, sizeof(nulls));
+
+				if (strcmp(p_argtypeNames[nth_arg], "") != 0)
+					get_arg_reference_type_if_valid(&tupstore, tupdesc,
+													p_argtypeNames[nth_arg], nth_arg + 1,
+													form_proc->oid, values, nulls);
+			}
+
+			pfree(p_argtypeNames);
+		}
+	}
+
+	systable_endscan(proc_sd);
+
+	/* clean up and return the generated tuplestore */
+	/* tuplestore_donestoring(tupstore); */
+	table_close(proc_rel, NoLock);
+
+	rsinfo->returnMode = SFRM_Materialize;
+	rsinfo->setResult = tupstore;
+	rsinfo->setDesc = tupdesc;
+
+	return (Datum) 0;
+}
+
+/*
+ * Look up one type reference.  What it refers to may not exist any more, or
+ * the user may have no rights on it.  Don't let that be an error, because
+ * then nobody could use the dictionary views as soon as there is a single such
+ * function in the database.
+ */
+static void
+get_arg_reference_type_if_valid(Tuplestorestate **tupstore, TupleDesc tupdesc,
+								char *typename, int position, Oid funcOid,
+								Datum values[NUM_RETURN_COLUMNS],
+								bool nulls[NUM_RETURN_COLUMNS])
+{
+	MemoryContext oldcontext = CurrentMemoryContext;
+	ResourceOwner oldowner = CurrentResourceOwner;
+
+	BeginInternalSubTransaction(NULL);
+	MemoryContextSwitchTo(oldcontext);
+
+	PG_TRY();
+	{
+		pg_get_function_arg_reference_typerowtype_internal(tupstore, tupdesc,
+														   typename, position,
+														   funcOid, values, nulls);
+		ReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcontext);
+		CurrentResourceOwner = oldowner;
+	}
+	PG_CATCH();
+	{
+		ErrorData  *edata;
+
+		MemoryContextSwitchTo(oldcontext);
+		edata = CopyErrorData();
+		FlushErrorState();
+		RollbackAndReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcontext);
+		CurrentResourceOwner = oldowner;
+
+		/* Do not hide cancellation, resource exhaustion, or internal errors. */
+		if (ERRCODE_TO_CATEGORY(edata->sqlerrcode) !=
+			ERRCODE_SYNTAX_ERROR_OR_ACCESS_RULE_VIOLATION)
+			ReThrowError(edata);
+		FreeErrorData(edata);
+	}
+	PG_END_TRY();
+}
+
+static void
+pg_get_function_arg_reference_typerowtype_internal(Tuplestorestate **tupstore,
+												   TupleDesc tupdesc,
+												   char *typename,
+												   int position,
+												   Oid funcOid,
+												   Datum values[NUM_RETURN_COLUMNS],
+												   bool nulls[NUM_RETURN_COLUMNS])
+{
+	TypeName   *typeName;
+	char	   *schema_name = NULL;
+	char	   *relname = NULL;
+	char		relkind;
+	char	   *type_name = NULL;
+	char	   *type_subname = NULL;
+	char	   *type_object_name = NULL;
+	Oid			relid = InvalidOid;
+	int			data_length;
+	int			data_precision;
+	int			data_scale;
+	bool		is_rowtype = false;
+	bool		is_valid_type = false;
+	Oid			fieldTypeId;
+	int32		fieldTypMod;
+	Oid			fieldCollation;
+	PkgType    *pkgtype;
+
+	typeName = stringToNode(typename);
+
+	values[9] = CharGetDatum('-');
+	nulls[10] = true;
+
+	pkgtype = LookupPkgTypeByTypename(typeName, false);
+	if (pkgtype != NULL)
+	{
+		char		kind;
+		Oid			type_package;
+
+		kind = plisql_internal_funcs.get_package_type_kind(pkgtype->value,
+														   &type_package,
+														   &type_subname);
+		if (kind != '-')
+		{
+			/* a record or collection */
+			values[0] = ObjectIdGetDatum(funcOid);
+			values[1] = Int32GetDatum(position);
+			nulls[2] = true;
+			values[3] = CStringGetTextDatum(type_subname);
+			for (int i = 4; i < 9; i++)
+				nulls[i] = true;
+			values[9] = CharGetDatum(kind);
+			values[10] = ObjectIdGetDatum(type_package);
+			nulls[10] = false;
+			tuplestore_putvalues(*tupstore, tupdesc, values, nulls);
+			pfree(pkgtype);
+			pfree(typeName);
+			return;
+		}
+
+		if (type_is_rowtype(pkgtype->basetypid))
+		{
+			relid = typeidTypeRelid(pkgtype->basetypid);
+			/* an anonymous record type is known by the name of the variable */
+			relname = OidIsValid(relid) ? get_rel_name(relid) :
+				NameListToString(typeName->names);
+			is_rowtype = true;
+		}
+		else
+		{
+			fieldTypeId = pkgtype->basetypid;
+			fieldTypMod = pkgtype->basetypmod;
+			is_valid_type = true;
+		}
+		pfree(pkgtype);
+	}
+	else if (!typeName->pct_type && !typeName->row_type)
+	{
+		pfree(typeName);
+		return;
+	}
+	else if (typeName->row_type)
+	{
+		RangeVar   *rel;
+
+		DeconstructQualifiedName(typeName->names, &schema_name, &relname);
+		rel = makeRangeVar(schema_name, relname, typeName->location);
+		relid = RangeVarGetRelid(rel, NoLock, false);
+		is_rowtype = true;
+	}
+	else
+	{
+		RangeVar   *rel = makeRangeVar(NULL, NULL, typeName->location);
+		char	   *field = NULL;
+		AttrNumber	attnum;
+
+		/* deconstruct the name list */
+		switch (list_length(typeName->names))
+		{
+			case 1:
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("improper %%TYPE reference (too few dotted names): %s",
+								NameListToString(typeName->names)),
+						 parser_errposition(NULL, typeName->location)));
+				break;
+			case 2:
+				rel->relname = strVal(linitial(typeName->names));
+				field = strVal(lsecond(typeName->names));
+				break;
+			case 3:
+				rel->schemaname = strVal(linitial(typeName->names));
+				rel->relname = strVal(lsecond(typeName->names));
+				field = strVal(lthird(typeName->names));
+				break;
+			case 4:
+				rel->catalogname = strVal(linitial(typeName->names));
+				rel->schemaname = strVal(lsecond(typeName->names));
+				rel->relname = strVal(lthird(typeName->names));
+				field = strVal(lfourth(typeName->names));
+				break;
+			default:
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("improper %%TYPE reference (too many dotted names): %s",
+								NameListToString(typeName->names)),
+						 parser_errposition(NULL, typeName->location)));
+				break;
+		}
+
+		relid = RangeVarGetRelid(rel, NoLock, true);
+		attnum = get_attnum(relid, field);
+
+		if (attnum != InvalidAttrNumber)
+		{
+			get_atttypetypmodcoll(relid, attnum,
+								  &fieldTypeId, &fieldTypMod, &fieldCollation);
+
+			/* this construct should never have an array indicator */
+			Assert(typeName->arrayBounds == NIL);
+			is_valid_type = true;
+		}
+	}
+
+	if (is_rowtype)
+	{
+		type_name = relname;
+		relkind = get_rel_relkind(relid);
+
+		if (relkind == RELKIND_RELATION)
+			type_object_name = "table";
+		else if (relkind == RELKIND_VIEW || relkind == RELKIND_MATVIEW)
+			type_object_name = "view";
+
+		values[0] = ObjectIdGetDatum(funcOid);
+		values[1] = Int32GetDatum(position);
+		values[2] = CStringGetTextDatum(pstrdup(type_name));
+
+		if (type_subname != NULL)
+			values[3] = CStringGetTextDatum(pstrdup(type_subname));
+		else
+			nulls[3] = true;
+
+		if (type_object_name != NULL)
+		{
+			values[4] = CStringGetTextDatum(pstrdup(type_object_name));
+			values[8] = CStringGetTextDatum("rowtype");
+		}
+		else
+		{
+			nulls[4] = true;
+			values[8] = CStringGetTextDatum("_NULL_");
+		}
+
+		nulls[5] = true;
+		nulls[6] = true;
+		nulls[7] = true;
+	}
+	else if (is_valid_type)
+	{
+		values[0] = ObjectIdGetDatum(funcOid);
+		values[1] = Int32GetDatum(position);
+		values[2] = CStringGetTextDatum("_NULL_");
+		values[3] = CStringGetTextDatum("_NULL_");
+		values[4] = CStringGetTextDatum("_NULL_");
+
+		if (fieldTypeId == ORACHARCHAROID ||
+			fieldTypeId == ORACHARBYTEOID ||
+			fieldTypeId == ORAVARCHARCHAROID ||
+			fieldTypeId == ORAVARCHARBYTEOID ||
+			fieldTypeId == BPCHAROID ||
+			fieldTypeId == VARCHAROID)
+		{
+			data_length = fieldTypMod - VARHDRSZ;
+			values[5] = Int32GetDatum(data_length);
+			nulls[5] = (fieldTypMod < VARHDRSZ);
+			nulls[6] = true;
+			nulls[7] = true;
+			values[8] = CStringGetTextDatum(DatumGetCString(DirectFunctionCall1(regtypeout, fieldTypeId)));
+		}
+		else if (fieldTypeId == NUMERICOID ||
+				 fieldTypeId == NUMBEROID)
+		{
+			/* precision (ie, max number of digits) is in upper bits of typmod */
+			data_precision = ((fieldTypMod - VARHDRSZ) >> 16) & 0xffff;
+			/* scale is stored as an 11-bit signed integer */
+			data_scale = (((fieldTypMod - VARHDRSZ) & 0x7ff) ^ 1024) - 1024;
+			nulls[5] = true;
+			values[6] = Int32GetDatum(data_precision);
+			values[7] = Int32GetDatum(data_scale);
+			nulls[6] = nulls[7] = (fieldTypMod < VARHDRSZ);
+			values[8] = CStringGetTextDatum("number");
+		}
+		else
+		{
+			nulls[5] = true;
+			nulls[6] = true;
+			nulls[7] = true;
+			if (fieldTypeId == INT2OID ||
+				fieldTypeId == INT4OID ||
+				fieldTypeId == INT8OID)
+				values[8] = CStringGetTextDatum("number");
+			else
+				values[8] = CStringGetTextDatum(DatumGetCString(DirectFunctionCall1(regtypeout, fieldTypeId)));
+		}
+	}
+
+	/* skip a reference to a column that does not exist any more */
+	if (is_rowtype || is_valid_type)
+		tuplestore_putvalues(*tupstore, tupdesc, values, nulls);
+
+	pfree(typeName);
 }

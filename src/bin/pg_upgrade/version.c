@@ -3,6 +3,7 @@
  *
  *	Postgres-version-specific routines
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *	Copyright (c) 2010-2026, PostgreSQL Global Development Group
  *	src/bin/pg_upgrade/version.c
  */
@@ -11,6 +12,7 @@
 
 #include "fe_utils/string_utils.h"
 #include "pg_upgrade.h"
+#include "oracle_fe_utils/ora_string_utils.h"
 
 /*
  * version_hook functions for check_for_data_types_usage in order to determine
@@ -71,6 +73,8 @@ old_9_6_invalidate_hash_indexes(ClusterInfo *cluster, bool check_mode)
 					i_relname;
 		DbInfo	   *active_db = &cluster->dbarr.dbs[dbnum];
 		PGconn	   *conn = connectToServer(cluster, active_db->db_name);
+
+		getDbCompatibleMode(conn);
 
 		/* find hash indexes */
 		res = executeQueryOrDie(conn,

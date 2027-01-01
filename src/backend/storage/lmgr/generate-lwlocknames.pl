@@ -1,6 +1,7 @@
 #!/usr/bin/perl
 #
 # Generate lwlocknames.h from lwlocklist.h
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 2000-2026, PostgreSQL Global Development Group
 
 use strict;
@@ -11,7 +12,8 @@ my $output_path = '.';
 
 my $lastlockidx = -1;
 
-GetOptions('outdir:s' => \$output_path);
+GetOptions(
+	'outdir:s'       => \$output_path);
 
 open my $lwlocklist, '<', $ARGV[0] or die;
 open my $wait_event_names, '<', $ARGV[1] or die;

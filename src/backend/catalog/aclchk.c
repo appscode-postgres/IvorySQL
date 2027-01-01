@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -62,8 +63,12 @@
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_parameter_acl.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_type.h"
+#include "catalog/pg_package.h"
+#include "catalog/pg_package_body.h"
+#include "commands/packagecmds.h"
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
 #include "commands/extension.h"
@@ -81,8 +86,11 @@
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
+#include "utils/packagecache.h"
+
 
 /*
  * Internal format used by ALTER DEFAULT PRIVILEGES.
@@ -113,10 +121,15 @@ static void ExecGrantStmt_oids(InternalGrant *istmt);
 static void ExecGrant_Relation(InternalGrant *istmt);
 static void ExecGrant_common(InternalGrant *istmt, Oid classid, AclMode default_privs,
 							 void (*object_check) (InternalGrant *istmt, HeapTuple tuple));
+static void ExecGrant_Package(InternalGrant *grantStmt);
+
 static void ExecGrant_Language_check(InternalGrant *istmt, HeapTuple tuple);
 static void ExecGrant_Largeobject(InternalGrant *istmt);
 static void ExecGrant_Type_check(InternalGrant *istmt, HeapTuple tuple);
 static void ExecGrant_Parameter(InternalGrant *istmt);
+
+static Acl *type_acldefault(Oid typeoid, Oid ownerId);
+static Acl *acl_without_public(Acl *acl, Oid ownerId);
 
 static void SetDefaultACLsInSchemas(InternalDefaultACL *iacls, List *nspnames);
 static void SetDefaultACL(InternalDefaultACL *iacls);
@@ -263,6 +276,9 @@ restrict_and_check_grant(bool is_grant, AclMode avail_goptions, bool all_privs,
 		case OBJECT_FUNCTION:
 			whole_mask = ACL_ALL_RIGHTS_FUNCTION;
 			break;
+		case OBJECT_PACKAGE:
+			whole_mask = ACL_ALL_RIGHTS_PACKAGE;
+			break;
 		case OBJECT_LANGUAGE:
 			whole_mask = ACL_ALL_RIGHTS_LANGUAGE;
 			break;
@@ -386,6 +402,47 @@ restrict_and_check_grant(bool is_grant, AclMode avail_goptions, bool all_privs,
 }
 
 /*
+ * Oracle's GRANT and REVOKE EXECUTE ON name don't tell what kind of object it
+ * is, so that the grammar takes it for a table.  If it is an object type or a
+ * collection type, make this the statement for the privilege on the type.
+ */
+static GrantStmt *
+transform_ora_type_grant(GrantStmt *stmt)
+{
+	List	   *types = NIL;
+	AccessPriv *priv;
+
+	if (stmt->targtype != ACL_TARGET_OBJECT || stmt->objtype != OBJECT_TABLE ||
+		list_length(stmt->privileges) != 1)
+		return stmt;
+	priv = linitial_node(AccessPriv, stmt->privileges);
+	if (priv->priv_name == NULL || strcmp(priv->priv_name, "execute") != 0 ||
+		priv->cols != NIL)
+		return stmt;
+
+	foreach_node(RangeVar, rel, stmt->objects)
+	{
+		List	   *name = list_make1(makeString(rel->relname));
+		Oid			typeoid;
+
+		if (rel->schemaname)
+			name = lcons(makeString(rel->schemaname), name);
+		typeoid = LookupTypeNameOid(NULL, makeTypeNameFromNameList(name), true);
+
+		if (!OidIsValid(typeoid) ||
+			(!get_typisobject(typeoid) && get_typcollkind(typeoid) == TYPCOLL_NONE))
+			return stmt;
+		types = lappend(types, name);
+	}
+
+	stmt = copyObject(stmt);
+	stmt->objtype = OBJECT_TYPE;
+	stmt->objects = types;
+	linitial_node(AccessPriv, stmt->privileges)->priv_name = pstrdup("usage");
+	return stmt;
+}
+
+/*
  * Called to execute the utility commands GRANT and REVOKE
  */
 void
@@ -395,6 +452,9 @@ ExecuteGrantStmt(GrantStmt *stmt)
 	ListCell   *cell;
 	const char *errormsg;
 	AclMode		all_privileges;
+
+	if (compatible_db == ORA_PARSER)
+		stmt = transform_ora_type_grant(stmt);
 
 	/*
 	 * Turn the regular GrantStmt into the InternalGrant form.
@@ -479,6 +539,10 @@ ExecuteGrantStmt(GrantStmt *stmt)
 		case OBJECT_FUNCTION:
 			all_privileges = ACL_ALL_RIGHTS_FUNCTION;
 			errormsg = gettext_noop("invalid privilege type %s for function");
+			break;
+		case OBJECT_PACKAGE:
+			all_privileges = ACL_ALL_RIGHTS_PACKAGE;
+			errormsg = gettext_noop("invalid privilege type %s for package");
 			break;
 		case OBJECT_LANGUAGE:
 			all_privileges = ACL_ALL_RIGHTS_LANGUAGE;
@@ -610,6 +674,9 @@ ExecGrantStmt_oids(InternalGrant *istmt)
 		case OBJECT_ROUTINE:
 			ExecGrant_common(istmt, ProcedureRelationId, ACL_ALL_RIGHTS_FUNCTION, NULL);
 			break;
+		case OBJECT_PACKAGE:
+			ExecGrant_Package(istmt);
+			break;
 		case OBJECT_LANGUAGE:
 			ExecGrant_common(istmt, LanguageRelationId, ACL_ALL_RIGHTS_LANGUAGE, ExecGrant_Language_check);
 			break;
@@ -697,8 +764,32 @@ objectNamesToOids(ObjectType objtype, List *objnames, bool is_grant)
 				RangeVar   *relvar = (RangeVar *) lfirst(cell);
 				Oid			relOid;
 
-				relOid = RangeVarGetRelid(relvar, lockmode, false);
+				relOid = RangeVarGetRelidExtended(relvar, lockmode,
+												  RVR_FOLLOW_SYNONYM,
+												  NULL, NULL);
 				objects = lappend_oid(objects, relOid);
+			}
+			break;
+
+		case OBJECT_FUNCTION:
+		case OBJECT_PROCEDURE:
+		case OBJECT_ROUTINE:
+			foreach(cell, objnames)
+			{
+				ObjectWithArgs *func = lfirst_node(ObjectWithArgs, cell);
+				ObjectAddress address;
+				List	   *target;
+
+				/* a package routine has a longer name, but no ACL of its own */
+				target = ResolveSynonymCall(func->objname);
+				if (list_length(target) == 2)
+				{
+					func = copyObject(func);
+					func->objname = target;
+				}
+
+				address = get_object_address(objtype, (Node *) func, NULL, lockmode, false);
+				objects = lappend_oid(objects, address.objectId);
 			}
 			break;
 
@@ -718,12 +809,68 @@ objectNamesToOids(ObjectType objtype, List *objnames, bool is_grant)
 				ObjectAddress address;
 				Relation	relation;
 
-				address = get_object_address(objtype, (Node *) tn, &relation, lockmode, false);
+				address = get_object_address(objtype, (Node *) tn, &relation, lockmode, true);
+				if (!OidIsValid(address.objectId))
+				{
+					List	   *target;
+
+					target = ResolveSynonymName(typname, SYNONYM_TARGET_TYPE,
+												false);
+					if (target != NIL)
+						tn = makeTypeNameFromNameList(target);
+					address = get_object_address(objtype, (Node *) tn, &relation, lockmode, false);
+				}
 				Assert(relation == NULL);
 				objects = lappend_oid(objects, address.objectId);
 			}
 			break;
+		case OBJECT_PACKAGE:
+			foreach(cell, objnames)
+			{
+				List	   *pkgname = (List *) lfirst(cell);
+				Oid			relOid;
+				HeapTuple	tuple;
+				Form_pg_package pkgForm;
 
+				relOid = LookupPackageByNames(castNode(List, pkgname), true);
+				if (!OidIsValid(relOid))
+				{
+					List	   *target;
+
+					target = ResolveSynonymName(pkgname,
+												SYNONYM_TARGET_PACKAGE, false);
+					if (target != NIL)
+						pkgname = target;
+					relOid = LookupPackageByNames(castNode(List, pkgname), false);
+				}
+
+				tuple = SearchSysCache1(PKGOID, ObjectIdGetDatum(relOid));
+				if (!HeapTupleIsValid(tuple))
+					elog(ERROR, "cache lookup failed for package %u", relOid);
+				pkgForm = (Form_pg_package) GETSTRUCT(tuple);
+
+				/* It would have no effect, see CheckPackageExecute(). */
+				if (OidIsValid(pkgForm->pkgtypeoid))
+					ereport(ERROR,
+							(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+							 errmsg("\"%s\" is an object type",
+									NameStr(pkgForm->pkgname)),
+							 errhint("Use GRANT USAGE ON TYPE or REVOKE USAGE ON TYPE instead.")));
+				ReleaseSysCache(tuple);
+
+				objects = lappend_oid(objects, relOid);
+			}
+			break;
+		case OBJECT_PACKAGE_BODY:
+			foreach(cell, objnames)
+			{
+				List	   *pkgname = (List *) lfirst(cell);
+				Oid			relOid;
+
+				relOid = LookupPackageBodyByNames(castNode(List, pkgname), false);
+				objects = lappend_oid(objects, relOid);
+			}
+			break;
 		case OBJECT_PARAMETER_ACL:
 
 			/*
@@ -839,6 +986,34 @@ objectsInSchemaToOids(ObjectType objtype, List *nspnames)
 						Oid			oid = ((Form_pg_proc) GETSTRUCT(tuple))->oid;
 
 						objects = lappend_oid(objects, oid);
+					}
+
+					table_endscan(scan);
+					table_close(rel, AccessShareLock);
+				}
+				break;
+			case OBJECT_PACKAGE:
+				{
+					ScanKeyData key[1];
+					Relation	rel;
+					TableScanDesc scan;
+					HeapTuple	tuple;
+
+					ScanKeyInit(&key[0],
+								Anum_pg_proc_pronamespace,
+								BTEqualStrategyNumber, F_OIDEQ,
+								ObjectIdGetDatum(namespaceId));
+
+					rel = table_open(PackageRelationId, AccessShareLock);
+					scan = table_beginscan_catalog(rel, 1, key);
+
+					while ((tuple = heap_getnext(scan, ForwardScanDirection)) != NULL)
+					{
+						Form_pg_package pkgForm = (Form_pg_package) GETSTRUCT(tuple);
+
+						/* object types have privileges of their own */
+						if (!OidIsValid(pkgForm->pkgtypeoid))
+							objects = lappend_oid(objects, pkgForm->oid);
 					}
 
 					table_endscan(scan);
@@ -988,6 +1163,10 @@ ExecAlterDefaultPrivilegesStmt(ParseState *pstate, AlterDefaultPrivilegesStmt *s
 		case OBJECT_FUNCTION:
 			all_privileges = ACL_ALL_RIGHTS_FUNCTION;
 			errormsg = gettext_noop("invalid privilege type %s for function");
+			break;
+		case OBJECT_PACKAGE:
+			all_privileges = ACL_ALL_RIGHTS_PACKAGE;
+			errormsg = gettext_noop("invalid privilege type %s for package");
 			break;
 		case OBJECT_PROCEDURE:
 			all_privileges = ACL_ALL_RIGHTS_FUNCTION;
@@ -1182,6 +1361,12 @@ SetDefaultACL(InternalDefaultACL *iacls)
 			objtype = DEFACLOBJ_FUNCTION;
 			if (iacls->all_privs && this_privileges == ACL_NO_RIGHTS)
 				this_privileges = ACL_ALL_RIGHTS_FUNCTION;
+			break;
+
+		case OBJECT_PACKAGE:
+			objtype = DEFACLOBJ_PACKAGE;
+			if (iacls->all_privs && this_privileges == ACL_NO_RIGHTS)
+				this_privileges = ACL_ALL_RIGHTS_PACKAGE;
 			break;
 
 		case OBJECT_TYPE:
@@ -1449,6 +1634,9 @@ RemoveRoleFromObjectACL(Oid roleid, Oid classid, Oid objid)
 			case DEFACLOBJ_FUNCTION:
 				iacls.objtype = OBJECT_FUNCTION;
 				break;
+			case DEFACLOBJ_PACKAGE:
+				iacls.objtype = OBJECT_PACKAGE;
+				break;
 			case DEFACLOBJ_TYPE:
 				iacls.objtype = OBJECT_TYPE;
 				break;
@@ -1518,6 +1706,9 @@ RemoveRoleFromObjectACL(Oid roleid, Oid classid, Oid objid)
 				break;
 			case ParameterAclRelationId:
 				istmt.objtype = OBJECT_PARAMETER_ACL;
+				break;
+			case PackageRelationId:
+				istmt.objtype = OBJECT_PACKAGE;
 				break;
 			default:
 				elog(ERROR, "unexpected object class %u", classid);
@@ -1595,6 +1786,9 @@ expand_all_col_privileges(Oid table_oid, Form_pg_class classForm,
 		bool		isdropped;
 
 		if (curr_att == InvalidAttrNumber)
+			continue;
+
+		if (curr_att == RowIdAttributeNumber)
 			continue;
 
 		/* Views don't have any system columns at all */
@@ -2100,6 +2294,184 @@ ExecGrant_Relation(InternalGrant *istmt)
 	table_close(relation, RowExclusiveLock);
 }
 
+/*
+ * grant package
+ */
+static void
+ExecGrant_Package(InternalGrant *istmt)
+{
+	Relation	relation;
+	ListCell   *cell;
+
+	if (istmt->all_privs && istmt->privileges == ACL_NO_RIGHTS)
+		istmt->privileges = ACL_ALL_RIGHTS_PACKAGE;
+
+	relation = table_open(PackageRelationId, RowExclusiveLock);
+
+	foreach(cell, istmt->objects)
+	{
+		Oid			pkgId = lfirst_oid(cell);
+		Form_pg_package pg_package_tuple;
+		Datum		aclDatum;
+		bool		isNull;
+		AclMode		avail_goptions;
+		AclMode		this_privileges;
+		Acl		   *old_acl;
+		Acl		   *new_acl;
+		Oid			grantorId;
+		Oid			ownerId;
+		HeapTuple	tuple;
+		HeapTuple	newtuple;
+		Datum		values[Natts_pg_package];
+		bool		nulls[Natts_pg_package];
+		bool		replaces[Natts_pg_package];
+		int			noldmembers;
+		int			nnewmembers;
+		Oid		   *oldmembers;
+		Oid		   *newmembers;
+
+		tuple = SearchSysCache1(PKGOID, ObjectIdGetDatum(pkgId));
+		if (!HeapTupleIsValid(tuple))
+			elog(ERROR, "cache lookup failed for package %u", pkgId);
+
+		pg_package_tuple = (Form_pg_package) GETSTRUCT(tuple);
+
+		/*
+		 * Get owner ID and working copy of existing ACL. If there's no ACL,
+		 * substitute the proper default.
+		 */
+		ownerId = pg_package_tuple->pkgowner;
+		aclDatum = SysCacheGetAttr(PKGOID, tuple, Anum_pg_package_pkgacl,
+								   &isNull);
+		if (isNull)
+		{
+			old_acl = acldefault(OBJECT_PACKAGE, ownerId);
+			/* There are no old member roles according to the catalogs */
+			noldmembers = 0;
+			oldmembers = NULL;
+		}
+		else
+		{
+			old_acl = DatumGetAclPCopy(aclDatum);
+			/* Get the roles mentioned in the existing ACL */
+			noldmembers = aclmembers(old_acl, &oldmembers);
+		}
+
+		/* Determine ID to do the grant as, and package grant options */
+		select_best_grantor(istmt->grantor, istmt->privileges,
+							old_acl, ownerId,
+							&grantorId, &avail_goptions);
+
+		/*
+		 * Restrict the privileges to what we can actually grant, and emit the
+		 * standards-mandated warning and error messages.
+		 */
+		this_privileges =
+			restrict_and_check_grant(istmt->is_grant, avail_goptions,
+									 istmt->all_privs, istmt->privileges,
+									 pkgId, grantorId, OBJECT_PACKAGE,
+									 NameStr(pg_package_tuple->pkgname),
+									 0, NULL);
+
+		/*
+		 * Generate new ACL.
+		 */
+		new_acl = merge_acl_with_grant(old_acl, istmt->is_grant,
+									   istmt->grant_option, istmt->behavior,
+									   istmt->grantees, this_privileges,
+									   grantorId, ownerId);
+
+		/*
+		 * We need the members of both old and new ACLs so we can correct the
+		 * shared dependency information.
+		 */
+		nnewmembers = aclmembers(new_acl, &newmembers);
+
+		/* finished building new ACL value, now insert it */
+		MemSet(values, 0, sizeof(values));
+		MemSet(nulls, false, sizeof(nulls));
+		MemSet(replaces, false, sizeof(replaces));
+
+		replaces[Anum_pg_package_pkgacl - 1] = true;
+		values[Anum_pg_package_pkgacl - 1] = PointerGetDatum(new_acl);
+
+		newtuple = heap_modify_tuple(tuple, RelationGetDescr(relation), values,
+									 nulls, replaces);
+
+		CatalogTupleUpdate(relation, &newtuple->t_self, newtuple);
+
+		FreePackageCache(&pkgId);
+
+		/* Update initial privileges for extensions */
+		recordExtensionInitPriv(pkgId, PackageRelationId, 0, new_acl);
+
+		/* Update the shared dependency ACL info */
+		updateAclDependencies(PackageRelationId, pkgId, 0,
+							  ownerId,
+							  noldmembers, oldmembers,
+							  nnewmembers, newmembers);
+
+		ReleaseSysCache(tuple);
+
+		pfree(new_acl);
+
+		/* prevent error when processing duplicate objects */
+		CommandCounterIncrement();
+	}
+
+	table_close(relation, RowExclusiveLock);
+
+}
+
+/*
+ * acldefault() for a type that is known by its OID.
+ *
+ * As in Oracle, others need a grant to use an object type or a collection type.
+ * The methods of an object type run as
+ * the owner of the type by default, and they are usually not written with
+ * everybody in mind.
+ */
+static Acl *
+type_acldefault(Oid typeoid, Oid ownerId)
+{
+	Acl		   *acl = acldefault(OBJECT_TYPE, ownerId);
+
+	if (get_typisobject(typeoid) || get_typcollkind(typeoid) != TYPCOLL_NONE)
+		acl = acl_without_public(acl, ownerId);
+	return acl;
+}
+
+/*
+ * Remove what PUBLIC has got from the owner in the ACL of a type.
+ */
+static Acl *
+acl_without_public(Acl *acl, Oid ownerId)
+{
+	AclItem		item;
+
+	item.ai_grantee = ACL_ID_PUBLIC;
+	item.ai_grantor = ownerId;
+	ACLITEM_SET_PRIVS_GOPTIONS(item, ACL_ALL_RIGHTS_TYPE, ACL_NO_RIGHTS);
+
+	return aclupdate(acl, &item, ACL_MODECHG_DEL, ownerId, DROP_RESTRICT);
+}
+
+/*
+ * Get the ACL for a new object type, or NULL if it is the built-in default.
+ *
+ * ALTER DEFAULT PRIVILEGES can give USAGE on new types to some role, but
+ * PUBLIC needs an explicit grant for an object type.  Otherwise any such
+ * command would bring back the default of the other types as well.
+ */
+Acl *
+get_object_type_default_acl(Oid ownerId, Oid nsp_oid)
+{
+	Acl		   *acl = get_user_default_acl(OBJECT_TYPE, ownerId, nsp_oid);
+
+	return acl ? acl_without_public(acl, ownerId) : NULL;
+}
+
+
 static void
 ExecGrant_common(InternalGrant *istmt, Oid classid, AclMode default_privs,
 				 void (*object_check) (InternalGrant *istmt, HeapTuple tuple))
@@ -2160,7 +2532,10 @@ ExecGrant_common(InternalGrant *istmt, Oid classid, AclMode default_privs,
 								   &isNull);
 		if (isNull)
 		{
-			old_acl = acldefault(get_object_type(classid, objectid), ownerId);
+			if (classid == TypeRelationId)
+				old_acl = type_acldefault(objectid, ownerId);
+			else
+				old_acl = acldefault(get_object_type(classid, objectid), ownerId);
 			/* There are no old member roles according to the catalogs */
 			noldmembers = 0;
 			oldmembers = NULL;
@@ -2756,6 +3131,22 @@ aclcheck_error(AclResult aclerr, ObjectType objtype,
 					case OBJECT_VIEW:
 						msg = gettext_noop("permission denied for view %s");
 						break;
+					case OBJECT_PACKAGE:
+						msg = gettext_noop("permission denied for package %s");
+						break;
+					case OBJECT_PACKAGE_BODY:
+						msg = gettext_noop("permission denied for package body %s");
+						break;
+					case OBJECT_SYNONYM:
+						msg = gettext_noop("permission denied for synonym %s");
+						break;
+					case OBJECT_PUBLIC_SYNONYM:
+						msg = gettext_noop("permission denied for public synonym %s");
+						break;
+					case OBJECT_CONTEXT:
+						msg = gettext_noop("permission denied for context %s");
+						break;
+
 						/* these currently aren't used */
 					case OBJECT_ACCESS_METHOD:
 					case OBJECT_AMOP:
@@ -2897,6 +3288,22 @@ aclcheck_error(AclResult aclerr, ObjectType objtype,
 					case OBJECT_TRIGGER:
 						msg = gettext_noop("must be owner of relation %s");
 						break;
+					case OBJECT_PACKAGE:
+						msg = gettext_noop("must be owner of package %s");
+						break;
+					case OBJECT_PACKAGE_BODY:
+						msg = gettext_noop("must be owner of package body %s");
+						break;
+					case OBJECT_SYNONYM:
+						msg = gettext_noop("must be owner of synonym %s");
+						break;
+					case OBJECT_PUBLIC_SYNONYM:
+						msg = gettext_noop("must be owner of public synonym %s");
+						break;
+					case OBJECT_CONTEXT:
+						msg = gettext_noop("must be owner of context %s");
+						break;
+
 						/* these currently aren't used */
 					case OBJECT_ACCESS_METHOD:
 					case OBJECT_AMOP:
@@ -2989,6 +3396,8 @@ pg_aclmask(ObjectType objtype, Oid object_oid, AttrNumber attnum, Oid roleid,
 			return object_aclmask(DatabaseRelationId, object_oid, roleid, mask, how);
 		case OBJECT_FUNCTION:
 			return object_aclmask(ProcedureRelationId, object_oid, roleid, mask, how);
+		case OBJECT_PACKAGE:
+			return pg_package_aclmask(object_oid, roleid, mask, how);
 		case OBJECT_LANGUAGE:
 			return object_aclmask(LanguageRelationId, object_oid, roleid, mask, how);
 		case OBJECT_LARGEOBJECT:
@@ -3020,6 +3429,66 @@ pg_aclmask(ObjectType objtype, Oid object_oid, AttrNumber attnum, Oid roleid,
 			/* not reached, but keep compiler quiet */
 			return ACL_NO_RIGHTS;
 	}
+}
+
+/*
+ * Exported routine for examining a user's privileges for a package
+ */
+AclMode
+pg_package_aclmask(Oid pkg_oid, Oid roleid, AclMode mask, AclMaskHow how)
+{
+	AclMode		result;
+	HeapTuple	tuple;
+	Datum		aclDatum;
+	bool		isNull;
+	Acl		   *acl;
+	Oid			ownerId;
+
+	Form_pg_package pkgForm;
+
+	/* Bypass permission checks for superusers */
+	if (superuser_arg(roleid))
+		return mask;
+
+	/*
+	 * Must get the package's tuple from pg_package
+	 */
+	tuple = SearchSysCache1(PKGOID, ObjectIdGetDatum(pkg_oid));
+	if (!HeapTupleIsValid(tuple))
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 errmsg("package with OID %u does not exist",
+						pkg_oid)));
+	pkgForm = (Form_pg_package) GETSTRUCT(tuple);
+
+	/*
+	 * Now get the type's owner and ACL from the tuple
+	 */
+	ownerId = pkgForm->pkgowner;
+
+	aclDatum = SysCacheGetAttr(PKGOID, tuple,
+							   Anum_pg_package_pkgacl, &isNull);
+	if (isNull)
+	{
+		/* No ACL, so build default ACL */
+		acl = acldefault(OBJECT_PACKAGE, ownerId);
+		aclDatum = (Datum) 0;
+	}
+	else
+	{
+		/* detoast rel's ACL if necessary */
+		acl = DatumGetAclP(aclDatum);
+	}
+
+	result = aclmask(acl, roleid, ownerId, mask, how);
+
+	/* if we have a detoasted copy, free it */
+	if (acl && (Pointer) acl != DatumGetPointer(aclDatum))
+		pfree(acl);
+
+	ReleaseSysCache(tuple);
+
+	return result;
 }
 
 
@@ -3819,7 +4288,7 @@ pg_type_aclmask_ext(Oid type_oid, Oid roleid, AclMode mask, AclMaskHow how,
 	if (isNull)
 	{
 		/* No ACL, so build default ACL */
-		acl = acldefault(OBJECT_TYPE, ownerId);
+		acl = type_acldefault(typeForm->oid, ownerId);
 		aclDatum = (Datum) 0;
 	}
 	else
@@ -4067,6 +4536,19 @@ pg_class_aclcheck_ext(Oid table_oid, Oid roleid,
 }
 
 /*
+ * Exported routine for checking a user's access privileges to a package
+ */
+AclResult
+pg_package_aclcheck(Oid pkgoid,Oid roleid,AclMode mode)
+{
+	if (pg_package_aclmask(pkgoid, roleid, mode, ACLMASK_ANY) != 0)
+		return ACLCHECK_OK;
+	else
+		return ACLCHECK_NO_PRIV;
+}
+
+
+/*
  * Exported routine for checking a user's access privileges to a configuration
  * parameter (GUC), identified by GUC name.
  */
@@ -4292,6 +4774,10 @@ get_user_default_acl(ObjectType objtype, Oid ownerId, Oid nsp_oid)
 			defaclobjtype = DEFACLOBJ_NAMESPACE;
 			break;
 
+		case OBJECT_PACKAGE:
+			defaclobjtype = DEFACLOBJ_PACKAGE;
+			break;
+		
 		case OBJECT_LARGEOBJECT:
 			defaclobjtype = DEFACLOBJ_LARGEOBJECT;
 			break;
@@ -4492,6 +4978,26 @@ recordExtObjInitPriv(Oid objoid, Oid classoid)
 										  DatumGetAclP(aclDatum));
 
 		systable_endscan(scan);
+	}
+	else if (classoid == PackageRelationId)
+	{
+		Datum		aclDatum;
+		bool		isNull;
+		HeapTuple	tuple;
+
+		tuple = SearchSysCache1(PKGOID, ObjectIdGetDatum(objoid));
+		if (!HeapTupleIsValid(tuple))
+			elog(ERROR, "cache lookup failed for package %u", objoid);
+
+		aclDatum = SysCacheGetAttr(PKGOID, tuple, Anum_pg_package_pkgacl,
+								   &isNull);
+
+		/* Add the record, if any, for the top-level object */
+		if (!isNull)
+			recordExtensionInitPrivWorker(objoid, classoid, 0,
+										  DatumGetAclP(aclDatum));
+
+		ReleaseSysCache(tuple);
 	}
 	/* This will error on unsupported classoid. */
 	else if (get_object_attnum_acl(classoid) != InvalidAttrNumber)

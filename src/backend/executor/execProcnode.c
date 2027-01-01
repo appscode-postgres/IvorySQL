@@ -80,6 +80,7 @@
 #include "executor/nodeBitmapHeapscan.h"
 #include "executor/nodeBitmapIndexscan.h"
 #include "executor/nodeBitmapOr.h"
+#include "executor/nodeConnectBy.h"
 #include "executor/nodeCtescan.h"
 #include "executor/nodeCustom.h"
 #include "executor/nodeForeignscan.h"
@@ -121,6 +122,7 @@
 #include "nodes/nodeFuncs.h"
 
 static TupleTableSlot *ExecProcNodeFirst(PlanState *node);
+static TupleTableSlot *ExecProcNodeRownum(PlanState *node);
 static bool ExecShutdownNode_walker(PlanState *node, void *context);
 
 
@@ -347,6 +349,11 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 													 estate, eflags);
 			break;
 
+		case T_ConnectBy:
+			result = (PlanState *) ExecInitConnectBy((ConnectBy *) node,
+													 estate, eflags);
+			break;
+
 		case T_Unique:
 			result = (PlanState *) ExecInitUnique((Unique *) node,
 												  estate, eflags);
@@ -386,6 +393,18 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 			elog(ERROR, "unrecognized node type: %d", (int) nodeTag(node));
 			result = NULL;		/* keep compiler quiet */
 			break;
+	}
+
+	/*
+	 * If an expression of the node uses ROWNUM, the node has to count rows.
+	 * ModifyTable doesn't return the rows that it processes, so it does that
+	 * on its own.
+	 */
+	result->rownum_counter = estate->es_rownum_counter;
+	if (result->uses_rownum && !IsA(result, ModifyTableState))
+	{
+		result->ExecProcNodeUncounted = result->ExecProcNode;
+		result->ExecProcNode = ExecProcNodeRownum;
 	}
 
 	ExecSetExecProcNode(result, result->ExecProcNode);
@@ -469,6 +488,39 @@ ExecProcNodeFirst(PlanState *node)
 	return node->ExecProcNode(node);
 }
 
+
+
+/*
+ * ExecProcNode wrapper for nodes that evaluate Oracle's ROWNUM
+ *
+ * ROWNUM is the number that the current row gets if it satisfies all other
+ * conditions, so a row only counts when the node returns it.  The planner sees
+ * to it that ROWNUM is evaluated where the rows of a query level are found: in
+ * the topmost scan or join, or in a Result above it.  It hands the value as a
+ * column to nodes above that, like Sort or Agg.
+ *
+ * There can be several such nodes, because the children of an Append may
+ * evaluate ROWNUM, so all nodes of a query level share a counter.  A Result
+ * that evaluates ROWNUM can be above others that do so for a condition.  That's
+ * why the counter is set here rather than incremented: each of them counts a
+ * row, but it is the same one.
+ *
+ * Every subquery has a counter of its own.  Whoever initializes the topmost
+ * node of a subquery provides it in es_rownum_counter, and whoever starts the
+ * subquery again resets it.
+ */
+static TupleTableSlot *
+ExecProcNodeRownum(PlanState *node)
+{
+	int64		rownum = *node->rownum_counter + 1;
+	TupleTableSlot *slot;
+
+	node->rownum = rownum;
+	slot = node->ExecProcNodeUncounted(node);
+	*node->rownum_counter = TupIsNull(slot) ? rownum - 1 : rownum;
+
+	return slot;
+}
 
 
 /* ----------------------------------------------------------------
@@ -709,6 +761,10 @@ ExecEndNode(PlanState *node)
 
 		case T_WindowAggState:
 			ExecEndWindowAgg((WindowAggState *) node);
+			break;
+
+		case T_ConnectByState:
+			ExecEndConnectBy((ConnectByState *) node);
 			break;
 
 		case T_UniqueState:
@@ -957,6 +1013,17 @@ ExecSetTupleBound(int64 tuples_needed, PlanState *child_node)
 		gstate->tuples_needed = tuples_needed;
 
 		ExecSetTupleBound(tuples_needed, outerPlanState(child_node));
+	}
+
+	else if (IsA(child_node, FunctionScanState))
+	{
+		/*
+		 * A pipelined table function can stop when it has returned as many
+		 * rows.  nodeFunctionscan.c knows when that isn't possible, and calls
+		 * the function again if more rows are needed in a rescan.
+		 */
+		((FunctionScanState *) child_node)->bound =
+			tuples_needed < 0 ? 0 : tuples_needed;
 	}
 
 	/*

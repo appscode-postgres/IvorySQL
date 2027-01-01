@@ -46,6 +46,7 @@ COPY { <replaceable class="parameter">table_name</replaceable> [ ( <replaceable 
     FORCE_NULL { ( <replaceable class="parameter">column_name</replaceable> [, ...] ) | * }
     ON_ERROR <replaceable class="parameter">error_action</replaceable>
     REJECT_LIMIT <replaceable class="parameter">maxerror</replaceable>
+    ROW_NUMBERS [ <replaceable class="parameter">boolean</replaceable> ]
     ENCODING '<replaceable class="parameter">encoding_name</replaceable>'
     LOG_VERBOSITY <replaceable class="parameter">verbosity</replaceable>
 </synopsis>
@@ -493,6 +494,33 @@ COPY (SELECT j FROM (VALUES ('null'::json), (NULL::json)) v(j))
       If not specified, <literal>ON_ERROR</literal>=<literal>ignore</literal>
       allows an unlimited number of errors, meaning <command>COPY</command> will
       skip all erroneous data.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="sql-copy-params-row-numbers">
+    <term><literal>ROW_NUMBERS</literal></term>
+    <listitem>
+     <para>
+      Specifies that the first field of each row in the file is the row number
+      of its <literal>ROWID</literal>.  <application>pg_dump</application> uses
+      this to keep the <literal>ROWID</literal>s of a table that was created
+      <literal>WITH ROWID</literal>.  To write such a file, use a query:
+<programlisting>
+COPY (SELECT (rowid).rowno, a, b FROM t) TO 'file';
+COPY t (a, b) FROM 'file' WITH (ROW_NUMBERS);
+</programlisting>
+     </para>
+     <para>
+      A row gets a new number if the field is null or not positive.  Rows that
+      are inserted later get higher numbers than all rows from the file.  But
+      <command>COPY</command> doesn't check if the table has rows with the same
+      numbers already, so load the data into an empty table.
+     </para>
+     <para>
+      This option is allowed only in <command>COPY FROM</command>, in the
+      formats <literal>text</literal> and <literal>csv</literal>, for tables
+      with row numbers, and only for the owner of the table.
      </para>
     </listitem>
    </varlistentry>

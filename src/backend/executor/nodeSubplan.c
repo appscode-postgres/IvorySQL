@@ -238,6 +238,7 @@ ExecScanSubPlan(SubPlanState *node,
 
 	/* with that done, we can reset the subplan */
 	ExecReScan(planstate);
+	*planstate->rownum_counter = 0;
 
 	/*
 	 * For all sublink types except EXPR_SUBLINK and ARRAY_SUBLINK, the result
@@ -568,6 +569,7 @@ buildSubPlanHash(SubPlanState *node, ExprContext *econtext)
 	 * Reset subplan to start.
 	 */
 	ExecReScan(planstate);
+	*planstate->rownum_counter = 0;
 
 	/*
 	 * Scan the subplan and load the hash table(s).  Note that when there are
@@ -1049,7 +1051,7 @@ ExecInitSubPlan(SubPlan *subplan, PlanState *parent)
 		 * (hack alert!).  The righthand expressions will be evaluated in our
 		 * own innerecontext.
 		 */
-		tupDescLeft = ExecTypeFromTL(lefttlist);
+		tupDescLeft = ExecTypeFromTLWithRowId(lefttlist, false);
 		slot = ExecInitExtraTupleSlot(estate, tupDescLeft, &TTSOpsVirtual);
 		sstate->projLeft = ExecBuildProjectionInfo(lefttlist,
 												   NULL,
@@ -1057,7 +1059,7 @@ ExecInitSubPlan(SubPlan *subplan, PlanState *parent)
 												   parent,
 												   NULL);
 
-		sstate->descRight = tupDescRight = ExecTypeFromTL(righttlist);
+		sstate->descRight = tupDescRight = ExecTypeFromTLWithRowId(righttlist, false);
 		slot = ExecInitExtraTupleSlot(estate, tupDescRight, &TTSOpsVirtual);
 		sstate->projRight = ExecBuildProjectionInfo(righttlist,
 													sstate->innerecontext,
@@ -1142,6 +1144,9 @@ ExecSetParamPlan(SubPlanState *node, ExprContext *econtext)
 	 * impossible to get here in backward scan, so make it work anyway.
 	 */
 	estate->es_direction = ForwardScanDirection;
+
+	/* The plan may have been run before, so start counting for ROWNUM again */
+	*planstate->rownum_counter = 0;
 
 	/* Initialize ArrayBuildStateAny in caller's context, if needed */
 	if (subLinkType == ARRAY_SUBLINK)

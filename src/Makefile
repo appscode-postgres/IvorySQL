@@ -3,6 +3,7 @@
 # Makefile for src
 #
 # Copyright (c) 1994, Regents of the University of California
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 #
 # src/Makefile
 #
@@ -19,18 +20,23 @@ SUBDIRS = \
 	backend \
 	backend/utils/mb/conversion_procs \
 	backend/snowball \
+	backend/oracle_parser \
 	include \
 	interfaces \
 	backend/replication/libpqwalreceiver \
 	backend/replication/pgoutput \
 	backend/replication/pgrepack \
 	fe_utils \
+	oracle_fe_utils \
 	bin \
 	pl \
 	makefiles \
 	test/regress \
 	test/isolation \
-	test/perl
+	test/perl \
+	oracle_test/regress \
+	oracle_test/isolation \
+	oracle_test/perl
 
 ifeq ($(with_llvm), yes)
 SUBDIRS += backend/jit/llvm
@@ -65,12 +71,16 @@ clean:
 	$(MAKE) -C tutorial NO_PGXS=1 $@
 	$(MAKE) -C test/isolation $@
 	$(MAKE) -C tools/pg_bsd_indent $@
+	$(MAKE) -C oracle_test $@
+	$(MAKE) -C oracle_test/isolation $@
 
 distclean:
 	$(MAKE) -C test $@
 	$(MAKE) -C tutorial NO_PGXS=1 $@
 	$(MAKE) -C test/isolation $@
 	$(MAKE) -C tools/pg_bsd_indent $@
+	$(MAKE) -C oracle_test $@
+	$(MAKE) -C oracle_test/isolation $@
 	rm -f Makefile.port Makefile.global
 
 

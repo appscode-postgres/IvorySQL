@@ -1675,6 +1675,7 @@ create_merge_append_path(PlannerInfo *root,
 						  input_startup_cost, input_total_cost,
 						  pathnode->path.rows);
 
+
 	return pathnode;
 }
 

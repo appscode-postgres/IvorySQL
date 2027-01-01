@@ -41,6 +41,11 @@ typedef struct ReindexParams
 	uint32		options;		/* bitmask of REINDEXOPT_* */
 	Oid			tablespaceOid;	/* New tablespace to move indexes to.
 								 * InvalidOid to do nothing. */
+	int			nworkers;		/* Parallel worker override for Oracle REBUILD:
+								 *   0  = auto (plan_create_index_workers decides)
+								 *  -1  = force serial (NOPARALLEL)
+								 *  >0  = explicit background-worker count
+								 * Non-Oracle callers use {0}, getting nworkers=0. */
 } ReindexParams;
 
 /* flag bits for ReindexParams->flags */
@@ -159,6 +164,7 @@ extern void index_build(Relation heapRelation,
 extern void validate_index(Oid heapId, Oid indexId, Snapshot snapshot);
 
 extern void index_set_state_flags(Oid indexId, IndexStateFlagsAction action);
+extern void index_set_unusable(Oid indexId, bool unusable);
 
 extern Oid	IndexGetRelation(Oid indexId, bool missing_ok);
 

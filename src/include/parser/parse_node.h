@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/parser/parse_node.h
  *
@@ -82,6 +83,8 @@ typedef enum ParseExprKind
 	EXPR_KIND_COPY_WHERE,		/* WHERE condition in COPY FROM */
 	EXPR_KIND_GENERATED_COLUMN, /* generation expression for a column */
 	EXPR_KIND_CYCLE_MARK,		/* cycle mark value */
+	EXPR_KIND_START_WITH,		/* START WITH condition */
+	EXPR_KIND_CONNECT_BY,		/* CONNECT BY condition */
 } ParseExprKind;
 
 
@@ -94,6 +97,34 @@ typedef Node *(*ParseParamRefHook) (ParseState *pstate, ParamRef *pref);
 typedef Node *(*CoerceParamHook) (ParseState *pstate, Param *param,
 								  Oid targetTypeId, int32 targetTypeMod,
 								  int location);
+
+/* returns the name to use in a ColumnRef for a bind variable, or NULL */
+typedef char *(*ParseBindNameHook) (ParseState *pstate, const char *bindname);
+/* returns the replacement of a function call, or NULL to transform it */
+typedef Node *(*PreParseFuncCallHook) (ParseState *pstate, FuncCall *fn);
+
+/* the same, where *nresolved gets the number of items that it replaces */
+typedef Node *(*PreParseIndirectionHook) (ParseState *pstate, A_Indirection *ind, int *nresolved);
+
+/* is the value, whose type is an array, a nested table? */
+typedef bool (*NestedTableHook) (ParseState *pstate, Node *node);
+
+typedef int (*ParseSubprocFuncHook) (ParseState *pstate, List *funcname,
+				List **fargs, /* return value */
+				List *fargnames,
+				int nargs,
+				Oid *argtypes,
+				bool expand_variadic,
+				bool expand_defaults,
+				bool proc_call,
+				Oid *funcid,	/* return value */
+				Oid *rettype, /* return value */
+				bool *retset, /* return value */
+				int *nvargs,	/* return value */
+				Oid *vatype,	/* return value */
+				Oid **true_typeids, /* return value */
+				List **argdefaults, /* return value */
+				void **pfunc);		/* return value */
 
 
 /*
@@ -202,6 +233,7 @@ struct ParseState
 	List	   *p_ctenamespace; /* current namespace for common table exprs */
 	List	   *p_future_ctes;	/* common table exprs not yet in namespace */
 	CommonTableExpr *p_parent_cte;	/* this query's containing CTE */
+	List	   *p_with_func_list;	/* WITH clause inline funcs (ORA_PARSER only) */
 	Relation	p_target_relation;	/* INSERT/UPDATE/DELETE/MERGE target rel */
 	ParseNamespaceItem *p_target_nsitem;	/* target rel's NSItem, or NULL */
 	ParseNamespaceItem *p_grouping_nsitem;	/* NSItem for grouping, or NULL */
@@ -221,8 +253,16 @@ struct ParseState
 	bool		p_hasAggs;
 	bool		p_hasWindowFuncs;
 	bool		p_hasTargetSRFs;
+	bool		p_nls_default;	/* see TypeCast.nls_default */
+	bool		p_plisql_expr;	/* not part of an SQL statement */
+	bool		p_pg_number_text;	/* see OraIsPostgresNumberText() */
 	bool		p_hasSubLinks;
 	bool		p_hasModifyingCTE;
+
+	/* State of an Oracle hierarchical query: */
+	bool		p_hierarchical; /* this query level has CONNECT BY */
+	bool		p_nocycle;		/* ... with NOCYCLE */
+	Node	   *p_connect_by_op;	/* operator whose argument we're in */
 
 	Node	   *p_last_srf;		/* most recent set-returning func/op found */
 
@@ -234,8 +274,34 @@ struct ParseState
 	PostParseColumnRefHook p_post_columnref_hook;
 	ParseParamRefHook p_paramref_hook;
 	CoerceParamHook p_coerce_param_hook;
+	ParseSubprocFuncHook p_subprocfunc_hook;
+	ParseBindNameHook p_bindname_hook;
+	PreParseFuncCallHook p_pre_funccall_hook;
+	PreParseIndirectionHook p_pre_indirection_hook;
+	NestedTableHook p_nested_table_hook;
 	void	   *p_ref_hook_state;	/* common passthrough link for above */
+	int			p_subprocfunc_location; /* of the call p_subprocfunc_hook is
+										 * called for, or -1 */
+	uint16	    merge_on_attr_size;
+	uint8 	   *merge_on_attrno;
+	bool 		p_isVarParamState;
+	bool		do_from_call;
+	void	   *p_orajoin_state;	/* OraJoinState * while probing an Oracle (+)
+									 * predicate, else NULL */
 };
+
+typedef enum OraJoinType
+{
+	NO_ORA_JOIN,
+	LEFT_ORA_JOIN,
+	RIGHT_ORA_JOIN
+} OraJoinType;
+
+typedef struct OraJoinState
+{
+	Var		   *var;
+	ColumnRef  *cref;
+} OraJoinState;
 
 /*
  * An element of a namespace list.

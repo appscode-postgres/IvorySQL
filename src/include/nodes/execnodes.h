@@ -158,6 +158,9 @@ typedef struct ExprState
 	 * ExecInitExprRec().
 	 */
 	ErrorSaveContext *escontext;
+
+	/* values of Oracle sequence pseudocolumns, see ExecPushSequenceSteps() */
+	List	   *sequence_values;
 } ExprState;
 
 
@@ -369,7 +372,10 @@ typedef struct ReturnSetInfo
 	ExprContext *econtext;		/* context function is being called in */
 	TupleDesc	expectedDesc;	/* tuple descriptor expected by caller */
 	int			allowedModes;	/* bitmask: return modes caller can handle */
+	int64		maxRows;		/* caller needs only so many rows, 0 = all;
+								 * the function may return more */
 	/* result status from function (but pre-initialized by caller): */
+	bool		stoppedEarly;	/* did it leave out rows due to maxRows? */
 	SetFunctionReturnMode returnMode;	/* actual return mode */
 	ExprDoneCond isDone;		/* status for ValuePerCall mode */
 	/* fields filled by function in Materialize return mode: */
@@ -659,6 +665,9 @@ typedef struct AsyncRequest
 								 * tuples) */
 } AsyncRequest;
 
+/* Forward declaration for WITH clause function container (defined in ora_with_function.h) */
+struct WithFuncContainer;
+
 /* ----------------
  *	  EState information
  *
@@ -720,6 +729,9 @@ typedef struct EState
 
 	QueryEnvironment *es_queryEnv;	/* query environment */
 
+	/* WITH clause inline function container (ORA_PARSER mode only) */
+	struct WithFuncContainer *es_with_func_container;
+
 	/* Other working state: */
 	MemoryContext es_query_cxt; /* per-query context in which EState lives */
 
@@ -739,6 +751,9 @@ typedef struct EState
 	List	   *es_subplanstates;	/* List of PlanState for SubPlans */
 
 	List	   *es_auxmodifytables; /* List of secondary ModifyTableStates */
+
+	/* State of an Oracle multitable insert, see ExecMultiInsert(), or NULL */
+	struct MultiInsertState *es_multi_insert;
 
 	/*
 	 * this ExprContext is for per-output-tuple operations, such as constraint
@@ -764,6 +779,12 @@ typedef struct EState
 
 	/* The per-query shared memory area to use for parallel execution. */
 	struct dsa_area *es_query_dsa;
+
+	/*
+	 * Oracle ROWNUM support: the counter for the query level whose nodes are
+	 * being initialized, see ExecProcNodeRownum().
+	 */
+	int64	   *es_rownum_counter;
 
 	/*
 	 * JIT information. es_jit_flags indicates whether JIT should be performed
@@ -990,6 +1011,12 @@ typedef struct SetExprState
 	 * by ExecInitExpr, and is valid even before the FmgrInfo is set up.
 	 */
 	bool		funcReturnsSet;
+
+	/*
+	 * How many rows the caller of a table function needs, 0 = all.  The call
+	 * resets it to 0 if the function returned all its rows nevertheless.
+	 */
+	int64		maxRows;
 
 	/*
 	 * setArgsValid is true when we are evaluating a set-returning function
@@ -1224,6 +1251,15 @@ typedef struct PlanState
 	bool		async_capable;	/* true if node is async-capable */
 
 	/*
+	 * Oracle ROWNUM support, see ExecProcNodeRownum().
+	 */
+	bool		uses_rownum;	/* is ROWNUM in an expression of this node? */
+	int64		rownum;			/* ROWNUM of the current row */
+	int64	   *rownum_counter; /* rows counted so far in this query level */
+	ExecProcNodeMtd ExecProcNodeUncounted;	/* actual function, if the above
+											 * ones count the rows */
+
+	/*
 	 * Scanslot's descriptor if known. This is a bit of a hack, but otherwise
 	 * it's hard for expression compilation to optimize based on the
 	 * descriptor, without encoding knowledge about all executor nodes.
@@ -1318,6 +1354,7 @@ typedef struct EPQState
 	EState	   *parentestate;	/* main query's EState */
 	int			epqParam;		/* ID of Param to force scan node re-eval */
 	List	   *resultRelations;	/* integer list of RT indexes, or NIL */
+	int64	   *rownum_counter; /* main query's counter for Oracle's ROWNUM */
 
 	/*
 	 * relsubs_slot[scanrelid - 1] holds the EPQ test tuple to be returned by
@@ -1917,12 +1954,14 @@ typedef struct TidRangeScanState
  *
  *		SubqueryScanState is used for scanning a sub-query in the range table.
  *		ScanTupleSlot references the current output tuple of the sub-query.
+ *		sub_rownum is the ROWNUM counter of the sub-query's nodes.
  * ----------------
  */
 typedef struct SubqueryScanState
 {
 	ScanState	ss;				/* its first field is NodeTag */
 	PlanState  *subplan;
+	int64		sub_rownum;		/* number of rows counted for ROWNUM */
 } SubqueryScanState;
 
 /* ----------------
@@ -1953,6 +1992,9 @@ typedef struct FunctionScanState
 	int			nfuncs;
 	struct FunctionScanPerFuncState *funcstates;	/* array of length nfuncs */
 	MemoryContext argcontext;
+	int64		bound;			/* how many rows are needed, 0 = all */
+	int64		stored_bound;	/* rows after which the function stopped,
+								 * 0 if it returned all */
 } FunctionScanState;
 
 /* ----------------
@@ -2034,10 +2076,28 @@ typedef struct CteScanState
 	PlanState  *cteplanstate;	/* PlanState for the CTE query itself */
 	/* Link to the "leader" CteScanState (possibly this same node) */
 	struct CteScanState *leader;
+	int64		multi_insert_nread; /* rows read, if in a multitable insert */
 	/* The remaining fields are only valid in the "leader" CteScanState */
 	Tuplestorestate *cte_table; /* rows already read from the CTE query */
 	bool		eof_cte;		/* reached end of CTE query? */
 } CteScanState;
+
+/* ----------------
+ *	 MultiInsertState information
+ *
+ *		The ModifyTable nodes of an Oracle multitable insert read the same
+ *		CTE.  They are run together so that all of them insert what they
+ *		have to for a row of the CTE before any of them sees the next one.
+ *		This struct is not a node; there is at most one in an EState.
+ * ----------------
+ */
+typedef struct MultiInsertState
+{
+	List	   *targets;		/* ModifyTableStates in the order of the text */
+	CteScanState *source;		/* leader of the scans of the source */
+	int64		nrows;			/* number of rows the scans may read for now */
+	bool		done;			/* no more rows, finish the ModifyTables */
+} MultiInsertState;
 
 /* ----------------
  *	 NamedTuplestoreScanState information
@@ -2615,6 +2675,86 @@ typedef struct UniqueState
 	PlanState	ps;				/* its first field is NodeTag */
 	ExprState  *eqfunction;		/* tuple equality qual */
 } UniqueState;
+
+/* ----------------
+ *	 ConnectByState information
+ *
+ * See nodeConnectBy.c for the structs that are private to it.
+ * ----------------
+ */
+typedef struct ConnectByState
+{
+	PlanState	ps;				/* its first field is NodeTag */
+	ExprState  *start_with;
+	ExprState  *condition;
+	bool		nocycle;
+	TupleTableSlot *row_slot;	/* the row our expressions refer to */
+	TupleTableSlot *pseudo_slot;	/* pseudocolumns and operators for it */
+
+	/* rows of the subplan */
+	MemoryContext row_cxt;
+	struct ConnectByRow *rows;
+	int64		num_rows;
+	int64		max_rows;		/* allocated size of rows */
+	Size		row_mem;		/* size of the tuples in memory */
+	Size		max_row_mem;
+	struct BufFile *row_file;	/* tuples in excess of that */
+	bool		rows_loaded;
+
+	/* hash table for finding the children of a row */
+	List	   *build_keys;		/* ExprStates */
+	List	   *probe_keys;
+	FmgrInfo   *build_funcs;
+	FmgrInfo   *probe_funcs;
+	Oid		   *hash_collations;
+	int64	   *row_buckets;	/* first row in bucket, or -1 */
+	uint64		row_mask;
+
+	/* the way from the root to the current row */
+	MemoryContext walk_cxt;
+	struct ConnectByFrame *frames;	/* indexed by level, 0 is a dummy */
+	int64		depth;			/* current level, -1 before start */
+	int64		max_depth;		/* allocated size of the following arrays */
+	Datum	   *prior_values;	/* values of num_priors for each level */
+	bool	   *prior_nulls;
+	int		   *path_lens;		/* values of num_paths for each level */
+	int64	   *loop_buckets;	/* innermost level in bucket, or -1 */
+	int64		num_loop_buckets;
+	int64		num_returned;
+	bool		finished;
+
+	/* PRIOR expressions */
+	int			num_priors;
+	int			num_loop_priors;	/* the first ones define a loop */
+	ExprState **prior_exprs;
+	struct ConnectByPrior *priors;
+
+	/* CONNECT_BY_ROOT expressions, and their values for the current root */
+	MemoryContext root_cxt;
+	int			num_roots;
+	ExprState **root_exprs;
+	Datum	   *root_values;
+	bool	   *root_nulls;
+	int16	   *root_typlen;
+	bool	   *root_byval;
+
+	/* SYS_CONNECT_BY_PATH expressions, and the current paths */
+	int			num_paths;
+	ExprState **path_exprs;
+	char	  **path_separators;
+	StringInfoData *paths;
+
+	/* ORDER SIBLINGS BY */
+	MemoryContext sort_cxt;
+	int			num_sort_keys;
+	ExprState **sort_exprs;
+	SortSupport sort_keys;
+	int16	   *sort_typlen;
+	bool	   *sort_byval;
+
+	bool		need_leaf;		/* is CONNECT_BY_ISLEAF used? */
+	bool		need_cycle;		/* is CONNECT_BY_ISCYCLE used? */
+} ConnectByState;
 
 /* ----------------
  * GatherState information

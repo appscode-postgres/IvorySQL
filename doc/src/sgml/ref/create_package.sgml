@@ -1,0 +1,301 @@
+<!--
+doc/src/sgml/ref/create_package.sgml
+PostgreSQL documentation
+-->
+
+<refentry id="sql-createpackage">
+ <indexterm zone="sql-createpackage">
+  <primary>CREATE PACKAGE</primary>
+ </indexterm>
+
+ <refmeta>
+  <refentrytitle>CREATE PACKAGE</refentrytitle>
+  <manvolnum>7</manvolnum>
+  <refmiscinfo>SQL - Language Statements</refmiscinfo>
+ </refmeta>
+
+ <refnamediv>
+  <refname>CREATE PACKAGE</refname>
+  <refpurpose>define a new package specification</refpurpose>
+ </refnamediv>
+
+ <refsynopsisdiv>
+<synopsis>
+CREATE [ OR REPLACE ] [ EDITIONABLE | NONEDITIONABLE ] PACKAGE <replaceable class="parameter">name</replaceable>
+    [ SHARING = { METADATA | NONE } ]
+    [ <replaceable class="parameter">package_property</replaceable> ... ]
+    { IS | AS }
+    [ <replaceable class="parameter">package_declaration</replaceable> ... ]
+END [ <replaceable class="parameter">name</replaceable> ]
+
+<phrase>where <replaceable class="parameter">package_property</replaceable> is one of:</phrase>
+
+    AUTHID { DEFINER | CURRENT_USER }
+    ACCESSIBLE BY ( <replaceable class="parameter">accessor</replaceable> [, ...] )
+    DEFAULT COLLATION USING_NLS_COMP
+
+<phrase>and <replaceable class="parameter">accessor</replaceable> is:</phrase>
+
+    [ FUNCTION | PROCEDURE | PACKAGE | TRIGGER | TYPE ] [ <replaceable class="parameter">schema</replaceable>. ]<replaceable class="parameter">unit_name</replaceable>
+</synopsis>
+ </refsynopsisdiv>
+
+ <refsect1 id="sql-createpackage-description">
+  <title>Description</title>
+
+  <para>
+   <command>CREATE PACKAGE</command> defines a package specification.  The
+   specification is the public interface of a package and can declare public
+   variables, constants, types, cursors, procedures, and functions.  Use
+   <xref linkend="sql-createpackagebody"/> to provide implementations and
+   private declarations.
+  </para>
+
+  <para>
+   If a schema name is included, the package is created in the specified
+   schema.  Otherwise it is created in the current schema.  The user that
+   creates the package becomes its owner and must have
+   <literal>CREATE</literal> privilege on the target schema.  The PL/iSQL
+   language must also be available to the user.
+  </para>
+
+  <para>
+   <command>CREATE OR REPLACE PACKAGE</command> creates a package or replaces
+   the specification of an existing package.  Replacing a package preserves
+   its ownership and access privileges, and requires ownership of the existing
+   package.  It cannot change the existing package's
+   <literal>EDITIONABLE</literal> property.
+  </para>
+ </refsect1>
+
+ <refsect1 id="sql-createpackage-parameters">
+  <title>Parameters</title>
+
+  <variablelist>
+   <varlistentry>
+    <term><literal>OR REPLACE</literal></term>
+    <listitem>
+     <para>
+      Replace the specification if a package of the same name already exists.
+      Without this clause, an existing package causes an error.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>EDITIONABLE</literal></term>
+    <term><literal>NONEDITIONABLE</literal></term>
+    <listitem>
+     <para>
+      Set the package's editionability property.  The default is
+      <literal>EDITIONABLE</literal>.  A package body must use the same value.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><replaceable class="parameter">name</replaceable></term>
+    <listitem>
+     <para>
+      The name (optionally schema-qualified) of the package to create.  Only
+      one package of a given name can exist in a schema.
+     </para>
+     <para>
+      If there is also a schema of this name, then
+      <literal><replaceable>name</replaceable>.<replaceable>item</replaceable></literal>
+      normally refers to the schema, so that nobody can take over the calls of
+      the routines in that schema by creating a package.  It refers to the
+      package only if the package is in the current schema, and one of the
+      following is true.
+      <itemizedlist>
+       <listitem>
+        <para>
+         The package belongs to the current user.  In a routine with
+         <literal>AUTHID DEFINER</literal> that is the owner of the routine.
+         A package of a role of which the user is merely a member does not
+         count, not even for a superuser.
+        </para>
+       </listitem>
+       <listitem>
+        <para>
+         The package is in the schema of the same name, and this schema does not
+         contain an object called <replaceable>item</replaceable> itself.
+        </para>
+       </listitem>
+      </itemizedlist>
+      In all other cases, qualify the name of the package with its schema.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>SHARING = { METADATA | NONE }</literal></term>
+    <listitem>
+     <para>
+      This clause is accepted for Oracle syntax compatibility.  It currently
+      has no effect on package behavior.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>AUTHID DEFINER</literal></term>
+    <term><literal>AUTHID CURRENT_USER</literal></term>
+    <listitem>
+     <para>
+      Select whether package code executes with the privileges of the package
+      owner or the calling user.  <literal>AUTHID DEFINER</literal> is the
+      default.  In this case, users only need the <literal>EXECUTE</literal>
+      privilege on the package, and no privileges on the tables that it uses.
+      Unlike for functions, <literal>PUBLIC</literal> does not have this
+      privilege by default.  Be careful whom you grant it if the owner is a
+      superuser.  The packages in the schema <literal>sys</literal> always
+      execute with the privileges of the calling user.
+     </para>
+     <para>
+      In a package with <literal>AUTHID DEFINER</literal>,
+      <literal>CURRENT_USER</literal> is the owner of the package.
+      <literal>USER</literal> is still the user who was the current user before
+      any such routine was called, normally the one who has logged in.  It is
+      not possible to change the role or the session authorization there.
+      <command>COMMIT</command> and <command>ROLLBACK</command> can be used in
+      both cases.
+     </para>
+     <para>
+      A query of a cursor always executes with the privileges of the user who
+      has opened it, no matter who fetches the rows.  The value of a parameter
+      of a polymorphic type, or of type <type>record</type>, must not be of a
+      type whose owner does not have the privileges of the package, because
+      such an owner could define code that is executed when the value is used.
+     </para>
+     <para>
+      With <literal>AUTHID DEFINER</literal>, names without a schema in the
+      package are looked up in the schema of the package, then in the schema
+      <literal>public</literal>, and last among the temporary tables of the
+      session.  Built-in objects come before all of these.  The
+      <xref linkend="guc-search-path"/> of the caller is not used, so the
+      caller cannot make the package use other objects than intended.  To use
+      an object in some other schema, qualify its name or create a synonym.
+     </para>
+     <para>
+      With <literal>AUTHID CURRENT_USER</literal>, names in expressions and
+      <acronym>SQL</acronym> statements are looked up in the search path of the
+      caller when the package runs.  If the caller is itself a routine with
+      <literal>AUTHID DEFINER</literal>, that means the schemas that this
+      routine uses.  Names in declarations, such as those of types, always
+      refer to the schema of the package, as above.
+     </para>
+     <para>
+      A <command>SET search_path</command> that is executed in the package is
+      followed literally from then on, and lasts as usual.
+     </para>
+     <para>
+      The same rules about names hold for object types, and for
+      <application>PL/iSQL</application> functions, procedures and trigger
+      functions.  But a function or procedure with <literal>AUTHID
+      CURRENT_USER</literal> uses the search path of the caller for its
+      declarations, too, and one that has a <literal>SET search_path</literal>
+      clause follows that literally.
+     </para>
+     <para>
+      The methods of an object type also execute with the privileges of the
+      owner of the type by default.  The clause can be written after the name of
+      the type, as in <literal>CREATE TYPE <replaceable>name</replaceable>
+      AUTHID CURRENT_USER AS OBJECT</literal>.  Other users need the
+      <literal>USAGE</literal> privilege on the type in order to call its
+      methods, to create objects or to use it for a column.
+      <literal>PUBLIC</literal> does not have it by default, unlike for the
+      other types.
+     </para>
+     <caution>
+      <para>
+       Everybody who can create objects in the schema <literal>public</literal>
+       can influence routines that run with the privileges of other users.  Do
+       not grant the <literal>CREATE</literal> privilege on this schema to users
+       who are not trusted.  By default, only the owner of the database has it,
+       but this is different in databases that come from
+       <productname>PostgreSQL</productname> 14 or earlier; see <xref
+       linkend="ddl-schemas-patterns"/>.  Likewise, a routine that refers to a
+       temporary table should create that itself, and fail if it exists.
+       Otherwise it could use one that the caller has made, with triggers and
+       defaults that are then executed with the privileges of the routine.
+      </para>
+     </caution>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>ACCESSIBLE BY ( <replaceable class="parameter">accessor</replaceable> [, ...] )</literal></term>
+    <listitem>
+     <para>
+      Record a list of program units that are intended to call the package.
+      Each accessor can include a unit kind and a schema qualification.  The
+      clause is retained in the package definition for compatibility, but is
+      not currently enforced as a run-time call restriction.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>DEFAULT COLLATION USING_NLS_COMP</literal></term>
+    <listitem>
+     <para>
+      Record the Oracle-compatible default collation clause on the package.
+      The clause is retained in the package definition but does not currently
+      change run-time collation behavior.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><replaceable class="parameter">package_declaration</replaceable></term>
+    <listitem>
+     <para>
+      A public PL/iSQL declaration, such as a variable, constant, type, cursor,
+      procedure, or function declaration.  Declarations are separated by
+      semicolons.
+     </para>
+    </listitem>
+   </varlistentry>
+  </variablelist>
+
+  <para>
+   Each package property can appear at most once.  Specifying the same
+   property more than once causes an error.
+  </para>
+ </refsect1>
+
+ <refsect1 id="sql-createpackage-examples">
+  <title>Examples</title>
+
+  <para>
+   Define a package specification with one public procedure:
+<programlisting>
+CREATE OR REPLACE PACKAGE inventory_api AUTHID DEFINER AS
+  PROCEDURE add_item(p_id INT, p_label TEXT);
+END inventory_api;
+</programlisting>
+  </para>
+ </refsect1>
+
+ <refsect1 id="sql-createpackage-compatibility">
+  <title>Compatibility</title>
+
+  <para>
+   <command>CREATE PACKAGE</command> is an
+   <productname>IvorySQL</productname> extension for Oracle compatibility.  It
+   is not defined by the SQL standard.  The supported syntax is a subset of
+   Oracle package syntax; compatibility-only clauses are described above.
+  </para>
+ </refsect1>
+
+ <refsect1 id="sql-createpackage-see-also">
+  <title>See Also</title>
+
+  <simplelist type="inline">
+   <member><xref linkend="sql-createpackagebody"/></member>
+   <member><xref linkend="sql-alterpackage"/></member>
+   <member><xref linkend="sql-droppackage"/></member>
+  </simplelist>
+ </refsect1>
+</refentry>

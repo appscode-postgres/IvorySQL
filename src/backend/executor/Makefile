@@ -38,6 +38,7 @@ OBJS = \
 	nodeBitmapHeapscan.o \
 	nodeBitmapIndexscan.o \
 	nodeBitmapOr.o \
+	nodeConnectBy.o \
 	nodeCtescan.o \
 	nodeCustom.o \
 	nodeForeignscan.o \
@@ -74,6 +75,7 @@ OBJS = \
 	nodeUnique.o \
 	nodeValuesscan.o \
 	nodeWindowAgg.o \
+	oraWindowAgg.o \
 	nodeWorktablescan.o \
 	spi.o \
 	tqueue.o \

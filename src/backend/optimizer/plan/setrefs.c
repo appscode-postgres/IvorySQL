@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -28,7 +29,9 @@
 #include "parser/parse_relation.h"
 #include "rewrite/rewriteManip.h"
 #include "tcop/utility.h"
+#include "utils/lsyscache.h"
 #include "utils/syscache.h"
+#include "utils/packagecache.h"
 
 
 typedef enum
@@ -165,6 +168,8 @@ static Node *fix_scan_expr_mutator(Node *node, fix_scan_expr_context *context);
 static bool fix_scan_expr_walker(Node *node, fix_scan_expr_context *context);
 static void set_join_references(PlannerInfo *root, Join *join, int rtoffset);
 static void set_upper_references(PlannerInfo *root, Plan *plan, int rtoffset);
+static void set_connect_by_references(PlannerInfo *root, ConnectBy *plan,
+									  int rtoffset);
 static void set_param_references(PlannerInfo *root, Plan *plan);
 static Node *convert_combining_aggrefs(Node *node, void *context);
 static void set_dummy_tlist_references(Plan *plan, int rtoffset);
@@ -212,6 +217,9 @@ static List *set_returning_clause_references(PlannerInfo *root,
 static List *set_windowagg_runcondition_references(PlannerInfo *root,
 												   List *runcondition,
 												   Plan *plan);
+static void record_plan_internel_function_dependency(PlannerInfo *root,
+											FuncExpr *funcexpr);
+
 
 static void record_elided_node(PlannerGlobal *glob, int plan_node_id,
 							   NodeTag elided_type, Bitmapset *relids,
@@ -912,6 +920,10 @@ set_plan_refs(PlannerInfo *root, Plan *plan, int rtoffset)
 												   NUM_EXEC_TLIST(plan));
 				break;
 			}
+
+		case T_ConnectBy:
+			set_connect_by_references(root, (ConnectBy *) plan, rtoffset);
+			break;
 
 		case T_Material:
 		case T_Sort:
@@ -2156,8 +2168,12 @@ fix_expr_common(PlannerInfo *root, Node *node)
 	}
 	else if (IsA(node, FuncExpr))
 	{
-		record_plan_function_dependency(root,
+		if (FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) node)->function_from))
+			record_plan_function_dependency(root,
 										((FuncExpr *) node)->funcid);
+		else
+			record_plan_internel_function_dependency(root,
+										(FuncExpr *) node);
 	}
 	else if (IsA(node, OpExpr))
 	{
@@ -2199,6 +2215,14 @@ fix_expr_common(PlannerInfo *root, Node *node)
 			root->glob->relationOids =
 				lappend_oid(root->glob->relationOids,
 							DatumGetObjectId(con->constvalue));
+	}
+	else if (IsA(node, CoerceToDomain))
+	{
+		Oid			typid = ((CoerceToDomain *) node)->resulttype;
+
+		/* CREATE OR REPLACE TYPE replaces an Oracle collection type */
+		if (get_typcollkind(typid) != TYPCOLL_NONE)
+			record_plan_type_dependency(root, typid);
 	}
 	else if (IsA(node, GroupingFunc))
 	{
@@ -2702,6 +2726,44 @@ set_upper_references(PlannerInfo *root, Plan *plan, int rtoffset)
 					   NUM_EXEC_QUAL(plan));
 
 	pfree(subplan_itlist);
+}
+
+/*
+ * set_connect_by_references
+ *	  Update the expressions of a ConnectBy plan node.
+ *
+ * Vars refer to the subplan, and ConnectByExprs to the tuple of pseudocolumns
+ * that the executor makes up, which takes the place of an inner subplan.
+ */
+static void
+set_connect_by_references(PlannerInfo *root, ConnectBy *plan, int rtoffset)
+{
+	indexed_tlist *outer_itlist = build_tlist_index(plan->plan.lefttree->targetlist);
+	indexed_tlist *pseudo_itlist = build_tlist_index(plan->pseudoTlist);
+
+#define FIX_CONNECT_BY(field, num_exec) \
+	((field) = fix_join_expr(root, (field), outer_itlist, pseudo_itlist, 0, \
+							 rtoffset, NRM_EQUAL, (num_exec)))
+
+	FIX_CONNECT_BY(plan->plan.targetlist, NUM_EXEC_TLIST(&plan->plan));
+	FIX_CONNECT_BY(plan->startWith, NUM_EXEC_TLIST(plan->plan.lefttree));
+	FIX_CONNECT_BY(plan->condition, NUM_EXEC_TLIST(&plan->plan));
+	FIX_CONNECT_BY(plan->buildKeys, NUM_EXEC_TLIST(plan->plan.lefttree));
+	FIX_CONNECT_BY(plan->probeKeys, NUM_EXEC_TLIST(&plan->plan));
+	FIX_CONNECT_BY(plan->priorExprs, NUM_EXEC_TLIST(&plan->plan));
+	FIX_CONNECT_BY(plan->rootExprs, NUM_EXEC_TLIST(&plan->plan));
+	FIX_CONNECT_BY(plan->pathExprs, NUM_EXEC_TLIST(&plan->plan));
+	FIX_CONNECT_BY(plan->siblingExprs, NUM_EXEC_TLIST(&plan->plan));
+
+#undef FIX_CONNECT_BY
+
+	/* These keep the ConnectByExprs, but EXPLAIN needs their operands. */
+	plan->pseudoTlist = (List *)
+		fix_upper_expr(root, (Node *) plan->pseudoTlist, outer_itlist,
+					   OUTER_VAR, rtoffset, NRM_EQUAL, 1);
+
+	pfree(outer_itlist);
+	pfree(pseudo_itlist);
 }
 
 /*
@@ -3684,6 +3746,49 @@ find_minmax_agg_replacement_param(PlannerInfo *root, Aggref *aggref)
 	return NULL;
 }
 
+/*
+ * record package or subproc function
+ * dependency
+ */
+static void
+record_plan_internel_function_dependency(PlannerInfo *root,
+											FuncExpr *funcexpr)
+{
+	bool record_package = false;
+	Oid func_id = InvalidOid;
+
+	Assert(funcexpr->function_from != FUNC_FROM_PG_PROC);
+
+	/*
+	 * there, we only support package or inline function
+	 * others, we ignore it
+	 */
+	if (funcexpr->function_from == FUNC_FROM_PACKAGE ||
+		funcexpr->function_from == FUNC_FROM_SUBPROCFUNC)
+	{
+		/* use top function to get some informations */
+		func_id = get_top_function_info(funcexpr,
+							&record_package);
+		if (OidIsValid(func_id))
+		{
+			if (record_package)
+			{
+				PlanInvalItem *inval_item = makeNode(PlanInvalItem);
+
+				inval_item->cacheId = PKGOID;
+				inval_item->hashValue = GetSysCacheHashValue1(PKGOID,
+												   ObjectIdGetDatum(func_id));
+
+				root->glob->invalItems = lappend(root->glob->invalItems, inval_item);
+			}
+			else
+			{
+				record_plan_function_dependency(root, func_id);
+			}
+		}
+	}
+}
+
 
 /*****************************************************************************
  *					QUERY DEPENDENCY MANAGEMENT
@@ -3868,6 +3973,17 @@ extract_query_dependencies_walker(Node *node, PlannerInfo *context)
 				(rte->rtekind == RTE_NAMEDTUPLESTORE && OidIsValid(rte->relid)))
 				context->glob->relationOids =
 					lappend_oid(context->glob->relationOids, rte->relid);
+		}
+
+		/*
+		 * For "table PARTITION (...)", the table matters as well: whether the
+		 * partition can be modified this way depends on its triggers.
+		 */
+		foreach_node(RTEPermissionInfo, perminfo, query->rteperminfos)
+		{
+			if (OidIsValid(perminfo->oratable))
+				context->glob->relationOids =
+					lappend_oid(context->glob->relationOids, perminfo->oratable);
 		}
 
 		/* And recurse into the query's subexpressions */

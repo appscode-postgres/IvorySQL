@@ -5,6 +5,7 @@
 #
 # Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
 # Portions Copyright (c) 1994, Regents of the University of California
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 #
 # src/include/catalog/pg_namespace.dat
 #
@@ -22,5 +23,8 @@
 { oid => '2200', oid_symbol => 'PG_PUBLIC_NAMESPACE',
   descr => 'standard public schema',
   nspname => 'public', nspowner => 'pg_database_owner', nspacl => '_null_' },
+{ oid => '9900', oid_symbol => 'PG_SYS_NAMESPACE',
+  descr => 'Similar Oracle sys schema',
+  nspname => 'sys', nspacl => '_null_' },
 
 ]

@@ -1,3 +1,4 @@
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 2022-2026, PostgreSQL Global Development Group
 
 backend_sources += files(
@@ -31,6 +32,7 @@ backend_sources += files(
   'pg_range.c',
   'pg_shdepend.c',
   'pg_subscription.c',
+  'pg_synonym.c',
   'pg_tablespace.c',
   'pg_type.c',
   'storage.c',
@@ -43,5 +45,6 @@ install_data(
   'sql_features.txt',
   'system_functions.sql',
   'system_views.sql',
+  'ora_sys_schema.sql',
   install_dir: dir_data,
 )

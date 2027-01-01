@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -37,16 +38,20 @@
 #include "catalog/pg_proc.h"
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_subscription.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_ts_config.h"
 #include "catalog/pg_ts_dict.h"
 #include "catalog/pg_ts_parser.h"
 #include "catalog/pg_ts_template.h"
+#include "catalog/pg_type.h"
+#include "catalog/pg_package.h"
 #include "commands/alter.h"
 #include "commands/collationcmds.h"
 #include "commands/dbcommands.h"
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
 #include "commands/extension.h"
+#include "commands/ora_trigger.h"
 #include "commands/policy.h"
 #include "commands/publicationcmds.h"
 #include "commands/schemacmds.h"
@@ -56,6 +61,7 @@
 #include "commands/trigger.h"
 #include "commands/typecmds.h"
 #include "commands/user.h"
+#include "commands/packagecmds.h"
 #include "miscadmin.h"
 #include "replication/logicalworker.h"
 #include "rewrite/rewriteDefine.h"
@@ -182,6 +188,9 @@ AlterObjectRename_internal(Relation rel, Oid objectId, const char *new_name)
 		elog(ERROR, "cache lookup failed for object %u of catalog \"%s\"",
 			 objectId, RelationGetRelationName(rel));
 
+	if (classId == ProcedureRelationId)
+		CheckNotInlineTriggerFunction(objectId);
+
 	datum = heap_getattr(oldtup, Anum_name,
 						 RelationGetDescr(rel), &isnull);
 	Assert(!isnull);
@@ -222,7 +231,7 @@ AlterObjectRename_internal(Relation rel, Oid objectId, const char *new_name)
 		if (OidIsValid(namespaceId))
 		{
 			aclresult = object_aclcheck(NamespaceRelationId, namespaceId, GetUserId(),
-										ACL_CREATE);
+											  ACL_CREATE);
 			if (aclresult != ACLCHECK_OK)
 				aclcheck_error(aclresult, OBJECT_SCHEMA,
 							   get_namespace_name(namespaceId));
@@ -263,6 +272,18 @@ AlterObjectRename_internal(Relation rel, Oid objectId, const char *new_name)
 
 		IsThereFunctionInNamespace(new_name, proc->pronargs,
 								   &proc->proargtypes, proc->pronamespace);
+		SynonymCheckNewObject(new_name, proc->pronamespace);
+		CheckNameOfOracleType(new_name, proc->pronamespace);
+	}
+	else if (classId == PackageRelationId)
+	{
+		Form_pg_package package = (Form_pg_package) GETSTRUCT(oldtup);
+
+		check_package_name(package->pkgnamespace, (char *) new_name, old_name);
+		IsTherePackageInNamespace((char *) new_name, package->pkgnamespace);
+		SynonymCheckNewObject(new_name, package->pkgnamespace);
+		if (!OidIsValid(package->pkgtypeoid))
+			CheckNameOfOracleType(new_name, package->pkgnamespace);
 	}
 	else if (classId == CollationRelationId)
 	{
@@ -417,6 +438,7 @@ ExecRenameStmt(RenameStmt *stmt)
 		case OBJECT_FDW:
 		case OBJECT_FOREIGN_SERVER:
 		case OBJECT_FUNCTION:
+		case OBJECT_PACKAGE:
 		case OBJECT_OPCLASS:
 		case OBJECT_OPFAMILY:
 		case OBJECT_LANGUAGE:
@@ -482,6 +504,8 @@ ExecAlterObjectDependsStmt(AlterObjectDependsStmt *stmt, ObjectAddress *refAddre
 	 */
 	check_object_ownership(GetUserId(),
 						   stmt->objectType, address, stmt->object, rel);
+	if (address.classId == ProcedureRelationId)
+		CheckNotInlineTriggerFunction(address.objectId);
 
 	/*
 	 * If a relation was involved, it would have been opened and locked. We
@@ -559,6 +583,7 @@ ExecAlterObjectSchemaStmt(AlterObjectSchemaStmt *stmt,
 		case OBJECT_COLLATION:
 		case OBJECT_CONVERSION:
 		case OBJECT_FUNCTION:
+		case OBJECT_PACKAGE:
 		case OBJECT_OPERATOR:
 		case OBJECT_OPCLASS:
 		case OBJECT_OPFAMILY:
@@ -580,6 +605,8 @@ ExecAlterObjectSchemaStmt(AlterObjectSchemaStmt *stmt,
 											 AccessExclusiveLock,
 											 false);
 				classId = address.classId;
+				if (classId == ProcedureRelationId)
+					CheckNotInlineTriggerFunction(address.objectId);
 				catalog = table_open(classId, RowExclusiveLock);
 				nspOid = LookupCreationNamespace(stmt->newschema);
 
@@ -651,6 +678,7 @@ AlterObjectNamespace_oid(Oid classId, Oid objid, Oid nspOid,
 		case TSDictionaryRelationId:
 		case TSTemplateRelationId:
 		case TSConfigRelationId:
+		case PackageRelationId:
 			{
 				Relation	catalog;
 
@@ -767,6 +795,18 @@ AlterObjectNamespace_internal(Relation rel, Oid objid, Oid nspOid)
 
 		IsThereFunctionInNamespace(NameStr(proc->proname), proc->pronargs,
 								   &proc->proargtypes, nspOid);
+		SynonymCheckNewObject(NameStr(proc->proname), nspOid);
+		CheckNameOfOracleType(NameStr(proc->proname), nspOid);
+	}
+	else if (classId == PackageRelationId)
+	{
+		Form_pg_package package = (Form_pg_package) GETSTRUCT(tup);
+
+		check_package_name(nspOid, NameStr(package->pkgname), NameStr(package->pkgname));
+		IsTherePackageInNamespace(NameStr(package->pkgname), nspOid);
+		SynonymCheckNewObject(NameStr(package->pkgname), nspOid);
+		if (!OidIsValid(package->pkgtypeoid))
+			CheckNameOfOracleType(NameStr(package->pkgname), nspOid);
 	}
 	else if (classId == CollationRelationId)
 	{
@@ -870,6 +910,10 @@ ExecAlterOwnerStmt(AlterOwnerStmt *stmt)
 		case OBJECT_COLLATION:
 		case OBJECT_CONVERSION:
 		case OBJECT_FUNCTION:
+		case OBJECT_PACKAGE:
+		case OBJECT_SYNONYM:
+		case OBJECT_PUBLIC_SYNONYM:
+		case OBJECT_CONTEXT:
 		case OBJECT_LANGUAGE:
 		case OBJECT_LARGEOBJECT:
 		case OBJECT_OPERATOR:
@@ -889,6 +933,9 @@ ExecAlterOwnerStmt(AlterOwnerStmt *stmt)
 											 NULL,
 											 AccessExclusiveLock,
 											 false);
+
+				if (address.classId == ProcedureRelationId)
+					CheckNotInlineTriggerFunction(address.objectId);
 
 				AlterObjectOwner_internal(address.classId, address.objectId,
 										  newowner);
@@ -997,7 +1044,7 @@ AlterObjectOwner_internal(Oid classId, Oid objectId, Oid new_ownerId)
 				AclResult	aclresult;
 
 				aclresult = object_aclcheck(NamespaceRelationId, namespaceId, new_ownerId,
-											ACL_CREATE);
+												  ACL_CREATE);
 				if (aclresult != ACLCHECK_OK)
 					aclcheck_error(aclresult, OBJECT_SCHEMA,
 								   get_namespace_name(namespaceId));

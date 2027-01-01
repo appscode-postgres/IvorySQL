@@ -293,6 +293,17 @@ REVOKE [ { ADMIN | INHERIT | SET } OPTION FOR ]
    </para>
  </refsect1>
 
+ <refsect1 id="sql-revoke-oracle">
+  <title>System Privileges of Oracle</title>
+
+  <para>
+   In Oracle mode, <command>REVOKE</command> without <literal>ON</literal> also
+   accepts some system privileges of Oracle, such as
+   <literal>REVOKE CREATE SESSION FROM joe</literal>.  See
+   <xref linkend="sql-grant-oracle"/>.
+  </para>
+ </refsect1>
+
  <refsect1 id="sql-revoke-examples">
   <title>Examples</title>
 

@@ -86,6 +86,9 @@ typedef struct CopyFromStateData
 	const char *cur_relname;	/* table name for error messages */
 	uint64		cur_lineno;		/* line number for error messages */
 	const char *cur_attname;	/* current att for error messages */
+	int64		cur_rowno;		/* row number from the file, or 0 for a new one
+								 * (if opts.row_numbers) */
+	int64		max_rowno;		/* highest row number from the file so far */
 	const char *cur_attval;		/* current att value for error messages */
 	bool		relname_only;	/* don't output line number, att, etc. */
 

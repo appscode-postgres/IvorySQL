@@ -7,6 +7,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -38,6 +39,7 @@
 #include "catalog/catalog.h"
 #include "catalog/dependency.h"
 #include "catalog/indexing.h"
+#include "catalog/namespace.h"
 #include "catalog/objectaccess.h"
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_cast.h"
@@ -45,10 +47,13 @@
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_transform.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
 #include "commands/extension.h"
+#include "commands/ora_trigger.h"
 #include "commands/proclang.h"
+#include "commands/packagecmds.h"
 #include "executor/executor.h"
 #include "executor/functions.h"
 #include "funcapi.h"
@@ -60,7 +65,9 @@
 #include "parser/parse_collate.h"
 #include "parser/parse_expr.h"
 #include "parser/parse_func.h"
+#include "parser/parse_ora_view.h"
 #include "parser/parse_type.h"
+#include "parser/parse_package.h"
 #include "pgstat.h"
 #include "tcop/pquery.h"
 #include "tcop/utility.h"
@@ -69,9 +76,108 @@
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
+#include "utils/ora_compatible.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
+#include "utils/tuplestore.h"
 #include "utils/typcache.h"
+#include "parser/parse_param.h"
+#include "access/printtup.h"
+#include "nodes/makefuncs.h"
+#include "utils/ora_nls.h"
+
+/*
+ * The type names in the signature of a PL/iSQL function are kept in the
+ * catalog and looked up again later.  Replace a synonym in there by the name
+ * of its target, so that the function does not depend on the synonym.
+ *
+ * Returns the given TypeName if there is nothing to replace.
+ */
+static TypeName *
+replace_synonym_in_typename(TypeName *typeName)
+{
+	int			nnames = list_length(typeName->names);
+	int			nused = 0;
+	SynonymTarget target;
+	PkgType    *pkgtype;
+
+	if (compatible_db != ORA_PARSER)
+		return typeName;
+
+	if (nnames >= 2 && nnames <= 3 && !typeName->row_type &&
+		(pkgtype = LookupPkgTypeByTypename(typeName, true)) != NULL)
+	{
+		/* see if that was found by way of a synonym */
+		if (OidIsValid(pkgtype->pkgname_startloc == 1 ?
+					   PkgnameGetPkgid(strVal(linitial(typeName->names))) :
+					   LookupPackageByNames(list_copy_head(typeName->names, 2),
+											true)) ||
+			!ResolveSynonymPackage(typeName->names, &target, &nused))
+			return typeName;
+	}
+	else if (typeName->pct_type || typeName->row_type)
+	{
+		char	   *schemaname = NULL;
+		char	   *relname;
+		Oid			relid;
+
+		/* [schema.]relation, followed by a column in case of %TYPE */
+		nused = typeName->pct_type ? nnames - 1 : nnames;
+		if (nused < 1 || nused > 2)
+			return typeName;
+		relname = strVal(list_nth(typeName->names, nused - 1));
+		if (nused == 2)
+		{
+			schemaname = strVal(linitial(typeName->names));
+			relid = get_relname_relid(relname,
+									  LookupNamespaceNoError(schemaname));
+		}
+		else
+			relid = RelnameGetRelid(relname);
+
+		if (OidIsValid(relid) ||
+			ResolveSynonym(schemaname, relname, SYNONYM_TARGET_RELATION,
+						   false, &target) != SYNONYM_RESOLVED)
+			return typeName;
+	}
+	else
+		return typeName;
+
+	typeName = copyObject(typeName);
+	typeName->names =
+		list_concat(list_make2(makeString(pstrdup(target.schemaname)),
+							   makeString(pstrdup(target.objname))),
+					list_copy_tail(typeName->names, nused));
+	return typeName;
+}
+
+/*
+ * Get the string for the catalog that stands for [schema.]relation.column%TYPE
+ * or [schema.]relation%ROWTYPE in the signature of a PL/iSQL function.
+ *
+ * The name will be looked up again with another search path, so it must have
+ * the schema.  Not so for a temporary table, though, because the name of its
+ * schema is of no use in other sessions.
+ */
+static char *
+relation_typename_to_string(TypeName *typeName)
+{
+	if (list_length(typeName->names) == (typeName->pct_type ? 2 : 1))
+	{
+		Oid			relid = RelnameGetRelid(strVal(linitial(typeName->names)));
+
+		if (OidIsValid(relid) &&
+			get_rel_persistence(relid) != RELPERSISTENCE_TEMP)
+		{
+			typeName = copyObject(typeName);
+			typeName->names =
+				lcons(makeString(get_namespace_name(get_rel_namespace(relid))),
+					  typeName->names);
+		}
+	}
+
+	return nodeToString(typeName);
+}
 
 /*
  *	 Examine the RETURNS clause of the CREATE FUNCTION statement
@@ -87,12 +193,46 @@
  */
 static void
 compute_return_type(TypeName *returnType, Oid languageOid,
-					Oid *prorettype_p, bool *returnsSet_p)
+					Oid *prorettype_p, bool *returnsSet_p,
+					char **rettypename)
 {
+	bool		attempt_shell_creation;
 	Oid			rettype;
 	Type		typtup;
 	AclResult	aclresult;
-	bool		attempt_shell_creation;
+	PkgType    *pkgtype;
+
+	/*
+	 * First, try to resolve the type from a package. This is acceptable
+	 * because, in Oracle, a schema does not allow a table, type, and package
+	 * to share the same name.
+	 */
+	*rettypename = NULL;
+
+	if (languageOid == get_language_oid("plisql", true))
+		returnType = replace_synonym_in_typename(returnType);
+
+	if (languageOid == get_language_oid("plisql", true) &&
+		(pkgtype = LookupPkgTypeByTypename(returnType, false)) != NULL)
+	{
+		*prorettype_p = pkgtype->basetypid;
+		*returnsSet_p = returnType->setof;
+		if (pkgtype->pkgname_startloc == 1)
+		{
+			/* append pkgname schema */
+			List	   *saved_names = returnType->names;
+			char	   *pkgschema = get_namespace_name(get_package_namespace(pkgtype->pkgoid));
+
+			returnType->names = lcons(makeString(pkgschema), (List *) copyObject(returnType->names));
+			*rettypename = nodeToString(returnType);
+			pfree(returnType->names);
+			returnType->names = saved_names;
+		}
+		else
+			*rettypename = nodeToString(returnType);
+		pfree(pkgtype);
+		return;
+	}
 
 	/*
 	 * If this looks like it could be an input function, and the type doesn't
@@ -132,7 +272,16 @@ compute_return_type(TypeName *returnType, Oid languageOid,
 						 errmsg("return type %s is only a shell",
 								TypeNameToString(returnType))));
 		}
+
 		rettype = typeTypeId(typtup);
+
+		if (ORA_PARSER == compatible_db &&
+			languageOid == LANG_PLISQL_OID &&
+			(returnType->pct_type || returnType->row_type))
+		{
+			*rettypename = relation_typename_to_string(returnType);
+		}
+
 		ReleaseSysCache(typtup);
 	}
 	else if (!attempt_shell_creation)
@@ -164,7 +313,8 @@ compute_return_type(TypeName *returnType, Oid languageOid,
 			aclcheck_error(aclresult, OBJECT_SCHEMA,
 						   get_namespace_name(namespaceId));
 
-		address = TypeShellMake(typname, namespaceId, GetUserId());
+		address = TypeShellMake(typname, namespaceId,
+								GetNewObjectOwner(namespaceId));
 		rettype = address.objectId;
 		Assert(OidIsValid(rettype));
 		/* Ensure the new shell type is visible to ProcedureCreate */
@@ -208,7 +358,8 @@ interpret_function_parameter_list(ParseState *pstate,
 								  List **inParameterNames_list,
 								  List **parameterDefaults,
 								  Oid *variadicArgType,
-								  Oid *requiredResultType)
+								  Oid *requiredResultType,
+								  ArrayType **parametertypeNames)
 {
 	int			parameterCount = list_length(parameters);
 	Oid		   *inTypes;
@@ -222,6 +373,10 @@ interpret_function_parameter_list(ParseState *pstate,
 	bool		have_defaults = false;
 	ListCell   *x;
 	int			i;
+	Datum	   *typeNames = NULL;
+	bool		has_pkg_type = false;
+	bool		isplisql = false;
+	bool		has_rel_type = false;
 
 	*variadicArgType = InvalidOid;	/* default result */
 	*requiredResultType = InvalidOid;	/* default result */
@@ -231,6 +386,15 @@ interpret_function_parameter_list(ParseState *pstate,
 	paramModes = (Datum *) palloc(parameterCount * sizeof(Datum));
 	paramNames = (Datum *) palloc0(parameterCount * sizeof(Datum));
 	*parameterDefaults = NIL;
+
+	/*
+	 * Only the PL/iSQL language supports package types.
+	 */
+	if (languageOid == get_language_oid("plisql", true))
+	{
+		isplisql = true;
+		typeNames = (Datum *) palloc0(parameterCount * sizeof(Datum));
+	}
 
 	/* Scan the list and extract data into work arrays */
 	i = 0;
@@ -243,53 +407,89 @@ interpret_function_parameter_list(ParseState *pstate,
 		Oid			toid;
 		Type		typtup;
 		AclResult	aclresult;
+		PkgType    *pkgtype;
 
 		/* For our purposes here, a defaulted mode spec is identical to IN */
 		if (fpmode == FUNC_PARAM_DEFAULT)
 			fpmode = FUNC_PARAM_IN;
 
-		typtup = LookupTypeName(pstate, t, NULL, false);
-		if (typtup)
+		if (isplisql)
+			t = replace_synonym_in_typename(t);
+
+		/*
+		 * First, try to resolve the argument type from a package. In Oracle,
+		 * a schema does not allow a table, type, and package to share the
+		 * same name.
+		 */
+
+		if (isplisql &&
+			(pkgtype = LookupPkgTypeByTypename(t, false)) != NULL)
 		{
-			if (!((Form_pg_type) GETSTRUCT(typtup))->typisdefined)
+			toid = pkgtype->basetypid;
+			if (pkgtype->pkgname_startloc == 1)
 			{
-				/* As above, hard error if language is SQL */
-				if (languageOid == SQLlanguageId)
-					ereport(ERROR,
-							(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
-							 errmsg("SQL function cannot accept shell type %s",
-									TypeNameToString(t)),
-							 parser_errposition(pstate, t->location)));
-				/* We don't allow creating aggregates on shell types either */
-				else if (objtype == OBJECT_AGGREGATE)
-					ereport(ERROR,
-							(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
-							 errmsg("aggregate cannot accept shell type %s",
-									TypeNameToString(t)),
-							 parser_errposition(pstate, t->location)));
-				else
-					ereport(NOTICE,
-							(errcode(ERRCODE_WRONG_OBJECT_TYPE),
-							 errmsg("argument type %s is only a shell",
-									TypeNameToString(t)),
-							 parser_errposition(pstate, t->location)));
+				char	   *pkgschema = get_namespace_name(get_package_namespace(pkgtype->pkgoid));
+				List	   *saved_names = t->names;
+
+				t->names = lcons(makeString(pkgschema), (List *) copyObject(t->names));
+				typeNames[i] = CStringGetTextDatum(nodeToString(t));
+				pfree(t->names);
+				t->names = saved_names;
 			}
-			toid = typeTypeId(typtup);
-			ReleaseSysCache(typtup);
+			else
+				typeNames[i] = CStringGetTextDatum(nodeToString(t));
+			pfree(pkgtype);
+			has_pkg_type = true;
 		}
 		else
 		{
-			ereport(ERROR,
-					(errcode(ERRCODE_UNDEFINED_OBJECT),
-					 errmsg("type %s does not exist",
-							TypeNameToString(t)),
-					 parser_errposition(pstate, t->location)));
-			toid = InvalidOid;	/* keep compiler quiet */
-		}
+			typtup = LookupTypeName(pstate, t, NULL, false);
+			if (typtup)
+			{
+				if (!((Form_pg_type) GETSTRUCT(typtup))->typisdefined)
+				{
+					/* As above, hard error if language is SQL */
+					if (languageOid == SQLlanguageId)
+						ereport(ERROR,
+								(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
+								 errmsg("SQL function cannot accept shell type %s",
+										TypeNameToString(t)),
+								 parser_errposition(pstate, t->location)));
 
-		aclresult = object_aclcheck(TypeRelationId, toid, GetUserId(), ACL_USAGE);
-		if (aclresult != ACLCHECK_OK)
-			aclcheck_error_type(aclresult, toid);
+					/*
+					 * We don't allow creating aggregates on shell types
+					 * either
+					 */
+					else if (objtype == OBJECT_AGGREGATE)
+						ereport(ERROR,
+								(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
+								 errmsg("aggregate cannot accept shell type %s",
+										TypeNameToString(t)),
+								 parser_errposition(pstate, t->location)));
+					else
+						ereport(NOTICE,
+								(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+								 errmsg("argument type %s is only a shell",
+										TypeNameToString(t)),
+								 parser_errposition(pstate, t->location)));
+				}
+				toid = typeTypeId(typtup);
+				ReleaseSysCache(typtup);
+			}
+			else
+			{
+				ereport(ERROR,
+						(errcode(ERRCODE_UNDEFINED_OBJECT),
+						 errmsg("type %s does not exist",
+								TypeNameToString(t)),
+						 parser_errposition(pstate, t->location)));
+				toid = InvalidOid;	/* keep compiler quiet */
+			}
+
+			aclresult = object_aclcheck(TypeRelationId, toid, GetUserId(), ACL_USAGE);
+			if (aclresult != ACLCHECK_OK)
+				aclcheck_error_type(aclresult, toid);
+		}
 
 		if (t->setof)
 		{
@@ -432,6 +632,15 @@ interpret_function_parameter_list(ParseState *pstate,
 						 errmsg("only input parameters can have default values"),
 						 parser_errposition(pstate, fp->location)));
 
+			/* IN OUT formal parameters may have no default expressions */
+			if (fp->mode == FUNC_PARAM_INOUT &&
+				LANG_PLISQL_OID == languageOid &&
+				compatible_db == ORA_PARSER)
+				ereport(ERROR,
+						(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
+						 errmsg("IN OUT formal parameters may have no default expressions")));
+
+
 			def = transformExpr(pstate, fp->defexpr,
 								EXPR_KIND_FUNCTION_DEFAULT);
 			def = coerce_to_specific_type(pstate, def, toid, "DEFAULT");
@@ -467,22 +676,110 @@ interpret_function_parameter_list(ParseState *pstate,
 		}
 		else
 		{
-			if (isinput && have_defaults)
-				ereport(ERROR,
-						(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
-						 errmsg("input parameters after one with a default value must also have defaults"),
-						 parser_errposition(pstate, fp->location)));
+			if (compatible_db == PG_PARSER ||
+				(compatible_db == ORA_PARSER &&
+				 LANG_PLISQL_OID != languageOid))
+			{
 
-			/*
-			 * For procedures, we also can't allow OUT parameters after one
-			 * with a default, because the same sort of confusion arises in a
-			 * CALL statement.
-			 */
-			if (objtype == OBJECT_PROCEDURE && have_defaults)
-				ereport(ERROR,
-						(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
-						 errmsg("procedure OUT parameters cannot appear after one with a default value"),
-						 parser_errposition(pstate, fp->location)));
+				if (isinput && have_defaults)
+					ereport(ERROR,
+							(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
+							 errmsg("input parameters after one with a default value must also have defaults"),
+							 parser_errposition(pstate, fp->location)));
+
+				/*
+				 * For procedures, we also can't allow OUT parameters after
+				 * one with a default, because the same sort of confusion
+				 * arises in a CALL statement.
+				 */
+				if (objtype == OBJECT_PROCEDURE && have_defaults)
+					ereport(ERROR,
+							(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
+							 errmsg("procedure OUT parameters cannot appear after one with a default value"),
+							 parser_errposition(pstate, fp->location)));
+			}
+			else if (compatible_db == ORA_PARSER &&
+					 LANG_PLISQL_OID == languageOid &&
+					 have_defaults)
+			{
+				/*
+				 * the parameters after default parameters are always
+				 * NonDefValNode
+				 */
+				*parameterDefaults = lappend(*parameterDefaults, makeNode(NonDefValNode));
+			}
+		}
+
+		/*
+		 * Check if the datatype of function parameter is
+		 * tablename.columnname%TYPE
+		 */
+		if (!has_pkg_type &&
+			compatible_db == ORA_PARSER &&
+			LANG_PLISQL_OID == languageOid &&
+			t->pct_type)
+		{
+			RangeVar   *rel = makeRangeVar(NULL, NULL, t->location);
+			Oid			relid;
+
+			/* parse name list */
+			switch (list_length(t->names))
+			{
+				case 1:
+					ereport(ERROR,
+							(errcode(ERRCODE_SYNTAX_ERROR),
+							 errmsg("wrong %%TYPE reference (too few dotted names): %s",
+									NameListToString(t->names)),
+							 parser_errposition(pstate, t->location)));
+					break;
+				case 2:
+					rel->relname = strVal(linitial(t->names));
+					break;
+				case 3:
+					rel->schemaname = strVal(linitial(t->names));
+					rel->relname = strVal(lsecond(t->names));
+					break;
+				case 4:
+					rel->catalogname = strVal(linitial(t->names));
+					rel->schemaname = strVal(lsecond(t->names));
+					rel->relname = strVal(lthird(t->names));
+					break;
+				default:
+					ereport(ERROR,
+							(errcode(ERRCODE_SYNTAX_ERROR),
+							 errmsg("wrong %%TYPE reference (too many dotted names): %s",
+									NameListToString(t->names)),
+							 parser_errposition(pstate, t->location)));
+					break;
+			}
+
+			/* Get oid of the relation */
+			relid = RangeVarGetRelid(rel, NoLock, false);
+			if (OidIsValid(relid))
+			{
+				typeNames[i] = CStringGetTextDatum(relation_typename_to_string(t));
+				has_rel_type = true;
+			}
+		}
+		else if (!has_pkg_type &&
+				 compatible_db == ORA_PARSER &&
+				 LANG_PLISQL_OID == languageOid &&
+				 t->row_type)
+		{
+			char	   *schema_name = NULL;
+			char	   *relname = NULL;
+			RangeVar   *rel = NULL;
+			Oid			relid;
+
+			DeconstructQualifiedName(t->names, &schema_name, &relname);
+			rel = makeRangeVar(schema_name, relname, t->location);
+
+			relid = RangeVarGetRelid(rel, NoLock, false);
+			if (OidIsValid(relid))
+			{
+				typeNames[i] = CStringGetTextDatum(relation_typename_to_string(t));
+				has_rel_type = true;
+			}
 		}
 
 		i++;
@@ -516,6 +813,23 @@ interpret_function_parameter_list(ParseState *pstate,
 	}
 	else
 		*parameterNames = NULL;
+
+	if (has_pkg_type || has_rel_type)
+	{
+		for (i = 0; i < parameterCount; i++)
+		{
+			if (typeNames[i] == PointerGetDatum(NULL))
+				typeNames[i] = CStringGetTextDatum("");
+		}
+		*parametertypeNames = construct_array(typeNames, parameterCount, TEXTOID,
+											  -1, false, 'i');
+	}
+	else
+	{
+		*parametertypeNames = NULL;
+		if (typeNames != NULL)
+			pfree(typeNames);
+	}
 }
 
 
@@ -541,7 +855,8 @@ compute_common_attribute(ParseState *pstate,
 						 DefElem **support_item,
 						 DefElem **parallel_item)
 {
-	if (strcmp(defel->defname, "volatility") == 0)
+	if (strcmp(defel->defname, "volatility") == 0 ||
+		(ORA_PARSER == compatible_db && strcmp(defel->defname, "deterministic") == 0))
 	{
 		if (is_procedure)
 			goto procedure_error;
@@ -559,7 +874,8 @@ compute_common_attribute(ParseState *pstate,
 
 		*strict_item = defel;
 	}
-	else if (strcmp(defel->defname, "security") == 0)
+	else if (strcmp(defel->defname, "security") == 0 ||
+			 (ORA_PARSER == compatible_db && strcmp(defel->defname, "authid") == 0))
 	{
 		if (*security_item)
 			errorConflictingDefElem(defel, pstate);
@@ -606,7 +922,8 @@ compute_common_attribute(ParseState *pstate,
 
 		*support_item = defel;
 	}
-	else if (strcmp(defel->defname, "parallel") == 0)
+	else if (strcmp(defel->defname, "parallel") == 0 ||
+			 (ORA_PARSER == compatible_db && strcmp(defel->defname, "parallel_enable") == 0))
 	{
 		if (is_procedure)
 			goto procedure_error;
@@ -774,6 +1091,13 @@ compute_function_attributes(ParseState *pstate,
 	DefElem    *support_item = NULL;
 	DefElem    *parallel_item = NULL;
 
+	DefElem    *accessible_item = NULL;
+	DefElem    *default_collation_item = NULL;
+	DefElem    *aggregate_item = NULL;
+	DefElem    *sql_macro_item = NULL;
+	DefElem    *pipelined_item = NULL;
+	DefElem    *result_cache_item = NULL;
+
 	foreach(option, options)
 	{
 		DefElem    *defel = (DefElem *) lfirst(option);
@@ -806,6 +1130,60 @@ compute_function_attributes(ParseState *pstate,
 						 errmsg("invalid attribute in procedure definition"),
 						 parser_errposition(pstate, defel->location)));
 			windowfunc_item = defel;
+		}
+		else if (ORA_PARSER == compatible_db && strcmp(defel->defname, "accessible") == 0)
+		{
+			if (accessible_item)
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("conflicting or redundant options"),
+						 parser_errposition(pstate, defel->location)));
+			accessible_item = defel;
+		}
+		else if (ORA_PARSER == compatible_db && strcmp(defel->defname, "collation") == 0)
+		{
+			if (default_collation_item)
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("conflicting or redundant options"),
+						 parser_errposition(pstate, defel->location)));
+			default_collation_item = defel;
+		}
+		else if (ORA_PARSER == compatible_db && strcmp(defel->defname, "aggregate") == 0)
+		{
+			if (aggregate_item)
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("conflicting or redundant options"),
+						 parser_errposition(pstate, defel->location)));
+			aggregate_item = defel;
+		}
+		else if (ORA_PARSER == compatible_db && strcmp(defel->defname, "sql_macro") == 0)
+		{
+			if (sql_macro_item)
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("conflicting or redundant options"),
+						 parser_errposition(pstate, defel->location)));
+			sql_macro_item = defel;
+		}
+		else if (ORA_PARSER == compatible_db && strcmp(defel->defname, "pipelined") == 0)
+		{
+			if (pipelined_item)
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("conflicting or redundant options"),
+						 parser_errposition(pstate, defel->location)));
+			pipelined_item = defel;
+		}
+		else if (ORA_PARSER == compatible_db && strcmp(defel->defname, "result_cache") == 0)
+		{
+			if (result_cache_item)
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("conflicting or redundant options"),
+						 parser_errposition(pstate, defel->location)));
+			result_cache_item = defel;
 		}
 		else if (compute_common_attribute(pstate,
 										  is_procedure,
@@ -842,8 +1220,76 @@ compute_function_attributes(ParseState *pstate,
 		*strict_p = boolVal(strict_item->arg);
 	if (security_item)
 		*security_definer = boolVal(security_item->arg);
+	else
+	{
+		if (ORA_PARSER == compatible_db &&
+			language_item &&
+			strcmp(*language, "plisql") == 0)
+			*security_definer = true;	/* default is DEFINER in oracle */
+	}
 	if (leakproof_item)
 		*leakproof_p = boolVal(leakproof_item->arg);
+
+	/*
+	 * IvorySQL: when this function is being created by an extension script
+	 * that forces the PG dialect (see execute_extension_script), pin the
+	 * function to the PG dialect by injecting a "SET ivorysql.compatible_mode"
+	 * proconfig entry.  This makes the function body be parsed and executed
+	 * under the PG dialect no matter which compatible mode the calling session
+	 * uses.  C/internal functions are skipped: they do not parse SQL through
+	 * the dialect-sensitive parser at call time and the proconfig would only
+	 * add per-call overhead.  An explicit SET of the parameter in the CREATE
+	 * FUNCTION statement takes precedence.  The injected entry is placed first
+	 * so that other SET clauses (notably search_path, which switching
+	 * compatible_mode recomputes) are applied after it.
+	 *
+	 * Only extensions in the core PG-dialect allow list (see
+	 * PgDialectExtensions in extension.c) are pinned: the point of the
+	 * mechanism is to let stock PostgreSQL extensions run unmodified in an
+	 * oracle-mode cluster.  Oracle-dialect (in-tree) extensions keep their
+	 * historical behavior -- pinning them would, for example, prevent inlining
+	 * of their SQL-language wrapper functions, changing error contexts and
+	 * hurting hot paths such as sys.regexp_*().
+	 */
+	if (creating_extension && extension_script_pg_dialect &&
+		(*language == NULL ||
+		 (pg_strcasecmp(*language, "c") != 0 &&
+		  pg_strcasecmp(*language, "internal") != 0)))
+	{
+		bool		have_explicit = false;
+		ListCell   *lc;
+
+		foreach(lc, set_items)
+		{
+			VariableSetStmt *sstmt = lfirst_node(VariableSetStmt, lc);
+
+			if (sstmt->name != NULL &&
+				strcmp(sstmt->name, "ivorysql.compatible_mode") == 0)
+			{
+				have_explicit = true;
+				break;
+			}
+		}
+
+		if (!have_explicit)
+		{
+			A_Const    *dialect_const = makeNode(A_Const);
+			VariableSetStmt *dialect_set = makeNode(VariableSetStmt);
+
+			dialect_const->val.sval.type = T_String;
+			dialect_const->val.sval.sval = pstrdup("pg");
+			dialect_const->location = -1;
+
+			dialect_set->kind = VAR_SET_VALUE;
+			dialect_set->name = "ivorysql.compatible_mode";
+			dialect_set->args = list_make1(dialect_const);
+			dialect_set->is_local = false;
+			dialect_set->location = -1;
+
+			set_items = lcons(dialect_set, set_items);
+		}
+	}
+
 	if (set_items)
 		*proconfig = update_proconfig_value(NULL, set_items);
 	if (cost_item)
@@ -964,12 +1410,17 @@ interpret_AS_clause(Oid languageOid, const char *languageName,
 
 				pstate->p_sourcetext = queryString;
 				sql_fn_parser_setup(pstate, pinfo);
+				if (IsA(stmt, MultiInsertStmt))
+					ereport(ERROR,
+							errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							errmsg("multitable INSERT is not supported in unquoted SQL function body"));
 				q = transformStmt(pstate, stmt);
 				if (q->commandType == CMD_UTILITY)
 					ereport(ERROR,
 							errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 							errmsg("%s is not yet supported in unquoted SQL function body",
 								   GetCommandTagName(CreateCommandTag(q->utilityStmt))));
+				OraRejectStoredInlineView((Node *) q);
 				transformed_stmts = lappend(transformed_stmts, q);
 				free_parsestate(pstate);
 			}
@@ -989,6 +1440,7 @@ interpret_AS_clause(Oid languageOid, const char *languageName,
 						errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 						errmsg("%s is not yet supported in unquoted SQL function body",
 							   GetCommandTagName(CreateCommandTag(q->utilityStmt))));
+			OraRejectStoredInlineView((Node *) q);
 			free_parsestate(pstate);
 
 			*sql_body_out = (Node *) q;
@@ -1036,6 +1488,69 @@ interpret_AS_clause(Oid languageOid, const char *languageName,
 
 
 /*
+ * Does a list of settings, as in pg_proc.proconfig, include search_path?
+ */
+static bool
+config_sets_search_path(ArrayType *proconfig)
+{
+	List	   *names;
+	List	   *values;
+
+	if (proconfig == NULL)
+		return false;
+
+	TransformGUCArray(proconfig, &names, &values);
+	foreach_ptr(char, name, names)
+	{
+		if (pg_strcasecmp(name, "search_path") == 0)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Is there a PIPELINED clause?  If so, check that the function can have it.
+ *
+ * The rows of a pipelined function are the elements of its result type, which
+ * has to be a collection type therefore.  PL/iSQL checks the details of a type
+ * that is declared in a package.
+ */
+static bool
+check_pipelined_clause(ParseState *pstate, List *options, Oid languageOid,
+					   Oid prorettype, const char *rettypename)
+{
+	ListCell   *lc;
+
+	foreach(lc, options)
+	{
+		DefElem    *defel = lfirst_node(DefElem, lc);
+
+		if (ORA_PARSER != compatible_db ||
+			strcmp(defel->defname, "pipelined") != 0)
+			continue;
+
+		if (defel->arg != NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("pipelined functions implemented by a type or a package are not supported"),
+					 parser_errposition(pstate, defel->location)));
+		if (languageOid != LANG_PLISQL_OID)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("only PL/iSQL functions can be pipelined"),
+					 parser_errposition(pstate, defel->location)));
+		if (get_typcollkind(prorettype) == TYPCOLL_NONE &&
+			(rettypename == NULL || !OidIsValid(get_element_type(prorettype))))
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
+					 errmsg("pipelined functions must have a supported collection return type"),
+					 parser_errposition(pstate, defel->location)));
+		return true;
+	}
+	return false;
+}
+
+/*
  * CreateFunction
  *	 Execute a CREATE FUNCTION (or CREATE PROCEDURE) utility statement.
  */
@@ -1079,6 +1594,10 @@ CreateFunction(ParseState *pstate, CreateFunctionStmt *stmt)
 	Form_pg_language languageStruct;
 	List	   *as_clause;
 	char		parallel;
+	ArrayType  *parametertypeNames = NULL;
+	char	   *rettypeName = NULL;
+	RoutineSchemaFrame schemaframe;
+	bool		use_schema;
 
 	/* Convert list of names to a name and namespace */
 	namespaceId = QualifiedNameGetCreationNamespace(stmt->funcname,
@@ -1089,6 +1608,13 @@ CreateFunction(ParseState *pstate, CreateFunctionStmt *stmt)
 	if (aclresult != ACLCHECK_OK)
 		aclcheck_error(aclresult, OBJECT_SCHEMA,
 					   get_namespace_name(namespaceId));
+
+	/*
+	 * Oracle keeps standalone routines and object types in the same schema
+	 * namespace.  In particular, a function cannot shadow the system-defined
+	 * constructor of an existing object type.
+	 */
+	CheckNameOfOracleType(funcname, namespaceId);
 
 	/* Set default attributes */
 	as_clause = NIL;
@@ -1187,20 +1713,51 @@ CreateFunction(ParseState *pstate, CreateFunctionStmt *stmt)
 	/*
 	 * Convert remaining parameters of CREATE to form wanted by
 	 * ProcedureCreate.
+	 *
+	 * Names in the declaration are looked up like those in the body, see
+	 * plisql_get_routine_schema(): in the schema of a routine with definer's
+	 * rights, whoever creates it from wherever.
 	 */
-	interpret_function_parameter_list(pstate,
-									  stmt->parameters,
-									  languageOid,
-									  stmt->is_procedure ? OBJECT_PROCEDURE : OBJECT_FUNCTION,
-									  &parameterTypes,
-									  &parameterTypes_list,
-									  &allParameterTypes,
-									  &parameterModes,
-									  &parameterNames,
-									  &inParameterNames_list,
-									  &parameterDefaults,
-									  &variadicArgType,
-									  &requiredResultType);
+	use_schema = (ORA_PARSER == compatible_db && security &&
+				  !config_sets_search_path(proconfig) &&
+				  languageOid == LANG_PLISQL_OID &&
+				  !IsCatalogNamespace(namespaceId) &&
+				  namespaceId != PG_SYS_NAMESPACE);
+	if (use_schema)
+		EnterRoutineSchema(&schemaframe, namespaceId);
+	PG_TRY();
+	{
+		interpret_function_parameter_list(pstate,
+										  stmt->parameters,
+										  languageOid,
+										  stmt->is_procedure ? OBJECT_PROCEDURE : OBJECT_FUNCTION,
+										  &parameterTypes,
+										  &parameterTypes_list,
+										  &allParameterTypes,
+										  &parameterModes,
+										  &parameterNames,
+										  &inParameterNames_list,
+										  &parameterDefaults,
+										  &variadicArgType,
+										  &requiredResultType,
+										  &parametertypeNames
+			);
+
+		if (!stmt->is_procedure && stmt->returnType)
+			compute_return_type(stmt->returnType, languageOid,
+								&prorettype, &returnsSet, &rettypeName);
+
+		if (!stmt->is_procedure &&
+			check_pipelined_clause(pstate, stmt->options, languageOid,
+								   prorettype, rettypeName))
+			returnsSet = true;
+	}
+	PG_FINALLY();
+	{
+		if (use_schema)
+			LeaveRoutineSchema(&schemaframe);
+	}
+	PG_END_TRY();
 
 	if (stmt->is_procedure)
 	{
@@ -1210,14 +1767,42 @@ CreateFunction(ParseState *pstate, CreateFunctionStmt *stmt)
 	}
 	else if (stmt->returnType)
 	{
-		/* explicit RETURNS clause */
-		compute_return_type(stmt->returnType, languageOid,
-							&prorettype, &returnsSet);
-		if (OidIsValid(requiredResultType) && prorettype != requiredResultType)
+		/* explicit RETURNS clause, interpreted above */
+		if (OidIsValid(requiredResultType) && prorettype != requiredResultType &&
+			!(compatible_db == ORA_PARSER && LANG_PLISQL_OID == languageOid))
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
 					 errmsg("function result type must be %s because of OUT parameters",
 							format_type_be(requiredResultType))));
+
+		/*
+		 * In PL/iSQL functions, the function return datatype is independent
+		 * of the OUT parameter datatypes.
+		 */
+		if (LANG_PLISQL_OID == languageOid)
+		{
+			/* If OUT parameters exist, the function must not return SETOF */
+			if (returnsSet && parameterModes != NULL)
+			{
+				char	   *paramModes = NULL;
+				int			numparams = ARR_DIMS(parameterModes)[0];
+				int			i;
+
+				if (ARR_NDIM(parameterModes) != 1 ||
+					ARR_HASNULL(parameterModes) ||
+					ARR_ELEMTYPE(parameterModes) != CHAROID)
+					elog(ERROR, "parameterModes is not 1-D char array");
+
+				paramModes = (char *) ARR_DATA_PTR(parameterModes);
+				for (i = 0; i < numparams; i++)
+				{
+					if (paramModes[i] != FUNC_PARAM_IN &&
+						paramModes[i] != FUNC_PARAM_VARIADIC)
+						elog(ERROR, "plisql function with OUT parameter shouldn't return setof");
+				}
+			}
+		}
+
 	}
 	else if (OidIsValid(requiredResultType))
 	{
@@ -1293,7 +1878,7 @@ CreateFunction(ParseState *pstate, CreateFunctionStmt *stmt)
 						   stmt->replace,
 						   returnsSet,
 						   prorettype,
-						   GetUserId(),
+						   GetNewObjectOwner(namespaceId),
 						   languageOid,
 						   languageValidator,
 						   prosrc_str,	/* converted to text later */
@@ -1315,7 +1900,405 @@ CreateFunction(ParseState *pstate, CreateFunctionStmt *stmt)
 						   PointerGetDatum(proconfig),
 						   prosupport,
 						   procost,
-						   prorows);
+						   prorows,
+						   PointerGetDatum(parametertypeNames),
+						   rettypeName);
+}
+
+/*
+ * Support oracle grammer:
+ * alter function func editionable|noneditionable or compile
+ * In this function we don't support function arguments or 
+ * searching pg_proc directly, if we found more than one or less
+ * than one, we report error.
+ */
+ObjectAddress
+CompileFunction(CompileFunctionStmt * stmt)
+{
+	HeapTuple	tup;
+	Oid			funcOid;
+	Form_pg_proc procForm;
+	Relation	rel;
+	ObjectAddress address;
+	HeapTuple	languageTuple;
+	Form_pg_language langForm;
+	Oid			lanvalidator;
+	Oid			relrettypoid = InvalidOid;
+	int32		relrettypmod;
+	Oid			argtypes[FUNC_MAX_ARGS];
+	bool		argtypes_change = false;
+	ArrayType  *all_argtypes;
+	bool		alltype_change = false;
+	bool		nulls[Natts_pg_proc];
+	Datum		values[Natts_pg_proc];
+	bool		replaces[Natts_pg_proc];
+	int			i;
+	HeapTuple	newtuple;
+	ObjectAddress myself;
+	MemoryContext oldcontext = CurrentMemoryContext;
+	ResourceOwner oldowner = CurrentResourceOwner;
+	bool		plisql_check_body = false;
+
+	rel = table_open(ProcedureRelationId, RowExclusiveLock);
+	funcOid = LookupFuncWithArgs(stmt->objtype, stmt->func, false);
+
+	tup = SearchSysCacheCopy1(PROCOID, ObjectIdGetDatum(funcOid));
+	if (!HeapTupleIsValid(tup)) /* should not happen */
+	{
+		if (stmt->objtype == OBJECT_PROCEDURE)
+			elog(ERROR, "cache lookup failed for procedure %u", funcOid);
+		else if (stmt->objtype == OBJECT_FUNCTION)
+			elog(ERROR, "cache lookup failed for function %u", funcOid);
+	}
+	procForm = (Form_pg_proc) GETSTRUCT(tup);
+
+	/* The OID of the PL/iSQL language is not fixed */
+	languageTuple = SearchSysCache1(LANGOID, ObjectIdGetDatum(procForm->prolang));
+	if (!HeapTupleIsValid(languageTuple))
+		elog(ERROR, "cache lookup failed for language %u", procForm->prolang);
+
+	langForm = (Form_pg_language) GETSTRUCT(languageTuple);
+	lanvalidator = langForm->lanvalidator;
+
+	/*
+	 * For ALTER ... EDITIONABLE | NONEDITIONABLE, only grammar is supported;
+	 * compilation applies only to PL/iSQL functions.
+	 */
+	if (!stmt->is_compile || strcmp(NameStr(langForm->lanname), "plisql"))
+	{
+		InvokeObjectPostAlterHook(ProcedureRelationId, funcOid, 0);
+		ObjectAddressSet(address, ProcedureRelationId, funcOid);
+		table_close(rel, NoLock);
+		heap_freetuple(tup);
+		ReleaseSysCache(languageTuple);
+		return address;
+	}
+
+	if (ORA_PARSER == compatible_db &&
+		!strcmp(NameStr(langForm->lanname), "plisql"))
+		plisql_check_body = true;
+
+	PG_TRY();
+	{
+		/*
+		 * Execute the function validator inside a sub-transaction
+		 */
+		if (plisql_check_body)
+		{
+			BeginInternalSubTransaction(NULL);
+			MemoryContextSwitchTo(oldcontext);
+		}
+
+		for (i = 0; i < Natts_pg_proc; ++i)
+		{
+			nulls[i] = true;
+			values[i] = (Datum) 0;
+			replaces[i] = false;
+		}
+
+		/*
+		 * if function argtypes or rettype is from a package, its pg_proc
+		 * tuple should be changed when its argumentstype or rettype is
+		 * changed.
+		 */
+		relrettypoid = get_func_declared_rettype(tup, &relrettypmod);
+		if (procForm->pronargs != 0)
+		{
+			memcpy(argtypes, procForm->proargtypes.values,
+				   procForm->pronargs * sizeof(Oid));
+
+			repl_func_real_argtype(tup, argtypes, procForm->pronargs);
+
+			argtypes_change = (procForm->pronargs != 0 &&
+							   memcmp(argtypes, procForm->proargtypes.values,
+									  procForm->pronargs * sizeof(Oid)) != 0);
+		}
+
+		all_argtypes = get_func_real_allargtype(tup);
+		if (all_argtypes != NULL)
+		{
+			Datum		proallargtypes;
+			bool		isNull;
+			ArrayType  *arr;
+			int			numargs;
+
+			/* find out the number of parameters and get the types */
+			proallargtypes = SysCacheGetAttr(PROCOID, tup,
+											 Anum_pg_proc_proallargtypes,
+											 &isNull);
+			Assert(!isNull);
+
+			/*
+			 * Expect the arrays to be 1-D arrays of the right types and
+			 * verify that.
+			 */
+			arr = DatumGetArrayTypeP(proallargtypes);
+			numargs = ARR_DIMS(arr)[0];
+
+			if (ARR_NDIM(arr) != 1 ||
+				numargs < 0 ||
+				ARR_HASNULL(arr) ||
+				ARR_ELEMTYPE(arr) != OIDOID)
+			{
+				elog(ERROR, "proallargtypes is not a 1-D Oid array or it contains nulls");
+			}
+
+			alltype_change = (memcmp(ARR_DATA_PTR(arr),
+									 ARR_DATA_PTR(all_argtypes), sizeof(Oid) * numargs) != 0);
+		}
+
+		if (relrettypoid != procForm->prorettype ||
+			argtypes_change ||
+			alltype_change)
+		{
+			/* modify pg_proc with new arguments */
+			if (relrettypoid != procForm->prorettype)
+			{
+				nulls[Anum_pg_proc_prorettype - 1] = false;
+				values[Anum_pg_proc_prorettype - 1] = ObjectIdGetDatum(relrettypoid);
+				replaces[Anum_pg_proc_prorettype - 1] = true;
+			}
+
+			if (argtypes_change)
+			{
+				nulls[Anum_pg_proc_proargtypes - 1] = false;
+				values[Anum_pg_proc_proargtypes - 1] = PointerGetDatum(buildoidvector(argtypes,
+																					  procForm->pronargs));
+				replaces[Anum_pg_proc_proargtypes - 1] = true;
+			}
+
+			if (alltype_change)
+			{
+				nulls[Anum_pg_proc_proallargtypes - 1] = false;
+				values[Anum_pg_proc_proallargtypes - 1] = PointerGetDatum(all_argtypes);
+				replaces[Anum_pg_proc_proallargtypes - 1] = true;
+			}
+
+			if (!OidIsValid(lanvalidator) &&
+				procForm->prostatus == PROSTATUS_INVALID)
+			{
+				newtuple = heap_modify_tuple(tup, RelationGetDescr(rel), values, nulls, replaces);
+				CatalogTupleUpdate(rel, &newtuple->t_self, newtuple);
+
+				/* dependency on current extension */
+				ObjectAddressSet(myself, ProcedureRelationId, funcOid);
+				recordDependencyOnCurrentExtension(&myself, true);
+			}
+		}
+		if (plisql_check_body)
+		{
+			/* Commit the sub-transaction, return to outer transaction context */
+			ReleaseCurrentSubTransaction();
+			MemoryContextSwitchTo(oldcontext);
+			CurrentResourceOwner = oldowner;
+		}
+	}
+	PG_CATCH();
+	{
+		if (plisql_check_body)
+		{
+			ErrorData  *edata;
+
+			MemoryContextSwitchTo(oldcontext);
+			edata = CopyErrorData();
+			FlushErrorState();
+
+			/* Abort the inner transaction */
+			RollbackAndReleaseCurrentSubTransaction();
+			MemoryContextSwitchTo(oldcontext);
+			CurrentResourceOwner = oldowner;
+
+			if (procForm->prostatus == PROSTATUS_NA || procForm->prostatus == PROSTATUS_VALID)
+			{
+				/*
+				 * When lanvalidator failed, just update prostatus to be
+				 * PROSTATUS_INVALID. No need to update prorettype,
+				 * proargtypes, proallargtypes.
+				 */
+				/* emit nuisance notice */
+				ereport(WARNING,
+						(errmsg("compilation error"),
+						 errhint("%s", edata->message),
+						 errposition(edata->cursorpos)));
+
+				nulls[Anum_pg_proc_prostatus - 1] = false;
+				values[Anum_pg_proc_prostatus - 1] = CharGetDatum(PROSTATUS_INVALID);
+				replaces[Anum_pg_proc_prostatus - 1] = true;
+
+				if (relrettypoid != procForm->prorettype)
+					replaces[Anum_pg_proc_prorettype - 1] = false;
+				if (argtypes_change)
+					replaces[Anum_pg_proc_proargtypes - 1] = false;
+				if (alltype_change)
+					replaces[Anum_pg_proc_proallargtypes - 1] = false;
+
+				newtuple = heap_modify_tuple(tup, RelationGetDescr(rel), values, nulls, replaces);
+				CatalogTupleUpdate(rel, &newtuple->t_self, newtuple);
+
+				/* record dependency on extension */
+				ObjectAddressSet(myself, ProcedureRelationId, funcOid);
+				recordDependencyOnCurrentExtension(&myself, true);
+			}
+
+			ReleaseSysCache(languageTuple);
+			InvokeObjectPostAlterHook(ProcedureRelationId, funcOid, 0);
+			ObjectAddressSet(address, ProcedureRelationId, funcOid);
+			table_close(rel, NoLock);
+			heap_freetuple(tup);
+
+			return address;
+		}
+		else
+			PG_RE_THROW();
+	}
+	PG_END_TRY();
+
+	if (OidIsValid(lanvalidator))
+	{
+		ArrayType  *set_items = NULL;
+		int			save_nestlevel = 0;
+		int			saved_check_function_bodies;
+		bool		isnull;
+		Datum		datum;
+
+		/*
+		 * Set per-function configuration parameters so that the validation is
+		 * done with the environment the function expects.  However, if
+		 * check_function_bodies is off, we don't do this, because that would
+		 * create dump ordering hazards that pg_dump doesn't know how to deal
+		 * with.  (For example, a SET clause might refer to a not-yet-created
+		 * text search configuration.)	This means that the validator
+		 * shouldn't complain about anything that might depend on a GUC
+		 * parameter when check_function_bodies is off.
+		 */
+		/* we change check_function_bodies to true to recompile function */
+		saved_check_function_bodies = check_function_bodies;
+		check_function_bodies = true;
+
+		/*
+		 * Execute the function validator inside a sub-transaction
+		 */
+		if (plisql_check_body)
+		{
+			BeginInternalSubTransaction(NULL);
+			MemoryContextSwitchTo(oldcontext);
+		}
+
+		PG_TRY();
+		{
+			datum = SysCacheGetAttr(PROCOID, tup, Anum_pg_proc_proconfig,
+									&isnull);
+			if (!isnull)
+				set_items = DatumGetArrayTypeP(datum);
+			if (set_items)		/* Need a new GUC nesting level */
+			{
+				save_nestlevel = NewGUCNestLevel();
+				ProcessGUCArray(set_items,
+								(superuser() ? PGC_SUSET : PGC_USERSET),
+								PGC_S_SESSION,
+								GUC_ACTION_SAVE);
+			}
+
+			OidFunctionCall1(lanvalidator, ObjectIdGetDatum(funcOid));
+
+			if (set_items)
+				AtEOXact_GUC(true, save_nestlevel);
+
+			if (plisql_check_body)
+			{
+				/*
+				 * Commit the inner transaction, return to outer transaction
+				 * context
+				 */
+				ReleaseCurrentSubTransaction();
+				MemoryContextSwitchTo(oldcontext);
+				CurrentResourceOwner = oldowner;
+			}
+
+			if (procForm->prostatus == PROSTATUS_NA || procForm->prostatus == PROSTATUS_INVALID)
+			{
+				nulls[Anum_pg_proc_prostatus - 1] = false;
+				values[Anum_pg_proc_prostatus - 1] = CharGetDatum(PROSTATUS_VALID);
+				replaces[Anum_pg_proc_prostatus - 1] = true;
+			}
+
+			newtuple = heap_modify_tuple(tup, RelationGetDescr(rel), values, nulls, replaces);
+			CatalogTupleUpdate(rel, &newtuple->t_self, newtuple);
+
+			/* record dependency on extension */
+			ObjectAddressSet(myself, ProcedureRelationId, funcOid);
+			recordDependencyOnCurrentExtension(&myself, true);
+		}
+		PG_CATCH();
+		{
+			check_function_bodies = saved_check_function_bodies;
+
+			if (plisql_check_body)
+			{
+				ErrorData  *edata;
+
+				MemoryContextSwitchTo(oldcontext);
+				edata = CopyErrorData();
+				FlushErrorState();
+
+				/* Abort the inner transaction */
+				RollbackAndReleaseCurrentSubTransaction();
+				MemoryContextSwitchTo(oldcontext);
+				CurrentResourceOwner = oldowner;
+
+				if (procForm->prostatus == PROSTATUS_NA || procForm->prostatus == PROSTATUS_VALID)
+				{
+					/* emit nuisance notice */
+					ereport(WARNING,
+							(errmsg("compilation error"),
+							 errhint("%s", edata->message),
+							 errposition(edata->cursorpos)));
+
+					/*
+					 * When lanvalidator failed, update prostatus to be
+					 * PROSTATUS_INVALID. no need to update prorettype,
+					 * proargtypes, proallargtypes.
+					 */
+					nulls[Anum_pg_proc_prostatus - 1] = false;
+					values[Anum_pg_proc_prostatus - 1] = CharGetDatum(PROSTATUS_INVALID);
+					replaces[Anum_pg_proc_prostatus - 1] = true;
+
+					if (relrettypoid != procForm->prorettype)
+						replaces[Anum_pg_proc_prorettype - 1] = false;
+					if (argtypes_change)
+						replaces[Anum_pg_proc_proargtypes - 1] = false;
+					if (alltype_change)
+						replaces[Anum_pg_proc_proallargtypes - 1] = false;
+
+					newtuple = heap_modify_tuple(tup, RelationGetDescr(rel), values, nulls, replaces);
+					CatalogTupleUpdate(rel, &newtuple->t_self, newtuple);
+
+					/* record dependency on extension */
+					ObjectAddressSet(myself, ProcedureRelationId, funcOid);
+					recordDependencyOnCurrentExtension(&myself, true);
+				}
+
+				ReleaseSysCache(languageTuple);
+				InvokeObjectPostAlterHook(ProcedureRelationId, funcOid, 0);
+				ObjectAddressSet(address, ProcedureRelationId, funcOid);
+				table_close(rel, NoLock);
+				heap_freetuple(tup);
+
+				return address;
+			}
+			else
+				PG_RE_THROW();
+		}
+		PG_END_TRY();
+	}
+
+	ReleaseSysCache(languageTuple);
+	InvokeObjectPostAlterHook(ProcedureRelationId, funcOid, 0);
+	ObjectAddressSet(address, ProcedureRelationId, funcOid);
+	table_close(rel, NoLock);
+	heap_freetuple(tup);
+
+	return address;
 }
 
 /*
@@ -1416,6 +2399,8 @@ AlterFunction(ParseState *pstate, AlterFunctionStmt *stmt)
 				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
 				 errmsg("\"%s\" is an aggregate function",
 						NameListToString(stmt->func->objname))));
+
+	CheckNotInlineTriggerFunction(funcOid);
 
 	is_procedure = (procForm->prokind == PROKIND_PROCEDURE);
 
@@ -1655,7 +2640,7 @@ CreateCast(CreateCastStmt *stmt)
 					(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 					 errmsg("third argument of cast function must be type %s",
 							"boolean")));
-		if (!IsBinaryCoercibleWithCast(procstruct->prorettype,
+		if (!IsBinaryCoercibleWithCast(get_func_real_rettype(tuple),
 									   targettypeid,
 									   &outcastid))
 			ereport(ERROR,
@@ -1919,7 +2904,7 @@ CreateTransform(CreateTransformStmt *stmt)
 		if (!HeapTupleIsValid(tuple))
 			elog(ERROR, "cache lookup failed for function %u", fromsqlfuncid);
 		procstruct = (Form_pg_proc) GETSTRUCT(tuple);
-		if (procstruct->prorettype != INTERNALOID)
+		if (get_func_real_rettype(tuple) != INTERNALOID)
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 					 errmsg("return data type of FROM SQL function must be %s",
@@ -2098,7 +3083,8 @@ IsThereFunctionInNamespace(const char *proname, int pronargs,
  * See at ExecuteCallStmt() about the atomic argument.
  */
 void
-ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic)
+ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic,
+			  ParamListInfo params, DestReceiver *dest)
 {
 	InlineCodeBlock *codeblock = makeNode(InlineCodeBlock);
 	ListCell   *arg;
@@ -2108,6 +3094,8 @@ ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic)
 	Oid			laninline;
 	HeapTuple	languageTuple;
 	Form_pg_language languageStruct;
+	Datum		result;
+	OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 
 	/* Process options we got from gram.y */
 	foreach(arg, stmt->args)
@@ -2142,7 +3130,16 @@ ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic)
 	if (language_item)
 		language = strVal(language_item->arg);
 	else
-		language = "plpgsql";
+	{
+		/*
+		 * anonymous block's language default value is plsql in oracle
+		 * compatibility mode
+		 */
+		if (ORA_PARSER == compatible_db)
+			language = "plisql";
+		else
+			language = "plpgsql";
+	}
 
 	/* Look up the language and validate permissions */
 	languageTuple = SearchSysCache1(LANGNAME, PointerGetDatum(language));
@@ -2157,6 +3154,7 @@ ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic)
 	codeblock->langOid = languageStruct->oid;
 	codeblock->langIsTrusted = languageStruct->lanpltrusted;
 	codeblock->atomic = atomic;
+	codeblock->do_from_call = stmt->do_from_call;
 
 	if (languageStruct->lanpltrusted)
 	{
@@ -2187,8 +3185,57 @@ ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic)
 
 	ReleaseSysCache(languageTuple);
 
-	/* execute the inline handler */
-	OidFunctionCall1(laninline, PointerGetDatum(codeblock));
+	codeblock->params = params;
+
+	PG_TRY();
+	{
+		/* execute the inline handler */
+		result = OidFunctionCall1(laninline, PointerGetDatum(codeblock));
+	}
+	PG_FINALLY();
+	{
+		/* the handler of PL/iSQL starts a new one */
+		CurrentOraParamScope = save_oraparam_scope;
+	}
+	PG_END_TRY();
+
+	/* Anonymous block has OUT parameters, its return value will be not NULL */
+	if (result != 0 && dest != NULL && stmt->paramsmode != NIL)
+	{
+		HeapTupleHeader td;
+		TupleDesc	tupdesc;
+		HeapTupleData tmptup;
+		Tuplestorestate *tupstore;
+		TupleTableSlot *scanslot;
+
+		tupstore = tuplestore_begin_heap(false, false, work_mem);
+		td = DatumGetHeapTupleHeader(result);
+		tupdesc = lookup_rowtype_tupdesc_copy(HeapTupleHeaderGetTypeId(td),
+											  HeapTupleHeaderGetTypMod(td));
+
+		scanslot = MakeSingleTupleTableSlot(tupdesc, &TTSOpsMinimalTuple);
+
+		tmptup.t_len = HeapTupleHeaderGetDatumLength(td);
+		tmptup.t_data = td;
+
+		tuplestore_puttuple(tupstore, &tmptup);
+		tuplestore_gettupleslot(tupstore,
+								true,
+								false,
+								scanslot);
+
+		/*
+		 * if paramname exists, result description should be returned.
+		 */
+		if (params != NULL && params->paramnames != NULL)
+			ChangeRemoteDestReceiverSendDescription(dest, true);
+
+		dest->rStartup(dest, (int) CMD_UTILITY, tupdesc);
+		dest->receiveSlot(scanslot, dest);
+		dest->rShutdown(dest);
+		ExecClearTuple(scanslot);
+		tuplestore_end(tupstore);
+	}
 }
 
 /*
@@ -2235,10 +3282,33 @@ ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, DestReceiver 
 	HeapTuple	tp;
 	PgStat_FunctionCallUsage fcusage;
 	Datum		retval;
+	Oid			userid;
+	int			sec_context;
 
 	fexpr = stmt->funcexpr;
 	Assert(fexpr);
 	Assert(IsA(fexpr, FuncExpr));
+
+	if (!FUNC_EXPR_FROM_PG_PROC(fexpr->function_from))
+	{
+		callcontext = makeNode(CallContext);
+		callcontext->atomic = atomic;
+		callcontext->params = params;
+
+		/*
+		 * The routines of a package can use transaction commands like those
+		 * below, whether they run as the owner of the package or not.
+		 */
+		if (FUNC_EXPR_FROM_PACKAGE(fexpr->function_from))
+		{
+			CheckPackageExecute(fexpr->pkgoid);
+			GetUserIdAndSecContext(&userid, &sec_context);
+			if ((sec_context & ~SECURITY_LOCAL_USERID_CHANGE) != 0)
+				callcontext->atomic = true;
+		}
+
+		goto SKIP_PG_PROC_CHECK;
+	}
 
 	aclresult = object_aclcheck(ProcedureRelationId, fexpr->funcid, GetUserId(), ACL_EXECUTE);
 	if (aclresult != ACLCHECK_OK)
@@ -2247,6 +3317,7 @@ ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, DestReceiver 
 	/* Prep the context object we'll pass to the procedure */
 	callcontext = makeNode(CallContext);
 	callcontext->atomic = atomic;
+	callcontext->params = params;
 
 	tp = SearchSysCache1(PROCOID, ObjectIdGetDatum(fexpr->funcid));
 	if (!HeapTupleIsValid(tp))
@@ -2262,15 +3333,29 @@ ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, DestReceiver 
 		callcontext->atomic = true;
 
 	/*
-	 * In security definer procedures, we can't allow transaction commands.
-	 * StartTransaction() insists that the security context stack is empty,
-	 * and AbortTransaction() resets the security context.  This could be
-	 * reorganized, but right now it doesn't work.
+	 * In security definer procedures, we normally can't allow transaction
+	 * commands because StartTransaction() insists that the security context
+	 * stack is empty.  PL/iSQL handles the local user-ID change around a
+	 * transaction boundary in Oracle mode, where procedures are security
+	 * definer by default.  Other security restrictions must still make the
+	 * call atomic.
 	 */
 	if (((Form_pg_proc) GETSTRUCT(tp))->prosecdef)
-		callcontext->atomic = true;
+	{
+		if (compatible_db != ORA_PARSER ||
+			((Form_pg_proc) GETSTRUCT(tp))->prolang != LANG_PLISQL_OID)
+			callcontext->atomic = true;
+		else
+		{
+			GetUserIdAndSecContext(&userid, &sec_context);
+			if ((sec_context & ~SECURITY_LOCAL_USERID_CHANGE) != 0)
+				callcontext->atomic = true;
+		}
+	}
 
 	ReleaseSysCache(tp);
+
+SKIP_PG_PROC_CHECK:
 
 	/* safety check; see ExecInitFunc() */
 	nargs = list_length(fexpr->args);
@@ -2282,9 +3367,17 @@ ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, DestReceiver 
 							   FUNC_MAX_ARGS,
 							   FUNC_MAX_ARGS)));
 
-	/* Initialize function call structure */
-	InvokeFunctionExecuteHook(fexpr->funcid);
-	fmgr_info(fexpr->funcid, &flinfo);
+	if (!FUNC_EXPR_FROM_PG_PROC(fexpr->function_from))
+	{
+		fmgr_subproc_info_cxt(fexpr->funcid, &flinfo, CurrentMemoryContext);
+	}
+	else
+	{
+		/* Initialize function call structure */
+		InvokeFunctionExecuteHook(fexpr->funcid);
+		fmgr_info(fexpr->funcid, &flinfo);
+	}
+
 	fmgr_info_set_expr((Node *) fexpr, &flinfo);
 	InitFunctionCallInfoData(*fcinfo, &flinfo, nargs, fexpr->inputcollid,
 							 (Node *) callcontext, NULL);
@@ -2314,7 +3407,7 @@ ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, DestReceiver 
 		Datum		val;
 		bool		isnull;
 
-		exprstate = ExecPrepareExpr(lfirst(lc), estate);
+		exprstate = ExecPrepareExpr(ora_nls_prepare_expr(lfirst(lc)), estate);
 
 		val = ExecEvalExprSwitchContext(exprstate, econtext, &isnull);
 
@@ -2405,13 +3498,18 @@ CallStmtResultDesc(CallStmt *stmt)
 
 	fexpr = stmt->funcexpr;
 
-	tuple = SearchSysCache1(PROCOID, ObjectIdGetDatum(fexpr->funcid));
-	if (!HeapTupleIsValid(tuple))
-		elog(ERROR, "cache lookup failed for procedure %u", fexpr->funcid);
+	if (FUNC_EXPR_FROM_PG_PROC(fexpr->function_from))
+	{
+		tuple = SearchSysCache1(PROCOID, ObjectIdGetDatum(fexpr->funcid));
+		if (!HeapTupleIsValid(tuple))
+			elog(ERROR, "cache lookup failed for procedure %u", fexpr->funcid);
 
-	tupdesc = build_function_result_tupdesc_t(tuple);
+		tupdesc = build_function_result_tupdesc_t(tuple);
 
-	ReleaseSysCache(tuple);
+		ReleaseSysCache(tuple);
+	}
+	else
+		tupdesc = build_internal_function_result_tupdesc_t(fexpr);
 
 	/*
 	 * The result of build_function_result_tupdesc_t has the right column

@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/commands/sequence.h
  *
@@ -38,6 +39,11 @@ typedef FormData_pg_sequence_data *Form_pg_sequence_data;
 #define SEQ_COL_FIRSTCOL		SEQ_COL_LASTVAL
 #define SEQ_COL_LASTCOL			SEQ_COL_CALLED
 
+/* scale and session stuff */
+#define SCALE_FLAG			16
+#define EXTEND_FLAG			2048
+#define SESSION_FLAG			64
+
 extern int64 nextval_internal(Oid relid, bool check_permissions);
 extern Datum nextval(PG_FUNCTION_ARGS);
 extern List *sequence_options(Oid relid);
@@ -48,6 +54,10 @@ extern void SequenceChangePersistence(Oid relid, char newrelpersistence);
 extern void DeleteSequenceTuple(Oid relid);
 extern void ResetSequence(Oid seq_relid);
 extern void SetSequence(Oid relid, int64 next, bool iscalled);
+extern void CreateRowIdSequence(Relation rel);
+extern int64 NextRowNumber(Relation rel);
+extern void AdvanceSequence(Oid relid, int64 last);
 extern void ResetSequenceCaches(void);
+extern int64 get_sessionid(void);
 
 #endif							/* SEQUENCE_H */

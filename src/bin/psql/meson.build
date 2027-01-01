@@ -1,3 +1,4 @@
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 2022-2026, PostgreSQL Global Development Group
 
 psql_sources = files(
@@ -14,6 +15,7 @@ psql_sources = files(
   'startup.c',
   'stringutils.c',
   'variables.c',
+  'ora_prompt.c',
 )
 
 psqlscanslash = custom_target('psqlscanslash',
@@ -23,6 +25,25 @@ psqlscanslash = custom_target('psqlscanslash',
 generated_sources += psqlscanslash
 psql_sources += psqlscanslash
 
+ora_psqlscanslash = custom_target('ora_psqlscanslash',
+  input: 'ora_psqlscanslash.l',
+  output: 'ora_psqlscanslash.c',
+  command: [flex_cmd, '--no-backup', '--', '-Cfe', '-p', '-p'])
+generated_sources += ora_psqlscanslash
+psql_sources += ora_psqlscanslash
+
+psqlplusscan = custom_target('psqlplusscan',
+  input: 'psqlplusscan.l',
+  output: 'psqlplusscan.c',
+  command: [flex_cmd, '--no-backup', '--', '-Cfe', '-p', '-p'])
+generated_sources += psqlplusscan
+psql_sources += psqlplusscan
+psqlplusparse = custom_target('psqlplusparse',
+  input: 'psqlplusparse.y',
+  kwargs: bison_kw,
+)
+generated_sources += psqlplusparse.to_list()
+psql_sources += psqlplusparse
 tabcomplete = custom_target('tabcomplete',
   input: 'tab-complete.in.c',
   output: 'tab-complete.c',
@@ -79,6 +100,8 @@ tests += {
       't/020_cancel.pl',
       't/030_pager.pl',
       't/040_interrupt.pl',
+      't/040_prompt.pl',
+      't/050_oracle_multiline.pl',
     ],
   },
 }

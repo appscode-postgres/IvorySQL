@@ -1,0 +1,30 @@
+#!/bin/sh
+#
+# Show why tests failed
+#
+# Prints the differences of regression and isolation tests, and the end of the
+# logs of TAP tests that failed, below the given directory (default: the
+# current one).  The workflows call this, as "make -k" goes on after a failure,
+# which is then hard to find in the output.
+#
+# Copyright (c) 2026, IvorySQL Global Development Team
+#
+# src/tools/show_test_failures
+
+dir=${1:-.}
+
+find "$dir" -name 'regression.diffs' -size +0 | sort | while read -r file
+do
+	echo "==== $file"
+	head -n 300 "$file"
+done
+
+find "$dir" -name 'regress_log_*' \
+	-exec grep -lE '(^|[^a-z])not ok [0-9]|Bail out!' {} + | sort |
+while read -r file
+do
+	echo "==== $file"
+	grep -nE '(^|[^a-z])not ok [0-9]|Bail out!' "$file" | head -n 20
+	echo "---- end of the log"
+	tail -n 40 "$file"
+done

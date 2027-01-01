@@ -37,10 +37,13 @@
 #include "catalog/pg_opclass.h"
 #include "catalog/pg_operator.h"
 #include "catalog/pg_opfamily.h"
+#include "catalog/pg_package.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_shdepend.h"
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_subscription.h"
+#include "catalog/pg_context.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_ts_config.h"
 #include "catalog/pg_ts_dict.h"
@@ -1492,7 +1495,6 @@ shdepDropOwned(List *roleids, DropBehavior behavior)
 					pg_fallthrough;
 
 				case SHARED_DEPENDENCY_OWNER:
-
 					/*
 					 * Save it for deletion below, if it's a local object or a
 					 * role grant. Other shared objects, such as databases,
@@ -1549,6 +1551,65 @@ shdepDropOwned(List *roleids, DropBehavior behavior)
 	table_close(sdepRel, RowExclusiveLock);
 
 	free_object_addresses(deleteobjs);
+}
+
+/*
+ * shdepDropGrants
+ *
+ * Revoke all privileges on objects that the role has or has granted, in the
+ * current database and on shared objects.  Default privileges that name the role
+ * count as well, and those for objects that the role creates are dropped.
+ */
+void
+shdepDropGrants(Oid roleid)
+{
+	Relation	sdepRel = table_open(SharedDependRelationId, RowExclusiveLock);
+	ScanKeyData key[2];
+	SysScanDesc scan;
+	HeapTuple	tuple;
+	ObjectAddresses *defaultacls = new_object_addresses();
+
+	ScanKeyInit(&key[0],
+				Anum_pg_shdepend_refclassid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(AuthIdRelationId));
+	ScanKeyInit(&key[1],
+				Anum_pg_shdepend_refobjid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(roleid));
+
+	scan = systable_beginscan(sdepRel, SharedDependReferenceIndexId, true,
+							  NULL, 2, key);
+	while ((tuple = systable_getnext(scan)) != NULL)
+	{
+		Form_pg_shdepend sdepForm = (Form_pg_shdepend) GETSTRUCT(tuple);
+
+		if (sdepForm->dbid != MyDatabaseId && sdepForm->dbid != InvalidOid)
+			continue;
+
+		if (sdepForm->deptype == SHARED_DEPENDENCY_OWNER &&
+			sdepForm->classid == DefaultAclRelationId)
+		{
+			ObjectAddress obj;
+
+			ObjectAddressSet(obj, sdepForm->classid, sdepForm->objid);
+			add_exact_object_address(&obj, defaultacls);
+		}
+
+		/* grants of roles are not about objects */
+		if (sdepForm->deptype == SHARED_DEPENDENCY_ACL &&
+			sdepForm->classid != AuthMemRelationId)
+			RemoveRoleFromObjectACL(roleid, sdepForm->classid, sdepForm->objid);
+		else if (sdepForm->deptype == SHARED_DEPENDENCY_INITACL)
+			RemoveRoleFromInitPriv(roleid, sdepForm->classid, sdepForm->objid,
+								   sdepForm->objsubid);
+	}
+	systable_endscan(scan);
+
+	performMultipleDeletions(defaultacls, DROP_RESTRICT, 0);
+	free_object_addresses(defaultacls);
+
+	table_close(sdepRel, RowExclusiveLock);
 }
 
 /*
@@ -1830,7 +1891,10 @@ shdepReassignOwned_Owner(Form_pg_shdepend sdepForm, Oid oldrole, Oid newrole)
 		case OperatorFamilyRelationId:
 		case OperatorClassRelationId:
 		case ExtensionRelationId:
+		case PackageRelationId:
 		case StatisticExtRelationId:
+		case SynonymRelationId:
+		case ContextRelationId:
 		case TableSpaceRelationId:
 		case DatabaseRelationId:
 		case TSConfigRelationId:

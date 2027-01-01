@@ -12,6 +12,7 @@
  *
  * Copyright (c) 2000-2026, PostgreSQL Global Development Group
  * Written by Peter Eisentraut <peter_e@gmx.net>.
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
  *	  src/backend/utils/misc/guc_tables.c
@@ -41,9 +42,11 @@
 #include "access/xlogutils.h"
 #include "archive/archive_module.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_constraint.h"
 #include "catalog/storage.h"
 #include "commands/async.h"
 #include "commands/extension.h"
+#include "commands/ora_session.h"
 #include "commands/event_trigger.h"
 #include "commands/tablespace.h"
 #include "commands/trigger.h"
@@ -51,6 +54,7 @@
 #include "commands/vacuum.h"
 #include "common/file_utils.h"
 #include "common/scram-common.h"
+#include "executor/nodeModifyTable.h"
 #include "jit/jit.h"
 #include "libpq/auth.h"
 #include "libpq/libpq.h"
@@ -63,6 +67,7 @@
 #include "optimizer/paths.h"
 #include "optimizer/planmain.h"
 #include "parser/parse_expr.h"
+#include "parser/parse_merge.h"
 #include "parser/parser.h"
 #include "pgstat.h"
 #include "postmaster/autovacuum.h"
@@ -101,11 +106,19 @@
 #include "utils/guc_tables.h"
 #include "utils/inval.h"
 #include "utils/memutils.h"
+#include "utils/ora_lob.h"
+#include "utils/ora_nls.h"
 #include "utils/pg_locale.h"
 #include "utils/plancache.h"
 #include "utils/ps_status.h"
 #include "utils/rls.h"
 #include "utils/xml.h"
+#include "utils/ora_compatible.h"
+
+
+#define IVY_GUC_VAR_DEFINE
+#include "ivy_guc.c"
+#undef IVY_GUC_VAR_DEFINE
 
 #ifdef TRACE_SYNCSCAN
 #include "access/syncscan.h"
@@ -115,6 +128,10 @@
 #ifndef PG_KRB_SRVTAB
 #define PG_KRB_SRVTAB ""
 #endif
+
+#define IVY_GUC_FUNC_DECLARE
+#include "ivy_guc.c"
+#undef IVY_GUC_FUNC_DECLARE
 
 /*
  * Options for enum values defined in this module.
@@ -504,6 +521,9 @@ static const struct config_enum_entry wal_compression_options[] = {
 	{NULL, 0, false}
 };
 
+#define IVY_GUC_VAR_STRUCT
+#include "ivy_guc.c"
+#undef IVY_GUC_VAR_STRUCT
 static const struct config_enum_entry file_copy_method_options[] = {
 	{"copy", FILE_COPY_METHOD_COPY, false},
 #if defined(HAVE_COPYFILE) && defined(COPYFILE_CLONE_FORCE) || defined(HAVE_COPY_FILE_RANGE)
@@ -587,7 +607,14 @@ char	   *IdentFileName;
 char	   *HostsFileName;
 char	   *external_pid_file;
 
+
 char	   *application_name;
+
+int			nls_length_semantics = NLS_LENGTH_BYTE;
+char	   *nls_date_format = "YYYY-MM-DD";
+char	   *nls_timestamp_format = "YYYY-MM-DD HH24:MI:SS.FF6";
+char	   *nls_timestamp_tz_format = "YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM";
+int			datetime_ignore_nls_mask = 0;
 
 int			tcp_keepalives_idle;
 int			tcp_keepalives_interval;
@@ -609,6 +636,7 @@ static int	ssl_renegotiation_limit;
 int			huge_pages = HUGE_PAGES_TRY;
 int			huge_page_size;
 int			huge_pages_status = HUGE_PAGES_UNKNOWN;
+
 
 /*
  * These variables are all dummies that don't do anything, except in some
@@ -673,6 +701,7 @@ static char *recovery_target_lsn_string;
 
 /* should be static, but commands/variable.c needs to get at this */
 char	   *role_string;
+
 
 /* should be static, but guc.c needs to get at this */
 bool		in_hot_standby_guc;
@@ -786,9 +815,10 @@ const char *const config_group_names[] =
 	[PRESET_OPTIONS] = gettext_noop("Preset Options"),
 	[CUSTOM_OPTIONS] = gettext_noop("Customized Options"),
 	[DEVELOPER_OPTIONS] = gettext_noop("Developer Options"),
+	[COMPAT_ORACLE_OPTIONS] = gettext_noop("Compat Oracle Options"),
 };
 
-StaticAssertDecl(lengthof(config_group_names) == (DEVELOPER_OPTIONS + 1),
+StaticAssertDecl(lengthof(config_group_names) == (COMPAT_ORACLE_OPTIONS + 1),
 				 "array length mismatch");
 
 /*
@@ -808,5 +838,8 @@ const char *const config_type_names[] =
 StaticAssertDecl(lengthof(config_type_names) == (PGC_ENUM + 1),
 				 "array length mismatch");
 
+#define IVY_GUC_FUNC_DEFINE
+#include "ivy_guc.c"
+#undef IVY_GUC_FUNC_DEFINE
 
 #include "utils/guc_tables.inc.c"

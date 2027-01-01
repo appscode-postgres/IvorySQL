@@ -1,0 +1,241 @@
+--
+-- Collections in records that are themselves elements of collections or fields
+-- of records.  A record that is big enough is kept open, see pl_open_record.c,
+-- so all of this is done with more than 1000 elements.
+--
+CREATE SCHEMA plisql_open_records;
+SET search_path = plisql_open_records, public;
+
+CREATE TYPE s_list IS TABLE OF int;
+/
+CREATE PACKAGE p IS
+  TYPE list IS TABLE OF int;
+  TYPE names IS TABLE OF varchar2(20) INDEX BY varchar2(10);
+  TYPE inner_t IS RECORD (c int, ids list, h names);
+  TYPE rec IS RECORD (n int, k inner_t, ids list, t varchar2(20), sl s_list);
+  TYPE recs IS TABLE OF rec INDEX BY int;
+  TYPE outer_t IS RECORD (x int, r rec, a recs);
+  g recs;
+  FUNCTION big(n int) RETURN list;
+  FUNCTION show(l list) RETURN varchar2;
+END;
+/
+CREATE PACKAGE BODY p IS
+  FUNCTION big(n int) RETURN list IS l list := list();
+  BEGIN
+    l.EXTEND(n);
+    FOR i IN 1 .. n LOOP l(i) := i; END LOOP;
+    RETURN l;
+  END;
+  FUNCTION show(l list) RETURN varchar2 IS s int := 0;
+  BEGIN
+    IF l IS NULL THEN RETURN 'null'; END IF;
+    FOR i IN 1 .. NVL(l.LAST, 0) LOOP
+      IF l.EXISTS(i) THEN s := s + NVL(l(i), 0); END IF;
+    END LOOP;
+    RETURN l.COUNT || '/' || l.LAST || '/' || s;
+  END;
+END;
+/
+
+-- Copies are independent, at each level
+DECLARE
+  a p.recs; b p.recs; r p.rec; s p.rec; o p.outer_t; q p.outer_t; l p.list;
+BEGIN
+  a(1).ids := p.big(1000);
+  a(1).ids(1) := 101;
+  r := a(1); b := a; l := a(1).ids;
+  a(1).ids(1) := 201;
+  a(1).ids.EXTEND;
+  a(1).ids(1001) := 5;
+  RAISE NOTICE 'a %, r %, b %, l %', p.show(a(1).ids), p.show(r.ids), p.show(b(1).ids), p.show(l);
+  b(1).ids.DELETE(2);
+  b(1).ids.TRIM;
+  RAISE NOTICE 'a %, b %', p.show(a(1).ids), p.show(b(1).ids);
+  a(2) := a(1);
+  a(2).ids(1) := 0;
+  a(1).n := 7;
+  RAISE NOTICE 'a(1) % %, a(2) % %', a(1).n, p.show(a(1).ids), a(2).n, p.show(a(2).ids);
+
+  r.k.ids := p.big(1000);
+  r.k.ids(1) := 51;
+  s := r;
+  a(3).k := r.k;
+  r.k.ids(1) := 61;
+  r.k.c := 9;
+  a(3).k.ids(2) := 0;
+  RAISE NOTICE 'r % %, s % %, a(3) %', r.k.c, p.show(r.k.ids), s.k.c, p.show(s.k.ids), p.show(a(3).k.ids);
+
+  o.r := r;
+  o.a := a;
+  o.r.k.ids(1) := 71;
+  o.a(3).k.ids(1) := 81;
+  q := o;
+  q.r.k.ids.DELETE;
+  q.a(3).k.ids(1000) := NULL;
+  q.a(1).ids := p.list(1, 2);
+  q.a(1).ids(2) := 3;
+  RAISE NOTICE 'o % % %', p.show(o.r.k.ids), p.show(o.a(3).k.ids), p.show(o.a(1).ids);
+  RAISE NOTICE 'q % % %', p.show(q.r.k.ids), p.show(q.a(3).k.ids), p.show(q.a(1).ids);
+  RAISE NOTICE 'a % %', p.show(a(3).k.ids), p.show(a(1).ids);
+END;
+/
+
+-- What is written is seen by every reader: the field, the record as a whole,
+-- a query, an argument and a comparison
+DECLARE
+  a p.recs; r p.rec; n int; s_l s_list;
+BEGIN
+  a(1).sl := s_list(); a(1).sl.EXTEND(1000); a(1).t := 'text';
+  FOR i IN 1 .. 3 LOOP
+    a(1).sl(i) := i * 10;
+    a(1).n := i;
+    SELECT count(column_value) INTO n FROM TABLE(a(1).sl);
+    s_l := a(1).sl;
+    r := a(1);
+    RAISE NOTICE '% % % % % %', n, s_l(i), r.sl(i), r.n, r.t, length(a(1)::text);
+  END LOOP;
+END;
+/
+
+-- An error leaves everything as it was, and earlier changes stay
+DECLARE
+  a p.recs; b p.recs; r p.rec; o p.outer_t;
+  PROCEDURE change(l IN OUT p.list, fail boolean) IS
+  BEGIN
+    l(1) := -1;
+    l.EXTEND;
+    IF fail THEN RAISE_APPLICATION_ERROR(-20001, 'no'); END IF;
+  END;
+  PROCEDURE change_rec(x IN OUT NOCOPY p.rec) IS
+  BEGIN
+    x.ids(1) := -2;
+    x.ids(5000) := 1;
+  END;
+BEGIN
+  a(1).ids := p.big(1000);
+  b := a;
+  a(1).ids(1) := 11;
+  BEGIN a(1).ids(2000) := 1; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN a(1).k.ids(1) := 1; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN a(1).ids(2) := 'x'; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN a(1).k.h('1') := lpad('x', 30); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  RAISE NOTICE '% % %', p.show(a(1).ids), p.show(a(1).k.ids), a(1).k.h.COUNT;
+  -- the record variable had the flat form of a before the error
+  o.a := a;
+  BEGIN a(1).ids(2000) := 1; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  o.a := a;
+  RAISE NOTICE '% %', p.show(o.a(1).ids), o.a(1) IS NULL;
+  BEGIN change(a(1).ids, true); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  RAISE NOTICE '%', p.show(a(1).ids);
+  change(a(1).ids, false);
+  RAISE NOTICE '%', p.show(a(1).ids);
+  BEGIN change_rec(a(1)); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  r.k.ids := p.big(1000);
+  BEGIN r.k.ids(1001) := 1; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  change(r.k.ids, false);
+  RAISE NOTICE '% b %', p.show(r.k.ids), p.show(b(1).ids);
+END;
+/
+
+-- NULL values and associative arrays, which are never NULL
+DECLARE
+  a p.recs;
+BEGIN
+  a(1).ids := p.big(1000);
+  a(1).ids(1) := 2;
+  RAISE NOTICE '% % %', a(1).k.h.COUNT, a(1).k.ids IS NULL, a(1).k.c IS NULL;
+  a(1).k.h('b') := 'two';
+  a(1).k.h('a') := 'one';
+  RAISE NOTICE '% % %', a(1).k.h.FIRST, a(1).k.h('b'), a(1).k;
+  a(1).k.ids := p.list(5);
+  a(1).k.ids.EXTEND(2, 1);
+  a(1).k.h.DELETE('a');
+  RAISE NOTICE '%', a(1).k;
+  a(1).k := NULL;
+  RAISE NOTICE '% %', a(1).k.h.COUNT, a(1).k.ids IS NULL;
+  a(1).ids := NULL;
+  a(1).ids := p.list(1);
+  a(1).ids.EXTEND;
+  a(1).ids(2) := 8;
+  RAISE NOTICE '%', a(1).ids;
+END;
+/
+
+-- Variables of a package, targets of SELECT INTO and BULK COLLECT, FORALL
+CREATE TABLE t (a int);
+DECLARE
+  n int;
+BEGIN
+  p.g(1).ids := p.big(1000);
+  p.g(1).ids(1) := 1001;
+  SELECT 1002 INTO p.g(1).ids(2) FROM dual;
+  SELECT level BULK COLLECT INTO p.g(1).k.ids FROM dual CONNECT BY level <= 3;
+  p.g(1).k.ids(2) := 22;
+  FORALL i IN 1 .. 3 INSERT INTO t VALUES (p.g(1).ids(i));
+  FORALL i IN 1 .. 3 INSERT INTO t VALUES (p.g(1).k.ids(i));
+END;
+/
+SELECT a FROM t ORDER BY a;
+BEGIN
+  p.g(1).ids(3) := 1003;
+  p.g(2) := p.g(1);
+  p.g(1).ids.DELETE(1, 999);
+  RAISE NOTICE '% %', p.show(p.g(1).ids), p.show(p.g(2).ids);
+  DBMS_SESSION.RESET_PACKAGE;
+END;
+/
+BEGIN
+  RAISE NOTICE '%', p.g.COUNT;
+END;
+/
+
+-- Constraints are checked for each change
+DECLARE
+  TYPE pos_list IS TABLE OF positive;
+  TYPE rec IS RECORD (n int NOT NULL := 0, ids pos_list, m p.list);
+  TYPE recs IS TABLE OF rec;
+  a recs := recs();
+  r rec;
+BEGIN
+  a.EXTEND;
+  a(1).m := p.big(1000);
+  a(1).ids := pos_list(1, 2);
+  a(1).m(1) := -1;
+  BEGIN a(1).ids(2) := 0; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN a(1).n := NULL; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  RAISE NOTICE '% % %', a(1).n, a(1).ids(2), p.show(a(1).m);
+END;
+/
+
+-- The type of an open record is changed
+CREATE TYPE c_rec AS (n int, ids s_list, b int);
+CREATE PACKAGE v IS TYPE recs IS TABLE OF c_rec INDEX BY int; a recs; END;
+/
+DECLARE l s_list := s_list(); BEGIN
+  l.EXTEND(1000);
+  v.a(1) := ROW(1, l, 2)::c_rec;
+  v.a(1).ids(1) := 5;
+  EXECUTE IMMEDIATE 'ALTER TYPE c_rec ADD ATTRIBUTE z int';
+  v.a(1).ids(2) := 6;
+  v.a(1).ids(3) := 7;
+  RAISE NOTICE '% % % %', v.a(1).ids(1), v.a(1).ids(2), v.a(1).ids(3), v.a(1).b;
+END;
+/
+
+-- This would take very long if each change copied the collection
+DECLARE
+  a p.recs; r p.rec;
+BEGIN
+  a(1).ids := p.list(); r.k.ids := p.list(); a(2).k.ids := p.list();
+  FOR i IN 1 .. 30000 LOOP
+    a(1).ids.EXTEND; a(1).ids(i) := i;
+    r.k.ids.EXTEND; r.k.ids(i) := i;
+    a(2).k.ids.EXTEND; a(2).k.ids(i) := i;
+  END LOOP;
+  RAISE NOTICE '% % %', p.show(a(1).ids), p.show(r.k.ids), p.show(a(2).k.ids);
+END;
+/
+
+SET client_min_messages = warning;
+DROP SCHEMA plisql_open_records CASCADE;

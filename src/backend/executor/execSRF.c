@@ -20,11 +20,13 @@
 
 #include "access/htup_details.h"
 #include "catalog/objectaccess.h"
+#include "executor/spi.h"
 #include "catalog/pg_proc.h"
 #include "funcapi.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_coerce.h"
+#include "parser/parse_package.h"
 #include "pgstat.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
@@ -32,6 +34,8 @@
 #include "utils/memutils.h"
 #include "utils/tuplestore.h"
 #include "utils/typcache.h"
+#include "utils/ora_compatible.h"
+#include "utils/guc.h"
 
 
 /* static function decls */
@@ -134,7 +138,40 @@ ExecMakeTableFunctionResult(SetExprState *setexpr,
 	MemoryContextReset(argContext);
 	callerContext = MemoryContextSwitchTo(argContext);
 
-	funcrettype = exprType((Node *) setexpr->expr);
+	if (nodeTag(setexpr->expr) == T_FuncExpr &&
+		SPI_get_connected() < 0 &&
+		ORA_PARSER == compatible_db)
+	{
+		FuncExpr *funcexpr = (FuncExpr *) setexpr->expr;
+		Oid		resulttype;
+		int32	chtypmod;
+		Oid		chcollationoid;
+
+		funcrettype = exprType((Node *) setexpr->expr);
+
+		if (FUNC_EXPR_FROM_PG_PROC(funcexpr->function_from) &&
+			func_should_change_return_type(funcexpr->funcid, &resulttype, &chtypmod, &chcollationoid))
+		{
+			funcrettype = resulttype;
+			funcexpr->funcresulttype = resulttype;
+			funcexpr->funccollid = chcollationoid;
+		}
+		else if (!FUNC_EXPR_FROM_PG_PROC(funcexpr->function_from) &&
+				funcexpr->function_from != FUNC_FROM_WITH_CLAUSE &&
+				subproc_should_change_return_type(funcexpr,
+									&resulttype,
+									&chtypmod,
+									&chcollationoid))
+		{
+			funcrettype = resulttype;
+			funcexpr->funcresulttype = resulttype;
+			funcexpr->funccollid = chcollationoid;
+		}
+	}
+	else
+	{
+		funcrettype = exprType((Node *) setexpr->expr);
+	}
 
 	returnsTuple = type_is_rowtype(funcrettype);
 
@@ -151,6 +188,8 @@ ExecMakeTableFunctionResult(SetExprState *setexpr,
 	rsinfo.allowedModes = (int) (SFRM_ValuePerCall | SFRM_Materialize | SFRM_Materialize_Preferred);
 	if (randomAccess)
 		rsinfo.allowedModes |= (int) SFRM_Materialize_Random;
+	rsinfo.maxRows = setexpr->maxRows;
+	rsinfo.stoppedEarly = false;
 	rsinfo.returnMode = SFRM_ValuePerCall;
 	/* isDone is filled below */
 	rsinfo.setResult = NULL;
@@ -416,6 +455,9 @@ ExecMakeTableFunctionResult(SetExprState *setexpr,
 
 no_function_result:
 
+	if (!rsinfo.stoppedEarly)
+		setexpr->maxRows = 0;
+
 	/*
 	 * If we got nothing from the function (ie, an empty-set or NULL result),
 	 * we have to create the tuplestore to return, and if it's a
@@ -623,6 +665,8 @@ restart:
 	rsinfo.expectedDesc = fcache->funcResultDesc;
 	rsinfo.allowedModes = (int) (SFRM_ValuePerCall | SFRM_Materialize);
 	/* note we do not set SFRM_Materialize_Random or _Preferred */
+	rsinfo.maxRows = 0;
+	rsinfo.stoppedEarly = false;
 	rsinfo.returnMode = SFRM_ValuePerCall;
 	/* isDone is filled below */
 	rsinfo.setResult = NULL;
@@ -730,11 +774,40 @@ init_sexpr(Oid foid, Oid input_collation, Expr *node,
 	AclResult	aclresult;
 	size_t		numargs = list_length(sexpr->args);
 
-	/* Check permission to call function */
-	aclresult = object_aclcheck(ProcedureRelationId, foid, GetUserId(), ACL_EXECUTE);
-	if (aclresult != ACLCHECK_OK)
-		aclcheck_error(aclresult, OBJECT_FUNCTION, get_func_name(foid));
-	InvokeFunctionExecuteHook(foid);
+	bool		is_subproc_func = false;
+
+	if (node != NULL && nodeTag(node) == T_FuncExpr)
+	{
+		FuncExpr   *funcexpr = (FuncExpr *) node;
+
+		/*
+		 * WITH-clause inline functions are scalar-only by design (the lookup
+		 * hook forces retset = false), so they must not appear here — this
+		 * function only handles table-function and set-returning paths.
+		 * Reject with a clear message rather than letting the call fall
+		 * through to the PL/iSQL subproc machinery, which would surface a
+		 * confusing internal error.
+		 */
+		if (funcexpr->function_from == FUNC_FROM_WITH_CLAUSE)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("WITH clause function cannot be used as a table or set-returning function"),
+					 errhint("WITH FUNCTION/PROCEDURE definitions can only be invoked from scalar expression contexts.")));
+
+		if (!FUNC_EXPR_FROM_PG_PROC(funcexpr->function_from))
+			is_subproc_func = true;
+	}
+
+	if (!is_subproc_func)
+	{
+		/* Verify EXECUTE privilege before invoking the function. */
+		aclresult = object_aclcheck(ProcedureRelationId, foid, GetUserId(), ACL_EXECUTE);
+		if (aclresult != ACLCHECK_OK)
+			aclcheck_error(aclresult, OBJECT_FUNCTION, get_func_name(foid));
+		InvokeFunctionExecuteHook(foid);
+	}
+	else if (FUNC_EXPR_FROM_PACKAGE(((FuncExpr *) node)->function_from))
+		CheckPackageExecute(((FuncExpr *) node)->pkgoid);
 
 	/*
 	 * Safety check on nargs.  Under normal circumstances this should never
@@ -751,7 +824,13 @@ init_sexpr(Oid foid, Oid input_collation, Expr *node,
 							   FUNC_MAX_ARGS)));
 
 	/* Set up the primary fmgr lookup information */
-	fmgr_info_cxt(foid, &(sexpr->func), sexprCxt);
+	if (is_subproc_func)
+	{
+		fmgr_subproc_info_cxt(foid, &(sexpr->func), sexprCxt);
+		sexpr->func.fn_retset = ((FuncExpr *) node)->funcretset;
+	}
+	else
+		fmgr_info_cxt(foid, &(sexpr->func), sexprCxt);
 	fmgr_info_set_expr((Node *) sexpr->expr, &(sexpr->func));
 
 	/* Initialize the function call parameter struct as well */

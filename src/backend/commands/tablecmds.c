@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -41,6 +42,7 @@
 #include "catalog/pg_collation.h"
 #include "catalog/pg_constraint.h"
 #include "catalog/pg_depend.h"
+#include "catalog/pg_extension_d.h"
 #include "catalog/pg_foreign_table.h"
 #include "catalog/pg_inherits.h"
 #include "catalog/pg_largeobject.h"
@@ -54,6 +56,7 @@
 #include "catalog/pg_publication_rel.h"
 #include "catalog/pg_rewrite.h"
 #include "catalog/pg_statistic_ext.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_trigger.h"
 #include "catalog/pg_type.h"
@@ -63,6 +66,9 @@
 #include "commands/comment.h"
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
+#include "commands/extension.h"
+#include "commands/ora_partition.h"
+#include "commands/ora_trigger.h"
 #include "commands/repack.h"
 #include "commands/sequence.h"
 #include "commands/tablecmds.h"
@@ -70,6 +76,7 @@
 #include "commands/trigger.h"
 #include "commands/typecmds.h"
 #include "commands/user.h"
+#include "commands/view.h"
 #include "commands/vacuum.h"
 #include "common/int.h"
 #include "executor/executor.h"
@@ -87,6 +94,7 @@
 #include "parser/parse_type.h"
 #include "parser/parse_utilcmd.h"
 #include "parser/parser.h"
+#include "parser/parse_clause.h"
 #include "partitioning/partbounds.h"
 #include "partitioning/partdesc.h"
 #include "pgstat.h"
@@ -113,6 +121,14 @@
 #include "utils/timestamp.h"
 #include "utils/typcache.h"
 #include "utils/usercontext.h"
+#include "utils/guc.h"
+#include "utils/ora_compatible.h"
+#include "utils/packagecache.h"
+#include "funcapi.h"
+#include "catalog/pg_package_body.h"
+#include "lib/qunique.h"
+#include "catalog/pg_package_d.h"
+
 
 /*
  * ON COMMIT action list
@@ -377,7 +393,7 @@ static void truncate_check_activity(Relation rel);
 static void RangeVarCallbackForTruncate(const RangeVar *relation,
 										Oid relId, Oid oldRelId, void *arg);
 static List *MergeAttributes(List *columns, const List *supers, char relpersistence,
-							 bool is_partition, List **supconstr,
+							 bool is_partition, List **supconstr, int *supRowIdCount,
 							 List **supnotnulls);
 static List *MergeCheckConstraint(List *constraints, const char *name, Node *expr, bool is_enforced);
 static void MergeChildAttribute(List *inh_columns, int exist_attno, int newcol_attno, const ColumnDef *newdef);
@@ -395,6 +411,12 @@ static void AlterIndexNamespaces(Relation classRel, Relation rel,
 static void AlterSeqNamespaces(Relation classRel, Relation rel,
 							   Oid oldNspOid, Oid newNspOid, ObjectAddresses *objsMoved,
 							   LOCKMODE lockmode);
+static void add_referencing_constraints(Oid relid, AttrNumber attnum,
+										ObjectAddresses *objects);
+static char *find_ora_constraint(Relation rel, ATAlterConstraint *cmdcon);
+static ObjectAddress ATExecOraConstraintState(List **wqueue, Relation rel,
+											  ATAlterConstraint *cmdcon,
+											  bool recurse, LOCKMODE lockmode);
 static ObjectAddress ATExecAlterConstraint(List **wqueue, Relation rel,
 										   ATAlterConstraint *cmdcon,
 										   bool recurse, LOCKMODE lockmode);
@@ -678,7 +700,9 @@ static bool ATColumnChangeRequiresRewrite(Node *expr, AttrNumber varattno);
 static ObjectAddress ATExecAlterColumnType(AlteredTableInfo *tab, Relation rel,
 										   AlterTableCmd *cmd, LOCKMODE lockmode);
 static void RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
-											  Relation rel, AttrNumber attnum, const char *colName);
+						Relation rel, AttrNumber attnum, const char *colName,
+						int *numDependentFuncPkgOids, int *maxDependentFuncPkgOids,
+						ObjectFunOrPkg **dependentFuncPkg);
 static void RememberWholeRowDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype, Relation rel);
 static void RememberConstraintForRebuilding(Oid conoid, AlteredTableInfo *tab);
 static void RememberIndexForRebuilding(Oid indoid, AlteredTableInfo *tab);
@@ -770,7 +794,19 @@ static void verifyPartitionIndexNotNull(IndexInfo *iinfo, Relation partition);
 static List *GetParentedForeignKeyRefs(Relation partition);
 static void ATDetachCheckNoForeignKeyRefs(Relation partition);
 static char GetAttributeCompression(Oid atttypid, const char *compression);
+static void check_function_dependency_internal(Relation	depRel, SysScanDesc scan);
 static char GetAttributeStorage(Oid atttypid, const char *storagemode);
+
+/* in ora_split_merge.c.inc */
+static void ATExecMergePartitions(List **wqueue, AlteredTableInfo *tab, Relation rel,
+								  PartitionCmd *cmd, AlterTableUtilityContext *context);
+static void ATExecSplitPartition(List **wqueue, AlteredTableInfo *tab,
+								 Relation rel, PartitionCmd *cmd,
+								 AlterTableUtilityContext *context);
+static ObjectAddress ATExecDropInvisible(Relation rel, const char *colName,
+									  LOCKMODE lockmode);
+static ObjectAddress ATExecSetInvisible(Relation rel, const char *colName,
+									  LOCKMODE lockmode);
 
 
 /* ----------------------------------------------------------------
@@ -804,6 +840,9 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 	TupleDesc	descriptor;
 	List	   *inheritOids;
 	List	   *old_constraints;
+	bool		loclHasRowid;
+	int		parentRowIdCount;
+	IndexStmt	*rowid_index;
 	List	   *old_notnulls;
 	List	   *rawDefaults;
 	List	   *cookedDefaults;
@@ -818,6 +857,7 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 	ObjectAddress address;
 	LOCKMODE	parentLockmode;
 	Oid			accessMethodId = InvalidOid;
+	bool	   has_visible_col = false;
 
 	/*
 	 * Truncate relname to appropriate length (probably a waste of time, as
@@ -915,7 +955,7 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 	 * Select tablespace to use: an explicitly indicated one, or (in the case
 	 * of a partitioned table) the parent's, if it has one.
 	 */
-	if (stmt->tablespacename)
+	if (stmt->tablespacename && !OraTablespaceIsMissing(stmt->tablespacename, false))
 	{
 		tablespaceId = get_tablespace_oid(stmt->tablespacename, false);
 
@@ -932,6 +972,10 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 	else
 		tablespaceId = InvalidOid;
 
+	/* LOBs are always in the tablespace of the table */
+	foreach_node(String, name, stmt->ora_lob_tablespaces)
+		(void) OraTablespaceIsMissing(strVal(name), false);
+
 	/* still nothing? use the default */
 	if (!OidIsValid(tablespaceId))
 		tablespaceId = GetDefaultTablespace(stmt->relation->relpersistence,
@@ -943,7 +987,7 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 		AclResult	aclresult;
 
 		aclresult = object_aclcheck(TableSpaceRelationId, tablespaceId, GetUserId(),
-									ACL_CREATE);
+										   ACL_CREATE);
 		if (aclresult != ACLCHECK_OK)
 			aclcheck_error(aclresult, OBJECT_TABLESPACE,
 						   get_tablespace_name(tablespaceId));
@@ -957,7 +1001,7 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 
 	/* Identify user ID that will own the table */
 	if (!OidIsValid(ownerId))
-		ownerId = GetUserId();
+		ownerId = GetNewObjectOwner(namespaceId);
 
 	/*
 	 * Parse and validate reloptions, if any.
@@ -999,7 +1043,8 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 		MergeAttributes(stmt->tableElts, inheritOids,
 						stmt->relation->relpersistence,
 						stmt->partbound != NULL,
-						&old_constraints, &old_notnulls);
+						&old_constraints,
+						&parentRowIdCount, &old_notnulls);
 
 	/*
 	 * NB: The defaults and constraints we just inherited are already cooked,
@@ -1017,6 +1062,35 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 	 */
 	descriptor = BuildDescForRelation(stmt->tableElts);
 
+	loclHasRowid = interpretRowidOption(stmt->options, (relkind == RELKIND_RELATION ||
+										relkind == RELKIND_PARTITIONED_TABLE));
+	if (OidIsValid(ofTypeId) && get_typisobject(ofTypeId))
+	{
+		ListCell   *option;
+
+		if (relkind == RELKIND_PARTITIONED_TABLE)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("partitioned object tables are not supported")));
+		/* REFs need a stable logical row identifier on every object table. */
+		foreach(option, stmt->options)
+		{
+			DefElem    *def = lfirst_node(DefElem, option);
+
+			if (def->defnamespace == NULL &&
+				strcmp(def->defname, "rowid") == 0 &&
+				!defGetBoolean(def))
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("object tables cannot be created WITHOUT ROWID")));
+		}
+		loclHasRowid = true;
+	}
+	descriptor->tdhasrowid = (loclHasRowid || parentRowIdCount > 0);
+
+	if (relkind == RELKIND_SEQUENCE)
+		descriptor->tdhasrowid = stmt->with_rowid_seq;
+
 	/*
 	 * Find columns with default values and prepare for insertion of the
 	 * defaults.  Pre-cooked (that is, inherited) defaults go into a list of
@@ -1032,8 +1106,11 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 	foreach(listptr, stmt->tableElts)
 	{
 		ColumnDef  *colDef = lfirst(listptr);
+		Form_pg_attribute attr;
 
 		attnum++;
+		attr = TupleDescAttr(descriptor, attnum - 1);
+
 		if (colDef->raw_default != NULL)
 		{
 			RawColumnDefault *rawEnt;
@@ -1063,6 +1140,29 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 			cooked->is_no_inherit = false;
 			cookedDefaults = lappend(cookedDefaults, cooked);
 		}
+		
+		if (colDef->is_invisible)
+		{
+			if (relkind == RELKIND_FOREIGN_TABLE)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("foreign tables cannot have invisible columns")));
+
+			attr->attisinvisible = true;
+		}
+		else
+			has_visible_col = true;
+
+		/*
+		* Verify that we have at least one visible column
+		* when there is invisible ones
+		*/
+		if (attnum > 1 && !has_visible_col)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					errmsg("a table must have at least one visible column")));
+
+		populate_compact_attribute(descriptor, attnum - 1);
 	}
 
 	TupleDescFinalize(descriptor);
@@ -1115,6 +1215,7 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 										  allowSystemTableMods,
 										  false,
 										  InvalidOid,
+										  stmt->is_object,
 										  typaddress);
 
 	/*
@@ -1370,6 +1471,60 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 		table_close(parent, NoLock);
 	}
 
+	/* Make the sequence that numbers the rows of a table WITH ROWID */
+	if (rel->rd_rel->relhasrowid &&
+		(rel->rd_rel->relkind == RELKIND_RELATION ||
+		 rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE))
+		CreateRowIdSequence(rel);
+
+	/*
+	 * Build a default types index on rowid column, if it exist.  In a binary
+	 * upgrade, pg_dump has a command for each index that the old table had.
+	 */
+	if (!IsBinaryUpgrade && rel->rd_rel->relhasrowid && rel->rd_rel->relkind == RELKIND_RELATION && !rel->rd_rel->relispartition)
+	{
+		IndexElem   *iparam;
+		const FormData_pg_attribute *from;
+		StringInfoData rowid_seq_name;
+		ObjectAddress index_address;
+		ObjectAddress table_address;
+
+		initStringInfo(&rowid_seq_name);
+		appendStringInfo(&rowid_seq_name, "%u", relationId);
+		appendStringInfoChar(&rowid_seq_name, '_');
+		appendStringInfo(&rowid_seq_name, "rowid");
+
+		iparam = makeNode(IndexElem);
+		from = SystemAttributeDefinition(RowIdAttributeNumber);
+		iparam->name = pstrdup(NameStr(from->attname));
+		iparam->expr = NULL;
+
+		rowid_index = makeNode(IndexStmt);
+		rowid_index->idxname = ChooseRelationName(relname, rowid_seq_name.data, "idx", namespaceId, false);
+		rowid_index->accessMethod = DEFAULT_INDEX_TYPE;
+		/* Object references require each ROWID to identify at most one row. */
+		rowid_index->unique = OidIsValid(rel->rd_rel->reloftype);
+
+		rowid_index->indexParams = lappend(rowid_index->indexParams, iparam);
+
+		index_address = DefineIndex(NULL, relationId,
+								   rowid_index,
+								   InvalidOid,
+								   InvalidOid,
+								   InvalidOid,
+								   -1,
+								   true, true, false, false, false);
+
+		/*
+		 * A plain user-created ROWID index depends on the column.  Also
+		 * depend on the whole table here so pg_dump can recognize the index
+		 * created by WITH ROWID even if its name changes.
+		 */
+		ObjectAddressSet(table_address, RelationRelationId, relationId);
+		recordDependencyOn(&index_address, &table_address, DEPENDENCY_AUTO);
+		pfree(rowid_seq_name.data);
+	}
+
 	/*
 	 * Now add any newly specified CHECK constraints to the new relation. Same
 	 * as for defaults above, but these need to come after partitioning is set
@@ -1484,6 +1639,7 @@ BuildDescForRelation(const List *columns)
 		att->attnotnull = entry->is_not_null;
 		att->attislocal = entry->is_local;
 		att->attinhcount = entry->inhcount;
+		att->attisinvisible = entry->is_invisible;
 		att->attidentity = entry->identity;
 		att->attgenerated = entry->generated;
 		att->attcompression = GetAttributeCompression(att->atttypid, entry->compression);
@@ -1533,6 +1689,8 @@ DropErrorMsgNonExistent(RangeVar *rel, char rightkind, bool missing_ok)
 		{
 			if (!missing_ok)
 			{
+				RejectSynonym(rel->schemaname, rel->relname,
+							  SYNONYM_TARGET_RELATION, false);
 				ereport(ERROR,
 						(errcode(rentry->nonexistent_code),
 						 errmsg(rentry->nonexistent_msg, rel->relname)));
@@ -1572,6 +1730,100 @@ DropErrorMsgWrongType(const char *relname, char wrongkind, char rightkind)
 			(errcode(ERRCODE_WRONG_OBJECT_TYPE),
 			 errmsg(rentry->nota_msg, relname),
 			 (wentry->kind != '\0') ? errhint("%s", _(wentry->drophint_msg)) : 0));
+}
+
+/*
+ * OraTablespaceIsMissing
+ *		Should a clause TABLESPACE be ignored, as there is no such tablespace?
+ *
+ * Scripts for Oracle name the tablespaces of the database that they come from.
+ * They are only a matter of storage, so a warning is enough.  There is one for
+ * each statement and name, although a table and its indexes can have the clause.
+ */
+bool
+OraTablespaceIsMissing(const char *name, bool move)
+{
+	static TimestampTz last_statement = 0;
+	static List *reported = NIL;
+	MemoryContext oldcontext;
+
+	if (compatible_db != ORA_PARSER || OidIsValid(get_tablespace_oid(name, true)))
+		return false;
+
+	if (last_statement != GetCurrentStatementStartTimestamp())
+	{
+		list_free_deep(reported);
+		reported = NIL;
+		last_statement = GetCurrentStatementStartTimestamp();
+	}
+	foreach_ptr(char, old, reported)
+	{
+		if (strcmp(old, name) == 0)
+			return true;
+	}
+	oldcontext = MemoryContextSwitchTo(TopMemoryContext);
+	reported = lappend(reported, pstrdup(name));
+	MemoryContextSwitchTo(oldcontext);
+
+	if (move)
+		ereport(WARNING,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 errmsg("tablespace \"%s\" does not exist, nothing was moved", name)));
+	else
+		ereport(WARNING,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 errmsg("tablespace \"%s\" does not exist, using the default tablespace",
+						name)));
+	return true;
+}
+
+/*
+ * Add the foreign keys that reference a table, or one of its columns, to a list
+ * of objects that will be dropped.  This is CASCADE CONSTRAINTS of Oracle.
+ */
+static void
+add_referencing_constraints(Oid relid, AttrNumber attnum, ObjectAddresses *objects)
+{
+	Relation	conrel = table_open(ConstraintRelationId, AccessShareLock);
+	SysScanDesc scan;
+	ScanKeyData skey[1];
+	HeapTuple	tuple;
+
+	ScanKeyInit(&skey[0],
+				Anum_pg_constraint_confrelid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(relid));
+	scan = systable_beginscan(conrel, InvalidOid, false, NULL, 1, skey);
+	while (HeapTupleIsValid(tuple = systable_getnext(scan)))
+	{
+		Form_pg_constraint con = (Form_pg_constraint) GETSTRUCT(tuple);
+		ObjectAddress address;
+
+		/* Those of partitions go away with the one of the partitioned table. */
+		if (con->contype != CONSTRAINT_FOREIGN || OidIsValid(con->conparentid))
+			continue;
+		if (attnum != InvalidAttrNumber)
+		{
+			int			numkeys;
+			AttrNumber	conkey[INDEX_MAX_KEYS];
+			AttrNumber	confkey[INDEX_MAX_KEYS];
+			bool		found = false;
+
+			DeconstructFkConstraintRow(tuple, &numkeys, conkey, confkey,
+									   NULL, NULL, NULL, NULL, NULL);
+			for (int i = 0; i < numkeys; i++)
+				found |= confkey[i] == attnum;
+			if (!found)
+				continue;
+		}
+		if (con->conrelid != relid)
+			LockRelationOid(con->conrelid, AccessExclusiveLock);
+		ObjectAddressSet(address, ConstraintRelationId, con->oid);
+		if (!object_address_present(&address, objects))
+			add_exact_object_address(&address, objects);
+	}
+	systable_endscan(scan);
+	table_close(conrel, AccessShareLock);
 }
 
 /*
@@ -1730,6 +1982,10 @@ RemoveRelations(DropStmt *drop)
 		obj.objectSubId = 0;
 
 		add_exact_object_address(&obj, objects);
+
+		/* Without CASCADE, only the foreign keys go away with the table. */
+		if (drop->cascade_constraints)
+			add_referencing_constraints(relOid, InvalidAttrNumber, objects);
 	}
 
 	performMultipleDeletions(objects, drop->behavior, flags);
@@ -1922,7 +2178,8 @@ ExecuteTruncate(TruncateStmt *stmt)
 		LOCKMODE	lockmode = AccessExclusiveLock;
 
 		myrelid = RangeVarGetRelidExtended(rv, lockmode,
-										   0, RangeVarCallbackForTruncate,
+										   RVR_FOLLOW_SYNONYM,
+										   RangeVarCallbackForTruncate,
 										   NULL);
 
 		/* don't throw error for "TRUNCATE foo, foo" */
@@ -2112,6 +2369,12 @@ ExecuteTruncateGuts(List *explicit_rels,
 			List	   *seqlist = getOwnedSequences(RelationGetRelid(rel));
 			ListCell   *seqcell;
 
+			if (OidIsValid(rel->rd_rel->reloftype) &&
+				get_typisobject(rel->rd_rel->reloftype))
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("cannot restart ROWID sequence of an object table")));
+
 			foreach(seqcell, seqlist)
 			{
 				Oid			seq_relid = lfirst_oid(seqcell);
@@ -2170,7 +2433,7 @@ ExecuteTruncateGuts(List *explicit_rels,
 	resultRelInfo = resultRelInfos;
 	foreach(cell, rels)
 	{
-		UserContext ucxt;
+		UserContext	ucxt;
 
 		if (run_as_table_owner)
 			SwitchToUntrustedUser(resultRelInfo->ri_RelationDesc->rd_rel->relowner,
@@ -2379,7 +2642,7 @@ ExecuteTruncateGuts(List *explicit_rels,
 	resultRelInfo = resultRelInfos;
 	foreach(cell, rels)
 	{
-		UserContext ucxt;
+		UserContext	ucxt;
 
 		if (run_as_table_owner)
 			SwitchToUntrustedUser(resultRelInfo->ri_RelationDesc->rd_rel->relowner,
@@ -2592,11 +2855,13 @@ storage_name(char c)
  */
 static List *
 MergeAttributes(List *columns, const List *supers, char relpersistence,
-				bool is_partition, List **supconstr, List **supnotnulls)
+				bool is_partition, List **supconstr, 
+				int *supRowIdCount, List **supnotnulls)
 {
 	List	   *inh_columns = NIL;
 	List	   *constraints = NIL;
 	List	   *nnconstraints = NIL;
+	int		parentsWithRowId = 0;
 	bool		have_bogus_defaults = false;
 	int			child_attno;
 	static Node bogus_marker = {0}; /* marks conflicting defaults */
@@ -2669,6 +2934,7 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 					coldef->cooked_default = restdef->cooked_default;
 					coldef->constraints = restdef->constraints;
 					coldef->is_from_type = false;
+					coldef->is_invisible = restdef->is_invisible;
 					columns = list_delete_nth_cell(columns, restpos);
 				}
 				else
@@ -2784,6 +3050,9 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 			aclcheck_error(ACLCHECK_NOT_OWNER, get_relkind_objtype(relation->rd_rel->relkind),
 						   RelationGetRelationName(relation));
 
+		if (relation->rd_rel->relhasrowid)
+			parentsWithRowId++;
+
 		tupleDesc = RelationGetDescr(relation);
 		constr = tupleDesc->constr;
 
@@ -2832,6 +3101,8 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 			if (CompressionMethodIsValid(attribute->attcompression))
 				newdef->compression =
 					pstrdup(GetCompressionMethodName(attribute->attcompression));
+
+			newdef->is_invisible = attribute->attisinvisible;
 
 			/*
 			 * Regular inheritance children are independent enough not to
@@ -3123,6 +3394,7 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 									 errhint("A child table column cannot be generated unless its parent column is.")));
 					}
 
+					coldef->is_invisible |= restdef->is_invisible;
 					if (coldef->generated && restdef->generated && coldef->generated != restdef->generated)
 						ereport(ERROR,
 								(errcode(ERRCODE_INVALID_COLUMN_DEFINITION),
@@ -3189,6 +3461,7 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 	}
 
 	*supconstr = constraints;
+	*supRowIdCount = parentsWithRowId;
 	*supnotnulls = nnconstraints;
 
 	return columns;
@@ -3381,6 +3654,11 @@ MergeChildAttribute(List *inh_columns, int exist_attno, int newcol_attno, const 
 	inhdef->is_not_null |= newdef->is_not_null;
 
 	/*
+	 * Merge of INVISIBLE attribute = OR 'em together 
+	*/
+	inhdef->is_invisible |= newdef->is_invisible;
+
+	/*
 	 * Check for conflicts related to generated columns.
 	 *
 	 * If the parent column is generated, the child column will be made a
@@ -3544,6 +3822,11 @@ MergeInheritedAttribute(List *inh_columns,
 				(errcode(ERRCODE_DATATYPE_MISMATCH),
 				 errmsg("inherited column \"%s\" has a generation conflict",
 						attributeName)));
+
+	/* 
+	 * Merge of INVISIBLE attribute = OR 'em together 
+	*/
+	prevdef->is_invisible |= newdef->is_invisible;
 
 	/*
 	 * Default and other constraints are handled by the caller.
@@ -4026,6 +4309,13 @@ renameatt_internal(Oid myrelid,
 
 	relation_close(targetrelation, NoLock); /* close rel but keep lock */
 
+	/*
+	 * if there is any functions(procedures, packages) that depend on
+	 * the relation and attnum, invalidate functions(procedures, packages),
+	 * but don't delete the dependency.
+	 */
+	check_function_depend_on_relation_column(myrelid, attnum);
+
 	return attnum;
 }
 
@@ -4210,6 +4500,7 @@ RenameConstraint(RenameStmt *stmt)
 		Relation	rel;
 		HeapTuple	tup;
 
+		RejectTypeSynonym(castNode(List, stmt->object));
 		typid = typenameTypeId(NULL, makeTypeNameFromNameList(castNode(List, stmt->object)));
 		rel = table_open(TypeRelationId, RowExclusiveLock);
 		tup = SearchSysCache1(TYPEOID, ObjectIdGetDatum(typid));
@@ -4307,6 +4598,13 @@ RenameRelation(RenameStmt *stmt)
 
 	ObjectAddressSet(address, RelationRelationId, relid);
 
+	/*
+	 * if there is any functions(procedures, packages) that depend on
+	 * the relation and attnum, invalidate functions(procedures, packages),
+	 * but don't delete the dependency.
+	 */
+	check_function_depend_on_relation(relid);
+
 	return address;
 }
 
@@ -4352,6 +4650,7 @@ RenameRelationInternal(Oid myrelid, const char *newrelname, bool is_internal, bo
 				(errcode(ERRCODE_DUPLICATE_TABLE),
 				 errmsg("relation \"%s\" already exists",
 						newrelname)));
+	SynonymCheckNewObject(newrelname, namespaceId);
 
 	/*
 	 * RenameRelation is careful not to believe the caller's idea of the
@@ -4675,6 +4974,7 @@ AlterTableGetLockLevel(List *cmds)
 			case AT_SetAccessMethod:	/* must rewrite heap */
 			case AT_SetTableSpace:	/* must rewrite heap */
 			case AT_AlterColumnType:	/* must rewrite heap */
+			case AT_AddRowids:
 				cmd_lockmode = AccessExclusiveLock;
 				break;
 
@@ -4705,6 +5005,7 @@ AlterTableGetLockLevel(List *cmds)
 			case AT_DropColumn: /* change visible to SELECT */
 			case AT_AddColumnToView:	/* CREATE VIEW */
 			case AT_DropOids:	/* used to equiv to DropColumn */
+			case AT_DropRowids:
 			case AT_EnableAlwaysRule:	/* may change SELECT rules */
 			case AT_EnableReplicaRule:	/* may change SELECT rules */
 			case AT_EnableRule: /* may change SELECT rules */
@@ -4762,6 +5063,8 @@ AlterTableGetLockLevel(List *cmds)
 			case AT_SetExpression:
 			case AT_DropExpression:
 			case AT_SetCompression:
+			case AT_DropInvisible:
+			case AT_SetInvisible:
 				cmd_lockmode = AccessExclusiveLock;
 				break;
 
@@ -4889,6 +5192,15 @@ AlterTableGetLockLevel(List *cmds)
 
 			case AT_DetachPartitionFinalize:
 				cmd_lockmode = ShareUpdateExclusiveLock;
+				break;
+
+			case AT_ForceViewCompile:
+				cmd_lockmode = AccessExclusiveLock;
+				break;
+
+			case AT_MergePartitions:
+			case AT_SplitPartition:
+				cmd_lockmode = AccessExclusiveLock;
 				break;
 
 			default:			/* oops */
@@ -5056,6 +5368,16 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 				cmd->recurse = true;
 			pass = AT_PASS_DROP;
 			break;
+		case AT_SetInvisible:
+			ATSimplePermissions(cmd->subtype, rel, ATT_TABLE);
+			/* No command-specific prep needed */
+			pass = AT_PASS_MISC;
+			break;
+		case AT_DropInvisible:
+			ATSimplePermissions(cmd->subtype, rel, ATT_TABLE);
+			/* This command never recurses */
+			pass = AT_PASS_DROP;
+			break;
 		case AT_DropNotNull:	/* ALTER COLUMN DROP NOT NULL */
 			ATSimplePermissions(cmd->subtype, rel,
 								ATT_TABLE | ATT_PARTITIONED_TABLE | ATT_FOREIGN_TABLE);
@@ -5205,6 +5527,49 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 								ATT_TABLE | ATT_PARTITIONED_TABLE | ATT_FOREIGN_TABLE);
 			pass = AT_PASS_DROP;
 			break;
+		case AT_AddRowids:
+			{
+				ATSimplePermissions(cmd->subtype, rel, ATT_TABLE);
+
+				if (!rel->rd_rel->relhasrowid || recursing)
+				{
+					if (cmd->def == NULL)
+					{
+						ColumnDef  *c_rowid;
+
+						c_rowid = makeColumnDef("rowid", ROWIDOID, -1, 0);
+						c_rowid->is_not_null = true;
+						cmd->def = (Node *) c_rowid;
+						cmd->is_rowid = true;
+					}
+
+					ATPrepAddColumn(wqueue, rel, recurse, recursing, false, cmd, lockmode, context);
+
+					if (recurse)
+						cmd->subtype = AT_AddRowidsRecurse;
+				}
+				pass = AT_PASS_ADD_COL;
+			}
+			break;
+		case AT_DropRowids:
+			{
+				ATSimplePermissions(cmd->subtype, rel, ATT_TABLE | ATT_FOREIGN_TABLE);
+
+				if (rel->rd_rel->relhasrowid)
+				{
+					AlterTableCmd *dropCmd;
+
+					dropCmd = makeNode(AlterTableCmd);
+					dropCmd->subtype = AT_DropColumn;
+					dropCmd->name = pstrdup("rowid");
+					dropCmd->behavior = cmd->behavior;
+					dropCmd->is_rowid = true;
+
+					ATPrepCmd(wqueue, rel, dropCmd, recurse, recursing, lockmode, context);
+				}
+				pass = AT_PASS_DROP;
+			}
+			break;
 		case AT_SetAccessMethod:	/* SET ACCESS METHOD */
 			ATSimplePermissions(cmd->subtype, rel,
 								ATT_TABLE | ATT_PARTITIONED_TABLE | ATT_MATVIEW);
@@ -5222,7 +5587,9 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 			ATSimplePermissions(cmd->subtype, rel, ATT_TABLE | ATT_PARTITIONED_TABLE |
 								ATT_MATVIEW | ATT_INDEX | ATT_PARTITIONED_INDEX);
 			/* This command never recurses */
-			ATPrepSetTableSpace(tab, rel, cmd->name, lockmode);
+			/* MOVE of Oracle does nothing if the tablespace doesn't exist. */
+			if (!cmd->missing_ok || !OraTablespaceIsMissing(cmd->name, true))
+				ATPrepSetTableSpace(tab, rel, cmd->name, lockmode);
 			pass = AT_PASS_MISC;	/* doesn't actually matter */
 			break;
 		case AT_SetRelOptions:	/* SET (...) */
@@ -5281,8 +5648,17 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 		case AT_DisableTrig:	/* DISABLE TRIGGER variants */
 		case AT_DisableTrigAll:
 		case AT_DisableTrigUser:
+
+			/*
+			 * Oracle also has ALTER TRIGGER ... DISABLE for views.  But a
+			 * trigger that does not fire in every session would make a view
+			 * silently discard the changes of the others.
+			 */
 			ATSimplePermissions(cmd->subtype, rel,
-								ATT_TABLE | ATT_PARTITIONED_TABLE | ATT_FOREIGN_TABLE);
+								ATT_TABLE | ATT_PARTITIONED_TABLE | ATT_FOREIGN_TABLE |
+								((compatible_db == ORA_PARSER &&
+								  cmd->subtype != AT_EnableAlwaysTrig &&
+								  cmd->subtype != AT_EnableReplicaTrig) ? ATT_VIEW : 0));
 			/* Set up recursion for phase 2; no other prep needed */
 			if (recurse)
 				cmd->recurse = true;
@@ -5323,6 +5699,16 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 		case AT_DetachPartitionFinalize:
 			ATSimplePermissions(cmd->subtype, rel, ATT_PARTITIONED_TABLE);
 			/* No command-specific prep needed */
+			pass = AT_PASS_MISC;
+			break;
+		case AT_MergePartitions:
+		case AT_SplitPartition:
+			ATSimplePermissions(cmd->subtype, rel, ATT_PARTITIONED_TABLE);
+			/* No command-specific prep needed */
+			pass = AT_PASS_MISC;
+			break;
+		case AT_ForceViewCompile:	/* COMPILE ALTER VIEW  */
+			ATSimplePermissions(cmd->subtype, rel, ATT_VIEW);
 			pass = AT_PASS_MISC;
 			break;
 		default:				/* oops */
@@ -5468,6 +5854,12 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 		case AT_DropIdentity:
 			address = ATExecDropIdentity(rel, cmd->name, cmd->missing_ok, lockmode, cmd->recurse, false);
 			break;
+		case AT_SetInvisible:		/* ALTER COLUMN SET INVISIBLE  */
+			address = ATExecSetInvisible(rel, cmd->name, lockmode);
+			break;
+		case AT_DropInvisible:		/* ALTER COLUMN DROP INVISIBLE  */
+			address = ATExecDropInvisible(rel, cmd->name, lockmode);
+			break;
 		case AT_DropNotNull:	/* ALTER COLUMN DROP NOT NULL */
 			address = ATExecDropNotNull(rel, cmd->name, cmd->recurse, lockmode);
 			break;
@@ -5498,6 +5890,21 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 										   lockmode);
 			break;
 		case AT_DropColumn:		/* DROP COLUMN */
+			/* CASCADE CONSTRAINTS of Oracle */
+			if (cmd->def != NULL)
+			{
+				AttrNumber	attnum = get_attnum(RelationGetRelid(rel), cmd->name);
+
+				if (attnum != InvalidAttrNumber)
+				{
+					ObjectAddresses *objects = new_object_addresses();
+
+					add_referencing_constraints(RelationGetRelid(rel), attnum, objects);
+					performMultipleDeletions(objects, DROP_RESTRICT, 0);
+					free_object_addresses(objects);
+					CommandCounterIncrement();
+				}
+			}
 			address = ATExecDropColumn(wqueue, rel, cmd->name,
 									   cmd->behavior, cmd->recurse, false,
 									   cmd->missing_ok, lockmode,
@@ -5548,6 +5955,13 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 											   lockmode);
 			break;
 		case AT_AlterConstraint:	/* ALTER CONSTRAINT */
+			if (((ATAlterConstraint *) cmd->def)->ora_state)
+			{
+				address = ATExecOraConstraintState(wqueue, rel,
+												   castNode(ATAlterConstraint, cmd->def),
+												   cmd->recurse, lockmode);
+				break;
+			}
 			address = ATExecAlterConstraint(wqueue, rel,
 											castNode(ATAlterConstraint, cmd->def),
 											cmd->recurse, lockmode);
@@ -5557,6 +5971,9 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 											   false, lockmode);
 			break;
 		case AT_DropConstraint: /* DROP CONSTRAINT */
+			/* PRIMARY KEY or UNIQUE (...) of Oracle, without a name */
+			if (cmd->name == NULL)
+				cmd->name = find_ora_constraint(rel, castNode(ATAlterConstraint, cmd->def));
 			ATExecDropConstraint(rel, cmd->name, cmd->behavior,
 								 cmd->recurse,
 								 cmd->missing_ok, lockmode);
@@ -5583,6 +6000,30 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 			break;
 		case AT_SetLogged:		/* SET LOGGED */
 		case AT_SetUnLogged:	/* SET UNLOGGED */
+			break;
+		case AT_AddRowids:
+			{
+				if (cmd->def != NULL)
+					address =
+						ATExecAddColumn(wqueue, tab, rel, &cmd,
+										false, false,
+										lockmode, cur_pass, context);
+			}
+			break;
+		case AT_AddRowidsRecurse:
+			{
+				if (cmd->def != NULL)
+					address =
+						ATExecAddColumn(wqueue, tab, rel, &cmd,
+										true, false,
+										lockmode, cur_pass, context);
+			}
+			break;
+		case AT_DropRowids:
+			/*
+			 * Nothing to do here; we'll have generated a DropColumn
+			 * subcommand to do the real work
+			 */
 			break;
 		case AT_DropOids:		/* SET WITHOUT OIDS */
 			/* nothing to do here, oid columns don't exist anymore */
@@ -5733,6 +6174,31 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 			break;
 		case AT_DetachPartitionFinalize:
 			address = ATExecDetachPartitionFinalize(rel, ((PartitionCmd *) cmd->def)->name);
+			break;
+		case AT_MergePartitions:
+			cmd = ATParseTransformCmd(wqueue, tab, rel, cmd, false, lockmode,
+									  cur_pass, context);
+			Assert(cmd != NULL);
+			Assert(rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE);
+			ATExecMergePartitions(wqueue, tab, rel, (PartitionCmd *) cmd->def,
+								  context);
+			break;
+		case AT_SplitPartition:
+			cmd = ATParseTransformCmd(wqueue, tab, rel, cmd, false, lockmode,
+									  cur_pass, context);
+			Assert(cmd != NULL);
+			Assert(rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE);
+			ATExecSplitPartition(wqueue, tab, rel, (PartitionCmd *) cmd->def,
+								 context);
+			break;
+		case AT_ForceViewCompile:
+			if (tab->rel)
+			{
+				relation_close(tab->rel, NoLock);
+				tab->rel = NULL;
+			}
+			if (!compile_force_view(tab->relid))
+				elog(WARNING, "View altered with compilation errors");
 			break;
 		default:				/* oops */
 			elog(ERROR, "unrecognized alter table type: %d",
@@ -6208,7 +6674,14 @@ ATRewriteTable(AlteredTableInfo *tab, Oid OIDNewHeap)
 	 */
 	oldrel = table_open(tab->relid, NoLock);
 	oldTupDesc = tab->oldDesc;
+
 	newTupDesc = RelationGetDescr(oldrel);	/* includes all mods */
+
+	if (oldrel->rd_rel->relhasrowid)
+	{
+		oldTupDesc->tdhasrowid = true;
+		newTupDesc->tdhasrowid = true;
+	}
 
 	if (OidIsValid(OIDNewHeap))
 	{
@@ -6225,6 +6698,8 @@ ATRewriteTable(AlteredTableInfo *tab, Oid OIDNewHeap)
 	 */
 	if (newrel)
 	{
+		newrel->rd_rel->relhasrowid = oldrel->rd_rel->relhasrowid;
+
 		mycid = GetCurrentCommandId(true);
 		bistate = GetBulkInsertState();
 		ti_options = TABLE_INSERT_SKIP_FSM;
@@ -6588,8 +7063,30 @@ ATRewriteTable(AlteredTableInfo *tab, Oid OIDNewHeap)
 
 			/* Write the tuple out to the new relation */
 			if (newrel)
+			{
+				/*
+				 * The row keeps its ROWID.  If the table did not have ROWIDs
+				 * before, this command numbers the rows.  The new heap has no
+				 * sequence, so tell heap_insert() to keep the number.
+				 */
+				if (newrel->rd_rel->relhasrowid)
+				{
+					HeapTuple	oldtuple;
+					HeapTuple	newtuple;
+					int64		rowno;
+
+					oldtuple = ExecFetchSlotHeapTuple(oldslot, false, NULL);
+					newtuple = heap_fetch_slot_tuple(newrel, insertslot, NULL);
+					rowno = HeapTupleGetRowId(oldtuple);
+					if (rowno <= 0)
+						rowno = NextRowNumber(oldrel);
+					HeapTupleSetRowId(newtuple, rowno);
+					ti_options |= TABLE_INSERT_KEEP_ROWNO;
+				}
+
 				table_tuple_insert(newrel, insertslot, mycid,
 								   ti_options, bistate);
+			}
 
 			ResetExprContext(econtext);
 
@@ -6778,6 +7275,10 @@ alter_table_type_to_string(AlterTableType cmdtype)
 			return "DETACH PARTITION";
 		case AT_DetachPartitionFinalize:
 			return "DETACH PARTITION ... FINALIZE";
+		case AT_MergePartitions:
+			return "MERGE PARTITIONS";
+		case AT_SplitPartition:
+			return "SPLIT PARTITION";
 		case AT_AddIdentity:
 			return "ALTER COLUMN ... ADD IDENTITY";
 		case AT_SetIdentity:
@@ -6786,6 +7287,17 @@ alter_table_type_to_string(AlterTableType cmdtype)
 			return "ALTER COLUMN ... DROP IDENTITY";
 		case AT_ReAddStatistics:
 			return NULL;		/* not real grammar */
+		case AT_DropInvisible:
+			return "ALTER COLUMN ... DROP INVISIBLE";
+		case AT_SetInvisible:
+			return "ALTER COLUMN ... SET INVISIBLE";
+		case AT_AddRowids:
+		case AT_AddRowidsRecurse:
+			return "ALTER TABLE ... SET WITH ROWID";
+		case AT_DropRowids:
+			return "ALTER TABLE ... SET WITHOUT ROWID";
+		case AT_ForceViewCompile:
+			return NULL;
 	}
 
 	return NULL;
@@ -7124,6 +7636,14 @@ check_composite_type_dependency(ObjectAddress *depobj, Oid typeOid,
 	Form_pg_constraint cform;
 
 	/*
+	 * A generated REF domain stores an identifier, not an embedded object
+	 * value, so neither the domain nor its uses depend on the structure of the
+	 * type.
+	 */
+	if (classid == TypeRelationId && get_typrefbase(objid) == typeOid)
+		return;
+
+	/*
 	 * By default, a dependency on a type prevents ALTERing it.  But we make
 	 * many exceptions for cases that are safe:
 	 */
@@ -7178,6 +7698,15 @@ check_composite_type_dependency(ObjectAddress *depobj, Oid typeOid,
 			 * is OK.
 			 */
 			ReleaseSysCache(catalog_tup);
+			break;
+
+		case PackageRelationId:
+		case PackageBodyRelationId:
+
+			/*
+			 * Packages are OK.  They are stored as source text, and compiled
+			 * again when a type that they use has changed.
+			 */
 			break;
 
 		case ConstraintRelationId:
@@ -7776,7 +8305,12 @@ ATPrepAddColumn(List **wqueue, Relation rel, bool recurse, bool recursing,
 		ATTypedTableRecursion(wqueue, rel, cmd, lockmode, context);
 
 	if (recurse && !is_view)
+	{
 		cmd->recurse = true;
+
+		if (cmd->is_rowid)
+			cmd->subtype = AT_AddRowidsRecurse; 
+	}
 }
 
 /*
@@ -7795,6 +8329,7 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	Oid			myrelid = RelationGetRelid(rel);
 	ColumnDef  *colDef = castNode(ColumnDef, (*cmd)->def);
 	bool		if_not_exists = (*cmd)->missing_ok;
+	bool		is_rowid = (*cmd)->is_rowid;
 	Relation	pgclass,
 				attrdesc;
 	HeapTuple	reltup;
@@ -7863,6 +8398,12 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 								   get_collation_name(ccollid),
 								   get_collation_name(childatt->attcollation))));
 
+			if (is_rowid && childatt->attnum != RowIdAttributeNumber)
+				ereport(ERROR,
+						(errcode(ERRCODE_DATATYPE_MISMATCH),
+						 errmsg("child table \"%s\" has a conflicting \"%s\" column",
+								RelationGetRelationName(rel), colDef->colname)));
+
 			/* Bump the existing child att's inhcount */
 			if (pg_add_s16_overflow(childatt->attinhcount, 1,
 									&childatt->attinhcount))
@@ -7913,6 +8454,11 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 		colDef = castNode(ColumnDef, (*cmd)->def);
 	}
 
+	if (rel->rd_rel->relkind == RELKIND_FOREIGN_TABLE && colDef->is_invisible)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("foreign tables cannot have invisible columns")));
+
 	/*
 	 * Regular inheritance children are independent enough not to inherit the
 	 * identity column from parent hence cannot recursively add identity
@@ -7939,12 +8485,18 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	relkind = relform->relkind;
 
 	/* Determine the new attribute's number */
-	newattnum = relform->relnatts + 1;
-	if (newattnum > MaxHeapAttributeNumber)
-		ereport(ERROR,
-				(errcode(ERRCODE_TOO_MANY_COLUMNS),
-				 errmsg("tables can have at most %d columns",
-						MaxHeapAttributeNumber)));
+	if (is_rowid)
+		newattnum = RowIdAttributeNumber; 
+	else
+	{
+		newattnum = relform->relnatts + 1;
+		if (newattnum > MaxHeapAttributeNumber)
+			ereport(ERROR,
+					(errcode(ERRCODE_TOO_MANY_COLUMNS),
+					errmsg("tables can have at most %d columns",
+							MaxHeapAttributeNumber)));
+
+	}
 
 	/*
 	 * Construct new attribute's pg_attribute entry.
@@ -7955,6 +8507,22 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 	/* Fix up attribute number */
 	attribute->attnum = newattnum;
+
+	/*
+	 * The entry for ROWID must be the same as the one of CREATE TABLE.  An
+	 * index on it would get the wrong operator class otherwise.
+	 */
+	if (is_rowid)
+	{
+		const FormData_pg_attribute *sysatt;
+
+		sysatt = SystemAttributeDefinition(RowIdAttributeNumber);
+		attribute->atttypid = sysatt->atttypid;
+		attribute->attlen = sysatt->attlen;
+		attribute->attbyval = sysatt->attbyval;
+		attribute->attalign = sysatt->attalign;
+		attribute->attstorage = sysatt->attstorage;
+	}
 
 	/* make sure datatype is legal for a column */
 	CheckAttributeType(NameStr(attribute->attname), attribute->atttypid, attribute->attcollation,
@@ -7991,7 +8559,10 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	/*
 	 * Update pg_class tuple as appropriate
 	 */
-	relform->relnatts = newattnum;
+	if (is_rowid)
+		relform->relhasrowid = true; 
+	else
+		relform->relnatts = newattnum;
 
 	CatalogTupleUpdate(pgclass, &reltup->t_self, reltup);
 
@@ -8004,6 +8575,9 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 	/* Make the attribute's catalog entry visible */
 	CommandCounterIncrement();
+
+	if (is_rowid && (relkind == RELKIND_RELATION || relkind == RELKIND_PARTITIONED_TABLE))
+		CreateRowIdSequence(rel);
 
 	/*
 	 * Store the DEFAULT, if any, in the catalogs
@@ -8060,7 +8634,8 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	 * We can skip this entirely for relations without storage, since Phase 3
 	 * is certainly not going to touch them.
 	 */
-	if (RELKIND_HAS_STORAGE(relkind))
+	if (RELKIND_HAS_STORAGE(relkind) && attribute->attnum > 0)
+
 	{
 		bool		has_domain_constraints;
 		bool		has_missing = false;
@@ -8178,6 +8753,13 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	}
 
 	/*
+	 * If we are adding an ROWID column, we have to tell Phase 3 to rewrite the
+	 * table to fix that.
+	 */
+	if (is_rowid)
+		tab->rewrite |= AT_REWRITE_ALTER_ROWID; 
+
+	/*
 	 * Add needed dependency entries for the new column.
 	 */
 	add_column_datatype_dependency(myrelid, newattnum, attribute->atttypid);
@@ -8223,6 +8805,9 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 		/* Find or create work queue entry for this table */
 		childtab = ATGetQueueEntry(wqueue, childrel);
+
+		if (is_rowid)
+			childcmd->is_rowid = true; 
 
 		/* Recurse to child; return value is ignored */
 		ATExecAddColumn(wqueue, childtab, childrel,
@@ -8329,6 +8914,184 @@ add_column_collation_dependency(Oid relid, int32 attnum, Oid collid)
 		recordDependencyOn(&myself, &referenced, DEPENDENCY_NORMAL);
 	}
 }
+
+ 
+/*
+ * Return the address of the modified column.  If the column was already
+ * part of star expansion, InvalidObjectAddress is returned.
+ */
+static ObjectAddress
+ATExecDropInvisible(Relation rel, const char *colName, LOCKMODE lockmode)
+{
+	HeapTuple	tuple;
+	Form_pg_attribute attTup;
+	AttrNumber	attnum;
+	Relation	attr_rel;
+	ObjectAddress address;
+
+	/*
+	 * lookup the attribute
+	 */
+	attr_rel = table_open(AttributeRelationId, RowExclusiveLock);
+
+	tuple = SearchSysCacheCopyAttName(RelationGetRelid(rel), colName);
+	if (!HeapTupleIsValid(tuple))
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_COLUMN),
+				 errmsg("column \"%s\" of relation \"%s\" does not exist",
+						colName, RelationGetRelationName(rel))));
+	attTup = (Form_pg_attribute) GETSTRUCT(tuple);
+	attnum = attTup->attnum;
+
+	/* Prevent them from altering a system attribute */
+	if (attnum <= 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot alter system column \"%s\"",
+						colName)));
+
+	/* If rel is partition, shouldn't drop INVISIBLE if parent has the same */
+	if (rel->rd_rel->relispartition)
+	{
+		Oid		parentId = get_partition_parent(RelationGetRelid(rel), false);
+		Relation	parent = table_open(parentId, AccessShareLock);
+		TupleDesc	tupDesc = RelationGetDescr(parent);
+		AttrNumber	parent_attnum;
+
+		parent_attnum = get_attnum(parentId, colName);
+		if (TupleDescAttr(tupDesc, parent_attnum - 1)->attisinvisible)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+					 errmsg("column \"%s\" is marked INVISIBLE in parent table",
+							colName)));
+		table_close(parent, AccessShareLock);
+	}
+
+	/*
+	 * Okay, actually perform the catalog change ... if needed
+	 */
+	if (attTup->attisinvisible)
+	{
+		attTup->attisinvisible = false;
+
+		CatalogTupleUpdate(attr_rel, &tuple->t_self, tuple);
+
+		ObjectAddressSubSet(address, RelationRelationId,
+							RelationGetRelid(rel), attnum);
+	}
+	else
+		address = InvalidObjectAddress;
+
+	InvokeObjectPostAlterHook(RelationRelationId,
+							  RelationGetRelid(rel), attnum);
+
+	table_close(attr_rel, RowExclusiveLock);
+
+	return address;
+}
+
+/*
+ * Return the address of the modified column.  If the column was already
+ * INVISIBLE, InvalidObjectAddress is returned.
+ */
+static ObjectAddress
+ATExecSetInvisible(Relation rel, const char *colName, LOCKMODE lockmode)
+{
+	HeapTuple	tuple;
+	AttrNumber	attnum;
+	Relation	attr_rel;
+	ObjectAddress   address;
+	SysScanDesc     scan;
+
+	if (rel->rd_rel->reloftype)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("cannot set INVISIBLE attribute on a column of a typed table")));
+
+	attr_rel = table_open(AttributeRelationId, RowExclusiveLock);
+
+	/*
+	 * lookup the attribute
+	 */
+	tuple = SearchSysCacheCopyAttName(RelationGetRelid(rel), colName);
+
+	if (!HeapTupleIsValid(tuple))
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_COLUMN),
+				 errmsg("column \"%s\" of relation \"%s\" does not exist",
+						colName, RelationGetRelationName(rel))));
+
+	attnum = ((Form_pg_attribute) GETSTRUCT(tuple))->attnum;
+
+	/* Prevent them from altering a system attribute */
+	if (attnum <= 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot alter system column \"%s\"",
+						colName)));
+
+	/*
+	 * Okay, actually perform the catalog change ... if needed
+	 */
+	if (!((Form_pg_attribute) GETSTRUCT(tuple))->attisinvisible)
+	{
+		bool            has_visible_cols = false;
+		HeapTuple	chk_tuple;
+		ScanKeyData     key[1];
+		((Form_pg_attribute) GETSTRUCT(tuple))->attisinvisible = true;
+
+		/*
+		 * Look if we will have at least one other column that is
+		 * visible, we do not allow all columns of a relation to
+		 * be invisible.
+		 */
+		ScanKeyInit(&key[0],
+					Anum_pg_attribute_attrelid,
+					BTEqualStrategyNumber, F_OIDEQ,
+					ObjectIdGetDatum(rel->rd_rel->oid));
+
+		scan = systable_beginscan(attr_rel, AttributeRelidNumIndexId, true,
+								  NULL, 1, key);
+
+		while ((chk_tuple = systable_getnext(scan)) != NULL)
+		{
+			Form_pg_attribute attr = (Form_pg_attribute) GETSTRUCT(chk_tuple);
+			if (attr->attnum <= 0 || attr->attisdropped || attr->attnum == attnum)
+				continue;
+			if (!attr->attisinvisible)
+			{
+				has_visible_cols = true;
+				break;
+			}
+
+		}
+
+		/* Clean up after the scan */
+		systable_endscan(scan);
+
+		if (!has_visible_cols)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("table must have at least one column that is not invisible")));
+
+
+		/* Now we can update the catalog */
+		CatalogTupleUpdate(attr_rel, &tuple->t_self, tuple);
+
+		ObjectAddressSubSet(address, RelationRelationId,
+							RelationGetRelid(rel), attnum);
+	}
+	else
+		address = InvalidObjectAddress;
+
+	InvokeObjectPostAlterHook(RelationRelationId,
+							RelationGetRelid(rel), attnum);
+
+	table_close(attr_rel, RowExclusiveLock);
+
+	return address;
+}
+
 
 /*
  * ALTER TABLE ALTER COLUMN DROP NOT NULL
@@ -9191,6 +9954,11 @@ ATExecDropIdentity(Relation rel, const char *colName, bool missing_ok, LOCKMODE 
 		}
 	}
 
+	if (attTup->attidentity == ATTRIBUTE_IDENTITY_DEFAULT_ON_NULL ||
+		attTup->attidentity == ATTRIBUTE_ORA_IDENTITY_ALWAYS ||
+		attTup->attidentity == ATTRIBUTE_ORA_IDENTITY_BY_DEFAULT)
+		attTup->attnotnull = false;
+
 	attTup->attidentity = '\0';
 	CatalogTupleUpdate(attrelation, &tuple->t_self, tuple);
 
@@ -9282,7 +10050,6 @@ ATExecSetExpression(AlteredTableInfo *tab, Relation rel, const char *colName,
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 				 errmsg("column \"%s\" of relation \"%s\" is not a generated column",
 						colName, RelationGetRelationName(rel))));
-
 	if (attgenerated == ATTRIBUTE_GENERATED_VIRTUAL && attTup->attnotnull)
 		tab->verify_new_notnull = true;
 
@@ -9321,7 +10088,7 @@ ATExecSetExpression(AlteredTableInfo *tab, Relation rel, const char *colName,
 	 * Find everything that depends on the column (constraints, indexes, etc),
 	 * and record enough information to let us recreate the objects.
 	 */
-	RememberAllDependentForRebuilding(tab, AT_SetExpression, rel, attnum, colName);
+	RememberAllDependentForRebuilding(tab, AT_SetExpression, rel, attnum, colName, NULL, NULL, NULL);
 
 	/*
 	 * Find whole-row referenced objects that depend on the column
@@ -10007,7 +10774,7 @@ ATExecDropColumn(List **wqueue, Relation rel, const char *colName,
 	attnum = targetatt->attnum;
 
 	/* Can't drop a system attribute */
-	if (attnum <= 0)
+	if (attnum <= 0 && attnum != RowIdAttributeNumber)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("cannot drop system column \"%s\"",
@@ -10141,6 +10908,49 @@ ATExecDropColumn(List **wqueue, Relation rel, const char *colName,
 		/* Recursion has ended, drop everything that was collected */
 		performMultipleDeletions(addrs, behavior, 0);
 		free_object_addresses(addrs);
+	}
+
+	/*
+	 * If we dropped the ROWID column, must adjust pg_class.relhasrowid and tell
+	 * Phase 3 to physically get rid of the column.
+	 */
+	if (attnum == RowIdAttributeNumber)
+	{
+		Oid			seqoid = getRowIdSequence(RelationGetRelid(rel));
+		Relation	class_rel;
+		HeapTuple	class_tuple;
+		AlteredTableInfo *tab;
+
+		class_rel = table_open(RelationRelationId, RowExclusiveLock);
+		class_tuple = SearchSysCacheCopy1(RELOID,
+										  ObjectIdGetDatum(RelationGetRelid(rel)));
+		if (!HeapTupleIsValid(class_tuple))
+			elog(ERROR, "cache lookup failed for relation %u",
+				 RelationGetRelid(rel));
+
+		((Form_pg_class) GETSTRUCT(class_tuple))->relhasrowid = false;
+		CatalogTupleUpdate(class_rel, &class_tuple->t_self, class_tuple);
+		heap_freetuple(class_tuple);
+		table_close(class_rel, RowExclusiveLock);
+
+		/* The sequence that numbered the rows has no use any more */
+		if (OidIsValid(seqoid))
+		{
+			ObjectAddress seqaddress;
+
+			/* The table doesn't need it any more, see ATExecDropIdentity */
+			deleteDependencyRecordsForClass(RelationRelationId, seqoid,
+											RelationRelationId, DEPENDENCY_INTERNAL);
+			CommandCounterIncrement();
+			ObjectAddressSet(seqaddress, RelationRelationId, seqoid);
+			performDeletion(&seqaddress, DROP_RESTRICT, PERFORM_DELETION_INTERNAL);
+		}
+
+		/* Find or create work queue entry for this table */
+		tab = ATGetQueueEntry(wqueue, rel);
+
+		/* Tell Phase 3 to physically remove the OID column */
+		tab->rewrite |= AT_REWRITE_ALTER_ROWID;
 	}
 
 	return object;
@@ -12864,6 +13674,154 @@ GetForeignKeyCheckTriggers(Relation trigrel,
 }
 
 /*
+ * Find the name of the primary key or of the unique constraint with the given
+ * columns, for the commands of Oracle that don't name it.
+ */
+static char *
+find_ora_constraint(Relation rel, ATAlterConstraint *cmdcon)
+{
+	char	   *result = NULL;
+	Relation	conrel = table_open(ConstraintRelationId, AccessShareLock);
+	SysScanDesc scan;
+	ScanKeyData skey[1];
+	HeapTuple	tuple;
+	Bitmapset  *wanted = NULL;
+	char		contype = cmdcon->ora_keys == NIL ?
+		CONSTRAINT_PRIMARY : CONSTRAINT_UNIQUE;
+
+	foreach_node(String, key, cmdcon->ora_keys)
+	{
+		AttrNumber	attnum = get_attnum(RelationGetRelid(rel), strVal(key));
+
+		if (attnum == InvalidAttrNumber)
+			ereport(ERROR,
+					(errcode(ERRCODE_UNDEFINED_COLUMN),
+					 errmsg("column \"%s\" of relation \"%s\" does not exist",
+							strVal(key), RelationGetRelationName(rel))));
+		wanted = bms_add_member(wanted, attnum - FirstLowInvalidHeapAttributeNumber);
+	}
+
+	ScanKeyInit(&skey[0],
+				Anum_pg_constraint_conrelid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(RelationGetRelid(rel)));
+	scan = systable_beginscan(conrel, ConstraintRelidTypidNameIndexId, true,
+							  NULL, 1, skey);
+	while (result == NULL && HeapTupleIsValid(tuple = systable_getnext(scan)))
+	{
+		Form_pg_constraint con = (Form_pg_constraint) GETSTRUCT(tuple);
+
+		if (con->contype != contype)
+			continue;
+		if (contype == CONSTRAINT_UNIQUE)
+		{
+			Datum		datum = SysCacheGetAttrNotNull(CONSTROID, tuple,
+													   Anum_pg_constraint_conkey);
+			ArrayType  *arr = DatumGetArrayTypeP(datum);
+			int16	   *attnums = (int16 *) ARR_DATA_PTR(arr);
+			Bitmapset  *keys = NULL;
+
+			for (int i = 0; i < ARR_DIMS(arr)[0]; i++)
+				keys = bms_add_member(keys,
+									  attnums[i] - FirstLowInvalidHeapAttributeNumber);
+			if (!bms_equal(keys, wanted))
+				continue;
+		}
+		result = pstrdup(NameStr(con->conname));
+	}
+	systable_endscan(scan);
+	table_close(conrel, AccessShareLock);
+
+	if (result == NULL)
+	{
+		const char *message;
+
+		/* the messages of Oracle */
+		if (contype == CONSTRAINT_PRIMARY)
+			message = !cmdcon->ora_state ?
+				gettext_noop("ORA-02441: Cannot drop nonexistent primary key") :
+				gettext_noop("ORA-02432: cannot enable primary key - primary key not defined for table");
+		else
+			message = !cmdcon->ora_state ?
+				gettext_noop("ORA-02442: Cannot drop nonexistent unique key") :
+				gettext_noop("ORA-02434: cannot enable unique key - unique key not defined for table");
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 errmsg("%s", _(message)),
+				 errdetail("The table is \"%s\".", RelationGetRelationName(rel))));
+	}
+	return result;
+}
+
+/*
+ * ALTER TABLE ... { ENABLE | DISABLE } [ NOVALIDATE ] CONSTRAINT of Oracle
+ *
+ * For CHECK and FOREIGN KEY constraints, it's the same as [NOT] ENFORCED.  The
+ * others are always enabled.
+ */
+static ObjectAddress
+ATExecOraConstraintState(List **wqueue, Relation rel, ATAlterConstraint *cmdcon,
+						 bool recurse, LOCKMODE lockmode)
+{
+	Oid			conoid;
+	HeapTuple	tuple;
+	Form_pg_constraint con;
+	char		contype;
+	bool		enforced;
+	bool		validated;
+
+	if (cmdcon->conname == NULL)
+		cmdcon->conname = find_ora_constraint(rel, cmdcon);
+	conoid = get_relation_constraint_oid(RelationGetRelid(rel), cmdcon->conname,
+										 true);
+	if (!OidIsValid(conoid))
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 cmdcon->is_enforced ?
+				 errmsg("ORA-02430: cannot enable constraint (%s) - no such constraint",
+						cmdcon->conname) :
+				 errmsg("ORA-02431: cannot disable constraint (%s) - no such constraint",
+						cmdcon->conname)));
+	tuple = SearchSysCache1(CONSTROID, ObjectIdGetDatum(conoid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for constraint %u", conoid);
+	con = (Form_pg_constraint) GETSTRUCT(tuple);
+	contype = con->contype;
+	enforced = con->conenforced;
+	validated = con->convalidated;
+	ReleaseSysCache(tuple);
+
+	if (contype != CONSTRAINT_CHECK && contype != CONSTRAINT_FOREIGN)
+	{
+		if (!cmdcon->is_enforced && contype == CONSTRAINT_NOTNULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("NOT NULL constraint \"%s\" of relation \"%s\" cannot be disabled",
+							cmdcon->conname, RelationGetRelationName(rel)),
+					 errhint("Use ALTER TABLE ... MODIFY column NULL.")));
+		if (!cmdcon->is_enforced)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("constraint \"%s\" of relation \"%s\" cannot be disabled",
+							cmdcon->conname, RelationGetRelationName(rel)),
+					 errdetail("PRIMARY KEY and UNIQUE constraints are always enabled."),
+					 errhint("Drop the constraint, and add it again later.")));
+		if (contype != CONSTRAINT_NOTNULL)
+			return InvalidObjectAddress;
+	}
+
+	/* It may be enabled already, but not checked for all rows. */
+	if (enforced && cmdcon->is_enforced)
+	{
+		if (validated || cmdcon->skip_validation)
+			return InvalidObjectAddress;
+		return ATExecValidateConstraint(wqueue, rel, cmdcon->conname, recurse,
+										false, lockmode);
+	}
+	return ATExecAlterConstraint(wqueue, rel, cmdcon, recurse, lockmode);
+}
+
+/*
  * ALTER TABLE ALTER CONSTRAINT
  *
  * Update the attributes of a constraint.
@@ -13202,7 +14160,8 @@ ATExecAlterFKConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 		 * pg_constraint rows that exist solely to support action triggers.
 		 */
 		if (rel->rd_rel->relkind == RELKIND_RELATION &&
-			currcon->confrelid == pkrelid)
+			currcon->confrelid == pkrelid &&
+			!cmdcon->skip_validation)
 		{
 			AlteredTableInfo *tab;
 			NewConstraint *newcon;
@@ -13422,7 +14381,8 @@ ATExecAlterCheckConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 	 */
 	if (rel->rd_rel->relkind == RELKIND_RELATION &&
 		!currcon->conenforced &&
-		target_enforced)
+		target_enforced &&
+		!cmdcon->skip_validation)
 	{
 		AlteredTableInfo *tab;
 		NewConstraint *newcon;
@@ -13955,7 +14915,7 @@ AlterConstrUpdateConstraintEntry(ATAlterConstraint *cmdcon, Relation conrel,
 		 * ENFORCED, validation will be performed during phase 3, so it makes
 		 * sense to mark it as valid in that case.
 		 */
-		copy_con->convalidated = cmdcon->is_enforced;
+		copy_con->convalidated = cmdcon->is_enforced && !cmdcon->skip_validation;
 	}
 	if (cmdcon->alterDeferrability)
 	{
@@ -14496,6 +15456,18 @@ transformFkeyGetPrimaryKey(Relation pkrel, Oid *indexOid,
 		if (indexStruct->indisprimary && indexStruct->indisvalid)
 		{
 			/*
+			 * Refuse to use a primary key manually disabled via the
+			 * Oracle-compatible ALTER INDEX ... UNUSABLE: it is no longer
+			 * maintained by DML, so its uniqueness can't be trusted to
+			 * back a new foreign key.
+			 */
+			if (indexStruct->indisunusable)
+				ereport(ERROR,
+						(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+						 errmsg("cannot use an unusable primary key for referenced table \"%s\"",
+								RelationGetRelationName(pkrel))));
+
+			/*
 			 * Refuse to use a deferrable primary key.  This is per SQL spec,
 			 * and there would be a lot of interesting semantic problems if we
 			 * tried to allow it.
@@ -14618,11 +15590,15 @@ transformFkeyCheckAttrs(Relation pkrel,
 		/*
 		 * Must have the right number of columns; must be unique (or if
 		 * temporal then exclusion instead) and not a partial index; forget it
-		 * if there are any expressions, too. Invalid indexes are out as well.
+		 * if there are any expressions, too. Invalid indexes are out as well,
+		 * as is one manually disabled via the Oracle-compatible ALTER INDEX
+		 * ... UNUSABLE (it's no longer maintained by DML, so its uniqueness
+		 * can't be trusted to back a new foreign key).
 		 */
 		if (indexStruct->indnkeyatts == numattrs &&
 			(with_period ? indexStruct->indisexclusion : indexStruct->indisunique) &&
 			indexStruct->indisvalid &&
+			!indexStruct->indisunusable &&
 			heap_attisnull(indexTuple, Anum_pg_index_indpred, NULL) &&
 			heap_attisnull(indexTuple, Anum_pg_index_indexprs, NULL))
 		{
@@ -15783,6 +16759,9 @@ ATColumnChangeRequiresRewrite(Node *expr, AttrNumber varattno)
 		{
 			FuncExpr   *f = (FuncExpr *) expr;
 
+			if (!FUNC_EXPR_FROM_PG_PROC(f->function_from))
+				return true;
+
 			switch (f->funcid)
 			{
 				case F_TIMESTAMPTZ_TIMESTAMP:
@@ -15829,6 +16808,9 @@ ATExecAlterColumnType(AlteredTableInfo *tab, Relation rel,
 	SysScanDesc scan;
 	HeapTuple	depTup;
 	ObjectAddress address;
+	ObjectFunOrPkg		*dependentFuncPkgOids;
+	int			numDependentFuncPkgOids;
+	int			maxDependentFuncPkgOids;
 	XLogRecPtr	attversion = InvalidXLogRecPtr;
 
 	/*
@@ -15914,6 +16896,13 @@ ATExecAlterColumnType(AlteredTableInfo *tab, Relation rel,
 	else
 		defaultexpr = NULL;
 
+	maxDependentFuncPkgOids = 128;	/* arbitrary initial allocation */
+
+	dependentFuncPkgOids = (ObjectFunOrPkg *)
+		palloc(maxDependentFuncPkgOids * sizeof(ObjectFunOrPkg));
+
+	numDependentFuncPkgOids = 0;
+
 	/*
 	 * Find everything that depends on the column (constraints, indexes, etc),
 	 * and record enough information to let us recreate the objects.
@@ -15923,7 +16912,8 @@ ATExecAlterColumnType(AlteredTableInfo *tab, Relation rel,
 	 * the info before executing ALTER TYPE, though, else the deparser will
 	 * get confused.
 	 */
-	RememberAllDependentForRebuilding(tab, AT_AlterColumnType, rel, attnum, colName);
+	RememberAllDependentForRebuilding(tab, AT_AlterColumnType, rel, attnum, colName,
+		&numDependentFuncPkgOids, &maxDependentFuncPkgOids, &dependentFuncPkgOids);
 
 	/*
 	 * Now scan for dependencies of this column on other things.  The only
@@ -15973,6 +16963,88 @@ ATExecAlterColumnType(AlteredTableInfo *tab, Relation rel,
 	systable_endscan(scan);
 
 	table_close(depRel, RowExclusiveLock);
+
+	/* re-sort, in case OID counter reversed */
+	if (numDependentFuncPkgOids > 1)
+	{
+		pg_qsort(dependentFuncPkgOids, numDependentFuncPkgOids,
+				 sizeof(ObjectFunOrPkg), object_funpkgoid_comparator);
+
+		numDependentFuncPkgOids = qunique((void *)dependentFuncPkgOids, numDependentFuncPkgOids,
+						sizeof(ObjectFunOrPkg), object_funpkgoid_comparator);
+	}
+
+	/*
+	 * Now find out the dependent funciton which parameters datatype
+	 * or return datatype reference %TYPE or %ROWTYPE.
+	 */
+	for (int i = 0; i < numDependentFuncPkgOids; i++)
+	{
+		Oid objectId = dependentFuncPkgOids[i].objectId;
+
+		switch (dependentFuncPkgOids[i].flags)
+		{
+			case ProcedureRelationId:
+				{
+					/* invalidate function */
+					plisql_internel_funcs_init();
+					plisql_internal_funcs.function_free(objectId);
+
+					/* modify the pg_proc prostatus to be PROSTATUS_NA */
+					change_func_prostatus(objectId, PROSTATUS_NA);
+				}
+				break;
+			case PackageRelationId:
+				{
+					PackageCacheKey pkey;
+					PackageCacheItem *item;
+
+					/* get package cache */
+					pkey = objectId;
+					if (PackageCacheIsValid(&pkey, false))
+						item = PackageCacheLookup(&pkey);
+					else
+						item = PackageHandle(pkey, false);
+
+					if (item != NULL)
+						item->cachestatus = PACKAGE_SET_SPECIFICATION_UPDATE_FLAG(item->cachestatus);
+				}
+				break;
+			case PackageBodyRelationId:
+				{
+					PackageCacheKey pkey;
+					PackageCacheItem *item;
+					HeapTuple pkgbodyTup;
+					Form_pg_package_body pkgbodyStruct;
+
+					/*
+					 * Lookup the pg_package_body tuple by Oid
+					 */
+					pkgbodyTup = SearchSysCache1(PKGBODYOID, ObjectIdGetDatum(objectId));
+					if (!HeapTupleIsValid(pkgbodyTup))
+						elog(ERROR, "failed to lookup package body %u in cache", objectId);
+
+					pkgbodyStruct = (Form_pg_package_body) GETSTRUCT(pkgbodyTup);
+					pkey = pkgbodyStruct->pkgoid;
+
+					if (PackageCacheIsValid(&pkey, false))
+						item = PackageCacheLookup(&pkey);
+					else
+						item = PackageHandle(pkey, false);
+
+					if (item != NULL)
+						item->cachestatus = PACKAGE_SET_BODY_UPDATE_FLAG(item->cachestatus);
+
+					ReleaseSysCache(pkgbodyTup);
+				}
+				break;
+			default:
+				break;
+		}
+	}
+
+	pfree(dependentFuncPkgOids);
+
 
 	/*
 	 * Here we go --- change the recorded column type and collation.  (Note
@@ -16175,12 +17247,25 @@ ATExecAlterColumnType(AlteredTableInfo *tab, Relation rel,
  */
 static void
 RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
-								  Relation rel, AttrNumber attnum, const char *colName)
+				  Relation rel, AttrNumber attnum, const char *colName,
+				  int *numDependentFuncPkgOids, int *maxDependentFuncPkgOids,
+				  ObjectFunOrPkg **dependentFuncPkg)
 {
 	Relation	depRel;
 	ScanKeyData key[3];
 	SysScanDesc scan;
 	HeapTuple	depTup;
+	ObjectFunOrPkg *dependentFuncPkgOids = NULL;
+	bool		FuncPkgDepend = false;
+
+	if(NULL != numDependentFuncPkgOids  &&
+	   NULL != maxDependentFuncPkgOids  &&
+	   NULL != dependentFuncPkg)
+	{
+		 FuncPkgDepend = true;
+		dependentFuncPkgOids = *dependentFuncPkg;
+	}
+
 
 	Assert(subtype == AT_AlterColumnType || subtype == AT_SetExpression);
 
@@ -16246,39 +17331,107 @@ RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
 				break;
 
 			case ProcedureRelationId:
+				if (FuncPkgDepend && foundDep->deptype == DEPENDENCY_TYPE)
+				{
+					/* Add function Oid to the pending-oids list */
+					if (*numDependentFuncPkgOids >= *maxDependentFuncPkgOids)
+					{
+						/* enlarge array if needed */
+						(*maxDependentFuncPkgOids) *= 2;
+						dependentFuncPkgOids = (ObjectFunOrPkg *)
+							repalloc(dependentFuncPkgOids,
+									 (*maxDependentFuncPkgOids) * sizeof(ObjectFunOrPkg));
+					}
 
-				/*
-				 * A new-style SQL function can depend on a column, if that
-				 * column is referenced in the parsed function body.  Ideally
-				 * we'd automatically update the function by deparsing and
-				 * reparsing it, but that's risky and might well fail anyhow.
-				 * FIXME someday.
-				 *
-				 * This is only a problem for AT_AlterColumnType, not
-				 * AT_SetExpression.
-				 */
-				if (subtype == AT_AlterColumnType)
+					dependentFuncPkgOids[*numDependentFuncPkgOids].objectId = foundDep->objid;
+					dependentFuncPkgOids[*numDependentFuncPkgOids].flags = ProcedureRelationId;
+					(*numDependentFuncPkgOids)++;
+				}
+				else if (subtype == AT_AlterColumnType)
+				{
+					/*
+					 * A new-style SQL function can depend on a column, if that
+					 * column is referenced in the parsed function body.  Ideally
+					 * we'd automatically update the function by deparsing and
+					 * reparsing it, but that's risky and might well fail anyhow.
+					 * FIXME someday.
+					 *
+					 * This is only a problem for AT_AlterColumnType, not
+					 * AT_SetExpression.
+					 */
 					ereport(ERROR,
 							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 							 errmsg("cannot alter type of a column used by a function or procedure"),
 							 errdetail("%s depends on column \"%s\".",
 									   getObjectDescription(&foundObject, false),
 									   colName)));
+				}
 				break;
 
 			case RewriteRelationId:
+				if (ORA_PARSER == compatible_db)
+				{
+					Relation	ruleDesc;
+					ScanKeyData skey[1];
+					SysScanDesc rcscan;
+					HeapTuple	tup;
+					Form_pg_rewrite rule;
 
-				/*
-				 * View/rule bodies have pretty much the same issues as
-				 * function bodies.  FIXME someday.
-				 */
-				if (subtype == AT_AlterColumnType)
-					ereport(ERROR,
-							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-							 errmsg("cannot alter type of a column used by a view or rule"),
-							 errdetail("%s depends on column \"%s\".",
-									   getObjectDescription(&foundObject, false),
-									   colName)));
+					ruleDesc = table_open(RewriteRelationId, AccessShareLock);
+
+					ScanKeyInit(&skey[0],
+								Anum_pg_rewrite_oid,
+								BTEqualStrategyNumber, F_OIDEQ,
+								ObjectIdGetDatum(foundObject.objectId));
+
+					rcscan = systable_beginscan(ruleDesc, RewriteOidIndexId, true,
+												NULL, 1, skey);
+
+					tup = systable_getnext(rcscan);
+
+					if (!HeapTupleIsValid(tup))
+					{
+						systable_endscan(rcscan);
+						table_close(ruleDesc, AccessShareLock);
+						elog(ERROR, "could not find tuple for rule %u",
+							 foundObject.objectId);
+					}
+
+					rule = (Form_pg_rewrite) GETSTRUCT(tup);
+
+					/* view ? */
+					if (strcmp(NameStr(rule->rulename), "_RETURN") == 0)
+					{
+						make_view_invalid(rule->ev_class);
+						systable_endscan(rcscan);
+						table_close(ruleDesc, AccessShareLock);
+						continue;
+					}
+					else
+					{
+						ereport(ERROR,
+								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+								 errmsg("cannot alter type of a column used by a view or rule"),
+								 errdetail("%s depends on column \"%s\".",
+										   getObjectDescription(&foundObject, false),
+										   colName)));
+						break;
+					}
+				}
+				else
+				{
+					/*
+					* View/rule bodies have pretty much the same issues as
+					* function bodies.  FIXME someday.
+					*/
+					if (subtype == AT_AlterColumnType)
+						ereport(ERROR,
+								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+								errmsg("cannot alter type of a column used by a view or rule"),
+								errdetail("%s depends on column \"%s\".",
+										getObjectDescription(&foundObject, false),
+										colName)));
+				}
 				break;
 
 			case TriggerRelationId:
@@ -16377,6 +17530,66 @@ RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
 							 errdetail("%s depends on column \"%s\".",
 									   getObjectDescription(&foundObject, false),
 									   colName)));
+				break;
+
+			case PackageRelationId:
+				if (ORA_PARSER == compatible_db &&
+				    foundDep->deptype == DEPENDENCY_TYPE &&
+				    FuncPkgDepend == true)
+				{
+					/* Add package Oid to the pending-oids list */
+					if (*numDependentFuncPkgOids >= *maxDependentFuncPkgOids)
+					{
+						/* enlarge array if needed */
+						(*maxDependentFuncPkgOids) *= 2;
+						dependentFuncPkgOids = (ObjectFunOrPkg *)
+							repalloc(dependentFuncPkgOids,
+									 (*maxDependentFuncPkgOids) * sizeof(ObjectFunOrPkg));
+					}
+
+					dependentFuncPkgOids[*numDependentFuncPkgOids].objectId = foundDep->objid;
+					dependentFuncPkgOids[*numDependentFuncPkgOids].flags = PackageRelationId;
+					(*numDependentFuncPkgOids)++;
+				}
+				else
+				{
+					/*
+					 * We don't expect any of these sorts of objects to depend on
+					 * a column.
+					 */
+					elog(ERROR, "unexpected object depending on column: %s",
+						 getObjectDescription(&foundObject, false));
+				}
+				break;
+
+			case PackageBodyRelationId:
+				if (ORA_PARSER == compatible_db &&
+				    foundDep->deptype == DEPENDENCY_TYPE &&
+				    FuncPkgDepend == true)
+				{
+					/* Add package body Oid to the pending-oids list */
+					if (*numDependentFuncPkgOids >= *maxDependentFuncPkgOids)
+					{
+						/* enlarge array if needed */
+						(*maxDependentFuncPkgOids) *= 2;
+						dependentFuncPkgOids = (ObjectFunOrPkg *)
+							repalloc(dependentFuncPkgOids,
+									 (*maxDependentFuncPkgOids) * sizeof(ObjectFunOrPkg));
+					}
+
+					dependentFuncPkgOids[*numDependentFuncPkgOids].objectId = foundDep->objid;
+					dependentFuncPkgOids[*numDependentFuncPkgOids].flags = PackageBodyRelationId;
+					(*numDependentFuncPkgOids)++;
+				}
+				else
+				{
+					/*
+					 * We don't expect any of these sorts of objects to depend on
+					 * a column.
+					 */
+					elog(ERROR, "unexpected object depending on column: %s",
+						 getObjectDescription(&foundObject, false));
+				}
 				break;
 
 			default:
@@ -17527,7 +18740,7 @@ ATExecChangeOwner(Oid relationOid, Oid newOwnerId, bool recursing, LOCKMODE lock
 
 				/* New owner must have CREATE privilege on namespace */
 				aclresult = object_aclcheck(NamespaceRelationId, namespaceOid, newOwnerId,
-											ACL_CREATE);
+												  ACL_CREATE);
 				if (aclresult != ACLCHECK_OK)
 					aclcheck_error(aclresult, OBJECT_SCHEMA,
 								   get_namespace_name(namespaceOid));
@@ -17586,6 +18799,10 @@ ATExecChangeOwner(Oid relationOid, Oid newOwnerId, bool recursing, LOCKMODE lock
 		 */
 		if (OidIsValid(tuple_class->reltype))
 			AlterTypeOwnerInternal(tuple_class->reltype, newOwnerId);
+
+		/* Triggers with a PL/iSQL body run as the owner of the table */
+		if (tuple_class->relhastriggers)
+			AlterInlineTriggerFunctions(relationOid, newOwnerId, InvalidOid);
 
 		/*
 		 * If we are operating on a table or materialized view, also change
@@ -17694,8 +18911,8 @@ change_owner_fix_column_acls(Oid relationOid, Oid oldOwnerId, Oid newOwnerId)
  * change_owner_recurse_to_sequences
  *
  * Helper function for ATExecChangeOwner.  Examines pg_depend searching
- * for sequences that are dependent on serial columns, and changes their
- * ownership.
+ * for sequences that are dependent on serial columns or are implicit ROWID
+ * sequences, and changes their ownership.
  */
 static void
 change_owner_recurse_to_sequences(Oid relationOid, Oid newOwnerId, LOCKMODE lockmode)
@@ -17706,8 +18923,9 @@ change_owner_recurse_to_sequences(Oid relationOid, Oid newOwnerId, LOCKMODE lock
 	HeapTuple	tup;
 
 	/*
-	 * SERIAL sequences are those having an auto dependency on one of the
-	 * table's columns (we don't care *which* column, exactly).
+	 * SERIAL sequences depend on a table column.  Implicit ROWID sequences
+	 * instead have a dependency on the whole table, since ROWID is not
+	 * a user column.  Both must follow the table's owner.
 	 */
 	depRel = table_open(DependRelationId, AccessShareLock);
 
@@ -17729,9 +18947,8 @@ change_owner_recurse_to_sequences(Oid relationOid, Oid newOwnerId, LOCKMODE lock
 		Form_pg_depend depForm = (Form_pg_depend) GETSTRUCT(tup);
 		Relation	seqRel;
 
-		/* skip dependencies other than auto dependencies on columns */
-		if (depForm->refobjsubid == 0 ||
-			depForm->classid != RelationRelationId ||
+		/* skip dependencies other than auto or internal dependencies */
+		if (depForm->classid != RelationRelationId ||
 			depForm->objsubid != 0 ||
 			!(depForm->deptype == DEPENDENCY_AUTO || depForm->deptype == DEPENDENCY_INTERNAL))
 			continue;
@@ -17739,8 +18956,9 @@ change_owner_recurse_to_sequences(Oid relationOid, Oid newOwnerId, LOCKMODE lock
 		/* Use relation_open just in case it's an index */
 		seqRel = relation_open(depForm->objid, lockmode);
 
-		/* skip non-sequence relations */
-		if (RelationGetForm(seqRel)->relkind != RELKIND_SEQUENCE)
+		/* Whole-table dependencies are relevant only for ROWID sequences. */
+		if (RelationGetForm(seqRel)->relkind != RELKIND_SEQUENCE ||
+			(depForm->refobjsubid == 0 && !seqRel->rd_rel->relhasrowid))
 		{
 			/* No need to keep the lock */
 			relation_close(seqRel, lockmode);
@@ -18064,7 +19282,7 @@ ATExecSetRelOptions(Relation rel, List *defList, AlterTableType operation,
 		if (check_option)
 		{
 			const char *view_updatable_error =
-				view_query_is_auto_updatable(view_query, true);
+			view_query_is_auto_updatable(view_query, true);
 
 			if (view_updatable_error)
 				ereport(ERROR,
@@ -18346,7 +19564,7 @@ AlterTableMoveAll(AlterTableMoveAllStmt *stmt)
 		AclResult	aclresult;
 
 		aclresult = object_aclcheck(TableSpaceRelationId, new_tablespaceoid, GetUserId(),
-									ACL_CREATE);
+										   ACL_CREATE);
 		if (aclresult != ACLCHECK_OK)
 			aclcheck_error(aclresult, OBJECT_TABLESPACE,
 						   get_tablespace_name(new_tablespaceoid));
@@ -19551,6 +20769,11 @@ ATExecAddOf(Relation rel, const TypeName *ofTypename, LOCKMODE lockmode)
 	check_of_type(typetuple);
 	typeform = (Form_pg_type) GETSTRUCT(typetuple);
 	typeid = typeform->oid;
+	if (typeform->typisobject &&
+		rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("partitioned object tables are not supported")));
 
 	aclresult = object_aclcheck(TypeRelationId, typeid, GetUserId(), ACL_USAGE);
 	if (aclresult != ACLCHECK_OK)
@@ -20383,6 +21606,8 @@ AlterTableNamespaceInternal(Relation rel, Oid oldNspOid, Oid nspOid,
 					   objsMoved, AccessExclusiveLock);
 	AlterConstraintNamespaces(RelationGetRelid(rel), oldNspOid, nspOid,
 							  false, objsMoved);
+	if (rel->rd_rel->relhastriggers)
+		AlterInlineTriggerFunctions(RelationGetRelid(rel), InvalidOid, nspOid);
 
 	table_close(classRel, RowExclusiveLock);
 }
@@ -20433,6 +21658,7 @@ AlterRelationNamespaceInternal(Relation classRel, Oid relOid,
 					 errmsg("relation \"%s\" already exists in schema \"%s\"",
 							NameStr(classForm->relname),
 							get_namespace_name(newNspOid))));
+		SynonymCheckNewObject(NameStr(classForm->relname), newNspOid);
 
 		/* classTup is a copy, so OK to scribble on */
 		classForm->relnamespace = newNspOid;
@@ -20526,7 +21752,8 @@ AlterSeqNamespaces(Relation classRel, Relation rel,
 
 	/*
 	 * SERIAL sequences are those having an auto dependency on one of the
-	 * table's columns (we don't care *which* column, exactly).
+	 * table's columns (we don't care *which* column, exactly).  The sequence
+	 * of the row numbers depends on the whole table instead.
 	 */
 	depRel = table_open(DependRelationId, AccessShareLock);
 
@@ -20548,9 +21775,8 @@ AlterSeqNamespaces(Relation classRel, Relation rel,
 		Form_pg_depend depForm = (Form_pg_depend) GETSTRUCT(tup);
 		Relation	seqRel;
 
-		/* skip dependencies other than auto dependencies on columns */
-		if (depForm->refobjsubid == 0 ||
-			depForm->classid != RelationRelationId ||
+		/* skip dependencies other than auto or internal dependencies */
+		if (depForm->classid != RelationRelationId ||
 			depForm->objsubid != 0 ||
 			!(depForm->deptype == DEPENDENCY_AUTO || depForm->deptype == DEPENDENCY_INTERNAL))
 			continue;
@@ -20559,7 +21785,8 @@ AlterSeqNamespaces(Relation classRel, Relation rel,
 		seqRel = relation_open(depForm->objid, lockmode);
 
 		/* skip non-sequence relations */
-		if (RelationGetForm(seqRel)->relkind != RELKIND_SEQUENCE)
+		if (RelationGetForm(seqRel)->relkind != RELKIND_SEQUENCE ||
+			(depForm->refobjsubid == 0 && !seqRel->rd_rel->relhasrowid))
 		{
 			/* No need to keep the lock */
 			relation_close(seqRel, lockmode);
@@ -20952,6 +22179,13 @@ RangeVarCallbackForAlterRelation(const RangeVar *rv, Oid relid, Oid oldrelid,
 				 errmsg("permission denied: \"%s\" is a system catalog",
 						rv->relname)));
 
+	/* The sequence of the row numbers follows its table */
+	if (relkind == RELKIND_SEQUENCE && classform->relhasrowid)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("cannot alter sequence \"%s\"", rv->relname),
+				 errdetail("It numbers the rows of a table WITH ROWID.")));
+
 	/*
 	 * Extract the specified relation type from the statement parse tree.
 	 *
@@ -20961,11 +22195,21 @@ RangeVarCallbackForAlterRelation(const RangeVar *rv, Oid relid, Oid oldrelid,
 	if (IsA(stmt, RenameStmt))
 	{
 		aclresult = object_aclcheck(NamespaceRelationId, classform->relnamespace,
-									GetUserId(), ACL_CREATE);
+										  GetUserId(), ACL_CREATE);
 		if (aclresult != ACLCHECK_OK)
 			aclcheck_error(aclresult, OBJECT_SCHEMA,
 						   get_namespace_name(classform->relnamespace));
 		reltype = ((RenameStmt *) stmt)->renameType;
+
+		/* RENAME of Oracle does not accept all kinds of relations. */
+		if (((RenameStmt *) stmt)->ora_rename &&
+			relkind != RELKIND_RELATION && relkind != RELKIND_PARTITIONED_TABLE &&
+			relkind != RELKIND_FOREIGN_TABLE && relkind != RELKIND_VIEW &&
+			relkind != RELKIND_SEQUENCE)
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("\"%s\" is not a table, view, or sequence", rv->relname),
+					 errhint("Use ALTER ... RENAME TO.")));
 	}
 	else if (IsA(stmt, AlterObjectSchemaStmt))
 		reltype = ((AlterObjectSchemaStmt *) stmt)->objectType;
@@ -22253,6 +23497,12 @@ CloneRowTriggersToPartition(Relation parent, Relation partition)
 		trigStmt->deferrable = trigForm->tgdeferrable;
 		trigStmt->initdeferred = trigForm->tginitdeferred;
 		trigStmt->constrrel = NULL; /* passed separately */
+		trigStmt->bodytype = trigForm->tgtype &
+			(TRIGGER_TYPE_INLINE | TRIGGER_TYPE_COMPOUND);
+		trigStmt->follows = get_trigger_names(pg_trigger, tuple,
+											  Anum_pg_trigger_tgfollows);
+		trigStmt->precedes = get_trigger_names(pg_trigger, tuple,
+											   Anum_pg_trigger_tgprecedes);
 
 		CreateTriggerFiringOn(trigStmt, NULL, RelationGetRelid(partition),
 							  trigForm->tgconstrrelid, InvalidOid, InvalidOid,
@@ -23186,7 +24436,22 @@ validatePartitionedIndex(Relation partedIdx, Relation partedTbl)
 		if (!HeapTupleIsValid(indTup))
 			elog(ERROR, "cache lookup failed for index %u", inhForm->inhrelid);
 		indexForm = (Form_pg_index) GETSTRUCT(indTup);
-		if (indexForm->indisvalid)
+
+		/*
+		 * Don't count a child index that's been manually disabled via the
+		 * Oracle-compatible ALTER INDEX ... UNUSABLE.  Such an index is
+		 * unmaintained (see BuildIndexInfo()) and may be missing entries
+		 * for rows changed since it was disabled, so counting it here could
+		 * let the parent index end up marked indisvalid=true while one
+		 * partition's leaf is actually stale.  That flag is not just
+		 * cosmetic: get_relation_info() builds a real IndexOptInfo for the
+		 * parent partitioned index, which relation_has_unique_index_for()
+		 * (indxpath.c) and rel_supports_distinctness() (analyzejoins.c)
+		 * consult for join-removal and uniqueness-proof optimizations --
+		 * a false positive there can make the planner silently return
+		 * wrong rows.
+		 */
+		if (indexForm->indisvalid && !indexForm->indisunusable)
 			tuples += 1;
 		ReleaseSysCache(indTup);
 	}
@@ -23453,4 +24718,315 @@ GetAttributeStorage(Oid atttypid, const char *storagemode)
 						format_type_be(atttypid))));
 
 	return cstorage;
+}
+/* SPLIT PARTITION and MERGE PARTITIONS, for Oracle mode */
+#include "ora_split_merge.c.inc"
+
+/*
+ * ValidateRelationForeignKeys
+ *		Check all rows of a table against the foreign keys that it has.
+ *
+ * This is for EXCHANGE PARTITION, which gives a table a new set of rows.
+ */
+void
+ValidateRelationForeignKeys(Relation rel)
+{
+	List	   *fkeys = copyObject(RelationGetFKeyList(rel));
+	List	   *own_constraints = NIL;
+
+	foreach_node(ForeignKeyCacheInfo, fk, fkeys)
+		own_constraints = lappend_oid(own_constraints, fk->conoid);
+
+	foreach_node(ForeignKeyCacheInfo, fk, fkeys)
+	{
+		HeapTuple	tup;
+		Form_pg_constraint con;
+		Relation	pkrel;
+
+		tup = SearchSysCache1(CONSTROID, ObjectIdGetDatum(fk->conoid));
+		if (!HeapTupleIsValid(tup))
+			elog(ERROR, "cache lookup failed for constraint %u", fk->conoid);
+		con = (Form_pg_constraint) GETSTRUCT(tup);
+
+		/*
+		 * A foreign key that references a partitioned table has further
+		 * constraints for each of its partitions.  Those can't be checked on
+		 * their own, only the one that references the whole table can.
+		 */
+		if (con->conenforced && con->convalidated &&
+			!list_member_oid(own_constraints, con->conparentid))
+		{
+			pkrel = table_open(con->confrelid, RowShareLock);
+			validateForeignKeyConstraint(NameStr(con->conname), rel, pkrel,
+										 con->conindid, con->oid,
+										 con->conperiod);
+			table_close(pkrel, NoLock);
+		}
+		ReleaseSysCache(tup);
+	}
+}
+
+/*
+ * check_function_depend_on_relation
+ * Check if the relation is depended by any functions(procedures, or packages).
+ * If yes, invalidate the functions(procedures, ora packages).
+ */
+void
+check_function_depend_on_relation(Oid relid)
+{
+	Relation	depRel;
+	ScanKeyData key[2];
+	SysScanDesc scan;
+
+	if (ORA_PARSER != compatible_db)
+		return;
+
+	/*
+	 * Find the functions(procedures, ora packages) that depends on the relation
+	 */
+	depRel = table_open(DependRelationId, RowExclusiveLock);
+
+	ScanKeyInit(&key[0],
+				Anum_pg_depend_refclassid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(RelationRelationId));
+	ScanKeyInit(&key[1],
+				Anum_pg_depend_refobjid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(relid));
+
+	scan = systable_beginscan(depRel, DependReferenceIndexId, true,
+							  NULL, 2, key);
+
+	check_function_dependency_internal(depRel, scan);
+
+	systable_endscan(scan);
+
+	table_close(depRel, RowExclusiveLock);
+}
+
+/*
+ * check_function_depend_on_relation_column
+ * Check if there is any functions(procedures, ora packages)
+ * that depend on the relation and attnum.
+ * If so, invalidate the functions(procedures, ora packages).
+ */
+void
+check_function_depend_on_relation_column(Oid relid, AttrNumber attnum)
+{
+	Relation	depRel;
+	ScanKeyData key[3];
+	SysScanDesc scan;
+
+	if (ORA_PARSER != compatible_db)
+		return;
+
+	/*
+	 * Find the functions(procedures, ora packages) that depends on the relation,
+	 */
+	depRel = table_open(DependRelationId, RowExclusiveLock);
+
+	ScanKeyInit(&key[0],
+				Anum_pg_depend_refclassid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(RelationRelationId));
+	ScanKeyInit(&key[1],
+				Anum_pg_depend_refobjid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(relid));
+	ScanKeyInit(&key[2],
+				Anum_pg_depend_refobjsubid,
+				BTEqualStrategyNumber, F_INT4EQ,
+				Int32GetDatum((int32) attnum));
+
+	scan = systable_beginscan(depRel, DependReferenceIndexId, true,
+							  NULL, 3, key);
+
+	check_function_dependency_internal(depRel, scan);
+
+	systable_endscan(scan);
+
+	table_close(depRel, RowExclusiveLock);
+}
+
+/*
+ * check_function_dependency_internal
+ * Common code to find the functions(procedures, ora packages)
+ * that depends on the relation or attnum.
+ */
+static void
+check_function_dependency_internal(Relation depRel, SysScanDesc scan)
+{
+	HeapTuple		depTup;
+	ObjectFunOrPkg		*dependentFuncPkgOids;
+	int			numDependentFuncPkgOids;
+	int			maxDependentFuncPkgOids;
+
+	maxDependentFuncPkgOids = 128;	/* arbitrary initial allocation */
+	dependentFuncPkgOids = (ObjectFunOrPkg *)
+		palloc(maxDependentFuncPkgOids * sizeof(ObjectFunOrPkg));
+	numDependentFuncPkgOids = 0;
+
+	while (HeapTupleIsValid(depTup = systable_getnext(scan)))
+	{
+		Form_pg_depend foundDep = (Form_pg_depend) GETSTRUCT(depTup);
+		ObjectAddress foundObject;
+
+		foundObject.classId = foundDep->classid;
+		foundObject.objectId = foundDep->objid;
+		foundObject.objectSubId = foundDep->objsubid;
+
+		if (foundObject.classId == 0)
+			continue;
+
+		switch (foundObject.classId)
+		{
+			case ProcedureRelationId:
+				if (foundDep->deptype == DEPENDENCY_TYPE)
+				{
+					/* Add function Oid into the pending-oids list */
+					if (numDependentFuncPkgOids >= maxDependentFuncPkgOids)
+					{
+						/* enlarge array if needed */
+						maxDependentFuncPkgOids *= 2;
+						dependentFuncPkgOids = (ObjectFunOrPkg *)
+							repalloc(dependentFuncPkgOids,
+									 maxDependentFuncPkgOids * sizeof(ObjectFunOrPkg));
+					}
+
+					dependentFuncPkgOids[numDependentFuncPkgOids].objectId = foundDep->objid;
+					dependentFuncPkgOids[numDependentFuncPkgOids].flags = ProcedureRelationId;
+					numDependentFuncPkgOids++;
+
+					/* Delete the depend tuples */
+					CatalogTupleDelete(depRel, &depTup->t_self);
+				}
+				break;
+			case PackageBodyRelationId:
+				if (foundDep->deptype == DEPENDENCY_TYPE)
+				{
+					/* Add package body Oid into the pending-oids list */
+					if (numDependentFuncPkgOids >= maxDependentFuncPkgOids)
+					{
+						/* enlarge array if needed */
+						maxDependentFuncPkgOids *= 2;
+						dependentFuncPkgOids = (ObjectFunOrPkg *)
+							repalloc(dependentFuncPkgOids,
+									 maxDependentFuncPkgOids * sizeof(ObjectFunOrPkg));
+					}
+
+					dependentFuncPkgOids[numDependentFuncPkgOids].objectId = foundDep->objid;
+					dependentFuncPkgOids[numDependentFuncPkgOids].flags = PackageBodyRelationId;
+					numDependentFuncPkgOids++;
+
+					/* Delete the depend tuples */
+					CatalogTupleDelete(depRel, &depTup->t_self);
+				}
+				break;
+			case PackageRelationId:
+				if (foundDep->deptype == DEPENDENCY_TYPE)
+				{
+					/* Add package Oid into the pending-oids list */
+					if (numDependentFuncPkgOids >= maxDependentFuncPkgOids)
+					{
+						/* enlarge array if needed */
+						maxDependentFuncPkgOids *= 2;
+						dependentFuncPkgOids = (ObjectFunOrPkg *)
+							repalloc(dependentFuncPkgOids,
+									 maxDependentFuncPkgOids * sizeof(ObjectFunOrPkg));
+					}
+
+					dependentFuncPkgOids[numDependentFuncPkgOids].objectId = foundDep->objid;
+					dependentFuncPkgOids[numDependentFuncPkgOids].flags = PackageRelationId;
+					numDependentFuncPkgOids++;
+
+					/* Delete the depend tuples */
+					CatalogTupleDelete(depRel, &depTup->t_self);
+				}
+				break;
+			default:
+				break;
+		}
+	}
+
+	/* re-sort, in case OID counter reversed */
+	if (numDependentFuncPkgOids > 1)
+	{
+		pg_qsort(dependentFuncPkgOids, numDependentFuncPkgOids,
+				 sizeof(ObjectFunOrPkg), object_funpkgoid_comparator);
+
+		numDependentFuncPkgOids = qunique((void *)dependentFuncPkgOids, numDependentFuncPkgOids,
+						sizeof(ObjectFunOrPkg), object_funpkgoid_comparator);
+	}
+
+	/*
+	 * Now find out the dependent funciton which parameters datatype
+	 * or return datatype reference %TYPE or %ROWTYPE.
+	 */
+	for (int i = 0; i < numDependentFuncPkgOids; i++)
+	{
+		Oid objectId = dependentFuncPkgOids[i].objectId;
+
+		switch (dependentFuncPkgOids[i].flags)
+		{
+			case ProcedureRelationId:
+				{
+					/* invalidate function */
+					plisql_internel_funcs_init();
+					plisql_internal_funcs.function_free(objectId);
+
+					/* modify the pg_proc prostatus to be PROSTATUS_NA */
+					change_func_prostatus(objectId, PROSTATUS_NA);
+				}
+				break;
+			case PackageRelationId:
+				{
+					PackageCacheKey pkey;
+					PackageCacheItem *item;
+
+					/* get package cache */
+					pkey = objectId;
+					if (PackageCacheIsValid(&pkey, false))
+						item = PackageCacheLookup(&pkey);
+					else
+						item = PackageHandle(pkey, false);
+
+					if (item != NULL)
+						item->cachestatus = PACKAGE_SET_SPECIFICATION_UPDATE_FLAG(item->cachestatus);
+				}
+				break;
+			case PackageBodyRelationId:
+				{
+					PackageCacheKey pkey;
+					PackageCacheItem *item;
+					HeapTuple pkgbodyTup;
+					Form_pg_package_body pkgbodyStruct;
+
+					/*
+					 * Lookup the pg_package_body tuple by Oid
+					 */
+					pkgbodyTup = SearchSysCache1(PKGBODYOID, ObjectIdGetDatum(objectId));
+
+					if (!HeapTupleIsValid(pkgbodyTup))
+						elog(ERROR, "failed to look for package body %u in cache", objectId);
+
+					pkgbodyStruct = (Form_pg_package_body) GETSTRUCT(pkgbodyTup);
+					pkey = pkgbodyStruct->pkgoid;
+
+					if (PackageCacheIsValid(&pkey, false))
+						item = PackageCacheLookup(&pkey);
+					else
+						item = PackageHandle(pkey, false);
+
+					if (item != NULL)
+						item->cachestatus = PACKAGE_SET_BODY_UPDATE_FLAG(item->cachestatus);
+
+					ReleaseSysCache(pkgbodyTup);
+				}
+					break;
+			default:
+				break;
+		}
+	}
+	pfree(dependentFuncPkgOids);
 }

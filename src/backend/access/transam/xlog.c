@@ -30,6 +30,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/backend/access/transam/xlog.c
  *
@@ -107,10 +108,12 @@
 #include "utils/timestamp.h"
 #include "utils/varlena.h"
 #include "utils/wait_event.h"
+#include "utils/ora_compatible.h"
 
 #ifdef WAL_DEBUG
 #include "utils/memutils.h"
 #endif
+
 
 /* timeline ID to be used when bootstrapping */
 #define BootstrapTimeLineID		1
@@ -4641,6 +4644,11 @@ ReadControlFile(void)
 
 	CalculateCheckpointSegments();
 
+	/* set guc parameters' value about database compatible mode  */
+	SetConfigOption("ivorysql.database_mode", ControlFile->dbmode == DB_PG ? "pg" : "oracle",
+					PGC_INTERNAL, PGC_S_OVERRIDE);
+
+
 	/* Make the initdb settings visible as GUC variables, too */
 	SetConfigOption("data_checksums", DataChecksumsEnabled() ? "yes" : "no",
 					PGC_INTERNAL, PGC_S_DYNAMIC_DEFAULT);
@@ -5305,6 +5313,10 @@ BootStrapXLOG(uint32 data_checksum_version)
 	ControlFile->checkPoint = checkPoint.redo;
 	ControlFile->checkPointCopy = checkPoint;
 
+	/* save database compatible level value */
+	ControlFile->dbmode = bootstrap_database_mode;
+	ControlFile->casemode = identifier_case_switch;
+
 	/* some additional ControlFile fields are set in WriteControlFile() */
 	WriteControlFile();
 
@@ -5496,6 +5508,128 @@ CleanupAfterArchiveRecovery(TimeLineID EndOfLogTLI, XLogRecPtr EndOfLog,
 		}
 	}
 }
+
+/* IvorySQL: BEGIN - case-sensitive indentifier support
+ * Read database compatibility mode from pg_control file
+ *
+ */
+int GetDatabaseStyleFromControl(char* path)
+{
+	int 		fd;
+	int 		len;
+	char		pathname[1024];
+	char		*configdir;
+	ControlFileData confile;
+
+	if (path)
+		configdir = make_absolute_path(path);
+	else
+		configdir = make_absolute_path(getenv("PGDATA"));
+
+	snprintf(pathname, sizeof(pathname), "%s/%s", configdir, XLOG_CONTROL_FILE);
+
+	fd = open(pathname, O_RDONLY | PG_BINARY, 0);
+
+	if (fd < 0)
+	{
+		fprintf(stderr, _("could not open file \"%s\" for reading: %s\n"),
+			pathname, strerror(errno));
+
+		return -1;
+	}
+
+	len = read(fd, &confile, sizeof(ControlFileData));
+	if (len < 0)
+	{
+		fprintf(stderr, _("could not read file \"%s\": %s\n"),
+			pathname, strerror(errno));
+
+		return -1;
+	}
+	close(fd);
+
+	return confile.dbmode;
+}
+
+/*
+ * Read case conversion mode from pg_control file
+ *
+ */
+int GetCaseSwitchModeFromControl(char* path)
+{
+	int 		fd;
+	int 		len;
+	char		pathname[1024];
+	char		*configdir;
+	ControlFileData confile;
+
+	if (path)
+		configdir = make_absolute_path(path);
+	else
+		configdir = make_absolute_path(getenv("PGDATA"));
+
+	snprintf(pathname, sizeof(pathname), "%s/%s", configdir, XLOG_CONTROL_FILE);
+
+	fd = open(pathname, O_RDONLY | PG_BINARY, 0);
+
+	if (fd < 0)
+	{
+		fprintf(stderr, _("could not open file \"%s\" for reading: %s\n"),
+			pathname, strerror(errno));
+
+		return -1;
+	}
+
+	len = read(fd, &confile, sizeof(ControlFileData));
+	if (len < 0)
+	{
+		fprintf(stderr, _("could not read file \"%s\": %s\n"),
+			pathname, strerror(errno));
+
+		return -1;
+	}
+	close(fd);
+
+	return confile.casemode;
+}
+
+/*
+ * Get the database compatibility mode, and set up in the system
+ *
+ */
+void SetCaseGucOption(char* path)
+{
+	int dbstyle;
+
+	dbstyle = GetDatabaseStyleFromControl(path);
+
+	/* PG mode leaves identifier_case_switch unchanged. */
+	if (DB_ORACLE == dbstyle)
+	{
+		int casemode;
+
+		casemode = GetCaseSwitchModeFromControl(path);
+		if (casemode == NORMAL)
+		{
+			SetConfigOption("ivorysql.identifier_case_switch", "normal",
+				PGC_USERSET, PGC_S_DEFAULT);
+		}
+		else if (casemode == INTERCHANGE)
+		{
+			SetConfigOption("ivorysql.identifier_case_switch", "interchange",
+				PGC_USERSET, PGC_S_DEFAULT);
+		}
+		else if (casemode == LOWERCASE)
+		{
+			SetConfigOption("ivorysql.identifier_case_switch", "lowercase",
+				PGC_USERSET, PGC_S_DEFAULT);
+		}
+		else
+			ereport(FATAL,
+					(errmsg("Incorrect case conversion mode value \"%d\"", casemode)));
+	}
+}
+/* IvorySQL: END - case-sensitive identifier support */
 
 /*
  * Check to see if required parameters are set high enough on this server
@@ -5996,8 +6130,8 @@ StartupXLOG(void)
 	missingContrecPtr = endOfRecoveryInfo->missingContrecPtr;
 
 	/*
-	 * Reset ps status display, so as no information related to recovery shows
-	 * up.
+	 * Reset ps status display, so as no information related to recovery
+	 * shows up.
 	 */
 	set_ps_display("");
 
@@ -6136,9 +6270,9 @@ StartupXLOG(void)
 	if (XLogRecPtrIsValid(missingContrecPtr))
 	{
 		/*
-		 * We should only have a missingContrecPtr if we're not switching to a
-		 * new timeline. When a timeline switch occurs, WAL is copied from the
-		 * old timeline to the new only up to the end of the last complete
+		 * We should only have a missingContrecPtr if we're not switching to
+		 * a new timeline. When a timeline switch occurs, WAL is copied from
+		 * the old timeline to the new only up to the end of the last complete
 		 * record, so there can't be an incomplete WAL record that we need to
 		 * disregard.
 		 */
@@ -9283,7 +9417,7 @@ do_pg_backup_start(const char *backupidstr, bool fast, List **tablespaces,
 				 */
 				if (rllen > datadirpathlen &&
 					strncmp(linkpath, DataDir, datadirpathlen) == 0 &&
-					IS_DIR_SEP(linkpath[datadirpathlen]))
+						IS_DIR_SEP(linkpath[datadirpathlen]))
 					relpath = pstrdup(linkpath + datadirpathlen + 1);
 
 				/*

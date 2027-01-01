@@ -20,6 +20,10 @@ $node->init;
 $node->start;
 
 # Generate test objects
+my $oracle_mode = $node->safe_psql('postgres',
+	"SELECT count(*) FROM pg_settings WHERE name = 'ivorysql.database_mode' AND setting = 'oracle'"
+);
+
 $node->safe_psql('postgres', 'CREATE FOREIGN DATA WRAPPER dummy;');
 $node->safe_psql('postgres',
 	'CREATE SERVER dummyserver FOREIGN DATA WRAPPER dummy;');
@@ -759,7 +763,9 @@ unlike(
 
 open $inputfile, '>', "$tempdir/inputfile.txt"
   or die "unable to open filterfile for writing";
-print $inputfile "include function  foo3 ( double  precision ,   integer)  ";
+# A dump of an Oracle-mode cluster has another spelling of the type
+my $float8 = $oracle_mode ? 'pg_catalog.float8' : 'double  precision';
+print $inputfile "include function  foo3 ( $float8 ,   integer)  ";
 close $inputfile;
 
 command_ok(

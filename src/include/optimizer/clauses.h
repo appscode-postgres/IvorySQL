@@ -40,6 +40,8 @@ extern WindowFuncLists *find_window_functions(Node *clause, Index maxWinRef);
 
 extern double expression_returns_set_rows(PlannerInfo *root, Node *clause);
 
+extern bool contain_rownum_expr(Node *node);
+
 extern bool contain_subplans(Node *clause);
 
 extern char max_parallel_hazard(Query *parse);

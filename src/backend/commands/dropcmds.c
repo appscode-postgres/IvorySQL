@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -334,6 +335,36 @@ does_not_exist_skipping(ObjectType objtype, Node *object)
 				}
 				break;
 			}
+		case OBJECT_PACKAGE:
+		case OBJECT_PACKAGE_BODY:
+			{
+				List *pkgname = castNode(List, object);
+
+				if (!schema_does_not_exist_skipping(pkgname, &msg, &name))
+				{
+					if (objtype == OBJECT_PACKAGE)
+						msg = gettext_noop("package %s does not exist, skipping");
+					else
+						msg = gettext_noop("package body %s does not exist, skipping");
+					name = NameListToString(pkgname);
+				}
+				break;
+			}
+		case OBJECT_SYNONYM:
+			if (!schema_does_not_exist_skipping(castNode(List, object), &msg, &name))
+			{
+				msg = gettext_noop("synonym \"%s\" does not exist, skipping");
+				name = NameListToString(castNode(List, object));
+			}
+			break;
+		case OBJECT_CONTEXT:
+			msg = gettext_noop("context \"%s\" does not exist, skipping");
+			name = strVal(object);
+			break;
+		case OBJECT_PUBLIC_SYNONYM:
+			msg = gettext_noop("public synonym \"%s\" does not exist, skipping");
+			name = NameListToString(castNode(List, object));
+			break;
 		case OBJECT_PROCEDURE:
 			{
 				ObjectWithArgs *owa = castNode(ObjectWithArgs, object);
@@ -488,7 +519,6 @@ does_not_exist_skipping(ObjectType objtype, Node *object)
 		case OBJECT_TABLE:
 		case OBJECT_TABLESPACE:
 		case OBJECT_VIEW:
-
 			/*
 			 * These are handled elsewhere, so if someone gets here the code
 			 * is probably wrong or should be revisited.

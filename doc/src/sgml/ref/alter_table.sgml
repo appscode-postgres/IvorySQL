@@ -66,6 +66,7 @@ ALTER TABLE [ IF EXISTS ] <replaceable class="parameter">name</replaceable>
     ENABLE TRIGGER [ <replaceable class="parameter">trigger_name</replaceable> | ALL | USER ]
     ENABLE REPLICA TRIGGER <replaceable class="parameter">trigger_name</replaceable>
     ENABLE ALWAYS TRIGGER <replaceable class="parameter">trigger_name</replaceable>
+    { DISABLE | ENABLE } ALL TRIGGERS
     DISABLE RULE <replaceable class="parameter">rewrite_rule_name</replaceable>
     ENABLE RULE <replaceable class="parameter">rewrite_rule_name</replaceable>
     ENABLE REPLICA RULE <replaceable class="parameter">rewrite_rule_name</replaceable>
@@ -704,6 +705,14 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       REPLICA</literal> will only fire if the session is in <quote>replica</quote>
       mode, and triggers configured as <literal>ENABLE ALWAYS</literal> will
       fire regardless of the current replication role.
+     </para>
+
+     <para>
+      In <productname>Oracle</productname> mode, <literal>DISABLE ALL
+      TRIGGERS</literal> and <literal>ENABLE ALL TRIGGERS</literal> do the same
+      as <literal>DISABLE TRIGGER USER</literal> and <literal>ENABLE TRIGGER
+      USER</literal>: as in <productname>Oracle</productname>, constraints
+      stay in effect.
      </para>
 
      <para>
@@ -1899,6 +1908,11 @@ ALTER TABLE measurement
   <title>Compatibility</title>
 
   <para>
+   For the clauses of Oracle that are accepted in Oracle mode, see <xref
+   linkend="ivorysql-ora-ddl"/>.
+  </para>
+
+  <para>
    The forms <literal>ADD [COLUMN]</literal>,
    <literal>DROP [COLUMN]</literal>, <literal>DROP IDENTITY</literal>, <literal>RESTART</literal>,
    <literal>SET DEFAULT</literal>, <literal>SET DATA TYPE</literal> (without <literal>USING</literal>),
@@ -1919,6 +1933,13 @@ ALTER TABLE measurement
    <command>ALTER TABLE DROP COLUMN</command> can be used to drop the only
    column of a table, leaving a zero-column table.  This is an
    extension of SQL, which disallows zero-column tables.
+  </para>
+
+  <para>
+   In Oracle mode, <literal>RENAME <replaceable>name</replaceable> TO
+   <replaceable>new_name</replaceable></literal> also renames a table, a view
+   or a sequence.  The name cannot have a schema, and the command does not
+   rename synonyms.
   </para>
  </refsect1>
 

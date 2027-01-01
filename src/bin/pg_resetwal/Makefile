@@ -2,6 +2,7 @@
 #
 # Makefile for src/bin/pg_resetwal
 #
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 1998-2026, PostgreSQL Global Development Group
 #
 # src/bin/pg_resetwal/Makefile
@@ -44,3 +45,9 @@ check:
 
 installcheck:
 	$(prove_installcheck)
+
+oracle-check:
+	$(oracle_prove_check)
+
+oracle-installcheck:
+	$(oracle_prove_installcheck)

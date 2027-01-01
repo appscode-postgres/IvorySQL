@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *	pg_dump will read the system catalogs in a database and dump out a
  *	script that reproduces the schema in terms of SQL that is understood
@@ -38,6 +39,10 @@
 #include <termios.h>
 #endif
 
+#include "postgres.h"
+#include "catalog/pg_type.h"
+#include "commands/sequence.h"
+
 #include "access/attnum.h"
 #include "access/sysattr.h"
 #include "access/transam.h"
@@ -69,11 +74,13 @@
 #include "getopt_long.h"
 #include "libpq/libpq-fs.h"
 #include "parallel.h"
+#include "pg_backup_archiver.h"
 #include "pg_backup_db.h"
 #include "pg_backup_utils.h"
 #include "pg_dump.h"
 #include "statistics/statistics_format.h"
 #include "storage/block.h"
+#include "oracle_fe_utils/ora_string_utils.h"
 
 typedef struct
 {
@@ -115,6 +122,7 @@ typedef enum SeqType
 	SEQTYPE_SMALLINT,
 	SEQTYPE_INTEGER,
 	SEQTYPE_BIGINT,
+	SEQTYPE_NUMBER,
 } SeqType;
 
 static const char *const SeqTypeNames[] =
@@ -122,9 +130,10 @@ static const char *const SeqTypeNames[] =
 	[SEQTYPE_SMALLINT] = "smallint",
 	[SEQTYPE_INTEGER] = "integer",
 	[SEQTYPE_BIGINT] = "bigint",
+	[SEQTYPE_NUMBER] = "number",
 };
 
-StaticAssertDecl(lengthof(SeqTypeNames) == (SEQTYPE_BIGINT + 1),
+StaticAssertDecl(lengthof(SeqTypeNames) == (SEQTYPE_NUMBER + 1),
 				 "array length mismatch");
 
 typedef struct
@@ -137,6 +146,7 @@ typedef struct
 	int64		startv;			/* start value */
 	int64		incby;			/* increment value */
 	int64		cache;			/* cache size */
+	int16		flags;			/* ivorysql */
 	int64		last_value;		/* last value of sequence */
 	bool		is_called;		/* whether nextval advances before returning */
 	bool		null_seqtuple;	/* did we get nulls for the sequence data? */
@@ -288,6 +298,9 @@ static void dumpDumpableObject(Archive *fout, DumpableObject *dobj);
 static void dumpNamespace(Archive *fout, const NamespaceInfo *nspinfo);
 static void dumpExtension(Archive *fout, const ExtensionInfo *extinfo);
 static void dumpType(Archive *fout, const TypeInfo *tyinfo);
+static bool hasOracleTypeColumn(Archive *fout, const char *column);
+static bool hasOracleRefTypeCatalog(Archive *fout);
+static bool hasOracleCollectionTypes(Archive *fout);
 static void dumpBaseType(Archive *fout, const TypeInfo *tyinfo);
 static void dumpEnumType(Archive *fout, const TypeInfo *tyinfo);
 static void dumpRangeType(Archive *fout, const TypeInfo *tyinfo);
@@ -299,6 +312,10 @@ static void dumpCompositeTypeColComments(Archive *fout, const TypeInfo *tyinfo,
 static void dumpShellType(Archive *fout, const ShellTypeInfo *stinfo);
 static void dumpProcLang(Archive *fout, const ProcLangInfo *plang);
 static void dumpFunc(Archive *fout, const FuncInfo *finfo);
+static void dumpPackage(Archive *fout, const PkgInfo *pkginfo);
+static void dumpPackageBody(Archive *fout, const PkgBodyInfo *bodyinfo);
+static void dumpSynonym(Archive *fout, const SynonymInfo *syninfo);
+static void dumpContext(Archive *fout, const ContextInfo *ctxinfo);
 static void dumpCast(Archive *fout, const CastInfo *cast);
 static void dumpTransform(Archive *fout, const TransformInfo *transform);
 static void dumpOpr(Archive *fout, const OprInfo *oprinfo);
@@ -313,6 +330,8 @@ static void dumpTrigger(Archive *fout, const TriggerInfo *tginfo);
 static void dumpEventTrigger(Archive *fout, const EventTriggerInfo *evtinfo);
 static void dumpTable(Archive *fout, const TableInfo *tbinfo);
 static void dumpTableSchema(Archive *fout, const TableInfo *tbinfo);
+static void appendForceViewStmt(Archive *fout, PQExpBuffer q,
+								const TableInfo *tbinfo);
 static void dumpTableAttach(Archive *fout, const TableAttachInfo *attachinfo);
 static void dumpAttrDef(Archive *fout, const AttrDefInfo *adinfo);
 static void collectSequences(Archive *fout, TableInfo *tblinfo, int numTables);
@@ -354,6 +373,7 @@ static void getDomainConstraints(Archive *fout, TypeInfo *tyinfo);
 static void getTableData(DumpOptions *dopt, TableInfo *tblinfo, int numTables, char relkind);
 static void makeTableDataInfo(DumpOptions *dopt, TableInfo *tbinfo);
 static void buildMatViewRefreshDependencies(Archive *fout);
+static void getTableDataRowIdSequences(TableInfo *tblinfo, int numTables);
 static void getTableDataFKConstraints(void);
 static void determineNotNullFlags(Archive *fout, PGresult *res, int r,
 								  TableInfo *tbinfo, int j,
@@ -385,6 +405,9 @@ static void dumpDatabaseConfig(Archive *AH, PQExpBuffer outbuf,
 static void dumpEncoding(Archive *AH);
 static void dumpStdStrings(Archive *AH);
 static void dumpSearchPath(Archive *AH);
+static void dumpOracleMode(Archive *AH);
+static void dumpNlsFormats(Archive *AH);
+static void addStatementSlash(Archive *fout, PQExpBuffer q);
 static void binary_upgrade_set_type_oids_by_type_oid(Archive *fout,
 													 PQExpBuffer upgrade_buffer,
 													 Oid pg_type_oid,
@@ -454,6 +477,7 @@ main(int argc, char **argv)
 	bool		no_data = false;
 	bool		no_schema = false;
 	bool		no_statistics = false;
+	bool		use_oracle_port = false;
 
 	static DumpOptions dopt;
 
@@ -471,6 +495,7 @@ main(int argc, char **argv)
 		{"format", required_argument, NULL, 'F'},
 		{"host", required_argument, NULL, 'h'},
 		{"jobs", 1, NULL, 'j'},
+		{"mode", required_argument, NULL, 'm'},
 		{"no-reconnect", no_argument, NULL, 'R'},
 		{"no-owner", no_argument, NULL, 'O'},
 		{"port", required_argument, NULL, 'p'},
@@ -571,7 +596,7 @@ main(int argc, char **argv)
 
 	InitDumpOptions(&dopt);
 
-	while ((c = getopt_long(argc, argv, "abBcCd:e:E:f:F:h:j:n:N:Op:RsS:t:T:U:vwWxXZ:",
+	while ((c = getopt_long(argc, argv, "abBcCd:e:E:f:F:h:j:m:n:N:Op:RsS:t:T:U:vwWxXZ:",
 							long_options, &optindex)) != -1)
 	{
 		switch (c)
@@ -626,6 +651,15 @@ main(int argc, char **argv)
 									  PG_MAX_JOBS,
 									  &numWorkers))
 					exit_nicely(1);
+				break;
+
+			case 'm':			/* default connection port for this mode */
+				if (pg_strcasecmp(optarg, "oracle") == 0)
+					use_oracle_port = true;
+				else if (pg_strcasecmp(optarg, "pg") == 0)
+					use_oracle_port = false;
+				else
+					pg_fatal("unrecognized database mode: %s", optarg);
 				break;
 
 			case 'n':			/* include schema(s) */
@@ -949,9 +983,9 @@ main(int argc, char **argv)
 		pg_fatal("%s", error_detail);
 
 	/*
-	 * Disable support for zstd workers for now - these are based on
-	 * threading, and it's unclear how it interacts with parallel dumps on
-	 * platforms where that relies on threads too (e.g. Windows).
+	 * Disable support for zstd workers for now - these are based on threading,
+	 * and it's unclear how it interacts with parallel dumps on platforms where
+	 * that relies on threads too (e.g. Windows).
 	 */
 	if (compression_spec.options & PG_COMPRESSION_OPTION_WORKERS)
 		pg_log_warning("compression option \"%s\" is not currently supported by pg_dump",
@@ -991,12 +1025,23 @@ main(int argc, char **argv)
 
 	fout->numWorkers = numWorkers;
 
+	if (use_oracle_port && dopt.cparams.pgport == NULL)
+	{
+		const char *port = getenv("PGPORT");
+
+		/* Use libpq's environment fallback so service and conninfo ports win. */
+		if ((port == NULL || port[0] == '\0') &&
+			setenv("PGPORT", DEF_ORAPORT_STR, 1) != 0)
+			pg_fatal("could not set environment variable \"%s\": %m", "PGPORT");
+	}
+
 	/*
 	 * Open the database using the Archiver, so it knows about it. Errors mean
 	 * death.
 	 */
 	ConnectDatabaseAhx(fout, &dopt.cparams, false);
 	setup_connection(fout, dumpencoding, dumpsnapshot, use_role);
+	ExecuteSqlStatement(fout, "set ivorysql.identifier_case_switch = normal;");
 
 	/*
 	 * On hot standbys, never try to dump unlogged table data, since it will
@@ -1076,8 +1121,8 @@ main(int argc, char **argv)
 	/*
 	 * Dumping LOs is the default for dumps where an inclusion switch is not
 	 * used (an "include everything" dump).  -B can be used to exclude LOs
-	 * from those dumps.  -b can be used to include LOs even when an inclusion
-	 * switch is used.
+	 * from those dumps.  -b can be used to include LOs even when an
+	 * inclusion switch is used.
 	 *
 	 * -s means "schema only" and LOs are data, not schema, so we never
 	 * include LOs when -s is used.
@@ -1099,6 +1144,7 @@ main(int argc, char **argv)
 	if (dopt.dumpData)
 	{
 		getTableData(&dopt, tblinfo, numTables, 0);
+		getTableDataRowIdSequences(tblinfo, numTables);
 		buildMatViewRefreshDependencies(fout);
 		if (!dopt.dumpSchema)
 			getTableDataFKConstraints();
@@ -1148,8 +1194,8 @@ main(int argc, char **argv)
 	 * data or the associated metadata that resides in the pg_largeobject and
 	 * pg_largeobject_metadata tables, respectively.
 	 *
-	 * However, we do need to collect LO information as there may be comments
-	 * or other information on LOs that we do need to dump out.
+	 * However, we do need to collect LO information as there may be
+	 * comments or other information on LOs that we do need to dump out.
 	 */
 	if (dopt.outputLOs || dopt.binary_upgrade)
 		getLOs(fout);
@@ -1205,11 +1251,14 @@ main(int argc, char **argv)
 	 */
 
 	/*
-	 * First the special entries for ENCODING, STDSTRINGS, and SEARCHPATH.
+	 * First the special entries for ORACLEMODE, ENCODING, STDSTRINGS,
+	 * SEARCHPATH, and NLSFORMATS.
 	 */
+	dumpOracleMode(fout);
 	dumpEncoding(fout);
 	dumpStdStrings(fout);
 	dumpSearchPath(fout);
+	dumpNlsFormats(fout);
 
 	/* The database items are always next, unless we don't want them at all */
 	if (dopt.outputCreateDB)
@@ -1389,6 +1438,7 @@ help(const char *progname)
 	printf(_("\nConnection options:\n"));
 	printf(_("  -d, --dbname=DBNAME      database to dump\n"));
 	printf(_("  -h, --host=HOSTNAME      database server host or socket directory\n"));
+	printf(_("  -m, --mode=MODE          use the default port for pg or oracle\n"));
 	printf(_("  -p, --port=PORT          database server port number\n"));
 	printf(_("  -U, --username=NAME      connect as specified database user\n"));
 	printf(_("  -w, --no-password        never prompt for password\n"));
@@ -1407,6 +1457,26 @@ setup_connection(Archive *AH, const char *dumpencoding,
 {
 	DumpOptions *dopt = AH->dopt;
 	PGconn	   *conn = GetConnection(AH);
+	PGresult   *res;
+
+	/* Dump an Oracle-mode cluster in the same way through either port */
+	res = ExecuteSqlQuery(AH, DATABASE_MODE_SQL, PGRES_TUPLES_OK);
+	if (PQntuples(res) == 1 && strcmp(PQgetvalue(res, 0, 0), "oracle") == 0)
+	{
+		ExecuteSqlStatement(AH, SET_ORACLE_MODE_SQL);
+
+		/*
+		 * In Oracle mode, a string that becomes a RAW or BLOB without a cast
+		 * to bytea can only be written in the hex format.
+		 */
+		ExecuteSqlStatement(AH, "SET bytea_output = hex");
+		if (AH->oraclemode == NULL)
+			AH->oraclemode = pg_strdup(SET_ORACLE_MODE_SQL);
+		db_mode = DB_ORACLE;
+	}
+	else
+		db_mode = DB_PG;
+	PQclear(res);
 
 	PQclear(ExecuteSqlQueryForSingleRow(AH, ALWAYS_SECURE_SEARCH_PATH_SQL));
 
@@ -1466,6 +1536,12 @@ setup_connection(Archive *AH, const char *dumpencoding,
 
 	/* Set the datestyle to ISO to ensure the dump's portability */
 	ExecuteSqlStatement(AH, "SET DATESTYLE = ISO");
+
+	/* The formats of Oracle's datetime types must not lose anything, either */
+	res = ExecuteSqlQuery(AH, SET_EXACT_NLS_FORMATS_SQL, PGRES_TUPLES_OK);
+	if (PQntuples(res) > 0 && AH->nlsformats == NULL)
+		AH->nlsformats = pg_strdup(SET_EXACT_NLS_FORMATS_SQL ";\n");
+	PQclear(res);
 
 	/* Likewise, avoid using sql_standard intervalstyle */
 	ExecuteSqlStatement(AH, "SET INTERVALSTYLE = POSTGRES");
@@ -2017,7 +2093,8 @@ selectDumpableNamespace(NamespaceInfo *nsinfo, Archive *fout)
 		nsinfo->dobj.dump_contains = nsinfo->dobj.dump = DUMP_COMPONENT_ACL;
 	}
 	else if (strncmp(nsinfo->dobj.name, "pg_", 3) == 0 ||
-			 strcmp(nsinfo->dobj.name, "information_schema") == 0)
+			 strcmp(nsinfo->dobj.name, "information_schema") == 0 ||
+			 strcmp(nsinfo->dobj.name, "sys") == 0)
 	{
 		/* Other system schemas don't get dumped */
 		nsinfo->dobj.dump_contains = nsinfo->dobj.dump = DUMP_COMPONENT_NONE;
@@ -2112,6 +2189,14 @@ selectDumpableTable(TableInfo *tbinfo, Archive *fout)
 static void
 selectDumpableType(TypeInfo *tyinfo, Archive *fout)
 {
+	/* CREATE TYPE AS OBJECT regenerates its private REF domain. */
+	if (OidIsValid(tyinfo->refBaseOid))
+	{
+		tyinfo->dobj.objType = DO_DUMMY_TYPE;
+		tyinfo->dobj.dump = DUMP_COMPONENT_NONE;
+		return;
+	}
+
 	/* skip complex types, except for standalone composite types */
 	if (OidIsValid(tyinfo->typrelid) &&
 		tyinfo->typrelkind != RELKIND_COMPOSITE_TYPE)
@@ -2362,6 +2447,22 @@ selectDumpableObject(DumpableObject *dobj, Archive *fout)
 }
 
 /*
+ * Do we dump the row numbers of this table WITH ROWID?
+ *
+ * REFs to the rows of an object table contain them.  If the rows are loaded
+ * through the partition root, they can end up in another partition, which has
+ * numbers of its own, so they get new ones.
+ */
+static bool
+dumpRowNumbers(const DumpOptions *dopt, const TableInfo *tbinfo)
+{
+	return tbinfo->relhasrowid &&
+		tbinfo->relkind != RELKIND_FOREIGN_TABLE &&
+		!(tbinfo->ispartition &&
+		  (dopt->load_via_partition_root || forcePartitionRootLoad(tbinfo)));
+}
+
+/*
  *	Dump a table's contents for loading using the COPY command
  *	- this routine is called by the Archiver when it wants the table
  *	  to be dumped.
@@ -2384,6 +2485,7 @@ dumpTableData_copy(Archive *fout, const void *dcontext)
 	int			ret;
 	char	   *copybuf;
 	const char *column_list;
+	bool		row_numbers = dumpRowNumbers(fout->dopt, tbinfo);
 
 	pg_log_info("dumping contents of table \"%s.%s\"",
 				tbinfo->dobj.namespace->dobj.name, classname);
@@ -2398,11 +2500,12 @@ dumpTableData_copy(Archive *fout, const void *dcontext)
 
 	/*
 	 * Use COPY (SELECT ...) TO when dumping a foreign table's data, when a
-	 * filter condition was specified, and when in binary upgrade mode and
+	 * filter condition was specified, when we need the row numbers, and when in binary upgrade mode and
 	 * dumping an old pg_largeobject_metadata defined WITH OIDS.  For other
 	 * cases a simple COPY suffices.
 	 */
 	if (tdinfo->filtercond || tbinfo->relkind == RELKIND_FOREIGN_TABLE ||
+		row_numbers ||
 		(fout->dopt->binary_upgrade && fout->remoteVersion < 120000 &&
 		 tbinfo->dobj.catId.oid == LargeObjectMetadataRelationId))
 	{
@@ -2411,16 +2514,24 @@ dumpTableData_copy(Archive *fout, const void *dcontext)
 			set_restrict_relation_kind(fout, "view");
 
 		appendPQExpBufferStr(q, "COPY (SELECT ");
+		if (row_numbers)
+			appendPQExpBufferStr(q, "(rowid).rowno");
 		/* klugery to get rid of parens in column list */
 		if (strlen(column_list) > 2)
 		{
+			if (row_numbers)
+				appendPQExpBufferStr(q, ", ");
 			appendPQExpBufferStr(q, column_list + 1);
 			q->data[q->len - 1] = ' ';
 		}
+		else if (row_numbers)
+			appendPQExpBufferChar(q, ' ');
 		else
 			appendPQExpBufferStr(q, "* ");
 
-		appendPQExpBuffer(q, "FROM %s %s) TO stdout;",
+		/* unlike COPY of a table, a query includes the child tables */
+		appendPQExpBuffer(q, "FROM %s%s %s) TO stdout;",
+						  row_numbers ? "ONLY " : "",
 						  fmtQualifiedDumpable(tbinfo),
 						  tdinfo->filtercond ? tdinfo->filtercond : "");
 	}
@@ -2549,8 +2660,20 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 	PGresult   *res;
 	int			nfields,
 				i;
-	int			rows_per_statement = dopt->dump_inserts;
+	bool		row_numbers = dumpRowNumbers(dopt, tbinfo);
+	int			rows_per_statement = row_numbers ? 1 : dopt->dump_inserts;
 	int			rows_this_statement = 0;
+	PQExpBuffer rowidRelname = NULL;
+
+	if (row_numbers)
+	{
+		/*
+		 * Keep the trusted ROWID override inside the INSERT's FROM clause.
+		 * A separate SELECT must not leave restore state for a later command.
+		 */
+		rowidRelname = createPQExpBuffer();
+		appendStringLiteralAH(rowidRelname, fmtQualifiedDumpable(tbinfo), fout);
+	}
 
 	/* Temporary allows to access to foreign tables to dump data */
 	if (tbinfo->relkind == RELKIND_FOREIGN_TABLE)
@@ -2570,7 +2693,8 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 	{
 		if (tbinfo->attisdropped[i])
 			continue;
-		if (tbinfo->attgenerated[i] && dopt->column_inserts)
+		if (tbinfo->attgenerated[i] &&
+			(dopt->column_inserts || row_numbers))
 			continue;
 		if (nfields > 0)
 			appendPQExpBufferStr(q, ", ");
@@ -2581,8 +2705,14 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 		attgenerated[nfields] = tbinfo->attgenerated[i];
 		nfields++;
 	}
+	if (row_numbers)
+	{
+		if (nfields > 0)
+			appendPQExpBufferStr(q, ", ");
+		appendPQExpBufferStr(q, "(rowid).rowno AS __ivory_ref_rowno");
+	}
 	/* Servers before 9.4 will complain about zero-column SELECT */
-	if (nfields == 0)
+	if (nfields == 0 && !row_numbers)
 		appendPQExpBufferStr(q, "NULL");
 	appendPQExpBuffer(q, " FROM ONLY %s",
 					  fmtQualifiedDumpable(tbinfo));
@@ -2597,7 +2727,7 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 							  PGRES_TUPLES_OK);
 
 		/* cross-check field count, allowing for dummy NULL if any */
-		if (nfields != PQnfields(res) &&
+		if (nfields + (row_numbers ? 1 : 0) != PQnfields(res) &&
 			!(nfields == 0 && PQnfields(res) == 1))
 			pg_fatal("wrong number of fields retrieved from table \"%s\"",
 					 tbinfo->dobj.name);
@@ -2607,7 +2737,7 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 		 * possible in "insertStmt", which we can then just print for each
 		 * statement. If the table happens to have zero dumpable columns then
 		 * this will be a complete statement, otherwise it will end in
-		 * "VALUES" and be ready to have the row's column values printed.
+		 * "VALUES" (or "SELECT" for ROWID tables) ready for the column values.
 		 */
 		if (insertStmt == NULL)
 		{
@@ -2631,14 +2761,14 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 							  fmtQualifiedDumpable(targettab));
 
 			/* corner case for zero-column table */
-			if (nfields == 0)
+			if (nfields == 0 && !row_numbers)
 			{
 				appendPQExpBufferStr(insertStmt, "DEFAULT VALUES;\n");
 			}
 			else
 			{
 				/* append the list of column names if required */
-				if (dopt->column_inserts)
+				if (nfields > 0 && (dopt->column_inserts || row_numbers))
 				{
 					appendPQExpBufferChar(insertStmt, '(');
 					for (int field = 0; field < nfields; field++)
@@ -2654,7 +2784,8 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 				if (tbinfo->needs_override)
 					appendPQExpBufferStr(insertStmt, "OVERRIDING SYSTEM VALUE ");
 
-				appendPQExpBufferStr(insertStmt, "VALUES");
+				appendPQExpBufferStr(insertStmt,
+									 row_numbers ? "SELECT " : "VALUES");
 			}
 		}
 
@@ -2673,16 +2804,19 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 			 * given that using INSERTs is mostly only ever needed for
 			 * cross-database exports.
 			 */
-			if (nfields == 0)
+			if (nfields == 0 && !row_numbers)
 				continue;
 
-			/* Emit a row heading */
-			if (rows_per_statement == 1)
-				archputs(" (", fout);
-			else if (rows_this_statement > 0)
-				archputs(",\n\t(", fout);
-			else
-				archputs("\n\t(", fout);
+			/* SELECT does not use the VALUES row delimiters. */
+			if (!row_numbers)
+			{
+				if (rows_per_statement == 1)
+					archputs(" (", fout);
+				else if (rows_this_statement > 0)
+					archputs(",\n\t(", fout);
+				else
+					archputs("\n\t(", fout);
+			}
 
 			for (int field = 0; field < nfields; field++)
 			{
@@ -2755,7 +2889,18 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 			}
 
 			/* Terminate the row ... */
-			archputs(")", fout);
+			if (row_numbers)
+			{
+				const char *rowno = PQgetvalue(res, tuple, nfields);
+
+				/* a row that lost its number gets a new one */
+				if (strtoi64(rowno, NULL, 10) > 0)
+					archprintf(fout,
+							   " FROM sys.ora_set_next_rowid(%s::regclass, %s) WHERE true",
+							   rowidRelname->data, rowno);
+			}
+			else
+				archputs(")", fout);
 
 			/* ... and the statement, if the target no. of rows is reached */
 			if (++rows_this_statement >= rows_per_statement)
@@ -2794,6 +2939,8 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 	if (insertStmt != NULL)
 		destroyPQExpBuffer(insertStmt);
 	free(attgenerated);
+	if (rowidRelname != NULL)
+		destroyPQExpBuffer(rowidRelname);
 
 	/* Revert back the setting */
 	if (tbinfo->relkind == RELKIND_FOREIGN_TABLE)
@@ -2905,8 +3052,9 @@ dumpTableData(Archive *fout, const TableDataInfo *tdinfo)
 		/* must use 2 steps here 'cause fmtId is nonreentrant */
 		printfPQExpBuffer(copyBuf, "COPY %s ",
 						  copyFrom);
-		appendPQExpBuffer(copyBuf, "%s FROM stdin;\n",
-						  fmtCopyColumnList(tbinfo, clistBuf));
+		appendPQExpBuffer(copyBuf, "%s FROM stdin%s;\n",
+						  fmtCopyColumnList(tbinfo, clistBuf),
+						  dumpRowNumbers(dopt, tbinfo) ? " WITH (row_numbers)" : "");
 		copyStmt = copyBuf->data;
 	}
 	else
@@ -2924,6 +3072,7 @@ dumpTableData(Archive *fout, const TableDataInfo *tdinfo)
 	if (tdinfo->dobj.dump & DUMP_COMPONENT_DATA)
 	{
 		TocEntry   *te;
+		DumpId		deps[2] = {tbinfo->dobj.dumpId, tdinfo->rowidSeqDataId};
 
 		te = ArchiveEntry(fout, tdinfo->dobj.catId, tdinfo->dobj.dumpId,
 						  ARCHIVE_OPTS(.tag = tbinfo->dobj.name,
@@ -2933,8 +3082,8 @@ dumpTableData(Archive *fout, const TableDataInfo *tdinfo)
 									   .section = SECTION_DATA,
 									   .createStmt = tdDefn,
 									   .copyStmt = copyStmt,
-									   .deps = &(tbinfo->dobj.dumpId),
-									   .nDeps = 1,
+									   .deps = deps,
+									   .nDeps = deps[1] != InvalidDumpId ? 2 : 1,
 									   .dumpFn = dumpFn,
 									   .dumpArg = tdinfo));
 
@@ -3084,6 +3233,7 @@ makeTableDataInfo(DumpOptions *dopt, TableInfo *tbinfo)
 	tdinfo->dobj.namespace = tbinfo->dobj.namespace;
 	tdinfo->tdtable = tbinfo;
 	tdinfo->filtercond = NULL;	/* might get set later */
+	tdinfo->rowidSeqDataId = InvalidDumpId; /* ditto */
 	addObjectDependency(&tdinfo->dobj, tbinfo->dobj.dumpId);
 
 	/* A TableDataInfo contains data, of course */
@@ -3216,6 +3366,37 @@ buildMatViewRefreshDependencies(Archive *fout)
 	PQclear(res);
 
 	destroyPQExpBuffer(query);
+}
+
+/*
+ * getTableDataRowIdSequences -
+ *	  set the sequence of row numbers before the data of its table is loaded
+ *
+ * Rows that are loaded without a number take one from the sequence, and that
+ * must not be the number of another row in the dump.
+ */
+static void
+getTableDataRowIdSequences(TableInfo *tblinfo, int numTables)
+{
+	for (int i = 0; i < numTables; i++)
+	{
+		TableInfo  *owning_tab;
+
+		if (tblinfo[i].relkind != RELKIND_SEQUENCE ||
+			!tblinfo[i].relhasrowid ||
+			tblinfo[i].dataObj == NULL ||
+			!OidIsValid(tblinfo[i].owning_tab))
+			continue;
+		owning_tab = findTableByOid(tblinfo[i].owning_tab);
+		if (owning_tab != NULL && owning_tab->dataObj != NULL)
+		{
+			DumpId		dataId = tblinfo[i].dataObj->dobj.dumpId;
+
+			addObjectDependency(&owning_tab->dataObj->dobj, dataId);
+			/* for parallel restore */
+			owning_tab->dataObj->rowidSeqDataId = dataId;
+		}
+	}
 }
 
 /*
@@ -3868,6 +4049,67 @@ dumpStdStrings(Archive *AH)
 							  .createStmt = qry->data));
 
 	destroyPQExpBuffer(qry);
+}
+
+/*
+ * dumpOracleMode: put the settings of an Oracle-mode cluster into the archive
+ */
+static void
+dumpOracleMode(Archive *AH)
+{
+	if (AH->oraclemode == NULL)
+		return;
+
+	ArchiveEntry(AH, nilCatalogId, createDumpId(),
+				 ARCHIVE_OPTS(.tag = "ORACLEMODE",
+							  .description = "ORACLEMODE",
+							  .section = SECTION_PRE_DATA,
+							  .createStmt = AH->oraclemode));
+}
+
+/*
+ * dumpNlsFormats: put the formats of Oracle's datetime types into the archive
+ *
+ * Archives made by older versions don't have this entry.  Their values are in
+ * the formats that were the default in the source database, so pg_restore must
+ * leave the settings alone then.
+ */
+static void
+dumpNlsFormats(Archive *AH)
+{
+	if (AH->nlsformats == NULL)
+		return;
+
+	ArchiveEntry(AH, nilCatalogId, createDumpId(),
+				 ARCHIVE_OPTS(.tag = "NLSFORMATS",
+							  .description = "NLSFORMATS",
+							  .section = SECTION_PRE_DATA,
+							  .createStmt = AH->nlsformats));
+}
+
+/*
+ * addStatementSlash: terminate a statement that contains PL/iSQL code
+ *
+ * In Oracle mode, psql finds the end of such a statement by a line with a
+ * slash.  The server doesn't know that slash, so it must not get into an
+ * archive, which pg_restore may send to the server.  Mark the entry instead;
+ * if pg_restore writes a script, it adds the slash at the end of the entry.
+ */
+static void
+addStatementSlash(Archive *fout, PQExpBuffer q)
+{
+	if (db_mode != DB_ORACLE)
+		return;
+
+	if (((ArchiveHandle *) fout)->format == archNull)
+		appendPQExpBufferStr(q, "/\n");
+	else if (strncmp(q->data, PLISQL_DEFN_MARK, strlen(PLISQL_DEFN_MARK)) != 0)
+	{
+		char	   *stmt = pg_strdup(q->data);
+
+		printfPQExpBuffer(q, "%s%s", PLISQL_DEFN_MARK, stmt);
+		pg_free(stmt);
+	}
 }
 
 /*
@@ -5954,7 +6196,6 @@ binary_upgrade_set_pg_class_oids(Archive *fout,
 {
 	BinaryUpgradeClassOidItem key = {0};
 	BinaryUpgradeClassOidItem *entry;
-
 	Assert(binaryUpgradeClassOids);
 
 	/*
@@ -6029,6 +6270,121 @@ binary_upgrade_set_pg_class_oids(Archive *fout,
 	}
 
 	appendPQExpBufferChar(upgrade_buffer, '\n');
+}
+
+/*
+ * Preserve the OIDs of the REF domain that CREATE TYPE ... AS OBJECT makes
+ * along with the type.
+ */
+static void
+binary_upgrade_set_ref_type_oids(Archive *fout, PQExpBuffer upgrade_buffer,
+								 Oid pg_type_oid)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+
+	appendPQExpBuffer(query,
+					  "SELECT oid, typarray FROM pg_catalog.pg_type "
+					  "WHERE typrefbase = '%u'::pg_catalog.oid",
+					  pg_type_oid);
+	res = ExecuteSqlQueryForSingleRow(fout, query->data);
+
+	appendPQExpBufferStr(upgrade_buffer,
+						 "\n-- For binary upgrade, must preserve pg_type oids of the REF type\n");
+	appendPQExpBuffer(upgrade_buffer,
+					  "SELECT pg_catalog.binary_upgrade_set_next_ref_pg_type_oids('%s'::pg_catalog.oid, '%s'::pg_catalog.oid);\n\n",
+					  PQgetvalue(res, 0, 0), PQgetvalue(res, 0, 1));
+
+	PQclear(res);
+	destroyPQExpBuffer(query);
+}
+
+/*
+ * Preserve the OID, relfilenumber and name of the sequence that CREATE TABLE
+ * ... WITH ROWID makes along with the table.  The command to restore the name
+ * goes to after_buffer, whose commands run after the CREATE TABLE.
+ */
+static void
+binary_upgrade_set_rowid_seq_oids(Archive *fout, PQExpBuffer upgrade_buffer,
+								  PQExpBuffer after_buffer,
+								  const TableInfo *tbinfo)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+
+	appendPQExpBuffer(query,
+					  "SELECT s.oid, pg_catalog.pg_relation_filenode(s.oid), s.relname "
+					  "FROM pg_catalog.pg_depend d "
+					  "JOIN pg_catalog.pg_class s ON s.oid = d.objid "
+					  "WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass "
+					  "AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass "
+					  "AND d.refobjid = '%u'::pg_catalog.oid "
+					  "AND s.relkind = 'S' AND s.relhasrowid",
+					  tbinfo->dobj.catId.oid);
+	res = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
+
+	/* CREATE TABLE AS didn't make the sequence in older versions */
+	if (PQntuples(res) != 1)
+		pg_fatal("table \"%s.%s\" has no sequence for the row numbers of its ROWIDs.  "
+				 "Use ALTER TABLE ... SET WITHOUT ROWID and then ALTER TABLE ... SET WITH ROWID to number the rows.",
+				 tbinfo->dobj.namespace->dobj.name, tbinfo->dobj.name);
+
+	appendPQExpBufferStr(upgrade_buffer,
+						 "\n-- For binary upgrade, must preserve pg_class oid of the ROWID sequence\n");
+	appendPQExpBuffer(upgrade_buffer,
+					  "SELECT pg_catalog.binary_upgrade_set_next_rowid_seq_pg_class_oids('%s'::pg_catalog.oid, '%s'::pg_catalog.oid);\n",
+					  PQgetvalue(res, 0, 0), PQgetvalue(res, 0, 1));
+
+	appendPQExpBufferStr(after_buffer,
+						 "\n-- For binary upgrade, must preserve the name of the ROWID sequence\n");
+	appendPQExpBufferStr(after_buffer,
+						 "UPDATE pg_catalog.pg_class SET relname = ");
+	appendStringLiteralAH(after_buffer, PQgetvalue(res, 0, 2), fout);
+	appendPQExpBuffer(after_buffer, " WHERE oid = '%s'::pg_catalog.oid;\n",
+					  PQgetvalue(res, 0, 0));
+
+	PQclear(res);
+	destroyPQExpBuffer(query);
+}
+
+/*
+ * CREATE TABLE ... WITH ROWID makes an index, which depends on the table as a
+ * whole; this is how later dumps recognize it.  In a binary upgrade it is made
+ * by a command of its own, so that dependency has to be added.
+ */
+static void
+binary_upgrade_mark_rowid_index(Archive *fout, PQExpBuffer upgrade_buffer,
+								const IndxInfo *indxinfo)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+
+	appendPQExpBuffer(query,
+					  "SELECT 1 FROM pg_catalog.pg_depend "
+					  "WHERE classid = 'pg_catalog.pg_class'::pg_catalog.regclass "
+					  "AND objid = '%u'::pg_catalog.oid AND objsubid = 0 "
+					  "AND refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass "
+					  "AND refobjid = '%u'::pg_catalog.oid AND refobjsubid = 0 "
+					  "AND deptype = 'a'",
+					  indxinfo->dobj.catId.oid,
+					  indxinfo->indextable->dobj.catId.oid);
+	res = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
+
+	if (PQntuples(res) > 0)
+	{
+		appendPQExpBufferStr(upgrade_buffer,
+							 "\n-- For binary upgrade, mark the index made by WITH ROWID\n");
+		appendPQExpBuffer(upgrade_buffer,
+						  "INSERT INTO pg_catalog.pg_depend "
+						  "(classid, objid, objsubid, refclassid, refobjid, refobjsubid, deptype)\n"
+						  "VALUES ('pg_catalog.pg_class'::pg_catalog.regclass, '%u', 0, "
+						  "'pg_catalog.pg_class'::pg_catalog.regclass, '%u', 0, 'a');\n",
+						  indxinfo->dobj.catId.oid,
+						  indxinfo->indextable->dobj.catId.oid);
+	}
+
+	PQclear(res);
+	destroyPQExpBuffer(query);
 }
 
 /*
@@ -6313,6 +6669,46 @@ cleanup:
 	return extinfo;
 }
 
+/* Probe the catalog, since a same-version PostgreSQL server lacks this field. */
+static bool
+hasOracleTypeColumn(Archive *fout, const char *column)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	bool		result;
+
+	appendPQExpBuffer(query,
+					  "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute "
+					  "WHERE attrelid = 'pg_catalog.pg_type'::pg_catalog.regclass "
+					  "AND attname = '%s' AND NOT attisdropped)", column);
+	res = ExecuteSqlQueryForSingleRow(fout, query->data);
+	result = PQgetvalue(res, 0, 0)[0] == 't';
+	PQclear(res);
+	destroyPQExpBuffer(query);
+	return result;
+}
+
+static bool
+hasOracleRefTypeCatalog(Archive *fout)
+{
+	static int	result = -1;
+
+	if (result < 0)
+		result = hasOracleTypeColumn(fout, "typrefbase");
+	return result != 0;
+}
+
+/* Does the server know CREATE TYPE ... AS TABLE OF and AS VARRAY? */
+static bool
+hasOracleCollectionTypes(Archive *fout)
+{
+	static int	result = -1;
+
+	if (result < 0)
+		result = hasOracleTypeColumn(fout, "typcollkind");
+	return result != 0;
+}
+
 /*
  * getTypes:
  *	  get information about all types in the system catalogs
@@ -6341,6 +6737,9 @@ getTypes(Archive *fout)
 	int			i_typrelkind;
 	int			i_typtype;
 	int			i_typisdefined;
+	int			i_typisobject;
+	int			i_typrefbase;
+	int			i_typcollkind;
 	int			i_isarray;
 	int			i_typarray;
 
@@ -6361,12 +6760,40 @@ getTypes(Archive *fout)
 	 */
 	appendPQExpBufferStr(query, "SELECT tableoid, oid, typname, "
 						 "typnamespace, typacl, "
-						 "acldefault('T', typowner) AS acldefault, "
 						 "typowner, "
 						 "typelem, typrelid, typarray, "
 						 "CASE WHEN typrelid = 0 THEN ' '::\"char\" "
 						 "ELSE (SELECT relkind FROM pg_class WHERE oid = typrelid) END AS typrelkind, "
-						 "typtype, typisdefined, "
+						 "typtype, typisdefined, ");
+
+	/*
+	 * Object types are not for PUBLIC by default.  That was different up to
+	 * catalog version 202701023, when their methods did not run as the owner
+	 * yet.  There, PUBLIC is in the ACL as soon as anybody else has got a
+	 * grant.  With the old default as the baseline, only the grants to others
+	 * are dumped, so that nobody gets the rights of the owner unnoticed.
+	 */
+	if (fout->remoteVersion >= 190000)
+		appendPQExpBuffer(query, "typisobject, "
+						  "CASE WHEN %s typisobject AND "
+						  "(SELECT catalog_version_no FROM pg_control_system()) > 202701023 "
+						  "THEN ARRAY[makeaclitem(typowner, typowner, 'USAGE', false)] "
+						  "ELSE acldefault('T', typowner) END AS acldefault, ",
+						  hasOracleCollectionTypes(fout) ?
+						  "typcollkind <> 'n' OR" : "");
+	else
+		appendPQExpBufferStr(query, "false AS typisobject, "
+							 "acldefault('T', typowner) AS acldefault, ");
+	if (hasOracleRefTypeCatalog(fout))
+		appendPQExpBufferStr(query, "typrefbase, ");
+	else
+		appendPQExpBufferStr(query, "0::oid AS typrefbase, ");
+	if (hasOracleCollectionTypes(fout))
+		appendPQExpBufferStr(query, "typcollkind, ");
+	else
+		appendPQExpBufferStr(query, "'n' AS typcollkind, ");
+
+	appendPQExpBufferStr(query,
 						 "typname[0] = '_' AND typelem != 0 AND "
 						 "(SELECT typarray FROM pg_type te WHERE oid = pg_type.typelem) = oid AS isarray "
 						 "FROM pg_type");
@@ -6389,6 +6816,9 @@ getTypes(Archive *fout)
 	i_typrelkind = PQfnumber(res, "typrelkind");
 	i_typtype = PQfnumber(res, "typtype");
 	i_typisdefined = PQfnumber(res, "typisdefined");
+	i_typisobject = PQfnumber(res, "typisobject");
+	i_typrefbase = PQfnumber(res, "typrefbase");
+	i_typcollkind = PQfnumber(res, "typcollkind");
 	i_isarray = PQfnumber(res, "isarray");
 	i_typarray = PQfnumber(res, "typarray");
 
@@ -6411,6 +6841,10 @@ getTypes(Archive *fout)
 		tyinfo[i].typrelid = atooid(PQgetvalue(res, i, i_typrelid));
 		tyinfo[i].typrelkind = *PQgetvalue(res, i, i_typrelkind);
 		tyinfo[i].typtype = *PQgetvalue(res, i, i_typtype);
+		tyinfo[i].isObject =
+			strcmp(PQgetvalue(res, i, i_typisobject), "t") == 0;
+		tyinfo[i].refBaseOid = atooid(PQgetvalue(res, i, i_typrefbase));
+		tyinfo[i].collkind = *PQgetvalue(res, i, i_typcollkind);
 		tyinfo[i].shellType = NULL;
 
 		if (strcmp(PQgetvalue(res, i, i_typisdefined), "t") == 0)
@@ -6438,13 +6872,15 @@ getTypes(Archive *fout)
 			tyinfo[i].dobj.components |= DUMP_COMPONENT_ACL;
 
 		/*
-		 * If it's a domain, fetch info about its constraints, if any
+		 * If it's a domain, fetch info about its constraints, if any.  Those
+		 * of an Oracle collection type are part of its definition.
 		 */
 		tyinfo[i].nDomChecks = 0;
 		tyinfo[i].domChecks = NULL;
 		tyinfo[i].notnull = NULL;
 		if ((tyinfo[i].dobj.dump & DUMP_COMPONENT_DEFINITION) &&
-			tyinfo[i].typtype == TYPTYPE_DOMAIN)
+			tyinfo[i].typtype == TYPTYPE_DOMAIN &&
+			tyinfo[i].collkind == TYPCOLL_NONE)
 			getDomainConstraints(fout, &(tyinfo[i]));
 
 		/*
@@ -7217,7 +7653,336 @@ getFuncs(Archive *fout)
 }
 
 /*
- * getRelationStatistics
+ * Does the server have packages?  PostgreSQL, from which pg_upgrade can
+ * upgrade, has no such catalog.
+ */
+static bool
+hasPackageCatalog(Archive *fout)
+{
+	static int	result = -1;
+
+	if (result < 0)
+	{
+		PGresult   *res;
+
+		res = ExecuteSqlQuery(fout,
+							  "SELECT 1 FROM pg_catalog.pg_class "
+							  "WHERE relname = 'pg_package' "
+							  "AND relnamespace = 'pg_catalog'::regnamespace",
+							  PGRES_TUPLES_OK);
+		result = PQntuples(res) > 0;
+		PQclear(res);
+	}
+
+	return result;
+}
+
+/*
+ * getPackages:
+ *	  get information about all user-defined packages
+ *
+ * *numPkgs is set to the number of packages read in
+ */
+PkgInfo *
+getPackages(Archive *fout, int *numPkgs)
+{
+	PGresult   *res;
+	int			ntups;
+	int			i;
+	PQExpBuffer query;
+	PkgInfo    *pkginfo;
+	int			i_tableoid;
+	int			i_oid;
+	int			i_pkgname;
+	int			i_pkgnamespace;
+	int			i_pkgowner;
+	int			i_pkgacl;
+	int			i_acldefault;
+
+	*numPkgs = 0;
+	if (!hasPackageCatalog(fout))
+		return NULL;
+
+	/* The package behind an object type belongs to the type */
+	query = createPQExpBuffer();
+	appendPQExpBufferStr(query,
+						 "SELECT tableoid, oid, pkgname, pkgnamespace, "
+						 "pkgowner, pkgacl, "
+						 "acldefault('P', pkgowner) AS acldefault "
+						 "FROM pg_package "
+						 "WHERE pkgnamespace != 'pg_catalog'::regnamespace");
+	if (fout->remoteVersion >= 190000)
+		appendPQExpBufferStr(query, " AND pkgtypeoid = 0");
+	res = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
+
+	ntups = PQntuples(res);
+	*numPkgs = ntups;
+	pkginfo = pg_malloc0_array(PkgInfo, ntups);
+
+	i_tableoid = PQfnumber(res, "tableoid");
+	i_oid = PQfnumber(res, "oid");
+	i_pkgname = PQfnumber(res, "pkgname");
+	i_pkgnamespace = PQfnumber(res, "pkgnamespace");
+	i_pkgowner = PQfnumber(res, "pkgowner");
+	i_pkgacl = PQfnumber(res, "pkgacl");
+	i_acldefault = PQfnumber(res, "acldefault");
+
+	for (i = 0; i < ntups; i++)
+	{
+		pkginfo[i].dobj.objType = DO_PACKAGE;
+		pkginfo[i].dobj.catId.tableoid = atooid(PQgetvalue(res, i, i_tableoid));
+		pkginfo[i].dobj.catId.oid = atooid(PQgetvalue(res, i, i_oid));
+		AssignDumpId(&pkginfo[i].dobj);
+		pkginfo[i].dobj.name = pg_strdup(PQgetvalue(res, i, i_pkgname));
+		pkginfo[i].dobj.namespace =
+			findNamespace(atooid(PQgetvalue(res, i, i_pkgnamespace)));
+		pkginfo[i].dacl.acl = pg_strdup(PQgetvalue(res, i, i_pkgacl));
+		pkginfo[i].dacl.acldefault = pg_strdup(PQgetvalue(res, i, i_acldefault));
+		pkginfo[i].dacl.privtype = 0;
+		pkginfo[i].dacl.initprivs = NULL;
+		pkginfo[i].rolname = getRoleName(PQgetvalue(res, i, i_pkgowner));
+
+		/* Decide whether we want to dump it */
+		selectDumpableObject(&(pkginfo[i].dobj), fout);
+
+		/* Mark whether package has an ACL */
+		if (!PQgetisnull(res, i, i_pkgacl))
+			pkginfo[i].dobj.components |= DUMP_COMPONENT_ACL;
+	}
+
+	PQclear(res);
+	destroyPQExpBuffer(query);
+	return pkginfo;
+}
+
+/*
+ * getPackageBodies
+ *	  get information about the bodies of packages and object types
+ *
+ * They are objects of their own in the dump, because unlike the specification
+ * a body is not needed to create anything else, but can refer to anything.
+ * So we can avoid circular dependencies.
+ */
+void
+getPackageBodies(Archive *fout)
+{
+	PGresult   *res;
+	PQExpBuffer query;
+	PkgBodyInfo *bodyinfo;
+	CatalogId	pkgId;
+	int			ntups;
+	int			nbodies = 0;
+	int			i;
+	int			i_pkgtableoid;
+	int			i_pkgoid;
+	int			i_pkgtypeoid;
+	int			i_tableoid;
+	int			i_oid;
+
+	if (!hasPackageCatalog(fout))
+		return;
+
+	query = createPQExpBuffer();
+	appendPQExpBuffer(query,
+					  "SELECT p.tableoid AS pkgtableoid, p.oid AS pkgoid, "
+					  "%s AS pkgtypeoid, b.tableoid, b.oid "
+					  "FROM pg_package p "
+					  "LEFT JOIN pg_package_body b ON b.pkgoid = p.oid "
+					  "ORDER BY p.oid",
+					  fout->remoteVersion >= 190000 ? "p.pkgtypeoid" : "0");
+	res = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
+
+	ntups = PQntuples(res);
+	bodyinfo = pg_malloc0_array(PkgBodyInfo, ntups);
+
+	i_pkgtableoid = PQfnumber(res, "pkgtableoid");
+	i_pkgoid = PQfnumber(res, "pkgoid");
+	i_pkgtypeoid = PQfnumber(res, "pkgtypeoid");
+	i_tableoid = PQfnumber(res, "tableoid");
+	i_oid = PQfnumber(res, "oid");
+
+	for (i = 0; i < ntups; i++)
+	{
+		Oid			pkgtypeoid = atooid(PQgetvalue(res, i, i_pkgtypeoid));
+		DumpableObject *parent;
+		const char *rolname;
+		PkgBodyInfo *body;
+
+		pkgId.tableoid = atooid(PQgetvalue(res, i, i_pkgtableoid));
+		pkgId.oid = atooid(PQgetvalue(res, i, i_pkgoid));
+
+		if (OidIsValid(pkgtypeoid))
+		{
+			TypeInfo   *type = findTypeByOid(pkgtypeoid);
+
+			if (type == NULL)
+				continue;
+			parent = &type->dobj;
+			rolname = type->rolname;
+
+			/* what depends on the package behind a type needs the type */
+			recordAdditionalCatalogID(pkgId, parent);
+		}
+		else
+		{
+			parent = findObjectByCatalogId(pkgId);
+			if (parent == NULL)
+				continue;
+			rolname = ((PkgInfo *) parent)->rolname;
+		}
+
+		if (PQgetisnull(res, i, i_oid))
+			continue;			/* there is no body */
+
+		body = &bodyinfo[nbodies++];
+		body->dobj.objType = DO_PACKAGE_BODY;
+		body->dobj.catId.tableoid = atooid(PQgetvalue(res, i, i_tableoid));
+		body->dobj.catId.oid = atooid(PQgetvalue(res, i, i_oid));
+		AssignDumpId(&body->dobj);
+		body->dobj.name = parent->name;
+		body->dobj.namespace = parent->namespace;
+		body->parent = parent;
+		body->rolname = rolname;
+
+		/* Dump it if and only if the specification is dumped */
+		body->dobj.dump = parent->dump & DUMP_COMPONENT_DEFINITION;
+		addObjectDependency(&body->dobj, parent->dumpId);
+	}
+
+	PQclear(res);
+	destroyPQExpBuffer(query);
+}
+
+/*
+ * getSynonyms:
+ *	  read all synonyms in the system catalogs
+ */
+void
+getSynonyms(Archive *fout)
+{
+	PGresult   *res;
+	int			ntups;
+	SynonymInfo *syninfo;
+	int			i_tableoid;
+	int			i_oid;
+	int			i_synname;
+	int			i_synnamespace;
+	int			i_synowner;
+	int			i_synobjschema;
+	int			i_synobjname;
+
+	/* As for packages, the source database may not have the catalog. */
+	res = ExecuteSqlQuery(fout,
+						  "SELECT 1 FROM pg_catalog.pg_class c "
+						  "JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid "
+						  "WHERE n.nspname = 'pg_catalog' AND c.relname = 'pg_synonym'",
+						  PGRES_TUPLES_OK);
+	ntups = PQntuples(res);
+	PQclear(res);
+	if (ntups == 0)
+		return;
+
+	res = ExecuteSqlQuery(fout,
+						  "SELECT tableoid, oid, synname, synnamespace, "
+						  "synowner, synobjschema, synobjname "
+						  "FROM pg_catalog.pg_synonym",
+						  PGRES_TUPLES_OK);
+	ntups = PQntuples(res);
+	syninfo = pg_malloc0_array(SynonymInfo, ntups);
+
+	i_tableoid = PQfnumber(res, "tableoid");
+	i_oid = PQfnumber(res, "oid");
+	i_synname = PQfnumber(res, "synname");
+	i_synnamespace = PQfnumber(res, "synnamespace");
+	i_synowner = PQfnumber(res, "synowner");
+	i_synobjschema = PQfnumber(res, "synobjschema");
+	i_synobjname = PQfnumber(res, "synobjname");
+
+	for (int i = 0; i < ntups; i++)
+	{
+		Oid			nspoid = atooid(PQgetvalue(res, i, i_synnamespace));
+
+		syninfo[i].dobj.objType = DO_SYNONYM;
+		syninfo[i].dobj.catId.tableoid = atooid(PQgetvalue(res, i, i_tableoid));
+		syninfo[i].dobj.catId.oid = atooid(PQgetvalue(res, i, i_oid));
+		AssignDumpId(&syninfo[i].dobj);
+		syninfo[i].dobj.name = pg_strdup(PQgetvalue(res, i, i_synname));
+		syninfo[i].dobj.namespace =
+			OidIsValid(nspoid) ? findNamespace(nspoid) : NULL;
+		syninfo[i].rolname = getRoleName(PQgetvalue(res, i, i_synowner));
+		syninfo[i].objschema = pg_strdup(PQgetvalue(res, i, i_synobjschema));
+		syninfo[i].objname = pg_strdup(PQgetvalue(res, i, i_synobjname));
+
+		/* Decide whether we want to dump it */
+		selectDumpableObject(&(syninfo[i].dobj), fout);
+	}
+
+	PQclear(res);
+}
+
+
+/*
+ * getContexts:
+ *	  read all application contexts in the system catalogs
+ */
+void
+getContexts(Archive *fout)
+{
+	PGresult   *res;
+	int			ntups;
+	ContextInfo *ctxinfo;
+	int			i_tableoid;
+	int			i_oid;
+	int			i_ctxname;
+	int			i_ctxowner;
+	int			i_ctxschema;
+	int			i_ctxpackage;
+
+	/* The catalog does not exist in all versions */
+	res = ExecuteSqlQuery(fout,
+						  "SELECT 1 FROM pg_catalog.pg_class c "
+						  "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+						  "WHERE n.nspname = 'pg_catalog' AND c.relname = 'pg_context'",
+						  PGRES_TUPLES_OK);
+	ntups = PQntuples(res);
+	PQclear(res);
+	if (ntups == 0)
+		return;
+
+	res = ExecuteSqlQuery(fout,
+						  "SELECT tableoid, oid, ctxname, ctxowner, "
+						  "ctxschema, ctxpackage "
+						  "FROM pg_catalog.pg_context",
+						  PGRES_TUPLES_OK);
+	ntups = PQntuples(res);
+	ctxinfo = pg_malloc0_array(ContextInfo, ntups);
+
+	i_tableoid = PQfnumber(res, "tableoid");
+	i_oid = PQfnumber(res, "oid");
+	i_ctxname = PQfnumber(res, "ctxname");
+	i_ctxowner = PQfnumber(res, "ctxowner");
+	i_ctxschema = PQfnumber(res, "ctxschema");
+	i_ctxpackage = PQfnumber(res, "ctxpackage");
+
+	for (int i = 0; i < ntups; i++)
+	{
+		ctxinfo[i].dobj.objType = DO_CONTEXT;
+		ctxinfo[i].dobj.catId.tableoid = atooid(PQgetvalue(res, i, i_tableoid));
+		ctxinfo[i].dobj.catId.oid = atooid(PQgetvalue(res, i, i_oid));
+		AssignDumpId(&ctxinfo[i].dobj);
+		ctxinfo[i].dobj.name = pg_strdup(PQgetvalue(res, i, i_ctxname));
+		ctxinfo[i].rolname = getRoleName(PQgetvalue(res, i, i_ctxowner));
+		ctxinfo[i].pkgschema = pg_strdup(PQgetvalue(res, i, i_ctxschema));
+		ctxinfo[i].pkgname = pg_strdup(PQgetvalue(res, i, i_ctxpackage));
+
+		/* Decide whether we want to dump it */
+		selectDumpableObject(&(ctxinfo[i].dobj), fout);
+	}
+
+	PQclear(res);
+}
+
+ /* getRelationStatistics
  *    register the statistics object as a dependent of the relation.
  *
  * reltuples is passed as a string to avoid complexities in converting from/to
@@ -7329,6 +8094,8 @@ getTables(Archive *fout, int *numTables)
 	int			i_owning_col;
 	int			i_reltablespace;
 	int			i_relhasoids;
+	int			i_relhasrowid;
+	int			i_forceview_case;
 	int			i_relhastriggers;
 	int			i_relpersistence;
 	int			i_relispopulated;
@@ -7342,6 +8109,7 @@ getTables(Archive *fout, int *numTables)
 	int			i_toastminmxid;
 	int			i_reloptions;
 	int			i_checkoption;
+	int			i_read_only_view;
 	int			i_toastreloptions;
 	int			i_reloftype;
 	int			i_foreignserver;
@@ -7398,6 +8166,52 @@ getTables(Archive *fout, int *numTables)
 						 "d.refobjsubid AS owning_col, "
 						 "tsp.spcname AS reltablespace, ");
 
+	/*
+	 * Check if relhasrowid column exists. This column is IvorySQL-specific
+	 * for Oracle ROWID compatibility, and doesn't exist in native PostgreSQL.
+	 * We need to check at runtime rather than relying on remoteVersion because
+	 * when upgrading from PostgreSQL to IvorySQL, the source database is
+	 * PostgreSQL which may have the same version number but lacks this column.
+	 */
+	{
+		PGresult   *res_rowid;
+		bool		relhasrowid_exists = false;
+
+		res_rowid = ExecuteSqlQuery(fout,
+							  "SELECT 1 FROM pg_catalog.pg_attribute "
+							  "WHERE attrelid = 'pg_class'::regclass "
+							  "AND attname = 'relhasrowid' "
+							  "AND attnum > 0 LIMIT 1",
+							  PGRES_TUPLES_OK);
+		relhasrowid_exists = (PQntuples(res_rowid) > 0);
+		PQclear(res_rowid);
+
+		if (relhasrowid_exists)
+			appendPQExpBufferStr(query, "c.relhasrowid, ");
+		else
+			appendPQExpBufferStr(query, "false AS relhasrowid, ");
+	}
+
+	/* Older IvorySQL and PostgreSQL servers may not have this catalog. */
+	{
+		PGresult   *res_force;
+		bool		has_force_views;
+
+		res_force = ExecuteSqlQueryForSingleRow(fout,
+			"SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
+			"JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+			"WHERE n.nspname = 'pg_catalog' AND c.relname = 'pg_force_view')");
+		has_force_views = strcmp(PQgetvalue(res_force, 0, 0), "t") == 0;
+		PQclear(res_force);
+
+		if (has_force_views)
+			appendPQExpBufferStr(query,
+				"(SELECT ident_case FROM pg_catalog.pg_force_view "
+				"WHERE fvoid = c.oid) AS forceview_case, ");
+		else
+			appendPQExpBufferStr(query, "NULL AS forceview_case, ");
+	}
+
 	if (fout->remoteVersion >= 120000)
 		appendPQExpBufferStr(query,
 							 "false AS relhasoids, ");
@@ -7436,12 +8250,17 @@ getTables(Archive *fout, int *numTables)
 
 	if (fout->remoteVersion >= 90300)
 		appendPQExpBufferStr(query,
-							 "array_remove(array_remove(c.reloptions,'check_option=local'),'check_option=cascaded') AS reloptions, "
+							 "array_remove(array_remove("
+							 "  ARRAY(SELECT opt FROM unnest(c.reloptions) opt WHERE opt !~ '^read_only='),"
+							 "  'check_option=local'), 'check_option=cascaded') AS reloptions, "
 							 "CASE WHEN 'check_option=local' = ANY (c.reloptions) THEN 'LOCAL'::text "
-							 "WHEN 'check_option=cascaded' = ANY (c.reloptions) THEN 'CASCADED'::text ELSE NULL END AS checkoption, ");
+							 "WHEN 'check_option=cascaded' = ANY (c.reloptions) THEN 'CASCADED'::text ELSE NULL END AS checkoption, "
+							 "coalesce((SELECT option_value::boolean"
+							 "  FROM pg_catalog.pg_options_to_table(c.reloptions)"
+							 "  WHERE option_name = 'read_only'), false) AS read_only_view, ");
 	else
 		appendPQExpBufferStr(query,
-							 "c.reloptions, NULL AS checkoption, ");
+							 "c.reloptions, NULL AS checkoption, false AS read_only_view, ");
 
 	if (fout->remoteVersion >= 90600)
 		appendPQExpBufferStr(query,
@@ -7553,6 +8372,8 @@ getTables(Archive *fout, int *numTables)
 	i_owning_col = PQfnumber(res, "owning_col");
 	i_reltablespace = PQfnumber(res, "reltablespace");
 	i_relhasoids = PQfnumber(res, "relhasoids");
+	i_relhasrowid = PQfnumber(res, "relhasrowid");
+	i_forceview_case = PQfnumber(res, "forceview_case");
 	i_relhastriggers = PQfnumber(res, "relhastriggers");
 	i_relpersistence = PQfnumber(res, "relpersistence");
 	i_relispopulated = PQfnumber(res, "relispopulated");
@@ -7566,6 +8387,7 @@ getTables(Archive *fout, int *numTables)
 	i_toastminmxid = PQfnumber(res, "tminmxid");
 	i_reloptions = PQfnumber(res, "reloptions");
 	i_checkoption = PQfnumber(res, "checkoption");
+	i_read_only_view = PQfnumber(res, "read_only_view");
 	i_toastreloptions = PQfnumber(res, "toast_reloptions");
 	i_reloftype = PQfnumber(res, "reloftype");
 	i_foreignserver = PQfnumber(res, "foreignserver");
@@ -7613,6 +8435,8 @@ getTables(Archive *fout, int *numTables)
 		tblinfo[i].rolname = getRoleName(PQgetvalue(res, i, i_relowner));
 		tblinfo[i].ncheck = atoi(PQgetvalue(res, i, i_relchecks));
 		tblinfo[i].hasindex = (strcmp(PQgetvalue(res, i, i_relhasindex), "t") == 0);
+		tblinfo[i].relhasrowid = (strcmp(PQgetvalue(res, i, i_relhasrowid), "t") == 0);
+		tblinfo[i].forceview_case = *PQgetvalue(res, i, i_forceview_case);
 		tblinfo[i].hasrules = (strcmp(PQgetvalue(res, i, i_relhasrules), "t") == 0);
 		tblinfo[i].relpages = atoi(PQgetvalue(res, i, i_relpages));
 		if (PQgetisnull(res, i, i_toastpages))
@@ -7647,6 +8471,8 @@ getTables(Archive *fout, int *numTables)
 			tblinfo[i].checkoption = NULL;
 		else
 			tblinfo[i].checkoption = pg_strdup(PQgetvalue(res, i, i_checkoption));
+		tblinfo[i].readOnly = (i_read_only_view >= 0 &&
+							   strcmp(PQgetvalue(res, i, i_read_only_view), "t") == 0);
 		tblinfo[i].toast_reloptions = pg_strdup(PQgetvalue(res, i, i_toastreloptions));
 		tblinfo[i].reloftype = atooid(PQgetvalue(res, i, i_reloftype));
 		tblinfo[i].foreign_server = atooid(PQgetvalue(res, i, i_foreignserver));
@@ -7654,7 +8480,9 @@ getTables(Archive *fout, int *numTables)
 			tblinfo[i].amname = NULL;
 		else
 			tblinfo[i].amname = pg_strdup(PQgetvalue(res, i, i_amname));
-		tblinfo[i].is_identity_sequence = (strcmp(PQgetvalue(res, i, i_is_identity_sequence), "t") == 0);
+		/* the sequence of the row numbers also has an internal dependency */
+		tblinfo[i].is_identity_sequence = (strcmp(PQgetvalue(res, i, i_is_identity_sequence), "t") == 0) &&
+			!tblinfo[i].relhasrowid;
 		tblinfo[i].ispartition = (strcmp(PQgetvalue(res, i, i_ispartition), "t") == 0);
 
 		/* other fields were zeroed above */
@@ -8119,9 +8947,47 @@ getIndexes(Archive *fout, TableInfo tblinfo[], int numTables)
 						  "LEFT JOIN pg_catalog.pg_inherits inh "
 						  "ON (inh.inhrelid = indexrelid) "
 						  "WHERE (i.indisvalid OR t2.relkind = 'p') "
-						  "AND i.indisready "
-						  "ORDER BY i.indrelid, indexname",
+						  "AND i.indisready ",
 						  tbloids->data);
+
+		/*
+		 * CREATE TABLE ... WITH ROWID builds its default ROWID index.
+		 * Only skip indexes with the default definition and properties.
+		 * Older servers did not record the whole-table dependency, so
+		 * also check the generated name for those indexes.  Cast to name
+		 * with the suffix first to clip the table name on a character
+		 * boundary using the server's identifier length limit.
+		 */
+		if (!fout->dopt->binary_upgrade)
+			appendPQExpBufferStr(query,
+							 "AND NOT (t2.relkind = 'r' AND inh.inhparent IS NULL "
+							 "AND i.indnatts = 1 AND i.indkey[0] = " CppAsString2(RowIdAttributeNumber) " "
+							 "AND i.indisunique = (t2.reloftype <> 0) AND NOT i.indisclustered "
+							 "AND NOT i.indisreplident AND i.indpred IS NULL "
+							 "AND i.indoption[0] = 0 AND t.reltablespace = 0 "
+							 "AND t.reloptions IS NULL AND c.oid IS NULL "
+							 "AND EXISTS (SELECT 1 FROM pg_catalog.pg_opclass opc "
+							 "JOIN pg_catalog.pg_am am ON am.oid = opc.opcmethod "
+							 "WHERE opc.oid = i.indclass[0] AND opc.opcdefault "
+							 "AND am.amname = 'btree') "
+							 "AND pg_catalog.obj_description(t.oid, 'pg_class') IS NULL "
+							 "AND COALESCE((SELECT d.objid = t.oid "
+							 "FROM pg_catalog.pg_depend d "
+							 "JOIN pg_catalog.pg_index marked ON marked.indexrelid = d.objid "
+							 "WHERE d.classid = t.tableoid AND marked.indrelid = t2.oid "
+							 "AND d.objsubid = 0 AND d.refclassid = t2.tableoid "
+							 "AND d.refobjid = t2.oid AND d.refobjsubid = 0 "
+							 "AND d.deptype = 'a' AND marked.indisvalid "
+							 "AND marked.indnatts = 1 AND marked.indpred IS NULL "
+							 "AND marked.indkey[0] = " CppAsString2(RowIdAttributeNumber) " "
+							 "LIMIT 1), "
+							 "EXISTS (SELECT 1 FROM "
+							 "(SELECT '_' || t2.oid::text || '_rowid_idx' AS suffix) s "
+							 "WHERE t.relname::text = "
+							 "pg_catalog.substr((s.suffix || t2.relname)::pg_catalog.name::text, "
+							 "pg_catalog.length(s.suffix) + 1) || s.suffix))) ");
+
+		appendPQExpBufferStr(query, "ORDER BY i.indrelid, indexname");
 	}
 	else
 	{
@@ -9385,6 +10251,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 	int			i_attversion;
 	int			i_attcollation;
 	int			i_attcompression;
+	int			i_attisinvisible;
 	int			i_attfdwoptions;
 	int			i_attmissingval;
 	int			i_atthasdef;
@@ -9458,8 +10325,17 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 						 "a.attisdropped,\n"
 						 "a.attlen,\n"
 						 "a.attalign,\n"
-						 "a.attislocal,\n"
-						 "pg_catalog.format_type(t.oid, a.atttypmod) AS atttypname,\n");
+						 "a.attislocal,\n");
+	if (hasOracleRefTypeCatalog(fout))
+		appendPQExpBufferStr(q,
+							 "CASE WHEN t.typrefbase <> 0 THEN "
+							 "'REF \"' || replace(refn.nspname, '\"', '\"\"') || "
+							 "'\".\"' || replace(reft.typname, '\"', '\"\"') || '\"' "
+							 "ELSE pg_catalog.format_type(t.oid, a.atttypmod) "
+							 "END AS atttypname,\n");
+	else
+		appendPQExpBufferStr(q,
+							 "pg_catalog.format_type(t.oid, a.atttypmod) AS atttypname,\n");
 
 	/*
 	 * Read attoptions and attversion.
@@ -9540,6 +10416,32 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 	else
 		appendPQExpBufferStr(q,
 							 "'' AS attcompression,\n");
+	
+	/*
+	 * Check if attisinvisible column exists. This column is IvorySQL-specific
+	 * for Oracle compatibility, and doesn't exist in native PostgreSQL.
+	 * We need to check at runtime rather than relying on remoteVersion because
+	 * when upgrading from PostgreSQL to IvorySQL, the source database is
+	 * PostgreSQL which may have the same version number but lacks this column.
+	 */
+	{
+		PGresult   *res_invisible;
+		bool		attisinvisible_exists = false;
+
+		res_invisible = ExecuteSqlQuery(fout,
+							  "SELECT 1 FROM pg_catalog.pg_attribute "
+							  "WHERE attrelid = 'pg_attribute'::regclass "
+							  "AND attname = 'attisinvisible' "
+							  "AND attnum > 0 LIMIT 1",
+							  PGRES_TUPLES_OK);
+		attisinvisible_exists = (PQntuples(res_invisible) > 0);
+		PQclear(res_invisible);
+
+		if (attisinvisible_exists)
+			appendPQExpBufferStr(q, "a.attisinvisible,\n");
+		else
+			appendPQExpBufferStr(q, "'f' AS attisinvisible,\n");
+	}
 
 	if (fout->remoteVersion >= 100000)
 		appendPQExpBufferStr(q,
@@ -9570,6 +10472,10 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 					  "LEFT JOIN pg_catalog.pg_type t "
 					  "ON (a.atttypid = t.oid)\n",
 					  tbloids->data);
+	if (hasOracleRefTypeCatalog(fout))
+		appendPQExpBufferStr(q,
+							 "LEFT JOIN pg_catalog.pg_type reft ON reft.oid = t.typrefbase "
+							 "LEFT JOIN pg_catalog.pg_namespace refn ON refn.oid = reft.typnamespace\n");
 
 	/*
 	 * In versions 18 and up, we need pg_constraint for explicit NOT NULL
@@ -9625,6 +10531,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 	i_attversion = PQfnumber(res, "attversion");
 	i_attcollation = PQfnumber(res, "attcollation");
 	i_attcompression = PQfnumber(res, "attcompression");
+	i_attisinvisible = PQfnumber(res, "attisinvisible");
 	i_attfdwoptions = PQfnumber(res, "attfdwoptions");
 	i_attmissingval = PQfnumber(res, "attmissingval");
 	i_atthasdef = PQfnumber(res, "atthasdef");
@@ -9688,6 +10595,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 		tbinfo->attversion = pg_malloc_array(uint64, numatts);
 		tbinfo->attcollation = pg_malloc_array(Oid, numatts);
 		tbinfo->attcompression = pg_malloc_array(char, numatts);
+		tbinfo->attisinvisible = (bool *) pg_malloc(ntups * sizeof(bool));
 		tbinfo->attfdwoptions = pg_malloc_array(char *, numatts);
 		tbinfo->attmissingval = pg_malloc_array(char *, numatts);
 		tbinfo->notnull_constrs = pg_malloc_array(char *, numatts);
@@ -9715,7 +10623,8 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 			tbinfo->typstorage[j] = *(PQgetvalue(res, r, i_typstorage));
 			tbinfo->attidentity[j] = *(PQgetvalue(res, r, i_attidentity));
 			tbinfo->attgenerated[j] = *(PQgetvalue(res, r, i_attgenerated));
-			tbinfo->needs_override = tbinfo->needs_override || (tbinfo->attidentity[j] == ATTRIBUTE_IDENTITY_ALWAYS);
+			tbinfo->needs_override = tbinfo->needs_override || (tbinfo->attidentity[j] == ATTRIBUTE_IDENTITY_ALWAYS ||
+																tbinfo->attidentity[j] == ATTRIBUTE_ORA_IDENTITY_ALWAYS);
 			tbinfo->attisdropped[j] = (PQgetvalue(res, r, i_attisdropped)[0] == 't');
 			tbinfo->attlen[j] = atoi(PQgetvalue(res, r, i_attlen));
 			tbinfo->attalign[j] = *(PQgetvalue(res, r, i_attalign));
@@ -9740,6 +10649,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 				tbinfo->attversion[j] = strtou64(PQgetvalue(res, r, i_attversion), NULL, 10);
 			tbinfo->attcollation[j] = atooid(PQgetvalue(res, r, i_attcollation));
 			tbinfo->attcompression[j] = *(PQgetvalue(res, r, i_attcompression));
+			tbinfo->attisinvisible[j] = (PQgetvalue(res, r, i_attisinvisible)[0] == 't');
 			tbinfo->attfdwoptions[j] = pg_strdup(PQgetvalue(res, r, i_attfdwoptions));
 			tbinfo->attmissingval[j] = pg_strdup(PQgetvalue(res, r, i_attmissingval));
 			tbinfo->attrdefs[j] = NULL; /* fix below */
@@ -11006,6 +11916,7 @@ getAdditionalACLs(Archive *fout)
 				/* Else it had better be of a type we think has ACLs */
 				if (dobj->objType == DO_NAMESPACE ||
 					dobj->objType == DO_TYPE ||
+					dobj->objType == DO_PACKAGE ||
 					dobj->objType == DO_FUNC ||
 					dobj->objType == DO_AGG ||
 					dobj->objType == DO_TABLE ||
@@ -11898,6 +12809,18 @@ dumpDumpableObject(Archive *fout, DumpableObject *dobj)
 			break;
 		case DO_SHELL_TYPE:
 			dumpShellType(fout, (const ShellTypeInfo *) dobj);
+			break;
+		case DO_PACKAGE:
+			dumpPackage(fout, (const PkgInfo *) dobj);
+			break;
+		case DO_PACKAGE_BODY:
+			dumpPackageBody(fout, (const PkgBodyInfo *) dobj);
+			break;
+		case DO_SYNONYM:
+			dumpSynonym(fout, (const SynonymInfo *) dobj);
+			break;
+		case DO_CONTEXT:
+			dumpContext(fout, (const ContextInfo *) dobj);
 			break;
 		case DO_FUNC:
 			dumpFunc(fout, (const FuncInfo *) dobj);
@@ -12914,6 +13837,7 @@ static void
 dumpDomain(Archive *fout, const TypeInfo *tyinfo)
 {
 	DumpOptions *dopt = fout->dopt;
+	const char *kind = tyinfo->collkind == TYPCOLL_NONE ? "DOMAIN" : "TYPE";
 	PQExpBuffer q = createPQExpBuffer();
 	PQExpBuffer delq = createPQExpBuffer();
 	PQExpBuffer query = createPQExpBuffer();
@@ -12976,10 +13900,35 @@ dumpDomain(Archive *fout, const TypeInfo *tyinfo)
 	qtypname = pg_strdup(fmtId(tyinfo->dobj.name));
 	qualtypname = pg_strdup(fmtQualifiedDumpable(tyinfo));
 
-	appendPQExpBuffer(q,
-					  "CREATE DOMAIN %s AS %s",
-					  qualtypname,
-					  typdefn);
+	if (tyinfo->collkind != TYPCOLL_NONE)
+	{
+		/* an Oracle collection type, that is a domain over an array */
+		PGresult   *collres;
+
+		printfPQExpBuffer(query,
+						  "SELECT t.typcolllimit, t.typcollnotnull, "
+						  "pg_catalog.format_type(a.typelem, t.typtypmod) AS elemdefn "
+						  "FROM pg_catalog.pg_type t "
+						  "JOIN pg_catalog.pg_type a ON a.oid = t.typbasetype "
+						  "WHERE t.oid = '%u'::pg_catalog.oid",
+						  tyinfo->dobj.catId.oid);
+		collres = ExecuteSqlQueryForSingleRow(fout, query->data);
+		appendPQExpBuffer(q, "CREATE TYPE %s AS ", qualtypname);
+		if (tyinfo->collkind == TYPCOLL_VARRAY)
+			appendPQExpBuffer(q, "VARRAY(%s) OF ",
+							  PQgetvalue(collres, 0, PQfnumber(collres, "typcolllimit")));
+		else
+			appendPQExpBufferStr(q, "TABLE OF ");
+		appendPQExpBufferStr(q, PQgetvalue(collres, 0, PQfnumber(collres, "elemdefn")));
+		if (PQgetvalue(collres, 0, PQfnumber(collres, "typcollnotnull"))[0] == 't')
+			appendPQExpBufferStr(q, " NOT NULL");
+		PQclear(collres);
+	}
+	else
+		appendPQExpBuffer(q,
+						  "CREATE DOMAIN %s AS %s",
+						  qualtypname,
+						  typdefn);
 
 	/* Print collation only if different from base type's collation */
 	if (OidIsValid(typcollation))
@@ -13047,11 +13996,11 @@ dumpDomain(Archive *fout, const TypeInfo *tyinfo)
 
 	appendPQExpBufferStr(q, ";\n");
 
-	appendPQExpBuffer(delq, "DROP DOMAIN %s;\n", qualtypname);
+	appendPQExpBuffer(delq, "DROP %s %s;\n", kind, qualtypname);
 
 	if (dopt->binary_upgrade)
 		binary_upgrade_extension_member(q, &tyinfo->dobj,
-										"DOMAIN", qtypname,
+										kind, qtypname,
 										tyinfo->dobj.namespace->dobj.name);
 
 	if (tyinfo->dobj.dump & DUMP_COMPONENT_DEFINITION)
@@ -13059,19 +14008,19 @@ dumpDomain(Archive *fout, const TypeInfo *tyinfo)
 					 ARCHIVE_OPTS(.tag = tyinfo->dobj.name,
 								  .namespace = tyinfo->dobj.namespace->dobj.name,
 								  .owner = tyinfo->rolname,
-								  .description = "DOMAIN",
+								  .description = kind,
 								  .section = SECTION_PRE_DATA,
 								  .createStmt = q->data,
 								  .dropStmt = delq->data));
 
 	/* Dump Domain Comments and Security Labels */
 	if (tyinfo->dobj.dump & DUMP_COMPONENT_COMMENT)
-		dumpComment(fout, "DOMAIN", qtypname,
+		dumpComment(fout, kind, qtypname,
 					tyinfo->dobj.namespace->dobj.name, tyinfo->rolname,
 					tyinfo->dobj.catId, 0, tyinfo->dobj.dumpId);
 
 	if (tyinfo->dobj.dump & DUMP_COMPONENT_SECLABEL)
-		dumpSecLabel(fout, "DOMAIN", qtypname,
+		dumpSecLabel(fout, kind, qtypname,
 					 tyinfo->dobj.namespace->dobj.name, tyinfo->rolname,
 					 tyinfo->dobj.catId, 0, tyinfo->dobj.dumpId);
 
@@ -13130,6 +14079,110 @@ dumpDomain(Archive *fout, const TypeInfo *tyinfo)
 	free(qualtypname);
 }
 
+/* Change method separators without touching SQL literals or comments. */
+static void
+convertObjectMethodsToTypeElements(char *source)
+{
+	char	   *p;
+
+	for (p = source; *p != '\0'; p++)
+	{
+		if (*p == '\'')
+		{
+			bool		backslash_escape = false;
+
+			/* Backslash quotes only have special meaning in E'...' strings. */
+			if (p > source && (p[-1] == 'e' || p[-1] == 'E') &&
+				(p - 1 == source ||
+				 (!isalnum((unsigned char) p[-2]) && p[-2] != '_' &&
+				  p[-2] != '$')))
+				backslash_escape = true;
+			for (p++; *p != '\0'; p++)
+			{
+				if (backslash_escape && *p == '\\' && p[1] != '\0')
+					p++;
+				else if (*p == '\'')
+				{
+					if (p[1] == '\'')
+						p++;
+					else
+						break;
+				}
+			}
+			if (*p == '\0')
+				break;
+		}
+		else if (*p == '"')
+		{
+			for (p++; *p != '\0'; p++)
+			{
+				if (*p == '"')
+				{
+					if (p[1] == '"')
+						p++;
+					else
+						break;
+				}
+			}
+			if (*p == '\0')
+				break;
+		}
+		else if (p[0] == '-' && p[1] == '-')
+		{
+			while (*p != '\0' && *p != '\n')
+				p++;
+			if (*p == '\0')
+				break;
+		}
+		else if (p[0] == '/' && p[1] == '*')
+		{
+			int			depth = 1;
+
+			p += 2;
+			while (*p != '\0' && depth > 0)
+			{
+				if (p[0] == '/' && p[1] == '*')
+				{
+					depth++;
+					p += 2;
+				}
+				else if (p[0] == '*' && p[1] == '/')
+				{
+					depth--;
+					p += 2;
+				}
+				else
+					p++;
+			}
+			if (*p == '\0')
+				break;
+			p--;
+		}
+		else if (*p == '$')
+		{
+			char	   *tagend = p + 1;
+
+			while (isalnum((unsigned char) *tagend) || *tagend == '_')
+				tagend++;
+			if (*tagend == '$')
+			{
+				size_t		taglen = tagend - p + 1;
+				char	   *close;
+
+				for (close = tagend + 1; *close != '\0'; close++)
+					if (*close == '$' && strncmp(close, p, taglen) == 0)
+						break;
+				if (*close != '\0')
+					p = close + taglen - 1;
+				else
+					break;
+			}
+		}
+		else if (*p == ';')
+			*p = ',';
+	}
+}
+
 /*
  * dumpCompositeType
  *	  writes out to fout the queries to recreate a user-defined stand-alone
@@ -13157,6 +14210,10 @@ dumpCompositeType(Archive *fout, const TypeInfo *tyinfo)
 	int			i_attversion;
 	int			i;
 	int			actual_atts;
+	char	   *object_methods = NULL;
+	bool		object_instantiable = true;
+	bool		object_final = true;
+	bool		object_invoker_rights = false;
 	uint64	   *attversions = NULL;
 
 	if (!fout->is_prepared[PREPQUERY_DUMPCOMPOSITETYPE])
@@ -13171,8 +14228,18 @@ dumpCompositeType(Archive *fout, const TypeInfo *tyinfo)
 		 */
 		appendPQExpBufferStr(query,
 							 "PREPARE dumpCompositeType(pg_catalog.oid) AS\n"
-							 "SELECT a.attname, a.attnum, "
-							 "pg_catalog.format_type(a.atttypid, a.atttypmod) AS atttypdefn, "
+							 "SELECT a.attname, a.attnum, ");
+		if (hasOracleRefTypeCatalog(fout))
+			appendPQExpBufferStr(query,
+								 "CASE WHEN at.typrefbase <> 0 THEN "
+								 "'REF \"' || replace(refn.nspname, '\"', '\"\"') || "
+								 "'\".\"' || replace(reft.typname, '\"', '\"\"') || '\"' "
+								 "ELSE pg_catalog.format_type(a.atttypid, a.atttypmod) "
+								 "END AS atttypdefn, ");
+		else
+			appendPQExpBufferStr(query,
+								 "pg_catalog.format_type(a.atttypid, a.atttypmod) AS atttypdefn, ");
+		appendPQExpBufferStr(query,
 							 "a.attlen, a.attalign, a.attisdropped, "
 							 "CASE WHEN a.attcollation <> at.typcollation "
 							 "THEN a.attcollation ELSE 0 END AS attcollation, ");
@@ -13195,9 +14262,13 @@ dumpCompositeType(Archive *fout, const TypeInfo *tyinfo)
 		appendPQExpBufferStr(query,
 							 "FROM pg_catalog.pg_type ct "
 							 "JOIN pg_catalog.pg_attribute a ON a.attrelid = ct.typrelid "
-							 "LEFT JOIN pg_catalog.pg_type at ON at.oid = a.atttypid "
-							 "WHERE ct.oid = $1 "
-							 "ORDER BY a.attnum");
+							 "LEFT JOIN pg_catalog.pg_type at ON at.oid = a.atttypid ");
+		if (hasOracleRefTypeCatalog(fout))
+			appendPQExpBufferStr(query,
+								 "LEFT JOIN pg_catalog.pg_type reft ON reft.oid = at.typrefbase "
+								 "LEFT JOIN pg_catalog.pg_namespace refn ON refn.oid = reft.typnamespace ");
+		appendPQExpBufferStr(query,
+							 "WHERE ct.oid = $1 ORDER BY a.attnum");
 
 		ExecuteSqlStatement(fout, query->data);
 
@@ -13241,14 +14312,69 @@ dumpCompositeType(Archive *fout, const TypeInfo *tyinfo)
 												 tyinfo->dobj.catId.oid,
 												 false, false);
 		binary_upgrade_set_pg_class_oids(fout, q, tyinfo->typrelid);
+		if (tyinfo->isObject)
+			binary_upgrade_set_ref_type_oids(fout, q,
+											 tyinfo->dobj.catId.oid);
 		binary_upgrade_set_next_attribute_versions(q, ntups, attversions);
 	}
 
 	qtypname = pg_strdup(fmtId(tyinfo->dobj.name));
 	qualtypname = pg_strdup(fmtQualifiedDumpable(tyinfo));
 
-	appendPQExpBuffer(q, "CREATE TYPE %s AS (",
-					  qualtypname);
+	if (tyinfo->isObject && fout->remoteVersion >= 190000)
+	{
+		PGresult   *objectRes;
+
+		printfPQExpBuffer(query,
+						  "SELECT p.pkgsrc, p.pkginstantiable, p.pkgfinal, p.define_invok "
+						  "FROM pg_catalog.pg_package p "
+						  "WHERE p.pkgtypeoid = '%u'::pg_catalog.oid",
+						  tyinfo->dobj.catId.oid);
+		objectRes = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
+		if (PQntuples(objectRes) == 1)
+		{
+			char	   *end;
+
+			object_methods = pg_strdup(PQgetvalue(objectRes, 0,
+											 PQfnumber(objectRes, "pkgsrc")));
+			object_instantiable = PQgetvalue(objectRes, 0,
+											   PQfnumber(objectRes, "pkginstantiable"))[0] == 't';
+			object_final = PQgetvalue(objectRes, 0,
+									  PQfnumber(objectRes, "pkgfinal"))[0] == 't';
+			object_invoker_rights = PQgetvalue(objectRes, 0,
+											   PQfnumber(objectRes, "define_invok"))[0] != 't';
+
+			/* Remove the package-shaped source's final END marker. */
+			end = object_methods + strlen(object_methods);
+			while (end > object_methods && isspace((unsigned char) end[-1]))
+				*--end = '\0';
+			if (end - object_methods >= 3 &&
+				pg_strcasecmp(end - 3, "end") == 0)
+			{
+				end -= 3;
+				while (end > object_methods && isspace((unsigned char) end[-1]))
+					end--;
+				*end = '\0';
+			}
+			/* Package declarations use semicolons; type elements use commas. */
+			convertObjectMethodsToTypeElements(object_methods);
+			end = object_methods + strlen(object_methods);
+			while (end > object_methods && isspace((unsigned char) end[-1]))
+				end--;
+			if (end > object_methods && end[-1] == ',')
+				end--;
+			/* white space would add up with each dump and restore */
+			while (end > object_methods && isspace((unsigned char) end[-1]))
+				end--;
+			*end = '\0';
+		}
+		PQclear(objectRes);
+	}
+
+	appendPQExpBuffer(q, "CREATE TYPE %s%s AS%s (",
+					  qualtypname,
+					  object_invoker_rights ? " AUTHID CURRENT_USER" : "",
+					  tyinfo->isObject ? " OBJECT" : "");
 
 	actual_atts = 0;
 	for (i = 0; i < ntups; i++)
@@ -13318,7 +14444,21 @@ dumpCompositeType(Archive *fout, const TypeInfo *tyinfo)
 							  fmtId(attname));
 		}
 	}
-	appendPQExpBufferStr(q, "\n);\n");
+	if (object_methods != NULL && object_methods[0] != '\0')
+	{
+		if (actual_atts++ > 0)
+			appendPQExpBufferChar(q, ',');
+		appendPQExpBuffer(q, "\n\t%s", object_methods);
+	}
+	appendPQExpBufferStr(q, "\n)");
+	if (tyinfo->isObject)
+	{
+		if (!object_instantiable)
+			appendPQExpBufferStr(q, " NOT INSTANTIABLE");
+		if (!object_final)
+			appendPQExpBufferStr(q, " NOT FINAL");
+	}
+	appendPQExpBufferStr(q, ";\n");
 	appendPQExpBufferStr(q, dropped->data);
 
 	appendPQExpBuffer(delq, "DROP TYPE %s;\n", qualtypname);
@@ -13369,6 +14509,7 @@ dumpCompositeType(Archive *fout, const TypeInfo *tyinfo)
 	destroyPQExpBuffer(query);
 	free(qtypname);
 	free(qualtypname);
+	free(object_methods);
 }
 
 /*
@@ -13694,6 +14835,272 @@ format_function_signature(Archive *fout, const FuncInfo *finfo, bool honor_quote
 	return fn.data;
 }
 
+/*
+ * dumpPackage
+ *	  write out the specification of a package
+ */
+static void
+dumpPackage(Archive *fout, const PkgInfo *pkginfo)
+{
+	DumpOptions *dopt = fout->dopt;
+	PQExpBuffer query;
+	PQExpBuffer q;
+	PQExpBuffer delqry;
+	PGresult   *res;
+	char	   *qpkgname;
+	char	   *qualpkgname;
+	char	   *pkgsrc;
+
+	/* Do nothing if not dumping schema */
+	if (!dopt->dumpSchema)
+		return;
+
+	query = createPQExpBuffer();
+	q = createPQExpBuffer();
+	delqry = createPQExpBuffer();
+
+	appendPQExpBuffer(query,
+					  "SELECT pkgsrc, "
+					  "pg_catalog.pg_get_package_head(oid) AS package_head "
+					  "FROM pg_catalog.pg_package "
+					  "WHERE oid = '%u'::pg_catalog.oid",
+					  pkginfo->dobj.catId.oid);
+	res = ExecuteSqlQueryForSingleRow(fout, query->data);
+	pkgsrc = PQgetvalue(res, 0, PQfnumber(res, "pkgsrc"));
+
+	qpkgname = pg_strdup(fmtId(pkginfo->dobj.name));
+	qualpkgname = pg_strdup(fmtQualifiedDumpable(pkginfo));
+
+	appendPQExpBuffer(delqry, "DROP PACKAGE %s;\n", qualpkgname);
+
+	appendPQExpBuffer(q, "%s  AS\n",
+					  PQgetvalue(res, 0, PQfnumber(res, "package_head")));
+	if (dopt->disable_dollar_quoting)
+		appendStringLiteralAH(q, pkgsrc, fout);
+	else
+		appendStringLiteralDQ(q, pkgsrc, NULL);
+	appendPQExpBufferStr(q, ";\n");
+	addStatementSlash(fout, q);
+
+	append_depends_on_extension(fout, q, &pkginfo->dobj,
+								"pg_catalog.pg_package", "PACKAGE",
+								qualpkgname);
+
+	if (dopt->binary_upgrade)
+		binary_upgrade_extension_member(q, &pkginfo->dobj,
+										"PACKAGE", qpkgname,
+										pkginfo->dobj.namespace->dobj.name);
+
+	if (pkginfo->dobj.dump & DUMP_COMPONENT_DEFINITION)
+		ArchiveEntry(fout, pkginfo->dobj.catId, pkginfo->dobj.dumpId,
+					 ARCHIVE_OPTS(.tag = pkginfo->dobj.name,
+								  .namespace = pkginfo->dobj.namespace->dobj.name,
+								  .owner = pkginfo->rolname,
+								  .description = "PACKAGE",
+								  .section = SECTION_PRE_DATA,
+								  .createStmt = q->data,
+								  .dropStmt = delqry->data));
+
+	if (pkginfo->dobj.dump & DUMP_COMPONENT_COMMENT)
+		dumpComment(fout, "PACKAGE", qpkgname,
+					pkginfo->dobj.namespace->dobj.name, pkginfo->rolname,
+					pkginfo->dobj.catId, 0, pkginfo->dobj.dumpId);
+
+	if (pkginfo->dobj.dump & DUMP_COMPONENT_SECLABEL)
+		dumpSecLabel(fout, "PACKAGE", qpkgname,
+					 pkginfo->dobj.namespace->dobj.name, pkginfo->rolname,
+					 pkginfo->dobj.catId, 0, pkginfo->dobj.dumpId);
+
+	if (pkginfo->dobj.dump & DUMP_COMPONENT_ACL)
+		dumpACL(fout, pkginfo->dobj.dumpId, InvalidDumpId, "PACKAGE",
+				qpkgname, NULL,
+				pkginfo->dobj.namespace->dobj.name,
+				NULL, pkginfo->rolname, &pkginfo->dacl);
+
+	PQclear(res);
+	destroyPQExpBuffer(query);
+	destroyPQExpBuffer(q);
+	destroyPQExpBuffer(delqry);
+	free(qpkgname);
+	free(qualpkgname);
+}
+
+/*
+ * dumpPackageBody
+ *	  write out the body of a package or of an object type
+ */
+static void
+dumpPackageBody(Archive *fout, const PkgBodyInfo *bodyinfo)
+{
+	DumpOptions *dopt = fout->dopt;
+	PQExpBuffer query;
+	PQExpBuffer q;
+	PGresult   *res;
+	char	   *bodysrc;
+	bool		is_type = bodyinfo->parent->objType == DO_TYPE;
+
+	/* Do nothing if not dumping schema */
+	if (!dopt->dumpSchema)
+		return;
+
+	query = createPQExpBuffer();
+	q = createPQExpBuffer();
+
+	appendPQExpBuffer(query,
+					  "SELECT bodysrc FROM pg_catalog.pg_package_body "
+					  "WHERE oid = '%u'::pg_catalog.oid",
+					  bodyinfo->dobj.catId.oid);
+	res = ExecuteSqlQueryForSingleRow(fout, query->data);
+	bodysrc = PQgetvalue(res, 0, 0);
+
+	appendPQExpBuffer(q, is_type ?
+					  "CREATE TYPE BODY %s AS\n" :
+					  "CREATE PACKAGE BODY %s  AS\n",
+					  fmtQualifiedDumpable(bodyinfo));
+	if (is_type)
+	{
+		/* the syntax has no quotes, so white space at the ends would add up */
+		char	   *end = bodysrc + strlen(bodysrc);
+
+		while (end > bodysrc && isspace((unsigned char) end[-1]))
+			*--end = '\0';
+		while (isspace((unsigned char) *bodysrc))
+			bodysrc++;
+		appendPQExpBufferStr(q, bodysrc);
+	}
+	else if (dopt->disable_dollar_quoting)
+		appendStringLiteralAH(q, bodysrc, fout);
+	else
+		appendStringLiteralDQ(q, bodysrc, NULL);
+	appendPQExpBufferStr(q, ";\n");
+	addStatementSlash(fout, q);
+
+	/* There is no DROP, because it goes away with the specification */
+	if (bodyinfo->dobj.dump & DUMP_COMPONENT_DEFINITION)
+		ArchiveEntry(fout, bodyinfo->dobj.catId, bodyinfo->dobj.dumpId,
+					 ARCHIVE_OPTS(.tag = bodyinfo->dobj.name,
+								  .namespace = bodyinfo->dobj.namespace->dobj.name,
+								  .owner = bodyinfo->rolname,
+								  .description = is_type ? "TYPE BODY" : "PACKAGE BODY",
+								  .section = SECTION_PRE_DATA,
+								  .createStmt = q->data));
+
+	PQclear(res);
+	destroyPQExpBuffer(query);
+	destroyPQExpBuffer(q);
+}
+
+/*
+ * dumpSynonym:
+ *	  dump out one synonym
+ */
+static void
+dumpSynonym(Archive *fout, const SynonymInfo *syninfo)
+{
+	DumpOptions *dopt = fout->dopt;
+	const char *type;
+	const char *nspname;
+	char	   *qname;
+	char	   *qsynname;
+	PQExpBuffer q;
+	PQExpBuffer delq;
+
+	/* Do nothing if not dumping schema */
+	if (!dopt->dumpSchema)
+		return;
+
+	if (syninfo->dobj.namespace)
+	{
+		type = "SYNONYM";
+		nspname = syninfo->dobj.namespace->dobj.name;
+		qname = pg_strdup(fmtQualifiedDumpable(syninfo));
+	}
+	else
+	{
+		type = "PUBLIC SYNONYM";
+		nspname = NULL;
+		qname = pg_strdup(fmtId(syninfo->dobj.name));
+	}
+	qsynname = pg_strdup(fmtId(syninfo->dobj.name));
+
+	q = createPQExpBuffer();
+	delq = createPQExpBuffer();
+
+	appendPQExpBuffer(q, "CREATE %s %s FOR ", type, qname);
+	appendPQExpBuffer(q, "%s;\n",
+					  fmtQualifiedId(syninfo->objschema, syninfo->objname));
+	appendPQExpBuffer(delq, "DROP %s %s;\n", type, qname);
+
+	if (dopt->binary_upgrade)
+		binary_upgrade_extension_member(q, &syninfo->dobj,
+										type, qsynname, nspname);
+
+	if (syninfo->dobj.dump & DUMP_COMPONENT_DEFINITION)
+		ArchiveEntry(fout, syninfo->dobj.catId, syninfo->dobj.dumpId,
+					 ARCHIVE_OPTS(.tag = syninfo->dobj.name,
+								  .namespace = nspname,
+								  .owner = syninfo->rolname,
+								  .description = type,
+								  .section = SECTION_PRE_DATA,
+								  .createStmt = q->data,
+								  .dropStmt = delq->data));
+
+	if (syninfo->dobj.dump & DUMP_COMPONENT_COMMENT)
+		dumpComment(fout, type, qsynname, nspname, syninfo->rolname,
+					syninfo->dobj.catId, 0, syninfo->dobj.dumpId);
+
+	destroyPQExpBuffer(q);
+	destroyPQExpBuffer(delq);
+	free(qname);
+	free(qsynname);
+}
+
+/*
+ * dumpContext:
+ *	  dump out one application context
+ */
+static void
+dumpContext(Archive *fout, const ContextInfo *ctxinfo)
+{
+	DumpOptions *dopt = fout->dopt;
+	char	   *qname;
+	PQExpBuffer q;
+	PQExpBuffer delq;
+
+	/* Do nothing if not dumping schema */
+	if (!dopt->dumpSchema)
+		return;
+
+	qname = pg_strdup(fmtId(ctxinfo->dobj.name));
+	q = createPQExpBuffer();
+	delq = createPQExpBuffer();
+
+	appendPQExpBuffer(q, "CREATE CONTEXT %s USING ", qname);
+	appendPQExpBuffer(q, "%s;\n",
+					  fmtQualifiedId(ctxinfo->pkgschema, ctxinfo->pkgname));
+	appendPQExpBuffer(delq, "DROP CONTEXT %s;\n", qname);
+
+	if (dopt->binary_upgrade)
+		binary_upgrade_extension_member(q, &ctxinfo->dobj,
+										"CONTEXT", qname, NULL);
+
+	if (ctxinfo->dobj.dump & DUMP_COMPONENT_DEFINITION)
+		ArchiveEntry(fout, ctxinfo->dobj.catId, ctxinfo->dobj.dumpId,
+					 ARCHIVE_OPTS(.tag = ctxinfo->dobj.name,
+								  .owner = ctxinfo->rolname,
+								  .description = "CONTEXT",
+								  .section = SECTION_PRE_DATA,
+								  .createStmt = q->data,
+								  .dropStmt = delq->data));
+
+	if (ctxinfo->dobj.dump & DUMP_COMPONENT_COMMENT)
+		dumpComment(fout, "CONTEXT", qname, NULL, ctxinfo->rolname,
+					ctxinfo->dobj.catId, 0, ctxinfo->dobj.dumpId);
+
+	destroyPQExpBuffer(q);
+	destroyPQExpBuffer(delq);
+	free(qname);
+}
 
 /*
  * dumpFunc:
@@ -13965,6 +15372,11 @@ dumpFunc(Archive *fout, const FuncInfo *finfo)
 
 	if (prosecdef[0] == 't')
 		appendPQExpBufferStr(q, " SECURITY DEFINER");
+	else if (strcmp(lanname, "plisql") == 0)
+	{
+		/* In Oracle mode, PL/iSQL routines have definer's rights by default */
+		appendPQExpBufferStr(q, " SECURITY INVOKER");
+	}
 
 	if (proleakproof[0] == 't')
 		appendPQExpBufferStr(q, " LEAKPROOF");
@@ -14064,6 +15476,9 @@ dumpFunc(Archive *fout, const FuncInfo *finfo)
 	}
 
 	appendPQExpBuffer(q, "\n    %s;\n", asPart->data);
+
+	/* Send a CREATE FUNCTION command to the backend using a slash in psql's Oracle mode */
+	addStatementSlash(fout, q);
 
 	append_depends_on_extension(fout, q, &finfo->dobj,
 								"pg_catalog.pg_proc", keyword,
@@ -14869,7 +16284,7 @@ dumpOpclass(Archive *fout, const OpclassInfo *opcinfo)
 					  "WHERE refclassid = 'pg_catalog.pg_opclass'::pg_catalog.regclass "
 					  "AND refobjid = '%u'::pg_catalog.oid "
 					  "AND amopfamily = '%s'::pg_catalog.oid "
-					  "ORDER BY amopstrategy",
+					  "ORDER BY amopstrategy, amoplefttype, amoprighttype",
 					  opcinfo->dobj.catId.oid,
 					  opcfamily);
 
@@ -14928,7 +16343,7 @@ dumpOpclass(Archive *fout, const OpclassInfo *opcinfo)
 					  "AND refobjid = '%u'::pg_catalog.oid "
 					  "AND classid = 'pg_catalog.pg_amproc'::pg_catalog.regclass "
 					  "AND objid = ap.oid "
-					  "ORDER BY amprocnum",
+					  "ORDER BY amprocnum, ap.amproclefttype, ap.amprocrighttype",
 					  opcinfo->dobj.catId.oid);
 
 	res = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
@@ -15058,7 +16473,8 @@ dumpOpfamily(Archive *fout, const OpfamilyInfo *opfinfo)
 
 	/*
 	 * Fetch only those opfamily members that are tied directly to the
-	 * opfamily by pg_depend entries.
+	 * opfamily by pg_depend entries.  Order them by all that identifies them,
+	 * since otherwise the output depends on where their rows happen to be.
 	 */
 	appendPQExpBuffer(query, "SELECT amopstrategy, "
 					  "amopopr::pg_catalog.regoperator, "
@@ -15071,7 +16487,7 @@ dumpOpfamily(Archive *fout, const OpfamilyInfo *opfinfo)
 					  "WHERE refclassid = 'pg_catalog.pg_opfamily'::pg_catalog.regclass "
 					  "AND refobjid = '%u'::pg_catalog.oid "
 					  "AND amopfamily = '%u'::pg_catalog.oid "
-					  "ORDER BY amopstrategy",
+					  "ORDER BY amopstrategy, amoplefttype, amoprighttype",
 					  opfinfo->dobj.catId.oid,
 					  opfinfo->dobj.catId.oid);
 
@@ -15088,7 +16504,7 @@ dumpOpfamily(Archive *fout, const OpfamilyInfo *opfinfo)
 					  "AND refobjid = '%u'::pg_catalog.oid "
 					  "AND classid = 'pg_catalog.pg_amproc'::pg_catalog.regclass "
 					  "AND objid = ap.oid "
-					  "ORDER BY amprocnum",
+					  "ORDER BY amprocnum, ap.amproclefttype, ap.amprocrighttype",
 					  opfinfo->dobj.catId.oid);
 
 	res_procs = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
@@ -16607,6 +18023,9 @@ dumpDefaultACL(Archive *fout, const DefaultACLInfo *daclinfo)
 		case DEFACLOBJ_FUNCTION:
 			type = "FUNCTIONS";
 			break;
+		case DEFACLOBJ_PACKAGE:
+			type = "PACKAGES";
+			break;
 		case DEFACLOBJ_TYPE:
 			type = "TYPES";
 			break;
@@ -16816,10 +18235,7 @@ dumpSecLabel(Archive *fout, const char *type, const char *name,
 	if (dopt->no_security_labels)
 		return;
 
-	/*
-	 * Security labels are schema not data ... except large object labels are
-	 * data
-	 */
+	/* Security labels are schema not data ... except large object labels are data */
 	if (strcmp(type, "LARGE OBJECT") != 0)
 	{
 		if (!dopt->dumpSchema)
@@ -17263,6 +18679,76 @@ dumpTable(Archive *fout, const TableInfo *tbinfo)
 }
 
 /*
+ * An invalid FORCE VIEW has no _RETURN rule.  Its catalog entry contains a
+ * complete CREATE statement, not the SELECT returned for an ordinary view.
+ * Execute it with the original identifier case and the view's schema first
+ * in search_path.  Dynamic SQL is necessary because an archive entry is parsed
+ * as a single command string, before any SET commands in it take effect.
+ * Save and restore all settings, including for --single-transaction restores.
+ */
+static void
+appendForceViewStmt(Archive *fout, PQExpBuffer q, const TableInfo *tbinfo)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PQExpBuffer body = createPQExpBuffer();
+	PGresult   *res;
+	const char *ident_case;
+
+	switch (tbinfo->forceview_case)
+	{
+		case 'n':
+		case 'u':				/* definition generated by the server */
+			ident_case = "normal";
+			break;
+		case 'i':
+			ident_case = "interchange";
+			break;
+		case 'l':
+			ident_case = "lowercase";
+			break;
+		default:
+			pg_fatal("unrecognized identifier case for force view \"%s\"",
+					 tbinfo->dobj.name);
+	}
+
+	appendPQExpBuffer(query,
+		"SELECT source FROM pg_catalog.pg_force_view WHERE fvoid = '%u'::pg_catalog.oid",
+		tbinfo->dobj.catId.oid);
+	res = ExecuteSqlQueryForSingleRow(fout, query->data);
+	if (PQgetisnull(res, 0, 0) || PQgetlength(res, 0, 0) == 0)
+		pg_fatal("definition of force view \"%s\" appears to be empty",
+				 tbinfo->dobj.name);
+
+	appendPQExpBufferStr(body,
+		"DECLARE\n"
+		"    saved_path text := pg_catalog.current_setting('search_path');\n"
+		"    saved_case text := pg_catalog.current_setting('ivorysql.identifier_case_switch');\n"
+		"    saved_mode text := pg_catalog.current_setting('ivorysql.compatible_mode');\n"
+		"BEGIN\n"
+		"    PERFORM pg_catalog.set_config('ivorysql.compatible_mode', 'oracle', true);\n"
+		"    PERFORM pg_catalog.set_config('search_path', pg_catalog.concat(");
+	appendStringLiteralAH(body, fmtId(tbinfo->dobj.namespace->dobj.name), fout);
+	appendPQExpBufferStr(body,
+		", CASE WHEN pg_catalog.length(saved_path) > 0 THEN ', ' || saved_path END), true);\n"
+		"    PERFORM pg_catalog.set_config('ivorysql.identifier_case_switch', ");
+	appendStringLiteralAH(body, ident_case, fout);
+	appendPQExpBufferStr(body, ", true);\n    EXECUTE ");
+	appendStringLiteralAH(body, PQgetvalue(res, 0, 0), fout);
+	appendPQExpBufferStr(body, ";\n"
+		"    PERFORM pg_catalog.set_config('ivorysql.identifier_case_switch', saved_case, true);\n"
+		"    PERFORM pg_catalog.set_config('search_path', saved_path, true);\n"
+		"    PERFORM pg_catalog.set_config('ivorysql.compatible_mode', saved_mode, true);\n"
+		"END;");
+	appendPQExpBufferStr(q, "DO ");
+	appendStringLiteralAH(q, body->data, fout);
+	appendPQExpBufferStr(q, " LANGUAGE plpgsql;\n");
+
+	PQclear(res);
+	destroyPQExpBuffer(query);
+	destroyPQExpBuffer(body);
+}
+
+/*
  * Create the AS clause for a view or materialized view. The semicolon is
  * stripped because a materialized view must add a WITH NO DATA clause.
  *
@@ -17364,6 +18850,8 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 	PQExpBuffer q = createPQExpBuffer();
 	PQExpBuffer delq = createPQExpBuffer();
 	PQExpBuffer extra = createPQExpBuffer();
+	PQExpBuffer rowid_seq = createPQExpBuffer();
+	bool		dump_rowid;
 	char	   *qrelname;
 	char	   *qualrelname;
 	int			numParents;
@@ -17387,6 +18875,8 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 	if (dopt->binary_upgrade)
 	{
 		binary_upgrade_set_type_oids_by_rel(fout, q, tbinfo);
+		if (tbinfo->relhasrowid)
+			binary_upgrade_set_rowid_seq_oids(fout, q, rowid_seq, tbinfo);
 
 		/* only relations with a row type have versioned attributes */
 		if (RELKIND_HAS_ROWTYPE(tbinfo->relkind))
@@ -17411,26 +18901,33 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 			binary_upgrade_set_pg_class_oids(fout, q,
 											 tbinfo->dobj.catId.oid);
 
-		appendPQExpBuffer(q, "CREATE VIEW %s", qualrelname);
-
-		if (tbinfo->dummy_view)
-			result = createDummyViewAsClause(fout, tbinfo);
+		if (tbinfo->forceview_case)
+			appendForceViewStmt(fout, q, tbinfo);
 		else
 		{
-			if (nonemptyReloptions(tbinfo->reloptions))
-			{
-				appendPQExpBufferStr(q, " WITH (");
-				appendReloptionsArrayAH(q, tbinfo->reloptions, "", fout);
-				appendPQExpBufferChar(q, ')');
-			}
-			result = createViewAsClause(fout, tbinfo);
-		}
-		appendPQExpBuffer(q, " AS\n%s", result->data);
-		destroyPQExpBuffer(result);
+			appendPQExpBuffer(q, "CREATE VIEW %s", qualrelname);
 
-		if (tbinfo->checkoption != NULL && !tbinfo->dummy_view)
-			appendPQExpBuffer(q, "\n  WITH %s CHECK OPTION", tbinfo->checkoption);
-		appendPQExpBufferStr(q, ";\n");
+			if (tbinfo->dummy_view)
+				result = createDummyViewAsClause(fout, tbinfo);
+			else
+			{
+				if (nonemptyReloptions(tbinfo->reloptions))
+				{
+					appendPQExpBufferStr(q, " WITH (");
+					appendReloptionsArrayAH(q, tbinfo->reloptions, "", fout);
+					appendPQExpBufferChar(q, ')');
+				}
+				result = createViewAsClause(fout, tbinfo);
+			}
+			appendPQExpBuffer(q, " AS\n%s", result->data);
+			destroyPQExpBuffer(result);
+
+			if (tbinfo->checkoption != NULL && !tbinfo->dummy_view)
+				appendPQExpBuffer(q, "\n  WITH %s CHECK OPTION", tbinfo->checkoption);
+			if (tbinfo->readOnly && !tbinfo->dummy_view)
+				appendPQExpBufferStr(q, "\n  WITH READ ONLY");
+			appendPQExpBufferStr(q, ";\n");
+		}
 	}
 	else
 	{
@@ -17647,6 +19144,9 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 							appendPQExpBuffer(q, " COLLATE %s",
 											  fmtQualifiedDumpable(coll));
 					}
+
+					if (tbinfo->attisinvisible[j])
+						appendPQExpBufferStr(q, " INVISIBLE");
 				}
 
 				/*
@@ -17748,14 +19248,28 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 				appendPQExpBuffer(q, "\nSERVER %s", fmtId(srvname));
 		}
 
-		if (nonemptyReloptions(tbinfo->reloptions) ||
+		/* A foreign table can only inherit it, and has no such clause */
+		dump_rowid = tbinfo->relhasrowid &&
+			tbinfo->relkind != RELKIND_FOREIGN_TABLE;
+
+		if (dump_rowid ||
+			nonemptyReloptions(tbinfo->reloptions) ||
 			nonemptyReloptions(tbinfo->toast_reloptions))
 		{
 			bool		addcomma = false;
 
 			appendPQExpBufferStr(q, "\nWITH (");
+
+			/* Unlike WITH ROWID, this works in PostgreSQL mode, too */
+			if (dump_rowid)
+			{
+				addcomma = true;
+				appendPQExpBufferStr(q, "rowid='true'");
+			}
 			if (nonemptyReloptions(tbinfo->reloptions))
 			{
+				if (addcomma)
+					appendPQExpBufferStr(q, ", ");
 				addcomma = true;
 				appendReloptionsArrayAH(q, tbinfo->reloptions, "", fout);
 			}
@@ -18060,6 +19574,9 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 			}
 		}
 
+		/* now that the sequence of a table WITH ROWID exists, name it */
+		appendBinaryPQExpBuffer(q, rowid_seq->data, rowid_seq->len);
+
 		/*
 		 * In binary_upgrade mode, arrange to restore the old relfrozenxid and
 		 * relminmxid of all vacuumable relations.  (While vacuum.c processes
@@ -18361,6 +19878,7 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 	destroyPQExpBuffer(q);
 	destroyPQExpBuffer(delq);
 	destroyPQExpBuffer(extra);
+	destroyPQExpBuffer(rowid_seq);
 	free(qrelname);
 	free(qualrelname);
 }
@@ -18616,6 +20134,9 @@ dumpIndex(Archive *fout, const IndxInfo *indxinfo)
 
 		/* Plain secondary index */
 		appendPQExpBuffer(q, "%s;\n", indxinfo->indexdef);
+
+		if (dopt->binary_upgrade && tbinfo->relhasrowid)
+			binary_upgrade_mark_rowid_index(fout, q, indxinfo);
 
 		/*
 		 * Append ALTER TABLE commands as needed to set properties that we
@@ -19157,12 +20678,10 @@ dumpConstraint(Archive *fout, const ConstraintInfo *coninfo)
 		{
 			appendPQExpBufferStr(q,
 								 coninfo->contype == 'p' ? "PRIMARY KEY" : "UNIQUE");
-
 			/*
 			 * PRIMARY KEY constraints should not be using NULLS NOT DISTINCT
 			 * indexes. Being able to create this was fixed, but we need to
-			 * make the index distinct in order to be able to restore the
-			 * dump.
+			 * make the index distinct in order to be able to restore the dump.
 			 */
 			if (indxinfo->indnullsnotdistinct && coninfo->contype != 'p')
 				appendPQExpBufferStr(q, " NULLS NOT DISTINCT");
@@ -19452,16 +20971,22 @@ dumpTableConstraintComment(Archive *fout, const ConstraintInfo *coninfo)
 	free(qtabname);
 }
 
-static inline SeqType
-parse_sequence_type(const char *name)
+static SeqType
+get_sequence_type(Oid type_oid)
 {
-	for (int i = 0; i < lengthof(SeqTypeNames); i++)
+	switch (type_oid)
 	{
-		if (strcmp(SeqTypeNames[i], name) == 0)
-			return (SeqType) i;
+		case INT2OID:
+			return SEQTYPE_SMALLINT;
+		case INT4OID:
+			return SEQTYPE_INTEGER;
+		case INT8OID:
+			return SEQTYPE_BIGINT;
+		case NUMBEROID:
+			return SEQTYPE_NUMBER;
 	}
 
-	pg_fatal("unrecognized sequence type: %s", name);
+	pg_fatal("unrecognized sequence type OID: %u", type_oid);
 	return (SeqType) 0;			/* keep compiler quiet */
 }
 
@@ -19499,6 +21024,8 @@ collectSequences(Archive *fout, TableInfo *tblinfo, int numTables)
 	 *
 	 * Since version 18, we can gather the sequence data in this query with
 	 * pg_get_sequence_data(), but we only do so for non-schema-only dumps.
+	 * Read the type OID because its display name depends on the server's
+	 * compatibility mode and version.
 	 */
 	if (fout->remoteVersion < 100000)
 		return;
@@ -19508,7 +21035,7 @@ collectSequences(Archive *fout, TableInfo *tblinfo, int numTables)
 	if (fout->remoteVersion < 180000 ||
 		(!fout->dopt->dumpData && !fout->dopt->sequence_data))
 		appendPQExpBufferStr(query,
-							 "SELECT seqrelid, format_type(seqtypid, NULL), "
+							 "SELECT seqrelid, seqtypid, "
 							 "seqstart, seqincrement, "
 							 "seqmax, seqmin, "
 							 "seqcache, seqcycle, "
@@ -19538,7 +21065,7 @@ collectSequences(Archive *fout, TableInfo *tblinfo, int numTables)
 		appendPQExpBufferChar(seqoids, '}');
 
 		appendPQExpBuffer(query,
-						  "SELECT seqrelid, format_type(seqtypid, NULL), "
+						  "SELECT seqrelid, seqtypid, "
 						  "seqstart, seqincrement, "
 						  "seqmax, seqmin, "
 						  "seqcache, seqcycle, "
@@ -19562,13 +21089,14 @@ collectSequences(Archive *fout, TableInfo *tblinfo, int numTables)
 	for (int i = 0; i < nsequences; i++)
 	{
 		sequences[i].oid = atooid(PQgetvalue(res, i, 0));
-		sequences[i].seqtype = parse_sequence_type(PQgetvalue(res, i, 1));
+		sequences[i].seqtype = get_sequence_type(atooid(PQgetvalue(res, i, 1)));
 		sequences[i].startv = strtoi64(PQgetvalue(res, i, 2), NULL, 10);
 		sequences[i].incby = strtoi64(PQgetvalue(res, i, 3), NULL, 10);
 		sequences[i].maxv = strtoi64(PQgetvalue(res, i, 4), NULL, 10);
 		sequences[i].minv = strtoi64(PQgetvalue(res, i, 5), NULL, 10);
 		sequences[i].cache = strtoi64(PQgetvalue(res, i, 6), NULL, 10);
 		sequences[i].cycled = (strcmp(PQgetvalue(res, i, 7), "t") == 0);
+		sequences[i].flags = atoi(PQgetvalue(res, 0, 7));
 		sequences[i].last_value = strtoi64(PQgetvalue(res, i, 8), NULL, 10);
 		sequences[i].is_called = (strcmp(PQgetvalue(res, i, 9), "t") == 0);
 		sequences[i].null_seqtuple = (PQgetisnull(res, i, 8) || PQgetisnull(res, i, 9));
@@ -19586,14 +21114,23 @@ static void
 dumpSequence(Archive *fout, const TableInfo *tbinfo)
 {
 	DumpOptions *dopt = fout->dopt;
+	bool		is_ora_identity = false;
 	SequenceItem *seq;
 	bool		is_ascending;
 	int64		default_minv,
 				default_maxv;
 	PQExpBuffer query = createPQExpBuffer();
 	PQExpBuffer delqry = createPQExpBuffer();
+	PQExpBuffer modify = createPQExpBuffer();
 	char	   *qseqname;
 	TableInfo  *owning_tab = NULL;
+	bool 		is_scale = false;
+	bool		is_extend = false;
+	bool		is_session = false;
+	
+
+	if (tbinfo->relhasrowid)
+		return;
 
 	qseqname = pg_strdup(fmtId(tbinfo->dobj.name));
 
@@ -19618,14 +21155,11 @@ dumpSequence(Archive *fout, const TableInfo *tbinfo)
 
 		/*
 		 * Before PostgreSQL 10, sequence metadata is in the sequence itself.
-		 *
-		 * Note: it might seem that 'bigint' potentially needs to be
-		 * schema-qualified, but actually that's a keyword.
+		 * All such sequences use bigint.
 		 */
 		appendPQExpBuffer(query,
-						  "SELECT 'bigint' AS sequence_type, "
-						  "start_value, increment_by, max_value, min_value, "
-						  "cache_value, is_cycled FROM %s",
+						  "SELECT start_value, increment_by, max_value, min_value, "
+						  "cache_value, is_cycled, flags FROM %s",
 						  fmtQualifiedDumpable(tbinfo));
 
 		res = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
@@ -19637,13 +21171,14 @@ dumpSequence(Archive *fout, const TableInfo *tbinfo)
 					 tbinfo->dobj.name, PQntuples(res));
 
 		seq = pg_malloc0_object(SequenceItem);
-		seq->seqtype = parse_sequence_type(PQgetvalue(res, 0, 0));
-		seq->startv = strtoi64(PQgetvalue(res, 0, 1), NULL, 10);
-		seq->incby = strtoi64(PQgetvalue(res, 0, 2), NULL, 10);
-		seq->maxv = strtoi64(PQgetvalue(res, 0, 3), NULL, 10);
-		seq->minv = strtoi64(PQgetvalue(res, 0, 4), NULL, 10);
-		seq->cache = strtoi64(PQgetvalue(res, 0, 5), NULL, 10);
-		seq->cycled = (strcmp(PQgetvalue(res, 0, 6), "t") == 0);
+		seq->seqtype = SEQTYPE_BIGINT;
+		seq->startv = strtoi64(PQgetvalue(res, 0, 0), NULL, 10);
+		seq->incby = strtoi64(PQgetvalue(res, 0, 1), NULL, 10);
+		seq->maxv = strtoi64(PQgetvalue(res, 0, 2), NULL, 10);
+		seq->minv = strtoi64(PQgetvalue(res, 0, 3), NULL, 10);
+		seq->cache = strtoi64(PQgetvalue(res, 0, 4), NULL, 10);
+		seq->cycled = (strcmp(PQgetvalue(res, 0, 5), "t") == 0);
+		seq->flags = atoi(PQgetvalue(res, 0, 6));
 
 		PQclear(res);
 	}
@@ -19660,7 +21195,7 @@ dumpSequence(Archive *fout, const TableInfo *tbinfo)
 		default_minv = is_ascending ? 1 : PG_INT32_MIN;
 		default_maxv = is_ascending ? PG_INT32_MAX : -1;
 	}
-	else if (seq->seqtype == SEQTYPE_BIGINT)
+	else if (seq->seqtype == SEQTYPE_BIGINT || seq->seqtype == SEQTYPE_NUMBER)
 	{
 		default_minv = is_ascending ? 1 : PG_INT64_MIN;
 		default_maxv = is_ascending ? PG_INT64_MAX : -1;
@@ -19692,21 +21227,43 @@ dumpSequence(Archive *fout, const TableInfo *tbinfo)
 		 * and up don't use that, so don't attempt to preserve the type OID.
 		 */
 	}
-
+	
 	if (tbinfo->is_identity_sequence)
 	{
+		char	   *attname;
+		const char *generated;
+
 		owning_tab = findTableByOid(tbinfo->owning_tab);
+
+		attname = pg_strdup(fmtId(owning_tab->attnames[tbinfo->owning_col - 1]));
+		switch (owning_tab->attidentity[tbinfo->owning_col - 1])
+		{
+			case ATTRIBUTE_ORA_IDENTITY_ALWAYS:
+				is_ora_identity = true;
+				pg_fallthrough;
+			case ATTRIBUTE_IDENTITY_ALWAYS:
+				generated = "ALWAYS";
+				break;
+			case ATTRIBUTE_ORA_IDENTITY_BY_DEFAULT:
+				is_ora_identity = true;
+				pg_fallthrough;
+			case ATTRIBUTE_IDENTITY_BY_DEFAULT:
+				generated = "BY DEFAULT";
+				break;
+			case ATTRIBUTE_IDENTITY_DEFAULT_ON_NULL:
+				generated = "BY DEFAULT ON NULL";
+				break;
+			default:
+				generated = "";
+				break;
+		}
 
 		appendPQExpBuffer(query,
 						  "ALTER TABLE %s ",
 						  fmtQualifiedDumpable(owning_tab));
 		appendPQExpBuffer(query,
-						  "ALTER COLUMN %s ADD GENERATED ",
-						  fmtId(owning_tab->attnames[tbinfo->owning_col - 1]));
-		if (owning_tab->attidentity[tbinfo->owning_col - 1] == ATTRIBUTE_IDENTITY_ALWAYS)
-			appendPQExpBufferStr(query, "ALWAYS");
-		else if (owning_tab->attidentity[tbinfo->owning_col - 1] == ATTRIBUTE_IDENTITY_BY_DEFAULT)
-			appendPQExpBufferStr(query, "BY DEFAULT");
+						  "ALTER COLUMN %s ADD GENERATED %s",
+						  attname, generated);
 		appendPQExpBuffer(query, " AS IDENTITY (\n    SEQUENCE NAME %s\n",
 						  fmtQualifiedDumpable(tbinfo));
 
@@ -19718,6 +21275,17 @@ dumpSequence(Archive *fout, const TableInfo *tbinfo)
 			appendPQExpBuffer(query, "    %s\n",
 							  tbinfo->relpersistence == RELPERSISTENCE_UNLOGGED ?
 							  "UNLOGGED" : "LOGGED");
+
+		/*
+		 * Oracle has identity columns of its own, which can only be made with
+		 * MODIFY.  But that has no way to name the sequence, so it follows as
+		 * a second command.
+		 */
+		if (is_ora_identity)
+			appendPQExpBuffer(modify, "ALTER TABLE %s MODIFY %s GENERATED %s AS IDENTITY;\n",
+							  fmtQualifiedDumpable(owning_tab),
+							  attname, generated);
+		free(attname);
 	}
 	else
 	{
@@ -19737,20 +21305,40 @@ dumpSequence(Archive *fout, const TableInfo *tbinfo)
 
 	if (seq->minv != default_minv)
 		appendPQExpBuffer(query, "    MINVALUE " INT64_FORMAT "\n", seq->minv);
+	else if (db_mode == DB_ORACLE)
+		appendPQExpBufferStr(query, "    NOMINVALUE\n");
 	else
 		appendPQExpBufferStr(query, "    NO MINVALUE\n");
 
 	if (seq->maxv != default_maxv)
 		appendPQExpBuffer(query, "    MAXVALUE " INT64_FORMAT "\n", seq->maxv);
+	else if (db_mode == DB_ORACLE)
+		appendPQExpBufferStr(query, "    NOMAXVALUE\n");
 	else
-		appendPQExpBufferStr(query, "    NO MAXVALUE\n");
+        appendPQExpBufferStr(query, "    NO MAXVALUE\n");
 
-	appendPQExpBuffer(query,
+
+	if (seq->cache == 1 && db_mode == DB_ORACLE)
+		appendPQExpBuffer(query,
+						"    NOCACHE %s",
+						(seq->cycled ? "\n    CYCLE" : ""));
+	else
+		appendPQExpBuffer(query,
 					  "    CACHE " INT64_FORMAT "%s",
 					  seq->cache, (seq->cycled ? "\n    CYCLE" : ""));
+	is_scale = (seq->flags & SCALE_FLAG) == SCALE_FLAG ? true : false;
+	if(is_scale)
+		is_extend = (seq->flags & EXTEND_FLAG) == EXTEND_FLAG ? true : false;
+	is_session = (seq->flags & SESSION_FLAG) == SESSION_FLAG ? true : false;
+	if (is_scale && is_extend)
+		appendPQExpBuffer(query, " SCALE EXTEND");
+	else if (is_scale && !is_extend)
+		appendPQExpBuffer(query, " SCALE NOEXTEND");
+	if (is_session)
+		appendPQExpBuffer(query, " SESSION");
 
 	if (tbinfo->is_identity_sequence)
-		appendPQExpBufferStr(query, "\n);\n");
+		appendPQExpBuffer(query, "\n);\n%s", modify->data);
 	else
 		appendPQExpBufferStr(query, ";\n");
 
@@ -19829,6 +21417,7 @@ dumpSequence(Archive *fout, const TableInfo *tbinfo)
 		pg_free(seq);
 	destroyPQExpBuffer(query);
 	destroyPQExpBuffer(delqry);
+	destroyPQExpBuffer(modify);
 	free(qseqname);
 }
 
@@ -19902,13 +21491,50 @@ dumpSequenceData(Archive *fout, const TableDataInfo *tdinfo)
 	}
 
 	resetPQExpBuffer(query);
-	appendPQExpBufferStr(query, "SELECT pg_catalog.setval(");
-	appendStringLiteralAH(query, fmtQualifiedDumpable(tbinfo), fout);
-	appendPQExpBuffer(query, ", " INT64_FORMAT ", %s);\n",
-					  last, (called ? "true" : "false"));
+	if (tbinfo->relhasrowid && OidIsValid(tbinfo->owning_tab))
+	{
+		TableInfo  *owning_tab = findTableByOid(tbinfo->owning_tab);
+
+		if (owning_tab == NULL)
+			pg_fatal("failed sanity check, parent table with OID %u of sequence with OID %u not found",
+					 tbinfo->owning_tab, tbinfo->dobj.catId.oid);
+
+		/*
+		 * CREATE TABLE ... WITH ROWID chooses the name of this sequence, and
+		 * it is another one if the table was renamed since.  So look it up.
+		 *
+		 * Never set it back, because there can be rows with higher numbers,
+		 * if the table existed before, or if its rows are loaded through the
+		 * partition root.
+		 */
+		appendPQExpBuffer(query,
+						  "SELECT pg_catalog.setval(s.oid::pg_catalog.regclass, "
+						  "CASE WHEN pg_catalog.pg_sequence_last_value(s.oid::pg_catalog.regclass) > " INT64_FORMAT " "
+						  "THEN pg_catalog.pg_sequence_last_value(s.oid::pg_catalog.regclass) "
+						  "ELSE " INT64_FORMAT " END, "
+						  "%s OR pg_catalog.pg_sequence_last_value(s.oid::pg_catalog.regclass) IS NOT NULL)\n"
+						  "FROM pg_catalog.pg_depend d "
+						  "JOIN pg_catalog.pg_class s ON s.oid = d.objid\n"
+						  "WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass "
+						  "AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass\n"
+						  "AND d.refobjid = ",
+						  last, last, (called ? "true" : "false"));
+		appendStringLiteralAH(query, fmtQualifiedDumpable(owning_tab), fout);
+		appendPQExpBufferStr(query,
+							 "::pg_catalog.regclass "
+							 "AND s.relkind = 'S' AND s.relhasrowid;\n");
+	}
+	else
+	{
+		appendPQExpBufferStr(query, "SELECT pg_catalog.setval(");
+		appendStringLiteralAH(query, fmtQualifiedDumpable(tbinfo), fout);
+		appendPQExpBuffer(query, ", " INT64_FORMAT ", %s);\n",
+						  last, (called ? "true" : "false"));
+	}
 
 	if (tdinfo->dobj.dump & DUMP_COMPONENT_DATA)
-		ArchiveEntry(fout, nilCatalogId, createDumpId(),
+		ArchiveEntry(fout, nilCatalogId,
+					 tbinfo->relhasrowid ? tdinfo->dobj.dumpId : createDumpId(),
 					 ARCHIVE_OPTS(.tag = tbinfo->dobj.name,
 								  .namespace = tbinfo->dobj.namespace->dobj.name,
 								  .owner = tbinfo->rolname,
@@ -19919,6 +21545,36 @@ dumpSequenceData(Archive *fout, const TableDataInfo *tdinfo)
 								  .nDeps = 1));
 
 	destroyPQExpBuffer(query);
+}
+
+/*
+ * A dump made through the PostgreSQL port is restored in PostgreSQL mode, in
+ * which the statements for an Oracle-style trigger are errors.  Switch the
+ * mode around such a statement, in the same way as appendForceViewStmt.
+ */
+static void
+appendOracleTriggerStmt(Archive *fout, PQExpBuffer q, const char *stmt)
+{
+	PQExpBuffer body = createPQExpBuffer();
+
+	appendPQExpBufferStr(body,
+						 "DECLARE\n"
+						 "    saved_case text := pg_catalog.current_setting('ivorysql.identifier_case_switch');\n"
+						 "    saved_mode text := pg_catalog.current_setting('ivorysql.compatible_mode');\n"
+						 "BEGIN\n"
+						 "    PERFORM pg_catalog.set_config('ivorysql.compatible_mode', 'oracle', true);\n"
+						 "    PERFORM pg_catalog.set_config('ivorysql.identifier_case_switch', 'normal', true);\n"
+						 "    EXECUTE ");
+	appendStringLiteralAH(body, stmt, fout);
+	appendPQExpBufferStr(body, ";\n"
+						 "    PERFORM pg_catalog.set_config('ivorysql.identifier_case_switch', saved_case, true);\n"
+						 "    PERFORM pg_catalog.set_config('ivorysql.compatible_mode', saved_mode, true);\n"
+						 "END;");
+	appendPQExpBufferStr(q, "DO ");
+	appendStringLiteralAH(q, body->data, fout);
+	appendPQExpBufferStr(q, " LANGUAGE plpgsql;\n");
+
+	destroyPQExpBuffer(body);
 }
 
 /*
@@ -19951,7 +21607,21 @@ dumpTrigger(Archive *fout, const TriggerInfo *tginfo)
 	appendPQExpBuffer(trigidentity, "%s ", fmtId(tginfo->dobj.name));
 	appendPQExpBuffer(trigidentity, "ON %s", fmtQualifiedDumpable(tbinfo));
 
-	appendPQExpBuffer(query, "%s;\n", tginfo->tgdef);
+	/*
+	 * An Oracle-style trigger ends with the END of its body, or has a CALL
+	 * statement on a line of its own, instead of a function call.  Like for a function, psql needs a slash after it.
+	 */
+	if (tginfo->tgdef[strlen(tginfo->tgdef) - 1] == ')' &&
+		strstr(tginfo->tgdef, "\nCALL ") == NULL)
+		appendPQExpBuffer(query, "%s;\n", tginfo->tgdef);
+	else if (db_mode == DB_ORACLE)
+	{
+		appendPQExpBuffer(query, "%s;\n", tginfo->tgdef);
+		addStatementSlash(fout, query);
+	}
+	else
+		appendOracleTriggerStmt(fout, query, tginfo->tgdef);
+
 	appendPQExpBuffer(delqry, "DROP TRIGGER %s;\n", trigidentity->data);
 
 	/* Triggers can depend on extensions */
@@ -19993,6 +21663,19 @@ dumpTrigger(Archive *fout, const TriggerInfo *tginfo)
 		}
 		appendPQExpBuffer(query, " TRIGGER %s;\n",
 						  fmtId(tginfo->dobj.name));
+	}
+	else if (tginfo->tgenabled == 'D' && tbinfo->relkind == RELKIND_VIEW &&
+			 db_mode != DB_ORACLE)
+	{
+		/* Only Oracle mode can disable the trigger of a view */
+		PQExpBuffer stmt = createPQExpBuffer();
+
+		appendPQExpBuffer(stmt, "ALTER TABLE %s DISABLE",
+						  fmtQualifiedDumpable(tbinfo));
+		appendPQExpBuffer(stmt, " TRIGGER %s", fmtId(tginfo->dobj.name));
+		appendPQExpBufferChar(query, '\n');
+		appendOracleTriggerStmt(fout, query, stmt->data);
+		destroyPQExpBuffer(stmt);
 	}
 	else if (tginfo->tgenabled != 't' && tginfo->tgenabled != 'O')
 	{
@@ -20201,6 +21884,8 @@ dumpRule(Archive *fout, const RuleInfo *rinfo)
 		if (tbinfo->checkoption != NULL)
 			appendPQExpBuffer(cmd, "\n  WITH %s CHECK OPTION",
 							  tbinfo->checkoption);
+		if (tbinfo->readOnly)
+			appendPQExpBufferStr(cmd, "\n  WITH READ ONLY");
 		appendPQExpBufferStr(cmd, ";\n");
 	}
 	else
@@ -20472,7 +22157,7 @@ processExtensionTables(Archive *fout, ExtensionInfo extinfo[],
 				TableInfo  *configtbl;
 				Oid			configtbloid = atooid(extconfigarray[j]);
 				bool		dumpobj =
-					curext->dobj.dump & DUMP_COMPONENT_DEFINITION;
+				curext->dobj.dump & DUMP_COMPONENT_DEFINITION;
 
 				configtbl = findTableByOid(configtbloid);
 				if (configtbl == NULL)
@@ -20700,6 +22385,27 @@ getDependencies(Archive *fout)
 			continue;
 		}
 
+		/* The package behind an object type stands for the type itself. */
+		if (dobj == refdobj)
+			continue;
+
+		/* A REF domain is regenerated by CREATE TYPE AS OBJECT. */
+		if (dobj->objType == DO_DUMMY_TYPE &&
+			OidIsValid(((TypeInfo *) dobj)->refBaseOid))
+			continue;
+		if (refdobj->objType == DO_DUMMY_TYPE &&
+			OidIsValid(((TypeInfo *) refdobj)->refBaseOid))
+		{
+			TypeInfo   *target = findTypeByOid(((TypeInfo *) refdobj)->refBaseOid);
+
+			/* The object type's own relation is created by that command too. */
+			if (target != NULL &&
+				!(dobj->objType == DO_TABLE &&
+				  ((TableInfo *) dobj)->reltype == target->dobj.catId.oid))
+				addObjectDependency(dobj, target->dobj.dumpId);
+			continue;
+		}
+
 		/*
 		 * For 'x' dependencies, mark the object for later; we still add the
 		 * normal dependency, for possible ordering purposes.  Currently
@@ -20781,6 +22487,10 @@ addBoundaryDependencies(DumpableObject **dobjs, int numObjs,
 			case DO_EXTENSION:
 			case DO_TYPE:
 			case DO_SHELL_TYPE:
+			case DO_PACKAGE:
+			case DO_PACKAGE_BODY:
+			case DO_SYNONYM:
+			case DO_CONTEXT:
 			case DO_FUNC:
 			case DO_AGG:
 			case DO_OPERATOR:

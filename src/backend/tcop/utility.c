@@ -7,6 +7,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -29,6 +30,7 @@
 #include "commands/collationcmds.h"
 #include "commands/comment.h"
 #include "commands/conversioncmds.h"
+#include "commands/contextcmds.h"
 #include "commands/copy.h"
 #include "commands/createas.h"
 #include "commands/dbcommands.h"
@@ -39,7 +41,9 @@
 #include "commands/extension.h"
 #include "commands/lockcmds.h"
 #include "commands/matview.h"
+#include "commands/ora_partition.h"
 #include "commands/policy.h"
+#include "commands/ora_trigger.h"
 #include "commands/portalcmds.h"
 #include "commands/prepare.h"
 #include "commands/proclang.h"
@@ -49,6 +53,7 @@
 #include "commands/seclabel.h"
 #include "commands/sequence.h"
 #include "commands/subscriptioncmds.h"
+#include "commands/synonymcmds.h"
 #include "commands/tablecmds.h"
 #include "commands/tablespace.h"
 #include "commands/trigger.h"
@@ -56,6 +61,7 @@
 #include "commands/user.h"
 #include "commands/vacuum.h"
 #include "commands/view.h"
+#include "commands/packagecmds.h"
 #include "commands/wait.h"
 #include "miscadmin.h"
 #include "parser/parse_utilcmd.h"
@@ -160,13 +166,16 @@ ClassifyUtilityCommandAsReadOnly(Node *parsetree)
 		case T_AlterTableMoveAllStmt:
 		case T_AlterTableSpaceOptionsStmt:
 		case T_AlterTableStmt:
+		case T_OraAlterPartitionStmt:
 		case T_AlterTypeStmt:
 		case T_AlterUserMappingStmt:
 		case T_CommentStmt:
+		case T_CompileFunctionStmt:
 		case T_CompositeTypeStmt:
 		case T_CreateAmStmt:
 		case T_CreateCastStmt:
 		case T_CreateConversionStmt:
+		case T_CreateCollectionTypeStmt:
 		case T_CreateDomainStmt:
 		case T_CreateEnumStmt:
 		case T_CreateEventTrigStmt:
@@ -175,6 +184,12 @@ ClassifyUtilityCommandAsReadOnly(Node *parsetree)
 		case T_CreateForeignServerStmt:
 		case T_CreateForeignTableStmt:
 		case T_CreateFunctionStmt:
+		case T_CreatePackageStmt:
+		case T_CreatePackageBodyStmt:
+		case T_CreateTypeBodyStmt:
+		case T_AlterPackageStmt:
+		case T_CreateSynonymStmt:
+		case T_CreateContextStmt:
 		case T_CreateOpClassStmt:
 		case T_CreateOpFamilyStmt:
 		case T_CreatePLangStmt:
@@ -205,6 +220,7 @@ ClassifyUtilityCommandAsReadOnly(Node *parsetree)
 		case T_GrantStmt:
 		case T_ImportForeignSchemaStmt:
 		case T_IndexStmt:
+		case T_OraTrigStmt:
 		case T_ReassignOwnedStmt:
 		case T_RefreshMatViewStmt:
 		case T_RenameStmt:
@@ -280,6 +296,8 @@ ClassifyUtilityCommandAsReadOnly(Node *parsetree)
 			}
 
 		case T_ReindexStmt:
+		case T_OraAlterIndexRebuildStmt:	/* Oracle-compat ALTER INDEX ... REBUILD */
+		case T_OraAlterIndexUnusableStmt:	/* Oracle-compat ALTER INDEX ... UNUSABLE */
 		case T_VacuumStmt:
 		case T_RepackStmt:
 			{
@@ -553,9 +571,19 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 {
 	Node	   *parsetree;
 	bool		isTopLevel = (context == PROCESS_UTILITY_TOPLEVEL);
-	bool		isAtomicContext = (!(context == PROCESS_UTILITY_TOPLEVEL || context == PROCESS_UTILITY_QUERY_NONATOMIC) || IsTransactionBlock());
+	bool		isAtomicContext;
 	ParseState *pstate;
 	int			readonly_flags;
+
+	/*
+	 * Can this statement end the transaction?  SPI has checked that already
+	 * before it says "nonatomic", and it can be true in a subtransaction, which
+	 * IsTransactionBlock() doesn't know.
+	 */
+	if (context == PROCESS_UTILITY_TOPLEVEL)
+		isAtomicContext = IsTransactionBlock();
+	else
+		isAtomicContext = (context != PROCESS_UTILITY_QUERY_NONATOMIC);
 
 	/* This can recurse, so check for excessive recursion */
 	check_stack_depth();
@@ -709,7 +737,7 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 			break;
 
 		case T_DoStmt:
-			ExecuteDoStmt(pstate, (DoStmt *) parsetree, isAtomicContext);
+			ExecuteDoStmt(pstate, (DoStmt *) parsetree, isAtomicContext, params, dest);
 			break;
 
 		case T_CreateTableSpaceStmt:
@@ -946,6 +974,12 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 
 		case T_CheckPointStmt:
 			ExecCheckpoint(pstate, (CheckPointStmt *) parsetree);
+			break;
+
+		case T_OraTrigStmt:
+			/* runs the equivalent command with the table through us again */
+			ExecOraTrigStmt((OraTrigStmt *) parsetree, pstmt, queryString,
+							context, params, queryEnv, dest);
 			break;
 
 			/*
@@ -1228,6 +1262,14 @@ ProcessUtilitySlow(ParseState *pstate,
 							morestmts = expandTableLikeClause(table_rv, like);
 							stmts = list_concat(morestmts, stmts);
 						}
+						else if (IsA(stmt, OraPartitionDefs))
+						{
+							/* Create the partitions listed in Oracle style */
+							Assert(table_rv != NULL);
+							ExecOraCreatePartitions(table_rv,
+													(OraPartitionDefs *) stmt,
+													pstmt, queryString, params);
+						}
 						else
 						{
 							/*
@@ -1330,6 +1372,14 @@ ProcessUtilitySlow(ParseState *pstate,
 				}
 
 				/* ALTER TABLE stashes commands internally */
+				commandCollected = true;
+				break;
+
+			case T_OraAlterPartitionStmt:
+				ExecOraAlterPartition((OraAlterPartitionStmt *) parsetree,
+									  pstmt, queryString, params);
+
+				/* the commands that this consists of are collected singly */
 				commandCollected = true;
 				break;
 
@@ -1575,6 +1625,37 @@ ProcessUtilitySlow(ParseState *pstate,
 				commandCollected = true;
 				break;
 
+			case T_OraAlterIndexRebuildStmt:
+				/*
+				 * Oracle-compatible ALTER INDEX ... REBUILD statement.
+				 *
+				 * Delegate to ExecOraAlterIndexRebuild(), which translates
+				 * the OraAlterIndexRebuildStmt options (ONLINE, TABLESPACE,
+				 * PARTITION) into the appropriate ReindexParams and calls
+				 * into the existing REINDEX infrastructure.
+				 *
+				 * Event trigger collection is handled internally by the
+				 * REINDEX infrastructure invoked from ExecOraAlterIndexRebuild().
+				 */
+				ExecOraAlterIndexRebuild(pstate,
+										 (OraAlterIndexRebuildStmt *) parsetree,
+										 isTopLevel);
+				commandCollected = true;
+				break;
+
+			case T_OraAlterIndexUnusableStmt:
+				/*
+				 * Oracle-compatible ALTER INDEX ... UNUSABLE statement.
+				 *
+				 * Marks the index unusable, returning its ObjectAddress so
+				 * the fallthrough EventTriggerCollectSimpleCommand() call
+				 * below records it for ddl_command_end listeners, the same
+				 * as REINDEX and ALTER INDEX ... REBUILD.
+				 */
+				address = ExecOraAlterIndexUnusable(pstate,
+													(OraAlterIndexUnusableStmt *) parsetree);
+				break;
+
 			case T_CreateExtensionStmt:
 				address = CreateExtension(pstate, (CreateExtensionStmt *) parsetree);
 				break;
@@ -1629,7 +1710,13 @@ ProcessUtilitySlow(ParseState *pstate,
 					CompositeTypeStmt *stmt = (CompositeTypeStmt *) parsetree;
 
 					address = DefineCompositeType(stmt->typevar,
-												  stmt->coldeflist);
+											  stmt->coldeflist,
+											  stmt->is_object,
+											  stmt->replace,
+											  stmt->methods,
+											  stmt->instantiable,
+											  stmt->final,
+											  stmt->invoker_rights);
 				}
 				break;
 
@@ -1662,6 +1749,10 @@ ProcessUtilitySlow(ParseState *pstate,
 
 			case T_AlterFunctionStmt:	/* ALTER FUNCTION */
 				address = AlterFunction(pstate, (AlterFunctionStmt *) parsetree);
+				break;
+
+			case T_CompileFunctionStmt:
+				address = CompileFunction((CompileFunctionStmt *) parsetree);
 				break;
 
 			case T_RuleStmt:	/* CREATE RULE */
@@ -1703,14 +1794,23 @@ ProcessUtilitySlow(ParseState *pstate,
 				break;
 
 			case T_CreateTrigStmt:
-				address = CreateTrigger((CreateTrigStmt *) parsetree,
-										queryString, InvalidOid, InvalidOid,
-										InvalidOid, InvalidOid, InvalidOid,
-										InvalidOid, NULL, false, false);
+				if (((CreateTrigStmt *) parsetree)->body != NULL)
+					address = CreateInlineTrigger((CreateTrigStmt *) parsetree,
+												  queryString);
+				else
+					address = CreateTrigger((CreateTrigStmt *) parsetree,
+											queryString, InvalidOid, InvalidOid,
+											InvalidOid, InvalidOid, InvalidOid,
+											InvalidOid, NULL, false, false);
 				break;
 
 			case T_CreatePLangStmt:
 				address = CreateProceduralLanguage((CreatePLangStmt *) parsetree);
+				break;
+
+			case T_CreateCollectionTypeStmt:
+				address = DefineCollectionType(pstate,
+											   (CreateCollectionTypeStmt *) parsetree);
 				break;
 
 			case T_CreateDomainStmt:
@@ -1930,6 +2030,25 @@ ProcessUtilitySlow(ParseState *pstate,
 				address = AlterCollation((AlterCollationStmt *) parsetree);
 				break;
 
+			case T_CreatePackageStmt:
+				address = CreatePackage((CreatePackageStmt *) parsetree);
+				break;
+			case T_CreatePackageBodyStmt:
+				address = CreatePackageBody((CreatePackageBodyStmt *) parsetree);
+				break;
+			case T_CreateTypeBodyStmt:
+				address = CreateObjectTypeBody((CreateTypeBodyStmt *) parsetree);
+				break;
+			case T_AlterPackageStmt:
+				address = AlterPackage((AlterPackageStmt *) parsetree);
+				break;
+			case T_CreateSynonymStmt:
+				address = CreateSynonym((CreateSynonymStmt *) parsetree);
+				break;
+			case T_CreateContextStmt:
+				address = CreateContext((CreateContextStmt *) parsetree);
+				break;
+
 			default:
 				elog(ERROR, "unrecognized node type: %d",
 					 (int) nodeTag(parsetree));
@@ -2119,7 +2238,8 @@ UtilityTupleDescriptor(Node *parsetree)
 				portal = GetPortalByName(stmt->portalname);
 				if (!PortalIsValid(portal))
 					return NULL;	/* not our business to raise error */
-				return CreateTupleDescCopy(portal->tupDesc);
+				portal->showLobRefs = stmt->lob_references;
+				return CreateTupleDescCopy(PortalVisibleTupleDesc(portal));
 			}
 
 		case T_ExecuteStmt:
@@ -2365,6 +2485,16 @@ AlterObjectTypeCommandTag(ObjectType objtype)
 		case OBJECT_STATISTIC_EXT:
 			tag = CMDTAG_ALTER_STATISTICS;
 			break;
+		case OBJECT_PACKAGE:
+			tag = CMDTAG_ALTER_PACKAGE;
+			break;
+		case OBJECT_SYNONYM:
+		case OBJECT_PUBLIC_SYNONYM:
+			tag = CMDTAG_ALTER_SYNONYM;
+			break;
+		case OBJECT_CONTEXT:
+			tag = CMDTAG_ALTER_CONTEXT;
+			break;
 		default:
 			tag = CMDTAG_UNKNOWN;
 			break;
@@ -2396,6 +2526,7 @@ CreateCommandTag(Node *parsetree)
 
 			/* raw plannable queries */
 		case T_InsertStmt:
+		case T_MultiInsertStmt:
 			tag = CMDTAG_INSERT;
 			break;
 
@@ -2491,6 +2622,10 @@ CreateCommandTag(Node *parsetree)
 
 				tag = (stmt->ismove) ? CMDTAG_MOVE : CMDTAG_FETCH;
 			}
+			break;
+
+		case T_CreateCollectionTypeStmt:
+			tag = CMDTAG_CREATE_TYPE;
 			break;
 
 		case T_CreateDomainStmt:
@@ -2673,6 +2808,19 @@ CreateCommandTag(Node *parsetree)
 				case OBJECT_STATISTIC_EXT:
 					tag = CMDTAG_DROP_STATISTICS;
 					break;
+				case OBJECT_PACKAGE:
+					tag = CMDTAG_DROP_PACKAGE;
+					break;
+				case OBJECT_PACKAGE_BODY:
+					tag = CMDTAG_DROP_PACKAGE_BODY;
+					break;
+				case OBJECT_SYNONYM:
+				case OBJECT_PUBLIC_SYNONYM:
+					tag = CMDTAG_DROP_SYNONYM;
+					break;
+				case OBJECT_CONTEXT:
+					tag = CMDTAG_DROP_CONTEXT;
+					break;
 				default:
 					tag = CMDTAG_UNKNOWN;
 			}
@@ -2725,6 +2873,10 @@ CreateCommandTag(Node *parsetree)
 			tag = AlterObjectTypeCommandTag(((AlterTableStmt *) parsetree)->objtype);
 			break;
 
+		case T_OraAlterPartitionStmt:
+			tag = CMDTAG_ALTER_TABLE;
+			break;
+
 		case T_AlterDomainStmt:
 			tag = CMDTAG_ALTER_DOMAIN;
 			break;
@@ -2744,6 +2896,15 @@ CreateCommandTag(Node *parsetree)
 				default:
 					tag = CMDTAG_UNKNOWN;
 			}
+			break;
+
+		case T_CompileFunctionStmt:
+			if (((CompileFunctionStmt *) parsetree)->objtype == OBJECT_PROCEDURE)
+				tag = CMDTAG_ALTER_PROCEDURE;
+			else if (((CompileFunctionStmt *) parsetree)->objtype == OBJECT_FUNCTION)
+				tag = CMDTAG_ALTER_FUNCTION;
+			else
+				tag = CMDTAG_UNKNOWN;
 			break;
 
 		case T_GrantStmt:
@@ -2962,6 +3123,9 @@ CreateCommandTag(Node *parsetree)
 				case DISCARD_SEQUENCES:
 					tag = CMDTAG_DISCARD_SEQUENCES;
 					break;
+				case DISCARD_PACKAGES:
+					tag = CMDTAG_DISCARD_PACKAGES;
+					break;
 				default:
 					tag = CMDTAG_UNKNOWN;
 			}
@@ -2973,6 +3137,13 @@ CreateCommandTag(Node *parsetree)
 
 		case T_CreateTrigStmt:
 			tag = CMDTAG_CREATE_TRIGGER;
+			break;
+
+		case T_OraTrigStmt:
+			if (((OraTrigStmt *) parsetree)->action == ORA_TRIG_DROP)
+				tag = CMDTAG_DROP_TRIGGER;
+			else
+				tag = CMDTAG_ALTER_TRIGGER;
 			break;
 
 		case T_CreateEventTrigStmt:
@@ -3025,6 +3196,24 @@ CreateCommandTag(Node *parsetree)
 
 		case T_ReindexStmt:
 			tag = CMDTAG_REINDEX;
+			break;
+
+		case T_OraAlterIndexRebuildStmt:
+			/*
+			 * Oracle-compatible ALTER INDEX ... REBUILD.
+			 * Reuse the existing CMDTAG_ALTER_INDEX so clients see
+			 * "ALTER INDEX" in pg_stat_activity and command completion tags,
+			 * consistent with other ALTER INDEX subcommands.
+			 */
+			tag = CMDTAG_ALTER_INDEX;
+			break;
+
+		case T_OraAlterIndexUnusableStmt:
+			/*
+			 * Oracle-compatible ALTER INDEX ... UNUSABLE.
+			 * Reuse CMDTAG_ALTER_INDEX for the same reason as REBUILD above.
+			 */
+			tag = CMDTAG_ALTER_INDEX;
 			break;
 
 		case T_CreateConversionStmt:
@@ -3256,6 +3445,25 @@ CreateCommandTag(Node *parsetree)
 			}
 			break;
 
+		case T_CreatePackageStmt:
+			tag = CMDTAG_CREATE_PACKAGE;
+			break;
+		case T_CreatePackageBodyStmt:
+			tag = CMDTAG_CREATE_PACKAGE_BODY;
+			break;
+		case T_CreateTypeBodyStmt:
+			tag = CMDTAG_CREATE_TYPE;
+			break;
+		case T_AlterPackageStmt:
+			tag = CMDTAG_ALTER_PACKAGE;
+			break;
+		case T_CreateSynonymStmt:
+			tag = CMDTAG_CREATE_SYNONYM;
+			break;
+		case T_CreateContextStmt:
+			tag = CMDTAG_CREATE_CONTEXT;
+			break;
+
 		default:
 			elog(WARNING, "unrecognized node type: %d",
 				 (int) nodeTag(parsetree));
@@ -3290,6 +3498,7 @@ GetCommandLogLevel(Node *parsetree)
 
 			/* raw plannable queries */
 		case T_InsertStmt:
+		case T_MultiInsertStmt:
 		case T_DeleteStmt:
 		case T_UpdateStmt:
 		case T_MergeStmt:
@@ -3432,6 +3641,7 @@ GetCommandLogLevel(Node *parsetree)
 
 		case T_AlterTableMoveAllStmt:
 		case T_AlterTableStmt:
+		case T_OraAlterPartitionStmt:
 			lev = LOGSTMT_DDL;
 			break;
 
@@ -3593,6 +3803,7 @@ GetCommandLogLevel(Node *parsetree)
 			break;
 
 		case T_CreateTrigStmt:
+		case T_OraTrigStmt:
 			lev = LOGSTMT_DDL;
 			break;
 
@@ -3608,6 +3819,7 @@ GetCommandLogLevel(Node *parsetree)
 			lev = LOGSTMT_DDL;
 			break;
 
+		case T_CreateCollectionTypeStmt:
 		case T_CreateDomainStmt:
 			lev = LOGSTMT_DDL;
 			break;
@@ -3650,6 +3862,19 @@ GetCommandLogLevel(Node *parsetree)
 
 		case T_ReindexStmt:
 			lev = LOGSTMT_ALL;	/* should this be DDL? */
+			break;
+
+		case T_OraAlterIndexRebuildStmt:
+			/*
+			 * REBUILD rewrites index files on disk.  Use LOGSTMT_ALL
+			 * (same as REINDEX) so the statement appears in the server
+			 * log whenever log_statement = 'all' is set.
+			 */
+			lev = LOGSTMT_ALL;
+			break;
+
+		case T_OraAlterIndexUnusableStmt:
+			lev = LOGSTMT_ALL;	/* same treatment as REBUILD/REINDEX */
 			break;
 
 		case T_CreateConversionStmt:
@@ -3792,6 +4017,15 @@ GetCommandLogLevel(Node *parsetree)
 						break;
 				}
 			}
+			break;
+
+		case T_CreatePackageStmt:
+		case T_CreatePackageBodyStmt:
+		case T_CreateTypeBodyStmt:
+		case T_AlterPackageStmt:
+		case T_CreateSynonymStmt:
+		case T_CreateContextStmt:
+			lev = LOGSTMT_DDL;
 			break;
 
 		default:

@@ -20,7 +20,7 @@ typedef struct JsonPathString
 	char	   *val;
 	int			len;
 	int			total;
-} JsonPathString;
+}			JsonPathString;
 
 typedef void *yyscan_t;
 

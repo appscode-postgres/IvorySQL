@@ -22,7 +22,7 @@ sub psql_like
 
 	my ($ret, $stdout, $stderr) = $node->psql('postgres', $sql);
 
-	is($ret, 0, "$test_name: exit code 0");
+	is($ret,    0,  "$test_name: exit code 0");
 	is($stderr, '', "$test_name: no stderr");
 	like($stdout, $expected_stdout, "$test_name: matches");
 
@@ -72,9 +72,9 @@ max_wal_senders = 4
 });
 $node->start;
 
-psql_like($node, '\copyright', qr/Copyright/, '\copyright');
-psql_like($node, '\help', qr/ALTER/, '\help without arguments');
-psql_like($node, '\help SELECT', qr/SELECT/, '\help with argument');
+psql_like($node, '\copyright',   qr/Copyright/, '\copyright');
+psql_like($node, '\help',        qr/ALTER/,     '\help without arguments');
+psql_like($node, '\help SELECT', qr/SELECT/,    '\help with argument');
 
 # Test clean handling of unsupported replication command responses
 psql_fails_like(
@@ -135,7 +135,7 @@ NOTIFY foo, 'bar';",
 
 # test behavior and output on server crash
 my ($ret, $out, $err) = $node->psql('postgres',
-		"SELECT 'before' AS running;\n"
+	    "SELECT 'before' AS running;\n"
 	  . "SELECT pg_terminate_backend(pg_backend_pid());\n"
 	  . "SELECT 'AFTER' AS not_running;\n");
 
@@ -251,7 +251,7 @@ is($row_count, '2',
 );
 
 # Tests mixing files and commands.
-my $copy_sql_file = "$tempdir/tab_copy.sql";
+my $copy_sql_file   = "$tempdir/tab_copy.sql";
 my $insert_sql_file = "$tempdir/tab_insert.sql";
 append_to_file($copy_sql_file,
 	"\\copy tab_psql_single FROM '$tempdir/nonexistent';");
@@ -365,7 +365,8 @@ psql_like(
 	qr/1\|value\|2022-07-04 00:00:00
 2|test|2022-07-03 00:00:00
 3|test|2022-07-05 00:00:00/,
-	'\copy from with DEFAULT');
+	'\copy from with DEFAULT'
+);
 
 # Check \watch
 # Note: the interval value is parsed with locale-aware strtod()
@@ -576,5 +577,26 @@ psql_fails_like(
 \\unrestrict `echo test`},
 	qr/wrong key/,
 	'\unrestrict does not do backquote expansion');
+
+# Whole-line slash options use a separate scanner in Oracle mode.  Confirm
+# that it honors the request to strip trailing whitespace and semicolons.
+{
+	local $ENV{PG_TEST_INITDB_EXTRA_OPTS} = '-m oracle';
+	my $oracle_node = PostgreSQL::Test::Cluster->new('oracle_slash');
+
+	$oracle_node->init;
+	$oracle_node->start;
+	$oracle_node->safe_psql(
+		'postgres',
+		'CREATE FUNCTION slash_semicolon_test() RETURNS integer '
+		  . q{LANGUAGE SQL AS 'SELECT 1'});
+
+	local $ENV{PGOPTIONS} = '-c ivorysql.compatible_mode=oracle';
+	psql_like(
+		$oracle_node,
+		'\\sf public.slash_semicolon_test ;',
+		qr/CREATE OR REPLACE FUNCTION public\.slash_semicolon_test\(\)/,
+		'Oracle \\sf strips a trailing semicolon');
+}
 
 done_testing();

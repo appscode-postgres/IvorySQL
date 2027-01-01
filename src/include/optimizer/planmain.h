@@ -37,6 +37,14 @@ extern RelOptInfo *query_planner(PlannerInfo *root,
 extern void preprocess_minmax_aggregates(PlannerInfo *root);
 
 /*
+ * prototypes for plan/connectby.c
+ */
+extern void expand_connect_by(Query *parse);
+extern RelOptInfo *plan_connect_by(PlannerInfo *root);
+extern ConnectBy *make_connect_by_plan(PlannerInfo *root, List *tlist,
+									   Plan *subplan);
+
+/*
  * prototypes for plan/createplan.c
  */
 extern Plan *create_plan(PlannerInfo *root, Path *best_path);

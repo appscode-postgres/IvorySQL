@@ -2,6 +2,7 @@
 #
 # Makefile for src/bin/pg_rewind
 #
+# Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Portions Copyright (c) 2013-2026, PostgreSQL Global Development Group
 #
 # src/bin/pg_rewind/Makefile
@@ -58,3 +59,9 @@ check:
 
 installcheck:
 	$(prove_installcheck)
+
+oracle-check:
+	$(oracle_prove_check)
+
+oracle-installcheck:
+	$(oracle_prove_installcheck)

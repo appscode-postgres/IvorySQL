@@ -96,6 +96,22 @@ CATALOG(pg_type,1247,TypeRelationId) BKI_BOOTSTRAP BKI_ROWTYPE_OID(71,TypeRelati
 	 */
 	bool		typisdefined BKI_DEFAULT(t);
 
+	/* Was this composite type declared with Oracle AS OBJECT syntax? */
+	bool		typisobject BKI_DEFAULT(f);
+
+	/* Target object type for an internally generated Oracle REF domain. */
+	Oid			typrefbase BKI_DEFAULT(0) BKI_LOOKUP_OPT(pg_type);
+
+	/*
+	 * Oracle's CREATE TYPE ... AS TABLE OF and AS VARRAY(n) OF make a domain
+	 * over an array of the element type.  typcollkind tells them from other
+	 * types, see the TYPCOLL macros below.  typcolllimit is the limit of a
+	 * VARRAY, else -1.  typcollnotnull is set if elements can't be null.
+	 */
+	char		typcollkind BKI_DEFAULT(n);
+	bool		typcollnotnull BKI_DEFAULT(f);
+	int32		typcolllimit BKI_DEFAULT(-1);
+
 	/* delimiter for arrays of this type */
 	char		typdelim BKI_DEFAULT(',');
 
@@ -277,6 +293,10 @@ MAKE_SYSCACHE(TYPENAMENSP, pg_type_typname_nsp_index, 64);
 /*
  * macros for values of poor-mans-enumerated-type columns
  */
+#define  TYPCOLL_NONE		'n' /* not a collection type */
+#define  TYPCOLL_TABLE		't' /* nested table, TABLE OF */
+#define  TYPCOLL_VARRAY		'v' /* VARRAY(n) OF */
+
 #define  TYPTYPE_BASE		'b' /* base type (ordinary scalar type) */
 #define  TYPTYPE_COMPOSITE	'c' /* composite (e.g., table's rowtype) */
 #define  TYPTYPE_DOMAIN		'd' /* domain over another type */
@@ -384,7 +404,11 @@ extern ObjectAddress TypeCreate(Oid newTypeOid,
 								int32 typeMod,
 								int32 typNDims,
 								bool typeNotNull,
-								Oid typeCollation);
+								Oid typeCollation,
+								bool isObject,
+								char collKind,
+								int32 collLimit,
+								bool collNotNull);
 
 extern void GenerateTypeDependencies(HeapTuple typeTuple,
 									 Relation typeCatalog,
@@ -396,6 +420,8 @@ extern void GenerateTypeDependencies(HeapTuple typeTuple,
 									 bool isDependentType,
 									 bool makeExtensionDep,
 									 bool rebuild);
+
+extern void CheckNameOfOracleType(const char *name, Oid namespaceId);
 
 extern void RenameTypeInternal(Oid typeOid, const char *newTypeName,
 							   Oid typeNamespace);

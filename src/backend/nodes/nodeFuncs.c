@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -21,7 +22,11 @@
 #include "nodes/nodeFuncs.h"
 #include "nodes/pathnodes.h"
 #include "utils/builtins.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
+#include "utils/packagecache.h"
+#include "parser/parse_type.h"
 
 static bool expression_returns_set_walker(Node *node, void *context);
 static int	leftmostLoc(int loc1, int loc2);
@@ -73,7 +78,17 @@ exprType(const Node *expr)
 			type = ((const SubscriptingRef *) expr)->refrestype;
 			break;
 		case T_FuncExpr:
-			type = ((const FuncExpr *) expr)->funcresulttype;
+			{
+				FuncExpr   *funcexpr = (FuncExpr *) expr;
+
+				if (FUNC_EXPR_FROM_PACKAGE(funcexpr->function_from))
+					set_pkginfo_from_funcexpr(funcexpr);
+				if (funcexpr->ref_pkgtype &&
+					FUNC_EXPR_FROM_PG_PROC(funcexpr->function_from))
+					set_pkgtype_from_funcexpr(funcexpr);
+
+				type = funcexpr->funcresulttype;
+			}
 			break;
 		case T_NamedArgExpr:
 			type = exprType((Node *) ((const NamedArgExpr *) expr)->arg);
@@ -220,6 +235,13 @@ exprType(const Node *expr)
 				type = BOOLOID;
 			else if (((const XmlExpr *) expr)->op == IS_XMLSERIALIZE)
 				type = TEXTOID;
+			else if (((const XmlExpr *) expr)->op == IS_UPDATEXML)
+			{
+				int32		typmod;
+
+				type = XMLOID;
+				(void) parseTypeString("XMLTYPE", &type, &typmod, NULL);
+			}
 			else
 				type = XMLOID;
 			break;
@@ -271,6 +293,13 @@ exprType(const Node *expr)
 		case T_NextValueExpr:
 			type = ((const NextValueExpr *) expr)->typeId;
 			break;
+		case T_RownumExpr:
+			/* ROWNUM returns a numeric value */
+			type = INT8OID;
+			break;
+		case T_ConnectByExpr:
+			type = ((const ConnectByExpr *) expr)->resulttype;
+			break;
 		case T_InferenceElem:
 			{
 				const InferenceElem *n = (const InferenceElem *) expr;
@@ -284,12 +313,50 @@ exprType(const Node *expr)
 		case T_PlaceHolderVar:
 			type = exprType((Node *) ((const PlaceHolderVar *) expr)->phexpr);
 			break;
+		case T_NonDefValNode:
+			type = UNKNOWNOID;
+			break;
 		default:
 			elog(ERROR, "unrecognized node type: %d", (int) nodeTag(expr));
 			type = InvalidOid;	/* keep compiler quiet */
 			break;
 	}
 	return type;
+}
+
+/*
+ * ora_common_typmod -
+ *	  the typmod that all the results of a CASE or COALESCE agree on, or -1
+ *
+ * As in Oracle, a NULL doesn't count: NVL(c, NULL) has the precision of c.
+ * (The planner drops the NULL, and then has to keep the typmod seen here.)
+ */
+static int32
+ora_common_typmod(const List *results, Oid resulttype)
+{
+	int32		typmod = -1;
+	ListCell   *lc;
+
+	foreach(lc, results)
+	{
+		const Node *result = (const Node *) lfirst(lc);
+		int32		resulttypmod;
+
+		if (result == NULL ||
+			(IsA(result, Const) &&
+			 ((const Const *) result)->constisnull &&
+			 ((const Const *) result)->consttype == resulttype &&
+			 ((const Const *) result)->consttypmod < 0))
+			continue;
+		if (exprType(result) != resulttype)
+			return -1;
+		resulttypmod = exprTypmod(result);
+		if (resulttypmod < 0 || (typmod >= 0 && resulttypmod != typmod))
+			return -1;
+		typmod = resulttypmod;
+	}
+
+	return typmod;
 }
 
 /*
@@ -311,6 +378,8 @@ exprTypmod(const Node *expr)
 			return ((const Const *) expr)->consttypmod;
 		case T_Param:
 			return ((const Param *) expr)->paramtypmod;
+		case T_ConnectByExpr:
+			return ((const ConnectByExpr *) expr)->resulttypmod;
 		case T_SubscriptingRef:
 			return ((const SubscriptingRef *) expr)->reftypmod;
 		case T_FuncExpr:
@@ -397,6 +466,17 @@ exprTypmod(const Node *expr)
 				int32		typmod;
 				ListCell   *arg;
 
+				if (ORA_PARSER == compatible_db)
+				{
+					List	   *results = list_make1(cexpr->defresult);
+
+					foreach(arg, cexpr->args)
+						results = lappend(results, lfirst_node(CaseWhen, arg)->result);
+					typmod = ora_common_typmod(results, casetype);
+					list_free(results);
+					return typmod;
+				}
+
 				if (!cexpr->defresult)
 					return -1;
 				if (exprType((Node *) cexpr->defresult) != casetype)
@@ -460,6 +540,9 @@ exprTypmod(const Node *expr)
 				Oid			coalescetype = cexpr->coalescetype;
 				int32		typmod;
 				ListCell   *arg;
+
+				if (ORA_PARSER == compatible_db)
+					return ora_common_typmod(cexpr->args, coalescetype);
 
 				if (exprType((Node *) linitial(cexpr->args)) != coalescetype)
 					return -1;
@@ -1057,6 +1140,13 @@ exprCollation(const Node *expr)
 			/* NextValueExpr's result is an integer type ... */
 			coll = InvalidOid;	/* ... so it has no collation */
 			break;
+		case T_RownumExpr:
+			/* RownumExpr's result is an integer type ... */
+			coll = InvalidOid;	/* ... so it has no collation */
+			break;
+		case T_ConnectByExpr:
+			coll = ((const ConnectByExpr *) expr)->resultcollid;
+			break;
 		case T_InferenceElem:
 			coll = exprCollation((Node *) ((const InferenceElem *) expr)->expr);
 			break;
@@ -1312,6 +1402,13 @@ exprSetCollation(Node *expr, Oid collation)
 		case T_NextValueExpr:
 			/* NextValueExpr's result is an integer type ... */
 			Assert(!OidIsValid(collation)); /* ... so never set a collation */
+			break;
+		case T_RownumExpr:
+			/* RownumExpr's result is an integer type ... */
+			Assert(!OidIsValid(collation)); /* ... so never set a collation */
+			break;
+		case T_ConnectByExpr:
+			((ConnectByExpr *) expr)->resultcollid = collation;
 			break;
 		default:
 			elog(ERROR, "unrecognized node type: %d", (int) nodeTag(expr));
@@ -1569,6 +1666,9 @@ exprLocation(const Node *expr)
 			/* COALESCE keyword should always be the first thing */
 			loc = ((const CoalesceExpr *) expr)->location;
 			break;
+		case T_ConnectByExpr:
+			loc = ((const ConnectByExpr *) expr)->location;
+			break;
 		case T_MinMaxExpr:
 			/* GREATEST/LEAST keyword should always be the first thing */
 			loc = ((const MinMaxExpr *) expr)->location;
@@ -1684,6 +1784,9 @@ exprLocation(const Node *expr)
 		case T_ParamRef:
 			loc = ((const ParamRef *) expr)->location;
 			break;
+		case T_OraParamRef:
+			loc = ((const OraParamRef *) expr)->location;
+			break;
 		case T_A_Const:
 			loc = ((const A_Const *) expr)->location;
 			break;
@@ -1695,6 +1798,13 @@ exprLocation(const Node *expr)
 				/* (we assume any ORDER BY nodes must be to right of name) */
 				loc = leftmostLoc(fc->location,
 								  exprLocation((Node *) fc->args));
+			}
+			break;
+		case T_ColumnRefOrFuncCall:
+			{
+				const ColumnRef *c = ((const ColumnRefOrFuncCall *) expr)->cref;
+
+				loc = c->location;
 			}
 			break;
 		case T_A_ArrayExpr:
@@ -1946,7 +2056,13 @@ check_functions_in_node(Node *node, check_function_callback checker,
 			{
 				FuncExpr   *expr = (FuncExpr *) node;
 
-				if (checker(expr->funcid, context))
+				/*
+				 * Only invoke the checker for functions backed by pg_proc.
+				 * Package/subprocedure calls are skipped as they don't map to
+				 * a catalog function OID understood by generic checkers.
+				 */
+				if (FUNC_EXPR_FROM_PG_PROC(expr->function_from) &&
+					checker(expr->funcid, context))
 					return true;
 			}
 			break;
@@ -2139,6 +2255,7 @@ expression_tree_walker_impl(Node *node,
 		case T_SetToDefault:
 		case T_CurrentOfExpr:
 		case T_NextValueExpr:
+		case T_RownumExpr:
 		case T_RangeTblRef:
 		case T_SortGroupClause:
 		case T_CTESearchClause:
@@ -2178,6 +2295,10 @@ expression_tree_walker_impl(Node *node,
 
 				/* recurse directly on List */
 				if (LIST_WALK(expr->args))
+					return true;
+				if (LIST_WALK(expr->winorder))
+					return true;
+				if (LIST_WALK(expr->windistinct))
 					return true;
 				if (WALK(expr->aggfilter))
 					return true;
@@ -2339,6 +2460,22 @@ expression_tree_walker_impl(Node *node,
 					return true;
 			}
 			break;
+		case T_ConnectByExpr:
+			if (WALK(((ConnectByExpr *) node)->arg))
+				return true;
+			return WALK(((ConnectByExpr *) node)->separator);
+		case T_ConnectByClause:
+			{
+				ConnectByClause *cb = (ConnectByClause *) node;
+
+				if (WALK(cb->startWith))
+					return true;
+				if (WALK(cb->condition))
+					return true;
+				if (WALK(cb->siblingTlist))
+					return true;
+				return WALK(cb->siblingClause);
+			}
 		case T_CoalesceExpr:
 			return WALK(((CoalesceExpr *) node)->args);
 		case T_MinMaxExpr:
@@ -2737,6 +2874,8 @@ query_tree_walker_impl(Query *query,
 		return true;
 	if (WALK(query->jointree))
 		return true;
+	if (WALK(query->connectBy))
+		return true;
 	if (WALK(query->setOperations))
 		return true;
 	if (WALK(query->havingQual))
@@ -3018,6 +3157,7 @@ expression_tree_mutator_impl(Node *node,
 		case T_SetToDefault:
 		case T_CurrentOfExpr:
 		case T_NextValueExpr:
+		case T_RownumExpr:
 		case T_RangeTblRef:
 		case T_SortGroupClause:
 		case T_CTESearchClause:
@@ -3078,6 +3218,8 @@ expression_tree_mutator_impl(Node *node,
 
 				FLATCOPY(newnode, wfunc, WindowFunc);
 				MUTATE(newnode->args, wfunc->args, List *);
+				MUTATE(newnode->winorder, wfunc->winorder, List *);
+				MUTATE(newnode->windistinct, wfunc->windistinct, List *);
 				MUTATE(newnode->aggfilter, wfunc->aggfilter, Expr *);
 				return (Node *) newnode;
 			}
@@ -3348,6 +3490,28 @@ expression_tree_mutator_impl(Node *node,
 				return (Node *) newnode;
 			}
 			break;
+		case T_ConnectByExpr:
+			{
+				ConnectByExpr *cbexpr = (ConnectByExpr *) node;
+				ConnectByExpr *newnode;
+
+				FLATCOPY(newnode, cbexpr, ConnectByExpr);
+				MUTATE(newnode->arg, cbexpr->arg, Expr *);
+				MUTATE(newnode->separator, cbexpr->separator, Expr *);
+				return (Node *) newnode;
+			}
+		case T_ConnectByClause:
+			{
+				ConnectByClause *cb = (ConnectByClause *) node;
+				ConnectByClause *newnode;
+
+				FLATCOPY(newnode, cb, ConnectByClause);
+				MUTATE(newnode->startWith, cb->startWith, Node *);
+				MUTATE(newnode->condition, cb->condition, Node *);
+				MUTATE(newnode->siblingTlist, cb->siblingTlist, List *);
+				MUTATE(newnode->siblingClause, cb->siblingClause, List *);
+				return (Node *) newnode;
+			}
 		case T_CoalesceExpr:
 			{
 				CoalesceExpr *coalesceexpr = (CoalesceExpr *) node;
@@ -3810,6 +3974,7 @@ query_tree_mutator_impl(Query *query,
 	MUTATE(query->mergeJoinCondition, query->mergeJoinCondition, Node *);
 	MUTATE(query->returningList, query->returningList, List *);
 	MUTATE(query->jointree, query->jointree, FromExpr *);
+	MUTATE(query->connectBy, query->connectBy, ConnectByClause *);
 	MUTATE(query->setOperations, query->setOperations, Node *);
 	MUTATE(query->havingQual, query->havingQual, Node *);
 	MUTATE(query->limitOffset, query->limitOffset, Node *);
@@ -4039,6 +4204,7 @@ raw_expression_tree_walker_impl(Node *node,
 		case T_String:
 		case T_BitString:
 		case T_ParamRef:
+		case T_OraParamRef:
 		case T_A_Const:
 		case T_A_Star:
 		case T_MergeSupportFunc:
@@ -4049,7 +4215,11 @@ raw_expression_tree_walker_impl(Node *node,
 			/* we assume the colnames list isn't interesting */
 			break;
 		case T_RangeVar:
+			if (WALK(((RangeVar *) node)->orainlineview))
+				return true;
 			return WALK(((RangeVar *) node)->alias);
+		case T_OraInlineView:
+			return WALK(((OraInlineView *) node)->query);
 		case T_GroupingFunc:
 			return WALK(((GroupingFunc *) node)->args);
 		case T_SubLink:
@@ -4086,6 +4256,19 @@ raw_expression_tree_walker_impl(Node *node,
 		case T_RowExpr:
 			/* Assume colnames isn't interesting */
 			return WALK(((RowExpr *) node)->args);
+		case T_ConnectByExpr:
+			/* no separator yet: only the operators have a raw form */
+			return WALK(((ConnectByExpr *) node)->arg);
+		case T_ConnectByClause:
+			{
+				ConnectByClause *cb = (ConnectByClause *) node;
+
+				if (WALK(cb->startWith))
+					return true;
+				if (WALK(cb->condition))
+					return true;
+				return WALK(cb->siblings);
+			}
 		case T_CoalesceExpr:
 			return WALK(((CoalesceExpr *) node)->args);
 		case T_MinMaxExpr:
@@ -4277,6 +4460,26 @@ raw_expression_tree_walker_impl(Node *node,
 					return true;
 			}
 			break;
+		case T_MultiInsertStmt:
+			{
+				MultiInsertStmt *stmt = (MultiInsertStmt *) node;
+
+				if (WALK(stmt->branches))
+					return true;
+				if (WALK(stmt->selectStmt))
+					return true;
+			}
+			break;
+		case T_MultiInsertBranch:
+			{
+				MultiInsertBranch *branch = (MultiInsertBranch *) node;
+
+				if (WALK(branch->condition))
+					return true;
+				if (WALK(branch->intoClauses))
+					return true;
+			}
+			break;
 		case T_DeleteStmt:
 			{
 				DeleteStmt *stmt = (DeleteStmt *) node;
@@ -4351,6 +4554,18 @@ raw_expression_tree_walker_impl(Node *node,
 					return true;
 			}
 			break;
+		case T_OraPivot:
+			{
+				OraPivot   *pivot = (OraPivot *) node;
+
+				if (WALK(pivot->aggs))
+					return true;
+				if (WALK(pivot->items))
+					return true;
+			}
+			break;
+		case T_OraPivotItem:
+			return WALK(((OraPivotItem *) node)->val);
 		case T_SelectStmt:
 			{
 				SelectStmt *stmt = (SelectStmt *) node;
@@ -4364,6 +4579,10 @@ raw_expression_tree_walker_impl(Node *node,
 				if (WALK(stmt->fromClause))
 					return true;
 				if (WALK(stmt->whereClause))
+					return true;
+				if (WALK(stmt->connectBy))
+					return true;
+				if (WALK(stmt->pivot))
 					return true;
 				if (WALK(stmt->groupClause))
 					return true;
@@ -4434,6 +4653,16 @@ raw_expression_tree_walker_impl(Node *node,
 				if (WALK(fcall->over))
 					return true;
 				/* function name is deemed uninteresting */
+			}
+			break;
+		case T_ColumnRefOrFuncCall:
+			{
+				ColumnRefOrFuncCall *colf = (ColumnRefOrFuncCall *) node;
+
+				if (colf->cref && WALK(colf->cref))
+					return true;
+				if (colf->func && WALK(colf->func))
+					return true;
 			}
 			break;
 		case T_NamedArgExpr:

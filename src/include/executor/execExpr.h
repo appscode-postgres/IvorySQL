@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/executor/execExpr.h
  *
@@ -17,6 +18,10 @@
 #include "executor/nodeAgg.h"
 #include "nodes/execnodes.h"
 #include "nodes/miscnodes.h"
+
+/* Begin - ReqID:SRS-SQL-XML */
+#include "utils/xml.h"
+/* End - ReqID:SRS-SQL-XML */
 
 /* forward references to avoid circularity */
 struct ExprEvalStep;
@@ -39,6 +44,9 @@ typedef void (*ExecEvalSubroutine) (ExprState *state,
 typedef bool (*ExecEvalBoolSubroutine) (ExprState *state,
 										struct ExprEvalStep *op,
 										ExprContext *econtext);
+typedef void (*ExecEvalOutParamSubroutine)(ExprState *state,
+										struct ExprEvalStep *op);
+
 
 /* ExprEvalSteps that cache a composite type's tupdesc need one of these */
 /* (it fits in-line in some step types, otherwise allocate out-of-line) */
@@ -192,6 +200,7 @@ typedef enum ExprEvalOp
 	EEOP_SQLVALUEFUNCTION,
 	EEOP_CURRENTOFEXPR,
 	EEOP_NEXTVALUEEXPR,
+	EEOP_ROWNUM,
 	EEOP_RETURNINGEXPR,
 	EEOP_ARRAYEXPR,
 	EEOP_ARRAYCOERCE,
@@ -291,6 +300,8 @@ typedef enum ExprEvalOp
 	EEOP_AGG_PRESORTED_DISTINCT_MULTI,
 	EEOP_AGG_ORDERED_TRANS_DATUM,
 	EEOP_AGG_ORDERED_TRANS_TUPLE,
+	/* evaluate OUT parameters */
+	EEOP_OUT_PARAM_CALLBACK,
 
 	/* non-existent operation, used e.g. to check array lengths */
 	EEOP_LAST
@@ -434,6 +445,7 @@ typedef struct ExprEvalStep
 			void	   *paramarg2;	/* more private data for same */
 			int			paramid;	/* numeric ID for parameter */
 			Oid			paramtype;	/* OID of parameter's datatype */
+			Oid			pkgoid; 	/* param comes from a package'var */
 		}			cparam;
 
 		/* for EEOP_CASE_TESTVAL/DOMAIN_TESTVAL */
@@ -770,6 +782,17 @@ typedef struct ExprEvalStep
 			void	   *json_coercion_cache;
 			ErrorSaveContext *escontext;
 		}			jsonexpr_coercion;
+
+		/* for EEOP_OUT_PARAM_CALLBACK */
+		struct
+		{
+			int			*paramids;		/* out parameter id */
+			int			 nout;			/* number of out parameters of the function */
+			Oid			 rettype;		/* function return type */
+			void			*pestate;		/* parent of current PLiSQL_execstate */
+			ExecEvalOutParamSubroutine outparam_func;
+		}			out_params;
+
 	}			d;
 } ExprEvalStep;
 
@@ -863,6 +886,7 @@ extern void ExecEvalCoerceViaIOSafe(ExprState *state, ExprEvalStep *op);
 extern void ExecEvalSQLValueFunction(ExprState *state, ExprEvalStep *op);
 extern void ExecEvalCurrentOfExpr(ExprState *state, ExprEvalStep *op);
 extern void ExecEvalNextValueExpr(ExprState *state, ExprEvalStep *op);
+extern void ExecEvalRownum(ExprState *state, ExprEvalStep *op);
 extern void ExecEvalRowNull(ExprState *state, ExprEvalStep *op,
 							ExprContext *econtext);
 extern void ExecEvalRowNotNull(ExprState *state, ExprEvalStep *op,
@@ -917,5 +941,9 @@ extern void ExecEvalAggOrderedTransDatum(ExprState *state, ExprEvalStep *op,
 										 ExprContext *econtext);
 extern void ExecEvalAggOrderedTransTuple(ExprState *state, ExprEvalStep *op,
 										 ExprContext *econtext);
+/* Begin - ReqID:SRS-SQL-XML */
+typedef xmltype *(*ora_updatexml_hook_type)(List *args);
+extern PGDLLIMPORT ora_updatexml_hook_type ora_updatexml_hook;
+/* End - ReqID:SRS-SQL-XML */
 
 #endif							/* EXEC_EXPR_H */

@@ -16,22 +16,22 @@ select pgstattuple(oid) from pg_class where relname = 'test';
 select pgstattuple(relname) from pg_class where relname = 'test';
 
 select version, tree_level,
-    index_size / current_setting('block_size')::int as index_size,
+    index_size OPERATOR(pg_catalog./) current_setting('block_size')::int as index_size,
     root_block_no, internal_pages, leaf_pages, empty_pages, deleted_pages,
     avg_leaf_density, leaf_fragmentation
     from pgstatindex('test_pkey');
 select version, tree_level,
-    index_size / current_setting('block_size')::int as index_size,
+    index_size OPERATOR(pg_catalog./) current_setting('block_size')::int as index_size,
     root_block_no, internal_pages, leaf_pages, empty_pages, deleted_pages,
     avg_leaf_density, leaf_fragmentation
     from pgstatindex('test_pkey'::text);
 select version, tree_level,
-    index_size / current_setting('block_size')::int as index_size,
+    index_size OPERATOR(pg_catalog./) current_setting('block_size')::int as index_size,
     root_block_no, internal_pages, leaf_pages, empty_pages, deleted_pages,
     avg_leaf_density, leaf_fragmentation
     from pgstatindex('test_pkey'::name);
 select version, tree_level,
-    index_size / current_setting('block_size')::int as index_size,
+    index_size OPERATOR(pg_catalog./) current_setting('block_size')::int as index_size,
     root_block_no, internal_pages, leaf_pages, empty_pages, deleted_pages,
     avg_leaf_density, leaf_fragmentation
     from pgstatindex('test_pkey'::regclass);

@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
  *	  src/backend/utils/cache/lsyscache.c
@@ -16,8 +17,12 @@
 #include "postgres.h"
 
 #include "access/hash.h"
+#include "access/heapam.h"
 #include "access/htup_details.h"
+#include "access/table.h"
+#include "access/tableam.h"
 #include "bootstrap/bootstrap.h"
+#include "catalog/dependency.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_am.h"
 #include "catalog/pg_amop.h"
@@ -40,6 +45,9 @@
 #include "catalog/pg_subscription.h"
 #include "catalog/pg_transform.h"
 #include "catalog/pg_type.h"
+#include "commands/extension.h"
+#include "commands/proclang.h"
+#include "common/md5.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "utils/array.h"
@@ -47,9 +55,14 @@
 #include "utils/catcache.h"
 #include "utils/datum.h"
 #include "utils/fmgroids.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
+#include "funcapi.h"
+#include "parser/parse_package.h"
+#include "parser/parse_type.h"
 
 /* Hook for plugins to get control in get_attavgwidth() */
 get_attavgwidth_hook_type get_attavgwidth_hook = NULL;
@@ -1973,10 +1986,336 @@ get_func_rettype(Oid funcid)
 	if (!HeapTupleIsValid(tp))
 		elog(ERROR, "cache lookup failed for function %u", funcid);
 
-	result = ((Form_pg_proc) GETSTRUCT(tp))->prorettype;
+	result = get_func_real_rettype(tp);
 	ReleaseSysCache(tp);
 	return result;
 }
+
+/*
+ * If A function returns a variable in a package, 
+ * the variable may be changed with package. If A function's 
+ * returned datatype is tablename.columnname%TYPE, the tablename
+ * or the columnname can be changed or droped. 
+ * so, this function created to get the realy type.
+ */
+Oid
+get_func_declared_rettype(HeapTuple proc_tup, int32 *typmod)
+{
+	Oid retoid;
+	Form_pg_proc form_proc = ((Form_pg_proc) GETSTRUCT(proc_tup));
+
+	retoid = form_proc->prorettype;
+	*typmod = -1;
+
+	if (ORA_PARSER == compatible_db)
+	{
+		char *rettypename = NULL;
+
+		get_func_typename_info(proc_tup, NULL, &rettypename);
+
+		if (rettypename != NULL)
+		{
+			TypeName	*tname;
+			PkgType *pkgtype;
+
+			tname = (TypeName *) stringToNode(rettypename);
+			pkgtype = LookupPkgTypeByTypename(tname, false);
+
+			if (pkgtype == NULL)
+			{
+				Type	typtup;
+
+				typtup = LookupOraTypeName(NULL, tname, NULL, true);
+
+				if (typtup)
+				{
+					if (!((Form_pg_type) GETSTRUCT(typtup))->typisdefined)
+					{
+						pfree(tname);
+						elog(ERROR, "package, relation or view does not exist");
+					}
+
+					retoid = typeTypeId(typtup);
+					ReleaseSysCache(typtup);
+				}
+				else
+				{
+					elog(ERROR, "package, relation or view does not exist");
+				}
+			}
+			else
+			{
+				retoid = pkgtype->basetypid;
+				*typmod = pkgtype->basetypmod;
+				pfree(pkgtype);
+			}
+			pfree(tname);
+		}
+	}
+	return retoid;
+}
+
+/*
+ * get_func_pipelined_rowtype
+ *		Return the type of the rows of a pipelined table function, or
+ *		InvalidOid if the function isn't one
+ *
+ * A pipelined function is a PL/iSQL function that is marked as returning a set
+ * and has a collection type as its result type.  The result type in the catalog
+ * is the one in the declaration, but the function returns elements of it.
+ */
+Oid
+get_func_pipelined_rowtype(HeapTuple proc_tup, int32 *typmod)
+{
+	Form_pg_proc form_proc = (Form_pg_proc) GETSTRUCT(proc_tup);
+	Oid			rettype;
+	char	   *rettypename = NULL;
+
+	*typmod = -1;
+	if (!form_proc->proretset || form_proc->prolang != LANG_PLISQL_OID)
+		return InvalidOid;
+
+	rettype = get_func_declared_rettype(proc_tup, typmod);
+	if (get_typcollkind(rettype) != TYPCOLL_NONE)
+		return get_element_type(getBaseTypeAndTypmod(rettype, typmod));
+
+	/* A collection type of a package is an array type with a name. */
+	get_func_typename_info(proc_tup, NULL, &rettypename);
+	if (rettypename != NULL)
+	{
+		TypeName   *tname = (TypeName *) stringToNode(rettypename);
+
+		if (!tname->pct_type && !tname->row_type)
+			return get_element_type(rettype);
+	}
+	*typmod = -1;
+	return InvalidOid;
+}
+
+/*
+ * get_func_real_rettype
+ *		Return the type of the values that a function returns: its result type
+ *		as it is now, or for a pipelined function the type of its rows
+ */
+Oid
+get_func_real_rettype(HeapTuple proc_tup)
+{
+	int32		typmod;
+	Oid			rowtype = get_func_pipelined_rowtype(proc_tup, &typmod);
+
+	if (OidIsValid(rowtype))
+		return rowtype;
+	return get_func_declared_rettype(proc_tup, &typmod);
+}
+
+/*
+ * function'argments may be from package'var
+ * which is dynamic changed with package.
+ * function'argments may be from relation.column%TYPE.
+ */
+void
+repl_func_real_argtype(HeapTuple proc_tup, Oid *args, int nargs)
+{
+	if (ORA_PARSER == compatible_db)
+	{
+		char **p_argtypeNames = NULL;
+		bool isNull;
+		Datum proallargtypes;
+		ArrayType *arr;
+		Datum proargmodes;
+		char *promodes = NULL;
+		int numargs = -1;
+		int j = 0;
+
+		get_func_typename_info(proc_tup, &p_argtypeNames, NULL);
+
+		/* First discover the total number of parameters and get their types */
+		proallargtypes = SysCacheGetAttr(PROCOID, proc_tup,
+									 Anum_pg_proc_proallargtypes,
+									 &isNull);
+		if (!isNull)
+		{
+			/*
+			 * We expect the arrays to be 1-D arrays of the right types; verify
+			 * that.  For the OID and char arrays, we don't need to use
+			 * deconstruct_array() since the array data is just going to look like
+			 * a C array of values.
+			 */
+			arr = DatumGetArrayTypeP(proallargtypes);	/* ensure not toasted */
+			numargs = ARR_DIMS(arr)[0];
+			if (ARR_NDIM(arr) != 1 ||
+				numargs < 0 ||
+				ARR_HASNULL(arr) ||
+				ARR_ELEMTYPE(arr) != OIDOID)
+				elog(ERROR, "proallargtypes is not a 1-D Oid array or it contains nulls");
+		}
+		else
+			numargs = nargs;
+
+		proargmodes = SysCacheGetAttr(PROCOID, proc_tup,
+									  Anum_pg_proc_proargmodes,
+									  &isNull);
+		if (!isNull)
+		{
+			arr = DatumGetArrayTypeP(proargmodes);	/* ensure not toasted */
+			promodes = (char *) ARR_DATA_PTR(arr);
+		}
+
+		if (numargs != nargs)
+			Assert(promodes != NULL);
+
+		if (p_argtypeNames != NULL)
+		{
+			int i;
+			for (i = 0; i < numargs; i++)
+			{
+				/*
+				 * not all arguments, we should ignore out parameter
+				 */
+				if (numargs != nargs &&
+					promodes != NULL &&
+					(promodes[i] == FUNC_PARAM_OUT ||
+					promodes[i] == FUNC_PARAM_TABLE))
+					continue;
+				if (strcmp(p_argtypeNames[i], "") != 0)
+				{
+					TypeName *tname = stringToNode(p_argtypeNames[i]);
+					PkgType *pkgtype = LookupPkgTypeByTypename(tname, false);
+
+					if (pkgtype == NULL)
+					{
+						Type		typtup;
+
+						typtup = LookupOraTypeName(NULL, tname, NULL, true);
+
+						if (typtup)
+						{
+							if (!((Form_pg_type) GETSTRUCT(typtup))->typisdefined)
+							{
+								pfree(tname);
+								elog(ERROR, "package, relation or view does not exist");
+							}
+
+							args[j] = typeTypeId(typtup);
+							ReleaseSysCache(typtup);
+						}
+						else
+						{
+							elog(ERROR, "package, relation or view does not exist");
+						}
+					}
+					else
+					{
+						args[j] = pkgtype->basetypid;
+						pfree(pkgtype);
+					}
+
+					pfree(tname);
+				}
+				j++;
+			}
+			pfree(p_argtypeNames);
+		}
+	}
+	return;
+}
+
+/*
+ * get func real all argtype
+ */
+ArrayType *
+get_func_real_allargtype(HeapTuple proc_tup)
+
+{
+	if (ORA_PARSER == compatible_db)
+	{
+		Datum proallargtypes;
+		bool isNull;
+		int numargs;
+		ArrayType *arr;
+		Oid *proargtypes = NULL;
+		char **p_argtypeNames = NULL;
+		int i;
+		Datum *rel_types;
+		ArrayType *rel_arr_type;
+
+		/* First discover the total number of parameters and get their types */
+		proallargtypes = SysCacheGetAttr(PROCOID, proc_tup,
+									 Anum_pg_proc_proallargtypes,
+									 &isNull);
+		if (!isNull)
+		{
+			/*
+			 * We expect the arrays to be 1-D arrays of the right types; verify
+			 * that.  For the OID and char arrays, we don't need to use
+			 * deconstruct_array() since the array data is just going to look like
+			 * a C array of values.
+			 */
+			arr = DatumGetArrayTypeP(proallargtypes);	/* ensure not toasted */
+			numargs = ARR_DIMS(arr)[0];
+			if (ARR_NDIM(arr) != 1 ||
+				numargs < 0 ||
+				ARR_HASNULL(arr) ||
+				ARR_ELEMTYPE(arr) != OIDOID)
+				elog(ERROR, "proallargtypes is not a 1-D Oid array or it contains nulls");
+			proargtypes = palloc(sizeof(Oid) * numargs);
+			memcpy(proargtypes, ARR_DATA_PTR(arr), numargs * sizeof(Oid));
+		}
+		if (proargtypes == NULL)
+			return NULL;
+		get_func_typename_info(proc_tup, &p_argtypeNames, NULL);
+		if (p_argtypeNames != NULL)
+		{
+			for (i = 0; i < numargs; i++)
+			{
+				if (strcmp(p_argtypeNames[i], "") != 0)
+				{
+					TypeName *tname = stringToNode(p_argtypeNames[i]);
+					PkgType *pkgtype = LookupPkgTypeByTypename(tname, false);
+
+					if (pkgtype == NULL)
+					{
+						Type		typtup;
+
+						typtup = LookupOraTypeName(NULL, tname, NULL, true);
+
+						if (typtup)
+						{
+							if (!((Form_pg_type) GETSTRUCT(typtup))->typisdefined)
+							{
+								pfree(tname);
+								elog(ERROR, "package, relation or view does not exist");
+							}
+
+							proargtypes[i] = typeTypeId(typtup);
+							ReleaseSysCache(typtup);
+						}
+						else
+						{
+							elog(ERROR, "package, relation or view does not exist");
+						}
+					}
+					else
+					{
+						proargtypes[i] = pkgtype->basetypid;
+						pfree(pkgtype);
+					}
+
+					pfree(tname);
+				}
+			}
+			pfree(p_argtypeNames);
+		}
+		rel_types = palloc(sizeof(Datum) * numargs);
+		for (i = 0; i < numargs; i++)
+			rel_types[i] = ObjectIdGetDatum(proargtypes[i]);
+		rel_arr_type = construct_array(rel_types, numargs, OIDOID,
+										sizeof(Oid), true, TYPALIGN_INT);
+		return rel_arr_type;
+	}
+	return NULL;
+}
+
 
 /*
  * get_func_nargs
@@ -2017,12 +2356,13 @@ get_func_signature(Oid funcid, Oid **argtypes, int *nargs)
 
 	procstruct = (Form_pg_proc) GETSTRUCT(tp);
 
-	result = procstruct->prorettype;
+	result = get_func_real_rettype(tp);
 	*nargs = (int) procstruct->pronargs;
 	Assert(*nargs == procstruct->proargtypes.dim1);
 	*argtypes = (Oid *) palloc(*nargs * sizeof(Oid));
 	memcpy(*argtypes, procstruct->proargtypes.values, *nargs * sizeof(Oid));
 
+	repl_func_real_argtype(tp, *argtypes, *nargs);
 	ReleaseSysCache(tp);
 	return result;
 }
@@ -2099,6 +2439,85 @@ func_volatile(Oid funcid)
 		elog(ERROR, "cache lookup failed for function %u", funcid);
 
 	result = ((Form_pg_proc) GETSTRUCT(tp))->provolatile;
+	ReleaseSysCache(tp);
+	return result;
+}
+
+/*
+ * is_ora_builtin_expr_function
+ *
+ * Recognize reviewed Oracle functions that are safe in publication row filters
+ * and virtual generation expressions.  Unlike PostgreSQL's pinned functions,
+ * ivorysql_ora functions have dynamically assigned OIDs, which can exceed
+ * FirstNormalObjectId even when they are installed by initdb.
+ *
+ * Only length(text) and replace(text, text, text) are supported.  Extension
+ * membership alone is not sufficient: an extension can contain arbitrary SQL
+ * and mutable functions, and CREATE OR REPLACE can change a member's
+ * implementation.  Check the exact signature and C implementation as well.
+ * Do not cache the result, since the definition and extension membership can
+ * change within the same transaction.
+ * This permission does not make the function pinned or exempt it from normal
+ * dependency tracking and plan invalidation.
+ */
+bool
+is_ora_builtin_expr_function(Oid funcid)
+{
+	HeapTuple	tp;
+	Form_pg_proc procform;
+	Oid			extoid;
+	char	   *prosrc;
+	char	   *probin;
+	const char *expected_prosrc = NULL;
+	bool		result = false;
+
+	if (compatible_db != ORA_PARSER)
+		return false;
+
+	tp = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
+	if (!HeapTupleIsValid(tp))
+		elog(ERROR, "cache lookup failed for function %u", funcid);
+	procform = (Form_pg_proc) GETSTRUCT(tp);
+
+	if (procform->pronamespace == PG_SYS_NAMESPACE)
+	{
+		if (strcmp(NameStr(procform->proname), "length") == 0 &&
+			procform->pronargs == 1 &&
+			procform->proargtypes.values[0] == TEXTOID &&
+			procform->prorettype == INT4OID && procform->proisstrict)
+			expected_prosrc = "oracharlen";
+		else if (strcmp(NameStr(procform->proname), "replace") == 0 &&
+				 procform->pronargs == 3 &&
+				 procform->proargtypes.values[0] == TEXTOID &&
+				 procform->proargtypes.values[1] == TEXTOID &&
+				 procform->proargtypes.values[2] == TEXTOID &&
+				 procform->prorettype == TEXTOID && !procform->proisstrict)
+			expected_prosrc = "ora_replace";
+	}
+
+	if (expected_prosrc != NULL &&
+		procform->prokind == PROKIND_FUNCTION &&
+		procform->prolang == ClanguageId &&
+		procform->provolatile == PROVOLATILE_IMMUTABLE &&
+		!procform->proretset &&
+		!procform->prosecdef &&
+		!OidIsValid(procform->prosupport))
+	{
+		prosrc = TextDatumGetCString(SysCacheGetAttrNotNull(PROCOID, tp,
+														 Anum_pg_proc_prosrc));
+		probin = TextDatumGetCString(SysCacheGetAttrNotNull(PROCOID, tp,
+														 Anum_pg_proc_probin));
+		if (strcmp(prosrc, expected_prosrc) == 0 &&
+			strcmp(probin, "$libdir/ivorysql_ora") == 0)
+		{
+			extoid = get_extension_oid("ivorysql_ora", true);
+			result = OidIsValid(extoid) &&
+				getExtensionOfObject(ProcedureRelationId, funcid) == extoid;
+		}
+		pfree(prosrc);
+		pfree(probin);
+	}
+
 	ReleaseSysCache(tp);
 	return result;
 }
@@ -2501,6 +2920,125 @@ get_typisdefined(Oid typid)
 }
 
 /*
+ * get_typcollkind
+ *		Return the kind of an Oracle collection type, TYPCOLL_NONE for others
+ */
+char
+get_typcollkind(Oid typid)
+{
+	HeapTuple	tp = SearchSysCache1(TYPEOID, ObjectIdGetDatum(typid));
+	char		result = TYPCOLL_NONE;
+
+	if (HeapTupleIsValid(tp))
+	{
+		result = ((Form_pg_type) GETSTRUCT(tp))->typcollkind;
+		ReleaseSysCache(tp);
+	}
+	return result;
+}
+
+/*
+ * get_typisobject
+ *
+ *		Given the type OID, determine whether it is an Oracle object type.
+ */
+bool
+get_typisobject(Oid typid)
+{
+	HeapTuple	tp;
+
+	tp = SearchSysCache1(TYPEOID, ObjectIdGetDatum(typid));
+	if (HeapTupleIsValid(tp))
+	{
+		Form_pg_type typtup = (Form_pg_type) GETSTRUCT(tp);
+		bool		result;
+
+		result = typtup->typisobject;
+		ReleaseSysCache(tp);
+		return result;
+	}
+	else
+		return false;
+}
+
+Oid
+get_typrefbase(Oid typid)
+{
+	HeapTuple	tup = SearchSysCache1(TYPEOID, ObjectIdGetDatum(typid));
+	Oid		result;
+
+	if (!HeapTupleIsValid(tup))
+		return InvalidOid;
+	result = ((Form_pg_type) GETSTRUCT(tup))->typrefbase;
+	ReleaseSysCache(tup);
+	return result;
+}
+
+/* Keep the generated domain name independent of the current database OIDs. */
+char *
+get_object_ref_domain_name(const char *object_name)
+{
+	char		digest[MD5_PASSWD_LEN];
+	const char *errstr;
+
+	if (!pg_md5_hash(object_name, strlen(object_name), digest, &errstr))
+		ereport(ERROR, (errmsg("could not name object reference type: %s", errstr)));
+	return psprintf("__ivorysql_ref_%s", digest);
+}
+
+Oid
+get_object_ref_domain_oid(Oid object_type, bool missing_ok)
+{
+	HeapTuple	tup = SearchSysCache1(TYPEOID, ObjectIdGetDatum(object_type));
+	Form_pg_type typeform;
+	char	   *domain_name;
+	Oid		result;
+
+	if (!HeapTupleIsValid(tup))
+		elog(ERROR, "cache lookup failed for type %u", object_type);
+	typeform = (Form_pg_type) GETSTRUCT(tup);
+	if (!typeform->typisobject)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("type %s is not an Oracle object type", format_type_be(object_type))));
+	domain_name = get_object_ref_domain_name(NameStr(typeform->typname));
+	result = GetSysCacheOid2(TYPENAMENSP, Anum_pg_type_oid,
+						 CStringGetDatum(domain_name),
+						 ObjectIdGetDatum(typeform->typnamespace));
+	ReleaseSysCache(tup);
+	/* A renamed or schema-moved object retains its generated REF domain. */
+	if (!OidIsValid(result))
+	{
+		Relation	rel = table_open(TypeRelationId, AccessShareLock);
+		TableScanDesc scan = table_beginscan_catalog(rel, 0, NULL);
+		HeapTuple	row;
+
+		while ((row = heap_getnext(scan, ForwardScanDirection)) != NULL)
+		{
+			Form_pg_type candidate = (Form_pg_type) GETSTRUCT(row);
+
+			if (candidate->typrefbase == object_type)
+			{
+				result = candidate->oid;
+				break;
+			}
+		}
+		table_endscan(scan);
+		table_close(rel, AccessShareLock);
+	}
+	if (!OidIsValid(result) && !missing_ok)
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 errmsg("reference type for object type %u does not exist", object_type)));
+	if (OidIsValid(result) && get_typrefbase(result) != object_type)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("reference type for object type %u is invalid", object_type)));
+	pfree(domain_name);
+	return result;
+}
+
+/*
  * get_typlen
  *
  *		Given the type OID, return the length of the type.
@@ -2870,7 +3408,8 @@ getBaseTypeAndTypmod(Oid typid, int32 *typmod)
 			break;
 		}
 
-		Assert(*typmod == -1);
+		if (typid != LONGOID && typid != RAWOID)
+			Assert(*typmod == -1);
 		typid = typTup->typbasetype;
 		*typmod = typTup->typtypmod;
 
@@ -3033,6 +3572,70 @@ get_type_category_preferred(Oid typid, char *typcategory, bool *typispreferred)
 	*typcategory = typtup->typcategory;
 	*typispreferred = typtup->typispreferred;
 	ReleaseSysCache(tp);
+}
+
+Oid
+get_preferred_type(Oid typid)
+{
+	HeapTuple	tp;
+	Form_pg_type typtup;
+	Oid			result = InvalidOid;
+
+	tp = SearchSysCache1(TYPEOID, ObjectIdGetDatum(typid));
+	if (!HeapTupleIsValid(tp))
+		elog(ERROR, "cache lookup failed for type %u", typid);
+	typtup = (Form_pg_type) GETSTRUCT(tp);
+
+	if (typtup->typispreferred)
+		result = typid;
+	else
+	{
+		switch (typtup->typcategory)
+		{
+			case TYPCATEGORY_STRING:
+				if (compatible_db == PG_PARSER)
+					result = TEXTOID;
+				else if (compatible_db == ORA_PARSER)
+				{
+					if (typid == ORAVARCHARBYTEOID ||
+						typid == ORACHARBYTEOID)
+						result = ORAVARCHARBYTEOID;
+					else if (typid == ORAVARCHARCHAROID ||
+						typid == ORACHARCHAROID)
+						result = ORAVARCHARCHAROID;
+					else
+						result = typid;
+				}
+				break;
+			case TYPCATEGORY_DATETIME:
+				result = typid;
+				break;
+			case TYPCATEGORY_TIMESPAN:
+				result = typid;
+				break;
+			case TYPCATEGORY_NUMERIC:
+				if (compatible_db == PG_PARSER)
+					result = NUMERICOID;
+				else if (compatible_db == ORA_PARSER)
+				{
+					if (typid == BINARY_DOUBLEOID || typid == BINARY_FLOATOID)
+						result = BINARY_DOUBLEOID;
+					else
+						result = NUMBEROID;
+				}
+				break;
+			case TYPCATEGORY_BITSTRING:
+				result = VARBITOID;
+				break;
+			default:
+				result = typid;
+				break;
+		}
+	}
+
+	ReleaseSysCache(tp);
+
+	return result;
 }
 
 /*
@@ -3979,7 +4582,7 @@ char *
 get_publication_name(Oid pubid, bool missing_ok)
 {
 	HeapTuple	tup;
-	char	   *pubname;
+	char	*pubname;
 	Form_pg_publication pubform;
 
 	tup = SearchSysCache1(PUBLICATIONOID, ObjectIdGetDatum(pubid));
@@ -4006,7 +4609,7 @@ get_publication_name(Oid pubid, bool missing_ok)
  * return InvalidOid.
  */
 Oid
-get_subscription_oid(const char *subname, bool missing_ok)
+get_subscription_oid(const char* subname, bool missing_ok)
 {
 	Oid			oid;
 
@@ -4014,8 +4617,8 @@ get_subscription_oid(const char *subname, bool missing_ok)
 						  ObjectIdGetDatum(MyDatabaseId), CStringGetDatum(subname));
 	if (!OidIsValid(oid) && !missing_ok)
 		ereport(ERROR,
-				(errcode(ERRCODE_UNDEFINED_OBJECT),
-				 errmsg("subscription \"%s\" does not exist", subname)));
+			(errcode(ERRCODE_UNDEFINED_OBJECT),
+			 errmsg("subscription \"%s\" does not exist", subname)));
 	return oid;
 }
 
@@ -4029,7 +4632,7 @@ char *
 get_subscription_name(Oid subid, bool missing_ok)
 {
 	HeapTuple	tup;
-	char	   *subname;
+	char* subname;
 	Form_pg_subscription subform;
 
 	tup = SearchSysCache1(SUBSCRIPTIONOID, ObjectIdGetDatum(subid));

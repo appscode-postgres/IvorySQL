@@ -7,6 +7,7 @@
  * information for an old server, but not to fail outright.  (But failing
  * against a pre-9.2 server is allowed.)
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  * Copyright (c) 2000-2026, PostgreSQL Global Development Group
  *
  * src/bin/psql/describe.c
@@ -34,7 +35,11 @@
 #include "fe_utils/mbprint.h"
 #include "fe_utils/print.h"
 #include "fe_utils/string_utils.h"
+#include "oracle_fe_utils/ora_string_utils.h"
 #include "settings.h"
+
+
+#define ORA_SCHEMA "sys"
 
 static const char *map_typename_pattern(const char *pattern);
 static bool describeOneTableDetails(const char *schemaname,
@@ -113,8 +118,9 @@ describeAggregates(const char *pattern, bool verbose, bool showSystem)
 						  gettext_noop("Description"));
 
 	if (!showSystem && !pattern)
-		appendPQExpBufferStr(&buf, "      AND n.nspname <> 'pg_catalog'\n"
-							 "      AND n.nspname <> 'information_schema'\n");
+		appendPQExpBuffer(&buf, "      AND n.nspname <> 'pg_catalog'\n"
+							 "      AND n.nspname <> 'information_schema'\n"
+							 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
 
 	if (!validateSQLNamePattern(&buf, pattern, true, false,
 								"n.nspname", "p.proname", NULL,
@@ -600,8 +606,9 @@ describeFunctions(const char *functypes, const char *func_pattern,
 	}
 
 	if (!showSystem && !func_pattern)
-		appendPQExpBufferStr(&buf, "      AND n.nspname <> 'pg_catalog'\n"
-							 "      AND n.nspname <> 'information_schema'\n");
+		appendPQExpBuffer(&buf, "      AND n.nspname <> 'pg_catalog'\n"
+							 "      AND n.nspname <> 'information_schema'\n"
+							 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
 
 	appendPQExpBufferStr(&buf, "ORDER BY 1, 2, 4;");
 
@@ -705,8 +712,9 @@ describeTypes(const char *pattern, bool verbose, bool showSystem)
 		appendPQExpBufferStr(&buf, "  AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_type el WHERE el.oid = t.typelem AND el.typarray = t.oid)\n");
 
 	if (!showSystem && !pattern)
-		appendPQExpBufferStr(&buf, "      AND n.nspname <> 'pg_catalog'\n"
-							 "      AND n.nspname <> 'information_schema'\n");
+		appendPQExpBuffer(&buf, "      AND n.nspname <> 'pg_catalog'\n"
+							 "      AND n.nspname <> 'information_schema'\n"
+							 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
 
 	/* Match name pattern against either internal or external name */
 	if (!validateSQLNamePattern(&buf, map_typename_pattern(pattern),
@@ -873,8 +881,9 @@ describeOperators(const char *oper_pattern,
 							 "     LEFT JOIN pg_catalog.pg_proc p ON p.oid = o.oprcode\n");
 
 	if (!showSystem && !oper_pattern)
-		appendPQExpBufferStr(&buf, "WHERE n.nspname <> 'pg_catalog'\n"
-							 "      AND n.nspname <> 'information_schema'\n");
+		appendPQExpBuffer(&buf, "WHERE n.nspname <> 'pg_catalog'\n"
+							 "      AND n.nspname <> 'information_schema'\n"
+							 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
 
 	if (!validateSQLNamePattern(&buf, oper_pattern,
 								!showSystem && !oper_pattern, true,
@@ -1189,7 +1198,7 @@ permissionsList(const char *pattern, bool showSystem)
 
 	if (!validateSQLNamePattern(&buf, pattern, true, false,
 								"n.nspname", "c.relname", NULL,
-								"pg_catalog.pg_table_is_visible(c.oid)",
+								"n.nspname <> 'sys' AND pg_catalog.pg_table_is_visible(c.oid)",
 								NULL, 3))
 		goto error_return;
 
@@ -1212,8 +1221,8 @@ permissionsList(const char *pattern, bool showSystem)
 	return true;
 
 error_return:
-	termPQExpBuffer(&buf);
-	return false;
+		termPQExpBuffer(&buf);
+		return false;
 }
 
 
@@ -1337,8 +1346,9 @@ objectDescription(const char *pattern, bool showSystem)
 					  gettext_noop("table constraint"));
 
 	if (!showSystem && !pattern)
-		appendPQExpBufferStr(&buf, "WHERE n.nspname <> 'pg_catalog'\n"
-							 "      AND n.nspname <> 'information_schema'\n");
+		appendPQExpBuffer(&buf, "WHERE n.nspname <> 'pg_catalog'\n"
+							 "      AND n.nspname <> 'information_schema'\n"
+							 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
 
 	if (!validateSQLNamePattern(&buf, pattern, !showSystem && !pattern,
 								false, "n.nspname", "pgc.conname", NULL,
@@ -1361,8 +1371,9 @@ objectDescription(const char *pattern, bool showSystem)
 					  gettext_noop("domain constraint"));
 
 	if (!showSystem && !pattern)
-		appendPQExpBufferStr(&buf, "WHERE n.nspname <> 'pg_catalog'\n"
-							 "      AND n.nspname <> 'information_schema'\n");
+		appendPQExpBuffer(&buf, "WHERE n.nspname <> 'pg_catalog'\n"
+							 "      AND n.nspname <> 'information_schema'\n"
+							 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
 
 	if (!validateSQLNamePattern(&buf, pattern, !showSystem && !pattern,
 								false, "n.nspname", "pgc.conname", NULL,
@@ -1385,8 +1396,9 @@ objectDescription(const char *pattern, bool showSystem)
 					  gettext_noop("operator class"));
 
 	if (!showSystem && !pattern)
-		appendPQExpBufferStr(&buf, "      AND n.nspname <> 'pg_catalog'\n"
-							 "      AND n.nspname <> 'information_schema'\n");
+		appendPQExpBuffer(&buf, "      AND n.nspname <> 'pg_catalog'\n"
+								 "      AND n.nspname <> 'information_schema'\n"
+								 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
 
 	if (!validateSQLNamePattern(&buf, pattern, true, false,
 								"n.nspname", "o.opcname", NULL,
@@ -1409,8 +1421,9 @@ objectDescription(const char *pattern, bool showSystem)
 					  gettext_noop("operator family"));
 
 	if (!showSystem && !pattern)
-		appendPQExpBufferStr(&buf, "      AND n.nspname <> 'pg_catalog'\n"
-							 "      AND n.nspname <> 'information_schema'\n");
+		appendPQExpBuffer(&buf, "      AND n.nspname <> 'pg_catalog'\n"
+								 "      AND n.nspname <> 'information_schema'\n"
+								 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
 
 	if (!validateSQLNamePattern(&buf, pattern, true, false,
 								"n.nspname", "opf.opfname", NULL,
@@ -1432,8 +1445,9 @@ objectDescription(const char *pattern, bool showSystem)
 					  gettext_noop("rule"));
 
 	if (!showSystem && !pattern)
-		appendPQExpBufferStr(&buf, "      AND n.nspname <> 'pg_catalog'\n"
-							 "      AND n.nspname <> 'information_schema'\n");
+		appendPQExpBuffer(&buf, "      AND n.nspname <> 'pg_catalog'\n"
+								 "      AND n.nspname <> 'information_schema'\n"
+								 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
 
 	if (!validateSQLNamePattern(&buf, pattern, true, false,
 								"n.nspname", "r.rulename", NULL,
@@ -1454,8 +1468,9 @@ objectDescription(const char *pattern, bool showSystem)
 					  gettext_noop("trigger"));
 
 	if (!showSystem && !pattern)
-		appendPQExpBufferStr(&buf, "WHERE n.nspname <> 'pg_catalog'\n"
-							 "      AND n.nspname <> 'information_schema'\n");
+		appendPQExpBuffer(&buf, "WHERE n.nspname <> 'pg_catalog'\n"
+							 "      AND n.nspname <> 'information_schema'\n"
+							 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
 
 	if (!validateSQLNamePattern(&buf, pattern, !showSystem && !pattern, false,
 								"n.nspname", "t.tgname", NULL,
@@ -1516,8 +1531,9 @@ describeTableDetails(const char *pattern, bool verbose, bool showSystem)
 						 "     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n");
 
 	if (!showSystem && !pattern)
-		appendPQExpBufferStr(&buf, "WHERE n.nspname <> 'pg_catalog'\n"
-							 "      AND n.nspname <> 'information_schema'\n");
+		appendPQExpBuffer(&buf, "WHERE n.nspname <> 'pg_catalog'\n"
+							 "      AND n.nspname <> 'information_schema'\n"
+							 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
 
 	if (!validateSQLNamePattern(&buf, pattern, !showSystem && !pattern, false,
 								"n.nspname", "c.relname", NULL,
@@ -1604,6 +1620,7 @@ describeOneTableDetails(const char *schemaname,
 				atttype_col = -1,
 				attrdef_col = -1,
 				attnotnull_col = -1,
+				attisinvisible_col = -1,
 				attcoll_col = -1,
 				attidentity_col = -1,
 				attgenerated_col = -1,
@@ -1625,6 +1642,7 @@ describeOneTableDetails(const char *schemaname,
 		bool		rowsecurity;
 		bool		forcerowsecurity;
 		bool		hasoids;
+		bool		hasrowid;
 		bool		ispartition;
 		Oid			tablespace;
 		char	   *reloptions;
@@ -1634,6 +1652,8 @@ describeOneTableDetails(const char *schemaname,
 		char	   *relam;
 	}			tableinfo;
 	bool		show_column_details = false;
+	bool		has_column_visibility;
+	bool		show_invisible_columns;
 
 	myopt.default_footer = false;
 	/* This output looks confusing in expanded mode. */
@@ -1645,7 +1665,25 @@ describeOneTableDetails(const char *schemaname,
 
 	/* Get general table info */
 	addQueryComment(&buf, "Get general information about one relation");
-	if (pset.sversion >= 120000)
+	if (pset.sversion >= 170000)
+	{
+		appendPQExpBuffer(&buf,
+						  "SELECT c.relchecks, c.relkind, c.relhasindex, c.relhasrules, "
+						  "c.relhastriggers, c.relrowsecurity, c.relforcerowsecurity, "
+						  "false AS relhasoids, c.relispartition, %s, c.reltablespace, "
+						  "CASE WHEN c.reloftype = 0 THEN '' ELSE c.reloftype::pg_catalog.regtype::pg_catalog.text END, "
+						  "c.relpersistence, c.relreplident, am.amname, c.relhasrowid\n"
+						  "FROM pg_catalog.pg_class c\n "
+						  "LEFT JOIN pg_catalog.pg_class tc ON (c.reltoastrelid = tc.oid)\n"
+						  "LEFT JOIN pg_catalog.pg_am am ON (c.relam = am.oid)\n"
+						  "WHERE c.oid = '%s';",
+						  (verbose ?
+						   "pg_catalog.array_to_string(c.reloptions || "
+						   "array(select 'toast.' || x from pg_catalog.unnest(tc.reloptions) x), ', ')\n"
+						   : "''"),
+						  oid);
+	}
+	else if (pset.sversion >= 120000)
 	{
 		appendPQExpBuffer(&buf,
 						  "SELECT c.relchecks, c.relkind, c.relhasindex, c.relhasrules, "
@@ -1765,6 +1803,10 @@ describeOneTableDetails(const char *schemaname,
 			NULL : pg_strdup(PQgetvalue(res, 0, 14));
 	else
 		tableinfo.relam = NULL;
+	if(pset.sversion >= 170000)
+		tableinfo.hasrowid = strcmp(PQgetvalue(res, 0, 15), "t") == 0;
+	else
+		tableinfo.hasrowid = false;
 	PQclear(res);
 	res = NULL;
 
@@ -1937,6 +1979,12 @@ describeOneTableDetails(const char *schemaname,
 		tableinfo.relkind == RELKIND_PARTITIONED_TABLE)
 		show_column_details = true;
 
+	has_column_visibility = db_mode == DB_ORACLE &&
+		(tableinfo.relkind == RELKIND_RELATION ||
+		 tableinfo.relkind == RELKIND_PARTITIONED_TABLE);
+	show_invisible_columns = has_column_visibility &&
+		(verbose || pset.show_invisible_columns);
+
 	/*
 	 * Get per-column info
 	 *
@@ -2041,9 +2089,16 @@ describeOneTableDetails(const char *schemaname,
 			attdescr_col = cols++;
 		}
 	}
+	if (show_invisible_columns)
+	{
+		appendPQExpBufferStr(&buf, ",\n  a.attisinvisible AS attisinvisible");
+		attisinvisible_col = cols++;
+	}
 
 	appendPQExpBufferStr(&buf, "\nFROM pg_catalog.pg_attribute a");
 	appendPQExpBuffer(&buf, "\nWHERE a.attrelid = '%s' AND a.attnum > 0 AND NOT a.attisdropped", oid);
+	if (has_column_visibility && !show_invisible_columns)
+		appendPQExpBufferStr(&buf, "\n  AND NOT a.attisinvisible");
 	appendPQExpBufferStr(&buf, "\nORDER BY a.attnum;");
 
 	res = PSQLexec(buf.data);
@@ -2123,6 +2178,8 @@ describeOneTableDetails(const char *schemaname,
 		headers[cols++] = gettext_noop("Nullable");
 		headers[cols++] = gettext_noop("Default");
 	}
+	if (attisinvisible_col >= 0)
+		headers[cols++] = gettext_noop("Invisible");
 	if (isindexkey_col >= 0)
 		headers[cols++] = gettext_noop("Key?");
 	if (indexdef_col >= 0)
@@ -2155,7 +2212,7 @@ describeOneTableDetails(const char *schemaname,
 		/* Type */
 		printTableAddCell(&cont, PQgetvalue(res, i, atttype_col), false, false);
 
-		/* Collation, Nullable, Default */
+		/* Collation, Nullable, INVISIBLE, Default */
 		if (show_column_details)
 		{
 			char	   *identity;
@@ -2168,14 +2225,15 @@ describeOneTableDetails(const char *schemaname,
 			printTableAddCell(&cont,
 							  strcmp(PQgetvalue(res, i, attnotnull_col), "t") == 0 ? "not null" : "",
 							  false, false);
-
 			identity = PQgetvalue(res, i, attidentity_col);
 			generated = PQgetvalue(res, i, attgenerated_col);
 
-			if (identity[0] == ATTRIBUTE_IDENTITY_ALWAYS)
+			if (identity[0] == ATTRIBUTE_IDENTITY_ALWAYS || identity[0] == ATTRIBUTE_ORA_IDENTITY_ALWAYS) 
 				default_str = "generated always as identity";
-			else if (identity[0] == ATTRIBUTE_IDENTITY_BY_DEFAULT)
+			else if (identity[0] == ATTRIBUTE_IDENTITY_BY_DEFAULT || identity[0] == ATTRIBUTE_ORA_IDENTITY_BY_DEFAULT)
 				default_str = "generated by default as identity";
+			else if (identity[0] == ATTRIBUTE_IDENTITY_DEFAULT_ON_NULL)
+				default_str = "generated by default on null as identity";
 			else if (generated[0] == ATTRIBUTE_GENERATED_STORED)
 			{
 				default_str = psprintf("generated always as (%s) stored",
@@ -2203,6 +2261,12 @@ describeOneTableDetails(const char *schemaname,
 		/* FDW options for foreign table columns */
 		if (fdwopts_col >= 0)
 			printTableAddCell(&cont, PQgetvalue(res, i, fdwopts_col), false, false);
+
+		/* Column invisible in SELECT *, if relevant */
+		if (attisinvisible_col >= 0)
+			printTableAddCell(&cont,
+						  strcmp(PQgetvalue(res, i, attisinvisible_col), "t") == 0 ? "invisible" : "",
+						  false, false);
 
 		/* Storage mode, if relevant */
 		if (attstorage_col >= 0)
@@ -3422,6 +3486,7 @@ describeOneTableDetails(const char *schemaname,
 					bool		list_trigger;
 					const char *tgdef;
 					const char *usingpos;
+					const char *bodypos;
 					const char *tgenabled;
 					const char *tgisinternal;
 
@@ -3490,7 +3555,24 @@ describeOneTableDetails(const char *schemaname,
 					if (usingpos)
 						tgdef = usingpos + 9;
 
-					printfPQExpBuffer(&buf, "    %s", tgdef);
+					/*
+					 * The body of an Oracle-style trigger can be long: it
+					 * starts on a line of its own, show only what is before.
+					 */
+					bodypos = strchr(tgdef, '\n');
+					while (bodypos && bodypos[1] == ' ')
+						bodypos = strchr(bodypos + 1, '\n');
+					if (bodypos && strncmp(bodypos + 1, "CALL ", 5) == 0)
+						printfPQExpBuffer(&buf, "    %.*s %s",
+										  (int) (bodypos - tgdef), tgdef,
+										  bodypos + 1);
+					else if (bodypos)
+						printfPQExpBuffer(&buf, "    %.*s %s ... END",
+										  (int) (bodypos - tgdef), tgdef,
+										  pg_strncasecmp(bodypos + 1, "compound", 8) == 0 ?
+										  "COMPOUND TRIGGER" : "BEGIN");
+					else
+						printfPQExpBuffer(&buf, "    %s", tgdef);
 
 					/* Visually distinguish inherited triggers */
 					if (!PQgetisnull(result, i, 4))
@@ -3735,6 +3817,12 @@ describeOneTableDetails(const char *schemaname,
 			printfPQExpBuffer(&buf, _("Access method: %s"), tableinfo.relam);
 			printTableAddFooter(&cont, buf.data);
 		}
+
+		/* ROWID, if verbose and not a materialized view */
+		if (verbose && tableinfo.relkind != RELKIND_MATVIEW && tableinfo.hasrowid)
+		{
+			printTableAddFooter(&cont, _("Has ROWID: yes"));
+		}
 	}
 
 	/* reloptions, if verbose */
@@ -3973,6 +4061,116 @@ describeRoles(const char *pattern, bool verbose, bool showSystem)
 	PQclear(res);
 	return true;
 }
+
+/*
+ * like ListTables
+ *
+ *  handler for \dk
+ *
+ * Describes package.
+ */
+
+bool
+describePackages(const char *pattern, bool verbose, bool showSystem)
+{
+	PQExpBufferData buf;
+	PGresult   *res;
+	printQueryOpt myopt = pset.popt;
+	bool have_where = false;
+
+	initPQExpBuffer(&buf);
+
+	/*
+	 * construct sql query
+	 */
+	printfPQExpBuffer(&buf,
+					  "SELECT n.nspname as \"%s\",\n"
+					  "  p.pkgname as \"%s\",\n"
+					  "  pg_catalog.pg_get_userbyid(p.pkgowner) as \"%s\"",
+					  gettext_noop("Schema"),
+					  gettext_noop("Name"),
+					  gettext_noop("Owner"));
+
+	if (verbose)
+	{
+		appendPQExpBuffer(&buf,
+						  ",\n CASE WHEN p.define_invok  THEN '%s' ELSE '%s' END as \"%s\", \n"
+						  " CASE WHEN p.editable THEN '%s' ELSE '%s' END as \"%s\", \n"
+						  " CASE WHEN p.use_collation THEN '%s' ELSE '%s' END as \"%s\", \n"
+						  " p.pkgsrc as \"%s\",\n"
+						  " body.bodysrc as \"%s\"",
+						  gettext_noop("definer"),
+						  gettext_noop("invoker"),
+						  gettext_noop("Security"),
+						  gettext_noop("Editionable"),
+						  gettext_noop("Noneditionable"),
+						  gettext_noop("Editionable"),
+						  gettext_noop("USING_NLS_COMP"),
+						  gettext_noop("default"),
+						  gettext_noop("Use Collation"),
+						  gettext_noop("Specification"),
+						  gettext_noop("Package Body"));
+	}
+
+	appendPQExpBufferStr(&buf,
+						 "\nFROM pg_catalog.pg_package p"
+						 "\n     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = p.pkgnamespace ");
+
+	/* append pg_package_body */
+	if (verbose)
+	{
+		appendPQExpBufferStr(&buf,
+						 "\n LEFT JOIN  pg_catalog.pg_package_body body ON p.oid = body.pkgoid ");
+	}
+
+	if (!showSystem && !pattern)
+	{
+		appendPQExpBuffer(&buf, "WHERE n.nspname <> 'pg_catalog'\n"
+							 "      AND n.nspname <> 'information_schema'\n"
+							 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
+		have_where = true;
+	}
+
+	if (!validateSQLNamePattern(&buf, pattern, have_where, false,
+								"n.nspname", "p.pkgname", NULL,
+								"pg_catalog.pg_package_is_visible(p.oid)",
+								NULL, 3))
+		return false;
+
+	appendPQExpBufferStr(&buf, "ORDER BY 1,2;");
+
+	res = PSQLexec(buf.data);
+	termPQExpBuffer(&buf);
+	if (!res)
+		return false;
+
+	/*
+	 * Most packages in this file are content to print an empty table when
+	 * there are no matching objects.  We intentionally deviate from that
+	 * here, but only in !quiet mode, for historical reasons.
+	 */
+	if (PQntuples(res) == 0 && !pset.quiet)
+	{
+		if (pattern)
+			pg_log_error("Did not find any package named \"%s\".",
+						 pattern);
+		else
+			pg_log_error("Did not find any packages.");
+	}
+	else
+	{
+		myopt.nullPrint = NULL;
+		myopt.title = _("List of packages");
+		myopt.translate_header = true;
+		myopt.translate_columns = NULL;
+
+		printQuery(res, &myopt, pset.queryFout, false, pset.logfile);
+	}
+
+	PQclear(res);
+	return true;
+}
+
 
 static void
 add_role_attribute(PQExpBuffer buf, const char *const str)
@@ -4281,9 +4479,10 @@ listTables(const char *tabtypes, const char *pattern, bool verbose, bool showSys
 	appendPQExpBufferStr(&buf, ")\n");
 
 	if (!showSystem && !pattern)
-		appendPQExpBufferStr(&buf, "      AND n.nspname <> 'pg_catalog'\n"
+		appendPQExpBuffer(&buf, "      AND n.nspname <> 'pg_catalog'\n"
 							 "      AND n.nspname !~ '^pg_toast'\n"
-							 "      AND n.nspname <> 'information_schema'\n");
+							 "      AND n.nspname <> 'information_schema'\n"
+							 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
 
 	if (!validateSQLNamePattern(&buf, pattern, true, false,
 								"n.nspname", "c.relname", NULL,
@@ -4562,7 +4761,8 @@ listPartitionedTables(const char *reltypes, const char *pattern, bool verbose)
 	if (!pattern)
 		appendPQExpBufferStr(&buf, "      AND n.nspname <> 'pg_catalog'\n"
 							 "      AND n.nspname !~ '^pg_toast'\n"
-							 "      AND n.nspname <> 'information_schema'\n");
+							 "      AND n.nspname <> 'information_schema'\n"
+							 "      AND n.nspname <> 'sys'\n");	
 
 	if (!validateSQLNamePattern(&buf, pattern, true, false,
 								"n.nspname", "c.relname", NULL,
@@ -4731,8 +4931,9 @@ listDomains(const char *pattern, bool verbose, bool showSystem)
 	appendPQExpBufferStr(&buf, "WHERE t.typtype = 'd'\n");
 
 	if (!showSystem && !pattern)
-		appendPQExpBufferStr(&buf, "      AND n.nspname <> 'pg_catalog'\n"
-							 "      AND n.nspname <> 'information_schema'\n");
+		appendPQExpBuffer(&buf, "      AND n.nspname <> 'pg_catalog'\n"
+							 "      AND n.nspname <> 'information_schema'\n"
+							 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
 
 	if (!validateSQLNamePattern(&buf, pattern, true, false,
 								"n.nspname", "t.typname", NULL,
@@ -4810,8 +5011,9 @@ listConversions(const char *pattern, bool verbose, bool showSystem)
 	appendPQExpBufferStr(&buf, "WHERE true\n");
 
 	if (!showSystem && !pattern)
-		appendPQExpBufferStr(&buf, "  AND n.nspname <> 'pg_catalog'\n"
-							 "  AND n.nspname <> 'information_schema'\n");
+		appendPQExpBuffer(&buf, "  AND n.nspname <> 'pg_catalog'\n"
+							 "  AND n.nspname <> 'information_schema'\n"
+							 "  AND n.nspname <> '%s'\n", ORA_SCHEMA);
 
 	if (!validateSQLNamePattern(&buf, pattern, true, false,
 								"n.nspname", "c.conname", NULL,
@@ -5305,8 +5507,9 @@ listCollations(const char *pattern, bool verbose, bool showSystem)
 						 "WHERE n.oid = c.collnamespace\n");
 
 	if (!showSystem && !pattern)
-		appendPQExpBufferStr(&buf, "      AND n.nspname <> 'pg_catalog'\n"
-							 "      AND n.nspname <> 'information_schema'\n");
+		appendPQExpBuffer(&buf, "      AND n.nspname <> 'pg_catalog'\n"
+							 "      AND n.nspname <> 'information_schema'\n"
+							 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
 
 	/*
 	 * Hide collations that aren't usable in the current database's encoding.
@@ -5379,8 +5582,9 @@ listSchemas(const char *pattern, bool verbose, bool showSystem)
 						 "\nFROM pg_catalog.pg_namespace n\n");
 
 	if (!showSystem && !pattern)
-		appendPQExpBufferStr(&buf,
-							 "WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'\n");
+		appendPQExpBuffer(&buf,
+							 "WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'\n"
+							 "      AND n.nspname <> '%s'\n", ORA_SCHEMA);
 
 	if (!validateSQLNamePattern(&buf, pattern,
 								!showSystem && !pattern, false,

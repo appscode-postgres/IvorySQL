@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/storage/bufmgr.h
  *
@@ -91,7 +92,7 @@ typedef enum ExtendBufferedFlags
 
 	/* internal flags follow */
 	EB_LOCK_TARGET = (1 << 5),
-}			ExtendBufferedFlags;
+} ExtendBufferedFlags;
 
 /* forward declared, to avoid including smgr.h here */
 typedef struct SMgrRelationData *SMgrRelation;

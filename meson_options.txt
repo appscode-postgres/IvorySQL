@@ -1,3 +1,4 @@
+#Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
 # Copyright (c) 2022-2026, PostgreSQL Global Development Group
 
 # Data layout influencing options
@@ -34,6 +35,9 @@ option('pgport', type: 'integer', value: 5432,
   min: 1, max: 65535,
   description: 'Default port number for server and clients')
 
+option('oraport', type : 'integer', value : 1521,
+  min: 1, max: 65535,
+  description : '''Default oracle port number for server and clients''')
 
 # Developer options
 
@@ -156,7 +160,7 @@ option('systemd', type: 'feature', value: 'auto',
   description: 'systemd support')
 
 option('uuid', type: 'combo', choices: ['none', 'bsd', 'e2fs', 'ossp'],
-  value: 'none',
+  value: 'e2fs',
   description: 'Use LIB for contrib/uuid-ossp support')
 
 option('zlib', type: 'feature', value: 'auto',

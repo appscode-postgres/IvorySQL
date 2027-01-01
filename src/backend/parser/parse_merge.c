@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -28,13 +29,12 @@
 #include "parser/parsetree.h"
 #include "utils/rel.h"
 
-static void setNamespaceForMergeWhen(ParseState *pstate,
-									 MergeWhenClause *mergeWhenClause,
-									 Index targetRTI,
-									 Index sourceRTI);
 static void setNamespaceVisibilityForRTE(List *namespace, RangeTblEntry *rte,
 										 bool rel_visible,
 										 bool cols_visible);
+
+transform_merge_stmt_hook_type pg_transform_merge_stmt_hook = transformMergeStmt;
+transform_merge_stmt_hook_type ora_transform_merge_stmt_hook = NULL;
 
 /*
  * Make appropriate changes to the namespace visibility while transforming
@@ -48,7 +48,7 @@ static void setNamespaceVisibilityForRTE(List *namespace, RangeTblEntry *rte,
  * relations, we must explicitly make the respective relation as visible so
  * that columns can be referenced unqualified from these relations.
  */
-static void
+void
 setNamespaceForMergeWhen(ParseState *pstate, MergeWhenClause *mergeWhenClause,
 						 Index targetRTI, Index sourceRTI)
 {
@@ -130,6 +130,7 @@ transformMergeStmt(ParseState *pstate, MergeStmt *stmt)
 
 		qry->cteList = transformWithClause(pstate, stmt->withClause);
 		qry->hasModifyingCTE = pstate->p_hasModifyingCTE;
+		qry->withFuncDefs = stmt->withClause->plsql_defs;
 	}
 
 	/*

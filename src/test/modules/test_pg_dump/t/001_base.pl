@@ -11,6 +11,14 @@ use Test::More;
 my $tempdir = PostgreSQL::Test::Utils::tempdir;
 
 ###############################################################
+# This test runs on clusters in PostgreSQL mode and in Oracle mode.  pg_dump
+# writes some clauses and the names of types differently for the latter.
+my $no_minvalue = qr/(?:NO\ MINVALUE|NOMINVALUE)/;
+my $no_maxvalue = qr/(?:NO\ MAXVALUE|NOMAXVALUE)/;
+my $cache_1 = qr/(?:CACHE\ 1|NOCACHE\ )/;
+my $smallint = qr/(?:smallint|pg_catalog\.int2)/;
+my $bigint = qr/(?:bigint|pg_catalog\.int8)/;
+
 # This structure is based off of the src/bin/pg_dump/t test
 # suite.
 ###############################################################
@@ -364,13 +372,13 @@ my %tests = (
 
 	'CREATE EXTENSION test_pg_dump' => {
 		create_order => 2,
-		create_sql => 'CREATE EXTENSION test_pg_dump;',
-		regexp => qr/^
+		create_sql   => 'CREATE EXTENSION test_pg_dump;',
+		regexp       => qr/^
 			\QCREATE EXTENSION IF NOT EXISTS test_pg_dump WITH SCHEMA public;\E
 			\n/xm,
 		like => {
 			%full_runs,
-			schema_only => 1,
+			schema_only      => 1,
 			section_pre_data => 1,
 		},
 		unlike => {
@@ -383,9 +391,9 @@ my %tests = (
 
 	'CREATE ROLE regress_dump_test_role' => {
 		create_order => 1,
-		create_sql => 'CREATE ROLE regress_dump_test_role;',
-		regexp => qr/^CREATE ROLE regress_dump_test_role;\n/m,
-		like => { pg_dumpall_globals => 1, },
+		create_sql   => 'CREATE ROLE regress_dump_test_role;',
+		regexp       => qr/^CREATE ROLE regress_dump_test_role;\n/m,
+		like         => { pg_dumpall_globals => 1, },
 	},
 
 	'CREATE ROLE regress_dump_login_role' => {
@@ -432,8 +440,8 @@ my %tests = (
 
 	'CREATE SCHEMA public' => {
 		regexp => qr/^CREATE SCHEMA public;/m,
-		like => {
-			extension_schema => 1,
+		like   => {
+			extension_schema                  => 1,
 			without_extension_explicit_schema => 1,
 		},
 	},
@@ -444,9 +452,9 @@ my %tests = (
 			\n\s+\QAS integer\E
 			\n\s+\QSTART WITH 1\E
 			\n\s+\QINCREMENT BY 1\E
-			\n\s+\QNO MINVALUE\E
-			\n\s+\QNO MAXVALUE\E
-			\n\s+\QCACHE 1;\E
+			\n\s+$no_minvalue
+			\n\s+$no_maxvalue
+			\n\s+$cache_1;
 			\n/xm,
 		like => { binary_upgrade => 1, },
 	},
@@ -468,23 +476,23 @@ my %tests = (
 			\QCREATE SEQUENCE public.regress_pg_dump_seq\E
 			\n\s+\QSTART WITH 1\E
 			\n\s+\QINCREMENT BY 1\E
-			\n\s+\QNO MINVALUE\E
-			\n\s+\QNO MAXVALUE\E
-			\n\s+\QCACHE 1;\E
+			\n\s+$no_minvalue
+			\n\s+$no_maxvalue
+			\n\s+$cache_1;
 			\n/xm,
 		like => { binary_upgrade => 1, },
 	},
 
 	'SETVAL SEQUENCE regress_seq_dumpable' => {
 		create_order => 6,
-		create_sql => qq{SELECT nextval('regress_seq_dumpable');},
-		regexp => qr/^
+		create_sql   => qq{SELECT nextval('regress_seq_dumpable');},
+		regexp       => qr/^
 			\QSELECT pg_catalog.setval('public.regress_seq_dumpable', 1, true);\E
 			\n/xm,
 		like => {
 			%full_runs,
-			data_only => 1,
-			section_data => 1,
+			data_only        => 1,
+			section_data     => 1,
 			extension_schema => 1,
 		},
 		unlike => {
@@ -510,8 +518,8 @@ my %tests = (
 			\n/xm,
 		like => {
 			%full_runs,
-			data_only => 1,
-			section_data => 1,
+			data_only        => 1,
+			section_data     => 1,
 			extension_schema => 1,
 		},
 		unlike => {
@@ -525,7 +533,7 @@ my %tests = (
 
 	'REVOKE ALL ON FUNCTION wgo_then_no_access' => {
 		create_order => 3,
-		create_sql => q{
+		create_sql   => q{
 			DO $$BEGIN EXECUTE format(
 				'REVOKE ALL ON FUNCTION wgo_then_no_access()
 				 FROM pg_signal_backend, public, %I',
@@ -539,7 +547,7 @@ my %tests = (
 			/xm,
 		like => {
 			%full_runs,
-			schema_only => 1,
+			schema_only      => 1,
 			section_pre_data => 1,
 		},
 		unlike => {
@@ -552,7 +560,7 @@ my %tests = (
 
 	'REVOKE GRANT OPTION FOR UPDATE ON SEQUENCE wgo_then_regular' => {
 		create_order => 3,
-		create_sql => 'REVOKE GRANT OPTION FOR UPDATE ON SEQUENCE
+		create_sql   => 'REVOKE GRANT OPTION FOR UPDATE ON SEQUENCE
 							wgo_then_regular FROM pg_signal_backend;',
 		regexp => qr/^
 			\QREVOKE ALL ON SEQUENCE public.wgo_then_regular FROM pg_signal_backend;\E
@@ -561,7 +569,7 @@ my %tests = (
 			/xm,
 		like => {
 			%full_runs,
-			schema_only => 1,
+			schema_only      => 1,
 			section_pre_data => 1,
 		},
 		unlike => {
@@ -586,7 +594,7 @@ my %tests = (
 			\n/xm,
 		like => {
 			%full_runs,
-			schema_only => 1,
+			schema_only      => 1,
 			section_pre_data => 1,
 		},
 		unlike => {
@@ -615,7 +623,7 @@ my %tests = (
 			\n/xm,
 		like => {
 			%full_runs,
-			schema_only => 1,
+			schema_only      => 1,
 			section_pre_data => 1,
 		},
 		unlike => {
@@ -647,14 +655,14 @@ my %tests = (
 	'GRANT SELECT(col2) ON regress_pg_dump_table TO regress_dump_test_role'
 	  => {
 		create_order => 4,
-		create_sql => 'GRANT SELECT(col2) ON regress_pg_dump_table
+		create_sql   => 'GRANT SELECT(col2) ON regress_pg_dump_table
 						   TO regress_dump_test_role;',
 		regexp => qr/^
 			\QGRANT SELECT(col2) ON TABLE public.regress_pg_dump_table TO regress_dump_test_role;\E
 			\n/xm,
 		like => {
 			%full_runs,
-			schema_only => 1,
+			schema_only      => 1,
 			section_pre_data => 1,
 		},
 		unlike => {
@@ -675,7 +683,7 @@ my %tests = (
 			\n/xm,
 		like => {
 			%full_runs,
-			schema_only => 1,
+			schema_only      => 1,
 			section_pre_data => 1,
 		},
 		unlike => {
@@ -695,14 +703,14 @@ my %tests = (
 
 	'REVOKE SELECT(col1) ON regress_pg_dump_table' => {
 		create_order => 3,
-		create_sql => 'REVOKE SELECT(col1) ON regress_pg_dump_table
+		create_sql   => 'REVOKE SELECT(col1) ON regress_pg_dump_table
 						   FROM PUBLIC;',
 		regexp => qr/^
 			\QREVOKE SELECT(col1) ON TABLE public.regress_pg_dump_table FROM PUBLIC;\E
 			\n/xm,
 		like => {
 			%full_runs,
-			schema_only => 1,
+			schema_only      => 1,
 			section_pre_data => 1,
 		},
 		unlike => {
@@ -738,9 +746,9 @@ my %tests = (
 			\QCREATE SEQUENCE regress_pg_dump_schema.test_seq\E
 			\n\s+\QSTART WITH 1\E
 			\n\s+\QINCREMENT BY 1\E
-			\n\s+\QNO MINVALUE\E
-			\n\s+\QNO MAXVALUE\E
-			\n\s+\QCACHE 1;\E
+			\n\s+$no_minvalue
+			\n\s+$no_maxvalue
+			\n\s+$cache_1;
 			\n/xm,
 		like => { binary_upgrade => 1, },
 	},
@@ -790,9 +798,9 @@ my %tests = (
 
 	'CREATE AGGREGATE regress_pg_dump_schema.test_agg' => {
 		regexp => qr/^
-			\QCREATE AGGREGATE regress_pg_dump_schema.test_agg(smallint) (\E
+			\QCREATE AGGREGATE regress_pg_dump_schema.test_agg(\E$smallint\Q) (\E
 			\n\s+\QSFUNC = int2_sum,\E
-			\n\s+\QSTYPE = bigint\E
+			\n\s+\QSTYPE = \E$bigint
 			\n\);\n/xm,
 		like => { binary_upgrade => 1, },
 	},
@@ -800,7 +808,7 @@ my %tests = (
 	'GRANT ALL ON regress_pg_dump_schema.test_agg' => {
 		regexp => qr/^
 			\QSELECT pg_catalog.binary_upgrade_set_record_init_privs(true);\E\n
-			\QGRANT ALL ON FUNCTION regress_pg_dump_schema.test_agg(smallint) TO regress_dump_test_role;\E\n
+			\QGRANT ALL ON FUNCTION regress_pg_dump_schema.test_agg(\E$smallint\Q) TO regress_dump_test_role;\E\n
 			\QSELECT pg_catalog.binary_upgrade_set_record_init_privs(false);\E
 			\n/xms,
 		like => { binary_upgrade => 1, },
@@ -816,10 +824,10 @@ my %tests = (
 		regexp => qr/^
 		\QALTER INDEX regress_pg_dump_schema.extdependtab_pkey DEPENDS ON EXTENSION test_pg_dump;\E\n
 		/xms,
-		like => {%pgdump_runs},
+		like   => {%pgdump_runs},
 		unlike => {
-			data_only => 1,
-			extension_schema => 1,
+			data_only          => 1,
+			extension_schema   => 1,
 			pg_dumpall_globals => 1,
 			privileged_internals => 1,
 			section_data => 1,
@@ -833,10 +841,10 @@ my %tests = (
 		regexp => qr/^
 			\QALTER INDEX regress_pg_dump_schema.extdependtab_col2_idx DEPENDS ON EXTENSION test_pg_dump;\E\n
 			/xms,
-		like => {%pgdump_runs},
+		like   => {%pgdump_runs},
 		unlike => {
-			data_only => 1,
-			extension_schema => 1,
+			data_only          => 1,
+			extension_schema   => 1,
 			pg_dumpall_globals => 1,
 			privileged_internals => 1,
 			section_data => 1,
@@ -849,7 +857,7 @@ my %tests = (
 	# Objects not included in extension, part of schema created by extension
 	'CREATE TABLE regress_pg_dump_schema.external_tab' => {
 		create_order => 4,
-		create_sql => 'CREATE TABLE regress_pg_dump_schema.external_tab
+		create_sql   => 'CREATE TABLE regress_pg_dump_schema.external_tab
 						   (col1 int);',
 		regexp => qr/^
 			\QCREATE TABLE regress_pg_dump_schema.external_tab (\E
@@ -857,7 +865,7 @@ my %tests = (
 			\n\);\n/xm,
 		like => {
 			%full_runs,
-			schema_only => 1,
+			schema_only      => 1,
 			section_pre_data => 1,
 			# Excludes the extension and keeps the schema's data.
 			without_extension_internal_schema => 1,

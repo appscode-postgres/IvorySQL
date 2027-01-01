@@ -57,6 +57,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
  *	  src/backend/access/heap/heapam_visibility.c
@@ -78,129 +79,6 @@
 #include "utils/builtins.h"
 #include "utils/snapmgr.h"
 
-
-/*
- * To be allowed to set hint bits, SetHintBits() needs to call
- * BufferBeginSetHintBits(). However, that's not free, and some callsites call
- * SetHintBits() on many tuples in a row. For those it makes sense to amortize
- * the cost of BufferBeginSetHintBits(). Additionally it's desirable to defer
- * the cost of BufferBeginSetHintBits() until a hint bit needs to actually be
- * set. This enum serves as the necessary state space passed to
- * SetHintBitsExt().
- */
-typedef enum SetHintBitsState
-{
-	/* not yet checked if hint bits may be set */
-	SHB_INITIAL,
-	/* failed to get permission to set hint bits, don't check again */
-	SHB_DISABLED,
-	/* allowed to set hint bits */
-	SHB_ENABLED,
-} SetHintBitsState;
-
-/*
- * SetHintBitsExt()
- *
- * Set commit/abort hint bits on a tuple, if appropriate at this time.
- *
- * To be allowed to set a hint bit on a tuple, the page must not be undergoing
- * IO at this time (otherwise we e.g. could corrupt PG's page checksum or even
- * the filesystem's, as is known to happen with btrfs).
- *
- * The right to set a hint bit can be acquired on a page level with
- * BufferBeginSetHintBits(). Only a single backend gets the right to set hint
- * bits at a time.  Alternatively, if called with a NULL SetHintBitsState*,
- * hint bits are set with BufferSetHintBits16().
- *
- * It is only safe to set a transaction-committed hint bit if we know the
- * transaction's commit record is guaranteed to be flushed to disk before the
- * buffer, or if the table is temporary or unlogged and will be obliterated by
- * a crash anyway.  We cannot change the LSN of the page here, because we may
- * hold only a share lock on the buffer, so we can only use the LSN to
- * interlock this if the buffer's LSN already is newer than the commit LSN;
- * otherwise we have to just refrain from setting the hint bit until some
- * future re-examination of the tuple.
- *
- * We can always set hint bits when marking a transaction aborted.  (Some
- * code in heapam.c relies on that!)
- *
- * Also, if we are cleaning up HEAP_MOVED_IN or HEAP_MOVED_OFF entries, then
- * we can always set the hint bits, since pre-9.0 VACUUM FULL always used
- * synchronous commits and didn't move tuples that weren't previously
- * hinted.  (This is not known by this subroutine, but is applied by its
- * callers.)  Note: old-style VACUUM FULL is gone, but we have to keep this
- * module's support for MOVED_OFF/MOVED_IN flag bits for as long as we
- * support in-place update from pre-9.0 databases.
- *
- * Normal commits may be asynchronous, so for those we need to get the LSN
- * of the transaction and then check whether this is flushed.
- *
- * The caller should pass xid as the XID of the transaction to check, or
- * InvalidTransactionId if no check is needed.
- */
-static inline void
-SetHintBitsExt(HeapTupleHeader tuple, Buffer buffer,
-			   uint16 infomask, TransactionId xid, SetHintBitsState *state)
-{
-	/*
-	 * In batched mode, if we previously did not get permission to set hint
-	 * bits, don't try again - in all likelihood IO is still going on.
-	 */
-	if (state && *state == SHB_DISABLED)
-		return;
-
-	if (TransactionIdIsValid(xid))
-	{
-		if (BufferIsPermanent(buffer))
-		{
-			/* NB: xid must be known committed here! */
-			XLogRecPtr	commitLSN = TransactionIdGetCommitLSN(xid);
-
-			if (XLogNeedsFlush(commitLSN) &&
-				BufferGetLSNAtomic(buffer) < commitLSN)
-			{
-				/* not flushed and no LSN interlock, so don't set hint */
-				return;
-			}
-		}
-	}
-
-	/*
-	 * If we're not operating in batch mode, use BufferSetHintBits16() to mark
-	 * the page dirty, that's cheaper than
-	 * BufferBeginSetHintBits()/BufferFinishSetHintBits(). That's important
-	 * for cases where we set a lot of hint bits on a page individually.
-	 */
-	if (!state)
-	{
-		BufferSetHintBits16(&tuple->t_infomask,
-							tuple->t_infomask | infomask, buffer);
-		return;
-	}
-
-	if (*state == SHB_INITIAL)
-	{
-		if (!BufferBeginSetHintBits(buffer))
-		{
-			*state = SHB_DISABLED;
-			return;
-		}
-
-		*state = SHB_ENABLED;
-	}
-	tuple->t_infomask |= infomask;
-}
-
-/*
- * Simple wrapper around SetHintBitsExt(), use when operating on a single
- * tuple.
- */
-static inline void
-SetHintBits(HeapTupleHeader tuple, Buffer buffer,
-			uint16 infomask, TransactionId xid)
-{
-	SetHintBitsExt(tuple, buffer, infomask, xid, NULL);
-}
 
 /*
  * HeapTupleSetHintBits --- exported version of SetHintBits()

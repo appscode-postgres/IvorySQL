@@ -69,8 +69,11 @@
 #include "utils/expandeddatum.h"
 #include "utils/lsyscache.h"
 #include "utils/typcache.h"
+#include "executor/spi.h"
+#include "utils/guc.h"
+#include "utils/ora_compatible.h"
 
-static TupleDesc ExecTypeFromTLInternal(List *targetList,
+static TupleDesc ExecTypeFromTLInternal(List *targetList, bool hasrowid, 
 										bool skipjunk);
 static pg_always_inline void slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
 													int reqnatts, bool support_cstring);
@@ -1091,7 +1094,8 @@ slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
 	{
 		natts = HeapTupleHeaderGetNatts(tup);
 		tp = (char *) tup + MAXALIGN(offsetof(HeapTupleHeaderData, t_bits) +
-									 BITMAPLEN(natts));
+									 BITMAPLEN(natts) +
+									 ((tup->t_infomask & HEAP_HASROWID) ? sizeof(int64) : 0));
 
 		natts = Min(natts, reqnatts);
 		if (natts > firstNonGuaranteedAttr)
@@ -1122,7 +1126,8 @@ slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
 	}
 	else
 	{
-		tp = (char *) tup + MAXALIGN(offsetof(HeapTupleHeaderData, t_bits));
+		tp = (char *) tup + MAXALIGN(offsetof(HeapTupleHeaderData, t_bits) +
+									 ((tup->t_infomask & HEAP_HASROWID) ? sizeof(int64) : 0));
 
 		/*
 		 * We only need to look at the tuple's natts if we need more than the
@@ -1241,9 +1246,12 @@ slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
 		 * Only emit the cstring-related code in align_fetch_then_add() when
 		 * cstring support is needed.  We assume support_cstring will be
 		 * passed as a const to allow the compiler to eliminate this branch.
+		 *
+		 * IvorySQL: allow attlen == -2 here, since unlike upstream PG, heap
+		 * tuples can contain cstrings (e.g. RETURNS TABLE(... cstring)).
 		 */
 		if (!support_cstring)
-			pg_assume(attlen > 0 || attlen == -1);
+			pg_assume(attlen > 0 || attlen == -1 || attlen == -2);
 
 		/* align 'off', fetch the datum, and increment off beyond the datum */
 		values[attnum] = align_fetch_then_add(tp,
@@ -1271,9 +1279,9 @@ slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
 		cattr = &cattrs[attnum];
 		attlen = cattr->attlen;
 
-		/* As above, only emit cstring code when needed. */
+		/* As above, only emit cstring code when needed.  (IvorySQL: attlen == -2 allowed.) */
 		if (!support_cstring)
-			pg_assume(attlen > 0 || attlen == -1);
+			pg_assume(attlen > 0 || attlen == -1 || attlen == -2);
 
 		/* align 'off', fetch the datum, and increment off beyond the datum */
 		values[attnum] = align_fetch_then_add(tp,
@@ -2101,7 +2109,19 @@ ExecFetchSlotHeapTupleDatum(TupleTableSlot *slot)
 void
 ExecInitResultTypeTL(PlanState *planstate)
 {
-	TupleDesc	tupDesc = ExecTypeFromTL(planstate->plan->targetlist);
+	bool		hasrowid;
+	TupleDesc	tupDesc;
+
+	if (ExecContextForcesRowId(planstate, &hasrowid))
+	{
+		/* context forces ROWID choice; hasrowid is now set correctly */
+	}
+	else
+	{
+		hasrowid = false;
+	}
+
+	tupDesc = ExecTypeFromTLWithRowId(planstate->plan->targetlist, hasrowid);
 
 	planstate->ps_ResultTupleDesc = tupDesc;
 }
@@ -2274,28 +2294,58 @@ slot_getsomeattrs_int(TupleTableSlot *slot, int attnum)
  *		Currently there are about 4 different places where we create
  *		TupleDescriptors.  They should all be merged, or perhaps
  *		be rewritten to call BuildDesc().
+ *
+ *		IvorySQL note: this function preserves the upstream PostgreSQL
+ *		signature (List *) and semantics (no rowid attribute in the
+ *		resulting tuple header).  Code that needs Oracle-style rowid
+ *		support should call ExecTypeFromTLWithRowId() and pass the
+ *		desired hasrowid value explicitly.
  * ----------------------------------------------------------------
  */
 TupleDesc
 ExecTypeFromTL(List *targetList)
 {
-	return ExecTypeFromTLInternal(targetList, false);
+	return ExecTypeFromTLInternal(targetList, false, false);
+}
+
+/*
+ * ExecTypeFromTLWithRowId -- IvorySQL rowid-aware variant.
+ *
+ * Like ExecTypeFromTL, but the caller decides whether the produced tuple
+ * descriptor carries a rowid attribute (Oracle compatibility).
+ */
+TupleDesc
+ExecTypeFromTLWithRowId(List *targetList, bool hasrowid)
+{
+	return ExecTypeFromTLInternal(targetList, hasrowid, false);
 }
 
 /* ----------------------------------------------------------------
  *		ExecCleanTypeFromTL
  *
- *		Same as above, but resjunk columns are omitted from the result.
+ *		Same as ExecTypeFromTL, but resjunk columns are omitted from
+ *		the result.  IvorySQL note: see ExecTypeFromTL() above -- this
+ *		is the upstream signature; use ExecCleanTypeFromTLWithRowId()
+ *		when rowid control is needed.
  * ----------------------------------------------------------------
  */
 TupleDesc
 ExecCleanTypeFromTL(List *targetList)
 {
-	return ExecTypeFromTLInternal(targetList, true);
+	return ExecTypeFromTLInternal(targetList, false, true);
+}
+
+/*
+ * ExecCleanTypeFromTLWithRowId -- IvorySQL rowid-aware variant.
+ */
+TupleDesc
+ExecCleanTypeFromTLWithRowId(List *targetList, bool hasrowid)
+{
+	return ExecTypeFromTLInternal(targetList, hasrowid, true);
 }
 
 static TupleDesc
-ExecTypeFromTLInternal(List *targetList, bool skipjunk)
+ExecTypeFromTLInternal(List *targetList, bool hasrowid, bool skipjunk)
 {
 	TupleDesc	typeInfo;
 	ListCell   *l;
@@ -2307,22 +2357,63 @@ ExecTypeFromTLInternal(List *targetList, bool skipjunk)
 	else
 		len = ExecTargetListLength(targetList);
 	typeInfo = CreateTemplateTupleDesc(len);
+	typeInfo->tdhasrowid = hasrowid;
 
 	foreach(l, targetList)
 	{
 		TargetEntry *tle = lfirst(l);
+		Oid			typoid;
+		int32		typmod;
+		Oid			collationoid;
 
 		if (skipjunk && tle->resjunk)
 			continue;
+
+		typoid = exprType((Node *) tle->expr);
+		typmod = exprTypmod((Node *) tle->expr);
+		collationoid = exprCollation((Node *) tle->expr);
+
+		/*
+		 * If a function which has out parameters is called in SQL, not in PLSQL, 
+		 * the return type should be modified to be record.
+		 */
+		if (nodeTag(tle->expr) == T_FuncExpr && SPI_get_connected() < 0)
+		{
+			FuncExpr *func = (FuncExpr *) tle->expr;
+			Oid		resulttype;
+			int32	chtypmod;
+			Oid		chcollationoid;
+
+			if (FUNC_EXPR_FROM_PG_PROC(func->function_from) &&
+				func_should_change_return_type(func->funcid, &resulttype, &chtypmod, &chcollationoid))
+			{
+				typoid = resulttype;
+				typmod = chtypmod;
+				collationoid = chcollationoid;
+				func->funcresulttype = resulttype;
+				func->funccollid = chcollationoid;
+			}
+			else if (!FUNC_EXPR_FROM_PG_PROC(func->function_from) &&
+				func->function_from != FUNC_FROM_WITH_CLAUSE &&
+				subproc_should_change_return_type(func, &resulttype, &chtypmod, &chcollationoid))
+			{
+				typoid = resulttype;
+				typmod = chtypmod;
+				collationoid = chcollationoid;
+				func->funcresulttype = resulttype;
+				func->funccollid = chcollationoid;
+			}
+		}
+
 		TupleDescInitEntry(typeInfo,
 						   cur_resno,
 						   tle->resname,
-						   exprType((Node *) tle->expr),
-						   exprTypmod((Node *) tle->expr),
+						   typoid,
+						   typmod,
 						   0);
 		TupleDescInitEntryCollation(typeInfo,
 									cur_resno,
-									exprCollation((Node *) tle->expr));
+									collationoid);
 		cur_resno++;
 	}
 

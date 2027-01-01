@@ -16,6 +16,7 @@
 #include "access/htup.h"
 #include "access/tupdesc.h"
 #include "fmgr.h"
+#include "nodes/bitmapset.h"
 #include "utils/expandeddatum.h"
 
 
@@ -38,6 +39,16 @@
  * meant to avoid unnecessary data copying in trigger functions.)
  */
 #define ER_MAGIC 1384727874		/* ID for debugging crosschecks */
+
+struct ExpandedRecordHeader;
+
+/*
+ * Returns the current value of a pending field.  It is copied at once, so it
+ * can belong to the callee.
+ */
+typedef Datum (*ExpandedRecordFetchPending) (struct ExpandedRecordHeader *erh,
+											 int fnumber, void *arg,
+											 bool *isnull);
 
 typedef struct ExpandedRecordHeader
 {
@@ -127,6 +138,26 @@ typedef struct ExpandedRecordHeader
 	char	   *fstartptr;		/* start of its data area */
 	char	   *fendptr;		/* end+1 of its data area */
 
+	/*
+	 * Changes whenever the contents do, and is never the same for two records
+	 * with contents, so that something that is derived from the contents can
+	 * be kept.  Zero for a record that never had any.
+	 */
+	uint64		er_version;
+
+	/*
+	 * Fields whose value is kept by somebody else, who can change it without
+	 * telling us each time; NULL if there are none.  Their dvalues entries
+	 * are out of date.  As long as there are any, neither
+	 * ER_FLAG_DVALUES_VALID nor ER_FLAG_FVALUE_VALID is set, although the
+	 * entries of the other fields are valid, so that everybody who wants to
+	 * read more than one of these must call deconstruct_expanded_record(),
+	 * which gets the values.  Not for records of a domain type.
+	 */
+	Bitmapset  *er_pending;
+	ExpandedRecordFetchPending er_fetch_pending;
+	void	   *er_fetch_arg;
+
 	/* Some operations on the expanded record need a short-lived context */
 	MemoryContext er_short_term_cxt;	/* short-term memory context */
 
@@ -156,7 +187,8 @@ ExpandedRecordGetRODatum(const ExpandedRecordHeader *erh)
 
 /* assorted other macros */
 #define ExpandedRecordIsEmpty(erh) \
-	(((erh)->flags & (ER_FLAG_DVALUES_VALID | ER_FLAG_FVALUE_VALID)) == 0)
+	(((erh)->flags & (ER_FLAG_DVALUES_VALID | ER_FLAG_FVALUE_VALID)) == 0 && \
+	 (erh)->er_pending == NULL)
 #define ExpandedRecordIsDomain(erh) \
 	(((erh)->flags & ER_FLAG_IS_DOMAIN) != 0)
 
@@ -200,6 +232,9 @@ extern void expanded_record_set_field_internal(ExpandedRecordHeader *erh,
 											   Datum newValue, bool isnull,
 											   bool expand_external,
 											   bool check_constraints);
+extern void expanded_record_set_pending(ExpandedRecordHeader *erh, int fnumber,
+										ExpandedRecordFetchPending fetch,
+										void *arg);
 extern void expanded_record_set_fields(ExpandedRecordHeader *erh,
 									   const Datum *newValues, const bool *isnulls,
 									   bool expand_external);

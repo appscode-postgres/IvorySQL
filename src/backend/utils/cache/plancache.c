@@ -49,6 +49,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
  *	  src/backend/utils/cache/plancache.c
@@ -61,6 +62,7 @@
 
 #include "access/transam.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_proc.h"
 #include "executor/executor.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
@@ -73,6 +75,7 @@
 #include "utils/acl.h"
 #include "utils/inval.h"
 #include "utils/memutils.h"
+#include "utils/ora_nls.h"
 #include "utils/resowner.h"
 #include "utils/rls.h"
 #include "utils/snapmgr.h"
@@ -116,6 +119,9 @@ static void PlanCacheRoleCallback(Datum arg, SysCacheIdentifier cacheid,
 								  uint32 hashvalue);
 static void PlanCacheSysCallback(Datum arg, SysCacheIdentifier cacheid,
 								 uint32 hashvalue);
+
+static void PlanCachePackageBodyCallback(Datum arg, int cacheid, uint32 hashvalue);
+
 
 /* ResourceOwner callbacks to track plancache references */
 static void ResOwnerReleaseCachedPlan(Datum res);
@@ -161,6 +167,9 @@ InitPlanCache(void)
 	CacheRegisterSyscacheCallback(AMOPOPID, PlanCacheSysCallback, (Datum) 0);
 	CacheRegisterSyscacheCallback(FOREIGNSERVEROID, PlanCacheSysCallback, (Datum) 0);
 	CacheRegisterSyscacheCallback(FOREIGNDATAWRAPPEROID, PlanCacheSysCallback, (Datum) 0);
+	CacheRegisterSyscacheCallback(PKGOID, PlanCacheObjectCallback, (Datum) 0);
+	CacheRegisterSyscacheCallback(PKGBODYPKGOID, PlanCachePackageBodyCallback, (Datum) 0);
+	CacheRegisterSyscacheCallback(SYNONYMOID, PlanCacheSysCallback, (Datum) 0);
 	CacheRegisterSyscacheCallback(AUTHMEMROLEMEM, PlanCacheRoleCallback, (Datum) 0);
 	CacheRegisterSyscacheCallback(AUTHOID, PlanCacheRoleCallback, (Datum) 0);
 	CacheRegisterSyscacheCallback(DATABASEOID, PlanCacheRoleCallback, (Datum) 0);
@@ -243,6 +252,7 @@ CreateCachedPlan(const RawStmt *raw_parse_tree,
 	plansource->rewriteRoleId = InvalidOid;
 	plansource->rewriteRowSecurity = false;
 	plansource->dependsOnRLS = false;
+	plansource->packageOwnerChecks = GetPackageOwnerChecks();
 	plansource->gplan = NULL;
 	plansource->is_oneshot = false;
 	plansource->is_complete = false;
@@ -342,6 +352,7 @@ CreateOneShotCachedPlan(RawStmt *raw_parse_tree,
 	plansource->rewriteRoleId = InvalidOid;
 	plansource->rewriteRowSecurity = false;
 	plansource->dependsOnRLS = false;
+	plansource->packageOwnerChecks = GetPackageOwnerChecks();
 	plansource->gplan = NULL;
 	plansource->is_oneshot = true;
 	plansource->is_complete = false;
@@ -403,6 +414,7 @@ CompleteCachedPlan(CachedPlanSource *plansource,
 				   List *querytree_list,
 				   MemoryContext querytree_context,
 				   Oid *param_types,
+				   char *param_modes,
 				   int num_params,
 				   ParserSetupHook parserSetup,
 				   void *parserSetupArg,
@@ -458,6 +470,10 @@ CompleteCachedPlan(CachedPlanSource *plansource,
 								   &plansource->invalItems,
 								   &plansource->dependsOnRLS);
 
+		/* The names in the query can mean something else to another role. */
+		if (plansource->packageOwnerChecks != GetPackageOwnerChecks())
+			plansource->dependsOnRLS = true;
+
 		/* Update RLS info as well. */
 		plansource->rewriteRoleId = GetUserId();
 		plansource->rewriteRowSecurity = row_security;
@@ -482,9 +498,18 @@ CompleteCachedPlan(CachedPlanSource *plansource,
 	{
 		plansource->param_types = palloc_array(Oid, num_params);
 		memcpy(plansource->param_types, param_types, num_params * sizeof(Oid));
+		/* The Bind message needs the modes of any statement with a name */
+		plansource->param_modes = palloc_array(char, num_params);
+		if (param_modes)
+			memcpy(plansource->param_modes, param_modes, num_params);
+		else
+			memset(plansource->param_modes, PROARGMODE_IN, num_params);
 	}
 	else
+	{
 		plansource->param_types = NULL;
+		plansource->param_modes = NULL;
+	}
 	plansource->num_params = num_params;
 	plansource->parserSetup = parserSetup;
 	plansource->parserSetupArg = parserSetupArg;
@@ -507,6 +532,7 @@ CompleteCachedPlan(CachedPlanSource *plansource,
 	}
 #else
 	plansource->resultDesc = PlanCacheComputeResultDesc(querytree_list);
+
 	MemoryContextSwitchTo(oldcxt);
 #endif
 
@@ -816,6 +842,7 @@ RevalidateCachedQuery(CachedPlanSource *plansource,
 	/*
 	 * Run parse analysis (if needed) and rule rewriting.
 	 */
+	plansource->packageOwnerChecks = GetPackageOwnerChecks();
 	if (plansource->raw_parse_tree != NULL)
 	{
 		/* Source is raw parse tree */
@@ -913,6 +940,10 @@ RevalidateCachedQuery(CachedPlanSource *plansource,
 							   &plansource->relationOids,
 							   &plansource->invalItems,
 							   &plansource->dependsOnRLS);
+
+	/* As in CompleteCachedPlan */
+	if (plansource->packageOwnerChecks != GetPackageOwnerChecks())
+		plansource->dependsOnRLS = true;
 
 	/* Update RLS info as well. */
 	plansource->rewriteRoleId = GetUserId();
@@ -1714,9 +1745,15 @@ CopyCachedPlan(CachedPlanSource *plansource)
 		newsource->param_types = palloc_array(Oid, plansource->num_params);
 		memcpy(newsource->param_types, plansource->param_types,
 			   plansource->num_params * sizeof(Oid));
+		newsource->param_modes = palloc_array(char, plansource->num_params);
+		memcpy(newsource->param_modes, plansource->param_modes,
+			   plansource->num_params);
 	}
 	else
+	{
 		newsource->param_types = NULL;
+		newsource->param_modes = NULL;
+	}
 	newsource->num_params = plansource->num_params;
 	newsource->parserSetup = plansource->parserSetup;
 	newsource->parserSetupArg = plansource->parserSetupArg;
@@ -1743,6 +1780,7 @@ CopyCachedPlan(CachedPlanSource *plansource)
 	newsource->rewriteRoleId = plansource->rewriteRoleId;
 	newsource->rewriteRowSecurity = plansource->rewriteRowSecurity;
 	newsource->dependsOnRLS = plansource->dependsOnRLS;
+	newsource->packageOwnerChecks = plansource->packageOwnerChecks;
 
 	newsource->gplan = NULL;
 
@@ -1835,6 +1873,7 @@ GetCachedExpression(Node *expr)
 	 * Everything built here is leaked in the caller's context; that's
 	 * intentional to minimize the size of the permanent data structure.
 	 */
+	expr = ora_nls_apply(expr);
 	expr = (Node *) expression_planner_with_deps((Expr *) expr,
 												 &relationOids,
 												 &invalItems);
@@ -1888,6 +1927,31 @@ FreeCachedExpression(CachedExpression *cexpr)
 	/* Free all storage associated with CachedExpression */
 	MemoryContextDelete(cexpr->context);
 }
+
+/*
+ * invalid some plans which rely on
+ * package
+ */
+void
+setPlanCacheInvalidForPackage(Oid pkgoid)
+{
+	uint32 hashvalue;
+
+	hashvalue = GetSysCacheHashValue1(PKGOID,
+									ObjectIdGetDatum(pkgoid));
+	PlanCacheObjectCallback(0, PKGOID, hashvalue);
+}
+
+/*
+ * package body has change, we has no way to match its hashvalue
+ * so we should invalid all plans which reference a package
+ */
+static void
+PlanCachePackageBodyCallback(Datum arg, int cacheid, uint32 hashvalue)
+{
+	PlanCacheObjectCallback(arg, PKGOID, 0);
+}
+
 
 /*
  * QueryListGetPrimaryStmt
@@ -2101,12 +2165,12 @@ PlanCacheComputeResultDesc(List *stmt_list)
 		case PORTAL_ONE_SELECT:
 		case PORTAL_ONE_MOD_WITH:
 			query = linitial_node(Query, stmt_list);
-			return ExecCleanTypeFromTL(query->targetList);
+			return ExecCleanTypeFromTLWithRowId(query->targetList, false);
 
 		case PORTAL_ONE_RETURNING:
 			query = QueryListGetPrimaryStmt(stmt_list);
 			Assert(query->returningList);
-			return ExecCleanTypeFromTL(query->returningList);
+			return ExecCleanTypeFromTLWithRowId(query->returningList, false);
 
 		case PORTAL_UTIL_SELECT:
 			query = linitial_node(Query, stmt_list);

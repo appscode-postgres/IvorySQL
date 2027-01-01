@@ -1,0 +1,172 @@
+--
+-- Collections in fields of record variables.  The record gets the value only
+-- when it is read, which must not make a difference.
+--
+CREATE SCHEMA plisql_record_coll;
+SET search_path = plisql_record_coll, public;
+CREATE TYPE nt AS TABLE OF int;
+/
+CREATE TABLE t (n int, c nt, d int);
+
+CREATE PACKAGE p IS
+  TYPE vc IS TABLE OF varchar2(20);
+  TYPE aa IS TABLE OF int INDEX BY varchar2(10);
+  TYPE nn IS TABLE OF int NOT NULL;
+  TYPE r_t IS RECORD (n int, c nt, v vc, m aa, k nn);
+  TYPE outer_t IS RECORD (r r_t, n int);
+  TYPE r_list IS TABLE OF r_t INDEX BY int;
+  r r_t;
+  FUNCTION show(x r_t) RETURN varchar2;
+  FUNCTION total(x nt) RETURN int;
+  PROCEDURE add(x int);
+  FUNCTION add_total(x int) RETURN int;
+  PROCEDURE change(x IN OUT r_t);
+  FUNCTION make RETURN r_t;
+END;
+/
+CREATE PACKAGE BODY p IS
+  FUNCTION total(x nt) RETURN int IS s int := 0;
+  BEGIN
+    IF x IS NULL THEN RETURN NULL; END IF;
+    FOR i IN 1 .. x.count LOOP s := s + x(i); END LOOP;
+    RETURN s;
+  END;
+  FUNCTION show(x r_t) RETURN varchar2 IS
+  BEGIN
+    RETURN 'n=' || x.n || ' c=' || total(x.c) || '/' || x.c.count || ' v=' || x.v(x.v.last) || ' m=' || x.m.count || x.m.first;
+  END;
+  PROCEDURE add(x int) IS BEGIN r.c.extend; r.c(r.c.last) := x; END;
+  FUNCTION add_total(x int) RETURN int IS BEGIN add(x); RETURN total(r.c); END;
+  PROCEDURE change(x IN OUT r_t) IS BEGIN x.c(1) := x.c(1) + 100; x.n := x.n + 1; x.m('new') := 1; END;
+  FUNCTION make RETURN r_t IS l r_t;
+  BEGIN
+    l.n := 1; l.c := nt(1, 2); l.v := vc('a'); l.c(2) := 20; l.m('x') := 5; l.v.extend; l.v(2) := 'last';
+    RETURN l;
+  END;
+END;
+/
+
+-- all ways to read the record or its fields after a change
+DECLARE
+  r p.r_t; r2 p.r_t; c nt; o p.outer_t; l p.r_list; n int; tr t%ROWTYPE;
+BEGIN
+  r.n := 0; r.c := nt(1, 2, 3); r.v := p.vc('a', 'b'); r.m('k') := 1;
+  r.c(1) := 10; r.n := r.n + 1; r.v(2) := 'z'; r.m('j') := 2; r.c(2) := 20;
+  RAISE NOTICE '1: % % % %', r.n, r.c, r.v, r.m.count;
+  RAISE NOTICE '2: %', p.show(r);
+  r.c(3) := 30; r2 := r; r.c(3) := 31; r2.c(1) := 11;
+  RAISE NOTICE '3: % %', r.c, r2.c;
+  r.c(1) := 12; c := r.c; r.c(1) := 13; c(2) := 0;
+  RAISE NOTICE '4: % %', r.c, c;
+  r.v(1) := 'y'; o.r := r; l(5) := r; r.v(1) := 'x';
+  RAISE NOTICE '5: % % %', o.r.v, l(5).v, r.v;
+  r.c(2) := 21; SELECT p.total(r.c) INTO n FROM dual;
+  RAISE NOTICE '6: %', n;
+  r.c.extend(2, 1); r.c.trim; r.c.delete(2);
+  RAISE NOTICE '7: % % % %', r.c.count, r.c.last, r.c, r.c.exists(2);
+  -- holes remain in a copy
+  r2 := r; RAISE NOTICE '8: % %', r2.c.count, r2.c.exists(2);
+  tr.n := 1; tr.c := nt(1); tr.c.extend; tr.c(2) := 2;
+  INSERT INTO t VALUES tr; tr.c(1) := 5; UPDATE t SET ROW = tr WHERE t.n = 1;
+  tr.c(1) := 6; SELECT * INTO tr FROM t; RAISE NOTICE '9: % %', tr, tr.c(1);
+  tr.c(1) := 7; tr.c := nt(8); RAISE NOTICE '10: % %', tr.c(1), tr;
+  tr.c(1) := 9; tr.c := NULL; RAISE NOTICE '11: % %', p.total(tr.c), tr;
+  r := p.make(); RAISE NOTICE '12: %', p.show(r);
+  r.c(1) := 3; p.change(r); RAISE NOTICE '13: % %', p.show(r), r.m('new');
+  r.c(1) := 4; r := r; RAISE NOTICE '14: %', r.c;
+  r.c(1) := 5; r := NULL; RAISE NOTICE '15: % %', r.n, r.c IS NULL;
+END;
+/
+
+-- an error leaves the collection as it was
+DECLARE r p.r_t; r2 p.r_t;
+BEGIN
+  r.n := 1; r.c := nt(1, 2); r.k := p.nn(1); r.c(1) := 5;
+  BEGIN r.c(3) := 1; EXCEPTION WHEN SUBSCRIPT_BEYOND_COUNT THEN RAISE NOTICE '%', sqlerrm; END;
+  BEGIN r.c(1) := 'x'; EXCEPTION WHEN VALUE_ERROR THEN RAISE NOTICE '%', sqlerrm; END;
+  BEGIN r.k(1) := NULL; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', sqlerrm; END;
+  BEGIN r.k.extend; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', sqlerrm; END;
+  BEGIN r.c(2) := 6; r.c(2) := r.c(9); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', sqlerrm; END;
+  BEGIN r2.c(1) := 1; EXCEPTION WHEN COLLECTION_IS_NULL THEN RAISE NOTICE '%', sqlerrm; END;
+  RAISE NOTICE '% % % %', r.c, r.k, r.k.count, r2.c IS NULL;
+END;
+/
+
+-- a record of a package, changed and read from several places
+DECLARE n int;
+BEGIN
+  p.r.c := nt(1); p.r.c(1) := 2; p.add(3); p.r.c(1) := 4; p.add(5);
+  RAISE NOTICE '% %', p.r.c, p.total(p.r.c);
+  -- changed while an expression is evaluated
+  n := p.total(p.r.c) + p.add_total(10) + p.total(p.r.c);
+  RAISE NOTICE '% %', n, p.r.c;
+  p.r.v := p.vc('q'); p.r.c(1) := 0; RAISE NOTICE '%', p.show(p.r);
+END;
+/
+SELECT p.add_total(1), p.add_total(1) FROM dual;
+-- the same field from two other routines and the package, in turn
+CREATE PROCEDURE p1(x int) IS BEGIN p.r.c(1) := x; RAISE NOTICE 'p1 % %', p.r.c(2), p.r.c; END;
+/
+CREATE PROCEDURE p2(x int) IS BEGIN p.r.c(2) := x; RAISE NOTICE 'p2 % %', p.r.c(1), p.total(p.r.c); END;
+/
+BEGIN
+  p.r.c := nt(0, 0);
+  FOR i IN 1 .. 2 LOOP p1(i); p2(i * 10); p.add(i * 100); p.r.c(1) := p.r.c(1) + 5; END LOOP;
+  RAISE NOTICE '%', p.r.c;
+END;
+/
+
+-- nested subprograms, loops, and a record as OUT parameter and result
+CREATE FUNCTION f(n int, o OUT p.r_t) RETURN p.r_t IS
+  r p.r_t;
+  PROCEDURE set(i int) IS BEGIN r.c(i) := i * 2; r.n := p.total(r.c); END;
+BEGIN
+  r.c := nt(); r.v := p.vc('v');
+  FOR i IN 1 .. n LOOP r.c.extend; set(i); o.m('a' || i) := i; END LOOP;
+  o.c := r.c; o.c(1) := -1; r.m('r') := 0; o.v := r.v; o.v(1) := 'o';
+  RETURN r;
+END;
+/
+DECLARE a p.r_t; b p.r_t;
+BEGIN b := f(4, a); RAISE NOTICE '% | %', p.show(a), p.show(b); END;
+/
+
+-- an exception keeps what was changed before it
+DECLARE r p.r_t;
+BEGIN
+  r.n := 0; r.c := nt(1, 2);
+  BEGIN
+    r.c(1) := 5; r.n := 1; r.c(2) := 1 / 0;
+  EXCEPTION WHEN ZERO_DIVIDE THEN RAISE NOTICE '% %', r.n, r.c; r.c(2) := 6;
+  END;
+  RAISE NOTICE '%', r;
+END;
+/
+
+-- rows of triggers
+CREATE TRIGGER trg BEFORE INSERT OR UPDATE ON t FOR EACH ROW
+BEGIN
+  :new.c(1) := :new.c(1) + 1000; :new.d := p.total(:new.c); :new.c.extend; :new.c(:new.c.last) := 7;
+END;
+/
+INSERT INTO t VALUES (2, nt(1, 2), 0);
+UPDATE t SET n = 3 WHERE n = 2;
+SELECT * FROM t ORDER BY n;
+CREATE TRIGGER trg2 BEFORE DELETE ON t FOR EACH ROW BEGIN :old.c(1) := 1; END;
+/
+DELETE FROM t;
+
+-- The time must not grow with the square of the number of elements; this would
+-- take minutes.
+DECLARE r p.r_t; s number := 0;
+BEGIN
+  r.c := nt(); r.v := p.vc(); r.n := 0;
+  FOR i IN 1 .. 100000 LOOP
+    r.n := r.n + 1; r.c.extend; r.c(r.n) := i; r.v.extend; r.v(i) := 'v' || i; r.m('k' || mod(i, 10)) := i;
+  END LOOP;
+  FOR i IN 1 .. r.n LOOP s := s + r.c(i); END LOOP;
+  RAISE NOTICE '% % % %', r.n, s, r.v(100000), r.m('k0');
+END;
+/
+SET client_min_messages = warning;
+DROP SCHEMA plisql_record_coll CASCADE;

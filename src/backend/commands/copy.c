@@ -21,6 +21,7 @@
 #include "access/sysattr.h"
 #include "access/table.h"
 #include "access/xact.h"
+#include "catalog/namespace.h"
 #include "catalog/pg_authid.h"
 #include "commands/copy.h"
 #include "commands/defrem.h"
@@ -123,9 +124,9 @@ DoCopy(ParseState *pstate, const CopyStmt *stmt,
 		Assert(!stmt->query);
 
 		/* Open and lock the relation, using the appropriate lock type. */
-		rel = table_openrv(stmt->relation, lockmode);
-
-		relid = RelationGetRelid(rel);
+		relid = RangeVarGetRelidExtended(stmt->relation, lockmode,
+										 RVR_FOLLOW_SYNONYM, NULL, NULL);
+		rel = table_open(relid, NoLock);
 
 		nsitem = addRangeTableEntryForRelation(pstate, rel, lockmode,
 											   NULL, false, false);
@@ -591,6 +592,7 @@ ProcessCopyOptions(ParseState *pstate,
 	bool		on_error_specified = false;
 	bool		log_verbosity_specified = false;
 	bool		reject_limit_specified = false;
+	bool		row_numbers_specified = false;
 	bool		force_array_specified = false;
 	ListCell   *option;
 
@@ -775,6 +777,13 @@ ProcessCopyOptions(ParseState *pstate,
 				errorConflictingDefElem(defel, pstate);
 			reject_limit_specified = true;
 			opts_out->reject_limit = defGetCopyRejectLimitOption(defel);
+		}
+		else if (strcmp(defel->defname, "row_numbers") == 0)
+		{
+			if (row_numbers_specified)
+				errorConflictingDefElem(defel, pstate);
+			row_numbers_specified = true;
+			opts_out->row_numbers = defGetBoolean(defel);
 		}
 		else
 			ereport(ERROR,
@@ -1050,6 +1059,30 @@ ProcessCopyOptions(ParseState *pstate,
 		 * ON_ERROR, third is the value of the COPY option, e.g. IGNORE */
 				 errmsg("COPY %s requires %s to be set to %s",
 						"REJECT_LIMIT", "ON_ERROR", "IGNORE")));
+
+	/* Check row_numbers */
+	if (opts_out->row_numbers)
+	{
+		if (!is_from)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+			/*- translator: %s is the name of a COPY option, e.g. ON_ERROR */
+					 errmsg("COPY %s cannot be used with %s", "ROW_NUMBERS",
+							"COPY TO")));
+		if (opts_out->format != COPY_FORMAT_TEXT &&
+			opts_out->format != COPY_FORMAT_CSV)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("COPY ROW_NUMBERS requires the format text or csv")));
+		if (opts_out->header_line == COPY_HEADER_MATCH)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("COPY ROW_NUMBERS cannot be used with HEADER MATCH")));
+		if (opts_out->default_print)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("COPY ROW_NUMBERS cannot be used with DEFAULT")));
+	}
 }
 
 /*
@@ -1057,7 +1090,7 @@ ProcessCopyOptions(ParseState *pstate,
  *
  * The input attnamelist is either the user-specified column list,
  * or NIL if there was none (in which case we want all the non-dropped
- * columns).
+ * and not invisible columns).
  *
  * We don't include generated columns in the generated full list and we don't
  * allow them to be specified explicitly.  They don't make sense for COPY
@@ -1079,9 +1112,10 @@ CopyGetAttnums(TupleDesc tupDesc, Relation rel, List *attnamelist)
 
 		for (i = 0; i < attr_count; i++)
 		{
+
 			CompactAttribute *attr = TupleDescCompactAttr(tupDesc, i);
 
-			if (attr->attisdropped || attr->attgenerated)
+			if (attr->attisdropped || attr->attgenerated || TupleDescAttr(tupDesc, i)->attisinvisible)
 				continue;
 			attnums = lappend_int(attnums, i + 1);
 		}

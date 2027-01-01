@@ -82,7 +82,7 @@ exit 0;
 
 sub selftest
 {
-	my $tmp = "text2macro_tmp";
+	my $tmp    = "text2macro_tmp";
 	my $string = q{a '' '\\'' "" "\\"" "\\\\" "\\\\n" b};
 
 	open my $fh, '>', "$tmp.pl" or die;

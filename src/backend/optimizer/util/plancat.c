@@ -50,6 +50,7 @@
 #include "tcop/tcopprot.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_nls.h"
 #include "utils/partcache.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
@@ -249,6 +250,23 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 			 * indisready.
 			 */
 			if (!index->indisvalid)
+			{
+				index_close(indexRelation, NoLock);
+				continue;
+			}
+
+			/*
+			 * Ignore indexes manually disabled via the Oracle-compatible
+			 * ALTER INDEX ... UNUSABLE.  This check is unconditional (not
+			 * gated on the current session's compatible_db): indisunusable
+			 * is a catalog fact about the index, not a per-session parser
+			 * choice, and every session must honor it consistently to avoid
+			 * planning against a stale/unmaintained index.  It can only ever
+			 * be set by the Oracle-only ALTER INDEX ... UNUSABLE command, so
+			 * behavior for installations that never use that command is
+			 * unaffected (indisunusable is always false).
+			 */
+			if (index->indisunusable)
 			{
 				index_close(indexRelation, NoLock);
 				continue;
@@ -976,6 +994,18 @@ infer_arbiter_indexes(PlannerInfo *root)
 			continue;
 
 		/*
+		 * Also ignore an index manually disabled via the Oracle-compatible
+		 * ALTER INDEX ... UNUSABLE.  Such an index is skipped by
+		 * execIndexing.c the same way a !indisready index is (both make
+		 * ii_ReadyForInserts false, see BuildIndexInfo()), so picking it as
+		 * the sole arbiter here would make ExecOnConflictUpdate() fail to
+		 * find it at execution time and crash with "unexpected failure to
+		 * find arbiter index" instead of a clean planning-time error.
+		 */
+		if (idxForm->indisunusable)
+			continue;
+
+		/*
 		 * Ignore invalid indexes for partitioned tables.  It's possible that
 		 * some partitions don't have the index (yet), and then we would not
 		 * find a match during ExecInitPartitionInfo.
@@ -1578,6 +1608,8 @@ get_relation_constraints(PlannerInfo *root,
 			 * stuff involving subqueries, however, since we don't allow any
 			 * in check constraints.)
 			 */
+			if (ora_nls_in_use())
+				cexpr = eval_const_expressions(NULL, cexpr);	/* see ora_nls.c */
 			cexpr = eval_const_expressions(root, cexpr);
 
 			cexpr = (Node *) canonicalize_qual((Expr *) cexpr, true);
@@ -1818,6 +1850,8 @@ get_relation_statistics(PlannerInfo *root, RelOptInfo *rel,
 				 * We must not use canonicalize_qual, however, since these
 				 * aren't qual expressions.
 				 */
+				if (ora_nls_in_use())
+					exprs = (List *) eval_const_expressions(NULL, (Node *) exprs);
 				exprs = (List *) eval_const_expressions(root, (Node *) exprs);
 
 				/* May as well fix opfuncids too */
@@ -2363,6 +2397,19 @@ add_function_cost(PlannerInfo *root, Oid funcid, Node *node,
 {
 	HeapTuple	proctup;
 	Form_pg_proc procform;
+
+	if (node != NULL && nodeTag(node) == T_FuncExpr)
+	{
+		FuncExpr   *funcexpr = (FuncExpr *) node;
+
+		/* For functions not coming from pg_proc, use a default cost. */
+		if (!FUNC_EXPR_FROM_PG_PROC(funcexpr->function_from))
+		{
+			/* Apply the default per-tuple estimate. */
+			cost->per_tuple += 100 * cpu_operator_cost;
+			return;
+		}
+	}
 
 	proctup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
 	if (!HeapTupleIsValid(proctup))

@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/parser/parse_type.h
  *
@@ -24,8 +25,10 @@ extern Type LookupTypeName(ParseState *pstate, const TypeName *typeName,
 extern Type LookupTypeNameExtended(ParseState *pstate,
 								   const TypeName *typeName, int32 *typmod_p,
 								   bool temp_ok, bool missing_ok);
+extern Oid	get_type_alias(const char *schemaname, const char *typname);
 extern Oid	LookupTypeNameOid(ParseState *pstate, const TypeName *typeName,
 							  bool missing_ok);
+extern int	routine_type_hint(const TypeName *typeName);
 extern Type typenameType(ParseState *pstate, const TypeName *typeName,
 						 int32 *typmod_p);
 extern Oid	typenameTypeId(ParseState *pstate, const TypeName *typeName);
@@ -33,6 +36,8 @@ extern void typenameTypeIdAndMod(ParseState *pstate, const TypeName *typeName,
 								 Oid *typeid_p, int32 *typmod_p);
 
 extern char *TypeNameToString(const TypeName *typeName);
+extern char *TypeNameToQuoteString(const TypeName *typeName);
+extern char *SignatureTypeNameToString(const TypeName *typeName);
 extern char *TypeNameListToString(List *typenames);
 
 extern Oid	LookupCollation(ParseState *pstate, List *collnames, int location);
@@ -57,5 +62,12 @@ extern bool parseTypeString(const char *str, Oid *typeid_p, int32 *typmod_p,
 
 /* true if typeid is composite, or domain over composite, but not RECORD */
 #define ISCOMPLEX(typeid) (typeOrDomainTypeRelid(typeid) != InvalidOid)
+
+extern Type LookupOraTypeName(ParseState *pstate, const TypeName *typeName,
+			   int32 *typmod_p, bool missing_ok);
+extern Type LookupOraTypeNameExtended(ParseState *pstate,
+					   const TypeName *typeName, int32 *typmod_p,
+					   bool temp_ok, bool missing_ok);
+
 
 #endif							/* PARSE_TYPE_H */

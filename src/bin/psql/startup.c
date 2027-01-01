@@ -1,6 +1,7 @@
 /*
  * psql - the PostgreSQL interactive terminal
  *
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  * Copyright (c) 2000-2026, PostgreSQL Global Development Group
  *
  * src/bin/psql/startup.c
@@ -24,6 +25,7 @@
 #include "help.h"
 #include "input.h"
 #include "mainloop.h"
+#include "oracle_fe_utils/ora_string_utils.h"
 #include "portability/instr_time.h"
 #include "settings.h"
 
@@ -201,6 +203,7 @@ main(int argc, char *argv[])
 
 	/* Default values for variables (that don't match the result of \unset) */
 	SetVariableBool(pset.vars, "AUTOCOMMIT");
+	SetVariable(pset.vars, "EXECUTE_RUN_PREPARE", "off");
 	SetVariable(pset.vars, "PROMPT1", DEFAULT_PROMPT1);
 	SetVariable(pset.vars, "PROMPT2", DEFAULT_PROMPT2);
 	SetVariable(pset.vars, "PROMPT3", DEFAULT_PROMPT3);
@@ -266,7 +269,7 @@ main(int argc, char *argv[])
 		values[3] = password;
 		keywords[4] = "dbname"; /* see do_connect() */
 		values[4] = (options.list_dbs && options.dbname == NULL) ?
-			"postgres" : options.dbname;
+			"ivorysql" : options.dbname;
 		keywords[5] = "fallback_application_name";
 		values[5] = pset.progname;
 		keywords[6] = "client_encoding";
@@ -311,6 +314,8 @@ main(int argc, char *argv[])
 		PQfinish(pset.db);
 		exit(EXIT_BADCONN);
 	}
+
+	getDbCompatibleMode(pset.db);
 
 	psql_setup_cancel_handler();
 
@@ -395,20 +400,34 @@ main(int argc, char *argv[])
 			}
 			else if (cell->action == ACT_SINGLE_SLASH)
 			{
-				PsqlScanState scan_state;
-				ConditionalStack cond_stack;
+				PsqlScanState scan_state = NULL;
+				ConditionalStack cond_stack = NULL;
 
 				pg_logging_config(PG_LOG_FLAG_TERSE);
 
 				if (pset.echo == PSQL_ECHO_ALL)
 					puts(cell->val);
 
-				scan_state = psql_scan_create(&psqlscan_callbacks);
-				psql_scan_setup(scan_state,
-								cell->val, strlen(cell->val),
-								pset.encoding, standard_strings());
-				cond_stack = conditional_stack_create();
-				psql_scan_set_passthrough(scan_state, cond_stack);
+				if (db_mode == DB_PG)
+				{
+					scan_state = psql_scan_create(&psqlscan_callbacks);
+					psql_scan_setup(scan_state,
+									cell->val, strlen(cell->val),
+									pset.encoding, standard_strings());
+					cond_stack = conditional_stack_create();
+					psql_scan_set_passthrough(scan_state, cond_stack);
+				}
+				else if (db_mode == DB_ORACLE)
+				{
+					scan_state = ora_psql_scan_create(&Ora_psqlscan_callbacks);
+					ora_psql_scan_setup(scan_state,
+									cell->val, strlen(cell->val),
+									pset.encoding, standard_strings());
+					cond_stack = conditional_stack_create();
+					ora_psql_scan_set_passthrough(scan_state, cond_stack);
+				}
+
+				Assert(scan_state != NULL);
 
 				successResult = HandleSlashCmds(scan_state,
 												cond_stack,
@@ -416,7 +435,11 @@ main(int argc, char *argv[])
 												NULL) != PSQL_CMD_ERROR
 					? EXIT_SUCCESS : EXIT_FAILURE;
 
-				psql_scan_destroy(scan_state);
+				if (db_mode == DB_PG)
+					psql_scan_destroy(scan_state);
+				else if(db_mode == DB_ORACLE)
+					ora_psql_scan_destroy(scan_state);
+
 				conditional_stack_destroy(cond_stack);
 			}
 			else if (cell->action == ACT_FILE)
@@ -1214,6 +1237,12 @@ hide_compression_hook(const char *newval)
 }
 
 static bool
+execute_run_prepare_hook(const char *newval)
+{
+	return ParseVariableBool(newval, "EXECUTE_RUN_PREPARE", &pset.execute_run_prepare);
+}
+
+static bool
 hide_tableam_hook(const char *newval)
 {
 	return ParseVariableBool(newval, "HIDE_TABLEAM", &pset.hide_tableam);
@@ -1293,4 +1322,7 @@ EstablishVariableSpace(void)
 	SetVariableHooks(pset.vars, "WATCH_INTERVAL",
 					 watch_interval_substitute_hook,
 					 watch_interval_hook);
+	SetVariableHooks(pset.vars, "EXECUTE_RUN_PREPARE",
+					 bool_substitute_hook,
+					 execute_run_prepare_hook);
 }

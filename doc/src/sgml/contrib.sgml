@@ -97,6 +97,7 @@ CREATE EXTENSION <replaceable>extension_name</replaceable>;
    <member><xref linkend="hstore"/></member>
    <member><xref linkend="intarray"/></member>
    <member><xref linkend="isn"/></member>
+   <member><xref linkend="ivorysql-ora"/></member>
    <member><xref linkend="lo"/></member>
    <member><xref linkend="ltree"/></member>
    <member><xref linkend="pgcrypto"/></member>
@@ -147,6 +148,7 @@ CREATE EXTENSION <replaceable>extension_name</replaceable>;
  &intagg;
  &intarray;
  &isn;
+ &ivorysql-ora;
  &lo;
  &ltree;
  &pageinspect;

@@ -15,6 +15,7 @@ include $(top_builddir)/src/Makefile.global
 
 OBJS = \
 	$(WIN32RES) \
+	char_indexes.o \
 	check.o \
 	controldata.o \
 	dump.o \
@@ -24,6 +25,7 @@ OBJS = \
 	info.o \
 	multixact_read_v18.o \
 	multixact_rewrite.o \
+	number_text.o \
 	option.o \
 	parallel.o \
 	pg_upgrade.o \
@@ -72,3 +74,12 @@ check:
 
 installcheck:
 	$(prove_installcheck)
+
+# The other tests are written for PostgreSQL mode.
+oracle-check oracle-installcheck: PROVE_TESTS = t/oracle/*.pl
+
+oracle-check:
+	$(oracle_prove_check)
+
+oracle-installcheck:
+	$(oracle_prove_installcheck)

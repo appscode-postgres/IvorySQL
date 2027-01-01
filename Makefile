@@ -15,7 +15,9 @@
 # a single-target, empty rule to make the other targets non-default.
 all:
 
-all check install installdirs installcheck installcheck-parallel uninstall clean distclean maintainer-clean dist distcheck world check-world install-world installcheck-world:
+#all check install installdirs installcheck installcheck-parallel uninstall clean distclean maintainer-clean dist distcheck world check-world install-world installcheck-world:
+all check oracle-check all-check install installdirs installcheck oracle-installcheck installcheck-parallel oracle-installcheck-parallel uninstall clean distclean maintainer-clean dist distcheck world check-world oracle-pg-check-world oracle-check-world all-check-world install-world installcheck-world oracle-installcheck-world all-installcheck-world:
+
 	@if [ ! -f GNUmakefile ] ; then \
 	   echo "You need to run the 'configure' program first. Please see"; \
 	   echo "<https://www.postgresql.org/docs/19/installation.html>" ; \
@@ -39,3 +41,4 @@ all check install installdirs installcheck installcheck-parallel uninstall clean
 	   echo "You must use GNU make to build PostgreSQL." ; \
 	   false; \
 	 fi
+

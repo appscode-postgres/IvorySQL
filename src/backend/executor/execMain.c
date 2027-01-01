@@ -28,6 +28,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -45,10 +46,12 @@
 #include "catalog/namespace.h"
 #include "catalog/partition.h"
 #include "commands/matview.h"
+#include "commands/ora_partition.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
 #include "executor/execPartition.h"
 #include "executor/instrument.h"
+#include "executor/nodeModifyTable.h"
 #include "executor/nodeSubplan.h"
 #include "foreign/fdwapi.h"
 #include "mb/pg_wchar.h"
@@ -60,7 +63,9 @@
 #include "tcop/utility.h"
 #include "utils/acl.h"
 #include "utils/backend_status.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/partcache.h"
 #include "utils/rls.h"
 #include "utils/snapmgr.h"
@@ -86,6 +91,7 @@ static void ExecutePlan(QueryDesc *queryDesc,
 						uint64 numberTuples,
 						ScanDirection direction,
 						DestReceiver *dest);
+static bool CheckRelPerms(RTEPermissionInfo *perminfo);
 static bool ExecCheckPermissionsModified(Oid relOid, Oid userid,
 										 Bitmapset *modifiedCols,
 										 AclMode requiredPerms);
@@ -568,6 +574,7 @@ ExecutorRewind(QueryDesc *queryDesc)
 	 * rescan plan
 	 */
 	ExecReScan(queryDesc->planstate);
+	*queryDesc->planstate->rownum_counter = 0;
 
 	MemoryContextSwitchTo(oldcontext);
 }
@@ -655,6 +662,19 @@ ExecCheckPermissions(List *rangeTable, List *rteperminfos,
  */
 bool
 ExecCheckOneRelPerms(RTEPermissionInfo *perminfo)
+{
+	RTEPermissionInfo *tableinfo;
+
+	if (CheckRelPerms(perminfo))
+		return true;
+
+	/* For "table PARTITION (...)", permissions on the table will do */
+	tableinfo = OraTablePermissionInfo(perminfo);
+	return tableinfo != NULL && CheckRelPerms(tableinfo);
+}
+
+static bool
+CheckRelPerms(RTEPermissionInfo *perminfo)
 {
 	AclMode		requiredPerms;
 	AclMode		relPerms;
@@ -986,6 +1006,8 @@ InitPlan(QueryDesc *queryDesc, int eflags)
 		if (bms_is_member(i, plannedstmt->rewindPlanIDs))
 			sp_eflags |= EXEC_FLAG_REWIND;
 
+		/* ROWNUM is counted separately in each SubPlan */
+		estate->es_rownum_counter = palloc0_object(int64);
 		subplanstate = ExecInitNode(subplan, estate, sp_eflags);
 
 		estate->es_subplanstates = lappend(estate->es_subplanstates,
@@ -999,6 +1021,7 @@ InitPlan(QueryDesc *queryDesc, int eflags)
 	 * tree.  This opens files, allocates storage and leaves us ready to start
 	 * processing tuples.
 	 */
+	estate->es_rownum_counter = palloc0_object(int64);
 	planstate = ExecInitNode(plan, estate, eflags);
 
 	/*
@@ -1032,7 +1055,7 @@ InitPlan(QueryDesc *queryDesc, int eflags)
 			TupleTableSlot *slot;
 
 			slot = ExecInitExtraTupleSlot(estate, NULL, &TTSOpsVirtual);
-			j = ExecInitJunkFilter(planstate->plan->targetlist,
+			j = ExecInitJunkFilterWithRowId(planstate->plan->targetlist, tupType->tdhasrowid,
 								   slot);
 			estate->es_junkFilter = j;
 
@@ -1107,6 +1130,18 @@ CheckValidResultRel(ResultRelInfo *resultRelInfo, CmdType operation,
 							RelationGetRelationName(resultRel))));
 			break;
 		case RELKIND_VIEW:
+
+			/*
+			 * If the view is defined WITH READ ONLY, reject DML even if an
+			 * INSTEAD OF trigger is defined.  This covers views that bypass
+			 * the rewriter auto-update path.
+			 */
+			if (RelationIsReadOnlyView(resultRel))
+				ereport(ERROR,
+						(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+						 errmsg("cannot modify view \"%s\"",
+								RelationGetRelationName(resultRel)),
+						 errhint("The view is defined as read-only.")));
 
 			/*
 			 * Okay only if there's a suitable INSTEAD OF trigger.  Otherwise,
@@ -1432,6 +1467,37 @@ ExecGetTriggerResultRel(EState *estate, Oid relid,
 	return rInfo;
 }
 
+bool
+ExecContextForcesRowId(PlanState *planstate, bool *hasrowid)
+{
+	/*
+	 * If there are several result relations, this is right for the first one.
+	 * heap_fetch_slot_tuple() corrects the tuples for the others.
+	 */
+	if (planstate->state->es_opened_result_relations != NIL)
+	{
+		ResultRelInfo *info = linitial_node(ResultRelInfo,
+											planstate->state->es_opened_result_relations);
+
+		*hasrowid = info->ri_RelationDesc->rd_rel->relhasrowid;
+		return true;
+	}
+
+	if (planstate->state->es_top_eflags & EXEC_FLAG_WITH_ROWID)
+	{
+		*hasrowid = true;
+		return true;
+	}
+
+	if (planstate->state->es_top_eflags & EXEC_FLAG_WITHOUT_ROWID)
+	{
+		*hasrowid = false;
+		return true;
+	}
+
+	return false;
+}
+
 /*
  * Return the ancestor relations of a given leaf partition result relation
  * up to and including the query's root target relation.
@@ -1723,6 +1789,10 @@ ExecutePlan(QueryDesc *queryDesc,
 	estate->es_use_parallel_mode = use_parallel_mode;
 	if (use_parallel_mode)
 		EnterParallelMode();
+
+	/* A multitable insert has to run several nodes together */
+	if (estate->es_multi_insert != NULL)
+		ExecMultiInsert(estate);
 
 	/*
 	 * Loop until we've processed the proper number of tuples from the plan.
@@ -2520,7 +2590,19 @@ ExecBuildSlotValueDescription(Oid reloid,
 
 				getTypeOutputInfo(att->atttypid,
 								  &foutoid, &typisvarlena);
-				val = OidOutputFunctionCall(foutoid, slot->tts_values[i]);
+				/*
+				 * Compatible oracle , pass typmod to output function
+				 */
+				if (ORA_PARSER == compatible_db &&
+					(att->atttypid == YMINTERVALOID ||
+					 att->atttypid == DSINTERVALOID))
+				{
+					val = OidOutputFunctionCallWithTypmod(foutoid, slot->tts_values[i], att->atttypmod);
+				}
+				else
+				{
+					val = OidOutputFunctionCall(foutoid, slot->tts_values[i]);
+				}
 			}
 
 			if (write_comma)
@@ -2762,6 +2844,7 @@ EvalPlanQualInit(EPQState *epqstate, EState *parentestate,
 	epqstate->parentestate = parentestate;
 	epqstate->epqParam = epqParam;
 	epqstate->resultRelations = resultRelations;
+	epqstate->rownum_counter = parentestate->es_rownum_counter;
 
 	/*
 	 * Allocate space to reference a slot for each potential rti - do so now
@@ -3023,6 +3106,13 @@ EvalPlanQualBegin(EPQState *epqstate)
 		rcplanstate->chgParam = bms_add_member(rcplanstate->chgParam,
 											   epqstate->epqParam);
 	}
+
+	/*
+	 * The row that is going to be rechecked already has a ROWNUM, which is the
+	 * last one that the main query assigned.
+	 */
+	*epqstate->recheckplanstate->rownum_counter =
+		Max(*epqstate->rownum_counter - 1, 0);
 }
 
 /*
@@ -3160,6 +3250,7 @@ EvalPlanQualStart(EPQState *epqstate, Plan *planTree)
 		Plan	   *subplan = (Plan *) lfirst(l);
 		PlanState  *subplanstate;
 
+		rcestate->es_rownum_counter = palloc0_object(int64);
 		subplanstate = ExecInitNode(subplan, rcestate, 0);
 		rcestate->es_subplanstates = lappend(rcestate->es_subplanstates,
 											 subplanstate);
@@ -3201,6 +3292,7 @@ EvalPlanQualStart(EPQState *epqstate, Plan *planTree)
 	 * of the plan tree we need to run.  This opens files, allocates storage
 	 * and leaves us ready to start processing tuples.
 	 */
+	rcestate->es_rownum_counter = palloc0_object(int64);
 	epqstate->recheckplanstate = ExecInitNode(planTree, rcestate, 0);
 
 	MemoryContextSwitchTo(oldcontext);

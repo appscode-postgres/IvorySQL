@@ -32,6 +32,7 @@ SUBDIRS = \
 		passwordcheck	\
 		pg_buffercache	\
 		pg_freespacemap \
+		pg_get_functiondef \
 		pg_logicalinspect \
 		pg_overexplain \
 		pg_plan_advice \
@@ -53,7 +54,8 @@ SUBDIRS = \
 		tsm_system_rows \
 		tsm_system_time \
 		unaccent	\
-		vacuumlo
+		vacuumlo   \
+		gb18030_2022
 
 ifeq ($(with_ssl),openssl)
 SUBDIRS += pgcrypto sslinfo

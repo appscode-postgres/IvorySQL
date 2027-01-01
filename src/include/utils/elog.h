@@ -229,7 +229,10 @@ extern int	internalerrquery(const char *query);
 
 extern int	err_generic_string(int field, const char *str);
 
+extern int	err_ora_exception_id(uint64 exception_id);
+
 extern int	geterrcode(void);
+extern const char *geterrmessage(void);
 extern int	geterrposition(void);
 extern int	getinternalerrposition(void);
 
@@ -464,6 +467,8 @@ typedef struct ErrorData
 	int			internalpos;	/* cursor index into internalquery */
 	char	   *internalquery;	/* text of internally-generated query */
 	int			saved_errno;	/* errno at entry */
+	uint64		ora_exception_id;	/* identity of the PL/iSQL user-defined
+									 * exception raised, or 0 */
 
 	/* context containing associated non-constant strings */
 	struct MemoryContextData *assoc_context;

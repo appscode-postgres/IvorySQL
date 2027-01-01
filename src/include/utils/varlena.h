@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/utils/varlena.h
  *
@@ -32,6 +33,8 @@ extern char *scan_identifier(char **endp, char **nextp, char separator,
 							 bool downcase_unquoted);
 extern bool SplitIdentifierString(char *rawstring, char separator,
 								  List **namelist);
+extern bool SplitIdentifierStringForSearchPath(char *rawstring, char separator,
+					  				List **namelist);
 extern bool SplitDirectoriesString(char *rawstring, char separator,
 								   List **namelist);
 extern bool SplitGUCList(char *rawstring, char separator,
@@ -47,7 +50,7 @@ typedef struct ClosestMatchState
 	int			min_d;
 	int			max_d;
 	const char *match;
-} ClosestMatchState;
+}			ClosestMatchState;
 
 extern void initClosestMatch(ClosestMatchState *state, const char *source, int max_d);
 extern void updateClosestMatch(ClosestMatchState *state, const char *candidate);

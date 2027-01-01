@@ -118,6 +118,9 @@ heap_toast_insert_or_update(Relation rel, HeapTuple newtup, HeapTuple oldtup,
 	 */
 	options &= ~HEAP_INSERT_SPECULATIVE;
 
+	/* The rows of the toast table have no row numbers */
+	options &= ~HEAP_INSERT_KEEP_ROWNO;
+
 	/*
 	 * We should only ever be called for tuples of plain relations or
 	 * materialized views --- recursing on a toast rel is bad news.
@@ -172,6 +175,10 @@ heap_toast_insert_or_update(Relation rel, HeapTuple newtup, HeapTuple oldtup,
 	hoff = SizeofHeapTupleHeader;
 	if ((ttc.ttc_flags & TOAST_HAS_NULLS) != 0)
 		hoff += BITMAPLEN(numAttrs);
+
+	if (newtup->t_data->t_infomask & HEAP_HASROWID)
+		hoff += sizeof(int64);
+
 	hoff = MAXALIGN(hoff);
 	/* now convert to a limit on the tuple data size */
 	maxDataLen = RelationGetToastTupleTarget(rel, TOAST_TUPLE_TARGET) - hoff;
@@ -299,6 +306,10 @@ heap_toast_insert_or_update(Relation rel, HeapTuple newtup, HeapTuple oldtup,
 		new_header_len = SizeofHeapTupleHeader;
 		if ((ttc.ttc_flags & TOAST_HAS_NULLS) != 0)
 			new_header_len += BITMAPLEN(numAttrs);
+
+		if (olddata->t_infomask & HEAP_HASROWID)
+			new_header_len += sizeof(int64);
+
 		new_header_len = MAXALIGN(new_header_len);
 		new_data_len = heap_compute_data_size(tupleDesc,
 											  toast_values, toast_isnull);
@@ -320,6 +331,9 @@ heap_toast_insert_or_update(Relation rel, HeapTuple newtup, HeapTuple oldtup,
 		memcpy(new_data, olddata, SizeofHeapTupleHeader);
 		HeapTupleHeaderSetNatts(new_data, numAttrs);
 		new_data->t_hoff = new_header_len;
+
+		if (olddata->t_infomask & HEAP_HASROWID)
+			HeapTupleHeaderSetRowId(new_data, HeapTupleHeaderGetRowId(olddata));
 
 		/* Copy over the data, and fill the null bitmap if needed */
 		heap_fill_tuple(tupleDesc,
@@ -391,6 +405,8 @@ toast_flatten_tuple(HeapTuple tup, TupleDesc tupleDesc)
 	 * Form the reconfigured tuple.
 	 */
 	new_tuple = heap_form_tuple(tupleDesc, toast_values, toast_isnull);
+	if (tupleDesc->tdhasrowid && (tup->t_data->t_infomask & HEAP_HASROWID))
+		HeapTupleSetRowId(new_tuple, HeapTupleGetRowId(tup));
 
 	/*
 	 * Be sure to copy the tuple's identity fields.  We also make a point of
@@ -522,6 +538,10 @@ toast_flatten_tuple_to_datum(HeapTupleHeader tup,
 	new_header_len = SizeofHeapTupleHeader;
 	if (has_nulls)
 		new_header_len += BITMAPLEN(numAttrs);
+
+	if (tup->t_infomask & HEAP_HASROWID)
+		new_header_len += sizeof(int64);
+
 	new_header_len = MAXALIGN(new_header_len);
 	new_data_len = heap_compute_data_size(tupleDesc,
 										  toast_values, toast_isnull);
@@ -535,6 +555,9 @@ toast_flatten_tuple_to_datum(HeapTupleHeader tup,
 	memcpy(new_data, tup, SizeofHeapTupleHeader);
 	HeapTupleHeaderSetNatts(new_data, numAttrs);
 	new_data->t_hoff = new_header_len;
+
+	if (tup->t_infomask & HEAP_HASROWID)
+		HeapTupleHeaderSetRowId(new_data, HeapTupleHeaderGetRowId(tup));
 
 	/* Set the composite-Datum header fields correctly */
 	heap_tuple_set_datum(new_data, tupleDesc, new_tuple_len);

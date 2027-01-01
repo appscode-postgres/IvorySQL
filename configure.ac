@@ -24,10 +24,14 @@ Untested combinations of 'autoconf' and PostgreSQL versions are not
 recommended.  You can remove the check from 'configure.ac' but it is then
 your responsibility whether the result works or not.])])
 AC_COPYRIGHT([Copyright (c) 1996-2026, PostgreSQL Global Development Group])
+AC_COPYRIGHT([Portions Copyright (c), 2023-2026, IvorySQL Global Development Team])
 AC_CONFIG_SRCDIR([src/backend/access/common/heaptuple.c])
 AC_CONFIG_AUX_DIR(config)
 AC_PREFIX_DEFAULT(/usr/local/pgsql)
 AC_DEFINE_UNQUOTED(CONFIGURE_ARGS, ["$ac_configure_args"], [Saved arguments from configure])
+
+# IvorySQL version
+PACKAGE_IVORYSQL_VERSION='6.0'
 
 [PG_MAJORVERSION=`expr "$PACKAGE_VERSION" : '\([0-9][0-9]*\)'`]
 [PG_MINORVERSION=`expr "$PACKAGE_VERSION" : '.*\.\([0-9][0-9]*\)'`]
@@ -36,6 +40,7 @@ AC_SUBST(PG_MAJORVERSION)
 AC_DEFINE_UNQUOTED(PG_MAJORVERSION, "$PG_MAJORVERSION", [PostgreSQL major version as a string])
 AC_DEFINE_UNQUOTED(PG_MAJORVERSION_NUM, $PG_MAJORVERSION, [PostgreSQL major version number])
 AC_DEFINE_UNQUOTED(PG_MINORVERSION_NUM, $PG_MINORVERSION, [PostgreSQL minor version number])
+AC_DEFINE_UNQUOTED([PACKAGE_IVORYSQL_VERSION], "$PACKAGE_IVORYSQL_VERSION" , [IvorySQL version number])
 
 PGAC_ARG_REQ(with, extra-version, [STRING], [append STRING to version],
              [PG_VERSION="$PACKAGE_VERSION$withval"],
@@ -146,6 +151,16 @@ AC_SUBST(enable_nls)
 AC_SUBST(WANTED_LANGUAGES)
 
 #
+# CURSOR_UNNAME
+#
+AC_MSG_CHECKING([whether CURSOR_UNNAME is wanted])
+PGAC_ARG_BOOL(enable, cursor-unname,
+                no, [enable explicit cursor uname],
+                [AC_DEFINE(ENABLE_CURSOR_UNNAME, 1,
+                           [Define to 1 if you want explicit cursor with unname. (--enable-cursor-uname)])])
+
+
+#
 # Default port number (--with-pgport), default 5432
 #
 AC_MSG_CHECKING([for default port number])
@@ -173,6 +188,37 @@ elif test ! x`echo "$default_port" | sed -e 's/^0.//'` = x"$default_port"; then
 elif test "$default_port" -lt "1" -o "$default_port" -gt "65535"; then
   AC_MSG_ERROR([invalid --with-pgport specification: must be between 1 and 65535])
 fi
+
+# IvorySQL:BEGIN - IYHOST IYPORT
+# Default port number (--with-oraport), default 1521
+#
+AC_MSG_CHECKING([for default port number in oracle compatible mode])
+PGAC_ARG_REQ(with, oraport, [PORTNUM], [set default port number for oracle  [1521]],
+             [default_ora_port=$withval],
+             [default_ora_port=1521])
+AC_MSG_RESULT([$default_ora_port])
+# Need both of these because some places want an integer and some a string
+AC_DEFINE_UNQUOTED(DEF_ORAPORT, ${default_ora_port},
+[Define to the default TCP port number on which the server listens and
+to which clients will try to connect.  This can be overridden at run-time,
+but it's convenient if your clients have the right default compiled in.
+(--with-oraport=PORTNUM)])
+AC_DEFINE_UNQUOTED(DEF_ORAPORT_STR, "${default_ora_port}",
+                   [Define to the default TCP port number as a string constant.])
+AC_SUBST(default_ora_port)
+
+# It's worth validating port; you can get very confusing errors otherwise
+if test x"$default_ora_port" = x""; then
+  AC_MSG_ERROR([invalid --with-oraport specification: empty string])
+elif test ! x`echo "$default_ora_port" | sed -e 's/[[0-9]]*//'` = x""; then
+  AC_MSG_ERROR([invalid --with-oraport specification: must be a number])
+elif test ! x`echo "$default_ora_port" | sed -e 's/^0.//'` = x"$default_ora_port"; then
+  AC_MSG_ERROR([invalid --with-oraport specification: must not have leading 0])
+elif test "$default_ora_port" -lt "1" -o "$default_ora_port" -gt "65535"; then
+  AC_MSG_ERROR([invalid --with-oraport specification: must be between 1 and 65535])
+fi
+
+# IvorySQL:END - IYHOST IYPORT
 
 #
 # '-rpath'-like feature can be disabled
@@ -348,6 +394,48 @@ AC_DEFINE_UNQUOTED([XLOG_BLCKSZ], ${XLOG_BLCKSZ}, [
 
  Changing XLOG_BLCKSZ requires an initdb.
 ])
+
+#
+# Max function arguments
+#
+AC_MSG_CHECKING([for maximum number of arguments to a function])
+PGAC_ARG_REQ(with, max-funarg, [MAXFUNARG], [set maximum number of function arguments[100]],
+             [max_funarg=$withval],
+             [max_funarg=100])
+# The maximum value of function arguments is affected by blocksize
+# Minimum check
+if test $max_funarg -lt 8; then
+	AC_MSG_ERROR([minimum number of function arguments is 8.])
+fi
+
+# Maximum check
+case ${blocksize} in
+  1 | 2 | 4)
+	if test $max_funarg -gt 100; then
+		AC_MSG_ERROR([maximum number of function arguments is 100, when blocksize is 1,2,4 kb.])
+	fi
+	;;
+  8)
+	if test $max_funarg -gt 600; then
+		AC_MSG_ERROR([maximum number of function arguments is 600, when blocksize is 8 kb.])
+	fi
+	;;
+ 16)
+	if test $max_funarg -gt 1200; then
+		AC_MSG_ERROR([maximum number of function arguments is 1200, when blocksize is 16 kb.])
+	fi
+	;;
+ 32)
+	if test $max_funarg -gt 2400; then
+		AC_MSG_ERROR([maximum number of function arguments is 2400, when blocksize is 32 kb.])
+	fi
+	;;
+  *) AC_MSG_ERROR([Invalid block size. Allowed values are 1,2,4,8,16,32.])
+esac
+
+AC_MSG_RESULT([${max_funarg}])
+
+AC_DEFINE_UNQUOTED(MAXIMUM_FUNARG, $max_funarg, [Set maximum number of function arguments.])
 
 #
 # C compiler
@@ -2355,15 +2443,18 @@ if test "$PORTNAME" != "win32"; then
   if test x"$USE_NAMED_POSIX_SEMAPHORES" = x"1" ; then
     AC_DEFINE(USE_NAMED_POSIX_SEMAPHORES, 1, [Define to select named POSIX semaphores.])
     SEMA_IMPLEMENTATION="src/backend/port/posix_sema.c"
+        LIBPQ_SEMA_IMPLEMENTATION="src/interfaces/libpq/posix_ivysema.c"
     sematype="named POSIX"
   else
     if test x"$USE_UNNAMED_POSIX_SEMAPHORES" = x"1" ; then
       AC_DEFINE(USE_UNNAMED_POSIX_SEMAPHORES, 1, [Define to select unnamed POSIX semaphores.])
       SEMA_IMPLEMENTATION="src/backend/port/posix_sema.c"
+          LIBPQ_SEMA_IMPLEMENTATION="src/interfaces/libpq/posix_ivysema.c"
       sematype="unnamed POSIX"
     else
       AC_DEFINE(USE_SYSV_SEMAPHORES, 1, [Define to select SysV-style semaphores.])
       SEMA_IMPLEMENTATION="src/backend/port/sysv_sema.c"
+          LIBPQ_SEMA_IMPLEMENTATION="src/interfaces/libpq/sysv_ivysema.c"
       sematype="System V"
     fi
   fi
@@ -2371,6 +2462,7 @@ if test "$PORTNAME" != "win32"; then
 else
   AC_DEFINE(USE_WIN32_SEMAPHORES, 1, [Define to select Win32-style semaphores.])
   SEMA_IMPLEMENTATION="src/backend/port/win32_sema.c"
+  LIBPQ_SEMA_IMPLEMENTATION="src/interfaces/libpq/win32_ivysema.c"
 fi
 
 
@@ -2543,7 +2635,7 @@ else
 fi
 
 AC_DEFINE_UNQUOTED(PG_VERSION_STR,
-                   ["PostgreSQL $PG_VERSION on $host, compiled by $cc_string, `expr $ac_cv_sizeof_void_p \* 8`-bit"],
+                   ["PostgreSQL $PG_VERSION (IvorySQL $PACKAGE_IVORYSQL_VERSION) on $host, compiled by $cc_string, `expr $ac_cv_sizeof_void_p \* 8`-bit"],
                    [A string containing the version number, platform, and C compiler])
 
 # Supply a numeric version string for use by 3rd party add-ons
@@ -2603,6 +2695,7 @@ AC_CONFIG_FILES([GNUmakefile src/Makefile.global])
 
 AC_CONFIG_LINKS([
   src/backend/port/pg_sema.c:${SEMA_IMPLEMENTATION}
+  src/interfaces/libpq/ivy_sema.c:${LIBPQ_SEMA_IMPLEMENTATION}
   src/backend/port/pg_shmem.c:${SHMEM_IMPLEMENTATION}
   src/include/pg_config_os.h:src/include/port/${template}.h
   src/Makefile.port:src/makefiles/Makefile.${template}

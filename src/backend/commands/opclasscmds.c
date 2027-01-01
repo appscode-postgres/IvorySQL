@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -25,6 +26,7 @@
 #include "catalog/catalog.h"
 #include "catalog/dependency.h"
 #include "catalog/indexing.h"
+#include "catalog/namespace.h"
 #include "catalog/objectaccess.h"
 #include "catalog/pg_am.h"
 #include "catalog/pg_amop.h"
@@ -280,7 +282,7 @@ CreateOpFamily(CreateOpFamilyStmt *stmt, const char *opfname,
 	namestrcpy(&opfName, opfname);
 	values[Anum_pg_opfamily_opfname - 1] = NameGetDatum(&opfName);
 	values[Anum_pg_opfamily_opfnamespace - 1] = ObjectIdGetDatum(namespaceoid);
-	values[Anum_pg_opfamily_opfowner - 1] = ObjectIdGetDatum(GetUserId());
+	values[Anum_pg_opfamily_opfowner - 1] = ObjectIdGetDatum(GetNewObjectOwner(namespaceoid));
 
 	tup = heap_form_tuple(rel->rd_att, values, nulls);
 
@@ -308,7 +310,8 @@ CreateOpFamily(CreateOpFamilyStmt *stmt, const char *opfname,
 	recordDependencyOn(&myself, &referenced, DEPENDENCY_NORMAL);
 
 	/* dependency on owner */
-	recordDependencyOnOwner(OperatorFamilyRelationId, opfamilyoid, GetUserId());
+	recordDependencyOnOwner(OperatorFamilyRelationId, opfamilyoid,
+							GetNewObjectOwner(namespaceoid));
 
 	/* dependency on extension */
 	recordDependencyOnCurrentExtension(&myself, false);
@@ -678,7 +681,7 @@ DefineOpClass(CreateOpClassStmt *stmt)
 	namestrcpy(&opcName, opcname);
 	values[Anum_pg_opclass_opcname - 1] = NameGetDatum(&opcName);
 	values[Anum_pg_opclass_opcnamespace - 1] = ObjectIdGetDatum(namespaceoid);
-	values[Anum_pg_opclass_opcowner - 1] = ObjectIdGetDatum(GetUserId());
+	values[Anum_pg_opclass_opcowner - 1] = ObjectIdGetDatum(GetNewObjectOwner(namespaceoid));
 	values[Anum_pg_opclass_opcfamily - 1] = ObjectIdGetDatum(opfamilyoid);
 	values[Anum_pg_opclass_opcintype - 1] = ObjectIdGetDatum(typeoid);
 	values[Anum_pg_opclass_opcdefault - 1] = BoolGetDatum(isDefault);
@@ -770,7 +773,8 @@ DefineOpClass(CreateOpClassStmt *stmt)
 	}
 
 	/* dependency on owner */
-	recordDependencyOnOwner(OperatorClassRelationId, opclassoid, GetUserId());
+	recordDependencyOnOwner(OperatorClassRelationId, opclassoid,
+							GetNewObjectOwner(namespaceoid));
 
 	/* dependency on extension */
 	recordDependencyOnCurrentExtension(&myself, false);
@@ -1223,12 +1227,14 @@ assignProcTypes(OpFamilyMember *member, Oid amoid, Oid typeoid,
 {
 	HeapTuple	proctup;
 	Form_pg_proc procform;
+	Oid		rettypeoid;
 
 	/* Fetch the procedure definition */
 	proctup = SearchSysCache1(PROCOID, ObjectIdGetDatum(member->object));
 	if (!HeapTupleIsValid(proctup))
 		elog(ERROR, "cache lookup failed for function %u", member->object);
 	procform = (Form_pg_proc) GETSTRUCT(proctup);
+	rettypeoid = get_func_real_rettype(proctup);
 
 	/* Check the signature of the opclass options parsing function */
 	if (member->number == opclassOptsProcNum)
@@ -1249,7 +1255,7 @@ assignProcTypes(OpFamilyMember *member, Oid amoid, Oid typeoid,
 						 errmsg("left and right associated data types for operator class options parsing functions must match")));
 		}
 
-		if (procform->prorettype != VOIDOID ||
+		if (rettypeoid != VOIDOID || 
 			procform->pronargs != 1 ||
 			procform->proargtypes.values[0] != INTERNALOID)
 			ereport(ERROR,
@@ -1275,7 +1281,7 @@ assignProcTypes(OpFamilyMember *member, Oid amoid, Oid typeoid,
 				ereport(ERROR,
 						(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 						 errmsg("ordering comparison functions must have two arguments")));
-			if (procform->prorettype != INT4OID)
+			if (rettypeoid != INT4OID) 
 				ereport(ERROR,
 						(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 						 errmsg("ordering comparison functions must return integer")));
@@ -1295,8 +1301,8 @@ assignProcTypes(OpFamilyMember *member, Oid amoid, Oid typeoid,
 				procform->proargtypes.values[0] != INTERNALOID)
 				ereport(ERROR,
 						(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
-						 errmsg("ordering sort support functions must accept type \"internal\"")));
-			if (procform->prorettype != VOIDOID)
+						  errmsg("ordering sort support functions must accept type \"internal\"")));
+			if (rettypeoid != VOIDOID) 
 				ereport(ERROR,
 						(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 						 errmsg("ordering sort support functions must return void")));
@@ -1311,7 +1317,7 @@ assignProcTypes(OpFamilyMember *member, Oid amoid, Oid typeoid,
 				ereport(ERROR,
 						(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 						 errmsg("ordering in_range functions must have five arguments")));
-			if (procform->prorettype != BOOLOID)
+			if (rettypeoid != BOOLOID) 
 				ereport(ERROR,
 						(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 						 errmsg("ordering in_range functions must return boolean")));
@@ -1331,7 +1337,7 @@ assignProcTypes(OpFamilyMember *member, Oid amoid, Oid typeoid,
 				ereport(ERROR,
 						(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 						 errmsg("ordering equal image functions must have one argument")));
-			if (procform->prorettype != BOOLOID)
+			if (rettypeoid != BOOLOID) 
 				ereport(ERROR,
 						(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 						 errmsg("ordering equal image functions must return boolean")));
@@ -1383,7 +1389,7 @@ assignProcTypes(OpFamilyMember *member, Oid amoid, Oid typeoid,
 				ereport(ERROR,
 						(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 						 errmsg("hash function 1 must have one argument")));
-			if (procform->prorettype != INT4OID)
+			if (rettypeoid != INT4OID) 
 				ereport(ERROR,
 						(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 						 errmsg("hash function 1 must return integer")));
@@ -1394,7 +1400,7 @@ assignProcTypes(OpFamilyMember *member, Oid amoid, Oid typeoid,
 				ereport(ERROR,
 						(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 						 errmsg("hash function 2 must have two arguments")));
-			if (procform->prorettype != INT8OID)
+			if (rettypeoid != INT8OID) 
 				ereport(ERROR,
 						(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 						 errmsg("hash function 2 must return bigint")));

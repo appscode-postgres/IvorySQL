@@ -37,6 +37,7 @@
 #include "access/heapam.h"
 #include "access/multixact.h"
 #include "access/relscan.h"
+#include "access/sysattr.h"
 #include "access/tableam.h"
 #include "access/toast_internals.h"
 #include "access/transam.h"
@@ -191,8 +192,10 @@ static void apply_concurrent_update(Relation rel, TupleTableSlot *spilled_tuple,
 									TupleTableSlot *ondisk_tuple,
 									ChangeContext *chgcxt);
 static void apply_concurrent_delete(Relation rel, TupleTableSlot *slot);
-static void restore_tuple(BufFile *file, Relation relation,
+static int64 restore_tuple(BufFile *file, Relation relation,
 						  TupleTableSlot *slot);
+static TupleTableSlot *store_with_rowid(TupleTableSlot *slot,
+										TupleTableSlot *values, int64 rowno);
 static void prepare_concurrent_update(TupleTableSlot *dest,
 									  TupleTableSlot *src);
 static bool find_target_tuple(Relation rel, ChangeContext *chgcxt,
@@ -213,6 +216,8 @@ static void rebuild_relation_finish_concurrent(Relation NewHeap, Relation OldHea
 											   Oid identIdx,
 											   TransactionId frozenXid,
 											   MultiXactId cutoffMulti);
+static void check_storage_subid(Relation rel);
+static void rename_toast_table(Oid toastrelid, Oid owner, bool temporary);
 static List *build_new_indexes(Relation NewHeap, Relation OldHeap, List *OldIndexes);
 static void copy_index_constraints(Relation old_index, Oid new_index_id,
 								   Oid new_heap_id);
@@ -833,6 +838,22 @@ check_index_is_clusterable(Relation OldHeap, Oid indexOid, LOCKMODE lockmode)
 				 errmsg("cannot cluster on invalid index \"%s\"",
 						RelationGetRelationName(OldIndex))));
 
+	/*
+	 * Disallow if index was manually disabled via the Oracle-compatible
+	 * ALTER INDEX ... UNUSABLE.  Such an index is not maintained by DML
+	 * (see BuildIndexInfo()), so it may be missing entries for rows
+	 * inserted/updated since it was disabled; clustering on it could
+	 * silently drop or misorder those rows.  Unlike indisvalid, this bit
+	 * is deliberately left untouched by UNUSABLE (see index_set_unusable())
+	 * so that REBUILD fully restores clusterability with no extra state to
+	 * reconcile -- the check simply lives here instead.
+	 */
+	if (OldIndex->rd_index->indisunusable)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot cluster on unusable index \"%s\"",
+						RelationGetRelationName(OldIndex))));
+
 	/* Drop relcache refcnt on OldIndex, but keep lock */
 	index_close(OldIndex, NoLock);
 }
@@ -1344,6 +1365,7 @@ make_new_heap(Oid OIDOldHeap, Oid NewTableSpace, Oid NewAccessMethod,
 										  true,
 										  true,
 										  OIDOldHeap,
+										  false,
 										  NULL);
 	Assert(OIDNewHeap != InvalidOid);
 
@@ -2034,6 +2056,163 @@ swap_relation_files(Oid r1, Oid r2, bool target_is_pg_class,
 }
 
 /*
+ * Check that the storage of a table is not from an outer level of the current
+ * transaction.
+ *
+ * Whether storage is new is only known to the relcache, and exchanged along
+ * with the storage.  If just the subtransaction with the exchange is rolled
+ * back, that is not undone, so that the old storage of the other table would
+ * be mistaken for new.  It would then be truncated in place, and changes in it
+ * would not be WAL-logged with wal_level = minimal.
+ */
+static void
+check_storage_subid(Relation rel)
+{
+	SubTransactionId subids[] = {
+		rel->rd_createSubid,
+		rel->rd_newRelfilelocatorSubid,
+		rel->rd_firstRelfilelocatorSubid
+	};
+
+	for (int i = 0; i < lengthof(subids); i++)
+	{
+		if (subids[i] != InvalidSubTransactionId &&
+			subids[i] != GetCurrentSubTransactionId())
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("cannot exchange table \"%s\", because it was created or rewritten in the current transaction before a savepoint",
+							RelationGetRelationName(rel)),
+					 errhint("Release the savepoint first, or commit the transaction.")));
+	}
+}
+
+/*
+ * Exchange the storage of two ordinary tables, which both live on, unlike in
+ * the other users of swap_relation_files().  This is for Oracle's EXCHANGE
+ * PARTITION.
+ *
+ * The caller must hold AccessExclusiveLock on both tables, must have checked
+ * that each can hold the rows of the other, and must rebuild the indexes of
+ * both of them afterwards.
+ */
+void
+exchange_table_storage(Oid r1, Oid r2)
+{
+	Relation	rel1,
+				rel2,
+				relRelation;
+	HeapTuple	tup;
+	Form_pg_class form;
+	Oid			mapped_tables[4] = {0};
+	TransactionId frozenXid1,
+				frozenXid2;
+	MultiXactId minMulti1,
+				minMulti2;
+	SubTransactionId createSubid1,
+				createSubid2,
+				newSubid1,
+				newSubid2,
+				firstSubid1,
+				firstSubid2;
+	Oid			toast1,
+				toast2;
+
+	rel1 = table_open(r1, NoLock);
+	rel2 = table_open(r2, NoLock);
+
+	check_storage_subid(rel1);
+	check_storage_subid(rel2);
+
+	TransferPredicateLocksToHeapRelation(rel1);
+	TransferPredicateLocksToHeapRelation(rel2);
+
+	frozenXid1 = rel1->rd_rel->relfrozenxid;
+	frozenXid2 = rel2->rd_rel->relfrozenxid;
+	minMulti1 = rel1->rd_rel->relminmxid;
+	minMulti2 = rel2->rd_rel->relminmxid;
+
+	/* These tell whether the storage is new in the current transaction */
+	createSubid1 = rel1->rd_createSubid;
+	createSubid2 = rel2->rd_createSubid;
+	newSubid1 = rel1->rd_newRelfilelocatorSubid;
+	newSubid2 = rel2->rd_newRelfilelocatorSubid;
+	firstSubid1 = rel1->rd_firstRelfilelocatorSubid;
+	firstSubid2 = rel2->rd_firstRelfilelocatorSubid;
+
+	swap_relation_files(r1, r2, false, false, false,
+						frozenXid2, minMulti2, mapped_tables);
+
+	/*
+	 * swap_relation_files() takes the storage that rel1 got to be new and
+	 * that of rel2 to go away.  Here, that information has to move with the
+	 * storage, or we would fail to WAL-log changes of old storage with
+	 * wal_level = minimal.  RelationAssumeNewRelfilelocator() is called just
+	 * to have the fields reset at the end of the transaction.
+	 */
+	RelationAssumeNewRelfilelocator(rel1);
+	RelationAssumeNewRelfilelocator(rel2);
+	rel1->rd_createSubid = createSubid2;
+	rel1->rd_newRelfilelocatorSubid = newSubid2;
+	rel1->rd_firstRelfilelocatorSubid = firstSubid2;
+	rel2->rd_createSubid = createSubid1;
+	rel2->rd_newRelfilelocatorSubid = newSubid1;
+	rel2->rd_firstRelfilelocatorSubid = firstSubid1;
+
+	table_close(rel1, NoLock);
+	table_close(rel2, NoLock);
+	CommandCounterIncrement();
+
+	/* swap_relation_files() has set relfrozenxid and relminmxid of r1 only */
+	relRelation = table_open(RelationRelationId, RowExclusiveLock);
+	tup = SearchSysCacheCopy1(RELOID, ObjectIdGetDatum(r2));
+	if (!HeapTupleIsValid(tup))
+		elog(ERROR, "cache lookup failed for relation %u", r2);
+	form = (Form_pg_class) GETSTRUCT(tup);
+	form->relfrozenxid = frozenXid1;
+	form->relminmxid = minMulti1;
+	toast2 = form->reltoastrelid;
+	CatalogTupleUpdate(relRelation, &tup->t_self, tup);
+	heap_freetuple(tup);
+	table_close(relRelation, RowExclusiveLock);
+	CommandCounterIncrement();
+
+	/*
+	 * TOAST tables are named after the table that they belong to.  A later
+	 * rewrite of either table relies on that name being free.
+	 */
+	rel1 = table_open(r1, NoLock);
+	toast1 = rel1->rd_rel->reltoastrelid;
+	table_close(rel1, NoLock);
+	if (OidIsValid(toast1))
+		rename_toast_table(toast1, r1, true);
+	if (OidIsValid(toast2))
+		rename_toast_table(toast2, r2, false);
+	if (OidIsValid(toast1))
+		rename_toast_table(toast1, r1, false);
+}
+
+/*
+ * Give a TOAST table and its index the usual names for the table "owner", or
+ * temporary names that cannot conflict with these.
+ */
+static void
+rename_toast_table(Oid toastrelid, Oid owner, bool temporary)
+{
+	Oid			toastidx = toast_get_valid_index(toastrelid, AccessExclusiveLock);
+	char		name[NAMEDATALEN];
+
+	snprintf(name, NAMEDATALEN, "pg_toast_%u%s", owner,
+			 temporary ? "_exchange" : "");
+	RenameRelationInternal(toastrelid, name, true, false);
+
+	snprintf(name, NAMEDATALEN, "pg_toast_%u_index%s", owner,
+			 temporary ? "_exchange" : "");
+	RenameRelationInternal(toastidx, name, true, true);
+
+	CommandCounterIncrement();
+}
+
+/*
  * Remove the transient table that was built by make_new_heap, and finish
  * cleaning up (including rebuilding all indexes on the old heap).
  */
@@ -2718,6 +2897,7 @@ apply_concurrent_changes(BufFile *file, ChangeContext *chgcxt)
 	TupleTableSlot *spilled_tuple;
 	TupleTableSlot *old_update_tuple;
 	TupleTableSlot *ondisk_tuple;
+	TupleTableSlot *rowid_tuple = NULL;
 	bool		have_old_tuple = false;
 	MemoryContext oldcxt;
 
@@ -2742,12 +2922,21 @@ apply_concurrent_changes(BufFile *file, ChangeContext *chgcxt)
 	ondisk_tuple = MakeSingleTupleTableSlot(RelationGetDescr(rel),
 											table_slot_callbacks(rel));
 
+	/*
+	 * In a table WITH ROWID, the rows keep their numbers, which are indexed.
+	 * That needs a slot that has a tuple header.
+	 */
+	if (rel->rd_rel->relhasrowid)
+		rowid_tuple = MakeSingleTupleTableSlot(RelationGetDescr(rel),
+											   table_slot_callbacks(rel));
+
 	oldcxt = MemoryContextSwitchTo(GetPerTupleMemoryContext(chgcxt->cc_estate));
 
 	while (true)
 	{
 		size_t		nread;
 		ConcurrentChangeKind prevkind = kind;
+		int64		rowno;
 
 		CHECK_FOR_INTERRUPTS();
 
@@ -2787,11 +2976,13 @@ apply_concurrent_changes(BufFile *file, ChangeContext *chgcxt)
 		/*
 		 * Now restore the tuple into the slot and execute the change.
 		 */
-		restore_tuple(file, rel, spilled_tuple);
+		rowno = restore_tuple(file, rel, spilled_tuple);
 
 		if (kind == CHANGE_INSERT)
 		{
-			apply_concurrent_insert(rel, spilled_tuple, chgcxt);
+			apply_concurrent_insert(rel,
+									store_with_rowid(rowid_tuple, spilled_tuple, rowno),
+									chgcxt);
 		}
 		else if (kind == CHANGE_DELETE)
 		{
@@ -2825,7 +3016,9 @@ apply_concurrent_changes(BufFile *file, ChangeContext *chgcxt)
 			 */
 			prepare_concurrent_update(spilled_tuple, ondisk_tuple);
 
-			apply_concurrent_update(rel, spilled_tuple, ondisk_tuple, chgcxt);
+			apply_concurrent_update(rel,
+									store_with_rowid(rowid_tuple, spilled_tuple, rowno),
+									ondisk_tuple, chgcxt);
 
 			ExecClearTuple(old_update_tuple);
 			have_old_tuple = false;
@@ -2840,6 +3033,8 @@ apply_concurrent_changes(BufFile *file, ChangeContext *chgcxt)
 	ExecDropSingleTupleTableSlot(spilled_tuple);
 	ExecDropSingleTupleTableSlot(ondisk_tuple);
 	ExecDropSingleTupleTableSlot(old_update_tuple);
+	if (rowid_tuple)
+		ExecDropSingleTupleTableSlot(rowid_tuple);
 
 	MemoryContextSwitchTo(oldcxt);
 }
@@ -2852,9 +3047,14 @@ static void
 apply_concurrent_insert(Relation rel, TupleTableSlot *slot,
 						ChangeContext *chgcxt)
 {
-	/* Put the tuple in the table, but make sure it won't be decoded */
+	/*
+	 * Put the tuple in the table, but make sure it won't be decoded.  In a
+	 * table WITH ROWID it has its row number already.
+	 */
 	table_tuple_insert(rel, slot, GetCurrentCommandId(true),
-					   TABLE_INSERT_NO_LOGICAL, NULL);
+					   TABLE_INSERT_NO_LOGICAL |
+					   (rel->rd_rel->relhasrowid ? TABLE_INSERT_KEEP_ROWNO : 0),
+					   NULL);
 
 	/* Update indexes with this new tuple. */
 	ExecInsertIndexTuples(chgcxt->cc_rri,
@@ -2944,8 +3144,10 @@ apply_concurrent_delete(Relation rel, TupleTableSlot *slot)
  * External attributes are stored in separate memory chunks, in order to avoid
  * exceeding MaxAllocSize - that could happen if the individual attributes are
  * smaller than MaxAllocSize but the whole tuple is bigger.
+ *
+ * Returns the row number of the tuple, if the table was created WITH ROWID.
  */
-static void
+static int64
 restore_tuple(BufFile *file, Relation relation, TupleTableSlot *slot)
 {
 	uint32		t_len;
@@ -3021,6 +3223,28 @@ restore_tuple(BufFile *file, Relation relation, TupleTableSlot *slot)
 				 "unexpected number of attributes stored separately (%d remaining)",
 				 natt_ext);
 	}
+
+	return HeapTupleGetRowId(tup);
+}
+
+/*
+ * Put the row that is in 'values' into 'slot' with the given row number.  If
+ * the table has no row numbers, 'slot' is NULL, and 'values' is used as it is.
+ */
+static TupleTableSlot *
+store_with_rowid(TupleTableSlot *slot, TupleTableSlot *values, int64 rowno)
+{
+	HeapTuple	tuple;
+
+	if (slot == NULL)
+		return values;
+
+	tuple = heap_form_tuple(slot->tts_tupleDescriptor,
+							values->tts_values, values->tts_isnull);
+	HeapTupleSetRowId(tuple, rowno);
+	ExecForceStoreHeapTuple(tuple, slot, true);
+
+	return slot;
 }
 
 /*
@@ -3402,6 +3626,7 @@ rebuild_relation_finish_concurrent(Relation NewHeap, Relation OldHeap,
 	Oid			ident_idx_new;
 	XLogRecPtr	end_of_wal;
 	List	   *indexrels;
+	List	   *rowid_indexes = NIL;
 	ChangeContext chgcxt;
 
 	Assert(CheckRelationLockedByMe(OldHeap, ShareUpdateExclusiveLock, false));
@@ -3494,6 +3719,16 @@ rebuild_relation_finish_concurrent(Relation NewHeap, Relation OldHeap,
 		 * here to absorb those changes in the new index.
 		 */
 		indexrels = lappend(indexrels, index);
+
+		/* Remember the indexes on ROWID, see below */
+		for (int i = 0; i < index->rd_index->indnatts; i++)
+		{
+			if (index->rd_index->indkey.values[i] == RowIdAttributeNumber)
+			{
+				rowid_indexes = lappend_oid(rowid_indexes, ind_oid);
+				break;
+			}
+		}
 	}
 
 	/*
@@ -3590,6 +3825,20 @@ rebuild_relation_finish_concurrent(Relation NewHeap, Relation OldHeap,
 					 false,		/* reindex */
 					 frozenXid, cutoffMulti,
 					 relpersistence);
+
+	/*
+	 * A ROWID contains the OID of the table.  The new indexes were built on the
+	 * transient table, so they have the wrong one, and would find no rows.
+	 */
+	if (rowid_indexes != NIL)
+	{
+		ReindexParams reindex_params = {0};
+
+		CommandCounterIncrement();
+		foreach_oid(ind_oid, rowid_indexes)
+			reindex_index(NULL, ind_oid, false, relpersistence,
+						  &reindex_params);
+	}
 }
 
 /*

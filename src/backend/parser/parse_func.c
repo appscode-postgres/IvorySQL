@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -15,11 +16,16 @@
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "catalog/namespace.h"
 #include "catalog/pg_aggregate.h"
+#include "catalog/pg_namespace.h"
+#include "catalog/pg_package.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_synonym.h"
 #include "catalog/pg_type.h"
 #include "funcapi.h"
 #include "lib/stringinfo.h"
+#include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_agg.h"
@@ -27,12 +33,24 @@
 #include "parser/parse_coerce.h"
 #include "parser/parse_expr.h"
 #include "parser/parse_func.h"
+#include "parser/parse_ora_args.h"
+#include "parser/parse_ora_raw.h"
 #include "parser/parse_relation.h"
 #include "parser/parse_target.h"
+#include "oracle_parser/ora_with_function.h"
 #include "parser/parse_type.h"
+#include "parser/parse_package.h"
+#include "utils/acl.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/syscache.h"
+#include "utils/typcache.h"
+#include "commands/packagecmds.h"
+#include "parser/parse_param.h"
+#include "commands/proclang.h"
 
 
 /* Possible error codes from LookupFuncNameInternal */
@@ -42,12 +60,48 @@ typedef enum
 	FUNCLOOKUP_AMBIGUOUS,
 } FuncLookupError;
 
-static int	func_lookup_failure_details(int fgc_flags, List *argnames,
+static int	func_lookup_failure_details(List *funcname, int fgc_flags,
+											List *argnames,
 										bool proc_call);
 static void unify_hypothetical_args(ParseState *pstate,
 									List *fargs, int numAggregatedArgs,
 									Oid *actual_arg_types, Oid *declared_arg_types);
+static FuncCandidateList ora_select_candidate(int nargs, const Oid *argtypes,
+											  FuncCandidateList raw_candidates,
+											  int *ncandidates);
+static FuncDetailCode func_get_detail_internal(List *funcname, List *fargs,
+											   List *fargnames, int nargs,
+											   Oid *argtypes,
+											   bool expand_variadic,
+											   bool expand_defaults,
+											   bool include_out_arguments,
+											   bool ora_convert_args,
+											   int *fgc_flags, Oid *funcid,
+											   Oid *rettype, bool *retset,
+											   int *nvargs, Oid *vatype,
+											   Oid **true_typeids,
+											   List **argdefaults);
+static FuncDetailCode ora_lookup_converted(ParseState *pstate, List *funcname,
+										   List **fargs, List *argnames,
+										   int nargs, Oid *argtypes,
+										   bool expand_variadic, bool proc_call,
+										   int *fgc_flags, Oid *funcid,
+										   Oid *rettype, bool *retset,
+										   int *nvargs, Oid *vatype,
+										   Oid **true_typeids,
+										   List **argdefaults,
+										   char *function_from);
+static bool func_is_pipelined(Oid funcid);
 static Oid	FuncNameAsType(List *funcname);
+static Oid	FuncNameAsObjectType(List *funcname);
+static Oid	FuncNameAsCollectionType(List *funcname);
+static Node *BuildCollectionConstructor(ParseState *pstate, Oid collType,
+										List *args, int location);
+static List *OrderConstructorArguments(Oid typeOid, List *args);
+static List *CoerceConstructorArguments(ParseState *pstate, Oid typeOid,
+										List *args);
+static Node *BuildObjectConstructorSelf(ParseState *pstate, Oid typeOid,
+										int location);
 static Node *ParseComplexProjection(ParseState *pstate, const char *funcname,
 									Node *first_arg, int location);
 static Oid	LookupFuncNameInternal(ObjectType objtype, List *funcname,
@@ -97,6 +151,8 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 	Expr	   *agg_filter = NULL;
 	WindowDef  *over = (fn ? fn->over : NULL);
 	bool		agg_within_group = (fn ? fn->agg_within_group : false);
+	char		agg_keep = (fn ? fn->agg_keep : AGGKEEP_NONE);
+	bool		agg_modifies_state = false;
 	bool		agg_star = (fn ? fn->agg_star : false);
 	bool		agg_distinct = (fn ? fn->agg_distinct : false);
 	bool		func_variadic = (fn ? fn->func_variadic : false);
@@ -117,10 +173,24 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 	bool		retset;
 	int			nvargs;
 	Oid			vatype;
-	FuncDetailCode fdresult;
+	FuncDetailCode fdresult = FUNCDETAIL_NOTFOUND;
 	int			fgc_flags;
 	char		aggkind = 0;
 	ParseCallbackState pcbstate;
+
+	/*
+	 * Routine origin and handle bookkeeping: - function_from starts as the
+	 * catalog path (pg_proc) and may be updated later if the name resolves to
+	 * a package or subprocedure. - pfunc is a placeholder for an
+	 * engine-specific routine pointer; it remains NULL until a non-pg_proc
+	 * target is identified.
+	 */
+	char		function_from = FUNC_FROM_PG_PROC;
+	void	   *pfunc = NULL;
+	Oid			pkgoid = InvalidOid;
+	bool		subprocfunc_hook_redirected_to_pg_proc = false;
+	bool		convert_args = false;
+
 
 	/*
 	 * If there's an aggregate filter, transform it using transformWhereClause
@@ -160,6 +230,35 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 	{
 		Node	   *arg = lfirst(l);
 		Oid			argtype = exprType(arg);
+		bool		leftCall = false;
+		bool		argout = false;
+		bool		argin = true;
+
+		/*
+		 * Oid is 32 bit, the 32nd-30nd bit is used for special purpose.
+		 * 32nd bit means that it is '{? = call function/proc}' .
+		 * 31st bit means that the function or procedure parameter mode is OUT.
+		 * 30th bit means that the function or procedure parameter mode is IN.
+		 * 29th-1st bit used for the function or procedure parameter type OID.
+		 * bit used for the function or procedure parameter type OID.
+		 */
+		if (IsA(arg, Param) &&
+			pstate->p_ref_hook_state &&
+			pstate->p_isVarParamState)
+		{
+			ParseVarParamState(pstate->p_ref_hook_state, arg,
+							   &argout, &argin, &leftCall);
+		}
+
+		/*
+		 * If it is called by jdbc, drop the first argument in the parameter
+		 * list. As the first argument is the result.
+		 */
+		if (leftCall)
+		{
+			fargs = list_delete_ptr(fargs, arg);
+			continue;
+		}
 
 		if (argtype == VOIDOID && IsA(arg, Param) &&
 			!is_column && !agg_within_group)
@@ -267,15 +366,551 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 
 	setup_parser_errposition_callback(&pcbstate, pstate, location);
 
-	fdresult = func_get_detail(funcname, fargs, argnames, nargs,
-							   actual_arg_types,
-							   !func_variadic, true, proc_call,
-							   &fgc_flags,
-							   &funcid, &rettype, &retset,
-							   &nvargs, &vatype,
-							   &declared_arg_types, &argdefaults);
+	if (pstate->p_subprocfunc_hook != NULL)
+	{
+		pstate->p_subprocfunc_location = location;
+		fdresult = pstate->p_subprocfunc_hook(pstate, funcname, &fargs, argnames, nargs,
+											  actual_arg_types,
+											  !func_variadic, true, proc_call,
+											  &funcid, &rettype, &retset,
+											  &nvargs, &vatype,
+											  &declared_arg_types, &argdefaults, &pfunc);
+		if (fdresult != FUNCDETAIL_NOTFOUND)
+		{
+			/*
+			 * Distinguish WITH-clause inline functions from PL/iSQL nested
+			 * subprograms.  The WITH-clause hook (withFuncLookupHook) always
+			 * leaves pfunc == NULL; the PL/iSQL subproc hook sets it to a
+			 * non-NULL PLiSQL_function pointer when it resolved to a genuine
+			 * nested subprogram (whose funcid is a local index into that
+			 * function's subproc table, not a pg_proc OID), but leaves it
+			 * NULL when it instead redirected the call to an ordinary
+			 * catalog function (e.g. Oracle collection-method syntactic
+			 * sugar) -- such a funcid must be tagged FUNC_FROM_PG_PROC so
+			 * every consumer of FuncExpr->function_from treats it as the
+			 * real pg_proc entry it is, not a subproc-table index.
+			 */
+			if (pstate->p_subprocfunc_hook == withFuncLookupHook)
+				function_from = FUNC_FROM_WITH_CLAUSE;
+			else if (pfunc != NULL)
+				function_from = FUNC_FROM_SUBPROCFUNC;
+			else
+			{
+				function_from = FUNC_FROM_PG_PROC;
+				/* see the fargs-rebuild comment below: this redirect may
+				 * have replaced fargs with a differently-shaped list (e.g.
+				 * prepending an implicit argument) that actual_arg_types,
+				 * still describing the pre-redirect call, no longer
+				 * matches. */
+				subprocfunc_hook_redirected_to_pg_proc = true;
+			}
+		}
+		else if (list_length(funcname) == 1)
+		{
+			/* lookup standard package func */
+			List	   *new_funcname = lcons(makeString("standard"), copyObject(funcname));
+
+			fdresult = LookupPkgFunc(pstate, new_funcname, &fargs, argnames, nargs,
+									 actual_arg_types,
+									 !func_variadic, true, proc_call,
+									 &funcid, &rettype, &retset,
+									 &nvargs, &vatype,
+									 &declared_arg_types, &argdefaults,
+									 &pfunc, &pkgoid,
+									 true);
+			list_free(new_funcname);
+			if (fdresult != FUNCDETAIL_NOTFOUND)
+				function_from = FUNC_FROM_PACKAGE;
+		}
+	}
+	/*
+	 * If the current pstate doesn't have a WITH-clause hook (e.g. the SELECT
+	 * inside INSERT...SELECT lives in a child pstate), walk up the parent
+	 * chain and retry the WITH-clause lookup.  Standard subproc hooks are
+	 * intentionally NOT propagated this way — only the WITH-clause hook.
+	 */
+	if (fdresult == FUNCDETAIL_NOTFOUND)
+	{
+		ParseState *ancestor = pstate->parentParseState;
+
+		while (ancestor != NULL && fdresult == FUNCDETAIL_NOTFOUND)
+		{
+			if (ancestor->p_subprocfunc_hook == withFuncLookupHook &&
+				ancestor->p_with_func_list != NIL)
+			{
+				fdresult = withFuncLookupHook(ancestor, funcname, &fargs,
+											  argnames, nargs, actual_arg_types,
+											  !func_variadic, true, proc_call,
+											  &funcid, &rettype, &retset,
+											  &nvargs, &vatype,
+											  &declared_arg_types, &argdefaults,
+											  &pfunc);
+				if (fdresult != FUNCDETAIL_NOTFOUND)
+					function_from = FUNC_FROM_WITH_CLAUSE;
+			}
+			ancestor = ancestor->parentParseState;
+		}
+	}
+
+	/*
+	 * If p_with_func_list is set but the hook is NOT withFuncLookupHook (e.g.
+	 * inside a PL/iSQL body that is part of a WITH-clause function executing
+	 * recursively), try the WITH-clause lookup directly.  This covers T10
+	 * recursive and mutually-recursive WITH function calls.
+	 */
+	if (fdresult == FUNCDETAIL_NOTFOUND &&
+		pstate->p_with_func_list != NIL &&
+		pstate->p_subprocfunc_hook != withFuncLookupHook)
+	{
+		fdresult = withFuncLookupHook(pstate, funcname, &fargs,
+									  argnames, nargs, actual_arg_types,
+									  !func_variadic, true, proc_call,
+									  &funcid, &rettype, &retset,
+									  &nvargs, &vatype,
+									  &declared_arg_types, &argdefaults,
+									  &pfunc);
+		if (fdresult != FUNCDETAIL_NOTFOUND)
+			function_from = FUNC_FROM_WITH_CLAUSE;
+	}
+
+	/*
+	 * In Oracle, SET() and CARDINALITY() of a collection are not ordinary
+	 * functions that the user could replace.
+	 */
+	if (fdresult == FUNCDETAIL_NOTFOUND && ORA_PARSER == compatible_db &&
+		!is_column && !proc_call && nargs == 1 && argnames == NIL &&
+		!func_variadic && list_length(funcname) == 1 &&
+		(strcmp(strVal(linitial(funcname)), "set") == 0 ||
+		 strcmp(strVal(linitial(funcname)), "cardinality") == 0) &&
+		get_typcollkind(actual_arg_types[0]) != TYPCOLL_NONE)
+	{
+		const char *name = strVal(linitial(funcname));
+		List	   *sysname;
+
+		sysname = list_make2(makeString(strcmp(name, "set") == 0 ?
+										"sys" : "pg_catalog"),
+							 makeString(pstrdup(name)));
+		fdresult = func_get_detail(sysname, fargs, argnames, nargs,
+								   actual_arg_types,
+								   true, true, false,
+								   &fgc_flags,
+								   &funcid, &rettype, &retset,
+								   &nvargs, &vatype,
+								   &declared_arg_types, &argdefaults);
+	}
+
+	if (fdresult == FUNCDETAIL_NOTFOUND)
+	{
+		fdresult = LookupPkgFunc(pstate, funcname, &fargs, argnames, nargs,
+								 actual_arg_types,
+								 !func_variadic, true, proc_call,
+								 &funcid, &rettype, &retset,
+								 &nvargs, &vatype,
+								 &declared_arg_types, &argdefaults,
+								 &pfunc, &pkgoid,
+								 false);
+		if (fdresult != FUNCDETAIL_NOTFOUND)
+			function_from = FUNC_FROM_PACKAGE;
+	}
+
+	/*
+	 * Resolve object.method(args) as method(object, args) in Oracle mode.
+	 * Member routines use the object's composite value as their first (SELF)
+	 * argument.  Package-qualified lookup has already failed at this point.
+	 * An existing schema still takes precedence over member notation.
+	 *
+	 * The object expression may itself be qualified (for example,
+	 * table_alias.object_column.method()).
+	 */
+	if (fdresult == FUNCDETAIL_NOTFOUND &&
+		ORA_PARSER == compatible_db &&
+		list_length(funcname) >= 2 && list_length(funcname) <= 4 &&
+		agg_order == NIL && agg_filter == NULL &&
+		!agg_star && !agg_distinct && over == NULL &&
+		!func_variadic && nargs < FUNC_MAX_ARGS)
+	{
+		Node	   *self;
+		ColumnRef  *selfref;
+		bool		explicit_namespace;
+
+		explicit_namespace = list_length(funcname) == 2 &&
+			OidIsValid(LookupExplicitNamespace(strVal(linitial(funcname)), true));
+		self = NULL;
+		selfref = NULL;
+		if (!explicit_namespace)
+		{
+			selfref = makeNode(ColumnRef);
+			selfref->fields = list_copy_head(funcname,
+											 list_length(funcname) - 1);
+			selfref->location = location;
+			self = transformColumnRefForObjectMethod(pstate, selfref);
+		}
+		if (self != NULL && ISCOMPLEX(exprType(self)) &&
+			get_typisobject(exprType(self)))
+		{
+			HeapTuple	typeTuple;
+			Form_pg_type typeForm;
+			List	   *methodname;
+			List	   *methodargs = lcons(self, list_copy(fargs));
+			Oid			method_arg_types[FUNC_MAX_ARGS];
+			FuncDetailCode method_result;
+			int			i;
+
+			typeTuple = SearchSysCache1(TYPEOID,
+									ObjectIdGetDatum(exprType(self)));
+			if (!HeapTupleIsValid(typeTuple))
+				elog(ERROR, "cache lookup failed for type %u", exprType(self));
+			typeForm = (Form_pg_type) GETSTRUCT(typeTuple);
+			methodname = list_make3(
+				makeString(get_namespace_name(typeForm->typnamespace)),
+				makeString(pstrdup(NameStr(typeForm->typname))),
+				copyObject(llast(funcname)));
+			ReleaseSysCache(typeTuple);
+
+			method_arg_types[0] = exprType(self);
+			for (i = 0; i < nargs; i++)
+				method_arg_types[i + 1] = actual_arg_types[i];
+
+			method_result = LookupPkgFunc(pstate, methodname, &methodargs,
+											  argnames, nargs + 1,
+											  method_arg_types,
+											  !func_variadic, true, proc_call,
+											  &funcid, &rettype, &retset,
+											  &nvargs, &vatype,
+											  &declared_arg_types, &argdefaults,
+											  &pfunc, &pkgoid, true);
+			if (method_result != FUNCDETAIL_NOTFOUND)
+			{
+				fdresult = method_result;
+				function_from = FUNC_FROM_PACKAGE;
+				funcname = methodname;
+				fargs = methodargs;
+				nargs++;
+				for (i = 0; i < nargs; i++)
+					actual_arg_types[i] = method_arg_types[i];
+				first_arg = self;
+			}
+			else
+			{
+				ereport(ERROR,
+						(errcode(ERRCODE_UNDEFINED_FUNCTION),
+						 errmsg("method \"%s\" does not exist for object type %s",
+								strVal(llast(funcname)),
+								format_type_be(exprType(self))),
+						 parser_errposition(pstate, location)));
+			}
+		}
+	}
+
+	/*
+	 * In Oracle mode, package.routine() can begin with a synonym for the
+	 * package.  Look into that now, as func_get_detail() raises an error if
+	 * the first name is not that of a schema.
+	 */
+	if (fdresult == FUNCDETAIL_NOTFOUND && ORA_PARSER == compatible_db &&
+		!is_column &&
+		(list_length(funcname) == 3 ||
+		 (list_length(funcname) == 2 &&
+		  !OidIsValid(get_namespace_oid(strVal(linitial(funcname)), true)))))
+	{
+		List	   *targetname = ResolveSynonymCall(funcname);
+
+		if (targetname != NIL)
+		{
+			cancel_parser_errposition_callback(&pcbstate);
+			return ParseFuncOrColumn(pstate, targetname, fargs, last_srf, fn,
+									 proc_call, location);
+		}
+	}
+
+	if (fdresult == FUNCDETAIL_NOTFOUND)
+		fdresult = func_get_detail(funcname, fargs, argnames, nargs,
+								   actual_arg_types,
+								   !func_variadic, true, proc_call,
+                                   &fgc_flags,
+								   &funcid, &rettype, &retset,
+								   &nvargs, &vatype,
+								   &declared_arg_types, &argdefaults);
+
+	/* Oracle's VALUE(t) is the object that the row t is */
+	if (fdresult == FUNCDETAIL_NOTFOUND && ORA_PARSER == compatible_db &&
+		!is_column && !proc_call && nargs == 1 &&
+		list_length(funcname) == 1 &&
+		strcmp(strVal(linitial(funcname)), "value") == 0 &&
+		IsA(linitial(fargs), Var) &&
+		((Var *) linitial(fargs))->varattno == InvalidAttrNumber &&
+		get_typisobject(((Var *) linitial(fargs))->vartype))
+	{
+		cancel_parser_errposition_callback(&pcbstate);
+		return linitial(fargs);
+	}
+
+	/* The name of an Oracle collection type is its constructor */
+	if (fdresult == FUNCDETAIL_NOTFOUND &&
+		ORA_PARSER == compatible_db &&
+		!is_column && !proc_call && argnames == NIL &&
+		agg_order == NIL && agg_filter == NULL &&
+		!agg_star && !agg_distinct && over == NULL &&
+		!func_variadic)
+	{
+		Oid			collType = FuncNameAsCollectionType(funcname);
+
+		if (OidIsValid(collType))
+		{
+			cancel_parser_errposition_callback(&pcbstate);
+			return BuildCollectionConstructor(pstate, collType, fargs, location);
+		}
+	}
+
+	/* Character functions take the hexadecimal digits of a RAW argument */
+	if ((fdresult == FUNCDETAIL_NORMAL || fdresult == FUNCDETAIL_AGGREGATE) &&
+		ORA_PARSER == compatible_db &&
+		!is_column && function_from == FUNC_FROM_PG_PROC && argnames == NIL &&
+		OraConvertRawArguments(pstate, funcname, funcid, fargs, nargs,
+							   declared_arg_types))
+	{
+		cancel_parser_errposition_callback(&pcbstate);
+		return ParseFuncOrColumn(pstate, funcname, fargs, last_srf, fn,
+								 proc_call, location);
+	}
+
+	/*
+	 * A user-declared constructor is stored as a routine in the object's
+	 * hidden package namespace.  Its first argument is the compiler-generated
+	 * SELF value, so synthesize a non-atomic object whose attributes initially
+	 * contain NULL and prepend it to the visible constructor arguments.
+	 */
+	if (fdresult == FUNCDETAIL_NOTFOUND &&
+		ORA_PARSER == compatible_db &&
+		!is_column && !proc_call &&
+		agg_order == NIL && agg_filter == NULL &&
+		!agg_star && !agg_distinct && over == NULL &&
+		!func_variadic && nargs < FUNC_MAX_ARGS)
+	{
+		Oid			targetType = FuncNameAsObjectType(funcname);
+
+		if (OidIsValid(targetType))
+		{
+			HeapTuple	typeTuple;
+			Form_pg_type typeForm;
+			Oid			objectPackage;
+			List	   *constructorName;
+			List	   *constructorArgs;
+			Oid			constructorArgTypes[FUNC_MAX_ARGS];
+			Node	   *self;
+			int			i;
+
+			typeTuple = SearchSysCache1(TYPEOID, ObjectIdGetDatum(targetType));
+			if (!HeapTupleIsValid(typeTuple))
+				elog(ERROR, "cache lookup failed for type %u", targetType);
+			typeForm = (Form_pg_type) GETSTRUCT(typeTuple);
+			objectPackage = GetObjectTypePackageOid(targetType, true);
+			if (OidIsValid(objectPackage))
+			{
+				HeapTuple	packageTuple;
+				Form_pg_package packageForm;
+
+				packageTuple = SearchSysCache1(PKGOID,
+										 ObjectIdGetDatum(objectPackage));
+				if (!HeapTupleIsValid(packageTuple))
+					elog(ERROR, "cache lookup failed for package %u", objectPackage);
+				packageForm = (Form_pg_package) GETSTRUCT(packageTuple);
+				if (!packageForm->pkginstantiable)
+					ereport(ERROR,
+						(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+						 errmsg("object type \"%s\" is not instantiable",
+								NameStr(typeForm->typname))));
+				ReleaseSysCache(packageTuple);
+			}
+
+			constructorName = list_make3(
+				makeString(get_namespace_name(typeForm->typnamespace)),
+				makeString(pstrdup(NameStr(typeForm->typname))),
+				makeString(pstrdup(NameStr(typeForm->typname))));
+			ReleaseSysCache(typeTuple);
+
+			self = BuildObjectConstructorSelf(pstate, targetType, location);
+			constructorArgs = lcons(self, list_copy(fargs));
+			constructorArgTypes[0] = targetType;
+			for (i = 0; i < nargs; i++)
+				constructorArgTypes[i + 1] = actual_arg_types[i];
+
+			fdresult = LookupPkgFunc(pstate, constructorName,
+										 &constructorArgs, argnames, nargs + 1,
+										 constructorArgTypes,
+										 true, true, false,
+										 &funcid, &rettype, &retset,
+										 &nvargs, &vatype,
+										 &declared_arg_types, &argdefaults,
+										 &pfunc, &pkgoid, true);
+			if (fdresult != FUNCDETAIL_NOTFOUND)
+			{
+				function_from = FUNC_FROM_PACKAGE;
+				funcname = constructorName;
+				fargs = constructorArgs;
+				nargs++;
+				for (i = 0; i < nargs; i++)
+					actual_arg_types[i] = constructorArgTypes[i];
+				first_arg = self;
+			}
+			else
+			{
+				list_free_deep(constructorName);
+				list_free(constructorArgs);
+			}
+		}
+	}
+
+	/*
+	 * Oracle object types have a system-defined constructor whose name is
+	 * the same as the type.  PostgreSQL composite types normally require a
+	 * ROW expression and an explicit cast instead.  In Oracle mode, accept a
+	 * still-unresolved call of a composite type name as that constructor.
+	 *
+	 * Do this only after ordinary routine lookup, so a user-defined
+	 * constructor with the same signature continues to take precedence.
+	 */
+	if (fdresult == FUNCDETAIL_NOTFOUND &&
+		ORA_PARSER == compatible_db &&
+		!is_column && !proc_call &&
+		agg_order == NIL && agg_filter == NULL &&
+		!agg_star && !agg_distinct && over == NULL &&
+		!func_variadic)
+	{
+		Oid			targetType = FuncNameAsObjectType(funcname);
+		List	   *attrs = fargs;
+
+		/* In named notation, the names are those of the attributes */
+		if (OidIsValid(targetType) && argnames != NIL)
+		{
+			attrs = OrderConstructorArguments(targetType, fargs);
+			if (attrs == NIL)
+				targetType = InvalidOid;
+		}
+
+		if (OidIsValid(targetType))
+		{
+			RowExpr    *row = makeNode(RowExpr);
+			Node	   *constructor;
+
+			attrs = CoerceConstructorArguments(pstate, targetType, attrs);
+
+			row->args = attrs;
+			row->row_typeid = RECORDOID;
+			row->row_format = COERCE_EXPLICIT_CALL;
+			row->colnames = NIL;
+			row->location = location;
+
+			/* As a cast, so that a dumped view still has this type */
+			constructor = coerce_to_target_type(pstate,
+											 (Node *) row, RECORDOID,
+											 targetType, -1,
+											 COERCION_EXPLICIT,
+											 COERCE_EXPLICIT_CAST,
+											 location);
+			if (constructor != NULL)
+			{
+				cancel_parser_errposition_callback(&pcbstate);
+				return constructor;
+			}
+		}
+	}
 
 	cancel_parser_errposition_callback(&pcbstate);
+
+	/*
+	 * Nothing has this name.  In Oracle mode it can still be a synonym for a
+	 * routine, or begin with one for a package: then start over with the name
+	 * of the target.
+	 */
+	if (fdresult == FUNCDETAIL_NOTFOUND && ORA_PARSER == compatible_db &&
+		!is_column)
+	{
+		List	   *targetname;
+
+		setup_parser_errposition_callback(&pcbstate, pstate, location);
+		targetname = ResolveSynonymCall(funcname);
+		cancel_parser_errposition_callback(&pcbstate);
+
+		if (targetname != NIL)
+			return ParseFuncOrColumn(pstate, targetname, fargs, last_srf, fn,
+									 proc_call, location);
+	}
+
+	/*
+	 * Last resort in Oracle mode: convert arguments between NUMBER, integer
+	 * types, VARCHAR2 and DATE.
+	 */
+	if (fdresult == FUNCDETAIL_NOTFOUND && ORA_PARSER == compatible_db &&
+		!is_column)
+	{
+		setup_parser_errposition_callback(&pcbstate, pstate, location);
+		fdresult = ora_lookup_converted(pstate, funcname, &fargs, argnames,
+										nargs, actual_arg_types,
+										!func_variadic, proc_call,
+										&fgc_flags,
+										&funcid, &rettype, &retset,
+										&nvargs, &vatype,
+										&declared_arg_types, &argdefaults,
+										&function_from);
+		cancel_parser_errposition_callback(&pcbstate);
+		convert_args = (fdresult != FUNCDETAIL_NOTFOUND);
+	}
+
+	/*
+	 * If we found a package function/procedure or subprocedure, the fargs
+	 * list may have been reordered and expanded with default arguments. We
+	 * need to rebuild the actual_arg_types array to match the new argument
+	 * order, otherwise type coercion will fail when trying to match reordered
+	 * arguments.
+	 *
+	 * For subprocedures, the fix in pl_subproc_function.c also rebuilds
+	 * true_typeids (declared_arg_types) in declared order after reordering,
+	 * so that both arrays match the reordered fargs.
+	 *
+	 * The same rebuild is needed when the subprocfunc hook redirected the
+	 * call to an ordinary pg_proc function with a different fargs shape
+	 * (see subprocfunc_hook_redirected_to_pg_proc above) -- that path
+	 * already returns declared_arg_types/true_typeids describing the new
+	 * signature, but actual_arg_types/nargs here still describe the
+	 * pre-redirect call unless rebuilt too.
+	 */
+	if ((function_from == FUNC_FROM_PACKAGE ||
+		 function_from == FUNC_FROM_SUBPROCFUNC ||
+		 subprocfunc_hook_redirected_to_pg_proc) &&
+		fdresult != FUNCDETAIL_NOTFOUND)
+	{
+		ListCell   *lc;
+		int			i = 0;
+
+		/*
+		 * The earlier FUNC_MAX_ARGS check above ran on the pre-redirect
+		 * fargs; a redirect (e.g. the Oracle composite-type constructor,
+		 * which prepends an implicit type-OID argument) can grow the list
+		 * past that check.  actual_arg_types is fixed at FUNC_MAX_ARGS
+		 * entries, so re-check here before writing into it.
+		 */
+		if (list_length(fargs) > FUNC_MAX_ARGS)
+			ereport(ERROR,
+					(errcode(ERRCODE_TOO_MANY_ARGUMENTS),
+					 errmsg_plural("cannot pass more than %d argument to a function",
+								   "cannot pass more than %d arguments to a function",
+								   FUNC_MAX_ARGS,
+								   FUNC_MAX_ARGS),
+					 parser_errposition(pstate, location)));
+
+		foreach(lc, fargs)
+		{
+			Node	   *arg = lfirst(lc);
+
+			actual_arg_types[i++] = exprType(arg);
+		}
+		/* Update nargs to reflect the reordered/expanded argument list */
+		nargs = i;
+
+		/* These lookups use the conversions of Oracle mode themselves */
+		convert_args = true;
+	}
 
 	/*
 	 * Check for various wrong-kind-of-routine cases.
@@ -295,6 +930,18 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 											  actual_arg_types)),
 				 errhint("To call a function, use SELECT."),
 				 parser_errposition(pstate, location)));
+
+	/* If this is a CALL func with setof by JDBC, reject it */
+	if (proc_call && retset && fdresult == FUNCDETAIL_NORMAL)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("can't call %s with return sets",
+						func_signature_string(funcname, nargs,
+											  argnames,
+											  actual_arg_types)),
+				 errhint("To call a function, use SELECT."),
+				 parser_errposition(pstate, location)));
+
 	/* Conversely, if not a CALL, reject procedures */
 	if (fdresult == FUNCDETAIL_PROCEDURE && !proc_call)
 		ereport(ERROR,
@@ -333,6 +980,12 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 					 errmsg("WITHIN GROUP specified, but %s is not an aggregate function",
 							NameListToString(funcname)),
 					 parser_errposition(pstate, location)));
+		if (agg_keep != AGGKEEP_NONE)
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("KEEP specified, but %s is not an aggregate function",
+							NameListToString(funcname)),
+					 parser_errposition(pstate, location)));
 		if (agg_order != NIL)
 			ereport(ERROR,
 					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
@@ -365,6 +1018,35 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 	 */
 	if (fdresult == FUNCDETAIL_NORMAL || fdresult == FUNCDETAIL_PROCEDURE)
 	{
+		if (ORA_PARSER == compatible_db)
+		{
+			HeapTuple	tup;
+			Form_pg_proc procstruct;
+
+			tup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
+
+			if (HeapTupleIsValid(tup))
+			{
+				procstruct = (Form_pg_proc) GETSTRUCT(tup);
+
+				if (procstruct->prolang == LANG_PLISQL_OID &&
+					procstruct->prostatus == PROSTATUS_INVALID &&
+					(procstruct->prokind == PROKIND_FUNCTION ||
+					 procstruct->prokind == PROKIND_PROCEDURE))
+				{
+					ReleaseSysCache(tup);
+
+					ereport(ERROR,
+							(errcode(ERRCODE_SYNTAX_ERROR),
+							 errmsg("%s %s is in invalid state",
+									(procstruct->prokind == PROKIND_FUNCTION) ? "function" : "procedure",
+									NameStr(procstruct->proname))));
+				}
+
+				ReleaseSysCache(tup);
+			}
+		}
+
 		/* Nothing special to do for these cases. */
 	}
 	else if (fdresult == FUNCDETAIL_AGGREGATE)
@@ -382,6 +1064,8 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 		classForm = (Form_pg_aggregate) GETSTRUCT(tup);
 		aggkind = classForm->aggkind;
 		catDirectArgs = classForm->aggnumdirectargs;
+		agg_modifies_state =
+			classForm->aggfinalmodify == AGGMODIFY_READ_WRITE;
 		ReleaseSysCache(tup);
 
 		/* Now check various disallowed cases. */
@@ -396,7 +1080,7 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 						 errmsg("WITHIN GROUP is required for ordered-set aggregate %s",
 								NameListToString(funcname)),
 						 parser_errposition(pstate, location)));
-			if (over)
+			if (over && compatible_db != ORA_PARSER)
 				ereport(ERROR,
 						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 						 errmsg("OVER is not supported for ordered-set aggregate %s",
@@ -642,8 +1326,8 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 					 errmsg("procedure %s does not exist",
 							func_signature_string(funcname, nargs, argnames,
 												  actual_arg_types)),
-					 func_lookup_failure_details(fgc_flags, argnames,
-												 proc_call),
+					 func_lookup_failure_details(funcname, fgc_flags,
+												 argnames, proc_call),
 					 parser_errposition(pstate, location)));
 		else
 			ereport(ERROR,
@@ -651,8 +1335,8 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 					 errmsg("function %s does not exist",
 							func_signature_string(funcname, nargs, argnames,
 												  actual_arg_types)),
-					 func_lookup_failure_details(fgc_flags, argnames,
-												 proc_call),
+					 func_lookup_failure_details(funcname, fgc_flags,
+												 argnames, proc_call),
 					 parser_errposition(pstate, location)));
 	}
 
@@ -679,6 +1363,46 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 					 parser_errposition(pstate, location)));
 
 		actual_arg_types[nargsplusdefs++] = exprType(expr);
+	}
+
+	/*
+	 * A WITH-clause lookup hook may have appended default-expression nodes
+	 * directly to fargs (for parameters omitted at the call site).  Sync
+	 * actual_arg_types for those extra positions so make_fn_arguments sees
+	 * consistent arrays and can coerce if needed.
+	 */
+	{
+		int			new_nargs = list_length(fargs);
+
+		if (new_nargs > nargs)
+		{
+			ListCell   *lc;
+			int			j = 0;
+
+			/*
+			 * Defensive guard: actual_arg_types is FUNC_MAX_ARGS-sized.  The
+			 * grammar already caps WITH FUNCTION parameter counts, but mirror
+			 * the bound check used by the argdefaults loop above to prevent
+			 * a stack-array overrun if that invariant is ever violated.
+			 */
+			if (new_nargs > FUNC_MAX_ARGS)
+				ereport(ERROR,
+						(errcode(ERRCODE_TOO_MANY_ARGUMENTS),
+						 errmsg_plural("cannot pass more than %d argument to a function",
+									   "cannot pass more than %d arguments to a function",
+									   FUNC_MAX_ARGS,
+									   FUNC_MAX_ARGS),
+						 parser_errposition(pstate, location)));
+
+			foreach(lc, fargs)
+			{
+				if (j >= nargs)
+					actual_arg_types[j] = exprType((Node *) lfirst(lc));
+				j++;
+			}
+			nargs = new_nargs;
+			nargsplusdefs = nargs;
+		}
 	}
 
 	/*
@@ -717,6 +1441,28 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 				 errmsg("functions returning type \"%s\" cannot be called explicitly",
 						"internal"),
 				 parser_errposition(pstate, location)));
+
+	/*
+	 * Perform the conversions that only Oracle mode allows.  They become
+	 * visible casts, so that a view or index expression means the same when it
+	 * is restored.  A CALL needs them to be implicit: there an output argument
+	 * must be a plain variable, and with a cast written by the user it isn't.
+	 */
+	if (convert_args)
+	{
+		bool		builtin = false;
+
+		if (function_from == FUNC_FROM_PG_PROC)
+		{
+			Oid			funcnamespace = get_func_namespace(funcid);
+
+			builtin = (funcnamespace == PG_CATALOG_NAMESPACE ||
+					   funcnamespace == PG_SYS_NAMESPACE);
+		}
+		OraConvertArguments(pstate, fargs, actual_arg_types,
+							declared_arg_types, builtin,
+							proc_call ? COERCE_IMPLICIT_CAST : COERCE_EXPLICIT_CAST);
+	}
 
 	/* perform the necessary typecasting of arguments */
 	make_fn_arguments(pstate, fargs, actual_arg_types, declared_arg_types);
@@ -784,6 +1530,22 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 										exprLocation((Node *) llast(fargs)))));
 	}
 
+	/*
+	 * A pipelined function returns its rows one by one and not a collection,
+	 * thus it makes sense in FROM only.
+	 */
+	if (retset && ORA_PARSER == compatible_db &&
+		pstate->p_expr_kind != EXPR_KIND_FROM_FUNCTION &&
+		(function_from != FUNC_FROM_PG_PROC ||
+		 func_is_pipelined(funcid)))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("pipelined function \"%s\" can only be called in the FROM clause of a query",
+						NameListToString(funcname)),
+				 errhint("Use SELECT ... FROM TABLE(%s(...)).",
+						 NameListToString(funcname)),
+				 parser_errposition(pstate, location)));
+
 	/* if it returns a set, check that's OK */
 	if (retset)
 		check_srf_call_placement(pstate, last_srf, location);
@@ -801,10 +1563,85 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 		/* funccollid and inputcollid will be set by parse_collate.c */
 		funcexpr->args = fargs;
 		funcexpr->location = location;
+		funcexpr->parent_func = pfunc;
+		funcexpr->function_from = function_from;
+		funcexpr->pkgoid = pkgoid;
+		if (function_from == FUNC_FROM_PACKAGE)
+		{
+			if (list_length(funcname) == 2)
+			{
+				/* add pkg namespace */
+				List	   *pkg_funcname = (List *) copyObject(funcname);
+				char	   *pkgschema = get_namespace_name(get_package_namespace(pkgoid));
+
+				pkg_funcname = lcons(makeString(pkgschema), pkg_funcname);
+				funcexpr->function_name = nodeToString(pkg_funcname);
+				pfree(pkg_funcname);
+			}
+			else
+				funcexpr->function_name = nodeToString(funcname);
+		}
+		else if (function_from == FUNC_FROM_PG_PROC)
+		{
+			char	  **p_argtypeNames = NULL;
+			char	   *rettypeName = NULL;
+			HeapTuple	procTup;
+
+			procTup = SearchSysCache1(PROCOID,
+									  ObjectIdGetDatum(funcid));
+			if (!HeapTupleIsValid(procTup)) /* should not happen */
+				elog(ERROR, "cache lookup failed for function %u", funcid);
+
+			get_func_typename_info(procTup, &p_argtypeNames, &rettypeName);
+			if (p_argtypeNames != NULL || rettypeName != NULL)
+			{
+				bool		rettyp_ref_pkgtype = false;
+				bool		argtype_ref_pkgtype = false;
+				PkgType    *pkgtype;
+				TypeName   *tname;
+
+				if (p_argtypeNames != NULL && strcmp(*p_argtypeNames, "") != 0)
+				{
+					tname = (TypeName *) stringToNode(*p_argtypeNames);
+					pkgtype = LookupPkgTypeByTypename(tname, false);
+
+					if (pkgtype != NULL)
+						argtype_ref_pkgtype = true;
+
+					pfree(tname);
+				}
+
+				if (rettypeName != NULL && strcmp(rettypeName, "") != 0)
+				{
+					tname = (TypeName *) stringToNode(rettypeName);
+					pkgtype = LookupPkgTypeByTypename(tname, false);
+
+					if (pkgtype != NULL)
+						argtype_ref_pkgtype = true;
+
+					pfree(tname);
+				}
+
+				if (argtype_ref_pkgtype || rettyp_ref_pkgtype)
+					funcexpr->ref_pkgtype = true;
+				else
+					funcexpr->ref_pkgtype = false;
+			}
+
+			ReleaseSysCache(procTup);
+			if (p_argtypeNames)
+				pfree(p_argtypeNames);
+			if (rettypeName)
+				pfree(rettypeName);
+		}
 
 		retval = (Node *) funcexpr;
 	}
-	else if (fdresult == FUNCDETAIL_AGGREGATE && !over)
+	else if (fdresult == FUNCDETAIL_AGGREGATE &&
+			 (!over ||
+			  (compatible_db == ORA_PARSER &&
+			   (agg_order != NIL || agg_distinct || agg_modifies_state ||
+				AGGKIND_IS_ORDERED_SET(aggkind)))))
 	{
 		/* aggregate function */
 		Aggref	   *aggref = makeNode(Aggref);
@@ -820,6 +1657,7 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 		aggref->aggstar = agg_star;
 		aggref->aggvariadic = func_variadic;
 		aggref->aggkind = aggkind;
+		aggref->aggkeep = agg_keep;
 		aggref->aggpresorted = false;
 		/* agglevelsup will be set by transformAggregateCall */
 		aggref->aggsplit = AGGSPLIT_SIMPLE; /* planner might change this */
@@ -876,9 +1714,30 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 					 parser_errposition(pstate, location)));
 
 		/* parse_agg.c does additional aggregate-specific processing */
-		transformAggregateCall(pstate, aggref, fargs, agg_order, agg_distinct);
+		if (!over)
+		{
+			transformAggregateCall(pstate, aggref, fargs, agg_order, agg_distinct);
 
-		retval = (Node *) aggref;
+			retval = (Node *) aggref;
+		}
+		else
+		{
+			/* In Oracle mode, all of them can be used for a partition. */
+			if (func_variadic)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("VARIADIC is not supported for an aggregate with DISTINCT, ORDER BY or WITHIN GROUP, and OVER"),
+						 parser_errposition(pstate, location)));
+			if (pstate->p_last_srf != last_srf)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("window function calls cannot contain set-returning function calls"),
+						 parser_errposition(pstate,
+											exprLocation(pstate->p_last_srf))));
+
+			retval = transformOraWindowAggregate(pstate, aggref, fargs,
+												 agg_order, agg_distinct, over);
+		}
 	}
 	else
 	{
@@ -930,6 +1789,14 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 			ereport(ERROR,
 					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
 					 errmsg("%s(*) must be used to call a parameterless aggregate function",
+							NameListToString(funcname)),
+					 parser_errposition(pstate, location)));
+
+		/* Oracle's KEEP is for aggregates */
+		if (fn && fn->agg_keep != AGGKEEP_NONE)
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("KEEP specified, but %s is not an aggregate function",
 							NameListToString(funcname)),
 					 parser_errposition(pstate, location)));
 
@@ -988,7 +1855,8 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
  * function-not-found error.
  */
 static int
-func_lookup_failure_details(int fgc_flags, List *argnames, bool proc_call)
+func_lookup_failure_details(List *funcname, int fgc_flags, List *argnames,
+							bool proc_call)
 {
 	/*
 	 * If not FGC_NAME_VISIBLE, we shouldn't raise the question of whether the
@@ -1014,6 +1882,8 @@ func_lookup_failure_details(int fgc_flags, List *argnames, bool proc_call)
 		}
 		else
 		{
+			(void) routine_schema_hint(strVal(llast(funcname)),
+									   OBJECT_FUNCTION);
 			if (proc_call)
 				return errdetail("A procedure of that name exists, but it is not in the search_path.");
 			else
@@ -1187,7 +2057,8 @@ func_select_candidate(int nargs,
 {
 	FuncCandidateList current_candidate,
 				first_candidate,
-				last_candidate;
+				last_candidate,
+				candidate;
 	Oid		   *current_typeids;
 	Oid			current_type;
 	int			i;
@@ -1243,6 +2114,7 @@ func_select_candidate(int nargs,
 	 */
 	ncandidates = 0;
 	nbestMatch = 0;
+	first_candidate = NULL;
 	last_candidate = NULL;
 	for (current_candidate = candidates;
 		 current_candidate != NULL;
@@ -1314,6 +2186,7 @@ func_select_candidate(int nargs,
 			nbestMatch = nmatch;
 			candidates = current_candidate;
 			last_candidate = current_candidate;
+			first_candidate = last_candidate;
 			ncandidates = 1;
 		}
 		else if (nmatch == nbestMatch)
@@ -1337,7 +2210,40 @@ func_select_candidate(int nargs,
 	 * and must fail.
 	 */
 	if (nunknowns == 0)
-		return NULL;			/* failed to select a best candidate */
+	{
+		/*
+		 *
+		 * There are more than one candidates, then check those namespace. If
+		 * they are not in the same namespace, then return the one in the
+		 * frontest namespace.
+		 */
+		if (PG_PARSER == compatible_db)
+			return NULL;		/* failed to select a best candidate */
+		else
+		{
+			int			times;
+
+			candidate = first_candidate;
+			times = 1;
+			for (current_candidate = first_candidate;
+				 current_candidate != NULL;
+				 current_candidate = current_candidate->next)
+			{
+				if (current_candidate->pathpos == candidate->pathpos)
+					times++;
+				else if (current_candidate->pathpos < candidate->pathpos)
+				{
+					candidate = current_candidate;
+					times = 1;
+				}
+			}
+
+			if (times == 1)
+				return candidate;
+			else
+				return NULL;
+		}
+	}
 
 	/*
 	 * The next step examines each unknown argument position to see if we can
@@ -1521,6 +2427,8 @@ func_select_candidate(int nargs,
 					if (++ncandidates > 1)
 						break;	/* not unique, give up */
 					last_candidate = current_candidate;
+					if (first_candidate == NULL)
+						first_candidate = last_candidate;
 				}
 			}
 			if (ncandidates == 1)
@@ -1529,11 +2437,137 @@ func_select_candidate(int nargs,
 				last_candidate->next = NULL;
 				return last_candidate;
 			}
+			else if (ncandidates > 1)
+			{
+				if (PG_PARSER == compatible_db)
+					return NULL;	/* failed to select a best candidate */
+				else
+				{
+					candidate = first_candidate;
+					for (current_candidate = first_candidate;
+						 current_candidate != NULL;
+						 current_candidate = current_candidate->next)
+					{
+						if (current_candidate->pathpos < candidate->pathpos)
+							candidate = current_candidate;
+					}
+					return candidate;
+				}
+			}
 		}
 	}
 
 	return NULL;				/* failed to select a best candidate */
 }								/* func_select_candidate() */
+
+
+/*
+ * ora_select_candidate()
+ *
+ * Find the function to call with the additional conversions of Oracle mode,
+ * see parse_ora_args.c.  *ncandidates is set to 2 if there is more than one
+ * and we can't decide, else to the number of functions found.
+ */
+static FuncCandidateList
+ora_select_candidate(int nargs, const Oid *argtypes,
+					 FuncCandidateList raw_candidates, int *ncandidates)
+{
+	FuncCandidateList candidate;
+	FuncCandidateList result = NULL;
+	Oid		  **declared;
+	int		   *pathpos;
+	int			n = 0;
+	int			choice;
+
+	/*
+	 * PostgreSQL's decode() has nothing in common with Oracle's.  Don't take
+	 * a DECODE with too few arguments for it.
+	 */
+	if (raw_candidates->oid == F_DECODE && raw_candidates->next == NULL)
+	{
+		*ncandidates = 0;
+		return NULL;
+	}
+
+	for (candidate = raw_candidates; candidate; candidate = candidate->next)
+		n++;
+	declared = palloc_array(Oid *, n);
+	pathpos = palloc_array(int, n);
+	n = 0;
+	for (candidate = raw_candidates; candidate; candidate = candidate->next)
+	{
+		declared[n] = candidate->args;
+		pathpos[n++] = candidate->pathpos;
+	}
+
+	choice = OraChooseCandidate(nargs, argtypes, n, declared, pathpos);
+	if (choice >= 0)
+	{
+		result = raw_candidates;
+		while (choice-- > 0)
+			result = result->next;
+		*ncandidates = 1;
+	}
+	else
+		*ncandidates = (choice == ORA_CANDIDATE_AMBIGUOUS) ? 2 : 0;
+
+	pfree(declared);
+	pfree(pathpos);
+
+	return result;
+}
+
+
+/*
+ * ora_lookup_converted()
+ *
+ * Nothing accepts the arguments of this call.  Look up the function again
+ * with the additional conversions of Oracle mode: first the functions in the
+ * WITH clauses of the query, and then the ones in the catalog.  The lookup of
+ * package routines and nested subprograms has done the same already, because
+ * the name is known to belong to the package or block there.
+ */
+static FuncDetailCode
+ora_lookup_converted(ParseState *pstate, List *funcname, List **fargs,
+					 List *argnames, int nargs, Oid *argtypes,
+					 bool expand_variadic, bool proc_call,
+					 int *fgc_flags, Oid *funcid, Oid *rettype, bool *retset,
+					 int *nvargs, Oid *vatype, Oid **true_typeids,
+					 List **argdefaults, char *function_from)
+{
+	FuncDetailCode result;
+	ParseState *ps;
+
+	if (nargs == 0)
+		return FUNCDETAIL_NOTFOUND;
+
+	for (ps = pstate; ps != NULL; ps = ps->parentParseState)
+	{
+		if (ps->p_with_func_list == NIL)
+			continue;
+		if (ps != pstate && ps->p_subprocfunc_hook != withFuncLookupHook)
+			continue;
+
+		result = withFuncLookupConverted(ps, funcname, fargs, argnames,
+										 nargs, argtypes,
+										 funcid, rettype, retset,
+										 nvargs, vatype, true_typeids,
+										 argdefaults);
+		if (result != FUNCDETAIL_NOTFOUND)
+		{
+			*function_from = FUNC_FROM_WITH_CLAUSE;
+			return result;
+		}
+	}
+
+	return func_get_detail_internal(funcname, *fargs, argnames,
+									nargs, argtypes,
+									expand_variadic, true, proc_call, true,
+									fgc_flags,
+									funcid, rettype, retset,
+									nvargs, vatype,
+									true_typeids, argdefaults);
+}
 
 
 /*
@@ -1591,6 +2625,42 @@ func_get_detail(List *funcname,
 				Oid **true_typeids, /* return value */
 				List **argdefaults) /* optional return value */
 {
+	return func_get_detail_internal(funcname, fargs, fargnames,
+									nargs, argtypes,
+									expand_variadic, expand_defaults,
+									include_out_arguments, false,
+									fgc_flags,
+									funcid, rettype, retset,
+									nvargs, vatype,
+									true_typeids, argdefaults);
+}
+
+/*
+ * Workhorse for func_get_detail
+ *
+ * If ora_convert_args is true, and no function accepts the arguments as they
+ * are, use the additional conversions of Oracle mode.  The caller then must
+ * use OraConvertArguments.
+ */
+static FuncDetailCode
+func_get_detail_internal(List *funcname,
+						 List *fargs,
+						 List *fargnames,
+						 int nargs,
+						 Oid *argtypes,
+						 bool expand_variadic,
+						 bool expand_defaults,
+						 bool include_out_arguments,
+						 bool ora_convert_args,
+						 int *fgc_flags, /* return value */
+						 Oid *funcid,	/* return value */
+						 Oid *rettype,	/* return value */
+						 bool *retset,	/* return value */
+						 int *nvargs,	/* return value */
+						 Oid *vatype,	/* return value */
+						 Oid **true_typeids, /* return value */
+						 List **argdefaults) /* optional return value */
+{
 	FuncCandidateList raw_candidates;
 	FuncCandidateList best_candidate;
 
@@ -1609,6 +2679,31 @@ func_get_detail(List *funcname,
 										   expand_variadic, expand_defaults,
 										   include_out_arguments, false,
 										   fgc_flags);
+
+	/*
+	 * In Oracle mode, name(...) can also be the constructor of a type.  One
+	 * that comes first in the search path hides these functions.  We can't
+	 * leave that to the caller, because ruleutils.c needs to know it, too.
+	 */
+	if (raw_candidates != NULL && compatible_db == ORA_PARSER &&
+		!include_out_arguments && list_length(funcname) == 1)
+	{
+		int			pathpos;
+
+		if (OidIsValid(OraConstructorGetTypid(strVal(linitial(funcname)),
+											  false, &pathpos)))
+		{
+			FuncCandidateList *link = &raw_candidates;
+
+			while (*link != NULL)
+			{
+				if ((*link)->pathpos >= pathpos)
+					*link = (*link)->next;
+				else
+					link = &(*link)->next;
+			}
+		}
+	}
 
 	/*
 	 * Quickly check if there is an exact match to the input datatypes (there
@@ -1743,15 +2838,36 @@ func_get_detail(List *funcname,
 			 */
 			else if (ncandidates > 1)
 			{
-				best_candidate = func_select_candidate(nargs,
-													   argtypes,
-													   current_candidates);
+				best_candidate = NULL;
+				if (ORA_PARSER == compatible_db &&
+					get_func_prokind(current_candidates->oid) == PROKIND_AGGREGATE)
+					best_candidate = OraSelectUnknownCandidate(nargs,
+															   argtypes,
+															   current_candidates);
+
+				if (ORA_PARSER == compatible_db && best_candidate == NULL)
+					best_candidate = OraSelectNumericCandidate(nargs,
+															   argtypes,
+															   current_candidates);
+
+				if (best_candidate == NULL)
+					best_candidate = func_select_candidate(nargs,
+														   argtypes,
+														   current_candidates);
 
 				/*
 				 * If we were able to choose a best candidate, we're done.
 				 * Otherwise, ambiguous function call.
 				 */
 				if (!best_candidate)
+					return FUNCDETAIL_MULTIPLE;
+			}
+			else if (ora_convert_args)
+			{
+				best_candidate = ora_select_candidate(nargs, argtypes,
+													  raw_candidates,
+													  &ncandidates);
+				if (ncandidates > 1)
 					return FUNCDETAIL_MULTIPLE;
 			}
 		}
@@ -1813,7 +2929,20 @@ func_get_detail(List *funcname,
 			elog(ERROR, "cache lookup failed for function %u",
 				 best_candidate->oid);
 		pform = (Form_pg_proc) GETSTRUCT(ftup);
+
+		if (PG_PARSER == compatible_db &&
+			pform->prolang == LANG_PLISQL_OID)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("when ivorysql.compatible_mode is pg, can't execute a plisql procedural-language function")));
+
 		*rettype = pform->prorettype;
+		/* return a package.xxx */
+		if (ORA_PARSER == compatible_db)
+		{
+			*rettype = get_func_real_rettype(ftup);
+		}
+
 		*retset = pform->proretset;
 		*vatype = pform->provariadic;
 		/* fetch default args if caller wants 'em */
@@ -2061,7 +3190,8 @@ make_fn_arguments(ParseState *pstate,
  *	  convenience routine to see if a function name matches a type name
  *
  * Returns the OID of the matching type, or InvalidOid if none.  We ignore
- * shell types and complex types.
+ * shell types and complex types, and in Oracle mode also collection types,
+ * whose name stands for a constructor and not for a cast.
  */
 static Oid
 FuncNameAsType(List *funcname)
@@ -2079,12 +3209,289 @@ FuncNameAsType(List *funcname)
 		return InvalidOid;
 
 	if (((Form_pg_type) GETSTRUCT(typtup))->typisdefined &&
-		!OidIsValid(typeTypeRelid(typtup)))
+		!OidIsValid(typeTypeRelid(typtup)) &&
+		!(compatible_db == ORA_PARSER &&
+		  ((Form_pg_type) GETSTRUCT(typtup))->typcollkind != TYPCOLL_NONE))
 		result = typeTypeId(typtup);
 	else
 		result = InvalidOid;
 
 	ReleaseSysCache(typtup);
+	return result;
+}
+
+/*
+ * FuncNameAsObjectType
+ *		Return the OID when a possibly-qualified name denotes an Oracle object
+ *		type.
+ *
+ * FuncNameAsType deliberately excludes composite types because they are not
+ * valid PostgreSQL function-style casts.  Oracle attribute-value
+ * constructors need precisely that excluded case, so keep the lookup
+ * separate rather than weakening the existing cast rules.
+ */
+static Oid
+FuncNameAsObjectType(List *funcname)
+{
+	Oid			result = InvalidOid;
+	Type		typtup;
+	Form_pg_type typeform;
+
+	if (list_length(funcname) == 1)
+	{
+		int			pathpos;
+		Oid			typid;
+
+		typid = OraConstructorGetTypid(strVal(linitial(funcname)), true,
+									   &pathpos);
+		return get_typisobject(typid) ? typid : InvalidOid;
+	}
+
+	typtup = LookupTypeNameExtended(NULL, makeTypeNameFromNameList(funcname),
+									NULL, false, false);
+	if (typtup == NULL)
+		return InvalidOid;
+
+	typeform = (Form_pg_type) GETSTRUCT(typtup);
+	if (typeform->typisdefined &&
+		typeform->typtype == TYPTYPE_COMPOSITE &&
+		typeform->typisobject &&
+		OidIsValid(typeform->typrelid))
+		result = typeform->oid;
+
+	ReleaseSysCache(typtup);
+	return result;
+}
+
+/*
+ * FuncNameAsCollectionType
+ *		The same for Oracle collection types.
+ */
+static Oid
+FuncNameAsCollectionType(List *funcname)
+{
+	Oid			result = InvalidOid;
+	Type		typtup;
+
+	if (list_length(funcname) == 1)
+	{
+		int			pathpos;
+		Oid			typid;
+
+		typid = OraConstructorGetTypid(strVal(linitial(funcname)), true,
+									   &pathpos);
+		return get_typcollkind(typid) != TYPCOLL_NONE ? typid : InvalidOid;
+	}
+
+	typtup = LookupTypeNameExtended(NULL, makeTypeNameFromNameList(funcname),
+									NULL, false, false);
+	if (typtup == NULL)
+		return InvalidOid;
+	if (((Form_pg_type) GETSTRUCT(typtup))->typcollkind != TYPCOLL_NONE)
+		result = typeTypeId(typtup);
+	ReleaseSysCache(typtup);
+	return result;
+}
+
+/*
+ * Build the value of a call of a collection type's constructor.
+ */
+static Node *
+BuildCollectionConstructor(ParseState *pstate, Oid collType, List *args,
+						   int location)
+{
+	int32		typmod = -1;
+	Oid			arraytype = getBaseTypeAndTypmod(collType, &typmod);
+	Oid			elemtype = get_element_type(arraytype);
+	ArrayExpr  *array = makeNode(ArrayExpr);
+	AclResult	aclresult;
+	int			i = 0;
+
+	/* As in Oracle, a user needs a privilege for the type */
+	aclresult = object_aclcheck(TypeRelationId, collType, GetUserId(), ACL_USAGE);
+	if (aclresult != ACLCHECK_OK)
+		aclcheck_error_type(aclresult, collType);
+
+	foreach_ptr(Node, arg, args)
+	{
+		Node	   *elem;
+
+		i++;
+		elem = coerce_to_target_type(pstate, arg, exprType(arg),
+									 elemtype, typmod,
+									 COERCION_ASSIGNMENT,
+									 COERCE_IMPLICIT_CAST,
+									 -1);
+		if (elem == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("argument %d of the constructor of collection type %s is of type %s, but the elements are of type %s",
+							i, format_type_be(collType),
+							format_type_be(exprType(arg)),
+							format_type_be(elemtype)),
+					 parser_errposition(pstate, exprLocation(arg))));
+		array->elements = lappend(array->elements, elem);
+	}
+	array->array_typeid = arraytype;
+	array->element_typeid = elemtype;
+	array->multidims = false;
+	array->location = location;
+
+	return coerce_to_target_type(pstate, (Node *) array, arraytype,
+								 collType, -1,
+								 COERCION_EXPLICIT,
+								 COERCE_EXPLICIT_CAST,
+								 location);
+}
+
+/*
+ * Put the arguments of an object type's constructor, some of them named, in
+ * the order of the attributes.  Returns NIL unless there is exactly one for
+ * each attribute.
+ */
+static List *
+OrderConstructorArguments(Oid typeOid, List *args)
+{
+	TupleDesc	tupdesc = lookup_rowtype_tupdesc(typeOid, -1);
+	List	   *result = NIL;
+	int			nused = 0;
+
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		Form_pg_attribute attribute = TupleDescAttr(tupdesc, i);
+		Node	   *found = NULL;
+
+		if (attribute->attisdropped)
+			continue;
+		if (nused < list_length(args) &&
+			!IsA(list_nth(args, nused), NamedArgExpr))
+			found = list_nth(args, nused);
+		else
+		{
+			foreach_ptr(Node, arg, args)
+			{
+				if (IsA(arg, NamedArgExpr) &&
+					strcmp(((NamedArgExpr *) arg)->name,
+						   NameStr(attribute->attname)) == 0)
+				{
+					found = (Node *) ((NamedArgExpr *) arg)->arg;
+					break;
+				}
+			}
+		}
+		if (found == NULL)
+			break;
+		result = lappend(result, found);
+		nused++;
+	}
+	if (nused != list_length(args) || nused != list_length(result))
+		result = NIL;
+	else
+	{
+		int			natts = 0;
+
+		for (int i = 0; i < tupdesc->natts; i++)
+		{
+			if (!TupleDescAttr(tupdesc, i)->attisdropped)
+				natts++;
+		}
+		if (natts != nused)
+			result = NIL;
+	}
+	ReleaseTupleDesc(tupdesc);
+
+	return result;
+}
+
+/*
+ * Convert the arguments of an object type's constructor to the types of the
+ * attributes, by the rules for assignments.
+ *
+ * The cast that makes the object is an explicit one.  Left to that, a string
+ * that is too long for its attribute would be cut off, and a collection of
+ * one type would be accepted for another.  An argument for which there is no
+ * assignment cast is still left to it.
+ */
+static List *
+CoerceConstructorArguments(ParseState *pstate, Oid typeOid, List *args)
+{
+	TupleDesc	tupdesc = lookup_rowtype_tupdesc(typeOid, -1);
+	List	   *result = NIL;
+	int			i = 0;
+
+	foreach_ptr(Node, arg, args)
+	{
+		Form_pg_attribute attribute;
+		Node	   *value;
+
+		while (i < tupdesc->natts && TupleDescAttr(tupdesc, i)->attisdropped)
+			i++;
+		if (i >= tupdesc->natts)
+		{
+			/* too many, the cast complains about that */
+			result = lappend(result, arg);
+			continue;
+		}
+		attribute = TupleDescAttr(tupdesc, i++);
+
+		if (different_collection_types(exprType(arg), attribute->atttypid))
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("argument \"%s\" of the constructor of object type %s is of type %s, but the attribute is of type %s",
+							NameStr(attribute->attname),
+							format_type_be(typeOid),
+							format_type_be(exprType(arg)),
+							format_type_be(attribute->atttypid)),
+					 parser_errposition(pstate, exprLocation(arg))));
+		value = coerce_to_target_type(pstate, arg, exprType(arg),
+									  attribute->atttypid,
+									  attribute->atttypmod,
+									  COERCION_ASSIGNMENT,
+									  COERCE_IMPLICIT_CAST,
+									  -1);
+		result = lappend(result, value != NULL ? value : arg);
+	}
+	ReleaseTupleDesc(tupdesc);
+
+	return result;
+}
+
+/* Build the initialized SELF value passed to a user-defined constructor. */
+static Node *
+BuildObjectConstructorSelf(ParseState *pstate, Oid typeOid, int location)
+{
+	TupleDesc	tupdesc;
+	RowExpr    *row;
+	List	   *args = NIL;
+	Node	   *result;
+	int			i;
+
+	tupdesc = lookup_rowtype_tupdesc(typeOid, -1);
+	for (i = 0; i < tupdesc->natts; i++)
+	{
+		Form_pg_attribute attribute = TupleDescAttr(tupdesc, i);
+
+		if (attribute->attisdropped)
+			continue;
+		args = lappend(args,
+					   makeNullConst(attribute->atttypid,
+								 attribute->atttypmod,
+								 attribute->attcollation));
+	}
+	ReleaseTupleDesc(tupdesc);
+
+	row = makeNode(RowExpr);
+	row->args = args;
+	row->row_typeid = RECORDOID;
+	row->row_format = COERCE_EXPLICIT_CALL;
+	row->colnames = NIL;
+	row->location = location;
+
+	result = coerce_to_target_type(pstate, (Node *) row, RECORDOID,
+								   typeOid, -1, COERCION_EXPLICIT,
+								   COERCE_EXPLICIT_CAST, location);
+	if (result == NULL)
+		elog(ERROR, "could not initialize object type %u", typeOid);
 	return result;
 }
 
@@ -2133,6 +3540,16 @@ ParseComplexProjection(ParseState *pstate, const char *funcname, Node *first_arg
 	if (IsA(first_arg, Var) &&
 		((Var *) first_arg)->vartype == RECORDOID)
 		tupdesc = expandRecordVariable(pstate, (Var *) first_arg, 0);
+	else if (exprType(first_arg) == RECORDOID && exprTypmod(first_arg) >= 0)
+	{
+		/*
+		 * A RECORD expression that declares a blessed typmod -- e.g. a
+		 * PL/iSQL collection element read of a "TYPE ... IS RECORD"
+		 * element, see ParseFuncOrColumn() -- already says which row
+		 * shape it has; get_expr_result_tupdesc() would not consult it.
+		 */
+		tupdesc = lookup_rowtype_tupdesc_copy(RECORDOID, exprTypmod(first_arg));
+	}
 	else
 		tupdesc = get_expr_result_tupdesc(first_arg, true);
 	if (!tupdesc)
@@ -2398,6 +3815,10 @@ LookupFuncWithArgs(ObjectType objtype, ObjectWithArgs *func, bool missing_ok)
 	ListCell   *args_item;
 	Oid			oid;
 	FuncLookupError lookupError;
+	Oid			raw_argoids[FUNC_MAX_ARGS];
+	int			raw_argcount = list_length(func->objargs);
+	int			j = 0;
+
 
 	Assert(objtype == OBJECT_AGGREGATE ||
 		   objtype == OBJECT_FUNCTION ||
@@ -2432,6 +3853,27 @@ LookupFuncWithArgs(ObjectType objtype, ObjectWithArgs *func, bool missing_ok)
 	{
 		TypeName   *t = lfirst_node(TypeName, args_item);
 
+		if (IsModeOut(t->typeOid))
+		{
+			argcount--;
+
+			UnSetModeOut(t->typeOid);
+
+			raw_argoids[j] = LookupTypeNameOid(NULL, t, missing_ok);
+
+			SetModeOut(t->typeOid);
+
+			if (!OidIsValid(raw_argoids[j]))
+				return InvalidOid;
+
+			j++;
+
+			continue;
+		}
+
+		raw_argoids[j] = LookupTypeNameOid(NULL, t, missing_ok);
+		j++;
+
 		argoids[i] = LookupTypeNameOid(NULL, t, missing_ok);
 		if (!OidIsValid(argoids[i]))
 			return InvalidOid;	/* missing_ok must be true */
@@ -2457,6 +3899,15 @@ LookupFuncWithArgs(ObjectType objtype, ObjectWithArgs *func, bool missing_ok)
 								 func->objname, nargs, argoids,
 								 false, missing_ok,
 								 &lookupError);
+
+	/* found nothing, search all arguments including OUT arguments */
+	if (objtype != OBJECT_AGGREGATE && !OidIsValid(oid))
+	{
+		nargs = func->args_unspecified ? -1 : raw_argcount;
+		oid = LookupFuncNameInternal(func->args_unspecified ? objtype : OBJECT_ROUTINE,
+									 func->objname, nargs, raw_argoids,
+									 false, missing_ok, &lookupError);
+	}
 
 	/*
 	 * If PROCEDURE or ROUTINE was specified, and we have an argument list
@@ -2683,6 +4134,39 @@ LookupFuncWithArgs(ObjectType objtype, ObjectWithArgs *func, bool missing_ok)
 }
 
 /*
+ * func_is_pipelined
+ *		Is this function of pg_proc a pipelined table function?
+ */
+static bool
+func_is_pipelined(Oid funcid)
+{
+	HeapTuple	tup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
+	int32		typmod;
+	bool		result;
+
+	if (!HeapTupleIsValid(tup))
+		elog(ERROR, "cache lookup failed for function %u", funcid);
+	result = OidIsValid(get_func_pipelined_rowtype(tup, &typmod));
+	ReleaseSysCache(tup);
+
+	return result;
+}
+
+/*
+ * IsPipelinedCall
+ *		Is the expression a call of a pipelined table function?
+ */
+bool
+IsPipelinedCall(Node *node)
+{
+	FuncExpr   *func = (FuncExpr *) node;
+
+	return node != NULL && IsA(node, FuncExpr) && func->funcretset &&
+		(!FUNC_EXPR_FROM_PG_PROC(func->function_from) ||
+		 func_is_pipelined(func->funcid));
+}
+
+/*
  * check_srf_call_placement
  *		Verify that a set-returning function is called in a valid place,
  *		and throw a nice error if not.
@@ -2839,6 +4323,8 @@ check_srf_call_placement(ParseState *pstate, Node *last_srf, int location)
 			err = _("set-returning functions are not allowed in column generation expressions");
 			break;
 		case EXPR_KIND_CYCLE_MARK:
+		case EXPR_KIND_START_WITH:
+		case EXPR_KIND_CONNECT_BY:
 			errkind = true;
 			break;
 

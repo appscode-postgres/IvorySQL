@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  *
  * IDENTIFICATION
@@ -17,18 +18,28 @@
 #include "access/htup_details.h"
 #include "catalog/pg_cast.h"
 #include "catalog/pg_class.h"
+#include "catalog/pg_collation.h"
 #include "catalog/pg_inherits.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_coerce.h"
+#include "parser/parse_ora_raw.h"
 #include "parser/parse_relation.h"
 #include "parser/parse_type.h"
 #include "utils/builtins.h"
+#include "utils/date.h"	
+#include "utils/datetime.h"
 #include "utils/datum.h"		/* needed for datumIsEqual() */
 #include "utils/fmgroids.h"
+#include "utils/formatting.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_nls.h"
+#include "utils/ora_number.h"
+#include "utils/ora_compatible.h"
+#include "utils/ora_raw.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
 
@@ -261,6 +272,7 @@ coerce_type(ParseState *pstate, Node *node,
 		int32		inputTypeMod;
 		Type		baseType;
 		ParseCallbackState pcbstate;
+		char	   *literal;
 
 		/*
 		 * If the target type is a domain, we want to call its base type's
@@ -282,7 +294,17 @@ coerce_type(ParseState *pstate, Node *node,
 		 * or it won't be able to obey the bizarre SQL-spec input rules. (Ugly
 		 * as sin, but so is this part of the spec...)
 		 */
-		if (baseTypeId == INTERVALOID)
+
+		/*
+		 * TIMESTAMP/TIMESTAMPTZ/TIMESTAMPLTZ type,  we *must* pass
+		 * the typmod, and be used in oratimestamp_in function.
+		 */
+		if (baseTypeId == INTERVALOID ||
+			baseTypeId == ORATIMESTAMPOID ||
+			baseTypeId == ORATIMESTAMPTZOID ||
+			baseTypeId == ORATIMESTAMPLTZOID ||
+			baseTypeId == YMINTERVALOID ||
+			baseTypeId == DSINTERVALOID)
 			inputTypeMod = baseTypeMod;
 		else
 			inputTypeMod = -1;
@@ -313,14 +335,246 @@ coerce_type(ParseState *pstate, Node *node,
 		 * We assume here that UNKNOWN's internal representation is the same
 		 * as CSTRING.
 		 */
-		if (!con->constisnull)
-			newcon->constvalue = stringTypeDatum(baseType,
-												 DatumGetCString(con->constvalue),
-												 inputTypeMod);
+		literal = con->constisnull ? NULL : DatumGetCString(con->constvalue);
+
+		/* the bytes of RAW and BLOB are written in hexadecimal in Oracle */
+		if (literal != NULL && OidIsValid(OraBinaryType(targetTypeId)))
+			literal = OraHexToByteaInput(literal);
+
+		/*
+		 * Compatible oracle fix input format of datetime literals.
+		 * eg: TIMESTAMP '1997-01-31 09:26:50.124'
+		 * TODO:
+		 *	Perhaps we should add a field to the Const struct instead of relying on -2.
+		 */
+		if (ORA_PARSER == compatible_db && con->location == (-2))
+		{
+			/* date'1990-1-1' input format */
+			if (baseTypeId == ORADATEOID)
+			{
+				text	*date_txt;
+				text	*fmt;
+				struct pg_tm tm;
+				fsec_t		fsec;
+				Timestamp	result;
+
+				date_txt = cstring_to_text(DatumGetCString(con->constvalue));
+				fmt = cstring_to_text("YYYY-MM-DD");
+				ora_do_to_timestamp(date_txt, fmt, C_COLLATION_OID, true, &tm, &fsec, NULL, NULL, NULL, false);
+
+				/* truncate timezone and fractional second*/
+				fsec = 0;
+				if (tm2timestamp(&tm, fsec, NULL, &result) != 0)
+					ereport(ERROR,
+							(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+							 errmsg("date out of range")));
+
+				newcon->constvalue = TimestampGetDatum(result);
+			}
+			/* timestamp'1990-1-1 11:11:11' input format */
+			else if (baseTypeId == ORATIMESTAMPOID)
+			{
+				char	*str;
+				char	workbuf[MAXDATELEN + MAXDATEFIELDS];
+				char	*field[MAXDATEFIELDS];
+				int		ftype[MAXDATEFIELDS];
+				int		nf;
+				int		dterr;
+				int		dtype;
+				struct pg_tm tt,
+						   *tm = &tt;
+				fsec_t		fsec;
+				int		tz;
+				Timestamp	result;
+				DateTimeErrorExtra extra;
+
+				str = DatumGetCString(con->constvalue);
+
+				dterr = ParseDateTime(str, workbuf, sizeof(workbuf),
+									  field, ftype, MAXDATEFIELDS, &nf);
+
+				/*At least the date and time fields*/
+				if (dterr != 0 || nf < 2 || nf > 3)
+					ereport(ERROR,
+							(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+							 errmsg("datetime string and format model does not match")));
+
+				if (nf == 2 && ftype[0] == DTK_DATE && ftype[1] == DTK_TIME)
+				{
+					dterr = DecodeDateTime(field, ftype, nf, &dtype, tm, &fsec, &tz, &extra);
+
+					if (dterr != 0)
+						ereport(ERROR,
+								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+								 errmsg("datetime string and format model does not match")));
+
+					if (dtype == DTK_DATE)
+					{
+						if (tm2timestamp(tm, fsec, NULL, &result) != 0)
+							ereport(ERROR,
+									(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+									 errmsg("datetime string and format model does not match")));
+					}
+					else
+					{
+						ereport(ERROR,
+								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+								 errmsg("datetime string and format model does not match")));
+					}
+
+					newcon->constvalue = TimestampGetDatum(result);
+					newcon->location = 2;
+
+				}
+				else if(nf == 3 && ftype[0] == DTK_DATE && ftype[1] == DTK_TIME)
+				{
+					Type		baseType_tmp;
+
+					dterr = DecodeDateTime(field, ftype, nf, &dtype, tm, &fsec, &tz, &extra);
+					if (dterr != 0)
+						ereport(ERROR,
+								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+								 errmsg("datetime string and format model does not match")));
+
+					if (dtype == DTK_DATE)
+					{
+						if (tm2timestamp(tm, fsec, &tz, &result) != 0)
+							ereport(ERROR,
+									(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+									 errmsg("datetime string and format model does not match")));
+					}
+					else
+					{
+						ereport(ERROR,
+								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+								 errmsg("datetime string and format model does not match")));
+					}
+
+					baseType_tmp = typeidType(ORATIMESTAMPTZOID);
+					newcon->consttype = ORATIMESTAMPTZOID;
+					newcon->consttypmod = inputTypeMod;
+					newcon->constcollid = typeTypeCollation(baseType_tmp);
+					newcon->constlen = typeLen(baseType_tmp);
+					newcon->constbyval = typeByVal(baseType_tmp);
+					newcon->constvalue = TimestampGetDatum(result);
+					newcon->location = 2;
+
+					ReleaseSysCache(baseType_tmp);
+				}
+				else
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+							 errmsg("datetime string and format model does not match")));
+				}
+			}
+			/* time '11:11:11.111111111 +08:00' input format */
+			else if (baseTypeId == TIMEOID)
+			{
+				char	*str;
+				char	workbuf[MAXDATELEN + MAXDATEFIELDS];
+				char	*field[MAXDATEFIELDS];
+				int		ftype[MAXDATEFIELDS];
+				int		nf;
+				int		dterr;
+				int		dtype;
+				struct pg_tm tt,
+						   *tm = &tt;
+				fsec_t		fsec;
+				int		tz;
+				DateTimeErrorExtra extra;
+
+				str = DatumGetCString(con->constvalue);
+
+				dterr = ParseDateTime(str, workbuf, sizeof(workbuf),
+									  field, ftype, MAXDATEFIELDS, &nf);
+
+				/*At least the date and time fields*/
+				if (dterr != 0 || nf < 1 || nf > 2)
+					ereport(ERROR,
+							(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+							 errmsg("datetime string and format model does not match")));
+
+				if (nf == 1 && ftype[0] == DTK_TIME)
+				{
+					TimeADT result;
+					dterr = DecodeTimeOnly(field, ftype, nf, &dtype, tm, &fsec, &tz, &extra);
+
+					if (dterr != 0)
+						ereport(ERROR,
+								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+								 errmsg("datetime string and format model does not match")));
+
+					if (dtype == DTK_TIME)
+					{
+						if (tm2time(tm, fsec, &result) != 0)
+							ereport(ERROR,
+									(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+									 errmsg("datetime string and format model does not match")));
+					}
+					else
+					{
+						ereport(ERROR,
+								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+								 errmsg("datetime string and format model does not match")));
+					}
+
+					newcon->constvalue = TimeADTGetDatum(result);
+					newcon->location = 2;
+				}
+				else if(nf == 2 && ftype[0] == DTK_TIME &&
+					(ftype[1] == DTK_TZ || ftype[1] == DTK_STRING || ftype[1] == DTK_SPECIAL))
+				{
+					TimeTzADT *result = (TimeTzADT *) palloc(sizeof(TimeTzADT));
+					Type		baseType_tmp;
+
+					dterr = DecodeTimeOnly(field, ftype, nf, &dtype, tm, &fsec, &tz, &extra);
+					if (dterr != 0)
+						ereport(ERROR,
+								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+								 errmsg("datetime string and format model does not match")));
+
+					if (dtype == DTK_TIME)
+					{
+						if (tm2timetz(tm, fsec, tz, result) != 0)
+							ereport(ERROR,
+									(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+									 errmsg("datetime string and format model does not match")));
+					}
+					else
+					{
+						ereport(ERROR,
+								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+								 errmsg("datetime string and format model does not match")));
+					}
+
+					baseType_tmp = typeidType(TIMETZOID);
+					newcon->consttype = TIMETZOID;
+					newcon->consttypmod = inputTypeMod;
+					newcon->constcollid = typeTypeCollation(baseType_tmp);
+					newcon->constlen = typeLen(baseType_tmp);
+					newcon->constbyval = typeByVal(baseType_tmp);
+					newcon->constvalue = TimeTzADTPGetDatum(result);
+					newcon->location = 2;
+
+					ReleaseSysCache(baseType_tmp);
+				}
+				else
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+							 errmsg("datetime string and format model does not match")));
+				}
+			}
+			else
+				newcon->constvalue = stringTypeDatum(baseType, literal,
+													 inputTypeMod);
+		}
+		else if (ora_nls_converts(baseTypeId) && ora_nls_in_use() &&
+				 pstate != NULL && !pstate->p_nls_default)
+			newcon->constvalue = ora_nls_input(baseTypeId, literal, inputTypeMod);
 		else
-			newcon->constvalue = stringTypeDatum(baseType,
-												 NULL,
-												 inputTypeMod);
+			newcon->constvalue = stringTypeDatum(baseType, literal, inputTypeMod);
 
 		/*
 		 * If it's a varlena value, force it to be in non-expanded
@@ -348,9 +602,7 @@ coerce_type(ParseState *pstate, Node *node,
 		{
 			Datum		val2;
 
-			val2 = stringTypeDatum(baseType,
-								   DatumGetCString(con->constvalue),
-								   inputTypeMod);
+			val2 = stringTypeDatum(baseType, literal, inputTypeMod);
 			if (newcon->constlen == -1)
 				val2 = PointerGetDatum(PG_DETOAST_DATUM(val2));
 			if (!datumIsEqual(newcon->constvalue, val2, false, newcon->constlen))
@@ -416,6 +668,13 @@ coerce_type(ParseState *pstate, Node *node,
 		}
 		return result;
 	}
+
+	/* The ordinary conversions would use the text format of bytea for RAW */
+	result = OraCoerceHex(pstate, node, inputTypeId, targetTypeId,
+						  targetTypeMod, ccontext, cformat, location);
+	if (result)
+		return result;
+
 	pathtype = find_coercion_pathway(targetTypeId, inputTypeId, ccontext,
 									 &funcId);
 	if (pathtype != COERCION_PATH_NONE)
@@ -435,9 +694,15 @@ coerce_type(ParseState *pstate, Node *node,
 			 * and we need to extract the correct typmod to use from the
 			 * domain's typtypmod.
 			 */
-			result = build_coercion_expression(node, pathtype, funcId,
-											   baseTypeId, baseTypeMod,
-											   ccontext, cformat, location);
+			result = NULL;
+			if (pathtype == COERCION_PATH_COERCEVIAIO)
+				result = OraCoerceNumberToString(pstate, node, baseTypeId,
+												 baseTypeMod, ccontext,
+												 cformat, location);
+			if (result == NULL)
+				result = build_coercion_expression(node, pathtype, funcId,
+												   baseTypeId, baseTypeMod,
+												   ccontext, cformat, location);
 
 			/*
 			 * If domain, coerce to the domain type and relabel with domain
@@ -553,6 +818,118 @@ coerce_type(ParseState *pstate, Node *node,
 
 
 /*
+ * different_collection_types()
+ *		Are these two different types made by CREATE TYPE ... AS TABLE OF or
+ *		AS VARRAY(n) OF?
+ *
+ * As in Oracle, a value of the one can only be used for the other with a CAST,
+ * even if both have the same type of elements.
+ */
+bool
+different_collection_types(Oid type1, Oid type2)
+{
+	return type1 != type2 &&
+		get_typcollkind(type1) != TYPCOLL_NONE &&
+		get_typcollkind(type2) != TYPCOLL_NONE;
+}
+
+/*
+ * common_collection_type()
+ *		If one of the types is a collection type, which has to be the common
+ *		type then, return it.
+ *
+ * Domains are otherwise replaced by their base types when a common type is
+ * selected, and arrays can be assigned to any collection type.  Returns
+ * InvalidOid if the general rules apply.  *conflict is set if there is a
+ * second, different collection type.
+ */
+static Oid
+common_collection_type(int ntypes, const Oid *types, Oid *conflict)
+{
+	Oid			result = InvalidOid;
+	bool		others = false;
+
+	*conflict = InvalidOid;
+	for (int i = 0; i < ntypes; i++)
+	{
+		if (types[i] == UNKNOWNOID || types[i] == result)
+			continue;
+		if (get_typcollkind(types[i]) == TYPCOLL_NONE)
+			others = true;
+		else if (OidIsValid(result))
+		{
+			*conflict = types[i];
+			return result;
+		}
+		else
+			result = types[i];
+	}
+
+	return others ? InvalidOid : result;
+}
+
+/*
+ * The same for the types of expressions.  Two different collection types are an
+ * error, or if context is NULL, *failed is set.
+ */
+static Oid
+common_collection_type_of_exprs(ParseState *pstate, List *exprs,
+								const char *context, bool *failed)
+{
+	Oid		   *types = palloc_array(Oid, list_length(exprs));
+	Oid			result;
+	Oid			conflict;
+
+	foreach_ptr(Node, expr, exprs)
+		types[foreach_current_index(expr)] = exprType(expr);
+	result = common_collection_type(list_length(exprs), types, &conflict);
+
+	*failed = OidIsValid(conflict);
+	if (*failed && context != NULL)
+	{
+		foreach_ptr(Node, expr, exprs)
+		{
+			if (exprType(expr) == conflict)
+				ereport(ERROR,
+						(errcode(ERRCODE_DATATYPE_MISMATCH),
+				/*------
+				  translator: first %s is name of a SQL construct, eg CASE */
+						 errmsg("%s types %s and %s cannot be matched",
+								context,
+								format_type_be(result),
+								format_type_be(conflict)),
+						 parser_errposition(pstate, exprLocation(expr))));
+		}
+	}
+	pfree(types);
+
+	return result;
+}
+
+/*
+ * Do the arguments for polymorphic parameters have different collection types?
+ * The general rules only look at the arrays below them.
+ */
+static bool
+polymorphic_collections_differ(const Oid *actual_arg_types,
+							   const Oid *declared_arg_types, int nargs)
+{
+	Oid			collection = InvalidOid;
+
+	for (int i = 0; i < nargs; i++)
+	{
+		if (!IsPolymorphicType(declared_arg_types[i]) ||
+			actual_arg_types[i] == collection ||
+			get_typcollkind(actual_arg_types[i]) == TYPCOLL_NONE)
+			continue;
+		if (OidIsValid(collection))
+			return true;
+		collection = actual_arg_types[i];
+	}
+	return false;
+}
+
+/*
  * can_coerce_type()
  *		Can input_typeids be coerced to target_typeids?
  *
@@ -600,6 +977,11 @@ can_coerce_type(int nargs, const Oid *input_typeids, const Oid *target_typeids,
 		if (inputTypeId == UNKNOWNOID)
 			continue;
 
+		/* only a CAST makes a collection of another type */
+		if (ccontext != COERCION_EXPLICIT &&
+			different_collection_types(inputTypeId, targetTypeId))
+			return false;
+
 		/*
 		 * If pg_cast shows that we can coerce, accept.  This test now covers
 		 * both binary-compatible and coercion-function cases.
@@ -607,6 +989,11 @@ can_coerce_type(int nargs, const Oid *input_typeids, const Oid *target_typeids,
 		pathtype = find_coercion_pathway(targetTypeId, inputTypeId, ccontext,
 										 &funcId);
 		if (pathtype != COERCION_PATH_NONE)
+			continue;
+
+		/* Oracle mode has an assignment cast between strings and RAW */
+		if (ccontext >= COERCION_ASSIGNMENT &&
+			OraIsHexConversion(inputTypeId, targetTypeId))
 			continue;
 
 		/*
@@ -659,7 +1046,9 @@ can_coerce_type(int nargs, const Oid *input_typeids, const Oid *target_typeids,
 	if (have_generics)
 	{
 		if (!check_generic_type_consistency(input_typeids, target_typeids,
-											nargs))
+											nargs) ||
+			polymorphic_collections_differ(input_typeids, target_typeids,
+										   nargs))
 			return false;
 	}
 
@@ -1337,6 +1726,66 @@ parser_coercion_errposition(ParseState *pstate,
 
 
 /*
+ * Select RAW, LONG RAW or BLOB as the common type of the expressions, or
+ * return InvalidOid if the ordinary rules apply.
+ */
+static Oid
+select_common_raw_type(List *exprs, Node **which_expr)
+{
+	Oid		   *typeids = palloc_array(Oid, list_length(exprs));
+	Oid			result;
+	int			n = 0;
+
+	foreach_ptr(Node, expr, exprs)
+		typeids[n++] = exprType(expr);
+	result = OraSelectRawType(n, typeids);
+	pfree(typeids);
+
+	if (OidIsValid(result) && which_expr)
+	{
+		foreach_ptr(Node, expr, exprs)
+		{
+			if (OidIsValid(OraBinaryType(exprType(expr))))
+			{
+				*which_expr = expr;
+				break;
+			}
+		}
+	}
+
+	return result;
+}
+
+/*
+ * In Oracle mode, CASE, COALESCE, a set operation and the like return a CLOB if
+ * one of the values is a CLOB and the others are strings.  It is a domain over
+ * text, so without this the result would be a text, which is no LOB.
+ */
+static Oid
+select_common_clob_type(List *exprs, Node **which_expr)
+{
+	Oid			result = InvalidOid;
+
+	if (compatible_db != ORA_PARSER)
+		return InvalidOid;
+
+	foreach_ptr(Node, expr, exprs)
+	{
+		Oid			typid = exprType(expr);
+
+		if (typid == CLOBOID || typid == NCLOBOID)
+		{
+			if (!OidIsValid(result) && which_expr)
+				*which_expr = expr;
+			result = (result == CLOBOID) ? CLOBOID : typid;
+		}
+		else if (typid != UNKNOWNOID && TypeCategory(typid) != TYPCATEGORY_STRING)
+			return InvalidOid;
+	}
+	return result;
+}
+
+/*
  * select_common_type()
  *		Determine the common supertype of a list of input expressions.
  *		This is used for determining the output type of CASE, UNION,
@@ -1364,8 +1813,21 @@ select_common_type(ParseState *pstate, List *exprs, const char *context,
 	TYPCATEGORY pcategory;
 	bool		pispreferred;
 	ListCell   *lc;
+	Oid			collection;
+	bool		failed;
 
 	Assert(exprs != NIL);
+
+	if (compatible_db == ORA_PARSER)
+	{
+		ptype = select_common_raw_type(exprs, which_expr);
+		if (OidIsValid(ptype))
+			return ptype;
+		ptype = select_common_clob_type(exprs, which_expr);
+		if (OidIsValid(ptype))
+			return ptype;
+	}
+
 	pexpr = (Node *) linitial(exprs);
 	lc = list_second_cell(exprs);
 	ptype = exprType(pexpr);
@@ -1391,6 +1853,23 @@ select_common_type(ParseState *pstate, List *exprs, const char *context,
 				*which_expr = pexpr;
 			return ptype;
 		}
+	}
+
+	collection = common_collection_type_of_exprs(pstate, exprs, context, &failed);
+	if (failed)
+		return InvalidOid;
+	if (OidIsValid(collection))
+	{
+		if (which_expr)
+		{
+			foreach(lc, exprs)
+			{
+				if (exprType((Node *) lfirst(lc)) == collection)
+					break;
+			}
+			*which_expr = (Node *) lfirst(lc);
+		}
+		return collection;
 	}
 
 	/*
@@ -1473,6 +1952,158 @@ select_common_type(ParseState *pstate, List *exprs, const char *context,
 	return ptype;
 }
 
+Oid
+select_common_type_for_nvl(ParseState *pstate, List *exprs, const char *context,
+				  Node **which_expr)
+{
+	Node	  *pexpr;
+	Oid		   ptype;
+	ListCell   *lc;
+	Oid			collection;
+	Oid			preferred;
+	bool		failed;
+
+	Assert(exprs != NIL);
+	pexpr = (Node *) linitial(exprs);
+
+	collection = common_collection_type_of_exprs(pstate, exprs, context, &failed);
+	if (failed)
+		return InvalidOid;
+	if (OidIsValid(collection))
+	{
+		if (which_expr)
+			*which_expr = pexpr;
+		return collection;
+	}
+
+	ptype = select_common_clob_type(exprs, which_expr);
+	if (OidIsValid(ptype))
+		return ptype;
+
+	lc = lnext(exprs, list_head(exprs));
+	ptype = exprType(pexpr);
+
+	if (ptype == UNKNOWNOID)
+	{
+		if (!IsA(pexpr, Const) || !((Const *)pexpr)->constisnull)
+		{
+			if (compatible_db  == PG_PARSER)
+				ptype = TEXTOID;
+			else if (compatible_db == ORA_PARSER)
+			{
+				if (nls_length_semantics == NLS_LENGTH_CHAR)
+					ptype = ORAVARCHARCHAROID;
+				else
+					ptype = ORAVARCHARBYTEOID;
+			}
+		}
+		else
+		{
+			for_each_cell(lc, exprs, lc)
+			{
+				Node	  *nexpr = (Node *) lfirst(lc);
+				Oid		   ntype = getBaseType(exprType(nexpr));
+
+				/* move on to next one if no new information... */
+				if (ntype != UNKNOWNOID && ntype != ptype)
+				{
+					TYPCATEGORY ncategory;
+					bool	   nispreferred;
+					Oid		   rawtype = OraBinaryType(exprType(nexpr));
+
+					if (OidIsValid(rawtype))
+					{
+						if (which_expr)
+							*which_expr = nexpr;
+						return rawtype;
+					}
+
+					get_type_category_preferred(ntype, &ncategory, &nispreferred);
+
+					/* so far, only unknowns so take anything... */
+					pexpr = nexpr;
+					ptype = ntype;
+
+					break;
+				}
+			}
+
+			if (ptype == UNKNOWNOID)
+			{
+				if (compatible_db == PG_PARSER)
+					ptype = TEXTOID;
+				else if (compatible_db == ORA_PARSER)
+				{
+					if (nls_length_semantics == NLS_LENGTH_CHAR)
+						ptype = ORAVARCHARCHAROID;
+					else
+						ptype = ORAVARCHARBYTEOID;
+				}
+			}
+		}
+	}
+
+	/*
+	* Nope, so set up for the full algorithm.  Note that at this point, lc
+	* points to the first list item with type different from pexpr's; we need
+	* not re-examine any items the previous loop advanced over.
+	*/
+	if (OidIsValid(OraBinaryType(ptype)))
+		ptype = OraBinaryType(ptype);
+	else
+	{
+		ptype = getBaseType(ptype);
+
+		/*
+		 * Of several numbers in Oracle mode, the type with the highest
+		 * precedence counts: BINARY_DOUBLE, BINARY_FLOAT, NUMBER.
+		 */
+		if (compatible_db == ORA_PARSER &&
+			TypeCategory(ptype) == TYPCATEGORY_NUMERIC)
+		{
+			foreach(lc, exprs)
+			{
+				Oid			ntype = getBaseType(exprType((Node *) lfirst(lc)));
+
+				if (ntype == BINARY_DOUBLEOID ||
+					(ntype == BINARY_FLOATOID && ptype != BINARY_DOUBLEOID))
+				{
+					pexpr = (Node *) lfirst(lc);
+					ptype = ntype;
+				}
+			}
+		}
+
+		/* Types like money are numbers, too, but none that can be converted */
+		preferred = get_preferred_type(ptype);
+		if (can_coerce_type(1, &ptype, &preferred, COERCION_IMPLICIT))
+			ptype = preferred;
+	}
+
+	/*
+	 * Many functions return TEXT.  It has no implicit conversions to and from
+	 * numbers and dates, but VARCHAR2 has them, as in Oracle.
+	 */
+	if (compatible_db == ORA_PARSER && ptype == TEXTOID)
+	{
+		foreach_ptr(Node, expr, exprs)
+		{
+			TYPCATEGORY category;
+			bool		preferred;
+
+			get_type_category_preferred(getBaseType(exprType(expr)), &category,
+										&preferred);
+			if (category == TYPCATEGORY_NUMERIC || category == TYPCATEGORY_DATETIME)
+				ptype = nls_length_semantics == NLS_LENGTH_CHAR ?
+					ORAVARCHARCHAROID : ORAVARCHARBYTEOID;
+		}
+	}
+
+	if (which_expr)
+		*which_expr = pexpr;
+	return ptype;
+}
+
 /*
  * select_common_type_from_oids()
  *		Determine the common supertype of an array of type OIDs.
@@ -1498,8 +2129,15 @@ select_common_type_from_oids(int nargs, const Oid *typeids, bool noerror)
 	TYPCATEGORY pcategory;
 	bool		pispreferred;
 	int			i = 1;
+	Oid			collection;
+	Oid			conflict;
 
 	Assert(nargs > 0);
+
+	ptype = OraSelectRawType(nargs, typeids);
+	if (OidIsValid(ptype))
+		return ptype;
+
 	ptype = typeids[0];
 
 	/* If all input types are valid and exactly the same, pick that type. */
@@ -1512,6 +2150,18 @@ select_common_type_from_oids(int nargs, const Oid *typeids, bool noerror)
 		}
 		if (i == nargs)
 			return ptype;
+	}
+
+	collection = common_collection_type(nargs, typeids, &conflict);
+	if (OidIsValid(conflict))
+	{
+		if (noerror)
+			return InvalidOid;
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("argument types %s and %s cannot be matched",
+						format_type_be(collection),
+						format_type_be(conflict))));
 	}
 
 	/*
@@ -1589,12 +2239,24 @@ coerce_to_common_type(ParseState *pstate, Node *node,
 					  Oid targetTypeId, const char *context)
 {
 	Oid			inputTypeId = exprType(node);
+	Oid			varchar = nls_length_semantics == NLS_LENGTH_CHAR ?
+		ORAVARCHARCHAROID : ORAVARCHARBYTEOID;
 
 	if (inputTypeId == targetTypeId)
 		return node;			/* no work */
-	if (can_coerce_type(1, &inputTypeId, &targetTypeId, COERCION_IMPLICIT))
+	if (can_coerce_type(1, &inputTypeId, &targetTypeId, COERCION_IMPLICIT) ||
+		OraIsHexConversion(inputTypeId, targetTypeId))
 		node = coerce_type(pstate, node, inputTypeId, targetTypeId, -1,
 						   COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+	else if (compatible_db == ORA_PARSER && getBaseType(inputTypeId) == TEXTOID &&
+			 can_coerce_type(1, &varchar, &targetTypeId, COERCION_IMPLICIT))
+	{
+		/* as above, VARCHAR2 has more implicit conversions */
+		node = coerce_type(pstate, node, inputTypeId, varchar, -1,
+						   COERCION_ASSIGNMENT, COERCE_IMPLICIT_CAST, -1);
+		node = coerce_type(pstate, node, varchar, targetTypeId, -1,
+						   COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+	}
 	else
 		ereport(ERROR,
 				(errcode(ERRCODE_CANNOT_COERCE),
@@ -3358,6 +4020,16 @@ find_typmod_coercion_function(Oid typeId,
 		typeId = typeForm->typelem;
 		result = COERCION_PATH_ARRAYCOERCE;
 	}
+
+	if (compatible_db == ORA_PARSER && typeForm->typbasetype != InvalidOid)
+	{
+		if ((strcmp(typeForm->typname.data, "raw") == 0)||
+			(strcmp(typeForm->typname.data,"long") == 0))
+		{
+			typeId = typeForm->typbasetype;
+		}
+	}
+
 	ReleaseSysCache(targetType);
 
 	/* Look in pg_cast */

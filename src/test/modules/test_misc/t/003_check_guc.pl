@@ -53,6 +53,7 @@ my $num_tests = 0;
 my $line_num = 0;
 open(my $contents, '<', $sample_file)
   || die "Could not open $sample_file: $!";
+
 while (my $line = <$contents>)
 {
 	$line_num++;
@@ -81,17 +82,53 @@ while (my $line = <$contents>)
 		next;
 	}
 	# Make sure each line starts with either a # or whitespace
+	# Skip IvorySQL's include directive for ivorysql.conf
+	next if $line =~ /^include_if_exists = 'ivorysql\.conf'/;
 	fail("$line missing initial # in postgresql.conf.sample")
 	  if $line =~ /^\s*[^#\s]/;
 }
 
 close $contents;
 
+my $ivory_sample_file = "$share_dir/ivorysql.conf.sample";
+
+# Read the sample file line-by-line, checking its contents to build a list
+# of everything known as a GUC.
+open(my $ivory_contents, '<', $ivory_sample_file)
+  || die "Could not open $sample_file: $!";
+
+while (my $line = <$ivory_contents>)
+{
+	# Check if this line matches a GUC parameter:
+	# - Each parameter is preceded by "#", but not "# " in the sample
+	# file.
+	# - Valid configuration options are followed immediately by " = ",
+	# with one space before and after the equal sign.
+
+	if ($line =~ m/^#?([_[:alpha:].[:alpha:]]+) = .*/)
+	{
+		# Lower-case conversion matters for some of the GUCs.
+		my $param_name = lc($1);
+
+		# Ignore some exceptions.
+		next if $param_name eq "include";
+		next if $param_name eq "include_dir";
+		next if $param_name eq "include_if_exists";
+
+		# Update the list of GUCs found in the sample file, for the
+		# follow-up tests.
+		push @gucs_in_file, $param_name;
+	}
+
+}
+
+close $ivory_contents;
+
 # Cross-check that all the GUCs found in the sample file match the ones
 # fetched above.  This maps the arrays to a hash, making the creation of
 # each exclude and intersection list easier.
-my %gucs_in_file_hash = map { $_ => 1 } @gucs_in_file;
-my %all_params_hash = map { $_ => 1 } @all_params_array;
+my %gucs_in_file_hash  = map { $_ => 1 } @gucs_in_file;
+my %all_params_hash    = map { $_ => 1 } @all_params_array;
 my %not_in_sample_hash = map { $_ => 1 } @not_in_sample_array;
 
 my @missing_from_file = grep(!$gucs_in_file_hash{$_}, @all_params_array);
@@ -111,9 +148,7 @@ is(scalar(@lines_with_tabs),
 # These would log some information only on errors.
 foreach my $param (@missing_from_file)
 {
-	print(
-		"found GUC $param in guc_tables.c, missing from postgresql.conf.sample\n"
-	);
+	print("found GUC $param in guc_tables.c, missing from postgresql.conf.sample\n");
 }
 foreach my $param (@missing_from_list)
 {

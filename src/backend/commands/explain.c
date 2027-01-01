@@ -5,6 +5,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994-5, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
  *	  src/backend/commands/explain.c
@@ -30,7 +31,9 @@
 #include "nodes/extensible.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
+#include "oracle_parser/ora_with_function.h"
 #include "parser/analyze.h"
+#include "parser/parse_type.h"
 #include "parser/parsetree.h"
 #include "rewrite/rewriteHandler.h"
 #include "storage/bufmgr.h"
@@ -39,6 +42,7 @@
 #include "utils/guc_tables.h"
 #include "utils/json.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/rel.h"
 #include "utils/ruleutils.h"
 #include "utils/snapmgr.h"
@@ -46,7 +50,7 @@
 #include "utils/tuplestore.h"
 #include "utils/typcache.h"
 #include "utils/xml.h"
-
+#include "funcapi.h"
 
 /* Hook for plugins to get control in ExplainOneQuery() */
 ExplainOneQuery_hook_type ExplainOneQuery_hook = NULL;
@@ -67,6 +71,7 @@ explain_per_node_hook_type explain_per_node_hook = NULL;
 static void ExplainOneQuery(Query *query, int cursorOptions,
 							IntoClause *into, ExplainState *es,
 							ParseState *pstate, ParamListInfo params);
+static void ExplainPrintWithFunctions(ExplainState *es, PlannedStmt *pstmt);
 static void ExplainPrintJIT(ExplainState *es, int jit_flags,
 							JitInstrumentation *ji);
 static void ExplainPrintSerialize(ExplainState *es,
@@ -106,6 +111,8 @@ static void show_grouping_set_keys(PlanState *planstate,
 								   Agg *aggnode, Sort *sortnode,
 								   List *context, bool useprefix,
 								   List *ancestors, ExplainState *es);
+static void show_connect_by_info(PlanState *planstate, List *ancestors,
+								 ExplainState *es);
 static void show_group_keys(GroupState *gstate, List *ancestors,
 							ExplainState *es);
 static void show_sort_group_keys(PlanState *planstate, const char *qlabel,
@@ -753,6 +760,148 @@ ExplainPrintSettings(ExplainState *es)
 }
 
 /*
+ * ExplainPrintWithFunctions -
+ *	  Append WITH FUNCTION / WITH PROCEDURE definitions to the EXPLAIN output.
+ *
+ * Only called (and meaningful) when the planned statement originated from an
+ * Oracle-mode query with inline subprogram definitions.  Each function is
+ * shown as "FUNCTION name(mode argname type, ...) RETURN rettype" (or
+ * "PROCEDURE name(...)" for procedures).
+ */
+static void
+ExplainPrintWithFunctions(ExplainState *es, PlannedStmt *pstmt)
+{
+	ListCell   *lc;
+
+	if (pstmt->withFuncDefs == NIL)
+		return;
+
+	if (es->format != EXPLAIN_FORMAT_TEXT)
+	{
+		ExplainOpenGroup("WITH Functions", "WITH Functions", false, es);
+
+		foreach(lc, pstmt->withFuncDefs)
+		{
+			InlineFunctionDef *ifd = (InlineFunctionDef *) lfirst(lc);
+			StringInfoData	sig;
+			ListCell	   *alc;
+			bool			first_arg = true;
+
+			initStringInfo(&sig);
+
+			ExplainOpenGroup("WITH Function", NULL, true, es);
+
+			ExplainPropertyText("Name", ifd->funcname, es);
+			ExplainPropertyText("Kind", ifd->is_proc ? "procedure" : "function", es);
+
+			/* Build signature string */
+			appendStringInfo(&sig, "%s(", ifd->funcname);
+			foreach(alc, ifd->args)
+			{
+				FunctionParameter *fp = (FunctionParameter *) lfirst(alc);
+
+				if (!first_arg)
+					appendStringInfoString(&sig, ", ");
+				first_arg = false;
+
+				switch (fp->mode)
+				{
+					case FUNC_PARAM_OUT:
+						appendStringInfoString(&sig, "OUT ");
+						break;
+					case FUNC_PARAM_INOUT:
+						appendStringInfoString(&sig, "IN OUT ");
+						break;
+					default:
+						break;
+				}
+
+				if (fp->name)
+					appendStringInfo(&sig, "%s ", fp->name);
+				appendStringInfoString(&sig, TypeNameToString(fp->argType));
+			}
+			appendStringInfoChar(&sig, ')');
+			if (!ifd->is_proc && ifd->rettype != NULL)
+				appendStringInfo(&sig, " RETURN %s",
+								 TypeNameToString(ifd->rettype));
+
+			ExplainPropertyText("Signature", sig.data, es);
+
+			if (es->verbose && ifd->src)
+				ExplainPropertyText("Body", ifd->src, es);
+
+			pfree(sig.data);
+
+			ExplainCloseGroup("WITH Function", NULL, true, es);
+		}
+
+		ExplainCloseGroup("WITH Functions", "WITH Functions", false, es);
+	}
+	else
+	{
+		foreach(lc, pstmt->withFuncDefs)
+		{
+			InlineFunctionDef *ifd = (InlineFunctionDef *) lfirst(lc);
+			StringInfoData	sig;
+			ListCell	   *alc;
+			bool			first_arg = true;
+
+			initStringInfo(&sig);
+
+			appendStringInfo(&sig, "WITH %s: %s(",
+							 ifd->is_proc ? "Procedure" : "Function",
+							 ifd->funcname);
+
+			foreach(alc, ifd->args)
+			{
+				FunctionParameter *fp = (FunctionParameter *) lfirst(alc);
+
+				if (!first_arg)
+					appendStringInfoString(&sig, ", ");
+				first_arg = false;
+
+				switch (fp->mode)
+				{
+					case FUNC_PARAM_OUT:
+						appendStringInfoString(&sig, "OUT ");
+						break;
+					case FUNC_PARAM_INOUT:
+						appendStringInfoString(&sig, "IN OUT ");
+						break;
+					default:
+						break;
+				}
+
+				if (fp->name)
+					appendStringInfo(&sig, "%s ", fp->name);
+				appendStringInfoString(&sig, TypeNameToString(fp->argType));
+			}
+			appendStringInfoChar(&sig, ')');
+			if (!ifd->is_proc && ifd->rettype != NULL)
+				appendStringInfo(&sig, " RETURN %s",
+								 TypeNameToString(ifd->rettype));
+
+			ExplainIndentText(es);
+			appendStringInfo(es->str, "%s\n", sig.data);
+
+			/*
+			 * In VERBOSE mode also show the function body, mirroring the
+			 * "Body" property emitted by the non-TEXT branch above.
+			 */
+			if (es->verbose && ifd->src)
+			{
+				es->indent++;
+				ExplainIndentText(es);
+				appendStringInfo(es->str, "Body: %s\n", ifd->src);
+				es->indent--;
+			}
+
+			pfree(sig.data);
+		}
+	}
+}
+
+/*
  * ExplainPrintPlan -
  *	  convert a QueryDesc's plan tree to text and append it to es->str
  *
@@ -807,6 +956,9 @@ ExplainPrintPlan(ExplainState *es, QueryDesc *queryDesc)
 		es->hide_workers = true;
 	}
 	ExplainNode(ps, NIL, NULL, NULL, es);
+
+	/* Show WITH FUNCTION / WITH PROCEDURE definitions if any */
+	ExplainPrintWithFunctions(es, queryDesc->plannedstmt);
 
 	/*
 	 * If requested, include information about GUC parameters with values that
@@ -1008,7 +1160,7 @@ ExplainPrintSerialize(ExplainState *es, SerializeMetrics *metrics)
 {
 	const char *format;
 
-	/* We shouldn't get called for EXPLAIN_SERIALIZE_NONE */
+/* Must not be called for EXPLAIN_SERIALIZE_NONE */
 	if (es->serialize == EXPLAIN_SERIALIZE_TEXT)
 		format = "text";
 	else
@@ -1353,7 +1505,7 @@ plan_is_disabled(Plan *plan)
  * (eg, "Outer", "Inner"); it can be null at top level.  plan_name is an
  * optional name to be attached to the node.
  *
- * In text format, es->indent is controlled in this function since we only
+ * In text format, es->indent is controlled here since we only
  * want it to change at plan-node boundaries (but a few subroutines will
  * transiently increment it).  In non-text formats, es->indent corresponds
  * to the nesting depth of logical output groups, and therefore is controlled
@@ -1585,6 +1737,9 @@ ExplainNode(PlanState *planstate, List *ancestors,
 			break;
 		case T_WindowAgg:
 			pname = sname = "WindowAgg";
+			break;
+		case T_ConnectBy:
+			pname = sname = "Connect By";
 			break;
 		case T_Unique:
 			pname = sname = "Unique";
@@ -2226,6 +2381,9 @@ ExplainNode(PlanState *planstate, List *ancestors,
 										   planstate, es);
 			show_windowagg_info(castNode(WindowAggState, planstate), es);
 			break;
+		case T_ConnectBy:
+			show_connect_by_info(planstate, ancestors, es);
+			break;
 		case T_Group:
 			show_group_keys(castNode(GroupState, planstate), ancestors, es);
 			show_upper_qual(plan->qual, "Filter", planstate, ancestors, es);
@@ -2759,6 +2917,48 @@ show_grouping_set_keys(PlanState *planstate,
 }
 
 /*
+ * Show the conditions and sort keys of a ConnectBy node.
+ */
+static void
+show_connect_by_info(PlanState *planstate, List *ancestors, ExplainState *es)
+{
+	ConnectBy  *plan = (ConnectBy *) planstate->plan;
+	bool		useprefix = (es->rtable_size > 1 || es->verbose);
+	List	   *context;
+	List	   *keys = NIL;
+	int			i = 0;
+
+	show_upper_qual(plan->startWith, "Start With", planstate, ancestors, es);
+	show_upper_qual(plan->condition,
+					plan->nocycle ? "Connect By No Cycle" : "Connect By",
+					planstate, ancestors, es);
+
+	context = set_deparse_context_plan(es->deparse_cxt, planstate->plan,
+									   ancestors);
+	foreach_ptr(Node, expr, plan->buildKeys)
+		keys = lappend(keys, deparse_expression(expr, context, useprefix, false));
+	if (keys != NIL)
+		ExplainPropertyList("Hash Key", keys, es);
+
+	keys = NIL;
+	foreach_ptr(Node, expr, plan->siblingExprs)
+	{
+		StringInfoData buf;
+
+		initStringInfo(&buf);
+		appendStringInfoString(&buf,
+							   deparse_expression(expr, context, useprefix, true));
+		show_sortorder_options(&buf, expr, plan->siblingOperators[i],
+							   plan->siblingCollations[i],
+							   plan->siblingNullsFirst[i]);
+		keys = lappend(keys, buf.data);
+		i++;
+	}
+	if (keys != NIL)
+		ExplainPropertyList("Siblings Sort Key", keys, es);
+}
+
+/*
  * Show the grouping keys for a Group node.
  */
 static void
@@ -3131,13 +3331,12 @@ show_sort_info(SortState *sortstate, ExplainState *es)
 	}
 
 	/*
-	 * You might think we should just skip this stanza entirely when
-	 * es->hide_workers is true, but then we'd get no sort-method output at
-	 * all.  We have to make it look like worker 0's data is top-level data.
-	 * This is easily done by just skipping the OpenWorker/CloseWorker calls.
-	 * Currently, we don't worry about the possibility that there are multiple
-	 * workers in such a case; if there are, duplicate output fields will be
-	 * emitted.
+	 * It might seem better to skip this stanza entirely when es->hide_workers
+	 * is true, but then we'd get no sort-method output at all.  We have to
+	 * make it look like worker 0's data is top-level data. This is easily
+	 * done by just skipping the OpenWorker/CloseWorker calls. Currently, we
+	 * don't worry about the possibility that there are multiple workers in
+	 * such a case; if there are, duplicate output fields will be emitted.
 	 */
 	if (sortstate->shared_info != NULL)
 	{
@@ -4648,9 +4847,15 @@ ExplainTargetRel(Plan *plan, Index rti, ExplainState *es)
 						FuncExpr   *funcexpr = (FuncExpr *) rtfunc->funcexpr;
 						Oid			funcid = funcexpr->funcid;
 
-						objectname = get_func_name(funcid);
-						if (es->verbose)
-							namespace = get_namespace_name_or_temp(get_func_namespace(funcid));
+						if (FUNC_EXPR_FROM_PG_PROC(funcexpr->function_from))
+						{
+							objectname = get_func_name(funcid);
+							if (es->verbose)
+								namespace =
+									get_namespace_name(get_func_namespace(funcid));
+						}
+						else
+							objectname = get_internal_function_name(funcexpr);
 					}
 				}
 				objecttag = "Function Name";
@@ -4946,7 +5151,8 @@ show_modifytable_info(ModifyTableState *mtstate, List *ancestors,
 			update_path = mtstate->mt_merge_updated;
 			delete_path = mtstate->mt_merge_deleted;
 			skipped_path = total - insert_path - update_path - delete_path;
-			Assert(skipped_path >= 0);
+			if (compatible_db != ORA_PARSER)
+				Assert(skipped_path >= 0);
 
 			if (es->format == EXPLAIN_FORMAT_TEXT)
 			{
@@ -4961,7 +5167,10 @@ show_modifytable_info(ModifyTableState *mtstate, List *ancestors,
 					if (delete_path > 0)
 						appendStringInfo(es->str, " deleted=%.0f", delete_path);
 					if (skipped_path > 0)
-						appendStringInfo(es->str, " skipped=%.0f", skipped_path);
+					{
+						if (compatible_db != ORA_PARSER)
+							appendStringInfo(es->str, " skipped=%.0f", skipped_path);
+					}
 					appendStringInfoChar(es->str, '\n');
 				}
 			}
@@ -4970,7 +5179,8 @@ show_modifytable_info(ModifyTableState *mtstate, List *ancestors,
 				ExplainPropertyFloat("Tuples Inserted", NULL, insert_path, 0, es);
 				ExplainPropertyFloat("Tuples Updated", NULL, update_path, 0, es);
 				ExplainPropertyFloat("Tuples Deleted", NULL, delete_path, 0, es);
-				ExplainPropertyFloat("Tuples Skipped", NULL, skipped_path, 0, es);
+				if (compatible_db != ORA_PARSER)
+					ExplainPropertyFloat("Tuples Skipped", NULL, skipped_path, 0, es);
 			}
 		}
 	}

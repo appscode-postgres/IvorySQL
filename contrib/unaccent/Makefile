@@ -11,6 +11,7 @@ DATA_TSEARCH = unaccent.rules
 PGFILEDESC = "unaccent - text search dictionary that removes accents"
 
 REGRESS = unaccent
+ORA_REGRESS = unaccent
 
 ifdef USE_PGXS
 PG_CONFIG = pg_config

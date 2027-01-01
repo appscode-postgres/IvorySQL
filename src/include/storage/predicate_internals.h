@@ -6,6 +6,7 @@
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
+ * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * src/include/storage/predicate_internals.h
  *
@@ -196,7 +197,7 @@ typedef struct RWConflictData
 	dlist_node	inLink;			/* link for list of conflicts in to a sxact */
 	SERIALIZABLEXACT *sxactOut;
 	SERIALIZABLEXACT *sxactIn;
-} RWConflictData;
+}			RWConflictData;
 
 typedef struct RWConflictData *RWConflict;
 

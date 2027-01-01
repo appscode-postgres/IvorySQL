@@ -33,6 +33,8 @@ extern void transformRuleStmt(RuleStmt *stmt, const char *queryString,
 extern List *transformCreateSchemaStmtElements(ParseState *pstate,
 											   List *schemaElts,
 											   const char *schemaName);
+extern Const *transformPartitionKeyValue(ParseState *pstate, Relation parent,
+										 int keyno, Node *val);
 extern PartitionBoundSpec *transformPartitionBound(ParseState *pstate, Relation parent,
 												   PartitionBoundSpec *spec);
 extern List *expandTableLikeClause(RangeVar *heapRel,
