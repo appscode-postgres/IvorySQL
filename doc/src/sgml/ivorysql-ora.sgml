@@ -2220,6 +2220,13 @@ UPDATE orders o SET o.buyer.home.city = 'Bonn' WHERE o.buyer.name = 'Ann';
   </para>
 
   <para>
+   In PL/iSQL, variables, parameters, results and elements of records and
+   collections can have a <type>REF</type> type, too.  An expression in a query
+   gets the object, for instance <literal>SELECT DEREF(r) INTO p FROM
+   dual</literal>.
+  </para>
+
+  <para>
    In PL/iSQL, a query with one column of an object type stores the object in the
    variable as a whole.  This holds for <literal>SELECT INTO</literal>,
    <literal>FETCH</literal>, <literal>RETURNING</literal>, <command>EXECUTE

@@ -1986,7 +1986,8 @@ FigureColnameInternal(Node *node, char **name)
 											 name);
 			if (strength <= 1)
 			{
-				if (((TypeCast *) node)->typeName != NULL)
+				if (((TypeCast *) node)->typeName != NULL &&
+					((TypeCast *) node)->typeName->names != NIL)
 				{
 					*name = strVal(llast(((TypeCast *) node)->typeName->names));
 					return 1;

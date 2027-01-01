@@ -332,7 +332,40 @@ SELECT VALUE(p).name AS name FROM orf_people p WHERE id = 3;
 (1 row)
 
 RESET search_path;
+-- the same expression with other settings, and when the table has changed
+CREATE FUNCTION orf_settings RETURN pg_catalog.text AUTHID CURRENT_USER IS
+  r REF orf_person;
+  s pg_catalog.text;
+BEGIN
+  SELECT REF(p) INTO r FROM orf_people p WHERE id = 1;
+  FOR i IN 1 .. 4 LOOP
+    CASE i
+      WHEN 2 THEN PERFORM pg_catalog.set_config('search_path', 'orf_names, pg_catalog, public', false);
+      WHEN 3 THEN UPDATE public.orf_people SET name = 'changed' WHERE id = 1;
+      WHEN 4 THEN PERFORM pg_catalog.set_config('role', 'regress_orf_user', false);
+      ELSE NULL;
+    END CASE;
+    s := s || ' ' || DEREF(r).name;
+  END LOOP;
+  RETURN s;
+END;
+/
+BEGIN;
+SELECT orf_settings() FROM dual;
+        orf_settings        
+----------------------------
+  root root changed changed
+(1 row)
+
+ROLLBACK;
 REVOKE SELECT ON orf_people FROM regress_orf_user, regress_orf_owner;
+-- now the last step isn't allowed
+\set VERBOSITY terse
+SELECT orf_settings() FROM dual;
+ERROR:  permission denied for table orf_people
+\set VERBOSITY default
+RESET search_path;
+DROP FUNCTION orf_settings;
 DROP OPERATOR orf_names.= (rowid, rowid);
 DROP FUNCTION orf_names.same_row, orf_names.make_stored_rowid;
 DROP SCHEMA orf_names;

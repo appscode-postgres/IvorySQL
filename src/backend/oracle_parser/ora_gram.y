@@ -5657,27 +5657,6 @@ columnDef:	ColId Typename opt_column_storage opt_column_compression create_gener
 					n->location = @1;
 					$$ = (Node *) n;
 				}
-			| ColId REF_LA RefTypeName opt_column_storage opt_column_compression create_generic_options ColQualList column_invisible
-				{
-					ColumnDef *n = makeNode(ColumnDef);
-					TypeName *t = makeNode(TypeName);
-
-					t->refTypeName = makeTypeNameFromNameList($3);
-					t->typemod = -1;
-					t->location = @2;
-					n->colname = $1;
-					n->typeName = t;
-					n->storage_name = $4;
-					n->compression = $5;
-					n->is_local = true;
-					n->collOid = InvalidOid;
-					n->fdwoptions = $6;
-					SplitColQualList($7, n->colname, &n->constraints, &n->collClause,
-									 yyscanner);
-					n->is_invisible = $8;
-					n->location = @1;
-					$$ = (Node *) n;
-				}
 		;
 
 columnOptions:	ColId ColQualList column_invisible
@@ -19144,21 +19123,6 @@ ObjectTypeElement:
 					n->location = @1;
 					$$ = (Node *) n;
 				}
-			| ColId REF_LA RefTypeName
-				{
-					ColumnDef *n = makeNode(ColumnDef);
-					TypeName *t = makeNode(TypeName);
-
-					n->colname = $1;
-					t->refTypeName = makeTypeNameFromNameList($3);
-					t->typemod = -1;
-					t->location = @2;
-					n->typeName = t;
-					n->is_local = true;
-					n->collOid = InvalidOid;
-					n->location = @1;
-					$$ = (Node *) n;
-				}
 			| ObjectTypeMethod				{ $$ = $1; }
 		;
 
@@ -19651,6 +19615,14 @@ SimpleTypename:
 			| OracleCharacter						{ $$ = $1; }
 			| Datetime								{ $$ = $1; }
 			| LongTypename 							{ $$ = $1; }
+			| REF_LA RefTypeName
+				{
+					$$ = makeNode(TypeName);
+					$$->refTypeName = makeTypeNameFromNameList($2);
+					$$->refTypeName->location = @2;
+					$$->typemod = -1;
+					$$->location = @1;
+				}
 //			| ConstDatetime							{ $$ = $1; }
 			| ConstInterval opt_interval_type
 				{
