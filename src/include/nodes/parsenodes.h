@@ -4319,6 +4319,15 @@ typedef enum ViewCheckOption
 								 * in ViewStmt.withCheckOption */
 } ViewCheckOption;
 
+/* subquery as the target of INSERT, UPDATE or DELETE, as in Oracle */
+typedef struct OraInlineView
+{
+	NodeTag		type;
+	Node	   *query;			/* the SELECT query (as a raw parse tree) */
+	ViewCheckOption option;		/* also READ_ONLY_OPTION */
+	ParseLoc	location;
+} OraInlineView;
+
 typedef struct ViewStmt
 {
 	NodeTag		type;

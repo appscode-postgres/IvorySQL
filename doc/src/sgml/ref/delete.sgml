@@ -128,6 +128,9 @@ DELETE FROM [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ *
       from any tables inheriting from the named table.  Optionally,
       <literal>*</literal> can be specified after the table name to explicitly
       indicate that descendant tables are included.
+      In Oracle mode, this can also be a subquery in
+      parentheses, see <xref linkend="sql-update-inline-view"/>.
+      <literal>FROM</literal> is optional in Oracle mode.
      </para>
     </listitem>
    </varlistentry>

@@ -65,6 +65,7 @@
 #include "parser/parse_collate.h"
 #include "parser/parse_expr.h"
 #include "parser/parse_func.h"
+#include "parser/parse_ora_view.h"
 #include "parser/parse_type.h"
 #include "parser/parse_package.h"
 #include "pgstat.h"
@@ -1404,6 +1405,7 @@ interpret_AS_clause(Oid languageOid, const char *languageName,
 							errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 							errmsg("%s is not yet supported in unquoted SQL function body",
 								   GetCommandTagName(CreateCommandTag(q->utilityStmt))));
+				OraRejectInlineCheckOption((Node *) q);
 				transformed_stmts = lappend(transformed_stmts, q);
 				free_parsestate(pstate);
 			}
@@ -1423,6 +1425,7 @@ interpret_AS_clause(Oid languageOid, const char *languageName,
 						errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 						errmsg("%s is not yet supported in unquoted SQL function body",
 							   GetCommandTagName(CreateCommandTag(q->utilityStmt))));
+			OraRejectInlineCheckOption((Node *) q);
 			free_parsestate(pstate);
 
 			*sql_body_out = (Node *) q;

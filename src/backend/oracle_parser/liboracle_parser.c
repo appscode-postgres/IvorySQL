@@ -469,7 +469,9 @@ insert_target_token(ora_base_yy_extra_type *yyextra, int token, YYSTYPE *lvalp)
 		case ORA_INSERT_TARGET_NONE:
 			break;
 		case ORA_INSERT_TARGET_NAME:
-			yyextra->insert_target_state = ORA_INSERT_TARGET_AFTER_NAME;
+			/* a parenthesis starts an inline view, see insert_target */
+			yyextra->insert_target_state = token == '(' ?
+				ORA_INSERT_TARGET_NONE : ORA_INSERT_TARGET_AFTER_NAME;
 			break;
 		case ORA_INSERT_TARGET_AFTER_NAME:
 			if (token == '.')

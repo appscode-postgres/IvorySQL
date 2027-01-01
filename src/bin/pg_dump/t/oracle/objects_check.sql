@@ -48,6 +48,7 @@ SELECT * FROM top2;
 SELECT * FROM dates ORDER BY id;
 SELECT * FROM decoded ORDER BY id;
 SELECT * FROM conv_v ORDER BY id;
+INSERT INTO conv_log VALUES (2), (3);
 INSERT INTO conv (id, s) VALUES (3, NULL);
 SELECT id, s, c, LENGTH(g) FROM conv ORDER BY id;
 SELECT * FROM mv ORDER BY id;

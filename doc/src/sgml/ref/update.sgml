@@ -131,6 +131,8 @@ UPDATE [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ * ]
       specified, matching rows are also updated in any tables inheriting from
       the named table.  Optionally, <literal>*</literal> can be specified after the
       table name to explicitly indicate that descendant tables are included.
+      In Oracle mode, this can also be a subquery in
+      parentheses, see <xref linkend="sql-update-inline-view"/>.
      </para>
     </listitem>
    </varlistentry>
@@ -628,6 +630,45 @@ UPDATE work_item SET status = 'failed'
    final <command>UPDATE</command> without <literal>SKIP LOCKED</literal>
    or <literal>LIMIT</literal> will be needed to ensure that no matching
    rows were overlooked.
+  </para>
+ </refsect1>
+
+ <refsect1 id="sql-update-inline-view">
+  <title>Inline Views</title>
+
+  <para>
+   In Oracle mode, the target of <command>UPDATE</command>,
+   <command>DELETE</command> and <command>INSERT</command> can be a subquery
+   in parentheses, optionally followed by an alias:
+<programlisting>
+UPDATE (SELECT id, salary s FROM employees WHERE dept = 10) SET s = s * 1.1 WHERE id = 7;
+DELETE (SELECT * FROM employees WHERE dept = 10) e WHERE e.salary &lt; 100;
+INSERT INTO (SELECT id, dept FROM employees WHERE dept = 10 WITH CHECK OPTION) VALUES (8, 10);
+</programlisting>
+   The rest of the command sees the columns of the subquery, and the
+   <literal>ROWID</literal> of the table, also if the subquery does not select
+   it.  What can be changed is the same as for an automatically updatable view
+   (see <xref linkend="sql-createview-updatable-views"/>): the subquery has to
+   select from a single table, view or other inline view of this kind, without
+   <literal>DISTINCT</literal>, <literal>GROUP BY</literal>,
+   <literal>ROWNUM</literal> and so on.  Otherwise the error is
+   <literal>ORA-01732</literal>, or <literal>ORA-01779</literal> or
+   <literal>ORA-01752</literal> for a join; <productname>Oracle</productname>
+   can change the key-preserved table of a join, which is not supported here.
+   A column that is an expression cannot be set
+   (<literal>ORA-01733</literal>).
+  </para>
+
+  <para>
+   The user needs the right to read the columns in the subquery, in addition to
+   the right to change the table.  <literal>WITH CHECK OPTION</literal> at the
+   end of the subquery rejects rows that it would not return, and <literal>WITH
+   READ ONLY</literal> rejects the command.  If the command is part of a rule or
+   of a <acronym>SQL</acronym> function with a body that is not a string, the
+   equivalent command on the table is stored; <literal>WITH CHECK
+   OPTION</literal> is not supported there.  <literal>ON CONFLICT</literal>,
+   <literal>WHERE CURRENT OF</literal> and a multitable
+   <command>INSERT</command> cannot be used with an inline view.
   </para>
  </refsect1>
 
