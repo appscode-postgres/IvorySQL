@@ -973,7 +973,10 @@ CopyFrom(CopyFromState cstate)
 			cstate->rel->rd_newRelfilelocatorSubid != GetCurrentSubTransactionId())
 			ereport(ERROR,
 					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-					 errmsg("cannot perform COPY FREEZE because the table was not created or truncated in the current subtransaction")));
+					 errmsg("cannot perform COPY FREEZE because the table was not created or truncated in the current subtransaction"),
+					 InStatementLevel() ?
+					 errhint("Each statement has its own subtransaction.  Turn off \"%s\" before the transaction.",
+							 "ivorysql.statement_rollback") : 0));
 
 		ti_options |= TABLE_INSERT_FROZEN;
 	}

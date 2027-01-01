@@ -920,7 +920,8 @@ COMMIT;                               -- there are two rows
       Some things are not possible with a table or type that an earlier statement
       of the same transaction has created, as after a savepoint:
       <literal>COPY ... (FREEZE)</literal>, <literal>EXCHANGE PARTITION</literal>,
-      and using a value that was added to an enum type.
+      and using a value that was added to an enum type.  Commit the transaction
+      before that, or turn the setting off before the transaction begins.
      </para>
     </listitem>
     <listitem>

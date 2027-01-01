@@ -524,6 +524,7 @@ extern bool IsSubTransaction(void);
 extern bool IsInnerSubTransaction(void);
 extern void StatementStarts(void);
 extern void FinishStatement(void);
+extern bool InStatementLevel(void);
 extern void StatementSetsSavepoint(const char *name, bool in_query);
 extern void StatementRollsBackTo(const char *name);
 extern Size EstimateTransactionStateSpace(void);

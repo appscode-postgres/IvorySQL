@@ -687,6 +687,7 @@ undo_block(PLiSQL_execstate *estate, PLiSQL_subxact *block)
 void
 plisql_abort_savepoints(PLiSQL_execstate *caller, int chain_level)
 {
+	MemoryContext context;
 	MemoryContext oldcontext;
 	ErrorData  *edata;
 	PLiSQL_subxact *s;
@@ -697,8 +698,13 @@ plisql_abort_savepoints(PLiSQL_execstate *caller, int chain_level)
 		(caller != NULL && caller->chain_level == chain_level))
 		return;
 
-	/* The abort could need the error stack */
-	oldcontext = MemoryContextSwitchTo(TopTransactionContext);
+	/*
+	 * The abort could need the error stack.  FreeErrorData() doesn't free all
+	 * of the copy, so that gets its own context.
+	 */
+	context = AllocSetContextCreate(TopTransactionContext, "PL/iSQL error",
+									ALLOCSET_SMALL_SIZES);
+	oldcontext = MemoryContextSwitchTo(context);
 	edata = CopyErrorData();
 	FlushErrorState();
 
@@ -728,8 +734,8 @@ plisql_abort_savepoints(PLiSQL_execstate *caller, int chain_level)
 	{
 	}
 	PG_END_TRY();
-	FreeErrorData(edata);
 	MemoryContextSwitchTo(oldcontext);
+	MemoryContextDelete(context);
 }
 
 /*
