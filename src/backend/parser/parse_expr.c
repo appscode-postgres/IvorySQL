@@ -6176,19 +6176,41 @@ transformJsonFuncExpr(ParseState *pstate, JsonFuncExpr *func)
 	JsonFormatType default_format;
 
 	/*
-	 * The value of JSON_QUERY is converted with the input function of its type,
-	 * and for a BLOB that would be the one of bytea, where a backslash has a
-	 * meaning.  A column of JSON_TABLE has to stay a JsonExpr.
+	 * The value is converted with the input function of its type, and for a
+	 * BLOB or RAW that would be the one of bytea, where a backslash has a
+	 * meaning.  JSON_QUERY can convert a CLOB instead.  But a column of
+	 * JSON_TABLE has to stay a JsonExpr.
 	 */
-	if (compatible_db == ORA_PARSER && func->op == JSON_QUERY_OP &&
-		func->column_name == NULL && func->output != NULL &&
+	if (compatible_db == ORA_PARSER && func->output != NULL &&
 		func->output->typeName != NULL &&
-		typenameTypeId(pstate, func->output->typeName) == BLOBOID)
+		(func->op == JSON_QUERY_OP || func->op == JSON_VALUE_OP))
 	{
-		func = copyObject(func);
-		func->output->typeName = makeTypeNameFromOid(CLOBOID, -1);
-		return ora_text_to_blob(pstate, transformJsonFuncExpr(pstate, func),
-								func->location);
+		Oid			typid = typenameTypeId(pstate, func->output->typeName);
+
+		if (func->op == JSON_QUERY_OP && func->column_name == NULL &&
+			typid == BLOBOID)
+		{
+			func = copyObject(func);
+			func->output->typeName = makeTypeNameFromOid(CLOBOID, -1);
+			return ora_text_to_blob(pstate, transformJsonFuncExpr(pstate, func),
+									func->location);
+		}
+		if (func->op == JSON_VALUE_OP && typid == BLOBOID)
+			ereport(ERROR,
+					(ora_errcode(-40449),
+					 errmsg("ORA-40449: invalid data type for return value"),
+					 parser_errposition(pstate, func->location)));
+		if (typid != BYTEAOID && getBaseType(typid) == BYTEAOID)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 func->column_name != NULL ?
+					 errmsg("a column of JSON_TABLE cannot have type %s",
+							format_type_be(typid)) :
+					 errmsg("%s cannot return type %s",
+							func->op == JSON_QUERY_OP ? "JSON_QUERY" : "JSON_VALUE",
+							format_type_be(typid)),
+					 errhint("Use a CLOB or VARCHAR2, and convert it."),
+					 parser_errposition(pstate, func->location)));
 	}
 
 	switch (func->op)

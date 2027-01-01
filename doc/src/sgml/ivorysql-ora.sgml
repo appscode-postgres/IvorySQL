@@ -1162,6 +1162,18 @@ ALTER TABLE docs ADD tsv tsvector
     <function>XMLSERIALIZE</function> accepts <literal>AS BLOB</literal>.  The
     <type>BLOB</type> has the text in UTF-8.  Without <literal>AS</literal>,
     <function>XMLSERIALIZE</function> returns a <type>CLOB</type>.
+    <function>JSON_VALUE</function> can't return a <type>BLOB</type>, which is
+    <literal>ORA-40449</literal>.
+   </para>
+
+   <para>
+    In earlier versions, such expressions were <type>text</type> or
+    <type>VARCHAR2</type>.  Existing views keep these types, also after a dump
+    and restore.  But <command>CREATE OR REPLACE VIEW</command> with the same
+    query fails then with <quote>cannot change data type of view
+    column</quote>.  Either drop the view and create it again, which also means
+    to grant the privileges on it again, or keep the old type with
+    <literal>CAST(... AS text)</literal>.
    </para>
 
    <para>
@@ -1220,6 +1232,24 @@ ALTER TABLE docs ADD tsv tsvector
       <type>CLOB</type> are not errors.  <function>NVL</function> of a string
       and a <type>CLOB</type> returns a <type>CLOB</type>, and not a
       <type>VARCHAR2</type>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <function>LISTAGG</function> accepts a <type>RAW</type>, which is
+      <literal>ORA-01465</literal> in <productname>Oracle</productname>.
+      <function>SUBSTR</function> of a <type>BLOB</type> returns bytes, and not
+      a <type>VARCHAR2</type>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <literal>RETURNING RAW</literal> of <function>JSON_VALUE</function> and
+      <function>JSON_QUERY</function>, and <type>RAW</type> and
+      <type>BLOB</type> columns of <literal>JSON_TABLE</literal>, are errors.
+      In <productname>Oracle</productname>, <function>JSON_QUERY</function> and
+      a <type>BLOB</type> column with <literal>FORMAT JSON</literal> return the
+      text of the JSON value.
      </para>
     </listitem>
    </itemizedlist>

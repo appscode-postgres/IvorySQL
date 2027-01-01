@@ -55,6 +55,21 @@ CREATE VIEW lob_types_view AS SELECT UPPER(c) AS a, c || v || 1 AS b, TRIM(c) AS
 \d+ lob_types_view
 SELECT * FROM lob_types_view;
 
+-- a view from before, when the types were text
+CREATE VIEW lob_types_before AS SELECT CAST(UPPER(c) AS text) AS a, v FROM lob_types;
+CREATE OR REPLACE VIEW lob_types_before AS SELECT UPPER(c) AS a, v FROM lob_types;
+CREATE OR REPLACE VIEW lob_types_before AS SELECT CAST(UPPER(c) AS text) AS a, v AS v FROM lob_types;
+DROP VIEW lob_types_before;
+-- the definition of such a view, as an old dump has it, still makes the old types
+CREATE VIEW lob_types_before AS
+ SELECT upper((c)::text) AS a, ((c)::text || 'x'::text) AS b, substr((c)::text, 1, 2) AS d,
+    "trim"((c)::varchar2) AS e, concat((c)::varchar2, 'x'::varchar2) AS f FROM lob_types;
+\d lob_types_before
+DROP VIEW lob_types_before;
+CREATE VIEW lob_types_before AS SELECT UPPER(c) AS a, v FROM lob_types;
+\d lob_types_before
+DROP VIEW lob_types_before;
+
 -- an index that was made before, without the cast, is still used
 SET ivorysql.compatible_mode = pg;
 CREATE INDEX lob_types_old ON lob_types (upper(c));
@@ -73,6 +88,31 @@ SELECT UTL_RAW.CAST_TO_VARCHAR2(JSON_SERIALIZE('{"a":"\\x41\n"}' RETURNING BLOB)
 	UTL_RAW.CAST_TO_VARCHAR2(JSON_QUERY('{"a":"\\x41\n"}', '$' RETURNING BLOB)) AS b,
 	UTL_RAW.CAST_TO_VARCHAR2(JSON_QUERY('"\\x41"', '$' RETURNING BLOB)) AS c,
 	JSON_QUERY('{"a":1}', '$.b' RETURNING BLOB) IS NULL AS d;
+-- a backslash, quotes and letters outside of ASCII stay what they are
+CREATE FUNCTION blob_text(b blob) RETURN varchar2 IS
+BEGIN
+	RETURN convert_from(b::bytea, 'UTF8');
+END;
+/
+SELECT blob_text(JSON_OBJECT('k' VALUE 'a\x41"' || unistr('\00e4') RETURNING BLOB)) =
+		JSON_OBJECT('k' VALUE 'a\x41"' || unistr('\00e4') RETURNING CLOB) AS a,
+	blob_text(JSON_ARRAY('a\x41"' || unistr('\00e4') RETURNING BLOB)) =
+		JSON_ARRAY('a\x41"' || unistr('\00e4') RETURNING CLOB) AS b,
+	blob_text(JSON_SERIALIZE('{"k":"\\x41\"\u00e4"}' RETURNING BLOB)) =
+		JSON_SERIALIZE('{"k":"\\x41\"\u00e4"}' RETURNING CLOB) AS c,
+	blob_text(JSON_QUERY('{"k":"\\x41\"\u00e4"}', '$' RETURNING BLOB)) =
+		JSON_QUERY('{"k":"\\x41\"\u00e4"}', '$' RETURNING CLOB) AS d FROM dual;
+SELECT blob_text(JSON_ARRAYAGG(x RETURNING BLOB)) AS a, blob_text(JSON_OBJECTAGG(x VALUE x RETURNING BLOB)) AS b
+FROM (SELECT '\x41"' AS x FROM dual);
+DROP FUNCTION blob_text(blob);
+SELECT JSON_QUERY('{"a":"\\x41"}', '$.a' RETURNING BLOB) AS a FROM dual;
+-- these would take the string for the text format of bytea
+SELECT JSON_VALUE('{"a":"\\x41"}', '$.a' RETURNING BLOB) FROM dual;
+SELECT JSON_VALUE('{"a":"\\x41"}', '$.a' RETURNING RAW) FROM dual;
+SELECT JSON_QUERY('{"a":"\\x41"}', '$.a' RETURNING RAW(20)) FROM dual;
+SELECT * FROM JSON_TABLE('{"a":"\\x41"}', '$' COLUMNS (a BLOB PATH '$.a')) jt;
+SELECT * FROM JSON_TABLE('{"a":"\\x41"}', '$' COLUMNS (a BLOB FORMAT JSON PATH '$.a')) jt;
+SELECT * FROM JSON_TABLE('{"a":"\\x41"}', '$' COLUMNS (a CLOB PATH '$.a')) jt;
 CREATE VIEW lob_types_xml AS
 SELECT XMLSERIALIZE(CONTENT XMLTYPE('<a>x</a>')) AS a, XMLSERIALIZE(CONTENT XMLTYPE('<a>x</a>') AS BLOB) AS b,
 	XMLSERIALIZE(DOCUMENT XMLTYPE('<a>x</a>') AS VARCHAR2(20)) AS c;

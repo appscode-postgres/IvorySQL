@@ -182,6 +182,36 @@ SELECT * FROM lob_types_view;
  ABC | abcghi1 | abc
 (1 row)
 
+-- a view from before, when the types were text
+CREATE VIEW lob_types_before AS SELECT CAST(UPPER(c) AS text) AS a, v FROM lob_types;
+CREATE OR REPLACE VIEW lob_types_before AS SELECT UPPER(c) AS a, v FROM lob_types;
+ERROR:  cannot change data type of view column "a" from text to clob
+CREATE OR REPLACE VIEW lob_types_before AS SELECT CAST(UPPER(c) AS text) AS a, v AS v FROM lob_types;
+DROP VIEW lob_types_before;
+-- the definition of such a view, as an old dump has it, still makes the old types
+CREATE VIEW lob_types_before AS
+ SELECT upper((c)::text) AS a, ((c)::text || 'x'::text) AS b, substr((c)::text, 1, 2) AS d,
+    "trim"((c)::varchar2) AS e, concat((c)::varchar2, 'x'::varchar2) AS f FROM lob_types;
+\d lob_types_before
+           View "public.lob_types_before"
+ Column |   Type   | Collation | Nullable | Default 
+--------+----------+-----------+----------+---------
+ a      | text     |           |          | 
+ b      | text     |           |          | 
+ d      | text     |           |          | 
+ e      | varchar2 |           |          | 
+ f      | varchar2 |           |          | 
+
+DROP VIEW lob_types_before;
+CREATE VIEW lob_types_before AS SELECT UPPER(c) AS a, v FROM lob_types;
+\d lob_types_before
+             View "public.lob_types_before"
+ Column |     Type     | Collation | Nullable | Default 
+--------+--------------+-----------+----------+---------
+ a      | clob         |           |          | 
+ v      | varchar2(20) |           |          | 
+
+DROP VIEW lob_types_before;
 -- an index that was made before, without the cast, is still used
 SET ivorysql.compatible_mode = pg;
 CREATE INDEX lob_types_old ON lob_types (upper(c));
@@ -224,6 +254,69 @@ SELECT UTL_RAW.CAST_TO_VARCHAR2(JSON_SERIALIZE('{"a":"\\x41\n"}' RETURNING BLOB)
         a        |        b         |    c    | d 
 -----------------+------------------+---------+---
  {"a":"\\x41\n"} | {"a": "\\x41\n"} | "\\x41" | t
+(1 row)
+
+-- a backslash, quotes and letters outside of ASCII stay what they are
+CREATE FUNCTION blob_text(b blob) RETURN varchar2 IS
+BEGIN
+	RETURN convert_from(b::bytea, 'UTF8');
+END;
+/
+SELECT blob_text(JSON_OBJECT('k' VALUE 'a\x41"' || unistr('\00e4') RETURNING BLOB)) =
+		JSON_OBJECT('k' VALUE 'a\x41"' || unistr('\00e4') RETURNING CLOB) AS a,
+	blob_text(JSON_ARRAY('a\x41"' || unistr('\00e4') RETURNING BLOB)) =
+		JSON_ARRAY('a\x41"' || unistr('\00e4') RETURNING CLOB) AS b,
+	blob_text(JSON_SERIALIZE('{"k":"\\x41\"\u00e4"}' RETURNING BLOB)) =
+		JSON_SERIALIZE('{"k":"\\x41\"\u00e4"}' RETURNING CLOB) AS c,
+	blob_text(JSON_QUERY('{"k":"\\x41\"\u00e4"}', '$' RETURNING BLOB)) =
+		JSON_QUERY('{"k":"\\x41\"\u00e4"}', '$' RETURNING CLOB) AS d FROM dual;
+ a | b | c | d 
+---+---+---+---
+ t | t | t | t
+(1 row)
+
+SELECT blob_text(JSON_ARRAYAGG(x RETURNING BLOB)) AS a, blob_text(JSON_OBJECTAGG(x VALUE x RETURNING BLOB)) AS b
+FROM (SELECT '\x41"' AS x FROM dual);
+      a      |             b             
+-------------+---------------------------
+ ["\\x41\""] | { "\\x41\"" : "\\x41\"" }
+(1 row)
+
+DROP FUNCTION blob_text(blob);
+SELECT JSON_QUERY('{"a":"\\x41"}', '$.a' RETURNING BLOB) AS a FROM dual;
+        a         
+------------------
+ \x225c5c78343122
+(1 row)
+
+-- these would take the string for the text format of bytea
+SELECT JSON_VALUE('{"a":"\\x41"}', '$.a' RETURNING BLOB) FROM dual;
+ERROR:  ORA-40449: invalid data type for return value
+LINE 1: SELECT JSON_VALUE('{"a":"\\x41"}', '$.a' RETURNING BLOB) FRO...
+               ^
+SELECT JSON_VALUE('{"a":"\\x41"}', '$.a' RETURNING RAW) FROM dual;
+ERROR:  JSON_VALUE cannot return type raw
+LINE 1: SELECT JSON_VALUE('{"a":"\\x41"}', '$.a' RETURNING RAW) FROM...
+               ^
+HINT:  Use a CLOB or VARCHAR2, and convert it.
+SELECT JSON_QUERY('{"a":"\\x41"}', '$.a' RETURNING RAW(20)) FROM dual;
+ERROR:  JSON_QUERY cannot return type raw
+LINE 1: SELECT JSON_QUERY('{"a":"\\x41"}', '$.a' RETURNING RAW(20)) ...
+               ^
+HINT:  Use a CLOB or VARCHAR2, and convert it.
+SELECT * FROM JSON_TABLE('{"a":"\\x41"}', '$' COLUMNS (a BLOB PATH '$.a')) jt;
+ERROR:  ORA-40449: invalid data type for return value
+LINE 1: ...T * FROM JSON_TABLE('{"a":"\\x41"}', '$' COLUMNS (a BLOB PAT...
+                                                             ^
+SELECT * FROM JSON_TABLE('{"a":"\\x41"}', '$' COLUMNS (a BLOB FORMAT JSON PATH '$.a')) jt;
+ERROR:  a column of JSON_TABLE cannot have type blob
+LINE 1: ...T * FROM JSON_TABLE('{"a":"\\x41"}', '$' COLUMNS (a BLOB FOR...
+                                                             ^
+HINT:  Use a CLOB or VARCHAR2, and convert it.
+SELECT * FROM JSON_TABLE('{"a":"\\x41"}', '$' COLUMNS (a CLOB PATH '$.a')) jt;
+  a   
+------
+ \x41
 (1 row)
 
 CREATE VIEW lob_types_xml AS
