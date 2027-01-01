@@ -163,7 +163,10 @@ static bool baseTempCreationPending = false;
 
 static Oid	namespaceUser = InvalidOid;
 
-/* The above four values are valid only if baseSearchPathValid */
+/* the routine schema (see below) that baseSearchPath was computed for */
+static Oid	namespaceRoutine = InvalidOid;
+
+/* The above five values are valid only if baseSearchPathValid */
 static bool baseSearchPathValid = true;
 
 /*
@@ -177,6 +180,8 @@ typedef struct SearchPathCacheKey
 {
 	const char *searchPath;
 	Oid			roleid;
+	Oid			routineNamespace;	/* or InvalidOid */
+	int			dialect;		/* compatible_db; decides about schema sys */
 } SearchPathCacheKey;
 
 typedef struct SearchPathCacheEntry
@@ -219,6 +224,27 @@ static SubTransactionId myTempNamespaceSubID = InvalidSubTransactionId;
  */
 char	   *namespace_search_path = NULL;
 
+/*
+ * Routine schemas.
+ *
+ * In a PL/iSQL routine with definer's rights, names are looked up in the
+ * schema of the routine, whatever search_path its caller has; see
+ * routineNamespacePath() and EnterRoutineSchema().  We do not change the GUC
+ * variable for that, because a change would have to be undone when the routine
+ * returns.  That would also confine any SET LOCAL in the body to the routine,
+ * and it cannot work across a COMMIT in a procedure.
+ *
+ * The schema only counts as long as search_path is the same as when the
+ * routine was entered.  If a new value is assigned, by a command in the body
+ * or by the SET clause of a function that it calls, then that value is meant
+ * literally.  To notice this, each value that is set gets a number, which the
+ * GUC machinery saves and restores along with the value.  Strings cannot be
+ * compared instead: setting the same value again has to count, too.
+ */
+static RoutineSchemaFrame *currentRoutineSchema = NULL;
+static uint64 currentSearchPathId = 0;
+static uint64 lastSearchPathId = 0;
+
 
 /* Local functions */
 static bool RelationIsVisibleExt(Oid relid, bool *is_missing);
@@ -235,6 +261,11 @@ static bool TSDictionaryIsVisibleExt(Oid dictId, bool *is_missing);
 static bool TSTemplateIsVisibleExt(Oid tmplId, bool *is_missing);
 static bool TSConfigIsVisibleExt(Oid cfgid, bool *is_missing);
 static void recomputeNamespacePath(void);
+static FuncCandidateList preferRoutineSchema(const char *funcname,
+											  FuncCandidateList candidates);
+static bool namespaceHasObject(Oid namespaceId, const char *name,
+							   ObjectType objtype);
+static bool number_search_path(void **extra);
 static void AccessTempTableNamespace(bool force);
 static void InitTempTableNamespace(void);
 static void RemoveTempRelations(Oid tempNamespaceId);
@@ -270,6 +301,8 @@ spcachekey_hash(SearchPathCacheKey key)
 
 	hs.accum = key.roleid;
 	fasthash_combine(&hs);
+	hs.accum = ((uint64) key.routineNamespace << 32) | (uint32) key.dialect;
+	fasthash_combine(&hs);
 
 	/*
 	 * Combine search path into the hash and save the length for tweaking the
@@ -284,6 +317,8 @@ static inline bool
 spcachekey_equal(SearchPathCacheKey a, SearchPathCacheKey b)
 {
 	return a.roleid == b.roleid &&
+		a.routineNamespace == b.routineNamespace &&
+		a.dialect == b.dialect &&
 		strcmp(a.searchPath, b.searchPath) == 0;
 }
 
@@ -351,21 +386,23 @@ spcache_init(void)
  * present.
  */
 static SearchPathCacheEntry *
-spcache_lookup(const char *searchPath, Oid roleid)
+spcache_lookup(const char *searchPath, Oid roleid, Oid routineNamespace)
 {
+	SearchPathCacheKey cachekey = {
+		.searchPath = searchPath,
+		.roleid = roleid,
+		.routineNamespace = routineNamespace,
+		.dialect = compatible_db
+	};
+
 	if (LastSearchPathCacheEntry &&
-		LastSearchPathCacheEntry->key.roleid == roleid &&
-		strcmp(LastSearchPathCacheEntry->key.searchPath, searchPath) == 0)
+		spcachekey_equal(LastSearchPathCacheEntry->key, cachekey))
 	{
 		return LastSearchPathCacheEntry;
 	}
 	else
 	{
 		SearchPathCacheEntry *entry;
-		SearchPathCacheKey cachekey = {
-			.searchPath = searchPath,
-			.roleid = roleid
-		};
 
 		entry = nsphash_lookup(SearchPathCache, cachekey);
 		if (entry)
@@ -381,21 +418,23 @@ spcache_lookup(const char *searchPath, Oid roleid)
  * key. Caller must ensure that non-key contents are properly initialized.
  */
 static SearchPathCacheEntry *
-spcache_insert(const char *searchPath, Oid roleid)
+spcache_insert(const char *searchPath, Oid roleid, Oid routineNamespace)
 {
+	SearchPathCacheKey cachekey = {
+		.searchPath = searchPath,
+		.roleid = roleid,
+		.routineNamespace = routineNamespace,
+		.dialect = compatible_db
+	};
+
 	if (LastSearchPathCacheEntry &&
-		LastSearchPathCacheEntry->key.roleid == roleid &&
-		strcmp(LastSearchPathCacheEntry->key.searchPath, searchPath) == 0)
+		spcachekey_equal(LastSearchPathCacheEntry->key, cachekey))
 	{
 		return LastSearchPathCacheEntry;
 	}
 	else
 	{
 		SearchPathCacheEntry *entry;
-		SearchPathCacheKey cachekey = {
-			.searchPath = searchPath,
-			.roleid = roleid
-		};
 
 		/*
 		 * searchPath is not saved in SearchPathCacheContext. First perform a
@@ -660,7 +699,8 @@ RangeVarGetRelidExtended(const RangeVar *relation, LOCKMODE lockmode,
 			ereport(elevel,
 					(errcode(ERRCODE_UNDEFINED_TABLE),
 					 errmsg("relation \"%s\" does not exist",
-							relation->relname)));
+							relation->relname),
+					 routine_schema_hint(relation->relname, OBJECT_TABLE)));
 	}
 	return relId;
 }
@@ -901,21 +941,38 @@ RangeVarAdjustRelationPersistence(RangeVar *newRelation, Oid nspid)
 }
 
 /*
- * SynonymHidesTempObject
+ * SynonymHidesObject
  *		Does a synonym take precedence over an object in this schema?
  *
- * Synonyms are tried after all schemas in the search path.  But pg_temp at the
- * end of search_path means that temporary objects come last, so that nobody
- * can use one to replace an object that a security definer function refers to.
- * That has to include the objects that it refers to by a synonym.
+ * Synonyms are tried after all schemas in the search path, with two exceptions.
+ *
+ * In a routine that uses its own schema, a synonym in there is as good as an
+ * object.  An object that somebody puts into the schema public, for whatever
+ * reason, must not replace it.
+ *
+ * pg_temp at the end of search_path means that temporary objects come last, so
+ * that nobody can use one to replace an object that a security definer function
+ * refers to.  That has to include the objects that it refers to by a synonym.
  */
 static bool
-SynonymHidesTempObject(const char *name, Oid namespaceId)
+SynonymHidesObject(const char *name, Oid namespaceId)
 {
-	return compatible_db == ORA_PARSER &&
-		namespaceId == myTempNamespace &&
-		namespaceId == llast_oid(activeSearchPath) &&
-		SynonymExists(name);
+	Oid			routineNamespace;
+
+	if (compatible_db != ORA_PARSER)
+		return false;
+
+	if (namespaceId == myTempNamespace &&
+		namespaceId == llast_oid(activeSearchPath))
+		return SynonymExists(name);
+
+	routineNamespace = GetRoutineSchema();
+	return OidIsValid(routineNamespace) &&
+		namespaceId != routineNamespace &&
+		namespaceId != PG_CATALOG_NAMESPACE &&
+		namespaceId != PG_SYS_NAMESPACE &&
+		SearchSysCacheExists2(SYNONYMNAMENSP, CStringGetDatum(name),
+							  ObjectIdGetDatum(routineNamespace));
 }
 
 /*
@@ -937,7 +994,7 @@ RelnameGetRelid(const char *relname)
 
 		relid = get_relname_relid(relname, namespaceId);
 		if (OidIsValid(relid))
-			return SynonymHidesTempObject(relname, namespaceId) ?
+			return SynonymHidesObject(relname, namespaceId) ?
 				InvalidOid : relid;
 	}
 
@@ -970,7 +1027,8 @@ PkgnameGetPkgid(const char *pkgname)
 
 		pkgoid = get_package_pkgid(pkgname, namespaceId);
 		if (OidIsValid(pkgoid))
-			return pkgoid;
+			return SynonymHidesObject(pkgname, namespaceId) ?
+				InvalidOid : pkgoid;
 	}
 
 	/* Not found in path */
@@ -1194,7 +1252,7 @@ TypenameGetTypidExtended(const char *typname, bool temp_ok)
 								PointerGetDatum(typname),
 								ObjectIdGetDatum(namespaceId));
 		if (OidIsValid(typid))
-			return SynonymHidesTempObject(typname, namespaceId) ?
+			return SynonymHidesObject(typname, namespaceId) ?
 				InvalidOid : typid;
 	}
 
@@ -1906,7 +1964,57 @@ FuncnameGetCandidates(List *names, int nargs, List *argnames,
 
 	ReleaseSysCacheList(catlist);
 
+	if (!OidIsValid(namespaceId) && resultList != NULL &&
+		OidIsValid(GetRoutineSchema()))
+		resultList = preferRoutineSchema(funcname, resultList);
+
 	return resultList;
+}
+
+/*
+ * preferRoutineSchema
+ *		If the schema of the running routine has a function that could be
+ *		meant, or a synonym, forget those in the schemas after it.
+ *
+ * As in Oracle, a function in the schema hides those of the same name that are
+ * outside, even if the argument types of these are a better match.
+ */
+static FuncCandidateList
+preferRoutineSchema(const char *funcname, FuncCandidateList candidates)
+{
+	FuncCandidateList *link;
+	Oid			schema = GetRoutineSchema();
+	int			schemapos = 0;
+	bool		found = false;
+
+	foreach_oid(nsp, activeSearchPath)
+	{
+		if (nsp == schema)
+			break;
+		schemapos++;
+	}
+
+	for (FuncCandidateList cand = candidates; cand; cand = cand->next)
+	{
+		if (cand->pathpos == schemapos)
+			found = true;
+	}
+	if (!found &&
+		!(compatible_db == ORA_PARSER &&
+		  SearchSysCacheExists2(SYNONYMNAMENSP, CStringGetDatum(funcname),
+								ObjectIdGetDatum(schema))))
+		return candidates;
+
+	link = &candidates;
+	while (*link != NULL)
+	{
+		if ((*link)->pathpos > schemapos)
+			*link = (*link)->next;
+		else
+			link = &(*link)->next;
+	}
+
+	return candidates;
 }
 
 /*
@@ -3931,7 +4039,8 @@ get_namespace_oid(const char *nspname, bool missing_ok)
 	if (!OidIsValid(oid) && !missing_ok)
 		ereport(ERROR,
 				(errcode(ERRCODE_UNDEFINED_SCHEMA),
-				 errmsg("schema \"%s\" does not exist", nspname)));
+				 errmsg("schema \"%s\" does not exist", nspname),
+				 routine_schema_hint(nspname, OBJECT_PACKAGE)));
 
 	return oid;
 }
@@ -4352,19 +4461,19 @@ SearchPathMatchesCurrentEnvironment(SearchPathMatcher *path)
 		else
 			return false;
 	}
-	/* If path->addCatalog, next item should be pg_catalog. */
-	if (path->addCatalog)
+	/* If path->addSys, next item should be sys; see finalNamespacePath(). */
+	if (path->addSys)
 	{
-		if (lc && lfirst_oid(lc) == PG_CATALOG_NAMESPACE)
+		if (lc && lfirst_oid(lc) == PG_SYS_NAMESPACE)
 			lc = lnext(activeSearchPath, lc);
 		else
 			return false;
 	}
 
-	/* If path->addSys, next item should be sys. */
-	if (path->addSys)
+	/* If path->addCatalog, next item should be pg_catalog. */
+	if (path->addCatalog)
 	{
-		if (lc && lfirst_oid(lc) == PG_SYS_NAMESPACE)
+		if (lc && lfirst_oid(lc) == PG_CATALOG_NAMESPACE)
 			lc = lnext(activeSearchPath, lc);
 		else
 			return false;
@@ -4619,6 +4728,40 @@ preprocessNamespacePath(const char *searchPath, Oid roleid,
 }
 
 /*
+ * Get the list of namespace OIDs for a routine that uses its own schema.
+ *
+ * The caller of the routine must have no influence on it, because the routine
+ * can have more rights than the caller.  So search_path does not count at all.
+ * The schema public is included since extensions are usually there, and only
+ * its owner can create objects in it by default.  The temporary namespace must
+ * come last: the routine finds the temporary tables that it creates, but those
+ * of the caller cannot hide any permanent object.  It also must be mentioned,
+ * or finalNamespacePath() would put it first.
+ *
+ * As with search_path, public is left out without USAGE privilege.  But that
+ * is not checked for the schema of the routine.  The code of a package runs
+ * with the privileges of the caller, and ignoring the schema would silently
+ * make the names in it refer to something else.  The objects have privileges
+ * of their own.
+ */
+static List *
+routineNamespacePath(Oid routineNamespace, Oid roleid)
+{
+	List	   *oidlist = list_make1_oid(routineNamespace);
+	Oid			publicNamespace = get_namespace_oid("public", true);
+
+	if (OidIsValid(publicNamespace) &&
+		object_aclcheck(NamespaceRelationId, publicNamespace, roleid,
+						ACL_USAGE) == ACLCHECK_OK)
+		oidlist = lappend_oid(oidlist, publicNamespace);
+
+	if (OidIsValid(myTempNamespace))
+		oidlist = lappend_oid(oidlist, myTempNamespace);
+
+	return oidlist;
+}
+
+/*
  * Remove duplicates, run namespace search hooks, and prepend
  * implicitly-searched namespaces. Return newly-allocated list.
  *
@@ -4681,14 +4824,18 @@ finalNamespacePath(List *oidlist, Oid *firstNS)
  * it. The returned entry is valid only until the next call to this function.
  */
 static const SearchPathCacheEntry *
-cachedNamespacePath(const char *searchPath, Oid roleid)
+cachedNamespacePath(const char *searchPath, Oid roleid, Oid routineNamespace)
 {
 	MemoryContext oldcxt;
 	SearchPathCacheEntry *entry;
 
 	spcache_init();
 
-	entry = spcache_insert(searchPath, roleid);
+	/* In a routine that uses its own schema, search_path doesn't matter. */
+	if (OidIsValid(routineNamespace))
+		searchPath = "";
+
+	entry = spcache_insert(searchPath, roleid, routineNamespace);
 
 	/*
 	 * An OOM may have resulted in a cache entry with missing 'oidlist' or
@@ -4698,8 +4845,11 @@ cachedNamespacePath(const char *searchPath, Oid roleid)
 	if (entry->oidlist == NIL)
 	{
 		oldcxt = MemoryContextSwitchTo(SearchPathCacheContext);
-		entry->oidlist = preprocessNamespacePath(searchPath, roleid,
-												 &entry->temp_missing);
+		if (OidIsValid(routineNamespace))
+			entry->oidlist = routineNamespacePath(routineNamespace, roleid);
+		else
+			entry->oidlist = preprocessNamespacePath(searchPath, roleid,
+													 &entry->temp_missing);
 		MemoryContextSwitchTo(oldcxt);
 	}
 
@@ -4733,20 +4883,206 @@ cachedNamespacePath(const char *searchPath, Oid roleid)
 }
 
 /*
+ * GetRoutineSchema - get the schema of the running routine if names are looked
+ * up there instead of in search_path, or InvalidOid.
+ */
+Oid
+GetRoutineSchema(void)
+{
+	if (currentRoutineSchema != NULL &&
+		currentRoutineSchema->searchPathId == currentSearchPathId)
+		return currentRoutineSchema->namespaceId;
+	return InvalidOid;
+}
+
+/*
+ * EnterRoutineSchema - look up names in the given schema from now on.
+ *
+ * The frame belongs to the caller, who must undo this with
+ * LeaveRoutineSchema(), also after an error.  Until then, or until search_path
+ * is set to something else, the schema is used instead of those in search_path,
+ * also as the one where new objects are created by default.
+ * If it is InvalidOid, just search_path applies.
+ *
+ * This is cheap: the path is only computed when it is needed, and not again
+ * if the same schema is entered next time.
+ */
+void
+EnterRoutineSchema(RoutineSchemaFrame *frame, Oid namespaceId)
+{
+	frame->namespaceId = namespaceId;
+	frame->searchPathId = currentSearchPathId;
+	frame->previous = currentRoutineSchema;
+	currentRoutineSchema = frame;
+}
+
+/*
+ * LeaveRoutineSchema - undo EnterRoutineSchema().
+ */
+void
+LeaveRoutineSchema(RoutineSchemaFrame *frame)
+{
+	Assert(currentRoutineSchema == frame);
+	currentRoutineSchema = frame->previous;
+}
+
+/*
+ * routine_schema_hint - add a hint to an error about a name that was not found
+ * if the reason is that the running routine doesn't use search_path.
+ *
+ * Only the kinds of objects that routines usually refer to are supported.
+ * Nothing is added if the name is not found with search_path either.  That is
+ * examined with the privileges of the caller of the routine, so the hint tells
+ * nothing that the caller couldn't find out.
+ */
+int
+routine_schema_hint(const char *name, ObjectType objtype)
+{
+	List	   *path;
+	bool		found = false;
+
+	if (!OidIsValid(GetRoutineSchema()))
+		return 0;
+
+	/* The cache entry could go away while we look at the catalogs */
+	path = list_copy(cachedNamespacePath(namespace_search_path,
+										 GetOuterUserId(),
+										 InvalidOid)->finalPath);
+	foreach_oid(namespaceId, path)
+	{
+		if (!list_member_oid(activeSearchPath, namespaceId) &&
+			namespaceHasObject(namespaceId, name, objtype))
+		{
+			found = true;
+			break;
+		}
+	}
+	list_free(path);
+
+	if (!found)
+		return 0;
+	return errhint("Names in a routine that has the rights of its owner are looked up in the schema of the routine, not in \"search_path\". Qualify the name, create a synonym, or use AUTHID CURRENT_USER or SET search_path.");
+}
+
+/*
+ * Does the namespace have an object of this name, or a synonym?
+ */
+static bool
+namespaceHasObject(Oid namespaceId, const char *name, ObjectType objtype)
+{
+	CatCList   *catlist;
+	bool		found = false;
+
+	if (compatible_db == ORA_PARSER && objtype != OBJECT_OPERATOR &&
+		SearchSysCacheExists2(SYNONYMNAMENSP, CStringGetDatum(name),
+							  ObjectIdGetDatum(namespaceId)))
+		return true;
+
+	switch (objtype)
+	{
+		case OBJECT_TABLE:
+			return OidIsValid(get_relname_relid(name, namespaceId));
+
+		case OBJECT_TYPE:
+			return SearchSysCacheExists2(TYPENAMENSP, CStringGetDatum(name),
+										 ObjectIdGetDatum(namespaceId));
+
+		case OBJECT_PACKAGE:
+			return OidIsValid(get_package_pkgid(name, namespaceId));
+
+		case OBJECT_FUNCTION:
+			catlist = SearchSysCacheList1(PROCNAMEARGSNSP,
+										  CStringGetDatum(name));
+			for (int i = 0; i < catlist->n_members && !found; i++)
+			{
+				HeapTuple	tup = &catlist->members[i]->tuple;
+
+				found = ((Form_pg_proc) GETSTRUCT(tup))->pronamespace ==
+					namespaceId;
+			}
+			ReleaseSysCacheList(catlist);
+			return found;
+
+		case OBJECT_OPERATOR:
+			catlist = SearchSysCacheList1(OPERNAMENSP, CStringGetDatum(name));
+			for (int i = 0; i < catlist->n_members && !found; i++)
+			{
+				HeapTuple	tup = &catlist->members[i]->tuple;
+
+				found = ((Form_pg_operator) GETSTRUCT(tup))->oprnamespace ==
+					namespaceId;
+			}
+			ReleaseSysCacheList(catlist);
+			return found;
+
+		default:
+			elog(ERROR, "unsupported object type: %d", (int) objtype);
+	}
+
+	return false;				/* keep compiler quiet */
+}
+
+/*
+ * GetSearchPathId - get the number of the value that search_path has.
+ */
+uint64
+GetSearchPathId(void)
+{
+	return currentSearchPathId;
+}
+
+/*
+ * ReplaceSearchPathId - keep the routine schemas across a transaction end.
+ *
+ * COMMIT and ROLLBACK in a procedure can reset search_path to the value it had
+ * before the procedure was called.  For the routines that were entered with
+ * the value numbered oldId that is not a new setting.
+ */
+void
+ReplaceSearchPathId(uint64 oldId)
+{
+	for (RoutineSchemaFrame *frame = currentRoutineSchema;
+		 frame != NULL; frame = frame->previous)
+	{
+		if (frame->searchPathId == oldId)
+			frame->searchPathId = currentSearchPathId;
+	}
+}
+
+/*
+ * SetParallelRoutineSchema - set the routine schema in a parallel worker.
+ *
+ * The worker must have got the search_path of the leader before.
+ */
+void
+SetParallelRoutineSchema(Oid namespaceId)
+{
+	static RoutineSchemaFrame frame;
+
+	Assert(currentRoutineSchema == NULL);
+
+	if (OidIsValid(namespaceId))
+		EnterRoutineSchema(&frame, namespaceId);
+}
+
+/*
  * recomputeNamespacePath - recompute path derived variables if needed.
  */
 static void
 recomputeNamespacePath(void)
 {
 	Oid			roleid = GetUserId();
+	Oid			routineNamespace = GetRoutineSchema();
 	bool		pathChanged;
 	const SearchPathCacheEntry *entry;
 
 	/* Do nothing if path is already valid. */
-	if (baseSearchPathValid && namespaceUser == roleid)
+	if (baseSearchPathValid && namespaceUser == roleid &&
+		namespaceRoutine == routineNamespace)
 		return;
 
-	entry = cachedNamespacePath(namespace_search_path, roleid);
+	entry = cachedNamespacePath(namespace_search_path, roleid,
+								routineNamespace);
 
 	if (baseCreationNamespace == entry->firstNS &&
 		baseTempCreationPending == entry->temp_missing &&
@@ -4776,6 +5112,7 @@ recomputeNamespacePath(void)
 	/* Mark the path valid. */
 	baseSearchPathValid = true;
 	namespaceUser = roleid;
+	namespaceRoutine = routineNamespace;
 
 	/* And make it active. */
 	activeSearchPath = baseSearchPath;
@@ -5119,8 +5456,8 @@ check_search_path(char **newval, void **extra, GucSource source)
 
 		roleid = GetUserId();
 
-		if (spcache_lookup(searchPath, roleid) != NULL)
-			return true;
+		if (spcache_lookup(searchPath, roleid, InvalidOid) != NULL)
+			return number_search_path(extra);
 	}
 
 	/*
@@ -5143,8 +5480,23 @@ check_search_path(char **newval, void **extra, GucSource source)
 
 	/* OK to create empty cache entry */
 	if (use_cache)
-		(void) spcache_insert(searchPath, roleid);
+		(void) spcache_insert(searchPath, roleid, InvalidOid);
 
+	return number_search_path(extra);
+}
+
+/*
+ * Number a new value of search_path, for currentSearchPathId.
+ */
+static bool
+number_search_path(void **extra)
+{
+	uint64	   *id = guc_malloc(LOG, sizeof(uint64));
+
+	if (id == NULL)
+		return false;
+	*id = ++lastSearchPathId;
+	*extra = id;
 	return true;
 }
 
@@ -5165,6 +5517,10 @@ assign_search_path(const char *newval, void *extra)
 	 * recomputation may not be necessary.
 	 */
 	baseSearchPathValid = false;
+
+	/* There is no value if we are called because of ivorysql.compatible_mode */
+	if (extra != NULL)
+		currentSearchPathId = *(uint64 *) extra;
 }
 
 /*

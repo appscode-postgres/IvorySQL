@@ -15009,6 +15009,11 @@ dumpFunc(Archive *fout, const FuncInfo *finfo)
 
 	if (prosecdef[0] == 't')
 		appendPQExpBufferStr(q, " SECURITY DEFINER");
+	else if (strcmp(lanname, "plisql") == 0)
+	{
+		/* In Oracle mode, PL/iSQL routines have definer's rights by default */
+		appendPQExpBufferStr(q, " SECURITY INVOKER");
+	}
 
 	if (proleakproof[0] == 't')
 		appendPQExpBufferStr(q, " LEAKPROOF");

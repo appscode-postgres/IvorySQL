@@ -103,6 +103,11 @@ static PLiSQL_variable *plisql_build_package_local_variable(const char *refname,
 					bool add2namespace,
 					bool missing_ok);
 static int	append_package_schema(Oid namespaceId);
+static Oid	get_package_routine_schema(HeapTuple pkgTup);
+static PackageCacheItem *package_compile_in_schema(HeapTuple pkgTup,
+												   HeapTuple pkgbodyTup,
+												   PackageCacheItem *item,
+												   bool forValidator);
 static void package_test_compile(void *arg);
 static void package_body_test_compile(void *arg);
 static void plisql_push_compile_global_proper(void);
@@ -987,13 +992,76 @@ remember_used_synonyms(PackageCacheItem *item, uint64 use_count)
 
 
 /*
- * Let the names in a package also refer to objects in the schema of the
- * package, if the search path leads to nothing.
+ * Get the schema where the names in a package are looked up, or InvalidOid if
+ * the search path of the caller is to be used.  This is like
+ * plisql_get_routine_schema(); define_invok is false only for packages with
+ * AUTHID CURRENT_USER.
+ */
+static Oid
+get_package_routine_schema(HeapTuple pkgTup)
+{
+	Form_pg_package pkgStruct = (Form_pg_package) GETSTRUCT(pkgTup);
+
+	if (pkgStruct->define_invok &&
+		plisql_schema_applies(pkgStruct->pkgnamespace))
+		return pkgStruct->pkgnamespace;
+	return InvalidOid;
+}
+
+
+/*
+ * The same while the package is initialized.
  *
- * In Oracle, the names in a package do not depend on who uses it.  Here they
- * do, but at least a package that is created next to its tables can be used
- * by everyone.  In particular pg_dump and pg_restore need this, because they
- * work with an empty search path.
+ * This is also done for the packages in the schema sys.  The initialization
+ * runs as the owner, while their routines run with the privileges of the
+ * caller, who can pass them names that are to be looked up in the search path.
+ */
+static Oid
+get_package_init_schema(HeapTuple pkgTup)
+{
+	Form_pg_package pkgStruct = (Form_pg_package) GETSTRUCT(pkgTup);
+
+	return pkgStruct->define_invok ? pkgStruct->pkgnamespace : InvalidOid;
+}
+
+/*
+ * Compile a package, or its body if pkgbodyTup is given.
+ *
+ * Like in Oracle, the names in declarations always refer to the schema of the
+ * package.  AUTHID CURRENT_USER only matters for the expressions and the SQL
+ * statements, which are analyzed when the code runs.  The compiled package is
+ * kept for the session, so it must not depend on who uses it first: if that
+ * were somebody with fewer rights, then a routine with more rights that uses
+ * the package later would get the types that the former has chosen.
+ */
+static PackageCacheItem *
+package_compile_in_schema(HeapTuple pkgTup, HeapTuple pkgbodyTup,
+						  PackageCacheItem *item, bool forValidator)
+{
+	PackageCacheItem *volatile result = item;
+	RoutineSchemaFrame schemaframe;
+
+	EnterRoutineSchema(&schemaframe,
+					   ((Form_pg_package) GETSTRUCT(pkgTup))->pkgnamespace);
+	PG_TRY();
+	{
+		if (pkgbodyTup == NULL)
+			result = package_doCompile(pkgTup, forValidator);
+		else
+			package_body_doCompile(pkgbodyTup, item, forValidator);
+	}
+	PG_FINALLY();
+	{
+		LeaveRoutineSchema(&schemaframe);
+	}
+	PG_END_TRY();
+
+	return result;
+}
+
+
+/*
+ * Append a schema to search_path, unless it is there already.
  *
  * Returns the GUC nest level to restore with AtEOXact_GUC(), or 0.  After an
  * error, the end of the (sub)transaction restores the search path.
@@ -1050,7 +1118,6 @@ package_body_doCompile(HeapTuple pkgbodyTup,
 	compile_error_callback_arg cbarg;
 	PLiSQL_stmt_block *plisql_parse_result;
 	uint64		synonym_use_count = GetSynonymUseCount();
-	int			nestlevel;
 
 	/*
 	 * Setup the scanner input and error info.  We assume that this package
@@ -1084,7 +1151,6 @@ package_body_doCompile(HeapTuple pkgbodyTup,
 		SetUserIdAndSecContext(define_useid,
 					save_sec_context | SECURITY_LOCAL_USERID_CHANGE);
 	}
-	nestlevel = append_package_schema(pkgStruct->pkgnamespace);
 	ReleaseSysCache(pkgTup);
 
 	plisql_error_funcname = pstrdup(function->fn_signature);
@@ -1187,8 +1253,6 @@ package_body_doCompile(HeapTuple pkgbodyTup,
 	MemoryContextSwitchTo(plisql_compile_tmp_cxt);
 	plisql_compile_tmp_cxt = NULL;
 
-	if (nestlevel > 0)
-		AtEOXact_GUC(true, nestlevel);
 	if (OidIsValid(define_useid))
 		SetUserIdAndSecContext(save_userid, save_sec_context);
 	return;
@@ -1221,7 +1285,6 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 	yyscan_t        scanner;
 	struct compile_error_callback_arg cbarg;
 	uint64		synonym_use_count = GetSynonymUseCount();
-	int			nestlevel;
 
 	/*
 	 * Setup the scanner input and error info.  We assume that this package
@@ -1247,7 +1310,6 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 		SetUserIdAndSecContext(define_useid,
 					save_sec_context | SECURITY_LOCAL_USERID_CHANGE);
 	}
-	nestlevel = append_package_schema(pkgStruct->pkgnamespace);
 
 	plisql_error_funcname = pstrdup(NameStr(pkgStruct->pkgname));
 
@@ -1297,6 +1359,7 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 	function->fn_oid = pkey;
 	function->fn_xmin = HeapTupleHeaderGetRawXmin(pkgTup->t_data);
 	function->fn_tid = pkgTup->t_self;
+	function->fn_schema = get_package_routine_schema(pkgTup);
 	function->out_param_varno = -1; /* set up for no OUT param */
 	function->resolve_option = plisql_variable_conflict;
 	function->print_strict_params = plisql_print_strict_params;
@@ -1406,8 +1469,6 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 	item->cachestatus = 0;
 	remember_used_synonyms(item, synonym_use_count);
 
-	if (nestlevel > 0)
-		AtEOXact_GUC(true, nestlevel);
 	if (OidIsValid(define_useid))
 		SetUserIdAndSecContext(save_userid, save_sec_context);
 
@@ -1483,7 +1544,7 @@ plisql_package_compile(Oid pkgoid,
 	{
 		PLiSQL_package *newpsource;
 
-		item = package_doCompile(pkgTup, forValidator);
+		item = package_compile_in_schema(pkgTup, NULL, NULL, forValidator);
 		newpsource = (PLiSQL_package *) item->source;
 
 		/*
@@ -1574,7 +1635,7 @@ plisql_package_body_compile(Oid bodyoid,
 			plisql_free_package_function(olditem);
 		}
 
-		item = package_doCompile(pkgTup, forValidator);
+		item = package_compile_in_schema(pkgTup, NULL, NULL, forValidator);
 		newpsource = (PLiSQL_package *) item->source;
 
 		/*
@@ -1598,7 +1659,7 @@ plisql_package_body_compile(Oid bodyoid,
 	else if (PACKAGE_HAS_BODY(item->cachestatus))
 		goto finish;
 
-	package_body_doCompile(pkgbodyTup, item, forValidator);
+	(void) package_compile_in_schema(pkgTup, pkgbodyTup, item, forValidator);
 
 	/* if we rebuild body, we should re init */
 	newpsource = (PLiSQL_package *) item->source;
@@ -1636,6 +1697,8 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 	Form_pg_package pkgStruct;
 	Oid			current_user = GetUserId();
 	PLiSQL_package *psource = (PLiSQL_package *) func->item->source;
+	Oid			fn_schema;
+	RoutineSchemaFrame schemaframe;
 
 	nonatomic = fcinfo->context &&
 		IsA(fcinfo->context, CallContext) &&
@@ -1665,6 +1728,7 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 	if (pkgStruct->define_invok &&
 		current_user != pkgStruct->pkgowner)
 		define_useid = pkgStruct->pkgowner;
+	fn_schema = get_package_init_schema(pkgTup);
 	ReleaseSysCache(pkgTup);
 
 	if (OidIsValid(define_useid))
@@ -1693,6 +1757,9 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 		(nonatomic && func->requires_procedure_resowner) ?
 		ResourceOwnerCreate(NULL, "PL/iSQL procedure resources") : NULL;
 
+	if (OidIsValid(fn_schema))
+		EnterRoutineSchema(&schemaframe, fn_schema);
+
 	PG_TRY();
 	{
 		plisql_exec_function(func, fcinfo,
@@ -1702,6 +1769,9 @@ plisql_exec_package_init(FunctionCallInfo fcinfo, PLiSQL_function *func)
 	}
 	PG_FINALLY();
 	{
+		if (OidIsValid(fn_schema))
+			LeaveRoutineSchema(&schemaframe);
+
 		/* Decrement use-count, restore cur_estate */
 		psource->initializing = false;
 		func->use_count--;
@@ -2558,8 +2628,21 @@ plisql_get_package_func(FunctionCallInfo fcinfo, bool forValidator)
 		if (func == NULL)
 		{
 			/* function is not found, we should dynamic compile */
+			RoutineSchemaFrame schemaframe;
+
 			Assert(subprocfunc->src != NULL);
-			func = plisql_dynamic_compile_subproc(fcinfo, subprocfunc, forValidator);
+			/* see package_compile_in_schema() */
+			EnterRoutineSchema(&schemaframe,
+							   get_package_namespace(psource->source.fn_oid));
+			PG_TRY();
+			{
+				func = plisql_dynamic_compile_subproc(fcinfo, subprocfunc, forValidator);
+			}
+			PG_FINALLY();
+			{
+				LeaveRoutineSchema(&schemaframe);
+			}
+			PG_END_TRY();
 		}
 	}
 	else
@@ -2949,8 +3032,8 @@ plisql_top_functin_oid(void *func, bool *is_package)
  * It is not an error if the code does not compile: maybe the objects that it
  * needs are yet to be restored.
  *
- * If given, the schema is searched for names after the search path, like it
- * always is for a package.
+ * If given, the schema is searched for names after the search path.  This is
+ * for functions with invoker's rights.
  */
 bool
 plisql_try_compile(void (*compile) (void *arg), void *arg, Oid namespaceId)

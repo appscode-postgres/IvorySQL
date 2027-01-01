@@ -1287,6 +1287,14 @@ typedef struct PLiSQL_func_hashkey
 	Oid			inputCollation;
 
 	/*
+	 * A routine that has no schema of its own to look up names in uses that of
+	 * the routine that calls it, if this has one.  It must not get there what
+	 * was compiled when it was called with some other search path: the names
+	 * of types could stand for those of a user with fewer rights.
+	 */
+	Oid			callerSchema;
+
+	/*
 	 * We include actual argument types in the hash key to support polymorphic
 	 * PLiSQL functions.  Be careful that extra positions are zeroed!
 	 */
@@ -1329,6 +1337,14 @@ typedef struct PLiSQL_function
 	Oid			fn_input_collation;
 	PLiSQL_func_hashkey *fn_hashkey;	/* back-link to hashtable key */
 	MemoryContext fn_cxt;
+
+	/*
+	 * The schema where names are looked up, or InvalidOid if the routine uses
+	 * the path of its caller.  For the subprograms of a package, see the
+	 * package itself.
+	 */
+	Oid			fn_schema;
+	Oid			fn_caller_schema;	/* see PLiSQL_func_hashkey */
 
 	Oid			fn_rettype;
 	int			fn_rettyplen;
@@ -1676,6 +1692,8 @@ extern List *plisql_active_with_func_entries;
 /*
  * Functions in pl_comp.c
  */
+extern Oid	plisql_get_routine_schema(HeapTuple procTup);
+extern bool plisql_schema_applies(Oid namespaceId);
 extern PGDLLEXPORT PLiSQL_function * plisql_compile(FunctionCallInfo fcinfo,
 													bool forValidator);
 

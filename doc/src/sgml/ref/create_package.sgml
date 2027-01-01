@@ -122,6 +122,49 @@ END [ <replaceable class="parameter">name</replaceable> ]
       owner or the calling user.  <literal>AUTHID DEFINER</literal> is the
       default.
      </para>
+     <para>
+      With <literal>AUTHID DEFINER</literal>, names without a schema in the
+      package are looked up in the schema of the package, then in the schema
+      <literal>public</literal>, and last among the temporary tables of the
+      session.  Built-in objects come before all of these.  The
+      <xref linkend="guc-search-path"/> of the caller is not used, so the
+      caller cannot make the package use other objects than intended.  To use
+      an object in some other schema, qualify its name or create a synonym.
+     </para>
+     <para>
+      With <literal>AUTHID CURRENT_USER</literal>, names in expressions and
+      <acronym>SQL</acronym> statements are looked up in the search path of the
+      caller when the package runs.  If the caller is itself a routine with
+      <literal>AUTHID DEFINER</literal>, that means the schemas that this
+      routine uses.  Names in declarations, such as those of types, always
+      refer to the schema of the package, as above.
+     </para>
+     <para>
+      A <command>SET search_path</command> that is executed in the package is
+      followed literally from then on, and lasts as usual.
+     </para>
+     <para>
+      The same rules hold for object types, and for
+      <application>PL/iSQL</application> functions, procedures and trigger
+      functions.  But a function or procedure with <literal>AUTHID
+      CURRENT_USER</literal> uses the search path of the caller for its
+      declarations, too, and one that has a <literal>SET search_path</literal>
+      clause follows that literally.
+     </para>
+     <caution>
+      <para>
+       Everybody who can create objects in the schema <literal>public</literal>
+       can influence routines that run with the privileges of other users.  Do
+       not grant the <literal>CREATE</literal> privilege on this schema to users
+       who are not trusted.  By default, only the owner of the database has it,
+       but this is different in databases that come from
+       <productname>PostgreSQL</productname> 14 or earlier; see <xref
+       linkend="ddl-schemas-patterns"/>.  Likewise, a routine that refers to a
+       temporary table should create that itself, and fail if it exists.
+       Otherwise it could use one that the caller has made, with triggers and
+       defaults that are then executed with the privileges of the routine.
+      </para>
+     </caution>
     </listitem>
    </varlistentry>
 

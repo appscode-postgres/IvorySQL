@@ -56,7 +56,8 @@ typedef enum
 	FUNCLOOKUP_AMBIGUOUS,
 } FuncLookupError;
 
-static int	func_lookup_failure_details(int fgc_flags, List *argnames,
+static int	func_lookup_failure_details(List *funcname, int fgc_flags,
+											List *argnames,
 										bool proc_call);
 static void unify_hypothetical_args(ParseState *pstate,
 									List *fargs, int numAggregatedArgs,
@@ -1224,8 +1225,8 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 					 errmsg("procedure %s does not exist",
 							func_signature_string(funcname, nargs, argnames,
 												  actual_arg_types)),
-					 func_lookup_failure_details(fgc_flags, argnames,
-												 proc_call),
+					 func_lookup_failure_details(funcname, fgc_flags,
+												 argnames, proc_call),
 					 parser_errposition(pstate, location)));
 		else
 			ereport(ERROR,
@@ -1233,8 +1234,8 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 					 errmsg("function %s does not exist",
 							func_signature_string(funcname, nargs, argnames,
 												  actual_arg_types)),
-					 func_lookup_failure_details(fgc_flags, argnames,
-												 proc_call),
+					 func_lookup_failure_details(funcname, fgc_flags,
+												 argnames, proc_call),
 					 parser_errposition(pstate, location)));
 	}
 
@@ -1675,7 +1676,8 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
  * function-not-found error.
  */
 static int
-func_lookup_failure_details(int fgc_flags, List *argnames, bool proc_call)
+func_lookup_failure_details(List *funcname, int fgc_flags, List *argnames,
+							bool proc_call)
 {
 	/*
 	 * If not FGC_NAME_VISIBLE, we shouldn't raise the question of whether the
@@ -1701,6 +1703,8 @@ func_lookup_failure_details(int fgc_flags, List *argnames, bool proc_call)
 		}
 		else
 		{
+			(void) routine_schema_hint(strVal(llast(funcname)),
+									   OBJECT_FUNCTION);
 			if (proc_call)
 				return errdetail("A procedure of that name exists, but it is not in the search_path.");
 			else

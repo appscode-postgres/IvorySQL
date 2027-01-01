@@ -15,6 +15,7 @@
 #ifndef NAMESPACE_H
 #define NAMESPACE_H
 
+#include "nodes/parsenodes.h"
 #include "nodes/primnodes.h"
 #include "storage/lockdefs.h"
 #include "storage/procnumber.h"
@@ -205,6 +206,22 @@ extern void InitializeSearchPath(void);
 extern void AtEOXact_Namespace(bool isCommit, bool parallel);
 extern void AtEOSubXact_Namespace(bool isCommit, SubTransactionId mySubid,
 								  SubTransactionId parentSubid);
+
+/* looking up names in the schema of the running routine first */
+typedef struct RoutineSchemaFrame
+{
+	Oid			namespaceId;
+	uint64		searchPathId;	/* number of the search_path it applies to */
+	struct RoutineSchemaFrame *previous;
+} RoutineSchemaFrame;
+
+extern Oid	GetRoutineSchema(void);
+extern void EnterRoutineSchema(RoutineSchemaFrame *frame, Oid namespaceId);
+extern void LeaveRoutineSchema(RoutineSchemaFrame *frame);
+extern int	routine_schema_hint(const char *name, ObjectType objtype);
+extern uint64 GetSearchPathId(void);
+extern void ReplaceSearchPathId(uint64 oldId);
+extern void SetParallelRoutineSchema(Oid namespaceId);
 
 /* stuff for search_path GUC variable */
 extern PGDLLIMPORT char *namespace_search_path;

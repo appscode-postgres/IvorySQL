@@ -318,6 +318,7 @@ LookupTypeNameOid(ParseState *pstate, const TypeName *typeName, bool missing_ok)
 					(errcode(ERRCODE_UNDEFINED_OBJECT),
 					 errmsg("type \"%s\" does not exist",
 							TypeNameToString(typeName)),
+					 routine_type_hint(typeName),
 					 parser_errposition(pstate, typeName->location)));
 
 		return InvalidOid;
@@ -327,6 +328,31 @@ LookupTypeNameOid(ParseState *pstate, const TypeName *typeName, bool missing_ok)
 	ReleaseSysCache(tup);
 
 	return typoid;
+}
+
+/*
+ * routine_type_hint - add a hint to the error about a type that was not found
+ *
+ * The name can be qualified with a package, and the name before %TYPE or
+ * %ROWTYPE is that of a table.
+ */
+int
+routine_type_hint(const TypeName *typeName)
+{
+	const char *name;
+	int			nnames = list_length(typeName->names);
+
+	if (nnames == 0)
+		return 0;
+	name = strVal(linitial(typeName->names));
+
+	if (typeName->row_type && nnames == 1)
+		return routine_schema_hint(name, OBJECT_TABLE);
+	if (typeName->pct_type)
+		return nnames == 2 ? routine_schema_hint(name, OBJECT_TABLE) : 0;
+	if (nnames == 2)
+		return routine_schema_hint(name, OBJECT_PACKAGE);
+	return nnames == 1 ? routine_schema_hint(name, OBJECT_TYPE) : 0;
 }
 
 /*
@@ -347,6 +373,7 @@ typenameType(ParseState *pstate, const TypeName *typeName, int32 *typmod_p)
 				(errcode(ERRCODE_UNDEFINED_OBJECT),
 				 errmsg("type \"%s\" does not exist",
 						TypeNameToString(typeName)),
+				 routine_type_hint(typeName),
 				 parser_errposition(pstate, typeName->location)));
 	if (!((Form_pg_type) GETSTRUCT(tup))->typisdefined)
 		ereport(ERROR,

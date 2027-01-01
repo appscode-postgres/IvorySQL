@@ -1464,6 +1464,27 @@ interpret_AS_clause(Oid languageOid, const char *languageName,
 
 
 /*
+ * Does a list of settings, as in pg_proc.proconfig, include search_path?
+ */
+static bool
+config_sets_search_path(ArrayType *proconfig)
+{
+	List	   *names;
+	List	   *values;
+
+	if (proconfig == NULL)
+		return false;
+
+	TransformGUCArray(proconfig, &names, &values);
+	foreach_ptr(char, name, names)
+	{
+		if (pg_strcasecmp(name, "search_path") == 0)
+			return true;
+	}
+	return false;
+}
+
+/*
  * CreateFunction
  *	 Execute a CREATE FUNCTION (or CREATE PROCEDURE) utility statement.
  */
@@ -1509,6 +1530,8 @@ CreateFunction(ParseState *pstate, CreateFunctionStmt *stmt)
 	char		parallel;
 	ArrayType  *parametertypeNames = NULL;
 	char	   *rettypeName = NULL;
+	RoutineSchemaFrame schemaframe;
+	bool		use_schema;
 
 	/* Convert list of names to a name and namespace */
 	namespaceId = QualifiedNameGetCreationNamespace(stmt->funcname,
@@ -1643,22 +1666,46 @@ CreateFunction(ParseState *pstate, CreateFunctionStmt *stmt)
 	/*
 	 * Convert remaining parameters of CREATE to form wanted by
 	 * ProcedureCreate.
+	 *
+	 * Names in the declaration are looked up like those in the body, see
+	 * plisql_get_routine_schema(): in the schema of a routine with definer's
+	 * rights, whoever creates it from wherever.
 	 */
-	interpret_function_parameter_list(pstate,
-									  stmt->parameters,
-									  languageOid,
-									  stmt->is_procedure ? OBJECT_PROCEDURE : OBJECT_FUNCTION,
-									  &parameterTypes,
-									  &parameterTypes_list,
-									  &allParameterTypes,
-									  &parameterModes,
-									  &parameterNames,
-									  &inParameterNames_list,
-									  &parameterDefaults,
-									  &variadicArgType,
-									  &requiredResultType,
-									  &parametertypeNames
-		);
+	use_schema = (ORA_PARSER == compatible_db && security &&
+				  !config_sets_search_path(proconfig) &&
+				  languageOid == LANG_PLISQL_OID &&
+				  !IsCatalogNamespace(namespaceId) &&
+				  namespaceId != PG_SYS_NAMESPACE);
+	if (use_schema)
+		EnterRoutineSchema(&schemaframe, namespaceId);
+	PG_TRY();
+	{
+		interpret_function_parameter_list(pstate,
+										  stmt->parameters,
+										  languageOid,
+										  stmt->is_procedure ? OBJECT_PROCEDURE : OBJECT_FUNCTION,
+										  &parameterTypes,
+										  &parameterTypes_list,
+										  &allParameterTypes,
+										  &parameterModes,
+										  &parameterNames,
+										  &inParameterNames_list,
+										  &parameterDefaults,
+										  &variadicArgType,
+										  &requiredResultType,
+										  &parametertypeNames
+			);
+
+		if (!stmt->is_procedure && stmt->returnType)
+			compute_return_type(stmt->returnType, languageOid,
+								&prorettype, &returnsSet, &rettypeName);
+	}
+	PG_FINALLY();
+	{
+		if (use_schema)
+			LeaveRoutineSchema(&schemaframe);
+	}
+	PG_END_TRY();
 
 	if (stmt->is_procedure)
 	{
@@ -1668,9 +1715,7 @@ CreateFunction(ParseState *pstate, CreateFunctionStmt *stmt)
 	}
 	else if (stmt->returnType)
 	{
-		/* explicit RETURNS clause */
-		compute_return_type(stmt->returnType, languageOid,
-							&prorettype, &returnsSet, &rettypeName);
+		/* explicit RETURNS clause, interpreted above */
 		if (OidIsValid(requiredResultType) && prorettype != requiredResultType &&
 			!(compatible_db == ORA_PARSER && LANG_PLISQL_OID == languageOid))
 			ereport(ERROR,

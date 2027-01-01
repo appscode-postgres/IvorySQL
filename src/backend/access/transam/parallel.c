@@ -91,6 +91,7 @@ typedef struct FixedParallelState
 	Oid			current_user_id;
 	Oid			temp_namespace_id;
 	Oid			temp_toast_namespace_id;
+	Oid			routine_namespace_id;
 	int			sec_context;
 	bool		session_user_is_superuser;
 	bool		role_is_superuser;
@@ -353,6 +354,7 @@ InitializeParallelDSM(ParallelContext *pcxt)
 	fps->role_is_superuser = current_role_is_superuser;
 	GetTempNamespaceState(&fps->temp_namespace_id,
 						  &fps->temp_toast_namespace_id);
+	fps->routine_namespace_id = GetRoutineSchema();
 	fps->parallel_leader_pgproc = MyProc;
 	fps->parallel_leader_pid = MyProcPid;
 	fps->parallel_leader_proc_number = MyProcNumber;
@@ -1539,6 +1541,7 @@ ParallelWorkerMain(Datum main_arg)
 	/* Restore temp-namespace state to ensure search path matches leader's. */
 	SetTempNamespaceState(fps->temp_namespace_id,
 						  fps->temp_toast_namespace_id);
+	SetParallelRoutineSchema(fps->routine_namespace_id);
 
 	/* Restore uncommitted enums. */
 	uncommittedenumsspace = shm_toc_lookup(toc, PARALLEL_KEY_UNCOMMITTEDENUMS,

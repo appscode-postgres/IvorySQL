@@ -131,6 +131,7 @@ tests += {
       't/oracle/006_nls_formats.pl',
       't/oracle/006_trigger.pl',
       't/oracle/007_round_trip.pl',
+      't/oracle/008_definer_names.pl',
     ],
   },
 }

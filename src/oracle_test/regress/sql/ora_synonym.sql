@@ -333,23 +333,23 @@ CREATE TABLE d1 (a number);
 CREATE TABLE d2 (a number, b varchar2(5));
 INSERT INTO d1 VALUES (1);
 INSERT INTO d2 VALUES (2, 'two');
-CREATE SYNONYM d FOR d1;
+CREATE SYNONYM syn_d FOR d1;
 CREATE FUNCTION get_a RETURN number IS
   n number;
 BEGIN
-  SELECT a INTO n FROM d;
+  SELECT a INTO n FROM syn_d;
   RETURN n;
 END;
 /
 CREATE FUNCTION get_row RETURN varchar2 IS
-  r d%ROWTYPE;
+  r syn_d%ROWTYPE;
 BEGIN
-  SELECT * INTO r FROM d;
+  SELECT * INTO r FROM syn_d;
   RETURN r;
 END;
 /
 CREATE PACKAGE uses_d IS
-  r d%ROWTYPE;
+  r syn_d%ROWTYPE;
   hits number := 0;
   FUNCTION f RETURN varchar2;
 END;
@@ -358,12 +358,12 @@ CREATE PACKAGE BODY uses_d IS
   FUNCTION f RETURN varchar2 IS
   BEGIN
     hits := hits + 1;
-    SELECT * INTO r FROM d;
+    SELECT * INTO r FROM syn_d;
     RETURN r || ' ' || hits;
   END;
 END;
 /
-SELECT * FROM d \parse syn_stmt
+SELECT * FROM syn_d \parse syn_stmt
 \bind_named syn_stmt \g
 SELECT get_a(), get_row(), uses_d.f() FROM dual;
 SELECT get_a(), get_row(), uses_d.f() FROM dual;
@@ -371,32 +371,32 @@ SELECT get_a(), get_row(), uses_d.f() FROM dual;
 CREATE SYNONYM unrelated FOR d1;
 DROP SYNONYM unrelated;
 SELECT uses_d.f() FROM dual;
-CREATE OR REPLACE SYNONYM d FOR d2;
-SELECT a FROM d \parse syn_stmt2
+CREATE OR REPLACE SYNONYM syn_d FOR d2;
+SELECT a FROM syn_d \parse syn_stmt2
 \bind_named syn_stmt2 \g
 SELECT get_a(), get_row() FROM dual;
 SELECT uses_d.f() FROM dual;
 SELECT uses_d.f() FROM dual;
 -- the columns are other ones now
 \bind_named syn_stmt \g
-DROP SYNONYM d;
+DROP SYNONYM syn_d;
 \bind_named syn_stmt2 \g
 SELECT get_a() FROM dual;
 SELECT get_row() FROM dual;
-CREATE PUBLIC SYNONYM d FOR syn_app.d1;
+CREATE PUBLIC SYNONYM syn_d FOR syn_app.d1;
 \bind_named syn_stmt2 \g
 SELECT get_a(), get_row() FROM dual;
 -- a new object hides a public synonym
-CREATE TABLE d (a number, b number, c number);
-INSERT INTO d VALUES (3, 4, 5);
+CREATE TABLE syn_d (a number, b number, c number);
+INSERT INTO syn_d VALUES (3, 4, 5);
 \bind_named syn_stmt2 \g
 SELECT get_a(), get_row() FROM dual;
-DROP TABLE d;
+DROP TABLE syn_d;
 SELECT get_a(), get_row() FROM dual;
-CREATE SYNONYM d FOR d2;
+CREATE SYNONYM syn_d FOR d2;
 SELECT get_a(), get_row() FROM dual;
-DROP SYNONYM d;
-DROP PUBLIC SYNONYM d;
+DROP SYNONYM syn_d;
+DROP PUBLIC SYNONYM syn_d;
 DROP PACKAGE uses_d;
 DROP FUNCTION get_a;
 DROP FUNCTION get_row;

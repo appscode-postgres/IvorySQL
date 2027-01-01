@@ -1,0 +1,866 @@
+--
+-- Names in a routine with definer's rights, the default, are looked up in
+-- the schema of the routine and then in public, whatever search path the
+-- caller has.  With AUTHID CURRENT_USER, the search path of the caller is used.
+--
+CREATE SCHEMA dn_app;
+CREATE SCHEMA dn_other;
+CREATE SCHEMA dn_empty;
+CREATE USER regress_dn_user;
+GRANT USAGE ON SCHEMA dn_app, dn_other, dn_empty TO regress_dn_user;
+CREATE TABLE dn_app.rates (r number);
+INSERT INTO dn_app.rates VALUES (10);
+CREATE TABLE dn_other.rates (r varchar2(20));
+INSERT INTO dn_other.rates VALUES ('other');
+CREATE TABLE dn_other.only_other (r number);
+INSERT INTO dn_other.only_other VALUES (1);
+CREATE SEQUENCE dn_app.sq START WITH 100;
+CREATE SEQUENCE dn_other.sq START WITH 900;
+CREATE VIEW dn_app.v AS SELECT 'app view' AS x;
+CREATE VIEW dn_other.v AS SELECT 'other view' AS x;
+CREATE SYNONYM dn_app.syn FOR dn_app.rates;
+CREATE SYNONYM dn_other.syn FOR dn_other.rates;
+-- Created with another path: this holds for the declarations, too.
+SET search_path = dn_other;
+CREATE FUNCTION dn_app.helper RETURN varchar2 IS BEGIN RETURN 'app helper'; END;
+/
+CREATE FUNCTION dn_other.helper RETURN varchar2 IS BEGIN RETURN 'other helper'; END;
+/
+CREATE FUNCTION dn_app.f(p rates.r%TYPE DEFAULT 1) RETURN rates.r%TYPE IS
+  x rates.r%TYPE;
+  y rates%ROWTYPE;
+BEGIN
+  SELECT r INTO x FROM rates;
+  SELECT * INTO y FROM rates;
+  RETURN x + y.r - x;
+END;
+/
+NOTICE:  type reference rates.r%TYPE converted to number
+NOTICE:  type reference rates.r%TYPE converted to number
+SELECT pg_get_function_arguments(oid), prosecdef FROM pg_proc
+  WHERE oid = 'dn_app.f'::regproc;
+    pg_get_function_arguments    | prosecdef 
+---------------------------------+-----------
+ p dn_app.rates.r%TYPE DEFAULT 1 | t
+(1 row)
+
+CREATE FUNCTION dn_app.f_objects RETURN varchar2 IS
+  a varchar2(20);
+  b number;
+  c number;
+BEGIN
+  SELECT x INTO a FROM v;
+  SELECT r INTO b FROM syn;
+  c := sq.nextval;
+  RETURN a || ', ' || b || ', ' || c || ', ' || helper();
+END;
+/
+CREATE FUNCTION dn_app.f_dynamic RETURN varchar2 IS x varchar2(20);
+BEGIN
+  EXECUTE IMMEDIATE 'SELECT r FROM rates' INTO x;
+  RETURN x;
+END;
+/
+CREATE FUNCTION dn_app.f_nested RETURN varchar2 IS
+  FUNCTION inner_f RETURN varchar2 IS x varchar2(20);
+  BEGIN
+    SELECT r INTO x FROM rates;
+    RETURN x;
+  END;
+BEGIN
+  RETURN inner_f();
+END;
+/
+CREATE FUNCTION dn_app.f_invoker RETURN varchar2 AUTHID CURRENT_USER IS x varchar2(20);
+BEGIN
+  SELECT r INTO x FROM rates;
+  RETURN x;
+END;
+/
+CREATE FUNCTION dn_app.f_set RETURN varchar2 SET search_path = dn_other, pg_temp IS x varchar2(20);
+BEGIN
+  SELECT r INTO x FROM rates;
+  RETURN x;
+END;
+/
+CREATE FUNCTION dn_app.f_missing RETURN number IS x number;
+BEGIN
+  SELECT r INTO x FROM only_other;
+  RETURN x;
+END;
+/
+-- in public there are the names that no other schema has, and one that has
+CREATE TABLE public.dn_only_public AS SELECT 'public' AS x FROM dual;
+CREATE TABLE public.dn_both AS SELECT 'public' AS x FROM dual;
+CREATE TABLE dn_app.dn_both AS SELECT 'app' AS x FROM dual;
+CREATE FUNCTION dn_app.f_public RETURN varchar2 IS a varchar2(20); b varchar2(20);
+BEGIN
+  SELECT x INTO a FROM dn_only_public;
+  SELECT x INTO b FROM dn_both;
+  RETURN a || ', ' || b;
+END;
+/
+CREATE FUNCTION dn_app.f_schema RETURN varchar2 IS
+BEGIN
+  RETURN current_schema || ', ' || SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')
+    || ', ' || current_setting('search_path');
+END;
+/
+CREATE PACKAGE dn_app.pk IS
+  from_decl varchar2(20) := helper();
+  from_init number;
+  n number := 0;
+  CURSOR cur IS SELECT r FROM rates;
+  FUNCTION f RETURN number;
+  FUNCTION f_private RETURN number;
+  FUNCTION f_cursor RETURN number;
+  PROCEDURE p_open(c OUT refcursor);
+  TYPE rec IS RECORD (a number, b varchar2(20));
+END;
+/
+CREATE PACKAGE BODY dn_app.pk IS
+  FUNCTION hidden RETURN number IS x rates.r%TYPE;
+  BEGIN
+    SELECT r INTO x FROM rates;
+    RETURN x;
+  END;
+  FUNCTION f RETURN number IS x rates.r%TYPE;
+  BEGIN
+    SELECT r INTO x FROM rates;
+    RETURN x;
+  END;
+  FUNCTION f_private RETURN number IS
+  BEGIN
+    RETURN hidden();
+  END;
+  FUNCTION f_cursor RETURN number IS x number;
+  BEGIN
+    OPEN cur;
+    FETCH cur INTO x;
+    CLOSE cur;
+    RETURN x;
+  END;
+  PROCEDURE p_open(c OUT refcursor) IS
+  BEGIN
+    OPEN c FOR SELECT r FROM rates;
+  END;
+BEGIN
+  SELECT r INTO from_init FROM rates;
+END;
+/
+-- a polymorphic function is compiled when it is called
+CREATE PACKAGE dn_app.pk_poly IS
+  FUNCTION f(a anyelement) RETURN number;
+END;
+/
+CREATE PACKAGE BODY dn_app.pk_poly IS
+  FUNCTION f(a anyelement) RETURN number IS x rates.r%TYPE;
+  BEGIN
+    SELECT r INTO x FROM rates;
+    RETURN x;
+  END;
+END;
+/
+CREATE PACKAGE dn_app.pk_invoker AUTHID CURRENT_USER IS
+  FUNCTION f RETURN varchar2;
+END;
+/
+CREATE PACKAGE BODY dn_app.pk_invoker IS
+  FUNCTION f RETURN varchar2 IS x varchar2(20);
+  BEGIN
+    SELECT r INTO x FROM rates;
+    RETURN x;
+  END;
+END;
+/
+CREATE TYPE dn_app.obj AS OBJECT (
+  a number,
+  MEMBER FUNCTION f RETURN number
+);
+/
+CREATE TYPE BODY dn_app.obj AS
+  MEMBER FUNCTION f RETURN number IS x number;
+  BEGIN
+    SELECT r INTO x FROM rates;
+    RETURN x + self.a;
+  END;
+END;
+/
+SELECT dn_app.f(), dn_app.f_objects(), dn_app.f_dynamic(), dn_app.f_nested() FROM dual;
+ f  |           f_objects           | f_dynamic | f_nested 
+----+-------------------------------+-----------+----------
+ 10 | app view, 10, 100, app helper | 10        | 10
+(1 row)
+
+SELECT dn_app.f_invoker(), dn_app.f_set(), dn_app.f_public() FROM dual;
+ f_invoker | f_set |  f_public   
+-----------+-------+-------------
+ other     | other | public, app
+(1 row)
+
+SELECT dn_app.f_missing() FROM dual;
+ERROR:  relation "only_other" does not exist
+LINE 1: SELECT r        FROM only_other
+                             ^
+HINT:  Names in a routine that has the rights of its owner are looked up in the schema of the routine, not in "search_path". Qualify the name, create a synonym, or use AUTHID CURRENT_USER or SET search_path.
+QUERY:  SELECT r        FROM only_other
+CONTEXT:  PL/iSQL function dn_app.f_missing() line 3 at SQL statement
+SELECT dn_app.f_schema() FROM dual;
+         f_schema         
+--------------------------
+ dn_app, dn_app, dn_other
+(1 row)
+
+SELECT dn_app.pk.f(), dn_app.pk.f_private(), dn_app.pk.f_cursor(), dn_app.pk_poly.f(1), dn_app.pk_invoker.f() FROM dual;
+ f  | f_private | f_cursor | f  |   f   
+----+-----------+----------+----+-------
+ 10 | 10        | 10       | 10 | other
+(1 row)
+
+SELECT t.o.f() FROM (SELECT dn_app.obj(5) o FROM dual) t;
+ f  
+----
+ 15
+(1 row)
+
+DECLARE
+  c refcursor;
+  x varchar2(20);
+BEGIN
+  RAISE NOTICE 'declaration: %, initialization: %', dn_app.pk.from_decl, dn_app.pk.from_init;
+  -- opened there, fetched here
+  dn_app.pk.p_open(c);
+  FETCH c INTO x;
+  CLOSE c;
+  RAISE NOTICE 'cursor: %', x;
+  SELECT r INTO x FROM rates;
+  RAISE NOTICE 'block: %', x;
+END;
+/
+NOTICE:  declaration: app helper, initialization: 10
+NOTICE:  cursor: 10
+NOTICE:  block: other
+-- The same in the same session with other paths.
+SET search_path = dn_app;
+SELECT f(), f_objects(), f_dynamic(), f_nested(), f_invoker(), f_set(), pk.f(), pk_invoker.f() FROM dual;
+ f  |           f_objects           | f_dynamic | f_nested | f_invoker | f_set | f  | f  
+----+-------------------------------+-----------+----------+-----------+-------+----+----
+ 10 | app view, 10, 101, app helper | 10        | 10       | 10        | other | 10 | 10
+(1 row)
+
+SET search_path = dn_empty;
+SELECT dn_app.f(), dn_app.f_objects(), dn_app.f_dynamic(), dn_app.f_nested(), dn_app.f_set(), dn_app.pk.f() FROM dual;
+ f  |           f_objects           | f_dynamic | f_nested | f_set | f  
+----+-------------------------------+-----------+----------+-------+----
+ 10 | app view, 10, 102, app helper | 10        | 10       | other | 10
+(1 row)
+
+SELECT t.o.f() FROM (SELECT dn_app.obj(5) o FROM dual) t;
+ f  
+----
+ 15
+(1 row)
+
+SELECT dn_app.f_schema() FROM dual;
+         f_schema         
+--------------------------
+ dn_app, dn_app, dn_empty
+(1 row)
+
+SELECT dn_app.f_invoker() FROM dual;
+ERROR:  relation "rates" does not exist
+LINE 1: SELECT r        FROM rates
+                             ^
+QUERY:  SELECT r        FROM rates
+CONTEXT:  PL/iSQL function dn_app.f_invoker() line 3 at SQL statement
+SELECT dn_app.f_public() FROM dual;
+  f_public   
+-------------
+ public, app
+(1 row)
+
+SELECT dn_app.f_missing() FROM dual;
+ERROR:  relation "only_other" does not exist
+LINE 1: SELECT r        FROM only_other
+                             ^
+QUERY:  SELECT r        FROM only_other
+CONTEXT:  PL/iSQL function dn_app.f_missing() line 3 at SQL statement
+SHOW search_path;
+ search_path 
+-------------
+ dn_empty
+(1 row)
+
+-- A type of a package in the declaration
+CREATE FUNCTION dn_app.f_rec RETURN pk.rec IS x pk.rec;
+BEGIN
+  SELECT r, 'x' INTO x.a, x.b FROM rates;
+  RETURN x;
+END;
+/
+CREATE FUNCTION dn_app.f_rec_arg(x pk.rec) RETURN number IS
+BEGIN
+  RETURN x.a;
+END;
+/
+DECLARE
+  y dn_app.pk.rec;
+BEGIN
+  y := dn_app.f_rec();
+  RAISE NOTICE '% %', y.a, dn_app.f_rec_arg(y);
+END;
+/
+NOTICE:  10 10
+-- Calls between schemas, and recursion
+CREATE FUNCTION dn_other.b(n number) RETURN varchar2 IS x varchar2(20); BEGIN RETURN NULL; END;
+/
+CREATE FUNCTION dn_app.a(n number) RETURN varchar2 IS
+  x varchar2(20);
+  y varchar2(20);
+  z varchar2(200);
+BEGIN
+  SELECT r INTO x FROM rates;
+  IF n > 0 THEN z := dn_other.b(n - 1); END IF;
+  SELECT r INTO y FROM rates;
+  RETURN x || '(' || z || ')' || y;
+END;
+/
+CREATE OR REPLACE FUNCTION dn_other.b(n number) RETURN varchar2 IS
+  x varchar2(20);
+  y varchar2(20);
+  z varchar2(200);
+BEGIN
+  SELECT r INTO x FROM rates;
+  IF n > 0 THEN z := dn_app.a(n - 1); END IF;
+  SELECT r INTO y FROM rates;
+  RETURN x || '(' || z || ')' || y;
+END;
+/
+SELECT dn_app.a(3), dn_other.b(2) FROM dual;
+                  a                   |               b                
+--------------------------------------+--------------------------------
+ 10(other(10(other()other)10)other)10 | other(10(other()other)10)other
+(1 row)
+
+-- A routine with invoker's rights continues with the path of its caller.
+CREATE FUNCTION dn_other.calls_invoker RETURN varchar2 IS
+BEGIN
+  RETURN dn_app.f_invoker() || ', ' || dn_app.pk_invoker.f() || ', ' || dn_app.f_set();
+END;
+/
+CREATE FUNCTION dn_app.calls_invoker RETURN varchar2 IS
+BEGIN
+  RETURN f_invoker() || ', ' || pk_invoker.f() || ', ' || f_set() || ', ' || f_invoker();
+END;
+/
+SELECT dn_other.calls_invoker(), dn_app.calls_invoker() FROM dual;
+    calls_invoker    |   calls_invoker   
+---------------------+-------------------
+ other, other, other | 10, 10, other, 10
+(1 row)
+
+-- Exceptions restore the path.
+CREATE FUNCTION dn_app.fails RETURN number IS
+BEGIN
+  RAISE_APPLICATION_ERROR(-20001, 'from ' || current_schema);
+END;
+/
+CREATE FUNCTION dn_other.passes RETURN number IS
+  FUNCTION inner_f RETURN number IS BEGIN RETURN dn_app.fails(); END;
+BEGIN
+  RETURN inner_f();
+END;
+/
+CREATE FUNCTION dn_app.handles RETURN varchar2 IS x varchar2(20); y number;
+BEGIN
+  y := dn_other.passes();
+  RETURN 'not reached';
+EXCEPTION WHEN OTHERS THEN
+  SELECT r INTO x FROM rates;
+  RETURN SQLERRM || ', handled in ' || current_schema || ' with ' || x;
+END;
+/
+SELECT dn_app.handles(), current_schema FROM dual;
+                      handles                      | current_schema 
+---------------------------------------------------+----------------
+ ORA-20001: from dn_app, handled in dn_app with 10 | dn_empty
+(1 row)
+
+SELECT dn_other.passes() FROM dual;
+ERROR:  ORA-20001: from dn_app
+CONTEXT:  SQL statement "CALL RAISE_APPLICATION_ERROR(-20001, 'from ' || current_schema)"
+PL/iSQL function dn_app.fails() line 2 at CALL
+PL/iSQL function inner_f line 1 at RETURN
+PL/iSQL function dn_other.passes() line 3 at RETURN
+SELECT current_schema FROM dual;
+ current_schema 
+----------------
+ dn_empty
+(1 row)
+
+CREATE FUNCTION dn_app.bad RETURN number IS BEGIN RETURN 1 +; END;
+/
+WARNING:  compilation error
+HINT:  syntax error at end of input
+CREATE FUNCTION dn_app.bad(x no_such_type) RETURN number IS BEGIN RETURN 1; END;
+/
+ERROR:  type no_such_type does not exist
+LINE 1: CREATE FUNCTION dn_app.bad(x no_such_type) RETURN number IS ...
+                                     ^
+SELECT current_schema FROM dual;
+ current_schema 
+----------------
+ dn_empty
+(1 row)
+
+-- Temporary tables do not hide those of the routine, but can be used.
+CREATE TEMP TABLE rates (r varchar2(20));
+INSERT INTO rates VALUES ('temp');
+CREATE TEMP TABLE only_temp AS SELECT 3 AS r FROM dual;
+CREATE TEMP TABLE dn_only_public AS SELECT 'temp' AS x FROM dual;
+CREATE FUNCTION dn_app.f_temp RETURN varchar2 IS a number; b number; c varchar2(20);
+BEGIN
+  SELECT r INTO a FROM only_temp;
+  EXECUTE IMMEDIATE 'CREATE TEMP TABLE made_here AS SELECT 4 AS r FROM dual';
+  EXECUTE IMMEDIATE 'SELECT r FROM made_here' INTO b;
+  EXECUTE IMMEDIATE 'DROP TABLE made_here';
+  SELECT r INTO c FROM pg_temp.rates;
+  RETURN a || ', ' || b || ', ' || c;
+END;
+/
+SELECT dn_app.f(), dn_app.f_dynamic(), dn_app.pk.f(), dn_app.f_invoker(), dn_app.f_temp(), dn_app.f_public() FROM dual;
+ f  | f_dynamic | f  | f_invoker |   f_temp   |  f_public   
+----+-----------+----+-----------+------------+-------------
+ 10 | 10        | 10 | temp      | 3, 4, temp | public, app
+(1 row)
+
+SET search_path = pg_temp, dn_other;
+SELECT dn_app.f(), dn_app.f_dynamic(), dn_app.pk.f(), dn_app.f_invoker(), dn_app.f_temp(), dn_app.f_public() FROM dual;
+ f  | f_dynamic | f  | f_invoker |   f_temp   |  f_public   
+----+-----------+----+-----------+------------+-------------
+ 10 | 10        | 10 | temp      | 3, 4, temp | public, app
+(1 row)
+
+SET search_path = dn_app;
+SELECT f(), f_dynamic(), pk.f(), f_invoker(), f_temp() FROM dual;
+ f  | f_dynamic | f  | f_invoker |   f_temp   
+----+-----------+----+-----------+------------
+ 10 | 10        | 10 | temp      | 3, 4, temp
+(1 row)
+
+DROP TABLE pg_temp.rates, only_temp, pg_temp.dn_only_public;
+-- A synonym in the schema of the routine hides what is in public, too.
+CREATE SYNONYM dn_app.dn_only_public FOR dn_app.v;
+CREATE SYNONYM dn_app.dn_fun FOR dn_app.helper;
+CREATE SYNONYM dn_app.dn_pkg FOR dn_app.pk;
+CREATE FUNCTION public.dn_fun RETURN varchar2 IS BEGIN RETURN 'public'; END;
+/
+CREATE PACKAGE public.dn_pkg IS FUNCTION f RETURN varchar2; END;
+/
+CREATE PACKAGE BODY public.dn_pkg IS FUNCTION f RETURN varchar2 IS BEGIN RETURN 'public'; END; END;
+/
+CREATE FUNCTION dn_app.f_synonym RETURN varchar2 IS a dn_only_public.x%TYPE;
+BEGIN
+  SELECT x INTO a FROM dn_only_public;
+  RETURN a || ', ' || dn_fun() || ', ' || dn_pkg.f();
+END;
+/
+SELECT dn_app.f_synonym() FROM dual;
+        f_synonym         
+--------------------------
+ app view, app helper, 10
+(1 row)
+
+DROP TABLE public.dn_only_public, public.dn_both;
+DROP FUNCTION public.dn_fun();
+DROP PACKAGE public.dn_pkg;
+-- Nor does another function that matches the arguments better.
+SET search_path = dn_other;
+CREATE FUNCTION dn_app.overloaded(a number) RETURN varchar2 IS BEGIN RETURN 'app'; END;
+/
+CREATE FUNCTION dn_other.overloaded(a int) RETURN varchar2 IS BEGIN RETURN 'other'; END;
+/
+CREATE FUNCTION public.overloaded(a int) RETURN varchar2 IS BEGIN RETURN 'public'; END;
+/
+CREATE FUNCTION public.overloaded(a int, b int) RETURN varchar2 IS BEGIN RETURN 'public, 2'; END;
+/
+CREATE FUNCTION dn_app.f_overloaded RETURN varchar2 IS i int := 1;
+BEGIN
+  RETURN overloaded(i) || ', ' || overloaded(a => i) || ', ' || overloaded(i, i);
+END;
+/
+SELECT dn_app.f_overloaded(), overloaded(1::int) FROM dual;
+    f_overloaded     | overloaded 
+---------------------+------------
+ app, app, public, 2 | other
+(1 row)
+
+DROP FUNCTION public.overloaded(int), public.overloaded(int, int);
+-- Names in the declaration of a package always refer to its own schema.  This
+-- must not depend on who uses the package first in a session.
+CREATE PACKAGE dn_app.pk_invoker_types AUTHID CURRENT_USER IS
+  x rates.r%TYPE := 1;
+  FUNCTION f RETURN varchar2;
+END;
+/
+CREATE PACKAGE BODY dn_app.pk_invoker_types IS
+  FUNCTION f RETURN varchar2 IS y rates.r%TYPE := 2; z varchar2(20);
+  BEGIN
+    SELECT r INTO z FROM rates;
+    RETURN x + y || ', ' || z;
+  END;
+END;
+/
+SELECT dn_app.pk_invoker_types.f() FROM dual;
+    f     
+----------
+ 3, other
+(1 row)
+
+-- New objects go to the schema of the routine.
+SET search_path = dn_empty;
+CREATE PROCEDURE dn_app.p_create IS
+BEGIN
+  EXECUTE IMMEDIATE 'CREATE TABLE made_by_p (a int)';
+END;
+/
+CALL dn_app.p_create();
+SELECT 'dn_app.made_by_p'::regclass;
+     regclass     
+------------------
+ dn_app.made_by_p
+(1 row)
+
+DROP TABLE dn_app.made_by_p;
+-- Setting the path in a routine has an effect at once, and after it returns.
+CREATE PROCEDURE dn_app.p_set(cmd varchar2) IS x varchar2(20);
+BEGIN
+  EXECUTE IMMEDIATE cmd;
+  SELECT r INTO x FROM rates;
+  RAISE NOTICE '%, %', x, current_schema;
+END;
+/
+CALL dn_app.p_set('SET search_path = dn_other');
+NOTICE:  other, dn_other
+SHOW search_path;
+ search_path 
+-------------
+ dn_other
+(1 row)
+
+SELECT dn_app.f() FROM dual;
+ f  
+----
+ 10
+(1 row)
+
+SET search_path = dn_empty;
+BEGIN;
+CALL dn_app.p_set('SET LOCAL search_path = dn_other');
+NOTICE:  other, dn_other
+SHOW search_path;
+ search_path 
+-------------
+ dn_other
+(1 row)
+
+SELECT dn_app.f() FROM dual;
+ f  
+----
+ 10
+(1 row)
+
+SAVEPOINT s;
+CALL dn_app.p_set('SET LOCAL search_path = dn_other, dn_app');
+NOTICE:  other, dn_other
+SHOW search_path;
+   search_path    
+------------------
+ dn_other, dn_app
+(1 row)
+
+ROLLBACK TO s;
+SHOW search_path;
+ search_path 
+-------------
+ dn_other
+(1 row)
+
+COMMIT;
+SHOW search_path;
+ search_path 
+-------------
+ dn_empty
+(1 row)
+
+CREATE FUNCTION dn_app.f_undone RETURN varchar2 IS x varchar2(20);
+BEGIN
+  BEGIN
+    EXECUTE IMMEDIATE 'SET search_path = dn_other';
+    SELECT r INTO x FROM rates;
+    RAISE NOTICE '%', x;
+    x := 1 / 0;
+  EXCEPTION WHEN OTHERS THEN
+    SELECT r INTO x FROM rates;
+  END;
+  RETURN x;
+END;
+/
+SELECT dn_app.f_undone() FROM dual;
+NOTICE:  other
+ f_undone 
+----------
+ 10
+(1 row)
+
+SHOW search_path;
+ search_path 
+-------------
+ dn_empty
+(1 row)
+
+-- COMMIT and ROLLBACK
+CREATE PROCEDURE dn_app.p_commit IS x varchar2(20);
+BEGIN
+  UPDATE rates SET r = r + 1;
+  COMMIT;
+  SELECT r INTO x FROM rates;
+  RAISE NOTICE 'after commit: %', x;
+  UPDATE rates SET r = 10;
+  ROLLBACK;
+  SELECT r INTO x FROM rates;
+  RAISE NOTICE 'after rollback: %', x;
+  UPDATE rates SET r = 10;
+  COMMIT;
+END;
+/
+CREATE PROCEDURE dn_other.p_calls IS x varchar2(20);
+BEGIN
+  dn_app.p_commit();
+  SELECT r INTO x FROM rates;
+  RAISE NOTICE 'caller: %', x;
+END;
+/
+CALL dn_other.p_calls();
+NOTICE:  after commit: 11
+NOTICE:  after rollback: 11
+NOTICE:  caller: other
+BEGIN
+  EXECUTE IMMEDIATE 'SET LOCAL search_path = dn_empty, dn_other';
+  dn_other.p_calls();
+  RAISE NOTICE '%', current_setting('search_path');
+END;
+/
+NOTICE:  after commit: 11
+NOTICE:  after rollback: 11
+NOTICE:  caller: other
+NOTICE:  dn_empty
+-- Changing the rights, the schema, or the settings of a function
+ALTER FUNCTION dn_app.f_dynamic() SECURITY INVOKER;
+SET search_path = dn_other;
+SELECT dn_app.f_dynamic() FROM dual;
+ f_dynamic 
+-----------
+ other
+(1 row)
+
+ALTER FUNCTION dn_app.f_dynamic() SECURITY DEFINER;
+SELECT dn_app.f_dynamic() FROM dual;
+ f_dynamic 
+-----------
+ 10
+(1 row)
+
+ALTER FUNCTION dn_app.f_dynamic() SET SCHEMA dn_other;
+SELECT f_dynamic() FROM dual;
+ f_dynamic 
+-----------
+ other
+(1 row)
+
+ALTER FUNCTION f_dynamic() SET SCHEMA dn_app;
+SELECT dn_app.f_dynamic() FROM dual;
+ f_dynamic 
+-----------
+ 10
+(1 row)
+
+ALTER FUNCTION dn_app.f_dynamic() SET search_path = dn_other;
+SELECT dn_app.f_dynamic() FROM dual;
+ f_dynamic 
+-----------
+ other
+(1 row)
+
+ALTER FUNCTION dn_app.f_dynamic() RESET search_path;
+ALTER FUNCTION dn_app.f_dynamic() SET work_mem = '1MB';
+SELECT dn_app.f_dynamic() FROM dual;
+ f_dynamic 
+-----------
+ 10
+(1 row)
+
+CREATE OR REPLACE PACKAGE dn_app.pk_invoker AUTHID DEFINER IS
+  FUNCTION f RETURN varchar2;
+END;
+/
+SELECT dn_app.pk_invoker.f() FROM dual;
+ f  
+----
+ 10
+(1 row)
+
+CREATE OR REPLACE PACKAGE dn_app.pk_invoker AUTHID CURRENT_USER IS
+  FUNCTION f RETURN varchar2;
+END;
+/
+SELECT dn_app.pk_invoker.f() FROM dual;
+   f   
+-------
+ other
+(1 row)
+
+-- Triggers
+CREATE TABLE dn_app.log (who varchar2(20));
+CREATE TABLE dn_other.log (who varchar2(20));
+CREATE FUNCTION dn_app.tf RETURN trigger IS
+BEGIN
+  INSERT INTO log VALUES ('trigger function');
+  RETURN new;
+END;
+/
+CREATE TABLE dn_other.t (a int);
+CREATE TRIGGER t1 BEFORE INSERT ON dn_other.t FOR EACH ROW EXECUTE FUNCTION dn_app.tf();
+-- the body of this kind uses the schema of the table
+CREATE TRIGGER t2 AFTER INSERT ON dn_other.t FOR EACH ROW
+BEGIN
+  INSERT INTO log VALUES ('trigger body');
+END;
+/
+CREATE PROCEDURE dn_app.p_insert IS
+BEGIN
+  INSERT INTO dn_other.t VALUES (1);
+  INSERT INTO log VALUES ('procedure');
+END;
+/
+SET search_path = dn_empty;
+CALL dn_app.p_insert();
+SELECT who FROM dn_app.log;
+       who        
+------------------
+ trigger function
+ procedure
+(2 rows)
+
+SELECT who FROM dn_other.log;
+     who      
+--------------
+ trigger body
+(1 row)
+
+-- Parallel workers
+SET search_path = dn_other;
+CREATE TABLE dn_app.big AS SELECT i FROM generate_series(1, 1000) i;
+CREATE FUNCTION dn_app.f_par(i number) RETURN number PARALLEL_ENABLE IS x number;
+BEGIN
+  SELECT r INTO x FROM rates;
+  RETURN x;
+END;
+/
+CREATE FUNCTION dn_app.f_par_invoker(i number) RETURN varchar2 PARALLEL_ENABLE AUTHID CURRENT_USER IS x varchar2(20);
+BEGIN
+  SELECT r INTO x FROM rates;
+  RETURN x;
+END;
+/
+CREATE PROCEDURE dn_app.p_par IS
+BEGIN
+  EXECUTE IMMEDIATE 'CREATE TABLE made_parallel AS
+    SELECT count(*) AS n FROM big WHERE f_par_invoker(i) = ''10''';
+END;
+/
+SET parallel_setup_cost = 0;
+SET parallel_tuple_cost = 0;
+SET min_parallel_table_scan_size = 0;
+SET max_parallel_workers_per_gather = 2;
+SET parallel_leader_participation = off;
+ALTER TABLE dn_app.big SET (parallel_workers = 2);
+EXPLAIN (COSTS OFF) SELECT count(*) FROM dn_app.big
+  WHERE dn_app.f_par(i) = 10 AND dn_app.f_par_invoker(i) = 'other';
+                                                           QUERY PLAN                                                           
+--------------------------------------------------------------------------------------------------------------------------------
+ Aggregate
+   ->  Gather
+         Workers Planned: 2
+         ->  Parallel Seq Scan on big
+               Filter: ((dn_app.f_par((i)::number) = '10'::number) AND (dn_app.f_par_invoker((i)::number) = 'other'::varchar2))
+(5 rows)
+
+SELECT count(*) FROM dn_app.big
+  WHERE dn_app.f_par(i) = 10 AND dn_app.f_par_invoker(i) = 'other';
+ count 
+-------
+  1000
+(1 row)
+
+-- The workers get the schema of the procedure that runs the query.
+CALL dn_app.p_par();
+SELECT n FROM dn_app.made_parallel;
+  n   
+------
+ 1000
+(1 row)
+
+RESET parallel_leader_participation;
+RESET max_parallel_workers_per_gather;
+RESET min_parallel_table_scan_size;
+RESET parallel_tuple_cost;
+RESET parallel_setup_cost;
+-- Another user cannot put anything before the objects of the routine.
+CREATE SCHEMA regress_dn_user AUTHORIZATION regress_dn_user;
+GRANT EXECUTE ON PACKAGE dn_app.pk TO regress_dn_user;
+CREATE FUNCTION dn_app.f_builtin RETURN varchar2 IS BEGIN RETURN upper('app'); END;
+/
+SET SESSION AUTHORIZATION regress_dn_user;
+SET search_path = pg_temp, "$user", dn_other, pg_catalog, sys;
+CREATE TABLE regress_dn_user.rates AS SELECT 'user' AS r FROM dual;
+CREATE TEMP TABLE rates AS SELECT 'temp' AS r FROM dual;
+CREATE TEMP VIEW v AS SELECT 'temp view' AS x FROM dual;
+CREATE FUNCTION regress_dn_user.helper RETURN varchar2 IS BEGIN RETURN 'user helper'; END;
+/
+CREATE FUNCTION regress_dn_user.upper(text) RETURN text IS BEGIN RETURN 'user upper'; END;
+/
+SELECT dn_app.f(), dn_app.f_objects(), dn_app.f_dynamic(), dn_app.f_nested(), dn_app.f_builtin() FROM dual;
+ f  |           f_objects           | f_dynamic | f_nested | f_builtin 
+----+-------------------------------+-----------+----------+-----------
+ 10 | app view, 10, 103, app helper | 10        | 10       | APP
+(1 row)
+
+SELECT dn_app.f_invoker() FROM dual;
+ f_invoker 
+-----------
+ temp
+(1 row)
+
+-- The privileges are still those of the caller in packages.
+SELECT dn_app.pk.f() FROM dual;
+ERROR:  permission denied for table rates
+CONTEXT:  SQL statement "SELECT r        FROM rates"
+PL/iSQL function dn_app.pk.f line 8 at SQL statement
+RESET SESSION AUTHORIZATION;
+GRANT SELECT ON dn_app.rates TO regress_dn_user;
+SET SESSION AUTHORIZATION regress_dn_user;
+SELECT dn_app.pk.f() FROM dual;
+ f  
+----
+ 10
+(1 row)
+
+RESET SESSION AUTHORIZATION;
+-- clean up
+RESET search_path;
+DROP TABLE pg_temp.rates;
+DROP VIEW pg_temp.v;
+SET client_min_messages = warning;
+DROP SCHEMA dn_app, dn_other, dn_empty, regress_dn_user CASCADE;
+DROP USER regress_dn_user;

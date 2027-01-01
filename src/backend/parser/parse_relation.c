@@ -1543,7 +1543,8 @@ parserOpenTable(ParseState *pstate, const RangeVar *relation, LOCKMODE lockmode)
 				ereport(ERROR,
 						(errcode(ERRCODE_UNDEFINED_TABLE),
 						 errmsg("relation \"%s\" does not exist",
-								relation->relname)));
+								relation->relname),
+						 routine_schema_hint(relation->relname, OBJECT_TABLE)));
 		}
 	}
 	cancel_parser_errposition_callback(&pcbstate);

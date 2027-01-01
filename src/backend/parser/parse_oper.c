@@ -80,7 +80,8 @@ static FuncDetailCode oper_select_candidate(int nargs,
 static void op_error(ParseState *pstate, List *op,
 					 Oid arg1, Oid arg2,
 					 FuncDetailCode fdresult, int fgc_flags, int location);
-static int	oper_lookup_failure_details(int fgc_flags, bool is_unary_op);
+static int	oper_lookup_failure_details(List *op, int fgc_flags,
+										bool is_unary_op);
 static bool make_oper_cache_key(ParseState *pstate, OprCacheKey *key,
 								List *opname, Oid ltypeId, Oid rtypeId,
 								int location);
@@ -679,7 +680,8 @@ op_error(ParseState *pstate, List *op,
 				(errcode(ERRCODE_UNDEFINED_FUNCTION),
 				 errmsg("operator does not exist: %s",
 						op_signature_string(op, arg1, arg2)),
-				 oper_lookup_failure_details(fgc_flags, (!arg1 || !arg2)),
+				 oper_lookup_failure_details(op, fgc_flags,
+											 (!arg1 || !arg2)),
 				 parser_errposition(pstate, location)));
 }
 
@@ -687,7 +689,7 @@ op_error(ParseState *pstate, List *op,
  * Interpret the fgc_flags and issue a suitable detail or hint message.
  */
 static int
-oper_lookup_failure_details(int fgc_flags, bool is_unary_op)
+oper_lookup_failure_details(List *op, int fgc_flags, bool is_unary_op)
 {
 	/*
 	 * If not FGC_NAME_VISIBLE, we shouldn't raise the question of whether the
@@ -707,7 +709,10 @@ oper_lookup_failure_details(int fgc_flags, bool is_unary_op)
 		else if (!(fgc_flags & FGC_NAME_EXISTS))
 			return errdetail("There is no operator of that name.");
 		else
+		{
+			(void) routine_schema_hint(strVal(llast(op)), OBJECT_OPERATOR);
 			return errdetail("An operator of that name exists, but it is not in the search_path.");
+		}
 	}
 
 	/*
