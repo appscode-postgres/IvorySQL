@@ -24,8 +24,10 @@
 #include "miscadmin.h"
 #include "storage/ipc.h"
 #include "utils/builtins.h"
+#include "utils/guc.h"
 #include "utils/hsearch.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
 #include "utils/snapmgr.h"
 #include "utils/timestamp.h"
 #include "utils/tuplestore.h"
@@ -628,6 +630,40 @@ PortalHashTableDeleteAll(void)
 		hash_seq_term(&status);
 		hash_seq_init(&status, PortalHashTable);
 	}
+}
+
+/*
+ * BecomePortalUser
+ *		Switch to the user who has started a portal, in order to run it.
+ *
+ * In Oracle mode, routines normally run as their owner.  A cursor can be
+ * opened in such a routine and fetched outside of it, and the other way
+ * round.  Like in Oracle, the query keeps the rights of the user who opened
+ * the cursor.  In particular, a function in the query of a cursor that the
+ * caller passes to a routine must not get the rights of the routine's owner.
+ *
+ * Returns false if there is nothing to do.  Otherwise the caller must restore
+ * the user and the security context that are returned.
+ */
+bool
+BecomePortalUser(Portal portal, Oid *save_userid, int *save_sec_context)
+{
+	GetUserIdAndSecContext(save_userid, save_sec_context);
+
+	if (compatible_db != ORA_PARSER ||
+		!OidIsValid(portal->startUserId) ||
+		portal->startUserId == *save_userid)
+		return false;
+
+	/* After a mere SET ROLE, an open cursor goes on as in PostgreSQL. */
+	if (((*save_sec_context | portal->startSecContext) &
+		 SECURITY_LOCAL_USERID_CHANGE) == 0)
+		return false;
+
+	SetUserIdAndSecContext(portal->startUserId,
+						   *save_sec_context | portal->startSecContext |
+						   SECURITY_LOCAL_USERID_CHANGE);
+	return true;
 }
 
 /*

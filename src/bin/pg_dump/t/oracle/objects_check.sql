@@ -40,6 +40,7 @@ SELECT pgfn(1), sqlfn(2);
 SELECT count(*) FROM ALL_SYNONYMS WHERE synonym_name IN ('EMP_S','PKG_S','MISSING_S','EMP_PUB');
 SELECT synname, synnamespace::regnamespace, synobjschema, synobjname FROM pg_synonym ORDER BY 1;
 SELECT obj_description(oid, 'pg_package'), pkgname, COALESCE(pkgacl, acldefault('P', pkgowner)) AS acl FROM pg_package WHERE pkgname IN ('pkg', 'aa_types', 'colls') ORDER BY 2;
+SELECT typname, typacl, define_invok FROM pg_type t JOIN pg_package p ON p.pkgtypeoid = t.oid ORDER BY 1;
 BEGIN;
 INSERT INTO dept (name) VALUES ('new') RETURNING id;
 INSERT INTO ident_def (id2) VALUES (9) RETURNING id;

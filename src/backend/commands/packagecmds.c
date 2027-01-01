@@ -282,9 +282,12 @@ CreatePackage_internal(const char *pkgname,
 		/* Creating a new package */
 		Oid newOid;
 
-		/* First, get default permissions and set up pkgacl */
-		pkgacl = get_user_default_acl(OBJECT_PACKAGE, pkgowner,
-									  namespaceId);
+		/*
+		 * First, get default permissions and set up pkgacl.  The privileges
+		 * of an object type are those in pg_type.
+		 */
+		pkgacl = OidIsValid(typeOid) ? NULL :
+			get_user_default_acl(OBJECT_PACKAGE, pkgowner, namespaceId);
 		if (pkgacl != NULL)
 			values[Anum_pg_package_pkgacl - 1] = PointerGetDatum(pkgacl);
 		else
@@ -840,7 +843,7 @@ build_object_package_source(List *methods)
  */
 ObjectAddress
 CreateObjectTypePackage(Oid typeOid, List *methods, bool replace,
-						bool instantiable, bool final)
+						bool instantiable, bool final, bool invoker_rights)
 {
 	HeapTuple	typeTuple;
 	Form_pg_type typeForm;
@@ -938,7 +941,7 @@ CreateObjectTypePackage(Oid typeOid, List *methods, bool replace,
 	address = CreatePackage_internal(NameStr(typeForm->typname),
 									 typeForm->typnamespace,
 									 typeForm->typowner,
-									 source, replace, true, true,
+									 source, replace, !invoker_rights, true,
 									 NULL, false, typeOid,
 									 instantiable, final,
 									 mapMethod, orderMethod);

@@ -1804,6 +1804,10 @@ plisql_build_subproc_function_internal(char *funcname, List *args,
 				funcs->nargdefaults++;
 			if (IsPolymorphicType(argitem->type->typoid))
 				has_poly_argument = true;
+			if (IsPolymorphicType(argitem->type->typoid) ||
+				argitem->type->typoid == RECORDOID ||
+				argitem->type->typoid == RECORDARRAYOID)
+				funcs->caller_picks_type = true;
 
 			if (argitem->argmode == ARGMODE_OUT ||
 				argitem->argmode == ARGMODE_INOUT)

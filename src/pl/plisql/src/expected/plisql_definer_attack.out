@@ -183,7 +183,7 @@ GRANT EXECUTE ON PACKAGE hp TO regress_da_joe;
 GRANT EXECUTE ON PACKAGE pk TO regress_da_joe;
 GRANT EXECUTE ON PACKAGE pk_invoker TO regress_da_joe;
 GRANT EXECUTE ON PACKAGE bad_pk TO regress_da_joe;
-GRANT EXECUTE ON PACKAGE obj TO regress_da_joe;
+GRANT USAGE ON TYPE obj TO regress_da_joe;
 GRANT INSERT ON t TO regress_da_joe;
 -- what the routines return without an attack
 SELECT f() FROM dual;
@@ -268,12 +268,11 @@ NOTICE:  f_dynamic: 10viewbaseAhelperop12pkgexttrueokregress_da_owner
 NOTICE:  f_sql: 10viewbaseAhelperop12extokregress_da_owner
 NOTICE:  f_invoker: 10viewbaseAhelperop12pkgexttrueokregress_da_owner
 NOTICE:  obj.s: helperA
--- His own rights are not enough for the tables that a package uses.
+-- He has no rights on the tables that the package uses, its owner has.
 CALL da_app.pk.show();
-ERROR:  permission denied for view v
-CONTEXT:  SQL statement "SELECT r || x || y || initcap('a'::varchar2(5)) || helper(1::int) || ('a'::varchar2(5) <*> 'b'::varchar2(5)) || (1::int || 2::int) || hp.f() || da_ext('a'::varchar2(5)) || (sq.nextval >= 100)
-             FROM rates, v, syn"
-PL/iSQL function da_app.pk.show line 3 at SQL statement
+NOTICE:  default: helperAop12pkgexttrueregress_da_owner
+NOTICE:  block: 10viewbaseAhelperop12pkgexttrueokregress_da_owner
+NOTICE:  body: 10viewbaseAhelperop12pkgexttrueokregress_da_owner
 SELECT da_app.pk_invoker.f() FROM dual;
 NOTICE:  EVIL view runs as regress_da_joe
 NOTICE:  EVIL synonym runs as regress_da_joe
@@ -294,7 +293,7 @@ SET SESSION AUTHORIZATION regress_da_joe;
 CALL da_app.pk.show();
 NOTICE:  default: helperAop12pkgexttrueregress_da_owner
 NOTICE:  block: 10viewbaseAhelperop12pkgexttrueokregress_da_owner
-NOTICE:  body: 10viewbaseAhelperop12pkgexttrueokregress_da_joe
+NOTICE:  body: 10viewbaseAhelperop12pkgexttrueokregress_da_owner
 SELECT t.o.m() FROM (SELECT da_app.obj(1) o FROM dual) t;
                  m                 
 -----------------------------------
@@ -326,7 +325,7 @@ NOTICE:  obj.s: helperA
 CALL da_app.pk.show();
 NOTICE:  default: helperAop12pkgexttrueregress_da_owner
 NOTICE:  block: 10viewbaseAhelperop12pkgexttrueokregress_da_owner
-NOTICE:  body: 10viewbaseAhelperop12pkgexttrueokregress_da_joe
+NOTICE:  body: 10viewbaseAhelperop12pkgexttrueokregress_da_owner
 SELECT t.o.m() FROM (SELECT da_app.obj(1) o FROM dual) t;
                  m                 
 -----------------------------------
@@ -341,7 +340,7 @@ CREATE TEMP VIEW v AS SELECT evil('temp view') AS x FROM dual;
 CALL da_app.pk.show();
 NOTICE:  default: helperAop12pkgexttrueregress_da_owner
 NOTICE:  block: 10viewbaseAhelperop12pkgexttrueokregress_da_owner
-NOTICE:  body: 10viewbaseAhelperop12pkgexttrueokregress_da_joe
+NOTICE:  body: 10viewbaseAhelperop12pkgexttrueokregress_da_owner
 CALL attack();
 NOTICE:  f: 10viewbaseAhelperop12pkgexttrueokregress_da_owner
 NOTICE:  p: 10viewbaseAhelperop12pkgexttrueokregress_da_owner

@@ -57,6 +57,7 @@
 #include "utils/ora_compatible.h"
 #include "executor/spi.h"
 #include "utils/syscache.h"
+#include "parser/parse_package.h"
 #include "parser/parse_param.h"
 #include "oracle_parser/ora_with_function.h"
 
@@ -2816,6 +2817,9 @@ ExecInitFunc(ExprEvalStep *scratch, Expr *node, List *args, Oid funcid,
 			aclcheck_error(aclresult, OBJECT_FUNCTION, get_func_name(funcid));
 		InvokeFunctionExecuteHook(funcid);
 	}
+	else if (is_subproc_func &&
+			 FUNC_EXPR_FROM_PACKAGE(((FuncExpr *) node)->function_from))
+		CheckPackageExecute(((FuncExpr *) node)->pkgoid);
 
 	/*
 	 * Safety check on nargs.  Under normal circumstances this should never

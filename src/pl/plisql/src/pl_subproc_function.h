@@ -147,6 +147,7 @@ typedef struct PLiSQL_subproc_function
 	bool		is_proc;			/* whether it is procedure or function */
 	ObjectTypeMethodKind object_method_kind;
 	bool		has_poly_argument;		/* whether it has poly argument */
+	bool		caller_picks_type;	/* poly or RECORD argument? */
 	char		*src;				/* block src for polymorphic argtype function or procedure */
 	PLiSQL_function *function;			/* function that save action and dautms */
 	bool		has_declare;			/* has declare or not */

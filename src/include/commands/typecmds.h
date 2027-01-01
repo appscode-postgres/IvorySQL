@@ -30,7 +30,7 @@ extern ObjectAddress AlterEnum(AlterEnumStmt *stmt);
 extern ObjectAddress DefineCompositeType(RangeVar *typevar, List *coldeflist,
 										 bool is_object, bool replace,
 										 List *methods, bool instantiable,
-										 bool final);
+										 bool final, bool invoker_rights);
 extern Oid	AssignTypeArrayOid(void);
 extern Oid	AssignTypeMultirangeOid(void);
 extern Oid	AssignTypeMultirangeArrayOid(void);

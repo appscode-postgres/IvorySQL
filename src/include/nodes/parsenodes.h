@@ -4160,6 +4160,7 @@ typedef struct CompositeTypeStmt
 	bool		replace;		/* Oracle CREATE OR REPLACE TYPE */
 	bool		instantiable;	/* Oracle INSTANTIABLE property */
 	bool		final;			/* Oracle FINAL property */
+	bool		invoker_rights; /* Oracle AUTHID CURRENT_USER */
 	List	   *methods;		/* list of ObjectTypeMethod nodes */
 } CompositeTypeStmt;
 

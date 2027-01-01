@@ -77,6 +77,19 @@ typedef struct PLiSQL_package
 	bool	 initializing;			 /* its initialization is running */
 } PLiSQL_package;
 
+/*
+ * While code of a package runs: how to get back to the caller's state,
+ * see plisql_enter_package
+ */
+typedef struct PLiSQL_package_frame
+{
+	bool		schema_changed;
+	RoutineSchemaFrame schemaframe;
+	bool		user_changed;
+	Oid			save_userid;
+	int			save_sec_context;
+} PLiSQL_package_frame;
+
 
 typedef enum
 {
@@ -189,6 +202,8 @@ extern PLiSQL_type *plisql_parse_package_type(TypeName *typeName,
 														parse_pkgtype_flag flag,
 														bool missing_ok);
 extern PLiSQL_function *plisql_get_package_func(FunctionCallInfo fcinfo,  bool forValidator);
+extern void plisql_enter_package(PLiSQL_package_frame *frame, Oid pkgoid);
+extern void plisql_leave_package(PLiSQL_package_frame *frame);
 extern void plisql_remove_function_relations(PLiSQL_function *func);
 extern void plisql_check_package_refcursor_var(int sqlvarno);
 extern int plisql_get_package_last_globaldno(int sqlstate_dno, int sqlerrm_dno,

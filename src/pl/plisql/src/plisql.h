@@ -331,6 +331,13 @@ typedef struct PLiSQL_expr
 	ExprState  *expr_simple_state;	/* eval tree for expr_simple_expr */
 	bool		expr_simple_in_use; /* true if eval tree is active */
 	LocalTransactionId expr_simple_lxid;
+
+	/*
+	 * The privileges on functions are checked when expr_simple_state is made,
+	 * so another user can't use it, unless there is nothing to check.
+	 */
+	bool		expr_simple_has_func;	/* does it call functions? */
+	Oid			expr_simple_userid; /* user who made expr_simple_state */
 }			PLiSQL_expr;
 
 /*

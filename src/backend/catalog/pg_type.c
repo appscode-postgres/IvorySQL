@@ -409,6 +409,8 @@ TypeCreate(Oid newTypeOid,
 	 */
 	if (isDependentType)
 		typacl = NULL;
+	else if (isObject)
+		typacl = get_object_type_default_acl(ownerId, typeNamespace);
 	else
 		typacl = get_user_default_acl(OBJECT_TYPE, ownerId,
 									  typeNamespace);

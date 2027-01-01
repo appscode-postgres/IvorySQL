@@ -3255,6 +3255,18 @@ ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, DestReceiver 
 		callcontext = makeNode(CallContext);
 		callcontext->atomic = atomic;
 
+		/*
+		 * The routines of a package can use transaction commands like those
+		 * below, whether they run as the owner of the package or not.
+		 */
+		if (FUNC_EXPR_FROM_PACKAGE(fexpr->function_from))
+		{
+			CheckPackageExecute(fexpr->pkgoid);
+			GetUserIdAndSecContext(&userid, &sec_context);
+			if ((sec_context & ~SECURITY_LOCAL_USERID_CHANGE) != 0)
+				callcontext->atomic = true;
+		}
+
 		goto SKIP_PG_PROC_CHECK;
 	}
 

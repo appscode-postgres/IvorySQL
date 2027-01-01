@@ -195,6 +195,7 @@ typedef enum
 extern Acl *acldefault(ObjectType objtype, Oid ownerId);
 extern Acl *get_user_default_acl(ObjectType objtype, Oid ownerId,
 								 Oid nsp_oid);
+extern Acl *get_object_type_default_acl(Oid ownerId, Oid nsp_oid);
 extern void recordDependencyOnNewAcl(Oid classId, Oid objectId, int32 objsubId,
 									 Oid ownerId, Acl *acl);
 

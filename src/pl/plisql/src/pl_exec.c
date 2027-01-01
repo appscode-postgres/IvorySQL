@@ -433,7 +433,7 @@ static int	exec_for_query(PLiSQL_execstate * estate, PLiSQL_stmt_forq * stmt,
 static ParamListInfo setup_param_list(PLiSQL_execstate * estate,
 									  PLiSQL_expr * expr);
 static Portal exec_open_cursor_query(PLiSQL_execstate *estate, PLiSQL_expr *query,
-									 const char *name, int options);
+									 Oid pkgoid, const char *name, int options);
 static ParamExternData *plisql_param_fetch(ParamListInfo params,
 										   int paramid, bool speculative,
 										   ParamExternData *prm);
@@ -4083,7 +4083,8 @@ exec_stmt_forc(PLiSQL_execstate * estate, PLiSQL_stmt_forc * stmt)
 	}
 
 	portal = exec_open_cursor_query(estate, curvar->cursor_explicit_expr,
-									curname, curvar->cursor_options);
+									curvar->pkgoid, curname,
+									curvar->cursor_options);
 
 	/*
 	 * If cursor variable was NULL, store the generated portal name in it
@@ -6690,6 +6691,7 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 	MemoryContext stmt_mcontext = NULL;
 	char	   *curname = NULL;
 	PLiSQL_expr *query;
+	Oid			query_pkgoid = InvalidOid;
 	Portal		portal;
 	int			cursor_options;
 
@@ -6810,10 +6812,12 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 		}
 
 		query = curvar->cursor_explicit_expr;
+		query_pkgoid = curvar->pkgoid;
 		cursor_options = curvar->cursor_options;
 	}
 
-	portal = exec_open_cursor_query(estate, query, curname, cursor_options);
+	portal = exec_open_cursor_query(estate, query, query_pkgoid, curname,
+									cursor_options);
 
 	/*
 	 * If cursor variable was NULL, store the generated portal name in it,
@@ -6840,12 +6844,19 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 }
 
 
-/* Plan and bind a cursor query in the scope where it was declared. */
+/*
+ * Plan and bind a cursor query in the scope where it was declared.
+ *
+ * pkgoid is the package that declares the cursor, if any.  Everybody who may
+ * use the package can open such a cursor, and it reads the tables with the
+ * rights that the package has.
+ */
 static Portal
 exec_open_cursor_query(PLiSQL_execstate *estate, PLiSQL_expr *query,
-					   const char *name, int options)
+					   Oid pkgoid, const char *name, int options)
 {
 	PLiSQL_function *func = query->func;
+	PLiSQL_package_frame frame;
 	PLiSQL_execstate *saved_estate = func->cur_estate;
 	PLiSQL_execstate scope_estate;
 	ParamListInfoData scope_params;
@@ -6888,9 +6899,17 @@ exec_open_cursor_query(PLiSQL_execstate *estate, PLiSQL_expr *query,
 		func->cur_estate = estate;
 	}
 
+	memset(&frame, 0, sizeof(frame));
+
 	PG_TRY();
 	{
 		ParamListInfo paramLI;
+
+		if (OidIsValid(pkgoid))
+		{
+			CheckPackageExecute(pkgoid);
+			plisql_enter_package(&frame, pkgoid);
+		}
 
 		if (query->plan == NULL)
 			exec_prepare_plan(estate, query, options);
@@ -6901,6 +6920,7 @@ exec_open_cursor_query(PLiSQL_execstate *estate, PLiSQL_expr *query,
 	}
 	PG_FINALLY();
 	{
+		plisql_leave_package(&frame);
 		if (other_scope)
 			func->cur_estate = saved_estate;
 	}
@@ -8478,6 +8498,17 @@ exec_eval_simple_expr(PLiSQL_execstate * estate,
 		return false;
 
 	/*
+	 * Neither use the eval tree of another user, because that user can have
+	 * had other privileges on the functions.  The caller can run the plan in
+	 * the normal way.  That is rare enough, only code with the rights of the
+	 * invoker can be run by several users in one transaction.
+	 */
+	if (unlikely(expr->expr_simple_has_func) &&
+		expr->expr_simple_lxid == curlxid &&
+		expr->expr_simple_userid != GetUserId())
+		return false;
+
+	/*
 	 * Ensure that there's a portal-level snapshot, in case this simple
 	 * expression is the first thing evaluated after a COMMIT or ROLLBACK.
 	 * We'd have to do this anyway before executing the expression, so we
@@ -8610,6 +8641,7 @@ exec_eval_simple_expr(PLiSQL_execstate * estate,
 								   econtext->ecxt_param_list_info);
 		expr->expr_simple_in_use = false;
 		expr->expr_simple_lxid = curlxid;
+		expr->expr_simple_userid = GetUserId();
 		MemoryContextSwitchTo(oldcontext);
 	}
 
@@ -11235,6 +11267,29 @@ exec_simple_check_plan(PLiSQL_execstate * estate, PLiSQL_expr * expr)
 }
 
 /*
+ * Does an expression contain functions that not everybody may call?
+ *
+ * The functions of the built-in operators are not worth looking at.
+ */
+static bool
+checked_function_checker(Oid func_id, void *context)
+{
+	return func_id >= FirstNormalObjectId;
+}
+
+static bool
+contain_checked_function(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, FuncExpr) || IsA(node, CoerceToDomain))
+		return true;
+	if (check_functions_in_node(node, checked_function_checker, context))
+		return true;
+	return expression_tree_walker(node, contain_checked_function, context);
+}
+
+/*
  * exec_save_simple_expr --- extract simple expression from CachedPlan
  */
 static void
@@ -11307,6 +11362,7 @@ exec_save_simple_expr(PLiSQL_expr * expr, CachedPlan *cplan)
 	expr->expr_simple_state = NULL;
 	expr->expr_simple_in_use = false;
 	expr->expr_simple_lxid = InvalidLocalTransactionId;
+	expr->expr_simple_has_func = contain_checked_function((Node *) tle_expr, NULL);
 	/* Also stash away the expression result type */
 	expr->expr_simple_type = exprType((Node *) tle_expr);
 	expr->expr_simple_typmod = exprTypmod((Node *) tle_expr);

@@ -842,11 +842,13 @@ SELECT dn_app.f_invoker() FROM dual;
  temp
 (1 row)
 
--- The privileges are still those of the caller in packages.
+-- The package has the rights of its owner, the user has none on the table.
 SELECT dn_app.pk.f() FROM dual;
-ERROR:  permission denied for table rates
-CONTEXT:  SQL statement "SELECT r        FROM rates"
-PL/iSQL function dn_app.pk.f line 8 at SQL statement
+ f  
+----
+ 10
+(1 row)
+
 RESET SESSION AUTHORIZATION;
 GRANT SELECT ON dn_app.rates TO regress_dn_user;
 SET SESSION AUTHORIZATION regress_dn_user;
