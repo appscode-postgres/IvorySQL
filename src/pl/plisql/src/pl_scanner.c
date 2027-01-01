@@ -24,6 +24,7 @@
 #include "pl_gram.h"			/* must be after parser/scanner.h */
 #include "parser/parse_param.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_trigger.h"
 
 
 /* Klugy flag to tell scanner how to look up identifiers */
@@ -175,6 +176,8 @@ typedef struct PLiSQL_yylex_global_proper
 static int	internal_yylex(TokenAuxData *auxdata, yyscan_t yyscanner);
 static void push_back_token(int token, TokenAuxData *auxdata, yyscan_t yyscanner);
 static bool is_cursor_definition(yyscan_t yyscanner);
+static int	compound_trigger_token(int token, TokenAuxData *aux,
+								   yyscan_t yyscanner);
 static void location_lineno_init(yyscan_t yyscanner);
 
 /*
@@ -210,6 +213,10 @@ plisql_yylex(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 	char	   *paramname;
 
 	tok1 = internal_yylex(&aux1, yyscanner);
+	if (tok1 == IDENT && plisql_curr_compile->trigrefs != NULL &&
+		plisql_curr_compile->trigrefs->sections != 0)
+		tok1 = compound_trigger_token(tok1, &aux1, yyscanner);
+
 	if (tok1 == IDENT || tok1 == PARAM || tok1 == ORAPARAM)
 	{
 		int			tok2;
@@ -567,6 +574,89 @@ is_cursor_definition(yyscan_t yyscanner)
 		push_back_token(tokens[count], &aux[count], yyscanner);
 	}
 	return is_definition;
+}
+
+/*
+ * In a compound trigger, combine the words that start or end a section to one
+ * token, as well as COMPOUND TRIGGER.  So they don't have to be keywords.
+ *
+ * Returns the token that *aux is for now.
+ */
+static int
+compound_trigger_token(int token, TokenAuxData *aux, yyscan_t yyscanner)
+{
+	static const struct
+	{
+		int			section;
+		const char *words[4];
+	}			sections[] =
+	{
+		{TRIGGER_TYPE_BEFORE_STATEMENT, {"before", "statement"}},
+		{TRIGGER_TYPE_BEFORE_EACH_ROW, {"before", "each", "row"}},
+		{TRIGGER_TYPE_AFTER_EACH_ROW, {"after", "each", "row"}},
+		{TRIGGER_TYPE_AFTER_STATEMENT, {"after", "statement"}},
+		{TRIGGER_TYPE_INSTEAD_EACH_ROW, {"instead", "of", "each", "row"}}
+	};
+	TokenAuxData next[4];
+	int			tokens[4];
+	int			ntokens = 0;
+	bool		after_end = (yyextra->plisql_yytoken == K_END);
+
+/* Is this token, which the core scanner returned, an unquoted word? */
+#define IS_WORD(tok, tokaux, word) \
+	((tok) == IDENT && strcmp((tokaux)->lval.str, word) == 0 && \
+	 yyextra->scanorig[(tokaux)->lloc] != '"')
+
+	/* The body of a trigger starts with its first word. */
+	if (aux->lloc == 0 && IS_WORD(token, aux, "compound"))
+	{
+		tokens[0] = internal_yylex(&next[0], yyscanner);
+		if (IS_WORD(tokens[0], &next[0], "trigger"))
+			return K_COMPOUND_TRIGGER;
+		push_back_token(tokens[0], &next[0], yyscanner);
+		return token;
+	}
+
+	for (int i = 0; i < lengthof(sections); i++)
+	{
+		int			nwords;
+		bool		found;
+
+		if (!IS_WORD(token, aux, sections[i].words[0]))
+			continue;
+		for (nwords = 1; nwords < 4 && sections[i].words[nwords] != NULL; nwords++)
+		{
+			if (ntokens < nwords)
+				tokens[ntokens++] = internal_yylex(&next[nwords - 1], yyscanner);
+			if (!IS_WORD(tokens[nwords - 1], &next[nwords - 1],
+						 sections[i].words[nwords]))
+				break;
+		}
+		if (nwords < 4 && sections[i].words[nwords] != NULL)
+			continue;
+
+		/* now look at the token after the words */
+		if (ntokens < nwords)
+			tokens[ntokens++] = internal_yylex(&next[nwords - 1], yyscanner);
+		found = after_end ? tokens[nwords - 1] == ';' :
+			(IS_WORD(tokens[nwords - 1], &next[nwords - 1], "is") ||
+			 IS_WORD(tokens[nwords - 1], &next[nwords - 1], "as"));
+		if (!found)
+			break;
+		if (after_end)
+			push_back_token(tokens[nwords - 1], &next[nwords - 1], yyscanner);
+		aux->lval.ival = sections[i].section;
+		return after_end ? K_SECTION_END : K_SECTION_START;
+	}
+
+#undef IS_WORD
+
+	while (ntokens > 0)
+	{
+		ntokens--;
+		push_back_token(tokens[ntokens], &next[ntokens], yyscanner);
+	}
+	return token;
 }
 
 /*

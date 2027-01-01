@@ -22250,6 +22250,12 @@ CloneRowTriggersToPartition(Relation parent, Relation partition)
 		trigStmt->deferrable = trigForm->tgdeferrable;
 		trigStmt->initdeferred = trigForm->tginitdeferred;
 		trigStmt->constrrel = NULL; /* passed separately */
+		trigStmt->bodytype = trigForm->tgtype &
+			(TRIGGER_TYPE_INLINE | TRIGGER_TYPE_COMPOUND);
+		trigStmt->follows = get_trigger_names(pg_trigger, tuple,
+											  Anum_pg_trigger_tgfollows);
+		trigStmt->precedes = get_trigger_names(pg_trigger, tuple,
+											   Anum_pg_trigger_tgprecedes);
 
 		CreateTriggerFiringOn(trigStmt, NULL, RelationGetRelid(partition),
 							  trigForm->tgconstrrelid, InvalidOid, InvalidOid,

@@ -1236,7 +1236,8 @@ other			.
 						  (cur_state->cancel_semicolon_terminator ||
 						   ((pg_strcasecmp(yytext, "declare") == 0 ||
 							 pg_strcasecmp(yytext, "begin") == 0 ||
-							 pg_strcasecmp(yytext, "compound") == 0) &&
+							 pg_strcasecmp(yytext, "compound") == 0 ||
+							 pg_strcasecmp(yytext, "call") == 0) &&
 							trigger_body_can_start(cur_state))))) &&
 						cur_state->paren_depth == 0)
 					{

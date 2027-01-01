@@ -645,6 +645,11 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 			plisql_active_with_func_estate = wf_estate;
 		}
 	}
+	else if (CALLED_AS_TRIGGER(fcinfo) &&
+			 (func = plisql_active_compound_trigger(fcinfo->flinfo->fn_oid)) != NULL)
+	{
+		/* Stay with the function whose variables the other sections set */
+	}
 	else
 		func = plisql_compile(fcinfo, false);
 

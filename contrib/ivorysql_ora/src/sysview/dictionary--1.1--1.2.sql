@@ -832,7 +832,7 @@ SELECT sys._ora_create_dictionary_views('triggers', 'Triggers on tables %s',
 $c$
 owner             varchar2(128) sys._ora_owner(c.relowner, c.relnamespace)
 trigger_name      varchar2(128) sys._ora_name(t.tgname)
-trigger_type      varchar2(16)  CASE WHEN t.tgtype & 64 = 64 THEN 'INSTEAD OF'
+trigger_type      varchar2(16)  CASE WHEN t.tgtype & 7936 <> 0 THEN 'COMPOUND' WHEN t.tgtype & 64 = 64 THEN 'INSTEAD OF'
 	ELSE CASE WHEN t.tgtype & 2 = 2 THEN 'BEFORE ' ELSE 'AFTER ' END
 		|| CASE WHEN t.tgtype & 1 = 1 THEN 'EACH ROW' ELSE 'STATEMENT' END END
 triggering_event  varchar2(246) pg_catalog.concat_ws(' OR ', CASE WHEN t.tgtype & 4 = 4 THEN 'INSERT' END,
@@ -849,13 +849,13 @@ when_clause       varchar2(4000) CASE WHEN t.tgqual IS NOT NULL
 	THEN (pg_catalog.regexp_match(d.header, ' WHEN \((.*)\)\s*$'))[1] END
 status            varchar2(8)   CASE WHEN t.tgenabled = 'D' THEN 'DISABLED' ELSE 'ENABLED' END
 description       varchar2(4000) pg_catalog.substring(d.header, '^CREATE (?:CONSTRAINT )?TRIGGER (.*)$')
-action_type       varchar2(11)  CASE WHEN d.inline THEN 'PL/SQL' ELSE 'CALL' END
-trigger_body      long          CASE WHEN d.inline THEN pg_catalog.rtrim(p.prosrc, E' \t\r\n;') || ';' ELSE pg_catalog.substring(d.definition, ' (EXECUTE (?:FUNCTION|PROCEDURE) .*)$') END
+action_type       varchar2(11)  CASE WHEN d.inline AND p.prosrc !~* '^call\M' THEN 'PL/SQL' ELSE 'CALL' END
+trigger_body      long          CASE WHEN d.inline AND p.prosrc ~* '^call\M' THEN p.prosrc WHEN d.inline THEN pg_catalog.rtrim(p.prosrc, E' \t\r\n;') || ';' ELSE pg_catalog.substring(d.definition, ' (EXECUTE (?:FUNCTION|PROCEDURE) .*)$') END
 crossedition      varchar2(7)   'NO'
-before_statement  varchar2(3)   CASE WHEN t.tgtype & 67 = 2 THEN 'YES' ELSE 'NO' END
-before_row        varchar2(3)   CASE WHEN t.tgtype & 67 = 3 THEN 'YES' ELSE 'NO' END
-after_row         varchar2(3)   CASE WHEN t.tgtype & 67 = 1 THEN 'YES' ELSE 'NO' END
-after_statement   varchar2(3)   CASE WHEN t.tgtype & 67 = 0 THEN 'YES' ELSE 'NO' END
+before_statement  varchar2(3)   CASE WHEN t.tgtype & 256 <> 0 OR t.tgtype & (7936 | 67) = 2 THEN 'YES' ELSE 'NO' END
+before_row        varchar2(3)   CASE WHEN t.tgtype & 512 <> 0 OR t.tgtype & (7936 | 67) = 3 THEN 'YES' ELSE 'NO' END
+after_row         varchar2(3)   CASE WHEN t.tgtype & 1024 <> 0 OR t.tgtype & (7936 | 67) = 1 THEN 'YES' ELSE 'NO' END
+after_statement   varchar2(3)   CASE WHEN t.tgtype & 2048 <> 0 OR t.tgtype & (7936 | 67) = 0 THEN 'YES' ELSE 'NO' END
 instead_of_row    varchar2(3)   CASE WHEN t.tgtype & 64 = 64 THEN 'YES' ELSE 'NO' END
 fire_once         varchar2(3)   CASE WHEN t.tgenabled = 'A' THEN 'NO' ELSE 'YES' END
 apply_server_only varchar2(3)   CASE WHEN t.tgenabled = 'R' THEN 'YES' ELSE 'NO' END
@@ -866,6 +866,22 @@ JOIN pg_catalog.pg_trigger t ON t.oid = d.oid
 JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
 JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
 WHERE sys._ora_shows_schema(c.relnamespace)$s$);
+
+SELECT sys._ora_create_dictionary_views('trigger_ordering', 'FOLLOWS and PRECEDES clauses of triggers %s',
+$c$
+trigger_owner            varchar2(128) sys._ora_owner(c.relowner, c.relnamespace)
+trigger_name             varchar2(128) sys._ora_name(t.tgname)
+referenced_trigger_owner varchar2(128) sys._ora_owner(c.relowner, c.relnamespace)
+referenced_trigger_name  varchar2(128) sys._ora_name(r.name::pg_catalog.name)
+ordering_type            varchar2(8)   r.type
+_mine boolean sys._ora_is_mine(c.relowner, c.relnamespace)
+_visible boolean sys._ora_rel_visible(c.oid, c.relnamespace, c.relowner)
+$c$, $s$FROM sys._ora_trigger_list d
+JOIN pg_catalog.pg_trigger t ON t.oid = d.oid
+JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+CROSS JOIN LATERAL (SELECT pg_catalog.unnest(t.tgfollows), 'FOLLOWS'
+	UNION ALL SELECT pg_catalog.unnest(t.tgprecedes), 'PRECEDES') AS r (name, type)
+WHERE sys._ora_shows_schema(c.relnamespace)$s$, '{trigger_owner}');
 
 SELECT sys._ora_create_dictionary_views('tab_identity_cols', 'Identity columns of tables %s',
 $c$

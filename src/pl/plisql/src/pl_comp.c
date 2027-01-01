@@ -459,6 +459,11 @@ do_compile(FunctionCallInfo fcinfo,
 	 */
 	prosrcdatum = SysCacheGetAttrNotNull(PROCOID, procTup, Anum_pg_proc_prosrc);
 	proc_source = TextDatumGetCString(prosrcdatum);
+	/* The body of an Oracle-style trigger can be a single CALL */
+	if (is_dml_trigger && pg_strncasecmp(proc_source, "call", 4) == 0 &&
+		GetInlineTriggerRowNames(procTup, NULL, NULL))
+		proc_source = psprintf("%s%s%s", INLINE_TRIGGER_CALL_PREFIX,
+							   proc_source, INLINE_TRIGGER_CALL_SUFFIX);
 	scanner = plisql_scanner_init(proc_source);
 
 	plisql_error_funcname = pstrdup(NameStr(procStruct->proname));

@@ -25,6 +25,7 @@
 #include "postgres.h"
 #include "fmgr.h"
 
+#include "catalog/pg_trigger.h"
 #include "catalog/pg_type.h"
 #include "oracle_parser/ora_keywords.h"
 #include "mb/pg_wchar.h"
@@ -503,6 +504,123 @@ partition_follows_alter_action(int prev_token, int next_token)
 }
 
 /*
+ * Return the body of a trigger, which starts at beginpos and ends before the
+ * given token, as one string.
+ *
+ * It ends with its last END.  The name that may follow is left to the grammar:
+ * it is not part of the stored body, because the trigger can be renamed.
+ */
+static int
+return_trigger_body(ora_core_yyscan_t yyscanner, int next_token, int beginpos,
+					TokenAuxData *next_aux, YYSTYPE *lvalp, YYLTYPE *llocp)
+{
+	ora_base_yy_extra_type *yyextra = pg_yyget_extra(yyscanner);
+	int			endpos = next_aux->lloc;
+
+	while (endpos > beginpos &&
+		   scanner_isspace(yyextra->core_yy_extra.scanbuf[endpos - 1]))
+		endpos--;
+
+	push_back_token(yyscanner, next_token, next_aux);
+	yyextra->lookahead_end = yyextra->core_yy_extra.scanbuf + next_aux->lloc;
+	yyextra->lookahead_hold_char = *(yyextra->lookahead_end);
+	*(yyextra->lookahead_end) = '\0';
+
+	lvalp->core_yystype.str =
+		pnstrdup(yyextra->core_yy_extra.scanbuf + beginpos, endpos - beginpos);
+	*llocp = beginpos;
+	set_oracle_plsql_body(yyscanner, OraBody_UNKOWN);
+	return SCONST;
+}
+
+/*
+ * Read the words BEFORE STATEMENT, BEFORE EACH ROW, AFTER EACH ROW, AFTER
+ * STATEMENT or INSTEAD OF EACH ROW, of which *token is the first one.  Returns
+ * the TRIGGER_TYPE bit for that section of a compound trigger, or 0 if it is
+ * something else.  *token becomes the first token that does not belong to it.
+ */
+static int
+scan_trigger_section(ora_core_yyscan_t yyscanner, int *token, YYLTYPE *llocp,
+					 TokenAuxData *aux)
+{
+	int			first = *token;
+
+	*token = internal_yylex(yyscanner, llocp, aux);
+	if (first == INSTEAD)
+	{
+		if (*token != OF)
+			return 0;
+		*token = internal_yylex(yyscanner, llocp, aux);
+	}
+	else if (*token == STATEMENT)
+	{
+		*token = internal_yylex(yyscanner, llocp, aux);
+		return first == BEFORE ? TRIGGER_TYPE_BEFORE_STATEMENT :
+			TRIGGER_TYPE_AFTER_STATEMENT;
+	}
+
+	if (*token != EACH)
+		return 0;
+	*token = internal_yylex(yyscanner, llocp, aux);
+	if (*token != ROW)
+		return 0;
+	*token = internal_yylex(yyscanner, llocp, aux);
+
+	return first == BEFORE ? TRIGGER_TYPE_BEFORE_EACH_ROW :
+		first == AFTER ? TRIGGER_TYPE_AFTER_EACH_ROW :
+		TRIGGER_TYPE_INSTEAD_EACH_ROW;
+}
+
+/*
+ * Find the end of a compound trigger, and note which sections it has.
+ *
+ * No other PL/iSQL code has the words that start and end a section in this
+ * order, so it doesn't matter what else is in the trigger.  The END of the
+ * trigger follows that of its last section.  The PL/iSQL compiler checks the
+ * syntax, but it may not run when a dump is restored.
+ *
+ * Returns the token after that END, or 0 at the end of the input.
+ */
+static int
+scan_compound_trigger(ora_core_yyscan_t yyscanner, int token, YYLTYPE *llocp,
+					  TokenAuxData *aux)
+{
+	ora_base_yy_extra_type *yyextra = pg_yyget_extra(yyscanner);
+	bool		after_end = false;	/* was the last token END? */
+	bool		after_section = false;	/* did a section just end? */
+
+	yyextra->trigger_sections = 0;
+
+	while (token != 0)
+	{
+		if (token == BEFORE || token == AFTER || token == INSTEAD)
+		{
+			int			section = scan_trigger_section(yyscanner, &token,
+													   llocp, aux);
+
+			after_section = (section != 0 && after_end && token == ';');
+			if (section != 0 && !after_end && (token == IS || token == AS))
+				yyextra->trigger_sections |= section;
+			after_end = false;
+			if (!after_section)
+				continue;
+		}
+		else if (token == END_P)
+		{
+			if (after_section)
+				return internal_yylex(yyscanner, llocp, aux);
+			after_end = true;
+		}
+		else
+			after_end = after_section = false;
+
+		token = internal_yylex(yyscanner, llocp, aux);
+	}
+
+	return 0;
+}
+
+/*
  * Intermediate filter between parser and core lexer (core_yylex in scan.l).
  *
  * This filter is needed because in some cases the standard SQL grammar
@@ -658,6 +776,22 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 		}
 	}
 
+	if (yyextra->body_style == OraBody_COMPOUND_TRIGGER ||
+		yyextra->body_style == OraBody_TRIGGER_CALL)
+	{
+		if (yyextra->body_style == OraBody_COMPOUND_TRIGGER)
+			cur_token = scan_compound_trigger(yyscanner, cur_token, llocp,
+											  &aux1);
+		else
+		{
+			/* This is an SQL statement, so no semicolon can be in it. */
+			while (cur_token != ';' && cur_token != 0)
+				cur_token = internal_yylex(yyscanner, llocp, &aux1);
+		}
+		return return_trigger_body(yyscanner, cur_token, yyextra->body_start,
+								   &aux1, lvalp, llocp);
+	}
+
 	if ((yyextra->body_style == OraBody_FUNC && cur_token != SCONST) ||
 		(yyextra->body_style == OraBody_ANONYMOUS_BLOCK) ||
 		(yyextra->body_style == OraBody_TRIGGER))
@@ -759,31 +893,8 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 		}
 
 		if (yyextra->body_style == OraBody_TRIGGER)
-		{
-			int			endpos = aux1.lloc;
-
-			/*
-			 * The body of a trigger ends with its last END.  Leave the name
-			 * that may follow to the grammar: it is not part of the stored
-			 * body, because the trigger can be renamed.
-			 */
-			while (endpos > beginpos &&
-				   scanner_isspace(yyextra->core_yy_extra.scanbuf[endpos - 1]))
-				endpos--;
-
-			push_back_token(yyscanner, cur_token, &aux1);
-			yyextra->lookahead_end = yyextra->core_yy_extra.scanbuf +
-				aux1.lloc;
-			yyextra->lookahead_hold_char = *(yyextra->lookahead_end);
-			*(yyextra->lookahead_end) = '\0';
-
-			lvalp->core_yystype.str =
-				pnstrdup(yyextra->core_yy_extra.scanbuf + beginpos,
-						 endpos - beginpos);
-			*llocp = beginpos;
-			set_oracle_plsql_body(yyscanner, OraBody_UNKOWN);
-			return SCONST;
-		}
+			return return_trigger_body(yyscanner, cur_token, beginpos, &aux1,
+									   lvalp, llocp);
 
 		if ((cur_token == ';' && blocklevel == 0 &&
 			subproc_define_level == 0) ||

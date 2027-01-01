@@ -734,7 +734,7 @@ ERROR:  "ts_dp"."nothing": invalid identifier
 LINE 1: SELECT ts_dp.nothing FROM dual;
                ^
 SELECT nothing.ts_dp.nothing FROM dual;
-ERROR:  cross-database references are not implemented: nothing.ts_dp.nothing
+ERROR:  "nothing"."ts_dp"."nothing": invalid identifier
 LINE 1: SELECT nothing.ts_dp.nothing FROM dual;
                ^
 -- a package that can't be compiled any more, and routines that use its types,

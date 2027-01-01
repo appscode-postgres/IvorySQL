@@ -8563,7 +8563,9 @@ ORDER BY c.ordinal_position;
        <literal>action_timing</literal>, and
        <literal>action_orientation</literal>.  In
        <productname>PostgreSQL</productname>, triggers are fired in name
-       order, so this column reflects that.
+       order, so this column reflects that.  It does not take the
+       <literal>FOLLOWS</literal> and <literal>PRECEDES</literal> clauses of
+       <productname>Oracle</productname> mode into account.
       </para></entry>
      </row>
 

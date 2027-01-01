@@ -332,6 +332,10 @@ static void pop_stmt_mcontext(PLiSQL_execstate * estate);
 static void keep_return_value(PLiSQL_execstate * estate, int rc);
 static int	exec_block_with_savepoints(PLiSQL_execstate * estate,
 									   PLiSQL_stmt_block * block);
+static HeapTuple plisql_exec_compound_trigger(PLiSQL_function * func,
+											  TriggerData *trigdata);
+static void exec_init_block_variables(PLiSQL_execstate * estate,
+									  PLiSQL_stmt_block * block);
 static int	exec_toplevel_block(PLiSQL_execstate * estate,
 								PLiSQL_stmt_block * block);
 static int	exec_stmt_block(PLiSQL_execstate * estate,
@@ -1291,6 +1295,60 @@ coerce_function_result_tuple(PLiSQL_execstate * estate, TupleDesc tupdesc)
 }
 
 
+/*
+ * Put the rows of a trigger into the records for NEW and OLD.
+ */
+static void
+set_trigger_rows(PLiSQL_rec *rec_new, PLiSQL_rec *rec_old, TriggerEvent event,
+				 HeapTuple trigtuple, HeapTuple newtuple, TupleDesc tupdesc)
+{
+	if (!TRIGGER_FIRED_FOR_ROW(event))
+	{
+		/*
+		 * Per-statement triggers don't use OLD/NEW variables
+		 */
+	}
+	else if (TRIGGER_FIRED_BY_INSERT(event))
+	{
+		expanded_record_set_tuple(rec_new->erh, trigtuple,
+								  false, false);
+	}
+	else if (TRIGGER_FIRED_BY_UPDATE(event))
+	{
+		expanded_record_set_tuple(rec_new->erh, newtuple,
+								  false, false);
+		expanded_record_set_tuple(rec_old->erh, trigtuple,
+								  false, false);
+
+		/*
+		 * In BEFORE trigger, stored generated columns are not computed yet,
+		 * so make them null in the NEW row.  (Only needed in UPDATE branch;
+		 * in the INSERT case, they are already null, but in UPDATE, the field
+		 * still contains the old value.)  Alternatively, we could construct a
+		 * whole new row structure without the generated columns, but this way
+		 * seems more efficient and potentially less confusing.
+		 */
+		if (tupdesc->constr && tupdesc->constr->has_generated_stored &&
+			TRIGGER_FIRED_BEFORE(event))
+		{
+			for (int i = 0; i < tupdesc->natts; i++)
+				if (TupleDescAttr(tupdesc, i)->attgenerated == ATTRIBUTE_GENERATED_STORED)
+					expanded_record_set_field_internal(rec_new->erh,
+													   i + 1,
+													   (Datum) 0,
+													   true,	/* isnull */
+													   false, false);
+		}
+	}
+	else if (TRIGGER_FIRED_BY_DELETE(event))
+	{
+		expanded_record_set_tuple(rec_old->erh, trigtuple,
+								  false, false);
+	}
+	else
+		elog(ERROR, "unrecognized trigger action: not INSERT, DELETE, or UPDATE");
+}
+
 /* ----------
  * plisql_exec_trigger		Called by the call handler for
  *				trigger execution.
@@ -1307,6 +1365,9 @@ plisql_exec_trigger(PLiSQL_function * func,
 	PLiSQL_rec *rec_new,
 			   *rec_old;
 	HeapTuple	rettup;
+
+	if (func->trigrefs != NULL && func->trigrefs->sections != 0)
+		return plisql_exec_compound_trigger(func, trigdata);
 
 	/*
 	 * Setup the execution state
@@ -1350,51 +1411,8 @@ plisql_exec_trigger(PLiSQL_function * func,
 	rec_old->erh = make_expanded_record_from_exprecord(rec_new->erh,
 													   estate.datum_context);
 
-	if (!TRIGGER_FIRED_FOR_ROW(trigdata->tg_event))
-	{
-		/*
-		 * Per-statement triggers don't use OLD/NEW variables
-		 */
-	}
-	else if (TRIGGER_FIRED_BY_INSERT(trigdata->tg_event))
-	{
-		expanded_record_set_tuple(rec_new->erh, trigdata->tg_trigtuple,
-								  false, false);
-	}
-	else if (TRIGGER_FIRED_BY_UPDATE(trigdata->tg_event))
-	{
-		expanded_record_set_tuple(rec_new->erh, trigdata->tg_newtuple,
-								  false, false);
-		expanded_record_set_tuple(rec_old->erh, trigdata->tg_trigtuple,
-								  false, false);
-
-		/*
-		 * In BEFORE trigger, stored generated columns are not computed yet,
-		 * so make them null in the NEW row.  (Only needed in UPDATE branch;
-		 * in the INSERT case, they are already null, but in UPDATE, the field
-		 * still contains the old value.)  Alternatively, we could construct a
-		 * whole new row structure without the generated columns, but this way
-		 * seems more efficient and potentially less confusing.
-		 */
-		if (tupdesc->constr && tupdesc->constr->has_generated_stored &&
-			TRIGGER_FIRED_BEFORE(trigdata->tg_event))
-		{
-			for (int i = 0; i < tupdesc->natts; i++)
-				if (TupleDescAttr(tupdesc, i)->attgenerated == ATTRIBUTE_GENERATED_STORED)
-					expanded_record_set_field_internal(rec_new->erh,
-													   i + 1,
-													   (Datum) 0,
-													   true,	/* isnull */
-													   false, false);
-		}
-	}
-	else if (TRIGGER_FIRED_BY_DELETE(trigdata->tg_event))
-	{
-		expanded_record_set_tuple(rec_old->erh, trigdata->tg_trigtuple,
-								  false, false);
-	}
-	else
-		elog(ERROR, "unrecognized trigger action: not INSERT, DELETE, or UPDATE");
+	set_trigger_rows(rec_new, rec_old, trigdata->tg_event,
+					 trigdata->tg_trigtuple, trigdata->tg_newtuple, tupdesc);
 
 	/* A trigger for several events may change NEW only for some of them. */
 	if (func->fn_inline_trigger &&
@@ -1549,6 +1567,270 @@ plisql_exec_trigger(PLiSQL_function * func,
 	 * Return the trigger's result
 	 */
 	return rettup;
+}
+
+/*
+ * The variables of a compound trigger, for one statement that fires it.
+ */
+typedef struct CompoundTriggerVars
+{
+	PLiSQL_function *func;		/* its use_count is 1 higher for this */
+	PLiSQL_datum **datums;		/* all variables, like in an execstate */
+	TupleDesc	tupdesc;		/* row type of the table of the trigger */
+	List	   *partitions;		/* list of CompoundTriggerPartition */
+	int			done_events;	/* events whose AFTER STATEMENT section ran */
+	MemoryContextCallback callback;
+}			CompoundTriggerVars;
+
+/* How to convert the rows of a partition to those of the table, and back */
+typedef struct CompoundTriggerPartition
+{
+	Oid			relid;
+	TupleConversionMap *to_table;	/* or NULL if there is nothing to do */
+	TupleConversionMap *from_table;
+}			CompoundTriggerPartition;
+
+static void
+release_compound_trigger(void *arg)
+{
+	((CompoundTriggerVars *) arg)->func->use_count--;
+}
+
+/*
+ * If a compound trigger has already run for the current statement, return the
+ * compiled function that did.
+ */
+PLiSQL_function *
+plisql_active_compound_trigger(Oid funcoid)
+{
+	CompoundTriggerState *state = GetCompoundTriggerState(funcoid, false);
+
+	if (state == NULL || state->data == NULL)
+		return NULL;
+	return ((CompoundTriggerVars *) state->data)->func;
+}
+
+static CompoundTriggerPartition *
+get_compound_trigger_partition(CompoundTriggerState *state, Relation rel)
+{
+	CompoundTriggerVars *vars = (CompoundTriggerVars *) state->data;
+	CompoundTriggerPartition *result;
+	MemoryContext oldcontext;
+	TupleDesc	tupdesc;
+
+	foreach_ptr(CompoundTriggerPartition, part, vars->partitions)
+	{
+		if (part->relid == RelationGetRelid(rel))
+			return part;
+	}
+
+	oldcontext = MemoryContextSwitchTo(state->cxt);
+	tupdesc = CreateTupleDescCopyConstr(RelationGetDescr(rel));
+	result = palloc_object(CompoundTriggerPartition);
+	result->relid = RelationGetRelid(rel);
+	result->to_table = convert_tuples_by_name(tupdesc, vars->tupdesc);
+	result->from_table = convert_tuples_by_name(vars->tupdesc, tupdesc);
+	vars->partitions = lappend(vars->partitions, result);
+	MemoryContextSwitchTo(oldcontext);
+
+	return result;
+}
+
+/*
+ * Run a section of a compound trigger.  Returns the new row if the section has
+ * changed it, or NULL.
+ */
+static HeapTuple
+exec_trigger_section(PLiSQL_execstate * estate, PLiSQL_stmt_block * section,
+					 TriggerData *trigdata)
+{
+	PLiSQL_function *func = estate->func;
+	CompoundTriggerState *state = GetCompoundTriggerState(func->fn_oid, false);
+	CompoundTriggerVars *vars = (CompoundTriggerVars *) state->data;
+	CompoundTriggerPartition *part = NULL;
+	HeapTuple	trigtuple = trigdata->tg_trigtuple;
+	HeapTuple	newtuple = trigdata->tg_newtuple;
+	HeapTuple	rettup = NULL;
+	PLiSQL_rec *rec_new = (PLiSQL_rec *) estate->datums[func->new_varno];
+	PLiSQL_rec *rec_old = (PLiSQL_rec *) estate->datums[func->old_varno];
+
+	estate->trigdata = trigdata;
+
+	/* INSERTING etc. are about this event */
+	for (int i = func->outer_ndatums; i < func->ndatums; i++)
+	{
+		PLiSQL_var *var = (PLiSQL_var *) estate->datums[i];
+
+		if (func->datums[i]->dtype != PLISQL_DTYPE_PROMISE)
+			continue;
+		assign_simple_var(estate, var, (Datum) 0, true, false);
+		var->promise = ((PLiSQL_var *) func->datums[i])->promise;
+	}
+
+	/* The rows of a partition have to look like those of the table. */
+	if (TRIGGER_FIRED_FOR_ROW(trigdata->tg_event) &&
+		RelationGetRelid(trigdata->tg_relation) != func->trigrefs->relid)
+	{
+		part = get_compound_trigger_partition(state, trigdata->tg_relation);
+		if (part->to_table != NULL)
+		{
+			trigtuple = execute_attr_map_tuple(trigtuple, part->to_table);
+			if (newtuple != NULL)
+				newtuple = execute_attr_map_tuple(newtuple, part->to_table);
+		}
+	}
+
+	rec_new->erh = make_expanded_record_from_tupdesc(vars->tupdesc,
+													 CurrentMemoryContext);
+	rec_old->erh = make_expanded_record_from_exprecord(rec_new->erh,
+													   CurrentMemoryContext);
+	set_trigger_rows(rec_new, rec_old, trigdata->tg_event,
+					 trigtuple, newtuple, vars->tupdesc);
+	rec_new->trigrec = (TRIGGER_FIRED_BEFORE(trigdata->tg_event) &&
+						!TRIGGER_FIRED_BY_DELETE(trigdata->tg_event)) ?
+		PLISQL_TRIGREC_NEW : PLISQL_TRIGREC_NEW_READONLY;
+
+	exec_set_found(estate, false);
+
+	estate->err_text = NULL;
+	(void) exec_toplevel_block(estate, section);
+	estate->err_text = gettext_noop("during function exit");
+
+	if (TRIGGER_FIRED_FOR_ROW(trigdata->tg_event) &&
+		rec_new->trigrec == PLISQL_TRIGREC_NEW)
+	{
+		rettup = expanded_record_get_tuple(rec_new->erh);
+		if (rettup == trigtuple || rettup == newtuple)
+			rettup = NULL;
+		else if (part != NULL && part->from_table != NULL)
+			rettup = execute_attr_map_tuple(rettup, part->from_table);
+	}
+
+	/* These were only for this call; let nobody find the pointers later. */
+	rec_new->erh = NULL;
+	rec_old->erh = NULL;
+
+	return rettup;
+}
+
+/*
+ * Run the section of a compound trigger for an event.
+ *
+ * The variables that the trigger declares outside its sections live as long as
+ * the statement that fires it, and each execution of a statement has its own,
+ * also when a trigger runs a statement that fires the same trigger.  So they
+ * are not in the memory of this call, but in the CompoundTriggerState.  They
+ * are initialized before the first section runs.
+ *
+ * A cascading foreign key can make changes after the AFTER STATEMENT section
+ * ran.  These count as another statement.
+ */
+static HeapTuple
+plisql_exec_compound_trigger(PLiSQL_function * func, TriggerData *trigdata)
+{
+	CompoundTriggerState *state = GetCompoundTriggerState(func->fn_oid, true);
+	CompoundTriggerVars *vars = (CompoundTriggerVars *) state->data;
+	int			event = 1 << (trigdata->tg_event & TRIGGER_EVENT_OPMASK);
+	PLiSQL_execstate estate;
+	ErrorContextCallback plerrcontext;
+	PLiSQL_stmt_block *section;
+	HeapTuple	rettup;
+	bool		restarted = false;
+
+	if (vars != NULL && (vars->done_events & event) != 0)
+	{
+		state->data = vars = NULL;
+		MemoryContextReset(state->cxt);
+		restarted = true;
+	}
+
+	/*
+	 * Setup the execution state
+	 */
+	plisql_estate_setup(&estate, func, NULL, NULL, NULL);
+	estate.trigdata = trigdata;
+	estate.datum_context = state->cxt;
+
+	plerrcontext.callback = plisql_exec_error_callback;
+	plerrcontext.arg = &estate;
+	plerrcontext.previous = error_context_stack;
+	error_context_stack = &plerrcontext;
+
+	estate.err_text = gettext_noop("during initialization of execution state");
+	if (vars == NULL)
+	{
+		MemoryContext oldcontext = MemoryContextSwitchTo(state->cxt);
+
+		vars = palloc0_object(CompoundTriggerVars);
+		vars->func = func;
+		func->use_count++;
+		vars->callback.func = release_compound_trigger;
+		vars->callback.arg = vars;
+		MemoryContextRegisterResetCallback(state->cxt, &vars->callback);
+
+		vars->tupdesc =
+			lookup_rowtype_tupdesc_copy(get_rel_type_id(func->trigrefs->relid),
+										-1);
+		copy_plisql_datums(&estate, func);
+		vars->datums = estate.datums;
+		state->data = vars;
+		MemoryContextSwitchTo(oldcontext);
+
+		exec_init_block_variables(&estate, func->action);
+	}
+	else
+		estate.datums = vars->datums;
+	Assert(vars->func == func);
+
+	if (*plisql_plugin_ptr && (*plisql_plugin_ptr)->func_beg)
+		((*plisql_plugin_ptr)->func_beg) (&estate, func);
+
+	/* The executor fires BEFORE STATEMENT triggers only once. */
+	if (restarted)
+	{
+		TriggerData before = {0};
+
+		before.type = T_TriggerData;
+		before.tg_event = (trigdata->tg_event & TRIGGER_EVENT_OPMASK) |
+			TRIGGER_EVENT_BEFORE;
+		before.tg_relation = trigdata->tg_relation;
+		before.tg_trigger = trigdata->tg_trigger;
+		before.tg_updatedcols = trigdata->tg_updatedcols;
+		section = plisql_get_trigger_section(func, before.tg_event);
+		if (section != NULL && !(TRIGGER_FIRED_BEFORE(trigdata->tg_event) &&
+								 TRIGGER_FIRED_FOR_STATEMENT(trigdata->tg_event)))
+			(void) exec_trigger_section(&estate, section, &before);
+	}
+
+	section = plisql_get_trigger_section(func, trigdata->tg_event);
+	if (section == NULL)
+		elog(ERROR, "trigger function %u has no section for event %u",
+			 func->fn_oid, trigdata->tg_event);
+	rettup = exec_trigger_section(&estate, section, trigdata);
+
+	if (TRIGGER_FIRED_AFTER(trigdata->tg_event) &&
+		TRIGGER_FIRED_FOR_STATEMENT(trigdata->tg_event))
+		vars->done_events |= event;
+
+	if (*plisql_plugin_ptr && (*plisql_plugin_ptr)->func_end)
+		((*plisql_plugin_ptr)->func_end) (&estate, func);
+
+	/* Clean up any leftover temporary memory */
+	plisql_destroy_econtext(&estate);
+	exec_eval_cleanup(&estate);
+
+	error_context_stack = plerrcontext.previous;
+
+	/*
+	 * Nothing is returned for a statement, and for a row the one that the
+	 * operation goes on with.
+	 */
+	if (!TRIGGER_FIRED_FOR_ROW(trigdata->tg_event))
+		return NULL;
+	if (rettup != NULL)
+		return SPI_copytuple(rettup);
+	return TRIGGER_FIRED_BY_UPDATE(trigdata->tg_event) ?
+		trigdata->tg_newtuple : trigdata->tg_trigtuple;
 }
 
 /* ----------
@@ -2450,22 +2732,15 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 	return e != NULL;
 }
 
-/* ----------
- * exec_stmt_block			Execute a block of statements
- * ----------
+/*
+ * Initialize the variables that a block declares.
  */
-static int
-exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
+static void
+exec_init_block_variables(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 {
-	volatile int rc = -1;
-	int			i;
-
-	/*
-	 * First initialize all variables declared in this block
-	 */
 	estate->err_text = gettext_noop("during statement block local variable initialization");
 
-	for (i = 0; i < block->n_initvars; i++)
+	for (int i = 0; i < block->n_initvars; i++)
 	{
 		int			n = block->initvarnos[i];
 		PLiSQL_datum *datum = estate->datums[n];
@@ -2573,6 +2848,22 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 	}
 
 	estate->err_var = NULL;
+}
+
+
+/* ----------
+ * exec_stmt_block			Execute a block of statements
+ * ----------
+ */
+static int
+exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
+{
+	volatile int rc = -1;
+
+	/*
+	 * First initialize all variables declared in this block
+	 */
+	exec_init_block_variables(estate, block);
 
 	if (block->exceptions)
 	{

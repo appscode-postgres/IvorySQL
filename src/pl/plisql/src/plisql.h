@@ -1457,8 +1457,16 @@ typedef struct PLiSQL_trigrefs
 	char	   *newname;		/* name of the NEW row, without the colon */
 	char	   *oldname;		/* name of the OLD row, without the colon */
 	Oid			relid;			/* table of the trigger */
-	int16		tgtype;			/* pg_trigger.tgtype */
+	int16		tgtype;			/* pg_trigger.tgtype; but while a section of a
+								 * compound trigger is compiled, the type of a
+								 * simple trigger like that */
+	int16		sections;		/* compound trigger: TRIGGER_TYPE bits of its
+								 * sections, or 0 */
+	int16		cur_section;	/* the one that is compiled now, or 0 */
 }			PLiSQL_trigrefs;
+
+/* Number of different sections that a compound trigger can have */
+#define NUM_TRIGGER_SECTIONS	5
 
 /*
  * Complete compiled function
@@ -1549,6 +1557,13 @@ typedef struct PLiSQL_function
 
 	/* function body parsetree */
 	PLiSQL_stmt_block *action;
+
+	/*
+	 * In a compound trigger, the body of that block are the sections.  These
+	 * are the same ones, with that for TRIGGER_TYPE_BEFORE_STATEMENT first and
+	 * so on.
+	 */
+	PLiSQL_stmt_block *sections[NUM_TRIGGER_SECTIONS];
 
 	/* data derived while parsing body */
 	unsigned int nstatements;	/* counter for assigning stmtids */
@@ -2036,6 +2051,14 @@ extern void plisql_free_function(Oid funcOid);
 /*
  * Functions in pl_inline_trigger.c
  */
+extern void plisql_begin_trigger_section(PLiSQL_function *function, int section,
+										 int location, yyscan_t yyscanner);
+extern void plisql_end_trigger_section(PLiSQL_function *function,
+									   PLiSQL_stmt_block *block, int section,
+									   int location, yyscan_t yyscanner);
+extern void plisql_check_trigger_sections(PLiSQL_function *function);
+extern PLiSQL_stmt_block *plisql_get_trigger_section(PLiSQL_function *function,
+													 TriggerEvent event);
 extern void plisql_build_inline_trigger_vars(PLiSQL_function *function,
 											 TriggerData *trigdata,
 											 char *newname, char *oldname);
@@ -2085,6 +2108,7 @@ extern Datum plisql_exec_function(PLiSQL_function * func,
 								  ResourceOwner simple_eval_resowner,
 								  ResourceOwner procedure_resowner,
 								  bool atomic);
+extern PLiSQL_function *plisql_active_compound_trigger(Oid funcoid);
 extern HeapTuple plisql_exec_trigger(PLiSQL_function * func,
 									 TriggerData *trigdata);
 extern void plisql_exec_event_trigger(PLiSQL_function * func,

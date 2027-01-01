@@ -49,6 +49,7 @@
 #include "rewrite/rewriteManip.h"
 #include "storage/lmgr.h"
 #include "utils/acl.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
 #include "utils/guc_hooks.h"
@@ -75,6 +76,9 @@ static void renametrig_internal(Relation tgrel, Relation targetrel,
 static void renametrig_partition(Relation tgrel, Oid partitionId,
 								 Oid parentTriggerOid, const char *newname,
 								 const char *expected_name);
+static void rename_in_trigger_order(Relation tgrel, Relation targetrel,
+									const char *oldname, const char *newname);
+static Datum set_trigger_names(List *names);
 static void SetTriggerFlags(TriggerDesc *trigdesc, Trigger *trigger);
 static bool GetTupleForTrigger(EState *estate,
 							   EPQState *epqstate,
@@ -378,6 +382,10 @@ CreateTriggerFiringOn(const CreateTrigStmt *stmt, const char *queryString,
 		TRIGGER_SETT_ROW(tgtype);
 	tgtype |= stmt->timing;
 	tgtype |= stmt->events;
+	tgtype |= stmt->bodytype;
+	/* The sections for the statement only run for the partitioned table. */
+	if (in_partition)
+		tgtype &= ~(TRIGGER_TYPE_BEFORE_STATEMENT | TRIGGER_TYPE_AFTER_STATEMENT);
 
 	/* Disallow ROW-level TRUNCATE triggers */
 	if (TRIGGER_FOR_ROW(tgtype) && TRIGGER_FOR_TRUNCATE(tgtype))
@@ -993,6 +1001,15 @@ CreateTriggerFiringOn(const CreateTrigStmt *stmt, const char *queryString,
 																	 CStringGetDatum(newtablename));
 	else
 		nulls[Anum_pg_trigger_tgnewtable - 1] = true;
+
+	if (stmt->follows != NIL)
+		values[Anum_pg_trigger_tgfollows - 1] = set_trigger_names(stmt->follows);
+	else
+		nulls[Anum_pg_trigger_tgfollows - 1] = true;
+	if (stmt->precedes != NIL)
+		values[Anum_pg_trigger_tgprecedes - 1] = set_trigger_names(stmt->precedes);
+	else
+		nulls[Anum_pg_trigger_tgprecedes - 1] = true;
 
 	/*
 	 * Insert or replace tuple in pg_trigger.
@@ -1662,8 +1679,64 @@ renametrig_internal(Relation tgrel, Relation targetrel, HeapTuple trigtup,
 	 */
 	CacheInvalidateRelcache(targetrel);
 
+	rename_in_trigger_order(tgrel, targetrel, expected_name, newname);
+
 	/* The function with the body of a trigger is named after the trigger. */
 	RenameInlineTriggerFunction(tgform->tgfoid, tgform->oid, newname);
+}
+
+/*
+ * Subroutine for renametrig -- change the name in the FOLLOWS and PRECEDES
+ * clauses of the other triggers of the table.
+ */
+static void
+rename_in_trigger_order(Relation tgrel, Relation targetrel,
+						const char *oldname, const char *newname)
+{
+	static const int columns[] = {Anum_pg_trigger_tgfollows,
+	Anum_pg_trigger_tgprecedes};
+	ScanKeyData key;
+	SysScanDesc tgscan;
+	HeapTuple	tuple;
+
+	ScanKeyInit(&key,
+				Anum_pg_trigger_tgrelid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(RelationGetRelid(targetrel)));
+	tgscan = systable_beginscan(tgrel, TriggerRelidNameIndexId, true,
+								NULL, 1, &key);
+	while (HeapTupleIsValid(tuple = systable_getnext(tgscan)))
+	{
+		Datum		values[Natts_pg_trigger] = {0};
+		bool		nulls[Natts_pg_trigger] = {0};
+		bool		replaces[Natts_pg_trigger] = {0};
+		bool		changed = false;
+
+		for (int i = 0; i < lengthof(columns); i++)
+		{
+			List	   *names = get_trigger_names(tgrel, tuple, columns[i]);
+			ListCell   *lc;
+
+			foreach(lc, names)
+			{
+				if (strcmp(strVal(lfirst(lc)), oldname) != 0)
+					continue;
+				lfirst(lc) = makeString(pstrdup(newname));
+				replaces[columns[i] - 1] = true;
+				changed = true;
+			}
+			if (replaces[columns[i] - 1])
+				values[columns[i] - 1] = set_trigger_names(names);
+		}
+
+		if (changed)
+		{
+			tuple = heap_modify_tuple(tuple, RelationGetDescr(tgrel),
+									  values, nulls, replaces);
+			CatalogTupleUpdate(tgrel, &tuple->t_self, tuple);
+		}
+	}
+	systable_endscan(tgscan);
 }
 
 /*
@@ -1869,6 +1942,177 @@ EnableDisableTrigger(Relation rel, const char *tgname, Oid tgparent,
 
 
 /*
+ * Get the names in a FOLLOWS or PRECEDES clause, as a list of String nodes.
+ */
+List *
+get_trigger_names(Relation tgrel, HeapTuple tuple, AttrNumber attnum)
+{
+	List	   *names = NIL;
+	Datum		datum;
+	bool		isnull;
+	Datum	   *elems;
+	int			nelems;
+
+	datum = heap_getattr(tuple, attnum, RelationGetDescr(tgrel), &isnull);
+	if (isnull)
+		return NIL;
+
+	deconstruct_array_builtin(DatumGetArrayTypeP(datum), TEXTOID,
+							  &elems, NULL, &nelems);
+	for (int i = 0; i < nelems; i++)
+		names = lappend(names, makeString(TextDatumGetCString(elems[i])));
+
+	return names;
+}
+
+/*
+ * The opposite: turn a list of names into an array.
+ */
+static Datum
+set_trigger_names(List *names)
+{
+	Datum	   *elems = palloc_array(Datum, list_length(names));
+	int			nelems = 0;
+
+	foreach_node(String, name, names)
+		elems[nelems++] = CStringGetTextDatum(strVal(name));
+
+	return PointerGetDatum(construct_array_builtin(elems, nelems, TEXTOID));
+}
+
+/*
+ * Put the triggers of a table in the order in which they fire.
+ *
+ * That is the given one, in which they are sorted by name, except for what the
+ * FOLLOWS and PRECEDES clauses demand.  follows and precedes are arrays of
+ * lists of names.  A name that does not exist, because that trigger was
+ * dropped, does not matter.  The result is an array of indexes, or NULL if
+ * there is no possible order.
+ */
+static int *
+get_trigger_order(int ntriggers, char **names, List **follows, List **precedes)
+{
+	int		   *order = palloc_array(int, ntriggers);
+	int		   *nbefore = palloc0_array(int, ntriggers);	/* not done yet */
+	bool	   *done = palloc0_array(bool, ntriggers);
+
+/* Does trigger a have to fire before trigger b? */
+#define FIRES_BEFORE(a, b) \
+	(list_member(follows[b], makeString(names[a])) || \
+	 list_member(precedes[a], makeString(names[b])))
+
+	for (int i = 0; i < ntriggers; i++)
+		for (int j = 0; j < ntriggers; j++)
+			if (FIRES_BEFORE(j, i))
+				nbefore[i]++;
+
+	for (int n = 0; n < ntriggers; n++)
+	{
+		int			next = 0;
+
+		while (next < ntriggers && (done[next] || nbefore[next] > 0))
+			next++;
+		if (next == ntriggers)
+			return NULL;
+		order[n] = next;
+		done[next] = true;
+		for (int i = 0; i < ntriggers; i++)
+			if (FIRES_BEFORE(next, i))
+				nbefore[i]--;
+	}
+
+#undef FIRES_BEFORE
+
+	return order;
+}
+
+/*
+ * Check whether the FOLLOWS and PRECEDES clauses of the triggers of a table
+ * can all be satisfied.
+ */
+bool
+TriggerOrderIsPossible(Oid relid)
+{
+	int			ntriggers = 0;
+	int			maxtriggers = 16;
+	char	  **names = palloc_array(char *, maxtriggers);
+	List	  **follows = palloc_array(List *, maxtriggers);
+	List	  **precedes = palloc_array(List *, maxtriggers);
+	Relation	tgrel;
+	ScanKeyData key;
+	SysScanDesc scan;
+	HeapTuple	tuple;
+
+	tgrel = table_open(TriggerRelationId, AccessShareLock);
+	ScanKeyInit(&key,
+				Anum_pg_trigger_tgrelid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(relid));
+	scan = systable_beginscan(tgrel, TriggerRelidNameIndexId, true,
+							  NULL, 1, &key);
+	while (HeapTupleIsValid(tuple = systable_getnext(scan)))
+	{
+		if (ntriggers == maxtriggers)
+		{
+			maxtriggers *= 2;
+			names = repalloc_array(names, char *, maxtriggers);
+			follows = repalloc_array(follows, List *, maxtriggers);
+			precedes = repalloc_array(precedes, List *, maxtriggers);
+		}
+		names[ntriggers] =
+			pstrdup(NameStr(((Form_pg_trigger) GETSTRUCT(tuple))->tgname));
+		follows[ntriggers] = get_trigger_names(tgrel, tuple,
+											   Anum_pg_trigger_tgfollows);
+		precedes[ntriggers] = get_trigger_names(tgrel, tuple,
+												Anum_pg_trigger_tgprecedes);
+		ntriggers++;
+	}
+	systable_endscan(scan);
+	table_close(tgrel, AccessShareLock);
+
+	return get_trigger_order(ntriggers, names, follows, precedes) != NULL;
+}
+
+/*
+ * Make one trigger for each section of a compound trigger.  Returns their
+ * number.
+ */
+static int
+split_compound_trigger(Trigger *trigger, Trigger *sections)
+{
+	static const struct
+	{
+		int16		section;
+		int16		type;
+	}			types[] =
+	{
+		{TRIGGER_TYPE_BEFORE_STATEMENT, TRIGGER_TYPE_BEFORE},
+		{TRIGGER_TYPE_BEFORE_EACH_ROW, TRIGGER_TYPE_BEFORE | TRIGGER_TYPE_ROW},
+		{TRIGGER_TYPE_AFTER_EACH_ROW, TRIGGER_TYPE_AFTER | TRIGGER_TYPE_ROW},
+		{TRIGGER_TYPE_AFTER_STATEMENT, TRIGGER_TYPE_AFTER},
+		{TRIGGER_TYPE_INSTEAD_EACH_ROW, TRIGGER_TYPE_INSTEAD | TRIGGER_TYPE_ROW}
+	};
+	int			nsections = 0;
+
+	for (int i = 0; i < lengthof(types); i++)
+	{
+		Trigger    *section = &sections[nsections];
+
+		if ((trigger->tgtype & types[i].section) == 0)
+			continue;
+		*section = *trigger;
+		section->tgtype = types[i].section | types[i].type |
+			(trigger->tgtype & (TRIGGER_TYPE_EVENT_MASK | TRIGGER_TYPE_INLINE));
+		/* The WHEN clause is about a row. */
+		if (!TRIGGER_FOR_ROW(section->tgtype))
+			section->tgqual = NULL;
+		nsections++;
+	}
+
+	return nsections;
+}
+
+/*
  * Build trigger data to attach to the given relcache entry.
  *
  * Note that trigger data attached to a relcache entry must be stored in
@@ -1885,6 +2129,10 @@ RelationBuildTriggers(Relation relation)
 	int			numtrigs;
 	int			maxtrigs;
 	Trigger    *triggers;
+	List	  **follows;
+	List	  **precedes;
+	bool		is_ordered = false;
+	int			ncompound = 0;
 	Relation	tgrel;
 	ScanKeyData skey;
 	SysScanDesc tgscan;
@@ -1898,6 +2146,8 @@ RelationBuildTriggers(Relation relation)
 	 */
 	maxtrigs = 16;
 	triggers = (Trigger *) palloc(maxtrigs * sizeof(Trigger));
+	follows = palloc_array(List *, maxtrigs);
+	precedes = palloc_array(List *, maxtrigs);
 	numtrigs = 0;
 
 	/*
@@ -1926,6 +2176,8 @@ RelationBuildTriggers(Relation relation)
 		{
 			maxtrigs *= 2;
 			triggers = (Trigger *) repalloc(triggers, maxtrigs * sizeof(Trigger));
+			follows = repalloc_array(follows, List *, maxtrigs);
+			precedes = repalloc_array(precedes, List *, maxtrigs);
 		}
 		build = &(triggers[numtrigs]);
 
@@ -1998,6 +2250,15 @@ RelationBuildTriggers(Relation relation)
 		else
 			build->tgqual = NULL;
 
+		follows[numtrigs] = get_trigger_names(tgrel, htup,
+											  Anum_pg_trigger_tgfollows);
+		precedes[numtrigs] = get_trigger_names(tgrel, htup,
+											   Anum_pg_trigger_tgprecedes);
+		if (follows[numtrigs] != NIL || precedes[numtrigs] != NIL)
+			is_ordered = true;
+		if (TRIGGER_IS_COMPOUND(build->tgtype))
+			ncompound++;
+
 		numtrigs++;
 	}
 
@@ -2009,6 +2270,44 @@ RelationBuildTriggers(Relation relation)
 	{
 		pfree(triggers);
 		return;
+	}
+
+	if (is_ordered)
+	{
+		char	  **names = palloc_array(char *, numtrigs);
+		int		   *order;
+
+		for (i = 0; i < numtrigs; i++)
+			names[i] = triggers[i].tgname;
+		order = get_trigger_order(numtrigs, names, follows, precedes);
+
+		/* CREATE TRIGGER makes sure that this is possible. */
+		if (order != NULL)
+		{
+			Trigger    *sorted = palloc_array(Trigger, numtrigs);
+
+			for (i = 0; i < numtrigs; i++)
+				sorted[i] = triggers[order[i]];
+			pfree(triggers);
+			triggers = sorted;
+		}
+	}
+
+	if (ncompound > 0)
+	{
+		Trigger    *split = palloc_array(Trigger, numtrigs + 4 * ncompound);
+		int			nsplit = 0;
+
+		for (i = 0; i < numtrigs; i++)
+		{
+			if (TRIGGER_IS_COMPOUND(triggers[i].tgtype))
+				nsplit += split_compound_trigger(&triggers[i], &split[nsplit]);
+			else
+				split[nsplit++] = triggers[i];
+		}
+		pfree(triggers);
+		triggers = split;
+		numtrigs = nsplit;
 	}
 
 	/* Build trigdesc */
@@ -2023,8 +2322,12 @@ RelationBuildTriggers(Relation relation)
 	relation->trigdesc = CopyTriggerDesc(trigdesc);
 	MemoryContextSwitchTo(oldContext);
 
-	/* Release working memory */
-	FreeTriggerDesc(trigdesc);
+	/*
+	 * Release working memory.  The sections of a compound trigger share their
+	 * strings; they go away with the caller's context.
+	 */
+	if (ncompound == 0)
+		FreeTriggerDesc(trigdesc);
 }
 
 /*
@@ -3950,6 +4253,7 @@ struct AfterTriggersQueryData
 	Tuplestorestate *fdw_tuplestore;	/* foreign tuples for said events */
 	List	   *tables;			/* list of AfterTriggersTableData, see below */
 	List	   *batch_callbacks;	/* List of AfterTriggerCallbackItem */
+	List	   *compound_states;	/* List of CompoundTriggerState */
 };
 
 struct AfterTriggersTransData
@@ -4417,7 +4721,15 @@ AfterTriggerExecute(EState *estate,
 		return;
 	for (tgindx = 0; tgindx < trigdesc->numtriggers; tgindx++)
 	{
-		if (trigdesc->triggers[tgindx].tgoid == tgoid)
+		int16		tgtype = trigdesc->triggers[tgindx].tgtype;
+
+		/* Only one section of a compound trigger has the right type. */
+		if (trigdesc->triggers[tgindx].tgoid == tgoid &&
+			(!TRIGGER_IS_COMPOUND(tgtype) ||
+			 TRIGGER_TYPE_MATCHES(tgtype,
+								  TRIGGER_FIRED_FOR_ROW(evtshared->ats_event) ?
+								  TRIGGER_TYPE_ROW : TRIGGER_TYPE_STATEMENT,
+								  TRIGGER_TYPE_AFTER, 0)))
 		{
 			LocTriggerData.tg_trigger = &(trigdesc->triggers[tgindx]);
 			break;
@@ -5348,6 +5660,65 @@ AfterTriggerFreeQuery(AfterTriggersQueryData *qs)
 
 	list_free_deep(qs->batch_callbacks);
 	qs->batch_callbacks = NIL;
+
+	/* Likewise, each state is removed from the list before it is freed. */
+	while (qs->compound_states != NIL)
+	{
+		CompoundTriggerState *state = llast(qs->compound_states);
+
+		qs->compound_states = list_delete_last(qs->compound_states);
+		MemoryContextDelete(state->cxt);
+	}
+}
+
+/*
+ * GetCompoundTriggerState
+ *		Get the state of a compound trigger for the statement that fires it.
+ *
+ * The variables of a compound trigger live as long as the statement does, also
+ * if that ends with an error.  The trigger is identified by its function, so
+ * that it has the same state for all partitions of a table.
+ *
+ * If there is no state yet, the result is NULL, or a new one if create is true.
+ * The caller uses its memory context and data.
+ */
+CompoundTriggerState *
+GetCompoundTriggerState(Oid funcoid, bool create)
+{
+	AfterTriggersQueryData *qs;
+	CompoundTriggerState *state;
+	MemoryContext oldcontext;
+
+	/* Check state, like AfterTriggerSaveEvent. */
+	if (afterTriggers.query_depth < 0)
+		elog(ERROR, "GetCompoundTriggerState() called outside of query");
+
+	if (afterTriggers.query_depth >= afterTriggers.maxquerydepth)
+	{
+		if (!create)
+			return NULL;
+		AfterTriggerEnlargeQueryState();
+	}
+	qs = &afterTriggers.query_stack[afterTriggers.query_depth];
+
+	foreach_ptr(CompoundTriggerState, item, qs->compound_states)
+	{
+		if (item->funcoid == funcoid)
+			return item;
+	}
+	if (!create)
+		return NULL;
+
+	oldcontext = MemoryContextSwitchTo(TopTransactionContext);
+	state = palloc0_object(CompoundTriggerState);
+	state->funcoid = funcoid;
+	state->cxt = AllocSetContextCreate(TopTransactionContext,
+									   "compound trigger state",
+									   ALLOCSET_DEFAULT_SIZES);
+	qs->compound_states = lappend(qs->compound_states, state);
+	MemoryContextSwitchTo(oldcontext);
+
+	return state;
 }
 
 
@@ -5776,6 +6147,7 @@ AfterTriggerEnlargeQueryState(void)
 		qs->fdw_tuplestore = NULL;
 		qs->tables = NIL;
 		qs->batch_callbacks = NIL;
+		qs->compound_states = NIL;
 
 		++init_depth;
 	}
@@ -6229,6 +6601,74 @@ AfterTriggerPendingOnRel(Oid relid)
 	return false;
 }
 
+/*
+ * Does an AFTER EACH ROW trigger fire right after the change of the row, and
+ * not at the end of the statement?
+ *
+ * Oracle does that, and triggers with a PL/iSQL body can depend on it: a
+ * variable of a package or a compound trigger that a BEFORE EACH ROW trigger
+ * sets has to be that of the same row.  A transition table is only complete at
+ * the end of the statement, though.
+ */
+bool
+TriggerFiresAfterEachRow(Trigger *trigger)
+{
+	return (trigger->tgtype & TRIGGER_TYPE_INLINE) != 0 &&
+		trigger->tgoldtable == NULL && trigger->tgnewtable == NULL;
+}
+
+/*
+ * Fire an AFTER EACH ROW trigger right now.
+ */
+static void
+exec_after_row_trigger(EState *estate, ResultRelInfo *relinfo, int tgindx,
+					   int event, TupleTableSlot *oldslot,
+					   TupleTableSlot *newslot, Bitmapset *modifiedCols)
+{
+	TriggerData LocTriggerData = {0};
+	TupleTableSlot *slots[2];
+	HeapTuple	tuples[2] = {NULL, NULL};
+	bool		should_free[2] = {false, false};
+	HeapTuple	rettuple;
+
+	slots[0] = TRIGGER_FIRED_BY_INSERT(event) ? newslot : oldslot;
+	slots[1] = TRIGGER_FIRED_BY_UPDATE(event) ? newslot : NULL;
+	for (int i = 0; i < 2; i++)
+	{
+		if (slots[i] == NULL)
+			continue;
+		tuples[i] = ExecFetchSlotHeapTuple(slots[i], false, &should_free[i]);
+		/* A tuple made from the slot doesn't know where it is stored. */
+		if (should_free[i])
+		{
+			tuples[i]->t_self = slots[i]->tts_tid;
+			tuples[i]->t_tableOid = slots[i]->tts_tableOid;
+		}
+	}
+
+	LocTriggerData.type = T_TriggerData;
+	LocTriggerData.tg_event = event | TRIGGER_EVENT_ROW;
+	LocTriggerData.tg_relation = relinfo->ri_RelationDesc;
+	LocTriggerData.tg_trigger = &relinfo->ri_TrigDesc->triggers[tgindx];
+	LocTriggerData.tg_trigslot = slots[0];
+	LocTriggerData.tg_trigtuple = tuples[0];
+	LocTriggerData.tg_newslot = slots[1];
+	LocTriggerData.tg_newtuple = tuples[1];
+	LocTriggerData.tg_updatedcols = modifiedCols;
+
+	rettuple = ExecCallTriggerFunc(&LocTriggerData,
+								   tgindx,
+								   relinfo->ri_TrigFunctions,
+								   relinfo->ri_TrigInstrument,
+								   GetPerTupleMemoryContext(estate));
+	if (rettuple != NULL && rettuple != tuples[0] && rettuple != tuples[1])
+		heap_freetuple(rettuple);
+
+	for (int i = 0; i < 2; i++)
+		if (should_free[i])
+			heap_freetuple(tuples[i]);
+}
+
 /* ----------
  * AfterTriggerSaveEvent()
  *
@@ -6526,6 +6966,15 @@ AfterTriggerSaveEvent(EState *estate, ResultRelInfo *relinfo,
 		if (!TriggerEnabled(estate, relinfo, trigger, event,
 							modifiedCols, oldslot, newslot))
 			continue;
+
+		if (row_trigger && TriggerFiresAfterEachRow(trigger))
+		{
+			/* As for RI_TRIGGER_NONE below, the partitions have fired it. */
+			if (relkind != RELKIND_PARTITIONED_TABLE)
+				exec_after_row_trigger(estate, relinfo, i, event,
+									   oldslot, newslot, modifiedCols);
+			continue;
+		}
 
 		if (relkind == RELKIND_FOREIGN_TABLE && row_trigger)
 		{
