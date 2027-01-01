@@ -230,10 +230,10 @@ select (rowid).rowno, * from pl order by 1;
      2 | 2 | 5
      3 | 1 | 5
      4 | 2 | 5
-    21 | 3 | 5
-    22 | 4 | 5
-    23 | 1 | 5
-    24 | 2 | 5
+     5 | 3 | 5
+     6 | 4 | 5
+     7 | 1 | 5
+     8 | 2 | 5
 (8 rows)
 
 alter table pl set without rowid;
@@ -274,7 +274,7 @@ select (rowid).rowno, * from pl order by 1;
     10 | 6 | 5
     11 | 1 | 5
     12 | 2 | 5
-    21 | 7 |  
+    13 | 7 |  
 (13 rows)
 
 -- COPY FREEZE

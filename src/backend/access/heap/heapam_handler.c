@@ -2388,7 +2388,9 @@ heap_insert_for_repack(HeapTuple tuple, Relation OldHeap, Relation NewHeap,
 	newtuple = reform_tuple(tuple, OldHeap, NewHeap, values, isnull);
 
 	heap_insert(NewHeap, newtuple, GetCurrentCommandId(true),
-				HEAP_INSERT_NO_LOGICAL, bistate);
+				HEAP_INSERT_NO_LOGICAL |
+				(NewHeap->rd_rel->relhasrowid ? HEAP_INSERT_KEEP_ROWNO : 0),
+				bistate);
 
 	heap_freetuple(newtuple);
 }

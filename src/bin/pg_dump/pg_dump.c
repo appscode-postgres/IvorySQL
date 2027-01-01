@@ -6317,7 +6317,13 @@ binary_upgrade_set_rowid_seq_oids(Archive *fout, PQExpBuffer upgrade_buffer,
 					  "AND d.refobjid = '%u'::pg_catalog.oid "
 					  "AND s.relkind = 'S' AND s.relhasrowid",
 					  tbinfo->dobj.catId.oid);
-	res = ExecuteSqlQueryForSingleRow(fout, query->data);
+	res = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
+
+	/* CREATE TABLE AS didn't make the sequence in older versions */
+	if (PQntuples(res) != 1)
+		pg_fatal("table \"%s.%s\" has no sequence for the row numbers of its ROWIDs.  "
+				 "Use ALTER TABLE ... SET WITHOUT ROWID and then ALTER TABLE ... SET WITH ROWID to number the rows.",
+				 tbinfo->dobj.namespace->dobj.name, tbinfo->dobj.name);
 
 	appendPQExpBufferStr(upgrade_buffer,
 						 "\n-- For binary upgrade, must preserve pg_class oid of the ROWID sequence\n");
@@ -8386,7 +8392,9 @@ getTables(Archive *fout, int *numTables)
 			tblinfo[i].amname = NULL;
 		else
 			tblinfo[i].amname = pg_strdup(PQgetvalue(res, i, i_amname));
-		tblinfo[i].is_identity_sequence = (strcmp(PQgetvalue(res, i, i_is_identity_sequence), "t") == 0);
+		/* the sequence of the row numbers also has an internal dependency */
+		tblinfo[i].is_identity_sequence = (strcmp(PQgetvalue(res, i, i_is_identity_sequence), "t") == 0) &&
+			!tblinfo[i].relhasrowid;
 		tblinfo[i].ispartition = (strcmp(PQgetvalue(res, i, i_ispartition), "t") == 0);
 
 		/* other fields were zeroed above */

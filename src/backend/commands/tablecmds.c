@@ -1464,6 +1464,12 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 		table_close(parent, NoLock);
 	}
 
+	/* Make the sequence that numbers the rows of a table WITH ROWID */
+	if (rel->rd_rel->relhasrowid &&
+		(rel->rd_rel->relkind == RELKIND_RELATION ||
+		 rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE))
+		CreateRowIdSequence(rel);
+
 	/*
 	 * Build a default types index on rowid column, if it exist.  In a binary
 	 * upgrade, pg_dump has a command for each index that the old table had.
@@ -6919,7 +6925,7 @@ ATRewriteTable(AlteredTableInfo *tab, Oid OIDNewHeap)
 				/*
 				 * The row keeps its ROWID.  If the table did not have ROWIDs
 				 * before, this command numbers the rows.  The new heap has no
-				 * sequence, so heap_insert() takes the number from the tuple.
+				 * sequence, so tell heap_insert() to keep the number.
 				 */
 				if (newrel->rd_rel->relhasrowid)
 				{
@@ -6931,8 +6937,9 @@ ATRewriteTable(AlteredTableInfo *tab, Oid OIDNewHeap)
 					newtuple = heap_fetch_slot_tuple(newrel, insertslot, NULL);
 					rowno = HeapTupleGetRowId(oldtuple);
 					if (rowno <= 0)
-						rowno = nextval_internal(oldrel->rd_rowdSeqid, true);
+						rowno = NextRowNumber(oldrel);
 					HeapTupleSetRowId(newtuple, rowno);
+					ti_options |= TABLE_INSERT_KEEP_ROWNO;
 				}
 
 				table_tuple_insert(newrel, insertslot, mycid,
@@ -7881,6 +7888,9 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 	/* Make the attribute's catalog entry visible */
 	CommandCounterIncrement();
+
+	if (is_rowid && (relkind == RELKIND_RELATION || relkind == RELKIND_PARTITIONED_TABLE))
+		CreateRowIdSequence(rel);
 
 	/*
 	 * Store the DEFAULT, if any, in the catalogs
@@ -10153,6 +10163,9 @@ ATExecDropColumn(List **wqueue, Relation rel, const char *colName,
 		{
 			ObjectAddress seqaddress;
 
+			/* The table doesn't need it any more, see ATExecDropIdentity */
+			deleteDependencyRecordsForClass(RelationRelationId, seqoid,
+											RelationRelationId, DEPENDENCY_INTERNAL);
 			CommandCounterIncrement();
 			ObjectAddressSet(seqaddress, RelationRelationId, seqoid);
 			performDeletion(&seqaddress, DROP_RESTRICT, PERFORM_DELETION_INTERNAL);
@@ -17736,7 +17749,7 @@ change_owner_recurse_to_sequences(Oid relationOid, Oid newOwnerId, LOCKMODE lock
 
 	/*
 	 * SERIAL sequences depend on a table column.  Implicit ROWID sequences
-	 * instead have an auto dependency on the whole table, since ROWID is not
+	 * instead have a dependency on the whole table, since ROWID is not
 	 * a user column.  Both must follow the table's owner.
 	 */
 	depRel = table_open(DependRelationId, AccessShareLock);
@@ -20536,7 +20549,8 @@ AlterSeqNamespaces(Relation classRel, Relation rel,
 
 	/*
 	 * SERIAL sequences are those having an auto dependency on one of the
-	 * table's columns (we don't care *which* column, exactly).
+	 * table's columns (we don't care *which* column, exactly).  The sequence
+	 * of the row numbers depends on the whole table instead.
 	 */
 	depRel = table_open(DependRelationId, AccessShareLock);
 
@@ -20558,9 +20572,8 @@ AlterSeqNamespaces(Relation classRel, Relation rel,
 		Form_pg_depend depForm = (Form_pg_depend) GETSTRUCT(tup);
 		Relation	seqRel;
 
-		/* skip dependencies other than auto dependencies on columns */
-		if (depForm->refobjsubid == 0 ||
-			depForm->classid != RelationRelationId ||
+		/* skip dependencies other than auto or internal dependencies */
+		if (depForm->classid != RelationRelationId ||
 			depForm->objsubid != 0 ||
 			!(depForm->deptype == DEPENDENCY_AUTO || depForm->deptype == DEPENDENCY_INTERNAL))
 			continue;
@@ -20569,7 +20582,8 @@ AlterSeqNamespaces(Relation classRel, Relation rel,
 		seqRel = relation_open(depForm->objid, lockmode);
 
 		/* skip non-sequence relations */
-		if (RelationGetForm(seqRel)->relkind != RELKIND_SEQUENCE)
+		if (RelationGetForm(seqRel)->relkind != RELKIND_SEQUENCE ||
+			(depForm->refobjsubid == 0 && !seqRel->rd_rel->relhasrowid))
 		{
 			/* No need to keep the lock */
 			relation_close(seqRel, lockmode);
@@ -20961,6 +20975,13 @@ RangeVarCallbackForAlterRelation(const RangeVar *rv, Oid relid, Oid oldrelid,
 				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 				 errmsg("permission denied: \"%s\" is a system catalog",
 						rv->relname)));
+
+	/* The sequence of the row numbers follows its table */
+	if (relkind == RELKIND_SEQUENCE && classform->relhasrowid)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("cannot alter sequence \"%s\"", rv->relname),
+				 errdetail("It numbers the rows of a table WITH ROWID.")));
 
 	/*
 	 * Extract the specified relation type from the statement parse tree.
