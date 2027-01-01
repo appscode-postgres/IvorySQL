@@ -616,6 +616,19 @@ RESET client_min_messages;
 DROP TABLE sr_log;
 DELETE FROM sr WHERE a > 2;
 
+-- Cursors stay open after more than one ROLLBACK TO
+BEGIN;
+SAVEPOINT a;
+SAVEPOINT b;
+DECLARE c CURSOR FOR SELECT g FROM generate_series(1, 9) g;
+FETCH c;
+DO $$ DECLARE c refcursor; v int; BEGIN
+  OPEN c FOR SELECT g FROM generate_series(1, 9) g; FETCH c INTO v;
+  ROLLBACK TO b; ROLLBACK TO a; FETCH c INTO v; RAISE NOTICE '%', v;
+END $$;
+FETCH c;
+COMMIT;
+
 DROP PROCEDURE sr_set(int);
 DROP PROCEDURE sr_set2(int);
 DROP PROCEDURE sr_handler(int);

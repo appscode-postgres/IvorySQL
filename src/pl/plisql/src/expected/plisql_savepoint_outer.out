@@ -1021,6 +1021,25 @@ SELECT who() FROM dual;
 (1 row)
 
 RESET ROLE; RESET SESSION AUTHORIZATION;
+-- a cursor that is open during several of them
+DECLARE c SYS_REFCURSOR; v int; n int := 0;
+BEGIN
+  SAVEPOINT a; SAVEPOINT s; OPEN c FOR SELECT g FROM generate_series(1, 9) g; FETCH c INTO v;
+  back_s; FETCH c INTO v; back_a; FETCH c INTO v; RAISE NOTICE '%', v;
+  BEGIN SAVEPOINT s; RAISE zero_divide; EXCEPTION WHEN zero_divide THEN ROLLBACK TO s; back_a; END;
+  FETCH c INTO v; RAISE NOTICE '%', v; CLOSE c;
+  BEGIN SAVEPOINT s; OPEN c FOR SELECT g FROM generate_series(1, 9) g; back_s; RAISE zero_divide; EXCEPTION WHEN zero_divide THEN ROLLBACK TO a; END;
+  FETCH c INTO v; RAISE NOTICE '%', v; CLOSE c;
+  FOR r IN (SELECT g FROM generate_series(1, 9) g) LOOP
+    BEGIN n := n + 1; SAVEPOINT s; back_s; RAISE zero_divide; EXCEPTION WHEN zero_divide THEN ROLLBACK TO s; back_a; END;
+  END LOOP;
+  RAISE NOTICE '%', n;
+END;
+/
+NOTICE:  3
+NOTICE:  4
+NOTICE:  1
+NOTICE:  9
 SET client_min_messages = warning;
 DROP SCHEMA svo CASCADE;
 DROP ROLE regress_svo1, regress_svo2, regress_svo_cli, regress_svo_r;

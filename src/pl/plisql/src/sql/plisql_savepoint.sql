@@ -79,6 +79,19 @@ BEGIN
   FOR r IN fu LOOP ROLLBACK TO s; END LOOP;
 END;
 /
+-- The same cursor is still open after a second ROLLBACK TO
+DECLARE c SYS_REFCURSOR; v int; n int := 0;
+BEGIN
+  SAVEPOINT a; SAVEPOINT b;
+  OPEN c FOR SELECT a FROM t ORDER BY a; FETCH c INTO v;
+  ROLLBACK TO b; FETCH c INTO v; ROLLBACK TO a; FETCH c INTO v; RAISE NOTICE '%', v;
+  CLOSE c;
+  FOR r IN (SELECT a FROM t ORDER BY a) LOOP
+    n := n + r.a; SAVEPOINT b; ROLLBACK TO b; ROLLBACK TO a;
+  END LOOP;
+  RAISE NOTICE '%', n;
+END;
+/
 TRUNCATE t;
 -- Variable named savepoint
 DECLARE savepoint int := 5;
