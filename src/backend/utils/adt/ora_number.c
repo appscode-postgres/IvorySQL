@@ -522,7 +522,8 @@ OraCoerceNumberToString(ParseState *pstate, Node *node, Oid target, int32 typmod
 	CoerceViaIO *iocoerce;
 
 	if (compatible_db != ORA_PARSER || TypeCategory(target) != TYPCATEGORY_STRING ||
-		target == NAMEOID || target == CHAROID)
+		target == NAMEOID || target == CHAROID ||
+		(pstate != NULL && pstate->p_pg_number_text))
 		return NULL;
 
 	function = number_function(getBaseType(exprType(node)));
@@ -555,6 +556,25 @@ OraCoerceNumberToString(ParseState *pstate, Node *node, Oid target, int32 typmod
 	iocoerce->coerceformat = cformat;
 	iocoerce->location = location;
 	return (Node *) iocoerce;
+}
+
+/*
+ * In Oracle mode, is this a conversion that OraCoerceNumberToString would
+ * replace?  If so, the expression was made in PostgreSQL mode.  It is displayed
+ * with the type pg_catalog.text, or the operator pg_catalog.||, for which the
+ * parser keeps PostgreSQL's conversion, so dumps don't change its meaning.
+ */
+bool
+OraIsPostgresNumberText(Node *number, Oid target)
+{
+	Oid			type;
+
+	if (compatible_db != ORA_PARSER || TypeCategory(target) != TYPCATEGORY_STRING ||
+		target == NAMEOID || target == CHAROID)
+		return false;
+	type = getBaseType(exprType(number));
+	return OidIsValid(number_function(type)) || type == DSINTERVALOID ||
+		type == YMINTERVALOID;
 }
 
 /* TO_CHAR(number) in an expression of PL/iSQL, where the result can be longer */

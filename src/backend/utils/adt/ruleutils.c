@@ -91,6 +91,7 @@
 #include "utils/xml.h"
 #include "parser/parse_package.h"
 #include "utils/ora_nls.h"
+#include "utils/ora_number.h"
 
 /* ----------
  * Pretty formatting constants
@@ -11043,7 +11044,19 @@ get_rule_expr(Node *node, deparse_context *context,
 				CoerceViaIO *iocoerce = (CoerceViaIO *) node;
 				Node	   *arg = (Node *) iocoerce->arg;
 
-				if (iocoerce->coerceformat == COERCE_IMPLICIT_CAST &&
+				if (OraIsPostgresNumberText(arg, iocoerce->resulttype))
+				{
+					bool		cast = iocoerce->resulttype != TEXTOID &&
+						iocoerce->coerceformat != COERCE_IMPLICIT_CAST;
+
+					appendStringInfoString(buf, cast ? "((" : "(");
+					get_rule_expr_paren(arg, context, false, node);
+					appendStringInfoString(buf, ")::pg_catalog.text");
+					if (cast)
+						appendStringInfo(buf, ")::%s",
+										 format_type_with_typemod(iocoerce->resulttype, -1));
+				}
+				else if (iocoerce->coerceformat == COERCE_IMPLICIT_CAST &&
 					!showimplicit)
 				{
 					/* don't show the implicit cast */
@@ -12137,10 +12150,14 @@ get_oper_expr(OpExpr *expr, deparse_context *context)
 		Node	   *arg2 = (Node *) lsecond(args);
 
 		get_rule_expr_paren(arg1, context, true, (Node *) expr);
-		appendStringInfo(buf, " %s ",
-						 generate_operator_name(opno,
-												exprType(arg1),
-												exprType(arg2)));
+		if ((get_opcode(opno) == F_TEXTANYCAT && OraIsPostgresNumberText(arg2, TEXTOID)) ||
+			(get_opcode(opno) == F_ANYTEXTCAT && OraIsPostgresNumberText(arg1, TEXTOID)))
+			appendStringInfoString(buf, " OPERATOR(pg_catalog.||) ");
+		else
+			appendStringInfo(buf, " %s ",
+							 generate_operator_name(opno,
+													exprType(arg1),
+													exprType(arg2)));
 		get_rule_expr_paren(arg2, context, true, (Node *) expr);
 	}
 	else

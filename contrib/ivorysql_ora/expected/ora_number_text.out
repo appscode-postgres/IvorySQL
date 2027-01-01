@@ -301,6 +301,51 @@ SELECT 0.5::pg_catalog.numeric || 'x' AS a, 0.5::pg_catalog.numeric::pg_catalog.
 
 SET ivorysql.compatible_mode = oracle;
 DROP VIEW number_view;
+-- A view that was made in PostgreSQL mode keeps PostgreSQL's strings, also after
+-- it was displayed in Oracle mode and created again
+SET ivorysql.compatible_mode = pg;
+CREATE VIEW number_view AS
+  SELECT n || 'x' AS a, 'x' || n AS b, n::text AS c, n::varchar(3) AS d, n::pg_catalog.text || n AS e
+  FROM numbers WHERE id = 2;
+SELECT pg_get_viewdef('number_view'::regclass) AS definition \gset pg_
+SET ivorysql.compatible_mode = oracle;
+SELECT pg_get_viewdef('number_view'::regclass) AS definition \gset ora_
+\echo :pg_definition
+ SELECT (n || 'x'::text) AS a,
+    ('x'::text || n) AS b,
+    (n)::text AS c,
+    (n)::character varying(3) AS d,
+    ((n)::text || n) AS e
+   FROM numbers
+  WHERE (id = 2);
+\echo :ora_definition
+ SELECT (n OPERATOR(pg_catalog.||) 'x'::text) AS a,
+    ('x'::text OPERATOR(pg_catalog.||) n) AS b,
+    (n)::pg_catalog.text AS c,
+    ((n)::pg_catalog.text)::pg_catalog.varchar(3) AS d,
+    ((n)::pg_catalog.text OPERATOR(pg_catalog.||) n) AS e
+   FROM numbers
+  WHERE (id = 2);
+SELECT * FROM number_view;
+  a   |  b   |  c  |  d  |   e    
+------+------+-----+-----+--------
+ 0.5x | x0.5 | 0.5 | 0.5 | 0.50.5
+(1 row)
+
+CREATE VIEW number_view2 AS :ora_definition
+SELECT * FROM number_view2;
+  a   |  b   |  c  |  d  |   e    
+------+------+-----+-----+--------
+ 0.5x | x0.5 | 0.5 | 0.5 | 0.50.5
+(1 row)
+
+SELECT pg_get_viewdef('number_view2'::regclass) = pg_get_viewdef('number_view'::regclass) AS same FROM dual;
+ same 
+------
+ t
+(1 row)
+
+DROP VIEW number_view, number_view2;
 CREATE INDEX numbers_text ON numbers (TO_CHAR(n));
 SET enable_seqscan = off;
 EXPLAIN (COSTS OFF) SELECT id FROM numbers WHERE TO_CHAR(n) = '.5';

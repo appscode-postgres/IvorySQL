@@ -4295,11 +4295,21 @@ transformTypeCast(ParseState *pstate, TypeCast *tc)
 									   location);
 	}
 	if (result == NULL)
+	{
+		List	   *names = tc->typeName->names;
+		bool		save = pstate->p_pg_number_text;
+
+		/* only the type pg_catalog.text converts a number as PostgreSQL does */
+		pstate->p_pg_number_text = list_length(names) == 2 &&
+			strcmp(strVal(linitial(names)), "pg_catalog") == 0 &&
+			strcmp(strVal(lsecond(names)), "text") == 0;
 		result = coerce_to_target_type(pstate, expr, inputType,
 									   targetType, targetTypmod,
 									   COERCION_EXPLICIT,
 									   COERCE_EXPLICIT_CAST,
 									   location);
+		pstate->p_pg_number_text = save;
+	}
 	if (result == NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_CANNOT_COERCE),

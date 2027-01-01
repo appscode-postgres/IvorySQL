@@ -516,6 +516,10 @@ void		report_extension_updates(ClusterInfo *cluster);
 /* multixact_rewrite.c */
 MultiXactOffset rewrite_multixacts(MultiXactId from_multi, MultiXactId to_multi);
 
+/* number_text.c */
+void		check_for_number_text(ClusterInfo *cluster);
+void		invalidate_number_text(ClusterInfo *cluster);
+
 /* parallel.c */
 void		parallel_exec_prog(const char *log_file, const char *opt_log_file,
 							   const char *fmt, ...) pg_attribute_printf(3, 4);

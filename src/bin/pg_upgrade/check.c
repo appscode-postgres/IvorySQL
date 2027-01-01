@@ -663,6 +663,9 @@ check_and_dump_old_cluster(void)
 	 */
 	check_for_unicode_update(&old_cluster);
 
+	/* In Oracle mode, strings made of numbers have changed. */
+	check_for_number_text(&old_cluster);
+
 	/*
 	 * PG 14 changed the function signature of encoding conversion functions.
 	 * Conversions from older versions cannot be upgraded automatically
@@ -838,6 +841,8 @@ issue_warnings_and_set_wal_level(void)
 	/* Reindex hash indexes for old < 10.0 */
 	if (GET_MAJOR_VERSION(old_cluster.major_version) <= 906)
 		old_9_6_invalidate_hash_indexes(&new_cluster, false);
+
+	invalidate_number_text(&new_cluster);
 
 	report_extension_updates(&new_cluster);
 

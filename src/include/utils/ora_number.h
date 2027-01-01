@@ -21,6 +21,7 @@ extern char *ora_number_eeee(Numeric num, const char *fmt, char decimal);
 extern Node *OraCoerceNumberToString(ParseState *pstate, Node *node, Oid target,
 									 int32 typmod, CoercionContext ccontext,
 									 CoercionForm cformat, int location);
+extern bool OraIsPostgresNumberText(Node *number, Oid target);
 extern Node *OraPlsqlToChar(ParseState *pstate, Node *node);
 
 #endif							/* ORA_NUMBER_H */

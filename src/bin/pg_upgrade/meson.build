@@ -10,6 +10,7 @@ pg_upgrade_sources = files(
   'info.c',
   'multixact_read_v18.c',
   'multixact_rewrite.c',
+  'number_text.c',
   'option.c',
   'parallel.c',
   'pg_upgrade.c',
@@ -83,6 +84,7 @@ tests += {
   'tap': {
     'tests': [
       't/oracle/001_oracle_objects.pl',
+      't/oracle/002_number_text.pl',
     ],
   },
 }

@@ -20,6 +20,7 @@ OBJS = \
 	info.o \
 	multixact_read_v18.o \
 	multixact_rewrite.o \
+	number_text.o \
 	option.o \
 	parallel.o \
 	pg_upgrade.o \
