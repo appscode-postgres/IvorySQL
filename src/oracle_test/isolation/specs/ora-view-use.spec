@@ -8,13 +8,21 @@ setup
 	CREATE VIEW use_v1 AS SELECT * FROM use_base;
 	CREATE VIEW use_v2 AS SELECT b FROM use_v1;
 	ALTER TABLE use_base ALTER COLUMN b TYPE varchar2(10);
+	CREATE VIEW use_v3 AS SELECT count(b) AS n FROM use_base;
+	CREATE TABLE use_in (a int);
+	CREATE TABLE use_log (n int);
+	CREATE RULE use_rule AS ON INSERT TO use_in DO ALSO
+		INSERT INTO use_log SELECT x.n + y.n FROM use_v3 x, use_v3 y;
 }
 
 teardown
 {
+	DROP TABLE use_in;
+	DROP TABLE use_log;
 	DROP TABLE use_base CASCADE;
 	DROP VIEW IF EXISTS use_v2;
 	DROP VIEW IF EXISTS use_v1;
+	DROP VIEW IF EXISTS use_v3;
 }
 
 session s1
@@ -27,9 +35,16 @@ step s1r	{ ROLLBACK; }
 
 session s2
 step s2s	{ SELECT * FROM use_v2; }
-step s2n	{ SELECT count(*) AS invalid FROM pg_force_view JOIN pg_class c ON c.oid = fvoid WHERE relname IN ('use_v1', 'use_v2'); }
+step s2r	{ INSERT INTO use_in VALUES (1); }
+step s2n	{ SELECT count(*) AS invalid FROM pg_force_view JOIN pg_class c ON c.oid = fvoid WHERE relname LIKE 'use_v_'; }
+
+session s3
+step s3r	{ INSERT INTO use_in VALUES (1); }
+step s3q	{ SELECT count(*), max(n) FROM use_log; }
 
 permutation s1b s1s s2s s1c s2n
 permutation s1b s1s s2s s1r s2n
 permutation s1b s1u s2s s1c s2n
 permutation s2s s1b s1a s2s s1c s2n
+# a stored query uses the view in two sessions, which must not block each other
+permutation s1b s1a s2r s3r s1c s3q s2n

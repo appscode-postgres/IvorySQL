@@ -114,6 +114,10 @@ static bool mark_sequence_refs_walker(Node *node, void *context);
 static void rewriteMultiInsertSequences(Query *parsetree);
 
 
+static bool view_has_query(Relation view);
+static void compile_view_of_rte(Query *parsetree, RangeTblEntry *rte);
+
+
 /*
  * AcquireRewriteLocks -
  *	  Acquire suitable locks on all the relations mentioned in the Query.
@@ -210,6 +214,21 @@ AcquireRewriteLocks(Query *parsetree,
 					lockmode = rte->rellockmode;
 
 				rel = relation_open(rte->relid, lockmode);
+
+				/*
+				 * An invalid view gets compiled, which needs a stronger lock.
+				 * Release ours until that is done, as the parser does: two
+				 * sessions that keep theirs would wait for each other.
+				 */
+				if (forExecute && compatible_db == ORA_PARSER &&
+					(rte->inFromCl || rt_index == parsetree->resultRelation) &&
+					rel->rd_rel->relkind == RELKIND_VIEW &&
+					!view_has_query(rel))
+				{
+					relation_close(rel, lockmode);
+					compile_view_of_rte(parsetree, rte);
+					rel = relation_open(rte->relid, lockmode);
+				}
 
 				/*
 				 * While we have the relation open, update the RTE's relkind,
@@ -458,18 +477,28 @@ report_invalid_view(Relation view)
  * A stored query, such as that of a rule or a materialized view, uses an invalid
  * view.  Compile it as the parser does, see addRangeTableEntry().
  */
-static Relation
-compile_view_of_rte(Query *parsetree, RangeTblEntry *rte, Relation view)
+static void
+compile_view_of_rte(Query *parsetree, RangeTblEntry *rte)
 {
 	Oid			userid = InvalidOid;
 
-	if (compatible_db != ORA_PARSER)
-		report_invalid_view(view);
-
 	if (rte->perminfoindex != 0)
 		userid = getRTEPermissionInfo(parsetree->rteperminfos, rte)->checkAsUser;
-	relation_close(view, NoLock);
 	compile_view_for_use(rte->relid, OidIsValid(userid) ? userid : GetUserId());
+}
+
+/*
+ * Open a view that AcquireRewriteLocks() or the parser has locked.  They have
+ * compiled it if that was necessary, except on the PostgreSQL port.  If it is
+ * invalid nevertheless, compile it with the lock that we have.
+ */
+static Relation
+reopen_invalid_view(Query *parsetree, RangeTblEntry *rte, Relation view)
+{
+	if (compatible_db != ORA_PARSER)
+		report_invalid_view(view);
+	relation_close(view, NoLock);
+	compile_view_of_rte(parsetree, rte);
 	return relation_open(rte->relid, NoLock);
 }
 
@@ -2689,7 +2718,7 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 		 */
 		rel = relation_open(rte->relid, NoLock);
 		if (rel->rd_rel->relkind == RELKIND_VIEW && !view_has_query(rel))
-			rel = compile_view_of_rte(parsetree, rte, rel);
+			rel = reopen_invalid_view(parsetree, rte, rel);
 
 		/*
 		 * Collect the RIR rules that we must apply
@@ -4894,7 +4923,7 @@ RewriteQuery(Query *parsetree, List *rewrite_events, int orig_rt_length,
 		rt_entry_relation = relation_open(rt_entry->relid, NoLock);
 		if (rt_entry_relation->rd_rel->relkind == RELKIND_VIEW &&
 			!view_has_query(rt_entry_relation))
-			rt_entry_relation = compile_view_of_rte(parsetree, rt_entry,
+			rt_entry_relation = reopen_invalid_view(parsetree, rt_entry,
 													rt_entry_relation);
 
 		/*
