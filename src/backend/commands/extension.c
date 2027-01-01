@@ -1542,7 +1542,7 @@ execute_extension_script(Oid extensionOid, ExtensionControlFile *control,
 	Assert(CheckNamespaceLockedByMe(schemaOid, AccessShareLock, false));
 	initStringInfo(&pathbuf);
 	extension_search_path_element_check(schemaName);
-	appendStringInfoString(&pathbuf, quote_identifier(schemaName));
+	appendStringInfoString(&pathbuf, quote_identifier_normal(schemaName));
 	foreach(lc, requiredSchemas)
 	{
 		Oid			reqschema = lfirst_oid(lc);
@@ -1563,7 +1563,7 @@ execute_extension_script(Oid extensionOid, ExtensionControlFile *control,
 
 		extension_search_path_element_check(reqname);
 		if (strcmp(reqname, "pg_catalog") != 0)
-			appendStringInfo(&pathbuf, ", %s", quote_identifier(reqname));
+			appendStringInfo(&pathbuf, ", %s", quote_identifier_normal(reqname));
 	}
 	appendStringInfoString(&pathbuf, ", pg_temp");
 

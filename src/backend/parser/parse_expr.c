@@ -776,7 +776,7 @@ transformSequenceRef(ParseState *pstate, ColumnRef *cref)
 
 	arg->val.node.type = T_String;
 	arg->val.sval.sval = (nspname == NULL) ? seqname :
-		pstrdup(quote_qualified_identifier(nspname, seqname));
+		quote_qualified_identifier_input(nspname, seqname);
 	arg->location = cref->location;
 
 	cast->typeName = SystemTypeName("regclass");

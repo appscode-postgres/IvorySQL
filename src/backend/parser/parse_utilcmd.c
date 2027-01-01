@@ -799,7 +799,7 @@ transformColumnDefinition(CreateStmtContext *cxt, ColumnDef *column)
 		 * form until after the sequence is created, but there's no need to do
 		 * so.
 		 */
-		qstring = quote_qualified_identifier(snamespace, sname);
+		qstring = quote_qualified_identifier_input(snamespace, sname);
 		snamenode = makeNode(A_Const);
 		snamenode->val.node.type = T_String;
 		snamenode->val.sval.sval = qstring;

@@ -562,8 +562,8 @@ create_trigger_function(const CreateTrigStmt *stmt, Relation rel,
 		funcname = choose_function_name(stmt->trigname, nspoid);
 
 	/* newname first; see GetInlineTriggerRowNames */
-	rownames = pstrdup(quote_identifier(newname));
-	rownames = psprintf("%s, %s", rownames, quote_identifier(oldname));
+	rownames = pstrdup(quote_identifier_normal(newname));
+	rownames = psprintf("%s, %s", rownames, quote_identifier_normal(oldname));
 
 	/*
 	 * PL/iSQL looks up names in the schema of the table, but a temporary
@@ -786,7 +786,8 @@ GetInlineTriggerRowNames(HeapTuple proctup, char **newname, char **oldname)
 	if (isnull)
 		return false;
 
-	if (!SplitIdentifierString(TextDatumGetCString(datum), ',', &names) ||
+	/* Unlike SplitIdentifierString, this leaves the case of the names alone. */
+	if (!SplitGUCList(TextDatumGetCString(datum), ',', &names) ||
 		list_length(names) != 2)
 		elog(ERROR, "invalid probin for trigger function %u", procform->oid);
 	if (newname != NULL)

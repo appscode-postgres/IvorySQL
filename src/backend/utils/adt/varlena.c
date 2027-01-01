@@ -3181,7 +3181,6 @@ SplitGUCList(char *rawstring, char separator,
 	{
 		char	   *curname;
 		char	   *endp;
-		bool	    need_case_switch = (*nextp == '"');
 
 		curname = scan_identifier(&endp, &nextp, separator, false);
 		if (curname == NULL)
@@ -3204,20 +3203,6 @@ SplitGUCList(char *rawstring, char separator,
 
 		/* Now safe to overwrite separator with a null */
 		*endp = '\0';
-
-		/* transform the case for the identifier that is
-		 * quoted by double quotes.
-		 */
-		if (compatible_db == ORA_PARSER && enable_case_switch
-			 && identifier_case_switch == INTERCHANGE && need_case_switch)
-		{
-			char	   *new_name;
-
-			new_name = identifier_case_transform(curname, strlen(curname));
-			memcpy(curname, new_name, strlen(new_name));
-			curname[strlen(new_name)] = '\0';
-			pfree(new_name);
-		}
 
 		/*
 		 * Finished isolating current name --- add it to list

@@ -41,7 +41,9 @@ extern PGDLLIMPORT fill_in_constant_lengths_hook_type fill_in_constant_lengths_h
 //fill_in_constant_lengths_hook_type fill_in_constant_lengths_hook = NULL;
 
 /* Hook for plugins to get control in quote_identifier() */
-typedef const char *(*quote_identifier_hook_type)(const char *ident);
+typedef const char *(*quote_identifier_hook_type)(const char *ident,
+												  int case_switch,
+												  bool quote_all);
 extern PGDLLIMPORT quote_identifier_hook_type quote_identifier_hook;
 
 #endif							/* ORA_PARSER_HOOK_H */

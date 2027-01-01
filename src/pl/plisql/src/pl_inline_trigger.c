@@ -530,7 +530,7 @@ plisql_begin_inline_trigger(Oid funcoid)
 			elog(ERROR, "cache lookup failed for schema %u", nspoid);
 		(void) set_config_option("search_path",
 								 psprintf("%s, public, pg_temp",
-										  quote_identifier(nspname)),
+										  quote_identifier_normal(nspname)),
 								 PGC_USERSET, PGC_S_SESSION,
 								 GUC_ACTION_SAVE, true, 0, false);
 	}

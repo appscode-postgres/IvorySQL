@@ -185,7 +185,7 @@ regprocout(PG_FUNCTION_ARGS)
 			else
 				nspname = get_namespace_name(procform->pronamespace);
 
-			result = quote_qualified_identifier(nspname, proname);
+			result = quote_qualified_identifier_input(nspname, proname);
 		}
 
 		ReleaseSysCache(proctup);
@@ -366,7 +366,7 @@ format_procedure_extended(Oid procedure_oid, uint16 flags)
 			nspname = get_namespace_name(procform->pronamespace);
 
 		appendStringInfo(&buf, "%s(",
-						 quote_qualified_identifier(nspname, proname));
+						 quote_qualified_identifier_input(nspname, proname));
 		if (ORA_PARSER == compatible_db)
 			get_func_typename_info(proctup,
 						&p_argtypeNames, NULL);
@@ -628,7 +628,7 @@ regoperout(PG_FUNCTION_ARGS)
 				const char *nspname;
 
 				nspname = get_namespace_name(operform->oprnamespace);
-				nspname = quote_identifier(nspname);
+				nspname = quote_identifier_input(nspname);
 				result = (char *) palloc(strlen(nspname) + strlen(oprname) + 2);
 				sprintf(result, "%s.%s", nspname, oprname);
 			}
@@ -789,7 +789,7 @@ format_operator_extended(Oid operator_oid, uint16 flags)
 		{
 			nspname = get_namespace_name(operform->oprnamespace);
 			appendStringInfo(&buf, "%s.",
-							 quote_identifier(nspname));
+							 quote_identifier_input(nspname));
 		}
 
 		appendStringInfo(&buf, "%s(", oprname);
@@ -1020,7 +1020,7 @@ regclassout(PG_FUNCTION_ARGS)
 			else
 				nspname = get_namespace_name(classform->relnamespace);
 
-			result = quote_qualified_identifier(nspname, classname);
+			result = quote_qualified_identifier_input(nspname, classname);
 		}
 
 		ReleaseSysCache(classtup);
@@ -1164,7 +1164,7 @@ regcollationout(PG_FUNCTION_ARGS)
 			else
 				nspname = get_namespace_name(collationform->collnamespace);
 
-			result = quote_qualified_identifier(nspname, collationname);
+			result = quote_qualified_identifier_input(nspname, collationname);
 		}
 
 		ReleaseSysCache(collationtup);
@@ -1426,7 +1426,7 @@ regconfigout(PG_FUNCTION_ARGS)
 		else
 			nspname = get_namespace_name(cfgform->cfgnamespace);
 
-		result = quote_qualified_identifier(nspname, cfgname);
+		result = quote_qualified_identifier_input(nspname, cfgname);
 
 		ReleaseSysCache(cfgtup);
 	}
@@ -1537,7 +1537,7 @@ regdictionaryout(PG_FUNCTION_ARGS)
 		else
 			nspname = get_namespace_name(dictform->dictnamespace);
 
-		result = quote_qualified_identifier(nspname, dictname);
+		result = quote_qualified_identifier_input(nspname, dictname);
 
 		ReleaseSysCache(dicttup);
 	}
@@ -1656,7 +1656,7 @@ regroleout(PG_FUNCTION_ARGS)
 	if (result)
 	{
 		/* pstrdup is not really necessary, but it avoids a compiler warning */
-		result = pstrdup(quote_identifier(result));
+		result = pstrdup(quote_identifier_input(result));
 	}
 	else
 	{
@@ -1773,7 +1773,7 @@ regnamespaceout(PG_FUNCTION_ARGS)
 	if (result)
 	{
 		/* pstrdup is not really necessary, but it avoids a compiler warning */
-		result = pstrdup(quote_identifier(result));
+		result = pstrdup(quote_identifier_input(result));
 	}
 	else
 	{
@@ -1890,7 +1890,7 @@ regdatabaseout(PG_FUNCTION_ARGS)
 	if (result)
 	{
 		/* pstrdup is not really necessary, but it avoids a compiler warning */
-		result = pstrdup(quote_identifier(result));
+		result = pstrdup(quote_identifier_input(result));
 	}
 	else
 	{

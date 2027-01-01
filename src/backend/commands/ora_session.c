@@ -331,7 +331,7 @@ set_current_schema(const char *name)
 		aclcheck_error(aclresult, OBJECT_SCHEMA, name);
 
 	SetCurrentSchema(nspid == PG_PUBLIC_NAMESPACE ? "public" :
-					 psprintf("%s, public", quote_identifier(name)));
+					 psprintf("%s, public", quote_identifier_normal(name)));
 
 	tup = SearchSysCache1(NAMESPACEOID, ObjectIdGetDatum(nspid));
 	if (!HeapTupleIsValid(tup))

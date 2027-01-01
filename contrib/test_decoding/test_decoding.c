@@ -564,7 +564,7 @@ tuple_to_stringinfo(StringInfo s, TupleDesc tupdesc, HeapTuple tuple, bool skip_
 
 		/* print attribute name */
 		appendStringInfoChar(s, ' ');
-		appendStringInfoString(s, quote_identifier(NameStr(attr->attname)));
+		appendStringInfoString(s, quote_identifier_normal(NameStr(attr->attname)));
 
 		/* print attribute type */
 		appendStringInfoChar(s, '[');
@@ -629,7 +629,7 @@ pg_decode_change(LogicalDecodingContext *ctx, ReorderBufferTXN *txn,
 
 	appendStringInfoString(ctx->out, "table ");
 	appendStringInfoString(ctx->out,
-						   quote_qualified_identifier(get_namespace_name(get_rel_namespace(RelationGetRelid(relation))),
+						   quote_qualified_identifier_normal(get_namespace_name(get_rel_namespace(RelationGetRelid(relation))),
 													  class_form->relrewrite ?
 													  get_rel_name(class_form->relrewrite) :
 													  NameStr(class_form->relname)));
@@ -718,7 +718,7 @@ pg_decode_truncate(LogicalDecodingContext *ctx, ReorderBufferTXN *txn,
 			appendStringInfoString(ctx->out, ", ");
 
 		appendStringInfoString(ctx->out,
-							   quote_qualified_identifier(get_namespace_name(relations[i]->rd_rel->relnamespace),
+							   quote_qualified_identifier_normal(get_namespace_name(relations[i]->rd_rel->relnamespace),
 														  NameStr(relations[i]->rd_rel->relname)));
 	}
 

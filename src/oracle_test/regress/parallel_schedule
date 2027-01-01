@@ -373,6 +373,11 @@ test: ora_view_properties
 # changes the types of columns behind views
 test: ora_view_column_types
 
+# ----------
+# sets ivorysql.identifier_case_switch
+# ----------
+test: ora_definitions
+
 # binds without types, and to statements made with PREPARE
 test: ora_bind_modes
 

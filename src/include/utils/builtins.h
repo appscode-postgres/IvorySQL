@@ -79,6 +79,12 @@ extern char *regexp_fixed_prefix(text *text_re, bool case_insensitive,
 /* ruleutils.c */
 extern PGDLLIMPORT bool quote_all_identifiers;
 extern const char *quote_identifier(const char *ident);
+extern const char *quote_identifier_normal(const char *ident);
+extern const char *quote_identifier_input(const char *ident);
+extern char *quote_qualified_identifier_normal(const char *qualifier,
+											   const char *ident);
+extern char *quote_qualified_identifier_input(const char *qualifier,
+											  const char *ident);
 extern char *quote_qualified_identifier(const char *qualifier,
 										const char *ident);
 extern void generate_operator_clause(StringInfo buf,

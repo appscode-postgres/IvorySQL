@@ -286,9 +286,9 @@ pgpa_output_relation_name(pgpa_output_context *context, Oid relid)
 	char	   *relnamespace = get_namespace_name_or_temp(nspoid);
 	char	   *relname = get_rel_name(relid);
 
-	appendStringInfoString(context->buf, quote_identifier(relnamespace));
+	appendStringInfoString(context->buf, quote_identifier_normal(relnamespace));
 	appendStringInfoChar(context->buf, '.');
-	appendStringInfoString(context->buf, quote_identifier(relname));
+	appendStringInfoString(context->buf, quote_identifier_normal(relname));
 }
 
 /*

@@ -210,8 +210,8 @@ pgpa_format_index_target(StringInfo str, pgpa_index_target *itarget)
 {
 	if (itarget->indnamespace != NULL)
 		appendStringInfo(str, "%s.",
-						 quote_identifier(itarget->indnamespace));
-	appendStringInfoString(str, quote_identifier(itarget->indname));
+						 quote_identifier_normal(itarget->indnamespace));
+	appendStringInfoString(str, quote_identifier_normal(itarget->indname));
 }
 
 /*

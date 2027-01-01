@@ -2505,22 +2505,12 @@ get_sql_update(Relation rel, int *pkattnums, int pknumatts, char **src_pkattvals
 }
 
 /*
- * Return a properly quoted identifier.
- * Uses quote_ident in quote.c
+ * Return a properly quoted identifier for the other server
  */
 static char *
 quote_ident_cstr(char *rawstr)
 {
-	text	   *rawstr_text;
-	text	   *result_text;
-	char	   *result;
-
-	rawstr_text = cstring_to_text(rawstr);
-	result_text = DatumGetTextPP(DirectFunctionCall1(quote_ident,
-													 PointerGetDatum(rawstr_text)));
-	result = text_to_cstring(result_text);
-
-	return result;
+	return pstrdup(quote_identifier_normal(rawstr));
 }
 
 static int
@@ -2695,7 +2685,7 @@ generate_relation_name(Relation rel)
 	else
 		nspname = get_namespace_name(rel->rd_rel->relnamespace);
 
-	result = quote_qualified_identifier(nspname, RelationGetRelationName(rel));
+	result = quote_qualified_identifier_normal(nspname, RelationGetRelationName(rel));
 
 	return result;
 }

@@ -1380,6 +1380,39 @@ SELECT DECODE(status, 1, 0.5, 'unknown') FROM emp;
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-definitions">
+  <title>Names in Definitions</title>
+
+  <para>
+   In Oracle mode, <varname>ivorysql.identifier_case_switch</varname> selects
+   what a name in double quotes stands for.  Everything that returns a
+   definition or a name as text writes the names so that they are read as the
+   same names in the same session: <function>pg_get_viewdef</function>,
+   <function>pg_get_functiondef</function>,
+   <function>pg_get_indexdef</function> and the other functions of this kind,
+   <function>quote_ident</function>, <literal>%I</literal> in
+   <function>format</function>, types such as <type>regclass</type>, and the
+   views of the dictionary, such as <structname>USER_VIEWS</structname> and
+   <structname>USER_SOURCE</structname>.  So the text of a definition can look
+   different with another setting, or through the other port.  The source text
+   of functions and packages is always returned as it was written.
+  </para>
+
+  <para>
+   With <literal>lowercase</literal>, a name in capital letters can only come
+   from another mode or setting.  It is written as
+   <literal>U&amp;"MY TABLE"</literal>, because <literal>"MY TABLE"</literal>
+   stands for <literal>my table</literal> there.  The input and output of
+   <type>regclass</type> and similar types is an exception: both use
+   <literal>"MY TABLE"</literal>.
+  </para>
+
+  <para>
+   The value of <varname>search_path</varname> always has the names as they are
+   in the catalogs, whatever the setting is.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-column-names">
   <title>Names of Result Columns</title>
 

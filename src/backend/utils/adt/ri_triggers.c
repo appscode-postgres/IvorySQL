@@ -46,9 +46,9 @@
 #include "executor/spi.h"
 #include "lib/ilist.h"
 #include "miscadmin.h"
+#include "oracle_parser/ora_parser_hook.h"
 #include "parser/parse_coerce.h"
 #include "parser/parse_relation.h"
-#include "parser/scansup.h"
 #include "tcop/utility.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
@@ -96,7 +96,7 @@
 #define RI_PLAN_SETDEFAULT_ONDELETE		9
 #define RI_PLAN_SETDEFAULT_ONUPDATE		10
 
-#define MAX_QUOTED_NAME_LEN  (NAMEDATALEN*2+3)
+#define MAX_QUOTED_NAME_LEN  (NAMEDATALEN*2+5)
 #define MAX_QUOTED_REL_NAME_LEN  (MAX_QUOTED_NAME_LEN*2)
 
 #define RIAttName(rel, attnum)	NameStr(*attnumAttName(rel, attnum))
@@ -2143,32 +2143,24 @@ RI_PartitionRemove_Check(Trigger *trigger, Relation fk_rel, Relation pk_rel)
 static void
 quoteOneName(char *buffer, const char *name)
 {
-	char *new_name = NULL, *prev;
-
 	/* Rather than trying to be smart, just always quote it. */
-	*buffer++ = '"';
-
-	if (compatible_db == ORA_PARSER && enable_case_switch
-		 && identifier_case_switch == INTERCHANGE)
-		new_name = identifier_case_transform(name, strlen(name));
-	else
+	if (quote_identifier_hook && compatible_db == ORA_PARSER)
 	{
-		int	len = strlen(name) + 1;
-		new_name = palloc0(len);
-		memcpy(new_name, name, len);
+		/* Oracle's scanner can convert the case of a name in quotes */
+		strlcpy(buffer, (*quote_identifier_hook) (name, identifier_case_switch, true),
+				MAX_QUOTED_NAME_LEN);
+		return;
 	}
 
-	prev = new_name;
-	while (*new_name)
+	*buffer++ = '"';
+	while (*name)
 	{
-		if (*new_name == '"')
+		if (*name == '"')
 			*buffer++ = '"';
-		*buffer++ = *new_name++;
+		*buffer++ = *name++;
 	}
 	*buffer++ = '"';
 	*buffer = '\0';
-
-	pfree(prev);
 }
 
 /*

@@ -1264,7 +1264,7 @@ compile_force_view(Oid viewoid)
 
 	/*
 	 * Parse the SQL into a raw parse tree.  Quoted names mean what they meant
-	 * when the text was stored; pg_get_viewdef writes them as they are in the
+	 * when the text was stored; make_view_invalid stores them as they are in the
 	 * catalogs.
 	 */
 	PG_TRY();
@@ -2097,6 +2097,7 @@ make_view_invalid(Oid viewid)
 	Form_pg_class classForm;
 	Datum		viewdef;
 	Oid			ruleoid = InvalidOid;
+	int			nestlevel;
 	bool		isnull;
 
 	if (rel_is_force_view(viewid))
@@ -2121,6 +2122,10 @@ make_view_invalid(Oid viewid)
 	 * The view can be newer than our snapshot, if we waited for a lock that
 	 * the transaction creating the view held.
 	 */
+	nestlevel = NewGUCNestLevel();
+	(void) set_config_option("ivorysql.identifier_case_switch", "normal",
+							 PGC_USERSET, PGC_S_SESSION,
+							 GUC_ACTION_SAVE, true, 0, false);
 	PushActiveSnapshot(GetLatestSnapshot());
 	viewdef = DirectFunctionCall1(pg_get_viewdef, ObjectIdGetDatum(viewid));
 	PopActiveSnapshot();
@@ -2198,6 +2203,7 @@ make_view_invalid(Oid viewid)
 	 * Therefore, the correctness of the meaning of double quotes in obtaining the view
 	 * definition should depend on pg_get_viewdef, so we use IDENT_CASE_UNDEFINE directly.
 	 */
+	AtEOXact_GUC(true, nestlevel);
 	StoreForceViewQuery(viewid, false, IDENT_CASE_UNDEFINE, buf->data);
 
 	/* Make change visible */
