@@ -62,37 +62,39 @@
 
 /*
  * The first one is the default.  The values are those of Oracle's documentation
- * and what is usual in the country.  Strings are in UTF-8.
+ * and what is usual in the country.  The short dates (DS) of Belgium and
+ * Luxembourg are those of the Unicode CLDR 48, locales nl_BE, fr_BE, de_LU and
+ * lb.  Strings are in UTF-8.
  */
 static const OraTerritory territories[] = {
 	{"AMERICA", "DD-MON-RR", "DD-MON-RR HH.MI.SSXFF AM", "DD-MON-RR HH.MI.SSXFF AM TZR",
 		"HH.MI.SSXFF AM", "HH.MI.SSXFF AM TZR", ".,", "$", "$", "USD",
-	0, false},
+	0, false, false},
 	/* the currency is left alone: not every encoding has the sign */
 	{"CHINA", "DD-MON-RR", "DD-MON-RR HH.MI.SSXFF AM", "DD-MON-RR HH.MI.SSXFF AM TZR",
 		"HH.MI.SSXFF AM", "HH.MI.SSXFF AM TZR", ".,", NULL, NULL, "CNY",
-	0, false},
+	0, false, false},
 	{"GERMANY", "DD.MM.RR", "DD.MM.RR HH24:MI:SSXFF", "DD.MM.RR HH24:MI:SSXFF TZR",
 		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ",.", EURO, "EUR", "EUR",
-	'.', true},
+	'.', false, true},
 	{"AUSTRIA", "DD.MM.RR", "DD.MM.RR HH24:MI:SSXFF", "DD.MM.RR HH24:MI:SSXFF TZR",
 		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ",.", EURO, "EUR", "EUR",
-	'.', true},
+	'.', false, true},
 	{"SWITZERLAND", "DD.MM.RR", "DD.MM.RR HH24:MI:SSXFF", "DD.MM.RR HH24:MI:SSXFF TZR",
 		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ".'", "SFr.", "SFr.", "CHF",
-	'.', true},
+	'.', false, true},
 	{"FRANCE", "DD/MM/RR", "DD/MM/RR HH24:MI:SSXFF", "DD/MM/RR HH24:MI:SSXFF TZR",
 		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ", ", EURO, "EUR", "EUR",
-	'/', true},
+	'/', false, true},
 	{"BELGIUM", "DD/MM/RR", "DD/MM/RR HH24:MI:SSXFF", "DD/MM/RR HH24:MI:SSXFF TZR",
 		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ",.", EURO, "EUR", "EUR",
-	'/', true},
+	'/', true, true},
 	{"LUXEMBOURG", "DD/MM/RR", "DD/MM/RR HH24:MI:SSXFF", "DD/MM/RR HH24:MI:SSXFF TZR",
 		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ",.", EURO, "EUR", "EUR",
-	'/', true},
+	'.', false, true},
 	{"UNITED KINGDOM", "DD-MON-RR", "DD-MON-RR HH24.MI.SSXFF", "DD-MON-RR HH24.MI.SSXFF TZR",
 		"HH24.MI.SSXFF", "HH24.MI.SSXFF TZR", ".,", POUND, "GBP", "GBP",
-	'/', true},
+	'/', false, true},
 };
 
 static const struct

@@ -38,6 +38,7 @@ typedef struct OraTerritory
 	const char *iso_currency;
 	char		date_separator; /* DS is DD?MM?YYYY with this, and TS
 								 * HH24:MI:SS; or 0 for those of AMERICA */
+	bool		date_short_day; /* DS has no zero before a day below 10 */
 	bool		week_starts_monday;
 } OraTerritory;
 
