@@ -997,6 +997,62 @@ ParseFuncOrColumnInternal(ParseState *pstate, List *funcname, List *fargs,
 	}
 
 	/*
+	 * Parameters whose type is not known are VARCHAR2 in Oracle mode if there
+	 * is nothing else that decides.
+	 */
+	if ((fdresult == FUNCDETAIL_NOTFOUND || fdresult == FUNCDETAIL_MULTIPLE) &&
+		ORA_PARSER == compatible_db && !is_column)
+	{
+		Oid			types[FUNC_MAX_ARGS];
+		bool		found = false;
+
+		foreach_ptr(Node, arg, fargs)
+		{
+			int			i = foreach_current_index(arg);
+
+			types[i] = actual_arg_types[i];
+			if (types[i] == UNKNOWNOID && IsA(arg, Param))
+			{
+				types[i] = ora_varchar2_type();
+				found = true;
+			}
+		}
+
+		if (found)
+		{
+			FuncDetailCode result;
+
+			setup_parser_errposition_callback(&pcbstate, pstate, location);
+			result = func_get_detail(funcname, fargs, argnames, nargs, types,
+									 !func_variadic, true, proc_call,
+									 &fgc_flags,
+									 &funcid, &rettype, &retset,
+									 &nvargs, &vatype,
+									 &declared_arg_types, &argdefaults);
+			cancel_parser_errposition_callback(&pcbstate);
+
+			if (result != FUNCDETAIL_NOTFOUND &&
+				result != FUNCDETAIL_MULTIPLE)
+			{
+				fdresult = result;
+				foreach_ptr(Node, arg, fargs)
+				{
+					int			i = foreach_current_index(arg);
+
+					if (types[i] == actual_arg_types[i])
+						continue;
+					lfirst(list_nth_cell(fargs, i)) =
+						coerce_type(pstate, arg, UNKNOWNOID, types[i], -1,
+									COERCION_IMPLICIT, COERCE_IMPLICIT_CAST,
+									-1);
+					actual_arg_types[i] = types[i];
+				}
+				first_arg = linitial(fargs);
+			}
+		}
+	}
+
+	/*
 	 * Last resort in Oracle mode: convert arguments between NUMBER, integer
 	 * types, VARCHAR2 and DATE.
 	 */

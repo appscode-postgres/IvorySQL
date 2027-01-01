@@ -28,12 +28,15 @@
 
 #include "catalog/pg_type.h"
 #include "nodes/nodeFuncs.h"
+#include "parser/parse_coerce.h"
 #include "parser/parse_param.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
 #include "catalog/pg_proc.h"
 #include "miscadmin.h"
+#include "utils/guc.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
 
 
 typedef struct FixedParamState
@@ -75,6 +78,7 @@ static Node *variable_coerce_param_hook(ParseState *pstate, Param *param,
 										Oid targetTypeId, int32 targetTypeMod,
 										int location);
 static bool check_parameter_resolution_walker(Node *node, ParseState *pstate);
+static bool resolve_unknown_parameters_walker(Node *node, ParseState *pstate);
 static bool query_contains_extern_params_walker(Node *node, void *context);
 static int	add_oraparam(const char *name, bool is_call);
 static bool calculate_oraparamnumbers_walker(Node *node, void *context);
@@ -255,6 +259,25 @@ variable_coerce_param_hook(ParseState *pstate, Param *param,
 		{
 			/* We previously resolved the type, and it matches */
 		}
+		else if (compatible_db == ORA_PARSER &&
+				 (paramTypes[paramno - 1] == TEXTOID ||
+				  paramTypes[paramno - 1] == ORAVARCHARCHAROID ||
+				  paramTypes[paramno - 1] == ORAVARCHARBYTEOID) &&
+				 can_coerce_type(1, &paramTypes[paramno - 1], &targetTypeId,
+								 COERCION_ASSIGNMENT))
+		{
+			/*
+			 * A string can be converted here, as in Oracle.  The other way
+			 * round isn't safe: a number doesn't tell how it was written.
+			 */
+			param->paramtype = paramTypes[paramno - 1];
+			param->paramtypmod = -1;
+			param->paramcollid = get_typcollation(param->paramtype);
+			return coerce_type(pstate, (Node *) param, param->paramtype,
+							   targetTypeId, targetTypeMod,
+							   COERCION_ASSIGNMENT, COERCE_IMPLICIT_CAST,
+							   location);
+		}
 		else
 		{
 			/* Oops */
@@ -312,10 +335,92 @@ check_variable_parameters(ParseState *pstate, Query *query)
 	VarParamState *parstate = (VarParamState *) pstate->p_ref_hook_state;
 
 	/* If numParams is zero then no Params were generated, so no work */
+	if (*parstate->numParams > 0 && compatible_db == ORA_PARSER)
+	{
+		for (int i = 0; i < *parstate->numParams; i++)
+		{
+			if ((*parstate->paramTypes)[i] == UNKNOWNOID)
+				(*parstate->paramTypes)[i] = ora_varchar2_type();
+		}
+		(void) resolve_unknown_parameters_walker((Node *) query, pstate);
+	}
+
 	if (*parstate->numParams > 0)
 		(void) query_tree_walker(query,
 								 check_parameter_resolution_walker,
 								 pstate, 0);
+}
+
+/*
+ * In Oracle mode, a parameter can be used where any type is good, as in
+ * ":1 IS NULL" or NVL2(:1, ...).  Such a Param gets the type that the parameter
+ * has elsewhere, or VARCHAR2 if nothing decides.
+ */
+static bool
+resolve_unknown_parameters_walker(Node *node, ParseState *pstate)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, Param))
+	{
+		Param	   *param = (Param *) node;
+		VarParamState *parstate = (VarParamState *) pstate->p_ref_hook_state;
+
+		if (param->paramkind == PARAM_EXTERN &&
+			param->paramtype == UNKNOWNOID &&
+			param->paramid > 0 && param->paramid <= *parstate->numParams)
+		{
+			param->paramtype = (*parstate->paramTypes)[param->paramid - 1];
+			param->paramcollid = get_typcollation(param->paramtype);
+		}
+		return false;
+	}
+	if (IsA(node, Query))
+	{
+		Query	   *query = (Query *) node;
+
+		if (query->commandType == CMD_UTILITY && query->utilityStmt != NULL)
+		{
+			Node	   *stmt = query->utilityStmt;
+
+			if (IsA(stmt, ExplainStmt))
+				node = ((ExplainStmt *) stmt)->query;
+			else if (IsA(stmt, CreateTableAsStmt))
+				node = ((CreateTableAsStmt *) stmt)->query;
+			else if (IsA(stmt, DeclareCursorStmt))
+				node = ((DeclareCursorStmt *) stmt)->query;
+			else
+				return false;
+			return resolve_unknown_parameters_walker(node, pstate);
+		}
+		return query_tree_walker(query, resolve_unknown_parameters_walker,
+								 pstate, 0);
+	}
+	if (expression_tree_walker(node, resolve_unknown_parameters_walker,
+							   pstate))
+		return true;
+	if (IsA(node, Aggref))
+	{
+		/* an aggregate remembers the types of its arguments */
+		Aggref	   *aggref = (Aggref *) node;
+		int			ndirect = list_length(aggref->aggdirectargs);
+
+		foreach_oid(argtype, aggref->aggargtypes)
+		{
+			int			i = foreach_current_index(argtype);
+			Node	   *arg;
+
+			if (argtype != UNKNOWNOID)
+				continue;
+			if (i < ndirect)
+				arg = list_nth(aggref->aggdirectargs, i);
+			else
+				arg = (Node *) list_nth_node(TargetEntry, aggref->args,
+											 i - ndirect)->expr;
+			lfirst_oid(list_nth_cell(aggref->aggargtypes, i)) = exprType(arg);
+		}
+	}
+	return false;
 }
 
 /*

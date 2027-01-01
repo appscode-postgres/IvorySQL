@@ -84,6 +84,8 @@ static Query *transformDeleteStmt(ParseState *pstate, DeleteStmt *stmt);
 static Query *transformInsertStmt(ParseState *pstate, InsertStmt *stmt);
 static Query *transformMultiInsertStmt(ParseState *pstate,
 									   MultiInsertStmt *stmt);
+static Oid	multiInsertParamType(ParseState *pstate, MultiInsertStmt *stmt,
+								 TargetEntry *tle);
 static Query *transformMultiInsertInto(ParseState *pstate, InsertStmt *into,
 									   CommonTableExpr *source, int levelsup,
 									   List *constants);
@@ -1267,6 +1269,22 @@ transformMultiInsertStmt(ParseState *pstate, MultiInsertStmt *stmt)
 		else
 			constants = lappend(constants, NULL);
 	}
+
+	/* A parameter without a type gets that of the column where it goes */
+	foreach_node(TargetEntry, tle, selectQuery->targetList)
+	{
+		if (!tle->resjunk && IsA(tle->expr, Param) &&
+			exprType((Node *) tle->expr) == UNKNOWNOID)
+		{
+			Oid			type = multiInsertParamType(pstate, stmt, tle);
+
+			if (OidIsValid(type))
+				tle->expr = (Expr *)
+					coerce_type(sub_pstate, (Node *) tle->expr, UNKNOWNOID,
+								type, -1, COERCION_IMPLICIT,
+								COERCE_IMPLICIT_CAST, -1);
+		}
+	}
 	resolveTargetListUnknowns(sub_pstate, selectQuery->targetList);
 	free_parsestate(sub_pstate);
 
@@ -1389,6 +1407,79 @@ transformMultiInsertStmt(ParseState *pstate, MultiInsertStmt *stmt)
 	qry->hasModifyingCTE = list_length(cteList) > 1;
 
 	return qry;
+}
+
+/*
+ * multiInsertParamType -
+ *	  find the type of a parameter in the select list of a multitable insert
+ *
+ * This is the type of the columns that the parameter is inserted into, or
+ * InvalidOid if there are none or they have different types.
+ */
+static Oid
+multiInsertParamType(ParseState *pstate, MultiInsertStmt *stmt,
+					 TargetEntry *tle)
+{
+	Oid			result = InvalidOid;
+
+	foreach_node(MultiInsertBranch, branch, stmt->branches)
+	{
+		foreach_node(InsertStmt, into, branch->intoClauses)
+		{
+			ParseState *into_pstate = make_parsestate(pstate);
+			Relation	rel;
+			List	   *attrnos;
+			List	   *values = NIL;
+			int			n = 0;
+
+			rel = parserOpenTable(pstate, into->relation, RowExclusiveLock);
+			into_pstate->p_target_relation = rel;
+			(void) checkInsertTargets(into_pstate, into->cols, &attrnos);
+			if (into->selectStmt != NULL)
+				values = linitial(castNode(SelectStmt,
+										   into->selectStmt)->valuesLists);
+
+			foreach_int(attno, attrnos)
+			{
+				Oid			type;
+
+				n++;
+				if (into->selectStmt == NULL)
+				{
+					if (n != tle->resno)
+						continue;
+				}
+				else
+				{
+					ColumnRef  *ref;
+
+					if (n > list_length(values))
+						break;
+					ref = (ColumnRef *) list_nth(values, n - 1);
+					if (IsA(ref, ColumnRefOrFuncCall))
+						ref = ((ColumnRefOrFuncCall *) ref)->cref;
+					if (!IsA(ref, ColumnRef) || tle->resname == NULL ||
+						!IsA(llast(ref->fields), String) ||
+						strcmp(strVal(llast(ref->fields)), tle->resname) != 0)
+						continue;
+				}
+
+				type = TupleDescAttr(RelationGetDescr(rel), attno - 1)->atttypid;
+				if (OidIsValid(result) && result != type)
+				{
+					table_close(rel, NoLock);
+					return InvalidOid;
+				}
+				result = type;
+			}
+
+			table_close(rel, NoLock);
+			into_pstate->p_target_relation = NULL;
+			free_parsestate(into_pstate);
+		}
+	}
+
+	return result;
 }
 
 /*

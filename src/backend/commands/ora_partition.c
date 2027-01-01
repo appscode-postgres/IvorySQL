@@ -118,6 +118,7 @@
 #include "utils/lsyscache.h"
 #include "utils/partcache.h"
 #include "utils/rel.h"
+#include "utils/ora_errnum.h"
 #include "utils/rls.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
@@ -441,6 +442,19 @@ find_partition(ParseState *pstate, Relation rel, OraPartitionRef *ref)
 }
 
 /*
+ * Look for a bind variable in an expression
+ */
+static bool
+contain_paramref_walker(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, ParamRef) || IsA(node, OraParamRef))
+		return true;
+	return raw_expression_tree_walker(node, contain_paramref_walker, context);
+}
+
+/*
  * Find the partition that a row with the given key values belongs to, for
  * PARTITION FOR (...).
  */
@@ -463,8 +477,17 @@ find_partition_for_values(ParseState *pstate, Relation rel,
 	foreach_ptr(Node, value, ref->values)
 	{
 		int			i = foreach_current_index(value);
-		Const	   *con = transformPartitionKeyValue(pstate, rel, i, value);
+		Const	   *con;
 
+		/* the partition must be known before there are values */
+		if (contain_paramref_walker(value, NULL))
+			ereport(ERROR,
+					(ora_errcode(14763),
+					 errmsg("ORA-14763: unable to resolve FOR VALUES clause to a partition number"),
+					 errhint("Use constants instead of bind variables in PARTITION FOR."),
+					 parser_errposition(pstate, ref->location)));
+
+		con = transformPartitionKeyValue(pstate, rel, i, value);
 		values[i] = con->constvalue;
 		isnull[i] = con->constisnull;
 	}

@@ -406,7 +406,8 @@ transformExpressionList(ParseState *pstate, List *exprlist,
 
 /*
  * resolveTargetListUnknowns()
- *		Convert any unknown-type targetlist entries to type TEXT.
+ *		Convert any unknown-type targetlist entries to type TEXT, or
+ *		parameters to VARCHAR2 in Oracle mode.
  *
  * We do this after we've exhausted all other ways of identifying the output
  * column types of a query.
@@ -423,8 +424,14 @@ resolveTargetListUnknowns(ParseState *pstate, List *targetlist)
 
 		if (restype == UNKNOWNOID)
 		{
+			Oid			targettype = TEXTOID;
+
+			/* VARCHAR2 can be converted to other types, unlike TEXT */
+			if (compatible_db == ORA_PARSER && IsA(tle->expr, Param))
+				targettype = ora_varchar2_type();
+
 			tle->expr = (Expr *) coerce_type(pstate, (Node *) tle->expr,
-											 restype, TEXTOID, -1,
+											 restype, targettype, -1,
 											 COERCION_IMPLICIT,
 											 COERCE_IMPLICIT_CAST,
 											 -1);

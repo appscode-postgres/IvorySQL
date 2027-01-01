@@ -281,7 +281,7 @@ SELECT
  one    | integer
  two    | pg_catalog.numeric
  three  | text
- four   | text
+ four   | varchar2
  five   | number
  six    | varchar2(4)
  now    | date
