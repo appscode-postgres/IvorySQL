@@ -34,6 +34,7 @@
 #include "access/tableam.h"
 #include "access/transam.h"
 #include "access/xact.h"
+#include "catalog/global_temp.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_database.h"
 #include "catalog/pg_inherits.h"
@@ -56,6 +57,7 @@
 #include "utils/acl.h"
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
+#include "utils/lsyscache.h"
 #include "utils/guc_hooks.h"
 #include "utils/injection_point.h"
 #include "utils/memutils.h"
@@ -1450,6 +1452,18 @@ vac_update_relstats(Relation relation,
 	TransactionId oldfrozenxid;
 	MultiXactId oldminmulti;
 
+	if (relation->rd_globaltemp)
+	{
+		GlobalTempUpdateStats(relation, num_pages, num_tuples,
+							  num_all_visible_pages, num_all_frozen_pages,
+							  frozenxid, minmulti);
+		if (frozenxid_updated)
+			*frozenxid_updated = TransactionIdIsNormal(frozenxid);
+		if (minmulti_updated)
+			*minmulti_updated = MultiXactIdIsValid(minmulti);
+		return;
+	}
+
 	rd = table_open(RelationRelationId, RowExclusiveLock);
 
 	/* Fetch a copy of the tuple to scribble on */
@@ -1649,6 +1663,9 @@ vac_update_datfrozenxid(void)
 	 * used on pg_class for new tables.  See AddNewRelationTuple().
 	 */
 	newMinMulti = GetOldestMultiXactId();
+
+	/* Sessions can have older rows in global temporary tables */
+	GlobalTempGetOldestXids(&newFrozenXid, &newMinMulti);
 
 	/*
 	 * Identify the latest relfrozenxid and relminmxid values that we could
@@ -2077,6 +2094,13 @@ vacuum_rel(Oid relid, RangeVar *relation, VacuumParams params,
 	CHECK_FOR_INTERRUPTS();
 
 	/*
+	 * Other sessions have the same global temporary table open, and it has
+	 * nobody's rows but ours.  So VACUUM FULL does the same as VACUUM.
+	 */
+	if (IsGlobalTempRelation(relid))
+		params.options &= ~VACOPT_FULL;
+
+	/*
 	 * Determine the type of lock we want --- hard exclusive lock for a FULL
 	 * vacuum, but just ShareUpdateExclusiveLock for concurrent vacuum. Either
 	 * way, we can be sure that no other backend is vacuuming the same table.
@@ -2148,6 +2172,16 @@ vacuum_rel(Oid relid, RangeVar *relation, VacuumParams params,
 	 * VACUUM.)
 	 */
 	if (RELATION_IS_OTHER_TEMP(rel))
+	{
+		relation_close(rel, lmode);
+		PopActiveSnapshot();
+		CommitTransactionCommand();
+		return false;
+	}
+
+	/* Nothing to do for a global temporary table without rows of ours */
+	if (rel->rd_globaltemp &&
+		!RelFileNumberIsValid(GlobalTempGetFileNumber(RelationGetRelid(rel))))
 	{
 		relation_close(rel, lmode);
 		PopActiveSnapshot();

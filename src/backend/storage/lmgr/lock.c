@@ -154,7 +154,8 @@ static const LockMethodData user_lockmethod = {
 static const LockMethod LockMethods[] = {
 	NULL,
 	&default_lockmethod,
-	&user_lockmethod
+	&user_lockmethod,
+	&default_lockmethod			/* GLOBAL_TEMP_LOCKMETHOD */
 };
 
 

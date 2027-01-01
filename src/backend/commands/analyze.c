@@ -26,6 +26,7 @@
 #include "access/tupconvert.h"
 #include "access/visibilitymap.h"
 #include "access/xact.h"
+#include "catalog/global_temp.h"
 #include "catalog/index.h"
 #include "catalog/indexing.h"
 #include "catalog/pg_inherits.h"
@@ -170,6 +171,17 @@ analyze_rel(Oid relid, RangeVar *relation,
 	 * would just lead to chatter during a database-wide ANALYZE.)
 	 */
 	if (RELATION_IS_OTHER_TEMP(onerel))
+	{
+		relation_close(onerel, ShareUpdateExclusiveLock);
+		return;
+	}
+
+	/*
+	 * Keep the statistics of a global temporary table if we have no rows in
+	 * it.  They are for all sessions.
+	 */
+	if (onerel->rd_globaltemp &&
+		!RelFileNumberIsValid(GlobalTempGetFileNumber(RelationGetRelid(onerel))))
 	{
 		relation_close(onerel, ShareUpdateExclusiveLock);
 		return;

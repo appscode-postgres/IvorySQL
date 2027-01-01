@@ -35,9 +35,11 @@
 #include <sys/time.h>
 
 #include "access/clog.h"
+#include "access/multixact.h"
 #include "access/transam.h"
 #include "access/twophase.h"
 #include "access/xlogutils.h"
+#include "catalog/global_temp.h"
 #include "access/xlogwait.h"
 #include "miscadmin.h"
 #include "pgstat.h"
@@ -477,6 +479,8 @@ InitProcess(void)
 	MyProc->fpLocalTransactionId = InvalidLocalTransactionId;
 	MyProc->xid = InvalidTransactionId;
 	MyProc->xmin = InvalidTransactionId;
+	MyProc->globalTempFrozenXid = InvalidTransactionId;
+	MyProc->globalTempMinMulti = InvalidMultiXactId;
 	MyProc->pid = MyProcPid;
 	MyProc->vxid.procNumber = MyProcNumber;
 	MyProc->vxid.lxid = InvalidLocalTransactionId;
@@ -679,6 +683,8 @@ InitAuxiliaryProcess(void)
 	MyProc->fpLocalTransactionId = InvalidLocalTransactionId;
 	MyProc->xid = InvalidTransactionId;
 	MyProc->xmin = InvalidTransactionId;
+	MyProc->globalTempFrozenXid = InvalidTransactionId;
+	MyProc->globalTempMinMulti = InvalidMultiXactId;
 	MyProc->vxid.procNumber = INVALID_PROC_NUMBER;
 	MyProc->vxid.lxid = InvalidLocalTransactionId;
 	MyProc->databaseId = InvalidOid;
@@ -904,6 +910,8 @@ ProcReleaseLocks(bool isCommit)
 	LockReleaseAll(DEFAULT_LOCKMETHOD, !isCommit);
 	/* Release transaction-level advisory locks */
 	LockReleaseAll(USER_LOCKMETHOD, false);
+	/* And those for the use of global temporary tables */
+	GlobalTempReleaseLocks(false);
 }
 
 

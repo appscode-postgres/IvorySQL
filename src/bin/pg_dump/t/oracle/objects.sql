@@ -609,3 +609,26 @@ INSERT INTO ddl_state VALUES (1, NULL, -5);
 ALTER TABLE ddl_state ADD CONSTRAINT ddl_state_ck2 CHECK (b > 10) ENABLE NOVALIDATE;
 ALTER TABLE ddl_state ADD CONSTRAINT ddl_state_fk2 FOREIGN KEY (b) REFERENCES ddl_state (id) ENABLE NOVALIDATE;
 CREATE VIEW ddl_null_view AS SELECT SUM(NULL) AS a, MAX(NULL) AS b, NVL(UPPER(dummy), 5) AS c FROM dual GROUP BY dummy;
+
+-- Global temporary tables; their rows are never dumped
+CREATE GLOBAL TEMPORARY TABLE gt_del (
+  id number GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  v varchar2(20) DEFAULT 'none' NOT NULL,
+  c clob
+) ON COMMIT DELETE ROWS;
+CREATE GLOBAL TEMPORARY TABLE gt_keep (id number, v varchar2(20), CONSTRAINT gt_keep_ck CHECK (id > 0)) ON COMMIT PRESERVE ROWS;
+CREATE INDEX gt_keep_v ON gt_keep (upper(v));
+COMMENT ON TABLE gt_keep IS 'rows of the session';
+INSERT INTO gt_keep VALUES (1, 'not dumped');
+ANALYZE gt_keep;
+CREATE VIEW gt_view AS SELECT d.id, k.v FROM gt_del d JOIN gt_keep k ON k.id = d.id;
+CREATE TRIGGER gt_trg BEFORE INSERT ON gt_keep FOR EACH ROW
+BEGIN :new.v := :new.v || '!'; END;
+/
+CREATE PACKAGE gt_pkg IS FUNCTION first RETURN varchar2; END;
+/
+CREATE PACKAGE BODY gt_pkg IS
+  FUNCTION first RETURN varchar2 IS r gt_keep%ROWTYPE;
+  BEGIN SELECT * INTO r FROM gt_keep ORDER BY id FETCH FIRST 1 ROW ONLY; RETURN r.v; END;
+END;
+/

@@ -1952,6 +1952,7 @@ CREATE VIEW tables AS
 
            CAST(
              CASE WHEN nc.oid = pg_my_temp_schema() THEN 'LOCAL TEMPORARY'
+                  WHEN c.relpersistence = 'g' THEN 'GLOBAL TEMPORARY'
                   WHEN c.relkind IN ('r', 'p') THEN 'BASE TABLE'
                   WHEN c.relkind = 'v' THEN 'VIEW'
                   WHEN c.relkind = 'f' THEN 'FOREIGN'
@@ -1972,7 +1973,13 @@ CREATE VIEW tables AS
                 THEN 'YES' ELSE 'NO' END AS yes_or_no) AS is_insertable_into,
 
            CAST(CASE WHEN t.typname IS NOT NULL THEN 'YES' ELSE 'NO' END AS yes_or_no) AS is_typed,
-           CAST(null AS character_data) AS commit_action
+           CAST(
+             CASE WHEN c.relpersistence = 'g' THEN
+                  (SELECT CASE lower(o.option_value) WHEN 'preserve' THEN 'PRESERVE' ELSE 'DELETE' END
+                   FROM pg_options_to_table(c.reloptions) o
+                   WHERE o.option_name = 'global_temporary')
+                  ELSE null END
+             AS character_data) AS commit_action
 
     FROM pg_namespace nc JOIN pg_class c ON (nc.oid = c.relnamespace)
            LEFT JOIN (pg_type t JOIN pg_namespace nt ON (t.typnamespace = nt.oid)) ON (c.reloftype = t.oid)

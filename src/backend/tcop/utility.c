@@ -21,6 +21,7 @@
 #include "access/twophase.h"
 #include "access/xact.h"
 #include "access/xlog.h"
+#include "catalog/global_temp.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_authid.h"
 #include "catalog/pg_inherits.h"
@@ -1528,6 +1529,7 @@ ProcessUtilitySlow(ParseState *pstate,
 					 */
 					lockmode = stmt->concurrent ? ShareUpdateExclusiveLock
 						: ShareLock;
+					GlobalTempCheckNotInUseByName(stmt->relation);
 					relid =
 						RangeVarGetRelidExtended(stmt->relation, lockmode,
 												 0,

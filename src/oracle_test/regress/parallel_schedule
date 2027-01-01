@@ -349,3 +349,9 @@ test: ora_ddl_clauses
 # ----------
 
 test: ora_rename
+
+# ----------
+# Global temporary tables
+# ----------
+
+test: ora_global_temp

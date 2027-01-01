@@ -1494,6 +1494,10 @@ BuildRelationList(bool temp_relations, bool include_shared)
 	{
 		Form_pg_class pgc = (Form_pg_class) GETSTRUCT(tup);
 
+		/* These have no files of their own */
+		if (pgc->relpersistence == RELPERSISTENCE_GLOBAL_TEMP)
+			continue;
+
 		/* Only include temporary relations when explicitly asked to */
 		if (pgc->relpersistence == RELPERSISTENCE_TEMP)
 		{
