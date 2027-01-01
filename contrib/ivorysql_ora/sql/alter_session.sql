@@ -40,9 +40,9 @@ SELECT parameter, value FROM nls_session_parameters
   WHERE parameter IN ('NLS_TERRITORY', 'NLS_ISO_CURRENCY', 'NLS_DATE_FORMAT', 'NLS_TIMESTAMP_FORMAT') ORDER BY parameter;
 SELECT to_char(to_date('31.12.2020')) AS d FROM dual;
 -- all or nothing
-ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY' TIME_ZONE = '+07:00' NLS_LANGUAGE = GERMAN;
+ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY' TIME_ZONE = '+07:00' NLS_LANGUAGE = KLINGON;
 SELECT value, sessiontimezone FROM nls_session_parameters WHERE parameter = 'NLS_DATE_FORMAT';
--- what has no effect here is an error
+-- what is not supported is an error, or a warning if clients send it unasked
 ALTER SESSION SET NLS_TERRITORY = GERMANY;
 ALTER SESSION SET NLS_NUMERIC_CHARACTERS = ',.';
 ALTER SESSION SET NLS_SORT = BINARY_CI;
@@ -219,4 +219,123 @@ ALTER SESSION SET CONSTRAINTS = SOMETIMES;
 ALTER SESSION SET CONSTRAINT = DEFAULT;
 DROP TABLE regress_as_c;
 DROP TABLE regress_as_p;
+RESET ALL;
+
+-- ALTER SESSION is not part of a transaction, unlike SET
+SET timezone = 'UTC';
+CREATE SCHEMA regress_as;
+CREATE PROCEDURE regress_as_show AUTHID CURRENT_USER AS
+BEGIN
+  RAISE NOTICE 'date %, time zone %, current schema %, isolation %, constraints %',
+    current_setting('nls_date_format'), sessiontimezone, current_schema,
+    current_setting('default_transaction_isolation'), current_setting('ivorysql.session_constraints');
+END;
+/
+BEGIN;
+ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY' TIME_ZONE = '+03:00' CURRENT_SCHEMA = regress_as
+  ISOLATION_LEVEL = SERIALIZABLE CONSTRAINTS = DEFERRED;
+ROLLBACK;
+CALL public.regress_as_show();
+-- an explicit SET afterwards is undone, and what ALTER SESSION set is back
+BEGIN;
+SET nls_date_format = 'MM';
+ALTER SESSION SET NLS_DATE_FORMAT = 'DD';
+SET LOCAL nls_date_format = 'RR';
+SAVEPOINT s1;
+SET nls_date_format = 'HH24';
+ROLLBACK TO s1;
+SHOW nls_date_format;
+ROLLBACK;
+SHOW nls_date_format;
+-- savepoints, and a SET LOCAL before
+BEGIN;
+SET LOCAL nls_date_format = 'MM';
+SAVEPOINT s1;
+SAVEPOINT s2;
+ALTER SESSION SET NLS_DATE_FORMAT = 'DD.MM.YYYY' TIME_ZONE = LOCAL;
+ROLLBACK TO s2;
+CALL public.regress_as_show();
+ROLLBACK TO s1;
+SHOW nls_date_format;
+COMMIT;
+CALL public.regress_as_show();
+-- an exception handler
+BEGIN
+  EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_DATE_FORMAT = ''YYYY-MM-DD'' CURRENT_SCHEMA = public';
+  RAISE EXCEPTION 'failed';
+EXCEPTION WHEN OTHERS THEN
+  regress_as_show;
+END;
+/
+CALL regress_as_show();
+-- a command that fails changes nothing
+ALTER SESSION SET NLS_DATE_FORMAT = 'DD' TIME_ZONE = 'nowhere';
+SHOW nls_date_format;
+-- a transaction that fails later
+BEGIN;
+ALTER SESSION SET NLS_DATE_FORMAT = 'MON';
+SELECT 1/0 FROM dual;
+COMMIT;
+SHOW nls_date_format;
+-- the same in a function with a SET clause, where SET overrides the clause, too
+CREATE FUNCTION regress_as_clause RETURN varchar2 IS
+BEGIN
+  EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_DATE_FORMAT = ''HH24:MI''';
+  RETURN current_setting('nls_date_format');
+END;
+/
+ALTER FUNCTION regress_as_clause() SET nls_date_format = 'DD';
+BEGIN;
+SELECT regress_as_clause() FROM dual;
+ROLLBACK;
+SHOW nls_date_format;
+DROP FUNCTION regress_as_clause();
+-- other names of the server follow the rules of SET
+BEGIN;
+ALTER SESSION SET parallel_setup_cost = 10;
+ROLLBACK;
+SELECT current_setting('parallel_setup_cost') = '10' AS kept FROM dual;
+-- the current schema must not outlive a schema that is rolled back
+BEGIN;
+CREATE SCHEMA regress_as_new;
+ALTER SESSION SET CURRENT_SCHEMA = regress_as_new NLS_DATE_FORMAT = 'YYYY';
+SELECT current_schema FROM dual;
+ROLLBACK;
+SHOW search_path;
+SHOW nls_date_format;
+-- a function that runs for a command of another user can't change the session
+CREATE TABLE regress_as_idx (a int);
+INSERT INTO regress_as_idx VALUES (1);
+CREATE FUNCTION regress_as_set(a int) RETURN int IS
+BEGIN
+  EXECUTE IMMEDIATE 'ALTER SESSION SET CURRENT_SCHEMA = regress_as NLS_DATE_FORMAT = ''DD''';
+  RAISE NOTICE 'date %', current_setting('nls_date_format');
+  RETURN a;
+END;
+/
+CREATE FUNCTION regress_as_trap(a int) RETURN int IMMUTABLE IS
+BEGIN
+  RETURN public.regress_as_set(a);
+END;
+/
+CREATE INDEX ON regress_as_idx (regress_as_trap(a));
+REINDEX TABLE regress_as_idx;
+SHOW search_path;
+SHOW nls_date_format;
+DROP TABLE regress_as_idx;
+DROP FUNCTION regress_as_trap(int);
+DROP FUNCTION regress_as_set(int);
+DROP PROCEDURE regress_as_show();
+DROP SCHEMA regress_as;
+RESET ALL;
+
+-- clients send the language and the territory of their computer
+ALTER SESSION SET NLS_LANGUAGE='GERMAN' NLS_TERRITORY='GERMANY';
+ALTER SESSION SET NLS_LANGUAGE = 'BRAZILIAN PORTUGUESE';
+ALTER SESSION SET NLS_TERRITORY = 'UNITED KINGDOM' NLS_DATE_FORMAT = 'DD/MM/YYYY';
+SELECT parameter, value FROM nls_session_parameters
+  WHERE parameter IN ('NLS_LANGUAGE', 'NLS_TERRITORY', 'NLS_DATE_FORMAT', 'NLS_DATE_LANGUAGE') ORDER BY 1;
+ALTER SESSION SET NLS_LANGUAGE = 'KLINGON';
+ALTER SESSION SET NLS_TERRITORY = 'ATLANTIS';
+ALTER SESSION SET NLS_DATE_LANGUAGE = 'GERMAN';
 RESET ALL;

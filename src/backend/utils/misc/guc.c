@@ -2163,6 +2163,33 @@ RestrictSearchPath(void)
 }
 
 /*
+ * Keep the current value of a setting, even if the transaction or the
+ * subtransactions that are running are rolled back.
+ *
+ * This forgets the values that would be restored, including the one before the
+ * SET clause of a function, which a plain SET in the function overrides, too.
+ * Don't use it where a caller undoes settings on purpose, as the commands that
+ * run functions of other users with a safe search_path do.
+ */
+void
+KeepGUCValue(const char *name)
+{
+	struct config_generic *gconf = find_option(name, false, false, ERROR);
+	GucStack   *stack;
+
+	if (gconf->stack == NULL)
+		return;
+	while ((stack = gconf->stack) != NULL)
+	{
+		discard_stack_value(gconf, &stack->prior);
+		discard_stack_value(gconf, &stack->masked);
+		gconf->stack = stack->prev;
+		pfree(stack);
+	}
+	slist_delete(&guc_stack_list, &gconf->stack_link);
+}
+
+/*
  * Do GUC processing at transaction or subtransaction commit or abort, or
  * when exiting a function that has proconfig settings, or when undoing a
  * transient assignment to some GUC variables.  (The name is thus a bit of
