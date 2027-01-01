@@ -48,6 +48,7 @@
 #include "commands/async.h"
 #include "commands/extension.h"
 #include "commands/ora_session.h"
+#include "commands/ora_trigger.h"
 #include "commands/event_trigger.h"
 #include "commands/tablespace.h"
 #include "commands/trigger.h"

@@ -25,6 +25,7 @@
 #include "catalog/pg_authid.h"
 #include "commands/copy.h"
 #include "commands/defrem.h"
+#include "commands/ora_trigger.h"
 #include "executor/executor.h"
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
@@ -39,6 +40,7 @@
 #include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/rel.h"
 #include "utils/rls.h"
 
@@ -370,7 +372,25 @@ DoCopy(ParseState *pstate, const CopyStmt *stmt,
 		cstate = BeginCopyFrom(pstate, rel, whereClause,
 							   stmt->filename, stmt->is_program,
 							   NULL, stmt->attlist, stmt->options);
-		*processed = CopyFrom(cstate);	/* copy from file to database */
+
+		/* copy from file to database */
+		if (database_mode == DB_ORACLE)
+		{
+			ChangingStatement changing;
+
+			BeginChangingStatement(&changing, pstate->p_rteperminfos, false);
+			PG_TRY();
+			{
+				*processed = CopyFrom(cstate);
+			}
+			PG_FINALLY();
+			{
+				EndChangingStatement(&changing);
+			}
+			PG_END_TRY();
+		}
+		else
+			*processed = CopyFrom(cstate);
 		EndCopyFrom(cstate);
 	}
 	else

@@ -14,6 +14,7 @@
 
 #include "access/htup.h"
 #include "catalog/objectaddress.h"
+#include "commands/trigger.h"
 #include "nodes/parsenodes.h"
 #include "tcop/utility.h"
 
@@ -68,5 +69,37 @@ extern void AlterInlineTriggerFunctions(Oid relid, Oid newowner, Oid newnsp);
 extern void RenameInlineTriggerFunction(Oid funcoid, Oid trigoid,
 										const char *newtrigname);
 extern void DropReplacedInlineTriggerFunction(Oid funcoid, Oid trigoid);
+
+/*
+ * A statement that is changing rows, see CheckMutatingTables.  These are local
+ * variables of the functions that run the statement.
+ */
+typedef struct ChangingStatement
+{
+	List	   *perminfos;		/* RTEPermissionInfos of the statement */
+	bool		single_row;		/* INSERT of one row with VALUES? */
+	bool		active;			/* may its tables not be used now? */
+	bool		save_in_ri_trigger;
+	struct ChangingStatement *outer;
+} ChangingStatement;
+
+/* What to restore after a trigger */
+typedef struct ChangingStatementState
+{
+	bool		active;
+	bool		in_ri_trigger;
+} ChangingStatementState;
+
+extern PGDLLIMPORT bool check_mutating_tables;
+
+extern void BeginChangingStatement(ChangingStatement *stmt, List *perminfos,
+								   bool single_row);
+extern void EndChangingStatement(ChangingStatement *stmt);
+extern bool IsSingleRowInsert(PlannedStmt *pstmt);
+extern void BeginTriggerOfStatement(TriggerData *trigdata,
+									ChangingStatementState *state);
+extern void EndTriggerOfStatement(ChangingStatementState *state);
+extern void CheckMutatingTables(List *perminfos);
+extern void AtSuspend_ChangingStatement(void);
 
 #endif							/* ORA_TRIGGER_H */

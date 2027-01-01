@@ -12173,6 +12173,60 @@ dynamic_library_path = '/usr/local/lib/postgresql:$libdir'
       </listitem>
      </varlistentry>
 
+     <varlistentry id="guc-ivorysql-check-mutating-tables" xreflabel="ivorysql.check_mutating_tables">
+      <term><varname>ivorysql.check_mutating_tables</varname> (<type>boolean</type>)
+      <indexterm>
+       <primary><varname>ivorysql.check_mutating_tables</varname> configuration parameter</primary>
+      </indexterm>
+      </term>
+      <listitem>
+       <para>
+        If this is on, triggers and functions can't use a table while the
+        statement that has called them is changing its rows.  They get the error
+        ORA-04091, as in <productname>Oracle</productname>.  The default is
+        <literal>off</literal>: queries see the rows that have been changed so
+        far, so the result can depend on the order in which the statement
+        changes them.  The parameter only has an effect in databases in Oracle
+        mode, but there on all ports and for triggers and functions in all
+        languages.
+       </para>
+       <para>
+        This concerns triggers <literal>FOR EACH ROW</literal>, the functions that
+        the statement calls itself, and everything that these call.  Tables with a
+        foreign key that the statement can change by
+        <literal>ON DELETE CASCADE</literal> and the like can't be used either,
+        and a partition counts as its whole table.  The table can be used by:
+       </para>
+       <itemizedlist>
+        <listitem>
+         <para>
+          triggers <literal>FOR EACH STATEMENT</literal> of this statement, and the
+          sections <literal>BEFORE STATEMENT</literal> and
+          <literal>AFTER STATEMENT</literal> of a compound trigger
+         </para>
+        </listitem>
+        <listitem>
+         <para>
+          <literal>BEFORE</literal> triggers and functions if the statement is an
+          <command>INSERT</command> with <literal>VALUES</literal> for a single
+          row.  Unlike in <productname>Oracle</productname>, this also applies to
+          each row of <literal>FORALL</literal>.
+         </para>
+        </listitem>
+        <listitem>
+         <para>
+          autonomous transactions, which don't see the changes
+         </para>
+        </listitem>
+        <listitem>
+         <para>
+          deferred triggers, which fire at the end of the transaction
+         </para>
+        </listitem>
+       </itemizedlist>
+      </listitem>
+     </varlistentry>
+
      <varlistentry id="guc-ivorysql-default-with-rowids" xreflabel="ivorysql.default_with_rowids">
       <term><varname>ivorysql.default_with_rowids</varname> (<type>boolean</type>)
       <indexterm>

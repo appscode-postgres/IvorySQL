@@ -47,6 +47,7 @@
 #include "catalog/partition.h"
 #include "commands/matview.h"
 #include "commands/ora_partition.h"
+#include "commands/ora_trigger.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
 #include "executor/execPartition.h"
@@ -321,6 +322,18 @@ ExecutorRun(QueryDesc *queryDesc,
 		standard_ExecutorRun(queryDesc, direction, count);
 }
 
+/*
+ * In Oracle mode, we have to know which statements are changing rows, see
+ * CheckMutatingTables.
+ */
+static inline bool
+changes_rows(PlannedStmt *pstmt)
+{
+	return database_mode == DB_ORACLE &&
+		((pstmt->commandType != CMD_SELECT &&
+		  pstmt->commandType != CMD_UTILITY) || pstmt->hasModifyingCTE);
+}
+
 void
 standard_ExecutorRun(QueryDesc *queryDesc,
 					 ScanDirection direction, uint64 count)
@@ -381,12 +394,36 @@ standard_ExecutorRun(QueryDesc *queryDesc,
 	 * parallel execution.  (That case should work, but it's untested.)
 	 */
 	if (!ScanDirectionIsNoMovement(direction))
-		ExecutePlan(queryDesc,
-					operation,
-					sendTuples,
-					count,
-					direction,
-					dest);
+	{
+		if (changes_rows(queryDesc->plannedstmt))
+		{
+			ChangingStatement stmt;
+
+			BeginChangingStatement(&stmt, queryDesc->plannedstmt->permInfos,
+								   IsSingleRowInsert(queryDesc->plannedstmt));
+			PG_TRY();
+			{
+				ExecutePlan(queryDesc,
+							operation,
+							sendTuples,
+							count,
+							direction,
+							dest);
+			}
+			PG_FINALLY();
+			{
+				EndChangingStatement(&stmt);
+			}
+			PG_END_TRY();
+		}
+		else
+			ExecutePlan(queryDesc,
+						operation,
+						sendTuples,
+						count,
+						direction,
+						dest);
+	}
 
 	/*
 	 * Update es_total_processed to keep track of the number of tuples
@@ -429,6 +466,17 @@ ExecutorFinish(QueryDesc *queryDesc)
 		standard_ExecutorFinish(queryDesc);
 }
 
+static void
+finish_plan(EState *estate)
+{
+	/* Run ModifyTable nodes to completion */
+	ExecPostprocessPlan(estate);
+
+	/* Execute queued AFTER triggers, unless told not to */
+	if (!(estate->es_top_eflags & EXEC_FLAG_SKIP_TRIGGERS))
+		AfterTriggerEndQuery(estate);
+}
+
 void
 standard_ExecutorFinish(QueryDesc *queryDesc)
 {
@@ -453,12 +501,24 @@ standard_ExecutorFinish(QueryDesc *queryDesc)
 	if (queryDesc->query_instr)
 		InstrStart(queryDesc->query_instr);
 
-	/* Run ModifyTable nodes to completion */
-	ExecPostprocessPlan(estate);
+	if (changes_rows(queryDesc->plannedstmt))
+	{
+		ChangingStatement stmt;
 
-	/* Execute queued AFTER triggers, unless told not to */
-	if (!(estate->es_top_eflags & EXEC_FLAG_SKIP_TRIGGERS))
-		AfterTriggerEndQuery(estate);
+		BeginChangingStatement(&stmt, queryDesc->plannedstmt->permInfos,
+							   IsSingleRowInsert(queryDesc->plannedstmt));
+		PG_TRY();
+		{
+			finish_plan(estate);
+		}
+		PG_FINALLY();
+		{
+			EndChangingStatement(&stmt);
+		}
+		PG_END_TRY();
+	}
+	else
+		finish_plan(estate);
 
 	if (queryDesc->query_instr)
 		InstrStop(queryDesc->query_instr);
@@ -891,6 +951,9 @@ InitPlan(QueryDesc *queryDesc, int eflags)
 	 * Do permissions checks
 	 */
 	ExecCheckPermissions(rangeTable, plannedstmt->permInfos, true);
+
+	if (check_mutating_tables && !(eflags & EXEC_FLAG_EXPLAIN_ONLY))
+		CheckMutatingTables(plannedstmt->permInfos);
 
 	/*
 	 * initialize the node's execution state
