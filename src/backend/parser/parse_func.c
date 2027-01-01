@@ -2630,9 +2630,16 @@ func_get_detail_internal(List *funcname,
 			 */
 			else if (ncandidates > 1)
 			{
-				best_candidate = func_select_candidate(nargs,
-													   argtypes,
-													   current_candidates);
+				best_candidate = NULL;
+				if (ORA_PARSER == compatible_db)
+					best_candidate = OraSelectNumericCandidate(nargs,
+															   argtypes,
+															   current_candidates);
+
+				if (best_candidate == NULL)
+					best_candidate = func_select_candidate(nargs,
+														   argtypes,
+														   current_candidates);
 
 				/*
 				 * If we were able to choose a best candidate, we're done.

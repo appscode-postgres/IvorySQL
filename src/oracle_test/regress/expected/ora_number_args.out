@@ -283,9 +283,9 @@ SELECT regexp_replace('abcabc', 'b', 'X', x), regexp_instr('abcabc', 'b', x), re
 (1 row)
 
 SELECT trunc(123.456, x), round(123.456, x), round(f, x), round(v, x), power(x, x), mod(x, f), mod(f, 2) FROM t;
- trunc  | round  | round | round |       power       | mod | mod 
---------+--------+-------+-------+-------------------+-----+-----
- 123.45 | 123.46 |  2.50 | 2.5   | 9.882117688026186 | 0.0 | 0.5
+ trunc  | round  | round | round |                  power                   | mod | mod 
+--------+--------+-------+-------+------------------------------------------+-----+-----
+ 123.45 | 123.46 |  2.50 | 2.5   | 9.88211768802618541249654232635224541787 | 0   | 0.5
 (1 row)
 
 SELECT add_months(d, x), to_date(x * 0 + 20240131, 'yyyymmdd') FROM t;

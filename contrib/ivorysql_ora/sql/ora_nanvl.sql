@@ -75,8 +75,7 @@ SELECT NANVL(CAST('NAN' AS NUMBER), CAST(NULL AS NUMBER)) FROM DUAL;
 -- precedence, implicitly converts the remaining arguments to that data
 -- type, and returns that data type."
 --
--- In IvorySQL, bare integer/numeric literals resolve to BINARY_DOUBLE
--- (IvorySQL-specific behavior; Oracle would also use numeric precedence)
+-- Integer and numeric literals are NUMBER, as in Oracle
 --
 SELECT NANVL(1, 2) FROM DUAL;
 SELECT NANVL(1.5, 2.5) FROM DUAL;

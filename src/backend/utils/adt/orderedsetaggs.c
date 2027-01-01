@@ -26,6 +26,8 @@
 #include "utils/array.h"
 #include "utils/fmgrprotos.h"
 #include "utils/lsyscache.h"
+#include "utils/numeric.h"
+#include "utils/ora_compatible.h"
 #include "utils/tuplesort.h"
 
 
@@ -623,6 +625,158 @@ Datum
 percentile_cont_interval_final(PG_FUNCTION_ARGS)
 {
 	return percentile_cont_final_common(fcinfo, INTERVALOID, interval_lerp);
+}
+
+
+/*
+ * Read the value of a row, counted from 0, after sorting.  The sort must not
+ * have returned any row that is not before it.
+ */
+static Datum
+get_number_row(OSAPerGroupState *osastate, int64 rownum, int64 nread)
+{
+	Datum		val;
+	bool		isnull;
+
+	if (rownum > nread &&
+		!tuplesort_skiptuples(osastate->sortstate, rownum - nread, true))
+		elog(ERROR, "missing row in percentile aggregate");
+
+	if (!tuplesort_getdatum(osastate->sortstate, true, true, &val, &isnull,
+							NULL) || isnull)
+		elog(ERROR, "missing row in percentile aggregate");
+
+	return val;
+}
+
+/*
+ * Common preparation of the final functions for NUMBER.  Returns false if the
+ * result is null.
+ */
+static bool
+percentile_number_start(FunctionCallInfo fcinfo, Numeric *percentile,
+						OSAPerGroupState **osastate)
+{
+	Numeric		zero = int64_to_numeric(0);
+	Numeric		one = int64_to_numeric(1);
+
+	Assert(AggCheckCallContext(fcinfo, NULL) == AGG_CONTEXT_AGGREGATE);
+
+	if (PG_ARGISNULL(1))
+		return false;
+
+	*percentile = PG_GETARG_NUMERIC(1);
+
+	/* this includes NaN, which is greater than anything else */
+	if (DatumGetBool(DirectFunctionCall2(numeric_lt,
+										 NumericGetDatum(*percentile),
+										 NumericGetDatum(zero))) ||
+		DatumGetBool(DirectFunctionCall2(numeric_gt,
+										 NumericGetDatum(*percentile),
+										 NumericGetDatum(one))))
+		ereport(ERROR,
+				(errcode(ERRCODE_NUMERIC_VALUE_OUT_OF_RANGE),
+				 errmsg("percentile value %s is not between 0 and 1",
+						numeric_normalize(*percentile))));
+
+	if (PG_ARGISNULL(0))
+		return false;
+
+	*osastate = (OSAPerGroupState *) PG_GETARG_POINTER(0);
+
+	/* number_of_rows could be zero if we only saw NULL input values */
+	if ((*osastate)->number_of_rows == 0)
+		return false;
+
+	Assert((*osastate)->qstate->sortColType == NUMBEROID);
+
+	/* Finish the sort, or rescan if we already did */
+	if (!(*osastate)->sort_done)
+	{
+		tuplesort_performsort((*osastate)->sortstate);
+		(*osastate)->sort_done = true;
+	}
+	else
+		tuplesort_rescan((*osastate)->sortstate);
+
+	return true;
+}
+
+/*
+ * percentile_cont(number) within group (number)	- continuous percentile
+ *
+ * Unlike percentile_cont_final_common(), find the rows in numeric arithmetic,
+ * too.  In double precision, 0.29 * 100 is less than 29.
+ */
+Datum
+percentile_cont_number_final(PG_FUNCTION_ARGS)
+{
+	OSAPerGroupState *osastate;
+	Numeric		percentile;
+	Numeric		position;
+	Numeric		proportion;
+	Numeric		difference;
+	Datum		floor_position;
+	Datum		first_val;
+	Datum		second_val;
+	int64		first_row;
+
+	if (!percentile_number_start(fcinfo, &percentile, &osastate))
+		PG_RETURN_NULL();
+
+	position = numeric_mul_safe(percentile,
+								int64_to_numeric(osastate->number_of_rows - 1),
+								NULL);
+	floor_position = DirectFunctionCall1(numeric_floor,
+										 NumericGetDatum(position));
+	first_row = DatumGetInt64(DirectFunctionCall1(numeric_int8,
+												  floor_position));
+	first_val = get_number_row(osastate, first_row, 0);
+
+	if (DatumGetBool(DirectFunctionCall2(numeric_eq,
+										 NumericGetDatum(position),
+										 floor_position)))
+		PG_RETURN_DATUM(first_val);
+
+	second_val = get_number_row(osastate, first_row + 1, first_row + 1);
+
+	/* interpolate between both rows */
+	proportion = numeric_sub_safe(position, DatumGetNumeric(floor_position),
+								  NULL);
+	difference = numeric_sub_safe(DatumGetNumeric(second_val),
+								  DatumGetNumeric(first_val), NULL);
+
+	PG_RETURN_NUMERIC(numeric_add_safe(DatumGetNumeric(first_val),
+									   numeric_mul_safe(difference, proportion,
+														NULL),
+									   NULL));
+}
+
+/*
+ * percentile_disc(number) within group (number)	- discrete percentile
+ *
+ * This is the first row K, counted from 1, such that K/N >= percentile.  See
+ * above for the reason why there is another version for NUMBER.
+ */
+Datum
+percentile_disc_number_final(PG_FUNCTION_ARGS)
+{
+	OSAPerGroupState *osastate;
+	Numeric		percentile;
+	Numeric		position;
+	int64		rownum;
+
+	if (!percentile_number_start(fcinfo, &percentile, &osastate))
+		PG_RETURN_NULL();
+
+	position = numeric_mul_safe(percentile,
+								int64_to_numeric(osastate->number_of_rows),
+								NULL);
+	rownum = DatumGetInt64(DirectFunctionCall1(numeric_int8,
+											   DirectFunctionCall1(numeric_ceil,
+																   NumericGetDatum(position))));
+
+	PG_RETURN_DATUM(get_number_row(osastate, Max(rownum, 1) - 1, 0));
 }
 
 

@@ -306,3 +306,332 @@ CREATE FUNCTION sys.chr(pg_catalog.float8)
 RETURNS pg_catalog.text
 LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
 RETURN pg_catalog.chr(pg_catalog.trunc($1)::pg_catalog.int4);
+
+/*
+ * Mathematical functions of NUMBER.
+ *
+ * NUMBER casts implicitly to both numeric and double precision, and the latter
+ * is the preferred type, so a call such as ROUND(n) used to be calculated in
+ * floating point: digits were lost, and a half was rounded to even.  These
+ * functions match a NUMBER exactly.  See OraSelectNumericCandidate() for calls
+ * that mix it with other types.
+ */
+CREATE FUNCTION sys.abs(sys.number) RETURNS sys.number
+AS 'numeric_abs' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.sign(sys.number) RETURNS sys.number
+AS 'numeric_sign' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.ceil(sys.number) RETURNS sys.number
+AS 'numeric_ceil' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.ceiling(sys.number) RETURNS sys.number
+AS 'numeric_ceil' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.floor(sys.number) RETURNS sys.number
+AS 'numeric_floor' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.round(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_round'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/*
+ * ROUND(n, integer) returned numeric, whose trailing zeros are shown.  Keep
+ * the old function for the views and indexes that use it.
+ */
+ALTER FUNCTION sys.round(sys.number, integer) RENAME TO _round_numeric;
+
+CREATE FUNCTION sys.round(sys.number, integer) RETURNS sys.number
+AS 'numeric_round' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.trunc(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_trunc'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.trunc(sys.number, integer) RETURNS sys.number
+AS 'numeric_trunc' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.mod(sys.number, sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_mod'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.sqrt(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_sqrt'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.exp(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_exp'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.ln(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_ln'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/* These forms are PostgreSQL's, but they take a NUMBER as well. */
+CREATE FUNCTION sys.log(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_log'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.log10(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_log'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.pow(sys.number, sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_power'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.power(sys.number, sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_power'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/*
+ * A literal such as 2.5 is a numeric.  These shadow the functions of the same
+ * name that may calculate no more than 16 significant digits.
+ */
+CREATE FUNCTION sys.sqrt(pg_catalog.numeric)
+RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_sqrt'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.exp(pg_catalog.numeric)
+RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_exp'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.ln(pg_catalog.numeric)
+RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_ln'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/*
+ * LOG(base, n) has no variant for double precision, so NUMBER arguments find
+ * this one.  Another one for NUMBER would make LOG(2, 8) ambiguous for those
+ * who have sys in the search_path in PostgreSQL mode.
+ */
+CREATE FUNCTION sys.log(pg_catalog.numeric, pg_catalog.numeric)
+RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_log'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.log(pg_catalog.numeric)
+RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_log'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.log10(pg_catalog.numeric)
+RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_log'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.pow(pg_catalog.numeric, pg_catalog.numeric)
+RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_power'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.power(pg_catalog.numeric, pg_catalog.numeric)
+RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_power'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/* The trigonometric functions return a NUMBER of double precision. */
+CREATE FUNCTION sys.sin(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_sin'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.cos(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_cos'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.tan(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_tan'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.asin(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_asin'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.acos(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_acos'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.atan(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_atan'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.atan2(sys.number, sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_atan2'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.sinh(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_sinh'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.cosh(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_cosh'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.tanh(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_tanh'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.width_bucket(sys.number, sys.number, sys.number, integer)
+RETURNS integer
+AS 'width_bucket_numeric' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
+
+/* STABLE, as the format can depend on the locale */
+CREATE FUNCTION sys.to_char(sys.number, pg_catalog.text) RETURNS pg_catalog.text
+AS 'numeric_to_char' LANGUAGE internal STABLE STRICT PARALLEL SAFE;
+
+/* Interpolate between numbers, and find the rows, without rounding. */
+CREATE FUNCTION sys.number_percentile_cont(internal, sys.number)
+RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_percentile_cont'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.percentile_cont(sys.number ORDER BY sys.number) (
+  SFUNC = pg_catalog.ordered_set_transition,
+  STYPE = internal,
+  FINALFUNC = sys.number_percentile_cont,
+  FINALFUNC_MODIFY = SHAREABLE,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.number_percentile_disc(internal, sys.number)
+RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_percentile_disc'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.percentile_disc(sys.number ORDER BY sys.number) (
+  SFUNC = pg_catalog.ordered_set_transition,
+  STYPE = internal,
+  FINALFUNC = sys.number_percentile_disc,
+  FINALFUNC_MODIFY = SHAREABLE,
+  PARALLEL = SAFE
+);
+
+/* Regression functions, which had only been there for double precision */
+CREATE FUNCTION sys.number_regr_accum(internal, sys.number, sys.number)
+RETURNS internal
+AS 'MODULE_PATHNAME', 'ora_number_regr_accum'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.number_covar_pop(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_covar_pop'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.covar_pop(sys.number, sys.number) (
+  SFUNC = sys.number_regr_accum,
+  STYPE = internal,
+  FINALFUNC = sys.number_covar_pop,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.number_covar_samp(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_covar_samp'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.covar_samp(sys.number, sys.number) (
+  SFUNC = sys.number_regr_accum,
+  STYPE = internal,
+  FINALFUNC = sys.number_covar_samp,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.number_corr(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_corr'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.corr(sys.number, sys.number) (
+  SFUNC = sys.number_regr_accum,
+  STYPE = internal,
+  FINALFUNC = sys.number_corr,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.number_regr_avgx(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_regr_avgx'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_avgx(sys.number, sys.number) (
+  SFUNC = sys.number_regr_accum,
+  STYPE = internal,
+  FINALFUNC = sys.number_regr_avgx,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.number_regr_avgy(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_regr_avgy'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_avgy(sys.number, sys.number) (
+  SFUNC = sys.number_regr_accum,
+  STYPE = internal,
+  FINALFUNC = sys.number_regr_avgy,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.number_regr_sxx(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_regr_sxx'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_sxx(sys.number, sys.number) (
+  SFUNC = sys.number_regr_accum,
+  STYPE = internal,
+  FINALFUNC = sys.number_regr_sxx,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.number_regr_syy(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_regr_syy'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_syy(sys.number, sys.number) (
+  SFUNC = sys.number_regr_accum,
+  STYPE = internal,
+  FINALFUNC = sys.number_regr_syy,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.number_regr_sxy(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_regr_sxy'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_sxy(sys.number, sys.number) (
+  SFUNC = sys.number_regr_accum,
+  STYPE = internal,
+  FINALFUNC = sys.number_regr_sxy,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.number_regr_slope(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_regr_slope'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_slope(sys.number, sys.number) (
+  SFUNC = sys.number_regr_accum,
+  STYPE = internal,
+  FINALFUNC = sys.number_regr_slope,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.number_regr_intercept(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_regr_intercept'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_intercept(sys.number, sys.number) (
+  SFUNC = sys.number_regr_accum,
+  STYPE = internal,
+  FINALFUNC = sys.number_regr_intercept,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.number_regr_r2(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_regr_r2'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.regr_r2(sys.number, sys.number) (
+  SFUNC = sys.number_regr_accum,
+  STYPE = internal,
+  FINALFUNC = sys.number_regr_r2,
+  PARALLEL = SAFE
+);

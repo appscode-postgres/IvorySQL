@@ -12,6 +12,7 @@
 #ifndef PARSE_ORA_ARGS_H
 #define PARSE_ORA_ARGS_H
 
+#include "catalog/namespace.h"
 #include "nodes/primnodes.h"
 #include "parser/parse_node.h"
 
@@ -22,6 +23,9 @@
 extern int	OraChooseCandidate(int nargs, const Oid *argtypes,
 							   int ncandidates, Oid **declared,
 							   const int *pathpos);
+extern FuncCandidateList OraSelectNumericCandidate(int nargs,
+												   const Oid *argtypes,
+												   FuncCandidateList candidates);
 extern void OraConvertArguments(ParseState *pstate, List *fargs,
 								Oid *actual_arg_types,
 								const Oid *declared_arg_types,
