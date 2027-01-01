@@ -57,6 +57,9 @@
 
 const PLiSQL_lobs *plisql_element_lobs = NULL;
 
+/* How many elements with LOBs of tables were read? */
+uint64		plisql_element_lobs_read = 0;
+
 static Size plisql_collection_get_flat_size(ExpandedObjectHeader *eohptr);
 static void plisql_collection_flatten_into(ExpandedObjectHeader *eohptr,
 										   void *result, Size allocated_size);
@@ -1418,6 +1421,8 @@ plisql_collection_get_key(PLiSQL_expanded_collection *coll,
 	}
 
 	plisql_element_lobs = coll->entries[pos].lobs;
+	if (plisql_element_lobs != NULL)
+		plisql_element_lobs_read++;
 	*isnull = coll->entries[pos].isnull;
 	return coll->entries[pos].value;
 }

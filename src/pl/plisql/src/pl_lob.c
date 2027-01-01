@@ -64,7 +64,7 @@ bool
 plisql_can_have_lob(Oid typid)
 {
 	return OraTypeIsLob(typid, NULL) || type_is_rowtype(typid) ||
-		OidIsValid(get_base_element_type(typid));
+		OidIsValid(get_base_element_type(typid)) || typid == PLISQL_COLLECTIONOID;
 }
 
 /* The position of a column among those that are not dropped, from 1 */

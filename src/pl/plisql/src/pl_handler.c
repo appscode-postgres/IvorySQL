@@ -1141,6 +1141,7 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 	plisql_running_blocks++;
 	PG_TRY();
 	{
+		plisql_block_params = codeblock->params;
 		if (func->fn_is_autonomous)
 			retval = plisql_exec_autonomous(func, fake_fcinfo,
 											simple_eval_estate,

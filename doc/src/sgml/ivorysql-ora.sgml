@@ -949,12 +949,28 @@ DBMS_LOB.WRITEAPPEND(v, 5, 'Hello');
 
    <para>
     The reference stays with the LOB if the variable is assigned to another one,
-    also in a record or a collection, if it is an argument or the result of a
-    routine of PL/iSQL, or the result of <literal>CASE</literal>,
+    also in a record or a collection or through a constructor, if it is an
+    argument or the result of a routine of PL/iSQL, an argument of <command>EXECUTE
+    IMMEDIATE</command> in the <literal>USING</literal> clause for a block or a
+    <command>CALL</command>, or the result of <literal>CASE</literal>,
     <function>COALESCE</function>, <function>NVL2</function> or
     <function>DECODE</function>, in a query and in PL/iSQL.  Other expressions
     make a new, temporary LOB, and so does <function>NVL</function>, as in
     <productname>Oracle</productname>.
+   </para>
+
+   <para>
+    Several variables can have the same LOB of a table.  Each write starts with
+    what the LOB has at that time, so the table gets the writes through all of
+    them, while the other variables keep the value that they had.  There are two
+    differences from <productname>Oracle</productname>.  If one variable is the
+    argument for two parameters with <literal>NOCOPY</literal>, or for one with
+    and one without <literal>OUT</literal>, each parameter has a value of its
+    own, and doesn't show what was written to a temporary LOB through the other
+    one.  And <function>DBMS_LOB.APPEND</function> always appends at the end
+    of the LOB.  In <productname>Oracle</productname>, it uses the length that
+    the LOB had for this variable, and overwrites what was appended through
+    another one since.
    </para>
 
    <para>
@@ -966,8 +982,11 @@ DBMS_LOB.WRITEAPPEND(v, 5, 'Hello');
     that a query passes to a function, and to a <literal>CASE</literal> in a
     query whose conditions contain a subquery or a function that isn't
     <literal>DETERMINISTIC</literal>.  It is also one if the LOB is in a record that is
-    a field of another record, or in a collection that was an argument or the
-    result of a routine, or a field of a record.  To change only the variable
+    a field of another record, in a collection that was an argument or the
+    result of a routine, a field of a record or an operand of
+    <literal>MULTISET</literal>, or if a constructor got it from an element of a
+    collection or from a function.  The same applies to an expression of PL/iSQL
+    with a subquery that returns the LOB.  To change only the variable
     in these cases, copy the LOB to a temporary one with
     <function>DBMS_LOB.COPY</function> first.
    </para>

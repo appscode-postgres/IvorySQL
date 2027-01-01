@@ -169,6 +169,7 @@ tests += {
       'dbms_scheduler',
       'dbms_lob',
       'dbms_lob_table',
+      'dbms_lob_reference',
       'dbms_db_version',
       'alter_session',
       'client_login',

@@ -71,6 +71,7 @@ makeParamList(int numParams)
 
 	retval->outctext = NULL;
 	retval->paramnames = NULL;
+	retval->paramlobs = NULL;
 	retval->haveout = false;
 	retval->outassigned = false;
 

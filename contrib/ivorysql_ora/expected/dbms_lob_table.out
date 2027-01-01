@@ -447,11 +447,10 @@ INFO:  g1sel
 ERROR:  cannot write to a LOB that was not selected from a table directly
 DECLARE v clob; w clob; BEGIN SELECT c INTO v FROM lob_ways WHERE id = 1 FOR UPDATE; EXECUTE IMMEDIATE 'SELECT :1 FROM dual' INTO w USING v; DBMS_LOB.WRITEAPPEND(w, 3, 'dyn'); END;
 /
-ERROR:  cannot write to a LOB that was not selected from a table directly
 SELECT * FROM lob_ways ORDER BY id;
  id |     c     
 ----+-----------
- 1  | g1sel
+ 1  | g1seldyn
  2  | g2casedec
  3  | g3
  4  | g4

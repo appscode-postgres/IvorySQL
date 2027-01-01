@@ -1591,7 +1591,7 @@ open_lob_table(const OraLobRef *ref, LOCKMODE lockmode, bool for_restore)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("cannot write to a LOB that was not selected from a table directly"),
-				 errdetail("It comes from a deleted row, a view, a subquery, a query with UNION, DISTINCT or GROUP BY, a record in a record, or a collection that was passed between routines."),
+				 errdetail("It comes from a deleted row, a view, a subquery, a query with UNION, DISTINCT or GROUP BY, a record in a record, a collection that was passed between routines, or an element or a function result in a constructor."),
 				 errhint("Select the column from the table itself.")));
 	if (ref->lxid != MyLocalTransactionId && !for_restore)
 		ereport(ERROR,
