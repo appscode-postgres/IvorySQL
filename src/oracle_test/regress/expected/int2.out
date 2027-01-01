@@ -266,23 +266,23 @@ SELECT i.f1, i.f1 - int4 '2' AS x FROM INT2_TBL i;
 (5 rows)
 
 SELECT i.f1, i.f1 / int2 '2' AS x FROM INT2_TBL i;
-   f1   |   x    
---------+--------
-      0 |      0
-   1234 |    617
-  -1234 |   -617
-  32767 |  16383
- -32767 | -16383
+   f1   |    x     
+--------+----------
+      0 | 0
+   1234 | 617
+  -1234 | -617
+  32767 | 16383.5
+ -32767 | -16383.5
 (5 rows)
 
 SELECT i.f1, i.f1 / int4 '2' AS x FROM INT2_TBL i;
-   f1   |   x    
---------+--------
-      0 |      0
-   1234 |    617
-  -1234 |   -617
-  32767 |  16383
- -32767 | -16383
+   f1   |    x     
+--------+----------
+      0 | 0
+   1234 | 617
+  -1234 | -617
+  32767 | 16383.5
+ -32767 | -16383.5
 (5 rows)
 
 -- corner cases
@@ -302,7 +302,11 @@ SELECT ((-1::int2<<15)+1::int2)::text;
 SELECT (-32768)::int2 * (-1)::int2;
 ERROR:  smallint out of range
 SELECT (-32768)::int2 / (-1)::int2;
-ERROR:  smallint out of range
+ ?column? 
+----------
+ 32768
+(1 row)
+
 SELECT (-32768)::int2 % (-1)::int2;
  ?column? 
 ----------

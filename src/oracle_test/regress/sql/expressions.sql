@@ -17,8 +17,8 @@ SELECT now()::timetz(4)::text = current_time(4)::text;
 SELECT now()::time::text = localtime::text;
 SELECT now()::time(3)::text = localtime(3)::text;
 
--- current_time[stamp]/ localtime[stamp] (always matches because of transactional behaviour)
-SELECT current_timestamp = NOW();
+-- current_timestamp is the time of the statement, now() that of the transaction
+SELECT current_timestamp >= NOW();
 -- precision
 SELECT length(current_timestamp::text) >= length(current_timestamp(0)::text);
 -- localtimestamp

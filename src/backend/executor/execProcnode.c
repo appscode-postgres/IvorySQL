@@ -122,6 +122,7 @@
 #include "nodes/nodeFuncs.h"
 
 static TupleTableSlot *ExecProcNodeFirst(PlanState *node);
+static TupleTableSlot *ExecProcNodeRownum(PlanState *node);
 static bool ExecShutdownNode_walker(PlanState *node, void *context);
 
 
@@ -394,6 +395,18 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 			break;
 	}
 
+	/*
+	 * If an expression of the node uses ROWNUM, the node has to count rows.
+	 * ModifyTable doesn't return the rows that it processes, so it does that
+	 * on its own.
+	 */
+	result->rownum_counter = estate->es_rownum_counter;
+	if (result->uses_rownum && !IsA(result, ModifyTableState))
+	{
+		result->ExecProcNodeUncounted = result->ExecProcNode;
+		result->ExecProcNode = ExecProcNodeRownum;
+	}
+
 	ExecSetExecProcNode(result, result->ExecProcNode);
 
 	/*
@@ -475,6 +488,39 @@ ExecProcNodeFirst(PlanState *node)
 	return node->ExecProcNode(node);
 }
 
+
+
+/*
+ * ExecProcNode wrapper for nodes that evaluate Oracle's ROWNUM
+ *
+ * ROWNUM is the number that the current row gets if it satisfies all other
+ * conditions, so a row only counts when the node returns it.  The planner sees
+ * to it that ROWNUM is evaluated where the rows of a query level are found: in
+ * the topmost scan or join, or in a Result above it.  It hands the value as a
+ * column to nodes above that, like Sort or Agg.
+ *
+ * There can be several such nodes, because the children of an Append may
+ * evaluate ROWNUM, so all nodes of a query level share a counter.  A Result
+ * that evaluates ROWNUM can be above others that do so for a condition.  That's
+ * why the counter is set here rather than incremented: each of them counts a
+ * row, but it is the same one.
+ *
+ * Every subquery has a counter of its own.  Whoever initializes the topmost
+ * node of a subquery provides it in es_rownum_counter, and whoever starts the
+ * subquery again resets it.
+ */
+static TupleTableSlot *
+ExecProcNodeRownum(PlanState *node)
+{
+	int64		rownum = *node->rownum_counter + 1;
+	TupleTableSlot *slot;
+
+	node->rownum = rownum;
+	slot = node->ExecProcNodeUncounted(node);
+	*node->rownum_counter = TupIsNull(slot) ? rownum - 1 : rownum;
+
+	return slot;
+}
 
 
 /* ----------------------------------------------------------------

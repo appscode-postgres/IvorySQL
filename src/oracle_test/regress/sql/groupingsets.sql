@@ -564,7 +564,7 @@ analyze bug_16784;
 alter table bug_16784 set (autovacuum_enabled = 'false');
 update pg_class set reltuples = 10 where relname='bug_16784';
 
-insert into bug_16784 select g/10, g from generate_series(1,40) g;
+insert into bug_16784 select trunc(g/10), g from generate_series(1,40) g;
 
 set work_mem='64kB';
 set enable_sort = false;

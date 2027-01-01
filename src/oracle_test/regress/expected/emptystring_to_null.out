@@ -99,7 +99,7 @@ SELECT 1*'';
 SELECT 1/'';
  ?column? 
 ----------
-         
+ 
 (1 row)
 
 SELECT 1%'';

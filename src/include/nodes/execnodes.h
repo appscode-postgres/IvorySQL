@@ -400,8 +400,6 @@ typedef struct ProjectionInfo
 	ExprState	pi_state;
 	/* expression context in which to evaluate expression */
 	ExprContext *pi_exprContext;
-	/* true if projection contains volatile exprs like ROWNUM that need materialization */
-	bool		pi_needsMaterialization;
 } ProjectionInfo;
 
 /* ----------------
@@ -797,11 +795,10 @@ typedef struct EState
 	struct dsa_area *es_query_dsa;
 
 	/*
-	 * Oracle ROWNUM support: current row number counter.
-	 * This is incremented for each row emitted during query execution.
-	 * Only used when compatible_db == ORA_PARSER.
+	 * Oracle ROWNUM support: the counter for the query level whose nodes are
+	 * being initialized, see ExecProcNodeRownum().
 	 */
-	int64		es_rownum;
+	int64	   *es_rownum_counter;
 
 	/*
 	 * JIT information. es_jit_flags indicates whether JIT should be performed
@@ -1261,6 +1258,15 @@ typedef struct PlanState
 	bool		async_capable;	/* true if node is async-capable */
 
 	/*
+	 * Oracle ROWNUM support, see ExecProcNodeRownum().
+	 */
+	bool		uses_rownum;	/* is ROWNUM in an expression of this node? */
+	int64		rownum;			/* ROWNUM of the current row */
+	int64	   *rownum_counter; /* rows counted so far in this query level */
+	ExecProcNodeMtd ExecProcNodeUncounted;	/* actual function, if the above
+											 * ones count the rows */
+
+	/*
 	 * Scanslot's descriptor if known. This is a bit of a hack, but otherwise
 	 * it's hard for expression compilation to optimize based on the
 	 * descriptor, without encoding knowledge about all executor nodes.
@@ -1355,6 +1361,7 @@ typedef struct EPQState
 	EState	   *parentestate;	/* main query's EState */
 	int			epqParam;		/* ID of Param to force scan node re-eval */
 	List	   *resultRelations;	/* integer list of RT indexes, or NIL */
+	int64	   *rownum_counter; /* main query's counter for Oracle's ROWNUM */
 
 	/*
 	 * relsubs_slot[scanrelid - 1] holds the EPQ test tuple to be returned by
@@ -1574,7 +1581,6 @@ struct AppendState
 	Bitmapset  *as_valid_subplans;
 	Bitmapset  *as_valid_asyncplans;	/* valid asynchronous plans indexes */
 	bool		(*choose_next_subplan) (AppendState *);
-	bool		as_is_union;	/* true if UNION, reset ROWNUM on branch switch */
 };
 
 /* ----------------
@@ -1604,7 +1610,6 @@ typedef struct MergeAppendState
 	bool		ms_initialized; /* are subplans started? */
 	struct PartitionPruneState *ms_prune_state;
 	Bitmapset  *ms_valid_subplans;
-	bool		ms_is_union;	/* true if UNION, reset ROWNUM per branch */
 } MergeAppendState;
 
 /* ----------------
@@ -1950,15 +1955,14 @@ typedef struct TidRangeScanState
  *
  *		SubqueryScanState is used for scanning a sub-query in the range table.
  *		ScanTupleSlot references the current output tuple of the sub-query.
- *		sub_rownum is the local ROWNUM counter for Oracle compatibility,
- *		allowing nested subqueries to have independent ROWNUM sequences.
+ *		sub_rownum is the ROWNUM counter of the sub-query's nodes.
  * ----------------
  */
 typedef struct SubqueryScanState
 {
 	ScanState	ss;				/* its first field is NodeTag */
 	PlanState  *subplan;
-	int64		sub_rownum;		/* local ROWNUM counter for this subquery */
+	int64		sub_rownum;		/* number of rows counted for ROWNUM */
 } SubqueryScanState;
 
 /* ----------------

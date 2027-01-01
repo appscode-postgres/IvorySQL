@@ -43,7 +43,7 @@ explain (costs off)
 select round(avg(aa)), sum(aa) from a_star a1;
  round | sum 
 -------+-----
-    14 | 355
+ 14    | 355
 (1 row)
 
 -- Parallel Append with both partial and non-partial subplans
@@ -69,7 +69,7 @@ explain (costs off)
 select round(avg(aa)), sum(aa) from a_star a2;
  round | sum 
 -------+-----
-    14 | 355
+ 14    | 355
 (1 row)
 
 -- Parallel Append with only non-partial subplans
@@ -97,7 +97,7 @@ explain (costs off)
 select round(avg(aa)), sum(aa) from a_star a3;
  round | sum 
 -------+-----
-    14 | 355
+ 14    | 355
 (1 row)
 
 -- Disable Parallel Append
@@ -128,7 +128,7 @@ explain (costs off)
 select round(avg(aa)), sum(aa) from a_star a4;
  round | sum 
 -------+-----
-    14 | 355
+ 14    | 355
 (1 row)
 
 reset enable_parallel_append;
@@ -936,9 +936,9 @@ select avg(unique1::int8) from tenk1;
 (5 rows)
 
 select avg(unique1::int8) from tenk1;
-          avg          
------------------------
- 4999.5000000000000000
+  avg   
+--------
+ 4999.5
 (1 row)
 
 -- gather merge test with a LIMIT

@@ -733,50 +733,50 @@ SELECT x1, x2,
   x1 % x2 AS mod,
   div(x1, x2) AS div
 FROM v AS v1(x1), v AS v2(x2) WHERE x2 != 0;
-    x1     |    x2     |          quot           | mod  |    div    
------------+-----------+-------------------------+------+-----------
-         0 |         1 |  0.00000000000000000000 |    0 |         0
-         1 |         1 |  1.00000000000000000000 |    0 |         1
-        -1 |         1 | -1.00000000000000000000 |    0 |        -1
-       4.2 |         1 |      4.2000000000000000 |  0.2 |         4
-  Infinity |         1 |                Infinity |  NaN |  Infinity
- -Infinity |         1 |               -Infinity |  NaN | -Infinity
-       NaN |         1 |                     NaN |  NaN |       NaN
-         0 |        -1 |  0.00000000000000000000 |    0 |         0
-         1 |        -1 | -1.00000000000000000000 |    0 |        -1
-        -1 |        -1 |  1.00000000000000000000 |    0 |         1
-       4.2 |        -1 |     -4.2000000000000000 |  0.2 |        -4
-  Infinity |        -1 |               -Infinity |  NaN | -Infinity
- -Infinity |        -1 |                Infinity |  NaN |  Infinity
-       NaN |        -1 |                     NaN |  NaN |       NaN
-         0 |       4.2 |  0.00000000000000000000 |  0.0 |         0
-         1 |       4.2 |  0.23809523809523809524 |  1.0 |         0
-        -1 |       4.2 | -0.23809523809523809524 | -1.0 |         0
-       4.2 |       4.2 |  1.00000000000000000000 |  0.0 |         1
-  Infinity |       4.2 |                Infinity |  NaN |  Infinity
- -Infinity |       4.2 |               -Infinity |  NaN | -Infinity
-       NaN |       4.2 |                     NaN |  NaN |       NaN
-         0 |  Infinity |                       0 |    0 |         0
-         1 |  Infinity |                       0 |    1 |         0
-        -1 |  Infinity |                       0 |   -1 |         0
-       4.2 |  Infinity |                       0 |  4.2 |         0
-  Infinity |  Infinity |                     NaN |  NaN |       NaN
- -Infinity |  Infinity |                     NaN |  NaN |       NaN
-       NaN |  Infinity |                     NaN |  NaN |       NaN
-         0 | -Infinity |                       0 |    0 |         0
-         1 | -Infinity |                       0 |    1 |         0
-        -1 | -Infinity |                       0 |   -1 |         0
-       4.2 | -Infinity |                       0 |  4.2 |         0
-  Infinity | -Infinity |                     NaN |  NaN |       NaN
- -Infinity | -Infinity |                     NaN |  NaN |       NaN
-       NaN | -Infinity |                     NaN |  NaN |       NaN
-         0 |       NaN |                     NaN |  NaN |       NaN
-         1 |       NaN |                     NaN |  NaN |       NaN
-        -1 |       NaN |                     NaN |  NaN |       NaN
-       4.2 |       NaN |                     NaN |  NaN |       NaN
-  Infinity |       NaN |                     NaN |  NaN |       NaN
- -Infinity |       NaN |                     NaN |  NaN |       NaN
-       NaN |       NaN |                     NaN |  NaN |       NaN
+    x1     |    x2     |                    quot                     | mod  |    div    
+-----------+-----------+---------------------------------------------+------+-----------
+         0 |         1 | 0                                           |    0 |         0
+         1 |         1 | 1                                           |    0 |         1
+        -1 |         1 | -1                                          |    0 |        -1
+       4.2 |         1 | 4.2                                         |  0.2 |         4
+  Infinity |         1 | Infinity                                    |  NaN |  Infinity
+ -Infinity |         1 | -Infinity                                   |  NaN | -Infinity
+       NaN |         1 | NaN                                         |  NaN |       NaN
+         0 |        -1 | 0                                           |    0 |         0
+         1 |        -1 | -1                                          |    0 |        -1
+        -1 |        -1 | 1                                           |    0 |         1
+       4.2 |        -1 | -4.2                                        |  0.2 |        -4
+  Infinity |        -1 | -Infinity                                   |  NaN | -Infinity
+ -Infinity |        -1 | Infinity                                    |  NaN |  Infinity
+       NaN |        -1 | NaN                                         |  NaN |       NaN
+         0 |       4.2 | 0                                           |  0.0 |         0
+         1 |       4.2 | 0.2380952380952380952380952380952380952381  |  1.0 |         0
+        -1 |       4.2 | -0.2380952380952380952380952380952380952381 | -1.0 |         0
+       4.2 |       4.2 | 1                                           |  0.0 |         1
+  Infinity |       4.2 | Infinity                                    |  NaN |  Infinity
+ -Infinity |       4.2 | -Infinity                                   |  NaN | -Infinity
+       NaN |       4.2 | NaN                                         |  NaN |       NaN
+         0 |  Infinity | 0                                           |    0 |         0
+         1 |  Infinity | 0                                           |    1 |         0
+        -1 |  Infinity | 0                                           |   -1 |         0
+       4.2 |  Infinity | 0                                           |  4.2 |         0
+  Infinity |  Infinity | NaN                                         |  NaN |       NaN
+ -Infinity |  Infinity | NaN                                         |  NaN |       NaN
+       NaN |  Infinity | NaN                                         |  NaN |       NaN
+         0 | -Infinity | 0                                           |    0 |         0
+         1 | -Infinity | 0                                           |    1 |         0
+        -1 | -Infinity | 0                                           |   -1 |         0
+       4.2 | -Infinity | 0                                           |  4.2 |         0
+  Infinity | -Infinity | NaN                                         |  NaN |       NaN
+ -Infinity | -Infinity | NaN                                         |  NaN |       NaN
+       NaN | -Infinity | NaN                                         |  NaN |       NaN
+         0 |       NaN | NaN                                         |  NaN |       NaN
+         1 |       NaN | NaN                                         |  NaN |       NaN
+        -1 |       NaN | NaN                                         |  NaN |       NaN
+       4.2 |       NaN | NaN                                         |  NaN |       NaN
+  Infinity |       NaN | NaN                                         |  NaN |       NaN
+ -Infinity |       NaN | NaN                                         |  NaN |       NaN
+       NaN |       NaN | NaN                                         |  NaN |       NaN
 (42 rows)
 
 SELECT 'inf'::numeric / '0';
@@ -786,7 +786,7 @@ ERROR:  division by zero
 SELECT 'nan'::numeric / '0';
  ?column? 
 ----------
-      NaN
+ NaN
 (1 row)
 
 SELECT '0'::numeric / '0';
@@ -1092,9 +1092,9 @@ SELECT power('-inf'::numeric, '-inf');
 -- ******************************
 -- numeric AVG used to fail on some platforms
 SELECT AVG(val) FROM num_data;
-          avg           
-------------------------
- -13430913.592242320700
+         avg          
+----------------------
+ -13430913.5922423207
 (1 row)
 
 SELECT MAX(val) FROM num_data;
@@ -1110,15 +1110,15 @@ SELECT MIN(val) FROM num_data;
 (1 row)
 
 SELECT STDDEV(val) FROM num_data;
-            stddev             
--------------------------------
- 27791203.28758835329805617386
+                  stddev                   
+-------------------------------------------
+ 27791203.28758835329805617386320157923128
 (1 row)
 
 SELECT VARIANCE(val) FROM num_data;
-               variance               
---------------------------------------
- 772350980172061.69659105821915863601
+                 variance                 
+------------------------------------------
+ 772350980172061.696591058219158636011111
 (1 row)
 
 -- Check for appropriate rounding and overflow
@@ -2292,17 +2292,13 @@ ERROR:  invalid number format model
 SELECT to_number('123456','999G999');
 ERROR:  invalid number format model
 SELECT to_number('$1234.56','L9,999.99');
-ERROR:  invalid number
+ERROR:  invalid number format model
 SELECT to_number('$1234.56','L99,999.99');
-ERROR:  invalid number
+ERROR:  invalid number format model
 SELECT to_number('$1,234.56','L99,999.99');
 ERROR:  invalid number
 SELECT to_number('1234.56','L99,999.99');
- to_number 
------------
- 234.56
-(1 row)
-
+ERROR:  invalid number format model
 SELECT to_number('1,234.56','L99,999.99');
  to_number 
 -----------
@@ -2634,9 +2630,9 @@ select trim_scale((0.1 - 2e-16383) * (0.1 - 3e-16383));
 -- Test some corner cases for division
 --
 select 999999999999999999999::numeric/1000000000000000000000;
-        ?column?        
-------------------------
- 1.00000000000000000000
+        ?column?         
+-------------------------
+ 0.999999999999999999999
 (1 row)
 
 select div(999999999999999999999::numeric,1000000000000000000000);
@@ -2682,9 +2678,9 @@ select div (70.0,70) ;
 (1 row)
 
 select 70.0 / 70 ;
-        ?column?        
-------------------------
- 1.00000000000000000000
+ ?column? 
+----------
+ 1
 (1 row)
 
 select 12345678901234567890 % 123;
@@ -2694,9 +2690,9 @@ select 12345678901234567890 % 123;
 (1 row)
 
 select 12345678901234567890 / 123;
-      ?column?      
---------------------
- 100371373180768845
+                 ?column?                  
+-------------------------------------------
+ 100371373180768844.6341463414634146341463
 (1 row)
 
 select div(12345678901234567890, 123);
@@ -3608,9 +3604,9 @@ ROLLBACK;
 DELETE FROM num_variance;
 INSERT INTO num_variance SELECT 9e131071 + x FROM generate_series(1, 5) x;
 SELECT variance(a) FROM num_variance;
-      variance      
---------------------
- 2.5000000000000000
+ variance 
+----------
+ 2.5
 (1 row)
 
 -- check that parallel execution produces the same result
@@ -3619,9 +3615,9 @@ ALTER TABLE num_variance SET (parallel_workers = 4);
 SET LOCAL parallel_setup_cost = 0;
 SET LOCAL max_parallel_workers_per_gather = 4;
 SELECT variance(a) FROM num_variance;
-      variance      
---------------------
- 2.5000000000000000
+ variance 
+----------
+ 2.5
 (1 row)
 
 ROLLBACK;

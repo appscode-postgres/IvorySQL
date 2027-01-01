@@ -326,6 +326,7 @@ ExecReScanCteScan(CteScanState *node)
 	{
 		tuplestore_clear(tuplestorestate);
 		node->leader->eof_cte = false;
+		*node->leader->cteplanstate->rownum_counter = 0;
 	}
 	else
 	{

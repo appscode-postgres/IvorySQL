@@ -3348,35 +3348,13 @@ ExecEvalNextValueExpr(ExprState *state, ExprEvalStep *op)
 /*
  * Evaluate Oracle ROWNUM pseudocolumn.
  *
- * Returns the current row number from the executor state. The row number
- * is incremented for each row emitted during query execution.
- *
- * ROWNUM starts at 1 and increments before any ORDER BY is applied.
+ * The plan node determines the number of the row, see ExecProcNodeRownum().
+ * An expression that doesn't belong to a plan has only one row.
  */
 void
 ExecEvalRownum(ExprState *state, ExprEvalStep *op)
 {
-	PlanState  *planstate;
-	EState	   *estate = NULL;
-	int64		rownum_value = 1;  /* default */
-
-	/* Safely get the PlanState and EState */
-	if (state && state->parent)
-	{
-		planstate = state->parent;
-		if (planstate)
-			estate = planstate->state;
-	}
-
-	/*
-	 * Use the estate-level ROWNUM counter.
-	 * When ROWNUM appears in a SELECT list, materialization (handled in
-	 * ExecScanExtended) ensures the value is captured and not re-evaluated.
-	 */
-	if (estate && estate->es_rownum > 0)
-		rownum_value = estate->es_rownum;
-
-	*op->resvalue = Int64GetDatum(rownum_value);
+	*op->resvalue = Int64GetDatum(state->parent ? state->parent->rownum : 1);
 	*op->resnull = false;
 }
 

@@ -573,6 +573,7 @@ ExecutorRewind(QueryDesc *queryDesc)
 	 * rescan plan
 	 */
 	ExecReScan(queryDesc->planstate);
+	*queryDesc->planstate->rownum_counter = 0;
 
 	MemoryContextSwitchTo(oldcontext);
 }
@@ -1004,6 +1005,8 @@ InitPlan(QueryDesc *queryDesc, int eflags)
 		if (bms_is_member(i, plannedstmt->rewindPlanIDs))
 			sp_eflags |= EXEC_FLAG_REWIND;
 
+		/* ROWNUM is counted separately in each SubPlan */
+		estate->es_rownum_counter = palloc0_object(int64);
 		subplanstate = ExecInitNode(subplan, estate, sp_eflags);
 
 		estate->es_subplanstates = lappend(estate->es_subplanstates,
@@ -1017,6 +1020,7 @@ InitPlan(QueryDesc *queryDesc, int eflags)
 	 * tree.  This opens files, allocates storage and leaves us ready to start
 	 * processing tuples.
 	 */
+	estate->es_rownum_counter = palloc0_object(int64);
 	planstate = ExecInitNode(plan, estate, eflags);
 
 	/*
@@ -2838,6 +2842,7 @@ EvalPlanQualInit(EPQState *epqstate, EState *parentestate,
 	epqstate->parentestate = parentestate;
 	epqstate->epqParam = epqParam;
 	epqstate->resultRelations = resultRelations;
+	epqstate->rownum_counter = parentestate->es_rownum_counter;
 
 	/*
 	 * Allocate space to reference a slot for each potential rti - do so now
@@ -3099,6 +3104,13 @@ EvalPlanQualBegin(EPQState *epqstate)
 		rcplanstate->chgParam = bms_add_member(rcplanstate->chgParam,
 											   epqstate->epqParam);
 	}
+
+	/*
+	 * The row that is going to be rechecked already has a ROWNUM, which is the
+	 * last one that the main query assigned.
+	 */
+	*epqstate->recheckplanstate->rownum_counter =
+		Max(*epqstate->rownum_counter - 1, 0);
 }
 
 /*
@@ -3231,6 +3243,7 @@ EvalPlanQualStart(EPQState *epqstate, Plan *planTree)
 		Plan	   *subplan = (Plan *) lfirst(l);
 		PlanState  *subplanstate;
 
+		rcestate->es_rownum_counter = palloc0_object(int64);
 		subplanstate = ExecInitNode(subplan, rcestate, 0);
 		rcestate->es_subplanstates = lappend(rcestate->es_subplanstates,
 											 subplanstate);
@@ -3272,6 +3285,7 @@ EvalPlanQualStart(EPQState *epqstate, Plan *planTree)
 	 * of the plan tree we need to run.  This opens files, allocates storage
 	 * and leaves us ready to start processing tuples.
 	 */
+	rcestate->es_rownum_counter = palloc0_object(int64);
 	epqstate->recheckplanstate = ExecInitNode(planTree, rcestate, 0);
 
 	MemoryContextSwitchTo(oldcontext);

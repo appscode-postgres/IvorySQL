@@ -4763,6 +4763,9 @@ ExecModifyTable(PlanState *pstate)
 		if (TupIsNull(context.planSlot))
 			break;
 
+		/* Count it in case that a MERGE action or RETURNING uses ROWNUM */
+		node->ps.rownum++;
+
 		/*
 		 * When there are multiple result relations, each tuple contains a
 		 * junk column that gives the OID of the rel from which it came.

@@ -26,6 +26,7 @@ extern int	OraChooseCandidate(int nargs, const Oid *argtypes,
 extern FuncCandidateList OraSelectNumericCandidate(int nargs,
 												   const Oid *argtypes,
 												   FuncCandidateList candidates);
+extern Node *OraTruncateToInt8(ParseState *pstate, Node *node);
 extern void OraConvertArguments(ParseState *pstate, List *fargs,
 								Oid *actual_arg_types,
 								const Oid *declared_arg_types,

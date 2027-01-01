@@ -20,9 +20,11 @@
 
 #include <math.h>
 
+#include "catalog/pg_type.h"
 #include "common/shortest_dec.h"
 #include "fmgr.h"
 #include "nodes/miscnodes.h"
+#include "utils/array.h"
 #include "utils/fmgrprotos.h"
 #include "utils/numeric.h"
 #include "utils/ora_compatible.h"
@@ -48,6 +50,33 @@ PG_FUNCTION_INFO_V1(ora_number_atan2);
 PG_FUNCTION_INFO_V1(ora_number_sinh);
 PG_FUNCTION_INFO_V1(ora_number_cosh);
 PG_FUNCTION_INFO_V1(ora_number_tanh);
+PG_FUNCTION_INFO_V1(ora_number_div);
+PG_FUNCTION_INFO_V1(ora_int2_int2_div);
+PG_FUNCTION_INFO_V1(ora_int2_int4_div);
+PG_FUNCTION_INFO_V1(ora_int2_int8_div);
+PG_FUNCTION_INFO_V1(ora_int4_int2_div);
+PG_FUNCTION_INFO_V1(ora_int4_int4_div);
+PG_FUNCTION_INFO_V1(ora_int4_int8_div);
+PG_FUNCTION_INFO_V1(ora_int8_int2_div);
+PG_FUNCTION_INFO_V1(ora_int8_int4_div);
+PG_FUNCTION_INFO_V1(ora_int8_int8_div);
+PG_FUNCTION_INFO_V1(ora_number_avg);
+PG_FUNCTION_INFO_V1(ora_int_avg);
+PG_FUNCTION_INFO_V1(ora_int8_avg);
+PG_FUNCTION_INFO_V1(ora_number_var_pop);
+PG_FUNCTION_INFO_V1(ora_number_var_samp);
+PG_FUNCTION_INFO_V1(ora_number_variance);
+PG_FUNCTION_INFO_V1(ora_number_stddev_pop);
+PG_FUNCTION_INFO_V1(ora_number_stddev_samp);
+PG_FUNCTION_INFO_V1(ora_number_stddev);
+PG_FUNCTION_INFO_V1(ora_poly_var_pop);
+PG_FUNCTION_INFO_V1(ora_poly_var_samp);
+PG_FUNCTION_INFO_V1(ora_poly_variance);
+PG_FUNCTION_INFO_V1(ora_poly_stddev_pop);
+PG_FUNCTION_INFO_V1(ora_poly_stddev_samp);
+PG_FUNCTION_INFO_V1(ora_poly_stddev);
+PG_FUNCTION_INFO_V1(ora_float8_variance);
+PG_FUNCTION_INFO_V1(ora_float8_stddev);
 PG_FUNCTION_INFO_V1(ora_number_percentile_cont);
 PG_FUNCTION_INFO_V1(ora_number_percentile_disc);
 PG_FUNCTION_INFO_V1(ora_number_regr_accum);
@@ -204,18 +233,54 @@ calculate_number(PGFunction func, Numeric arg1, Numeric arg2, int guess)
 	return trim_numeric(result);
 }
 
-static Numeric
-divide_number(Numeric num1, Numeric num2)
-{
-	return calculate_number(numeric_div, num1, num2, 0);
-}
-
 static bool
 is_zero(Numeric num)
 {
 	return DatumGetBool(DirectFunctionCall2(numeric_eq, NumericGetDatum(num),
 											NumericGetDatum(int64_to_numeric(0))));
 }
+
+/*
+ * The operator / of NUMBER
+ */
+Datum
+ora_number_div(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_NUMERIC(numeric_div_number(PG_GETARG_NUMERIC(0),
+										 PG_GETARG_NUMERIC(1)));
+}
+
+/*
+ * The operator / of integers.  Oracle has no integers of their own in SQL, so
+ * the quotient is a NUMBER that can have a fraction.
+ */
+static Numeric
+divide_integers(int64 num1, int64 num2)
+{
+	/* this is fast, but PG_INT64_MIN / -1 would overflow */
+	if (num2 != 0 && num2 != -1 && num1 % num2 == 0)
+		return int64_to_numeric(num1 / num2);
+
+	return numeric_div_number(int64_to_numeric(num1), int64_to_numeric(num2));
+}
+
+#define INTEGER_DIV_FUNCTION(name, type1, type2) \
+Datum \
+name(PG_FUNCTION_ARGS) \
+{ \
+	PG_RETURN_NUMERIC(divide_integers(PG_GETARG_##type1(0), \
+									  PG_GETARG_##type2(1))); \
+}
+
+INTEGER_DIV_FUNCTION(ora_int2_int2_div, INT16, INT16)
+INTEGER_DIV_FUNCTION(ora_int2_int4_div, INT16, INT32)
+INTEGER_DIV_FUNCTION(ora_int2_int8_div, INT16, INT64)
+INTEGER_DIV_FUNCTION(ora_int4_int2_div, INT32, INT16)
+INTEGER_DIV_FUNCTION(ora_int4_int4_div, INT32, INT32)
+INTEGER_DIV_FUNCTION(ora_int4_int8_div, INT32, INT64)
+INTEGER_DIV_FUNCTION(ora_int8_int2_div, INT64, INT16)
+INTEGER_DIV_FUNCTION(ora_int8_int4_div, INT64, INT32)
+INTEGER_DIV_FUNCTION(ora_int8_int8_div, INT64, INT64)
 
 /*
  * ROUND(n) and TRUNC(n), which have no C function for numeric
@@ -411,6 +476,153 @@ ora_number_atan2(PG_FUNCTION_ARGS)
 }
 
 /*
+ * AVG, VARIANCE and STDDEV and their variants
+ *
+ * The transition functions are those of numeric and of the integer types, so
+ * the calculation is in numeric.c, too.
+ */
+Datum
+ora_number_avg(PG_FUNCTION_ARGS)
+{
+	Numeric		result = NULL;
+
+	if (!PG_ARGISNULL(0))
+		result = numeric_agg_avg_number(PG_GETARG_POINTER(0), false);
+
+	/* let the function of numeric handle null, NaN and infinity */
+	if (result == NULL)
+		return numeric_avg(fcinfo);
+
+	PG_RETURN_NUMERIC(result);
+}
+
+/* AVG(bigint) */
+Datum
+ora_int8_avg(PG_FUNCTION_ARGS)
+{
+	Numeric		result = NULL;
+
+	if (!PG_ARGISNULL(0))
+		result = numeric_agg_avg_number(PG_GETARG_POINTER(0), true);
+	if (result == NULL)
+		PG_RETURN_NULL();
+
+	PG_RETURN_NUMERIC(result);
+}
+
+/* AVG(smallint) and AVG(integer), whose state is an array of count and sum */
+Datum
+ora_int_avg(PG_FUNCTION_ARGS)
+{
+	ArrayType  *transarray = PG_GETARG_ARRAYTYPE_P(0);
+	int64	   *transvalues;
+
+	if (ARR_HASNULL(transarray) || ARR_NDIM(transarray) != 1 ||
+		ARR_DIMS(transarray)[0] != 2 || ARR_ELEMTYPE(transarray) != INT8OID)
+		elog(ERROR, "expected 2-element int8 array");
+	transvalues = (int64 *) ARR_DATA_PTR(transarray);
+
+	if (transvalues[0] == 0)
+		PG_RETURN_NULL();
+
+	PG_RETURN_NUMERIC(divide_integers(transvalues[1], transvalues[0]));
+}
+
+/* What is calculated from the sums */
+#define STATS_SAMPLE	0x01	/* the variance of a sample */
+#define STATS_STDDEV	0x02	/* its square root */
+#define STATS_ZERO		0x04	/* 0 rather than null for a single value */
+
+/*
+ * Variance or standard deviation of a sample or a population
+ *
+ * func is the function of numeric to use if an input was NaN or infinite.
+ */
+static Datum
+number_variance(FunctionCallInfo fcinfo, bool poly, int flags, PGFunction func)
+{
+	Numeric		result;
+	bool		single;
+
+	if (PG_ARGISNULL(0))
+		PG_RETURN_NULL();
+
+	result = numeric_agg_variance_number(PG_GETARG_POINTER(0), poly,
+										 (flags & STATS_SAMPLE) != 0, &single);
+	if (result == NULL)
+	{
+		if (single && (flags & STATS_ZERO) != 0)
+			PG_RETURN_NUMERIC(int64_to_numeric(0));
+		return func(fcinfo);
+	}
+
+	if ((flags & STATS_STDDEV) != 0)
+		result = calculate_number(numeric_sqrt, result, NULL, 0);
+
+	/* the squares may have had more digits than a NUMBER */
+	if (numeric_dscale(result) > NUMBER_UNIT_SCALE)
+		result = trim_numeric(round_numeric(result, number_scale(result)));
+
+	PG_RETURN_NUMERIC(result);
+}
+
+/* The function for the state of numeric, and the one for that of integers */
+#define VARIANCE_FUNCTIONS(name, flags, type) \
+Datum \
+ora_number_##name(PG_FUNCTION_ARGS) \
+{ \
+	return number_variance(fcinfo, false, flags, numeric_##type); \
+} \
+ \
+Datum \
+ora_poly_##name(PG_FUNCTION_ARGS) \
+{ \
+	return number_variance(fcinfo, true, flags, numeric_poly_##type); \
+}
+
+/*
+ * VARIANCE and STDDEV are 0 for a single value, where VAR_SAMP and STDDEV_SAMP
+ * are null.
+ */
+VARIANCE_FUNCTIONS(var_pop, 0, var_pop)
+VARIANCE_FUNCTIONS(var_samp, STATS_SAMPLE, var_samp)
+VARIANCE_FUNCTIONS(variance, STATS_SAMPLE | STATS_ZERO, var_samp)
+VARIANCE_FUNCTIONS(stddev_pop, STATS_STDDEV, stddev_pop)
+VARIANCE_FUNCTIONS(stddev_samp, STATS_SAMPLE | STATS_STDDEV, stddev_samp)
+VARIANCE_FUNCTIONS(stddev, STATS_SAMPLE | STATS_STDDEV | STATS_ZERO, stddev_samp)
+
+/*
+ * VARIANCE and STDDEV in double precision.  The state is an array of the
+ * count, the sum and the sum of the squared differences from the average.
+ */
+static Datum
+float8_sample_or_zero(FunctionCallInfo fcinfo, PGFunction func)
+{
+	ArrayType  *transarray = PG_GETARG_ARRAYTYPE_P(0);
+	float8	   *transvalues = (float8 *) ARR_DATA_PTR(transarray);
+
+	/* the function checks the array if it is not what we expect */
+	if (!ARR_HASNULL(transarray) && ARR_NDIM(transarray) == 1 &&
+		ARR_DIMS(transarray)[0] == 3 && ARR_ELEMTYPE(transarray) == FLOAT8OID &&
+		transvalues[0] == 1.0)
+		PG_RETURN_FLOAT8(transvalues[2]);
+
+	return func(fcinfo);
+}
+
+Datum
+ora_float8_variance(PG_FUNCTION_ARGS)
+{
+	return float8_sample_or_zero(fcinfo, float8_var_samp);
+}
+
+Datum
+ora_float8_stddev(PG_FUNCTION_ARGS)
+{
+	return float8_sample_or_zero(fcinfo, float8_stddev_samp);
+}
+
+/*
  * PERCENTILE_CONT and PERCENTILE_DISC.  Only the server knows the transition
  * state of ordered-set aggregates, hence the functions are there.
  */
@@ -527,8 +739,8 @@ ora_number_covar_pop(PG_FUNCTION_ARGS)
 	GET_REGR_STATE(state, 1);
 	count = int64_to_numeric(state->count);
 
-	PG_RETURN_NUMERIC(divide_number(SCALED_XY(state),
-									numeric_mul_safe(count, count, NULL)));
+	PG_RETURN_NUMERIC(numeric_div_number(SCALED_XY(state),
+										 numeric_mul_safe(count, count, NULL)));
 }
 
 Datum
@@ -538,10 +750,10 @@ ora_number_covar_samp(PG_FUNCTION_ARGS)
 
 	GET_REGR_STATE(state, 2);
 
-	PG_RETURN_NUMERIC(divide_number(SCALED_XY(state),
-									numeric_mul_safe(int64_to_numeric(state->count),
-													 int64_to_numeric(state->count - 1),
-													 NULL)));
+	PG_RETURN_NUMERIC(numeric_div_number(SCALED_XY(state),
+										 numeric_mul_safe(int64_to_numeric(state->count),
+														  int64_to_numeric(state->count - 1),
+														  NULL)));
 }
 
 Datum
@@ -559,10 +771,10 @@ ora_number_corr(PG_FUNCTION_ARGS)
 	if (is_zero(xx) || is_zero(yy))
 		PG_RETURN_NULL();
 
-	PG_RETURN_NUMERIC(divide_number(SCALED_XY(state),
-									calculate_number(numeric_sqrt,
-													 numeric_mul_safe(xx, yy, NULL),
-													 NULL, 0)));
+	PG_RETURN_NUMERIC(numeric_div_number(SCALED_XY(state),
+										 calculate_number(numeric_sqrt,
+														  numeric_mul_safe(xx, yy, NULL),
+														  NULL, 0)));
 }
 
 Datum
@@ -572,8 +784,8 @@ ora_number_regr_avgx(PG_FUNCTION_ARGS)
 
 	GET_REGR_STATE(state, 1);
 
-	PG_RETURN_NUMERIC(divide_number(state->sumx,
-									int64_to_numeric(state->count)));
+	PG_RETURN_NUMERIC(numeric_div_number(state->sumx,
+										 int64_to_numeric(state->count)));
 }
 
 Datum
@@ -583,8 +795,8 @@ ora_number_regr_avgy(PG_FUNCTION_ARGS)
 
 	GET_REGR_STATE(state, 1);
 
-	PG_RETURN_NUMERIC(divide_number(state->sumy,
-									int64_to_numeric(state->count)));
+	PG_RETURN_NUMERIC(numeric_div_number(state->sumy,
+										 int64_to_numeric(state->count)));
 }
 
 Datum
@@ -594,8 +806,8 @@ ora_number_regr_sxx(PG_FUNCTION_ARGS)
 
 	GET_REGR_STATE(state, 1);
 
-	PG_RETURN_NUMERIC(divide_number(SCALED_XX(state),
-									int64_to_numeric(state->count)));
+	PG_RETURN_NUMERIC(numeric_div_number(SCALED_XX(state),
+										 int64_to_numeric(state->count)));
 }
 
 Datum
@@ -605,8 +817,8 @@ ora_number_regr_syy(PG_FUNCTION_ARGS)
 
 	GET_REGR_STATE(state, 1);
 
-	PG_RETURN_NUMERIC(divide_number(SCALED_YY(state),
-									int64_to_numeric(state->count)));
+	PG_RETURN_NUMERIC(numeric_div_number(SCALED_YY(state),
+										 int64_to_numeric(state->count)));
 }
 
 Datum
@@ -616,8 +828,8 @@ ora_number_regr_sxy(PG_FUNCTION_ARGS)
 
 	GET_REGR_STATE(state, 1);
 
-	PG_RETURN_NUMERIC(divide_number(SCALED_XY(state),
-									int64_to_numeric(state->count)));
+	PG_RETURN_NUMERIC(numeric_div_number(SCALED_XY(state),
+										 int64_to_numeric(state->count)));
 }
 
 Datum
@@ -633,7 +845,7 @@ ora_number_regr_slope(PG_FUNCTION_ARGS)
 	if (is_zero(xx))
 		PG_RETURN_NULL();
 
-	PG_RETURN_NUMERIC(divide_number(SCALED_XY(state), xx));
+	PG_RETURN_NUMERIC(numeric_div_number(SCALED_XY(state), xx));
 }
 
 Datum
@@ -652,7 +864,7 @@ ora_number_regr_intercept(PG_FUNCTION_ARGS)
 								numeric_mul_safe(state->sumx, state->sumxy, NULL),
 								NULL);
 
-	PG_RETURN_NUMERIC(divide_number(dividend, xx));
+	PG_RETURN_NUMERIC(numeric_div_number(dividend, xx));
 }
 
 Datum
@@ -674,6 +886,6 @@ ora_number_regr_r2(PG_FUNCTION_ARGS)
 	if (is_zero(yy))
 		PG_RETURN_NUMERIC(int64_to_numeric(1));
 
-	PG_RETURN_NUMERIC(divide_number(numeric_mul_safe(xy, xy, NULL),
-									numeric_mul_safe(xx, yy, NULL)));
+	PG_RETURN_NUMERIC(numeric_div_number(numeric_mul_safe(xy, xy, NULL),
+										 numeric_mul_safe(xx, yy, NULL)));
 }

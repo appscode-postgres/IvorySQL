@@ -239,6 +239,12 @@ test: ora_connect_by
 test: ora_number_args
 
 # ----------
+# ROWNUM in joins, subqueries and other complex queries
+# ----------
+
+test: rownum_join
+
+# ----------
 # Sequences of ROWID tables
 # ----------
 

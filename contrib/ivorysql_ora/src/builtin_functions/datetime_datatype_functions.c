@@ -38,6 +38,7 @@
 #include "utils/formatting.h"
 #include "utils/guc.h"
 #include "utils/numeric.h"
+#include "utils/snapmgr.h"
 #include "access/xact.h"
 
 #include "../include/common_datatypes.h"
@@ -216,6 +217,9 @@ static int	weekday_search(const WeekDays * weekdays, const char *str, int len);
 static int	ora_timezone_name_to_num(const char *name);
 
 /*
+ * These functions return the same time for all rows of a SQL statement, but
+ * the current one for each statement, also in the same transaction.
+ *
  * sysdate returns the current date and time set for the operating
  * system on which the database server resides.
  *
@@ -225,7 +229,7 @@ static int	ora_timezone_name_to_num(const char *name);
 Datum
 sysdate(PG_FUNCTION_ARGS)
 {
-	TimestampTz timestamp = GetCurrentTimestamp();
+	TimestampTz timestamp = GetStatementClockTimestamp();
 	Timestamp	result;
 	struct pg_tm tt,
 			   *tm = &tt;
@@ -261,7 +265,7 @@ Datum
 ora_current_date(PG_FUNCTION_ARGS)
 {
 
-	TimestampTz timestamp = GetCurrentTimestamp();
+	TimestampTz timestamp = GetStatementClockTimestamp();
 	Timestamp	result;
 	struct pg_tm tt,
 			   *tm = &tt;
@@ -288,7 +292,7 @@ ora_current_date(PG_FUNCTION_ARGS)
 Datum
 ora_current_timestamp(PG_FUNCTION_ARGS)
 {
-	TimestampTz timestamp = GetCurrentTransactionStartTimestamp();
+	TimestampTz timestamp = GetStatementClockTimestamp();
 	int			argsnum = PG_NARGS();
 
 	if (argsnum == 1)
@@ -315,7 +319,7 @@ ora_current_timestamp(PG_FUNCTION_ARGS)
 Datum
 ora_local_timestamp(PG_FUNCTION_ARGS)
 {
-	Timestamp	timestamp = GetCurrentTransactionStartTimestamp();
+	Timestamp	timestamp = GetStatementClockTimestamp();
 	int			argsnum = PG_NARGS();
 	struct pg_tm tt,
 			   *tm = &tt;
@@ -404,7 +408,11 @@ add_months(PG_FUNCTION_ARGS)
 	int64		n;
 	Numeric		num = PG_GETARG_NUMERIC(1);
 
-	n = DatumGetInt32(DirectFunctionCall1(numeric_int8, NumericGetDatum(num)));
+	/* Oracle ignores the fraction of the number of months */
+	n = DatumGetInt64(DirectFunctionCall1(numeric_int8,
+										  DirectFunctionCall2(numeric_trunc,
+															  NumericGetDatum(num),
+															  Int32GetDatum(0))));
 
 	TMODULO(time, date, USECS_PER_DAY);
 	if (time < INT64CONST(0))

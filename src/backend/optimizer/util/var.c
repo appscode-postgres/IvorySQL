@@ -748,6 +748,13 @@ pull_var_clause_walker(Node *node, pull_var_clause_context *context)
 		else
 			elog(ERROR, "PlaceHolderVar found where not expected");
 	}
+	else if (IsA(node, RownumExpr))
+	{
+		/* like a Var, it must be computed where the rows are found */
+		if (context->flags & PVC_INCLUDE_ROWNUM)
+			context->varlist = lappend(context->varlist, node);
+		return false;
+	}
 	return expression_tree_walker(node, pull_var_clause_walker, context);
 }
 

@@ -172,7 +172,7 @@ DROP TABLE stxdinh, stxdinh1, stxdinh2;
 -- Ensure inherited stats ARE applied to inherited query in partitioned table
 CREATE TABLE stxdinp(i int, a int, b int) PARTITION BY RANGE (i);
 CREATE TABLE stxdinp1 PARTITION OF stxdinp FOR VALUES FROM (1) TO (100);
-INSERT INTO stxdinp SELECT 1, a/100, a/100 FROM generate_series(1, 999) a;
+INSERT INTO stxdinp SELECT 1, trunc(a/100), trunc(a/100) FROM generate_series(1, 999) a;
 CREATE STATISTICS stxdinp ON (a + 1), a, b FROM stxdinp;
 VACUUM ANALYZE stxdinp; -- partitions are processed recursively
 SELECT 1 FROM pg_statistic_ext WHERE stxrelid = 'stxdinp'::regclass;
@@ -268,7 +268,7 @@ WITH (autovacuum_enabled = off);
 
 -- over-estimates when using only per-column statistics
 INSERT INTO ndistinct (a, b, c, filler1)
-     SELECT i/100, i/100, i/100, (i/100) || ' dollars and zero cents'
+     SELECT trunc(i/100), trunc(i/100), trunc(i/100), (trunc(i/100)) || ' dollars and zero cents'
        FROM generate_series(1,1000) s(i);
 
 ANALYZE ndistinct;
@@ -1349,9 +1349,9 @@ WITH (autovacuum_enabled = off);
 
 INSERT INTO mcv_lists_arrays (a, b, c)
      SELECT
-         ARRAY[fipshash((i/100)::text), fipshash((i/100-1)::text), fipshash((i/100+1)::text)],
-         ARRAY[(i/100-1)::numeric/1000, (i/100)::numeric/1000, (i/100+1)::numeric/1000],
-         ARRAY[(i/100-1), i/100, (i/100+1)]
+         ARRAY[fipshash((trunc(i/100))::text), fipshash((trunc(i/100)-1)::text), fipshash((trunc(i/100)+1)::text)],
+         ARRAY[(trunc(i/100)-1)::numeric/1000, (trunc(i/100))::numeric/1000, (trunc(i/100)+1)::numeric/1000],
+         ARRAY[(trunc(i/100)-1), trunc(i/100), (trunc(i/100)+1)]
      FROM generate_series(1,5000) s(i);
 
 CREATE STATISTICS mcv_lists_arrays_stats (mcv) ON a, b, c

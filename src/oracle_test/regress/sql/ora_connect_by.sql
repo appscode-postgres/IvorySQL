@@ -319,7 +319,7 @@ DROP VIEW cb_lock;
 SELECT level, count(*) FROM cb_emp CONNECT BY PRIOR id = mgr;
 
 -- more rows than fit into work_mem
-CREATE TABLE cb_big AS SELECT g AS id, nullif(g / 10, 0) AS pid, 'node' || g AS name FROM generate_series(1, 20000) g;
+CREATE TABLE cb_big AS SELECT g AS id, nullif(trunc(g / 10), 0) AS pid, 'node' || g AS name FROM generate_series(1, 20000) g;
 CREATE FUNCTION cb_digest() RETURN text IS
   r text;
 BEGIN

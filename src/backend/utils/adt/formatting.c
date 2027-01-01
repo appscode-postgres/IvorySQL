@@ -7141,6 +7141,23 @@ ora_NUM_processor(FormatNode *node, NUMDesc *Num, char *inout,
 							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 								 errmsg("invalid number format model")));
 		}
+
+		/*
+		 * A sign at the start doesn't need a place of its own in the format.
+		 * It is read together with the first digit, so reading has to start
+		 * at the format of that digit.  Otherwise the formats of the digits
+		 * and separators would be off by one.
+		 */
+		if ((*input_tem == '-' || *input_tem == '+') && input_tem == Np->inout &&
+			(ntem->key->id == NUM_9 || ntem->key->id == NUM_0 ||
+			 ntem->key->id == NUM_COMMA || ntem->key->id == NUM_G) &&
+			(ntem + 1)->type == NODE_TYPE_ACTION &&
+			((ntem + 1)->key->id == NUM_9 || (ntem + 1)->key->id == NUM_0))
+		{
+			ntem++;
+			break;
+		}
+
 		switch (ntem->key->id)
 		{
 			/**
@@ -7152,11 +7169,12 @@ ora_NUM_processor(FormatNode *node, NUMDesc *Num, char *inout,
 				{
 					if (*input_tem == '.' && isrigth == true)
 					{
-						while ((ntem - 1)->key->id == NUM_9 && (ntem - 1) != node)
-						{
+						/* skip the digits that the input does not have */
+						while (ntem != node &&
+							   (ntem - 1)->type == NODE_TYPE_ACTION &&
+							   (ntem - 1)->key->id == NUM_9)
 							ntem--;
-						}
-						if ((ntem - 1)->key->id != NUM_9)
+						if (ntem != node)
 						{
 							input_tem++;
 							break;
@@ -7187,7 +7205,9 @@ ora_NUM_processor(FormatNode *node, NUMDesc *Num, char *inout,
 			 *G  Can only appear in integer parts,
 			 * can't put it at the head or the tail
 			 */
+			case NUM_COMMA:
 			case NUM_G:
+				/* This must not match a digit, which would be lost. */
 				if (*input_tem != ',')
 				{
 					ereport(ERROR,

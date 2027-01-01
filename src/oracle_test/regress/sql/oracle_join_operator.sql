@@ -560,3 +560,9 @@ DROP TABLE t4;
 DROP TABLE t3;
 DROP TABLE t2;
 DROP TABLE t1;
+
+-- a subquery in FROM can contain joins and sublinks
+SELECT a.x, b.x AS bx
+  FROM (SELECT 1 AS x FROM dual UNION ALL SELECT 2 FROM dual) a,
+       (SELECT s.x FROM (SELECT 2 AS x FROM dual) s CROSS JOIN (SELECT 1 AS y FROM dual) t WHERE s.x IN (SELECT 2 FROM dual)) b
+  WHERE a.x = b.x(+) ORDER BY 1;

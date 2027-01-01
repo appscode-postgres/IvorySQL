@@ -99,6 +99,7 @@ typedef struct FixedParallelState
 	ProcNumber	parallel_leader_proc_number;
 	TimestampTz xact_ts;
 	TimestampTz stmt_ts;
+	TimestampTz clock_ts;
 	SerializableXactHandle serializable_xact_handle;
 
 	/* Mutex protects remaining fields. */
@@ -357,6 +358,7 @@ InitializeParallelDSM(ParallelContext *pcxt)
 	fps->parallel_leader_proc_number = MyProcNumber;
 	fps->xact_ts = GetCurrentTransactionStartTimestamp();
 	fps->stmt_ts = GetCurrentStatementStartTimestamp();
+	fps->clock_ts = GetStatementClockTimestamp();
 	fps->serializable_xact_handle = ShareSerializableXact();
 	SpinLockInit(&fps->mutex);
 	fps->last_xlog_end = InvalidXLogRecPtr;
@@ -1506,6 +1508,7 @@ ParallelWorkerMain(Datum main_arg)
 	RestoreTransactionSnapshot(tsnapshot,
 							   fps->parallel_leader_pgproc);
 	PushActiveSnapshot(asnapshot);
+	SetStatementClockTimestamp(fps->clock_ts);
 
 	/*
 	 * We've changed which tuples we can see, and must therefore invalidate

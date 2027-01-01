@@ -635,3 +635,784 @@ CREATE AGGREGATE sys.regr_r2(sys.number, sys.number) (
   FINALFUNC = sys.number_regr_r2,
   PARALLEL = SAFE
 );
+
+/*
+ * Division
+ *
+ * An integer is a NUMBER in Oracle, so 5/2 is 2.5.  These operators shadow the
+ * ones in pg_catalog, as sys comes first in Oracle mode.  Stored expressions
+ * keep the operator that they were created with.
+ */
+CREATE FUNCTION sys.number_div_int2_int2(pg_catalog.int2, pg_catalog.int2) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_int2_int2_div'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys./ (
+  PROCEDURE = sys.number_div_int2_int2,
+  LEFTARG = pg_catalog.int2,
+  RIGHTARG = pg_catalog.int2
+);
+
+CREATE FUNCTION sys.number_div_int2_int4(pg_catalog.int2, pg_catalog.int4) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_int2_int4_div'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys./ (
+  PROCEDURE = sys.number_div_int2_int4,
+  LEFTARG = pg_catalog.int2,
+  RIGHTARG = pg_catalog.int4
+);
+
+CREATE FUNCTION sys.number_div_int2_int8(pg_catalog.int2, pg_catalog.int8) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_int2_int8_div'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys./ (
+  PROCEDURE = sys.number_div_int2_int8,
+  LEFTARG = pg_catalog.int2,
+  RIGHTARG = pg_catalog.int8
+);
+
+CREATE FUNCTION sys.number_div_int4_int2(pg_catalog.int4, pg_catalog.int2) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_int4_int2_div'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys./ (
+  PROCEDURE = sys.number_div_int4_int2,
+  LEFTARG = pg_catalog.int4,
+  RIGHTARG = pg_catalog.int2
+);
+
+CREATE FUNCTION sys.number_div_int4_int4(pg_catalog.int4, pg_catalog.int4) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_int4_int4_div'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys./ (
+  PROCEDURE = sys.number_div_int4_int4,
+  LEFTARG = pg_catalog.int4,
+  RIGHTARG = pg_catalog.int4
+);
+
+CREATE FUNCTION sys.number_div_int4_int8(pg_catalog.int4, pg_catalog.int8) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_int4_int8_div'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys./ (
+  PROCEDURE = sys.number_div_int4_int8,
+  LEFTARG = pg_catalog.int4,
+  RIGHTARG = pg_catalog.int8
+);
+
+CREATE FUNCTION sys.number_div_int8_int2(pg_catalog.int8, pg_catalog.int2) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_int8_int2_div'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys./ (
+  PROCEDURE = sys.number_div_int8_int2,
+  LEFTARG = pg_catalog.int8,
+  RIGHTARG = pg_catalog.int2
+);
+
+CREATE FUNCTION sys.number_div_int8_int4(pg_catalog.int8, pg_catalog.int4) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_int8_int4_div'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys./ (
+  PROCEDURE = sys.number_div_int8_int4,
+  LEFTARG = pg_catalog.int8,
+  RIGHTARG = pg_catalog.int4
+);
+
+CREATE FUNCTION sys.number_div_int8_int8(pg_catalog.int8, pg_catalog.int8) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_int8_int8_div'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys./ (
+  PROCEDURE = sys.number_div_int8_int8,
+  LEFTARG = pg_catalog.int8,
+  RIGHTARG = pg_catalog.int8
+);
+
+/* numeric stops at about 16 significant digits, but a NUMBER has 39 or 40. */
+CREATE FUNCTION sys.number_div_numeric(pg_catalog.numeric, pg_catalog.numeric)
+RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_div'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys./ (
+  PROCEDURE = sys.number_div_numeric,
+  LEFTARG = pg_catalog.numeric,
+  RIGHTARG = pg_catalog.numeric
+);
+
+CREATE OR REPLACE FUNCTION sys.number_div(sys.number, sys.number)
+RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_div'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/*
+ * Indexes that contain quotients of NUMBERs, or differences of DATEs, must
+ * have the same digits.
+ */
+DO $reindex$
+DECLARE
+	index_name text;
+BEGIN
+	FOR index_name IN
+		SELECT DISTINCT c.oid::pg_catalog.regclass::pg_catalog.text
+		FROM pg_catalog.pg_class c
+		JOIN pg_catalog.pg_depend d
+			ON d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
+			AND d.objid = c.oid
+			AND d.refclassid = 'pg_catalog.pg_operator'::pg_catalog.regclass
+			AND d.refobjid IN ('sys./(sys.number, sys.number)'::pg_catalog.regoperator,
+							   'sys.-(sys.oradate, sys.oradate)'::pg_catalog.regoperator)
+		WHERE c.relkind = 'i'
+	LOOP
+		EXECUTE 'REINDEX INDEX ' || index_name;
+	END LOOP;
+END
+$reindex$ LANGUAGE plpgsql;
+
+/*
+ * AVG, VARIANCE and STDDEV return as many digits as the division, and no
+ * trailing zeros.  VARIANCE and STDDEV of a single value are 0.
+ */
+CREATE OR REPLACE FUNCTION sys.number_avg(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_avg'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.number_int8_avg(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_int8_avg'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.number_int_avg(pg_catalog.int8[]) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_int_avg'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.avg(pg_catalog.int2) (
+  SFUNC = pg_catalog.int2_avg_accum,
+  STYPE = pg_catalog.int8[],
+  FINALFUNC = sys.number_int_avg,
+  COMBINEFUNC = pg_catalog.int4_avg_combine,
+  INITCOND = '{0,0}',
+  MSFUNC = pg_catalog.int2_avg_accum,
+  MINVFUNC = pg_catalog.int2_avg_accum_inv,
+  MSTYPE = pg_catalog.int8[],
+  MFINALFUNC = sys.number_int_avg,
+  MINITCOND = '{0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.avg(pg_catalog.int4) (
+  SFUNC = pg_catalog.int4_avg_accum,
+  STYPE = pg_catalog.int8[],
+  FINALFUNC = sys.number_int_avg,
+  COMBINEFUNC = pg_catalog.int4_avg_combine,
+  INITCOND = '{0,0}',
+  MSFUNC = pg_catalog.int4_avg_accum,
+  MINVFUNC = pg_catalog.int4_avg_accum_inv,
+  MSTYPE = pg_catalog.int8[],
+  MFINALFUNC = sys.number_int_avg,
+  MINITCOND = '{0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.avg(pg_catalog.int8) (
+  SFUNC = pg_catalog.int8_avg_accum,
+  STYPE = internal,
+  SSPACE = 48,
+  FINALFUNC = sys.number_int8_avg,
+  COMBINEFUNC = pg_catalog.int8_avg_combine,
+  SERIALFUNC = pg_catalog.int8_avg_serialize,
+  DESERIALFUNC = pg_catalog.int8_avg_deserialize,
+  MSFUNC = pg_catalog.int8_avg_accum,
+  MINVFUNC = pg_catalog.int8_avg_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 48,
+  MFINALFUNC = sys.number_int8_avg,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.avg(pg_catalog.numeric) (
+  SFUNC = pg_catalog.numeric_avg_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_avg,
+  COMBINEFUNC = pg_catalog.numeric_avg_combine,
+  SERIALFUNC = pg_catalog.numeric_avg_serialize,
+  DESERIALFUNC = pg_catalog.numeric_avg_deserialize,
+  MSFUNC = pg_catalog.numeric_avg_accum,
+  MINVFUNC = pg_catalog.numeric_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_avg,
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE FUNCTION sys.number_var_pop(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_var_pop'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.number_int_var_pop(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_poly_var_pop'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.var_pop(pg_catalog.int2) (
+  SFUNC = pg_catalog.int2_accum,
+  STYPE = internal,
+  SSPACE = 48,
+  FINALFUNC = sys.number_int_var_pop,
+  COMBINEFUNC = pg_catalog.numeric_poly_combine,
+  SERIALFUNC = pg_catalog.numeric_poly_serialize,
+  DESERIALFUNC = pg_catalog.numeric_poly_deserialize,
+  MSFUNC = pg_catalog.int2_accum,
+  MINVFUNC = pg_catalog.int2_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 48,
+  MFINALFUNC = sys.number_int_var_pop,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.var_pop(pg_catalog.int4) (
+  SFUNC = pg_catalog.int4_accum,
+  STYPE = internal,
+  SSPACE = 48,
+  FINALFUNC = sys.number_int_var_pop,
+  COMBINEFUNC = pg_catalog.numeric_poly_combine,
+  SERIALFUNC = pg_catalog.numeric_poly_serialize,
+  DESERIALFUNC = pg_catalog.numeric_poly_deserialize,
+  MSFUNC = pg_catalog.int4_accum,
+  MINVFUNC = pg_catalog.int4_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 48,
+  MFINALFUNC = sys.number_int_var_pop,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.var_pop(pg_catalog.int8) (
+  SFUNC = pg_catalog.int8_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_var_pop,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
+  MSFUNC = pg_catalog.int8_accum,
+  MINVFUNC = pg_catalog.int8_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_var_pop,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.var_pop(pg_catalog.numeric) (
+  SFUNC = pg_catalog.numeric_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_var_pop,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
+  MSFUNC = pg_catalog.numeric_accum,
+  MINVFUNC = pg_catalog.numeric_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_var_pop,
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE FUNCTION sys.number_var_samp(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_var_samp'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.number_int_var_samp(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_poly_var_samp'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.var_samp(pg_catalog.int2) (
+  SFUNC = pg_catalog.int2_accum,
+  STYPE = internal,
+  SSPACE = 48,
+  FINALFUNC = sys.number_int_var_samp,
+  COMBINEFUNC = pg_catalog.numeric_poly_combine,
+  SERIALFUNC = pg_catalog.numeric_poly_serialize,
+  DESERIALFUNC = pg_catalog.numeric_poly_deserialize,
+  MSFUNC = pg_catalog.int2_accum,
+  MINVFUNC = pg_catalog.int2_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 48,
+  MFINALFUNC = sys.number_int_var_samp,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.var_samp(pg_catalog.int4) (
+  SFUNC = pg_catalog.int4_accum,
+  STYPE = internal,
+  SSPACE = 48,
+  FINALFUNC = sys.number_int_var_samp,
+  COMBINEFUNC = pg_catalog.numeric_poly_combine,
+  SERIALFUNC = pg_catalog.numeric_poly_serialize,
+  DESERIALFUNC = pg_catalog.numeric_poly_deserialize,
+  MSFUNC = pg_catalog.int4_accum,
+  MINVFUNC = pg_catalog.int4_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 48,
+  MFINALFUNC = sys.number_int_var_samp,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.var_samp(pg_catalog.int8) (
+  SFUNC = pg_catalog.int8_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_var_samp,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
+  MSFUNC = pg_catalog.int8_accum,
+  MINVFUNC = pg_catalog.int8_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_var_samp,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.var_samp(pg_catalog.numeric) (
+  SFUNC = pg_catalog.numeric_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_var_samp,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
+  MSFUNC = pg_catalog.numeric_accum,
+  MINVFUNC = pg_catalog.numeric_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_var_samp,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.number_variance(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_variance'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.number_int_variance(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_poly_variance'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.variance(pg_catalog.int2) (
+  SFUNC = pg_catalog.int2_accum,
+  STYPE = internal,
+  SSPACE = 48,
+  FINALFUNC = sys.number_int_variance,
+  COMBINEFUNC = pg_catalog.numeric_poly_combine,
+  SERIALFUNC = pg_catalog.numeric_poly_serialize,
+  DESERIALFUNC = pg_catalog.numeric_poly_deserialize,
+  MSFUNC = pg_catalog.int2_accum,
+  MINVFUNC = pg_catalog.int2_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 48,
+  MFINALFUNC = sys.number_int_variance,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.variance(pg_catalog.int4) (
+  SFUNC = pg_catalog.int4_accum,
+  STYPE = internal,
+  SSPACE = 48,
+  FINALFUNC = sys.number_int_variance,
+  COMBINEFUNC = pg_catalog.numeric_poly_combine,
+  SERIALFUNC = pg_catalog.numeric_poly_serialize,
+  DESERIALFUNC = pg_catalog.numeric_poly_deserialize,
+  MSFUNC = pg_catalog.int4_accum,
+  MINVFUNC = pg_catalog.int4_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 48,
+  MFINALFUNC = sys.number_int_variance,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.variance(pg_catalog.int8) (
+  SFUNC = pg_catalog.int8_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_variance,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
+  MSFUNC = pg_catalog.int8_accum,
+  MINVFUNC = pg_catalog.int8_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_variance,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.variance(pg_catalog.numeric) (
+  SFUNC = pg_catalog.numeric_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_variance,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
+  MSFUNC = pg_catalog.numeric_accum,
+  MINVFUNC = pg_catalog.numeric_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_variance,
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.variance(sys.number) (
+  SFUNC = sys.number_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_variance,
+  MSFUNC = sys.number_accum,
+  MINVFUNC = sys.number_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_variance
+);
+
+CREATE FUNCTION sys.float8_variance(pg_catalog.float8[]) RETURNS pg_catalog.float8
+AS 'MODULE_PATHNAME', 'ora_float8_variance'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.variance(pg_catalog.float4) (
+  SFUNC = pg_catalog.float4_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.float8_variance,
+  COMBINEFUNC = pg_catalog.float8_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.variance(pg_catalog.float8) (
+  SFUNC = pg_catalog.float8_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.float8_variance,
+  COMBINEFUNC = pg_catalog.float8_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE FUNCTION sys.number_stddev_pop(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_stddev_pop'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.number_int_stddev_pop(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_poly_stddev_pop'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.stddev_pop(pg_catalog.int2) (
+  SFUNC = pg_catalog.int2_accum,
+  STYPE = internal,
+  SSPACE = 48,
+  FINALFUNC = sys.number_int_stddev_pop,
+  COMBINEFUNC = pg_catalog.numeric_poly_combine,
+  SERIALFUNC = pg_catalog.numeric_poly_serialize,
+  DESERIALFUNC = pg_catalog.numeric_poly_deserialize,
+  MSFUNC = pg_catalog.int2_accum,
+  MINVFUNC = pg_catalog.int2_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 48,
+  MFINALFUNC = sys.number_int_stddev_pop,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.stddev_pop(pg_catalog.int4) (
+  SFUNC = pg_catalog.int4_accum,
+  STYPE = internal,
+  SSPACE = 48,
+  FINALFUNC = sys.number_int_stddev_pop,
+  COMBINEFUNC = pg_catalog.numeric_poly_combine,
+  SERIALFUNC = pg_catalog.numeric_poly_serialize,
+  DESERIALFUNC = pg_catalog.numeric_poly_deserialize,
+  MSFUNC = pg_catalog.int4_accum,
+  MINVFUNC = pg_catalog.int4_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 48,
+  MFINALFUNC = sys.number_int_stddev_pop,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.stddev_pop(pg_catalog.int8) (
+  SFUNC = pg_catalog.int8_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_stddev_pop,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
+  MSFUNC = pg_catalog.int8_accum,
+  MINVFUNC = pg_catalog.int8_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_stddev_pop,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.stddev_pop(pg_catalog.numeric) (
+  SFUNC = pg_catalog.numeric_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_stddev_pop,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
+  MSFUNC = pg_catalog.numeric_accum,
+  MINVFUNC = pg_catalog.numeric_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_stddev_pop,
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE FUNCTION sys.number_stddev_samp(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_stddev_samp'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.number_int_stddev_samp(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_poly_stddev_samp'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.stddev_samp(pg_catalog.int2) (
+  SFUNC = pg_catalog.int2_accum,
+  STYPE = internal,
+  SSPACE = 48,
+  FINALFUNC = sys.number_int_stddev_samp,
+  COMBINEFUNC = pg_catalog.numeric_poly_combine,
+  SERIALFUNC = pg_catalog.numeric_poly_serialize,
+  DESERIALFUNC = pg_catalog.numeric_poly_deserialize,
+  MSFUNC = pg_catalog.int2_accum,
+  MINVFUNC = pg_catalog.int2_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 48,
+  MFINALFUNC = sys.number_int_stddev_samp,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.stddev_samp(pg_catalog.int4) (
+  SFUNC = pg_catalog.int4_accum,
+  STYPE = internal,
+  SSPACE = 48,
+  FINALFUNC = sys.number_int_stddev_samp,
+  COMBINEFUNC = pg_catalog.numeric_poly_combine,
+  SERIALFUNC = pg_catalog.numeric_poly_serialize,
+  DESERIALFUNC = pg_catalog.numeric_poly_deserialize,
+  MSFUNC = pg_catalog.int4_accum,
+  MINVFUNC = pg_catalog.int4_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 48,
+  MFINALFUNC = sys.number_int_stddev_samp,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.stddev_samp(pg_catalog.int8) (
+  SFUNC = pg_catalog.int8_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_stddev_samp,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
+  MSFUNC = pg_catalog.int8_accum,
+  MINVFUNC = pg_catalog.int8_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_stddev_samp,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.stddev_samp(pg_catalog.numeric) (
+  SFUNC = pg_catalog.numeric_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_stddev_samp,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
+  MSFUNC = pg_catalog.numeric_accum,
+  MINVFUNC = pg_catalog.numeric_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_stddev_samp,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.number_stddev(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_number_stddev'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.number_int_stddev(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_poly_stddev'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.stddev(pg_catalog.int2) (
+  SFUNC = pg_catalog.int2_accum,
+  STYPE = internal,
+  SSPACE = 48,
+  FINALFUNC = sys.number_int_stddev,
+  COMBINEFUNC = pg_catalog.numeric_poly_combine,
+  SERIALFUNC = pg_catalog.numeric_poly_serialize,
+  DESERIALFUNC = pg_catalog.numeric_poly_deserialize,
+  MSFUNC = pg_catalog.int2_accum,
+  MINVFUNC = pg_catalog.int2_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 48,
+  MFINALFUNC = sys.number_int_stddev,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.stddev(pg_catalog.int4) (
+  SFUNC = pg_catalog.int4_accum,
+  STYPE = internal,
+  SSPACE = 48,
+  FINALFUNC = sys.number_int_stddev,
+  COMBINEFUNC = pg_catalog.numeric_poly_combine,
+  SERIALFUNC = pg_catalog.numeric_poly_serialize,
+  DESERIALFUNC = pg_catalog.numeric_poly_deserialize,
+  MSFUNC = pg_catalog.int4_accum,
+  MINVFUNC = pg_catalog.int4_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 48,
+  MFINALFUNC = sys.number_int_stddev,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.stddev(pg_catalog.int8) (
+  SFUNC = pg_catalog.int8_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_stddev,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
+  MSFUNC = pg_catalog.int8_accum,
+  MINVFUNC = pg_catalog.int8_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_stddev,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.stddev(pg_catalog.numeric) (
+  SFUNC = pg_catalog.numeric_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_stddev,
+  COMBINEFUNC = pg_catalog.numeric_combine,
+  SERIALFUNC = pg_catalog.numeric_serialize,
+  DESERIALFUNC = pg_catalog.numeric_deserialize,
+  MSFUNC = pg_catalog.numeric_accum,
+  MINVFUNC = pg_catalog.numeric_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_stddev,
+  PARALLEL = SAFE
+);
+
+CREATE OR REPLACE AGGREGATE sys.stddev(sys.number) (
+  SFUNC = sys.number_accum,
+  STYPE = internal,
+  SSPACE = 128,
+  FINALFUNC = sys.number_stddev,
+  MSFUNC = sys.number_accum,
+  MINVFUNC = sys.number_accum_inv,
+  MSTYPE = internal,
+  MSSPACE = 128,
+  MFINALFUNC = sys.number_stddev
+);
+
+CREATE FUNCTION sys.float8_stddev(pg_catalog.float8[]) RETURNS pg_catalog.float8
+AS 'MODULE_PATHNAME', 'ora_float8_stddev'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys.stddev(pg_catalog.float4) (
+  SFUNC = pg_catalog.float4_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.float8_stddev,
+  COMBINEFUNC = pg_catalog.float8_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.stddev(pg_catalog.float8) (
+  SFUNC = pg_catalog.float8_accum,
+  STYPE = pg_catalog.float8[],
+  FINALFUNC = sys.float8_stddev,
+  COMBINEFUNC = pg_catalog.float8_combine,
+  INITCOND = '{0,0,0}',
+  PARALLEL = SAFE
+);
+
+/*
+ * An empty result of LTRIM, RTRIM, LPAD and RPAD is null.  The arguments of
+ * these functions are of type text in most calls.
+ */
+CREATE FUNCTION sys.ltrim(pg_catalog.text) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ltrim1'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.ltrim(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ltrim2'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.rtrim(pg_catalog.text) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'rtrim1'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.rtrim(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'rtrim2'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.lpad(pg_catalog.text, pg_catalog.int4) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_lpad'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.lpad(pg_catalog.text, pg_catalog.int4, pg_catalog.text) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_lpad'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.rpad(pg_catalog.text, pg_catalog.int4) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_rpad'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.rpad(pg_catalog.text, pg_catalog.int4, pg_catalog.text) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_rpad'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/*
+ * LPAD, RPAD and INSTR ignore the fraction of a NUMBER, as the other functions
+ * do.  The type VARCHAR2 of their arguments depends on NLS_LENGTH_SEMANTICS
+ * when they were created.
+ */
+DO $number_args$
+DECLARE
+	func record;
+BEGIN
+	FOR func IN
+		SELECT p.proname, pg_catalog.format_type(p.prorettype, NULL) AS result,
+			   pg_catalog.pg_get_function_identity_arguments(p.oid) AS arguments
+		FROM pg_catalog.pg_proc p
+		JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+			AND d.objid = p.oid AND d.deptype = 'e'
+			AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
+		JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
+		WHERE e.extname = 'ivorysql_ora'
+		  AND p.pronamespace = 'sys'::pg_catalog.regnamespace
+		  AND (p.proname IN ('lpad', 'rpad') AND p.proargtypes[1] = 'sys.number'::pg_catalog.regtype
+			   OR p.proname = 'instr' AND p.proargtypes[2] = 'sys.number'::pg_catalog.regtype)
+	LOOP
+		EXECUTE pg_catalog.format($create$
+			CREATE OR REPLACE FUNCTION sys.%I(%s) RETURNS %s
+			AS 'MODULE_PATHNAME', 'ora_%s_number'
+			LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE
+		$create$, func.proname, func.arguments, func.result, func.proname);
+	END LOOP;
+END
+$number_args$ LANGUAGE plpgsql;

@@ -33,7 +33,7 @@ select trap_zero_divide(100000);
 select trap_zero_divide(-100);
 
 create table match_source as
-  select x as id, x*10 as data, x/10 as ten from generate_series(1,100) x;
+  select x as id, x*10 as data, trunc(x/10) as ten from generate_series(1,100) x;
 
 create function trap_matching_test(int) returns int as $$
 declare x int;

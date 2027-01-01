@@ -1810,12 +1810,20 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 	/* make WINDOW info available for window functions, too */
 	pstate->p_windowdefs = stmt->windowClause;
 
-	/* process the FROM clause */
-	transformFromClause(pstate, stmt->fromClause);
-
-	/* process Oracle Join (+) Operator */
+	/*
+	 * process the FROM clause
+	 *
+	 * With Oracle's (+), transformOraJoinClause() rewrites and transforms it
+	 * again.  The first pass has to leave the raw tree of a subquery in FROM
+	 * alone for that.
+	 */
 	if (stmt->ora_join_op_exists)
+	{
+		transformFromClause(pstate, copyObject(stmt->fromClause));
 		transformOraJoinClause(pstate, stmt);
+	}
+	else
+		transformFromClause(pstate, stmt->fromClause);
 
 	/*
 	 * From here on, LEVEL, PRIOR etc refer to the hierarchy.  This must not be
