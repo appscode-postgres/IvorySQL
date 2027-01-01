@@ -408,6 +408,7 @@ extern const ExpandedObjectMethods plisql_collection_methods;
 
 /* "lobs" of the element that an expression read last */
 extern const struct PLiSQL_lobs *plisql_element_lobs;
+extern uint64 plisql_element_lobs_read;
 extern void plisql_note_element_lobs(Node *node);
 
 extern PLiSQL_collection_entry *plisql_collection_find_entry(PLiSQL_expanded_collection *coll,

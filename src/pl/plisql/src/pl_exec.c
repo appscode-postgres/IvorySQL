@@ -537,14 +537,15 @@ static PLiSQL_execstate *enter_expr_scope(PLiSQL_execstate * estate,
 static void leave_expr_scope(PLiSQL_expr_scope * scope);
 static Datum eval_default_value(PLiSQL_execstate * estate, PLiSQL_expr * expr,
 								MemoryContext mcontext, bool *isnull,
-								Oid *typeid, int32 *typmod);
+								Oid *typeid, int32 *typmod,
+								const PLiSQL_lobs **lobs);
 static void exec_set_cursor_args(PLiSQL_execstate * estate, PLiSQL_var * curvar,
 								 PLiSQL_expr * argquery, List *argdefaults,
 								 int lineno);
 static bool assign_default_argument(PLiSQL_execstate * estate,
 									FunctionCallInfo fcinfo, int argno);
 static Datum make_default_record(PLiSQL_execstate * estate, PLiSQL_row * rectype,
-								 MemoryContext mcontext);
+								 MemoryContext mcontext, const PLiSQL_lobs **lobs);
 static bool init_record_var(PLiSQL_execstate * estate, PLiSQL_rec * rec);
 static void get_declared_field_type(PLiSQL_execstate * estate,
 									PLiSQL_recfield * recfield,
@@ -3073,6 +3074,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			 */
 			estate->cur_error = save_cur_error;
 			estate->forall_bulk = NULL;
+			estate->lob_params = NULL;
 
 			/* The error can have left a package that was replaced meanwhile. */
 			plisql_close_unused_package_cursors();
@@ -3621,6 +3623,9 @@ typedef struct PathChange
 	PLiSQL_coll_key key;		/* its arguments */
 	PLiSQL_coll_key key2;
 	Datum	   *newelems;		/* values for EXTEND, or NULL */
+	const PLiSQL_lobs *newelem_lobs;	/* LOBs of tables that each of them has */
+	bool		defaults_have_lobs;
+	bool		default_lobs_used;	/* they are in the value now */
 
 	/* keys and defaults of most paths; so don't copy this struct */
 	PLiSQL_coll_key keybuf[2];
@@ -3639,8 +3644,14 @@ static void set_lobs(PLiSQL_execstate * estate, PLiSQL_datum * datum,
 static void replace_field_lobs(PLiSQL_rec * rec, int fnumber,
 							   const PLiSQL_lobs *lobs);
 static void mark_collection(PLiSQL_expanded_collection *coll);
+static void set_entry_lobs(PLiSQL_expanded_collection *coll,
+						   PLiSQL_collection_entry *entry, PLiSQL_type * type,
+						   const PLiSQL_lobs *lobs);
+static void set_element_lobs(PLiSQL_expanded_collection *coll,
+							 const PLiSQL_lobs *lobs);
 static void free_var_old_value(PLiSQL_var * var);
 static bool is_collection_element(Node *node);
+static bool is_constructor(Node *node);
 static Datum eval_expr(PLiSQL_execstate * estate, PLiSQL_expr * expr,
 					   bool *isNull, Oid *rettype, int32 *rettypmod);
 static const PLiSQL_lobs *value_lobs(PLiSQL_execstate * estate,
@@ -3648,6 +3659,9 @@ static const PLiSQL_lobs *value_lobs(PLiSQL_execstate * estate,
 									 Oid valtype, bool isnull);
 static bool branch_lobs(PLiSQL_execstate * estate, Node *node, Datum value,
 						const PLiSQL_lobs **lobs);
+static const PLiSQL_lobs *constructor_lobs(PLiSQL_execstate * estate, Node *node);
+static bool is_lob_writer(FuncExpr *func);
+static bool may_have_seen_lobs(PLiSQL_execstate * estate, Node *node);
 static bool is_value_of(PLiSQL_var * var, NullableDatum arg);
 static bool same_call(const FuncExpr *a, const FuncExpr *b);
 
@@ -3708,8 +3722,15 @@ eval_path_defaults(PLiSQL_execstate * estate, PathChange * change)
 	for (int i = 0; i < path->nsteps; i++)
 	{
 		if (path->steps[i].fieldname != NULL && plisql_type_has_defaults(type))
+		{
+			const PLiSQL_lobs *lobs;
+
 			change->defaults[i] = make_default_record(estate, type->rectype,
-													  get_stmt_mcontext(estate));
+													  get_stmt_mcontext(estate),
+													  &lobs);
+			if (lobs != NULL)
+				change->defaults_have_lobs = true;
+		}
 		type = path->steps[i].type;
 	}
 }
@@ -4172,6 +4193,9 @@ apply_coll_method(PathChange * change, PLiSQL_expanded_collection * coll,
 					newkey.index++;
 					plisql_collection_set_key(coll, &newkey, change->newelems[i],
 											  false);
+					if (change->newelem_lobs != NULL)
+						set_entry_lobs(coll, plisql_collection_find_entry(coll, &newkey),
+									   tbltype->elemtype, change->newelem_lobs);
 				}
 			}
 			break;
@@ -4375,6 +4399,7 @@ changed_record(PLiSQL_execstate * estate, PathChange * change, int step,
 	{
 		value = change->defaults[step];
 		isnull = false;
+		change->default_lobs_used = change->defaults_have_lobs;
 	}
 	if (isnull)
 		memset(nulls, true, tupdesc->natts * sizeof(bool));
@@ -4610,9 +4635,6 @@ path_lobs(PLiSQL_execstate * estate, PathChange * change)
 }
 
 static void change_path_value(PLiSQL_execstate * estate, PathChange * change);
-static void set_entry_lobs(PLiSQL_expanded_collection *coll,
-						   PLiSQL_collection_entry *entry, PLiSQL_type * type,
-						   const PLiSQL_lobs *lobs);
 
 /*
  * Do a change at the end of a path.
@@ -4642,7 +4664,8 @@ change_path(PLiSQL_execstate * estate, PathChange * change)
 
 	change_path_value(estate, change);
 
-	if (field_lobs == NULL && entry_lobs == NULL && change->lobs == NULL)
+	if (field_lobs == NULL && entry_lobs == NULL && change->lobs == NULL &&
+		!change->default_lobs_used)
 		return;
 
 	entry = path_lob_entry(estate, change, &nsteps, &coll, true);
@@ -4664,13 +4687,16 @@ change_path(PLiSQL_execstate * estate, PathChange * change)
 				new = plisql_unknown_lobs();
 			lobs = plisql_replace_lobs_of_field(get_eval_mcontext(estate), lobs, field, new);
 		}
+		if (change->default_lobs_used)
+			lobs = plisql_unknown_lobs();
 		set_entry_lobs(coll, entry, path->steps[nsteps - 1].type, lobs);
 	}
 	if (datum->dtype == PLISQL_DTYPE_RECFIELD)
 	{
 		if (path->nsteps == 0)
 			set_lobs(estate, datum, change->lobs);
-		else if (field_lobs != NULL || (entry == NULL && change->lobs != NULL))
+		else if (field_lobs != NULL ||
+				 (entry == NULL && (change->lobs != NULL || change->default_lobs_used)))
 			set_lobs(estate, datum, plisql_unknown_lobs());
 	}
 }
@@ -4880,7 +4906,8 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 	change.value = coerce_to_path_type(estate, path->type, change.value,
 									   &change.isnull, valtype, valtypmod);
 	if (change.lobs != NULL && !change.isnull && path->type->tbltype != NULL)
-		mark_collection((PLiSQL_expanded_collection *) DatumGetEOHP(change.value));
+		set_element_lobs((PLiSQL_expanded_collection *) DatumGetEOHP(change.value),
+						 change.lobs);
 	change_path(estate, &change);
 
 	exec_eval_cleanup(estate);
@@ -4916,7 +4943,8 @@ eval_extend_defaults(PLiSQL_execstate * estate, PathChange * change)
 		CHECK_FOR_INTERRUPTS();
 		change->newelems[i] = make_default_record(estate,
 												  tbltype->elemtype->rectype,
-												  stmt_mcontext);
+												  stmt_mcontext,
+												  &change->newelem_lobs);
 	}
 }
 
@@ -5277,6 +5305,7 @@ static struct
 	PLiSQL_lobs *result;
 	int			nargs;			/* number of OUT and IN OUT arguments */
 	PLiSQL_lobs **args;
+	ParamListInfo params;		/* of the CALL statement, only to compare it */
 	MemoryContext context;
 } returned_lobs = {0};
 
@@ -5293,6 +5322,16 @@ static bool lobs_used = false;
  * be such LOBs.
  */
 static uint64 table_lobs_returned = 0;
+
+/*
+ * The same for all routines, for the parts of an expression of PL/iSQL.  These
+ * are the last calls that did, only to compare them.
+ */
+static uint64 routine_lobs_returned = 0;
+static FuncExpr routines_with_lobs[16];
+
+/* Parameters of the anonymous block that is about to start */
+ParamListInfo plisql_block_params = NULL;
 
 /* Variables of packages may have LOBs with writes that were rolled back */
 static OraLobRollback package_rollback = {0};
@@ -5441,6 +5480,41 @@ mark_collection(PLiSQL_expanded_collection *coll)
 	}
 }
 
+/*
+ * Say which LOBs the elements of a new collection have.  Each field in "lobs"
+ * is the number of an element then, see constructor_lobs().
+ */
+static void
+set_element_lobs(PLiSQL_expanded_collection *coll, const PLiSQL_lobs *lobs)
+{
+	if (lobs->refs[0].field == PLISQL_LOB_ANY_FIELD || lobs->refs[0].field == 0)
+	{
+		mark_collection(coll);
+		return;
+	}
+	for (int i = 0; i < lobs->nrefs; i++)
+	{
+		PLiSQL_collection_entry *entry;
+		const PLiSQL_lobs *element;
+
+		if (lobs->refs[i].field > coll->nentries)
+			continue;
+		entry = &coll->entries[lobs->refs[i].field - 1];
+		if (entry->isnull)
+			continue;
+		if (PLISQL_COLL_IS_NESTED(&coll->meta))
+		{
+			mark_collection((PLiSQL_expanded_collection *) DatumGetEOHP(entry->value));
+			coll->has_lobs = true;
+			continue;
+		}
+		element = plisql_lobs_of_field(lobs, lobs->refs[i].field, coll->meta.elemtypoid);
+		if (element != NULL)
+			plisql_collection_set_lobs(coll, entry, element);
+	}
+	lobs_used = true;
+}
+
 /* "lobs" is what the value of the entry has, which is of the type */
 static void
 set_entry_lobs(PLiSQL_expanded_collection *coll, PLiSQL_collection_entry *entry,
@@ -5519,7 +5593,7 @@ set_lobs(PLiSQL_execstate * estate, PLiSQL_datum * datum, const PLiSQL_lobs *lob
 		if (var->datatype->tbltype != NULL)
 		{
 			if (var->collection != NULL)
-				mark_collection(var->collection);
+				set_element_lobs(var->collection, lobs);
 			return;
 		}
 
@@ -5602,12 +5676,13 @@ returned_rows(SPITupleTable *tuptab)
 /*
  * Take the columns with references from the result of a query, see
  * plisql_take_lob_columns().  If a column is just a parameter, it has what the
- * variable has.  "is_static" tells that the parameters are our variables, and
- * "returned" is table_lobs_returned before the query was executed.
+ * variable has.  "is_static" tells that the parameters are our variables, else
+ * they are in "params", if that is not NULL.  "returned" is table_lobs_returned
+ * before the query was executed.
  */
 static PLiSQL_lobs **
 take_lob_columns(PLiSQL_execstate * estate, SPITupleTable *tuptab, bool is_static,
-				 uint64 returned)
+				 ParamListInfo params, uint64 returned)
 {
 	PLiSQL_lobs **rows = plisql_take_lob_columns(tuptab);
 
@@ -5643,6 +5718,15 @@ take_lob_columns(PLiSQL_execstate * estate, SPITupleTable *tuptab, bool is_stati
 					if (lobs->refs[0].field == 0)
 						ref.lob = lobs->refs[0].lob;
 				}
+				else if (params != NULL && params->paramlobs != NULL &&
+						 paramid > 0 && paramid <= params->numParams)
+				{
+					lobs = params->paramlobs[paramid - 1];
+					if (lobs == NULL)
+						continue;
+					if (lobs->refs[0].field == 0)
+						ref.lob = lobs->refs[0].lob;
+				}
 			}
 			rows[i]->refs[n++] = ref;
 		}
@@ -5654,6 +5738,46 @@ take_lob_columns(PLiSQL_execstate * estate, SPITupleTable *tuptab, bool is_stati
 }
 
 /*
+ * A cursor was opened.  The portal has a copy of the values of the parameters.
+ * Remember which LOBs they have, for fetch_rows().  The parameters are those in
+ * "params", or else the variables in "expr".
+ */
+static void
+remember_cursor_lobs(PLiSQL_execstate * estate, Portal portal,
+					 PLiSQL_expr * expr, ParamListInfo params)
+{
+	ParamListInfo copy = portal->portalParams;
+	int			dno = -1;
+
+	if (copy == NULL)
+		return;
+	copy->paramlobs = MemoryContextAllocZero(portal->portalContext,
+											 copy->numParams * sizeof(void *));
+	if (!lobs_used)
+		return;
+
+	if (params != NULL)
+	{
+		for (int i = 0; i < Min(copy->numParams, params->numParams); i++)
+		{
+			if (params->paramlobs != NULL)
+				copy->paramlobs[i] = plisql_copy_lobs(portal->portalContext,
+													  params->paramlobs[i]);
+		}
+		return;
+	}
+
+	while ((dno = bms_next_member(expr->paramnos, dno)) >= 0)
+	{
+		const PLiSQL_lobs *lobs = get_lobs(estate, estate->datums[dno]);
+
+		/* a collection can have two numbers, see make_datum_param() */
+		for (int i = dno; lobs != NULL && i < copy->numParams; i += estate->ndatums)
+			copy->paramlobs[i] = plisql_copy_lobs(portal->portalContext, lobs);
+	}
+}
+
+/*
  * Get the next rows of a cursor into SPI_tuptable, and what they have.
  */
 static PLiSQL_lobs **
@@ -5661,15 +5785,20 @@ fetch_rows(PLiSQL_execstate * estate, Portal portal, FetchDirection direction,
 		   long count)
 {
 	uint64		returned = table_lobs_returned;
+	ParamListInfo params = portal->portalParams;
+	ParamListInfo saved_params = estate->lob_params;
 
+	if (params != NULL && params->paramlobs != NULL)
+		estate->lob_params = params;
 	portal->showLobRefs = true;
 	plisql_routine_state.in_query = true;
 	SPI_scroll_cursor_fetch(portal, direction, count);
 	plisql_routine_state.in_query = false;
 	portal->showLobRefs = false;
+	estate->lob_params = saved_params;
 
 	if (portal->lobRefs > 0)
-		return take_lob_columns(estate, SPI_tuptable, false, returned);
+		return take_lob_columns(estate, SPI_tuptable, false, params, returned);
 
 	/* it was not opened by PL/iSQL, or has no LOB of a table */
 	foreach_node(PlannedStmt, pstmt, portal->stmts)
@@ -5719,12 +5848,17 @@ node_lobs(PLiSQL_execstate * estate, Node *node, PLiSQL_var **var, Node *element
 		ReleaseTupleDesc(tupdesc);
 		return plisql_lobs_of_field(lobs, field, fselect->resulttype);
 	}
-	if (IsA(node, Param) &&
-		((Param *) node)->paramkind == PARAM_EXTERN &&
-		((Param *) node)->paramid > 0 &&
-		((Param *) node)->paramid <= estate->ndatums)
+	if (IsA(node, Param) && ((Param *) node)->paramkind == PARAM_EXTERN)
 	{
-		PLiSQL_datum *datum = estate->datums[((Param *) node)->paramid - 1];
+		int			dno = ((Param *) node)->paramid - 1;
+		PLiSQL_datum *datum;
+
+		/* See make_datum_param() */
+		if (((Param *) node)->paramtype == PLISQL_COLLECTIONOID)
+			dno -= estate->ndatums;
+		if (dno < 0 || dno >= estate->ndatums)
+			return NULL;
+		datum = estate->datums[dno];
 
 		if (var != NULL)
 		{
@@ -5744,7 +5878,131 @@ node_lobs(PLiSQL_execstate * estate, Node *node, PLiSQL_var **var, Node *element
 	}
 	if (element != NULL && is_collection_element(node) && equal(node, element))
 		return plisql_element_lobs;
+	if (is_constructor(node))
+		return constructor_lobs(estate, node);
 	return NULL;
+}
+
+/*
+ * For a part of an expression: can it be a LOB of a table that an element of a
+ * collection had, or that a routine has returned?  For elements, we only know
+ * whether there was any.
+ */
+static bool
+may_have_seen_lobs(PLiSQL_execstate * estate, Node *node)
+{
+	node = strip_implicit_coercions(node);
+	while (IsA(node, FieldSelect))
+		node = strip_implicit_coercions((Node *) ((FieldSelect *) node)->arg);
+
+	if (IsA(node, CaseExpr))
+	{
+		foreach_node(CaseWhen, when, ((CaseExpr *) node)->args)
+		{
+			if (may_have_seen_lobs(estate, (Node *) when->result))
+				return true;
+		}
+		return ((CaseExpr *) node)->defresult != NULL &&
+			may_have_seen_lobs(estate, (Node *) ((CaseExpr *) node)->defresult);
+	}
+	if (has_branches(node))
+	{
+		foreach_ptr(Node, arg, ((CoalesceExpr *) node)->args)
+		{
+			if (may_have_seen_lobs(estate, arg))
+				return true;
+		}
+		return false;
+	}
+	if (is_collection_element(node))
+		return plisql_element_lobs_read != estate->element_lobs_read;
+	if (IsA(node, FuncExpr) && !is_constructor(node))
+	{
+		uint64		n = routine_lobs_returned - estate->routine_lobs_returned;
+
+		if (n > lengthof(routines_with_lobs))
+			return true;
+		for (uint64 i = 1; i <= n; i++)
+		{
+			if (same_call((FuncExpr *) node,
+						  &routines_with_lobs[(routine_lobs_returned - i) %
+											  lengthof(routines_with_lobs)]))
+				return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * A collection or a record that is made of other values has the LOBs of all of
+ * them.  Each field of the result is the number of an element or a field.
+ */
+static const PLiSQL_lobs *
+constructor_lobs(PLiSQL_execstate * estate, Node *node)
+{
+	List	   *args;
+	PLiSQL_lobs *result = NULL;
+	TupleDesc	tupdesc = NULL;
+	int			argno = 0;
+
+	if (IsA(node, FuncExpr))
+	{
+		FuncExpr   *func = (FuncExpr *) node;
+
+		if (func->funcid == F_PLISQL_COLL_CONSTRUCT)
+			args = list_make1(linitial(func->args));
+		else
+			args = func->args;
+
+		/* These take whole collections, so we don't know the elements */
+		if (!IsA(linitial(args), ArrayExpr) ||
+			func->funcid != F_PLISQL_COLL_CONSTRUCT)
+		{
+			foreach_ptr(Node, arg, args)
+			{
+				if (plisql_can_have_lob(exprType(arg)) &&
+					(node_lobs(estate, arg, NULL, NULL) != NULL ||
+					 may_have_seen_lobs(estate, arg)))
+					return plisql_unknown_lobs();
+			}
+			return NULL;
+		}
+		args = ((ArrayExpr *) linitial(args))->elements;
+	}
+	else if (IsA(node, ArrayExpr))
+		args = ((ArrayExpr *) node)->elements;
+	else
+	{
+		args = ((RowExpr *) node)->args;
+		tupdesc = lookup_rowtype_tupdesc_domain(((RowExpr *) node)->row_typeid, -1, true);
+	}
+
+	foreach_ptr(Node, arg, args)
+	{
+		const PLiSQL_lobs *lobs = NULL;
+		PLiSQL_lobs *new;
+
+		argno++;
+		arg = strip_implicit_coercions(arg);
+		if (!plisql_can_have_lob(exprType(arg)))
+			continue;
+		lobs = node_lobs(estate, arg, NULL, NULL);
+		if (lobs == NULL && may_have_seen_lobs(estate, arg))
+			lobs = plisql_unknown_lobs();
+		if (lobs == NULL)
+			continue;
+		if (lobs->refs[0].field != 0)
+			lobs = plisql_unknown_lobs();
+		new = plisql_replace_lobs_of_field(CurrentMemoryContext, result,
+										   tupdesc ? plisql_field_position(tupdesc, argno) : argno,
+										   lobs);
+		if (result != NULL)
+			pfree(result);
+		result = new;
+	}
+	if (tupdesc != NULL)
+		ReleaseTupleDesc(tupdesc);
+	return result;
 }
 
 /*
@@ -5803,6 +6061,25 @@ branch_lobs(PLiSQL_execstate * estate, Node *node, Datum value, const PLiSQL_lob
 	return clear;
 }
 
+/*
+ * Does this make a collection or a record of its arguments, or return one of
+ * them?
+ */
+static bool
+is_constructor(Node *node)
+{
+	return IsA(node, RowExpr) || IsA(node, ArrayExpr) ||
+		(IsA(node, FuncExpr) &&
+		 FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) node)->function_from) &&
+		 (((FuncExpr *) node)->funcid == F_PLISQL_COLL_CONSTRUCT ||
+		  ((FuncExpr *) node)->funcid == F_PLISQL_COLL_FROM_ARRAY_INTERNAL ||
+		  ((FuncExpr *) node)->funcid == F_PLISQL_COLL_TO_ARRAY_INTERNAL ||
+		  ((FuncExpr *) node)->funcid == F_PLISQL_COLL_GET_COLL_INTERNAL ||
+		  ((FuncExpr *) node)->funcid == F_PLISQL_COLL_GET_COLL_STRING_INTERNAL ||
+		  ((FuncExpr *) node)->funcid == F_ORA_MULTISET_OP ||
+		  ((FuncExpr *) node)->funcid == F_ORA_COLLECTION_SET));
+}
+
 static bool
 is_collection_element(Node *node)
 {
@@ -5828,10 +6105,69 @@ copy_call(FuncExpr *dst, const FuncExpr *src)
 }
 
 /*
+ * Can the value of this expression of a query be a LOB of a table or have one?
+ */
+static bool
+is_query_lob(PLiSQL_execstate * estate, Node *node)
+{
+	node = strip_implicit_coercions(node);
+	if (node == NULL || !plisql_can_have_lob(exprType(node)))
+		return false;
+
+	if (IsA(node, Var))
+		return true;
+	if (IsA(node, FieldSelect))
+		return is_query_lob(estate, (Node *) ((FieldSelect *) node)->arg);
+	if (IsA(node, Param))
+		return lobs_used && node_lobs(estate, node, NULL, NULL) != NULL;
+	if (IsA(node, SubLink))
+	{
+		Query	   *query = castNode(Query, ((SubLink *) node)->subselect);
+
+		if (query->commandType != CMD_SELECT)
+			return true;
+		return is_query_lob(estate, (Node *) linitial_node(TargetEntry, query->targetList)->expr);
+	}
+	if (IsA(node, CaseExpr))
+	{
+		foreach_node(CaseWhen, when, ((CaseExpr *) node)->args)
+		{
+			if (is_query_lob(estate, (Node *) when->result))
+				return true;
+		}
+		return is_query_lob(estate, (Node *) ((CaseExpr *) node)->defresult);
+	}
+	if (has_branches(node) || is_constructor(node))
+	{
+		List	   *args;
+
+		if (IsA(node, CoalesceExpr))
+			args = ((CoalesceExpr *) node)->args;
+		else if (IsA(node, RowExpr))
+			args = ((RowExpr *) node)->args;
+		else if (IsA(node, ArrayExpr))
+			args = ((ArrayExpr *) node)->elements;
+		else
+			args = ((FuncExpr *) node)->args;
+		foreach_ptr(Node, arg, args)
+		{
+			if (is_query_lob(estate, arg))
+				return true;
+		}
+		return false;
+	}
+	if (is_collection_element(node))
+		return plisql_element_lobs_read != estate->element_lobs_read;
+	if (IsA(node, FuncExpr))
+		return table_lobs_returned != estate->table_lobs_returned;
+	return false;
+}
+
+/*
  * Which LOBs of tables does the value have that the expression has just
  * returned?  Only an expression that is a variable, an element of a collection,
- * a field of one of these, or a call of a PL/iSQL function can have any.
- * Others make a new LOB.
+ * a field of one of these, a call of a PL/iSQL function or a constructor with
+ * such arguments can have any.  Others make a new LOB.
  */
 static const PLiSQL_lobs *
 value_lobs(PLiSQL_execstate * estate, PLiSQL_expr * expr, Datum value,
@@ -5843,9 +6179,21 @@ value_lobs(PLiSQL_execstate * estate, PLiSQL_expr * expr, Datum value,
 	const PLiSQL_lobs *lobs;
 	MemoryContext oldcontext;
 
-	if (!lobs_used || isnull || expr->expr_simple_expr == NULL ||
+	if (isnull || (!lobs_used && expr->expr_simple_expr != NULL) ||
 		!plisql_can_have_lob(valtype))
 		return NULL;
+
+	/* An expression with a subquery returns only the value */
+	if (expr->expr_simple_expr == NULL)
+	{
+		CachedPlanSource *source = linitial(SPI_plan_get_plan_sources(expr->plan));
+		Query	   *query = linitial_node(Query, source->query_list);
+
+		if (query->commandType == CMD_SELECT &&
+			!is_query_lob(estate, (Node *) linitial_node(TargetEntry, query->targetList)->expr))
+			return NULL;
+		return plisql_unknown_lobs();
+	}
 
 	oldcontext = MemoryContextSwitchTo(get_eval_mcontext(estate));
 	node = strip_implicit_coercions((Node *) expr->expr_simple_expr);
@@ -5866,6 +6214,8 @@ value_lobs(PLiSQL_execstate * estate, PLiSQL_expr * expr, Datum value,
 	}
 	else if (is_collection_element(node))
 		lobs = plisql_element_lobs;
+	else if (is_constructor(node))
+		lobs = constructor_lobs(estate, node);
 	else if (IsA(node, FuncExpr))
 		lobs = returned_lobs.valid && same_call((FuncExpr *) node, &returned_lobs.func) ?
 			returned_lobs.result : NULL;
@@ -5958,6 +6308,8 @@ start_lob_call(PLiSQL_execstate * estate, FuncExpr *func, bool writes_lob,
 	int			argno = 0;
 
 	returned_lobs.valid = false;
+	estate->element_lobs_read = plisql_element_lobs_read;
+	estate->routine_lobs_returned = routine_lobs_returned;
 	memset(call, 0, sizeof(LobCall));
 	copy_call(&call->func, func);
 	call->active = true;
@@ -6198,6 +6550,13 @@ is_table_lob_argument(PLiSQL_execstate * caller, Node *node, NullableDatum arg)
 	node = strip_implicit_coercions(node);
 	if (IsA(node, Var))
 		return true;
+
+	/* These can be columns of other tables or of a subquery */
+	if (IsA(node, SubPlan) || IsA(node, AlternativeSubPlan) ||
+		(IsA(node, Param) && ((Param *) node)->paramkind == PARAM_EXEC))
+		return true;
+	if (lobs_used && caller != NULL && may_have_seen_lobs(caller, node))
+		return true;
 	if (has_branches(node))
 	{
 		List	   *branches = NIL;
@@ -6218,10 +6577,41 @@ is_table_lob_argument(PLiSQL_execstate * caller, Node *node, NullableDatum arg)
 		}
 	}
 
-	/* A variable?  In dynamic SQL we don't know which one. */
+	/* The planner replaces the parameters of a dynamic statement */
+	if (IsA(node, Const) && lobs_used && caller != NULL &&
+		caller->lob_params != NULL && caller->lob_params->paramlobs != NULL)
+	{
+		ParamListInfo params = caller->lob_params;
+
+		for (int i = 0; i < params->numParams; i++)
+		{
+			if (params->paramlobs[i] != NULL && !params->params[i].isnull &&
+				OraTypeIsLob(params->params[i].ptype, NULL) &&
+				datum_image_eq(params->params[i].value, arg.value, false, -1))
+				return true;
+		}
+	}
+
+	/* A variable? */
 	if (IsA(node, Param) && ((Param *) node)->paramkind == PARAM_EXTERN &&
 		lobs_used && caller != NULL)
 	{
+		int			paramid = ((Param *) node)->paramid;
+
+		if (caller->lob_params != NULL)
+		{
+			if (caller->lob_params->paramlobs != NULL && paramid > 0 &&
+				paramid <= caller->lob_params->numParams &&
+				caller->lob_params->paramlobs[paramid - 1] != NULL)
+				return true;
+		}
+		else if (paramid > 0 && paramid <= caller->ndatums &&
+				 caller->datums[paramid - 1] != NULL &&
+				 caller->datums[paramid - 1]->dtype != PLISQL_DTYPE_VAR &&
+				 get_lobs(caller, caller->datums[paramid - 1]) != NULL)
+			return true;
+
+		/* In a cursor for dynamic SQL we don't know which one */
 		for (int i = 0; i < caller->ndatums; i++)
 		{
 			PLiSQL_var *var = (PLiSQL_var *) caller->datums[i];
@@ -6232,6 +6622,56 @@ is_table_lob_argument(PLiSQL_execstate * caller, Node *node, NullableDatum arg)
 		}
 	}
 	return false;
+}
+
+/* The same for a collection or a record */
+static bool
+has_table_lobs(PLiSQL_execstate * caller, Node *node)
+{
+	node = strip_implicit_coercions(node);
+	if (IsA(node, Var) || IsA(node, SubPlan) || IsA(node, AlternativeSubPlan) ||
+		(IsA(node, Param) && ((Param *) node)->paramkind == PARAM_EXEC))
+		return true;
+	if (!lobs_used || caller == NULL)
+		return false;
+	if (caller->lob_params == NULL)
+		return node_lobs(caller, node, NULL, NULL) != NULL ||
+			may_have_seen_lobs(caller, node);
+
+	/* a dynamic statement: it can be any of its parameters */
+	for (int i = 0; i < caller->lob_params->numParams; i++)
+	{
+		if (caller->lob_params->paramlobs != NULL &&
+			caller->lob_params->paramlobs[i] != NULL &&
+			!OraTypeIsLob(caller->lob_params->params[i].ptype, NULL))
+			return true;
+	}
+	return may_have_seen_lobs(caller, node);
+}
+
+/*
+ * A procedure of DBMS_LOB is going to change the LOB in its parameter.  If this
+ * is one of a table, let it start with what the LOB has now, and return true if
+ * that is a new value.
+ */
+static bool
+start_lob_write(PLiSQL_execstate * estate, PLiSQL_var * var)
+{
+	MemoryContext oldcontext;
+	varlena    *value;
+	bool		result;
+
+	estate->lob_argument = var;
+	if (var->lobs == NULL)
+		return false;
+
+	oldcontext = MemoryContextSwitchTo(estate->datum_context);
+	estate->written_lob = plisql_copy_lobs(CurrentMemoryContext, var->lobs);
+	result = OraLobGetCurrent(&estate->written_lob->refs[0].lob, &value);
+	if (result)
+		assign_simple_var(estate, var, PointerGetDatum(value), false, true);
+	MemoryContextSwitchTo(oldcontext);
+	return result;
 }
 
 /*
@@ -6253,17 +6693,50 @@ mark_query_arguments(PLiSQL_execstate * estate, PLiSQL_function * func,
 	for (int i = 0; i < Min(func->fn_nargs, list_length(args)); i++)
 	{
 		PLiSQL_datum *datum = estate->datums[func->fn_argvarnos[i]];
+		const PLiSQL_lobs *lobs;
 
+		if (!fcinfo->args[i].isnull &&
+			(datum->dtype == PLISQL_DTYPE_REC ||
+			 (datum->dtype == PLISQL_DTYPE_VAR &&
+			  ((PLiSQL_var *) datum)->datatype->tbltype != NULL)))
+		{
+			if (plisql_can_have_lob(exprType(list_nth(args, i))) &&
+				has_table_lobs(estate->caller, list_nth(args, i)))
+				set_lobs(estate, datum, plisql_unknown_lobs());
+			continue;
+		}
 		if (datum->dtype != PLISQL_DTYPE_VAR || fcinfo->args[i].isnull ||
 			!OraTypeIsLob(((PLiSQL_var *) datum)->datatype->typoid, NULL) ||
 			!is_table_lob_argument(estate->caller, list_nth(args, i), fcinfo->args[i]))
 			continue;
 
-		/* DBMS_LOB and the like only read them */
+		lobs = plisql_unknown_lobs();
+
+		/* A dynamic CALL gives us the parameters */
+		if (fcinfo->context != NULL && IsA(fcinfo->context, CallContext))
+		{
+			ParamListInfo params = castNode(CallContext, fcinfo->context)->params;
+			Node	   *arg = strip_implicit_coercions(list_nth(args, i));
+
+			if (params != NULL && params->paramlobs != NULL && IsA(arg, Param) &&
+				((Param *) arg)->paramkind == PARAM_EXTERN &&
+				((Param *) arg)->paramid > 0 &&
+				((Param *) arg)->paramid <= params->numParams &&
+				params->paramlobs[((Param *) arg)->paramid - 1] != NULL)
+				lobs = params->paramlobs[((Param *) arg)->paramid - 1];
+		}
+
+		/* DBMS_LOB and the like only read the others */
 		if (func->item != NULL &&
 			get_package_namespace(func->item->pkey) == PG_SYS_NAMESPACE)
+		{
+			if (i > 0 || !is_lob_writer((FuncExpr *) fcinfo->flinfo->fn_expr))
+				return;
+			set_lobs(estate, datum, lobs);
+			(void) start_lob_write(estate, (PLiSQL_var *) datum);
 			return;
-		set_lobs(estate, datum, plisql_unknown_lobs());
+		}
+		set_lobs(estate, datum, lobs);
 	}
 }
 
@@ -6276,6 +6749,21 @@ take_lob_arguments(PLiSQL_execstate * estate, PLiSQL_function * func,
 	LobCall    *call = plisql_routine_state.call;
 
 	enter_routine(estate, fcinfo);
+
+	if (func->fn_prokind == PROKIND_ANONYMOUS_BLOCK)
+	{
+		ParamListInfo params = plisql_block_params;
+
+		plisql_block_params = NULL;
+		if (params == NULL || params->paramlobs == NULL)
+			return;
+		estate->block_params = params;
+		for (int i = 0; i < Min(func->fn_nargs, params->numParams); i++)
+			set_lobs(estate, estate->datums[func->fn_argvarnos[i]],
+					 params->paramlobs[i]);
+		return;
+	}
+
 	if (call == NULL || !call->active || expr == NULL || !IsA(expr, FuncExpr) ||
 		!same_call((FuncExpr *) expr, &call->func))
 	{
@@ -6284,6 +6772,25 @@ take_lob_arguments(PLiSQL_execstate * estate, PLiSQL_function * func,
 		return;
 	}
 	call->active = false;
+
+	/* Other calls in the arguments can have returned LOBs of tables */
+	if (call->estate->routine_lobs_returned != routine_lobs_returned ||
+		call->estate->element_lobs_read != plisql_element_lobs_read)
+	{
+		int			argno = 0;
+
+		foreach_ptr(Node, arg, call->exprs)
+		{
+			if ((call->args == NULL || call->args[argno] == NULL) &&
+				plisql_can_have_lob(exprType(arg)) &&
+				may_have_seen_lobs(call->estate, arg))
+			{
+				alloc_call_arguments(call);
+				call->args[argno] = plisql_unknown_lobs();
+			}
+			argno++;
+		}
+	}
 
 	for (int i = 0; i < Min(func->fn_nargs, call->nargs); i++)
 	{
@@ -6320,20 +6827,8 @@ take_lob_arguments(PLiSQL_execstate * estate, PLiSQL_function * func,
 	{
 		PLiSQL_var *var = (PLiSQL_var *) estate->datums[func->fn_argvarnos[0]];
 
-		estate->lob_argument = var;
-		if (var->lobs != NULL)
-		{
-			MemoryContext oldcontext = MemoryContextSwitchTo(estate->datum_context);
-			varlena    *value;
-
-			estate->written_lob = plisql_copy_lobs(CurrentMemoryContext, var->lobs);
-			if (OraLobGetCurrent(&estate->written_lob->refs[0].lob, &value))
-			{
-				assign_simple_var(estate, var, PointerGetDatum(value), false, true);
-				call->vars[0] = NULL;
-			}
-			MemoryContextSwitchTo(oldcontext);
-		}
+		if (start_lob_write(estate, var))
+			call->vars[0] = NULL;
 		if (call->nargs > 0 && call->vars[0] != NULL)
 		{
 			/*
@@ -6409,7 +6904,29 @@ return_lob_arguments(PLiSQL_execstate * estate, PLiSQL_function * func,
 	if (lobs_used && estate->called_by_sql && estate->ret_lobs != NULL)
 		table_lobs_returned++;
 
+	if (estate->ret_lobs != NULL)
+	{
+		FuncExpr   *last = &routines_with_lobs[routine_lobs_returned++ %
+											   lengthof(routines_with_lobs)];
+
+		memset(last, 0, sizeof(FuncExpr));
+		if (expr != NULL && IsA(expr, FuncExpr))
+			copy_call(last, (FuncExpr *) expr);
+	}
+
+	/* The parameters of a block go back to where they came from */
+	if (estate->block_params != NULL && estate->block_params->haveout)
+	{
+		ParamListInfo params = estate->block_params;
+
+		for (int i = 0; i < Min(func->fn_nargs, params->numParams); i++)
+			params->paramlobs[i] =
+				plisql_copy_lobs(params->outctext,
+								 get_lobs(estate, estate->datums[func->fn_argvarnos[i]]));
+	}
+
 	returned_lobs.valid = false;
+	returned_lobs.params = NULL;
 	if ((!lobs_used && !estate->lob_in_place) || expr == NULL || !IsA(expr, FuncExpr))
 		return;
 
@@ -6449,6 +6966,8 @@ return_lob_arguments(PLiSQL_execstate * estate, PLiSQL_function * func,
 		returned_lobs.args[0] = plisql_copy_lobs(CurrentMemoryContext, estate->written_lob);
 	MemoryContextSwitchTo(oldcontext);
 	copy_call(&returned_lobs.func, (FuncExpr *) expr);
+	if (fcinfo->context != NULL && IsA(fcinfo->context, CallContext))
+		returned_lobs.params = castNode(CallContext, fcinfo->context)->params;
 	returned_lobs.valid = true;
 }
 
@@ -8869,6 +9388,11 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	estate->lob_rollback.from = 0;
 	estate->written_lob = NULL;
 	estate->lob_argument = NULL;
+	estate->lob_params = NULL;
+	estate->block_params = NULL;
+	estate->element_lobs_read = 0;
+	estate->routine_lobs_returned = 0;
+	estate->table_lobs_returned = 0;
 	estate->lob_in_place = false;
 	estate->called_by_sql = false;
 
@@ -9370,7 +9894,7 @@ exec_bulk_collect(PLiSQL_execstate * estate, List *targets, bool is_static,
 				  uint64 returned)
 {
 	SPITupleTable *tuptab = SPI_tuptable;
-	PLiSQL_lobs **lobs = take_lob_columns(estate, tuptab, is_static, returned);
+	PLiSQL_lobs **lobs = take_lob_columns(estate, tuptab, is_static, NULL, returned);
 	uint64		n = returned_rows(tuptab);
 	PLiSQL_bulk *bulk;
 
@@ -9991,7 +10515,7 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 	else if (stmt->into)
 	{
 		SPITupleTable *tuptab = SPI_tuptable;
-		PLiSQL_lobs **lobs = take_lob_columns(estate, tuptab, true, returned);
+		PLiSQL_lobs **lobs = take_lob_columns(estate, tuptab, true, NULL, returned);
 		uint64		n = returned_rows(tuptab);
 		PLiSQL_variable *target;
 
@@ -10214,6 +10738,7 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 			{
 				prm->value = (Datum) 0;
 				prm->isnull = true;
+				paramLI->paramlobs[i] = NULL;
 			}
 		}
 	}
@@ -10228,9 +10753,12 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 	EnterOraParamScope(&scope, stmt_mcontext);
 	returned = table_lobs_returned;
 	blocks_run = plisql_blocks_run;
+	returned_lobs.valid = false;
+	estate->lob_params = paramLI;
 	plisql_routine_state.sql_running = true;
 	exec_res = SPI_execute_extended(querystr, &options);
 	plisql_routine_state.sql_running = false;
+	estate->lob_params = NULL;
 	CurrentOraParamScope = scope.prev;
 
 	switch (exec_res)
@@ -10311,7 +10839,7 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 	else if (stmt->into)
 	{
 		SPITupleTable *tuptab = SPI_tuptable;
-		PLiSQL_lobs **lobs = take_lob_columns(estate, tuptab, false, returned);
+		PLiSQL_lobs **lobs = take_lob_columns(estate, tuptab, false, paramLI, returned);
 		uint64		n = returned_rows(tuptab);
 		PLiSQL_variable *target;
 
@@ -10412,6 +10940,12 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 								nvalues, stmt->out->nfields)));
 			exec_move_row(estate, (PLiSQL_variable *) stmt->out,
 						  tuptab->vals[0], tuptab->tupdesc);
+			if (returned_lobs.valid && returned_lobs.params == paramLI)
+			{
+				for (int i = 0; i < Min(nvalues, returned_lobs.nargs); i++)
+					set_lobs(estate, estate->datums[stmt->out->varnos[i]],
+							 returned_lobs.args[i]);
+			}
 		}
 		else
 		{
@@ -10424,8 +10958,10 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 
 				if (list_nth_int(stmt->parammodes, i) == PROARGMODE_IN)
 					continue;
-				exec_assign_value(estate, estate->datums[stmt->out->varnos[j++]],
+				exec_assign_value(estate, estate->datums[stmt->out->varnos[j]],
 								  prm->value, prm->isnull, prm->ptype, -1);
+				set_lobs(estate, estate->datums[stmt->out->varnos[j++]],
+						 paramLI->paramlobs[i]);
 			}
 		}
 		exec_eval_cleanup(estate);
@@ -10719,13 +11255,14 @@ leave_expr_scope(PLiSQL_expr_scope * scope)
  * Evaluate the default value of a record's field or a cursor's parameter, with
  * the names and rights of the routine or package that declares it.
  *
- * The result is allocated in mcontext.  This resets the eval_mcontext, so the
- * caller must not have anything there.
+ * The result is allocated in mcontext, and so is *lobs, which LOBs of tables it
+ * has.  This resets the eval_mcontext, so the caller must not have anything
+ * there.
  */
 static Datum
 eval_default_value(PLiSQL_execstate * estate, PLiSQL_expr * expr,
 				   MemoryContext mcontext, bool *isnull, Oid *typeid,
-				   int32 *typmod)
+				   int32 *typmod, const PLiSQL_lobs **lobs)
 {
 	PLiSQL_package_frame frame;
 	PLiSQL_expr_scope scope;
@@ -10747,6 +11284,8 @@ eval_default_value(PLiSQL_execstate * estate, PLiSQL_expr * expr,
 		}
 
 		value = exec_eval_expr(estate, expr, isnull, typeid, typmod);
+		*lobs = plisql_copy_lobs(mcontext, value_lobs(estate, expr, value,
+													  *typeid, *isnull));
 		if (!*isnull)
 		{
 			MemoryContext oldcxt = MemoryContextSwitchTo(mcontext);
@@ -10851,19 +11390,21 @@ exec_set_cursor_args(PLiSQL_execstate * estate, PLiSQL_var * curvar,
 	{
 		int			argno = lfirst_int(lc);
 		PLiSQL_datum *param;
+		const PLiSQL_lobs *lobs;
 		Datum		value;
 		bool		isnull;
 		Oid			typeid;
 		int32		typmod;
 
 		value = eval_default_value(estate, row->defaults[argno], mcontext,
-								   &isnull, &typeid, &typmod);
+								   &isnull, &typeid, &typmod, &lobs);
 		if (OidIsValid(row->pkgoid))
 			param = get_package_datum_bydno(estate, row->pkgoid,
 											row->varnos[argno]);
 		else
 			param = estate->datums[row->varnos[argno]];
 		exec_assign_value(estate, param, value, isnull, typeid, typmod);
+		set_lobs(estate, param, lobs);
 		exec_eval_cleanup(estate);
 	}
 	MemoryContextDelete(mcontext);
@@ -10882,6 +11423,7 @@ assign_default_argument(PLiSQL_execstate * estate, FunctionCallInfo fcinfo,
 	PLiSQL_subproc_function *subprocfunc;
 	PLiSQL_function_argitem *argitem;
 	MemoryContext mcontext;
+	const PLiSQL_lobs *lobs;
 	Datum		value;
 	bool		isnull;
 	Oid			typeid;
@@ -10903,9 +11445,10 @@ assign_default_argument(PLiSQL_execstate * estate, FunctionCallInfo fcinfo,
 									 "PL/iSQL default argument",
 									 ALLOCSET_SMALL_SIZES);
 	value = eval_default_value(estate, argitem->defexpr, mcontext,
-							   &isnull, &typeid, &typmod);
+							   &isnull, &typeid, &typmod, &lobs);
 	exec_assign_value(estate, estate->datums[estate->func->fn_argvarnos[argno]],
 					  value, isnull, typeid, typmod);
+	set_lobs(estate, estate->datums[estate->func->fn_argvarnos[argno]], lobs);
 	exec_eval_cleanup(estate);
 	MemoryContextDelete(mcontext);
 
@@ -10918,7 +11461,7 @@ assign_default_argument(PLiSQL_execstate * estate, FunctionCallInfo fcinfo,
  */
 static Datum
 make_default_record(PLiSQL_execstate * estate, PLiSQL_row * rectype,
-					MemoryContext mcontext)
+					MemoryContext mcontext, const PLiSQL_lobs **lobs)
 {
 	Datum	   *values;
 	bool	   *nulls;
@@ -10928,11 +11471,13 @@ make_default_record(PLiSQL_execstate * estate, PLiSQL_row * rectype,
 	/* there can be records in records */
 	check_stack_depth();
 
+	*lobs = NULL;
 	values = MemoryContextAllocZero(mcontext, rectype->nfields * sizeof(Datum));
 	nulls = MemoryContextAlloc(mcontext, rectype->nfields * sizeof(bool));
 	for (int i = 0; i < rectype->nfields; i++)
 	{
 		PLiSQL_type *type = rectype->fieldtypes[i];
+		const PLiSQL_lobs *field_lobs = NULL;
 
 		nulls[i] = true;
 		if (rectype->defaults[i] != NULL)
@@ -10942,7 +11487,7 @@ make_default_record(PLiSQL_execstate * estate, PLiSQL_row * rectype,
 			Datum		value;
 
 			value = eval_default_value(estate, rectype->defaults[i], mcontext,
-									   &nulls[i], &typeid, &typmod);
+									   &nulls[i], &typeid, &typmod, &field_lobs);
 			if (type->typoid == RECORDOID && !nulls[i] &&
 				type_is_rowtype(typeid))
 				value = coerce_to_coll_record_elem(estate, value,
@@ -10960,8 +11505,15 @@ make_default_record(PLiSQL_execstate * estate, PLiSQL_row * rectype,
 		}
 		else if (plisql_type_has_defaults(type))
 		{
-			values[i] = make_default_record(estate, type->rectype, mcontext);
+			values[i] = make_default_record(estate, type->rectype, mcontext,
+											&field_lobs);
 			nulls[i] = false;
+		}
+		if (field_lobs != NULL && plisql_can_have_lob(type->typoid))
+		{
+			if (field_lobs->refs[0].field != 0)
+				field_lobs = plisql_unknown_lobs();
+			*lobs = plisql_replace_lobs_of_field(mcontext, *lobs, i + 1, field_lobs);
 		}
 	}
 	plisql_check_record_fields(rectype, values, nulls);
@@ -10982,6 +11534,7 @@ static bool
 init_record_var(PLiSQL_execstate * estate, PLiSQL_rec * rec)
 {
 	MemoryContext mcontext;
+	const PLiSQL_lobs *lobs;
 	Datum		value;
 
 	if (rec->datatype == NULL || !plisql_type_has_defaults(rec->datatype))
@@ -10990,8 +11543,9 @@ init_record_var(PLiSQL_execstate * estate, PLiSQL_rec * rec)
 	mcontext = AllocSetContextCreate(get_stmt_mcontext(estate),
 									 "PL/iSQL default record",
 									 ALLOCSET_SMALL_SIZES);
-	value = make_default_record(estate, rec->datatype->rectype, mcontext);
+	value = make_default_record(estate, rec->datatype->rectype, mcontext, &lobs);
 	exec_move_row_from_datum(estate, (PLiSQL_variable *) rec, value);
+	set_lobs(estate, (PLiSQL_datum *) rec, lobs);
 	exec_eval_cleanup(estate);
 	MemoryContextDelete(mcontext);
 
@@ -11032,6 +11586,8 @@ exec_open_cursor_query(PLiSQL_execstate *estate, PLiSQL_expr *query,
 		/* SPI copies the argument values into the new portal. */
 		portal = SPI_cursor_open_with_paramlist(name, query->plan, paramLI,
 											   estate->readonly_func);
+		if (portal != NULL)
+			remember_cursor_lobs(estate, portal, query, NULL);
 	}
 	PG_FINALLY();
 	{
@@ -12370,9 +12926,13 @@ exec_eval_expr(PLiSQL_execstate * estate,
 	if (expr->plan == NULL)
 		exec_prepare_plan(estate, expr, CURSOR_OPT_PARALLEL_OK);
 
+	estate->element_lobs_read = plisql_element_lobs_read;
+	estate->table_lobs_returned = table_lobs_returned;
+
 	/* A function gets the references of its arguments, and can return some */
 	if (unlikely(lobs_used) && expr->expr_simple_expr != NULL)
 	{
+		estate->routine_lobs_returned = routine_lobs_returned;
 		node = strip_implicit_coercions((Node *) expr->expr_simple_expr);
 		if (IsA(node, FuncExpr) && !is_collection_element(node))
 		{
@@ -12506,6 +13066,7 @@ exec_run_select(PLiSQL_execstate * estate,
 		if (*portalP == NULL)
 			elog(ERROR, "could not open implicit cursor for query \"%s\": %s",
 				 expr->query, SPI_result_code_string(SPI_result));
+		remember_cursor_lobs(estate, *portalP, expr, NULL);
 		exec_eval_cleanup(estate);
 		return SPI_OK_CURSOR;
 	}
@@ -16674,6 +17235,7 @@ exec_eval_using_params(PLiSQL_execstate * estate, List *params)
 	stmt_mcontext = get_stmt_mcontext(estate);
 	oldcontext = MemoryContextSwitchTo(stmt_mcontext);
 	paramLI = makeParamList(nargs);
+	paramLI->paramlobs = palloc0_array(void *, nargs);
 	MemoryContextSwitchTo(oldcontext);
 
 	i = 0;
@@ -16693,6 +17255,11 @@ exec_eval_using_params(PLiSQL_execstate * estate, List *params)
 									&prm->isnull,
 									&prm->ptype,
 									&ppdtypmod);
+		if (lobs_used)
+			paramLI->paramlobs[i] =
+				plisql_copy_lobs(stmt_mcontext,
+								 value_lobs(estate, param, prm->value, prm->ptype,
+											prm->isnull));
 
 		oldcontext = MemoryContextSwitchTo(stmt_mcontext);
 
@@ -16792,6 +17359,8 @@ exec_dynquery_with_params(PLiSQL_execstate * estate,
 	if (portal == NULL)
 		elog(ERROR, "could not open implicit cursor for query \"%s\": %s",
 			 querystr, SPI_result_code_string(SPI_result));
+	if (options.params != NULL)
+		remember_cursor_lobs(estate, portal, NULL, options.params);
 
 	/* Release transient data */
 	MemoryContextReset(stmt_mcontext);

@@ -130,6 +130,13 @@ typedef struct ParamListInfoData
 	char		**paramnames;
 
 	/*
+	 * For PL/iSQL: an entry for each parameter that tells which LOBs of tables
+	 * its value has.  The values themselves are only copies.  NULL if there is
+	 * nothing to know; a copy of the list doesn't have it.
+	 */
+	void	  **paramlobs;
+
+	/*
 	 * params[] may be of length zero if paramFetch is supplied; otherwise it
 	 * must be of length numParams.
 	 */

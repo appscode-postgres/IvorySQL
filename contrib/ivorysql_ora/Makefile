@@ -156,6 +156,7 @@ ORA_REGRESS = \
 	dbms_scheduler \
 	dbms_lob \
 	dbms_lob_table \
+	dbms_lob_reference \
 	alter_session \
 	client_login \
 	ora_context \

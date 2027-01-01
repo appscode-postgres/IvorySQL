@@ -1803,6 +1803,12 @@ typedef struct PLiSQL_execstate
 	PLiSQL_lobs *written_lob;	/* this is a procedure of DBMS_LOB that
 								 * writes to the LOB of a table */
 	PLiSQL_var *lob_argument;	/* ... and the LOB that it changes */
+	ParamListInfo lob_params;	/* of the dynamic statement that is running,
+								 * for the LOBs of tables that they have */
+	ParamListInfo block_params; /* the same if this is the block */
+	uint64		element_lobs_read;	/* counters when the evaluation of an */
+	uint64		routine_lobs_returned;	/* expression began */
+	uint64		table_lobs_returned;
 	bool		lob_in_place;	/* it has changed the caller's variable */
 	bool		called_by_sql;	/* and not by an expression of PL/iSQL */
 
@@ -2357,6 +2363,7 @@ extern uint64 plisql_blocks_run;
 /*
  * Functions in pl_lob.c
  */
+extern PGDLLIMPORT ParamListInfo plisql_block_params;
 extern const PLiSQL_lobs *plisql_unknown_lobs(void);
 extern PLiSQL_lobs *plisql_copy_lobs(MemoryContext cxt, const PLiSQL_lobs *lobs);
 extern bool plisql_can_have_lob(Oid typid);
