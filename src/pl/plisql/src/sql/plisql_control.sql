@@ -22,17 +22,20 @@ begin
   for i in 1..0 by 3 loop
     raise notice '1..0 by 3: i = %', i;
   end loop;
-  -- REVERSE
-  for i in reverse 10..0 by 3 loop
-    raise notice 'reverse 10..0 by 3: i = %', i;
+  -- REVERSE starts at the upper bound, which is the second one
+  for i in reverse 0..10 by 3 loop
+    raise notice 'reverse 0..10 by 3: i = %', i;
+  end loop;
+  for i in reverse 3..1 loop
+    raise notice 'reverse 3..1: i = %', i;
   end loop;
   -- potential overflow
   for i in 2147483620..2147483647 by 10 loop
     raise notice '2147483620..2147483647 by 10: i = %', i;
   end loop;
   -- potential overflow, reverse direction
-  for i in reverse -2147483620..-2147483647 by 10 loop
-    raise notice 'reverse -2147483620..-2147483647 by 10: i = %', i;
+  for i in reverse -2147483647..-2147483620 by 10 loop
+    raise notice 'reverse -2147483647..-2147483620 by 10: i = %', i;
   end loop;
 end$$;
 

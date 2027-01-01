@@ -3894,12 +3894,24 @@ exec_stmt_fori(PLiSQL_execstate * estate, PLiSQL_stmt_fori * stmt)
 		step_value = 1;
 
 	/*
+	 * Unlike in PL/pgSQL, the lower bound is the first one with REVERSE, too:
+	 * REVERSE 1..3 counts from 3 down to 1.
+	 */
+	if (stmt->reverse)
+	{
+		int32		lower_value = loop_value;
+
+		loop_value = end_value;
+		end_value = lower_value;
+	}
+
+	/*
 	 * Now do the loop
 	 */
 	for (;;)
 	{
 		/*
-		 * Check against upper bound
+		 * Check against the last value
 		 */
 		if (stmt->reverse)
 		{
