@@ -441,10 +441,20 @@ plisql_build_variable_from_funcargs(PLiSQL_subproc_function * subprocfunc, bool 
 		{
 			PLiSQL_expr *newexpr;
 
+			/*
+			 * Only copy what the parser has set.  If the subprogram is
+			 * compiled for other argument types, the expression can have a
+			 * plan already, which must not have two owners.
+			 */
 			newexpr = palloc0(sizeof(PLiSQL_expr));
-			memcpy(newexpr, argitem->defexpr, sizeof(PLiSQL_expr));
 			if (argitem->defexpr->query != NULL)
 				newexpr->query = pstrdup(argitem->defexpr->query);
+			newexpr->parseMode = argitem->defexpr->parseMode;
+			newexpr->func = argitem->defexpr->func;
+			newexpr->ns = argitem->defexpr->ns;
+			newexpr->target_param = argitem->defexpr->target_param;
+			newexpr->target_is_local = argitem->defexpr->target_is_local;
+			newexpr->target_tbltypes = argitem->defexpr->target_tbltypes;
 			argvariable->default_val = newexpr;
 		}
 		else
