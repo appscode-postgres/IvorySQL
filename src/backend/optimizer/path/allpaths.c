@@ -1428,31 +1428,9 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 	List	   *all_child_outers = NIL;
 	ListCell   *l;
 	double		partial_rows = -1;
-	bool		is_union_all = false;
 
 	/* If appropriate, consider parallel append */
 	parallel_append_valid = enable_parallel_append && rel->consider_parallel;
-
-	/*
-	 * Check if this appendrel came from a UNION ALL operation.
-	 * UNION ALL appendrels have all children with rtekind == RTE_SUBQUERY.
-	 * We need to detect this to reset ROWNUM when switching branches
-	 * (Oracle compatibility).
-	 */
-	if (live_childrels != NIL)
-	{
-		is_union_all = true;
-		foreach(l, live_childrels)
-		{
-			RelOptInfo *childrel = lfirst(l);
-
-			if (childrel->rtekind != RTE_SUBQUERY)
-			{
-				is_union_all = false;
-				break;
-			}
-		}
-	}
 
 	/*
 	 * For every non-dummy child, remember the cheapest path.  Also, identify
@@ -1648,8 +1626,6 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 
 		appendpath = create_append_path(root, rel, unparameterized,
 										NIL, NULL, 0, false, -1);
-		/* Mark UNION ALL appendrels for ROWNUM reset (Oracle compatibility) */
-		appendpath->is_union = is_union_all;
 		add_path(rel, (Path *) appendpath);
 	}
 
@@ -1660,8 +1636,6 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 
 		appendpath = create_append_path(root, rel, startup,
 										NIL, NULL, 0, false, -1);
-		/* Mark UNION ALL appendrels for ROWNUM reset (Oracle compatibility) */
-		appendpath->is_union = is_union_all;
 		add_path(rel, (Path *) appendpath);
 	}
 
@@ -1707,8 +1681,6 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 										NIL, NULL, parallel_workers,
 										enable_parallel_append,
 										-1);
-		/* Mark UNION ALL appendrels for ROWNUM reset (Oracle compatibility) */
-		appendpath->is_union = is_union_all;
 
 		/*
 		 * Make sure any subsequent partial paths use the same row count
@@ -1757,8 +1729,6 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 		appendpath = create_append_path(root, rel, parallel_append,
 										NIL, NULL, parallel_workers, true,
 										partial_rows);
-		/* Mark UNION ALL appendrels for ROWNUM reset (Oracle compatibility) */
-		appendpath->is_union = is_union_all;
 		add_partial_path(rel, (Path *) appendpath);
 	}
 
@@ -4193,6 +4163,14 @@ subquery_is_pushdown_safe(Query *subquery, Query *topquery,
 	 * applied to its result.
 	 */
 	if (subquery->connectBy != NULL)
+		return false;
+
+	/*
+	 * ROWNUM numbers the rows of the subquery before the outer condition is
+	 * applied.
+	 */
+	if (contain_rownum_expr((Node *) subquery->targetList) ||
+		contain_rownum_expr((Node *) subquery->jointree))
 		return false;
 
 	/* Check point 6 */

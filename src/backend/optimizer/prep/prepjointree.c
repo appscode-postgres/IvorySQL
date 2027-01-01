@@ -718,6 +718,8 @@ pull_up_sublinks_jointree_recurse(PlannerInfo *root, Node *jtnode,
 		Relids		frelids = NULL;
 		FromExpr   *newf;
 		Node	   *jtlink;
+		Node	   *quals = f->quals;
+		List	   *rownum_quals = NIL;
 		ListCell   *l;
 
 		/* First, recurse to process children and collect their relids */
@@ -736,8 +738,29 @@ pull_up_sublinks_jointree_recurse(PlannerInfo *root, Node *jtnode,
 		newf = makeFromExpr(newfromlist, NULL);
 		/* Set up a link representing the rebuilt jointree */
 		jtlink = (Node *) newf;
+
+		/*
+		 * ROWNUM counts the rows that satisfy all other conditions, so
+		 * conditions on it must be applied after the joins that are made from
+		 * sublinks.
+		 */
+		if (contain_rownum_expr(quals))
+		{
+			List	   *other_quals = NIL;
+
+			foreach(l, is_andclause(quals) ? ((BoolExpr *) quals)->args :
+					list_make1(quals))
+			{
+				if (contain_rownum_expr(lfirst(l)))
+					rownum_quals = lappend(rownum_quals, lfirst(l));
+				else
+					other_quals = lappend(other_quals, lfirst(l));
+			}
+			quals = other_quals ? (Node *) make_ands_explicit(other_quals) : NULL;
+		}
+
 		/* Now process qual --- all children are available for use */
-		newf->quals = pull_up_sublinks_qual_recurse(root, f->quals,
+		newf->quals = pull_up_sublinks_qual_recurse(root, quals,
 													&jtlink, frelids,
 													NULL, NULL);
 
@@ -752,6 +775,16 @@ pull_up_sublinks_jointree_recurse(PlannerInfo *root, Node *jtnode,
 		 */
 		*relids = frelids;
 		jtnode = jtlink;
+
+		if (rownum_quals != NIL)
+		{
+			if (jtlink == (Node *) newf)
+				newf->quals = make_and_qual(newf->quals,
+											(Node *) make_ands_explicit(rownum_quals));
+			else
+				jtnode = (Node *) makeFromExpr(list_make1(jtlink),
+											   (Node *) make_ands_explicit(rownum_quals));
+		}
 	}
 	else if (IsA(jtnode, JoinExpr))
 	{
@@ -2078,6 +2111,13 @@ is_simple_subquery(PlannerInfo *root, Query *subquery, RangeTblEntry *rte,
 	 * and just wrap such items in PlaceHolderVars ...)
 	 */
 	if (contain_volatile_functions((Node *) subquery->targetList))
+		return false;
+
+	/*
+	 * ROWNUM in the subquery's conditions counts the rows of the subquery, not
+	 * those of the upper query.
+	 */
+	if (contain_rownum_expr((Node *) subquery->jointree))
 		return false;
 
 	return true;

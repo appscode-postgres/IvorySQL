@@ -120,8 +120,11 @@
 #include "executor/nodeWorktablescan.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
+#include "utils/guc.h"
+#include "utils/ora_compatible.h"
 
 static TupleTableSlot *ExecProcNodeFirst(PlanState *node);
+static TupleTableSlot *ExecJoinRownum(PlanState *node);
 static bool ExecShutdownNode_walker(PlanState *node, void *context);
 
 
@@ -394,6 +397,15 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 			break;
 	}
 
+	/* Joins have to maintain the ROWNUM counter */
+	if (database_mode == DB_ORACLE &&
+		(IsA(result, NestLoopState) || IsA(result, MergeJoinState) ||
+		 IsA(result, HashJoinState)))
+	{
+		((JoinState *) result)->js_ExecJoin = result->ExecProcNode;
+		result->ExecProcNode = ExecJoinRownum;
+	}
+
 	ExecSetExecProcNode(result, result->ExecProcNode);
 
 	/*
@@ -475,6 +487,31 @@ ExecProcNodeFirst(PlanState *node)
 	return node->ExecProcNode(node);
 }
 
+
+
+/*
+ * ExecProcNode wrapper for joins that maintains Oracle's ROWNUM
+ *
+ * ROWNUM counts the rows that a join returns, but the nodes below the join
+ * count the rows that they scan with the same counter.  So their changes are
+ * undone.  ROWNUM in the join's own expressions is derived from js_rownum.
+ *
+ * A parallel hash join doesn't use this, but ROWNUM prevents parallel plans.
+ */
+static TupleTableSlot *
+ExecJoinRownum(PlanState *node)
+{
+	JoinState  *jstate = (JoinState *) node;
+	EState	   *estate = node->state;
+	int64		rownum = estate->es_rownum;
+	TupleTableSlot *slot;
+
+	jstate->js_rownum = rownum;
+	slot = jstate->js_ExecJoin(node);
+	estate->es_rownum = TupIsNull(slot) ? rownum : rownum + 1;
+
+	return slot;
+}
 
 
 /* ----------------------------------------------------------------

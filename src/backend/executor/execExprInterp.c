@@ -3376,6 +3376,12 @@ ExecEvalRownum(ExprState *state, ExprEvalStep *op)
 	if (estate && estate->es_rownum > 0)
 		rownum_value = estate->es_rownum;
 
+	/* In a join, it is the number that the current row gets if it qualifies. */
+	if (estate &&
+		(IsA(planstate, NestLoopState) || IsA(planstate, MergeJoinState) ||
+		 IsA(planstate, HashJoinState)))
+		rownum_value = ((JoinState *) planstate)->js_rownum + 1;
+
 	*op->resvalue = Int64GetDatum(rownum_value);
 	*op->resnull = false;
 }

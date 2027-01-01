@@ -96,12 +96,19 @@ CteScanNext(CteScanState *node)
 	if (eof_tuplestore && !node->leader->eof_cte)
 	{
 		TupleTableSlot *cteslot;
+		int64		save_rownum = estate->es_rownum;
 
 		/*
 		 * We can only get here with forward==true, so no need to worry about
 		 * which direction the subplan will go.
 		 */
+
+		/* The CTE query has a ROWNUM counter of its own, like a subquery */
+		estate->es_rownum = node->leader->cte_rownum;
 		cteslot = ExecProcNode(node->cteplanstate);
+		node->leader->cte_rownum = estate->es_rownum;
+		estate->es_rownum = save_rownum;
+
 		if (TupIsNull(cteslot))
 		{
 			node->leader->eof_cte = true;
@@ -211,6 +218,7 @@ ExecInitCteScan(CteScan *node, EState *estate, int eflags)
 	scanstate->eflags = eflags;
 	scanstate->cte_table = NULL;
 	scanstate->eof_cte = false;
+	scanstate->cte_rownum = 0;
 
 	/*
 	 * Find the already-initialized plan for the CTE query.
@@ -326,6 +334,7 @@ ExecReScanCteScan(CteScanState *node)
 	{
 		tuplestore_clear(tuplestorestate);
 		node->leader->eof_cte = false;
+		node->leader->cte_rownum = 0;
 	}
 	else
 	{

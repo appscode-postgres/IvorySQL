@@ -570,23 +570,18 @@ DROP TABLE test2;
 
 --
 -- INTERSECT and EXCEPT with ROWNUM
--- NOTE: Oracle resets ROWNUM for each side of INTERSECT/EXCEPT independently.
--- Current IvorySQL implementation shares ROWNUM counter across both sides,
--- which produces different results than Oracle.
+-- Each side of INTERSECT/EXCEPT has a ROWNUM of its own.
 --
 
 -- INTERSECT with ROWNUM
--- Oracle: Each side produces (1,1), (2,2), (3,3) independently, intersection = 3 rows
--- IvorySQL: Left side produces (1,1), (2,2), (3,3), right side produces (4,1), (5,2), (6,3)
---           No intersection because ROWNUM values differ
+-- Each side produces (1,1), (2,2), (3,3), so the intersection has 3 rows
 SELECT ROWNUM as rn, id FROM (SELECT 1 as id FROM dual UNION ALL SELECT 2 FROM dual UNION ALL SELECT 3 FROM dual)
 INTERSECT
 SELECT ROWNUM as rn, id FROM (SELECT 1 as id FROM dual UNION ALL SELECT 2 FROM dual UNION ALL SELECT 3 FROM dual)
 ORDER BY rn;
 
 -- EXCEPT with ROWNUM
--- Oracle: Left (1,1),(2,2),(3,3) EXCEPT Right (1,2) = (1,1),(2,2),(3,3) (no match on rn)
--- IvorySQL: Left (1,1),(2,2),(3,3) EXCEPT Right (4,2) = (1,1),(2,2),(3,3)
+-- Left (1,1),(2,2),(3,3) EXCEPT Right (1,2) = (1,1),(2,2),(3,3) (no match on rn)
 SELECT ROWNUM as rn, id FROM (SELECT 1 as id FROM dual UNION ALL SELECT 2 FROM dual UNION ALL SELECT 3 FROM dual)
 EXCEPT
 SELECT ROWNUM as rn, id FROM (SELECT 2 as id FROM dual)
@@ -747,9 +742,9 @@ SELECT COUNT(*), COUNT(rownum) FROM agg_test;
 SELECT SUM(rownum * 2), SUM(rownum) * 2 FROM agg_test;
 
 -- Aggregate with ROWNUM and GROUP BY
-SELECT val / 20 as grp, MIN(rownum), MAX(rownum)
+SELECT trunc(val / 20) as grp, MIN(rownum), MAX(rownum)
 FROM agg_test
-GROUP BY val / 20
+GROUP BY trunc(val / 20)
 ORDER BY grp;
 
 DROP TABLE agg_test;

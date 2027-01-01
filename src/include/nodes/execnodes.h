@@ -1574,7 +1574,6 @@ struct AppendState
 	Bitmapset  *as_valid_subplans;
 	Bitmapset  *as_valid_asyncplans;	/* valid asynchronous plans indexes */
 	bool		(*choose_next_subplan) (AppendState *);
-	bool		as_is_union;	/* true if UNION, reset ROWNUM on branch switch */
 };
 
 /* ----------------
@@ -1604,7 +1603,6 @@ typedef struct MergeAppendState
 	bool		ms_initialized; /* are subplans started? */
 	struct PartitionPruneState *ms_prune_state;
 	Bitmapset  *ms_valid_subplans;
-	bool		ms_is_union;	/* true if UNION, reset ROWNUM per branch */
 } MergeAppendState;
 
 /* ----------------
@@ -2073,6 +2071,7 @@ typedef struct CteScanState
 	/* The remaining fields are only valid in the "leader" CteScanState */
 	Tuplestorestate *cte_table; /* rows already read from the CTE query */
 	bool		eof_cte;		/* reached end of CTE query? */
+	int64		cte_rownum;		/* the CTE query's Oracle ROWNUM counter */
 } CteScanState;
 
 /* ----------------
@@ -2168,6 +2167,10 @@ typedef struct JoinState
 	bool		single_match;	/* True if we should skip to next outer tuple
 								 * after finding one inner match */
 	ExprState  *joinqual;		/* JOIN quals (in addition to ps.qual) */
+
+	/* Oracle ROWNUM support, see ExecJoinRownum() */
+	ExecProcNodeMtd js_ExecJoin;	/* function that does the join */
+	int64		js_rownum;		/* es_rownum before the current row */
 } JoinState;
 
 /* ----------------

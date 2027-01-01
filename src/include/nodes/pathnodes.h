@@ -2286,7 +2286,6 @@ typedef struct AppendPath
 	int			first_partial_path;
 	Cardinality limit_tuples;	/* hard limit on output tuples, or -1 */
 	List	   *child_append_relid_sets;
-	bool		is_union;		/* true if from UNION/UNION ALL operation */
 } AppendPath;
 
 #define IS_DUMMY_APPEND(p) \
@@ -2312,7 +2311,6 @@ typedef struct MergeAppendPath
 	List	   *subpaths;		/* list of component Paths */
 	Cardinality limit_tuples;	/* hard limit on output tuples, or -1 */
 	List	   *child_append_relid_sets;
-	bool		is_union;		/* true if from UNION/UNION ALL operation */
 } MergeAppendPath;
 
 /*

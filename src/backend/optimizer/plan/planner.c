@@ -7060,6 +7060,20 @@ make_window_input_target(PlannerInfo *root,
 									   PVC_INCLUDE_PLACEHOLDERS);
 	add_new_columns_to_pathtarget(input_target, flattenable_vars);
 
+	/*
+	 * ROWNUM is assigned before the window functions are computed, in the order
+	 * in which the rows are found.  With aggregates, it can only be in an
+	 * argument of them or in a GROUP BY item.
+	 */
+	if (!root->parse->hasAggs && root->parse->groupClause == NIL &&
+		contain_rownum_expr((Node *) flattenable_cols))
+	{
+		RownumExpr *rownum = makeNode(RownumExpr);
+
+		rownum->location = -1;
+		add_new_column_to_pathtarget(input_target, (Expr *) rownum);
+	}
+
 	/* clean up cruft */
 	list_free(flattenable_vars);
 	list_free(flattenable_cols);

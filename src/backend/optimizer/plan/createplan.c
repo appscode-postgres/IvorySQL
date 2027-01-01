@@ -79,7 +79,6 @@ static Plan *create_scan_plan(PlannerInfo *root, Path *best_path,
 							  int flags);
 static List *build_path_tlist(PlannerInfo *root, Path *path);
 static bool use_physical_tlist(PlannerInfo *root, Path *path, int flags);
-static bool contain_rownum_expr(Node *node);
 static int count_rownum_exprs(Node *node);
 static List *collect_rownum_exprs(List *tlist);
 static bool aggref_args_contain_rownum(List *tlist);
@@ -1285,7 +1284,6 @@ create_append_plan(PlannerInfo *root, AppendPath *best_path, int flags)
 	plan->plan.righttree = NULL;
 	plan->apprelids = rel->relids;
 	plan->child_append_relid_sets = best_path->child_append_relid_sets;
-	plan->is_union = best_path->is_union;
 
 	if (pathkeys != NIL)
 	{
@@ -1627,7 +1625,6 @@ create_merge_append_plan(PlannerInfo *root, MergeAppendPath *best_path,
 	}
 
 	node->mergeplans = subplans;
-	node->is_union = best_path->is_union;
 
 	/*
 	 * If prepare_sort_from_pathkeys added sort columns, but we were told to
@@ -3823,6 +3820,15 @@ create_subqueryscan_plan(PlannerInfo *root, SubqueryScanPath *best_path,
 								  subplan);
 
 	copy_generic_path_info(&scan_plan->scan.plan, &best_path->path);
+
+	/*
+	 * The SubqueryScan node provides the ROWNUM counter of the subquery, so it
+	 * can't be omitted if the subquery uses ROWNUM.
+	 */
+	if (contain_rownum_expr((Node *) rel->subroot->parse->targetList) ||
+		contain_rownum_expr((Node *) rel->subroot->parse->jointree) ||
+		contain_rownum_expr(rel->subroot->parse->havingQual))
+		scan_plan->scanstatus = SUBQUERY_SCAN_NONTRIVIAL;
 
 	return scan_plan;
 }
@@ -7508,31 +7514,6 @@ is_projection_capable_path(Path *path)
 			break;
 	}
 	return true;
-}
-
-/*
- * contain_rownum_expr
- *		Check whether a node tree contains any ROWNUM expressions.
- *
- * This is used to detect when we need special handling for Oracle ROWNUM
- * pseudocolumn in combination with Sort nodes.
- */
-static bool
-contain_rownum_expr_walker(Node *node, void *context)
-{
-	if (node == NULL)
-		return false;
-
-	if (IsA(node, RownumExpr))
-		return true;
-
-	return expression_tree_walker(node, contain_rownum_expr_walker, context);
-}
-
-static bool
-contain_rownum_expr(Node *node)
-{
-	return contain_rownum_expr_walker(node, NULL);
 }
 
 /*

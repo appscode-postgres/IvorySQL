@@ -373,6 +373,33 @@ contain_subplans_walker(Node *node, void *context)
 
 
 /*****************************************************************************
+ *		Check clauses for ROWNUM
+ *****************************************************************************/
+
+/*
+ * contain_rownum_expr
+ *	  Check whether a node tree contains any ROWNUM expressions of the current
+ *	  query level, but not inside of subqueries.
+ */
+static bool
+contain_rownum_expr_walker(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+
+	if (IsA(node, RownumExpr))
+		return true;
+
+	return expression_tree_walker(node, contain_rownum_expr_walker, context);
+}
+
+bool
+contain_rownum_expr(Node *node)
+{
+	return contain_rownum_expr_walker(node, NULL);
+}
+
+/*****************************************************************************
  *		Check clauses for mutable functions
  *****************************************************************************/
 
@@ -902,6 +929,17 @@ max_parallel_hazard_walker(Node *node, max_parallel_hazard_context *context)
 	}
 
 	else if (IsA(node, NextValueExpr))
+	{
+		if (max_parallel_hazard_test(PROPARALLEL_UNSAFE, context))
+			return true;
+	}
+
+	/*
+	 * Each process would count the rows it has seen.  It doesn't help to
+	 * restrict ROWNUM to the leader, because the rows are counted by the nodes
+	 * that scan or join the tables.
+	 */
+	else if (IsA(node, RownumExpr))
 	{
 		if (max_parallel_hazard_test(PROPARALLEL_UNSAFE, context))
 			return true;

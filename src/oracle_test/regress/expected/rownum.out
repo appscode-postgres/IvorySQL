@@ -562,17 +562,11 @@ SELECT * FROM (
 ) sub WHERE rn <= 4;
  rn | id |  name   | value |  dept_name  
 ----+----+---------+-------+-------------
-  3 |  4 | David   |   300 | Sales
-  3 |  9 | Iris    |   275 | Engineering
-  3 |  5 | Eve     |   250 | Marketing
-  3 |  7 | Grace   |   225 | Sales
-  3 |  2 | Bob     |   200 | Marketing
-  3 | 10 | Jack    |   190 | Sales
-  3 |  6 | Frank   |   175 | Engineering
+  1 |  9 | Iris    |   275 | Engineering
+  4 | 10 | Jack    |   190 | Sales
+  2 |  6 | Frank   |   175 | Engineering
   3 |  3 | Charlie |   150 | Engineering
-  3 |  8 | Henry   |   125 | Marketing
-  3 |  1 | Alice   |   100 | Sales
-(10 rows)
+(4 rows)
 
 -- Test that ROWNUM is materialized (not re-evaluated in outer query)
 -- This tests the materialization fix
@@ -704,9 +698,9 @@ GROUP BY id
 ORDER BY id;
  id | join_count 
 ----+------------
-  1 |          0
-  2 |          0
-  3 |          0
+  1 |          1
+  2 |          1
+  3 |          1
 (3 rows)
 
 --
@@ -856,11 +850,11 @@ FROM (
 WHERE ROWNUM <= 5;
  rn | dept_id 
 ----+---------
-  5 |       2
-  2 |       3
+  4 |       2
+  5 |       3
   3 |       3
-  4 |       1
   1 |       2
+  2 |       1
 (5 rows)
 
 -- Test ROWNUM with SetOp (non-projection-capable)
@@ -1038,25 +1032,23 @@ DROP TABLE test1;
 DROP TABLE test2;
 --
 -- INTERSECT and EXCEPT with ROWNUM
--- NOTE: Oracle resets ROWNUM for each side of INTERSECT/EXCEPT independently.
--- Current IvorySQL implementation shares ROWNUM counter across both sides,
--- which produces different results than Oracle.
+-- Each side of INTERSECT/EXCEPT has a ROWNUM of its own.
 --
 -- INTERSECT with ROWNUM
--- Oracle: Each side produces (1,1), (2,2), (3,3) independently, intersection = 3 rows
--- IvorySQL: Left side produces (1,1), (2,2), (3,3), right side produces (4,1), (5,2), (6,3)
---           No intersection because ROWNUM values differ
+-- Each side produces (1,1), (2,2), (3,3), so the intersection has 3 rows
 SELECT ROWNUM as rn, id FROM (SELECT 1 as id FROM dual UNION ALL SELECT 2 FROM dual UNION ALL SELECT 3 FROM dual)
 INTERSECT
 SELECT ROWNUM as rn, id FROM (SELECT 1 as id FROM dual UNION ALL SELECT 2 FROM dual UNION ALL SELECT 3 FROM dual)
 ORDER BY rn;
  rn | id 
 ----+----
-(0 rows)
+  1 |  1
+  2 |  2
+  3 |  3
+(3 rows)
 
 -- EXCEPT with ROWNUM
--- Oracle: Left (1,1),(2,2),(3,3) EXCEPT Right (1,2) = (1,1),(2,2),(3,3) (no match on rn)
--- IvorySQL: Left (1,1),(2,2),(3,3) EXCEPT Right (4,2) = (1,1),(2,2),(3,3)
+-- Left (1,1),(2,2),(3,3) EXCEPT Right (1,2) = (1,1),(2,2),(3,3) (no match on rn)
 SELECT ROWNUM as rn, id FROM (SELECT 1 as id FROM dual UNION ALL SELECT 2 FROM dual UNION ALL SELECT 3 FROM dual)
 EXCEPT
 SELECT ROWNUM as rn, id FROM (SELECT 2 as id FROM dual)
@@ -1085,11 +1077,11 @@ ORDER BY t.id, sub.rn;
  outer_id | rn 
 ----------+----
         1 |  1
+        2 |  1
         2 |  2
-        2 |  3
-        3 |  4
-        3 |  5
-        3 |  6
+        3 |  1
+        3 |  2
+        3 |  3
 (6 rows)
 
 DROP TABLE lat_test;
@@ -1257,9 +1249,9 @@ INSERT INTO agg_test VALUES (1, 10), (2, 20), (3, 30), (4, 40), (5, 50), (6, 60)
 -- MIN/MAX/SUM/AVG with ROWNUM
 -- For 6 rows: MIN=1, MAX=6, SUM=21, AVG=3.5
 SELECT MIN(rownum), MAX(rownum), SUM(rownum), AVG(rownum) FROM agg_test;
- min | max | sum |        avg         
------+-----+-----+--------------------
-   1 |   6 |  21 | 3.5000000000000000
+ min | max | sum | avg 
+-----+-----+-----+-----
+   1 |   6 |  21 | 3.5
 (1 row)
 
 -- COUNT with ROWNUM
@@ -1277,16 +1269,16 @@ SELECT SUM(rownum * 2), SUM(rownum) * 2 FROM agg_test;
 (1 row)
 
 -- Aggregate with ROWNUM and GROUP BY
-SELECT val / 20 as grp, MIN(rownum), MAX(rownum)
+SELECT trunc(val / 20) as grp, MIN(rownum), MAX(rownum)
 FROM agg_test
-GROUP BY val / 20
+GROUP BY trunc(val / 20)
 ORDER BY grp;
  grp | min | max 
 -----+-----+-----
-   0 |   1 |   1
-   1 |   2 |   3
-   2 |   4 |   5
-   3 |   6 |   6
+ 0   |   1 |   1
+ 1   |   2 |   3
+ 2   |   4 |   5
+ 3   |   6 |   6
 (4 rows)
 
 DROP TABLE agg_test;
@@ -1330,9 +1322,9 @@ SELECT AVG(max_rn) FROM (
     FROM agg_nest_test
     GROUP BY val/30.0
 ) sub;
-        avg         
---------------------
- 3.5000000000000000
+ avg 
+-----
+ 3.5
 (1 row)
 
 DROP TABLE agg_nest_test;
@@ -1367,11 +1359,11 @@ SELECT a, COUNT(*), SUM(rownum) FROM agg_order_test GROUP BY a ORDER BY a;
 -- Test 3: Multiple aggregates with ROWNUM in various positions
 SELECT a, MIN(rownum), MAX(rownum), AVG(rownum), SUM(rownum), COUNT(*)
 FROM agg_order_test GROUP BY a ORDER BY a;
- a | min | max |        avg         | sum | count 
----+-----+-----+--------------------+-----+-------
- 1 |   1 |   2 | 1.5000000000000000 |   3 |     2
- 2 |   3 |   4 | 3.5000000000000000 |   7 |     2
- 3 |   5 |   5 | 5.0000000000000000 |   5 |     1
+ a | min | max | avg | sum | count 
+---+-----+-----+-----+-----+-------
+ 1 |   1 |   2 | 1.5 |   3 |     2
+ 2 |   3 |   4 | 3.5 |   7 |     2
+ 3 |   5 |   5 | 5   |   5 |     1
 (3 rows)
 
 -- Test 4: ORDER BY aggregate result
@@ -1447,10 +1439,10 @@ FROM (
 ) sub
 GROUP BY a
 ORDER BY a;
- a |        avg         | sum | count 
----+--------------------+-----+-------
- 1 | 2.5000000000000000 |   4 |     2
- 2 | 5.0000000000000000 |   9 |     2
+ a | avg | sum | count 
+---+-----+-----+-------
+ 1 | 2.5 |   4 |     2
+ 2 | 5   |   9 |     2
 (2 rows)
 
 -- Test 4: Nested aggregation with ROWNUM in arithmetic expression
