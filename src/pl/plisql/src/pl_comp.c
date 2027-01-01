@@ -2109,8 +2109,12 @@ resolve_column_ref(ParseState *pstate, PLiSQL_expr * expr,
 										PLISQL_PARAM_SQL_VALUE);
 			if (nnames == nnames_field)
 			{
-				/* colname could be a field in this record */
-				PLiSQL_rec *rec = (PLiSQL_rec *) estate->datums[nse->itemno];
+				/*
+				 * colname could be a field in this record.  The list of
+				 * fields that this function knows is in its own datums, the
+				 * record in the estate may be that of an enclosing scope.
+				 */
+				PLiSQL_rec *rec = (PLiSQL_rec *) expr->func->datums[nse->itemno];
 				int			i;
 
 				/* search for a datum referencing this field */
@@ -2166,7 +2170,7 @@ resolve_column_ref(ParseState *pstate, PLiSQL_expr * expr,
 				 * up (which would surface as a generic "invalid
 				 * identifier" even though the type is fully known).
 				 */
-				PLiSQL_rec *rec = (PLiSQL_rec *) estate->datums[nse->itemno];
+				PLiSQL_rec *rec = (PLiSQL_rec *) expr->func->datums[nse->itemno];
 				int			i;
 
 				i = rec->firstfield;
@@ -3176,6 +3180,20 @@ plisql_parse_cwordrowtype(List *idents)
 }
 
 /*
+ * The package to whose state a variable declared at this point belongs.  That
+ * is none for the parameters and variables of a routine of a package: each
+ * activation of the routine has its own.
+ */
+static Oid
+current_state_package(void)
+{
+	if (plisql_compile_packageitem != NULL &&
+		plisql_curr_compile == &plisql_compile_packageitem->source)
+		return plisql_curr_compile->fn_oid;
+	return InvalidOid;
+}
+
+/*
  * plisql_build_variable - build a datum-array entry of a given
  * datatype
  *
@@ -3208,7 +3226,7 @@ plisql_build_variable(const char *refname, int lineno, PLiSQL_type * dtype,
 				var->value = 0;
 				var->isnull = true;
 				var->freeval = false;
-				var->pkgoid = (plisql_compile_packageitem == NULL ? InvalidOid : plisql_compile_packageitem->source.fn_oid);
+				var->pkgoid = current_state_package();
 
 				plisql_adddatum((PLiSQL_datum *) var);
 				if (add2namespace)
@@ -3268,7 +3286,7 @@ plisql_build_record(const char *refname, int lineno,
 	if (add2namespace)
 		plisql_ns_additem(PLISQL_NSTYPE_REC, rec->dno, rec->refname);
 
-	rec->pkgoid = (plisql_compile_packageitem == NULL ? InvalidOid : plisql_compile_packageitem->source.fn_oid);
+	rec->pkgoid = current_state_package();
 
 	/*
 	 * there, if we compile package, and build a rec like table%rowtype
@@ -3389,7 +3407,7 @@ plisql_build_recfield(PLiSQL_rec * rec, const char *fldname)
 	recfield->fieldname = pstrdup(fldname);
 	recfield->recparentno = rec->dno;
 	recfield->rectupledescid = INVALID_TUPLEDESC_IDENTIFIER;
-	recfield->pkgoid = (plisql_compile_packageitem == NULL ? InvalidOid : plisql_compile_packageitem->source.fn_oid);
+	recfield->pkgoid = rec->pkgoid;
 
 	plisql_adddatum((PLiSQL_datum *) recfield);
 
@@ -3896,7 +3914,9 @@ plisql_finish_datums(PLiSQL_function * function)
 	/*
 	 * A subprogram has only the datums that exist so far.  Its parent will
 	 * add more, and may link new RECFIELDs into the records that both use, so
-	 * give the subprogram its own copy of the head of that list.
+	 * give the subprogram its own copy of the head of that list.  (For a
+	 * record that is part of a package's state only that list is ever used,
+	 * see get_package_datum_bydno().)
 	 */
 	if (cur_compile_func_level > 0)
 	{
@@ -3904,7 +3924,7 @@ plisql_finish_datums(PLiSQL_function * function)
 		{
 			PLiSQL_datum *datum = function->datums[i];
 
-			if (datum->dtype == PLISQL_DTYPE_REC && !OidIsValid(datum->pkgoid))
+			if (datum->dtype == PLISQL_DTYPE_REC)
 			{
 				PLiSQL_rec *rec = palloc_object(PLiSQL_rec);
 
@@ -3914,8 +3934,11 @@ plisql_finish_datums(PLiSQL_function * function)
 		}
 	}
 
-	/* Always recalculate copiable_size to account for new datums being added */
-	for (i = 0; i < function->ndatums; i++)
+	/*
+	 * Always recalculate copiable_size to account for new datums being added.
+	 * Those of the enclosing scopes are shared rather than copied.
+	 */
+	for (i = function->outer_ndatums; i < function->ndatums; i++)
 	{
 		/* This must agree with copy_plisql_datums on what is copiable */
 		switch (function->datums[i]->dtype)
@@ -3957,6 +3980,15 @@ plisql_datum_belongs_to_subproc(int datum_idx)
 		 * Also skip if lastoutvardno is 0 (not yet set).
 		 */
 		if (subproc->function == NULL || subproc->lastoutvardno == 0)
+			continue;
+
+		/*
+		 * Skip those of the enclosing scopes.  When a polymorphic subprogram
+		 * is compiled for a call, the numbers of its datums can be the same as
+		 * those of a subprogram that follows it.
+		 */
+		if (!plisql_is_package_body(plisql_curr_compile) &&
+			subproc->function->outer != plisql_curr_compile)
 			continue;
 
 		/*

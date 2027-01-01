@@ -297,6 +297,10 @@ static void coerce_function_result_tuple(PLiSQL_execstate * estate,
 										 TupleDesc tupdesc);
 static void plisql_exec_error_callback(void *arg);
 static void plisql_execsql_error_callback(void *arg);
+static PLiSQL_execstate *plisql_datum_owner(PLiSQL_execstate * estate,
+										   PLiSQL_datum * datum);
+static MemoryContext plisql_datum_context(PLiSQL_execstate * estate,
+										  PLiSQL_datum * datum);
 static void copy_plisql_datums(PLiSQL_execstate * estate,
 							   PLiSQL_function * func);
 static void plisql_fulfill_promise(PLiSQL_execstate * estate,
@@ -447,6 +451,13 @@ static void plisql_param_eval_collection(ExprState *state, ExprEvalStep *op,
 static void plisql_param_eval_collection_flat_copy(ExprState *state, ExprEvalStep *op,
 												   ExprContext *econtext);
 static bool plisql_func_is_user_defined(Oid funcid, void *context);
+static void plisql_param_eval_copy(ExprState *state, ExprEvalStep *op,
+								   ExprContext *econtext);
+static bool plisql_datum_is_shared(PLiSQL_execstate * estate,
+								   PLiSQL_datum * datum);
+static bool plisql_param_may_change(PLiSQL_execstate * estate,
+									PLiSQL_expr * expr, ExprState *state,
+									PLiSQL_datum * datum);
 static bool plisql_expr_may_run_user_code(Node *node, void *context);
 static void plisql_param_eval_collection_flat(ExprState *state, ExprEvalStep *op,
 											  ExprContext *econtext);
@@ -567,23 +578,25 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 					 bool atomic)
 {
 	PLiSQL_execstate estate;
+	PLiSQL_execstate *outer_estate;
 	ErrorContextCallback plerrcontext;
 	int			i;
 	int			rc;
 
-	char		function_from;
 	bool		anonymous_have_outparam = false;
 
 	/* fcinfo must be non-NULL for executable calls */
 	Assert(fcinfo != NULL);
 
-	function_from = plisql_function_from(fcinfo);
+	/* This looks at func->cur_estate, which the next step changes */
+	outer_estate = plisql_find_outer_estate(func, fcinfo);
 
 	/*
 	 * Setup the execution state
 	 */
 	plisql_estate_setup(&estate, func, (ReturnSetInfo *) fcinfo->resultinfo,
 						simple_eval_estate, simple_eval_resowner);
+	estate.outer_estate = outer_estate;
 	estate.procedure_resowner = procedure_resowner;
 	estate.atomic = atomic;
 
@@ -600,17 +613,6 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 	 */
 	estate.err_text = gettext_noop("during initialization of execution state");
 	copy_plisql_datums(&estate, func);
-
-	/* The variables in the package are directly from func */
-	if (func->item != NULL)
-	{
-		for (i = 0; i < estate.ndatums; i++)
-			estate.datums[i] = func->datums[i];
-	}
-
-	if (function_from == FUNC_FROM_SUBPROCFUNC &&
-		func->item == NULL)
-		plisql_init_subprocfunc_globalvar(&estate, fcinfo);
 
 	/*
 	 * Store the actual call argument values into the appropriate variables
@@ -684,8 +686,7 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 								/* take ownership of R/W object */
 								assign_simple_var(&estate, var,
 												  TransferExpandedObject(var->value,
-																		 plisql_get_relevantContext(var->pkgoid,
-																									estate.datum_context)),
+																		 estate.datum_context),
 												  false,
 												  true);
 							}
@@ -701,8 +702,7 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 								/* flat array, so force to expanded form */
 								assign_simple_var(&estate, var,
 												  expand_array(var->value,
-															   plisql_get_relevantContext(var->pkgoid,
-																						  estate.datum_context),
+															   estate.datum_context,
 															   NULL),
 												  false,
 												  true);
@@ -747,11 +747,10 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 	estate.err_text = gettext_noop("during function entry");
 
 	/*
-	 * Initialize the magic variable FOUND to false. For subprocedures and
-	 * package routines, FOUND is inherited from the caller.
+	 * Initialize the magic variable FOUND to false.  A nested subprogram
+	 * starts with the value of the enclosing routine.
 	 */
-	if (function_from != FUNC_FROM_SUBPROCFUNC &&
-		function_from != FUNC_FROM_PACKAGE)
+	if (outer_estate == NULL)
 		exec_set_found(&estate, false);
 
 	/*
@@ -801,9 +800,6 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 				(errcode(ERRCODE_S_R_E_FUNCTION_EXECUTED_NO_RETURN_STATEMENT),
 				 errmsg("control reached end of function without RETURN")));
 	}
-
-	if (function_from == FUNC_FROM_SUBPROCFUNC)
-		plisql_assign_out_subprocfunc_globalvar(&estate, fcinfo);
 
 	/*
 	 * Anonymous block has out parameters
@@ -1669,8 +1665,38 @@ plisql_execsql_error_callback(void *arg)
 }
 
 
+/*
+ * Find the activation that a variable belongs to: that of the executing
+ * function or, for a variable of an enclosing routine, the one in the chain of
+ * outer activations.  This is not meaningful for the variables of a package.
+ */
+static PLiSQL_execstate *
+plisql_datum_owner(PLiSQL_execstate * estate, PLiSQL_datum * datum)
+{
+	while (datum->dno < estate->func->outer_ndatums &&
+		   estate->outer_estate != NULL)
+		estate = estate->outer_estate;
+	return estate;
+}
+
+/*
+ * The memory context for the value of a variable.  It has to live as long as
+ * the variable, which can be longer than the executing function.
+ */
+static MemoryContext
+plisql_datum_context(PLiSQL_execstate * estate, PLiSQL_datum * datum)
+{
+	if (OidIsValid(datum->pkgoid))
+		return plisql_get_relevantContext(datum->pkgoid,
+										  estate->datum_context);
+	return plisql_datum_owner(estate, datum)->datum_context;
+}
+
 /* ----------
  * Support function for initializing local execution variables
+ *
+ * Each activation has its own copy of what the function declares.  Variables
+ * of a package or an enclosing routine are shared.
  * ----------
  */
 static void
@@ -1678,6 +1704,7 @@ copy_plisql_datums(PLiSQL_execstate * estate,
 				   PLiSQL_function * func)
 {
 	int			ndatums = estate->ndatums;
+	int			nshared = func->outer_ndatums;
 	PLiSQL_datum **indatums;
 	PLiSQL_datum **outdatums;
 	char	   *workspace;
@@ -1686,6 +1713,45 @@ copy_plisql_datums(PLiSQL_execstate * estate,
 
 	/* Allocate local datum-pointer array */
 	estate->datums = palloc_array(PLiSQL_datum *, ndatums);
+
+	/* All variables of a package are its state */
+	if (plisql_is_package_body(func))
+	{
+		memcpy(estate->datums, func->datums, ndatums * sizeof(PLiSQL_datum *));
+		return;
+	}
+
+	/*
+	 * The datums of the enclosing scopes.  Some of these belong to other
+	 * routines of a package or an enclosing routine, but nothing in func
+	 * refers to those.
+	 */
+	if (estate->outer_estate != NULL)
+	{
+		Assert(nshared <= estate->outer_estate->ndatums);
+		memcpy(estate->datums, estate->outer_estate->datums,
+			   nshared * sizeof(PLiSQL_datum *));
+	}
+	else
+	{
+		for (i = 0; i < nshared; i++)
+		{
+			PLiSQL_datum *datum = func->datums[i];
+
+			if (datum->dtype == PLISQL_DTYPE_REC && OidIsValid(datum->pkgoid))
+				datum = get_package_datum_bydno(estate, datum->pkgoid, i);
+			estate->datums[i] = datum;
+		}
+	}
+
+	/* FOUND is declared by the outermost scope, but each routine has its own */
+	if (nshared > 0)
+	{
+		PLiSQL_var *found = palloc_object(PLiSQL_var);
+
+		memcpy(found, estate->datums[estate->found_varno], sizeof(PLiSQL_var));
+		estate->datums[estate->found_varno] = (PLiSQL_datum *) found;
+	}
 
 	/*
 	 * To reduce palloc overhead, we make a single palloc request for all the
@@ -1697,7 +1763,7 @@ copy_plisql_datums(PLiSQL_execstate * estate,
 	/* Fill datum-pointer array, copying datums into workspace as needed */
 	indatums = func->datums;
 	outdatums = estate->datums;
-	for (i = 0; i < ndatums; i++)
+	for (i = nshared; i < ndatums; i++)
 	{
 		PLiSQL_datum *indatum = indatums[i];
 		PLiSQL_datum *outdatum;
@@ -1717,10 +1783,8 @@ copy_plisql_datums(PLiSQL_execstate * estate,
 				 * would free an object the other still holds.  A local
 				 * collection variable starts each execution with no
 				 * representation and builds one on first assignment.
-				 * Package variables are shared by reference rather than
-				 * copied (see the func->item path in plisql_exec_function),
-				 * so their objects stay owned by the package context and do
-				 * not come through here.
+				 * Variables of a package or an enclosing routine are shared
+				 * by reference and do not come through here.
 				 */
 				((PLiSQL_var *) outdatum)->collection = NULL;
 				((PLiSQL_var *) outdatum)->collection_flat_valid = false;
@@ -1787,6 +1851,9 @@ plisql_fulfill_promise(PLiSQL_execstate * estate,
 
 	if (var->promise == PLISQL_PROMISE_NONE)
 		return;					/* nothing to do */
+
+	/* In a subprogram of a trigger, the trigger has the data */
+	estate = plisql_datum_owner(estate, (PLiSQL_datum *) var);
 
 	/*
 	 * This will typically be invoked in a short-lived context such as the
@@ -3176,8 +3243,8 @@ exec_stmt_coll_copy(PLiSQL_execstate * estate, PLiSQL_stmt_coll_copy * stmt)
 		elog(ERROR, "collection variable \"%s\" has no collection representation",
 			 src->refname);
 	coll = plisql_collection_copy(src->collection,
-								  plisql_get_relevantContext(target->pkgoid,
-															 estate->datum_context));
+								  plisql_datum_context(estate,
+													   (PLiSQL_datum *) target));
 
 	plisql_var_collection_assign(estate, target, coll);
 
@@ -4398,6 +4465,19 @@ exec_stmt_return(PLiSQL_execstate * estate, PLiSQL_stmt_return * stmt)
 				elog(ERROR, "unrecognized dtype: %d", retvar->dtype);
 		}
 
+		/*
+		 * A variable of an enclosing routine keeps its value, so a R/W
+		 * pointer to that must not get out.
+		 */
+		if (!OidIsValid(retvar->pkgoid) &&
+			retvar->dno < estate->func->outer_ndatums &&
+			(retvar->dtype == PLISQL_DTYPE_REC ||
+			 (retvar->dtype == PLISQL_DTYPE_VAR &&
+			  ((PLiSQL_var *) retvar)->datatype->typlen == -1)))
+			estate->retval = MakeExpandedObjectReadOnly(estate->retval,
+														estate->retisnull,
+														-1);
+
 		return PLISQL_RC_RETURN;
 	}
 
@@ -5156,6 +5236,7 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	func->cur_estate = estate;
 
 	estate->func = func;
+	estate->outer_estate = NULL;
 	estate->trigdata = NULL;
 	estate->evtrigdata = NULL;
 
@@ -5581,8 +5662,8 @@ bulk_finish(PLiSQL_execstate * estate, PLiSQL_bulk * bulk)
 		PLiSQL_var *var = bulk->vars[i];
 
 		MemoryContextSetParent(bulk->colls[i]->ec_context,
-							   plisql_get_relevantContext(var->pkgoid,
-														  estate->datum_context));
+							   plisql_datum_context(estate,
+													(PLiSQL_datum *) var));
 		plisql_var_collection_assign(estate, var, bulk->colls[i]);
 	}
 }
@@ -6747,22 +6828,44 @@ exec_open_cursor_query(PLiSQL_execstate *estate, PLiSQL_expr *query,
 {
 	PLiSQL_function *func = query->func;
 	PLiSQL_execstate *saved_estate = func->cur_estate;
-	PLiSQL_execstate package_estate;
-	ParamListInfoData package_params;
-	bool		package_cursor = func != estate->func && func->item != NULL;
+	PLiSQL_execstate scope_estate;
+	ParamListInfoData scope_params;
+	bool		other_scope = func != estate->func;
 	Portal		portal;
 
-	if (package_cursor)
+	if (other_scope)
 	{
-		package_estate = *estate;
-		package_estate.func = func;
-		package_estate.datums = func->datums;
-		package_estate.ndatums = func->ndatums;
-		package_params = *estate->paramLI;
-		package_params.paramFetchArg = &package_estate;
-		package_params.numParams = package_estate.ndatums * 2;
-		package_estate.paramLI = &package_params;
-		estate = &package_estate;
+		PLiSQL_execstate *owner = estate->outer_estate;
+
+		while (owner != NULL && owner->func != func)
+			owner = owner->outer_estate;
+
+		scope_estate = *estate;
+		scope_estate.func = func;
+		if (owner != NULL)
+		{
+			/* a cursor of an enclosing routine */
+			scope_estate.outer_estate = owner->outer_estate;
+			scope_estate.datums = owner->datums;
+			scope_estate.ndatums = owner->ndatums;
+			scope_estate.datum_context = owner->datum_context;
+			scope_estate.trigdata = owner->trigdata;
+			scope_estate.evtrigdata = owner->evtrigdata;
+		}
+		else
+		{
+			/* a cursor of a package */
+			if (!plisql_is_package_body(func))
+				elog(ERROR, "could not find the scope of a cursor");
+			scope_estate.outer_estate = NULL;
+			scope_estate.datums = func->datums;
+			scope_estate.ndatums = func->ndatums;
+		}
+		scope_params = *estate->paramLI;
+		scope_params.paramFetchArg = &scope_estate;
+		scope_params.numParams = scope_estate.ndatums * 2;
+		scope_estate.paramLI = &scope_params;
+		estate = &scope_estate;
 		func->cur_estate = estate;
 	}
 
@@ -6779,7 +6882,7 @@ exec_open_cursor_query(PLiSQL_execstate *estate, PLiSQL_expr *query,
 	}
 	PG_FINALLY();
 	{
-		if (package_cursor)
+		if (other_scope)
 			func->cur_estate = saved_estate;
 	}
 	PG_END_TRY();
@@ -7219,7 +7322,7 @@ exec_assign_value(PLiSQL_execstate * estate,
 					{
 						MemoryContext mc;
 
-						mc = plisql_get_relevantContext(var->pkgoid, estate->datum_context);
+						mc = plisql_datum_context(estate, target);
 
 						/* array and not already R/W, so apply expand_array */
 						newvalue = expand_array(newvalue,
@@ -7229,15 +7332,14 @@ exec_assign_value(PLiSQL_execstate * estate,
 					else
 					{
 						/* else transfer value if R/W, else just datumCopy */
-						MemoryContext oldcxt = NULL;
+						MemoryContext oldcxt;
 
-						if (OidIsValid(var->pkgoid))
-							oldcxt = MemoryContextSwitchTo(plisql_get_relevantContext(var->pkgoid, CurrentMemoryContext));
+						oldcxt = MemoryContextSwitchTo(plisql_datum_context(estate,
+																			target));
 						newvalue = datumTransfer(newvalue,
 												 false,
 												 var->datatype->typlen);
-						if (oldcxt != NULL)
-							MemoryContextSwitchTo(oldcxt);
+						MemoryContextSwitchTo(oldcxt);
 					}
 				}
 
@@ -7912,116 +8014,6 @@ plisql_exec_get_datum_type_info(PLiSQL_execstate * estate,
 			*collation = InvalidOid;
 			break;
 	}
-}
-
-/*
- * plisql_assign_in_global_var is similar to
- * exec_assign_value, we assign subproc global var
- * with its parents'var
- */
-void
-plisql_assign_in_global_var(PLiSQL_execstate * estate,
-							PLiSQL_execstate * parestate,
-							int dno)
-{
-	Oid			typeid;
-	int32		typetypmod;
-	Datum		value;
-	bool		isnull;
-
-	Assert(dno < estate->ndatums);
-	Assert(dno < parestate->ndatums);
-
-	/* the dtype must be consistent */
-	Assert(parestate->datums[dno]->dtype == estate->datums[dno]->dtype);
-
-	Assert(parestate->datums[dno]->dtype != PLISQL_DTYPE_PACKAGE_DATUM);
-	Assert(!OidIsValid(parestate->datums[dno]->pkgoid));
-
-	/* get original value */
-	exec_eval_datum(parestate, parestate->datums[dno],
-					&typeid, &typetypmod,
-					&value, &isnull);
-
-	/* Changing the row of a trigger is as restricted as in the parent. */
-	if (parestate->datums[dno]->dtype == PLISQL_DTYPE_REC)
-		((PLiSQL_rec *) estate->datums[dno])->trigrec =
-			((PLiSQL_rec *) parestate->datums[dno])->trigrec;
-
-	/*
-	 * If it's a read/write expanded datum, convert reference to read-only.
-	 * (There's little point in trying to optimize read/write parameters,
-	 * given the cases in which this function is used.)
-	 */
-	if (parestate->datums[dno]->dtype == PLISQL_DTYPE_VAR)
-		value = MakeExpandedObjectReadOnly(value,
-										   isnull,
-										   ((PLiSQL_var *) parestate->datums[dno])->datatype->typlen);
-	else if (parestate->datums[dno]->dtype == PLISQL_DTYPE_REC)
-		value = MakeExpandedObjectReadOnly(value,
-										   isnull,
-										   -1);
-
-	exec_assign_value(estate, estate->datums[dno],
-					  value, isnull, typeid, typetypmod);
-}
-
-/*
- * assign value from estate to parestate
- */
-void
-plisql_assign_out_global_var(PLiSQL_execstate * estate,
-							 PLiSQL_execstate * parestate,
-							 int dno, int spi_level)
-{
-	Oid			typeid;
-	int32		typetypmod;
-	Datum		value;
-	bool		isnull;
-	MemoryContext oldctx;
-
-	Assert(dno < estate->ndatums);
-	Assert(dno < parestate->ndatums);
-
-	/* the dtype must be consistent */
-	Assert(parestate->datums[dno]->dtype == estate->datums[dno]->dtype);
-	Assert(parestate->datums[dno]->dtype != PLISQL_DTYPE_PACKAGE_DATUM);
-	Assert(!OidIsValid(parestate->datums[dno]->pkgoid));
-
-	/* get original value */
-	exec_eval_datum(estate, estate->datums[dno],
-					&typeid, &typetypmod,
-					&value, &isnull);
-
-	/*
-	 * If it's a read/write expanded datum, convert reference to read-only.
-	 * (There's little point in trying to optimize read/write parameters,
-	 * given the cases in which this function is used.)
-	 */
-	if (estate->datums[dno]->dtype == PLISQL_DTYPE_VAR)
-		value = MakeExpandedObjectReadOnly(value,
-										   isnull,
-										   ((PLiSQL_var *) estate->datums[dno])->datatype->typlen);
-	else if (estate->datums[dno]->dtype == PLISQL_DTYPE_REC)
-		value = MakeExpandedObjectReadOnly(value,
-										   isnull,
-										   -1);
-
-	oldctx = MemoryContextSwitchTo(SPI_get_proccxt(spi_level));
-
-	PG_TRY();
-	{
-		exec_assign_value(parestate, parestate->datums[dno], value, isnull, typeid, typetypmod);
-	}
-	PG_CATCH();
-	{
-		MemoryContextSwitchTo(oldctx);
-		PG_RE_THROW();
-	}
-	PG_END_TRY();
-	MemoryContextSwitchTo(oldctx);
-
-	return;
 }
 
 /* ----------
@@ -8894,6 +8886,14 @@ plisql_param_fetch(ParamListInfo params,
 												prm->isnull,
 												-1);
 
+	/*
+	 * The arguments of a CALL are used until it is done, and what it calls
+	 * can change the variable.
+	 */
+	if (!speculative && !prm->isnull && !get_typbyval(prm->ptype) &&
+		plisql_datum_is_shared(estate, datum))
+		prm->value = datumCopy(prm->value, false, get_typlen(prm->ptype));
+
 	return prm;
 }
 
@@ -8973,34 +8973,17 @@ plisql_param_compile(ParamListInfo params, Param *param,
 		 * must never receive, so it is flattened on the way into the
 		 * expression.
 		 *
-		 * The flattened value belongs to the collection.  A package variable
-		 * can be changed by any routine of its package, and a variable of a
-		 * function with nested subprograms by a nested subprogram when it
-		 * returns.  For those, copy the value unless the expression cannot
-		 * run such code; only a simple expression is checked, any other is
-		 * assumed to be able to.  A simple expression is treated as able to
-		 * if it calls user-written code or any function that is not
-		 * immutable: some built-in functions (query_to_xml(), cursor_to_xml(),
-		 * table_to_xml()) run arbitrary SQL.  The user-code check comes
-		 * first, because it stops at package and nested-subprogram calls,
-		 * whose function OIDs are not pg_proc entries.
+		 * The flattened value belongs to the collection, and does not survive
+		 * a change of the variable.
 		 */
-		PLiSQL_var *var = (PLiSQL_var *) datum;
-		bool		can_change = OidIsValid(var->pkgoid) ||
-			estate->func->nsubprocfuncs > 0;
-		bool		is_simple = expr != NULL &&
-			expr->expr_simple_expr != NULL &&
-			state->expr == expr->expr_simple_expr;
-
-		if (can_change &&
-			(!is_simple ||
-			 plisql_expr_may_run_user_code((Node *) expr->expr_simple_expr,
-										   NULL) ||
-			 contain_mutable_functions((Node *) expr->expr_simple_expr)))
+		if (plisql_param_may_change(estate, expr, state, datum))
 			scratch.d.cparam.paramfunc = plisql_param_eval_collection_flat_copy;
 		else
 			scratch.d.cparam.paramfunc = plisql_param_eval_collection_flat;
 	}
+	else if (!get_typbyval(param->paramtype) &&
+			 plisql_param_may_change(estate, expr, state, datum))
+		scratch.d.cparam.paramfunc = plisql_param_eval_copy;
 	else if (datum->dtype == PLISQL_DTYPE_VAR &&
 		((PLiSQL_var *) datum)->cursor_attribute == PLISQL_CURSOR_ATTRIBUTE_NONE)
 	{
@@ -9262,10 +9245,70 @@ plisql_param_eval_collection_flat_copy(ExprState *state, ExprEvalStep *op,
 }
 
 /*
+ * plisql_param_eval_generic, then copy the result.
+ *
+ * plisql_param_compile() selects this if plisql_param_may_change(): the change
+ * of a variable frees its old value.  See above about the memory context.
+ */
+static void
+plisql_param_eval_copy(ExprState *state, ExprEvalStep *op,
+					   ExprContext *econtext)
+{
+	plisql_param_eval_generic(state, op, econtext);
+
+	if (!*op->resnull)
+		*op->resvalue = datumCopy(*op->resvalue, false,
+								  get_typlen(op->d.cparam.paramtype));
+}
+
+/*
+ * Can other routines change this variable?  Those of its package can, and those
+ * nested in the routine that declares it.
+ */
+static bool
+plisql_datum_is_shared(PLiSQL_execstate * estate, PLiSQL_datum * datum)
+{
+	int			dno = datum->dtype == PLISQL_DTYPE_RECFIELD ?
+		((PLiSQL_recfield *) datum)->recparentno : datum->dno;
+
+	return OidIsValid(datum->pkgoid) ||
+		dno < estate->func->outer_ndatums ||
+		estate->func->has_subprograms;
+}
+
+/*
+ * Can the variable that a Param refers to change while the expression still
+ * uses the value?
+ *
+ * For a shared variable that takes an expression that can run user-written
+ * code; only a simple expression is checked, any other is assumed to be able
+ * to.  A simple expression is treated as able to if it calls user-written code
+ * or any function that is not immutable: some built-in functions
+ * (query_to_xml(), cursor_to_xml(), table_to_xml()) run arbitrary SQL.  The
+ * user-code check comes first, because it stops at package and
+ * nested-subprogram calls, whose function OIDs are not pg_proc entries.
+ */
+static bool
+plisql_param_may_change(PLiSQL_execstate * estate, PLiSQL_expr * expr,
+						ExprState *state, PLiSQL_datum * datum)
+{
+	if (!plisql_datum_is_shared(estate, datum))
+		return false;
+
+	if (expr == NULL || expr->expr_simple_expr == NULL ||
+		state->expr != expr->expr_simple_expr)
+		return true;
+
+	return plisql_expr_may_run_user_code((Node *) expr->expr_simple_expr,
+										 NULL) ||
+		contain_mutable_functions((Node *) expr->expr_simple_expr);
+}
+
+/*
  * Can evaluating an expression run user-written code: a PL/iSQL package
  * routine or nested subprogram, a user-defined function or operator, or a
- * subquery?  Any of these can assign a package variable, and a nested
- * subprogram writes enclosing variables back when it returns.
+ * subquery?  Any of these can assign a variable of a package or of an
+ * enclosing routine.
  *
  * Objects created by initdb in Oracle mode have OIDs at or above
  * FirstNormalObjectId and count as user-defined here; that errs on the side
@@ -9493,40 +9536,12 @@ plisql_param_eval_var_ro(ExprState *state, ExprEvalStep *op,
 
 	/*
 	 * Inlined version of exec_eval_datum() ... and while we're at it, force
-	 * expanded datums to read-only.
-	 *
-	 * IMPORTANT (Bug #1124 fix): For varlena types that are NOT expanded
-	 * objects, we must make a copy of the value into the eval_mcontext,
-	 * rather than just returning a pointer to the variable's storage. This is
-	 * because nested function calls (a PL/iSQL feature) can happen during
-	 * expression evaluation, and when they return, they copy back their
-	 * global variables to the parent. This copy-back operation frees the
-	 * parent's old variable storage, which would leave us with a dangling
-	 * pointer if we had just returned var->value directly.
-	 *
-	 * For expanded objects (like composite types), we use
-	 * MakeExpandedObjectReadOnly which handles them properly.
-	 *
-	 * By copying to eval_mcontext here, we ensure the value survives for the
-	 * duration of the expression evaluation, even if the original variable
-	 * storage is freed and reallocated.
+	 * expanded datums to read-only.  If the expression can call something
+	 * that changes the variable, plisql_param_eval_copy is used instead.
 	 */
-	if (!var->isnull && var->datatype->typlen == -1 &&
-		!VARATT_IS_EXTERNAL_EXPANDED(DatumGetPointer(var->value)))
-	{
-		/* Non-expanded varlena type - make a copy in eval_mcontext */
-		MemoryContext oldcxt = MemoryContextSwitchTo(get_eval_mcontext(estate));
-
-		*op->resvalue = datumCopy(var->value, false, -1);
-		MemoryContextSwitchTo(oldcxt);
-	}
-	else
-	{
-		/* Expanded object, pass-by-value, or null - use standard handling */
-		*op->resvalue = MakeExpandedObjectReadOnly(var->value,
-												   var->isnull,
-												   -1);
-	}
+	*op->resvalue = MakeExpandedObjectReadOnly(var->value,
+											   var->isnull,
+											   -1);
 	*op->resnull = var->isnull;
 
 	assert_ordinary_param_datum(var, op);
@@ -10726,7 +10741,7 @@ instantiate_empty_record_variable(PLiSQL_execstate * estate, PLiSQL_rec * rec)
 													 true);
 			if (tupdesc != NULL)
 			{
-				mc = plisql_get_relevantContext(rec->pkgoid, estate->datum_context);
+				mc = plisql_datum_context(estate, (PLiSQL_datum *) rec);
 				rec->erh = make_expanded_record_from_tupdesc(tupdesc, mc);
 				ReleaseTupleDesc(tupdesc);
 				return;
@@ -10742,7 +10757,7 @@ instantiate_empty_record_variable(PLiSQL_execstate * estate, PLiSQL_rec * rec)
 	revalidate_rectypeid(rec);
 
 	/* OK, do it */
-	mc = plisql_get_relevantContext(rec->pkgoid, estate->datum_context);
+	mc = plisql_datum_context(estate, (PLiSQL_datum *) rec);
 	rec->erh = make_expanded_record_from_typeid(rec->rectypeid, -1,
 												mc);
 }
@@ -11344,7 +11359,8 @@ exec_check_rw_parameter(PLiSQL_expr * expr, int paramid)
 	 * only reference to that variable in the expression, then we can
 	 * unconditionally optimize using the "transfer" method.
 	 */
-	if (expr->target_is_local)
+	if (expr->target_is_local &&
+		expr->target_param >= expr->func->outer_ndatums)
 	{
 		count_param_references_context context;
 
@@ -11820,21 +11836,18 @@ assign_simple_var(PLiSQL_execstate * estate, PLiSQL_var * var,
 		/*
 		 * Do the detoasting in the eval_mcontext to avoid long-term leakage
 		 * of whatever memory toast fetching might leak.  Then we have to copy
-		 * the detoasted datum to the function's main context, which is a
-		 * pain, but there's little choice.
+		 * the detoasted datum to the variable's own context, which is a pain,
+		 * but there's little choice.
 		 */
-		if (OidIsValid(var->pkgoid))
-			oldcxt = MemoryContextSwitchTo(plisql_get_relevantContext(var->pkgoid,
-																	  get_eval_mcontext(estate)));
-		else
-			oldcxt = MemoryContextSwitchTo(get_eval_mcontext(estate));
+		oldcxt = MemoryContextSwitchTo(get_eval_mcontext(estate));
 		detoasted = PointerGetDatum(detoast_external_attr((varlena *) DatumGetPointer(newvalue)));
-		MemoryContextSwitchTo(oldcxt);
 		/* Now's a good time to not leak the input value if it's freeable */
 		if (freeable)
 			pfree(DatumGetPointer(newvalue));
 		/* Once we copy the value, it's definitely freeable */
+		MemoryContextSwitchTo(plisql_datum_context(estate, (PLiSQL_datum *) var));
 		newvalue = datumCopy(detoasted, false, -1);
+		MemoryContextSwitchTo(oldcxt);
 		freeable = true;
 		/* Can't clean up eval_mcontext here, but it'll happen before long */
 	}
@@ -11910,8 +11923,8 @@ plisql_var_collection_ensure(PLiSQL_execstate * estate, PLiSQL_var * var)
 	plisql_coll_meta_from_tbltype(var->datatype->tbltype, &meta);
 	plisql_var_collection_assign(estate, var,
 								 plisql_collection_new(&meta,
-													   plisql_get_relevantContext(var->pkgoid,
-																				  estate->datum_context)));
+													   plisql_datum_context(estate,
+																			(PLiSQL_datum *) var)));
 }
 
 /*
@@ -11957,8 +11970,7 @@ plisql_var_collection_flatten_sql(PLiSQL_execstate * estate, PLiSQL_var * var)
  * collection, which is a different value from an initialized empty one.
  *
  * Takes ownership of coll: it must already live under the right parent
- * context (estate->datum_context, or the package context when pkgoid is
- * valid), and the caller must not free it afterwards.
+ * context, plisql_datum_context(), and the caller must not free it afterwards.
  */
 static void
 plisql_var_collection_assign(PLiSQL_execstate * estate, PLiSQL_var * var,
@@ -12026,7 +12038,7 @@ plisql_var_collection_import(PLiSQL_execstate * estate, PLiSQL_var * var,
 
 	plisql_coll_meta_from_tbltype(var->datatype->tbltype, &meta);
 
-	parent = plisql_get_relevantContext(var->pkgoid, estate->datum_context);
+	parent = plisql_datum_context(estate, (PLiSQL_datum *) var);
 
 	oldcxt = MemoryContextSwitchTo(parent);
 	coll = plisql_collection_from_datum(value, false, &meta, parent);
@@ -12061,18 +12073,14 @@ plisql_var_collection_import(PLiSQL_execstate * estate, PLiSQL_var * var,
 static void
 assign_text_var(PLiSQL_execstate * estate, PLiSQL_var * var, const char *str)
 {
-	MemoryContext ctx = NULL;
+	MemoryContext oldcxt;
 
-	if (OidIsValid(var->pkgoid))
-	{
-		ctx = MemoryContextSwitchTo(plisql_get_relevantContext(var->pkgoid,
-															   CurrentMemoryContext));
-	}
+	oldcxt = MemoryContextSwitchTo(plisql_datum_context(estate,
+														(PLiSQL_datum *) var));
 
 	assign_simple_var(estate, var, CStringGetTextDatum(str), false, true);
 
-	if (ctx)
-		MemoryContextSwitchTo(ctx);
+	MemoryContextSwitchTo(oldcxt);
 }
 
 /*
@@ -12086,9 +12094,9 @@ assign_record_var(PLiSQL_execstate * estate, PLiSQL_rec * rec,
 
 	Assert(rec->dtype == PLISQL_DTYPE_REC);
 
-	ctx = plisql_get_relevantContext(rec->pkgoid, estate->datum_context);
+	ctx = plisql_datum_context(estate, (PLiSQL_datum *) rec);
 
-	/* Transfer new record object into datum_context */
+	/* Transfer new record object into the variable's context */
 	TransferExpandedRecord(erh, ctx);
 
 	/* Free the old value ... */

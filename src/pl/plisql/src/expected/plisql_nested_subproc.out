@@ -3837,7 +3837,7 @@ INFO:  subproc found
 --subproc change found variable
 --print out function not found
 --subproc found
---out function found
+--out function not found: each routine has its own FOUND
 do $$
 declare
   var1 integer;
@@ -3867,7 +3867,7 @@ begin
  end; $$ language plisql;
 INFO:  out function not found
 INFO:  subproc found
-INFO:  out function found
+INFO:  out function not found
 --ok
 --INFO:  var5=(27,"var3 var1 ")
 --INFO:  var1 = (29,"var3 var1  add1 add2"),

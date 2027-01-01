@@ -74,6 +74,7 @@ typedef struct PLiSQL_package
 	PLiSQL_package_status status;	 /* package status */
 	package_function source;		 /* package and its body source */
 	bool	 finish_compile_special; /* package special has been compile */
+	bool	 initializing;			 /* its initialization is running */
 } PLiSQL_package;
 
 
@@ -204,6 +205,7 @@ extern PLiSQL_datum *plisql_get_datum(PLiSQL_execstate *estste, PLiSQL_datum *pk
 extern MemoryContext plisql_get_relevantContext(Oid pkgoid, MemoryContext orig);
 extern PLiSQL_datum *get_package_datum_bydno(PLiSQL_execstate *estate,
 									Oid pkgoid, int dno);
+extern bool plisql_is_package_body(PLiSQL_function *func);
 extern bool is_package_global_var(PLiSQL_var *var);
 extern bool is_const_datum(PLiSQL_execstate *estate, PLiSQL_datum *datum);
 extern void plisql_expand_rec_field(PLiSQL_rec *rec);
