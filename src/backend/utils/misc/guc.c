@@ -30,6 +30,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "access/autonomous.h"
 #include "access/xact.h"
 #include "access/xlog.h"
 #include "catalog/objectaccess.h"
@@ -2091,8 +2092,10 @@ push_old_value(struct config_generic *gconf, GucAction action)
 	 * Push a new stack entry
 	 *
 	 * We keep all the stack entries in TopTransactionContext for simplicity.
+	 * But those of an autonomous transaction can outlive that.
 	 */
-	stack = (GucStack *) MemoryContextAllocZero(TopTransactionContext,
+	stack = (GucStack *) MemoryContextAllocZero(InAutonomousTransaction() ?
+												GUCMemoryContext : TopTransactionContext,
 												sizeof(GucStack));
 
 	stack->prev = gconf->stack;
@@ -2215,6 +2218,49 @@ KeepGUCValue(const char *name)
 		pfree(stack);
 	}
 	slist_delete(&guc_stack_list, &gconf->stack_link);
+}
+
+/*
+ * End the effect of SET LOCAL before the commit of an autonomous transaction
+ *
+ * To AtEOXact_GUC(), such a transaction looks like a subtransaction of the one
+ * that waits for it.  That's right for SET, whose value lasts unless the whole
+ * transaction is rolled back.  But SET LOCAL must not survive the commit.  So
+ * give it the state that stands for a temporary setting.
+ */
+void
+PreCommit_AutonomousGUC(int nestLevel)
+{
+	slist_iter	iter;
+
+	slist_foreach(iter, &guc_stack_list)
+	{
+		struct config_generic *gconf = slist_container(struct config_generic,
+													   stack_link, iter.cur);
+		GucStack   *stack = gconf->stack;
+
+		if (stack->nest_level < nestLevel)
+			continue;
+		if (stack->state == GUC_LOCAL)
+			stack->state = GUC_SAVE;
+		else if (stack->state == GUC_SET_LOCAL)
+		{
+			GucStack   *local = MemoryContextAllocZero(GUCMemoryContext,
+													   sizeof(GucStack));
+
+			/* Divide it into a SET, and a temporary setting on top of that. */
+			local->prev = stack;
+			local->nest_level = stack->nest_level;
+			local->state = GUC_SAVE;
+			local->source = PGC_S_SESSION;
+			local->scontext = stack->masked_scontext;
+			local->srole = stack->masked_srole;
+			local->prior = stack->masked;
+			memset(&stack->masked, 0, sizeof(stack->masked));
+			stack->state = GUC_SET;
+			gconf->stack = local;
+		}
+	}
 }
 
 /*

@@ -13,6 +13,7 @@
  */
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/genam.h"
 #include "access/htup_details.h"
 #include "access/relation.h"
@@ -7408,4 +7409,10 @@ bool
 AfterTriggerIsActive(void)
 {
 	return afterTriggers.firing_depth > 0;
+}
+
+void
+AtSuspend_Trigger(void)
+{
+	SET_ASIDE(afterTriggers);
 }

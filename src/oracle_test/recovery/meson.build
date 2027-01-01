@@ -62,6 +62,7 @@ tests += {
       't/052_checkpoint_segment_missing.pl',
       't/053_standby_login_event_trigger.pl',
       't/054_plisql_statement_rollback.pl',
+      't/055_plisql_autonomous.pl',
     ],
   },
 }

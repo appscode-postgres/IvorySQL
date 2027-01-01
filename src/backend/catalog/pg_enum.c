@@ -13,6 +13,7 @@
  */
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/genam.h"
 #include "access/htup_details.h"
 #include "access/table.h"
@@ -916,4 +917,11 @@ RestoreUncommittedEnums(void *space)
 							   HASH_ENTER, NULL);
 		} while (OidIsValid(*serialized));
 	}
+}
+
+void
+AtSuspend_Enum(void)
+{
+	SET_ASIDE(uncommitted_enum_types);
+	SET_ASIDE(uncommitted_enum_values);
 }

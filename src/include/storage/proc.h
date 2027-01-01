@@ -260,6 +260,14 @@ typedef struct PGPROC
 	TransactionId globalTempFrozenXid;
 	MultiXactId globalTempMinMulti;
 
+	/*
+	 * During an autonomous transaction, the other one waits for it, which
+	 * keeps its virtual transaction ID and its xmin in this struct.  See
+	 * autonomous.c.
+	 */
+	bool		hasSuspendedXact;
+	TransactionId suspendedXmin;	/* xmin never gets newer than this */
+
 	XidCacheStatus subxidStatus;	/* mirrored with
 									 * ProcGlobal->subxidStates[i] */
 	struct XidCache subxids;	/* cache for subtransaction XIDs */
@@ -491,6 +499,8 @@ typedef struct PROC_HDR
 	dlist_head bgworkerFreeProcs;
 	/* Head of list of walsender free PGPROC structures */
 	dlist_head	walsenderFreeProcs;
+	/* Head of list of free PGPROC structures for suspended transactions */
+	dlist_head	suspendedXactFreeProcs;
 
 	/* First pgproc waiting for group XID clear */
 	pg_atomic_uint32 procArrayGroupFirst;
@@ -544,6 +554,13 @@ extern PGDLLIMPORT PGPROC *PreparedXactProcs;
 
 #define FIRST_PREPARED_XACT_PROC_NUMBER	(MaxBackends + NUM_AUXILIARY_PROCS)
 
+/*
+ * PGPROCs that have the XIDs of transactions that wait for an autonomous one,
+ * after those of the prepared transactions.  The number must not depend on
+ * anything that a standby can have a smaller value of.
+ */
+#define NUM_SUSPENDED_XACT_PROCS	MaxBackends
+
 /* configurable options */
 extern PGDLLIMPORT int DeadlockTimeout;
 extern PGDLLIMPORT int StatementTimeout;
@@ -579,6 +596,9 @@ extern void ProcWakeup(PGPROC *proc, ProcWaitStatus waitStatus);
 extern void ProcLockWakeup(LockMethod lockMethodTable, LOCK *lock);
 extern void CheckDeadLockAlert(void);
 extern void LockErrorCleanup(void);
+
+extern PGPROC *AcquireSuspendedXactProc(int depth);
+extern void ReleaseSuspendedXactProc(int depth);
 extern void GetLockHoldersAndWaiters(LOCALLOCK *locallock,
 									 StringInfo lock_holders_sbuf,
 									 StringInfo lock_waiters_sbuf,

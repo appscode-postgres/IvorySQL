@@ -15,6 +15,7 @@
  */
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/htup_details.h"
 #include "access/printtup.h"
 #include "access/sysattr.h"
@@ -257,7 +258,7 @@ renewed_subid(SubTransactionId subid, int n, const SubTransactionId *oldids,
 		if (subid >= oldids[i])
 			return newids[i];
 	}
-	return TopSubTransactionId;
+	return GetTopSubTransactionId();
 }
 
 void
@@ -3601,4 +3602,30 @@ MemoryContext
 Ora_spi_saved_memorycontext(void)
 {
 	return _SPI_current->savedcxt;
+}
+
+/*
+ * The autonomous transaction gets a stack of its own.  Nobody can look at the
+ * connections of the suspended transaction by mistake, or pop them.
+ */
+void
+AtSuspend_SPI(void)
+{
+	SET_ASIDE(_SPI_stack);
+	SET_ASIDE(_SPI_current);
+	SET_ASIDE(_SPI_stack_depth);
+	SET_ASIDE(_SPI_connected);
+	_SPI_connected = -1;
+
+	SET_ASIDE(SPI_processed);
+	SET_ASIDE(SPI_tuptable);
+	SET_ASIDE(SPI_result);
+}
+
+void
+AtResume_SPI(void)
+{
+	Assert(_SPI_connected == -1);
+	if (_SPI_stack != NULL)
+		pfree(_SPI_stack);
 }

@@ -470,6 +470,7 @@ extern int	GetGUCNestLevel(void);
 extern bool GUCNestLevelHasChanges(int nestLevel);
 extern void KeepGUCValue(const char *name);
 extern void RestrictSearchPath(void);
+extern void PreCommit_AutonomousGUC(int nestLevel);
 extern void AtEOXact_GUC(bool isCommit, int nestLevel);
 extern void BeginReportingGUCOptions(void);
 extern void ReportChangedGUCOptions(void);

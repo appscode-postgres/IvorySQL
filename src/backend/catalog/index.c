@@ -23,6 +23,7 @@
 
 #include <unistd.h>
 
+#include "access/autonomous.h"
 #include "access/amapi.h"
 #include "access/attmap.h"
 #include "access/heapam.h"
@@ -4470,4 +4471,13 @@ RestoreReindexState(const void *reindexstate)
 
 	/* Note the worker has its own transaction nesting level */
 	reindexingNestLevel = GetCurrentTransactionNestLevel();
+}
+
+void
+AtSuspend_Index(void)
+{
+	SET_ASIDE(currentlyReindexedHeap);
+	SET_ASIDE(currentlyReindexedIndex);
+	SET_ASIDE(pendingReindexedIndexes);
+	SET_ASIDE(reindexingNestLevel);
 }

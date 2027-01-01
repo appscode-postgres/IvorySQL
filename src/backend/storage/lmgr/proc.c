@@ -155,13 +155,15 @@ ProcGlobalShmemRequest(void *arg)
 	 * Reserve all the PGPROC structures we'll need.  There are six separate
 	 * consumers: (1) normal backends, (2) autovacuum workers and special
 	 * workers, (3) background workers, (4) walsenders, (5) auxiliary
-	 * processes, and (6) prepared transactions.  (For largely-historical
+	 * processes, and (6) prepared transactions.  Besides, there are some for
+	 * transactions that wait for an autonomous one.  (For largely-historical
 	 * reasons, we combine autovacuum and special workers into one category
 	 * with a single freelist.)  Each PGPROC structure is dedicated to exactly
 	 * one of these purposes, and they do not move between groups.
 	 */
 	TotalProcs =
 		add_size(MaxBackends, add_size(NUM_AUXILIARY_PROCS, max_prepared_xacts));
+	TotalProcs = add_size(TotalProcs, NUM_SUSPENDED_XACT_PROCS);
 
 	size = 0;
 	size = add_size(size, mul_size(TotalProcs, sizeof(PGPROC)));
@@ -242,6 +244,7 @@ ProcGlobalShmemInit(void *arg)
 	dlist_init(&ProcGlobal->autovacFreeProcs);
 	dlist_init(&ProcGlobal->bgworkerFreeProcs);
 	dlist_init(&ProcGlobal->walsenderFreeProcs);
+	dlist_init(&ProcGlobal->suspendedXactFreeProcs);
 	ProcGlobal->startupBufferPinWaitBufId = -1;
 	ProcGlobal->walwriterProc = INVALID_PROC_NUMBER;
 	ProcGlobal->checkpointerProc = INVALID_PROC_NUMBER;
@@ -359,6 +362,12 @@ ProcGlobalShmemInit(void *arg)
 			/* PGPROC for walsender, add to walsenderFreeProcs list */
 			dlist_push_tail(&ProcGlobal->walsenderFreeProcs, &proc->freeProcsLink);
 			proc->procgloballist = &ProcGlobal->walsenderFreeProcs;
+		}
+		else if (i >= FIRST_PREPARED_XACT_PROC_NUMBER + max_prepared_xacts)
+		{
+			/* PGPROC for suspended transaction */
+			dlist_push_tail(&ProcGlobal->suspendedXactFreeProcs, &proc->freeProcsLink);
+			proc->procgloballist = &ProcGlobal->suspendedXactFreeProcs;
 		}
 
 		/* Initialize myProcLocks[] shared memory queues. */
@@ -481,6 +490,8 @@ InitProcess(void)
 	MyProc->xmin = InvalidTransactionId;
 	MyProc->globalTempFrozenXid = InvalidTransactionId;
 	MyProc->globalTempMinMulti = InvalidMultiXactId;
+	MyProc->hasSuspendedXact = false;
+	MyProc->suspendedXmin = InvalidTransactionId;
 	MyProc->pid = MyProcPid;
 	MyProc->vxid.procNumber = MyProcNumber;
 	MyProc->vxid.lxid = InvalidLocalTransactionId;
@@ -685,6 +696,8 @@ InitAuxiliaryProcess(void)
 	MyProc->xmin = InvalidTransactionId;
 	MyProc->globalTempFrozenXid = InvalidTransactionId;
 	MyProc->globalTempMinMulti = InvalidMultiXactId;
+	MyProc->hasSuspendedXact = false;
+	MyProc->suspendedXmin = InvalidTransactionId;
 	MyProc->vxid.procNumber = INVALID_PROC_NUMBER;
 	MyProc->vxid.lxid = InvalidLocalTransactionId;
 	MyProc->databaseId = InvalidOid;
@@ -923,6 +936,84 @@ RemoveProcFromArray(int code, Datum arg)
 {
 	Assert(MyProc != NULL);
 	ProcArrayRemove(MyProc, InvalidTransactionId);
+}
+
+/*
+ * PGPROCs for the XIDs of transactions that wait for an autonomous one
+ *
+ * The one for the first level stays ours, because most sessions that need it
+ * will need it again.
+ */
+#define MAX_SUSPENDED_DEPTH 32
+
+static PGPROC *mySuspendedXactProcs[MAX_SUSPENDED_DEPTH];
+
+static void
+release_suspended_xact_procs(int code, Datum arg)
+{
+	for (int depth = MAX_SUSPENDED_DEPTH; depth > 0; depth--)
+		ReleaseSuspendedXactProc(depth);
+}
+
+PGPROC *
+AcquireSuspendedXactProc(int depth)
+{
+	static bool registered = false;
+	PGPROC	   *proc = NULL;
+
+	if (depth < 1 || depth > MAX_SUSPENDED_DEPTH)
+		elog(ERROR, "unexpected depth of autonomous transactions: %d", depth);
+	if (mySuspendedXactProcs[depth - 1] != NULL)
+		return mySuspendedXactProcs[depth - 1];
+
+	if (!registered)
+	{
+		/* This runs before RemoveProcFromArray(). */
+		on_shmem_exit(release_suspended_xact_procs, 0);
+		registered = true;
+	}
+
+	SpinLockAcquire(&ProcGlobal->freeProcsLock);
+	if (!dlist_is_empty(&ProcGlobal->suspendedXactFreeProcs))
+		proc = dlist_container(PGPROC, freeProcsLink,
+							   dlist_pop_head_node(&ProcGlobal->suspendedXactFreeProcs));
+	SpinLockRelease(&ProcGlobal->freeProcsLock);
+	if (proc == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_CONFIGURATION_LIMIT_EXCEEDED),
+				 errmsg("too many autonomous transactions"),
+				 errhint("You might need to increase \"%s\".", "max_connections")));
+
+	/* The rest, which isn't used, was set to zero at server start. */
+	proc->xid = InvalidTransactionId;
+	proc->xmin = InvalidTransactionId;
+	proc->subxidStatus.count = 0;
+	proc->subxidStatus.overflowed = false;
+	proc->pid = 0;
+	proc->vxid.procNumber = INVALID_PROC_NUMBER;
+	proc->vxid.lxid = InvalidLocalTransactionId;
+	proc->databaseId = InvalidOid;
+	proc->roleId = InvalidOid;
+	proc->statusFlags = 0;
+	proc->delayChkptFlags = 0;
+
+	mySuspendedXactProcs[depth - 1] = proc;
+	ProcArrayAdd(proc);
+	return proc;
+}
+
+void
+ReleaseSuspendedXactProc(int depth)
+{
+	PGPROC	   *proc = mySuspendedXactProcs[depth - 1];
+
+	if (proc == NULL)
+		return;
+	ProcArrayRemove(proc, InvalidTransactionId);
+	mySuspendedXactProcs[depth - 1] = NULL;
+	SpinLockAcquire(&ProcGlobal->freeProcsLock);
+	dlist_push_head(&ProcGlobal->suspendedXactFreeProcs, &proc->freeProcsLink);
+	SpinLockRelease(&ProcGlobal->freeProcsLock);
 }
 
 /*

@@ -247,6 +247,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "access/autonomous.h"
 #include "access/genam.h"
 #include "access/commit_ts.h"
 #include "access/table.h"
@@ -6443,4 +6444,10 @@ get_transaction_apply_action(TransactionId xid, ParallelApplyWorkerInfo **winfo)
 	{
 		return TRANS_LEADER_APPLY;
 	}
+}
+
+void
+AtSuspend_LogicalRepWorkers(void)
+{
+	SET_ASIDE(on_commit_wakeup_workers_subids);
 }

@@ -107,6 +107,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "access/autonomous.h"
 #include "access/subtrans.h"
 #include "access/transam.h"
 #include "access/xact.h"
@@ -977,6 +978,10 @@ SnapshotResetXmin(void)
 	if (ActiveSnapshot != NULL)
 		return;
 
+	/* A suspended transaction still needs it. */
+	if (TransactionIdIsValid(MyProc->suspendedXmin))
+		return;
+
 	if (pairingheap_is_empty(&RegisteredSnapshots))
 	{
 		MyProc->xmin = TransactionXmin = InvalidTransactionId;
@@ -1137,7 +1142,7 @@ AtEOXact_Snapshot(bool isCommit, bool resetXmin)
 	if (resetXmin)
 		SnapshotResetXmin();
 
-	Assert(resetXmin || MyProc->xmin == 0);
+	Assert(resetXmin || MyProc->xmin == MyProc->suspendedXmin);
 }
 
 
@@ -2004,4 +2009,43 @@ static void
 ResOwnerReleaseSnapshot(Datum res)
 {
 	UnregisterSnapshotNoOwner((Snapshot) DatumGetPointer(res));
+}
+
+/*
+ * The snapshots in the static structs were made for the other transaction: for
+ * one, they don't have its XID in their list.  Don't let GetSnapshotData() reuse
+ * them.
+ */
+static void
+forget_static_snapshots(void)
+{
+	CurrentSnapshotData.snapXactCompletionCount = 0;
+	SecondarySnapshotData.snapXactCompletionCount = 0;
+	CatalogSnapshotData.snapXactCompletionCount = 0;
+}
+
+void
+AtSuspend_Snapshot(void)
+{
+	InvalidateCatalogSnapshot();
+
+	SET_ASIDE(CurrentSnapshot);
+	SET_ASIDE(SecondarySnapshot);
+	SET_ASIDE(ActiveSnapshot);
+	SET_ASIDE(RegisteredSnapshots.ph_root);
+	SET_ASIDE(FirstSnapshotSet);
+	SET_ASIDE(FirstXactSnapshot);
+	SET_ASIDE(exportedSnapshots);
+
+	/* This stays, like MyProc->xmin, but the autonomous one can change it. */
+	SetAsideVariable(&TransactionXmin, sizeof(TransactionXmin));
+	TransactionXmin = MyProc->xmin;
+
+	forget_static_snapshots();
+}
+
+void
+AtResume_Snapshot(void)
+{
+	forget_static_snapshots();
 }

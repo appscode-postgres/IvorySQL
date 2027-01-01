@@ -45,6 +45,7 @@
  */
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "common/hashfn.h"
 #include "common/int.h"
 #include "lib/ilist.h"
@@ -752,7 +753,21 @@ ResourceOwnerReleaseInternal(ResourceOwner owner,
 	}
 	else if (phase == RESOURCE_RELEASE_LOCKS)
 	{
-		if (isTopLevel)
+		if (isTopLevel && InAutonomousTransaction())
+		{
+			/*
+			 * The transaction that waits for this one needs its locks, so
+			 * release ours one by one, as for an aborted subtransaction.
+			 */
+			bool		overflowed = owner->nlocks > MAX_RESOWNER_LOCKS;
+
+			LockErrorCleanup();
+			LockReleaseCurrentOwner(overflowed ? NULL : owner->locks,
+									overflowed ? 0 : owner->nlocks);
+			if (owner == TopTransactionResourceOwner)
+				ReleasePredicateLocks(isCommit, false);
+		}
+		else if (isTopLevel)
 		{
 			/*
 			 * For a top-level xact we are going to release all locks (or at

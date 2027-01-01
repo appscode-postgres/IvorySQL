@@ -64,9 +64,6 @@ bool		plisql_print_strict_params = false;
 
 bool		plisql_check_asserts = true;
 
-/* Flag to prevent recursive autonomous transaction execution */
-bool		plisql_inside_autonomous_transaction = false;
-
 static char *plisql_extra_warnings_string = NULL;
 static char *plisql_extra_errors_string = NULL;
 int			plisql_extra_warnings;
@@ -207,21 +204,6 @@ _PG_init(void)
 							 PGC_USERSET, 0,
 							 NULL, NULL, NULL);
 
-	/*
-	 * Note: Must use PGC_USERSET (not PGC_INTERNAL) because autonomous
-	 * transactions execute via dblink in a separate connection, which must
-	 * be able to SET this flag via SQL to prevent infinite recursion.
-	 * Hidden from users via GUC_NOT_IN_SAMPLE | GUC_NO_SHOW_ALL | GUC_NO_RESET_ALL.
-	 */
-	DefineCustomBoolVariable("plisql.inside_autonomous_transaction",
-							 gettext_noop("Internal flag to prevent recursive autonomous transaction execution."),
-							 NULL,
-							 &plisql_inside_autonomous_transaction,
-							 false,
-							 PGC_USERSET,
-							 GUC_NOT_IN_SAMPLE | GUC_NO_SHOW_ALL | GUC_NO_RESET_ALL,
-							 NULL, NULL, NULL);
-
 	DefineCustomBoolVariable("plisql.statement_rollback",
 							 gettext_noop("Errors with a handler undo only the statement that failed, and not the block."),
 							 gettext_noop("This also allows COMMIT and ROLLBACK in blocks with exception handlers."),
@@ -261,9 +243,6 @@ _PG_init(void)
 
 	/* Set up a rendezvous point with optional instrumentation plugin */
 	plisql_plugin_ptr = (PLiSQL_plugin * *) find_rendezvous_variable("PLiSQL_plugin");
-
-	/* Register invalidation callback for cached dblink OID */
-	plisql_autonomous_init();
 
 	inited = true;
 }
@@ -612,6 +591,8 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	RoutineSchemaFrame schemaframe;
 	PLiSQL_package_frame package_frame;
 	PLiSQL_routine_state save_routine_state = plisql_routine_state;
+	volatile bool failed = true;
+	MemoryContext callercontext = CurrentMemoryContext;
 
 	/* The body of an Oracle-style trigger is compiled and run in its own way */
 	if (CALLED_AS_TRIGGER(fcinfo))
@@ -705,6 +686,8 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	if (OidIsValid(fn_schema))
 		EnterRoutineSchema(&schemaframe, fn_schema);
 	memset(&package_frame, 0, sizeof(package_frame));
+	if (save_routine_state.estate == NULL)
+		plisql_sql_rowcount = -1;
 
 	PG_TRY();
 	{
@@ -723,7 +706,10 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 		 * Determine if called as function or trigger and call appropriate
 		 * subhandler
 		 */
-		if (CALLED_AS_TRIGGER(fcinfo))
+		if (func->fn_is_autonomous)
+			retval = plisql_exec_autonomous(func, fcinfo, NULL, NULL,
+											callercontext);
+		else if (CALLED_AS_TRIGGER(fcinfo))
 			retval = PointerGetDatum(plisql_exec_trigger(func,
 														 (TriggerData *) fcinfo->context));
 		else if (CALLED_AS_EVENT_TRIGGER(fcinfo))
@@ -737,6 +723,7 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 										  NULL, NULL,
 										  procedure_resowner,
 										  !nonatomic);
+		failed = false;
 	}
 	PG_FINALLY();
 	{
@@ -745,7 +732,7 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 			LeaveRoutineSchema(&schemaframe);
 
 		CurrentOraParamScope = save_oraparam_scope;
-		plisql_routine_state = save_routine_state;
+		plisql_leave_routine(&save_routine_state, failed);
 		ora_lob_buffer = NULL;
 
 		/* Restore WITH-clause globals saved before WITH function execution */
@@ -906,19 +893,29 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 		}
 	}
 
+	if (save_routine_state.estate == NULL)
+		plisql_sql_rowcount = -1;
+
 	/* And run the function */
 	PG_TRY();
 	{
-		retval = plisql_exec_function(func, fake_fcinfo,
-									  simple_eval_estate,
-									  simple_eval_resowner,
-									  simple_eval_resowner, /* see above */
-									  codeblock->atomic);
-		plisql_routine_state = save_routine_state;
+		if (func->fn_is_autonomous)
+			retval = plisql_exec_autonomous(func, fake_fcinfo,
+											simple_eval_estate,
+											simple_eval_resowner,
+											oldcontext);
+		else
+			retval = plisql_exec_function(func, fake_fcinfo,
+										  simple_eval_estate,
+										  simple_eval_resowner,
+										  simple_eval_resowner, /* see above */
+										  codeblock->atomic);
+		plisql_leave_routine(&save_routine_state, false);
+		plisql_blocks_run++;
 	}
 	PG_CATCH();
 	{
-		plisql_routine_state = save_routine_state;
+		plisql_leave_routine(&save_routine_state, true);
 		if (codeblock->do_from_call && oldcontext != ErrorContext)
 		{
 			ErrorData  *edata;

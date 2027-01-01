@@ -162,6 +162,7 @@
 #include <unistd.h>
 #include <signal.h>
 
+#include "access/autonomous.h"
 #include "access/parallel.h"
 #include "access/slru.h"
 #include "access/transam.h"
@@ -3311,4 +3312,13 @@ bool
 check_notify_buffers(int *newval, void **extra, GucSource source)
 {
 	return check_slru_buffers("notify_buffers", newval);
+}
+
+void
+AtSuspend_Notify(void)
+{
+	SET_ASIDE(pendingActions);
+	SET_ASIDE(pendingListenActions);
+	SET_ASIDE(pendingNotifies);
+	SET_ASIDE(tryAdvanceTail);
 }

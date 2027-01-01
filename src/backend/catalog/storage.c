@@ -19,6 +19,7 @@
 
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/visibilitymap.h"
 #include "access/xact.h"
 #include "access/xlog.h"
@@ -1109,4 +1110,11 @@ smgr_redo(XLogReaderState *record)
 	}
 	else
 		elog(PANIC, "smgr_redo: unknown op code %u", info);
+}
+
+void
+AtSuspend_Storage(void)
+{
+	SET_ASIDE(pendingDeletes);
+	SET_ASIDE(pendingSyncHash);
 }
