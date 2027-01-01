@@ -53,6 +53,7 @@
 #include "replication/origin.h"
 #include "replication/snapbuild.h"
 #include "replication/syncrep.h"
+#include "replication/walsender.h"
 #include "storage/aio_subsys.h"
 #include "storage/condition_variable.h"
 #include "storage/fd.h"
@@ -225,6 +226,13 @@ typedef struct TransactionStateData
 								 * or 0; see SetSubTransactionWorkLevel() */
 	bool		cleanStart;		/* no change before this subxact?  Only set in
 								 * an autonomous transaction. */
+
+	/* These are for ivorysql.statement_rollback, see FinishStatement() */
+	bool		statement;		/* is this subxact there for one statement? */
+	bool		sameStart;		/* had the enclosing one no work before this
+								 * subxact? */
+	char	   *newSavepoint;	/* SAVEPOINT was the statement */
+	List	   *savepointsSet;	/* StatementSavepoints that routines have set */
 	struct TransactionStateData *parent;	/* back link to parent */
 } TransactionStateData;
 
@@ -277,6 +285,25 @@ static SubTransactionId currentSubTransactionId;
 static SubTransactionId topSubTransactionId = TopSubTransactionId;
 static CommandId currentCommandId;
 static bool currentCommandIdUsed;
+
+/*
+ * Does an error in this transaction undo only the statement?  That is the value
+ * that ivorysql.statement_rollback had at BEGIN.  Then there is a
+ * subtransaction for each statement, see FinishStatement().
+ */
+bool		ora_statement_rollback = false;
+static bool rollbackStatements = false;
+
+/* Is the statement level as it was when it began? */
+static bool statementIsNew = false;
+
+/* A savepoint that a routine has set while a statement was running */
+typedef struct StatementSavepoint
+{
+	char	   *name;
+	bool		existed;		/* was there one before? */
+	bool		gone;			/* rolled back to an earlier one since? */
+} StatementSavepoint;
 
 /*
  * xactStartTimestamp is the value of transaction_timestamp().
@@ -377,6 +404,10 @@ static void keep_subxact_work(TransactionState base);
 static void check_no_query_since(int level, int workLevel);
 static void CleanupSubTransaction(void);
 static void PushTransaction(void);
+static bool WantStatementRollback(void);
+static TransactionState StatementLevel(void);
+static void AbortStatement(void);
+static void free_statement_savepoints(List *savepoints);
 static void PopTransaction(void);
 
 static void AtSubAbort_Memory(void);
@@ -2261,6 +2292,7 @@ StartTransaction(void)
 	 */
 	s->state = TRANS_START;
 	s->fullTransactionId = InvalidFullTransactionId;	/* until assigned */
+	rollbackStatements = false; /* until BEGIN is done */
 
 	/* Determine if statements are logged in this transaction */
 	xact_is_sampled = log_xact_sample_rate != 0 &&
@@ -3438,6 +3470,7 @@ CommitTransactionCommandInternal(void)
 			 */
 		case TBLOCK_BEGIN:
 			s->blockState = TBLOCK_INPROGRESS;
+			rollbackStatements = WantStatementRollback();
 			break;
 
 			/*
@@ -3470,6 +3503,7 @@ CommitTransactionCommandInternal(void)
 			{
 				StartTransaction();
 				s->blockState = TBLOCK_INPROGRESS;
+				rollbackStatements = WantStatementRollback();
 				s->chain = false;
 				RestoreTransactionCharacteristics(&savetc);
 			}
@@ -3496,6 +3530,7 @@ CommitTransactionCommandInternal(void)
 			{
 				StartTransaction();
 				s->blockState = TBLOCK_INPROGRESS;
+				rollbackStatements = WantStatementRollback();
 				s->chain = false;
 				RestoreTransactionCharacteristics(&savetc);
 			}
@@ -3514,6 +3549,7 @@ CommitTransactionCommandInternal(void)
 			{
 				StartTransaction();
 				s->blockState = TBLOCK_INPROGRESS;
+				rollbackStatements = WantStatementRollback();
 				s->chain = false;
 				RestoreTransactionCharacteristics(&savetc);
 			}
@@ -3589,6 +3625,7 @@ CommitTransactionCommandInternal(void)
 				{
 					StartTransaction();
 					s->blockState = TBLOCK_INPROGRESS;
+					rollbackStatements = WantStatementRollback();
 					s->chain = false;
 					RestoreTransactionCharacteristics(&savetc);
 				}
@@ -3841,6 +3878,12 @@ AbortCurrentTransactionInternal(void)
 			 * we get ROLLBACK.
 			 */
 		case TBLOCK_SUBINPROGRESS:
+			if (rollbackStatements && s->state == TRANS_INPROGRESS &&
+				StatementLevel() != NULL)
+			{
+				AbortStatement();
+				break;
+			}
 			AbortSubTransaction();
 			s->blockState = TBLOCK_SUBABORT;
 			break;
@@ -4645,6 +4688,13 @@ DefineSavepoint(const char *name)
 	{
 		case TBLOCK_INPROGRESS:
 		case TBLOCK_SUBINPROGRESS:
+			if (s->statement)
+			{
+				/* FinishStatement() makes this level the savepoint */
+				s->newSavepoint = MemoryContextStrdup(TopTransactionContext, name);
+				break;
+			}
+
 			/* Normal subtransaction start */
 			PushTransaction();
 			s = CurrentTransactionState;	/* changed by push */
@@ -5321,6 +5371,22 @@ TransactionBlockStatusCode(void)
 }
 
 /*
+ * IsInnerSubTransaction
+ *
+ * Like IsSubTransaction(), but the subtransaction that each statement gets with
+ * ivorysql.statement_rollback doesn't count.  This is for commands that are
+ * allowed only at the start of the top transaction: what they do isn't undone
+ * if that subtransaction commits.
+ */
+bool
+IsInnerSubTransaction(void)
+{
+	TransactionState s = CurrentTransactionState;
+
+	return s->nestingLevel >= 2 && !(s->nestingLevel == 2 && s->statement);
+}
+
+/*
  * IsSubTransaction
  */
 bool
@@ -5488,8 +5554,11 @@ CommitSubTransaction(void)
 	 * We need to restore the upper transaction's read-only state, in case the
 	 * upper is read-write while the child is read-only; GUC will incorrectly
 	 * think it should leave the child state in place.
+	 *
+	 * But what a statement of the client has set, it has set for the upper one.
 	 */
-	XactReadOnly = s->prevXactReadOnly;
+	if (!s->statement)
+		XactReadOnly = s->prevXactReadOnly;
 
 	CurrentResourceOwner = s->parent->curTransactionOwner;
 	CurTransactionResourceOwner = s->parent->curTransactionOwner;
@@ -5797,6 +5866,7 @@ keep_subxact_work(TransactionState base)
 			;
 		CurrentTransactionState = s;
 		CurTransactionContext = s->curTransactionContext;
+		s->sameStart = rollbackStatements && level > base->nestingLevel + 1;
 		AfterTriggerBeginSubXact();
 		CallSubXactCallbacks(SUBXACT_EVENT_START_SUB, s->subTransactionId,
 							 s->parent->subTransactionId);
@@ -5897,6 +5967,8 @@ UndoSubTransactionWork(int level)
 		CurrentTransactionState = s;
 		CurTransactionContext = s->curTransactionContext;
 		s->state = TRANS_INPROGRESS;
+		if (i > level)
+			s->sameStart = rollbackStatements;
 		AfterTriggerBeginSubXact();
 		CallSubXactCallbacks(SUBXACT_EVENT_START_SUB, s->subTransactionId,
 							 s->parent->subTransactionId);
@@ -5985,6 +6057,9 @@ NameSubTransaction(int level, const char *name)
  * If a subtransaction was begun without a security context, its user is that of
  * the session at the time.  An abort also goes back to the role of that time, so
  * this must stay, even if the role has changed since.
+ *
+ * The memory context that was current when they were begun can belong to the
+ * routine as well, so an abort must not go back to that either.
  */
 void
 SetSubTransactionUser(int level, Oid userid, int sec_context)
@@ -5992,6 +6067,7 @@ SetSubTransactionUser(int level, Oid userid, int sec_context)
 	for (TransactionState s = CurrentTransactionState;
 		 s->nestingLevel >= level; s = s->parent)
 	{
+		s->priorContext = TopTransactionContext;
 		if (s->prevSecContext == 0)
 			continue;
 		s->prevUser = userid;
@@ -6015,6 +6091,357 @@ GetSubTransactionUser(int level, Oid *userid, int *sec_context)
 	Assert(s->nestingLevel == level);
 	*userid = s->prevUser;
 	*sec_context = s->prevSecContext;
+}
+
+/* ----------------------------------------------------------------
+ *			statements that are undone alone
+ *
+ * With ivorysql.statement_rollback, an error in a transaction block undoes only
+ * the statement that failed, and the block goes on, as in Oracle.  The client
+ * sees that in ReadyForQuery.
+ *
+ * For this, each statement runs in a subtransaction, the statement level.  It
+ * is committed before the client is told that the statement is done, and the
+ * next one begins at once.  So between statements there is one without any work,
+ * and it doesn't matter where an error occurs: aborting the statement level is
+ * always right.  In the extended protocol, each message is a statement of its
+ * own here, since ReadyForQuery can be far away.
+ *
+ * Nobody sees this subtransaction as a savepoint.  SAVEPOINT makes it one, which
+ * saves another level, and it's above all savepoints that there are, so that
+ * RELEASE, ROLLBACK TO, COMMIT and PREPARE TRANSACTION end it as if it were a
+ * savepoint without a name.
+ * ----------------------------------------------------------------
+ */
+
+/*
+ * Should the transaction that begins undo statements alone?
+ *
+ * In recovery, a conflict ends the session of a transaction that is in a
+ * subtransaction, and only the query of others.  There is nothing to undo on a
+ * standby, so leave it as it is.  This holds until the end of the transaction,
+ * even if the standby is promoted before that.
+ */
+static bool
+WantStatementRollback(void)
+{
+	return ora_statement_rollback && !am_walsender && !RecoveryInProgress();
+}
+
+/*
+ * The subtransaction of the running statement, or NULL
+ */
+static TransactionState
+StatementLevel(void)
+{
+	TransactionState s = CurrentTransactionState;
+
+	while (s != NULL && !s->statement)
+		s = s->parent;
+	return s;
+}
+
+static void
+free_statement_savepoints(List *savepoints)
+{
+	foreach_ptr(StatementSavepoint, savepoint, savepoints)
+		pfree(savepoint->name);
+	list_free_deep(savepoints);
+}
+
+static void
+BeginStatement(void)
+{
+	TransactionState s;
+
+	/* An abort goes back to this context, so it has to last */
+	MemoryContextSwitchTo(TopTransactionContext);
+
+	PushTransaction();
+	StartSubTransaction();
+	s = CurrentTransactionState;
+	s->blockState = TBLOCK_SUBINPROGRESS;
+	s->statement = true;
+	statementIsNew = true;
+}
+
+/*
+ * StatementStarts
+ *
+ * The next FinishStatement() has something to do.
+ */
+void
+StatementStarts(void)
+{
+	statementIsNew = false;
+}
+
+/*
+ * The statement was SAVEPOINT, and nothing else is in its level.
+ *
+ * As in Oracle, an earlier savepoint with the same name is no longer valid.  If
+ * that is the last one, go on with its subtransaction, so that a program can
+ * set a savepoint as often as it likes.
+ */
+static void
+AcceptSavepoint(void)
+{
+	TransactionState s = CurrentTransactionState;
+	TransactionState old = s->parent;
+
+	if (old->name != NULL && strcmp(old->name, s->newSavepoint) == 0)
+	{
+		keep_subxact_work(WorkParent(old));
+		CommitSubTransaction();
+		return;
+	}
+	ForgetSavepoint(s->newSavepoint);
+	s->name = s->newSavepoint;
+	s->newSavepoint = NULL;
+	s->statement = false;
+}
+
+/*
+ * The statement has left savepoints that PL/iSQL has set, so its level has to
+ * stay as well.  But if nothing was done before the savepoint, one level is
+ * enough for both.  It can be the one of a savepoint that was moved, see
+ * StatementSetsSavepoint(); then the number of levels doesn't grow if a client
+ * calls a procedure again and again.
+ *
+ * The work of a level can only go to its WorkParent().  The levels between them
+ * are those of blocks with exception handlers.
+ */
+static void
+AcceptInnerSavepoints(TransactionState statement)
+{
+	free_statement_savepoints(statement->savepointsSet);
+	statement->savepointsSet = NIL;
+	statement->statement = false;
+
+	for (;;)
+	{
+		TransactionState base = WorkParent(CurrentTransactionState);
+		char	   *name = CurrentTransactionState->name;
+
+		for (TransactionState s = CurrentTransactionState; s != base; s = s->parent)
+		{
+			if (!s->sameStart || s->parent->name != NULL ||
+				SubXactHasPortals(s->parent->subTransactionId))
+				return;
+		}
+		CurrentTransactionState->name = NULL;
+		while (CurrentTransactionState != base)
+			CommitSubTransaction();
+		base->name = name;
+	}
+}
+
+/*
+ * FinishStatement
+ *
+ * A statement of the client is done, or a message of the extended protocol.
+ * Hand over its work to the transaction, and begin the level for the next one.
+ * To be called before the client is told of it: if this fails, the statement has
+ * failed.
+ *
+ * If a part of this is done already when it fails, there is no way back to the
+ * state before the statement.  Then AbortCurrentTransaction() doesn't find a
+ * statement level in good order, and the transaction is lost, as without the
+ * setting.
+ */
+void
+FinishStatement(void)
+{
+	TransactionState s = CurrentTransactionState;
+	MemoryContext oldcontext = CurrentMemoryContext;
+
+	if (!rollbackStatements || statementIsNew ||
+		(s->blockState != TBLOCK_INPROGRESS &&
+		 s->blockState != TBLOCK_SUBINPROGRESS))
+		return;
+
+	/* The one of the statement doesn't last */
+	if (oldcontext == CurTransactionContext)
+		oldcontext = NULL;
+	MemoryContextSwitchTo(TopTransactionContext);
+
+	if (s->statement)
+	{
+		INJECTION_POINT("statement-hand-over", NULL);
+		if (s->newSavepoint != NULL)
+			AcceptSavepoint();
+		else
+			CommitSubTransaction();
+		INJECTION_POINT("statement-handed-over", NULL);
+	}
+	else
+	{
+		/* After BEGIN, RELEASE and ROLLBACK TO there is none */
+		TransactionState statement = StatementLevel();
+
+		if (statement != NULL)
+			AcceptInnerSavepoints(statement);
+	}
+	BeginStatement();
+
+	if (oldcontext != NULL)
+		MemoryContextSwitchTo(oldcontext);
+}
+
+/*
+ * After a statement was undone: the savepoints that its routines have set.
+ *
+ * In Oracle, they are still there, but at the start of the statement.  That also
+ * means that an earlier savepoint with the same name has moved.  If nothing was
+ * done in the transaction yet, those that the client hasn't set are gone.
+ */
+static void
+RestoreStatementSavepoints(List *savepoints)
+{
+	bool		worked = false;
+
+	/* The XID of the top transaction can be from the statement that failed */
+	for (TransactionState s = CurrentTransactionState; s != NULL; s = s->parent)
+		worked = worked || s->nChildXids > 0;
+
+	foreach_ptr(StatementSavepoint, savepoint, savepoints)
+	{
+		TransactionState s = CurrentTransactionState;
+
+		if (!savepoint->gone && s->name != NULL &&
+			strcmp(s->name, savepoint->name) == 0)
+		{
+			keep_subxact_work(WorkParent(s));
+			continue;
+		}
+		ForgetSavepoint(savepoint->name);
+		if (savepoint->gone ||
+			(!savepoint->existed && !worked))
+			continue;
+
+		PushTransaction();
+		StartSubTransaction();
+		s = CurrentTransactionState;
+		s->blockState = TBLOCK_SUBINPROGRESS;
+		s->name = MemoryContextStrdup(TopTransactionContext, savepoint->name);
+		MemoryContextSwitchTo(TopTransactionContext);
+	}
+}
+
+/*
+ * A statement has failed.  Undo it, and get ready for the next one.
+ */
+static void
+AbortStatement(void)
+{
+	List	   *savepoints = NIL;
+	bool		done = false;
+
+	while (!done)
+	{
+		TransactionState s = CurrentTransactionState;
+
+		done = s->statement;
+		savepoints = s->savepointsSet;
+		s->savepointsSet = NIL;
+		AbortSubTransaction();
+		CleanupSubTransaction();
+	}
+	MemoryContextSwitchTo(TopTransactionContext);
+	RestoreStatementSavepoints(savepoints);
+	free_statement_savepoints(savepoints);
+	BeginStatement();
+}
+
+/*
+ * StatementSetsSavepoint
+ *
+ * PL/iSQL is going to set a savepoint.  Remember the name for the case that the
+ * statement of the client fails.
+ *
+ * If the last savepoint of the client has the same name, and the statement has
+ * done nothing yet, that one can move here right now, whether or not the
+ * statement fails.  But that's not possible while a query is running
+ * (in_query).
+ */
+void
+StatementSetsSavepoint(const char *name, bool in_query)
+{
+	TransactionState statement;
+	TransactionState s;
+	StatementSavepoint *savepoint = NULL;
+	MemoryContext oldcontext;
+
+	if (!rollbackStatements)
+		return;
+	statement = StatementLevel();
+	if (statement == NULL)
+		return;
+
+	/* They are in the order in which they were set last */
+	oldcontext = MemoryContextSwitchTo(TopTransactionContext);
+	foreach_ptr(StatementSavepoint, old, statement->savepointsSet)
+	{
+		if (strcmp(old->name, name) == 0)
+		{
+			savepoint = old;
+			statement->savepointsSet =
+				foreach_delete_current(statement->savepointsSet, old);
+			break;
+		}
+	}
+	if (savepoint == NULL)
+	{
+		savepoint = palloc0_object(StatementSavepoint);
+		savepoint->name = pstrdup(name);
+		for (s = statement->parent; s != NULL; s = s->parent)
+		{
+			if (s->name != NULL && strcmp(s->name, name) == 0)
+				savepoint->existed = true;
+		}
+	}
+	savepoint->gone = false;
+	statement->savepointsSet = lappend(statement->savepointsSet, savepoint);
+	MemoryContextSwitchTo(oldcontext);
+
+	s = statement->parent;
+	if (in_query || s->name == NULL || strcmp(s->name, name) != 0 ||
+		SubTransactionHasWork())
+		return;
+	for (s = CurrentTransactionState; s != statement->parent; s = s->parent)
+	{
+		if ((s != statement && !s->sameStart) ||
+			SubXactHasPortals(s->subTransactionId))
+			return;
+	}
+	ReuseSubTransactions(WorkParent(statement->parent)->nestingLevel);
+}
+
+/*
+ * StatementRollsBackTo
+ *
+ * PL/iSQL has rolled back to a savepoint.  Those that were set after it are
+ * gone.  If it isn't one of the statement, these are all of them.
+ */
+void
+StatementRollsBackTo(const char *name)
+{
+	TransactionState statement = rollbackStatements ? StatementLevel() : NULL;
+
+	if (statement == NULL)
+		return;
+	foreach_ptr(StatementSavepoint, savepoint, statement->savepointsSet)
+	{
+		if (!savepoint->gone && strcmp(savepoint->name, name) == 0)
+		{
+			for (int i = foreach_current_index(savepoint) + 1;
+				 i < list_length(statement->savepointsSet); i++)
+				((StatementSavepoint *) list_nth(statement->savepointsSet, i))->gone = true;
+			return;
+		}
+	}
+	foreach_ptr(StatementSavepoint, savepoint, statement->savepointsSet)
+		savepoint->gone = true;
 }
 
 /*
@@ -6229,6 +6656,10 @@ PushTransaction(void)
 {
 	TransactionState p = CurrentTransactionState;
 	TransactionState s;
+	bool		same_start;
+
+	/* While the parent is the current one, we can ask it */
+	same_start = rollbackStatements && p->parent != NULL && !SubTransactionHasWork();
 
 	/*
 	 * We keep subtransaction state nodes in TopTransactionContext.
@@ -6268,6 +6699,7 @@ PushTransaction(void)
 	s->parallelModeLevel = 0;
 	s->parallelChildXact = (p->parallelModeLevel != 0 || p->parallelChildXact);
 	s->topXidLogged = false;
+	s->sameStart = same_start;
 
 	CurrentTransactionState = s;
 
@@ -6311,6 +6743,9 @@ PopTransaction(void)
 	/* Free the old child structure */
 	if (s->name)
 		pfree(s->name);
+	if (s->newSavepoint)
+		pfree(s->newSavepoint);
+	free_statement_savepoints(s->savepointsSet);
 	pfree(s);
 }
 
@@ -6609,6 +7044,17 @@ xactGetCommittedChildren(TransactionId **ptr)
 		*ptr = s->childXids;
 
 	return s->nChildXids;
+}
+
+/*
+ * The same for the top transaction.  If each statement has a subtransaction of
+ * its own, the current one is another.
+ */
+int
+GetCommittedChildrenOfTop(TransactionId **ptr)
+{
+	*ptr = TopTransactionStateData.childXids;
+	return TopTransactionStateData.nChildXids;
 }
 
 /*
@@ -7305,6 +7751,8 @@ AtSuspend_Xact(void)
 	SET_ASIDE(XactReadOnly);
 	SET_ASIDE(XactDeferrable);
 	SET_ASIDE(keepingSubTransactionWork);
+	SET_ASIDE(rollbackStatements);
+	SET_ASIDE(statementIsNew);
 }
 
 /*

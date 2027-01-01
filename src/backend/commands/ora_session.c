@@ -19,6 +19,7 @@
 #include <ctype.h>
 
 #include "access/htup_details.h"
+#include "access/parallel.h"
 #include "access/xact.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_collation.h"
@@ -28,12 +29,14 @@
 #include "commands/ora_session.h"
 #include "commands/ora_system_trigger.h"
 #include "commands/trigger.h"
+#include "libpq/libpq-be.h"
 #include "miscadmin.h"
 #include "pgtime.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/formatting.h"
 #include "utils/guc.h"
+#include "utils/guc_hooks.h"
 #include "utils/ora_nls.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
@@ -554,7 +557,7 @@ set_isolation_level(const char *value)
 	set_option("default_transaction_isolation", level);
 
 	/* The client may have begun the transaction already */
-	if (!FirstSnapshotSet && !IsSubTransaction())
+	if (!FirstSnapshotSet && !IsInnerSubTransaction())
 		(void) set_config_option("transaction_isolation", level, PGC_USERSET,
 								 PGC_S_SESSION, GUC_ACTION_LOCAL, true, 0, false);
 }
@@ -710,4 +713,23 @@ ExecAlterSession(List *settings)
 		ereport(WARNING,
 				(errmsg("strings are sorted and compared by the locale of the database, not in binary order"),
 				 errhint("Use COLLATE \"C\" where the order matters, or create the database with the locale C.")));
+}
+
+/*
+ * check_hook for ivorysql.statement_rollback, see FinishStatement()
+ *
+ * Clients of the other port expect that an error ends the transaction.
+ */
+bool
+check_ora_statement_rollback(bool *newval, void **extra, GucSource source)
+{
+	if (*newval && !InitializingParallelWorker &&
+		(MyProcPort == NULL || MyProcPort->connmode != 'o'))
+	{
+		GUC_check_errcode(ERRCODE_FEATURE_NOT_SUPPORTED);
+		GUC_check_errmsg("parameter \"%s\" can only be used on the port for Oracle",
+						 "ivorysql.statement_rollback");
+		return false;
+	}
+	return true;
 }

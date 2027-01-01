@@ -62,11 +62,14 @@ static int16 parse_fcall_arguments(StringInfo msgBuf, struct fp_info *fip,
 								   FunctionCallInfo fcinfo);
 
 /* ----------------
- *		SendFunctionResult
+ *		PrepareFunctionResult
+ *
+ * The caller sends the message when the function call is complete.
  * ----------------
  */
 static void
-SendFunctionResult(Datum retval, bool isnull, Oid rettype, int16 format)
+PrepareFunctionResult(StringInfo result, Datum retval, bool isnull, Oid rettype,
+					  int16 format)
 {
 	StringInfoData buf;
 
@@ -108,7 +111,7 @@ SendFunctionResult(Datum retval, bool isnull, Oid rettype, int16 format)
 					 errmsg("unsupported format code: %d", format)));
 	}
 
-	pq_endmessage(&buf);
+	*result = buf;
 }
 
 /*
@@ -195,6 +198,7 @@ HandleFunctionRequest(StringInfo msgBuf)
 	Oid			fid;
 	AclResult	aclresult;
 	int16		rformat;
+	StringInfoData result;
 	Datum		retval;
 	struct fp_info my_fp;
 	struct fp_info *fip;
@@ -302,10 +306,13 @@ HandleFunctionRequest(StringInfo msgBuf)
 	/* ensure we do at least one CHECK_FOR_INTERRUPTS per function call */
 	CHECK_FOR_INTERRUPTS();
 
-	SendFunctionResult(retval, fcinfo->isnull, fip->rettype, rformat);
+	PrepareFunctionResult(&result, retval, fcinfo->isnull, fip->rettype, rformat);
 
 	/* We no longer need the snapshot */
 	PopActiveSnapshot();
+
+	FinishStatement();
+	pq_endmessage(&result);
 
 	/*
 	 * Emit duration logging if appropriate.

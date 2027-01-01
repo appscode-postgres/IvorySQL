@@ -231,7 +231,9 @@ ROLLBACK [ WORK ] TO [ SAVEPOINT ] <replaceable>savepoint_name</replaceable>;
       server, that sets a savepoint of its own before each statement and
       releases it afterwards, also ends those that the statement has set.  If
       the statement fails, the transaction must be rolled back to a savepoint
-      from before it.
+      from before it.  Neither is the case if the client uses
+      <varname>ivorysql.statement_rollback</varname> instead; see
+      <xref linkend="ivorysql-ora-statement-rollback"/>.
      </para>
     </listitem>
     <listitem>
@@ -240,7 +242,21 @@ ROLLBACK [ WORK ] TO [ SAVEPOINT ] <replaceable>savepoint_name</replaceable>;
       called it, if it has a <literal>SET</literal> clause, or if it is a block
       that <literal>EXECUTE IMMEDIATE</literal> runs.  Such a block, and a
       function that an SQL statement calls, can only roll back to savepoints
-      they have set.
+      they have set.  <productname>Oracle</productname> does not allow
+      savepoints in functions called by SQL statements at all
+      (<literal>ORA-14552</literal>).
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      After a cursor <literal>FOR UPDATE</literal> was closed by rolling back
+      to a savepoint from before it was opened, <command>FETCH</command> and
+      <command>CLOSE</command> fail because the cursor does not exist, with
+      <literal>SQLCODE</literal> -1001.  In <productname>Oracle</productname>,
+      <command>FETCH</command> fails with <literal>ORA-01002</literal>, and
+      <command>CLOSE</command> works.  If the cursor belongs to a
+      <literal>FOR</literal> loop that is still running, rolling back is an
+      error.
      </para>
     </listitem>
     <listitem>
@@ -263,7 +279,10 @@ ROLLBACK [ WORK ] TO [ SAVEPOINT ] <replaceable>savepoint_name</replaceable>;
       a routine that it calls, needs more resources with each iteration until
       the transaction ends, and may fail with an <quote>out of shared
       memory</quote> error after some thousands.  This does not happen with one
-      savepoint.
+      savepoint.  A client that calls a procedure again and again in a
+      transaction block gets the same, unless it uses
+      <varname>ivorysql.statement_rollback</varname> and the savepoint is the
+      first thing that the procedure does.
      </para>
     </listitem>
    </itemizedlist>

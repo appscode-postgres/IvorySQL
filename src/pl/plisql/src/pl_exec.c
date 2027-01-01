@@ -3181,11 +3181,15 @@ exec_stmts(PLiSQL_execstate * estate, List *stmts)
 
 		CHECK_FOR_INTERRUPTS();
 
-		if (unlikely(ora_lob_rollback.from != 0 || estate->lob_rollback.from != 0))
-			refresh_lobs(estate);
-
-		if (unlikely(plisql_savepoints_left))
-			plisql_adopt_savepoints(estate);
+		/* One test for all, because this runs for each statement */
+		if (unlikely((ora_lob_rollback.from | estate->lob_rollback.from |
+					  plisql_savepoints_left) != 0))
+		{
+			if (plisql_savepoints_left)
+				plisql_adopt_savepoints(estate);
+			if (ora_lob_rollback.from != 0 || estate->lob_rollback.from != 0)
+				refresh_lobs(estate);
+		}
 
 		switch (stmt->cmd_type)
 		{

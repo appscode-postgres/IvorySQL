@@ -447,6 +447,9 @@ typedef struct xl_xact_parsed_abort
 } xl_xact_parsed_abort;
 
 
+/* GUC: does an error undo only the statement that failed? */
+extern PGDLLIMPORT bool ora_statement_rollback;
+
 /* ----------------
  *		extern definitions
  * ----------------
@@ -518,6 +521,11 @@ extern bool SubTransactionHasWork(void);
 extern bool SubTransactionGoesOn(void);
 extern void RollbackAndReleaseCurrentSubTransaction(void);
 extern bool IsSubTransaction(void);
+extern bool IsInnerSubTransaction(void);
+extern void StatementStarts(void);
+extern void FinishStatement(void);
+extern void StatementSetsSavepoint(const char *name, bool in_query);
+extern void StatementRollsBackTo(const char *name);
 extern Size EstimateTransactionStateSpace(void);
 extern void SerializeTransactionState(Size maxsize, char *start_address);
 extern void StartParallelWorkerTransaction(char *tstatespace);
@@ -539,6 +547,7 @@ extern bool IsSubxactTopXidLogPending(void);
 extern void MarkSubxactTopXidLogged(void);
 
 extern int	xactGetCommittedChildren(TransactionId **ptr);
+extern int	GetCommittedChildrenOfTop(TransactionId **ptr);
 
 extern XLogRecPtr XactLogCommitRecord(TimestampTz commit_time,
 									  int nsubxacts, TransactionId *subxacts,

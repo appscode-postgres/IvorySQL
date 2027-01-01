@@ -1639,6 +1639,14 @@
   options => 'session_constraints_options',
 },
 
+{ name => 'ivorysql.statement_rollback', type => 'bool', context => 'PGC_USERSET', group => 'CLIENT_CONN_STATEMENT',
+  short_desc => 'Undoes only the statement that failed, and not the transaction, in transactions that begin later.',
+  flags => 'GUC_NOT_IN_SAMPLE | GUC_DISALLOW_IN_FILE | GUC_DISALLOW_IN_DB_ROLE_SETTING',
+  variable => 'ora_statement_rollback',
+  boot_val => 'false',
+  check_hook => 'check_ora_statement_rollback',
+},
+
 { name => 'jit', type => 'bool', context => 'PGC_USERSET', group => 'QUERY_TUNING_OTHER',
   short_desc => 'Allow JIT compilation.',
   flags => 'GUC_EXPLAIN',

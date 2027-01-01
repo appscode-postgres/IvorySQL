@@ -1425,6 +1425,7 @@ exec_simple_query(const char *query_string)
 			 * those that start or end a transaction block.
 			 */
 			CommandCounterIncrement();
+			FinishStatement();
 
 			/*
 			 * Disable statement timeout between queries of a multi-query
@@ -1698,6 +1699,9 @@ exec_parse_message(const char *query_string,	/* string to execute */
 
 	/* If we got a cancel signal during analysis, quit */
 	CHECK_FOR_INTERRUPTS();
+
+	/* While we can still fail without leaving a prepared statement */
+	FinishStatement();
 
 	if (is_named)
 	{
@@ -2316,6 +2320,8 @@ exec_bind_message(StringInfo input_message)
 	 */
 	error_context_stack = error_context_stack->previous;
 
+	FinishStatement();
+
 	/*
 	 * Send BindComplete.
 	 */
@@ -2569,6 +2575,7 @@ exec_execute_message(const char *portal_name, long max_rows)
 			 * those that start or end a transaction block.
 			 */
 			CommandCounterIncrement();
+			FinishStatement();
 
 			/*
 			 * Set XACT_FLAGS_PIPELINING whenever we complete an Execute
@@ -2588,6 +2595,8 @@ exec_execute_message(const char *portal_name, long max_rows)
 	}
 	else
 	{
+		FinishStatement();
+
 		/* Portal run not complete, so send PortalSuspended */
 		if (whereToSendOutput == DestRemote)
 			pq_putemptymessage(PqMsg_PortalSuspended);
@@ -3046,6 +3055,7 @@ start_xact_command(void)
 		 */
 		BeginImplicitTransactionBlock();
 	}
+	StatementStarts();
 
 	/*
 	 * Start statement timeout if necessary.  Note that this'll intentionally
@@ -3082,6 +3092,7 @@ finish_xact_command(void)
 			EndImplicitTransactionBlock();
 
 		CommitTransactionCommand();
+		FinishStatement();
 
 #ifdef MEMORY_CONTEXT_CHECKING
 		/* Check all memory contexts that weren't freed during commit */
