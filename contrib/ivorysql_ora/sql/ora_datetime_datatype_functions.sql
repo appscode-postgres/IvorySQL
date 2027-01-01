@@ -283,6 +283,31 @@ insert into datetest values (NUMTOYMINTERVAL(234,'month'));
 select * from datetest;
 drop table datetest;
 
+-- rounding, with both signs
+select n, NUMTOYMINTERVAL(n,'month') as m, NUMTOYMINTERVAL(-n,'month') as minus_m, NUMTOYMINTERVAL(n,'year') as y
+  from (values (0), (0.2), (0.6), (1), (1.3), (1.7), (9.51), (20.8)) v(n) order by n;
+-- large values
+select NUMTOYMINTERVAL(300000000,'month') from dual;
+select NUMTOYMINTERVAL(2147483647,'month') from dual;
+select NUMTOYMINTERVAL(-2147483647,'month') from dual;
+select NUMTOYMINTERVAL(178956970,'year') from dual;
+select NUMTOYMINTERVAL(178956971,'year') from dual;
+select NUMTOYMINTERVAL(-178956971,'year') from dual;
+select NUMTOYMINTERVAL(2147483648,'month') from dual;
+select NUMTOYMINTERVAL(1e300,'year') from dual;
+-- the months of a year are rounded on their own
+select n, NUMTOYMINTERVAL(n,'year') as y, NUMTOYMINTERVAL(-n,'year') as minus_y, NUMTOYMINTERVAL(n*12,'month') as m
+  from (values (3.02), (3.06), (3.1), (3.25), (3.99)) v(n) order by n;
+-- NUMTODSINTERVAL rounds to microseconds
+select n, NUMTODSINTERVAL(n,'second') as s, NUMTODSINTERVAL(-n,'second') as minus_s
+  from (values (0.0000003), (0.0000007), (7.6543217), (3599.99999999), (86399.9999998)) v(n) order by n;
+select NUMTODSINTERVAL(0.0000000001,'day') as d, NUMTODSINTERVAL(0.123456785,'hour') as h from dual;
+-- days have up to nine digits
+select NUMTODSINTERVAL(999999999,'day') as p, NUMTODSINTERVAL(-999999999,'day') as m from dual;
+select NUMTODSINTERVAL(1000000000,'day') from dual;
+select NUMTODSINTERVAL(-1000000000,'day') from dual;
+select NUMTODSINTERVAL(-2147483648,'day') from dual;
+
 --TO_DSINTERVAL
 create table datetest (aa interval day(3) to second);
 

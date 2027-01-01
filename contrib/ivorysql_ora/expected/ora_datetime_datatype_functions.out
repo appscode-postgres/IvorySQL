@@ -505,6 +505,97 @@ select * from datetest;
 (2 rows)
 
 drop table datetest;
+-- rounding, with both signs
+select n, NUMTOYMINTERVAL(n,'month') as m, NUMTOYMINTERVAL(-n,'month') as minus_m, NUMTOYMINTERVAL(n,'year') as y
+  from (values (0), (0.2), (0.6), (1), (1.3), (1.7), (9.51), (20.8)) v(n) order by n;
+  n   |       m       |    minus_m    |       y       
+------+---------------+---------------+---------------
+    0 | +000000000-00 | +000000000-00 | +000000000-00
+  0.2 | +000000000-01 | +000000000-00 | +000000000-02
+  0.6 | +000000000-01 | +000000000-01 | +000000000-07
+    1 | +000000000-01 | -000000000-01 | +000000001-00
+  1.3 | +000000000-01 | -000000000-01 | +000000001-04
+  1.7 | +000000000-02 | -000000000-02 | +000000001-08
+ 9.51 | +000000000-10 | -000000000-10 | +000000009-06
+ 20.8 | +000000001-09 | -000000001-09 | +000000020-10
+(8 rows)
+
+-- large values
+select NUMTOYMINTERVAL(300000000,'month') from dual;
+ numtoyminterval 
+-----------------
+ +025000000-00
+(1 row)
+
+select NUMTOYMINTERVAL(2147483647,'month') from dual;
+ numtoyminterval 
+-----------------
+ +178956970-07
+(1 row)
+
+select NUMTOYMINTERVAL(-2147483647,'month') from dual;
+ numtoyminterval 
+-----------------
+ -178956970-07
+(1 row)
+
+select NUMTOYMINTERVAL(178956970,'year') from dual;
+ numtoyminterval 
+-----------------
+ +178956970-00
+(1 row)
+
+select NUMTOYMINTERVAL(178956971,'year') from dual;
+ERROR:  interval out of range
+select NUMTOYMINTERVAL(-178956971,'year') from dual;
+ERROR:  interval out of range
+select NUMTOYMINTERVAL(2147483648,'month') from dual;
+ERROR:  interval out of range
+select NUMTOYMINTERVAL(1e300,'year') from dual;
+ERROR:  interval out of range
+-- the months of a year are rounded on their own
+select n, NUMTOYMINTERVAL(n,'year') as y, NUMTOYMINTERVAL(-n,'year') as minus_y, NUMTOYMINTERVAL(n*12,'month') as m
+  from (values (3.02), (3.06), (3.1), (3.25), (3.99)) v(n) order by n;
+  n   |       y       |    minus_y    |       m       
+------+---------------+---------------+---------------
+ 3.02 | +000000003-01 | -000000003-00 | +000000003-00
+ 3.06 | +000000003-01 | -000000002-11 | +000000003-01
+  3.1 | +000000003-01 | -000000003-01 | +000000003-01
+ 3.25 | +000000003-03 | -000000003-03 | +000000003-03
+ 3.99 | +000000004-00 | -000000004-00 | +000000004-00
+(5 rows)
+
+-- NUMTODSINTERVAL rounds to microseconds
+select n, NUMTODSINTERVAL(n,'second') as s, NUMTODSINTERVAL(-n,'second') as minus_s
+  from (values (0.0000003), (0.0000007), (7.6543217), (3599.99999999), (86399.9999998)) v(n) order by n;
+       n       |               s               |            minus_s            
+---------------+-------------------------------+-------------------------------
+     0.0000003 | +000000000 00:00:00.000000000 | +000000000 00:00:00.000000000
+     0.0000007 | +000000000 00:00:00.000001000 | -000000000 00:00:00.000001000
+     7.6543217 | +000000000 00:00:07.654322000 | -000000000 00:00:07.654322000
+ 3599.99999999 | +000000000 01:00:00.000000000 | -000000000 01:00:00.000000000
+ 86399.9999998 | +000000001 00:00:00.000000000 | -000000001 00:00:00.000000000
+(5 rows)
+
+select NUMTODSINTERVAL(0.0000000001,'day') as d, NUMTODSINTERVAL(0.123456785,'hour') as h from dual;
+               d               |               h               
+-------------------------------+-------------------------------
+ +000000000 00:00:00.000009000 | +000000000 00:07:24.444426000
+(1 row)
+
+-- days have up to nine digits
+select NUMTODSINTERVAL(999999999,'day') as p, NUMTODSINTERVAL(-999999999,'day') as m from dual;
+               p               |               m               
+-------------------------------+-------------------------------
+ +999999999 00:00:00.000000000 | -999999999 00:00:00.000000000
+(1 row)
+
+select NUMTODSINTERVAL(1000000000,'day') from dual;
+ERROR:  interval out of range
+select NUMTODSINTERVAL(-1000000000,'day') from dual;
+ERROR:  interval out of range
+select NUMTODSINTERVAL(-2147483648,'day') from dual;
+ERROR:  interval out of range
 --TO_DSINTERVAL
 create table datetest (aa interval day(3) to second);
 insert into datetest values (TO_DSINTERVAL('789 13:23:34'));

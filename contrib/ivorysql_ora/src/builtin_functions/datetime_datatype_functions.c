@@ -1270,14 +1270,15 @@ to_yminterval(PG_FUNCTION_ARGS)
  * if 'interval_unit' is 'month' then do round() according to
  * the first place after the decimal point.
  *
- * if 'interval_unit' is 'year' then 'interval_val' multiply 12 and
- * do round() according to the first place after the decimal point.
+ * if 'interval_unit' is 'year' then multiply the fraction of 'interval_val'
+ * by 12, do the same with it, and add the whole years.
  *
  */
 Datum
 numtoyminterval(PG_FUNCTION_ARGS)
 {
 	float8		interval_val = PG_GETARG_FLOAT8(0);
+	float8		years = 0;
 	text	   *interval_unit = PG_GETARG_TEXT_P(1);
 	char	   *interval_unit_str;
 	int			interval_unit_len = 0;
@@ -1297,7 +1298,8 @@ numtoyminterval(PG_FUNCTION_ARGS)
 
 	if (pg_strcasecmp(interval_unit_str, "year") == 0)
 	{
-		interval_val *= MONTHS_PER_YEAR;
+		years = trunc(interval_val);
+		interval_val = (interval_val - years) * MONTHS_PER_YEAR;
 	}
 	else if (pg_strcasecmp(interval_unit_str, "month") == 0)
 	{
@@ -1326,20 +1328,22 @@ numtoyminterval(PG_FUNCTION_ARGS)
 		if (interval_val > -0.5 && interval_val < 0)
 			interval_val = 0;
 
+		/* This is positive in Oracle, too */
 		if (interval_val <= -0.5 && interval_val > -1)
 			interval_val = 1;
 	}
 
-	/* round to first place after the decimal point */
-	if (interval_val > 0)
-		interval_val = ((int) (interval_val * 10) + 5) / 10;
-
-	if (interval_val < 0)
-	{
-		interval_val = interval_val * (-1);
-		interval_val = ((int) (interval_val * 10) + 5) / 10;
-		interval_val = interval_val * (-1);
-	}
+	/*
+	 * Round to first place after the decimal point.  Stay with floating point
+	 * numbers, since ten times the value may not fit into an integer.
+	 */
+	interval_val = trunc((trunc(interval_val * 10) +
+						  (interval_val < 0 ? -5 : 5)) / 10) +
+		years * MONTHS_PER_YEAR;
+	if (isnan(interval_val) || fabs(interval_val) > PG_INT32_MAX)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+				 errmsg("interval out of range")));
 
 	result = (Interval *) palloc(sizeof(Interval));
 
@@ -1423,6 +1427,7 @@ numtodsinterval(PG_FUNCTION_ARGS)
 	usecs = interval_val * (USECS_PER_DAY / units_per_day);
 	if (FLOAT8_FITS_IN_INT64(usecs))
 	{
+		usecs = rint(usecs);
 		days = trunc(usecs / USECS_PER_DAY);
 		usecs -= days * USECS_PER_DAY;
 	}
@@ -1437,7 +1442,7 @@ numtodsinterval(PG_FUNCTION_ARGS)
 			usecs = 0;
 		}
 	}
-	if (isnan(days) || !FLOAT8_FITS_IN_INT32(days))
+	if (isnan(days) || fabs(days) >= pow(10, ORACLE_MAX_INTERVAL_PRECISION))
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
 				 errmsg("interval out of range")));

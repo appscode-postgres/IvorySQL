@@ -691,6 +691,19 @@ SELECT TO_CHAR(0.50), -0.5 || 'x', CAST(1/3 AS VARCHAR2(40)) FROM dual;
    </listitem>
   </itemizedlist>
 
+  <para>
+   <function>NUMTODSINTERVAL</function> and
+   <function>NUMTOYMINTERVAL</function> raise an error if the result is outside
+   of these limits.  <function>NUMTODSINTERVAL</function> rounds to
+   microseconds.  <function>NUMTOYMINTERVAL</function> rounds to months; of a
+   number of years, it keeps the whole years and rounds the months of the
+   remainder.  As in <productname>Oracle</productname>, a positive part of a
+   month from 0.01 on counts as a month if there is no whole one.
+   <function>TO_YMINTERVAL</function> and <function>TO_DSINTERVAL</function>
+   accept signs and fractions inside of an <acronym>ISO</acronym> duration such
+   as <literal>P1.5Y</literal>, which <productname>Oracle</productname> rejects.
+  </para>
+
   <note>
    <para>
     Earlier versions compared intervals of more than 106751991 days, or about

@@ -518,12 +518,14 @@ SELECT numtodsinterval(106751992, 'day'), numtodsinterval(-999999999, 'day') FRO
  +106751992 00:00:00.000000000 | -999999999 00:00:00.000000000
 (1 row)
 
-SELECT numtodsinterval(1e14, 'second') FROM dual;
-        numtodsinterval         
---------------------------------
- +1157407407 09:46:40.000000000
+SELECT numtodsinterval(5e13, 'second') FROM dual;
+        numtodsinterval        
+-------------------------------
+ +578703703 16:53:20.000000000
 (1 row)
 
+SELECT numtodsinterval(1e14, 'second') FROM dual;	-- error, as it has ten digits
+ERROR:  interval out of range
 SELECT numtodsinterval(3e9, 'day') FROM dual;	-- error
 ERROR:  interval out of range
 DROP TABLE test_long_ds;
