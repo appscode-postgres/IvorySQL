@@ -5626,6 +5626,122 @@ EXPLAIN SELECT count(*) FROM measurement WHERE logdate &gt;= DATE '2008-01-01';
    </para>
   </sect2>
 
+  <sect2 id="ddl-partitioning-interval">
+   <title>Interval Partitioning</title>
+
+   <indexterm>
+    <primary>partitioning</primary>
+    <secondary>interval</secondary>
+   </indexterm>
+
+   <para>
+    In Oracle mode, a table that is partitioned by the range of a single column
+    can have an interval.  When a row is inserted for which there is no partition,
+    one is created:
+<programlisting>
+CREATE TABLE orders (id number, placed date)
+  PARTITION BY RANGE (placed) INTERVAL (NUMTOYMINTERVAL(1, 'MONTH'))
+  (PARTITION p_old VALUES LESS THAN (DATE '2027-01-01'));
+INSERT INTO orders VALUES (1, DATE '2027-03-15');
+</programlisting>
+    The second partition in this example is for March 2027.  There is none for
+    January and February, until there are rows from these months.
+   </para>
+
+   <para>
+    The interval is an expression without columns.  For a number column, it is a
+    number.  For a <type>date</type> or <type>timestamp</type> column, it is the
+    result of <function>NUMTOYMINTERVAL</function> or
+    <function>NUMTODSINTERVAL</function>, or a literal like <literal>INTERVAL '1'
+    MONTH</literal>.  Time stamps with a time zone are not supported.  At least
+    one partition must be defined.  The bounds of the others are at the interval
+    from the bound of the last one of these, which cannot be
+    <literal>MAXVALUE</literal>, and not be later than day 28 of a month if the
+    interval is one of months or years.
+   </para>
+
+   <para>
+    The new partitions are called <literal>SYS_P<replaceable>n</replaceable></literal>.
+    As with other partitions, the name of the table that stores one starts with that
+    of the partitioned table.  <literal>orders PARTITION FOR (DATE
+    '2027-03-15')</literal> refers to a partition by a value in it, in queries and
+    in <command>ALTER TABLE</command>.  The partition must exist; this doesn't
+    create it, not even in <command>INSERT</command>.  If the partitions have
+    subpartitions, a new one gets the same subpartitions as the last partition.
+    Like other partitions, it has the indexes, constraints and row triggers of the
+    table, and it numbers its rows if the table does, see <xref
+    linkend="datatype-rowid"/>.  It is stored in the tablespace of the table.  It belongs to the owner of
+    the table, whoever inserts the row.  The owner needs the
+    <literal>CREATE</literal> privilege on the schema.
+   </para>
+
+   <para>
+    Every command that inserts rows into the table creates partitions, which are
+    <command>INSERT</command> including <command>INSERT ALL</command>,
+    <command>MERGE</command>, <command>COPY</command>, an
+    <command>UPDATE</command> that moves a row, and logical replication.  The
+    client doesn't need to be in Oracle mode.  This differs from Oracle:
+   </para>
+
+   <itemizedlist>
+    <listitem>
+     <para>
+      A new partition is a part of the transaction that creates it.  If that is
+      rolled back, the partition is gone.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Other sessions that need a new partition of the same table wait until this
+      transaction ends.  Queries, and changes of rows in existing partitions, go
+      on.  So it can be useful to have a partition created in a short
+      transaction of its own, before a long one needs it, for example by inserting
+      a row and deleting it.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Event triggers don't fire for the new partition.
+     </para>
+    </listitem>
+   </itemizedlist>
+
+   <para>
+    A value of <literal>NULL</literal> has no partition, and raises an error.
+   </para>
+
+   <para>
+    If the table gets a default partition with the commands of
+    <productname>PostgreSQL</productname>, that takes all rows without a
+    partition, and no new ones are created.  <literal>SET INTERVAL</literal> and
+    other commands that extend a partition raise an error if the default
+    partition has rows that would belong to the extended one.
+   </para>
+
+   <para>
+    <literal>ALTER TABLE <replaceable>name</replaceable> SET INTERVAL
+    (<replaceable>expression</replaceable>)</literal> gives a range-partitioned
+    table an interval, or changes the interval for partitions after the last one.
+    <literal>SET INTERVAL ()</literal> removes it.  In both cases, the partitions
+    that were created automatically become range partitions like the others.  As
+    there are no gaps between range partitions, each one is extended down to the
+    bound of the one before it.  <literal>SPLIT PARTITION</literal> and
+    <literal>MERGE PARTITIONS</literal> do this, too, for the partitions up to the
+    ones that they change.  If a partition that was created automatically is
+    dropped, it is created again when a row needs it.  The range of another
+    dropped partition becomes a part of the next one.  <literal>ADD
+    PARTITION</literal> is not possible.
+   </para>
+
+   <para>
+    The interval is stored as the option <literal>partition_interval</literal> of
+    the table, and the option <literal>interval_partition</literal> marks the
+    partitions that were created automatically.  The dictionary views
+    <structname>ALL_PART_TABLES</structname> and
+    <structname>ALL_TAB_PARTITIONS</structname> show both in their columns
+    <structfield>INTERVAL</structfield>.
+   </para>
+  </sect2>
  </sect1>
 
  <sect1 id="ddl-foreign-data">

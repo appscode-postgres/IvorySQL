@@ -1000,6 +1000,7 @@ typedef struct OraPartitionDefs
 	PartitionSpec *subspec;		/* SUBPARTITION BY, or NULL */
 	struct OraPartitionDefs *subtemplate;	/* subpartitions of the partitions
 											 * that don't list any, or NULL */
+	Node	   *interval;		/* expression in INTERVAL (...), or NULL */
 	char	   *tablename;		/* name to derive relation names from; set
 								 * once the definitions are complete */
 	ParseLoc	location;		/* token location, or -1 if unknown */
@@ -1102,6 +1103,7 @@ typedef enum OraPartitionAction
 	ORA_PART_SPLIT,
 	ORA_PART_MERGE,
 	ORA_PART_EXCHANGE,
+	ORA_PART_SET_INTERVAL,
 } OraPartitionAction;
 
 /*
@@ -1119,6 +1121,7 @@ typedef struct OraAlterPartitionStmt
 	List	   *splitvalues;	/* the values given there */
 	char	   *newname;		/* new name, for RENAME */
 	RangeVar   *exchange;		/* other table, for EXCHANGE */
+	Node	   *interval;		/* for SET INTERVAL, NULL to remove it */
 	ParseLoc	location;		/* token location, or -1 if unknown */
 } OraAlterPartitionStmt;
 

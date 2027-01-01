@@ -200,7 +200,7 @@ test: ora_package
 test: ora_trigger
 test: ora_compound_trigger
 
-test: ora_force_view ora_read_only_view ora_partition ora_split_merge
+test: ora_force_view ora_read_only_view ora_partition ora_split_merge ora_interval_partition
 
 # ----------
 # Oracle ROWNUM pseudocolumn

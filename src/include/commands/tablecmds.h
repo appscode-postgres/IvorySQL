@@ -113,4 +113,10 @@ extern void ValidateRelationForeignKeys(Relation rel);
 extern void check_function_depend_on_relation(Oid relid);
 extern void check_function_depend_on_relation_column(Oid relid, AttrNumber attnum);
 
+extern Relation OraCreatePartition(Relation parent, RangeVar *name,
+								   List *options, const char *tablespacename,
+								   Relation model);
+extern void OraAttachNewPartition(Relation parent, Relation part,
+								  PartitionBoundSpec *bound);
+
 #endif							/* TABLECMDS_H */

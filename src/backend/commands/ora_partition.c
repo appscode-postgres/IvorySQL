@@ -38,6 +38,15 @@
  *
  * HASH: with n partitions, the i'th has modulus n and remainder i - 1.
  *
+ * A range-partitioned table with INTERVAL (...) has two sections.  The lower
+ * one consists of ordinary range partitions, as above.  Above the bound of the
+ * last of them, a partition is created when a row needs one.  Those have the
+ * reloption "interval_partition".  Their bounds are at the interval from the
+ * last range partition, and there can be gaps, also because such a partition
+ * can be dropped.  Commands that need bounds of their own, like SPLIT, turn the
+ * partitions up to there into range partitions, and close the gaps between
+ * them.
+ *
  * Portions Copyright (c) 2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
@@ -78,6 +87,7 @@
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
+#include "commands/ora_interval_partition.h"
 #include "commands/ora_partition.h"
 #include "commands/policy.h"
 #include "commands/repack.h"
@@ -87,6 +97,11 @@
 #include "executor/executor.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
+#include "nodes/nodeFuncs.h"
+#include "optimizer/optimizer.h"
+#include "parser/parse_coerce.h"
+#include "parser/parse_collate.h"
+#include "parser/parse_expr.h"
 #include "parser/parse_utilcmd.h"
 #include "partitioning/partbounds.h"
 #include "partitioning/partdesc.h"
@@ -123,6 +138,7 @@ typedef struct OraPartition
 	Oid			parentid;		/* its immediate parent */
 	char	   *name;			/* its partition name */
 	bool		has_option;		/* is that name stored, or the relation name? */
+	bool		is_interval;	/* was it created for the interval? */
 	PartitionBoundSpec *bound;
 } OraPartition;
 
@@ -133,6 +149,8 @@ static Oid	get_relation_owner(Oid relid);
 static void collect_command(OraAlterPartitionStmt *stmt, Oid relid);
 static RangeVar *relation_rangevar(Oid relid);
 static OraPartition *get_partition_info(Oid relid, Oid parentid);
+static char *get_reloption(Oid relid, const char *name);
+static bool get_partition_interval(Oid relid, OraPartitionInterval *interval);
 static List *get_other_reloptions(Oid relid);
 static List *get_partitions(Oid tableoid, bool subpartitions);
 static OraPartition *find_partition(ParseState *pstate, Relation rel,
@@ -141,6 +159,8 @@ static void check_column_order(ParseState *pstate, Relation rel,
 							   Relation partrel, OraPartitionRef *ref);
 static Bitmapset *map_columns_to_table(Bitmapset *columns, Oid partid,
 									   Oid tableoid);
+static int	lookup_partition(PartitionKey key, PartitionDesc partdesc,
+							 Datum *values, bool *isnull);
 static Oid	find_partition_for_values(ParseState *pstate, Relation rel,
 									  OraPartitionRef *ref);
 static char *choose_partition_relname(const char *tablename,
@@ -170,6 +190,13 @@ static List *transform_bounds(ParseState *pstate, Relation parent, List *parts,
 							  List *lower, bool adding);
 static void create_partitions(OraPartitionContext *cxt, Oid parentid,
 							  OraPartitionDefs *defs, List *bounds);
+static void transform_interval(ParseState *pstate, PartitionKey key,
+							   Node *expr, OraPartitionInterval *result);
+static void check_last_bound(PartitionKey key,
+							 const OraPartitionInterval *interval,
+							 PartitionBoundSpec *bound);
+static void set_partition_option(OraPartitionContext *cxt, Oid relid,
+								 const char *name, char *value);
 static PartitionSpec *get_partition_spec(Oid relid);
 static int	cmp_partitions(const void *a, const void *b, void *arg);
 static List *sort_range_partitions(PartitionKey key, List *partitions);
@@ -177,6 +204,10 @@ static void add_partition(OraPartitionContext *cxt, Relation rel,
 						  OraAlterPartitionStmt *stmt);
 static void set_partition_bound(Oid partid, Oid parentid,
 								PartitionBoundSpec *bound);
+static void make_range_partitions(OraPartitionContext *cxt, Oid relid,
+								  List *upper);
+static void set_interval(OraPartitionContext *cxt, Relation rel,
+						 OraAlterPartitionStmt *stmt);
 static void drop_partition(OraPartitionContext *cxt, Relation rel,
 						   OraPartition *part, bool subpartition);
 static void rename_partition(OraPartitionContext *cxt, Relation rel,
@@ -193,6 +224,12 @@ static void check_exchange_layout(Relation rel1, Relation rel2);
 static void validate_exchanged_rows(Relation rel, const char *source);
 static Oid	exchange_partition(OraPartitionContext *cxt, OraPartition *part,
 							   RangeVar *table);
+static void interval_partition_error_callback(void *arg);
+static int	next_name_number(List *names, const char *prefix);
+static void create_partition_like(Relation parent, const char *tablename,
+								  Oid model, const char *partname,
+								  PartitionBoundSpec *bound, bool is_interval,
+								  int *nsubpart);
 
 
 /* ----------------------------------------------------------------
@@ -296,6 +333,8 @@ get_partition_info(Oid relid, Oid parentid)
 				part->name = defGetString(def);
 				part->has_option = true;
 			}
+			else if (strcmp(def->defname, ORA_INTERVAL_PARTITION_OPTION) == 0)
+				part->is_interval = defGetBoolean(def);
 		}
 	}
 	if (part->name == NULL)
@@ -403,7 +442,7 @@ find_partition(ParseState *pstate, Relation rel, OraPartitionRef *ref)
 
 /*
  * Find the partition that a row with the given key values belongs to, for
- * PARTITION FOR (...).  This does the same as get_partition_for_tuple().
+ * PARTITION FOR (...).
  */
 static Oid
 find_partition_for_values(ParseState *pstate, Relation rel,
@@ -411,13 +450,9 @@ find_partition_for_values(ParseState *pstate, Relation rel,
 {
 	PartitionKey key = RelationGetPartitionKey(rel);
 	PartitionDesc partdesc = RelationGetPartitionDesc(rel, true);
-	PartitionBoundInfo boundinfo = partdesc->boundinfo;
 	Datum		values[PARTITION_MAX_KEYS];
 	bool		isnull[PARTITION_MAX_KEYS];
-	bool		hasnull = false;
-	int			index = -1;
-	int			offset;
-	bool		equal;
+	int			index;
 
 	if (list_length(ref->values) != key->partnatts)
 		ereport(ERROR,
@@ -432,8 +467,38 @@ find_partition_for_values(ParseState *pstate, Relation rel,
 
 		values[i] = con->constvalue;
 		isnull[i] = con->constisnull;
-		hasnull |= con->constisnull;
 	}
+
+	index = lookup_partition(key, partdesc, values, isnull);
+	if (index < 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 errmsg("table \"%s\" has no partition for the specified key value",
+						RelationGetRelationName(rel)),
+				 get_reloption(RelationGetRelid(rel),
+							   ORA_PARTITION_INTERVAL_OPTION) != NULL ?
+				 errhint("A partition is created when a row is inserted into the table without a PARTITION clause.") : 0,
+				 parser_errposition(pstate, ref->location)));
+
+	return partdesc->oids[index];
+}
+
+/*
+ * Get the index of the partition for these key values, or -1 if there is none.
+ * This does the same as get_partition_for_tuple().
+ */
+static int
+lookup_partition(PartitionKey key, PartitionDesc partdesc, Datum *values,
+				 bool *isnull)
+{
+	PartitionBoundInfo boundinfo = partdesc->boundinfo;
+	bool		hasnull = false;
+	int			index = -1;
+	int			offset;
+	bool		equal;
+
+	for (int i = 0; i < key->partnatts; i++)
+		hasnull |= isnull[i];
 
 	if (partdesc->nparts > 0)
 	{
@@ -479,15 +544,7 @@ find_partition_for_values(ParseState *pstate, Relation rel,
 		if (index < 0)
 			index = boundinfo->default_index;
 	}
-
-	if (index < 0)
-		ereport(ERROR,
-				(errcode(ERRCODE_UNDEFINED_OBJECT),
-				 errmsg("table \"%s\" has no partition for the specified key value",
-						RelationGetRelationName(rel)),
-				 parser_errposition(pstate, ref->location)));
-
-	return partdesc->oids[index];
+	return index;
 }
 
 /*
@@ -1175,6 +1232,82 @@ create_partitions(OraPartitionContext *cxt, Oid parentid,
 }
 
 /*
+ * Evaluate the expression in INTERVAL (...), and check that a table with this
+ * partition key can have that interval.
+ */
+static void
+transform_interval(ParseState *pstate, PartitionKey key, Node *expr,
+				   OraPartitionInterval *result)
+{
+	Node	   *value = transformExpr(pstate, expr, EXPR_KIND_PARTITION_BOUND);
+	Oid			type = exprType(value);
+
+	/* NUMTOYMINTERVAL and NUMTODSINTERVAL have these types */
+	if (type != YMINTERVALOID && type != DSINTERVALOID)
+	{
+		value = coerce_to_target_type(pstate, value, type, NUMERICOID, -1,
+									  COERCION_ASSIGNMENT,
+									  COERCE_IMPLICIT_CAST, -1);
+		if (value == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("the interval between partitions must be a number or an interval, not %s",
+							format_type_be(type)),
+					 parser_errposition(pstate, exprLocation(expr))));
+		type = NUMERICOID;
+	}
+
+	if (!IsA(value, Const))
+	{
+		assign_expr_collations(pstate, value);
+		value = (Node *) expression_planner((Expr *) value);
+		value = (Node *) evaluate_expr((Expr *) value, type, -1, InvalidOid);
+	}
+	if (!IsA(value, Const) || castNode(Const, value)->constisnull)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+				 errmsg("the interval between partitions must not be NULL"),
+				 parser_errposition(pstate, exprLocation(expr))));
+
+	OraPartitionIntervalFromDatum(castNode(Const, value)->constvalue, type,
+								  result);
+	OraCheckPartitionInterval(key, result);
+}
+
+/*
+ * Check that partitions at this interval can follow the last partition.
+ */
+static void
+check_last_bound(PartitionKey key, const OraPartitionInterval *interval,
+				 PartitionBoundSpec *bound)
+{
+	PartitionRangeDatum *datum = NULL;
+
+	if (!bound->is_default)
+		datum = linitial_node(PartitionRangeDatum, bound->upperdatums);
+	if (datum == NULL || datum->kind != PARTITION_RANGE_DATUM_VALUE)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+				 errmsg("a table with an interval cannot have a partition with the bound MAXVALUE")));
+	OraCheckIntervalStart(key, interval,
+						  castNode(Const, datum->value)->constvalue);
+}
+
+/* Set a reloption, or reset it if "value" is NULL */
+static void
+set_partition_option(OraPartitionContext *cxt, Oid relid, const char *name,
+					 char *value)
+{
+	AlterTableCmd *cmd = makeNode(AlterTableCmd);
+
+	cmd->subtype = value ? AT_SetRelOptions : AT_ResetRelOptions;
+	cmd->def = (Node *) list_make1(makeDefElem(pstrdup(name),
+											   value ? (Node *) makeString(value) : NULL,
+											   -1));
+	run_alter_table(cxt, relid, cmd);
+}
+
+/*
  * Create the partitions given in CREATE TABLE, after the table was created.
  */
 void
@@ -1187,6 +1320,7 @@ ExecOraCreatePartitions(RangeVar *table, OraPartitionDefs *defs,
 	Oid			relid;
 	List	   *bounds;
 	PartitionKey key;
+	OraPartitionInterval interval;
 
 	cxt.pstate = make_parsestate(NULL);
 	cxt.pstate->p_sourcetext = queryString;
@@ -1214,9 +1348,18 @@ ExecOraCreatePartitions(RangeVar *table, OraPartitionDefs *defs,
 							  infinite_bound(PARTITION_RANGE_DATUM_MINVALUE,
 											 key->partnatts),
 							  false);
+	if (defs->interval != NULL)
+	{
+		transform_interval(cxt.pstate, key, defs->interval, &interval);
+		check_last_bound(key, &interval, llast_node(PartitionBoundSpec, bounds));
+	}
 	table_close(rel, NoLock);
 
 	create_partitions(&cxt, relid, defs, bounds);
+
+	if (defs->interval != NULL)
+		set_partition_option(&cxt, relid, ORA_PARTITION_INTERVAL_OPTION,
+							 OraPartitionIntervalToText(&interval));
 
 	free_parsestate(cxt.pstate);
 }
@@ -1343,6 +1486,13 @@ add_partition(OraPartitionContext *cxt, Relation rel,
 				 errmsg("cannot add a partition to hash-partitioned table \"%s\"",
 						RelationGetRelationName(rel)),
 				 errdetail("The number of hash partitions is fixed when the table is created.")));
+	if (get_reloption(relid, ORA_PARTITION_INTERVAL_OPTION) != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("cannot add a partition to table \"%s\", because it is partitioned by an interval",
+						RelationGetRelationName(rel)),
+				 errdetail("Its partitions are created when rows are inserted."),
+				 errhint("Use ALTER TABLE ... SPLIT PARTITION to divide a partition, or ALTER TABLE ... SET INTERVAL () to remove the interval.")));
 
 	defs->parts = stmt->defs;
 	defs->location = stmt->location;
@@ -1420,6 +1570,11 @@ add_partition(OraPartitionContext *cxt, Relation rel,
 /*
  * Replace the bound of a partition.  The new one must include the old one, as
  * the rows are not checked.
+ *
+ * The rows that the partition gets in addition have no other partition, so they
+ * can be in the default partition, if there is one.  It is an error then.  The
+ * default partition also has to forget its constraint, which depends on the
+ * bounds of the others.
  */
 static void
 set_partition_bound(Oid partid, Oid parentid, PartitionBoundSpec *bound)
@@ -1430,6 +1585,21 @@ set_partition_bound(Oid partid, Oid parentid, PartitionBoundSpec *bound)
 	Datum		values[Natts_pg_class] = {0};
 	bool		nulls[Natts_pg_class] = {0};
 	bool		replaces[Natts_pg_class] = {0};
+	Relation	parent;
+	Oid			defaultid;
+
+	parent = table_open(parentid, NoLock);
+	defaultid = get_default_oid_from_partdesc(RelationGetPartitionDesc(parent, true));
+	if (OidIsValid(defaultid) && defaultid != partid)
+	{
+		Relation	defaultrel = table_open(defaultid, AccessExclusiveLock);
+
+		check_default_partition_contents(parent, defaultrel, bound);
+		table_close(defaultrel, NoLock);
+		foreach_oid(relid, find_all_inheritors(defaultid, AccessExclusiveLock, NULL))
+			CacheInvalidateRelcacheByRelid(relid);
+	}
+	table_close(parent, NoLock);
 
 	/*
 	 * The partition constraint applies to subpartitions as well.  Lock and
@@ -1459,7 +1629,9 @@ set_partition_bound(Oid partid, Oid parentid, PartitionBoundSpec *bound)
 /*
  * ALTER TABLE ... DROP PARTITION
  *
- * The range of a dropped range partition becomes a part of the next one.
+ * The range of a dropped range partition becomes a part of the next one.  If
+ * that was created for an interval, it is a range partition then.  A dropped
+ * interval partition leaves a gap, and is created again when a row needs it.
  */
 static void
 drop_partition(OraPartitionContext *cxt, Relation rel, OraPartition *part,
@@ -1491,10 +1663,18 @@ drop_partition(OraPartitionContext *cxt, Relation rel, OraPartition *part,
 	 * If the next partition is the default partition, that takes over the
 	 * range without further ado.
 	 */
-	if (key->strategy == PARTITION_STRATEGY_RANGE && !part->bound->is_default)
+	if (key->strategy == PARTITION_STRATEGY_RANGE &&
+		!part->bound->is_default && !part->is_interval)
 	{
-		foreach_ptr(OraPartition, other, partitions)
+		foreach_ptr(OraPartition, other, sort_range_partitions(key, partitions))
 		{
+			if (other->is_interval && next == NULL &&
+				compare_range_bounds(key, other->bound->lowerdatums,
+									 part->bound->upperdatums) >= 0)
+			{
+				next = other;
+				break;
+			}
 			if (other->relid != part->relid && !other->bound->is_default &&
 				compare_range_bounds(key, other->bound->lowerdatums,
 									 part->bound->upperdatums) == 0)
@@ -1525,7 +1705,91 @@ drop_partition(OraPartitionContext *cxt, Relation rel, OraPartition *part,
 
 		bound->lowerdatums = part->bound->lowerdatums;
 		set_partition_bound(next->relid, part->parentid, bound);
+		if (next->is_interval)
+			set_partition_option(cxt, next->relid,
+								 ORA_INTERVAL_PARTITION_OPTION, NULL);
 	}
+}
+
+/*
+ * Turn the interval partitions of a table into range partitions, up to the one
+ * with the bound "upper", or all of them if that is NULL.  Since there are no
+ * gaps between range partitions, each starts where the one before it ends.
+ */
+static void
+make_range_partitions(OraPartitionContext *cxt, Oid relid, List *upper)
+{
+	Relation	rel = table_open(relid, AccessExclusiveLock);
+	PartitionKey key = RelationGetPartitionKey(rel);
+	OraPartition *prev = NULL;
+
+	foreach_ptr(OraPartition, part,
+				sort_range_partitions(key, get_partitions(relid, false)))
+	{
+		if (part->bound->is_default ||
+			(upper != NULL &&
+			 compare_range_bounds(key, part->bound->upperdatums, upper) > 0))
+			break;
+		if (part->is_interval)
+		{
+			if (prev != NULL &&
+				compare_range_bounds(key, prev->bound->upperdatums,
+									 part->bound->lowerdatums) < 0)
+			{
+				PartitionBoundSpec *bound = copyObject(part->bound);
+
+				bound->lowerdatums = prev->bound->upperdatums;
+				set_partition_bound(part->relid, relid, bound);
+			}
+			set_partition_option(cxt, part->relid,
+								 ORA_INTERVAL_PARTITION_OPTION, NULL);
+		}
+		prev = part;
+	}
+	table_close(rel, NoLock);
+}
+
+/*
+ * ALTER TABLE ... SET INTERVAL
+ *
+ * All existing partitions are range partitions afterwards, and partitions for
+ * the new interval start after the last one.
+ */
+static void
+set_interval(OraPartitionContext *cxt, Relation rel, OraAlterPartitionStmt *stmt)
+{
+	Oid			relid = RelationGetRelid(rel);
+	PartitionKey key = RelationGetPartitionKey(rel);
+	bool		has_interval = (get_reloption(relid, ORA_PARTITION_INTERVAL_OPTION) != NULL);
+	OraPartitionInterval interval;
+	char	   *value = NULL;
+
+	if (stmt->interval != NULL)
+	{
+		List	   *partitions;
+
+		transform_interval(cxt->pstate, key, stmt->interval, &interval);
+		partitions = sort_range_partitions(key, get_partitions(relid, false));
+		if (partitions == NIL)
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("table \"%s\" needs a partition before it can have an interval",
+							RelationGetRelationName(rel)),
+					 errdetail("The bounds of new partitions are at this interval from the bound of the last partition.")));
+		check_last_bound(key, &interval,
+						 ((OraPartition *) llast(partitions))->bound);
+		value = OraPartitionIntervalToText(&interval);
+	}
+	else if (!has_interval)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("table \"%s\" is not partitioned by an interval",
+						RelationGetRelationName(rel))));
+	table_close(rel, NoLock);
+
+	if (has_interval)
+		make_range_partitions(cxt, relid, NULL);
+	set_partition_option(cxt, relid, ORA_PARTITION_INTERVAL_OPTION, value);
 }
 
 /*
@@ -1825,6 +2089,48 @@ column_difference(Relation parent, Relation part)
 	free_attrmap(map);
 
 	return result;
+}
+
+/*
+ * Get one reloption of a relation, or NULL if it is not set.
+ */
+static char *
+get_reloption(Oid relid, const char *name)
+{
+	HeapTuple	tuple;
+	Datum		datum;
+	bool		isnull;
+	char	   *result = NULL;
+
+	tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for relation %u", relid);
+	datum = SysCacheGetAttr(RELOID, tuple, Anum_pg_class_reloptions, &isnull);
+	if (!isnull)
+	{
+		foreach_node(DefElem, def, untransformRelOptions(datum))
+		{
+			if (strcmp(def->defname, name) == 0 && def->arg != NULL)
+				result = defGetString(def);
+		}
+	}
+	ReleaseSysCache(tuple);
+
+	return result;
+}
+
+/*
+ * Get the interval of a partitioned table.  Returns false if it has none.
+ */
+static bool
+get_partition_interval(Oid relid, OraPartitionInterval *interval)
+{
+	char	   *value = get_reloption(relid, ORA_PARTITION_INTERVAL_OPTION);
+
+	if (value == NULL)
+		return false;
+	OraPartitionIntervalFromText(value, interval);
+	return true;
 }
 
 /*
@@ -2612,6 +2918,37 @@ ExecOraAlterPartition(OraAlterPartitionStmt *stmt, PlannedStmt *pstmt,
 	if (parts != NIL)
 		part = linitial(parts);
 
+	/*
+	 * After SPLIT and MERGE, the partitions have other bounds than those at
+	 * the interval, so they belong to the section of range partitions, and so
+	 * do the ones before them.
+	 */
+	if ((stmt->action == ORA_PART_SPLIT || stmt->action == ORA_PART_MERGE) &&
+		!subpartition)
+	{
+		PartitionKey key = RelationGetPartitionKey(rel);
+		List	   *upper = NIL;
+
+		foreach_ptr(OraPartition, other, parts)
+		{
+			if (other->is_interval &&
+				(upper == NIL ||
+				 compare_range_bounds(key, other->bound->upperdatums, upper) > 0))
+				upper = other->bound->upperdatums;
+		}
+		if (upper != NIL)
+		{
+			List	   *newparts = NIL;
+
+			make_range_partitions(&cxt, relid, upper);
+			foreach_ptr(OraPartition, other, parts)
+				newparts = lappend(newparts,
+								   get_partition_info(other->relid, relid));
+			parts = newparts;
+			part = linitial(parts);
+		}
+	}
+
 	/* These all close rel */
 	switch (stmt->action)
 	{
@@ -2653,7 +2990,267 @@ ExecOraAlterPartition(OraAlterPartitionStmt *stmt, PlannedStmt *pstmt,
 			collect_command(stmt, exchange_partition(&cxt, part,
 													 stmt->exchange));
 			break;
+
+		case ORA_PART_SET_INTERVAL:
+			set_interval(&cxt, rel, stmt);
+			break;
 	}
 
 	free_parsestate(cxt.pstate);
+}
+
+/* ----------------------------------------------------------------
+ *		Interval partitions
+ * ----------------------------------------------------------------
+ */
+
+/* Tell where an error comes from, as nobody asked for a new partition */
+static void
+interval_partition_error_callback(void *arg)
+{
+	errcontext("creation of a partition for the interval of table \"%s\"",
+			   (char *) arg);
+}
+
+/*
+ * Get the first number that can be appended to "prefix" to name a partition.
+ * This is higher than all numbers in use, so that the names of the partitions
+ * are in the order of their creation.
+ */
+static int
+next_name_number(List *names, const char *prefix)
+{
+	size_t		len = strlen(prefix);
+	int			result = 1;
+
+	foreach_ptr(char, name, names)
+	{
+		const char *digits = name + len;
+
+		if (strncmp(name, prefix, len) == 0 && strlen(digits) < 10 &&
+			digits[0] >= '1' && digits[0] <= '9' &&
+			strspn(digits, "0123456789") == strlen(digits))
+			result = Max(result, atoi(digits) + 1);
+	}
+	return result;
+}
+
+/*
+ * Create a partition that is like "model", along with its subpartitions.
+ *
+ * nsubpart is the number for the name of the next subpartition.
+ */
+static void
+create_partition_like(Relation parent, const char *tablename, Oid model,
+					  const char *partname, PartitionBoundSpec *bound,
+					  bool is_interval, int *nsubpart)
+{
+	Oid			namespaceid = RelationGetNamespace(parent);
+	Oid			tablespace = parent->rd_rel->reltablespace;
+	Relation	modelrel = NULL;
+	Relation	partrel;
+	RangeVar   *name;
+	List	   *options;
+
+	name = makeRangeVar(get_namespace_name(namespaceid),
+						choose_partition_relname(tablename, partname,
+												 namespaceid, NIL, NIL),
+						-1);
+	name->relpersistence = parent->rd_rel->relpersistence;
+	options = list_make1(makeDefElem(ORA_PARTITION_NAME_OPTION,
+									 (Node *) makeString(pstrdup(partname)), -1));
+	if (is_interval)
+		options = lappend(options, makeDefElem(ORA_INTERVAL_PARTITION_OPTION,
+											   (Node *) makeString("true"), -1));
+
+	/* Without subpartitions, there is nothing to see in the model */
+	if (get_rel_relkind(model) == RELKIND_PARTITIONED_TABLE)
+		modelrel = table_open(model, AccessShareLock);
+
+	/* default_tablespace of whoever inserts a row doesn't matter */
+	if (!OidIsValid(tablespace))
+		tablespace = MyDatabaseTableSpace;
+
+	partrel = OraCreatePartition(parent, name, options,
+								 get_tablespace_name(tablespace), modelrel);
+
+	if (modelrel != NULL)
+	{
+		foreach_oid(submodel, find_inheritance_children(model, AccessShareLock))
+		{
+			OraPartition *sub = get_partition_info(submodel, model);
+
+			if (sub != NULL)
+				create_partition_like(partrel, tablename, submodel,
+									  psprintf("sys_subp%d", (*nsubpart)++),
+									  sub->bound, false, nsubpart);
+		}
+	}
+
+	OraAttachNewPartition(parent, partrel, bound);
+	table_close(partrel, NoLock);
+	if (modelrel != NULL)
+		table_close(modelrel, AccessShareLock);
+}
+
+/*
+ * OraAddIntervalPartition
+ *		Create the partition for a row, if the table is partitioned by an
+ *		interval.
+ *
+ * "rel" is the partitioned table, which is the target of a running command, and
+ * values and isnull are the partition key of the row.  Returns false if there
+ * can be no partition for it.  Otherwise, the partition descriptor of the table
+ * has the partition afterwards.
+ *
+ * In Oracle, the partition is there at once for all sessions, and remains even
+ * if the transaction is rolled back.  Here, it is a part of the transaction.
+ * So other sessions that need a new partition of the table have to wait for the
+ * end of the transaction, no matter which one they need.  Sessions with rows
+ * for existing partitions don't wait.
+ */
+bool
+OraAddIntervalPartition(Relation rel, Datum *values, bool *isnull)
+{
+	Oid			relid = RelationGetRelid(rel);
+	PartitionKey key = RelationGetPartitionKey(rel);
+	OraPartitionInterval interval;
+	PartitionDesc partdesc;
+	List	   *partitions;
+	List	   *names;
+	List	   *start = NIL;
+	PartitionBoundSpec *bound;
+	PartitionRangeDatum *lower,
+			   *upper,
+			   *value;
+	ErrorContextCallback errcallback;
+	Oid			tableoid = relid;
+	char	   *tablename;
+	int			nsubpart = 1;
+	Oid			save_userid;
+	int			save_sec_context;
+	int			save_nestlevel;
+
+	if (get_reloption(relid, ORA_PARTITION_INTERVAL_OPTION) == NULL ||
+		isnull[0])
+		return false;
+
+	PreventCommandIfParallelMode("INSERT with a new partition");
+
+	errcallback.callback = interval_partition_error_callback;
+	errcallback.arg = pstrdup(RelationGetRelationName(rel));
+	errcallback.previous = error_context_stack;
+	error_context_stack = &errcallback;
+
+	/*
+	 * This is the lock that ATTACH PARTITION takes.  It doesn't conflict with
+	 * the one that we and other sessions have for inserting rows.  With it,
+	 * look again, as somebody else may have created the partition while we
+	 * waited.
+	 */
+	LockRelationOid(relid, ShareUpdateExclusiveLock);
+	partdesc = RelationGetPartitionDesc(rel, true);
+	if (lookup_partition(key, partdesc, values, isnull) >= 0)
+	{
+		error_context_stack = errcallback.previous;
+		return true;
+	}
+
+	/* ALTER TABLE ... SET can store any interval, so check it */
+	if (!get_partition_interval(relid, &interval))
+	{
+		error_context_stack = errcallback.previous;
+		return false;
+	}
+	OraCheckPartitionInterval(key, &interval);
+
+	/*
+	 * The partitions start at the bound of the last range partition.  If there
+	 * is none, as the table was changed with PostgreSQL's commands, any other
+	 * bound is as good.
+	 */
+	partitions = sort_range_partitions(key, get_partitions(relid, false));
+	foreach_ptr(OraPartition, part, partitions)
+	{
+		if (!part->bound->is_default && (start == NIL || !part->is_interval) &&
+			linitial_node(PartitionRangeDatum, part->bound->upperdatums)->kind ==
+			PARTITION_RANGE_DATUM_VALUE)
+			start = part->bound->upperdatums;
+	}
+	if (start != NIL)
+	{
+		Datum		datum = castNode(Const, linitial_node(PartitionRangeDatum, start)->value)->constvalue;
+
+		OraCheckIntervalStart(key, &interval, datum);
+		if (!OraIntervalBounds(key, &interval, datum, values[0],
+							   &lower, &upper))
+			start = NIL;
+	}
+	if (start == NIL)
+	{
+		error_context_stack = errcallback.previous;
+		return false;
+	}
+
+	/*
+	 * Make sure that the value is between the bounds, and that the bounds
+	 * don't overlap with those of other partitions.  The latter can only be if
+	 * these were made with PostgreSQL's commands.
+	 */
+	value = copyObject(lower);
+	castNode(Const, value->value)->constvalue = values[0];
+	bound = makeNode(PartitionBoundSpec);
+	bound->strategy = PARTITION_STRATEGY_RANGE;
+	bound->location = -1;
+	bound->lowerdatums = list_make1(lower);
+	bound->upperdatums = list_make1(upper);
+	foreach_ptr(OraPartition, part, partitions)
+	{
+		if (part->bound->is_default)
+			continue;
+		if (compare_range_bounds(key, part->bound->upperdatums,
+								 list_make1(value)) <= 0)
+		{
+			if (compare_range_bounds(key, part->bound->upperdatums,
+									 bound->lowerdatums) > 0)
+				bound->lowerdatums = part->bound->upperdatums;
+		}
+		else if (compare_range_bounds(key, part->bound->lowerdatums,
+									  bound->upperdatums) < 0)
+			bound->upperdatums = part->bound->lowerdatums;
+	}
+	if (compare_range_bounds(key, bound->lowerdatums, list_make1(value)) > 0 ||
+		compare_range_bounds(key, bound->upperdatums, list_make1(value)) <= 0)
+		elog(ERROR, "could not determine the bounds of the partition");
+
+	/* The names have to be unique in the whole table */
+	if (rel->rd_rel->relispartition)
+		tableoid = llast_oid(get_partition_ancestors(relid));
+	tablename = get_rel_name(tableoid);
+	names = partition_names(get_partitions(tableoid, true), NIL);
+	if (names != NIL)
+		nsubpart = next_name_number(names, "sys_subp");
+	names = partition_names(partitions, NIL);
+
+	/*
+	 * The partition belongs to the owner of the table, and its creation must
+	 * not depend on the rights of whoever inserts a row.  Also, this can call
+	 * functions, e.g. in the expressions of an index.
+	 */
+	GetUserIdAndSecContext(&save_userid, &save_sec_context);
+	SetUserIdAndSecContext(rel->rd_rel->relowner,
+						   save_sec_context | SECURITY_RESTRICTED_OPERATION);
+	save_nestlevel = NewGUCNestLevel();
+	RestrictSearchPath();
+
+	create_partition_like(rel, tablename,
+						  ((OraPartition *) llast(partitions))->relid,
+						  psprintf("sys_p%d", next_name_number(names, "sys_p")),
+						  copyObject(bound), true, &nsubpart);
+
+	AtEOXact_GUC(false, save_nestlevel);
+	SetUserIdAndSecContext(save_userid, save_sec_context);
+	error_context_stack = errcallback.previous;
+
+	return true;
 }
