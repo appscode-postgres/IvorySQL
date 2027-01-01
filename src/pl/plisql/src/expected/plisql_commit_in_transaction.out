@@ -307,10 +307,10 @@ create function pg_temp.pgf() returns int language plpgsql as $$ begin commit; r
 create trigger tt before insert on u for each row begin commit; end;
 /
 begin; insert into t values (1); select f() from dual; rollback;
-ERROR:  invalid transaction termination
+ERROR:  ORA-14552: COMMIT is not allowed in a function that is called by an SQL statement
 CONTEXT:  PL/iSQL function f() line 1 at COMMIT
 begin; insert into u values (1); rollback;
-ERROR:  invalid transaction termination
+ERROR:  ORA-04092: COMMIT is not allowed in a trigger
 CONTEXT:  PL/iSQL function tt$trigger() line 1 at COMMIT
 do language plpgsql $$ begin commit; end $$;
 /

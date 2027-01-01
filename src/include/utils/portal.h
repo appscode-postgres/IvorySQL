@@ -282,6 +282,7 @@ extern void PortalCreateHoldStore(Portal portal);
 extern void DropQueryEnvPortals(QueryEnvironment *queryEnv);
 extern void PortalHashTableDeleteAll(void);
 extern bool ThereAreNoReadyPortals(void);
+extern bool PortalLocksRows(Portal portal);
 extern void HoldPinnedPortals(void);
 extern void KeepClientPortals(void);
 extern void MoveActivePortals(void);

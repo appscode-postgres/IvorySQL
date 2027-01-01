@@ -106,6 +106,7 @@ tests += {
       'plisql_savepoint_outer',
       'plisql_commit_cursors',
       'plisql_commit_in_transaction',
+      'plisql_commit_functions',
       'plisql_trap',
       'plisql_trigger',
       'plisql_varprops',
