@@ -70,11 +70,13 @@
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
+#include "optimizer/optimizer.h"
 #include "parser/analyze.h"
 #include "parser/parse_relation.h"
 #include "parser/parsetree.h"
 #include "rewrite/prs2lock.h"
 #include "rewrite/rewriteHandler.h"
+#include "rewrite/rewriteManip.h"
 #include "storage/proc.h"
 #include "tcop/tcopprot.h"
 #include "utils/builtins.h"
@@ -1813,6 +1815,259 @@ add_empty_references(Query *query)
 	free_parsestate(pstate);
 }
 
+/* The reference of a column of a table in the query */
+static Expr *
+make_column_reference(Var *var, RangeTblEntry *rte)
+{
+	static const struct
+	{
+		AttrNumber	attno;
+		Oid			type;
+	}			columns[] = {
+		{TableOidAttributeNumber, OIDOID},
+		{SelfItemPointerAttributeNumber, TIDOID},
+		{MinTransactionIdAttributeNumber, XIDOID},
+	};
+	List	   *args;
+
+	args = list_make3(makeConst(OIDOID, -1, InvalidOid, sizeof(Oid),
+								ObjectIdGetDatum(rte->relid), false, true),
+					  makeConst(INT2OID, -1, InvalidOid, sizeof(int16),
+								Int16GetDatum(var->varattno), false, true),
+					  copyObject(var));
+	for (int i = 0; i < lengthof(columns); i++)
+	{
+		Var		   *sys = copyObject(var);
+
+		sys->varattno = sys->varattnosyn = columns[i].attno;
+		sys->vartype = columns[i].type;
+		sys->vartypmod = -1;
+		sys->varcollid = InvalidOid;
+		args = lappend(args, sys);
+	}
+	return (Expr *) makeFuncExpr(F_ORA_LOB_MAKE_REF, ORA_LOB_REFOID, args,
+								InvalidOid, InvalidOid,
+								COERCE_IMPLICIT_CAST);
+}
+
+/* Where can a LOB come from?  In this order, the higher ones matter more. */
+typedef enum
+{
+	LOB_IS_NEW,
+	LOB_OF_FUNCTION,			/* a function knows */
+	LOB_OF_TABLE,				/* or it isn't clear */
+} LobOrigin;
+
+/*
+ * Find out where the value of an expression can come from.  This looks into
+ * subqueries.
+ */
+static LobOrigin
+lob_origin(Query *query, Node *node)
+{
+	List	   *branches = NIL;
+	LobOrigin	result = LOB_IS_NEW;
+
+	check_stack_depth();
+	if (node == NULL)
+		return LOB_IS_NEW;
+	node = strip_implicit_coercions(node);
+
+	if (IsA(node, Param))
+		return LOB_OF_TABLE;
+	if (IsA(node, FuncExpr))
+		return LOB_OF_FUNCTION;
+	if (IsA(node, Var))
+	{
+		Var		   *var = (Var *) node;
+		RangeTblEntry *rte;
+		Query	   *subquery = NULL;
+		TargetEntry *tle;
+
+		if (var->varlevelsup > 0 || var->varattno <= 0)
+			return LOB_OF_TABLE;
+		rte = rt_fetch(var->varno, query->rtable);
+		switch (rte->rtekind)
+		{
+			case RTE_JOIN:
+				return lob_origin(query, list_nth(rte->joinaliasvars, var->varattno - 1));
+			case RTE_FUNCTION:
+				return LOB_OF_FUNCTION;
+			case RTE_VALUES:
+			case RTE_TABLEFUNC:
+				return LOB_IS_NEW;
+			case RTE_SUBQUERY:
+				subquery = rte->subquery;
+				break;
+			case RTE_CTE:
+				foreach_node(CommonTableExpr, cte, query->cteList)
+				{
+					if (rte->ctelevelsup == 0 && !cte->cterecursive &&
+						strcmp(cte->ctename, rte->ctename) == 0)
+						subquery = (Query *) cte->ctequery;
+				}
+				break;
+			default:
+				break;
+		}
+		if (subquery == NULL || !IsA(subquery, Query) ||
+			subquery->commandType != CMD_SELECT || subquery->setOperations != NULL)
+			return LOB_OF_TABLE;
+		tle = get_tle_by_resno(subquery->targetList, var->varattno);
+		return tle ? lob_origin(subquery, (Node *) tle->expr) : LOB_OF_TABLE;
+	}
+	if (IsA(node, SubLink) && ((SubLink *) node)->subLinkType == EXPR_SUBLINK)
+	{
+		Query	   *subquery = castNode(Query, ((SubLink *) node)->subselect);
+
+		return subquery->setOperations != NULL ? LOB_OF_TABLE :
+			lob_origin(subquery, (Node *) linitial_node(TargetEntry, subquery->targetList)->expr);
+	}
+
+	if (IsA(node, CaseExpr))
+	{
+		foreach_node(CaseWhen, when, ((CaseExpr *) node)->args)
+			branches = lappend(branches, when->result);
+		branches = lappend(branches, ((CaseExpr *) node)->defresult);
+	}
+	else if (IsA(node, CoalesceExpr) && !((CoalesceExpr *) node)->isnvl)
+		branches = ((CoalesceExpr *) node)->args;
+	foreach_ptr(Node, branch, branches)
+		result = Max(result, lob_origin(query, branch));
+	return result;
+}
+
+/*
+ * Can the expression be evaluated a second time, with the same result?
+ */
+static bool
+is_repeatable(Node *expr)
+{
+	return expr == NULL ||
+		(!contain_volatile_functions(expr) && !checkExprHasSubLink(expr));
+}
+
+/*
+ * The reference of a LOB that comes from a table or a variable, but we don't
+ * know which one.  A client gets a null instead.
+ */
+static Expr *
+unknown_reference(int how, int format, int id)
+{
+	OraLobRef  *value;
+
+	if (how != ORA_LOB_REFERENCES_PLISQL)
+		return (Expr *) makeNullConst(ORA_LOB_REFOID, -1, InvalidOid);
+	value = palloc0_object(OraLobRef);
+	value->format = format;
+	value->id = id;
+	return (Expr *) makeConst(ORA_LOB_REFOID, -1, InvalidOid, sizeof(OraLobRef),
+							  PointerGetDatum(value), false, false);
+}
+
+/*
+ * Make the expression for the reference of a LOB, or return NULL if the LOB is
+ * a new one that belongs to nobody.
+ *
+ * CASE, which is what DECODE is, too, and COALESCE return the LOB of one of
+ * their branches, so the reference is a CASE with the same conditions.  NVL is
+ * different: in Oracle it returns a copy.
+ */
+static Expr *
+make_reference(Query *query, Node *node, int how)
+{
+	check_stack_depth();
+	node = strip_implicit_coercions(node);
+
+	if (IsA(node, Param))
+		return unknown_reference(how, ORA_LOB_REF_PARAM, ((Param *) node)->paramid);
+
+	if (IsA(node, Var) && ((Var *) node)->varlevelsup == 0 &&
+		((Var *) node)->varattno > 0 && query->commandType != CMD_DELETE)
+	{
+		Var		   *var = (Var *) node;
+		RangeTblEntry *rte = rt_fetch(var->varno, query->rtable);
+
+		if (rte->rtekind == RTE_RELATION &&
+			(rte->relkind == RELKIND_RELATION ||
+			 rte->relkind == RELKIND_PARTITIONED_TABLE))
+			return make_column_reference(var, rte);
+	}
+
+	if (IsA(node, CaseExpr) ||
+		(IsA(node, CoalesceExpr) && !((CoalesceExpr *) node)->isnvl))
+	{
+		CaseExpr   *result = makeNode(CaseExpr);
+		bool		repeatable = true;
+		bool		found = false;
+
+		result->casetype = ORA_LOB_REFOID;
+		result->location = -1;
+		if (IsA(node, CaseExpr))
+		{
+			CaseExpr   *expr = (CaseExpr *) node;
+
+			repeatable = is_repeatable((Node *) expr->arg);
+			result->arg = copyObject(expr->arg);
+			foreach_node(CaseWhen, when, expr->args)
+			{
+				CaseWhen   *newwhen = makeNode(CaseWhen);
+
+				repeatable &= is_repeatable((Node *) when->expr);
+				newwhen->expr = copyObject(when->expr);
+				newwhen->result = make_reference(query, (Node *) when->result, how);
+				newwhen->location = -1;
+				result->args = lappend(result->args, newwhen);
+			}
+			if (expr->defresult != NULL)
+				result->defresult = make_reference(query, (Node *) expr->defresult, how);
+		}
+		else
+		{
+			foreach_ptr(Node, arg, ((CoalesceExpr *) node)->args)
+			{
+				CaseWhen   *newwhen = makeNode(CaseWhen);
+				NullTest   *test = makeNode(NullTest);
+
+				repeatable &= is_repeatable(arg);
+				test->arg = copyObject((Expr *) arg);
+				test->nulltesttype = IS_NOT_NULL;
+				test->location = -1;
+				newwhen->expr = (Expr *) test;
+				newwhen->result = make_reference(query, arg, how);
+				newwhen->location = -1;
+				result->args = lappend(result->args, newwhen);
+			}
+		}
+
+		foreach_node(CaseWhen, when, result->args)
+		{
+			if (when->result != NULL)
+				found = true;
+			else
+				when->result = (Expr *) makeNullConst(ORA_LOB_REFOID, -1, InvalidOid);
+		}
+		if (result->defresult != NULL)
+			found = true;
+		else
+			result->defresult = (Expr *) makeNullConst(ORA_LOB_REFOID, -1, InvalidOid);
+		if (!found)
+			return NULL;
+		return repeatable ? (Expr *) result : unknown_reference(how, 0, 0);
+	}
+
+	switch (lob_origin(query, node))
+	{
+		case LOB_IS_NEW:
+			break;
+		case LOB_OF_FUNCTION:
+			return unknown_reference(how, ORA_LOB_REF_FUNCTION, 0);
+		case LOB_OF_TABLE:
+			return unknown_reference(how, 0, 0);
+	}
+	return NULL;
+}
+
 /*
  * Add references to the result of a query: one column for each that is a LOB,
  * in the same order.  It is NULL if we can't tell where the LOB comes from.
@@ -1863,68 +2118,16 @@ OraLobAddReferences(Query *query, int how)
 	 */
 	foreach_node(TargetEntry, tle, visible)
 	{
-		Var		   *var = (Var *) tle->expr;
 		Expr	   *ref;
 
 		if (!OraTypeIsLob(exprType((Node *) tle->expr), NULL))
 			continue;
 
-		ref = (Expr *) makeNullConst(ORA_LOB_REFOID, -1, InvalidOid);
-		if (how == ORA_LOB_REFERENCES_PLISQL &&
-			(OidIsValid(tle->resorigtbl) || IsA(var, Param)))
-		{
-			OraLobRef  *value = palloc0_object(OraLobRef);
-
-			if (IsA(var, Param))
-			{
-				value->format = ORA_LOB_REF_PARAM;
-				value->id = ((Param *) tle->expr)->paramid;
-			}
-			ref = (Expr *) makeConst(ORA_LOB_REFOID, -1, InvalidOid, sizeof(OraLobRef),
-									 PointerGetDatum(value), false, false);
+		ref = make_reference(query, (Node *) tle->expr, how);
+		if (ref != NULL)
 			found = true;
-		}
-		if (IsA(var, Var) && var->varlevelsup == 0 && var->varattno > 0 &&
-			query->commandType != CMD_DELETE)
-		{
-			RangeTblEntry *rte = rt_fetch(var->varno, query->rtable);
-
-			if (rte->rtekind == RTE_RELATION &&
-				(rte->relkind == RELKIND_RELATION ||
-				 rte->relkind == RELKIND_PARTITIONED_TABLE))
-			{
-				static const struct
-				{
-					AttrNumber	attno;
-					Oid			type;
-				}			columns[] = {
-					{TableOidAttributeNumber, OIDOID},
-					{SelfItemPointerAttributeNumber, TIDOID},
-					{MinTransactionIdAttributeNumber, XIDOID},
-				};
-				List	   *args;
-
-				args = list_make3(makeConst(OIDOID, -1, InvalidOid, sizeof(Oid),
-											ObjectIdGetDatum(rte->relid), false, true),
-								  makeConst(INT2OID, -1, InvalidOid, sizeof(int16),
-											Int16GetDatum(var->varattno), false, true),
-								  copyObject(var));
-				for (int i = 0; i < lengthof(columns); i++)
-				{
-					Var		   *sys = copyObject(var);
-
-					sys->varattno = sys->varattnosyn = columns[i].attno;
-					sys->vartype = columns[i].type;
-					sys->vartypmod = -1;
-					sys->varcollid = InvalidOid;
-					args = lappend(args, sys);
-				}
-				ref = (Expr *) makeFuncExpr(F_ORA_LOB_MAKE_REF, ORA_LOB_REFOID, args,
-											InvalidOid, InvalidOid,
-											COERCE_IMPLICIT_CAST);
-				found = true;
-			}
-		}
+		else
+			ref = (Expr *) makeNullConst(ORA_LOB_REFOID, -1, InvalidOid);
 		refs = lappend(refs, makeTargetEntry(ref, 0,
 											 psprintf("lob_ref_%d", tle->resno),
 											 false));

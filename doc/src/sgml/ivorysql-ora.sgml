@@ -546,15 +546,21 @@ DBMS_LOB.WRITEAPPEND(v, 5, 'Hello');
     The reference stays with the LOB if the variable is assigned to another one,
     also in a record or a collection, if it is an argument or the result of a
     routine of PL/iSQL, or the result of <literal>CASE</literal>,
-    <function>NVL</function> or <function>DECODE</function>.  Other expressions
-    make a new, temporary LOB.
+    <function>COALESCE</function>, <function>NVL2</function> or
+    <function>DECODE</function>, in a query and in PL/iSQL.  Other expressions
+    make a new, temporary LOB, and so does <function>NVL</function>, as in
+    <productname>Oracle</productname>.
    </para>
 
    <para>
     Writing is an error if the LOB was selected from a view or a subquery, from
     a query with <literal>UNION</literal>, <literal>DISTINCT</literal> or
     <literal>GROUP BY</literal>, or from a table with a rule for
-    <command>UPDATE</command>.  It is also one if the LOB is in a record that is
+    <command>UPDATE</command>.  The same applies to the result of a function that
+    a query calls, if the function returns a LOB of a table, to a LOB column
+    that a query passes to a function, and to a <literal>CASE</literal> in a
+    query whose conditions contain a subquery or a function that isn't
+    <literal>DETERMINISTIC</literal>.  It is also one if the LOB is in a record that is
     a field of another record, or in a collection that was an argument or the
     result of a routine, or a field of a record.  To change only the variable
     in these cases, copy the LOB to a temporary one with

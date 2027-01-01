@@ -5269,6 +5269,13 @@ PLiSQL_routine_state plisql_routine_state = {0};
 /* Has this session ever had a reference in a variable? */
 static bool lobs_used = false;
 
+/*
+ * How often has a routine that was called by a query returned a LOB of a table?
+ * If this changes during a query, then the LOBs that it got from functions can
+ * be such LOBs.
+ */
+static uint64 table_lobs_returned = 0;
+
 /* Variables of packages may have LOBs with writes that were rolled back */
 static OraLobRollback package_rollback = {0};
 
@@ -5567,10 +5574,12 @@ set_row_lobs(PLiSQL_execstate * estate, PLiSQL_variable * target,
 /*
  * Take the columns with references from the result of a query, see
  * plisql_take_lob_columns().  If a column is just a parameter, it has what the
- * variable has.  "is_static" tells that the parameters are our variables.
+ * variable has.  "is_static" tells that the parameters are our variables, and
+ * "returned" is table_lobs_returned before the query was executed.
  */
 static PLiSQL_lobs **
-take_lob_columns(PLiSQL_execstate * estate, SPITupleTable *tuptab, bool is_static)
+take_lob_columns(PLiSQL_execstate * estate, SPITupleTable *tuptab, bool is_static,
+				 uint64 returned)
 {
 	PLiSQL_lobs **rows = plisql_take_lob_columns(tuptab);
 
@@ -5585,7 +5594,13 @@ take_lob_columns(PLiSQL_execstate * estate, SPITupleTable *tuptab, bool is_stati
 			PLiSQL_lob_ref ref = rows[i]->refs[j];
 			uint64		paramid = ref.lob.ref.id;
 
-			if (ref.lob.ref.format == ORA_LOB_REF_PARAM)
+			if (ref.lob.ref.format == ORA_LOB_REF_FUNCTION)
+			{
+				if (table_lobs_returned == returned)
+					continue;
+				memset(&ref.lob, 0, sizeof(ref.lob));
+			}
+			else if (ref.lob.ref.format == ORA_LOB_REF_PARAM)
 			{
 				const PLiSQL_lobs *lobs;
 
@@ -5617,12 +5632,14 @@ static PLiSQL_lobs **
 fetch_rows(PLiSQL_execstate * estate, Portal portal, FetchDirection direction,
 		   long count)
 {
+	uint64		returned = table_lobs_returned;
+
 	portal->showLobRefs = true;
 	SPI_scroll_cursor_fetch(portal, direction, count);
 	portal->showLobRefs = false;
 
 	if (portal->lobRefs > 0)
-		return take_lob_columns(estate, SPI_tuptable, false);
+		return take_lob_columns(estate, SPI_tuptable, false, returned);
 
 	/* it was not opened by PL/iSQL, or has no LOB of a table */
 	foreach_node(PlannedStmt, pstmt, portal->stmts)
@@ -5631,6 +5648,17 @@ fetch_rows(PLiSQL_execstate * estate, Portal portal, FetchDirection direction,
 			return plisql_unknown_lob_columns(SPI_tuptable, pstmt->planTree->targetlist);
 	}
 	return NULL;
+}
+
+/*
+ * Is the value one of the values of its branches?  NVL returns a copy, as in
+ * Oracle.
+ */
+static bool
+has_branches(Node *node)
+{
+	return IsA(node, CaseExpr) ||
+		(IsA(node, CoalesceExpr) && !((CoalesceExpr *) node)->isnvl);
 }
 
 /*
@@ -5676,7 +5704,7 @@ node_lobs(PLiSQL_execstate * estate, Node *node, PLiSQL_var **var, Node *element
 		}
 		return get_lobs(estate, datum);
 	}
-	if (IsA(node, CaseExpr) || IsA(node, CoalesceExpr))
+	if (has_branches(node))
 	{
 		const PLiSQL_lobs *lobs = NULL;
 
@@ -5690,8 +5718,8 @@ node_lobs(PLiSQL_execstate * estate, Node *node, PLiSQL_var **var, Node *element
 }
 
 /*
- * *lobs is set to what the result of a CASE or COALESCE has, which is what NVL
- * and DECODE are, too.  We find out which branch it was by comparing the value.
+ * *lobs is set to what the result of a CASE or COALESCE has, which is what
+ * DECODE is, too.  We find out which branch it was by comparing the value.
  * Returns false if this isn't clear; then *lobs is NULL only if no branch has
  * any.
  */
@@ -5717,7 +5745,7 @@ branch_lobs(PLiSQL_execstate * estate, Node *node, Datum value, const PLiSQL_lob
 		const PLiSQL_lobs *branch_has = NULL;
 		PLiSQL_var *var = NULL;
 
-		if (IsA(branch, CaseExpr) || IsA(branch, CoalesceExpr))
+		if (has_branches(branch))
 			clear &= branch_lobs(estate, branch, value, lobs);
 		else if (is_collection_element(branch))
 		{
@@ -5799,7 +5827,7 @@ value_lobs(PLiSQL_execstate * estate, PLiSQL_expr * expr, Datum value,
 		node = strip_implicit_coercions((Node *) ((FieldSelect *) node)->arg);
 	}
 
-	if (IsA(node, CaseExpr) || IsA(node, CoalesceExpr))
+	if (has_branches(node))
 	{
 		lobs = NULL;
 		if (!branch_lobs(estate, node, value, &lobs) || nfields > 0)
@@ -6067,6 +6095,82 @@ share_lob_buffer(PLiSQL_execstate * caller, PLiSQL_var * src, PLiSQL_var * param
 	ora_lob_buffer->changed = false;
 }
 
+/* Can the argument of a function in a query be a LOB of a table? */
+static bool
+is_table_lob_argument(PLiSQL_execstate * caller, Node *node, NullableDatum arg)
+{
+	node = strip_implicit_coercions(node);
+	if (IsA(node, Var))
+		return true;
+	if (has_branches(node))
+	{
+		List	   *branches = NIL;
+
+		if (IsA(node, CaseExpr))
+		{
+			foreach_node(CaseWhen, when, ((CaseExpr *) node)->args)
+				branches = lappend(branches, when->result);
+			if (((CaseExpr *) node)->defresult != NULL)
+				branches = lappend(branches, ((CaseExpr *) node)->defresult);
+		}
+		else
+			branches = ((CoalesceExpr *) node)->args;
+		foreach_ptr(Node, branch, branches)
+		{
+			if (is_table_lob_argument(caller, branch, arg))
+				return true;
+		}
+	}
+
+	/* A variable?  In dynamic SQL we don't know which one. */
+	if (IsA(node, Param) && ((Param *) node)->paramkind == PARAM_EXTERN &&
+		lobs_used && caller != NULL)
+	{
+		for (int i = 0; i < caller->ndatums; i++)
+		{
+			PLiSQL_var *var = (PLiSQL_var *) caller->datums[i];
+
+			if (var != NULL && var->dtype == PLISQL_DTYPE_VAR && var->lobs != NULL &&
+				is_value_of(var, arg))
+				return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * A query has called a routine, and not an expression of PL/iSQL.  It passes
+ * the value of a LOB only, so we can't write to it.  For those of a table this
+ * must be an error, and not only change the variable.
+ */
+static void
+mark_query_arguments(PLiSQL_execstate * estate, PLiSQL_function * func,
+					 FunctionCallInfo fcinfo)
+{
+	List	   *args;
+
+	estate->called_by_sql = true;
+	if (!IsA(fcinfo->flinfo->fn_expr, FuncExpr))
+		return;
+	args = ((FuncExpr *) fcinfo->flinfo->fn_expr)->args;
+
+	for (int i = 0; i < Min(func->fn_nargs, list_length(args)); i++)
+	{
+		PLiSQL_datum *datum = estate->datums[func->fn_argvarnos[i]];
+
+		if (datum->dtype != PLISQL_DTYPE_VAR || fcinfo->args[i].isnull ||
+			!OraTypeIsLob(((PLiSQL_var *) datum)->datatype->typoid, NULL) ||
+			!is_table_lob_argument(estate->caller, list_nth(args, i), fcinfo->args[i]))
+			continue;
+
+		/* DBMS_LOB and the like only read them */
+		if (func->item != NULL &&
+			get_package_namespace(func->item->pkey) == PG_SYS_NAMESPACE)
+			return;
+		set_lobs(estate, datum, plisql_unknown_lobs());
+	}
+}
+
 /* On entry of a routine: is it the one that was called with LOBs of tables? */
 static void
 take_lob_arguments(PLiSQL_execstate * estate, PLiSQL_function * func,
@@ -6078,7 +6182,11 @@ take_lob_arguments(PLiSQL_execstate * estate, PLiSQL_function * func,
 	enter_routine(estate);
 	if (call == NULL || !call->active || expr == NULL || !IsA(expr, FuncExpr) ||
 		!same_call((FuncExpr *) expr, &call->func))
+	{
+		if (expr != NULL)
+			mark_query_arguments(estate, func, fcinfo);
 		return;
+	}
 	call->active = false;
 
 	for (int i = 0; i < Min(func->fn_nargs, call->nargs); i++)
@@ -6178,6 +6286,9 @@ return_lob_arguments(PLiSQL_execstate * estate, PLiSQL_function * func,
 	PLiSQL_row *row = NULL;
 	int			nargs = 0;
 	MemoryContext oldcontext;
+
+	if (lobs_used && estate->called_by_sql && estate->ret_lobs != NULL)
+		table_lobs_returned++;
 
 	returned_lobs.valid = false;
 	if ((!lobs_used && !estate->lob_in_place) || expr == NULL || !IsA(expr, FuncExpr))
@@ -9095,10 +9206,11 @@ bulk_finish(PLiSQL_execstate * estate, PLiSQL_bulk * bulk)
  * Store the result of the statement that was just run in the targets.
  */
 static void
-exec_bulk_collect(PLiSQL_execstate * estate, List *targets, bool is_static)
+exec_bulk_collect(PLiSQL_execstate * estate, List *targets, bool is_static,
+				  uint64 returned)
 {
 	SPITupleTable *tuptab = SPI_tuptable;
-	PLiSQL_lobs **lobs = take_lob_columns(estate, tuptab, is_static);
+	PLiSQL_lobs **lobs = take_lob_columns(estate, tuptab, is_static, returned);
 	uint64		n = SPI_processed;
 	PLiSQL_bulk *bulk;
 
@@ -9446,6 +9558,7 @@ static int
 exec_stmt_execsql(PLiSQL_execstate * estate,
 				  PLiSQL_stmt_execsql * stmt)
 {
+	uint64		returned;
 	ParamListInfo paramLI;
 	long		tcount;
 	int			rc;
@@ -9604,6 +9717,7 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 	/*
 	 * Execute the plan
 	 */
+	returned = table_lobs_returned;
 	rc = SPI_execute_plan_with_paramlist(expr->plan, paramLI,
 										 estate->readonly_func, tcount);
 
@@ -9682,14 +9796,14 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 	{
 		SPITupleTable *tuptab = SPI_tuptable;
 
-		exec_bulk_collect(estate, stmt->bulk_targets, true);
+		exec_bulk_collect(estate, stmt->bulk_targets, true, returned);
 		SPI_freetuptable(tuptab);
 		MemoryContextReset(estate->stmt_mcontext);
 	}
 	else if (stmt->into)
 	{
 		SPITupleTable *tuptab = SPI_tuptable;
-		PLiSQL_lobs **lobs = take_lob_columns(estate, tuptab, true);
+		PLiSQL_lobs **lobs = take_lob_columns(estate, tuptab, true, returned);
 		uint64		n = SPI_processed;
 		PLiSQL_variable *target;
 
@@ -9843,6 +9957,7 @@ static int
 exec_stmt_dynexecute(PLiSQL_execstate * estate,
 					 PLiSQL_stmt_dynexecute * stmt)
 {
+	uint64		returned;
 	Datum		query;
 	bool		isnull;
 	Oid			restype;
@@ -9920,6 +10035,7 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 		options.lob_references = ORA_LOB_REFERENCES_PLISQL;
 
 	EnterOraParamScope(&scope, stmt_mcontext);
+	returned = table_lobs_returned;
 	exec_res = SPI_execute_extended(querystr, &options);
 	CurrentOraParamScope = scope.prev;
 
@@ -9993,11 +10109,11 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 
 	/* Process INTO if present */
 	if (stmt->bulk_targets != NIL)
-		exec_bulk_collect(estate, stmt->bulk_targets, false);
+		exec_bulk_collect(estate, stmt->bulk_targets, false, returned);
 	else if (stmt->into)
 	{
 		SPITupleTable *tuptab = SPI_tuptable;
-		PLiSQL_lobs **lobs = take_lob_columns(estate, tuptab, false);
+		PLiSQL_lobs **lobs = take_lob_columns(estate, tuptab, false, returned);
 		uint64		n = SPI_processed;
 		PLiSQL_variable *target;
 

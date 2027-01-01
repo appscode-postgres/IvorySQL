@@ -1582,6 +1582,8 @@ typedef struct CoalesceExpr
 	Oid			coalescecollid pg_node_attr(query_jumble_ignore);
 	/* the arguments */
 	List	   *args;
+	/* was it written as NVL?  This only matters for LOBs, and isn't stored. */
+	bool		isnvl pg_node_attr(equal_ignore, query_jumble_ignore, read_write_ignore, read_as(false));
 	/* token location, or -1 if unknown */
 	ParseLoc	location;
 } CoalesceExpr;
