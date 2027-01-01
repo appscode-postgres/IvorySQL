@@ -784,7 +784,7 @@ static char *expression_name(Node *expr, int start, int end, ora_core_yyscan_t y
 
 %type <node>	func_application func_expr_common_subexpr exec_func_application
 %type <node>	func_expr func_expr_windowless
-%type <list>	element_path element_tail
+%type <list>	element_path method_path element_tail
 %type <node>	element_subscript
 %type <node>	common_table_expr
 %type <node>	plsql_declaration
@@ -21597,6 +21597,18 @@ c_expr:		columnref								{ $$ = $1; }
 					else
 						$$ = $2;
 				}
+			| '(' a_expr ')' opt_indirection element_tail
+				{
+					/* a method of the value of an expression */
+					A_Indirection *n = makeNode(A_Indirection);
+
+					if ($4 == NIL)
+						parser_yyerror("syntax error");
+					n->arg = $2;
+					n->indirection = check_indirection(list_concat($4, $5),
+													   yyscanner);
+					$$ = (Node *) n;
+				}
 			| case_expr
 				{ $$ = $1; }
 			| func_expr
@@ -21604,6 +21616,14 @@ c_expr:		columnref								{ $$ = $1; }
 			| func_application element_path
 				{
 					/* part of a function result or collection element */
+					A_Indirection *n = makeNode(A_Indirection);
+
+					n->arg = $1;
+					n->indirection = check_indirection($2, yyscanner);
+					$$ = (Node *) n;
+				}
+			| func_expr_common_subexpr method_path
+				{
 					A_Indirection *n = makeNode(A_Indirection);
 
 					n->arg = $1;
@@ -21645,6 +21665,23 @@ c_expr:		columnref								{ $$ = $1; }
 					n->location = @1;
 					a->arg = (Node *) n;
 					a->indirection = check_indirection($2, yyscanner);
+					$$ = (Node *) a;
+				}
+			| select_with_parens indirection element_tail
+				{
+					/* a method of the value that a subquery returns */
+					SubLink	   *n = makeNode(SubLink);
+					A_Indirection *a = makeNode(A_Indirection);
+
+					n->subLinkType = EXPR_SUBLINK;
+					n->subLinkId = 0;
+					n->testexpr = NULL;
+					n->operName = NIL;
+					n->subselect = $1;
+					n->location = @1;
+					a->arg = (Node *) n;
+					a->indirection = check_indirection(list_concat($2, $3),
+													   yyscanner);
 					$$ = (Node *) a;
 				}
 			| EXISTS select_with_parens
@@ -21887,6 +21924,16 @@ element_path:
 				{ $$ = lappend($1, $2); }
 		;
 
+/* the same, but it starts with a field or method */
+method_path:
+			'.' attr_name
+				{ $$ = list_make1(makeString($2)); }
+			| method_path indirection_el
+				{ $$ = lappend($1, $2); }
+			| method_path element_subscript
+				{ $$ = lappend($1, $2); }
+		;
+
 /* the same after a field */
 element_tail:
 			element_subscript
@@ -21900,6 +21947,8 @@ element_tail:
 element_subscript:
 			'(' func_arg_list ')'
 				{ $$ = (Node *) makeFuncCall(NIL, $2, COERCE_EXPLICIT_CALL, @1); }
+			| '(' ')'
+				{ $$ = (Node *) makeFuncCall(NIL, NIL, COERCE_EXPLICIT_CALL, @1); }
 		;
 
 /*
@@ -22249,6 +22298,14 @@ func_expr_common_subexpr:
 					$$ = (Node *) makeFuncCall(SystemFuncName("extract"),
 											   $3,
 											   COERCE_SQL_SYNTAX,
+											   @1);
+				}
+			| EXTRACT '(' func_arg_list ')'
+				{
+					/* EXTRACT(xml, path), which has nothing to do with the above */
+					$$ = (Node *) makeFuncCall(OracleSystemFuncName("extract"),
+											   $3,
+											   COERCE_EXPLICIT_CALL,
 											   @1);
 				}
 			/* End - ReqID:SRS-SQL-XML */

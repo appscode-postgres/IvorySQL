@@ -1,0 +1,317 @@
+--
+-- Methods of XMLTYPE, and the constructor
+--
+SET ivorysql.identifier_case_switch = normal;
+CREATE TABLE xml_methods (id int, x xmltype);
+INSERT INTO xml_methods VALUES (1, XMLTYPE('<a><b k="v">7</b><b>8</b></a>'));
+INSERT INTO xml_methods VALUES (2, NULL);
+-- of a column, and of an expression
+SELECT t.x.getClobVal() AS c, x.getStringVal() AS s FROM xml_methods t ORDER BY id;
+               c               |               s               
+-------------------------------+-------------------------------
+ <a><b k="v">7</b><b>8</b></a> | <a><b k="v">7</b><b>8</b></a>
+                               | 
+(2 rows)
+
+SELECT t.x.extract('/a/b[1]/text()').getNumberVal() + 1 AS n FROM xml_methods t WHERE id = 1;
+ n 
+---
+ 8
+(1 row)
+
+SELECT (x).getClobVal() AS c, (SELECT x FROM xml_methods WHERE id = 1).getClobVal() AS s
+	FROM xml_methods WHERE id = 1;
+               c               |               s               
+-------------------------------+-------------------------------
+ <a><b k="v">7</b><b>8</b></a> | <a><b k="v">7</b><b>8</b></a>
+(1 row)
+
+SELECT id FROM xml_methods t WHERE t.x.existsNode('/a/b[text()="7"]') = 1;
+ id 
+----
+  1
+(1 row)
+
+SELECT XMLTYPE('<a/>').getClobVal() AS a, SYS.XMLTYPE('<b/>').getStringVal() AS b,
+	XMLTYPE.createXML('<c/>').getStringVal() AS c, SYS.XMLTYPE.createXML('<d/>').getStringVal() AS d
+	FROM dual;
+  a   |  b   |  c   |  d   
+------+------+------+------
+ <a/> | <b/> | <c/> | <d/>
+(1 row)
+
+SELECT XMLTYPE('<a><b>1</b></a>').extract('/a').extract('/a/b').getStringVal() AS s FROM dual;
+    s     
+----------
+ <b>1</b>
+(1 row)
+
+SELECT XMLTYPE('<a/>').getClobVal() AS c, XMLTYPE('<a/>').getStringVal() AS s,
+	XMLTYPE('<a/>').existsNode('/a') AS e, XMLTYPE('<a/>').extract('/a') AS x FROM dual \gdesc
+ Column |   Type   
+--------+----------
+ c      | text
+ s      | varchar2
+ e      | number
+ x      | xmltype
+(4 rows)
+
+-- of what the SQL/XML functions return
+SELECT XMLELEMENT("a", 1).getStringVal() AS e, XMLFOREST(1 AS "a", 2 AS "b").getStringVal() AS f FROM dual;
+    e     |        f         
+----------+------------------
+ <a>1</a> | <a>1</a><b>2</b>
+(1 row)
+
+SELECT RTRIM(XMLAGG(XMLELEMENT("e", v || ',') ORDER BY v).extract('//text()').getClobVal(), ',') AS list
+	FROM (SELECT 'b' AS v FROM dual UNION ALL SELECT 'a&b' FROM dual UNION ALL SELECT 'c' FROM dual);
+    list     
+-------------
+ a&amp;b,b,c
+(1 row)
+
+-- EXTRACT and EXISTSNODE: no node, and fragments
+SELECT XMLTYPE('<a/>').extract('/b') IS NULL AS n1, EXTRACT(XMLTYPE('<a/>'), '/b') IS NULL AS n2,
+	XMLTYPE('<a/>').extract('/b').getStringVal() IS NULL AS n3,
+	XMLTYPE('<a/>').existsNode('/b') AS e, XMLTYPE('<a/>').existsNode(NULL) AS e2 FROM dual;
+ n1 | n2 | n3 | e | e2 
+----+----+----+---+----
+ t  | t  | t  | 0 | 0
+(1 row)
+
+SELECT XMLTYPE('<a><b>1</b><b>2</b></a>').extract('/a/b').extract('/b[2]/text()').getStringVal() AS s,
+	XMLTYPE('<a><b>1</b><b>2</b></a>').extract('/a/b').existsNode('/b') AS e FROM dual;
+ s | e 
+---+---
+ 2 | 1
+(1 row)
+
+SELECT XMLTYPE('<a><b>1</b><b>2</b></a>').extract('/a/b').isFragment() AS f1,
+	XMLTYPE('<a/>').isFragment() AS f0, XMLTYPE('<a/>').getRootElement() AS r,
+	XMLTYPE('<a><b/><b/></a>').extract('/a/b').getRootElement() IS NULL AS r0 FROM dual;
+ f1 | f0 | r | r0 
+----+----+---+----
+ 1  | 0  | a | t
+(1 row)
+
+SELECT XMLTYPE('<n:a xmlns:n="http://x/y">1</n:a>').extract('/n:a/text()', 'xmlns:n="http://x/y"').getStringVal() AS s,
+	XMLTYPE('<n:a xmlns:n="http://x/y">1</n:a>').existsNode('/n:a', 'xmlns:n="http://x/y"') AS e FROM dual;
+ s | e 
+---+---
+ 1 | 1
+(1 row)
+
+-- the text stays XML, unlike that of EXTRACTVALUE
+SELECT XMLTYPE('<a>1 &lt; 2 &amp; 3</a>').extract('/a/text()').getStringVal() AS s,
+	EXTRACTVALUE(XMLTYPE('<a>1 &lt; 2 &amp; 3</a>'), '/a') AS v FROM dual;
+        s         |     v     
+------------------+-----------
+ 1 &lt; 2 &amp; 3 | 1 < 2 & 3
+(1 row)
+
+SELECT EXTRACT(YEAR FROM DATE '2026-03-05') AS y, EXTRACT(XMLTYPE('<a>1</a>'), '/a') AS x FROM dual;
+  y   |    x     
+------+----------
+ 2026 | <a>1</a>
+(1 row)
+
+-- GETNUMBERVAL always has a decimal point
+ALTER SESSION SET nls_numeric_characters = ',.';
+SELECT XMLTYPE('<a>1.5</a>').extract('/a/text()').getNumberVal() AS n FROM dual;
+  n  
+-----
+ 1.5
+(1 row)
+
+ALTER SESSION SET nls_numeric_characters = '.,';
+SELECT XMLTYPE('<a>1.5</a>').getNumberVal() FROM dual;
+ERROR:  ORA-19084: invalid number for function getNumberVal
+SELECT XMLTYPE('<a>x</a>').extract('/a/text()').getNumberVal() FROM dual;
+ERROR:  ORA-01722: invalid number
+-- GETBLOBVAL, and a BLOB for the constructor
+SELECT XMLTYPE('<a/>').getBlobVal(NLS_CHARSET_ID('AL32UTF8')) AS b,
+	XMLTYPE(XMLTYPE('<a/>').getBlobVal(873), 873).getStringVal() AS c FROM dual;
+     b      |  c   
+------------+------
+ \x3c612f3e | <a/>
+(1 row)
+
+-- the constructor checks the document
+SELECT XMLTYPE('<a>') FROM dual;
+ERROR:  ORA-31011: XML parsing failed
+SELECT XMLTYPE.createXML('<a/><b/>') FROM dual;
+ERROR:  ORA-31011: XML parsing failed
+SELECT XMLTYPE('') IS NULL AS n, XMLTYPE(TO_CLOB('<a/>')) AS c FROM dual;
+ n |  c   
+---+------
+ t | <a/>
+(1 row)
+
+SELECT XMLTYPE('<!DOCTYPE a [<!ENTITY x SYSTEM "file:///dev/null">]><a>1&x;</a>').extract('/a/text()').getStringVal() AS s FROM dual;
+ s 
+---
+ 1
+(1 row)
+
+SELECT XMLISVALID(XMLTYPE('<a/>')) AS v, XMLISVALID(x) AS x,
+	XMLISVALID(CAST('<a>' AS XMLTYPE)) AS n FROM xml_methods WHERE id = 1;
+ v | x | n 
+---+---+---
+ 1 | 1 | 0
+(1 row)
+
+-- methods that don't exist
+SELECT XMLTYPE('<a/>').transform(XMLTYPE('<a/>')) FROM dual;
+ERROR:  method "transform" of XMLTYPE does not exist or is not supported
+LINE 1: SELECT XMLTYPE('<a/>').transform(XMLTYPE('<a/>')) FROM dual;
+               ^
+SELECT t.x.nothing() FROM xml_methods t;
+ERROR:  method "nothing" of XMLTYPE does not exist or is not supported
+LINE 1: SELECT t.x.nothing() FROM xml_methods t;
+               ^
+SELECT XMLTYPE('<a/>').getClobVal(1) FROM dual;
+ERROR:  function sys.xmltype_getclobval(xmltype, integer) does not exist
+LINE 1: SELECT XMLTYPE('<a/>').getClobVal(1) FROM dual;
+               ^
+DETAIL:  No function of that name accepts the given number of arguments.
+SELECT (1 + 1).getClobVal() FROM dual;
+ERROR:  method "getclobval" does not exist for type integer
+LINE 1: SELECT (1 + 1).getClobVal() FROM dual;
+                ^
+SELECT UPPER('a').foo('b') FROM dual;
+ERROR:  method "foo" does not exist for type text
+LINE 1: SELECT UPPER('a').foo('b') FROM dual;
+               ^
+SELECT (x)('a') FROM xml_methods;
+ERROR:  syntax error at or near "FROM"
+LINE 1: SELECT (x)('a') FROM xml_methods;
+                        ^
+-- XML and XMLTYPE
+INSERT INTO xml_methods VALUES (3, XMLELEMENT("c", XMLELEMENT("d", 5)));
+SELECT XMLELEMENT("w", x, XMLELEMENT("e")) AS w, XMLFOREST(x AS "f") AS f, XMLCONCAT(x, x) AS c
+	FROM xml_methods WHERE id = 3;
+             w              |           f            |               c                
+----------------------------+------------------------+--------------------------------
+ <w><c><d>5</d></c><e/></w> | <f><c><d>5</d></c></f> | <c><d>5</d></c><c><d>5</d></c>
+(1 row)
+
+SELECT XMLAGG(x ORDER BY id) AS a FROM xml_methods;
+                      a                       
+----------------------------------------------
+ <a><b k="v">7</b><b>8</b></a><c><d>5</d></c>
+(1 row)
+
+SELECT XMLSERIALIZE(CONTENT x AS CLOB) AS s, x IS DOCUMENT AS d FROM xml_methods WHERE id = 3;
+        s        | d 
+-----------------+---
+ <c><d>5</d></c> | t
+(1 row)
+
+-- the names of elements have the case that they have in Oracle
+SET ivorysql.identifier_case_switch = interchange;
+SELECT XMLELEMENT("a", XMLATTRIBUTES(1 AS "b", 2 AS c)) AS a1, XMLELEMENT(e, 1) AS a2,
+	XMLELEMENT("Mix", 1) AS a3, XMLFOREST(1 AS "f", id) AS a4, XMLPI(NAME "php", 'x') AS a5
+	FROM xml_methods WHERE id = 1;
+        a1        |    a2    |      a3      |         a4         |    a5     
+------------------+----------+--------------+--------------------+-----------
+ <a b="1" C="2"/> | <E>1</E> | <Mix>1</Mix> | <f>1</f><ID>1</ID> | <?php x?>
+(1 row)
+
+CREATE VIEW xml_methods_names AS
+	SELECT XMLELEMENT("a", XMLATTRIBUTES(1 AS "b", 2 AS c)) AS a1, XMLELEMENT(e, 1) AS a2,
+	XMLFOREST(1 AS "f", id) AS a4 FROM xml_methods WHERE id = 1;
+SELECT pg_get_viewdef('xml_methods_names');
+                            pg_get_viewdef                            
+----------------------------------------------------------------------
+  SELECT XMLELEMENT(NAME "a", XMLATTRIBUTES(1 AS "b", 2 AS c)) AS a1,+
+     XMLELEMENT(NAME e, 1) AS a2,                                    +
+     XMLFOREST(1 AS "f", id AS id) AS a4                             +
+    FROM xml_methods                                                 +
+   WHERE (id = 1);
+(1 row)
+
+SET ivorysql.identifier_case_switch = normal;
+SELECT pg_get_viewdef('xml_methods_names');
+                           pg_get_viewdef                           
+--------------------------------------------------------------------
+  SELECT XMLELEMENT(NAME a, XMLATTRIBUTES(1 AS b, 2 AS "C")) AS a1,+
+     XMLELEMENT(NAME "E", 1) AS a2,                                +
+     XMLFOREST(1 AS f, id AS "ID") AS a4                           +
+    FROM xml_methods                                               +
+   WHERE (id = 1);
+(1 row)
+
+SELECT * FROM xml_methods_names;
+        a1        |    a2    |         a4         
+------------------+----------+--------------------
+ <a b="1" C="2"/> | <E>1</E> | <f>1</f><ID>1</ID>
+(1 row)
+
+-- in a view
+CREATE VIEW xml_methods_view AS
+	SELECT t.x.getClobVal() AS c, t.x.extract('/a/b').getStringVal() AS s, EXTRACT(t.x, '/a/b[2]') AS e,
+	XMLTYPE('<q/>').getRootElement() AS r FROM xml_methods t;
+SELECT pg_get_viewdef('xml_methods_view');
+                          pg_get_viewdef                          
+------------------------------------------------------------------
+  SELECT xmltype_getclobval(x) AS c,                             +
+     xmltype_getstringval(xmltype_extract(x, '/a/b'::text)) AS s,+
+     "extract"(x, '/a/b[2]'::text) AS e,                         +
+     xmltype_getrootelement(xmltype_createxml('<q/>'::text)) AS r+
+    FROM xml_methods t;
+(1 row)
+
+SELECT * FROM xml_methods_view WHERE r = 'q';
+               c               |       s        |    e     | r 
+-------------------------------+----------------+----------+---
+ <a><b k="v">7</b><b>8</b></a> | <b k="v">7</b>+| <b>8</b> | q
+                               | <b>8</b>       |          | 
+                               |                |          | q
+ <c><d>5</d></c>               |                |          | q
+(3 rows)
+
+-- in PL/iSQL
+DECLARE
+	TYPE tt IS TABLE OF XMLTYPE;
+	t tt := tt(XMLTYPE('<a>1</a>'), XMLTYPE('<b>1</b>'));
+	v XMLTYPE := XMLTYPE('<a><b>5</b></a>');
+	c CLOB;
+	n NUMBER;
+BEGIN
+	c := v.getClobVal();
+	n := v.extract('/a/b/text()').getNumberVal() + 1;
+	RAISE INFO '% %', c, n;
+	IF XMLTYPE('<a/>').existsNode('/a') = 1 THEN
+		RAISE INFO '% % %', t(2).getStringVal(), t(1).extract('/a/text()').getNumberVal(), t.COUNT();
+	END IF;
+	SELECT x.getClobVal() INTO c FROM xml_methods WHERE id = 3;
+	RAISE INFO '% %', c, v.getRootElement();
+	v := XMLTYPE('<a>');
+EXCEPTION
+	WHEN OTHERS THEN
+		RAISE INFO '% %', SQLCODE, SQLERRM;
+END;
+/
+INFO:  <a><b>5</b></a> 6
+INFO:  <b>1</b> 1 2
+INFO:  <c><d>5</d></c> a
+INFO:  -31011 ORA-31011: XML parsing failed
+-- not with the syntax of PostgreSQL
+SET ivorysql.compatible_mode = pg;
+SELECT '<a>'::sys.xmltype;
+ xmltype 
+---------
+ <a>
+(1 row)
+
+SELECT xmlelement(name "A", 1);
+ xmlelement 
+------------
+ <A>1</A>
+(1 row)
+
+SET ivorysql.compatible_mode = oracle;
+DROP VIEW xml_methods_view;
+DROP VIEW xml_methods_names;
+DROP TABLE xml_methods;
+RESET ivorysql.identifier_case_switch;

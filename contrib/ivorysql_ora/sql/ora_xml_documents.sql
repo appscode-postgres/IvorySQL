@@ -31,6 +31,10 @@ BEGIN
 END;
 /
 CALL regress_xml_new_node('<?xml version="1.0" encoding="ISO-8859-1"?><!DOCTYPE b><!--c--><b x="1">t</b>');
+-- a value has the encoding of the database, whatever the declaration says
+SELECT appendchildxml(xmltype('<?xml version="1.0" encoding="ISO-8859-1"?><ä>größer</ä>'), '/ä', xmltype('<?xml version="1.0" encoding="UTF-16"?><b ö="é">€</b>')) AS a,
+  extractvalue(xmltype('<?xml version="1.0" encoding="WINDOWS-1252"?><a>Žluťoučký</a>'), '/a') AS b,
+  updatexml('<a>x</a>', '/a/text()', 'größer') AS c FROM dual;
 -- its own entities are replaced by their text
 CALL regress_xml_new_node('<!DOCTYPE b [<!ENTITY e "<i>v</i>w">]><b>&e;</b>');
 -- references to external entities are not resolved
@@ -125,3 +129,15 @@ DROP VIEW regress_xml_view;
 DROP TABLE regress_xml;
 DROP DOMAIN regress_xml_schema.xmltype;
 DROP SCHEMA regress_xml_schema;
+-- UPDATEXML with null, and with a text
+SELECT updatexml(xmltype('<r x="1"><a k="1" l="2">t<b>1</b>u</a></r>'), '/r/a', NULL) AS element,
+  updatexml(xmltype('<r><n:a xmlns:n="u" k="1" n:l="2"><n:b/></n:a></r>'), '/r/n:a', NULL, 'xmlns:n="u"') AS namespace,
+  updatexml(xmltype('<r><a k="1">t</a></r>'), '/r/a/text()', NULL) AS text,
+  updatexml(xmltype('<r><a k="1">t</a></r>'), '/r/a/@k', NULL) AS attribute FROM dual;
+SELECT updatexml(xmltype('<r><a k="1"/>x<a>y</a></r>'), '/r/a', 'p<&') AS element,
+  updatexml(xmltype('<r><a k="1">t</a></r>'), '/r/a/@k', 'x<"&') AS attribute FROM dual;
+SELECT updatexml(xmltype('<r/>'), '/r', 'text') FROM dual;
+-- INSERTCHILDXML needs the name with its prefix, and cannot insert attributes
+SELECT insertchildxml(xmltype('<r/>'), '/r', 'n:b', xmltype('<n:b xmlns:n="u"/>')) FROM dual;
+SELECT insertchildxml(xmltype('<r/>'), '/r', 'b', xmltype('<n:b xmlns:n="u"/>')) FROM dual;
+SELECT insertchildxml(xmltype('<r/>'), '/r', '@k', '1') FROM dual;

@@ -22,6 +22,7 @@ extern Node *transformExpr(ParseState *pstate, Node *expr, ParseExprKind exprKin
 extern Node *transformColumnRefForObjectMethod(ParseState *pstate,
 											ColumnRef *cref);
 
+extern char *ora_xml_name_case(char *name);
 extern const char *ParseExprKindName(ParseExprKind exprKind);
 extern const char *ConnectByOpName(ConnectByOp op);
 

@@ -35,6 +35,7 @@
 #include "miscadmin.h"
 #include "nodes/pg_list.h"
 #include "utils/builtins.h"
+#include "utils/ora_errnum.h"
 #include "utils/xml.h"
 
 #include "../include/ivorysql_ora.h"
@@ -79,6 +80,11 @@ PG_FUNCTION_INFO_V1(ivy_insertchildxmlbefore2);
 PG_FUNCTION_INFO_V1(ivy_insertchildxmlafter);
 PG_FUNCTION_INFO_V1(ivy_insertchildxmlafter2);
 PG_FUNCTION_INFO_V1(ivy_xmlisvalid);
+PG_FUNCTION_INFO_V1(ivy_xmltype_createxml);
+PG_FUNCTION_INFO_V1(ivy_xmltype_getstringval);
+PG_FUNCTION_INFO_V1(ivy_xmltype_getnumberval);
+PG_FUNCTION_INFO_V1(ivy_xmltype_isfragment);
+PG_FUNCTION_INFO_V1(ivy_xmltype_getrootelement);
 
 /* Where a function puts new nodes, seen from those that it selects */
 typedef enum XmlPlace
@@ -166,6 +172,10 @@ text_to_utf8(const text *value)
 /*
  * Parse XML.  Returns NULL if it isn't a document.
  *
+ * A fragment, such as the result of EXTRACT or XMLAGG, can have several root
+ * elements, and text beside them.  If it is allowed, they all become children
+ * of the document.
+ *
  * All functions here must use this, between xml_work_begin() and
  * xml_work_end().  The value has the encoding of the database, whatever its
  * declaration says.  Entities that the document declares itself are replaced by
@@ -173,19 +183,37 @@ text_to_utf8(const text *value)
  * are not loaded, see xmlPgEntityLoader() in xml.c.
  */
 static xmlDocPtr
-parse_xml(const text *value)
+parse_xml(const text *value, bool fragment_ok)
 {
 	char	   *str = text_to_utf8(value);
+	xmlDocPtr	doc;
+	xmlNodePtr	nodes = NULL;
 
-	return xmlReadMemory(str, strlen(str), NULL, "UTF-8",
-						 XML_PARSE_NOENT | XML_PARSE_NONET |
-						 XML_PARSE_NOBLANKS | XML_PARSE_IGNORE_ENC);
+	doc = xmlReadMemory(str, strlen(str), NULL, "UTF-8",
+						XML_PARSE_NOENT | XML_PARSE_NONET |
+						XML_PARSE_NOBLANKS | XML_PARSE_IGNORE_ENC);
+	if (doc != NULL || !fragment_ok || str[0] == '\0')
+		return doc;
+
+	/* This one has no DOCTYPE, and so no entities */
+	doc = xmlNewDoc((const xmlChar *) "1.0");
+	if (doc == NULL)
+		return NULL;
+	if (xmlParseBalancedChunkMemory(doc, NULL, NULL, 0, (const xmlChar *) str, &nodes) != 0 ||
+		nodes == NULL)
+	{
+		xmlFreeNodeList(nodes);
+		xmlFreeDoc(doc);
+		return NULL;
+	}
+	xmlAddChildList((xmlNodePtr) doc, nodes);
+	return doc;
 }
 
 static void
 parse_document(XmlWork *work, const text *value)
 {
-	work->doc = parse_xml(value);
+	work->doc = parse_xml(value, true);
 	if (work->doc == NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_XML_DOCUMENT),
@@ -195,7 +223,7 @@ parse_document(XmlWork *work, const text *value)
 static void
 parse_new_node(XmlWork *work, const text *value)
 {
-	work->new_doc = parse_xml(value);
+	work->new_doc = parse_xml(value, false);
 	if (work->new_doc == NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_XML_DOCUMENT),
@@ -448,8 +476,10 @@ append_node(XmlWork *work, StringInfo buf, xmlNodePtr node)
 	int			bytes;
 	const char *xml;
 
-	if (node->type == XML_ATTRIBUTE_NODE || node->type == XML_NAMESPACE_DECL)
+	if (node->type == XML_ATTRIBUTE_NODE || node->type == XML_TEXT_NODE ||
+		node->type == XML_NAMESPACE_DECL)
 	{
+		/* It stays XML, in which some characters are escaped */
 		append_escaped(buf, node_content(work, node));
 		return;
 	}
@@ -522,25 +552,16 @@ has_element_child(xmlNodePtr node)
 
 /*
  * Does the new node have the name that INSERTCHILDXML was called with?  This is
- * the name as it is written, with the prefix; without a list of namespaces, the
- * prefix can be left out.
+ * the name as it is written, with the prefix.
  */
 static bool
-has_name(xmlNodePtr node, const text *name, bool prefix_optional)
+has_name(xmlNodePtr node, const text *name)
 {
-	char	   *expected = text_to_utf8(name);
+	const char *actual = (const char *) node->name;
 
-	if (node == NULL)
-		return false;
 	if (node->ns != NULL && node->ns->prefix != NULL)
-	{
-		if (strcmp(expected, psprintf("%s:%s", (const char *) node->ns->prefix,
-									  (const char *) node->name)) == 0)
-			return true;
-		if (!prefix_optional)
-			return false;
-	}
-	return strcmp(expected, (const char *) node->name) == 0;
+		actual = psprintf("%s:%s", (const char *) node->ns->prefix, actual);
+	return strcmp(text_to_utf8(name), actual) == 0;
 }
 
 /*
@@ -561,7 +582,7 @@ insert_xml(const text *data, const text *xpath, const text *name,
 
 		parse_new_node(work, new_node);
 		if (name != NULL &&
-			!has_name(xmlDocGetRootElement(work->new_doc), name, namespaces == NULL))
+			!has_name(xmlDocGetRootElement(work->new_doc), name))
 			ereport(ERROR,
 					(errcode(ERRCODE_INTERNAL_ERROR),
 					 errmsg("The document being inserted does not conform to specified child name")));
@@ -647,18 +668,24 @@ update_node(XmlWork *work, xmlNodePtr node, char *value)
 				 errmsg("invalid XPath expression")));
 	else if (value == NULL)
 		remove_node(node);
-	else if (work->new_doc == NULL)
-		ereport(ERROR,
-				(errcode(ERRCODE_INVALID_XML_DOCUMENT),
-				 errmsg("could not parse XML new node")));
 	else
 	{
-		insert_new_nodes(work, node, XML_PLACE_BEFORE);
+		if (work->new_doc == NULL)
+		{
+			/* The text takes the place of the node */
+			work->node = xmlNewDocText(work->doc, content);
+			if (work->node == NULL ||
+				xmlAddPrevSibling(node, work->node) == NULL)
+				ereport(ERROR,
+						(errcode(ERRCODE_OUT_OF_MEMORY),
+						 errmsg("could not insert node")));
+			work->node = NULL;
+		}
+		else
+			insert_new_nodes(work, node, XML_PLACE_BEFORE);
 		remove_node(node);
 	}
 }
-#endif							/* USE_LIBXML */
-
 /* An argument, or NULL if it is null or the function doesn't have it */
 static text *
 get_text_arg(FunctionCallInfo fcinfo, int n)
@@ -667,6 +694,7 @@ get_text_arg(FunctionCallInfo fcinfo, int n)
 		return NULL;
 	return PG_GETARG_TEXT_PP(n);
 }
+#endif							/* USE_LIBXML */
 
 /*
  * xmltype IN function
@@ -825,13 +853,9 @@ ivy_extract(PG_FUNCTION_ARGS)
 		for (int i = 0; i < count; i++)
 		{
 			CHECK_FOR_INTERRUPTS();
-			if (nodes[i]->type == XML_TEXT_NODE)
-				appendStringInfoString(&buf, node_content(work, nodes[i]));
-			else
-			{
-				append_node(work, &buf, nodes[i]);
+			append_node(work, &buf, nodes[i]);
+			if (nodes[i]->type != XML_TEXT_NODE)
 				appendStringInfoChar(&buf, '\n');
-			}
 		}
 		result = make_xmltype(&buf);
 	}
@@ -843,6 +867,8 @@ ivy_extract(PG_FUNCTION_ARGS)
 	PG_END_TRY();
 
 	xml_work_end(work, false);
+	if (VARSIZE_ANY_EXHDR(result) == 0)
+		PG_RETURN_NULL();		/* no node matches */
 	PG_RETURN_XML_P(result);
 #else
 	NO_XML_SUPPORT();
@@ -995,6 +1021,10 @@ insert_child(FunctionCallInfo fcinfo, XmlPlace place)
 		ereport(ERROR,
 				(errcode(ERRCODE_DATA_EXCEPTION),
 				 errmsg("The document being inserted does not conform to specified child name")));
+	if (VARSIZE_ANY_EXHDR(child) > 0 && *VARDATA_ANY(child) == '@')
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("attributes cannot be inserted")));
 
 	if (place == XML_PLACE_CHILD)
 	{
@@ -1102,7 +1132,7 @@ updatexml(List *args)
 				if (VARSIZE_ANY_EXHDR(value_text) > 0)
 				{
 					value = text_to_utf8(value_text);
-					work->new_doc = parse_xml(value_text);
+					work->new_doc = parse_xml(value_text, false);
 				}
 			}
 
@@ -1134,24 +1164,29 @@ updatexml(List *args)
 #endif
 }
 
-/*
- * XMLISVALID(data): is it a document?
- */
-Datum
-ivy_xmlisvalid(PG_FUNCTION_ARGS)
-{
 #ifdef USE_LIBXML
-	text	   *data = get_text_arg(fcinfo, 0);
-	XmlWork    *work;
+/*
+ * Parse a value and get the name of its root element, which is NULL for a
+ * fragment.  Returns false if it isn't XML.
+ */
+static bool
+get_root_name(const text *data, bool fragment_ok, char **rootname)
+{
+	XmlWork    *work = xml_work_begin();
 	bool		result;
 
-	if (data == NULL || VARSIZE_ANY_EXHDR(data) == 0)
-		PG_RETURN_INT32(1);
-
-	work = xml_work_begin();
+	*rootname = NULL;
 	PG_TRY();
 	{
-		work->doc = parse_xml(data);
+		work->doc = parse_xml(data, false);
+		if (work->doc != NULL)
+		{
+			char	   *name = pstrdup((const char *) xmlDocGetRootElement(work->doc)->name);
+
+			*rootname = pg_any_to_server(name, strlen(name), PG_UTF8);
+		}
+		else if (fragment_ok)
+			work->doc = parse_xml(data, true);
 		result = (work->doc != NULL);
 	}
 	PG_CATCH();
@@ -1162,7 +1197,112 @@ ivy_xmlisvalid(PG_FUNCTION_ARGS)
 	PG_END_TRY();
 
 	xml_work_end(work, false);
-	PG_RETURN_INT32(result ? 1 : 0);
+	return result;
+}
+#endif
+
+/*
+ * XMLISVALID(data): is it a document?
+ */
+Datum
+ivy_xmlisvalid(PG_FUNCTION_ARGS)
+{
+#ifdef USE_LIBXML
+	text	   *data = get_text_arg(fcinfo, 0);
+	char	   *rootname;
+
+	if (data == NULL || VARSIZE_ANY_EXHDR(data) == 0)
+		PG_RETURN_INT32(1);
+	PG_RETURN_INT32(get_root_name(data, false, &rootname) ? 1 : 0);
+#else
+	NO_XML_SUPPORT();
+	return 0;
+#endif
+}
+
+/*
+ * The methods of XMLTYPE.  EXISTSNODE and EXTRACT are the functions above.
+ */
+
+/* XMLTYPE(string) and XMLTYPE.CREATEXML(string) */
+Datum
+ivy_xmltype_createxml(PG_FUNCTION_ARGS)
+{
+#ifdef USE_LIBXML
+	text	   *data = PG_GETARG_TEXT_P(0);
+	char	   *rootname;
+
+	if (!get_root_name(data, false, &rootname))
+		ereport(ERROR,
+				(ora_errcode(31011),
+				 errmsg("ORA-31011: XML parsing failed")));
+	PG_RETURN_XML_P((xmltype *) data);
+#else
+	NO_XML_SUPPORT();
+	return 0;
+#endif
+}
+
+/* GETSTRINGVAL and GETCLOBVAL */
+Datum
+ivy_xmltype_getstringval(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_TEXT_P(cstring_to_text(DatumGetCString(DirectFunctionCall1(xml_out,
+																		 PG_GETARG_DATUM(0)))));
+}
+
+/* GETNUMBERVAL: XML has a decimal point, whatever the session uses */
+Datum
+ivy_xmltype_getnumberval(PG_FUNCTION_ARGS)
+{
+	static const char *const blanks = " \t\n\r";
+	char	   *str = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	size_t		ndigits;
+
+	if (strchr(str, '<') != NULL)
+		ereport(ERROR,
+				(ora_errcode(19084),
+				 errmsg("ORA-19084: invalid number for function getNumberVal")));
+	str += strspn(str, blanks);
+	ndigits = strspn(str, "0123456789+-.eE");
+	if (ndigits == 0 || str[ndigits + strspn(str + ndigits, blanks)] != '\0')
+		ereport(ERROR,
+				(ora_errcode(1722),
+				 errmsg("ORA-01722: invalid number")));
+	return DirectFunctionCall3(numeric_in, CStringGetDatum(str),
+							   ObjectIdGetDatum(InvalidOid), Int32GetDatum(-1));
+}
+
+Datum
+ivy_xmltype_isfragment(PG_FUNCTION_ARGS)
+{
+#ifdef USE_LIBXML
+	char	   *rootname;
+
+	if (!get_root_name(PG_GETARG_TEXT_PP(0), true, &rootname))
+		ereport(ERROR,
+				(ora_errcode(31011),
+				 errmsg("ORA-31011: XML parsing failed")));
+	PG_RETURN_INT32(rootname == NULL ? 1 : 0);
+#else
+	NO_XML_SUPPORT();
+	return 0;
+#endif
+}
+
+Datum
+ivy_xmltype_getrootelement(PG_FUNCTION_ARGS)
+{
+#ifdef USE_LIBXML
+	char	   *rootname;
+
+	if (!get_root_name(PG_GETARG_TEXT_PP(0), true, &rootname))
+		ereport(ERROR,
+				(ora_errcode(31011),
+				 errmsg("ORA-31011: XML parsing failed")));
+	if (rootname == NULL)
+		PG_RETURN_NULL();
+	PG_RETURN_TEXT_P(cstring_to_text(rootname));
 #else
 	NO_XML_SUPPORT();
 	return 0;

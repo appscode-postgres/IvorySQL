@@ -119,6 +119,14 @@ foreach my $port ('Oracle', 'PostgreSQL')
 	$node->safe_psql($db,
 		'REVOKE EXECUTE ON PACKAGE sys.dbms_assert FROM PUBLIC', %ora);
 
+	# Methods of XMLTYPE
+	is( $node->safe_psql(
+			$db,
+			q{SELECT XMLELEMENT("a", XMLTYPE('<b>1</b>')).extract('/a/b').getStringVal() FROM dual},
+			%ora),
+		'<b>1</b>',
+		"$port port: methods of XMLTYPE");
+
 	# The same for DBMS_SESSION and DBMS_APPLICATION_INFO
 	my $set_info =
 	  q{CALL DBMS_SESSION.SET_IDENTIFIER('me'); CALL DBMS_APPLICATION_INFO.SET_ACTION('a')};
