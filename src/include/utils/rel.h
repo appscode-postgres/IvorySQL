@@ -59,6 +59,8 @@ typedef struct RelationData
 	int			rd_refcnt;		/* reference count */
 	ProcNumber	rd_backend;		/* owning backend's proc number, if temp rel */
 	bool		rd_islocaltemp; /* rel is a temp rel of this session */
+	bool		rd_globaltemp;	/* rel is a global temporary table, one of its
+								 * indexes or its TOAST table */
 	bool		rd_isnailed;	/* rel is nailed in cache */
 	bool		rd_isvalid;		/* relcache entry is valid */
 	bool		rd_indexvalid;	/* is rd_indexlist valid? (also rd_pkindex and
@@ -341,6 +343,14 @@ typedef enum StdRdOptIndexCleanup
 	STDRD_OPTION_VACUUM_INDEX_CLEANUP_ON,
 } StdRdOptIndexCleanup;
 
+/* StdRdOptions->global_temporary values */
+typedef enum GlobalTempOption
+{
+	GLOBAL_TEMP_NONE = 0,
+	GLOBAL_TEMP_DELETE,
+	GLOBAL_TEMP_PRESERVE,
+} GlobalTempOption;
+
 typedef struct StdRdOptions
 {
 	int32		vl_len_;		/* varlena header (do not touch directly!) */
@@ -360,7 +370,17 @@ typedef struct StdRdOptions
 
 	int			partition_name_offset;	/* Oracle partition name, see
 										 * ora_partition.c */
+	GlobalTempOption global_temporary;	/* what COMMIT does with the rows */
 } StdRdOptions;
+
+/*
+ * RelationDeletesRowsOnCommit
+ *		Is it a global temporary table with ON COMMIT DELETE ROWS?
+ */
+#define RelationDeletesRowsOnCommit(relation) \
+	((relation)->rd_rel->relkind == RELKIND_RELATION && \
+	 (relation)->rd_options != NULL && \
+	 ((StdRdOptions *) (relation)->rd_options)->global_temporary == GLOBAL_TEMP_DELETE)
 
 #define HEAP_MIN_FILLFACTOR			10
 #define HEAP_DEFAULT_FILLFACTOR		100
@@ -589,9 +609,13 @@ typedef struct ViewOptions
  * Very little code is authorized to touch rel->rd_smgr directly.  Instead
  * use this function to fetch its value.
  */
+extern void GlobalTempOpenStorage(Relation rel);
+
 static inline SMgrRelation
 RelationGetSmgr(Relation rel)
 {
+	if (unlikely(rel->rd_globaltemp && rel->rd_smgr == NULL))
+		GlobalTempOpenStorage(rel);
 	if (unlikely(rel->rd_smgr == NULL))
 	{
 		rel->rd_smgr = smgropen(rel->rd_locator, rel->rd_backend);
@@ -642,6 +666,15 @@ RelationCloseSmgr(Relation relation)
  */
 #define RelationIsPermanent(relation) \
 	((relation)->rd_rel->relpersistence == RELPERSISTENCE_PERMANENT)
+
+/*
+ * RelationGetPersistence
+ *		The relpersistence of the relation in pg_class.  For global temporary
+ *		tables, rd_rel has that of a temporary table.
+ */
+#define RelationGetPersistence(relation) \
+	((relation)->rd_globaltemp ? RELPERSISTENCE_GLOBAL_TEMP : \
+	 (relation)->rd_rel->relpersistence)
 
 /*
  * RelationNeedsWAL

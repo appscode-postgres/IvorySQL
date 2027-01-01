@@ -103,6 +103,7 @@
 #include "access/table.h"
 #include "access/tableam.h"
 #include "access/visibilitymap.h"
+#include "catalog/pg_class.h"
 #include "catalog/pg_collation.h"
 #include "catalog/pg_operator.h"
 #include "catalog/pg_statistic.h"
@@ -6447,6 +6448,14 @@ all_rows_selectable(PlannerInfo *root, Index varno, Bitmapset *varattnos)
 	 * security barrier views or RLS policies.
 	 */
 	if (rte->securityQuals != NIL)
+		return false;
+
+	/*
+	 * The statistics of a global temporary table can come from the rows of
+	 * another session.  Only the owner may see those.
+	 */
+	if (get_rel_persistence(rte->relid) == RELPERSISTENCE_GLOBAL_TEMP &&
+		!object_ownercheck(RelationRelationId, rte->relid, userid))
 		return false;
 
 	/*

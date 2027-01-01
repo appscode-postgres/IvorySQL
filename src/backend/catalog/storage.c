@@ -25,6 +25,7 @@
 #include "access/xlog.h"
 #include "access/xloginsert.h"
 #include "access/xlogutils.h"
+#include "catalog/global_temp.h"
 #include "catalog/storage.h"
 #include "catalog/storage_xlog.h"
 #include "miscadmin.h"
@@ -127,7 +128,8 @@ RelationCreateStorage(RelFileLocator rlocator, char relpersistence,
 	ProcNumber	procNumber;
 	bool		needs_wal;
 
-	Assert(!IsInParallelMode());	/* couldn't update pendingSyncHash */
+	/* couldn't update pendingSyncHash */
+	Assert(!IsInParallelMode() || relpersistence == RELPERSISTENCE_TEMP);
 
 	switch (relpersistence)
 	{
@@ -207,13 +209,30 @@ log_smgrcreate(const RelFileLocator *rlocator, ForkNumber forkNum)
 void
 RelationDropStorage(Relation rel)
 {
+	if (rel->rd_globaltemp)
+	{
+		GlobalTempDropStorage(rel);
+		return;
+	}
+
+	RelationDropStorageByLocator(rel->rd_locator, rel->rd_backend);
+	RelationCloseSmgr(rel);
+}
+
+/*
+ * RelationDropStorageByLocator
+ *		The same without the relation.
+ */
+void
+RelationDropStorageByLocator(RelFileLocator rlocator, ProcNumber procNumber)
+{
 	PendingRelDelete *pending;
 
 	/* Add the relation to the list of stuff to delete at commit */
 	pending = (PendingRelDelete *)
 		MemoryContextAlloc(TopMemoryContext, sizeof(PendingRelDelete));
-	pending->rlocator = rel->rd_locator;
-	pending->procNumber = rel->rd_backend;
+	pending->rlocator = rlocator;
+	pending->procNumber = procNumber;
 	pending->atCommit = true;	/* delete if commit */
 	pending->nestLevel = GetCurrentTransactionNestLevel();
 	pending->next = pendingDeletes;
@@ -228,8 +247,6 @@ RelationDropStorage(Relation rel)
 	 * the existing list entry and delete the physical file immediately, but
 	 * for now I'll keep the logic simple.
 	 */
-
-	RelationCloseSmgr(rel);
 }
 
 /*
