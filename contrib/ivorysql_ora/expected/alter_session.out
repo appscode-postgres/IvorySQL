@@ -127,8 +127,8 @@ SELECT to_char(to_date('31.12.2020')) AS d FROM dual;
 (1 row)
 
 -- all or nothing
-ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY' TIME_ZONE = '+07:00' NLS_LANGUAGE = GERMAN;
-ERROR:  value "german" of NLS_LANGUAGE is not supported
+ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY' TIME_ZONE = '+07:00' NLS_LANGUAGE = KLINGON;
+ERROR:  value "klingon" of NLS_LANGUAGE is not supported
 DETAIL:  The only supported value is "AMERICAN".
 SELECT value, sessiontimezone FROM nls_session_parameters WHERE parameter = 'NLS_DATE_FORMAT';
    value    | sessiontimezone 
@@ -136,10 +136,10 @@ SELECT value, sessiontimezone FROM nls_session_parameters WHERE parameter = 'NLS
  DD.MM.YYYY | +01:00
 (1 row)
 
--- what has no effect here is an error
+-- what is not supported is an error, or a warning if clients send it unasked
 ALTER SESSION SET NLS_TERRITORY = GERMANY;
-ERROR:  NLS_TERRITORY "germany" is not supported
-HINT:  Use AMERICA or CHINA, and set the formats that you need, such as NLS_DATE_FORMAT.
+WARNING:  the formats of NLS_TERRITORY "germany" are not supported, so the current ones stay in effect
+HINT:  Set those that the application needs, such as NLS_DATE_FORMAT.
 ALTER SESSION SET NLS_NUMERIC_CHARACTERS = ',.';
 ERROR:  value ",." of NLS_NUMERIC_CHARACTERS is not supported
 DETAIL:  The only supported value is ".,".
@@ -256,15 +256,11 @@ NOTICE:  after the subtransaction: own
 SHOW search_path;
       search_path       
 ------------------------
- regress_as_joe, public
+ regress_as_own, public
 (1 row)
 
 SELECT * FROM t;
-  x  
------
- joe
-(1 row)
-
+ERROR:  permission denied for table t
 RESET search_path;
 CALL regress_as_own.p('regress_as_joe', true);
 NOTICE:  before: own
@@ -272,9 +268,9 @@ NOTICE:  after: own
 NOTICE:  after the transaction: own
 NOTICE:  after the subtransaction: own
 SHOW search_path;
-   search_path   
------------------
- "$user", public
+      search_path       
+------------------------
+ regress_as_own, public
 (1 row)
 
 RESET ROLE;
@@ -487,4 +483,214 @@ HINT:  Use IMMEDIATE, DEFERRED or DEFAULT.
 ALTER SESSION SET CONSTRAINT = DEFAULT;
 DROP TABLE regress_as_c;
 DROP TABLE regress_as_p;
+RESET ALL;
+-- ALTER SESSION is not part of a transaction, unlike SET
+SET timezone = 'UTC';
+CREATE SCHEMA regress_as;
+CREATE PROCEDURE regress_as_show AUTHID CURRENT_USER AS
+BEGIN
+  RAISE NOTICE 'date %, time zone %, current schema %, isolation %, constraints %',
+    current_setting('nls_date_format'), sessiontimezone, current_schema,
+    current_setting('default_transaction_isolation'), current_setting('ivorysql.session_constraints');
+END;
+/
+BEGIN;
+ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY' TIME_ZONE = '+03:00' CURRENT_SCHEMA = regress_as
+  ISOLATION_LEVEL = SERIALIZABLE CONSTRAINTS = DEFERRED;
+ROLLBACK;
+CALL public.regress_as_show();
+NOTICE:  date YYYY, time zone +03:00, current schema regress_as, isolation repeatable read, constraints deferred
+-- an explicit SET afterwards is undone, and what ALTER SESSION set is back
+BEGIN;
+SET nls_date_format = 'MM';
+ALTER SESSION SET NLS_DATE_FORMAT = 'DD';
+SET LOCAL nls_date_format = 'RR';
+SAVEPOINT s1;
+SET nls_date_format = 'HH24';
+ROLLBACK TO s1;
+SHOW nls_date_format;
+ nls_date_format 
+-----------------
+ RR
+(1 row)
+
+ROLLBACK;
+SHOW nls_date_format;
+ nls_date_format 
+-----------------
+ DD
+(1 row)
+
+-- savepoints, and a SET LOCAL before
+BEGIN;
+SET LOCAL nls_date_format = 'MM';
+SAVEPOINT s1;
+SAVEPOINT s2;
+ALTER SESSION SET NLS_DATE_FORMAT = 'DD.MM.YYYY' TIME_ZONE = LOCAL;
+ROLLBACK TO s2;
+CALL public.regress_as_show();
+NOTICE:  date DD.MM.YYYY, time zone America/Los_Angeles, current schema regress_as, isolation repeatable read, constraints deferred
+ROLLBACK TO s1;
+SHOW nls_date_format;
+ nls_date_format 
+-----------------
+ DD.MM.YYYY
+(1 row)
+
+COMMIT;
+CALL public.regress_as_show();
+NOTICE:  date DD.MM.YYYY, time zone America/Los_Angeles, current schema regress_as, isolation repeatable read, constraints deferred
+-- an exception handler
+BEGIN
+  EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_DATE_FORMAT = ''YYYY-MM-DD'' CURRENT_SCHEMA = public';
+  RAISE EXCEPTION 'failed';
+EXCEPTION WHEN OTHERS THEN
+  regress_as_show;
+END;
+/
+NOTICE:  date YYYY-MM-DD, time zone America/Los_Angeles, current schema public, isolation repeatable read, constraints deferred
+CALL regress_as_show();
+NOTICE:  date YYYY-MM-DD, time zone America/Los_Angeles, current schema public, isolation repeatable read, constraints deferred
+-- a command that fails changes nothing
+ALTER SESSION SET NLS_DATE_FORMAT = 'DD' TIME_ZONE = 'nowhere';
+ERROR:  time zone region "nowhere" not found
+SHOW nls_date_format;
+ nls_date_format 
+-----------------
+ YYYY-MM-DD
+(1 row)
+
+-- a transaction that fails later
+BEGIN;
+ALTER SESSION SET NLS_DATE_FORMAT = 'MON';
+SELECT 1/0 FROM dual;
+ERROR:  division by zero
+COMMIT;
+SHOW nls_date_format;
+ nls_date_format 
+-----------------
+ MON
+(1 row)
+
+-- the same in a function with a SET clause, where SET overrides the clause, too
+CREATE FUNCTION regress_as_clause RETURN varchar2 IS
+BEGIN
+  EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_DATE_FORMAT = ''HH24:MI''';
+  RETURN current_setting('nls_date_format');
+END;
+/
+ALTER FUNCTION regress_as_clause() SET nls_date_format = 'DD';
+BEGIN;
+SELECT regress_as_clause() FROM dual;
+ regress_as_clause 
+-------------------
+ HH24:MI
+(1 row)
+
+ROLLBACK;
+SHOW nls_date_format;
+ nls_date_format 
+-----------------
+ HH24:MI
+(1 row)
+
+DROP FUNCTION regress_as_clause();
+-- other names of the server follow the rules of SET
+BEGIN;
+ALTER SESSION SET parallel_setup_cost = 10;
+ROLLBACK;
+SELECT current_setting('parallel_setup_cost') = '10' AS kept FROM dual;
+ kept 
+------
+ f
+(1 row)
+
+-- the current schema must not outlive a schema that is rolled back
+BEGIN;
+CREATE SCHEMA regress_as_new;
+ALTER SESSION SET CURRENT_SCHEMA = regress_as_new NLS_DATE_FORMAT = 'YYYY';
+SELECT current_schema FROM dual;
+ current_schema 
+----------------
+ regress_as_new
+(1 row)
+
+ROLLBACK;
+SHOW search_path;
+ search_path 
+-------------
+ public
+(1 row)
+
+SHOW nls_date_format;
+ nls_date_format 
+-----------------
+ YYYY
+(1 row)
+
+-- a function that runs for a command of another user can't change the session
+CREATE TABLE regress_as_idx (a int);
+INSERT INTO regress_as_idx VALUES (1);
+CREATE FUNCTION regress_as_set(a int) RETURN int IS
+BEGIN
+  EXECUTE IMMEDIATE 'ALTER SESSION SET CURRENT_SCHEMA = regress_as NLS_DATE_FORMAT = ''DD''';
+  RAISE NOTICE 'date %', current_setting('nls_date_format');
+  RETURN a;
+END;
+/
+CREATE FUNCTION regress_as_trap(a int) RETURN int IMMUTABLE IS
+BEGIN
+  RETURN public.regress_as_set(a);
+END;
+/
+CREATE INDEX ON regress_as_idx (regress_as_trap(a));
+NOTICE:  date DD
+REINDEX TABLE regress_as_idx;
+NOTICE:  date DD
+SHOW search_path;
+ search_path 
+-------------
+ public
+(1 row)
+
+SHOW nls_date_format;
+ nls_date_format 
+-----------------
+ YYYY
+(1 row)
+
+DROP TABLE regress_as_idx;
+DROP FUNCTION regress_as_trap(int);
+DROP FUNCTION regress_as_set(int);
+DROP PROCEDURE regress_as_show();
+DROP SCHEMA regress_as;
+RESET ALL;
+-- clients send the language and the territory of their computer
+ALTER SESSION SET NLS_LANGUAGE='GERMAN' NLS_TERRITORY='GERMANY';
+WARNING:  the formats of NLS_TERRITORY "GERMANY" are not supported, so the current ones stay in effect
+HINT:  Set those that the application needs, such as NLS_DATE_FORMAT.
+WARNING:  NLS_LANGUAGE "GERMAN" is not supported, so messages and the names of days and months stay English
+ALTER SESSION SET NLS_LANGUAGE = 'BRAZILIAN PORTUGUESE';
+WARNING:  NLS_LANGUAGE "BRAZILIAN PORTUGUESE" is not supported, so messages and the names of days and months stay English
+ALTER SESSION SET NLS_TERRITORY = 'UNITED KINGDOM' NLS_DATE_FORMAT = 'DD/MM/YYYY';
+WARNING:  the formats of NLS_TERRITORY "UNITED KINGDOM" are not supported, so the current ones stay in effect
+HINT:  Set those that the application needs, such as NLS_DATE_FORMAT.
+SELECT parameter, value FROM nls_session_parameters
+  WHERE parameter IN ('NLS_LANGUAGE', 'NLS_TERRITORY', 'NLS_DATE_FORMAT', 'NLS_DATE_LANGUAGE') ORDER BY 1;
+     parameter     |   value    
+-------------------+------------
+ NLS_DATE_FORMAT   | DD/MM/YYYY
+ NLS_DATE_LANGUAGE | AMERICAN
+ NLS_LANGUAGE      | AMERICAN
+ NLS_TERRITORY     | AMERICA
+(4 rows)
+
+ALTER SESSION SET NLS_LANGUAGE = 'KLINGON';
+ERROR:  value "KLINGON" of NLS_LANGUAGE is not supported
+DETAIL:  The only supported value is "AMERICAN".
+ALTER SESSION SET NLS_TERRITORY = 'ATLANTIS';
+ERROR:  unknown NLS_TERRITORY "ATLANTIS"
+ALTER SESSION SET NLS_DATE_LANGUAGE = 'GERMAN';
+ERROR:  value "GERMAN" of NLS_DATE_LANGUAGE is not supported
+DETAIL:  The only supported value is "AMERICAN".
 RESET ALL;

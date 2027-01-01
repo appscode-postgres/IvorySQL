@@ -24,6 +24,7 @@
 #include "catalog/pg_collation.h"
 #include "catalog/pg_database.h"
 #include "catalog/pg_namespace.h"
+#include "commands/extension.h"
 #include "commands/ora_session.h"
 #include "commands/trigger.h"
 #include "miscadmin.h"
@@ -128,6 +129,63 @@ static const struct
 	{"standby_max_data_delay", "NONE"},
 };
 
+/*
+ * The languages and territories of the Globalization Support Guide, without
+ * those that are supported.  Clients send those of the computer that they run
+ * on when they connect, so these must not be an error.
+ */
+static const char *const other_languages[] = {
+	"ALBANIAN", "AMHARIC", "ARABIC", "ARMENIAN", "ASSAMESE", "AZERBAIJANI",
+	"BANGLA", "BASQUE", "BELARUSIAN", "BRAZILIAN PORTUGUESE", "BULGARIAN",
+	"CANADIAN FRENCH", "CATALAN", "CROATIAN", "CYRILLIC KAZAKH",
+	"CYRILLIC SERBIAN", "CYRILLIC UZBEK", "CZECH", "DANISH", "DARI", "DIVEHI",
+	"DUTCH", "EGYPTIAN", "ESTONIAN", "FINNISH", "FRENCH", "GERMAN DIN",
+	"GERMAN", "GREEK", "GUJARATI", "HEBREW", "HINDI", "HUNGARIAN",
+	"ICELANDIC", "INDONESIAN", "IRISH", "ITALIAN", "JAPANESE", "KANNADA",
+	"KHMER", "KOREAN", "LAO", "LATIN AMERICAN SPANISH", "LATIN BOSNIAN",
+	"LATIN SERBIAN", "LATIN UZBEK", "LATVIAN", "LITHUANIAN", "MACEDONIAN",
+	"MALAY", "MALAYALAM", "MALTESE", "MARATHI", "MEXICAN SPANISH", "NEPALI",
+	"NORWEGIAN", "ORIYA", "PERSIAN", "POLISH", "PORTUGUESE", "PUNJABI",
+	"ROMANIAN", "RUSSIAN", "SIMPLIFIED CHINESE", "SINHALA", "SLOVAK",
+	"SLOVENIAN", "SPANISH", "SWAHILI", "SWEDISH", "TAMIL", "TELUGU", "THAI",
+	"TRADITIONAL CHINESE", "TURKISH", "TURKMEN", "UKRAINIAN", "URDU",
+	"VIETNAMESE",
+};
+
+static const char *const other_territories[] = {
+	"AFGHANISTAN", "ALBANIA", "ALGERIA", "ANGOLA", "ANTIGUA AND BARBUDA",
+	"ARGENTINA", "ARMENIA", "ARUBA", "AUSTRALIA", "AUSTRIA", "AZERBAIJAN",
+	"BAHAMAS", "BAHRAIN", "BANGLADESH", "BARBADOS", "BELARUS", "BELGIUM",
+	"BELIZE", "BERMUDA", "BOLIVIA", "BOSNIA AND HERZEGOVINA", "BOTSWANA",
+	"BRAZIL", "BULGARIA", "CAMBODIA", "CAMEROON", "CANADA", "CATALONIA",
+	"CAYMAN ISLANDS", "CHILE", "COLOMBIA", "CONGO BRAZZAVILLE",
+	"CONGO KINSHASA", "COSTA RICA", "CROATIA", "CURACAO", "CYPRUS",
+	"CZECH REPUBLIC", "DENMARK", "DJIBOUTI", "DOMINICA", "DOMINICAN REPUBLIC",
+	"ECUADOR", "EGYPT", "EL SALVADOR", "ESTONIA", "ETHIOPIA", "FINLAND",
+	"FRANCE", "FYR MACEDONIA", "GABON", "GERMANY", "GHANA", "GREECE",
+	"GRENADA", "GUATEMALA", "GUYANA", "HAITI", "HONDURAS", "HONG KONG",
+	"HUNGARY", "ICELAND", "INDIA", "INDONESIA", "IRAN", "IRAQ", "IRELAND",
+	"ISRAEL", "ITALY", "IVORY COAST", "JAMAICA", "JAPAN", "JORDAN",
+	"KAZAKHSTAN", "KENYA", "KOREA", "KUWAIT", "LAOS", "LATVIA", "LEBANON",
+	"LIBYA", "LIECHTENSTEIN", "LITHUANIA", "LUXEMBOURG", "MACAO", "MALAWI",
+	"MALAYSIA", "MALDIVES", "MALTA", "MAURITANIA", "MAURITIUS", "MEXICO",
+	"MOLDOVA", "MONTENEGRO", "MOROCCO", "MOZAMBIQUE", "NAMIBIA", "NEPAL",
+	"NEW ZEALAND", "NICARAGUA", "NIGERIA", "NORWAY", "OMAN", "PAKISTAN",
+	"PANAMA", "PARAGUAY", "PERU", "PHILIPPINES", "POLAND", "PORTUGAL",
+	"PUERTO RICO", "QATAR", "ROMANIA", "RUSSIA", "SAINT KITTS AND NEVIS",
+	"SAINT LUCIA", "SAUDI ARABIA", "SENEGAL", "SERBIA", "SIERRA LEONE",
+	"SINGAPORE", "SLOVAKIA", "SLOVENIA", "SOMALIA", "SOUTH AFRICA",
+	"SOUTH SUDAN", "SPAIN", "SRI LANKA", "SUDAN", "SURINAME", "SWAZILAND",
+	"SWEDEN", "SWITZERLAND", "SYRIA", "TAIWAN", "TANZANIA", "THAILAND",
+	"THE NETHERLANDS", "TRINIDAD AND TOBAGO", "TUNISIA", "TURKEY",
+	"TURKMENISTAN", "UGANDA", "UKRAINE", "UNITED ARAB EMIRATES",
+	"UNITED KINGDOM", "URUGUAY", "UZBEKISTAN", "VENEZUELA", "VIETNAM",
+	"YEMEN", "ZAMBIA", "ZIMBABWE",
+};
+
+/* Names of the settings that the command has changed */
+static List *changed_settings;
+
 /* ivorysql.session_constraints */
 int			ora_session_constraints = ORA_CONSTRAINTS_DEFAULT;
 
@@ -137,6 +195,18 @@ set_option(const char *name, const char *value)
 	(void) set_config_option(name, value,
 							 (superuser() ? PGC_SUSET : PGC_USERSET),
 							 PGC_S_SESSION, GUC_ACTION_SET, true, 0, false);
+	changed_settings = lappend(changed_settings, pstrdup(name));
+}
+
+static bool
+is_in_list(const char *value, const char *const *list, int length)
+{
+	for (int i = 0; i < length; i++)
+	{
+		if (pg_strcasecmp(value, list[i]) == 0)
+			return true;
+	}
+	return false;
 }
 
 /* The only value of a setting, as a string */
@@ -183,6 +253,7 @@ set_time_zone(const char *value)
 	{
 		/* the one that the session started with */
 		SetPGVariable("TimeZone", NIL, false);
+		changed_settings = lappend(changed_settings, "TimeZone");
 		return;
 	}
 	if (pg_strcasecmp(value, "dbtimezone") == 0)
@@ -264,12 +335,17 @@ invalid:
  * search_path skips a schema that doesn't exist or that the user can't use.
  * Then the names would silently mean objects in public, and new tables would
  * get there, so that is an error here.
+ *
+ * For the same reason the setting must not outlive the schema, or the right to
+ * use it, if the transaction that made them is rolled back.  Then search_path
+ * is an ordinary setting, which goes back to its old value.
  */
 static void
 set_current_schema(const char *name)
 {
 	Oid			nspid = get_namespace_oid(name, true);
 	AclResult	aclresult;
+	HeapTuple	tup;
 
 	if (!OidIsValid(nspid))
 		ereport(ERROR,
@@ -285,6 +361,13 @@ set_current_schema(const char *name)
 
 	SetCurrentSchema(nspid == PG_PUBLIC_NAMESPACE ? "public" :
 					 psprintf("%s, public", quote_identifier(name)));
+
+	tup = SearchSysCache1(NAMESPACEOID, ObjectIdGetDatum(nspid));
+	if (!HeapTupleIsValid(tup))
+		elog(ERROR, "cache lookup failed for schema %u", nspid);
+	if (!TransactionIdIsCurrentTransactionId(HeapTupleHeaderGetXmin(tup->t_data)))
+		changed_settings = lappend(changed_settings, "search_path");
+	ReleaseSysCache(tup);
 }
 
 /* NLS_TERRITORY also sets the formats that are usual there */
@@ -306,10 +389,14 @@ set_territory(const char *value)
 		set_option("nls_timestamp_tz_format", t->timestamp_tz_format);
 		return;
 	}
-	ereport(ERROR,
-			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-			 errmsg("NLS_TERRITORY \"%s\" is not supported", value),
-			 errhint("Use AMERICA or CHINA, and set the formats that you need, such as NLS_DATE_FORMAT.")));
+	if (!is_in_list(value, other_territories, lengthof(other_territories)))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("unknown NLS_TERRITORY \"%s\"", value)));
+	ereport(WARNING,
+			(errmsg("the formats of NLS_TERRITORY \"%s\" are not supported, so the current ones stay in effect",
+					value),
+			 errhint("Set those that the application needs, such as NLS_DATE_FORMAT.")));
 }
 
 /*
@@ -332,12 +419,22 @@ check_fixed_setting(VariableSetStmt *stmt, bool *is_order)
 		if (pg_strcasecmp(value, fixed_settings[i].value) != 0 &&
 			!(pg_strcasecmp(value, "ENGLISH") == 0 &&
 			  strcmp(fixed_settings[i].value, "AMERICAN") == 0))
+		{
+			if (strcmp(name, "nls_language") == 0 &&
+				is_in_list(value, other_languages, lengthof(other_languages)))
+			{
+				ereport(WARNING,
+						(errmsg("NLS_LANGUAGE \"%s\" is not supported, so messages and the names of days and months stay English",
+								value)));
+				return true;
+			}
 			ereport(ERROR,
 					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 					 errmsg("value \"%s\" of %s is not supported",
 							value, asc_toupper(name, strlen(name))),
 					 errdetail("The only supported value is \"%s\".",
 							   fixed_settings[i].value)));
+		}
 		if (strcmp(name, "nls_sort") == 0 || strcmp(name, "nls_comp") == 0)
 			*is_order = true;
 		return true;
@@ -460,6 +557,10 @@ database_order_is_binary(void)
  * ALTER SESSION SET name = value [name = value ...]
  *
  * settings is a list of VariableSetStmt nodes.
+ *
+ * In Oracle this isn't part of the transaction, so settings with one of Oracle's
+ * names stay in effect after a rollback.  Those of the server itself, and those
+ * that were made with SET, are restored as usual.
  */
 void
 ExecAlterSession(List *settings)
@@ -468,6 +569,7 @@ ExecAlterSession(List *settings)
 	StringInfoData ignored;
 
 	initStringInfo(&ignored);
+	changed_settings = NIL;
 
 	/* This changes other settings, and those in the same command win */
 	foreach_node(VariableSetStmt, stmt, settings)
@@ -497,10 +599,26 @@ ExecAlterSession(List *settings)
 			appendStringInfoString(&ignored, asc_toupper(stmt->name, strlen(stmt->name)));
 		}
 		else
+		{
 			SetPGVariable(stmt->name,
 						  stmt->kind == VAR_SET_VALUE ? stmt->args : NIL,
 						  false);
+			if (pg_strncasecmp(stmt->name, "nls_", 4) == 0)
+				changed_settings = lappend(changed_settings, stmt->name);
+		}
 	}
+
+	/*
+	 * Nothing has failed, so this can't be half of the command.  Where a
+	 * function runs on behalf of another user, as in CREATE INDEX, or in the
+	 * script of an extension, the settings of the session must not change.
+	 */
+	if (!InSecurityRestrictedOperation() && !creating_extension)
+	{
+		foreach_ptr(char, name, changed_settings)
+			KeepGUCValue(name);
+	}
+	changed_settings = NIL;
 
 	/* Not a WARNING, as batch programs send these all the time */
 	if (ignored.len > 0)

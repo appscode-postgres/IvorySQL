@@ -275,8 +275,25 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
 
   <para>
    Several settings in a command are separated by blanks.  If one of them is an
-   error, none is changed.  Besides the configuration parameters of the server,
-   these names are known:
+   error, none is changed.
+  </para>
+
+  <para>
+   As in <productname>Oracle</productname>, the command isn't part of the
+   transaction: the settings described here stay in effect after
+   <command>ROLLBACK</command>, <command>ROLLBACK TO SAVEPOINT</command> and
+   when an exception handler has caught an error.  There are two exceptions.
+   <literal>CURRENT_SCHEMA</literal> goes back to the old schema if the
+   transaction that is rolled back has created or altered the new one.  And
+   functions that run on behalf of another user, for example for an index in
+   <command>REINDEX</command>, can't change the session.  The configuration
+   parameters of the server can also be set with this command, but they follow
+   the rules of <xref linkend="sql-set"/>, and so does everything that is set
+   with <command>SET</command>.
+  </para>
+
+  <para>
+   These names are known, besides the configuration parameters of the server:
   </para>
 
   <variablelist>
@@ -315,6 +332,13 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
       formats for dates and timestamps and the currency to the defaults of the
       territory, except those that are set in the same command.
      </para>
+     <para>
+      Clients send the territory of the computer that they run on when they
+      connect.  Therefore the other territories of
+      <productname>Oracle</productname> are not an error, but give a warning and
+      change nothing.  Applications that rely on the formats of such a territory
+      have to set them, for example <literal>NLS_DATE_FORMAT</literal>.
+     </para>
     </listitem>
    </varlistentry>
 
@@ -323,7 +347,11 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
     <listitem>
      <para>
       Only <literal>AMERICAN</literal>, or <literal>ENGLISH</literal>, which
-      means the same here.
+      means the same here.  <literal>NLS_LANGUAGE</literal> accepts the other
+      languages of <productname>Oracle</productname> with a warning, since
+      clients send it when they connect, but messages and the names of days and
+      months stay English.  For <literal>NLS_DATE_LANGUAGE</literal> they are an
+      error.
      </para>
     </listitem>
    </varlistentry>
