@@ -55,7 +55,8 @@ SELECT c, upper(c), length(c) FROM lt \gdesc
  upper     | text
  length    | integer
  lob_ref_1 | ora_lob_ref
-(4 rows)
+ lob_ref_2 | ora_lob_ref
+(5 rows)
 
 EXPLAIN (VERBOSE, COSTS OFF) SELECT c FROM lt ORDER BY id FOR UPDATE;
              QUERY PLAN             
@@ -614,7 +615,7 @@ SELECT length FROM ora_lob_append(:'lob_ref_1', 'b'::text, false);
 -- then the COMMIT is a ROLLBACK
 COMMIT;
 ERROR:  duplicate key value violates unique constraint "lt_unique"
-DETAIL:  Key (substr(c::text, 1, 20))=(ab) already exists.
+DETAIL:  Key ((substr(c::text, 1, 20)::clob))=(ab) already exists.
 CONTEXT:  LOB in column "c" of table "lt_check"
 SELECT id, c::text, b::text FROM lt_check ORDER BY id;
  id | c  | b 

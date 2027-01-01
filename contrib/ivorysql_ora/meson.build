@@ -171,6 +171,7 @@ tests += {
       'dbms_scheduler',
       'dbms_lob',
       'dbms_assert',
+      'ora_lob_types',
       'dbms_lob_table',
       'dbms_lob_reference',
       'dbms_db_version',

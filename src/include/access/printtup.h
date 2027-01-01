@@ -16,6 +16,8 @@
 
 #include "utils/portal.h"
 
+extern PGDLLIMPORT bool ora_report_domain_types;
+
 extern DestReceiver *printtup_create_DR(CommandDest dest);
 
 extern void SetRemoteDestReceiverParams(DestReceiver *self, Portal portal);

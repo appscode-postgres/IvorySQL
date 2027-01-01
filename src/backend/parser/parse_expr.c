@@ -21,6 +21,7 @@
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_class.h"
 #include "catalog/pg_synonym.h"
+#include "catalog/pg_namespace.h"
 #include "catalog/pg_type.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
@@ -75,6 +76,9 @@ static Node *transformMergeSupportFunc(ParseState *pstate, MergeSupportFunc *f);
 static Node *transformBoolExpr(ParseState *pstate, BoolExpr *a);
 static Node *transformOraAggregateName(ParseState *pstate, FuncCall **fn);
 static Node *transformFuncCall(ParseState *pstate, FuncCall *fn);
+static Oid	ora_concat_lob_type(Oid type1, Oid type2);
+static Node *ora_label_lob(ParseState *pstate, Node *expr, Oid lobtype,
+						   int location);
 static Node *transformMultiAssignRef(ParseState *pstate, MultiAssignRef *maref);
 static Node *transformCaseExpr(ParseState *pstate, CaseExpr *c);
 static Node *transformDecodeExpr(ParseState *pstate, CaseExpr *c);
@@ -127,6 +131,7 @@ static Node *transformJsonScalarExpr(ParseState *pstate, JsonScalarExpr *jsexpr)
 static Node *transformJsonSerializeExpr(ParseState *pstate,
 										JsonSerializeExpr *expr);
 static Node *transformJsonFuncExpr(ParseState *pstate, JsonFuncExpr *func);
+static Node *ora_text_to_blob(ParseState *pstate, Node *expr, int location);
 static void transformJsonPassingArgs(ParseState *pstate, const char *constructName,
 									 JsonFormatType format, List *args,
 									 List **passing_values, List **passing_names);
@@ -1456,6 +1461,7 @@ transformAExprOp(ParseState *pstate, A_Expr *a)
 	{
 		/* Ordinary scalar operator */
 		Node	   *last_srf = pstate->p_last_srf;
+		Oid			lobtype = InvalidOid;
 
 		lexpr = transformExprRecurse(pstate, lexpr);
 		rexpr = transformExprRecurse(pstate, rexpr);
@@ -1466,12 +1472,19 @@ transformAExprOp(ParseState *pstate, A_Expr *a)
 			rexpr = relabelOracleLikeChar(rexpr);
 		}
 
+		/* make_op coerces the operands, so look at this now */
+		if (compatible_db == ORA_PARSER && lexpr && list_length(a->name) == 1 &&
+			strcmp(strVal(linitial(a->name)), "||") == 0)
+			lobtype = ora_concat_lob_type(exprType(lexpr), exprType(rexpr));
+
 		result = (Node *) make_op(pstate,
 								  a->name,
 								  lexpr,
 								  rexpr,
 								  last_srf,
 								  a->location);
+		if (OidIsValid(lobtype))
+			result = ora_label_lob(pstate, result, lobtype, a->location);
 	}
 
 	return result;
@@ -2014,9 +2027,79 @@ transformOraAggregateName(ParseState *pstate, FuncCall **fn)
 	return NULL;
 }
 
+/*
+ * The type of a CLOB or NCLOB among the operands of a concatenation.  It is a
+ * CLOB if they are of both types.
+ */
+static Oid
+ora_concat_lob_type(Oid type1, Oid type2)
+{
+	if (type1 == CLOBOID || type2 == CLOBOID)
+		return CLOBOID;
+	if (type1 == NCLOBOID || type2 == NCLOBOID)
+		return NCLOBOID;
+	return InvalidOid;
+}
+
+/*
+ * In Oracle, the result of these built-in functions is a CLOB if the string,
+ * which is the first argument, is a CLOB.  The functions themselves return
+ * text or VARCHAR2.
+ */
+static bool
+ora_keeps_lob_type(const FuncExpr *func)
+{
+	static const char *const names[] = {
+		"btrim", "lower", "lpad", "ltrim", "nls_lower", "nls_upper",
+		"regexp_replace", "regexp_substr", "replace", "rpad", "rtrim",
+		"substr", "trim", "upper"
+	};
+	Oid			namespaceId;
+	char	   *name;
+
+	if (!FUNC_EXPR_FROM_PG_PROC(func->function_from) || func->funcretset)
+		return false;
+	namespaceId = get_func_namespace(func->funcid);
+	if (namespaceId != PG_CATALOG_NAMESPACE && namespaceId != PG_SYS_NAMESPACE)
+		return false;
+	name = get_func_name(func->funcid);
+	for (int i = 0; i < lengthof(names); i++)
+	{
+		if (pg_strcasecmp(name, names[i]) == 0)
+			return true;
+	}
+	return false;
+}
+
+static bool
+ora_is_concat(const FuncExpr *func)
+{
+	return FUNC_EXPR_FROM_PG_PROC(func->function_from) &&
+		get_func_namespace(func->funcid) == PG_SYS_NAMESPACE &&
+		strcmp(get_func_name(func->funcid), "concat") == 0;
+}
+
+/*
+ * Give a string the type CLOB or NCLOB.  The cast is explicit, so that it is
+ * kept when the expression is deparsed.
+ */
+static Node *
+ora_label_lob(ParseState *pstate, Node *expr, Oid lobtype, int location)
+{
+	Oid			type = exprType(expr);
+
+	if (type == lobtype || TypeCategory(type) != TYPCATEGORY_STRING)
+		return expr;
+	return coerce_to_target_type(pstate, expr, type, lobtype, -1,
+								 COERCION_EXPLICIT, COERCE_EXPLICIT_CAST,
+								 location);
+}
+
 static Node *
 transformFuncCall(ParseState *pstate, FuncCall *fn)
 {
+	Oid			oracle_lob_type = InvalidOid;
+	Oid			oracle_concat_type = InvalidOid;
 	Oid			oracle_char_type = InvalidOid;
 	Oid			oracle_raw_type = InvalidOid;
 	Node	   *result;
@@ -2190,6 +2273,14 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 		else if (argtype == BYTEAOID)
 			oracle_raw_type = OraBinaryType(exprType(linitial(targs)));
 	}
+	if (compatible_db == ORA_PARSER && targs != NIL)
+	{
+		oracle_lob_type = ora_concat_lob_type(exprType(linitial(targs)),
+											  InvalidOid);
+		if (list_length(targs) == 2)
+			oracle_concat_type = ora_concat_lob_type(exprType(linitial(targs)),
+													 exprType(lsecond(targs)));
+	}
 
 	/* ... and hand off to ParseFuncOrColumn */
 	result = ParseFuncOrColumn(pstate,
@@ -2215,6 +2306,13 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 									   COERCION_EXPLICIT,
 									   COERCE_EXPLICIT_CAST,
 									   fn->location);
+
+	if (OidIsValid(oracle_lob_type) && result && IsA(result, FuncExpr) &&
+		ora_keeps_lob_type((FuncExpr *) result))
+		result = ora_label_lob(pstate, result, oracle_lob_type, fn->location);
+	else if (OidIsValid(oracle_concat_type) && result &&
+			 IsA(result, FuncExpr) && ora_is_concat((FuncExpr *) result))
+		result = ora_label_lob(pstate, result, oracle_concat_type, fn->location);
 
 	/* MAX and MIN of a RAW are RAW */
 	if (OidIsValid(oracle_raw_type) && result &&
@@ -3958,6 +4056,26 @@ transformXmlExpr(ParseState *pstate, XmlExpr *x)
 	return (Node *) newx;
 }
 
+/*
+ * Make a BLOB with a text in UTF-8, as Oracle does for XML and JSON.
+ */
+static Node *
+ora_text_to_blob(ParseState *pstate, Node *expr, int location)
+{
+	Const	   *enc = makeConst(NAMEOID, -1, InvalidOid, NAMEDATALEN,
+								DirectFunctionCall1(namein, CStringGetDatum("UTF8")),
+								false, false);
+	FuncExpr   *fexpr;
+
+	expr = coerce_to_specific_type(pstate, expr, TEXTOID, "BLOB");
+	fexpr = makeFuncExpr(F_CONVERT_TO, BYTEAOID, list_make2(expr, enc),
+						 InvalidOid, InvalidOid, COERCE_EXPLICIT_CALL);
+	fexpr->location = location;
+	return coerce_to_target_type(pstate, (Node *) fexpr, BYTEAOID, BLOBOID, -1,
+								 COERCION_EXPLICIT, COERCE_EXPLICIT_CAST,
+								 location);
+}
+
 static Node *
 transformXmlSerialize(ParseState *pstate, XmlSerialize *xs)
 {
@@ -3966,14 +4084,34 @@ transformXmlSerialize(ParseState *pstate, XmlSerialize *xs)
 	Oid			targetType;
 	int32		targetTypmod;
 
+	Node	   *arg = transformExprRecurse(pstate, xs->expr);
+	bool		to_blob;
+
+	if (compatible_db == ORA_PARSER && exprType(arg) != XMLOID &&
+		exprType(arg) == GetSysCacheOid2(TYPENAMENSP, Anum_pg_type_oid,
+										 CStringGetDatum("xmltype"),
+										 ObjectIdGetDatum(PG_SYS_NAMESPACE)))
+	{
+		/* XMLTYPE and xml have no cast, but the same text */
+		arg = coerce_to_target_type(pstate, arg, exprType(arg), TEXTOID, -1,
+									COERCION_EXPLICIT, COERCE_EXPLICIT_CAST,
+									xs->location);
+		arg = coerce_to_target_type(pstate, arg, TEXTOID, XMLOID, -1,
+									COERCION_EXPLICIT, COERCE_EXPLICIT_CAST,
+									xs->location);
+	}
+
 	xexpr = makeNode(XmlExpr);
 	xexpr->op = IS_XMLSERIALIZE;
-	xexpr->args = list_make1(coerce_to_specific_type(pstate,
-													 transformExprRecurse(pstate, xs->expr),
-													 XMLOID,
+	xexpr->args = list_make1(coerce_to_specific_type(pstate, arg, XMLOID,
 													 "XMLSERIALIZE"));
 
 	typenameTypeIdAndMod(pstate, xs->typeName, &targetType, &targetTypmod);
+
+	/* A BLOB has the text in UTF-8 */
+	to_blob = compatible_db == ORA_PARSER && targetType == BLOBOID;
+	if (to_blob)
+		targetType = TEXTOID;
 
 	xexpr->xmloption = xs->xmloption;
 	xexpr->indent = xs->indent;
@@ -3999,6 +4137,8 @@ transformXmlSerialize(ParseState *pstate, XmlSerialize *xs)
 				 errmsg("cannot cast XMLSERIALIZE result to %s",
 						format_type_be(targetType)),
 				 parser_errposition(pstate, xexpr->location)));
+	if (to_blob)
+		result = ora_text_to_blob(pstate, result, xs->location);
 	return result;
 }
 
@@ -5253,7 +5393,7 @@ coerceJsonFuncExpr(ParseState *pstate, Node *expr,
 
 	/* special case for RETURNING bytea FORMAT json */
 	if (returning->format->format_type == JS_FORMAT_JSON &&
-		returning->typid == BYTEAOID)
+		(returning->typid == BYTEAOID || returning->typid == BLOBOID))
 	{
 		/* encode json text into bytea using pg_convert_to() */
 		Node	   *texpr = coerce_to_specific_type(pstate, expr, TEXTOID,
@@ -5266,6 +5406,10 @@ coerceJsonFuncExpr(ParseState *pstate, Node *expr,
 
 		fexpr->location = location;
 
+		if (returning->typid == BLOBOID)
+			return coerce_to_target_type(pstate, (Node *) fexpr, BYTEAOID,
+										 BLOBOID, -1, COERCION_IMPLICIT,
+										 COERCE_IMPLICIT_CAST, location);
 		return (Node *) fexpr;
 	}
 
@@ -5987,7 +6131,7 @@ transformJsonSerializeExpr(ParseState *pstate, JsonSerializeExpr *expr)
 	{
 		returning = transformJsonOutput(pstate, expr->output, true);
 
-		if (returning->typid != BYTEAOID)
+		if (returning->typid != BYTEAOID && returning->typid != BLOBOID)
 		{
 			char		typcategory;
 			bool		typispreferred;
@@ -6030,6 +6174,44 @@ transformJsonFuncExpr(ParseState *pstate, JsonFuncExpr *func)
 	Node	   *coerced_path_spec;
 	const char *func_name = NULL;
 	JsonFormatType default_format;
+
+	/*
+	 * The value is converted with the input function of its type, and for a
+	 * BLOB or RAW that would be the one of bytea, where a backslash has a
+	 * meaning.  JSON_QUERY can convert a CLOB instead.  But a column of
+	 * JSON_TABLE has to stay a JsonExpr.
+	 */
+	if (compatible_db == ORA_PARSER && func->output != NULL &&
+		func->output->typeName != NULL &&
+		(func->op == JSON_QUERY_OP || func->op == JSON_VALUE_OP))
+	{
+		Oid			typid = typenameTypeId(pstate, func->output->typeName);
+
+		if (func->op == JSON_QUERY_OP && func->column_name == NULL &&
+			typid == BLOBOID)
+		{
+			func = copyObject(func);
+			func->output->typeName = makeTypeNameFromOid(CLOBOID, -1);
+			return ora_text_to_blob(pstate, transformJsonFuncExpr(pstate, func),
+									func->location);
+		}
+		if (func->op == JSON_VALUE_OP && typid == BLOBOID)
+			ereport(ERROR,
+					(ora_errcode(-40449),
+					 errmsg("ORA-40449: invalid data type for return value"),
+					 parser_errposition(pstate, func->location)));
+		if (typid != BYTEAOID && getBaseType(typid) == BYTEAOID)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 func->column_name != NULL ?
+					 errmsg("a column of JSON_TABLE cannot have type %s",
+							format_type_be(typid)) :
+					 errmsg("%s cannot return type %s",
+							func->op == JSON_QUERY_OP ? "JSON_QUERY" : "JSON_VALUE",
+							format_type_be(typid)),
+					 errhint("Use a CLOB or VARCHAR2, and convert it."),
+					 parser_errposition(pstate, func->location)));
+	}
 
 	switch (func->op)
 	{

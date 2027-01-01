@@ -17,7 +17,8 @@
 #include "postgres.h"
 
 #include "access/printtup.h"
-#include "catalog/pg_type_d.h"
+#include "access/htup_details.h"
+#include "catalog/pg_type.h"
 #include "libpq/pqformat.h"
 #include "libpq/protocol.h"
 #include "tcop/pquery.h"
@@ -25,9 +26,13 @@
 #include "utils/lsyscache.h"
 #include "utils/memdebug.h"
 #include "utils/memutils.h"
+#include "utils/syscache.h"
 #include "varatt.h"
 #include "utils/ora_compatible.h"
 
+
+/* ivorysql.report_domain_types */
+bool		ora_report_domain_types = false;
 
 static void printtup_startup(DestReceiver *self, int operation,
 							 TupleDesc typeinfo);
@@ -157,6 +162,35 @@ printtup_startup(DestReceiver *self, int operation, TupleDesc typeinfo)
 }
 
 /*
+ * Get the type of a column for a client that wants to know about CLOB, BLOB,
+ * RAW and the like, see ivorysql.report_domain_types.  They are domains over
+ * text and bytea.
+ */
+static Oid
+get_reported_type(Oid typid, int32 *typmod)
+{
+	while (!(typid == CLOBOID || typid == NCLOBOID || typid == BLOBOID ||
+			 typid == LONGOID || typid == LONG_RAWOID || typid == RAWOID))
+	{
+		HeapTuple	tup = SearchSysCache1(TYPEOID, ObjectIdGetDatum(typid));
+		Form_pg_type type;
+
+		if (!HeapTupleIsValid(tup))
+			elog(ERROR, "cache lookup failed for type %u", typid);
+		type = (Form_pg_type) GETSTRUCT(tup);
+		if (type->typtype != TYPTYPE_DOMAIN)
+		{
+			ReleaseSysCache(tup);
+			break;
+		}
+		typid = type->typbasetype;
+		*typmod = type->typtypmod;
+		ReleaseSysCache(tup);
+	}
+	return typid;
+}
+
+/*
  * SendRowDescriptionMessage --- send a RowDescription message to the frontend
  *
  * Notes: the TupleDesc has typically been manufactured by ExecTypeFromTL()
@@ -211,7 +245,10 @@ SendRowDescriptionMessage(StringInfo buf, TupleDesc typeinfo,
 		 * If column is a domain, send the base type and typmod instead.
 		 * Lookup before sending any ints, for efficiency.
 		 */
-		atttypid = getBaseTypeAndTypmod(atttypid, &atttypmod);
+		if (ora_report_domain_types && compatible_db == ORA_PARSER)
+			atttypid = get_reported_type(atttypid, &atttypmod);
+		else
+			atttypid = getBaseTypeAndTypmod(atttypid, &atttypmod);
 
 		/* Do we have a non-resjunk tlist item? */
 		while (tlist_item &&
