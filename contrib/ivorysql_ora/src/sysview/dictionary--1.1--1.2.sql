@@ -1916,6 +1916,18 @@ SELECT sys._ora_name(current_user)::sys.oravarcharbyte(128) AS username,
 	'NO'::sys.oravarcharbyte(3) AS inherited
 FROM sys.session_privs p;
 
+/*
+ * The locale that the database sorts and compares strings by, or NULL if it
+ * does that in binary order.  ALTER SESSION SET NLS_SORT = BINARY must agree;
+ * see database_order_is_binary().
+ */
+CREATE VIEW sys._ora_database_order AS
+SELECT CASE WHEN d.datlocprovider = 'b' OR d.datlocprovider = 'c'
+		AND (d.datcollate IN ('C', 'POSIX') OR pg_catalog.lower(d.datcollate) IN ('c.utf-8', 'c.utf8'))
+	THEN NULL ELSE COALESCE(d.datlocale, d.datcollate) END AS locale
+FROM pg_catalog.pg_database d
+WHERE d.datname = pg_catalog.current_database();
+
 /* Settings of the national language support */
 CREATE VIEW sys._ora_nls_parameter_list AS
 SELECT p.pos, p.parameter, p.session_value,
@@ -1929,13 +1941,13 @@ FROM (VALUES
 	(6, 'NLS_CALENDAR', NULL, 'GREGORIAN'),
 	(7, 'NLS_DATE_FORMAT', 'nls_date_format', pg_catalog.current_setting('nls_date_format')),
 	(8, 'NLS_DATE_LANGUAGE', NULL, 'AMERICAN'),
-	(9, 'NLS_SORT', NULL, 'BINARY'),
+	(9, 'NLS_SORT', NULL, (SELECT COALESCE(o.locale, 'BINARY') FROM sys._ora_database_order o)),
 	(10, 'NLS_TIME_FORMAT', NULL, 'HH.MI.SSXFF AM'),
 	(11, 'NLS_TIMESTAMP_FORMAT', 'nls_timestamp_format', pg_catalog.current_setting('nls_timestamp_format')),
 	(12, 'NLS_TIME_TZ_FORMAT', NULL, 'HH.MI.SSXFF AM TZR'),
 	(13, 'NLS_TIMESTAMP_TZ_FORMAT', 'nls_timestamp_tz_format', pg_catalog.current_setting('nls_timestamp_tz_format')),
 	(14, 'NLS_DUAL_CURRENCY', NULL, '$'),
-	(15, 'NLS_COMP', NULL, 'BINARY'),
+	(15, 'NLS_COMP', NULL, (SELECT CASE WHEN o.locale IS NULL THEN 'BINARY' ELSE 'LINGUISTIC' END FROM sys._ora_database_order o)),
 	(16, 'NLS_LENGTH_SEMANTICS', 'nls_length_semantics', pg_catalog.upper(pg_catalog.current_setting('nls_length_semantics'))),
 	(17, 'NLS_NCHAR_CONV_EXCP', NULL, 'FALSE')
 	) p(pos, parameter, setting, session_value);

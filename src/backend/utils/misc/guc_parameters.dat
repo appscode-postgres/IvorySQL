@@ -1583,6 +1583,14 @@
   assign_hook => 'assign_schema_object_owner',
 },
 
+{ name => 'ivorysql.session_constraints', type => 'enum', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
+  short_desc => 'Sets when deferrable constraints are checked, as ALTER SESSION SET CONSTRAINTS does.',
+  flags => 'GUC_NOT_IN_SAMPLE',
+  variable => 'ora_session_constraints',
+  boot_val => 'ORA_CONSTRAINTS_DEFAULT',
+  options => 'session_constraints_options',
+},
+
 { name => 'jit', type => 'bool', context => 'PGC_USERSET', group => 'QUERY_TUNING_OTHER',
   short_desc => 'Allow JIT compilation.',
   flags => 'GUC_EXPLAIN',

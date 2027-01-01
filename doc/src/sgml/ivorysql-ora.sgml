@@ -266,6 +266,170 @@
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-alter-session">
+  <title><literal>ALTER SESSION SET</literal></title>
+
+<synopsis>
+ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replaceable> [ <replaceable>name</replaceable> = <replaceable>value</replaceable> ... ]
+</synopsis>
+
+  <para>
+   Several settings in a command are separated by blanks.  If one of them is an
+   error, none is changed.  Besides the configuration parameters of the server,
+   these names are known:
+  </para>
+
+  <variablelist>
+   <varlistentry>
+    <term><literal>TIME_ZONE</literal></term>
+    <listitem>
+     <para>
+      An offset such as <literal>'+02:00'</literal>, the name of a region,
+      <literal>LOCAL</literal> for the time zone that the session started with,
+      or <literal>DBTIMEZONE</literal>.  As in <productname>Oracle</productname>,
+      <literal>'+02:00'</literal> is east of Greenwich.  Beware that
+      <literal>SET timezone = '+02:00'</literal> means the opposite.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>CURRENT_SCHEMA</literal></term>
+    <listitem>
+     <para>
+      The schema in which names are looked up, before <literal>public</literal>.
+      This sets <xref linkend="guc-search-path"/>.  It gives no privileges, and
+      does not affect names in routines with the rights of their owner.  The
+      schema must exist, and the user needs the <literal>USAGE</literal>
+      privilege for it; otherwise it is an error, while
+      <productname>Oracle</productname> reports it only when an object is used.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>NLS_TERRITORY</literal></term>
+    <listitem>
+     <para>
+      <literal>AMERICA</literal> or <literal>CHINA</literal>.  This also sets the
+      formats for dates and timestamps and the currency to the defaults of the
+      territory, except those that are set in the same command.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>NLS_LANGUAGE</literal>, <literal>NLS_DATE_LANGUAGE</literal></term>
+    <listitem>
+     <para>
+      Only <literal>AMERICAN</literal>, or <literal>ENGLISH</literal>, which
+      means the same here.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>NLS_SORT</literal>, <literal>NLS_COMP</literal></term>
+    <listitem>
+     <para>
+      Only <literal>BINARY</literal>.  Strings are always sorted and compared by
+      the locale of the database.  If that isn't the binary order, this is
+      accepted with a warning, since clients send it when they connect, but it
+      has no effect, and <literal>NLS_SESSION_PARAMETERS</literal> shows the
+      name of the locale as <literal>NLS_SORT</literal>, and
+      <literal>LINGUISTIC</literal> as <literal>NLS_COMP</literal>.
+     </para>
+     <para>
+      The default of <productname>Oracle</productname> is
+      <literal>BINARY</literal>.  A database that replaces one of
+      <productname>Oracle</productname> should therefore be created with a
+      binary locale, which is <literal>C</literal>, or
+      <literal>C.UTF-8</literal> of the provider <literal>builtin</literal>; see
+      <xref linkend="locale-providers"/>.  Otherwise rows come in another
+      order, and conditions such as <literal>name &lt; 'a'</literal> or
+      <literal>BETWEEN</literal> can find other rows.  The locale of a database
+      can't be changed afterwards.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>NLS_NUMERIC_CHARACTERS</literal>, <literal>NLS_CALENDAR</literal>,
+     <literal>NLS_DUAL_CURRENCY</literal>,
+     <literal>NLS_TIME_FORMAT</literal>, <literal>NLS_TIME_TZ_FORMAT</literal>,
+     <literal>NLS_NCHAR_CONV_EXCP</literal></term>
+    <listitem>
+     <para>
+      Only the value that <literal>NLS_SESSION_PARAMETERS</literal> shows.
+      Others are an error.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>ISOLATION_LEVEL</literal></term>
+    <listitem>
+     <para>
+      <literal>READ COMMITTED</literal>, or <literal>SERIALIZABLE</literal>,
+      which is <literal>REPEATABLE READ</literal> here: this is the level that
+      behaves like <productname>Oracle</productname>'s.  It sets <xref
+      linkend="guc-default-transaction-isolation"/>, and also applies to the
+      current transaction if that has not run a query yet.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>CONSTRAINTS</literal>, <literal>CONSTRAINT</literal></term>
+    <listitem>
+     <para>
+      <literal>IMMEDIATE</literal> or <literal>DEFERRED</literal> is like
+      <link linkend="sql-set-constraints"><command>SET CONSTRAINTS ALL</command></link>
+      in the current and at the beginning of each later transaction.  With
+      <literal>DEFAULT</literal>, later transactions check each constraint as it
+      was declared.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>RECYCLEBIN</literal>, <literal>GLOBAL_NAMES</literal>,
+     <literal>ERROR_ON_OVERLAP_TIME</literal>, <literal>FLAGGER</literal>,
+     <literal>PLSQL_V2_COMPATIBILITY</literal>,
+     <literal>STANDBY_MAX_DATA_DELAY</literal></term>
+    <listitem>
+     <para>
+      Only <literal>OFF</literal>, <literal>FALSE</literal> or
+      <literal>NONE</literal>, as there are no such features.
+     </para>
+    </listitem>
+   </varlistentry>
+  </variablelist>
+
+  <para>
+   Settings of <productname>Oracle</productname> that can't change a result have
+   no effect, and a notice says so.  These are the settings of the optimizer
+   (<literal>OPTIMIZER_MODE</literal>, <literal>CURSOR_SHARING</literal>), for
+   parallel execution (<literal>PARALLEL_DEGREE_POLICY</literal>), for memory
+   (<literal>SORT_AREA_SIZE</literal>), for tracing and statistics
+   (<literal>SQL_TRACE</literal>, <literal>EVENTS</literal>,
+   <literal>TIMED_STATISTICS</literal>), of the <acronym>PL/SQL</acronym>
+   compiler (<literal>PLSQL_OPTIMIZE_LEVEL</literal>), and the like, and all
+   names that start with an underscore.  <literal>DDL_LOCK_TIMEOUT</literal> is
+   one of them, too: commands wait for locks as long as <xref
+   linkend="guc-lock-timeout"/> says.  The same goes for <literal>ALTER SESSION
+   ENABLE</literal>, <literal>DISABLE</literal> and <literal>FORCE PARALLEL
+   DML</literal>, <literal>DDL</literal> and <literal>QUERY</literal>, and for
+   <literal>ENABLE</literal> and <literal>DISABLE RESUMABLE</literal>.
+  </para>
+
+  <para>
+   All other names are an error, for example those that would change results,
+   such as <literal>APPROX_FOR_COUNT_DISTINCT</literal> and
+   <literal>PLSQL_CCFLAGS</literal>.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-lob">
   <title>LOBs and <literal>DBMS_LOB</literal></title>
 

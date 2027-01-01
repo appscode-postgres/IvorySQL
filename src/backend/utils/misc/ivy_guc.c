@@ -86,6 +86,13 @@ static const struct config_enum_entry case_conversion_mode[] = {
 	{NULL, 0, false}
 };
 
+static const struct config_enum_entry session_constraints_options[] = {
+	{"default", ORA_CONSTRAINTS_DEFAULT, false},
+	{"immediate", ORA_CONSTRAINTS_IMMEDIATE, false},
+	{"deferred", ORA_CONSTRAINTS_DEFERRED, false},
+	{NULL, 0, false}
+};
+
 static const struct config_enum_entry schema_object_owner_options[] = {
 	{"schema_user", SCHEMA_OBJECT_OWNER_SCHEMA_USER, false},
 	{"creator", SCHEMA_OBJECT_OWNER_CREATOR, false},

@@ -248,6 +248,7 @@ static RoutineSchemaFrame *currentRoutineSchema = NULL;
 static uint64 packageOwnerChecks = 0;
 static uint64 currentSearchPathId = 0;
 static uint64 lastSearchPathId = 0;
+static bool keepSearchPathId = false;	/* see SetCurrentSchema() */
 
 
 /*
@@ -5445,6 +5446,29 @@ GetSearchPathId(void)
 }
 
 /*
+ * SetCurrentSchema - set search_path for ALTER SESSION SET CURRENT_SCHEMA.
+ *
+ * As in Oracle, this has no effect on the names in routines with owner's
+ * rights that are running, so the value gets the same number as the one before
+ * it.  An abort of the transaction brings back that number, too.
+ */
+void
+SetCurrentSchema(const char *searchPath)
+{
+	Assert(!keepSearchPathId);
+	keepSearchPathId = true;
+	PG_TRY();
+	{
+		SetConfigOption("search_path", searchPath, PGC_USERSET, PGC_S_SESSION);
+	}
+	PG_FINALLY();
+	{
+		keepSearchPathId = false;
+	}
+	PG_END_TRY();
+}
+
+/*
  * ReplaceSearchPathId - keep the routine schemas across a transaction end.
  *
  * COMMIT and ROLLBACK in a procedure can reset search_path to the value it had
@@ -5908,7 +5932,7 @@ number_search_path(void **extra)
 
 	if (id == NULL)
 		return false;
-	*id = ++lastSearchPathId;
+	*id = keepSearchPathId ? currentSearchPathId : ++lastSearchPathId;
 	*extra = id;
 	return true;
 }

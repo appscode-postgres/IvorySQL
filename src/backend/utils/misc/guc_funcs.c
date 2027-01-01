@@ -24,6 +24,7 @@
 #include "catalog/pg_authid.h"
 #include "catalog/pg_parameter_acl.h"
 #include "catalog/pg_type_d.h"
+#include "commands/ora_session.h"
 #include "funcapi.h"
 #include "guc_internal.h"
 #include "miscadmin.h"
@@ -147,6 +148,8 @@ ExecSetVariableStmt(VariableSetStmt *stmt, bool isTopLevel)
 							 item->defname);
 				}
 			}
+			else if (strcmp(stmt->name, "ALTER SESSION") == 0)
+				ExecAlterSession(stmt->args);
 			else if (strcmp(stmt->name, "TRANSACTION SNAPSHOT") == 0)
 			{
 				A_Const    *con = linitial_node(A_Const, stmt->args);

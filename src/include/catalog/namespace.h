@@ -234,6 +234,7 @@ extern void EnterRoutineSchema(RoutineSchemaFrame *frame, Oid namespaceId);
 extern void LeaveRoutineSchema(RoutineSchemaFrame *frame);
 extern int	routine_schema_hint(const char *name, ObjectType objtype);
 extern uint64 GetSearchPathId(void);
+extern void SetCurrentSchema(const char *searchPath);
 extern void ReplaceSearchPathId(uint64 oldId);
 extern void SetParallelRoutineSchema(Oid namespaceId);
 

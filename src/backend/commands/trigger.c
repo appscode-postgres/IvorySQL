@@ -32,6 +32,7 @@
 #include "catalog/pg_trigger.h"
 #include "catalog/pg_type.h"
 #include "commands/ora_trigger.h"
+#include "commands/ora_session.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
 #include "executor/instrument.h"
@@ -4398,6 +4399,10 @@ afterTriggerCheckState(AfterTriggerShared evtshared)
 		if (state->all_isset)
 			return state->all_isdeferred;
 	}
+
+	/* ALTER SESSION SET CONSTRAINTS */
+	if (ora_session_constraints != ORA_CONSTRAINTS_DEFAULT)
+		return ora_session_constraints == ORA_CONSTRAINTS_DEFERRED;
 
 	/*
 	 * Otherwise return the default state for the trigger.

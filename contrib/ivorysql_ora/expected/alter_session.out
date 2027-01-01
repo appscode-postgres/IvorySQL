@@ -1,0 +1,490 @@
+--
+-- ALTER SESSION SET with the settings of Oracle
+--
+-- time zones: an offset is east of Greenwich
+ALTER SESSION SET TIME_ZONE = '+02:00';
+SELECT sessiontimezone FROM dual;
+ sessiontimezone 
+-----------------
+ +02:00
+(1 row)
+
+SELECT '2020-01-01 12:00:00+00'::pg_catalog.timestamptz AS at_14;
+              at_14              
+---------------------------------
+ Wed Jan 01 14:00:00 2020 +02:00
+(1 row)
+
+ALTER SESSION SET TIME_ZONE = '-5:30';
+SELECT sessiontimezone FROM dual;
+ sessiontimezone 
+-----------------
+ -05:30
+(1 row)
+
+SELECT '2020-01-01 12:00:00+00'::pg_catalog.timestamptz AS at_6_30;
+             at_6_30             
+---------------------------------
+ Wed Jan 01 06:30:00 2020 -05:30
+(1 row)
+
+ALTER SESSION SET TIME_ZONE = 'Europe/Berlin';
+SELECT sessiontimezone FROM dual;
+ sessiontimezone 
+-----------------
+ Europe/Berlin
+(1 row)
+
+ALTER SESSION SET TIME_ZONE = DBTIMEZONE;
+SELECT sessiontimezone FROM dual;
+ sessiontimezone 
+-----------------
+ +00:00
+(1 row)
+
+ALTER SESSION SET TIME_ZONE = LOCAL;
+SELECT current_setting('timezone') = reset_val AS is_local FROM pg_settings WHERE name = 'TimeZone';
+ is_local 
+----------
+ t
+(1 row)
+
+-- errors leave it as it was
+ALTER SESSION SET TIME_ZONE = '+03:00';
+ALTER SESSION SET TIME_ZONE = 'foo5';
+ERROR:  time zone region "foo5" not found
+ALTER SESSION SET TIME_ZONE = '+15:00';
+ERROR:  time zone displacement "+15:00" is out of range
+DETAIL:  It must be between -12:00 and +14:00.
+ALTER SESSION SET TIME_ZONE = '-12:01';
+ERROR:  time zone displacement "-12:01" is out of range
+DETAIL:  It must be between -12:00 and +14:00.
+ALTER SESSION SET TIME_ZONE = '+02:60';
+ERROR:  invalid time zone displacement "+02:60"
+HINT:  Write it as '+hh:mm' or '-hh:mm'.
+ALTER SESSION SET TIME_ZONE = '2';
+ERROR:  invalid time zone displacement "2"
+HINT:  Write it as '+hh:mm' or '-hh:mm'.
+ALTER SESSION SET TIME_ZONE = '';
+ERROR:  time zone region "" not found
+ALTER SESSION SET TIME_ZONE = 'Mars/Base';
+ERROR:  time zone region "Mars/Base" not found
+SELECT sessiontimezone FROM dual;
+ sessiontimezone 
+-----------------
+ +03:00
+(1 row)
+
+-- what a client sends when it connects
+ALTER SESSION SET NLS_LANGUAGE= 'AMERICAN' NLS_TERRITORY= 'AMERICA' NLS_CURRENCY= '$'
+  NLS_ISO_CURRENCY= 'AMERICA' NLS_NUMERIC_CHARACTERS= '.,' NLS_CALENDAR= 'GREGORIAN'
+  NLS_DATE_FORMAT= 'DD-MON-RR' NLS_DATE_LANGUAGE= 'AMERICAN' TIME_ZONE= '+01:00'
+  NLS_DUAL_CURRENCY= '$' NLS_TIME_FORMAT= 'HH.MI.SSXFF AM'
+  NLS_TIMESTAMP_FORMAT= 'DD-MON-RR HH.MI.SSXFF AM' NLS_TIME_TZ_FORMAT= 'HH.MI.SSXFF AM TZR'
+  NLS_TIMESTAMP_TZ_FORMAT= 'DD-MON-RR HH.MI.SSXFF AM TZR';
+SELECT sessiontimezone FROM dual;
+ sessiontimezone 
+-----------------
+ +01:00
+(1 row)
+
+SELECT parameter, value FROM nls_session_parameters WHERE parameter NOT IN ('NLS_SORT', 'NLS_COMP') ORDER BY parameter;
+        parameter        |            value             
+-------------------------+------------------------------
+ NLS_CALENDAR            | GREGORIAN
+ NLS_CURRENCY            | $
+ NLS_DATE_FORMAT         | DD-MON-RR
+ NLS_DATE_LANGUAGE       | AMERICAN
+ NLS_DUAL_CURRENCY       | $
+ NLS_ISO_CURRENCY        | AMERICA
+ NLS_LANGUAGE            | AMERICAN
+ NLS_LENGTH_SEMANTICS    | BYTE
+ NLS_NCHAR_CONV_EXCP     | FALSE
+ NLS_NUMERIC_CHARACTERS  | .,
+ NLS_TERRITORY           | AMERICA
+ NLS_TIME_FORMAT         | HH.MI.SSXFF AM
+ NLS_TIMESTAMP_FORMAT    | DD-MON-RR HH.MI.SSXFF AM
+ NLS_TIMESTAMP_TZ_FORMAT | DD-MON-RR HH.MI.SSXFF AM TZR
+ NLS_TIME_TZ_FORMAT      | HH.MI.SSXFF AM TZR
+(15 rows)
+
+-- settings in the same command win over those of the territory, in any order
+ALTER SESSION SET NLS_DATE_FORMAT = 'DD.MM.YYYY' NLS_TERRITORY = CHINA;
+SELECT parameter, value FROM nls_session_parameters
+  WHERE parameter IN ('NLS_TERRITORY', 'NLS_ISO_CURRENCY', 'NLS_DATE_FORMAT', 'NLS_TIMESTAMP_FORMAT') ORDER BY parameter;
+      parameter       |          value           
+----------------------+--------------------------
+ NLS_DATE_FORMAT      | DD.MM.YYYY
+ NLS_ISO_CURRENCY     | CHINA
+ NLS_TERRITORY        | CHINA
+ NLS_TIMESTAMP_FORMAT | DD-MON-RR HH.MI.SSXFF AM
+(4 rows)
+
+SELECT to_char(to_date('31.12.2020')) AS d FROM dual;
+     d      
+------------
+ 31.12.2020
+(1 row)
+
+-- all or nothing
+ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY' TIME_ZONE = '+07:00' NLS_LANGUAGE = GERMAN;
+ERROR:  value "german" of NLS_LANGUAGE is not supported
+DETAIL:  The only supported value is "AMERICAN".
+SELECT value, sessiontimezone FROM nls_session_parameters WHERE parameter = 'NLS_DATE_FORMAT';
+   value    | sessiontimezone 
+------------+-----------------
+ DD.MM.YYYY | +01:00
+(1 row)
+
+-- what has no effect here is an error
+ALTER SESSION SET NLS_TERRITORY = GERMANY;
+ERROR:  NLS_TERRITORY "germany" is not supported
+HINT:  Use AMERICA or CHINA, and set the formats that you need, such as NLS_DATE_FORMAT.
+ALTER SESSION SET NLS_NUMERIC_CHARACTERS = ',.';
+ERROR:  value ",." of NLS_NUMERIC_CHARACTERS is not supported
+DETAIL:  The only supported value is ".,".
+ALTER SESSION SET NLS_SORT = BINARY_CI;
+ERROR:  value "binary_ci" of NLS_SORT is not supported
+DETAIL:  The only supported value is "BINARY".
+ALTER SESSION SET NLS_COMP = LINGUISTIC;
+ERROR:  value "linguistic" of NLS_COMP is not supported
+DETAIL:  The only supported value is "BINARY".
+ALTER SESSION SET NLS_DATE_LANGUAGE = FRENCH;
+ERROR:  value "french" of NLS_DATE_LANGUAGE is not supported
+DETAIL:  The only supported value is "AMERICAN".
+ALTER SESSION SET NLS_LANGUAGE = 'ENGLISH';
+-- clients send this when they connect: accepted, with a warning if the database
+-- has another order, and the view shows what really applies
+SET client_min_messages = error;
+SELECT value AS nls_sort FROM nls_session_parameters WHERE parameter = 'NLS_SORT' \gset
+ALTER SESSION SET NLS_SORT = BINARY NLS_COMP = 'BINARY';
+SELECT value = :'nls_sort' AS unchanged FROM nls_session_parameters WHERE parameter = 'NLS_SORT';
+ unchanged 
+-----------
+ t
+(1 row)
+
+RESET client_min_messages;
+SELECT current_database() AS olddb \gset
+CREATE DATABASE regress_as_binary TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8';
+\c regress_as_binary
+ALTER SESSION SET NLS_SORT = BINARY;
+\c :olddb
+DROP DATABASE regress_as_binary;
+-- parameters of the server
+ALTER SESSION SET work_mem = '8MB' TIME_ZONE = '+04:00';
+SHOW work_mem;
+ work_mem 
+----------
+ 8MB
+(1 row)
+
+ALTER SESSION SET work_mem = DEFAULT;
+ALTER SESSION SET no_such_setting = 1;
+ERROR:  unrecognized configuration parameter "no_such_setting"
+RESET ALL;
+-- CURRENT_SCHEMA changes where names are looked up, but no rights
+CREATE USER regress_as_own;
+CREATE USER regress_as_joe;
+CREATE SCHEMA IF NOT EXISTS regress_as_own AUTHORIZATION regress_as_own;
+NOTICE:  schema "regress_as_own" already exists, skipping
+CREATE SCHEMA IF NOT EXISTS regress_as_joe AUTHORIZATION regress_as_joe;
+NOTICE:  schema "regress_as_joe" already exists, skipping
+CREATE SCHEMA regress_as_secret;
+GRANT USAGE ON SCHEMA regress_as_joe, regress_as_own TO public;
+CREATE TABLE regress_as_own.t AS SELECT 'own' AS x FROM dual;
+CREATE TABLE regress_as_joe.t AS SELECT 'joe' AS x FROM dual;
+ALTER TABLE regress_as_own.t OWNER TO regress_as_own;
+GRANT SELECT ON regress_as_joe.t TO public;
+SET ROLE regress_as_own;
+CREATE PROCEDURE regress_as_own.p(s varchar2, undo boolean DEFAULT false) IS
+  v varchar2(10);
+BEGIN
+  SELECT x INTO v FROM t;
+  RAISE NOTICE 'before: %', v;
+  EXECUTE IMMEDIATE 'ALTER SESSION SET CURRENT_SCHEMA = ' || s;
+  EXECUTE IMMEDIATE 'SELECT x FROM t' INTO v;
+  RAISE NOTICE 'after: %', v;
+  IF undo THEN ROLLBACK; ELSE COMMIT; END IF;
+  EXECUTE IMMEDIATE 'SELECT x FROM t' INTO v;
+  RAISE NOTICE 'after the transaction: %', v;
+  BEGIN
+    EXECUTE IMMEDIATE 'ALTER SESSION SET CURRENT_SCHEMA = regress_as_own';
+    RAISE EXCEPTION 'x';
+  EXCEPTION WHEN OTHERS THEN NULL;
+  END;
+  EXECUTE IMMEDIATE 'SELECT x FROM t' INTO v;
+  RAISE NOTICE 'after the subtransaction: %', v;
+END;
+/
+GRANT EXECUTE ON PROCEDURE regress_as_own.p TO public;
+SET ROLE regress_as_joe;
+ALTER SESSION SET CURRENT_SCHEMA = regress_as_own;
+SHOW search_path;
+      search_path       
+------------------------
+ regress_as_own, public
+(1 row)
+
+SELECT * FROM t;
+ERROR:  permission denied for table t
+ALTER SESSION SET CURRENT_SCHEMA = regress_as_joe TIME_ZONE = '+01:00';
+SELECT * FROM t;
+  x  
+-----
+ joe
+(1 row)
+
+ALTER SESSION SET CURRENT_SCHEMA = regress_as_secret;
+ERROR:  permission denied for schema regress_as_secret
+ALTER SESSION SET CURRENT_SCHEMA = no_such_schema;
+ERROR:  schema "no_such_schema" does not exist
+ALTER SESSION SET CURRENT_SCHEMA = pg_temp;
+ERROR:  schema "pg_temp" does not exist
+SHOW search_path;
+      search_path       
+------------------------
+ regress_as_joe, public
+(1 row)
+
+-- a routine with its owner's rights still finds the owner's table
+CALL regress_as_own.p('regress_as_joe');
+NOTICE:  before: own
+NOTICE:  after: own
+NOTICE:  after the transaction: own
+NOTICE:  after the subtransaction: own
+SHOW search_path;
+      search_path       
+------------------------
+ regress_as_joe, public
+(1 row)
+
+SELECT * FROM t;
+  x  
+-----
+ joe
+(1 row)
+
+RESET search_path;
+CALL regress_as_own.p('regress_as_joe', true);
+NOTICE:  before: own
+NOTICE:  after: own
+NOTICE:  after the transaction: own
+NOTICE:  after the subtransaction: own
+SHOW search_path;
+   search_path   
+-----------------
+ "$user", public
+(1 row)
+
+RESET ROLE;
+RESET ALL;
+DROP PROCEDURE regress_as_own.p;
+DROP TABLE regress_as_own.t;
+DROP TABLE regress_as_joe.t;
+DROP SCHEMA regress_as_secret;
+DROP USER regress_as_own CASCADE;
+DROP USER regress_as_joe CASCADE;
+-- settings that can't change a result have no effect
+ALTER SESSION SET OPTIMIZER_MODE = ALL_ROWS;
+NOTICE:  ALTER SESSION has no effect here for OPTIMIZER_MODE
+ALTER SESSION SET optimizer_index_cost_adj = 20 "_b_tree_bitmap_plans" = FALSE SQL_TRACE = TRUE TIME_ZONE = '+05:00'
+  TRACEFILE_IDENTIFIER = 'batch' PLSQL_WARNINGS = 'ENABLE:SEVERE', 'DISABLE:PERFORMANCE';
+NOTICE:  ALTER SESSION has no effect here for OPTIMIZER_INDEX_COST_ADJ, _B_TREE_BITMAP_PLANS, SQL_TRACE, TRACEFILE_IDENTIFIER, PLSQL_WARNINGS
+SELECT sessiontimezone FROM dual;
+ sessiontimezone 
+-----------------
+ +05:00
+(1 row)
+
+ALTER SESSION SET EVENTS '10046 trace name context forever, level 12';
+NOTICE:  ALTER SESSION has no effect here for EVENTS
+ALTER SESSION SET EVENTS = 'immediate trace name systemstate level 10';
+NOTICE:  ALTER SESSION has no effect here for EVENTS
+ALTER SESSION SET STATISTICS_LEVEL = ALL EVENTS '10053 trace name context off' DDL_LOCK_TIMEOUT = 30;
+NOTICE:  ALTER SESSION has no effect here for STATISTICS_LEVEL, EVENTS, DDL_LOCK_TIMEOUT
+ALTER SESSION SET SOMETHING '10046 trace name context forever';
+ERROR:  syntax error at or near "'10046 trace name context forever'"
+LINE 1: ALTER SESSION SET SOMETHING '10046 trace name context foreve...
+                                    ^
+ALTER SESSION SET OPTIMIZER_MODE = '';
+ERROR:  ALTER SESSION SET OPTIMIZER_MODE needs a value
+ALTER SESSION SET OPTIMIZER_MODE = ' ';
+ERROR:  ALTER SESSION SET OPTIMIZER_MODE needs a value
+ALTER SESSION SET CURSOR_SHARING;
+ERROR:  syntax error at or near ";"
+LINE 1: ALTER SESSION SET CURSOR_SHARING;
+                                        ^
+ALTER SESSION ENABLE PARALLEL DML;
+NOTICE:  ALTER SESSION has no effect here for ENABLE PARALLEL DML
+ALTER SESSION DISABLE PARALLEL QUERY;
+NOTICE:  ALTER SESSION has no effect here for DISABLE PARALLEL QUERY
+ALTER SESSION FORCE PARALLEL DDL PARALLEL 4;
+NOTICE:  ALTER SESSION has no effect here for FORCE PARALLEL DDL
+ALTER SESSION ENABLE PARALLEL LIFE;
+ERROR:  syntax error at or near ";"
+LINE 1: ALTER SESSION ENABLE PARALLEL LIFE;
+                                          ^
+ALTER SESSION ENABLE RESUMABLE;
+NOTICE:  ALTER SESSION has no effect here for ENABLE RESUMABLE
+ALTER SESSION ENABLE RESUMABLE TIMEOUT 3600 NAME 'load';
+NOTICE:  ALTER SESSION has no effect here for ENABLE RESUMABLE
+ALTER SESSION DISABLE RESUMABLE;
+NOTICE:  ALTER SESSION has no effect here for DISABLE RESUMABLE
+ALTER SESSION FORCE RESUMABLE;
+ERROR:  FORCE cannot be used with RESUMABLE
+LINE 1: ALTER SESSION FORCE RESUMABLE;
+                      ^
+ALTER SESSION ENABLE SOMETHING;
+ERROR:  syntax error at or near ";"
+LINE 1: ALTER SESSION ENABLE SOMETHING;
+                                      ^
+-- the server has settings with similar names
+ALTER SESSION SET parallel_setup_cost = 10;
+SHOW parallel_setup_cost;
+ parallel_setup_cost 
+---------------------
+ 10
+(1 row)
+
+-- others that could change a result
+ALTER SESSION SET RECYCLEBIN = OFF GLOBAL_NAMES = FALSE ERROR_ON_OVERLAP_TIME = FALSE;
+ALTER SESSION SET RECYCLEBIN = ON;
+ERROR:  value "on" of RECYCLEBIN is not supported
+DETAIL:  The only supported value is "OFF".
+ALTER SESSION SET APPROX_FOR_COUNT_DISTINCT = TRUE;
+ERROR:  unrecognized configuration parameter "approx_for_count_distinct"
+ALTER SESSION SET PLSQL_CCFLAGS = 'debug:TRUE';
+ERROR:  unrecognized configuration parameter "plsql_ccflags"
+RESET ALL;
+-- ISOLATION_LEVEL
+ALTER SESSION SET ISOLATION_LEVEL = SERIALIZABLE;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ repeatable read
+(1 row)
+
+ALTER SESSION SET ISOLATION_LEVEL = READ COMMITTED;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ read committed
+(1 row)
+
+ALTER SESSION SET SQL_TRACE = FALSE ISOLATION_LEVEL = READ COMMITTED TIME_ZONE = '+01:00';
+NOTICE:  ALTER SESSION has no effect here for SQL_TRACE
+SELECT current_setting('default_transaction_isolation') AS level, sessiontimezone FROM dual;
+     level      | sessiontimezone 
+----------------+-----------------
+ read committed | +01:00
+(1 row)
+
+BEGIN;
+ALTER SESSION SET ISOLATION_LEVEL = SERIALIZABLE;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ repeatable read
+(1 row)
+
+COMMIT;
+BEGIN;
+SELECT 1 AS one FROM dual;
+ one 
+-----
+   1
+(1 row)
+
+ALTER SESSION SET ISOLATION_LEVEL = READ COMMITTED;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ repeatable read
+(1 row)
+
+COMMIT;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ read committed
+(1 row)
+
+ALTER SESSION SET ISOLATION_LEVEL = 'READ COMMITTED';
+ALTER SESSION SET ISOLATION_LEVEL = READ;
+ERROR:  invalid value "read" of ISOLATION_LEVEL
+HINT:  Use SERIALIZABLE or READ COMMITTED.
+ALTER SESSION SET ISOLATION_LEVEL = CHAOS;
+ERROR:  invalid value "chaos" of ISOLATION_LEVEL
+HINT:  Use SERIALIZABLE or READ COMMITTED.
+ALTER SESSION SET ISOLATION_LEVEL = READ UNCOMMITTED;
+ERROR:  syntax error at or near ";"
+LINE 1: ALTER SESSION SET ISOLATION_LEVEL = READ UNCOMMITTED;
+                                                            ^
+ALTER SESSION SET SQL_TRACE = READ COMMITTED;
+ERROR:  setting "committed" has no value
+LINE 1: ALTER SESSION SET SQL_TRACE = READ COMMITTED;
+                                           ^
+RESET ALL;
+-- CONSTRAINTS
+CREATE TABLE regress_as_p (id int PRIMARY KEY);
+CREATE TABLE regress_as_c (id int REFERENCES regress_as_p DEFERRABLE INITIALLY IMMEDIATE,
+  n int CONSTRAINT regress_as_u UNIQUE DEFERRABLE INITIALLY DEFERRED);
+INSERT INTO regress_as_c VALUES (1, 1);
+ERROR:  insert or update on table "regress_as_c" violates foreign key constraint "regress_as_c_id_fkey"
+DETAIL:  Key (id)=(1) is not present in table "regress_as_p".
+ALTER SESSION SET CONSTRAINTS = DEFERRED;
+BEGIN;
+INSERT INTO regress_as_c VALUES (1, 1);
+INSERT INTO regress_as_p VALUES (1);
+COMMIT;
+BEGIN;
+INSERT INTO regress_as_c VALUES (2, 2);
+COMMIT;
+ERROR:  insert or update on table "regress_as_c" violates foreign key constraint "regress_as_c_id_fkey"
+DETAIL:  Key (id)=(2) is not present in table "regress_as_p".
+ALTER SESSION SET CONSTRAINT = IMMEDIATE;
+BEGIN;
+INSERT INTO regress_as_c VALUES (1, 1);
+ERROR:  duplicate key value violates unique constraint "regress_as_u"
+DETAIL:  Key (n)=(1) already exists.
+ROLLBACK;
+ALTER SESSION SET CONSTRAINTS = DEFAULT;
+BEGIN;
+INSERT INTO regress_as_c VALUES (1, 1);
+SELECT 'not checked yet' AS n FROM dual;
+        n        
+-----------------
+ not checked yet
+(1 row)
+
+-- this checks what is pending
+ALTER SESSION SET CONSTRAINTS = IMMEDIATE;
+ERROR:  duplicate key value violates unique constraint "regress_as_u"
+DETAIL:  Key (n)=(1) already exists.
+ROLLBACK;
+SHOW ivorysql.session_constraints;
+ ivorysql.session_constraints 
+------------------------------
+ default
+(1 row)
+
+-- SET CONSTRAINTS in a transaction wins
+ALTER SESSION SET CONSTRAINTS = IMMEDIATE;
+BEGIN;
+SET CONSTRAINTS ALL DEFERRED;
+INSERT INTO regress_as_c VALUES (3, 3);
+SELECT 'not checked yet' AS n FROM dual;
+        n        
+-----------------
+ not checked yet
+(1 row)
+
+ROLLBACK;
+ALTER SESSION SET CONSTRAINTS = SOMETIMES;
+ERROR:  invalid value "sometimes" of CONSTRAINTS
+HINT:  Use IMMEDIATE, DEFERRED or DEFAULT.
+ALTER SESSION SET CONSTRAINT = DEFAULT;
+DROP TABLE regress_as_c;
+DROP TABLE regress_as_p;
+RESET ALL;
