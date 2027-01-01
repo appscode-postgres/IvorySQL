@@ -657,9 +657,13 @@ ora_outermost_pl_block		: ora_decl_sect K_BEGIN proc_sect exception_sect K_END o
 				!plisql_compile_packageitem->finish_compile_special)
 				yyerror(&yylloc, NULL, yyscanner,  "syntax error for package specificaion have a body");
 
-			/* Only consider package body level here */
+			/*
+			 * Only consider package body level here.  The level of nesting is
+			 * also 0 when a polymorphic function of the package is compiled
+			 * for the types of a call.
+			 */
 			if (plisql_compile_packageitem != NULL &&
-				cur_compile_func_level == 0)
+				plisql_curr_compile == &plisql_compile_packageitem->source)
 			{
 				plisql_check_package_refcursor_var(-1);
 				plisql_compile_packageitem->last_globaldno =
