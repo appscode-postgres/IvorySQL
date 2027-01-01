@@ -57,6 +57,32 @@ null, size 12: indicator -1, bytes changed outside: 0
 :x - 1, size 8: indicator 0, value -101, bytes changed outside: 0
 :x - 1, size 12: indicator 0, value -101, bytes changed outside: 0
 :x - 1, size 12: indicator 0, value -101, bytes changed outside: 0
+-- true is 1 and false is 0
+true, size 1: indicator 0, value 1, bytes changed outside: 0
+false, size 1: indicator 0, value 0, bytes changed outside: 0
+not :x, size 1: indicator 0, value 1, bytes changed outside: 0
+not :x, size 1: indicator 0, value 0, bytes changed outside: 0
+null, size 1: indicator -1, bytes changed outside: 0
+true, size 2: indicator 0, value 1, bytes changed outside: 0
+false, size 2: indicator 0, value 0, bytes changed outside: 0
+not :x, size 2: indicator 0, value 1, bytes changed outside: 0
+not :x, size 2: indicator 0, value 0, bytes changed outside: 0
+null, size 2: indicator -1, bytes changed outside: 0
+true, size 4: indicator 0, value 1, bytes changed outside: 0
+false, size 4: indicator 0, value 0, bytes changed outside: 0
+not :x, size 4: indicator 0, value 1, bytes changed outside: 0
+not :x, size 4: indicator 0, value 0, bytes changed outside: 0
+null, size 4: indicator -1, bytes changed outside: 0
+true, size 8: indicator 0, value 1, bytes changed outside: 0
+false, size 8: indicator 0, value 0, bytes changed outside: 0
+not :x, size 8: indicator 0, value 1, bytes changed outside: 0
+not :x, size 8: indicator 0, value 0, bytes changed outside: 0
+null, size 8: indicator -1, bytes changed outside: 0
+true, size 12: indicator 0, value 1, bytes changed outside: 0
+false, size 12: indicator 0, value 0, bytes changed outside: 0
+not :x, size 12: indicator 0, value 1, bytes changed outside: 0
+not :x, size 12: indicator 0, value 0, bytes changed outside: 0
+null, size 12: indicator -1, bytes changed outside: 0
 -- OUT parameters of a statement
 size 4: indicator 2, value "abcd", bytes changed outside: 0
 size 8: indicator 0, value "abcdef  ", bytes changed outside: 0
