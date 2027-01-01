@@ -1096,6 +1096,7 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 		for (i = 0; i < func->fn_nargs; i++)
 		{
 			int			n = func->fn_argvarnos[i];
+			Oid			typid = InvalidOid;
 
 			switch (estate.datums[n]->dtype)
 			{
@@ -1105,15 +1106,15 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 
 						fcinfo->args[i].value = var->value;
 						fcinfo->args[i].isnull = var->isnull;
+						typid = var->datatype->typoid;
 					}
 					break;
 				case PLISQL_DTYPE_REC:
 					{
-						Oid			typeid;
 						int32		typmod;
 
 						exec_eval_datum(&estate, estate.datums[n],
-										&typeid, &typmod,
+										&typid, &typmod,
 										&fcinfo->args[i].value,
 										&fcinfo->args[i].isnull);
 					}
@@ -1132,6 +1133,21 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 
 				default:
 					elog(ERROR, "unrecognized dtype: %d", func->datums[i]->dtype);
+			}
+
+			/*
+			 * The handler copies the values to where they are needed.  But
+			 * the memory of an autonomous transaction doesn't last that long.
+			 */
+			if (func->fn_is_autonomous && OidIsValid(typid) &&
+				!fcinfo->args[i].isnull)
+			{
+				int16		typlen;
+				bool		typbyval;
+
+				get_typlenbyval(typid, &typlen, &typbyval);
+				fcinfo->args[i].value = SPI_datumTransfer(fcinfo->args[i].value,
+														  typbyval, typlen);
 			}
 		}
 	}

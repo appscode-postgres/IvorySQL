@@ -838,7 +838,16 @@ PreCommit_Portals(bool isPrepare)
 						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 						 errmsg("cannot PREPARE a transaction that has created a cursor WITH HOLD")));
 
-			HoldPortal(portal);
+			/* HoldSubXactPortals() can have read its rows already */
+			if (portal->holdStore == NULL)
+				HoldPortal(portal);
+			else
+			{
+				portal->resowner = NULL;
+				portal->createSubid = InvalidSubTransactionId;
+				portal->activeSubid = InvalidSubTransactionId;
+				portal->createLevel = 0;
+			}
 
 			/* Report we changed state */
 			result = true;

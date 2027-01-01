@@ -247,6 +247,19 @@ SELECT * FROM TABLE(pipe_n()) WHERE ROWNUM <= 1;
 SELECT rows() FROM dual;
 SELECT * FROM TABLE(pipe_n());
 SELECT rows() FROM dual;
+-- A cursor of a package stays open after ROLLBACK TO, and after COMMIT
+CREATE PACKAGE pcur IS CURSOR c IS SELECT g FROM generate_series(1, 5) g; END;
+/
+DECLARE v int;
+BEGIN SAVEPOINT s; OPEN pcur.c; FETCH pcur.c INTO v; ROLLBACK TO s; FETCH pcur.c INTO v; RAISE NOTICE '%', v; END;
+/
+DECLARE v int;
+BEGIN FETCH pcur.c INTO v; RAISE NOTICE '%', v; COMMIT; FETCH pcur.c INTO v; RAISE NOTICE '%', v; CLOSE pcur.c; END;
+/
+DECLARE v int;
+BEGIN SAVEPOINT s; OPEN pcur.c; ROLLBACK TO s; COMMIT; FETCH pcur.c INTO v; RAISE NOTICE '%', v; CLOSE pcur.c; END;
+/
+DROP PACKAGE pcur;
 SET client_min_messages = warning;
 DROP SCHEMA svp, o CASCADE;
 RESET client_min_messages;
