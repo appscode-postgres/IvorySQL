@@ -123,8 +123,8 @@ LINE 1: SELECT f_date(x) FROM t;
 DETAIL:  No function of that name accepts the given argument types.
 HINT:  You might need to add explicit type casts.
 SELECT f_date(v || 'x') FROM t;
-ERROR:  invalid value "x" for "DD"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "x" is invalid for "DD".
 CREATE DOMAIN posint AS INT CHECK (VALUE > 0);
 CREATE FUNCTION f_dom(n posint) RETURN INT IS BEGIN RETURN n; END;
 /

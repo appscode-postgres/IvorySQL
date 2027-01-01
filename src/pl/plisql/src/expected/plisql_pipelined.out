@@ -227,7 +227,7 @@ HINT:  missing expression at or near ")"
 CREATE FUNCTION pl_e11 RETURN pl_num PIPELINED IS BEGIN PIPE ROW('x'); END;
 /
 SELECT * FROM TABLE(pl_e11());
-ERROR:  invalid input syntax for type numeric: "x"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type numeric: "x"
 CONTEXT:  PL/iSQL function pl_e11() line 1 at PIPE ROW
 SELECT pl_f(2) FROM dual;
 ERROR:  pipelined function "pl_f" can only be called in the FROM clause of a query

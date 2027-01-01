@@ -403,7 +403,7 @@ NOTICE:  01AB
 NOTICE:  2
 NOTICE:  2
 NOTICE:  AB
-NOTICE:  -1465 ORA-01465: invalid hex number
+NOTICE:  -6502 ORA-06502: PL/SQL: numeric or value error: invalid hex number
 NOTICE:  -1465 ORA-01465: invalid hex number
 DROP FUNCTION rx_raw;
 DROP FUNCTION rx_char;

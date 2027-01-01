@@ -34,6 +34,12 @@ SELECT DECODE(c, 'ab', 'y', 'n') a, DECODE(v, 'ab ', 'y', 'n') b, DECODE(id, '1'
   FROM decode_tab WHERE id = 1;
 SELECT DECODE(id, DATE '2024-01-01', 'y', 'n') FROM decode_tab;
 
+-- the first search value determines the type, and strings are not padded
+SELECT DECODE(1, '01', 'y', 'n') a, DECODE(1, '1', 'y', 'n') b, DECODE('01', 1, 'y', 'n') c,
+  DECODE(CAST('ab' AS char(5)), 'ab', 'y', 'n') d, DECODE(CAST('ab' AS char(5)), 'ab   ', 'y', 'n') e,
+  DECODE(DATE '2024-01-01', '2024-01-01', 'y', 'n') f, DECODE(0.5, NULL, 1, 0.50, 2) g,
+  DECODE(HEXTORAW('ab'), 'AB', 'y', 'n') h FROM DUAL;
+
 -- aggregates and window functions
 SELECT DECODE(COUNT(*), 0, 'none', 2, 'two', 'x') a, DECODE(MAX(id), 1, 'one') b FROM decode_tab;
 SELECT id, DECODE(ROW_NUMBER() OVER (ORDER BY id), 1, 'first', 'other') p FROM decode_tab ORDER BY id;
@@ -84,6 +90,27 @@ CREATE VIEW decode_view AS
 \d+ decode_view
 SELECT * FROM decode_view ORDER BY a;
 EXPLAIN (VERBOSE, COSTS OFF) SELECT DECODE(id, 1, 'a', NULL, 'b', 'c') FROM decode_tab WHERE DECODE(1, 1, 2, 3) = 2;
+
+-- indexes on expressions need no parentheses
+CREATE INDEX decode_i1 ON decode_tab (DECODE(id, 1, 'one', 'more'));
+CREATE INDEX decode_i2 ON decode_tab (NVL(id, 1) DESC);
+CREATE INDEX decode_i3 ON decode_tab (NVL2(id, 1, 2), NULLIF(id, 1) ASC, COALESCE(id, 2) DESC NULLS LAST);
+CREATE INDEX decode_i4 ON decode_tab (id + 1, id * 2 + id DESC, (id - 1), 0);
+CREATE INDEX decode_i5 ON decode_tab (UPPER(v) || 'x', v COLLATE "C" DESC);
+CREATE INDEX decode_i6 ON decode_tab (v COLLATE "C" text_ops, (c));
+CREATE INDEX decode_i7 ON decode_tab (CASE WHEN id = 1 THEN 1 END, -id);
+SELECT indexdef FROM pg_indexes WHERE indexname LIKE 'decode_i%' ORDER BY indexname;
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT * FROM decode_tab WHERE NVL(id, 1) = 1;
+EXPLAIN (COSTS OFF) SELECT * FROM decode_tab WHERE DECODE(id, 1, 'one', 'more') = 'one';
+-- an index that is made again from its definition has the same constants
+SELECT indexdef AS def FROM pg_indexes WHERE indexname = 'decode_i1' \gset
+DROP INDEX decode_i1;
+:def;
+EXPLAIN (COSTS OFF) SELECT * FROM decode_tab WHERE DECODE(id, 1, 'one', 'more') = 'one';
+RESET enable_seqscan;
+CREATE INDEX decode_i8 ON decode_tab (SUM(id));
+CREATE INDEX decode_i8 ON decode_tab ((SELECT 1 FROM DUAL));
 
 -- errors
 SELECT DECODE(generate_series(1, 2), 1, 'a', 'b') FROM DUAL;

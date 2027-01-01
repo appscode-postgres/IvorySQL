@@ -232,6 +232,7 @@ extern int	err_generic_string(int field, const char *str);
 extern int	err_ora_exception_id(uint64 exception_id);
 
 extern int	geterrcode(void);
+extern const char *geterrmessage(void);
 extern int	geterrposition(void);
 extern int	getinternalerrposition(void);
 

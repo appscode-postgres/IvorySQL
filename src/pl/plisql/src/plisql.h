@@ -858,6 +858,7 @@ typedef struct PLiSQL_stmt
 typedef struct PLiSQL_condition
 {
 	int			sqlerrstate;	/* SQLSTATE code, or PLISQL_OTHERS */
+	int			errnum;			/* Oracle error number, or 0 */
 	uint64		exception_id;	/* user-defined exception that must match too,
 								 * or 0 */
 	char	   *condname;		/* condition name (for debugging) */
@@ -1789,6 +1790,7 @@ typedef struct PLiSQL_execstate
 	PLiSQL_stmt *err_stmt;		/* current stmt */
 	PLiSQL_variable *err_var;	/* current variable, if in a DECLARE section */
 	const char *err_text;		/* additional state info */
+	bool		in_cast;		/* converting a value to another type? */
 
 	void	   *plugin_info;	/* reserved for use by optional plugin */
 }			PLiSQL_execstate;

@@ -2559,6 +2559,33 @@ transformDecodeExpr(ParseState *pstate, CaseExpr *c)
 					 parser_errposition(pstate, exprLocation(search))));
 	}
 
+	/*
+	 * If the first search value is a string, Oracle compares strings, without
+	 * blank padding.  So 1 and '01' differ, and CHAR keeps its blanks.  Oracle
+	 * doesn't have bytea, which is compared as elsewhere.
+	 */
+	if (OidIsValid(ptype) &&
+		TypeCategory(getBaseType(ptype)) == TYPCATEGORY_STRING &&
+		exprType(arg) == BYTEAOID)
+		ptype = InvalidOid;
+	else if (OidIsValid(ptype) &&
+			 TypeCategory(getBaseType(ptype)) == TYPCATEGORY_STRING)
+	{
+		/* the type that "::varchar2" has, so that it is the same after a dump */
+		ptype = nls_length_semantics == NLS_LENGTH_CHAR ?
+			ORAVARCHARCHAROID : ORAVARCHARBYTEOID;
+		arg = coerce_to_common_type(pstate, arg, ptype, "DECODE");
+		foreach(l, searches)
+		{
+			Node	   *search = (Node *) lfirst(l);
+
+			if (!IsA(search, Const) || exprType(search) != UNKNOWNOID ||
+				!((Const *) search)->constisnull)
+				lfirst(l) = coerce_to_common_type(pstate, search, ptype,
+												  "DECODE");
+		}
+	}
+
 	if (exprType(arg) == UNKNOWNOID && IsA(arg, Const))
 	{
 		/*

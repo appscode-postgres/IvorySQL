@@ -102,7 +102,7 @@ SELECT UPPER(c) = 'AB' AS upper, LOWER(c) = v AS lower, INITCAP(b) = 'Ab' AS ini
        DECODE(c, 'ab', 1, 0) AS decode, RTRIM(c) = 'ab' AS rtrim FROM cb;
  upper | lower | initcap | case_ | decode | rtrim 
 -------+-------+---------+-------+--------+-------
- t     | t     | t       |     1 | 1      | t
+ t     | t     | t       |     1 | 0      | t
 (1 row)
 
 -- overload resolution of these functions

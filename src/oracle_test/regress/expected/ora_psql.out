@@ -1376,7 +1376,7 @@ print x
  3.14
 
 exec :x := 'abc'
-ERROR:  invalid input syntax for type numeric: "abc"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type numeric: "abc"
 LINE 1: :x := 'abc'
               ^
 QUERY:  :x := 'abc'

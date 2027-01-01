@@ -264,7 +264,7 @@ ERROR:  WITH clause function "dup" is defined more than once with the same argum
 WITH FUNCTION bad_ret(n NUMBER) RETURN NUMBER IS
 BEGIN RETURN 'hello'; END;
 SELECT bad_ret(1) FROM dual;
-ERROR:  invalid input syntax for type numeric: "hello"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type numeric: "hello"
 -- E03: Wrong argument type at call site — expect error
 WITH FUNCTION only_nums(n NUMBER) RETURN NUMBER IS
 BEGIN RETURN n; END;

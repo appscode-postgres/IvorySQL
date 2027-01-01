@@ -78,11 +78,11 @@ SELECT add_months(date '2026-01-31', 1.9), add_months(date '2026-01-31', -1.9), 
 
 -- to_number must not lose digits at a separator, or the sign
 SELECT to_number('12345', '9,999') FROM dual;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('1234', '9,999') FROM dual;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('1234', '9G999') FROM dual;
-ERROR:  invalid number format model
+ERROR:  ORA-01722: invalid number
 SELECT to_number('1,234', '9,999'), to_number('123', '9,999'), to_number('-123', '9,999'), to_number('-1,234', '9,999'),
   to_number('234,567', '9,999,999'), to_number('-1,234.5', '9,999,999.99') FROM dual;
  to_number | to_number | to_number | to_number | to_number | to_number 
@@ -98,9 +98,9 @@ SELECT to_number('-123', '9G999'), to_number('123', '9G999'), to_number('1,234.5
 
 -- this crashed
 SELECT to_number('12.5', '99') FROM dual;
-ERROR:  invalid number
+ERROR:  ORA-01722: invalid number
 SELECT to_number('.5', '99') FROM dual;
-ERROR:  invalid number
+ERROR:  ORA-01722: invalid number
 SELECT to_number('-34', '99999'), to_number('+34', '99999'), to_number('-.5', '9.9'), to_number('-0.5', '9.9'), to_number('-1,234', '0,000,000'),
   to_number('-1,234', '9,999,999'), to_number('-12,345,678.25', '999,999,999.99') FROM dual;
  to_number | to_number | to_number | to_number | to_number | to_number |  to_number   

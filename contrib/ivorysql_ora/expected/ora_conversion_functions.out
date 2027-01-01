@@ -1,0 +1,288 @@
+--
+-- Conversion functions and their errors, NVARCHAR2 and NCHAR, and functions
+-- that were added for Oracle's applications
+--
+\pset null NULL
+select to_char(12,'$9,999.99') a, to_char(-1234.5,'$9,999.99') b, to_char(1234.5,'fm$9,999.00') c, to_char(99999,'$9,999') d, to_char(0,'$0.00') e, to_char(-5,'$999PR') f, to_char(-5,'$999MI') g, to_char(5,'S$999') h from dual;
+     a      |     b      |     c     |    d    |   e    |   f    |   g   |   h   
+------------+------------+-----------+---------+--------+--------+-------+-------
+     $12.00 | -$1,234.50 | $1,234.50 | ####### |  $0.00 |   <$5> |   $5- |   +$5
+(1 row)
+
+select to_char(255,'XX') a, to_char(255,'xxxx') b, to_char(255,'0XXX') c, to_char(255,'fm0XXX') d, to_char(256,'XX') e, to_char(-1,'XX') f, to_char(10.5,'X') g, to_char(0,'X') h, to_char(power(2,70),'fmXXXXXXXXXXXXXXXXXXXXXXXX') i from dual;
+  a  |   b   |   c   |  d   |  e  |  f  | g  | h  |         i          
+-----+-------+-------+------+-----+-----+----+----+--------------------
+  FF |    ff |  00FF | 00FF | ### | ### |  B |  0 | 400000000000000000
+(1 row)
+
+select to_char(1234.5,'TM') a, to_char(1234.5,'tm9') b, to_char(1234.5,'9.99EEEE') c, to_char(1234.5,'9G999D99','NLS_NUMERIC_CHARACTERS = '',.''') d, to_char('12','999') e, to_char(1.5::binary_double,'9.99') f from dual;
+   a    |   b    |     c     |     d     |  e   |   f   
+--------+--------+-----------+-----------+------+-------
+ 1234.5 | 1234.5 |  1.23E+03 |  1.234,50 |   12 |  1.50
+(1 row)
+
+select to_char(1234.5,'9G999','foo=1') from dual;
+ERROR:  ORA-12702: invalid NLS parameter string used in SQL function
+select to_char(null,'99') from dual;
+ to_char 
+---------
+ NULL
+(1 row)
+
+select to_number('$1,234.50','$9,999.99') a, to_number('-$12','$99') b, to_number('1.234,5','9G999D9','NLS_NUMERIC_CHARACTERS='',.''') c, to_number('ff','XX') d from dual;
+   a    |  b  |   c    |  d  
+--------+-----+--------+-----
+ 1234.5 | -12 | 1234.5 | 255
+(1 row)
+
+select to_number('12','$99') from dual;
+ERROR:  ORA-01722: invalid number
+select mod(5,0) a, mod(-7,3) b, mod(7.5,2) c, mod((-2147483648)::int,-1) d, remainder(5,2) a, remainder(15,6) b, remainder(15,4) c, remainder(-15,4) d, remainder(11.6,2) e, remainder(3.5d,2) f from dual;
+ a | b  |  c  | d | a | b | c  | d |  e   |     f     
+---+----+-----+---+---+---+----+---+------+-----------
+ 5 | -1 | 1.5 | 0 | 1 | 3 | -1 | 1 | -0.4 | -5.0E-001
+(1 row)
+
+select remainder(5,0) from dual;
+ERROR:  division by zero
+select soundex('Robert') a, soundex('Rupert') b, soundex('Ashcraft') c, soundex('Tymczak') d, soundex('Pfister') e, soundex('123') f, soundex('SMYTHE') g from dual;
+  a   |  b   |  c   |  d   |  e   |  f   |  g   
+------+------+------+------+------+------+------
+ R163 | R163 | A261 | T522 | P236 | NULL | S530
+(1 row)
+
+select standard_hash('abc') a, standard_hash('abc','MD5') b, standard_hash(hextoraw('616263'),'SHA256') c, standard_hash(1) n, standard_hash(date '2024-01-01','MD5') d from dual;
+                     a                      |                 b                  |                                 c                                  |                     n                      |                 d                  
+--------------------------------------------+------------------------------------+--------------------------------------------------------------------+--------------------------------------------+------------------------------------
+ \xa9993e364706816aba3e25717850c26c9cd0d89d | \x900150983cd24fb0d6963f7d28e17f72 | \xba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad | \xd961f70d39ee00cf78d4d476b80ef3ad5abe128c | \xdee6818cbc22e9cb5371c2709f579451
+(1 row)
+
+select standard_hash('a','XX') from dual;
+ERROR:  unrecognized hash method "XX"
+HINT:  The methods are SHA1, SHA256, SHA384, SHA512 and MD5.
+select nls_upper('abc') a, nls_lower('ABC','NLS_SORT = BINARY') b, nls_initcap('ab cd') c, nlssort('aB') d, nlssort('aB','NLS_SORT=BINARY_CI') e, nlssort('äB','NLS_SORT = BINARY_AI') f from dual;
+  a  |  b  |   c   |    d     |    e     |    f     
+-----+-----+-------+----------+----------+----------
+ ABC | abc | Ab Cd | \x614200 | \x616200 | \x616200
+(1 row)
+
+select nlssort('a','NLS_SORT=GERMAN') from dual;
+ERROR:  the sort "GERMAN" is not supported
+DETAIL:  The sorts that NLSSORT supports are BINARY, BINARY_CI and BINARY_AI.
+HINT:  Use COLLATE in ORDER BY for the order of a language.
+select nchr(228) a, to_nchar(12) b, to_nchar(12,'099') c, to_nclob('x') d, length2('a😀') e, length4('a😀') f, bin_to_num(1,0,1) g, bin_to_num(1) h from dual;
+ a | b  |  c   | d | e | f | g | h 
+---+----+------+---+---+---+---+---
+ ä | 12 |  012 | x | 3 | 2 | 5 | 1
+(1 row)
+
+select translate('abc' using nchar_cs) a, translate('abc','ab','xy') b from dual;
+  a  |  b  
+-----+-----
+ abc | xyc
+(1 row)
+
+select translate('abc' using foo) from dual;
+ERROR:  syntax error at or near ")"
+LINE 1: select translate('abc' using foo) from dual;
+                                        ^
+select N'Hällo' a, nq'[it's]' b, n'a''b' c, q'{x}' d, Nq'!n'q'!' e from dual;
+   a   |  b   |  c  | d |  e   
+-------+------+-----+---+------
+ Hällo | it's | a'b | x | n'q'
+(1 row)
+
+create table nt(a nvarchar2(3), b nchar(3), c national character varying(4), d nchar, e nvarchar2(10) default N'x', f nclob);
+\d nt
+                         Table "public.nt"
+ Column |       Type        | Collation | Nullable |    Default    
+--------+-------------------+-----------+----------+---------------
+ a      | varchar2(3 char)  |           |          | 
+ b      | char(3 char)      |           |          | 
+ c      | varchar2(4 char)  |           |          | 
+ d      | char(1 char)      |           |          | 
+ e      | varchar2(10 char) |           |          | 'x'::varchar2
+ f      | nclob             |           |          | 
+
+insert into nt(a,b) values (N'äöü','ä'); select a,b||'|' from nt;
+  a  | ?column? 
+-----+----------
+ äöü | ä  |
+(1 row)
+
+insert into nt(a) values ('abcd');
+ERROR:  value too long for type varchar2(3 char)
+select to_number('abc' default 0 on conversion error) a, to_number('12' default 0 on conversion error) b, to_number('x' default null on conversion error) c, to_date('foo' default '2020-01-01' on conversion error,'YYYY-MM-DD') d, cast('abc' as number default -1 on conversion error) e, cast('2024-02-03' as date, 'YYYY-MM-DD') f, cast('x' as date default '01-02-2020' on conversion error, 'DD-MM-YYYY') g from dual;
+ a | b  |  c   |     d      | e  |     f      |     g      
+---+----+------+------------+----+------------+------------
+ 0 | 12 | NULL | 2020-01-01 | -1 | 2024-02-03 | 2020-02-01
+(1 row)
+
+select to_number('1x' default 'y' on conversion error) from dual;
+ERROR:  ORA-01722: invalid number
+select to_number('1' default 0 on conversion error, 'foo') from dual;
+ERROR:  ORA-01481: invalid number format model
+select upper('1' default 0 on conversion error) from dual;
+ERROR:  DEFAULT ... ON CONVERSION ERROR is not supported for function upper
+LINE 1: select upper('1' default 0 on conversion error) from dual;
+               ^
+select validate_conversion('12' as number) a, validate_conversion('1x' as number) b, validate_conversion('2024-13-01' as date,'YYYY-MM-DD') c, validate_conversion(null as date) d, validate_conversion('1 2' as interval day to second) e, validate_conversion(5 as number) from dual;
+ a | b | c | d | e | ora_validate_conversion 
+---+---+---+---+---+-------------------------
+ 1 | 0 | 0 | 1 | 0 |                       1
+(1 row)
+
+select upper('12' as number) from dual;
+ERROR:  syntax error at or near "AS"
+LINE 1: select upper('12' as number) from dual;
+                          ^
+select sys_guid() is not null, length(sys_guid()), pg_typeof(sys_guid()) from dual;
+ ?column? | length | pg_typeof 
+----------+--------+-----------
+ t        |     32 | raw
+(1 row)
+
+drop table nt;
+-- errors of dates have Oracle's numbers
+\set VERBOSITY terse
+select to_date('2024-13-01','YYYY-MM-DD') from dual;
+ERROR:  ORA-01843: not a valid month
+select to_date('2024-02-30','YYYY-MM-DD') from dual;
+ERROR:  ORA-01839: date not valid for month specified
+select to_date('32','DD') from dual;
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
+select to_date('0','DD') from dual;
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
+select to_date('2024 400','YYYY DDD') from dual;
+ERROR:  ORA-01848: day of year must be between 1 and 365 (366 for leap year)
+select to_date('0000-01-01','YYYY-MM-DD') from dual;
+ERROR:  ORA-01841: (full) year must be between -4713 and +9999, and not be 0
+select to_date('0000-01-01','SYYYY-MM-DD') from dual;
+ERROR:  ORA-01841: (full) year must be between -4713 and +9999, and not be 0
+select to_date('0000-01-01','RRRR-MM-DD') from dual;
+ERROR:  ORA-01841: (full) year must be between -4713 and +9999, and not be 0
+select to_date('0,000-01-01','Y,YYY-MM-DD') from dual;
+ERROR:  ORA-01841: (full) year must be between -4713 and +9999, and not be 0
+select to_timestamp('0000-01-01','YYYY-MM-DD') from dual;
+ERROR:  ORA-01841: (full) year must be between -4713 and +9999, and not be 0
+select to_date('000-01-01','YYY-MM-DD') a, to_date('00-01-01','RR-MM-DD') b, to_date('00-01-01','RRRR-MM-DD') c from dual;
+     a      |     b      |     c      
+------------+------------+------------
+ 2000-01-01 | 2000-01-01 | 2000-01-01
+(1 row)
+
+select to_date('2024-01','YYYY-MM-DD') from dual;
+ERROR:  ORA-01840: input value not long enough for date format
+select to_date('2024-01-01 xx','YYYY-MM-DD') from dual;
+ERROR:  ORA-01830: date format picture ends before converting entire input string
+select to_date('abc','YYYY') from dual;
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+select to_date('Foo 2024','Month YYYY') from dual;
+ERROR:  ORA-01843: not a valid month
+select to_date('24:00','HH24:MI') from dual;
+ERROR:  ORA-01850: hour must be between 0 and 23
+select to_date('0:00 AM','HH:MI AM') from dual;
+ERROR:  ORA-01849: hour must be between 1 and 12
+select to_date('10:60','HH24:MI') from dual;
+ERROR:  ORA-01851: minutes must be between 0 and 59
+select to_date('10:10:60','HH24:MI:SS') from dual;
+ERROR:  ORA-01852: seconds must be between 0 and 59
+select to_date('10:10 xM','HH:MI AM') from dual;
+ERROR:  ORA-01855: AM/A.M. or PM/P.M. required
+select to_char(sysdate,'zz') from dual;
+ERROR:  ORA-01821: date format not recognized
+-- and so have those of numbers
+select to_number('abc') from dual;
+ERROR:  ORA-01722: invalid number
+select to_number('12x','99') from dual;
+ERROR:  ORA-01722: invalid number
+select to_number('1234','99') from dual;
+ERROR:  ORA-01722: invalid number
+select to_number('12','zz') from dual;
+ERROR:  ORA-01481: invalid number format model
+select to_char(12,'zz') from dual;
+ERROR:  ORA-01481: invalid number format model
+select to_number('1g','XX') from dual;
+ERROR:  ORA-01722: invalid number
+\set VERBOSITY default
+-- only the time can be missing at the end of a date, and a name of a month
+-- can have another length than the format
+select to_date('2024-01-02','YYYY-MM-DD HH24:MI:SS') a, to_date('01-JAN-2024','DD-MM-YYYY') b,
+  to_date('01-JANUARY-2024','DD-MON-YYYY') c, to_date('01-JAN-2024','DD-MONTH-YYYY') d from dual;
+     a      |     b      |     c      |     d      
+------------+------------+------------+------------
+ 2024-01-02 | 2024-01-01 | 2024-01-01 | 2024-01-01
+(1 row)
+
+select to_date('01-JAN-2024','FXDD-MM-YYYY') from dual;
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
+-- FM is for all elements that follow
+select to_char(date '2024-01-05','fmDay DD Month YYYY') a, to_char(date '2024-01-05','fmMonth fmDD, YYYY') b from dual;
+           a           |        b         
+-----------------------+------------------
+ Friday 5 January 2024 | January 05, 2024
+(1 row)
+
+create table rt(a int) with rowid; insert into rt values(1);
+select count(*) from rt where rowid = chartorowid(rowidtochar(rowid));
+ count 
+-------
+     1
+(1 row)
+
+drop table rt;
+select empty_clob() is null a, length(empty_clob()) b, empty_blob() is null c, length(empty_blob()) d from dual;
+ a | b | c | d 
+---+---+---+---
+ f | 0 | f | 0
+(1 row)
+
+create table gt(id raw(16) default sys_guid() primary key, n number);
+insert into gt(n) values (1); insert into gt(n) values (2);
+select length(id), count(distinct id) from gt group by length(id);
+ length | count 
+--------+-------
+     32 |     2
+(1 row)
+
+drop table gt;
+create function nf(x nvarchar2, y in nchar) return nvarchar2 is begin return x||y; end;
+/
+select nf(N'a',N'b') from dual;
+ nf 
+----
+ ab
+(1 row)
+
+drop function nf(nvarchar2, nchar);
+create view conv_view as select to_number(s default 0 on conversion error) a, cast(s as date default null on conversion error,'YYYY') b,
+  N'x' c, mod(5,2) d, to_char(5,'$9') e, validate_conversion(s as number) f from (select 'a' s from dual);
+select * from conv_view;
+ a |  b   | c | d |  e  | f 
+---+------+---+---+-----+---
+ 0 | NULL | x | 1 |  $5 | 0
+(1 row)
+
+select pg_get_viewdef('conv_view'::regclass);
+                             pg_get_viewdef                             
+------------------------------------------------------------------------
+  SELECT ora_to_number_or_default(to_char(s), (to_char(0))::text) AS a,+
+     ora_to_date_or_default(to_char(s), NULL::text, 'YYYY'::text) AS b,+
+     'x'::text AS c,                                                   +
+     mod(5, 2) AS d,                                                   +
+     to_char(5, '$9'::text) AS e,                                      +
+     ora_validate_conversion('to_number'::text, to_char(s)) AS f       +
+    FROM ( SELECT 'a'::text AS s                                       +
+            FROM dual) unnamed_subquery;
+(1 row)
+
+drop view conv_view;
+-- a result of TO_CHAR can be converted back with the same format
+select count(*) from (select level l from dual connect by level <= 2000) where to_number(to_char(l*37,'XXXXXX'),'XXXXXX') = l*37
+  and to_number(to_char(l*3.17,'$99,999.99'),'$99,999.99') = l*3.17;
+ count 
+-------
+  2000
+(1 row)
+
+\pset null ''

@@ -702,7 +702,7 @@ begin
   raise notice '%,%', return_x, abc;
 end;
 /
-ERROR:  invalid input syntax for type integer: "thanks"
+ERROR:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "thanks"
 CONTEXT:  PL/iSQL function inline_code_block line 6 at assignment
 --test name notation
 declare

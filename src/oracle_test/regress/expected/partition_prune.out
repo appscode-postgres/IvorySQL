@@ -1528,12 +1528,12 @@ create table coercepart_ab partition of coercepart for values in ('ab');
 create table coercepart_bc partition of coercepart for values in ('bc');
 create table coercepart_cd partition of coercepart for values in ('cd');
 explain (costs off) select * from coercepart where a in ('ab', to_char(125, '999'));
-                                        QUERY PLAN                                        
-------------------------------------------------------------------------------------------
+                                             QUERY PLAN                                             
+----------------------------------------------------------------------------------------------------
  Append
    Subplans Removed: 2
    ->  Seq Scan on coercepart_ab coercepart_1
-         Filter: (a = ANY (ARRAY['ab'::varchar2, (to_char(125, '999'::text))::varchar2]))
+         Filter: (a = ANY (ARRAY['ab'::varchar2, (to_char('125'::number, '999'::text))::varchar2]))
 (4 rows)
 
 explain (costs off) select * from coercepart where a ~ any ('{ab}');

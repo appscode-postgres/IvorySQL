@@ -25,6 +25,7 @@ ivorysql_ora_sources = files(
   'src/builtin_functions/numeric_datatype_functions.c',
   'src/builtin_functions/number_math_functions.c',
   'src/builtin_functions/misc_functions.c',
+  'src/builtin_functions/conversion_functions.c',
   'src/builtin_packages/dbms_output/dbms_output.c',
   'src/builtin_packages/utl_file/utl_file.c',
   'src/merge/ora_merge.c',
@@ -65,6 +66,7 @@ ivorysql_ora_sql_dependencies = {
     'src/sysview/sysview--1.1--1.2.sql',
     'src/sysview/dictionary--1.1--1.2.sql',
     'src/builtin_packages/dbms_lob/dbms_lob--1.1--1.2.sql',
+    'src/builtin_packages/utl_raw/utl_raw--1.1--1.2.sql',
   ),
 }
 

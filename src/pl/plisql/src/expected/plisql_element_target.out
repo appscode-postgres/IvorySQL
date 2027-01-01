@@ -130,7 +130,7 @@ BEGIN
   BEGIN et_inout(a(5), 1); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '% %', SQLERRM, a; END;
 END;
 /
-NOTICE:  invalid input syntax for type integer: "x" {1,2,3}
+NOTICE:  ORA-06502: PL/SQL: numeric or value error: invalid input syntax for type integer: "x" {1,2,3}
 NOTICE:  subscript 9 is beyond the count of collection "a" {1,2,3}
 NOTICE:  subscript 9 is beyond the count of collection "a" {5}
 NOTICE:  null value cannot be assigned to variable "b(1)" declared NOT NULL {1,2,3} {1,2}

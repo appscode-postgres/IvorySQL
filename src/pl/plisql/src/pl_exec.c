@@ -1986,6 +1986,57 @@ plisql_package_qualified_signature(PLiSQL_function * func)
 }
 
 /*
+ * A failed conversion is VALUE_ERROR in PL/SQL, but INVALID_NUMBER or an error
+ * of its own if it happens in an SQL statement.  The functions that convert
+ * values report the error for SQL, so change it if it comes from an expression
+ * of PL/iSQL or from the assignment of a result to a variable.
+ */
+static void
+report_value_error(PLiSQL_execstate * estate)
+{
+	const char *message;
+
+	/* Only the innermost routine knows, the others pass the error on. */
+	for (ErrorContextCallback *cb = error_context_stack; cb != NULL; cb = cb->previous)
+	{
+		if (cb->callback == plisql_exec_error_callback)
+		{
+			if (cb->arg != (void *) estate)
+				return;
+			break;
+		}
+	}
+
+	if (estate->err_stmt != NULL && estate->err_var == NULL)
+	{
+		switch (estate->err_stmt->cmd_type)
+		{
+			case PLISQL_STMT_RAISE:
+				return;
+			case PLISQL_STMT_EXECSQL:
+			case PLISQL_STMT_DYNEXECUTE:
+			case PLISQL_STMT_FORALL:
+			case PLISQL_STMT_FORS:
+			case PLISQL_STMT_FORC:
+			case PLISQL_STMT_DYNFORS:
+			case PLISQL_STMT_OPEN:
+			case PLISQL_STMT_FETCH:
+			case PLISQL_STMT_PERFORM:
+			case PLISQL_STMT_RETURN_QUERY:
+				if (!estate->in_cast)
+					return;
+				break;
+			default:
+				break;
+		}
+	}
+
+	(void) ora_message_errnum(geterrmessage(), &message);
+	errmsg("ORA-06502: PL/SQL: numeric or value error: %s",
+		   message ? pstrdup(message) : "");
+}
+
+/*
  * error context callback to let us supply a call-stack traceback
  */
 static void
@@ -1995,6 +2046,9 @@ plisql_exec_error_callback(void *arg)
 	int			err_lineno;
 	char	   *funcname;
 	char	   *qualified_funcname;
+
+	if (geterrcode() == ERRCODE_INVALID_TEXT_REPRESENTATION)
+		report_value_error(estate);
 
 	/*
 	 * If err_var is set, report the variable's declaration line number.
@@ -2527,6 +2581,8 @@ pop_stmt_mcontext(PLiSQL_execstate * estate)
 static bool
 exception_matches_conditions(ErrorData *edata, PLiSQL_condition * cond)
 {
+	int			errnum = plisql_message_errnum(edata);
+
 	for (; cond != NULL; cond = cond->next)
 	{
 		int			sqlerrstate = cond->sqlerrstate;
@@ -2540,6 +2596,12 @@ exception_matches_conditions(ErrorData *edata, PLiSQL_condition * cond)
 		{
 			if (edata->sqlerrcode != ERRCODE_QUERY_CANCELED &&
 				edata->sqlerrcode != ERRCODE_ASSERT_FAILURE)
+				return true;
+		}
+		/* The number in the message is more precise than the SQLSTATE */
+		else if (cond->errnum != 0 && errnum != 0)
+		{
+			if (cond->errnum == errnum)
 				return true;
 		}
 		/* Exact match? */
@@ -2716,7 +2778,7 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 							unpack_sql_state(edata->sqlerrcode));
 			assign_text_var(estate, errm_var, edata->message);
 			assign_simple_var(estate, code_var,
-							  Int32GetDatum(plisql_sqlstate_to_errnum(edata->sqlerrcode)),
+							  Int32GetDatum(plisql_error_to_errnum(edata)),
 							  false, false);
 
 			/*
@@ -2726,6 +2788,7 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 			estate->cur_error = edata;
 
 			estate->err_text = NULL;
+			estate->in_cast = false;
 
 			/*
 			 * Set exception_handling_estate so that functions called
@@ -7561,6 +7624,7 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	estate->err_stmt = NULL;
 	estate->err_var = NULL;
 	estate->err_text = NULL;
+	estate->in_cast = false;
 
 	estate->plugin_info = NULL;
 
@@ -8061,6 +8125,7 @@ exec_forall_save_exceptions(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt
 		estate->eval_tuptable = NULL;
 		exec_eval_cleanup(estate);
 		estate->err_stmt = (PLiSQL_stmt *) stmt;
+		estate->in_cast = false;
 
 		/* These two are not for programs to catch, see WHEN OTHERS */
 		if (edata->sqlerrcode == ERRCODE_QUERY_CANCELED ||
@@ -8082,17 +8147,17 @@ exec_forall_save_exceptions(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt
  */
 static void
 add_bulk_exception(PLiSQL_execstate * estate, PLiSQL_var * var,
-				   int32 iteration, int sqlerrcode)
+				   int32 iteration, const ErrorData *edata)
 {
 	PLiSQL_expanded_collection *coll = var->collection;
 	TupleDesc	desc = lookup_rowtype_tupdesc(RECORDOID, coll->meta.elemtypmod);
-	int			errnum = plisql_sqlstate_to_errnum(sqlerrcode);
+	int			errnum = plisql_error_to_errnum(edata);
 	Datum		values[2];
 	bool		nulls[2] = {false, false};
 	HeapTuple	tuple;
 
 	/* SQLCODE of NO_DATA_FOUND is 100, but its number is 1403 */
-	if (sqlerrcode == ERRCODE_NO_DATA_FOUND)
+	if (edata->sqlerrcode == ERRCODE_NO_DATA_FOUND)
 		errnum = 1403;
 	values[0] = Int32GetDatum(iteration);
 	values[1] = Int32GetDatum(abs(errnum));
@@ -8205,7 +8270,7 @@ exec_stmt_forall(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt)
 				message = MemoryContextStrdup(stmt_mcontext, edata->message);
 			}
 			if (exceptions != NULL)
-				add_bulk_exception(estate, exceptions, i + 1, edata->sqlerrcode);
+				add_bulk_exception(estate, exceptions, i + 1, edata);
 			MemoryContextReset(estate->stmt_mcontext);
 		}
 	}
@@ -13591,10 +13656,12 @@ do_cast_value(PLiSQL_execstate * estate,
 		econtext->caseValue_isNull = *isnull;
 
 		cast_entry->cast_in_use = true;
+		estate->in_cast = true;
 
 		value = ExecEvalExpr(cast_entry->cast_exprstate, econtext,
 							 isnull);
 
+		estate->in_cast = false;
 		cast_entry->cast_in_use = false;
 
 		MemoryContextSwitchTo(oldcontext);

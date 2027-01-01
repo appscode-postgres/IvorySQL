@@ -1037,10 +1037,10 @@ SELECT * FROM shoe_ready WHERE total_avail >= 2 ORDER BY 1;
                                         'Al Bundy',
                                         'epoch'
                                     );
-ERROR:  invalid value "epoc" for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 7:                                         'epoch'
                                                 ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "epoc" is invalid for "YYYY".
 UPDATE shoelace_data SET sl_avail = 6 WHERE  sl_name = 'sl7';
 SELECT * FROM shoelace_log;
  sl_name | sl_avail | log_who | log_when 

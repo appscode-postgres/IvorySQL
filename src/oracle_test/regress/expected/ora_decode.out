@@ -63,13 +63,23 @@ SELECT DECODE(c, 'ab', 'y', 'n') a, DECODE(v, 'ab ', 'y', 'n') b, DECODE(id, '1'
   FROM decode_tab WHERE id = 1;
  a | b | c | d | e | f | g | h 
 ---+---+---+---+---+---+---+---
- y | n | y | y | n | y | y | y
+ n | n | y | n | n | y | y | y
 (1 row)
 
 SELECT DECODE(id, DATE '2024-01-01', 'y', 'n') FROM decode_tab;
 ERROR:  DECODE could not convert type number to date
 LINE 1: SELECT DECODE(id, DATE '2024-01-01', 'y', 'n') FROM decode_t...
                       ^
+-- the first search value determines the type, and strings are not padded
+SELECT DECODE(1, '01', 'y', 'n') a, DECODE(1, '1', 'y', 'n') b, DECODE('01', 1, 'y', 'n') c,
+  DECODE(CAST('ab' AS char(5)), 'ab', 'y', 'n') d, DECODE(CAST('ab' AS char(5)), 'ab   ', 'y', 'n') e,
+  DECODE(DATE '2024-01-01', '2024-01-01', 'y', 'n') f, DECODE(0.5, NULL, 1, 0.50, 2) g,
+  DECODE(HEXTORAW('ab'), 'AB', 'y', 'n') h FROM DUAL;
+ a | b | c | d | e | f | g | h 
+---+---+---+---+---+---+---+---
+ n | y | y | n | y | y | 2 | y
+(1 row)
+
 -- aggregates and window functions
 SELECT DECODE(COUNT(*), 0, 'none', 2, 'two', 'x') a, DECODE(MAX(id), 1, 'one') b FROM decode_tab;
   a  |  b  
@@ -239,11 +249,8 @@ View definition:
  SELECT DECODE(id, 1, 'one'::varchar2, NULL, 'null'::varchar2, 'other'::varchar2) AS a,
     DECODE(( SELECT 1
            FROM dual), id, 'y'::varchar2, NULL::varchar2) AS b,
-        CASE
-            WHEN NOT 'ab'::varchar2 IS DISTINCT FROM v THEN 1::number
-            ELSE 2::number
-        END AS c,
-    DECODE(r, ora_char_to_raw(v::text), 1::number, 2::number) AS d,
+    DECODE('ab'::varchar2, v, 1::number, 2::number) AS c,
+    DECODE(ora_raw_to_char(r::bytea), v, 1::number, 2::number) AS d,
         CASE v
             WHEN r THEN 1
             ELSE 2
@@ -254,7 +261,7 @@ SELECT * FROM decode_view ORDER BY a;
   a   | b | c | d | e 
 ------+---+---+---+---
  null |   | 2 | 1 | 2
- one  | y | 1 | 1 | 1
+ one  | y | 1 | 2 | 1
 (2 rows)
 
 EXPLAIN (VERBOSE, COSTS OFF) SELECT DECODE(id, 1, 'a', NULL, 'b', 'c') FROM decode_tab WHERE DECODE(1, 1, 2, 3) = 2;
@@ -264,6 +271,69 @@ EXPLAIN (VERBOSE, COSTS OFF) SELECT DECODE(id, 1, 'a', NULL, 'b', 'c') FROM deco
    Output: DECODE(id, '1'::number, 'a'::varchar2, NULL, 'b'::varchar2, 'c'::varchar2)
 (2 rows)
 
+-- indexes on expressions need no parentheses
+CREATE INDEX decode_i1 ON decode_tab (DECODE(id, 1, 'one', 'more'));
+CREATE INDEX decode_i2 ON decode_tab (NVL(id, 1) DESC);
+CREATE INDEX decode_i3 ON decode_tab (NVL2(id, 1, 2), NULLIF(id, 1) ASC, COALESCE(id, 2) DESC NULLS LAST);
+CREATE INDEX decode_i4 ON decode_tab (id + 1, id * 2 + id DESC, (id - 1), 0);
+CREATE INDEX decode_i5 ON decode_tab (UPPER(v) || 'x', v COLLATE "C" DESC);
+CREATE INDEX decode_i6 ON decode_tab (v COLLATE "C" text_ops, (c));
+CREATE INDEX decode_i7 ON decode_tab (CASE WHEN id = 1 THEN 1 END, -id);
+SELECT indexdef FROM pg_indexes WHERE indexname LIKE 'decode_i%' ORDER BY indexname;
+                                                                  indexdef                                                                   
+---------------------------------------------------------------------------------------------------------------------------------------------
+ CREATE INDEX decode_i1 ON public.decode_tab USING btree ((DECODE(id, 1, 'one'::varchar2, 'more'::varchar2)))
+ CREATE INDEX decode_i2 ON public.decode_tab USING btree (COALESCE(id, (1)::number) DESC)
+ CREATE INDEX decode_i3 ON public.decode_tab USING btree ((                                                                                 +
+ CASE                                                                                                                                       +
+     WHEN (id IS NULL) THEN 2                                                                                                               +
+     ELSE 1                                                                                                                                 +
+ END), NULLIF(id, (1)::number), COALESCE(id, (2)::number) DESC NULLS LAST)
+ CREATE INDEX decode_i4 ON public.decode_tab USING btree (((id + (1)::number)), (((id * (2)::number) + id)) DESC, ((id - (1)::number)), (0))
+ CREATE INDEX decode_i5 ON public.decode_tab USING btree (((upper((v)::text) || 'x'::text)), v COLLATE "C" DESC)
+ CREATE INDEX decode_i6 ON public.decode_tab USING btree (v COLLATE "C" text_ops, c)
+ CREATE INDEX decode_i7 ON public.decode_tab USING btree ((                                                                                 +
+ CASE                                                                                                                                       +
+     WHEN (id = (1)::number) THEN 1                                                                                                         +
+     ELSE NULL::integer                                                                                                                     +
+ END), ((- id)))
+(7 rows)
+
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT * FROM decode_tab WHERE NVL(id, 1) = 1;
+                       QUERY PLAN                        
+---------------------------------------------------------
+ Index Scan using decode_i2 on decode_tab
+   Index Cond: (COALESCE(id, '1'::number) = '1'::number)
+(2 rows)
+
+EXPLAIN (COSTS OFF) SELECT * FROM decode_tab WHERE DECODE(id, 1, 'one', 'more') = 'one';
+                                          QUERY PLAN                                          
+----------------------------------------------------------------------------------------------
+ Index Scan using decode_i1 on decode_tab
+   Index Cond: (DECODE(id, '1'::number, 'one'::varchar2, 'more'::varchar2) = 'one'::varchar2)
+(2 rows)
+
+-- an index that is made again from its definition has the same constants
+SELECT indexdef AS def FROM pg_indexes WHERE indexname = 'decode_i1' \gset
+DROP INDEX decode_i1;
+:def;
+EXPLAIN (COSTS OFF) SELECT * FROM decode_tab WHERE DECODE(id, 1, 'one', 'more') = 'one';
+                                          QUERY PLAN                                          
+----------------------------------------------------------------------------------------------
+ Index Scan using decode_i1 on decode_tab
+   Index Cond: (DECODE(id, '1'::number, 'one'::varchar2, 'more'::varchar2) = 'one'::varchar2)
+(2 rows)
+
+RESET enable_seqscan;
+CREATE INDEX decode_i8 ON decode_tab (SUM(id));
+ERROR:  aggregate functions are not allowed in index expressions
+LINE 1: CREATE INDEX decode_i8 ON decode_tab (SUM(id));
+                                              ^
+CREATE INDEX decode_i8 ON decode_tab ((SELECT 1 FROM DUAL));
+ERROR:  cannot use subquery in index expression
+LINE 1: CREATE INDEX decode_i8 ON decode_tab ((SELECT 1 FROM DUAL));
+                                              ^
 -- errors
 SELECT DECODE(generate_series(1, 2), 1, 'a', 'b') FROM DUAL;
 ERROR:  set-returning functions are not allowed in DECODE
@@ -271,9 +341,11 @@ LINE 1: SELECT DECODE(generate_series(1, 2), 1, 'a', 'b') FROM DUAL;
                       ^
 HINT:  You might be able to move the set-returning function into a LATERAL FROM item.
 SELECT DECODE(1, 'x', 'a', 'b') FROM DUAL;
-ERROR:  invalid input syntax for type integer: "x"
-LINE 1: SELECT DECODE(1, 'x', 'a', 'b') FROM DUAL;
-                         ^
+ decode 
+--------
+ b
+(1 row)
+
 DROP VIEW decode_view;
 DROP TABLE decode_tab;
 DROP SEQUENCE decode_seq;

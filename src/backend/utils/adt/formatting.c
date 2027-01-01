@@ -1404,6 +1404,36 @@ NUMDesc_prepare(NUMDesc *num, FormatNode *n)
 }
 
 /*
+ * Errors of Oracle's conversion functions.  The number at the start of the
+ * message becomes the SQLCODE in PL/iSQL.
+ */
+pg_noreturn static void
+ora_invalid_number(void)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
+			 errmsg("ORA-01722: invalid number")));
+}
+
+pg_noreturn static void
+ora_invalid_number_format(void)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+			 errmsg("ORA-01481: invalid number format model")));
+}
+
+pg_noreturn static void
+ora_invalid_day(int day)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+			 day < 1 || day > 31 ?
+			 errmsg("ORA-01847: day of month must be between 1 and last day of month") :
+			 errmsg("ORA-01839: date not valid for month specified")));
+}
+
+/*
  * Format parser, search small keywords and keyword's suffixes, and make
  * format-node tree.
  *
@@ -1425,7 +1455,6 @@ parse_format(FormatNode *node, const char *str, const KeyWord *kw,
 	/*
 	 * Oracle's FM applies to the elements that follow it until another FM
 	 * toggles it off again, so keep the state in effect across the format.
-	 * Only SSSSS uses it; the other fields keep their node-local behaviour.
 	 */
 	ora_fm = false;
 
@@ -1550,9 +1579,13 @@ parse_format(FormatNode *node, const char *str, const KeyWord *kw,
 				else
 				{
 					if (ORA_PARSER == compatible_db && !is_separator_char(str))
+					{
+						if (flags & NUM_FLAG)
+							ora_invalid_number_format();
 						ereport(ERROR,
 								(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-								 errmsg("date format not recognized")));
+								 errmsg("ORA-01821: date format not recognized")));
+					}
 					else
 						n->type = NODE_TYPE_CHAR;
 				}
@@ -2371,6 +2404,13 @@ from_char_parse_int_len(int *dest, const char **src, const size_t len, FormatNod
 		*src += used;
 	}
 
+	if (*src == init && ORA_PARSER == compatible_db)
+		ereturn(escontext, -1,
+				(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+				 errmsg("ORA-01858: a non-numeric character was found where a numeric was expected"),
+				 errdetail("The value \"%s\" is invalid for \"%s\".",
+						   copy, node->key->name)));
+
 	if (*src == init)
 		ereturn(escontext, -1,
 				(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
@@ -2587,6 +2627,62 @@ from_char_seq_search(int *dest, const char **src, const char *const *array,
 			}
 		}
 
+		if (ORA_PARSER == compatible_db)
+		{
+			const char *message = NULL;
+
+			switch (node->key->id)
+			{
+				case DCH_MONTH:
+				case DCH_Month:
+				case DCH_month:
+				case DCH_MON:
+				case DCH_Mon:
+				case DCH_mon:
+				case DCH_RM:
+				case DCH_rm:
+					message = "ORA-01843: not a valid month";
+					break;
+				case DCH_DAY:
+				case DCH_Day:
+				case DCH_day:
+				case DCH_DY:
+				case DCH_Dy:
+				case DCH_dy:
+					message = "ORA-01846: not a valid day of the week";
+					break;
+				case DCH_A_M:
+				case DCH_P_M:
+				case DCH_a_m:
+				case DCH_p_m:
+				case DCH_AM:
+				case DCH_PM:
+				case DCH_am:
+				case DCH_pm:
+					message = "ORA-01855: AM/A.M. or PM/P.M. required";
+					break;
+				case DCH_A_D:
+				case DCH_B_C:
+				case DCH_a_d:
+				case DCH_b_c:
+				case DCH_AD:
+				case DCH_BC:
+				case DCH_ad:
+				case DCH_bc:
+					message = "ORA-01856: BC/B.C. or AD/A.D. required";
+					break;
+				default:
+					break;
+			}
+
+			if (message != NULL)
+				ereturn(escontext, false,
+						(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+						 errmsg_internal("%s", message),
+						 errdetail("The value \"%s\" is invalid for \"%s\".",
+								   copy, node->key->name)));
+		}
+
 		ereturn(escontext, false,
 				(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
 				 errmsg("invalid value \"%s\" for \"%s\"",
@@ -2595,6 +2691,70 @@ from_char_seq_search(int *dest, const char **src, const char *const *array,
 	}
 	*src += len;
 	return true;
+}
+
+/*
+ * Read the name of a month for MONTH, MON or MM.  Oracle accepts the full and
+ * the abbreviated name for each of them, unless the format has FX.  Returns
+ * false if there is none.
+ */
+static bool
+ora_from_char_month(int *dest, const char **src)
+{
+	size_t		len;
+	int			value;
+
+	value = seq_search_ascii(*src, months_full, &len);
+	if (len == 0)
+		value = seq_search_ascii(*src, months, &len);
+	if (len == 0)
+		return false;
+
+	*dest = value + 1;
+	*src += len;
+	return true;
+}
+
+/*
+ * Is this an element for a part of the date, rather than the time?
+ */
+static bool
+ora_is_date_element(const FormatNode *node)
+{
+	if (node->type != NODE_TYPE_ACTION)
+		return false;
+
+	switch (node->key->id)
+	{
+		case DCH_YYYY:
+		case DCH_SYYYY:
+		case DCH_IYYY:
+		case DCH_YYY:
+		case DCH_IYY:
+		case DCH_YY:
+		case DCH_IY:
+		case DCH_Y:
+		case DCH_I:
+		case DCH_Y_YYY:
+		case DCH_RR:
+		case DCH_RRRR:
+		case DCH_MM:
+		case DCH_MONTH:
+		case DCH_Month:
+		case DCH_month:
+		case DCH_MON:
+		case DCH_Mon:
+		case DCH_mon:
+		case DCH_RM:
+		case DCH_rm:
+		case DCH_DD:
+		case DCH_DDD:
+		case DCH_IDDD:
+		case DCH_J:
+			return true;
+		default:
+			return false;
+	}
 }
 
 /*
@@ -2614,11 +2774,22 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 	s = out;
 	for (FormatNode *n = node; n->type != NODE_TYPE_END; n++)
 	{
+		int			suffix = n->suffix;
+
 		if (n->type != NODE_TYPE_ACTION)
 		{
 			strcpy(s, n->character);
 			s += strlen(s);
 			continue;
+		}
+
+		/* Oracle's FM applies to all elements until the next FM. */
+		if (ORA_PARSER == compatible_db)
+		{
+			if (suffix & DCH_SUFFIX_FM_INH)
+				suffix |= DCH_SUFFIX_FM;
+			else
+				suffix &= ~DCH_SUFFIX_FM;
 		}
 
 		switch (n->key->id)
@@ -2654,40 +2825,40 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				 * display time as shown on a 12-hour clock, even for
 				 * intervals
 				 */
-				sprintf(s, "%0*lld", IS_SUFFIX_FM(n->suffix) ? 0 : (tm->tm_hour >= 0) ? 2 : 3,
+				sprintf(s, "%0*lld", IS_SUFFIX_FM(suffix) ? 0 : (tm->tm_hour >= 0) ? 2 : 3,
 						tm->tm_hour % (HOURS_PER_DAY / 2) == 0 ?
 						(long long) (HOURS_PER_DAY / 2) :
 						(long long) (tm->tm_hour % (HOURS_PER_DAY / 2)));
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_HH24:
-				sprintf(s, "%0*lld", IS_SUFFIX_FM(n->suffix) ? 0 : (tm->tm_hour >= 0) ? 2 : 3,
+				sprintf(s, "%0*lld", IS_SUFFIX_FM(suffix) ? 0 : (tm->tm_hour >= 0) ? 2 : 3,
 						(long long) tm->tm_hour);
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_MI:
-				sprintf(s, "%0*d", IS_SUFFIX_FM(n->suffix) ? 0 : (tm->tm_min >= 0) ? 2 : 3,
+				sprintf(s, "%0*d", IS_SUFFIX_FM(suffix) ? 0 : (tm->tm_min >= 0) ? 2 : 3,
 						tm->tm_min);
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_SS:
-				sprintf(s, "%0*d", IS_SUFFIX_FM(n->suffix) ? 0 : (tm->tm_sec >= 0) ? 2 : 3,
+				sprintf(s, "%0*d", IS_SUFFIX_FM(suffix) ? 0 : (tm->tm_sec >= 0) ? 2 : 3,
 						tm->tm_sec);
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 
 #define DCH_to_char_fsec(frac_fmt, frac_val) \
 				sprintf(s, frac_fmt, (int) (frac_val)); \
-				if (IS_SUFFIX_THth(n->suffix)) \
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix)); \
+				if (IS_SUFFIX_THth(suffix)) \
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix)); \
 				s += strlen(s)
 
 			case DCH_FF1:		/* tenth of second */
@@ -2742,13 +2913,13 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 					 * the unpadded output.
 					 */
 					if (ORA_PARSER == compatible_db && n->key->len == 5 &&
-						(n->suffix & DCH_SUFFIX_FM_INH) == 0)
+						(suffix & DCH_SUFFIX_FM_INH) == 0)
 						sprintf(s, "%05lld", ssss);
 					else
 						sprintf(s, "%lld", ssss);
 				}
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_tz:
@@ -2790,7 +2961,7 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				INVALID_FOR_INTERVAL;
 				sprintf(s, "%c%0*d",
 						(tm->tm_gmtoff >= 0) ? '+' : '-',
-						IS_SUFFIX_FM(n->suffix) ? 0 : 2,
+						IS_SUFFIX_FM(suffix) ? 0 : 2,
 						abs((int) tm->tm_gmtoff) / SECS_PER_HOUR);
 				s += strlen(s);
 				if (abs((int) tm->tm_gmtoff) % SECS_PER_HOUR != 0)
@@ -2828,7 +2999,7 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				INVALID_FOR_INTERVAL;
 				if (!tm->tm_mon)
 					break;
-				if (IS_SUFFIX_TM(n->suffix))
+				if (IS_SUFFIX_TM(suffix))
 				{
 					char	   *str = str_toupper_z(localized_full_months[tm->tm_mon - 1], collid);
 
@@ -2840,7 +3011,7 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 								 errmsg("localized string format value too long")));
 				}
 				else
-					sprintf(s, "%*s", IS_SUFFIX_FM(n->suffix) ? 0 : -9,
+					sprintf(s, "%*s", IS_SUFFIX_FM(suffix) ? 0 : -9,
 							asc_toupper_z(months_full[tm->tm_mon - 1]));
 				s += strlen(s);
 				break;
@@ -2848,7 +3019,7 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				INVALID_FOR_INTERVAL;
 				if (!tm->tm_mon)
 					break;
-				if (IS_SUFFIX_TM(n->suffix))
+				if (IS_SUFFIX_TM(suffix))
 				{
 					char	   *str = str_initcap_z(localized_full_months[tm->tm_mon - 1], collid);
 
@@ -2860,7 +3031,7 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 								 errmsg("localized string format value too long")));
 				}
 				else
-					sprintf(s, "%*s", IS_SUFFIX_FM(n->suffix) ? 0 : -9,
+					sprintf(s, "%*s", IS_SUFFIX_FM(suffix) ? 0 : -9,
 							months_full[tm->tm_mon - 1]);
 				s += strlen(s);
 				break;
@@ -2868,7 +3039,7 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				INVALID_FOR_INTERVAL;
 				if (!tm->tm_mon)
 					break;
-				if (IS_SUFFIX_TM(n->suffix))
+				if (IS_SUFFIX_TM(suffix))
 				{
 					char	   *str = str_tolower_z(localized_full_months[tm->tm_mon - 1], collid);
 
@@ -2880,7 +3051,7 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 								 errmsg("localized string format value too long")));
 				}
 				else
-					sprintf(s, "%*s", IS_SUFFIX_FM(n->suffix) ? 0 : -9,
+					sprintf(s, "%*s", IS_SUFFIX_FM(suffix) ? 0 : -9,
 							asc_tolower_z(months_full[tm->tm_mon - 1]));
 				s += strlen(s);
 				break;
@@ -2888,7 +3059,7 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				INVALID_FOR_INTERVAL;
 				if (!tm->tm_mon)
 					break;
-				if (IS_SUFFIX_TM(n->suffix))
+				if (IS_SUFFIX_TM(suffix))
 				{
 					char	   *str = str_toupper_z(localized_abbrev_months[tm->tm_mon - 1], collid);
 
@@ -2907,7 +3078,7 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				INVALID_FOR_INTERVAL;
 				if (!tm->tm_mon)
 					break;
-				if (IS_SUFFIX_TM(n->suffix))
+				if (IS_SUFFIX_TM(suffix))
 				{
 					char	   *str = str_initcap_z(localized_abbrev_months[tm->tm_mon - 1], collid);
 
@@ -2926,7 +3097,7 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				INVALID_FOR_INTERVAL;
 				if (!tm->tm_mon)
 					break;
-				if (IS_SUFFIX_TM(n->suffix))
+				if (IS_SUFFIX_TM(suffix))
 				{
 					char	   *str = str_tolower_z(localized_abbrev_months[tm->tm_mon - 1], collid);
 
@@ -2942,15 +3113,15 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				s += strlen(s);
 				break;
 			case DCH_MM:
-				sprintf(s, "%0*d", IS_SUFFIX_FM(n->suffix) ? 0 : (tm->tm_mon >= 0) ? 2 : 3,
+				sprintf(s, "%0*d", IS_SUFFIX_FM(suffix) ? 0 : (tm->tm_mon >= 0) ? 2 : 3,
 						tm->tm_mon);
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_DAY:
 				INVALID_FOR_INTERVAL;
-				if (IS_SUFFIX_TM(n->suffix))
+				if (IS_SUFFIX_TM(suffix))
 				{
 					char	   *str = str_toupper_z(localized_full_days[tm->tm_wday], collid);
 
@@ -2962,13 +3133,13 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 								 errmsg("localized string format value too long")));
 				}
 				else
-					sprintf(s, "%*s", IS_SUFFIX_FM(n->suffix) ? 0 : -9,
+					sprintf(s, "%*s", IS_SUFFIX_FM(suffix) ? 0 : -9,
 							asc_toupper_z(days[tm->tm_wday]));
 				s += strlen(s);
 				break;
 			case DCH_Day:
 				INVALID_FOR_INTERVAL;
-				if (IS_SUFFIX_TM(n->suffix))
+				if (IS_SUFFIX_TM(suffix))
 				{
 					char	   *str = str_initcap_z(localized_full_days[tm->tm_wday], collid);
 
@@ -2980,13 +3151,13 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 								 errmsg("localized string format value too long")));
 				}
 				else
-					sprintf(s, "%*s", IS_SUFFIX_FM(n->suffix) ? 0 : -9,
+					sprintf(s, "%*s", IS_SUFFIX_FM(suffix) ? 0 : -9,
 							days[tm->tm_wday]);
 				s += strlen(s);
 				break;
 			case DCH_day:
 				INVALID_FOR_INTERVAL;
-				if (IS_SUFFIX_TM(n->suffix))
+				if (IS_SUFFIX_TM(suffix))
 				{
 					char	   *str = str_tolower_z(localized_full_days[tm->tm_wday], collid);
 
@@ -2998,13 +3169,13 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 								 errmsg("localized string format value too long")));
 				}
 				else
-					sprintf(s, "%*s", IS_SUFFIX_FM(n->suffix) ? 0 : -9,
+					sprintf(s, "%*s", IS_SUFFIX_FM(suffix) ? 0 : -9,
 							asc_tolower_z(days[tm->tm_wday]));
 				s += strlen(s);
 				break;
 			case DCH_DY:
 				INVALID_FOR_INTERVAL;
-				if (IS_SUFFIX_TM(n->suffix))
+				if (IS_SUFFIX_TM(suffix))
 				{
 					char	   *str = str_toupper_z(localized_abbrev_days[tm->tm_wday], collid);
 
@@ -3021,7 +3192,7 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				break;
 			case DCH_Dy:
 				INVALID_FOR_INTERVAL;
-				if (IS_SUFFIX_TM(n->suffix))
+				if (IS_SUFFIX_TM(suffix))
 				{
 					char	   *str = str_initcap_z(localized_abbrev_days[tm->tm_wday], collid);
 
@@ -3038,7 +3209,7 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				break;
 			case DCH_dy:
 				INVALID_FOR_INTERVAL;
-				if (IS_SUFFIX_TM(n->suffix))
+				if (IS_SUFFIX_TM(suffix))
 				{
 					char	   *str = str_tolower_z(localized_abbrev_days[tm->tm_wday], collid);
 
@@ -3055,18 +3226,18 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				break;
 			case DCH_DDD:
 			case DCH_IDDD:
-				sprintf(s, "%0*d", IS_SUFFIX_FM(n->suffix) ? 0 : 3,
+				sprintf(s, "%0*d", IS_SUFFIX_FM(suffix) ? 0 : 3,
 						(n->key->id == DCH_DDD) ?
 						tm->tm_yday :
 						date2isoyearday(tm->tm_year, tm->tm_mon, tm->tm_mday));
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_DD:
-				sprintf(s, "%0*d", IS_SUFFIX_FM(n->suffix) ? 0 : 2, tm->tm_mday);
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				sprintf(s, "%0*d", IS_SUFFIX_FM(suffix) ? 0 : 2, tm->tm_mday);
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_DS:
@@ -3105,37 +3276,37 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 			case DCH_D:
 				INVALID_FOR_INTERVAL;
 				sprintf(s, "%d", tm->tm_wday + 1);
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_ID:
 				INVALID_FOR_INTERVAL;
 				sprintf(s, "%d", (tm->tm_wday == 0) ? 7 : tm->tm_wday);
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_WW:
-				sprintf(s, "%0*d", IS_SUFFIX_FM(n->suffix) ? 0 : 2,
+				sprintf(s, "%0*d", IS_SUFFIX_FM(suffix) ? 0 : 2,
 						(tm->tm_yday - 1) / 7 + 1);
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_IW:
-				sprintf(s, "%0*d", IS_SUFFIX_FM(n->suffix) ? 0 : 2,
+				sprintf(s, "%0*d", IS_SUFFIX_FM(suffix) ? 0 : 2,
 						date2isoweek(tm->tm_year, tm->tm_mon, tm->tm_mday));
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_Q:
 				if (!tm->tm_mon)
 					break;
 				sprintf(s, "%d", (tm->tm_mon - 1) / 3 + 1);
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_CC:
@@ -3151,35 +3322,35 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 						i = tm->tm_year / 100 - 1;
 				}
 				if (i <= 99 && i >= -99)
-					sprintf(s, "%0*d", IS_SUFFIX_FM(n->suffix) ? 0 : (i >= 0) ? 2 : 3, i);
+					sprintf(s, "%0*d", IS_SUFFIX_FM(suffix) ? 0 : (i >= 0) ? 2 : 3, i);
 				else
 					sprintf(s, "%d", i);
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_Y_YYY:
 				i = ADJUST_YEAR(tm->tm_year, is_interval) / 1000;
 				sprintf(s, "%d,%03d", i,
 						ADJUST_YEAR(tm->tm_year, is_interval) - (i * 1000));
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_SYYYY:
 				sprintf(s, "%0*d",
-						IS_SUFFIX_FM(n->suffix) ? 0 :
+						IS_SUFFIX_FM(suffix) ? 0 :
 						(ORAADJUST_YEAR(tm->tm_year, is_interval) >= 0) ? 4 : 5,
 						ORAADJUST_YEAR(tm->tm_year, is_interval));
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_YYYY:
 			case DCH_IYYY:
 			case DCH_RRRR:
 				sprintf(s, "%0*d",
-						IS_SUFFIX_FM(n->suffix) ? 0 :
+						IS_SUFFIX_FM(suffix) ? 0 :
 						(ADJUST_YEAR(tm->tm_year, is_interval) >= 0) ? 4 : 5,
 						((n->key->id == DCH_YYYY || n->key->id == DCH_RRRR) ?
 						 ADJUST_YEAR(tm->tm_year, is_interval) :
@@ -3187,14 +3358,14 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 												  tm->tm_mon,
 												  tm->tm_mday),
 									 is_interval)));
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_YYY:
 			case DCH_IYY:
 				sprintf(s, "%0*d",
-						IS_SUFFIX_FM(n->suffix) ? 0 :
+						IS_SUFFIX_FM(suffix) ? 0 :
 						(ADJUST_YEAR(tm->tm_year, is_interval) >= 0) ? 3 : 4,
 						(n->key->id == DCH_YYY ?
 						 ADJUST_YEAR(tm->tm_year, is_interval) :
@@ -3202,15 +3373,15 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 												  tm->tm_mon,
 												  tm->tm_mday),
 									 is_interval)) % 1000);
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_YY:
 			case DCH_IY:
 			case DCH_RR:
 				sprintf(s, "%0*d",
-						IS_SUFFIX_FM(n->suffix) ? 0 :
+						IS_SUFFIX_FM(suffix) ? 0 :
 						(ADJUST_YEAR(tm->tm_year, is_interval) >= 0) ? 2 : 3,
 						((n->key->id == DCH_YY || n->key->id == DCH_RR)?
 						 ADJUST_YEAR(tm->tm_year, is_interval) :
@@ -3218,8 +3389,8 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 												  tm->tm_mon,
 												  tm->tm_mday),
 									 is_interval)) % 100);
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_Y:
@@ -3231,8 +3402,8 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 												  tm->tm_mon,
 												  tm->tm_mday),
 									 is_interval)) % 10);
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_RM:
@@ -3287,21 +3458,21 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 						mon = MONTHS_PER_YEAR - tm->tm_mon;
 					}
 
-					sprintf(s, "%*s", IS_SUFFIX_FM(n->suffix) ? 0 : -4,
+					sprintf(s, "%*s", IS_SUFFIX_FM(suffix) ? 0 : -4,
 							months[mon]);
 					s += strlen(s);
 				}
 				break;
 			case DCH_W:
 				sprintf(s, "%d", (tm->tm_mday - 1) / 7 + 1);
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 			case DCH_J:
 				sprintf(s, "%d", date2j(tm->tm_year, tm->tm_mon, tm->tm_mday));
-				if (IS_SUFFIX_THth(n->suffix))
-					str_numth(s, s, SUFFIX_TH_TYPE(n->suffix));
+				if (IS_SUFFIX_THth(suffix))
+					str_numth(s, s, SUFFIX_TH_TYPE(suffix));
 				s += strlen(s);
 				break;
 		}
@@ -3438,6 +3609,10 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 
 				if (*s == n->character[0])
 					s++;
+				else if (fx_mode1)
+					ereport(ERROR,
+							(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+							 errmsg("ORA-01861: literal does not match format string")));
 				else
 					ereturn(escontext,,
 							(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
@@ -3559,7 +3734,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 						if(numlen == 3)
 							ereport(ERROR,
 											(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-											errmsg("Number value does not match the length of the format item.")));
+											errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 
 						n->sep = true;
 					}
@@ -3567,7 +3742,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (fx_mode1 && numlen != 2)
 						ereport(ERROR,
 									(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-									errmsg("Number value does not match the length of the format item.")));
+									errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 				}
 				if (from_char_parse_int_len(&out->hh, &s, 2, n, escontext) < 0)
 					return;
@@ -3578,7 +3753,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (out->hh < 0 || out->hh > 12)
 						ereport(ERROR,
 								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-							  errmsg("The hour value must be between 1 and 12.")));
+							  errmsg("ORA-01849: hour must be between 1 and 12")));
 				}
 				break;
 			case DCH_HH24:
@@ -3590,7 +3765,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 						if (numlen == 3)
 							ereport(ERROR,
 										(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-										errmsg("Number value does not match the length of the format item.")));
+										errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 
 						n->sep = true;
 					}
@@ -3598,7 +3773,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (fx_mode1 && numlen != 2)
 						ereport(ERROR,
 									(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-									errmsg("Number value does not match the length of the format item.")));
+									errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 				}
 				if (from_char_parse_int_len(&out->hh, &s, 2, n, escontext) < 0)
 					return;
@@ -3608,7 +3783,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (out->hh < 0 || out->hh > 23)
 						ereport(ERROR,
 								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-							  errmsg("The hour value must be between 0 and 23.")));
+							  errmsg("ORA-01850: hour must be between 0 and 23")));
 				}
 				break;
 			case DCH_MI:
@@ -3620,7 +3795,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 						if (numlen == 3)
 							ereport(ERROR,
 										(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-										errmsg("Number value does not match the length of the format item.")));
+										errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 
 						n->sep = true;
 					}
@@ -3628,7 +3803,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (fx_mode1 && numlen != n->key->len)
 						ereport(ERROR,
 									(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-									errmsg("Number value does not match the length of the format item.")));
+									errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 				}
 				if (from_char_parse_int(&out->mi, &s, n, escontext) < 0)
 					return;
@@ -3638,7 +3813,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (out->mi < 0 || out->mi > 59)
 						ereport(ERROR,
 								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-							  errmsg("The minute value must be between 0 and 59.")));
+							  errmsg("ORA-01851: minutes must be between 0 and 59")));
 				}
 				break;
 			case DCH_SS:
@@ -3650,7 +3825,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 						if (numlen == 3)
 							ereport(ERROR,
 										(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-										errmsg("Number value does not match the length of the format item.")));
+										errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 
 						n->sep = true;
 					}
@@ -3658,7 +3833,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (fx_mode1 && numlen != n->key->len)
 						ereport(ERROR,
 									(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-									errmsg("Number value does not match the length of the format item.")));
+									errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 				}
 				if (from_char_parse_int(&out->ss, &s, n, escontext) < 0)
 					return;
@@ -3668,7 +3843,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (out->ss < 0 || out->ss > 59)
 						ereport(ERROR,
 								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-							  errmsg("The second must be between 0 and 59.")));
+							  errmsg("ORA-01852: seconds must be between 0 and 59")));
 				}
 
 				second = true;
@@ -3731,7 +3906,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 				{
 					ereport(ERROR,
 							(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-						  errmsg("date format picture ends before converting entire input string.")));
+						  errmsg("ORA-01830: date format picture ends before converting entire input string")));
 				}
 
 				out->us *= len == 1 ? 100000 :
@@ -3764,7 +3939,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 						default:
 							ereport(ERROR,
 									(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-								  errmsg("Fractional seconds overflow, fractional seconds supports up to 9 digits.")));
+								  errmsg("ORA-01880: the fractional seconds must be between 0 and 999999999")));
 					}
 				}
 
@@ -3893,6 +4068,13 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 			case DCH_MONTH:
 			case DCH_Month:
 			case DCH_month:
+				if (ORA_PARSER == compatible_db && !fx_mode1 &&
+					ora_from_char_month(&value, &s))
+				{
+					if (!from_char_set_int(&out->mm, value, n, escontext))
+						return;
+					break;
+				}
 				if (!from_char_seq_search(&value, &s, months_full,
 										  IS_SUFFIX_TM(n->suffix) ? localized_full_months : NULL,
 										  collid,
@@ -3904,6 +4086,13 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 			case DCH_MON:
 			case DCH_Mon:
 			case DCH_mon:
+				if (ORA_PARSER == compatible_db && !fx_mode1 &&
+					ora_from_char_month(&value, &s))
+				{
+					if (!from_char_set_int(&out->mm, value, n, escontext))
+						return;
+					break;
+				}
 				if (!from_char_seq_search(&value, &s, months,
 										  IS_SUFFIX_TM(n->suffix) ? localized_abbrev_months : NULL,
 										  collid,
@@ -3913,6 +4102,13 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					return;
 				break;
 			case DCH_MM:
+				if (ORA_PARSER == compatible_db && !fx_mode1 &&
+					ora_from_char_month(&value, &s))
+				{
+					if (!from_char_set_int(&out->mm, value, n, escontext))
+						return;
+					break;
+				}
 				if (ORA_PARSER == compatible_db)
 				{
 					numlen = ivy_getnumlength(s);
@@ -3921,7 +4117,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 						if (numlen == 3)
 							ereport(ERROR,
 										(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-										errmsg("Number value does not match the length of the format item.")));
+										errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 
 						n->sep = true;
 					}
@@ -3929,7 +4125,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (fx_mode1 && numlen != n->key->len)
 						ereport(ERROR,
 									(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-									errmsg("Number value does not match the length of the format item.")));
+									errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 				}
 				if (from_char_parse_int(&out->mm, &s, n, escontext) < 0)
 					return;
@@ -3940,7 +4136,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					{
 						ereport(ERROR,
 								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-							  errmsg("The value of month is invalid.")));
+							  errmsg("ORA-01843: not a valid month")));
 					}
 				}
 				break;
@@ -3973,6 +4169,11 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 				if (from_char_parse_int(&out->ddd, &s, n, escontext) < 0)
 					return;
 				SKIP_THth(s, n->suffix);
+				if (ORA_PARSER == compatible_db &&
+					(out->ddd < 1 || out->ddd > 366))
+					ereport(ERROR,
+							(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+							 errmsg("ORA-01848: day of year must be between 1 and 365 (366 for leap year)")));
 				break;
 			case DCH_IDDD:
 				if (from_char_parse_int_len(&out->ddd, &s, 3, n, escontext) < 0)
@@ -3988,7 +4189,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 						if (numlen == 3)
 							ereport(ERROR,
 										(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-										errmsg("Number value does not match the length of the format item.")));
+										errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 
 						n->sep = true;
 					}
@@ -3996,20 +4197,21 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (fx_mode1 && numlen != n->key->len)
 						ereport(ERROR,
 									(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-									errmsg("Number value does not match the length of the format item.")));
+									errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 				}
 				if (from_char_parse_int(&out->dd, &s, n, escontext) < 0)
 					return;
 				SKIP_THth(s, n->suffix);
 				if (ORA_PARSER == compatible_db)
 				{
+					if (out->dd < 1 || out->dd > 31)
+						ora_invalid_day(out->dd);
+
 					/* Check for valid day of month */
 					if (out->year != 0 && out->mm != 0)
 					{
 						if (out->dd > day_tab[isleap(out->year)][out->mm - 1])
-							ereport(ERROR,
-									(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-								  errmsg("The value of day must be between 1 and the last day of the month.")));
+							ora_invalid_day(out->dd);
 					}
 				}
 				break;
@@ -4077,6 +4279,10 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 
 					if (!from_char_set_int(&out->year, years, n, escontext))
 						return;
+					if (ORA_PARSER == compatible_db && out->year == 0)
+						ereport(ERROR,
+								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+								 errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
 					out->yysz = 4;
 					s += nch;
 					SKIP_THth(s, n->suffix);
@@ -4092,7 +4298,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 						if (numlen == 5)
 							ereport(ERROR,
 										(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-										errmsg("Number value does not match the length of the format item.")));
+										errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 
 						n->sep = true;
 					}
@@ -4100,10 +4306,14 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (fx_mode1 && numlen != n->key->len)
 						ereport(ERROR,
 									(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-									errmsg("Number value does not match the length of the format item.")));
+									errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 				}
 				if (from_char_parse_int(&out->year, &s, n, escontext) < 0)
 					return;
+				if (ORA_PARSER == compatible_db && out->year == 0)
+					ereport(ERROR,
+							(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+							 errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
 				out->yysz = 4;
 				SKIP_THth(s, n->suffix);
 				break;
@@ -4118,7 +4328,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (out->year < -4712 || out->year > 9999 || out->year == 0)
 						ereport(ERROR,
 								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-								 errmsg("YEAR must be between -4713 and +9999, and not be 0")));
+								 errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
 				}
 				out->yysz = 4;
 				SKIP_THth(s, n->suffix);
@@ -4133,7 +4343,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 						if (numlen == 4)
 							ereport(ERROR,
 										(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-										errmsg("Number value does not match the length of the format item.")));
+										errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 					
 						n->sep = true;
 					}
@@ -4141,7 +4351,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (fx_mode1 && numlen != n->key->len)
 						ereport(ERROR,
 									(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-									errmsg("Number value does not match the length of the format item.")));
+									errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 				}
 				len = from_char_parse_int(&out->year, &s, n, escontext);
 				if (len < 0)
@@ -4155,7 +4365,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 						if (len > 3)
 							ereport(ERROR,
 									(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-								  errmsg("The numeric value does not match the length of the format item.")));
+								  errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 						out->year = ora_adjust_partial_year(out->year, n->key->id);
 					}
 				}
@@ -4173,7 +4383,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (fx_mode1 && numlen != n->key->len)
 						ereport(ERROR,
 									(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-									errmsg("Number value does not match the length of the format item.")));
+									errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 				}
 				len = from_char_parse_int(&out->year, &s, n, escontext);
 				if (len < 0)
@@ -4187,7 +4397,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 						/*if (len > 2)
 							ereport(ERROR,
 									(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-								  errmsg("The numeric value does not match the length of the format item.")));*/
+								  errmsg("ORA-01862: the numeric value does not match the length of the format item")));*/
 						out->year = ora_adjust_partial_year(out->year, n->key->id);
 					}
 				}
@@ -4226,7 +4436,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 						if (len > 1)
 							ereport(ERROR,
 									(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-								  errmsg("The numeric value does not match the length of the format item.")));
+								  errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 						out->year = ora_adjust_partial_year(out->year, n->key->id);
 					}
 				}
@@ -4241,14 +4451,14 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					if (*s == '-')
 						ereport(ERROR,
 							(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-							 errmsg("The year value must be between -4713 and +9999, and it is not 0")));
+							 errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
 					numlen = ivy_getnumlength(s);
 					if (numlen < 6)
 					{
 						if (numlen == 5)
 							ereport(ERROR,
 									(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-								  errmsg("Number value does not match the length of the format item.")));
+								  errmsg("ORA-01862: the numeric value does not match the length of the format item")));
 
 						n->sep = true;
 					}
@@ -4258,6 +4468,10 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					return;
 				if (len < 4)
 					out->year = adjust_partial_year_to_2020RR(out->year);
+				if (ORA_PARSER == compatible_db && out->year == 0)
+					ereport(ERROR,
+							(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+							 errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
 				out->yysz = 4;
 				SKIP_THth(s, n->suffix);
 				break;
@@ -4334,6 +4548,10 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 	 */
 	if (std)
 	{
+		if (n->type != NODE_TYPE_END && fx_mode1)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+					 errmsg("ORA-01840: input value not long enough for date format")));
 		if (n->type != NODE_TYPE_END)
 			ereturn(escontext,,
 					(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
@@ -4342,6 +4560,10 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 		while (*s != '\0' && isspace((unsigned char) *s))
 			s++;
 
+		if (*s != '\0' && fx_mode1)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+					 errmsg("ORA-01830: date format picture ends before converting entire input string")));
 		if (*s != '\0')
 			ereturn(escontext,,
 					(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
@@ -4350,12 +4572,21 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 
 	if (ORA_PARSER == compatible_db)
 	{
+		/* Only elements of the time can be left out at the end. */
+		for (; n->type != NODE_TYPE_END; n++)
+		{
+			if (ora_is_date_element(n))
+				ereport(ERROR,
+						(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+						 errmsg("ORA-01840: input value not long enough for date format")));
+		}
+
 		while(*s != '\0' && *s == ' ')
 			s++;
 		if (n->type == NODE_TYPE_END && *s != '\0')
 			ereport(ERROR,
 				(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-				errmsg("datetime format picture ends before converting entire input string")));
+				errmsg("ORA-01830: date format picture ends before converting entire input string")));
 	}
 }
 
@@ -5534,7 +5765,7 @@ final_datetime_check(TmFromChar *out)
 	if (out->mm != 0 && (out->mm < 1 || out->mm > MONTHS_PER_YEAR))
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-				 errmsg("The value of month is invalid.")));
+				 errmsg("ORA-01843: not a valid month")));
 
 	/*
 	 * Final check for valid day of month
@@ -5547,15 +5778,13 @@ final_datetime_check(TmFromChar *out)
 	if (out->year != 0 && out->mm != 0)
 	{
 		if (out->dd > day_tab[isleap(out->year)][out->mm - 1])
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-				  errmsg("The value of day must be between 1 and the last day of the month.")));
+			ora_invalid_day(out->dd);
 	}
 
 	if (out->hh == 24 && (out->mi > 0 || out->ss > 0))
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-			  errmsg("The value of datetime is invalid.")));
+			  errmsg("ORA-01850: hour must be between 0 and 23")));
 
 	if (ORA_PARSER == compatible_db)
 	{
@@ -5568,7 +5797,7 @@ final_datetime_check(TmFromChar *out)
 		{
 			ereport(ERROR,
 					(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-				  errmsg("The year value must be between -4713 and +9999, and can not be 0")));
+				  errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
 		}
 	}
 }
@@ -5587,15 +5816,13 @@ final_datetime_check_for_conv_func(struct pg_tm *out)
 	if (out->tm_year != 0 && out->tm_mon != 0)
 	{
 		if (out->tm_mday > day_tab[isleap(out->tm_year)][out->tm_mon - 1])
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-				  errmsg("The value of day must be between 1 and the last day of the month.")));
+			ora_invalid_day(out->tm_mday);
 	}
 
 	if (out->tm_hour == 24 && (out->tm_min > 0 || out->tm_sec > 0))
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-			  errmsg("The value of datetime is invalid.")));
+			  errmsg("ORA-01850: hour must be between 0 and 23")));
 
 	if (ORA_PARSER == compatible_db)
 	{
@@ -5605,7 +5832,7 @@ final_datetime_check_for_conv_func(struct pg_tm *out)
 		{
 			ereport(ERROR,
 					(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-				  errmsg("The year value must be between -4713 and +9999, and can not be 0")));
+				  errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
 		}
 	}
 }
@@ -5721,6 +5948,10 @@ ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 	{
 		if (tm->tm_hour < 1 || tm->tm_hour > HOURS_PER_DAY / 2)
 		{
+			if (ORA_PARSER == compatible_db)
+				ereport(ERROR,
+						(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+						 errmsg("ORA-01849: hour must be between 1 and 12")));
 			errsave(escontext,
 					(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
 					 errmsg("hour \"%d\" is invalid for the 12-hour clock",
@@ -7137,9 +7368,7 @@ ora_NUM_processor(FormatNode *node, NUMDesc *Num, char *inout,
 		input_tem--;
 		if (ntem->type != NODE_TYPE_ACTION)
 		{
-			ereport(ERROR,
-							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-								 errmsg("invalid number format model")));
+			ora_invalid_number_format();
 		}
 
 		/*
@@ -7184,9 +7413,7 @@ ora_NUM_processor(FormatNode *node, NUMDesc *Num, char *inout,
 					if ((*input_tem == '-' || *input_tem == '+') && input_tem == Np->inout)
 						break;
 
-					ereport(ERROR,
-						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-							 errmsg("invalid number")));
+					ora_invalid_number();
 				}
 				break;
 
@@ -7194,9 +7421,7 @@ ora_NUM_processor(FormatNode *node, NUMDesc *Num, char *inout,
 			case NUM_D:
 				if (*input_tem != '.' || isrigth == false)
 				{
-					ereport(ERROR,
-						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-							errmsg("invalid number format model")));
+					ora_invalid_number();
 				}
 				isrigth = false;
 				break;
@@ -7210,55 +7435,41 @@ ora_NUM_processor(FormatNode *node, NUMDesc *Num, char *inout,
 				/* This must not match a digit, which would be lost. */
 				if (*input_tem != ',')
 				{
-					ereport(ERROR,
-						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-							errmsg("invalid number format model")));
+					ora_invalid_number();
 				}
 				if (isrigth == true)
 					isrigth = false;
 
 				if (ntem == node || (ntem+1)->type == NODE_TYPE_END)
 				{
-					ereport(ERROR,
-						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-							errmsg("invalid number format model")));
+					ora_invalid_number_format();
 				}
 				break;
 
 			case NUM_PR:
 				if ( (ntem+1)->type != NODE_TYPE_END)
-					ereport(ERROR,
-							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-								 errmsg("invalid number format model")));
+					ora_invalid_number_format();
 				if (isdigit((unsigned char) *input_tem))
 					input_tem++;
 				else if (*input_tem != '>')
-					ereport(ERROR,
-							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-								 errmsg("invalid number format model")));
+					ora_invalid_number();
 				break;
 
 			case NUM_MI:
 				if (*input_tem != '-' && *input_tem != '+' && *input_tem != ' ')
 				{
-					ereport(ERROR,
-							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-								 errmsg("invalid number format model")));
+					ora_invalid_number();
 				}
 				if ((ntem+1)->type != NODE_TYPE_END)
 				{
-					ereport(ERROR,
-							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-								errmsg("invalid number format model")));
+					ora_invalid_number_format();
 				}
 				break;
 
 			case NUM_FM:
 				if (ntem != node)
 				{
-					ereport(ERROR,
-							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-								errmsg("invalid number format model")));
+					ora_invalid_number_format();
 				}
 				input_tem++;
 				break;
@@ -7269,14 +7480,10 @@ ora_NUM_processor(FormatNode *node, NUMDesc *Num, char *inout,
 				 */
 			case NUM_S:
 				if (*input_tem != '-' && *input_tem != '+')
-					ereport(ERROR,
-							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-								 errmsg("invalid number format model")));
+					ora_invalid_number();
 
 				if (ntem != node && (ntem+1)->type != NODE_TYPE_END)
-					ereport(ERROR,
-							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-								errmsg("invalid number format model")));
+					ora_invalid_number_format();
 				break;
 		}
 	}while(ntem != node && input_tem > Np->inout);
@@ -7287,9 +7494,7 @@ ora_NUM_processor(FormatNode *node, NUMDesc *Num, char *inout,
 	if (ntem == node && input_tem > Np->inout)
 	{
 		if ( isdigit((unsigned char) *(input_tem - 1)) || *(input_tem - 1) == '.' || *(input_tem - 1) == ',' )
-			ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-					errmsg("invalid number format model")));
+			ora_invalid_number();
 	}
 
 	n = ntem;
@@ -7665,9 +7870,7 @@ Numeric ora_to_number_internal(text *value, text *fmt)
 
 			/* An exponent must have at least one digit */
 			if (!has_exp_digit)
-				ereport(ERROR,
-						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-						 errmsg("invalid number format model")));
+				ora_invalid_number();
 
 			if (exp_overflow)
 			{
@@ -7695,14 +7898,10 @@ Numeric ora_to_number_internal(text *value, text *fmt)
 			p++;
 
 		if (*p != '\0')
-			ereport(ERROR,
-					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-					 errmsg("invalid number format model")));
+			ora_invalid_number();
 
 		if (!has_digit)
-			ereport(ERROR,
-					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-					 errmsg("invalid number format model")));
+			ora_invalid_number();
 
 		/*
 		 * Derive the numeric typmod from the mantissa digits and the

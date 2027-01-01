@@ -1401,6 +1401,19 @@ SELECT b, char_length(b) FROM test2;
      </tgroup>
     </table>
 
+
+   <para>
+    In Oracle mode, the types
+    <type>NVARCHAR2(<replaceable>n</replaceable>)</type>,
+    <type>NCHAR(<replaceable>n</replaceable>)</type>,
+    <type>NATIONAL CHARACTER VARYING(<replaceable>n</replaceable>)</type> and
+    similar spellings are the types <type>VARCHAR2</type> and
+    <type>CHAR</type> with a length of <replaceable>n</replaceable>
+    characters.  There is no separate national character set: the values are
+    stored in the encoding of the database, which should be UTF-8.  The
+    literals <literal>N'...'</literal> and <literal>NQ'[...]'</literal> are
+    the same as those without <literal>N</literal>.
+   </para>
   </sect1>
 
  <sect1 id="datatype-binary">

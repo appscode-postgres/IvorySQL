@@ -10,7 +10,7 @@ INSERT INTO DATE_TBL VALUES ('1996-03-01');
 INSERT INTO DATE_TBL VALUES ('1996-03-02');
 INSERT INTO DATE_TBL VALUES ('1997-02-28');
 INSERT INTO DATE_TBL VALUES ('1997-02-29');
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01839: date not valid for month specified
 LINE 1: INSERT INTO DATE_TBL VALUES ('1997-02-29');
                                      ^
 INSERT INTO DATE_TBL VALUES ('1997-03-01');
@@ -22,7 +22,7 @@ INSERT INTO DATE_TBL VALUES ('2038-04-08');
 INSERT INTO DATE_TBL VALUES ('2039-04-09');
 INSERT INTO DATE_TBL VALUES ('2040-04-10');
 INSERT INTO DATE_TBL VALUES ('2040-04-10 BC');
-ERROR:  datetime format picture ends before converting entire input string
+ERROR:  ORA-01830: date format picture ends before converting entire input string
 LINE 1: INSERT INTO DATE_TBL VALUES ('2040-04-10 BC');
                                      ^
 SELECT f1 FROM DATE_TBL;
@@ -74,8 +74,8 @@ SELECT f1 FROM DATE_TBL
 SET datestyle TO iso;  -- display results in ISO
 SET datestyle TO ymd;
 SELECT date 'January 8, 1999';
-ERROR:  invalid value "Janu" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Janu" is invalid for "YYYY".
 SELECT date '1999-01-08';
   oradate   
 ------------
@@ -103,35 +103,39 @@ ERROR:  unmatched format separator "-"
 SELECT date '1999.008';
 ERROR:  unmatched format separator "-"
 SELECT date 'J2451187';
-ERROR:  invalid value "J245" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "J245" is invalid for "YYYY".
 SELECT date 'January 8, 99 BC';
-ERROR:  invalid value "Janu" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Janu" is invalid for "YYYY".
 SELECT date '99-Jan-08';
-ERROR:  invalid value "Ja" for "MM"
-DETAIL:  Value must be an integer.
+  oradate   
+------------
+ 0099-01-08
+(1 row)
+
 SELECT date '1999-Jan-08';
-ERROR:  invalid value "Ja" for "MM"
-DETAIL:  Value must be an integer.
+  oradate   
+------------
+ 1999-01-08
+(1 row)
+
 SELECT date '08-Jan-99';
-ERROR:  invalid value "Ja" for "MM"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date '08-Jan-1999';
-ERROR:  invalid value "Ja" for "MM"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date 'Jan-08-99';
-ERROR:  invalid value "Jan-" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Jan-" is invalid for "YYYY".
 SELECT date 'Jan-08-1999';
-ERROR:  invalid value "Jan-" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Jan-" is invalid for "YYYY".
 SELECT date '99-08-Jan';
-ERROR:  invalid value "Ja" for "DD"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Ja" is invalid for "DD".
 SELECT date '1999-08-Jan';
-ERROR:  invalid value "Ja" for "DD"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Ja" is invalid for "DD".
 SELECT date '99 Jan 08';
 ERROR:  unmatched format separator "-"
 SELECT date '1999 Jan 08';
@@ -141,11 +145,11 @@ ERROR:  unmatched format separator "-"
 SELECT date '08 Jan 1999';
 ERROR:  unmatched format separator "-"
 SELECT date 'Jan 08 99';
-ERROR:  invalid value "Jan " for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Jan " is invalid for "YYYY".
 SELECT date 'Jan 08 1999';
-ERROR:  invalid value "Jan " for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Jan " is invalid for "YYYY".
 SELECT date '99 08 Jan';
 ERROR:  unmatched format separator "-"
 SELECT date '1999 08 Jan';
@@ -163,13 +167,13 @@ SELECT date '1999-01-08';
 (1 row)
 
 SELECT date '08-01-99';
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date '08-01-1999';
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date '01-08-99';
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date '01-08-1999';
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date '99-08-01';
   oradate   
 ------------
@@ -200,8 +204,8 @@ SELECT date '1999 08 01';
 ERROR:  unmatched format separator "-"
 SET datestyle TO dmy;
 SELECT date 'January 8, 1999';
-ERROR:  invalid value "Janu" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Janu" is invalid for "YYYY".
 SELECT date '1999-01-08';
   oradate   
 ------------
@@ -229,35 +233,39 @@ ERROR:  unmatched format separator "-"
 SELECT date '1999.008';
 ERROR:  unmatched format separator "-"
 SELECT date 'J2451187';
-ERROR:  invalid value "J245" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "J245" is invalid for "YYYY".
 SELECT date 'January 8, 99 BC';
-ERROR:  invalid value "Janu" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Janu" is invalid for "YYYY".
 SELECT date '99-Jan-08';
-ERROR:  invalid value "Ja" for "MM"
-DETAIL:  Value must be an integer.
+  oradate   
+------------
+ 0099-01-08
+(1 row)
+
 SELECT date '1999-Jan-08';
-ERROR:  invalid value "Ja" for "MM"
-DETAIL:  Value must be an integer.
+  oradate   
+------------
+ 1999-01-08
+(1 row)
+
 SELECT date '08-Jan-99';
-ERROR:  invalid value "Ja" for "MM"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date '08-Jan-1999';
-ERROR:  invalid value "Ja" for "MM"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date 'Jan-08-99';
-ERROR:  invalid value "Jan-" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Jan-" is invalid for "YYYY".
 SELECT date 'Jan-08-1999';
-ERROR:  invalid value "Jan-" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Jan-" is invalid for "YYYY".
 SELECT date '99-08-Jan';
-ERROR:  invalid value "Ja" for "DD"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Ja" is invalid for "DD".
 SELECT date '1999-08-Jan';
-ERROR:  invalid value "Ja" for "DD"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Ja" is invalid for "DD".
 SELECT date '99 Jan 08';
 ERROR:  unmatched format separator "-"
 SELECT date '1999 Jan 08';
@@ -267,11 +275,11 @@ ERROR:  unmatched format separator "-"
 SELECT date '08 Jan 1999';
 ERROR:  unmatched format separator "-"
 SELECT date 'Jan 08 99';
-ERROR:  invalid value "Jan " for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Jan " is invalid for "YYYY".
 SELECT date 'Jan 08 1999';
-ERROR:  invalid value "Jan " for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Jan " is invalid for "YYYY".
 SELECT date '99 08 Jan';
 ERROR:  unmatched format separator "-"
 SELECT date '1999 08 Jan';
@@ -289,13 +297,13 @@ SELECT date '1999-01-08';
 (1 row)
 
 SELECT date '08-01-99';
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date '08-01-1999';
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date '01-08-99';
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date '01-08-1999';
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date '99-08-01';
   oradate   
 ------------
@@ -326,8 +334,8 @@ SELECT date '1999 08 01';
 ERROR:  unmatched format separator "-"
 SET datestyle TO mdy;
 SELECT date 'January 8, 1999';
-ERROR:  invalid value "Janu" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Janu" is invalid for "YYYY".
 SELECT date '1999-01-08';
   oradate   
 ------------
@@ -355,35 +363,39 @@ ERROR:  unmatched format separator "-"
 SELECT date '1999.008';
 ERROR:  unmatched format separator "-"
 SELECT date 'J2451187';
-ERROR:  invalid value "J245" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "J245" is invalid for "YYYY".
 SELECT date 'January 8, 99 BC';
-ERROR:  invalid value "Janu" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Janu" is invalid for "YYYY".
 SELECT date '99-Jan-08';
-ERROR:  invalid value "Ja" for "MM"
-DETAIL:  Value must be an integer.
+  oradate   
+------------
+ 0099-01-08
+(1 row)
+
 SELECT date '1999-Jan-08';
-ERROR:  invalid value "Ja" for "MM"
-DETAIL:  Value must be an integer.
+  oradate   
+------------
+ 1999-01-08
+(1 row)
+
 SELECT date '08-Jan-99';
-ERROR:  invalid value "Ja" for "MM"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date '08-Jan-1999';
-ERROR:  invalid value "Ja" for "MM"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date 'Jan-08-99';
-ERROR:  invalid value "Jan-" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Jan-" is invalid for "YYYY".
 SELECT date 'Jan-08-1999';
-ERROR:  invalid value "Jan-" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Jan-" is invalid for "YYYY".
 SELECT date '99-08-Jan';
-ERROR:  invalid value "Ja" for "DD"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Ja" is invalid for "DD".
 SELECT date '1999-08-Jan';
-ERROR:  invalid value "Ja" for "DD"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Ja" is invalid for "DD".
 SELECT date '99 Jan 08';
 ERROR:  unmatched format separator "-"
 SELECT date '1999 Jan 08';
@@ -393,11 +405,11 @@ ERROR:  unmatched format separator "-"
 SELECT date '08 Jan 1999';
 ERROR:  unmatched format separator "-"
 SELECT date 'Jan 08 99';
-ERROR:  invalid value "Jan " for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Jan " is invalid for "YYYY".
 SELECT date 'Jan 08 1999';
-ERROR:  invalid value "Jan " for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "Jan " is invalid for "YYYY".
 SELECT date '99 08 Jan';
 ERROR:  unmatched format separator "-"
 SELECT date '1999 08 Jan';
@@ -415,13 +427,13 @@ SELECT date '1999-01-08';
 (1 row)
 
 SELECT date '08-01-99';
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date '08-01-1999';
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date '01-08-99';
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date '01-08-1999';
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01847: day of month must be between 1 and last day of month
 SELECT date '99-08-01';
   oradate   
 ------------
@@ -461,18 +473,18 @@ SELECT date '5874898-01-01';  -- out of range
 ERROR:  unmatched format separator "-"
 -- Test non-error-throwing API
 SELECT pg_input_is_valid('now', 'date');
-ERROR:  invalid value "now" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "now" is invalid for "YYYY".
 SELECT pg_input_is_valid('garbage', 'date');
-ERROR:  invalid value "garb" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "garb" is invalid for "YYYY".
 SELECT pg_input_is_valid('6874898-01-01', 'date');
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 SELECT * FROM pg_input_error_info('garbage', 'date');
-ERROR:  invalid value "garb" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "garb" is invalid for "YYYY".
 SELECT * FROM pg_input_error_info('6874898-01-01', 'date');
-ERROR:  Number value does not match the length of the format item.
+ERROR:  ORA-01862: the numeric value does not match the length of the format item
 RESET datestyle;
 --
 -- Simple math
@@ -499,26 +511,26 @@ SELECT f1 - date '2000-01-01' AS "Days From 2K" FROM DATE_TBL;
 (15 rows)
 
 SELECT f1 - date 'epoch' AS "Days From Epoch" FROM DATE_TBL;
-ERROR:  invalid value "epoc" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "epoc" is invalid for "YYYY".
 SELECT date 'yesterday' - date 'today' AS "One day";
-ERROR:  invalid value "yest" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "yest" is invalid for "YYYY".
 SELECT date 'today' - date 'tomorrow' AS "One day";
-ERROR:  invalid value "toda" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "toda" is invalid for "YYYY".
 SELECT date 'yesterday' - date 'tomorrow' AS "Two days";
-ERROR:  invalid value "yest" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "yest" is invalid for "YYYY".
 SELECT date 'tomorrow' - date 'today' AS "One day";
-ERROR:  invalid value "tomo" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "tomo" is invalid for "YYYY".
 SELECT date 'today' - date 'yesterday' AS "One day";
-ERROR:  invalid value "toda" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "toda" is invalid for "YYYY".
 SELECT date 'tomorrow' - date 'yesterday' AS "Two days";
-ERROR:  invalid value "tomo" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "tomo" is invalid for "YYYY".
 --
 -- test extract!
 --
@@ -858,98 +870,98 @@ ERROR:  trailing characters remain in input string after datetime format
 -- test infinity
 --
 select 'infinity'::date, '-infinity'::date;
-ERROR:  invalid value "infi" for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: select 'infinity'::date, '-infinity'::date;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "infi" is invalid for "YYYY".
 select 'infinity'::date > 'today'::date as t;
-ERROR:  invalid value "infi" for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: select 'infinity'::date > 'today'::date as t;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "infi" is invalid for "YYYY".
 select '-infinity'::date < 'today'::date as t;
-ERROR:  invalid value "-inf" for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: select '-infinity'::date < 'today'::date as t;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "-inf" is invalid for "YYYY".
 select isfinite('infinity'::date), isfinite('-infinity'::date), isfinite('today'::date);
-ERROR:  invalid value "infi" for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: select isfinite('infinity'::date), isfinite('-infinity'::dat...
                         ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "infi" is invalid for "YYYY".
 select 'infinity'::date = '+infinity'::date as t;
-ERROR:  invalid value "infi" for "YYYY"
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
 LINE 1: select 'infinity'::date = '+infinity'::date as t;
                ^
-DETAIL:  Value must be an integer.
+DETAIL:  The value "infi" is invalid for "YYYY".
 --
 -- oscillating fields from non-finite date:
 --
 SELECT PGEXTRACT(DAY FROM DATE 'infinity');      -- NULL
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 SELECT PGEXTRACT(DAY FROM DATE '-infinity');     -- NULL
-ERROR:  invalid value "-inf" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "-inf" is invalid for "YYYY".
 -- all supported fields
 SELECT PGEXTRACT(DAY           FROM DATE 'infinity');    -- NULL
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 SELECT PGEXTRACT(MONTH         FROM DATE 'infinity');    -- NULL
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 SELECT PGEXTRACT(QUARTER       FROM DATE 'infinity');    -- NULL
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 SELECT PGEXTRACT(WEEK          FROM DATE 'infinity');    -- NULL
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 SELECT PGEXTRACT(DOW           FROM DATE 'infinity');    -- NULL
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 SELECT PGEXTRACT(ISODOW        FROM DATE 'infinity');    -- NULL
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 SELECT PGEXTRACT(DOY           FROM DATE 'infinity');    -- NULL
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 --
 -- monotonic fields from non-finite date:
 --
 SELECT PGEXTRACT(EPOCH FROM DATE 'infinity');         --  Infinity
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 SELECT PGEXTRACT(EPOCH FROM DATE '-infinity');        -- -Infinity
-ERROR:  invalid value "-inf" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "-inf" is invalid for "YYYY".
 -- all supported fields
 SELECT PGEXTRACT(YEAR       FROM DATE 'infinity');    --  Infinity
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 SELECT PGEXTRACT(DECADE     FROM DATE 'infinity');    --  Infinity
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 SELECT PGEXTRACT(CENTURY    FROM DATE 'infinity');    --  Infinity
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 SELECT PGEXTRACT(MILLENNIUM FROM DATE 'infinity');    --  Infinity
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 SELECT PGEXTRACT(JULIAN     FROM DATE 'infinity');    --  Infinity
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 SELECT PGEXTRACT(ISOYEAR    FROM DATE 'infinity');    --  Infinity
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 SELECT PGEXTRACT(EPOCH      FROM DATE 'infinity');    --  Infinity
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 --
 -- wrong fields from non-finite date:
 --
 SELECT PGEXTRACT(MICROSEC  FROM DATE 'infinity');     -- error
-ERROR:  invalid value "infi" for "YYYY"
-DETAIL:  Value must be an integer.
+ERROR:  ORA-01858: a non-numeric character was found where a numeric was expected
+DETAIL:  The value "infi" is invalid for "YYYY".
 -- test constructors
 select make_date(2013, 7, 15);
  make_date  

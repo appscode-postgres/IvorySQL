@@ -6,7 +6,7 @@ CREATE TABLE TEST_DATE(a date);
 SET NLS_DATE_FORMAT='YYYY-MM-DD';
 INSERT INTO TEST_DATE VALUES('1990-1-19');
 INSERT INTO TEST_DATE VALUES('1990-1-19 11:11:11');		-- hour/minute/second is zero 
-ERROR:  datetime format picture ends before converting entire input string
+ERROR:  ORA-01830: date format picture ends before converting entire input string
 LINE 1: INSERT INTO TEST_DATE VALUES('1990-1-19 11:11:11');
                                      ^
 SELECT * FROM TEST_DATE;
@@ -28,16 +28,16 @@ SELECT * FROM TEST_DATE;
 
 -- check for leap year
 INSERT INTO TEST_DATE VALUES('1989-2-30');
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01839: date not valid for month specified
 LINE 1: INSERT INTO TEST_DATE VALUES('1989-2-30');
                                      ^
 INSERT INTO TEST_DATE VALUES('1989-2-29');
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01839: date not valid for month specified
 LINE 1: INSERT INTO TEST_DATE VALUES('1989-2-29');
                                      ^
 INSERT INTO TEST_DATE VALUES('1989-2-28');
 INSERT INTO TEST_DATE VALUES('2000-2-30');
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01839: date not valid for month specified
 LINE 1: INSERT INTO TEST_DATE VALUES('2000-2-30');
                                      ^
 INSERT INTO TEST_DATE VALUES('2000-2-29');
@@ -294,16 +294,16 @@ SELECT * FROM TEST_TIMESTAMP;
 
 -- check for leap year
 INSERT INTO TEST_TIMESTAMP VALUES('1989-2-30');
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01839: date not valid for month specified
 LINE 1: INSERT INTO TEST_TIMESTAMP VALUES('1989-2-30');
                                           ^
 INSERT INTO TEST_TIMESTAMP VALUES('1989-2-29');
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01839: date not valid for month specified
 LINE 1: INSERT INTO TEST_TIMESTAMP VALUES('1989-2-29');
                                           ^
 INSERT INTO TEST_TIMESTAMP VALUES('1989-2-28');
 INSERT INTO TEST_TIMESTAMP VALUES('2000-2-30');
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01839: date not valid for month specified
 LINE 1: INSERT INTO TEST_TIMESTAMP VALUES('2000-2-30');
                                           ^
 INSERT INTO TEST_TIMESTAMP VALUES('2000-2-29');
@@ -564,16 +564,16 @@ SELECT * FROM TEST_TIMESTAMPTZ;
 
 -- check for leap year
 INSERT INTO TEST_TIMESTAMPTZ VALUES('1989-2-30');	--ERROR
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01839: date not valid for month specified
 LINE 1: INSERT INTO TEST_TIMESTAMPTZ VALUES('1989-2-30');
                                             ^
 INSERT INTO TEST_TIMESTAMPTZ VALUES('1989-2-29');	--ERROR
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01839: date not valid for month specified
 LINE 1: INSERT INTO TEST_TIMESTAMPTZ VALUES('1989-2-29');
                                             ^
 INSERT INTO TEST_TIMESTAMPTZ VALUES('1989-2-28');
 INSERT INTO TEST_TIMESTAMPTZ VALUES('2000-2-30');	--ERROR
-ERROR:  The value of day must be between 1 and the last day of the month.
+ERROR:  ORA-01839: date not valid for month specified
 LINE 1: INSERT INTO TEST_TIMESTAMPTZ VALUES('2000-2-30');
                                             ^
 INSERT INTO TEST_TIMESTAMPTZ VALUES('2000-2-29');

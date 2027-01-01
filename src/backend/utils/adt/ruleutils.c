@@ -10524,8 +10524,9 @@ get_decode_expr(CaseExpr *caseexpr, deparse_context *context)
 			return false;
 	}
 
+	/* The conversion to the type of the search values is made again. */
 	appendStringInfoString(buf, "DECODE(");
-	get_rule_expr((Node *) caseexpr->arg, context, true);
+	get_rule_expr((Node *) caseexpr->arg, context, false);
 	foreach(lc, caseexpr->args)
 	{
 		CaseWhen   *when = lfirst_node(CaseWhen, lc);

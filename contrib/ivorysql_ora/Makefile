@@ -27,6 +27,8 @@ OBJS = \
 	src/builtin_functions/numeric_datatype_functions.o \
 	src/builtin_functions/number_math_functions.o \
 	src/builtin_functions/misc_functions.o \
+	src/builtin_functions/conversion_functions.o \
+	src/builtin_packages/utl_raw/utl_raw.o \
 	src/builtin_packages/dbms_output/dbms_output.o \
 	src/builtin_packages/utl_file/utl_file.o \
 	src/merge/ora_merge.o \
@@ -60,7 +62,8 @@ ivorysql_ora--1.1--1.2.sql: src/datatype/datatype--1.1--1.2.sql \
 	src/builtin_functions/builtin_functions--1.1--1.2.sql \
 	src/sysview/sysview--1.1--1.2.sql \
 	src/sysview/dictionary--1.1--1.2.sql \
-	src/builtin_packages/dbms_lob/dbms_lob--1.1--1.2.sql
+	src/builtin_packages/dbms_lob/dbms_lob--1.1--1.2.sql \
+	src/builtin_packages/utl_raw/utl_raw--1.1--1.2.sql
 
 $(DATA_built): gensql.pl
 	$(PERL) $< gcc_build $(patsubst ivorysql_ora--%.sql, %,$@)
@@ -97,6 +100,7 @@ ORA_REGRESS = \
 	ora_binary_float_format \
 	ora_raw_long \
 	ora_raw_hex \
+	ora_conversion_functions \
 	ora_character_datatype_functions \
 	ora_regexp_like \
 	ora_regexp_instr \

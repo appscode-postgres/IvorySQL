@@ -98,6 +98,8 @@ extern int	plisql_predefined_exception_errnum(const char *name);
 /* Map between Oracle error numbers and SQLSTATEs */
 extern int	plisql_errnum_to_sqlstate(int errnum);
 extern int	plisql_sqlstate_to_errnum(int sqlerrstate);
+extern int	plisql_error_to_errnum(const ErrorData *edata);
+extern int	plisql_message_errnum(const ErrorData *edata);
 
 /* Process PRAGMA EXCEPTION_INIT directive (compile-time) */
 extern void plisql_process_pragma_exception_init(const char *exc_name,

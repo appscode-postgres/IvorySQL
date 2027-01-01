@@ -58,6 +58,60 @@ SELECT UTL_RAW.CAST_TO_RAW('\n');
  \x5c6e
 (1 row)
 
+-- The other functions.  NULL as an argument of CONCAT is an empty value.
+\pset null NULL
+select utl_raw.cast_to_varchar2('616263') a, utl_raw.length('AABB') b, utl_raw.concat('01','02',null,'FF') c, utl_raw.concat() c2, utl_raw.substr('01020304',2,2) d, utl_raw.substr('01020304',-3) e, utl_raw.compare('0102','0103') f, utl_raw.compare('01','0100') g, utl_raw.compare('01','01FF','FF') h, utl_raw.reverse('0102F3') i from dual;
+  a  | b |    c     |  c2  |   d    |    e     | f | g | h |    i     
+-----+---+----------+------+--------+----------+---+---+---+----------
+ abc | 2 | \x0102ff | NULL | \x0203 | \x020304 | 2 | 0 | 0 | \xf30201
+(1 row)
+
+select utl_raw.bit_and('0F0F','FF') a, utl_raw.bit_or('0F','F000') b, utl_raw.bit_xor('FF','0F') c, utl_raw.bit_complement('0F') d, utl_raw.copies('AB',3) e, utl_raw.cast_from_number(123.45) f, utl_raw.cast_from_number(-123) g, utl_raw.cast_from_number(0) h, utl_raw.cast_to_number('C2021846') i, utl_raw.cast_to_number(utl_raw.cast_from_number(-0.00123)) j from dual;
+   a    |   b    |  c   |  d   |    e     |     f      |     g      |  h   |   i    |    j     
+--------+--------+------+------+----------+------------+------------+------+--------+----------
+ \x0f0f | \xff00 | \xf0 | \xf0 | \xababab | \xc202182e | \x3d644e66 | \x80 | 123.69 | -0.00123
+(1 row)
+
+select utl_raw.cast_from_binary_integer(1) a, utl_raw.cast_from_binary_integer(1,2) b, utl_raw.cast_to_binary_integer('FF') c, utl_raw.cast_to_binary_integer('FFFFFFFF') d, utl_raw.cast_to_binary_integer('01000000',2) e from dual;
+     a      |     b      |  c  | d  | e 
+------------+------------+-----+----+---
+ \x00000001 | \x01000000 | 255 | -1 | 1
+(1 row)
+
+select utl_raw.substr('01',0) from dual;
+ERROR:  value_error
+CONTEXT:  PL/iSQL function sys.utl_raw.substr line 88 at RAISE
+select utl_raw.substr('0102',2,2) from dual;
+ERROR:  value_error
+CONTEXT:  PL/iSQL function sys.utl_raw.substr line 88 at RAISE
+select utl_raw.cast_to_binary_integer('0102030405') from dual;
+ERROR:  ORA-06502: PL/SQL: numeric or value error: RAW is too long for an integer
+CONTEXT:  PL/iSQL function sys.utl_raw.cast_to_binary_integer line 161 at RETURN
+select n from (select count(*) n from (select level l, utl_raw.cast_to_number(utl_raw.cast_from_number((level-500)*1.37)) v from dual connect by level < 1000) where v = (l-500)*1.37);
+  n  
+-----
+ 999
+(1 row)
+
+declare r raw(100); n number; l varchar2(40); s int;
+begin
+  n := utl_raw.cast_to_binary_integer('01000000',utl_raw.little_endian); raise notice '%',n;
+  begin r := utl_raw.substr('01',3); exception when value_error then raise notice 'substr %', sqlcode; end;
+  begin r := utl_raw.reverse(null); exception when value_error then raise notice 'reverse %', sqlcode; end;
+  begin r := utl_raw.copies('01',0); exception when value_error then raise notice 'copies %', sqlcode; end;
+  begin n := utl_raw.cast_to_number('FFAB'); exception when value_error then raise notice '% %', sqlcode, sqlerrm; end;
+  begin n := utl_raw.cast_to_binary_integer('0102030405'); exception when value_error then raise notice '% %', sqlcode, sqlerrm; end;
+  r := utl_raw.cast_to_raw('abc'); dbms_output.enable; dbms_output.put_line(r); dbms_output.get_line(l, s); raise notice '%', l;
+end;
+/
+NOTICE:  1
+NOTICE:  substr -6502
+NOTICE:  reverse -6502
+NOTICE:  copies -6502
+NOTICE:  -6502 ORA-06502: PL/SQL: numeric or value error: invalid representation of a NUMBER
+NOTICE:  -6502 ORA-06502: PL/SQL: numeric or value error: RAW is too long for an integer
+NOTICE:  616263
+\pset null ''
 -- CAST_TO_RAW preserves bytes in a non-UTF8 database
 \set original_db :DBNAME
 CREATE DATABASE utl_raw_latin1
