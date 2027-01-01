@@ -273,6 +273,57 @@ sub territory_values
 }
 
 #
+# Values of a calendar
+#
+
+sub calendar_values
+{
+	my ($name, $source, $locale, $own_months) = @_;
+	my ($package, $calendar) = split / /, $source;
+	my $data = locale_data($package, $locale, "ca-$calendar")
+	  ->{dates}{calendars}{$calendar};
+	my %result;
+
+	if ($own_months)
+	{
+		my $months = $data->{months}{'stand-alone'};
+		my @keys = sort { $a <=> $b }
+		  grep { /^\d+$/ } keys %{ $months->{wide} };
+		$result{months} = [ map { clean($months->{wide}{$_}) } @keys ];
+		$result{short_months} =
+		  [ map { abbreviation($months->{abbreviated}{$_}) } @keys ];
+	}
+	else
+	{
+		my $starts = read_json('core/supplemental/calendarData.json')
+		  ->{supplemental}{calendarData}{$calendar}{eras};
+		# Japan had another calendar before the era Meiji
+		my ($first) =
+		  grep { ($starts->{$_}{_code} // '') =~ /^(meiji|roc|be)$/ } keys %$starts;
+		my @keys = sort { $a <=> $b } grep { $_ >= $first } keys %$starts;
+		my $short = $calendar eq 'japanese' ? 'eraNarrow' : 'eraAbbr';
+
+		$result{eras} = [ map { clean($data->{eras}{eraNames}{$_}) } @keys ];
+		$result{short_eras} = [ map { clean($data->{eras}{$short}{$_}) } @keys ];
+		$result{era_starts} = [
+			map {
+				my $start = $starts->{$_}{_start};
+				# the others begin with the first year
+				$calendar eq 'japanese' ? $start =~ s/-//gr : 0;
+			} @keys ];
+	}
+	# English names without letters that only some encodings have
+	if ($locale eq 'en')
+	{
+		foreach my $list (values %result)
+		{
+			s/\x{02bb}//g foreach @$list;
+		}
+	}
+	return %result;
+}
+
+#
 # Output
 #
 
@@ -416,6 +467,25 @@ foreach my $language (@languages)
 	problem("unknown territory $language->{territory}")
 	  unless $known{ $language->{territory} };
 }
+my @calendars;
+foreach my $line (@{ $input{calendars} })
+{
+	my ($name, $format, $source, $locale, $months) = @$line;
+	my %values =
+	  $source ? calendar_values($name, $source, $locale, $months eq 'own') : ();
+
+	foreach my $field (qw(months short_months eras short_eras))
+	{
+		my %seen;
+		foreach my $value (@{ $values{$field} // [] })
+		{
+			problem("$name has \"$value\" twice in $field")
+			  if $value eq '' || $seen{ uc $value }++;
+		}
+	}
+	push @calendars,
+	  { name => $name, format => $format, own => $months eq 'own', %values };
+}
 exit 1 if $problems;
 
 my $version = read_json('core/package.json')->{version};
@@ -508,6 +578,32 @@ EOT
 $text .= <<"EOT";
 };
 const int	ora_territory_alias_count = lengthof(ora_territory_aliases);
+
+/* In the order of OraCalendar */
+const OraCalendarInfo ora_calendars[] = {
+EOT
+foreach my $c (@calendars)
+{
+	$text .= "\t{\n";
+	$text .= "\t\t.name = " . c_string($c->{name}) . ",\n";
+	$text .= "\t\t.date_format = " . c_string($c->{format}) . ",\n"
+	  if $c->{format} ne '';
+	$text .= "\t\t.own_months = true,\n" if $c->{own};
+	foreach my $field (qw(months short_months eras short_eras))
+	{
+		my $list = $c->{$field} or next;
+		$text .= "\t\t.$field = " . c_list(@$list) . ",\n";
+	}
+	$text .=
+		"\t\t.era_starts = {"
+	  . join(', ', @{ $c->{era_starts} })
+	  . "},\n\t\t.neras = "
+	  . scalar(@{ $c->{eras} }) . ",\n"
+	  if $c->{eras};
+	$text .= "\t},\n";
+}
+$text .= <<"EOT";
+};
 EOT
 
 open my $out, '>:raw', $output or die "could not open $output: $!";

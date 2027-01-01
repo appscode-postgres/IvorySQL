@@ -1,0 +1,458 @@
+--
+-- NLS_CALENDAR
+--
+SET ivorysql.datetime_ignore_nls_mask = 0;
+CREATE TABLE cal_days (id number, d date);
+INSERT INTO cal_days VALUES (1, DATE '2026-01-02');
+INSERT INTO cal_days VALUES (2, DATE '2024-03-20');
+INSERT INTO cal_days VALUES (3, DATE '2023-09-11');
+INSERT INTO cal_days VALUES (4, DATE '2019-04-30');
+INSERT INTO cal_days VALUES (5, DATE '2019-05-01');
+-- each calendar with its own format
+ALTER SESSION SET NLS_CALENDAR = 'Thai Buddha';
+SELECT value FROM nls_session_parameters WHERE parameter IN ('NLS_CALENDAR', 'NLS_DATE_FORMAT') ORDER BY parameter COLLATE "C";
+      value       
+------------------
+ Thai Buddha
+ dd month EE yyyy
+(2 rows)
+
+SELECT id, to_char(d) AS day FROM cal_days ORDER BY id;
+ id |            day             
+----+----------------------------
+ 1  | 02 january   พุทธศักราช 2569
+ 2  | 20 march     พุทธศักราช 2567
+ 3  | 11 september พุทธศักราช 2566
+ 4  | 30 april     พุทธศักราช 2562
+ 5  | 01 may       พุทธศักราช 2562
+(5 rows)
+
+ALTER SESSION SET NLS_CALENDAR = 'ROC Official';
+SELECT id, to_char(d) AS day, to_char(d, 'YYY/MM/DD') AS day3 FROM cal_days ORDER BY id;
+ id |    day     |   day3    
+----+------------+-----------
+ 1  | 民國150102 | 115/01/02
+ 2  | 民國130320 | 113/03/20
+ 3  | 民國120911 | 112/09/11
+ 4  | 民國080430 | 108/04/30
+ 5  | 民國080501 | 108/05/01
+(5 rows)
+
+ALTER SESSION SET NLS_CALENDAR = 'Japanese Imperial';
+SELECT id, to_char(d) AS day, to_char(d, 'E YY.MM.DD') AS short FROM cal_days ORDER BY id;
+ id |    day     |   short    
+----+------------+------------
+ 1  | 令和080102 | R 08.01.02
+ 2  | 令和060320 | R 06.03.20
+ 3  | 令和050911 | R 05.09.11
+ 4  | 平成310430 | H 31.04.30
+ 5  | 令和010501 | R 01.05.01
+(5 rows)
+
+ALTER SESSION SET NLS_CALENDAR = 'Persian';
+SELECT id, to_char(d) AS day, to_char(d, 'YYYY/MM/DD') AS day2 FROM cal_days ORDER BY id;
+ id |       day        |    day2    
+----+------------------+------------
+ 1  | 12 دی       1404 | 1404/10/12
+ 2  | 01 فروردین  1403 | 1403/01/01
+ 3  | 20 شهریور   1402 | 1402/06/20
+ 4  | 10 اردیبهشت 1398 | 1398/02/10
+ 5  | 11 اردیبهشت 1398 | 1398/02/11
+(5 rows)
+
+ALTER SESSION SET NLS_CALENDAR = 'Arabic Hijrah';
+SELECT id, to_char(d) AS day, to_char(d, 'YYYY/MM/DD') AS day2 FROM cal_days ORDER BY id;
+ id |         day          |    day2    
+----+----------------------+------------
+ 1  | 13 رجب          1447 | 1447/07/13
+ 2  | 10 رمضان        1445 | 1445/09/10
+ 3  | 25 صفر          1445 | 1445/02/25
+ 4  | 24 شعبان        1440 | 1440/08/24
+ 5  | 25 شعبان        1440 | 1440/08/25
+(5 rows)
+
+ALTER SESSION SET NLS_CALENDAR = 'English Hijrah';
+SELECT id, to_char(d) AS day, to_char(d, 'fmDD MON YYYY') AS day2 FROM cal_days ORDER BY id;
+ id |         day         |    day2     
+----+---------------------+-------------
+ 1  | 13 Rajab       1447 | 13 RAJ 1447
+ 2  | 10 Ramadan     1445 | 10 RAM 1445
+ 3  | 25 Safar       1445 | 25 SAF 1445
+ 4  | 24 Shaban      1440 | 24 SHA 1440
+ 5  | 25 Shaban      1440 | 25 SHA 1440
+(5 rows)
+
+ALTER SESSION SET NLS_CALENDAR = 'Ethiopian';
+SELECT id, to_char(d) AS day, to_char(d, 'YYYY/MM/DD') AS day2 FROM cal_days ORDER BY id;
+ id |      day      |    day2    
+----+---------------+------------
+ 1  | ታኅሣሥ  24 2018 | 2018/04/24
+ 2  | መጋቢት  11 2016 | 2016/07/11
+ 3  | ጳጉሜን  06 2015 | 2015/13/06
+ 4  | ሚያዝያ  22 2011 | 2011/08/22
+ 5  | ሚያዝያ  23 2011 | 2011/08/23
+(5 rows)
+
+SELECT sys_context('userenv', 'nls_calendar') FROM dual;
+ sys_context 
+-------------
+ Ethiopian
+(1 row)
+
+ALTER SESSION SET NLS_CALENDAR = gregorian;
+SELECT value FROM nls_session_parameters WHERE parameter IN ('NLS_CALENDAR', 'NLS_DATE_FORMAT') ORDER BY parameter COLLATE "C";
+   value   
+-----------
+ GREGORIAN
+ DD-MON-RR
+(2 rows)
+
+-- other settings in the same command win
+ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD' NLS_CALENDAR = 'Persian' NLS_TERRITORY = IRAN;
+SELECT d, d || '' AS s FROM cal_days WHERE id = 1;
+     d      |     s      
+------------+------------
+ 1404-10-12 | 1404-10-12
+(1 row)
+
+ALTER SESSION SET NLS_TERRITORY = AMERICA NLS_CALENDAR = 'GREGORIAN' NLS_DATE_FORMAT = 'YYYY-MM-DD';
+-- as an argument
+SELECT to_char(d, 'DD Month YYYY HH24:MI', 'NLS_CALENDAR = ''english hijrah''') FROM cal_days WHERE id = 1;
+          to_char          
+---------------------------
+ 13 Rajab       1447 00:00
+(1 row)
+
+SELECT to_char(d, 'fmDay, DD Month EE YYYY', 'NLS_CALENDAR=''Thai Buddha'' NLS_DATE_LANGUAGE=THAI') FROM cal_days WHERE id = 1;
+            to_char            
+-------------------------------
+ วันศุกร์, 2 มกราคม พุทธศักราช 2569
+(1 row)
+
+SELECT to_date('24 Ramadan 1422', 'DD Month YYYY', 'NLS_CALENDAR = ''English Hijrah''') AS d FROM dual;
+     d      
+------------
+ 2001-12-10
+(1 row)
+
+SELECT to_date('S 64-01-07', 'E YY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') AS d FROM dual;
+     d      
+------------
+ 1989-01-07
+(1 row)
+
+SELECT to_timestamp('1404-10-12 13:14:15.16', 'YYYY-MM-DD HH24:MI:SS.FF', 'NLS_CALENDAR = Persian') AS t FROM dual;
+                t                
+---------------------------------
+ 02-JAN-26 01.14.15.160000000 PM
+(1 row)
+
+SELECT to_char(to_timestamp('2026-01-02 13:14:15.16', 'YYYY-MM-DD HH24:MI:SS.FF'), 'YYYY-MM-DD HH24:MI:SS.FF2', 'NLS_CALENDAR = Ethiopian') FROM dual;
+        to_char         
+------------------------
+ 2018-04-24 13:14:15.16
+(1 row)
+
+-- names of months that begin in the same way
+SELECT to_date('05 SHAW 1447', 'DD MON YYYY', 'NLS_CALENDAR = ''English Hijrah''') AS shawwal,
+  to_date('05 sha 1447', 'DD MON YYYY', 'NLS_CALENDAR = ''English Hijrah''') AS shaban,
+  to_date('05 Rabi II 1447', 'DD MON YYYY', 'NLS_CALENDAR = ''English Hijrah''') AS rabi2,
+  to_date('05 rabi i 1447', 'DD Month YYYY', 'NLS_CALENDAR = ''English Hijrah''') AS rabi1 FROM dual;
+  shawwal   |   shaban   |   rabi2    |   rabi1    
+------------+------------+------------+------------
+ 2026-03-24 | 2026-01-24 | 2025-09-28 | 2025-08-29
+(1 row)
+
+-- two and three digits of a year mean the current century of the calendar
+SELECT to_date('69-03-04', 'YY-MM-DD', 'NLS_CALENDAR = ''Thai Buddha''') AS thai,
+  to_date('115-03-04', 'YYY-MM-DD', 'NLS_CALENDAR = ''ROC Official''') AS roc,
+  to_date('15-03-04', 'YY-MM-DD', 'NLS_CALENDAR = ''ROC Official''') AS roc2,
+  to_date('47-03-04', 'RR-MM-DD', 'NLS_CALENDAR = ''Arabic Hijrah''') AS hijrah FROM dual;
+    thai    |    roc     |    roc2    |   hijrah   
+------------+------------+------------+------------
+ 2026-03-04 | 2026-03-04 | 2026-03-04 | 2025-08-28
+(1 row)
+
+-- the day of the week, the Julian day and the time are the same everywhere
+SELECT to_char(d, 'fmDay DY D J HH AM') AS greg, to_char(d, 'fmDay DY D J HH AM', 'NLS_CALENDAR = Ethiopian') AS eth,
+  to_date(to_char(d, 'J', 'NLS_CALENDAR = Persian'), 'J', 'NLS_CALENDAR = Persian') AS julian FROM cal_days WHERE id = 1;
+            greg            |            eth             |   julian   
+----------------------------+----------------------------+------------
+ Friday FRI 6 2461043 12 AM | Friday FRI 6 2461043 12 AM | 2026-01-02
+(1 row)
+
+SELECT to_date('2461043 13 07 1447', 'J DD MM YYYY', 'NLS_CALENDAR = ''Arabic Hijrah''') AS julian FROM dual;
+   julian   
+------------
+ 2026-01-02
+(1 row)
+
+-- summer time depends on the Gregorian date
+SELECT to_char(to_timestamp_tz('1447-07-13 12:00 Europe/Berlin', 'YYYY-MM-DD HH24:MI TZR', 'NLS_CALENDAR = ''Arabic Hijrah''') AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS winter,
+  to_char(to_timestamp_tz('1448-02-02 12:00 Europe/Berlin', 'YYYY-MM-DD HH24:MI TZR', 'NLS_CALENDAR = ''Arabic Hijrah''') AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS summer FROM dual;
+      winter      |      summer      
+------------------+------------------
+ 2026-01-02 11:00 | 2026-07-18 10:00
+(1 row)
+
+-- and functions stay Gregorian
+ALTER SESSION SET NLS_CALENDAR = 'English Hijrah';
+SELECT to_char(trunc(d, 'MM'), 'DD Mon YYYY', 'NLS_CALENDAR = Gregorian') AS month, extract(year FROM d) AS y FROM cal_days WHERE id = 1;
+    month    |  y   
+-------------+------
+ 01 Jan 2026 | 2026
+(1 row)
+
+SELECT to_char(d, 'DS') AS ds, to_char(d, 'DL') AS dl FROM cal_days WHERE id = 1;
+    ds     |           dl           
+-----------+------------------------
+ 7/13/1447 | Friday, Rajab 13, 1447
+(1 row)
+
+-- Dates of the client, in the session and in PL/iSQL
+SELECT d FROM cal_days WHERE id = 1;
+          d          
+---------------------
+ 13 Rajab       1447
+(1 row)
+
+INSERT INTO cal_days VALUES (6, '01 Muharram 1448');
+DECLARE
+  s varchar2(50);
+  x date := '02 Safar 1448';
+BEGIN
+  s := x;
+  RAISE INFO '% %', s, to_char(x, 'DD.MM.YYYY', 'NLS_CALENDAR = GREGORIAN');
+END;
+/
+INFO:  02 Safar       1448 18.07.2026
+COPY cal_days TO stdout;
+1	13 Rajab       1447
+2	10 Ramadan     1445
+3	25 Safar       1445
+4	24 Shaban      1440
+5	25 Shaban      1440
+6	01 Muharram    1448
+COPY cal_days FROM stdin;
+ALTER SESSION SET NLS_CALENDAR = GREGORIAN NLS_DATE_FORMAT = 'YYYY-MM-DD';
+SELECT * FROM cal_days WHERE id > 5 ORDER BY id;
+ id |     d      
+----+------------
+ 6  | 2026-06-17
+ 7  | 2026-02-03
+(2 rows)
+
+-- a query whose plan is kept follows the setting
+CREATE FUNCTION cal_plan RETURN varchar2 AS
+  s varchar2(100);
+BEGIN
+  SELECT to_char(d, 'YYYY') || ' ' || to_char(DATE '2025-06-07', 'YYYY') INTO s FROM cal_days WHERE id = 1;
+  RETURN s;
+END;
+/
+SELECT cal_plan() FROM dual;
+ cal_plan  
+-----------
+ 2026 2025
+(1 row)
+
+ALTER SESSION SET NLS_CALENDAR = 'Thai Buddha';
+SELECT cal_plan() FROM dual;
+ cal_plan  
+-----------
+ 2569 2568
+(1 row)
+
+DROP FUNCTION cal_plan();
+-- indexes and generated columns don't
+CREATE TABLE cal_gen (d date, y varchar2(10) GENERATED ALWAYS AS (to_char(d, 'YYYY')) STORED);
+INSERT INTO cal_gen (d) VALUES (DATE '2026-01-02');
+SELECT to_char(d, 'YYYY') AS q, y FROM cal_gen;
+  q   |  y   
+------+------
+ 2569 | 2026
+(1 row)
+
+-- nor do views depend on the calendar that they are made with
+CREATE VIEW cal_view AS SELECT to_char(d, 'YYYY') AS y FROM cal_days WHERE id = 1 AND d > '01 january พุทธศักราช 2560';
+SELECT y FROM cal_view;
+  y   
+------
+ 2569
+(1 row)
+
+ALTER SESSION SET NLS_CALENDAR = GREGORIAN;
+SELECT y FROM cal_view;
+  y   
+------
+ 2026
+(1 row)
+
+DROP VIEW cal_view;
+-- Every day of some years there and back, and the next day is the next one.
+CREATE FUNCTION cal_check(calendar varchar2, format varchar2, first date, n number) RETURN varchar2 AS
+  nls varchar2(100) := 'NLS_CALENDAR = ''' || calendar || '''';
+  s varchar2(200);
+  wrong number := 0;
+  last_ymd varchar2(20) := '0';
+  ymd varchar2(20);
+  months number := 0;
+BEGIN
+  FOR i IN 0 .. n LOOP
+    s := to_char(first + i, format, nls);
+    IF to_date(s, format, nls) <> first + i THEN wrong := wrong + 1; END IF;
+    ymd := to_char(first + i, 'YYYYMMDD', nls);
+    IF substr(ymd, 7) = '01' THEN months := months + 1;
+    ELSIF i > 0 AND to_number(ymd) <> to_number(last_ymd) + 1 THEN wrong := wrong + 1;
+    END IF;
+    last_ymd := ymd;
+  END LOOP;
+  RETURN wrong || ' wrong, ' || months || ' months, ' || s;
+END;
+/
+SELECT cal_check('GREGORIAN', 'DD Month YYYY', DATE '1999-01-01', 1500) FROM dual;
+               cal_check               
+---------------------------------------
+ 0 wrong, 50 months, 09 February  2003
+(1 row)
+
+SELECT cal_check('Thai Buddha', 'DD MONTH EE YYYY', DATE '1999-01-01', 1500) FROM dual;
+                   cal_check                    
+------------------------------------------------
+ 0 wrong, 50 months, 09 FEBRUARY  พุทธศักราช 2546
+(1 row)
+
+SELECT cal_check('ROC Official', 'E YYY-MM-DD', DATE '1912-01-01', 1500) FROM dual;
+             cal_check              
+------------------------------------
+ 0 wrong, 50 months, 民國 005-02-09
+(1 row)
+
+SELECT cal_check('Persian', 'DD Month YYYY', DATE '2020-01-01', 3000) FROM dual;
+              cal_check               
+--------------------------------------
+ 0 wrong, 98 months, 29 اسفند    1406
+(1 row)
+
+SELECT cal_check('Arabic Hijrah', 'DD MON YYYY', DATE '2020-01-01', 11000) FROM dual;
+                 cal_check                 
+-------------------------------------------
+ 0 wrong, 372 months, 20 جمادى الأولى 1472
+(1 row)
+
+SELECT cal_check('English Hijrah', 'DD mon YYYY', DATE '2020-01-01', 11000) FROM dual;
+              cal_check               
+--------------------------------------
+ 0 wrong, 372 months, 20 jum. i  1472
+(1 row)
+
+SELECT cal_check('Ethiopian', 'Month DD YYYY', DATE '2020-01-01', 3000) FROM dual;
+             cal_check              
+------------------------------------
+ 0 wrong, 107 months, መጋቢት  10 2020
+(1 row)
+
+-- the first days of Japan's eras
+SELECT to_char(d - 1, 'E YY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') AS before, to_char(d, 'E YY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') AS first
+FROM (SELECT DATE '1912-07-30' AS d FROM dual UNION ALL SELECT DATE '1926-12-25' FROM dual UNION ALL
+  SELECT DATE '1989-01-08' FROM dual UNION ALL SELECT DATE '2019-05-01' FROM dual) e ORDER BY e.d;
+   before   |   first    
+------------+------------
+ M 45-07-29 | T 01-07-30
+ T 15-12-24 | S 01-12-25
+ S 64-01-07 | H 01-01-08
+ H 31-04-30 | R 01-05-01
+(4 rows)
+
+-- the first day of Persian years with the days that are published
+SELECT to_date(y || '-01-01', 'YYYY-MM-DD', 'NLS_CALENDAR = Persian') AS d
+FROM (SELECT 1399 AS y FROM dual UNION ALL SELECT 1400 FROM dual UNION ALL SELECT 1403 FROM dual UNION ALL SELECT 1404 FROM dual) ORDER BY 1;
+     d     
+-----------
+ 20-MAR-20
+ 21-MAR-21
+ 20-MAR-24
+ 21-MAR-25
+(4 rows)
+
+-- errors
+ALTER SESSION SET NLS_CALENDAR = 'Mayan';
+ERROR:  value "Mayan" of NLS_CALENDAR is not supported
+DETAIL:  The supported values are: GREGORIAN, Japanese Imperial, ROC Official, Thai Buddha, Persian, Arabic Hijrah, English Hijrah, Ethiopian.
+SET nls_calendar = 'Mayan';
+ERROR:  invalid value for parameter "nls_calendar": "Mayan"
+HINT:  Available values: GREGORIAN, Japanese Imperial, ROC Official, Thai Buddha, Persian, Arabic Hijrah, English Hijrah, Ethiopian.
+SELECT to_char(DATE '2026-01-02', 'YYYY', 'NLS_CALENDAR = Mayan') FROM dual;
+ERROR:  value "Mayan" of NLS_CALENDAR is not supported
+DETAIL:  The supported values are: GREGORIAN, Japanese Imperial, ROC Official, Thai Buddha, Persian, Arabic Hijrah, English Hijrah, Ethiopian.
+SELECT to_char(DATE '1911-12-31', 'YYYY', 'NLS_CALENDAR = ''ROC Official''') FROM dual;
+ERROR:  the date is out of the range of the calendar "ROC Official"
+DETAIL:  It has no dates before its first year.
+SELECT to_char(DATE '1868-10-22', 'E YY', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
+ERROR:  the date is out of the range of the calendar "Japanese Imperial"
+DETAIL:  It has no dates before its first year.
+SELECT to_char(DATE '1899-03-20', 'YYYY', 'NLS_CALENDAR = Persian') FROM dual;
+ERROR:  the date is out of the range of the calendar "Persian"
+DETAIL:  It can be used for the years 1278 to 1498.
+SELECT to_char(DATE '1899-03-21', 'YYYY', 'NLS_CALENDAR = Persian') FROM dual;
+ to_char 
+---------
+ 1278
+(1 row)
+
+SELECT to_char(DATE '2120-03-20', 'YYYY', 'NLS_CALENDAR = Persian') FROM dual;
+ to_char 
+---------
+ 1498
+(1 row)
+
+SELECT to_char(DATE '2120-03-21', 'YYYY', 'NLS_CALENDAR = Persian') FROM dual;
+ERROR:  the date is out of the range of the calendar "Persian"
+DETAIL:  It can be used for the years 1278 to 1498.
+SELECT to_date('1499-01-01', 'YYYY-MM-DD', 'NLS_CALENDAR = Persian') FROM dual;
+ERROR:  the date is out of the range of the calendar "Persian"
+DETAIL:  It can be used for the years 1278 to 1498.
+SELECT to_date('1404-12-30', 'YYYY-MM-DD', 'NLS_CALENDAR = Persian') FROM dual;
+ERROR:  ORA-01839: date not valid for month specified
+SELECT to_date('1404-13-01', 'YYYY-MM-DD', 'NLS_CALENDAR = Persian') FROM dual;
+ERROR:  ORA-01843: not a valid month
+SELECT to_date('2018-13-06', 'YYYY-MM-DD', 'NLS_CALENDAR = Ethiopian') FROM dual;
+ERROR:  ORA-01839: date not valid for month specified
+SELECT to_date('2461043 1446', 'J YYYY', 'NLS_CALENDAR = ''Arabic Hijrah''') FROM dual;
+ERROR:  ORA-01831: year conflicts with Julian date
+SELECT to_date('2461043 01', 'J MM', 'NLS_CALENDAR = ''Arabic Hijrah''') FROM dual;
+ERROR:  ORA-01833: month conflicts with Julian date
+SELECT to_date('2461043 02', 'J DD', 'NLS_CALENDAR = ''Arabic Hijrah''') FROM dual;
+ERROR:  ORA-01834: day of month conflicts with Julian date
+SELECT to_date('H 31-05-01', 'E YY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
+ERROR:  the date is not in this era of the calendar "Japanese Imperial"
+SELECT to_date('08-05-01', 'YY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
+ERROR:  a date of the calendar "Japanese Imperial" needs the era and the year
+HINT:  Use the format element E or EE, and one for the year.
+SELECT to_date('X 08-05-01', 'E YY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
+ERROR:  "X 08-05-01" doesn't begin with an era of the calendar "Japanese Imperial"
+SELECT to_char(DATE '2026-01-02', 'EE YYYY') FROM dual;
+ERROR:  ORA-01821: date format not recognized
+DETAIL:  The calendar "GREGORIAN" has no eras for the format element EE.
+SELECT to_char(DATE '2026-01-02', 'E YYYY', 'NLS_CALENDAR = Persian') FROM dual;
+ERROR:  ORA-01821: date format not recognized
+DETAIL:  The calendar "Persian" has no eras for the format element E.
+SELECT to_char(DATE '2026-01-02', 'IW', 'NLS_CALENDAR = ''Thai Buddha''') FROM dual;
+ERROR:  format element IW is not supported with the calendar "Thai Buddha"
+SELECT to_char(DATE '2026-01-02', 'Q DDD', 'NLS_CALENDAR = ''Thai Buddha''') FROM dual;
+ to_char 
+---------
+ 1 002
+(1 row)
+
+SELECT to_char(DATE '2026-01-02', 'Q', 'NLS_CALENDAR = ''Arabic Hijrah''') FROM dual;
+ERROR:  format element Q is not supported with the calendar "Arabic Hijrah"
+SELECT to_char(DATE '2026-01-02', 'DL', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
+ERROR:  format element DL is not supported with the calendar "Japanese Imperial"
+SELECT to_date('033 1404', 'DDD YYYY', 'NLS_CALENDAR = Persian') FROM dual;
+ERROR:  format element DDD is not supported with the calendar "Persian"
+SELECT to_date('1404 AD', 'YYYY AD', 'NLS_CALENDAR = Persian') FROM dual;
+ERROR:  format element AD is not supported with the calendar "Persian"
+DROP FUNCTION cal_check(varchar2, varchar2, date, number);
+DROP TABLE cal_gen;
+DROP TABLE cal_days;

@@ -193,6 +193,7 @@ tests += {
       'ora_context',
       'nls_german_french',
       'nls_locales',
+      'nls_calendars',
       'ora_timestamp_digits',
       'ora_number_text',
       'ora_number_parallel',

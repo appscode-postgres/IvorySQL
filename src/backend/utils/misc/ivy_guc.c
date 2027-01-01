@@ -111,6 +111,19 @@ static const struct config_enum_entry nls_length_options[] = {
 	{NULL, 0, false}
 };
 
+/* The names must be those in ora_calendars[] */
+static const struct config_enum_entry nls_calendar_options[] = {
+	{"GREGORIAN", ORA_GREGORIAN, false},
+	{"Japanese Imperial", ORA_JAPANESE_IMPERIAL, false},
+	{"ROC Official", ORA_ROC_OFFICIAL, false},
+	{"Thai Buddha", ORA_THAI_BUDDHA, false},
+	{"Persian", ORA_PERSIAN, false},
+	{"Arabic Hijrah", ORA_ARABIC_HIJRAH, false},
+	{"English Hijrah", ORA_ENGLISH_HIJRAH, false},
+	{"Ethiopian", ORA_ETHIOPIAN, false},
+	{NULL, 0, false}
+};
+
 #endif
 
 #ifdef IVY_GUC_FUNC_DECLARE

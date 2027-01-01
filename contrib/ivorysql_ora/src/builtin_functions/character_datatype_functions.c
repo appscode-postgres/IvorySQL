@@ -51,6 +51,7 @@
 
 #include "catalog/pg_type.h"
 #include "utils/date.h"
+#include "utils/ora_nls.h"
 #include "utils/timestamp.h"
 
 #include "utils/guc.h"
@@ -2661,8 +2662,12 @@ ora_ascii(PG_FUNCTION_ARGS)
     Oid argtype = get_fn_expr_argtype(fcinfo->flinfo, 0);
     char *str = NULL;
 
-    if (PG_ARGISNULL(0))
-        PG_RETURN_NULL();
+	if (PG_ARGISNULL(0))
+		PG_RETURN_NULL();
+
+	/* a date is a string in the calendar of the session here */
+	if (ora_nls_io_calendar())
+		return ora_nls_io_call(fcinfo, ora_ascii);
 
 	
     switch (argtype)

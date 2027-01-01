@@ -48,6 +48,7 @@
 #include "utils/datetime.h"
 #include "utils/formatting.h"
 #include "utils/guc.h"
+#include "utils/ora_nls.h"
 #include "utils/timestamp.h"
 #include "utils/date.h"
 
@@ -172,6 +173,9 @@ oradate_in(PG_FUNCTION_ARGS)
 	struct pg_tm tm;
 	fsec_t		fsec;
 
+	if (ora_nls_io_calendar())
+		return ora_nls_io_call(fcinfo, oradate_in);
+
 	if (strcmp(nls_date_format, "pg") == 0 || DATETIME_IGNORE_NLS(datetime_ignore_nls_mask, ORADATE_MASK))
 	{
 		return DirectFunctionCall1(date_timestamp,
@@ -199,6 +203,9 @@ Datum
 oradate_out(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestamp = PG_GETARG_TIMESTAMP(0);
+
+	if (ora_nls_io_calendar())
+		return ora_nls_io_call(fcinfo, oradate_out);
 
 	if (strcmp(nls_date_format, "pg") != 0)
 	{
