@@ -209,11 +209,6 @@ LINE 1: UPDATE (SELECT a.id i, b.dept d FROM iv_emp a, iv_emp b WHER...
                ^
 DETAIL:  A row of "b" could appear more than once in the join, or not be there in an outer join.
 HINT:  The other tables need a unique index on the columns of the join condition.
-DELETE (SELECT a.id i, b.dept d FROM iv_emp a JOIN iv_emp b ON a.id = b.id);
-ERROR:  ORA-01752: cannot delete from view without exactly one key-preserved table
-LINE 1: DELETE (SELECT a.id i, b.dept d FROM iv_emp a JOIN iv_emp b ...
-               ^
-DETAIL:  Both "a" and "b" are key-preserved.
 INSERT INTO (SELECT a.id i, b.dept d FROM iv_emp a, iv_emp b) VALUES (1, 2);
 ERROR:  ORA-01776: cannot modify more than one base table through a join view
 LINE 1: INSERT INTO (SELECT a.id i, b.dept d FROM iv_emp a, iv_emp b...

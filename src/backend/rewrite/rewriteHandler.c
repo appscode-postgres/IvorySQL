@@ -3418,8 +3418,8 @@ relation_is_updatable(Oid reloid,
 			List	   *tables;
 
 			/*
-			 * INSERT and UPDATE need a column of a key-preserved table, and
-			 * DELETE needs exactly one such table.
+			 * INSERT and UPDATE need a column of a key-preserved table.
+			 * DELETE is for the first such table.
 			 */
 			viewquery = copyObject(viewquery);
 			OraFlattenJoinAliases(viewquery);
@@ -3443,7 +3443,7 @@ relation_is_updatable(Oid reloid,
 				}
 				if (cols != NULL)
 					auto_events |= (1 << CMD_INSERT) | (1 << CMD_UPDATE);
-				if (list_length(tables) == 1)
+				if (rtindex == linitial_int(tables))
 					auto_events |= (1 << CMD_DELETE);
 				events |= auto_events &
 					relation_is_updatable(rt_fetch(rtindex, viewquery->rtable)->relid,

@@ -201,6 +201,34 @@ SELECT id, fk, x FROM jv_a ORDER BY id;
 (8 rows)
 
 ROLLBACK;
+-- DELETE takes the first key-preserved table in FROM
+BEGIN;
+DELETE FROM (SELECT a.id, b.k FROM jv_a a JOIN jv_b b ON a.id = b.k) WHERE id = 1;
+SELECT (SELECT count(*) FROM jv_a WHERE id = 1) a, (SELECT count(*) FROM jv_b WHERE k = 1) b FROM dual;
+ a | b 
+---+---
+ 0 | 1
+(1 row)
+
+ROLLBACK;
+BEGIN;
+DELETE FROM (SELECT a.id, b.k FROM jv_b b JOIN jv_a a ON a.id = b.k) WHERE id = 1;
+SELECT (SELECT count(*) FROM jv_a WHERE id = 1) a, (SELECT count(*) FROM jv_b WHERE k = 1) b FROM dual;
+ a | b 
+---+---
+ 1 | 0
+(1 row)
+
+ROLLBACK;
+BEGIN;
+DELETE FROM (SELECT a.id, b.k FROM jv_c c, jv_b b, jv_a a WHERE a.id = b.k AND c.fk = b.k) WHERE id = 1;
+SELECT (SELECT count(*) FROM jv_a WHERE id = 1) a, (SELECT count(*) FROM jv_b WHERE k = 1) b, (SELECT count(*) FROM jv_c WHERE fk = 1) c FROM dual;
+ a | b | c 
+---+---+---
+ 1 | 1 | 0
+(1 row)
+
+ROLLBACK;
 -- the errors of Oracle
 UPDATE (SELECT a.x, b.y FROM jv_a a, jv_b b WHERE a.fk = b.k) SET y = x;
 ERROR:  ORA-01779: cannot modify a column which maps to a non key-preserved table
@@ -279,11 +307,6 @@ UPDATE (SELECT a.x, b.y FROM jv_a a JOIN jv_b b ON a.fk = b.k WITH READ ONLY) SE
 ERROR:  ORA-42399: cannot perform a DML operation on a read-only view
 LINE 1: UPDATE (SELECT a.x, b.y FROM jv_a a JOIN jv_b b ON a.fk = b....
                ^
-DELETE FROM (SELECT a.x, b.y FROM jv_a a JOIN jv_b b ON a.id = b.k);
-ERROR:  ORA-01752: cannot delete from view without exactly one key-preserved table
-LINE 1: DELETE FROM (SELECT a.x, b.y FROM jv_a a JOIN jv_b b ON a.id...
-                    ^
-DETAIL:  Both "a" and "b" are key-preserved.
 DELETE FROM (SELECT 1 FROM jv_c c, jv_c c2);
 ERROR:  ORA-01752: cannot delete from view without exactly one key-preserved table
 LINE 1: DELETE FROM (SELECT 1 FROM jv_c c, jv_c c2);
@@ -567,8 +590,9 @@ UPDATE (SELECT a.id, a.x, b.y FROM jv_a a, jv_b b WHERE a.fk = b.k) SET x = y RE
 (1 row)
 
 RESET ROLE;
+SET client_min_messages = warning;	-- an event trigger of another test reports it
 DROP POLICY p ON jv_b;
-NOTICE:  DROP POLICY dropped policy
+RESET client_min_messages;
 ALTER TABLE jv_b DISABLE ROW LEVEL SECURITY;
 DROP OWNED BY regress_jv_user;
 DROP ROLE regress_jv_user;
