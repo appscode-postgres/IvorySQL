@@ -54,6 +54,8 @@
 
 #include "pl_collection.h"
 
+bool		plisql_element_lob_locator = false;
+
 static Size plisql_collection_get_flat_size(ExpandedObjectHeader *eohptr);
 static void plisql_collection_flatten_into(ExpandedObjectHeader *eohptr,
 										   void *result, Size allocated_size);
@@ -400,6 +402,7 @@ static void
 coll_store_value(PLiSQL_expanded_collection *coll, int pos,
 				 Datum value, bool isnull)
 {
+	coll->entries[pos].lob_locator = false;
 	if (isnull && coll_has_assoc_elements(coll))
 	{
 		coll->entries[pos].value = coll_empty_element(coll);
@@ -1173,8 +1176,10 @@ coll_copy(PLiSQL_expanded_collection *src, MemoryContext parentcontext)
 		coll->entries[i].index = src->entries[i].index;
 		coll->entries[i].string = coll_copy_string(coll, src->entries[i].string);
 		coll_store_value(coll, i, src->entries[i].value, src->entries[i].isnull);
+		coll->entries[i].lob_locator = src->entries[i].lob_locator;
 	}
 	coll->nentries = src->nentries;
+	coll->lob_locators = src->lob_locators;
 
 	return coll;
 }
@@ -1387,8 +1392,22 @@ plisql_collection_get_key(PLiSQL_expanded_collection *coll,
 						idx)));
 	}
 
+	plisql_element_lob_locator = coll->entries[pos].lob_locator;
 	*isnull = coll->entries[pos].isnull;
 	return coll->entries[pos].value;
+}
+
+/*
+ * Get the entry with the given subscript, or NULL.
+ */
+PLiSQL_collection_entry *
+plisql_collection_find_entry(PLiSQL_expanded_collection *coll,
+							 const PLiSQL_coll_key *key)
+{
+	bool		found;
+	int			pos = coll_search_key(coll, key, &found);
+
+	return found ? &coll->entries[pos] : NULL;
 }
 
 /*
@@ -1511,6 +1530,7 @@ plisql_collection_set_key(PLiSQL_expanded_collection *coll,
 	if (found)
 		coll_free_value(coll, &coll->entries[pos]);
 
+	coll->entries[pos].lob_locator = false;
 	if (isnull)
 	{
 		coll->entries[pos].value = (Datum) 0;
@@ -1538,6 +1558,7 @@ plisql_collection_set_entry(PLiSQL_expanded_collection *coll, int pos,
 	coll_free_value(coll, &coll->entries[pos]);
 	coll->entries[pos].value = value;
 	coll->entries[pos].isnull = false;
+	coll->entries[pos].lob_locator = false;
 	coll_invalidate_flat(coll);
 }
 
@@ -1694,6 +1715,7 @@ plisql_collection_delete_all(PLiSQL_expanded_collection *coll)
 	 * again rather than NO_DATA_FOUND.
 	 */
 	coll->ec_maxindex = 0;
+	coll->lob_locators = false;
 
 	coll_invalidate_flat(coll);
 }

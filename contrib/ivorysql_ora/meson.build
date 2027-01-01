@@ -42,7 +42,8 @@ ivorysql_ora_sources = files(
   'src/builtin_packages/dbms_scheduler/dbms_scheduler.c',
   'src/builtin_packages/dbms_scheduler/scheduler_calendar.c',
   'src/builtin_packages/dbms_scheduler/scheduler_launcher.c',
-  'src/builtin_packages/dbms_scheduler/scheduler_worker.c'
+  'src/builtin_packages/dbms_scheduler/scheduler_worker.c',
+  'src/builtin_packages/dbms_lob/dbms_lob.c'
 )
 
 if host_system == 'windows'
@@ -63,6 +64,7 @@ ivorysql_ora_sql_dependencies = {
     'src/builtin_functions/builtin_functions--1.1--1.2.sql',
     'src/sysview/sysview--1.1--1.2.sql',
     'src/sysview/dictionary--1.1--1.2.sql',
+    'src/builtin_packages/dbms_lob/dbms_lob--1.1--1.2.sql',
   ),
 }
 

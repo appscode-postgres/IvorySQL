@@ -25,7 +25,9 @@
 #include "access/transam.h"
 #include "access/tupconvert.h"
 #include "catalog/pg_package.h"
+#include "catalog/pg_namespace.h"
 #include "catalog/pg_proc.h"
+#include "commands/packagecmds.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
 #include "executor/execExpr.h"
@@ -38,6 +40,7 @@
 #include "nodes/supportnodes.h"
 #include "optimizer/optimizer.h"
 #include "parser/parse_coerce.h"
+#include "parser/parser.h"
 #include "parser/parse_ora_raw.h"
 #include "parser/parse_type.h"
 #include "parser/scansup.h"
@@ -55,6 +58,7 @@
 #include "utils/builtins.h"
 #include "utils/datum.h"
 #include "utils/fmgroids.h"
+#include "utils/formatting.h"
 #include "utils/hsearch.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
@@ -363,6 +367,10 @@ static int	exec_stmt_coll_copy(PLiSQL_execstate * estate,
 								PLiSQL_stmt_coll_copy * stmt);
 static int	exec_stmt_forall(PLiSQL_execstate * estate,
 							 PLiSQL_stmt_forall * stmt);
+static void take_lob_arguments(PLiSQL_execstate * estate,
+							   PLiSQL_function * func, FunctionCallInfo fcinfo);
+static void return_lob_arguments(PLiSQL_execstate * estate,
+								 PLiSQL_function * func);
 static int	exec_stmt_perform(PLiSQL_execstate * estate,
 							  PLiSQL_stmt_perform * stmt);
 static int	exec_stmt_call(PLiSQL_execstate * estate,
@@ -826,6 +834,8 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 		}
 	}
 
+	take_lob_arguments(&estate, func, fcinfo);
+
 	estate.err_text = gettext_noop("during function entry");
 
 	/*
@@ -894,6 +904,8 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 		plisql_anonymous_return_out_parameter(&estate, func);
 		anonymous_have_outparam = true;
 	}
+
+	return_lob_arguments(&estate, func);
 
 	/*
 	 * We got a return value - process it
@@ -3472,6 +3484,14 @@ exec_eval_coll_key(PLiSQL_execstate * estate, PLiSQL_tbl_type * tbltype,
  * The change of what a path leads to: a new value, or a method of the
  * collection that it is.  See change_path().
  */
+/*
+ * LOBs of a table: what the PL/iSQL routine that ended last returned.  Bits are
+ * positions in the list of its OUT and IN OUT arguments, or LOB_RESULT.
+ */
+static uint64 lob_returned = 0;
+#define LOB_MAX_ARGS	63
+#define LOB_RESULT		(UINT64CONST(1) << 63)
+
 typedef struct PathChange
 {
 	PLiSQL_path *path;
@@ -3483,6 +3503,8 @@ typedef struct PathChange
 	/* the value, of the declared type; a collection is an expanded one */
 	Datum		value;
 	bool		isnull;
+
+	bool		lob_locator;	/* the value is or has a LOB of a table */
 
 	PLiSQL_stmt_coll_method *stmt;	/* if it is a method */
 	PLiSQL_coll_key key;		/* its arguments */
@@ -3496,6 +3518,15 @@ typedef struct PathChange
 
 static char *path_prefix_name(PLiSQL_execstate * estate, PathChange * change,
 							  int nsteps);
+static bool is_lob_type(Oid typid);
+static PLiSQL_rec *lob_field(PLiSQL_execstate * estate,
+							 PLiSQL_recfield * recfield, int *fnumber);
+static bool is_lob_locator(PLiSQL_execstate * estate, PLiSQL_datum * datum);
+static void set_lob_locator(PLiSQL_execstate * estate, PLiSQL_datum * datum);
+static void add_lob_field(PLiSQL_rec * rec, int fnumber);
+static void set_all_lob_locators(PLiSQL_expanded_collection *coll);
+static bool value_is_lob_locator(PLiSQL_execstate * estate, PLiSQL_expr * expr,
+								 Oid valtype, bool isnull);
 
 /*
  * Evaluate the subscripts of a path.  The result is in the statement-lifespan
@@ -4088,10 +4119,143 @@ changed_value(PLiSQL_execstate * estate, PathChange * change, int step,
 }
 
 /*
+ * Get the innermost element of a collection that a path leads to or through,
+ * or NULL.  An element that is a collection doesn't count, as its elements have
+ * their own lob_locator.  *nsteps is the number of steps to it.
+ */
+static PLiSQL_collection_entry *
+path_lob_entry(PLiSQL_execstate * estate, PathChange * change, int *nsteps,
+			   bool mark)
+{
+	PLiSQL_path *path = change->path;
+	PLiSQL_expanded_collection *coll;
+
+	*nsteps = 0;
+	if (path->basetype->tbltype == NULL || path->nsteps == 0)
+		return NULL;
+
+	coll = datum_collection(estate, estate->datums[path->varno]);
+	for (int i = 0; i < path->nsteps && coll != NULL; i++)
+	{
+		PLiSQL_collection_entry *entry;
+
+		if (mark)
+			coll->lob_locators = true;
+		else if (!coll->lob_locators)
+			return NULL;
+		entry = plisql_collection_find_entry(coll, &change->keys[i]);
+		if (entry == NULL || entry->isnull)
+			return NULL;
+		if (path->steps[i].type->tbltype == NULL)
+		{
+			*nsteps = i + 1;
+			return entry;
+		}
+		coll = (PLiSQL_expanded_collection *) DatumGetEOHP(entry->value);
+	}
+	return NULL;
+}
+
+/*
+ * Does a path lead to a LOB of a table, or to a record that has one?  It is not
+ * known which field of a record in a collection has it.
+ */
+static bool
+path_is_lob_locator(PLiSQL_execstate * estate, PathChange * change)
+{
+	PLiSQL_datum *datum = plisql_get_datum(estate,
+										   estate->datums[change->path->varno]);
+	PLiSQL_collection_entry *entry;
+	int			nsteps;
+
+	if (datum->dtype == PLISQL_DTYPE_RECFIELD && is_lob_locator(estate, datum))
+		return true;
+	entry = path_lob_entry(estate, change, &nsteps, false);
+	return entry != NULL && entry->lob_locator;
+}
+
+/*
+ * Does a change replace the only thing in a value that could be a LOB of a
+ * table?  nsteps is the number of steps to that value.
+ */
+static bool
+replaces_only_lob(PathChange * change, int nsteps)
+{
+	PLiSQL_path *path = change->path;
+	PLiSQL_type *type = nsteps > 0 ? path->steps[nsteps - 1].type : path->basetype;
+	TupleDesc	tupdesc;
+	int			count = 0;
+
+	if (change->stmt != NULL)
+		return false;
+	if (nsteps == path->nsteps)
+		return true;
+	if (nsteps + 1 < path->nsteps || !is_lob_type(path->type->typoid) ||
+		type->tbltype != NULL)
+		return false;
+
+	tupdesc = lookup_rowtype_tupdesc(type->typoid, type->atttypmod);
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		Oid			typid = TupleDescAttr(tupdesc, i)->atttypid;
+
+		if (!TupleDescAttr(tupdesc, i)->attisdropped &&
+			(is_lob_type(typid) || type_is_rowtype(typid) ||
+			 OidIsValid(get_base_element_type(typid))))
+			count++;
+	}
+	ReleaseTupleDesc(tupdesc);
+	return count == 1;
+}
+
+static void change_path_value(PLiSQL_execstate * estate, PathChange * change);
+
+/*
  * Do a change at the end of a path.
  */
 static void
 change_path(PLiSQL_execstate * estate, PathChange * change)
+{
+	PLiSQL_datum *datum = plisql_get_datum(estate,
+										   estate->datums[change->path->varno]);
+	PLiSQL_collection_entry *entry;
+	bool		field_lob;
+	bool		entry_lob;
+	int			nsteps;
+
+	if (change->check_only)
+	{
+		change_path_value(estate, change);
+		return;
+	}
+
+	/* A change of something else keeps what we know about LOBs */
+	field_lob = datum->dtype == PLISQL_DTYPE_RECFIELD &&
+		is_lob_locator(estate, datum) && !replaces_only_lob(change, 0);
+	entry = path_lob_entry(estate, change, &nsteps, false);
+	entry_lob = entry != NULL && entry->lob_locator &&
+		!replaces_only_lob(change, nsteps);
+
+	change_path_value(estate, change);
+
+	if (!field_lob && !entry_lob && !change->lob_locator)
+		return;
+	entry = path_lob_entry(estate, change, &nsteps, true);
+	if (entry != NULL)
+		entry->lob_locator = entry_lob || change->lob_locator;
+	if (datum->dtype == PLISQL_DTYPE_RECFIELD &&
+		(field_lob || (entry == NULL && change->lob_locator)))
+	{
+		int			fnumber;
+		PLiSQL_rec *rec = lob_field(estate, (PLiSQL_recfield *) datum, &fnumber);
+
+		if (fnumber > 0)
+			add_lob_field(rec, fnumber);
+	}
+}
+
+static void
+change_path_value(PLiSQL_execstate * estate, PathChange * change)
 {
 	PLiSQL_path *path = change->path;
 	PLiSQL_datum *datum = plisql_get_datum(estate, estate->datums[path->varno]);
@@ -4228,8 +4392,11 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 
 	start_path(estate, path, &change);
 	eval_path_defaults(estate, &change);
+	lob_returned = 0;
 	change.value = exec_eval_expr(estate, stmt->val, &change.isnull, &valtype,
 								  &valtypmod);
+	change.lob_locator = value_is_lob_locator(estate, stmt->val, valtype,
+											  change.isnull);
 
 	/*
 	 * Oracle's error order: uninitialized first, then an out-of-range or
@@ -4253,6 +4420,9 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 	/* This can run any code, so it comes before looking at the collection. */
 	change.value = coerce_to_path_type(estate, path->type, change.value,
 									   &change.isnull, valtype, valtypmod);
+	if (change.lob_locator && !change.isnull && path->type->tbltype != NULL)
+		set_all_lob_locators((PLiSQL_expanded_collection *)
+							 DatumGetEOHP(change.value));
 	change_path(estate, &change);
 
 	exec_eval_cleanup(estate);
@@ -4444,6 +4614,8 @@ start_element_targets(PLiSQL_execstate * estate, List *targets)
 				DeleteExpandedObject(ExpandedRecordGetDatum(rec->erh));
 			rec->erh = NULL;
 		}
+		if (target->copyin && !isnull && path_is_lob_locator(estate, &changes[i]))
+			set_lob_locator(estate, datum);
 		exec_eval_cleanup(estate);
 		i++;
 	}
@@ -4480,6 +4652,7 @@ finish_element_targets(PLiSQL_execstate * estate, List *targets,
 			if (target->is_input)
 				continue;
 			change->check_only = (pass == 0);
+			change->lob_locator = is_lob_locator(estate, datum);
 			if (target->path->type->tbltype != NULL)
 				change->value =
 					plisql_collection_get_expanded_ro(((PLiSQL_var *) datum)->collection,
@@ -4598,6 +4771,488 @@ exec_stmt_coll_copy(PLiSQL_execstate * estate, PLiSQL_stmt_coll_copy * stmt)
 }
 
 /* ----------
+ * LOBs of a table
+ *
+ * In Oracle, a CLOB or BLOB variable has a locator.  If that is from a query
+ * with FOR UPDATE, or from RETURNING INTO, then DBMS_LOB changes the LOB in the
+ * table.  Here, the variable has a copy, and the change would be lost without
+ * any notice.  Therefore, we remember which variables and record fields got
+ * their value in this way, and call it an error when DBMS_LOB is asked to
+ * change one of them.  Assignments from one variable to another, and the
+ * arguments and results of PL/iSQL routines keep that property.
+ *
+ * Oracle doesn't let programs write to a LOB from a query without FOR UPDATE,
+ * so there is no need to care about that.
+ * ----------
+ */
+
+/* LOB arguments of a CALL, bits are positions in the list of arguments */
+static struct
+{
+	FuncExpr	func;			/* only to compare it */
+	uint64		args;
+} lob_call = {0};
+
+static bool
+is_lob_type(Oid typid)
+{
+	return typid == CLOBOID || typid == BLOBOID || typid == NCLOBOID;
+}
+
+static bool
+has_lob_column(TupleDesc tupdesc)
+{
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		if (is_lob_type(TupleDescAttr(tupdesc, i)->atttypid))
+			return true;
+	}
+	return false;
+}
+
+/* Find the record of a field, and the number of the field (0 if unknown) */
+static PLiSQL_rec *
+lob_field(PLiSQL_execstate * estate, PLiSQL_recfield * recfield, int *fnumber)
+{
+	PLiSQL_rec *rec;
+
+	if (OidIsValid(recfield->pkgoid))
+		rec = (PLiSQL_rec *) get_package_datum_bydno(estate, recfield->pkgoid,
+													 recfield->recparentno);
+	else
+		rec = (PLiSQL_rec *) estate->datums[recfield->recparentno];
+
+	*fnumber = 0;
+	if (rec->erh != NULL)
+	{
+		ExpandedRecordFieldInfo finfo;
+
+		if (expanded_record_lookup_field(rec->erh, recfield->fieldname, &finfo) &&
+			finfo.fnumber > 0)
+			*fnumber = finfo.fnumber;
+	}
+	return rec;
+}
+
+/* Does the variable or record field have a LOB of a table, or several? */
+static bool
+is_lob_locator(PLiSQL_execstate * estate, PLiSQL_datum * datum)
+{
+	datum = plisql_get_datum(estate, datum);
+
+	if (datum->dtype == PLISQL_DTYPE_VAR)
+	{
+		PLiSQL_var *var = (PLiSQL_var *) datum;
+
+		return var->lob_locator ||
+			(var->collection != NULL && var->collection->lob_locators);
+	}
+	if (datum->dtype == PLISQL_DTYPE_REC)
+		return !bms_is_empty(((PLiSQL_rec *) datum)->lob_locators);
+	if (datum->dtype == PLISQL_DTYPE_RECFIELD)
+	{
+		int			fnumber;
+		PLiSQL_rec *rec = lob_field(estate, (PLiSQL_recfield *) datum, &fnumber);
+
+		return fnumber > 0 && bms_is_member(fnumber, rec->lob_locators);
+	}
+	return false;
+}
+
+static void
+add_lob_field(PLiSQL_rec * rec, int fnumber)
+{
+	MemoryContext oldcxt = MemoryContextSwitchTo(rec->erh->hdr.eoh_context);
+
+	rec->lob_locators = bms_add_member(rec->lob_locators, fnumber);
+	MemoryContextSwitchTo(oldcxt);
+}
+
+/* Could a value of the type be a LOB or have one? */
+static bool
+can_have_lob(Oid typid)
+{
+	return is_lob_type(typid) || type_is_rowtype(typid) ||
+		OidIsValid(get_base_element_type(typid));
+}
+
+static void
+set_all_lob_locators(PLiSQL_expanded_collection *coll)
+{
+	coll->lob_locators = true;
+	for (int i = 0; i < coll->nentries; i++)
+	{
+		if (coll->entries[i].isnull)
+			continue;
+		if (PLISQL_COLL_IS_NESTED(&coll->meta))
+			set_all_lob_locators((PLiSQL_expanded_collection *)
+								 DatumGetEOHP(coll->entries[i].value));
+		else
+			coll->entries[i].lob_locator = true;
+	}
+}
+
+/*
+ * Note that the variable or record field has one.  If it is a record or a
+ * collection, this is assumed of all its parts.
+ */
+static void
+set_lob_locator(PLiSQL_execstate * estate, PLiSQL_datum * datum)
+{
+	datum = plisql_get_datum(estate, datum);
+
+	if (datum->dtype == PLISQL_DTYPE_VAR)
+	{
+		PLiSQL_var *var = (PLiSQL_var *) datum;
+
+		/* in a string, it is only a copy for Oracle, too */
+		if (!var->isnull && is_lob_type(var->datatype->typoid))
+			var->lob_locator = true;
+		else if (!var->isnull && var->datatype->tbltype != NULL &&
+				 var->collection != NULL && !var->collection->lob_locators)
+			set_all_lob_locators(var->collection);
+	}
+	else if (datum->dtype == PLISQL_DTYPE_REC)
+	{
+		PLiSQL_rec *rec = (PLiSQL_rec *) datum;
+		TupleDesc	tupdesc;
+
+		if (rec->erh == NULL)
+			return;
+		tupdesc = expanded_record_get_tupdesc(rec->erh);
+		for (int i = 0; i < tupdesc->natts; i++)
+		{
+			if (!TupleDescAttr(tupdesc, i)->attisdropped &&
+				can_have_lob(TupleDescAttr(tupdesc, i)->atttypid))
+				add_lob_field(rec, i + 1);
+		}
+	}
+	else if (datum->dtype == PLISQL_DTYPE_RECFIELD)
+	{
+		int			fnumber;
+		PLiSQL_rec *rec = lob_field(estate, (PLiSQL_recfield *) datum, &fnumber);
+
+		if (fnumber > 0)
+			add_lob_field(rec, fnumber);
+	}
+}
+
+/*
+ * After a row was assigned to the target: columns has the numbers of those
+ * that are LOBs of a table.
+ */
+static void
+set_lob_locators(PLiSQL_execstate * estate, PLiSQL_variable * target,
+				 Bitmapset *columns)
+{
+	if (bms_is_empty(columns))
+		return;
+
+	if (target->dtype == PLISQL_DTYPE_ROW)
+	{
+		PLiSQL_row *row = (PLiSQL_row *) target;
+
+		for (int i = 0; i < row->nfields; i++)
+		{
+			if (row->varnos[i] >= 0 && bms_is_member(i + 1, columns))
+				set_lob_locator(estate, estate->datums[row->varnos[i]]);
+		}
+	}
+	else if (target->dtype == PLISQL_DTYPE_REC)
+	{
+		PLiSQL_rec *rec = (PLiSQL_rec *) target;
+
+		if (rec->erh != NULL)
+		{
+			TupleDesc	tupdesc = expanded_record_get_tupdesc(rec->erh);
+			int			column = 0;
+
+			for (int i = 0; i < tupdesc->natts; i++)
+			{
+				if (TupleDescAttr(tupdesc, i)->attisdropped)
+					continue;
+				if (bms_is_member(++column, columns) &&
+					is_lob_type(TupleDescAttr(tupdesc, i)->atttypid))
+					add_lob_field(rec, i + 1);
+			}
+		}
+	}
+	else
+		set_lob_locator(estate, (PLiSQL_datum *) target);
+}
+
+static Bitmapset *
+lob_columns_of_list(List *targetlist)
+{
+	Bitmapset  *result = NULL;
+
+	foreach_node(TargetEntry, tle, targetlist)
+	{
+		if (!tle->resjunk && OidIsValid(tle->resorigtbl) &&
+			is_lob_type(exprType((Node *) tle->expr)))
+			result = bms_add_member(result, tle->resno);
+	}
+	return result;
+}
+
+/* Which columns of the result of this statement are LOBs of a table? */
+static Bitmapset *
+lob_columns(PLiSQL_expr * expr, TupleDesc tupdesc)
+{
+	if (!has_lob_column(tupdesc))
+		return NULL;
+
+	foreach_ptr(CachedPlanSource, plansource, SPI_plan_get_plan_sources(expr->plan))
+	{
+		foreach_node(Query, query, plansource->query_list)
+		{
+			if (!query->canSetTag)
+				continue;
+			if (query->commandType == CMD_SELECT)
+			{
+				foreach_node(RowMarkClause, mark, query->rowMarks)
+				{
+					if (!mark->pushedDown)
+						return lob_columns_of_list(query->targetList);
+				}
+			}
+			else if (query->commandType != CMD_DELETE &&
+					 query->commandType != CMD_UTILITY)
+				return lob_columns_of_list(query->returningList);
+		}
+	}
+	return NULL;
+}
+
+/* The same for a cursor */
+static Bitmapset *
+lob_columns_of_portal(Portal portal, TupleDesc tupdesc)
+{
+	if (!has_lob_column(tupdesc))
+		return NULL;
+
+	foreach_node(PlannedStmt, pstmt, portal->stmts)
+	{
+		if (pstmt->commandType != CMD_SELECT)
+			continue;
+		foreach_node(PlanRowMark, mark, pstmt->rowMarks)
+		{
+			if (RowMarkRequiresRowShareLock(mark->markType))
+				return lob_columns_of_list(pstmt->planTree->targetlist);
+		}
+	}
+	return NULL;
+}
+
+/*
+ * The same for a dynamic statement.  We don't have its plan, so a LOB that it
+ * computes counts, too.
+ */
+static Bitmapset *
+lob_columns_of_string(const char *querystr, int spi_result, TupleDesc tupdesc)
+{
+	Bitmapset  *result = NULL;
+	bool		locks = false;
+
+	if (!has_lob_column(tupdesc))
+		return NULL;
+
+	if (spi_result == SPI_OK_SELECT)
+	{
+		foreach_node(RawStmt, stmt, raw_parser(querystr, RAW_PARSE_DEFAULT))
+		{
+			if (IsA(stmt->stmt, SelectStmt) &&
+				((SelectStmt *) stmt->stmt)->lockingClause != NIL)
+				locks = true;
+		}
+	}
+	else
+		locks = (spi_result == SPI_OK_INSERT_RETURNING ||
+				 spi_result == SPI_OK_UPDATE_RETURNING ||
+				 spi_result == SPI_OK_MERGE_RETURNING);
+
+	for (int i = 0; locks && i < tupdesc->natts; i++)
+	{
+		if (is_lob_type(TupleDescAttr(tupdesc, i)->atttypid))
+			result = bms_add_member(result, i + 1);
+	}
+	return result;
+}
+
+/* Is the expression nothing but a variable that has a LOB of a table? */
+static bool
+expr_is_lob_locator(PLiSQL_execstate * estate, Node *node)
+{
+	node = strip_implicit_coercions(node);
+
+	return IsA(node, Param) &&
+		((Param *) node)->paramkind == PARAM_EXTERN &&
+		((Param *) node)->paramid > 0 &&
+		((Param *) node)->paramid <= estate->ndatums &&
+		is_lob_locator(estate, estate->datums[((Param *) node)->paramid - 1]);
+}
+
+/*
+ * Is the value that the expression has just returned a LOB of a table, or does
+ * it have one?  The caller has to set lob_returned to 0 before evaluating it.
+ *
+ * Only an expression that is a variable, an element of a collection, a field of
+ * one of these, or a call of a PL/iSQL function counts.  Others make a new LOB.
+ */
+static bool
+value_is_lob_locator(PLiSQL_execstate * estate, PLiSQL_expr * expr, Oid valtype,
+					 bool isnull)
+{
+	Node	   *node;
+
+	if (isnull || expr->expr_simple_expr == NULL || !can_have_lob(valtype))
+		return false;
+
+	node = strip_implicit_coercions((Node *) expr->expr_simple_expr);
+	while (IsA(node, FieldSelect))
+		node = strip_implicit_coercions((Node *) ((FieldSelect *) node)->arg);
+	if (IsA(node, FuncExpr))
+	{
+		FuncExpr   *func = (FuncExpr *) node;
+
+		if (func->funcid == F_PLISQL_COLL_GET_INTERNAL ||
+			func->funcid == F_PLISQL_COLL_GET_STRING_INTERNAL)
+			return plisql_element_lob_locator;
+		return is_lob_type(valtype) && (lob_returned & LOB_RESULT) != 0;
+	}
+	return expr_is_lob_locator(estate, node);
+}
+
+static bool
+same_call(const FuncExpr *a, const FuncExpr *b)
+{
+	return a->funcid == b->funcid && a->pkgoid == b->pkgoid &&
+		a->function_from == b->function_from && a->location == b->location;
+}
+
+/*
+ * Before a CALL: look for arguments that are LOBs of a table, and raise an
+ * error if this is a procedure of DBMS_LOB that would change one.
+ */
+static void
+check_lob_call(PLiSQL_execstate * estate, PLiSQL_expr * expr)
+{
+	static const char *const writers[] = {
+		"append", "converttoblob", "converttoclob", "copy", "erase", "trim",
+		"write", "writeappend"
+	};
+	CachedPlan *cplan = SPI_plan_get_cached_plan(expr->plan);
+	FuncExpr   *func = NULL;
+	int			argno = 0;
+
+	lob_call.args = 0;
+	lob_returned = 0;
+	if (cplan == NULL)
+		return;
+	if (list_length(cplan->stmt_list) == 1)
+	{
+		Node	   *stmt = linitial_node(PlannedStmt, cplan->stmt_list)->utilityStmt;
+
+		if (stmt != NULL && IsA(stmt, CallStmt))
+			func = ((CallStmt *) stmt)->funcexpr;
+	}
+
+	if (func != NULL)
+	{
+		foreach_ptr(Node, arg, func->args)
+		{
+			if (argno < LOB_MAX_ARGS && expr_is_lob_locator(estate, arg))
+				lob_call.args |= UINT64CONST(1) << argno;
+			argno++;
+		}
+	}
+
+	if (lob_call.args != 0)
+	{
+		lob_call.func.funcid = func->funcid;
+		lob_call.func.pkgoid = func->pkgoid;
+		lob_call.func.function_from = func->function_from;
+		lob_call.func.location = func->location;
+	}
+
+	/* The LOB to change is the first argument of all these procedures */
+	if ((lob_call.args & 1) != 0 &&
+		FUNC_EXPR_FROM_PACKAGE(func->function_from) &&
+		get_package_namespace(func->pkgoid) == PG_SYS_NAMESPACE &&
+		strcmp(get_package_name(func->pkgoid), "dbms_lob") == 0)
+	{
+		/* this is the qualified name, and a part of it can have quotes */
+		char	   *procname = get_internal_function_name(func);
+		size_t		len;
+
+		if (strrchr(procname, '.') != NULL)
+			procname = strrchr(procname, '.') + 1;
+		if (*procname == '"')
+			procname++;
+		len = strcspn(procname, "\"");
+
+		for (int i = 0; i < lengthof(writers); i++)
+		{
+			if (len == strlen(writers[i]) &&
+				pg_strncasecmp(procname, writers[i], len) == 0)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("DBMS_LOB.%s cannot change a LOB in a table",
+								asc_toupper(writers[i], strlen(writers[i]))),
+						 errdetail("The variable got its value from a table with FOR UPDATE or RETURNING.  It is a copy, and the change would not reach the table."),
+						 errhint("Build the value in a temporary LOB, and store it with INSERT or UPDATE.")));
+		}
+	}
+
+	ReleaseCachedPlan(cplan, CurrentResourceOwner);
+}
+
+/* On entry of a routine: is it the one that was called with LOBs of a table? */
+static void
+take_lob_arguments(PLiSQL_execstate * estate, PLiSQL_function * func,
+				   FunctionCallInfo fcinfo)
+{
+	Node	   *expr = fcinfo->flinfo ? (Node *) fcinfo->flinfo->fn_expr : NULL;
+
+	if (lob_call.args == 0 || expr == NULL || !IsA(expr, FuncExpr) ||
+		!same_call((FuncExpr *) expr, &lob_call.func))
+		return;
+
+	for (int i = 0; i < Min(func->fn_nargs, LOB_MAX_ARGS); i++)
+	{
+		if ((lob_call.args & (UINT64CONST(1) << i)) != 0)
+			set_lob_locator(estate, estate->datums[func->fn_argvarnos[i]]);
+	}
+	lob_call.args = 0;
+}
+
+/* On exit of a routine: does it return a LOB of a table? */
+static void
+return_lob_arguments(PLiSQL_execstate * estate, PLiSQL_function * func)
+{
+	PLiSQL_datum *out;
+
+	lob_returned = estate->ret_lob_locator ? LOB_RESULT : 0;
+	if (func->out_param_varno < 0)
+		return;
+
+	out = estate->datums[func->out_param_varno];
+	if (out->dtype == PLISQL_DTYPE_ROW)
+	{
+		PLiSQL_row *row = (PLiSQL_row *) out;
+
+		for (int i = 0; i < Min(row->nfields, LOB_MAX_ARGS); i++)
+		{
+			if (row->varnos[i] >= 0 &&
+				is_lob_locator(estate, estate->datums[row->varnos[i]]))
+				lob_returned |= UINT64CONST(1) << i;
+		}
+	}
+	else if (is_lob_locator(estate, out))
+		lob_returned |= 1;
+}
+
+/* ----------
  * exec_stmt_perform		Evaluate query and discard result (but set
  *							FOUND depending on whether at least one row
  *							was returned).
@@ -4674,6 +5329,8 @@ exec_stmt_call(PLiSQL_execstate * estate, PLiSQL_stmt_call * stmt)
 		push_stmt_mcontext(estate);
 	}
 
+	check_lob_call(estate, expr);
+
 	paramLI = setup_param_list(estate, expr);
 
 	before_lxid = MyProc->vxid.lxid;
@@ -4696,6 +5353,7 @@ exec_stmt_call(PLiSQL_execstate * estate, PLiSQL_stmt_call * stmt)
 	if (rc < 0)
 		elog(ERROR, "SPI_execute_plan_extended failed executing query \"%s\": %s",
 			 expr->query, SPI_result_code_string(rc));
+	lob_call.args = 0;
 
 	after_lxid = MyProc->vxid.lxid;
 
@@ -4722,6 +5380,16 @@ exec_stmt_call(PLiSQL_execstate * estate, PLiSQL_stmt_call * stmt)
 			elog(ERROR, "DO statement returned a row");
 
 		exec_move_row(estate, stmt->target, tuptab->vals[0], tuptab->tupdesc);
+		if (lob_returned != 0)
+		{
+			PLiSQL_row *row = (PLiSQL_row *) stmt->target;
+
+			for (int i = 0; i < Min(row->nfields, LOB_MAX_ARGS); i++)
+			{
+				if ((lob_returned & (UINT64CONST(1) << i)) != 0)
+					set_lob_locator(estate, estate->datums[row->varnos[i]]);
+			}
+		}
 	}
 	else if (SPI_processed > 1)
 		elog(ERROR, "procedure call returned more than one row");
@@ -5735,6 +6403,7 @@ exec_stmt_return(PLiSQL_execstate * estate, PLiSQL_stmt_return * stmt)
 	estate->retisnull = true;
 	estate->rettype = InvalidOid;
 	estate->retpkgvar = false;
+	estate->ret_lob_locator = false;
 
 	/*
 	 * Special case path when the RETURN expression is a simple variable
@@ -5757,6 +6426,7 @@ exec_stmt_return(PLiSQL_execstate * estate, PLiSQL_stmt_return * stmt)
 		 */
 		retvar = plisql_get_datum(estate, estate->datums[stmt->retvarno]);
 		estate->retpkgvar = (OidIsValid(retvar->pkgoid));
+		estate->ret_lob_locator = is_lob_locator(estate, retvar);
 
 		if (estate->func &&
 			stmt->retvarno == estate->func->fn_ret_vardno)
@@ -6774,6 +7444,7 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 
 	estate->retval = (Datum) 0;
 	estate->retisnull = true;
+	estate->ret_lob_locator = false;
 	estate->rettype = InvalidOid;
 
 	estate->retpkgvar = false;
@@ -7091,12 +7762,20 @@ bulk_convert_row(PLiSQL_execstate * estate, PLiSQL_bulk * bulk,
 	return result;
 }
 
+/* The element that was appended last has a LOB of a table. */
+static void
+set_last_lob_locator(PLiSQL_expanded_collection *coll)
+{
+	coll->entries[coll->nentries - 1].lob_locator = true;
+	coll->lob_locators = true;
+}
+
 /*
  * Add the rows of a tuple table to the collections.
  */
 static void
 bulk_add_rows(PLiSQL_execstate * estate, PLiSQL_bulk * bulk,
-			  SPITupleTable *tuptab, uint64 nrows)
+			  SPITupleTable *tuptab, uint64 nrows, Bitmapset *lobs)
 {
 	TupleDesc	tupdesc;
 	MemoryContext mcontext;
@@ -7163,6 +7842,8 @@ bulk_add_rows(PLiSQL_execstate * estate, PLiSQL_bulk * bulk,
 			check_collection_element(bulk->vars[0]->datatype->tbltype, elem,
 									 false);
 			plisql_collection_append(bulk->colls[0], elem, false);
+			if (lobs != NULL)
+				set_last_lob_locator(bulk->colls[0]);
 		}
 		else
 		{
@@ -7183,6 +7864,8 @@ bulk_add_rows(PLiSQL_execstate * estate, PLiSQL_bulk * bulk,
 										  attr->atttypid, attr->atttypmod);
 				check_collection_element(tbltype, value, isnull);
 				plisql_collection_append(bulk->colls[i], value, isnull);
+				if (!isnull && bms_is_member(col + 1, lobs))
+					set_last_lob_locator(bulk->colls[i]);
 			}
 		}
 		exec_eval_cleanup(estate);
@@ -7212,7 +7895,7 @@ bulk_finish(PLiSQL_execstate * estate, PLiSQL_bulk * bulk)
  * Store the result of the statement that was just run in the targets.
  */
 static void
-exec_bulk_collect(PLiSQL_execstate * estate, List *targets)
+exec_bulk_collect(PLiSQL_execstate * estate, List *targets, Bitmapset *lobs)
 {
 	SPITupleTable *tuptab = SPI_tuptable;
 	uint64		n = SPI_processed;
@@ -7221,12 +7904,12 @@ exec_bulk_collect(PLiSQL_execstate * estate, List *targets)
 	/* FORALL collects the rows of all iterations */
 	if (estate->forall_bulk != NULL)
 	{
-		bulk_add_rows(estate, estate->forall_bulk, tuptab, n);
+		bulk_add_rows(estate, estate->forall_bulk, tuptab, n, lobs);
 		return;
 	}
 
 	bulk = bulk_start(estate, targets, get_stmt_mcontext(estate));
-	bulk_add_rows(estate, bulk, tuptab, n);
+	bulk_add_rows(estate, bulk, tuptab, n, lobs);
 	bulk_finish(estate, bulk);
 }
 
@@ -7794,7 +8477,8 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 	{
 		SPITupleTable *tuptab = SPI_tuptable;
 
-		exec_bulk_collect(estate, stmt->bulk_targets);
+		exec_bulk_collect(estate, stmt->bulk_targets,
+						  tuptab ? lob_columns(expr, tuptab->tupdesc) : NULL);
 		SPI_freetuptable(tuptab);
 		MemoryContextReset(estate->stmt_mcontext);
 	}
@@ -7862,6 +8546,7 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 			}
 			/* Put the first result row into the target */
 			exec_move_row(estate, target, tuptab->vals[0], tuptab->tupdesc);
+			set_lob_locators(estate, target, lob_columns(expr, tuptab->tupdesc));
 		}
 
 		/* Clean up */
@@ -8031,7 +8716,10 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 
 	/* Process INTO if present */
 	if (stmt->bulk_targets != NIL)
-		exec_bulk_collect(estate, stmt->bulk_targets);
+		exec_bulk_collect(estate, stmt->bulk_targets,
+						  SPI_tuptable ?
+						  lob_columns_of_string(querystr, exec_res,
+												SPI_tuptable->tupdesc) : NULL);
 	else if (stmt->into)
 	{
 		SPITupleTable *tuptab = SPI_tuptable;
@@ -8098,6 +8786,9 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 
 			/* Put the first result row into the target */
 			exec_move_row(estate, target, tuptab->vals[0], tuptab->tupdesc);
+			set_lob_locators(estate, target,
+							 lob_columns_of_string(querystr, exec_res,
+												   tuptab->tupdesc));
 		}
 		/* clean up after exec_move_row() */
 		exec_eval_cleanup(estate);
@@ -8801,7 +9492,8 @@ exec_stmt_fetch(PLiSQL_execstate * estate, PLiSQL_stmt_fetch * stmt)
 		n = SPI_processed;
 
 		bulk = bulk_start(estate, stmt->bulk_targets, stmt_mcontext);
-		bulk_add_rows(estate, bulk, tuptab, n);
+		bulk_add_rows(estate, bulk, tuptab, n,
+					  lob_columns_of_portal(portal, tuptab->tupdesc));
 		bulk_finish(estate, bulk);
 		SPI_freetuptable(tuptab);
 		MemoryContextReset(stmt_mcontext);
@@ -8834,7 +9526,11 @@ exec_stmt_fetch(PLiSQL_execstate * estate, PLiSQL_stmt_fetch * stmt)
 			estate->no_row_for_target = true;
 		}
 		else
+		{
 			exec_move_row(estate, target, tuptab->vals[0], tuptab->tupdesc);
+			set_lob_locators(estate, target,
+							 lob_columns_of_portal(portal, tuptab->tupdesc));
+		}
 
 		exec_eval_cleanup(estate);
 		SPI_freetuptable(tuptab);
@@ -9018,6 +9714,7 @@ exec_assign_expr(PLiSQL_execstate * estate, PLiSQL_datum * target,
 	bool		isnull;
 	Oid			valtype;
 	int32		valtypmod;
+	bool		lob_locator;
 
 	/*
 	 * If first time through, create a plan for this expression.
@@ -9025,8 +9722,12 @@ exec_assign_expr(PLiSQL_execstate * estate, PLiSQL_datum * target,
 	if (expr->plan == NULL)
 		exec_prepare_plan(estate, expr, 0);
 
+	lob_returned = 0;
 	value = exec_eval_expr(estate, expr, &isnull, &valtype, &valtypmod);
+	lob_locator = value_is_lob_locator(estate, expr, valtype, isnull);
 	exec_assign_value(estate, target, value, isnull, valtype, valtypmod);
+	if (lob_locator)
+		set_lob_locator(estate, target);
 	exec_eval_cleanup(estate);
 }
 
@@ -9359,6 +10060,8 @@ exec_assign_value(PLiSQL_execstate * estate,
 										  value, isNull, !estate->atomic);
 				if (rec->field_colls != NIL)
 					keep_field_collections(rec, recfield->dno, oldversion);
+				rec->lob_locators = bms_del_member(rec->lob_locators,
+												   recfield->finfo.fnumber);
 				break;
 			}
 
@@ -10297,6 +11000,8 @@ exec_for_query(PLiSQL_execstate * estate, PLiSQL_stmt_forq * stmt,
 			}
 			else
 				exec_move_row(estate, var, tuptab->vals[i], tuptab->tupdesc);
+			set_lob_locators(estate, var,
+							 lob_columns_of_portal(portal, tuptab->tupdesc));
 
 			exec_eval_cleanup(estate);
 
@@ -11728,6 +12433,7 @@ exec_move_row(PLiSQL_execstate * estate,
 				if (rec->erh)
 					DeleteExpandedObject(ExpandedRecordGetDatum(rec->erh));
 				rec->erh = NULL;
+				rec->lob_locators = NULL;
 			}
 			return;
 		}
@@ -13795,6 +14501,9 @@ plisql_xact_cb(XactEvent event, void *arg)
 		event != XACT_EVENT_PRE_PREPARE)
 		plisql_forget_subxacts();
 
+	/* there is no call in progress, and the last one can have failed */
+	lob_call.args = 0;
+
 	/*
 	 * If we are doing a clean transaction shutdown, free the EState and tell
 	 * the resowner to release whatever plancache references it has, so that
@@ -13951,6 +14660,7 @@ assign_simple_var(PLiSQL_execstate * estate, PLiSQL_var * var,
 	var->value = newvalue;
 	var->isnull = isnull;
 	var->freeval = freeable;
+	var->lob_locator = false;
 
 	/*
 	 * If it's a promise variable, then either we just assigned the promised
@@ -14161,6 +14871,7 @@ assign_record_var(PLiSQL_execstate * estate, PLiSQL_rec * rec,
 
 	/* ... and install the new */
 	rec->erh = erh;
+	rec->lob_locators = NULL;
 }
 
 /*

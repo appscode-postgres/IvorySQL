@@ -1,0 +1,55 @@
+--
+-- A string parameter without a length accepts any length, also in packages and
+-- in local subprograms
+--
+CREATE TABLE formal_length (c varchar2(3));
+CREATE PACKAGE formal_length_pkg IS
+  SUBTYPE short IS varchar2(3);
+  PROCEDURE o(x OUT varchar2);
+  PROCEDURE io(x IN OUT varchar2);
+  PROCEDURE c(x OUT char);
+  PROCEDURE sized(x OUT varchar2, y IN OUT formal_length.c%TYPE, z IN OUT short, n number);
+END;
+/
+CREATE PACKAGE BODY formal_length_pkg IS
+  PROCEDURE o(x OUT varchar2) IS BEGIN x := rpad('x', 32767, 'y'); END;
+  PROCEDURE io(x IN OUT varchar2) IS BEGIN x := x || 'z'; END;
+  PROCEDURE c(x OUT char) IS BEGIN x := 'abc'; END;
+  PROCEDURE sized(x OUT varchar2, y IN OUT formal_length.c%TYPE, z IN OUT short, n number) IS
+  BEGIN
+    IF n = 1 THEN y := 'abcd'; ELSE z := 'abcd'; END IF;
+  END;
+END;
+/
+DECLARE
+  s varchar2(32767);
+  c char(5);
+  PROCEDURE local(x OUT varchar2) IS BEGIN x := rpad('x', 10000, 'y'); END;
+BEGIN
+  formal_length_pkg.o(s);
+  RAISE INFO '%', length(s);
+  local(s);
+  RAISE INFO '%', length(s);
+  formal_length_pkg.io(s);
+  RAISE INFO '%', length(s);
+  formal_length_pkg.c(c);
+  RAISE INFO '"%"', c;
+END;
+/
+-- the variable of the caller has a length
+DECLARE s varchar2(10);
+BEGIN formal_length_pkg.o(s); END;
+/
+-- %TYPE has the length of the column, but that of a subtype does not count
+DECLARE s varchar2(10); t varchar2(10);
+BEGIN formal_length_pkg.sized(s, s, t, 1); END;
+/
+DECLARE s varchar2(10); t varchar2(10);
+BEGIN formal_length_pkg.sized(s, s, t, 2); END;
+/
+-- a variable has the default
+DECLARE s varchar2;
+BEGIN s := rpad('x', 4001, 'y'); END;
+/
+DROP PACKAGE formal_length_pkg;
+DROP TABLE formal_length;

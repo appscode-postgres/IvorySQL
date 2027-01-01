@@ -43,7 +43,8 @@ OBJS = \
 	src/builtin_packages/dbms_scheduler/dbms_scheduler.o \
 	src/builtin_packages/dbms_scheduler/scheduler_calendar.o \
 	src/builtin_packages/dbms_scheduler/scheduler_launcher.o \
-	src/builtin_packages/dbms_scheduler/scheduler_worker.o
+	src/builtin_packages/dbms_scheduler/scheduler_worker.o \
+	src/builtin_packages/dbms_lob/dbms_lob.o
 
 EXTENSION = ivorysql_ora
 
@@ -58,7 +59,8 @@ clean: cleansql
 ivorysql_ora--1.1--1.2.sql: src/datatype/datatype--1.1--1.2.sql \
 	src/builtin_functions/builtin_functions--1.1--1.2.sql \
 	src/sysview/sysview--1.1--1.2.sql \
-	src/sysview/dictionary--1.1--1.2.sql
+	src/sysview/dictionary--1.1--1.2.sql \
+	src/builtin_packages/dbms_lob/dbms_lob--1.1--1.2.sql
 
 $(DATA_built): gensql.pl
 	$(PERL) $< gcc_build $(patsubst ivorysql_ora--%.sql, %,$@)
@@ -128,7 +130,8 @@ ORA_REGRESS = \
 	dbms_transaction \
 	dbms_random \
 	utl_match \
-	dbms_scheduler
+	dbms_scheduler \
+	dbms_lob
 
 TAP_TESTS = 1
 
