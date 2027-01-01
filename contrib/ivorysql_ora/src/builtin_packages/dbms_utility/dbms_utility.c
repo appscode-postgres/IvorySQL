@@ -27,13 +27,23 @@
  */
 
 #include "postgres.h"
+
+#include <ctype.h>
+#include <sys/resource.h>
+
+#include "catalog/pg_type.h"
+#include "common/hashfn.h"
 #include "fmgr.h"
+#include "portability/instr_time.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/errcodes.h"
 #include "utils/guc.h"
+#include "utils/numeric.h"
 #include "utils/ora_compatible.h"
 #include "parser/scansup.h"
 #include "port.h"
+#include "varatt.h"
 
 #ifndef WIN32
 #include <dlfcn.h>
@@ -42,6 +52,11 @@
 PG_FUNCTION_INFO_V1(ora_format_error_backtrace);
 PG_FUNCTION_INFO_V1(ora_format_error_stack);
 PG_FUNCTION_INFO_V1(ora_format_call_stack);
+PG_FUNCTION_INFO_V1(ora_get_time);
+PG_FUNCTION_INFO_V1(ora_get_cpu_time);
+PG_FUNCTION_INFO_V1(ora_get_endianness);
+PG_FUNCTION_INFO_V1(ora_get_hash_value);
+PG_FUNCTION_INFO_V1(ora_comma_to_table);
 
 /*
  * Function pointer types for plisql API functions.
@@ -483,4 +498,130 @@ ora_format_call_stack(PG_FUNCTION_ARGS)
 	}
 
 	PG_RETURN_TEXT_P(cstring_to_text(result.data));
+}
+
+/* Hundredths of a second, as 32 bits that start with the lowest number again */
+static int32
+hundredths(int64 microseconds)
+{
+	return (int32) (uint32) (microseconds / 10000);
+}
+
+/*
+ * DBMS_UTILITY.GET_TIME: only the difference of two values has a meaning
+ */
+Datum
+ora_get_time(PG_FUNCTION_ARGS)
+{
+	instr_time	now;
+
+	INSTR_TIME_SET_CURRENT(now);
+	PG_RETURN_INT32(hundredths((int64) INSTR_TIME_GET_MICROSEC(now)));
+}
+
+/* DBMS_UTILITY.GET_CPU_TIME: the same for the processor time of this session */
+Datum
+ora_get_cpu_time(PG_FUNCTION_ARGS)
+{
+	struct rusage usage;
+
+	getrusage(RUSAGE_SELF, &usage);
+	PG_RETURN_INT32(hundredths(((int64) usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000 +
+							   usage.ru_utime.tv_usec + usage.ru_stime.tv_usec));
+}
+
+/* DBMS_UTILITY.GET_ENDIANNESS: 1 is big-endian and 2 little-endian */
+Datum
+ora_get_endianness(PG_FUNCTION_ARGS)
+{
+#ifdef WORDS_BIGENDIAN
+	PG_RETURN_INT32(1);
+#else
+	PG_RETURN_INT32(2);
+#endif
+}
+
+/*
+ * DBMS_UTILITY.GET_HASH_VALUE: a number from base to base + hash_size - 1.  It is
+ * another one than in Oracle, whose function isn't documented.
+ */
+Datum
+ora_get_hash_value(PG_FUNCTION_ARGS)
+{
+	text	   *name = PG_GETARG_TEXT_PP(0);
+	int64		base = DatumGetInt64(DirectFunctionCall1(numeric_int8, PG_GETARG_DATUM(1)));
+	int64		size = DatumGetInt64(DirectFunctionCall1(numeric_int8, PG_GETARG_DATUM(2)));
+	uint64		hash;
+
+	if (size < 1 || size > PG_INT32_MAX || base < PG_INT32_MIN || base > PG_INT32_MAX)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("invalid argument of DBMS_UTILITY.GET_HASH_VALUE"),
+				 errdetail("The size must be from 1 to %d.", PG_INT32_MAX)));
+	hash = DatumGetUInt64(hash_any_extended((const unsigned char *) VARDATA_ANY(name),
+											VARSIZE_ANY_EXHDR(name), 0));
+	PG_RETURN_DATUM(NumericGetDatum(int64_to_numeric(base + (int64) (hash % (uint64) size))));
+}
+
+/* Skip an identifier, which can be in double quotes.  Returns NULL if there is none. */
+static const char *
+skip_identifier(const char *p)
+{
+	if (*p == '"')
+	{
+		const char *end = strchr(p + 1, '"');
+
+		return end != NULL && end > p + 1 ? end + 1 : NULL;
+	}
+	if (!isalpha((unsigned char) *p) && !IS_HIGHBIT_SET(*p))
+		return NULL;
+	while (isalnum((unsigned char) *p) || IS_HIGHBIT_SET(*p) ||
+		   *p == '_' || *p == '$' || *p == '#')
+		p++;
+	return p;
+}
+
+/*
+ * DBMS_UTILITY.COMMA_TO_TABLE: the names of a list.  They can have several parts
+ * and a database link, and keep the blanks around them.  Commas in double quotes
+ * belong to a name.
+ */
+Datum
+ora_comma_to_table(PG_FUNCTION_ARGS)
+{
+	char	   *list = PG_ARGISNULL(0) ? "" : text_to_cstring(PG_GETARG_TEXT_PP(0));
+	const char *p = list;
+	ArrayBuildState *state = NULL;
+
+	for (;;)
+	{
+		const char *start = p;
+		const char *end;
+
+		while (isspace((unsigned char) *p))
+			p++;
+		for (;;)
+		{
+			end = skip_identifier(p);
+			if (end == NULL || (*end != '.' && *end != '@'))
+				break;
+			p = end + 1;
+		}
+		if (end != NULL)
+		{
+			while (isspace((unsigned char) *end))
+				end++;
+		}
+		if (end == NULL || (*end != ',' && *end != '\0'))
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					 errmsg("ORA-20001: comma-separated list invalid near %s", start)));
+		state = accumArrayResult(state,
+								 PointerGetDatum(cstring_to_text_with_len(start, end - start)),
+								 false, TEXTOID, CurrentMemoryContext);
+		if (*end == '\0')
+			break;
+		p = end + 1;
+	}
+	PG_RETURN_DATUM(makeArrayResult(state, CurrentMemoryContext));
 }
