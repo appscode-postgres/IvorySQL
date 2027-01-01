@@ -1,0 +1,351 @@
+--
+-- CREATE USER creates a schema with the name of the user, DROP USER drops it
+--
+CREATE USER regress_us_a;
+CREATE USER regress_us_b PASSWORD NULL;
+CREATE USER "Regress_us_Mixed";
+CREATE ROLE regress_us_role LOGIN;
+SELECT nspname, nspowner::regrole AS owner FROM pg_namespace WHERE nspname ILIKE 'regress\_us\_%' ORDER BY 1;
+     nspname      |       owner        
+------------------+--------------------
+ Regress_us_Mixed | "Regress_us_Mixed"
+ regress_us_a     | regress_us_a
+ regress_us_b     | regress_us_b
+(3 rows)
+
+-- a name that is in use
+CREATE USER sys;
+ERROR:  schema "sys" already exists
+DETAIL:  CREATE USER also creates a schema with the name of the user.
+HINT:  To create a role without a schema, use CREATE ROLE with the option LOGIN.
+CREATE USER public;
+ERROR:  role name "public" is reserved
+LINE 1: CREATE USER public;
+                    ^
+CREATE USER pg_regress_us;
+ERROR:  role name "pg_regress_us" is reserved
+DETAIL:  Role names starting with "pg_" are reserved.
+CREATE SCHEMA regress_us_c;
+CREATE USER regress_us_c;
+ERROR:  schema "regress_us_c" already exists
+DETAIL:  CREATE USER also creates a schema with the name of the user.
+HINT:  To create a role without a schema, use CREATE ROLE with the option LOGIN.
+SELECT count(*) FROM pg_roles WHERE rolname = 'regress_us_c';
+ count 
+-------
+     0
+(1 row)
+
+DROP SCHEMA regress_us_c;
+-- it is one transaction
+BEGIN;
+CREATE USER regress_us_c;
+SELECT count(*) FROM pg_namespace WHERE nspname = 'regress_us_c';
+ count 
+-------
+     1
+(1 row)
+
+ROLLBACK;
+SELECT count(*) FROM pg_namespace WHERE nspname = 'regress_us_c';
+ count 
+-------
+     0
+(1 row)
+
+-- names without a schema are in the user's schema
+SHOW search_path;
+   search_path   
+-----------------
+ "$user", public
+(1 row)
+
+SET SESSION AUTHORIZATION "Regress_us_Mixed";
+CREATE TABLE t (id number);
+SELECT 't'::regclass;
+ regclass 
+----------
+ t
+(1 row)
+
+SELECT count(*) FROM "Regress_us_Mixed".t;
+ count 
+-------
+     0
+(1 row)
+
+SET SESSION AUTHORIZATION regress_us_a;
+CREATE TABLE t (id number PRIMARY KEY, name varchar2(10), doc clob, no number GENERATED ALWAYS AS IDENTITY);
+CREATE INDEX t_name ON t (name);
+ALTER TABLE t ADD CHECK (id > 0);
+CREATE SEQUENCE s;
+CREATE VIEW v AS SELECT * FROM t;
+CREATE SYNONYM syn FOR t;
+CREATE PACKAGE p IS TYPE r IS TABLE OF t%ROWTYPE; PROCEDURE q; END;
+/
+CREATE PACKAGE BODY p IS PROCEDURE q IS BEGIN NULL; END; END;
+/
+CREATE FUNCTION f(a number) RETURN number IS BEGIN RETURN a; END;
+/
+CREATE TYPE obj AS OBJECT (a number);
+/
+CREATE TYPE tab AS TABLE OF number;
+/
+CREATE TRIGGER trg BEFORE INSERT ON t FOR EACH ROW BEGIN :new.name := 'trg'; END;
+/
+ALTER DEFAULT PRIVILEGES IN SCHEMA regress_us_a GRANT SELECT ON TABLES TO regress_us_role;
+CREATE TABLE part (a number) PARTITION BY RANGE (a);
+CREATE TABLE part1 PARTITION OF part FOR VALUES FROM (0) TO (10);
+INSERT INTO t (id) VALUES (1);
+SELECT id, name FROM regress_us_a.t;
+ id | name 
+----+------
+ 1  | trg
+(1 row)
+
+SELECT relname, relnamespace::regnamespace FROM pg_class WHERE relowner = 'regress_us_a'::regrole AND relkind IN ('r', 'p', 'v', 'S') ORDER BY 1;
+ relname  | relnamespace 
+----------+--------------
+ part     | regress_us_a
+ part1    | regress_us_a
+ s        | regress_us_a
+ t        | regress_us_a
+ t_no_seq | regress_us_a
+ v        | regress_us_a
+(6 rows)
+
+GRANT USAGE ON SCHEMA regress_us_a TO regress_us_b;
+GRANT SELECT, REFERENCES ON t TO regress_us_b;
+-- CREATE SCHEMA AUTHORIZATION creates objects in the schema of the user
+CREATE SCHEMA AUTHORIZATION regress_us_a CREATE TABLE cs (a number) CREATE VIEW csv AS SELECT a FROM cs GRANT SELECT ON csv TO regress_us_b;
+SELECT count(*) FROM regress_us_a.csv;
+ count 
+-------
+     0
+(1 row)
+
+CREATE SCHEMA AUTHORIZATION regress_us_a;
+NOTICE:  schema "regress_us_a" already exists, skipping
+CREATE SCHEMA AUTHORIZATION regress_us_b CREATE TABLE cs (a number);
+ERROR:  must be able to SET ROLE "regress_us_b"
+CREATE SCHEMA regress_us_a AUTHORIZATION regress_us_a;
+ERROR:  permission denied for database regression
+RESET SESSION AUTHORIZATION;
+-- objects of others that depend on the schema
+SET SESSION AUTHORIZATION regress_us_b;
+CREATE TABLE t (id number REFERENCES regress_us_a.t, n number DEFAULT regress_us_a.f(1));
+CREATE TABLE k (id number PRIMARY KEY);
+CREATE VIEW v AS SELECT id FROM regress_us_a.t;
+CREATE PROCEDURE rowtype_proc(a regress_us_a.t%ROWTYPE) IS BEGIN NULL; END;
+/
+GRANT USAGE ON SCHEMA regress_us_b TO regress_us_a;
+GRANT SELECT, REFERENCES ON k TO regress_us_a WITH GRANT OPTION;
+SET SESSION AUTHORIZATION regress_us_a;
+CREATE TABLE fk (id number REFERENCES regress_us_b.k);
+GRANT SELECT ON regress_us_b.k TO regress_us_role;
+RESET SESSION AUTHORIZATION;
+-- these can stay without the table
+CREATE PUBLIC SYNONYM regress_us_public_syn FOR regress_us_a.t;
+SET client_min_messages = error;
+CREATE PUBLICATION regress_us_pub FOR TABLE regress_us_a.t;
+RESET client_min_messages;
+DROP USER regress_us_a;
+ERROR:  cannot drop schema regress_us_a because this would also drop objects that do not belong to its owner
+DETAIL:  constraint t_id_fkey on table regress_us_b.t belongs to regress_us_b
+view regress_us_b.v belongs to regress_us_b
+default value for column n of table regress_us_b.t belongs to regress_us_b
+HINT:  Drop these objects first, or change them so that they do not depend on it.
+DROP USER regress_us_a CASCADE;
+ERROR:  cannot drop schema regress_us_a because this would also drop objects that do not belong to its owner
+DETAIL:  constraint t_id_fkey on table regress_us_b.t belongs to regress_us_b
+view regress_us_b.v belongs to regress_us_b
+default value for column n of table regress_us_b.t belongs to regress_us_b
+HINT:  Drop these objects first, or change them so that they do not depend on it.
+DROP ROLE regress_us_a CASCADE;
+ERROR:  syntax error at or near "CASCADE"
+LINE 1: DROP ROLE regress_us_a CASCADE;
+                               ^
+ALTER TABLE regress_us_b.t DROP CONSTRAINT t_id_fkey;
+ALTER TABLE regress_us_b.t ALTER n DROP DEFAULT;
+DROP VIEW regress_us_b.v;
+-- objects of others in the schema
+CREATE TABLE regress_us_a.other (a number PRIMARY KEY, b clob);
+ALTER TABLE regress_us_a.other OWNER TO regress_us_role;
+DROP USER regress_us_a CASCADE;
+ERROR:  cannot drop schema regress_us_a because this would also drop objects that do not belong to its owner
+DETAIL:  table regress_us_a.other belongs to regress_us_role
+HINT:  Drop these objects first, or change them so that they do not depend on it.
+DROP TABLE regress_us_a.other;
+-- a cast has no owner
+CREATE CAST (regress_us_a.obj AS text) WITH INOUT;
+DROP USER regress_us_a CASCADE;
+ERROR:  cannot drop schema regress_us_a because this would also drop objects that do not belong to its owner
+DETAIL:  cast from regress_us_a.obj to text has no owner
+HINT:  Drop these objects first, or change them so that they do not depend on it.
+DROP CAST (regress_us_a.obj AS text);
+-- objects of the user in another schema
+CREATE SCHEMA regress_us_other;
+CREATE TABLE regress_us_other.t (a number);
+ALTER TABLE regress_us_other.t OWNER TO regress_us_a;
+\set VERBOSITY terse
+DROP USER regress_us_a CASCADE;
+NOTICE:  drop cascades to 12 other objects
+ERROR:  role "regress_us_a" cannot be dropped because some objects depend on it
+\set VERBOSITY default
+DROP SCHEMA regress_us_other CASCADE;
+NOTICE:  drop cascades to table regress_us_other.t
+-- nothing was lost
+SELECT count(*) FROM regress_us_a.t;
+ count 
+-------
+     1
+(1 row)
+
+DROP USER regress_us_a CASCADE;
+NOTICE:  drop cascades to 12 other objects
+DETAIL:  drop cascades to table regress_us_a.t
+drop cascades to sequence regress_us_a.s
+drop cascades to view regress_us_a.v
+drop cascades to synonym regress_us_a.syn
+drop cascades to package regress_us_a.p
+drop cascades to function regress_us_a.f(number)
+drop cascades to type regress_us_a.obj
+drop cascades to type regress_us_a.tab
+drop cascades to table regress_us_a.part
+drop cascades to table regress_us_a.cs
+drop cascades to view regress_us_a.csv
+drop cascades to table regress_us_a.fk
+SELECT count(*) FROM pg_namespace WHERE nspname = 'regress_us_a';
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM regress_us_b.k;
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM regress_us_public_syn;
+ERROR:  ORA-00980: synonym translation is no longer valid
+LINE 1: SELECT count(*) FROM regress_us_public_syn;
+                             ^
+DETAIL:  Synonym "regress_us_public_syn" stands for "regress_us_a.t", which does not exist.
+DROP PUBLIC SYNONYM regress_us_public_syn;
+DROP PUBLICATION regress_us_pub;
+SELECT relacl FROM pg_class WHERE oid = 'regress_us_b.k'::regclass;
+                relacl                
+--------------------------------------
+ {regress_us_b=arwdDxtm/regress_us_b}
+(1 row)
+
+SELECT proname FROM pg_proc WHERE pronamespace = 'regress_us_b'::regnamespace;
+   proname    
+--------------
+ rowtype_proc
+(1 row)
+
+-- without CASCADE the schema must be empty, also of views
+CREATE USER regress_us_a;
+SET SESSION AUTHORIZATION regress_us_a;
+CREATE VIEW v AS SELECT 1 AS one FROM dual;
+RESET SESSION AUTHORIZATION;
+DROP USER regress_us_a;
+ERROR:  cannot drop schema regress_us_a because other objects depend on it
+DETAIL:  view regress_us_a.v depends on schema regress_us_a
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP VIEW regress_us_a.v;
+DROP USER regress_us_a;
+DROP USER regress_us_a;
+ERROR:  role "regress_us_a" does not exist
+DROP USER IF EXISTS regress_us_a CASCADE;
+NOTICE:  role "regress_us_a" does not exist, skipping
+SELECT count(*) FROM pg_namespace WHERE nspname = 'regress_us_a';
+ count 
+-------
+     0
+(1 row)
+
+-- a schema with the name of the user that belongs to somebody else
+CREATE ROLE regress_us_a LOGIN;
+CREATE SCHEMA regress_us_a;
+DROP USER regress_us_a CASCADE;
+SELECT nspname FROM pg_namespace WHERE nspname = 'regress_us_a';
+   nspname    
+--------------
+ regress_us_a
+(1 row)
+
+DROP SCHEMA regress_us_a;
+-- privileges: CREATEROLE, and CREATE on the database
+CREATE ROLE regress_us_admin LOGIN CREATEROLE;
+SET SESSION AUTHORIZATION regress_us_admin;
+\set VERBOSITY terse
+CREATE USER regress_us_a;
+ERROR:  permission denied for database regression
+DROP USER regress_us_b CASCADE;
+ERROR:  permission denied to drop role
+\set VERBOSITY default
+RESET SESSION AUTHORIZATION;
+SELECT count(*) FROM regress_us_b.k;
+ count 
+-------
+     0
+(1 row)
+
+DO $$ BEGIN EXECUTE IMMEDIATE 'GRANT CREATE ON DATABASE ' || quote_ident(current_database()) || ' TO regress_us_admin'; END $$;
+/
+SET SESSION AUTHORIZATION regress_us_admin;
+CREATE USER regress_us_a;
+CREATE TABLE regress_us_a.t (a number);
+ERROR:  permission denied for schema regress_us_a
+LINE 1: CREATE TABLE regress_us_a.t (a number);
+                     ^
+SET SESSION AUTHORIZATION regress_us_a;
+CREATE TABLE t (a number);
+SET SESSION AUTHORIZATION regress_us_admin;
+DROP USER regress_us_a CASCADE;
+NOTICE:  drop cascades to table regress_us_a.t
+RESET SESSION AUTHORIZATION;
+-- event triggers see the commands on the schema
+CREATE FUNCTION regress_us_event() RETURNS event_trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE NOTICE '% %', tg_event, tg_tag; END $$;
+/
+CREATE EVENT TRIGGER regress_us_end ON ddl_command_end EXECUTE FUNCTION regress_us_event();
+CREATE EVENT TRIGGER regress_us_drop ON sql_drop EXECUTE FUNCTION regress_us_event();
+CREATE USER regress_us_a;
+NOTICE:  ddl_command_end CREATE SCHEMA
+DROP USER regress_us_a;
+NOTICE:  sql_drop DROP SCHEMA
+NOTICE:  ddl_command_end DROP SCHEMA
+DROP EVENT TRIGGER regress_us_end;
+DROP EVENT TRIGGER regress_us_drop;
+DROP FUNCTION regress_us_event();
+-- PostgreSQL mode: no schema, and no CASCADE
+SET ivorysql.compatible_mode = pg;
+CREATE USER regress_us_a;
+SELECT count(*) FROM pg_namespace WHERE nspname = 'regress_us_a';
+ count 
+-------
+     0
+(1 row)
+
+DROP USER regress_us_a CASCADE;
+ERROR:  syntax error at or near "CASCADE"
+LINE 1: DROP USER regress_us_a CASCADE;
+                               ^
+DROP USER regress_us_a;
+SET ivorysql.compatible_mode = oracle;
+\set VERBOSITY terse
+DROP USER regress_us_b, "Regress_us_Mixed" CASCADE;
+NOTICE:  drop cascades to 3 other objects
+NOTICE:  drop cascades to table "Regress_us_Mixed".t
+DROP OWNED BY regress_us_admin;
+DROP USER regress_us_admin;
+DROP USER regress_us_role;
+SELECT nspname FROM pg_namespace WHERE nspname ILIKE 'regress\_us\_%';
+ nspname 
+---------
+(0 rows)
+

@@ -173,6 +173,8 @@ static void reportDependentObjects(const ObjectAddresses *targetObjects,
 								   int flags,
 								   const ObjectAddress *origObject,
 								   bool *refinddepobjects);
+static void checkOwnerOfObjects(const ObjectAddresses *targetObjects,
+								const ObjectAddress *origObject);
 static void deleteOneObject(const ObjectAddress *object,
 							Relation *depRel, int32 flags);
 static void doDeletion(const ObjectAddress *object, int flags);
@@ -284,6 +286,9 @@ deleteObjectsInList(ObjectAddresses *targetObjects, Relation *depRel,
  * deleting objects that are part of an extension.  This should generally
  * be used only when dropping temporary objects.
  *
+ * PERFORM_DELETION_SAME_OWNER: fail if the deletion includes an object that
+ * doesn't belong to the owner of the specified object.
+ *
  * PERFORM_DELETION_CONCURRENT_LOCK: perform the drop normally but with a lock
  * as if it were concurrent.  This is used by REINDEX CONCURRENTLY.
  *
@@ -321,6 +326,9 @@ performDeletion(const ObjectAddress *object,
 						 targetObjects,
 						 NULL,	/* no pendingObjects */
 						 &depRel);
+
+	if (flags & PERFORM_DELETION_SAME_OWNER)
+		checkOwnerOfObjects(targetObjects, object);
 
 	/*
 	 * Check if deletion is allowed, and report about cascaded deletes.
@@ -1279,6 +1287,210 @@ findDependentObjects(const ObjectAddress *object,
 }
 
 /*
+ * Get the owner of an object, or of the object that it is a part of.  Returns
+ * InvalidOid if there is none.
+ */
+static Oid
+getOwnerOfObject(const ObjectAddress *object)
+{
+	static const struct
+	{
+		Oid			classId;
+		Oid			indexId;	/* unique index on the OID */
+		AttrNumber	attnum_parent;
+		Oid			parentClassId;
+	}			parts[] =
+	{
+		{AccessMethodOperatorRelationId, AccessMethodOperatorOidIndexId,
+		Anum_pg_amop_amopfamily, OperatorFamilyRelationId},
+		{AccessMethodProcedureRelationId, AccessMethodProcedureOidIndexId,
+		Anum_pg_amproc_amprocfamily, OperatorFamilyRelationId},
+		{AttrDefaultRelationId, AttrDefaultOidIndexId,
+		Anum_pg_attrdef_adrelid, RelationRelationId},
+		{ConstraintRelationId, ConstraintOidIndexId,
+		Anum_pg_constraint_conrelid, RelationRelationId},
+		{ConstraintRelationId, ConstraintOidIndexId,
+		Anum_pg_constraint_contypid, TypeRelationId},
+		{DefaultAclRelationId, DefaultAclOidIndexId,
+		Anum_pg_default_acl_defaclrole, AuthIdRelationId},
+		{PackageBodyRelationId, PackageBodyObjectIndexId,
+		Anum_pg_package_body_pkgoid, PackageRelationId},
+		{PolicyRelationId, PolicyOidIndexId,
+		Anum_pg_policy_polrelid, RelationRelationId},
+		{PropgraphElementRelationId, PropgraphElementObjectIndexId,
+		Anum_pg_propgraph_element_pgepgid, RelationRelationId},
+		{PropgraphElementLabelRelationId, PropgraphElementLabelObjectIndexId,
+		Anum_pg_propgraph_element_label_pgelelid, PropgraphElementRelationId},
+		{PropgraphLabelRelationId, PropgraphLabelObjectIndexId,
+		Anum_pg_propgraph_label_pglpgid, RelationRelationId},
+		{PropgraphLabelPropertyRelationId, PropgraphLabelPropertyObjectIndexId,
+		Anum_pg_propgraph_label_property_plpellabelid, PropgraphElementLabelRelationId},
+		{PropgraphPropertyRelationId, PropgraphPropertyObjectIndexId,
+		Anum_pg_propgraph_property_pgppgid, RelationRelationId},
+		/* the owner of a table or schema may take it out of a publication */
+		{PublicationNamespaceRelationId, PublicationNamespaceObjectIndexId,
+		Anum_pg_publication_namespace_pnnspid, NamespaceRelationId},
+		{PublicationRelRelationId, PublicationRelObjectIndexId,
+		Anum_pg_publication_rel_prrelid, RelationRelationId},
+		{RewriteRelationId, RewriteOidIndexId,
+		Anum_pg_rewrite_ev_class, RelationRelationId},
+		/* a foreign key has triggers on the referenced table, too */
+		{TriggerRelationId, TriggerOidIndexId,
+		Anum_pg_trigger_tgconstraint, ConstraintRelationId},
+		{TriggerRelationId, TriggerOidIndexId,
+		Anum_pg_trigger_tgrelid, RelationRelationId},
+	};
+	ObjectAddress parent;
+	Oid			result = InvalidOid;
+
+	check_stack_depth();
+
+	if (object->classId == AuthIdRelationId)
+		return object->objectId;
+
+	parent.classId = InvalidOid;
+	parent.objectSubId = 0;
+
+	for (int i = 0; i < lengthof(parts) && !OidIsValid(result); i++)
+	{
+		Relation	rel;
+		ScanKeyData key;
+		SysScanDesc scan;
+		HeapTuple	tup;
+
+		if (parts[i].classId != object->classId)
+			continue;
+		parent.classId = parts[i].parentClassId;
+
+		rel = table_open(object->classId, AccessShareLock);
+		/* the OID is the first column of all of these catalogs */
+		ScanKeyInit(&key, 1, BTEqualStrategyNumber, F_OIDEQ,
+					ObjectIdGetDatum(object->objectId));
+		scan = systable_beginscan(rel, parts[i].indexId, true, NULL, 1, &key);
+		tup = systable_getnext(scan);
+		parent.objectId = InvalidOid;
+		if (HeapTupleIsValid(tup))
+		{
+			bool		isnull;
+			Datum		value = heap_getattr(tup, parts[i].attnum_parent,
+											 RelationGetDescr(rel), &isnull);
+
+			if (!isnull)
+				parent.objectId = DatumGetObjectId(value);
+		}
+		systable_endscan(scan);
+		table_close(rel, AccessShareLock);
+
+		/* otherwise try the next entry: a constraint can belong to a domain */
+		if (OidIsValid(parent.objectId))
+			result = getOwnerOfObject(&parent);
+	}
+	if (OidIsValid(parent.classId))
+		return result;
+
+	if (is_objectclass_supported(object->classId) &&
+		get_object_attnum_owner(object->classId) != InvalidAttrNumber)
+	{
+		Relation	rel = table_open(object->classId, AccessShareLock);
+		HeapTuple	tup = get_catalog_object_by_oid(rel,
+													get_object_attnum_oid(object->classId),
+													object->objectId);
+
+		if (HeapTupleIsValid(tup))
+		{
+			bool		isnull;
+			Datum		value = heap_getattr(tup,
+											 get_object_attnum_owner(object->classId),
+											 RelationGetDescr(rel), &isnull);
+
+			if (!isnull)
+				result = DatumGetObjectId(value);
+		}
+		table_close(rel, AccessShareLock);
+	}
+	return result;
+}
+
+/*
+ * Fail if one of the objects to delete doesn't belong to the owner of the
+ * original object.  This includes columns, constraints, defaults etc. of a
+ * table of somebody else.  Objects without an owner, such as casts, can't be
+ * attributed to anybody, so it is an error, too.
+ */
+static void
+checkOwnerOfObjects(const ObjectAddresses *targetObjects,
+					const ObjectAddress *origObject)
+{
+	Oid			owner = getOwnerOfObject(origObject);
+	StringInfoData detail;
+	int			nobjects = 0;
+	bool		found = false;
+	List	   *extensions = NIL;
+
+	initStringInfo(&detail);
+	for (int i = targetObjects->numrefs - 1; i >= 0; i--)
+	{
+		const ObjectAddress *object = &targetObjects->refs[i];
+		Oid			other = getOwnerOfObject(object);
+		Oid			extension;
+		char	   *desc;
+
+		if (other == owner && OidIsValid(other))
+			continue;
+		found = true;
+
+		/* an extension can have objects of a superuser: report it once */
+		extension = getExtensionOfObject(object->classId, object->objectId);
+		if (OidIsValid(extension))
+		{
+			if (!list_member_oid(extensions, extension))
+			{
+				extensions = lappend_oid(extensions, extension);
+				if (nobjects++ > 0)
+					appendStringInfoChar(&detail, '\n');
+				appendStringInfo(&detail, _("extension %s has objects that belong to others"),
+								 get_extension_name(extension));
+			}
+			continue;
+		}
+
+		/*
+		 * Report only what depends directly on an object of the owner, not the
+		 * parts of such an object, its indexes, and so on.
+		 */
+		if (OidIsValid(targetObjects->extras[i].dependee.classId) &&
+			getOwnerOfObject(&targetObjects->extras[i].dependee) != owner)
+			continue;
+		desc = getObjectDescription(object, true);
+		if (desc == NULL)
+			continue;
+		if (++nobjects > 20)
+			continue;
+		if (nobjects > 1)
+			appendStringInfoChar(&detail, '\n');
+		if (OidIsValid(other))
+			appendStringInfo(&detail, _("%s belongs to %s"),
+							 desc, GetUserNameFromId(other, false));
+		else
+			appendStringInfo(&detail, _("%s has no owner"), desc);
+		pfree(desc);
+	}
+	if (nobjects > 20)
+		appendStringInfo(&detail, ngettext("\nand %d other object",
+										   "\nand %d other objects",
+										   nobjects - 20),
+						 nobjects - 20);
+	if (found)
+		ereport(ERROR,
+				(errcode(ERRCODE_DEPENDENT_OBJECTS_STILL_EXIST),
+				 errmsg("cannot drop %s because this would also drop objects that do not belong to its owner",
+						getObjectDescription(origObject, false)),
+				 nobjects > 0 ? errdetail_internal("%s", detail.data) : 0,
+				 errhint("Drop these objects first, or change them so that they do not depend on it.")));
+	pfree(detail.data);
+}
+
+/*
  * reportDependentObjects - report about dependencies, and fail if RESTRICT
  *
  * Tell the user about dependent objects that we are going to delete
@@ -1344,7 +1556,8 @@ reportDependentObjects(const ObjectAddresses *targetObjects,
 		!message_level_is_interesting(msglevel))
 		return;
 
-	if (ORA_PARSER == compatible_db && behavior == DROP_RESTRICT)
+	if (ORA_PARSER == compatible_db && behavior == DROP_RESTRICT &&
+		!(flags & PERFORM_DELETION_SAME_OWNER))
 	{
 		/* Check if all dependencies that require CASCADE are views */
 		bool		all_cascade_dep_is_view = true;

@@ -367,6 +367,18 @@ CREATE TABLE has_seq_default (id number DEFAULT seq_default.NEXTVAL, cur int DEF
 INSERT INTO has_seq_default (n) VALUES (1), (2);
 CREATE OR REPLACE FORCE VIEW fv AS SELECT * FROM does_not_exist;
 
+-- CREATE USER makes a schema
+CREATE USER ora_user;
+CREATE USER "Ora User";
+SET ROLE ora_user;
+SET search_path = "$user";
+CREATE TABLE own_table (id number PRIMARY KEY);
+INSERT INTO own_table VALUES (42);
+CREATE PROCEDURE own_proc IS BEGIN NULL; END;
+/
+RESET ROLE;
+SET search_path = app;
+
 -- USER, and a default that follows an OUT argument
 CREATE VIEW who AS SELECT user AS u, 'x' AS x FROM dual;
 CREATE TABLE audited (id NUMBER, by_user VARCHAR2(128) DEFAULT user);

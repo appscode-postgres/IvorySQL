@@ -515,7 +515,7 @@ drop table mlparted5;
 create table key_desc (a int, b int) partition by list ((a+0));
 create table key_desc_1 partition of key_desc for values in (1) partition by range (b);
 
-create user regress_insert_other_user;
+create role regress_insert_other_user login;
 grant select (a) on key_desc_1 to regress_insert_other_user;
 grant insert on key_desc to regress_insert_other_user;
 

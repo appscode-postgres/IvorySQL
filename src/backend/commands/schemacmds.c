@@ -33,11 +33,26 @@
 #include "tcop/utility.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
 
 static void AlterSchemaOwner_internal(HeapTuple tup, Relation rel, Oid newOwnerId);
+
+static Oid
+get_schema_owner(Oid nspoid)
+{
+	HeapTuple	tup = SearchSysCache1(NAMESPACEOID, ObjectIdGetDatum(nspoid));
+	Oid			owner;
+
+	if (!HeapTupleIsValid(tup))
+		elog(ERROR, "cache lookup failed for schema %u", nspoid);
+	owner = ((Form_pg_namespace) GETSTRUCT(tup))->nspowner;
+	ReleaseSysCache(tup);
+	return owner;
+}
 
 /*
  * CREATE SCHEMA
@@ -64,6 +79,7 @@ CreateSchemaCommand(ParseState *pstate, CreateSchemaStmt *stmt,
 	AclResult	aclresult;
 	ObjectAddress address;
 	StringInfoData pathbuf;
+	Oid			existing = InvalidOid;
 
 	GetUserIdAndSecContext(&saved_uid, &save_sec_context);
 
@@ -89,16 +105,30 @@ CreateSchemaCommand(ParseState *pstate, CreateSchemaStmt *stmt,
 	}
 
 	/*
+	 * In Oracle, CREATE SCHEMA AUTHORIZATION creates the given objects in the
+	 * schema that CREATE USER has made.
+	 */
+	if (ORA_PARSER == compatible_db && !stmt->schemaname && !stmt->if_not_exists)
+	{
+		existing = get_namespace_oid(schemaName, true);
+		if (OidIsValid(existing) && get_schema_owner(existing) != owner_uid)
+			existing = InvalidOid;	/* this will be an error */
+	}
+
+	/*
 	 * To create a schema, must have schema-create privilege on the current
 	 * database and must be able to become the target role (this does not
 	 * imply that the target role itself must have create-schema privilege).
 	 * The latter provision guards against "giveaway" attacks.  Note that a
 	 * superuser will always have both of these privileges a fortiori.
 	 */
-	aclresult = object_aclcheck(DatabaseRelationId, MyDatabaseId, saved_uid, ACL_CREATE);
-	if (aclresult != ACLCHECK_OK)
-		aclcheck_error(aclresult, OBJECT_DATABASE,
-					   get_database_name(MyDatabaseId));
+	if (!OidIsValid(existing))
+	{
+		aclresult = object_aclcheck(DatabaseRelationId, MyDatabaseId, saved_uid, ACL_CREATE);
+		if (aclresult != ACLCHECK_OK)
+			aclcheck_error(aclresult, OBJECT_DATABASE,
+						   get_database_name(MyDatabaseId));
+	}
 
 	check_can_set_role(saved_uid, owner_uid);
 
@@ -150,7 +180,17 @@ CreateSchemaCommand(ParseState *pstate, CreateSchemaStmt *stmt,
 							   save_sec_context | SECURITY_LOCAL_USERID_CHANGE);
 
 	/* Create the schema's namespace */
-	namespaceId = NamespaceCreate(schemaName, owner_uid, false);
+	if (OidIsValid(existing))
+	{
+		namespaceId = existing;
+		if (stmt->schemaElts == NIL)
+			ereport(NOTICE,
+					(errcode(ERRCODE_DUPLICATE_SCHEMA),
+					 errmsg("schema \"%s\" already exists, skipping",
+							schemaName)));
+	}
+	else
+		namespaceId = NamespaceCreate(schemaName, owner_uid, false);
 
 	/* Advance cmd counter to make the namespace visible */
 	CommandCounterIncrement();
@@ -184,8 +224,9 @@ CreateSchemaCommand(ParseState *pstate, CreateSchemaStmt *stmt,
 	 * wrong.
 	 */
 	ObjectAddressSet(address, NamespaceRelationId, namespaceId);
-	EventTriggerCollectSimpleCommand(address, InvalidObjectAddress,
-									 (Node *) stmt);
+	if (!OidIsValid(existing))
+		EventTriggerCollectSimpleCommand(address, InvalidObjectAddress,
+										 (Node *) stmt);
 
 	/*
 	 * Examine the list of commands embedded in the CREATE SCHEMA command, and
@@ -242,6 +283,115 @@ CreateSchemaCommand(ParseState *pstate, CreateSchemaStmt *stmt,
 	return namespaceId;
 }
 
+
+/*
+ * CreateUserSchema
+ *		In Oracle mode, CREATE USER makes a schema with the name of the user
+ *
+ * The creator needs the privilege to create schemas in the database, but need
+ * not be able to become the user.  Event triggers see a CREATE SCHEMA command.
+ */
+void
+CreateUserSchema(Oid roleid, const char *name)
+{
+	CreateSchemaStmt *stmt = makeNode(CreateSchemaStmt);
+	ObjectAddress address;
+	bool		needCleanup;
+
+	if (object_aclcheck(DatabaseRelationId, MyDatabaseId, GetUserId(),
+						ACL_CREATE) != ACLCHECK_OK)
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("permission denied for database %s",
+						get_database_name(MyDatabaseId)),
+				 errdetail("CREATE USER also creates a schema with the name of the user."),
+				 errhint("To create a role without a schema, use CREATE ROLE with the option LOGIN.")));
+
+	if (OidIsValid(get_namespace_oid(name, true)))
+		ereport(ERROR,
+				(errcode(ERRCODE_DUPLICATE_SCHEMA),
+				 errmsg("schema \"%s\" already exists", name),
+				 errdetail("CREATE USER also creates a schema with the name of the user."),
+				 errhint("To create a role without a schema, use CREATE ROLE with the option LOGIN.")));
+
+	stmt->schemaname = pstrdup(name);
+	stmt->authrole = makeNode(RoleSpec);
+	stmt->authrole->roletype = ROLESPEC_CSTRING;
+	stmt->authrole->rolename = pstrdup(name);
+	stmt->authrole->location = -1;
+
+	/* make the role visible */
+	CommandCounterIncrement();
+
+	needCleanup = EventTriggerBeginCompleteQuery();
+	PG_TRY();
+	{
+		EventTriggerDDLCommandStart((Node *) stmt);
+		ObjectAddressSet(address, NamespaceRelationId,
+						 NamespaceCreate(name, roleid, false));
+		CommandCounterIncrement();
+		EventTriggerCollectSimpleCommand(address, InvalidObjectAddress,
+										 (Node *) stmt);
+		EventTriggerDDLCommandEnd((Node *) stmt);
+	}
+	PG_FINALLY();
+	{
+		if (needCleanup)
+			EventTriggerEndCompleteQuery();
+	}
+	PG_END_TRY();
+}
+
+/*
+ * DropUserSchema
+ *		In Oracle mode, DROP USER drops the schema of the user
+ *
+ * Without CASCADE, the schema must be empty.  With CASCADE, the objects in the
+ * schema are dropped, and the privileges that the user has or has granted are
+ * revoked.  But objects of others are never dropped, that is an error.  Anything
+ * else that belongs to the user, also in other databases, is left for the
+ * caller, who will complain about it.
+ *
+ * The caller has checked that the current user may drop the user.  This is
+ * sufficient, because it means that the current user could become that user.
+ */
+void
+DropUserSchema(Oid roleid, const char *name, DropBehavior behavior)
+{
+	Oid			nspoid = get_namespace_oid(name, true);
+
+	if (OidIsValid(nspoid) && get_schema_owner(nspoid) == roleid)
+	{
+		DropStmt   *stmt = makeNode(DropStmt);
+		ObjectAddress address;
+		bool		needCleanup;
+
+		stmt->objects = list_make1(makeString(pstrdup(name)));
+		stmt->removeType = OBJECT_SCHEMA;
+		stmt->behavior = behavior;
+
+		needCleanup = EventTriggerBeginCompleteQuery();
+		PG_TRY();
+		{
+			EventTriggerDDLCommandStart((Node *) stmt);
+			ObjectAddressSet(address, NamespaceRelationId, nspoid);
+			performDeletion(&address, behavior, PERFORM_DELETION_SAME_OWNER);
+			EventTriggerSQLDrop((Node *) stmt);
+			EventTriggerDDLCommandEnd((Node *) stmt);
+		}
+		PG_FINALLY();
+		{
+			if (needCleanup)
+				EventTriggerEndCompleteQuery();
+		}
+		PG_END_TRY();
+	}
+
+	if (behavior == DROP_CASCADE)
+		shdepDropGrants(roleid);
+
+	CommandCounterIncrement();
+}
 
 /*
  * Rename schema

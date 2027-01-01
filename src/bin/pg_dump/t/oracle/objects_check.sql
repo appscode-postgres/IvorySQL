@@ -108,6 +108,15 @@ INSERT INTO app.has_seq_default (n) VALUES (app.seq_default.NEXTVAL);
 SELECT 'seqdef', id, cur, n FROM app.has_seq_default ORDER BY id;
 SELECT 'seqdep', count(*) FROM pg_depend WHERE classid = 'pg_attrdef'::regclass AND refobjid = 'app.seq_default'::regclass;
 
+-- Schemas of users
+SELECT nspname, nspowner::regrole AS owner FROM pg_namespace WHERE nspname ILIKE 'ora_user' ORDER BY 1;
+SET ROLE ora_user;
+SET search_path = "$user";
+SELECT id FROM own_table;
+CALL own_proc();
+RESET ROLE;
+SET search_path = app, public;
+
 -- USER and the dictionary
 SELECT count(*) FROM who WHERE u = user;
 INSERT INTO audited (id) VALUES (1);

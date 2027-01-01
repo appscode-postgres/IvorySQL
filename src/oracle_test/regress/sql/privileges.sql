@@ -24,17 +24,17 @@ RESET client_min_messages;
 
 -- test proper begins here
 
-CREATE USER regress_priv_user1;
-CREATE USER regress_priv_user2;
-CREATE USER regress_priv_user3;
-CREATE USER regress_priv_user4;
-CREATE USER regress_priv_user5;
-CREATE USER regress_priv_user5;	-- duplicate
-CREATE USER regress_priv_user6;
-CREATE USER regress_priv_user7;
-CREATE USER regress_priv_user8;
-CREATE USER regress_priv_user9;
-CREATE USER regress_priv_user10;
+CREATE ROLE regress_priv_user1 LOGIN;
+CREATE ROLE regress_priv_user2 LOGIN;
+CREATE ROLE regress_priv_user3 LOGIN;
+CREATE ROLE regress_priv_user4 LOGIN;
+CREATE ROLE regress_priv_user5 LOGIN;
+CREATE ROLE regress_priv_user5 LOGIN;	-- duplicate
+CREATE ROLE regress_priv_user6 LOGIN;
+CREATE ROLE regress_priv_user7 LOGIN;
+CREATE ROLE regress_priv_user8 LOGIN;
+CREATE ROLE regress_priv_user9 LOGIN;
+CREATE ROLE regress_priv_user10 LOGIN;
 CREATE ROLE regress_priv_role;
 
 -- circular ADMIN OPTION grants should be disallowed
@@ -84,11 +84,11 @@ DROP ROLE regress_priv_user5; -- should fail, dependency
 DROP ROLE regress_priv_user1, regress_priv_user5; -- ok, despite order
 
 -- recreate the roles we just dropped
-CREATE USER regress_priv_user1;
-CREATE USER regress_priv_user2;
-CREATE USER regress_priv_user3;
-CREATE USER regress_priv_user4;
-CREATE USER regress_priv_user5;
+CREATE ROLE regress_priv_user1 LOGIN;
+CREATE ROLE regress_priv_user2 LOGIN;
+CREATE ROLE regress_priv_user3 LOGIN;
+CREATE ROLE regress_priv_user4 LOGIN;
+CREATE ROLE regress_priv_user5 LOGIN;
 
 GRANT pg_read_all_data TO regress_priv_user6;
 GRANT pg_write_all_data TO regress_priv_user7;
@@ -2008,7 +2008,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE pg_read_all_settings
 
 
 -- permissions with LOCK TABLE
-CREATE USER regress_locktable_user;
+CREATE ROLE regress_locktable_user LOGIN;
 CREATE TABLE lock_table (a int);
 
 -- LOCK TABLE and SELECT permission

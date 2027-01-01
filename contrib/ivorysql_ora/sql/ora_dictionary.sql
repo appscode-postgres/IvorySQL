@@ -7,7 +7,6 @@ SELECT 1 FROM dual WHERE 1 = 0;
 
 CREATE USER regress_dict_scott;
 CREATE USER regress_dict_joe;
-CREATE SCHEMA regress_dict_scott AUTHORIZATION regress_dict_scott;
 SET SESSION AUTHORIZATION regress_dict_scott;
 SET search_path = regress_dict_scott;
 
@@ -107,6 +106,17 @@ FROM all_tab_columns WHERE owner = 'REGRESS_DICT_SCOTT' AND table_name IN ('EMP'
 SELECT column_name, virtual_column, identity_column, hidden_column FROM user_tab_cols
 WHERE table_name = 'DATATYPES' AND column_id >= 25 ORDER BY column_id;
 SELECT table_name, column_name, generation_type FROM user_tab_identity_cols;
+
+-- OWNER and TABLE_NAME are a name that can be used in a query
+DECLARE
+  n number;
+BEGIN
+  FOR r IN (SELECT owner, table_name FROM all_tables WHERE owner = user AND table_name IN ('EMP', 'DEPT') ORDER BY 2) LOOP
+    EXECUTE IMMEDIATE 'SELECT count(*) FROM ' || r.owner || '.' || r.table_name INTO n;
+    RAISE NOTICE '%.%: %', r.owner, r.table_name, n;
+  END LOOP;
+END;
+/
 
 -- objects
 SELECT object_name, subobject_name, object_type, status, temporary FROM user_objects ORDER BY object_type, object_name, 2;

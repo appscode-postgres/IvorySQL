@@ -410,8 +410,6 @@ DROP ROLE "regress_Mixed-Case";
 \pset format unaligned
 CREATE USER regress_ora_seq_1;
 CREATE USER regress_ora_seq_2;
-CREATE SCHEMA regress_ora_seq_1 AUTHORIZATION regress_ora_seq_1;
-CREATE SCHEMA regress_ora_seq_2 AUTHORIZATION regress_ora_seq_2;
 
 SET SESSION AUTHORIZATION regress_ora_seq_1;
 CREATE SEQUENCE regress_ora_seq_1.visible_seq_1 START WITH 101 NOCACHE;

@@ -518,7 +518,7 @@ is
 end pkg_no1;
 /
 --failed
-CREATE USER test_user;
+CREATE ROLE test_user LOGIN;
 alter package pkg_no1 owner to test_user;
 \dk+ pkg_no1
                                                             List of packages
@@ -614,8 +614,8 @@ ERROR:  syntax error at or near "package"
 LINE 1: comment on package body pkg2 is 'a error package body commen...
                    ^
 --test ownerstmt
-create user dwdai1;
-create user dwdai2;
+create role dwdai1 login;
+create role dwdai2 login;
 --test ok
 alter package pkg1 owner to dwdai1;
 --test ok
@@ -3554,7 +3554,7 @@ INFO:  init block
 INFO:  <NULL>
 drop package pkg;
 --test drop owned to
-create user DWXIAO WITH PASSWORD '123456';
+create role DWXIAO login PASSWORD '123456';
 CREATE SCHEMA DWXIAO;
 ALTER SCHEMA DWXIAO owner TO DWXIAO;
 create or replace package DWXIAO.mds is
@@ -4621,8 +4621,8 @@ end
 drop package test_pkg;
 drop package test_reference;
 --create user
-create user test;
-create user test1;
+create role test login;
+create role test1 login;
 CREATE SCHEMA test1;
 CREATE SCHEMA test;
 ALTER SCHEMA test1 owner TO test1;
@@ -5118,9 +5118,9 @@ drop cascades to function test_schema.test_p(integer)
 drop cascades to function test_schema.test_f1(integer)
 drop cascades to function test_schema.test_p1(integer)
 -- privileges on packages
-CREATE USER test_user;
-create user test_user1;
-create user test_user2;
+CREATE ROLE test_user LOGIN;
+create role test_user1 login;
+create role test_user2 login;
 GRANT CREATE ON SCHEMA public TO test_user;
 SET SESSION AUTHORIZATION test_user;
 CREATE package priv_package is

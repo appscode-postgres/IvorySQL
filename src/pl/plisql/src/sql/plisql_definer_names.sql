@@ -6,7 +6,7 @@
 CREATE SCHEMA dn_app;
 CREATE SCHEMA dn_other;
 CREATE SCHEMA dn_empty;
-CREATE USER regress_dn_user;
+CREATE ROLE regress_dn_user LOGIN;
 GRANT USAGE ON SCHEMA dn_app, dn_other, dn_empty TO regress_dn_user;
 CREATE TABLE dn_app.rates (r number);
 INSERT INTO dn_app.rates VALUES (10);

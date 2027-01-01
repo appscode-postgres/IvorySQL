@@ -54,6 +54,37 @@ CREATE USER <replaceable class="parameter">name</replaceable> [ [ WITH ] <replac
    the command is spelled
    <command>CREATE ROLE</command>.
   </para>
+
+  <para>
+   In Oracle mode, <command>CREATE USER</command> also creates a schema, as in
+   Oracle.  It has the name of the user and belongs to the user.  Because the
+   default of <xref linkend="guc-search-path"/> begins with
+   <literal>"$user"</literal>, the user creates and finds objects there if no
+   schema is given.  This needs the privilege <literal>CREATE</literal> on the
+   current database.  It is an error if there is already a schema with this
+   name, such as <literal>sys</literal>.
+   <command>CREATE ROLE ... LOGIN</command> does not create a schema.
+  </para>
+
+  <para>
+   Users belong to the whole database cluster, but a schema to one database.
+   The schema is only created in the current database.  In another database,
+   the user has no schema of their own, so that a name without a schema is
+   looked up in <literal>public</literal>, and new objects are created there if
+   the user may do that.  To create the schema there, use
+<programlisting>
+CREATE SCHEMA <replaceable class="parameter">name</replaceable> AUTHORIZATION <replaceable class="parameter">name</replaceable>;
+</programlisting>
+   in that database.  <command>ALTER USER ... RENAME</command> does not rename
+   the schema.
+  </para>
+
+  <para>
+   An object that another user creates in the schema belongs to that other user,
+   and not to the owner of the schema as in Oracle.  Use <command>ALTER ...
+   OWNER TO</command> or <command>SET ROLE</command> if an administrator
+   creates objects for a user.
+  </para>
  </refsect1>
 
  <refsect1>

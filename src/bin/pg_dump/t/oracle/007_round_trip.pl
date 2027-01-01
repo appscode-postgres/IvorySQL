@@ -158,6 +158,34 @@ is( slurp_file("$tempdir/all.pg"),
 	slurp_file("$tempdir/all.oracle"),
 	'pg_dumpall does not depend on the port');
 
+# Restore the roles and the schemas that CREATE USER has made in a new cluster.
+my $new_node = PostgreSQL::Test::Cluster->new('new_cluster');
+$new_node->init;
+$new_node->start;
+for my $port ($new_node->oraport, $new_node->port)
+{
+	my ($stdout, $stderr) = run_command(
+		[
+			'psql', '-X', '-q', '--host' => $new_node->host,
+			'--port' => $port, '--dbname' => 'postgres',
+			'--file' => "$tempdir/all.oracle"
+		]);
+	my @errors = grep { /ERROR/ && !/role ".*" already exists/ } split /\n/, $stderr;
+	is(join("\n", @errors), '', 'pg_dumpall output can be restored');
+	is( $new_node->safe_psql(
+			'src',
+			"SELECT nspname, nspowner::regrole FROM pg_namespace WHERE nspname ILIKE 'ora_user' ORDER BY 1"
+		),
+		qq{Ora User|"Ora User"\nora_user|ora_user},
+		'schemas of users are restored');
+	$new_node->safe_psql('postgres',
+		join('', map { "DROP DATABASE $_;\n" }
+			  split(/\n/, $new_node->safe_psql('postgres',
+				"SELECT quote_ident(datname) FROM pg_database WHERE datname NOT IN ('postgres', 'ivorysql') AND NOT datistemplate")))
+	) if $port eq $new_node->oraport;
+}
+$new_node->stop;
+
 # A cluster in PostgreSQL mode can't take such a dump, and must say so at once.
 my $pg_node = PostgreSQL::Test::Cluster->new('pg_mode');
 $pg_node->init(extra => [ '-m', 'pg' ]);

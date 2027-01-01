@@ -436,9 +436,9 @@ DROP TABLE base_tbl CASCADE;
 
 -- permissions checks
 
-CREATE USER regress_view_user1;
-CREATE USER regress_view_user2;
-CREATE USER regress_view_user3;
+CREATE ROLE regress_view_user1 LOGIN;
+CREATE ROLE regress_view_user2 LOGIN;
+CREATE ROLE regress_view_user3 LOGIN;
 
 SET SESSION AUTHORIZATION regress_view_user1;
 CREATE TABLE base_tbl(a int, b text, c float);
@@ -1637,8 +1637,8 @@ drop view uv_iocu_view;
 drop table uv_iocu_tab;
 
 -- ON CONFLICT DO SELECT/UPDATE permissions checks
-create user regress_view_user1;
-create user regress_view_user2;
+create role regress_view_user1 login;
+create role regress_view_user2 login;
 
 set session authorization regress_view_user1;
 create table base_tbl(a int unique, b text, c float);

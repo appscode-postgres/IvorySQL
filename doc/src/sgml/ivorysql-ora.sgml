@@ -160,8 +160,12 @@
      <literal>SYS</literal> for the schema <literal>sys</literal>.  Oracle has
      one schema for each user.  Programs that put
      <literal>OWNER</literal> and <literal>TABLE_NAME</literal> together to a
-     qualified name need the same here: give each user a schema with the name of
-     the user, and create the objects there.
+     qualified name need the same here.  <link
+     linkend="sql-createuser"><command>CREATE USER</command></link> in Oracle
+     mode gives each user a schema with the name of the user.  Roles from
+     <command>CREATE ROLE</command> don't have one, and an object that a user
+     creates in the schema of another user is shown with the name of its owner,
+     not with that of the schema.
     </para>
    </listitem>
    <listitem>
