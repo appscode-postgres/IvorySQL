@@ -1411,6 +1411,7 @@ typedef struct PLiSQL_function
 	bool		requires_procedure_resowner;	/* contains CALL or DO? */
 	bool		has_exception_block;	/* contains BEGIN...EXCEPTION? */
 	bool		fn_is_autonomous;	/* PRAGMA AUTONOMOUS_TRANSACTION? */
+	bool		fn_bad_autonomous;	/* the same where it is not supported? */
 	PLiSQL_var *bulk_rowcount;	/* SQL%BULK_ROWCOUNT, or NULL if not used */
 	PLiSQL_var *bulk_exceptions;	/* SQL%BULK_EXCEPTIONS, or NULL */
 

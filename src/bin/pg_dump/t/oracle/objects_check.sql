@@ -37,6 +37,10 @@ SELECT indexdef FROM pg_indexes WHERE indexname IN ('sal_round', 'sal_abs') ORDE
 SELECT * FROM via_syn ORDER BY id;
 SELECT id FROM emp_pub ORDER BY id;
 SELECT pgfn(1), sqlfn(2);
+DECLARE c SYS_REFCURSOR := open_dept(1); BEGIN refcursors.p(c); refcursors.p(c); END;
+/
+CALL refcursors.log();
+\d with_cursor
 SELECT count(*) FROM ALL_SYNONYMS WHERE synonym_name IN ('EMP_S','PKG_S','MISSING_S','EMP_PUB');
 SELECT synname, synnamespace::regnamespace, synobjschema, synobjname FROM pg_synonym ORDER BY 1;
 SELECT obj_description(oid, 'pg_package'), pkgname, COALESCE(pkgacl, acldefault('P', pkgowner)) AS acl FROM pg_package WHERE pkgname IN ('pkg', 'aa_types', 'colls') ORDER BY 2;

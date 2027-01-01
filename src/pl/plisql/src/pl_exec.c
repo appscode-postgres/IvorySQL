@@ -608,6 +608,8 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 	plerrcontext.previous = error_context_stack;
 	error_context_stack = &plerrcontext;
 
+	plisql_check_autonomous(func);
+
 	/*
 	 * Make local execution copies of all the datums
 	 */
@@ -1198,6 +1200,8 @@ plisql_exec_trigger(PLiSQL_function * func,
 	plerrcontext.previous = error_context_stack;
 	error_context_stack = &plerrcontext;
 
+	plisql_check_autonomous(func);
+
 	/*
 	 * Make local execution copies of all the datums
 	 */
@@ -1450,6 +1454,8 @@ plisql_exec_event_trigger(PLiSQL_function * func, EventTriggerData *trigdata)
 	plerrcontext.arg = &estate;
 	plerrcontext.previous = error_context_stack;
 	error_context_stack = &plerrcontext;
+
+	plisql_check_autonomous(func);
 
 	/*
 	 * Make local execution copies of all the datums

@@ -429,8 +429,7 @@ SELECT test_function_boolean(25) AS bool_false_result;
 SELECT id, msg FROM autonomous_test WHERE id = 55 ORDER BY id;
 
 --
--- Test 21: Autonomous transaction in package procedure
--- Tests that PRAGMA AUTONOMOUS_TRANSACTION works inside package bodies
+-- Test 21: The pragma is refused where it is not supported
 --
 CREATE OR REPLACE PACKAGE test_pkg AUTHID DEFINER AS
   PROCEDURE pkg_test_with_params(p_id INT, p_msg TEXT);
@@ -449,7 +448,67 @@ END test_pkg;
 COMMIT;
 
 CALL test_pkg.pkg_test_with_params(76, 'package procedure test');
-SELECT id, msg FROM autonomous_test WHERE id = 76;
+
+CREATE PACKAGE test_pkg_spec AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  PROCEDURE p;
+END;
+/
+CREATE TYPE test_obj AS OBJECT (a INT, STATIC PROCEDURE p);
+/
+CREATE TYPE BODY test_obj AS
+  STATIC PROCEDURE p AS
+    PRAGMA AUTONOMOUS_TRANSACTION;
+  BEGIN NULL; END;
+END;
+/
+CREATE PROCEDURE test_nested AS
+  PROCEDURE n AS
+    PRAGMA AUTONOMOUS_TRANSACTION;
+  BEGIN NULL; END;
+BEGIN
+  n;
+END;
+/
+CREATE FUNCTION test_trigger RETURN trigger AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  RETURN new;
+END;
+/
+DECLARE
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  NULL;
+END;
+/
+WITH FUNCTION f RETURN int IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN RETURN 1; END;
+SELECT f() FROM dual;
+/
+-- A dump can contain such a package.  The pragma is still not ignored, but the
+-- other routines can be used.
+SET check_function_bodies = off;
+CREATE OR REPLACE PACKAGE test_pkg AS
+  PROCEDURE p;
+  PROCEDURE other;
+END;
+/
+CREATE OR REPLACE PACKAGE BODY test_pkg AS
+  PROCEDURE p AS
+    PRAGMA AUTONOMOUS_TRANSACTION;
+  BEGIN
+    INSERT INTO autonomous_test VALUES (77, 'not written', 'committed');
+  END;
+  PROCEDURE other AS
+  BEGIN
+    RAISE NOTICE 'other';
+  END;
+END;
+/
+RESET check_function_bodies;
+CALL test_pkg.other();
+CALL test_pkg.p();
+SELECT id, msg FROM autonomous_test WHERE id IN (76, 77);
 
 --
 -- Summary: Show all test results
@@ -474,6 +533,9 @@ DROP FUNCTION outer_function(INT);
 DROP FUNCTION test_function_numeric(NUMERIC);
 DROP FUNCTION test_function_date(DATE, INT);
 DROP FUNCTION test_function_boolean(INT);
+DROP TYPE test_obj;
+DROP PROCEDURE test_nested;
+DROP FUNCTION test_trigger;
 DROP PACKAGE BODY test_pkg;
 DROP PACKAGE test_pkg;
 DROP TABLE autonomous_test;

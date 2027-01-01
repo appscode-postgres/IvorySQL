@@ -232,13 +232,21 @@ LookupTypeNameExtended(ParseState *pstate,
 		}
 		else
 		{
-			/* Unqualified type name, so search the search path */
-			typoid = TypenameGetTypidExtended(typname, temp_ok);
+			/*
+			 * Unqualified type name, so search the search path.  A temporary
+			 * type must not replace a built-in one, in particular not in the
+			 * routines of other users.
+			 */
+			typoid = TypenameGetTypidExtended(typname, temp_ok &&
+											  !OidIsValid(get_type_alias(schemaname, typname)));
 		}
 
 		if (!OidIsValid(typoid) && compatible_db == ORA_PARSER)
 			typoid = lookup_type_synonym(pstate, schemaname, typname,
 										 typeName->location, missing_ok);
+
+		if (!OidIsValid(typoid))
+			typoid = get_type_alias(schemaname, typname);
 
 		/* If an array reference, return the array type instead */
 		if (typeName->arrayBounds != NIL)
@@ -262,6 +270,25 @@ LookupTypeNameExtended(ParseState *pstate,
 		*typmod_p = typmod;
 
 	return (Type) tup;
+}
+
+/*
+ * get_type_alias
+ *		Get the type that is known by another name in Oracle mode.
+ *
+ * SYS_REFCURSOR is just the type refcursor.  It can't be a domain, because
+ * PL/iSQL wants the type itself for cursor variables.  This is the last place
+ * to look for a name, so a type or a synonym that the user has created with
+ * this name is found first.
+ */
+Oid
+get_type_alias(const char *schemaname, const char *typname)
+{
+	if (compatible_db == ORA_PARSER &&
+		strcmp(typname, "sys_refcursor") == 0 &&
+		(schemaname == NULL || strcmp(schemaname, "sys") == 0))
+		return REFCURSOROID;
+	return InvalidOid;
 }
 
 /*

@@ -56,6 +56,19 @@ END [ <replaceable class="parameter">name</replaceable> ]
    Replacing an existing package body additionally requires ownership of the
    package.
   </para>
+
+  <para>
+   <literal>SYS_REFCURSOR</literal>, or <literal>SYS.SYS_REFCURSOR</literal>, is
+   another name of the type <type>refcursor</type> in Oracle mode, for cursor
+   variables, parameters and results.  If you have created a type or a synonym
+   with this name, that is used instead, except for a temporary type.
+  </para>
+
+  <para>
+   <literal>PRAGMA AUTONOMOUS_TRANSACTION</literal> is not supported in
+   packages.  It is an error to use it there, because the changes would be lost
+   if the calling transaction is rolled back.
+  </para>
  </refsect1>
 
  <refsect1 id="sql-createpackagebody-parameters">

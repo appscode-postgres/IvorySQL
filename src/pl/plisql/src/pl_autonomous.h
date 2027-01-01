@@ -30,6 +30,11 @@ extern void plisql_mark_autonomous_transaction(PLiSQL_function *func,
 											   void *yyscanner);
 
 /*
+ * Raise an error if the function should be autonomous, but can't
+ */
+extern void plisql_check_autonomous(PLiSQL_function *func);
+
+/*
  * Execute function in autonomous transaction using dblink
  */
 extern Datum plisql_exec_autonomous_function(PLiSQL_function *func,

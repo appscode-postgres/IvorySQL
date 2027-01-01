@@ -25,6 +25,7 @@ extern Type LookupTypeName(ParseState *pstate, const TypeName *typeName,
 extern Type LookupTypeNameExtended(ParseState *pstate,
 								   const TypeName *typeName, int32 *typmod_p,
 								   bool temp_ok, bool missing_ok);
+extern Oid	get_type_alias(const char *schemaname, const char *typname);
 extern Oid	LookupTypeNameOid(ParseState *pstate, const TypeName *typeName,
 							  bool missing_ok);
 extern int	routine_type_hint(const TypeName *typeName);

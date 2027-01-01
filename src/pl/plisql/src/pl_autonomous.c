@@ -27,6 +27,7 @@
 #include "utils/syscache.h"
 
 #include "plisql.h"
+#include "pl_subproc_function.h"
 #include "pl_autonomous.h"
 
 static Oid	dblink_exec_oid = InvalidOid;
@@ -145,6 +146,53 @@ get_procedure_name(Oid funcoid)
 	return result;
 }
 
+/*
+ * Can the function that is being compiled run in an autonomous transaction?
+ *
+ * The transaction belongs to another session, which has to call the routine
+ * by its name.  That session knows neither the variables around a nested
+ * subprogram or trigger nor the private routines and the state of a package.
+ * Also, it is not a session of the package's owner, as it can only log in
+ * as the operating system user that runs the server.
+ */
+static bool
+can_be_autonomous(PLiSQL_function *func)
+{
+	return func->item == NULL &&
+		func->outer == NULL &&
+		cur_compile_func_level == 0 &&
+		func->fn_is_trigger == PLISQL_NOT_TRIGGER &&
+		OidIsValid(func->fn_oid);
+}
+
+/*
+ * Report a pragma where it is not supported.  Without an error, a ROLLBACK
+ * would undo what should have been independent of it.
+ */
+static void
+report_bad_autonomous(int location, void *yyscanner)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			 errmsg("PRAGMA AUTONOMOUS_TRANSACTION is only supported in standalone functions and procedures"),
+			 errdetail("It is not supported in packages, object types, nested subprograms, triggers and anonymous blocks."),
+			 yyscanner ? plisql_scanner_errposition(location, yyscanner) : 0));
+}
+
+/*
+ * Raise an error if the function has a pragma that is not supported.
+ *
+ * Normally that has been done when the function was created.  But it can come
+ * from a dump, or from a version that ignored the pragma.  Then the other
+ * routines of a package can still be used.
+ */
+void
+plisql_check_autonomous(PLiSQL_function *func)
+{
+	if (unlikely(func->fn_bad_autonomous))
+		report_bad_autonomous(0, NULL);
+}
+
 /**
  * Mark a PL/pgPLiSQL function or procedure as an autonomous transaction.
  *
@@ -165,7 +213,7 @@ plisql_mark_autonomous_transaction(PLiSQL_function *func, int location, void *yy
 				 errmsg("PRAGMA AUTONOMOUS_TRANSACTION must be inside a function or procedure"),
 				 plisql_scanner_errposition(location, yyscanner)));
 
-	if (func->fn_is_autonomous)
+	if (func->fn_is_autonomous || func->fn_bad_autonomous)
 		ereport(ERROR,
 				(errcode(ERRCODE_SYNTAX_ERROR),
 				 errmsg("duplicate PRAGMA AUTONOMOUS_TRANSACTION"),
@@ -177,6 +225,14 @@ plisql_mark_autonomous_transaction(PLiSQL_function *func, int location, void *yy
 				 errmsg("PRAGMA AUTONOMOUS_TRANSACTION is not supported in a trigger"),
 				 errhint("Call a procedure with this pragma from the trigger."),
 				 plisql_scanner_errposition(location, yyscanner)));
+
+	if (!can_be_autonomous(func))
+	{
+		if (plisql_check_syntax)
+			report_bad_autonomous(location, yyscanner);
+		func->fn_bad_autonomous = true;
+		return;
+	}
 
 	/*
 	 * Don't check for dblink availability at procedure creation time.
