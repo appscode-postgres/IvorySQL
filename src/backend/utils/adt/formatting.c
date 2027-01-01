@@ -83,6 +83,7 @@
 #include "utils/memutils.h"
 #include "utils/numeric.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_nls.h"
 #include "utils/pg_locale.h"
 #include "varatt.h"
 #include <time.h>
@@ -2603,6 +2604,36 @@ seq_search_localized(const char *name, char **array, size_t *len, Oid collid)
 	return -1;
 }
 
+/* seq_search_ascii(), or the names of months and days in another language */
+static int
+ora_nls_seq_search(const char *name, const char *const *array, size_t *len,
+				   const FormatNode *node)
+{
+	if (ora_nls->language != ORA_LANG_AMERICAN)
+	{
+		switch (node->key->id)
+		{
+			case DCH_MONTH:
+			case DCH_Month:
+			case DCH_month:
+			case DCH_MON:
+			case DCH_Mon:
+			case DCH_mon:
+				return ora_nls_match_month(name, len);
+			case DCH_DAY:
+			case DCH_Day:
+			case DCH_day:
+			case DCH_DY:
+			case DCH_Dy:
+			case DCH_dy:
+				return ora_nls_match_day(name, len);
+			default:
+				break;
+		}
+	}
+	return seq_search_ascii(name, array, len);
+}
+
 /*
  * Perform a sequential search in 'array' (or 'localized_array', if that's
  * not NULL) for an entry matching the first character(s) of the 'src'
@@ -2631,7 +2662,7 @@ from_char_seq_search(int *dest, const char **src, const char *const *array,
 	size_t		len;
 
 	if (localized_array == NULL)
-		*dest = seq_search_ascii(*src, array, &len);
+		*dest = ora_nls_seq_search(*src, array, &len, node);
 	else
 		*dest = seq_search_localized(*src, localized_array, &len, collid);
 
@@ -2729,9 +2760,14 @@ ora_from_char_month(int *dest, const char **src)
 	size_t		len;
 	int			value;
 
-	value = seq_search_ascii(*src, months_full, &len);
-	if (len == 0)
-		value = seq_search_ascii(*src, months, &len);
+	if (ora_nls->language != ORA_LANG_AMERICAN)
+		value = ora_nls_match_month(*src, &len);
+	else
+	{
+		value = seq_search_ascii(*src, months_full, &len);
+		if (len == 0)
+			value = seq_search_ascii(*src, months, &len);
+	}
 	if (len == 0)
 		return false;
 
@@ -2783,6 +2819,90 @@ ora_is_date_element(const FormatNode *node)
 }
 
 /*
+ * Write an element of a format that depends on the language or the territory.
+ * Returns false if it is as in the default.
+ */
+static bool
+ora_nls_element(char *s, const FormatNode *node, int suffix,
+				const struct fmt_tm *tm)
+{
+	const OraTerritory *territory = ora_nls->territory;
+	bool		fill = !IS_SUFFIX_FM(suffix);
+	char	   *name = NULL;
+
+	switch (node->key->id)
+	{
+		case DCH_DS:
+			if (territory->date_separator == 0)
+				return false;
+			sprintf(s, "%02d%c%02d%c%04d", tm->tm_mday, territory->date_separator,
+					tm->tm_mon, territory->date_separator,
+					ADJUST_YEAR(tm->tm_year, false));
+			return true;
+		case DCH_TS:
+			if (territory->date_separator == 0)
+				return false;
+			sprintf(s, "%02d:%02d:%02d", (int) tm->tm_hour, tm->tm_min, tm->tm_sec);
+			return true;
+		case DCH_D:
+			if (!territory->week_starts_monday)
+				return false;
+			sprintf(s, "%d", (tm->tm_wday + 6) % 7 + 1);
+			if (IS_SUFFIX_THth(suffix))
+				str_numth(s, s, SUFFIX_TH_TYPE(suffix));
+			return true;
+		default:
+			break;
+	}
+
+	if (ora_nls->language == ORA_LANG_AMERICAN || IS_SUFFIX_TM(suffix))
+		return false;
+	switch (node->key->id)
+	{
+		case DCH_MONTH:
+			name = ora_nls_month_name(tm->tm_mon, false, 'U', fill);
+			break;
+		case DCH_Month:
+			name = ora_nls_month_name(tm->tm_mon, false, 'I', fill);
+			break;
+		case DCH_month:
+			name = ora_nls_month_name(tm->tm_mon, false, 'L', fill);
+			break;
+		case DCH_MON:
+			name = ora_nls_month_name(tm->tm_mon, true, 'U', fill);
+			break;
+		case DCH_Mon:
+			name = ora_nls_month_name(tm->tm_mon, true, 'I', fill);
+			break;
+		case DCH_mon:
+			name = ora_nls_month_name(tm->tm_mon, true, 'L', fill);
+			break;
+		case DCH_DAY:
+			name = ora_nls_day_name(tm->tm_wday, false, 'U', fill);
+			break;
+		case DCH_Day:
+			name = ora_nls_day_name(tm->tm_wday, false, 'I', fill);
+			break;
+		case DCH_day:
+			name = ora_nls_day_name(tm->tm_wday, false, 'L', fill);
+			break;
+		case DCH_DY:
+			name = ora_nls_day_name(tm->tm_wday, true, 'U', fill);
+			break;
+		case DCH_Dy:
+			name = ora_nls_day_name(tm->tm_wday, true, 'I', fill);
+			break;
+		case DCH_dy:
+			name = ora_nls_day_name(tm->tm_wday, true, 'L', fill);
+			break;
+		default:
+			return false;
+	}
+	strcpy(s, name);
+	return true;
+}
+
+/*
  * Process a TmToChar struct as denoted by a list of FormatNodes.
  * The formatted data is written to the string pointed to by 'out'.
  */
@@ -2815,6 +2935,13 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				suffix |= DCH_SUFFIX_FM;
 			else
 				suffix &= ~DCH_SUFFIX_FM;
+		}
+
+		if (ora_nls != &ora_nls_default && !is_interval &&
+			ora_nls_element(s, n, suffix, tm))
+		{
+			s += strlen(s);
+			continue;
 		}
 
 		switch (n->key->id)
@@ -2968,7 +3095,7 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				}
 				break;
 			case DCH_X:
-				*s++ = '.';
+				*s++ = ora_nls->decimal;
 				*s = '\0';
 				break;
 			case DCH_TZR:
@@ -4009,7 +4136,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 				 * The decimal character.  Where it is missing, so must be the
 				 * fraction after it.
 				 */
-				if (*s == '.')
+				if (*s == ora_nls->decimal)
 				{
 					s++;
 					skipff = false;
@@ -4333,6 +4460,8 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					n->sep = true;
 				if (from_char_parse_int(&out->d, &s, n, escontext) < 0)
 					return;
+				if (ora_nls->territory->week_starts_monday)
+					out->d = out->d % 7 + 1;
 				SKIP_THth(s, n->suffix);
 				break;
 			case DCH_ID:

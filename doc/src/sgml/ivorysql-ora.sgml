@@ -328,9 +328,17 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
     <term><literal>NLS_TERRITORY</literal></term>
     <listitem>
      <para>
-      <literal>AMERICA</literal> or <literal>CHINA</literal>.  This also sets the
-      formats for dates and timestamps and the currency to the defaults of the
-      territory, except those that are set in the same command.
+      <literal>AMERICA</literal>, <literal>AUSTRIA</literal>,
+      <literal>BELGIUM</literal>, <literal>CHINA</literal>,
+      <literal>FRANCE</literal>, <literal>GERMANY</literal>,
+      <literal>LUXEMBOURG</literal>, <literal>SWITZERLAND</literal> or
+      <literal>UNITED KINGDOM</literal>.  This also sets the formats for dates
+      and timestamps, <literal>NLS_NUMERIC_CHARACTERS</literal> and the
+      currencies to the defaults of the territory, except those that are set in
+      the same command.  The format elements <literal>D</literal>,
+      <literal>DS</literal> and <literal>TS</literal>, and
+      <literal>TRUNC</literal> and <literal>ROUND</literal> to a week, follow
+      the territory, too.
      </para>
      <para>
       Clients send the territory of the computer that they run on when they
@@ -364,12 +372,13 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
     <term><literal>NLS_LANGUAGE</literal>, <literal>NLS_DATE_LANGUAGE</literal></term>
     <listitem>
      <para>
-      Only <literal>AMERICAN</literal>, or <literal>ENGLISH</literal>, which
-      means the same here.  <literal>NLS_LANGUAGE</literal> accepts the other
-      languages of <productname>Oracle</productname> with a warning, since
-      clients send it when they connect, but messages and the names of days and
-      months stay English.  For <literal>NLS_DATE_LANGUAGE</literal> they are an
-      error.
+      <literal>AMERICAN</literal>, or <literal>ENGLISH</literal>, which means
+      the same here, <literal>GERMAN</literal> or <literal>FRENCH</literal>, for
+      the names of days and months.  <literal>NLS_LANGUAGE</literal> also sets
+      <literal>NLS_DATE_LANGUAGE</literal>, but messages stay English.  It
+      accepts the other languages of <productname>Oracle</productname> with a
+      warning, since clients send it when they connect, and uses English names
+      then.  For <literal>NLS_DATE_LANGUAGE</literal> they are an error.
      </para>
     </listitem>
    </varlistentry>
@@ -378,8 +387,10 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
     <term><literal>NLS_SORT</literal>, <literal>NLS_COMP</literal></term>
     <listitem>
      <para>
-      Only <literal>BINARY</literal>.  Strings are always sorted and compared by
-      the locale of the database.  If that isn't the binary order, this is
+      Only <literal>BINARY</literal>, and for <literal>NLS_SORT</literal> also
+      <literal>GERMAN</literal> and <literal>FRENCH</literal>.  But strings are
+      always sorted and compared by
+      the locale of the database.  If that has another order, this is
       accepted with a warning, since clients send it when they connect, but it
       has no effect, and <literal>NLS_SESSION_PARAMETERS</literal> shows the
       name of the locale as <literal>NLS_SORT</literal>, and
@@ -400,10 +411,37 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
    </varlistentry>
 
    <varlistentry>
-    <term><literal>NLS_NUMERIC_CHARACTERS</literal>, <literal>NLS_CALENDAR</literal>,
-     <literal>NLS_DUAL_CURRENCY</literal>,
-     <literal>NLS_TIME_FORMAT</literal>, <literal>NLS_TIME_TZ_FORMAT</literal>,
-     <literal>NLS_NCHAR_CONV_EXCP</literal></term>
+    <term><literal>NLS_NUMERIC_CHARACTERS</literal></term>
+    <listitem>
+     <para>
+      The decimal character and the group separator, for example
+      <literal>',.'</literal>; see <xref linkend="ivorysql-ora-nls"/>.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>NLS_CURRENCY</literal>, <literal>NLS_DUAL_CURRENCY</literal>,
+     <literal>NLS_ISO_CURRENCY</literal></term>
+    <listitem>
+     <para>
+      What the format elements <literal>L</literal>, <literal>U</literal> and
+      <literal>C</literal> stand for.  The last one is the name of a territory.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>NLS_TIME_FORMAT</literal>, <literal>NLS_TIME_TZ_FORMAT</literal></term>
+    <listitem>
+     <para>
+      These have no effect, as there are no types that would use them.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>NLS_CALENDAR</literal>, <literal>NLS_NCHAR_CONV_EXCP</literal></term>
     <listitem>
      <para>
       Only the value that <literal>NLS_SESSION_PARAMETERS</literal> shows.
@@ -473,6 +511,74 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
    All other names are an error, for example those that would change results,
    such as <literal>APPROX_FOR_COUNT_DISTINCT</literal> and
    <literal>PLSQL_CCFLAGS</literal>.
+  </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-nls">
+  <title>Languages and Territories</title>
+
+  <para>
+   As in <productname>Oracle</productname>, conversions between strings and
+   numbers or dates follow the settings of the session, also if they are
+   implicit:
+<programlisting>
+ALTER SESSION SET NLS_LANGUAGE = GERMAN NLS_TERRITORY = GERMANY;
+SELECT 1.5 || '', TO_NUMBER('1,5'), TO_CHAR(DATE '2026-12-02', 'DD MONTH') FROM dual;
+ ?column? | to_number |  to_char
+----------+-----------+--------------
+ 1,5      |       1.5 | 02 DEZEMBER
+</programlisting>
+   A string with the wrong decimal character is an error.  Numbers in
+   <acronym>SQL</acronym> such as <literal>1.5</literal> always have a point.
+   <literal>NLS_LANGUAGE</literal> and <literal>NLS_TERRITORY</literal> only set
+   the others with <command>ALTER SESSION</command>.  In the configuration file,
+   or with <command>ALTER DATABASE</command>, each one has to be set.
+  </para>
+
+  <para>
+   Some conversions don't follow these settings and always have the point and
+   English names:
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     Values that are sent to the client or come from it as parameters, and
+     <command>COPY</command>.  Only the formats for dates and timestamps apply
+     there.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Constants with the syntax <literal>'1.5'::number</literal> of
+     <productname>PostgreSQL</productname>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Expressions that belong to a table: of indexes, constraints, generated
+     columns, partition keys and extended statistics, and in the
+     <literal>WHEN</literal> condition of triggers.  A session with other
+     settings doesn't use an index on such an expression for its queries, as
+     the results differ.  <acronym>PL/iSQL</acronym> functions that are called
+     there use the settings of the session, so that, as for
+     <literal>DETERMINISTIC</literal> functions in
+     <productname>Oracle</productname>, a conversion in them should have an
+     explicit format and language.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Everything in <productname>PostgreSQL</productname> mode.
+    </para>
+   </listitem>
+  </itemizedlist>
+
+  <para>
+   The conversion functions have a last argument for the settings, such as
+   <literal>'NLS_DATE_LANGUAGE = GERMAN'</literal> for dates and
+   <literal>'NLS_NUMERIC_CHARACTERS = '',.'' NLS_CURRENCY = ''EUR'''</literal>
+   for numbers.
   </para>
  </sect2>
 
@@ -877,9 +983,9 @@ VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
      have the format elements <literal>$</literal> and
      <literal>X</literal>, for <function>TO_CHAR</function> also
      <literal>EEEE</literal>, <literal>TM</literal> and
-     <literal>TM9</literal>, and a third
-     argument, of which <literal>NLS_NUMERIC_CHARACTERS</literal> has an
-     effect.
+     <literal>TM9</literal>.  The currencies <literal>L</literal>,
+     <literal>C</literal> and <literal>U</literal> can only be the first or the
+     last element, apart from the one for the sign.
     </para>
    </listitem>
    <listitem>

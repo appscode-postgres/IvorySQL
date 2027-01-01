@@ -47,6 +47,7 @@
 #include "utils/numeric.h"
 #include "utils/guc.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_nls.h"
 
 #include "../include/common_datatypes.h"
 
@@ -594,7 +595,7 @@ binary_float_to_char(PG_FUNCTION_ARGS)
 {
 	char	   *ascii = ora_binary_float_to_cstring(PG_GETARG_FLOAT4(0),
 													 ORACLE_BINARY_FLOAT_DIGITS);
-	text	   *result = cstring_to_text(ascii);
+	text	   *result = cstring_to_text(ora_nls_number_out(ascii));
 
 	pfree(ascii);
 	PG_RETURN_TEXT_P(result);

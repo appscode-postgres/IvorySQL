@@ -639,6 +639,31 @@ SELECT id, msg FROM autonomous_test WHERE id IN (76, 77);
 ----+-----
 (0 rows)
 
+-- The autonomous transaction has the languages and formats of the session, and
+-- gets the whole value of numbers and dates
+ALTER SESSION SET NLS_LANGUAGE = GERMAN NLS_TERRITORY = GERMANY NLS_TIMESTAMP_FORMAT = 'DD MON RR';
+CREATE TABLE autonomous_nls (v varchar2(200));
+CREATE PROCEDURE test_nls(n number, bd binary_double, d date, ts timestamp, tz timestamp with time zone) AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  INSERT INTO autonomous_nls VALUES (n || ' ' || bd || ' ' || d || TO_CHAR(d, ' HH24:MI:SS ') || ts ||
+    TO_CHAR(ts, ' HH24:MI:SSXFF ') || TO_CHAR(tz, 'DD MON HH24:MI:SSXFF TZH:TZM'));
+END;
+/
+CALL test_nls(-1.5, 2.5, TO_DATE('2026-12-24 10:11:12', 'YYYY-MM-DD HH24:MI:SS'),
+  TO_TIMESTAMP('2026-12-24 10:11:12.5', 'YYYY-MM-DD HH24:MI:SS.FF'),
+  TO_TIMESTAMP_TZ('2026-10-24 10:11:12.5 +00:00', 'YYYY-MM-DD HH24:MI:SS.FF TZH:TZM'));
+CALL test_nls('0,1', 'NaN', NULL, NULL, NULL);
+SELECT v FROM autonomous_nls;
+                                            v                                            
+-----------------------------------------------------------------------------------------
+ -1,5 2,5E+000 24.12.26 10:11:12 24 DEZ 26 10:11:12,500000 24 OKT 03:11:12,500000 -07:00
+ 0,1 Nan 
+(2 rows)
+
+DROP PROCEDURE test_nls;
+DROP TABLE autonomous_nls;
+ALTER SESSION SET NLS_LANGUAGE = AMERICAN NLS_TERRITORY = AMERICA;
 --
 -- Summary: Show all test results
 --

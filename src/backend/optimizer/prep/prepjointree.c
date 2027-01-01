@@ -42,6 +42,7 @@
 #include "optimizer/tlist.h"
 #include "parser/parse_relation.h"
 #include "parser/parsetree.h"
+#include "utils/ora_nls.h"
 #include "rewrite/rewriteHandler.h"
 #include "rewrite/rewriteManip.h"
 #include "utils/rel.h"
@@ -514,6 +515,8 @@ expand_virtual_generated_columns(PlannerInfo *root, Query *parse,
 
 				defexpr = build_generation_expression(relation, i + 1);
 				ChangeVarNodes(defexpr, 1, rt_index, 0);
+				if (ora_nls_in_use())
+					defexpr = eval_const_expressions(NULL, defexpr);	/* see ora_nls.c */
 
 				tle = makeTargetEntry((Expr *) defexpr, i + 1, 0, false);
 				tlist = lappend(tlist, tle);

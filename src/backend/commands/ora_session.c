@@ -33,30 +33,9 @@
 #include "utils/builtins.h"
 #include "utils/formatting.h"
 #include "utils/guc.h"
+#include "utils/ora_nls.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
-
-/* Settings that NLS_TERRITORY gives the default of the territory */
-typedef struct TerritoryDefaults
-{
-	const char *territory;
-	const char *date_format;
-	const char *timestamp_format;
-	const char *timestamp_tz_format;
-	const char *currency;
-} TerritoryDefaults;
-
-/*
- * Only territories that write numbers as 1,234.5, as NUMBER values are always
- * converted that way.
- */
-static const TerritoryDefaults territories[] = {
-	{"AMERICA", "DD-MON-RR", "DD-MON-RR HH.MI.SSXFF AM",
-	"DD-MON-RR HH.MI.SSXFF AM TZR", "$"},
-	/* the currency is left alone: not every encoding has the sign */
-	{"CHINA", "DD-MON-RR", "DD-MON-RR HH.MI.SSXFF AM",
-	"DD-MON-RR HH.MI.SSXFF AM TZR", NULL},
-};
 
 /*
  * Settings of Oracle that can't change a result.  They are for the optimizer,
@@ -115,15 +94,7 @@ static const struct
 	{"global_names", "FALSE"},
 	{"nls_calendar", "GREGORIAN"},
 	{"nls_comp", "BINARY"},
-	{"nls_date_language", "AMERICAN"},
-	{"nls_dual_currency", "$"},
-	{"nls_language", "AMERICAN"},
 	{"nls_nchar_conv_excp", "FALSE"},
-	{"nls_numeric_characters", ".,"},
-	{"nls_sort", "BINARY"},
-	/* there are no types that would use these two */
-	{"nls_time_format", "HH.MI.SSXFF AM"},
-	{"nls_time_tz_format", "HH.MI.SSXFF AM TZR"},
 	{"plsql_v2_compatibility", "FALSE"},
 	{"recyclebin", "OFF"},
 	{"standby_max_data_delay", "NONE"},
@@ -370,23 +341,29 @@ set_current_schema(const char *name)
 	ReleaseSysCache(tup);
 }
 
-/* NLS_TERRITORY also sets the formats that are usual there */
+/* NLS_TERRITORY also sets what is usual there */
 static void
 set_territory(const char *value)
 {
-	for (int i = 0; i < lengthof(territories); i++)
-	{
-		const TerritoryDefaults *t = &territories[i];
+	const OraTerritory *territory = ora_find_territory(value);
 
-		if (pg_strcasecmp(value, t->territory) != 0)
-			continue;
-		set_option("nls_territory", t->territory);
-		set_option("nls_iso_currency", t->territory);
-		if (t->currency != NULL)
-			set_option("nls_currency", t->currency);
-		set_option("nls_date_format", t->date_format);
-		set_option("nls_timestamp_format", t->timestamp_format);
-		set_option("nls_timestamp_tz_format", t->timestamp_tz_format);
+	if (territory != NULL)
+	{
+		char	   *currency = ora_territory_currency(territory);
+
+		set_option("nls_territory", territory->name);
+		set_option("nls_iso_currency", territory->name);
+		if (currency != NULL)
+		{
+			set_option("nls_currency", currency);
+			set_option("nls_dual_currency", currency);
+		}
+		set_option("nls_numeric_characters", territory->numeric_characters);
+		set_option("nls_date_format", territory->date_format);
+		set_option("nls_timestamp_format", territory->timestamp_format);
+		set_option("nls_timestamp_tz_format", territory->timestamp_tz_format);
+		set_option("nls_time_format", territory->time_format);
+		set_option("nls_time_tz_format", territory->time_tz_format);
 		return;
 	}
 	if (!is_in_list(value, other_territories, lengthof(other_territories)))
@@ -399,10 +376,82 @@ set_territory(const char *value)
 			 errhint("Set those that the application needs, such as NLS_DATE_FORMAT.")));
 }
 
+/* NLS_LANGUAGE also sets NLS_DATE_LANGUAGE */
+static void
+set_language(const char *value)
+{
+	const char *language = ora_find_language(value, NULL);
+
+	if (language == NULL)
+	{
+		if (!is_in_list(value, other_languages, lengthof(other_languages)))
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					 errmsg("unknown NLS_LANGUAGE \"%s\"", value)));
+		ereport(WARNING,
+				(errmsg("NLS_LANGUAGE \"%s\" is not supported, so messages and the names of days and months stay English",
+						value)));
+		language = "AMERICAN";
+	}
+	set_option("nls_language", language);
+	set_option("nls_date_language", language);
+}
+
+/*
+ * NLS_SORT
+ *
+ * Strings are always sorted by the locale of the database.  Clients send this
+ * setting when they connect, without anybody having thought about it, so for
+ * the languages that we know it is only a warning if the order differs.
+ */
+static void
+check_sort(const char *value, bool *is_binary, bool *warned)
+{
+	static const struct
+	{
+		const char *name;
+		const char *locale;
+	}			orders[] = {
+		{"GERMAN", "de"},
+		{"FRENCH", "fr"},
+	};
+
+	if (pg_strcasecmp(value, "BINARY") == 0)
+	{
+		*is_binary = true;
+		return;
+	}
+	for (int i = 0; i < lengthof(orders); i++)
+	{
+		if (pg_strcasecmp(value, orders[i].name) == 0)
+		{
+			char	   *locale = OraDatabaseLocale();
+
+			*warned = true;
+			if (locale == NULL)
+				ereport(WARNING,
+						(errmsg("NLS_SORT \"%s\" is not supported, so strings are sorted in binary order",
+								value),
+						 errhint("Use COLLATE where the order matters.")));
+			else if (pg_strncasecmp(locale, orders[i].locale, 2) != 0 ||
+					 isalpha((unsigned char) locale[2]))
+				ereport(WARNING,
+						(errmsg("NLS_SORT \"%s\" is not supported, so strings are sorted by the locale of the database",
+								value),
+						 errhint("Use COLLATE where the order matters.")));
+			return;
+		}
+	}
+	ereport(ERROR,
+			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			 errmsg("value \"%s\" of %s is not supported", value, "NLS_SORT"),
+			 errdetail("The supported values are BINARY, GERMAN and FRENCH.")));
+}
+
 /*
  * Is this one of the fixed settings?  If so, complain about other values.
- * *is_order is set to true for those that ask for the binary order of strings,
- * which the database may not have.
+ * *is_order is set to true for NLS_COMP, which asks for the binary order of
+ * strings, which the database may not have.
  */
 static bool
 check_fixed_setting(VariableSetStmt *stmt, bool *is_order)
@@ -416,26 +465,14 @@ check_fixed_setting(VariableSetStmt *stmt, bool *is_order)
 			continue;
 
 		value = single_value(stmt);
-		if (pg_strcasecmp(value, fixed_settings[i].value) != 0 &&
-			!(pg_strcasecmp(value, "ENGLISH") == 0 &&
-			  strcmp(fixed_settings[i].value, "AMERICAN") == 0))
-		{
-			if (strcmp(name, "nls_language") == 0 &&
-				is_in_list(value, other_languages, lengthof(other_languages)))
-			{
-				ereport(WARNING,
-						(errmsg("NLS_LANGUAGE \"%s\" is not supported, so messages and the names of days and months stay English",
-								value)));
-				return true;
-			}
+		if (pg_strcasecmp(value, fixed_settings[i].value) != 0)
 			ereport(ERROR,
 					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 					 errmsg("value \"%s\" of %s is not supported",
 							value, asc_toupper(name, strlen(name))),
 					 errdetail("The only supported value is \"%s\".",
 							   fixed_settings[i].value)));
-		}
-		if (strcmp(name, "nls_sort") == 0 || strcmp(name, "nls_comp") == 0)
+		if (strcmp(name, "nls_comp") == 0)
 			*is_order = true;
 		return true;
 	}
@@ -484,7 +521,9 @@ check_format_setting(VariableSetStmt *stmt)
 	if (stmt->kind != VAR_SET_VALUE ||
 		(pg_strcasecmp(stmt->name, "nls_date_format") != 0 &&
 		 pg_strcasecmp(stmt->name, "nls_timestamp_format") != 0 &&
-		 pg_strcasecmp(stmt->name, "nls_timestamp_tz_format") != 0))
+		 pg_strcasecmp(stmt->name, "nls_timestamp_tz_format") != 0 &&
+		 pg_strcasecmp(stmt->name, "nls_time_format") != 0 &&
+		 pg_strcasecmp(stmt->name, "nls_time_tz_format") != 0))
 		return;
 	value = single_value(stmt);
 	if (strcmp(value, "pg") != 0)
@@ -594,22 +633,28 @@ void
 ExecAlterSession(List *settings)
 {
 	bool		is_order = false;
+	bool		sort_warned = false;
 	StringInfoData ignored;
 
 	initStringInfo(&ignored);
 	changed_settings = NIL;
 
-	/* This changes other settings, and those in the same command win */
+	/* These change other settings, and those in the same command win */
 	foreach_node(VariableSetStmt, stmt, settings)
 	{
 		if (pg_strcasecmp(stmt->name, "nls_territory") == 0)
 			set_territory(single_value(stmt));
+		else if (pg_strcasecmp(stmt->name, "nls_language") == 0)
+			set_language(single_value(stmt));
 	}
 
 	foreach_node(VariableSetStmt, stmt, settings)
 	{
-		if (pg_strcasecmp(stmt->name, "nls_territory") == 0)
+		if (pg_strcasecmp(stmt->name, "nls_territory") == 0 ||
+			pg_strcasecmp(stmt->name, "nls_language") == 0)
 			continue;
+		else if (pg_strcasecmp(stmt->name, "nls_sort") == 0)
+			check_sort(single_value(stmt), &is_order, &sort_warned);
 		else if (pg_strcasecmp(stmt->name, "time_zone") == 0)
 			set_time_zone(single_value(stmt));
 		else if (pg_strcasecmp(stmt->name, "current_schema") == 0)
@@ -658,7 +703,7 @@ ExecAlterSession(List *settings)
 	 * Clients send this when they connect, without anybody having thought
 	 * about it, so an error would only keep them out.
 	 */
-	if (is_order && OraDatabaseLocale() != NULL)
+	if (is_order && !sort_warned && OraDatabaseLocale() != NULL)
 		ereport(WARNING,
 				(errmsg("strings are sorted and compared by the locale of the database, not in binary order"),
 				 errhint("Use COLLATE \"C\" where the order matters, or create the database with the locale C.")));

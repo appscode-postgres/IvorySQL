@@ -60,6 +60,7 @@
 #include "utils/jsonb.h"
 #include "utils/jsonpath.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_nls.h"
 #include "utils/memutils.h"
 #include "utils/rel.h"
 #include "utils/ora_compatible.h"
@@ -5454,6 +5455,15 @@ evaluate_function(Oid funcid, Oid result_type, int32 result_typmod,
 		return NULL;
 
 	/*
+	 * An expression that belongs to a table always uses the default settings
+	 * of ora_nls.h, but the query of an SQL function doesn't.  It can be
+	 * inlined.
+	 */
+	if (context->root == NULL && funcform->prolang == SQLlanguageId &&
+		ora_nls_in_use())
+		return NULL;
+
+	/*
 	 * OK, looks like we can simplify this operator/function.
 	 *
 	 * Build a new FuncExpr node containing the already-simplified arguments.
@@ -5769,6 +5779,8 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 	 * substituted.
 	 */
 	usecounts = (int *) palloc0(funcform->pronargs * sizeof(int));
+	if (context->root != NULL)
+		newexpr = ora_nls_apply(newexpr);	/* the rest of the query has it */
 	newexpr = substitute_actual_parameters(newexpr, funcform->pronargs,
 										   args, usecounts);
 
@@ -6180,6 +6192,7 @@ inline_function_in_from(PlannerInfo *root, RangeTblEntry *rte)
 	/*
 	 * Looks good --- substitute parameters into the query.
 	 */
+	querytree = (Query *) ora_nls_apply((Node *) querytree);
 	querytree = substitute_actual_parameters_in_from(querytree,
 													 funcform->pronargs,
 													 fexpr->args);

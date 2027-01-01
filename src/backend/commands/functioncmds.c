@@ -84,6 +84,7 @@
 #include "parser/parse_param.h"
 #include "access/printtup.h"
 #include "nodes/makefuncs.h"
+#include "utils/ora_nls.h"
 
 /*
  * The type names in the signature of a PL/iSQL function are kept in the
@@ -3392,7 +3393,7 @@ SKIP_PG_PROC_CHECK:
 		Datum		val;
 		bool		isnull;
 
-		exprstate = ExecPrepareExpr(lfirst(lc), estate);
+		exprstate = ExecPrepareExpr(ora_nls_prepare_expr(lfirst(lc)), estate);
 
 		val = ExecEvalExprSwitchContext(exprstate, econtext, &isnull);
 

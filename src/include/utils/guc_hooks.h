@@ -189,4 +189,19 @@ extern bool check_log_min_messages(char **newval, void **extra, GucSource source
 extern void assign_log_min_messages(const char *newval, void *extra);
 
 
+/* in ora_nls.c */
+extern bool check_nls_currency(char **newval, void **extra, GucSource source);
+extern bool check_nls_language(char **newval, void **extra, GucSource source);
+extern bool check_nls_numeric_characters(char **newval, void **extra, GucSource source);
+extern bool check_nls_territory(char **newval, void **extra, GucSource source);
+extern void assign_nls_currency(const char *newval, void *extra);
+extern void assign_nls_date_format(const char *newval, void *extra);
+extern void assign_nls_date_language(const char *newval, void *extra);
+extern void assign_nls_dual_currency(const char *newval, void *extra);
+extern void assign_nls_iso_currency(const char *newval, void *extra);
+extern void assign_nls_numeric_characters(const char *newval, void *extra);
+extern void assign_nls_territory(const char *newval, void *extra);
+extern void assign_nls_timestamp_format(const char *newval, void *extra);
+extern void assign_nls_timestamp_tz_format(const char *newval, void *extra);
+
 #endif							/* GUC_HOOKS_H */

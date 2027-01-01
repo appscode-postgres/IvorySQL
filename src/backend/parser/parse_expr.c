@@ -4259,6 +4259,8 @@ transformTypeCast(ParseState *pstate, TypeCast *tc)
 	if (location < 0)
 		location = tc->typeName->location;
 
+	pstate->p_nls_default = tc->nls_default;
+
 	/*
 	 * Elements that are too long for an Oracle collection type are an error
 	 * there, as in an assignment, and are not truncated.
@@ -4301,6 +4303,8 @@ transformTypeCast(ParseState *pstate, TypeCast *tc)
 						format_type_be(inputType),
 						format_type_be(targetType)),
 				 parser_coercion_errposition(pstate, location, expr)));
+
+	pstate->p_nls_default = false;
 
 	return result;
 }
