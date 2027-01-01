@@ -4283,6 +4283,22 @@ transformTypeCast(ParseState *pstate, TypeCast *tc)
 	typenameTypeIdAndMod(pstate, tc->typeName, &targetType, &targetTypmod);
 
 	/*
+	 * In CAST(COLLECT(x) AS collection type), it is always the built-in
+	 * aggregate, like in Oracle, even if the user has a function of that name.
+	 */
+	if (compatible_db == ORA_PARSER && IsA(arg, FuncCall) &&
+		list_length(((FuncCall *) arg)->funcname) == 1 &&
+		strcmp(strVal(linitial(((FuncCall *) arg)->funcname)), "collect") == 0 &&
+		get_typcollkind(targetType) != TYPCOLL_NONE)
+	{
+		FuncCall   *collect = copyObject((FuncCall *) arg);
+
+		collect->funcname = list_make2(makeString("sys"),
+									   makeString("collect"));
+		arg = (Node *) collect;
+	}
+
+	/*
 	 * If the subject of the typecast is an ARRAY[] construct and the target
 	 * type is an array type, we invoke transformArrayExpr() directly so that
 	 * we can pass down the type information.  This avoids some cases where

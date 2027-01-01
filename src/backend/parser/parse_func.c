@@ -16,6 +16,7 @@
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "catalog/namespace.h"
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_package.h"
@@ -94,6 +95,7 @@ static Oid	FuncNameAsObjectType(List *funcname);
 static Oid	FuncNameAsCollectionType(List *funcname);
 static Node *BuildCollectionConstructor(ParseState *pstate, Oid collType,
 										List *args, int location);
+static List *OrderConstructorArguments(Oid typeOid, List *args);
 static Node *BuildObjectConstructorSelf(ParseState *pstate, Oid typeOid,
 										int location);
 static Node *ParseComplexProjection(ParseState *pstate, const char *funcname,
@@ -464,6 +466,32 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 			function_from = FUNC_FROM_WITH_CLAUSE;
 	}
 
+	/*
+	 * In Oracle, SET() and CARDINALITY() of a collection are not ordinary
+	 * functions that the user could replace.
+	 */
+	if (fdresult == FUNCDETAIL_NOTFOUND && ORA_PARSER == compatible_db &&
+		!is_column && !proc_call && nargs == 1 && argnames == NIL &&
+		!func_variadic && list_length(funcname) == 1 &&
+		(strcmp(strVal(linitial(funcname)), "set") == 0 ||
+		 strcmp(strVal(linitial(funcname)), "cardinality") == 0) &&
+		get_typcollkind(actual_arg_types[0]) != TYPCOLL_NONE)
+	{
+		const char *name = strVal(linitial(funcname));
+		List	   *sysname;
+
+		sysname = list_make2(makeString(strcmp(name, "set") == 0 ?
+										"sys" : "pg_catalog"),
+							 makeString(pstrdup(name)));
+		fdresult = func_get_detail(sysname, fargs, argnames, nargs,
+								   actual_arg_types,
+								   true, true, false,
+								   &fgc_flags,
+								   &funcid, &rettype, &retset,
+								   &nvargs, &vatype,
+								   &declared_arg_types, &argdefaults);
+	}
+
 	if (fdresult == FUNCDETAIL_NOTFOUND)
 	{
 		fdresult = LookupPkgFunc(pstate, funcname, &fargs, argnames, nargs,
@@ -610,11 +638,8 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 		return linitial(fargs);
 	}
 
-	/*
-	 * The name of an Oracle collection type is its constructor.  With a
-	 * single argument, that has been taken for a cast.
-	 */
-	if ((fdresult == FUNCDETAIL_NOTFOUND || fdresult == FUNCDETAIL_COERCION) &&
+	/* The name of an Oracle collection type is its constructor */
+	if (fdresult == FUNCDETAIL_NOTFOUND &&
 		ORA_PARSER == compatible_db &&
 		!is_column && !proc_call && argnames == NIL &&
 		agg_order == NIL && agg_filter == NULL &&
@@ -728,29 +753,39 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 	 */
 	if (fdresult == FUNCDETAIL_NOTFOUND &&
 		ORA_PARSER == compatible_db &&
-		!is_column && !proc_call && argnames == NIL &&
+		!is_column && !proc_call &&
 		agg_order == NIL && agg_filter == NULL &&
 		!agg_star && !agg_distinct && over == NULL &&
 		!func_variadic)
 	{
 		Oid			targetType = FuncNameAsObjectType(funcname);
+		List	   *attrs = fargs;
+
+		/* In named notation, the names are those of the attributes */
+		if (OidIsValid(targetType) && argnames != NIL)
+		{
+			attrs = OrderConstructorArguments(targetType, fargs);
+			if (attrs == NIL)
+				targetType = InvalidOid;
+		}
 
 		if (OidIsValid(targetType))
 		{
 			RowExpr    *row = makeNode(RowExpr);
 			Node	   *constructor;
 
-			row->args = fargs;
+			row->args = attrs;
 			row->row_typeid = RECORDOID;
 			row->row_format = COERCE_EXPLICIT_CALL;
 			row->colnames = NIL;
 			row->location = location;
 
+			/* As a cast, so that a dumped view still has this type */
 			constructor = coerce_to_target_type(pstate,
 											 (Node *) row, RECORDOID,
 											 targetType, -1,
 											 COERCION_EXPLICIT,
-											 COERCE_EXPLICIT_CALL,
+											 COERCE_EXPLICIT_CAST,
 											 location);
 			if (constructor != NULL)
 			{
@@ -2540,6 +2575,31 @@ func_get_detail_internal(List *funcname,
 										   fgc_flags);
 
 	/*
+	 * In Oracle mode, name(...) can also be the constructor of a type.  One
+	 * that comes first in the search path hides these functions.  We can't
+	 * leave that to the caller, because ruleutils.c needs to know it, too.
+	 */
+	if (raw_candidates != NULL && compatible_db == ORA_PARSER &&
+		!include_out_arguments && list_length(funcname) == 1)
+	{
+		int			pathpos;
+
+		if (OidIsValid(OraConstructorGetTypid(strVal(linitial(funcname)),
+											  false, &pathpos)))
+		{
+			FuncCandidateList *link = &raw_candidates;
+
+			while (*link != NULL)
+			{
+				if ((*link)->pathpos >= pathpos)
+					*link = (*link)->next;
+				else
+					link = &(*link)->next;
+			}
+		}
+	}
+
+	/*
 	 * Quickly check if there is an exact match to the input datatypes (there
 	 * can be only one)
 	 */
@@ -3019,7 +3079,8 @@ make_fn_arguments(ParseState *pstate,
  *	  convenience routine to see if a function name matches a type name
  *
  * Returns the OID of the matching type, or InvalidOid if none.  We ignore
- * shell types and complex types.
+ * shell types and complex types, and in Oracle mode also collection types,
+ * whose name stands for a constructor and not for a cast.
  */
 static Oid
 FuncNameAsType(List *funcname)
@@ -3037,7 +3098,9 @@ FuncNameAsType(List *funcname)
 		return InvalidOid;
 
 	if (((Form_pg_type) GETSTRUCT(typtup))->typisdefined &&
-		!OidIsValid(typeTypeRelid(typtup)))
+		!OidIsValid(typeTypeRelid(typtup)) &&
+		!(compatible_db == ORA_PARSER &&
+		  ((Form_pg_type) GETSTRUCT(typtup))->typcollkind != TYPCOLL_NONE))
 		result = typeTypeId(typtup);
 	else
 		result = InvalidOid;
@@ -3062,6 +3125,16 @@ FuncNameAsObjectType(List *funcname)
 	Oid			result = InvalidOid;
 	Type		typtup;
 	Form_pg_type typeform;
+
+	if (list_length(funcname) == 1)
+	{
+		int			pathpos;
+		Oid			typid;
+
+		typid = OraConstructorGetTypid(strVal(linitial(funcname)), true,
+									   &pathpos);
+		return get_typisobject(typid) ? typid : InvalidOid;
+	}
 
 	typtup = LookupTypeNameExtended(NULL, makeTypeNameFromNameList(funcname),
 									NULL, false, false);
@@ -3088,6 +3161,16 @@ FuncNameAsCollectionType(List *funcname)
 {
 	Oid			result = InvalidOid;
 	Type		typtup;
+
+	if (list_length(funcname) == 1)
+	{
+		int			pathpos;
+		Oid			typid;
+
+		typid = OraConstructorGetTypid(strVal(linitial(funcname)), true,
+									   &pathpos);
+		return get_typcollkind(typid) != TYPCOLL_NONE ? typid : InvalidOid;
+	}
 
 	typtup = LookupTypeNameExtended(NULL, makeTypeNameFromNameList(funcname),
 									NULL, false, false);
@@ -3150,6 +3233,65 @@ BuildCollectionConstructor(ParseState *pstate, Oid collType, List *args,
 								 location);
 }
 
+/*
+ * Put the arguments of an object type's constructor, some of them named, in
+ * the order of the attributes.  Returns NIL unless there is exactly one for
+ * each attribute.
+ */
+static List *
+OrderConstructorArguments(Oid typeOid, List *args)
+{
+	TupleDesc	tupdesc = lookup_rowtype_tupdesc(typeOid, -1);
+	List	   *result = NIL;
+	int			nused = 0;
+
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		Form_pg_attribute attribute = TupleDescAttr(tupdesc, i);
+		Node	   *found = NULL;
+
+		if (attribute->attisdropped)
+			continue;
+		if (nused < list_length(args) &&
+			!IsA(list_nth(args, nused), NamedArgExpr))
+			found = list_nth(args, nused);
+		else
+		{
+			foreach_ptr(Node, arg, args)
+			{
+				if (IsA(arg, NamedArgExpr) &&
+					strcmp(((NamedArgExpr *) arg)->name,
+						   NameStr(attribute->attname)) == 0)
+				{
+					found = (Node *) ((NamedArgExpr *) arg)->arg;
+					break;
+				}
+			}
+		}
+		if (found == NULL)
+			break;
+		result = lappend(result, found);
+		nused++;
+	}
+	if (nused != list_length(args) || nused != list_length(result))
+		result = NIL;
+	else
+	{
+		int			natts = 0;
+
+		for (int i = 0; i < tupdesc->natts; i++)
+		{
+			if (!TupleDescAttr(tupdesc, i)->attisdropped)
+				natts++;
+		}
+		if (natts != nused)
+			result = NIL;
+	}
+	ReleaseTupleDesc(tupdesc);
+
+	return result;
+}
+
 /* Build the initialized SELF value passed to a user-defined constructor. */
 static Node *
 BuildObjectConstructorSelf(ParseState *pstate, Oid typeOid, int location)
@@ -3183,7 +3325,7 @@ BuildObjectConstructorSelf(ParseState *pstate, Oid typeOid, int location)
 
 	result = coerce_to_target_type(pstate, (Node *) row, RECORDOID,
 								   typeOid, -1, COERCION_EXPLICIT,
-								   COERCE_EXPLICIT_CALL, location);
+								   COERCE_EXPLICIT_CAST, location);
 	if (result == NULL)
 		elog(ERROR, "could not initialize object type %u", typeOid);
 	return result;

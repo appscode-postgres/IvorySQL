@@ -198,6 +198,92 @@ END;
 DECLARE h holder := holder(1, nt(1, 2, 3)); BEGIN RAISE NOTICE '% %', h.cnt(), h.l; END;
 /
 NOTICE:  3 {1,2,3}
+-- CREATE OR REPLACE TYPE also changes what has run in this session
+CREATE TYPE rt AS TABLE OF VARCHAR2(3);
+/
+CREATE TYPE rv AS VARRAY(2) OF NUMBER;
+/
+CREATE FUNCTION rep1 RETURN NUMBER IS n NUMBER;
+BEGIN SELECT CARDINALITY(rt('a', 'b')) INTO n FROM dual; RETURN n; END;
+/
+CREATE FUNCTION rep2(s VARCHAR2) RETURN VARCHAR2 IS x rt := rt('a');
+BEGIN x.EXTEND; x(2) := s; RETURN x(2); END;
+/
+CREATE FUNCTION rep3 RETURN NUMBER IS
+  x rv := rv(1, 2);
+  PROCEDURE p(a IN OUT rv) IS BEGIN a.EXTEND; END;
+BEGIN p(x); RETURN x.COUNT; END;
+/
+CREATE PACKAGE rep IS g rt := rt('a'); FUNCTION f(s VARCHAR2) RETURN VARCHAR2; END;
+/
+CREATE PACKAGE BODY rep IS
+  n NUMBER := 0;
+  FUNCTION f(s VARCHAR2) RETURN VARCHAR2 IS x rt := rt(s);
+  BEGIN n := n + 1; RETURN n || x(1); END;
+END;
+/
+SELECT rep1(), rep2('abc'), rep.f('a') FROM dual;
+ rep1 | rep2 | f  
+------+------+----
+ 2    | abc  | 1a
+(1 row)
+
+SELECT rep2('abcd') FROM dual;
+ERROR:  value too long for type varchar2(3 byte)
+CONTEXT:  PL/iSQL function rep2(varchar2) line 2 at collection element assignment
+SELECT rep3() FROM dual;
+ERROR:  VARRAY limit exceeded: declared 2, EXTEND would reach 3
+CONTEXT:  PL/iSQL function p line 2 at collection method
+SQL statement "CALL p(x)"
+PL/iSQL function rep3() line 3 at CALL
+SELECT rep.f('abcd') FROM dual;
+ERROR:  value too long for type varchar2(3 byte)
+CONTEXT:  PL/iSQL function sc.rep.f line 2 during statement block local variable initialization
+-- Other types don't matter
+CREATE TYPE rx AS TABLE OF NUMBER;
+/
+DROP TYPE rx;
+SELECT rep.f('b') FROM dual;
+ f  
+----
+ 2b
+(1 row)
+
+CREATE OR REPLACE TYPE rt AS TABLE OF VARCHAR2(5);
+/
+CREATE OR REPLACE TYPE rv AS VARRAY(3) OF NUMBER;
+/
+SELECT rep1(), rep2('abcd'), rep3() FROM dual;
+ rep1 | rep2 | rep3 
+------+------+------
+ 2    | abcd | 3
+(1 row)
+
+-- The package has lost its state, which is reported once
+SELECT rep.f('abcd') FROM dual;
+ERROR:  existing state of packages has been discarded
+SELECT rep.f('abcd') FROM dual;
+   f   
+-------
+ 1abcd
+(1 row)
+
+DROP TYPE rt;
+SELECT rep2('a') FROM dual;
+ERROR:  type "rt" does not exist
+LINE 1: x rt := rt('a');
+          ^
+QUERY:  x rt := rt('a');
+BEGIN x.EXTEND; x(2) := s; RETURN x(2); END
+CONTEXT:  compilation of PL/iSQL function "rep2" near line 1
+CREATE TYPE rt AS TABLE OF VARCHAR2(7);
+/
+SELECT rep2('abcdef') FROM dual;
+  rep2  
+--------
+ abcdef
+(1 row)
+
 SET client_min_messages = warning;
 DROP SCHEMA sc CASCADE;
 RESET client_min_messages;

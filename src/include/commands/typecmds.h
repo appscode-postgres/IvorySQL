@@ -64,5 +64,6 @@ extern Oid	AlterTypeNamespaceInternal(Oid typeOid, Oid nspOid,
 									   ObjectAddresses *objsMoved);
 
 extern ObjectAddress AlterType(AlterTypeStmt *stmt);
+extern void CheckOracleTypeName(Oid namespaceId, const char *typeName);
 
 #endif							/* TYPECMDS_H */

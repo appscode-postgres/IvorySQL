@@ -141,9 +141,6 @@ static Node *plisql_get_subprocfunc_argdefaults(ParseState *pstate,
 static void plisql_init_subprocfunc_compile(PLiSQL_subproc_function * subprocfunc);
 static bool plisql_object_method_has_self(ObjectTypeMethodKind method_kind);
 
-static bool is_object_constructor_subproc(PLiSQL_function *pfunc,
-										  PLiSQL_nsitem *nse,
-										  const char *funcname);
 
 /*
  * Initialize global state for subproc compilation (similar to plisql_start_datums).
@@ -3124,8 +3121,8 @@ plisql_dynamic_compile_subproc(FunctionCallInfo fcinfo,
  * Constructors have a compiler-generated SELF argument that is not written by
  * the caller, so their stored subprogram signature cannot be matched directly.
  */
-static bool
-is_object_constructor_subproc(PLiSQL_function *pfunc, PLiSQL_nsitem *nse,
+bool
+plisql_is_object_constructor(PLiSQL_function *pfunc, PLiSQL_nsitem *nse,
 							  const char *funcname)
 {
 	ListCell   *lc;
@@ -3848,7 +3845,7 @@ plisql_subprocfunc_ref(ParseState *pstate, List *funcname,
 	 * SELF argument makes the direct lookup fail.
 	 */
 	maybe_constructor = (!proc_call && list_len == 1 &&
-						 is_object_constructor_subproc(expr->func, nse, func_name));
+						 plisql_is_object_constructor(expr->func, nse, func_name));
 
 	detail = plisql_get_subprocfunc_detail(pstate, expr->func, nse, func_name, fargs,	/* return value */
 										   proc_call,

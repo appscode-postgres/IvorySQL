@@ -421,6 +421,8 @@ extern void GenerateTypeDependencies(HeapTuple typeTuple,
 									 bool makeExtensionDep,
 									 bool rebuild);
 
+extern void CheckNameOfOracleType(const char *name, Oid namespaceId);
+
 extern void RenameTypeInternal(Oid typeOid, const char *newTypeName,
 							   Oid typeNamespace);
 

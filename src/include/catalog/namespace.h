@@ -115,6 +115,9 @@ extern void RangeVarAdjustRelationPersistence(RangeVar *newRelation, Oid nspid);
 extern Oid	RelnameGetRelid(const char *relname);
 extern Oid PkgnameGetPkgid(const char *pkgname);
 extern Oid SynnameGetSynid(const char *synname);
+extern Oid	OraConstructorGetTypid(const char *name, bool check_routines,
+								   int *pathpos);
+extern bool SchemaHidesPackage(const char *name, Oid pkgoid);
 extern bool PackageIsVisible(Oid pkgoid);
 extern bool RelationIsVisible(Oid relid);
 

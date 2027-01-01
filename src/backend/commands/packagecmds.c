@@ -294,6 +294,8 @@ CreatePackage_internal(const char *pkgname,
 			nulls[Anum_pg_package_pkgacl - 1] = true;
 
 		SynonymCheckNewObject(pkgname, namespaceId);
+		if (!OidIsValid(typeOid))
+			CheckNameOfOracleType(pkgname, namespaceId);
 
 		newOid = GetNewOidWithIndex(rel, PackageObjectIndexId,
 									Anum_pg_package_oid);

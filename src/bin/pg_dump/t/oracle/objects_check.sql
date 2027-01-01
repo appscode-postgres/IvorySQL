@@ -14,6 +14,7 @@ SELECT id, p, a, pe.p.full_name() FROM people pe;
 SELECT person.hello(4) FROM dual;
 SELECT * FROM with_coll ORDER BY id;
 SELECT * FROM coll_view ORDER BY 2;
+SELECT a, b, c, d, pg_typeof(b) FROM constr_view;
 SELECT aa_coll_fn(), aa_c_nested(c_nums(1)) FROM dual;
 SELECT * FROM TABLE(aa_coll_fn(c_nums(7)));
 SELECT typname, typcollkind, typcolllimit, typcollnotnull, typacl, obj_description(oid, 'pg_type'),

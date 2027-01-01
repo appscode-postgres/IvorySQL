@@ -772,6 +772,42 @@ GenerateTypeDependencies(HeapTuple typeTuple,
 }
 
 /*
+ * CheckNameOfOracleType
+ *		Refuse the name of an object or collection type for a routine or
+ *		package in the same schema.
+ *
+ * Oracle has only one namespace for these.  We check that in PostgreSQL mode,
+ * too, for else a dump of the database could not be restored.
+ */
+void
+CheckNameOfOracleType(const char *name, Oid namespaceId)
+{
+	HeapTuple	tuple;
+	bool		isobject;
+	bool		iscollection;
+
+	tuple = SearchSysCache2(TYPENAMENSP, CStringGetDatum(name),
+							ObjectIdGetDatum(namespaceId));
+	if (!HeapTupleIsValid(tuple))
+		return;
+	isobject = ((Form_pg_type) GETSTRUCT(tuple))->typisobject;
+	iscollection =
+		((Form_pg_type) GETSTRUCT(tuple))->typcollkind != TYPCOLL_NONE;
+	ReleaseSysCache(tuple);
+
+	if (isobject)
+		ereport(ERROR,
+				(errcode(ERRCODE_DUPLICATE_OBJECT),
+				 errmsg("name \"%s\" is already used by an object type",
+						name)));
+	if (iscollection)
+		ereport(ERROR,
+				(errcode(ERRCODE_DUPLICATE_OBJECT),
+				 errmsg("name \"%s\" is already used by a collection type",
+						name)));
+}
+
+/*
  * RenameTypeInternal
  *		This renames a type, as well as any associated array type.
  *
@@ -824,6 +860,8 @@ RenameTypeInternal(Oid typeOid, const char *newTypeName, Oid typeNamespace)
 					 errmsg("type \"%s\" already exists", newTypeName)));
 	}
 	SynonymCheckNewObject(newTypeName, typeNamespace);
+	if (typ->typisobject || typ->typcollkind != TYPCOLL_NONE)
+		CheckOracleTypeName(typeNamespace, newTypeName);
 
 	/* OK, do the rename --- tuple is a copy, so OK to scribble on it */
 	namestrcpy(&(typ->typname), newTypeName);

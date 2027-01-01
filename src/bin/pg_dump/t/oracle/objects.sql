@@ -291,6 +291,16 @@ GRANT USAGE ON TYPE c_names TO PUBLIC;
 ALTER DEFAULT PRIVILEGES IN SCHEMA app GRANT EXECUTE ON PACKAGES TO ora_reader;
 RESET ROLE;
 CREATE PUBLIC SYNONYM emp_pub FOR app.emp;
+-- Constructors, next to functions of the same names in another schema
+CREATE FUNCTION public.c_nums(a NUMBER) RETURN NUMBER IS BEGIN RETURN -1; END;
+/
+CREATE FUNCTION public.person(a VARCHAR2, b VARCHAR2) RETURN NUMBER IS BEGIN RETURN -2; END;
+/
+SET ROLE ora_app;
+SET search_path = app, public;
+CREATE VIEW constr_view AS SELECT c_nums(1) AS a, person('ann', 'lee') AS b, public.c_nums(1) AS c, public.person('ann', 'lee') AS d FROM dual;
+RESET ROLE;
+SET search_path = app;
 
 -- ROWID tables: renamed, altered, partitioned and of an object type
 CREATE TABLE rw_old (a int, t varchar2(20)) WITH ROWID;

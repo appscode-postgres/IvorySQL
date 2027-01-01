@@ -43,6 +43,7 @@
 #include "catalog/pg_ts_dict.h"
 #include "catalog/pg_ts_parser.h"
 #include "catalog/pg_ts_template.h"
+#include "catalog/pg_type.h"
 #include "catalog/pg_package.h"
 #include "commands/alter.h"
 #include "commands/collationcmds.h"
@@ -272,6 +273,7 @@ AlterObjectRename_internal(Relation rel, Oid objectId, const char *new_name)
 		IsThereFunctionInNamespace(new_name, proc->pronargs,
 								   &proc->proargtypes, proc->pronamespace);
 		SynonymCheckNewObject(new_name, proc->pronamespace);
+		CheckNameOfOracleType(new_name, proc->pronamespace);
 	}
 	else if (classId == PackageRelationId)
 	{
@@ -280,6 +282,8 @@ AlterObjectRename_internal(Relation rel, Oid objectId, const char *new_name)
 		check_package_name(package->pkgnamespace, (char *) new_name, old_name);
 		IsTherePackageInNamespace((char *) new_name, package->pkgnamespace);
 		SynonymCheckNewObject(new_name, package->pkgnamespace);
+		if (!OidIsValid(package->pkgtypeoid))
+			CheckNameOfOracleType(new_name, package->pkgnamespace);
 	}
 	else if (classId == CollationRelationId)
 	{
@@ -794,6 +798,7 @@ AlterObjectNamespace_internal(Relation rel, Oid objid, Oid nspOid)
 		IsThereFunctionInNamespace(NameStr(proc->proname), proc->pronargs,
 								   &proc->proargtypes, nspOid);
 		SynonymCheckNewObject(NameStr(proc->proname), nspOid);
+		CheckNameOfOracleType(NameStr(proc->proname), nspOid);
 	}
 	else if (classId == PackageRelationId)
 	{
@@ -802,6 +807,8 @@ AlterObjectNamespace_internal(Relation rel, Oid objid, Oid nspOid)
 		check_package_name(nspOid, NameStr(package->pkgname), NameStr(package->pkgname));
 		IsTherePackageInNamespace(NameStr(package->pkgname), nspOid);
 		SynonymCheckNewObject(NameStr(package->pkgname), nspOid);
+		if (!OidIsValid(package->pkgtypeoid))
+			CheckNameOfOracleType(NameStr(package->pkgname), nspOid);
 	}
 	else if (classId == CollationRelationId)
 	{

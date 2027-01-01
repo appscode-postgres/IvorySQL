@@ -52,6 +52,10 @@ static uint64 synonym_change_count = 0;
 /*
  * When did we last look at a synonym?  They are identified by the hash value
  * that an invalidation message for SYNONYMOID has.
+ *
+ * Code that keeps the outcome of name lookups also has to know about a change
+ * of the collection types it uses: CREATE OR REPLACE TYPE makes a new type of
+ * that name.  They count as synonyms here, with their hash value for TYPEOID.
  */
 typedef struct SynonymUse
 {
@@ -66,6 +70,7 @@ static bool find_target(const char *name, Oid namespaceId,
 						SynonymTargetKind kind, Oid *objectId);
 static bool routine_exists(const char *name, Oid namespaceId);
 static void note_synonym_use(Oid synonymOid);
+static void note_use(uint32 hashvalue);
 static void synonym_change_callback(Datum arg, SysCacheIdentifier cacheid,
 									uint32 hashvalue);
 
@@ -564,7 +569,7 @@ GetSynonymUseCount(void)
  *		Which synonyms were followed since GetSynonymUseCount() returned this?
  *
  * Returns a palloc'd array of hash values, as passed to a syscache callback
- * for SYNONYMOID, or NULL if there are none.  A change of any other synonym
+ * for SYNONYMOID (or TYPEOID, see NoteCollectionTypeUse), or NULL if there are none.  A change of any other synonym
  * has no effect on the outcome of those lookups.  In particular, one that
  * takes precedence over a synonym in here has the same name, and
  * SynonymCheckNewObject() then sends an invalidation for the old one, too.
@@ -688,7 +693,23 @@ routine_exists(const char *name, Oid namespaceId)
 static void
 note_synonym_use(Oid synonymOid)
 {
-	uint32		hashvalue;
+	note_use(GetSysCacheHashValue1(SYNONYMOID, ObjectIdGetDatum(synonymOid)));
+}
+
+/*
+ * NoteCollectionTypeUse
+ *		Called when a collection type gets into something that is kept and
+ *		that depends on its definition.
+ */
+void
+NoteCollectionTypeUse(Oid typeOid)
+{
+	note_use(GetSysCacheHashValue1(TYPEOID, ObjectIdGetDatum(typeOid)));
+}
+
+static void
+note_use(uint32 hashvalue)
+{
 	SynonymUse *entry;
 
 	if (synonym_uses == NULL)
@@ -701,10 +722,10 @@ note_synonym_use(Oid synonymOid)
 								   HASH_ELEM | HASH_BLOBS);
 		CacheRegisterSyscacheCallback(SYNONYMOID, synonym_change_callback,
 									  (Datum) 0);
+		CacheRegisterSyscacheCallback(TYPEOID, synonym_change_callback,
+									  (Datum) 0);
 	}
 
-	hashvalue = GetSysCacheHashValue1(SYNONYMOID,
-									  ObjectIdGetDatum(synonymOid));
 	entry = (SynonymUse *) hash_search(synonym_uses, &hashvalue, HASH_ENTER,
 									   NULL);
 	entry->use_count = ++synonym_use_count;
@@ -713,5 +734,9 @@ note_synonym_use(Oid synonymOid)
 static void
 synonym_change_callback(Datum arg, SysCacheIdentifier cacheid, uint32 hashvalue)
 {
+	/* Types change all the time, think of temporary tables */
+	if (cacheid == TYPEOID && hashvalue != 0 &&
+		hash_search(synonym_uses, &hashvalue, HASH_FIND, NULL) == NULL)
+		return;
 	synonym_change_count++;
 }

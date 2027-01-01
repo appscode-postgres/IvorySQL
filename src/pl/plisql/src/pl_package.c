@@ -119,6 +119,26 @@ static void package_body_test_compile(void *arg);
 
 
 /*
+ * How many attributes does this object type have?
+ */
+static int
+count_attributes(Oid typeoid)
+{
+	TupleDesc	tupdesc = lookup_rowtype_tupdesc(typeoid, -1);
+	int			result = 0;
+
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		if (!TupleDescCompactAttr(tupdesc, i)->attisdropped)
+			result++;
+	}
+	ReleaseTupleDesc(tupdesc);
+
+	return result;
+}
+
+
+/*
  * find var,type,func in package specification
  *
  */
@@ -444,13 +464,24 @@ plisql_package_parse(ParseState *parsestate, PackageCacheItem *item, List *names
 					flags == PACKAGE_PARSE_PROC)
 				{
 					FuncDetailCode detail;
+					bool		quiet;
+
+					/*
+					 * If no declared constructor accepts the arguments, the
+					 * caller tries the one that takes all attributes.
+					 */
+					quiet = missing_ok &&
+						(is_standard_package ||
+						 (plisql_is_object_constructor(&psource->source, nse,
+													   parse_first_name) &&
+						  nargs - 1 == count_attributes(argtypes[0])));
 
 					detail = plisql_get_subprocfunc_detail(parsestate,
 														&psource->source,
 														nse, parse_first_name,
 														fargs, /* return value */
 														flags == PACKAGE_PARSE_FUNC ? false : true,
-														!(missing_ok && is_standard_package),
+														!quiet,
 														fargnames,
 														nargs,
 														argtypes,
@@ -462,8 +493,7 @@ plisql_package_parse(ParseState *parsestate, PackageCacheItem *item, List *names
 														true_typeids, /* return value */
 														argdefaults); /* return value */
 
-					if (detail == FUNCDETAIL_NOTFOUND && missing_ok &&
-						is_standard_package)
+					if (detail == FUNCDETAIL_NOTFOUND && quiet)
 						return NULL;
 					if (detail != FUNCDETAIL_NORMAL &&
 						detail != FUNCDETAIL_PROCEDURE)

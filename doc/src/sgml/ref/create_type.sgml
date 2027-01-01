@@ -526,6 +526,16 @@ SELECT CAST(COLLECT(id ORDER BY id) AS num_list) FROM orders;
    </para>
 
    <para>
+    As <productname>Oracle</productname> keeps types and routines in one
+    namespace, an unqualified <literal><replaceable>name</replaceable>(...)</literal>
+    is the constructor of a collection or object type if that type, or a private
+    synonym for it, comes before any routine of that name in
+    <varname>search_path</varname>, and a call of the routine otherwise.
+    Within one schema the names have to be different.  The constructor of an
+    object type also accepts named notation, with the names of the attributes.
+   </para>
+
+   <para>
     Such a type is a domain over an array of the element type, and its values
     are shown, and can be used in <productname>PostgreSQL</productname> mode,
     like arrays.  The elements are stored in the table itself, so

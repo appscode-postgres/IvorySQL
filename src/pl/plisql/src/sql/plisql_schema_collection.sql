@@ -139,6 +139,52 @@ END;
 /
 DECLARE h holder := holder(1, nt(1, 2, 3)); BEGIN RAISE NOTICE '% %', h.cnt(), h.l; END;
 /
+-- CREATE OR REPLACE TYPE also changes what has run in this session
+CREATE TYPE rt AS TABLE OF VARCHAR2(3);
+/
+CREATE TYPE rv AS VARRAY(2) OF NUMBER;
+/
+CREATE FUNCTION rep1 RETURN NUMBER IS n NUMBER;
+BEGIN SELECT CARDINALITY(rt('a', 'b')) INTO n FROM dual; RETURN n; END;
+/
+CREATE FUNCTION rep2(s VARCHAR2) RETURN VARCHAR2 IS x rt := rt('a');
+BEGIN x.EXTEND; x(2) := s; RETURN x(2); END;
+/
+CREATE FUNCTION rep3 RETURN NUMBER IS
+  x rv := rv(1, 2);
+  PROCEDURE p(a IN OUT rv) IS BEGIN a.EXTEND; END;
+BEGIN p(x); RETURN x.COUNT; END;
+/
+CREATE PACKAGE rep IS g rt := rt('a'); FUNCTION f(s VARCHAR2) RETURN VARCHAR2; END;
+/
+CREATE PACKAGE BODY rep IS
+  n NUMBER := 0;
+  FUNCTION f(s VARCHAR2) RETURN VARCHAR2 IS x rt := rt(s);
+  BEGIN n := n + 1; RETURN n || x(1); END;
+END;
+/
+SELECT rep1(), rep2('abc'), rep.f('a') FROM dual;
+SELECT rep2('abcd') FROM dual;
+SELECT rep3() FROM dual;
+SELECT rep.f('abcd') FROM dual;
+-- Other types don't matter
+CREATE TYPE rx AS TABLE OF NUMBER;
+/
+DROP TYPE rx;
+SELECT rep.f('b') FROM dual;
+CREATE OR REPLACE TYPE rt AS TABLE OF VARCHAR2(5);
+/
+CREATE OR REPLACE TYPE rv AS VARRAY(3) OF NUMBER;
+/
+SELECT rep1(), rep2('abcd'), rep3() FROM dual;
+-- The package has lost its state, which is reported once
+SELECT rep.f('abcd') FROM dual;
+SELECT rep.f('abcd') FROM dual;
+DROP TYPE rt;
+SELECT rep2('a') FROM dual;
+CREATE TYPE rt AS TABLE OF VARCHAR2(7);
+/
+SELECT rep2('abcdef') FROM dual;
 SET client_min_messages = warning;
 DROP SCHEMA sc CASCADE;
 RESET client_min_messages;

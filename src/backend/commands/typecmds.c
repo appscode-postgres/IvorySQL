@@ -164,8 +164,6 @@ static void AlterTypeRecurse(Oid typeOid, bool isImplicitArray,
 							 HeapTuple tup, Relation catalog,
 							 AlterTypeRecurseParams *atparams);
 static void replace_type_acl(Oid typeOid, Oid ownerId, Acl *acl);
-static void check_object_type_namespace_conflicts(Oid namespaceId,
-												  const char *typeName);
 
 
 /*
@@ -814,7 +812,7 @@ DefineCollectionType(ParseState *pstate, CreateCollectionTypeStmt *stmt)
 		ereport(ERROR,
 				(errcode(ERRCODE_DUPLICATE_OBJECT),
 				 errmsg("type \"%s\" already exists", typeName)));
-	check_object_type_namespace_conflicts(typeNamespace, typeName);
+	CheckOracleTypeName(typeNamespace, typeName);
 
 	arrayType->arrayBounds = list_make1(makeInteger(-1));
 	domain->domainname = list_make2(makeString(get_namespace_name(typeNamespace)),
@@ -2829,8 +2827,8 @@ AssignTypeMultirangeArrayOid(void)
  * Return type is the new type's object address.
  *-------------------------------------------------------------------
  */
-static void
-check_object_type_namespace_conflicts(Oid namespaceId, const char *typeName)
+void
+CheckOracleTypeName(Oid namespaceId, const char *typeName)
 {
 	CatCList   *proclist;
 	bool		found = false;
@@ -3150,8 +3148,8 @@ DefineCompositeType(RangeVar *typevar, List *coldeflist, bool is_object,
 					 errmsg("type \"%s\" already exists", createStmt->relation->relname)));
 	}
 	else if (is_object)
-		check_object_type_namespace_conflicts(typeNamespace,
-									  createStmt->relation->relname);
+		CheckOracleTypeName(typeNamespace,
+							createStmt->relation->relname);
 
 	if (is_object)
 	{
@@ -4921,6 +4919,8 @@ AlterTypeNamespaceInternal(Oid typeOid, Oid nspOid,
 							NameStr(typform->typname),
 							get_namespace_name(nspOid))));
 		SynonymCheckNewObject(NameStr(typform->typname), nspOid);
+		if (typform->typisobject || typform->typcollkind != TYPCOLL_NONE)
+			CheckOracleTypeName(nspOid, NameStr(typform->typname));
 	}
 
 	/* Detect whether type is a composite type (but not a table rowtype) */

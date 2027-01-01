@@ -941,6 +941,108 @@ RangeVarAdjustRelationPersistence(RangeVar *newRelation, Oid nspid)
 }
 
 /*
+ * OraConstructorGetTypid
+ *		Which object or collection type does an unqualified name(...) construct
+ *		a value of, in Oracle mode?
+ *
+ * Returns InvalidOid if the name does not denote such a type.  Otherwise
+ * *pathpos is the position in the search path of the schema where the type,
+ * or a private synonym for it, was found.  As Oracle has one namespace for
+ * types and routines, routines from that position on are hidden by the type.
+ *
+ * If check_routines, a routine in an earlier schema hides the type, whatever
+ * its arguments are.  Built-in functions don't, for a type can have the name
+ * of one that Oracle does not have.
+ */
+Oid
+OraConstructorGetTypid(const char *name, bool check_routines, int *pathpos)
+{
+	Oid			typid;
+	Oid			namespaceId = InvalidOid;
+	HeapTuple	tuple;
+	bool		found;
+
+	*pathpos = 0;
+	if (compatible_db != ORA_PARSER)
+		return InvalidOid;
+
+	typid = TypenameGetTypidExtended(name, false);
+	if (!OidIsValid(typid))
+	{
+		SynonymTarget target;
+		Oid			synonymOid = SynnameGetSynid(name);
+
+		if (ResolveSynonym(NULL, name, SYNONYM_TARGET_TYPE, true,
+						   &target) != SYNONYM_RESOLVED)
+			return InvalidOid;
+		typid = target.objectId;
+
+		/* A public synonym comes after all schemas */
+		if (OidIsValid(synonymOid))
+		{
+			tuple = SearchSysCache1(SYNONYMOID, ObjectIdGetDatum(synonymOid));
+			if (!HeapTupleIsValid(tuple))
+				elog(ERROR, "cache lookup failed for synonym %u", synonymOid);
+			namespaceId = ((Form_pg_synonym) GETSTRUCT(tuple))->synnamespace;
+			ReleaseSysCache(tuple);
+		}
+		found = false;
+	}
+	else
+		found = true;
+
+	tuple = SearchSysCache1(TYPEOID, ObjectIdGetDatum(typid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for type %u", typid);
+	if (found)
+		namespaceId = ((Form_pg_type) GETSTRUCT(tuple))->typnamespace;
+	found = ((Form_pg_type) GETSTRUCT(tuple))->typisdefined &&
+		(((Form_pg_type) GETSTRUCT(tuple))->typisobject ||
+		 ((Form_pg_type) GETSTRUCT(tuple))->typcollkind != TYPCOLL_NONE);
+	ReleaseSysCache(tuple);
+	if (!found)
+		return InvalidOid;
+
+	recomputeNamespacePath();
+	foreach_oid(nsp, activeSearchPath)
+	{
+		if (nsp == namespaceId)
+			break;
+		(*pathpos)++;
+	}
+
+	if (check_routines)
+	{
+		CatCList   *routines;
+
+		routines = SearchSysCacheList1(PROCNAMEARGSNSP, CStringGetDatum(name));
+		for (int i = 0; i < routines->n_members && OidIsValid(typid); i++)
+		{
+			Oid			procnsp;
+			int			pos = 0;
+
+			procnsp = ((Form_pg_proc) GETSTRUCT(&routines->members[i]->tuple))->pronamespace;
+			if (procnsp == myTempNamespace ||
+				procnsp == PG_CATALOG_NAMESPACE || procnsp == PG_SYS_NAMESPACE)
+				continue;
+			foreach_oid(nsp, activeSearchPath)
+			{
+				if (pos++ >= *pathpos)
+					break;
+				if (nsp == procnsp)
+				{
+					typid = InvalidOid;
+					break;
+				}
+			}
+		}
+		ReleaseSysCacheList(routines);
+	}
+
+	return typid;
+}
+
+/*
  * SynonymHidesObject
  *		Does a synonym take precedence over an object in this schema?
  *
@@ -4893,6 +4995,43 @@ GetRoutineSchema(void)
 		currentRoutineSchema->searchPathId == currentSearchPathId)
 		return currentRoutineSchema->namespaceId;
 	return InvalidOid;
+}
+
+/*
+ * SchemaHidesPackage
+ *		Does schema.name(), or any other dotted name that begins like this,
+ *		refer to the schema, although there is a package of the same name?
+ *
+ * In Oracle only a package in the current schema comes before the schema.
+ * Without this check, anyone who may create objects in some schema of the
+ * search path could take over the calls of routines in all other schemas.
+ */
+bool
+SchemaHidesPackage(const char *name, Oid pkgoid)
+{
+	Oid			schema = get_namespace_oid(name, true);
+	HeapTuple	tuple;
+	Oid			pkgnamespace;
+
+	if (!OidIsValid(schema))
+		return false;
+	if (schema == PG_CATALOG_NAMESPACE || schema == PG_SYS_NAMESPACE)
+		return true;
+
+	tuple = SearchSysCache1(PKGOID, ObjectIdGetDatum(pkgoid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for package %u", pkgoid);
+	pkgnamespace = ((Form_pg_package) GETSTRUCT(tuple))->pkgnamespace;
+	ReleaseSysCache(tuple);
+
+	recomputeNamespacePath();
+	foreach_oid(nsp, activeSearchPath)
+	{
+		if (nsp != PG_CATALOG_NAMESPACE && nsp != PG_SYS_NAMESPACE &&
+			nsp != myTempNamespace)
+			return nsp != pkgnamespace;
+	}
+	return true;
 }
 
 /*
