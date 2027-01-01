@@ -18,8 +18,12 @@ jobs:
   oracle_regression:
     runs-on: ${{ matrix.os }}
     strategy:
+      # Show the failures of both parts
+      fail-fast: false
       matrix:
         os: [ubuntu-24.04]
+        # The tests in src/oracle_test take about half of the time
+        part: [oracle_test, others]
 
     env:
       LLVM_CONFIG: /usr/bin/llvm-config
@@ -80,7 +84,18 @@ jobs:
     - name: oracle_regression
       # -k: show the failures of all directories, not only the first one.  Don't
       # use make -j: the servers of pg_regress would use the same Oracle port.
-      run: make -k PROVE_FLAGS="-j$(nproc)" oracle-check-world
+      # The part "others" is everything that oracle-check-world runs, except for
+      # src/oracle_test (-o: take this target as done), so that no directory
+      # can be forgotten.
+      run: |
+        oracle_test=oracle-check-world-src/oracle_test-recurse
+        if [ "$PART" = oracle_test ]; then
+          make -k PROVE_FLAGS="-j$(nproc)" "$oracle_test"
+        else
+          make -k PROVE_FLAGS="-j$(nproc)" -o "$oracle_test" oracle-check-world
+        fi
+      env:
+        PART: ${{ matrix.part }}
 
     - name: show failures
       if: failure()
@@ -95,7 +110,7 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@v4
       with:
-        name: results
+        name: results-${{ matrix.part }}
         path: ${{ github.workspace }}/oracle_regression.tar.gz
 
   compression_without_lz4:
