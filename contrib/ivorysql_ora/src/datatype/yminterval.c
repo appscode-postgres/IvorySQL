@@ -38,6 +38,7 @@
 #include "access/hash.h"
 #include "access/xact.h"
 #include "catalog/pg_type.h"
+#include "common/int.h"
 #include "common/int128.h"
 #include "funcapi.h"
 #include "libpq/pqformat.h"
@@ -1247,35 +1248,13 @@ interval2tm(Interval span, struct pg_tm *tm, fsec_t *fsec)
 
 /*
  * Compatible oracle
- * For INTERVAL YEAR TO MONTH type the field of "day" and "time" is invalid.
- * Only calculate the value of "interval->month".
+ * For INTERVAL YEAR TO MONTH type the field of "day" and "time" is invalid,
+ * so only "interval->month" counts.
  */
-static inline TimeOffset
-yminterval_cmp_value(const Interval *interval)
-{
-	TimeOffset	span;
-
-/* 	span = interval->time; */
-	span = 0;
-
-#ifdef HAVE_INT64_TIMESTAMP
-	span += interval->month * INT64CONST(30) * USECS_PER_DAY;
-/* 	span += interval->day * INT64CONST(24) * USECS_PER_HOUR; */
-#else
-	span += interval->month * ((double) DAYS_PER_MONTH * SECS_PER_DAY);
-/* 	span += interval->day * ((double) HOURS_PER_DAY * SECS_PER_HOUR); */
-#endif
-
-	return span;
-}
-
 static int
 yminterval_cmp_internal(Interval *interval1, Interval *interval2)
 {
-	TimeOffset	span1 = yminterval_cmp_value(interval1);
-	TimeOffset	span2 = yminterval_cmp_value(interval2);
-
-	return ((span1 < span2) ? -1 : (span1 > span2) ? 1 : 0);
+	return pg_cmp_s32(interval1->month, interval2->month);
 }
 
 /* yminterval_in()
@@ -1972,7 +1951,7 @@ in_range_yminterval_yminterval(PG_FUNCTION_ARGS)
 	bool		less = PG_GETARG_BOOL(4);
 	Interval   *sum;
 
-	if (int128_compare(int64_to_int128(yminterval_cmp_value(offset)), int64_to_int128(0)) < 0)
+	if (offset->month < 0)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PRECEDING_OR_FOLLOWING_SIZE),
 				 errmsg("invalid preceding or following size in window function")));
@@ -2001,29 +1980,36 @@ in_range_yminterval_yminterval(PG_FUNCTION_ARGS)
  * Hashing for intervals
  *
  * We must produce equal hashvals for values that yminterval_cmp_internal()
- * considers equal.  So, compute the net span the same way it does,
- * and then hash that, using either int64 or float8 hashing.
+ * considers equal.  Hash indexes have the hash value of the microseconds of
+ * that many months of 30 days, of which only the low-order 64 bits count.
  */
+static int64
+yminterval_hash_value(const Interval *interval)
+{
+	INT128		span = int64_to_int128(0);
+
+	int128_add_int64_mul_int64(&span, interval->month,
+							   DAYS_PER_MONTH * USECS_PER_DAY);
+
+	return int128_to_int64(span);
+}
+
 Datum
 yminterval_hash(PG_FUNCTION_ARGS)
 {
 	Interval   *interval = PG_GETARG_INTERVAL_P(0);
-	TimeOffset	span = yminterval_cmp_value(interval);
 
-	return DirectFunctionCall1(hashint8, Int64GetDatumFast(span));
+	return DirectFunctionCall1(hashint8,
+							   Int64GetDatumFast(yminterval_hash_value(interval)));
 }
 
 Datum
 yminterval_hash_extended(PG_FUNCTION_ARGS)
 {
 	Interval   *interval = PG_GETARG_INTERVAL_P(0);
-	INT128		span = int64_to_int128(yminterval_cmp_value(interval));
-	int64		span64;
 
-	/* Same approach as interval_hash */
-	span64 = int128_to_int64(span);
-
-	return DirectFunctionCall2(hashint8extended, Int64GetDatumFast(span64),
+	return DirectFunctionCall2(hashint8extended,
+							   Int64GetDatumFast(yminterval_hash_value(interval)),
 							   PG_GETARG_DATUM(1));
 }
 

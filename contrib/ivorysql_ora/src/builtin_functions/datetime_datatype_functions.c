@@ -30,6 +30,9 @@
 #include <time.h>
 
 #include "postgres.h"
+
+#include <math.h>
+
 #include "datatype/timestamp.h"
 #include "mb/pg_wchar.h"
 #include "pgtime.h"
@@ -1402,6 +1405,9 @@ numtodsinterval(PG_FUNCTION_ARGS)
 	text	   *interval_unit = PG_GETARG_TEXT_P(1);
 	char	   *interval_unit_str;
 	int			interval_unit_len = 0;
+	int			units_per_day;
+	float8		days;
+	float8		usecs;
 	Interval   *result;
 
 	interval_unit_str = text_to_cstring(interval_unit);
@@ -1417,21 +1423,13 @@ numtodsinterval(PG_FUNCTION_ARGS)
 	interval_unit_str[interval_unit_len] = '\0';
 
 	if (pg_strcasecmp(interval_unit_str, "day") == 0)
-	{
-		interval_val *= USECS_PER_DAY;
-	}
+		units_per_day = 1;
 	else if (pg_strcasecmp(interval_unit_str, "hour") == 0)
-	{
-		interval_val *= USECS_PER_HOUR;
-	}
+		units_per_day = HOURS_PER_DAY;
 	else if (pg_strcasecmp(interval_unit_str, "minute") == 0)
-	{
-		interval_val *= USECS_PER_MINUTE;
-	}
+		units_per_day = HOURS_PER_DAY * MINS_PER_HOUR;
 	else if (pg_strcasecmp(interval_unit_str, "second") == 0)
-	{
-		interval_val *= USECS_PER_SEC;
-	}
+		units_per_day = SECS_PER_DAY;
 	else
 	{
 		ereport(ERROR,
@@ -1439,11 +1437,32 @@ numtodsinterval(PG_FUNCTION_ARGS)
 				 errmsg("illegal argument for function numtoyminterval")));
 	}
 
-	result = (Interval *) palloc(sizeof(Interval));
+	usecs = interval_val * (USECS_PER_DAY / units_per_day);
+	if (FLOAT8_FITS_IN_INT64(usecs))
+	{
+		days = trunc(usecs / USECS_PER_DAY);
+		usecs -= days * USECS_PER_DAY;
+	}
+	else
+	{
+		/* more than an int64 can have: convert only the rest to microseconds */
+		days = trunc(interval_val / units_per_day);
+		usecs = rint((interval_val - days * units_per_day) * (USECS_PER_DAY / units_per_day));
+		if (fabs(usecs) >= USECS_PER_DAY)
+		{
+			days += (usecs > 0) ? 1 : -1;
+			usecs = 0;
+		}
+	}
+	if (isnan(days) || !FLOAT8_FITS_IN_INT32(days))
+		ereport(ERROR,
+				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+				 errmsg("interval out of range")));
 
+	result = palloc_object(Interval);
 	result->month = 0;
-	result->day = (int) (interval_val / USECS_PER_DAY);
-	result->time = (interval_val - ((int) (interval_val / USECS_PER_DAY)) * USECS_PER_DAY);
+	result->day = (int32) days;
+	result->time = (TimeOffset) usecs;
 
 	PG_RETURN_INTERVAL_P(result);
 }
