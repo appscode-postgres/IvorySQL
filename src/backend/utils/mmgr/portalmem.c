@@ -1514,8 +1514,10 @@ HoldSubXactPortals(SubTransactionId subid, SubTransactionId parentSubid,
 		if (portal->createSubid < subid || portal->status != PORTAL_READY)
 			continue;
 
+		/* If an earlier call has read the rows already, the plan is gone. */
 		if (portal->strategy != PORTAL_ONE_SELECT ||
-			linitial_node(PlannedStmt, portal->stmts)->rowMarks != NIL)
+			(portal->holdStore == NULL &&
+			 linitial_node(PlannedStmt, portal->stmts)->rowMarks != NIL))
 		{
 			if (portal->portalPinned)
 				ereport(ERROR,
