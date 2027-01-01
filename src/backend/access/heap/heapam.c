@@ -2254,6 +2254,82 @@ heap_insert(Relation relation, HeapTuple tup, CommandId cid,
 }
 
 /*
+ * Get the tuple in a slot, to store it in a heap.
+ *
+ * The tuples of a table WITH ROWID have space for the row number in their
+ * header.  Most tuples are formed with the table's descriptor, and have that
+ * space.  But a tuple can also come from a plan node that did not know which
+ * table it is for:  a query can insert into several tables, and a partition is
+ * only chosen for each row.  So add the space here if it's missing.
+ *
+ * See ExecFetchSlotHeapTuple() about shouldFree.
+ */
+HeapTuple
+heap_fetch_slot_tuple(Relation relation, TupleTableSlot *slot,
+					  bool *shouldFree)
+{
+	bool		free_old;
+	HeapTuple	tuple = ExecFetchSlotHeapTuple(slot, true, &free_old);
+	HeapTuple	newtuple;
+	HeapTupleHeader td = tuple->t_data;
+	HeapTupleHeader newtd;
+	Size		header_len;
+	Size		data_len;
+	Size		hoff;
+	MemoryContext oldcontext;
+
+	if (shouldFree)
+		*shouldFree = free_old;
+	if (!relation->rd_rel->relhasrowid || (td->t_infomask & HEAP_HASROWID))
+		return tuple;
+
+	header_len = offsetof(HeapTupleHeaderData, t_bits);
+	if (td->t_infomask & HEAP_HASNULL)
+		header_len += BITMAPLEN(HeapTupleHeaderGetNatts(td));
+	hoff = MAXALIGN(header_len + sizeof(int64));
+	data_len = tuple->t_len - td->t_hoff;
+
+	oldcontext = MemoryContextSwitchTo(slot->tts_mcxt);
+	newtuple = (HeapTuple) palloc0(HEAPTUPLESIZE + hoff + data_len);
+	MemoryContextSwitchTo(oldcontext);
+	newtuple->t_len = hoff + data_len;
+	newtuple->t_self = tuple->t_self;
+	newtuple->t_tableOid = tuple->t_tableOid;
+	newtuple->t_data = newtd =
+		(HeapTupleHeader) ((char *) newtuple + HEAPTUPLESIZE);
+	memcpy(newtd, td, header_len);
+	newtd->t_infomask |= HEAP_HASROWID;
+	newtd->t_hoff = hoff;
+	memcpy((char *) newtd + hoff, (char *) td + td->t_hoff, data_len);
+
+	if (free_old)
+	{
+		/* The slot has the values in another form, which needs no change */
+		pfree(tuple);
+		return newtuple;
+	}
+
+	/* RETURNING and triggers get the ROWID of the new row from the slot */
+	ExecForceStoreHeapTuple(newtuple, slot, true);
+	tuple = ExecFetchSlotHeapTuple(slot, true, &free_old);
+	Assert(!free_old);
+	return tuple;
+}
+
+/*
+ * Set the row number of a tuple that is about to be stored.  Without space for
+ * it in the header, this would overwrite the header, and destroy the row.
+ */
+static void
+heap_set_rowid(Relation relation, HeapTuple tuple, int64 rowno)
+{
+	if (!(tuple->t_data->t_infomask & HEAP_HASROWID))
+		elog(ERROR, "tuple for table \"%s\" has no space for a row number",
+			 RelationGetRelationName(relation));
+	HeapTupleSetRowId(tuple, rowno);
+}
+
+/*
  * Subroutine for heap_insert(). Prepares a tuple for insertion. This sets the
  * tuple header fields and toasts the tuple if necessary.  Returns a toasted
  * version of the tuple if it was toasted, or the original tuple if not. Note
@@ -2278,10 +2354,6 @@ heap_prepare_insert(Relation relation, HeapTuple tup, TransactionId xid,
 
 	if (relation->rd_rel->relhasrowid && OidIsValid(relation->rd_rowdSeqid))
 	{
-#ifdef	NOT_USED
-		/* this is redundant with an Assert in HeapTupleSetRowId */
-		Assert(tup->t_data->t_infomask & HEAP_HASROWID);
-#endif
 		/* Never let a skipped/redirected insert affect a subsequent command. */
 		if (OidIsValid(ora_restore_relid) &&
 			(ora_restore_cid != cid ||
@@ -2299,7 +2371,7 @@ heap_prepare_insert(Relation relation, HeapTuple tup, TransactionId xid,
 		else
 			seqnum = nextval_internal(relation->rd_rowdSeqid, true);
 		/* Set the HeapTupleHeader */
-		HeapTupleSetRowId(tup, seqnum);
+		heap_set_rowid(relation, tup, seqnum);
 	}
 
 	tup->t_data->t_infomask &= ~(HEAP_XACT_MASK);
@@ -2401,7 +2473,7 @@ heap_multi_insert(Relation relation, TupleTableSlot **slots, int ntuples,
 	{
 		HeapTuple	tuple;
 
-		tuple = ExecFetchSlotHeapTuple(slots[i], true, NULL);
+		tuple = heap_fetch_slot_tuple(relation, slots[i], NULL);
 		slots[i]->tts_tableOid = RelationGetRelid(relation);
 		tuple->t_tableOid = slots[i]->tts_tableOid;
 		heaptuples[i] = heap_prepare_insert(relation, tuple, xid, cid,
@@ -3442,11 +3514,7 @@ heap_update(Relation relation, const ItemPointerData *otid, HeapTuple newtup,
 	/* Fill in ROWID for newtup */
 	if (relation->rd_rel->relhasrowid)
 	{
-#ifdef NOT_USED
-		/* this is redundant with an Assert in HeapTupleSetRowId */
-		Assert(newtup->t_data->t_infomask & HEAP_HASROWID);
-#endif
-		HeapTupleSetRowId(newtup, HeapTupleGetRowId(&oldtup));
+		heap_set_rowid(relation, newtup, HeapTupleGetRowId(&oldtup));
 	}
 
 	/*
@@ -9230,7 +9298,7 @@ ExtractReplicaIdentity(Relation relation, HeapTuple tp, bool key_required,
 	 * point in not including the information.
 	 */
 	if (relation->rd_rel->relhasrowid)
-		HeapTupleSetRowId(key_tuple, HeapTupleGetRowId(tp));
+		heap_set_rowid(relation, key_tuple, HeapTupleGetRowId(tp));
 
 	/*
 	 * If the tuple, which by here only contains indexed columns, still has

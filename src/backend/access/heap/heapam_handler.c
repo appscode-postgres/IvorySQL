@@ -151,7 +151,7 @@ heapam_tuple_insert(Relation relation, TupleTableSlot *slot, CommandId cid,
 					uint32 options, BulkInsertState bistate)
 {
 	bool		shouldFree = true;
-	HeapTuple	tuple = ExecFetchSlotHeapTuple(slot, true, &shouldFree);
+	HeapTuple	tuple = heap_fetch_slot_tuple(relation, slot, &shouldFree);
 
 	/* Update the tuple with table oid */
 	slot->tts_tableOid = RelationGetRelid(relation);
@@ -171,7 +171,7 @@ heapam_tuple_insert_speculative(Relation relation, TupleTableSlot *slot,
 								BulkInsertState bistate, uint32 specToken)
 {
 	bool		shouldFree = true;
-	HeapTuple	tuple = ExecFetchSlotHeapTuple(slot, true, &shouldFree);
+	HeapTuple	tuple = heap_fetch_slot_tuple(relation, slot, &shouldFree);
 
 	/* Update the tuple with table oid */
 	slot->tts_tableOid = RelationGetRelid(relation);
@@ -228,7 +228,7 @@ heapam_tuple_update(Relation relation, ItemPointer otid, TupleTableSlot *slot,
 					LockTupleMode *lockmode, TU_UpdateIndexes *update_indexes)
 {
 	bool		shouldFree = true;
-	HeapTuple	tuple = ExecFetchSlotHeapTuple(slot, true, &shouldFree);
+	HeapTuple	tuple = heap_fetch_slot_tuple(relation, slot, &shouldFree);
 	TM_Result	result;
 
 	/* Update the tuple with table oid */
@@ -2410,6 +2410,7 @@ reform_tuple(HeapTuple tuple, Relation OldHeap, Relation NewHeap,
 	TupleDesc	oldTupDesc = RelationGetDescr(OldHeap);
 	TupleDesc	newTupDesc = RelationGetDescr(NewHeap);
 	bool		needs_reform = false;
+	HeapTuple	newtuple;
 
 	/*
 	 * A short tuple might require values from attmissing val, so activate the
@@ -2449,7 +2450,13 @@ reform_tuple(HeapTuple tuple, Relation OldHeap, Relation NewHeap,
 			isnull[i] = true;
 	}
 
-	return heap_form_tuple(newTupDesc, values, isnull);
+	newtuple = heap_form_tuple(newTupDesc, values, isnull);
+
+	/* The row keeps its ROWID */
+	if (newTupDesc->tdhasrowid && (tuple->t_data->t_infomask & HEAP_HASROWID))
+		HeapTupleSetRowId(newtuple, HeapTupleGetRowId(tuple));
+
+	return newtuple;
 }
 
 /*

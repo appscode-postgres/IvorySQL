@@ -4726,6 +4726,11 @@ ExecPrepareTupleRouting(ModifyTableState *mtstate,
 
 		slot = execute_attr_map_slot(map->attrMap, slot, new_slot);
 	}
+	else if (partrel->ri_RelationDesc->rd_rel->relhasrowid)
+	{
+		/* The slot of the partitioned table has no place for a row number */
+		slot = ExecCopySlot(partrel->ri_PartitionTupleSlot, slot);
+	}
 
 	*partRelInfo = partrel;
 	return slot;

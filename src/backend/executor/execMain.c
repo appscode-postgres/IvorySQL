@@ -1493,19 +1493,17 @@ ExecGetTriggerResultRel(EState *estate, Oid relid,
 bool
 ExecContextForcesRowId(PlanState *planstate, bool *hasrowid)
 {
-	ResultRelInfo *info = NULL;
-	Relation	rel;
-	ResultRelInfo **ri = planstate->state->es_result_relations;
-
-	if (ri)
+	/*
+	 * If there are several result relations, this is right for the first one.
+	 * heap_fetch_slot_tuple() corrects the tuples for the others.
+	 */
+	if (planstate->state->es_opened_result_relations != NIL)
 	{
-		info = *ri;
-		if (info)
-		{
-			rel = info->ri_RelationDesc;
-			*hasrowid = rel->rd_rel->relhasrowid;
-			return true;
-		}
+		ResultRelInfo *info = linitial_node(ResultRelInfo,
+											planstate->state->es_opened_result_relations);
+
+		*hasrowid = info->ri_RelationDesc->rd_rel->relhasrowid;
+		return true;
 	}
 
 	if (planstate->state->es_top_eflags & EXEC_FLAG_WITH_ROWID)

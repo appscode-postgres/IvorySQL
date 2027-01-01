@@ -1016,6 +1016,18 @@ slot_fill_defaults(LogicalRepRelMapEntry *rel, EState *estate,
 }
 
 /*
+ * The kind of slot for the rows of a target relation.
+ *
+ * After a row was stored in a table WITH ROWID, its number must be in the slot,
+ * because that is indexed.  A virtual slot has no place for it.
+ */
+static const TupleTableSlotOps *
+remote_slot_callbacks(Relation rel)
+{
+	return rel->rd_rel->relhasrowid ? table_slot_callbacks(rel) : &TTSOpsVirtual;
+}
+
+/*
  * Store tuple data into slot.
  *
  * Incoming data can be either text or binary format.
@@ -2698,7 +2710,7 @@ apply_handle_insert(StringInfo s)
 	estate = edata->estate;
 	remoteslot = ExecInitExtraTupleSlot(estate,
 										RelationGetDescr(rel->localrel),
-										&TTSOpsVirtual);
+										remote_slot_callbacks(rel->localrel));
 
 	/* Process and store remote tuple in the slot */
 	oldctx = MemoryContextSwitchTo(GetPerTupleMemoryContext(estate));
@@ -2862,7 +2874,7 @@ apply_handle_update(StringInfo s)
 	estate = edata->estate;
 	remoteslot = ExecInitExtraTupleSlot(estate,
 										RelationGetDescr(rel->localrel),
-										&TTSOpsVirtual);
+										remote_slot_callbacks(rel->localrel));
 
 	/*
 	 * Populate updatedCols so that per-column triggers can fire, and so
@@ -3085,7 +3097,7 @@ apply_handle_delete(StringInfo s)
 	estate = edata->estate;
 	remoteslot = ExecInitExtraTupleSlot(estate,
 										RelationGetDescr(rel->localrel),
-										&TTSOpsVirtual);
+										remote_slot_callbacks(rel->localrel));
 
 	/* Build the search tuple. */
 	oldctx = MemoryContextSwitchTo(GetPerTupleMemoryContext(estate));

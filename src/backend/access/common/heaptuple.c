@@ -1205,6 +1205,8 @@ heap_modify_tuple(HeapTuple tuple,
 	newTuple->t_data->t_ctid = tuple->t_data->t_ctid;
 	newTuple->t_self = tuple->t_self;
 	newTuple->t_tableOid = tuple->t_tableOid;
+	if (tupleDesc->tdhasrowid && (tuple->t_data->t_infomask & HEAP_HASROWID))
+		HeapTupleSetRowId(newTuple, HeapTupleGetRowId(tuple));
 
 	return newTuple;
 }
@@ -1268,6 +1270,8 @@ heap_modify_tuple_by_cols(HeapTuple tuple,
 	newTuple->t_data->t_ctid = tuple->t_data->t_ctid;
 	newTuple->t_self = tuple->t_self;
 	newTuple->t_tableOid = tuple->t_tableOid;
+	if (tupleDesc->tdhasrowid && (tuple->t_data->t_infomask & HEAP_HASROWID))
+		HeapTupleSetRowId(newTuple, HeapTupleGetRowId(tuple));
 
 	return newTuple;
 }
