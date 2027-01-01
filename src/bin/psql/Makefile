@@ -78,6 +78,9 @@ psqlscanslash.c: FLEX_NO_BACKUP=yes
 ora_psqlscanslash.c: FLEXFLAGS = -Cfe -p -p
 ora_psqlscanslash.c: FLEX_NO_BACKUP=yes
 ora_psqlscanslash.c: FLEX_FIX_WARNING=yes
+# flex -b always writes lex.backup, so the two scanners can't be built at once
+ora_psqlscanslash.c: | psqlscanslash.c
+
 tab-complete.c: gen_tabcomplete.pl tab-complete.in.c
 	$(PERL) $^ --outfile $@
 
