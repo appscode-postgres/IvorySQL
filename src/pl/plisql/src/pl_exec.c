@@ -524,6 +524,7 @@ static void plisql_param_eval_generic(ExprState *state, ExprEvalStep *op,
 									  ExprContext *econtext);
 static void plisql_param_eval_generic_ro(ExprState *state, ExprEvalStep *op,
 										 ExprContext *econtext);
+static bool is_whole_object(PLiSQL_variable * target, TupleDesc tupdesc);
 static void exec_move_row(PLiSQL_execstate * estate,
 						  PLiSQL_variable * target,
 						  HeapTuple tup, TupleDesc tupdesc);
@@ -5761,7 +5762,8 @@ set_lobs(PLiSQL_execstate * estate, PLiSQL_datum * datum, const PLiSQL_lobs *lob
 		lobs_used = true;
 	}
 	else if (datum->dtype == PLISQL_DTYPE_REC)
-		set_record_lobs((PLiSQL_rec *) datum, lobs);
+		set_record_lobs((PLiSQL_rec *) datum,
+						lobs->refs[0].field == 0 ? plisql_unknown_lobs() : lobs);
 	else if (datum->dtype == PLISQL_DTYPE_RECFIELD)
 	{
 		int			fnumber;
@@ -5785,12 +5787,14 @@ set_lobs(PLiSQL_execstate * estate, PLiSQL_datum * datum, const PLiSQL_lobs *lob
 }
 
 /*
- * After a row was assigned to the target: what it has.
+ * After a row with these columns was assigned to the target: what it has.
  */
 static void
 set_row_lobs(PLiSQL_execstate * estate, PLiSQL_variable * target,
-			 const PLiSQL_lobs *lobs)
+			 TupleDesc tupdesc, const PLiSQL_lobs *lobs)
 {
+	if (lobs != NULL && is_whole_object(target, tupdesc))
+		lobs = plisql_unknown_lobs();
 	if (target->dtype == PLISQL_DTYPE_REC)
 		set_record_lobs((PLiSQL_rec *) target, lobs);
 	else if (lobs != NULL)
@@ -10788,7 +10792,7 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 			/* Put the first result row into the target */
 			exec_move_row(estate, target, tuptab->vals[0], tuptab->tupdesc);
 			if (lobs != NULL)
-				set_row_lobs(estate, target, lobs[0]);
+				set_row_lobs(estate, target, tuptab->tupdesc, lobs[0]);
 		}
 
 		/* Clean up */
@@ -11113,7 +11117,7 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 			/* Put the first result row into the target */
 			exec_move_row(estate, target, tuptab->vals[0], tuptab->tupdesc);
 			if (lobs != NULL)
-				set_row_lobs(estate, target, lobs[0]);
+				set_row_lobs(estate, target, tuptab->tupdesc, lobs[0]);
 		}
 		/* clean up after exec_move_row() */
 		exec_eval_cleanup(estate);
@@ -11924,7 +11928,7 @@ exec_stmt_fetch(PLiSQL_execstate * estate, PLiSQL_stmt_fetch * stmt)
 		{
 			exec_move_row(estate, target, tuptab->vals[0], tuptab->tupdesc);
 			if (lobs != NULL)
-				set_row_lobs(estate, target, lobs[0]);
+				set_row_lobs(estate, target, tuptab->tupdesc, lobs[0]);
 		}
 
 		exec_eval_cleanup(estate);
@@ -13434,7 +13438,7 @@ exec_for_query(PLiSQL_execstate * estate, PLiSQL_stmt_forq * stmt,
 			}
 			else
 				exec_move_row(estate, var, tuptab->vals[i], tuptab->tupdesc);
-			set_row_lobs(estate, var, lobs ? lobs[i] : NULL);
+			set_row_lobs(estate, var, tuptab->tupdesc, lobs ? lobs[i] : NULL);
 
 			exec_eval_cleanup(estate);
 
@@ -13476,6 +13480,21 @@ loop_exit:
 	return rc;
 }
 
+
+/*
+ * Does a query return one column with the object that the variable is for, as
+ * in SELECT object_column INTO object_variable?  An object can't contain one of
+ * its own type, so this can't be the first field.
+ */
+static bool
+is_whole_object(PLiSQL_variable * target, TupleDesc tupdesc)
+{
+	PLiSQL_rec *rec = (PLiSQL_rec *) target;
+
+	return target->dtype == PLISQL_DTYPE_REC && tupdesc != NULL &&
+		tupdesc->natts == 1 && rec->rectypeid != RECORDOID &&
+		getBaseType(TupleDescAttr(tupdesc, 0)->atttypid) == getBaseType(rec->rectypeid);
+}
 
 /* ----------
  * exec_eval_simple_expr -		Evaluate a simple expression returning
@@ -14840,6 +14859,19 @@ exec_move_row(PLiSQL_execstate * estate,
 			  HeapTuple tup, TupleDesc tupdesc)
 {
 	ExpandedRecordHeader *newerh = NULL;
+
+	/* One column with the whole object goes into the variable as it is */
+	if (HeapTupleIsValid(tup) && is_whole_object(target, tupdesc))
+	{
+		Datum		value;
+		bool		isnull;
+
+		value = heap_getattr(tup, 1, tupdesc, &isnull);
+		exec_assign_value(estate, (PLiSQL_datum *) target, value, isnull,
+						  TupleDescAttr(tupdesc, 0)->atttypid,
+						  TupleDescAttr(tupdesc, 0)->atttypmod);
+		return;
+	}
 
 	/*
 	 * If target is RECORD, we may be able to avoid field-by-field processing.

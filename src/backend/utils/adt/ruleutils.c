@@ -11923,6 +11923,19 @@ get_func_expr(FuncExpr *expr, deparse_context *context,
 		get_rule_expr(ora_nls_original(expr), context, showimplicit);
 		return;
 	}
+	if (funcoid == F_ORA_DEREF_AS_OWNER ||
+		funcoid == F_ORA_REF_IS_DANGLING_AS_OWNER)
+	{
+		/* the last argument isn't in the text of a view */
+		expr = makeFuncExpr(funcoid == F_ORA_DEREF_AS_OWNER ?
+							F_ORA_DEREF_INTERNAL : F_ORA_REF_IS_DANGLING,
+							expr->funcresulttype,
+							list_copy_head(expr->args, list_length(expr->args) - 1),
+							expr->funccollid,
+							expr->inputcollid, expr->funcformat);
+		funcoid = expr->funcid;
+		args = expr->args;
+	}
 
 	/*
 	 * If the function call came from an implicit coercion, then just show the

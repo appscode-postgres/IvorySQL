@@ -84,6 +84,7 @@ backend_sources += files(
   'ora_nls_data.c',
   'ora_nls_file.c',
   'ora_number.c',
+  'ora_ref.c',
   'ora_sort.c',
   'orderedsetaggs.c',
   'partitionfuncs.c',

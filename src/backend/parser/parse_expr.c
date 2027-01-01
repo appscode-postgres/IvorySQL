@@ -78,6 +78,7 @@ static Node *transformMergeSupportFunc(ParseState *pstate, MergeSupportFunc *f);
 static Node *transformBoolExpr(ParseState *pstate, BoolExpr *a);
 static Node *transformOraAggregateName(ParseState *pstate, FuncCall **fn);
 static Node *transformFuncCall(ParseState *pstate, FuncCall *fn);
+static Node *transformObjectValue(ParseState *pstate, FuncCall *fn);
 static Oid	ora_concat_lob_type(Oid type1, Oid type2);
 static Node *ora_label_lob(ParseState *pstate, Node *expr, Oid lobtype,
 						   int location);
@@ -114,6 +115,7 @@ static Node *transformCurrentOfExpr(ParseState *pstate, CurrentOfExpr *cexpr);
 static bool isSequenceRef(ColumnRef *cref);
 static Node *transformSequenceRef(ParseState *pstate, ColumnRef *cref);
 static Node *transformColumnRef(ParseState *pstate, ColumnRef *cref);
+static Node *transformAttributeRef(ParseState *pstate, ColumnRef *cref);
 static Node *transformWholeRowRef(ParseState *pstate,
 								  ParseNamespaceItem *nsitem,
 								  int sublevels_up, int location);
@@ -446,7 +448,9 @@ transformExprRecurse(ParseState *pstate, Node *expr)
 
 				n->arg = (Expr *) transformExprRecurse(pstate, (Node *) n->arg);
 				/* the argument can be any type, so don't coerce it */
-				n->argisrow = type_is_rowtype(exprType((Node *) n->arg));
+				/* an object whose attributes are null isn't null itself */
+				n->argisrow = type_is_rowtype(exprType((Node *) n->arg)) &&
+					!get_typisobject(getBaseType(exprType((Node *) n->arg)));
 				result = expr;
 				break;
 			}
@@ -686,6 +690,8 @@ transformIndirection(ParseState *pstate, A_Indirection *ind)
 															   subscripts,
 															   false);
 			subscripts = NIL;
+			if (compatible_db == ORA_PARSER)
+				result = OraDereferenceObject(pstate, result, location);
 
 			/*
 			 * In Oracle, "f(x).COUNT" is a method of the collection that f
@@ -845,6 +851,45 @@ transformSequenceRef(ParseState *pstate, ColumnRef *cref)
 	}
 
 	return expr;
+}
+
+/*
+ * In Oracle mode, alias.column.attribute is an attribute of an object, and the
+ * attribute can have attributes, too.  Instead of an alias, the name of the table
+ * works as well, unlike in Oracle.  An attribute that is a reference stands for
+ * the object.  Returns NULL if the names don't fit.
+ */
+static Node *
+transformAttributeRef(ParseState *pstate, ColumnRef *cref)
+{
+	ParseNamespaceItem *nsitem;
+	Node	   *node;
+	int			levels_up;
+
+	if (!IsA(llast(cref->fields), String))
+		return NULL;
+	nsitem = refnameNamespaceItem(pstate, NULL, strVal(linitial(cref->fields)),
+								  cref->location, &levels_up);
+	if (nsitem == NULL)
+		return NULL;
+	node = scanNSItemForColumn(pstate, nsitem, levels_up,
+							   strVal(lsecond(cref->fields)), cref->location);
+	for (int i = 2; node != NULL && i < list_length(cref->fields); i++)
+	{
+		char	   *name = strVal(list_nth(cref->fields, i));
+		Oid			relid;
+
+		node = OraDereferenceObject(pstate, node, cref->location);
+		relid = typeOrDomainTypeRelid(exprType(node));
+
+		/* not a function with this argument */
+		if (!OidIsValid(relid) || get_attnum(relid, name) <= 0)
+			return NULL;
+		node = ParseFuncOrColumn(pstate, list_make1(makeString(name)),
+								 list_make1(node), pstate->p_last_srf,
+								 NULL, false, cref->location);
+	}
+	return node;
 }
 
 /*
@@ -1243,6 +1288,10 @@ transformColumnRefInternal(ParseState *pstate, ColumnRef *cref, bool missing_ok)
 			crerr = CRERR_TOO_MANY; /* too many dotted names */
 			break;
 	}
+
+	if (node == NULL && compatible_db == ORA_PARSER &&
+		list_length(cref->fields) >= 3)
+		node = transformAttributeRef(pstate, cref);
 
 	/*
 	 * Now give the PostParseColumnRefHook, if any, a chance.  We pass the
@@ -2125,6 +2174,60 @@ ora_label_lob(ParseState *pstate, Node *expr, Oid lobtype, int location)
 								 location);
 }
 
+/*
+ * Oracle's VALUE(alias): the objects of an object table, or the elements of a
+ * collection in TABLE().  Returns NULL if it isn't the alias of one.
+ */
+static Node *
+transformObjectValue(ParseState *pstate, FuncCall *fn)
+{
+	Node	   *arg = list_length(fn->args) == 1 ? linitial(fn->args) : NULL;
+	ParseNamespaceItem *nsitem;
+	Oid			objtype = InvalidOid;
+	Node	   *result;
+	int			levels_up;
+
+	if (arg != NULL && IsA(arg, ColumnRefOrFuncCall))
+		arg = (Node *) ((ColumnRefOrFuncCall *) arg)->cref;
+	if (arg == NULL || !IsA(arg, ColumnRef) ||
+		list_length(((ColumnRef *) arg)->fields) != 1 ||
+		!IsA(linitial(((ColumnRef *) arg)->fields), String))
+		return NULL;
+	nsitem = refnameNamespaceItem(pstate, NULL,
+								  strVal(linitial(((ColumnRef *) arg)->fields)),
+								  fn->location, &levels_up);
+	if (nsitem == NULL)
+		return NULL;
+
+	if (nsitem->p_rte->rtekind == RTE_RELATION)
+	{
+		HeapTuple	tup = SearchSysCache1(RELOID,
+										  ObjectIdGetDatum(nsitem->p_rte->relid));
+
+		if (!HeapTupleIsValid(tup))
+			elog(ERROR, "cache lookup failed for relation %u", nsitem->p_rte->relid);
+		objtype = ((Form_pg_class) GETSTRUCT(tup))->reloftype;
+		ReleaseSysCache(tup);
+		if (!OidIsValid(objtype))
+			return NULL;
+	}
+	else if (nsitem->p_rte->rtekind != RTE_FUNCTION)
+		return NULL;
+
+	result = transformWholeRowRef(pstate, nsitem, levels_up, fn->location);
+	if (OidIsValid(objtype))
+	{
+		ConvertRowtypeExpr *object = makeNode(ConvertRowtypeExpr);
+
+		object->arg = (Expr *) result;
+		object->resulttype = objtype;
+		object->convertformat = COERCE_EXPLICIT_CAST;
+		object->location = fn->location;
+		return (Node *) object;
+	}
+	return result;
+}
+
 static Node *
 transformFuncCall(ParseState *pstate, FuncCall *fn)
 {
@@ -2238,6 +2341,15 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 		return typedRef;
 	}
 
+	if (compatible_db == ORA_PARSER &&
+		list_length(fn->funcname) == 1 &&
+		strcmp(strVal(linitial(fn->funcname)), "value") == 0)
+	{
+		result = transformObjectValue(pstate, fn);
+		if (result != NULL)
+			return result;
+	}
+
 	/* Transform the list of arguments ... */
 	targs = NIL;
 	foreach(args, fn->args)
@@ -2253,7 +2365,6 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 		list_length(fn->funcname) == 1 &&
 		strcmp(strVal(linitial(fn->funcname)), "deref") == 0)
 	{
-		Oid			objectType;
 		Node	   *ref;
 
 		if (list_length(targs) != 1)
@@ -2261,18 +2372,12 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 					(errcode(ERRCODE_SYNTAX_ERROR),
 					 errmsg("DEREF requires one REF argument")));
 		ref = linitial(targs);
-		objectType = get_typrefbase(exprType(ref));
-		if (!OidIsValid(objectType))
+		if (!OidIsValid(get_typrefbase(exprType(ref))))
 			ereport(ERROR,
 					(errcode(ERRCODE_DATATYPE_MISMATCH),
 					 errmsg("DEREF requires a typed REF value"),
 					 parser_errposition(pstate, fn->location)));
-		return ParseFuncOrColumn(pstate,
-									list_make2(makeString("sys"),
-												makeString("ora_deref_internal")),
-									list_make2(ref, makeNullConst(objectType, -1,
-															 InvalidOid)),
-									last_srf, fn, false, fn->location);
+		return OraDereferenceObject(pstate, ref, fn->location);
 	}
 
 	/*

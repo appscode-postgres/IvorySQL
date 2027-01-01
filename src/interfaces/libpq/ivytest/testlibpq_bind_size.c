@@ -18,6 +18,7 @@
 #include "libpq-ivy.h"
 
 #define INOUT		0x60000000
+#define BOOL_TYPE	16
 #define INT4_TYPE	23
 #define INT8_TYPE	20
 #define NUMERIC_TYPE 1700
@@ -111,7 +112,7 @@ run(Ivyconn *conn, const char *expr, int type, int size, long long input,
 	void	   *var = area + START;
 
 	/* a larger area has the integer at its start */
-	int			int_size = type == INT4_TYPE && size > 8 ? 4 : size;
+	int			int_size = (type == INT4_TYPE || type == BOOL_TYPE) && size > 8 ? 4 : size;
 
 	snprintf(query, sizeof(query), "begin :x := %s; end;", expr);
 	memset(area, FILLER, sizeof(area));
@@ -269,6 +270,18 @@ main(void)
 			continue;
 		run(conn, ":x - 1", INT4_TYPE, sizes[i], -100, 1);
 		run(conn, ":x - 1", INT8_TYPE, sizes[i], -100, 0);
+	}
+
+	printf("-- true is 1 and false is 0\n");
+	for (int i = 0; i < 6; i++)
+	{
+		if (sizes[i] == 3)
+			continue;
+		run(conn, "true", BOOL_TYPE, sizes[i], 0, 1);
+		run(conn, "false", BOOL_TYPE, sizes[i], 1, 0);
+		run(conn, "not :x", BOOL_TYPE, sizes[i], 0, 1);
+		run(conn, "not :x", BOOL_TYPE, sizes[i], 1, 1);
+		run(conn, "null", BOOL_TYPE, sizes[i], 1, 1);
 	}
 
 	printf("-- OUT parameters of a statement\n");

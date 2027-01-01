@@ -1453,6 +1453,11 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 			cur_token_length = 4;
 			break;
 		case REF_P:
+			/* here it is a name:  f(ref type), SELECT t.ref alias, FROM ref alias */
+			if (yyextra->prev_token == '(' || yyextra->prev_token == ',' ||
+				yyextra->prev_token == '.' || yyextra->prev_token == SELECT ||
+				yyextra->prev_token == FROM)
+				return cur_token;
 			cur_token_length = 3;
 			break;
 		case MEMBER:
@@ -1642,7 +1647,7 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 			break;
 
 		case REF_P:
-			/* A REF declaration starts with a (possibly quoted) type name. */
+			/* The type REF name, where the name of a type can be quoted */
 			if (next_token == IDENT)
 				cur_token = REF_LA;
 			break;

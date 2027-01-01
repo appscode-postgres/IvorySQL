@@ -79,6 +79,7 @@ ivorysql_ora--1.1--1.2.sql: src/datatype/datatype--1.1--1.2.sql \
 	src/builtin_packages/utl_raw/utl_raw--1.1--1.2.sql \
 	src/builtin_packages/dbms_db_version/dbms_db_version--1.1--1.2.sql \
 	src/builtin_packages/dbms_assert/dbms_assert--1.1--1.2.sql \
+	src/builtin_packages/utl_ref/utl_ref--1.1--1.2.sql \
 	src/sysview/view_security--1.1--1.2.sql \
 	src/builtin_packages/package_privileges--1.1--1.2.sql
 
@@ -167,10 +168,12 @@ ORA_REGRESS = \
 	dbms_scheduler \
 	dbms_lob \
 	dbms_assert \
+	utl_ref \
 	ora_lob_types \
 	ora_xml_methods \
 	dbms_lob_table \
 	dbms_lob_reference \
+	dbms_lob_objects \
 	alter_session \
 	client_login \
 	ora_context \

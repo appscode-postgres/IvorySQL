@@ -3547,8 +3547,12 @@ assign_value_internel(PGresult *res, char *column,
 						 bindvar, bindvar_size);
 			break;
 		case IVY_VALUE_INTEGER:
-			assign_integer(atoi(attrvalue->value), sizeof(int32), indp,
-						   bindvar, bindvar_size);
+			if (dtype == 16)	/* BOOL is t or f */
+				assign_integer(attrvalue->value[0] == 't', sizeof(int32), indp,
+							   bindvar, bindvar_size);
+			else
+				assign_integer(atoi(attrvalue->value), sizeof(int32), indp,
+							   bindvar, bindvar_size);
 			break;
 		case IVY_VALUE_BIGINTEGER:
 			assign_integer(strtoi64(attrvalue->value, NULL, 10), sizeof(int64),

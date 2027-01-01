@@ -301,6 +301,9 @@ static List *setOraConstraintState(AlterTableCmd *cmd, int state, int location,
 								   ora_core_yyscan_t yyscanner);
 static void setModifyColumn(List *cmds, char *colname);
 static List *makeOraDropColumns(List *columns, bool cascade_constraints);
+static Node *makeScopeConstraint(char *colname, List *table, int location,
+								 ora_core_yyscan_t yyscanner);
+static void completeScopeConstraint(Constraint *con, const char *colname);
 static void SplitColQualList(List *qualList, const char *colname,
 							 List **constraintList, CollateClause **collClause,
 							 ora_core_yyscan_t yyscanner);
@@ -922,7 +925,7 @@ static char *expression_name(Node *expr, int start, int end, ora_core_yyscan_t y
 	CURRENT_CATALOG CURRENT_DATE CURRENT_ROLE CURRENT_SCHEMA
 	CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER CURSOR CYCLE
 
-	DATA_P DATABASE DATE_P DAY_P DEALLOCATE DEC DECIMAL_P DECLARE DECODE DEFAULT DEFAULTS
+	DANGLING DATA_P DATABASE DATE_P DAY_P DEALLOCATE DEC DECIMAL_P DECLARE DECODE DEFAULT DEFAULTS
 	DEFERRABLE DEFERRED DEFINER DELETE_P DELIMITER DELIMITERS DEPENDS DEPTH DESC
 	DETACH DICTIONARY DISABLE_P DISCARD DISTINCT DO DOCUMENT_P DOMAIN_P
 	DOUBLE_P DROP
@@ -977,7 +980,7 @@ static char *expression_name(Node *expr, int start, int end, ora_core_yyscan_t y
 	RESET RESPECT_P RESTART RESTRICT RESULT_P RETURN RETURNING RETURNS REVOKE RIGHT ROLE ROLLBACK ROLLUP
 	ROUTINE ROUTINES ROW ROWID ROWNUM ROWS  ROWTYPE RULE
 
-	SAVEPOINT SCALAR SCALE SCHEMA SCHEMAS SCROLL SEARCH SECOND_P SECURITY SELECT SELF_P
+	SAVEPOINT SCALAR SCALE SCHEMA SCHEMAS SCOPE SCROLL SEARCH SECOND_P SECURITY SELECT SELF_P
 	SEQUENCE SEQUENCES
 	SERIALIZABLE SERVER SESSION SESSION_USER SET SETS SETOF SHARD SHARE SHOW
 	SIBLINGS SIMILAR SIMPLE SKIP SMALLINT SNAPSHOT SOME SOURCE SPECIFICATION SPLIT SQL_P STABLE STANDALONE_P
@@ -5657,27 +5660,6 @@ columnDef:	ColId Typename opt_column_storage opt_column_compression create_gener
 					n->location = @1;
 					$$ = (Node *) n;
 				}
-			| ColId REF_LA RefTypeName opt_column_storage opt_column_compression create_generic_options ColQualList column_invisible
-				{
-					ColumnDef *n = makeNode(ColumnDef);
-					TypeName *t = makeNode(TypeName);
-
-					t->refTypeName = makeTypeNameFromNameList($3);
-					t->typemod = -1;
-					t->location = @2;
-					n->colname = $1;
-					n->typeName = t;
-					n->storage_name = $4;
-					n->compression = $5;
-					n->is_local = true;
-					n->collOid = InvalidOid;
-					n->fdwoptions = $6;
-					SplitColQualList($7, n->colname, &n->constraints, &n->collClause,
-									 yyscanner);
-					n->is_invisible = $8;
-					n->location = @1;
-					$$ = (Node *) n;
-				}
 		;
 
 columnOptions:	ColId ColQualList column_invisible
@@ -5832,6 +5814,11 @@ ColConstraintElem:
 					n->indexname = $4->defnamespace;
 					n->indexspace = $4->defname;
 					$$ = (Node *) n;
+				}
+			| SCOPE IS any_name
+				{
+					/* SplitColQualList() knows the column */
+					$$ = makeScopeConstraint(NULL, $3, @1, yyscanner);
 				}
 			| PRIMARY KEY opt_definition opt_cons_index
 				{
@@ -6064,7 +6051,11 @@ TableConstraint:
 		;
 
 ConstraintElem:
-			CHECK '(' a_expr ')' ConstraintAttributeSpec
+			SCOPE FOR '(' ColId ')' IS any_name
+				{
+					$$ = makeScopeConstraint($4, $7, @1, yyscanner);
+				}
+			| CHECK '(' a_expr ')' ConstraintAttributeSpec
 				{
 					Constraint *n = makeNode(Constraint);
 
@@ -17153,6 +17144,17 @@ set_clause:
 					$1->val = (Node *) $3;
 					$$ = list_make1($1);
 				}
+			| VALUE_P '(' ColId ')' '=' a_expr
+				{
+					/* the row of an object table, see expandObjectTarget() */
+					ResTarget  *res = makeNode(ResTarget);
+
+					res->name = pstrdup("value");
+					res->indirection = list_make1(makeColumnRef($3, NIL, @3, yyscanner));
+					res->val = (Node *) $6;
+					res->location = @1;
+					$$ = list_make1(res);
+				}
 			| '(' set_target_list ')' '=' a_expr
 				{
 					int			ncolumns = list_length($2);
@@ -19144,21 +19146,6 @@ ObjectTypeElement:
 					n->location = @1;
 					$$ = (Node *) n;
 				}
-			| ColId REF_LA RefTypeName
-				{
-					ColumnDef *n = makeNode(ColumnDef);
-					TypeName *t = makeNode(TypeName);
-
-					n->colname = $1;
-					t->refTypeName = makeTypeNameFromNameList($3);
-					t->typemod = -1;
-					t->location = @2;
-					n->typeName = t;
-					n->is_local = true;
-					n->collOid = InvalidOid;
-					n->location = @1;
-					$$ = (Node *) n;
-				}
 			| ObjectTypeMethod				{ $$ = $1; }
 		;
 
@@ -19651,6 +19638,14 @@ SimpleTypename:
 			| OracleCharacter						{ $$ = $1; }
 			| Datetime								{ $$ = $1; }
 			| LongTypename 							{ $$ = $1; }
+			| REF_LA RefTypeName
+				{
+					$$ = makeNode(TypeName);
+					$$->refTypeName = makeTypeNameFromNameList($2);
+					$$->refTypeName->location = @2;
+					$$->typemod = -1;
+					$$->location = @1;
+				}
 //			| ConstDatetime							{ $$ = $1; }
 			| ConstInterval opt_interval_type
 				{
@@ -21485,6 +21480,19 @@ a_expr:		c_expr									{ $$ = $1; }
 					/* parse analysis will fill in the rest */
 					n->location = @1;
 					$$ = (Node *) n;
+				}
+			| a_expr IS DANGLING					%prec IS
+				{
+					$$ = (Node *) makeFuncCall(OracleSystemFuncName("ora_ref_is_dangling"),
+											   list_make1($1),
+											   COERCE_EXPLICIT_CALL, @2);
+				}
+			| a_expr IS NOT DANGLING				%prec IS
+				{
+					$$ = makeNotExpr((Node *) makeFuncCall(OracleSystemFuncName("ora_ref_is_dangling"),
+														   list_make1($1),
+														   COERCE_EXPLICIT_CALL, @2),
+									 @2);
 				}
 			| a_expr IS NAN_P
 				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "=", $1, makeStringConst("Nan", @3), @2); }
@@ -24678,6 +24686,7 @@ unreserved_keyword:
 			| CURRENT_P
 			| CURSOR
 			| CYCLE
+			| DANGLING
 			| DATA_P
 			| DATABASE
 			| DAY_P
@@ -24929,6 +24938,7 @@ unreserved_keyword:
 			| SCALE
 			| SCHEMA
 			| SCHEMAS
+			| SCOPE
 			| SCROLL
 			| SEARCH
 			| SECOND_P
@@ -25370,6 +25380,7 @@ bare_label_keyword:
 			| CURRENT_USER
 			| CURSOR
 			| CYCLE
+			| DANGLING
 			| DATA_P
 			| DATABASE
 			| DATE_P
@@ -25688,6 +25699,7 @@ bare_label_keyword:
 			| SCALE
 			| SCHEMA
 			| SCHEMAS
+			| SCOPE
 			| SCROLL
 			| SEARCH
 			| SECURITY
@@ -27304,6 +27316,47 @@ makeRangeVarFromQualifiedName(char *name, List *namelist, int location,
 	return r;
 }
 
+/*
+ * SCOPE FOR (column) IS table, or as a constraint of a column without its name:
+ * the references have to be to objects in this table.
+ */
+static Node *
+makeScopeConstraint(char *colname, List *table, int location,
+					ora_core_yyscan_t yyscanner)
+{
+	Constraint *n = makeNode(Constraint);
+	ColumnRef  *column = makeNode(ColumnRef);
+	Node	   *regclass;
+
+	column->location = location;
+	if (colname != NULL)
+		column->fields = list_make1(makeString(colname));
+	regclass = makeStringConstCast(NameListToQuotedString(table), location,
+								   SystemTypeName("regclass"));
+	n->contype = CONSTR_CHECK;
+	n->location = location;
+	n->raw_expr = (Node *) makeFuncCall(OracleSystemFuncName("ora_ref_in_scope"),
+										list_make2(column, regclass),
+										COERCE_EXPLICIT_CALL, location);
+	n->is_enforced = true;
+	n->initially_valid = true;
+	return (Node *) n;
+}
+
+/* Add the name of the column, if this constraint is SCOPE IS */
+static void
+completeScopeConstraint(Constraint *con, const char *colname)
+{
+	ColumnRef  *column;
+
+	if (con->raw_expr == NULL || !IsA(con->raw_expr, FuncCall) ||
+		((FuncCall *) con->raw_expr)->args == NIL)
+		return;
+	column = linitial(((FuncCall *) con->raw_expr)->args);
+	if (IsA(column, ColumnRef) && column->fields == NIL)
+		column->fields = list_make1(makeString(pstrdup(colname)));
+}
+
 /* Separate Constraint nodes from COLLATE clauses in a ColQualList */
 static void
 SplitColQualList(List *qualList, const char *colname,
@@ -27325,8 +27378,10 @@ SplitColQualList(List *qualList, const char *colname,
 			/* keep it in list */
 			switch (((Constraint *) n)->contype)
 			{
-				case CONSTR_NOTNULL:
 				case CONSTR_CHECK:
+					completeScopeConstraint((Constraint *) n, colname);
+					pg_fallthrough;
+				case CONSTR_NOTNULL:
 				case CONSTR_PRIMARY:
 				case CONSTR_UNIQUE:
 				case CONSTR_FOREIGN:

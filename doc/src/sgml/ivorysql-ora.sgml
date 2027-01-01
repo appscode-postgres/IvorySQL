@@ -1855,7 +1855,8 @@ DBMS_LOB.WRITEAPPEND(v, 5, 'Hello');
     of the table, too, but the server doesn't know which one.  Writing to it is
     an error, as the change would be lost.  <function>MAX</function>,
     <function>MIN</function> and <function>NULLIF</function> of a LOB return a
-    string, so a variable that gets it has a new LOB.
+    string, so a variable that gets it has a new LOB.  If the argument of any of
+    these functions is a new LOB, the result is one, too.
    </para>
 
    <para>
@@ -1880,7 +1881,9 @@ DBMS_LOB.WRITEAPPEND(v, 5, 'Hello');
     a query calls, if the function returns a LOB of a table, to a LOB column
     that a query passes to a function, and to a <literal>CASE</literal> in a
     query whose conditions contain a subquery or a function that isn't
-    <literal>DETERMINISTIC</literal>.  It is also one if the LOB is in a record that is
+    <literal>DETERMINISTIC</literal>.  It is also one if the LOB is in an object or a
+    collection that a query returns.  Change the variable, and store the object
+    with <command>UPDATE</command>.  The same applies to a LOB in a record that is
     a field of another record, in a collection that was an argument or the
     result of a routine, a field of a record or an operand of
     <literal>MULTISET</literal>, or if a constructor got it from an element of a
@@ -2182,6 +2185,92 @@ ALTER TABLE docs ADD tsv tsvector
     </listitem>
    </itemizedlist>
   </sect3>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-object-values">
+  <title>Objects in Queries</title>
+
+  <para>
+   <literal>VALUE(<replaceable>alias</replaceable>)</literal> is the object of a
+   row of an object table, or an element of a collection in
+   <literal>TABLE(...)</literal>.  An attribute of an object in a column needs the
+   alias of the table:
+<programlisting>
+CREATE TABLE persons OF person;
+INSERT INTO persons VALUES (person(1, 'Ann', address('Rome', '00184')));
+SELECT VALUE(p) FROM persons p;
+SELECT o.buyer.home.city FROM orders o;
+UPDATE orders o SET o.buyer.home.city = 'Bonn' WHERE o.buyer.name = 'Ann';
+</programlisting>
+   <command>INSERT</command> into an object table takes an object for all
+   columns, if it has no list of columns.  In a list with several rows, this is
+   possible for constructors, variables and constants.  <literal>UPDATE persons p
+   SET VALUE(p) = <replaceable>object</replaceable></literal> replaces all
+   columns of a row.  A null object can't be a row of an object table.
+  </para>
+
+  <para>
+   <literal>IS NULL</literal> and <literal>IS NOT NULL</literal> test the object
+   itself.  An object isn't null if only its attributes are null.
+  </para>
+
+  <para>
+   A <type>REF</type> column stands for its object, if an attribute or a method
+   follows:  <literal>o.buyer.parent.name</literal> is the same as
+   <literal>DEREF(DEREF(o.buyer).parent).name</literal>.  The result is null if
+   a reference is null or its object was deleted.  The user of the query needs
+   the privilege to select from the table of the object.  In a view, this is the
+   owner of the view, unless it has the option
+   <literal>security_invoker</literal>, and in a routine with
+   <literal>AUTHID DEFINER</literal> its owner.
+  </para>
+
+  <para>
+   In PL/iSQL, variables, parameters, results and elements of records and
+   collections can have a <type>REF</type> type, too.  An expression in a query
+   gets the object, for instance <literal>SELECT DEREF(r) INTO p FROM
+   dual</literal>.
+  </para>
+
+  <para>
+   <literal><replaceable>reference</replaceable> IS [ NOT ] DANGLING</literal>
+   tests whether the object of a reference is missing, because it was deleted or
+   because the user must not read the table.  The result is null for a null
+   reference.
+  </para>
+
+  <para>
+   <literal>SCOPE IS <replaceable>table</replaceable></literal> after a column of
+   a <type>REF</type> type, or <literal>SCOPE FOR (<replaceable>column</replaceable>)
+   IS <replaceable>table</replaceable></literal> in the list of columns, allows
+   only references to the objects of this table.  It is a check constraint.
+  </para>
+
+  <para>
+   The package <literal>UTL_REF</literal> reads and changes an object, if a
+   PL/iSQL routine has the reference to it but doesn't know the table:
+   <literal>SELECT_OBJECT(reference, object)</literal> gets the object into a
+   variable, <literal>LOCK_OBJECT(reference [, object])</literal> locks its row
+   as well, <literal>UPDATE_OBJECT(reference, object)</literal> replaces it, and
+   <literal>DELETE_OBJECT(reference)</literal> deletes it.  They need the same
+   privileges of the caller as queries do.  If the reference is null,
+   the first two raise <literal>NO_DATA_FOUND</literal>, and the others do
+   nothing.  If it is dangling, all of them raise an error.
+  </para>
+
+  <para>
+   In PL/iSQL, a query with one column of an object type stores the object in the
+   variable as a whole.  This holds for <literal>SELECT INTO</literal>,
+   <literal>FETCH</literal>, <literal>RETURNING</literal>, <command>EXECUTE
+   IMMEDIATE</command> and <literal>BULK COLLECT</literal>.  In a list with
+   several variables, any of them can be an object:
+<programlisting>
+SELECT VALUE(p) INTO v FROM persons p WHERE p.id = 1;
+SELECT o.id, o.buyer INTO i, v FROM orders o WHERE o.id = 1;
+</programlisting>
+   In addition to <productname>Oracle</productname>, a query with one column for
+   each attribute can be stored in an object, too.
+  </para>
  </sect2>
 
  <sect2 id="ivorysql-ora-methods">

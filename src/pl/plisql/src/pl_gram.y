@@ -156,6 +156,7 @@ static	char			*NameOfDatum(PLwdatum *wdatum);
 static void check_packagedatum_assignable(PLiSQL_pkg_datum *datum,
                                            int location, yyscan_t yyscanner);
 static	void			 check_assignable(PLiSQL_datum *datum, int location, yyscan_t yyscanner);
+static	bool			 is_object_datum(PLiSQL_datum *datum);
 static	void			 read_into_target(PLiSQL_variable **target, bool *strict,
 										  YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
 static	char			 read_using_mode(int *varno, PLiSQL_expr **expr, YYSTYPE *yylvalp, YYLTYPE *yyllocp,
@@ -7233,6 +7234,17 @@ check_packagedatum_assignable(PLiSQL_pkg_datum *pkg_datum, int location, yyscan_
 	}
 }
 
+/* Is this a variable of an object type? */
+static bool
+is_object_datum(PLiSQL_datum *datum)
+{
+	if (datum->dtype == PLISQL_DTYPE_PACKAGE_DATUM)
+		datum = ((PLiSQL_pkg_datum *) datum)->pkgvar;
+	return datum->dtype == PLISQL_DTYPE_REC &&
+		((PLiSQL_rec *) datum)->rectypeid != RECORDOID &&
+		get_typisobject(getBaseType(((PLiSQL_rec *) datum)->rectypeid));
+}
+
 /*
  * Read the argument of an INTO clause.  On entry, we have just read the
  * INTO keyword.
@@ -7258,23 +7270,31 @@ read_into_target(PLiSQL_variable **target, bool *strict, YYSTYPE *yylvalp, YYLTY
 	 * Currently, a row or record variable can be the single INTO target,
 	 * but not a member of a multi-target list.  So we throw error if there
 	 * is a comma after it, because that probably means the user tried to
- * write a multi-target list.  If this ever gets generalized, refactoring
- * read_into_scalar_list to handle all cases would likely be required.
+	 * write a multi-target list.  An object is a value like others, so it can
+	 * be in a list.
 	 */
 	switch (tok)
 	{
 		case T_DATUM:
 			if (is_row_record_datum(yylvalp->wdatum.datum)) 
 			{
-				check_assignable(yylvalp->wdatum.datum, *yyllocp, yyscanner);
-				*target = (PLiSQL_variable *) yylvalp->wdatum.datum;
+				PLiSQL_datum *datum = yylvalp->wdatum.datum;
+				char	   *name = NameOfDatum(&(yylvalp->wdatum));
+				int			location = *yyllocp;
 
-				if ((tok = yylex(yylvalp, yyllocp, yyscanner)) == ',')
+				check_assignable(datum, location, yyscanner);
+				*target = (PLiSQL_variable *) datum;
+
+				tok = yylex(yylvalp, yyllocp, yyscanner);
+				if (tok == ',' && !is_object_datum(datum))
 					ereport(ERROR,
 							(errcode(ERRCODE_SYNTAX_ERROR),
 							 errmsg("record variable cannot be part of multiple-item INTO list"),
 							 parser_errposition(*yyllocp)));
 				plisql_push_back_token(tok, yylvalp, yyllocp, yyscanner);
+				if (tok == ',')
+					*target = (PLiSQL_variable *)
+						read_into_scalar_list(name, datum, location, yylvalp, yyllocp, yyscanner);
 			}
 			else
 			{
@@ -7423,7 +7443,8 @@ read_into_scalar_list(char *initial_name,
 		{
 			case T_DATUM:
 				check_assignable(yylvalp->wdatum.datum, *yyllocp, yyscanner);
-				if (is_row_record_datum(yylvalp->wdatum.datum)) 
+				if (is_row_record_datum(yylvalp->wdatum.datum) &&
+					!is_object_datum(yylvalp->wdatum.datum))
 					ereport(ERROR,
 							(errcode(ERRCODE_SYNTAX_ERROR),
 							 errmsg("\"%s\" is not a scalar variable",
@@ -7609,7 +7630,11 @@ parse_datatype(const char *string, int location, yyscan_t yyscanner)
 	oldCxt = MemoryContextSwitchTo(plisql_compile_tmp_cxt);
 	typeName = typeStringToTypeNameMode(string, RAW_PARSE_TYPE_NAME, NULL);
 
-	if (list_length(typeName->names) < 2 &&
+	if (typeName->refTypeName != NULL)
+	{
+		/* a reference to an object, whose type is never one of a package */
+	}
+	else if (list_length(typeName->names) < 2 &&
 		!is_compile_standard_package())
 	{
 		/* may be a standard.type */

@@ -223,16 +223,15 @@ plisql_take_lob_columns(SPITupleTable *tuptab)
 	{
 		HeapTuple	tuple = tuptab->vals[row];
 		PLiSQL_lobs *lobs = NULL;
-		int			pos = natts;
 
 		if (row % 1024 == 0)
 			CHECK_FOR_INTERRUPTS();
 
 		heap_deform_tuple(tuple, tuptab->tupdesc, values, nulls);
-		for (int i = 0; i < natts; i++)
+		for (int pos = natts; pos < natts + nlobs; pos++)
 		{
-			if (!OraTypeIsLob(TupleDescAttr(tupdesc, i)->atttypid, NULL))
-				continue;
+			int			i = OraLobReferencedColumn(tuptab->tupdesc, pos) - 1;
+
 			if (!nulls[i] && !nulls[pos])
 			{
 				if (lobs == NULL)
@@ -241,7 +240,6 @@ plisql_take_lob_columns(SPITupleTable *tuptab)
 				OraLobInitVar(&lobs->refs[lobs->nrefs++].lob,
 							  (OraLobRef *) DatumGetPointer(values[pos]));
 			}
-			pos++;
 		}
 		result[row] = lobs;
 		tuptab->vals[row] = heap_form_tuple(tupdesc, values, nulls);
@@ -268,7 +266,7 @@ plisql_unknown_lob_columns(SPITupleTable *tuptab, List *targetlist)
 	foreach_node(TargetEntry, tle, targetlist)
 	{
 		if (tle->resjunk || !OidIsValid(tle->resorigtbl) ||
-			!OraTypeIsLob(exprType((Node *) tle->expr), NULL))
+			!OraTypeHasLob(exprType((Node *) tle->expr)))
 			continue;
 		if (lobs == NULL)
 			lobs = palloc0(SizeOfLobs(list_length(targetlist)));

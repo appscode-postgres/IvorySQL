@@ -117,6 +117,7 @@ extern PGDLLIMPORT int ora_lob_write_buffers;
 
 extern void OraLobAddReferences(struct Query *query, int how);
 extern int	OraLobCountReferences(TupleDesc tupdesc);
+extern int	OraLobReferencedColumn(TupleDesc tupdesc, int pos);
 extern DestReceiver *OraLobInitFilter(OraLobFilter *filter, DestReceiver *dest, int nhidden);
 
 extern void OraLobFlushAll(void);
@@ -165,5 +166,6 @@ extern char *OraLobBufferReplace(OraLobBuffer *buffer, int64 start, int64 old_le
 								 int64 new_len);
 
 extern bool OraTypeIsLob(Oid typid, bool *is_clob);
+extern bool OraTypeHasLob(Oid typid);
 
 #endif							/* ORA_LOB_H */
