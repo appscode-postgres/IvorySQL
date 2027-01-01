@@ -289,3 +289,24 @@ DROP PACKAGE bs_bad;
 DROP PACKAGE bs_plain;
 DROP PACKAGE bs_pk;
 DROP TABLE bs_emp;
+RESET client_min_messages;
+
+--
+-- OUT bind variables of a block with an object type or a collection type
+--
+CREATE TYPE bso_ob AS OBJECT (a NUMBER, b VARCHAR2(10));
+/
+CREATE TYPE bso_nt AS TABLE OF NUMBER;
+/
+DECLARE x bso_ob; l bso_nt; n NUMBER := 1;
+BEGIN
+  EXECUTE IMMEDIATE 'BEGIN :a := bso_ob(:b, ''y''); :b := 5; END;' USING OUT x, IN OUT n;
+  RAISE NOTICE '% % %', x.a, x.b, n;
+  EXECUTE IMMEDIATE 'BEGIN :a := NULL; END;' USING IN OUT x;
+  RAISE NOTICE '%', x;
+  EXECUTE IMMEDIATE 'BEGIN :a := bso_nt(1, 2); END;' USING OUT l;
+  RAISE NOTICE '%', l;
+END;
+/
+DROP TYPE bso_ob;
+DROP TYPE bso_nt;

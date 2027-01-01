@@ -307,6 +307,18 @@ IvyCreatePreparedStatement(const char *stmtName,
 }
 
 /*
+ * Get the result format to ask for.
+ *
+ * assign_value_internel() converts the values of the OUT parameters of an
+ * anonymous block from text, so they have to come in that format.
+ */
+static int
+out_result_format(const IvyPreparedStatement *stmtHandle, int resultFormat)
+{
+	return stmtHandle->stmttype == IVY_STMT_DOHANDLED ? 0 : resultFormat;
+}
+
+/*
  *
  * like PQexecPreparedStatement
  * but combind PQprepare and PQexecPrepared
@@ -506,7 +518,8 @@ IvyexecPreparedStatement(Ivyconn *tconn,
 
 	/* send query */
 	if (!PQsendQueryPrepared(conn, stmtHandle->stmtName, nParams, paramValues,
-							paramLengths, paramFormats, resultFormat))
+							paramLengths, paramFormats,
+							out_result_format(stmtHandle, resultFormat)))
 	{
 		PGSemaphoreUnlock(&tconn->self_lock);
 		PGSemaphoreUnlock(&stmtHandle->lock);
@@ -797,7 +810,8 @@ IvyexecPreparedStatement2(Ivyconn *tconn,
 
 	/* send query */
 	if (!PQsendQueryPrepared(conn, stmtHandle->stmtName, nParams, paramValues,
-							paramLengths, paramFormats, resultFormat))
+							paramLengths, paramFormats,
+							out_result_format(stmtHandle, resultFormat)))
 	{
 		PGSemaphoreUnlock(&tconn->self_lock);
 		PGSemaphoreUnlock(&stmtHandle->lock);

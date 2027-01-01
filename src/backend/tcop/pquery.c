@@ -18,6 +18,7 @@
 #include <limits.h>
 
 #include "access/xact.h"
+#include "catalog/pg_proc.h"
 #include "commands/prepare.h"
 #include "executor/executor.h"
 #include "executor/tstoreReceiver.h"
@@ -623,6 +624,35 @@ PortalStart(Portal portal, ParamListInfo params,
 }
 
 /*
+ * Count the values that an anonymous block returns to the client: one for each
+ * OUT and IN OUT parameter, see plisql_anonymous_return_out_parameter().
+ */
+static int
+count_block_out_params(Portal portal)
+{
+	ParamListInfo params = portal->portalParams;
+	PlannedStmt *pstmt;
+	int			count = 0;
+
+	if (params == NULL || !params->haveout || list_length(portal->stmts) != 1)
+		return 0;
+
+	pstmt = (PlannedStmt *) linitial(portal->stmts);
+	if (!IsA(pstmt, PlannedStmt) || pstmt->utilityStmt == NULL ||
+		!IsA(pstmt->utilityStmt, DoStmt))
+		return 0;
+
+	for (int i = 0; i < params->numParams; i++)
+	{
+		if (params->params[i].pmode == PROARGMODE_OUT ||
+			params->params[i].pmode == PROARGMODE_INOUT)
+			count++;
+	}
+
+	return count;
+}
+
+/*
  * PortalSetResultFormat
  *		Select the format codes for a portal's output.
  *
@@ -638,10 +668,19 @@ PortalSetResultFormat(Portal portal, int nFormats, int16 *formats)
 	int			natts;
 	int			i;
 
-	/* Do nothing if portal won't return tuples */
-	if (portal->tupDesc == NULL)
+	/*
+	 * Do nothing if portal won't return tuples.  An anonymous block with OUT
+	 * parameters returns one, although it has no tupDesc: the client gets the
+	 * row description when the block is executed.  Setting a tupDesc would
+	 * send another one in reply to Describe, which clients such as libpq take
+	 * as the start of a separate result.
+	 */
+	if (portal->tupDesc != NULL)
+		natts = portal->tupDesc->natts;
+	else
+		natts = count_block_out_params(portal);
+	if (portal->tupDesc == NULL && natts == 0)
 		return;
-	natts = portal->tupDesc->natts;
 	portal->formats = (int16 *)
 		MemoryContextAlloc(portal->portalContext,
 						   natts * sizeof(int16));
