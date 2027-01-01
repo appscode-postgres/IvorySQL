@@ -140,6 +140,7 @@ oracle_raw_parser(const char *str, RawParseMode mode)
 	yyextra.lookahead_end = NULL;
 	yyextra.insert_target_state = ORA_INSERT_TARGET_NONE;
 	yyextra.prev_token = 0;
+	yyextra.prev_password = false;
 	yyextra.has_connect_by = -1;
 
 	set_oracle_plsql_body(yyscanner, OraBody_UNKOWN);
@@ -525,9 +526,23 @@ partition_follows_alter_action(int prev_token, int next_token)
 int
 ora_base_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 {
+	ora_base_yy_extra_type *yyextra = pg_yyget_extra(yyscanner);
+	bool		prev_password = yyextra->prev_password;
 	int			token = ora_filtered_yylex(lvalp, llocp, yyscanner);
 
-	pg_yyget_extra(yyscanner)->prev_token = token;
+	/*
+	 * The password in IDENTIFIED BY password [REPLACE password] must not be
+	 * treated as an identifier, which would change its case, and truncate it
+	 * with a message that shows it.  The unit in QUOTA 10M is part of the
+	 * number.
+	 */
+	if ((token == BY && yyextra->prev_token == IDENTIFIED) ||
+		(token == REPLACE && prev_password))
+		yyextra->core_yy_extra.special_token = ORA_TOKEN_PASSWORD;
+	else if (token == QUOTA)
+		yyextra->core_yy_extra.special_token = ORA_TOKEN_SIZE;
+
+	yyextra->prev_token = token;
 	return token;
 }
 
@@ -539,6 +554,7 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 	int			next_token;
 	int			cur_token_length;
 	YYLTYPE		cur_yylloc;
+	OraSpecialToken special_token;
 
 	TokenAuxData aux1;
 
@@ -551,6 +567,23 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 	{
 		*(yyextra->lookahead_end) = yyextra->lookahead_hold_char;
 		yyextra->lookahead_end = NULL;
+	}
+
+	/* The token after IDENTIFIED BY, or QUOTA, see ora_base_yylex() */
+	special_token = yyextra->core_yy_extra.special_token;
+	yyextra->core_yy_extra.special_token = ORA_TOKEN_NORMAL;
+	yyextra->prev_password = false;
+	if (special_token == ORA_TOKEN_PASSWORD)
+	{
+		if (cur_token == IDENT)
+			yyextra->prev_password = true;
+		else if (cur_token != VALUES)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_PASSWORD),
+					 errmsg("missing or invalid password"),
+					 errhint("Put the password in double quotes, unless it begins with a letter and consists of letters, digits, \"_\", \"$\" and \"#\"."),
+					 ora_scanner_errposition(*llocp, yyscanner)));
+		return cur_token;
 	}
 
 	if (yyextra->body_style == OraBody_MAYBE_ANONYMOUS_BLOCK_BEGIN)

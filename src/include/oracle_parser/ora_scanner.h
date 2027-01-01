@@ -58,6 +58,14 @@ typedef union ora_core_YYSTYPE
  * numbers assigned to them (specifically, IDENT = 258 and so on).
  */
 
+/* What the scanner does with the next token */
+typedef enum OraSpecialToken
+{
+	ORA_TOKEN_NORMAL,
+	ORA_TOKEN_PASSWORD,			/* IDENT is returned as written */
+	ORA_TOKEN_SIZE				/* accept 10M, and return it as IDENT */
+} OraSpecialToken;
+
 /*
  * The YY_EXTRA data that a flex scanner allows us to pass around.
  * Private state needed by the core scanner goes here.  Note that the actual
@@ -114,6 +122,12 @@ typedef struct ora_core_yy_extra_type
 	/* state variables for literal-lexing warnings */
 	bool		warn_on_first_escape;
 	bool		saw_non_ascii;
+
+	/*
+	 * Set by the caller if the next token needs special treatment.  The
+	 * scanner never resets it.
+	 */
+	OraSpecialToken special_token;
 } ora_core_yy_extra_type;
 
 /*
