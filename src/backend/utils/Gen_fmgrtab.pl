@@ -212,6 +212,7 @@ my %bmap;
 $bmap{'t'} = 'true';
 $bmap{'f'} = 'false';
 my @fmgr_builtin_oid_index;
+my @fmgr_builtin_names;
 my $last_builtin_oid = 0;
 my $fmgr_count = 0;
 
@@ -225,6 +226,7 @@ foreach my $s (sort { $a->{oid} <=> $b->{oid} } @fmgr)
 	print $tfh
 	  "  { $s->{oid}, $s->{nargs}, $bmap{$s->{strict}}, $bmap{$s->{retset}}, \"$s->{prosrc}\", $s->{prosrc} }";
 
+	push @fmgr_builtin_names, $s->{prosrc};
 	$fmgr_builtin_oid_index[ $s->{oid} ] = $fmgr_count++;
 	$last_builtin_oid = $s->{oid};
 }
@@ -263,6 +265,16 @@ for (my $i = 0; $i <= $last_builtin_oid; $i++)
 	}
 }
 print $tfh "};\n";
+
+# Create the table of the functions in the order of their names, as strcmp()
+# has it.  Of those with the same name, the first one comes first.
+my @fmgr_builtin_name_index =
+  sort { $fmgr_builtin_names[$a] cmp $fmgr_builtin_names[$b] || $a <=> $b }
+  (0 .. $#fmgr_builtin_names);
+
+print $tfh "\nconst uint16 fmgr_builtin_name_index[] = {\n  ";
+print $tfh join(",\n  ", @fmgr_builtin_name_index);
+print $tfh "\n};\n";
 
 
 # And add the file footers.

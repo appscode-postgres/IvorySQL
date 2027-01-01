@@ -46,4 +46,9 @@ extern PGDLLIMPORT const Oid fmgr_last_builtin_oid; /* highest function OID in
 #define InvalidOidBuiltinMapping PG_UINT16_MAX
 extern PGDLLIMPORT const uint16 fmgr_builtin_oid_index[];
 
+/*
+ * The indexes of all entries of the fmgr_builtins array, sorted by funcName.
+ */
+extern PGDLLIMPORT const uint16 fmgr_builtin_name_index[];
+
 #endif							/* FMGRTAB_H */
