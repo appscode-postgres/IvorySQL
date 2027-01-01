@@ -301,6 +301,9 @@ static List *setOraConstraintState(AlterTableCmd *cmd, int state, int location,
 								   ora_core_yyscan_t yyscanner);
 static void setModifyColumn(List *cmds, char *colname);
 static List *makeOraDropColumns(List *columns, bool cascade_constraints);
+static Node *makeScopeConstraint(char *colname, List *table, int location,
+								 ora_core_yyscan_t yyscanner);
+static void completeScopeConstraint(Constraint *con, const char *colname);
 static void SplitColQualList(List *qualList, const char *colname,
 							 List **constraintList, CollateClause **collClause,
 							 ora_core_yyscan_t yyscanner);
@@ -977,7 +980,7 @@ static char *expression_name(Node *expr, int start, int end, ora_core_yyscan_t y
 	RESET RESPECT_P RESTART RESTRICT RESULT_P RETURN RETURNING RETURNS REVOKE RIGHT ROLE ROLLBACK ROLLUP
 	ROUTINE ROUTINES ROW ROWID ROWNUM ROWS  ROWTYPE RULE
 
-	SAVEPOINT SCALAR SCALE SCHEMA SCHEMAS SCROLL SEARCH SECOND_P SECURITY SELECT SELF_P
+	SAVEPOINT SCALAR SCALE SCHEMA SCHEMAS SCOPE SCROLL SEARCH SECOND_P SECURITY SELECT SELF_P
 	SEQUENCE SEQUENCES
 	SERIALIZABLE SERVER SESSION SESSION_USER SET SETS SETOF SHARD SHARE SHOW
 	SIBLINGS SIMILAR SIMPLE SKIP SMALLINT SNAPSHOT SOME SOURCE SPECIFICATION SPLIT SQL_P STABLE STANDALONE_P
@@ -5812,6 +5815,11 @@ ColConstraintElem:
 					n->indexspace = $4->defname;
 					$$ = (Node *) n;
 				}
+			| SCOPE IS any_name
+				{
+					/* SplitColQualList() knows the column */
+					$$ = makeScopeConstraint(NULL, $3, @1, yyscanner);
+				}
 			| PRIMARY KEY opt_definition opt_cons_index
 				{
 					Constraint *n = makeNode(Constraint);
@@ -6043,7 +6051,11 @@ TableConstraint:
 		;
 
 ConstraintElem:
-			CHECK '(' a_expr ')' ConstraintAttributeSpec
+			SCOPE FOR '(' ColId ')' IS any_name
+				{
+					$$ = makeScopeConstraint($4, $7, @1, yyscanner);
+				}
+			| CHECK '(' a_expr ')' ConstraintAttributeSpec
 				{
 					Constraint *n = makeNode(Constraint);
 
@@ -24915,6 +24927,7 @@ unreserved_keyword:
 			| SCALE
 			| SCHEMA
 			| SCHEMAS
+			| SCOPE
 			| SCROLL
 			| SEARCH
 			| SECOND_P
@@ -25675,6 +25688,7 @@ bare_label_keyword:
 			| SCALE
 			| SCHEMA
 			| SCHEMAS
+			| SCOPE
 			| SCROLL
 			| SEARCH
 			| SECURITY
@@ -27291,6 +27305,47 @@ makeRangeVarFromQualifiedName(char *name, List *namelist, int location,
 	return r;
 }
 
+/*
+ * SCOPE FOR (column) IS table, or as a constraint of a column without its name:
+ * the references have to be to objects in this table.
+ */
+static Node *
+makeScopeConstraint(char *colname, List *table, int location,
+					ora_core_yyscan_t yyscanner)
+{
+	Constraint *n = makeNode(Constraint);
+	ColumnRef  *column = makeNode(ColumnRef);
+	Node	   *regclass;
+
+	column->location = location;
+	if (colname != NULL)
+		column->fields = list_make1(makeString(colname));
+	regclass = makeStringConstCast(NameListToQuotedString(table), location,
+								   SystemTypeName("regclass"));
+	n->contype = CONSTR_CHECK;
+	n->location = location;
+	n->raw_expr = (Node *) makeFuncCall(OracleSystemFuncName("ora_ref_in_scope"),
+										list_make2(column, regclass),
+										COERCE_EXPLICIT_CALL, location);
+	n->is_enforced = true;
+	n->initially_valid = true;
+	return (Node *) n;
+}
+
+/* Add the name of the column, if this constraint is SCOPE IS */
+static void
+completeScopeConstraint(Constraint *con, const char *colname)
+{
+	ColumnRef  *column;
+
+	if (con->raw_expr == NULL || !IsA(con->raw_expr, FuncCall) ||
+		((FuncCall *) con->raw_expr)->args == NIL)
+		return;
+	column = linitial(((FuncCall *) con->raw_expr)->args);
+	if (IsA(column, ColumnRef) && column->fields == NIL)
+		column->fields = list_make1(makeString(pstrdup(colname)));
+}
+
 /* Separate Constraint nodes from COLLATE clauses in a ColQualList */
 static void
 SplitColQualList(List *qualList, const char *colname,
@@ -27312,8 +27367,10 @@ SplitColQualList(List *qualList, const char *colname,
 			/* keep it in list */
 			switch (((Constraint *) n)->contype)
 			{
-				case CONSTR_NOTNULL:
 				case CONSTR_CHECK:
+					completeScopeConstraint((Constraint *) n, colname);
+					pg_fallthrough;
+				case CONSTR_NOTNULL:
 				case CONSTR_PRIMARY:
 				case CONSTR_UNIQUE:
 				case CONSTR_FOREIGN:

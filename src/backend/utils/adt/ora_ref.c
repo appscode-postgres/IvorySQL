@@ -552,6 +552,22 @@ ora_ref_is_dangling(PG_FUNCTION_ARGS)
 }
 
 /*
+ * Does the reference point to this table?  This is the CHECK constraint for
+ * SCOPE.
+ */
+Datum
+ora_ref_in_scope(PG_FUNCTION_ARGS)
+{
+	Oid			tableid;
+	int64		rowno;
+
+	check_ref_argument(fcinfo, "SCOPE");
+	if (!get_ref(fcinfo, &tableid, &rowno))
+		PG_RETURN_NULL();
+	PG_RETURN_BOOL(tableid == PG_GETARG_OID(1));
+}
+
+/*
  * UTL_REF.SELECT_OBJECT, and LOCK_OBJECT with an object if the third argument
  * is true
  */
