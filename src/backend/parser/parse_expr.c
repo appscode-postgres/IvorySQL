@@ -35,6 +35,7 @@
 #include "parser/parse_func.h"
 #include "parser/parse_graphtable.h"
 #include "parser/parse_oper.h"
+#include "parser/parse_ora_raw.h"
 #include "parser/parse_relation.h"
 #include "parser/parse_target.h"
 #include "parser/parse_type.h"
@@ -1589,6 +1590,11 @@ transformAExprNullIf(ParseState *pstate, A_Expr *a)
 	 */
 	NodeSetTag(result, T_NullIfExpr);
 
+	/* the operator takes bytea, but don't forget that it was RAW */
+	if (result->opresulttype == BYTEAOID &&
+		OidIsValid(OraBinaryType(exprType(lexpr))))
+		return OraLabelRaw((Node *) result, OraBinaryType(exprType(lexpr)));
+
 	return (Node *) result;
 }
 
@@ -1920,6 +1926,7 @@ static Node *
 transformFuncCall(ParseState *pstate, FuncCall *fn)
 {
 	Oid			oracle_char_type = InvalidOid;
+	Oid			oracle_raw_type = InvalidOid;
 	Node	   *result;
 	Node	   *last_srf = pstate->p_last_srf;
 	List	   *targs;
@@ -2081,6 +2088,8 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 
 		if (argtype == ORACHARCHAROID || argtype == ORACHARBYTEOID)
 			oracle_char_type = argtype;
+		else if (argtype == BYTEAOID)
+			oracle_raw_type = OraBinaryType(exprType(linitial(targs)));
 	}
 
 	/* ... and hand off to ParseFuncOrColumn */
@@ -2107,6 +2116,16 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 									   COERCION_EXPLICIT,
 									   COERCE_EXPLICIT_CAST,
 									   fn->location);
+
+	/* MAX and MIN of a RAW are RAW */
+	if (OidIsValid(oracle_raw_type) && result &&
+		((IsA(result, Aggref) &&
+		  (((Aggref *) result)->aggfnoid == F_MAX_BYTEA ||
+		   ((Aggref *) result)->aggfnoid == F_MIN_BYTEA)) ||
+		 (IsA(result, WindowFunc) &&
+		  (((WindowFunc *) result)->winfnoid == F_MAX_BYTEA ||
+		   ((WindowFunc *) result)->winfnoid == F_MIN_BYTEA))))
+		result = OraLabelRaw(result, oracle_raw_type);
 
 	return result;
 }
@@ -2502,7 +2521,8 @@ transformdecodeexpr(ParseState *pstate, CaseExpr *c)
 			Expr   *w = (Expr *) lfirst(l);
 			Oid			ntype = exprType((Node *) w);
 
-			if (!can_coerce_type(1, &ntype, &ptype, COERCION_IMPLICIT))
+			if (!can_coerce_type(1, &ntype, &ptype, COERCION_IMPLICIT) &&
+				!OraIsHexConversion(ntype, ptype))
 				ereport(ERROR,
 						(errcode(ERRCODE_CANNOT_COERCE),
 				/* translator: first %s is name of a SQL construct, eg CASE */
@@ -4934,6 +4954,14 @@ transformJsonValueExpr(ParseState *pstate, const char *constructName,
 
 	if (exprType(expr) == UNKNOWNOID)
 		expr = coerce_to_specific_type(pstate, expr, TEXTOID, constructName);
+
+	/* in Oracle mode, a RAW value becomes a string of hexadecimal digits */
+	if (ve->format->format_type == JS_FORMAT_DEFAULT &&
+		(isarg || default_format == JS_FORMAT_DEFAULT) &&
+		OraIsRawType(exprType(expr)))
+		expr = OraCoerceHex(pstate, expr, exprType(expr), TEXTOID, -1,
+							COERCION_IMPLICIT, COERCE_IMPLICIT_CAST,
+							exprLocation(expr));
 
 	rawexpr = expr;
 	exprtype = exprType(expr);

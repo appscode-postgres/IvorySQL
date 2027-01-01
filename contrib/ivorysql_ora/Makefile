@@ -94,6 +94,7 @@ ORA_REGRESS = \
 	ora_nanvl \
 	ora_binary_float_format \
 	ora_raw_long \
+	ora_raw_hex \
 	ora_character_datatype_functions \
 	ora_regexp_like \
 	ora_regexp_instr \

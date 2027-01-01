@@ -38,6 +38,7 @@
 #include "nodes/supportnodes.h"
 #include "optimizer/optimizer.h"
 #include "parser/parse_coerce.h"
+#include "parser/parse_ora_raw.h"
 #include "parser/parse_type.h"
 #include "parser/scansup.h"
 #include "plisql.h"
@@ -11918,14 +11919,25 @@ get_cast_hashentry(PLiSQL_execstate * estate,
 		if (cast_expr == NULL)
 		{
 			CoerceViaIO *iocoerce = makeNode(CoerceViaIO);
+			bool		hex = (srctype == UNKNOWNOID &&
+							   OidIsValid(OraBinaryType(dsttype)));
 
 			iocoerce->arg = (Expr *) placeholder;
-			iocoerce->resulttype = dsttype;
+			iocoerce->resulttype = hex ? TEXTOID : dsttype;
 			iocoerce->resultcollid = InvalidOid;
 			iocoerce->coerceformat = COERCE_IMPLICIT_CAST;
 			iocoerce->location = -1;
 			cast_expr = (Node *) iocoerce;
-			if (dsttypmod != -1)
+
+			/* a string has the hexadecimal digits of a RAW or BLOB */
+			if (hex)
+				cast_expr = coerce_to_target_type(NULL,
+												  cast_expr, TEXTOID,
+												  dsttype, dsttypmod,
+												  COERCION_ASSIGNMENT,
+												  COERCE_IMPLICIT_CAST,
+												  -1);
+			else if (dsttypmod != -1)
 				cast_expr = coerce_to_target_type(NULL,
 												  cast_expr, dsttype,
 												  dsttype, dsttypmod,

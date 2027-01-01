@@ -75,7 +75,20 @@ ora_sql(q{
 	INSERT INTO stored VALUES ('ab');
 	CREATE MATERIALIZED VIEW mv AS SELECT c || 'x' AS x FROM stored;
 	CREATE TABLE part (c char(5)) PARTITION BY LIST ((c || 'x'));
+
+	CREATE TABLE raws (r raw(4));
+	INSERT INTO raws VALUES ('ab');
+	CREATE INDEX raws_upper ON raws (upper(r));
+	CREATE INDEX raws_r ON raws (r);
+	CREATE TABLE raw_stored (r raw(4), v varchar2(8) GENERATED ALWAYS AS (upper(r)) STORED,
+		CONSTRAINT raw_check CHECK (upper(r) <> 'FF'), CONSTRAINT raw_other CHECK (r <> 'FF'));
+	CREATE MATERIALIZED VIEW raw_mv AS SELECT upper(r) AS x FROM raws;
+	CREATE MATERIALIZED VIEW raw_mv2 AS SELECT r FROM raws;
+	CREATE TABLE raw_part (r raw(4)) PARTITION BY LIST ((upper(r)));
 });
+my $raw_files = q{
+	SELECT pg_relation_filenode('raws_upper'), pg_relation_filenode('raws_r')};
+my @old_raw_files = split /\|/, ora_sql($raw_files);
 check_index('v_upper', 't_upper', 1);
 
 # All values have the same length now, so this index can't be rebuilt.
@@ -112,6 +125,23 @@ like($stderr, qr/constraint stored_check on table (public\.)?stored/,
 unlike($stderr, qr/other_check/, 'constraint without a conversion');
 like($stderr, qr/materialized view (public\.)?mv/, 'materialized view');
 like($stderr, qr/table (public\.)?part\b/, 'partitioned table');
+
+# Objects with conversions between RAW and strings
+like($stderr, qr/WARNING: .*convert between RAW and strings/, 'RAW warning');
+like($stderr, qr/column v of table (public\.)?raw_stored/,
+	'generated column with a converted RAW');
+like($stderr, qr/constraint raw_check on table (public\.)?raw_stored/,
+	'check constraint with a converted RAW');
+like($stderr, qr/materialized view (public\.)?raw_mv\n/,
+	'materialized view with a converted RAW');
+like($stderr, qr/table (public\.)?raw_part\b/,
+	'partitioned table with a converted RAW');
+unlike($stderr, qr/raw_other|raw_mv2/, 'objects without a conversion');
+
+# An index that contains RAW values as strings is rebuilt
+my @raw_files = split /\|/, ora_sql($raw_files);
+isnt($raw_files[0], $old_raw_files[0], 'index with a converted RAW is rebuilt');
+is($raw_files[1], $old_raw_files[1], 'index with a RAW is not rebuilt');
 
 check_index('v_upper', 't_upper', 0);
 check_index('v_upper5', 't_upper', 1);

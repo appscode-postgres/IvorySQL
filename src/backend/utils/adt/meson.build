@@ -75,6 +75,7 @@ backend_sources += files(
   'numutils.c',
   'oid.c',
   'oid8.c',
+  'ora_raw.c',
   'oracle_compat.c',
   'ora_collection.c',
   'orderedsetaggs.c',

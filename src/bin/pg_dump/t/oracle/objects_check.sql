@@ -123,3 +123,12 @@ SELECT object_name, package_name, overload, argument_name, sequence, data_type, 
   FROM dba_arguments WHERE owner <> 'SYS' ORDER BY 2, 1, 3, 5;
 SELECT grantee, table_name, privilege, grantable, type FROM dba_tab_privs WHERE owner <> 'SYS' ORDER BY 5, 2, 1, 3;
 SELECT count(*) FROM dict WHERE table_name = 'USER_TABLES';
+
+INSERT INTO app.raws (id, v) VALUES (4, 'AB');
+INSERT INTO app.raws (id, r) VALUES (5, 'DEAD');
+INSERT INTO app.raws (id, r) VALUES (5, 'BEEF');
+SELECT * FROM app.raws ORDER BY id;
+SELECT * FROM app.raws_view ORDER BY id;
+SELECT tableoid::regclass, r FROM app.raws_part;
+SELECT app.raw_arg(), app.raw_arg('ab') FROM dual;
+SELECT indexdef FROM pg_indexes WHERE schemaname = 'app' AND tablename = 'raws' ORDER BY indexname;

@@ -52,6 +52,7 @@
 #include "nodes/print.h"
 #include "optimizer/optimizer.h"
 #include "parser/analyze.h"
+#include "parser/parse_ora_raw.h"
 #include "parser/parser.h"
 #include "pg_trace.h"
 #include "pgstat.h"
@@ -84,6 +85,7 @@
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_raw.h"
 #include "utils/ps_status.h"
 #include "utils/snapmgr.h"
 #include "utils/timeout.h"
@@ -2053,6 +2055,13 @@ exec_bind_message(StringInfo input_message)
 					pstring = NULL;
 				else
 					pstring = pg_client_to_server(pbuf.data, plength);
+
+				/* RAW and BLOB have hexadecimal digits in Oracle mode */
+				if (pstring && OidIsValid(OraBinaryType(ptype)))
+				{
+					one_param_data.paramval = pstring;
+					pstring = OraHexToByteaInput(pstring);
+				}
 
 				/* Now we can log the input string in case of error */
 				one_param_data.paramval = pstring;

@@ -12925,4 +12925,15 @@
   proname => 'user', pronamespace => 'sys', provolatile => 's',
   prorettype => 'text', proargtypes => '', prosrc => 'ora_user' },
 
+# conversions between strings and RAW
+{ oid => '9705', descr => 'implicit conversion of hexadecimal digits to RAW',
+  proname => 'ora_char_to_raw', pronamespace => 'sys', prorettype => 'bytea',
+  proargtypes => 'text', prosrc => 'ora_char_to_raw' },
+{ oid => '9706', descr => 'implicit conversion of RAW to hexadecimal digits',
+  proname => 'ora_raw_to_char', pronamespace => 'sys', prorettype => 'text',
+  proargtypes => 'bytea', prosrc => 'ora_raw_to_char' },
+{ oid => '9707', descr => 'convert hexadecimal digits to RAW',
+  proname => 'ora_hextoraw', pronamespace => 'sys', prorettype => 'bytea',
+  proargtypes => 'text', prosrc => 'ora_hextoraw' },
+
 ]

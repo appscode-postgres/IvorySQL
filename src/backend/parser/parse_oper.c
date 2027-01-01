@@ -23,6 +23,7 @@
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_coerce.h"
 #include "parser/parse_func.h"
+#include "parser/parse_ora_raw.h"
 #include "parser/parse_oper.h"
 #include "parser/parse_type.h"
 #include "utils/builtins.h"
@@ -815,6 +816,7 @@ make_op(ParseState *pstate, List *opname, Node *ltree, Node *rtree,
 	List	   *args;
 	Oid			rettype;
 	OpExpr	   *result;
+	bool		raw_result = false;
 
 	opname = nested_table_opname(opname, ltree, rtree);
 
@@ -835,6 +837,8 @@ make_op(ParseState *pstate, List *opname, Node *ltree, Node *rtree,
 	else
 	{
 		/* otherwise, binary operator */
+		if (compatible_db == ORA_PARSER)
+			raw_result = OraConvertRawOperands(pstate, opname, &ltree, &rtree);
 		ltypeId = exprType(ltree);
 		rtypeId = exprType(rtree);
 		tup = oper(pstate, opname, ltypeId, rtypeId, false, location);
@@ -906,6 +910,10 @@ make_op(ParseState *pstate, List *opname, Node *ltree, Node *rtree,
 
 	ReleaseSysCache(tup);
 
+	/* RAW concatenated with RAW is RAW, and not just any bytea */
+	if (raw_result && rettype == BYTEAOID)
+		return (Expr *) OraLabelRaw((Node *) result, RAWOID);
+
 	return (Expr *) result;
 }
 
@@ -933,6 +941,8 @@ make_scalar_array_op(ParseState *pstate, List *opname,
 
 	opname = nested_table_opname(opname, ltree, NULL);
 	ltypeId = exprType(ltree);
+	if (compatible_db == ORA_PARSER)
+		rtree = OraConvertRawArray(pstate, ltypeId, rtree);
 	atypeId = exprType(rtree);
 
 	/* the conversions of arrays below don't look through a domain */

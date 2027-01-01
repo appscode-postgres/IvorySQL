@@ -15,7 +15,9 @@
  *
  * An argument can then be converted
  *	- from any numeric type to any other one,
- *	- from a character type to a numeric or datetime type, and back.
+ *	- from a character type to a numeric or datetime type, and back,
+ *	- from a character type to RAW, LONG RAW or BLOB, and from RAW or LONG RAW
+ *	  to a character type.
  *
  * If several routines accept the arguments after such conversions, the one
  * that changes them least is called.  See compare_candidates() for the rules.
@@ -36,6 +38,7 @@
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_coerce.h"
 #include "parser/parse_ora_args.h"
+#include "parser/parse_ora_raw.h"
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
@@ -159,6 +162,9 @@ conversion_exists(Oid source, Oid target)
 	ArgClass	sourceclass;
 	ArgClass	targetclass;
 	Oid			funcid;
+
+	if (OraIsHexConversion(source, target))
+		return true;
 
 	source = getBaseType(source);
 	target = getBaseType(target);

@@ -1455,6 +1455,12 @@ setup_connection(Archive *AH, const char *dumpencoding,
 	if (PQntuples(res) == 1 && strcmp(PQgetvalue(res, 0, 0), "oracle") == 0)
 	{
 		ExecuteSqlStatement(AH, SET_ORACLE_MODE_SQL);
+
+		/*
+		 * In Oracle mode, a string that becomes a RAW or BLOB without a cast
+		 * to bytea can only be written in the hex format.
+		 */
+		ExecuteSqlStatement(AH, "SET bytea_output = hex");
 		if (AH->oraclemode == NULL)
 			AH->oraclemode = pg_strdup(SET_ORACLE_MODE_SQL);
 		db_mode = DB_ORACLE;
