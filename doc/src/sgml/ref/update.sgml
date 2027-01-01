@@ -698,13 +698,17 @@ UPDATE (SELECT e.salary, g.minimum FROM employees e JOIN grades g ON e.grade = g
      The columns that <command>UPDATE</command> and <command>INSERT</command> set
      must belong to one key-preserved table, otherwise the error is
      <literal>ORA-01779</literal>, or <literal>ORA-01776</literal> if there is
-     more than one table.
+     more than one table.  <productname>Oracle</productname> does the same up to
+     release 19c.  Release 23 also accepts tables that aren't key-preserved, and
+     raises an error only if a row would be updated twice.
     </para>
    </listitem>
    <listitem>
     <para>
-     <command>DELETE</command> needs a view with exactly one key-preserved
-     table, otherwise the error is <literal>ORA-01752</literal>.
+     <command>DELETE</command> deletes the rows of the key-preserved table.  If
+     there is more than one, it is the first of them in the
+     <literal>FROM</literal> clause.  If there is none, the error is
+     <literal>ORA-01752</literal>.
     </para>
    </listitem>
    <listitem>

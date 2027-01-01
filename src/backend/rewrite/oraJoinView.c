@@ -473,7 +473,7 @@ OraIsKeyPreserved(Query *viewquery, int rtindex)
 	return jointree_is_fixed(&context, (Node *) viewquery->jointree, NIL);
 }
 
-/* The range table indexes of all key-preserved tables of a view */
+/* The range table indexes of all key-preserved tables of a view, as in FROM */
 List *
 OraKeyPreservedTables(Query *viewquery)
 {
@@ -506,16 +506,14 @@ OraJoinViewTarget(ParseState *pstate, Query *viewquery, CmdType command,
 	{
 		List	   *tables = OraKeyPreservedTables(viewquery);
 
-		if (list_length(tables) != 1)
+		if (tables == NIL)
 			ereport(ERROR,
 					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 					 errmsg("ORA-01752: cannot delete from view without exactly one key-preserved table"),
-					 tables == NIL ?
-					 errdetail("No table of the join is key-preserved.") :
-					 errdetail("Both \"%s\" and \"%s\" are key-preserved.",
-							   rt_fetch(linitial_int(tables), viewquery->rtable)->eref->aliasname,
-							   rt_fetch(lsecond_int(tables), viewquery->rtable)->eref->aliasname),
+					 errdetail("No table of the join is key-preserved."),
 					 parser_errposition(pstate, location)));
+
+		/* If there are more, Oracle deletes from the first one in FROM. */
 		return linitial_int(tables);
 	}
 
