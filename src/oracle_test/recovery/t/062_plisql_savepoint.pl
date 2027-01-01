@@ -257,6 +257,30 @@ BEGIN
 	INSERT INTO ft VALUES (n);
 END $$}, '45150');
 
+# The error of a routine that has set a savepoint is complete: the client sees
+# where it was raised, too
+
+$primary->safe_psql(
+	'postgres', q{
+SET ivorysql.compatible_mode = oracle;
+CREATE PROCEDURE fails() LANGUAGE plisql AS $$
+BEGIN INSERT INTO t VALUES (70, 0); SAVEPOINT s; RAISE EXCEPTION 'failed'; END $$;
+});
+for my $begin ('', 'BEGIN;')
+{
+	my ($ret, $stdout, $stderr) = $primary->psql(
+		'postgres', qq{
+\\set VERBOSITY verbose
+SET ivorysql.compatible_mode = oracle;
+$begin
+CALL fails();
+});
+	like(
+		$stderr,
+		qr/ERROR:.*failed\n.*^LOCATION:  exec_stmt_raise, pl_exec\.c:\d+$/ms,
+		"location of an error after '$begin'");
+}
+
 $standby->stop;
 $primary->stop;
 
