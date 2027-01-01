@@ -87,6 +87,7 @@ typedef struct CteState
 
 
 static void analyzeCTE(ParseState *pstate, CommonTableExpr *cte);
+static Query *analyze_recursive_cte(ParseState *pstate, CommonTableExpr *cte);
 
 /* Dependency processing functions */
 static void makeDependencyGraph(CteState *cstate);
@@ -253,6 +254,60 @@ transformWithClause(ParseState *pstate, WithClause *withClause)
 
 
 /*
+ * Analyze a recursive query in Oracle mode.
+ *
+ * There, the rows of the recursive term can be longer, or have another
+ * precision, than those that it starts with.  The recursive term refers to the
+ * columns of the query, so their typmods must be known before it is analyzed.
+ * If they turn out to be wrong, the query is analyzed again with those that it
+ * had.  As one of the columns can depend on another one, or on itself, this can
+ * take several rounds.  Columns that are still wrong then have no typmod, which
+ * is right for all rows.
+ */
+static Query *
+analyze_recursive_cte(ParseState *pstate, CommonTableExpr *cte)
+{
+	int			refcount = cte->cterefcount;
+
+	for (int round = 1;; round++)
+	{
+		Node	   *stmt = copyObject(cte->ctequery);
+		Query	   *query = parse_sub_analyze(stmt, pstate, cte, false, true);
+		List	   *typmods = NIL;
+		bool		again = false;
+		ListCell   *lc;
+
+		if (!IsA(query, Query) || query->commandType != CMD_SELECT)
+			return query;
+		foreach(lc, query->targetList)
+		{
+			TargetEntry *tle = lfirst_node(TargetEntry, lc);
+			int			colno = list_length(typmods);
+			int32		typmod;
+
+			if (tle->resjunk)
+				continue;
+			if (colno >= list_length(cte->ctecoltypmods))
+				return query;	/* the caller reports it */
+			typmod = list_nth_int(cte->ctecoltypmods, colno);
+			if (typmod >= 0 && exprTypmod((Node *) tle->expr) != typmod)
+			{
+				typmod = round < 5 ? exprTypmod((Node *) tle->expr) : -1;
+				again = true;
+			}
+			typmods = lappend_int(typmods, typmod);
+		}
+		if (!again)
+			return query;
+
+		/* analyzeCTETargetList() takes the typmods from here */
+		cte->ctecoltypmods = typmods;
+		cte->ctecolnames = NIL;
+		cte->cterefcount = refcount;
+	}
+}
+
+/*
  * Perform the actual parse analysis transformation of one CTE.  All
  * CTEs it depends on have already been loaded into pstate->p_ctenamespace,
  * and have been marked with the correct output column names/types.
@@ -331,7 +386,10 @@ analyzeCTE(ParseState *pstate, CommonTableExpr *cte)
 	}
 
 	/* Now we can get on with analyzing the CTE's query */
-	query = parse_sub_analyze(cte->ctequery, pstate, cte, false, true);
+	if (cte->cterecursive && compatible_db == ORA_PARSER)
+		query = analyze_recursive_cte(pstate, cte);
+	else
+		query = parse_sub_analyze(cte->ctequery, pstate, cte, false, true);
 	cte->ctequery = (Node *) query;
 
 	/*
@@ -397,7 +455,8 @@ analyzeCTE(ParseState *pstate, CommonTableExpr *cte)
 				elog(ERROR, "wrong number of output columns in WITH");
 			texpr = (Node *) te->expr;
 			if (exprType(texpr) != lfirst_oid(lctyp) ||
-				exprTypmod(texpr) != lfirst_int(lctypmod))
+				(exprTypmod(texpr) != lfirst_int(lctypmod) &&
+				 !(compatible_db == ORA_PARSER && lfirst_int(lctypmod) == -1)))
 				ereport(ERROR,
 						(errcode(ERRCODE_DATATYPE_MISMATCH),
 						 errmsg("recursive query \"%s\" column %d has type %s in non-recursive term but type %s overall",
@@ -590,6 +649,7 @@ analyzeCTETargetList(ParseState *pstate, CommonTableExpr *cte, List *tlist)
 {
 	int			numaliases;
 	int			varattno;
+	List	   *known_typmods;
 	ListCell   *tlistitem;
 
 	/* Not done already ... */
@@ -602,6 +662,7 @@ analyzeCTETargetList(ParseState *pstate, CommonTableExpr *cte, List *tlist)
 	 * as the output column set; but we allow it to be shorter for consistency
 	 * with Alias handling.)
 	 */
+	known_typmods = cte->ctecoltypmods;
 	cte->ctecolnames = copyObject(cte->aliascolnames);
 	cte->ctecoltypes = cte->ctecoltypmods = cte->ctecolcollations = NIL;
 	numaliases = list_length(cte->aliascolnames);
@@ -645,6 +706,10 @@ analyzeCTETargetList(ParseState *pstate, CommonTableExpr *cte, List *tlist)
 			if (!OidIsValid(colcoll))
 				colcoll = DEFAULT_COLLATION_OID;
 		}
+
+		/* see analyze_recursive_cte() */
+		if (varattno <= list_length(known_typmods))
+			coltypmod = list_nth_int(known_typmods, varattno - 1);
 		cte->ctecoltypes = lappend_oid(cte->ctecoltypes, coltype);
 		cte->ctecoltypmods = lappend_int(cte->ctecoltypmods, coltypmod);
 		cte->ctecolcollations = lappend_oid(cte->ctecolcollations, colcoll);

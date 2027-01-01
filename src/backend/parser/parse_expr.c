@@ -2682,7 +2682,7 @@ transformCaseExpr(ParseState *pstate, CaseExpr *c)
 	if (nvl2)
 	{
 		/* NVL2(a, b, c): b, the default here, determines the type */
-		ptype = select_common_type_for_nvl(pstate, resultexprs, "NVL2", NULL);
+		ptype = select_common_type_for_nvl(pstate, resultexprs, "NVL2", true, NULL);
 		ptype = ora_type_for_literals(ptype, resultexprs);
 	}
 	else
@@ -2757,7 +2757,7 @@ transformDecodeExpr(ParseState *pstate, CaseExpr *c)
 	}
 
 	/* All arguments must be able to have the type of the first search value */
-	ptype = select_common_type_for_nvl(pstate, searches, "DECODE", NULL);
+	ptype = select_common_type_for_nvl(pstate, searches, "DECODE", false, NULL);
 	for_each_from(l, searches, 1)
 	{
 		Node	   *search = (Node *) lfirst(l);
@@ -2914,7 +2914,7 @@ transformDecodeExpr(ParseState *pstate, CaseExpr *c)
 
 	/* The first result determines the type, not the default as for CASE. */
 	resultexprs = lappend(resultexprs, newc->defresult);
-	ptype = select_common_type_for_nvl(pstate, resultexprs, "DECODE", NULL);
+	ptype = select_common_type_for_nvl(pstate, resultexprs, "DECODE", true, NULL);
 	ptype = ora_type_for_literals(ptype, resultexprs);
 	Assert(OidIsValid(ptype));
 	newc->casetype = ptype;
@@ -3897,7 +3897,8 @@ transformCoalesceExpr(ParseState *pstate, CoalesceExpr *c)
 		newc->coalescetype = select_common_type(pstate, newargs, "COALESCE", NULL);
 	else if (compatible_db == ORA_PARSER)
 	{
-		newc->coalescetype = select_common_type_for_nvl(pstate, newargs, "COALESCE", NULL);
+		newc->coalescetype = select_common_type_for_nvl(pstate, newargs, "COALESCE",
+														c->isnvl, NULL);
 		if (c->isnvl)
 			newc->coalescetype = ora_type_for_literals(newc->coalescetype, newargs);
 	}

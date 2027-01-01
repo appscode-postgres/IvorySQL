@@ -1881,9 +1881,14 @@ ALTER TABLE docs ADD tsv tsvector
      <para>
       <literal>CAST(... AS CLOB)</literal>, and <function>MAX</function>,
       <function>MIN</function> and <function>COUNT</function> of a
-      <type>CLOB</type> are not errors.  <function>NVL</function> of a string
-      and a <type>CLOB</type> returns a <type>CLOB</type>, and not a
-      <type>VARCHAR2</type>.
+      <type>CLOB</type> are not errors.  If <function>NVL</function>,
+      <function>NVL2</function> or <function>DECODE</function> convert a
+      <type>CLOB</type> to <type>VARCHAR2</type>, because the value that
+      determines the type is a string, the result can be longer than 4000
+      bytes, which is <literal>ORA-22835</literal> in
+      <productname>Oracle</productname>.  <function>COALESCE</function> and
+      <literal>CASE</literal> return a <type>CLOB</type> if one of the values is
+      a <type>CLOB</type>.
      </para>
     </listitem>
     <listitem>
@@ -2226,6 +2231,21 @@ VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
      <literal>c</literal> is converted to it.  So <literal>c</literal> can be a
      number or a date if <literal>b</literal> is a string.  If both are numbers
      of different types, the result has the one with the higher precedence.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     An expression of type <type>RAW</type> has a length if the lengths of its
+     values are known: the largest one for <function>NVL</function>,
+     <function>NVL2</function>, <function>DECODE</function>,
+     <function>COALESCE</function>, <literal>CASE</literal> and
+     <literal>UNION</literal>, and that of the argument for
+     <function>NULLIF</function>, <function>MIN</function>,
+     <function>MAX</function> and window functions such as
+     <function>LAG</function>.  Clients and <command>CREATE TABLE AS</command>
+     see this length.  Expressions of type <type>VARCHAR2</type> mostly have no
+     length: <literal>NVL(name, 'none')</literal> is a <type>VARCHAR2</type>
+     without one.
     </para>
    </listitem>
    <listitem>

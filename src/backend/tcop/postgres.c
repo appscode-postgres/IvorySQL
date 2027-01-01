@@ -2316,6 +2316,10 @@ exec_bind_message(StringInfo input_message)
 	 */
 	PortalStart(portal, params, 0, InvalidSnapshot);
 
+	/* Describe the result as for the statement: see ora_common_typmod() */
+	if (compatible_db == ORA_PARSER)
+		PortalSetResultTypmods(portal, psrc->resultDesc);
+
 	/*
 	 * Apply the result format requests to the portal.
 	 */

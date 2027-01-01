@@ -78,7 +78,8 @@ extern Node *coerce_literal_later(ParseState *pstate, Node *node, Oid type);
 extern Oid ora_type_for_literals(Oid type, List *exprs);
 extern Oid	ora_varchar2_type(void);
 extern Oid select_common_type_for_nvl(ParseState *pstate, List *exprs,
-				   const char *context, Node **which_expr);
+				   const char *context, bool first_decides,
+				   Node **which_expr);
 
 extern Node *coerce_to_common_type(ParseState *pstate, Node *node,
 								   Oid targetTypeId,

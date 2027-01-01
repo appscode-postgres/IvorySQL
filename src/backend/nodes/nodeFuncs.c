@@ -30,6 +30,7 @@
 #include "utils/ora_nls.h"
 #include "utils/packagecache.h"
 #include "utils/syscache.h"
+#include "varatt.h"
 
 static bool expression_returns_set_walker(Node *node, void *context);
 static int	leftmostLoc(int loc1, int loc2);
@@ -342,6 +343,146 @@ is_ora_timestamp(Oid type)
 		type == ORATIMESTAMPLTZOID;
 }
 
+/* Does the typmod of a common type cover all values, as the largest of them? */
+bool
+ora_typmod_is_largest(Oid type)
+{
+	return is_ora_timestamp(type) || (type == RAWOID && compatible_db == ORA_PARSER);
+}
+
+/* Is it NULL, also after conversions that the planner hasn't simplified yet? */
+static bool
+is_null_constant(const Node *node)
+{
+	for (;;)
+	{
+		if (node == NULL)
+			return true;
+		if (IsA(node, RelabelType))
+			node = (const Node *) ((const RelabelType *) node)->arg;
+		else if (IsA(node, CollateExpr))
+			node = (const Node *) ((const CollateExpr *) node)->arg;
+		else if (IsA(node, CoerceViaIO))
+			node = (const Node *) ((const CoerceViaIO *) node)->arg;
+		else if (IsA(node, CoerceToDomain))
+			node = (const Node *) ((const CoerceToDomain *) node)->arg;
+		else
+			return IsA(node, Const) && ((const Const *) node)->constisnull;
+	}
+}
+
+static int32 ora_raw_func_typmod(Oid funcid, const List *args);
+
+/*
+ * ora_raw_source_typmod -
+ *	  the typmod of a RAW, also when it has been converted to BYTEA
+ *
+ * Functions like MAX and operators like that of NULLIF only know BYTEA.  The
+ * parser converts their arguments to it, and the result back to RAW.
+ */
+static int32
+ora_raw_source_typmod(const Node *node)
+{
+	while (exprType(node) == BYTEAOID)
+	{
+		if (IsA(node, RelabelType))
+			node = (const Node *) ((const RelabelType *) node)->arg;
+		else if (IsA(node, NullIfExpr))
+			node = (const Node *) linitial(((const NullIfExpr *) node)->args);
+		else if (IsA(node, Aggref))
+			return ora_raw_func_typmod(((const Aggref *) node)->aggfnoid,
+									   ((const Aggref *) node)->args);
+		else if (IsA(node, WindowFunc))
+			return ora_raw_func_typmod(((const WindowFunc *) node)->winfnoid,
+									   ((const WindowFunc *) node)->args);
+		else
+			return -1;
+	}
+	return exprType(node) == RAWOID ? exprTypmod(node) : -1;
+}
+
+/*
+ * ora_raw_typmod -
+ *	  the typmod for the longest of these values of type RAW, or -1 if one of the
+ *	  lengths isn't known
+ */
+static int32
+ora_raw_typmod(const List *args)
+{
+	int32		result = -1;
+	ListCell   *lc;
+
+	foreach(lc, args)
+	{
+		const Node *arg = (const Node *) lfirst(lc);
+		int32		typmod;
+
+		if (arg != NULL && IsA(arg, TargetEntry))
+			arg = (const Node *) ((const TargetEntry *) arg)->expr;
+		if (is_null_constant(arg))
+			continue;
+		typmod = ora_raw_source_typmod(arg);
+		if (typmod < 0)
+			return -1;
+		result = Max(result, typmod);
+	}
+	return result;
+}
+
+/*
+ * ora_raw_func_typmod -
+ *	  the length of a RAW that a function or an aggregate returns, if it is one
+ *	  of its arguments or always has the same length
+ */
+static int32
+ora_raw_func_typmod(Oid funcid, const List *args)
+{
+	static const char *const same[] = {
+		"any_value", "first_value", "lag", "last_value", "lead", "max", "min",
+		"nth_value"
+	};
+	Oid			namespace = get_func_namespace(funcid);
+	char	   *name;
+	int32		result = -1;
+
+	if (compatible_db != ORA_PARSER ||
+		(namespace != PG_SYS_NAMESPACE && namespace != PG_CATALOG_NAMESPACE))
+		return -1;
+	name = get_func_name(funcid);
+	for (int i = 0; i < lengthof(same) && args != NIL; i++)
+	{
+		if (strcmp(name, same[i]) == 0)
+		{
+			/* the second argument of some is a number */
+			List	   *values = list_make1(linitial(args));
+
+			if (list_length(args) > 2)
+				values = lappend(values, lthird(args));
+			result = ora_raw_typmod(values);
+			list_free(values);
+		}
+	}
+	if (strcmp(name, "sys_guid") == 0)
+		result = 16 + VARHDRSZ;
+	else if (strcmp(name, "hextoraw") == 0 && list_length(args) == 1 &&
+			 IsA(linitial(args), Const))
+	{
+		const Const *hex = linitial_node(Const, args);
+		void	   *value = DatumGetPointer(hex->constvalue);
+
+		if (!hex->constisnull && hex->consttype == TEXTOID &&
+			!VARATT_IS_COMPRESSED(value) && !VARATT_IS_EXTERNAL(value))
+		{
+			int			length = (VARSIZE_ANY_EXHDR(value) + 1) / 2;
+
+			if (length > 0 && length <= 2000)
+				result = length + VARHDRSZ;
+		}
+	}
+	pfree(name);
+	return result;
+}
+
 /*
  * ora_timestamp_typmod -
  *	  the precision of the largest of these values, those of other types aside,
@@ -363,8 +504,7 @@ ora_timestamp_typmod(const List *args)
 
 		if (arg != NULL && IsA(arg, TargetEntry))
 			arg = (const Node *) ((const TargetEntry *) arg)->expr;
-		if (arg == NULL || !is_ora_timestamp(exprType(arg)) ||
-			(IsA(arg, Const) && ((const Const *) arg)->constisnull))
+		if (is_null_constant(arg) || !is_ora_timestamp(exprType(arg)))
 			continue;
 		typmod = exprTypmod(arg);
 		if (typmod < 0)
@@ -433,7 +573,7 @@ ora_timestamp_func_typmod(Oid funcid, const List *args)
  *
  * As in Oracle, a NULL doesn't count: NVL(c, NULL) has the precision of c.
  * (The planner drops the NULL, and then has to keep the typmod seen here.)
- * A TIMESTAMP has the largest precision of them.
+ * A TIMESTAMP has the largest precision of them, and a RAW the largest length.
  */
 int32
 ora_common_typmod(const List *results, Oid resulttype)
@@ -441,16 +581,15 @@ ora_common_typmod(const List *results, Oid resulttype)
 	int32		typmod = -1;
 	ListCell   *lc;
 
+	if (resulttype == RAWOID && compatible_db == ORA_PARSER)
+		return ora_raw_typmod(results);
+
 	foreach(lc, results)
 	{
 		const Node *result = (const Node *) lfirst(lc);
 		int32		resulttypmod;
 
-		if (result == NULL ||
-			(IsA(result, Const) &&
-			 ((const Const *) result)->constisnull &&
-			 ((const Const *) result)->consttype == resulttype &&
-			 ((const Const *) result)->consttypmod < 0))
+		if (is_null_constant(result) && exprTypmod(result) < 0)
 			continue;
 		if (exprType(result) != resulttype)
 			return -1;
@@ -506,17 +645,28 @@ exprTypmod(const Node *expr)
 						return exprTypmod(ora_nls_original(unconstify(FuncExpr *, fexpr)));
 					return ora_timestamp_func_typmod(fexpr->funcid, fexpr->args);
 				}
+				if (((const FuncExpr *) expr)->funcresulttype == RAWOID &&
+					FUNC_EXPR_FROM_PG_PROC(((const FuncExpr *) expr)->function_from) &&
+					!((const FuncExpr *) expr)->funcretset)
+					return ora_raw_func_typmod(((const FuncExpr *) expr)->funcid,
+											   ((const FuncExpr *) expr)->args);
 			}
 			break;
 		case T_Aggref:
 			if (is_ora_timestamp(((const Aggref *) expr)->aggtype))
 				return ora_timestamp_func_typmod(((const Aggref *) expr)->aggfnoid,
 												 ((const Aggref *) expr)->args);
+			if (((const Aggref *) expr)->aggtype == RAWOID)
+				return ora_raw_func_typmod(((const Aggref *) expr)->aggfnoid,
+										   ((const Aggref *) expr)->args);
 			break;
 		case T_WindowFunc:
 			if (is_ora_timestamp(((const WindowFunc *) expr)->wintype))
 				return ora_timestamp_func_typmod(((const WindowFunc *) expr)->winfnoid,
 												 ((const WindowFunc *) expr)->args);
+			if (((const WindowFunc *) expr)->wintype == RAWOID)
+				return ora_raw_func_typmod(((const WindowFunc *) expr)->winfnoid,
+										   ((const WindowFunc *) expr)->args);
 			break;
 		case T_OpExpr:
 			/* adding or subtracting an interval */
@@ -582,7 +732,15 @@ exprTypmod(const Node *expr)
 		case T_FieldSelect:
 			return ((const FieldSelect *) expr)->resulttypmod;
 		case T_RelabelType:
-			return ((const RelabelType *) expr)->resulttypmod;
+			{
+				/* what the planner makes of a CoerceToDomain, see there */
+				const RelabelType *rexpr = (const RelabelType *) expr;
+
+				if (rexpr->resulttype == RAWOID && rexpr->resulttypmod < 0 &&
+					compatible_db == ORA_PARSER)
+					return ora_raw_source_typmod((const Node *) rexpr->arg);
+				return rexpr->resulttypmod;
+			}
 		case T_ArrayCoerceExpr:
 			return ((const ArrayCoerceExpr *) expr)->resulttypmod;
 		case T_CollateExpr:
@@ -745,7 +903,14 @@ exprTypmod(const Node *expr)
 			}
 			break;
 		case T_CoerceToDomain:
-			return ((const CoerceToDomain *) expr)->resulttypmod;
+			{
+				const CoerceToDomain *cexpr = (const CoerceToDomain *) expr;
+
+				if (cexpr->resulttype == RAWOID && cexpr->resulttypmod < 0 &&
+					compatible_db == ORA_PARSER)
+					return ora_raw_source_typmod((const Node *) cexpr->arg);
+				return cexpr->resulttypmod;
+			}
 		case T_CoerceToDomainValue:
 			return ((const CoerceToDomainValue *) expr)->typeMod;
 		case T_SetToDefault:

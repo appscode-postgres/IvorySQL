@@ -197,11 +197,11 @@ preprocess_minmax_aggregates(PlannerInfo *root)
 		MinMaxAggInfo *mminfo = (MinMaxAggInfo *) lfirst(lc);
 		Oid			type = exprType((Node *) mminfo->target);
 
-		/* MIN and MAX of Oracle's TIMESTAMP have its precision */
+		/* MIN and MAX of some of Oracle's types have a precision or length */
 		mminfo->param =
 			SS_make_initplan_output_param(root,
 										  type,
-										  is_ora_timestamp(type) ?
+										  ora_typmod_is_largest(type) ?
 										  exprTypmod((Node *) mminfo->target) : -1,
 										  exprCollation((Node *) mminfo->target));
 	}

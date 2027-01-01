@@ -1998,7 +1998,7 @@ ora_varchar2_type(void)
 
 Oid
 select_common_type_for_nvl(ParseState *pstate, List *exprs, const char *context,
-				  Node **which_expr)
+				  bool first_decides, Node **which_expr)
 {
 	Node	  *pexpr;
 	Oid		   ptype;
@@ -2020,9 +2020,20 @@ select_common_type_for_nvl(ParseState *pstate, List *exprs, const char *context,
 		return collection;
 	}
 
-	ptype = select_common_clob_type(exprs, which_expr);
-	if (OidIsValid(ptype))
-		return ptype;
+	/*
+	 * One CLOB makes the result a CLOB, unless the first expression decides and
+	 * is a string: NVL(varchar2, clob) is a VARCHAR2.
+	 */
+	ptype = exprType(pexpr);
+	if (!first_decides || ptype == CLOBOID || ptype == NCLOBOID ||
+		(ptype == UNKNOWNOID ?
+		 IsA(pexpr, Const) && ((Const *) pexpr)->constisnull :
+		 TypeCategory(ptype) != TYPCATEGORY_STRING))
+	{
+		ptype = select_common_clob_type(exprs, which_expr);
+		if (OidIsValid(ptype))
+			return ptype;
+	}
 
 	lc = lnext(exprs, list_head(exprs));
 	ptype = exprType(pexpr);
@@ -2458,9 +2469,8 @@ select_common_typmod(ParseState *pstate, List *exprs, Oid common_type)
 	bool		first = true;
 	int32		result = -1;
 
-	/* Of values with different precisions, a TIMESTAMP has the largest one */
-	if (common_type == ORATIMESTAMPOID || common_type == ORATIMESTAMPTZOID ||
-		common_type == ORATIMESTAMPLTZOID)
+	/* A TIMESTAMP has the largest precision, and a RAW the largest length */
+	if (ora_typmod_is_largest(common_type))
 		return ora_common_typmod(exprs, common_type);
 
 	foreach(lc, exprs)

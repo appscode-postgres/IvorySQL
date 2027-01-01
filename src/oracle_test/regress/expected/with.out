@@ -2314,10 +2314,29 @@ WITH RECURSIVE foo(i) AS
    UNION ALL
    SELECT (i+1)::numeric(10,0) FROM foo WHERE i < 10)
 SELECT * FROM foo;
-ERROR:  recursive query "foo" column 1 has type pg_catalog.numeric(3,0) in non-recursive term but type pg_catalog.numeric overall
-LINE 2:    (SELECT i::numeric(3,0) FROM (VALUES(1),(2)) t(i)
-                   ^
-HINT:  Cast the output of the non-recursive term to the correct type.
+ i  
+----
+  1
+  2
+  2
+  3
+  3
+  4
+  4
+  5
+  5
+  6
+  6
+  7
+  7
+  8
+  8
+  9
+  9
+ 10
+ 10
+(19 rows)
+
 -- disallow OLD/NEW reference in CTE
 CREATE TEMPORARY TABLE x (n integer);
 CREATE RULE r2 AS ON UPDATE TO x DO INSTEAD
