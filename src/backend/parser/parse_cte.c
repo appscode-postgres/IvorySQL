@@ -693,6 +693,9 @@ makeDependencyGraphWalker(Node *node, CteState *cstate)
 	{
 		RangeVar   *rv = (RangeVar *) node;
 
+		if (rv->orainlineview)
+			return makeDependencyGraphWalker(rv->orainlineview, cstate);
+
 		/* If unqualified name, might be a CTE reference */
 		if (!rv->schemaname)
 		{
@@ -1051,6 +1054,9 @@ checkWellFormedRecursionWalker(Node *node, CteState *cstate)
 	if (IsA(node, RangeVar))
 	{
 		RangeVar   *rv = (RangeVar *) node;
+
+		if (rv->orainlineview)
+			return checkWellFormedRecursionWalker(rv->orainlineview, cstate);
 
 		/* If unqualified name, might be a CTE reference */
 		if (!rv->schemaname)

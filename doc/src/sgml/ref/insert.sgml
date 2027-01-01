@@ -176,6 +176,8 @@ INSERT INTO <replaceable class="parameter">table_name</replaceable> [ AS <replac
       <listitem>
        <para>
         The name (optionally schema-qualified) of an existing table.
+        In Oracle mode, this can also be a subquery in
+        parentheses, see <xref linkend="sql-update-inline-view"/>.
        </para>
       </listitem>
      </varlistentry>

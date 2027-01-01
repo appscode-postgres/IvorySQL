@@ -1369,6 +1369,10 @@ raw_calculate_oraparamnumbers_walker(Node *node,
 			   return true;
 		}
 			break;
+		case T_OraInlineView:
+			if (WALK(((OraInlineView *) node)->query))
+				return true;
+			break;
 		case T_RangeSubselect:
 		{
 			 RangeSubselect *rs = (RangeSubselect *)node;
@@ -2100,6 +2104,8 @@ raw_calculate_oraparamnumbers_walker(Node *node,
 		{
 		   RangeVar *stmt = (RangeVar *)node;	
 	
+			if (WALK(((RangeVar *) node)->orainlineview))
+				return true;
 			if (WALK(stmt->alias))
 				return true;
 		}

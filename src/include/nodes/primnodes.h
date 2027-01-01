@@ -120,6 +120,9 @@ typedef struct RangeVar
 	/* if set, only this partition of the relation is meant */
 	OraPartitionRef *orapartition;
 
+	/* OraInlineView, if the target of a command is a subquery */
+	Node	   *orainlineview;
+
 	/* token location, or -1 if unknown */
 	ParseLoc	location;
 } RangeVar;

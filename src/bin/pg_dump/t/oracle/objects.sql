@@ -356,6 +356,11 @@ CREATE VIEW conv_v AS SELECT id, TO_NUMBER(s DEFAULT -1 ON CONVERSION ERROR) n, 
 CREATE INDEX conv_1 ON conv (DECODE(id, 1, 'one', 'more'), NVL(id, 0) DESC);
 CREATE INDEX conv_2 ON conv (id + 1, NVL2(id, 1, 0));
 
+-- A command on an inline view is stored as one on the table
+CREATE TABLE conv_log (n number);
+CREATE RULE conv_rule AS ON INSERT TO conv_log DO INSTEAD
+  UPDATE (SELECT id i, c n FROM conv WHERE id < 3) v SET n = NEW.n WHERE v.i = NEW.n RETURNING v.i;
+
 -- Synonyms, comments and privileges
 CREATE SYNONYM emp_s FOR emp;
 CREATE SYNONYM pkg_s FOR pkg;

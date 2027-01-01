@@ -314,3 +314,9 @@ test: ora_merge_view
 # ----------
 
 test: ora_lob_reference
+
+# ----------
+# INSERT, UPDATE and DELETE on an inline view
+# ----------
+
+test: ora_inline_view

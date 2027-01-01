@@ -33,6 +33,7 @@
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
+#include "optimizer/clauses.h"
 #include "optimizer/optimizer.h"
 #include "parser/analyze.h"
 #include "parser/parse_coerce.h"
@@ -3037,6 +3038,11 @@ view_query_is_auto_updatable(Query *viewquery, bool check_cols)
 
 	if (viewquery->connectBy != NULL)
 		return gettext_noop("Views containing CONNECT BY are not automatically updatable.");
+
+	/* the numbers depend on the other conditions of the command */
+	if (contain_rownum_expr((Node *) viewquery->targetList) ||
+		contain_rownum_expr(viewquery->jointree->quals))
+		return gettext_noop("Views containing ROWNUM are not automatically updatable.");
 
 	if (viewquery->setOperations != NULL)
 		return gettext_noop("Views containing UNION, INTERSECT, or EXCEPT are not automatically updatable.");

@@ -49,6 +49,7 @@
 #include "parser/parse_expr.h"
 #include "parser/parse_func.h"
 #include "parser/parse_merge.h"
+#include "parser/parse_ora_view.h"
 #include "parser/parse_oper.h"
 #include "parser/parse_param.h"
 #include "parser/parse_relation.h"
@@ -619,6 +620,7 @@ transformDeleteStmt(ParseState *pstate, DeleteStmt *stmt)
 	Query	   *qry = makeNode(Query);
 	ParseNamespaceItem *nsitem;
 	Node	   *qual;
+	OraInlineTarget *inlinetarget = NULL;
 
 	qry->commandType = CMD_DELETE;
 
@@ -632,16 +634,24 @@ transformDeleteStmt(ParseState *pstate, DeleteStmt *stmt)
 	}
 
 	/* set up range table with just the result rel */
-	qry->resultRelation = setTargetTable(pstate, stmt->relation,
-										 stmt->relation->inh,
-										 true,
-										 ACL_DELETE);
+	if (stmt->relation->orainlineview)
+	{
+		inlinetarget = OraSetInlineViewTarget(pstate, stmt->relation, CMD_DELETE);
+		qry->resultRelation = inlinetarget->base_nsitem->p_rtindex;
+		pstate->p_target_nsitem = inlinetarget->view_nsitem;
+	}
+	else
+		qry->resultRelation = setTargetTable(pstate, stmt->relation,
+											 stmt->relation->inh,
+											 true,
+											 ACL_DELETE);
 	nsitem = pstate->p_target_nsitem;
 
 	/* disallow DELETE ... WHERE CURRENT OF on a view */
 	if (stmt->whereClause &&
 		IsA(stmt->whereClause, CurrentOfExpr) &&
-		pstate->p_target_relation->rd_rel->relkind == RELKIND_VIEW)
+		(inlinetarget ||
+		 pstate->p_target_relation->rd_rel->relkind == RELKIND_VIEW))
 		ereport(ERROR,
 				errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				errmsg("WHERE CURRENT OF on a view is not implemented"));
@@ -694,6 +704,9 @@ transformDeleteStmt(ParseState *pstate, DeleteStmt *stmt)
 	if (pstate->p_hasAggs)
 		parseCheckAggregates(pstate, qry);
 
+	if (inlinetarget)
+		qry = OraFinishInlineView(qry, inlinetarget);
+
 	return qry;
 }
 
@@ -720,6 +733,8 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 	ListCell   *lc;
 	bool		requiresUpdatePerm;
 	AclMode		targetPerms;
+	List	   *cols = stmt->cols;
+	OraInlineTarget *inlinetarget = NULL;
 
 	/* There can't be any outer WITH to worry about */
 	Assert(pstate->p_ctenamespace == NIL);
@@ -796,11 +811,23 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 	targetPerms = ACL_INSERT;
 	if (requiresUpdatePerm)
 		targetPerms |= ACL_UPDATE;
-	qry->resultRelation = setTargetTable(pstate, stmt->relation,
-										 false, false, targetPerms);
+	if (stmt->relation->orainlineview)
+	{
+		if (stmt->onConflictClause)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("ON CONFLICT is not supported for an inline view"),
+					 parser_errposition(pstate, stmt->relation->location)));
+		inlinetarget = OraSetInlineViewTarget(pstate, stmt->relation, CMD_INSERT);
+		qry->resultRelation = inlinetarget->base_nsitem->p_rtindex;
+		cols = OraInlineViewTargetColumns(pstate, inlinetarget, cols);
+	}
+	else
+		qry->resultRelation = setTargetTable(pstate, stmt->relation,
+											 false, false, targetPerms);
 
-	/* Validate stmt->cols list, or build default list if no list given */
-	icolumns = checkInsertTargets(pstate, stmt->cols, &attrnos);
+	/* Validate cols list, or build default list if no list given */
+	icolumns = checkInsertTargets(pstate, cols, &attrnos);
 	Assert(list_length(icolumns) == list_length(attrnos));
 
 	/*
@@ -906,7 +933,7 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 
 		/* Prepare row for assignment to target table */
 		exprList = transformInsertRow(pstate, exprList,
-									  stmt->cols,
+									  cols,
 									  icolumns, attrnos,
 									  false);
 	}
@@ -968,7 +995,7 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 			 * transformAssignmentIndirection.)
 			 */
 			sublist = transformInsertRow(pstate, sublist,
-										 stmt->cols,
+										 cols,
 										 icolumns, attrnos,
 										 true);
 
@@ -1032,7 +1059,7 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 		 * Re-apply any indirection on the target column specs to the Vars
 		 */
 		exprList = transformInsertRow(pstate, exprList,
-									  stmt->cols,
+									  cols,
 									  icolumns, attrnos,
 									  false);
 	}
@@ -1090,7 +1117,7 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 
 		/* Prepare row for assignment to target table */
 		exprList = transformInsertRow(pstate, exprList,
-									  stmt->cols,
+									  cols,
 									  icolumns, attrnos,
 									  false);
 	}
@@ -1127,6 +1154,8 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 	if (stmt->onConflictClause || stmt->returningClause)
 	{
 		pstate->p_namespace = NIL;
+		if (inlinetarget)
+			pstate->p_target_nsitem = inlinetarget->view_nsitem;
 		addNSItemToQuery(pstate, pstate->p_target_nsitem,
 						 false, true, true);
 	}
@@ -1159,6 +1188,9 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 	qry->hasSubLinks = pstate->p_hasSubLinks;
 
 	assign_query_collations(pstate, qry);
+
+	if (inlinetarget)
+		qry = OraFinishInlineView(qry, inlinetarget);
 
 	return qry;
 }
@@ -1204,9 +1236,16 @@ transformMultiInsertStmt(ParseState *pstate, MultiInsertStmt *stmt)
 	foreach_node(MultiInsertBranch, branch, stmt->branches)
 	{
 		foreach_node(InsertStmt, into, branch->intoClauses)
+		{
+			if (into->relation->orainlineview)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("a multitable INSERT into an inline view is not supported"),
+						 parser_errposition(pstate, into->relation->location)));
 			table_close(parserOpenTable(pstate, into->relation,
 										RowExclusiveLock),
 						NoLock);
+		}
 	}
 
 	/*
@@ -3300,6 +3339,7 @@ transformUpdateStmt(ParseState *pstate, UpdateStmt *stmt)
 	Query	   *qry = makeNode(Query);
 	ParseNamespaceItem *nsitem;
 	Node	   *qual;
+	OraInlineTarget *inlinetarget = NULL;
 
 	qry->commandType = CMD_UPDATE;
 
@@ -3312,15 +3352,23 @@ transformUpdateStmt(ParseState *pstate, UpdateStmt *stmt)
 		qry->withFuncDefs = stmt->withClause->plsql_defs;
 	}
 
-	qry->resultRelation = setTargetTable(pstate, stmt->relation,
-										 stmt->relation->inh,
-										 true,
-										 ACL_UPDATE);
+	if (stmt->relation->orainlineview)
+	{
+		inlinetarget = OraSetInlineViewTarget(pstate, stmt->relation, CMD_UPDATE);
+		qry->resultRelation = inlinetarget->base_nsitem->p_rtindex;
+		pstate->p_target_nsitem = inlinetarget->view_nsitem;
+	}
+	else
+		qry->resultRelation = setTargetTable(pstate, stmt->relation,
+											 stmt->relation->inh,
+											 true,
+											 ACL_UPDATE);
 
 	/* disallow UPDATE ... WHERE CURRENT OF on a view */
 	if (stmt->whereClause &&
 		IsA(stmt->whereClause, CurrentOfExpr) &&
-		pstate->p_target_relation->rd_rel->relkind == RELKIND_VIEW)
+		(inlinetarget ||
+		 pstate->p_target_relation->rd_rel->relkind == RELKIND_VIEW))
 		ereport(ERROR,
 				errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				errmsg("WHERE CURRENT OF on a view is not implemented"));
@@ -3369,7 +3417,15 @@ transformUpdateStmt(ParseState *pstate, UpdateStmt *stmt)
 
 	if (ORA_PARSER == compatible_db)
 	{
-		qry->targetList = transformIvyUpdateTargetList(pstate, stmt->targetList);
+		List	   *targetlist = stmt->targetList;
+
+		if (inlinetarget)
+		{
+			targetlist = OraInlineViewTargetColumns(pstate, inlinetarget,
+													targetlist);
+			pstate->p_target_nsitem = inlinetarget->base_nsitem;
+		}
+		qry->targetList = transformIvyUpdateTargetList(pstate, targetlist);
 	}
 	else
 	{
@@ -3389,6 +3445,9 @@ transformUpdateStmt(ParseState *pstate, UpdateStmt *stmt)
 	qry->hasSubLinks = pstate->p_hasSubLinks;
 
 	assign_query_collations(pstate, qry);
+
+	if (inlinetarget)
+		qry = OraFinishInlineView(qry, inlinetarget);
 
 	return qry;
 }

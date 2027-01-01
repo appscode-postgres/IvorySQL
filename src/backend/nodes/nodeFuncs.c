@@ -4259,7 +4259,11 @@ raw_expression_tree_walker_impl(Node *node,
 			/* we assume the colnames list isn't interesting */
 			break;
 		case T_RangeVar:
+			if (WALK(((RangeVar *) node)->orainlineview))
+				return true;
 			return WALK(((RangeVar *) node)->alias);
+		case T_OraInlineView:
+			return WALK(((OraInlineView *) node)->query);
 		case T_GroupingFunc:
 			return WALK(((GroupingFunc *) node)->args);
 		case T_SubLink:

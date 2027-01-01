@@ -3294,10 +3294,14 @@ stmt_execsql	: K_IMPORT
 						/*
 						 * Check for SELECT keyword - must be treated as EXECSQL even
 						 * when followed by '(' to allow parenthesized expressions
-						 * like SELECT (100 - x) * 0.01 INTO ...
+						 * like SELECT (100 - x) * 0.01 INTO ...  The same is true
+						 * for UPDATE and DELETE on an inline view.
 						 */
 						else if ((tok == '(' || tok == ';') &&
-							pg_strcasecmp($1.ident, "select") != 0)
+							pg_strcasecmp($1.ident, "select") != 0 &&
+							!(tok == '(' && !$1.quoted &&
+							  (pg_strcasecmp($1.ident, "update") == 0 ||
+							   pg_strcasecmp($1.ident, "delete") == 0)))
 						{
 							PLiSQL_stmt_call *new;
 

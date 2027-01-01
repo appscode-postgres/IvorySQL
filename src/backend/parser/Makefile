@@ -31,6 +31,7 @@ OBJS = \
 	parse_ora_args.o \
 	parse_ora_condcomp.o \
 	parse_ora_raw.o \
+	parse_ora_view.o \
 	parse_param.o \
 	parse_relation.o \
 	parse_target.o \

@@ -172,6 +172,7 @@ static Node *makeTypeCast(Node *arg, TypeName *typename, int location);
 #define DEFAULT_LENGTH_LOCATION		(-2)
 
 static TypeName *withoutDefaultLength(TypeName *typename);
+static RangeVar *makeInlineView(Node *query, ViewCheckOption option, int location);
 static Node *makeStringConstCast(char *str, int location, TypeName *typename);
 static Node *makeIntConst(int val, int location);
 static TypeName *makeNationalType(const char *kind, Node *length, int location);
@@ -634,7 +635,7 @@ static bool oracleJoinOpExists(const Node *expr);
 %type <jexpr>	joined_table
 %type <range>	relation_expr
 %type <range>	extended_relation_expr
-%type <range>	relation_expr_opt_alias
+%type <range>	relation_expr_opt_alias ora_dml_target ora_inline_view
 %type <alias>	for_portion_of_opt_alias
 %type <node>	for_portion_of_clause
 %type <node>	tablesample_clause opt_repeatable_clause
@@ -16242,6 +16243,14 @@ insert_target:
 						$1->alias = makeAlias($4, NIL);
 					$$ = $1;
 				}
+			| ora_inline_view
+				{ pg_yyget_extra(yyscanner)->insert_target_state = ORA_INSERT_TARGET_AFTER_NAME; }
+			ora_opt_insert_alias
+				{
+					if ($3 != NULL)
+						$1->alias = makeAlias($3, NIL);
+					$$ = $1;
+				}
 		;
 
 ora_opt_insert_alias:
@@ -16421,7 +16430,7 @@ returning_option_kind:
  *
  *****************************************************************************/
 
-DeleteStmt: opt_with_clause DELETE_P FROM relation_expr_opt_alias
+DeleteStmt: opt_with_clause DELETE_P FROM ora_dml_target
 			using_clause where_or_current_clause returning_clause
 				{
 					DeleteStmt *n = makeNode(DeleteStmt);
@@ -16430,6 +16439,18 @@ DeleteStmt: opt_with_clause DELETE_P FROM relation_expr_opt_alias
 					n->usingClause = $5;
 					n->whereClause = $6;
 					n->returningClause = $7;
+					n->withClause = $1;
+					$$ = (Node *) n;
+				}
+			/* in Oracle, FROM is optional */
+			| opt_with_clause DELETE_P ora_dml_target
+			where_or_current_clause returning_clause
+				{
+					DeleteStmt *n = makeNode(DeleteStmt);
+
+					n->relation = $3;
+					n->whereClause = $4;
+					n->returningClause = $5;
 					n->withClause = $1;
 					$$ = (Node *) n;
 				}
@@ -16506,7 +16527,7 @@ opt_nowait_or_skip:
  *
  *****************************************************************************/
 
-UpdateStmt: opt_with_clause UPDATE relation_expr_opt_alias
+UpdateStmt: opt_with_clause UPDATE ora_dml_target
 			SET set_clause_list
 			from_clause
 			where_or_current_clause
@@ -18153,6 +18174,46 @@ relation_expr_list:
 			| relation_expr_list ',' relation_expr	{ $$ = lappend($1, $3); }
 		;
 
+
+/*
+ * Target of UPDATE and DELETE, which can be a subquery in Oracle.  See
+ * relation_expr_opt_alias for the precedence.
+ */
+ora_dml_target:
+			relation_expr_opt_alias
+				{
+					$$ = $1;
+				}
+			| ora_inline_view						%prec UMINUS
+				{
+					$$ = $1;
+				}
+			| ora_inline_view ColId
+				{
+					$1->alias = makeAlias($2, NIL);
+					$$ = $1;
+				}
+			| ora_inline_view AS ColId
+				{
+					$1->alias = makeAlias($3, NIL);
+					$$ = $1;
+				}
+		;
+
+ora_inline_view:
+			select_with_parens
+				{
+					$$ = makeInlineView($1, NO_CHECK_OPTION, @1);
+				}
+			| '(' select_no_parens WITH CHECK OPTION ')'
+				{
+					$$ = makeInlineView($2, CASCADED_CHECK_OPTION, @1);
+				}
+			| '(' select_no_parens WITH READ ONLY ')'
+				{
+					$$ = makeInlineView($2, READ_ONLY_OPTION, @1);
+				}
+		;
 
 /*
  * Given "UPDATE foo set set ...", we have to decide without looking any
@@ -25392,6 +25453,20 @@ withoutDefaultLength(TypeName *typename)
 		((A_Const *) linitial(typename->typmods))->location == DEFAULT_LENGTH_LOCATION)
 		typename->typmods = NIL;
 	return typename;
+}
+
+/* Subquery as the target of INSERT, UPDATE or DELETE */
+static RangeVar *
+makeInlineView(Node *query, ViewCheckOption option, int location)
+{
+	RangeVar   *n = makeRangeVar(NULL, pstrdup(""), location);
+	OraInlineView *v = makeNode(OraInlineView);
+
+	v->query = query;
+	v->option = option;
+	v->location = location;
+	n->orainlineview = (Node *) v;
+	return n;
 }
 
 static Node *
