@@ -448,7 +448,9 @@ transformExprRecurse(ParseState *pstate, Node *expr)
 
 				n->arg = (Expr *) transformExprRecurse(pstate, (Node *) n->arg);
 				/* the argument can be any type, so don't coerce it */
-				n->argisrow = type_is_rowtype(exprType((Node *) n->arg));
+				/* an object whose attributes are null isn't null itself */
+				n->argisrow = type_is_rowtype(exprType((Node *) n->arg)) &&
+					!get_typisobject(getBaseType(exprType((Node *) n->arg)));
 				result = expr;
 				break;
 			}

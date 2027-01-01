@@ -142,6 +142,26 @@ INSERT INTO ov_update VALUES (ov_person(NULL, NULL, NULL));
 DECLARE v ov_person := ov_person(NULL, NULL, NULL); BEGIN INSERT INTO ov_update VALUES (v); UPDATE ov_update t SET VALUE(t) = v; END;
 /
 SELECT COUNT(*) FROM ov_update;
+-- an object is null as a whole, whatever its attributes are
+SELECT COUNT(*) FROM ov_update t WHERE VALUE(t) IS NOT NULL;
+CREATE TABLE ov_nulls (n int, p ov_person);
+INSERT INTO ov_nulls VALUES (1, NULL), (2, ov_person(NULL, NULL, NULL)), (3, ov_person(1, NULL, NULL));
+CREATE VIEW ov_nulls_view AS SELECT n, p IS NULL AS a, p IS NOT NULL AS b, NOT p IS NULL AS c FROM ov_nulls;
+SELECT * FROM ov_nulls_view ORDER BY n;
+SELECT pg_get_viewdef('ov_nulls_view'::regclass);
+SELECT n FROM ov_nulls WHERE p IS NULL ORDER BY n;
+SELECT n FROM ov_nulls WHERE p IS NOT NULL ORDER BY n;
+DECLARE
+  a ov_person;
+  b ov_person := ov_person(NULL, NULL, NULL);
+  c ov_person := ov_person(1, NULL, NULL);
+BEGIN
+  RAISE INFO '% % %', a IS NULL, b IS NULL, c IS NULL;
+  RAISE INFO '% % %', a IS NOT NULL, b IS NOT NULL, c IS NOT NULL;
+END;
+/
+DROP VIEW ov_nulls_view;
+DROP TABLE ov_nulls;
 -- a column with this name
 CREATE TABLE ov_value (value int);
 INSERT INTO ov_value VALUES (1);
