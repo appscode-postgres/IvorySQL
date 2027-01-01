@@ -112,7 +112,107 @@ static const struct
 	SORT("ARABIC", 54),
 	SORT("BENGALI", 55),
 	SORT("THAI_DICTIONARY", 56),
+
+	/* those of nls_uca_rules.txt */
+	SORT("GENERIC_M", 100),
+	SORT("FRENCH_M", 101),
+	SORT("CANADIAN_M", 102),
+	SORT("DANISH_M", 103),
+	SORT("SPANISH_M", 104),
+	SORT("THAI_M", 105),
+	/* its accents count from the end, too */
+	SORT("CANADIAN FRENCH", 102),
+	SORT("UCA1210_DUCET", 110),
+	SORT("UCA1210_ORADUCET", 110),
+	SORT("UCA1210_CFRENCH", 111),
+	SORT("UCA1210_DANISH", 112),
+	SORT("UCA1210_SPANISH", 113),
+	SORT("UCA1210_TSPANISH", 114),
+	SORT("UCA1210_THAI", 115),
+	SORT("UCA0700_DUCET", 110),
+	SORT("UCA0700_ORADUCET", 110),
+	SORT("UCA0700_CFRENCH", 111),
+	SORT("UCA0700_DANISH", 112),
+	SORT("UCA0700_SPANISH", 113),
+	SORT("UCA0700_TSPANISH", 114),
+	SORT("UCA0700_THAI", 115),
+	SORT("UCA0620_DUCET", 110),
+	SORT("UCA0620_CFRENCH", 111),
+	SORT("UCA0620_DANISH", 112),
+	SORT("UCA0620_SPANISH", 113),
+	SORT("UCA0620_TSPANISH", 114),
+	SORT("UCA0620_THAI", 115),
 };
+
+/*
+ * A sort of the Unicode Collation Algorithm with all its options, such as
+ * UCA1210_DUCET_S4_VS_BN_NY_EN_FN_HN_DN_MN.  The strength S and the kind V of
+ * variable weights can be chosen; the other options must be those that the sort
+ * has.
+ */
+static const char *
+find_uca_sort(const char *name, OraSort *sort)
+{
+	static const char pattern[] = "_S?_V?_B?_NY_EN_F?_HN_DN_MN";
+	char	   *upper = pstrdup(name);
+	char	   *options;
+	OraSort		found = ORA_SORT_BINARY;
+
+	for (char *p = upper; *p; p++)
+		*p = pg_ascii_toupper((unsigned char) *p);
+	if (strncmp(upper, "UCA", 3) != 0 || strlen(upper) <= strlen(pattern))
+		return NULL;
+	options = upper + strlen(upper) - strlen(pattern);
+	for (int i = 0; pattern[i]; i++)
+	{
+		if (pattern[i] != '?' && pattern[i] != options[i])
+			return NULL;
+	}
+
+	for (int i = 0; i < lengthof(sorts); i++)
+	{
+		if (strlen(sorts[i].name) == options - upper &&
+			strncmp(sorts[i].name, upper, options - upper) == 0)
+			found = sorts[i].sort;
+	}
+	if (found == ORA_SORT_BINARY || found != ORA_SORT_NUMBER(found) ||
+		options[8] != (found == 111 ? 'Y' : 'N') ||
+		options[17] != (found == 112 ? 'U' : 'N'))
+		return NULL;
+
+	switch (options[2])
+	{
+		case '1':
+			found |= ORA_SORT_AI;
+			break;
+		case '2':
+			found |= ORA_SORT_CI;
+			break;
+		case '3':
+			found |= ORA_SORT_STRENGTH_3;
+			break;
+		case '4':
+			break;
+		default:
+			return NULL;
+	}
+	switch (options[5])
+	{
+		case 'S':
+			break;
+		case 'B':
+			found |= ORA_SORT_BLANKED;
+			break;
+		case 'N':
+			found |= ORA_SORT_NON_IGNORABLE;
+			break;
+		default:
+			return NULL;
+	}
+	if (sort)
+		*sort = found;
+	return upper;
+}
 
 /* Returns the name as it is written in the table, or NULL */
 const char *
@@ -127,7 +227,7 @@ ora_find_sort(const char *name, OraSort *sort)
 			return sorts[i].name;
 		}
 	}
-	return NULL;
+	return find_uca_sort(name, sort);
 }
 
 /* The names one after the other, BINARY at first, and then NULL */

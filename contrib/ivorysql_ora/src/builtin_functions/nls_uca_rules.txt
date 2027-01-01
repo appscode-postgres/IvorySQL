@@ -1,0 +1,80 @@
+# nls_uca_rules.txt
+#
+# The multilingual sorts of NLS_SORT, input of generate-nls_uca_table.pl.
+#
+# They have the order of Unicode's Default Unicode Collation Element Table
+# (DUCET), version 12.1, and changes for some languages, which are those of the
+# Unicode Common Locale Data Repository (CLDR).  Both are used under the Unicode
+# License, see src/tools/ora_nls/LICENSE.cldr.
+#
+# sort NUMBER NAME [NAME ...]
+#	Starts a sort.  The number is in the keys that indexes are made of, so it
+#	stands for exactly this table.  If a table has to change, it gets a new
+#	number, and the old one stays for the indexes that have it.
+# punctuation trimmed | shifted
+#	Blanks and punctuation only count if strings don't differ in anything else.
+#	With "trimmed", a string without them is then the first one; "shifted" is
+#	that of the Unicode Collation Algorithm.
+# accents backward
+#	Accents are compared from the end of the string.
+# case upper
+#	Capital letters come before small ones.
+# after LETTER NEW-LETTER ..., before LETTER NEW-LETTER ...
+#	Letters of their own at this place, in lower case.
+# accent LETTER NEW-LETTER ...
+#	Like the letter, but with another accent.
+# like LETTER NEW-LETTER ...
+#	Like the letter, with a smaller difference than that of accents.
+
+# The order of ISO 14651
+sort 100 GENERIC_M
+punctuation trimmed
+sort 101 FRENCH_M
+punctuation trimmed
+accents backward
+sort 102 CANADIAN_M
+punctuation trimmed
+accents backward
+sort 103 DANISH_M
+punctuation trimmed
+case upper
+accent d đ ð
+accent y ü ű
+before ǀ æ ø å
+accent æ ä
+accent ø ö ő
+like å aa
+sort 104 SPANISH_M
+punctuation trimmed
+after n ñ
+after c ch
+after l ll
+sort 105 THAI_M
+punctuation trimmed
+
+# The Unicode Collation Algorithm.  The sorts of its versions 6.2 and 7.0 have the
+# table of version 12.1, too.
+sort 110 UCA1210_DUCET UCA1210_ORADUCET UCA0700_DUCET UCA0700_ORADUCET UCA0620_DUCET
+punctuation shifted
+sort 111 UCA1210_CFRENCH UCA0700_CFRENCH UCA0620_CFRENCH
+punctuation shifted
+accents backward
+sort 112 UCA1210_DANISH UCA0700_DANISH UCA0620_DANISH
+punctuation shifted
+case upper
+accent d đ ð
+accent y ü ű
+before ǀ æ ø å
+accent æ ä
+accent ø ö ő
+like å aa
+sort 113 UCA1210_SPANISH UCA0700_SPANISH UCA0620_SPANISH
+punctuation shifted
+after n ñ
+sort 114 UCA1210_TSPANISH UCA0700_TSPANISH UCA0620_TSPANISH
+punctuation shifted
+after n ñ
+after c ch
+after l ll
+sort 115 UCA1210_THAI UCA0700_THAI UCA0620_THAI
+punctuation shifted
