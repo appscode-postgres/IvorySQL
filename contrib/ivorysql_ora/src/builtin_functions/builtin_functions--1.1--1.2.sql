@@ -1662,9 +1662,251 @@ CREATE FUNCTION sys.nlssort(pg_catalog.text) RETURNS sys.raw
 AS 'MODULE_PATHNAME', 'ora_nlssort'
 LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
+CREATE FUNCTION sys.ora_nlssort_support(pg_catalog.internal) RETURNS pg_catalog.internal
+AS 'MODULE_PATHNAME', 'ora_nlssort_support'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
 CREATE FUNCTION sys.nlssort(pg_catalog.text, pg_catalog.text) RETURNS sys.raw
 AS 'MODULE_PATHNAME', 'ora_nlssort'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE
+SUPPORT sys.ora_nlssort_support;
+
+/* What queries are sorted by with NLS_SORT, see ora_sort.c */
+CREATE FUNCTION sys._ora_sort_key(pg_catalog.text, sort pg_catalog.int4) RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_sort_key'
 LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/*
+ * Compare strings by these keys, for queries that can't have the key as another
+ * column.  The collation of the strings says which sort that is; each of these
+ * collations is only a name for it, with its number.
+ */
+CREATE COLLATION sys._ora_sort_1 (provider = builtin, locale = 'C');
+CREATE COLLATION sys._ora_sort_2 (provider = builtin, locale = 'C');
+
+CREATE FUNCTION sys._ora_sort_sortsupport(pg_catalog.internal) RETURNS pg_catalog.void
+AS 'MODULE_PATHNAME', 'ora_sort_sortsupport'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_char_sortsupport(pg_catalog.internal) RETURNS pg_catalog.void
+AS 'MODULE_PATHNAME', 'ora_sort_char_sortsupport'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_lt(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_lt'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_le(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_le'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_eq(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_eq'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_ge(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_ge'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_gt(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_gt'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_cmp(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.int4
+AS 'MODULE_PATHNAME', 'ora_sort_cmp'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys.|<| (
+  LEFTARG = pg_catalog.text, RIGHTARG = pg_catalog.text, FUNCTION = sys._ora_sort_lt,
+  COMMUTATOR = OPERATOR(sys.|>|), NEGATOR = OPERATOR(sys.|>=|),
+  RESTRICT = pg_catalog.scalarltsel, JOIN = pg_catalog.scalarltjoinsel);
+
+CREATE OPERATOR sys.|<=| (
+  LEFTARG = pg_catalog.text, RIGHTARG = pg_catalog.text, FUNCTION = sys._ora_sort_le,
+  COMMUTATOR = OPERATOR(sys.|>=|), NEGATOR = OPERATOR(sys.|>|),
+  RESTRICT = pg_catalog.scalarlesel, JOIN = pg_catalog.scalarlejoinsel);
+
+CREATE OPERATOR sys.|=| (
+  LEFTARG = pg_catalog.text, RIGHTARG = pg_catalog.text, FUNCTION = sys._ora_sort_eq,
+  COMMUTATOR = OPERATOR(sys.|=|),
+  RESTRICT = pg_catalog.eqsel, JOIN = pg_catalog.eqjoinsel, MERGES);
+
+CREATE OPERATOR sys.|>=| (
+  LEFTARG = pg_catalog.text, RIGHTARG = pg_catalog.text, FUNCTION = sys._ora_sort_ge,
+  COMMUTATOR = OPERATOR(sys.|<=|), NEGATOR = OPERATOR(sys.|<|),
+  RESTRICT = pg_catalog.scalargesel, JOIN = pg_catalog.scalargejoinsel);
+
+CREATE OPERATOR sys.|>| (
+  LEFTARG = pg_catalog.text, RIGHTARG = pg_catalog.text, FUNCTION = sys._ora_sort_gt,
+  COMMUTATOR = OPERATOR(sys.|<|), NEGATOR = OPERATOR(sys.|<=|),
+  RESTRICT = pg_catalog.scalargtsel, JOIN = pg_catalog.scalargtjoinsel);
+
+CREATE OPERATOR CLASS sys._ora_sort_text_ops FOR TYPE pg_catalog.text USING btree AS
+  OPERATOR 1 sys.|<|, OPERATOR 2 sys.|<=|, OPERATOR 3 sys.|=|, OPERATOR 4 sys.|>=|, OPERATOR 5 sys.|>|,
+  FUNCTION 1 sys._ora_sort_cmp(pg_catalog.text, pg_catalog.text),
+  FUNCTION 2 (pg_catalog.text, pg_catalog.text) sys._ora_sort_sortsupport(pg_catalog.internal);
+
+CREATE FUNCTION sys._ora_sort_lt(pg_catalog.bpchar, pg_catalog.bpchar) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_lt'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_le(pg_catalog.bpchar, pg_catalog.bpchar) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_le'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_eq(pg_catalog.bpchar, pg_catalog.bpchar) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_eq'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_ge(pg_catalog.bpchar, pg_catalog.bpchar) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_ge'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_gt(pg_catalog.bpchar, pg_catalog.bpchar) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_gt'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_cmp(pg_catalog.bpchar, pg_catalog.bpchar) RETURNS pg_catalog.int4
+AS 'MODULE_PATHNAME', 'ora_sort_cmp'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys.|<| (
+  LEFTARG = pg_catalog.bpchar, RIGHTARG = pg_catalog.bpchar, FUNCTION = sys._ora_sort_lt,
+  COMMUTATOR = OPERATOR(sys.|>|), NEGATOR = OPERATOR(sys.|>=|),
+  RESTRICT = pg_catalog.scalarltsel, JOIN = pg_catalog.scalarltjoinsel);
+
+CREATE OPERATOR sys.|<=| (
+  LEFTARG = pg_catalog.bpchar, RIGHTARG = pg_catalog.bpchar, FUNCTION = sys._ora_sort_le,
+  COMMUTATOR = OPERATOR(sys.|>=|), NEGATOR = OPERATOR(sys.|>|),
+  RESTRICT = pg_catalog.scalarlesel, JOIN = pg_catalog.scalarlejoinsel);
+
+CREATE OPERATOR sys.|=| (
+  LEFTARG = pg_catalog.bpchar, RIGHTARG = pg_catalog.bpchar, FUNCTION = sys._ora_sort_eq,
+  COMMUTATOR = OPERATOR(sys.|=|),
+  RESTRICT = pg_catalog.eqsel, JOIN = pg_catalog.eqjoinsel, MERGES);
+
+CREATE OPERATOR sys.|>=| (
+  LEFTARG = pg_catalog.bpchar, RIGHTARG = pg_catalog.bpchar, FUNCTION = sys._ora_sort_ge,
+  COMMUTATOR = OPERATOR(sys.|<=|), NEGATOR = OPERATOR(sys.|<|),
+  RESTRICT = pg_catalog.scalargesel, JOIN = pg_catalog.scalargejoinsel);
+
+CREATE OPERATOR sys.|>| (
+  LEFTARG = pg_catalog.bpchar, RIGHTARG = pg_catalog.bpchar, FUNCTION = sys._ora_sort_gt,
+  COMMUTATOR = OPERATOR(sys.|<|), NEGATOR = OPERATOR(sys.|<=|),
+  RESTRICT = pg_catalog.scalargtsel, JOIN = pg_catalog.scalargtjoinsel);
+
+CREATE OPERATOR CLASS sys._ora_sort_bpchar_ops FOR TYPE pg_catalog.bpchar USING btree AS
+  OPERATOR 1 sys.|<|, OPERATOR 2 sys.|<=|, OPERATOR 3 sys.|=|, OPERATOR 4 sys.|>=|, OPERATOR 5 sys.|>|,
+  FUNCTION 1 sys._ora_sort_cmp(pg_catalog.bpchar, pg_catalog.bpchar),
+  FUNCTION 2 (pg_catalog.bpchar, pg_catalog.bpchar) sys._ora_sort_char_sortsupport(pg_catalog.internal);
+
+CREATE FUNCTION sys._ora_sort_lt(sys.oracharchar, sys.oracharchar) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_lt'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_le(sys.oracharchar, sys.oracharchar) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_le'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_eq(sys.oracharchar, sys.oracharchar) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_eq'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_ge(sys.oracharchar, sys.oracharchar) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_ge'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_gt(sys.oracharchar, sys.oracharchar) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_gt'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_cmp(sys.oracharchar, sys.oracharchar) RETURNS pg_catalog.int4
+AS 'MODULE_PATHNAME', 'ora_sort_cmp'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys.|<| (
+  LEFTARG = sys.oracharchar, RIGHTARG = sys.oracharchar, FUNCTION = sys._ora_sort_lt,
+  COMMUTATOR = OPERATOR(sys.|>|), NEGATOR = OPERATOR(sys.|>=|),
+  RESTRICT = pg_catalog.scalarltsel, JOIN = pg_catalog.scalarltjoinsel);
+
+CREATE OPERATOR sys.|<=| (
+  LEFTARG = sys.oracharchar, RIGHTARG = sys.oracharchar, FUNCTION = sys._ora_sort_le,
+  COMMUTATOR = OPERATOR(sys.|>=|), NEGATOR = OPERATOR(sys.|>|),
+  RESTRICT = pg_catalog.scalarlesel, JOIN = pg_catalog.scalarlejoinsel);
+
+CREATE OPERATOR sys.|=| (
+  LEFTARG = sys.oracharchar, RIGHTARG = sys.oracharchar, FUNCTION = sys._ora_sort_eq,
+  COMMUTATOR = OPERATOR(sys.|=|),
+  RESTRICT = pg_catalog.eqsel, JOIN = pg_catalog.eqjoinsel, MERGES);
+
+CREATE OPERATOR sys.|>=| (
+  LEFTARG = sys.oracharchar, RIGHTARG = sys.oracharchar, FUNCTION = sys._ora_sort_ge,
+  COMMUTATOR = OPERATOR(sys.|<=|), NEGATOR = OPERATOR(sys.|<|),
+  RESTRICT = pg_catalog.scalargesel, JOIN = pg_catalog.scalargejoinsel);
+
+CREATE OPERATOR sys.|>| (
+  LEFTARG = sys.oracharchar, RIGHTARG = sys.oracharchar, FUNCTION = sys._ora_sort_gt,
+  COMMUTATOR = OPERATOR(sys.|<|), NEGATOR = OPERATOR(sys.|<=|),
+  RESTRICT = pg_catalog.scalargtsel, JOIN = pg_catalog.scalargtjoinsel);
+
+CREATE OPERATOR CLASS sys._ora_sort_oracharchar_ops FOR TYPE sys.oracharchar USING btree AS
+  OPERATOR 1 sys.|<|, OPERATOR 2 sys.|<=|, OPERATOR 3 sys.|=|, OPERATOR 4 sys.|>=|, OPERATOR 5 sys.|>|,
+  FUNCTION 1 sys._ora_sort_cmp(sys.oracharchar, sys.oracharchar),
+  FUNCTION 2 (sys.oracharchar, sys.oracharchar) sys._ora_sort_char_sortsupport(pg_catalog.internal);
+
+CREATE FUNCTION sys._ora_sort_lt(sys.oracharbyte, sys.oracharbyte) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_lt'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_le(sys.oracharbyte, sys.oracharbyte) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_le'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_eq(sys.oracharbyte, sys.oracharbyte) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_eq'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_ge(sys.oracharbyte, sys.oracharbyte) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_ge'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_gt(sys.oracharbyte, sys.oracharbyte) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_sort_gt'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_cmp(sys.oracharbyte, sys.oracharbyte) RETURNS pg_catalog.int4
+AS 'MODULE_PATHNAME', 'ora_sort_cmp'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR sys.|<| (
+  LEFTARG = sys.oracharbyte, RIGHTARG = sys.oracharbyte, FUNCTION = sys._ora_sort_lt,
+  COMMUTATOR = OPERATOR(sys.|>|), NEGATOR = OPERATOR(sys.|>=|),
+  RESTRICT = pg_catalog.scalarltsel, JOIN = pg_catalog.scalarltjoinsel);
+
+CREATE OPERATOR sys.|<=| (
+  LEFTARG = sys.oracharbyte, RIGHTARG = sys.oracharbyte, FUNCTION = sys._ora_sort_le,
+  COMMUTATOR = OPERATOR(sys.|>=|), NEGATOR = OPERATOR(sys.|>|),
+  RESTRICT = pg_catalog.scalarlesel, JOIN = pg_catalog.scalarlejoinsel);
+
+CREATE OPERATOR sys.|=| (
+  LEFTARG = sys.oracharbyte, RIGHTARG = sys.oracharbyte, FUNCTION = sys._ora_sort_eq,
+  COMMUTATOR = OPERATOR(sys.|=|),
+  RESTRICT = pg_catalog.eqsel, JOIN = pg_catalog.eqjoinsel, MERGES);
+
+CREATE OPERATOR sys.|>=| (
+  LEFTARG = sys.oracharbyte, RIGHTARG = sys.oracharbyte, FUNCTION = sys._ora_sort_ge,
+  COMMUTATOR = OPERATOR(sys.|<=|), NEGATOR = OPERATOR(sys.|<|),
+  RESTRICT = pg_catalog.scalargesel, JOIN = pg_catalog.scalargejoinsel);
+
+CREATE OPERATOR sys.|>| (
+  LEFTARG = sys.oracharbyte, RIGHTARG = sys.oracharbyte, FUNCTION = sys._ora_sort_gt,
+  COMMUTATOR = OPERATOR(sys.|<|), NEGATOR = OPERATOR(sys.|<=|),
+  RESTRICT = pg_catalog.scalargtsel, JOIN = pg_catalog.scalargtjoinsel);
+
+CREATE OPERATOR CLASS sys._ora_sort_oracharbyte_ops FOR TYPE sys.oracharbyte USING btree AS
+  OPERATOR 1 sys.|<|, OPERATOR 2 sys.|<=|, OPERATOR 3 sys.|=|, OPERATOR 4 sys.|>=|, OPERATOR 5 sys.|>|,
+  FUNCTION 1 sys._ora_sort_cmp(sys.oracharbyte, sys.oracharbyte),
+  FUNCTION 2 (sys.oracharbyte, sys.oracharbyte) sys._ora_sort_char_sortsupport(pg_catalog.internal);
 
 CREATE FUNCTION sys.ora_check_nls_case(pg_catalog.text, nlsparam pg_catalog.text)
 RETURNS pg_catalog.text

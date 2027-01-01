@@ -1998,7 +1998,10 @@ WHERE c.namespace::pg_catalog.text IN (SELECT s.namespace FROM sys.ora_dbms_sess
 /* Settings of the national language support */
 CREATE VIEW sys._ora_nls_parameter_list AS
 SELECT p.pos, p.parameter, p.session_value,
-	COALESCE((SELECT s.reset_val FROM pg_catalog.pg_settings s WHERE s.name = p.setting), p.session_value) AS initial_value
+	COALESCE((SELECT CASE WHEN s.name = 'nls_sort' AND s.reset_val = 'BINARY'
+			THEN (SELECT COALESCE(o.locale, 'BINARY') FROM sys._ora_database_order o)
+			ELSE s.reset_val END
+		FROM pg_catalog.pg_settings s WHERE s.name = p.setting), p.session_value) AS initial_value
 FROM (VALUES
 	(1, 'NLS_LANGUAGE', 'nls_language', pg_catalog.current_setting('nls_language')),
 	(2, 'NLS_TERRITORY', 'nls_territory', pg_catalog.current_setting('nls_territory')),
@@ -2008,7 +2011,9 @@ FROM (VALUES
 	(6, 'NLS_CALENDAR', NULL, 'GREGORIAN'),
 	(7, 'NLS_DATE_FORMAT', 'nls_date_format', pg_catalog.current_setting('nls_date_format')),
 	(8, 'NLS_DATE_LANGUAGE', 'nls_date_language', pg_catalog.current_setting('nls_date_language')),
-	(9, 'NLS_SORT', NULL, (SELECT COALESCE(o.locale, 'BINARY') FROM sys._ora_database_order o)),
+	(9, 'NLS_SORT', 'nls_sort', CASE WHEN pg_catalog.current_setting('nls_sort') <> 'BINARY'
+		THEN pg_catalog.current_setting('nls_sort')
+		ELSE (SELECT COALESCE(o.locale, 'BINARY') FROM sys._ora_database_order o) END),
 	(10, 'NLS_TIME_FORMAT', 'nls_time_format', pg_catalog.current_setting('nls_time_format')),
 	(11, 'NLS_TIMESTAMP_FORMAT', 'nls_timestamp_format', pg_catalog.current_setting('nls_timestamp_format')),
 	(12, 'NLS_TIME_TZ_FORMAT', 'nls_time_tz_format', pg_catalog.current_setting('nls_time_tz_format')),
