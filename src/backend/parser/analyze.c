@@ -3329,6 +3329,103 @@ transformUpdateStmt(ParseState *pstate, UpdateStmt *stmt)
 }
 
 /*
+ * UPDATE object_table t SET VALUE(t) = object: assign the attributes to the
+ * columns, like SET (a, b) = (SELECT v.a, v.b FROM (SELECT object AS v)), so that
+ * the expression is evaluated once.
+ */
+static List *
+expandObjectTarget(ParseState *pstate, List *origTlist)
+{
+	List	   *result = NIL;
+
+	foreach_node(ResTarget, target, origTlist)
+	{
+		ColumnRef  *alias;
+		Relation	rel = pstate->p_target_relation;
+		TypeCast   *cast;
+		SelectStmt *inner;
+		SelectStmt *outer;
+		RangeSubselect *from;
+		SubLink    *sublink;
+		List	   *columns = NIL;
+
+		if (target->indirection == NIL ||
+			!IsA(linitial(target->indirection), ColumnRef))
+		{
+			result = lappend(result, target);
+			continue;
+		}
+
+		alias = linitial_node(ColumnRef, target->indirection);
+		if (strcmp(strVal(linitial(alias->fields)),
+				   pstate->p_target_nsitem->p_names->aliasname) != 0 ||
+			!OidIsValid(RelationGetForm(rel)->reloftype))
+			ereport(ERROR,
+					(errcode(ERRCODE_UNDEFINED_COLUMN),
+					 errmsg("\"%s\" is not the alias of an object table",
+							strVal(linitial(alias->fields))),
+					 parser_errposition(pstate, alias->location)));
+
+		cast = makeNode(TypeCast);
+		cast->arg = target->val;
+		cast->typeName = makeTypeNameFromOid(RelationGetForm(rel)->reloftype, -1);
+		cast->location = exprLocation(target->val);
+		inner = makeNode(SelectStmt);
+		inner->targetList = list_make1(makeNode(ResTarget));
+		((ResTarget *) linitial(inner->targetList))->name = pstrdup("value");
+		((ResTarget *) linitial(inner->targetList))->val = (Node *) cast;
+		((ResTarget *) linitial(inner->targetList))->location = -1;
+		from = makeNode(RangeSubselect);
+		from->subquery = (Node *) inner;
+		from->alias = makeAlias("*VALUE*", NIL);
+		outer = makeNode(SelectStmt);
+		outer->fromClause = list_make1(from);
+
+		for (int i = 0; i < RelationGetNumberOfAttributes(rel); i++)
+		{
+			Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), i);
+			ColumnRef  *object;
+			A_Indirection *ind;
+			ResTarget  *res;
+
+			if (att->attisdropped)
+				continue;
+			object = makeNode(ColumnRef);
+			object->fields = list_make2(makeString("*VALUE*"), makeString("value"));
+			object->location = -1;
+			ind = makeNode(A_Indirection);
+			ind->arg = (Node *) object;
+			ind->indirection = list_make1(makeString(pstrdup(NameStr(att->attname))));
+			res = makeNode(ResTarget);
+			res->val = (Node *) ind;
+			res->location = -1;
+			outer->targetList = lappend(outer->targetList, res);
+
+			res = makeNode(ResTarget);
+			res->name = pstrdup(NameStr(att->attname));
+			res->location = target->location;
+			columns = lappend(columns, res);
+		}
+
+		sublink = makeNode(SubLink);
+		sublink->subLinkType = EXPR_SUBLINK;
+		sublink->subselect = (Node *) outer;
+		sublink->location = target->location;
+		foreach_node(ResTarget, column, columns)
+		{
+			MultiAssignRef *ref = makeNode(MultiAssignRef);
+
+			ref->source = (Node *) sublink;
+			ref->colno = foreach_current_index(column) + 1;
+			ref->ncolumns = list_length(columns);
+			column->val = (Node *) ref;
+		}
+		result = list_concat(result, columns);
+	}
+	return result;
+}
+
+/*
  * transformUpdateTargetList -
  *	handle SET clause in UPDATE/MERGE/INSERT ... ON CONFLICT UPDATE
  */
@@ -3340,6 +3437,8 @@ transformUpdateTargetList(ParseState *pstate, List *origTlist)
 	ListCell   *orig_tl;
 	ListCell   *tl;
 
+	if (compatible_db == ORA_PARSER)
+		origTlist = expandObjectTarget(pstate, origTlist);
 	tlist = transformTargetList(pstate, origTlist,
 								EXPR_KIND_UPDATE_SOURCE);
 
