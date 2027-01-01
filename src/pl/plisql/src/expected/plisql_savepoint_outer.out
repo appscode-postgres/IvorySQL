@@ -434,7 +434,7 @@ BEGIN
   BEGIN FOR r IN (SELECT a FROM t WHERE a < 4 FOR UPDATE) LOOP back('a'); END LOOP; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
 END;
 /
-NOTICE:  -1001 ORA-N: cursor "<unnamed portal N>" does not exist
+NOTICE:  -1002 ORA-N: fetch out of sequence
 NOTICE:  cannot roll back to a savepoint inside a cursor loop that is not read-only and was started after the savepoint
 -- package variables, temporary LOB
 CREATE PACKAGE pk IS v int := 1; l clob; CURSOR c IS SELECT a FROM t ORDER BY a; END;

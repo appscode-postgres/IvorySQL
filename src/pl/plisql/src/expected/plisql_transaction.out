@@ -355,12 +355,15 @@ BEGIN
     END LOOP;
 END;
 $$;
+ERROR:  fetch out of sequence
+DETAIL:  The cursor was opened FOR UPDATE, and after that its transaction has ended or was rolled back.
+CONTEXT:  PL/iSQL function inline_code_block line 5 at FOR over cursor
 SELECT * FROM test1;
- a |      b      
----+-------------
+ a |    b    
+---+---------
+ 2 | two
+ 3 | three
  1 | one one
- 2 | two two
- 3 | three three
 (3 rows)
 
 SELECT * FROM pg_cursors;
@@ -380,12 +383,15 @@ BEGIN
     END LOOP;
 END;
 $$;
+ERROR:  fetch out of sequence
+DETAIL:  The cursor was opened FOR UPDATE, and after that its transaction has ended or was rolled back.
+CONTEXT:  PL/iSQL function inline_code_block line 4 at FOR over SELECT rows
 SELECT * FROM test1;
- a |      b      
----+-------------
+ a |    b    
+---+---------
+ 2 | two
+ 3 | three
  1 | one one
- 2 | two two
- 3 | three three
 (3 rows)
 
 SELECT * FROM pg_cursors;

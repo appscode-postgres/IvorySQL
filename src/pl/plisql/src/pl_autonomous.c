@@ -22,6 +22,7 @@
 #include "postgres.h"
 
 #include "access/autonomous.h"
+#include "access/htup_details.h"
 #include "access/xact.h"
 #include "commands/event_trigger.h"
 #include "commands/trigger.h"
@@ -29,7 +30,9 @@
 #include "utils/memutils.h"
 #include "utils/ora_errnum.h"
 #include "utils/plancache.h"
+#include "utils/portal.h"
 #include "utils/resowner.h"
+#include "utils/typcache.h"
 
 #include "plisql.h"
 #include "pl_package.h"
@@ -75,6 +78,71 @@ plisql_mark_autonomous_transaction(PLiSQL_function *func, int location,
 }
 
 /*
+ * As in Oracle, the routine can use the cursors that it gets as arguments.  They
+ * are read before, because their query belongs to the other transaction.
+ */
+static void
+lend_cursors(PLiSQL_function *func, FunctionCallInfo fcinfo)
+{
+	bool		found = false;
+
+	if (CALLED_AS_TRIGGER(fcinfo) || CALLED_AS_EVENT_TRIGGER(fcinfo))
+		return;
+	for (int i = 0; i < func->fn_nargs; i++)
+	{
+		PLiSQL_datum *datum = func->datums[func->fn_argvarnos[i]];
+
+		if (datum->dtype == PLISQL_DTYPE_VAR && !fcinfo->args[i].isnull &&
+			((PLiSQL_var *) datum)->datatype->typoid == REFCURSOROID)
+		{
+			plisql_keep_cursor(fcinfo->args[i].value);
+			found = true;
+		}
+	}
+	if (found)
+		HoldMarkedPortals();
+}
+
+/*
+ * The other way round: the caller gets the cursors that the routine returns.
+ */
+static void
+return_cursors(PLiSQL_function *func, FunctionCallInfo fcinfo, Datum result)
+{
+	HeapTupleHeader row;
+	HeapTupleData tuple;
+	TupleDesc	tupdesc;
+
+	if (fcinfo->isnull || result == (Datum) 0 || func->fn_retset)
+		return;
+	if (func->fn_rettype == REFCURSOROID)
+		plisql_keep_cursor(result);
+	if (!func->fn_retistuple)
+		return;
+
+	/* OUT parameters */
+	row = DatumGetHeapTupleHeader(result);
+	tuple.t_len = HeapTupleHeaderGetDatumLength(row);
+	ItemPointerSetInvalid(&tuple.t_self);
+	tuple.t_tableOid = InvalidOid;
+	tuple.t_data = row;
+	tupdesc = lookup_rowtype_tupdesc(HeapTupleHeaderGetTypeId(row),
+									 HeapTupleHeaderGetTypMod(row));
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		bool		isnull;
+		Datum		value;
+
+		if (TupleDescAttr(tupdesc, i)->atttypid != REFCURSOROID)
+			continue;
+		value = heap_getattr(&tuple, i + 1, tupdesc, &isnull);
+		if (!isnull)
+			plisql_keep_cursor(value);
+	}
+	ReleaseTupleDesc(tupdesc);
+}
+
+/*
  * Run a routine in an autonomous transaction.
  *
  * resultcontext is where the caller of the routine expects its result: the
@@ -91,6 +159,7 @@ plisql_exec_autonomous(PLiSQL_function *func, FunctionCallInfo fcinfo,
 	volatile Datum result = (Datum) 0;
 	SuspendedTransaction *suspended;
 
+	lend_cursors(func, fcinfo);
 	suspended = BeginAutonomousTransaction();
 
 	PG_TRY();
@@ -121,6 +190,8 @@ plisql_exec_autonomous(PLiSQL_function *func, FunctionCallInfo fcinfo,
 										  simple_eval_resowner,
 										  resowner ? resowner : simple_eval_resowner,
 										  false);
+		if (!CALLED_AS_TRIGGER(fcinfo) && !CALLED_AS_EVENT_TRIGGER(fcinfo))
+			return_cursors(func, fcinfo, result);
 
 		if ((rc = SPI_finish()) != SPI_OK_FINISH)
 			elog(ERROR, "SPI_finish failed: %s", SPI_result_code_string(rc));

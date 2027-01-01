@@ -278,7 +278,7 @@ CALL pstate_cur_auto('BEGIN pstate_cur_body(30); pstate_cur.open_it; END;');
 SELECT * FROM pstate_cursors;
  open_cursors 
 --------------
-            1
+            2
 (1 row)
 
 CALL pstate_cur_user();

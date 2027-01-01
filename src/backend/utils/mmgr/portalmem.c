@@ -96,6 +96,9 @@ do { \
 
 static MemoryContext TopPortalContext = NULL;
 
+/* Cursors on the way from an autonomous transaction to the suspended one */
+static List *returned_portals = NIL;
+
 
 /* ----------------------------------------------------------------
  *				   public portal interface functions
@@ -763,6 +766,58 @@ HoldPortal(Portal portal)
 }
 
 /*
+ * Does the portal need the transaction that it was opened in, because it locks
+ * the rows that it returns?
+ */
+static bool
+portal_locks_rows(Portal portal)
+{
+	/* If the rows have been read already, the plan is gone. */
+	return portal->strategy == PORTAL_ONE_SELECT && portal->holdStore == NULL &&
+		portal->stmts != NIL &&
+		linitial_node(PlannedStmt, portal->stmts)->rowMarks != NIL;
+}
+
+/*
+ * The cursor stays open, but it has no more rows to fetch, as in Oracle when the
+ * locks of a cursor FOR UPDATE are gone.  The resources of the portal that
+ * belong to the transaction are released with that.
+ */
+static void
+stop_portal(Portal portal)
+{
+	MemoryContext oldcontext = MemoryContextSwitchTo(portal->portalContext);
+
+	/* FETCH still has to tell the client about the columns */
+	portal->tupDesc = CreateTupleDescCopy(portal->tupDesc);
+	MemoryContextSwitchTo(oldcontext);
+
+	portal->outOfSequence = true;
+	portal->fetchAttempted = false;
+	if (portal->cleanup)
+		portal->cleanup(portal);
+	PortalReleaseCachedPlan(portal);
+	portal->resowner = NULL;
+}
+
+/*
+ * Keep a portal open for the next transaction
+ */
+static void
+keep_portal(Portal portal)
+{
+	if (portal_locks_rows(portal) && portal->plCursor)
+		stop_portal(portal);
+	else if (portal->holdStore == NULL && !portal->outOfSequence)
+		HoldPortal(portal);
+
+	portal->resowner = NULL;
+	portal->createSubid = InvalidSubTransactionId;
+	portal->activeSubid = InvalidSubTransactionId;
+	portal->createLevel = 0;
+}
+
+/*
  * Pre-commit processing for portals.
  *
  * Holdable cursors created in this transaction need to be converted to
@@ -838,16 +893,7 @@ PreCommit_Portals(bool isPrepare)
 						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 						 errmsg("cannot PREPARE a transaction that has created a cursor WITH HOLD")));
 
-			/* HoldSubXactPortals() can have read its rows already */
-			if (portal->holdStore == NULL)
-				HoldPortal(portal);
-			else
-			{
-				portal->resowner = NULL;
-				portal->createSubid = InvalidSubTransactionId;
-				portal->activeSubid = InvalidSubTransactionId;
-				portal->createLevel = 0;
-			}
+			keep_portal(portal);
 
 			/* Report we changed state */
 			result = true;
@@ -905,6 +951,13 @@ AtAbort_Portals(void)
 		 */
 		if (portal->status == PORTAL_ACTIVE && shmem_exit_inprogress)
 			MarkPortalFailed(portal);
+
+		/*
+		 * The snapshot is about to go away.  ROLLBACK in a procedure has
+		 * called ForgetPortalSnapshots(), but not if a COMMIT fails while it
+		 * reads the rest of a cursor, and the procedure can go on after that.
+		 */
+		portal->portalSnapshot = NULL;
 
 		/*
 		 * Do nothing else to cursors held over from a previous transaction.
@@ -1390,6 +1443,10 @@ ThereAreNoReadyPortals(void)
  * non-exception code paths, the PL needs to clean such portals itself, since
  * transaction end won't do it anymore; but that should be normal practice
  * anyway.)
+ *
+ * The cursors that a PL has marked with keepAtXactEnd are held as well.  The
+ * same is true for those of the session, which ROLLBACK would close otherwise.
+ * See AdoptKeptPortals().
  */
 void
 HoldPinnedPortals(void)
@@ -1423,16 +1480,91 @@ HoldPinnedPortals(void)
 			if (portal->status != PORTAL_READY)
 				elog(ERROR, "pinned portal is not ready to be auto-held");
 
-			if (portal->holdStore == NULL)
-				HoldPortal(portal);
-			else
-			{
-				/* HoldSubXactPortals() has done the work already */
-				portal->createSubid = InvalidSubTransactionId;
-				portal->activeSubid = InvalidSubTransactionId;
-				portal->createLevel = 0;
-			}
+			keep_portal(portal);
 			portal->autoHeld = true;
+		}
+		else if ((portal->keepAtXactEnd || portal->sessionCursor) &&
+				 !portal->portalPinned &&
+				 portal->createSubid != InvalidSubTransactionId &&
+				 portal->strategy == PORTAL_ONE_SELECT &&
+				 portal->status == PORTAL_READY)
+			keep_portal(portal);
+		else
+			continue;
+
+		/*
+		 * Restart the iteration, because we could have run user-defined code
+		 * that dropped the next portal in the hash chain.
+		 */
+		hash_seq_term(&status);
+		hash_seq_init(&status, PortalHashTable);
+	}
+}
+
+/*
+ * Hold only the cursors that a PL has marked, in order to pass them to an
+ * autonomous transaction.  The mark is removed from those that can't be held.
+ */
+void
+HoldMarkedPortals(void)
+{
+	HASH_SEQ_STATUS status;
+	PortalHashEnt *hentry;
+
+	hash_seq_init(&status, PortalHashTable);
+
+	while ((hentry = (PortalHashEnt *) hash_seq_search(&status)) != NULL)
+	{
+		Portal		portal = hentry->portal;
+
+		if (!portal->keepAtXactEnd)
+			continue;
+		if (portal->portalPinned || portal->status != PORTAL_READY ||
+			portal->strategy != PORTAL_ONE_SELECT || portal_locks_rows(portal))
+		{
+			portal->keepAtXactEnd = false;
+			continue;
+		}
+		if (portal->createSubid == InvalidSubTransactionId)
+			continue;
+		keep_portal(portal);
+
+		/* Restart the iteration, as above */
+		hash_seq_term(&status);
+		hash_seq_init(&status, PortalHashTable);
+	}
+}
+
+/*
+ * A PL has ended a transaction and is in the next one.  The cursors that it
+ * wanted to keep belong to this one now, and not to the session.  So if nobody
+ * closes them, they are gone at its end.
+ *
+ * This is also for the case that the transaction could not be ended.
+ */
+void
+AdoptKeptPortals(void)
+{
+	HASH_SEQ_STATUS status;
+	PortalHashEnt *hentry;
+
+	hash_seq_init(&status, PortalHashTable);
+
+	while ((hentry = (PortalHashEnt *) hash_seq_search(&status)) != NULL)
+	{
+		Portal		portal = hentry->portal;
+
+		if (!portal->keepAtXactEnd)
+			continue;
+		portal->keepAtXactEnd = false;
+
+		if (portal->createSubid == InvalidSubTransactionId &&
+			!portal->sessionCursor && !portal->autoHeld &&
+			portal->borrowed == 0)
+		{
+			portal->createSubid = TopSubTransactionId;
+			portal->activeSubid = TopSubTransactionId;
+			portal->createLevel = 1;
 		}
 	}
 }
@@ -1495,8 +1627,9 @@ ForgetPortalSnapshots(void)
  * This is for procedural languages in which a cursor stays open when they roll
  * back to a savepoint.  It reads the remaining rows of the cursors, as for a
  * cursor WITH HOLD.  A cursor that locks or changes rows can't be kept: the
- * locks and changes go away.  That's an error if it drives a loop, otherwise
- * the cursor gets closed.
+ * locks and changes go away.  That's an error if it drives a loop.  Otherwise
+ * nothing can be fetched any more, or the cursor gets closed if it wasn't a
+ * SELECT.
  */
 void
 HoldSubXactPortals(SubTransactionId subid, SubTransactionId parentSubid,
@@ -1514,19 +1647,18 @@ HoldSubXactPortals(SubTransactionId subid, SubTransactionId parentSubid,
 		if (portal->createSubid < subid || portal->status != PORTAL_READY)
 			continue;
 
-		/* If an earlier call has read the rows already, the plan is gone. */
 		if (portal->strategy != PORTAL_ONE_SELECT ||
-			(portal->holdStore == NULL &&
-			 linitial_node(PlannedStmt, portal->stmts)->rowMarks != NIL))
+			portal_locks_rows(portal))
 		{
 			if (portal->portalPinned)
 				ereport(ERROR,
 						(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 						 errmsg("cannot roll back to a savepoint inside a cursor loop that is not read-only and was started after the savepoint")));
-			continue;
+			if (portal->strategy != PORTAL_ONE_SELECT || !portal->plCursor)
+				continue;
+			stop_portal(portal);
 		}
-
-		if (portal->holdStore == NULL)
+		else if (portal->holdStore == NULL && !portal->outOfSequence)
 			HoldPortal(portal);
 
 		portal->createSubid = parentSubid;
@@ -1604,24 +1736,75 @@ DropAbandonedPortals(SubTransactionId subid)
 }
 
 /*
- * The autonomous transaction has portals of its own.
+ * The same for the cursor loops that were left by an error after their cursor
+ * has been held, so that it doesn't belong to a subtransaction any more.  The
+ * loops that go on have a level up to the given one.
+ */
+void
+DropAbandonedLoops(int loopLevel)
+{
+	HASH_SEQ_STATUS status;
+	PortalHashEnt *hentry;
+
+	hash_seq_init(&status, PortalHashTable);
+
+	while ((hentry = (PortalHashEnt *) hash_seq_search(&status)) != NULL)
+	{
+		Portal		portal = hentry->portal;
+
+		if (!portal->portalPinned || portal->loopLevel <= loopLevel)
+			continue;
+
+		portal->portalPinned = false;
+		if (portal->status == PORTAL_ACTIVE)
+			MarkPortalFailed(portal);
+		PortalDrop(portal, false);
+
+		/* Restart the iteration, as above */
+		hash_seq_term(&status);
+		hash_seq_init(&status, PortalHashTable);
+	}
+}
+
+/*
+ * The autonomous transaction has portals of its own, and those that were
+ * prepared with HoldMarkedPortals().
  */
 void
 AtSuspend_Portals(void)
 {
 	HASHCTL		ctl;
 	HTAB	   *table;
+	HTAB	   *suspended = PortalHashTable;
+	HASH_SEQ_STATUS status;
+	PortalHashEnt *hentry;
 
 	/* Do that first, because it can fail. */
 	ctl.keysize = MAX_PORTALNAME_LEN;
 	ctl.entrysize = sizeof(PortalHashEnt);
 	table = hash_create("Portal hash", PORTALS_PER_USER,
 						&ctl, HASH_ELEM | HASH_STRINGS);
+	hash_seq_init(&status, suspended);
+	while ((hentry = (PortalHashEnt *) hash_seq_search(&status)) != NULL)
+	{
+		if (hentry->portal->keepAtXactEnd)
+			((PortalHashEnt *) hash_search(table, hentry->portalname, HASH_ENTER, NULL))->portal = hentry->portal;
+	}
 
 	SET_ASIDE(ActivePortal);
 	SET_ASIDE(PortalContext);
 	SET_ASIDE(PortalHashTable);
 	PortalHashTable = table;
+
+	/* The name of a portal is in its entry */
+	hash_seq_init(&status, table);
+	while ((hentry = (PortalHashEnt *) hash_seq_search(&status)) != NULL)
+	{
+		hash_search(suspended, hentry->portalname, HASH_REMOVE, NULL);
+		hentry->portal->name = hentry->portalname;
+		hentry->portal->keepAtXactEnd = false;
+		hentry->portal->borrowed++;
+	}
 }
 
 /*
@@ -1641,11 +1824,78 @@ StartAutonomousPortal(void)
 	PortalContext = portal->portalContext;
 }
 
+/*
+ * The autonomous transaction is over.  The cursors that don't belong to it go
+ * to the suspended one: those that it has got from there, those of the session,
+ * and the ones that the PL has kept for the caller.
+ */
 void
 AtResume_Portals(void)
 {
+	HASH_SEQ_STATUS status;
+	PortalHashEnt *entry;
+
 	if (ActivePortal != NULL)
 		ActivePortal->status = PORTAL_DONE;
+
+	hash_seq_init(&status, PortalHashTable);
+	while ((entry = (PortalHashEnt *) hash_seq_search(&status)) != NULL)
+	{
+		Portal		portal = entry->portal;
+		MemoryContext oldcontext;
+
+		if (portal->createSubid != InvalidSubTransactionId ||
+			portal->portalPinned || portal->status != PORTAL_READY)
+			continue;
+		portal->name = MemoryContextStrdup(portal->portalContext, portal->name);
+		oldcontext = MemoryContextSwitchTo(TopPortalContext);
+		returned_portals = lappend(returned_portals, portal);
+		MemoryContextSwitchTo(oldcontext);
+		PortalHashTableDelete(portal);
+	}
 	PortalHashTableDeleteAll();
 	hash_destroy(PortalHashTable);
+}
+
+/*
+ * The suspended transaction goes on, and gets the cursors.
+ */
+void
+TakeReturnedPortals(bool aborted)
+{
+	while (returned_portals != NIL)
+	{
+		Portal		portal = (Portal) linitial(returned_portals);
+		const char *name = portal->name;
+		char		unique_name[MAX_PORTALNAME_LEN];
+		bool		duplicate = PortalIsValid(GetPortalByName(name));
+
+		returned_portals = list_delete_first(returned_portals);
+		for (int i = 0; PortalIsValid(GetPortalByName(name)); i++)
+		{
+			snprintf(unique_name, sizeof(unique_name), "<returned portal %d>", i);
+			name = unique_name;
+		}
+		PortalHashTableInsert(portal, name);
+
+		portal->keepAtXactEnd = false;
+		if (portal->borrowed > 0)
+			portal->borrowed--;
+		if (portal->borrowed == 0 && !(portal->cursorOptions & CURSOR_OPT_HOLD))
+		{
+			portal->createSubid = TopSubTransactionId;
+			portal->activeSubid = TopSubTransactionId;
+			portal->createLevel = 1;
+		}
+
+		/* Its name could only lead to the other one. */
+		if (duplicate)
+		{
+			PortalDrop(portal, false);
+			if (!aborted)
+				ereport(ERROR,
+						(errcode(ERRCODE_DUPLICATE_CURSOR),
+						 errmsg("an autonomous routine cannot return a cursor with the name of one that is open")));
+		}
+	}
 }

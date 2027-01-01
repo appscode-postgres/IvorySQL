@@ -365,6 +365,8 @@ resume_transaction(bool aborted)
 
 	END_CRIT_SECTION();
 	RESUME_INTERRUPTS();
+
+	TakeReturnedPortals(aborted);
 }
 
 /*
@@ -375,6 +377,7 @@ void
 CommitAutonomousTransaction(void)
 {
 	Assert(InAutonomousTransaction());
+	HoldPinnedPortals();
 	ForgetPortalSnapshots();
 	CommitTransactionCommand();
 	resume_transaction(false);

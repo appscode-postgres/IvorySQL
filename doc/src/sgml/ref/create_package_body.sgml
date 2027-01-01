@@ -219,8 +219,9 @@ ROLLBACK [ WORK ] TO [ SAVEPOINT ] <replaceable>savepoint_name</replaceable>;
    savepoint stays until the transaction ends.  So the caller can roll back to
    one that a routine has set, and a routine to one that was set before it was
    called, by its caller or by the client with an SQL command.  Variables keep
-   their values.  A cursor that was opened after the savepoint stays open, except
-   if its query has <literal>FOR UPDATE</literal>.
+   their values.  A cursor that was opened after the savepoint stays open.  If its
+   query has <literal>FOR UPDATE</literal>, it can only be closed, and the next
+   <command>FETCH</command> raises <literal>ORA-01002</literal>.
    Differences from <productname>Oracle</productname> are:
    <itemizedlist>
     <listitem>
@@ -245,18 +246,6 @@ ROLLBACK [ WORK ] TO [ SAVEPOINT ] <replaceable>savepoint_name</replaceable>;
       they have set.  <productname>Oracle</productname> does not allow
       savepoints in functions called by SQL statements at all
       (<literal>ORA-14552</literal>).
-     </para>
-    </listitem>
-    <listitem>
-     <para>
-      After a cursor <literal>FOR UPDATE</literal> was closed by rolling back
-      to a savepoint from before it was opened, <command>FETCH</command> and
-      <command>CLOSE</command> fail because the cursor does not exist, with
-      <literal>SQLCODE</literal> -1001.  In <productname>Oracle</productname>,
-      <command>FETCH</command> fails with <literal>ORA-01002</literal>, and
-      <command>CLOSE</command> works.  If the cursor belongs to a
-      <literal>FOR</literal> loop that is still running, rolling back is an
-      error.
      </para>
     </listitem>
     <listitem>
