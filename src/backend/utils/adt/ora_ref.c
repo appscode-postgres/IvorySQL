@@ -60,6 +60,7 @@ typedef struct RefPlan
 	CachedPlanSource *source;
 	Oid			relid;
 	Oid			userid;
+	bool		lock;
 	TupleDesc	desc;
 
 	/* to change it */
@@ -349,7 +350,7 @@ read_object(FunctionCallInfo fcinfo, Relation relation, int64 rowno,
 	bool		pushed = false;
 
 	if (cache->source == NULL || cache->relid != RelationGetRelid(relation) ||
-		cache->userid != userid ||
+		cache->userid != userid || cache->lock != lock ||
 		!equalTupleDescs(cache->desc, RelationGetDescr(relation)))
 	{
 		Query	   *query = make_ref_query(relation, object != NULL, lock, userid);
@@ -367,6 +368,7 @@ read_object(FunctionCallInfo fcinfo, Relation relation, int64 rowno,
 		cache->source = source;
 		cache->relid = RelationGetRelid(relation);
 		cache->userid = userid;
+		cache->lock = lock;
 		if (cache->desc != NULL)
 			FreeTupleDesc(cache->desc);
 		cache->desc = NULL;

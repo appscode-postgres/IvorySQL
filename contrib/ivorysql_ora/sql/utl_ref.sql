@@ -151,6 +151,9 @@ BEGIN utl_ref.lock_object(utr_ref(1)); END;
 /
 DECLARE o utr_person; BEGIN utl_ref.lock_object(utr_ref(1), o); END;
 /
+-- also if the same call has only read the object before
+SELECT sys.ora_ref_select(utr_ref(1), NULL::utr_person, l) FROM (SELECT false AS l FROM dual) v;
+SELECT sys.ora_ref_select(utr_ref(1), NULL::utr_person, l) FROM (SELECT false AS l FROM dual UNION ALL SELECT true FROM dual) v;
 -- the policies are those for the caller, and their functions have this user
 RESET ROLE;
 GRANT UPDATE ON utr_people TO regress_utr;
