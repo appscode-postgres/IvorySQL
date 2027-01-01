@@ -113,6 +113,7 @@ tests += {
       'plisql_select_into',
       'plisql_for_loop_implicit',
       'plisql_autonomous',
+      'plisql_sqlcode',
       'plisql_bugs',
       'plisql_rownum',
       'plisql_package_type_record',

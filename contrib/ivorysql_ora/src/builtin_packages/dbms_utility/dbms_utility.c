@@ -47,9 +47,8 @@ PG_FUNCTION_INFO_V1(ora_format_call_stack);
  * Function pointer types for plisql API functions.
  * We use dynamic lookup to avoid link-time dependency on plisql.so.
  */
-typedef const char *(*plisql_get_context_fn)(void);
-typedef const char *(*plisql_get_message_fn)(void);
-typedef int (*plisql_get_sqlerrcode_fn)(void);
+typedef char *(*plisql_get_context_fn)(void);
+typedef bool (*plisql_get_exception_fn)(const char **message, int *errnum);
 typedef char *(*plisql_get_call_stack_fn)(void);
 
 /*
@@ -57,8 +56,7 @@ typedef char *(*plisql_get_call_stack_fn)(void);
  * Looked up once on first use.
  */
 static plisql_get_context_fn get_exception_context_fn = NULL;
-static plisql_get_message_fn get_exception_message_fn = NULL;
-static plisql_get_sqlerrcode_fn get_exception_sqlerrcode_fn = NULL;
+static plisql_get_exception_fn get_exception_fn = NULL;
 static plisql_get_call_stack_fn get_call_stack_fn = NULL;
 static bool lookup_attempted = false;
 
@@ -85,13 +83,9 @@ lookup_plisql_functions(void)
 		if (fn != NULL)
 			get_exception_context_fn = (plisql_get_context_fn) fn;
 
-		fn = dlsym(RTLD_DEFAULT, "plisql_get_current_exception_message");
+		fn = dlsym(RTLD_DEFAULT, "plisql_get_current_exception");
 		if (fn != NULL)
-			get_exception_message_fn = (plisql_get_message_fn) fn;
-
-		fn = dlsym(RTLD_DEFAULT, "plisql_get_current_exception_sqlerrcode");
-		if (fn != NULL)
-			get_exception_sqlerrcode_fn = (plisql_get_sqlerrcode_fn) fn;
+			get_exception_fn = (plisql_get_exception_fn) fn;
 
 		fn = dlsym(RTLD_DEFAULT, "plisql_get_call_stack");
 		if (fn != NULL)
@@ -267,6 +261,38 @@ transform_and_append_line(StringInfo result, const char *line)
 }
 
 /*
+ * Append the lines "ORA-06512: at ..." for the way of the error that is being
+ * handled, from where it was raised to the routine with the handler.
+ */
+static void
+append_backtrace(StringInfo result, bool with_handler)
+{
+	char	   *context = get_exception_context_fn();
+	char	   *line;
+	char	   *saveptr;
+	int			last_line = result->len;
+
+	if (context == NULL)
+		return;
+
+	for (line = strtok_r(context, "\n", &saveptr); line != NULL;
+		 line = strtok_r(NULL, "\n", &saveptr))
+	{
+		int			start = result->len;
+
+		if (transform_and_append_line(result, line))
+			last_line = start;
+	}
+	pfree(context);
+
+	if (!with_handler)
+	{
+		result->len = last_line;
+		result->data[last_line] = '\0';
+	}
+}
+
+/*
  * ora_format_error_backtrace - FORMAT_ERROR_BACKTRACE implementation
  *
  * Returns formatted error backtrace string in Oracle format.
@@ -278,10 +304,6 @@ transform_and_append_line(StringInfo result, const char *line)
 Datum
 ora_format_error_backtrace(PG_FUNCTION_ARGS)
 {
-	const char *pg_context;
-	char	   *context_copy;
-	char	   *line;
-	char	   *saveptr;
 	StringInfoData result;
 
 	/* Look up the PL/iSQL functions dynamically */
@@ -292,64 +314,12 @@ ora_format_error_backtrace(PG_FUNCTION_ARGS)
 		PG_RETURN_NULL();
 	}
 
-	/* Get the current exception context from PL/iSQL */
-	pg_context = get_exception_context_fn();
-
-	/* If no context available (not in exception handler), return NULL */
-	if (pg_context == NULL || pg_context[0] == '\0')
+	initStringInfo(&result);
+	append_backtrace(&result, true);
+	if (result.len == 0)
 		PG_RETURN_NULL();
 
-	initStringInfo(&result);
-
-	/* Make a copy since strtok_r modifies the string */
-	context_copy = pstrdup(pg_context);
-
-	/* Parse and transform each line */
-	line = strtok_r(context_copy, "\n", &saveptr);
-	while (line != NULL)
-	{
-		/* Skip empty lines */
-		if (line[0] != '\0')
-			transform_and_append_line(&result, line);
-
-		line = strtok_r(NULL, "\n", &saveptr);
-	}
-
-	pfree(context_copy);
-
-	PG_RETURN_TEXT_P(cstring_to_text(result.data));
-}
-
-/*
- * Convert SQLSTATE error code to Oracle error number string.
- * Oracle uses "ORA-XXXXX" format for most errors.
- * For PL/SQL user-defined errors, uses "ORA-06510" (user-defined exception).
- */
-static const char *
-sqlstate_to_ora_errnum(int sqlerrcode)
-{
-	/*
-	 * Map some common PostgreSQL SQLSTATE codes to Oracle error numbers.
-	 * For most cases, we use a generic error number.
-	 */
-	switch (sqlerrcode)
-	{
-		case ERRCODE_DIVISION_BY_ZERO:
-			return "ORA-01476";		/* divisor is equal to zero */
-		case ERRCODE_NO_DATA_FOUND:
-		case ERRCODE_NO_DATA:
-			return "ORA-01403";		/* no data found */
-		case ERRCODE_TOO_MANY_ROWS:
-			return "ORA-01422";		/* exact fetch returns more than requested number of rows */
-		case ERRCODE_NULL_VALUE_NOT_ALLOWED:
-			return "ORA-06502";		/* PL/SQL: numeric or value error */
-		case ERRCODE_INVALID_CURSOR_STATE:
-			return "ORA-01001";		/* invalid cursor */
-		case ERRCODE_RAISE_EXCEPTION:
-			return "ORA-06510";		/* PL/SQL: unhandled user-defined exception */
-		default:
-			return "ORA-06502";		/* PL/SQL: numeric or value error (generic) */
-	}
+	PG_RETURN_TEXT_P(cstring_to_text_with_len(result.data, result.len));
 }
 
 /*
@@ -361,36 +331,51 @@ sqlstate_to_ora_errnum(int sqlerrcode)
  * Oracle format example:
  *   ORA-06510: PL/SQL: unhandled user-defined exception
  *   ORA-06512: at "SCOTT.TEST_PROC", line 5
+ *
+ * The second line is only there if the error comes out of another routine.
  */
 Datum
 ora_format_error_stack(PG_FUNCTION_ARGS)
 {
 	const char *message;
-	int sqlerrcode;
+	int			errnum;
 	StringInfoData result;
 
 	/* Look up the PL/iSQL functions dynamically */
 	lookup_plisql_functions();
-	if (get_exception_message_fn == NULL || get_exception_sqlerrcode_fn == NULL)
+	if (get_exception_context_fn == NULL || get_exception_fn == NULL)
 	{
 		/* plisql not loaded or function not found */
 		PG_RETURN_NULL();
 	}
 
-	/* Get the current exception message and code from PL/iSQL */
-	message = get_exception_message_fn();
-	sqlerrcode = get_exception_sqlerrcode_fn();
-
 	/* If no exception context (not in exception handler), return NULL */
-	if (message == NULL || sqlerrcode == 0)
+	if (!get_exception_fn(&message, &errnum))
 		PG_RETURN_NULL();
+	if (message == NULL)
+		message = "";
 
 	initStringInfo(&result);
 
-	/* Format: ORA-XXXXX: <message> */
-	appendStringInfo(&result, "%s: %s\n", sqlstate_to_ora_errnum(sqlerrcode), message);
+	/*
+	 * SQLCODE has the number, except that it is 1 for a user's exception and
+	 * 100 for ORA-01403.  Other positive ones are for the errors without an
+	 * Oracle number.
+	 */
+	if (errnum == 1)
+	{
+		if (strcmp(message, "User-Defined Exception") == 0)
+			message = "PL/SQL: unhandled user-defined exception";
+		errnum = -6510;
+	}
+	else if (errnum == 100)
+		errnum = -1403;
+	if (errnum < 0 && strncmp(message, "ORA-", 4) != 0)
+		appendStringInfo(&result, "ORA-%05d: ", -errnum);
+	appendStringInfo(&result, "%s\n", message);
+	append_backtrace(&result, false);
 
-	PG_RETURN_TEXT_P(cstring_to_text(result.data));
+	PG_RETURN_TEXT_P(cstring_to_text_with_len(result.data, result.len));
 }
 
 /*

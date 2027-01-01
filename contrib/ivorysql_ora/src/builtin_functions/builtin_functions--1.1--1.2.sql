@@ -2257,3 +2257,12 @@ CREATE OR REPLACE AGGREGATE sys.stddev_samp(sys.number) (
   MFINALFUNC = sys.number_stddev_samp,
   PARALLEL = SAFE
 );
+
+/* SQLERRM(number), which only PL/iSQL has */
+CREATE FUNCTION sys.ora_sqlerrm(sys.number)
+RETURNS text
+AS 'MODULE_PATHNAME','ora_sqlerrm'
+LANGUAGE C
+STRICT
+PARALLEL SAFE
+IMMUTABLE;

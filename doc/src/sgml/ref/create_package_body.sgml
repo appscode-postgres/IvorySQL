@@ -503,6 +503,21 @@ END;
    <command>SAVEPOINT</command> and commands like <command>CREATE
    TABLE</command>.  Save the value in a variable before calling another routine.
   </para>
+
+  <para>
+   <literal>SQLCODE</literal> and <literal>SQLERRM</literal> tell about the error
+   that is being handled, also in the routines that the exception handler calls.
+   So a procedure that logs errors needs no arguments for them.  Where no error
+   is being handled, they are <literal>0</literal> and <literal>ORA-0000: normal,
+   successful completion</literal>.  <literal>SQLERRM(<replaceable>number</replaceable>)</literal>
+   is the general message for an error number.  They cannot be used in SQL
+   statements, except directly in an exception handler, nor as the default value
+   of a parameter.  In a routine that an SQL statement or
+   <command>EXECUTE IMMEDIATE</command> calls, they start with
+   <literal>0</literal> again.  <function>DBMS_UTILITY.FORMAT_ERROR_STACK</function> and
+   <function>DBMS_UTILITY.FORMAT_ERROR_BACKTRACE</function> work in all these
+   places.
+  </para>
  </refsect1>
 
  <refsect1 id="sql-createpackagebody-parameters">

@@ -668,9 +668,9 @@ SELECT * FROM ta;
 SELECT * FROM lg;
  id |                                 msg                                 
 ----+---------------------------------------------------------------------
-  1 | ORA-06502: duplicate key value violates unique constraint "ta_pkey"+
+  1 | ORA-00001: duplicate key value violates unique constraint "ta_pkey"+
     | 
-  2 | ORA-06502: duplicate key value violates unique constraint "ta_pkey"+
+  2 | ORA-00001: duplicate key value violates unique constraint "ta_pkey"+
     | 
 (2 rows)
 

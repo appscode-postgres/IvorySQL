@@ -452,7 +452,10 @@ typedef enum PLiSQL_cursor_attribute_kind
 	PLISQL_CURSOR_NOTFOUND,
 	PLISQL_CURSOR_ROWCOUNT,
 	PLISQL_CURSOR_BULK_ROWCOUNT,
-	PLISQL_CURSOR_BULK_EXCEPTIONS
+	PLISQL_CURSOR_BULK_EXCEPTIONS,
+	/* not of a cursor, but computed in the same way */
+	PLISQL_SQLCODE,
+	PLISQL_SQLERRM
 } PLiSQL_cursor_attribute_kind;
 
 /*
@@ -1726,6 +1729,8 @@ typedef struct PLiSQL_function
 	bool		fn_has_declarations;	/* are its own declarations complete? */
 	PLiSQL_var *bulk_rowcount;	/* SQL%BULK_ROWCOUNT, or NULL if not used */
 	PLiSQL_var *bulk_exceptions;	/* SQL%BULK_EXCEPTIONS, or NULL */
+	PLiSQL_var *sqlcode;		/* SQLCODE outside of handlers, or NULL */
+	PLiSQL_var *sqlerrm;		/* the same for SQLERRM */
 
 	/* these fields change when the function is used */
 	struct PLiSQL_execstate *cur_estate;
@@ -2140,6 +2145,7 @@ extern PGDLLEXPORT PLiSQL_type * plisql_build_datatype(Oid typeOid, int32 typmod
 													   Oid collation,
 													   TypeName *origtypname);
 extern PLiSQL_var *plisql_build_bulk_attribute(PLiSQL_cursor_attribute_kind kind);
+extern PLiSQL_var *plisql_build_error_function(PLiSQL_cursor_attribute_kind kind);
 extern PLiSQL_type * plisql_build_tbl_datatype(PLiSQL_tbl_type * tbltype);
 extern PLiSQL_tbl_type * plisql_schema_collection_type(Oid typeoid);
 extern Oid	plisql_make_pipelined(PLiSQL_function * function,
@@ -2314,6 +2320,9 @@ typedef struct PLiSQL_routine_state
 	struct LobCall *call;
 	bool		sql_running;	/* is an error now the one of a statement? */
 	int64		forall_rows;	/* rows of the iterations before that */
+	bool		in_query;		/* does another kind of SQL run, like FETCH? */
+	ErrorData  *error;			/* for SQLCODE: the error being handled, here or
+								 * in a caller */
 } PLiSQL_routine_state;
 
 extern PLiSQL_routine_state plisql_routine_state;
@@ -2437,9 +2446,9 @@ extern int	plisql_yyparse(PLiSQL_stmt_block * *plisql_parse_result_p,
 /*
  * Externs in pl_exec.c for exception context access (used by DBMS_UTILITY)
  */
-extern PGDLLEXPORT const char *plisql_get_current_exception_context(void);
-extern PGDLLEXPORT const char *plisql_get_current_exception_message(void);
-extern PGDLLEXPORT int plisql_get_current_exception_sqlerrcode(void);
+extern PGDLLEXPORT char *plisql_get_current_exception_context(void);
+extern PGDLLEXPORT bool plisql_get_current_exception(const char **message,
+													 int *errnum);
 extern PGDLLEXPORT bool plisql_is_called_by(const char *schema, const char *name);
 extern PGDLLEXPORT char *plisql_get_call_stack(void);
 
