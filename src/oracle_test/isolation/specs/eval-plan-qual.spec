@@ -22,9 +22,9 @@ setup
  CREATE TABLE c1 () INHERITS (p);
  CREATE TABLE c2 () INHERITS (p);
  CREATE TABLE c3 () INHERITS (p);
- INSERT INTO c1 SELECT 0, a / 3, a % 3 FROM generate_series(0, 9) a;
- INSERT INTO c2 SELECT 1, a / 3, a % 3 FROM generate_series(0, 9) a;
- INSERT INTO c3 SELECT 2, a / 3, a % 3 FROM generate_series(0, 9) a;
+ INSERT INTO c1 SELECT 0, trunc(a / 3), a % 3 FROM generate_series(0, 9) a;
+ INSERT INTO c2 SELECT 1, trunc(a / 3), a % 3 FROM generate_series(0, 9) a;
+ INSERT INTO c3 SELECT 2, trunc(a / 3), a % 3 FROM generate_series(0, 9) a;
 
  CREATE TABLE table_a (id integer, value text);
  CREATE TABLE table_b (id integer, value text);
