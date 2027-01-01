@@ -41,7 +41,9 @@
 
 #include "access/detoast.h"
 #include "common/int.h"
+#include "catalog/pg_type_d.h"
 #include "lib/stringinfo.h"
+#include "miscadmin.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/datum.h"
@@ -58,6 +60,9 @@ static void plisql_collection_flatten_into(ExpandedObjectHeader *eohptr,
 static void coll_build_flat(PLiSQL_expanded_collection *coll);
 static void coll_check_same_type(const PLiSQL_coll_meta *a,
 								 const PLiSQL_coll_meta *b);
+static const PLiSQL_coll_meta *coll_copy_meta(const PLiSQL_coll_meta *meta,
+											  MemoryContext cxt);
+static void coll_invalidate_flat(PLiSQL_expanded_collection *coll);
 static void coll_enlarge(PLiSQL_expanded_collection *coll, int needed);
 static void coll_store_value(PLiSQL_expanded_collection *coll, int pos,
 							 Datum value, bool isnull);
@@ -310,6 +315,39 @@ coll_invalidate_flat(PLiSQL_expanded_collection *coll)
 }
 
 /*
+ * Get a value of the element type as a collection that belongs to coll.
+ *
+ * A read-write pointer to an expanded collection means that the caller gives
+ * it away.  Everything else is copied.
+ */
+static PLiSQL_expanded_collection *
+coll_import_element(PLiSQL_expanded_collection *coll, Datum value)
+{
+	const PLiSQL_coll_meta *elemmeta = coll->meta.elemmeta;
+	PLiSQL_expanded_collection *child;
+
+	check_stack_depth();
+
+	if (DatumIsExpandedCollection(value))
+	{
+		child = (PLiSQL_expanded_collection *) DatumGetEOHP(value);
+		if (elemmeta != NULL)
+			coll_check_same_type(&child->meta, elemmeta);
+		if (!VARATT_IS_EXTERNAL_EXPANDED_RW(DatumGetPointer(value)))
+			return coll_copy(child, coll->ec_context);
+		MemoryContextSetParent(child->ec_context, coll->ec_context);
+		return child;
+	}
+	if (coll->meta.elemtypoid != PLISQL_COLLECTIONOID)
+		return plisql_collection_from_datum(value, false, elemmeta,
+											coll->ec_context);
+	if (elemmeta != NULL)
+		return plisql_collection_from_internal(value, false, elemmeta,
+											   coll->ec_context);
+	return plisql_collection_ref(value, coll->ec_context);
+}
+
+/*
  * Copy an element value into the collection.  A value that is stored out of
  * line in a table has to be fetched: the collection can outlive the row, as
  * the variables of a package outlive the transaction.
@@ -317,8 +355,12 @@ coll_invalidate_flat(PLiSQL_expanded_collection *coll)
 static Datum
 coll_copy_value(PLiSQL_expanded_collection *coll, Datum value)
 {
-	MemoryContext oldcxt = MemoryContextSwitchTo(coll->ec_context);
+	MemoryContext oldcxt;
 
+	if (PLISQL_COLL_IS_NESTED(&coll->meta))
+		return EOHPGetRODatum(&coll_import_element(coll, value)->hdr);
+
+	oldcxt = MemoryContextSwitchTo(coll->ec_context);
 	if (coll->meta.elmlen == -1 &&
 		VARATT_IS_EXTERNAL_NON_EXPANDED(DatumGetPointer(value)))
 		value = PointerGetDatum(detoast_external_attr((struct varlena *)
@@ -334,6 +376,23 @@ coll_copy_value(PLiSQL_expanded_collection *coll, Datum value)
 }
 
 /*
+ * An associative array is never null, and so neither are those elements.
+ */
+static bool
+coll_has_assoc_elements(PLiSQL_expanded_collection *coll)
+{
+	return coll->meta.elemmeta != NULL &&
+		PLISQL_TBL_IS_ASSOC(coll->meta.elemmeta->tbl_kind);
+}
+
+static Datum
+coll_empty_element(PLiSQL_expanded_collection *coll)
+{
+	return EOHPGetRODatum(&plisql_collection_new(coll->meta.elemmeta,
+												 coll->ec_context)->hdr);
+}
+
+/*
  * Store value at position pos, copying a pass-by-reference datum into
  * ec_context so the object owns every element it holds.
  */
@@ -341,7 +400,12 @@ static void
 coll_store_value(PLiSQL_expanded_collection *coll, int pos,
 				 Datum value, bool isnull)
 {
-	if (isnull)
+	if (isnull && coll_has_assoc_elements(coll))
+	{
+		coll->entries[pos].value = coll_empty_element(coll);
+		coll->entries[pos].isnull = false;
+	}
+	else if (isnull)
 	{
 		coll->entries[pos].value = (Datum) 0;
 		coll->entries[pos].isnull = true;
@@ -369,6 +433,12 @@ coll_free_value(PLiSQL_expanded_collection *coll, PLiSQL_collection_entry *entry
 	if (entry->isnull || coll->meta.elmbyval)
 		return;
 
+	if (PLISQL_COLL_IS_NESTED(&coll->meta))
+	{
+		plisql_collection_free((PLiSQL_expanded_collection *)
+							   DatumGetEOHP(entry->value));
+		return;
+	}
 	pfree(DatumGetPointer(entry->value));
 }
 
@@ -610,6 +680,7 @@ coll_build_flat(PLiSQL_expanded_collection *coll)
 {
 	MemoryContext oldcxt;
 	ArrayType  *flat;
+	Datum	   *values;
 	Datum	   *elems;
 	bool	   *nulls;
 	int			dims[1];
@@ -625,11 +696,13 @@ coll_build_flat(PLiSQL_expanded_collection *coll)
 		return;
 	}
 
+	values = (Datum *) palloc(coll->nentries * sizeof(Datum));
 	elems = (Datum *) palloc(coll->nentries * sizeof(Datum));
 	nulls = (bool *) palloc(coll->nentries * sizeof(bool));
 	for (i = 0; i < coll->nentries; i++)
 	{
-		elems[i] = coll->entries[i].value;
+		values[i] = plisql_collection_entry_value(coll, &coll->entries[i]);
+		elems[i] = values[i];
 		nulls[i] = coll->entries[i].isnull;
 	}
 
@@ -647,8 +720,19 @@ coll_build_flat(PLiSQL_expanded_collection *coll)
 	{
 		for (i = 0; i < coll->nentries; i++)
 		{
-			if (!nulls[i] && elems[i] != coll->entries[i].value)
+			if (!nulls[i] && elems[i] != values[i])
 				pfree(DatumGetPointer(elems[i]));
+		}
+	}
+
+	/* Nor are the flat forms of inner collections needed any more */
+	if (PLISQL_COLL_IS_NESTED(&coll->meta))
+	{
+		for (i = 0; i < coll->nentries; i++)
+		{
+			if (!nulls[i])
+				coll_invalidate_flat((PLiSQL_expanded_collection *)
+									 DatumGetEOHP(coll->entries[i].value));
 		}
 	}
 
@@ -656,6 +740,7 @@ coll_build_flat(PLiSQL_expanded_collection *coll)
 		flat = coll_add_subscripts(coll, flat);
 	coll->fvalue = flat;
 
+	pfree(values);
 	pfree(elems);
 	pfree(nulls);
 	MemoryContextSwitchTo(oldcxt);
@@ -939,6 +1024,24 @@ plisql_collection_from_internal(Datum value, bool isnull,
  * Construction and import
  */
 
+/*
+ * Copy the description of inner collections, which belongs to a type that can
+ * go away earlier than the collection.
+ */
+static const PLiSQL_coll_meta *
+coll_copy_meta(const PLiSQL_coll_meta *meta, MemoryContext cxt)
+{
+	PLiSQL_coll_meta *result;
+
+	if (meta == NULL)
+		return NULL;
+	result = MemoryContextAlloc(cxt, sizeof(PLiSQL_coll_meta));
+	*result = *meta;
+	result->elemmeta = coll_copy_meta(meta->elemmeta, cxt);
+
+	return result;
+}
+
 PLiSQL_expanded_collection *
 plisql_collection_new(const PLiSQL_coll_meta *meta, MemoryContext parentcontext)
 {
@@ -955,6 +1058,7 @@ plisql_collection_new(const PLiSQL_coll_meta *meta, MemoryContext parentcontext)
 	EOH_init_header(&coll->hdr, &plisql_collection_methods, objcxt);
 	coll->ec_magic = PLISQL_EC_MAGIC;
 	coll->meta = *meta;
+	coll->meta.elemmeta = coll_copy_meta(meta->elemmeta, objcxt);
 	coll->entries = NULL;
 	coll->nentries = 0;
 	coll->maxentries = 0;
@@ -969,8 +1073,9 @@ plisql_collection_new(const PLiSQL_coll_meta *meta, MemoryContext parentcontext)
 /*
  * Adoption guard: ec_magic identifies this implementation, not the
  * collection's type, so the type identity has to be checked separately.
- * A mismatch means the compiler emitted a transfer it should never have
- * emitted, hence elog() rather than a user-facing ereport().
+ *
+ * For PostgreSQL, all collections of collections declared in PL/iSQL have the
+ * same type, so a user can cause such a mismatch.
  */
 static void
 coll_check_same_type(const PLiSQL_coll_meta *a, const PLiSQL_coll_meta *b)
@@ -980,7 +1085,11 @@ coll_check_same_type(const PLiSQL_coll_meta *a, const PLiSQL_coll_meta *b)
 		a->elemcollation != b->elemcollation ||
 		a->tbl_kind != b->tbl_kind ||
 		a->varray_limit != b->varray_limit)
-		elog(ERROR, "collection type mismatch in expanded collection transfer");
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("collection has another type than expected")));
+	if (a->elemmeta != NULL && b->elemmeta != NULL)
+		coll_check_same_type(a->elemmeta, b->elemmeta);
 }
 
 /*
@@ -1283,6 +1392,44 @@ plisql_collection_get_key(PLiSQL_expanded_collection *coll,
 }
 
 /*
+ * Nested collections, see pl_collection.h
+ */
+Datum
+plisql_collection_entry_value(PLiSQL_expanded_collection *coll,
+							  const PLiSQL_collection_entry *entry)
+{
+	bool		isnull;
+
+	/* Whoever wants a flat plisql_collection gets that from the EOH methods */
+	if (entry->isnull || !PLISQL_COLL_IS_NESTED(&coll->meta) ||
+		coll->meta.elemtypoid == PLISQL_COLLECTIONOID)
+		return entry->value;
+
+	return plisql_collection_flatten_sql((PLiSQL_expanded_collection *)
+										 DatumGetEOHP(entry->value),
+										 &isnull);
+}
+
+PLiSQL_expanded_collection *
+plisql_collection_get_child(PLiSQL_expanded_collection *coll,
+							const PLiSQL_coll_key *key)
+{
+	Datum		value;
+	bool		isnull;
+
+	value = plisql_collection_get_key(coll, key, &isnull);
+	Assert(PLISQL_COLL_IS_NESTED(&coll->meta));
+
+	return isnull ? NULL : (PLiSQL_expanded_collection *) DatumGetEOHP(value);
+}
+
+void
+plisql_collection_child_changes(PLiSQL_expanded_collection *coll)
+{
+	coll_invalidate_flat(coll);
+}
+
+/*
  * Indexed assignment.
  *
  * Deliberately permissive: this creates an entry at any valid subscript,
@@ -1339,6 +1486,11 @@ plisql_collection_set_key(PLiSQL_expanded_collection *coll,
 	 */
 	if (!isnull)
 		value = coll_copy_value(coll, value);
+	else if (coll_has_assoc_elements(coll))
+	{
+		value = coll_empty_element(coll);
+		isnull = false;
+	}
 
 	if (!found)
 	{
@@ -1715,8 +1867,7 @@ plisql_collection_extend(PLiSQL_expanded_collection *coll, int32 n)
 	{
 		coll->entries[coll->nentries + i].index = nextidx + i;
 		coll->entries[coll->nentries + i].string = NULL;
-		coll->entries[coll->nentries + i].value = (Datum) 0;
-		coll->entries[coll->nentries + i].isnull = true;
+		coll_store_value(coll, coll->nentries + i, (Datum) 0, true);
 	}
 	coll->nentries += n;
 	{
@@ -1798,82 +1949,6 @@ plisql_collection_trim(PLiSQL_expanded_collection *coll, int32 n)
 
 
 /*
- * Render an internal flat collection value for the type's output function.
- *
- * Deterministic and diagnostic by design: it shows the subscripts as well as
- * the values, so the sparse shape is visible and the rendering can never be
- * mistaken for -- or silently become -- the densified elem[] form.  Output
- * from the internal type must not densify; densification is only ever the
- * explicit plisql_collection_flatten_sql() boundary.
- */
-char *
-plisql_collection_flat_describe(struct varlena *flat)
-{
-	PLiSQL_coll_flat_header *hdr = (PLiSQL_coll_flat_header *) flat;
-	StringInfoData buf;
-	int32	   *indexes;
-	ArrayType  *values;
-	Datum	   *elems;
-	bool	   *nulls;
-	int			nelems;
-	int16		elmlen;
-	bool		elmbyval;
-	char		elmalign;
-	Oid			outfunc;
-	bool		isvarlena;
-	int			i;
-
-	coll_validate_flat(flat);
-
-	/* the subscripts are not of interest for debugging, so skip them */
-	if (PLISQL_TBL_IS_ASSOC(hdr->tbl_kind))
-		return psprintf("{\"kind\":\"associative array\",\"elemtype\":%u,\"count\":%d}",
-						hdr->elemtypoid, hdr->nentries);
-
-	indexes = (int32 *) ((char *) flat + sizeof(PLiSQL_coll_flat_header));
-	values = (ArrayType *) ((char *) flat + coll_flat_array_offset(hdr->nentries));
-
-	initStringInfo(&buf);
-	appendStringInfo(&buf, "{\"kind\":\"%s\",\"elemtype\":%u,\"limit\":%d,\"count\":%d,\"elements\":[",
-					 (hdr->tbl_kind == (int32) PLISQL_TBL_VARRAY) ? "varray" : "table",
-					 hdr->elemtypoid, hdr->varray_limit, hdr->nentries);
-
-	if (hdr->nentries > 0)
-	{
-		get_typlenbyvalalign(hdr->elemtypoid, &elmlen, &elmbyval, &elmalign);
-		deconstruct_array(values, hdr->elemtypoid, elmlen, elmbyval, elmalign,
-						  &elems, &nulls, &nelems);
-
-		if (nelems != hdr->nentries)
-			elog(ERROR, "plisql collection flat value is inconsistent: %d subscripts, %d values",
-				 hdr->nentries, nelems);
-
-		getTypeOutputInfo(hdr->elemtypoid, &outfunc, &isvarlena);
-
-		for (i = 0; i < nelems; i++)
-		{
-			if (i > 0)
-				appendStringInfoChar(&buf, ',');
-			if (nulls[i])
-				appendStringInfo(&buf, "[%d,null]", indexes[i]);
-			else
-			{
-				appendStringInfo(&buf, "[%d,", indexes[i]);
-				escape_json(&buf, OidOutputFunctionCall(outfunc, elems[i]));
-				appendStringInfoChar(&buf, ']');
-			}
-		}
-
-		pfree(elems);
-		pfree(nulls);
-	}
-
-	appendStringInfoString(&buf, "]}");
-	return buf.data;
-}
-
-
-/*
  * Borrow the collection behind an internal-type Datum, without copying.
  *
  * For read-only operations (coll(i), EXISTS, COUNT, FIRST, LAST) reached from
@@ -1920,6 +1995,7 @@ plisql_collection_ref(Datum value, MemoryContext cxt)
 		meta.tbl_kind = (char) hdr->tbl_kind;
 		meta.varray_limit = hdr->varray_limit;
 		meta.arraytypoid = get_array_type(hdr->elemtypoid);
+		meta.elemmeta = plisql_collection_type_meta(hdr->elemtypoid);
 		get_typlenbyvalalign(hdr->elemtypoid, &meta.elmlen, &meta.elmbyval,
 							 &meta.elmalign);
 

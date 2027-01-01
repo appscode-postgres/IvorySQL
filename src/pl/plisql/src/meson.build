@@ -7,6 +7,7 @@ plisql_sources = files(
   'pl_colltype.c',
   'pl_comp.c',
   'pl_cursor_rowtype.c',
+  'pl_element.c',
   'pl_subtype.c',
   'pl_exec.c',
   'pl_funcs.c',

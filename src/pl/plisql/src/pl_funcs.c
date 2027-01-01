@@ -255,6 +255,8 @@ plisql_stmt_typename(PLiSQL_stmt * stmt)
 			return _("collection method");
 		case PLISQL_STMT_COLL_COPY:
 			return _("collection assignment");
+		case PLISQL_STMT_ELEMENT_TARGET:
+			return plisql_stmt_typename(linitial(((PLiSQL_stmt_element_target *) stmt)->body));
 		case PLISQL_STMT_FORALL:
 			return "FORALL";
 		case PLISQL_STMT_IF:
@@ -396,6 +398,14 @@ plisql_statement_tree_walker_impl(PLiSQL_stmt * stmt,
 #define E_WALK(ex) expr_callback(ex, context)
 #define S_LIST_WALK(lst) foreach_ptr(PLiSQL_stmt, st, lst) S_WALK(st)
 #define E_LIST_WALK(lst) foreach_ptr(PLiSQL_expr, ex, lst) E_WALK(ex)
+#define PATH_WALK(path) \
+	do { \
+		for (int i_ = 0; i_ < (path)->nsteps; i_++) \
+		{ \
+			if ((path)->steps[i_].subscript != NULL) \
+				E_WALK((path)->steps[i_].subscript); \
+		} \
+	} while (0)
 
 	switch (stmt->cmd_type)
 	{
@@ -425,7 +435,7 @@ plisql_statement_tree_walker_impl(PLiSQL_stmt * stmt,
 			{
 				PLiSQL_stmt_coll_assign *castmt = (PLiSQL_stmt_coll_assign *) stmt;
 
-				E_WALK(castmt->idx);
+				PATH_WALK(castmt->path);
 				E_WALK(castmt->val);
 				break;
 			}
@@ -433,6 +443,7 @@ plisql_statement_tree_walker_impl(PLiSQL_stmt * stmt,
 			{
 				PLiSQL_stmt_coll_method *cmstmt = (PLiSQL_stmt_coll_method *) stmt;
 
+				PATH_WALK(cmstmt->path);
 				if (cmstmt->arg)
 					E_WALK(cmstmt->arg);
 				if (cmstmt->arg2)
@@ -442,12 +453,23 @@ plisql_statement_tree_walker_impl(PLiSQL_stmt * stmt,
 		case PLISQL_STMT_COLL_COPY:
 			/* no expressions: both sides are datums */
 			break;
+		case PLISQL_STMT_ELEMENT_TARGET:
+			{
+				PLiSQL_stmt_element_target *etstmt = (PLiSQL_stmt_element_target *) stmt;
+
+				foreach_ptr(PLiSQL_element_target, target, etstmt->targets)
+					PATH_WALK(target->path);
+				S_LIST_WALK(etstmt->body);
+				break;
+			}
 		case PLISQL_STMT_FORALL:
 			{
 				PLiSQL_stmt_forall *fastmt = (PLiSQL_stmt_forall *) stmt;
 
 				E_WALK(fastmt->lower);
 				E_WALK(fastmt->upper);
+				if (fastmt->coll != NULL)
+					PATH_WALK(fastmt->coll);
 				S_LIST_WALK(fastmt->body);
 				break;
 			}
@@ -642,6 +664,8 @@ plisql_statement_tree_walker_impl(PLiSQL_stmt * stmt,
 				PLiSQL_stmt_call *cstmt = (PLiSQL_stmt_call *) stmt;
 
 				E_WALK(cstmt->expr);
+				foreach_ptr(PLiSQL_element_target, target, cstmt->expr->element_targets)
+					PATH_WALK(target->path);
 				break;
 			}
 		case PLISQL_STMT_COMMIT:
@@ -910,6 +934,7 @@ static void dump_ind(void);
 static void dump_stmt(PLiSQL_stmt * stmt);
 static void dump_block(PLiSQL_stmt_block * block);
 static void dump_assign(PLiSQL_stmt_assign * stmt);
+static void dump_path(PLiSQL_path * path);
 static void dump_coll_assign(PLiSQL_stmt_coll_assign * stmt);
 static void dump_coll_method(PLiSQL_stmt_coll_method * stmt);
 static void dump_if(PLiSQL_stmt_if * stmt);
@@ -975,6 +1000,17 @@ dump_stmt(PLiSQL_stmt * stmt)
 			printf("COLL_COPY var %d := var %d\n",
 				   ((PLiSQL_stmt_coll_copy *) stmt)->varno,
 				   ((PLiSQL_stmt_coll_copy *) stmt)->srcvarno);
+			break;
+		case PLISQL_STMT_ELEMENT_TARGET:
+			foreach_ptr(PLiSQL_element_target, target,
+						((PLiSQL_stmt_element_target *) stmt)->targets)
+			{
+				dump_ind();
+				printf("ELEMENT TARGET %d = ", target->varno);
+				dump_path(target->path);
+				printf("\n");
+			}
+			dump_stmt((PLiSQL_stmt *) linitial(((PLiSQL_stmt_element_target *) stmt)->body));
 			break;
 		case PLISQL_STMT_FORALL:
 			dump_forall((PLiSQL_stmt_forall *) stmt);
@@ -1134,14 +1170,28 @@ dump_assign(PLiSQL_stmt_assign * stmt)
 }
 
 static void
+dump_path(PLiSQL_path * path)
+{
+	printf("var %d", path->varno);
+	for (int i = 0; i < path->nsteps; i++)
+	{
+		if (path->steps[i].fieldname != NULL)
+			printf(".%s", path->steps[i].fieldname);
+		else
+		{
+			printf("(");
+			dump_expr(path->steps[i].subscript);
+			printf(")");
+		}
+	}
+}
+
+static void
 dump_coll_assign(PLiSQL_stmt_coll_assign * stmt)
 {
 	dump_ind();
-	printf("COLL_ASSIGN var %d(", stmt->varno);
-	dump_expr(stmt->idx);
-	printf(")");
-	if (stmt->fieldname)
-		printf(".%s", stmt->fieldname);
+	printf("COLL_ASSIGN ");
+	dump_path(stmt->path);
 	printf(" := ");
 	dump_expr(stmt->val);
 	printf("\n");
@@ -1154,7 +1204,9 @@ dump_coll_method(PLiSQL_stmt_coll_method * stmt)
 	"DELETE_AT", "DELETE_RANGE"};
 
 	dump_ind();
-	printf("COLL_METHOD var %d %s", stmt->varno, names[stmt->method]);
+	printf("COLL_METHOD ");
+	dump_path(stmt->path);
+	printf(" %s", names[stmt->method]);
 	if (stmt->arg)
 	{
 		printf(" ");
@@ -1677,9 +1729,11 @@ dump_forall(PLiSQL_stmt_forall * stmt)
 	dump_ind();
 	printf("FORALL %s", stmt->var->refname);
 	if (stmt->kind != PLISQL_FORALL_RANGE)
-		printf(" %s OF %d",
-			   stmt->kind == PLISQL_FORALL_INDICES ? "INDICES" : "VALUES",
-			   stmt->collvarno);
+	{
+		printf(" %s OF ",
+			   stmt->kind == PLISQL_FORALL_INDICES ? "INDICES" : "VALUES");
+		dump_path(stmt->coll);
+	}
 	printf("%s\n", stmt->save_exceptions ? " SAVE EXCEPTIONS" : "");
 
 	dump_indent += 2;

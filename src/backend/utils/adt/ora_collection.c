@@ -13,6 +13,7 @@
  */
 #include "postgres.h"
 
+#include "catalog/pg_type.h"
 #include "fmgr.h"
 #include "miscadmin.h"
 #include "utils/array.h"
@@ -80,6 +81,25 @@ compare_elements(const void *a, const void *b, void *arg)
 }
 
 /*
+ * Elements that are collections are not compared.  The operators of arrays
+ * would take the order of the elements into account.
+ */
+static void
+check_comparable_elements(Oid elemtype, TypeCacheEntry *typentry)
+{
+	if (elemtype == PLISQL_COLLECTIONOID ||
+		get_typcollkind(elemtype) != TYPCOLL_NONE)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("collections whose elements are collections cannot be compared")));
+	if (!OidIsValid(typentry->eq_opr_finfo.fn_oid))
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_FUNCTION),
+				 errmsg("could not identify an equality operator for type %s",
+						format_type_be(elemtype))));
+}
+
+/*
  * ora_nested_table_eq(anyarray, anyarray)
  *
  * Nested tables are equal if they have the same number of elements and each
@@ -112,11 +132,7 @@ ora_nested_table_eq(PG_FUNCTION_ARGS)
 
 	typentry = lookup_type_cache(elemtype,
 								 TYPECACHE_EQ_OPR_FINFO | TYPECACHE_CMP_PROC_FINFO);
-	if (!OidIsValid(typentry->eq_opr_finfo.fn_oid))
-		ereport(ERROR,
-				(errcode(ERRCODE_UNDEFINED_FUNCTION),
-				 errmsg("could not identify an equality operator for type %s",
-						format_type_be(elemtype))));
+	check_comparable_elements(elemtype, typentry);
 
 	deconstruct_array(array1, elemtype, typentry->typlen, typentry->typbyval,
 					  typentry->typalign, &values1, NULL, &nelems1);
@@ -301,11 +317,8 @@ multiset_operation(ArrayType *array1, ArrayType *array2, char op,
 	}
 
 	/* UNION ALL works for any type, all others have to compare */
-	if ((op != 'u' || distinct) && !OidIsValid(typentry->eq_opr_finfo.fn_oid))
-		ereport(ERROR,
-				(errcode(ERRCODE_UNDEFINED_FUNCTION),
-				 errmsg("could not identify an equality operator for type %s",
-						format_type_be(elemtype))));
+	if (op != 'u' || distinct)
+		check_comparable_elements(elemtype, typentry);
 	if (distinct)
 		own = count_elements(typentry, collation, values, nulls, nelems);
 	if (op != 'u')

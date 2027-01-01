@@ -34,7 +34,9 @@
 #include "fmgr.h"
 #include "utils/array.h"
 #include "utils/datum.h"
+#include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
+#include "utils/memutils.h"
 #include "utils/syscache.h"
 
 #include "plisql.h"
@@ -75,14 +77,13 @@ plisql_schema_collection_type(Oid typeoid)
 	tbl->elemtypmod = typform->typtypmod;
 	tbl->elemcollation = typform->typcollation;
 	tbl->schematypoid = typeoid;
+	/* What the elements are like matters if they are collections or records */
+	tbl->elemtype = plisql_build_datatype(tbl->elemtypoid, tbl->elemtypmod,
+										  tbl->elemcollation, NULL);
+	/* See plisql_check_type_constraints() */
 	if (typform->typcollnotnull)
-	{
-		/* See plisql_check_type_constraints() */
-		tbl->elemtype = plisql_build_datatype(tbl->elemtypoid, tbl->elemtypmod,
-											  tbl->elemcollation, NULL);
 		tbl->elemtype->notnull = true;
-		tbl->row.constrained = true;
-	}
+	tbl->row.constrained = plisql_type_has_constraints(tbl->elemtype);
 	ReleaseSysCache(tup);
 
 	return tbl;
@@ -100,6 +101,12 @@ plisql_make_pipelined(PLiSQL_function *function, PLiSQL_tbl_type *tbltype)
 				(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
 				 errmsg("pipelined functions must have a supported collection return type"),
 				 errdetail("It has to be a nested table or a varray.")));
+	if (tbltype->elemtypoid == PLISQL_COLLECTIONOID)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
+				 errmsg("pipelined functions must have a supported collection return type"),
+				 errdetail("Its elements are collections of a type that SQL does not know."),
+				 errhint("Use a type made by CREATE TYPE for the elements.")));
 
 	function->fn_pipelined = true;
 	function->fn_retset = true;
@@ -127,6 +134,44 @@ plisql_coll_meta_from_tbltype(const PLiSQL_tbl_type *tbltype,
 	meta->arraytypoid = tbltype->arraytypoid;
 	get_typlenbyvalalign(tbltype->elemtypoid, &meta->elmlen, &meta->elmbyval,
 						 &meta->elmalign);
+	meta->elemmeta = NULL;
+	if (tbltype->elemtype != NULL && tbltype->elemtype->tbltype != NULL)
+	{
+		PLiSQL_tbl_type *elemtbl = tbltype->elemtype->tbltype;
+
+		/* it is needed again and again, so it stays with the inner type */
+		if (elemtbl->meta == NULL)
+		{
+			PLiSQL_coll_meta *elemmeta;
+
+			elemmeta = MemoryContextAlloc(GetMemoryChunkContext(elemtbl),
+										  sizeof(PLiSQL_coll_meta));
+			plisql_coll_meta_from_tbltype(elemtbl, elemmeta);
+			elemtbl->meta = elemmeta;
+		}
+		meta->elemmeta = elemtbl->meta;
+	}
+}
+
+/*
+ * The same for a collection type that was made by CREATE TYPE, or NULL if the
+ * type isn't one.
+ */
+const PLiSQL_coll_meta *
+plisql_collection_type_meta(Oid typeoid)
+{
+	PLiSQL_tbl_type *tbltype;
+	PLiSQL_coll_meta *meta;
+
+	if (typeoid == PLISQL_COLLECTIONOID)
+		return NULL;
+	tbltype = plisql_schema_collection_type(typeoid);
+	if (tbltype == NULL)
+		return NULL;
+	meta = palloc_object(PLiSQL_coll_meta);
+	plisql_coll_meta_from_tbltype(tbltype, meta);
+
+	return meta;
 }
 
 
@@ -249,9 +294,14 @@ PG_FUNCTION_INFO_V1(plisql_collection_out);
 Datum
 plisql_collection_out(PG_FUNCTION_ARGS)
 {
-	struct varlena *flat = PG_GETARG_VARLENA_PP(0);
+	PLiSQL_expanded_collection *coll;
+	Datum		array;
+	bool		isnull;
 
-	PG_RETURN_CSTRING(plisql_collection_flat_describe(flat));
+	/* like a collection that is not within another one */
+	coll = plisql_collection_ref(PG_GETARG_DATUM(0), CurrentMemoryContext);
+	array = plisql_collection_flatten_sql(coll, &isnull);
+	PG_RETURN_CSTRING(OidOutputFunctionCall(F_ARRAY_OUT, array));
 }
 
 
@@ -354,6 +404,16 @@ coll_get(FunctionCallInfo fcinfo, const PLiSQL_coll_key *key)
 	if (isnull)
 		PG_RETURN_NULL();
 
+	/* can only happen for a field of a record that has no declared type */
+	if (coll->meta.elemtypoid != get_fn_expr_rettype(fcinfo->flinfo))
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("collection has another type than expected")));
+
+	if (coll->meta.elemmeta != NULL)
+		result = plisql_collection_entry_value(coll,
+											   &(PLiSQL_collection_entry) {.value = result});
+
 	/*
 	 * Return a copy.  The rest of the expression can call a routine that
 	 * overwrites or deletes this element, which frees the stored value while
@@ -386,6 +446,138 @@ plisql_coll_get_string_internal(PG_FUNCTION_ARGS)
 		return coll_get(fcinfo, NULL);
 	key.string = PG_GETARG_TEXT_PP(0);
 	return coll_get(fcinfo, &key);
+}
+
+/*
+ * coll(i) whose value is a collection, for what follows it in an expression
+ * like "coll(i)(j)" or "coll(i).COUNT".
+ *
+ * This is not a copy.  What uses the result is the next function of this file
+ * around it, and that has evaluated its other argument before this one.
+ */
+static Datum
+coll_get_coll(FunctionCallInfo fcinfo, const PLiSQL_coll_key *key)
+{
+	PLiSQL_expanded_collection *coll;
+	Datum		result;
+	bool		isnull;
+
+	if (key == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+				 errmsg("collection subscript must not be null")));
+
+	coll = coll_arg(fcinfo, 1);
+	plisql_collection_check_initialized(coll, "coll(i)");
+	if (!PLISQL_COLL_IS_NESTED(&coll->meta))
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("collection has another type than expected")));
+
+	result = plisql_collection_get_expanded_ro(plisql_collection_get_child(coll, key),
+											   &isnull);
+	if (isnull)
+		PG_RETURN_NULL();
+	PG_RETURN_DATUM(result);
+}
+
+PG_FUNCTION_INFO_V1(plisql_coll_get_coll_internal);
+
+Datum
+plisql_coll_get_coll_internal(PG_FUNCTION_ARGS)
+{
+	PLiSQL_coll_key key = {0};
+
+	if (PG_ARGISNULL(0))
+		return coll_get_coll(fcinfo, NULL);
+	key.index = PG_GETARG_INT32(0);
+	return coll_get_coll(fcinfo, &key);
+}
+
+PG_FUNCTION_INFO_V1(plisql_coll_get_coll_string_internal);
+
+Datum
+plisql_coll_get_coll_string_internal(PG_FUNCTION_ARGS)
+{
+	PLiSQL_coll_key key = {0};
+
+	if (PG_ARGISNULL(0))
+		return coll_get_coll(fcinfo, NULL);
+	key.string = PG_GETARG_TEXT_PP(0);
+	return coll_get_coll(fcinfo, &key);
+}
+
+/*
+ * The elem[] form of a collection, for an element of a type declared in
+ * PL/iSQL that is used as an ordinary value.  The second argument is only
+ * there for the result type.
+ */
+PG_FUNCTION_INFO_V1(plisql_coll_to_array_internal);
+
+Datum
+plisql_coll_to_array_internal(PG_FUNCTION_ARGS)
+{
+	Oid			arraytype = get_fn_expr_argtype(fcinfo->flinfo, 1);
+	PLiSQL_expanded_collection *coll = coll_arg(fcinfo, 0);
+	Datum		result;
+	bool		isnull;
+
+	result = plisql_collection_flatten_sql(coll, &isnull);
+	if (isnull)
+		PG_RETURN_NULL();
+	if (coll->meta.elemtypoid != get_element_type(getBaseType(arraytype)))
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("collection has another type than expected")));
+	PG_RETURN_DATUM(datumCopy(result, false, -1));
+}
+
+/*
+ * The collection behind an elem[] value, such as a field of a record.
+ *
+ * The arguments are the array, and the kind, limit, and type modifier and
+ * collation of the elements of the collection type.
+ */
+PG_FUNCTION_INFO_V1(plisql_coll_from_array_internal);
+
+Datum
+plisql_coll_from_array_internal(PG_FUNCTION_ARGS)
+{
+	PLiSQL_coll_meta meta;
+	PLiSQL_expanded_collection *coll;
+
+	for (int i = 1; i < 5; i++)
+	{
+		if (PG_ARGISNULL(i))
+			elog(ERROR, "unexpected null argument");
+	}
+
+	meta.elemtypoid = get_element_type(getBaseType(get_fn_expr_argtype(fcinfo->flinfo, 0)));
+	meta.tbl_kind = PG_GETARG_CHAR(1);
+	meta.varray_limit = PG_GETARG_INT32(2);
+	meta.elemtypmod = PG_GETARG_INT32(3);
+	meta.elemcollation = PG_GETARG_OID(4);
+	if (!OidIsValid(meta.elemtypoid))
+		elog(ERROR, "could not determine collection element type");
+	if (meta.tbl_kind != PLISQL_TBL_NESTED_TABLE &&
+		meta.tbl_kind != PLISQL_TBL_VARRAY && !PLISQL_TBL_IS_ASSOC(meta.tbl_kind))
+		elog(ERROR, "invalid kind of collection: %d", meta.tbl_kind);
+	meta.arraytypoid = get_array_type(meta.elemtypoid);
+	get_typlenbyvalalign(meta.elemtypoid, &meta.elmlen, &meta.elmbyval,
+						 &meta.elmalign);
+	meta.elemmeta = plisql_collection_type_meta(meta.elemtypoid);
+
+	if (PG_ARGISNULL(0))
+	{
+		if (!PLISQL_TBL_IS_ASSOC(meta.tbl_kind))
+			PG_RETURN_NULL();
+		coll = plisql_collection_new(&meta, CurrentMemoryContext);
+	}
+	else
+		coll = plisql_collection_from_datum(PG_GETARG_DATUM(0), false, &meta,
+											CurrentMemoryContext);
+
+	PG_RETURN_DATUM(EOHPGetRODatum(&coll->hdr));
 }
 
 /*

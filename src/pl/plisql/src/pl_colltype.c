@@ -13,8 +13,8 @@
  * it is used for the first time, and find out which declarations the values
  * come from.
  *
- * That is known for variables, fields of records, constructors and the
- * results of functions.  Any other expression, such as the result of a
+ * That is known for variables, elements, fields of records, constructors and
+ * the results of functions.  Any other expression, such as the result of a
  * PostgreSQL function for arrays or a column of a subquery, is an array of
  * unknown origin and accepted, like other arrays.
  *
@@ -43,11 +43,15 @@
 #include "pl_package.h"
 #include "pl_subproc_function.h"
 
-/* A call of a constructor in the expression that is being analyzed */
+/*
+ * A call of a constructor in the expression that is being analyzed, or an
+ * element of a collection or a field of an element that is a collection
+ */
 typedef struct CollConstructor
 {
 	int			location;
 	const PLiSQL_tbl_type *tbltype;
+	bool		is_element;
 }			CollConstructor;
 
 typedef struct CollTypeContext
@@ -111,36 +115,9 @@ plisql_check_collection_type(const PLiSQL_tbl_type * source,
 static PLiSQL_tbl_type *
 datum_collection_type(PLiSQL_datum * datum, PLiSQL_datum * *datums)
 {
-	PLiSQL_var *var;
+	PLiSQL_type *type = plisql_datum_type(datum, datums);
 
-	if (datum->dtype == PLISQL_DTYPE_PACKAGE_DATUM)
-	{
-		PLiSQL_pkg_datum *pkg_datum = (PLiSQL_pkg_datum *) datum;
-
-		datum = pkg_datum->pkgvar;
-		datums = ((PLiSQL_package *) pkg_datum->item->source)->source.datums;
-	}
-
-	if (datum->dtype == PLISQL_DTYPE_RECFIELD)
-	{
-		PLiSQL_recfield *field = (PLiSQL_recfield *) datum;
-		PLiSQL_rec *rec = (PLiSQL_rec *) datums[field->recparentno];
-		PLiSQL_row *rectype;
-
-		if (rec->dtype != PLISQL_DTYPE_REC || rec->datatype == NULL ||
-			rec->datatype->rectype == NULL)
-			return NULL;
-		rectype = rec->datatype->rectype;
-		for (int i = 0; i < rectype->nfields; i++)
-		{
-			if (strcmp(rectype->fieldnames[i], field->fieldname) == 0)
-				return rectype->fieldtypes[i]->tbltype;
-		}
-		return NULL;
-	}
-
-	var = plisql_datum_collection(datum);
-	return var != NULL ? var->datatype->tbltype : NULL;
+	return type != NULL ? type->tbltype : NULL;
 }
 
 /*
@@ -182,6 +159,31 @@ plisql_set_collection_target(PLiSQL_expr * expr, PLiSQL_datum * target,
 	expr->target_tbltypes = found ? types : NIL;
 }
 
+static void
+note_collection_type(ParseState *pstate, const PLiSQL_tbl_type * tbltype,
+					 int location, bool is_element)
+{
+	PLiSQL_expr *expr = (PLiSQL_expr *) pstate->p_ref_hook_state;
+	CollConstructor *new;
+	MemoryContext oldcontext;
+
+	/* When a plan is made again there is no need for another check. */
+	if (expr->plan != NULL || location < 0)
+		return;
+
+	/* the list is freed along with the plan that isn't saved yet */
+	oldcontext = MemoryContextSwitchTo(expr->constructor_cxt);
+	new = palloc_object(CollConstructor);
+	new->location = location;
+
+	/* the description of a schema type was only made for this analysis */
+	new->tbltype = OidIsValid(tbltype->schematypoid) ?
+		plisql_schema_collection_type(tbltype->schematypoid) : tbltype;
+	new->is_element = is_element;
+	expr->constructors = lappend(expr->constructors, new);
+	MemoryContextSwitchTo(oldcontext);
+}
+
 /*
  * Remember the type of a constructor call.  The function that replaces the
  * constructor only returns an array.
@@ -190,21 +192,32 @@ void
 plisql_note_collection_constructor(ParseState *pstate,
 								   const PLiSQL_tbl_type * tbltype)
 {
-	PLiSQL_expr *expr = (PLiSQL_expr *) pstate->p_ref_hook_state;
-	CollConstructor *new;
-	MemoryContext oldcontext;
+	note_collection_type(pstate, tbltype, pstate->p_subprocfunc_location, false);
+}
 
-	/* When a plan is made again there is no need for another check. */
-	if (expr->plan != NULL || pstate->p_subprocfunc_location < 0)
-		return;
+/*
+ * The same for an element or field.  Its value has to be a function call or a
+ * RelabelType with this location.
+ */
+void
+plisql_note_collection_element(ParseState *pstate,
+							   const PLiSQL_tbl_type * tbltype, int location)
+{
+	note_collection_type(pstate, tbltype, location, true);
+}
 
-	/* the list is freed along with the plan that isn't saved yet */
-	oldcontext = MemoryContextSwitchTo(expr->constructor_cxt);
-	new = palloc_object(CollConstructor);
-	new->location = pstate->p_subprocfunc_location;
-	new->tbltype = tbltype;
-	expr->constructors = lappend(expr->constructors, new);
-	MemoryContextSwitchTo(oldcontext);
+static const CollConstructor *
+find_collection_note(CollTypeContext * context, int location)
+{
+	if (location >= 0)
+	{
+		foreach_ptr(CollConstructor, constructor, context->expr->constructors)
+		{
+			if (constructor->location == location)
+				return constructor;
+		}
+	}
+	return NULL;
 }
 
 /*
@@ -344,18 +357,22 @@ node_collection_type(Node *node, CollTypeContext * context)
 		return common_collection_type(results, context);
 	}
 
+	if (IsA(node, RelabelType))
+	{
+		const CollConstructor *note;
+
+		note = find_collection_note(context, ((RelabelType *) node)->location);
+		if (note != NULL && note->is_element)
+			return note->tbltype;
+	}
+
 	if (IsA(node, FuncExpr))
 	{
 		FuncExpr   *func = (FuncExpr *) node;
+		const CollConstructor *note = find_collection_note(context, func->location);
 
-		if (func->location >= 0)
-		{
-			foreach_ptr(CollConstructor, constructor, expr->constructors)
-			{
-				if (constructor->location == func->location)
-					return constructor->tbltype;
-			}
-		}
+		if (note != NULL)
+			return note->tbltype;
 
 		/* check_arguments() makes sure that both operands have the same */
 		if (func->funcid == F_ORA_MULTISET_OP &&
@@ -367,6 +384,53 @@ node_collection_type(Node *node, CollTypeContext * context)
 	}
 
 	return plisql_schema_collection_type(exprType(node));
+}
+
+/*
+ * The type of a value, as far as it is known, or NULL if it is neither a
+ * collection nor a record.
+ */
+PLiSQL_type *
+plisql_value_type(ParseState *pstate, Node *node)
+{
+	PLiSQL_expr *expr = (PLiSQL_expr *) pstate->p_ref_hook_state;
+	Oid			typid = exprType(node);
+	CollTypeContext context;
+	const PLiSQL_tbl_type *tbltype = NULL;
+
+	context.estate = expr->func->cur_estate;
+	context.expr = expr;
+	if (type_is_array_domain(typid))
+		tbltype = node_collection_type(node, &context);
+	if (tbltype != NULL)
+		return plisql_build_tbl_datatype(unconstify(PLiSQL_tbl_type *, tbltype));
+	if (OidIsValid(get_element_type(typid)) || type_is_rowtype(typid))
+		return plisql_build_datatype(typid, exprTypmod(node),
+									 exprCollation(node), NULL);
+	return NULL;
+}
+
+/*
+ * Parser hook for a value that is compared
+ */
+bool
+plisql_is_nested_table(ParseState *pstate, Node *node)
+{
+	PLiSQL_expr *expr = (PLiSQL_expr *) pstate->p_ref_hook_state;
+	CollTypeContext context;
+	const PLiSQL_tbl_type *tbltype;
+
+	context.estate = expr->func->cur_estate;
+	context.expr = expr;
+	tbltype = node_collection_type(node, &context);
+	if (tbltype == NULL)
+		return false;
+	if (PLISQL_TBL_IS_ASSOC(tbltype->tbl_kind))
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_FUNCTION),
+				 errmsg("associative arrays cannot be compared"),
+				 parser_errposition(pstate, exprLocation(node))));
+	return tbltype->tbl_kind == PLISQL_TBL_NESTED_TABLE;
 }
 
 static bool
@@ -391,6 +455,27 @@ check_arguments(FuncExpr *func, CollTypeContext * context)
 {
 	int			argno = 0;
 	List	   *polymorphic = NIL;
+	const CollConstructor *note = find_collection_note(context, func->location);
+
+	/* a constructor whose elements are collections */
+	if (note != NULL && !note->is_element && note->tbltype->elemtype != NULL &&
+		note->tbltype->elemtype->tbltype != NULL)
+	{
+		List	   *args = func->args;
+
+		if (list_length(args) == 1 && IsA(linitial(args), ArrayExpr))
+			args = ((ArrayExpr *) linitial(args))->elements;
+		foreach_ptr(Node, arg, args)
+		{
+			if (IsA(arg, FuncExpr) &&
+				((FuncExpr *) arg)->funcid == F_PLISQL_COLL_FROM_ARRAY_INTERNAL)
+				arg = linitial(((FuncExpr *) arg)->args);
+			if (type_is_array_domain(exprType(arg)))
+				plisql_check_collection_type(node_collection_type(arg, context),
+											 note->tbltype->elemtype->tbltype);
+		}
+		return;
+	}
 
 	foreach_ptr(Node, arg, func->args)
 	{

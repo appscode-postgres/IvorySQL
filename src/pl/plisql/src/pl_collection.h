@@ -207,7 +207,18 @@ typedef struct PLiSQL_coll_meta
 	int16		elmlen;
 	bool		elmbyval;
 	char		elmalign;
+
+	/*
+	 * What the elements are like, if they are collections themselves.  It can
+	 * be NULL for elements of type plisql_collection, which describe
+	 * themselves.
+	 */
+	const struct PLiSQL_coll_meta *elemmeta;
 }			PLiSQL_coll_meta;
+
+/* Are the elements collections? */
+#define PLISQL_COLL_IS_NESTED(meta) \
+	((meta)->elemmeta != NULL || (meta)->elemtypoid == PLISQL_COLLECTIONOID)
 
 /*
  * A subscript.  Which field applies depends on the kind of the collection.
@@ -272,6 +283,22 @@ typedef struct PLiSQL_collection_entry
  * Pass-by-value elements are stored directly.  Nothing in ec_context may
  * point outside it, so that deleting the object is a single context delete
  * and transferring it is a single context reparent.
+ *
+ * NESTED COLLECTIONS
+ *
+ * An element that is a collection is an expanded collection, too, whose
+ * context is a child of ec_context, and the entry has a read-only pointer to
+ * it.  So "coll(i)(j) := x" changes one element, whatever the size of coll(i).
+ * In the elem[] form of the outer collection the inner ones are flat:
+ *
+ *	- for a collection type made by CREATE TYPE, elem is that type, and the
+ *	  inner values are arrays as well
+ *	- SQL knows nothing of a type declared in PL/iSQL and has no arrays of
+ *	  arrays; there, elem is plisql_collection and the inner values have the
+ *	  internal flat form
+ *
+ * An associative array is never null, and so neither is one that is an
+ * element.
  *
  * Invariants:
  *	- entries[] is strictly ascending by .index
@@ -403,7 +430,6 @@ DatumIsExpandedCollection(Datum d)
  * visible and the rendering can never be confused with the densified elem[]
  * form.  Used by the internal type's output function, which must not densify.
  */
-extern char *plisql_collection_flat_describe(struct varlena *flat);
 
 /*
  * Import a value of the INTERNAL collection type (expanded or flat),
@@ -533,6 +559,24 @@ extern PLiSQL_expanded_collection *plisql_collection_copy(PLiSQL_expanded_collec
  * special-case it.
  */
 extern void plisql_collection_free(PLiSQL_expanded_collection *coll);
+
+/*
+ * Nested collections: the value of an entry as elem, without copying; the
+ * collection that is the element with the given subscript, or NULL if it is
+ * null, with the errors of plisql_collection_get_key(); and a notice that the
+ * caller is going to change one of these.
+ */
+extern Datum plisql_collection_entry_value(PLiSQL_expanded_collection *coll,
+										   const PLiSQL_collection_entry *entry);
+extern PLiSQL_expanded_collection *plisql_collection_get_child(PLiSQL_expanded_collection *coll,
+															   const PLiSQL_coll_key *key);
+extern void plisql_collection_child_changes(PLiSQL_expanded_collection *coll);
+
+/*
+ * What collections of a type made by CREATE TYPE are like, or NULL for any
+ * other type.  This is in pl_collection.c.
+ */
+extern const PLiSQL_coll_meta *plisql_collection_type_meta(Oid typeoid);
 
 /*
  * Validators, exposed so a caller that layers an additional rule on top of

@@ -3579,7 +3579,26 @@ resolve_collection_constructor(ParseState *pstate, PLiSQL_tbl_type * tbltype,
 		Node	   *arg = (Node *) lfirst(lc);
 		Node	   *coerced = NULL;
 
-		if (argtypes[i] != tbltype->elemtypoid)
+		if (tbltype->elemtypoid == PLISQL_COLLECTIONOID)
+		{
+			/* a collection of a type that is declared in PL/iSQL */
+			coerced = coerce_to_target_type(pstate, arg, argtypes[i],
+											tbltype->elemtype->typoid,
+											tbltype->elemtype->atttypmod,
+											COERCION_PLPGSQL,
+											COERCE_IMPLICIT_CAST,
+											exprLocation(arg));
+			if (coerced == NULL)
+				ereport(ERROR,
+						(errcode(ERRCODE_DATATYPE_MISMATCH),
+						 errmsg("type %s cannot be used for an element of collection type \"%s\"",
+								format_type_be(argtypes[i]),
+								tbltype->row.refname),
+						 parser_errposition(pstate, exprLocation(arg))));
+			coerced = plisql_make_collection_expr(coerced,
+												  tbltype->elemtype->tbltype);
+		}
+		else if (argtypes[i] != tbltype->elemtypoid)
 			coerced = coerce_to_target_type(pstate, arg, argtypes[i],
 											tbltype->elemtypoid,
 											tbltype->elemtypmod,
@@ -3632,121 +3651,16 @@ lookup_pkg_collection_type(List *funcname)
 }
 
 /*
- * Redirect coll(i), or coll.EXISTS(i), coll.NEXT(i) or coll.PRIOR(i) if method
- * is given, to the function that implements it.  dno is the datum number of
- * the collection variable, or of the reference to it if it belongs to another
- * package.
- */
-static bool
-resolve_collection_element(ParseState *pstate, PLiSQL_expr *expr,
-						   PLiSQL_var *var, int dno, const char *method,
-						   List **fargs, int nargs, Oid *argtypes,
-						   Oid *funcid, Oid *rettype, bool *retset,
-						   int *nvargs, Oid *vatype, Oid **true_typeids,
-						   List **argdefaults, FuncDetailCode *result)
-{
-	Node	   *coll_param;
-	Node	   *subscript;
-	List	   *newargs;
-	Oid			newargtypes[3];
-	int			nnewargs;
-	const char *helper;
-	bool		strings = (var->datatype->tbltype->tbl_kind ==
-						   PLISQL_TBL_ASSOC_STRING);
-	Oid			keytype = strings ? TEXTOID : INT4OID;
-
-	if (nargs != 1)
-		return false;		/* neither form takes any other arity */
-
-	if (method == NULL)
-		helper = strings ? "plisql_coll_get_string_internal" :
-			"plisql_coll_get_internal";
-	else if (pg_strcasecmp(method, "EXISTS") == 0)
-		helper = strings ? "plisql_coll_exists_string_internal" :
-			"plisql_coll_exists_internal";
-	else if (pg_strcasecmp(method, "NEXT") == 0)
-		helper = strings ? "plisql_coll_next_string_internal" :
-			"plisql_coll_next_internal";
-	else if (pg_strcasecmp(method, "PRIOR") == 0)
-		helper = strings ? "plisql_coll_prior_string_internal" :
-			"plisql_coll_prior_internal";
-	else
-		return false;
-
-	coll_param = make_datum_param(expr, dno,
-								  exprLocation((Node *) linitial(*fargs)),
-								  PLISQL_PARAM_COLLECTION_VALUE);
-
-	/*
-	 * The helpers take an int4 or string subscript.  Convert it the way an
-	 * assignment to an integer variable would, which is also how the
-	 * statement forms (coll(i) := v, DELETE(i)) evaluate theirs: a NUMBER
-	 * subscript is rounded, as Oracle rounds it.
-	 */
-	subscript = coerce_to_target_type(pstate,
-									  (Node *) linitial(*fargs),
-									  argtypes[0],
-									  keytype, -1,
-									  COERCION_PLPGSQL,
-									  COERCE_IMPLICIT_CAST,
-									  exprLocation((Node *) linitial(*fargs)));
-	if (subscript == NULL)
-		return false;
-
-	/*
-	 * Subscript first: the collection is then the last argument
-	 * evaluated, so a subscript expression that reassigns the collection
-	 * cannot leave the adapter holding a freed object.
-	 */
-	newargs = list_make2(subscript, coll_param);
-	newargtypes[0] = keytype;
-	newargtypes[1] = PLISQL_COLLECTIONOID;
-	nnewargs = 2;
-
-	/*
-	 * coll(i) must return the ELEMENT type, but with the collection
-	 * typed plisql_collection there is no polymorphic argument to infer
-	 * it from.  Anchor it with a typed NULL of the declared element
-	 * type -- the same device the zero-argument constructor uses,
-	 * and for the same reason.
-	 */
-	if (method == NULL)
-	{
-		Const	   *anchor;
-
-		anchor = makeNullConst(var->datatype->tbltype->elemtypoid,
-							   var->datatype->tbltype->elemtypmod,
-							   var->datatype->tbltype->elemcollation);
-		newargs = lappend(newargs, anchor);
-		newargtypes[2] = var->datatype->tbltype->elemtypoid;
-		nnewargs = 3;
-	}
-
-	*result = lookup_builtin_coll_func(helper, newargs, newargtypes,
-									   nnewargs,
-									   funcid, rettype, retset,
-									   nvargs, vatype, true_typeids,
-									   argdefaults);
-	if (*result == FUNCDETAIL_NOTFOUND)
-		return false;
-	*fargs = newargs;
-	return true;
-}
-
-/*
- * Try to redirect a call-shaped Oracle collection reference -- coll(i),
- * coll.EXISTS(i), or the bare collection type name used as a constructor
- * (type_name(...)) -- to a small builtin helper function that implements
- * it on the backing array value.
+ * Try to redirect a call of a collection type, which is its constructor, to a
+ * builtin function that makes the backing array value.
  *
  * Returns true (with the FuncDetailCode-style outputs filled in) if
  * funcname/fargs matched one of these forms; false otherwise, in which
  * case the caller falls through to its ordinary subproc/package/catalog
  * lookup unchanged.
  *
- * None of these forms take named arguments -- a subscript or a constructor
- * element has no parameter name to name -- so a non-NIL fargnames bails out
- * immediately, false.  Without this check, *fargs could still contain the
+ * An element of a constructor has no parameter name, so a non-NIL fargnames
+ * bails out immediately.  Without this check, *fargs could still contain the
  * NamedArgExpr wrapper node ParseFuncOrColumn built before calling in here
  * (it only extracts the names into fargnames; it leaves the wrapper nodes in
  * fargs), and that wrapper would be redirected into a helper whose signature
@@ -3759,7 +3673,7 @@ resolve_collection_element(ParseState *pstate, PLiSQL_expr *expr,
  * FuncExpr FUNC_FROM_PG_PROC instead of FUNC_FROM_SUBPROCFUNC.
  */
 static bool
-try_resolve_collection_call(ParseState *pstate, List *funcname,
+try_resolve_constructor_call(ParseState *pstate, List *funcname,
 							List **fargs, List *fargnames,
 							int nargs, Oid *argtypes,
 							bool proc_call,
@@ -3771,9 +3685,6 @@ try_resolve_collection_call(ParseState *pstate, List *funcname,
 	int			list_len = list_length(funcname);
 	char	   *name1;
 	char	   *name2 = NULL;
-	char	   *method = NULL;
-	PLiSQL_var *var = NULL;
-	int			dno;
 	PLiSQL_nsitem *nse;
 	int			nnames;
 	PLiSQL_execstate *estate;
@@ -3794,23 +3705,7 @@ try_resolve_collection_call(ParseState *pstate, List *funcname,
 	else
 		return false;
 
-	/* var(i), var.method(i), and the same with a block or package name */
 	estate = expr->func->cur_estate;
-	if (list_len < 3)
-		var = plisql_lookup_collection(expr->ns, estate->datums, name1, name2, &dno);
-	if (var == NULL && list_len > 1)
-	{
-		method = strVal(llast(funcname));
-		var = plisql_lookup_collection(expr->ns, estate->datums, name1,
-									   list_len == 3 ? name2 : NULL, &dno);
-	}
-	if (var != NULL)
-		return resolve_collection_element(pstate, expr, var, dno, method,
-										  fargs, nargs, argtypes,
-										  funcid, rettype, retset,
-										  nvargs, vatype, true_typeids,
-										  argdefaults, result);
-
 	nse = (list_len == 3) ? NULL :
 		plisql_ns_lookup(expr->ns, false, name1, NULL, NULL, &nnames);
 
@@ -3894,7 +3789,7 @@ plisql_subprocfunc_ref(ParseState *pstate, List *funcname,
 	{
 		FuncDetailCode coll_result;
 
-		if (try_resolve_collection_call(pstate, funcname, fargs, fargnames,
+		if (try_resolve_constructor_call(pstate, funcname, fargs, fargnames,
 										nargs, argtypes,
 										proc_call,
 										funcid, rettype, retset,

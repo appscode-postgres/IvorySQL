@@ -836,7 +836,9 @@ do_compile(FunctionCallInfo fcinfo,
 
 					snprintf(buf, sizeof(buf), "$%d", i + 1);
 
-					if (rettype != NULL && plisql_type_has_constraints(rettype))
+					if (rettype != NULL &&
+						(rettype->tbltype != NULL || rettype->rectype != NULL ||
+						 plisql_type_has_constraints(rettype)))
 						argdtype = plisql_parameter_type(rettype);
 					else
 						argdtype = plisql_build_datatype(argtypeid, -1,
@@ -1675,8 +1677,10 @@ plisql_parser_setup(struct ParseState *pstate, PLiSQL_expr * expr)
 	if (expr->func->trigrefs != NULL)
 	{
 		pstate->p_bindname_hook = plisql_trigger_bindname_hook;
-		pstate->p_pre_funccall_hook = plisql_trigger_funccall_hook;
 	}
+	pstate->p_pre_funccall_hook = plisql_pre_funccall;
+	pstate->p_pre_indirection_hook = plisql_pre_indirection;
+	pstate->p_nested_table_hook = plisql_is_nested_table;
 
 	if (expr != NULL && expr->func != NULL && expr->func->cur_estate != NULL)
 		expr->coll_param_base = expr->func->cur_estate->ndatums;
@@ -1709,7 +1713,12 @@ plisql_pre_column_ref(ParseState *pstate, ColumnRef *cref)
 	PLiSQL_expr *expr = (PLiSQL_expr *) pstate->p_ref_hook_state;
 
 	if (expr->func->resolve_option == PLISQL_RESOLVE_VARIABLE)
-		return resolve_column_ref(pstate, expr, cref, false);
+	{
+		Node	   *result = resolve_column_ref(pstate, expr, cref, false);
+
+		return result != NULL ? result :
+			plisql_transform_column_path(pstate, cref);
+	}
 
 	/*
 	 * Even when resolve_option is not PLISQL_RESOLVE_VARIABLE, we need to
@@ -1766,6 +1775,8 @@ plisql_post_column_ref(ParseState *pstate, ColumnRef *cref, Node *var)
 	 * helpful error message possible.)
 	 */
 	myvar = resolve_column_ref(pstate, expr, cref, (var == NULL));
+	if (myvar == NULL && var == NULL)
+		myvar = plisql_transform_column_path(pstate, cref);
 
 	if (myvar != NULL && var != NULL)
 	{
@@ -1854,40 +1865,6 @@ plisql_datum_collection(PLiSQL_datum * datum)
 	return (var->datatype != NULL && var->datatype->tbltype != NULL) ? var : NULL;
 }
 
-/*
- * plisql_lookup_collection
- *		Find the collection variable called name1 or, if name2 is given,
- *		name1.name2, where name1 is a block label or a package
- *
- * Returns NULL if the name means something else.  The variable's datum number
- * is stored in *dno; for a variable of another package that is the datum
- * number of the reference to it.
- */
-PLiSQL_var *
-plisql_lookup_collection(PLiSQL_nsitem * ns, PLiSQL_datum * *datums,
-						 const char *name1, const char *name2, int *dno)
-{
-	PLiSQL_nsitem *nse;
-	int			nnames;
-
-	nse = plisql_ns_lookup(ns, false, name1, name2, NULL, &nnames);
-	if (nse == NULL && name2 != NULL)
-	{
-		char	   *refname = psprintf("%s.%s", name1, name2);
-
-		nse = plisql_ns_lookup(ns, false, refname, NULL, NULL, NULL);
-		pfree(refname);
-		nnames = 2;
-	}
-
-	if (nse == NULL || nse->itemtype != PLISQL_NSTYPE_VAR ||
-		nnames != (name2 ? 2 : 1))
-		return NULL;
-
-	*dno = nse->itemno;
-	return plisql_datum_collection(datums[nse->itemno]);
-}
-
 bool
 plisql_is_collection_method(const char *name)
 {
@@ -1902,51 +1879,6 @@ plisql_is_collection_method(const char *name)
 			return true;
 	}
 	return false;
-}
-
-/*
- * Build "plisql_coll_count_internal(coll_param)", the expression behind a
- * declared collection's ".COUNT" pseudo-attribute.
- *
- * This deliberately does not use Postgres's own array_length(coll, 1):
- * besides COUNT being 0 rather than NULL for an empty collection, the
- * backing function enforces the one-dimensionality invariant that every
- * other collection operation enforces, whereas array_length() would
- * quietly report the length of the first dimension of a multidimensional
- * value.  Likewise for ".FIRST" / ".LAST" below.
- */
-static Node *
-build_coll_count_expr(Node *coll_param, int location)
-{
-	FuncExpr   *count;
-
-	count = makeFuncExpr(F_PLISQL_COLL_COUNT_INTERNAL, INT4OID,
-						 list_make1(coll_param),
-						 InvalidOid, InvalidOid, COERCE_EXPLICIT_CALL);
-	count->location = location;
-
-	return (Node *) count;
-}
-
-/*
- * Build the expression behind a declared collection's ".FIRST", ".LAST" or
- * ".LIMIT" pseudo-attribute.
- */
-static Node *
-build_coll_bound_expr(Node *coll_param, Oid funcid, int location)
-{
-	FuncExpr   *bound;
-
-	bool		is_string = (funcid == F_PLISQL_COLL_FIRST_STRING_INTERNAL ||
-							 funcid == F_PLISQL_COLL_LAST_STRING_INTERNAL);
-
-	bound = makeFuncExpr(funcid,
-						 is_string ? TEXTOID : INT4OID,
-						 list_make1(coll_param),
-						 InvalidOid, InvalidOid, COERCE_EXPLICIT_CALL);
-	bound->location = location;
-
-	return (Node *) bound;
 }
 
 /*
@@ -1971,6 +1903,11 @@ resolve_column_ref(ParseState *pstate, PLiSQL_expr * expr,
 	int			nnames_scalar = 0;
 	int			nnames_wholerow = 0;
 	int			nnames_field = 0;
+	Node	   *result;
+
+	result = plisql_element_target_param(pstate, cref->location);
+	if (result != NULL)
+		return result;
 
 	/*
 	 * We use the function's current estate to resolve parameter data types.
@@ -2075,47 +2012,7 @@ resolve_column_ref(ParseState *pstate, PLiSQL_expr * expr,
 	}
 
 	if (nse == NULL)
-	{
-		/*
-		 * Not resolvable as a block- or package-qualified reference.  If the
-		 * last name is an argument-less method of a collection variable,
-		 * recognize it here.  "coll.EXISTS(i)" and "coll(i)" are function
-		 * calls to the parser and are handled in plisql_subprocfunc_ref()
-		 * instead, since a ColumnRef never carries call arguments.
-		 */
-		const char *method = name3 ? name3 : name2;
-		PLiSQL_var *var = NULL;
-		int			dno;
-
-		if (method != NULL && plisql_is_collection_method(method))
-			var = plisql_lookup_collection(expr->ns, estate->datums, name1,
-										   name3 ? name2 : NULL, &dno);
-		if (var != NULL)
-		{
-			bool		strings = (var->datatype->tbltype->tbl_kind ==
-								   PLISQL_TBL_ASSOC_STRING);
-			Oid			funcid = InvalidOid;
-
-			if (pg_strcasecmp(method, "count") == 0)
-				return build_coll_count_expr(make_datum_param(expr, dno, cref->location,
-															  PLISQL_PARAM_COLLECTION_VALUE),
-											 cref->location);
-			else if (pg_strcasecmp(method, "first") == 0)
-				funcid = strings ? F_PLISQL_COLL_FIRST_STRING_INTERNAL :
-					F_PLISQL_COLL_FIRST_INTERNAL;
-			else if (pg_strcasecmp(method, "last") == 0)
-				funcid = strings ? F_PLISQL_COLL_LAST_STRING_INTERNAL :
-					F_PLISQL_COLL_LAST_INTERNAL;
-			else if (pg_strcasecmp(method, "limit") == 0)
-				funcid = F_PLISQL_COLL_LIMIT_INTERNAL;
-
-			if (OidIsValid(funcid))
-				return build_coll_bound_expr(make_datum_param(expr, dno, cref->location,
-															  PLISQL_PARAM_COLLECTION_VALUE),
-											 funcid, cref->location);
-		}
 		return NULL;			/* name not known to plisql */
-	}
 
 	switch (nse->itemtype)
 	{
@@ -2173,97 +2070,6 @@ resolve_column_ref(ParseState *pstate, PLiSQL_expr * expr,
                              errhint("Use double quotes to quote it."),
 							 parser_errposition(pstate, cref->location)));
 			}
-			else if (nnames == 1 && name3 != NULL)
-			{
-				/*
-				 * "v.field.subfield" as a read: v matched unqualified as
-				 * the record itself (nnames == 1, not block-qualified), so
-				 * name2 names a first-level field of v and name3 names a
-				 * field of THAT field's own composite value. Core SQL's
-				 * assignment-target machinery already handles this kind of
-				 * multi-level indirection natively when v.field is an
-				 * assignment target; this is the read-side (expression)
-				 * equivalent, which plisql must build for itself since it
-				 * hands the whole expression to the core parser as a
-				 * ColumnRef. Find/build the first-level RECFIELD, and if
-				 * its own type is a resolvable composite, wrap it in a
-				 * FieldSelect for the second-level field instead of giving
-				 * up (which would surface as a generic "invalid
-				 * identifier" even though the type is fully known).
-				 */
-				PLiSQL_rec *rec = (PLiSQL_rec *) expr->func->datums[nse->itemno];
-				int			i;
-
-				i = rec->firstfield;
-				while (i >= 0)
-				{
-					PLiSQL_recfield *fld = (PLiSQL_recfield *) estate->datums[i];
-
-					Assert(fld->dtype == PLISQL_DTYPE_RECFIELD &&
-						   fld->recparentno == nse->itemno);
-					if (strcmp(fld->fieldname, name2) == 0)
-					{
-						Oid			ftypeid;
-						int32		ftypmod;
-						Oid			fcollation;
-
-						plisql_exec_get_datum_type_info(estate,
-														(PLiSQL_datum *) fld,
-														&ftypeid, &ftypmod, &fcollation);
-
-						if (type_is_rowtype(ftypeid))
-						{
-							TupleDesc	tupdesc;
-							int			attnum;
-
-							/*
-							 * noError: ftypeid/ftypmod may be a rowtype
-							 * whose structure isn't resolvable here (e.g.
-							 * an anonymous RECORDOID with no blessed
-							 * typmod) without that being a real error --
-							 * fall through to "not composite, or no
-							 * matching subfield" instead of erroring out
-							 * of the parse.
-							 */
-							tupdesc = lookup_rowtype_tupdesc_noerror(ftypeid, ftypmod, true);
-							if (tupdesc != NULL)
-							{
-								for (attnum = 0; attnum < tupdesc->natts; attnum++)
-								{
-									Form_pg_attribute attr = TupleDescAttr(tupdesc, attnum);
-
-									if (attr->attisdropped)
-										continue;
-									if (strcmp(NameStr(attr->attname), name3) == 0)
-									{
-										FieldSelect *fselect = makeNode(FieldSelect);
-
-										/*
-										 * Only now, with a confirmed match,
-										 * register this datum in
-										 * expr->paramnos -- registering it
-										 * earlier would leave a stray unused
-										 * paramno set if no subfield matched.
-										 */
-										fselect->arg = (Expr *) make_datum_param(expr, i, cref->location,
-																				 PLISQL_PARAM_SQL_VALUE);
-										fselect->fieldnum = attr->attnum;
-										fselect->resulttype = attr->atttypid;
-										fselect->resulttypmod = attr->atttypmod;
-										fselect->resultcollid = attr->attcollation;
-										ReleaseTupleDesc(tupdesc);
-										return (Node *) fselect;
-									}
-								}
-								ReleaseTupleDesc(tupdesc);
-							}
-						}
-						/* not composite, or no matching subfield */
-						break;
-					}
-					i = fld->nextfield;
-				}
-			}
 			break;
 		case PLISQL_NSTYPE_SUBPROC_FUNC:
 		case PLISQL_NSTYPE_SUBPROC_PROC:
@@ -2313,6 +2119,8 @@ make_datum_param(PLiSQL_expr * expr, int dno, int location,
 	 */
 	oldcontext = MemoryContextSwitchTo(expr->func->fn_cxt);
 	expr->paramnos = bms_add_member(expr->paramnos, dno);
+	if (context == PLISQL_PARAM_COLLECTION_VALUE)
+		expr->collparamnos = bms_add_member(expr->collparamnos, dno);
 	MemoryContextSwitchTo(oldcontext);
 
 	param = makeNode(Param);
@@ -2330,17 +2138,11 @@ make_datum_param(PLiSQL_expr * expr, int dno, int location,
 	 * not the declared elem[].  That is the type-safety boundary: array
 	 * operators and array coercion cannot name this type, so they can never
 	 * reach the expanded object (see pl_collection.h).  The value itself is
-	 * produced by plisql_param_eval_collection(), which converts from the
-	 * variable's stored representation.
+	 * produced by plisql_param_eval_collection().  The caller has made sure
+	 * that this is a collection variable or a field that is a collection.
 	 */
 	if (context == PLISQL_PARAM_COLLECTION_VALUE)
 	{
-		/*
-		 * Only a declared collection variable has a collection
-		 * representation to ask for.
-		 */
-		Assert(plisql_datum_collection(datum) != NULL);
-
 		Assert(expr->coll_param_base == estate->ndatums);
 
 		param->paramid += expr->coll_param_base;
@@ -2388,6 +2190,8 @@ plisql_parse_word(char *paramname, char *word1, const char *yytxt, bool lookup,
 				  PLwdatum *wdatum, PLword *word)
 {
 	PLiSQL_nsitem *ns;
+
+	wdatum->subfield = NULL;
 
 	/*
 	 * We should not lookup variables in DECLARE sections.  In SQL
@@ -2547,6 +2351,7 @@ plisql_parse_dblword(char *paramname, char *word1, char *word2,
 	List	   *idents;
 	int			nnames;
 
+	wdatum->subfield = NULL;
 	idents = list_make2(makeString(word1),
 						makeString(word2));
 
@@ -2669,6 +2474,7 @@ plisql_parse_tripword(char *paramname, char *word1, char *word2, char *word3,
 	List	   *idents;
 	int	nnames;
 
+	wdatum->subfield = NULL;
 	/*
 	 * We should do nothing in DECLARE sections.  In SQL expressions, we need
 	 * to make sure that RECFIELD datums are created when needed, and we need
@@ -2722,6 +2528,8 @@ plisql_parse_tripword(char *paramname, char *word1, char *word2, char *word3,
 						wdatum->quoted = false; /* not used */
 						wdatum->idents = idents;
 						wdatum->nname_used = nnames;
+						if (nnames == 1)
+							wdatum->subfield = word3;
 						return true;
 					}
 

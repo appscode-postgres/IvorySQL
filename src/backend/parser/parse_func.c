@@ -1601,33 +1601,6 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 		}
 
 		retval = (Node *) funcexpr;
-
-		/*
-		 * A PL/iSQL collection element read, coll(i), is compiled into
-		 * plisql_coll_get_internal(i, coll, NULL::elemtype), whose anyelement
-		 * result is anchored by that typed NULL.  For a collection of a
-		 * "TYPE ... IS RECORD" element the anchor is RECORD plus the record's
-		 * blessed typmod, but a FuncExpr has no typmod of its own, so
-		 * "(coll(i)).field" could not find the row shape.  Carry the
-		 * anchor's typmod on a no-op RelabelType, which
-		 * get_expr_result_type() resolves like any typmod-bearing RECORD
-		 * expression.
-		 */
-		if ((funcid == F_PLISQL_COLL_GET_INTERNAL ||
-			 funcid == F_PLISQL_COLL_GET_STRING_INTERNAL) &&
-			rettype == RECORDOID)
-		{
-			int32		elemtypmod;
-
-			Assert(list_length(fargs) == 3);
-			elemtypmod = exprTypmod((Node *) lthird(fargs));
-
-			if (elemtypmod >= 0)
-				retval = (Node *) makeRelabelType((Expr *) funcexpr,
-												  RECORDOID, elemtypmod,
-												  InvalidOid,
-												  COERCE_IMPLICIT_CAST);
-		}
 	}
 	else if (fdresult == FUNCDETAIL_AGGREGATE && !over)
 	{

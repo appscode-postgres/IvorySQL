@@ -506,12 +506,7 @@ DECLARE x fa_syn.nt := fa_syn.nt(1, 2); BEGIN
   RAISE NOTICE '%', fa_syn.f(x).count;
 END;
 /
-ERROR:  collection method "count" is not supported for the result of a function
-LINE 1: fa_syn.f(x).count
-        ^
-HINT:  Assign the result to a collection variable first.
-QUERY:  fa_syn.f(x).count
-CONTEXT:  PL/iSQL function inline_code_block line 2 at RAISE
+NOTICE:  3
 DROP SYNONYM fa_syn;
 DROP PACKAGE fa_s.cp;
 DROP SCHEMA fa_s;

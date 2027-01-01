@@ -127,6 +127,13 @@ typedef struct ExpandedRecordHeader
 	char	   *fstartptr;		/* start of its data area */
 	char	   *fendptr;		/* end+1 of its data area */
 
+	/*
+	 * Changes whenever the contents do, and is never the same for two records
+	 * with contents, so that something that is derived from the contents can
+	 * be kept.  Zero for a record that never had any.
+	 */
+	uint64		er_version;
+
 	/* Some operations on the expanded record need a short-lived context */
 	MemoryContext er_short_term_cxt;	/* short-term memory context */
 

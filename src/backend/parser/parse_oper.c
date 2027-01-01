@@ -757,13 +757,26 @@ oper_lookup_failure_details(List *op, int fgc_flags, bool is_unary_op)
 	}
 }
 
+static bool
+is_nested_table(ParseState *pstate, Node *node)
+{
+	if (node == NULL)
+		return false;
+	if (get_typcollkind(exprType(node)) == TYPCOLL_TABLE)
+		return true;
+	/* the types of PL/iSQL are only arrays here */
+	return pstate->p_nested_table_hook != NULL &&
+		OidIsValid(get_element_type(exprType(node))) &&
+		pstate->p_nested_table_hook(pstate, node);
+}
+
 /*
  * Oracle's nested tables are equal if they have the same elements in any
  * order, so replace = and <> by operators that work like this.  There are no
  * other comparisons.
  */
 static List *
-nested_table_opname(List *opname, Node *ltree, Node *rtree)
+nested_table_opname(ParseState *pstate, List *opname, Node *ltree, Node *rtree)
 {
 	char	   *name = strVal(llast(opname));
 	bool		equality = strcmp(name, "=") == 0 || strcmp(name, "<>") == 0;
@@ -772,8 +785,7 @@ nested_table_opname(List *opname, Node *ltree, Node *rtree)
 		(!equality && strcmp(name, "<") != 0 && strcmp(name, "<=") != 0 &&
 		 strcmp(name, ">") != 0 && strcmp(name, ">=") != 0))
 		return opname;
-	if (!(ltree && get_typcollkind(exprType(ltree)) == TYPCOLL_TABLE) &&
-		!(rtree && get_typcollkind(exprType(rtree)) == TYPCOLL_TABLE))
+	if (!is_nested_table(pstate, ltree) && !is_nested_table(pstate, rtree))
 		return opname;
 	if (!equality)
 		ereport(ERROR,
@@ -818,7 +830,7 @@ make_op(ParseState *pstate, List *opname, Node *ltree, Node *rtree,
 	OpExpr	   *result;
 	bool		raw_result = false;
 
-	opname = nested_table_opname(opname, ltree, rtree);
+	opname = nested_table_opname(pstate, opname, ltree, rtree);
 
 	/* Check it's not a postfix operator */
 	if (rtree == NULL)
@@ -939,7 +951,7 @@ make_scalar_array_op(ParseState *pstate, List *opname,
 	Oid			rettype;
 	ScalarArrayOpExpr *result;
 
-	opname = nested_table_opname(opname, ltree, NULL);
+	opname = nested_table_opname(pstate, opname, ltree, NULL);
 	ltypeId = exprType(ltree);
 	if (compatible_db == ORA_PARSER)
 		rtree = OraConvertRawArray(pstate, ltypeId, rtree);

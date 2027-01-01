@@ -246,19 +246,13 @@ LINE 1: TYPE bad_t IS VARRAY(0) OF NUMBER;
                              ^
 QUERY:  TYPE bad_t IS VARRAY(0) OF NUMBER;
 END test_reject_varray0
--- nested collection: element type is itself a collection/array type
+-- nested collection: that is possible, see plisql_nested_collections
 CREATE OR REPLACE PACKAGE test_reject_nested AS
     TYPE inner_t IS TABLE OF NUMBER;
     TYPE outer_t IS TABLE OF inner_t;
 END test_reject_nested;
 /
-ERROR:  collection element type cannot itself be an array or collection type
-LINE 2:     TYPE outer_t IS TABLE OF inner_t;
-            ^
-DETAIL:  "TYPE outer_t IS TABLE OF ..." with an array element type is not supported.
-QUERY:  TYPE inner_t IS TABLE OF NUMBER;
-    TYPE outer_t IS TABLE OF inner_t;
-END test_reject_nested
+DROP PACKAGE test_reject_nested;
 --
 -- Type-vs-variable confusion: using the collection type name where a
 -- value/variable is expected must raise a normal error, not crash, and
@@ -2547,8 +2541,9 @@ BEGIN
     v(1).nope := 1;
 END;
 $$;
-ERROR:  element of collection "v" has no field "nope"
-CONTEXT:  PL/iSQL function inline_code_block line 8 at collection element assignment
+ERROR:  record has no field "nope"
+LINE 8:     v(1).nope := 1;
+            ^
 DO $$
 DECLARE
     TYPE rr IS RECORD (a INT);
@@ -2572,8 +2567,11 @@ BEGIN
     v(1).a := 1;
 END;
 $$;
-ERROR:  cannot assign to field "a" of an element of collection "v" because its element type integer is not a composite type
-CONTEXT:  PL/iSQL function inline_code_block line 7 at collection element assignment
+ERROR:  cannot assign to field "a" of column "v" because its type integer is not a composite type
+LINE 1: v(1).a := 1
+        ^
+QUERY:  v(1).a := 1
+CONTEXT:  PL/iSQL function inline_code_block line 7 at assignment
 -- field assignment on a named composite element keeps holes intact
 CREATE TYPE test_tab_crec AS (c1 INT, c2 VARCHAR2(20));
 DO $$
