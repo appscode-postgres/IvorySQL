@@ -166,9 +166,11 @@ TYPE <replaceable>name</replaceable> IS { TABLE | VARRAY ( <replaceable>limit</r
     </listitem>
     <listitem>
      <para>
-      Each change of a collection that is in a record copies this collection, so
-      it is faster to fill a big one in a variable of its own.  This does not
-      apply to collections that are directly in other collections.
+      Each change of a collection copies it if it is in a record that is itself
+      an element of a collection or a field of another record, as in
+      <literal>a(i).list(j) := 1</literal>, so it is faster to fill a big one in
+      a variable of its own.  This does not apply to collections in a record
+      variable or directly in other collections.
      </para>
     </listitem>
     <listitem>

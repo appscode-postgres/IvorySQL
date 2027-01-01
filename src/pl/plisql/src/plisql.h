@@ -758,11 +758,13 @@ typedef struct PLiSQL_rec
 /*
  * The expanded form of a collection in a field of a record variable.  It is
  * kept, as making it for each access to an element would be expensive.  It is
- * valid if version is the er_version of the record.
+ * valid if version is the er_version of the record.  After a change of coll the
+ * field is pending in the record, which gets the value when it is needed.
  */
 typedef struct PLiSQL_field_coll
 {
 	int			fieldno;		/* datum number of the RECFIELD */
+	int			fnumber;		/* number of the field, once it is changed */
 	uint64		version;
 	Oid			typoid;			/* what meta is for */
 	PLiSQL_coll_meta meta;
