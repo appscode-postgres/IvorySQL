@@ -133,7 +133,9 @@ jobs:
             --enable-cassert --enable-debug --with-uuid=e2fs --without-lz4 \
             --with-extra-version="-ci"
     - name: compile
-      run: make -j2
+      # No optional library is there.  A function that only exists with one of
+      # them has to fail here, and not in initdb.
+      run: make -j2 COPT="-Werror=implicit-function-declaration"
     - name: report build configuration
       run: |
         ./src/bin/pg_config/pg_config --version
