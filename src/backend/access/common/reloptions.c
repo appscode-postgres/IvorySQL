@@ -26,6 +26,7 @@
 #include "access/spgist_private.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
+#include "commands/ora_interval_partition.h"
 #include "commands/tablespace.h"
 #include "nodes/makefuncs.h"
 #include "storage/lock.h"
@@ -98,6 +99,15 @@
 
 static relopt_bool boolRelOpts[] =
 {
+	{
+		{
+			ORA_INTERVAL_PARTITION_OPTION,
+			"This partition was created automatically for the interval of its partitioned table",
+			RELOPT_KIND_HEAP | RELOPT_KIND_PARTITIONED,
+			ShareUpdateExclusiveLock
+		},
+		false
+	},
 	{
 		{
 			"autosummarize",
@@ -597,6 +607,7 @@ static relopt_enum enumRelOpts[] =
 };
 
 static void validate_ora_partition_name(const char *value);
+static void validate_ora_partition_interval(const char *value);
 
 static relopt_string stringRelOpts[] =
 {
@@ -610,6 +621,19 @@ static relopt_string stringRelOpts[] =
 		0,
 		true,
 		validate_ora_partition_name,
+		NULL,
+		NULL
+	},
+	{
+		{
+			ORA_PARTITION_INTERVAL_OPTION,
+			"Interval at which partitions are created automatically, see INTERVAL in Oracle's PARTITION BY",
+			RELOPT_KIND_PARTITIONED,
+			AccessExclusiveLock
+		},
+		0,
+		true,
+		validate_ora_partition_interval,
 		NULL,
 		NULL
 	},
@@ -2154,7 +2178,9 @@ default_reloptions(Datum reloptions, bool validate, relopt_kind kind)
 		{"vacuum_max_eager_freeze_failure_rate", RELOPT_TYPE_REAL,
 		offsetof(StdRdOptions, vacuum_max_eager_freeze_failure_rate)},
 		{ORA_PARTITION_NAME_OPTION, RELOPT_TYPE_STRING,
-		offsetof(StdRdOptions, partition_name_offset)}
+		offsetof(StdRdOptions, partition_name_offset)},
+		{ORA_INTERVAL_PARTITION_OPTION, RELOPT_TYPE_BOOL,
+		offsetof(StdRdOptions, interval_partition)}
 	};
 
 	return (bytea *) build_reloptions(reloptions, validate, kind,
@@ -2268,6 +2294,13 @@ validate_ora_partition_name(const char *value)
 						  NAMEDATALEN - 1));
 }
 
+static void
+validate_ora_partition_interval(const char *value)
+{
+	if (value != NULL)
+		ValidateOraPartitionInterval(value);
+}
+
 /*
  * Option parser for partitioned tables
  */
@@ -2278,11 +2311,22 @@ partitioned_table_reloptions(Datum reloptions, bool validate)
 	{
 		/*
 		 * A partitioned table can itself be a partition, and then have a
-		 * partition name.  That's not a storage parameter really.  Nobody
-		 * looks for it in rd_options, so there is no need to return it.
+		 * partition name.  It can also have an interval.  Those are not
+		 * storage parameters really.  Nobody looks for them in rd_options, so
+		 * there is no need to return them.
 		 */
 		foreach_node(DefElem, def, untransformRelOptions(reloptions))
 		{
+			if (strcmp(def->defname, ORA_PARTITION_INTERVAL_OPTION) == 0)
+			{
+				validate_ora_partition_interval(def->arg ? defGetString(def) : "");
+				continue;
+			}
+			if (strcmp(def->defname, ORA_INTERVAL_PARTITION_OPTION) == 0)
+			{
+				(void) defGetBoolean(def);
+				continue;
+			}
 			if (strcmp(def->defname, ORA_PARTITION_NAME_OPTION) != 0)
 				ereport(ERROR,
 						errcode(ERRCODE_WRONG_OBJECT_TYPE),

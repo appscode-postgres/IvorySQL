@@ -30,6 +30,14 @@
  */
 #define ORA_PARTITION_NAME_OPTION	"partition_name"
 
+/*
+ * Reloptions for Oracle's interval partitioning: the interval of a partitioned
+ * table, and the mark of a partition that was created because of it.  See
+ * ora_interval_partition.c.
+ */
+#define ORA_PARTITION_INTERVAL_OPTION	"partition_interval"
+#define ORA_INTERVAL_PARTITION_OPTION	"interval_partition"
+
 /* types supported by reloptions */
 typedef enum relopt_type
 {

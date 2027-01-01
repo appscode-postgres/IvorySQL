@@ -198,6 +198,7 @@ tests += {
       't/006_dictionary_upgrade.pl',
       't/007_rowid_tables.pl',
       't/008_session_info.pl',
+      't/009_interval_partition.pl',
     ],
   },
 }

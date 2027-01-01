@@ -1005,7 +1005,9 @@ global_stats           varchar2(3)   CASE WHEN c.reltuples >= 0 THEN 'YES' ELSE 
 user_stats             varchar2(3)   'NO'
 is_nested              varchar2(3)   'NO'
 parent_table_partition varchar2(128) NULL
-interval               varchar2(3)   'NO'
+interval               varchar2(3)   CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_options_to_table(c.reloptions) o
+		WHERE o.option_name = 'interval_partition' AND o.option_value::pg_catalog.bool)
+	THEN 'YES' ELSE 'NO' END
 segment_created        varchar2(4)   CASE WHEN c.relkind = 'p' THEN 'NONE' ELSE 'YES' END
 indexing               varchar2(4)   'ON'
 read_only              varchar2(4)   'NO'
@@ -1034,7 +1036,9 @@ partitioning_type         varchar2(9)   CASE p.partstrat WHEN 'r' THEN 'RANGE' W
 subpartitioning_type      varchar2(9)   COALESCE((SELECT CASE s.partstrat WHEN 'r' THEN 'RANGE' WHEN 'l' THEN 'LIST' ELSE 'HASH' END
 	FROM pg_catalog.pg_inherits h JOIN pg_catalog.pg_partitioned_table s ON s.partrelid = h.inhrelid
 	WHERE h.inhparent = t.oid ORDER BY h.inhrelid LIMIT 1), 'NONE')
-partition_count           number        (SELECT pg_catalog.count(*) FROM pg_catalog.pg_inherits h WHERE h.inhparent = t.oid)
+partition_count           number        CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_options_to_table(t.reloptions) o
+		WHERE o.option_name = 'partition_interval') THEN 1048575
+	ELSE (SELECT pg_catalog.count(*) FROM pg_catalog.pg_inherits h WHERE h.inhparent = t.oid) END
 def_subpartition_count    number        0
 partitioning_key_count    number        p.partnatts
 subpartitioning_key_count number        COALESCE((SELECT s.partnatts
@@ -1063,7 +1067,8 @@ def_buffer_pool           varchar2(7)   NULL
 def_flash_cache           varchar2(7)   NULL
 def_cell_flash_cache      varchar2(7)   NULL
 ref_ptn_constraint_name   varchar2(128) NULL
-interval                  varchar2(1000) NULL
+interval                  varchar2(1000) (SELECT o.option_value FROM pg_catalog.pg_options_to_table(t.reloptions) o
+	WHERE o.option_name = 'partition_interval')
 autolist                  varchar2(3)   'NO'
 interval_subpartition     varchar2(1000) NULL
 autolist_subpartition     varchar2(3)   'NO'

@@ -19,6 +19,7 @@
 #include "access/tupconvert.h"
 #include "catalog/index.h"
 #include "catalog/partition.h"
+#include "commands/ora_partition.h"
 #include "executor/execPartition.h"
 #include "executor/executor.h"
 #include "executor/nodeModifyTable.h"
@@ -157,6 +158,15 @@ typedef struct PartitionDispatchData
 }			PartitionDispatchData;
 
 
+/* Entry of the hash table in ExecRefreshPartitionDispatch() */
+typedef struct OldPartitionIndex
+{
+	Oid			oid;			/* hash key */
+	int			index;			/* value from PartitionDispatchData.indexes */
+} OldPartitionIndex;
+
+static PartitionDispatch ExecRefreshPartitionDispatch(PartitionTupleRouting *proute,
+													  PartitionDispatch dispatch);
 static ResultRelInfo *ExecInitPartitionInfo(ModifyTableState *mtstate,
 											EState *estate, PartitionTupleRouting *proute,
 											PartitionDispatch dispatch,
@@ -321,12 +331,19 @@ ExecFindPartition(ModifyTableState *mtstate,
 
 		/*
 		 * If this partitioned table has no partitions or no partition for
-		 * these values, error out.
+		 * these values, error out, unless a partition can be created for them.
 		 */
 		if (partdesc->nparts == 0 ||
 			(partidx = get_partition_for_tuple(dispatch, values, isnull)) < 0)
 		{
 			char	   *val_desc;
+
+			if (OraAddIntervalPartition(rel, values, isnull))
+			{
+				dispatch = ExecRefreshPartitionDispatch(proute, dispatch);
+				pd = proute->partition_dispatch_info;
+				continue;
+			}
 
 			val_desc = ExecBuildSlotPartitionKeyDescription(rel,
 															values, isnull, 64);
@@ -494,6 +511,65 @@ ExecFindPartition(ModifyTableState *mtstate,
 	MemoryContextSwitchTo(oldcxt);
 
 	return rri;
+}
+
+/*
+ * ExecRefreshPartitionDispatch
+ *		Replace a PartitionDispatch after a partition was added to its table.
+ *
+ * The old partition descriptor remains valid until the end of the query, as we
+ * have the table open.
+ */
+static PartitionDispatch
+ExecRefreshPartitionDispatch(PartitionTupleRouting *proute,
+							 PartitionDispatch dispatch)
+{
+	PartitionDesc olddesc = dispatch->partdesc;
+	PartitionDesc newdesc = RelationGetPartitionDesc(dispatch->reldesc, true);
+	PartitionDispatch result;
+	HTAB	   *ht;
+	HASHCTL		ctl;
+
+	result = (PartitionDispatch)
+		MemoryContextAlloc(proute->memcxt,
+						   offsetof(PartitionDispatchData, indexes) +
+						   newdesc->nparts * sizeof(int));
+	memcpy(result, dispatch, offsetof(PartitionDispatchData, indexes));
+	result->partdesc = newdesc;
+
+	/* The partitions have other indexes now, so look them up by their OID */
+	ctl.keysize = sizeof(Oid);
+	ctl.entrysize = sizeof(OldPartitionIndex);
+	ctl.hcxt = CurrentMemoryContext;
+	ht = hash_create("old partition indexes", olddesc->nparts + 1, &ctl,
+					 HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
+	for (int i = 0; i < olddesc->nparts; i++)
+	{
+		if (dispatch->indexes[i] >= 0)
+		{
+			OldPartitionIndex *entry = hash_search(ht, &olddesc->oids[i],
+												   HASH_ENTER, NULL);
+
+			entry->index = dispatch->indexes[i];
+		}
+	}
+	for (int i = 0; i < newdesc->nparts; i++)
+	{
+		OldPartitionIndex *entry = hash_search(ht, &newdesc->oids[i],
+											   HASH_FIND, NULL);
+
+		result->indexes[i] = entry ? entry->index : -1;
+	}
+	hash_destroy(ht);
+
+	for (int i = 0; i < proute->num_dispatch; i++)
+	{
+		if (proute->partition_dispatch_info[i] == dispatch)
+			proute->partition_dispatch_info[i] = result;
+	}
+	pfree(dispatch);
+
+	return result;
 }
 
 /*

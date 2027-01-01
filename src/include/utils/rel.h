@@ -358,6 +358,8 @@ typedef struct StdRdOptions
 	 */
 	double		vacuum_max_eager_freeze_failure_rate;
 
+	bool		interval_partition; /* was it created for the interval of its
+									 * table? */
 	int			partition_name_offset;	/* Oracle partition name, see
 										 * ora_partition.c */
 } StdRdOptions;

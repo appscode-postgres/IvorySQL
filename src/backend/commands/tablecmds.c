@@ -651,9 +651,11 @@ static void addFkRecurseReferencing(List **wqueue, Constraint *fkconstraint,
 									bool with_period);
 static void CloneForeignKeyConstraints(List **wqueue, Relation parentRel,
 									   Relation partitionRel);
-static void CloneFkReferenced(Relation parentRel, Relation partitionRel);
+static void CloneFkReferenced(Relation parentRel, Relation partitionRel,
+							  LOCKMODE lockmode);
 static void CloneFkReferencing(List **wqueue, Relation parentRel,
-							   Relation partRel);
+							   Relation partRel,
+							   LOCKMODE lockmode);
 static void createForeignKeyCheckTriggers(Oid myRelOid, Oid refRelOid,
 										  Constraint *fkconstraint, Oid constraintOid,
 										  Oid indexOid,
@@ -12395,7 +12397,8 @@ addFkRecurseReferenced(Constraint *fkconstraint, Relation rel,
 				updateTriggerOid = InvalidOid;
 
 	Assert(CheckRelationLockedByMe(pkrel, ShareRowExclusiveLock, true));
-	Assert(CheckRelationLockedByMe(rel, ShareRowExclusiveLock, true));
+	/* see OraAttachNewPartition() about the weaker lock */
+	Assert(CheckRelationLockedByMe(rel, RowShareLock, true));
 
 	/*
 	 * Create action triggers to enforce the constraint, or skip them if the
@@ -12533,7 +12536,8 @@ addFkRecurseReferencing(List **wqueue, Constraint *fkconstraint, Relation rel,
 
 	Assert(OidIsValid(parentConstr));
 	Assert(CheckRelationLockedByMe(rel, ShareRowExclusiveLock, true));
-	Assert(CheckRelationLockedByMe(pkrel, ShareRowExclusiveLock, true));
+	/* see OraAttachNewPartition() about the weaker lock */
+	Assert(CheckRelationLockedByMe(pkrel, RowShareLock, true));
 
 	if (rel->rd_rel->relkind == RELKIND_FOREIGN_TABLE)
 		ereport(ERROR,
@@ -12707,12 +12711,12 @@ CloneForeignKeyConstraints(List **wqueue, Relation parentRel,
 	/*
 	 * First, clone constraints where the parent is on the referencing side.
 	 */
-	CloneFkReferencing(wqueue, parentRel, partitionRel);
+	CloneFkReferencing(wqueue, parentRel, partitionRel, ShareRowExclusiveLock);
 
 	/*
 	 * Clone constraints for which the parent is on the referenced side.
 	 */
-	CloneFkReferenced(parentRel, partitionRel);
+	CloneFkReferenced(parentRel, partitionRel, ShareRowExclusiveLock);
 }
 
 /*
@@ -12727,7 +12731,8 @@ CloneForeignKeyConstraints(List **wqueue, Relation parentRel,
  * Recursion is done by calling addFkRecurseReferenced.
  */
 static void
-CloneFkReferenced(Relation parentRel, Relation partitionRel)
+CloneFkReferenced(Relation parentRel, Relation partitionRel,
+				  LOCKMODE lockmode)
 {
 	Relation	pg_constraint;
 	AttrMap    *attmap;
@@ -12813,8 +12818,11 @@ CloneFkReferenced(Relation parentRel, Relation partitionRel)
 			continue;
 		}
 
-		/* We need the same lock level that CreateTrigger will acquire */
-		fkRel = table_open(constrForm->conrelid, ShareRowExclusiveLock);
+		/*
+		 * Usually, we need the same lock level that CreateTrigger will
+		 * acquire
+		 */
+		fkRel = table_open(constrForm->conrelid, lockmode);
 
 		indexOid = constrForm->conindid;
 		DeconstructFkConstraintRow(tuple,
@@ -12928,7 +12936,8 @@ CloneFkReferenced(Relation parentRel, Relation partitionRel)
  * (example: the partition is being created anew).
  */
 static void
-CloneFkReferencing(List **wqueue, Relation parentRel, Relation partRel)
+CloneFkReferencing(List **wqueue, Relation parentRel, Relation partRel,
+				   LOCKMODE lockmode)
 {
 	AttrMap    *attmap;
 	List	   *partFKs;
@@ -13030,12 +13039,13 @@ CloneFkReferencing(List **wqueue, Relation parentRel, Relation partRel)
 
 		/*
 		 * Need to prevent concurrent deletions.  If pkrel is a partitioned
-		 * relation, that means to lock all partitions.
+		 * relation, that means to lock all partitions.  (For a new partition
+		 * without rows, a weaker lock is enough.)
 		 */
-		pkrel = table_open(constrForm->confrelid, ShareRowExclusiveLock);
+		pkrel = table_open(constrForm->confrelid, lockmode);
 		if (pkrel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
 			(void) find_all_inheritors(RelationGetRelid(pkrel),
-									   ShareRowExclusiveLock, NULL);
+									   lockmode, NULL);
 
 		DeconstructFkConstraintRow(tuple, &numfks, conkey, confkey,
 								   conpfeqop, conppeqop, conffeqop,
