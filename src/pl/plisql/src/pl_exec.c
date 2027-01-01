@@ -3919,10 +3919,30 @@ fetch_field_collection(ExpandedRecordHeader *erh, int fnumber, void *arg,
 {
 	foreach_ptr(PLiSQL_field_coll, entry, ((PLiSQL_rec *) arg)->field_colls)
 	{
-		if (entry->fnumber == fnumber && entry->version == erh->er_version)
+		if (entry->fnumber != fnumber || entry->version != erh->er_version)
+			continue;
+		if (entry->open == NULL)
 			return plisql_collection_flatten_sql(entry->coll, isnull);
+		*isnull = false;
+		return plisql_open_record_datum(entry->open);
 	}
 	elog(ERROR, "no collection found for field %d of a record", fnumber);
+}
+
+/*
+ * Can a field get its new value only when somebody asks for it?  Making the
+ * elem[] of a collection, or a record, for each change would be expensive.  But
+ * this is not possible if there is something to check or to convert for the
+ * whole value.
+ */
+static bool
+can_defer_field(PLiSQL_rec * rec, PLiSQL_recfield * field, PLiSQL_type * type)
+{
+	return !ExpandedRecordIsDomain(rec->erh) &&
+		field->finfo.ftypeid == type->typoid &&
+		(field->finfo.ftypmod == type->atttypmod ||
+		 field->finfo.ftypmod == -1) &&
+		(type->tbltype != NULL || !plisql_type_has_constraints(type));
 }
 
 static void
@@ -3933,7 +3953,80 @@ free_field_collections(PLiSQL_rec * rec)
 		entry->version = 0;
 		plisql_collection_free(entry->coll);
 		entry->coll = NULL;
+		plisql_open_record_free(entry->open);
+		entry->open = NULL;
 	}
+}
+
+/*
+ * Get the record in a field of a record variable as an open one, or NULL if it
+ * is a NULL value or not worth opening.
+ */
+static PLiSQL_field_coll *
+recfield_open_record(PLiSQL_execstate * estate, PLiSQL_recfield * field,
+					 PLiSQL_type * type)
+{
+	PLiSQL_rec *rec = recfield_target(estate, field);
+	MemoryContext mcontext = plisql_datum_context(estate, (PLiSQL_datum *) rec);
+	MemoryContext oldcxt;
+	PLiSQL_field_coll *result = NULL;
+	Datum		value;
+	bool		isnull;
+	Oid			valtype;
+	int32		valtypmod;
+
+	if (!can_defer_field(rec, field, type))
+		return NULL;
+
+	foreach_ptr(PLiSQL_field_coll, entry, rec->field_colls)
+	{
+		if (entry->fieldno == field->dno)
+			result = entry;
+	}
+	if (result != NULL && result->open != NULL &&
+		result->version == rec->erh->er_version &&
+		plisql_open_record_is_valid(result->open))
+		return result;
+
+	exec_eval_datum(estate, (PLiSQL_datum *) field, &valtype, &valtypmod,
+					&value, &isnull);
+	if (isnull)
+		return NULL;
+	oldcxt = MemoryContextSwitchTo(mcontext);
+	if (result == NULL)
+	{
+		result = palloc0_object(PLiSQL_field_coll);
+		result->fieldno = field->dno;
+		rec->field_colls = lappend(rec->field_colls, result);
+	}
+	result->version = 0;
+	plisql_open_record_free(result->open);
+	result->open = NULL;
+	MemoryContextSwitchTo(get_eval_mcontext(estate));
+	result->open = plisql_open_record(value, type->typoid, type->atttypmod,
+									  mcontext);
+	MemoryContextSwitchTo(oldcxt);
+	if (result->open == NULL)
+		return NULL;
+	result->fnumber = field->finfo.fnumber;
+	result->version = rec->erh->er_version;
+
+	return result;
+}
+
+/*
+ * A collection, or an open record, in a field is going to be changed.  This
+ * comes before the change, as it can fail.
+ */
+static void
+field_collection_changes(PLiSQL_rec * rec, PLiSQL_field_coll * field_coll)
+{
+	uint64		oldversion = rec->erh->er_version;
+
+	expanded_record_set_pending(rec->erh, field_coll->fnumber,
+								fetch_field_collection, rec);
+	if (rec->erh->er_version != oldversion)
+		keep_field_collections(rec, -1, oldversion);
 }
 
 /*
@@ -4084,6 +4177,26 @@ apply_coll_method(PathChange * change, PLiSQL_expanded_collection * coll,
 static Datum changed_value(PLiSQL_execstate * estate, PathChange * change,
 						   int step, PLiSQL_type * type, Datum value,
 						   bool *isnull);
+static void change_open_record(PLiSQL_execstate * estate, PathChange * change,
+							   int step, PLiSQL_type * type,
+							   PLiSQL_open_record * rec);
+
+/*
+ * Is a change, from the given step of its path on, one of something in a
+ * collection, or of a collection by a method?
+ */
+static bool
+path_has_collection(PathChange * change, int step)
+{
+	if (change->stmt != NULL)
+		return true;
+	for (; step < change->path->nsteps; step++)
+	{
+		if (change->path->steps[step].fieldname == NULL)
+			return true;
+	}
+	return false;
+}
 
 /*
  * Follow the path from step on, which is a subscript of coll, and do the
@@ -4155,6 +4268,31 @@ change_collection(PLiSQL_execstate * estate, PathChange * change, int step,
 		{
 			if (!change->check_only)
 				plisql_collection_child_changes(coll);
+			return;
+		}
+	}
+	if (!isnull && elemtype->tbltype == NULL && step + 1 < path->nsteps &&
+		!type->tbltype->row.constrained)
+	{
+		PLiSQL_collection_entry *entry = plisql_collection_find_entry(coll, key);
+		PLiSQL_open_record *rec = plisql_datum_open_record(value);
+
+		if (path_has_collection(change, step + 1) || rec != NULL)
+		{
+			MemoryContext oldcxt = MemoryContextSwitchTo(get_eval_mcontext(estate));
+
+			rec = plisql_collection_open_entry(coll, entry);
+			MemoryContextSwitchTo(oldcxt);
+		}
+		if (rec != NULL)
+		{
+			change_open_record(estate, change, step + 1, elemtype, rec);
+			if (!change->check_only)
+			{
+				plisql_collection_child_changes(coll);
+				/* change_path() sets it again if it is still one */
+				plisql_collection_set_lobs(coll, entry, NULL);
+			}
 			return;
 		}
 	}
@@ -4251,6 +4389,76 @@ changed_record(PLiSQL_execstate * estate, PathChange * change, int step,
 	ReleaseTupleDesc(tupdesc);
 
 	return value;
+}
+
+/*
+ * Follow the path from step on, which is a field of an open record, and do the
+ * change there.  As in change_collection(), an error leaves everything as it
+ * was.
+ */
+static void
+change_open_record(PLiSQL_execstate * estate, PathChange * change, int step,
+				   PLiSQL_type * type, PLiSQL_open_record * rec)
+{
+	PLiSQL_path *path = change->path;
+	PLiSQL_path_step *pathstep = &path->steps[step];
+	PLiSQL_type *fieldtype = pathstep->type;
+	TupleDesc	tupdesc;
+	int			fnumber;
+	Datum		value = (Datum) 0;
+	bool		isnull = true;
+
+	check_stack_depth();
+
+	tupdesc = find_path_field(type, pathstep, &fnumber);
+	ReleaseTupleDesc(tupdesc);
+	fnumber++;
+
+	if (fieldtype->tbltype != NULL &&
+		(step + 1 < path->nsteps || change->stmt != NULL))
+	{
+		PLiSQL_coll_meta meta;
+		PLiSQL_expanded_collection *coll;
+
+		plisql_coll_meta_from_tbltype(fieldtype->tbltype, &meta);
+		coll = plisql_open_record_collection(rec, fnumber, &meta);
+		/* without a collection, there is an error below */
+		if (!change->check_only && coll != NULL)
+			plisql_open_record_change(rec, fnumber);
+		if (step + 1 < path->nsteps)
+			change_collection(estate, change, step + 1, fieldtype, coll);
+		else
+			apply_coll_method(change, coll, fieldtype->tbltype);
+		if (!change->check_only)
+			plisql_open_record_changed(rec, fnumber);
+		return;
+	}
+
+	if (step + 1 < path->nsteps)
+	{
+		MemoryContext oldcxt = MemoryContextSwitchTo(get_eval_mcontext(estate));
+		PLiSQL_open_record *child;
+
+		child = plisql_open_record_record(rec, fnumber, fieldtype->typoid,
+										  fieldtype->atttypmod);
+		MemoryContextSwitchTo(oldcxt);
+		if (child != NULL)
+		{
+			if (!change->check_only)
+				plisql_open_record_change(rec, fnumber);
+			change_open_record(estate, change, step + 1, fieldtype, child);
+			return;
+		}
+		value = expanded_record_get_field(rec->erh, fnumber, &isnull);
+	}
+
+	value = changed_value(estate, change, step + 1, fieldtype, value, &isnull);
+	if (change->check_only)
+		return;
+	if (fieldtype->tbltype != NULL && !isnull)
+		value = plisql_collection_flatten_sql((PLiSQL_expanded_collection *)
+											  DatumGetEOHP(value), &isnull);
+	plisql_open_record_set(rec, fnumber, value, isnull);
 }
 
 /*
@@ -4482,6 +4690,22 @@ change_path_value(PLiSQL_execstate * estate, PathChange * change)
 	if (path->basetype->tbltype == NULL)
 	{
 		/* a record in a field of a record variable */
+		PLiSQL_recfield *field = (PLiSQL_recfield *) datum;
+
+		Assert(datum->dtype == PLISQL_DTYPE_RECFIELD);
+		if (path_has_collection(change, 0))
+			field_coll = recfield_open_record(estate, field, path->basetype);
+		if (field_coll != NULL)
+		{
+			rec = recfield_record(estate, field);
+			if (!change->check_only)
+				field_collection_changes(rec, field_coll);
+			change_open_record(estate, change, 0, path->basetype,
+							   field_coll->open);
+			if (!change->check_only)
+				replace_field_lobs(rec, field_coll->fnumber, NULL);
+			return;
+		}
 		exec_eval_datum(estate, datum, &valtype, &valtypmod, &value, &isnull);
 		value = changed_value(estate, change, 0, path->basetype, value, &isnull);
 		if (!change->check_only)
@@ -4501,16 +4725,9 @@ change_path_value(PLiSQL_execstate * estate, PathChange * change)
 			rec = recfield_target(estate, field);
 			field_coll->fnumber = field->finfo.fnumber;
 
-			/*
-			 * The record gets the elem[] when somebody asks for it, since
-			 * making that for each change would be expensive.  This is not
-			 * possible if there is something to check or to convert for the
-			 * whole value.
-			 */
-			if (ExpandedRecordIsDomain(rec->erh) ||
-				field->finfo.ftypeid != path->basetype->typoid ||
-				(field->finfo.ftypmod != path->basetype->atttypmod &&
-				 field->finfo.ftypmod != -1))
+			if (can_defer_field(rec, field, path->basetype))
+				field_collection_changes(rec, field_coll);
+			else
 			{
 				rec = NULL;
 				/* until the change is in the record, too */
@@ -4539,12 +4756,6 @@ change_path_value(PLiSQL_execstate * estate, PathChange * change)
 
 	if (rec != NULL)
 	{
-		uint64		oldversion = rec->erh->er_version;
-
-		expanded_record_set_pending(rec->erh, field_coll->fnumber,
-									fetch_field_collection, rec);
-		if (rec->erh->er_version != oldversion)
-			keep_field_collections(rec, -1, oldversion);
 		replace_field_lobs(rec, field_coll->fnumber, NULL);
 		return;
 	}
@@ -4591,10 +4802,14 @@ read_path_value(PLiSQL_execstate * estate, PathChange * change, bool *isnull)
 			MemoryContext oldcxt = MemoryContextSwitchTo(get_eval_mcontext(estate));
 			int			fieldno;
 			TupleDesc	tupdesc = find_path_field(type, &path->steps[i], &fieldno);
+			PLiSQL_open_record *rec = plisql_datum_open_record(value);
 
 			ReleaseTupleDesc(tupdesc);
-			value = GetAttributeByNum(DatumGetHeapTupleHeader(value),
-									  fieldno + 1, isnull);
+			if (rec != NULL && plisql_open_record_is_valid(rec))
+				value = plisql_open_record_get(rec, fieldno + 1, isnull);
+			else
+				value = GetAttributeByNum(DatumGetHeapTupleHeader(value),
+										  fieldno + 1, isnull);
 			MemoryContextSwitchTo(oldcxt);
 		}
 		type = path->steps[i].type;

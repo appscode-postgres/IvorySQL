@@ -160,6 +160,7 @@
  */
 #include "utils/array.h"
 #include "utils/expandeddatum.h"
+#include "utils/expandedrecord.h"
 
 /*
  * SQLSTATEs of Oracle's predefined collection exceptions.  These need
@@ -338,6 +339,9 @@ typedef struct PLiSQL_expanded_collection
 	 * DELETE with no argument, which clears the collection outright.
 	 */
 	int32		ec_maxindex;
+
+	int			nopened;		/* how many open records were made, see
+								 * plisql_collection_open_entry() */
 
 	/* Can "lobs" be set in any entry, or in those of nested collections? */
 	bool		has_lobs;
@@ -755,5 +759,56 @@ extern const PLiSQL_collection_entry *plisql_collection_next_entry(PLiSQL_expand
 																   const PLiSQL_coll_key *key);
 extern const PLiSQL_collection_entry *plisql_collection_prior_entry(PLiSQL_expanded_collection *coll,
 																	const PLiSQL_coll_key *key);
+
+/*
+ * Open records, see pl_open_record.c
+ *
+ * An element of a collection can be one.  Its entry has a read-only pointer to
+ * the expanded record, whose context is a child of ec_context.
+ */
+typedef struct PLiSQL_record_part
+{
+	PLiSQL_expanded_collection *coll;	/* at most one of these is set */
+	struct PLiSQL_open_record *rec;
+	bool		isnull;			/* still a NULL value for others */
+}			PLiSQL_record_part;
+
+typedef struct PLiSQL_open_record
+{
+	ExpandedRecordHeader *erh;
+	PLiSQL_record_part *parts;	/* one for each field */
+}			PLiSQL_open_record;
+
+static inline Datum
+plisql_open_record_datum(PLiSQL_open_record *rec)
+{
+	return EOHPGetRODatum(&rec->erh->hdr);
+}
+
+extern PLiSQL_open_record *plisql_datum_open_record(Datum value);
+extern bool plisql_open_record_is_valid(PLiSQL_open_record *rec);
+extern PLiSQL_open_record *plisql_open_record(Datum value, Oid typid,
+											  int32 typmod,
+											  MemoryContext parent);
+extern Datum plisql_open_record_get(PLiSQL_open_record *rec, int fnumber,
+									bool *isnull);
+extern PLiSQL_expanded_collection *plisql_open_record_collection(PLiSQL_open_record *rec,
+																 int fnumber,
+																 const PLiSQL_coll_meta *meta);
+extern PLiSQL_open_record *plisql_open_record_record(PLiSQL_open_record *rec,
+													 int fnumber, Oid typid,
+													 int32 typmod);
+extern void plisql_open_record_change(PLiSQL_open_record *rec, int fnumber);
+extern void plisql_open_record_changed(PLiSQL_open_record *rec, int fnumber);
+extern void plisql_open_record_set(PLiSQL_open_record *rec, int fnumber,
+								   Datum value, bool isnull);
+extern void plisql_open_record_free(PLiSQL_open_record *rec);
+
+/*
+ * Get an element that is a record, and not NULL, as an open one, or NULL if it
+ * is not worth opening.
+ */
+extern PLiSQL_open_record *plisql_collection_open_entry(PLiSQL_expanded_collection *coll,
+														PLiSQL_collection_entry *entry);
 
 #endif							/* PL_COLLECTION_H */

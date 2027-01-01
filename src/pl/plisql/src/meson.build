@@ -14,6 +14,7 @@ plisql_sources = files(
   'pl_handler.c',
   'pl_inline_trigger.c',
   'pl_lob.c',
+  'pl_open_record.c',
   'pl_scanner.c',
   'pl_subproc_function.c',
   'pl_package.c',

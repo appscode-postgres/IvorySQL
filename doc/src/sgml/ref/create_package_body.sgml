@@ -166,11 +166,15 @@ TYPE <replaceable>name</replaceable> IS { TABLE | VARRAY ( <replaceable>limit</r
     </listitem>
     <listitem>
      <para>
-      Each change of a collection copies it if it is in a record that is itself
+      Reading from a collection copies it if it is in a record that is itself
       an element of a collection or a field of another record, as in
-      <literal>a(i).list(j) := 1</literal>, so it is faster to fill a big one in
-      a variable of its own.  This does not apply to collections in a record
-      variable or directly in other collections.
+      <literal>x := a(i).list(j)</literal> or
+      <literal>a(i).list.COUNT</literal>, so it is faster to assign a big one to
+      a variable before reading all its elements.  This does not apply to
+      collections in a record variable or directly in other collections.
+      Changing an element, as in <literal>a(i).list(j) := 1</literal>, does not
+      copy the collection, unless the record or the elements have
+      constraints.
      </para>
     </listitem>
     <listitem>

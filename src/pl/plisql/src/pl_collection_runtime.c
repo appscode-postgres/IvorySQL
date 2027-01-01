@@ -443,6 +443,12 @@ coll_free_value(PLiSQL_expanded_collection *coll, PLiSQL_collection_entry *entry
 							   DatumGetEOHP(entry->value));
 		return;
 	}
+	if (coll->meta.elmlen == -1 &&
+		VARATT_IS_EXTERNAL_EXPANDED(DatumGetPointer(entry->value)))
+	{
+		plisql_open_record_free(plisql_datum_open_record(entry->value));
+		return;
+	}
 	pfree(DatumGetPointer(entry->value));
 }
 
@@ -1083,6 +1089,7 @@ plisql_collection_new(const PLiSQL_coll_meta *meta, MemoryContext parentcontext)
 	coll->nentries = 0;
 	coll->maxentries = 0;
 	coll->ec_maxindex = 0;
+	coll->nopened = 0;
 	coll->ec_context = objcxt;
 	coll->fvalue = NULL;
 	coll->fflat = NULL;
@@ -1426,6 +1433,63 @@ plisql_collection_find_entry(PLiSQL_expanded_collection *coll,
 	int			pos = coll_search_key(coll, key, &found);
 
 	return found ? &coll->entries[pos] : NULL;
+}
+
+/*
+ * An open record needs much more memory than a flat one.  If a collection with
+ * many of them gets this big, they are all closed, and only those that are
+ * still in use are opened again.  This is checked each time after the given
+ * number of records has been opened, so that it takes little time even if the
+ * records are changed in turn.
+ */
+#define OPEN_RECORDS_MAX_MEMORY		((Size) 256 * 1024 * 1024)
+#define OPEN_RECORDS_CHECK_INTERVAL	256
+
+static void
+coll_close_records(PLiSQL_expanded_collection *coll)
+{
+	for (int i = 0; i < coll->nentries; i++)
+	{
+		PLiSQL_collection_entry *entry = &coll->entries[i];
+		Datum		value;
+
+		if (entry->isnull || plisql_datum_open_record(entry->value) == NULL)
+			continue;
+		value = coll_copy_value(coll, entry->value);
+		coll_free_value(coll, entry);
+		entry->value = value;
+	}
+}
+
+/*
+ * This doesn't change the value.
+ */
+PLiSQL_open_record *
+plisql_collection_open_entry(PLiSQL_expanded_collection *coll,
+							 PLiSQL_collection_entry *entry)
+{
+	PLiSQL_open_record *rec = plisql_datum_open_record(entry->value);
+
+	if (rec != NULL && plisql_open_record_is_valid(rec))
+		return rec;
+
+	if (coll->nopened >= OPEN_RECORDS_CHECK_INTERVAL)
+	{
+		coll->nopened = 0;
+		if (MemoryContextMemAllocated(coll->ec_context, true) >
+			OPEN_RECORDS_MAX_MEMORY)
+			coll_close_records(coll);
+	}
+
+	rec = plisql_open_record(entry->value, coll->meta.elemtypoid,
+							 coll->meta.elemtypmod, coll->ec_context);
+	if (rec != NULL)
+	{
+		coll_free_value(coll, entry);
+		entry->value = plisql_open_record_datum(rec);
+		coll->nopened++;
+	}
+	return rec;
 }
 
 /*

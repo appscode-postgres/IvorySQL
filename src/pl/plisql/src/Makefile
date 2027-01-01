@@ -43,6 +43,7 @@ OBJS = \
 	pl_comp.o \
 	pl_cursor_rowtype.o \
 	pl_element.o \
+	pl_open_record.o \
 	pl_subtype.o \
 	pl_exec.o \
 	pl_funcs.o \
@@ -85,7 +86,7 @@ REGRESS = plisql_array plisql_call plisql_control plisql_copy plisql_domain \
 	plisql_type_strictness plisql_rowid plisql_nested_collections plisql_element_target \
 	plisql_conversion_errors plisql_goto plisql_no_row plisql_default_args \
 	plisql_condcomp plisql_variable_conflict \
-	plisql_record_collections plisql_package_polymorphic
+	plisql_open_records plisql_record_collections plisql_package_polymorphic
 
 # where to find ora_gen_keywordlist.pl and subsidiary files
 TOOLSDIR = $(top_srcdir)/src/tools
