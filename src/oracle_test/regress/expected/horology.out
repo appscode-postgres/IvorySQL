@@ -1690,7 +1690,7 @@ SELECT to_date('2015 365', 'YYYY DDD');  -- ok
 (1 row)
 
 SELECT to_date('2015 366', 'YYYY DDD');
-ERROR:  date/time field value out of range: "2015 366"
+ERROR:  ORA-01848: day of year must be between 1 and 365 (366 for leap year)
 SELECT to_date('2016 365', 'YYYY DDD');  -- ok
   to_date   
 ------------
