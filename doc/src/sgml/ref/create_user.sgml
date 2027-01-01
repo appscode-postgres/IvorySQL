@@ -39,6 +39,15 @@ CREATE USER <replaceable class="parameter">name</replaceable> [ [ WITH ] <replac
     | ROLE <replaceable class="parameter">role_name</replaceable> [, ...]
     | ADMIN <replaceable class="parameter">role_name</replaceable> [, ...]
     | SYSID <replaceable class="parameter">uid</replaceable>
+
+<phrase>and in Oracle mode also:</phrase>
+
+      IDENTIFIED BY { <replaceable class="parameter">password</replaceable> | "<replaceable class="parameter">password</replaceable>" }
+    | ACCOUNT { LOCK | UNLOCK }
+    | DEFAULT TABLESPACE <replaceable class="parameter">tablespace</replaceable>
+    | [ LOCAL ] TEMPORARY TABLESPACE <replaceable class="parameter">tablespace</replaceable>
+    | QUOTA { <replaceable class="parameter">integer</replaceable> [ K | M | G | T | P | E ] | UNLIMITED } ON <replaceable class="parameter">tablespace</replaceable>
+    | PROFILE { <replaceable class="parameter">profile</replaceable> | DEFAULT }
 </synopsis>
  </refsynopsisdiv>
 
@@ -84,6 +93,77 @@ CREATE SCHEMA <replaceable class="parameter">name</replaceable> AUTHORIZATION <r
    and not to the owner of the schema as in Oracle.  Use <command>ALTER ...
    OWNER TO</command> or <command>SET ROLE</command> if an administrator
    creates objects for a user.
+  </para>
+ </refsect1>
+
+ <refsect1 id="sql-createuser-oracle">
+  <title>Clauses of Oracle</title>
+
+  <para>
+   <command>CREATE USER</command> and
+   <link linkend="sql-alteruser"><command>ALTER USER</command></link> accept
+   these clauses in Oracle mode, in any order and together with the options
+   above.  <command>CREATE ROLE</command> and <command>ALTER ROLE</command> do
+   not.
+
+   <variablelist>
+    <varlistentry>
+     <term><literal>IDENTIFIED BY</literal> <replaceable class="parameter">password</replaceable></term>
+     <listitem>
+      <para>
+       Sets the password, like <literal>PASSWORD</literal>.  Upper and lower
+       case matter, whether or not the password is in double quotes.  The
+       quotes are needed unless the password begins with a letter and consists
+       of letters, digits, <literal>_</literal>, <literal>$</literal> and
+       <literal>#</literal>.  A password cannot contain double quotes or line
+       breaks.  As with <literal>PASSWORD</literal>, the password is sent to
+       the server as it is, and can appear in the server log and in
+       <structname>pg_stat_activity</structname> as part of the command.
+      </para>
+      <para>
+       <literal>IDENTIFIED BY VALUES</literal>,
+       <literal>IDENTIFIED EXTERNALLY</literal> and
+       <literal>IDENTIFIED GLOBALLY</literal> are not supported.
+      </para>
+     </listitem>
+    </varlistentry>
+
+    <varlistentry>
+     <term><literal>ACCOUNT LOCK</literal></term>
+     <term><literal>ACCOUNT UNLOCK</literal></term>
+     <listitem>
+      <para>
+       The same as <literal>NOLOGIN</literal> and <literal>LOGIN</literal>.
+       Sessions that the user already has continue.
+      </para>
+     </listitem>
+    </varlistentry>
+
+    <varlistentry>
+     <term><literal>DEFAULT TABLESPACE</literal></term>
+     <term><literal>TEMPORARY TABLESPACE</literal></term>
+     <term><literal>QUOTA</literal></term>
+     <term><literal>PROFILE</literal></term>
+     <listitem>
+      <para>
+       These are accepted so that scripts run, but have no effect.  A notice
+       says so.  It is not checked whether the tablespace or the profile
+       exists.  In particular, the space that a user can take is not limited,
+       and neither are failed logins or the age of a password.
+      </para>
+     </listitem>
+    </varlistentry>
+
+    <varlistentry>
+     <term><literal>PASSWORD EXPIRE</literal></term>
+     <listitem>
+      <para>
+       This is an error, because the server cannot make a user change the
+       password at the next login.
+      </para>
+     </listitem>
+    </varlistentry>
+   </variablelist>
   </para>
  </refsect1>
 

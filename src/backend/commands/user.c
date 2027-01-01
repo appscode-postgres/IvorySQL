@@ -31,6 +31,7 @@
 #include "commands/schemacmds.h"
 #include "commands/seclabel.h"
 #include "commands/user.h"
+#include "lib/stringinfo.h"
 #include "libpq/crypt.h"
 #include "miscadmin.h"
 #include "port/pg_bitutils.h"
@@ -128,11 +129,41 @@ have_createrole_privilege(void)
 
 
 /*
+ * CREATE USER and ALTER USER accept some clauses of Oracle that have no
+ * equivalent here, so that scripts written for Oracle run.  Say so once per
+ * statement.
+ */
+static void
+ReportIgnoredUserClauses(List *clauses)
+{
+	StringInfoData buf;
+	ListCell   *lc;
+
+	if (clauses == NIL)
+		return;
+
+	initStringInfo(&buf);
+	foreach(lc, clauses)
+	{
+		if (buf.len > 0)
+			appendStringInfoString(&buf, ", ");
+		appendStringInfoString(&buf, strVal(lfirst(lc)));
+	}
+	ereport(NOTICE,
+			(errmsg_plural("clause without effect: %s",
+						   "clauses without effect: %s",
+						   list_length(clauses), buf.data)));
+	pfree(buf.data);
+}
+
+
+/*
  * CREATE ROLE
  */
 Oid
 CreateRole(ParseState *pstate, CreateRoleStmt *stmt)
 {
+	List	   *ignored = NIL;	/* clauses of Oracle without effect */
 	Relation	pg_authid_rel;
 	TupleDesc	pg_authid_dsc;
 	HeapTuple	tuple;
@@ -279,6 +310,8 @@ CreateRole(ParseState *pstate, CreateRoleStmt *stmt)
 				errorConflictingDefElem(defel, pstate);
 			dbypassRLS = defel;
 		}
+		else if (strcmp(defel->defname, "ora_ignored") == 0)
+			ignored = list_append_unique(ignored, defel->arg);
 		else
 			elog(ERROR, "option \"%s\" not recognized",
 				 defel->defname);
@@ -607,6 +640,8 @@ CreateRole(ParseState *pstate, CreateRoleStmt *stmt)
 	/* Post creation hook for new role */
 	InvokeObjectPostCreateHook(AuthIdRelationId, roleid, 0);
 
+	ReportIgnoredUserClauses(ignored);
+
 	if (stmt->with_schema)
 		CreateUserSchema(roleid, stmt->role);
 
@@ -629,6 +664,8 @@ CreateRole(ParseState *pstate, CreateRoleStmt *stmt)
 Oid
 AlterRole(ParseState *pstate, AlterRoleStmt *stmt)
 {
+	List	   *ignored = NIL;	/* clauses of Oracle without effect */
+	DefElem    *doldpassword = NULL;
 	Datum		new_record[Natts_pg_authid] = {0};
 	bool		new_record_nulls[Natts_pg_authid] = {0};
 	bool		new_record_repl[Natts_pg_authid] = {0};
@@ -734,6 +771,10 @@ AlterRole(ParseState *pstate, AlterRoleStmt *stmt)
 				errorConflictingDefElem(defel, pstate);
 			dbypassRLS = defel;
 		}
+		else if (strcmp(defel->defname, "oldpassword") == 0)
+			doldpassword = defel;
+		else if (strcmp(defel->defname, "ora_ignored") == 0)
+			ignored = list_append_unique(ignored, defel->arg);
 		else
 			elog(ERROR, "option \"%s\" not recognized",
 				 defel->defname);
@@ -786,7 +827,7 @@ AlterRole(ParseState *pstate, AlterRoleStmt *stmt)
 	{
 		/* things an unprivileged user certainly can't do */
 		if (dinherit || dcreaterole || dcreatedb || dcanlogin || dconnlimit ||
-			dvalidUntil || disreplication || dbypassRLS)
+			dvalidUntil || disreplication || dbypassRLS || ignored)
 			ereport(ERROR,
 					(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 					 errmsg("permission denied to alter role"),
@@ -835,6 +876,27 @@ AlterRole(ParseState *pstate, AlterRoleStmt *stmt)
 				 errmsg("permission denied to alter role"),
 				 errdetail("Only roles with the %s option on role \"%s\" may add or drop members.",
 						   "ADMIN", rolename)));
+
+	/*
+	 * ALTER USER ... IDENTIFIED BY ... REPLACE: as in Oracle, the old password
+	 * only matters for users who change their own.
+	 */
+	if (doldpassword && roleid == currentUserId)
+	{
+		Datum		shadow;
+		bool		isnull;
+		const char *logdetail = NULL;
+
+		shadow = SysCacheGetAttr(AUTHNAME, tuple,
+								 Anum_pg_authid_rolpassword, &isnull);
+		if (isnull ||
+			plain_crypt_verify(rolename, TextDatumGetCString(shadow),
+							   strVal(doldpassword->arg),
+							   &logdetail) != STATUS_OK)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_PASSWORD),
+					 errmsg("the old password is not correct")));
+	}
 
 	/* Convert validuntil to internal form */
 	if (dvalidUntil)
@@ -999,6 +1061,8 @@ AlterRole(ParseState *pstate, AlterRoleStmt *stmt)
 	 * Close pg_authid, but keep lock till commit.
 	 */
 	table_close(pg_authid_rel, NoLock);
+
+	ReportIgnoredUserClauses(ignored);
 
 	return roleid;
 }

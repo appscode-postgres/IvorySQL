@@ -401,8 +401,9 @@ static bool oracleJoinOpExists(const Node *expr);
 %type <node>	grant_role_opt_value
 %type <ival>	opt_nowait_or_skip
 
-%type <list>	OptRoleList AlterOptRoleList
-%type <defelt>	CreateOptRoleElem AlterOptRoleElem
+%type <list>	OptRoleList AlterOptRoleList OraCreateUserOptList OraAlterUserOptList
+%type <defelt>	CreateOptRoleElem AlterOptRoleElem OraUserOptElem
+%type <str>		ora_password ora_quota_size
 
 %type <str>		opt_type
 %type <str>		foreign_server_version opt_foreign_server_version
@@ -815,7 +816,7 @@ static bool oracleJoinOpExists(const Node *expr);
  */
 
 /* ordinary key words in alphabetical order */
-%token <keyword> ABORT_P ABSENT ABSOLUTE_P ACCESS ACTION ADD_P ADMIN AFTER
+%token <keyword> ABORT_P ABSENT ABSOLUTE_P ACCESS ACCOUNT ACTION ADD_P ADMIN AFTER
 	AGGREGATE ALL ALSO ALTER ALWAYS ANALYSE ANALYZE AND ANY ARRAY AS ASC
 	ASENSITIVE ASSERTION ASSIGNMENT ASYMMETRIC ATOMIC AT ATTACH ATTRIBUTE AUTHORIZATION
 
@@ -848,7 +849,7 @@ static bool oracleJoinOpExists(const Node *expr);
 
 	HANDLER HAVING HEADER_P HOLD HOUR_P
 
-	IDENTITY_P IF_P IGNORE_P ILIKE IMMEDIATE IMMUTABLE IMPLICIT_P IMPORT_P IN_P INCLUDE
+	IDENTIFIED IDENTITY_P IF_P IGNORE_P ILIKE IMMEDIATE IMMUTABLE IMPLICIT_P IMPORT_P IN_P INCLUDE
 	INCLUDING INCREMENT INDENT INDEX INDEXES INHERIT INHERITS INITIALLY INLINE_P
 	INNER_P INOUT INPUT_P INSENSITIVE INSERT INSTANTIABLE INSTEAD INT_P INTEGER
 	INTERSECT INTERVAL INTO INVISIBLE INVOKER IS ISNULL ISOLATION
@@ -878,9 +879,9 @@ static bool oracleJoinOpExists(const Node *expr);
 	PARALLEL PARAMETER PARSER PARTIAL PARTITION PARTITIONS PASSING PASSWORD PATH
 	EXTRACT PGEXTRACT PLACING PLAN PLANS POLICY PORTION
 	POSITION PRECEDING PRECISION PRESERVE PREPARE PREPARED PRIMARY
-	PRIOR PRIVILEGES PROCEDURAL PROCEDURE PROCEDURES PROGRAM PROPERTIES PROPERTY PUBLIC PUBLICATION
+	PRIOR PRIVILEGES PROCEDURAL PROCEDURE PROCEDURES PROFILE PROGRAM PROPERTIES PROPERTY PUBLIC PUBLICATION
 
-	QUOTE QUOTES
+	QUOTA QUOTE QUOTES
 
 	RANGE READ REAL REASSIGN REBUILD RECHECK RECURSIVE REF_P REFERENCES REFERENCING
 	REFRESH REINDEX RELATIONSHIP RELATIVE_P RELEASE RENAME REPACK REPEATABLE REPLACE REPLICA
@@ -1662,6 +1663,145 @@ CreateOptRoleElem:
 		;
 
 
+/*
+ * Options of CREATE USER and ALTER USER.  Besides those of CREATE ROLE and
+ * ALTER ROLE, there are the clauses of Oracle.
+ */
+OraCreateUserOptList:
+			OraCreateUserOptList CreateOptRoleElem	{ $$ = lappend($1, $2); }
+			| OraCreateUserOptList OraUserOptElem	{ $$ = lappend($1, $2); }
+			| /* EMPTY */							{ $$ = NIL; }
+		;
+
+OraAlterUserOptList:
+			OraAlterUserOptList AlterOptRoleElem	{ $$ = lappend($1, $2); }
+			| OraAlterUserOptList OraUserOptElem	{ $$ = lappend($1, $2); }
+			| OraAlterUserOptList IDENTIFIED BY ora_password REPLACE ora_password
+				{
+					$$ = lappend($1, makeDefElem("password",
+												 (Node *) makeString($4), @2));
+					$$ = lappend($$, makeDefElem("oldpassword",
+												 (Node *) makeString($6), @5));
+				}
+			| /* EMPTY */							{ $$ = NIL; }
+		;
+
+OraUserOptElem:
+			IDENTIFIED BY ora_password
+				{
+					$$ = makeDefElem("password", (Node *) makeString($3), @1);
+				}
+			| IDENTIFIED BY VALUES
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("IDENTIFIED BY VALUES is not supported"),
+							 errdetail("Password hashes of Oracle cannot be used."),
+							 errhint("Use IDENTIFIED BY with a new password."),
+							 parser_errposition(@1)));
+				}
+			| IDENTIFIED IDENT
+				{
+					if (strcmp($2, "externally") == 0 ||
+						strcmp($2, "globally") == 0)
+						ereport(ERROR,
+								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+								 errmsg("IDENTIFIED %s is not supported",
+										asc_toupper($2, strlen($2))),
+								 errhint("External authentication is configured in the file \"pg_hba.conf\"."),
+								 parser_errposition(@1)));
+					else
+						parser_yyerror("syntax error");
+				}
+			| ACCOUNT LOCK_P
+				{
+					$$ = makeDefElem("canlogin", (Node *) makeBoolean(false), @1);
+				}
+			| ACCOUNT IDENT
+				{
+					if (strcmp($2, "unlock") != 0)
+						parser_yyerror("syntax error");
+					$$ = makeDefElem("canlogin", (Node *) makeBoolean(true), @1);
+				}
+			| PASSWORD IDENT
+				{
+					if (strcmp($2, "expire") != 0)
+						parser_yyerror("syntax error");
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("PASSWORD EXPIRE is not supported"),
+							 errdetail("The server cannot make a user change the password at the next login."),
+							 errhint("Use ACCOUNT LOCK to keep the user from logging in, or VALID UNTIL to limit the time in which the password can be used."),
+							 parser_errposition(@1)));
+				}
+			/* These have no equivalent, see ReportIgnoredUserClauses() */
+			| DEFAULT TABLESPACE name
+				{
+					$$ = makeDefElem("ora_ignored",
+									 (Node *) makeString("DEFAULT TABLESPACE"), @1);
+				}
+			| TEMPORARY TABLESPACE name
+				{
+					$$ = makeDefElem("ora_ignored",
+									 (Node *) makeString("TEMPORARY TABLESPACE"), @1);
+				}
+			| LOCAL TEMPORARY TABLESPACE name
+				{
+					$$ = makeDefElem("ora_ignored",
+									 (Node *) makeString("LOCAL TEMPORARY TABLESPACE"), @1);
+				}
+			| QUOTA ora_quota_size ON name
+				{
+					$$ = makeDefElem("ora_ignored",
+									 (Node *) makeString("QUOTA"), @1);
+				}
+			| PROFILE name
+				{
+					$$ = makeDefElem("ora_ignored",
+									 (Node *) makeString("PROFILE"), @1);
+				}
+			| PROFILE DEFAULT
+				{
+					$$ = makeDefElem("ora_ignored",
+									 (Node *) makeString("PROFILE"), @1);
+				}
+		;
+
+/*
+ * The scanner returns the word after IDENTIFIED BY as it is written, see
+ * ora_filtered_yylex().
+ */
+ora_password:
+			IDENT
+				{
+					if (strpbrk($1, "\"\r\n") != NULL)
+						ereport(ERROR,
+								(errcode(ERRCODE_INVALID_PASSWORD),
+								 errmsg("missing or invalid password"),
+								 errdetail("A password cannot contain double quotes or line breaks."),
+								 parser_errposition(@1)));
+					$$ = $1;
+				}
+		;
+
+/* The scanner returns a number with a unit, such as 10M, as IDENT */
+ora_quota_size:
+			Iconst									{ $$ = NULL; }
+			| FCONST
+				{
+					if (strspn($1, "0123456789") != strlen($1))
+						parser_yyerror("syntax error");
+					$$ = NULL;
+				}
+			| IDENT
+				{
+					if (strcmp($1, "unlimited") != 0 && !isdigit((unsigned char) $1[0]))
+						parser_yyerror("syntax error");
+					$$ = NULL;
+				}
+		;
+
+
 /*****************************************************************************
  *
  * Create a new Postgres DBMS user (role with implied login ability)
@@ -1669,7 +1809,7 @@ CreateOptRoleElem:
  *****************************************************************************/
 
 CreateUserStmt:
-			CREATE USER RoleId opt_with OptRoleList
+			CREATE USER RoleId opt_with OraCreateUserOptList
 				{
 					CreateRoleStmt *n = makeNode(CreateRoleStmt);
 
@@ -1698,7 +1838,7 @@ AlterRoleStmt:
 					n->options = $5;
 					$$ = (Node *) n;
 				 }
-			| ALTER USER RoleSpec opt_with AlterOptRoleList
+			| ALTER USER RoleSpec opt_with OraAlterUserOptList
 				 {
 					AlterRoleStmt *n = makeNode(AlterRoleStmt);
 
@@ -23508,6 +23648,7 @@ unreserved_keyword:
 			| ABSOLUTE_P
 			| ACCESS
 			| ACCESSIBLE
+			| ACCOUNT
 			| ACTION
 			| ADD_P
 			| ADMIN
@@ -23635,6 +23776,7 @@ unreserved_keyword:
 			| HEADER_P
 			| HOLD
 			| HOUR_P
+			| IDENTIFIED
 			| IDENTITY_P
 			| IF_P
 			| IGNORE_P
@@ -23767,11 +23909,13 @@ unreserved_keyword:
 			| PROCEDURAL
 			| PROCEDURE
 			| PROCEDURES
+			| PROFILE
 			| PROGRAM
 			| PROPERTIES
 			| PROPERTY
 			| PUBLIC
 			| PUBLICATION
+			| QUOTA
 			| QUOTE
 			| QUOTES
 			| RANGE
@@ -24163,6 +24307,7 @@ bare_label_keyword:
 			| ABSOLUTE_P
 			| ACCESS
 			| ACCESSIBLE
+			| ACCOUNT
 			| ACTION
 			| ADD_P
 			| ADMIN
@@ -24344,6 +24489,7 @@ bare_label_keyword:
 			| HASH_P
 			| HEADER_P
 			| HOLD
+			| IDENTIFIED
 			| IDENTITY_P
 			| IF_P
 			| ILIKE
@@ -24524,11 +24670,13 @@ bare_label_keyword:
 			| PROCEDURAL
 			| PROCEDURE
 			| PROCEDURES
+			| PROFILE
 			| PROGRAM
 			| PROPERTIES
 			| PROPERTY
 			| PUBLIC
 			| PUBLICATION
+			| QUOTA
 			| QUOTE
 			| QUOTES
 			| RANGE

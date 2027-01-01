@@ -922,6 +922,13 @@ other			.
 						yyerror("zero-length delimited identifier");
 					ident = litbufdup(yyscanner);
 
+					/* A password keeps its case and its length */
+					if (yyextra->special_token == ORA_TOKEN_PASSWORD)
+					{
+						yylval->str = ident;
+						return IDENT;
+					}
+
 					/* Convert the upper case identifier to the lower case one, and the lower
 					 * case to the upper case, if the identifier is quoted by the double
 					 * quotes.
@@ -1233,14 +1240,30 @@ other			.
 				}
 {integer_junk}  {
 					SET_YYLLOC();
+					/* the caller complains, without showing the password */
+					if (yyextra->special_token == ORA_TOKEN_PASSWORD)
+						return FCONST;
+					if (yyextra->special_token == ORA_TOKEN_SIZE &&
+						strspn(yytext, "0123456789") == yyleng - 1 &&
+						strchr("KMGTPEkmgtpe", yytext[yyleng - 1]) != NULL)
+					{
+						yylval->str = pstrdup(yytext);
+						return IDENT;
+					}
 					yyerror("trailing junk after numeric literal");
 				}
 {numeric_junk}	{
 					SET_YYLLOC();
+					/* the caller complains, without showing the password */
+					if (yyextra->special_token == ORA_TOKEN_PASSWORD)
+						return FCONST;
 					yyerror("trailing junk after numeric literal");
 				}
 {real_junk}		{
 					SET_YYLLOC();
+					/* the caller complains, without showing the password */
+					if (yyextra->special_token == ORA_TOKEN_PASSWORD)
+						return FCONST;
 					yyerror("trailing junk after numeric literal");
 				}
 
@@ -1276,6 +1299,18 @@ other			.
 					}
 
 					SET_YYLLOC();
+
+					/*
+					 * A password keeps its case and its length, and can be a
+					 * keyword.  Only VALUES has a meaning of its own.
+					 */
+					if (yyextra->special_token == ORA_TOKEN_PASSWORD &&
+						!(yyleng == 6 && pg_strncasecmp(yytext, "values", 6) == 0))
+					{
+						/* yytext may have lost its end in the check above */
+						yylval->str = pnstrdup(yytext, yyleng);
+						return IDENT;
+					}
 
 					/* Is it a keyword? */
 					kwnum = ScanKeywordLookup(yytext,
@@ -1465,6 +1500,7 @@ ora_scanner_init(const char *str,
 	yyext->keyword_tokens = keyword_tokens;
 
 	yyext->backslash_quote = backslash_quote;
+	yyext->special_token = ORA_TOKEN_NORMAL;
 
 	/*
 	 * Make a scan buffer with special termination needed by flex.
