@@ -389,6 +389,7 @@ typedef struct
 	FormatNode	format[DCH_CACHE_SIZE + 1];
 	char		str[DCH_CACHE_SIZE + 1];
 	bool		std;
+	bool		ora;			/* made with the elements of Oracle? */
 	bool		valid;
 	int			age;
 } DCHCacheEntry;
@@ -445,6 +446,7 @@ typedef struct
 	int			gmtoffset;		/* GMT offset of fixed-offset zone abbrev */
 	pg_tz	   *tzp;			/* pg_tz for dynamic abbrev */
 	const char *abbrev;			/* dynamic abbrev */
+	pg_tz	   *region;			/* time zone region from TZR */
 } TmFromChar;
 
 #define ZERO_tmfc(_X) memset(_X, 0, sizeof(TmFromChar))
@@ -673,11 +675,14 @@ typedef enum
 	DCH_SYYYY,
 	DCH_TZH,
 	DCH_TZM,
+	DCH_TZR,
+	DCH_TZD,
 	DCH_TZ,
 	DCH_TS,
 	DCH_US,
 	DCH_WW,
 	DCH_W,
+	DCH_X,
 	DCH_Y_YYY,
 	DCH_YYYY,
 	DCH_YYY,
@@ -736,11 +741,14 @@ typedef enum
 	DCH_syyyy,
 	DCH_tzh,
 	DCH_tzm,
+	DCH_tzr,
+	DCH_tzd,
 	DCH_tz,
 	DCH_ts,
 	DCH_us,
 	DCH_ww,
 	DCH_w,
+	DCH_x,
 	DCH_y_yyy,
 	DCH_yyyy,
 	DCH_yyy,
@@ -856,11 +864,14 @@ static const KeyWord DCH_keywords[] = {
 	{"SYYYY", 5, DCH_SYYYY, true, FROM_CHAR_DATE_GREGORIAN},
 	{"TZH", 3, DCH_TZH, false, FROM_CHAR_DATE_NONE},	/* T */
 	{"TZM", 3, DCH_TZM, true, FROM_CHAR_DATE_NONE},
+	{"TZR", 3, DCH_TZR, false, FROM_CHAR_DATE_NONE},
+	{"TZD", 3, DCH_TZD, false, FROM_CHAR_DATE_NONE},
 	{"TZ", 2, DCH_TZ, false, FROM_CHAR_DATE_NONE},
 	{"TS", 2, DCH_TS, false, FROM_CHAR_DATE_NONE},
 	{"US", 2, DCH_US, true, FROM_CHAR_DATE_NONE},	/* U */
 	{"WW", 2, DCH_WW, true, FROM_CHAR_DATE_GREGORIAN},	/* W */
 	{"W", 1, DCH_W, true, FROM_CHAR_DATE_GREGORIAN},
+	{"X", 1, DCH_X, false, FROM_CHAR_DATE_NONE},	/* X */
 	{"Y,YYY", 5, DCH_Y_YYY, true, FROM_CHAR_DATE_GREGORIAN},	/* Y */
 	{"YYYY", 4, DCH_YYYY, true, FROM_CHAR_DATE_GREGORIAN},
 	{"YYY", 3, DCH_YYY, true, FROM_CHAR_DATE_GREGORIAN},
@@ -919,11 +930,14 @@ static const KeyWord DCH_keywords[] = {
 	{"syyyy", 5, DCH_SYYYY, true, FROM_CHAR_DATE_GREGORIAN},
 	{"tzh", 3, DCH_tzh, false, FROM_CHAR_DATE_NONE},
 	{"tzm", 3, DCH_tzm, true, FROM_CHAR_DATE_NONE},
+	{"tzr", 3, DCH_TZR, false, FROM_CHAR_DATE_NONE},
+	{"tzd", 3, DCH_TZD, false, FROM_CHAR_DATE_NONE},
 	{"tz", 2, DCH_tz, false, FROM_CHAR_DATE_NONE},
 	{"ts", 2, DCH_TS, false, FROM_CHAR_DATE_NONE},
 	{"us", 2, DCH_US, true, FROM_CHAR_DATE_NONE},	/* u */
 	{"ww", 2, DCH_WW, true, FROM_CHAR_DATE_GREGORIAN},	/* w */
 	{"w", 1, DCH_W, true, FROM_CHAR_DATE_GREGORIAN},
+	{"x", 1, DCH_X, false, FROM_CHAR_DATE_NONE},	/* x */
 	{"y,yyy", 5, DCH_Y_YYY, true, FROM_CHAR_DATE_GREGORIAN},	/* y */
 	{"yyyy", 4, DCH_YYYY, true, FROM_CHAR_DATE_GREGORIAN},
 	{"yyy", 3, DCH_YYY, true, FROM_CHAR_DATE_GREGORIAN},
@@ -997,11 +1011,11 @@ static const int DCH_index[KeyWord_INDEX_SIZE] = {
 	-1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
 	-1, -1, -1, -1, -1, DCH_A_D, DCH_B_C, DCH_CC, DCH_DAY, -1,
 	DCH_FF1, -1, DCH_HH24, DCH_IDDD, DCH_J, -1, -1, DCH_MI, -1, DCH_OF,
-	DCH_P_M, DCH_Q, DCH_RM, DCH_SSSSS, DCH_TZH, DCH_US, -1, DCH_WW, -1, DCH_Y_YYY,
+	DCH_P_M, DCH_Q, DCH_RM, DCH_SSSSS, DCH_TZH, DCH_US, -1, DCH_WW, DCH_X, DCH_Y_YYY,
 	-1, -1, -1, -1, -1, -1, -1, DCH_a_d, DCH_b_c, DCH_cc,
 	DCH_day, -1, DCH_ff1, -1, DCH_hh24, DCH_iddd, DCH_j, -1, -1, DCH_mi,
 	-1, DCH_of, DCH_p_m, DCH_q, DCH_rm, DCH_sssss, DCH_tzh, DCH_us, -1, DCH_ww,
-	-1, DCH_y_yyy, -1, -1, -1, -1
+	DCH_x, DCH_y_yyy, -1, -1, -1, -1
 
 	/*---- chars over 126 are skipped ----*/
 };
@@ -1167,6 +1181,19 @@ index_seq_search(const char *str, const KeyWord *kw, const int *index)
 
 		do
 		{
+			/*
+			 * PostgreSQL doesn't know these, and has other text there.  An X
+			 * makes sense only before a fraction.
+			 */
+			if (kw == DCH_keywords &&
+				((ORA_PARSER != compatible_db &&
+				  (k->id == DCH_X || k->id == DCH_TZR || k->id == DCH_TZD)) ||
+				 (k->id == DCH_X && pg_strncasecmp(str + 1, "FF", 2) != 0)))
+			{
+				k++;
+				continue;
+			}
+
 			if (strncmp(str, k->name, k->len) == 0)
 			{
 				if(temk == NULL || temk->len <= k->len)
@@ -1186,9 +1213,7 @@ index_seq_search(const char *str, const KeyWord *kw, const int *index)
 			}
 
 			k++;
-			if (!k->name)
-				break;
-		} while (*str == *k->name);
+		} while (k->name && *str == *k->name);
 	}
 
 	if (temk != NULL)
@@ -2942,6 +2967,33 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 					s += strlen(s);
 				}
 				break;
+			case DCH_X:
+				*s++ = '.';
+				*s = '\0';
+				break;
+			case DCH_TZR:
+
+				/*
+				 * The values don't know the region that they were entered
+				 * with, so this is the offset, as Oracle writes it for values
+				 * without a region.
+				 */
+				INVALID_FOR_INTERVAL;
+				sprintf(s, "%c%02d:%02d",
+						(tm->tm_gmtoff >= 0) ? '+' : '-',
+						abs((int) tm->tm_gmtoff) / SECS_PER_HOUR,
+						(abs((int) tm->tm_gmtoff) % SECS_PER_HOUR) / SECS_PER_MINUTE);
+				s += strlen(s);
+				break;
+			case DCH_TZD:
+				/* nothing if the time zone is an offset */
+				INVALID_FOR_INTERVAL;
+				if (tmtcTzn(in) && isalpha((unsigned char) *tmtcTzn(in)))
+				{
+					strcpy(s, asc_toupper_z(tmtcTzn(in)));
+					s += strlen(s);
+				}
+				break;
 			case DCH_TZH:
 			case DCH_tzh:
 				INVALID_FOR_INTERVAL;
@@ -3569,6 +3621,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 
 	bool second = false;
 	bool skipff = true;
+	bool no_fraction = false;
 	bool sep;
 	int numlen = 0;
 	bool fx_mode1 = false;
@@ -3880,7 +3933,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 			case DCH_US:		/* microsecond */
 				if (ORA_PARSER == compatible_db)
 				{
-					if (skipff)
+					if (skipff || no_fraction)
 						continue;
 					if (*s == '+')
 						s++;
@@ -3949,6 +4002,66 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 				if (from_char_parse_int(&out->ssss, &s, n, escontext) < 0)
 					return;
 				SKIP_THth(s, n->suffix);
+				break;
+			case DCH_X:
+
+				/*
+				 * The decimal character.  Where it is missing, so must be the
+				 * fraction after it.
+				 */
+				if (*s == '.')
+				{
+					s++;
+					skipff = false;
+				}
+				else if (fx_mode1)
+					ereport(ERROR,
+							(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+							 errmsg("ORA-01861: literal does not match format string")));
+				else
+					no_fraction = true;
+				break;
+			case DCH_TZR:
+				if (isalpha((unsigned char) *s))
+				{
+					size_t		zonelen = strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/+-");
+					char	   *zone = pnstrdup(s, zonelen);
+
+					/* with digits, it could be a POSIX time zone such as foo5 */
+					if (strpbrk(zone, "0123456789+") == NULL ||
+						pg_strncasecmp(zone, "Etc/", 4) == 0)
+						out->region = pg_tzset(zone);
+					if (out->region == NULL || !pg_tz_acceptable(out->region))
+						ereport(ERROR,
+								(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+								 errmsg("ORA-01882: timezone region not found")));
+					out->tzsign = 0;
+					s += zonelen;
+					break;
+				}
+				if (*s == '+' || *s == '-')
+					out->tzsign = *s++ == '-' ? -1 : +1;
+				else
+					out->tzsign = (extra_skip > 0 && *(s - 1) == '-') ? -1 : +1;
+				if (!isdigit((unsigned char) *s) ||
+					strspn(s, "0123456789") > 2)
+					ereport(ERROR,
+							(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+							 errmsg("ORA-01882: timezone region not found")));
+				if (from_char_parse_int_len(&out->tzh, &s, 2, n, escontext) < 0)
+					return;
+				if (*s == ':')
+				{
+					s++;
+					if (from_char_parse_int_len(&out->tzm, &s, 2, n,
+												escontext) < 0)
+						return;
+				}
+				break;
+			case DCH_TZD:
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("the format element TZD is only supported in TO_CHAR")));
 				break;
 			case DCH_tz:
 			case DCH_TZ:
@@ -4591,6 +4704,26 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 }
 
 /*
+ * Raise an error if a format for a date or timestamp has elements that we don't
+ * know.
+ */
+void
+ora_check_datetime_format(const char *fmt)
+{
+	size_t		len = strlen(fmt);
+
+	if (len > DCH_CACHE_SIZE)
+	{
+		FormatNode *format = palloc_array(FormatNode, len + 1);
+
+		parse_format(format, fmt, DCH_keywords, DCH_suff, DCH_index, DCH_FLAG, NULL);
+		pfree(format);
+	}
+	else
+		(void) DCH_cache_fetch(fmt, false);
+}
+
+/*
  * The invariant for DCH cache entry management is that DCHCounter is equal
  * to the maximum age value among the existing entries, and we increment it
  * whenever an access occurs.  If we approach overflow, deal with that by
@@ -4660,6 +4793,8 @@ DCH_datetime_type(FormatNode *node)
 			case DCH_TZM:
 			case DCH_tzh:
 			case DCH_tzm:
+			case DCH_TZR:
+			case DCH_TZD:
 				flags |= DCH_ZONED;
 				break;
 			case DCH_A_D:
@@ -4750,6 +4885,8 @@ DCH_cache_getnew(const char *str, bool std)
 #endif
 		old->valid = false;
 		strlcpy(old->str, str, DCH_CACHE_SIZE + 1);
+		old->std = std;
+		old->ora = (ORA_PARSER == compatible_db);
 		old->age = (++DCHCounter);
 		/* caller is expected to fill format, then set valid */
 		return old;
@@ -4765,6 +4902,7 @@ DCH_cache_getnew(const char *str, bool std)
 		ent->valid = false;
 		strlcpy(ent->str, str, DCH_CACHE_SIZE + 1);
 		ent->std = std;
+		ent->ora = (ORA_PARSER == compatible_db);
 		ent->age = (++DCHCounter);
 		/* caller is expected to fill format, then set valid */
 		++n_DCHCache;
@@ -4783,7 +4921,8 @@ DCH_cache_search(const char *str, bool std)
 	{
 		DCHCacheEntry *ent = DCHCache[i];
 
-		if (ent->valid && strcmp(ent->str, str) == 0 && ent->std == std)
+		if (ent->valid && strcmp(ent->str, str) == 0 && ent->std == std &&
+			ent->ora == (ORA_PARSER == compatible_db))
 		{
 			ent->age = (++DCHCounter);
 			return ent;
@@ -6178,6 +6317,16 @@ ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 					  tmfc.tzsign > 0 ? '+' : '-', tmfc.tzh, tmfc.tzm);
 
 		tm->tm_zone = tz;
+	}
+	else if (tmfc.region)
+	{
+		/* positive is west of Greenwich */
+		int			offset = DetermineTimeZoneOffset(tm, tmfc.region);
+
+		tm->tm_zone = psprintf("%c%02d:%02d:%02d", offset > 0 ? '-' : '+',
+							   abs(offset) / SECS_PER_HOUR,
+							   abs(offset) % SECS_PER_HOUR / SECS_PER_MINUTE,
+							   abs(offset) % SECS_PER_MINUTE);
 	}
 
 	if (is_conv_func)

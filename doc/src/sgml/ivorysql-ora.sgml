@@ -343,6 +343,24 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
    </varlistentry>
 
    <varlistentry>
+    <term><literal>NLS_DATE_FORMAT</literal>, <literal>NLS_TIMESTAMP_FORMAT</literal>,
+     <literal>NLS_TIMESTAMP_TZ_FORMAT</literal></term>
+    <listitem>
+     <para>
+      A format with an unknown element is an error.  The formats can have
+      <literal>X</literal>, the decimal character, directly before
+      <literal>FF</literal>.  If it is missing in a string that is converted, the
+      fraction must be missing, too.  <literal>FF</literal> without a digit
+      always writes six digits.  <literal>TZR</literal> reads an offset such as
+      <literal>+02:00</literal> or the name of a region, but it always writes the
+      offset, because a value doesn't know the region that it was entered with.
+      <literal>TZD</literal>, the abbreviation of the time zone of the session,
+      is only for <function>TO_CHAR</function>.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
     <term><literal>NLS_LANGUAGE</literal>, <literal>NLS_DATE_LANGUAGE</literal></term>
     <listitem>
      <para>
