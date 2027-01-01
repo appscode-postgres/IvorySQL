@@ -886,9 +886,9 @@ IsIndexUsableForReplicaIdentityFull(Relation idxrel, AttrMap *attrmap)
 			return false;
 	}
 
-	/* The leftmost index field must not be an expression */
+	/* The leftmost index field must not be an expression, nor be ROWID */
 	keycol = idxrel->rd_index->indkey.values[0];
-	if (!AttributeNumberIsValid(keycol))
+	if (!AttrNumberIsForUserDefinedAttr(keycol))
 		return false;
 
 	/*
