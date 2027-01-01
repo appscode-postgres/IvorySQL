@@ -19,6 +19,7 @@
 #include "access/relation.h"
 #include "access/table.h"
 #include "catalog/indexing.h"
+#include "catalog/namespace.h"
 #include "catalog/objectaddress.h"
 #include "catalog/pg_database.h"
 #include "catalog/pg_description.h"
@@ -27,6 +28,9 @@
 #include "miscadmin.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
+#include "utils/guc.h"
+#include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/rel.h"
 
 
@@ -71,6 +75,16 @@ CommentObject(CommentStmt *stmt)
 	 * copying/linking its files from the old cluster later on.
 	 */
 	missing_ok = IsBinaryUpgrade && stmt->objtype == OBJECT_LARGEOBJECT;
+
+	/* Oracle uses COMMENT ON TABLE also for views. */
+	if (compatible_db == ORA_PARSER && stmt->objtype == OBJECT_TABLE)
+	{
+		RangeVar   *rv = makeRangeVarFromNameList(castNode(List, stmt->object));
+		Oid			relid = RangeVarGetRelid(rv, NoLock, true);
+
+		if (OidIsValid(relid) && get_rel_relkind(relid) == RELKIND_VIEW)
+			stmt->objtype = OBJECT_VIEW;
+	}
 
 	/*
 	 * Translate the parser representation that identifies this object into an

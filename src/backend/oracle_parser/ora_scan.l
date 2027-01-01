@@ -1643,6 +1643,14 @@ unescape_single_char(unsigned char c, ora_core_yyscan_t yyscanner)
 	}
 }
 
+/* Skip a part of the text. */
+void
+ora_scanner_skip(int len, ora_core_yyscan_t yyscanner)
+{
+	while (len-- > 0)
+		(void) input(yyscanner);
+}
+
 /*
  * The scanner puts a '\0' after the token that it has read last.  This is the
  * character that belongs there.

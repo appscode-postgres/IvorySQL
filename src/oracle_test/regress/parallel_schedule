@@ -339,3 +339,9 @@ test: ora_join_view
 # ----------
 
 test: ora_pivot
+
+# ----------
+# Clauses in the DDL scripts of Oracle
+# ----------
+
+test: ora_ddl_clauses

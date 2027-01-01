@@ -31,6 +31,7 @@
 #include "commands/ora_sysprivs.h"
 #include "commands/schemacmds.h"
 #include "commands/seclabel.h"
+#include "commands/tablecmds.h"
 #include "commands/user.h"
 #include "lib/stringinfo.h"
 #include "libpq/crypt.h"
@@ -312,7 +313,12 @@ CreateRole(ParseState *pstate, CreateRoleStmt *stmt)
 			dbypassRLS = defel;
 		}
 		else if (strcmp(defel->defname, "ora_ignored") == 0)
-			ignored = list_append_unique(ignored, defel->arg);
+		{
+			/* A missing tablespace gets the same warning as in CREATE TABLE. */
+			if (defel->defnamespace == NULL ||
+				!OraTablespaceIsMissing(defel->defnamespace, false))
+				ignored = list_append_unique(ignored, defel->arg);
+		}
 		else
 			elog(ERROR, "option \"%s\" not recognized",
 				 defel->defname);
@@ -782,7 +788,12 @@ AlterRole(ParseState *pstate, AlterRoleStmt *stmt)
 			ddefaultrole = defel;
 		}
 		else if (strcmp(defel->defname, "ora_ignored") == 0)
-			ignored = list_append_unique(ignored, defel->arg);
+		{
+			/* A missing tablespace gets the same warning as in CREATE TABLE. */
+			if (defel->defnamespace == NULL ||
+				!OraTablespaceIsMissing(defel->defnamespace, false))
+				ignored = list_append_unique(ignored, defel->arg);
+		}
 		else
 			elog(ERROR, "option \"%s\" not recognized",
 				 defel->defname);

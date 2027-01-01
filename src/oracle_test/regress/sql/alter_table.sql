@@ -383,11 +383,11 @@ SELECT conname, contype FROM pg_constraint
 INSERT INTO regress_multi_add VALUES (3, 3, 0, 1); -- CHECK violation
 INSERT INTO regress_multi_add VALUES (3, 3, 1, 1); -- succeeds
 INSERT INTO regress_multi_add VALUES (4, 4, 1, 2); -- UNIQUE violation
--- empty list, trailing comma and mixed column/constraint lists are rejected
+-- empty list and trailing comma are rejected, mixed lists are accepted
 ALTER TABLE regress_multi_add ADD ();
 ALTER TABLE regress_multi_add ADD (CHECK (a > 0),);
 ALTER TABLE regress_multi_add ADD (e int, CHECK (a > 0));
-ALTER TABLE regress_multi_add ADD (CHECK (a > 0), e int);
+ALTER TABLE regress_multi_add ADD (CHECK (a > 0), f int);
 SELECT contype, count(*) FROM pg_constraint
   WHERE conrelid = 'regress_multi_add'::regclass
   GROUP BY contype ORDER BY contype;

@@ -921,7 +921,8 @@ CREATE TABLESPACE regress_badspace LOCATION '/no/such/location';
 ERROR:  directory "/no/such/location" does not exist
 -- No such tablespace
 CREATE TABLE bar (i int) TABLESPACE regress_nosuchspace;
-ERROR:  tablespace "regress_nosuchspace" does not exist
+WARNING:  tablespace "regress_nosuchspace" does not exist, using the default tablespace
+DROP TABLE bar;
 -- Fail, in use for some partitioned object
 DROP TABLESPACE regress_tblspace;
 ERROR:  tablespace "regress_tblspace" cannot be dropped because some objects depend on it

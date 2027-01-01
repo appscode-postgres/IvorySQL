@@ -556,7 +556,7 @@ INSERT INTO regress_multi_add VALUES (3, 3, 1, 1); -- succeeds
 INSERT INTO regress_multi_add VALUES (4, 4, 1, 2); -- UNIQUE violation
 ERROR:  duplicate key value violates unique constraint "regress_multi_c_uk"
 DETAIL:  Key (c)=(1) already exists.
--- empty list, trailing comma and mixed column/constraint lists are rejected
+-- empty list and trailing comma are rejected, mixed lists are accepted
 ALTER TABLE regress_multi_add ADD ();
 ERROR:  syntax error at or near ")"
 LINE 1: ALTER TABLE regress_multi_add ADD ();
@@ -566,19 +566,13 @@ ERROR:  syntax error at or near ")"
 LINE 1: ALTER TABLE regress_multi_add ADD (CHECK (a > 0),);
                                                          ^
 ALTER TABLE regress_multi_add ADD (e int, CHECK (a > 0));
-ERROR:  syntax error at or near ","
-LINE 1: ALTER TABLE regress_multi_add ADD (e int, CHECK (a > 0));
-                                                ^
-ALTER TABLE regress_multi_add ADD (CHECK (a > 0), e int);
-ERROR:  syntax error at or near "e"
-LINE 1: ALTER TABLE regress_multi_add ADD (CHECK (a > 0), e int);
-                                                          ^
+ALTER TABLE regress_multi_add ADD (CHECK (a > 0), f int);
 SELECT contype, count(*) FROM pg_constraint
   WHERE conrelid = 'regress_multi_add'::regclass
   GROUP BY contype ORDER BY contype;
  contype | count 
 ---------+-------
- c       |     8
+ c       |    10
  u       |     4
 (2 rows)
 

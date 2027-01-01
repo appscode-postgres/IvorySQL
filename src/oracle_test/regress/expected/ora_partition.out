@@ -262,11 +262,6 @@ CREATE TABLE e (a NUMBER) PARTITION BY RANGE (a) (
 ERROR:  cannot define subpartitions, because table "e" is not partitioned by a composite method
 LINE 2:   PARTITION p1 VALUES LESS THAN (1) (SUBPARTITION s1));
                                             ^
-CREATE TABLE e (a NUMBER) PARTITION BY RANGE (a) (
-  PARTITION p1 VALUES LESS THAN (1) PCTFREE 10);
-ERROR:  syntax error at or near "PCTFREE"
-LINE 2:   PARTITION p1 VALUES LESS THAN (1) PCTFREE 10);
-                                            ^
 CREATE TEMPORARY TABLE e (a NUMBER) PARTITION BY RANGE (a) (
   PARTITION p1 VALUES LESS THAN (1));
 ERROR:  temporary tables cannot be created with a list of partitions
@@ -1130,7 +1125,7 @@ ALTER TABLE tbs ADD PARTITION p3 VALUES LESS THAN (10) TABLESPACE regress_ora_pa
 ALTER TABLE tbs SPLIT PARTITION p3 AT (5) INTO (
   PARTITION p3 TABLESPACE regress_ora_part_ts1, PARTITION p4);
 ALTER TABLE tbs ADD PARTITION p5 VALUES LESS THAN (20) TABLESPACE regress_nope;
-ERROR:  tablespace "regress_nope" does not exist
+WARNING:  tablespace "regress_nope" does not exist, using the default tablespace
 SELECT c.relname, t.spcname FROM pg_class c JOIN pg_tablespace t ON t.oid = c.reltablespace
   WHERE c.relnamespace = 'ora_part'::regnamespace ORDER BY c.relname COLLATE "C";
  relname |       spcname        
@@ -1140,7 +1135,8 @@ SELECT c.relname, t.spcname FROM pg_class c JOIN pg_tablespace t ON t.oid = c.re
  tbs_p2  | regress_ora_part_ts1
  tbs_p3  | regress_ora_part_ts1
  tbs_p4  | regress_ora_part_ts2
-(5 rows)
+ tbs_p5  | regress_ora_part_ts1
+(6 rows)
 
 DROP TABLE tbs;
 DROP TABLESPACE regress_ora_part_ts1;

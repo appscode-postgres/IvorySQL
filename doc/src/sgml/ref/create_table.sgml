@@ -2407,6 +2407,11 @@ CREATE TABLE cities_partdef
   <title>Compatibility</title>
 
   <para>
+   For the clauses of Oracle that are accepted in Oracle mode, see <xref
+   linkend="ivorysql-ora-ddl"/>.
+  </para>
+
+  <para>
    The <command>CREATE TABLE</command> command conforms to the
    <acronym>SQL</acronym> standard, with exceptions listed below.
   </para>

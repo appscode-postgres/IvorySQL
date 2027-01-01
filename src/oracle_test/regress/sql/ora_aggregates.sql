@@ -186,3 +186,13 @@ DROP TABLE ora_agg_r;
 DROP TABLE ora_agg_k;
 DROP VIEW ora_agg_v1, ora_agg_v2, ora_agg_v3, ora_agg_v4;
 DROP TABLE ora_agg;
+
+-- Only NULL or a string in quotes as the argument, as generated SQL has it
+SELECT SUM(NULL), AVG(NULL), MIN(NULL), MAX(NULL), COUNT(NULL), MEDIAN(NULL), STDDEV(NULL), VARIANCE(NULL) FROM dual;
+SELECT SUM(DISTINCT NULL), COUNT(DISTINCT NULL), SUM(NULL) OVER (), SUM(''), SUM('12'), AVG('3'), MAX('abc'), -NULL, -'5' FROM dual;
+SELECT NVL(NULL, NULL), NVL2(NULL, NULL, NULL), COALESCE(NULL, NULL), DECODE(NULL, NULL, NULL), GREATEST(NULL, NULL), NULLIF(NULL, NULL) FROM dual;
+SELECT NVL(SUM(NULL), 0), NVL(MAX(NULL), 5), NVL(LISTAGG(dummy, ','), 5), NVL(UPPER('a'), 5), NVL(5, UPPER('7')) FROM dual;
+SELECT SUM('abc') FROM dual;
+CREATE TABLE ora_agg_null AS SELECT SUM(NULL) a, AVG(NULL) b, MAX(NULL) c, MIN('x') d, NVL(NULL, NULL) e FROM dual;
+SELECT attname::text, format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'ora_agg_null'::regclass AND attnum > 0 ORDER BY attnum;
+DROP TABLE ora_agg_null;

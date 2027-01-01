@@ -596,3 +596,16 @@ CREATE PACKAGE BODY ctx_pkg IS
 END;
 /
 CREATE VIEW ctx_view AS SELECT SYS_CONTEXT('app_ctx', 'who') AS who, SYS_CONTEXT('app_ctx', 'who', 2) AS start FROM dual;
+-- States of constraints
+CREATE TABLE ddl_state (
+  id number NOT NULL ENABLE,
+  a number NOT NULL DISABLE,
+  b number,
+  CONSTRAINT ddl_state_pk PRIMARY KEY (id) USING INDEX PCTFREE 10 STORAGE (INITIAL 64K) ENABLE,
+  CONSTRAINT ddl_state_ck CHECK (b > 0) DISABLE,
+  CONSTRAINT ddl_state_fk FOREIGN KEY (b) REFERENCES ddl_state (id) DISABLE
+) PCTFREE 10 NOLOGGING;
+INSERT INTO ddl_state VALUES (1, NULL, -5);
+ALTER TABLE ddl_state ADD CONSTRAINT ddl_state_ck2 CHECK (b > 10) ENABLE NOVALIDATE;
+ALTER TABLE ddl_state ADD CONSTRAINT ddl_state_fk2 FOREIGN KEY (b) REFERENCES ddl_state (id) ENABLE NOVALIDATE;
+CREATE VIEW ddl_null_view AS SELECT SUM(NULL) AS a, MAX(NULL) AS b, NVL(UPPER(dummy), 5) AS c FROM dual GROUP BY dummy;

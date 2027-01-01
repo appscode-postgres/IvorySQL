@@ -427,3 +427,44 @@ DROP TABLE ora_agg_r;
 DROP TABLE ora_agg_k;
 DROP VIEW ora_agg_v1, ora_agg_v2, ora_agg_v3, ora_agg_v4;
 DROP TABLE ora_agg;
+-- Only NULL or a string in quotes as the argument, as generated SQL has it
+SELECT SUM(NULL), AVG(NULL), MIN(NULL), MAX(NULL), COUNT(NULL), MEDIAN(NULL), STDDEV(NULL), VARIANCE(NULL) FROM dual;
+ sum | avg | min | max | count | median | stddev | variance 
+-----+-----+-----+-----+-------+--------+--------+----------
+     |     |     |     |     0 |        |        | 
+(1 row)
+
+SELECT SUM(DISTINCT NULL), COUNT(DISTINCT NULL), SUM(NULL) OVER (), SUM(''), SUM('12'), AVG('3'), MAX('abc'), -NULL, -'5' FROM dual;
+ sum | count | sum | sum | sum | avg | max | ?column? | ?column? 
+-----+-------+-----+-----+-----+-----+-----+----------+----------
+     |     0 |     |     | 12  | 3   | abc |          | -5
+(1 row)
+
+SELECT NVL(NULL, NULL), NVL2(NULL, NULL, NULL), COALESCE(NULL, NULL), DECODE(NULL, NULL, NULL), GREATEST(NULL, NULL), NULLIF(NULL, NULL) FROM dual;
+ nvl | nvl2 | coalesce | decode | greatest | nullif 
+-----+------+----------+--------+----------+--------
+     |      |          |        |          | 
+(1 row)
+
+SELECT NVL(SUM(NULL), 0), NVL(MAX(NULL), 5), NVL(LISTAGG(dummy, ','), 5), NVL(UPPER('a'), 5), NVL(5, UPPER('7')) FROM dual;
+ nvl | nvl | nvl | nvl | nvl 
+-----+-----+-----+-----+-----
+ 0   | 5   | X   | A   | 5
+(1 row)
+
+SELECT SUM('abc') FROM dual;
+ERROR:  invalid input syntax for type numeric: "abc"
+LINE 1: SELECT SUM('abc') FROM dual;
+                   ^
+CREATE TABLE ora_agg_null AS SELECT SUM(NULL) a, AVG(NULL) b, MAX(NULL) c, MIN('x') d, NVL(NULL, NULL) e FROM dual;
+SELECT attname::text, format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'ora_agg_null'::regclass AND attnum > 0 ORDER BY attnum;
+ attname | format_type 
+---------+-------------
+ a       | number
+ b       | number
+ c       | varchar2
+ d       | varchar2
+ e       | varchar2
+(5 rows)
+
+DROP TABLE ora_agg_null;

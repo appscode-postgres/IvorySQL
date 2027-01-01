@@ -82,9 +82,9 @@ EXPLAIN (COSTS OFF) SELECT val FROM employees WHERE val = 'val100';
 (4 rows)
 
 RESET enable_seqscan;
--- T11: non-existent tablespace (must error)
+-- T11: non-existent tablespace (only a warning)
 ALTER INDEX idx_employees_val REBUILD TABLESPACE no_such_tablespace;
-ERROR:  tablespace "no_such_tablespace" does not exist
+WARNING:  tablespace "no_such_tablespace" does not exist, nothing was moved
 -- T12: partitioned parent index TABLESPACE
 ALTER INDEX idx_sales_uniq REBUILD TABLESPACE pg_default;
 -- verify the partitioned index landed in pg_default (reltablespace = 0)

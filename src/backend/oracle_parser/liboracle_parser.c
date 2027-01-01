@@ -360,6 +360,120 @@ token_is_col_id(int token)
 }
 
 /*
+ * Get the length of the STORAGE clause of Oracle, such as
+ * STORAGE (INITIAL 64K NEXT 1M MAXEXTENTS UNLIMITED), after the word that ends at
+ * p, or 0 if it's something else.
+ *
+ * It has no effect.  As its sizes aren't valid tokens, it is skipped as a whole.
+ * STORAGE can also be a name, but then the parentheses have something else in
+ * them.
+ */
+static int
+storage_clause_length(ora_core_yyscan_t yyscanner, ora_base_yy_extra_type *yyextra,
+					  const char *start)
+{
+	static const char *const sizes[] = {
+		"initial", "next", "minextents", "maxextents", "pctincrease", "freelists",
+		"groups", "optimal", "maxsize"
+	};
+	static const char *const pools[] = {
+		"buffer_pool", "flash_cache", "cell_flash_cache"
+	};
+	static const char *const values[] = {
+		"default", "keep", "recycle", "none"
+	};
+	const char *p = start;
+	const char *end = yyextra->core_yy_extra.scanbuf +
+		yyextra->core_yy_extra.scanbuflen;
+	char		hold = ora_scanner_hold_char(yyscanner);
+	bool		open = false;
+	int			expect = 0;		/* 1: size, 2: name of a pool */
+	int			items = 0;
+
+#define CHAR_AT(q)	((q) >= end ? '\0' : *(q) == '\0' ? hold : *(q))
+
+	while (p < end)
+	{
+		char		c = CHAR_AT(p);
+		char		word[24];
+		int			len = 0;
+		bool		found = false;
+
+		if (scanner_isspace(c))
+		{
+			p++;
+			continue;
+		}
+		if (!open)
+		{
+			if (c != '(')
+				return 0;
+			open = true;
+			p++;
+			continue;
+		}
+		if (c == ')')
+			return expect == 0 && items > 0 ? p + 1 - start : 0;
+
+		while (p < end && (isalnum((unsigned char) CHAR_AT(p)) || CHAR_AT(p) == '_'))
+		{
+			if (len < sizeof(word) - 1)
+				word[len++] = pg_ascii_tolower((unsigned char) CHAR_AT(p));
+			p++;
+		}
+		word[len] = '\0';
+		if (len == 0)
+			return 0;
+
+		if (expect == 1)
+		{
+			int			digits = strspn(word, "0123456789");
+
+			if (strcmp(word, "unlimited") != 0 && strcmp(word, "null") != 0 &&
+				!(digits > 0 && (word[digits] == '\0' ||
+								 (strchr("kmgtpe", word[digits]) != NULL &&
+								  word[digits + 1] == '\0'))))
+				return 0;
+			expect = 0;
+			items++;
+			continue;
+		}
+		if (expect == 2)
+		{
+			for (int i = 0; i < lengthof(values); i++)
+				found |= strcmp(word, values[i]) == 0;
+			if (!found)
+				return 0;
+			expect = 0;
+			items++;
+			continue;
+		}
+		if (strcmp(word, "freelist") == 0 || strcmp(word, "encrypt") == 0)
+		{
+			/* FREELIST GROUPS n */
+			if (word[0] == 'e')
+				return 0;
+			continue;
+		}
+		for (int i = 0; i < lengthof(sizes); i++)
+		{
+			if (strcmp(word, sizes[i]) == 0)
+				expect = 1;
+		}
+		for (int i = 0; i < lengthof(pools); i++)
+		{
+			if (strcmp(word, pools[i]) == 0)
+				expect = 2;
+		}
+		if (expect == 0)
+			return 0;
+	}
+	return 0;
+
+#undef CHAR_AT
+}
+
+/*
  * Is the word PIVOT or UNPIVOT, which ends at p, the clause and not a name?
  *
  * They are not keywords, as a function or a table alias can have the name.  The
@@ -1303,6 +1417,16 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 						return UNPIVOT_LA;
 				}
 				return cur_token;
+			}
+		case STORAGE:
+			{
+				const char *p = yyextra->core_yy_extra.scanbuf + *llocp + 7;
+				int			len = storage_clause_length(yyscanner, yyextra, p);
+
+				if (len == 0)
+					return cur_token;
+				ora_scanner_skip(len, yyscanner);
+				return ORA_STORAGE_CLAUSE;
 			}
 		case KEEP:
 			/* only f(...) KEEP is of interest */

@@ -390,6 +390,7 @@ CREATE TABLESPACE regress_badspace LOCATION '/no/such/location';
 
 -- No such tablespace
 CREATE TABLE bar (i int) TABLESPACE regress_nosuchspace;
+DROP TABLE bar;
 
 -- Fail, in use for some partitioned object
 DROP TABLESPACE regress_tblspace;

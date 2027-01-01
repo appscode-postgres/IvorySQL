@@ -1020,6 +1020,13 @@ SELECT name, LISTAGG(name, ',') WITHIN GROUP (ORDER BY name) OVER (PARTITION BY 
    </listitem>
    <listitem>
     <para>
+     An aggregate whose only argument is <literal>NULL</literal> or a string in
+     quotes, as in <literal>SUM(NULL)</literal>, treats it as a
+     <type>VARCHAR2</type>, or as a <type>NUMBER</type> if it needs a number.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
      <function>GROUP_ID</function> is not supported.
     </para>
    </listitem>
@@ -1096,6 +1103,172 @@ SELECT * FROM quarters UNPIVOT (amount FOR quarter IN (q1, q2, q3 AS 'third'));
    <literal>GROUP BY</literal> and <literal>FILTER</literal>, or with a
    <literal>LATERAL</literal> list of <literal>VALUES</literal>.
   </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-ddl">
+  <title>Clauses in <acronym>DDL</acronym> Scripts of Oracle</title>
+
+  <para>
+   Scripts for Oracle, such as those that <literal>DBMS_METADATA.GET_DDL</literal>
+   and Data Pump write, contain many clauses about the physical storage.  In Oracle
+   mode, they are accepted in <command>CREATE TABLE</command>, <command>CREATE
+   INDEX</command>, <command>CREATE MATERIALIZED VIEW</command>,
+   <command>ALTER TABLE</command>, <command>ALTER INDEX</command>, in partition
+   definitions, and after <literal>USING INDEX</literal> of a constraint.
+  </para>
+
+  <para>
+   These clauses have no effect, and no message says so, because they do not change
+   the result of any query:
+   <literal>PCTFREE</literal>, <literal>PCTUSED</literal>,
+   <literal>INITRANS</literal>, <literal>MAXTRANS</literal>,
+   <literal>STORAGE (...)</literal>, <literal>LOGGING</literal>,
+   <literal>NOLOGGING</literal>, <literal>COMPRESS</literal> in all of its forms,
+   <literal>NOCOMPRESS</literal>, <literal>CACHE</literal>,
+   <literal>NOCACHE</literal>, <literal>RESULT_CACHE</literal>,
+   <literal>PARALLEL</literal>, <literal>NOPARALLEL</literal>,
+   <literal>MONITORING</literal>, <literal>INMEMORY</literal>,
+   <literal>SEGMENT CREATION</literal>, <literal>ROWDEPENDENCIES</literal>,
+   <literal>ENABLE</literal> and <literal>DISABLE ROW MOVEMENT</literal>,
+   <literal>ORGANIZATION HEAP</literal> and <literal>ORGANIZATION INDEX</literal>,
+   <literal>LOB (...) STORE AS</literal>, and for indexes
+   <literal>BITMAP</literal>, <literal>REVERSE</literal>,
+   <literal>LOCAL</literal>, <literal>GLOBAL</literal>,
+   <literal>COMPUTE STATISTICS</literal>, <literal>NOSORT</literal>,
+   <literal>VISIBLE</literal> and <literal>INVISIBLE</literal>.  The same is true
+   for <literal>DEFAULT COLLATION USING_NLS_COMP</literal>, for <command>ALTER
+   TABLE</command> with <literal>MOVE</literal>, <literal>SHRINK SPACE</literal>,
+   <literal>ALLOCATE EXTENT</literal>, <literal>DEALLOCATE UNUSED</literal> and
+   <literal>DROP UNUSED COLUMNS</literal>, for <literal>DROP STORAGE</literal> and
+   <literal>REUSE STORAGE</literal> of <command>TRUNCATE</command>, and for
+   <literal>PURGE</literal>, as there is no recycle bin.  To reserve space in the
+   pages of a table, use <literal>WITH (fillfactor = ...)</literal>.
+  </para>
+
+  <para>
+   <literal>TABLESPACE</literal> works as usual if the tablespace exists.
+   Otherwise a warning with its name is raised, and the default tablespace is used.
+   <command>ALTER TABLE ... MOVE</command> and <command>ALTER INDEX ...
+   REBUILD</command> change nothing if the tablespace doesn't exist.  A tablespace
+   for a <acronym>LOB</acronym> column is never used, as the column is stored with
+   the table.
+  </para>
+
+  <para>
+   Clauses that would change a result or a guarantee are errors, for example
+   <literal>ORGANIZATION EXTERNAL</literal>, <literal>ENCRYPT</literal>,
+   <literal>FLASHBACK ARCHIVE</literal>, <literal>INDEXTYPE</literal>, global
+   partitioned indexes, <literal>SUPPLEMENTAL LOG</literal> and
+   <command>ALTER TABLE ... READ ONLY</command>.
+  </para>
+
+  <sect3 id="ivorysql-ora-ddl-constraints">
+   <title>States of Constraints</title>
+
+   <para>
+    In a definition of a constraint, and in
+<synopsis>
+ALTER TABLE <replaceable>table</replaceable> { ENABLE | DISABLE } [ VALIDATE | NOVALIDATE ]
+    { CONSTRAINT <replaceable>name</replaceable> | PRIMARY KEY | UNIQUE ( <replaceable>column</replaceable> [, ...] ) }
+ALTER TABLE <replaceable>table</replaceable> MODIFY { CONSTRAINT <replaceable>name</replaceable> | PRIMARY KEY | UNIQUE ( <replaceable>column</replaceable> [, ...] ) } <replaceable>state</replaceable>
+</synopsis>
+    the states of Oracle have this meaning:
+    <itemizedlist>
+     <listitem>
+      <para>
+       <literal>ENABLE</literal> checks the existing rows and all changes.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       <literal>ENABLE NOVALIDATE</literal> only checks changes, like <literal>NOT
+       VALID</literal>.  For <literal>PRIMARY KEY</literal> and
+       <literal>UNIQUE</literal> constraints, the existing rows are checked
+       nevertheless.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       <literal>DISABLE</literal> checks nothing, like <literal>NOT
+       ENFORCED</literal>.  This is possible for <literal>CHECK</literal> and
+       <literal>FOREIGN KEY</literal> constraints, and for <literal>NOT
+       NULL</literal> in the definition of a column, which then becomes a
+       <literal>CHECK</literal> constraint.  <literal>PRIMARY KEY</literal> and
+       <literal>UNIQUE</literal> constraints cannot be disabled: drop them, and add
+       them again later.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       <literal>DISABLE VALIDATE</literal> is not supported.
+       <literal>RELY</literal> and <literal>NORELY</literal> have no effect.
+      </para>
+     </listitem>
+    </itemizedlist>
+   </para>
+
+   <para>
+    The index of a <literal>PRIMARY KEY</literal> or <literal>UNIQUE</literal>
+    constraint always has the name of the constraint.  <literal>USING INDEX
+    <replaceable>name</replaceable></literal> turns an existing unique index with
+    exactly the same columns into the index of the constraint and renames it.  With
+    any other index, or with <literal>USING INDEX (CREATE INDEX ...)</literal>, the
+    constraint gets its own index, and a notice says so.  An existing unique index
+    with the name and the columns of the constraint is used even without that clause.
+   </para>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-ddl-alter">
+   <title>Forms of <command>ALTER TABLE</command> and <command>DROP TABLE</command></title>
+
+   <para>
+    <literal>ADD (...)</literal> takes a list of columns and constraints, and
+    <literal>MODIFY (...)</literal> a list of columns.  Both can follow another
+    command without a comma.  These forms are available as well:
+    <itemizedlist>
+     <listitem>
+      <para>
+       <literal>DROP (<replaceable>column</replaceable> [, ...])</literal> and
+       <literal>SET UNUSED</literal>, which both drop the columns.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       <literal>DROP PRIMARY KEY</literal> and <literal>DROP UNIQUE
+       (<replaceable>column</replaceable> [, ...])</literal>, with
+       <literal>CASCADE</literal> and <literal>DROP INDEX</literal>.
+       <literal>KEEP INDEX</literal> is not supported.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       <literal>CASCADE CONSTRAINTS</literal> after <command>DROP TABLE</command>
+       and when dropping columns.  It drops the foreign keys that reference the
+       table or the column, but unlike <literal>CASCADE</literal> no other objects.
+      </para>
+     </listitem>
+    </itemizedlist>
+   </para>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-ddl-matview">
+   <title>Materialized Views</title>
+
+   <para>
+    <command>CREATE MATERIALIZED VIEW</command> accepts <literal>BUILD
+    IMMEDIATE</literal>, <literal>BUILD DEFERRED</literal> (the same as
+    <literal>WITH NO DATA</literal>, so a query is an error until the first
+    refresh), <literal>REFRESH</literal> with <literal>FAST</literal>,
+    <literal>COMPLETE</literal> or <literal>FORCE</literal> and <literal>ON
+    DEMAND</literal>, <literal>NEVER REFRESH</literal>, and <literal>ENABLE</literal>
+    or <literal>DISABLE QUERY REWRITE</literal>.  A refresh always computes the whole
+    content, and queries are never rewritten to use a materialized view.
+    <literal>REFRESH ON COMMIT</literal>, <literal>ON STATEMENT</literal>,
+    <literal>START WITH</literal> and <literal>NEXT</literal> are errors, as the
+    content would become outdated without a message.  A clause that begins with
+    <literal>USING</literal> or <literal>WITH</literal> cannot be the first one.
+   </para>
+  </sect3>
  </sect2>
 
  <sect2 id="ivorysql-ora-db-version">

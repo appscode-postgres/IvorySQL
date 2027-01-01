@@ -203,3 +203,7 @@ SELECT ctxname, pg_get_userbyid(ctxowner) = current_user AS mine, obj_descriptio
 CALL ctx_pkg.login('ann');
 SELECT * FROM ctx_view;
 CALL DBMS_SESSION.SET_CONTEXT('app_ctx', 'who', 'bob');
+-- States of constraints
+SELECT conname, conenforced, convalidated, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'ddl_state'::regclass ORDER BY conname COLLATE "C";
+SELECT * FROM ddl_state;
+SELECT * FROM ddl_null_view;

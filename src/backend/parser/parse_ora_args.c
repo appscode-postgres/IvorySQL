@@ -482,6 +482,34 @@ is_floating_type(Oid type)
 }
 
 /*
+ * OraSelectUnknownCandidate
+ *		Choose the function for a single argument that is NULL or a string in
+ *		quotes, as in SUM(NULL).
+ *
+ * In Oracle, such an argument is a VARCHAR2, which is converted if the function
+ * needs a number.  The usual rules look for a type of PostgreSQL, or find none.
+ * Returns NULL if there is no candidate for either type.
+ */
+FuncCandidateList
+OraSelectUnknownCandidate(int nargs, const Oid *argtypes,
+						  FuncCandidateList candidates)
+{
+	FuncCandidateList number = NULL;
+
+	if (nargs != 1 || argtypes[0] != UNKNOWNOID)
+		return NULL;
+
+	for (FuncCandidateList c = candidates; c != NULL; c = c->next)
+	{
+		if (c->args[0] == ORAVARCHARCHAROID || c->args[0] == ORAVARCHARBYTEOID)
+			return c;
+		if (c->args[0] == NUMBEROID && number == NULL)
+			number = c;
+	}
+	return number;
+}
+
+/*
  * OraSelectNumericCandidate
  *		Apply Oracle's numeric precedence to a call of a built-in function.
  *
