@@ -1602,7 +1602,15 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					/*
 					 * Be paranoid about the plan and the current type
 					 * definition having gotten out of sync.
+					 *
+					 * PostgreSQL doesn't check for a dropped attribute here, and
+					 * fails in format_type_be() below.
 					 */
+					if (TupleDescAttr(tupDesc, fieldnum - 1)->attisdropped)
+						ereport(ERROR,
+								(errcode(ERRCODE_UNDEFINED_COLUMN),
+								 errmsg("attribute %d of type %s has been dropped",
+										fieldnum, format_type_be(fstore->resulttype))));
 					if (etype != atttype)
 						ereport(ERROR,
 								(errcode(ERRCODE_DATATYPE_MISMATCH),

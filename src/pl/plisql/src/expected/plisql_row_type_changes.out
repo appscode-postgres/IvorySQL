@@ -100,6 +100,10 @@ CALL rtc_try('ALTER TYPE rtc DROP ATTRIBUTE a', 'record in a collection of recor
 NOTICE:  record in a collection of records: one
 CALL rtc_try('ALTER TYPE rtc DROP ATTRIBUTE a', 'change in a collection');
 NOTICE:  change in a collection: type rtc has been changed since this routine was compiled
+CALL rtc_try('ALTER TYPE rtc DROP ATTRIBUTE a', 'change in a record');
+NOTICE:  change in a record: attribute 1 of type rtc has been dropped
+CALL rtc_try('ALTER TYPE rtc DROP ATTRIBUTE a', 'change in a collection of records');
+NOTICE:  change in a collection of records: type rtc has been changed since this routine was compiled
 -- The same with values of a block
 DECLARE
   TYPE list IS TABLE OF rtc INDEX BY BINARY_INTEGER;
