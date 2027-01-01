@@ -72,6 +72,12 @@ typedef struct OprCacheEntry
 /* Hook to compatible-oracle datatype precedence */
 oracle_datatype_precedence_hook_type oracle_datatype_precedence_hook = NULL;
 
+#define IsOraCharType(type) \
+	((type) == ORACHARCHAROID || (type) == ORACHARBYTEOID)
+#define IsOraVarcharOrText(type) \
+	((type) == ORAVARCHARCHAROID || (type) == ORAVARCHARBYTEOID || \
+	 (type) == VARCHAROID || (type) == TEXTOID)
+
 static Oid	binary_oper_exact(List *opname, Oid arg1, Oid arg2);
 static FuncDetailCode oper_select_candidate(int nargs,
 											Oid *input_typeids,
@@ -288,6 +294,18 @@ binary_oper_exact(List *opname, Oid arg1, Oid arg2)
 	}
 
 	result = OpernameGetOprid(opname, arg1, arg2);
+	if (OidIsValid(result))
+		return result;
+
+	/*
+	 * Compare an Oracle CHAR with another string as two CHARs.  The values may
+	 * only differ in the blanks at the end, because CHAR has them even if the
+	 * other string doesn't.  That also allows to use an index of a CHAR column.
+	 */
+	if (IsOraCharType(getBaseType(arg1)) && IsOraVarcharOrText(getBaseType(arg2)))
+		result = OpernameGetOprid(opname, getBaseType(arg1), getBaseType(arg1));
+	else if (IsOraCharType(getBaseType(arg2)) && IsOraVarcharOrText(getBaseType(arg1)))
+		result = OpernameGetOprid(opname, getBaseType(arg2), getBaseType(arg2));
 	if (OidIsValid(result))
 		return result;
 

@@ -1971,6 +1971,8 @@ transformBoolExpr(ParseState *pstate, BoolExpr *a)
 static Node *
 transformFuncCall(ParseState *pstate, FuncCall *fn)
 {
+	Oid			oracle_char_type = InvalidOid;
+	Node	   *result;
 	Node	   *last_srf = pstate->p_last_srf;
 	List	   *targs;
 	ListCell   *args;
@@ -1983,8 +1985,7 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 
 	if (pstate->p_pre_funccall_hook != NULL)
 	{
-		Node	   *result = pstate->p_pre_funccall_hook(pstate, fn);
-
+		result = pstate->p_pre_funccall_hook(pstate, fn);
 		if (result != NULL)
 			return result;
 	}
@@ -2125,14 +2126,41 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 		}
 	}
 
+	/* ParseFuncOrColumn coerces the arguments in place, so look at this now */
+	if (compatible_db == ORA_PARSER && list_length(targs) == 1)
+	{
+		Oid			argtype = getBaseType(exprType(linitial(targs)));
+
+		if (argtype == ORACHARCHAROID || argtype == ORACHARBYTEOID)
+			oracle_char_type = argtype;
+	}
+
 	/* ... and hand off to ParseFuncOrColumn */
-	return ParseFuncOrColumn(pstate,
-							 fn->funcname,
-							 targs,
-							 last_srf,
-							 fn,
-							 false,
-							 fn->location);
+	result = ParseFuncOrColumn(pstate,
+							   fn->funcname,
+							   targs,
+							   last_srf,
+							   fn,
+							   false,
+							   fn->location);
+
+	/*
+	 * In Oracle, UPPER, LOWER and INITCAP of a CHAR value return CHAR, so the
+	 * padding is ignored when the result is compared.  The cast is explicit so
+	 * that it is kept when the expression is deparsed.
+	 */
+	if (OidIsValid(oracle_char_type) && result && IsA(result, FuncExpr) &&
+		FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) result)->function_from) &&
+		(((FuncExpr *) result)->funcid == F_UPPER_TEXT ||
+		 ((FuncExpr *) result)->funcid == F_LOWER_TEXT ||
+		 ((FuncExpr *) result)->funcid == F_INITCAP))
+		result = coerce_to_target_type(pstate, result, TEXTOID,
+									   oracle_char_type, -1,
+									   COERCION_EXPLICIT,
+									   COERCE_EXPLICIT_CAST,
+									   fn->location);
+
+	return result;
 }
 
 /*

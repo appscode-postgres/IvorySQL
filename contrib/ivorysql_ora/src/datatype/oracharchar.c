@@ -61,6 +61,7 @@ PG_FUNCTION_INFO_V1(oracharcharge);
 PG_FUNCTION_INFO_V1(oracharcharlt);
 PG_FUNCTION_INFO_V1(oracharcharle);
 PG_FUNCTION_INFO_V1(rtrim);
+PG_FUNCTION_INFO_V1(orachar_text);
 PG_FUNCTION_INFO_V1(char_orachar);
 PG_FUNCTION_INFO_V1(orachar_char);
 PG_FUNCTION_INFO_V1(name_orachar);
@@ -442,6 +443,17 @@ rtrim(PG_FUNCTION_ARGS)
 					false, true);
 
 	PG_RETURN_TEXT_P(ret);
+}
+
+/*
+ * Convert orachar to text or varchar2
+ *
+ * In Oracle, the blanks that pad a CHAR value are part of it.
+ */
+Datum
+orachar_text(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_DATUM(PG_GETARG_DATUM(0));
 }
 
 /* Convert "char" to orachar(1) */

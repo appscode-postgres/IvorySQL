@@ -27,7 +27,7 @@ SELECT p.id, pattern,
 FROM patterns p CROSS JOIN ora_like_char t
 GROUP BY p.id, pattern ORDER BY p.id;
 
--- Verify padding exists in storage and ordinary text casts still trim it.
+-- Verify padding exists in storage and text casts keep it.
 SELECT id, length(b) AS byte_chars, length(c) AS char_chars
 FROM ora_like_char WHERE id IN (3, 6, 7) ORDER BY id;
 SELECT length(b::text) AS cast_length, b::text LIKE '%d' AS explicit_cast,
