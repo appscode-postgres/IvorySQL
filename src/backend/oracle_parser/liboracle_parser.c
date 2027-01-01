@@ -360,6 +360,100 @@ token_is_col_id(int token)
 }
 
 /*
+ * Is the word PIVOT or UNPIVOT, which ends at p, the clause and not a name?
+ *
+ * They are not keywords, as a function or a table alias can have the name.  The
+ * clause has a word FOR directly in the parentheses, which can't be there in the
+ * arguments of a function or in a list of column names.
+ */
+static bool
+is_pivot_clause(ora_core_yyscan_t yyscanner, ora_base_yy_extra_type *yyextra,
+				const char *p)
+{
+	const char *end = yyextra->core_yy_extra.scanbuf +
+		yyextra->core_yy_extra.scanbuflen;
+	char		hold = ora_scanner_hold_char(yyscanner);
+	int			depth = 0;
+	int			words = 0;
+
+#define CHAR_AT(q)	((q) >= end ? '\0' : *(q) == '\0' ? hold : *(q))
+#define IS_WORD_CHAR(c) \
+	(isalnum((unsigned char) (c)) || (c) == '_' || (c) == '$' || (c) == '#' || \
+	 IS_HIGHBIT_SET(c))
+
+	while (p < end)
+	{
+		char		c = CHAR_AT(p);
+
+		if (c == '\'' || c == '"')
+		{
+			if (depth == 0)
+				return false;
+			p++;
+			while (p < end && CHAR_AT(p) != c)
+				p++;
+			p++;
+		}
+		else if (c == '-' && CHAR_AT(p + 1) == '-')
+		{
+			while (p < end && CHAR_AT(p) != '\n' && CHAR_AT(p) != '\r')
+				p++;
+		}
+		else if (c == '/' && CHAR_AT(p + 1) == '*')
+		{
+			p += 2;
+			while (p < end && !(CHAR_AT(p) == '*' && CHAR_AT(p + 1) == '/'))
+				p++;
+			p += 2;
+		}
+		else if (c == '(')
+		{
+			depth++;
+			p++;
+		}
+		else if (c == ')')
+		{
+			if (--depth <= 0)
+				return false;
+			p++;
+		}
+		else if (IS_WORD_CHAR(c))
+		{
+			char		word[8];
+			int			len = 0;
+
+			while (p < end && IS_WORD_CHAR(CHAR_AT(p)))
+			{
+				if (len < sizeof(word) - 1)
+					word[len++] = CHAR_AT(p);
+				p++;
+			}
+			word[len] = '\0';
+			if (depth == 1 && pg_strcasecmp(word, "for") == 0)
+				return true;
+			if (depth == 0)
+			{
+				/* PIVOT XML, UNPIVOT INCLUDE NULLS and EXCLUDE NULLS */
+				words++;
+				if (!(words == 1 && (pg_strcasecmp(word, "xml") == 0 ||
+									 pg_strcasecmp(word, "include") == 0 ||
+									 pg_strcasecmp(word, "exclude") == 0)) &&
+					!(words == 2 && pg_strcasecmp(word, "nulls") == 0))
+					return false;
+			}
+		}
+		else if (scanner_isspace(c) || depth > 0)
+			p++;
+		else
+			return false;
+	}
+	return false;
+
+#undef CHAR_AT
+#undef IS_WORD_CHAR
+}
+
+/*
  * Does the source text contain the words CONNECT BY?
  *
  * PRIOR, START and CONNECT_BY_ROOT are ordinary identifiers outside
@@ -1192,6 +1286,24 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 				return cur_token;
 			cur_token_length = 4;
 			break;
+		case IDENT:
+			{
+				const char *p = yyextra->core_yy_extra.scanbuf + *llocp;
+
+				if (*p == 'p' || *p == 'P')
+				{
+					if (strcmp(lvalp->str, "pivot") == 0 &&
+						is_pivot_clause(yyscanner, yyextra, p + 5))
+						return PIVOT_LA;
+				}
+				else if (*p == 'u' || *p == 'U')
+				{
+					if (strcmp(lvalp->str, "unpivot") == 0 &&
+						is_pivot_clause(yyscanner, yyextra, p + 7))
+						return UNPIVOT_LA;
+				}
+				return cur_token;
+			}
 		case KEEP:
 			/* only f(...) KEEP is of interest */
 			if (yyextra->prev_token != ')')
