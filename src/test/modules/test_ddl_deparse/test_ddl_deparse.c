@@ -322,9 +322,6 @@ get_altertable_subcmdinfo(PG_FUNCTION_ARGS)
 			case AT_AddRowids:
 				strtype = "SET WITH ROWID";
 				break;
-			case AT_AddRowidsRecurse:
-				strtype = "SET WITH ROWID (recursive)";
-				break;
 			case AT_DropRowids:
 				strtype = "SET WITHOUT ROWID";
 				break;

@@ -15,6 +15,7 @@
  */
 #include "postgres.h"
 
+#include "access/sysattr.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_type.h"
 #include "funcapi.h"
@@ -23,6 +24,7 @@
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_coerce.h"
 #include "parser/parse_expr.h"
+#include "parser/parse_ora_rowid.h"
 #include "parser/parse_relation.h"
 #include "parser/parse_target.h"
 #include "parser/parse_type.h"
@@ -384,7 +386,20 @@ markTargetListOrigin(ParseState *pstate, TargetEntry *tle,
 			break;
 		case RTE_SUBQUERY:
 			/* Subselect-in-FROM: copy up from the subselect */
-			if (attnum != InvalidAttrNumber)
+			if (attnum == RowIdAttributeNumber)
+			{
+				/* Not in the targetlist.  It comes from its only table. */
+				do
+				{
+					Query	   *subquery = rte->subquery;
+
+					var = QueryRowIdVar(subquery);
+					rte = rt_fetch(var->varno, subquery->rtable);
+				} while (rte->rtekind == RTE_SUBQUERY);
+				tle->resorigtbl = rte->relid;
+				tle->resorigcol = attnum;
+			}
+			else if (attnum != InvalidAttrNumber)
 			{
 				TargetEntry *ste = get_tle_by_resno(rte->subquery->targetList,
 													attnum);

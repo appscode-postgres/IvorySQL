@@ -98,7 +98,7 @@ SELECT attrelid::regclass, atttypid::regtype, attlen, attbyval, attalign, attsto
 INSERT INTO t2 SELECT i FROM generate_series(1, 1000) i;
 CREATE UNIQUE INDEX t2_r ON t2 (rowid);
 SELECT indexrelid::regclass, opcintype::regtype FROM pg_index JOIN pg_opclass o ON o.oid = indclass[0]
-  WHERE indrelid = 't2'::regclass;
+  WHERE indexrelid = 't2_r'::regclass;
 ANALYZE t2;
 EXPLAIN (COSTS OFF) SELECT t.a FROM t2 t WHERE t.rowid = (SELECT x.rowid FROM t2 x WHERE x.a = 500);
 SELECT t.a FROM t2 t WHERE t.rowid = (SELECT x.rowid FROM t2 x WHERE x.a = 500);

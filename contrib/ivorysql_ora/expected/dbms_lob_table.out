@@ -518,7 +518,30 @@ RESET ivorysql.lob_write_buffers;
 DROP PROCEDURE write_many;
 DROP TABLE lob_many;
 -- with the ROWID of the row
-CREATE TABLE lob_rowid (id number, c clob) WITH ROWID;
+CREATE TABLE lob_rowid (id number, c clob);
+INSERT INTO lob_rowid VALUES (1, 'a');
+DECLARE
+  r rowid;
+  v clob;
+BEGIN
+  SELECT rowid INTO r FROM lob_rowid WHERE id = 1;
+  SELECT c INTO v FROM lob_rowid WHERE rowid = r FOR UPDATE;
+  DBMS_LOB.WRITEAPPEND(v, 1, 'b');
+  UPDATE lob_rowid SET id = 2 WHERE rowid = r;
+  RAISE INFO '%', SQL%ROWCOUNT;
+  DBMS_LOB.WRITEAPPEND(v, 1, 'c');
+END;
+/
+INFO:  1
+SELECT id, c FROM lob_rowid;
+ id |  c  
+----+-----
+ 2  | abc
+(1 row)
+
+DROP TABLE lob_rowid;
+-- the same if the ROWID changes with each update
+CREATE TABLE lob_rowid (id number, c clob) WITHOUT ROWID;
 INSERT INTO lob_rowid VALUES (1, 'a');
 DECLARE
   r rowid;

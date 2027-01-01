@@ -66,6 +66,7 @@
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_rowid.h"
 #include "utils/partcache.h"
 #include "utils/rls.h"
 #include "utils/snapmgr.h"
@@ -745,6 +746,16 @@ CheckRelPerms(RTEPermissionInfo *perminfo)
 					/* Whole-row reference, must have priv on all cols */
 					if (pg_attribute_aclcheck_all(relOid, userid, ACL_SELECT,
 												  ACLMASK_ALL) != ACLCHECK_OK)
+						return false;
+				}
+				else if (attno == RowIdAttributeNumber)
+				{
+					/* This has no privileges of its own, any column will do */
+					if (pg_attribute_aclcheck_all(relOid, userid, ACL_SELECT,
+												  ACLMASK_ANY) != ACLCHECK_OK &&
+						(relation_has_physical_rowid(relOid) ||
+						 pg_attribute_aclcheck(relOid, attno, userid,
+											   ACL_SELECT) != ACLCHECK_OK))
 						return false;
 				}
 				else
@@ -2855,6 +2866,7 @@ EvalPlanQualInit(EPQState *epqstate, EState *parentestate,
 	 */
 	epqstate->tuple_table = NIL;
 	epqstate->relsubs_slot = palloc0_array(TupleTableSlot *, rtsize);
+	epqstate->relsubs_origtid = palloc0_array(ItemPointerData, rtsize);
 
 	/* ... and remember data that EvalPlanQualBegin will need */
 	epqstate->plan = subplan;

@@ -516,6 +516,13 @@ remove_useless_groupby_columns(PlannerInfo *root)
 				Oid			indkey_coll = index->indexcollations[i];
 				ListCell   *lc2;
 
+				/* ROWID is never in the sets of columns that we look at */
+				if (indkey_attno < 0)
+				{
+					index_check_ok = false;
+					break;
+				}
+
 				/*
 				 * We must insist that the index columns are all defined NOT
 				 * NULL otherwise duplicate NULLs could exist.  However, we

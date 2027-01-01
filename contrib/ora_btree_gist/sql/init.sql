@@ -1,3 +1,5 @@
+-- The plans depend on the size of the rows, so without the number for ROWID
+ALTER DATABASE :"DBNAME" SET ivorysql.default_with_rowids = off;
 CREATE EXTENSION ora_btree_gist;
 
 -- Check whether any of our opclasses fail amvalidate

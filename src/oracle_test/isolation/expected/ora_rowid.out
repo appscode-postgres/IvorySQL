@@ -1,0 +1,458 @@
+Parsed test spec with 3 sessions
+
+starting permutation: b1 u1 u2 c1 show late
+step b1: BEGIN;
+step u1: UPDATE t SET v = v || ' s1' WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+step u2: UPDATE t SET v = v || ' s2' WHERE rowid = (SELECT r FROM saved WHERE id = 1); <waiting ...>
+step c1: COMMIT;
+step u2: <... completed>
+step show: SELECT * FROM t ORDER BY id;
+id|n|v       
+--+-+--------
+ 1|0|v1 s1 s2
+ 2|0|v2      
+ 3|0|v3      
+ 4|0|v4      
+(4 rows)
+
+step late: SELECT * FROM t WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+id|n|v       
+--+-+--------
+ 1|0|v1 s1 s2
+(1 row)
+
+
+starting permutation: b1 u1 u2 a1 show
+step b1: BEGIN;
+step u1: UPDATE t SET v = v || ' s1' WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+step u2: UPDATE t SET v = v || ' s2' WHERE rowid = (SELECT r FROM saved WHERE id = 1); <waiting ...>
+step a1: ROLLBACK;
+step u2: <... completed>
+step show: SELECT * FROM t ORDER BY id;
+id|n|v    
+--+-+-----
+ 1|0|v1 s2
+ 2|0|v2   
+ 3|0|v3   
+ 4|0|v4   
+(4 rows)
+
+
+starting permutation: b1 u1twice u2 c1 show
+step b1: BEGIN;
+step u1twice: UPDATE t SET v = v || ' s1'; UPDATE t SET v = v || ' again';
+step u2: UPDATE t SET v = v || ' s2' WHERE rowid = (SELECT r FROM saved WHERE id = 1); <waiting ...>
+step c1: COMMIT;
+step u2: <... completed>
+step show: SELECT * FROM t ORDER BY id;
+id|n|v             
+--+-+--------------
+ 1|0|v1 s1 again s2
+ 2|0|v2 s1 again   
+ 3|0|v3 s1 again   
+ 4|0|v4 s1 again   
+(4 rows)
+
+
+starting permutation: b1 u1all u2join c1 show
+step b1: BEGIN;
+step u1all: UPDATE t SET v = v || ' s1';
+step u2join: UPDATE t SET v = v || ' s2' FROM saved s WHERE t.rowid = s.r AND s.id < 3; <waiting ...>
+step c1: COMMIT;
+step u2join: <... completed>
+step show: SELECT * FROM t ORDER BY id;
+id|n|v       
+--+-+--------
+ 1|0|v1 s1 s2
+ 2|0|v2 s1 s2
+ 3|0|v3 s1   
+ 4|0|v4 s1   
+(4 rows)
+
+
+starting permutation: b1 u1all u2in c1 show
+step b1: BEGIN;
+step u1all: UPDATE t SET v = v || ' s1';
+step u2in: UPDATE t SET v = v || ' s2' WHERE rowid IN (SELECT rowid FROM t WHERE id < 3); <waiting ...>
+step c1: COMMIT;
+step u2in: <... completed>
+step show: SELECT * FROM t ORDER BY id;
+id|n|v       
+--+-+--------
+ 1|0|v1 s1 s2
+ 2|0|v2 s1 s2
+ 3|0|v3 s1   
+ 4|0|v4 s1   
+(4 rows)
+
+
+starting permutation: b1 u1all u2self c1 show
+step b1: BEGIN;
+step u1all: UPDATE t SET v = v || ' s1';
+step u2self: UPDATE t SET v = t.v || ' s2' FROM t o WHERE t.rowid = o.rowid AND o.id < 3; <waiting ...>
+step c1: COMMIT;
+step u2self: <... completed>
+step show: SELECT * FROM t ORDER BY id;
+id|n|v       
+--+-+--------
+ 1|0|v1 s1 s2
+ 2|0|v2 s1 s2
+ 3|0|v3 s1   
+ 4|0|v4 s1   
+(4 rows)
+
+
+starting permutation: b1 u1all u2merge c1 show
+step b1: BEGIN;
+step u1all: UPDATE t SET v = v || ' s1';
+step u2merge: MERGE INTO t USING saved s ON (t.rowid = s.r) WHEN MATCHED THEN UPDATE SET v = t.v || ' s2'; <waiting ...>
+step c1: COMMIT;
+step u2merge: <... completed>
+step show: SELECT * FROM t ORDER BY id;
+id|n|v       
+--+-+--------
+ 1|0|v1 s1 s2
+ 2|0|v2 s1 s2
+ 3|0|v3 s1 s2
+ 4|0|v4 s1 s2
+(4 rows)
+
+
+starting permutation: b1 ut1 ut2 c1 showtrg
+step b1: BEGIN;
+step ut1: UPDATE trg SET n = n + 1 WHERE rowid = (SELECT r FROM trg_saved);
+step ut2: UPDATE trg SET n = n + 10 WHERE rowid = (SELECT r FROM trg_saved); <waiting ...>
+step c1: COMMIT;
+step ut2: <... completed>
+step showtrg: SELECT * FROM trg;
+id|  n
+--+---
+ 1|211
+(1 row)
+
+
+starting permutation: b1 uf1 uf2 c1 showfixed
+step b1: BEGIN;
+step uf1: UPDATE fixed SET n = n + 1 WHERE rowid = (SELECT r FROM fixed_saved);
+step uf2: UPDATE fixed SET n = n + 10 WHERE rowid = (SELECT r FROM fixed_saved); <waiting ...>
+step c1: COMMIT;
+step uf2: <... completed>
+step showfixed: SELECT * FROM fixed;
+id| n
+--+--
+ 1|11
+(1 row)
+
+
+starting permutation: b1 u1n u2n c1 show
+step b1: BEGIN;
+step u1n: UPDATE t SET n = 1 WHERE id = 1;
+step u2n: UPDATE t SET v = v || ' s2' WHERE rowid = (SELECT r FROM saved WHERE id = 1) AND n = 0; <waiting ...>
+step c1: COMMIT;
+step u2n: <... completed>
+step show: SELECT * FROM t ORDER BY id;
+id|n|v 
+--+-+--
+ 1|1|v1
+ 2|0|v2
+ 3|0|v3
+ 4|0|v4
+(4 rows)
+
+
+starting permutation: b1 d1 u2 c1 show
+step b1: BEGIN;
+step d1: DELETE FROM t WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+step u2: UPDATE t SET v = v || ' s2' WHERE rowid = (SELECT r FROM saved WHERE id = 1); <waiting ...>
+step c1: COMMIT;
+step u2: <... completed>
+step show: SELECT * FROM t ORDER BY id;
+id|n|v 
+--+-+--
+ 2|0|v2
+ 3|0|v3
+ 4|0|v4
+(3 rows)
+
+
+starting permutation: b1 u1all d2notin c1 show
+step b1: BEGIN;
+step u1all: UPDATE t SET v = v || ' s1';
+step d2notin: DELETE FROM t WHERE rowid NOT IN (SELECT min(r) FROM saved WHERE id < 3 GROUP BY id); <waiting ...>
+step c1: COMMIT;
+step d2notin: <... completed>
+step show: SELECT * FROM t ORDER BY id;
+id|n|v    
+--+-+-----
+ 1|0|v1 s1
+ 2|0|v2 s1
+(2 rows)
+
+
+starting permutation: b1 u1all d2dup c1 show
+step b1: BEGIN;
+step u1all: UPDATE t SET v = v || ' s1';
+step d2dup: DELETE FROM t WHERE rowid NOT IN (SELECT min(rowid) FROM t GROUP BY id);
+step c1: COMMIT;
+step show: SELECT * FROM t ORDER BY id;
+id|n|v    
+--+-+-----
+ 1|0|v1 s1
+ 2|0|v2 s1
+ 3|0|v3 s1
+ 4|0|v4 s1
+(4 rows)
+
+
+starting permutation: b1 u1all d2 c1 show
+step b1: BEGIN;
+step u1all: UPDATE t SET v = v || ' s1';
+step d2: DELETE FROM t WHERE rowid = (SELECT r FROM saved WHERE id = 1); <waiting ...>
+step c1: COMMIT;
+step d2: <... completed>
+step show: SELECT * FROM t ORDER BY id;
+id|n|v    
+--+-+-----
+ 2|0|v2 s1
+ 3|0|v3 s1
+ 4|0|v4 s1
+(3 rows)
+
+
+starting permutation: b1 mv1 up2 c1 showpart
+step b1: BEGIN;
+step mv1: UPDATE part SET k = 11 WHERE rowid = (SELECT r FROM part_saved);
+step up2: UPDATE part SET id = 2 WHERE rowid = (SELECT r FROM part_saved); <waiting ...>
+step c1: COMMIT;
+step up2: <... completed>
+ERROR:  tuple to be locked was already moved to another partition due to concurrent update
+step showpart: SELECT * FROM part;
+id| k
+--+--
+ 1|11
+(1 row)
+
+
+starting permutation: b1 u1 lock2 c1 show
+step b1: BEGIN;
+step u1: UPDATE t SET v = v || ' s1' WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+step lock2: 
+  DECLARE
+    found_r ROWID;
+    matches int;
+  BEGIN
+    SELECT rowid INTO found_r FROM t WHERE id = 1 FOR UPDATE;
+    -- the strings are equal if this is the ROWID of the locked version
+    SELECT count(*) INTO matches FROM t
+      WHERE ROWIDTOCHAR(rowid) = ROWIDTOCHAR(found_r);
+    RAISE NOTICE 'locked version: %', matches;
+    UPDATE t SET v = v || ' locked' WHERE rowid = found_r;
+    RAISE NOTICE 'updated: %', SQL%ROWCOUNT;
+  END;
+ <waiting ...>
+step c1: COMMIT;
+s2: NOTICE:  locked version: 1
+s2: NOTICE:  updated: 1
+step lock2: <... completed>
+step show: SELECT * FROM t ORDER BY id;
+id|n|v           
+--+-+------------
+ 1|0|v1 s1 locked
+ 2|0|v2          
+ 3|0|v3          
+ 4|0|v4          
+(4 rows)
+
+
+starting permutation: b1 i1 s2new c1 s2new
+step b1: BEGIN;
+step i1: INSERT INTO t VALUES (5, 0, 'v5'); INSERT INTO saved SELECT id, rowid FROM t WHERE id = 5;
+step s2new: SELECT * FROM t WHERE rowid IN (SELECT r FROM saved WHERE id = 5);
+id|n|v
+--+-+-
+(0 rows)
+
+step c1: COMMIT;
+step s2new: SELECT * FROM t WHERE rowid IN (SELECT r FROM saved WHERE id = 5);
+id|n|v 
+--+-+--
+ 5|0|v5
+(1 row)
+
+
+starting permutation: b2rr b1 i1 c1 s2new c2
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM saved;
+count
+-----
+    4
+(1 row)
+
+step b1: BEGIN;
+step i1: INSERT INTO t VALUES (5, 0, 'v5'); INSERT INTO saved SELECT id, rowid FROM t WHERE id = 5;
+step c1: COMMIT;
+step s2new: SELECT * FROM t WHERE rowid IN (SELECT r FROM saved WHERE id = 5);
+id|n|v
+--+-+-
+(0 rows)
+
+step c2: COMMIT;
+
+starting permutation: b2rr b1 u1 c1 s2 u2 c2 show
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM saved;
+count
+-----
+    4
+(1 row)
+
+step b1: BEGIN;
+step u1: UPDATE t SET v = v || ' s1' WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+step c1: COMMIT;
+step s2: SELECT * FROM t WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+id|n|v 
+--+-+--
+ 1|0|v1
+(1 row)
+
+step u2: UPDATE t SET v = v || ' s2' WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+ERROR:  could not serialize access due to concurrent update
+step c2: COMMIT;
+step show: SELECT * FROM t ORDER BY id;
+id|n|v    
+--+-+-----
+ 1|0|v1 s1
+ 2|0|v2   
+ 3|0|v3   
+ 4|0|v4   
+(4 rows)
+
+
+starting permutation: b2rr b1 u1 u2 c1 c2 show
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM saved;
+count
+-----
+    4
+(1 row)
+
+step b1: BEGIN;
+step u1: UPDATE t SET v = v || ' s1' WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+step u2: UPDATE t SET v = v || ' s2' WHERE rowid = (SELECT r FROM saved WHERE id = 1); <waiting ...>
+step c1: COMMIT;
+step u2: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c2: COMMIT;
+step show: SELECT * FROM t ORDER BY id;
+id|n|v    
+--+-+-----
+ 1|0|v1 s1
+ 2|0|v2   
+ 3|0|v3   
+ 4|0|v4   
+(4 rows)
+
+
+starting permutation: b2rr b1 d1 c1 s2 d2 c2 show
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM saved;
+count
+-----
+    4
+(1 row)
+
+step b1: BEGIN;
+step d1: DELETE FROM t WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+step c1: COMMIT;
+step s2: SELECT * FROM t WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+id|n|v 
+--+-+--
+ 1|0|v1
+(1 row)
+
+step d2: DELETE FROM t WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+ERROR:  could not serialize access due to concurrent delete
+step c2: COMMIT;
+step show: SELECT * FROM t ORDER BY id;
+id|n|v 
+--+-+--
+ 2|0|v2
+ 3|0|v3
+ 4|0|v4
+(3 rows)
+
+
+starting permutation: b1 u1 c1 b2rr s2 c2
+step b1: BEGIN;
+step u1: UPDATE t SET v = v || ' s1' WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+step c1: COMMIT;
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM saved;
+count
+-----
+    4
+(1 row)
+
+step s2: SELECT * FROM t WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+id|n|v    
+--+-+-----
+ 1|0|v1 s1
+(1 row)
+
+step c2: COMMIT;
+
+starting permutation: b1 u1 save1 c1 b2rr s2 c2
+step b1: BEGIN;
+step u1: UPDATE t SET v = v || ' s1' WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+step save1: UPDATE saved SET r = (SELECT rowid FROM t WHERE t.id = saved.id);
+step c1: COMMIT;
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM saved;
+count
+-----
+    4
+(1 row)
+
+step s2: SELECT * FROM t WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+id|n|v    
+--+-+-----
+ 1|0|v1 s1
+(1 row)
+
+step c2: COMMIT;
+
+starting permutation: b1s b2s r1 r2 w1 w2 c1 c2
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step b2s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step r1: SELECT n FROM t WHERE rowid = (SELECT r FROM saved WHERE id = 2);
+n
+-
+0
+(1 row)
+
+step r2: SELECT n FROM t WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+n
+-
+0
+(1 row)
+
+step w1: UPDATE t SET n = 1 WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+step w2: UPDATE t SET n = 1 WHERE rowid = (SELECT r FROM saved WHERE id = 2);
+step c1: COMMIT;
+step c2: COMMIT;
+ERROR:  could not serialize access due to read/write dependencies among transactions
+
+starting permutation: b1s b2s r1 r2 w1 c1 w2 c2
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step b2s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step r1: SELECT n FROM t WHERE rowid = (SELECT r FROM saved WHERE id = 2);
+n
+-
+0
+(1 row)
+
+step r2: SELECT n FROM t WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+n
+-
+0
+(1 row)
+
+step w1: UPDATE t SET n = 1 WHERE rowid = (SELECT r FROM saved WHERE id = 1);
+step c1: COMMIT;
+step w2: UPDATE t SET n = 1 WHERE rowid = (SELECT r FROM saved WHERE id = 2);
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step c2: COMMIT;

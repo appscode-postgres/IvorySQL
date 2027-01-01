@@ -45,7 +45,8 @@ bool		out_parameter_column_position = false;
 bool		seq_scale_fixed = false;
 bool		internal_warning = false;
 
-bool		default_with_rowids = false;
+bool		default_with_rowids = true;
+bool		create_rowid_index = true;
 int			rowid_seq_cache = 20;
 
 #endif

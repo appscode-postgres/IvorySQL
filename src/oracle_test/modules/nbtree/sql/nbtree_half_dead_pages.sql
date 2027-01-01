@@ -39,6 +39,9 @@ CREATE PROCEDURE wait_prunable() LANGUAGE plpgsql AS $$
 $$;
 /
 
+-- The pages of the index for ROWID would stop VACUUM, too
+set ivorysql.default_with_rowids = off;
+
 -- Make all injection points local to this process, for concurrency.
 SELECT injection_points_set_local();
 

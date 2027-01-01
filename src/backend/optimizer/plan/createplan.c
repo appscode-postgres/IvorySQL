@@ -19,6 +19,7 @@
 #include "access/sysattr.h"
 #include "access/transam.h"
 #include "catalog/pg_class.h"
+#include "catalog/pg_operator.h"
 #include "catalog/pg_type_d.h"
 #include "foreign/fdwapi.h"
 #include "miscadmin.h"
@@ -2708,6 +2709,25 @@ create_lockrows_plan(PlannerInfo *root, LockRowsPath *best_path,
 
 	plan = make_lockrows(subplan, best_path->rowMarks, best_path->epqParam);
 
+	/*
+	 * Find the ROWIDs that SELECT ... FOR UPDATE returns to the client.  In a
+	 * subquery, they have to be the ones that the rest of the query uses.
+	 */
+	if (root->parent_root == NULL)
+	{
+		foreach_node(TargetEntry, tle, subplan->targetlist)
+		{
+			Var		   *var = (Var *) tle->expr;
+
+			if (IsA(var, Var) && var->varattno == RowIdAttributeNumber &&
+				var->varno > 0 && !tle->resjunk)
+			{
+				plan->rowidCols = lappend_int(plan->rowidCols, tle->resno);
+				plan->rowidRels = lappend_int(plan->rowidRels, var->varno);
+			}
+		}
+	}
+
 	copy_generic_path_info(&plan->plan, (Path *) best_path);
 
 	return plan;
@@ -3452,10 +3472,22 @@ create_tidscan_plan(PlannerInfo *root, TidPath *best_path,
 	TidScan    *scan_plan;
 	Index		scan_relid = best_path->path.parent->relid;
 	List	   *tidquals = best_path->tidquals;
+	bool		rowid_quals = false;
 
 	/* it should be a base rel... */
 	Assert(scan_relid > 0);
 	Assert(best_path->path.parent->rtekind == RTE_RELATION);
+
+	foreach_node(RestrictInfo, rinfo, tidquals)
+	{
+		Expr	   *clause = rinfo->clause;
+
+		if ((IsA(clause, OpExpr) &&
+			 ((OpExpr *) clause)->opno == RowIdEqualOperator) ||
+			(IsA(clause, ScalarArrayOpExpr) &&
+			 ((ScalarArrayOpExpr *) clause)->opno == RowIdEqualOperator))
+			rowid_quals = true;
+	}
 
 	/*
 	 * The qpqual list must contain all restrictions not enforced by the
@@ -3473,6 +3505,9 @@ create_tidscan_plan(PlannerInfo *root, TidPath *best_path,
 	 * same EquivalenceClass as some tidqual, and is therefore redundant with
 	 * it, though not equal.
 	 *
+	 * A ROWID is more than a place in the table, so conditions on it have to be
+	 * checked for the row that is found there.
+	 *
 	 * Unlike indexpaths, we don't bother with predicate_implied_by(); the
 	 * number of cases where it could win are pretty small.
 	 */
@@ -3487,6 +3522,11 @@ create_tidscan_plan(PlannerInfo *root, TidPath *best_path,
 
 			if (rinfo->pseudoconstant)
 				continue;		/* we may drop pseudoconstants here */
+			if (rowid_quals)
+			{
+				qpqual = lappend(qpqual, rinfo);
+				continue;
+			}
 			if (list_member_ptr(tidquals, rinfo))
 				continue;		/* simple duplicate */
 			if (is_redundant_derived_clause(rinfo, tidquals))
@@ -3514,7 +3554,7 @@ create_tidscan_plan(PlannerInfo *root, TidPath *best_path,
 	 * convert the tidquals list to an explicit OR clause and see if we can
 	 * match it via equal() to any scan clause.
 	 */
-	if (list_length(tidquals) > 1)
+	if (list_length(tidquals) > 1 && !rowid_quals)
 		scan_clauses = list_difference(scan_clauses,
 									   list_make1(make_orclause(tidquals)));
 

@@ -6348,46 +6348,6 @@ binary_upgrade_set_rowid_seq_oids(Archive *fout, PQExpBuffer upgrade_buffer,
 }
 
 /*
- * CREATE TABLE ... WITH ROWID makes an index, which depends on the table as a
- * whole; this is how later dumps recognize it.  In a binary upgrade it is made
- * by a command of its own, so that dependency has to be added.
- */
-static void
-binary_upgrade_mark_rowid_index(Archive *fout, PQExpBuffer upgrade_buffer,
-								const IndxInfo *indxinfo)
-{
-	PQExpBuffer query = createPQExpBuffer();
-	PGresult   *res;
-
-	appendPQExpBuffer(query,
-					  "SELECT 1 FROM pg_catalog.pg_depend "
-					  "WHERE classid = 'pg_catalog.pg_class'::pg_catalog.regclass "
-					  "AND objid = '%u'::pg_catalog.oid AND objsubid = 0 "
-					  "AND refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass "
-					  "AND refobjid = '%u'::pg_catalog.oid AND refobjsubid = 0 "
-					  "AND deptype = 'a'",
-					  indxinfo->dobj.catId.oid,
-					  indxinfo->indextable->dobj.catId.oid);
-	res = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
-
-	if (PQntuples(res) > 0)
-	{
-		appendPQExpBufferStr(upgrade_buffer,
-							 "\n-- For binary upgrade, mark the index made by WITH ROWID\n");
-		appendPQExpBuffer(upgrade_buffer,
-						  "INSERT INTO pg_catalog.pg_depend "
-						  "(classid, objid, objsubid, refclassid, refobjid, refobjsubid, deptype)\n"
-						  "VALUES ('pg_catalog.pg_class'::pg_catalog.regclass, '%u', 0, "
-						  "'pg_catalog.pg_class'::pg_catalog.regclass, '%u', 0, 'a');\n",
-						  indxinfo->dobj.catId.oid,
-						  indxinfo->indextable->dobj.catId.oid);
-	}
-
-	PQclear(res);
-	destroyPQExpBuffer(query);
-}
-
-/*
  * Emit SQL to pre-set the attribute versions for the next relation to be
  * created.
  *
@@ -8806,6 +8766,7 @@ getIndexes(Archive *fout, TableInfo tblinfo[], int numTables)
 				i_relallfrozen,
 				i_parentidx,
 				i_indexdef,
+				i_rowidindex,
 				i_indnkeyatts,
 				i_indnatts,
 				i_indkey,
@@ -8865,7 +8826,25 @@ getIndexes(Archive *fout, TableInfo tblinfo[], int numTables)
 	else
 		appendPQExpBufferStr(query, "0 AS relallfrozen, ");
 
+	/*
+	 * The index that CREATE TABLE ... WITH ROWID makes belongs to the table
+	 * ('i') and is unique.  In older versions it wasn't unique ('o'), and is
+	 * recognized by its dependency on the table as a whole, or by its name.
+	 */
+#define ROWID_INDEX_DEPENDENCY \
+	"FROM pg_catalog.pg_depend d WHERE d.classid = t.tableoid " \
+	"AND d.refclassid = t.tableoid AND d.refobjid = i.indrelid AND d.refobjsubid = 0 "
 	appendPQExpBufferStr(query,
+						 "CASE WHEN i.indnatts <> 1 OR i.indkey[0] <> " CppAsString2(RowIdAttributeNumber) " THEN '' "
+						 "WHEN EXISTS (SELECT 1 " ROWID_INDEX_DEPENDENCY
+						 "AND d.objid = t.oid AND d.deptype = 'i') THEN 'i' "
+						 "WHEN i.indisunique OR i.indpred IS NOT NULL "
+						 "OR EXISTS (SELECT 1 " ROWID_INDEX_DEPENDENCY
+						 "AND d.deptype = 'i' AND d.objid IN "
+						 "(SELECT x.indexrelid FROM pg_catalog.pg_index x WHERE x.indrelid = i.indrelid)) THEN '' "
+						 "WHEN t.relname LIKE '%\\_' || i.indrelid || '\\_rowid\\_idx' "
+						 "OR EXISTS (SELECT 1 " ROWID_INDEX_DEPENDENCY "AND d.objid = t.oid) THEN 'o' "
+						 "ELSE '' END AS rowidindex, "
 						 "pg_catalog.pg_get_indexdef(i.indexrelid) AS indexdef, "
 						 "i.indkey, i.indisclustered, "
 						 "c.contype, c.conname, "
@@ -8950,43 +8929,6 @@ getIndexes(Archive *fout, TableInfo tblinfo[], int numTables)
 						  "AND i.indisready ",
 						  tbloids->data);
 
-		/*
-		 * CREATE TABLE ... WITH ROWID builds its default ROWID index.
-		 * Only skip indexes with the default definition and properties.
-		 * Older servers did not record the whole-table dependency, so
-		 * also check the generated name for those indexes.  Cast to name
-		 * with the suffix first to clip the table name on a character
-		 * boundary using the server's identifier length limit.
-		 */
-		if (!fout->dopt->binary_upgrade)
-			appendPQExpBufferStr(query,
-							 "AND NOT (t2.relkind = 'r' AND inh.inhparent IS NULL "
-							 "AND i.indnatts = 1 AND i.indkey[0] = " CppAsString2(RowIdAttributeNumber) " "
-							 "AND i.indisunique = (t2.reloftype <> 0) AND NOT i.indisclustered "
-							 "AND NOT i.indisreplident AND i.indpred IS NULL "
-							 "AND i.indoption[0] = 0 AND t.reltablespace = 0 "
-							 "AND t.reloptions IS NULL AND c.oid IS NULL "
-							 "AND EXISTS (SELECT 1 FROM pg_catalog.pg_opclass opc "
-							 "JOIN pg_catalog.pg_am am ON am.oid = opc.opcmethod "
-							 "WHERE opc.oid = i.indclass[0] AND opc.opcdefault "
-							 "AND am.amname = 'btree') "
-							 "AND pg_catalog.obj_description(t.oid, 'pg_class') IS NULL "
-							 "AND COALESCE((SELECT d.objid = t.oid "
-							 "FROM pg_catalog.pg_depend d "
-							 "JOIN pg_catalog.pg_index marked ON marked.indexrelid = d.objid "
-							 "WHERE d.classid = t.tableoid AND marked.indrelid = t2.oid "
-							 "AND d.objsubid = 0 AND d.refclassid = t2.tableoid "
-							 "AND d.refobjid = t2.oid AND d.refobjsubid = 0 "
-							 "AND d.deptype = 'a' AND marked.indisvalid "
-							 "AND marked.indnatts = 1 AND marked.indpred IS NULL "
-							 "AND marked.indkey[0] = " CppAsString2(RowIdAttributeNumber) " "
-							 "LIMIT 1), "
-							 "EXISTS (SELECT 1 FROM "
-							 "(SELECT '_' || t2.oid::text || '_rowid_idx' AS suffix) s "
-							 "WHERE t.relname::text = "
-							 "pg_catalog.substr((s.suffix || t2.relname)::pg_catalog.name::text, "
-							 "pg_catalog.length(s.suffix) + 1) || s.suffix))) ");
-
 		appendPQExpBufferStr(query, "ORDER BY i.indrelid, indexname");
 	}
 	else
@@ -9022,6 +8964,7 @@ getIndexes(Archive *fout, TableInfo tblinfo[], int numTables)
 	i_relallfrozen = PQfnumber(res, "relallfrozen");
 	i_parentidx = PQfnumber(res, "parentidx");
 	i_indexdef = PQfnumber(res, "indexdef");
+	i_rowidindex = PQfnumber(res, "rowidindex");
 	i_indnkeyatts = PQfnumber(res, "indnkeyatts");
 	i_indnatts = PQfnumber(res, "indnatts");
 	i_indkey = PQfnumber(res, "indkey");
@@ -9086,6 +9029,7 @@ getIndexes(Archive *fout, TableInfo tblinfo[], int numTables)
 		{
 			char		contype;
 			char		indexkind;
+			char		rowidindex;
 			char	  **indAttNames = NULL;
 			int			nindAttNames = 0;
 			RelStatsInfo *relstats;
@@ -9101,7 +9045,13 @@ getIndexes(Archive *fout, TableInfo tblinfo[], int numTables)
 			indxinfo[j].dobj.name = pg_strdup(PQgetvalue(res, j, i_indexname));
 			indxinfo[j].dobj.namespace = tbinfo->dobj.namespace;
 			indxinfo[j].indextable = tbinfo;
-			indxinfo[j].indexdef = pg_strdup(PQgetvalue(res, j, i_indexdef));
+			rowidindex = PQgetvalue(res, j, i_rowidindex)[0];
+			indxinfo[j].isrowidindex = rowidindex != '\0';
+			if (rowidindex == 'o')
+				indxinfo[j].indexdef = psprintf("CREATE UNIQUE INDEX%s",
+												PQgetvalue(res, j, i_indexdef) + strlen("CREATE INDEX"));
+			else
+				indxinfo[j].indexdef = pg_strdup(PQgetvalue(res, j, i_indexdef));
 			indxinfo[j].indnkeyattrs = atoi(PQgetvalue(res, j, i_indnkeyatts));
 			indxinfo[j].indnattrs = atoi(PQgetvalue(res, j, i_indnatts));
 			indxinfo[j].tablespace = pg_strdup(PQgetvalue(res, j, i_tablespace));
@@ -9176,6 +9126,22 @@ getIndexes(Archive *fout, TableInfo tblinfo[], int numTables)
 			{
 				/* Plain secondary index */
 				indxinfo[j].indexconstraint = 0;
+			}
+		}
+
+		/*
+		 * The first unique index on ROWID will belong to the table, so it has
+		 * to be created before others of this kind.
+		 */
+		for (int c = 0; c < numinds; c++)
+		{
+			if (!tbinfo->indexes[c].isrowidindex)
+				continue;
+			for (int other = 0; other < numinds; other++)
+			{
+				if (other != c && (int) tbinfo->indexes[other].indkeys[0] == RowIdAttributeNumber)
+					addObjectDependency(&tbinfo->indexes[other].dobj,
+										tbinfo->indexes[c].dobj.dumpId);
 			}
 		}
 	}
@@ -19335,9 +19301,15 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 				appendPQExpBuffer(q, "\nSERVER %s", fmtId(srvname));
 		}
 
-		/* A foreign table can only inherit it, and has no such clause */
-		dump_rowid = tbinfo->relhasrowid &&
-			tbinfo->relkind != RELKIND_FOREIGN_TABLE;
+		dump_rowid = tbinfo->relhasrowid;
+
+		/* A child table would have ROWIDs if its parent has them */
+		for (int i = 0; i < tbinfo->numParents && !tbinfo->ispartition; i++)
+			dump_rowid |= tbinfo->parents[i]->relhasrowid;
+
+		if (tbinfo->relkind != RELKIND_RELATION &&
+			tbinfo->relkind != RELKIND_PARTITIONED_TABLE)
+			dump_rowid = false;
 
 		if (dump_rowid ||
 			nonemptyReloptions(tbinfo->reloptions) ||
@@ -19351,7 +19323,8 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 			if (dump_rowid)
 			{
 				addcomma = true;
-				appendPQExpBufferStr(q, "rowid='true'");
+				appendPQExpBuffer(q, "rowid='%s'",
+								  tbinfo->relhasrowid ? "true" : "false");
 			}
 			if (nonemptyReloptions(tbinfo->reloptions))
 			{
@@ -20222,9 +20195,6 @@ dumpIndex(Archive *fout, const IndxInfo *indxinfo)
 		/* Plain secondary index */
 		appendPQExpBuffer(q, "%s;\n", indxinfo->indexdef);
 
-		if (dopt->binary_upgrade && tbinfo->relhasrowid)
-			binary_upgrade_mark_rowid_index(fout, q, indxinfo);
-
 		/*
 		 * Append ALTER TABLE commands as needed to set properties that we
 		 * only have ALTER TABLE syntax for.  Keep this in sync with the
@@ -20266,9 +20236,10 @@ dumpIndex(Archive *fout, const IndxInfo *indxinfo)
 		 * partitioned index.  (If, in a selective restore with --clean, we
 		 * drop neither of those, then this index will not be dropped either.
 		 * But that's fine, and even if you think it's not, the backend won't
-		 * let us do differently.)
+		 * let us do differently.)  The same goes for the index on ROWID that
+		 * belongs to its table.
 		 */
-		if (indxinfo->parentidx == 0)
+		if (indxinfo->parentidx == 0 && !indxinfo->isrowidindex)
 			appendPQExpBuffer(delq, "DROP INDEX %s;\n", qqindxname);
 
 		if (indxinfo->dobj.dump & DUMP_COMPONENT_DEFINITION)

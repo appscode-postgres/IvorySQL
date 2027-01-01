@@ -38,6 +38,7 @@
 #include "nodes/plannodes.h"
 #include "partitioning/partdefs.h"
 #include "storage/buf.h"
+#include "utils/ora_rowid.h"
 #include "utils/reltrigger.h"
 
 
@@ -1366,6 +1367,13 @@ typedef struct EPQState
 	TupleTableSlot **relsubs_slot;
 
 	/*
+	 * relsubs_origtid[scanrelid - 1] is the place of the row version that the
+	 * query's snapshot sees, if the test tuple is a newer version of that.
+	 * Oracle's ROWID needs it, see ExecGetRowId().
+	 */
+	ItemPointerData *relsubs_origtid;
+
+	/*
 	 * Initialized by EvalPlanQualInit(), may be changed later with
 	 * EvalPlanQualSetPlan():
 	 */
@@ -1923,6 +1931,7 @@ typedef struct TidScanState
 	ScanState	ss;				/* its first field is NodeTag */
 	List	   *tss_tidexprs;
 	bool		tss_isCurrentOf;
+	bool		tss_isRowId;
 	int			tss_NumTids;
 	int			tss_TidPtr;
 	ItemPointerData *tss_TidList;
@@ -2893,6 +2902,7 @@ typedef struct LockRowsState
 {
 	PlanState	ps;				/* its first field is NodeTag */
 	List	   *lr_arowMarks;	/* List of ExecAuxRowMarks */
+	RowIdData  *lr_rowids;		/* values for LockRows.rowidCols */
 	EPQState	lr_epqstate;	/* for evaluating EvalPlanQual rechecks */
 } LockRowsState;
 

@@ -284,12 +284,44 @@ SELECT count(*) FROM comp SUBPARTITION (p1_eu);
 SELECT DISTINCT mode FROM pg_locks WHERE relation = 'comp_p1'::regclass AND pid = pg_backend_pid();
 COMMIT;
 
--- the ROWIDs would get lost
+-- new partitions number the rows that move to them
 CREATE TABLE rid (a NUMBER) PARTITION BY RANGE (a) (
   PARTITION p1 VALUES LESS THAN (10), PARTITION p2 VALUES LESS THAN (20)) WITH ROWID;
-ALTER TABLE rid SPLIT PARTITION p1 AT (5);
-ALTER TABLE rid MERGE PARTITIONS p1, p2;
-DROP TABLE rid;
+CREATE VIEW rid_rows AS SELECT tableoid::regclass AS part, (rowid).rowno, a FROM rid;
+CREATE VIEW rid_indexes AS SELECT indrelid::regclass AS part, indkey, indisunique, indisvalid
+  FROM pg_index WHERE indrelid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = 'rid'::regclass);
+INSERT INTO rid VALUES (1), (2), (6), (7), (11), (12);
+DELETE FROM rid WHERE a = 1;
+CREATE TABLE rid_old AS SELECT a, rowid AS r FROM rid;
+ALTER TABLE rid SPLIT PARTITION p1 AT (5) INTO (PARTITION p1a, PARTITION p1b);
+SELECT * FROM rid_rows ORDER BY a;
+ALTER TABLE rid MERGE PARTITIONS p1b, p2 INTO PARTITION p2;
+INSERT INTO rid VALUES (3), (13);
+SELECT * FROM rid_rows ORDER BY a;
+SELECT * FROM rid_indexes ORDER BY part::text;
+-- a ROWID from before finds no other row
+SELECT o.a, rid.a FROM rid_old o JOIN rid ON ROWIDTOCHAR(rid.rowid) = ROWIDTOCHAR(o.r) ORDER BY 1;
+-- both tables of an exchange get new numbers
+CREATE TABLE rid_stage (a NUMBER) WITH ROWID;
+CREATE TABLE rid_plain (a NUMBER);
+INSERT INTO rid_stage VALUES (4);
+INSERT INTO rid_plain VALUES (0), (1);
+TRUNCATE rid_old;
+INSERT INTO rid_old SELECT a, rowid FROM rid UNION ALL SELECT a, rowid FROM rid_stage;
+ALTER TABLE rid EXCHANGE PARTITION p1a WITH TABLE rid_stage;
+SELECT * FROM rid_rows ORDER BY a;
+SELECT (rowid).rowno, a FROM rid_stage ORDER BY a;
+SELECT o.a, t.a FROM rid_old o JOIN (SELECT rowid AS r, a FROM rid UNION ALL SELECT rowid, a FROM rid_stage) t ON t.r = o.r ORDER BY 1;
+-- also if only one of them had some
+ALTER TABLE rid EXCHANGE PARTITION p1a WITH TABLE rid_plain;
+SELECT * FROM rid_rows ORDER BY a;
+SELECT a FROM rid_plain;
+SELECT p.a FROM rid_plain p WHERE rowid = (SELECT rowid FROM rid_plain);
+INSERT INTO rid VALUES (3);
+SELECT count(*), count(DISTINCT rowid) FROM rid;
+SELECT * FROM rid_indexes ORDER BY part::text;
+DROP VIEW rid_rows, rid_indexes;
+DROP TABLE rid, rid_old, rid_stage, rid_plain;
 
 -- exchange
 CREATE TABLE ref (id NUMBER PRIMARY KEY);

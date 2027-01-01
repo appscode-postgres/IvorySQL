@@ -5249,6 +5249,426 @@ WHERE ...
    </para>
   </sect1>
 
+  <sect1 id="datatype-rowid">
+   <title><type>ROWID</type> and <type>UROWID</type></title>
+
+   <indexterm zone="datatype-rowid">
+    <primary>ROWID</primary>
+   </indexterm>
+
+   <indexterm zone="datatype-rowid">
+    <primary>UROWID</primary>
+   </indexterm>
+
+   <para>
+    In Oracle mode, every table has the pseudocolumn
+    <structfield>ROWID</structfield>, which identifies a row.  It has the type
+    <type>rowid</type>, a value of 16 bytes that is shown as 18 characters.
+    <type>urowid</type> is the same type with another name.  Both can be used for
+    columns, and for variables and parameters in PL/iSQL.  A string is converted
+    to <type>rowid</type> where one is needed, and the other way round.
+    <function>ROWIDTOCHAR</function> and <function>CHARTOROWID</function> do that
+    explicitly.  The characters are the same as in
+    <productname>Oracle</productname>, and each text can be split into the numbers
+    for object, file, block and row that drivers work with.  But the meaning of
+    the numbers is different, so programs should not interpret them.
+<programlisting>
+SELECT rowid, t.* FROM t WHERE id = 1;
+UPDATE t SET name = 'new' WHERE rowid = 'AAAiAwAAAAAAAAAAAD';
+INSERT INTO t (id) VALUES (2) RETURNING rowid INTO r;
+</programlisting>
+    The pseudocolumn is only there if a statement names it.  It is not in
+    <literal>SELECT *</literal>, <literal>%ROWTYPE</literal>, or the columns of
+    <command>INSERT</command> and <command>COPY</command>.
+   </para>
+
+   <sect2 id="datatype-rowid-stored">
+    <title>Tables With Numbered Rows</title>
+
+    <para>
+     A table that is created in Oracle mode numbers its rows, and the ROWID
+     consists of the table and that number.  As in
+     <productname>Oracle</productname>, a row keeps its ROWID when it is updated,
+     and also when the table is rewritten, for example by <command>VACUUM
+     FULL</command>.  It gets another one if an update moves it to another
+     partition.  <command>TRUNCATE</command> does not start again with the first
+     number, so the ROWID of a deleted row never finds another one.
+    </para>
+
+    <para>
+     The number takes 8 bytes in each row, and the table has a unique index on
+     <structfield>ROWID</structfield>, which conditions like <literal>rowid =
+     <replaceable>value</replaceable></literal> and <literal>rowid BETWEEN
+     <replaceable>low</replaceable> AND <replaceable>high</replaceable></literal>
+     use.  The index and the sequence for the numbers belong to the table.  They
+     can't be dropped on their own, and are not in views such as
+     <structname>USER_INDEXES</structname> and the lists of
+     <application>psql</application>, except for <literal>\diS</literal> and
+     <literal>\dsS</literal>.
+     <function>rowno(<replaceable>rowid</replaceable>)</function> returns the
+     number.
+    </para>
+
+    <para>
+     Which tables get the number:
+    </para>
+
+    <itemizedlist>
+     <listitem>
+      <para>
+       <command>CREATE TABLE</command> in Oracle mode makes tables with the
+       number, and so do <command>CREATE TABLE AS</command> and <command>SELECT
+       INTO</command>.  <literal>WITHOUT ROWID</literal> after the list of
+       columns makes one without it, and <literal>WITH ROWID</literal> requests
+       it where it is not the default.  The parameter <xref
+       linkend="guc-ivorysql-default-with-rowids"/> changes the default.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       Temporary tables, tables of extensions, and tables that are created in
+       PostgreSQL mode only get it with <literal>WITH ROWID</literal>.
+       Materialized views never have it.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       A new partition does as the partitioned table, a child table as its
+       parents, and a table that is created with <literal>LIKE</literal> as the
+       other table, unless the command says something else.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       A table that is attached as a partition keeps what it has.  Partitions
+       with and without the number can be mixed.  The index is on each partition,
+       and its numbers are unique in the partition, which is sufficient, since a
+       ROWID contains the partition.  <literal>EXCHANGE PARTITION</literal>,
+       <literal>SPLIT PARTITION</literal> and <literal>MERGE PARTITIONS</literal>
+       number the rows anew.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       <literal>ALTER TABLE ... SET WITH ROWID</literal> adds the number and the
+       index to an existing table, and <literal>SET WITHOUT ROWID</literal>
+       removes them.  Both rewrite the table, and lock it meanwhile.  They
+       include all partitions and child tables, unless <literal>ONLY</literal>
+       is used.  Tables that are as requested aren't changed, so the command can
+       be repeated, for example after a partition was attached.
+      </para>
+     </listitem>
+    </itemizedlist>
+   </sect2>
+
+   <sect2 id="datatype-rowid-load">
+    <title>The Cost of the Index, and Loading Many Rows</title>
+
+    <para>
+     The number and the index cost about as much as a column with a unique index
+     that is filled from a sequence.  In a test with rows of about 100 bytes,
+     inserting a row with <command>COPY</command> took 0.7 microseconds longer.
+     The number and the index entry need about 40 bytes of disk space per row.
+     A transaction that inserts a single row writes about 35 percent more
+     <acronym>WAL</acronym>, 330 instead of 244 bytes.  The time of such a
+     transaction is mostly that of the disk, so it hardly differs.
+    </para>
+
+    <itemizedlist>
+     <listitem>
+      <para>
+       <literal>CREATE TABLE ... WITHOUT ROWID</literal> makes one table without
+       the number and the index, and <literal>SET ivorysql.default_with_rowids =
+       off</literal> does so for all tables that the session creates.  For an
+       existing table, use <literal>ALTER TABLE ... SET WITHOUT
+       ROWID</literal>, which rewrites it.  The next section describes the ROWIDs
+       of such tables.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       <literal>SET ivorysql.create_rowid_index = off</literal> makes tables that
+       have the number, but not the index, until it is built as described below.
+       Statements that look for a ROWID read the whole table until then.
+      </para>
+     </listitem>
+    </itemizedlist>
+
+    <para>
+     As for other indexes, it is faster to build the index on
+     <structfield>ROWID</structfield> after the data was loaded.  Dumps do that,
+     and so do <command>CREATE TABLE AS</command>, and <command>COPY</command>
+     into an empty table that was created or truncated in the same transaction,
+     unless the table has a <literal>BEFORE</literal> trigger or a default with a
+     volatile function.  In other cases, for example for <command>INSERT ...
+     SELECT</command>, or if several sessions load the same table, switch off
+     <xref linkend="guc-ivorysql-create-rowid-index"/> while the tables are
+     created:
+<programlisting>
+SET ivorysql.create_rowid_index = off;
+CREATE TABLE t (id number, name varchar2(100));
+RESET ivorysql.create_rowid_index;
+COPY t FROM '/data/t.txt';
+ALTER TABLE t SET WITH ROWID;
+</programlisting>
+     As the rows have their numbers already, the last command only builds the
+     index, but nobody can use the table meanwhile.  <literal>CREATE UNIQUE INDEX
+     CONCURRENTLY ON t (rowid)</literal> does the same without blocking queries and
+     changes of the table.  The first unique index on just
+     <structfield>ROWID</structfield> becomes the one that belongs to the table.
+     This block builds the missing indexes of all tables in the current schema:
+<programlisting>
+BEGIN
+  FOR t IN (SELECT c.oid::regclass::text AS name FROM pg_class c
+            WHERE relnamespace = current_schema()::regnamespace
+              AND relkind = 'r' AND relhasrowid
+              AND NOT EXISTS (SELECT 1 FROM pg_index
+                              WHERE indrelid = c.oid AND indkey::text = '-7')) LOOP
+    EXECUTE IMMEDIATE 'ALTER TABLE ' || t.name || ' SET WITH ROWID';
+  END LOOP;
+END;
+/
+</programlisting>
+     Large tables whose ROWIDs nobody keeps for long can also do without the
+     number and the index, with <literal>WITHOUT ROWID</literal>.
+    </para>
+   </sect2>
+
+   <sect2 id="datatype-rowid-update">
+    <title>Tables Without Numbered Rows</title>
+
+    <para>
+     All other tables have a ROWID, too.  <literal>WITHOUT ROWID</literal> only
+     means that it is not stored.  This one consists of the file of the table, the
+     place of the row in it, and the transaction that wrote it
+     there.  <command>UPDATE</command> writes a new version of the row at another
+     place, so <emphasis>it changes the ROWID</emphasis>.  Conditions like
+     <literal>rowid = <replaceable>value</replaceable></literal> and
+     <literal>rowid IN (...)</literal> go to the row directly, without an index
+     and without reading the table.
+    </para>
+
+    <para>
+     Programs that read the ROWID of a row, and then use it more than once, still
+     work in most cases.  A comparison of the pseudocolumn with an old ROWID
+     follows the updates of the row to its current version.  If that version
+     can't be determined, the statement fails.  It does not use another
+     row, and does not report zero rows instead:
+<screen>
+ERROR:  ORA-01410: invalid ROWID
+DETAIL:  The row version that ROWID AAAhq4IAAAB9AAAAIK identifies is not in table "t" any more, so the row was either updated or deleted.
+</screen>
+     If the row was deleted, and the deleted version is still in the table, the
+     condition is false, as for any row that does not exist.
+    </para>
+
+    <para>
+     There is one exception in tables of more than 16 GB.  The ROWIDs of the rows
+     behind the first 16 GB have only the last 21 bits of the transaction number,
+     since the drivers of <productname>Oracle</productname> don't leave room for
+     more.  If such a row is gone, its place was given to another row, and
+     the numbers of the two transactions differ by a multiple of 2097152, the
+     old ROWID finds the other row.  Use tables with numbered rows if programs
+     keep ROWIDs of large tables for a long time.
+    </para>
+
+    <para>
+     The old version of an updated row can be followed until it is removed from
+     the table.  That can happen as soon as the update is committed and no older
+     transaction needs the version any more:
+    </para>
+
+    <itemizedlist>
+     <listitem>
+      <para>
+       <command>VACUUM</command> and autovacuum remove all old versions.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       A query that reads a page of the table with a sequential scan, an index
+       or a bitmap scan removes the old versions in that page if the
+       page is nearly full: if less than 10 percent of it is free, or less than
+       <literal>fillfactor</literal> leaves free, or if an update did not find
+       enough space in it.  Most pages of a table that was loaded and not updated
+       much are full.  Access by ROWID alone does not remove anything.
+      </para>
+     </listitem>
+    </itemizedlist>
+
+    <para>
+     So expect this error in a program that reads ROWIDs, updates a row, commits,
+     and then uses the same ROWID for that row again, when other queries read the
+     table in between.  It does not occur within one transaction, and
+     not for rows that nobody updated since the ROWID was read.  The remedy is
+     <literal>ALTER TABLE ... SET WITH ROWID</literal>, or to use the new ROWID,
+     from <literal>UPDATE ... RETURNING ROWID</literal> or from a new query.
+    </para>
+
+    <para>
+     Whatever writes the table to a new file changes all ROWIDs of such a table:
+     <command>TRUNCATE</command>, <command>VACUUM FULL</command>,
+     <command>CLUSTER</command>, <command>REPACK</command>, <literal>ALTER TABLE
+     ... SET TABLESPACE</literal>, forms of <command>ALTER TABLE</command> that
+     rewrite the table, and a dump and restore.  An update that moves a row to
+     another partition does so for that row.  Old ROWIDs raise the error then.
+     <application>pg_upgrade</application> keeps the ROWIDs.
+    </para>
+   </sect2>
+
+   <sect2 id="datatype-rowid-comparison">
+    <title>Comparisons</title>
+
+    <para>
+     Old ROWIDs are followed if one side of <literal>=</literal>,
+     <literal>&lt;&gt;</literal>, <literal>IN</literal> or <literal>NOT
+     IN</literal> is the pseudocolumn <structfield>ROWID</structfield> of a
+     table, also if that comes from a view, a subquery or a join, and the other
+     side is not.  The other side can be a constant, a parameter, a column, or a
+     subquery.  A value in it that is from another table, or that can't be
+     followed, is an error, even if another row matches.
+    </para>
+
+    <para>
+     Other comparisons use the values as they are, and don't detect old ROWIDs:
+     <literal>&lt;</literal>, <literal>&gt;</literal> and
+     <literal>BETWEEN</literal>, comparisons of two columns or variables of type
+     <type>rowid</type>, <literal>CASE</literal> and <literal>DECODE</literal>,
+     comparisons of strings such as <literal>ROWIDTOCHAR(rowid) = '...'</literal>,
+     <literal>'...' IN (SELECT rowid FROM t)</literal>, and comparisons
+     with the result of a <literal>UNION</literal> or another set operation.
+    </para>
+
+    <para>
+     In a table with numbered rows, the order of the ROWIDs is that of the
+     numbers, which is about the order in which the rows were inserted.  In other
+     tables it is the order of the places in the table.
+     <function>MIN</function>, <function>MAX</function> and ranges of ROWIDs work
+     with both.  A job that processes a table without the number in ranges must not
+     update the rows that it still has to read, since they move.
+    </para>
+   </sect2>
+
+   <sect2 id="datatype-rowid-concurrency">
+    <title>Concurrent Transactions</title>
+
+    <para>
+     In a table without numbered rows, a row has the ROWID of the version that the
+     snapshot of the statement sees.  If an <command>UPDATE</command>,
+     <command>DELETE</command> or <command>MERGE</command> in a <literal>READ
+     COMMITTED</literal> transaction has to wait for a concurrent update of the
+     row, it goes on with the new version, if that still meets the other
+     conditions of the statement.  <literal>SELECT rowid ... FOR UPDATE</literal>
+     returns the ROWID of the version that it locked.
+    </para>
+
+    <para>
+     In a <literal>REPEATABLE READ</literal> or <literal>SERIALIZABLE</literal>
+     transaction, a <command>SELECT</command> with an old ROWID returns the
+     version that the snapshot sees.  Changing a row that was changed since, or
+     using the ROWID of a newer version, raises a serialization error.
+    </para>
+   </sect2>
+
+   <sect2 id="datatype-rowid-tables">
+    <title>Which Relations Have a <structfield>ROWID</structfield></title>
+
+    <itemizedlist>
+     <listitem>
+      <para>
+       Ordinary tables, temporary tables, partitioned tables and materialized
+       views have it.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       A view, or a subquery in <literal>FROM</literal>, has the ROWIDs of its
+       table if it has exactly one, and no <literal>DISTINCT</literal>,
+       <literal>GROUP BY</literal>, aggregate function or set operation.  Instead
+       of the table, it can have another view like that.
+       <productname>Oracle</productname> also allows joins in which only one table
+       keeps its key.  Add the ROWID to the select list of such a view with an
+       alias, as in <literal>SELECT t.rowid AS rid, ...</literal>.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       Foreign tables, and tables of an access method other than
+       <literal>heap</literal>, don't have one.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       A table that has its own column named <structfield>rowid</structfield>
+       keeps working, and the name means that column.  Such a table can't be
+       created in Oracle mode.
+      </para>
+     </listitem>
+     <listitem>
+      <para>
+       In PostgreSQL mode, the pseudocolumn has to be written with the name of
+       the table, as in <literal>t.rowid</literal>.  That makes it possible to
+       restore a dump of a view that uses it.  <literal>rowid</literal>
+       alone is only known there for tables with numbered rows.
+      </para>
+     </listitem>
+    </itemizedlist>
+
+    <para>
+     The pseudocolumn can't be assigned, and can't be used in check
+     constraints and generated columns.  Reading it needs the
+     <literal>SELECT</literal> privilege for the table or for any of its columns.
+    </para>
+   </sect2>
+
+   <sect2 id="datatype-rowid-replication">
+    <title>Dumps and Replication</title>
+
+    <para>
+     <application>pg_dump</application> keeps which tables have numbered rows, and
+     the numbers.  In the new database, a table has another OID, and so the
+     ROWIDs are different.  ROWIDs that are stored in columns of type
+     <type>rowid</type> don't fit any more then.
+     <application>pg_upgrade</application> keeps the ROWIDs of all tables.
+    </para>
+
+    <para>
+     Logical replication does not transfer the numbers.  The subscriber numbers
+     the rows on its own.  The index on <structfield>ROWID</structfield> is no
+     replica identity, so tables need a primary key as always.
+    </para>
+   </sect2>
+
+   <sect2 id="datatype-rowid-upgrade">
+    <title>Upgrading From Earlier Versions</title>
+
+    <para>
+     Only tables <literal>WITH ROWID</literal> had the pseudocolumn in earlier
+     versions, and <type>rowid</type> was a composite type with the fields
+     <structfield>rowoid</structfield> and <structfield>rowno</structfield>.
+     <literal>(rowid).rowno</literal> still works in queries.  For a
+     variable <varname>r</varname> in PL/iSQL, use <literal>rowno(r)</literal>
+     instead of <literal>r.rowno</literal>.  The old text format, such as
+     <literal>(16384,1)</literal>, is accepted as input.
+    </para>
+
+    <para>
+     Existing tables stay as they are, without the number.  Use <literal>ALTER
+     TABLE ... SET WITH ROWID</literal> for those whose ROWIDs have to survive
+     updates.  Earlier versions made no index on <structfield>ROWID</structfield>
+     for partitions.  The command also adds the missing ones.
+    </para>
+
+    <para>
+     The storage format is different, so <application>pg_upgrade</application>
+     refuses clusters of earlier versions that have tables <literal>WITH
+     ROWID</literal>, or columns of type <type>rowid</type> or
+     <type>urowid</type>, and lists them.  Move these tables with
+     <application>pg_dump</application>.
+    </para>
+   </sect2>
+  </sect1>
+
   <sect1 id="datatype-pseudo">
    <title>Pseudo-Types</title>
 

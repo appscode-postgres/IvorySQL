@@ -863,6 +863,8 @@ RestoreArchive(Archive *AHX)
 				 "RESET ivorysql.enable_emptystring_to_NULL;\n"
 				 "RESET ivorysql.schema_object_owner;\n"
 				 "RESET ivorysql.allow_functional_grouping;\n"
+				 "RESET ivorysql.default_with_rowids;\n"
+				 "RESET ivorysql.create_rowid_index;\n"
 				 "RESET ivorysql.compatible_mode;\n"
 				 "\\parser\n\n");
 
@@ -3549,6 +3551,13 @@ _doSetFixedOutputState(ArchiveHandle *AH)
 	 * --no-owner there is none, and the result must not depend on settings.
 	 */
 	ahprintf(AH, "SET ivorysql.schema_object_owner = creator;\n");
+
+	/*
+	 * CREATE TABLE says which tables have ROWIDs, and there are commands that
+	 * create the indexes after the data.
+	 */
+	ahprintf(AH, "SET ivorysql.default_with_rowids = off;\n");
+	ahprintf(AH, "SET ivorysql.create_rowid_index = off;\n");
 
 	if (AH->public.oraclemode == NULL)
 		ahprintf(AH, "SET ivorysql.enable_emptystring_to_NULL = off;\n");

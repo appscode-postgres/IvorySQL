@@ -594,4 +594,12 @@
 { castsource => 'tstzrange', casttarget => 'tstzmultirange',
   castfunc => 'tstzmultirange(tstzrange)', castcontext => 'e',
   castmethod => 'f' },
+
+/*BEGIN Oracle Compatibility Metadatas*/
+# ROWID and UROWID have the same representation
+{ castsource => 'rowid', casttarget => 'urowid', castfunc => '0',
+  castcontext => 'i', castmethod => 'b' },
+{ castsource => 'urowid', casttarget => 'rowid', castfunc => '0',
+  castcontext => 'i', castmethod => 'b' },
+/*END Oracle Compatibility Metadatas*/
 ]

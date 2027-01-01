@@ -4872,6 +4872,7 @@ ExecModifyTable(PlanState *pstate)
 				tupleid = (ItemPointer) DatumGetPointer(datum);
 				tuple_ctid = *tupleid;	/* be sure we don't free ctid!! */
 				tupleid = &tuple_ctid;
+				node->mt_epqstate.relsubs_origtid[resultRelInfo->ri_RangeTableIndex - 1] = tuple_ctid;
 			}
 
 			/*

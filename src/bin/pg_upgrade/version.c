@@ -30,6 +30,12 @@ jsonb_9_4_check_applicable(ClusterInfo *cluster)
 	return false;
 }
 
+bool
+rowid_check_applicable(ClusterInfo *cluster)
+{
+	return cluster->controldata.cat_ver < ROWID_FORMAT_CHANGE_CAT_VER;
+}
+
 /*
  * Older servers can't support newer protocol versions, so their connection
  * strings will need to lock max_protocol_version to 3.0.

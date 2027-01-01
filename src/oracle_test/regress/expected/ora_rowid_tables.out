@@ -1,0 +1,778 @@
+--
+-- The pseudocolumn ROWID of tables that were not created WITH ROWID
+--
+-- The values contain file and transaction numbers, so they aren't shown here.
+-- The tests with concurrent sessions are in src/oracle_test/isolation.
+\set VERBOSITY terse
+CREATE SCHEMA rowid_tables;
+SET search_path = rowid_tables;
+CREATE FUNCTION plan(query text) RETURNS SETOF text LANGUAGE plpgsql AS $$
+DECLARE
+  line text;
+BEGIN
+  FOR line IN EXECUTE 'EXPLAIN (COSTS OFF) ' || query LOOP
+    RETURN NEXT regexp_replace(line, '[A-Za-z0-9+/]{18}', '...', 'g');
+  END LOOP;
+END;
+$$;
+/
+CREATE FUNCTION try(query text) RETURNS SETOF text LANGUAGE plpgsql AS $$
+DECLARE
+  message text;
+  detail text;
+  hint text;
+BEGIN
+  EXECUTE query;
+  RETURN NEXT 'success';
+EXCEPTION WHEN OTHERS THEN
+  GET STACKED DIAGNOSTICS message = MESSAGE_TEXT,
+    detail = PG_EXCEPTION_DETAIL, hint = PG_EXCEPTION_HINT;
+  RETURN NEXT message;
+  RETURN NEXT regexp_replace(detail, '[A-Za-z0-9+/]{18}', '...', 'g');
+  RETURN NEXT hint;
+END;
+$$;
+/
+CREATE TABLE t (id INT, v VARCHAR2(20));
+INSERT INTO t SELECT i, 'v' || i FROM generate_series(1, 5) i;
+SELECT id, LENGTH(rowid), rowid = t.rowid AS same FROM t ORDER BY rowid;
+ id | length | same 
+----+--------+------
+  1 |     18 | t
+  2 |     18 | t
+  3 |     18 | t
+  4 |     18 | t
+  5 |     18 | t
+(5 rows)
+
+SELECT COUNT(DISTINCT rowid) FROM t;
+ count 
+-------
+     5
+(1 row)
+
+SELECT * FROM t WHERE id = 1;	-- * does not include it
+ id | v  
+----+----
+  1 | v1
+(1 row)
+
+-- A row is found without reading the whole table
+SELECT rowid AS r1 FROM t WHERE id = 1 \gset
+SELECT rowid AS r2 FROM t WHERE id = 2 \gset
+SELECT plan('SELECT * FROM t WHERE rowid = ''' || :'r1' || '''');
+                 plan                 
+--------------------------------------
+ Tid Scan on t
+   TID Cond: (t.rowid = '...'::rowid)
+   Filter: (t.rowid = '...'::rowid)
+(3 rows)
+
+SELECT plan('SELECT * FROM t WHERE rowid IN (''' || :'r1' || ''', ''' || :'r2' || ''')');
+                        plan                        
+----------------------------------------------------
+ Tid Scan on t
+   TID Cond: (t.rowid = ANY ('{...,...}'::rowid[]))
+   Filter: (t.rowid = ANY ('{...,...}'::rowid[]))
+(3 rows)
+
+SELECT * FROM t WHERE rowid = :'r1';
+ id | v  
+----+----
+  1 | v1
+(1 row)
+
+SELECT * FROM t WHERE rowid IN (:'r1', :'r2') ORDER BY id;
+ id | v  
+----+----
+  1 | v1
+  2 | v2
+(2 rows)
+
+SELECT * FROM t WHERE rowid = :'r1' OR rowid = :'r2' ORDER BY id;
+ id | v  
+----+----
+  1 | v1
+  2 | v2
+(2 rows)
+
+-- as a bind value with the type of a string
+SELECT * FROM t WHERE rowid = $1 \bind :r1 \g
+ id | v  
+----+----
+  1 | v1
+(1 row)
+
+-- The ROWID from before an update still works
+UPDATE t SET v = 'new' WHERE rowid = :'r1';
+UPDATE t SET v = v || '!' WHERE rowid = :'r1';
+SELECT * FROM t WHERE rowid = :'r1';
+ id |  v   
+----+------
+  1 | new!
+(1 row)
+
+SELECT rowid = :'r1' AS same, ROWIDTOCHAR(rowid) = :'r1' AS same_string FROM t WHERE id = 1;
+ same | same_string 
+------+-------------
+ t    | f
+(1 row)
+
+SELECT id FROM t WHERE rowid <> :'r1' ORDER BY id;
+ id 
+----
+  2
+  3
+  4
+  5
+(4 rows)
+
+SELECT id FROM t WHERE rowid NOT IN (:'r1', :'r2') ORDER BY id;
+ id 
+----
+  3
+  4
+  5
+(3 rows)
+
+UPDATE t SET v = 'x' WHERE id = 3 RETURNING id, LENGTH(rowid);
+ id | length 
+----+--------
+  3 |     18
+(1 row)
+
+-- a deleted row is not there, and does not make other conditions null
+DELETE FROM t WHERE rowid = :'r2';
+SELECT * FROM t WHERE rowid = :'r2';
+ id | v 
+----+---
+(0 rows)
+
+SELECT id FROM t WHERE rowid <> :'r2' ORDER BY id;
+ id 
+----
+  1
+  3
+  4
+  5
+(4 rows)
+
+-- When the old version is gone, nobody knows which row it was.  From here on,
+-- these are temporary tables: other sessions can't delay their cleanup.
+CREATE TEMP TABLE gone (id INT, v VARCHAR2(20));
+INSERT INTO gone SELECT i, 'v' || i FROM generate_series(1, 5) i;
+SELECT rowid AS r1 FROM gone WHERE id = 1 \gset
+SELECT rowid AS r2 FROM gone WHERE id = 2 \gset
+UPDATE gone SET v = 'new' WHERE rowid = :'r1';
+DELETE FROM gone WHERE rowid = :'r2';
+VACUUM gone;
+SELECT try('UPDATE gone SET v = ''lost'' WHERE rowid = ''' || :'r1' || '''');
+                                                                                        try                                                                                         
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ ORA-01410: invalid ROWID
+ The row version that ROWID ... identifies is not in table "gone" any more, so the row was either updated or deleted.
+ UPDATE changes the ROWID of a row. Query the ROWID again, use RETURNING ROWID in the UPDATE, or have the table store ROWIDs that don't change with ALTER TABLE ... SET WITH ROWID.
+(3 rows)
+
+SELECT id FROM gone WHERE rowid <> :'r1';
+ERROR:  ORA-01410: invalid ROWID
+-- also when another row has the place now
+INSERT INTO gone SELECT i, 'v' || i FROM generate_series(11, 15) i;
+SELECT * FROM gone WHERE rowid = :'r1';
+ERROR:  ORA-01410: invalid ROWID
+SELECT * FROM gone WHERE rowid = :'r2';
+ERROR:  ORA-01410: invalid ROWID
+SELECT * FROM gone WHERE rowid IN (SELECT chartorowid(:'r2') FROM dual);
+ERROR:  ORA-01410: invalid ROWID
+SELECT * FROM gone ORDER BY id;
+ id |  v  
+----+-----
+  1 | new
+  3 | v3
+  4 | v4
+  5 | v5
+ 11 | v11
+ 12 | v12
+ 13 | v13
+ 14 | v14
+ 15 | v15
+(9 rows)
+
+DROP TABLE gone;
+-- A query that cleans up a full page has the same effect, after any commit.  In
+-- this table every second update needs the cleanup.
+CREATE TEMP TABLE wide (id INT, v CHAR(2000));
+INSERT INTO wide SELECT i, i FROM generate_series(1, 3) i;
+SELECT rowid AS r1 FROM wide WHERE id = 1 \gset
+UPDATE wide SET v = 'a' WHERE rowid = :'r1';
+SELECT COUNT(*) FROM wide;	-- this does the cleanup
+ count 
+-------
+     3
+(1 row)
+
+UPDATE wide SET v = 'b' WHERE rowid = :'r1';
+ERROR:  ORA-01410: invalid ROWID
+-- The new ROWID is fine, and so is the one from RETURNING
+UPDATE wide SET v = 'c' WHERE id = 1 RETURNING rowid AS r1 \gset
+UPDATE wide SET v = 'd' WHERE rowid = :'r1';
+-- If one transaction inserted the row and updated it, the cleanup leaves enough
+-- information to find the row
+TRUNCATE wide;
+BEGIN;
+INSERT INTO wide SELECT i, i FROM generate_series(1, 2) i;
+INSERT INTO wide VALUES (3, 'x') RETURNING rowid AS r3 \gset
+UPDATE wide SET v = 'y' WHERE rowid = :'r3';
+COMMIT;
+SELECT COUNT(*) FROM wide;
+ count 
+-------
+     3
+(1 row)
+
+SELECT id, TRIM(v) FROM wide WHERE rowid = :'r3';
+ id | trim 
+----+------
+  3 | y
+(1 row)
+
+DROP TABLE wide;
+-- Whatever moves the rows makes the ROWIDs invalid
+SELECT rowid AS r1 FROM t WHERE id = 1 \gset
+VACUUM FULL t;
+SELECT * FROM t WHERE rowid = :'r1';
+ERROR:  ORA-01410: invalid ROWID
+SELECT rowid AS r1 FROM t WHERE id = 1 \gset
+TRUNCATE t;
+INSERT INTO t VALUES (1, 'other');
+SELECT * FROM t WHERE rowid = :'r1';
+ERROR:  ORA-01410: invalid ROWID
+-- also in the transaction that created the table
+BEGIN;
+CREATE TABLE fresh (id INT);
+INSERT INTO fresh VALUES (1) RETURNING rowid AS r1 \gset
+TRUNCATE fresh;
+INSERT INTO fresh VALUES (2);
+SELECT * FROM fresh WHERE rowid = :'r1';
+ERROR:  ORA-01410: invalid ROWID
+ROLLBACK;
+-- a ROWID of another table
+CREATE TABLE other (id INT);
+INSERT INTO other VALUES (1) RETURNING rowid AS r1 \gset
+SELECT try('SELECT * FROM t WHERE rowid = ''' || :'r1' || '''');
+                                                             try                                                             
+-----------------------------------------------------------------------------------------------------------------------------
+ ORA-01410: invalid ROWID
+ ROWID ... is not from table "t", or the table was rewritten since.
+ TRUNCATE, VACUUM FULL, CLUSTER, ALTER TABLE, and restoring a dump can change the ROWIDs of all rows. Query the ROWID again.
+(3 rows)
+
+SELECT * FROM t WHERE rowid = 'AAAhtIAAAAAAUAAALV0';
+ERROR:  ORA-01410: invalid ROWID at character 31
+SELECT * FROM t WHERE rowid = 'AAAAAAAAAAAAAAAAAA';
+ERROR:  ORA-01410: invalid ROWID at character 31
+-- Drivers split the text into four numbers of 32, 16, 32 and 16 bits, and make
+-- it from them again.  So the highest bits of each number must be zero.
+CREATE FUNCTION fits_driver(r rowid) RETURN boolean AS
+BEGIN
+  RETURN rowidtochar(r) ~ '^[A-D][A-Za-z0-9+/]{5}[A-P][A-Za-z0-9+/]{2}[A-D][A-Za-z0-9+/]{5}[A-P][A-Za-z0-9+/]{2}$';
+END;
+/
+SELECT bool_and(fits_driver(rowid)) FROM t;
+ bool_and 
+----------
+ t
+(1 row)
+
+-- the smallest and largest values: numbered rows, the first 16 GB of other
+-- tables, and the rest
+SELECT x, fits_driver(x), rowidsend(x), x::varchar2(18)::rowid = x AS same
+  FROM unnest(ARRAY['AAAEAAAAAAAAAAAAAB', 'D/////H//D/////P//',
+                    'AAAEAAIAAAArwAAAAB', 'D/////L//D/////P8j',
+                    'AAAEAAMAFB4AEAAAAB', 'AAAEAAP//D/////P0j']::rowid[]) WITH ORDINALITY u(x, n)
+  ORDER BY n;
+         x          | fits_driver |             rowidsend              | same 
+--------------------+-------------+------------------------------------+------
+ AAAEAAAAAAAAAAAAAB | t           | \x00010000400000000000000000000001 | t
+ D/////H//D/////P// | t           | \x0001ffffffff7fffffff0000ffffffff | t
+ AAAEAAIAAAArwAAAAB | t           | \x000000004000000000000001000002bc | t
+ D/////L//D/////P8j | t           | \x0000ffffffff001fffff0123ffffffff | t
+ AAAEAAMAFB4AEAAAAB | t           | \x000000004000002000000001000002bc | t
+ AAAEAAP//D/////P0j | t           | \x000000004000fffffffe0123001fffff | t
+(6 rows)
+
+SELECT x, pg_input_is_valid(x, 'rowid') FROM unnest(ARRAY[
+  'EAAEAAAAAAAAAAAAAB',		-- object too large
+  'AAAEAAQAAAAAAAAAAB',		-- file too large
+  'AAAEAAAAAEAAAAAAAB',		-- block too large
+  'AAAEAAAAAAAAAAAQAB',		-- row too large
+  'AAAEAAMAFB4AAAAAoB',		-- the long form for a block that doesn't need it
+  'AAAEAAIAAAArwAAAoA',		-- no offset
+  'AAAEAAMAAAP////P4B',		-- no block
+  'AAAEAAAAAAAAAAAAA',
+  'AAAEAAAAAAAAAAAAABA',
+  'AAAEAAAAAAAAAAAAA-']) WITH ORDINALITY u(x, n) ORDER BY n;
+          x          | pg_input_is_valid 
+---------------------+-------------------
+ EAAEAAAAAAAAAAAAAB  | f
+ AAAEAAQAAAAAAAAAAB  | f
+ AAAEAAAAAEAAAAAAAB  | f
+ AAAEAAAAAAAAAAAQAB  | f
+ AAAEAAMAFB4AAAAAoB  | f
+ AAAEAAIAAAArwAAAoA  | f
+ AAAEAAMAAAP////P4B  | f
+ AAAEAAAAAAAAAAAAA   | f
+ AAAEAAAAAAAAAAAAABA | f
+ AAAEAAAAAAAAAAAAA-  | f
+(10 rows)
+
+SELECT rowno('D/////H//D/////P//'::rowid);
+        rowno        
+---------------------
+ 9223372036854775807
+(1 row)
+
+SELECT '(16384,9223372036854775807)'::rowid, '(16384,9223372036854775808)'::rowid;
+ERROR:  ORA-01410: invalid ROWID at character 46
+DROP FUNCTION fits_driver;
+-- Savepoints
+TRUNCATE t;
+INSERT INTO t VALUES (1, 'one') RETURNING rowid AS r1 \gset
+BEGIN;
+SAVEPOINT a;
+UPDATE t SET v = 'undone' WHERE rowid = :'r1' RETURNING rowid AS r2 \gset
+SELECT v FROM t WHERE rowid = :'r2';
+   v    
+--------
+ undone
+(1 row)
+
+ROLLBACK TO a;
+SELECT v FROM t WHERE rowid = :'r1';
+  v  
+-----
+ one
+(1 row)
+
+SELECT v FROM t WHERE rowid = :'r2';	-- this version never existed
+ERROR:  ORA-01410: invalid ROWID
+ROLLBACK TO a;
+INSERT INTO t VALUES (2, 'two') RETURNING rowid AS r2 \gset
+ROLLBACK TO a;
+SELECT v FROM t WHERE rowid = :'r2';	-- this row never existed
+ v 
+---
+(0 rows)
+
+COMMIT;
+-- Joins, subqueries, and how duplicates are usually deleted
+TRUNCATE t;
+INSERT INTO t SELECT i, 'v' || i FROM generate_series(1, 1000) i;
+ANALYZE t;
+-- these rows are in the last page, which has space and needs no cleanup
+CREATE TABLE ids AS SELECT id, rowid AS r, ROWIDTOCHAR(rowid) AS s FROM t WHERE id IN (997, 998, 999);
+UPDATE t SET v = v || 'u' WHERE id = 998;
+SELECT t.* FROM t, ids WHERE t.rowid = ids.r ORDER BY 1;
+ id  |   v   
+-----+-------
+ 997 | v997
+ 998 | v998u
+ 999 | v999
+(3 rows)
+
+SELECT t.* FROM ids JOIN t ON ids.s = t.rowid ORDER BY 1;
+ id  |   v   
+-----+-------
+ 997 | v997
+ 998 | v998u
+ 999 | v999
+(3 rows)
+
+SELECT * FROM t WHERE rowid IN (SELECT r FROM ids) ORDER BY 1;
+ id  |   v   
+-----+-------
+ 997 | v997
+ 998 | v998u
+ 999 | v999
+(3 rows)
+
+SELECT COUNT(*) FROM t WHERE rowid NOT IN (SELECT r FROM ids);
+ count 
+-------
+   997
+(1 row)
+
+SELECT COUNT(*) FROM t WHERE NOT EXISTS (SELECT 1 FROM ids WHERE ids.r = t.rowid);
+ count 
+-------
+   997
+(1 row)
+
+ANALYZE ids;
+SELECT plan('SELECT t.* FROM t, ids WHERE t.rowid = ids.r');
+                plan                 
+-------------------------------------
+ Nested Loop
+   ->  Seq Scan on ids
+   ->  Tid Scan on t
+         TID Cond: (t.rowid = ids.r)
+         Filter: (t.rowid = ids.r)
+(5 rows)
+
+MERGE INTO t USING ids ON (t.rowid = ids.r) WHEN MATCHED THEN UPDATE SET v = 'merged';
+SELECT * FROM t WHERE v = 'merged' ORDER BY 1;
+ id  |   v    
+-----+--------
+ 997 | merged
+ 998 | merged
+ 999 | merged
+(3 rows)
+
+INSERT INTO t SELECT * FROM t WHERE id <= 10;
+DELETE FROM t WHERE rowid NOT IN (SELECT MIN(rowid) FROM t GROUP BY id);
+SELECT COUNT(*), COUNT(DISTINCT id) FROM t;
+ count | count 
+-------+-------
+  1000 |  1000
+(1 row)
+
+INSERT INTO t SELECT * FROM t WHERE id <= 10;
+DELETE FROM t a WHERE a.rowid > (SELECT MIN(b.rowid) FROM t b WHERE a.id = b.id);
+SELECT COUNT(*), COUNT(DISTINCT id) FROM t;
+ count | count 
+-------+-------
+  1000 |  1000
+(1 row)
+
+INSERT INTO t SELECT * FROM t WHERE id <= 10;
+DELETE FROM t WHERE rowid IN (SELECT rid FROM
+  (SELECT rowid AS rid, ROW_NUMBER() OVER (PARTITION BY id ORDER BY id) AS n FROM t) WHERE n > 1);
+SELECT COUNT(*), COUNT(DISTINCT id) FROM t;
+ count | count 
+-------+-------
+  1000 |  1000
+(1 row)
+
+SELECT t.rowid FROM ids LEFT JOIN t ON t.id = -ids.id;	-- null
+ rowid 
+-------
+ 
+ 
+ 
+(3 rows)
+
+SELECT rowid FROM t, ids;	-- ambiguous
+ERROR:  column reference "rowid" is ambiguous at character 8
+DROP TABLE ids;
+-- one value that is out of date is enough for an error
+CREATE TEMP TABLE tt AS SELECT * FROM t WHERE id <= 5;
+CREATE TEMP TABLE ids AS SELECT id, rowid AS r FROM tt;
+UPDATE tt SET v = 'new' WHERE id = 2;
+SELECT COUNT(*) FROM tt, ids WHERE tt.rowid = ids.r;
+ count 
+-------
+     5
+(1 row)
+
+VACUUM tt;
+SELECT COUNT(*) FROM tt, ids WHERE tt.rowid = ids.r;
+ERROR:  ORA-01410: invalid ROWID
+SELECT COUNT(*) FROM tt WHERE rowid IN (SELECT r FROM ids);
+ERROR:  ORA-01410: invalid ROWID
+DELETE FROM tt WHERE rowid NOT IN (SELECT r FROM ids);
+ERROR:  ORA-01410: invalid ROWID
+DROP TABLE tt, ids;
+-- Partitions
+CREATE TABLE p (id INT, region VARCHAR2(5), v VARCHAR2(20)) PARTITION BY LIST (region)
+  (PARTITION pa VALUES ('a'), PARTITION pb VALUES ('b'));
+INSERT INTO p VALUES (1, 'a', 'x');
+INSERT INTO p VALUES (2, 'b', 'y');
+SELECT rowid AS r1 FROM p WHERE id = 1 \gset
+SELECT rowid AS r2 FROM p WHERE id = 2 \gset
+SELECT plan('SELECT * FROM p WHERE rowid = ''' || :'r2' || '''');
+                     plan                     
+----------------------------------------------
+ Append
+   ->  Tid Scan on p_pa p_1
+         TID Cond: (p_1.rowid = '...'::rowid)
+         Filter: (p_1.rowid = '...'::rowid)
+   ->  Tid Scan on p_pb p_2
+         TID Cond: (p_2.rowid = '...'::rowid)
+         Filter: (p_2.rowid = '...'::rowid)
+(7 rows)
+
+UPDATE p SET v = 'new' WHERE rowid = :'r2';
+SELECT * FROM p WHERE rowid IN (:'r1', :'r2') ORDER BY id;
+ id | region |  v  
+----+--------+-----
+  1 | a      | x
+  2 | b      | new
+(2 rows)
+
+SELECT * FROM p WHERE rowid = :'r2' AND region = 'a';
+ id | region | v 
+----+--------+---
+(0 rows)
+
+UPDATE p SET region = 'b' WHERE rowid = :'r1';
+SELECT try('SELECT * FROM p WHERE rowid = ''' || :'r1' || '''');	-- it was moved
+                         try                          
+------------------------------------------------------
+ ORA-01410: invalid ROWID
+ The row was moved to another partition by an update.
+ Query the ROWID again.
+(3 rows)
+
+-- Views and subqueries pass the ROWID on if they have it in their select list
+CREATE VIEW vt AS SELECT rowid AS rid, id, v FROM t;
+CREATE VIEW vfirst AS SELECT id FROM t x WHERE rowid = (SELECT MIN(y.rowid) FROM t y);
+SELECT pg_get_viewdef('vt'), pg_get_viewdef('vfirst');
+     pg_get_viewdef      |                 pg_get_viewdef                  
+-------------------------+-------------------------------------------------
+  SELECT t.rowid AS rid,+|  SELECT id                                     +
+     id,                +|    FROM t x                                    +
+     v                  +|   WHERE (x.rowid = ( SELECT min(y.rowid) AS min+
+    FROM t;              |            FROM t y));
+(1 row)
+
+SELECT rid AS r1 FROM vt WHERE id = 5 \gset
+UPDATE t SET v = 'in view' WHERE id = 5;
+SELECT id, v FROM vt WHERE rid = :'r1';
+ id |    v    
+----+---------
+  5 | in view
+(1 row)
+
+SELECT id, v FROM (SELECT rowid AS rid, t.* FROM t) WHERE rid = :'r1';
+ id |    v    
+----+---------
+  5 | in view
+(1 row)
+
+WITH q AS (SELECT rowid AS rid, t.* FROM t) SELECT id, v FROM q WHERE rid = :'r1';
+ id |    v    
+----+---------
+  5 | in view
+(1 row)
+
+SELECT plan('SELECT id FROM vt WHERE rid = ''' || :'r1' || '''');
+                 plan                 
+--------------------------------------
+ Tid Scan on t
+   TID Cond: (t.rowid = '...'::rowid)
+   Filter: (t.rowid = '...'::rowid)
+(3 rows)
+
+SELECT count(rowid) FROM vt;
+ count 
+-------
+  1000
+(1 row)
+
+SELECT count(rowid) FROM (SELECT * FROM t);
+ count 
+-------
+  1000
+(1 row)
+
+DROP VIEW vt, vfirst;
+CREATE MATERIALIZED VIEW mt AS SELECT * FROM t WHERE id < 3;
+SELECT COUNT(rowid) FROM mt;
+ count 
+-------
+     2
+(1 row)
+
+DROP MATERIALIZED VIEW mt;
+CREATE TEMP TABLE tt (id INT);
+INSERT INTO tt VALUES (1) RETURNING rowid AS r1 \gset
+UPDATE tt SET id = 2 WHERE rowid = :'r1';
+SELECT * FROM tt WHERE rowid = :'r1';
+ id 
+----
+  2
+(1 row)
+
+DROP TABLE tt;
+-- Where it is not allowed
+CREATE TABLE bad (id INT, r ROWID GENERATED ALWAYS AS (rowid) STORED);
+ERROR:  cannot use system column "rowid" in column generation expression at character 56
+CREATE TABLE bad (id INT CHECK (rowid IS NOT NULL));
+ERROR:  system column "rowid" reference in check constraint is invalid at character 33
+CREATE TABLE bad (rowid INT);
+ERROR:  column name "rowid" conflicts with a system column name
+CREATE INDEX ON t (rowid);
+ERROR:  column "rowid" does not exist at character 20
+CREATE INDEX ON t (LENGTH(rowid));
+ERROR:  index creation on system columns is not supported
+INSERT INTO t (rowid) VALUES ('x');
+ERROR:  column "rowid" of relation "t" does not exist at character 16
+UPDATE t SET rowid = 'x';
+ERROR:  cannot specify system column name "rowid"
+-- One needs the privilege to read a column of the table
+CREATE USER regress_rowid_user;
+GRANT USAGE ON SCHEMA rowid_tables TO regress_rowid_user;
+SET ROLE regress_rowid_user;
+SELECT COUNT(rowid) FROM t;
+ERROR:  permission denied for table t
+RESET ROLE;
+GRANT SELECT (id), UPDATE (v) ON t TO regress_rowid_user;
+SET ROLE regress_rowid_user;
+SELECT COUNT(rowid) FROM t;
+ count 
+-------
+  1000
+(1 row)
+
+UPDATE t SET v = 'x' WHERE rowid = (SELECT rowid FROM t WHERE id = 1);
+RESET ROLE;
+DROP OWNED BY regress_rowid_user;
+DROP USER regress_rowid_user;
+-- The types
+CREATE TABLE types (r ROWID, u UROWID, s VARCHAR2(18), c CHAR(20));
+INSERT INTO types SELECT rowid, rowid, rowid, rowid FROM t WHERE id = 1;
+INSERT INTO types (r, u) SELECT s, c FROM types;
+SELECT COUNT(*), COUNT(DISTINCT r), COUNT(DISTINCT u) FROM types WHERE r = u;
+ count | count | count 
+-------+-------+-------
+     2 |     1 |     1
+(1 row)
+
+SELECT r = s, u = c, s = r, r = CHARTOROWID(s), ROWIDTONCHAR(u) = s, 'x' || r = 'x' || s FROM types WHERE s IS NOT NULL;
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------
+ t        | t        | t        | t        | t        | t
+(1 row)
+
+CREATE INDEX ON types (r);
+CREATE INDEX ON types USING hash (u);
+SELECT COUNT(*) FROM types a, types b WHERE a.r = b.u;
+ count 
+-------
+     4
+(1 row)
+
+SELECT CHARTOROWID('nothing') FROM dual;
+ERROR:  ORA-01410: invalid ROWID
+SELECT CHARTOROWID(NULL) IS NULL FROM dual;
+ ?column? 
+----------
+ t
+(1 row)
+
+-- the format that dumps of old versions have
+SELECT rowno(r), rowoid(r), r FROM (SELECT '(16384,4294967298)'::ROWID r FROM dual);
+   rowno    | rowoid |         r          
+------------+--------+--------------------
+ 4294967298 |  16384 | AAAEAAAAAAAAQAAAAC
+(1 row)
+
+SELECT rowno(r) FROM types;
+ERROR:  the ROWID is not from a table WITH ROWID
+SELECT '(1,2'::ROWID FROM dual;
+ERROR:  ORA-01410: invalid ROWID at character 8
+DROP TABLE types;
+-- PL/iSQL
+DECLARE
+  r ROWID;
+  u UROWID;
+  s VARCHAR2(18);
+  p t.rowid%TYPE;
+  n INT;
+  CURSOR c IS SELECT rowid, id FROM t WHERE id < 4 FOR UPDATE;
+BEGIN
+  INSERT INTO t VALUES (2000, 'plisql') RETURNING rowid INTO r;
+  s := r;
+  u := s;
+  p := u;
+  UPDATE t SET v = v || ' r' WHERE rowid = r;
+  UPDATE t SET v = v || ' u' WHERE rowid = u;
+  UPDATE t SET v = v || ' s' WHERE rowid = s;
+  UPDATE t SET v = v || ' p' WHERE rowid = p RETURNING v INTO s;
+  RAISE INFO '%', s;
+  EXECUTE IMMEDIATE 'DELETE FROM t WHERE rowid = :1' USING r;
+  SELECT COUNT(*) INTO n FROM t WHERE rowid = p;
+  RAISE INFO '%', n;
+  FOR x IN c LOOP
+    UPDATE t SET v = 'loop ' || x.id WHERE rowid = x.rowid;
+  END LOOP;
+  BEGIN
+    r := 'abc';
+  EXCEPTION WHEN OTHERS THEN
+    RAISE INFO '% %', SQLCODE, SQLERRM;
+  END;
+END;
+/
+INFO:  plisql r u s p
+INFO:  0
+INFO:  -1410 ORA-01410: invalid ROWID
+SELECT * FROM t WHERE id < 5 ORDER BY id;
+ id |   v    
+----+--------
+  1 | loop 1
+  2 | loop 2
+  3 | loop 3
+  4 | v4
+(4 rows)
+
+-- In PostgreSQL mode, t.rowid is known, so that dumps can be restored there
+CREATE VIEW dumped AS SELECT rowid AS rid, id FROM t WHERE rowid IN (SELECT rowid FROM t WHERE id = 1);
+SELECT rowid AS r1 FROM t WHERE id = 1 \gset
+UPDATE t SET v = 'pg' WHERE id = 1;
+SET ivorysql.compatible_mode = pg;
+SELECT rowid FROM t;
+ERROR:  column "rowid" does not exist at character 8
+SELECT pg_get_viewdef('dumped');
+             pg_get_viewdef             
+----------------------------------------
+  SELECT t.rowid AS rid,               +
+     id                                +
+    FROM t                             +
+   WHERE (t.rowid IN ( SELECT t_1.rowid+
+            FROM t t_1                 +
+           WHERE (t_1.id = 1)));
+(1 row)
+
+SELECT id, v FROM t WHERE t.rowid = :'r1';
+ id | v  
+----+----
+  1 | pg
+(1 row)
+
+SELECT id, v FROM t WHERE t.rowid = :'r1'::text;
+ id | v  
+----+----
+  1 | pg
+(1 row)
+
+-- a table with its own column of that name keeps working
+CREATE TABLE own (rowid int, b int);
+INSERT INTO own VALUES (1, 2);
+SELECT rowid, own.rowid FROM own;
+ rowid | rowid 
+-------+-------
+     1 |     1
+(1 row)
+
+SET ivorysql.compatible_mode = oracle;
+SELECT rowid, own.rowid, b FROM own;
+ rowid | rowid | b 
+-------+-------+---
+     1 |     1 | 2
+(1 row)
+
+SELECT rowid, t.id FROM own, t WHERE t.id = 1;
+ rowid | id 
+-------+----
+     1 |  1
+(1 row)
+
+UPDATE own SET b = 5 WHERE rowid = 1;
+SELECT * FROM own;
+ rowid | b 
+-------+---
+     1 | 5
+(1 row)
+
+DROP SCHEMA rowid_tables CASCADE;
+NOTICE:  drop cascades to 7 other objects

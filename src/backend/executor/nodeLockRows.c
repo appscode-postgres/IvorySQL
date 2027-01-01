@@ -21,6 +21,7 @@
 
 #include "postgres.h"
 
+#include "access/sysattr.h"
 #include "access/tableam.h"
 #include "access/xact.h"
 #include "executor/executor.h"
@@ -29,6 +30,56 @@
 #include "miscadmin.h"
 #include "utils/rel.h"
 
+
+/*
+ * The recheck of an updated row uses the ROWID that the row had in the version
+ * that the query's snapshot sees, see ExecGetRowId().  The program will use
+ * the ROWID to update the row that we locked for it, so return the one of the
+ * locked version.
+ *
+ * This changes the values in the slot, without regard to the tuple that it may
+ * have.  That's fine, since this node is at the top of the plan, and only the
+ * junk filter reads the slot.
+ */
+static void
+return_locked_rowids(LockRowsState *node, TupleTableSlot *slot)
+{
+	LockRows   *plan = castNode(LockRows, node->ps.plan);
+	ListCell   *lcol;
+	ListCell   *lrel;
+	int			i = 0;
+
+	slot_getallattrs(slot);
+
+	forboth(lcol, plan->rowidCols, lrel, plan->rowidRels)
+	{
+		int			attoff = lfirst_int(lcol) - 1;
+		Index		rti = lfirst_int(lrel);
+
+		foreach_ptr(ExecAuxRowMark, aerm, node->lr_arowMarks)
+		{
+			ExecRowMark *erm = aerm->rowmark;
+			TupleTableSlot *lockedslot;
+			Datum		rowid;
+			bool		isnull;
+
+			if (erm->prti != rti || !erm->ermActive ||
+				slot->tts_isnull[attoff])
+				continue;
+			lockedslot = EvalPlanQualSlot(&node->lr_epqstate, erm->relation,
+										  erm->rti);
+			if (TupIsNull(lockedslot))
+				continue;
+			rowid = slot_getsysattr(lockedslot, RowIdAttributeNumber, &isnull);
+			if (isnull)
+				continue;
+			node->lr_rowids[i] = *DatumGetRowId(rowid);
+			pfree(DatumGetPointer(rowid));
+			slot->tts_values[attoff] = RowIdGetDatum(&node->lr_rowids[i]);
+		}
+		i++;
+	}
+}
 
 /* ----------------------------------------------------------------
  *		ExecLockRows
@@ -158,6 +209,7 @@ lnext:
 
 		/* okay, try to lock (and fetch) the tuple */
 		tid = *((ItemPointer) DatumGetPointer(datum));
+		node->lr_epqstate.relsubs_origtid[erm->rti - 1] = tid;
 		switch (erm->markType)
 		{
 			case ROW_MARK_EXCLUSIVE:
@@ -274,6 +326,8 @@ lnext:
 			/* Updated tuple fails qual, so ignore it and go on */
 			goto lnext;
 		}
+		if (castNode(LockRows, node->ps.plan)->rowidCols != NIL)
+			return_locked_rowids(node, slot);
 	}
 
 	/* Got all locks, so return the current tuple */
@@ -375,6 +429,10 @@ ExecInitLockRows(LockRows *node, EState *estate, int eflags)
 		else
 			epq_arowmarks = lappend(epq_arowmarks, aerm);
 	}
+
+	if (node->rowidCols != NIL)
+		lrstate->lr_rowids = palloc_array(RowIdData,
+										  list_length(node->rowidCols));
 
 	/* Now we have the info needed to set up EPQ state */
 	EvalPlanQualInit(&lrstate->lr_epqstate, estate,

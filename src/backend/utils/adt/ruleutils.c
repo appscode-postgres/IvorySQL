@@ -8527,6 +8527,10 @@ get_variable(Var *var, int levelsup, bool istoplevel, deparse_context *context)
 	need_prefix = (context->varprefix || attname == NULL ||
 				   var->varreturningtype != VAR_RETURNING_DEFAULT);
 
+	/* In PostgreSQL mode, only t.rowid is known for ordinary tables */
+	if (attnum == RowIdAttributeNumber)
+		need_prefix = true;
+
 	/*
 	 * If we're considering a plain Var in an ORDER BY (but not GROUP BY)
 	 * clause, we may need to add a table-name prefix to prevent
@@ -11758,6 +11762,15 @@ get_func_expr(FuncExpr *expr, deparse_context *context,
 	{
 		get_rule_expr_paren((Node *) linitial(expr->args), context,
 							false, (Node *) expr);
+		return;
+	}
+
+	/* This is no type coercion, and gets added again by make_op() */
+	if (expr->funcformat == COERCE_IMPLICIT_CAST &&
+		(funcoid == F_ROWID_CURRENT || funcoid == F_ROWID_CURRENT_ARRAY))
+	{
+		get_rule_expr_paren((Node *) linitial(expr->args), context,
+							true, (Node *) expr);
 		return;
 	}
 

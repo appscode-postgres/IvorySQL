@@ -551,9 +551,8 @@ static void get_declared_field_type(PLiSQL_execstate * estate,
 									Oid *typeId, int32 *typMod, Oid *collation);
 static bool record_has_declared_fields(PLiSQL_rec * rec);
 static bool record_accepts_type(PLiSQL_rec * rec, Oid typeid, int32 typmod);
-static bool get_rowid_fields(PLiSQL_execstate * estate, PLiSQL_rec * rec,
-							 Datum *values, bool *nulls, TupleDesc tupdesc,
-							 Datum **fieldvalues, bool **fieldnulls);
+static void check_rowid_source(PLiSQL_execstate * estate, PLiSQL_row * row,
+							   TupleDesc tupdesc);
 static ExpandedRecordHeader *make_expanded_record_for_rec(PLiSQL_execstate * estate,
 														  PLiSQL_rec * rec,
 														  TupleDesc srctupdesc,
@@ -14320,73 +14319,49 @@ check_field_count(PLiSQL_rec * rec, TupleDesc fields, TupleDesc source)
 }
 
 /*
- * A row is assigned to a ROWID or UROWID variable.  If the row has one column,
- * convert that to the type of the variable, and return the fields of the
- * result.  Return false if the row has the fields of such a type instead.
+ * A ROWID or UROWID variable takes the value of one column, which has to be a
+ * ROWID or a string.
  */
-static bool
-get_rowid_fields(PLiSQL_execstate * estate, PLiSQL_rec * rec,
-				 Datum *values, bool *nulls, TupleDesc tupdesc,
-				 Datum **fieldvalues, bool **fieldnulls)
+static void
+check_rowid_source(PLiSQL_execstate * estate, PLiSQL_row * row,
+				   TupleDesc tupdesc)
 {
-	Form_pg_attribute column = NULL;
+	PLiSQL_var *var;
 	int			ncolumns = 0;
-	Datum		value;
-	bool		isnull;
-	HeapTupleHeader header;
-	HeapTupleData tuple;
-	TupleDesc	rowiddesc;
+	Oid			coltype = InvalidOid;
+	Oid			vartype;
+
+	if (OidIsValid(row->pkgoid))
+		var = (PLiSQL_var *) get_package_datum_bydno(estate, row->pkgoid,
+													 row->varnos[0]);
+	else
+		var = (PLiSQL_var *) estate->datums[row->varnos[0]];
+	if (var->dtype != PLISQL_DTYPE_VAR)
+		return;
+	vartype = getBaseType(var->datatype->typoid);
+	if (vartype != ROWIDOID && vartype != UROWIDOID)
+		return;
 
 	for (int i = 0; i < tupdesc->natts; i++)
 	{
 		if (TupleDescAttr(tupdesc, i)->attisdropped)
 			continue;
 		ncolumns++;
-		column = TupleDescAttr(tupdesc, i);
+		coltype = getBaseType(TupleDescAttr(tupdesc, i)->atttypid);
 	}
-	if (ncolumns == 2 &&
-		TupleDescAttr(tupdesc, 0)->atttypid == OIDOID &&
-		TupleDescAttr(tupdesc, 1)->atttypid == INT8OID)
-		return false;
 	if (ncolumns != 1)
 		ereport(ERROR,
 				(errcode(ERRCODE_DATATYPE_MISMATCH),
 				 errmsg("number of source and target fields in assignment does not match"),
 				 errdetail("Variable \"%s\" takes one value, but the source has %d.",
-						   rec->refname, ncolumns)));
-
-	/* The output of other types, like tid, can look like a ROWID. */
-	if (column->atttypid != ROWIDOID && column->atttypid != UROWIDOID &&
-		column->atttypid != UNKNOWNOID &&
-		TypeCategory(column->atttypid) != TYPCATEGORY_STRING)
+						   var->refname, ncolumns)));
+	if (coltype != ROWIDOID && coltype != UROWIDOID && coltype != UNKNOWNOID &&
+		TypeCategory(coltype) != TYPCATEGORY_STRING)
 		ereport(ERROR,
 				(errcode(ERRCODE_DATATYPE_MISMATCH),
 				 errmsg("cannot assign a value of type %s to variable \"%s\" of type %s",
-						format_type_be(column->atttypid), rec->refname,
-						format_type_be(rec->datatype->typoid))));
-
-	isnull = nulls[column->attnum - 1];
-	value = exec_cast_value(estate, values[column->attnum - 1], &isnull,
-							column->atttypid, column->atttypmod,
-							rec->datatype->typoid, -1);
-
-	rowiddesc = lookup_rowtype_tupdesc(rec->datatype->typoid, -1);
-	*fieldvalues = eval_mcontext_alloc(estate, rowiddesc->natts * sizeof(Datum));
-	*fieldnulls = eval_mcontext_alloc(estate, rowiddesc->natts * sizeof(bool));
-	if (isnull)
-		memset(*fieldnulls, true, rowiddesc->natts * sizeof(bool));
-	else
-	{
-		header = DatumGetHeapTupleHeader(value);
-		tuple.t_len = HeapTupleHeaderGetDatumLength(header);
-		ItemPointerSetInvalid(&tuple.t_self);
-		tuple.t_tableOid = InvalidOid;
-		tuple.t_data = header;
-		heap_deform_tuple(&tuple, rowiddesc, *fieldvalues, *fieldnulls);
-	}
-	ReleaseTupleDesc(rowiddesc);
-
-	return true;
+						format_type_be(coltype), var->refname,
+						format_type_be(vartype))));
 }
 
 /*
@@ -14516,18 +14491,6 @@ exec_move_row_from_fields(PLiSQL_execstate * estate,
 		var_tupdesc = expanded_record_get_tupdesc(newerh);
 		if (tupdesc != NULL && record_has_declared_fields(rec))
 			check_field_count(rec, var_tupdesc, tupdesc);
-
-		/*
-		 * ROWID and UROWID are composite types, but to the user they are
-		 * scalar ones.  So a query has one column for such a variable, unless
-		 * this is an assignment of the fields of the type.
-		 */
-		if (compatible_db == ORA_PARSER && tupdesc != NULL &&
-			(rec->datatype->typoid == ROWIDOID ||
-			 rec->datatype->typoid == UROWIDOID) &&
-			get_rowid_fields(estate, rec, values, nulls, tupdesc,
-							 &values, &nulls))
-			tupdesc = var_tupdesc;
 
 		/*
 		 * Coerce field values if needed.  This might involve dealing with
@@ -14679,6 +14642,9 @@ exec_move_row_from_fields(PLiSQL_execstate * estate,
 	if (target->dtype == PLISQL_DTYPE_ROW)
 	{
 		PLiSQL_row *row = (PLiSQL_row *) target;
+
+		if (row->nfields == 1 && tupdesc != NULL)
+			check_rowid_source(estate, row, tupdesc);
 
 		anum = 0;
 		for (fnum = 0; fnum < row->nfields; fnum++)

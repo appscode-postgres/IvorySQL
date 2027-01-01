@@ -965,6 +965,8 @@ set_plan_refs(PlannerInfo *root, Plan *plan, int rtoffset)
 					rc->rti += rtoffset;
 					rc->prti += rtoffset;
 				}
+				foreach(l, splan->rowidRels)
+					lfirst_int(l) += rtoffset;
 			}
 			break;
 		case T_Limit:

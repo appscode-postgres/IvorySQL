@@ -902,6 +902,13 @@ btoid8cmp(oid8,oid8)
 bytea(uuid)
 tid_block(tid)
 tid_offset(tid)
+rowideq(sys.rowid,sys.rowid)
+rowidne(sys.rowid,sys.rowid)
+rowidlt(sys.rowid,sys.rowid)
+rowidle(sys.rowid,sys.rowid)
+rowidgt(sys.rowid,sys.rowid)
+rowidge(sys.rowid,sys.rowid)
+btrowidcmp(sys.rowid,sys.rowid)
 -- Check that functions without argument are not marked as leakproof.
 SELECT p1.oid::regprocedure
 FROM pg_proc p1 JOIN pg_namespace pn

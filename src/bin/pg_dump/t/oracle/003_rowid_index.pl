@@ -25,14 +25,15 @@ INSERT INTO rowid_schema.t2 VALUES (21, 31), (41, 51);
 },
 	connect_to_oraport => 1);
 
-# A renamed automatic index and a same-key user index must be distinguished.
+# A renamed automatic index and same-key user indexes must be distinguished.
 my $source_t2_oid = $node->safe_psql('rowid_source',
 	q{SELECT 'rowid_schema.t2'::regclass::oid});
 my $user_index = "t2_${source_t2_oid}_rowid_idx";
 $node->safe_psql(
 	'rowid_source',
 	"ALTER INDEX rowid_schema.$user_index RENAME TO t2_generated;
-	 CREATE INDEX $user_index ON rowid_schema.t2 (rowid)",
+	 CREATE INDEX $user_index ON rowid_schema.t2 (rowid);
+	 CREATE UNIQUE INDEX a_unique ON rowid_schema.t2 (rowid)",
 	connect_to_oraport => 1);
 
 my $data_query = q{
@@ -46,9 +47,13 @@ my $expected_data =
   $node->safe_psql('rowid_source', $data_query, connect_to_oraport => 1);
 my $source_oid = $node->safe_psql('rowid_source',
 	q{SELECT 'rowid_schema.tb1_tioro019161645'::regclass::oid});
+my $indexes = join("\n",
+	'a_unique|t|f', "$user_index|f|f", 't2_generated|t|t',
+	"tb1_tioro019161645_${source_oid}_rowid_idx|t|t");
 
 my $index_query = q{
-SELECT i.relname
+SELECT i.relname, x.indisunique, EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+   WHERE d.objid = i.oid AND d.refobjid = x.indrelid AND d.deptype = 'i')
   FROM pg_catalog.pg_index x
   JOIN pg_catalog.pg_class i ON i.oid = x.indexrelid
  WHERE x.indrelid IN ('rowid_schema.tb1_tioro019161645'::regclass,
@@ -84,18 +89,22 @@ for my $scope ('database', 'schema')
 				"$label restore");
 		}
 
-		my ($oid1, $oid2) = split /\|/,
-		  $node->safe_psql($label, q{
-SELECT 'rowid_schema.tb1_tioro019161645'::regclass::oid,
-       'rowid_schema.t2'::regclass::oid;
-});
-		isnt($oid1, $source_oid, "$label assigned a new table OID");
-		is($node->safe_psql($label, $index_query),
-			join("\n", sort("tb1_tioro019161645_${oid1}_rowid_idx",
-					"t2_${oid2}_rowid_idx", $user_index)),
-			"$label uses the restored table OIDs and keeps the user index");
+		my $oid = $node->safe_psql($label,
+			q{SELECT 'rowid_schema.tb1_tioro019161645'::regclass::oid});
+		isnt($oid, $source_oid, "$label assigned a new table OID");
+		is($node->safe_psql($label, $index_query), $indexes,
+			"$label keeps the indexes, and which of them belongs to the table");
 		is($node->safe_psql($label, $data_query, connect_to_oraport => 1),
 			$expected_data, "$label restored the inserted rows");
+
+		# Once more over the existing objects
+		next if $format eq 'plain';
+		$node->command_ok(
+			['pg_restore', '--exit-on-error', '--clean', '--if-exists', '-p', $port,
+			 '-d', $label, $dump],
+			"$label restore with --clean");
+		is($node->safe_psql($label, $index_query), $indexes,
+			"$label still has the same indexes");
 	}
 }
 

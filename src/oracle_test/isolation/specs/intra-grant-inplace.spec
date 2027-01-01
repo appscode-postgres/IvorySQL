@@ -2,6 +2,11 @@
 # lock on the object undergoing an ACL change.  Inplace updates, such as
 # relhasindex=true, need special code to cope.
 
+# The output has catalog entries or statistics, which the index on ROWID changes
+setup
+{
+  SET ivorysql.default_with_rowids = off;
+}
 setup
 {
 	CREATE TABLE intra_grant_inplace (c int);

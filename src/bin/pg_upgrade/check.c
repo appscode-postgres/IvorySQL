@@ -117,8 +117,8 @@ static DataTypesUsageChecks data_types_usage_checks[] =
 	 * NOT what to use.  Eventually we may need a test on the source cluster's
 	 * version to select the correct value.
 	 *
-	 * sys.rowid and sys.urowid have hand-assigned OIDs, which never change, so
-	 * tables with ROWIDs can be upgraded.
+	 * sys.rowid and sys.urowid were composite types once.  There is a separate
+	 * check for them below.
 	 */
 	{
 		.status = gettext_noop("Checking for system-defined composite types in user tables"),
@@ -278,6 +278,29 @@ static DataTypesUsageChecks data_types_usage_checks[] =
 					 "columns and restart the upgrade.\n"),
 		.threshold_version = MANUAL_CHECK,
 		.version_hook = jsonb_9_4_check_applicable
+	},
+
+	/*
+	 * Oracle's ROWID and UROWID were composite types, and now they are base
+	 * types.  This also finds tables that were created WITH ROWID by their
+	 * system column.  Their index contains the old format.
+	 */
+	{
+		.status = gettext_noop("Checking for the old format of ROWID in user tables"),
+		.report_filename = "tables_using_rowid.txt",
+		.base_query =
+		"SELECT t.oid FROM pg_catalog.pg_type t "
+		"JOIN pg_catalog.pg_namespace n ON t.typnamespace = n.oid "
+		" WHERE n.nspname = 'sys' AND t.oid IN (9538, 9539)",
+		.report_text =
+		gettext_noop("Your installation contains tables created WITH ROWID, or with columns\n"
+					 "of type \"rowid\" or \"urowid\".  The storage format of these types has\n"
+					 "changed, so this cluster cannot currently be upgraded with pg_upgrade.\n"
+					 "You can move the whole cluster with pg_dumpall instead.  Or dump the\n"
+					 "listed tables with pg_dump, drop them, restart the upgrade, and restore\n"
+					 "the tables into the new cluster.\n"),
+		.threshold_version = MANUAL_CHECK,
+		.version_hook = rowid_check_applicable
 	},
 
 	/*

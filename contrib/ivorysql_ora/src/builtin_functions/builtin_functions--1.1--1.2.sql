@@ -1749,14 +1749,7 @@ CREATE FUNCTION sys.sys_guid() RETURNS sys.raw
 AS 'MODULE_PATHNAME', 'ora_sys_guid_raw'
 LANGUAGE C VOLATILE PARALLEL SAFE;
 
-CREATE FUNCTION sys.rowidtochar(sys.rowid) RETURNS pg_catalog.text
-LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
-RETURN $1::pg_catalog.text;
-
-CREATE FUNCTION sys.chartorowid(pg_catalog.text) RETURNS sys.rowid
-LANGUAGE SQL STABLE STRICT PARALLEL SAFE
-RETURN $1::sys.rowid;
-
+/* The national character set is the one of the database. */
 
 /*
  * LISTAGG.  The grammar always gives the delimiter.  For ON OVERFLOW TRUNCATE,
@@ -2266,3 +2259,42 @@ LANGUAGE C
 STRICT
 PARALLEL SAFE
 IMMUTABLE;
+
+CREATE FUNCTION sys.rowidtochar(rowid sys.rowid) RETURNS sys.oravarcharchar
+LANGUAGE SQL
+PARALLEL SAFE
+STRICT
+IMMUTABLE
+RETURN CAST($1 AS sys.oravarcharchar);
+
+CREATE FUNCTION sys.rowidtonchar(rowid sys.rowid) RETURNS sys.oravarcharchar
+LANGUAGE SQL
+PARALLEL SAFE
+STRICT
+IMMUTABLE
+RETURN CAST($1 AS sys.oravarcharchar);
+
+CREATE FUNCTION sys.chartorowid(string sys.oravarcharchar) RETURNS sys.rowid
+LANGUAGE SQL
+PARALLEL SAFE
+STRICT
+IMMUTABLE
+RETURN CAST($1 AS sys.rowid);
+
+/*
+ * ROWID is converted to VARCHAR2 implicitly.  There is more than one function
+ * LENGTH that accepts it then.
+ */
+CREATE FUNCTION sys.length(sys.rowid) RETURNS pg_catalog.int4
+LANGUAGE SQL
+PARALLEL SAFE
+STRICT
+IMMUTABLE
+RETURN pg_catalog.length($1::pg_catalog.text);
+
+CREATE FUNCTION sys.lengthb(sys.rowid) RETURNS pg_catalog.int4
+LANGUAGE SQL
+PARALLEL SAFE
+STRICT
+IMMUTABLE
+RETURN pg_catalog.octet_length($1::pg_catalog.text);

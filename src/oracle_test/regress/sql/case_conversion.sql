@@ -1,3 +1,5 @@
+-- this runs before test_setup
+SET ivorysql.default_with_rowids = off;
 -- Tests the case conversion rule for quoted identifiers.
 -- 1. if guc parameter "identifier_case_switch" value is "interchange":
 -- 	  1). If the alphas in the identifier quoted by double quotes are all the upper case, convert the upper case to the lower case.

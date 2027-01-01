@@ -3250,4 +3250,27 @@
   amoprighttype => 'point', amopstrategy => '7', amopopr => '@>(box,point)',
   amopmethod => 'brin' },
 
+/*BEGIN Oracle Compatibility Metadatas*/
+# btree rowid_ops
+{ amopfamily => 'btree/rowid_ops', amoplefttype => 'rowid',
+  amoprighttype => 'rowid', amopstrategy => '1', amopopr => '<(rowid,rowid)',
+  amopmethod => 'btree' },
+{ amopfamily => 'btree/rowid_ops', amoplefttype => 'rowid',
+  amoprighttype => 'rowid', amopstrategy => '2', amopopr => '<=(rowid,rowid)',
+  amopmethod => 'btree' },
+{ amopfamily => 'btree/rowid_ops', amoplefttype => 'rowid',
+  amoprighttype => 'rowid', amopstrategy => '3', amopopr => '=(rowid,rowid)',
+  amopmethod => 'btree' },
+{ amopfamily => 'btree/rowid_ops', amoplefttype => 'rowid',
+  amoprighttype => 'rowid', amopstrategy => '4', amopopr => '>=(rowid,rowid)',
+  amopmethod => 'btree' },
+{ amopfamily => 'btree/rowid_ops', amoplefttype => 'rowid',
+  amoprighttype => 'rowid', amopstrategy => '5', amopopr => '>(rowid,rowid)',
+  amopmethod => 'btree' },
+
+# hash rowid_ops
+{ amopfamily => 'hash/rowid_ops', amoplefttype => 'rowid',
+  amoprighttype => 'rowid', amopstrategy => '1', amopopr => '=(rowid,rowid)',
+  amopmethod => 'hash' },
+/*END Oracle Compatibility Metadatas*/
 ]

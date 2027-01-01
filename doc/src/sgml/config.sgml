@@ -12128,6 +12128,54 @@ dynamic_library_path = '/usr/local/lib/postgresql:$libdir'
       </listitem>
      </varlistentry>
 
+     <varlistentry id="guc-ivorysql-create-rowid-index" xreflabel="ivorysql.create_rowid_index">
+      <term><varname>ivorysql.create_rowid_index</varname> (<type>boolean</type>)
+      <indexterm>
+       <primary><varname>ivorysql.create_rowid_index</varname> configuration parameter</primary>
+      </indexterm>
+      </term>
+      <listitem>
+       <para>
+        If this is off, a table with numbered rows is created without its index on
+        <structfield>ROWID</structfield>, so that loading data is faster.  Create
+        the index afterwards with <literal>ALTER TABLE ... SET WITH
+        ROWID</literal>, see <xref linkend="datatype-rowid-load"/>.  The default is
+        <literal>on</literal>.
+       </para>
+      </listitem>
+     </varlistentry>
+
+     <varlistentry id="guc-ivorysql-default-with-rowids" xreflabel="ivorysql.default_with_rowids">
+      <term><varname>ivorysql.default_with_rowids</varname> (<type>boolean</type>)
+      <indexterm>
+       <primary><varname>ivorysql.default_with_rowids</varname> configuration parameter</primary>
+      </indexterm>
+      </term>
+      <listitem>
+       <para>
+        Selects whether tables that are created in Oracle mode without
+        <literal>WITH ROWID</literal> and <literal>WITHOUT ROWID</literal> number
+        their rows, so that a row keeps its <structfield>ROWID</structfield> when
+        it is updated.  If this is off, tables still have a
+        <structfield>ROWID</structfield>, but <command>UPDATE</command> changes
+        it, see <xref linkend="datatype-rowid"/>.  The default is
+        <literal>on</literal>.  The parameter has no effect on temporary tables,
+        partitions, child tables, tables of extensions, and tables that are
+        created in PostgreSQL mode.
+       </para>
+       <para>
+        The number and its index make inserting rows slower.  In a test,
+        <command>INSERT ... SELECT</command> of a million rows with an integer and
+        a string of 80 bytes took 1.6 seconds instead of 0.7, and the table with
+        the index had 158 MB instead of 117 MB.  The difference is about 0.9
+        microseconds and 40 bytes per row, also for shorter rows.  A transaction
+        that inserts a single row hardly differs, as it mostly waits for the disk,
+        about a millisecond in this test.  See <xref
+        linkend="datatype-rowid-load"/> for how to load many rows.
+       </para>
+      </listitem>
+     </varlistentry>
+
      <varlistentry id="guc-ivorysql-schema-object-owner" xreflabel="ivorysql.schema_object_owner">
       <term><varname>ivorysql.schema_object_owner</varname> (<type>enum</type>)
       <indexterm>

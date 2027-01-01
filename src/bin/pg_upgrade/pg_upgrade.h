@@ -137,6 +137,11 @@ extern bool pg_cluster_within_oracle_mode;
 #define JSONB_FORMAT_CHANGE_CAT_VER 201409291
 
 /*
+ * Oracle's ROWID and UROWID were composite types before this
+ */
+#define ROWID_FORMAT_CHANGE_CAT_VER 202701074
+
+/*
  * The control file was changed to have the default char signedness,
  * commit 44fe30fdab6746a287163e7cc093fd36cda8eb92
  */
@@ -515,6 +520,7 @@ uint64		str2uint64(const char *str);
 /* version.c */
 
 bool		jsonb_9_4_check_applicable(ClusterInfo *cluster);
+bool		rowid_check_applicable(ClusterInfo *cluster);
 bool		protocol_negotiation_supported(const ClusterInfo *cluster);
 void		old_9_6_invalidate_hash_indexes(ClusterInfo *cluster,
 											bool check_mode);

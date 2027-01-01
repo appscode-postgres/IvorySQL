@@ -491,5 +491,10 @@
   opckeytype => 'box' },
 
 # no brin opclass for the geometric types except box
-
+/*BEGIN Oracle Compatibility Metadatas*/
+{ opcmethod => 'btree', opcname => 'rowid_ops',
+  opcfamily => 'btree/rowid_ops', opcintype => 'rowid' },
+{ opcmethod => 'hash', opcname => 'rowid_ops', opcfamily => 'hash/rowid_ops',
+  opcintype => 'rowid' },
+/*END Oracle Compatibility Metadatas*/
 ]

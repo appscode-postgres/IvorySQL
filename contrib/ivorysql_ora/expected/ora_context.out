@@ -432,6 +432,7 @@ owner of package regress_ctx.hr_pkg
 owner of function regress_ctx.helper(varchar2)
 owner of function regress_ctx.set_it(varchar2)
 owner of table regress_ctx.emp
+owner of sequence regress_ctx.emp_rowid_seq
 DROP OWNED BY regress_ctx_app, regress_ctx_user CASCADE;
 SELECT COUNT(*) FROM dba_context WHERE namespace LIKE 'REGRESS%';
  count 

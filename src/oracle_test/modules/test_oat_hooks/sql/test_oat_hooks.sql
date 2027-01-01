@@ -13,6 +13,8 @@ GRANT SET ON PARAMETER test_oat_hooks.super_var1 TO regress_role_joe;
 -- object_access_hook_str.  Since the auditing GUC starts out false, we miss the
 -- initial "attempting" audit message from the ProcessUtility_hook, but we
 -- should thereafter see the audit messages.
+-- The index for ROWID would add more messages
+SET ivorysql.default_with_rowids = off;
 LOAD 'test_oat_hooks';
 SET test_oat_hooks.audit = true;
 

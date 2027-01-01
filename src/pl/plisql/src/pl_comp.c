@@ -44,6 +44,7 @@
 #include "utils/hsearch.h"
 #include "utils/lsyscache.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_rowid.h"
 #include "utils/memutils.h"
 #include "utils/regproc.h"
 #include "utils/syscache.h"
@@ -2987,6 +2988,17 @@ plisql_parse_cwordtype(List *idents)
 	 * Fetch the named table field and its type
 	 */
 	attrtup = SearchSysCacheAttName(classOid, fldname);
+	if (!HeapTupleIsValid(attrtup) && strcmp(fldname, "rowid") == 0 &&
+		relation_has_physical_rowid(classOid))
+	{
+		/* Most tables have no catalog entry for this pseudocolumn */
+		MemoryContextSwitchTo(oldCxt);
+		typeName = makeTypeNameFromNameList(idents);
+		typeName->pct_type = true;
+		typeName->row_type = false;
+		dtype = plisql_build_datatype(ROWIDOID, -1, InvalidOid, typeName);
+		goto done;
+	}
 	if (!HeapTupleIsValid(attrtup))
 		ereport(ERROR,
 				(errcode(ERRCODE_UNDEFINED_COLUMN),
