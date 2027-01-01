@@ -158,6 +158,7 @@ CreateExecutorState(void)
 	estate->es_subplanstates = NIL;
 
 	estate->es_auxmodifytables = NIL;
+	estate->es_multi_insert = NULL;
 
 	estate->es_per_tuple_exprcontext = NULL;
 

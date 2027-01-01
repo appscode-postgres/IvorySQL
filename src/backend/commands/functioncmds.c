@@ -1392,6 +1392,10 @@ interpret_AS_clause(Oid languageOid, const char *languageName,
 
 				pstate->p_sourcetext = queryString;
 				sql_fn_parser_setup(pstate, pinfo);
+				if (IsA(stmt, MultiInsertStmt))
+					ereport(ERROR,
+							errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							errmsg("multitable INSERT is not supported in unquoted SQL function body"));
 				q = transformStmt(pstate, stmt);
 				if (q->commandType == CMD_UTILITY)
 					ereport(ERROR,

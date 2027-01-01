@@ -49,6 +49,18 @@ CteScanNext(CteScanState *node)
 	slot = node->ss.ss_ScanTupleSlot;
 
 	/*
+	 * In a multitable insert, stop if the other targets have to catch up
+	 * before the next row is read.  See ExecMultiInsert().
+	 */
+	if (((CteScan *) node->ss.ps.plan)->multiInsertSource)
+	{
+		Assert(forward);
+		if (node->multi_insert_nread >= estate->es_multi_insert->nrows)
+			return ExecClearTuple(slot);
+		node->multi_insert_nread++;
+	}
+
+	/*
 	 * If we are not at the end of the tuplestore, or are going backwards, try
 	 * to fetch a tuple from tuplestore.
 	 */
@@ -192,8 +204,12 @@ ExecInitCteScan(CteScan *node, EState *estate, int eflags)
 	 * It's not worth improving that as long as all the read pointers would
 	 * have REWIND anyway, but if we ever improve this logic then that aspect
 	 * should be considered too.
+	 *
+	 * The source of a multitable insert is never rescanned, and not keeping
+	 * its rows matters there.
 	 */
-	eflags |= EXEC_FLAG_REWIND;
+	if (!node->multiInsertSource)
+		eflags |= EXEC_FLAG_REWIND;
 
 	/*
 	 * CteScan should not have any children.
@@ -246,7 +262,17 @@ ExecInitCteScan(CteScan *node, EState *estate, int eflags)
 										  scanstate->eflags);
 		tuplestore_select_read_pointer(scanstate->leader->cte_table,
 									   scanstate->readptr);
-		tuplestore_rescan(scanstate->leader->cte_table);
+		/* nothing has been read if it's the source of a multitable insert */
+		if (!node->multiInsertSource)
+			tuplestore_rescan(scanstate->leader->cte_table);
+	}
+
+	/* Tell ExecMultiInsert() where to find the source */
+	if (node->multiInsertSource)
+	{
+		if (estate->es_multi_insert == NULL)
+			estate->es_multi_insert = palloc0_object(MultiInsertState);
+		estate->es_multi_insert->source = scanstate->leader;
 	}
 
 	/*

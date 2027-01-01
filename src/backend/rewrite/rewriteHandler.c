@@ -105,6 +105,7 @@ static Query *fireRIRrules(Query *parsetree, List *activeRIRs);
 static Bitmapset *adjust_view_column_set(Bitmapset *cols, List *targetlist);
 static List *get_generated_columns(Relation rel, int rt_index, bool include_stored);
 static bool mark_sequence_refs_walker(Node *node, void *context);
+static void rewriteMultiInsertSequences(Query *parsetree);
 
 
 /*
@@ -1462,6 +1463,124 @@ mark_sequence_refs_walker(Node *node, void *context)
 			func->funcformat = COERCE_SQL_SYNTAX;
 	}
 	return expression_tree_walker(node, mark_sequence_refs_walker, context);
+}
+
+/*
+ * In an Oracle multitable insert, each row of the source advances a sequence
+ * once if any target refers to its NEXTVAL, even if the conditions skip that
+ * target.  All references to NEXTVAL and CURRVAL have that value.  So let the
+ * source provide the value, and replace the references by Vars.
+ *
+ * This is done after rewriting to include column defaults.  References in
+ * subqueries are left alone; they can't be written in Oracle.
+ */
+typedef struct
+{
+	List	   *refs;			/* FuncExprs for sequence.NEXTVAL or CURRVAL */
+	List	   *sequences;		/* OIDs of sequences to be advanced */
+	int			firstattno;		/* column of the source for the first one */
+	int			varno;			/* RTE of the source in the current target */
+} MultiInsertSequences;
+
+static bool
+collect_sequence_refs(Node *node, MultiInsertSequences *context)
+{
+	if (node == NULL || IsA(node, Query))
+		return false;
+	if (IsA(node, FuncExpr) && IsSequenceRef((FuncExpr *) node))
+		context->refs = lappend(context->refs, node);
+	return expression_tree_walker(node, collect_sequence_refs, context);
+}
+
+static Node *
+replace_sequence_refs(Node *node, MultiInsertSequences *context)
+{
+	if (node == NULL || IsA(node, Query))
+		return node;
+	if (IsA(node, FuncExpr) && IsSequenceRef((FuncExpr *) node))
+	{
+		FuncExpr   *func = (FuncExpr *) node;
+
+		foreach_oid(seqid, context->sequences)
+		{
+			if (seqid == SequenceRefOid(func))
+				return (Node *) makeVar(context->varno,
+										context->firstattno + foreach_current_index(seqid),
+										func->funcresulttype, -1, InvalidOid, 0);
+		}
+	}
+	return expression_tree_mutator(node, replace_sequence_refs, context);
+}
+
+static void
+rewriteMultiInsertSequences(Query *parsetree)
+{
+	CommonTableExpr *source = linitial_node(CommonTableExpr, parsetree->cteList);
+	Query	   *sourceQuery = castNode(Query, source->ctequery);
+	List	   *targets = NIL;
+	MultiInsertSequences context = {0};
+
+	foreach_node(CommonTableExpr, cte, parsetree->cteList)
+	{
+		if (cte != source)
+			targets = lappend(targets, cte->ctequery);
+	}
+	targets = lappend(targets, parsetree);
+
+	foreach_node(Query, target, targets)
+		(void) collect_sequence_refs((Node *) target->targetList, &context);
+
+	/* Add the values to the source */
+	context.firstattno = list_length(sourceQuery->targetList) + 1;
+	foreach_node(FuncExpr, func, context.refs)
+	{
+		TargetEntry *tle;
+
+		if (func->funcid != F_NEXTVAL ||
+			list_member_oid(context.sequences, SequenceRefOid(func)))
+			continue;
+		context.sequences = lappend_oid(context.sequences, SequenceRefOid(func));
+
+		tle = makeTargetEntry((Expr *) copyObject(func),
+							  list_length(sourceQuery->targetList) + 1,
+							  psprintf("?nextval %d?",
+									   list_length(context.sequences)),
+							  false);
+		sourceQuery->targetList = lappend(sourceQuery->targetList, tle);
+		source->ctecolnames = lappend(source->ctecolnames,
+									  makeString(pstrdup(tle->resname)));
+		source->ctecoltypes = lappend_oid(source->ctecoltypes,
+										  func->funcresulttype);
+		source->ctecoltypmods = lappend_int(source->ctecoltypmods, -1);
+		source->ctecolcollations = lappend_oid(source->ctecolcollations,
+											   InvalidOid);
+	}
+	if (context.sequences == NIL)
+		return;
+
+	/* Use them in the targets */
+	foreach_node(Query, target, targets)
+	{
+		context.varno = 0;
+		foreach_node(RangeTblEntry, rte, target->rtable)
+		{
+			if (rte->rtekind == RTE_CTE &&
+				rte->ctelevelsup == (target == parsetree ? 0 : 1) &&
+				strcmp(rte->ctename, source->ctename) == 0)
+			{
+				context.varno = foreach_current_index(rte) + 1;
+				rte->coltypes = list_copy(source->ctecoltypes);
+				rte->coltypmods = list_copy(source->ctecoltypmods);
+				rte->colcollations = list_copy(source->ctecolcollations);
+				rte->eref->colnames = copyObject(source->ctecolnames);
+				break;
+			}
+		}
+		if (context.varno == 0)
+			elog(ERROR, "could not find the source of a multitable INSERT");
+		target->targetList = (List *)
+			replace_sequence_refs((Node *) target->targetList, &context);
+	}
 }
 
 
@@ -4255,6 +4374,11 @@ RewriteQuery(Query *parsetree, List *rewrite_events, int orig_rt_length,
 			}
 			/* WITH queries should never be canSetTag */
 			Assert(!ctequery->canSetTag);
+
+			/* ... except that a multitable insert counts the rows of all */
+			if (parsetree->multiInsert)
+				ctequery->canSetTag = true;
+
 			/* Push the single Query back into the CTE node */
 			cte->ctequery = (Node *) ctequery;
 		}
@@ -4503,6 +4627,11 @@ RewriteQuery(Query *parsetree, List *rewrite_events, int orig_rt_length,
 		 */
 		locks = matchLocks(event, rt_entry_relation,
 						   result_relation, parsetree, &hasUpdate);
+		if (parsetree->multiInsert && locks != NIL)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("multitable INSERT cannot be used with relation \"%s\" that has INSERT rules",
+							RelationGetRelationName(rt_entry_relation))));
 
 		product_orig_rt_length = list_length(parsetree->rtable);
 		product_queries = fireRules(parsetree,
@@ -4950,6 +5079,8 @@ QueryRewrite(Query *parsetree)
 	 * Apply all non-SELECT rules possibly getting 0 or many queries
 	 */
 	querylist = RewriteQuery(parsetree, NIL, 0, 0);
+	if (parsetree->multiInsert)
+		rewriteMultiInsertSequences(linitial_node(Query, querylist));
 
 	/*
 	 * Step 2

@@ -2506,6 +2506,7 @@ CreateCommandTag(Node *parsetree)
 
 			/* raw plannable queries */
 		case T_InsertStmt:
+		case T_MultiInsertStmt:
 			tag = CMDTAG_INSERT;
 			break;
 
@@ -3482,6 +3483,7 @@ GetCommandLogLevel(Node *parsetree)
 
 			/* raw plannable queries */
 		case T_InsertStmt:
+		case T_MultiInsertStmt:
 		case T_DeleteStmt:
 		case T_UpdateStmt:
 		case T_MergeStmt:

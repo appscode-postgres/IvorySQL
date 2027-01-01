@@ -772,6 +772,9 @@ typedef struct EState
 
 	List	   *es_auxmodifytables; /* List of secondary ModifyTableStates */
 
+	/* State of an Oracle multitable insert, see ExecMultiInsert(), or NULL */
+	struct MultiInsertState *es_multi_insert;
+
 	/*
 	 * this ExprContext is for per-output-tuple operations, such as constraint
 	 * checks and index-value computations.  It will be reset for each output
@@ -2077,10 +2080,28 @@ typedef struct CteScanState
 	PlanState  *cteplanstate;	/* PlanState for the CTE query itself */
 	/* Link to the "leader" CteScanState (possibly this same node) */
 	struct CteScanState *leader;
+	int64		multi_insert_nread; /* rows read, if in a multitable insert */
 	/* The remaining fields are only valid in the "leader" CteScanState */
 	Tuplestorestate *cte_table; /* rows already read from the CTE query */
 	bool		eof_cte;		/* reached end of CTE query? */
 } CteScanState;
+
+/* ----------------
+ *	 MultiInsertState information
+ *
+ *		The ModifyTable nodes of an Oracle multitable insert read the same
+ *		CTE.  They are run together so that all of them insert what they
+ *		have to for a row of the CTE before any of them sees the next one.
+ *		This struct is not a node; there is at most one in an EState.
+ * ----------------
+ */
+typedef struct MultiInsertState
+{
+	List	   *targets;		/* ModifyTableStates in the order of the text */
+	CteScanState *source;		/* leader of the scans of the source */
+	int64		nrows;			/* number of rows the scans may read for now */
+	bool		done;			/* no more rows, finish the ModifyTables */
+} MultiInsertState;
 
 /* ----------------
  *	 NamedTuplestoreScanState information

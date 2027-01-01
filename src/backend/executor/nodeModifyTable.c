@@ -81,6 +81,7 @@
 #include "utils/rangetypes.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
+#include "utils/tuplestore.h"
 
 typedef struct MTTargetRelLookup
 {
@@ -5071,6 +5072,13 @@ ExecModifyTable(PlanState *pstate)
 	}
 
 	/*
+	 * In a multitable insert, we get no row if it's the turn of another
+	 * target.  ExecMultiInsert() will call us again.
+	 */
+	if (estate->es_multi_insert != NULL && !estate->es_multi_insert->done)
+		return NULL;
+
+	/*
 	 * Insert remaining tuples for batch insert.
 	 */
 	if (estate->es_insert_pending_result_relations != NIL)
@@ -5084,6 +5092,54 @@ ExecModifyTable(PlanState *pstate)
 	node->mt_done = true;
 
 	return NULL;
+}
+
+/*
+ * ExecMultiInsert
+ *		Run the ModifyTable nodes of an Oracle multitable insert
+ *
+ * Each INTO clause has a ModifyTable node, which reads the rows of the source
+ * from a CTE.  If they ran one after the other, rows would not be inserted in
+ * the order of the source, which matters for triggers, sequences and the
+ * physical order, in particular if INTO clauses have the same target.  So let
+ * the nodes do their work for a row of the source before the next one is
+ * fetched.  That also allows to forget rows of the source at once.
+ */
+void
+ExecMultiInsert(EState *estate)
+{
+	MultiInsertState *state = estate->es_multi_insert;
+	ListCell   *lc;
+
+	Assert(state->targets != NIL);
+
+	if (state->done)
+		return;
+
+	/* As long as no row is released, this just fires BEFORE triggers */
+	foreach(lc, state->targets)
+		(void) ExecProcNode((PlanState *) lfirst(lc));
+
+	/* There is no scan if the planner found out that there are no rows */
+	while (state->source != NULL && !state->source->eof_cte)
+	{
+		CHECK_FOR_INTERRUPTS();
+
+		state->nrows++;
+		foreach(lc, state->targets)
+		{
+			TupleTableSlot *slot PG_USED_FOR_ASSERTS_ONLY;
+
+			slot = ExecProcNode((PlanState *) lfirst(lc));
+			Assert(TupIsNull(slot));
+		}
+		tuplestore_trim(state->source->cte_table);
+	}
+
+	/* Complete the nodes */
+	state->done = true;
+	foreach(lc, state->targets)
+		(void) ExecProcNode((PlanState *) lfirst(lc));
 }
 
 /*
@@ -5852,6 +5908,18 @@ ExecInitModifyTable(ModifyTable *node, EState *estate, int eflags)
 	if (!mtstate->canSetTag)
 		estate->es_auxmodifytables = lcons(mtstate,
 										   estate->es_auxmodifytables);
+
+	/*
+	 * All nodes of a multitable insert count rows, so they are canSetTag.
+	 * They are initialized in the order of the INTO clauses.
+	 */
+	if (node->multiInsert)
+	{
+		if (estate->es_multi_insert == NULL)
+			estate->es_multi_insert = palloc0_object(MultiInsertState);
+		estate->es_multi_insert->targets =
+			lappend(estate->es_multi_insert->targets, mtstate);
+	}
 
 	return mtstate;
 }

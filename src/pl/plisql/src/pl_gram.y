@@ -5115,6 +5115,8 @@ make_execsql_stmt(int firsttoken, int location, PLword *word, YYSTYPE *yylvalp, 
 	int			paren_depth = 0;
 	int			begin_depth = 0;
 	bool		in_routine_definition = false;
+	bool		multi_insert = false;
+	bool		multi_insert_checked = false;
 	int			token_count = 0;
 	char		tokens[4];		/* records the first few tokens */
 
@@ -5138,7 +5140,7 @@ make_execsql_stmt(int firsttoken, int location, PLword *word, YYSTYPE *yylvalp, 
 	 *
 	 * Because INTO is sometimes used in the main SQL grammar, we have to be
 	 * careful not to take any such usage of INTO as a PL/iSQL INTO clause.
-	 * There are currently three such cases:
+	 * There are currently four such cases:
 	 *
 	 * 1. SELECT ... INTO.  We don't care, we just override that with the
 	 * PL/iSQL definition.
@@ -5153,6 +5155,9 @@ make_execsql_stmt(int firsttoken, int location, PLword *word, YYSTYPE *yylvalp, 
 	 * or WITH, so we just check for IMPORT as the command's first token.
 	 * (If IMPORT FOREIGN SCHEMA returned data someone might wish to capture
 	 * with an INTO-variables clause, we'd have to work much harder here.)
+	 *
+	 * 4. INSERT ALL and INSERT FIRST have any number of INTO clauses, but no
+	 * RETURNING, so none of them has variables.
 	 *
 	 * Fortunately, INTO is a fully reserved word in the main grammar, so
 	 * at least we need not worry about it appearing as an identifier.
@@ -5208,10 +5213,18 @@ make_execsql_stmt(int firsttoken, int location, PLword *word, YYSTYPE *yylvalp, 
 			break;
 		if (tok == 0)
 			yyerror(yyllocp, NULL,  yyscanner, "unexpected end of function definition");
+		if (prev_tok == K_INSERT && firsttoken == K_INSERT && !multi_insert_checked)
+		{
+			/* INSERT ALL, INSERT FIRST or INSERT WHEN */
+			multi_insert_checked = true;
+			multi_insert = (tok != K_INTO);
+		}
 		if (tok == K_INTO)
 		{
 			if (prev_tok == K_INSERT)
 				continue;		/* INSERT INTO is not an INTO-target */
+			if (multi_insert)
+				continue;		/* nor is any INTO in a multitable insert */
 			if (prev_tok == K_MERGE)
 				continue;		/* MERGE INTO is not an INTO-target */
 			if (firsttoken == K_IMPORT)

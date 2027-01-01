@@ -51,6 +51,7 @@
 #include "executor/executor.h"
 #include "executor/execPartition.h"
 #include "executor/instrument.h"
+#include "executor/nodeModifyTable.h"
 #include "executor/nodeSubplan.h"
 #include "foreign/fdwapi.h"
 #include "mb/pg_wchar.h"
@@ -1797,6 +1798,10 @@ ExecutePlan(QueryDesc *queryDesc,
 	estate->es_use_parallel_mode = use_parallel_mode;
 	if (use_parallel_mode)
 		EnterParallelMode();
+
+	/* A multitable insert has to run several nodes together */
+	if (estate->es_multi_insert != NULL)
+		ExecMultiInsert(estate);
 
 	/*
 	 * Loop until we've processed the proper number of tuples from the plan.

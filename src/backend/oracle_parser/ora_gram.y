@@ -64,6 +64,7 @@
 #include "utils/guc.h"
 #include "utils/numeric.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_errnum.h"
 #include "utils/xml.h"
 #include "parser/parse_param.h"
 
@@ -193,6 +194,10 @@ static ConnectByClause *addSiblingsClause(Node *connectBy, List *siblings,
 										  int location,
 										  ora_core_yyscan_t yyscanner);
 static Node *makeConnectByOp(ConnectByOp op, Node *arg, int location);
+static Node *makeMultiInsert(WithClause *with, int withloc, Node *head,
+							 List *clauses, Node *selectStmt, int selectloc,
+							 int next, const YYSTYPE *nextval, YYLTYPE nextloc,
+							 ora_core_yyscan_t yyscanner);
 static Node *doNegate(Node *n, int location);
 static void doNegateFloat(Float *v);
 static Node *makeAndExpr(Node *lexpr, Node *rexpr, int location);
@@ -330,6 +335,7 @@ static bool oracleJoinOpExists(const Node *expr);
 		DropTransformStmt
 		DropUserMappingStmt ExplainStmt FetchStmt
 		GrantStmt GrantRoleStmt ImportForeignSchemaStmt IndexStmt InsertStmt
+		MultiInsertStmt
 		ListenStmt LoadStmt LockStmt MergeStmt NotifyStmt ExplainableStmt PreparableStmt
 		CreateFunctionStmt AlterFunctionStmt ReindexStmt RemoveAggrStmt
 		RemoveFuncStmt RemoveOperStmt RenameStmt RepackStmt ReturnStmt RevokeStmt RevokeRoleStmt
@@ -558,6 +564,9 @@ static bool oracleJoinOpExists(const Node *expr);
 %type <defelt>	SeqOptElem
 
 %type <istmt>	insert_rest
+%type <list>	multi_insert_clauses
+%type <node>	multi_insert_head multi_insert_prefix multi_insert_target
+				multi_insert_cols multi_insert_full
 %type <infer>	opt_conf_expr
 %type <onconflict> opt_on_conflict
 %type <mergewhen>	merge_insert merge_update merge_delete
@@ -1334,6 +1343,7 @@ stmt:
 			| ImportForeignSchemaStmt
 			| IndexStmt
 			| InsertStmt
+			| MultiInsertStmt
 			| ListenStmt
 			| RefreshMatViewStmt
 			| LoadStmt
@@ -15584,6 +15594,7 @@ ExplainStmt:
 ExplainableStmt:
 			SelectStmt
 			| InsertStmt
+			| MultiInsertStmt
 			| UpdateStmt
 			| DeleteStmt
 			| MergeStmt
@@ -15619,6 +15630,7 @@ prep_type_clause: '(' type_list ')'			{ $$ = $2; }
 PreparableStmt:
 			SelectStmt
 			| InsertStmt
+			| MultiInsertStmt
 			| UpdateStmt
 			| DeleteStmt
 			| MergeStmt						/* by default all are $$=$1 */
@@ -15744,6 +15756,137 @@ InsertStmt:
 					$6->returningClause = $8;
 					$6->withClause = $1;
 					$$ = (Node *) $6;
+				}
+		;
+
+/*
+ * Oracle multitable insert
+ *
+ * The INTO clauses are a flat list here, so that there can be many of them;
+ * addMultiInsertClause() sorts out which WHEN or ELSE they belong to.  The
+ * last one is not part of that list, because a parenthesis after the target
+ * can begin a list of columns as well as the subquery.
+ */
+MultiInsertStmt:
+			opt_with_clause multi_insert_head multi_insert_clauses multi_insert_full SelectStmt
+				{
+					$$ = makeMultiInsert($1, @1, $2, lappend($3, $4), $5, @5,
+										 yychar, &yylval, yylloc, yyscanner);
+				}
+			| opt_with_clause multi_insert_head multi_insert_clauses multi_insert_cols SelectStmt
+				{
+					$$ = makeMultiInsert($1, @1, $2, lappend($3, $4), $5, @5,
+										 yychar, &yylval, yylloc, yyscanner);
+				}
+			| opt_with_clause multi_insert_head multi_insert_clauses multi_insert_target SelectStmt
+				{
+					$$ = makeMultiInsert($1, @1, $2, lappend($3, $4), $5, @5,
+										 yychar, &yylval, yylloc, yyscanner);
+				}
+		;
+
+multi_insert_head:
+			INSERT ALL
+				{
+					$$ = (Node *) makeNode(MultiInsertStmt);
+				}
+			| INSERT FIRST_P
+				{
+					MultiInsertStmt *n = makeNode(MultiInsertStmt);
+
+					n->first = true;
+					$$ = (Node *) n;
+				}
+			| INSERT WHEN a_expr THEN
+				{
+					MultiInsertStmt *n = makeNode(MultiInsertStmt);
+					MultiInsertBranch *b = makeNode(MultiInsertBranch);
+
+					b->condition = $3;
+					b->location = @2;
+					n->branches = list_make1(b);
+					$$ = (Node *) n;
+				}
+		;
+
+multi_insert_clauses:
+			multi_insert_clauses multi_insert_full		{ $$ = lappend($1, $2); }
+			| multi_insert_clauses multi_insert_cols	{ $$ = lappend($1, $2); }
+			| multi_insert_clauses multi_insert_target	{ $$ = lappend($1, $2); }
+			| /*EMPTY*/									{ $$ = NIL; }
+		;
+
+/* These return a MultiInsertBranch with one INTO clause. */
+multi_insert_target:
+			multi_insert_prefix INTO
+				{ pg_yyget_extra(yyscanner)->insert_target_state = ORA_INSERT_TARGET_NAME; }
+			insert_target
+				{
+					MultiInsertBranch *b = (MultiInsertBranch *) $1;
+					InsertStmt *n = makeNode(InsertStmt);
+
+					if (b->location < 0)
+						b->location = @2;
+					n->relation = $4;
+					b->intoClauses = list_make1(n);
+					$$ = $1;
+				}
+		;
+
+multi_insert_cols:
+			multi_insert_target '(' insert_column_list ')'
+				{
+					MultiInsertBranch *b = (MultiInsertBranch *) $1;
+
+					linitial_node(InsertStmt, b->intoClauses)->cols = $3;
+					$$ = $1;
+				}
+		;
+
+multi_insert_full:
+			multi_insert_target VALUES '(' expr_list ')'
+				{
+					MultiInsertBranch *b = (MultiInsertBranch *) $1;
+					SelectStmt *n = makeNode(SelectStmt);
+
+					n->valuesLists = list_make1($4);
+					linitial_node(InsertStmt, b->intoClauses)->selectStmt = (Node *) n;
+					$$ = $1;
+				}
+			| multi_insert_cols VALUES '(' expr_list ')'
+				{
+					MultiInsertBranch *b = (MultiInsertBranch *) $1;
+					SelectStmt *n = makeNode(SelectStmt);
+
+					n->valuesLists = list_make1($4);
+					linitial_node(InsertStmt, b->intoClauses)->selectStmt = (Node *) n;
+					$$ = $1;
+				}
+		;
+
+multi_insert_prefix:
+			WHEN a_expr THEN
+				{
+					MultiInsertBranch *b = makeNode(MultiInsertBranch);
+
+					b->condition = $2;
+					b->location = @1;
+					$$ = (Node *) b;
+				}
+			| ELSE
+				{
+					MultiInsertBranch *b = makeNode(MultiInsertBranch);
+
+					b->isElse = true;
+					b->location = @1;
+					$$ = (Node *) b;
+				}
+			| /*EMPTY*/
+				{
+					MultiInsertBranch *b = makeNode(MultiInsertBranch);
+
+					b->location = -1;
+					$$ = (Node *) b;
 				}
 		;
 
@@ -25150,6 +25293,77 @@ addSiblingsClause(Node *connectBy, List *siblings, int location,
 		n->siblings = siblings;
 	}
 	return n;
+}
+
+/* makeMultiInsert()
+ * Complete a multitable insert, whose head can have the first WHEN condition.
+ *
+ * Each of the clauses is a MultiInsertBranch with one INTO clause.  If it has
+ * neither WHEN nor ELSE, the INTO clause belongs to the branch before.
+ */
+static Node *
+makeMultiInsert(WithClause *with, int withloc, Node *head, List *clauses,
+				Node *selectStmt, int selectloc,
+				int next, const YYSTYPE *nextval, YYLTYPE nextloc,
+				ora_core_yyscan_t yyscanner)
+{
+	MultiInsertStmt *n = (MultiInsertStmt *) head;
+
+	if (with != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("WITH is not allowed before a multitable INSERT"),
+				 errhint("Write the WITH clause at the start of the subquery."),
+				 parser_errposition(withloc)));
+
+	foreach_node(MultiInsertBranch, clause, clauses)
+	{
+		MultiInsertBranch *last = NULL;
+		bool		conditional = clause->condition != NULL || clause->isElse;
+
+		if (n->branches != NIL)
+			last = llast_node(MultiInsertBranch, n->branches);
+
+		if (last != NULL && !conditional)
+			last->intoClauses = list_concat(last->intoClauses,
+											clause->intoClauses);
+		else if (last == NULL ? (n->first && !conditional) || clause->isElse :
+				 last->condition == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("%s is not allowed here in a multitable INSERT",
+							clause->isElse ? "ELSE" : conditional ? "WHEN" : "INTO"),
+					 errhint("The syntax is INSERT ALL INTO ... or INSERT {ALL | FIRST} WHEN ... THEN INTO ... [ELSE INTO ...]."),
+					 parser_errposition(clause->location)));
+		else
+			n->branches = lappend(n->branches, clause);
+	}
+
+	if (IsA(selectStmt, SelectStmt) &&
+		((SelectStmt *) selectStmt)->valuesLists != NIL)
+	{
+		/*
+		 * The last VALUES clause has become the subquery, as no other one
+		 * follows.  Look at what does follow for a better message.  LOG isn't
+		 * a keyword.
+		 */
+		if (next == RETURNING ||
+			(next == IDENT && pg_strcasecmp(nextval->str, "log") == 0))
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("%s is not supported in a multitable INSERT",
+							next == RETURNING ? "RETURNING" : "LOG ERRORS"),
+					 parser_errposition(nextloc)));
+
+		ereport(ERROR,
+				(ora_errcode(928),
+				 errmsg("ORA-00928: missing SELECT keyword"),
+				 errhint("A multitable INSERT needs a subquery, for example SELECT * FROM dual."),
+				 parser_errposition(selectloc)));
+	}
+	n->selectStmt = selectStmt;
+
+	return (Node *) n;
 }
 
 /* makeConnectByOp()
