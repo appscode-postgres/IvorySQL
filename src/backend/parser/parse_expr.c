@@ -688,6 +688,8 @@ transformIndirection(ParseState *pstate, A_Indirection *ind)
 															   subscripts,
 															   false);
 			subscripts = NIL;
+			if (compatible_db == ORA_PARSER)
+				result = OraDereferenceObject(pstate, result, location);
 
 			/*
 			 * In Oracle, "f(x).COUNT" is a method of the collection that f
@@ -852,7 +854,8 @@ transformSequenceRef(ParseState *pstate, ColumnRef *cref)
 /*
  * In Oracle mode, alias.column.attribute is an attribute of an object, and the
  * attribute can have attributes, too.  Instead of an alias, the name of the table
- * works as well, unlike in Oracle.  Returns NULL if the names don't fit.
+ * works as well, unlike in Oracle.  An attribute that is a reference stands for
+ * the object.  Returns NULL if the names don't fit.
  */
 static Node *
 transformAttributeRef(ParseState *pstate, ColumnRef *cref)
@@ -872,7 +875,10 @@ transformAttributeRef(ParseState *pstate, ColumnRef *cref)
 	for (int i = 2; node != NULL && i < list_length(cref->fields); i++)
 	{
 		char	   *name = strVal(list_nth(cref->fields, i));
-		Oid			relid = typeOrDomainTypeRelid(exprType(node));
+		Oid			relid;
+
+		node = OraDereferenceObject(pstate, node, cref->location);
+		relid = typeOrDomainTypeRelid(exprType(node));
 
 		/* not a function with this argument */
 		if (!OidIsValid(relid) || get_attnum(relid, name) <= 0)
@@ -2357,7 +2363,6 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 		list_length(fn->funcname) == 1 &&
 		strcmp(strVal(linitial(fn->funcname)), "deref") == 0)
 	{
-		Oid			objectType;
 		Node	   *ref;
 
 		if (list_length(targs) != 1)
@@ -2365,18 +2370,12 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 					(errcode(ERRCODE_SYNTAX_ERROR),
 					 errmsg("DEREF requires one REF argument")));
 		ref = linitial(targs);
-		objectType = get_typrefbase(exprType(ref));
-		if (!OidIsValid(objectType))
+		if (!OidIsValid(get_typrefbase(exprType(ref))))
 			ereport(ERROR,
 					(errcode(ERRCODE_DATATYPE_MISMATCH),
 					 errmsg("DEREF requires a typed REF value"),
 					 parser_errposition(pstate, fn->location)));
-		return ParseFuncOrColumn(pstate,
-									list_make2(makeString("sys"),
-												makeString("ora_deref_internal")),
-									list_make2(ref, makeNullConst(objectType, -1,
-															 InvalidOid)),
-									last_srf, fn, false, fn->location);
+		return OraDereferenceObject(pstate, ref, fn->location);
 	}
 
 	/*

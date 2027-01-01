@@ -32,6 +32,7 @@ typedef enum
 
 
 extern bool OraIsXmlType(Oid type);
+extern Node *OraDereferenceObject(ParseState *pstate, Node *node, int location);
 extern Node *ParseMethodCall(ParseState *pstate, Node *self, char *name,
 							 List *fargs, Node *last_srf, FuncCall *fn,
 							 int location);

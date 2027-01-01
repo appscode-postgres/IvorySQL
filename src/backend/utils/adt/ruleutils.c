@@ -11923,6 +11923,15 @@ get_func_expr(FuncExpr *expr, deparse_context *context,
 		get_rule_expr(ora_nls_original(expr), context, showimplicit);
 		return;
 	}
+	if (funcoid == F_ORA_DEREF_AS_OWNER)
+	{
+		/* only the first two arguments are in the text of a view */
+		expr = makeFuncExpr(F_ORA_DEREF_INTERNAL, expr->funcresulttype,
+							list_copy_head(expr->args, 2), expr->funccollid,
+							expr->inputcollid, expr->funcformat);
+		funcoid = expr->funcid;
+		args = expr->args;
+	}
 
 	/*
 	 * If the function call came from an implicit coercion, then just show the

@@ -23,7 +23,9 @@
 #include "catalog/namespace.h"
 #include "catalog/objectaccess.h"
 #include "catalog/pg_rewrite.h"
+#include "catalog/pg_type.h"
 #include "miscadmin.h"
+#include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_ora_view.h"
 #include "parser/parse_utilcmd.h"
@@ -32,8 +34,10 @@
 #include "rewrite/rewriteSupport.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
+#include "utils/memutils.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
 
@@ -42,6 +46,7 @@ static void checkRuleResultList(List *targetList, TupleDesc resultDesc,
 								bool isSelect, bool requireColumnNameMatch);
 static bool setRuleCheckAsUser_walker(Node *node, Oid *context);
 static void setRuleCheckAsUser_Query(Query *qry, Oid userid);
+static bool setDerefAsOwner_walker(Node *node, Oid *context);
 
 
 /*
@@ -615,11 +620,40 @@ checkRuleResultList(List *targetList, TupleDesc resultDesc, bool isSelect,
  * setRuleCheckAsUser
  *		Recursively scan a query or expression tree and set the checkAsUser
  *		field to the given userid in all RTEPermissionInfos of the query.
+ *		References to objects are followed with the rights of this user, too.
  */
 void
 setRuleCheckAsUser(Node *node, Oid userid)
 {
 	(void) setRuleCheckAsUser_walker(node, &userid);
+	if (OidIsValid(userid))
+		(void) setDerefAsOwner_walker(node, &userid);
+}
+
+static bool
+setDerefAsOwner_walker(Node *node, Oid *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, Query))
+		return query_tree_walker((Query *) node, setDerefAsOwner_walker,
+								 context, 0);
+	if (IsA(node, FuncExpr) &&
+		((FuncExpr *) node)->funcid == F_ORA_DEREF_INTERNAL)
+	{
+		FuncExpr   *func = (FuncExpr *) node;
+		MemoryContext oldcontext;
+
+		/* rules live as long as the relcache entry */
+		oldcontext = MemoryContextSwitchTo(GetMemoryChunkContext(func));
+		func->funcid = F_ORA_DEREF_AS_OWNER;
+		func->args = lappend(func->args,
+							 makeConst(INTERNALOID, -1, InvalidOid,
+									   sizeof(Datum),
+									   ObjectIdGetDatum(*context), false, true));
+		MemoryContextSwitchTo(oldcontext);
+	}
+	return expression_tree_walker(node, setDerefAsOwner_walker, context);
 }
 
 static bool
