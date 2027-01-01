@@ -14,6 +14,7 @@
 #define SNAPMGR_H
 
 #include "access/transam.h"
+#include "datatype/timestamp.h"
 #include "utils/relcache.h"
 #include "utils/resowner.h"
 #include "utils/snapshot.h"
@@ -89,6 +90,8 @@ extern void PushCopiedSnapshot(Snapshot snapshot);
 extern void UpdateActiveSnapshotCommandId(void);
 extern void PopActiveSnapshot(void);
 extern Snapshot GetActiveSnapshot(void);
+extern TimestampTz GetStatementClockTimestamp(void);
+extern void SetStatementClockTimestamp(TimestampTz clock);
 extern bool ActiveSnapshotSet(void);
 
 extern Snapshot RegisterSnapshot(Snapshot snapshot);

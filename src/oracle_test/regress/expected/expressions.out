@@ -34,8 +34,8 @@ SELECT now()::time(3)::text = localtime(3)::text;
  t
 (1 row)
 
--- current_time[stamp]/ localtime[stamp] (always matches because of transactional behaviour)
-SELECT current_timestamp = NOW();
+-- current_timestamp is the time of the statement, now() that of the transaction
+SELECT current_timestamp >= NOW();
  ?column? 
 ----------
  t
