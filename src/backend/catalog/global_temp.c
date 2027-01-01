@@ -41,6 +41,7 @@
 
 #include "access/amapi.h"
 #include "access/genam.h"
+#include "access/htup_details.h"
 #include "access/multixact.h"
 #include "access/parallel.h"
 #include "access/relation.h"
@@ -66,6 +67,7 @@
 #include "utils/memutils.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
+#include "utils/syscache.h"
 
 /*
  * Sessions that use a table hold one mode of the "in use" lock, and DDL takes
@@ -231,6 +233,24 @@ remove_files_callback(int code, Datum arg)
 
 	MyProc->globalTempFrozenXid = InvalidTransactionId;
 	MyProc->globalTempMinMulti = InvalidMultiXactId;
+}
+
+/*
+ * Is this a global temporary table, or an index or TOAST table of one?
+ *
+ * Callers need no lock: false if the relation has just been dropped.
+ */
+bool
+IsGlobalTempRelation(Oid relid)
+{
+	HeapTuple	tup = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));
+	bool		result;
+
+	if (!HeapTupleIsValid(tup))
+		return false;
+	result = ((Form_pg_class) GETSTRUCT(tup))->relpersistence == RELPERSISTENCE_GLOBAL_TEMP;
+	ReleaseSysCache(tup);
+	return result;
 }
 
 /*
@@ -479,9 +499,9 @@ GlobalTempDiscard(void)
 }
 
 /*
- * Raise ORA-14452, or ORA-14450 for ALTER TABLE, if this or another session has rows in the table, or in the
- * table of the index.  Otherwise, nobody can get any until the end of the
- * transaction.
+ * Raise ORA-14452, or ORA-14450 for ALTER TABLE, if this or another session has
+ * rows in the table, or in the table of the index.  Otherwise, nobody can get
+ * any until the end of the transaction.
  *
  * Call this before taking a lock on the table, which might have to wait for
  * the other session.

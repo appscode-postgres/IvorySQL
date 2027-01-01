@@ -3436,7 +3436,8 @@ ReindexIndex(const ReindexStmt *stmt, const ReindexParams *params, bool isTopLev
 	if (relkind == RELKIND_PARTITIONED_INDEX)
 		ReindexPartitions(stmt, indOid, params, isTopLevel);
 	else if ((params->options & REINDEXOPT_CONCURRENTLY) != 0 &&
-			 persistence != RELPERSISTENCE_TEMP)
+			 persistence != RELPERSISTENCE_TEMP &&
+			 persistence != RELPERSISTENCE_GLOBAL_TEMP)
 		ReindexRelationConcurrently(stmt, indOid, params);
 	else
 	{
@@ -3552,7 +3553,8 @@ ReindexTable(const ReindexStmt *stmt, const ReindexParams *params, bool isTopLev
 	if (get_rel_relkind(heapOid) == RELKIND_PARTITIONED_TABLE)
 		ReindexPartitions(stmt, heapOid, params, isTopLevel);
 	else if ((params->options & REINDEXOPT_CONCURRENTLY) != 0 &&
-			 get_rel_persistence(heapOid) != RELPERSISTENCE_TEMP)
+			 get_rel_persistence(heapOid) != RELPERSISTENCE_TEMP &&
+			 !IsGlobalTempRelation(heapOid))
 	{
 		result = ReindexRelationConcurrently(stmt, heapOid, params);
 
@@ -3698,6 +3700,10 @@ ReindexMultipleTables(const ReindexStmt *stmt, const ReindexParams *params)
 		 */
 		if (classtuple->relkind != RELKIND_RELATION &&
 			classtuple->relkind != RELKIND_MATVIEW)
+			continue;
+
+		/* The indexes of global temporary tables can't be rebuilt */
+		if (classtuple->relpersistence == RELPERSISTENCE_GLOBAL_TEMP)
 			continue;
 
 		/* Skip temp tables of other backends; we can't reindex them at all */

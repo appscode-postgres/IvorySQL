@@ -2097,7 +2097,7 @@ vacuum_rel(Oid relid, RangeVar *relation, VacuumParams params,
 	 * Other sessions have the same global temporary table open, and it has
 	 * nobody's rows but ours.  So VACUUM FULL does the same as VACUUM.
 	 */
-	if (get_rel_persistence(relid) == RELPERSISTENCE_GLOBAL_TEMP)
+	if (IsGlobalTempRelation(relid))
 		params.options &= ~VACOPT_FULL;
 
 	/*

@@ -658,8 +658,9 @@ get_parallel_tables_list(PGconn *conn, ReindexType type,
 								 "   AND c.relkind IN ("
 								 CppAsString2(RELKIND_RELATION) ", "
 								 CppAsString2(RELKIND_MATVIEW) ")\n"
-								 "   AND c.relpersistence != "
-								 CppAsString2(RELPERSISTENCE_TEMP) "\n"
+								 "   AND c.relpersistence NOT IN ("
+								 CppAsString2(RELPERSISTENCE_TEMP) ", "
+								 CppAsString2(RELPERSISTENCE_GLOBAL_TEMP) ")\n"
 								 " ORDER BY c.relpages DESC;");
 			break;
 
@@ -681,8 +682,9 @@ get_parallel_tables_list(PGconn *conn, ReindexType type,
 									 " WHERE c.relkind IN ("
 									 CppAsString2(RELKIND_RELATION) ", "
 									 CppAsString2(RELKIND_MATVIEW) ")\n"
-									 "   AND c.relpersistence != "
-									 CppAsString2(RELPERSISTENCE_TEMP) "\n"
+									 "   AND c.relpersistence NOT IN ("
+									 CppAsString2(RELPERSISTENCE_TEMP) ", "
+									 CppAsString2(RELPERSISTENCE_GLOBAL_TEMP) ")\n"
 									 " AND ns.nspname IN (");
 
 				for (cell = user_list->head; cell; cell = cell->next)

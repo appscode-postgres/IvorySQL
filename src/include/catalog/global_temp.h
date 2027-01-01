@@ -17,6 +17,7 @@
 #include "utils/relcache.h"
 
 /* GlobalTempOpenStorage() is in rel.h, for RelationGetSmgr() */
+extern bool IsGlobalTempRelation(Oid relid);
 extern void GlobalTempInitRelation(Relation rel);
 extern RelFileNumber GlobalTempGetFileNumber(Oid relid);
 extern void GlobalTempDropStorage(Relation rel);

@@ -207,3 +207,15 @@ CALL DBMS_SESSION.SET_CONTEXT('app_ctx', 'who', 'bob');
 SELECT conname, conenforced, convalidated, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'ddl_state'::regclass ORDER BY conname COLLATE "C";
 SELECT * FROM ddl_state;
 SELECT * FROM ddl_null_view;
+
+-- Global temporary tables
+SELECT c.relname, c.relkind, c.relpersistence, c.reloptions FROM pg_class c WHERE c.relname LIKE 'gt\_%' ESCAPE '\' ORDER BY c.relname COLLATE "C";
+SELECT count(*) FROM gt_keep;
+INSERT INTO gt_keep VALUES (1, 'one');
+INSERT INTO gt_keep VALUES (-1, 'two');
+START TRANSACTION;
+INSERT INTO gt_del (c) VALUES (rpad('c', 9000, 'd'));
+SELECT id > 0 AS has_id, v, length(c) FROM gt_del;
+COMMIT;
+SELECT count(*) FROM gt_del;
+SELECT gt_pkg.first() FROM dual;

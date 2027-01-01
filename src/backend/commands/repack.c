@@ -606,6 +606,14 @@ cluster_rel(RepackCommand cmd, Relation OldHeap, Oid indexOid,
 				errmsg("cannot execute %s on temporary tables of other sessions",
 					   RepackCommandAsString(cmd)));
 
+	/* The files of a global temporary table belong to the sessions */
+	if (OldHeap->rd_globaltemp)
+		ereport(ERROR,
+				errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+		/*- translator: first %s is name of a SQL command, eg. REPACK */
+				errmsg("cannot execute %s on a global temporary table",
+					   RepackCommandAsString(cmd)));
+
 	/*
 	 * Also check for active uses of the relation in the current transaction,
 	 * including open scans and pending AFTER trigger events.
@@ -2356,9 +2364,10 @@ get_tables_to_repack(RepackCommand cmd, bool usingindex, MemoryContext permcxt)
 			}
 			classForm = (Form_pg_class) GETSTRUCT(classtup);
 
-			/* Skip temp relations belonging to other sessions */
-			if (classForm->relpersistence == RELPERSISTENCE_TEMP &&
-				!isTempOrTempToastNamespace(classForm->relnamespace))
+			/* Skip global temp tables, and temp ones of other sessions */
+			if (classForm->relpersistence == RELPERSISTENCE_GLOBAL_TEMP ||
+				(classForm->relpersistence == RELPERSISTENCE_TEMP &&
+				 !isTempOrTempToastNamespace(classForm->relnamespace)))
 			{
 				ReleaseSysCache(classtup);
 				UnlockRelationOid(index->indrelid, AccessShareLock);
@@ -2421,9 +2430,10 @@ get_tables_to_repack(RepackCommand cmd, bool usingindex, MemoryContext permcxt)
 				continue;
 			}
 
-			/* Skip temp relations belonging to other sessions */
-			if (class->relpersistence == RELPERSISTENCE_TEMP &&
-				!isTempOrTempToastNamespace(class->relnamespace))
+			/* Skip global temp tables, and temp ones of other sessions */
+			if (class->relpersistence == RELPERSISTENCE_GLOBAL_TEMP ||
+				(class->relpersistence == RELPERSISTENCE_TEMP &&
+				 !isTempOrTempToastNamespace(class->relnamespace)))
 			{
 				UnlockRelationOid(class->oid, AccessShareLock);
 				continue;

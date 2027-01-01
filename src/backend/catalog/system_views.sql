@@ -273,6 +273,8 @@ CREATE VIEW pg_stats WITH (security_barrier) AS
          LEFT JOIN pg_namespace n ON (n.oid = c.relnamespace)
     WHERE NOT attisdropped
     AND has_column_privilege(c.oid, a.attnum, 'select')
+    -- the values come from the rows of whichever session analyzed it
+    AND (c.relpersistence <> 'g' OR pg_has_role(c.relowner, 'USAGE'))
     AND (c.relrowsecurity = false OR NOT row_security_active(c.oid));
 
 REVOKE ALL ON pg_statistic FROM public;

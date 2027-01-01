@@ -2259,8 +2259,7 @@ ExecuteTruncate(TruncateStmt *stmt)
 		myrelid = RangeVarGetRelidExtended(rv, NoLock,
 										   RVR_MISSING_OK | RVR_FOLLOW_SYNONYM,
 										   NULL, NULL);
-		if (OidIsValid(myrelid) &&
-			get_rel_persistence(myrelid) == RELPERSISTENCE_GLOBAL_TEMP)
+		if (OidIsValid(myrelid) && IsGlobalTempRelation(myrelid))
 			lockmode = RowExclusiveLock;
 
 		myrelid = RangeVarGetRelidExtended(rv, lockmode,
