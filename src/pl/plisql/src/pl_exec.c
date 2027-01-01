@@ -474,6 +474,11 @@ static void exec_move_row(PLiSQL_execstate * estate,
 						  HeapTuple tup, TupleDesc tupdesc);
 static void revalidate_rectypeid(PLiSQL_rec * rec);
 static void check_cursor_rowtype(PLiSQL_var *curvar, Portal portal);
+static void get_declared_field_type(PLiSQL_execstate * estate,
+									PLiSQL_recfield * recfield,
+									Oid *typeId, int32 *typMod, Oid *collation);
+static bool record_has_declared_fields(PLiSQL_rec * rec);
+static bool record_accepts_type(PLiSQL_rec * rec, Oid typeid, int32 typmod);
 static ExpandedRecordHeader *make_expanded_record_for_rec(PLiSQL_execstate * estate,
 														  PLiSQL_rec * rec,
 														  TupleDesc srctupdesc,
@@ -4091,6 +4096,7 @@ exec_stmt_forc(PLiSQL_execstate * estate, PLiSQL_stmt_forc * stmt)
 	portal = exec_open_cursor_query(estate, curvar->cursor_explicit_expr,
 									curvar->pkgoid, curname,
 									curvar->cursor_options);
+	plisql_check_cursor_rowdesc(curvar, portal->tupDesc);
 
 	/*
 	 * If cursor variable was NULL, store the generated portal name in it
@@ -5261,6 +5267,7 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	func->cur_estate = estate;
 
 	estate->func = func;
+	estate->compile_only = false;
 	estate->outer_estate = NULL;
 	estate->trigdata = NULL;
 	estate->evtrigdata = NULL;
@@ -6811,6 +6818,7 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 	portal = exec_open_cursor_query(estate, query, query_pkgoid, curname,
 									cursor_options);
 	check_cursor_rowtype(curvar, portal);
+	plisql_check_cursor_rowdesc(curvar, portal->tupDesc);
 
 	/*
 	 * If cursor variable was NULL, store the generated portal name in it,
@@ -8010,6 +8018,59 @@ plisql_exec_get_datum_type(PLiSQL_execstate * estate,
 }
 
 /*
+ * Get the type of a record's field from the declaration of the record, which
+ * need not have a value.
+ */
+static void
+get_declared_field_type(PLiSQL_execstate * estate, PLiSQL_recfield * recfield,
+						Oid *typeId, int32 *typMod, Oid *collation)
+{
+	PLiSQL_function *func = estate->func;
+	PLiSQL_rec *rec;
+	PLiSQL_type *type;
+	TupleDesc	tupdesc;
+	bool		found = false;
+
+	/* estate->datums is complete, even if the package is being compiled */
+	if (OidIsValid(recfield->pkgoid) &&
+		(func->item == NULL || func->item->pkey != recfield->pkgoid))
+		rec = (PLiSQL_rec *) get_package_datum_bydno(estate, recfield->pkgoid,
+													 recfield->recparentno);
+	else
+		rec = (PLiSQL_rec *) estate->datums[recfield->recparentno];
+
+	type = rec->datatype;
+	if (type == NULL || (type->typoid == RECORDOID && type->atttypmod < 0))
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("record \"%s\" is not assigned yet", rec->refname),
+				 errdetail("The types of its fields must be known when the code is compiled.")));
+
+	tupdesc = lookup_rowtype_tupdesc_domain(type->typoid, type->atttypmod,
+											false);
+	for (int i = 0; i < tupdesc->natts && !found; i++)
+	{
+		Form_pg_attribute attr = TupleDescAttr(tupdesc, i);
+
+		if (!attr->attisdropped &&
+			strcmp(NameStr(attr->attname), recfield->fieldname) == 0)
+		{
+			*typeId = attr->atttypid;
+			*typMod = attr->atttypmod;
+			*collation = attr->attcollation;
+			found = true;
+		}
+	}
+	ReleaseTupleDesc(tupdesc);
+
+	if (!found)
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_COLUMN),
+				 errmsg("record \"%s\" has no field \"%s\"",
+						rec->refname, recfield->fieldname)));
+}
+
+/*
  * plisql_exec_get_datum_type_info			Get datatype etc of a PLiSQL_datum
  *
  * An extended version of plisql_exec_get_datum_type, which also retrieves the
@@ -8021,6 +8082,18 @@ plisql_exec_get_datum_type_info(PLiSQL_execstate * estate,
 								PLiSQL_datum * datum,
 								Oid *typeId, int32 *typMod, Oid *collation)
 {
+	if (estate->compile_only)
+	{
+		if (datum->dtype == PLISQL_DTYPE_PACKAGE_DATUM)
+			datum = ((PLiSQL_pkg_datum *) datum)->pkgvar;
+		if (datum->dtype == PLISQL_DTYPE_RECFIELD)
+		{
+			get_declared_field_type(estate, (PLiSQL_recfield *) datum,
+									typeId, typMod, collation);
+			return;
+		}
+	}
+
 	switch (datum->dtype)
 	{
 		case PLISQL_DTYPE_VAR:
@@ -8038,7 +8111,13 @@ plisql_exec_get_datum_type_info(PLiSQL_execstate * estate,
 			{
 				PLiSQL_rec *rec = (PLiSQL_rec *) datum;
 
-				if (rec->erh == NULL || rec->rectypeid != RECORDOID)
+				if (record_has_declared_fields(rec))
+				{
+					/* This typmod is not mutable, so it can be reported */
+					*typeId = RECORDOID;
+					*typMod = rec->datatype->atttypmod;
+				}
+				else if (rec->erh == NULL || rec->rectypeid != RECORDOID)
 				{
 					/* Report variable's declared type */
 					*typeId = rec->rectypeid;
@@ -8452,8 +8531,9 @@ exec_for_query(PLiSQL_execstate * estate, PLiSQL_stmt_forq * stmt,
 					if (tupdescs_match)
 					{
 						tupdescs_match =
-							(rec->rectypeid == RECORDOID ||
-							 rec->rectypeid == tuptab->tupdesc->tdtypeid ||
+							(record_accepts_type(rec,
+												 tuptab->tupdesc->tdtypeid,
+												 tuptab->tupdesc->tdtypmod) ||
 							 compatible_tupdescs(tuptab->tupdesc,
 												 expanded_record_get_tupdesc(rec->erh)));
 					}
@@ -9926,8 +10006,7 @@ exec_move_row(PLiSQL_execstate * estate,
 		 * but is actually physically compatible with a named-composite-type
 		 * target, so it's worth spending extra cycles to check for that.
 		 */
-		if (rec->rectypeid == RECORDOID ||
-			rec->rectypeid == tupdesc->tdtypeid ||
+		if (record_accepts_type(rec, tupdesc->tdtypeid, tupdesc->tdtypmod) ||
 			!HeapTupleIsValid(tup) ||
 			compatible_tupdescs(tupdesc, expanded_record_get_tupdesc(newerh)))
 		{
@@ -10067,12 +10146,61 @@ revalidate_rectypeid(PLiSQL_rec * rec)
 }
 
 /*
+ * Does a variable of type RECORD have a known list of fields nevertheless?
+ * That is so if its type is from a "TYPE ... IS RECORD" declaration, or
+ * cursor%ROWTYPE.
+ */
+static bool
+record_has_declared_fields(PLiSQL_rec * rec)
+{
+	return rec->rectypeid == RECORDOID && rec->datatype != NULL &&
+		rec->datatype->atttypmod >= 0;
+}
+
+/*
+ * Can a record variable take a tuple of the given type as it is?
+ *
+ * rec->rectypeid must be up-to-date, see revalidate_rectypeid().
+ */
+static bool
+record_accepts_type(PLiSQL_rec * rec, Oid typeid, int32 typmod)
+{
+	if (rec->rectypeid != RECORDOID)
+		return rec->rectypeid == typeid;
+	if (record_has_declared_fields(rec))
+		return typeid == RECORDOID && typmod == rec->datatype->atttypmod;
+	return true;
+}
+
+/*
+ * An assignment to a record with declared fields has another number of values.
+ * They are matched by position, so there is no way to make sense of that.
+ */
+static void
+check_field_count(PLiSQL_rec * rec, TupleDesc fields, TupleDesc source)
+{
+	int			nsource = 0;
+
+	for (int i = 0; i < source->natts; i++)
+		if (!TupleDescAttr(source, i)->attisdropped)
+			nsource++;
+
+	if (nsource != fields->natts)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("number of source and target fields in assignment does not match"),
+				 errdetail("Record \"%s\" has %d fields, but the source has %d.",
+						   rec->refname, fields->natts, nsource)));
+}
+
+/*
  * Build an expanded record object suitable for assignment to "rec".
  *
  * Caller must supply either a source tuple descriptor or a source expanded
- * record (not both).  If the record variable has declared type RECORD,
- * it'll adopt the source's rowtype.  Even if it doesn't, we may be able to
- * piggyback on a source expanded record to save a typcache lookup.
+ * record (not both).  If the record variable has declared type RECORD, without
+ * declared fields, it'll adopt the source's rowtype.  Even if it doesn't, we
+ * may be able to piggyback on a source expanded record to save a typcache
+ * lookup.
  *
  * Caller must fill the object with data, then do assign_record_var().
  *
@@ -10106,6 +10234,17 @@ make_expanded_record_for_rec(PLiSQL_execstate * estate,
 														 mcontext);
 		else
 			newerh = make_expanded_record_from_typeid(rec->rectypeid, -1,
+													  mcontext);
+	}
+	else if (record_has_declared_fields(rec))
+	{
+		if (srcerh && !ExpandedRecordIsDomain(srcerh) &&
+			record_accepts_type(rec, srcerh->er_typeid, srcerh->er_typmod))
+			newerh = make_expanded_record_from_exprecord(srcerh,
+														 mcontext);
+		else
+			newerh = make_expanded_record_from_typeid(RECORDOID,
+													  rec->datatype->atttypmod,
 													  mcontext);
 	}
 	else
@@ -10188,6 +10327,8 @@ exec_move_row_from_fields(PLiSQL_execstate * estate,
 		Assert(newerh != NULL); /* caller must have built new object */
 
 		var_tupdesc = expanded_record_get_tupdesc(newerh);
+		if (tupdesc != NULL && record_has_declared_fields(rec))
+			check_field_count(rec, var_tupdesc, tupdesc);
 
 		if (compatible_db == ORA_PARSER && (rec->datatype->typoid == ROWIDOID ||
 											rec->datatype->typoid == UROWIDOID))
@@ -10646,9 +10787,10 @@ exec_move_row_from_datum(PLiSQL_execstate * estate,
 			 * compare logic in make_expanded_record_for_rec.)
 			 */
 			if (VARATT_IS_EXTERNAL_EXPANDED_RW(DatumGetPointer(value)) &&
-				(rec->rectypeid == erh->er_decltypeid ||
-				 (rec->rectypeid == RECORDOID &&
-				  !ExpandedRecordIsDomain(erh))))
+				(rec->rectypeid == RECORDOID ?
+				 (!ExpandedRecordIsDomain(erh) &&
+				  record_accepts_type(rec, erh->er_typeid, erh->er_typmod)) :
+				 rec->rectypeid == erh->er_decltypeid))
 			{
 				assign_record_var(estate, rec, erh);
 				return;
@@ -10693,8 +10835,7 @@ exec_move_row_from_datum(PLiSQL_execstate * estate,
 			 * catch the case where the record variable was previously empty.)
 			 */
 			if ((erh->flags & ER_FLAG_FVALUE_VALID) &&
-				(rec->rectypeid == RECORDOID ||
-				 rec->rectypeid == erh->er_typeid))
+				record_accepts_type(rec, erh->er_typeid, erh->er_typmod))
 			{
 				expanded_record_set_tuple(newerh, erh->fvalue,
 										  true, !estate->atomic);
@@ -10798,7 +10939,7 @@ exec_move_row_from_datum(PLiSQL_execstate * estate,
 			 * into it.  Using make_expanded_record_from_typeid() here saves
 			 * one typcache lookup compared to the code below.
 			 */
-			if (rec->rectypeid == RECORDOID || rec->rectypeid == tupType)
+			if (record_accepts_type(rec, tupType, tupTypmod))
 			{
 				ExpandedRecordHeader *newerh;
 				MemoryContext mcontext = plisql_get_relevantContext(rec->pkgoid,

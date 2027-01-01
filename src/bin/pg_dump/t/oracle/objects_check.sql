@@ -46,6 +46,12 @@ BEGIN
   c := refcursors.dyn(1); FETCH c INTO d; RAISE NOTICE '%', d; CLOSE c;
 END;
 /
+DECLARE r cursor_rows.c%ROWTYPE;
+BEGIN
+  r.id := 1; r := aa_cursor_row(r); RAISE NOTICE '% %', r, r.dbl; RAISE NOTICE '%', cursor_rows.last.name;
+END;
+/
+\df aa_cursor_row
 \d with_cursor
 SELECT count(*) FROM ALL_SYNONYMS WHERE synonym_name IN ('EMP_S','PKG_S','MISSING_S','EMP_PUB');
 SELECT synname, synnamespace::regnamespace, synobjschema, synobjname FROM pg_synonym ORDER BY 1;

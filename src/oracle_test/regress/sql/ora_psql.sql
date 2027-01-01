@@ -621,3 +621,22 @@ print x
 
 -- host variable not exist
 exec :nohostvar := '123'
+
+-- in a PL/SQL block or within parentheses, a line is not a client command
+create function ora_psql_f return int is
+  var int;
+begin
+  execute immediate 'select 2 from dual' into var;
+var := var + 1;
+  return var;
+end;
+/
+select ora_psql_f() from dual;
+create table ora_psql_t (
+var int,
+print int
+);
+exec insert into ora_psql_t values (1, 2)
+select * from ora_psql_t;
+drop table ora_psql_t;
+drop function ora_psql_f;

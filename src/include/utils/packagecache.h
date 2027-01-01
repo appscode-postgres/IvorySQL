@@ -95,6 +95,7 @@ typedef struct PackageCacheEntry
 typedef enum
 {
 	PACKAGE_PARSE_TYPE,
+	PACKAGE_PARSE_ROWTYPE,		/* the same for cursor%ROWTYPE */
 	PACKAGE_PARSE_VAR,
 	PACKAGE_PARSE_FUNC,
 	PACKAGE_PARSE_PROC,

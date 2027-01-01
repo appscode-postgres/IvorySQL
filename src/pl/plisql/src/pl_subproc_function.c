@@ -1017,6 +1017,7 @@ plisql_register_internal_func(void)
 	plisql_internal_funcs.compile_inline_internal = plisql_compile_inline_internal;
 	plisql_internal_funcs.package_validator = plisql_package_validator;
 	plisql_internal_funcs.package_handle = plisql_package_handle;
+	plisql_internal_funcs.package_is_current = plisql_package_is_current;
 	plisql_internal_funcs.package_parse = plisql_package_parse;
 	plisql_internal_funcs.package_free_list = plisql_free_packagelist;
 	plisql_internal_funcs.get_top_function_id = plisql_top_functin_oid;
@@ -1261,7 +1262,6 @@ plisql_function_from(FunctionCallInfo fcinfo)
 PLiSQL_function *
 plisql_get_subproc_func(FunctionCallInfo fcinfo, bool forValidator)
 {
-	PLiSQL_execstate *estate;
 	PLiSQL_function *pfunc;
 	PLiSQL_subproc_function *subprocfunc;
 	FuncExpr   *funcexpr;
@@ -1278,10 +1278,10 @@ plisql_get_subproc_func(FunctionCallInfo fcinfo, bool forValidator)
 	if (pfunc == NULL)
 		elog(ERROR, "subproc funcexpr has no init");
 
-	estate = pfunc->cur_estate;
 	fno = (int) funcexpr->funcid;
 
-	if (estate == NULL)
+	/* a package does not run while the rows of its cursors are fetched */
+	if (pfunc->cur_estate == NULL && !plisql_is_package_body(pfunc))
 		elog(ERROR, "subproc func estate is null");
 
 	if (fno < 0 || fno >= pfunc->nsubprocfuncs)

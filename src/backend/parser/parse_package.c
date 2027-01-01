@@ -47,7 +47,8 @@
 /* useful functions */
 static bool package_resolve_names(List *names, PackageCacheKey *pkey,
 									int *pkgname_startloc);
-static PkgType *parse_package_type(List *names, PackageCacheKey *pkey,
+static PkgType *parse_package_type(List *names, bool row_type,
+				 PackageCacheKey *pkey,
 				 int typename_startloc, bool missing_ok);
 static PkgVar *parse_package_var(List *names, PackageCacheKey *pkey,
 			 int varname_startloc, bool missing_ok);
@@ -182,12 +183,34 @@ package_resolve_synonym(const List *names, PackageCacheKey *pkey,
 
 
 /*
+ * Get a package from the cache.  Compile its specification if necessary, which
+ * is also the case if the row type of one of its cursors has changed.
+ */
+static PackageCacheItem *
+get_valid_package(PackageCacheKey *pkey)
+{
+	PackageCacheItem *item;
+
+	if (PackageCacheIsValid(pkey, false))
+	{
+		item = PackageCacheLookup(pkey);
+		plisql_internel_funcs_init();
+		if (plisql_internal_funcs.package_is_current(item))
+			return item;
+	}
+
+	item = PackageHandle(*pkey, false);
+	Assert(item != NULL);
+	return item;
+}
+
+/*
  * according pkey to parse package type
  *
  */
 
 static PkgType *
-parse_package_type(List *names, PackageCacheKey *pkey,
+parse_package_type(List *names, bool row_type, PackageCacheKey *pkey,
 		 int typename_startloc, bool missing_ok)
 {
 	PackageCacheItem *item;
@@ -196,15 +219,11 @@ parse_package_type(List *names, PackageCacheKey *pkey,
 	PkgType *pkgtype;
 	int32	basetypmod = -1;
 
-	if (PackageCacheIsValid(pkey, false))
-		item = PackageCacheLookup(pkey);
-	else
-		item = PackageHandle(*pkey, false);
-
-	Assert(item != NULL);
+	item = get_valid_package(pkey);
 	plisql_internel_funcs_init();
 	type = plisql_internal_funcs.package_parse(NULL, item, names, typename_startloc,
-							 PACKAGE_PARSE_TYPE, &basetypeid, 
+							 row_type ? PACKAGE_PARSE_ROWTYPE : PACKAGE_PARSE_TYPE,
+							 &basetypeid,
 							 &basetypmod, NULL, 
 							 NULL, NULL, 0, NULL, false, false,
 							 NULL, NULL, NULL, NULL, NULL, NULL,
@@ -238,12 +257,7 @@ parse_package_var(List *names, PackageCacheKey *pkey,
 	PkgVar *pkgvar;
 
 
-	if (PackageCacheIsValid(pkey, false))
-		item = PackageCacheLookup(pkey);
-	else
-		item = PackageHandle(*pkey, false);
-
-	Assert(item != NULL);
+	item = get_valid_package(pkey);
 	plisql_internel_funcs_init();
 	var = plisql_internal_funcs.package_parse(NULL, item, names, varname_startloc,
 							 PACKAGE_PARSE_VAR, NULL, 
@@ -276,12 +290,7 @@ parse_package_entry(List *names, PackageCacheKey *pkey,
 	PkgEntry *entry;
 	void *value;
 
-	if (PackageCacheIsValid(pkey, false))
-		item = PackageCacheLookup(pkey);
-	else
-		item = PackageHandle(*pkey, false);
-
-	Assert(item != NULL);
+	item = get_valid_package(pkey);
 	plisql_internel_funcs_init();
 	value = plisql_internal_funcs.package_parse(NULL, item, names, name_startloc,
 									 PACKAGE_PARSE_ENTRY, NULL, 
@@ -332,12 +341,7 @@ parse_package_func(ParseState *pstate, PackageCacheKey *pkey,
 	FuncDetailCode result;
 	package_parse_flags flags;
 
-	if (PackageCacheIsValid(pkey, false))
-		item = PackageCacheLookup(pkey);
-	else
-		item = PackageHandle(*pkey, false);
-
-	Assert(item != NULL);
+	item = get_valid_package(pkey);
 	if (proc_call)
 		flags = PACKAGE_PARSE_PROC;
 	else
@@ -425,8 +429,9 @@ CheckPackageExecute(Oid pkgoid)
  * find typname in a package
  */
 PkgType *
-LookupPkgTypeByTypename(const List *names, bool missing_ok)
+LookupPkgTypeByTypename(const TypeName *typeName, bool missing_ok)
 {
+	List	   *names = typeName->names;
 	PackageCacheKey pkey;
 	int pkgname_startloc = 0;
 	PkgType *pkgtype;
@@ -434,14 +439,14 @@ LookupPkgTypeByTypename(const List *names, bool missing_ok)
 	if (ORA_PARSER != compatible_db)
 		return NULL;
 
-	if (!package_resolve_names((List *) names, &pkey, &pkgname_startloc) &&
+	if (!package_resolve_names(names, &pkey, &pkgname_startloc) &&
 		!package_resolve_synonym(names, &pkey, &pkgname_startloc))
 		return NULL;
 
 	/* check package usage */
 	CheckPackageExecute(pkey);
 
-	pkgtype = parse_package_type((List *) names, &pkey,
+	pkgtype = parse_package_type(names, typeName->row_type, &pkey,
 							pkgname_startloc, missing_ok);
 	if (pkgtype != NULL)
 		pkgtype->pkgname_startloc = pkgname_startloc;

@@ -74,6 +74,7 @@ typedef struct PLiSQL_package
 	PLiSQL_package_status status;	 /* package status */
 	package_function source;		 /* package and its body source */
 	bool	 finish_compile_special; /* package special has been compile */
+	bool	 compiling_body;		 /* its body is being compiled */
 	bool	 initializing;			 /* its initialization is running */
 } PLiSQL_package;
 
@@ -216,6 +217,9 @@ extern bool plisql_try_compile(void (*compile) (void *arg), void *arg,
 							   Oid namespaceId);
 extern void plisql_package_validator(Oid objectid, bool is_body, bool check);
 extern PackageCacheItem *plisql_package_handle(Oid objectid, bool is_body);
+extern bool plisql_package_is_current(PackageCacheItem *item);
+extern void plisql_push_compile_global_proper(void);
+extern void plisql_pop_compile_global_proper(void);
 extern bool plisql_cursor_is_open(PLiSQL_var *var);
 extern char *plisql_get_portal_from_var(PLiSQL_var *var);
 extern PLiSQL_datum *plisql_get_datum(PLiSQL_execstate *estste, PLiSQL_datum *pkgdatum);

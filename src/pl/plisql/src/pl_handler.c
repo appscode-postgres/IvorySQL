@@ -594,6 +594,7 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 	int			rc;
 
 	char		function_from = plisql_function_from(fcinfo);
+	bool		enter_package;
 	OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 	volatile List *save_with_func_entries = NIL;
 	volatile EState *save_with_func_estate = NULL;
@@ -648,11 +649,23 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 		func = plisql_compile(fcinfo, false);
 
 	/*
+	 * Is this a subprogram of a package that is called by something else than
+	 * another one?  The query of a package's cursor calls it directly, but runs
+	 * whenever rows are fetched, and anybody can do that.
+	 */
+	enter_package = function_from == FUNC_FROM_PACKAGE ||
+		(function_from == FUNC_FROM_SUBPROCFUNC &&
+		 plisql_is_package_body((PLiSQL_function *)
+								((FuncExpr *) fcinfo->flinfo->fn_expr)->parent_func));
+	if (enter_package && function_from == FUNC_FROM_SUBPROCFUNC)
+		((PLiSQL_function *)
+		 ((FuncExpr *) fcinfo->flinfo->fn_expr)->parent_func)->use_count++;
+
+	/*
 	 * Where are names looked up?  A nested subprogram goes on with the path
 	 * of the routine around it, unlike a subprogram of a package.
 	 */
-	fn_schema = (function_from == FUNC_FROM_PACKAGE) ? InvalidOid :
-		func->fn_schema;
+	fn_schema = enter_package ? InvalidOid : func->fn_schema;
 
 	/* Record the active function for this SPI level. */
 	SPI_remember_func(func);
@@ -684,11 +697,11 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 		 * The bind variables of an anonymous block can be used in its nested
 		 * subprograms, but in no other routine.
 		 */
-		if (function_from != FUNC_FROM_SUBPROCFUNC)
+		if (enter_package || function_from != FUNC_FROM_SUBPROCFUNC)
 			CurrentOraParamScope = NULL;
 
 		/* A subprogram of a package has the rights and names of the package. */
-		if (function_from == FUNC_FROM_PACKAGE)
+		if (enter_package)
 			plisql_enter_package(&package_frame, func->item->pkey);
 
 		/*
@@ -729,10 +742,8 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 		func->use_count--;
 		func->cur_estate = save_cur_estate;
 
-		if (function_from == FUNC_FROM_PACKAGE)
-		{
+		if (enter_package)
 			release_package_func_usecount(fcinfo);
-		}
 
 		/* Be sure to release the procedure resowner if any */
 		if (procedure_resowner)

@@ -445,9 +445,14 @@ MainLoop(FILE *source)
 		 * must use the SQL*Plus command continuation character (e.g., -).
 		 * Since we haven't implemented this continuation character yet, we
 		 * temporarily assume that these client commands are all single-line.
+		 *
+		 * stmt_lineno is not incremented within parentheses or a BEGIN block,
+		 * so check for a statement in progress, too.  In PL/SQL, a line can
+		 * begin with EXECUTE IMMEDIATE or an assignment to "var".
 		 */
 		if (db_mode == DB_ORACLE &&
 			pset.stmt_lineno == 1 &&
+			query_buf->len == 0 &&
 			prompt_status != (promptStatus_t) ORAPROMPT_DOLLARQUOTE &&
 			prompt_status != (promptStatus_t) ORAPROMPT_SINGLEQUOTE &&
 			prompt_status != (promptStatus_t) ORAPROMPT_DOUBLEQUOTE)

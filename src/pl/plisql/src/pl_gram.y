@@ -118,6 +118,7 @@ static	PLiSQL_expr	*read_sql_stmt(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t y
 static void			 declare_explicit_cursor(const char *name, int lineno,
 											 PLiSQL_datum *args, PLiSQL_expr *query,
 											 int options);
+static	PLiSQL_var	*datum_cursor(PLiSQL_datum *datum);
 static	PLiSQL_type	*read_datatype(int tok, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
 static	void			make_cursor_type(const char *typname, int lineno,
 										 PLiSQL_type *rowtype, int location,
@@ -2453,8 +2454,7 @@ for_control		: for_variable K_IN
 							$$ = (PLiSQL_stmt *) new;
 						}
 						else if (tok == T_DATUM &&
-								 yylval.wdatum.datum->dtype == PLISQL_DTYPE_VAR &&
-								 ((PLiSQL_var *) yylval.wdatum.datum)->datatype->typoid == REFCURSOROID)
+								 datum_cursor(yylval.wdatum.datum) != NULL)
 						{
 							/* It's FOR var IN cursor */
 							PLiSQL_stmt_forc	*new;
@@ -2473,7 +2473,7 @@ for_control		: for_variable K_IN
 										 parser_errposition(@1)));
 
 							/* can't use an unbound cursor this way */
-							if (cursor->cursor_explicit_expr == NULL)
+							if (datum_cursor((PLiSQL_datum *) cursor)->cursor_explicit_expr == NULL)
 								ereport(ERROR,
 										(errcode(ERRCODE_SYNTAX_ERROR),
 										 errmsg("cursor FOR loop must use a bound cursor variable"),
@@ -4046,6 +4046,24 @@ declare_explicit_cursor(const char *name, int lineno, PLiSQL_datum *args,
 	/* A package-level cursor's arguments belong to the package namespace. */
 	if (args != NULL && cur_compile_func_level == 0)
 		args->pkgoid = cursor->pkgoid;
+}
+
+/*
+ * Get the cursor, or cursor variable, that a datum is or, for a reference to a
+ * variable of another package, stands for; NULL for any other datum
+ */
+static PLiSQL_var *
+datum_cursor(PLiSQL_datum *datum)
+{
+	PLiSQL_var *var;
+
+	if (datum->dtype == PLISQL_DTYPE_PACKAGE_DATUM)
+		datum = ((PLiSQL_pkg_datum *) datum)->pkgvar;
+	if (datum->dtype != PLISQL_DTYPE_VAR)
+		return NULL;
+
+	var = (PLiSQL_var *) datum;
+	return var->datatype->typoid == REFCURSOROID ? var : NULL;
 }
 
 /*

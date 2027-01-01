@@ -2150,14 +2150,22 @@ transformRowExpression(ParseState *pstate, List *exprlist,
 		 * PL/iSQL collection.  The expression is evaluated once per field, so
 		 * a function call would be repeated.
 		 */
-		if (IsA((Node *) lfirst(lc), FuncCall) &&
-			!(IsA(e, FuncExpr) &&
-			  (((FuncExpr *) e)->funcid == F_PLISQL_COLL_GET_INTERNAL ||
-			   ((FuncExpr *) e)->funcid == F_PLISQL_COLL_GET_STRING_INTERNAL)))
-			ereport(ERROR,
-					(errcode(ERRCODE_SYNTAX_ERROR),
-					 errmsg("VALUES without parentheses requires a record variable or an element of a collection"),
-					 parser_errposition(pstate, exprLocation(e))));
+		if (IsA((Node *) lfirst(lc), FuncCall))
+		{
+			Node	   *func = e;
+
+			/* ParseFuncOrColumn() relabels an element of a record type */
+			if (IsA(func, RelabelType))
+				func = (Node *) ((RelabelType *) func)->arg;
+
+			if (!IsA(func, FuncExpr) ||
+				(((FuncExpr *) func)->funcid != F_PLISQL_COLL_GET_INTERNAL &&
+				 ((FuncExpr *) func)->funcid != F_PLISQL_COLL_GET_STRING_INTERNAL))
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("VALUES without parentheses requires a record variable or an element of a collection"),
+						 parser_errposition(pstate, exprLocation(e))));
+		}
 
 		/* Expand the rowtype expression into independent fields */
 		result = list_concat(result,
