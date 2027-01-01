@@ -240,3 +240,26 @@ SELECT 3.4e38f * 10d;
 SELECT 10d * 3.4e38f;
 SELECT 1f + 1e-10d;
 
+-- The parse tree of a literal is copied for everything that is not run at once
+SELECT 1.5f, 1.5d FROM dual \bind \g
+PREPARE bin_lit AS SELECT 1.5f, 1.5d, BINARY_FLOAT_INFINITY, BINARY_DOUBLE_NAN FROM dual;
+\bind_named bin_lit \g
+DEALLOCATE bin_lit;
+DECLARE
+  f binary_float := 1.5f;
+  d binary_double;
+BEGIN
+  d := 2.5d;
+  SELECT d + 1.5d INTO d FROM dual;
+  RAISE NOTICE '% %', f, d;
+END;
+/
+-- Query identifiers, as for pg_stat_statements
+SET compute_query_id = on;
+CREATE TABLE bin_lit (f binary_float DEFAULT 1.5f, d binary_double DEFAULT 1.5d);
+DROP TABLE bin_lit;
+RESET compute_query_id;
+-- Trees as text
+SET debug_write_read_parse_plan_trees = on;
+SELECT 1.5f, 1.5d, BINARY_FLOAT_INFINITY, BINARY_DOUBLE_NAN FROM dual;
+RESET debug_write_read_parse_plan_trees;

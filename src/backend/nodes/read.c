@@ -236,7 +236,7 @@ debackslash(const char *token, int length)
  * nodeTokenType -
  *	  returns the type of the node token contained in token.
  *	  It returns one of the following valid NodeTags:
- *		T_Integer, T_Float, T_Boolean, T_String, T_BitString
+ *		T_Integer, T_Float, T_Boolean, T_String, T_BitString, T_BFloat, T_BDouble
  *	  and some of its own:
  *		RIGHT_PAREN, LEFT_PAREN, LEFT_BRACE, OTHER_TOKEN
  *
@@ -291,6 +291,10 @@ nodeTokenType(const char *token, int length)
 		retval = T_String;
 	else if (*token == 'b' || *token == 'x')
 		retval = T_BitString;
+	else if (length > 2 && *token == 'f' && token[1] == '"')
+		retval = T_BFloat;
+	else if (length > 2 && *token == 'd' && token[1] == '"')
+		retval = T_BDouble;
 	else
 		retval = OTHER_TOKEN;
 	return retval;
@@ -488,6 +492,23 @@ nodeRead(const char *token, int tok_len)
 				memcpy(fval, token, tok_len);
 				fval[tok_len] = '\0';
 				result = (Node *) makeFloat(fval);
+			}
+			break;
+		case T_BFloat:
+			{
+				BFloat	   *val = makeNode(BFloat);
+
+				/* without the mark and the quotes */
+				val->fval = pnstrdup(token + 2, tok_len - 3);
+				result = (Node *) val;
+			}
+			break;
+		case T_BDouble:
+			{
+				BDouble    *val = makeNode(BDouble);
+
+				val->fval = pnstrdup(token + 2, tok_len - 3);
+				result = (Node *) val;
 			}
 			break;
 		case T_Boolean:

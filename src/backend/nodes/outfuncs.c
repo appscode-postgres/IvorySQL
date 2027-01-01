@@ -743,6 +743,11 @@ outNode(StringInfo str, const void *obj)
 		_outInteger(str, (const Integer *) obj);
 	else if (IsA(obj, Float))
 		_outFloat(str, (const Float *) obj);
+	/* like Float, but with a mark, as they can also be Inf and Nan */
+	else if (IsA(obj, BFloat))
+		appendStringInfo(str, "f\"%s\"", ((const BFloat *) obj)->fval);
+	else if (IsA(obj, BDouble))
+		appendStringInfo(str, "d\"%s\"", ((const BDouble *) obj)->fval);
 	else if (IsA(obj, Boolean))
 		_outBoolean(str, (const Boolean *) obj);
 	else if (IsA(obj, String))
