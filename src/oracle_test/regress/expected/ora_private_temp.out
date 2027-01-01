@@ -1,0 +1,103 @@
+--
+-- PRIVATE TEMPORARY tables: only this session knows them
+--
+CREATE TABLE ptt_perm (i int);
+-- The definition goes at the end of the transaction
+START TRANSACTION;
+INSERT INTO ptt_perm VALUES (1);
+CREATE PRIVATE TEMPORARY TABLE ora$ptt_a (id number, v varchar2(10));
+INSERT INTO ora$ptt_a VALUES (1, 'a');
+SELECT * FROM ORA$PTT_A;
+ id | v 
+----+---
+ 1  | a
+(1 row)
+
+COMMIT;
+SELECT * FROM ora$ptt_a;
+ERROR:  relation "ora$ptt_a" does not exist
+LINE 1: SELECT * FROM ora$ptt_a;
+                      ^
+START TRANSACTION;
+CREATE PRIVATE TEMPORARY TABLE ora$ptt_a (id number) ON COMMIT DROP DEFINITION;
+CREATE PRIVATE TEMPORARY TABLE ora$ptt_a (id number) ON COMMIT DROP DEFINITION;
+ERROR:  relation "ora$ptt_a" already exists
+ROLLBACK;
+-- or at the end of the session
+CREATE PRIVATE TEMPORARY TABLE "ORA$PTT_b" (id number) ON COMMIT PRESERVE DEFINITION NOLOGGING;
+CREATE PRIVATE TEMPORARY TABLE ORA$PTT_c ON COMMIT PRESERVE DEFINITION AS SELECT 1 AS a FROM dual;
+INSERT INTO "ORA$PTT_b" VALUES (1);
+SELECT * FROM "ORA$PTT_b", ora$ptt_c;
+ id | a 
+----+---
+ 1  | 1
+(1 row)
+
+SELECT relname, relpersistence FROM pg_class WHERE relname ILIKE 'ora$ptt%'
+  ORDER BY relname COLLATE "C";
+  relname  | relpersistence 
+-----------+----------------
+ ORA$PTT_b | t
+ ora$ptt_c | t
+(2 rows)
+
+DROP TABLE ora$ptt_c;
+\c -
+SELECT * FROM "ORA$PTT_b";
+ERROR:  relation "ORA$PTT_b" does not exist
+LINE 1: SELECT * FROM "ORA$PTT_b";
+                      ^
+-- In a procedure
+CREATE PROCEDURE ptt_proc IS
+  n int;
+BEGIN
+  EXECUTE IMMEDIATE 'CREATE PRIVATE TEMPORARY TABLE ora$ptt_p (id number)';
+  EXECUTE IMMEDIATE 'INSERT INTO ora$ptt_p VALUES (1)';
+  EXECUTE IMMEDIATE 'SELECT count(*) FROM ora$ptt_p' INTO n;
+  RAISE NOTICE '%', n;
+  COMMIT;
+  EXECUTE IMMEDIATE 'SELECT count(*) FROM ora$ptt_p' INTO n;
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE '%: %', SQLCODE, SQLERRM;
+END;
+/
+CALL ptt_proc();
+NOTICE:  1
+NOTICE:  -942: relation "ora$ptt_p" does not exist
+CALL ptt_proc();
+NOTICE:  1
+NOTICE:  -942: relation "ora$ptt_p" does not exist
+-- Errors
+CREATE PRIVATE TEMPORARY TABLE ptt_x (id number);
+ERROR:  ORA-00903: invalid table name
+LINE 1: CREATE PRIVATE TEMPORARY TABLE ptt_x (id number);
+                                       ^
+DETAIL:  The name of a private temporary table must begin with ORA$PTT_.
+CREATE PRIVAT TEMPORARY TABLE ora$ptt_x (id number);
+ERROR:  syntax error at or near "PRIVAT"
+LINE 1: CREATE PRIVAT TEMPORARY TABLE ora$ptt_x (id number);
+               ^
+CREATE PRIVATE TEMPORARY TABLE ora$ptt_x (id number) ON COMMIT DELETE ROWS;
+ERROR:  ON COMMIT of a private temporary table must be followed by DROP DEFINITION or PRESERVE DEFINITION
+LINE 1: CREATE PRIVATE TEMPORARY TABLE ora$ptt_x (id number) ON COMM...
+               ^
+CREATE PRIVATE TEMPORARY TABLE ora$ptt_x (id number) ON COMMIT PRESERVE ROWS;
+ERROR:  ON COMMIT of a private temporary table must be followed by DROP DEFINITION or PRESERVE DEFINITION
+LINE 1: CREATE PRIVATE TEMPORARY TABLE ora$ptt_x (id number) ON COMM...
+               ^
+CREATE GLOBAL TEMPORARY TABLE ptt_x (id number) ON COMMIT DROP DEFINITION;
+ERROR:  ON COMMIT ... DEFINITION can only be used for a private temporary table
+CREATE GLOBAL TEMPORARY TABLE ptt_x (id number) ON COMMIT PRESERVE DEFINITION;
+ERROR:  ON COMMIT ... DEFINITION can only be used for a private temporary table
+CREATE TABLE ptt_x (id number) ON COMMIT DROP DEFINITION;
+ERROR:  ON COMMIT ... DEFINITION can only be used for a private temporary table
+CREATE TABLE ora$ptt_x (id number);
+ERROR:  ORA-32463: cannot create an object with a name matching private temporary table prefix
+LINE 1: CREATE TABLE ora$ptt_x (id number);
+                     ^
+CREATE PRIVATE TEMPORARY VIEW ora$ptt_x AS SELECT 1 AS a FROM dual;
+ERROR:  only tables can be private temporary objects
+LINE 1: CREATE PRIVATE TEMPORARY VIEW ora$ptt_x AS SELECT 1 AS a FRO...
+               ^
+DROP PROCEDURE ptt_proc;
+DROP TABLE ptt_perm;

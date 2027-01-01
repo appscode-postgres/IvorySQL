@@ -355,3 +355,4 @@ test: ora_rename
 # ----------
 
 test: ora_global_temp
+test: ora_private_temp
