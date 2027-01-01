@@ -265,14 +265,14 @@ ALTER SCHEMA second RENAME TO "Third";
 },
 	connect_to_oraport => 1);
 my $names_query = q{
-SELECT n.nspname, c.relname FROM pg_catalog.pg_force_view f
+SELECT n.nspname, c.relname, f.ident_case FROM pg_catalog.pg_force_view f
 JOIN pg_catalog.pg_class c ON c.oid = f.fvoid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 ORDER BY n.nspname COLLATE "C", c.relname COLLATE "C"};
-my $expected_names = qq(Third|Own
-Third|v2
-first|New "v1
-first|other2);
+my $expected_names = qq(Third|Own|n
+Third|v2|u
+first|New "v1|u
+first|other2|i);
 is($node->safe_psql('renamed_source', $names_query),
 	$expected_names, 'names of the invalid views');
 for my $source_port ($node->port, $node->oraport)
@@ -300,7 +300,7 @@ ALTER VIEW "Third"."Own" COMPILE;
 ALTER VIEW first.other2 COMPILE;},
 		connect_to_oraport => 1);
 	is($node->safe_psql($dbname, $names_query),
-		qq(Third|v2\nfirst|New "v1),
+		qq(Third|v2|u\nfirst|New "v1|u),
 		"compiled under the new names, port $source_port");
 }
 

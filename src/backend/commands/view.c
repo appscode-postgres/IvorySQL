@@ -51,6 +51,7 @@
 #include "rewrite/rewriteDefine.h"
 #include "rewrite/rewriteHandler.h"
 #include "rewrite/rewriteSupport.h"
+#include "storage/lmgr.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
@@ -59,14 +60,66 @@
 #include "utils/syscache.h"
 #include "utils/lsyscache.h"
 #include "utils/guc.h"
+#include "utils/guc_tables.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_errnum.h"
 #include "utils/rel.h"
 #include "utils/regproc.h"
+#include "utils/resowner.h"
 #include "utils/snapmgr.h"
 
 static void checkViewColumns(TupleDesc newdesc, TupleDesc olddesc);
 static List *get_view_options(Oid viewid);
 static Oid	get_select_rule_relation(Oid ruleid);
+
+/*
+ * The settings that matter when the definition of a view is read or written.
+ *
+ * "exact" is what we use for a definition that the server writes and reads
+ * again: no digits get lost, and everybody reads it in the same way.  "other"
+ * replaces a value that the session has chosen, when the view of somebody else
+ * is compiled.  Setting nls_territory changes others, so it comes first.
+ */
+typedef struct ViewSetting
+{
+	const char *name;
+	const char *exact;
+	const char *other;
+} ViewSetting;
+
+static const ViewSetting view_settings[] = {
+	{"nls_territory", "AMERICA", "AMERICA"},
+	{"nls_date_language", "AMERICAN", "AMERICAN"},
+	{"nls_numeric_characters", ".,", ".,"},
+	{"nls_date_format", "SYYYY-MM-DD HH24:MI:SS", "YYYY-MM-DD"},
+	{"nls_timestamp_format", "SYYYY-MM-DD HH24:MI:SS.FF6", "YYYY-MM-DD HH24:MI:SS.FF6"},
+	{"nls_timestamp_tz_format", "SYYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM", "YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM"},
+	{"nls_length_semantics", "byte", "byte"},
+	{"DateStyle", "ISO, MDY", "ISO, MDY"},
+	{"IntervalStyle", "postgres", "postgres"},
+	{"TimeZone", "GMT", "GMT"},
+	{"extra_float_digits", "3", "1"},
+	{"array_nulls", "on", "on"},
+	{"transform_null_equals", "off", "off"},
+	{"xmloption", "content", "content"},
+	{"ivorysql.enable_emptystring_to_NULL", "off", "on"},
+};
+
+/* The views that are being compiled, the innermost one first */
+typedef struct CompilingView
+{
+	Oid			viewoid;
+	bool		for_owner;		/* as another user than the session's */
+	struct CompilingView *previous;
+} CompilingView;
+
+static CompilingView *compiling_view = NULL;
+
+/*
+ * While an object changes, the views that depend on it become invalid, and must
+ * not be compiled until that is done.
+ */
+bool		no_view_compilation = false;
 
 /*
  * What belongs to a column of an invalid view.  The columns are still in
@@ -598,7 +651,9 @@ DefineView(ViewStmt *stmt, const char *queryString,
 		{
 			char	ident_case;
 
-			if (identifier_case_switch == NORMAL)
+			if (exact_view_definitions)
+				ident_case = IDENT_CASE_UNDEFINE;	/* see make_view_invalid() */
+			else if (identifier_case_switch == NORMAL)
 				ident_case = IDENT_CASE_NORMAL;
 			else if (identifier_case_switch == INTERCHANGE)
 				ident_case = IDENT_CASE_INTERCHANGE;
@@ -911,7 +966,7 @@ parse_force_view_def(Oid viewoid, const char *source, char ident_case)
 		identifier_case_switch =
 			ident_case == IDENT_CASE_INTERCHANGE ? INTERCHANGE :
 			ident_case == IDENT_CASE_LOWERCASE ? LOWERCASE : NORMAL;
-		parsetree_list = ora_raw_parser(source, RAW_PARSE_DEFAULT, false);
+		parsetree_list = ora_raw_parser(source, RAW_PARSE_DEFAULT, true);
 	}
 	PG_FINALLY();
 	{
@@ -1061,15 +1116,16 @@ get_force_view_def(Oid viewoid)
 /*
  * compile_force_view_internal
  *
- * Attempt to parse and validate the SQL for a force view, updating its metadata if successful.
- * Returns true on success, false if parsing fails.
+ * Analyze the query of an invalid view, and make the view valid.  Raises an
+ * error if that is impossible.  "analyzed" is set as soon as the query is known
+ * to be valid.
  */
-static bool
-compile_force_view_internal(ViewStmt *stmt, const char *queryString, Oid viewoid)
+static void
+compile_force_view_internal(ViewStmt *stmt, const char *queryString, Oid viewoid,
+							volatile bool *analyzed)
 {
 	RawStmt    *rawstmt;
 	Query	   *viewParse;
-	RangeVar   *view;
 	ListCell   *cell;
 	bool		check_option;
 	ObjectAddress temp_object;
@@ -1082,19 +1138,10 @@ compile_force_view_internal(ViewStmt *stmt, const char *queryString, Oid viewoid
 	rawstmt->stmt_location = 0;
 	rawstmt->stmt_len = 0;
 
-	PG_TRY();
-	{
-		if (stmt->aliases == NIL)
-			checkExpressionAliases(stmt->query, queryString);
-		viewParse = parse_analyze_fixedparams(rawstmt, queryString, NULL, 0, NULL);
-		truncateExpressionNames(viewParse->targetList);
-	}
-	PG_CATCH();
-	{
-		FlushErrorState();
-		return false;
-	}
-	PG_END_TRY();
+	if (stmt->aliases == NIL)
+		checkExpressionAliases(stmt->query, queryString);
+	viewParse = parse_analyze_fixedparams(rawstmt, queryString, NULL, 0, NULL);
+	truncateExpressionNames(viewParse->targetList);
 
 	/*
 	 * Ensure the result is a valid SELECT query for a view.
@@ -1204,47 +1251,62 @@ compile_force_view_internal(ViewStmt *stmt, const char *queryString, Oid viewoid
 				 errmsg("views cannot be unlogged because they do not have storage")));
 
 	/*
-	 * Automatically mark as TEMP if required by referenced relations.
+	 * A permanent view can't depend on the temporary objects of the session
+	 * that happens to compile it.
 	 */
-	view = copyObject(stmt->view);	/* don't corrupt original command */
-	if (view->relpersistence == RELPERSISTENCE_PERMANENT
-		&& query_uses_temp_object(viewParse, &temp_object))
-	{
-		view->relpersistence = RELPERSISTENCE_TEMP;
-		ereport(NOTICE,
-				(errmsg("view \"%s\" will be a temporary view",
-						view->relname),
-				 errdetail("It depends on temporary %s.",
-						   getObjectDescription(&temp_object, false))));
-	}
+	if (!isTempNamespace(get_rel_namespace(viewoid)) &&
+		query_uses_temp_object(viewParse, &temp_object))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+				 errmsg("view \"%s\" cannot depend on temporary %s",
+						get_rel_name(viewoid),
+						getObjectDescription(&temp_object, false))));
+	*analyzed = true;
 
 	make_view_valid(viewParse->targetList, viewoid, stmt->options, viewParse);
-	return true;
 }
 
 /*
- * compile_force_view
- *
- * Try to compile a force view from its stored definition.
- * Returns true if successful, false otherwise.
+ * Set what matters for reading and writing the definition of a view: always the
+ * same for a text that the server writes, otherwise only what the current
+ * session has chosen for itself.  The caller undoes this.
  */
-bool
-compile_force_view(Oid viewoid)
+static void
+set_view_settings(bool exact)
 {
-	bool		res = false;
+	for (int i = 0; i < lengthof(view_settings); i++)
+	{
+		const char *value = view_settings[i].exact;
+
+		if (!exact)
+		{
+			struct config_generic *conf =
+				find_option(view_settings[i].name, false, false, ERROR);
+
+			if (conf->source <= PGC_S_DATABASE)
+				continue;
+			value = conf->reset_source <= PGC_S_DATABASE ? NULL :
+				view_settings[i].other;
+		}
+		(void) set_config_option(view_settings[i].name, value,
+								 PGC_USERSET, PGC_S_SESSION,
+								 GUC_ACTION_SAVE, true, 0, false);
+	}
+}
+
+/*
+ * Compile the view from its stored text, which raises an error if that is
+ * impossible.  "analyzed" is set as soon as the query is known to be valid.
+ */
+static void
+compile_stored_view(Oid viewoid, bool for_owner, volatile bool *analyzed)
+{
 	bool		isnull;
-	char		*fview_querystring;
+	char	   *source;
 	Datum		view_source;
-	bool		server_text;
-	List	   *raw_parsetree_list;
-	RawStmt    *rs;
-	Node		*node;
+	ViewStmt   *stmt;
 	HeapTuple	tup;
 	char		ident_case;
-	int			save_case_switch = identifier_case_switch;
-
-	if (!rel_is_force_view(viewoid))
-		return true;
 
 	/* Fetch the stored SQL for the force view. */
 	tup = SearchSysCache1(FORCEVIEWOID, ObjectIdGetDatum(viewoid));
@@ -1252,54 +1314,258 @@ compile_force_view(Oid viewoid)
 		elog(ERROR, "cache lookup failed for force view %u", viewoid);
 
 	view_source = SysCacheGetAttr(FORCEVIEWOID, tup,
-									 Anum_pg_force_view_source,
-									 &isnull);
+								  Anum_pg_force_view_source,
+								  &isnull);
 	if (isnull)
 		elog(ERROR, "the definition of force view %u is lost", viewoid);
 
-	fview_querystring = TextDatumGetCString(view_source);
+	source = TextDatumGetCString(view_source);
 	ident_case = ((Form_pg_force_view) GETSTRUCT(tup))->ident_case;
-	server_text = ident_case == IDENT_CASE_UNDEFINE;
 	ReleaseSysCache(tup);
 
-	/*
-	 * Parse the SQL into a raw parse tree.  Quoted names mean what they meant
-	 * when the text was stored; make_view_invalid stores them as they are in the
-	 * catalogs.
-	 */
+	if (ident_case == IDENT_CASE_UNDEFINE)
+		set_view_settings(true);
+	else if (for_owner)
+		set_view_settings(false);
+
+	stmt = parse_force_view_def(viewoid, source, ident_case);
+
+	/* If it is the definition of a view that became invalid, keep its options */
+	if (ident_case == IDENT_CASE_UNDEFINE)
+		stmt->options = get_view_options(viewoid);
+
+	compile_force_view_internal(stmt, source, viewoid, analyzed);
+	pfree(source);
+}
+
+/*
+ * compile_force_view
+ *
+ * Try to compile an invalid view from its stored definition.
+ * Returns true if it is valid now, false if its definition has errors.
+ *
+ * The view belongs to its owner, and who compiles it may just have the
+ * privilege to select from it, see compile_view_for_use().  So this runs with
+ * the rights of the owner, and nothing in the session of the user may have an
+ * influence on the result: names are looked up as in a routine in the schema of
+ * the view, and not in the user's search_path, and the settings are not the
+ * user's.  If the owner does it, search_path and the settings apply, as for
+ * CREATE VIEW.
+ *
+ * It is a subtransaction, so that nothing is left of a failed attempt.
+ */
+bool
+compile_force_view(Oid viewoid)
+{
+	MemoryContext oldcontext = CurrentMemoryContext;
+	ResourceOwner oldowner = CurrentResourceOwner;
+	RoutineSchemaFrame frame;
+	CompilingView current;
+	Oid			save_userid;
+	int			save_sec_context;
+	volatile bool analyzed = false;
+	volatile bool in_schema = false;
+	volatile bool result = false;
+
+	for (CompilingView *v = compiling_view; v != NULL; v = v->previous)
+	{
+		/* it depends on itself */
+		if (v->viewoid == viewoid)
+			return false;
+	}
+
+	PreventCommandDuringRecovery("ALTER VIEW COMPILE");
+	PreventCommandIfParallelMode("ALTER VIEW COMPILE");
+
+	GetUserIdAndSecContext(&save_userid, &save_sec_context);
+	current.viewoid = viewoid;
+	current.previous = compiling_view;
+
+	BeginInternalSubTransaction(NULL);
+	MemoryContextSwitchTo(oldcontext);
+
 	PG_TRY();
 	{
-		identifier_case_switch =
-			ident_case == IDENT_CASE_INTERCHANGE ? INTERCHANGE :
-			ident_case == IDENT_CASE_LOWERCASE ? LOWERCASE : NORMAL;
-		raw_parsetree_list = raw_parser_ext(fview_querystring, RAW_PARSE_DEFAULT, true);
+		HeapTuple	tuple;
+		int			nestlevel;
+
+		/*
+		 * Somebody else may be compiling it, so look again after we have the
+		 * lock.  If the view is gone, the caller will find out.
+		 */
+		LockRelationOid(viewoid, AccessExclusiveLock);
+		tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(viewoid));
+		if (HeapTupleIsValid(tuple))
+		{
+			Oid			owner = ((Form_pg_class) GETSTRUCT(tuple))->relowner;
+			Oid			nsp = ((Form_pg_class) GETSTRUCT(tuple))->relnamespace;
+
+			ReleaseSysCache(tuple);
+			if (rel_is_force_view(viewoid))
+			{
+				/*
+				 * In a routine with the rights of the owner, the settings are
+				 * still those of its caller.  A command such as REFRESH
+				 * MATERIALIZED VIEW has a search_path of its own.
+				 */
+				current.for_owner = owner != save_userid ||
+					save_userid != GetOuterUserId() ||
+					save_sec_context != 0 ||
+					(compiling_view != NULL && compiling_view->for_owner);
+
+				nestlevel = NewGUCNestLevel();
+				if (current.for_owner)
+				{
+					SetUserIdAndSecContext(owner,
+										   save_sec_context |
+										   SECURITY_LOCAL_USERID_CHANGE |
+										   SECURITY_RESTRICTED_OPERATION);
+					EnterRoutineSchema(&frame, nsp);
+					in_schema = true;
+				}
+				compiling_view = &current;
+
+				compile_stored_view(viewoid, current.for_owner, &analyzed);
+
+				compiling_view = current.previous;
+				if (in_schema)
+				{
+					LeaveRoutineSchema(&frame);
+					in_schema = false;
+				}
+				AtEOXact_GUC(false, nestlevel);
+				SetUserIdAndSecContext(save_userid, save_sec_context);
+			}
+		}
+
+		ReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcontext);
+		CurrentResourceOwner = oldowner;
+		result = true;
 	}
-	PG_FINALLY();
+	PG_CATCH();
 	{
-		identifier_case_switch = save_case_switch;
+		ErrorData  *edata;
+		int			category;
+
+		compiling_view = current.previous;
+		if (in_schema)
+			LeaveRoutineSchema(&frame);
+
+		MemoryContextSwitchTo(oldcontext);
+		edata = CopyErrorData();
+		FlushErrorState();
+
+		/* This also restores the user and the settings */
+		RollbackAndReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcontext);
+		CurrentResourceOwner = oldowner;
+
+		/*
+		 * These say nothing about the definition of the view.  Otherwise, only
+		 * the owner gets to know what is wrong with it.
+		 */
+		category = ERRCODE_TO_CATEGORY(edata->sqlerrcode);
+		if (category == ERRCODE_OPERATOR_INTERVENTION ||
+			category == ERRCODE_TRANSACTION_ROLLBACK ||
+			category == ERRCODE_INSUFFICIENT_RESOURCES ||
+			edata->sqlerrcode == ERRCODE_LOCK_NOT_AVAILABLE ||
+			(analyzed && !current.for_owner))
+			ReThrowError(edata);
+		FreeErrorData(edata);
 	}
 	PG_END_TRY();
-	if (list_length(raw_parsetree_list) != 1)
-		elog(ERROR, "The definition of force view is wrong");
 
-	rs = linitial_node(RawStmt, raw_parsetree_list);
-	node = rs->stmt;
-	if (node->type != T_ViewStmt)
-		elog(ERROR, "force view %u compile fail due to metadata wrong", viewoid);
-	
-	/*
-	 * Compile the view definition.
-	 * Errors are not suppressed, so users can diagnose problems.
-	 */
-	if (server_text)
+	return result;
+}
+
+/*
+ * May this user have the view compiled?  As in Oracle, a privilege on the view
+ * is enough for that, also if it is for a column.
+ */
+static bool
+may_compile_view(Oid viewoid, Oid userid)
+{
+	HeapTuple	tuple;
+	int			natts;
+	Oid			owner;
+
+	if (pg_class_aclmask(viewoid, userid,
+						 ACL_SELECT | ACL_INSERT | ACL_UPDATE | ACL_DELETE,
+						 ACLMASK_ANY) != 0 ||
+		object_ownercheck(RelationRelationId, viewoid, userid))
+		return true;
+
+	/* The columns are hidden now, see hide_view_columns() */
+	tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(viewoid));
+	if (!HeapTupleIsValid(tuple))
+		return false;
+	natts = ((Form_pg_class) GETSTRUCT(tuple))->relnatts;
+	owner = ((Form_pg_class) GETSTRUCT(tuple))->relowner;
+	ReleaseSysCache(tuple);
+	for (AttrNumber attno = 1; attno <= natts; attno++)
 	{
-		/* It is the definition of a view that became invalid; keep its options */
-		((ViewStmt *) node)->options = get_view_options(viewoid);
-	}
-	res = compile_force_view_internal((ViewStmt *) node, fview_querystring, viewoid);
-	pfree(fview_querystring);
+		bool		granted = false;
+		Datum		acl;
+		bool		isnull;
 
-	return res;
+		tuple = SearchSysCache2(ATTNUM, ObjectIdGetDatum(viewoid),
+								Int16GetDatum(attno));
+		if (!HeapTupleIsValid(tuple))
+			continue;
+		acl = SysCacheGetAttr(ATTNUM, tuple, Anum_pg_attribute_attacl, &isnull);
+		if (!isnull)
+			granted = aclmask(DatumGetAclP(acl), userid, owner,
+							  ACL_SELECT | ACL_INSERT | ACL_UPDATE,
+							  ACLMASK_ANY) != 0;
+		ReleaseSysCache(tuple);
+		if (granted)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * compile_view_for_use
+ *
+ * A query uses this view with the privileges of this user, so compile it if it
+ * is invalid.  Without a privilege on the view, this raises the same error as
+ * for a valid view, before any lock is taken that would be in the way of others.
+ */
+void
+compile_view_for_use(Oid viewoid, Oid userid)
+{
+	char	   *nspname = get_namespace_name(get_rel_namespace(viewoid));
+	char	   *viewname = get_rel_name(viewoid);
+
+	if (viewname == NULL)
+		return;					/* it was dropped, which the caller finds out */
+
+	if (!may_compile_view(viewoid, userid))
+		aclcheck_error(ACLCHECK_NO_PRIV, OBJECT_VIEW, viewname);
+
+	if (!compile_force_view(viewoid))
+		ereport(ERROR,
+				(ora_errcode(-4063),
+				 errmsg("ORA-04063: view \"%s.%s\" has errors",
+						nspname, viewname)));
+}
+
+/*
+ * compile_view_for_type
+ *
+ * A %TYPE or %ROWTYPE refers to this relation.  If it is an invalid view, try to
+ * compile it.  If that isn't possible, the caller finds no column.
+ */
+void
+compile_view_for_type(Oid relid)
+{
+	if (compatible_db == ORA_PARSER && !no_view_compilation &&
+		!XactReadOnly && !IsInParallelMode() &&
+		!RecoveryInProgress() && OidIsValid(relid) &&
+		get_rel_relkind(relid) == RELKIND_VIEW && rel_is_force_view(relid) &&
+		may_compile_view(relid, GetUserId()))
+		(void) compile_force_view(relid);
 }
 
 /*
@@ -2099,6 +2365,7 @@ make_view_invalid(Oid viewid)
 	Oid			ruleoid = InvalidOid;
 	int			nestlevel;
 	bool		isnull;
+	bool		save_no_compilation;
 
 	if (rel_is_force_view(viewid))
 		return true;
@@ -2114,20 +2381,33 @@ make_view_invalid(Oid viewid)
 	check_function_depend_on_relation(viewid);
 
 	/*
-	 * TODO:
-	 * This interface cannot be used directly, because the definition
-	 * of this view must be with a schema, otherwise other sessions
-	 * cannot compile the view, except the session that created the view.
+	 * The definition is written in such a way that everybody reads it again as
+	 * the same, whoever caused this and with which settings: with the schemas
+	 * of all names, for example.  compile_force_view() knows about it.
 	 *
 	 * The view can be newer than our snapshot, if we waited for a lock that
 	 * the transaction creating the view held.
 	 */
 	nestlevel = NewGUCNestLevel();
+	set_view_settings(true);
+	(void) set_config_option("search_path", "",
+							 PGC_USERSET, PGC_S_SESSION,
+							 GUC_ACTION_SAVE, true, 0, false);
 	(void) set_config_option("ivorysql.identifier_case_switch", "normal",
 							 PGC_USERSET, PGC_S_SESSION,
 							 GUC_ACTION_SAVE, true, 0, false);
 	PushActiveSnapshot(GetLatestSnapshot());
-	viewdef = DirectFunctionCall1(pg_get_viewdef, ObjectIdGetDatum(viewid));
+	save_no_compilation = no_view_compilation;
+	PG_TRY();
+	{
+		no_view_compilation = true;
+		viewdef = DirectFunctionCall1(pg_get_viewdef, ObjectIdGetDatum(viewid));
+	}
+	PG_FINALLY();
+	{
+		no_view_compilation = save_no_compilation;
+	}
+	PG_END_TRY();
 	PopActiveSnapshot();
 
 	viewrel = relation_open(viewid, AccessExclusiveLock);

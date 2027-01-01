@@ -455,6 +455,25 @@ report_invalid_view(Relation view)
 }
 
 /*
+ * A stored query, such as that of a rule or a materialized view, uses an invalid
+ * view.  Compile it as the parser does, see addRangeTableEntry().
+ */
+static Relation
+compile_view_of_rte(Query *parsetree, RangeTblEntry *rte, Relation view)
+{
+	Oid			userid = InvalidOid;
+
+	if (compatible_db != ORA_PARSER)
+		report_invalid_view(view);
+
+	if (rte->perminfoindex != 0)
+		userid = getRTEPermissionInfo(parsetree->rteperminfos, rte)->checkAsUser;
+	relation_close(view, NoLock);
+	compile_view_for_use(rte->relid, OidIsValid(userid) ? userid : GetUserId());
+	return relation_open(rte->relid, NoLock);
+}
+
+/*
  * rewriteRuleAction -
  *	  Rewrite the rule action with appropriate qualifiers (taken from
  *	  the triggering query).
@@ -2669,13 +2688,13 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 		 * AcquireRewriteLocks should have locked the rel already.
 		 */
 		rel = relation_open(rte->relid, NoLock);
+		if (rel->rd_rel->relkind == RELKIND_VIEW && !view_has_query(rel))
+			rel = compile_view_of_rte(parsetree, rte, rel);
 
 		/*
 		 * Collect the RIR rules that we must apply
 		 */
 		rules = rel->rd_rules;
-		if (rel->rd_rel->relkind == RELKIND_VIEW && !view_has_query(rel))
-			report_invalid_view(rel);
 		if (rules != NULL)
 		{
 			locks = NIL;
@@ -4873,6 +4892,10 @@ RewriteQuery(Query *parsetree, List *rewrite_events, int orig_rt_length,
 		 * AcquireRewriteLocks should have locked the rel already.
 		 */
 		rt_entry_relation = relation_open(rt_entry->relid, NoLock);
+		if (rt_entry_relation->rd_rel->relkind == RELKIND_VIEW &&
+			!view_has_query(rt_entry_relation))
+			rt_entry_relation = compile_view_of_rte(parsetree, rt_entry,
+													rt_entry_relation);
 
 		/*
 		 * Rewrite the targetlist as needed for the command type.

@@ -25,6 +25,7 @@
 #include "commands/ora_partition.h"
 #include "commands/view.h"
 #include "funcapi.h"
+#include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_enr.h"
@@ -1695,37 +1696,16 @@ addRangeTableEntry(ParseState *pstate,
 	rel = parserOpenTable(pstate, relation, lockmode);
 
 	/*
-	 * The force view is compiled at this point. Although performing
-	 * compilation here may not be ideal, since it is a DDL operation,
-	 * Oracle's SELECT statements will recursively compile force views. For
-	 * now, we handle the compilation in this location as a temporary
-	 * solution.
+	 * Oracle compiles an invalid view when it is used.  That is a DDL
+	 * operation, so release our lock until it is done.
 	 */
 	if (ORA_PARSER == compatible_db && rel_is_force_view(RelationGetRelid(rel)))
 	{
-		bool		compile_res;
-		char	   *nspname;
-		char	   *viewname;
-		Oid			viewoid;
+		Oid			viewoid = RelationGetRelid(rel);
 
-		viewoid = RelationGetRelid(rel);
-		nspname = get_namespace_name(RelationGetNamespace(rel));
-		viewname = pstrdup(RelationGetRelationName(rel));
 		table_close(rel, lockmode);
-
-		compile_res = compile_force_view(viewoid);
-
-		if (compile_res)
-		{
-			/* reopen the view */
-			lockmode = isLockedRefname(pstate, refname) ? RowShareLock : AccessShareLock;
-			rel = parserOpenTable(pstate, relation, lockmode);
-		}
-		else
-		{
-			/* ORA-04063: view "xxx.xxx" has errors */
-			elog(ERROR, "view \"%s.%s\" has errors", nspname, viewname);
-		}
+		compile_view_for_use(viewoid, GetUserId());
+		rel = parserOpenTable(pstate, relation, lockmode);
 	}
 
 	rte->relid = RelationGetRelid(rel);

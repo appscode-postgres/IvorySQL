@@ -1660,13 +1660,13 @@ begin;
 alter table tt14t alter column f4 type integer using f4::integer;
 -- f4 is still in the view ...
 select pg_get_viewdef('tt14v', true);
-              pg_get_viewdef               
--------------------------------------------
- CREATE FORCE VIEW testviewschm2.tt14v AS +
-  SELECT f1,                              +
-     f3,                                  +
-     f4                                   +
-    FROM tt14f() t(f1, f3, f4);
+                pg_get_viewdef                
+----------------------------------------------
+ CREATE FORCE VIEW testviewschm2.tt14v AS    +
+  SELECT f1,                                 +
+     f3,                                     +
+     f4                                      +
+    FROM testviewschm2.tt14f() t(f1, f3, f4);
 (1 row)
 
 -- but will fail at execution
