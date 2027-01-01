@@ -373,6 +373,8 @@ static bool AbortCurrentTransactionInternal(void);
 static void StartSubTransaction(void);
 static void CommitSubTransaction(void);
 static void AbortSubTransaction(void);
+static void keep_subxact_work(TransactionState base);
+static void check_no_query_since(int level, int workLevel);
 static void CleanupSubTransaction(void);
 static void PushTransaction(void);
 static void PopTransaction(void);
@@ -3445,8 +3447,16 @@ CommitTransactionCommandInternal(void)
 			 */
 		case TBLOCK_INPROGRESS:
 		case TBLOCK_IMPLICIT_INPROGRESS:
+			CommandCounterIncrement();
+			break;
+
+			/*
+			 * The same in a subtransaction.  The command can have been a CALL
+			 * that has left a savepoint.
+			 */
 		case TBLOCK_SUBINPROGRESS:
 			CommandCounterIncrement();
+			CurrentResourceOwner = CurTransactionResourceOwner;
 			break;
 
 			/*
@@ -5574,16 +5584,77 @@ SubTransactionGoesOn(void)
 void
 KeepSubTransactionWork(void)
 {
+	Assert(CurrentTransactionState->workLevel > 0);
+	keep_subxact_work(WorkParent(CurrentTransactionState));
+}
+
+/*
+ * ReuseSubTransactions
+ *
+ * Make what was done in all subtransactions inside of the given nesting level a
+ * part of that one, whether or not they are those whose work belongs to another
+ * level, and go on with them as if they were new.
+ *
+ * In Oracle, a savepoint moves if its name is used again.  The code that sets
+ * it again can be another execution of a routine, which was called in the
+ * subtransactions, and so can't end them.
+ */
+void
+ReuseSubTransactions(int level)
+{
+	TransactionState base = CurrentTransactionState;
+
+	check_no_query_since(level + 1, level);
+	while (base->nestingLevel > level)
+		base = base->parent;
+	keep_subxact_work(base);
+}
+
+/*
+ * The subtransactions from a level on are to be undone or used again, but go on.
+ * That's only possible if all work in them is done, and belongs to one of them,
+ * or to workLevel.  Anything else would give wrong data, so this is not only an
+ * assertion.
+ */
+static void
+check_no_query_since(int level, int workLevel)
+{
+	TransactionState s;
+
+	if (level < 2 || level > CurrentTransactionState->nestingLevel)
+		elog(ERROR, "there is no subtransaction at nesting level %d", level);
+	if (IsInParallelMode())
+		elog(ERROR, "cannot go back to a savepoint during a parallel operation");
+	if (AfterTriggerQuerySince(level))
+		elog(ERROR, "cannot go back to a savepoint that was set before the running query");
+
+	for (s = CurrentTransactionState; s->nestingLevel >= level; s = s->parent)
+	{
+		if (s->state != TRANS_INPROGRESS || s->blockState != TBLOCK_SUBINPROGRESS)
+			elog(ERROR, "subtransaction at nesting level %d is in state %s, %s",
+				 s->nestingLevel, TransStateAsString(s->state),
+				 BlockStateAsString(s->blockState));
+		if (s->nestingLevel > level && s->workLevel > 0 && s->workLevel < workLevel &&
+			FullTransactionIdIsValid(s->fullTransactionId))
+			elog(ERROR, "the work of the subtransaction at nesting level %d belongs to level %d",
+				 s->nestingLevel, s->workLevel);
+	}
+}
+
+static void
+keep_subxact_work(TransactionState base)
+{
 	TransactionState top = CurrentTransactionState;
-	TransactionState base = WorkParent(top);
 	TransactionState s;
 	ResourceOwner oldowner = CurrentResourceOwner;
+	Oid			userid;
+	int			sec_context;
 	int			nlevels = top->nestingLevel - base->nestingLevel;
 	int			outerGUCLevel = 0;
 	int			nxids = 0;
 	int			pos;
 
-	Assert(top->workLevel > 0 && top->state == TRANS_INPROGRESS);
+	Assert(top->state == TRANS_INPROGRESS);
 	Assert(!IsInParallelMode());
 
 	/*
@@ -5706,6 +5777,17 @@ KeepSubTransactionWork(void)
 		for (int i = 0; i < nlevels; i++)
 			NewGUCNestLevel();
 		Assert(GetGUCNestLevel() == top->gucNestLevel);
+
+		/*
+		 * SET ROLE is a setting, but it also determines the user that an abort
+		 * goes back to.  It can't be used in a security context of its own.
+		 */
+		GetUserIdAndSecContext(&userid, &sec_context);
+		for (s = top; s != base && sec_context == 0; s = s->parent)
+		{
+			if (s->prevSecContext == 0)
+				s->prevUser = userid;
+		}
 	}
 
 	/* And all levels begin again, outermost first */
@@ -5724,6 +5806,215 @@ KeepSubTransactionWork(void)
 	CurTransactionContext = top->curTransactionContext;
 	CurrentResourceOwner = oldowner;
 	keepingSubTransactionWork = false;
+}
+
+/*
+ * UndoSubTransactionWork
+ *
+ * Undo everything that was done since the subtransaction with the given nesting
+ * level began, but let it go on, and the ones in it as well.
+ *
+ * This is for a savepoint of Oracle that a routine rolls back to, but that one
+ * of its callers has set, or that was set before the routine was called.  The
+ * callers are still running, with SPI connections, snapshots, portals, and
+ * subtransactions of their own.  So as in KeepSubTransactionWork(), all of these
+ * stay, and only the changes are undone.  Afterwards, each level is as it was
+ * when it began, apart from that.
+ *
+ * It differs from a real abort in what can't be told apart from things that the
+ * callers use:  Settings keep their values, and locks on relations are held
+ * until the transaction ends.  Locks on rows are released with the XIDs.
+ *
+ * No query may be running that has changed anything in these levels, and the
+ * caller has to take care of cursors, see HoldSubXactPortals().
+ */
+void
+UndoSubTransactionWork(int level)
+{
+	TransactionState top = CurrentTransactionState;
+	TransactionState s;
+	ResourceOwner oldowner = CurrentResourceOwner;
+	MemoryContext oldcontext = CurrentMemoryContext;
+	bool		save_ExitOnAnyError = ExitOnAnyError;
+
+	check_no_query_since(level, level);
+
+	/*
+	 * Nothing of this is expected to fail, as in a real abort.  But if it does,
+	 * we are in a state that nobody can go on with.
+	 */
+	ExitOnAnyError = true;
+	HOLD_INTERRUPTS();
+	keepingSubTransactionWork = true;
+
+	/* As in an abort, nothing may look at catalogs before all is undone */
+	for (s = top; s->nestingLevel >= level; s = s->parent)
+		s->state = TRANS_ABORT;
+
+	/* The same order as in AbortSubTransaction(), one level at a time */
+	for (s = top; s->nestingLevel >= level; s = s->parent)
+	{
+		SubTransactionId mySubid = s->subTransactionId;
+		SubTransactionId parentSubid = s->parent->subTransactionId;
+
+		CurrentTransactionState = s;
+		CurTransactionContext = s->curTransactionContext;
+		CurrentResourceOwner = s->curTransactionOwner;
+
+		AfterTriggerEndSubXact(false);
+		AtEOSubXact_LargeObject(false, mySubid, parentSubid);
+		AtSubAbort_Notify();
+
+		if (FullTransactionIdIsValid(s->fullTransactionId))
+		{
+			TransactionId xid = XidFromFullTransactionId(s->fullTransactionId);
+
+			(void) RecordTransactionAbort(true);
+			AtSubAbort_childXids();
+
+			/* The next change gets a new XID, see keep_subxact_work() */
+			s->fullTransactionId = InvalidFullTransactionId;
+			s->didLogXid = false;
+			s->topXidLogged = false;
+			XactLockTableDelete(xid);
+		}
+		Assert(s->nChildXids == 0);
+
+		CallSubXactCallbacks(SUBXACT_EVENT_ABORT_SUB, mySubid, parentSubid);
+		AtEOSubXact_RelationCache(false, mySubid, parentSubid);
+		AtEOSubXact_Inval(false);
+		AtSubAbort_smgr();
+		AtEOSubXact_on_commit_actions(false, mySubid, parentSubid);
+		AtEOSubXact_Namespace(false, mySubid, parentSubid);
+		AtEOSubXact_PgStat(false, s->nestingLevel);
+	}
+
+	/* And all levels begin again, outermost first */
+	for (int i = level; i <= top->nestingLevel; i++)
+	{
+		for (s = top; s->nestingLevel > i; s = s->parent)
+			;
+		CurrentTransactionState = s;
+		CurTransactionContext = s->curTransactionContext;
+		s->state = TRANS_INPROGRESS;
+		AfterTriggerBeginSubXact();
+		CallSubXactCallbacks(SUBXACT_EVENT_START_SUB, s->subTransactionId,
+							 s->parent->subTransactionId);
+	}
+
+	/* The savepoints in this one are gone */
+	for (s = top; s->nestingLevel > level; s = s->parent)
+	{
+		if (s->name != NULL)
+			pfree(s->name);
+		s->name = NULL;
+	}
+
+	CurrentTransactionState = top;
+	CurTransactionContext = top->curTransactionContext;
+	CurrentResourceOwner = oldowner;
+	MemoryContextSwitchTo(oldcontext);
+	keepingSubTransactionWork = false;
+	RESUME_INTERRUPTS();
+	ExitOnAnyError = save_ExitOnAnyError;
+}
+
+/*
+ * FindSavepoint
+ *
+ * The nesting level of the last savepoint with this name, and the IDs of its
+ * subtransaction and of the parent.  Returns 0 if there is none.
+ */
+int
+FindSavepoint(const char *name, SubTransactionId *subid,
+			  SubTransactionId *parentSubid)
+{
+	for (TransactionState s = CurrentTransactionState; s != NULL; s = s->parent)
+	{
+		if (s->name != NULL && strcmp(s->name, name) == 0)
+		{
+			*subid = s->subTransactionId;
+			*parentSubid = s->parent->subTransactionId;
+			return s->nestingLevel;
+		}
+	}
+	return 0;
+}
+
+/*
+ * InClientTransactionBlock
+ *
+ * Are we in a transaction block that the client has begun, and not one of a
+ * list of statements?  Only the first kind can have savepoints.
+ */
+bool
+InClientTransactionBlock(void)
+{
+	TransactionState s = CurrentTransactionState;
+
+	while (s->parent != NULL)
+		s = s->parent;
+	return s->blockState == TBLOCK_INPROGRESS;
+}
+
+/*
+ * NameSubTransaction
+ *
+ * Make a subtransaction that was begun with BeginInternalSubTransaction() a
+ * savepoint of SQL.  Without a name, it's only there because others are in it.
+ */
+void
+NameSubTransaction(int level, const char *name)
+{
+	TransactionState s = CurrentTransactionState;
+
+	while (s->nestingLevel > level)
+		s = s->parent;
+	Assert(s->nestingLevel == level && s->name == NULL);
+	if (name != NULL)
+		s->name = MemoryContextStrdup(TopTransactionContext, name);
+}
+
+/*
+ * SetSubTransactionUser
+ *
+ * The user to be after an abort of one of the subtransactions, from the given
+ * nesting level on.  If a routine leaves them open when it returns, this must
+ * not be the one that the routine ran as, but the one of its caller.
+ *
+ * If a subtransaction was begun without a security context, its user is that of
+ * the session at the time.  An abort also goes back to the role of that time, so
+ * this must stay, even if the role has changed since.
+ */
+void
+SetSubTransactionUser(int level, Oid userid, int sec_context)
+{
+	for (TransactionState s = CurrentTransactionState;
+		 s->nestingLevel >= level; s = s->parent)
+	{
+		if (s->prevSecContext == 0)
+			continue;
+		s->prevUser = userid;
+		s->prevSecContext = sec_context;
+	}
+}
+
+/*
+ * GetSubTransactionUser
+ *
+ * The user that an abort of the subtransaction at this nesting level goes back
+ * to.
+ */
+void
+GetSubTransactionUser(int level, Oid *userid, int *sec_context)
+{
+	TransactionState s = CurrentTransactionState;
+
+	while (s->nestingLevel > level)
+		s = s->parent;
+	Assert(s->nestingLevel == level);
+	*userid = s->prevUser;
+	*sec_context = s->prevSecContext;
 }
 
 /*

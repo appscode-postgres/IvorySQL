@@ -1732,7 +1732,7 @@ typedef struct PLiSQL_function
 	bool		requires_procedure_resowner;	/* contains CALL or DO? */
 	bool		has_exception_block;	/* contains BEGIN...EXCEPTION? */
 	bool		fn_is_autonomous;	/* PRAGMA AUTONOMOUS_TRANSACTION? */
-	bool		has_savepoints; /* does it have SAVEPOINT statements? */
+	bool		fn_has_config;	/* does it have SET clauses? */
 	bool		fn_has_declarations;	/* are its own declarations complete? */
 	bool		fn_deterministic;	/* DETERMINISTIC, also known as IMMUTABLE? */
 	PLiSQL_var *bulk_rowcount;	/* SQL%BULK_ROWCOUNT, or NULL if not used */
@@ -1793,6 +1793,7 @@ typedef struct PLiSQL_execstate
 	bool		retpkgvar;		/* ret comes from a package'var */
 	PLiSQL_lobs *ret_lobs;		/* LOBs of tables in ret */
 	struct PLiSQL_execstate *caller;	/* other routine that is running */
+	FunctionCallInfo fcinfo;	/* of this call, NULL for triggers */
 	int			chain_level;	/* nesting level where SQL called this routine,
 								 * or the PL/iSQL routines that called it */
 	Expr	   *running_expr;	/* simple expression that is being evaluated */
@@ -2301,15 +2302,18 @@ extern void plisql_suspend_subxacts(void);
 extern void plisql_keep_statement(PLiSQL_execstate * estate);
 extern void plisql_remember_cursor(void);
 extern PLiSQL_subxact *plisql_begin_block(PLiSQL_execstate * estate);
-extern bool plisql_keep_block(PLiSQL_execstate * estate,
-							  PLiSQL_subxact * block);
-extern bool plisql_abort_block(PLiSQL_execstate * estate,
+extern void plisql_abort_block(PLiSQL_execstate * estate,
 							   PLiSQL_subxact * block);
 extern void plisql_release_block(PLiSQL_execstate * estate,
 								 PLiSQL_subxact * block);
 extern void plisql_release_savepoints(PLiSQL_execstate * estate);
-extern void plisql_abort_savepoints(PLiSQL_execstate * estate);
+extern bool plisql_savepoints_left;
+extern void plisql_adopt_savepoints(PLiSQL_execstate * estate);
+extern void plisql_abort_savepoints(PLiSQL_execstate * caller, int chain_level);
+extern bool plisql_has_savepoints(PLiSQL_execstate * estate);
 extern void plisql_end_savepoints(PLiSQL_execstate * estate);
+extern PLiSQL_execstate *plisql_direct_caller(PLiSQL_execstate * estate);
+extern bool plisql_called_by_client(PLiSQL_execstate * estate);
 extern void plisql_forget_subxacts(void);
 extern int	plisql_exec_savepoint(PLiSQL_execstate * estate,
 								  PLiSQL_stmt_savepoint * stmt);
@@ -2331,6 +2335,7 @@ extern void plisql_resolve_gotos(PLiSQL_stmt_block * block, yyscan_t yyscanner);
 typedef struct PLiSQL_routine_state
 {
 	PLiSQL_execstate *estate;
+	int			chain_level;	/* of the estate, for after an error */
 	struct LobCall *call;
 	bool		sql_running;	/* is an error now the one of a statement? */
 	int64		forall_rows;	/* rows of the iterations before that */
@@ -2388,6 +2393,10 @@ extern HeapTuple plisql_exec_trigger(PLiSQL_function * func,
 extern void plisql_exec_event_trigger(PLiSQL_function * func,
 									  EventTriggerData *trigdata);
 extern void plisql_create_econtext(PLiSQL_execstate * estate);
+extern void plisql_create_econtext_in(PLiSQL_execstate * estate,
+									  SubTransactionId subid);
+extern void plisql_destroy_econtext(PLiSQL_execstate * estate);
+extern void plisql_drop_econtexts(PLiSQL_execstate * estate);
 extern void plisql_xact_cb(XactEvent event, void *arg);
 extern void plisql_subxact_cb(SubXactEvent event, SubTransactionId mySubid,
 							  SubTransactionId parentSubid, void *arg);

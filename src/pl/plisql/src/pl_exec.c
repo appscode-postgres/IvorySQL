@@ -335,8 +335,6 @@ static void push_stmt_mcontext(PLiSQL_execstate * estate);
 static void pop_stmt_mcontext(PLiSQL_execstate * estate);
 
 static void keep_return_value(PLiSQL_execstate * estate, int rc);
-static int	exec_block_with_savepoints(PLiSQL_execstate * estate,
-									   PLiSQL_stmt_block * block);
 static HeapTuple plisql_exec_compound_trigger(PLiSQL_function * func,
 											  TriggerData *trigdata);
 static void exec_init_block_variables(PLiSQL_execstate * estate,
@@ -591,7 +589,6 @@ static plisql_CastHashEntry * get_cast_hashentry(PLiSQL_execstate * estate,
 												 Oid dsttype, int32 dsttypmod);
 static void exec_init_tuple_store(PLiSQL_execstate * estate);
 static void exec_set_found(PLiSQL_execstate * estate, bool state);
-static void plisql_destroy_econtext(PLiSQL_execstate * estate);
 static void assign_simple_var(PLiSQL_execstate * estate, PLiSQL_var * var,
 							  Datum newvalue, bool isnull, bool freeable);
 static void plisql_var_collection_ensure(PLiSQL_execstate * estate,
@@ -2658,45 +2655,6 @@ keep_return_value(PLiSQL_execstate * estate, int rc)
 	}
 }
 
-/*
- * Execute the toplevel block of a routine that sets savepoints, which have to
- * end with it in any case.
- */
-static int
-exec_block_with_savepoints(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
-{
-	MemoryContext oldcontext = CurrentMemoryContext;
-	volatile int rc = -1;
-
-	PG_TRY();
-	{
-		rc = exec_stmt_block(estate, block);
-
-		/* See exec_toplevel_block() */
-		if (rc == PLISQL_RC_BULK_ERROR &&
-			!is_no_data_needed(estate, estate->bulk_error))
-			ReThrowError(estate->bulk_error);
-
-		keep_return_value(estate, rc);
-		plisql_end_savepoints(estate);
-	}
-	PG_CATCH();
-	{
-		ErrorData  *edata;
-
-		MemoryContextSwitchTo(oldcontext);
-		edata = CopyErrorData();
-		FlushErrorState();
-
-		plisql_abort_savepoints(estate);
-
-		ReThrowError(edata);
-	}
-	PG_END_TRY();
-
-	return rc;
-}
-
 /* ----------
  * exec_toplevel_block			Execute the toplevel block
  *
@@ -2719,10 +2677,16 @@ exec_toplevel_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 
 	CHECK_FOR_INTERRUPTS();
 
-	if (estate->func->has_savepoints)
-		rc = exec_block_with_savepoints(estate, block);
-	else
-		rc = exec_stmt_block(estate, block);
+	rc = exec_stmt_block(estate, block);
+
+	/* After an error, this is done by the block that handles it */
+	if (unlikely(plisql_has_savepoints(estate)) &&
+		(rc != PLISQL_RC_BULK_ERROR ||
+		 is_no_data_needed(estate, estate->bulk_error)))
+	{
+		keep_return_value(estate, rc);
+		plisql_end_savepoints(estate);
+	}
 
 	/* Let the plugin know that we have finished executing this statement */
 	if (*plisql_plugin_ptr && (*plisql_plugin_ptr)->stmt_end)
@@ -2981,7 +2945,6 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 		MemoryContext oldcontext = CurrentMemoryContext;
 		ErrorData  *save_cur_error = estate->cur_error;
 		PLiSQL_subxact *subxact;
-		volatile bool block_kept = false;
 		OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 		volatile bool bulk_error = false;
 		MemoryContext stmt_mcontext;
@@ -3024,14 +2987,10 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			/*
 			 * Commit the inner transaction, return to outer xact context and
 			 * eval_econtext.  (The inner one is automatically cleaned up
-			 * during subxact exit.)  The same goes for the savepoints set in
-			 * the block, but after a FORALL with SAVE EXCEPTIONS the handler
-			 * may want to roll back to them.
+			 * during subxact exit.)  If there are savepoints that were set in
+			 * the block, these stay.
 			 */
-			if (bulk_error)
-				block_kept = plisql_keep_block(estate, subxact);
-			if (!block_kept)
-				plisql_release_block(estate, subxact);
+			plisql_release_block(estate, subxact);
 
 			/* Assert that the stmt_mcontext stack is unchanged */
 			Assert(stmt_mcontext == estate->stmt_mcontext);
@@ -3059,10 +3018,10 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			/*
 			 * Abort the inner transaction, which undoes the statement that
 			 * failed.  This also reverts to the outer eval_econtext and cleans
-			 * it up, except if the handler needs the savepoints of the block.
+			 * it up, except if there are savepoints in the block.
 			 */
 			MemoryContextSwitchTo(oldcontext);
-			block_kept = plisql_abort_block(estate, subxact);
+			plisql_abort_block(estate, subxact);
 
 			/*
 			 * Set up the stmt_mcontext stack as though we had restored our
@@ -3100,12 +3059,6 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 				ReThrowError(edata);
 			rc = handler_rc;
 
-			if (block_kept)
-			{
-				keep_return_value(estate, rc);
-				plisql_release_block(estate, subxact);
-			}
-
 			/* Restore stmt_mcontext stack and release the error data */
 			pop_stmt_mcontext(estate);
 			MemoryContextReset(stmt_mcontext);
@@ -3127,11 +3080,6 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			{
 				FreeErrorData(edata);
 				rc = handler_rc;
-			}
-			if (block_kept)
-			{
-				keep_return_value(estate, rc);
-				plisql_release_block(estate, subxact);
 			}
 			pop_stmt_mcontext(estate);
 			MemoryContextReset(stmt_mcontext);
@@ -3235,6 +3183,9 @@ exec_stmts(PLiSQL_execstate * estate, List *stmts)
 
 		if (unlikely(ora_lob_rollback.from != 0 || estate->lob_rollback.from != 0))
 			refresh_lobs(estate);
+
+		if (unlikely(plisql_savepoints_left))
+			plisql_adopt_savepoints(estate);
 
 		switch (stmt->cmd_type)
 		{
@@ -6472,6 +6423,37 @@ is_called_by(PLiSQL_execstate * caller, FunctionCallInfo fcinfo)
 }
 
 /*
+ * The PL/iSQL routine that has called this one, or NULL if it was SQL.
+ */
+PLiSQL_execstate *
+plisql_direct_caller(PLiSQL_execstate * estate)
+{
+	if (estate->caller != NULL && estate->fcinfo != NULL &&
+		is_called_by(estate->caller, estate->fcinfo))
+		return estate->caller;
+	return NULL;
+}
+
+/*
+ * Has the client called this routine, or one that has called it, as a statement
+ * of its own?
+ */
+bool
+plisql_called_by_client(PLiSQL_execstate * estate)
+{
+	PLiSQL_execstate *caller;
+	Node	   *context;
+
+	while ((caller = plisql_direct_caller(estate)) != NULL)
+		estate = caller;
+	context = estate->fcinfo ? estate->fcinfo->context : NULL;
+
+	return context != NULL &&
+		((IsA(context, CallContext) && ((CallContext *) context)->toplevel) ||
+		 (IsA(context, InlineCodeBlock) && ((InlineCodeBlock *) context)->toplevel));
+}
+
+/*
  * A routine starts.  The handlers restore plisql_routine_state at the end.
  * fcinfo is NULL for triggers and anonymous blocks.
  */
@@ -6481,6 +6463,7 @@ enter_routine(PLiSQL_execstate * estate, FunctionCallInfo fcinfo)
 	PLiSQL_execstate *caller = plisql_routine_state.estate;
 
 	estate->caller = caller;
+	estate->fcinfo = fcinfo;
 
 	/* If the levels are the same, it makes no difference */
 	if (caller != NULL && fcinfo != NULL &&
@@ -6493,6 +6476,10 @@ enter_routine(PLiSQL_execstate * estate, FunctionCallInfo fcinfo)
 		plisql_routine_state.error = NULL;
 
 	plisql_routine_state.estate = estate;
+
+	/* The levels of an autonomous transaction are not those of the caller */
+	plisql_routine_state.chain_level =
+		estate->func->fn_is_autonomous ? PG_INT32_MAX : estate->chain_level;
 	plisql_routine_state.call = NULL;
 	plisql_routine_state.sql_running = false;
 	plisql_routine_state.forall_rows = 0;
@@ -6509,6 +6496,8 @@ plisql_leave_routine(const PLiSQL_routine_state *caller, bool failed)
 	PLiSQL_routine_state routine = plisql_routine_state;
 
 	plisql_routine_state = *caller;
+	if (failed && routine.estate != caller->estate)
+		plisql_abort_savepoints(caller->estate, routine.chain_level);
 	if (failed && routine.sql_running && !caller->sql_running)
 	{
 		plisql_routine_state.sql_running = true;
@@ -9398,6 +9387,7 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	/* this link will be restored at exit from plisql_call_handler */
 	func->cur_estate = estate;
 	estate->caller = NULL;
+	estate->fcinfo = NULL;
 	estate->chain_level = GetCurrentTransactionNestLevel();
 	estate->running_expr = NULL;
 	estate->statement_rollback = plisql_rolls_back_statements(func);
@@ -16730,6 +16720,16 @@ exec_set_found(PLiSQL_execstate * estate, bool state)
 void
 plisql_create_econtext(PLiSQL_execstate * estate)
 {
+	plisql_create_econtext_in(estate, GetCurrentSubTransactionId());
+}
+
+/*
+ * The same for a subtransaction that we are in, but that isn't the innermost
+ * one.  Those that are in it have to come later.
+ */
+void
+plisql_create_econtext_in(PLiSQL_execstate * estate, SubTransactionId subid)
+{
 	SimpleEcontextStackEntry *entry;
 
 	/*
@@ -16784,7 +16784,7 @@ plisql_create_econtext(PLiSQL_execstate * estate)
 						   sizeof(SimpleEcontextStackEntry));
 
 	entry->stack_econtext = estate->eval_econtext;
-	entry->xact_subxid = GetCurrentSubTransactionId();
+	entry->xact_subxid = subid;
 
 	entry->next = simple_econtext_stack;
 	simple_econtext_stack = entry;
@@ -16796,7 +16796,7 @@ plisql_create_econtext(PLiSQL_execstate * estate)
  * We check that it matches the top stack entry, and destroy the stack
  * entry along with the context.
  */
-static void
+void
 plisql_destroy_econtext(PLiSQL_execstate * estate)
 {
 	SimpleEcontextStackEntry *next;
@@ -16810,6 +16810,31 @@ plisql_destroy_econtext(PLiSQL_execstate * estate)
 
 	FreeExprContext(estate->eval_econtext, true);
 	estate->eval_econtext = NULL;
+}
+
+/*
+ * plisql_drop_econtexts --- after an error, free those of routines that were
+ * called from here.  The end of the subtransaction does that as well, but there
+ * can be some from a subtransaction that goes on.
+ */
+void
+plisql_drop_econtexts(PLiSQL_execstate * estate)
+{
+	SimpleEcontextStackEntry *entry = simple_econtext_stack;
+
+	while (entry != NULL && entry->stack_econtext != estate->eval_econtext)
+		entry = entry->next;
+	if (entry == NULL)
+		elog(ERROR, "expression context of the routine is missing");
+
+	while (simple_econtext_stack != entry)
+	{
+		SimpleEcontextStackEntry *next = simple_econtext_stack->next;
+
+		FreeExprContext(simple_econtext_stack->stack_econtext, false);
+		pfree(simple_econtext_stack);
+		simple_econtext_stack = next;
+	}
 }
 
 /*

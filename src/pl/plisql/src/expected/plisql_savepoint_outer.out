@@ -1,0 +1,1028 @@
+--
+-- Savepoints that are set in one block or routine and used in another
+--
+CREATE SCHEMA svo;
+SET search_path = svo;
+CREATE TABLE t (a int);
+CREATE FUNCTION rows1 RETURN varchar2 IS s varchar2(400); BEGIN SELECT string_agg(a::text, ',' ORDER BY a) INTO s FROM t; RETURN s; END;
+/
+CREATE PROCEDURE ins(n int) IS BEGIN INSERT INTO t VALUES (n); END;
+/
+CREATE PROCEDURE sp_s(n int) IS BEGIN INSERT INTO t VALUES (n); SAVEPOINT s; INSERT INTO t VALUES (n + 1); END;
+/
+CREATE PROCEDURE sp_u IS BEGIN SAVEPOINT u; END;
+/
+CREATE PROCEDURE back_s IS BEGIN ROLLBACK TO s; END;
+/
+CREATE PROCEDURE back_a IS BEGIN ROLLBACK TO a; END;
+/
+-- 1 block in a transaction block, then SQL
+BEGIN;
+BEGIN INSERT INTO t VALUES (1); SAVEPOINT a; INSERT INTO t VALUES (2); END;
+/
+SELECT rows1() FROM dual; INSERT INTO t VALUES (3); ROLLBACK TO SAVEPOINT a; SELECT rows1() FROM dual; INSERT INTO t VALUES (4); ROLLBACK TO a; COMMIT; SELECT rows1() FROM dual;
+ rows1 
+-------
+ 1,2
+(1 row)
+
+ rows1 
+-------
+ 1
+(1 row)
+
+ rows1 
+-------
+ 1
+(1 row)
+
+-- 2 two savepoints, procedures, RELEASE
+TRUNCATE t; BEGIN; CALL sp_s(1); CALL sp_u(); INSERT INTO t VALUES (9); CALL back_s(); SELECT rows1() FROM dual; CALL sp_s(5); ROLLBACK TO s; SELECT rows1() FROM dual; RELEASE SAVEPOINT s; COMMIT; SELECT rows1() FROM dual;
+ rows1 
+-------
+ 1
+(1 row)
+
+ rows1 
+-------
+ 1,5
+(1 row)
+
+ rows1 
+-------
+ 1,5
+(1 row)
+
+TRUNCATE t; BEGIN; CALL sp_s(1); CALL sp_u(); INSERT INTO t VALUES (9); ROLLBACK TO u; SELECT rows1() FROM dual; ROLLBACK TO s; SELECT rows1() FROM dual; ROLLBACK TO u; ROLLBACK; SELECT rows1() FROM dual;
+ rows1 
+-------
+ 1,2
+(1 row)
+
+ rows1 
+-------
+ 1
+(1 row)
+
+ERROR:  savepoint "u" does not exist
+ rows1 
+-------
+ 
+(1 row)
+
+-- 3 autocommit: nothing stays
+CALL sp_s(1); ROLLBACK TO s; SELECT rows1() FROM dual;
+ERROR:  ROLLBACK TO SAVEPOINT can only be used in transaction blocks
+ rows1 
+-------
+ 1,2
+(1 row)
+
+-- 4 from procedure to caller
+TRUNCATE t;
+BEGIN sp_s(1); RAISE NOTICE '%', rows1(); INSERT INTO t VALUES (3); ROLLBACK TO s; RAISE NOTICE '%', rows1(); sp_s(5); sp_u; ins(7); back_s; RAISE NOTICE '%', rows1();
+ BEGIN ROLLBACK TO u; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '% %', SQLCODE, SQLERRM; END; ROLLBACK TO s; ROLLBACK TO s; RAISE NOTICE '%', rows1(); END;
+/
+NOTICE:  1,2
+NOTICE:  1
+NOTICE:  1,5
+NOTICE:  -1086 savepoint "u" does not exist
+NOTICE:  1,5
+SELECT rows1() FROM dual;
+ rows1 
+-------
+ 1,5
+(1 row)
+
+-- 5 savepoint in a nested block with handlers, and after an error
+TRUNCATE t;
+BEGIN
+  INSERT INTO t VALUES (1);
+  BEGIN INSERT INTO t VALUES (2); SAVEPOINT a; INSERT INTO t VALUES (3); EXCEPTION WHEN no_data_found THEN NULL; END;
+  INSERT INTO t VALUES (4); RAISE NOTICE '%', rows1(); ROLLBACK TO a; RAISE NOTICE '%', rows1();
+  BEGIN INSERT INTO t VALUES (5); SAVEPOINT b; INSERT INTO t VALUES (6); RAISE no_data_found; EXCEPTION WHEN no_data_found THEN INSERT INTO t VALUES (7); END;
+  RAISE NOTICE '%', rows1(); ROLLBACK TO b; RAISE NOTICE '%', rows1();
+  BEGIN BEGIN INSERT INTO t VALUES (8); SAVEPOINT c; INSERT INTO t VALUES (1/0); EXCEPTION WHEN zero_divide THEN INSERT INTO t VALUES (9); RAISE no_data_found; END; EXCEPTION WHEN no_data_found THEN RAISE NOTICE '%', rows1(); ROLLBACK TO c; RAISE NOTICE '%', rows1(); END;
+  ROLLBACK TO a; RAISE NOTICE '%', rows1();
+END;
+/
+NOTICE:  1,2,3,4
+NOTICE:  1,2
+NOTICE:  1,2,5,6,7
+NOTICE:  1,2,5
+NOTICE:  1,2,5,8,9
+NOTICE:  1,2,5,8
+NOTICE:  1,2
+SELECT rows1() FROM dual;
+ rows1 
+-------
+ 1,2
+(1 row)
+
+-- 6 a routine fails after its savepoint, the caller handles that
+TRUNCATE t;
+CREATE PROCEDURE sp_fail(n int) IS BEGIN INSERT INTO t VALUES (n); SAVEPOINT s; INSERT INTO t VALUES (n + 1); INSERT INTO t VALUES (1/0); END;
+/
+CREATE PROCEDURE sp_fail2(n int) IS BEGIN sp_u; sp_fail(n); END;
+/
+BEGIN
+  INSERT INTO t VALUES (0);
+  BEGIN sp_fail(1); EXCEPTION WHEN zero_divide THEN RAISE NOTICE '%', rows1(); ROLLBACK TO s; RAISE NOTICE '%', rows1(); INSERT INTO t VALUES (3); END;
+  RAISE NOTICE '%', rows1(); ROLLBACK TO s; RAISE NOTICE '%', rows1();
+  BEGIN sp_fail2(4); EXCEPTION WHEN zero_divide THEN INSERT INTO t VALUES (6); END;
+  RAISE NOTICE '%', rows1(); ROLLBACK TO s; RAISE NOTICE '%', rows1(); ROLLBACK TO u; RAISE NOTICE '%', rows1();
+END;
+/
+NOTICE:  0,1,2
+NOTICE:  0,1
+NOTICE:  0,1,3
+NOTICE:  0,1
+NOTICE:  0,1,4,5,6
+NOTICE:  0,1,4
+NOTICE:  0,1
+SELECT rows1() FROM dual;
+ rows1 
+-------
+ 0,1
+(1 row)
+
+-- 7 unhandled errors
+BEGIN; SAVEPOINT s; INSERT INTO t VALUES (50); CALL sp_fail(51); ROLLBACK TO s; SELECT rows1() FROM dual; COMMIT;
+ERROR:  division by zero
+CONTEXT:  SQL statement "INSERT INTO t VALUES (1/0)"
+PL/iSQL function sp_fail(integer) line 1 at SQL statement
+ rows1 
+-------
+ 0,1
+(1 row)
+
+CALL sp_fail2(60); SELECT rows1() FROM dual;
+ERROR:  division by zero
+CONTEXT:  SQL statement "INSERT INTO t VALUES (1/0)"
+PL/iSQL function sp_fail(integer) line 1 at SQL statement
+SQL statement "CALL sp_fail(n)"
+PL/iSQL function sp_fail2(integer) line 1 at CALL
+ rows1 
+-------
+ 0,1
+(1 row)
+
+-- 8 functions in expressions
+CREATE FUNCTION f_sp(n int) RETURN int IS BEGIN INSERT INTO t VALUES (n); SAVEPOINT s; INSERT INTO t VALUES (n + 1); RETURN n; END;
+/
+CREATE FUNCTION f_u(n int) RETURN int IS BEGIN SAVEPOINT u; INSERT INTO t VALUES (n); RETURN n; END;
+/
+TRUNCATE t;
+DECLARE x int := f_sp(1); BEGIN RAISE NOTICE '% %', x, rows1(); ROLLBACK TO s; x := f_sp(3) + f_u(10) * 2; RAISE NOTICE '% %', x, rows1(); ROLLBACK TO u; RAISE NOTICE '%', rows1(); ROLLBACK TO s; RAISE NOTICE '%', rows1();
+ IF f_sp(20) = 20 THEN BEGIN INSERT INTO t VALUES (22); ROLLBACK TO s; RAISE NOTICE '%', rows1(); EXCEPTION WHEN no_data_found THEN NULL; END; END IF;
+ WHILE f_sp(30 + x) < 60 LOOP x := x + 5; ROLLBACK TO s; END LOOP; RAISE NOTICE '%', rows1();
+ BEGIN x := f_sp(70) / 0; EXCEPTION WHEN zero_divide THEN RAISE NOTICE '%', rows1(); ROLLBACK TO s; RAISE NOTICE '%', rows1(); END;
+ SELECT f_sp(80) INTO x FROM dual; BEGIN ROLLBACK TO s; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '% %', SQLCODE, SQLERRM; END; RAISE NOTICE '%', rows1();
+END;
+/
+NOTICE:  1 1,2
+NOTICE:  23 1,3,4,10
+NOTICE:  1,3,4
+NOTICE:  1,3
+NOTICE:  1,3,20
+NOTICE:  1,3,20,53,58,63,64
+NOTICE:  1,3,20,53,58,63,64,70,71
+NOTICE:  1,3,20,53,58,63,64,70
+NOTICE:  -1086 savepoint "s" is no longer valid
+NOTICE:  1,3,20,53,58,63,64,70,80,81
+-- 9 COMMIT and ROLLBACK after savepoints of others
+TRUNCATE t;
+CREATE PROCEDURE com IS BEGIN COMMIT; END;
+/
+BEGIN sp_s(1); COMMIT; INSERT INTO t VALUES (3); BEGIN ROLLBACK TO s; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+ BEGIN sp_s(4); com; sp_s(6); ROLLBACK TO s; sp_s(8); ROLLBACK; sp_s(10); EXCEPTION WHEN no_data_found THEN NULL; END; ROLLBACK TO s; RAISE NOTICE '%', rows1(); END;
+/
+NOTICE:  savepoint "s" does not exist
+NOTICE:  1,2,3,4,5,10
+SELECT rows1() FROM dual;
+    rows1     
+--------------
+ 1,2,3,4,5,10
+(1 row)
+
+-- 10 SET clause, statement_rollback off
+CREATE PROCEDURE sp_cfg IS BEGIN SAVEPOINT s; INSERT INTO t VALUES (100); END;
+/
+ALTER PROCEDURE sp_cfg SET work_mem = '5MB';
+BEGIN sp_cfg; BEGIN ROLLBACK TO s; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END; END;
+/
+NOTICE:  savepoint "s" does not exist
+BEGIN; SAVEPOINT s; CALL sp_cfg(); SHOW work_mem; ROLLBACK TO s; ROLLBACK;
+ work_mem 
+----------
+ 4MB
+(1 row)
+
+ERROR:  savepoint "s" does not exist
+CREATE PROCEDURE old_mode IS
+#statement_rollback off
+BEGIN
+  TRUNCATE t; INSERT INTO t VALUES (1);
+  BEGIN sp_s(2); ROLLBACK TO s; RAISE NOTICE '%', rows1(); sp_s(4); EXCEPTION WHEN no_data_found THEN NULL; END; RAISE NOTICE '%', rows1(); ROLLBACK TO s; RAISE NOTICE '%', rows1();
+  BEGIN INSERT INTO t VALUES (6); sp_s(7); RAISE no_data_found; EXCEPTION WHEN no_data_found THEN RAISE NOTICE '%', rows1(); END;
+  BEGIN ROLLBACK TO s; RAISE NOTICE '%', rows1(); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN SAVEPOINT u; ins(9); back_s; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END; RAISE NOTICE '%', rows1();
+END;
+/
+CALL old_mode(); SELECT rows1() FROM dual;
+NOTICE:  1,2
+NOTICE:  1,2,4,5
+NOTICE:  1,2,4
+NOTICE:  1,2,4
+NOTICE:  savepoint "s" does not exist
+NOTICE:  savepoint "s" does not exist
+NOTICE:  1,2,4
+ rows1 
+-------
+ 1,2,4
+(1 row)
+
+-- 11 autonomous
+TRUNCATE t;
+CREATE PROCEDURE auto_a IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN ROLLBACK TO a; END;
+/
+CREATE PROCEDURE auto_b IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN SAVEPOINT b; INSERT INTO t VALUES (70); back_a; END;
+/
+CREATE PROCEDURE auto_c IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN sp_s(80); ROLLBACK TO s; COMMIT; sp_s(90); COMMIT; END;
+/
+BEGIN SAVEPOINT a; INSERT INTO t VALUES (1); BEGIN auto_a; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END; BEGIN auto_b; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END; auto_c; RAISE NOTICE '%', rows1(); ROLLBACK TO a; RAISE NOTICE '%', rows1(); END;
+/
+NOTICE:  savepoint "a" does not exist
+NOTICE:  savepoint "a" does not exist
+NOTICE:  1,80,90,91
+NOTICE:  80,90,91
+BEGIN; SAVEPOINT a; CALL auto_a(); ROLLBACK TO a; CALL auto_b(); ROLLBACK TO a; CALL auto_c(); ROLLBACK TO s; ROLLBACK TO a; SELECT rows1() FROM dual; COMMIT;
+ERROR:  savepoint "a" does not exist
+CONTEXT:  PL/iSQL function auto_a() line 1 at ROLLBACK TO SAVEPOINT
+ERROR:  savepoint "a" does not exist
+CONTEXT:  PL/iSQL function back_a() line 1 at ROLLBACK TO SAVEPOINT
+SQL statement "CALL back_a()"
+PL/iSQL function auto_b() line 1 at CALL
+ERROR:  savepoint "s" does not exist
+       rows1       
+-------------------
+ 80,80,90,90,91,91
+(1 row)
+
+SELECT rows1() FROM dual;
+       rows1       
+-------------------
+ 80,80,90,90,91,91
+(1 row)
+
+-- extended protocol
+TRUNCATE t;
+BEGIN; CALL sp_s(1) \bind \g
+CALL sp_u() \parse st1
+\bind_named st1 \g
+INSERT INTO t VALUES (9);
+CALL back_s() \bind \g
+SELECT rows1() FROM dual \bind \g
+ rows1 
+-------
+ 1
+(1 row)
+
+CALL sp_s(5) \bind \g
+ROLLBACK TO s \bind \g
+\bind_named st1 \g
+SELECT rows1() FROM dual \bind \g
+ rows1 
+-------
+ 1,5
+(1 row)
+
+COMMIT;
+SELECT rows1() FROM dual;
+ rows1 
+-------
+ 1,5
+(1 row)
+
+DEALLOCATE st1;
+-- own loop with savepoint inside, error in the loop
+BEGIN FOR r IN (SELECT g FROM generate_series(1, 3) g) LOOP SAVEPOINT s; INSERT INTO t VALUES (1 / (r.g - 2)); END LOOP; EXCEPTION WHEN zero_divide THEN ROLLBACK TO s; INSERT INTO t VALUES (7); END;
+/
+SELECT rows1() FROM dual;
+  rows1   
+----------
+ -1,1,5,7
+(1 row)
+
+DECLARE CURSOR c IS SELECT g FROM generate_series(1, 3) g; BEGIN FOR i IN 1..2 LOOP BEGIN FOR r IN c LOOP SAVEPOINT s; INSERT INTO t VALUES (1 / (r.g - 2)); END LOOP; EXCEPTION WHEN zero_divide THEN ROLLBACK TO s; INSERT INTO t VALUES (8); END; END LOOP; COMMIT; END;
+/
+SELECT rows1() FROM dual;
+       rows1        
+--------------------
+ -1,-1,-1,1,5,7,8,8
+(1 row)
+
+CREATE PROCEDURE back(s varchar2) IS BEGIN IF s = 'a' THEN ROLLBACK TO a; ELSIF s = 'b' THEN ROLLBACK TO b; ELSE ROLLBACK TO c; END IF; END;
+/
+CREATE PROCEDURE ins_back(n int) IS BEGIN INSERT INTO t VALUES (n); ROLLBACK TO a; INSERT INTO t VALUES (n + 1); END;
+/
+-- SQL savepoint, from a procedure and a block
+BEGIN; INSERT INTO t VALUES (1); SAVEPOINT a; INSERT INTO t VALUES (2); SAVEPOINT b; INSERT INTO t VALUES (3);
+CALL back('b'); SELECT rows1() FROM dual; CALL ins_back(10); SELECT rows1() FROM dual;
+         rows1          
+------------------------
+ -1,-1,-1,1,1,2,5,7,8,8
+(1 row)
+
+          rows1          
+-------------------------
+ -1,-1,-1,1,1,5,7,8,8,11
+(1 row)
+
+ROLLBACK TO b;
+ERROR:  savepoint "b" does not exist
+ROLLBACK TO a; SELECT rows1() FROM dual; INSERT INTO t VALUES (4); SAVEPOINT b; INSERT INTO t VALUES (5);
+        rows1         
+----------------------
+ -1,-1,-1,1,1,5,7,8,8
+(1 row)
+
+BEGIN UPDATE t SET a = a * 2; ROLLBACK TO a; INSERT INTO t VALUES (7); END;
+/
+SELECT rows1() FROM dual; COMMIT; SELECT rows1() FROM dual;
+         rows1          
+------------------------
+ -1,-1,-1,1,1,5,7,7,8,8
+(1 row)
+
+         rows1          
+------------------------
+ -1,-1,-1,1,1,5,7,7,8,8
+(1 row)
+
+-- savepoint of the caller
+TRUNCATE t;
+DECLARE n int := 0;
+BEGIN
+  INSERT INTO t VALUES (1); SAVEPOINT a; INSERT INTO t VALUES (2); SAVEPOINT b; INSERT INTO t VALUES (3);
+  n := 5; back('b'); RAISE NOTICE '% %', n, rows1(); back('a'); RAISE NOTICE '%', rows1(); ins_back(20); RAISE NOTICE '%', rows1();
+  BEGIN back('b'); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '% % %', SQLCODE, SQLERRM, rows1(); END;
+  BEGIN ROLLBACK TO b; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '% % %', SQLCODE, SQLERRM, rows1(); END;
+  ROLLBACK TO a; RAISE NOTICE '%', rows1();
+END;
+/
+NOTICE:  5 1,2
+NOTICE:  1
+NOTICE:  1,21
+NOTICE:  -1086 savepoint "b" does not exist 1,21
+NOTICE:  -1086 savepoint "b" does not exist 1,21
+NOTICE:  1
+SELECT rows1() FROM dual;
+ rows1 
+-------
+ 1
+(1 row)
+
+-- block with handlers of the caller
+TRUNCATE t;
+BEGIN
+  INSERT INTO t VALUES (1); SAVEPOINT a; INSERT INTO t VALUES (2);
+  BEGIN
+    INSERT INTO t VALUES (3); SAVEPOINT b; INSERT INTO t VALUES (4); ins_back(30); RAISE NOTICE '%', rows1();
+    INSERT INTO t VALUES (5); SAVEPOINT c; INSERT INTO t VALUES (6); back('c'); RAISE NOTICE '%', rows1();
+    INSERT INTO t VALUES (1/0);
+  EXCEPTION WHEN zero_divide THEN RAISE NOTICE 'handler %', rows1(); back('c'); ins_back(40); RAISE NOTICE 'handler %', rows1();
+  END;
+  INSERT INTO t VALUES (8); back('a'); RAISE NOTICE 'after %', rows1(); INSERT INTO t VALUES (9);
+END;
+/
+NOTICE:  1,31
+NOTICE:  1,5,31
+NOTICE:  handler 1,5,31
+NOTICE:  handler 1,41
+NOTICE:  after 1
+SELECT rows1() FROM dual;
+ rows1 
+-------
+ 1,9
+(1 row)
+
+-- cursor loops of the caller, one from before and one from after the savepoint
+TRUNCATE t; INSERT INTO t SELECT generate_series(1, 200);
+DECLARE n int := 0; m int := 0;
+BEGIN
+  FOR r IN (SELECT a FROM t ORDER BY a) LOOP
+    SAVEPOINT a; DELETE FROM t; INSERT INTO t VALUES (-1);
+    FOR q IN (SELECT a FROM t UNION ALL SELECT 5) LOOP m := m + q.a; back('a'); END LOOP;
+    n := n + r.a;
+  END LOOP;
+  RAISE NOTICE '% %', n, m;
+END;
+/
+NOTICE:  20100 800
+SELECT count(*), sum(a) FROM t;
+ count |  sum  
+-------+-------
+   200 | 20100
+(1 row)
+
+-- FOR UPDATE cursors
+DECLARE CURSOR c IS SELECT a FROM t WHERE a < 4 FOR UPDATE; v int;
+BEGIN
+  SAVEPOINT a; OPEN c; FETCH c INTO v; back('a');
+  BEGIN FETCH c INTO v; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '% %', SQLCODE, regexp_replace(SQLERRM, '[0-9]+', 'N'); END;
+  BEGIN FOR r IN (SELECT a FROM t WHERE a < 4 FOR UPDATE) LOOP back('a'); END LOOP; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+END;
+/
+NOTICE:  -1001 cursor "<unnamed portal N>" does not exist
+NOTICE:  cannot roll back to a savepoint inside a cursor loop that is not read-only and was started after the savepoint
+-- package variables, temporary LOB
+CREATE PACKAGE pk IS v int := 1; l clob; CURSOR c IS SELECT a FROM t ORDER BY a; END;
+/
+DECLARE x clob; r int;
+BEGIN
+  DELETE FROM t WHERE a > 5;
+  SAVEPOINT a; pk.v := 7; DBMS_LOB.CREATETEMPORARY(x, true); DBMS_LOB.WRITEAPPEND(x, 5, 'hello'); pk.l := x; OPEN pk.c; FETCH pk.c INTO r;
+  INSERT INTO t VALUES (0); back('a');
+  DBMS_LOB.WRITEAPPEND(x, 3, 'abc'); FETCH pk.c INTO r; RAISE NOTICE '% % % % %', pk.v, x, pk.l, r, rows1();
+END;
+/
+NOTICE:  7 helloabc hello 2 1,2,3,4,5
+-- DDL, sequences, triggers, temp table, deferred constraint
+TRUNCATE t;
+ALTER TABLE t ADD CONSTRAINT u UNIQUE (a) DEFERRABLE INITIALLY DEFERRED;
+CREATE TABLE log1 (x int); CREATE PROCEDURE ddl IS BEGIN EXECUTE IMMEDIATE 'CREATE TABLE made (x int)'; EXECUTE IMMEDIATE 'INSERT INTO made VALUES (1)'; EXECUTE IMMEDIATE 'ALTER TABLE t ADD z int'; END;
+/
+BEGIN
+  SAVEPOINT a; ddl; INSERT INTO t VALUES (1, 1); INSERT INTO t VALUES (1, 2); back('a');
+  INSERT INTO t VALUES (1); EXECUTE IMMEDIATE 'CREATE TABLE made (y varchar2(10))'; EXECUTE IMMEDIATE 'INSERT INTO made VALUES (''new'')';
+END;
+/
+SELECT * FROM made; SELECT * FROM t;
+  y  
+-----
+ new
+(1 row)
+
+ a 
+---
+ 1
+(1 row)
+
+BEGIN SAVEPOINT a; INSERT INTO t VALUES (1); back('a'); INSERT INTO t VALUES (2); INSERT INTO t VALUES (2); END;
+/
+ERROR:  duplicate key value violates unique constraint "u"
+DETAIL:  Key (a)=(2) already exists.
+-- must not work: functions in SQL
+CREATE FUNCTION fb RETURN int IS BEGIN ROLLBACK TO a; RETURN 1; END;
+/
+BEGIN; SAVEPOINT a; SELECT fb() FROM dual; ROLLBACK;
+ERROR:  savepoint "a" does not exist
+CONTEXT:  PL/iSQL function fb() line 1 at ROLLBACK TO SAVEPOINT
+DECLARE x int; BEGIN SAVEPOINT a; INSERT INTO t VALUES (50); x := fb(); RAISE NOTICE '%', rows1(); INSERT INTO t VALUES (51); SELECT fb() INTO x FROM dual; END;
+/
+NOTICE:  1
+ERROR:  savepoint "a" does not exist
+CONTEXT:  PL/iSQL function fb() line 1 at ROLLBACK TO SAVEPOINT
+SQL statement "SELECT fb()        FROM dual"
+PL/iSQL function inline_code_block line 1 at SQL statement
+ALTER TABLE t DROP CONSTRAINT u;
+-- LOB of a table, written again after ROLLBACK TO from inside
+CREATE TABLE l (id int, c clob); INSERT INTO l VALUES (1, 'first');
+DECLARE c clob; n int;
+BEGIN SELECT c INTO c FROM l WHERE id = 1 FOR UPDATE; DBMS_LOB.WRITEAPPEND(c, 2, '+1'); SAVEPOINT a; DBMS_LOB.WRITEAPPEND(c, 2, '+2'); RAISE NOTICE '%', c; back_a; RAISE NOTICE '%', c; DBMS_LOB.WRITEAPPEND(c, 2, '+3'); RAISE NOTICE '%', c; COMMIT; END;
+/
+NOTICE:  first+1+2
+NOTICE:  first+1
+NOTICE:  first+1+3
+SELECT * FROM l;
+ id |     c     
+----+-----------
+  1 | first+1+3
+(1 row)
+
+DECLARE c clob;
+BEGIN SAVEPOINT a; SELECT c INTO c FROM l WHERE id = 1 FOR UPDATE; DBMS_LOB.WRITEAPPEND(c, 2, '+4'); back_a; BEGIN DBMS_LOB.WRITEAPPEND(c, 2, '+5'); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END; RAISE NOTICE '%', c; COMMIT; END;
+/
+NOTICE:  row containing the LOB value is not locked
+NOTICE:  first+1+3
+SELECT * FROM l;
+ id |     c     
+----+-----------
+  1 | first+1+3
+(1 row)
+
+-- piling up
+CREATE PROCEDURE sp_b IS BEGIN SAVEPOINT b; INSERT INTO t VALUES (1); ROLLBACK TO a; END;
+/
+CREATE PROCEDURE sp_same IS BEGIN SAVEPOINT s; INSERT INTO t VALUES (1); END;
+/
+CREATE PROCEDURE sp_x(n int) IS BEGIN SAVEPOINT s; INSERT INTO t VALUES (n); IF MOD(n, 2) = 0 THEN ROLLBACK TO s; END IF; EXCEPTION WHEN OTHERS THEN ROLLBACK TO s; RAISE; END;
+/
+CREATE PROCEDURE sp_two IS BEGIN SAVEPOINT s1; INSERT INTO t VALUES (1); SAVEPOINT s2; INSERT INTO t VALUES (2); END;
+/
+CREATE PROCEDURE depth(what varchar2) IS n int; BEGIN SELECT count(*) INTO n FROM pg_backend_memory_contexts WHERE name = 'CurTransactionContext'; RAISE NOTICE '%: % levels', what, n; END;
+/
+TRUNCATE t;
+BEGIN SAVEPOINT a; FOR i IN 1..3000 LOOP sp_b; END LOOP; depth('b, rollback to a'); END;
+/
+NOTICE:  b, rollback to a: 1 levels
+BEGIN FOR i IN 1..3000 LOOP sp_same; END LOOP; depth('same name'); ROLLBACK TO s; END;
+/
+NOTICE:  same name: 1 levels
+SELECT count(*) FROM t;
+ count 
+-------
+  2999
+(1 row)
+
+BEGIN FOR i IN 1..3000 LOOP sp_x(i); END LOOP; depth('with handler'); END;
+/
+NOTICE:  with handler: 2 levels
+BEGIN FOR i IN 1..3000 LOOP BEGIN sp_x(i); EXCEPTION WHEN OTHERS THEN NULL; END; END LOOP; depth('both with handlers'); END;
+/
+NOTICE:  both with handlers: 3 levels
+BEGIN FOR i IN 1..3000 LOOP BEGIN SAVEPOINT s; INSERT INTO t VALUES (i); EXCEPTION WHEN OTHERS THEN ROLLBACK TO s; END; END LOOP; depth('block in the loop'); END;
+/
+NOTICE:  block in the loop: 2 levels
+CREATE ROLE regress_svo1; CREATE ROLE regress_svo2; CREATE ROLE regress_svo_cli; CREATE ROLE regress_svo_r; GRANT regress_svo_r TO regress_svo_cli; GRANT ALL ON SCHEMA svo TO PUBLIC; TRUNCATE t; GRANT ALL ON t TO PUBLIC;
+SET ROLE regress_svo2;
+CREATE PROCEDURE d2 IS BEGIN SAVEPOINT b; INSERT INTO t VALUES (2); END;
+/
+CREATE PROCEDURE d2f IS BEGIN SAVEPOINT b; INSERT INTO t VALUES (1/0); END;
+/
+RESET ROLE; SET ROLE regress_svo1;
+CREATE PROCEDURE d1 IS BEGIN SAVEPOINT a; d2; INSERT INTO t VALUES (3); END;
+/
+CREATE PROCEDURE d1f IS BEGIN SAVEPOINT a; d2f; INSERT INTO t VALUES (3); END;
+/
+CREATE FUNCTION who RETURN varchar2 AUTHID CURRENT_USER IS BEGIN RETURN CASE WHEN current_user LIKE 'regress%' THEN current_user ELSE 'superuser' END || ' ' || current_setting('role'); END;
+/
+SET client_min_messages = error;	-- in no fixed order
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA svo TO PUBLIC; GRANT EXECUTE ON ALL PROCEDURES IN SCHEMA svo TO PUBLIC;
+RESET client_min_messages;
+RESET ROLE;
+-- users: expected regress_svo_cli everywhere
+SET SESSION AUTHORIZATION regress_svo_cli;
+BEGIN; CALL d1(); SELECT who() FROM dual; ROLLBACK TO b; SELECT who() FROM dual; ROLLBACK TO a; SELECT who() FROM dual; CREATE TABLE mine (x int); SELECT tableowner FROM pg_tables WHERE tablename = 'mine'; ROLLBACK;
+         who          
+----------------------
+ regress_svo_cli none
+(1 row)
+
+         who          
+----------------------
+ regress_svo_cli none
+(1 row)
+
+         who          
+----------------------
+ regress_svo_cli none
+(1 row)
+
+   tableowner    
+-----------------
+ regress_svo_cli
+(1 row)
+
+SELECT who() FROM dual;
+         who          
+----------------------
+ regress_svo_cli none
+(1 row)
+
+-- error caught by a handler, ROLLBACK TO by the client
+BEGIN;
+BEGIN BEGIN d1f; EXCEPTION WHEN zero_divide THEN RAISE NOTICE '%', who(); END; RAISE NOTICE '%', who(); END;
+/
+NOTICE:  regress_svo_cli none
+NOTICE:  regress_svo_cli none
+SELECT who() FROM dual; ROLLBACK TO a; SELECT who() FROM dual; SELECT 1/0; ROLLBACK TO a; SELECT who() FROM dual; COMMIT; SELECT who() FROM dual;
+         who          
+----------------------
+ regress_svo_cli none
+(1 row)
+
+         who          
+----------------------
+ regress_svo_cli none
+(1 row)
+
+ERROR:  division by zero
+         who          
+----------------------
+ regress_svo_cli none
+(1 row)
+
+         who          
+----------------------
+ regress_svo_cli none
+(1 row)
+
+BEGIN; CALL d1(); SELECT 1/0; ROLLBACK TO b; SELECT who() FROM dual; SELECT 1/0; ROLLBACK; SELECT who() FROM dual;
+ERROR:  division by zero
+         who          
+----------------------
+ regress_svo_cli none
+(1 row)
+
+ERROR:  division by zero
+         who          
+----------------------
+ regress_svo_cli none
+(1 row)
+
+-- in the block
+BEGIN d1; RAISE NOTICE '%', who(); ROLLBACK TO b; RAISE NOTICE '%', who(); BEGIN d1f; EXCEPTION WHEN zero_divide THEN ROLLBACK TO b; RAISE NOTICE '%', who(); END; ROLLBACK TO a; RAISE NOTICE '%', who(); END;
+/
+NOTICE:  regress_svo_cli none
+NOTICE:  regress_svo_cli none
+NOTICE:  regress_svo_cli none
+NOTICE:  regress_svo_cli none
+RESET SESSION AUTHORIZATION;
+-- SET ROLE: after ROLLBACK TO the role of the time of the savepoint
+BEGIN; SET ROLE regress_svo_cli; CALL d1(); SELECT who() FROM dual; SET ROLE regress_svo2; SELECT who() FROM dual; ROLLBACK TO a; SELECT who() FROM dual; RESET ROLE; SELECT who() FROM dual; ROLLBACK;
+               who               
+---------------------------------
+ regress_svo_cli regress_svo_cli
+(1 row)
+
+            who            
+---------------------------
+ regress_svo2 regress_svo2
+(1 row)
+
+               who               
+---------------------------------
+ regress_svo_cli regress_svo_cli
+(1 row)
+
+      who       
+----------------
+ superuser none
+(1 row)
+
+SELECT who() FROM dual;
+      who       
+----------------
+ superuser none
+(1 row)
+
+-- SET LOCAL and settings
+BEGIN; SET LOCAL work_mem = '5MB'; CALL d1(); SET LOCAL work_mem = '6MB'; ROLLBACK TO b; SHOW work_mem; ROLLBACK TO a; SHOW work_mem; COMMIT; SHOW work_mem;
+ work_mem 
+----------
+ 5MB
+(1 row)
+
+ work_mem 
+----------
+ 5MB
+(1 row)
+
+ work_mem 
+----------
+ 4MB
+(1 row)
+
+-- no savepoint
+BEGIN EXECUTE IMMEDIATE 'SET ROLE regress_svo1'; RAISE NOTICE '%', who(); INSERT INTO t VALUES (1/0); EXCEPTION WHEN zero_divide THEN RAISE NOTICE '%', who(); END;
+/
+NOTICE:  regress_svo1 regress_svo1
+NOTICE:  regress_svo1 regress_svo1
+SELECT who() FROM dual; RESET ROLE;
+            who            
+---------------------------
+ regress_svo1 regress_svo1
+(1 row)
+
+-- savepoint first
+BEGIN SAVEPOINT a; EXECUTE IMMEDIATE 'SET ROLE regress_svo1'; RAISE NOTICE '%', who(); INSERT INTO t VALUES (1/0); EXCEPTION WHEN zero_divide THEN RAISE NOTICE '%', who(); ROLLBACK TO a;  RAISE NOTICE '%', who(); END;
+/
+NOTICE:  regress_svo1 regress_svo1
+NOTICE:  regress_svo1 regress_svo1
+NOTICE:  superuser none
+SELECT who() FROM dual; RESET ROLE;
+      who       
+----------------
+ superuser none
+(1 row)
+
+-- savepoint and outer block
+CREATE PROCEDURE inv AUTHID CURRENT_USER IS BEGIN SAVEPOINT b; INSERT INTO t VALUES (1/0); END;
+/
+CREATE PROCEDURE def IS BEGIN SAVEPOINT b; INSERT INTO t VALUES (1/0); END;
+/
+BEGIN SAVEPOINT a; BEGIN EXECUTE IMMEDIATE 'SET ROLE regress_svo1'; inv; EXCEPTION WHEN zero_divide THEN RAISE NOTICE '%', who(); END;  RAISE NOTICE '%', who(); ROLLBACK TO a;  RAISE NOTICE '%', who(); END;
+/
+NOTICE:  regress_svo1 regress_svo1
+NOTICE:  regress_svo1 regress_svo1
+NOTICE:  superuser none
+SELECT who() FROM dual; RESET ROLE;
+      who       
+----------------
+ superuser none
+(1 row)
+
+BEGIN SAVEPOINT a; BEGIN EXECUTE IMMEDIATE 'SET ROLE regress_svo1'; def; EXCEPTION WHEN zero_divide THEN RAISE NOTICE '%', who(); END;  RAISE NOTICE '%', who(); ROLLBACK TO a;  RAISE NOTICE '%', who(); END;
+/
+NOTICE:  regress_svo1 regress_svo1
+NOTICE:  regress_svo1 regress_svo1
+NOTICE:  superuser none
+SELECT who() FROM dual; RESET ROLE;
+      who       
+----------------
+ superuser none
+(1 row)
+
+CREATE TABLE tt (a int); GRANT ALL ON tt TO PUBLIC;
+SET ROLE regress_svo1;
+CREATE PROCEDURE n_d1 IS BEGIN SAVEPOINT x; INSERT INTO t VALUES (1/0); END;
+/
+CREATE PROCEDURE i_fail AUTHID CURRENT_USER IS BEGIN SAVEPOINT i; INSERT INTO t VALUES (1/0); END;
+/
+CREATE PROCEDURE n_d_ok IS BEGIN SAVEPOINT ok; INSERT INTO t VALUES (1); END;
+/
+SET ROLE regress_svo2;
+CREATE PROCEDURE n_d2(what int) IS BEGIN SAVEPOINT y; RAISE NOTICE 'n_d2 %', who(); IF what = 1 THEN n_d1; ELSIF what = 2 THEN i_fail; ELSE n_d_ok; i_fail; END IF; END;
+/
+CREATE PROCEDURE n_d2h(what int) IS BEGIN SAVEPOINT y; IF what = 1 THEN n_d1; ELSIF what = 2 THEN i_fail; ELSE n_d_ok; i_fail; END IF; EXCEPTION WHEN zero_divide THEN RAISE NOTICE 'n_d2h handler %', who(); ROLLBACK TO y; RAISE NOTICE 'n_d2h back %', who(); RAISE; END;
+/
+CREATE PROCEDURE n_d2c(what int) IS BEGIN n_d2h(what); END;
+/
+ALTER PROCEDURE n_d2c SET work_mem = '5MB';
+CREATE PROCEDURE i2(what int) AUTHID CURRENT_USER IS BEGIN SAVEPOINT i2; n_d2h(what); END;
+/
+CREATE PROCEDURE au(what int) IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN BEGIN n_d2(what); EXCEPTION WHEN zero_divide THEN RAISE NOTICE 'au handler %', who(); END; SAVEPOINT z; n_d2(what); COMMIT; END;
+/
+CREATE PROCEDURE au_i AUTHID CURRENT_USER IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN SAVEPOINT z; BEGIN n_d2(1); EXCEPTION WHEN zero_divide THEN RAISE NOTICE 'au_i handler %', who(); END; ROLLBACK TO z; RAISE NOTICE 'au_i %', who(); ROLLBACK; END;
+/
+RESET ROLE;
+CREATE OR REPLACE TRIGGER trg BEFORE INSERT ON tt FOR EACH ROW BEGIN IF :NEW.a = 1 THEN INSERT INTO t VALUES (1/0); END IF; RAISE NOTICE 'trigger %', who(); END;
+/
+SET client_min_messages = error;	-- in no fixed order
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA svo TO PUBLIC; GRANT EXECUTE ON ALL PROCEDURES IN SCHEMA svo TO PUBLIC;
+RESET client_min_messages;
+CREATE PROCEDURE tst(p varchar2) AUTHID CURRENT_USER IS BEGIN
+  FOR i IN 1..3 LOOP
+    SAVEPOINT s;
+    BEGIN IF p = 'n_d2' THEN n_d2(i); ELSIF p = 'n_d2h' THEN n_d2h(i); ELSIF p = 'n_d2c' THEN n_d2c(i); ELSIF p = 'i2' THEN i2(i); ELSIF p = 'au' THEN au(i); ELSIF p = 'au_i' THEN au_i; ELSE INSERT INTO tt VALUES (2); INSERT INTO tt VALUES (1); END IF; EXCEPTION WHEN zero_divide THEN RAISE NOTICE '% %: handler %', p, i, who(); END;
+    RAISE NOTICE '% %: after %', p, i, who();
+    ROLLBACK TO s; RAISE NOTICE '% %: back %', p, i, who();
+    BEGIN ROLLBACK TO x; RAISE NOTICE 'x'; EXCEPTION WHEN OTHERS THEN NULL; END;
+  END LOOP; END;
+/
+SET client_min_messages = error;	-- in no fixed order
+GRANT EXECUTE ON ALL PROCEDURES IN SCHEMA svo TO PUBLIC;
+RESET client_min_messages;
+SET SESSION AUTHORIZATION regress_svo_cli;
+BEGIN; CALL tst('n_d2'); CALL tst('n_d2h'); CALL tst('n_d2c'); CALL tst('i2'); CALL tst('au'); CALL tst('au_i'); CALL tst('trg'); SELECT who() FROM dual; ROLLBACK TO s; SELECT who() FROM dual; COMMIT; SELECT who() FROM dual;
+NOTICE:  n_d2 regress_svo2 none
+NOTICE:  n_d2 1: handler regress_svo_cli none
+NOTICE:  n_d2 1: after regress_svo_cli none
+NOTICE:  n_d2 1: back regress_svo_cli none
+NOTICE:  n_d2 regress_svo2 none
+NOTICE:  n_d2 2: handler regress_svo_cli none
+NOTICE:  n_d2 2: after regress_svo_cli none
+NOTICE:  n_d2 2: back regress_svo_cli none
+NOTICE:  n_d2 regress_svo2 none
+NOTICE:  n_d2 3: handler regress_svo_cli none
+NOTICE:  n_d2 3: after regress_svo_cli none
+NOTICE:  n_d2 3: back regress_svo_cli none
+NOTICE:  n_d2h handler regress_svo2 none
+NOTICE:  n_d2h back regress_svo2 none
+NOTICE:  n_d2h 1: handler regress_svo_cli none
+NOTICE:  n_d2h 1: after regress_svo_cli none
+NOTICE:  n_d2h 1: back regress_svo_cli none
+NOTICE:  n_d2h handler regress_svo2 none
+NOTICE:  n_d2h back regress_svo2 none
+NOTICE:  n_d2h 2: handler regress_svo_cli none
+NOTICE:  n_d2h 2: after regress_svo_cli none
+NOTICE:  n_d2h 2: back regress_svo_cli none
+NOTICE:  n_d2h handler regress_svo2 none
+NOTICE:  n_d2h back regress_svo2 none
+NOTICE:  n_d2h 3: handler regress_svo_cli none
+NOTICE:  n_d2h 3: after regress_svo_cli none
+NOTICE:  n_d2h 3: back regress_svo_cli none
+NOTICE:  n_d2h handler regress_svo2 none
+NOTICE:  n_d2h back regress_svo2 none
+NOTICE:  n_d2c 1: handler regress_svo_cli none
+NOTICE:  n_d2c 1: after regress_svo_cli none
+NOTICE:  n_d2c 1: back regress_svo_cli none
+NOTICE:  n_d2h handler regress_svo2 none
+NOTICE:  n_d2h back regress_svo2 none
+NOTICE:  n_d2c 2: handler regress_svo_cli none
+NOTICE:  n_d2c 2: after regress_svo_cli none
+NOTICE:  n_d2c 2: back regress_svo_cli none
+NOTICE:  n_d2h handler regress_svo2 none
+NOTICE:  n_d2h back regress_svo2 none
+NOTICE:  n_d2c 3: handler regress_svo_cli none
+NOTICE:  n_d2c 3: after regress_svo_cli none
+NOTICE:  n_d2c 3: back regress_svo_cli none
+NOTICE:  n_d2h handler regress_svo2 none
+NOTICE:  n_d2h back regress_svo2 none
+NOTICE:  i2 1: handler regress_svo_cli none
+NOTICE:  i2 1: after regress_svo_cli none
+NOTICE:  i2 1: back regress_svo_cli none
+NOTICE:  n_d2h handler regress_svo2 none
+NOTICE:  n_d2h back regress_svo2 none
+NOTICE:  i2 2: handler regress_svo_cli none
+NOTICE:  i2 2: after regress_svo_cli none
+NOTICE:  i2 2: back regress_svo_cli none
+NOTICE:  n_d2h handler regress_svo2 none
+NOTICE:  n_d2h back regress_svo2 none
+NOTICE:  i2 3: handler regress_svo_cli none
+NOTICE:  i2 3: after regress_svo_cli none
+NOTICE:  i2 3: back regress_svo_cli none
+NOTICE:  n_d2 regress_svo2 none
+NOTICE:  au handler regress_svo2 none
+NOTICE:  n_d2 regress_svo2 none
+NOTICE:  au 1: handler regress_svo_cli none
+NOTICE:  au 1: after regress_svo_cli none
+NOTICE:  au 1: back regress_svo_cli none
+NOTICE:  n_d2 regress_svo2 none
+NOTICE:  au handler regress_svo2 none
+NOTICE:  n_d2 regress_svo2 none
+NOTICE:  au 2: handler regress_svo_cli none
+NOTICE:  au 2: after regress_svo_cli none
+NOTICE:  au 2: back regress_svo_cli none
+NOTICE:  n_d2 regress_svo2 none
+NOTICE:  au handler regress_svo2 none
+NOTICE:  n_d2 regress_svo2 none
+NOTICE:  au 3: handler regress_svo_cli none
+NOTICE:  au 3: after regress_svo_cli none
+NOTICE:  au 3: back regress_svo_cli none
+NOTICE:  n_d2 regress_svo2 none
+NOTICE:  au_i handler regress_svo_cli none
+NOTICE:  au_i regress_svo_cli none
+NOTICE:  au_i 1: after regress_svo_cli none
+NOTICE:  au_i 1: back regress_svo_cli none
+NOTICE:  n_d2 regress_svo2 none
+NOTICE:  au_i handler regress_svo_cli none
+NOTICE:  au_i regress_svo_cli none
+NOTICE:  au_i 2: after regress_svo_cli none
+NOTICE:  au_i 2: back regress_svo_cli none
+NOTICE:  n_d2 regress_svo2 none
+NOTICE:  au_i handler regress_svo_cli none
+NOTICE:  au_i regress_svo_cli none
+NOTICE:  au_i 3: after regress_svo_cli none
+NOTICE:  au_i 3: back regress_svo_cli none
+NOTICE:  trigger superuser none
+NOTICE:  trg 1: handler regress_svo_cli none
+NOTICE:  trg 1: after regress_svo_cli none
+NOTICE:  trg 1: back regress_svo_cli none
+NOTICE:  trigger superuser none
+NOTICE:  trg 2: handler regress_svo_cli none
+NOTICE:  trg 2: after regress_svo_cli none
+NOTICE:  trg 2: back regress_svo_cli none
+NOTICE:  trigger superuser none
+NOTICE:  trg 3: handler regress_svo_cli none
+NOTICE:  trg 3: after regress_svo_cli none
+NOTICE:  trg 3: back regress_svo_cli none
+         who          
+----------------------
+ regress_svo_cli none
+(1 row)
+
+         who          
+----------------------
+ regress_svo_cli none
+(1 row)
+
+         who          
+----------------------
+ regress_svo_cli none
+(1 row)
+
+-- with a role
+SET ROLE regress_svo_r;
+BEGIN; CALL tst('n_d2'); SET LOCAL ROLE regress_svo_cli; CALL tst('i2'); CALL tst('au_i'); CALL n_d_ok(); SELECT who() FROM dual; ROLLBACK TO ok; SELECT who() FROM dual; CALL n_d2(1); ROLLBACK TO ok; SELECT who() FROM dual; COMMIT; SELECT who() FROM dual;
+NOTICE:  n_d2 regress_svo2 regress_svo_r
+NOTICE:  n_d2 1: handler regress_svo_r regress_svo_r
+NOTICE:  n_d2 1: after regress_svo_r regress_svo_r
+NOTICE:  n_d2 1: back regress_svo_r regress_svo_r
+NOTICE:  n_d2 regress_svo2 regress_svo_r
+NOTICE:  n_d2 2: handler regress_svo_r regress_svo_r
+NOTICE:  n_d2 2: after regress_svo_r regress_svo_r
+NOTICE:  n_d2 2: back regress_svo_r regress_svo_r
+NOTICE:  n_d2 regress_svo2 regress_svo_r
+NOTICE:  n_d2 3: handler regress_svo_r regress_svo_r
+NOTICE:  n_d2 3: after regress_svo_r regress_svo_r
+NOTICE:  n_d2 3: back regress_svo_r regress_svo_r
+NOTICE:  n_d2h handler regress_svo2 regress_svo_cli
+NOTICE:  n_d2h back regress_svo2 regress_svo_cli
+NOTICE:  i2 1: handler regress_svo_cli regress_svo_cli
+NOTICE:  i2 1: after regress_svo_cli regress_svo_cli
+NOTICE:  i2 1: back regress_svo_cli regress_svo_cli
+NOTICE:  n_d2h handler regress_svo2 regress_svo_cli
+NOTICE:  n_d2h back regress_svo2 regress_svo_cli
+NOTICE:  i2 2: handler regress_svo_cli regress_svo_cli
+NOTICE:  i2 2: after regress_svo_cli regress_svo_cli
+NOTICE:  i2 2: back regress_svo_cli regress_svo_cli
+NOTICE:  n_d2h handler regress_svo2 regress_svo_cli
+NOTICE:  n_d2h back regress_svo2 regress_svo_cli
+NOTICE:  i2 3: handler regress_svo_cli regress_svo_cli
+NOTICE:  i2 3: after regress_svo_cli regress_svo_cli
+NOTICE:  i2 3: back regress_svo_cli regress_svo_cli
+NOTICE:  n_d2 regress_svo2 regress_svo_cli
+NOTICE:  au_i handler regress_svo_cli regress_svo_cli
+NOTICE:  au_i regress_svo_cli regress_svo_cli
+NOTICE:  au_i 1: after regress_svo_cli regress_svo_cli
+NOTICE:  au_i 1: back regress_svo_cli regress_svo_cli
+NOTICE:  n_d2 regress_svo2 regress_svo_cli
+NOTICE:  au_i handler regress_svo_cli regress_svo_cli
+NOTICE:  au_i regress_svo_cli regress_svo_cli
+NOTICE:  au_i 2: after regress_svo_cli regress_svo_cli
+NOTICE:  au_i 2: back regress_svo_cli regress_svo_cli
+NOTICE:  n_d2 regress_svo2 regress_svo_cli
+NOTICE:  au_i handler regress_svo_cli regress_svo_cli
+NOTICE:  au_i regress_svo_cli regress_svo_cli
+NOTICE:  au_i 3: after regress_svo_cli regress_svo_cli
+NOTICE:  au_i 3: back regress_svo_cli regress_svo_cli
+               who               
+---------------------------------
+ regress_svo_cli regress_svo_cli
+(1 row)
+
+               who               
+---------------------------------
+ regress_svo_cli regress_svo_cli
+(1 row)
+
+NOTICE:  n_d2 regress_svo2 regress_svo_cli
+ERROR:  division by zero
+CONTEXT:  SQL statement "INSERT INTO t VALUES (1/0)"
+PL/iSQL function n_d1() line 1 at SQL statement
+SQL statement "CALL n_d1()"
+PL/iSQL function n_d2(integer) line 1 at CALL
+               who               
+---------------------------------
+ regress_svo_cli regress_svo_cli
+(1 row)
+
+             who             
+-----------------------------
+ regress_svo_r regress_svo_r
+(1 row)
+
+-- without a transaction block
+CALL tst('n_d2'); CALL tst('trg'); SELECT who() FROM dual; CALL n_d2(3); SELECT who() FROM dual;
+NOTICE:  n_d2 regress_svo2 regress_svo_r
+NOTICE:  n_d2 1: handler regress_svo_r regress_svo_r
+NOTICE:  n_d2 1: after regress_svo_r regress_svo_r
+NOTICE:  n_d2 1: back regress_svo_r regress_svo_r
+NOTICE:  n_d2 regress_svo2 regress_svo_r
+NOTICE:  n_d2 2: handler regress_svo_r regress_svo_r
+NOTICE:  n_d2 2: after regress_svo_r regress_svo_r
+NOTICE:  n_d2 2: back regress_svo_r regress_svo_r
+NOTICE:  n_d2 regress_svo2 regress_svo_r
+NOTICE:  n_d2 3: handler regress_svo_r regress_svo_r
+NOTICE:  n_d2 3: after regress_svo_r regress_svo_r
+NOTICE:  n_d2 3: back regress_svo_r regress_svo_r
+NOTICE:  trigger superuser regress_svo_r
+NOTICE:  trg 1: handler regress_svo_r regress_svo_r
+NOTICE:  trg 1: after regress_svo_r regress_svo_r
+NOTICE:  trg 1: back regress_svo_r regress_svo_r
+NOTICE:  trigger superuser regress_svo_r
+NOTICE:  trg 2: handler regress_svo_r regress_svo_r
+NOTICE:  trg 2: after regress_svo_r regress_svo_r
+NOTICE:  trg 2: back regress_svo_r regress_svo_r
+NOTICE:  trigger superuser regress_svo_r
+NOTICE:  trg 3: handler regress_svo_r regress_svo_r
+NOTICE:  trg 3: after regress_svo_r regress_svo_r
+NOTICE:  trg 3: back regress_svo_r regress_svo_r
+             who             
+-----------------------------
+ regress_svo_r regress_svo_r
+(1 row)
+
+NOTICE:  n_d2 regress_svo2 regress_svo_r
+ERROR:  division by zero
+CONTEXT:  SQL statement "INSERT INTO t VALUES (1/0)"
+PL/iSQL function i_fail() line 1 at SQL statement
+SQL statement "CALL i_fail()"
+PL/iSQL function n_d2(integer) line 1 at CALL
+             who             
+-----------------------------
+ regress_svo_r regress_svo_r
+(1 row)
+
+BEGIN SAVEPOINT a; BEGIN n_d2(3); EXCEPTION WHEN zero_divide THEN COMMIT; RAISE NOTICE '%', who(); END; BEGIN n_d2(1); EXCEPTION WHEN zero_divide THEN ROLLBACK; RAISE NOTICE '%', who(); INSERT INTO t VALUES (3); END; n_d_ok; COMMIT; RAISE NOTICE '%', who(); END;
+/
+NOTICE:  n_d2 regress_svo2 regress_svo_r
+NOTICE:  regress_svo_r regress_svo_r
+NOTICE:  n_d2 regress_svo2 regress_svo_r
+NOTICE:  regress_svo_r regress_svo_r
+NOTICE:  regress_svo_r regress_svo_r
+SELECT who() FROM dual;
+             who             
+-----------------------------
+ regress_svo_r regress_svo_r
+(1 row)
+
+RESET ROLE; RESET SESSION AUTHORIZATION;
+SET client_min_messages = warning;
+DROP SCHEMA svo CASCADE;
+DROP ROLE regress_svo1, regress_svo2, regress_svo_cli, regress_svo_r;
+RESET client_min_messages;
+RESET search_path;

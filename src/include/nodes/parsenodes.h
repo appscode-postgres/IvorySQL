@@ -3967,6 +3967,7 @@ typedef struct InlineCodeBlock
 	Oid			langOid;		/* OID of selected language */
 	bool		langIsTrusted;	/* trusted property of the language */
 	bool		atomic;			/* atomic execution context */
+	bool		toplevel;		/* sent by the client? */
 	bool		do_from_call;
 	ParamListInfo params;		
 } InlineCodeBlock;
@@ -3999,6 +4000,7 @@ typedef struct CallContext
 
 	NodeTag		type;
 	bool		atomic;
+	bool		toplevel;		/* sent by the client? */
 	struct ParamListInfoData *params;	/* of the CALL, tells who called */
 } CallContext;
 

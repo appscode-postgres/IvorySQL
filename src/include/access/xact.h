@@ -506,6 +506,14 @@ extern void BeginInternalSubTransaction(const char *name);
 extern void ReleaseCurrentSubTransaction(void);
 extern void SetSubTransactionWorkLevel(int level);
 extern void KeepSubTransactionWork(void);
+extern void ReuseSubTransactions(int level);
+extern bool InClientTransactionBlock(void);
+extern void NameSubTransaction(int level, const char *name);
+extern void SetSubTransactionUser(int level, Oid userid, int sec_context);
+extern void GetSubTransactionUser(int level, Oid *userid, int *sec_context);
+extern void UndoSubTransactionWork(int level);
+extern int	FindSavepoint(const char *name, SubTransactionId *subid,
+						  SubTransactionId *parentSubid);
 extern bool SubTransactionHasWork(void);
 extern bool SubTransactionGoesOn(void);
 extern void RollbackAndReleaseCurrentSubTransaction(void);

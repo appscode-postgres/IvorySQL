@@ -5834,6 +5834,19 @@ AfterTriggerEndXact(bool isCommit)
 }
 
 /*
+ * AfterTriggerQuerySince()
+ *
+ *	Is there a query that has begun after the subtransaction with this nesting
+ *	level, and that is still running?  Those without triggers don't count.
+ */
+bool
+AfterTriggerQuerySince(int level)
+{
+	return level < afterTriggers.maxtransdepth &&
+		afterTriggers.query_depth > afterTriggers.trans_stack[level].query_depth;
+}
+
+/*
  * AfterTriggerBeginSubXact()
  *
  *	Start a subtransaction.

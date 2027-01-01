@@ -3,13 +3,21 @@
  * pl_savepoint.c
  *	  Savepoints of PL/iSQL, and the subtransactions that a routine runs in
  *
- * A savepoint is a subtransaction that begins at the SAVEPOINT statement.
- * Oracle knows only savepoints of the whole transaction, which stay until it
- * ends.  Subtransactions are nested, and have to end in the routine that
- * began them, because the code that called it relies on that.  So a savepoint
- * ends with the execution of the routine that set it, and when a block with
- * exception handlers ends, which is a subtransaction as well.  Using it later
- * is an error.
+ * A savepoint is a subtransaction that begins at the SAVEPOINT statement.  As in
+ * Oracle, it stays until the transaction ends, the transaction is rolled back to
+ * an earlier savepoint, or its name is used again.
+ *
+ * But subtransactions are nested, and the code that calls a routine relies on
+ * being in the same one afterwards.  So they can only stay open if it is
+ * PL/iSQL that has called the routine, or the client did it with a statement of
+ * its own in a transaction block.  PL/iSQL takes them over before its next
+ * statement, see plisql_adopt_savepoints().  In the other case, they become
+ * savepoints as those of SQL.  If a routine is called by an SQL statement, or
+ * has a SET clause, its savepoints end with it.
+ *
+ * The other way around, a routine can roll back to a savepoint that was set
+ * before it was called, although its callers are in the subtransactions after
+ * that.  See rollback_to_outer().
  *
  * In a block with exception handlers, an error undoes only the statement that
  * failed, and not what the block has done before.  So after each statement,
@@ -54,6 +62,7 @@
 #include "utils/memutils.h"
 #include "utils/portal.h"
 #include "utils/resowner.h"
+#include "utils/snapmgr.h"
 #include "utils/syscache.h"
 
 #include "plisql.h"
@@ -61,9 +70,8 @@
 typedef enum PLiSQL_subxact_kind
 {
 	SUBXACT_BLOCK,				/* body of a block with exception handlers */
-	SUBXACT_HANDLER,			/* the same while a handler is running, if there
-								 * are savepoints that were set in the body */
-	SUBXACT_SAVEPOINT,
+	SUBXACT_SAVEPOINT,			/* or what is left of something else, in which
+								 * there are savepoints */
 	SUBXACT_STATEMENT,			/* for a statement after a savepoint, in a block
 								 * with exception handlers */
 } PLiSQL_subxact_kind;
@@ -71,18 +79,19 @@ typedef enum PLiSQL_subxact_kind
 /*
  * A subtransaction of a routine.
  *
- * Those of blocks and handlers live as long as the block, in the memory of the
- * routine, because COMMIT ends the subtransaction but not the block.  The
- * others are in TopTransactionContext, like the subtransactions themselves.
+ * Those of blocks live as long as the block, in the memory of the routine,
+ * because COMMIT ends the subtransaction but not the block.  The others are in
+ * TopTransactionContext, like the subtransactions themselves.
  */
 struct PLiSQL_subxact
 {
 	PLiSQL_subxact *next;		/* the one that this one is in */
-	PLiSQL_execstate *estate;	/* the execution of a routine it belongs to */
+	PLiSQL_execstate *estate;	/* the execution of a routine it belongs to, or
+								 * NULL if that has ended */
 	PLiSQL_subxact_kind kind;
-	const char *name;			/* name of the savepoint, or NULL if it was
-								 * used again since */
-	bool		moved;			/* was the name used by a called routine? */
+	char	   *name;			/* name of the savepoint, or NULL if that is
+								 * gone */
+	bool		moved;			/* was the name used in an SQL statement? */
 	bool		parent_worked;	/* had the enclosing subtransaction done
 								 * anything when this one began? */
 	int			level;			/* nesting level, or 0 if it has ended */
@@ -90,18 +99,25 @@ struct PLiSQL_subxact
 								 * it is done, or 0 if that stays here */
 	SubTransactionId subid;
 	SubTransactionId parent_subid;
-	Oid			userid;			/* who to be after an error */
+
+	/* between COMMIT and the new subtransaction: who to be after an error */
+	Oid			userid;
 	int			sec_context;
 
 	/* what to go back to when it ends */
 	ResourceOwner oldowner;
 	ExprContext *old_econtext;
+
+	ResourceOwner owner;		/* the one of the subtransaction */
 };
 
 /* GUC */
 bool		plisql_statement_rollback = true;
 
 static PLiSQL_subxact *subxact_stack = NULL;
+
+/* Are there some in it whose routine has ended?  They are the last ones. */
+bool		plisql_savepoints_left = false;
 
 /* The blocks to begin again after COMMIT or ROLLBACK, outermost first */
 static PLiSQL_subxact *ended_blocks = NULL;
@@ -117,15 +133,18 @@ static void abort_to_level(int level);
 static void leave_subxact(PLiSQL_subxact *subxact);
 static void pop_subxact(void);
 static void commit_top_subxact(void);
-static void abort_top_subxact(void);
 static PLiSQL_subxact *own_subxact(PLiSQL_execstate *estate);
 static void release_subxacts(PLiSQL_execstate *estate);
 static bool has_usable_name(PLiSQL_subxact *subxact);
 static bool in_statement_block(PLiSQL_execstate *estate);
 static void begin_statement_level(PLiSQL_execstate *estate);
-static bool undo_block(PLiSQL_execstate *estate, PLiSQL_subxact *block);
+static void adopt_subxacts(PLiSQL_execstate *estate, bool failed);
+static void forget_name(PLiSQL_subxact *subxact);
+static void clean_up_after_error(PLiSQL_subxact *block);
+static void undo_block(PLiSQL_execstate *estate, PLiSQL_subxact *block);
 static PLiSQL_subxact *find_savepoint(PLiSQL_execstate *estate,
 									  const char *name);
+static void rollback_to_outer(PLiSQL_execstate *estate, const char *name);
 static void check_not_in_trigger(PLiSQL_execstate *estate,
 								 const char *command);
 
@@ -200,7 +219,6 @@ begin_subxact(PLiSQL_subxact *subxact)
 	subxact->oldowner = CurrentResourceOwner;
 	subxact->old_econtext = subxact->estate->eval_econtext;
 	subxact->parent_subid = GetCurrentSubTransactionId();
-	GetUserIdAndSecContext(&subxact->userid, &subxact->sec_context);
 
 	BeginInternalSubTransaction(NULL);
 	/* Want to run statements inside function's memory context */
@@ -208,8 +226,10 @@ begin_subxact(PLiSQL_subxact *subxact)
 
 	subxact->subid = GetCurrentSubTransactionId();
 	subxact->level = GetCurrentTransactionNestLevel();
+	subxact->owner = CurrentResourceOwner;
 	subxact->base = 0;
-	if (subxact->kind == SUBXACT_SAVEPOINT || !subxact->estate->statement_rollback)
+	if (subxact->kind == SUBXACT_SAVEPOINT ||
+		(subxact->kind == SUBXACT_BLOCK && !subxact->estate->statement_rollback))
 		return;
 
 	/*
@@ -274,7 +294,8 @@ push_subxact(PLiSQL_execstate *estate, PLiSQL_subxact_kind kind,
 							   sizeof(PLiSQL_subxact));
 	subxact->estate = estate;
 	subxact->kind = kind;
-	subxact->name = name;
+	if (name != NULL)
+		subxact->name = MemoryContextStrdup(TopTransactionContext, name);
 	subxact->parent_worked = parent_worked;
 
 	begin_subxact(subxact);
@@ -320,6 +341,7 @@ pop_subxact(void)
 
 	subxact_stack = subxact->next;
 	subxact->level = 0;
+	forget_name(subxact);
 	if (subxact->kind == SUBXACT_SAVEPOINT || subxact->kind == SUBXACT_STATEMENT)
 		pfree(subxact);
 }
@@ -332,17 +354,6 @@ commit_top_subxact(void)
 	Assert(subxact_stack->level == GetCurrentTransactionNestLevel());
 
 	ReleaseCurrentSubTransaction();
-	MemoryContextSwitchTo(oldcontext);
-	leave_subxact(subxact_stack);
-	pop_subxact();
-}
-
-static void
-abort_top_subxact(void)
-{
-	MemoryContext oldcontext = CurrentMemoryContext;
-
-	abort_to_level(subxact_stack->level);
 	MemoryContextSwitchTo(oldcontext);
 	leave_subxact(subxact_stack);
 	pop_subxact();
@@ -376,8 +387,15 @@ release_subxacts(PLiSQL_execstate *estate)
 static bool
 has_usable_name(PLiSQL_subxact *subxact)
 {
-	return subxact->kind == SUBXACT_SAVEPOINT &&
-		subxact->name != NULL && !subxact->moved;
+	return subxact->name != NULL && !subxact->moved;
+}
+
+static void
+forget_name(PLiSQL_subxact *subxact)
+{
+	if (subxact->name != NULL)
+		pfree(subxact->name);
+	subxact->name = NULL;
 }
 
 /*
@@ -416,69 +434,96 @@ begin_statement_level(PLiSQL_execstate *estate)
 }
 
 /*
+ * Take over the subtransactions that others have left open.
+ *
+ * They were begun for the user and the expression context of a routine that is
+ * not running any more.  From now on, they are like those that a SAVEPOINT
+ * statement in this routine has begun.
+ *
+ * If a routine has failed, its execution state is gone, too, and the entries
+ * still point to it.
+ */
+static void
+adopt_subxacts(PLiSQL_execstate *estate, bool failed)
+{
+	Oid			userid;
+	int			sec_context;
+	List	   *subxacts = NIL;
+	ListCell   *lc;
+	PLiSQL_subxact *s;
+
+	for (s = subxact_stack; s != NULL && s->level > estate->chain_level; s = s->next)
+	{
+		if (failed ? s->estate == estate : s->estate != NULL)
+			break;
+		subxacts = lcons(s, subxacts);
+	}
+	if (subxacts == NIL)
+		return;
+
+	GetUserIdAndSecContext(&userid, &sec_context);
+	SetSubTransactionUser(((PLiSQL_subxact *) linitial(subxacts))->level,
+						  userid, sec_context);
+
+	/* outermost first */
+	foreach(lc, subxacts)
+	{
+		s = (PLiSQL_subxact *) lfirst(lc);
+		s->estate = estate;
+		s->old_econtext = estate->eval_econtext;
+		plisql_create_econtext_in(estate, s->subid);
+	}
+	CurrentResourceOwner = subxact_stack->owner;
+	list_free(subxacts);
+
+	/* There can be some of a routine that has called us with SQL */
+	plisql_savepoints_left = false;
+	for (s = subxact_stack; s != NULL; s = s->next)
+	{
+		if (s->estate == NULL)
+			plisql_savepoints_left = true;
+	}
+}
+
+/*
+ * A routine that was called in the last statement or expression has set
+ * savepoints, and they stay.
+ */
+void
+plisql_adopt_savepoints(PLiSQL_execstate *estate)
+{
+	if (subxact_stack->estate == NULL)
+		adopt_subxacts(estate, false);
+}
+
+/*
  * Begin the subtransaction for the body of a block with exception handlers.
  * The caller has to create an expression context for it.
  */
 PLiSQL_subxact *
 plisql_begin_block(PLiSQL_execstate *estate)
 {
+	if (plisql_savepoints_left)
+		plisql_adopt_savepoints(estate);
+
 	return push_subxact(estate, SUBXACT_BLOCK, NULL,
 						TransactionIdIsValid(GetCurrentTransactionIdIfAny()));
 }
 
 /*
- * The body of a block is done, but its handlers are to run without undoing
- * it.  Returns true if there are savepoints in it.  Then its subtransaction
- * stays, so that the handlers can use them, until plisql_release_block().
- */
-bool
-plisql_keep_block(PLiSQL_execstate *estate, PLiSQL_subxact *block)
-{
-	if (subxact_stack == block)
-		return false;
-
-	block->kind = SUBXACT_HANDLER;
-	return true;
-}
-
-/*
- * Commit the subtransaction of a block, and those of the savepoints that were
- * set in it.
+ * A block ends, or only its body.  Commit its subtransaction, except if there
+ * are savepoints in it, because these stay.  Then it stays as well, but is of
+ * no more use.
  */
 void
 plisql_release_block(PLiSQL_execstate *estate, PLiSQL_subxact *block)
 {
-	/* COMMIT or ROLLBACK in the handler can have ended it */
-	while (block->level > 0)
-		commit_top_subxact();
-	pfree(block);
-	plisql_keep_statement(estate);
-}
+	if (plisql_savepoints_left)
+		plisql_adopt_savepoints(estate);
 
-/*
- * There was an error in the body of a block: roll back the statement that
- * failed, or the whole body if the routine wants that.
- *
- * Returns true if the subtransaction of the block stays, because there are
- * savepoints in it that the handler can use.  Then the caller has to call
- * plisql_release_block() after the handler.
- */
-bool
-plisql_abort_block(PLiSQL_execstate *estate, PLiSQL_subxact *block)
-{
-	bool		stays = false;
-
-	Assert(own_subxact(estate) != NULL);
-
-	if (block->base == 0)
-		return undo_block(estate, block);
-
-	/* What has been done is not in this one any more. */
-	abort_top_subxact();
-
+	/* COMMIT or ROLLBACK can have ended it */
 	if (block->level > 0)
 	{
-		/* These are of no use, such as blocks that were left by the error. */
 		while (subxact_stack != block && !has_usable_name(subxact_stack))
 			commit_top_subxact();
 
@@ -486,23 +531,90 @@ plisql_abort_block(PLiSQL_execstate *estate, PLiSQL_subxact *block)
 			commit_top_subxact();
 		else
 		{
-			block->kind = SUBXACT_HANDLER;
-			stays = true;
+			PLiSQL_subxact *left = (PLiSQL_subxact *)
+				MemoryContextAlloc(TopTransactionContext, sizeof(PLiSQL_subxact));
+			PLiSQL_subxact *inner = subxact_stack;
+
+			*left = *block;
+			left->kind = SUBXACT_SAVEPOINT;
+			left->base = 0;
+			while (inner->next != block)
+				inner = inner->next;
+			inner->next = left;
+			begin_statement_level(estate);
 		}
+	}
+	pfree(block);
+	plisql_keep_statement(estate);
+}
+
+/*
+ * After an error in a block, its subtransaction and the savepoints in it stay.
+ * But the code that was running is gone: routines that were called, and loops.
+ * Clean up after them, as the abort of the subtransactions would do.
+ */
+static void
+clean_up_after_error(PLiSQL_subxact *block)
+{
+	for (PLiSQL_subxact *s = subxact_stack; s != block->next; s = s->next)
+	{
+		DropAbandonedPortals(s->subid);
+		AtEOSubXact_SPI(false, s->subid);
+	}
+	AtSubAbort_Snapshot(block->level);
+}
+
+/*
+ * There was an error in the body of a block: roll back the statement that
+ * failed, or the whole body if the routine wants that.
+ *
+ * The statement can have called routines that have set savepoints.  They are
+ * taken over as if it had ended without an error.
+ */
+void
+plisql_abort_block(PLiSQL_execstate *estate, PLiSQL_subxact *block)
+{
+	MemoryContext oldcontext = CurrentMemoryContext;
+	bool		own = (subxact_stack->estate == estate);
+
+	if (block->base == 0)
+	{
+		undo_block(estate, block);
+		return;
+	}
+
+	/* What has been done is not in this one any more. */
+	abort_to_level(subxact_stack->level);
+	MemoryContextSwitchTo(oldcontext);
+	if (own)
+		leave_subxact(subxact_stack);
+	pop_subxact();
+	if (block->level > 0)
+		clean_up_after_error(block);
+	if (!own)
+	{
+		PLiSQL_subxact *s = subxact_stack;
+		Oid			userid;
+		int			sec_context;
+
+		/*
+		 * The routine that failed can have been running as another user.  Our
+		 * own innermost subtransaction knows who we are.
+		 */
+		while (s->estate != estate)
+			s = s->next;
+		GetSubTransactionUser(s->level, &userid, &sec_context);
+		SetUserIdAndSecContext(userid, sec_context);
+
+		plisql_drop_econtexts(estate);
+		CurrentResourceOwner = subxact_stack->owner;
+		adopt_subxacts(estate, true);
 	}
 
 	/* See undo_block() */
 	estate->eval_tuptable = NULL;
+	plisql_release_block(estate, block);
 	ResetExprContext(estate->eval_econtext);
-
-	if (stays)
-		begin_statement_level(estate);
-	else
-	{
-		pfree(block);
-		plisql_keep_statement(estate);	/* see release_subxacts() */
-	}
-	return stays;
 }
 
 /*
@@ -513,7 +625,7 @@ plisql_abort_block(PLiSQL_execstate *estate, PLiSQL_subxact *block)
  * savepoint, the savepoint is the state that we are in now, so set it again for
  * the handler.  Else that state is lost, and so is the savepoint.
  */
-static bool
+static void
 undo_block(PLiSQL_execstate *estate, PLiSQL_subxact *block)
 {
 	MemoryContext oldcontext = CurrentMemoryContext;
@@ -530,19 +642,22 @@ undo_block(PLiSQL_execstate *estate, PLiSQL_subxact *block)
 	foreach(lc, inner)
 	{
 		subxact = (PLiSQL_subxact *) lfirst(lc);
-		if (subxact->estate != estate || subxact->parent_worked)
+		if (subxact->parent_worked)
 			break;
-		if (subxact->name != NULL && !subxact->moved)
-			names = lappend(names, unconstify(char *, subxact->name));
+		if (has_usable_name(subxact))
+			names = lappend(names, pstrdup(subxact->name));
 	}
+	list_free(inner);
 
 	abort_to_level(block->level);
 	MemoryContextSwitchTo(oldcontext);
 	leave_subxact(block);
 
-	subxact_stack = block->next;
-	list_free_deep(inner);
+	while (subxact_stack != block)
+		pop_subxact();
+	pop_subxact();
 	pfree(block);
+	plisql_savepoints_left = false;
 
 	/*
 	 * Must clean up the econtext too.  However, any tuple table made in the
@@ -559,57 +674,175 @@ undo_block(PLiSQL_execstate *estate, PLiSQL_subxact *block)
 		plisql_create_econtext(estate);
 		parent_worked = false;
 	}
-	list_free(names);
-	return false;
+	list_free_deep(names);
 }
 
 /*
- * A routine has failed: end its savepoints.  The code that catches the error
- * knows nothing of them.
+ * A routine has failed.  If it was called by PL/iSQL, the block that catches the
+ * error will take care of its savepoints.  Any other code that could catch it
+ * knows nothing of them, so they have to end.
  *
- * If that is a block that wants only the statement undone, the other ones have
- * to stay.
+ * chain_level is that of the routine, whose execution state is gone.
  */
 void
-plisql_abort_savepoints(PLiSQL_execstate *estate)
+plisql_abort_savepoints(PLiSQL_execstate *caller, int chain_level)
 {
-	if (own_subxact(estate) != NULL && in_statement_block(estate))
-	{
-		Assert(subxact_stack->base > 0);
-		abort_top_subxact();
-		release_subxacts(estate);
+	MemoryContext oldcontext;
+	ErrorData  *edata;
+	PLiSQL_subxact *s;
+	ResourceOwner oldowner = NULL;
+	int			level = 0;
+
+	if (subxact_stack == NULL || subxact_stack->level <= chain_level ||
+		(caller != NULL && caller->chain_level == chain_level))
 		return;
+
+	/* The abort could need the error stack */
+	oldcontext = MemoryContextSwitchTo(TopTransactionContext);
+	edata = CopyErrorData();
+	FlushErrorState();
+
+	for (s = subxact_stack; s != NULL && s->level > chain_level; s = s->next)
+	{
+		level = s->level;
+		oldowner = s->oldowner;
+	}
+	abort_to_level(level);
+	CurrentResourceOwner = oldowner;
+	while (subxact_stack != NULL && subxact_stack->level > chain_level)
+		pop_subxact();
+
+	plisql_savepoints_left = false;
+	for (s = subxact_stack; s != NULL; s = s->next)
+	{
+		if (s->estate == NULL)
+			plisql_savepoints_left = true;
 	}
 
-	while (own_subxact(estate) != NULL)
-		abort_top_subxact();
+	/* Our caller goes on with the error */
+	PG_TRY();
+	{
+		ReThrowError(edata);
+	}
+	PG_CATCH();
+	{
+	}
+	PG_END_TRY();
+	FreeErrorData(edata);
+	MemoryContextSwitchTo(oldcontext);
 }
 
 /*
- * Commit the savepoints of a routine at its regular end.
- *
- * In Oracle they would stay, and a savepoint with the same name that was set
- * before the call would be gone.  Going back to that one would undo more than
- * the program expects, so make sure that nobody can.
+ * Are there savepoints to take care of at the end of this routine?
+ */
+bool
+plisql_has_savepoints(PLiSQL_execstate *estate)
+{
+	return own_subxact(estate) != NULL || plisql_savepoints_left ||
+		estate->savepoint_names != NIL;
+}
+
+static void
+remember_name(PLiSQL_execstate *estate, const char *name)
+{
+	MemoryContext oldcontext;
+	ListCell   *lc;
+
+	foreach(lc, estate->savepoint_names)
+	{
+		if (strcmp((char *) lfirst(lc), name) == 0)
+			return;
+	}
+	oldcontext = MemoryContextSwitchTo(estate->datum_context);
+	estate->savepoint_names = lappend(estate->savepoint_names, pstrdup(name));
+	MemoryContextSwitchTo(oldcontext);
+}
+
+/*
+ * Leave the subtransactions of this routine open.  This only undoes what
+ * belongs to the routine.
+ */
+static void
+leave_subxacts(PLiSQL_execstate *estate)
+{
+	for (PLiSQL_subxact *s = subxact_stack; s != NULL; s = s->next)
+	{
+		if (s->estate == NULL && s->level > estate->chain_level)
+			continue;			/* left by a routine that we have called */
+		if (s->estate != estate)
+			break;
+		plisql_destroy_econtext(estate);
+		leave_subxact(s);
+		s->estate = NULL;
+	}
+	plisql_savepoints_left = true;
+}
+
+/*
+ * A routine has reached its regular end.  Its savepoints stay if that is
+ * possible, see the top of this file.
  */
 void
 plisql_end_savepoints(PLiSQL_execstate *estate)
 {
+	PLiSQL_execstate *caller = plisql_direct_caller(estate);
+	bool		can_stay = !estate->func->fn_has_config &&
+		!estate->func->fn_is_autonomous;
+	bool		used = false;
 	ListCell   *lc;
+	PLiSQL_subxact *s;
 
-	release_subxacts(estate);
+	plisql_keep_statement(estate);
 
+	for (s = subxact_stack; s != NULL && s->level > estate->chain_level; s = s->next)
+	{
+		if (s->estate != NULL && s->estate != estate)
+			break;
+		used = used || has_usable_name(s);
+	}
+
+	if (caller != NULL && used && can_stay)
+		leave_subxacts(estate);
+	else
+	{
+		if (plisql_savepoints_left)
+			plisql_adopt_savepoints(estate);
+		if (!used || !can_stay || caller != NULL ||
+			!plisql_called_by_client(estate) || !InClientTransactionBlock())
+			release_subxacts(estate);
+	}
+
+	/* The names are not valid for earlier savepoints any more */
 	foreach(lc, estate->savepoint_names)
 	{
 		char	   *name = (char *) lfirst(lc);
 
-		for (PLiSQL_subxact *s = subxact_stack; s != NULL; s = s->next)
+		if (caller != NULL)
 		{
-			if (s->name != NULL && strcmp(s->name, name) == 0)
+			remember_name(caller, name);
+			continue;
+		}
+		for (s = subxact_stack; s != NULL; s = s->next)
+		{
+			if (s->estate != estate && s->name != NULL && strcmp(s->name, name) == 0)
 				s->moved = true;
 		}
 		ForgetSavepoint(name);
 	}
+
+	if (caller != NULL || own_subxact(estate) == NULL)
+		return;
+
+	/* From now on they belong to the client */
+	while (!has_usable_name(subxact_stack))
+		commit_top_subxact();
+	leave_subxacts(estate);
+	while (subxact_stack != NULL && subxact_stack->estate == NULL)
+	{
+		NameSubTransaction(subxact_stack->level, subxact_stack->name);
+		pop_subxact();
+	}
+	plisql_savepoints_left = false;
 }
 
 /*
@@ -635,6 +868,7 @@ void
 plisql_forget_subxacts(void)
 {
 	subxact_stack = NULL;
+	plisql_savepoints_left = false;
 	opened_cursor_level = 0;
 }
 
@@ -653,7 +887,8 @@ can_renew_subxacts(void)
 
 	for (PLiSQL_subxact *s = subxact_stack; s != NULL; s = s->next)
 	{
-		if (s->level != level || !s->estate->statement_rollback)
+		if (s->level != level || s->estate == NULL ||
+			!s->estate->statement_rollback)
 			return false;
 		level--;
 	}
@@ -671,13 +906,9 @@ end_subxacts(void)
 		next = s->next;
 		if (s->kind == SUBXACT_BLOCK)
 		{
+			GetSubTransactionUser(s->level, &s->userid, &s->sec_context);
 			s->next = ended_blocks;
 			ended_blocks = s;
-		}
-		else if (s->kind == SUBXACT_HANDLER)
-		{
-			/* It was there only for the savepoints, which are gone */
-			s->level = 0;
 		}
 	}
 	subxact_stack = NULL;
@@ -769,6 +1000,34 @@ check_not_in_trigger(PLiSQL_execstate *estate, const char *command)
 }
 
 /*
+ * A savepoint moves if its name is used again.  If nobody can roll back to what
+ * is between the old and the new place, one of the subtransactions there can be
+ * used again, and the number of them doesn't grow.
+ *
+ * This matters if a procedure sets a savepoint and is called in a loop.  The
+ * caller could be in blocks that it has begun since, and these can't end here.
+ */
+static PLiSQL_subxact *
+find_reusable(PLiSQL_execstate *estate, const char *name)
+{
+	PLiSQL_subxact *result = NULL;
+	int			level = GetCurrentTransactionNestLevel();
+
+	for (PLiSQL_subxact *s = subxact_stack; s != NULL; s = s->next)
+	{
+		if (s->level != level-- || s->level <= estate->chain_level)
+			break;
+		if (s->kind == SUBXACT_BLOCK && s->base == 0)
+			break;				/* an error undoes more than the savepoint */
+		if (has_usable_name(s) && strcmp(s->name, name) != 0)
+			break;
+		if (s->kind == SUBXACT_SAVEPOINT)
+			result = s;
+	}
+	return result;
+}
+
+/*
  * exec_stmt_savepoint
  *
  * Set a savepoint, or move it if there is one with this name.
@@ -777,40 +1036,127 @@ int
 plisql_exec_savepoint(PLiSQL_execstate *estate, PLiSQL_stmt_savepoint *stmt)
 {
 	PLiSQL_subxact *subxact;
-	ListCell   *lc;
-	bool		known = false;
+	PLiSQL_subxact *reusable;
 
 	check_not_in_trigger(estate, "SAVEPOINT");
 
-	subxact = find_savepoint(estate, stmt->name);
-	if (subxact != NULL)
-		subxact->name = NULL;
+	remember_name(estate, stmt->name);
+	reusable = find_reusable(estate, stmt->name);
 
-	/* Don't let the stack grow when a loop sets the same savepoint */
-	while ((subxact = own_subxact(estate)) != NULL &&
-		   subxact->kind != SUBXACT_BLOCK && !has_usable_name(subxact) &&
-		   !(subxact->kind == SUBXACT_HANDLER && estate->statement_rollback))
-		commit_top_subxact();
-
-	foreach(lc, estate->savepoint_names)
-		known = known || strcmp((char *) lfirst(lc), stmt->name) == 0;
-	if (!known)
+	for (subxact = subxact_stack;
+		 subxact != NULL && subxact->level > estate->chain_level;
+		 subxact = subxact->next)
 	{
-		MemoryContext oldcontext = MemoryContextSwitchTo(estate->datum_context);
-
-		estate->savepoint_names = lappend(estate->savepoint_names, stmt->name);
-		MemoryContextSwitchTo(oldcontext);
+		if (subxact->name != NULL && strcmp(subxact->name, stmt->name) == 0)
+			forget_name(subxact);
 	}
 
-	push_subxact(estate, SUBXACT_SAVEPOINT, stmt->name,
-				 TransactionIdIsValid(GetCurrentTransactionIdIfAny()));
-	plisql_create_econtext(estate);
+	/* These are of no use any more */
+	while ((subxact = own_subxact(estate)) != NULL &&
+		   subxact->kind != SUBXACT_BLOCK && !has_usable_name(subxact))
+	{
+		if (subxact == reusable)
+			reusable = NULL;
+		commit_top_subxact();
+	}
+
+	if (reusable != NULL)
+	{
+		PLiSQL_subxact *outer = reusable->next;
+		int			base = reusable->level - 1;
+
+		/* See begin_subxact() */
+		if (outer != NULL && outer->base > 0 && outer->level == base &&
+			base > estate->chain_level)
+			base = outer->base;
+		ReuseSubTransactions(base);
+		opened_cursor_level = Min(opened_cursor_level, base);
+		reusable->name = MemoryContextStrdup(TopTransactionContext, stmt->name);
+		reusable->moved = false;
+		reusable->parent_worked = true;
+	}
+	else
+	{
+		push_subxact(estate, SUBXACT_SAVEPOINT, stmt->name,
+					 TransactionIdIsValid(GetCurrentTransactionIdIfAny()));
+		plisql_create_econtext(estate);
+	}
 	begin_statement_level(estate);
 	plisql_sql_rowcount = 0;
 	if (InAutonomousTransaction())
 		AutonomousTransactionNeedsEnd();
 
 	return PLISQL_RC_OK;
+}
+
+/*
+ * Has this routine, or one of those that called it, set a savepoint with this
+ * name?  Then an earlier one of the client is not valid any more.
+ */
+static bool
+name_is_known(PLiSQL_execstate *estate, const char *name)
+{
+	for (; estate != NULL; estate = plisql_direct_caller(estate))
+	{
+		ListCell   *lc;
+
+		foreach(lc, estate->savepoint_names)
+		{
+			if (strcmp((char *) lfirst(lc), name) == 0)
+				return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * Roll back to a savepoint that was set before the routine was called, by one of
+ * its callers, or by the client.
+ *
+ * The callers are still running in the subtransactions after the savepoint, so
+ * these can't end.  See UndoSubTransactionWork().
+ */
+static void
+rollback_to_outer(PLiSQL_execstate *estate, const char *name)
+{
+	int			level = 0;
+	SubTransactionId subid;
+	SubTransactionId parent_subid;
+	PLiSQL_subxact *s;
+
+	for (s = subxact_stack; s != NULL; s = s->next)
+	{
+		/* What is outside of an SQL statement can't be undone in it */
+		if (s->level <= estate->chain_level)
+			break;
+		if (s->name != NULL && !s->moved && strcmp(s->name, name) == 0)
+		{
+			level = s->level;
+			subid = s->subid;
+			parent_subid = s->parent_subid;
+			break;
+		}
+	}
+	if (level == 0 && !name_is_known(estate, name) &&
+		plisql_called_by_client(estate))
+		level = FindSavepoint(name, &subid, &parent_subid);
+	if (level == 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_S_E_INVALID_SPECIFICATION),
+				 errmsg("savepoint \"%s\" does not exist", name)));
+
+	/* See plisql_exec_rollback_to() */
+	HoldSubXactPortals(subid, parent_subid, level - 1);
+	DropSubXactPortals(subid);
+
+	UndoSubTransactionWork(level);
+
+	for (s = subxact_stack; s != NULL && s->level >= level; s = s->next)
+	{
+		if (s->level > level)
+			forget_name(s);
+		s->parent_worked = false;
+	}
 }
 
 /*
@@ -831,10 +1177,11 @@ plisql_exec_rollback_to(PLiSQL_execstate *estate, PLiSQL_stmt_savepoint *stmt)
 
 	target = find_savepoint(estate, stmt->name);
 	if (target == NULL)
-		ereport(ERROR,
-				(errcode(ERRCODE_S_E_INVALID_SPECIFICATION),
-				 errmsg("savepoint \"%s\" does not exist", stmt->name),
-				 errdetail("PL/iSQL can only roll back to a savepoint that was set by the same execution of the routine, and not in a block with exception handlers that has ended.")));
+	{
+		rollback_to_outer(estate, stmt->name);
+		plisql_sql_rowcount = 0;
+		return PLISQL_RC_OK;
+	}
 	if (target->moved)
 		ereport(ERROR,
 				(errcode(ERRCODE_S_E_INVALID_SPECIFICATION),
@@ -852,8 +1199,7 @@ plisql_exec_rollback_to(PLiSQL_execstate *estate, PLiSQL_stmt_savepoint *stmt)
 	while (subxact_stack != target)
 	{
 		subxact = subxact_stack;
-		if (subxact->kind == SUBXACT_BLOCK ||
-			(subxact->kind == SUBXACT_HANDLER && estate->statement_rollback))
+		if (subxact->kind == SUBXACT_BLOCK)
 			blocks = lcons(subxact, blocks);
 		pop_subxact();
 	}
@@ -894,6 +1240,7 @@ void
 plisql_suspend_subxacts(void)
 {
 	SET_ASIDE(subxact_stack);
+	SET_ASIDE(plisql_savepoints_left);
 	SET_ASIDE(ended_blocks);
 	SET_ASIDE(opened_cursor_level);
 }
