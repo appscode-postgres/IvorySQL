@@ -1952,6 +1952,55 @@ BEGIN
 END;
 /
 INFO:  long: 50003 llxyz
+-- An autonomous block gets the LOB of the table, but not the lock of the caller.
+-- So it can only write to a row that it has locked itself.
+DECLARE
+  l1 clob;
+  l2 clob;
+  a varchar2(100) := 'DECLARE PRAGMA AUTONOMOUS_TRANSACTION; BEGIN ';
+  PROCEDURE start_case IS
+  BEGIN
+    lob_ref_start(l1, l2);
+    SELECT c INTO l1 FROM lob_ref_t WHERE id = 1;
+  END;
+BEGIN
+  start_case;
+  BEGIN
+    EXECUTE IMMEDIATE a || 'lob_ref_w(:1, ''x''); COMMIT; END;' USING IN OUT l1;
+    lob_ref_show('autonomous, nobody has the lock', l1, l2);
+  EXCEPTION WHEN OTHERS THEN
+    lob_ref_show('autonomous, nobody has the lock', l1, l2, SQLERRM);
+  END;
+  start_case;
+  SELECT c INTO l1 FROM lob_ref_t WHERE id = 1 FOR UPDATE;
+  BEGIN
+    EXECUTE IMMEDIATE a || 'lob_ref_w(:1, ''x''); COMMIT; END;' USING IN OUT l1;
+    lob_ref_show('autonomous, the caller has the lock', l1, l2);
+  EXCEPTION WHEN OTHERS THEN
+    lob_ref_show('autonomous, the caller has the lock', l1, l2, SQLERRM);
+  END;
+  start_case;
+  EXECUTE IMMEDIATE a || 'SELECT c INTO :1 FROM lob_ref_t WHERE id = 1 FOR UPDATE;
+    lob_ref_w(:1, ''x''); COMMIT; END;' USING IN OUT l1;
+  lob_ref_show('autonomous, the block has the lock', l1, l2);
+  -- the lock is gone with the COMMIT
+  BEGIN
+    lob_ref_w(l1, 'y');
+    lob_ref_show('afterwards without a lock', l1, l2);
+  EXCEPTION WHEN OTHERS THEN
+    lob_ref_show('afterwards without a lock', l1, l2, SQLERRM);
+  END;
+  start_case;
+  l1 := 'temporary';
+  EXECUTE IMMEDIATE a || 'lob_ref_w(:1, ''x''); COMMIT; END;' USING IN OUT l1;
+  lob_ref_show('autonomous, temporary LOB', l1, l2);
+END;
+/
+INFO:  autonomous, nobody has the lock: abcdefgh ERROR: row containing the LOB value is not locked
+INFO:  autonomous, the caller has the lock: abcdefgh ERROR: row containing the LOB value is not locked
+INFO:  autonomous, the block has the lock: abcdefghx (abcdefghx / <NULL>)
+INFO:  afterwards without a lock: abcdefghx ERROR: row containing the LOB value is not locked
+INFO:  autonomous, temporary LOB: abcdefgh (temporaryx / <NULL>)
 DROP PROCEDURE lob_ref_d;
 DROP PACKAGE lob_ref_p;
 DROP FUNCTION lob_ref_k;
