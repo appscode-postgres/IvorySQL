@@ -5431,7 +5431,7 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 					{
 						ColumnDef  *c_rowid;
 
-						c_rowid = makeColumnDef("rowid", INT8OID, -1, 0);
+						c_rowid = makeColumnDef("rowid", ROWIDOID, -1, 0);
 						c_rowid->is_not_null = true;
 						cmd->def = (Node *) c_rowid;
 						cmd->is_rowid = true;
@@ -7836,6 +7836,22 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 	/* Fix up attribute number */
 	attribute->attnum = newattnum;
+
+	/*
+	 * The entry for ROWID must be the same as the one of CREATE TABLE.  An
+	 * index on it would get the wrong operator class otherwise.
+	 */
+	if (is_rowid)
+	{
+		const FormData_pg_attribute *sysatt;
+
+		sysatt = SystemAttributeDefinition(RowIdAttributeNumber);
+		attribute->atttypid = sysatt->atttypid;
+		attribute->attlen = sysatt->attlen;
+		attribute->attbyval = sysatt->attbyval;
+		attribute->attalign = sysatt->attalign;
+		attribute->attstorage = sysatt->attstorage;
+	}
 
 	/* make sure datatype is legal for a column */
 	CheckAttributeType(NameStr(attribute->attname), attribute->atttypid, attribute->attcollation,
