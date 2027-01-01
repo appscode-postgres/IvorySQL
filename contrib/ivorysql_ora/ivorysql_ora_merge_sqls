@@ -19,5 +19,6 @@ src/builtin_packages/utl_match/utl_match
 src/builtin_packages/dbms_scheduler/dbms_scheduler
 src/builtin_packages/dbms_lob/dbms_lob
 src/builtin_packages/dbms_db_version/dbms_db_version
+src/builtin_packages/dbms_assert/dbms_assert
 src/sysview/view_security
 src/builtin_packages/package_privileges

@@ -1,0 +1,566 @@
+--
+-- DBMS_ASSERT
+--
+SET ivorysql.identifier_case_switch = normal;
+-- Show the result of a function for each string, or the error
+CREATE FUNCTION assert_result(func varchar2, str varchar2) RETURN varchar2
+AUTHID CURRENT_USER IS
+	r varchar2(32767);
+BEGIN
+	CASE func
+		WHEN 'simple' THEN r := sys.dbms_assert.simple_sql_name(str);
+		WHEN 'qualified' THEN r := dbms_assert.qualified_sql_name(str);
+		WHEN 'schema' THEN r := dbms_assert.schema_name(str);
+		WHEN 'object' THEN r := dbms_assert.sql_object_name(str);
+		WHEN 'name' THEN r := dbms_assert.enquote_name(str);
+		WHEN 'name as is' THEN r := dbms_assert.enquote_name(str, FALSE);
+		WHEN 'literal' THEN r := dbms_assert.enquote_literal(str);
+		WHEN 'noop' THEN r := dbms_assert.noop(str);
+	END CASE;
+	RETURN '[' || replace(r, chr(10), '\n') || ']';
+EXCEPTION
+	WHEN OTHERS THEN RETURN sqlerrm;
+END;
+/
+CREATE TABLE assert_names (n int, str varchar2(100));
+INSERT INTO assert_names VALUES (1, 'emp');
+INSERT INTO assert_names VALUES (2, 'Emp_1$#');
+INSERT INTO assert_names VALUES (3, '  emp  ');
+INSERT INTO assert_names VALUES (4, chr(9) || 'emp' || chr(10));
+INSERT INTO assert_names VALUES (5, NULL);
+INSERT INTO assert_names VALUES (6, ' ');
+INSERT INTO assert_names VALUES (7, '1emp');
+INSERT INTO assert_names VALUES (8, '_emp');
+INSERT INTO assert_names VALUES (9, '$emp');
+INSERT INTO assert_names VALUES (10, 'select');
+INSERT INTO assert_names VALUES (11, 'a b');
+INSERT INTO assert_names VALUES (12, 'a;b');
+INSERT INTO assert_names VALUES (13, 'a--b');
+INSERT INTO assert_names VALUES (14, 'a/**/');
+INSERT INTO assert_names VALUES (15, 'a''b');
+INSERT INTO assert_names VALUES (16, '"a b"');
+INSERT INTO assert_names VALUES (17, '"a' || chr(10) || 'b"');
+INSERT INTO assert_names VALUES (18, '"a""b"');
+INSERT INTO assert_names VALUES (19, '"a"b"');
+INSERT INTO assert_names VALUES (20, '"a');
+INSERT INTO assert_names VALUES (21, 'a"');
+INSERT INTO assert_names VALUES (22, '"');
+INSERT INTO assert_names VALUES (23, '""');
+INSERT INTO assert_names VALUES (24, '"a" OR "b"');
+INSERT INTO assert_names VALUES (25, 'a.b');
+INSERT INTO assert_names VALUES (26, '"a b".c."d.e"');
+INSERT INTO assert_names VALUES (27, 'a.b.c.d.e');
+INSERT INTO assert_names VALUES (28, 'a . b');
+INSERT INTO assert_names VALUES (29, '.a');
+INSERT INTO assert_names VALUES (30, 'a.');
+INSERT INTO assert_names VALUES (31, 'a..b');
+INSERT INTO assert_names VALUES (32, 'a@b');
+INSERT INTO assert_names VALUES (33, 'a.b@c.d@e');
+INSERT INTO assert_names VALUES (34, 'a@b@c@d');
+INSERT INTO assert_names VALUES (35, 'a@');
+INSERT INTO assert_names VALUES (36, '@a');
+INSERT INTO assert_names VALUES (37, 'a.b(1)');
+SELECT n, assert_result('simple', str) AS simple_sql_name,
+	assert_result('qualified', str) AS qualified_sql_name
+FROM assert_names ORDER BY n;
+ n  |       simple_sql_name       |          qualified_sql_name           
+----+-----------------------------+---------------------------------------
+  1 | [emp]                       | [emp]
+  2 | [Emp_1$#]                   | [Emp_1$#]
+  3 | [emp]                       | [  emp  ]
+  4 | [emp]                       | [       emp\n]
+  5 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+  6 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+  7 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+  8 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+  9 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 10 | [select]                    | [select]
+ 11 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 12 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 13 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 14 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 15 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 16 | ["a b"]                     | ["a b"]
+ 17 | ["a\nb"]                    | ["a\nb"]
+ 18 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 19 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 20 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 21 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 22 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 23 | [""]                        | [""]
+ 24 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 25 | ORA-44003: invalid SQL name | [a.b]
+ 26 | ORA-44003: invalid SQL name | ["a b".c."d.e"]
+ 27 | ORA-44003: invalid SQL name | [a.b.c.d.e]
+ 28 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 29 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 30 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 31 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 32 | ORA-44003: invalid SQL name | [a@b]
+ 33 | ORA-44003: invalid SQL name | [a.b@c.d@e]
+ 34 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 35 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 36 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+ 37 | ORA-44003: invalid SQL name | ORA-44004: invalid qualified SQL name
+(37 rows)
+
+SELECT n, assert_result('name', str) AS enquote_name,
+	assert_result('name as is', str) AS not_capitalized
+FROM assert_names WHERE n <= 25 ORDER BY n;
+ n  |        enquote_name         |       not_capitalized       
+----+-----------------------------+-----------------------------
+  1 | ["emp"]                     | ["emp"]
+  2 | ["emp_1$#"]                 | ["Emp_1$#"]
+  3 | ["  emp  "]                 | ["  emp  "]
+  4 | ["      emp\n"]             | ["      emp\n"]
+  5 | [""]                        | [""]
+  6 | [" "]                       | [" "]
+  7 | ["1emp"]                    | ["1emp"]
+  8 | ["_emp"]                    | ["_emp"]
+  9 | ["$emp"]                    | ["$emp"]
+ 10 | ["select"]                  | ["select"]
+ 11 | ["a b"]                     | ["a b"]
+ 12 | ["a;b"]                     | ["a;b"]
+ 13 | ["a--b"]                    | ["a--b"]
+ 14 | ["a/**/"]                   | ["a/**/"]
+ 15 | ["a'b"]                     | ["a'b"]
+ 16 | ["a b"]                     | ["a b"]
+ 17 | ["a\nb"]                    | ["a\nb"]
+ 18 | ORA-44003: invalid SQL name | ORA-44003: invalid SQL name
+ 19 | ORA-44003: invalid SQL name | ORA-44003: invalid SQL name
+ 20 | ORA-44003: invalid SQL name | ORA-44003: invalid SQL name
+ 21 | ORA-44003: invalid SQL name | ORA-44003: invalid SQL name
+ 22 | ORA-44003: invalid SQL name | ORA-44003: invalid SQL name
+ 23 | [""]                        | [""]
+ 24 | ORA-44003: invalid SQL name | ORA-44003: invalid SQL name
+ 25 | ["a.b"]                     | ["a.b"]
+(25 rows)
+
+-- literals
+SELECT assert_result('literal', 'a') AS a, assert_result('literal', NULL) AS b,
+	assert_result('literal', 'it''s') AS c, assert_result('literal', 'it''''s') AS d,
+	assert_result('literal', '''a''') AS e FROM dual;
+   a   |  b   |                     c                     |     d     |   e   
+-------+------+-------------------------------------------+-----------+-------
+ ['a'] | [''] | ORA-06502: PL/SQL: numeric or value error | ['it''s'] | ['a']
+(1 row)
+
+SELECT assert_result('literal', '''') AS a, assert_result('literal', '''''') AS b,
+	assert_result('literal', '''''''') AS c, assert_result('literal', '''a'' or ''b''') AS d,
+	assert_result('literal', 'a''') AS e FROM dual;
+                     a                     |  b   |                     c                     |                     d                     |                     e                     
+-------------------------------------------+------+-------------------------------------------+-------------------------------------------+-------------------------------------------
+ ORA-06502: PL/SQL: numeric or value error | [''] | ORA-06502: PL/SQL: numeric or value error | ORA-06502: PL/SQL: numeric or value error | ORA-06502: PL/SQL: numeric or value error
+(1 row)
+
+DECLARE
+	r varchar2(32767);
+BEGIN
+	r := dbms_assert.enquote_literal(rpad('a', 32765, 'a'));
+	RAISE NOTICE '%', length(r);
+	r := dbms_assert.enquote_literal(rpad('a', 32766, 'a'));
+EXCEPTION
+	WHEN VALUE_ERROR THEN RAISE NOTICE '%', sqlerrm;
+END;
+/
+NOTICE:  32767
+NOTICE:  ORA-06502: PL/SQL: numeric or value error: character string buffer too small
+-- the numbers of the errors
+DECLARE
+	PROCEDURE try(what varchar2) IS
+		r varchar2(100);
+	BEGIN
+		EXECUTE IMMEDIATE 'BEGIN :r := dbms_assert.' || what || '(''no such''); END;' USING OUT r;
+	EXCEPTION
+		WHEN OTHERS THEN RAISE NOTICE '% %', what, sqlcode;
+	END;
+BEGIN
+	try('schema_name');
+	try('sql_object_name');
+	try('simple_sql_name');
+	try('qualified_sql_name');
+END;
+/
+NOTICE:  schema_name -44001
+NOTICE:  sql_object_name -44002
+NOTICE:  simple_sql_name -44003
+NOTICE:  qualified_sql_name -44004
+-- NOOP takes both types
+SELECT dbms_assert.noop('a; b') AS a, dbms_assert.noop(to_clob('c')) AS b,
+	dbms_assert.noop(str => 'd') AS c FROM dual;
+  a   | b | c 
+------+---+---
+ a; b | c | d
+(1 row)
+
+-- a quoted name is the one that the name stands for without quotes
+SET ivorysql.identifier_case_switch = interchange;
+SELECT dbms_assert.enquote_name('Emp') AS a, dbms_assert.enquote_name('Emp', FALSE) AS b;
+   a   |   b   
+-------+-------
+ "EMP" | "Emp"
+(1 row)
+
+SET ivorysql.identifier_case_switch = lowercase;
+SELECT dbms_assert.enquote_name('Emp') AS a, dbms_assert.enquote_name('Emp', FALSE) AS b;
+   a   |   b   
+-------+-------
+ "EMP" | "Emp"
+(1 row)
+
+SET ivorysql.identifier_case_switch = normal;
+SELECT dbms_assert.enquote_name('Emp') AS a, dbms_assert.enquote_name('Emp', FALSE) AS b;
+   a   |   b   
+-------+-------
+ "emp" | "Emp"
+(1 row)
+
+-- schemas and objects
+CREATE USER regress_assert_a;
+CREATE USER regress_assert_b;
+CREATE ROLE regress_assert_role;
+CREATE SCHEMA assert_s;
+GRANT USAGE ON SCHEMA assert_s TO regress_assert_a;
+CREATE TABLE assert_s.open_t (a int, b int);
+CREATE INDEX open_i ON assert_s.open_t (a);
+CREATE TABLE assert_s.col_t (a int, b int);
+CREATE TABLE assert_s.secret_t (a int);
+CREATE INDEX secret_i ON assert_s.secret_t (a);
+CREATE SEQUENCE assert_s.seq;
+CREATE SEQUENCE assert_s.secret_seq;
+CREATE VIEW assert_s.v AS SELECT * FROM assert_s.open_t;
+CREATE TYPE assert_s.obj AS OBJECT (a int);
+/
+CREATE PROCEDURE assert_s.proc IS BEGIN NULL; END;
+/
+CREATE PROCEDURE assert_s.secret_proc IS BEGIN NULL; END;
+/
+CREATE PACKAGE assert_s.pack IS PROCEDURE p; END;
+/
+CREATE PACKAGE assert_s.secret_pack IS PROCEDURE p; END;
+/
+CREATE SYNONYM assert_s.syn FOR assert_s.open_t;
+CREATE SYNONYM assert_s.secret_syn FOR assert_s.secret_t;
+CREATE SYNONYM assert_s.broken_syn FOR assert_s.no_such_table;
+GRANT SELECT ON assert_s.open_t, assert_s.v TO regress_assert_a;
+GRANT UPDATE (b) ON assert_s.col_t TO regress_assert_a;
+GRANT USAGE ON SEQUENCE assert_s.seq TO regress_assert_a;
+REVOKE EXECUTE ON PROCEDURE assert_s.secret_proc() FROM PUBLIC;
+GRANT EXECUTE ON PROCEDURE assert_s.proc() TO regress_assert_a;
+GRANT EXECUTE ON PACKAGE assert_s.pack TO regress_assert_a;
+GRANT SELECT ON assert_names TO regress_assert_a, regress_assert_b;
+GRANT EXECUTE ON FUNCTION assert_result(varchar2, varchar2) TO regress_assert_a, regress_assert_b;
+SELECT s, assert_result('schema', s) AS schema_name
+FROM (SELECT unnest(ARRAY['assert_s', ' assert_s', '"assert_s"', 'regress_assert_a',
+	'regress_assert_role', 'no_such', 'sys', NULL]) AS s) x;
+          s          |        schema_name        
+---------------------+---------------------------
+ assert_s            | [assert_s]
+  assert_s           | ORA-44001: invalid schema
+ "assert_s"          | ORA-44001: invalid schema
+ regress_assert_a    | [regress_assert_a]
+ regress_assert_role | ORA-44001: invalid schema
+ no_such             | ORA-44001: invalid schema
+ sys                 | [sys]
+                     | ORA-44001: invalid schema
+(8 rows)
+
+-- every user sees the objects that it has a privilege on
+CREATE TABLE assert_objects (n int, str varchar2(100));
+INSERT INTO assert_objects SELECT row_number() OVER (), s FROM unnest(ARRAY[
+	'assert_s.open_t', 'assert_s.open_t.a', 'assert_s.col_t', 'assert_s.open_i',
+	'assert_s.seq', 'assert_s.v', 'assert_s.proc', 'assert_s.pack', 'assert_s.pack.p',
+	'assert_s.syn', 'assert_s.secret_t', 'assert_s.secret_i', 'assert_s.secret_seq',
+	'assert_s.secret_proc', 'assert_s.secret_pack', 'assert_s.secret_pack.p',
+	'assert_s.secret_syn', 'assert_s.broken_syn', 'assert_s.no_such', 'assert_s',
+	'open_t', ' assert_s."open_t" ', 'assert_s."no such"', 'no_such@link', 'a b',
+	'dual', 'sys.dual', 'dbms_lob', 'dbms_lob.substr', 'sys.dbms_lob.substr',
+	'sysdate', 'varchar2', 'number']) AS s;
+GRANT SELECT ON assert_objects TO regress_assert_a, regress_assert_b;
+SELECT n, str, assert_result('object', str) AS sql_object_name FROM assert_objects ORDER BY n;
+ n  |          str           |        sql_object_name         
+----+------------------------+--------------------------------
+  1 | assert_s.open_t        | [assert_s.open_t]
+  2 | assert_s.open_t.a      | [assert_s.open_t.a]
+  3 | assert_s.col_t         | [assert_s.col_t]
+  4 | assert_s.open_i        | [assert_s.open_i]
+  5 | assert_s.seq           | [assert_s.seq]
+  6 | assert_s.v             | [assert_s.v]
+  7 | assert_s.proc          | [assert_s.proc]
+  8 | assert_s.pack          | [assert_s.pack]
+  9 | assert_s.pack.p        | [assert_s.pack.p]
+ 10 | assert_s.syn           | [assert_s.syn]
+ 11 | assert_s.secret_t      | [assert_s.secret_t]
+ 12 | assert_s.secret_i      | [assert_s.secret_i]
+ 13 | assert_s.secret_seq    | [assert_s.secret_seq]
+ 14 | assert_s.secret_proc   | [assert_s.secret_proc]
+ 15 | assert_s.secret_pack   | [assert_s.secret_pack]
+ 16 | assert_s.secret_pack.p | [assert_s.secret_pack.p]
+ 17 | assert_s.secret_syn    | [assert_s.secret_syn]
+ 18 | assert_s.broken_syn    | ORA-44002: invalid object name
+ 19 | assert_s.no_such       | ORA-44002: invalid object name
+ 20 | assert_s               | ORA-44002: invalid object name
+ 21 | open_t                 | ORA-44002: invalid object name
+ 22 |  assert_s."open_t"     | [ assert_s."open_t" ]
+ 23 | assert_s."no such"     | ORA-44002: invalid object name
+ 24 | no_such@link           | [no_such@link]
+ 25 | a b                    | ORA-44002: invalid object name
+ 26 | dual                   | [dual]
+ 27 | sys.dual               | [sys.dual]
+ 28 | dbms_lob               | [dbms_lob]
+ 29 | dbms_lob.substr        | [dbms_lob.substr]
+ 30 | sys.dbms_lob.substr    | [sys.dbms_lob.substr]
+ 31 | sysdate                | ORA-44002: invalid object name
+ 32 | varchar2               | ORA-44002: invalid object name
+ 33 | number                 | ORA-44002: invalid object name
+(33 rows)
+
+SET ROLE regress_assert_a;
+SELECT n, str, assert_result('object', str) AS sql_object_name FROM assert_objects ORDER BY n;
+ n  |          str           |        sql_object_name         
+----+------------------------+--------------------------------
+  1 | assert_s.open_t        | [assert_s.open_t]
+  2 | assert_s.open_t.a      | [assert_s.open_t.a]
+  3 | assert_s.col_t         | [assert_s.col_t]
+  4 | assert_s.open_i        | [assert_s.open_i]
+  5 | assert_s.seq           | [assert_s.seq]
+  6 | assert_s.v             | [assert_s.v]
+  7 | assert_s.proc          | [assert_s.proc]
+  8 | assert_s.pack          | [assert_s.pack]
+  9 | assert_s.pack.p        | [assert_s.pack.p]
+ 10 | assert_s.syn           | [assert_s.syn]
+ 11 | assert_s.secret_t      | ORA-44002: invalid object name
+ 12 | assert_s.secret_i      | ORA-44002: invalid object name
+ 13 | assert_s.secret_seq    | ORA-44002: invalid object name
+ 14 | assert_s.secret_proc   | ORA-44002: invalid object name
+ 15 | assert_s.secret_pack   | ORA-44002: invalid object name
+ 16 | assert_s.secret_pack.p | ORA-44002: invalid object name
+ 17 | assert_s.secret_syn    | ORA-44002: invalid object name
+ 18 | assert_s.broken_syn    | ORA-44002: invalid object name
+ 19 | assert_s.no_such       | ORA-44002: invalid object name
+ 20 | assert_s               | ORA-44002: invalid object name
+ 21 | open_t                 | ORA-44002: invalid object name
+ 22 |  assert_s."open_t"     | [ assert_s."open_t" ]
+ 23 | assert_s."no such"     | ORA-44002: invalid object name
+ 24 | no_such@link           | [no_such@link]
+ 25 | a b                    | ORA-44002: invalid object name
+ 26 | dual                   | [dual]
+ 27 | sys.dual               | [sys.dual]
+ 28 | dbms_lob               | [dbms_lob]
+ 29 | dbms_lob.substr        | [dbms_lob.substr]
+ 30 | sys.dbms_lob.substr    | [sys.dbms_lob.substr]
+ 31 | sysdate                | ORA-44002: invalid object name
+ 32 | varchar2               | ORA-44002: invalid object name
+ 33 | number                 | ORA-44002: invalid object name
+(33 rows)
+
+SET ROLE regress_assert_b;
+SELECT n, str, assert_result('object', str) AS sql_object_name FROM assert_objects ORDER BY n;
+ n  |          str           |        sql_object_name         
+----+------------------------+--------------------------------
+  1 | assert_s.open_t        | ORA-44002: invalid object name
+  2 | assert_s.open_t.a      | ORA-44002: invalid object name
+  3 | assert_s.col_t         | ORA-44002: invalid object name
+  4 | assert_s.open_i        | ORA-44002: invalid object name
+  5 | assert_s.seq           | ORA-44002: invalid object name
+  6 | assert_s.v             | ORA-44002: invalid object name
+  7 | assert_s.proc          | ORA-44002: invalid object name
+  8 | assert_s.pack          | ORA-44002: invalid object name
+  9 | assert_s.pack.p        | ORA-44002: invalid object name
+ 10 | assert_s.syn           | ORA-44002: invalid object name
+ 11 | assert_s.secret_t      | ORA-44002: invalid object name
+ 12 | assert_s.secret_i      | ORA-44002: invalid object name
+ 13 | assert_s.secret_seq    | ORA-44002: invalid object name
+ 14 | assert_s.secret_proc   | ORA-44002: invalid object name
+ 15 | assert_s.secret_pack   | ORA-44002: invalid object name
+ 16 | assert_s.secret_pack.p | ORA-44002: invalid object name
+ 17 | assert_s.secret_syn    | ORA-44002: invalid object name
+ 18 | assert_s.broken_syn    | ORA-44002: invalid object name
+ 19 | assert_s.no_such       | ORA-44002: invalid object name
+ 20 | assert_s               | ORA-44002: invalid object name
+ 21 | open_t                 | ORA-44002: invalid object name
+ 22 |  assert_s."open_t"     | ORA-44002: invalid object name
+ 23 | assert_s."no such"     | ORA-44002: invalid object name
+ 24 | no_such@link           | [no_such@link]
+ 25 | a b                    | ORA-44002: invalid object name
+ 26 | dual                   | [dual]
+ 27 | sys.dual               | [sys.dual]
+ 28 | dbms_lob               | [dbms_lob]
+ 29 | dbms_lob.substr        | [dbms_lob.substr]
+ 30 | sys.dbms_lob.substr    | [sys.dbms_lob.substr]
+ 31 | sysdate                | ORA-44002: invalid object name
+ 32 | varchar2               | ORA-44002: invalid object name
+ 33 | number                 | ORA-44002: invalid object name
+(33 rows)
+
+RESET ROLE;
+-- with a search path
+SET search_path = assert_s, public;
+SELECT dbms_assert.sql_object_name('open_t') AS a, dbms_assert.sql_object_name('OPEN_T') AS b,
+	dbms_assert.sql_object_name('pack.p') AS c, dbms_assert.sql_object_name('syn') AS d;
+   a    |   b    |   c    |  d  
+--------+--------+--------+-----
+ open_t | OPEN_T | pack.p | syn
+(1 row)
+
+SELECT dbms_assert.sql_object_name('"OPEN_T"');
+ERROR:  ORA-44002: invalid object name
+CONTEXT:  PL/iSQL function sys.dbms_assert.sql_object_name line 28 at RETURN
+RESET search_path;
+-- the package has the rights of the caller
+SELECT define_invok FROM pg_package
+WHERE pkgname = 'dbms_assert' AND pkgnamespace = 'sys'::regnamespace;
+ define_invok 
+--------------
+ f
+(1 row)
+
+-- the purpose of it all
+DECLARE
+	FUNCTION count_rows(tab varchar2) RETURN int IS
+		n int;
+	BEGIN
+		EXECUTE IMMEDIATE 'SELECT count(*) FROM ' || dbms_assert.sql_object_name(tab) INTO n;
+		RETURN n;
+	END;
+BEGIN
+	RAISE NOTICE '%', count_rows('assert_s.open_t');
+	RAISE NOTICE '%', count_rows('assert_s.open_t, assert_s.secret_t');
+END;
+/
+NOTICE:  0
+ERROR:  ORA-44002: invalid object name
+CONTEXT:  PL/iSQL function sys.dbms_assert.sql_object_name line 28 at RETURN
+PL/iSQL function count_rows line 5 at EXECUTE
+PL/iSQL function inline_code_block line 10 at RAISE
+\set VERBOSITY terse
+SET client_min_messages = warning;
+DROP SCHEMA assert_s CASCADE;
+DROP TABLE assert_objects;
+DROP TABLE assert_names;
+DROP FUNCTION assert_result(varchar2, varchar2);
+DROP USER regress_assert_a;
+DROP USER regress_assert_b;
+DROP ROLE regress_assert_role;
+--
+-- schema.package.function, also if the schema, the package and a table have
+-- the same name, and if that is the name of the database
+--
+SELECT current_database() AS db \gset
+CREATE SCHEMA names;
+CREATE SCHEMA :"db";
+CREATE PACKAGE names.names IS
+	FUNCTION f(a int) RETURN varchar2;
+	PROCEDURE p(a int);
+END;
+/
+CREATE PACKAGE BODY names.names IS
+	FUNCTION f(a int) RETURN varchar2 IS BEGIN RETURN 'names.names.f ' || a; END;
+	PROCEDURE p(a int) IS BEGIN RAISE NOTICE 'names.names.p %', a; END;
+END;
+/
+CREATE PACKAGE names.pack IS
+	FUNCTION f(a int DEFAULT 1) RETURN varchar2;
+	PROCEDURE p(a int);
+END;
+/
+CREATE PACKAGE BODY names.pack IS
+	FUNCTION f(a int DEFAULT 1) RETURN varchar2 IS BEGIN RETURN 'names.pack.f ' || a; END;
+	PROCEDURE p(a int) IS BEGIN RAISE NOTICE 'names.pack.p %', a; END;
+END;
+/
+CREATE PACKAGE :"db".:"db" IS
+	FUNCTION f(a int) RETURN varchar2;
+	PROCEDURE p(a int);
+END;
+/
+CREATE PACKAGE BODY :"db".:"db" IS
+	FUNCTION f(a int) RETURN varchar2 IS BEGIN RETURN 'db.db.f ' || a; END;
+	PROCEDURE p(a int) IS BEGIN RAISE NOTICE 'db.db.p %', a; END;
+END;
+/
+CREATE TABLE names.names (names int, f int);
+INSERT INTO names.names VALUES (1, 2);
+CREATE TABLE :"db".:"db" (f int);
+INSERT INTO :"db".:"db" VALUES (3);
+CREATE FUNCTION names.f(a int) RETURN varchar2 IS BEGIN RETURN 'names.f ' || a; END;
+/
+SET client_min_messages = notice;
+SELECT names.names.f(1) AS a, names.names.f(a => 2) AS b, names.pack.f AS c,
+	names.pack.f(a => 3) AS d, names.f(4) AS e FROM dual;
+        a        |        b        |       c        |       d        |     e     
+-----------------+-----------------+----------------+----------------+-----------
+ names.names.f 1 | names.names.f 2 | names.pack.f 1 | names.pack.f 3 | names.f 4
+(1 row)
+
+SELECT names.names.f AS a, names.names.names AS b, names.names.f(5) AS c FROM names.names;
+ a | b |        c        
+---+---+-----------------
+ 2 | 1 | names.names.f 5
+(1 row)
+
+SELECT :"db".:"db".f(1) AS a, :"db".:"db".f(a => 2) AS b FROM dual;
+     a     |     b     
+-----------+-----------
+ db.db.f 1 | db.db.f 2
+(1 row)
+
+SELECT :"db".:"db".f AS a, :"db".:"db".f(4) AS b FROM :"db".:"db";
+ a |     b     
+---+-----------
+ 3 | db.db.f 4
+(1 row)
+
+CALL names.names.p(1);
+NOTICE:  names.names.p 1
+CALL names.pack.p(a => 2);
+NOTICE:  names.pack.p 2
+CALL :"db".:"db".p(3);
+NOTICE:  db.db.p 3
+DECLARE
+	r varchar2(100);
+BEGIN
+	r := names.names.f(1);
+	RAISE NOTICE '%', r;
+	r := names.pack.f(a => 2);
+	RAISE NOTICE '%', r;
+	names.names.p(3);
+	names.pack.p(a => 4);
+	r := sys.dbms_assert.enquote_name(capitalize => FALSE, str => 'a');
+	RAISE NOTICE '%', r;
+	SELECT names.pack.f(5) INTO r FROM dual;
+	RAISE NOTICE '%', r;
+END;
+/
+NOTICE:  names.names.f 1
+NOTICE:  names.pack.f 2
+NOTICE:  names.names.p 3
+NOTICE:  names.pack.p 4
+NOTICE:  "a"
+NOTICE:  names.pack.f 5
+-- in the schema of the search path, the package goes before the schema
+SET search_path = names, public;
+SELECT names.f(1) AS a, names.names.f(2) AS b, names.pack.f(3) AS c FROM dual;
+        a        |        b        |       c        
+-----------------+-----------------+----------------
+ names.names.f 1 | names.names.f 2 | names.pack.f 3
+(1 row)
+
+RESET search_path;
+-- nothing has this name
+SELECT names.no_such.f(1) FROM dual;
+ERROR:  function names.no_such.f(integer) does not exist at character 8
+SELECT no_such.pack.f(1) FROM dual;
+ERROR:  function no_such.pack.f(integer) does not exist at character 8
+SELECT names.pack.no_such(1) FROM dual;
+ERROR:  "no_such" doesn't exist in package "pack" at character 8
+CALL names.no_such.p(1);
+ERROR:  procedure names.no_such.p(integer) does not exist at character 6
+BEGIN
+	names.no_such.p(1);
+END;
+/
+ERROR:  procedure names.no_such.p(integer) does not exist at character 6
+SET client_min_messages = warning;
+DROP SCHEMA names CASCADE;
+DROP SCHEMA :"db" CASCADE;

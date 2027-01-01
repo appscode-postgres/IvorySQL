@@ -623,6 +623,25 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 		}
 	}
 
+	/*
+	 * In Oracle mode, a name with three parts is usually schema.package.name.
+	 * There is no such package, and the error for another database, which
+	 * func_get_detail() would raise, doesn't help.
+	 */
+	if (fdresult == FUNCDETAIL_NOTFOUND && ORA_PARSER == compatible_db &&
+		!is_column && list_length(funcname) == 3 &&
+		strcmp(strVal(linitial(funcname)), get_database_name(MyDatabaseId)) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_FUNCTION),
+				 proc_call ?
+				 errmsg("procedure %s does not exist",
+						func_signature_string(funcname, nargs, argnames,
+											  actual_arg_types)) :
+				 errmsg("function %s does not exist",
+						func_signature_string(funcname, nargs, argnames,
+											  actual_arg_types)),
+				 parser_errposition(pstate, location)));
+
 	if (fdresult == FUNCDETAIL_NOTFOUND)
 		fdresult = func_get_detail(funcname, fargs, argnames, nargs,
 								   actual_arg_types,

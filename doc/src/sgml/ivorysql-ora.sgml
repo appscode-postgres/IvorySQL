@@ -1177,6 +1177,111 @@ ALTER TABLE docs ADD tsv tsvector
   </sect3>
  </sect2>
 
+ <sect2 id="ivorysql-ora-assert">
+  <title><literal>DBMS_ASSERT</literal></title>
+
+  <indexterm>
+   <primary>DBMS_ASSERT</primary>
+  </indexterm>
+
+  <para>
+   The functions of the package <literal>DBMS_ASSERT</literal> check the parts
+   of dynamic SQL.  They return the string, or raise an error if it isn't what
+   it should be.
+  </para>
+
+  <variablelist>
+   <varlistentry>
+    <term><function>SIMPLE_SQL_NAME</function></term>
+    <listitem>
+     <para>
+      A name such as <literal>emp</literal> or <literal>"my table"</literal>,
+      without the white space around it.  Nothing says that an object of this
+      name exists.  A name without quotes starts with a letter, and keywords
+      are accepted.  A name in quotes can't contain a double quote, not even a
+      doubled one.  Otherwise the error is <literal>ORA-44003</literal>.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><function>QUALIFIED_SQL_NAME</function></term>
+    <listitem>
+     <para>
+      Names with dots between them, which a database link can follow
+      (<literal>ORA-44004</literal>).
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><function>SCHEMA_NAME</function></term>
+    <listitem>
+     <para>
+      The name of a schema or of a user who can log in, spelled as in the
+      dictionary views (<literal>ORA-44001</literal>).
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><function>SQL_OBJECT_NAME</function></term>
+    <listitem>
+     <para>
+      The name of a table, view, index, sequence, type, routine, package or of
+      a synonym for one, which the current user has a privilege on
+      (<literal>ORA-44002</literal>).  A name that follows, such as a column of
+      the table or a routine of the package, isn't checked, and neither is a
+      name with a database link.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><function>ENQUOTE_NAME</function></term>
+    <listitem>
+     <para>
+      The name in double quotes, unless it has them already.  The letters are
+      converted to capital letters, unless the second argument,
+      <literal>capitalize</literal>, is false.  If
+      <varname>ivorysql.identifier_case_switch</varname> is
+      <literal>normal</literal>, they are converted to small letters instead,
+      as the result should be the name that the string stands for without quotes
+      (<literal>ORA-44003</literal>).
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><function>ENQUOTE_LITERAL</function></term>
+    <listitem>
+     <para>
+      The string in single quotes, unless it has them already.  Quotes inside
+      have to be doubled, otherwise the error is <literal>ORA-06502</literal>.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><function>NOOP</function></term>
+    <listitem>
+     <para>
+      The string without any check.
+     </para>
+    </listitem>
+   </varlistentry>
+  </variablelist>
+
+  <para>
+   There are a few differences from <productname>Oracle</productname>.  Only
+   the white space of ASCII is accepted around a name, and not an em space, for
+   example.  <function>ENQUOTE_NAME</function> only converts the
+   letters of ASCII.
+   <function>SCHEMA_NAME</function> doesn't know users that exist only in
+   <productname>Oracle</productname>, such as <literal>XS$NULL</literal>.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-functions">
   <title>Conversions and Other Functions</title>
 

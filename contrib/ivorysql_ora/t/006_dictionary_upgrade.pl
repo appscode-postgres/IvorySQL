@@ -113,6 +113,12 @@ foreach my $port ('Oracle', 'PostgreSQL')
 	$node->safe_psql($db,
 		'REVOKE EXECUTE ON PACKAGE sys.dbms_lob FROM PUBLIC', %ora);
 
+	# The same for DBMS_ASSERT
+	my $assert = q{SET ROLE lob_user; SELECT SYS.DBMS_ASSERT.NOOP('a') FROM dual};
+	is($node->safe_psql($db, $assert, %ora), 'a', "$port port: DBMS_ASSERT");
+	$node->safe_psql($db,
+		'REVOKE EXECUTE ON PACKAGE sys.dbms_assert FROM PUBLIC', %ora);
+
 	# The same for DBMS_SESSION and DBMS_APPLICATION_INFO
 	my $set_info =
 	  q{CALL DBMS_SESSION.SET_IDENTIFIER('me'); CALL DBMS_APPLICATION_INFO.SET_ACTION('a')};
@@ -144,6 +150,9 @@ foreach my $port ('Oracle', 'PostgreSQL')
 	isnt($ret, 0, "$port port: REVOKE survives dump and restore");
 	like($stderr, qr/permission denied for package/,
 		"$port port: the user has no right to the restored package");
+	($ret, $stdout, $stderr) = $node->psql("${db}_copy", $assert, %ora);
+	like($stderr, qr/permission denied for package/,
+		"$port port: the same for DBMS_ASSERT");
 	foreach my $call (split(/; /, $set_info))
 	{
 		($ret, $stdout, $stderr) =
