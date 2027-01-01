@@ -778,10 +778,11 @@ typedef struct PLiSQL_rec
 }			PLiSQL_rec;
 
 /*
- * The expanded form of a collection in a field of a record variable.  It is
- * kept, as making it for each access to an element would be expensive.  It is
- * valid if version is the er_version of the record.  After a change of coll the
- * field is pending in the record, which gets the value when it is needed.
+ * The expanded form of a collection in a field of a record variable, or the
+ * open record (see pl_open_record.c) if it is a record.  It is kept, as making
+ * it for each access to an element would be expensive.  It is valid if version
+ * is the er_version of the record.  After a change of it the field is pending
+ * in the record, which gets the value when it is needed.
  */
 typedef struct PLiSQL_field_coll
 {
@@ -791,6 +792,7 @@ typedef struct PLiSQL_field_coll
 	Oid			typoid;			/* what meta is for */
 	PLiSQL_coll_meta meta;
 	PLiSQL_expanded_collection *coll;	/* NULL if it is a NULL value */
+	PLiSQL_open_record *open;
 }			PLiSQL_field_coll;
 
 /*
