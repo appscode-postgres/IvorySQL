@@ -168,7 +168,7 @@ NOTICE:  after row 1 new   old 1 (cnt 3)
 NOTICE:  before row 7 (cnt 4)
 NOTICE:  after row 7 new   old 7 (cnt 4)
 NOTICE:  after statement (cnt 4)
-SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname LIKE 'ct_call%';
+SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname LIKE 'ct_call%' ORDER BY tgname;
                            pg_get_triggerdef                            
 ------------------------------------------------------------------------
  CREATE TRIGGER ct_call AFTER INSERT ON cptrg.ct_t FOR EACH ROW        +
@@ -827,16 +827,16 @@ as               | YES
 ir               | NO
 
 \x
-SELECT * FROM user_trigger_ordering;
+SELECT * FROM user_trigger_ordering ORDER BY trigger_name, referenced_trigger_name;
  trigger_name | referenced_trigger_owner | referenced_trigger_name | ordering_type 
 --------------+--------------------------+-------------------------+---------------
- ZE           | UBUNTU                   | ZD                      | FOLLOWS
- TD           | UBUNTU                   | TZ                      | PRECEDES
  AI           | UBUNTU                   | AF                      | PRECEDES
  TA           | UBUNTU                   | TZ                      | FOLLOWS
  TB           | UBUNTU                   | TA                      | FOLLOWS
  TB           | UBUNTU                   | TZ                      | FOLLOWS
+ TD           | UBUNTU                   | TZ                      | PRECEDES
  TE           | UBUNTU                   | TA                      | FOLLOWS
+ ZE           | UBUNTU                   | ZD                      | FOLLOWS
 (7 rows)
 
 SELECT trigger_name, event_manipulation, action_order, action_condition, left(action_statement, 20), action_orientation, action_timing FROM information_schema.triggers WHERE event_object_table = 'z1' ORDER BY 1, 2, 7, 6;
