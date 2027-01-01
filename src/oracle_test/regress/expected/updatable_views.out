@@ -175,9 +175,9 @@ ERROR:  cannot update view "ro_view10"
 DETAIL:  Views that do not select from a single table or view are not automatically updatable.
 HINT:  To enable updating the view, provide an INSTEAD OF UPDATE trigger or an unconditional ON UPDATE DO INSTEAD rule.
 UPDATE ro_view11 SET a=a+1;
-ERROR:  cannot update view "ro_view11"
-DETAIL:  Views that do not select from a single table or view are not automatically updatable.
-HINT:  To enable updating the view, provide an INSTEAD OF UPDATE trigger or an unconditional ON UPDATE DO INSTEAD rule.
+ERROR:  ORA-01779: cannot modify a column which maps to a non key-preserved table
+DETAIL:  A row of "b1" could appear more than once in the join, or not be there in an outer join.
+HINT:  The other tables need a unique index on the columns of the join condition.
 UPDATE ro_view12 SET a=a+1;
 ERROR:  cannot update view "ro_view12"
 DETAIL:  Views that do not select from a single table or view are not automatically updatable.

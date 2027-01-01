@@ -27,6 +27,7 @@ extern Node *build_column_default(Relation rel, int attrno);
 extern Query *get_view_query(Relation view);
 extern bool view_has_instead_trigger(Relation view, CmdType event,
 									 List *mergeActionList);
+extern const char *view_query_has_updatable_rows(Query *viewquery);
 extern const char *view_query_is_auto_updatable(Query *viewquery,
 												bool check_cols);
 extern int	relation_is_updatable(Oid reloid,
