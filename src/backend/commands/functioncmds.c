@@ -39,6 +39,7 @@
 #include "catalog/catalog.h"
 #include "catalog/dependency.h"
 #include "catalog/indexing.h"
+#include "catalog/namespace.h"
 #include "catalog/objectaccess.h"
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_cast.h"
@@ -297,7 +298,8 @@ compute_return_type(TypeName *returnType, Oid languageOid,
 		if (aclresult != ACLCHECK_OK)
 			aclcheck_error(aclresult, OBJECT_SCHEMA,
 						   get_namespace_name(namespaceId));
-		address = TypeShellMake(typname, namespaceId, GetUserId());
+		address = TypeShellMake(typname, namespaceId,
+								GetNewObjectOwner(namespaceId));
 		rettype = address.objectId;
 		Assert(OidIsValid(rettype));
 		/* Ensure the new shell type is visible to ProcedureCreate */
@@ -1858,7 +1860,7 @@ CreateFunction(ParseState *pstate, CreateFunctionStmt *stmt)
 						   stmt->replace,
 						   returnsSet,
 						   prorettype,
-						   GetUserId(),
+						   GetNewObjectOwner(namespaceId),
 						   languageOid,
 						   languageValidator,
 						   prosrc_str,	/* converted to text later */

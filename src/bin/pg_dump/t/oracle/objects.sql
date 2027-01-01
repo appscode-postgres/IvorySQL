@@ -377,6 +377,15 @@ CREATE OR REPLACE FORCE VIEW fv AS SELECT * FROM does_not_exist;
 -- CREATE USER makes a schema
 CREATE USER ora_user;
 CREATE USER "Ora User";
+-- objects there, of the user and of somebody else
+CREATE TABLE ora_user.by_user (id NUMBER GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
+CREATE FUNCTION ora_user.f_user RETURN VARCHAR2 IS BEGIN RETURN current_user; END;
+/
+SET ivorysql.schema_object_owner = creator;
+CREATE TABLE ora_user.by_admin (id NUMBER GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
+CREATE PACKAGE ora_user.p_admin IS x NUMBER; END;
+/
+RESET ivorysql.schema_object_owner;
 SET ROLE ora_user;
 SET search_path = "$user";
 CREATE TABLE own_table (id number PRIMARY KEY);

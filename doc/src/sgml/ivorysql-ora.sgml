@@ -163,9 +163,10 @@
      qualified name need the same here.  <link
      linkend="sql-createuser"><command>CREATE USER</command></link> in Oracle
      mode gives each user a schema with the name of the user.  Roles from
-     <command>CREATE ROLE</command> don't have one, and an object that a user
-     creates in the schema of another user is shown with the name of its owner,
-     not with that of the schema.
+     <command>CREATE ROLE</command> don't have one.  An object in the schema
+     of a user can still belong to somebody else, see <xref
+     linkend="guc-ivorysql-schema-object-owner"/>.  It is shown with the name of
+     its owner, not with that of the schema.
     </para>
    </listitem>
    <listitem>

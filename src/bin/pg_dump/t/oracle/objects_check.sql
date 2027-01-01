@@ -111,6 +111,9 @@ SELECT 'seqdep', count(*) FROM pg_depend WHERE classid = 'pg_attrdef'::regclass 
 
 -- Schemas of users
 SELECT nspname, nspowner::regrole AS owner FROM pg_namespace WHERE nspname ILIKE 'ora_user' ORDER BY 1;
+SELECT relname, relowner::regrole AS owner FROM pg_class WHERE relnamespace = 'ora_user'::regnamespace ORDER BY 1;
+SELECT proname, proowner::regrole AS owner FROM pg_proc WHERE pronamespace = 'ora_user'::regnamespace
+  UNION ALL SELECT pkgname, pkgowner::regrole FROM pg_package WHERE pkgnamespace = 'ora_user'::regnamespace ORDER BY 1;
 SET ROLE ora_user;
 SET search_path = "$user";
 SELECT id FROM own_table;

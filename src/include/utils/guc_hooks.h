@@ -126,6 +126,9 @@ extern const char *show_role(void);
 extern bool check_restrict_nonsystem_relation_kind(char **newval, void **extra,
 												   GucSource source);
 extern void assign_restrict_nonsystem_relation_kind(const char *newval, void *extra);
+extern bool check_schema_object_owner(int *newval, void **extra,
+									  GucSource source);
+extern void assign_schema_object_owner(int newval, void *extra);
 extern bool check_search_path(char **newval, void **extra, GucSource source);
 extern void assign_search_path(const char *newval, void *extra);
 extern bool check_serial_buffers(int *newval, void **extra, GucSource source);

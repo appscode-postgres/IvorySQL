@@ -367,7 +367,7 @@ DefineCollation(ParseState *pstate, List *names, List *parameters, bool if_not_e
 
 	newoid = CollationCreate(collName,
 							 collNamespace,
-							 GetUserId(),
+							 GetNewObjectOwner(collNamespace),
 							 collprovider,
 							 collisdeterministic,
 							 collencoding,

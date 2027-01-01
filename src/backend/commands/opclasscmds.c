@@ -26,6 +26,7 @@
 #include "catalog/catalog.h"
 #include "catalog/dependency.h"
 #include "catalog/indexing.h"
+#include "catalog/namespace.h"
 #include "catalog/objectaccess.h"
 #include "catalog/pg_am.h"
 #include "catalog/pg_amop.h"
@@ -281,7 +282,7 @@ CreateOpFamily(CreateOpFamilyStmt *stmt, const char *opfname,
 	namestrcpy(&opfName, opfname);
 	values[Anum_pg_opfamily_opfname - 1] = NameGetDatum(&opfName);
 	values[Anum_pg_opfamily_opfnamespace - 1] = ObjectIdGetDatum(namespaceoid);
-	values[Anum_pg_opfamily_opfowner - 1] = ObjectIdGetDatum(GetUserId());
+	values[Anum_pg_opfamily_opfowner - 1] = ObjectIdGetDatum(GetNewObjectOwner(namespaceoid));
 
 	tup = heap_form_tuple(rel->rd_att, values, nulls);
 
@@ -309,7 +310,8 @@ CreateOpFamily(CreateOpFamilyStmt *stmt, const char *opfname,
 	recordDependencyOn(&myself, &referenced, DEPENDENCY_NORMAL);
 
 	/* dependency on owner */
-	recordDependencyOnOwner(OperatorFamilyRelationId, opfamilyoid, GetUserId());
+	recordDependencyOnOwner(OperatorFamilyRelationId, opfamilyoid,
+							GetNewObjectOwner(namespaceoid));
 
 	/* dependency on extension */
 	recordDependencyOnCurrentExtension(&myself, false);
@@ -679,7 +681,7 @@ DefineOpClass(CreateOpClassStmt *stmt)
 	namestrcpy(&opcName, opcname);
 	values[Anum_pg_opclass_opcname - 1] = NameGetDatum(&opcName);
 	values[Anum_pg_opclass_opcnamespace - 1] = ObjectIdGetDatum(namespaceoid);
-	values[Anum_pg_opclass_opcowner - 1] = ObjectIdGetDatum(GetUserId());
+	values[Anum_pg_opclass_opcowner - 1] = ObjectIdGetDatum(GetNewObjectOwner(namespaceoid));
 	values[Anum_pg_opclass_opcfamily - 1] = ObjectIdGetDatum(opfamilyoid);
 	values[Anum_pg_opclass_opcintype - 1] = ObjectIdGetDatum(typeoid);
 	values[Anum_pg_opclass_opcdefault - 1] = BoolGetDatum(isDefault);
@@ -771,7 +773,8 @@ DefineOpClass(CreateOpClassStmt *stmt)
 	}
 
 	/* dependency on owner */
-	recordDependencyOnOwner(OperatorClassRelationId, opclassoid, GetUserId());
+	recordDependencyOnOwner(OperatorClassRelationId, opclassoid,
+							GetNewObjectOwner(namespaceoid));
 
 	/* dependency on extension */
 	recordDependencyOnCurrentExtension(&myself, false);

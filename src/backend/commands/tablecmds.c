@@ -1002,7 +1002,7 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 
 	/* Identify user ID that will own the table */
 	if (!OidIsValid(ownerId))
-		ownerId = GetUserId();
+		ownerId = GetNewObjectOwner(namespaceId);
 
 	/*
 	 * Parse and validate reloptions, if any.

@@ -12,4 +12,7 @@
 
 ivorysql.enable_emptystring_to_NULL = 'on'
 shared_preload_libraries = 'liboracle_parser, ivorysql_ora'		# (change requires restart)
+#ivorysql.schema_object_owner = schema_user	# owner of new objects in the
+					# schema of another user:
+					# schema_user or creator
 #ivorysql.identifier_case_switch = interchange				# set the case conversion mode. range [normal,interchange,lowercase]

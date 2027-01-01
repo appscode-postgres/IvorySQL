@@ -14,6 +14,7 @@
  */
 #include "postgres.h"
 
+#include "catalog/namespace.h"
 #include "catalog/pg_conversion.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_proc.h"
@@ -130,6 +131,7 @@ CreateConversionCommand(CreateConversionStmt *stmt)
 	 * All seem ok, go ahead (possible failure would be a duplicate conversion
 	 * name)
 	 */
-	return ConversionCreate(conversion_name, namespaceId, GetUserId(),
+	return ConversionCreate(conversion_name, namespaceId,
+							GetNewObjectOwner(namespaceId),
 							from_encoding, to_encoding, funcoid, stmt->def);
 }

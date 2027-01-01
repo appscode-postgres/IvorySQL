@@ -52,6 +52,7 @@ CreateSynonym(CreateSynonymStmt *stmt)
 	char	   *objname;
 	Oid			namespaceId;
 	Oid			synonymOid;
+	Oid			ownerId;
 	NameData	synname;
 	NameData	synobjschema;
 	NameData	synobjname;
@@ -135,7 +136,8 @@ CreateSynonym(CreateSynonymStmt *stmt)
 		synonymOid = GetNewOidWithIndex(rel, SynonymOidIndexId,
 										Anum_pg_synonym_oid);
 		values[Anum_pg_synonym_oid - 1] = ObjectIdGetDatum(synonymOid);
-		values[Anum_pg_synonym_synowner - 1] = ObjectIdGetDatum(GetUserId());
+		ownerId = GetNewObjectOwner(namespaceId);
+		values[Anum_pg_synonym_synowner - 1] = ObjectIdGetDatum(ownerId);
 		tup = heap_form_tuple(RelationGetDescr(rel), values, nulls);
 		CatalogTupleInsert(rel, tup);
 
@@ -145,7 +147,7 @@ CreateSynonym(CreateSynonymStmt *stmt)
 			ObjectAddressSet(referenced, NamespaceRelationId, namespaceId);
 			recordDependencyOn(&myself, &referenced, DEPENDENCY_NORMAL);
 		}
-		recordDependencyOnOwner(SynonymRelationId, synonymOid, GetUserId());
+		recordDependencyOnOwner(SynonymRelationId, synonymOid, ownerId);
 		recordDependencyOnCurrentExtension(&myself, false);
 		InvokeObjectPostCreateHook(SynonymRelationId, synonymOid, 0);
 	}
