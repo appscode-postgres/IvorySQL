@@ -142,7 +142,7 @@ NOTICE:  val = 42
 do $$
 declare
  x int := 50;
- result numeric;
+ result number;
 begin
  -- Test parenthesized expression at start of SELECT list
  select (100 - x) * 0.01 into result from dual;
@@ -160,10 +160,10 @@ begin
  select ((100 - x) * 0.01) into result from dual;
  raise notice 'Test 4 (nested parentheses): %', result;
 end; $$;
-NOTICE:  Test 1 (parentheses): 0.50
+NOTICE:  Test 1 (parentheses): 0.5
 NOTICE:  Test 2 (no parentheses): 50
-NOTICE:  Test 3 (multiple parentheses): 2500.50
-NOTICE:  Test 4 (nested parentheses): 0.50
+NOTICE:  Test 3 (multiple parentheses): 2500.5
+NOTICE:  Test 4 (nested parentheses): 0.5
 -- Edge case: nested SELECT with parenthesized expressions
 do $$
 declare
@@ -209,7 +209,7 @@ do $$
 declare
  x int := 10;
  y int := 5;
- result numeric;
+ result number;
 begin
  select ((x + y) * (x - y)) / 2.0 into result from dual;
  raise notice 'Complex expression: %', result;

@@ -1997,7 +1997,8 @@ describeOneTableDetails(const char *schemaname,
 	addQueryComment(&buf, "Get per-column information for one relation");
 	appendPQExpBufferStr(&buf, "SELECT a.attname");
 	attname_col = cols++;
-	appendPQExpBufferStr(&buf, ",\n  pg_catalog.format_type(a.atttypid, a.atttypmod)");
+	appendPQExpBufferStr(&buf, ",\n  ");
+	appendFormatType(&buf, "a.atttypid, a.atttypmod");
 	atttype_col = cols++;
 
 	if (show_column_details)
@@ -4897,8 +4898,12 @@ listDomains(const char *pattern, bool verbose, bool showSystem)
 	addQueryComment(&buf, "Get matching domains");
 	appendPQExpBuffer(&buf,
 					  "SELECT n.nspname as \"%s\",\n"
-					  "       t.typname as \"%s\",\n"
-					  "       pg_catalog.format_type(t.typbasetype, t.typtypmod) as \"%s\",\n"
+					  "       t.typname as \"%s\",\n       ",
+					  gettext_noop("Schema"),
+					  gettext_noop("Name"));
+	appendFormatType(&buf, "t.typbasetype, t.typtypmod");
+	appendPQExpBuffer(&buf,
+					  " as \"%s\",\n"
 					  "       (SELECT c.collname FROM pg_catalog.pg_collation c, pg_catalog.pg_type bt\n"
 					  "        WHERE c.oid = t.typcollation AND bt.oid = t.typbasetype AND t.typcollation <> bt.typcollation) as \"%s\",\n"
 					  "       CASE WHEN t.typnotnull THEN 'not null' END as \"%s\",\n"
@@ -4906,8 +4911,6 @@ listDomains(const char *pattern, bool verbose, bool showSystem)
 					  "       pg_catalog.array_to_string(ARRAY(\n"
 					  "         SELECT pg_catalog.pg_get_constraintdef(r.oid, true) FROM pg_catalog.pg_constraint r WHERE t.oid = r.contypid AND r.contype = " CppAsString2(CONSTRAINT_CHECK) " ORDER BY r.conname\n"
 					  "       ), ' ') as \"%s\"",
-					  gettext_noop("Schema"),
-					  gettext_noop("Name"),
 					  gettext_noop("Type"),
 					  gettext_noop("Collation"),
 					  gettext_noop("Nullable"),

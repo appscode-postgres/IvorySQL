@@ -3,7 +3,7 @@
 --
 \set EXECUTE_RUN_PREPARE on
 BEGIN;
-CREATE TABLE xacttest (a smallint, b real);
+CREATE TABLE xacttest (a smallint, b pg_catalog.float4);
 INSERT INTO xacttest VALUES
   (56, 7.8),
   (100, 99.097),

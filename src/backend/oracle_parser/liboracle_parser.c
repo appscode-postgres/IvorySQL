@@ -140,6 +140,10 @@ oracle_raw_parser(const char *str, RawParseMode mode, bool ora_names)
 	int			yyresult;
 	OraCondComp condcomp = {.source = str,.result = unconstify(char *, str)};
 
+	yyextra.pg_number_names = (mode & RAW_PARSE_PG_NUMBER_NAMES) != 0;
+	yyextra.number_type = NULL;
+	mode = RAW_PARSE_WITHOUT_FLAGS(mode);
+
 	/*
 	 * The expressions of PL/iSQL come from source that has been processed
 	 * already.

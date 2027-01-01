@@ -809,13 +809,13 @@ DROP TABLE FKTABLE;
 -- This should fail, because we'd have to cast numeric to int which is
 -- not an implicit coercion (or use numeric=numeric, but that's not part
 -- of the integer opfamily)
-CREATE TEMP TABLE FKTABLE (ftest1 numeric);
+CREATE TEMP TABLE FKTABLE (ftest1 pg_catalog.numeric);
 ALTER TABLE FKTABLE ADD FOREIGN KEY(ftest1) references pktable;
 DROP TABLE FKTABLE;
 DROP TABLE PKTABLE;
 -- On the other hand, this should work because int implicitly promotes to
 -- numeric, and we allow promotion on the FK side
-CREATE TEMP TABLE PKTABLE (ptest1 numeric PRIMARY KEY);
+CREATE TEMP TABLE PKTABLE (ptest1 pg_catalog.numeric PRIMARY KEY);
 INSERT INTO PKTABLE VALUES(42);
 CREATE TEMP TABLE FKTABLE (ftest1 int);
 ALTER TABLE FKTABLE ADD FOREIGN KEY(ftest1) references pktable;
@@ -1473,12 +1473,12 @@ drop table child;
 drop table parent;
 
 -- check error cases for inheritance column merging
-create table parent (a float8, b numeric(10,4), c text collate "C");
+create table parent (a float8, b pg_catalog.numeric(10,4), c text collate "C");
 
 create table child (a float4) inherits (parent); -- fail
-create table child (b decimal(10,7)) inherits (parent); -- fail
+create table child (b pg_catalog.numeric(10,7)) inherits (parent); -- fail
 create table child (c text collate "POSIX") inherits (parent); -- fail
-create table child (a double precision, b decimal(10,4)) inherits (parent);
+create table child (a pg_catalog.float8, b pg_catalog.numeric(10,4)) inherits (parent);
 
 drop table child;
 drop table parent;
@@ -1808,7 +1808,7 @@ create index on at_partitioned (a);
 \d at_part_2
 alter table at_partitioned attach partition at_part_2 for values from (1000) to (2000);
 \d at_part_2
-alter table at_partitioned alter column b type numeric using b::numeric;
+alter table at_partitioned alter column b type pg_catalog.numeric using b::numeric;
 \d at_part_1
 \d at_part_2
 drop table at_partitioned;
@@ -1907,7 +1907,7 @@ alter table test_storage alter column a set storage external;
 \d+ test_storage_idx
 
 -- ALTER COLUMN TYPE with a check constraint and a child table (bug #13779)
-CREATE TABLE test_inh_check (a float check (a > 10.2), b float);
+CREATE TABLE test_inh_check (a pg_catalog.float8 check (a > 10.2), b pg_catalog.float8);
 CREATE TABLE test_inh_check_child() INHERITS(test_inh_check);
 \d test_inh_check
 \d test_inh_check_child
@@ -1915,7 +1915,7 @@ select relname, conname, coninhcount, conislocal, connoinherit
   from pg_constraint c, pg_class r
   where relname like 'test_inh_check%' and c.conrelid = r.oid
   order by 1, 2;
-ALTER TABLE test_inh_check ALTER COLUMN a TYPE numeric;
+ALTER TABLE test_inh_check ALTER COLUMN a TYPE pg_catalog.numeric;
 \d test_inh_check
 \d test_inh_check_child
 select relname, conname, coninhcount, conislocal, connoinherit
@@ -1933,7 +1933,7 @@ select relname, conname, coninhcount, conislocal, connoinherit
   from pg_constraint c, pg_class r
   where relname like 'test_inh_check%' and c.conrelid = r.oid
   order by 1, 2;
-ALTER TABLE test_inh_check ALTER COLUMN b TYPE numeric;
+ALTER TABLE test_inh_check ALTER COLUMN b TYPE pg_catalog.numeric;
 \d test_inh_check
 \d test_inh_check_child
 select relname, conname, coninhcount, conislocal, connoinherit
@@ -2397,16 +2397,16 @@ DROP TYPE test_type_empty;
 -- typed tables: OF / NOT OF
 --
 
-CREATE TYPE tt_t0 AS (z inet, x int, y numeric(8,2));
+CREATE TYPE tt_t0 AS (z inet, x int, y pg_catalog.numeric(8,2));
 ALTER TYPE tt_t0 DROP ATTRIBUTE z;
-CREATE TABLE tt0 (x int NOT NULL, y numeric(8,2));	-- OK
+CREATE TABLE tt0 (x int NOT NULL, y pg_catalog.numeric(8,2));	-- OK
 CREATE TABLE tt1 (x int, y bigint);					-- wrong base type
-CREATE TABLE tt2 (x int, y numeric(9,2));			-- wrong typmod
-CREATE TABLE tt3 (y numeric(8,2), x int);			-- wrong column order
+CREATE TABLE tt2 (x int, y pg_catalog.numeric(9,2));			-- wrong typmod
+CREATE TABLE tt3 (y pg_catalog.numeric(8,2), x int);			-- wrong column order
 CREATE TABLE tt4 (x int);							-- too few columns
-CREATE TABLE tt5 (x int, y numeric(8,2), z int);	-- too few columns
+CREATE TABLE tt5 (x int, y pg_catalog.numeric(8,2), z int);	-- too few columns
 CREATE TABLE tt6 () INHERITS (tt0);					-- can't have a parent
-CREATE TABLE tt7 (x int, q text, y numeric(8,2));
+CREATE TABLE tt7 (x int, q text, y pg_catalog.numeric(8,2));
 ALTER TABLE tt7 DROP q;								-- OK
 
 ALTER TABLE tt0 OF tt_t0;
@@ -2418,7 +2418,7 @@ ALTER TABLE tt5 OF tt_t0;
 ALTER TABLE tt6 OF tt_t0;
 ALTER TABLE tt7 OF tt_t0;
 
-CREATE TYPE tt_t1 AS (x int, y numeric(8,2));
+CREATE TYPE tt_t1 AS (x int, y pg_catalog.numeric(8,2));
 ALTER TABLE tt7 OF tt_t1;			-- reassign an already-typed table
 ALTER TABLE tt7 NOT OF;
 \d tt7

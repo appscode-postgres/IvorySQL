@@ -5,7 +5,7 @@ CREATE TABLE testxmlschema.test1 (a int, b text);
 INSERT INTO testxmlschema.test1 VALUES (1, 'one'), (2, 'two'), (-1, null);
 CREATE DOMAIN testxmldomain AS varchar;
 CREATE TABLE testxmlschema.test2 (z int, y varchar(500), x char(6),
-    w numeric(9,2), v smallint, u bigint, t real,
+    w pg_catalog.numeric(9,2), v smallint, u bigint, t pg_catalog.float4,
     s time, stz timetz, r timestamp, rtz timestamptz, q date,
     p xml, o testxmldomain, n bool, m bytea, aaa text);
 ALTER TABLE testxmlschema.test2 DROP COLUMN aaa;
@@ -62,4 +62,9 @@ CREATE TABLE testxmlschema.test3
 
 SELECT xmlforest(c1, c2, c3, c4) FROM testxmlschema.test3;
 SELECT table_to_xml('testxmlschema.test3', true, true, '');
+-- NUMBER and its other names
+CREATE TABLE testxmlnumber (a number, b numeric(9,2), c number(3,-2), d float(10));
+SELECT table_to_xmlschema('testxmlnumber', false, false, '');
+DROP TABLE testxmlnumber;
+
 reset ivorysql.enable_emptystring_to_null;

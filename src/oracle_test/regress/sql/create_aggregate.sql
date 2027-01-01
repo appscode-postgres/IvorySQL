@@ -167,7 +167,7 @@ CREATE AGGREGATE sumdouble (float8)
 -- aggregate combine and serialization functions
 
 -- can't specify just one of serialfunc and deserialfunc
-CREATE AGGREGATE myavg (numeric)
+CREATE AGGREGATE myavg (pg_catalog.numeric)
 (
 	stype = internal,
 	sfunc = numeric_avg_accum,
@@ -175,7 +175,7 @@ CREATE AGGREGATE myavg (numeric)
 );
 
 -- serialfunc must have correct parameters
-CREATE AGGREGATE myavg (numeric)
+CREATE AGGREGATE myavg (pg_catalog.numeric)
 (
 	stype = internal,
 	sfunc = numeric_avg_accum,
@@ -184,7 +184,7 @@ CREATE AGGREGATE myavg (numeric)
 );
 
 -- deserialfunc must have correct parameters
-CREATE AGGREGATE myavg (numeric)
+CREATE AGGREGATE myavg (pg_catalog.numeric)
 (
 	stype = internal,
 	sfunc = numeric_avg_accum,
@@ -193,7 +193,7 @@ CREATE AGGREGATE myavg (numeric)
 );
 
 -- ensure combine function parameters are checked
-CREATE AGGREGATE myavg (numeric)
+CREATE AGGREGATE myavg (pg_catalog.numeric)
 (
 	stype = internal,
 	sfunc = numeric_avg_accum,
@@ -203,7 +203,7 @@ CREATE AGGREGATE myavg (numeric)
 );
 
 -- ensure create aggregate works.
-CREATE AGGREGATE myavg (numeric)
+CREATE AGGREGATE myavg (pg_catalog.numeric)
 (
 	stype = internal,
 	sfunc = numeric_avg_accum,
@@ -220,17 +220,17 @@ SELECT aggfnoid, aggtransfn, aggcombinefn, aggtranstype::regtype,
 FROM pg_aggregate
 WHERE aggfnoid = 'myavg'::REGPROC;
 
-DROP AGGREGATE myavg (numeric);
+DROP AGGREGATE myavg (pg_catalog.numeric);
 
 -- create or replace aggregate
-CREATE AGGREGATE myavg (numeric)
+CREATE AGGREGATE myavg (pg_catalog.numeric)
 (
 	stype = internal,
 	sfunc = numeric_avg_accum,
 	finalfunc = numeric_avg
 );
 
-CREATE OR REPLACE AGGREGATE myavg (numeric)
+CREATE OR REPLACE AGGREGATE myavg (pg_catalog.numeric)
 (
 	stype = internal,
 	sfunc = numeric_avg_accum,
@@ -248,9 +248,9 @@ FROM pg_aggregate
 WHERE aggfnoid = 'myavg'::REGPROC;
 
 -- can change stype:
-CREATE OR REPLACE AGGREGATE myavg (numeric)
+CREATE OR REPLACE AGGREGATE myavg (pg_catalog.numeric)
 (
-	stype = numeric,
+	stype = pg_catalog.numeric,
 	sfunc = numeric_add
 );
 SELECT aggfnoid, aggtransfn, aggcombinefn, aggtranstype::regtype,
@@ -259,17 +259,17 @@ FROM pg_aggregate
 WHERE aggfnoid = 'myavg'::REGPROC;
 
 -- can't change return type:
-CREATE OR REPLACE AGGREGATE myavg (numeric)
+CREATE OR REPLACE AGGREGATE myavg (pg_catalog.numeric)
 (
-	stype = numeric,
+	stype = pg_catalog.numeric,
 	sfunc = numeric_add,
 	finalfunc = numeric_out
 );
 
 -- can't change to a different kind:
-CREATE OR REPLACE AGGREGATE myavg (order by numeric)
+CREATE OR REPLACE AGGREGATE myavg (order by pg_catalog.numeric)
 (
-	stype = numeric,
+	stype = pg_catalog.numeric,
 	sfunc = numeric_add
 );
 
@@ -286,7 +286,7 @@ CREATE OR REPLACE AGGREGATE sum3 (int8,int8,int8)
 
 drop function sum4(int8,int8,int8,int8);
 
-DROP AGGREGATE myavg (numeric);
+DROP AGGREGATE myavg (pg_catalog.numeric);
 
 -- invalid: bad parallel-safety marking
 CREATE AGGREGATE mysum (int)

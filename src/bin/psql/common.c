@@ -1462,6 +1462,20 @@ sendquery_cleanup:
 
 
 /*
+ * Append a call of format_type with these arguments to a query.  In Oracle
+ * mode, show a column of the type FLOAT(p) like this and not as number(p,-127).
+ */
+void
+appendFormatType(PQExpBuffer buf, const char *args)
+{
+	if (db_mode == DB_ORACLE)
+		appendPQExpBuffer(buf, "pg_catalog.regexp_replace(pg_catalog.format_type(%s), "
+						  "'^(sys[.])?number[(]([0-9]+),-127[)]', 'float(\\2)')", args);
+	else
+		appendPQExpBuffer(buf, "pg_catalog.format_type(%s)", args);
+}
+
+/*
  * DescribeQuery: describe the result columns of a query, without executing it
  *
  * Returns true if the operation executed successfully, false otherwise.
@@ -1516,9 +1530,12 @@ DescribeQuery(const char *query, double *elapsed_msec)
 			initPQExpBuffer(&buf);
 
 			printfPQExpBuffer(&buf,
-							  "SELECT name AS \"%s\", pg_catalog.format_type(tp, tpm) AS \"%s\"\n"
+							  "SELECT name AS \"%s\", ",
+							  gettext_noop("Column"));
+			appendFormatType(&buf, "tp, tpm");
+			appendPQExpBuffer(&buf,
+							  " AS \"%s\"\n"
 							  "FROM (VALUES ",
-							  gettext_noop("Column"),
 							  gettext_noop("Type"));
 
 			for (i = 0; i < PQnfields(result); i++)

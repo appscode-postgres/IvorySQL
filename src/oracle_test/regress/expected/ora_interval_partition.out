@@ -92,6 +92,101 @@ SELECT tableoid::regclass, a FROM n4 ORDER BY a;
  n4_sys_p6 | 1.0E+010
 (6 rows)
 
+-- FLOAT(p) has p binary digits, so the bounds of large values can need more
+CREATE TABLE f1 (a FLOAT(4)) PARTITION BY RANGE (a) INTERVAL (1) (PARTITION p0 VALUES LESS THAN (0));
+INSERT INTO f1 VALUES (0), (0.5), (9.9), (99), (98.9);
+INSERT INTO f1 VALUES (100);
+ERROR:  cannot create a partition for the value 100
+DETAIL:  It would be from 100 to 101, which has more digits than the partitioning column of type number(4,-127).
+HINT:  Create a partition for it with a larger range, or use a larger interval.
+CONTEXT:  creation of a partition for the interval of table "f1"
+INSERT INTO f1 VALUES (110);
+ERROR:  cannot create a partition for the value 110
+DETAIL:  It would be from 110 to 111, which has more digits than the partitioning column of type number(4,-127).
+HINT:  Create a partition for it with a larger range, or use a larger interval.
+CONTEXT:  creation of a partition for the interval of table "f1"
+INSERT INTO f1 VALUES (1e30);
+ERROR:  cannot create a partition for the value 1000000000000000000000000000000
+DETAIL:  It would be from 1000000000000000000000000000000 to 1000000000000000000000000000001, which has more digits than the partitioning column of type number(4,-127).
+HINT:  Create a partition for it with a larger range, or use a larger interval.
+CONTEXT:  creation of a partition for the interval of table "f1"
+ALTER TABLE f1 SET INTERVAL (10);
+INSERT INTO f1 VALUES (110), (123), (989);
+INSERT INTO f1 VALUES (1000);
+ERROR:  cannot create a partition for the value 1000
+DETAIL:  It would be from 1000 to 1010, which has more digits than the partitioning column of type number(4,-127).
+HINT:  Create a partition for it with a larger range, or use a larger interval.
+CONTEXT:  creation of a partition for the interval of table "f1"
+SELECT tableoid::regclass, a FROM f1 ORDER BY a;
+ tableoid  |  a  
+-----------+-----
+ f1_sys_p1 | 0
+ f1_sys_p1 | 0.5
+ f1_sys_p2 | 9.9
+ f1_sys_p3 | 99
+ f1_sys_p3 | 99
+ f1_sys_p4 | 110
+ f1_sys_p5 | 120
+ f1_sys_p6 | 990
+(8 rows)
+
+CREATE TABLE f2 (a FLOAT(4)) PARTITION BY RANGE (a) INTERVAL (1.25) (PARTITION p0 VALUES LESS THAN (0));
+ERROR:  the interval has more digits than the partitioning column
+CREATE TABLE f3 (a FLOAT) PARTITION BY RANGE (a) INTERVAL (0.1) (PARTITION p0 VALUES LESS THAN (0.05));
+INSERT INTO f3 VALUES (0.05), (1/3), (1e20), (123456789012345678901234567890.123456789);
+INSERT INTO f3 VALUES (1e37);
+ERROR:  cannot create a partition for the value 10000000000000000000000000000000000000
+DETAIL:  It would be from 9999999999999999999999999999999999999.95 to 10000000000000000000000000000000000000.05, which has more digits than the partitioning column of type number(126,-127).
+HINT:  Create a partition for it with a larger range, or use a larger interval.
+CONTEXT:  creation of a partition for the interval of table "f3"
+INSERT INTO f3 VALUES (1e125);
+ERROR:  cannot create a partition for the value 100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+DETAIL:  It would be from 99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999.95 to 100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.05, which has more digits than the partitioning column of type number(126,-127).
+HINT:  Create a partition for it with a larger range, or use a larger interval.
+CONTEXT:  creation of a partition for the interval of table "f3"
+SELECT tableoid::regclass, a FROM f3 ORDER BY a;
+ tableoid  |                    a                     
+-----------+------------------------------------------
+ f3_sys_p1 | 0.05
+ f3_sys_p2 | 0.33333333333333333333333333333333333333
+ f3_sys_p3 | 100000000000000000000
+ f3_sys_p4 | 123456789012345678901234567890.12345679
+(4 rows)
+
+CREATE TABLE f4 (a REAL) PARTITION BY RANGE (a) INTERVAL (1) (PARTITION p0 VALUES LESS THAN (0));
+INSERT INTO f4 VALUES (1234567890123456789), (1e18 - 0.5);
+INSERT INTO f4 VALUES (12345678901234567890);
+ERROR:  cannot create a partition for the value 12345678901234567890
+DETAIL:  It would be from 12345678901234567890 to 12345678901234567891, which has more digits than the partitioning column of type number(63,-127).
+HINT:  Create a partition for it with a larger range, or use a larger interval.
+CONTEXT:  creation of a partition for the interval of table "f4"
+CREATE TABLE f5 (a binary_float) PARTITION BY RANGE (a) INTERVAL (1) (PARTITION p0 VALUES LESS THAN (0));
+INSERT INTO f5 VALUES (16777214);
+INSERT INTO f5 VALUES (16777216);
+ERROR:  could not determine the bounds of the partition
+CONTEXT:  creation of a partition for the interval of table "f5"
+SELECT tab, relname, bound FROM parts WHERE tab ~ '^f[1-5]' ORDER BY tab, relname;
+ tab |  relname  |                                             bound                                              
+-----+-----------+------------------------------------------------------------------------------------------------
+ f1  | f1_p0     | FOR VALUES FROM (MINVALUE) TO ('0')
+ f1  | f1_sys_p1 | FOR VALUES FROM ('0') TO ('1')
+ f1  | f1_sys_p2 | FOR VALUES FROM ('1') TO ('10')
+ f1  | f1_sys_p3 | FOR VALUES FROM ('10') TO ('100')
+ f1  | f1_sys_p4 | FOR VALUES FROM ('110') TO ('120')
+ f1  | f1_sys_p5 | FOR VALUES FROM ('120') TO ('130')
+ f1  | f1_sys_p6 | FOR VALUES FROM ('990') TO ('1000')
+ f3  | f3_p0     | FOR VALUES FROM (MINVALUE) TO ('0.05')
+ f3  | f3_sys_p1 | FOR VALUES FROM ('0.05') TO ('0.15')
+ f3  | f3_sys_p2 | FOR VALUES FROM ('0.25') TO ('0.35')
+ f3  | f3_sys_p3 | FOR VALUES FROM ('99999999999999999999.95') TO ('100000000000000000000.05')
+ f3  | f3_sys_p4 | FOR VALUES FROM ('123456789012345678901234567890.05') TO ('123456789012345678901234567890.15')
+ f4  | f4_p0     | FOR VALUES FROM (MINVALUE) TO ('0')
+ f4  | f4_sys_p1 | FOR VALUES FROM ('1234567890123456789') TO ('1234567890123456790')
+ f4  | f4_sys_p2 | FOR VALUES FROM ('999999999999999999') TO ('1000000000000000000')
+ f5  | f5_p0     | FOR VALUES FROM (MINVALUE) TO ('0')
+ f5  | f5_sys_p1 | FOR VALUES FROM ('1.6777214E+007') TO ('1.6777215E+007')
+(17 rows)
+
 --
 -- Dates and time stamps
 --

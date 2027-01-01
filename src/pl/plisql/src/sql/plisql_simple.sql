@@ -130,7 +130,7 @@ end; $$;
 do $$
 declare
  x int := 50;
- result numeric;
+ result number;
 begin
  -- Test parenthesized expression at start of SELECT list
  select (100 - x) * 0.01 into result from dual;
@@ -195,7 +195,7 @@ do $$
 declare
  x int := 10;
  y int := 5;
- result numeric;
+ result number;
 begin
  select ((x + y) * (x - y)) / 2.0 into result from dual;
  raise notice 'Complex expression: %', result;

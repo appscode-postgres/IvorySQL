@@ -427,7 +427,7 @@ SELECT  xmltable.*
                                   country_name text PATH 'COUNTRY_NAME/text()' NOT NULL,
                                   country_id text PATH 'COUNTRY_ID',
                                   region_id int PATH 'REGION_ID',
-                                  size float PATH 'SIZE',
+                                  size pg_catalog.float8 PATH 'SIZE',
                                   unit text PATH 'SIZE/@unit',
                                   premier_name text PATH 'PREMIER_NAME' DEFAULT 'not specified');
 
@@ -440,7 +440,7 @@ CREATE VIEW xmltableview1 AS SELECT  xmltable.*
                                   country_name text PATH 'COUNTRY_NAME/text()' NOT NULL,
                                   country_id text PATH 'COUNTRY_ID',
                                   region_id int PATH 'REGION_ID',
-                                  size float PATH 'SIZE',
+                                  size pg_catalog.float8 PATH 'SIZE',
                                   unit text PATH 'SIZE/@unit',
                                   premier_name text PATH 'PREMIER_NAME' DEFAULT 'not specified');
 
@@ -491,7 +491,7 @@ SELECT  xmltable.*
                                   country_name text PATH 'COUNTRY_NAME' NOT NULL,
                                   country_id text PATH 'COUNTRY_ID',
                                   region_id int PATH 'REGION_ID',
-                                  size float PATH 'SIZE',
+                                  size pg_catalog.float8 PATH 'SIZE',
                                   unit text PATH 'SIZE/@unit',
                                   premier_name text PATH 'PREMIER_NAME' DEFAULT 'not specified');
 
@@ -525,7 +525,7 @@ SELECT  xmltable.*
                                   country_name text PATH 'COUNTRY_NAME' NOT NULL,
                                   country_id text PATH 'COUNTRY_ID',
                                   region_id int PATH 'REGION_ID',
-                                  size float PATH 'SIZE',
+                                  size pg_catalog.float8 PATH 'SIZE',
                                   unit text PATH 'SIZE/@unit',
                                   premier_name text PATH 'PREMIER_NAME' DEFAULT 'not specified');
 
@@ -579,7 +579,7 @@ SELECT  xmltable.*
                                   country_name text PATH 'COUNTRY_NAME' NOT NULL,
                                   country_id text PATH 'COUNTRY_ID',
                                   region_id int PATH 'REGION_ID',
-                                  size float PATH 'SIZE',
+                                  size pg_catalog.float8 PATH 'SIZE',
                                   unit text PATH 'SIZE/@unit',
                                   premier_name text PATH 'PREMIER_NAME' DEFAULT 'not specified');
 
@@ -592,7 +592,7 @@ SELECT  xmltable.*
                                   country_name text PATH 'COUNTRY_NAME' NOT NULL,
                                   country_id text PATH 'COUNTRY_ID',
                                   region_id int PATH 'REGION_ID',
-                                  size float PATH 'SIZE',
+                                  size pg_catalog.float8 PATH 'SIZE',
                                   unit text PATH 'SIZE/@unit',
                                   premier_name text PATH 'PREMIER_NAME' DEFAULT 'not specified')
   WHERE region_id = 2;
@@ -607,7 +607,7 @@ SELECT  xmltable.*
                                   country_name text PATH 'COUNTRY_NAME' NOT NULL,
                                   country_id text PATH 'COUNTRY_ID',
                                   region_id int PATH 'REGION_ID',
-                                  size float PATH 'SIZE',
+                                  size pg_catalog.float8 PATH 'SIZE',
                                   unit text PATH 'SIZE/@unit',
                                   premier_name text PATH 'PREMIER_NAME' DEFAULT 'not specified')
   WHERE region_id = 2;
@@ -622,7 +622,7 @@ SELECT  xmltable.*
                                   country_name text PATH 'COUNTRY_NAME' NOT NULL,
                                   country_id text PATH 'COUNTRY_ID',
                                   region_id int PATH 'REGION_ID',
-                                  size float PATH 'SIZE' NOT NULL,
+                                  size pg_catalog.float8 PATH 'SIZE' NOT NULL,
                                   unit text PATH 'SIZE/@unit',
                                   premier_name text PATH 'PREMIER_NAME' DEFAULT 'not specified');
 
@@ -643,7 +643,7 @@ WITH
                 LATERAL xmltable('/proc' PASSING proc
                                  COLUMNS proname name,
                                          proowner oid,
-                                         procost float,
+                                         procost pg_catalog.float8,
                                          pronargs int,
                                          proargnames text,
                                          proargtypes text))
@@ -666,7 +666,7 @@ WITH
                 LATERAL xmltable('/data/proc' PASSING doc
                                  COLUMNS proname name,
                                          proowner oid,
-                                         procost float,
+                                         procost pg_catalog.float8,
                                          pronargs int,
                                          proargnames text,
                                          proargtypes text))

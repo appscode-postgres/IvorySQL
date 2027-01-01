@@ -6,14 +6,14 @@
 
 setup
 {
- CREATE TABLE accounts (accountid text PRIMARY KEY, balance numeric not null,
-   balance2 numeric GENERATED ALWAYS AS (balance * 2) STORED);
+ CREATE TABLE accounts (accountid text PRIMARY KEY, balance pg_catalog.numeric not null,
+   balance2 pg_catalog.numeric GENERATED ALWAYS AS (balance * 2) STORED);
  INSERT INTO accounts VALUES ('checking', 600), ('savings', 600);
 
  CREATE FUNCTION update_checking(int) RETURNS bool LANGUAGE sql AS $$
      UPDATE accounts SET balance = balance + 1 WHERE accountid = 'checking'; SELECT true;$$;
 
- CREATE TABLE accounts_ext (accountid text PRIMARY KEY, balance numeric not null, other text);
+ CREATE TABLE accounts_ext (accountid text PRIMARY KEY, balance pg_catalog.numeric not null, other text);
  INSERT INTO accounts_ext VALUES ('checking', 600, 'other'), ('savings', 700, null);
  ALTER TABLE accounts_ext ADD COLUMN newcol int DEFAULT 42;
  ALTER TABLE accounts_ext ADD COLUMN newcol2 text DEFAULT NULL;

@@ -1,0 +1,108 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+EXEC SQL INCLUDE ../regression;
+EXEC SQL INCLUDE sqlda.h;
+EXEC SQL INCLUDE pgtypes_numeric.h;
+
+/* Oracle's data types in SQL descriptors and in an SQLDA */
+
+static void
+dump_sqlda(sqlda_t *sqlda)
+{
+	for (int i = 0; i < sqlda->sqld; i++)
+	{
+		sqlvar_t   *v = &sqlda->sqlvar[i];
+
+		printf("%s: ", v->sqlname.data);
+		if (v->sqlind && *v->sqlind == -1)
+			printf("type %d, null\n", v->sqltype);
+		else if (v->sqltype == ECPGt_numeric)
+		{
+			char	   *val = PGTYPESnumeric_to_asc((numeric *) v->sqldata, -1);
+
+			printf("numeric %s\n", val);
+			PGTYPESchar_free(val);
+		}
+		else if (v->sqltype == ECPGt_double)
+			printf("double %g\n", *(double *) v->sqldata);
+		else if (v->sqltype == ECPGt_float)
+			printf("float %g\n", *(float *) v->sqldata);
+		else if (v->sqltype == ECPGt_char)
+			printf("char '%s'\n", v->sqldata);
+		else
+			printf("type %d\n", v->sqltype);
+	}
+}
+
+int
+main(void)
+{
+	sqlda_t    *sqlda = NULL;
+
+	EXEC SQL BEGIN DECLARE SECTION;
+	int			count;
+	int			type;
+	int			code;
+	char		name[20];
+	double		d[2];
+	numeric    *num;
+	EXEC SQL END DECLARE SECTION;
+
+	ECPGdebug(1, stderr);
+	EXEC SQL WHENEVER SQLERROR STOP;
+
+	EXEC SQL CONNECT TO REGRESSDB1;
+	EXEC SQL SET nls_date_format TO 'YYYY-MM-DD HH24:MI:SS';
+	EXEC SQL SET nls_timestamp_format TO 'YYYY-MM-DD HH24:MI:SS.FF3';
+	EXEC SQL CREATE TABLE ora_types (n number, n2 numeric(5,2), i integer,
+		f float, bf binary_float, bd binary_double, vc varchar2(10), c char(3),
+		d date, ts timestamp(3));
+	EXEC SQL INSERT INTO ora_types VALUES (0.1, 1.255, 3, 0.25, 1.5, 2.5, 'abc', 'x',
+		to_date('2024-02-29 12:30:00', 'YYYY-MM-DD HH24:MI:SS'),
+		to_timestamp('2024-02-29 12:30:00.125', 'YYYY-MM-DD HH24:MI:SS.FF3'));
+	EXEC SQL INSERT INTO ora_types (n) VALUES (12345678901234567890);
+
+	/* host variables */
+	num = PGTYPESnumeric_new();
+	EXEC SQL SELECT n INTO :d FROM ora_types ORDER BY n;
+	printf("array of NUMBER: %g %g\n", d[0], d[1]);
+	EXEC SQL SELECT n2 INTO :num FROM ora_types WHERE n2 > 0;
+	printf("digits after the point: %d\n", num->dscale);
+	PGTYPESnumeric_free(num);
+
+	/* SQLDA */
+	EXEC SQL PREPARE st FROM "SELECT * FROM ora_types ORDER BY n";
+	EXEC SQL DECLARE cur CURSOR FOR st;
+	EXEC SQL OPEN cur;
+	EXEC SQL FETCH 1 FROM cur INTO DESCRIPTOR sqlda;
+	dump_sqlda(sqlda);
+	EXEC SQL FETCH 1 FROM cur INTO DESCRIPTOR sqlda;
+	dump_sqlda(sqlda);
+	free(sqlda);
+
+	/* SQL descriptor */
+	EXEC SQL ALLOCATE DESCRIPTOR descr;
+	EXEC SQL MOVE BACKWARD ALL IN cur;
+	EXEC SQL FETCH 1 FROM cur INTO SQL DESCRIPTOR descr;
+	EXEC SQL GET DESCRIPTOR descr :count = COUNT;
+	for (int i = 1; i <= count; i++)
+	{
+		EXEC SQL BEGIN DECLARE SECTION;
+		int			item = i;
+		EXEC SQL END DECLARE SECTION;
+
+		EXEC SQL GET DESCRIPTOR descr VALUE :item
+			:name = NAME, :type = TYPE, :code = DATETIME_INTERVAL_CODE;
+		printf("%s: type %d, code %d\n", name, type, code);
+	}
+	EXEC SQL DEALLOCATE DESCRIPTOR descr;
+	EXEC SQL CLOSE cur;
+
+	EXEC SQL DROP TABLE ora_types;
+	EXEC SQL COMMIT;
+	EXEC SQL DISCONNECT;
+
+	return 0;
+}

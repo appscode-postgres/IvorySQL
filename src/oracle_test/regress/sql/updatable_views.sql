@@ -458,7 +458,7 @@ CREATE ROLE regress_view_user2 LOGIN;
 CREATE ROLE regress_view_user3 LOGIN;
 
 SET SESSION AUTHORIZATION regress_view_user1;
-CREATE TABLE base_tbl(a int, b text, c float);
+CREATE TABLE base_tbl(a int, b text, c pg_catalog.float8);
 INSERT INTO base_tbl VALUES (1, 'Row 1', 1.0);
 CREATE VIEW rw_view1 AS SELECT b AS bb, c AS cc, a AS aa FROM base_tbl;
 INSERT INTO rw_view1 VALUES ('Row 2', 2.0, 2);
@@ -524,7 +524,7 @@ DROP TABLE base_tbl CASCADE;
 
 -- nested-view permissions
 
-CREATE TABLE base_tbl(a int, b text, c float);
+CREATE TABLE base_tbl(a int, b text, c pg_catalog.float8);
 INSERT INTO base_tbl VALUES (1, 'Row 1', 1.0);
 
 SET SESSION AUTHORIZATION regress_view_user1;
@@ -601,7 +601,7 @@ DROP TABLE base_tbl CASCADE;
 -- security invoker view permissions
 
 SET SESSION AUTHORIZATION regress_view_user1;
-CREATE TABLE base_tbl(a int, b text, c float);
+CREATE TABLE base_tbl(a int, b text, c pg_catalog.float8);
 INSERT INTO base_tbl VALUES (1, 'Row 1', 1.0);
 CREATE VIEW rw_view1 AS SELECT b AS bb, c AS cc, a AS aa FROM base_tbl;
 ALTER VIEW rw_view1 SET (security_invoker = true);
@@ -663,7 +663,7 @@ DROP TABLE base_tbl CASCADE;
 
 -- ordinary view on top of security invoker view permissions
 
-CREATE TABLE base_tbl(a int, b text, c float);
+CREATE TABLE base_tbl(a int, b text, c pg_catalog.float8);
 INSERT INTO base_tbl VALUES (1, 'Row 1', 1.0);
 
 SET SESSION AUTHORIZATION regress_view_user1;
@@ -863,7 +863,7 @@ DROP TABLE base_tbl CASCADE;
 
 -- views with updatable and non-updatable columns
 
-CREATE TABLE base_tbl(a float);
+CREATE TABLE base_tbl(a pg_catalog.float8);
 INSERT INTO base_tbl SELECT i/10.0 FROM generate_series(1,10) g(i);
 
 CREATE VIEW rw_view1 AS
@@ -1358,7 +1358,7 @@ SELECT * FROM base_tbl;
 DROP TABLE base_tbl CASCADE;
 
 -- security barrier view based on inheritance set
-CREATE TABLE t1 (a int, b float, c text);
+CREATE TABLE t1 (a int, b pg_catalog.float8, c text);
 CREATE INDEX t1_a_idx ON t1(a);
 INSERT INTO t1
 SELECT i,i,'t1' FROM generate_series(1,10) g(i);
@@ -1578,7 +1578,7 @@ drop table wcowrtest, sometable;
 
 -- Check INSERT .. ON CONFLICT DO SELECT/UPDATE works correctly when the view's
 -- columns are named and ordered differently than the underlying table's.
-create table uv_iocu_tab (a text unique, b float);
+create table uv_iocu_tab (a text unique, b pg_catalog.float8);
 insert into uv_iocu_tab values ('xyxyxy', 0);
 create view uv_iocu_view as
    select b, b+1 as c, a, '2.0'::text as two from uv_iocu_tab;
@@ -1595,7 +1595,7 @@ insert into uv_iocu_view (a, b) values ('xyxyxy', 1)
 -- OK to access view columns that are not present in underlying base
 -- relation in the ON CONFLICT portion of the query
 insert into uv_iocu_view (a, b) values ('xyxyxy', 3)
-   on conflict (a) do update set b = cast(excluded.two as float);
+   on conflict (a) do update set b = cast(excluded.two as pg_catalog.float8);
 select * from uv_iocu_tab;
 
 explain (costs off)
@@ -1844,7 +1844,7 @@ create role regress_view_user1 login;
 create role regress_view_user2 login;
 
 set session authorization regress_view_user1;
-create table base_tbl(a int unique, b text, c float);
+create table base_tbl(a int unique, b text, c pg_catalog.float8);
 insert into base_tbl values (1,'xxx',1.0);
 create view rw_view1 as select b as bb, c as cc, a as aa from base_tbl;
 

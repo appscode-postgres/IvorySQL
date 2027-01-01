@@ -330,12 +330,12 @@ BEGIN;
 CREATE TABLE price (
     id SERIAL PRIMARY KEY,
     active BOOLEAN NOT NULL,
-    price NUMERIC
+    price pg_catalog.numeric
 );
 
 CREATE TYPE price_input AS (
     id INTEGER,
-    price NUMERIC
+    price pg_catalog.numeric
 );
 
 CREATE TYPE price_key AS (

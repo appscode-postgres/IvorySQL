@@ -374,7 +374,7 @@ CREATE OR REPLACE FUNCTION rngfunc(in f1 int, out f2 int) RETURNS int
 AS 'select $1+1' LANGUAGE sql;
 /
 -- error, wrong result type
-CREATE OR REPLACE FUNCTION rngfunc(in f1 int, out f2 int) RETURNS float
+CREATE OR REPLACE FUNCTION rngfunc(in f1 int, out f2 int) RETURNS pg_catalog.float8
 AS 'select $1+1' LANGUAGE sql;
 /
 -- with multiple OUT params you must get a RECORD result
@@ -579,13 +579,13 @@ select array_to_set(array['one', 'two']);
 select * from array_to_set(array['one', 'two']) as t(f1 int,f2 text);
 select * from array_to_set(array['one', 'two']); -- fail
 -- after-the-fact coercion of the columns is now possible, too
-select * from array_to_set(array['one', 'two']) as t(f1 numeric(4,2),f2 text);
+select * from array_to_set(array['one', 'two']) as t(f1 pg_catalog.numeric(4,2),f2 text);
 -- and if it doesn't work, you get a compile-time not run-time error
 select * from array_to_set(array['one', 'two']) as t(f1 point,f2 text);
 
 -- with "strict", this function can't be inlined in FROM
 explain (verbose, costs off)
-  select * from array_to_set(array['one', 'two']) as t(f1 numeric(4,2),f2 text);
+  select * from array_to_set(array['one', 'two']) as t(f1 pg_catalog.numeric(4,2),f2 text);
 
 -- but without, it can be:
 
@@ -596,10 +596,10 @@ $$ language sql immutable;
 
 select array_to_set(array['one', 'two']);
 select * from array_to_set(array['one', 'two']) as t(f1 int,f2 text);
-select * from array_to_set(array['one', 'two']) as t(f1 numeric(4,2),f2 text);
+select * from array_to_set(array['one', 'two']) as t(f1 pg_catalog.numeric(4,2),f2 text);
 select * from array_to_set(array['one', 'two']) as t(f1 point,f2 text);
 explain (verbose, costs off)
-  select * from array_to_set(array['one', 'two']) as t(f1 numeric(4,2),f2 text);
+  select * from array_to_set(array['one', 'two']) as t(f1 pg_catalog.numeric(4,2),f2 text);
 
 create temp table rngfunc(f1 int8, f2 int8);
 
@@ -626,7 +626,7 @@ select * from testrngfunc(); -- fail
 drop function testrngfunc();
 
 -- Check that typmod imposed by a composite type is honored
-create type rngfunc_type as (f1 numeric(35,6), f2 numeric(35,2));
+create type rngfunc_type as (f1 pg_catalog.numeric(35,6), f2 pg_catalog.numeric(35,2));
 
 create function testrngfunc() returns rngfunc_type as $$
   select 7.136178319899999964, 7.136178319899999964;
@@ -756,7 +756,7 @@ alter table users drop column moredrop;
 select * from usersview;  -- expect clean failure
 rollback;
 
-alter table users alter column seq type numeric;  -- fail, view has reference
+alter table users alter column seq type pg_catalog.numeric;  -- fail, view has reference
 
 -- likewise, check we don't crash if the dependency goes wrong
 begin;
@@ -770,7 +770,7 @@ returning pg_describe_object(classid, objid, objsubid) as obj,
           pg_describe_object(refclassid, refobjid, refobjsubid) as ref,
           deptype;
 
-alter table users alter column seq type numeric;
+alter table users alter column seq type pg_catalog.numeric;
 select * from usersview;  -- expect clean failure
 rollback;
 
@@ -795,19 +795,19 @@ drop function rngfuncbar();
 
 -- check handling of a SQL function with multiple OUT params (bug #5777)
 
-create or replace function rngfuncbar(out integer, out numeric) as
+create or replace function rngfuncbar(out integer, out pg_catalog.numeric) as
 $$ select (1, 2.1) $$ language sql;
 /
 
 select * from rngfuncbar();
 
-create or replace function rngfuncbar(out integer, out numeric) as
+create or replace function rngfuncbar(out integer, out pg_catalog.numeric) as
 $$ select (1, 2) $$ language sql;
 /
 
 select * from rngfuncbar();  -- fail
 
-create or replace function rngfuncbar(out integer, out numeric) as
+create or replace function rngfuncbar(out integer, out pg_catalog.numeric) as
 $$ select (1, 2.1, 3) $$ language sql;
 /
 
@@ -882,6 +882,6 @@ select * from a, coalesce(b) as c(d int, e int);  -- fail
 with a(b) as (values (row(1,2,3)))
 select * from a, coalesce(b) as c(d int, e int, f int, g int);  -- fail
 with a(b) as (values (row(1,2,3)))
-select * from a, coalesce(b) as c(d int, e int, f float);  -- fail
+select * from a, coalesce(b) as c(d int, e int, f pg_catalog.float8);  -- fail
 select * from int8_tbl, coalesce(row(1)) as (a int, b int);  -- fail
 reset ivorysql.enable_emptystring_to_null;

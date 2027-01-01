@@ -286,7 +286,7 @@ CREATE TABLE caster (
     boolean     boolean,
     float4      float4,
     float8      float8,
-    numeric     numeric,
+    numeric     pg_catalog.numeric,
     int8        int8,
     int4        int4,
     int2        int2,

@@ -57,7 +57,7 @@ ERROR:  "c": invalid identifier
 LINE 1: ..._3 (a int PRIMARY KEY, b int GENERATED ALWAYS AS (c * 2) VIR...
                                                              ^
 -- generation expression must be immutable
-CREATE TABLE gtest_err_4 (a int PRIMARY KEY, b double precision GENERATED ALWAYS AS (random()) VIRTUAL);
+CREATE TABLE gtest_err_4 (a int PRIMARY KEY, b pg_catalog.float8 GENERATED ALWAYS AS (random()) VIRTUAL);
 ERROR:  generation expression is not immutable
 -- ... but be sure that the immutability test is accurate
 CREATE TABLE gtest2 (a int, b text GENERATED ALWAYS AS (a || ' sec') VIRTUAL);
@@ -1185,7 +1185,7 @@ INSERT INTO gtest27 (a, b) VALUES (3, 7), (4, 11);
 ALTER TABLE gtest27 ALTER COLUMN a TYPE text;  -- error
 ERROR:  cannot alter type of a column used by a generated column
 DETAIL:  Column "a" is used by generated column "x".
-ALTER TABLE gtest27 ALTER COLUMN x TYPE numeric;
+ALTER TABLE gtest27 ALTER COLUMN x TYPE pg_catalog.numeric;
 \d gtest27
                          Table "generated_virtual_tests.gtest27"
  Column |        Type        | Collation | Nullable |               Default               

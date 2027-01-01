@@ -902,6 +902,27 @@ FROM
 ) union_objects;
 DROP TYPE order_object_type;
 
+-- The result of an ORDER method can be any kind of number
+CREATE TYPE order_number_type AS OBJECT
+(
+    value number,
+    ORDER MEMBER FUNCTION compare(other order_number_type) RETURN number
+);
+/
+
+CREATE TYPE BODY order_number_type AS
+    ORDER MEMBER FUNCTION compare(other order_number_type) RETURN number IS
+    BEGIN
+        RETURN (self.value - other.value) / 10;
+    END compare;
+END;
+/
+
+SELECT order_number_type(4) > order_number_type(2) AS order_greater,
+       order_number_type(2) < order_number_type(2.5) AS order_less
+FROM dual;
+DROP TYPE order_number_type;
+
 -- NOT INSTANTIABLE object types reject construction and must be NOT FINAL.
 CREATE TYPE invalid_empty_object_type AS OBJECT ();
 CREATE TYPE invalid_abstract_type AS OBJECT (id integer) NOT INSTANTIABLE;

@@ -5,7 +5,7 @@
 
 CREATE TABLE CASE_TBL (
   i integer,
-  f double precision
+  f pg_catalog.float8
 );
 
 CREATE TABLE CASE2_TBL (

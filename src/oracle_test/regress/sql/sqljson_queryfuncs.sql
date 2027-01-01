@@ -47,7 +47,7 @@ SELECT JSON_VALUE(jsonb '123', '$' RETURNING bytea ERROR ON ERROR);
 
 SELECT JSON_VALUE(jsonb '1.23', '$');
 SELECT JSON_VALUE(jsonb '1.23', '$' RETURNING int);
-SELECT JSON_VALUE(jsonb '"1.23"', '$' RETURNING numeric);
+SELECT JSON_VALUE(jsonb '"1.23"', '$' RETURNING pg_catalog.numeric);
 SELECT JSON_VALUE(jsonb '"1.23"', '$' RETURNING int ERROR ON ERROR);
 
 SELECT JSON_VALUE(jsonb '"aaa"', '$');
@@ -110,11 +110,11 @@ SELECT JSON_VALUE(jsonb '["1"]', '$[*]' RETURNING int FORMAT JSON); -- RETURNING
 
 -- A DEFAULT expression must be coerced to the RETURNING type's typmod even
 -- when its base type already matches, but a matching NULL needs no coercion.
-SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING numeric(4,1) DEFAULT 99999.999 ON EMPTY);
+SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING pg_catalog.numeric(4,1) DEFAULT 99999.999 ON EMPTY);
 SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING varchar(3) DEFAULT 'toolong'::varchar(10) ON EMPTY);
-SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING numeric(4,1) DEFAULT NULL::numeric ON EMPTY);
+SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING pg_catalog.numeric(4,1) DEFAULT NULL::numeric ON EMPTY);
 SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING bit(3) DEFAULT b'10101' ON EMPTY);
-SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING numeric(4,1) DEFAULT abs(NULL::numeric) ON EMPTY);
+SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING pg_catalog.numeric(4,1) DEFAULT abs(NULL::numeric) ON EMPTY);
 
 -- RETUGNING pseudo-types not allowed
 SELECT JSON_VALUE(jsonb '["1"]', '$[*]' RETURNING record);
@@ -296,8 +296,8 @@ SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING int2 error on error);
 SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING int4 error on error);
 SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING int8 error on error);
 SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING bool error on error);
-SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING numeric error on error);
-SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING real error on error);
+SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING pg_catalog.numeric error on error);
+SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING pg_catalog.float4 error on error);
 SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING float8 error on error);
 -- Fine with OMIT QUOTES
 SELECT JSON_QUERY(jsonb '"123.1"', '$' RETURNING int2 omit quotes error on error);

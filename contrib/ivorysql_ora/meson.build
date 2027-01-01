@@ -188,6 +188,7 @@ tests += {
       'ora_number_text',
       'ora_number_parallel',
       'ora_driver_sql',
+      'ora_float_type',
       'ora_package_search_path',
     ],
     # the tests of UTL_URL convert between character sets
@@ -204,6 +205,7 @@ tests += {
       't/007_rowid_tables.pl',
       't/008_session_info.pl',
       't/009_interval_partition.pl',
+      't/010_float_dump.pl',
       't/011_system_triggers.pl',
     ],
   },

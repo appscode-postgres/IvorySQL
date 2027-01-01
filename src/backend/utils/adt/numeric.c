@@ -523,6 +523,7 @@ static Numeric duplicate_numeric(Numeric num);
 static Numeric make_result(const NumericVar *var);
 static Numeric make_result_safe(const NumericVar *var, Node *escontext);
 
+static void round_var_digits(NumericVar *var, int digits);
 static bool apply_typmod(NumericVar *var, int32 typmod, Node *escontext);
 static bool apply_typmod_special(Numeric num, int32 typmod, Node *escontext);
 
@@ -936,6 +937,9 @@ numeric_is_integral(Numeric num)
  *	we use just the lower 11 of those 16 bits, and leave the remaining 5 bits
  *	unset, for possible future use.
  *
+ *	The highest of these 5 bits marks Oracle's FLOAT(p), see
+ *	make_number_float_typmod().
+ *
  *	For purely historical reasons VARHDRSZ is then added to the result, thus
  *	the unused space in the upper 16 bits is not all as freely available as it
  *	might seem.  (We can't let the result overflow to a negative int32, as
@@ -983,6 +987,34 @@ numeric_typmod_scale(int32 typmod)
 }
 
 /*
+ * Oracle's FLOAT(p) is a NUMBER whose precision is given in bits.  There is no
+ * limit for the scale.  The typmod has the scale that Oracle shows for these
+ * types, -127, and a flag to tell it from that of a numeric(p,-127).
+ */
+#define NUMBER_FLOAT_FLAG		0x8000
+
+#define numeric_typmod_is_float(typmod) \
+	((((typmod) - VARHDRSZ) & NUMBER_FLOAT_FLAG) != 0)
+
+/* The number of decimal digits for a precision in bits, as in Oracle */
+#define FLOAT_DECIMAL_DIGITS(precision) \
+	(((precision) * 30103 + 99999) / 100000)
+
+int32
+make_number_float_typmod(int precision)
+{
+	Assert(precision >= 1 && precision <= NUMBER_FLOAT_MAX_PRECISION);
+	return ((precision << 16) | NUMBER_FLOAT_FLAG |
+			(NUMBER_FLOAT_SCALE & 0x7ff)) + VARHDRSZ;
+}
+
+bool
+is_number_float_typmod(int32 typmod)
+{
+	return is_valid_numeric_typmod(typmod) && numeric_typmod_is_float(typmod);
+}
+
+/*
  * numeric_maximum_size() -
  *
  *	Maximum size of a numeric with given typmod, or -1 if unlimited/unknown.
@@ -998,6 +1030,8 @@ numeric_maximum_size(int32 typmod)
 
 	/* precision (ie, max # of digits) is in upper bits of typmod */
 	precision = numeric_typmod_precision(typmod);
+	if (numeric_typmod_is_float(typmod))
+		precision = FLOAT_DECIMAL_DIGITS(precision);
 
 	/*
 	 * This formula computes the maximum number of NumericDigits we could need
@@ -1265,6 +1299,7 @@ numeric_support(PG_FUNCTION_ARGS)
 			 */
 			if (!is_valid_numeric_typmod(new_typmod) ||
 				(is_valid_numeric_typmod(old_typmod) &&
+				 numeric_typmod_is_float(new_typmod) == numeric_typmod_is_float(old_typmod) &&
 				 new_scale == old_scale && new_precision >= old_precision))
 				ret = relabel_to_typmod(source, new_typmod);
 		}
@@ -7896,6 +7931,33 @@ make_result(const NumericVar *var)
 
 
 /*
+ * Round a value to a number of significant decimal digits, half away from
+ * zero.  Zeros after the last digit are not added.
+ */
+static void
+round_var_digits(NumericVar *var, int digits)
+{
+	int			exponent;
+	int			rscale;
+	NumericDigit first;
+
+	strip_var(var);
+	if (var->ndigits == 0)
+		return;
+
+	/* the exponent of the first decimal digit */
+	exponent = var->weight * DEC_DIGITS;
+	for (first = var->digits[0]; first >= 10; first /= 10)
+		exponent++;
+
+	rscale = digits - 1 - exponent;
+	if (rscale < var->dscale)
+		round_var(var, rscale);
+	if (var->dscale < 0)
+		var->dscale = 0;
+}
+
+/*
  * apply_typmod() -
  *
  *	Do bounds checking and rounding according to the specified typmod.
@@ -7918,6 +7980,13 @@ apply_typmod(NumericVar *var, int32 typmod, Node *escontext)
 		return true;
 
 	precision = numeric_typmod_precision(typmod);
+
+	if (numeric_typmod_is_float(typmod))
+	{
+		round_var_digits(var, FLOAT_DECIMAL_DIGITS(precision));
+		return true;
+	}
+
 	scale = numeric_typmod_scale(typmod);
 	maxdigits = precision - scale;
 

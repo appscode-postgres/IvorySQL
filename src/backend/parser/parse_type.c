@@ -28,6 +28,7 @@
 #include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
+#include "utils/numeric.h"
 #include "utils/syscache.h"
 #include "utils/guc.h"
 #include "utils/ora_compatible.h"
@@ -554,6 +555,22 @@ typenameTypeMod(ParseState *pstate, const TypeName *typeName, Type typ)
 
 	cancel_parser_errposition_callback(&pcbstate);
 
+	/*
+	 * FLOAT(p) of Oracle is number(p,-127).  The function of an older version
+	 * of ivorysql_ora takes that for an ordinary scale, which would round
+	 * every value to 0.
+	 */
+	if ((((Form_pg_type) GETSTRUCT(typ))->oid == NUMBEROID ||
+		 ((Form_pg_type) GETSTRUCT(typ))->typelem == NUMBEROID) && n == 2 &&
+		strcmp(DatumGetCString(datums[1]), "-127") == 0 &&
+		!is_number_float_typmod(result))
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("type FLOAT needs a newer version of the extension \"%s\"",
+						"ivorysql_ora"),
+				 errhint("Update the extension with ALTER EXTENSION, or create the database cluster again if it is up to date."),
+				 parser_errposition(pstate, typeName->location)));
+
 	pfree(datums);
 	pfree(arrtypmod);
 
@@ -960,6 +977,19 @@ pts_error_callback(void *arg)
 TypeName *
 typeStringToTypeName(const char *str, Node *escontext)
 {
+	/* This is for regtype and the like, where all names are PostgreSQL's. */
+	return typeStringToTypeNameMode(str,
+									RAW_PARSE_WITH_PG_NUMBERS(RAW_PARSE_TYPE_NAME),
+									escontext);
+}
+
+/*
+ * As above, with a mode that is RAW_PARSE_TYPE_NAME, and for which the names of
+ * numeric types are those of the grammar in use.
+ */
+TypeName *
+typeStringToTypeNameMode(const char *str, RawParseMode mode, Node *escontext)
+{
 	List	   *raw_parsetree_list;
 	TypeName   *typeName;
 	ErrorContextCallback ptserrcontext;
@@ -976,7 +1006,7 @@ typeStringToTypeName(const char *str, Node *escontext)
 	ptserrcontext.previous = error_context_stack;
 	error_context_stack = &ptserrcontext;
 
-	raw_parsetree_list = raw_parser(str, RAW_PARSE_TYPE_NAME);
+	raw_parsetree_list = raw_parser(str, mode);
 
 	error_context_stack = ptserrcontext.previous;
 
@@ -1008,10 +1038,20 @@ bool
 parseTypeString(const char *str, Oid *typeid_p, int32 *typmod_p,
 				Node *escontext)
 {
+	return parseTypeStringMode(str,
+							   RAW_PARSE_WITH_PG_NUMBERS(RAW_PARSE_TYPE_NAME),
+							   typeid_p, typmod_p, escontext);
+}
+
+/* As above, see typeStringToTypeNameMode() */
+bool
+parseTypeStringMode(const char *str, RawParseMode mode, Oid *typeid_p,
+					int32 *typmod_p, Node *escontext)
+{
 	TypeName   *typeName;
 	Type		tup;
 
-	typeName = typeStringToTypeName(str, escontext);
+	typeName = typeStringToTypeNameMode(str, mode, escontext);
 	if (typeName == NULL)
 		return false;
 

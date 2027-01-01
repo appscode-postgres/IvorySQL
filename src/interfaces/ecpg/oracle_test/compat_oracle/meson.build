@@ -3,6 +3,7 @@
 
 pgc_files = [
   'char_array',
+  'types',
 ]
 
 foreach pgc_file : pgc_files

@@ -649,7 +649,7 @@ drop table p_t1;
 -- between record_ops (per-field equality, the default) and record_image_ops
 -- (bytewise equality): values like row(1.0) and row(1.00) are field-equal
 -- but byte-distinct.
-create type avg_rec as (x numeric);
+create type avg_rec as (x pg_catalog.numeric);
 
 -- A unique index proves uniqueness only under its own opfamily.  When the
 -- GROUP BY's eqop comes from a different opfamily with looser equality,
@@ -1649,7 +1649,7 @@ CREATE AGGREGATE rwagg(anyarray) (
     FINALFUNC = rwagg_finalfunc
 );
 
-CREATE FUNCTION eatarray(x real[]) RETURNS real[]
+CREATE FUNCTION eatarray(x pg_catalog.float4[]) RETURNS pg_catalog.float4[]
 LANGUAGE plpgsql STRICT IMMUTABLE AS $$
 BEGIN
     x[1] := x[1] + 1;

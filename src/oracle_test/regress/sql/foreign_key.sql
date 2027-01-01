@@ -716,11 +716,11 @@ DROP TABLE FKTABLE;
 -- This should fail, because we'd have to cast numeric to int which is
 -- not an implicit coercion (or use numeric=numeric, but that's not part
 -- of the integer opfamily)
-CREATE TABLE FKTABLE (ftest1 numeric REFERENCES pktable);
+CREATE TABLE FKTABLE (ftest1 pg_catalog.numeric REFERENCES pktable);
 DROP TABLE PKTABLE;
 -- On the other hand, this should work because int implicitly promotes to
 -- numeric, and we allow promotion on the FK side
-CREATE TABLE PKTABLE (ptest1 numeric PRIMARY KEY);
+CREATE TABLE PKTABLE (ptest1 pg_catalog.numeric PRIMARY KEY);
 INSERT INTO PKTABLE VALUES(42);
 CREATE TABLE FKTABLE (ftest1 int REFERENCES pktable);
 -- Check it actually works
@@ -1081,14 +1081,14 @@ DROP TABLE pktable, fktable;
 CREATE TEMP TABLE pktable (
         id1     INT4 PRIMARY KEY,
         id2     VARCHAR(4) UNIQUE,
-        id3     REAL UNIQUE,
+        id3     pg_catalog.float4 UNIQUE,
         UNIQUE(id1, id2, id3)
 );
 
 CREATE TEMP TABLE fktable (
         x1      INT4 REFERENCES pktable(id1),
         x2      VARCHAR(4) REFERENCES pktable(id2),
-        x3      REAL REFERENCES pktable(id3),
+        x3      pg_catalog.float4 REFERENCES pktable(id3),
         x4      TEXT,
         x5      INT2
 );

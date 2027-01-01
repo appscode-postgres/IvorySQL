@@ -3,17 +3,17 @@
 --
 
 set ivorysql.enable_emptystring_to_null to false;
-CREATE TABLE num_data (id int4, val numeric(210,10));
-CREATE TABLE num_exp_add (id1 int4, id2 int4, expected numeric(210,10));
-CREATE TABLE num_exp_sub (id1 int4, id2 int4, expected numeric(210,10));
-CREATE TABLE num_exp_div (id1 int4, id2 int4, expected numeric(210,10));
-CREATE TABLE num_exp_mul (id1 int4, id2 int4, expected numeric(210,10));
-CREATE TABLE num_exp_sqrt (id int4, expected numeric(210,10));
-CREATE TABLE num_exp_ln (id int4, expected numeric(210,10));
-CREATE TABLE num_exp_log10 (id int4, expected numeric(210,10));
-CREATE TABLE num_exp_power_10_ln (id int4, expected numeric(210,10));
+CREATE TABLE num_data (id int4, val pg_catalog.numeric(210,10));
+CREATE TABLE num_exp_add (id1 int4, id2 int4, expected pg_catalog.numeric(210,10));
+CREATE TABLE num_exp_sub (id1 int4, id2 int4, expected pg_catalog.numeric(210,10));
+CREATE TABLE num_exp_div (id1 int4, id2 int4, expected pg_catalog.numeric(210,10));
+CREATE TABLE num_exp_mul (id1 int4, id2 int4, expected pg_catalog.numeric(210,10));
+CREATE TABLE num_exp_sqrt (id int4, expected pg_catalog.numeric(210,10));
+CREATE TABLE num_exp_ln (id int4, expected pg_catalog.numeric(210,10));
+CREATE TABLE num_exp_log10 (id int4, expected pg_catalog.numeric(210,10));
+CREATE TABLE num_exp_power_10_ln (id int4, expected pg_catalog.numeric(210,10));
 
-CREATE TABLE num_result (id1 int4, id2 int4, result numeric(210,10));
+CREATE TABLE num_result (id1 int4, id2 int4, result pg_catalog.numeric(210,10));
 
 
 -- ******************************
@@ -759,7 +759,7 @@ SELECT STDDEV(val) FROM num_data;
 SELECT VARIANCE(val) FROM num_data;
 
 -- Check for appropriate rounding and overflow
-CREATE TABLE fract_only (id int, val numeric(4,4));
+CREATE TABLE fract_only (id int, val pg_catalog.numeric(4,4));
 INSERT INTO fract_only VALUES (1, '0.0');
 INSERT INTO fract_only VALUES (2, '0.1');
 INSERT INTO fract_only VALUES (3, '1.0');	-- should fail
@@ -813,7 +813,7 @@ SELECT 'Infinity'::numeric::int8;
 SELECT '-Infinity'::numeric::int8;
 
 -- Simple check that ceil(), floor(), and round() work correctly
-CREATE TABLE ceil_floor_round (a numeric);
+CREATE TABLE ceil_floor_round (a pg_catalog.numeric);
 INSERT INTO ceil_floor_round VALUES ('-5.5');
 INSERT INTO ceil_floor_round VALUES ('-5.499999');
 INSERT INTO ceil_floor_round VALUES ('9.5');
@@ -877,7 +877,7 @@ SELECT width_bucket(2.0, 3.0, '-inf', 888);
 SELECT width_bucket(0::float8, '-inf', 4.0::float8, 888);
 
 -- normal operation
-CREATE TABLE width_bucket_test (operand_num numeric, operand_f8 float8);
+CREATE TABLE width_bucket_test (operand_num pg_catalog.numeric, operand_f8 float8);
 
 COPY width_bucket_test (operand_num) FROM stdin;
 -5.2
@@ -1108,7 +1108,7 @@ RESET lc_numeric;
 -- Input syntax
 --
 
-CREATE TABLE num_input_test (n1 numeric);
+CREATE TABLE num_input_test (n1 pg_catalog.numeric);
 
 -- good inputs
 INSERT INTO num_input_test(n1) VALUES (' 123');
@@ -1182,11 +1182,11 @@ SELECT * FROM pg_input_error_info('0x1234.567', 'numeric');
 --
 
 CREATE TABLE num_typemod_test (
-  millions numeric(3, -6),
-  thousands numeric(3, -3),
-  units numeric(3, 0),
-  thousandths numeric(3, 3),
-  millionths numeric(3, 6)
+  millions pg_catalog.numeric(3, -6),
+  thousands pg_catalog.numeric(3, -3),
+  units pg_catalog.numeric(3, 0),
+  thousandths pg_catalog.numeric(3, 3),
+  millionths pg_catalog.numeric(3, 6)
 );
 \d num_typemod_test
 
@@ -1480,7 +1480,7 @@ SELECT SUM((-9999)::numeric) FROM generate_series(1, 100000);
 --
 -- Tests for VARIANCE()
 --
-CREATE TABLE num_variance (a numeric);
+CREATE TABLE num_variance (a pg_catalog.numeric);
 INSERT INTO num_variance VALUES (0);
 INSERT INTO num_variance VALUES (3e-500);
 INSERT INTO num_variance VALUES (-3e-500);

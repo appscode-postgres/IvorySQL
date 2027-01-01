@@ -4,8 +4,8 @@ CREATE TABLE brintest_multi (
 	int4col integer,
 	oidcol oid,
 	tidcol tid,
-	float4col real,
-	float8col double precision,
+	float4col pg_catalog.float4,
+	float8col pg_catalog.float8,
 	macaddrcol macaddr,
 	macaddr8col macaddr8,
 	inetcol inet,
@@ -16,7 +16,7 @@ CREATE TABLE brintest_multi (
 	timestamptzcol timestamp with time zone,
 	intervalcol interval,
 	timetzcol time with time zone,
-	numericcol numeric,
+	numericcol pg_catalog.numeric,
 	uuidcol uuid,
 	lsncol pg_lsn
 ) WITH (fillfactor=10);
@@ -706,7 +706,7 @@ RESET enable_seqscan;
 RESET datestyle;
 
 -- test handling of overflow in numeric values
-CREATE TABLE brin_overflow_test (n numeric);
+CREATE TABLE brin_overflow_test (n pg_catalog.numeric);
 
 -- overflow in subtraction
 INSERT INTO brin_overflow_test VALUES (-repeat('9', 131072)::numeric), (repeat('9', 131072)::numeric);

@@ -1,0 +1,32 @@
+array of NUMBER: 0.1 1.23457e+19
+digits after the point: 2
+n: numeric 0.1
+n2: numeric 1.26
+i: type 5
+f: numeric 0.25
+bf: float 1.5
+bd: double 2.5
+vc: char 'abc'
+c: char 'x  '
+d: char '2024-02-29 12:30:00'
+ts: char '2024-02-29 12:30:00.125'
+n: numeric 12345678901234567890
+n2: type 16, null
+i: type 5, null
+f: type 16, null
+bf: type 12, null
+bd: type 13, null
+vc: type 1, null
+c: type 1, null
+d: type 1, null
+ts: type 1, null
+n: type 2, code 6
+n2: type 2, code 6
+i: type 4, code 6
+f: type 2, code 6
+bf: type 7, code 6
+bd: type 8, code 6
+vc: type 12, code 6
+c: type 1, code 6
+d: type 9, code 3
+ts: type 9, code 3

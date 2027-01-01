@@ -358,7 +358,7 @@ create table pp1 (f1 int);
 create table cc1 (f2 text, f3 int) inherits (pp1);
 alter table pp1 add column a1 int check (a1 > 0);
 \d cc1
-create table cc2(f4 float) inherits(pp1,cc1);
+create table cc2(f4 pg_catalog.float8) inherits(pp1,cc1);
 \d cc2
 alter table pp1 add column a2 int check (a2 > 0);
 \d cc2
@@ -939,7 +939,7 @@ drop table cnullparent cascade;
 --
 create table pp1 (f1 int);
 create table cc1 (f2 text, f3 int) inherits (pp1);
-create table cc2 (f4 float) inherits (pp1,cc1);
+create table cc2 (f4 pg_catalog.float8) inherits (pp1,cc1);
 create table cc3 () inherits (pp1,cc1,cc2);
 alter table pp1 alter f1 set not null;
 \d+ cc3
@@ -996,7 +996,7 @@ drop table inh_parent, inh_child;
 -- test that inhcount is updated correctly through multiple inheritance
 create table inh_pp1 (f1 int);
 create table inh_cc1 (f2 text, f3 int) inherits (inh_pp1);
-create table inh_cc2(f4 float) inherits(inh_pp1,inh_cc1);
+create table inh_cc2(f4 pg_catalog.float8) inherits(inh_pp1,inh_cc1);
 alter table inh_pp1 alter column f1 set not null;
 alter table inh_cc2 no inherit inh_pp1;
 alter table inh_cc2 no inherit inh_cc1;
@@ -1005,7 +1005,7 @@ drop table inh_pp1, inh_cc1, inh_cc2;
 
 create table inh_pp1 (f1 int not null);
 create table inh_cc1 (f2 text, f3 int) inherits (inh_pp1);
-create table inh_cc2(f4 float) inherits(inh_pp1,inh_cc1);
+create table inh_cc2(f4 pg_catalog.float8) inherits(inh_pp1,inh_cc1);
 alter table inh_pp1 alter column f1 drop not null;
 \d+ inh_cc2
 drop table inh_pp1, inh_cc1, inh_cc2;
@@ -1215,8 +1215,8 @@ drop table inh_p1, inh_p2, inh_p3, inh_p4 cascade;
 create table inh_nn1 (f1 int not null no inherit);
 create table inh_nn2 (f2 text, f3 int, f1 int);
 alter table inh_nn2 inherit inh_nn1;
-create table inh_nn3 (f4 float) inherits (inh_nn2);
-create table inh_nn4 (f5 int, f4 float, f2 text, f3 int, f1 int);
+create table inh_nn3 (f4 pg_catalog.float8) inherits (inh_nn2);
+create table inh_nn4 (f5 int, f4 pg_catalog.float8, f2 text, f3 int, f1 int);
 alter table inh_nn4 inherit inh_nn2, inherit inh_nn1, inherit inh_nn3;
 alter table inh_nn1 alter constraint inh_nn1_f1_not_null inherit;
 select conrelid::regclass, conname, conkey, coninhcount, conislocal, connoinherit
@@ -1257,7 +1257,7 @@ drop table inh_nn1, inh_nn2, inh_nn3, inh_nn4;
 -- Test not null inherit constraint which already exists on child table.
 create table inh_nn1 (f1 int not null no inherit);
 create table inh_nn2 (f2 text, f3 int) inherits (inh_nn1);
-create table inh_nn3 (f4 float, constraint nn3_f1 not null f1 no inherit) inherits (inh_nn1, inh_nn2);
+create table inh_nn3 (f4 pg_catalog.float8, constraint nn3_f1 not null f1 no inherit) inherits (inh_nn1, inh_nn2);
 select conrelid::regclass, conname, conkey, coninhcount, conislocal, connoinherit
  from pg_constraint where contype = 'n' and
  conrelid::regclass::text in ('inh_nn1', 'inh_nn2', 'inh_nn3')
@@ -1681,7 +1681,7 @@ UPDATE errtst_parent SET partid = 30, data = data + 10 WHERE partid = 20;
 DROP TABLE errtst_parent;
 
 -- Check that we have the correct tuples estimate for an appendrel
-create table tuplesest_parted (a int, b int, c float) partition by range(a);
+create table tuplesest_parted (a int, b int, c pg_catalog.float8) partition by range(a);
 create table tuplesest_parted1 partition of tuplesest_parted for values from (0) to (100);
 create table tuplesest_parted2 partition of tuplesest_parted for values from (100) to (200);
 

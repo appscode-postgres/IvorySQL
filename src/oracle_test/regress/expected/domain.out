@@ -73,7 +73,7 @@ LINE 1: ...n d_fail as int4 constraint cc check (velues > 1) deferrable...
 -- Note: the point of checking both INSERT and COPY FROM is that INSERT
 -- exercises CoerceToDomain while COPY exercises domain_in.
 create domain domainvarchar varchar(5);
-create domain domainnumeric numeric(8,2);
+create domain domainnumeric pg_catalog.numeric(8,2);
 create domain domainint4 int4;
 create domain domaintext text;
 -- Test explicit coercions --- these should succeed (and truncate)
@@ -742,7 +742,7 @@ create domain ddef2 oid DEFAULT '12';
 create domain ddef3 text DEFAULT 5;
 create sequence ddef4_seq;
 create domain ddef4 int4 DEFAULT nextval('ddef4_seq');
-create domain ddef5 numeric(8,2) NOT NULL DEFAULT '12.12';
+create domain ddef5 pg_catalog.numeric(8,2) NOT NULL DEFAULT '12.12';
 create table defaulttest
             ( col1 ddef1
             , col2 ddef2
@@ -1137,9 +1137,9 @@ NOTICE:  drop cascades to type posint2
 --
 -- Check enforcement of domain-related typmod in plisql (bug #5717)
 --
-create or replace function array_elem_check(numeric) returns numeric as $$
+create or replace function array_elem_check(pg_catalog.numeric) returns pg_catalog.numeric as $$
 declare
-  x numeric(4,2)[1];
+  x pg_catalog.numeric(4,2)[1];
 begin
   x[1] := $1;
   return x[1];
@@ -1155,8 +1155,8 @@ select array_elem_check(1.23456);
              1.23
 (1 row)
 
-create domain mynums as numeric(4,2)[1];
-create or replace function array_elem_check(numeric) returns numeric as $$
+create domain mynums as pg_catalog.numeric(4,2)[1];
+create or replace function array_elem_check(pg_catalog.numeric) returns pg_catalog.numeric as $$
 declare
   x mynums;
 begin
@@ -1175,7 +1175,7 @@ select array_elem_check(1.23456);
 (1 row)
 
 create domain mynums2 as mynums;
-create or replace function array_elem_check(numeric) returns numeric as $$
+create or replace function array_elem_check(pg_catalog.numeric) returns pg_catalog.numeric as $$
 declare
   x mynums2;
 begin
@@ -1193,7 +1193,7 @@ select array_elem_check(1.23456);
              1.23
 (1 row)
 
-drop function array_elem_check(numeric);
+drop function array_elem_check(pg_catalog.numeric);
 --
 -- Check enforcement of array-level domain constraints
 --

@@ -327,8 +327,8 @@ numeric_key_scale(Oid type, int32 typmod)
 			return 0;
 		case NUMERICOID:
 		case NUMBEROID:
-			/* see make_numeric_typmod() */
-			if (typmod >= (int32) VARHDRSZ)
+			/* see make_numeric_typmod(); the digits of FLOAT(p) have no scale */
+			if (typmod >= (int32) VARHDRSZ && !is_number_float_typmod(typmod))
 				return (((typmod - VARHDRSZ) & 0x7ff) ^ 1024) - 1024;
 			break;
 	}
@@ -352,7 +352,7 @@ numeric_key_limit(Oid type, int32 typmod)
 			return text_to_numeric("9223372036854775808");
 		case NUMERICOID:
 		case NUMBEROID:
-			if (typmod >= (int32) VARHDRSZ)
+			if (typmod >= (int32) VARHDRSZ && !is_number_float_typmod(typmod))
 			{
 				int			precision = ((typmod - VARHDRSZ) >> 16) & 0xffff;
 
@@ -362,6 +362,24 @@ numeric_key_limit(Oid type, int32 typmod)
 			break;
 	}
 	return NULL;
+}
+
+/*
+ * Can a partitioning column of Oracle's type FLOAT(p) have this value?  It
+ * stores p binary digits, wherever the point is, so a bound can need more.  For
+ * other columns, OraCheckPartitionInterval() has made sure of that.
+ */
+static bool
+float_key_is_exact(Numeric value, int32 typmod)
+{
+	Numeric		rounded;
+
+	if (!is_number_float_typmod(typmod))
+		return true;
+	rounded = DatumGetNumeric(DirectFunctionCall2(numeric,
+												  NumericGetDatum(value),
+												  Int32GetDatum(typmod)));
+	return compare_numeric(rounded, value) == 0;
 }
 
 static Datum
@@ -495,6 +513,14 @@ OraCheckPartitionInterval(PartitionKey key, const OraPartitionInterval *interval
 					break;
 
 				/* The bounds must be values that the column can have */
+				if (is_number_float_typmod(typmod))
+				{
+					if (!float_key_is_exact(interval->number, typmod))
+						ereport(ERROR,
+								(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+								 errmsg("the interval has more digits than the partitioning column")));
+					break;
+				}
 				rounded = DatumGetNumeric(DirectFunctionCall2(numeric_round,
 															  NumericGetDatum(interval->number),
 															  Int32GetDatum(scale)));
@@ -642,6 +668,8 @@ OraIntervalBounds(PartitionKey key, const OraPartitionInterval *interval,
 	{
 		Numeric		nstart,
 					nvalue,
+					nlower,
+					nupper,
 					count,
 					limit;
 
@@ -653,17 +681,35 @@ OraIntervalBounds(PartitionKey key, const OraPartitionInterval *interval,
 		count = DatumGetNumeric(DirectFunctionCall2(numeric_div_trunc,
 													NumericGetDatum(numeric_sub_safe(nvalue, nstart, NULL)),
 													NumericGetDatum(interval->number)));
-		nvalue = numeric_add_safe(nstart,
+		nlower = numeric_add_safe(nstart,
 								  numeric_mul_safe(count, interval->number, NULL),
 								  NULL);
-		*lower = make_range_datum(key, numeric_to_key(nvalue, type), false);
+		nupper = numeric_add_safe(nlower, interval->number, NULL);
 
-		nvalue = numeric_add_safe(nvalue, interval->number, NULL);
+		/*
+		 * The larger the value is, the larger is the distance to the next one
+		 * that a FLOAT(p) can have.  Rounded bounds could be equal, or have the
+		 * value in none of the partitions, and a dump would round them.
+		 */
+		if (!float_key_is_exact(nlower, key->parttypmod[0]) ||
+			!float_key_is_exact(nupper, key->parttypmod[0]))
+			ereport(ERROR,
+					(errcode(ERRCODE_NUMERIC_VALUE_OUT_OF_RANGE),
+					 errmsg("cannot create a partition for the value %s",
+							numeric_to_text(nvalue)),
+					 errdetail("It would be from %s to %s, which has more digits than the partitioning column of type %s.",
+							   numeric_to_text(nlower), numeric_to_text(nupper),
+							   format_type_with_typemod(key->parttypid[0],
+														key->parttypmod[0])),
+					 errhint("Create a partition for it with a larger range, or use a larger interval.")));
+
+		*lower = make_range_datum(key, numeric_to_key(nlower, type), false);
+
 		limit = numeric_key_limit(type, key->parttypmod[0]);
-		if (limit != NULL && compare_numeric(nvalue, limit) >= 0)
+		if (limit != NULL && compare_numeric(nupper, limit) >= 0)
 			*upper = make_range_datum(key, (Datum) 0, true);
 		else
-			*upper = make_range_datum(key, numeric_to_key(nvalue, type), false);
+			*upper = make_range_datum(key, numeric_to_key(nupper, type), false);
 		return true;
 	}
 

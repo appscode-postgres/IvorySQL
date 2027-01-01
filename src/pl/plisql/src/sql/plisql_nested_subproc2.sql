@@ -605,11 +605,11 @@ begin
 
  --test type exchange
  --test ok
- --print float mds2=24 529
+ --print double mds2=24 529
  declare
   ret integer;
   function square(mds integer, mds2 varchar) return integer;
-  function square(mds integer, mds2 float) return integer;
+  function square(mds integer, mds2 binary_double) return integer;
   function square(mds integer, mds2 varchar) return integer
   AS
        original_squared integer;
@@ -618,11 +618,11 @@ begin
        original_squared := mds * mds;
        return original_squared;
    end;
-  function square(mds integer, mds2 float) return integer
+  function square(mds integer, mds2 binary_double) return integer
   AS
        original_squared integer;
   begin
-       raise info 'float mds2=%', mds2;
+       raise info 'double mds2=%', mds2;
        original_squared := mds * mds;
        return original_squared;
    end;
@@ -633,11 +633,11 @@ end;
 /
 
 --test ok
---print float mds2=24 529
+--print double mds2=24 529
 declare
   ret integer;
   function square(mds integer, mds2 int8) return integer;
-  function square(mds integer, mds2 float) return integer;
+  function square(mds integer, mds2 binary_double) return integer;
   function square(mds integer, mds2 int8) return integer
   AS
        original_squared integer;
@@ -646,11 +646,11 @@ declare
        original_squared := mds * mds;
        return original_squared;
    end;
-  function square(mds integer, mds2 float) return integer
+  function square(mds integer, mds2 binary_double) return integer
   AS
        original_squared integer;
   begin
-       raise info 'float mds2=%', mds2;
+       raise info 'double mds2=%', mds2;
        original_squared := mds * mds;
        return original_squared;
    end;

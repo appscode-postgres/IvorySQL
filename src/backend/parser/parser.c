@@ -84,6 +84,9 @@ standard_raw_parser(const char *str, RawParseMode mode, bool ora_names)
 	base_yy_extra_type yyextra;
 	int			yyresult;
 
+	/* this grammar has only one meaning for the names */
+	mode = RAW_PARSE_WITHOUT_FLAGS(mode);
+
 	/* initialize the flex scanner */
 	yyscanner = scanner_init(str, &yyextra.core_yy_extra,
 							 &ScanKeywords, ScanKeywordTokens);

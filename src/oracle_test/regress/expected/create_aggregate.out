@@ -153,7 +153,7 @@ CREATE AGGREGATE sumdouble (float8)
 );
 -- aggregate combine and serialization functions
 -- can't specify just one of serialfunc and deserialfunc
-CREATE AGGREGATE myavg (numeric)
+CREATE AGGREGATE myavg (pg_catalog.numeric)
 (
 	stype = internal,
 	sfunc = numeric_avg_accum,
@@ -161,7 +161,7 @@ CREATE AGGREGATE myavg (numeric)
 );
 ERROR:  must specify both or neither of serialization and deserialization functions
 -- serialfunc must have correct parameters
-CREATE AGGREGATE myavg (numeric)
+CREATE AGGREGATE myavg (pg_catalog.numeric)
 (
 	stype = internal,
 	sfunc = numeric_avg_accum,
@@ -170,7 +170,7 @@ CREATE AGGREGATE myavg (numeric)
 );
 ERROR:  function numeric_avg_deserialize(internal) does not exist
 -- deserialfunc must have correct parameters
-CREATE AGGREGATE myavg (numeric)
+CREATE AGGREGATE myavg (pg_catalog.numeric)
 (
 	stype = internal,
 	sfunc = numeric_avg_accum,
@@ -179,7 +179,7 @@ CREATE AGGREGATE myavg (numeric)
 );
 ERROR:  function numeric_avg_serialize(bytea, internal) does not exist
 -- ensure combine function parameters are checked
-CREATE AGGREGATE myavg (numeric)
+CREATE AGGREGATE myavg (pg_catalog.numeric)
 (
 	stype = internal,
 	sfunc = numeric_avg_accum,
@@ -189,7 +189,7 @@ CREATE AGGREGATE myavg (numeric)
 );
 ERROR:  function int4larger(internal, internal) does not exist
 -- ensure create aggregate works.
-CREATE AGGREGATE myavg (numeric)
+CREATE AGGREGATE myavg (pg_catalog.numeric)
 (
 	stype = internal,
 	sfunc = numeric_avg_accum,
@@ -209,15 +209,15 @@ WHERE aggfnoid = 'myavg'::REGPROC;
  myavg    | numeric_avg_accum | numeric_avg_combine | internal     | numeric_avg_serialize | numeric_avg_deserialize | s
 (1 row)
 
-DROP AGGREGATE myavg (numeric);
+DROP AGGREGATE myavg (pg_catalog.numeric);
 -- create or replace aggregate
-CREATE AGGREGATE myavg (numeric)
+CREATE AGGREGATE myavg (pg_catalog.numeric)
 (
 	stype = internal,
 	sfunc = numeric_avg_accum,
 	finalfunc = numeric_avg
 );
-CREATE OR REPLACE AGGREGATE myavg (numeric)
+CREATE OR REPLACE AGGREGATE myavg (pg_catalog.numeric)
 (
 	stype = internal,
 	sfunc = numeric_avg_accum,
@@ -238,9 +238,9 @@ WHERE aggfnoid = 'myavg'::REGPROC;
 (1 row)
 
 -- can change stype:
-CREATE OR REPLACE AGGREGATE myavg (numeric)
+CREATE OR REPLACE AGGREGATE myavg (pg_catalog.numeric)
 (
-	stype = numeric,
+	stype = pg_catalog.numeric,
 	sfunc = numeric_add
 );
 SELECT aggfnoid, aggtransfn, aggcombinefn, aggtranstype::regtype,
@@ -253,18 +253,18 @@ WHERE aggfnoid = 'myavg'::REGPROC;
 (1 row)
 
 -- can't change return type:
-CREATE OR REPLACE AGGREGATE myavg (numeric)
+CREATE OR REPLACE AGGREGATE myavg (pg_catalog.numeric)
 (
-	stype = numeric,
+	stype = pg_catalog.numeric,
 	sfunc = numeric_add,
 	finalfunc = numeric_out
 );
 ERROR:  cannot change return type of existing function
 HINT:  Use DROP AGGREGATE myavg(pg_catalog.numeric) first.
 -- can't change to a different kind:
-CREATE OR REPLACE AGGREGATE myavg (order by numeric)
+CREATE OR REPLACE AGGREGATE myavg (order by pg_catalog.numeric)
 (
-	stype = numeric,
+	stype = pg_catalog.numeric,
 	sfunc = numeric_add
 );
 ERROR:  cannot change routine kind
@@ -281,7 +281,7 @@ CREATE OR REPLACE AGGREGATE sum3 (int8,int8,int8)
 ERROR:  cannot change routine kind
 DETAIL:  "sum3" is a function.
 drop function sum4(int8,int8,int8,int8);
-DROP AGGREGATE myavg (numeric);
+DROP AGGREGATE myavg (pg_catalog.numeric);
 -- invalid: bad parallel-safety marking
 CREATE AGGREGATE mysum (int)
 (

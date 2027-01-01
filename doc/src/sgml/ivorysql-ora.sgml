@@ -2416,6 +2416,157 @@ END;
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-float">
+  <title>FLOAT, REAL, DOUBLE PRECISION, NUMERIC and DECIMAL</title>
+
+  <para>
+   In SQL and PL/iSQL on the <productname>Oracle</productname> port, these names
+   mean what they do in <productname>Oracle</productname>, which are kinds of
+   <type>NUMBER</type>:
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     <type>FLOAT(<replaceable>p</replaceable>)</type> is a <type>NUMBER</type>
+     that is rounded to <replaceable>p</replaceable> binary digits, at most 126.
+     That is <replaceable>p</replaceable> &times; 0.30103 decimal digits, rounded
+     up: a column <type>FLOAT(4)</type> has two, so that 123 becomes 120.
+     <type>FLOAT</type> and <type>DOUBLE PRECISION</type> are
+     <type>FLOAT(126)</type>, and <type>REAL</type> is <type>FLOAT(63)</type>.
+     <productname>PostgreSQL</productname>'s functions and its dumps write
+     <type>number(<replaceable>p</replaceable>,-127)</type> for it.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <type>NUMERIC</type>, <type>DECIMAL</type> and <type>DEC</type> without a
+     precision are <type>NUMBER(38,0)</type>: 1.5 is stored as 2.  With a
+     precision and a scale they are the same as <type>NUMBER</type>.
+    </para>
+   </listitem>
+  </itemizedlist>
+
+  <para>
+   Calculations with <type>NUMBER</type> are two to six times slower than those
+   with the type <type>float8</type> of <productname>PostgreSQL</productname>.
+   The type for speed is <type>BINARY_DOUBLE</type>, as in
+   <productname>Oracle</productname>.
+  </para>
+
+  <para>
+   The names mean <productname>PostgreSQL</productname>'s types
+   <type>float8</type>, <type>float4</type> and <type>numeric</type> in these
+   places:
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     after <literal>::</literal> and before a string, as in
+     <literal>x::double precision</literal> and <literal>numeric '1.5'</literal>,
+     which <productname>Oracle</productname> doesn't have.
+     <literal>CAST(x AS DOUBLE PRECISION)</literal> is the type of
+     <productname>Oracle</productname>.  The names <type>float4</type>,
+     <type>float8</type> and <type>pg_catalog.numeric</type> mean
+     <productname>PostgreSQL</productname>'s types everywhere.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     in names of types that are strings, as in
+     <literal>'double precision'::regtype</literal>, and in the arguments of
+     <function>to_regprocedure</function>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     in the scripts of extensions, in <command>IMPORT FOREIGN SCHEMA</command>, in
+     functions of the languages <literal>sql</literal> and
+     <literal>plpgsql</literal>, and in <command>DO</command> blocks of
+     <literal>plpgsql</literal>.  This includes the statements that
+     <literal>plpgsql</literal> runs with <command>EXECUTE</command>: a table that
+     such a function creates with a column <type>double precision</type> has a
+     column <type>float8</type>.  <command>EXECUTE IMMEDIATE</command> in PL/iSQL
+     has the types of <productname>Oracle</productname>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     on the <productname>PostgreSQL</productname> port.
+    </para>
+   </listitem>
+  </itemizedlist>
+
+  <para>
+   If a query calls a function that returns records, the types in its column list
+   are those of <productname>Oracle</productname>, too.  Write <literal>SELECT *
+   FROM f() AS (x float8)</literal>, not <literal>x double precision</literal>,
+   if <function>f</function> is a function in <literal>plpgsql</literal> or of an
+   extension.
+  </para>
+
+  <para>
+   Tables that exist already keep their types, also with
+   <application>pg_upgrade</application>, and dumps of this version name each type
+   so that it is restored as it was.  In a dump of an older version, a column can
+   be plain <type>double precision</type>, <type>real</type> or
+   <type>numeric</type>.  It becomes <type>FLOAT(126)</type>,
+   <type>FLOAT(63)</type> or <type>NUMBER(38,0)</type> if the dump is restored in
+   Oracle mode.  Write <type>pg_catalog.float8</type>,
+   <type>pg_catalog.float4</type> and <type>pg_catalog.numeric</type> instead in
+   the dump to keep the types.
+  </para>
+
+  <para>
+   Clients see columns of these types as <type>NUMBER</type>, whose text has no
+   zeros at the end: 1, and not 1.0.  <application>ECPG</application> puts them
+   into a <type>numeric</type> in an SQLDA, and <type>BINARY_FLOAT</type> and
+   <type>BINARY_DOUBLE</type> into a <type>float</type> and a
+   <type>double</type>.  <productname>Oracle</productname>'s <type>DATE</type> and
+   <type>TIMESTAMP</type> are strings there, in the format of
+   <varname>nls_date_format</varname> and the like.
+  </para>
+
+  <para>
+   <xref linkend="postgres-fdw"/> evaluates conditions on a column that is a
+   <type>NUMBER</type> locally, unless the option <literal>extensions</literal> of
+   the foreign server contains <literal>ivorysql_ora</literal>, which is right if
+   the other server is an <productname>IvorySQL</productname> in Oracle mode.  For
+   a <productname>PostgreSQL</productname> server, write
+   <type>pg_catalog.numeric</type> or <type>float8</type> in <command>CREATE
+   FOREIGN TABLE</command>, as <command>IMPORT FOREIGN SCHEMA</command> does.
+  </para>
+
+  <para>
+   There are some differences to <productname>Oracle</productname>:
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     A column <type>NUMERIC</type> has 38 digits at most.  In
+     <productname>Oracle</productname>, 1E+38 and larger numbers fit, too, and
+     <literal>DATA_PRECISION</literal> is null.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     The precision of a parameter or of the result of a function isn't stored.  A
+     function that returns <type>DECIMAL</type> doesn't round its result, and
+     <literal>USER_ARGUMENTS</literal> shows <type>FLOAT</type> as
+     <type>NUMBER</type> for a function that isn't in a package.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <type>INTEGER</type>, <type>INT</type> and <type>SMALLINT</type> are still the
+     types of <productname>PostgreSQL</productname>, with 32 and 16 bits.
+    </para>
+   </listitem>
+  </itemizedlist>
+ </sect2>
+
  <sect2 id="ivorysql-ora-aggregates">
   <title>Aggregate and Analytic Functions</title>
 

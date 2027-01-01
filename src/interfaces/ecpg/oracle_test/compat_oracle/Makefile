@@ -6,6 +6,7 @@ include $(top_srcdir)/$(subdir)/../Makefile.regress
 # Use special oracle compatibility switch for all tests in this directory
 ECPG += -C ORACLE
 
-TESTS = char_array char_array.c
+TESTS = char_array char_array.c \
+        types types.c
 
 all: $(TESTS)

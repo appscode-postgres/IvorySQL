@@ -48,7 +48,7 @@ RESET search_path;
 --
 begin;
 
-create table numeric_tbl (f1 numeric(18,3), f2 numeric);
+create table numeric_tbl (f1 pg_catalog.numeric(18,3), f2 pg_catalog.numeric);
 
 create view numeric_view as
   select

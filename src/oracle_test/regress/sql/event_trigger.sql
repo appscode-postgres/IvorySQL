@@ -428,10 +428,10 @@ $$;
 create event trigger no_rewrite_allowed on table_rewrite
   execute procedure test_evtrig_no_rewrite();
 
-create table rewriteme (id serial primary key, foo float, bar timestamptz);
+create table rewriteme (id serial primary key, foo pg_catalog.float8, bar timestamptz);
 insert into rewriteme
      select x * 1.001 from generate_series(1, 500) as t(x);
-alter table rewriteme alter column foo type numeric;
+alter table rewriteme alter column foo type pg_catalog.numeric;
 alter table rewriteme add column baz int default 0;
 
 -- test with more than one reason to rewrite a single table
@@ -448,7 +448,7 @@ $$;
 alter table rewriteme
  add column onemore int default 0,
  add column another int default -1,
- alter column foo type numeric(10,4);
+ alter column foo type pg_catalog.numeric(10,4);
 
 -- matview rewrite when changing access method
 CREATE MATERIALIZED VIEW heapmv USING heap AS SELECT 1 AS a;
@@ -456,7 +456,7 @@ ALTER MATERIALIZED VIEW heapmv SET ACCESS METHOD heap2;
 DROP MATERIALIZED VIEW heapmv;
 
 -- shouldn't trigger a table_rewrite event
-alter table rewriteme alter column foo type numeric(12,4);
+alter table rewriteme alter column foo type pg_catalog.numeric(12,4);
 begin;
 set timezone to 'UTC';
 alter table rewriteme alter column bar type timestamp;

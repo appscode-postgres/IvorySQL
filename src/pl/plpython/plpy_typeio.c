@@ -509,12 +509,15 @@ PLy_input_setup_func(PLyDatumToOb *arg, MemoryContext arg_mcxt,
 				arg->func = PLyBool_FromBool;
 				break;
 			case FLOAT4OID:
+			case BINARY_FLOATOID:
 				arg->func = PLyFloat_FromFloat4;
 				break;
 			case FLOAT8OID:
+			case BINARY_DOUBLEOID:
 				arg->func = PLyFloat_FromFloat8;
 				break;
 			case NUMERICOID:
+			case NUMBEROID:
 				arg->func = PLyDecimal_FromNumeric;
 				break;
 			case INT2OID:

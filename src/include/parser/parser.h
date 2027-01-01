@@ -49,6 +49,20 @@ typedef enum
 	RAW_PARSE_PLISQL_ASSIGN3,
 } RawParseMode;
 
+/*
+ * This can be added to any RawParseMode.  In Oracle mode, FLOAT, REAL, DOUBLE
+ * PRECISION, NUMERIC, DECIMAL and DEC are names for Oracle's NUMBER.  With the
+ * flag, they are the types that they are in PostgreSQL.  This is for text
+ * that was written for PostgreSQL: the scripts of extensions, and the bodies
+ * of functions in SQL and PL/pgSQL.  The PostgreSQL grammar ignores it.
+ */
+#define RAW_PARSE_PG_NUMBER_NAMES	0x100
+
+#define RAW_PARSE_WITH_PG_NUMBERS(mode) \
+	((RawParseMode) ((mode) | RAW_PARSE_PG_NUMBER_NAMES))
+#define RAW_PARSE_WITHOUT_FLAGS(mode) \
+	((RawParseMode) ((mode) & ~RAW_PARSE_PG_NUMBER_NAMES))
+
 /* Values for the backslash_quote GUC */
 typedef enum
 {

@@ -1,5 +1,5 @@
 -- create a table to use as a basis for views and materialized views in various combinations
-CREATE TABLE mvtest_t (id int NOT NULL PRIMARY KEY, type text NOT NULL, amt numeric NOT NULL);
+CREATE TABLE mvtest_t (id int NOT NULL PRIMARY KEY, type text NOT NULL, amt pg_catalog.numeric NOT NULL);
 INSERT INTO mvtest_t VALUES
   (1, 'x', 2),
   (2, 'x', 3),
@@ -99,7 +99,7 @@ REFRESH MATERIALIZED VIEW CONCURRENTLY mvtest_tvmm WITH NO DATA;
 SELECT * FROM mvtest_tvvm FOR SHARE;
 
 -- we don't support temp materialized views, so disallow this case:
-CREATE TEMP TABLE mvtest_temp_t (id int NOT NULL, type text NOT NULL, amt numeric NOT NULL);
+CREATE TEMP TABLE mvtest_temp_t (id int NOT NULL, type text NOT NULL, amt pg_catalog.numeric NOT NULL);
 CREATE MATERIALIZED VIEW mvtest_temp_tm AS SELECT * FROM mvtest_temp_t;
 
 -- test join of mv and view

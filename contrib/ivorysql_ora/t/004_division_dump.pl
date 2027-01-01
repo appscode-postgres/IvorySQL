@@ -56,7 +56,7 @@ foreach my $cond ('a / 7::number = 10::number / 7::number',
 my $objects = q{
 	CREATE VIEW %1$s_v AS SELECT i, i / 2 AS h, i / b AS ib, n / 3 AS n3 FROM t;
 	CREATE INDEX %1$s_i ON t ((i / 2));
-	CREATE TABLE %1$s_g (i int, g numeric GENERATED ALWAYS AS (i / 2) STORED, CHECK (i / 2 < 50));
+	CREATE TABLE %1$s_g (i int, g pg_catalog.numeric GENERATED ALWAYS AS (i / 2) STORED, CHECK (i / 2 < 50));
 	INSERT INTO %1$s_g (i) VALUES (7), (99);
 	CREATE VIEW %1$s_agg AS SELECT avg(i) AS a, stddev(i) AS s, stddev(n) AS sn FROM t;
 };

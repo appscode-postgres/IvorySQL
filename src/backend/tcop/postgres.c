@@ -624,7 +624,7 @@ ProcessClientWriteInterrupt(bool blocked)
  * commands are not processed any further than the raw parse stage.
  */
 static List *
-pg_parse_query_ext(const char *query_string, bool ora_names)
+pg_parse_query_ext(const char *query_string, RawParseMode mode, bool ora_names)
 {
 	List	   *raw_parsetree_list;
 
@@ -633,7 +633,7 @@ pg_parse_query_ext(const char *query_string, bool ora_names)
 	if (log_parser_stats)
 		ResetUsage();
 
-	raw_parsetree_list = raw_parser_ext(query_string, RAW_PARSE_DEFAULT, ora_names);
+	raw_parsetree_list = raw_parser_ext(query_string, mode, ora_names);
 
 	if (log_parser_stats)
 		ShowUsage("PARSER STATISTICS");
@@ -683,14 +683,21 @@ pg_parse_query_ext(const char *query_string, bool ora_names)
 List *
 pg_parse_query(const char *query_string)
 {
-	return pg_parse_query_ext(query_string, false);
+	return pg_parse_query_ext(query_string, RAW_PARSE_DEFAULT, false);
+}
+
+/* As above, with a raw parsing mode other than RAW_PARSE_DEFAULT */
+List *
+pg_parse_query_mode(const char *query_string, RawParseMode mode)
+{
+	return pg_parse_query_ext(query_string, mode, false);
 }
 
 /* The same for a statement of a client: see raw_parser_ext() */
 static List *
 pg_parse_client_query(const char *query_string)
 {
-	return pg_parse_query_ext(query_string,
+	return pg_parse_query_ext(query_string, RAW_PARSE_DEFAULT,
 							  expression_names == EXPRESSION_NAMES_ORACLE);
 }
 

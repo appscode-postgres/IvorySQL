@@ -1140,7 +1140,7 @@ DROP TABLE FKTABLE;
 -- This should fail, because we'd have to cast numeric to int which is
 -- not an implicit coercion (or use numeric=numeric, but that's not part
 -- of the integer opfamily)
-CREATE TEMP TABLE FKTABLE (ftest1 numeric);
+CREATE TEMP TABLE FKTABLE (ftest1 pg_catalog.numeric);
 ALTER TABLE FKTABLE ADD FOREIGN KEY(ftest1) references pktable;
 ERROR:  foreign key constraint "fktable_ftest1_fkey" cannot be implemented
 DETAIL:  Key columns "ftest1" of the referencing table and "ptest1" of the referenced table are of incompatible types: pg_catalog.numeric and integer.
@@ -1148,7 +1148,7 @@ DROP TABLE FKTABLE;
 DROP TABLE PKTABLE;
 -- On the other hand, this should work because int implicitly promotes to
 -- numeric, and we allow promotion on the FK side
-CREATE TEMP TABLE PKTABLE (ptest1 numeric PRIMARY KEY);
+CREATE TEMP TABLE PKTABLE (ptest1 pg_catalog.numeric PRIMARY KEY);
 INSERT INTO PKTABLE VALUES(42);
 CREATE TEMP TABLE FKTABLE (ftest1 int);
 ALTER TABLE FKTABLE ADD FOREIGN KEY(ftest1) references pktable;
@@ -2152,12 +2152,12 @@ select * from child;
 drop table child;
 drop table parent;
 -- check error cases for inheritance column merging
-create table parent (a float8, b numeric(10,4), c text collate "C");
+create table parent (a float8, b pg_catalog.numeric(10,4), c text collate "C");
 create table child (a float4) inherits (parent); -- fail
 NOTICE:  merging column "a" with inherited definition
 ERROR:  column "a" has a type conflict
 DETAIL:  pg_catalog.float8 versus pg_catalog.float4
-create table child (b decimal(10,7)) inherits (parent); -- fail
+create table child (b pg_catalog.numeric(10,7)) inherits (parent); -- fail
 NOTICE:  moving and merging column "b" with inherited definition
 DETAIL:  User-specified column moved to the position of the inherited column.
 ERROR:  column "b" has a type conflict
@@ -2167,7 +2167,7 @@ NOTICE:  moving and merging column "c" with inherited definition
 DETAIL:  User-specified column moved to the position of the inherited column.
 ERROR:  column "c" has a collation conflict
 DETAIL:  "C" versus "POSIX"
-create table child (a double precision, b decimal(10,4)) inherits (parent);
+create table child (a pg_catalog.float8, b pg_catalog.numeric(10,4)) inherits (parent);
 NOTICE:  merging column "a" with inherited definition
 NOTICE:  merging column "b" with inherited definition
 drop table child;
@@ -2691,7 +2691,7 @@ Indexes:
     "at_part_2_a_idx" btree (a)
     "at_part_2_b_idx" btree (b)
 
-alter table at_partitioned alter column b type numeric using b::numeric;
+alter table at_partitioned alter column b type pg_catalog.numeric using b::numeric;
 \d at_part_1
                    Table "public.at_part_1"
  Column |        Type        | Collation | Nullable | Default 
@@ -2868,7 +2868,7 @@ Indexes:
 btree, for table "public.test_storage"
 
 -- ALTER COLUMN TYPE with a check constraint and a child table (bug #13779)
-CREATE TABLE test_inh_check (a float check (a > 10.2), b float);
+CREATE TABLE test_inh_check (a pg_catalog.float8 check (a > 10.2), b pg_catalog.float8);
 CREATE TABLE test_inh_check_child() INHERITS(test_inh_check);
 \d test_inh_check
                 Table "public.test_inh_check"
@@ -2901,7 +2901,7 @@ select relname, conname, coninhcount, conislocal, connoinherit
  test_inh_check_child | test_inh_check_a_check |           1 | f          | f
 (2 rows)
 
-ALTER TABLE test_inh_check ALTER COLUMN a TYPE numeric;
+ALTER TABLE test_inh_check ALTER COLUMN a TYPE pg_catalog.numeric;
 \d test_inh_check
                 Table "public.test_inh_check"
  Column |        Type        | Collation | Nullable | Default 
@@ -2978,7 +2978,7 @@ select relname, conname, coninhcount, conislocal, connoinherit
  test_inh_check_child | test_inh_check_a_check |           1 | f          | f
 (6 rows)
 
-ALTER TABLE test_inh_check ALTER COLUMN b TYPE numeric;
+ALTER TABLE test_inh_check ALTER COLUMN b TYPE pg_catalog.numeric;
 NOTICE:  merging constraint "bmerged" with inherited definition
 \d test_inh_check
                 Table "public.test_inh_check"
@@ -3821,16 +3821,16 @@ DROP TYPE test_type_empty;
 --
 -- typed tables: OF / NOT OF
 --
-CREATE TYPE tt_t0 AS (z inet, x int, y numeric(8,2));
+CREATE TYPE tt_t0 AS (z inet, x int, y pg_catalog.numeric(8,2));
 ALTER TYPE tt_t0 DROP ATTRIBUTE z;
-CREATE TABLE tt0 (x int NOT NULL, y numeric(8,2));	-- OK
+CREATE TABLE tt0 (x int NOT NULL, y pg_catalog.numeric(8,2));	-- OK
 CREATE TABLE tt1 (x int, y bigint);					-- wrong base type
-CREATE TABLE tt2 (x int, y numeric(9,2));			-- wrong typmod
-CREATE TABLE tt3 (y numeric(8,2), x int);			-- wrong column order
+CREATE TABLE tt2 (x int, y pg_catalog.numeric(9,2));			-- wrong typmod
+CREATE TABLE tt3 (y pg_catalog.numeric(8,2), x int);			-- wrong column order
 CREATE TABLE tt4 (x int);							-- too few columns
-CREATE TABLE tt5 (x int, y numeric(8,2), z int);	-- too few columns
+CREATE TABLE tt5 (x int, y pg_catalog.numeric(8,2), z int);	-- too few columns
 CREATE TABLE tt6 () INHERITS (tt0);					-- can't have a parent
-CREATE TABLE tt7 (x int, q text, y numeric(8,2));
+CREATE TABLE tt7 (x int, q text, y pg_catalog.numeric(8,2));
 ALTER TABLE tt7 DROP q;								-- OK
 ALTER TABLE tt0 OF tt_t0;
 ALTER TABLE tt1 OF tt_t0;
@@ -3846,7 +3846,7 @@ ERROR:  table has extra column "z"
 ALTER TABLE tt6 OF tt_t0;
 ERROR:  typed tables cannot inherit
 ALTER TABLE tt7 OF tt_t0;
-CREATE TYPE tt_t1 AS (x int, y numeric(8,2));
+CREATE TYPE tt_t1 AS (x int, y pg_catalog.numeric(8,2));
 ALTER TABLE tt7 OF tt_t1;			-- reassign an already-typed table
 ALTER TABLE tt7 NOT OF;
 \d tt7

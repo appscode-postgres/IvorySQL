@@ -96,6 +96,12 @@ typedef struct ora_base_yy_extra_type
 	 * State variables that belong to the grammar.
 	 */
 	List	   *parsetree;		/* final parse result is delivered here */
+	bool		pg_number_names;	/* RAW_PARSE_PG_NUMBER_NAMES given? */
+
+	/* the last NUMBER that had another name, and PostgreSQL's type for it */
+	TypeName   *number_type;
+	const char *pg_number_name;
+	int			pg_number_location;	/* of the precision, or -1 */
 
 	/*
 	 * The native PG only cache one-token info include yylloc, yylval and token

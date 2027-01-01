@@ -6140,7 +6140,8 @@ inline_function(Oid funcid, Oid result_type, int32 result_typmod,
 		 * all that we care about.  Also, we can punt as soon as we detect
 		 * more than one command in the function body.
 		 */
-		raw_parsetree_list = pg_parse_query(src);
+		raw_parsetree_list = pg_parse_query_mode(src,
+											 RAW_PARSE_WITH_PG_NUMBERS(RAW_PARSE_DEFAULT));
 		if (list_length(raw_parsetree_list) != 1)
 			goto fail;
 
@@ -6848,7 +6849,8 @@ inline_sql_function_in_from(PlannerInfo *root,
 		 * skip rewriting here).  We can fail as soon as we find more than one
 		 * query, though.
 		 */
-		raw_parsetree_list = pg_parse_query(src);
+		raw_parsetree_list = pg_parse_query_mode(src,
+											 RAW_PARSE_WITH_PG_NUMBERS(RAW_PARSE_DEFAULT));
 		if (list_length(raw_parsetree_list) != 1)
 			return NULL;
 

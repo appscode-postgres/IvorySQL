@@ -55,7 +55,7 @@ FROM json_table_test vals
 			"text" text PATH '$',
 			"char(4)" char(4) PATH '$',
 			"bool" bool PATH '$',
-			"numeric" numeric PATH '$',
+			"numeric" pg_catalog.numeric PATH '$',
 			"domain" jsonb_test_domain PATH '$',
 			js json PATH '$',
 			jb jsonb PATH '$'
@@ -135,11 +135,11 @@ SELECT * FROM JSON_TABLE(jsonb '{"d1": "foo"}', '$'
 -- A DEFAULT expression whose base type matches the column type must still be
 -- coerced to the column's typmod.
 SELECT * FROM JSON_TABLE(jsonb '{}', '$'
-    COLUMNS (c numeric(4,1) PATH '$.x' DEFAULT 99999.999 ON EMPTY));
+    COLUMNS (c pg_catalog.numeric(4,1) PATH '$.x' DEFAULT 99999.999 ON EMPTY));
 SELECT * FROM JSON_TABLE(jsonb '{}', '$'
     COLUMNS (c bit(3) PATH '$.x' DEFAULT b'10101' ON EMPTY));
 SELECT * FROM JSON_TABLE(jsonb '{}', '$'
-    COLUMNS (c numeric(4,1) PATH '$.x' DEFAULT abs(NULL::numeric) ON EMPTY));
+    COLUMNS (c pg_catalog.numeric(4,1) PATH '$.x' DEFAULT abs(NULL::numeric) ON EMPTY));
 
 -- JSON_TABLE: Test backward parsing
 
@@ -152,7 +152,7 @@ SELECT * FROM
 			"text" text PATH '$',
 			"char(4)" char(4) PATH '$',
 			"bool" bool PATH '$',
-			"numeric" numeric PATH '$',
+			"numeric" pg_catalog.numeric PATH '$',
 			"domain" jsonb_test_domain PATH '$'));
 
 CREATE VIEW jsonb_table_view3 AS

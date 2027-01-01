@@ -2,9 +2,9 @@
 -- EAGER AGGREGATION
 -- Test we can push aggregation down below join
 --
-CREATE TABLE eager_agg_t1 (a int, b int, c double precision);
-CREATE TABLE eager_agg_t2 (a int, b int, c double precision);
-CREATE TABLE eager_agg_t3 (a int, b int, c double precision);
+CREATE TABLE eager_agg_t1 (a int, b int, c pg_catalog.float8);
+CREATE TABLE eager_agg_t2 (a int, b int, c pg_catalog.float8);
+CREATE TABLE eager_agg_t3 (a int, b int, c pg_catalog.float8);
 INSERT INTO eager_agg_t1 SELECT i, i, i FROM generate_series(1, 1000) i;
 INSERT INTO eager_agg_t2 SELECT i, i%10, i FROM generate_series(1, 1000) i;
 INSERT INTO eager_agg_t3 SELECT i%10, i%10, i FROM generate_series(1, 1000) i;
@@ -579,7 +579,7 @@ GROUP BY t2.b ORDER BY t2.b;
 -- Ensure a join key of a different type than the grouping key is not grouped
 -- using the grouping key's operators
 CREATE TABLE eager_agg_s1 (a int2);
-CREATE TABLE eager_agg_s2 (b int4, c double precision);
+CREATE TABLE eager_agg_s2 (b int4, c pg_catalog.float8);
 INSERT INTO eager_agg_s1 VALUES (5);
 INSERT INTO eager_agg_s2 SELECT 5, 1 FROM generate_series(1, 100);
 INSERT INTO eager_agg_s2 SELECT 65541, 1 FROM generate_series(1, 100);
