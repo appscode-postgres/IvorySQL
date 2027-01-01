@@ -74,7 +74,6 @@ UPDATE (SELECT id, sal, sal FROM iv_emp) SET sal = 1;
 UPDATE (SELECT id, sal a, sal b FROM iv_emp) SET a = 1, b = 2;
 INSERT INTO (SELECT id i, id + 1 j FROM iv_emp) VALUES (1, 3);
 UPDATE (SELECT a.id i, b.dept d FROM iv_emp a, iv_emp b WHERE a.dept = b.dept) SET d = 2;
-DELETE (SELECT a.id i, b.dept d FROM iv_emp a JOIN iv_emp b ON a.id = b.id);
 INSERT INTO (SELECT a.id i, b.dept d FROM iv_emp a, iv_emp b) VALUES (1, 2);
 UPDATE (SELECT DISTINCT dept FROM iv_emp) SET dept = 2;
 UPDATE (SELECT dept, COUNT(*) c FROM iv_emp GROUP BY dept) SET dept = 2;

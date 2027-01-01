@@ -63,6 +63,20 @@ INSERT INTO (SELECT a.id, a.fk, b.y FROM jv_a a, jv_b b WHERE a.fk = b.k) t (id,
 SELECT id, fk, x FROM jv_a ORDER BY id;
 ROLLBACK;
 
+-- DELETE takes the first key-preserved table in FROM
+BEGIN;
+DELETE FROM (SELECT a.id, b.k FROM jv_a a JOIN jv_b b ON a.id = b.k) WHERE id = 1;
+SELECT (SELECT count(*) FROM jv_a WHERE id = 1) a, (SELECT count(*) FROM jv_b WHERE k = 1) b FROM dual;
+ROLLBACK;
+BEGIN;
+DELETE FROM (SELECT a.id, b.k FROM jv_b b JOIN jv_a a ON a.id = b.k) WHERE id = 1;
+SELECT (SELECT count(*) FROM jv_a WHERE id = 1) a, (SELECT count(*) FROM jv_b WHERE k = 1) b FROM dual;
+ROLLBACK;
+BEGIN;
+DELETE FROM (SELECT a.id, b.k FROM jv_c c, jv_b b, jv_a a WHERE a.id = b.k AND c.fk = b.k) WHERE id = 1;
+SELECT (SELECT count(*) FROM jv_a WHERE id = 1) a, (SELECT count(*) FROM jv_b WHERE k = 1) b, (SELECT count(*) FROM jv_c WHERE fk = 1) c FROM dual;
+ROLLBACK;
+
 -- the errors of Oracle
 UPDATE (SELECT a.x, b.y FROM jv_a a, jv_b b WHERE a.fk = b.k) SET y = x;
 UPDATE (SELECT a.x, b.y FROM jv_b b LEFT JOIN jv_a a ON a.fk = b.k) SET x = y;
@@ -78,7 +92,6 @@ UPDATE (SELECT a.x + 1 s, b.y FROM jv_a a, jv_b b WHERE a.fk = b.k) SET s = 1;
 UPDATE (SELECT DISTINCT a.x, b.y FROM jv_a a, jv_b b WHERE a.fk = b.k) SET x = 1;
 UPDATE (SELECT a.x, b.y FROM jv_a a, jv_b b WHERE a.fk = b.k AND ROWNUM < 2) SET x = 1;
 UPDATE (SELECT a.x, b.y FROM jv_a a JOIN jv_b b ON a.fk = b.k WITH READ ONLY) SET x = 1;
-DELETE FROM (SELECT a.x, b.y FROM jv_a a JOIN jv_b b ON a.id = b.k);
 DELETE FROM (SELECT 1 FROM jv_c c, jv_c c2);
 INSERT INTO (SELECT a.id, b.y FROM jv_a a, jv_b b WHERE a.fk = b.k) VALUES (9, 1);
 INSERT INTO (SELECT a.id, b.y FROM jv_a a, jv_b b WHERE a.fk = b.k) (y) VALUES (1);
@@ -189,7 +202,9 @@ CREATE POLICY p ON jv_b USING (y = 20);
 SET ROLE regress_jv_user;
 UPDATE (SELECT a.id, a.x, b.y FROM jv_a a, jv_b b WHERE a.fk = b.k) SET x = y RETURNING id, x, y;
 RESET ROLE;
+SET client_min_messages = warning;	-- an event trigger of another test reports it
 DROP POLICY p ON jv_b;
+RESET client_min_messages;
 ALTER TABLE jv_b DISABLE ROW LEVEL SECURITY;
 DROP OWNED BY regress_jv_user;
 DROP ROLE regress_jv_user;
