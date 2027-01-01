@@ -105,60 +105,6 @@ static const struct
 	{"standby_max_data_delay", "NONE"},
 };
 
-/*
- * The languages and territories of the Globalization Support Guide, without
- * those that are supported.  Clients send those of the computer that they run
- * on when they connect, so these must not be an error.
- */
-static const char *const other_languages[] = {
-	"ALBANIAN", "AMHARIC", "ARABIC", "ARMENIAN", "ASSAMESE", "AZERBAIJANI",
-	"BANGLA", "BASQUE", "BELARUSIAN", "BRAZILIAN PORTUGUESE", "BULGARIAN",
-	"CANADIAN FRENCH", "CATALAN", "CROATIAN", "CYRILLIC KAZAKH",
-	"CYRILLIC SERBIAN", "CYRILLIC UZBEK", "CZECH", "DANISH", "DARI", "DIVEHI",
-	"DUTCH", "EGYPTIAN", "ESTONIAN", "FINNISH", "FRENCH", "GERMAN DIN",
-	"GERMAN", "GREEK", "GUJARATI", "HEBREW", "HINDI", "HUNGARIAN",
-	"ICELANDIC", "INDONESIAN", "IRISH", "ITALIAN", "JAPANESE", "KANNADA",
-	"KHMER", "KOREAN", "LAO", "LATIN AMERICAN SPANISH", "LATIN BOSNIAN",
-	"LATIN SERBIAN", "LATIN UZBEK", "LATVIAN", "LITHUANIAN", "MACEDONIAN",
-	"MALAY", "MALAYALAM", "MALTESE", "MARATHI", "MEXICAN SPANISH", "NEPALI",
-	"NORWEGIAN", "ORIYA", "PERSIAN", "POLISH", "PORTUGUESE", "PUNJABI",
-	"ROMANIAN", "RUSSIAN", "SIMPLIFIED CHINESE", "SINHALA", "SLOVAK",
-	"SLOVENIAN", "SPANISH", "SWAHILI", "SWEDISH", "TAMIL", "TELUGU", "THAI",
-	"TRADITIONAL CHINESE", "TURKISH", "TURKMEN", "UKRAINIAN", "URDU",
-	"VIETNAMESE",
-};
-
-static const char *const other_territories[] = {
-	"AFGHANISTAN", "ALBANIA", "ALGERIA", "ANGOLA", "ANTIGUA AND BARBUDA",
-	"ARGENTINA", "ARMENIA", "ARUBA", "AUSTRALIA", "AUSTRIA", "AZERBAIJAN",
-	"BAHAMAS", "BAHRAIN", "BANGLADESH", "BARBADOS", "BELARUS", "BELGIUM",
-	"BELIZE", "BERMUDA", "BOLIVIA", "BOSNIA AND HERZEGOVINA", "BOTSWANA",
-	"BRAZIL", "BULGARIA", "CAMBODIA", "CAMEROON", "CANADA", "CATALONIA",
-	"CAYMAN ISLANDS", "CHILE", "COLOMBIA", "CONGO BRAZZAVILLE",
-	"CONGO KINSHASA", "COSTA RICA", "CROATIA", "CURACAO", "CYPRUS",
-	"CZECH REPUBLIC", "DENMARK", "DJIBOUTI", "DOMINICA", "DOMINICAN REPUBLIC",
-	"ECUADOR", "EGYPT", "EL SALVADOR", "ESTONIA", "ETHIOPIA", "FINLAND",
-	"FRANCE", "FYR MACEDONIA", "GABON", "GERMANY", "GHANA", "GREECE",
-	"GRENADA", "GUATEMALA", "GUYANA", "HAITI", "HONDURAS", "HONG KONG",
-	"HUNGARY", "ICELAND", "INDIA", "INDONESIA", "IRAN", "IRAQ", "IRELAND",
-	"ISRAEL", "ITALY", "IVORY COAST", "JAMAICA", "JAPAN", "JORDAN",
-	"KAZAKHSTAN", "KENYA", "KOREA", "KUWAIT", "LAOS", "LATVIA", "LEBANON",
-	"LIBYA", "LIECHTENSTEIN", "LITHUANIA", "LUXEMBOURG", "MACAO", "MALAWI",
-	"MALAYSIA", "MALDIVES", "MALTA", "MAURITANIA", "MAURITIUS", "MEXICO",
-	"MOLDOVA", "MONTENEGRO", "MOROCCO", "MOZAMBIQUE", "NAMIBIA", "NEPAL",
-	"NEW ZEALAND", "NICARAGUA", "NIGERIA", "NORWAY", "OMAN", "PAKISTAN",
-	"PANAMA", "PARAGUAY", "PERU", "PHILIPPINES", "POLAND", "PORTUGAL",
-	"PUERTO RICO", "QATAR", "ROMANIA", "RUSSIA", "SAINT KITTS AND NEVIS",
-	"SAINT LUCIA", "SAUDI ARABIA", "SENEGAL", "SERBIA", "SIERRA LEONE",
-	"SINGAPORE", "SLOVAKIA", "SLOVENIA", "SOMALIA", "SOUTH AFRICA",
-	"SOUTH SUDAN", "SPAIN", "SRI LANKA", "SUDAN", "SURINAME", "SWAZILAND",
-	"SWEDEN", "SWITZERLAND", "SYRIA", "TAIWAN", "TANZANIA", "THAILAND",
-	"THE NETHERLANDS", "TRINIDAD AND TOBAGO", "TUNISIA", "TURKEY",
-	"TURKMENISTAN", "UGANDA", "UKRAINE", "UNITED ARAB EMIRATES",
-	"UNITED KINGDOM", "URUGUAY", "UZBEKISTAN", "VENEZUELA", "VIETNAM",
-	"YEMEN", "ZAMBIA", "ZIMBABWE",
-};
-
 /* Names of the settings that the command has changed */
 static List *changed_settings;
 
@@ -172,17 +118,6 @@ set_option(const char *name, const char *value)
 							 (superuser() ? PGC_SUSET : PGC_USERSET),
 							 PGC_S_SESSION, GUC_ACTION_SET, true, 0, false);
 	changed_settings = lappend(changed_settings, pstrdup(name));
-}
-
-static bool
-is_in_list(const char *value, const char *const *list, int length)
-{
-	for (int i = 0; i < length; i++)
-	{
-		if (pg_strcasecmp(value, list[i]) == 0)
-			return true;
-	}
-	return false;
 }
 
 /* The only value of a setting, as a string */
@@ -352,33 +287,28 @@ set_territory(const char *value)
 {
 	const OraTerritory *territory = ora_find_territory(value);
 
-	if (territory != NULL)
-	{
-		char	   *currency = ora_territory_currency(territory);
-
-		set_option("nls_territory", territory->name);
-		set_option("nls_iso_currency", territory->name);
-		if (currency != NULL)
-		{
-			set_option("nls_currency", currency);
-			set_option("nls_dual_currency", currency);
-		}
-		set_option("nls_numeric_characters", territory->numeric_characters);
-		set_option("nls_date_format", territory->date_format);
-		set_option("nls_timestamp_format", territory->timestamp_format);
-		set_option("nls_timestamp_tz_format", territory->timestamp_tz_format);
-		set_option("nls_time_format", territory->time_format);
-		set_option("nls_time_tz_format", territory->time_tz_format);
-		return;
-	}
-	if (!is_in_list(value, other_territories, lengthof(other_territories)))
+	if (territory == NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-				 errmsg("unknown NLS_TERRITORY \"%s\"", value)));
-	ereport(WARNING,
-			(errmsg("the formats of NLS_TERRITORY \"%s\" are not supported, so the current ones stay in effect",
-					value),
-			 errhint("Set those that the application needs, such as NLS_DATE_FORMAT.")));
+				 errmsg("ORA-12705: unknown NLS_TERRITORY \"%s\"", value),
+				 ora_territory_hint(value) ?
+				 errhint("Use one of these: %s.", ora_territory_hint(value)) :
+				 errdetail("The supported values are in the view \"%s\".",
+						   "V$NLS_VALID_VALUES")));
+
+	set_option("nls_territory", territory->name);
+	set_option("nls_iso_currency", territory->name);
+	set_option("nls_currency",
+			   ora_nls_currency(territory->currency, territory));
+	set_option("nls_dual_currency",
+			   ora_nls_currency(territory->dual_currency, territory));
+	set_option("nls_numeric_characters", territory->numeric_characters);
+	set_option("nls_date_format", territory->date_format);
+	set_option("nls_timestamp_format", territory->timestamp_format);
+	set_option("nls_timestamp_tz_format",
+			   psprintf("%s TZR", territory->timestamp_format));
+	set_option("nls_time_format", territory->time_format);
+	set_option("nls_time_tz_format", psprintf("%s TZR", territory->time_format));
 }
 
 /*
@@ -412,24 +342,20 @@ set_sort(const char *value)
 static void
 set_language(const char *value)
 {
-	const char *language = ora_find_language(value, NULL);
+	const OraLanguage *language = ora_find_language(value);
 
 	if (language == NULL)
-	{
-		if (!is_in_list(value, other_languages, lengthof(other_languages)))
-			ereport(ERROR,
-					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-					 errmsg("unknown NLS_LANGUAGE \"%s\"", value)));
-		ereport(WARNING,
-				(errmsg("NLS_LANGUAGE \"%s\" is not supported, so messages and the names of days and months stay English",
-						value)));
-		language = "AMERICAN";
-	}
-	set_option("nls_language", language);
-	set_option("nls_date_language", language);
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("ORA-12705: unknown NLS_LANGUAGE \"%s\"", value),
+				 errdetail("The supported values are in the view \"%s\".",
+						   "V$NLS_VALID_VALUES")));
+	set_option("nls_language", language->name);
+	set_option("nls_date_language", language->name);
 
-	/* The sort has the name of the language */
-	set_sort(ora_find_sort(language, NULL) ? language : "BINARY");
+	/* Languages can have a sort that we don't know */
+	set_sort(ora_find_sort(language->default_sort, NULL) ?
+			 language->default_sort : "BINARY");
 }
 
 /*

@@ -38,6 +38,7 @@
 #include "utils/acl.h"
 #include "utils/backend_status.h"
 #include "utils/builtins.h"
+#include "utils/formatting.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/ora_nls.h"
@@ -272,6 +273,16 @@ env_language(const char *arg)
 					GetConfigOption("nls_territory", false, false), charset);
 }
 
+static char *
+env_lang(const char *arg)
+{
+	const OraLanguage *language =
+		ora_find_language(GetConfigOption("nls_language", false, false));
+
+	return language ? asc_toupper(language->abbreviation,
+								  strlen(language->abbreviation)) : NULL;
+}
+
 /* See dbms_application_info.c */
 static char *
 env_session_info(const char *arg)
@@ -366,7 +377,7 @@ static const struct
 	{"IS_APPLICATION_ROOT", NULL, "NO"},
 	{"IS_APPLY_SERVER", NULL, "FALSE"},
 	{"IS_DG_ROLLING_UPGRADE", NULL, "FALSE"},
-	{"LANG", NULL, "US"},
+	{"LANG", env_lang, NULL},
 	{"LANGUAGE", env_language, NULL},
 	{"LDAP_SERVER_TYPE", NULL, NULL},
 	{"MODULE", env_session_info, "MODULE"},

@@ -19,6 +19,9 @@
  *
  * Plans are made again after a change of the settings.
  *
+ * What the languages and territories stand for is in ora_nls_data.c, which is
+ * generated.
+ *
  * Portions Copyright (c) 2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
@@ -31,6 +34,7 @@
 #include <ctype.h>
 
 #include "access/htup_details.h"
+#include "access/xact.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_collation.h"
 #include "catalog/pg_language.h"
@@ -39,6 +43,7 @@
 #include "catalog/pg_type.h"
 #include "commands/extension.h"
 #include "common/string.h"
+#include "common/unicode_case.h"
 #include "fmgr.h"
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
@@ -52,105 +57,14 @@
 #include "utils/guc.h"
 #include "utils/guc_hooks.h"
 #include "utils/lsyscache.h"
+#include "utils/memutils.h"
 #include "utils/ora_compatible.h"
 #include "utils/ora_nls.h"
 #include "utils/plancache.h"
 #include "utils/syscache.h"
 
-#define EURO	"\xe2\x82\xac"
-#define POUND	"\xc2\xa3"
-
-/*
- * The first one is the default.  The values are those of Oracle's documentation
- * and what is usual in the country.  The short dates (DS) of Belgium and
- * Luxembourg are those of the Unicode CLDR 48, locales nl_BE, fr_BE, de_LU and
- * lb.  The order of the long dates (DL) is that of Oracle's documentation for
- * America and Germany, and of the CLDR for the others.  Strings are in UTF-8.
- */
-static const OraTerritory territories[] = {
-	{"AMERICA", "DD-MON-RR", "DD-MON-RR HH.MI.SSXFF AM", "DD-MON-RR HH.MI.SSXFF AM TZR",
-		"HH.MI.SSXFF AM", "HH.MI.SSXFF AM TZR", ".,", "$", "$", "USD",
-	0, false, false, ORA_LONG_DATE_AMERICAN},
-	/* the currency is left alone: not every encoding has the sign */
-	{"CHINA", "DD-MON-RR", "DD-MON-RR HH.MI.SSXFF AM", "DD-MON-RR HH.MI.SSXFF AM TZR",
-		"HH.MI.SSXFF AM", "HH.MI.SSXFF AM TZR", ".,", NULL, NULL, "CNY",
-	0, false, false, ORA_LONG_DATE_NONE},
-	{"GERMANY", "DD.MM.RR", "DD.MM.RR HH24:MI:SSXFF", "DD.MM.RR HH24:MI:SSXFF TZR",
-		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ",.", EURO, "EUR", "EUR",
-	'.', false, true, ORA_LONG_DATE_GERMAN},
-	{"AUSTRIA", "DD.MM.RR", "DD.MM.RR HH24:MI:SSXFF", "DD.MM.RR HH24:MI:SSXFF TZR",
-		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ",.", EURO, "EUR", "EUR",
-	'.', false, true, ORA_LONG_DATE_GERMAN},
-	{"SWITZERLAND", "DD.MM.RR", "DD.MM.RR HH24:MI:SSXFF", "DD.MM.RR HH24:MI:SSXFF TZR",
-		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ".'", "SFr.", "SFr.", "CHF",
-	'.', false, true, ORA_LONG_DATE_GERMAN},
-	{"FRANCE", "DD/MM/RR", "DD/MM/RR HH24:MI:SSXFF", "DD/MM/RR HH24:MI:SSXFF TZR",
-		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ", ", EURO, "EUR", "EUR",
-	'/', false, true, ORA_LONG_DATE_FRENCH},
-	{"BELGIUM", "DD/MM/RR", "DD/MM/RR HH24:MI:SSXFF", "DD/MM/RR HH24:MI:SSXFF TZR",
-		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ",.", EURO, "EUR", "EUR",
-	'/', true, true, ORA_LONG_DATE_FRENCH},
-	{"LUXEMBOURG", "DD/MM/RR", "DD/MM/RR HH24:MI:SSXFF", "DD/MM/RR HH24:MI:SSXFF TZR",
-		"HH24:MI:SSXFF", "HH24:MI:SSXFF TZR", ",.", EURO, "EUR", "EUR",
-	'.', false, true, ORA_LONG_DATE_GERMAN},
-	{"UNITED KINGDOM", "DD-MON-RR", "DD-MON-RR HH24.MI.SSXFF", "DD-MON-RR HH24.MI.SSXFF TZR",
-		"HH24.MI.SSXFF", "HH24.MI.SSXFF TZR", ".,", POUND, "GBP", "GBP",
-	'/', false, true, ORA_LONG_DATE_BRITISH},
-};
-
-static const struct
-{
-	const char *name;
-	OraLanguage language;
-}			languages[] = {
-	{"AMERICAN", ORA_LANG_AMERICAN},
-	{"ENGLISH", ORA_LANG_AMERICAN},
-	{"GERMAN", ORA_LANG_GERMAN},
-	{"FRENCH", ORA_LANG_FRENCH},
-};
-
-/* Names of months and days in UTF-8, where only letters in Latin-1 are allowed */
-typedef struct DateNames
-{
-	const char *months[12];
-	const char *short_months[12];
-	const char *days[7];		/* from Sunday */
-	const char *short_days[7];
-} DateNames;
-
-static const DateNames date_names[] = {
-	[ORA_LANG_AMERICAN] = {
-		{"January", "February", "March", "April", "May", "June", "July",
-		"August", "September", "October", "November", "December"},
-		{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
-		"Nov", "Dec"},
-		{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
-		"Saturday"},
-		{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
-	},
-	[ORA_LANG_GERMAN] = {
-		{"Januar", "Februar", "M\xc3\xa4rz", "April", "Mai", "Juni", "Juli",
-		"August", "September", "Oktober", "November", "Dezember"},
-		{"Jan", "Feb", "Mrz", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt",
-		"Nov", "Dez"},
-		{"Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag",
-		"Samstag"},
-		{"So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"},
-	},
-	[ORA_LANG_FRENCH] = {
-		{"Janvier", "F\xc3\xa9vrier", "Mars", "Avril", "Mai", "Juin", "Juillet",
-			"Ao\xc3\xbbt", "Septembre", "Octobre", "Novembre",
-		"D\xc3\xa9" "cembre"},
-		{"Janv.", "F\xc3\xa9vr.", "Mars", "Avr.", "Mai", "Juin", "Juil.",
-		"Ao\xc3\xbbt", "Sept.", "Oct.", "Nov.", "D\xc3\xa9" "c."},
-		{"Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi",
-		"Samedi"},
-		{"Dim.", "Lun.", "Mar.", "Mer.", "Jeu.", "Ven.", "Sam."},
-	},
-};
-
 const OraNls ora_nls_default = {
-	'.', ',', ORA_LANG_AMERICAN, &territories[0], &territories[0], "$", "$"
+	'.', ',', &ora_base_languages[0], &ora_base_territories[0], &ora_base_territories[0], "$", "$"
 };
 const OraNls *ora_nls = &ora_nls_default;
 
@@ -182,6 +96,35 @@ static bool session_valid = false;
 
 static int	session_changes = 0;
 
+/* Names of a language in the encoding of the database */
+#define MAX_NAMES	12
+
+typedef enum LetterCase
+{
+	CASE_UPPER,
+	CASE_INITIAL,				/* only the first letter of a word is large */
+	CASE_LOWER,
+} LetterCase;
+
+typedef struct NameList
+{
+	int			count;
+	int			width;			/* characters of the longest one */
+	char	   *names[MAX_NAMES][CASE_LOWER + 1];
+	int			nchars[MAX_NAMES];
+	char32_t   *upper[MAX_NAMES];	/* to compare with */
+} NameList;
+
+typedef struct LanguageNames
+{
+	NameList	lists[ORA_NLS_NAME_KINDS];
+	int			max_size;		/* bytes of the longest one, with blanks */
+	const OraLanguage *language;
+	struct LanguageNames *next;
+} LanguageNames;
+
+static LanguageNames *language_names = NULL;	/* the ones used so far */
+
 /* State of a call of ora_nls_call() */
 typedef struct NlsCall
 {
@@ -204,58 +147,348 @@ static FuncExpr *make_nls_call(Oid target, Oid result_type, CoercionForm format,
  * ----------
  */
 
-const OraTerritory *
-ora_find_territory(const char *name)
-{
-	for (int i = 0; i < lengthof(territories); i++)
-	{
-		if (pg_strcasecmp(name, territories[i].name) == 0)
-			return &territories[i];
-	}
-	return NULL;
-}
+/* States that don't exist any more.  Nothing can stand for them. */
+static const OraNlsAlias former_territories[] = {
+	{"CZECHOSLOVAKIA", "CZECH REPUBLIC, SLOVAKIA"},
+	{"SERBIA AND MONTENEGRO", "SERBIA, MONTENEGRO"},
+	{"YUGOSLAVIA", "BOSNIA AND HERZEGOVINA, CROATIA, MONTENEGRO, SERBIA, SLOVENIA"},
+};
 
-/* Returns the name as it is written in the table, or NULL */
+/* Which territories to use instead of an unknown one?  NULL if we don't know. */
 const char *
-ora_find_language(const char *name, OraLanguage *language)
+ora_territory_hint(const char *name)
 {
-	for (int i = 0; i < lengthof(languages); i++)
+	for (int i = 0; i < lengthof(former_territories); i++)
 	{
-		if (pg_strcasecmp(name, languages[i].name) == 0)
-		{
-			if (language)
-				*language = languages[i].language;
-			return languages[i].name;
-		}
+		if (pg_strcasecmp(name, former_territories[i].name) == 0)
+			return former_territories[i].replacement;
 	}
 	return NULL;
 }
 
-/* The currency in the encoding of the database, or NULL */
-char *
-ora_territory_currency(const OraTerritory *territory)
+/*
+ * Characters that are usual in place of others that an encoding doesn't have.
+ * They are replaced in this order until the encoding has all.
+ */
+static const struct
 {
-	const char *sign = territory->currency;
+	char32_t	character;
+	char32_t	replacement;
+}			substitutes[] = {
+	{0x02bc, 0x2019},			/* apostrophes, as in Ukrainian */
+	{0x2019, '\''},
+	{0x0218, 0x015e},			/* comma and cedilla in Romanian */
+	{0x0219, 0x015f},
+	{0x021a, 0x0162},
+	{0x021b, 0x0163},
+	{0x00a5, 0xffe5},			/* yen signs, narrow and wide */
+	{0xffe5, 0x00a5},
+	{0x060c, ','},				/* Arabic comma, in long dates */
+};
+
+/* Replace all places of a string */
+static char *
+replace_string(const char *str, const char *from, const char *to)
+{
+	StringInfoData result;
+	const char *rest = str;
+	const char *found;
+
+	initStringInfo(&result);
+	while ((found = strstr(rest, from)) != NULL)
+	{
+		appendBinaryStringInfo(&result, rest, found - rest);
+		appendStringInfoString(&result, to);
+		rest = found + strlen(from);
+	}
+	appendStringInfoString(&result, rest);
+	return result.data;
+}
+
+/* Convert without substitutes; NULL if that isn't possible */
+static char *
+convert_from_utf8(const char *str, Oid proc)
+{
+	int			len = strlen(str);
+	char	   *result = palloc(len * MAX_CONVERSION_GROWTH + 1);
+
+	if (pg_do_encoding_conversion_buf(proc, PG_UTF8, GetDatabaseEncoding(),
+									  (unsigned char *) unconstify(char *, str), len,
+									  (unsigned char *) result,
+									  len * MAX_CONVERSION_GROWTH + 1,
+									  true) != len)
+		return NULL;
+
+	/* For EUC_TW, some characters are not what the server accepts itself */
+	if (!pg_verify_mbstr(GetDatabaseEncoding(), result, strlen(result), true))
+		return NULL;
+	return result;
+}
+
+/*
+ * Convert the beginning of a string from the encoding of the database to UTF-8,
+ * at most this number of characters, and stop where that isn't possible.  In a
+ * database with SQL_ASCII, our names are in UTF-8, so others can only match if
+ * they are, too.  Sets *len to the length of what has been converted.
+ */
+static char *
+convert_to_utf8(const char *str, int nchars, int *len)
+{
 	int			encoding = GetDatabaseEncoding();
+	const char *end = str;
+	unsigned char *result;
 	Oid			proc;
 
-	if (sign == NULL || pg_is_ascii(sign) ||
-		encoding == PG_UTF8 || encoding == PG_SQL_ASCII)
-		return sign ? pstrdup(sign) : NULL;
+	if (encoding == PG_SQL_ASCII)
+		encoding = PG_UTF8;
+	while (nchars-- > 0 && *end)
+	{
+		int			charlen = pg_encoding_mblen_or_incomplete(encoding, end, strlen(end));
+
+		if (charlen > strlen(end) || !pg_verify_mbstr(encoding, end, charlen, true))
+			break;
+		end += charlen;
+	}
+	*len = end - str;
+	if (encoding == PG_UTF8 || *len == 0)
+		return pnstrdup(str, *len);
+
+	proc = FindDefaultConversionProc(encoding, PG_UTF8);
+	if (!OidIsValid(proc))
+	{
+		*len = 0;
+		return pstrdup("");
+	}
+	result = palloc(*len * MAX_CONVERSION_GROWTH + 1);
+	*len = pg_do_encoding_conversion_buf(proc, encoding, PG_UTF8,
+										 (unsigned char *) pnstrdup(str, *len), *len,
+										 result, *len * MAX_CONVERSION_GROWTH + 1,
+										 true);
+	return (char *) result;
+}
+
+/*
+ * Convert a string from UTF-8 to the encoding of the database.  Returns NULL if
+ * that doesn't have all the characters.  The number of characters stays the
+ * same.
+ */
+char *
+ora_nls_from_utf8(const char *str)
+{
+	int			encoding = GetDatabaseEncoding();
+	char	   *result;
+	Oid			proc;
+
+	if (pg_is_ascii(str) || encoding == PG_UTF8 || encoding == PG_SQL_ASCII)
+		return pstrdup(str);
 
 	proc = FindDefaultConversionProc(PG_UTF8, encoding);
-	if (OidIsValid(proc))
-	{
-		int			len = strlen(sign);
-		char		dest[MAX_CONVERSION_GROWTH * 4 + 1];
+	if (!OidIsValid(proc))
+		return NULL;
+	result = convert_from_utf8(str, proc);
 
-		if (pg_do_encoding_conversion_buf(proc, PG_UTF8, encoding,
-										  (unsigned char *) unconstify(char *, sign), len,
-										  (unsigned char *) dest, sizeof(dest),
-										  true) == len)
-			return pstrdup(dest);
+	for (int i = 0; result == NULL && i < lengthof(substitutes); i++)
+	{
+		char		character[MAX_MULTIBYTE_CHAR_LEN + 1] = {0};
+		char		replacement[MAX_MULTIBYTE_CHAR_LEN + 1] = {0};
+
+		unicode_to_utf8(substitutes[i].character, (unsigned char *) character);
+		unicode_to_utf8(substitutes[i].replacement, (unsigned char *) replacement);
+		if (strstr(str, character) != NULL)
+		{
+			str = replace_string(str, character, replacement);
+			result = convert_from_utf8(str, proc);
+		}
 	}
-	return pstrdup(territory->ascii_currency);
+	return result;
+}
+
+/*
+ * A currency in the encoding of the database.  If that doesn't have the sign,
+ * it is the code of ISO 4217.
+ */
+char *
+ora_nls_currency(const char *currency, const OraTerritory *territory)
+{
+	char	   *result = ora_nls_from_utf8(currency);
+
+	return result ? result : pstrdup(territory->iso_currency);
+}
+
+/*
+ * Change the case of a character.  Everything is done one by one, so that a
+ * name has the same number of characters in each case.
+ */
+static char32_t
+change_case(const OraLanguage *language, char32_t c, LetterCase letters)
+{
+	if (language->dotless_i)
+	{
+		if (letters == CASE_LOWER)
+		{
+			if (c == 'I')
+				return 0x0131;
+			if (c == 0x0130)
+				return 'i';
+		}
+		else
+		{
+			if (c == 'i')
+				return 0x0130;
+			if (c == 0x0131)
+				return 'I';
+		}
+	}
+
+	/*
+	 * Georgian is written without capital letters.  Unicode has some for
+	 * headlines, but no other encoding and few fonts do.
+	 */
+	if (c >= 0x10d0 && c <= 0x10ff)
+		return c;
+
+	return letters == CASE_LOWER ? unicode_lowercase_simple(c) :
+		letters == CASE_INITIAL ? unicode_titlecase_simple(c) :
+		unicode_uppercase_simple(c);
+}
+
+/* Returns false if the encoding doesn't have all characters */
+static bool
+load_name(const OraLanguage *language, const char *name, NameList *list, int index)
+{
+	const unsigned char *p;
+	int			nchars = 0;
+	int			len;
+	char32_t   *chars = palloc_array(char32_t, strlen(name) + 1);
+
+	for (p = (const unsigned char *) name; *p; p += pg_utf_mblen(p))
+		chars[nchars++] = utf8_to_unicode(p);
+	chars[nchars] = 0;
+
+	/* as in INITCAP, each word begins with a capital letter */
+	for (int letters = CASE_UPPER; letters <= CASE_LOWER; letters++)
+	{
+		unsigned char *buf = palloc0(nchars * MAX_MULTIBYTE_CHAR_LEN + 1);
+		unsigned char *q = buf;
+
+		for (int i = 0; i < nchars; i++)
+		{
+			LetterCase	how = letters;
+
+			if (letters == CASE_INITIAL && i > 0 &&
+				chars[i - 1] != ' ' && chars[i - 1] != '-')
+				how = CASE_LOWER;
+			unicode_to_utf8(change_case(language, chars[i], how), q);
+			q += pg_utf_mblen(q);
+		}
+		list->names[index][letters] = ora_nls_from_utf8((char *) buf);
+		if (list->names[index][letters] == NULL)
+			return false;
+	}
+
+	/* to compare with, including substitutes that the encoding needed */
+	name = convert_to_utf8(list->names[index][CASE_UPPER], nchars, &len);
+	if (len != strlen(list->names[index][CASE_UPPER]))
+		return false;
+	nchars = 0;
+	for (p = (const unsigned char *) name; *p; p += pg_utf_mblen(p))
+		chars[nchars++] = change_case(language, utf8_to_unicode(p), CASE_UPPER);
+	list->upper[index] = chars;
+	list->nchars[index] = nchars;
+	list->width = Max(list->width, nchars);
+	return true;
+}
+
+/*
+ * The names of a language in the encoding of the database, or NULL if that
+ * doesn't have all the characters.
+ */
+static const LanguageNames *
+load_names(const OraLanguage *language)
+{
+	MemoryContext context;
+	MemoryContext oldcontext;
+	LanguageNames *result;
+	bool		ok = true;
+
+	for (const LanguageNames *names = language_names; names; names = names->next)
+	{
+		if (names->language == language)
+			return names;
+	}
+
+	context = AllocSetContextCreate(CurrentMemoryContext, "names of a language",
+									ALLOCSET_SMALL_SIZES);
+	oldcontext = MemoryContextSwitchTo(context);
+	result = palloc0_object(LanguageNames);
+	for (int kind = 0; ok && kind < ORA_NLS_NAME_KINDS; kind++)
+	{
+		NameList   *list = &result->lists[kind];
+		const char *const *names = NULL;
+
+		switch ((OraNlsNames) kind)
+		{
+			case ORA_NLS_MONTH:
+				names = language->months;
+				list->count = 12;
+				break;
+			case ORA_NLS_DATE_MONTH:
+				names = language->date_months[0] ? language->date_months :
+					language->months;
+				list->count = 12;
+				break;
+			case ORA_NLS_SHORT_MONTH:
+				names = language->short_months;
+				list->count = 12;
+				break;
+			case ORA_NLS_DAY:
+				names = language->days;
+				list->count = 7;
+				break;
+			case ORA_NLS_SHORT_DAY:
+				names = language->short_days;
+				list->count = 7;
+				break;
+			case ORA_NLS_AMPM:
+				names = language->ampm;
+				list->count = 2;
+				break;
+			case ORA_NLS_ERA:
+				names = language->era;
+				list->count = 2;
+				break;
+		}
+		for (int i = 0; ok && i < list->count; i++)
+		{
+			ok = load_name(language, names[i], list, i);
+			for (int letters = CASE_UPPER; ok && letters <= CASE_LOWER; letters++)
+				result->max_size = Max(result->max_size,
+									   (int) strlen(list->names[i][letters]));
+		}
+		result->max_size += list->width;
+	}
+	MemoryContextSwitchTo(oldcontext);
+
+	if (!ok)
+	{
+		MemoryContextDelete(context);
+		return NULL;
+	}
+	MemoryContextSetParent(context, TopMemoryContext);
+	result->language = language;
+	result->next = language_names;
+	language_names = result;
+	return result;
+}
+
+/*
+ * Does the encoding of the database have all characters for the names?  This
+ * must be called in a transaction.
+ */
+bool
+ora_language_fits_encoding(const OraLanguage *language)
+{
+	return language->english || load_names(language) != NULL;
 }
 
 /* Two different characters of one byte, that can't be part of a number */
@@ -297,6 +530,11 @@ check_nls_territory(char **newval, void **extra, GucSource source)
 		GUC_check_errcode(ERRCODE_INVALID_PARAMETER_VALUE);
 		GUC_check_errmsg("Cannot access NLS data files "
 						 "or invalid environment specified");
+		if (ora_territory_hint(*newval))
+			GUC_check_errhint("Use one of these: %s.", ora_territory_hint(*newval));
+		else
+			GUC_check_errdetail("The supported values are in the view \"%s\".",
+								"V$NLS_VALID_VALUES");
 		return false;
 	}
 	return set_canonical(newval, territory->name);
@@ -305,14 +543,29 @@ check_nls_territory(char **newval, void **extra, GucSource source)
 bool
 check_nls_language(char **newval, void **extra, GucSource source)
 {
-	const char *name = ora_find_language(*newval, NULL);
+	const OraLanguage *language = ora_find_language(*newval);
 
-	if (name == NULL)
+	if (language == NULL)
 	{
-		GUC_check_errdetail("The supported values are AMERICAN, ENGLISH, GERMAN and FRENCH.");
+		GUC_check_errdetail("The supported values are in the view \"%s\".",
+							"V$NLS_VALID_VALUES");
 		return false;
 	}
-	return set_canonical(newval, name);
+
+	/*
+	 * Find out now and not in the next query whether the names can be
+	 * written.  That needs the catalogs.  If they aren't available yet, as
+	 * for a value in the configuration file, the query has the error.
+	 */
+	if (IsTransactionState() && OidIsValid(MyDatabaseId) &&
+		!ora_language_fits_encoding(language))
+	{
+		GUC_check_errcode(ERRCODE_UNTRANSLATABLE_CHARACTER);
+		GUC_check_errdetail("The encoding \"%s\" of the database doesn't have all characters for the names of days and months.",
+							GetDatabaseEncodingName());
+		return false;
+	}
+	return set_canonical(newval, language->name);
 }
 
 bool
@@ -370,8 +623,8 @@ check_nls_currency(char **newval, void **extra, GucSource source)
  * A setting has changed.  Plans have the old one, and so have constants that
  * were made from strings.
  */
-static void
-settings_changed(void)
+void
+ora_nls_settings_changed(void)
 {
 	session_valid = false;
 	ResetPlanCache();
@@ -382,7 +635,7 @@ void \
 assign_ ## setting(const char *newval, void *extra) \
 { \
 	if (setting == NULL || newval == NULL || strcmp(setting, newval) != 0) \
-		settings_changed(); \
+		ora_nls_settings_changed(); \
 }
 
 NLS_ASSIGN_HOOK(nls_territory)
@@ -396,6 +649,22 @@ NLS_ASSIGN_HOOK(nls_date_format)
 NLS_ASSIGN_HOOK(nls_timestamp_format)
 NLS_ASSIGN_HOOK(nls_timestamp_tz_format)
 
+/*
+ * A setting has a name that is not in the tables.  It can come from the
+ * configuration file, or have been in ora_nls.conf before.  Without Oracle mode
+ * it doesn't matter.
+ */
+static void
+check_known(const char *setting, const char *value)
+{
+	if (database_mode == DB_ORACLE)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("value \"%s\" of %s is not supported", value, setting),
+				 errdetail("The supported values are in the view \"%s\".",
+						   "V$NLS_VALID_VALUES")));
+}
+
 static const OraNls *
 session_settings(void)
 {
@@ -405,14 +674,24 @@ session_settings(void)
 
 		nls->decimal = nls_numeric_characters[0];
 		nls->group = nls_numeric_characters[1];
-		nls->language = ORA_LANG_AMERICAN;
-		(void) ora_find_language(nls_date_language, &nls->language);
+		nls->language = ora_find_language(nls_date_language);
+		if (nls->language == NULL)
+		{
+			check_known("NLS_DATE_LANGUAGE", nls_date_language);
+			nls->language = &ora_base_languages[0];
+		}
 		nls->territory = ora_find_territory(nls_territory);
 		if (nls->territory == NULL)
-			nls->territory = &territories[0];
+		{
+			check_known("NLS_TERRITORY", nls_territory);
+			nls->territory = &ora_base_territories[0];
+		}
 		nls->iso_currency = ora_find_territory(nls_iso_currency);
 		if (nls->iso_currency == NULL)
-			nls->iso_currency = &territories[0];
+		{
+			check_known("NLS_ISO_CURRENCY", nls_iso_currency);
+			nls->iso_currency = &ora_base_territories[0];
+		}
 		nls->currency = nls_currency;
 		nls->dual_currency = nls_dual_currency;
 
@@ -420,14 +699,11 @@ session_settings(void)
 		if (nls->decimal != '.')
 			session_changes |= NLS_PLAIN_NUMBER | NLS_NUMBER | NLS_DATE;
 		if (nls->group != ',' ||
-			nls->iso_currency != &territories[0] ||
+			nls->iso_currency != &ora_base_territories[0] ||
 			strcmp(nls->currency, "$") != 0 ||
 			strcmp(nls->dual_currency, "$") != 0)
 			session_changes |= NLS_NUMBER;
-		if (nls->language != ORA_LANG_AMERICAN ||
-			nls->territory->week_starts_monday ||
-			nls->territory->date_separator != 0 ||
-			nls->territory->long_date != ORA_LONG_DATE_AMERICAN)
+		if (!nls->language->english || nls->territory != &ora_base_territories[0])
 			session_changes |= NLS_DATE;
 
 		session_sort = ORA_SORT_BINARY;
@@ -464,148 +740,131 @@ ora_nls_in_use(void)
  * ----------
  */
 
-/* Change the case of a name; its letters are in ASCII or Latin-1 */
-static void
-change_case(char *name, char letters)
+pg_noreturn static void
+ora_language_error(const OraLanguage *language)
 {
-	bool		first = true;
-
-	for (char *p = name; *p; p++)
-	{
-		bool		upper = letters == 'U' || (letters == 'I' && first);
-
-		if ((unsigned char) *p == 0xc3)
-		{
-			/* the second byte of a letter is 80..9e, or a0..be if it's small */
-			p++;
-			if (upper)
-				*p &= ~0x20;
-			else
-				*p |= 0x20;
-		}
-		else
-			*p = upper ? pg_ascii_toupper(*p) : pg_ascii_tolower(*p);
-		first = false;
-	}
+	ereport(ERROR,
+			(errcode(ERRCODE_UNTRANSLATABLE_CHARACTER),
+			 errmsg("the encoding \"%s\" of the database doesn't have all characters for the language \"%s\"",
+					GetDatabaseEncodingName(), language->name)));
 }
 
-/* Number of characters */
-static int
-utf8_length(const char *str)
+static const LanguageNames *
+current_names(void)
 {
-	int			result = 0;
+	const LanguageNames *result = load_names(ora_nls->language);
 
-	for (; *str; str++)
-	{
-		if (((unsigned char) *str & 0xc0) != 0x80)
-			result++;
-	}
+	if (result == NULL)
+		ora_language_error(ora_nls->language);
 	return result;
 }
 
-static char *
-make_name(const char *const *names, int count, int index, char letters, bool fill)
+/*
+ * Write a name, and return where it ends.  "index" is from 0 for January, for
+ * Sunday, for AM and for AD.  "letters" is U for upper case, L for lower case,
+ * and I if only the first letter is large.  With "fill" it gets the width of the
+ * longest one.
+ */
+char *
+ora_nls_write_name(char *s, OraNlsNames kind, int index, char letters, bool fill)
 {
-	StringInfoData buf;
-	char	   *result;
+	const NameList *list = &current_names()->lists[kind];
 
-	initStringInfo(&buf);
-	appendStringInfoString(&buf, names[index]);
-	change_case(buf.data, letters);
+	s = stpcpy(s, list->names[index][letters == 'U' ? CASE_UPPER :
+									 letters == 'L' ? CASE_LOWER : CASE_INITIAL]);
 	if (fill)
 	{
-		int			width = 0;
-
-		for (int i = 0; i < count; i++)
-			width = Max(width, utf8_length(names[i]));
-		appendStringInfoSpaces(&buf, width - utf8_length(buf.data));
+		for (int i = list->nchars[index]; i < list->width; i++)
+			*s++ = ' ';
+		*s = '\0';
 	}
-	result = pg_any_to_server(buf.data, buf.len, PG_UTF8);
+	return s;
+}
+
+/* The space that a name can need, without the final zero */
+int
+ora_nls_max_name_size(void)
+{
+	return current_names()->max_size;
+}
+
+/*
+ * Which is the longest name that the string starts with?  Returns its number
+ * from 0, or -1.  If there is a longer one than *len characters, this is set to
+ * its length.
+ */
+static int
+match_list(const NameList *list, const char32_t *str, int *len)
+{
+	int			result = -1;
+
+	for (int i = 0; i < list->count; i++)
+	{
+		if (list->nchars[i] > *len &&
+			memcmp(str, list->upper[i], list->nchars[i] * sizeof(char32_t)) == 0)
+		{
+			result = i;
+			*len = list->nchars[i];
+		}
+	}
 	return result;
 }
 
 /*
- * The name of a month, from 1, or of a day, from 0 for Sunday.  "letters" is U
- * for upper case, L for lower case, and I if only the first letter is large.
- * With "fill" it gets the width of the longest one.
- */
-char *
-ora_nls_month_name(int month, bool abbreviated, char letters, bool fill)
-{
-	const DateNames *names = &date_names[ora_nls->language];
-
-	return make_name(abbreviated ? names->short_months : names->months, 12,
-					 month - 1, letters, fill);
-}
-
-char *
-ora_nls_day_name(int day, bool abbreviated, char letters, bool fill)
-{
-	const DateNames *names = &date_names[ora_nls->language];
-
-	return make_name(abbreviated ? names->short_days : names->days, 7,
-					 day, letters, fill);
-}
-
-/*
- * Does the string start with one of the names?  Returns its number from 0, or
- * -1.  *len is set to the length in the string.
+ * Does the string start with one of the names of the one or two kinds?  Returns
+ * its number from 0, or -1.  *len is set to the length in the string.
  */
 static int
-match_name(const char *const *names, int count, const char *str, size_t *len)
+match_kinds(OraNlsNames kind1, OraNlsNames kind2, const char *str, size_t *len)
 {
-	char	   *utf8 = pg_server_to_any(str, strlen(str), PG_UTF8);
+	const LanguageNames *names = current_names();
+	int			width = Max(names->lists[kind1].width, names->lists[kind2].width);
+	char32_t   *chars = palloc0_array(char32_t, width + 1);
+	int			encoding = GetDatabaseEncoding();
+	unsigned char *utf8;
+	int			utf8_len;
+	int			nchars = 0;
+	int			result;
+	int			other;
 
-	for (int i = 0; i < count; i++)
-	{
-		size_t		namelen = strlen(names[i]);
-		char	   *name;
-		char	   *start;
-		bool		found;
+	/* a name can't be longer than this */
+	utf8 = (unsigned char *) convert_to_utf8(str, width, &utf8_len);
+	for (const unsigned char *p = utf8; *p && nchars < width; p += pg_utf_mblen(p))
+		chars[nchars++] = change_case(ora_nls->language, utf8_to_unicode(p), CASE_UPPER);
 
-		if (strlen(utf8) < namelen)
-			continue;
-		name = pstrdup(names[i]);
-		start = pnstrdup(utf8, namelen);
-		if (pg_encoding_verifymbstr(PG_UTF8, start, namelen) != namelen)
-			continue;
-		change_case(name, 'U');
-		change_case(start, 'U');
-		found = strcmp(name, start) == 0;
-		pfree(name);
-		pfree(start);
-		if (found)
-		{
-			int			nchars = utf8_length(names[i]);
-			const char *p = str;
+	nchars = 0;
+	result = match_list(&names->lists[kind1], chars, &nchars);
+	other = match_list(&names->lists[kind2], chars, &nchars);
+	if (other >= 0)
+		result = other;
 
-			while (nchars-- > 0)
-				p += pg_mblen_cstr(p);
-			*len = p - str;
-			return i;
-		}
-	}
 	*len = 0;
-	return -1;
+	if (encoding == PG_SQL_ASCII)
+		encoding = PG_UTF8;
+	while (nchars-- > 0)
+		*len += pg_encoding_mblen(encoding, str + *len);
+	pfree(chars);
+	pfree(utf8);
+	return result;
 }
 
 /* Full or abbreviated names */
 int
 ora_nls_match_month(const char *str, size_t *len)
 {
-	const DateNames *names = &date_names[ora_nls->language];
-	int			result = match_name(names->months, 12, str, len);
-
-	return result >= 0 ? result : match_name(names->short_months, 12, str, len);
+	return match_kinds(ORA_NLS_MONTH, ORA_NLS_SHORT_MONTH, str, len);
 }
 
 int
 ora_nls_match_day(const char *str, size_t *len)
 {
-	const DateNames *names = &date_names[ora_nls->language];
-	int			result = match_name(names->days, 7, str, len);
+	return match_kinds(ORA_NLS_DAY, ORA_NLS_SHORT_DAY, str, len);
+}
 
-	return result >= 0 ? result : match_name(names->short_days, 7, str, len);
+int
+ora_nls_match_name(OraNlsNames kind, const char *str, size_t *len)
+{
+	return match_kinds(kind, kind, str, len);
 }
 
 /*
@@ -713,11 +972,14 @@ ora_nls_parse_param(const char *param, bool is_number, OraNls *result)
 		}
 		else if (!is_number && pg_strcasecmp(name, "nls_date_language") == 0)
 		{
-			if (ora_find_language(value.data, &result->language) == NULL)
+			result->language = ora_find_language(value.data);
+			if (result->language == NULL)
 				ereport(ERROR,
 						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 						 errmsg("value \"%s\" of %s is not supported",
 								value.data, "NLS_DATE_LANGUAGE")));
+			if (!ora_language_fits_encoding(result->language))
+				ora_language_error(result->language);
 		}
 		else
 			break;
@@ -849,15 +1111,25 @@ ora_convert_literal(PG_FUNCTION_ARGS)
 static char *
 write_settings(const OraNls *nls)
 {
-	return psprintf("%c%c%d,%d,%d,%d,%s%s", nls->decimal, nls->group,
-					(int) nls->language, (int) (nls->territory - territories),
-					(int) (nls->iso_currency - territories),
+	int			language = 0;
+	int			territory = 0;
+	int			iso = 0;
+
+	while (ora_get_language(language) != nls->language)
+		language++;
+	while (ora_get_territory(territory) != nls->territory)
+		territory++;
+	while (ora_get_territory(iso) != nls->iso_currency)
+		iso++;
+	return psprintf("%c%c%u,%d,%d,%d,%d,%s%s", nls->decimal, nls->group,
+					ora_nls_file_version, language, territory, iso,
 					(int) strlen(nls->currency), nls->currency, nls->dual_currency);
 }
 
 static void
 read_settings(char *str, OraNls *nls)
 {
+	unsigned int version;
 	int			language;
 	int			territory;
 	int			iso;
@@ -865,14 +1137,23 @@ read_settings(char *str, OraNls *nls)
 	int			pos = 0;
 
 	if (strlen(str) < 2 ||
-		sscanf(str + 2, "%d,%d,%d,%d,%n", &language, &territory, &iso, &len, &pos) != 4 ||
+		sscanf(str + 2, "%u,%d,%d,%d,%d,%n", &version, &language, &territory, &iso,
+			   &len, &pos) != 5 ||
 		pos == 0)
 		elog(ERROR, "invalid NLS settings in a plan");
+
+	/* A query that is still running, or a worker for it that starts now */
+	if (version != ora_nls_file_version)
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("the file \"%s\" has changed while the query was running",
+						"ora_nls.conf"),
+				 errhint("Run the query again.")));
 	nls->decimal = str[0];
 	nls->group = str[1];
-	nls->language = (OraLanguage) language;
-	nls->territory = &territories[territory];
-	nls->iso_currency = &territories[iso];
+	nls->language = ora_get_language(language);
+	nls->territory = ora_get_territory(territory);
+	nls->iso_currency = ora_get_territory(iso);
 	nls->currency = pnstrdup(str + 2 + pos, len);
 	nls->dual_currency = pstrdup(str + 2 + pos + len);
 }

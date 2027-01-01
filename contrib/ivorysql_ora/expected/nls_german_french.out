@@ -176,8 +176,8 @@ SELECT TO_CHAR(DATE '2026-12-02', 'DD-MON-YYYY', 'NLS_DATE_LANGUAGE=AMERICAN') A
  02-DEC-2026 | Mercredi 2 Décembre | 02.12.26 | 02.08.26 00:00:00.000000000
 (1 row)
 
-SELECT TO_CHAR(SYSDATE, 'MON', 'NLS_DATE_LANGUAGE = DUTCH') FROM dual;
-ERROR:  value "DUTCH" of NLS_DATE_LANGUAGE is not supported
+SELECT TO_CHAR(SYSDATE, 'MON', 'NLS_DATE_LANGUAGE = KLINGON') FROM dual;
+ERROR:  value "KLINGON" of NLS_DATE_LANGUAGE is not supported
 SELECT TO_CHAR(SYSDATE, 'MON', 'NLS_CURRENCY = X') FROM dual;
 ERROR:  ORA-12702: invalid NLS parameter string used in SQL function
 -- what belongs to a table always has the default settings
@@ -520,9 +520,9 @@ DETAIL:  These must be the decimal character and the group separator, two differ
 ALTER SESSION SET NLS_NUMERIC_CHARACTERS = ',';
 ERROR:  invalid value for parameter "nls_numeric_characters": ","
 DETAIL:  These must be the decimal character and the group separator, two different characters that are not letters, digits or one of + - < >.
-ALTER SESSION SET NLS_DATE_LANGUAGE = DUTCH;
-ERROR:  invalid value for parameter "nls_date_language": "dutch"
-DETAIL:  The supported values are AMERICAN, ENGLISH, GERMAN and FRENCH.
+ALTER SESSION SET NLS_DATE_LANGUAGE = KLINGON;
+ERROR:  invalid value for parameter "nls_date_language": "klingon"
+DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
 ALTER SESSION SET NLS_SORT = XGERMAN;
 ERROR:  value "xgerman" of NLS_SORT is not supported
 DETAIL:  The supported values are BINARY, GERMAN and FRENCH.
@@ -577,5 +577,5 @@ INFO:  GERMANY: Thursday, 5. March 2026
 INFO:  LUXEMBOURG: Thursday, 5. March 2026
 INFO:  SWITZERLAND: Thursday, 5. March 2026
 INFO:  UNITED KINGDOM: Thursday, 5 March 2026
-INFO:  format element DL is not supported for NLS_TERRITORY CHINA
+INFO:  CHINA: 2026年3月5日thursday
 ALTER SESSION SET NLS_TERRITORY = AMERICA;

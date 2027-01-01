@@ -123,6 +123,7 @@
 #include "utils/datetime.h"
 #include "utils/guc.h"
 #include "utils/memutils.h"
+#include "utils/ora_nls.h"
 #include "utils/ora_compatible.h"
 #include "utils/pidfile.h"
 #include "utils/timestamp.h"
@@ -1470,6 +1471,9 @@ PostmasterMain(int argc, char *argv[])
 		 * to the log.
 		 */
 	}
+
+	/* Languages and territories of Oracle; this never fails */
+	ora_nls_read_file();
 
 #ifdef HAVE_PTHREAD_IS_THREADED_NP
 

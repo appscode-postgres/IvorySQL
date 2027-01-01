@@ -128,6 +128,12 @@
       <entry>Language and format settings</entry>
      </row>
      <row>
+      <entry><literal>V$NLS_VALID_VALUES</literal>,
+       <literal>NLS_LOCALE_DATA</literal></entry>
+      <entry>Languages and territories, and what they stand for; see <xref
+       linkend="ivorysql-ora-nls"/></entry>
+     </row>
+     <row>
       <entry><literal>V$VERSION</literal>,
        <literal>PRODUCT_COMPONENT_VERSION</literal>,
        <literal>V$INSTANCE</literal>, <literal>V$DATABASE</literal>,
@@ -336,24 +342,15 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
     <term><literal>NLS_TERRITORY</literal></term>
     <listitem>
      <para>
-      <literal>AMERICA</literal>, <literal>AUSTRIA</literal>,
-      <literal>BELGIUM</literal>, <literal>CHINA</literal>,
-      <literal>FRANCE</literal>, <literal>GERMANY</literal>,
-      <literal>LUXEMBOURG</literal>, <literal>SWITZERLAND</literal> or
-      <literal>UNITED KINGDOM</literal>.  This also sets the formats for dates
-      and timestamps, <literal>NLS_NUMERIC_CHARACTERS</literal> and the
+      The territories of <productname>Oracle</productname>, which the view
+      <literal>V$NLS_VALID_VALUES</literal> shows.  This also sets the formats
+      for dates and timestamps, <literal>NLS_NUMERIC_CHARACTERS</literal> and the
       currencies to the defaults of the territory, except those that are set in
       the same command.  The format elements <literal>D</literal>,
       <literal>DL</literal>, <literal>DS</literal> and <literal>TS</literal>, and
       <literal>TRUNC</literal> and <literal>ROUND</literal> to a week, follow
-      the territory, too.
-     </para>
-     <para>
-      Clients send the territory of the computer that they run on when they
-      connect.  Therefore the other territories of
-      <productname>Oracle</productname> are not an error, but give a warning and
-      change nothing.  Applications that rely on the formats of such a territory
-      have to set them, for example <literal>NLS_DATE_FORMAT</literal>.
+      the territory, too.  See <xref linkend="ivorysql-ora-nls"/> for where the
+      values can differ from <productname>Oracle</productname>.
      </para>
     </listitem>
    </varlistentry>
@@ -385,14 +382,13 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
     <term><literal>NLS_LANGUAGE</literal>, <literal>NLS_DATE_LANGUAGE</literal></term>
     <listitem>
      <para>
-      <literal>AMERICAN</literal>, or <literal>ENGLISH</literal>, which means
-      the same here, <literal>GERMAN</literal> or <literal>FRENCH</literal>, for
-      the names of days and months.  <literal>NLS_LANGUAGE</literal> also sets
+      The languages of <productname>Oracle</productname>, for the names of days
+      and months and for <literal>AM</literal>, <literal>PM</literal>,
+      <literal>AD</literal> and <literal>BC</literal>.
+      <literal>NLS_LANGUAGE</literal> also sets
       <literal>NLS_DATE_LANGUAGE</literal> and <literal>NLS_SORT</literal>, but
-      messages stay English.  It
-      accepts the other languages of <productname>Oracle</productname> with a
-      warning, since clients send it when they connect, and uses English names
-      then.  For <literal>NLS_DATE_LANGUAGE</literal> they are an error.
+      messages stay English.  A language whose letters the encoding of the
+      database doesn't have is an error.
      </para>
     </listitem>
    </varlistentry>
@@ -696,19 +692,192 @@ SELECT 1.5 || '', TO_NUMBER('1,5'), TO_CHAR(DATE '2026-12-02', 'DD MONTH') FROM 
   </para>
 
   <para>
-   Some details differ from <productname>Oracle</productname>.  The format
-   elements <literal>AD</literal>, <literal>BC</literal>, <literal>AM</literal>
-   and <literal>PM</literal>, with or without points, are English in all
-   languages.  The long date, which is the format element
-   <literal>DL</literal>, has the order that is usual in the territory, and is
-   not available for <literal>CHINA</literal>.  The dual currency, which the format element <literal>U</literal> shows, can be
-   different: it is <literal>SFr.</literal> for <literal>SWITZERLAND</literal>
-   and the pound sign for <literal>UNITED KINGDOM</literal>.  Set
-   <literal>NLS_DUAL_CURRENCY</literal> if a program needs another one.  The
-   format elements <literal>DL</literal>, <literal>DS</literal> and
-   <literal>TS</literal> only work in
-   <function>TO_CHAR</function>; <function>TO_DATE</function> raises an error.
+   The format elements <literal>DL</literal>, <literal>DS</literal> and
+   <literal>TS</literal> only work in <function>TO_CHAR</function>;
+   <function>TO_DATE</function> raises an error.
   </para>
+
+  <sect3 id="ivorysql-ora-nls-values">
+   <title>Where the Values Come From</title>
+
+   <para>
+    All 84 languages and 159 territories in the documentation of
+    <productname>Oracle</productname> are available, and its obsolete names
+    <literal>BENGALI</literal>, <literal>CIS</literal> and
+    <literal>MACEDONIA</literal>.  What they stand for is not taken from
+    <productname>Oracle</productname>: most of it is from the Unicode Common
+    Locale Data Repository (<acronym>CLDR</acronym>), which has what is usual in
+    each country today.  <emphasis>So for many languages and territories, names
+    and formats can differ from those of <productname>Oracle</productname></emphasis>.
+    A program is independent of this if it gives the format explicitly, in the
+    call of the conversion function or with settings such as
+    <literal>NLS_DATE_FORMAT</literal>.  Where a program relies on other
+    defaults, put them in the file that <xref linkend="ivorysql-ora-nls-file"/>
+    describes.
+   </para>
+
+   <para>
+    The view <literal>NLS_LOCALE_DATA</literal> shows each value and its source:
+<programlisting>
+SELECT field, value, source FROM nls_locale_data
+  WHERE kind = 'TERRITORY' AND name = 'JAPAN' AND field LIKE '%DATE%' ORDER BY field;
+    field    |     value      |   source
+-------------+----------------+------------
+ DATE_FORMAT | RR-MM-DD       | DOCUMENTED
+ LONG_DATE   | %Y年%n月%e日%a | CLDR
+ SHORT_DATE  | %Y/%n/%e       | CLDR
+</programlisting>
+   </para>
+
+   <table id="ivorysql-ora-nls-sources">
+    <title>Sources of the Values of Languages and Territories</title>
+    <tgroup cols="2">
+     <colspec colname="col1" colwidth="1*"/>
+     <colspec colname="col2" colwidth="3*"/>
+     <thead>
+      <row>
+       <entry>Source</entry>
+       <entry>Values</entry>
+      </row>
+     </thead>
+     <tbody>
+      <row>
+       <entry><literal>DOCUMENTED</literal></entry>
+       <entry>From the public documentation of
+        <productname>Oracle</productname>: all names and abbreviations of
+        languages and their default sorts, the date formats of
+        <literal>AMERICA</literal>, <literal>ESTONIA</literal>,
+        <literal>JAPAN</literal> and <literal>UNITED KINGDOM</literal>, and the
+        abbreviated months of <literal>GERMAN</literal> and
+        <literal>FRENCH</literal></entry>
+      </row>
+      <row>
+       <entry><literal>IVORYSQL</literal></entry>
+       <entry>A choice of ours, mostly to keep what earlier releases had: single
+        values of <literal>AMERICA</literal>, <literal>AUSTRIA</literal>,
+        <literal>BELGIUM</literal>, <literal>CHINA</literal>,
+        <literal>GERMANY</literal>, <literal>HAITI</literal>,
+        <literal>LUXEMBOURG</literal>, <literal>PANAMA</literal>,
+        <literal>SWITZERLAND</literal> and <literal>UNITED KINGDOM</literal>,
+        the names of <literal>DIVEHI</literal>, <literal>AD</literal> and
+        <literal>BC</literal> in <literal>GERMAN</literal> and
+        <literal>FRENCH</literal>, and the default territories</entry>
+      </row>
+      <row>
+       <entry><literal>LOCAL FILE</literal></entry>
+       <entry>From the file <filename>ora_nls.conf</filename> of this
+        server</entry>
+      </row>
+      <row>
+       <entry><literal>CLDR</literal></entry>
+       <entry>All others</entry>
+      </row>
+     </tbody>
+    </tgroup>
+   </table>
+
+   <para>
+    These are not available:
+   </para>
+
+   <itemizedlist>
+    <listitem>
+     <para>
+      <literal>CZECHOSLOVAKIA</literal>, <literal>SERBIA AND
+      MONTENEGRO</literal> and <literal>YUGOSLAVIA</literal>, as several
+      territories have replaced each of them.  The error names these.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Messages in other languages than English.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Other languages for the format elements with points:
+      <literal>A.M.</literal>, <literal>P.M.</literal>,
+      <literal>A.D.</literal> and <literal>B.C.</literal> are English in all
+      languages.  <literal>AM</literal>, <literal>PM</literal>,
+      <literal>AD</literal> and <literal>BC</literal> follow
+      <literal>NLS_DATE_LANGUAGE</literal>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Languages that the encoding of the database can't represent, such as
+      <literal>JAPANESE</literal> in a database with the encoding
+      <literal>LATIN1</literal>.  <literal>V$NLS_VALID_VALUES</literal> leaves
+      them out.  If only the sign of a currency is missing, it is replaced by the
+      code of the currency, such as <literal>EUR</literal>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Other calendars than <literal>GREGORIAN</literal>.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Other names than <literal>BINARY</literal>, <literal>GERMAN</literal> and
+      <literal>FRENCH</literal> for <literal>NLS_SORT</literal>.
+      <literal>NLS_LANGUAGE</literal> sets <literal>NLS_SORT</literal> to
+      <literal>BINARY</literal> if the sort of the language isn't one of these.
+     </para>
+    </listitem>
+   </itemizedlist>
+
+   <para>
+    The data of the <acronym>CLDR</acronym> is copyrighted by Unicode, Inc. and
+    used under the Unicode License, which is in the file
+    <filename>LICENSE.cldr</filename> in the documentation directory of the
+    installation, as <literal>pg_config --docdir</literal> shows it.
+   </para>
+  </sect3>
+
+  <sect3 id="ivorysql-ora-nls-file">
+   <title>Values of Your Own</title>
+
+   <para>
+    The file <filename>ora_nls.conf</filename> in the data directory can change
+    each value, and can add languages and territories.
+    <application>initdb</application> makes it with comments that explain all
+    sections and fields, and with examples.  The order of the lines doesn't
+    matter, and a value must not be there twice.  This one changes two values of a
+    territory and adds another:
+<programlisting>
+[territories]
+# name | territory it is like
+MIDDLE EARTH | UNITED KINGDOM
+
+[formats]
+# territory | field | value
+JAPAN | date_format | YYYY.MM.DD
+JAPAN | first_day | 1
+MIDDLE EARTH | numeric_characters | "; "
+</programlisting>
+   </para>
+
+   <para>
+    The server reads the file when it starts and when its configuration is
+    reloaded.  If there is an error, it writes this with the number of the line to
+    its log, ignores the whole file, and keeps the values that it has; at the
+    start these are the ones it was made with.  Running sessions use new values,
+    too, in their next query.  But formats, numeric characters and currencies are
+    settings of the session, which change when <literal>NLS_TERRITORY</literal>
+    is set the next time.  A query that is running in parallel at this moment can
+    fail with an error, and has to be repeated.
+   </para>
+
+   <para>
+    Like <filename>pg_hba.conf</filename>, the file belongs to one server: copy it
+    to standby servers that are set up in another way than with a base backup,
+    and to the new cluster when you use <xref linkend="pgupgrade"/>.  Change it
+    before you make indexes, constraints or generated columns that depend on a
+    conversion with an explicit <literal>NLS_DATE_LANGUAGE</literal>.  If you
+    change the names of that language later, these must be made again.
+   </para>
+  </sect3>
  </sect2>
 
  <sect2 id="ivorysql-ora-number-text">

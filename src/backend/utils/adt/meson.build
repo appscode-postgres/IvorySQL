@@ -81,6 +81,8 @@ backend_sources += files(
   'ora_errnum.c',
   'ora_lob.c',
   'ora_nls.c',
+  'ora_nls_data.c',
+  'ora_nls_file.c',
   'ora_number.c',
   'ora_sort.c',
   'orderedsetaggs.c',
