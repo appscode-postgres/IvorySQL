@@ -43,11 +43,11 @@ QUERY PLAN
 ---------------------------------------------------
 Merge on public.tgt                                
   ->  Hash Left Join                               
-        Output: src.id, src.val, tgt.ctid, src.ctid
+        Output: tgt.ctid, src.val, src.id, src.ctid
         Inner Unique: true                         
         Hash Cond: (src.id = tgt.id)               
         ->  Seq Scan on public.src                 
-              Output: src.id, src.val, src.ctid    
+              Output: src.val, src.id, src.ctid    
         ->  Hash                                   
               Output: tgt.ctid, tgt.id             
               ->  Seq Scan on public.tgt           
@@ -84,11 +84,11 @@ QUERY PLAN
 ---------------------------------------------------
 Merge on public.tgt                                
   ->  Merge Left Join                              
-        Output: src.id, src.val, tgt.ctid, src.ctid
+        Output: tgt.ctid, src.val, src.id, src.ctid
         Inner Unique: true                         
         Merge Cond: (src.id = tgt.id)              
         ->  Index Scan using src_pkey on public.src
-              Output: src.id, src.val, src.ctid    
+              Output: src.val, src.id, src.ctid    
         ->  Index Scan using tgt_pkey on public.tgt
               Output: tgt.ctid, tgt.id             
 (9 rows)
@@ -123,10 +123,10 @@ QUERY PLAN
 ---------------------------------------------------
 Merge on public.tgt                                
   ->  Nested Loop Left Join                        
-        Output: src.id, src.val, tgt.ctid, src.ctid
+        Output: tgt.ctid, src.val, src.id, src.ctid
         Inner Unique: true                         
         ->  Seq Scan on public.src                 
-              Output: src.id, src.val, src.ctid    
+              Output: src.val, src.id, src.ctid    
         ->  Index Scan using tgt_pkey on public.tgt
               Output: tgt.ctid, tgt.id             
               Index Cond: (tgt.id = src.id)        
