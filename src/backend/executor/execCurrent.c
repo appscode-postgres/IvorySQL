@@ -15,14 +15,19 @@
 #include "access/genam.h"
 #include "access/relscan.h"
 #include "access/sysattr.h"
+#include "catalog/partition.h"
 #include "catalog/pg_type.h"
 #include "executor/executor.h"
+#include "parser/parsetree.h"
 #include "utils/builtins.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/portal.h"
 #include "utils/rel.h"
 
 
+static int	count_locked_references(PlannedStmt *plan, Oid table_oid);
 static char *fetch_cursor_param_value(ExprContext *econtext, int paramId);
 static ScanState *search_plan_tree(PlanState *node, Oid table_oid,
 								   bool *pending_rescan);
@@ -96,6 +101,7 @@ execCurrentOf(CurrentOfExpr *cexpr,
 	{
 		ExecRowMark *erm;
 		Index		i;
+		int			references = 0;
 
 		/*
 		 * Here, the query must have exactly one FOR UPDATE/SHARE reference to
@@ -121,7 +127,22 @@ execCurrentOf(CurrentOfExpr *cexpr,
 			}
 		}
 
-		if (erm == NULL)
+		/*
+		 * In Oracle mode, the cursor needn't read all partitions of a table. But
+		 * if it has the table twice, in different partitions, it isn't clear
+		 * which row is meant.
+		 */
+		if (compatible_db == ORA_PARSER && get_rel_relispartition(table_oid))
+		{
+			references = count_locked_references(queryDesc->plannedstmt, table_oid);
+			if (references > 1)
+				ereport(ERROR,
+						(errcode(ERRCODE_INVALID_CURSOR_STATE),
+						 errmsg("cursor \"%s\" has multiple FOR UPDATE/SHARE references to table \"%s\"",
+								cursor_name, table_name)));
+		}
+
+		if (erm == NULL && references == 0)
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_CURSOR_STATE),
 					 errmsg("cursor \"%s\" does not have a FOR UPDATE/SHARE reference to table \"%s\"",
@@ -138,7 +159,7 @@ execCurrentOf(CurrentOfExpr *cexpr,
 							cursor_name)));
 
 		/* Return the currently scanned TID, if there is one */
-		if (ItemPointerIsValid(&(erm->curCtid)))
+		if (erm != NULL && ItemPointerIsValid(&(erm->curCtid)))
 		{
 			*current_tid = erm->curCtid;
 			return true;
@@ -147,7 +168,8 @@ execCurrentOf(CurrentOfExpr *cexpr,
 		/*
 		 * This table didn't produce the cursor's current row; some other
 		 * inheritance child of the same parent must have.  Signal caller to
-		 * do nothing on this table.
+		 * do nothing on this table.  The same is true for a partition that the
+		 * cursor doesn't read at all.
 		 */
 		return false;
 	}
@@ -247,6 +269,39 @@ execCurrentOf(CurrentOfExpr *cexpr,
 
 		return true;
 	}
+}
+
+/*
+ * count_locked_references
+ *
+ * How many times does the cursor have FOR UPDATE for the partitioned table that
+ * this table is a partition of, or for some partition of it?
+ *
+ * The query of the cursor may not read all partitions, because they can't have
+ * matching rows, or because it names one of them.  The UPDATE or DELETE doesn't
+ * know that, and tries all partitions of its table.
+ */
+static int
+count_locked_references(PlannedStmt *plan, Oid table_oid)
+{
+	Oid			root = llast_oid(get_partition_ancestors(table_oid));
+	int			count = 0;
+
+	foreach_node(PlanRowMark, rc, plan->rowMarks)
+	{
+		Oid			relid;
+
+		/* look at the tables of the query, not at their partitions */
+		if (rc->rti != rc->prti || !RowMarkRequiresRowShareLock(rc->markType))
+			continue;
+		relid = rt_fetch(rc->rti, plan->rtable)->relid;
+		if (relid != root && get_rel_relispartition(relid))
+			relid = llast_oid(get_partition_ancestors(relid));
+		if (relid == root)
+			count++;
+	}
+
+	return count;
 }
 
 /*

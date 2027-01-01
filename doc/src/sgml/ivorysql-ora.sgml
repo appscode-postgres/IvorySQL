@@ -1538,6 +1538,15 @@ SELECT * FROM quarters UNPIVOT (amount FOR quarter IN (q1, q2, q3 AS 'third'));
   </para>
 
   <para>
+   <literal>DISABLE ROW MOVEMENT</literal>, which is the default in
+   <productname>Oracle</productname>, doesn't prevent an
+   <command>UPDATE</command> from moving a row to another partition, where
+   <productname>Oracle</productname> raises <literal>ORA-14402</literal>.
+   <literal>WHERE CURRENT OF</literal> can't find a row any more after it was moved
+   like this, and raises <literal>ORA-08006</literal>.
+  </para>
+
+  <para>
    <literal>TABLESPACE</literal> works as usual if the tablespace exists.
    Otherwise a warning with its name is raised, and the default tablespace is used.
    <command>ALTER TABLE ... MOVE</command> and <command>ALTER INDEX ...
