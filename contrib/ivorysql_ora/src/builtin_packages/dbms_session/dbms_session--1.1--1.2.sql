@@ -9,10 +9,6 @@
  *
  ***************************************************************/
 
-CREATE FUNCTION sys._ora_session_set_identifier(client_id pg_catalog.text) RETURNS pg_catalog.void
-AS 'MODULE_PATHNAME', 'ora_session_set_identifier'
-LANGUAGE C VOLATILE;
-
 CREATE FUNCTION sys._ora_session_role_enabled(rolename pg_catalog.text) RETURNS pg_catalog.bool
 AS 'MODULE_PATHNAME', 'ora_session_role_enabled'
 LANGUAGE C STABLE STRICT;
@@ -105,12 +101,12 @@ CREATE OR REPLACE PACKAGE BODY sys.dbms_session IS
 
   PROCEDURE set_identifier(client_id VARCHAR2) IS
   BEGIN
-    PERFORM sys._ora_session_set_identifier(client_id);
+    PERFORM sys.ora_set_session_info('CLIENT_IDENTIFIER', client_id);
   END;
 
   PROCEDURE clear_identifier IS
   BEGIN
-    PERFORM sys._ora_session_set_identifier(NULL);
+    PERFORM sys.ora_set_session_info('CLIENT_IDENTIFIER', NULL);
   END;
 
   -- Nothing but one SET ROLE may get through
@@ -180,6 +176,9 @@ CREATE OR REPLACE PACKAGE BODY sys.dbms_session IS
   END;
 END;
 $pkg$;
+
+/* As in Oracle, everybody can use it.  It does nothing that SQL doesn't allow. */
+EXECUTE 'GRANT EXECUTE ON PACKAGE sys.dbms_session TO PUBLIC';
 
 PERFORM pg_catalog.set_config('ivorysql.compatible_mode', old_mode, true);
 END $do$ LANGUAGE plpgsql;

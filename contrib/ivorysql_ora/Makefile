@@ -41,6 +41,7 @@ OBJS = \
 	src/builtin_packages/utl_encode/utl_encode.o \
 	src/builtin_packages/utl_url/utl_url.o \
 	src/builtin_packages/dbms_session/dbms_session.o \
+	src/builtin_packages/dbms_application_info/dbms_application_info.o \
 	src/builtin_packages/dbms_transaction/dbms_transaction.o \
 	src/builtin_packages/dbms_random/dbms_random.o \
 	src/builtin_packages/utl_match/utl_match.o \
@@ -67,10 +68,12 @@ ivorysql_ora--1.1--1.2.sql: src/datatype/datatype--1.1--1.2.sql \
 	src/sysview/sysview--1.1--1.2.sql \
 	src/sysview/dictionary--1.1--1.2.sql \
 	src/builtin_packages/dbms_session/dbms_session--1.1--1.2.sql \
+	src/builtin_packages/dbms_application_info/dbms_application_info--1.1--1.2.sql \
 	src/builtin_packages/dbms_lob/dbms_lob--1.1--1.2.sql \
 	src/builtin_packages/utl_raw/utl_raw--1.1--1.2.sql \
 	src/builtin_packages/dbms_db_version/dbms_db_version--1.1--1.2.sql \
-	src/sysview/view_security--1.1--1.2.sql
+	src/sysview/view_security--1.1--1.2.sql \
+	src/builtin_packages/package_privileges--1.1--1.2.sql
 
 $(DATA_built): gensql.pl
 	$(PERL) $< gcc_build $(patsubst ivorysql_ora--%.sql, %,$@)
@@ -144,6 +147,7 @@ ORA_REGRESS = \
 	utl_encode \
 	utl_url \
 	dbms_session \
+	dbms_application_info \
 	dbms_transaction \
 	dbms_random \
 	utl_match \

@@ -378,6 +378,8 @@ GRANT USAGE ON TYPE c_nums TO ora_reader;
 GRANT USAGE ON TYPE c_names TO PUBLIC;
 ALTER DEFAULT PRIVILEGES IN SCHEMA app GRANT EXECUTE ON PACKAGES TO ora_reader;
 RESET ROLE;
+-- PUBLIC can use this package of the extension, unless this was revoked
+REVOKE EXECUTE ON PACKAGE sys.dbms_application_info FROM PUBLIC;
 CREATE PUBLIC SYNONYM emp_pub FOR app.emp;
 -- Constructors, next to functions of the same names in another schema
 CREATE FUNCTION public.c_nums(a NUMBER) RETURN NUMBER IS BEGIN RETURN -1; END;

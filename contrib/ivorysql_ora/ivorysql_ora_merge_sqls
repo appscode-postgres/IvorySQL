@@ -12,6 +12,7 @@ src/builtin_packages/utl_raw/utl_raw
 src/builtin_packages/utl_encode/utl_encode
 src/builtin_packages/utl_url/utl_url
 src/builtin_packages/dbms_session/dbms_session
+src/builtin_packages/dbms_application_info/dbms_application_info
 src/builtin_packages/dbms_transaction/dbms_transaction
 src/builtin_packages/dbms_random/dbms_random
 src/builtin_packages/utl_match/utl_match
@@ -19,3 +20,4 @@ src/builtin_packages/dbms_scheduler/dbms_scheduler
 src/builtin_packages/dbms_lob/dbms_lob
 src/builtin_packages/dbms_db_version/dbms_db_version
 src/sysview/view_security
+src/builtin_packages/package_privileges

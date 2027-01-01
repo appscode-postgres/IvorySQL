@@ -1,0 +1,21 @@
+/***************************************************************
+ *
+ * Privileges on the packages, after all of them were created
+ *
+ * contrib/ivorysql_ora/src/builtin_packages/package_privileges--1.1--1.2.sql
+ *
+ ***************************************************************/
+
+/*
+ * pg_dump only dumps the privileges that differ from those of a new extension.
+ * In an existing database the GRANTs to PUBLIC of this update recorded those
+ * that the administrator had granted before, too, and they would be missing
+ * after a restore.  So keep only what the extension itself granted.
+ */
+UPDATE pg_catalog.pg_init_privs i
+	SET initprivs = (SELECT pg_catalog.array_agg(a) FROM pg_catalog.unnest(i.initprivs) a
+		WHERE (SELECT pg_catalog.bool_and(x.grantee IN (0, p.pkgowner))
+			FROM pg_catalog.aclexplode(ARRAY[a]) x))
+	FROM pg_catalog.pg_package p
+	WHERE i.classoid = 'pg_catalog.pg_package'::pg_catalog.regclass AND i.objoid = p.oid
+		AND p.pkgnamespace = 'sys'::pg_catalog.regnamespace AND i.privtype = 'e';

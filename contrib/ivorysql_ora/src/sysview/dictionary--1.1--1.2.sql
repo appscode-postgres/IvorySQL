@@ -2130,6 +2130,45 @@ RETURNS pg_catalog.int8
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
 RETURN pg_catalog.mod((EXTRACT(epoch FROM started) * 1000)::pg_catalog.int8, 2147483647::pg_catalog.int8);
 
+/*
+ * What a program tells about itself.  A gateway can call ora_set_session_info
+ * for a client, as an alternative to DBMS_APPLICATION_INFO and
+ * DBMS_SESSION.SET_IDENTIFIER.
+ */
+CREATE FUNCTION sys.ora_set_session_info(name pg_catalog.text, value pg_catalog.text)
+RETURNS pg_catalog.void
+AS 'MODULE_PATHNAME', 'ora_set_session_info'
+LANGUAGE C VOLATILE;
+
+CREATE FUNCTION sys._ora_get_session_info(name pg_catalog.text)
+RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_get_session_info'
+LANGUAGE C VOLATILE PARALLEL RESTRICTED;
+
+/* These return only what the current user may see, as pg_stat_activity does */
+CREATE FUNCTION sys._ora_session_info_list(OUT pid pg_catalog.int4, OUT session_start pg_catalog.timestamptz,
+	OUT module pg_catalog.text, OUT action pg_catalog.text, OUT client_identifier pg_catalog.text,
+	OUT client_info pg_catalog.text, OUT has_module pg_catalog.bool)
+RETURNS SETOF pg_catalog.record
+AS 'MODULE_PATHNAME', 'ora_session_info_list'
+LANGUAGE C VOLATILE PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_set_session_longops(INOUT rindex pg_catalog.int4, INOUT slno pg_catalog.int4,
+	op_name pg_catalog.text, target pg_catalog.int4, context pg_catalog.int4, sofar pg_catalog.float8,
+	totalwork pg_catalog.float8, target_desc pg_catalog.text, units pg_catalog.text)
+RETURNS pg_catalog.record
+AS 'MODULE_PATHNAME', 'ora_set_session_longops'
+LANGUAGE C VOLATILE;
+
+CREATE FUNCTION sys._ora_session_longops_list(OUT pid pg_catalog.int4, OUT session_start pg_catalog.timestamptz,
+	OUT userid pg_catalog.oid, OUT opname pg_catalog.text, OUT target pg_catalog.int4,
+	OUT target_desc pg_catalog.text, OUT sofar pg_catalog.float8, OUT totalwork pg_catalog.float8,
+	OUT units pg_catalog.text, OUT start_time pg_catalog.timestamptz,
+	OUT last_update_time pg_catalog.timestamptz, OUT context pg_catalog.int4)
+RETURNS SETOF pg_catalog.record
+AS 'MODULE_PATHNAME', 'ora_session_longops_list'
+LANGUAGE C VOLATILE PARALLEL SAFE;
+
 CREATE VIEW sys.v$session AS SELECT
 	(pg_catalog.decode(pg_catalog.lpad(pg_catalog.to_hex(a.pid), 16, '0'), 'hex'))::sys.raw(8) AS saddr,
 	a.pid::sys.number AS sid,
@@ -2171,11 +2210,12 @@ CREATE VIEW sys.v$session AS SELECT
 	NULL::sys.number AS plsql_entry_subprogram_id,
 	NULL::sys.number AS plsql_object_id,
 	NULL::sys.number AS plsql_subprogram_id,
-	a.application_name::sys.oravarcharbyte(64) AS module,
+	(CASE WHEN i.has_module THEN i.module
+		WHEN a.backend_start IS NOT NULL THEN a.application_name END)::sys.oravarcharbyte(64) AS module,
 	NULL::sys.number AS module_hash,
-	NULL::sys.oravarcharbyte(64) AS action,
+	i.action::sys.oravarcharbyte(64) AS action,
 	NULL::sys.number AS action_hash,
-	NULL::sys.oravarcharbyte(64) AS client_info,
+	i.client_info::sys.oravarcharbyte(64) AS client_info,
 	NULL::sys.number AS fixed_table_sequence,
 	NULL::sys.number AS U&"row_wait_obj#",
 	NULL::sys.number AS U&"row_wait_file#",
@@ -2194,7 +2234,7 @@ CREATE VIEW sys.v$session AS SELECT
 	NULL::sys.oravarcharbyte(8) AS pddl_status,
 	NULL::sys.oravarcharbyte(8) AS pq_status,
 	NULL::sys.number AS current_queue_duration,
-	NULL::sys.oravarcharbyte(64) AS client_identifier,
+	i.client_identifier::sys.oravarcharbyte(64) AS client_identifier,
 	(CASE WHEN a.blockers[1] IS NULL THEN 'NO HOLDER' ELSE 'VALID' END)::sys.oravarcharbyte(11) AS blocking_session_status,
 	(CASE WHEN a.blockers[1] IS NOT NULL THEN 1 END)::sys.number AS blocking_instance,
 	(a.blockers[1])::sys.number AS blocking_session,
@@ -2240,7 +2280,43 @@ CREATE VIEW sys.v$session AS SELECT
 	a.query::sys.oravarcharbyte(4000) AS sql_text,
 	a.xact_start AS transaction_start
 FROM (SELECT s.*, CASE WHEN s.wait_event_type = 'Lock' THEN pg_catalog.pg_blocking_pids(s.pid) END AS blockers
-	FROM pg_catalog.pg_stat_activity s) a;
+	FROM pg_catalog.pg_stat_activity s) a
+LEFT JOIN sys._ora_session_info_list() i ON i.pid = a.pid AND i.session_start = a.backend_start;
+
+/* The progress that DBMS_APPLICATION_INFO.SET_SESSION_LONGOPS reports */
+CREATE VIEW sys.v$session_longops AS SELECT
+	l.pid::sys.number AS sid,
+	sys._ora_session_serial(l.session_start)::sys.number AS U&"serial#",
+	l.opname::sys.oravarcharbyte(64) AS opname,
+	l.target::sys.oravarcharbyte(64) AS target,
+	l.target_desc::sys.oravarcharbyte(32) AS target_desc,
+	l.sofar::sys.number AS sofar,
+	l.totalwork::sys.number AS totalwork,
+	l.units::sys.oravarcharbyte(32) AS units,
+	sys._ora_date(l.start_time)::sys.oradate AS start_time,
+	sys._ora_date(l.last_update_time)::sys.oradate AS last_update_time,
+	NULL::sys.oradate AS timestamp,
+	(CASE WHEN l.sofar > 0 AND l.totalwork >= l.sofar
+		THEN pg_catalog.round(l.elapsed * (l.totalwork - l.sofar) / l.sofar) END)::sys.number AS time_remaining,
+	pg_catalog.round(l.elapsed)::sys.number AS elapsed_seconds,
+	l.context::sys.number AS context,
+	pg_catalog.concat(l.opname, ': ', l.target_desc, ' ', l.target, ': ', l.sofar, ' out of ',
+		l.totalwork, ' ', l.units, ' done')::sys.oravarcharbyte(512) AS message,
+	sys._ora_name(pg_catalog.pg_get_userbyid(l.userid))::sys.oravarcharbyte(128) AS username,
+	NULL::sys.raw(8) AS sql_address,
+	NULL::sys.number AS sql_hash_value,
+	NULL::sys.oravarcharbyte(13) AS sql_id,
+	NULL::sys.number AS sql_plan_hash_value,
+	NULL::sys.oradate AS sql_exec_start,
+	NULL::sys.number AS sql_exec_id,
+	NULL::sys.number AS sql_plan_line_id,
+	NULL::sys.oravarcharbyte(30) AS sql_plan_operation,
+	NULL::sys.oravarcharbyte(30) AS sql_plan_options,
+	NULL::sys.number AS qcsid,
+	0::sys.number AS con_id
+FROM (SELECT o.*, pg_catalog.date_part('epoch', o.last_update_time)
+		- pg_catalog.date_part('epoch', o.start_time) AS elapsed
+	FROM sys._ora_session_longops_list() o) l;
 
 /* USERNAME is the user of the database, not of the operating system */
 CREATE VIEW sys.v$process AS SELECT
@@ -2357,7 +2433,7 @@ $$;
 GRANT SELECT ON sys.all_users, sys.dba_users, sys.user_users, sys.dba_role_privs, sys.user_role_privs,
 	sys.session_roles, sys.session_privs, sys.session_context, sys.all_context, sys.dba_context, sys.user_sys_privs, sys.nls_session_parameters, sys.nls_database_parameters,
 	sys.v$nls_parameters, sys.v$version, sys.product_component_version, sys.v$instance, sys.v$database,
-	sys.v$session, sys.v$process, sys.v$parameter, sys._ora_dictionary, sys._ora_dict_columns,
+	sys.v$session, sys.v$session_longops, sys.v$process, sys.v$parameter, sys._ora_dictionary, sys._ora_dict_columns,
 	sys._ora_global_name TO PUBLIC;
 
 COMMENT ON VIEW sys.all_users IS 'Users of the database';
@@ -2379,6 +2455,7 @@ COMMENT ON VIEW sys.product_component_version IS 'Version of the product';
 COMMENT ON VIEW sys.v$instance IS 'State of the server';
 COMMENT ON VIEW sys.v$database IS 'The current database';
 COMMENT ON VIEW sys.v$session IS 'Sessions';
+COMMENT ON VIEW sys.v$session_longops IS 'Progress of long operations';
 COMMENT ON VIEW sys.v$process IS 'Server processes';
 COMMENT ON VIEW sys.v$parameter IS 'Settings in effect in the session';
 COMMENT ON VIEW sys._ora_dictionary IS 'The views of the data dictionary';

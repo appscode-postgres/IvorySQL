@@ -212,3 +212,7 @@ SELECT * FROM ddl_null_view;
 SELECT * FROM number_text;
 SELECT * FROM number_text_ora;
 SELECT * FROM number_text_pg;
+
+-- Privileges on packages of the extension
+SELECT p.pkgname, EXISTS (SELECT 1 FROM aclexplode(p.pkgacl) a WHERE a.grantee = 0) AS public
+	FROM pg_package p WHERE p.pkgname IN ('dbms_session', 'dbms_application_info') ORDER BY p.pkgname COLLATE "C";

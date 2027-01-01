@@ -49,6 +49,12 @@ foreach my $port ('Oracle', 'PostgreSQL')
 		CREATE VIEW mine AS SELECT sequence_name FROM sys.all_sequences;
 	}, %ora);
 
+	# Before the update only those to whom it was granted can use DBMS_SESSION.
+	$node->safe_psql($db, 'CREATE ROLE lob_user; CREATE ROLE session_user1', %ora)
+	  if $port eq 'Oracle';
+	$node->safe_psql($db,
+		'GRANT EXECUTE ON PACKAGE sys.dbms_session TO session_user1', %ora);
+
 	# A view of the user that depends on an old one is not dropped.  It is
 	# compiled again when it is used.
 	my ($ret, $stdout, $stderr) = $node->psql(@update);
@@ -98,7 +104,6 @@ foreach my $port ('Oracle', 'PostgreSQL')
 		"$port port: definitions of the views");
 
 	# DBMS_LOB is new, and every user may use it, unless this was revoked.
-	$node->safe_psql($db, 'CREATE ROLE lob_user', %ora) if $port eq 'Oracle';
 	is( $node->safe_psql(
 			$db,
 			q{SET ROLE lob_user; SELECT DBMS_LOB.SUBSTR('abc', 1, 2) FROM dual},
@@ -107,6 +112,14 @@ foreach my $port ('Oracle', 'PostgreSQL')
 		"$port port: DBMS_LOB");
 	$node->safe_psql($db,
 		'REVOKE EXECUTE ON PACKAGE sys.dbms_lob FROM PUBLIC', %ora);
+
+	# The same for DBMS_SESSION and DBMS_APPLICATION_INFO
+	my $set_info =
+	  q{CALL DBMS_SESSION.SET_IDENTIFIER('me'); CALL DBMS_APPLICATION_INFO.SET_ACTION('a')};
+	$node->safe_psql($db, "SET ROLE lob_user; $set_info", %ora);
+	$node->safe_psql($db,
+		'REVOKE EXECUTE ON PACKAGE sys.dbms_session, sys.dbms_application_info FROM PUBLIC',
+		%ora);
 	# A new database has a public synonym of this name from the extension.
 	$node->safe_psql($db, 'DROP PUBLIC SYNONYM dict', %ora);
 	my $dump = $node->basedir . "/$db.dump";
@@ -131,6 +144,17 @@ foreach my $port ('Oracle', 'PostgreSQL')
 	isnt($ret, 0, "$port port: REVOKE survives dump and restore");
 	like($stderr, qr/permission denied for package/,
 		"$port port: the user has no right to the restored package");
+	foreach my $call (split(/; /, $set_info))
+	{
+		($ret, $stdout, $stderr) =
+		  $node->psql("${db}_copy", "SET ROLE lob_user; $call", %ora);
+		like($stderr, qr/permission denied for package/,
+			"$port port: no right to $call after the restore");
+	}
+	($ret, $stdout, $stderr) = $node->psql("${db}_copy",
+		q{SET ROLE session_user1; CALL DBMS_SESSION.SET_IDENTIFIER('me')}, %ora);
+	is($ret, 0, "$port port: an older GRANT survives update, dump and restore")
+	  or diag $stderr;
 
 	# The extension owns everything that it made.
 	$node->safe_psql(
