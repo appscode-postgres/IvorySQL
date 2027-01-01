@@ -1,0 +1,71 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1_call s1_number s2_replace s1_call s1_string s1_call
+step s1_call: SELECT iso_count() FROM dual;
+iso_count
+---------
+        3
+(1 row)
+
+step s1_number: SELECT iso_nt(1, 2) AS nt FROM dual;
+nt   
+-----
+{1,2}
+(1 row)
+
+step s2_replace: CREATE OR REPLACE TYPE iso_nt AS TABLE OF varchar2(10);
+step s1_call: SELECT iso_count() FROM dual;
+iso_count
+---------
+        3
+(1 row)
+
+step s1_string: SELECT iso_nt('x', 'y') AS nt FROM dual;
+nt   
+-----
+{x,y}
+(1 row)
+
+step s1_call: SELECT iso_count() FROM dual;
+iso_count
+---------
+        3
+(1 row)
+
+
+starting permutation: s1_call s2_varray s1_call s1_number
+step s1_call: SELECT iso_count() FROM dual;
+iso_count
+---------
+        3
+(1 row)
+
+step s2_varray: CREATE OR REPLACE TYPE iso_nt AS VARRAY(2) OF number;
+step s1_call: SELECT iso_count() FROM dual;
+ERROR:  VARRAY limit exceeded: declared 2, EXTEND would reach 3
+step s1_number: SELECT iso_nt(1, 2) AS nt FROM dual;
+nt   
+-----
+{1,2}
+(1 row)
+
+
+starting permutation: s1_call s2_drop s1_call s1_number s2_create s1_call
+step s1_call: SELECT iso_count() FROM dual;
+iso_count
+---------
+        3
+(1 row)
+
+step s2_drop: DROP TYPE iso_nt;
+step s1_call: SELECT iso_count() FROM dual;
+ERROR:  type "iso_nt" does not exist
+step s1_number: SELECT iso_nt(1, 2) AS nt FROM dual;
+ERROR:  function iso_nt(integer, integer) does not exist
+step s2_create: CREATE TYPE iso_nt AS TABLE OF number;
+step s1_call: SELECT iso_count() FROM dual;
+iso_count
+---------
+        3
+(1 row)
+

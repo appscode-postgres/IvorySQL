@@ -131,6 +131,8 @@ tests += {
       'plisql_division',
       'plisql_definer_names',
       'plisql_definer_attack',
+      'plisql_rights',
+      'plisql_unchanged',
       'plisql_statement_rollback',
       'plisql_package_rights',
       'plisql_sys_refcursor',

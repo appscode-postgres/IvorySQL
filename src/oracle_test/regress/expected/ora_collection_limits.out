@@ -1,0 +1,92 @@
+--
+-- The limits of a collection type hold for every way to change a column, and
+-- a row stays as it was if a limit is exceeded
+--
+CREATE SCHEMA cli;
+SET search_path = cli;
+CREATE TYPE three AS VARRAY(3) OF varchar2(3);
+/
+CREATE TYPE full_t AS TABLE OF number NOT NULL;
+/
+CREATE TABLE t (id number, v three, n full_t) NESTED TABLE n STORE AS n_store;
+INSERT INTO t VALUES (1, three('a', 'b'), full_t(1, 2));
+INSERT INTO t VALUES (2, three('c'), full_t());
+-- too many elements
+INSERT INTO t (id, v) VALUES (3, three('1', '2', '3', '4'));
+ERROR:  the limit of the VARRAY type is 3 elements, but the value has 4
+UPDATE t SET v = three('1', '2', '3', '4');
+ERROR:  the limit of the VARRAY type is 3 elements, but the value has 4
+UPDATE t SET v = CAST(MULTISET(SELECT level FROM dual CONNECT BY level <= 4) AS three);
+ERROR:  the limit of the VARRAY type is 3 elements, but the value has 4
+UPDATE t SET v[4] = 'x' WHERE id = 1;
+ERROR:  the limit of the VARRAY type is 3 elements, but the value has 4
+UPDATE t SET v = '{1,2,3,4}' WHERE id = 1;
+ERROR:  the limit of the VARRAY type is 3 elements, but the value has 4
+MERGE INTO t USING dual ON (t.id = 1)
+  WHEN MATCHED THEN UPDATE SET v = three('1', '2', '3', '4');
+ERROR:  the limit of the VARRAY type is 3 elements, but the value has 4
+COPY t (id, v) FROM stdin;
+ERROR:  the limit of the VARRAY type is 3 elements, but the value has 4
+CONTEXT:  COPY t, line 1, column v: "{1,2,3,4}"
+-- an element that is too long
+UPDATE t SET v = three('long');
+ERROR:  value too long for type varchar2(3 byte)
+UPDATE t SET v[1] = 'long' WHERE id = 1;
+ERROR:  value too long for type varchar2(3 byte)
+-- NULL as an element
+UPDATE t SET n = full_t(1, NULL);
+ERROR:  elements of this collection type must not be null
+UPDATE t SET n[1] = NULL WHERE id = 1;
+ERROR:  elements of this collection type must not be null
+UPDATE t SET n = CAST(MULTISET(SELECT v.column_value FROM TABLE(three(NULL)) v) AS full_t);
+ERROR:  elements of this collection type must not be null
+SELECT * FROM t ORDER BY id;
+ id |   v   |   n   
+----+-------+-------
+ 1  | {a,b} | {1,2}
+ 2  | {c}   | {}
+(2 rows)
+
+-- up to the limit
+UPDATE t SET v = three('1', '2', '3') WHERE id = 2;
+SELECT id, CARDINALITY(v) AS v, CARDINALITY(n) AS n FROM t ORDER BY id;
+ id | v | n 
+----+---+---
+ 1  | 2 | 2
+ 2  | 3 | 0
+(2 rows)
+
+-- a type can't get other limits while a column has it
+CREATE OR REPLACE TYPE three AS VARRAY(2) OF varchar2(3);
+ERROR:  cannot drop type three because other objects depend on it
+DETAIL:  column v of table t depends on type three
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+/
+DROP TYPE three;
+ERROR:  cannot drop type three because other objects depend on it
+DETAIL:  column v of table t depends on type three
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+SELECT count(*) FROM t;
+ count 
+-------
+     2
+(1 row)
+
+-- PostgreSQL's composite types and domains can have the name of a function,
+-- and a call means the function
+CREATE TYPE pair AS (a int);
+CREATE FUNCTION pair(x int) RETURNS int LANGUAGE sql AS 'SELECT x + 1';
+/
+CREATE DOMAIN dom AS int;
+CREATE FUNCTION dom(x int) RETURNS int LANGUAGE sql AS 'SELECT x + 2';
+/
+SELECT pair(1), dom(1) FROM dual;
+ pair | dom 
+------+-----
+    2 |   3
+(1 row)
+
+SET client_min_messages = warning;
+DROP SCHEMA cli CASCADE;
+RESET client_min_messages;
+RESET search_path;
