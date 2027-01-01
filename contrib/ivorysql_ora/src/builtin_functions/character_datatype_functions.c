@@ -2857,6 +2857,7 @@ ora_ascii_text(PG_FUNCTION_ARGS)
 		PG_RETURN_NULL();
 
 	len = pg_mblen_with_len((const char *) data, len);
+	(void) pg_verifymbstr((const char *) data, len, false);
 	for (int i = 0; i < len; i++)
 		result = (result << 8) | data[i];
 	PG_RETURN_NUMERIC(int64_to_numeric(result));
