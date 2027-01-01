@@ -265,6 +265,36 @@ END [ <replaceable class="parameter">name</replaceable> ]
   </para>
  </refsect1>
 
+ <refsect1 id="sql-createpackage-notes">
+  <title>Notes</title>
+
+  <para>
+   Each session has its own copy of the variables of a package.  They keep their
+   values until the end of the session, unless the package or something that it
+   refers to is changed, by this or another session: its specification or body,
+   the type of a column that it uses with <literal>%TYPE</literal>, a
+   collection type, or a synonym.  The next use of the package in the session
+   then fails with the error <quote>existing state of packages has been
+   discarded</quote>, if the package had any state, and the use after that
+   starts with the initial values.  Other changes in the database, no matter how
+   many, have no effect on the variables.
+  </para>
+
+  <para>
+   If a package is replaced while a routine or an anonymous block that refers to
+   it is being compiled, this is compiled again with the new version.  If that
+   happens later, while the code is running and has variables with types of the
+   package, the error above is raised, even if the package had no state.
+  </para>
+
+  <para>
+   The cursors of a package are closed when its state is discarded.  There is one
+   exception: if an autonomous routine opens a cursor of a package that its
+   caller has also open, and the package is replaced, the cursor of the caller
+   stays open until the caller's transaction ends.
+  </para>
+ </refsect1>
+
  <refsect1 id="sql-createpackage-examples">
   <title>Examples</title>
 

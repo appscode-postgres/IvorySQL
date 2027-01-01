@@ -488,16 +488,14 @@ CREATE PROCEDURE pr_app.call_own IS BEGIN own.p; END;
 CALL pr_app.call_own();
 ALTER PACKAGE pr_app.own OWNER TO regress_pr_eve;
 CALL pr_app.call_own();
-ERROR:  existing state of packages has been discarded
-CONTEXT:  SQL statement "CALL own.p()"
-PL/iSQL function call_own() line 1 at CALL
 CALL pr_app.call_own();
 SELECT * FROM pr_app.owner_log;
        t        
 ----------------
  regress_pr_app
  regress_pr_eve
-(2 rows)
+ regress_pr_eve
+(3 rows)
 
 -- Object types work in the same way, but here USAGE on the type counts.
 SET SESSION AUTHORIZATION regress_pr_app;

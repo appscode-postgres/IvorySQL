@@ -154,5 +154,8 @@ plisql_exec_autonomous(PLiSQL_function *func, FunctionCallInfo fcinfo,
 		ResourceOwnerDelete(resowner);
 	}
 	MemoryContextSwitchTo(oldcontext);
+
+	/* It can't see the caller's cursors, those of packages it has replaced. */
+	plisql_close_unused_package_cursors();
 	return result;
 }

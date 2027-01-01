@@ -1161,48 +1161,9 @@ findDependentObjects(const ObjectAddress *object,
 				}
 				break;
 			case PackageRelationId:
-				{
-					PackageCacheKey pkey;
-					PackageCacheItem *item;
-
-					pkey = objectId;
-
-					if (PackageCacheIsValid(&pkey, false))
-						item = PackageCacheLookup(&pkey);
-					else
-						item = PackageHandle(pkey, false);
-
-					if (item != NULL)
-						item->cachestatus = PACKAGE_SET_SPECIFICATION_UPDATE_FLAG(item->cachestatus);
-				}
-				break;
 			case PackageBodyRelationId:
-				{
-					PackageCacheKey pkey;
-					PackageCacheItem *item;
-					HeapTuple	pkgbodyTup;
-					Form_pg_package_body pkgbodyStruct;
-
-					/*
-					 * Find the pg_package_body tuple by Oid
-					 */
-					pkgbodyTup = SearchSysCache1(PKGBODYOID, ObjectIdGetDatum(objectId));
-					if (!HeapTupleIsValid(pkgbodyTup))
-						elog(ERROR, "cache lookup failed for package body %u", objectId);
-
-					pkgbodyStruct = (Form_pg_package_body) GETSTRUCT(pkgbodyTup);
-					pkey = pkgbodyStruct->pkgoid;
-
-					if (PackageCacheIsValid(&pkey, false))
-						item = PackageCacheLookup(&pkey);
-					else
-						item = PackageHandle(pkey, false);
-
-					if (item != NULL)
-						item->cachestatus = PACKAGE_SET_BODY_UPDATE_FLAG(item->cachestatus);
-
-					ReleaseSysCache(pkgbodyTup);
-				}
+				InvalidateDependentPackage(dependentFuncPkgOids[i].flags,
+										   objectId);
 				break;
 
 			default:

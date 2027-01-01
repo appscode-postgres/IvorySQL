@@ -17000,48 +17000,9 @@ ATExecAlterColumnType(AlteredTableInfo *tab, Relation rel,
 				}
 				break;
 			case PackageRelationId:
-				{
-					PackageCacheKey pkey;
-					PackageCacheItem *item;
-
-					/* get package cache */
-					pkey = objectId;
-					if (PackageCacheIsValid(&pkey, false))
-						item = PackageCacheLookup(&pkey);
-					else
-						item = PackageHandle(pkey, false);
-
-					if (item != NULL)
-						item->cachestatus = PACKAGE_SET_SPECIFICATION_UPDATE_FLAG(item->cachestatus);
-				}
-				break;
 			case PackageBodyRelationId:
-				{
-					PackageCacheKey pkey;
-					PackageCacheItem *item;
-					HeapTuple pkgbodyTup;
-					Form_pg_package_body pkgbodyStruct;
-
-					/*
-					 * Lookup the pg_package_body tuple by Oid
-					 */
-					pkgbodyTup = SearchSysCache1(PKGBODYOID, ObjectIdGetDatum(objectId));
-					if (!HeapTupleIsValid(pkgbodyTup))
-						elog(ERROR, "failed to lookup package body %u in cache", objectId);
-
-					pkgbodyStruct = (Form_pg_package_body) GETSTRUCT(pkgbodyTup);
-					pkey = pkgbodyStruct->pkgoid;
-
-					if (PackageCacheIsValid(&pkey, false))
-						item = PackageCacheLookup(&pkey);
-					else
-						item = PackageHandle(pkey, false);
-
-					if (item != NULL)
-						item->cachestatus = PACKAGE_SET_BODY_UPDATE_FLAG(item->cachestatus);
-
-					ReleaseSysCache(pkgbodyTup);
-				}
+				InvalidateDependentPackage(dependentFuncPkgOids[i].flags,
+										   objectId);
 				break;
 			default:
 				break;
@@ -25012,50 +24973,10 @@ check_function_dependency_internal(Relation depRel, SysScanDesc scan)
 				}
 				break;
 			case PackageRelationId:
-				{
-					PackageCacheKey pkey;
-					PackageCacheItem *item;
-
-					/* get package cache */
-					pkey = objectId;
-					if (PackageCacheIsValid(&pkey, false))
-						item = PackageCacheLookup(&pkey);
-					else
-						item = PackageHandle(pkey, false);
-
-					if (item != NULL)
-						item->cachestatus = PACKAGE_SET_SPECIFICATION_UPDATE_FLAG(item->cachestatus);
-				}
-				break;
 			case PackageBodyRelationId:
-				{
-					PackageCacheKey pkey;
-					PackageCacheItem *item;
-					HeapTuple pkgbodyTup;
-					Form_pg_package_body pkgbodyStruct;
-
-					/*
-					 * Lookup the pg_package_body tuple by Oid
-					 */
-					pkgbodyTup = SearchSysCache1(PKGBODYOID, ObjectIdGetDatum(objectId));
-
-					if (!HeapTupleIsValid(pkgbodyTup))
-						elog(ERROR, "failed to look for package body %u in cache", objectId);
-
-					pkgbodyStruct = (Form_pg_package_body) GETSTRUCT(pkgbodyTup);
-					pkey = pkgbodyStruct->pkgoid;
-
-					if (PackageCacheIsValid(&pkey, false))
-						item = PackageCacheLookup(&pkey);
-					else
-						item = PackageHandle(pkey, false);
-
-					if (item != NULL)
-						item->cachestatus = PACKAGE_SET_BODY_UPDATE_FLAG(item->cachestatus);
-
-					ReleaseSysCache(pkgbodyTup);
-				}
-					break;
+				InvalidateDependentPackage(dependentFuncPkgOids[i].flags,
+										   objectId);
+				break;
 			default:
 				break;
 		}

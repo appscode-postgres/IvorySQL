@@ -42,12 +42,15 @@
  * first bit set for package specifications
  * the second bit set for whether it has a body
  * the three bit set for its body is updated or not
+ * the fourth bit says that an update could have been missed, and the package
+ * has to be checked before its next use
  */
 typedef char PackageCacheStatus;
 
 #define PACKAGE_SPECIFICATION_UPDATE_FLAG 0x01
 #define PACKGE_HAS_BODY_FLAG	0x02
 #define PACKAGE_BODY_UPDATE_FLAG 0x04
+#define PACKAGE_UNCHECKED_FLAG 0x08
 
 #define PACKAGE_SPECIFICATION_IS_UPDATED(_status) \
 	(_status & PACKAGE_SPECIFICATION_UPDATE_FLAG)
@@ -77,9 +80,14 @@ typedef struct PackageCacheItem
 	uint32			package_hash_value;	/* package'hash value in catcache of PKGOID */
 	uint32			body_hash_value;	/* package body hash value int catcache of PKGBODYOID */
 	bool			intable;			/* cachitem is inserted in package hash table or not */
+	bool			kept;				/* replaced, but stays until the transaction ends */
 	PackageCacheStatus	cachestatus;	/* pg_package or pg_package_body has bee updated */
-	int				nsynonyms;		/* number of synonyms used to compile it */
-	uint32			*synonyms;		/* and their hash values in SYNONYMOID */
+	TransactionId	package_xmin;	/* xmin of the row in pg_package */
+	Oid				body_oid;		/* OID of the body, if it has one */
+	TransactionId	body_xmin;		/* and xmin of its row */
+	int				nsynonyms;		/* number of synonyms and types used to
+									 * compile it */
+	struct SynonymUse *synonyms;
 	void			*source;		/* see pl_package.h for PLiSQL_package struct */
 } PackageCacheItem;
 
@@ -114,6 +122,7 @@ extern List *PackageCacheListItems(void);
 
 extern void ResetPackageCaches(void);
 extern bool ResetPackageContext(Oid pkg_oid);
+extern void InvalidateDependentPackage(Oid classId, Oid objectId);
 extern int ResetAllPackagesContext(void);
 
 

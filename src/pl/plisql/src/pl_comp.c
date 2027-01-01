@@ -346,8 +346,28 @@ recheck:
 			/*
 			 * Do the hard part.
 			 */
-			function = do_compile(fcinfo, procTup, function,
-								  &hashkey, forValidator);
+			for (int i = 1;; i++)
+			{
+				PLiSQL_package_uses uses;
+
+				plisql_push_package_uses(&uses, NULL);
+				PG_TRY(uses);
+				{
+					function = do_compile(fcinfo, procTup, function,
+										  &hashkey, forValidator);
+				}
+				PG_FINALLY(uses);
+				{
+					plisql_pop_package_uses(&uses);
+				}
+				PG_END_TRY(uses);
+
+				/* If a package was replaced meanwhile, compile it again. */
+				if (plisql_finish_package_uses(&uses, function) ||
+					i == PLISQL_MAX_COMPILE_ATTEMPTS)
+					break;
+				delete_function(function);
+			}
 			function->fn_schema = fn_schema;
 			function->fn_caller_schema = hashkey.callerSchema;
 
@@ -1386,9 +1406,9 @@ do_compile(FunctionCallInfo fcinfo,
  * persistent data structures.
  * ----------
  */
-PLiSQL_function *
-plisql_compile_inline(char *proc_source, ParamListInfo inparams, bool fromcall,
-					  Oid initial_rettype, bool initial_is_proc)
+static PLiSQL_function *
+do_compile_inline(char *proc_source, ParamListInfo inparams, bool fromcall,
+				  Oid initial_rettype, bool initial_is_proc)
 {
 	yyscan_t	scanner;
 	struct compile_error_callback_arg cbarg;
@@ -1637,6 +1657,39 @@ plisql_compile_inline(char *proc_source, ParamListInfo inparams, bool fromcall,
 	MemoryContextSwitchTo(plisql_compile_tmp_cxt);
 	plisql_compile_tmp_cxt = NULL;
 	return function;
+}
+
+/*
+ * plisql_compile_inline
+ *
+ * If a package that the code refers to is replaced meanwhile, compile it again.
+ */
+PLiSQL_function *
+plisql_compile_inline(char *proc_source, ParamListInfo inparams, bool fromcall,
+					  Oid initial_rettype, bool initial_is_proc)
+{
+	for (int i = 1;; i++)
+	{
+		PLiSQL_function *function;
+		PLiSQL_package_uses uses;
+
+		plisql_push_package_uses(&uses, NULL);
+		PG_TRY();
+		{
+			function = do_compile_inline(proc_source, inparams, fromcall,
+										 initial_rettype, initial_is_proc);
+		}
+		PG_FINALLY();
+		{
+			plisql_pop_package_uses(&uses);
+		}
+		PG_END_TRY();
+
+		if (plisql_finish_package_uses(&uses, function) ||
+			i == PLISQL_MAX_COMPILE_ATTEMPTS)
+			return function;
+		plisql_free_function_memory(function, 0, 0);
+	}
 }
 
 
