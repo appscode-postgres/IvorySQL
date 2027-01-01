@@ -538,6 +538,38 @@ SELECT CAST(COLLECT(id ORDER BY id) AS num_list) FROM orders;
    </para>
 
    <para>
+    Each collection type is a type of its own, even if another one has the
+    same elements.  A value of one is only accepted for a column, parameter,
+    attribute, or variable of another after a conversion with
+    <literal>CAST(<replaceable>value</replaceable> AS
+    <replaceable>type</replaceable>)</literal>, and values of different types
+    cannot be compared or combined.  The same applies to the collection types
+    declared in <application>PL/iSQL</application>, except that their names
+    can't be used in <literal>CAST</literal>; there <literal>SELECT ... BULK
+    COLLECT INTO ... FROM TABLE(...)</literal> copies the elements.  Null and
+    arrays that don't come from a collection type are accepted for every
+    collection type.
+   </para>
+
+   <para>
+    Earlier versions accepted a value of any collection type.  A dump of such a
+    database, and <application>pg_upgrade</application>, can therefore fail
+    with an error like <quote>column "a" is of type a_list but default
+    expression is of type b_list</quote> for a column default, a generated
+    column, a parameter default, or a view that mixes two types.  Before the
+    dump, add the conversion in the old database, for example
+    <literal>ALTER TABLE t ALTER COLUMN a SET DEFAULT CAST(b_list(1) AS
+    a_list)</literal>, or recreate the view with <literal>CAST</literal>.  If
+    there is only a dump left, add the <literal>CAST</literal> to the
+    statement in its text; <application>pg_restore</application> writes an
+    archive as text with the option <option>-f</option>.  Use
+    <application>psql</application> with <literal>ON_ERROR_STOP</literal>, or
+    <application>pg_restore</application> with
+    <option>--exit-on-error</option>, to see the first such error, since
+    everything that needs the missing object fails after it.
+   </para>
+
+   <para>
     Such a type is a domain over an array of the element type, and its values
     are shown, and can be used in <productname>PostgreSQL</productname> mode,
     like arrays.  The elements are stored in the table itself, so

@@ -55,6 +55,7 @@ OBJS = \
 	pl_exception_type.o \
 	pl_collection.o \
 	pl_collection_runtime.o \
+	pl_colltype.o \
 	$(top_builddir)/src/backend/oracle_parser/ora_scan.o
 
 DATA = plisql.control plisql--1.0.sql
@@ -76,7 +77,8 @@ REGRESS = plisql_array plisql_call plisql_control plisql_copy plisql_domain \
 	plisql_bulk_collect plisql_forall plisql_package_recursion \
 	plisql_type_overload plisql_restore_depends plisql_division \
 	plisql_definer_names plisql_definer_attack plisql_package_rights plisql_sys_refcursor plisql_ref_cursor plisql_bind_scope \
-	plisql_cursor_rowtype plisql_schema_collection plisql_declarations plisql_pipelined
+	plisql_cursor_rowtype plisql_schema_collection plisql_declarations plisql_pipelined \
+	plisql_type_strictness
 
 # where to find ora_gen_keywordlist.pl and subsidiary files
 TOOLSDIR = $(top_srcdir)/src/tools

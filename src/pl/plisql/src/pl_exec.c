@@ -5860,10 +5860,17 @@ exec_prepare_plan(PLiSQL_execstate * estate,
 	options.parserSetupArg = expr;
 	options.parseMode = expr->parseMode;
 	options.cursorOptions = cursorOptions;
+	expr->constructors = NIL;
+	expr->constructor_cxt = CurrentMemoryContext;
 	plan = SPI_prepare_extended(expr->query, &options);
 	if (plan == NULL)
 		elog(ERROR, "SPI_prepare_extended failed for \"%s\": %s",
 			 expr->query, SPI_result_code_string(SPI_result));
+
+	/* This can fail, so do it before the plan is saved. */
+	plisql_check_collection_types(estate, expr, plan);
+	list_free_deep(expr->constructors);
+	expr->constructors = NIL;
 
 	SPI_keepplan(plan);
 	expr->plan = plan;
@@ -7964,6 +7971,13 @@ exec_assign_value(PLiSQL_execstate * estate,
 				PLiSQL_var *var = (PLiSQL_var *) target;
 				Datum		newvalue;
 				PLiSQL_expanded_collection *coll;
+
+				/* a schema type for a type that is declared in PL/iSQL */
+				if (var->datatype->tbltype != NULL &&
+					valtype != var->datatype->typoid &&
+					!OidIsValid(var->datatype->tbltype->schematypoid))
+					plisql_check_collection_type(plisql_schema_collection_type(valtype),
+												 var->datatype->tbltype);
 
 				newvalue = exec_cast_value(estate,
 										   value,
@@ -11831,6 +11845,10 @@ get_cast_hashentry(PLiSQL_execstate * estate,
 		 * eval_mcontext, then if successful save it as a CachedExpression.
 		 */
 		oldcontext = MemoryContextSwitchTo(get_eval_mcontext(estate));
+
+		if (different_collection_types(srctype, dsttype))
+			plisql_check_collection_type(plisql_schema_collection_type(srctype),
+										 plisql_schema_collection_type(dsttype));
 
 		/*
 		 * We use a CaseTestExpr as the base of the coercion tree, since it's

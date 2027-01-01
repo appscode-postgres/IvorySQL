@@ -754,13 +754,13 @@ BEGIN
   -- the same elements, but NOT NULL on one side or on both
   BEGIN ln.EXTEND; EXCEPTION WHEN VALUE_ERROR THEN RAISE NOTICE '%', SQLERRM; END;
   s := nt(1, NULL);
-  BEGIN n := s; RAISE NOTICE 'n %', n; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN n := CAST(s AS nn); RAISE NOTICE 'n %', n; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
   BEGIN ln := s; RAISE NOTICE 'ln %', ln; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
-  s := n; RAISE NOTICE 's %', s;
-  ln := n; RAISE NOTICE 'ln %', ln;
-  n := ln; RAISE NOTICE 'n %', n;
+  s := CAST(n AS nt); RAISE NOTICE 's %', s;
+  BEGIN ln := n; RAISE NOTICE 'ln %', ln; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN n := ln; RAISE NOTICE 'n %', n; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
   s.EXTEND; RAISE NOTICE 's %', s;
-  BEGIN n := s; RAISE NOTICE 'n %', n; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN n := CAST(s AS nn); RAISE NOTICE 'n %', n; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
 END;
 /
 NOTICE:  1 {1,2} {5} x
@@ -770,13 +770,13 @@ NOTICE:  null value cannot be assigned to record field "o" declared NOT NULL
 NOTICE:  8 {8}
 NOTICE:  (1,"{1,2}",{5})
 NOTICE:  null value cannot be assigned to an element of collection type "ltn", whose elements are NOT NULL
-NOTICE:  null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
-NOTICE:  null value cannot be assigned to an element of collection type "ltn", whose elements are NOT NULL
+NOTICE:  elements of this collection type must not be null
+NOTICE:  a value of collection type nt cannot be used as type ltn
 NOTICE:  s {7}
-NOTICE:  ln {7}
-NOTICE:  n {7}
+NOTICE:  a value of collection type nn cannot be used as type ltn
+NOTICE:  a value of collection type ltn cannot be used as type nn
 NOTICE:  s {7,NULL}
-NOTICE:  null value cannot be assigned to an element of collection type "nn", whose elements are NOT NULL
+NOTICE:  elements of this collection type must not be null
 -- Objects as elements
 DECLARE
   x obn := obn(ob(1, 'a'));

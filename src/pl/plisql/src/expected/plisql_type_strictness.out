@@ -1,0 +1,782 @@
+--
+-- A value of one collection type can't be used as another
+--
+CREATE TYPE ts_a AS TABLE OF NUMBER;
+/
+CREATE TYPE ts_b AS TABLE OF NUMBER;
+/
+CREATE TYPE ts_i AS TABLE OF INT;
+/
+CREATE TYPE ts_v AS VARRAY(2) OF NUMBER;
+/
+CREATE TYPE ts_s AS TABLE OF VARCHAR2(3);
+/
+CREATE TYPE ts_aa AS TABLE OF ts_a;
+/
+CREATE TYPE ts_o AS OBJECT(x ts_a);
+/
+CREATE TABLE ts_t(a ts_a, b ts_b, i ts_i, v ts_v);
+-- columns
+INSERT INTO ts_t(a) VALUES (ts_a(1.6, 2)) RETURNING a;
+    a    
+---------
+ {1.6,2}
+(1 row)
+
+INSERT INTO ts_t(a) VALUES (ts_b(1.6, 2));
+ERROR:  column "a" is of type ts_a but expression is of type ts_b
+LINE 1: INSERT INTO ts_t(a) VALUES (ts_b(1.6, 2));
+                                    ^
+HINT:  You will need to rewrite or cast the expression.
+INSERT INTO ts_t(i) VALUES (ts_b(1.6, 2));
+ERROR:  column "i" is of type ts_i but expression is of type ts_b
+LINE 1: INSERT INTO ts_t(i) VALUES (ts_b(1.6, 2));
+                                    ^
+HINT:  You will need to rewrite or cast the expression.
+INSERT INTO ts_t(v) VALUES (ts_b(1.6, 2));
+ERROR:  column "v" is of type ts_v but expression is of type ts_b
+LINE 1: INSERT INTO ts_t(v) VALUES (ts_b(1.6, 2));
+                                    ^
+HINT:  You will need to rewrite or cast the expression.
+INSERT INTO ts_t(a) VALUES (ts_v(1));
+ERROR:  column "a" is of type ts_a but expression is of type ts_v
+LINE 1: INSERT INTO ts_t(a) VALUES (ts_v(1));
+                                    ^
+HINT:  You will need to rewrite or cast the expression.
+INSERT INTO ts_t(a) SELECT b FROM ts_t;
+ERROR:  column "a" is of type ts_a but expression is of type ts_b
+LINE 1: INSERT INTO ts_t(a) SELECT b FROM ts_t;
+                                   ^
+HINT:  You will need to rewrite or cast the expression.
+INSERT INTO ts_t(a, b) VALUES (NULL, NULL);
+UPDATE ts_t SET b = a;
+ERROR:  column "b" is of type ts_b but expression is of type ts_a
+LINE 1: UPDATE ts_t SET b = a;
+                            ^
+HINT:  You will need to rewrite or cast the expression.
+UPDATE ts_t SET b = CAST(a AS ts_b), i = CAST(a AS ts_i) WHERE a IS NOT NULL RETURNING b, i;
+    b    |   i   
+---------+-------
+ {1.6,2} | {2,2}
+(1 row)
+
+UPDATE ts_t SET v = CAST(ts_a(1, 2, 3) AS ts_v);
+ERROR:  the limit of the VARRAY type is 2 elements, but the value has 3
+ALTER TABLE ts_t ADD c ts_a DEFAULT ts_b(1);
+ERROR:  column "c" is of type ts_a but default expression is of type ts_b
+HINT:  You will need to rewrite or cast the expression.
+MERGE INTO ts_t USING dual ON (1 = 1) WHEN MATCHED THEN UPDATE SET a = ts_b(1);
+ERROR:  column "a" is of type ts_a but expression is of type ts_b
+LINE 1: ...NG dual ON (1 = 1) WHEN MATCHED THEN UPDATE SET a = ts_b(1);
+                                                               ^
+HINT:  You will need to rewrite or cast the expression.
+-- arrays without a collection type are still accepted
+INSERT INTO ts_t(a) VALUES ('{1,2}') RETURNING a;
+   a   
+-------
+ {1,2}
+(1 row)
+
+INSERT INTO ts_t(a) VALUES (ARRAY[1, 2]) RETURNING a;
+   a   
+-------
+ {1,2}
+(1 row)
+
+-- elements, attributes and arguments
+SELECT ts_aa(ts_a(1), NULL) AS c, ts_o(ts_a(1)) AS o FROM dual;
+      c       |   o   
+--------------+-------
+ {"{1}",NULL} | ({1})
+(1 row)
+
+SELECT ts_aa(ts_b(1)) FROM dual;
+ERROR:  argument 1 of the constructor of collection type ts_aa is of type ts_b, but the elements are of type ts_a
+LINE 1: SELECT ts_aa(ts_b(1)) FROM dual;
+                     ^
+SELECT ts_o(ts_b(1)) FROM dual;
+ERROR:  argument "x" of the constructor of object type ts_o is of type ts_b, but the attribute is of type ts_a
+LINE 1: SELECT ts_o(ts_b(1)) FROM dual;
+               ^
+SELECT ts_o(x => ts_b(1)) FROM dual;
+ERROR:  argument "x" of the constructor of object type ts_o is of type ts_b, but the attribute is of type ts_a
+LINE 1: SELECT ts_o(x => ts_b(1)) FROM dual;
+               ^
+-- the arguments of an object type's constructor are assigned to the attributes
+CREATE TYPE ts_oo AS OBJECT(n NUMBER(3, 1), s VARCHAR2(5));
+/
+SELECT ts_oo(1.26, 'abcde') AS a, ts_oo('1', 5) AS b, ts_oo(s => NULL, n => 2) AS c FROM dual;
+      a      |   b   |  c   
+-------------+-------+------
+ (1.3,abcde) | (1,5) | (2,)
+(1 row)
+
+SELECT ts_oo(1, 'abcdef') FROM dual;
+ERROR:  value too long for type varchar2(5 byte)
+SELECT ts_oo(1, 'a', 2) FROM dual;
+ERROR:  cannot cast type record to ts_oo
+LINE 1: SELECT ts_oo(1, 'a', 2) FROM dual;
+               ^
+DETAIL:  Input has too many columns.
+CREATE FUNCTION ts_count(x ts_a) RETURN NUMBER IS BEGIN RETURN x.COUNT; END;
+/
+SELECT ts_count(ts_a(1)) AS a, ts_count(CAST(ts_i(1, 2) AS ts_a)) AS b FROM dual;
+ a | b 
+---+---
+ 1 | 2
+(1 row)
+
+SELECT ts_count(ts_b(1)) FROM dual;
+ERROR:  function ts_count(ts_b) does not exist
+LINE 1: SELECT ts_count(ts_b(1)) FROM dual;
+               ^
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT ts_count(x => ts_b(1)) FROM dual;
+ERROR:  function ts_count(x => ts_b) does not exist
+LINE 1: SELECT ts_count(x => ts_b(1)) FROM dual;
+               ^
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+-- the common type of several expressions
+SELECT pg_typeof(CASE WHEN 1 = 1 THEN ts_a(1) END) AS a, pg_typeof(NVL(ts_a(1), ts_a(2))) AS b,
+  pg_typeof(DECODE(1, 1, ts_a(1), NULL)) AS c, pg_typeof(COALESCE(NULL, ts_a(2))) AS d FROM dual;
+  a   |  b   |  c   |  d   
+------+------+------+------
+ ts_a | ts_a | ts_a | ts_a
+(1 row)
+
+SELECT CASE WHEN 1 = 1 THEN ts_a(1) ELSE ts_b(1) END FROM dual;
+ERROR:  CASE types ts_b and ts_a cannot be matched
+LINE 1: SELECT CASE WHEN 1 = 1 THEN ts_a(1) ELSE ts_b(1) END FROM du...
+                                    ^
+SELECT NVL(ts_a(1), ts_b(2)) FROM dual;
+ERROR:  COALESCE types ts_a and ts_b cannot be matched
+LINE 1: SELECT NVL(ts_a(1), ts_b(2)) FROM dual;
+                            ^
+SELECT COALESCE(ts_a(1), ts_i(2)) FROM dual;
+ERROR:  COALESCE types ts_a and ts_i cannot be matched
+LINE 1: SELECT COALESCE(ts_a(1), ts_i(2)) FROM dual;
+                                 ^
+SELECT DECODE(1, 1, ts_a(1), ts_b(1)) FROM dual;
+ERROR:  DECODE types ts_a and ts_b cannot be matched
+LINE 1: SELECT DECODE(1, 1, ts_a(1), ts_b(1)) FROM dual;
+                                     ^
+SELECT ts_a(1) AS a FROM dual UNION ALL SELECT NULL FROM dual;
+  a  
+-----
+ {1}
+ 
+(2 rows)
+
+SELECT ts_a(1) FROM dual UNION ALL SELECT ts_b(1) FROM dual;
+ERROR:  UNION types ts_a and ts_b cannot be matched
+LINE 1: SELECT ts_a(1) FROM dual UNION ALL SELECT ts_b(1) FROM dual;
+                                                  ^
+SELECT ts_a(1) MULTISET UNION ts_a(2) AS a FROM dual;
+   a   
+-------
+ {1,2}
+(1 row)
+
+SELECT ts_a(1) MULTISET UNION ts_b(2) FROM dual;
+ERROR:  function pg_catalog.ora_multiset_op(ts_a, ts_b, unknown, pg_catalog.bool) does not exist
+LINE 1: SELECT ts_a(1) MULTISET UNION ts_b(2) FROM dual;
+                       ^
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT ts_a(1) = ts_a(1) AS a FROM dual;
+ a 
+---
+ t
+(1 row)
+
+SELECT ts_a(1) = ts_b(1) FROM dual;
+ERROR:  values of the collection types ts_a and ts_b cannot be compared
+SELECT ts_a(1) <> ts_i(1) FROM dual;
+ERROR:  values of the collection types ts_a and ts_i cannot be compared
+SELECT ts_a(1) IN (ts_a(2), ts_b(1)) FROM dual;
+ERROR:  values of the collection types ts_a and ts_b cannot be compared
+SELECT ts_b(1) MEMBER OF ts_aa(ts_a(1)) FROM dual;
+ERROR:  operator does not exist: ts_b pg_catalog.#=# ts_a
+LINE 1: SELECT ts_b(1) MEMBER OF ts_aa(ts_a(1)) FROM dual;
+                       ^
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+-- PL/iSQL, with the types of the schema
+DECLARE a ts_a := ts_a(1.6); b ts_b; BEGIN b := a; END;
+/
+ERROR:  variable "b" is of type ts_b but expression is of type ts_a
+LINE 1: b := a
+             ^
+HINT:  You will need to rewrite or cast the expression.
+QUERY:  b := a
+CONTEXT:  PL/iSQL function inline_code_block line 1 at assignment
+DECLARE a ts_a := ts_a(1.6); i ts_i; BEGIN i := a; END;
+/
+ERROR:  variable "i" is of type ts_i but expression is of type ts_a
+LINE 1: i := a
+             ^
+HINT:  You will need to rewrite or cast the expression.
+QUERY:  i := a
+CONTEXT:  PL/iSQL function inline_code_block line 1 at assignment
+DECLARE a ts_a := ts_a(1.6); i ts_i; BEGIN i := CAST(a AS ts_i); RAISE NOTICE '%', i; a := NULL; i := NULL; END;
+/
+NOTICE:  {2}
+DECLARE a ts_a := ts_b(1.6); BEGIN NULL; END;
+/
+ERROR:  a value of collection type ts_b cannot be used as type ts_a
+DETAIL:  Collection types are different even if their elements have the same type.
+CONTEXT:  PL/iSQL function inline_code_block line 1 during statement block local variable initialization
+DECLARE a ts_a; BEGIN SELECT ts_b(1.5) INTO a FROM dual; END;
+/
+ERROR:  a value of collection type ts_b cannot be used as type ts_a
+DETAIL:  Collection types are different even if their elements have the same type.
+CONTEXT:  PL/iSQL function inline_code_block line 1 at SQL statement
+DECLARE a ts_a; BEGIN EXECUTE IMMEDIATE 'SELECT ts_i(4) FROM dual' INTO a; END;
+/
+ERROR:  a value of collection type ts_i cannot be used as type ts_a
+DETAIL:  Collection types are different even if their elements have the same type.
+CONTEXT:  PL/iSQL function inline_code_block line 1 at EXECUTE
+DECLARE a ts_a; c SYS_REFCURSOR; BEGIN OPEN c FOR SELECT ts_b(1) FROM dual; FETCH c INTO a; END;
+/
+ERROR:  a value of collection type ts_b cannot be used as type ts_a
+DETAIL:  Collection types are different even if their elements have the same type.
+CONTEXT:  PL/iSQL function inline_code_block line 1 at FETCH
+DECLARE TYPE r IS RECORD(x ts_a); v r; BEGIN v.x := ts_a(1); RAISE NOTICE '%', v; v.x := ts_b(1); END;
+/
+NOTICE:  ({1})
+ERROR:  variable "v" is of type ts_a but expression is of type ts_b
+LINE 1: v.x := ts_b(1)
+               ^
+HINT:  You will need to rewrite or cast the expression.
+QUERY:  v.x := ts_b(1)
+CONTEXT:  PL/iSQL function inline_code_block line 1 at assignment
+DECLARE v ts_aa := ts_aa(NULL); BEGIN v(1) := ts_a(3); RAISE NOTICE '%', v; v(1) := ts_b(3); END;
+/
+NOTICE:  {"{3}"}
+ERROR:  a value of collection type ts_b cannot be used as type ts_a
+DETAIL:  Collection types are different even if their elements have the same type.
+CONTEXT:  PL/iSQL function inline_code_block line 1 at collection element assignment
+DECLARE b ts_b := ts_b(1); n NUMBER; BEGIN EXECUTE IMMEDIATE 'SELECT ts_count(:1) FROM dual' INTO n USING b; END;
+/
+ERROR:  function ts_count(ts_b) does not exist
+LINE 1: SELECT ts_count(:1) FROM dual
+               ^
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+QUERY:  SELECT ts_count(:1) FROM dual
+CONTEXT:  PL/iSQL function inline_code_block line 1 at EXECUTE
+CREATE FUNCTION ts_f1 RETURN ts_a IS BEGIN RETURN ts_b(1); END;
+/
+SELECT ts_f1() FROM dual;
+ERROR:  a value of collection type ts_b cannot be used as type ts_a
+DETAIL:  Collection types are different even if their elements have the same type.
+CONTEXT:  PL/iSQL function ts_f1() line 1 at RETURN
+CREATE FUNCTION ts_f2 RETURN ts_a IS x ts_b := ts_b(1); BEGIN RETURN x; END;
+/
+WARNING:  compilation error
+HINT:  a value of collection type ts_b cannot be used as type ts_a
+SELECT ts_f2() FROM dual;
+ERROR:  function ts_f2 is in invalid state
+CREATE PROCEDURE ts_out(x OUT ts_a) IS BEGIN x := ts_a(7); END;
+/
+DECLARE a ts_a; b ts_b; BEGIN ts_out(a); RAISE NOTICE '%', a; ts_out(b); END;
+/
+NOTICE:  {7}
+ERROR:  procedure ts_out(ts_b) does not exist
+LINE 1: CALL ts_out(b)
+             ^
+DETAIL:  No procedure of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+QUERY:  CALL ts_out(b)
+CONTEXT:  PL/iSQL function inline_code_block line 1 at CALL
+-- types declared in the block
+DECLARE
+  TYPE l IS TABLE OF NUMBER; TYPE m IS TABLE OF NUMBER; TYPE va IS VARRAY(3) OF NUMBER;
+  SUBTYPE sl IS l;
+  x l := l(1); x2 x%TYPE; x3 sl; y m; z va;
+  FUNCTION f(p l) RETURN l IS BEGIN RETURN p; END;
+  PROCEDURE test(what VARCHAR2) IS
+  BEGIN
+    CASE what
+      WHEN 'good' THEN x2 := x; x3 := x2; x := f(x3); x3 := sl(1, 2); x := x3; x := l(3);
+        x := NULL; x := f(NULL); x := f(l(2));
+        SELECT column_value BULK COLLECT INTO y FROM TABLE(x);
+        RAISE NOTICE 'y = %', y;
+      WHEN 'variable' THEN y := x;
+      WHEN 'varray' THEN z := x;
+      WHEN 'constructor' THEN y := l(1);
+      WHEN 'function' THEN y := f(x);
+      WHEN 'argument' THEN x := f(y);
+      WHEN 'argument 2' THEN x := f(m(1));
+      WHEN 'to schema' THEN DECLARE a ts_a; BEGIN a := x; END;
+      WHEN 'to schema 2' THEN DECLARE a ts_a; BEGIN a := l(1); END;
+      WHEN 'from schema' THEN x := ts_a(1);
+      WHEN 'from schema 2' THEN DECLARE a ts_a := ts_a(1); BEGIN x := a; END;
+      WHEN 'select' THEN SELECT ts_a(1) INTO x FROM dual;
+      WHEN 'schema argument' THEN RAISE NOTICE '%', ts_count(x);
+      WHEN 'insert' THEN INSERT INTO ts_t(a) VALUES (x);
+      WHEN 'initial value' THEN DECLARE w m := l(1); BEGIN NULL; END;
+      WHEN 'initial value 2' THEN DECLARE w m := x; BEGIN NULL; END;
+    END CASE;
+  END;
+  PROCEDURE try(what VARCHAR2) IS
+  BEGIN
+    test(what);
+  EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%: %', what, SQLERRM;
+  END;
+BEGIN
+  try('good'); try('variable'); try('varray'); try('constructor'); try('function');
+  try('argument'); try('argument 2'); try('to schema'); try('to schema 2');
+  try('from schema'); try('from schema 2'); try('select'); try('schema argument');
+  try('insert'); try('initial value'); try('initial value 2');
+  /* the check isn't skipped the next time */
+  try('variable'); try('constructor');
+END;
+/
+NOTICE:  y = {2}
+NOTICE:  variable: a value of collection type l cannot be used as type m
+NOTICE:  varray: a value of collection type l cannot be used as type va
+NOTICE:  constructor: a value of collection type l cannot be used as type m
+NOTICE:  function: a value of collection type l cannot be used as type m
+NOTICE:  argument: a value of collection type m cannot be used as type l
+NOTICE:  argument 2: a value of collection type m cannot be used as type l
+NOTICE:  to schema: a value of collection type l cannot be used as type ts_a
+NOTICE:  to schema 2: a value of collection type l cannot be used as type ts_a
+NOTICE:  from schema: a value of collection type ts_a cannot be used as type l
+NOTICE:  from schema 2: a value of collection type ts_a cannot be used as type l
+NOTICE:  select: a value of collection type ts_a cannot be used as type l
+NOTICE:  schema argument: a value of collection type l cannot be used as type ts_a
+NOTICE:  insert: a value of collection type l cannot be used as type ts_a
+NOTICE:  initial value: a value of collection type l cannot be used as type m
+NOTICE:  initial value 2: a value of collection type l cannot be used as type m
+NOTICE:  variable: a value of collection type l cannot be used as type m
+NOTICE:  constructor: a value of collection type l cannot be used as type m
+DECLARE TYPE l IS TABLE OF NUMBER INDEX BY PLS_INTEGER; TYPE m IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  x l; x2 l; y m;
+BEGIN x(5) := 1; x2 := x; RAISE NOTICE '%', x2(5); y := x; END;
+/
+NOTICE:  1
+ERROR:  a value of collection type l cannot be used as type m
+DETAIL:  Collection types are different even if their elements have the same type.
+CONTEXT:  PL/iSQL function inline_code_block line 3 at assignment
+-- a return value
+DECLARE
+  TYPE l IS TABLE OF NUMBER; TYPE m IS TABLE OF NUMBER; x l;
+  FUNCTION f RETURN l IS BEGIN RETURN m(1); END;
+BEGIN x := f(); END;
+/
+ERROR:  a value of collection type m cannot be used as type l
+DETAIL:  Collection types are different even if their elements have the same type.
+CONTEXT:  PL/iSQL function f line 3 at RETURN
+PL/iSQL function inline_code_block line 4 at assignment
+DECLARE
+  TYPE l IS TABLE OF NUMBER; TYPE m IS TABLE OF NUMBER; x l;
+  FUNCTION f RETURN l IS y m; BEGIN RETURN y; END;
+BEGIN x := f(); END;
+/
+ERROR:  a value of collection type m cannot be used as type l
+DETAIL:  Collection types are different even if their elements have the same type.
+CONTEXT:  compilation of PL/iSQL function "inline_code_block" near line 3
+-- packages
+CREATE PACKAGE ts_pkg IS
+  TYPE p IS TABLE OF NUMBER;
+  TYPE q IS TABLE OF NUMBER;
+  v p; w q;
+  FUNCTION f(x p) RETURN NUMBER;
+  FUNCTION g RETURN q;
+  PROCEDURE o(x OUT p);
+  PROCEDURE own;
+END;
+/
+CREATE PACKAGE BODY ts_pkg IS
+  FUNCTION f(x p) RETURN NUMBER IS BEGIN RETURN x.COUNT; END;
+  FUNCTION g RETURN q IS BEGIN RETURN q(1, 2); END;
+  PROCEDURE o(x OUT p) IS BEGIN x := p(1); END;
+  PROCEDURE own IS BEGIN w := g; RAISE NOTICE '%', w; v := p(4); v := w; END;
+END;
+/
+CALL ts_pkg.own();
+NOTICE:  {1,2}
+ERROR:  a value of collection type q cannot be used as type p
+DETAIL:  Collection types are different even if their elements have the same type.
+CONTEXT:  PL/iSQL function public.ts_pkg.own line 4 at assignment
+DECLARE x ts_pkg.p := ts_pkg.p(1, 2); y ts_pkg.q := ts_pkg.g; x2 ts_pkg.v%TYPE;
+BEGIN
+  ts_pkg.v := x; x2 := x; x := ts_pkg.v; ts_pkg.o(x); ts_pkg.v := ts_pkg.p();
+  RAISE NOTICE '% %', ts_pkg.f(x), ts_pkg.f(public.ts_pkg.p(1, 2, 3));
+  BEGIN ts_pkg.v := y; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN ts_pkg.v := ts_pkg.g; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN ts_pkg.v := ts_a(5); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN ts_pkg.v := ts_pkg.q(5); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN ts_pkg.o(y); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN RAISE NOTICE '%', ts_pkg.f(ts_pkg.g); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN RAISE NOTICE '%', ts_pkg.f(x => y); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+END;
+/
+NOTICE:  1 3
+NOTICE:  a value of collection type q cannot be used as type p
+NOTICE:  a value of collection type q cannot be used as type p
+NOTICE:  a value of collection type ts_a cannot be used as type p
+NOTICE:  a value of collection type q cannot be used as type p
+NOTICE:  a value of collection type q cannot be used as type p
+NOTICE:  a value of collection type q cannot be used as type p
+NOTICE:  a value of collection type q cannot be used as type p
+CREATE FUNCTION ts_f3(x ts_pkg.p) RETURN ts_pkg.p IS BEGIN RETURN x; END;
+/
+CREATE FUNCTION ts_f4(x ts_pkg.p) RETURN ts_pkg.q IS BEGIN RETURN x; END;
+/
+WARNING:  compilation error
+HINT:  a value of collection type p cannot be used as type q
+DECLARE x ts_pkg.p := ts_pkg.p(1); y ts_pkg.q;
+BEGIN
+  x := ts_f3(x); RAISE NOTICE '%', x;
+  BEGIN y := ts_f3(x); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN x := ts_f3(y); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN x := ts_f3(x => y); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+  BEGIN y := ts_f4(x); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLERRM; END;
+END;
+/
+NOTICE:  {1}
+NOTICE:  a value of collection type p cannot be used as type q
+NOTICE:  a value of collection type q cannot be used as type p
+NOTICE:  a value of collection type q cannot be used as type p
+NOTICE:  function ts_f4 is in invalid state
+-- it is the same type after the package has been compiled again
+CREATE FUNCTION ts_f5 RETURN NUMBER IS x ts_pkg.p := ts_pkg.p(1); BEGIN ts_pkg.v := x; x := ts_pkg.v; RETURN ts_pkg.f(x); END;
+/
+SELECT ts_f5() FROM dual;
+ ts_f5 
+-------
+ 1
+(1 row)
+
+CREATE OR REPLACE PACKAGE BODY ts_pkg IS
+  FUNCTION f(x p) RETURN NUMBER IS BEGIN RETURN x.COUNT + 10; END;
+  FUNCTION g RETURN q IS BEGIN RETURN q(1, 2); END;
+  PROCEDURE o(x OUT p) IS BEGIN x := p(1); END;
+  PROCEDURE own IS BEGIN NULL; END;
+END;
+/
+SELECT ts_f5() FROM dual;
+ ts_f5 
+-------
+ 11
+(1 row)
+
+-- the other places where a value is assigned or two are combined
+CREATE TABLE ts_t2(a ts_a, b ts_b);
+INSERT INTO ts_t2 VALUES (ts_a(1,2), ts_b(3,4));
+CREATE PACKAGE ts_pk2 IS
+  TYPE p IS TABLE OF NUMBER;
+  TYPE pa IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE r IS RECORD(x p, y ts_a);
+  TYPE rc IS TABLE OF ts_t2%ROWTYPE;
+  PROCEDURE io(x IN OUT p, y IN OUT NOCOPY pa);
+  CURSOR pc(p1 p, p2 NUMBER DEFAULT 1) IS SELECT CARDINALITY(p1) + p2 AS n FROM dual; rv r;
+  FUNCTION pi RETURN p PIPELINED;
+END;
+/
+CREATE PACKAGE BODY ts_pk2 IS
+  PROCEDURE io(x IN OUT p, y IN OUT NOCOPY pa) IS BEGIN x.EXTEND; x(x.LAST) := 9; y(7) := 1; END;
+  FUNCTION pi RETURN p PIPELINED IS BEGIN PIPE ROW(1); RETURN; END;
+END;
+/
+CREATE SYNONYM ts_syn FOR ts_pk2;
+DECLARE
+  x ts_syn.p := ts_syn.p(1); y ts_pk2.pa; z public.ts_pk2.p; r ts_pk2.r; r2 ts_pk2.r;
+  q ts_t2%ROWTYPE; c ts_t2.a%TYPE; rc ts_pk2.rc; b ts_b := ts_b(5); s ts_a;
+  TYPE l IS TABLE OF NUMBER; TYPE m IS TABLE OF NUMBER; vl l := l(1); vm m := m(6);
+  CURSOR cu(p1 l, p2 ts_a) IS SELECT CARDINALITY(p1) + CARDINALITY(p2) AS n FROM dual;
+  PROCEDURE df(p1 l DEFAULT l(1), p2 OUT m, p3 l := NULL) IS BEGIN p2 := m(p1.COUNT); END;
+  PROCEDURE t(w INT) IS w1 INT; BEGIN
+    CASE w
+    WHEN 1 THEN ts_pk2.io(x, y); z := x; r.x := z; r2 := r; x := r2.x; r.y := ts_a(3); s := r.y; RAISE NOTICE '% %', x, s;
+    WHEN 2 THEN r.x := vm;
+    WHEN 3 THEN r.y := b;
+    WHEN 4 THEN SELECT * INTO q FROM ts_t2; c := q.a; s := c; RAISE NOTICE '% %', s, q; q.a := b;
+    WHEN 5 THEN SELECT * BULK COLLECT INTO rc FROM ts_t2; s := rc(1).a; RAISE NOTICE '%', s; 
+    WHEN 6 THEN s := rc(1).b;
+    WHEN 7 THEN FOR i IN cu(vl, s) LOOP RAISE NOTICE '%', i.n; END LOOP; FOR i IN cu(vm, s) LOOP NULL; END LOOP;
+    WHEN 8 THEN FOR i IN cu(vl, b) LOOP NULL; END LOOP;
+    WHEN 9 THEN df(p2 => vm); RAISE NOTICE '%', vm; df(vl, vl);
+    WHEN 10 THEN s := CAST(vl AS ts_a); RAISE NOTICE '%', s; SELECT CAST(vm AS ts_b) INTO b FROM dual; RAISE NOTICE '%', b;
+    WHEN 11 THEN SELECT CAST(COLLECT(column_value) AS ts_a) INTO s FROM TABLE(ts_pk2.pi()); RAISE NOTICE '%', s;
+    WHEN 12 THEN SELECT CAST(COLLECT(column_value) AS ts_a) INTO b FROM TABLE(ts_pk2.pi());
+    WHEN 13 THEN UPDATE ts_t2 SET a = s RETURNING a INTO s; RAISE NOTICE '%', s; UPDATE ts_t2 SET a = s RETURNING a INTO b;
+    WHEN 14 THEN SELECT a INTO x FROM ts_t2;
+    WHEN 15 THEN vl := vl MULTISET UNION l(8); RAISE NOTICE '%', vl; 
+    WHEN 16 THEN vl := vl MULTISET UNION vm;
+    WHEN 17 THEN IF vl = l(1) THEN NULL; END IF; RAISE NOTICE '%', vl = l(1); RAISE NOTICE '%', vl = vm;
+    WHEN 18 THEN vl := CASE WHEN w > 0 THEN vl ELSE NULL END; vl := NVL(vl, l()); RAISE NOTICE '%', vl; vl := NVL(vm, vl);
+    WHEN 19 THEN SELECT vl, 1 INTO r.x, w1 FROM dual;
+    WHEN 20 THEN SELECT x, s INTO r FROM dual; RAISE NOTICE '%', r; SELECT x, s INTO r.x, r.y FROM dual; SELECT vl, s INTO r FROM dual;
+    WHEN 21 THEN OPEN ts_pk2.pc(x); CLOSE ts_pk2.pc; OPEN ts_pk2.pc(p2 => 3, p1 => x); CLOSE ts_pk2.pc; OPEN ts_pk2.pc(p2 => 3, p1 => vl);
+    WHEN 22 THEN ts_pk2.rv.x := x; x := ts_pk2.rv.x; ts_pk2.rv.x := vl;
+    WHEN 23 THEN vl := ts_pk2.rv.x;
+    WHEN 24 THEN SELECT vl INTO vm FROM dual;
+    WHEN 25 THEN SELECT vl, vm INTO vl, vm FROM dual; SELECT CASE w WHEN 1 THEN vl END, NVL(vm, vm) INTO vl, vm FROM dual; RAISE NOTICE '% %', vl, vm; vl := CASE w WHEN 1 THEN vl ELSE vm END;
+    WHEN 26 THEN UPDATE ts_t2 SET a = s WHERE 1 = 0 RETURNING x INTO vl;
+    WHEN 27 THEN IF vl IS NULL OR CARDINALITY(vl) > 0 OR vl IS EMPTY OR 1 MEMBER OF vl THEN NULL; END IF; RAISE NOTICE '%', vl || vm;
+    WHEN 28 THEN vm := vl MULTISET UNION vl;
+    WHEN 29 THEN r.x := ts_a(1);
+    END CASE;
+  END;
+BEGIN
+  FOR i IN 1..29 LOOP
+    BEGIN t(i); EXCEPTION WHEN OTHERS THEN RAISE NOTICE '% %', i, SQLERRM; END;
+  END LOOP;
+END;
+/
+NOTICE:  {1,9} {3}
+NOTICE:  2 a value of collection type m cannot be used as type p
+NOTICE:  3 variable "r" is of type ts_a but expression is of type ts_b
+NOTICE:  {1,2} ("{1,2}","{3,4}")
+NOTICE:  4 variable "q" is of type ts_a but expression is of type ts_b
+NOTICE:  {1,2}
+NOTICE:  6 variable "s" is of type ts_a but expression is of type ts_b
+NOTICE:  3
+NOTICE:  7 a value of collection type m cannot be used as type l
+NOTICE:  8 a value of collection type ts_b cannot be used as type ts_a
+NOTICE:  {1}
+NOTICE:  9 a value of collection type l cannot be used as type m
+NOTICE:  {1}
+NOTICE:  {1}
+NOTICE:  {1}
+NOTICE:  12 a value of collection type ts_a cannot be used as type ts_b
+NOTICE:  {1}
+NOTICE:  13 a value of collection type ts_a cannot be used as type ts_b
+NOTICE:  14 a value of collection type ts_a cannot be used as type p
+NOTICE:  {1,8}
+NOTICE:  16 a value of collection type m cannot be used as type l
+NOTICE:  f
+NOTICE:  17 a value of collection type m cannot be used as type l
+NOTICE:  {1,8}
+NOTICE:  18 a value of collection type l cannot be used as type m
+NOTICE:  19 a value of collection type l cannot be used as type p
+NOTICE:  ("{1,9}",{1})
+NOTICE:  20 a value of collection type l cannot be used as type p
+NOTICE:  21 a value of collection type l cannot be used as type p
+NOTICE:  22 a value of collection type l cannot be used as type p
+NOTICE:  23 a value of collection type p cannot be used as type l
+NOTICE:  24 a value of collection type l cannot be used as type m
+NOTICE:  <NULL> {1}
+NOTICE:  25 a value of collection type l cannot be used as type m
+NOTICE:  26 a value of collection type p cannot be used as type l
+NOTICE:  27 a value of collection type m cannot be used as type l
+NOTICE:  28 a value of collection type l cannot be used as type m
+NOTICE:  29 a value of collection type ts_a cannot be used as type p
+DROP SYNONYM ts_syn;
+DROP PACKAGE ts_pk2;
+DROP TABLE ts_t2;
+--
+-- NUMBER(*, s) has 38 digits and keeps the scale
+--
+CREATE TABLE ts_n(a NUMBER(*, 2), b NUMBER(*, 0), c NUMBER(*), d NUMBER(*, -2), e DECIMAL(*, 1), f NUMERIC(*, 1), g DEC(*, 1));
+\d ts_n
+                        Table "public.ts_n"
+ Column |           Type           | Collation | Nullable | Default 
+--------+--------------------------+-----------+----------+---------
+ a      | number(38,2)             |           |          | 
+ b      | number(38,0)             |           |          | 
+ c      | number                   |           |          | 
+ d      | number(38,-2)            |           |          | 
+ e      | pg_catalog.numeric(38,1) |           |          | 
+ f      | pg_catalog.numeric(38,1) |           |          | 
+ g      | pg_catalog.numeric(38,1) |           |          | 
+
+INSERT INTO ts_n VALUES (1.235, 1.6, 1.235, 1250, 1.25, 1.25, 1.25) RETURNING *;
+  a   | b |   c   |  d   |  e  |  f  |  g  
+------+---+-------+------+-----+-----+-----
+ 1.24 | 2 | 1.235 | 1300 | 1.3 | 1.3 | 1.3
+(1 row)
+
+INSERT INTO ts_n(a) VALUES (123456789012345678901234567890123456.789) RETURNING a;
+                    a                    
+-----------------------------------------
+ 123456789012345678901234567890123456.79
+(1 row)
+
+INSERT INTO ts_n(a) VALUES (1234567890123456789012345678901234567);
+ERROR:  numeric field overflow
+DETAIL:  A field with precision 38, scale 2 must round to an absolute value less than 10^36.
+SELECT CAST(1.26 AS NUMBER(*, 1)) AS a FROM dual;
+  a  
+-----
+ 1.3
+(1 row)
+
+DECLARE v NUMBER(*, 1) := 1.26; TYPE r IS RECORD(x NUMBER(*, 2)); w r; BEGIN w.x := 1.255; RAISE NOTICE '% %', v, w.x; END;
+/
+NOTICE:  1.3 1.26
+CREATE TABLE ts_n2(a NUMBER(*, 1, 2));
+ERROR:  invalid NUMERIC type modifier
+LINE 1: CREATE TABLE ts_n2(a NUMBER(*, 1, 2));
+                             ^
+CREATE TABLE ts_n2(a NUMBER(2, *));
+ERROR:  NUMERIC scale specifier is out of range
+LINE 1: CREATE TABLE ts_n2(a NUMBER(2, *));
+                                       ^
+--
+-- Routines that use a type that is dropped
+--
+CREATE TYPE ts_x AS TABLE OF NUMBER;
+/
+CREATE TYPE ts_y AS OBJECT(x NUMBER, y VARCHAR2(5));
+/
+CREATE FUNCTION ts_d1 RETURN NUMBER IS v ts_x := ts_x(1, 2); BEGIN RETURN v.COUNT; END;
+/
+CREATE FUNCTION ts_d2(v ts_x) RETURN NUMBER IS BEGIN RETURN v.COUNT; END;
+/
+CREATE FUNCTION ts_d3 RETURN NUMBER IS v ts_y := ts_y(1, 'a'); BEGIN RETURN v.x; END;
+/
+CREATE FUNCTION ts_d4 RETURN NUMBER IS n NUMBER; BEGIN SELECT COUNT(*) INTO n FROM TABLE(ts_x(1, 2)); RETURN n; END;
+/
+CREATE PACKAGE ts_dp IS v ts_x := ts_x(1); g NUMBER := 5; o ts_y; FUNCTION f(x ts_x) RETURN NUMBER; FUNCTION h RETURN NUMBER; END;
+/
+CREATE PACKAGE BODY ts_dp IS
+  FUNCTION f(x ts_x) RETURN NUMBER IS BEGIN RETURN x.COUNT; END;
+  FUNCTION h RETURN NUMBER IS BEGIN RETURN v.COUNT + g; END;
+END;
+/
+CREATE TRIGGER ts_tr BEFORE INSERT ON ts_n FOR EACH ROW DECLARE z ts_x := ts_x(1); BEGIN :NEW.b := z.COUNT; END;
+/
+BEGIN ts_dp.v := ts_x(3, 4); ts_dp.g := 6; END;
+/
+SELECT ts_d1(), ts_d2(ts_x(1)), ts_d3(), ts_d4(), ts_dp.h, ts_dp.f(ts_x(1, 2)) FROM dual;
+ ts_d1 | ts_d2 | ts_d3 | ts_d4 | h | f 
+-------+-------+-------+-------+---+---
+ 2     | 1     | 1     | 2     | 8 | 2
+(1 row)
+
+DROP TYPE ts_x;
+ERROR:  cannot drop type ts_x because other objects depend on it
+DETAIL:  function ts_d2(ts_x) depends on type ts_x
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP TYPE ts_x CASCADE;
+NOTICE:  drop cascades to function ts_d2(ts_x)
+DROP TYPE ts_y CASCADE;
+SELECT ts_d1() FROM dual;
+ERROR:  type "ts_x" does not exist
+LINE 1: v ts_x := ts_x(1, 2); BEGIN RETURN v.COUNT; END
+          ^
+QUERY:  v ts_x := ts_x(1, 2); BEGIN RETURN v.COUNT; END
+CONTEXT:  compilation of PL/iSQL function "ts_d1" near line 1
+SELECT ts_d2(NULL) FROM dual;
+ERROR:  function ts_d2(unknown) does not exist
+LINE 1: SELECT ts_d2(NULL) FROM dual;
+               ^
+DETAIL:  There is no function of that name.
+SELECT ts_d3() FROM dual;
+ERROR:  type "ts_y" does not exist
+LINE 1: v ts_y := ts_y(1, 'a'); BEGIN RETURN v.x; END
+          ^
+QUERY:  v ts_y := ts_y(1, 'a'); BEGIN RETURN v.x; END
+CONTEXT:  compilation of PL/iSQL function "ts_d3" near line 1
+SELECT ts_d4() FROM dual;
+ERROR:  function ts_x(integer, integer) does not exist
+LINE 1: SELECT COUNT(*)        FROM TABLE(ts_x(1, 2))
+                                          ^
+DETAIL:  There is no function of that name.
+QUERY:  SELECT COUNT(*)        FROM TABLE(ts_x(1, 2))
+CONTEXT:  PL/iSQL function ts_d4() line 1 at SQL statement
+SELECT ts_dp.h FROM dual;
+ERROR:  type "ts_x" does not exist
+LINE 1: SELECT ts_dp.h FROM dual;
+               ^
+QUERY:  v ts_x := ts_x(1); g NUMBER := 5; o ts_y; FUNCTION f(x ts_x) RETURN NUMBER; FUNCTION h RETURN NUMBER; END
+SELECT ts_dp.g FROM dual;
+ERROR:  type "ts_x" does not exist
+LINE 1: SELECT ts_dp.g FROM dual;
+               ^
+QUERY:  v ts_x := ts_x(1); g NUMBER := 5; o ts_y; FUNCTION f(x ts_x) RETURN NUMBER; FUNCTION h RETURN NUMBER; END
+SELECT ts_dp.f(NULL) FROM dual;
+ERROR:  type "ts_x" does not exist
+LINE 1: SELECT ts_dp.f(NULL) FROM dual;
+               ^
+QUERY:  v ts_x := ts_x(1); g NUMBER := 5; o ts_y; FUNCTION f(x ts_x) RETURN NUMBER; FUNCTION h RETURN NUMBER; END
+BEGIN RAISE NOTICE '%', ts_dp.g; END;
+/
+ERROR:  type "ts_x" does not exist
+LINE 1: BEGIN RAISE NOTICE '%', ts_dp.g; END
+          ^
+QUERY:  BEGIN RAISE NOTICE '%', ts_dp.g; END
+INSERT INTO ts_n(a) VALUES (1);
+ERROR:  type "ts_x" does not exist
+LINE 1: DECLARE z ts_x := ts_x(1); BEGIN :NEW.b := z.COUNT; END
+                  ^
+QUERY:  DECLARE z ts_x := ts_x(1); BEGIN :NEW.b := z.COUNT; END
+CONTEXT:  compilation of PL/iSQL function "ts_tr$trigger" near line 1
+-- the types are made again, one with other elements
+CREATE TYPE ts_x AS TABLE OF VARCHAR2(10);
+/
+CREATE TYPE ts_y AS OBJECT(x NUMBER, y VARCHAR2(5));
+/
+SELECT ts_d1(), ts_d3(), ts_d4(), ts_dp.h, ts_dp.f(ts_x('a', 'b')) FROM dual;
+ ts_d1 | ts_d3 | ts_d4 | h | f 
+-------+-------+-------+---+---
+ 2     | 1     | 2     | 6 | 2
+(1 row)
+
+BEGIN RAISE NOTICE '%', ts_dp.v; END;
+/
+NOTICE:  {1}
+INSERT INTO ts_n(a) VALUES (1) RETURNING b;
+ b 
+---
+ 1
+(1 row)
+
+-- names that don't exist
+SELECT ts_dp.nothing FROM dual;
+ERROR:  "ts_dp"."nothing": invalid identifier
+LINE 1: SELECT ts_dp.nothing FROM dual;
+               ^
+SELECT nothing.ts_dp.nothing FROM dual;
+ERROR:  cross-database references are not implemented: nothing.ts_dp.nothing
+LINE 1: SELECT nothing.ts_dp.nothing FROM dual;
+               ^
+-- a package that can't be compiled any more, and routines that use its types,
+-- can still be dropped
+CREATE TABLE ts_gone(a NUMBER);
+CREATE TYPE ts_gone2 AS TABLE OF NUMBER;
+/
+CREATE PACKAGE ts_dp2 IS TYPE r IS RECORD(x ts_gone%ROWTYPE); TYPE c IS TABLE OF ts_gone%ROWTYPE; TYPE n IS TABLE OF NUMBER; END;
+/
+CREATE PACKAGE ts_dp3 IS v ts_gone2; TYPE n IS TABLE OF NUMBER; END;
+/
+CREATE PROCEDURE ts_dp2_r(x ts_dp2.r) IS BEGIN NULL; END;
+/
+CREATE PROCEDURE ts_dp2_c(x ts_dp2.c) IS BEGIN NULL; END;
+/
+CREATE PROCEDURE ts_dp2_n(x ts_dp2.n) IS BEGIN NULL; END;
+/
+CREATE PROCEDURE ts_dp3_n(x ts_dp3.n) IS BEGIN NULL; END;
+/
+CREATE PROCEDURE ts_dp3_n2(x ts_dp3.n) IS BEGIN NULL; END;
+/
+DROP TABLE ts_gone;
+ERROR:  cannot drop table ts_gone because other objects depend on it
+DETAIL:  function ts_dp2_c(public.ts_dp2.c) depends on type ts_gone[]
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP TABLE ts_gone CASCADE;
+NOTICE:  drop cascades to function ts_dp2_c(public.ts_dp2.c)
+DROP TYPE ts_gone2;
+DROP PROCEDURE ts_dp2_r;
+DROP PACKAGE ts_dp2;
+DROP PROCEDURE ts_dp2_n;
+DROP PROCEDURE ts_dp3_n;
+DROP PACKAGE ts_dp3;
+DROP PROCEDURE ts_dp3_n2;
+SELECT proname FROM pg_proc WHERE proname LIKE 'ts\_dp%';
+ proname 
+---------
+(0 rows)
+
+DROP TABLE ts_t, ts_n;
+DROP PACKAGE ts_dp;
+DROP FUNCTION ts_d1, ts_d3, ts_d4, ts_f1, ts_f2, ts_f3, ts_f4, ts_f5, ts_count;
+DROP PROCEDURE ts_out;
+DROP PACKAGE ts_pkg;
+DROP TYPE ts_x, ts_y, ts_o, ts_oo, ts_aa, ts_a, ts_b, ts_i, ts_v, ts_s;

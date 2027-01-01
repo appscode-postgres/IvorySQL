@@ -325,12 +325,22 @@ typedef struct PLiSQL_expr
 	bool		target_is_local;	/* is it within nearest exception block? */
 
 	/*
+	 * The collection types of what the result columns are assigned to, with
+	 * NULL for anything else, or NIL if there is no collection among them
+	 */
+	List	   *target_tbltypes;
+
+	/*
 	 * Fields above are set during plpgsql parsing.  Remaining fields are left
 	 * as zeroes/NULLs until we first parse/plan the query.
 	 */
 	SPIPlanPtr	plan;			/* plan, or NULL if not made yet */
 	Bitmapset  *paramnos;		/* all dnos referenced by this query */
 	int			coll_param_base;	/* see PLISQL_PARAM_COLLECTION_VALUE */
+
+	/* only valid during the first analysis of the query, see pl_colltype.c */
+	List	   *constructors;
+	MemoryContext constructor_cxt;
 
 	/* fields for "simple expression" fast-path execution: */
 	Expr	   *expr_simple_expr;	/* NULL means not a simple expr */
@@ -1477,6 +1487,7 @@ typedef struct PLiSQL_function
 
 	Oid			fn_rettype;
 	PLiSQL_type *ret_datatype;	/* set if the result has constraints */
+	struct PLiSQL_tbl_type *ret_tbltype;	/* if it's a collection type */
 	int			fn_rettyplen;
 	bool		fn_retbyval;
 	bool		fn_retistuple;
@@ -1960,6 +1971,21 @@ extern void plisql_check_type_constraints(const PLiSQL_type * type,
 										  const char *name);
 extern void plisql_check_record_fields(const PLiSQL_row * rectype,
 									   const Datum *values, const bool *nulls);
+
+/*
+ * Functions in pl_colltype.c
+ */
+extern bool plisql_same_collection_type(const PLiSQL_tbl_type * a,
+										const PLiSQL_tbl_type * b);
+extern void plisql_check_collection_type(const PLiSQL_tbl_type * source,
+										 const PLiSQL_tbl_type * target);
+extern void plisql_set_collection_target(PLiSQL_expr * expr,
+										 PLiSQL_datum * target,
+										 PLiSQL_datum * *datums);
+extern void plisql_note_collection_constructor(ParseState *pstate,
+											   const PLiSQL_tbl_type * tbltype);
+extern void plisql_check_collection_types(PLiSQL_execstate * estate,
+										  PLiSQL_expr * expr, SPIPlanPtr plan);
 
 /*
  * Functions in pl_cursor_rowtype.c

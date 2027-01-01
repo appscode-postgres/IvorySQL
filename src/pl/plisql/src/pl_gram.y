@@ -4344,6 +4344,8 @@ rewrite_cursor_attribute(StringInfo rewritten, int *copy_start,
 static void
 mark_expr_as_assignment_source(PLiSQL_expr *expr, PLiSQL_datum *target)
 {
+	plisql_set_collection_target(expr, target, plisql_Datums);
+
 	/*
 	 * Mark the expression as being an assignment source, if target is a
 	 * simple variable.  We don't currently support optimized assignments to
@@ -5585,6 +5587,9 @@ make_execsql_stmt(int firsttoken, int location, PLword *word, YYSTYPE *yylvalp, 
 	execsql->bulk_targets = bulk_targets;
 	execsql->strict	 = have_strict;
 	execsql->target	 = target;
+	if (target != NULL)
+		plisql_set_collection_target(expr, (PLiSQL_datum *) target,
+									 plisql_Datums);
 
 	return (PLiSQL_stmt *) execsql;
 }
@@ -5644,30 +5649,17 @@ capture_stmt_text_from(int startlocation, int firsttok,
 }
 
 /*
- * True when both datums are collection variables whose declared types are
- * interchangeable -- the same test the runtime applies before adopting one
- * collection's object in place of another's.  Two separate "TYPE ... IS
- * TABLE OF NUMBER" declarations qualify; a nested table and a VARRAY, or
- * VARRAYs with different limits, do not.
+ * True when both datums are collection variables of the same type.
  */
 static bool
 coll_types_match(PLiSQL_datum *a, PLiSQL_datum *b)
 {
 	PLiSQL_var *va = plisql_datum_collection(a);
 	PLiSQL_var *vb = plisql_datum_collection(b);
-	PLiSQL_tbl_type *ta;
-	PLiSQL_tbl_type *tb;
 
-	if (va == NULL || vb == NULL)
-		return false;
-	ta = va->datatype->tbltype;
-	tb = vb->datatype->tbltype;
-
-	return (ta->elemtypoid == tb->elemtypoid &&
-			ta->elemtypmod == tb->elemtypmod &&
-			ta->elemcollation == tb->elemcollation &&
-			ta->tbl_kind == tb->tbl_kind &&
-			ta->varray_limit == tb->varray_limit);
+	return va != NULL && vb != NULL &&
+		plisql_same_collection_type(va->datatype->tbltype,
+									vb->datatype->tbltype);
 }
 
 /*
@@ -6278,6 +6270,11 @@ make_return_stmt(int location, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yysc
 			 yylvalp->wdatum.datum->dtype == PLISQL_DTYPE_ROW ||
 			 yylvalp->wdatum.datum->dtype == PLISQL_DTYPE_REC))
 		{
+			PLiSQL_var *coll = plisql_datum_collection(yylvalp->wdatum.datum);
+
+			if (coll != NULL)
+				plisql_check_collection_type(coll->datatype->tbltype,
+											 plisql_curr_compile->ret_tbltype);
 			new->retvarno = yylvalp->wdatum.datum->dno;
 			/* eat the semicolon token that we only peeked at above */
 			tok = yylex(yylvalp, yyllocp, yyscanner);
@@ -6293,6 +6290,9 @@ make_return_stmt(int location, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yysc
 			 */
 			plisql_push_back_token(tok, yylvalp, yyllocp, yyscanner);
 			new->expr = read_sql_expression(';', ";", yylvalp, yyllocp, yyscanner);
+			if (plisql_curr_compile->ret_tbltype != NULL)
+				new->expr->target_tbltypes =
+					list_make1(plisql_curr_compile->ret_tbltype);
 		}
 	}
 
@@ -7044,6 +7044,8 @@ read_cursor_args(PLiSQL_var *cursor, int until, List **argdefaults,
 {
 	PLiSQL_expr *expr;
 	PLiSQL_row *row;
+	PLiSQL_row	given;
+	PLiSQL_datum **datums;
 	int			tok;
 	int			argc;
 	char	  **argv;
@@ -7085,10 +7087,11 @@ read_cursor_args(PLiSQL_var *cursor, int until, List **argdefaults,
 		PLiSQL_pkg_datum *pkg_datum = (PLiSQL_pkg_datum *) cursor;
 		PLiSQL_package *psource = (PLiSQL_package *) pkg_datum->item->source;
 
-		row = (PLiSQL_row *) psource->source.datums[real_cursor->cursor_explicit_argrow];
+		datums = psource->source.datums;
 	}
 	else
-		row = (PLiSQL_row *) plisql_Datums[cursor->cursor_explicit_argrow];
+		datums = plisql_Datums;
+	row = (PLiSQL_row *) datums[real_cursor->cursor_explicit_argrow];
 
 	/* Else better provide arguments, unless all have a default value */
 	if (tok != '(')
@@ -7106,6 +7109,11 @@ read_cursor_args(PLiSQL_var *cursor, int until, List **argdefaults,
 	}
 
 	argv = palloc0_array(char *, row->nfields);
+
+	/* the parameters that are given a value */
+	given = *row;
+	given.nfields = 0;
+	given.varnos = palloc_array(int, row->nfields);
 
 	more_args = (tok == '(');
 	if (more_args && plisql_peek(yyscanner) == ')')
@@ -7218,6 +7226,8 @@ read_cursor_args(PLiSQL_var *cursor, int until, List **argdefaults,
 			continue;
 		}
 
+		given.varnos[given.nfields++] = row->varnos[argc];
+
 		/*
 		 * Because named notation allows permutated argument lists, include
 		 * the parameter name for meaningful runtime errors.
@@ -7231,6 +7241,8 @@ read_cursor_args(PLiSQL_var *cursor, int until, List **argdefaults,
 	}
 
 	expr = ds.len > 0 ? make_plisql_expr(ds.data, RAW_PARSE_PLISQL_EXPR) : NULL;
+	if (expr != NULL)
+		plisql_set_collection_target(expr, (PLiSQL_datum *) &given, datums);
 	pfree(ds.data);
 
 	/* Next we'd better find the until token */

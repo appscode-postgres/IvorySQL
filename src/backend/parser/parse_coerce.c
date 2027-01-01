@@ -811,6 +811,118 @@ coerce_type(ParseState *pstate, Node *node,
 
 
 /*
+ * different_collection_types()
+ *		Are these two different types made by CREATE TYPE ... AS TABLE OF or
+ *		AS VARRAY(n) OF?
+ *
+ * As in Oracle, a value of the one can only be used for the other with a CAST,
+ * even if both have the same type of elements.
+ */
+bool
+different_collection_types(Oid type1, Oid type2)
+{
+	return type1 != type2 &&
+		get_typcollkind(type1) != TYPCOLL_NONE &&
+		get_typcollkind(type2) != TYPCOLL_NONE;
+}
+
+/*
+ * common_collection_type()
+ *		If one of the types is a collection type, which has to be the common
+ *		type then, return it.
+ *
+ * Domains are otherwise replaced by their base types when a common type is
+ * selected, and arrays can be assigned to any collection type.  Returns
+ * InvalidOid if the general rules apply.  *conflict is set if there is a
+ * second, different collection type.
+ */
+static Oid
+common_collection_type(int ntypes, const Oid *types, Oid *conflict)
+{
+	Oid			result = InvalidOid;
+	bool		others = false;
+
+	*conflict = InvalidOid;
+	for (int i = 0; i < ntypes; i++)
+	{
+		if (types[i] == UNKNOWNOID || types[i] == result)
+			continue;
+		if (get_typcollkind(types[i]) == TYPCOLL_NONE)
+			others = true;
+		else if (OidIsValid(result))
+		{
+			*conflict = types[i];
+			return result;
+		}
+		else
+			result = types[i];
+	}
+
+	return others ? InvalidOid : result;
+}
+
+/*
+ * The same for the types of expressions.  Two different collection types are an
+ * error, or if context is NULL, *failed is set.
+ */
+static Oid
+common_collection_type_of_exprs(ParseState *pstate, List *exprs,
+								const char *context, bool *failed)
+{
+	Oid		   *types = palloc_array(Oid, list_length(exprs));
+	Oid			result;
+	Oid			conflict;
+
+	foreach_ptr(Node, expr, exprs)
+		types[foreach_current_index(expr)] = exprType(expr);
+	result = common_collection_type(list_length(exprs), types, &conflict);
+
+	*failed = OidIsValid(conflict);
+	if (*failed && context != NULL)
+	{
+		foreach_ptr(Node, expr, exprs)
+		{
+			if (exprType(expr) == conflict)
+				ereport(ERROR,
+						(errcode(ERRCODE_DATATYPE_MISMATCH),
+				/*------
+				  translator: first %s is name of a SQL construct, eg CASE */
+						 errmsg("%s types %s and %s cannot be matched",
+								context,
+								format_type_be(result),
+								format_type_be(conflict)),
+						 parser_errposition(pstate, exprLocation(expr))));
+		}
+	}
+	pfree(types);
+
+	return result;
+}
+
+/*
+ * Do the arguments for polymorphic parameters have different collection types?
+ * The general rules only look at the arrays below them.
+ */
+static bool
+polymorphic_collections_differ(const Oid *actual_arg_types,
+							   const Oid *declared_arg_types, int nargs)
+{
+	Oid			collection = InvalidOid;
+
+	for (int i = 0; i < nargs; i++)
+	{
+		if (!IsPolymorphicType(declared_arg_types[i]) ||
+			actual_arg_types[i] == collection ||
+			get_typcollkind(actual_arg_types[i]) == TYPCOLL_NONE)
+			continue;
+		if (OidIsValid(collection))
+			return true;
+		collection = actual_arg_types[i];
+	}
+	return false;
+}
+
+/*
  * can_coerce_type()
  *		Can input_typeids be coerced to target_typeids?
  *
@@ -853,6 +965,11 @@ can_coerce_type(int nargs, const Oid *input_typeids, const Oid *target_typeids,
 		 */
 		if (inputTypeId == UNKNOWNOID)
 			continue;
+
+		/* only a CAST makes a collection of another type */
+		if (ccontext != COERCION_EXPLICIT &&
+			different_collection_types(inputTypeId, targetTypeId))
+			return false;
 
 		/*
 		 * If pg_cast shows that we can coerce, accept.  This test now covers
@@ -913,7 +1030,9 @@ can_coerce_type(int nargs, const Oid *input_typeids, const Oid *target_typeids,
 	if (have_generics)
 	{
 		if (!check_generic_type_consistency(input_typeids, target_typeids,
-											nargs))
+											nargs) ||
+			polymorphic_collections_differ(input_typeids, target_typeids,
+										   nargs))
 			return false;
 	}
 
@@ -1610,6 +1729,8 @@ select_common_type(ParseState *pstate, List *exprs, const char *context,
 	TYPCATEGORY pcategory;
 	bool		pispreferred;
 	ListCell   *lc;
+	Oid			collection;
+	bool		failed;
 
 	Assert(exprs != NIL);
 	pexpr = (Node *) linitial(exprs);
@@ -1637,6 +1758,23 @@ select_common_type(ParseState *pstate, List *exprs, const char *context,
 				*which_expr = pexpr;
 			return ptype;
 		}
+	}
+
+	collection = common_collection_type_of_exprs(pstate, exprs, context, &failed);
+	if (failed)
+		return InvalidOid;
+	if (OidIsValid(collection))
+	{
+		if (which_expr)
+		{
+			foreach(lc, exprs)
+			{
+				if (exprType((Node *) lfirst(lc)) == collection)
+					break;
+			}
+			*which_expr = (Node *) lfirst(lc);
+		}
+		return collection;
 	}
 
 	/*
@@ -1726,9 +1864,22 @@ select_common_type_for_nvl(ParseState *pstate, List *exprs, const char *context,
 	Node	  *pexpr;
 	Oid		   ptype;
 	ListCell   *lc;
+	Oid			collection;
+	bool		failed;
 
 	Assert(exprs != NIL);
 	pexpr = (Node *) linitial(exprs);
+
+	collection = common_collection_type_of_exprs(pstate, exprs, context, &failed);
+	if (failed)
+		return InvalidOid;
+	if (OidIsValid(collection))
+	{
+		if (which_expr)
+			*which_expr = pexpr;
+		return collection;
+	}
+
 	lc = lnext(exprs, list_head(exprs));
 	ptype = exprType(pexpr);
 
@@ -1822,6 +1973,8 @@ select_common_type_from_oids(int nargs, const Oid *typeids, bool noerror)
 	TYPCATEGORY pcategory;
 	bool		pispreferred;
 	int			i = 1;
+	Oid			collection;
+	Oid			conflict;
 
 	Assert(nargs > 0);
 	ptype = typeids[0];
@@ -1836,6 +1989,18 @@ select_common_type_from_oids(int nargs, const Oid *typeids, bool noerror)
 		}
 		if (i == nargs)
 			return ptype;
+	}
+
+	collection = common_collection_type(nargs, typeids, &conflict);
+	if (OidIsValid(conflict))
+	{
+		if (noerror)
+			return InvalidOid;
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("argument types %s and %s cannot be matched",
+						format_type_be(collection),
+						format_type_be(conflict))));
 	}
 
 	/*

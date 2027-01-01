@@ -933,6 +933,9 @@ do_compile(FunctionCallInfo fcinfo,
 			if (rettype != NULL && num_out_args == 0 &&
 				plisql_type_has_constraints(rettype))
 				function->ret_datatype = rettype;
+			if (num_out_args == 0)
+				function->ret_tbltype = rettype != NULL ? rettype->tbltype :
+					plisql_schema_collection_type(rettypeid);
 			function->fn_retset = procStruct->proretset;
 
 			/*
@@ -3759,6 +3762,8 @@ build_datatype(HeapTuple typeTup, int32 typmod,
 		typ->tbltype = plisql_schema_collection_type(typ->typoid);
 		NoteCollectionTypeUse(typ->typoid);
 	}
+	else if (typeStruct->typisobject)
+		NoteObjectTypeUse(typeStruct->typrelid);
 	if (origtypname != NULL &&
 		(origtypname->pct_type || origtypname->row_type))
 		typ->pctrowtypname = copyObject(origtypname);
@@ -4677,99 +4682,28 @@ dynamic_build_func_vars(PLiSQL_function * *function)
 
 /*
  * plisql_free_function
- * remove the function from hashtable.
+ *		Remove a function from the hash table, in all the versions compiled for
+ *		different argument types or triggers.
+ *
+ * This is called when something that the function refers to is changed or
+ * dropped.  So it doesn't look up the types of the arguments to find the
+ * entries: a type of a package can't be looked up any more when something that
+ * the package needs is missing, and it has to be possible to drop the package
+ * then.
  */
 void
 plisql_free_function(Oid funcOid)
 {
-	HeapTuple	procTup;
-	Form_pg_proc proc;
-	PLiSQL_function *function;
-	PLiSQL_func_hashkey hashkey;
-	char		functyptype;
+	HASH_SEQ_STATUS status;
+	plisql_HashEnt *hentry;
 
-	LOCAL_FCINFO(fake_fcinfo, 0);
-	FmgrInfo	flinfo;
-	TriggerData trigdata;
-	EventTriggerData etrigdata;
-	bool		is_dml_trigger = false;
-	bool		is_event_trigger = false;
-
-	/*
-	 * Lookup the pg_proc tuple by Oid
-	 */
-	procTup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcOid));
-
-	if (!HeapTupleIsValid(procTup))
-		elog(ERROR, "cache lookup failed for function %u", funcOid);
-
-	proc = (Form_pg_proc) GETSTRUCT(procTup);
-
-	functyptype = get_typtype(proc->prorettype);
-
-	/* pseudotype result is not allowed */
-	/* except for TRIGGER, EVTTRIGGER, RECORD, VOID, or polymorphic */
-	if (functyptype == TYPTYPE_PSEUDO)
+	hash_seq_init(&status, plisql_HashTable);
+	while ((hentry = (plisql_HashEnt *) hash_seq_search(&status)) != NULL)
 	{
-		if (proc->prorettype == TRIGGEROID)
-			is_dml_trigger = true;
-		else if (proc->prorettype == EVENT_TRIGGEROID)
-			is_event_trigger = true;
-		else if (proc->prorettype != RECORDOID &&
-				 proc->prorettype != VOIDOID &&
-				 !IsPolymorphicType(proc->prorettype) &&
-				 !plisql_proc_returns_pkg_collection(procTup))
-			ereport(ERROR,
-					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-					 errmsg("PL/iSQL functions cannot return type %s",
-							format_type_be(proc->prorettype))));
+		/* dynahash allows to delete the entry that was just returned */
+		if (hentry->key.funcOid == funcOid)
+			delete_function(hentry->function);
 	}
-
-	/*
-	 * Set up a fake fcinfo with enough info to satisfy
-	 * compute_function_hashkey().
-	 */
-	MemSet(fake_fcinfo, 0, SizeForFunctionCallInfo(0));
-	MemSet(&flinfo, 0, sizeof(flinfo));
-
-	fake_fcinfo->flinfo = &flinfo;
-	flinfo.fn_oid = funcOid;
-	flinfo.fn_mcxt = CurrentMemoryContext;
-
-	if (is_dml_trigger)
-	{
-		MemSet(&trigdata, 0, sizeof(trigdata));
-		trigdata.type = T_TriggerData;
-		fake_fcinfo->context = (Node *) &trigdata;
-	}
-	else if (is_event_trigger)
-	{
-		MemSet(&etrigdata, 0, sizeof(etrigdata));
-		etrigdata.type = T_EventTriggerData;
-		fake_fcinfo->context = (Node *) &etrigdata;
-	}
-
-	/* Compute hashkey with function signature and actual arg types */
-	compute_function_hashkey(fake_fcinfo, proc, &hashkey, true, procTup);
-
-	/* do the lookup */
-	function = plisql_HashTableLookup(&hashkey);
-
-	if (function)
-	{
-		/*
-		 * We have a compiled function, and it is still valid, remove the
-		 * function from hashtable
-		 */
-		if (function->fn_xmin == HeapTupleHeaderGetRawXmin(procTup->t_data) &&
-			ItemPointerEquals(&function->fn_tid, &procTup->t_self))
-		{
-			/* Remove the function from hashtable. */
-			delete_function(function);
-		}
-	}
-
-	ReleaseSysCache(procTup);
 }
 
 /*

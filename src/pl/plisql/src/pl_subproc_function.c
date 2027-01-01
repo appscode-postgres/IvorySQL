@@ -590,6 +590,8 @@ no_argument:
 	if (subprocfunc->rettype != NULL && noutargs == 0 &&
 		plisql_type_has_constraints(subprocfunc->rettype))
 		function->ret_datatype = subprocfunc->rettype;
+	if (norigoutargs == 0 && subprocfunc->rettype != NULL)
+		function->ret_tbltype = subprocfunc->rettype->tbltype;
 	function->fn_retset = function->fn_pipelined;
 	function->fn_nargs = nargs;
 
@@ -3557,6 +3559,7 @@ resolve_collection_constructor(ParseState *pstate, PLiSQL_tbl_type * tbltype,
 										   argdefaults);
 		if (*result == FUNCDETAIL_NOTFOUND)
 			return false;
+		plisql_note_collection_constructor(pstate, tbltype);
 		*fargs = emptyargs;
 		return true;
 	}
@@ -3603,6 +3606,7 @@ resolve_collection_constructor(ParseState *pstate, PLiSQL_tbl_type * tbltype,
 									   argdefaults);
 	if (*result == FUNCDETAIL_NOTFOUND)
 		return false;
+	plisql_note_collection_constructor(pstate, tbltype);
 	*fargs = newargs;
 	return true;
 }
