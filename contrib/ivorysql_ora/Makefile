@@ -181,6 +181,7 @@ ORA_REGRESS = \
 	nls_german_french \
 	nls_locales \
 	nls_calendars \
+	to_date_fields \
 	ora_timestamp_digits \
 	ora_number_text \
 	ora_number_parallel \
