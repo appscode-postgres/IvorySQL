@@ -14,6 +14,17 @@ my $node = PostgreSQL::Test::Cluster->new('dictionary_upgrade');
 $node->init(extra => [ '-m', 'oracle', '-C', 'interchange' ]);
 $node->start;
 
+# Through the PostgreSQL port, some operators in the views have other types.
+my $definitions_query = q{
+SELECT c.relname, c.reloptions, pg_get_viewdef(c.oid)
+  FROM pg_class c WHERE relnamespace = 'sys'::regnamespace AND relkind = 'v'
+  ORDER BY c.relname};
+my $views_query = q{
+SELECT c.relname, c.reloptions, string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod), ', ' ORDER BY a.attnum)
+  FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+  WHERE c.relnamespace = 'sys'::regnamespace AND c.relkind = 'v'
+  GROUP BY c.oid ORDER BY c.relname};
+
 foreach my $port ('Oracle', 'PostgreSQL')
 {
 	my $db = lc($port) . '_port';
@@ -82,6 +93,14 @@ foreach my $port ('Oracle', 'PostgreSQL')
 			q{SELECT thread#, status FROM v$instance}, %ora),
 		'1|OPEN',
 		"$port port: column names");
+
+	is( $node->safe_psql($db, $views_query),
+		$node->safe_psql('postgres', $views_query),
+		"$port port: the views are those of a new database");
+	is( $node->safe_psql($db, $definitions_query),
+		$node->safe_psql('postgres', $definitions_query),
+		"$port port: definitions of the views")
+	  if $port eq 'Oracle';
 
 	# DBMS_LOB is new, and every user may use it, unless this was revoked.
 	$node->safe_psql($db, 'CREATE ROLE lob_user', %ora) if $port eq 'Oracle';
