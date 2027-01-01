@@ -3544,6 +3544,7 @@ typedef struct CreateRoleStmt
 	RoleStmtType stmt_type;		/* ROLE/USER/GROUP */
 	char	   *role;			/* role name */
 	List	   *options;		/* List of DefElem nodes */
+	bool		with_schema;	/* Oracle's CREATE USER: make a schema, too */
 } CreateRoleStmt;
 
 typedef struct AlterRoleStmt
@@ -3567,6 +3568,8 @@ typedef struct DropRoleStmt
 	NodeTag		type;
 	List	   *roles;			/* List of roles to remove */
 	bool		missing_ok;		/* skip error if a role is missing? */
+	bool		with_schema;	/* Oracle's DROP USER: drop its schema, too */
+	DropBehavior behavior;		/* what to do with objects in the schema */
 } DropRoleStmt;
 
 /* ----------------------

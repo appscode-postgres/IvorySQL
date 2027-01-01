@@ -20,18 +20,18 @@ SELECT lo_unlink(oid) FROM pg_largeobject_metadata WHERE oid >= 1000 AND oid < 3
 
 RESET client_min_messages;
 -- test proper begins here
-CREATE USER regress_priv_user1;
-CREATE USER regress_priv_user2;
-CREATE USER regress_priv_user3;
-CREATE USER regress_priv_user4;
-CREATE USER regress_priv_user5;
-CREATE USER regress_priv_user5;	-- duplicate
+CREATE ROLE regress_priv_user1 LOGIN;
+CREATE ROLE regress_priv_user2 LOGIN;
+CREATE ROLE regress_priv_user3 LOGIN;
+CREATE ROLE regress_priv_user4 LOGIN;
+CREATE ROLE regress_priv_user5 LOGIN;
+CREATE ROLE regress_priv_user5 LOGIN;	-- duplicate
 ERROR:  role "regress_priv_user5" already exists
-CREATE USER regress_priv_user6;
-CREATE USER regress_priv_user7;
-CREATE USER regress_priv_user8;
-CREATE USER regress_priv_user9;
-CREATE USER regress_priv_user10;
+CREATE ROLE regress_priv_user6 LOGIN;
+CREATE ROLE regress_priv_user7 LOGIN;
+CREATE ROLE regress_priv_user8 LOGIN;
+CREATE ROLE regress_priv_user9 LOGIN;
+CREATE ROLE regress_priv_user10 LOGIN;
 CREATE ROLE regress_priv_role;
 -- circular ADMIN OPTION grants should be disallowed
 GRANT regress_priv_user1 TO regress_priv_user2 WITH ADMIN OPTION;
@@ -108,11 +108,11 @@ ERROR:  role "regress_priv_user5" cannot be dropped because some objects depend 
 DETAIL:  privileges for membership of role regress_priv_user6 in role regress_priv_user1
 DROP ROLE regress_priv_user1, regress_priv_user5; -- ok, despite order
 -- recreate the roles we just dropped
-CREATE USER regress_priv_user1;
-CREATE USER regress_priv_user2;
-CREATE USER regress_priv_user3;
-CREATE USER regress_priv_user4;
-CREATE USER regress_priv_user5;
+CREATE ROLE regress_priv_user1 LOGIN;
+CREATE ROLE regress_priv_user2 LOGIN;
+CREATE ROLE regress_priv_user3 LOGIN;
+CREATE ROLE regress_priv_user4 LOGIN;
+CREATE ROLE regress_priv_user5 LOGIN;
 GRANT pg_read_all_data TO regress_priv_user6;
 GRANT pg_write_all_data TO regress_priv_user7;
 GRANT pg_read_all_settings TO regress_priv_user8 WITH ADMIN OPTION;
@@ -3343,7 +3343,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE pg_signal_backend
 ALTER DEFAULT PRIVILEGES FOR ROLE pg_read_all_settings
 	REVOKE USAGE ON TYPES FROM pg_read_all_settings;
 -- permissions with LOCK TABLE
-CREATE USER regress_locktable_user;
+CREATE ROLE regress_locktable_user LOGIN;
 CREATE TABLE lock_table (a int);
 -- LOCK TABLE and SELECT permission
 GRANT SELECT ON lock_table TO regress_locktable_user;

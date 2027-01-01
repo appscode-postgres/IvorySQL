@@ -271,3 +271,9 @@ test: ora_package_schema_names
 # ----------
 
 test: ora_multi_insert
+
+# ----------
+# Schemas made by CREATE USER
+# ----------
+
+test: ora_user_schema

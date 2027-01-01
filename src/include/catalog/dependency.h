@@ -95,6 +95,8 @@ typedef struct ObjectAddresses ObjectAddresses;
 #define PERFORM_DELETION_QUIETLY			0x0004	/* suppress notices */
 #define PERFORM_DELETION_SKIP_ORIGINAL		0x0008	/* keep original obj */
 #define PERFORM_DELETION_SKIP_EXTENSIONS	0x0010	/* keep extensions */
+#define PERFORM_DELETION_SAME_OWNER		0x0040	/* fail if objects of
+												 * others would be dropped */
 #define PERFORM_DELETION_CONCURRENT_LOCK	0x0020	/* normal drop with
 													 * concurrent lock mode */
 
@@ -251,6 +253,8 @@ extern void copyTemplateDependencies(Oid templateDbId, Oid newDbId);
 extern void dropDatabaseDependencies(Oid databaseId);
 
 extern void shdepDropOwned(List *roleids, DropBehavior behavior);
+
+extern void shdepDropGrants(Oid roleid);
 
 extern void shdepReassignOwned(List *roleids, Oid newrole);
 

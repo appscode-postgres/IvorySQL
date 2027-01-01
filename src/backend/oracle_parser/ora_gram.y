@@ -1676,6 +1676,7 @@ CreateUserStmt:
 					n->stmt_type = ROLESTMT_USER;
 					n->role = $3;
 					n->options = $5;
+					n->with_schema = true;
 					$$ = (Node *) n;
 				}
 		;
@@ -1779,20 +1780,24 @@ DropRoleStmt:
 					n->roles = $5;
 					$$ = (Node *) n;
 				}
-			| DROP USER role_list
+			| DROP USER role_list opt_drop_behavior
 				{
 					DropRoleStmt *n = makeNode(DropRoleStmt);
 
 					n->missing_ok = false;
 					n->roles = $3;
+					n->with_schema = true;
+					n->behavior = $4;
 					$$ = (Node *) n;
 				}
-			| DROP USER IF_P EXISTS role_list
+			| DROP USER IF_P EXISTS role_list opt_drop_behavior
 				{
 					DropRoleStmt *n = makeNode(DropRoleStmt);
 
 					n->roles = $5;
 					n->missing_ok = true;
+					n->with_schema = true;
+					n->behavior = $6;
 					$$ = (Node *) n;
 				}
 			| DROP GROUP_P role_list

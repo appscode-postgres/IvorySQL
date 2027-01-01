@@ -28,6 +28,7 @@
 #include "commands/comment.h"
 #include "commands/dbcommands.h"
 #include "commands/defrem.h"
+#include "commands/schemacmds.h"
 #include "commands/seclabel.h"
 #include "commands/user.h"
 #include "libpq/crypt.h"
@@ -605,6 +606,9 @@ CreateRole(ParseState *pstate, CreateRoleStmt *stmt)
 
 	/* Post creation hook for new role */
 	InvokeObjectPostCreateHook(AuthIdRelationId, roleid, 0);
+
+	if (stmt->with_schema)
+		CreateUserSchema(roleid, stmt->role);
 
 	/*
 	 * Close pg_authid, but keep lock till commit.
@@ -1264,6 +1268,10 @@ DropRole(DropRoleStmt *stmt)
 		 * itself.)
 		 */
 		CommandCounterIncrement();
+
+		/* All checks of privileges are done, so the schema can go */
+		if (stmt->with_schema)
+			DropUserSchema(roleid, role, stmt->behavior);
 
 		/* Looks tentatively OK, add it to the list if not there yet. */
 		role_oids = list_append_unique_oid(role_oids, roleid);

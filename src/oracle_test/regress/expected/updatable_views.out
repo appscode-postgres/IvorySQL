@@ -1021,9 +1021,9 @@ NOTICE:  drop cascades to 2 other objects
 DETAIL:  drop cascades to view rw_view1
 drop cascades to function rw_view1_aa(rw_view1)
 -- permissions checks
-CREATE USER regress_view_user1;
-CREATE USER regress_view_user2;
-CREATE USER regress_view_user3;
+CREATE ROLE regress_view_user1 LOGIN;
+CREATE ROLE regress_view_user2 LOGIN;
+CREATE ROLE regress_view_user3 LOGIN;
 SET SESSION AUTHORIZATION regress_view_user1;
 CREATE TABLE base_tbl(a int, b text, c float);
 INSERT INTO base_tbl VALUES (1, 'Row 1', 1.0);
@@ -3204,8 +3204,8 @@ DETAIL:  View columns that are not columns of their base relation are not updata
 drop view uv_iocu_view;
 drop table uv_iocu_tab;
 -- ON CONFLICT DO SELECT/UPDATE permissions checks
-create user regress_view_user1;
-create user regress_view_user2;
+create role regress_view_user1 login;
+create role regress_view_user2 login;
 set session authorization regress_view_user1;
 create table base_tbl(a int unique, b text, c float);
 insert into base_tbl values (1,'xxx',1.0);

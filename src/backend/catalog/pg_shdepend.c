@@ -1522,6 +1522,50 @@ shdepDropOwned(List *roleids, DropBehavior behavior)
 }
 
 /*
+ * shdepDropGrants
+ *
+ * Revoke all privileges on objects that the role has or has granted, in the
+ * current database and on shared objects.
+ */
+void
+shdepDropGrants(Oid roleid)
+{
+	Relation	sdepRel = table_open(SharedDependRelationId, RowExclusiveLock);
+	ScanKeyData key[2];
+	SysScanDesc scan;
+	HeapTuple	tuple;
+
+	ScanKeyInit(&key[0],
+				Anum_pg_shdepend_refclassid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(AuthIdRelationId));
+	ScanKeyInit(&key[1],
+				Anum_pg_shdepend_refobjid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(roleid));
+
+	scan = systable_beginscan(sdepRel, SharedDependReferenceIndexId, true,
+							  NULL, 2, key);
+	while ((tuple = systable_getnext(scan)) != NULL)
+	{
+		Form_pg_shdepend sdepForm = (Form_pg_shdepend) GETSTRUCT(tuple);
+
+		if (sdepForm->dbid != MyDatabaseId && sdepForm->dbid != InvalidOid)
+			continue;
+
+		/* grants of roles are not about objects */
+		if (sdepForm->deptype == SHARED_DEPENDENCY_ACL &&
+			sdepForm->classid != AuthMemRelationId)
+			RemoveRoleFromObjectACL(roleid, sdepForm->classid, sdepForm->objid);
+		else if (sdepForm->deptype == SHARED_DEPENDENCY_INITACL)
+			RemoveRoleFromInitPriv(roleid, sdepForm->classid, sdepForm->objid,
+								   sdepForm->objsubid);
+	}
+	systable_endscan(scan);
+	table_close(sdepRel, RowExclusiveLock);
+}
+
+/*
  * shdepReassignOwned
  *
  * Change the owner of objects owned by any of the roles in roleids to

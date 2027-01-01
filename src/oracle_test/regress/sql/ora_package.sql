@@ -457,7 +457,7 @@ end pkg_no1;
 /
 
 --failed
-CREATE USER test_user;
+CREATE ROLE test_user LOGIN;
 
 alter package pkg_no1 owner to test_user;
 
@@ -545,8 +545,8 @@ comment on package body pkg1 is 'a first package body comment';
 comment on package body pkg2 is 'a error package body comment';
 
 --test ownerstmt
-create user dwdai1;
-create user dwdai2;
+create role dwdai1 login;
+create role dwdai2 login;
 
 --test ok
 alter package pkg1 owner to dwdai1;
@@ -3412,7 +3412,7 @@ declare
 drop package pkg;
 
 --test drop owned to
-create user DWXIAO WITH PASSWORD '123456';
+create role DWXIAO login PASSWORD '123456';
 
 CREATE SCHEMA DWXIAO;
 
@@ -4540,8 +4540,8 @@ drop package test_pkg;
 drop package test_reference;
 
 --create user
-create user test;
-create user test1;
+create role test login;
+create role test1 login;
 CREATE SCHEMA test1;
 CREATE SCHEMA test;
 
@@ -5049,9 +5049,9 @@ call test_schema.test_p1(23);
 DROP SCHEMA test_schema cascade;
 
 -- privileges on packages
-CREATE USER test_user;
-create user test_user1;
-create user test_user2;
+CREATE ROLE test_user LOGIN;
+create role test_user1 login;
+create role test_user2 login;
 
 GRANT CREATE ON SCHEMA public TO test_user;
 
