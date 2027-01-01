@@ -20,8 +20,8 @@ ALTER SESSION SET NLS_LANGUAGE = 'FRENCH';
 SHOW nls_sort;
 ALTER SESSION SET NLS_LANGUAGE = 'AMERICAN';
 SHOW nls_sort;
-SET nls_sort = xgerman;
-ALTER SESSION SET NLS_SORT = SPANISH;
+SET nls_sort = martian;
+ALTER SESSION SET NLS_SORT = VENUSIAN;
 
 -- the order: letters, digits, accents, case, other characters
 CREATE TABLE regress_sort_chars AS SELECT level AS code, CHR(level USING nchar_cs) AS c FROM dual CONNECT BY level < 256;

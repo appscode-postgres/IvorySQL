@@ -54,12 +54,12 @@ SHOW nls_sort;
  BINARY
 (1 row)
 
-SET nls_sort = xgerman;
-ERROR:  invalid value for parameter "nls_sort": "xgerman"
-DETAIL:  The supported values are BINARY, GERMAN and FRENCH.
-ALTER SESSION SET NLS_SORT = SPANISH;
-ERROR:  value "spanish" of NLS_SORT is not supported
-DETAIL:  The supported values are BINARY, GERMAN and FRENCH.
+SET nls_sort = martian;
+ERROR:  invalid value for parameter "nls_sort": "martian"
+DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
+ALTER SESSION SET NLS_SORT = VENUSIAN;
+ERROR:  value "venusian" of NLS_SORT is not supported
+DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
 -- the order: letters, digits, accents, case, other characters
 CREATE TABLE regress_sort_chars AS SELECT level AS code, CHR(level USING nchar_cs) AS c FROM dual CONNECT BY level < 256;
 INSERT INTO regress_sort_chars SELECT 1000 + level, SUBSTR('ŁœžẞΩ中😀', level, 1) FROM dual CONNECT BY level <= 7;
@@ -878,10 +878,10 @@ SELECT * FROM regress_sort_v FETCH FIRST 3 ROWS ONLY;
 CREATE INDEX regress_sort_i ON regress_sort (NLSSORT(name, 'NLS_SORT=GERMAN'));
 CREATE INDEX regress_sort_i2 ON regress_sort (NLSSORT(code, 'NLS_SORT = french'));
 SELECT indexdef FROM pg_indexes WHERE tablename = 'regress_sort' AND indexname LIKE 'regress_sort_i%' ORDER BY indexname COLLATE "C";
-                                                      indexdef                                                      
---------------------------------------------------------------------------------------------------------------------
- CREATE INDEX regress_sort_i ON public.regress_sort USING btree (nlssort((name)::text, 'NLS_SORT=GERMAN'::text))
- CREATE INDEX regress_sort_i2 ON public.regress_sort USING btree (nlssort((code)::text, 'NLS_SORT = french'::text))
+                                             indexdef                                             
+--------------------------------------------------------------------------------------------------
+ CREATE INDEX regress_sort_i ON public.regress_sort USING btree (_ora_sort_key((name)::text, 1))
+ CREATE INDEX regress_sort_i2 ON public.regress_sort USING btree (_ora_sort_key((code)::text, 2))
 (2 rows)
 
 SET enable_seqscan = off;
@@ -1004,7 +1004,7 @@ SET nls_sort = german;
 ERROR:  invalid value for parameter "nls_sort": "german"
 DETAIL:  The encoding SQL_ASCII of the database only allows BINARY.
 SELECT NLSSORT('a', 'NLS_SORT=GERMAN') FROM dual;
-ERROR:  the sorts GERMAN and FRENCH are not supported with the encoding SQL_ASCII
+ERROR:  sorts other than BINARY are not supported with the encoding SQL_ASCII
 \c :olddb
 DROP DATABASE regress_sort_ascii;
 SET client_min_messages = error;

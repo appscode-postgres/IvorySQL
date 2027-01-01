@@ -1,0 +1,281 @@
+--
+-- The linguistic sorts of NLS_SORT, whose letters are in nls_sort_rules.txt
+--
+SET client_min_messages = error;	-- not every database has a binary locale
+CREATE TABLE regress_sorts (name varchar2(30), words varchar2(400));
+INSERT INTO regress_sorts VALUES ('WEST_EUROPEAN', 'Zug zug Äpfel Apfel apfel ähre straße strasse œuvre ofen œil ñandu nein 1a a1');
+INSERT INTO regress_sorts VALUES ('XWEST_EUROPEAN', 'œuvre ofen œil oder straße strasse strand æon adler afrika');
+INSERT INTO regress_sorts VALUES ('XGERMAN', 'maße masse mast Maß über unter ufer');
+INSERT INTO regress_sorts VALUES ('GERMAN_DIN', 'Müller Muller Mueller Mutter');
+INSERT INTO regress_sorts VALUES ('XGERMAN_DIN', 'Müller Muller Mueller Mutter Göthe Goethe Gotha');
+INSERT INTO regress_sorts VALUES ('XGERMAN_S', 'maße MASZ masse mast MAẞE MASSE');
+INSERT INTO regress_sorts VALUES ('XGERMAN_DIN_S', 'maße MASZ masse mast MAẞE MASSE Müller Mueller');
+INSERT INTO regress_sorts VALUES ('SWISS', 'zürich zug masse maße mast');
+INSERT INTO regress_sorts VALUES ('XSWISS', 'zürich zug masse maße mast');
+INSERT INTO regress_sorts VALUES ('XFRENCH', 'côté côte coté cote œuf ogre oeil');
+INSERT INTO regress_sorts VALUES ('ITALIAN', 'città cibo però pera perù');
+INSERT INTO regress_sorts VALUES ('SPANISH', 'ñu nube nz oso chico cuna llama luz Ñandú');
+INSERT INTO regress_sorts VALUES ('XSPANISH', 'ñu nube nz oso chico cuna llama luz CHICO Chico dos');
+INSERT INTO regress_sorts VALUES ('CATALAN', 'çanta cel cotó ela');
+INSERT INTO regress_sorts VALUES ('XCATALAN', 'llum lot luna çanta');
+INSERT INTO regress_sorts VALUES ('DANISH', 'åben æble øl zebra aand Ø ø abe');
+INSERT INTO regress_sorts VALUES ('XDANISH', 'åben æble øl zebra aand abe Aarhus Århus');
+INSERT INTO regress_sorts VALUES ('NORWEGIAN', 'åre ære øre zoo ape');
+INSERT INTO regress_sorts VALUES ('SWEDISH', 'öl ärta ål zon adam vit wok x ü y z');
+INSERT INTO regress_sorts VALUES ('FINNISH', 'öljy äiti åbo zorro aamu');
+INSERT INTO regress_sorts VALUES ('ICELANDIC', 'þú ær ör ást at áður eð ed é ef zeta');
+INSERT INTO regress_sorts VALUES ('DUTCH', 'ijs ik yoga idee');
+INSERT INTO regress_sorts VALUES ('XDUTCH', 'ijs ik yoga idee zee xi IJssel');
+INSERT INTO regress_sorts VALUES ('POLISH', 'łoś lot luz ćma cud cena żaba źle zupa ósmy oko osa');
+INSERT INTO regress_sorts VALUES ('CZECH', 'čas cena chata hora had ikona řeka rok škola sova žena zub');
+INSERT INTO regress_sorts VALUES ('XCZECH', 'čas cena chata hora had ikona řeka rok škola sova žena zub Chata');
+INSERT INTO regress_sorts VALUES ('SLOVAK', 'äs az auto bok ôsmy oz pes');
+INSERT INTO regress_sorts VALUES ('XSLOVAK', 'džem dzban duša chata hora ikona');
+INSERT INTO regress_sorts VALUES ('SLOVENIAN', 'čaj cena ćevap dan đak šola sol žaba zob');
+INSERT INTO regress_sorts VALUES ('XSLOVENIAN', 'čaj cena ćevap dan đak maße masse mast');
+INSERT INTO regress_sorts VALUES ('CROATIAN', 'džep dan dva đak ljeto luk njiva nos');
+INSERT INTO regress_sorts VALUES ('XCROATIAN', 'džep dan dva đak ljeto luk njiva nos');
+INSERT INTO regress_sorts VALUES ('HUNGARIAN', 'öröm orom ősz ozora üveg uzsonna űr cukor csak');
+INSERT INTO regress_sorts VALUES ('XHUNGARIAN', 'cukor csak citrom dal gyors gzip szép suta tyúk tuba zseb zug');
+INSERT INTO regress_sorts VALUES ('ROMANIAN', 'ână ăla az apa bun în iz sus șase țap tu');
+INSERT INTO regress_sorts VALUES ('ESTONIAN', 'šokk suvi zoo žanr taevas õun ära öö üks vesi x');
+INSERT INTO regress_sorts VALUES ('LATVIAN', 'āda auto čau cena ēna eža ģimene gads iela yoga īss jā ķīna kaķis');
+INSERT INTO regress_sorts VALUES ('LITHUANIAN', 'yla ilgas į jau čia cukrus šuo sodas žmogus zoo');
+INSERT INTO regress_sorts VALUES ('TURKISH', 'ılık Irmak ince İzmir hava jale çay cuma göz ğ gün öküz oya şeker su üzüm uzun');
+INSERT INTO regress_sorts VALUES ('XTURKISH', 'ılık Irmak ince İzmir hava jale');
+INSERT INTO regress_sorts VALUES ('AZERBAIJANI', 'əsas ev fil xəbər hava ışıq qara kitab lalə');
+INSERT INTO regress_sorts VALUES ('XAZERBAIJANI', 'əsas ev fil xəbər hava');
+INSERT INTO regress_sorts VALUES ('RUSSIAN', 'ёлка елка ель жук яма Анна анна zebra йод икра ўсе усы');
+INSERT INTO regress_sorts VALUES ('UKRAINIAN', 'ґанок гора дім є ель їжак іній икс йод');
+INSERT INTO regress_sorts VALUES ('BULGARIAN', 'ябълка ъгъл щъркел вода');
+INSERT INTO regress_sorts VALUES ('GREEK', 'άλφα αλφα βήτα Ωμέγα ωμέγα σας σασ τέλος');
+INSERT INTO regress_sorts VALUES ('HEBREW', 'שלום אבא מלך מלכה בית');
+INSERT INTO regress_sorts VALUES ('ARABIC', 'ياسر أحمد باب آدم كتاب سلمى إبراهيم ٣ 2');
+INSERT INTO regress_sorts VALUES ('BENGALI', 'কলম আম বই ইলিশ কাক');
+INSERT INTO regress_sorts VALUES ('THAI_DICTIONARY', 'เกม กา แก ขา ไก่ กิน เขา ก้าง กาง');
+INSERT INTO regress_sorts VALUES ('VIETNAMESE', 'mạ mã má mả mà ma mă mâ đa da dz ơn ôn on ưa ua');
+INSERT INTO regress_sorts VALUES ('INDONESIAN', 'buku apa Apa');
+INSERT INTO regress_sorts VALUES ('MALAY', 'buku apa Apa');
+INSERT INTO regress_sorts VALUES ('LATIN', 'ünus unus vir');
+CREATE VIEW regress_sort_words AS SELECT name, regexp_split_to_table(words, ' ') AS w FROM regress_sorts;
+SELECT name, LISTAGG(w, ' ') WITHIN GROUP (ORDER BY NLSSORT(w, 'NLS_SORT=' || name), w COLLATE pg_catalog."C") AS words
+  FROM regress_sort_words GROUP BY name ORDER BY name COLLATE pg_catalog."C";
+      name       |                                     words                                      
+-----------------+--------------------------------------------------------------------------------
+ ARABIC          | 2 ٣ آدم إبراهيم أحمد باب سلمى كتاب ياسر
+ AZERBAIJANI     | ev əsas fil hava xəbər ışıq kitab qara lalə
+ BENGALI         | আম ইলিশ কলম কাক বই
+ BULGARIAN       | вода щъркел ъгъл ябълка
+ CATALAN         | çanta cel cotó ela
+ CROATIAN        | dan dva džep đak ljeto luk njiva nos
+ CZECH           | cena chata čas had hora ikona rok řeka sova škola zub žena
+ DANISH          | aand abe zebra æble Ø ø øl åben
+ DUTCH           | idee ijs ik yoga
+ ESTONIAN        | suvi šokk zoo žanr taevas vesi õun ära öö üks x
+ FINNISH         | aamu zorro åbo äiti öljy
+ GERMAN_DIN      | Mueller Muller Müller Mutter
+ GREEK           | αλφα άλφα βήτα σασ σας τέλος ωμέγα Ωμέγα
+ HEBREW          | אבא בית מלך מלכה שלום
+ HUNGARIAN       | csak cukor orom ozora öröm ősz uzsonna űr üveg
+ ICELANDIC       | at áður ást ed eð ef é zeta þú ær ör
+ INDONESIAN      | apa Apa buku
+ ITALIAN         | cibo città pera però perù
+ LATIN           | unus ünus vir
+ LATVIAN         | auto āda cena čau eža ēna gads ģimene iela yoga īss jā kaķis ķīna
+ LITHUANIAN      | cukrus čia į yla ilgas jau sodas šuo zoo žmogus
+ MALAY           | apa Apa buku
+ NORWEGIAN       | ape zoo ære øre åre
+ POLISH          | cena cud ćma lot luz łoś oko osa ósmy zupa źle żaba
+ ROMANIAN        | apa az ăla ână bun iz în sus șase tu țap
+ RUSSIAN         | zebra анна Анна елка ёлка ель жук икра йод ўсе усы яма
+ SLOVAK          | auto az äs bok oz ôsmy pes
+ SLOVENIAN       | cena čaj ćevap dan đak sol šola zob žaba
+ SPANISH         | chico cuna llama luz nube nz Ñandú ñu oso
+ SWEDISH         | adam vit wok x y ü z zon ål ärta öl
+ SWISS           | maße masse mast zug zürich
+ THAI_DICTIONARY | กา กาง ก้าง กิน เกม แก ไก่ ขา เขา
+ TURKISH         | cuma çay göz gün ğ hava ılık Irmak ince İzmir jale oya öküz su şeker uzun üzüm
+ UKRAINIAN       | гора ґанок дім ель є икс іній їжак йод
+ VIETNAMESE      | da dz đa ma mà mả mã má mạ mă mâ on ôn ơn ua ưa
+ WEST_EUROPEAN   | 1a a1 ähre apfel Apfel Äpfel ñandu nein ofen œil œuvre straße strasse zug Zug
+ XAZERBAIJANI    | ev əsas fil hava xəbər
+ XCATALAN        | çanta llum lot luna
+ XCROATIAN       | dan dva džep đak luk ljeto nos njiva
+ XCZECH          | cena čas had hora chata Chata ikona rok řeka sova škola zub žena
+ XDANISH         | abe zebra æble øl åben aand Århus Aarhus
+ XDUTCH          | idee ik xi yoga ijs IJssel zee
+ XFRENCH         | cote coté côte côté oeil ogre œuf
+ XGERMAN         | Maß masse maße mast über ufer unter
+ XGERMAN_DIN     | Goethe Göthe Gotha Mueller Müller Muller Mutter
+ XGERMAN_DIN_S   | masse maße MASSE MAẞE mast MASZ Mueller Müller
+ XGERMAN_S       | masse maße MASSE MAẞE mast MASZ
+ XHUNGARIAN      | citrom cukor csak dal gzip gyors suta szép tuba tyúk zug zseb
+ XSLOVAK         | duša dzban džem hora chata ikona
+ XSLOVENIAN      | cena čaj ćevap dan đak masse maße mast
+ XSPANISH        | cuna chico Chico CHICO dos luz llama nube nz ñu oso
+ XSWISS          | masse maße mast zug zürich
+ XTURKISH        | hava ılık Irmak ince İzmir jale
+ XWEST_EUROPEAN  | adler afrika æon oder ofen œil œuvre strand strasse straße
+(54 rows)
+
+-- ORDER BY has the same order, and each sort has the variants _CI and _AI, whose
+-- keys never distinguish more
+DECLARE
+  n number;
+BEGIN
+  FOR r IN (SELECT name, v.suffix FROM regress_sorts, (VALUES (''), ('_CI'), ('_AI')) v (suffix) ORDER BY 1, 2) LOOP
+    EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_SORT = ' || r.name || r.suffix;
+    EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM (SELECT NLSSORT(w) AS k, NLSSORT(w, ''NLS_SORT=' || r.name || r.suffix || ''') AS k2,
+      LAG(NLSSORT(w)) OVER (ORDER BY w) AS l FROM regress_sort_words) s WHERE k <> k2 OR k < l' INTO n;
+    IF n > 0 THEN
+      DBMS_OUTPUT.PUT_LINE(r.name || r.suffix || ': ' || n);
+    END IF;
+  END LOOP;
+END;
+/
+ALTER SESSION SET NLS_SORT = BINARY;
+-- the case, and accents
+SELECT s AS sort, NLSSORT('Éa-b', 'NLS_SORT=' || s) = NLSSORT('éA-B', 'NLS_SORT=' || s) AS other_case,
+  NLSSORT('Éa-b', 'NLS_SORT=' || s) = NLSSORT('Ea-b', 'NLS_SORT=' || s) AS other_accent,
+  NLSSORT('Éa-b', 'NLS_SORT=' || s) = NLSSORT('Éa+b', 'NLS_SORT=' || s) AS other_sign
+  FROM (VALUES ('BINARY'), ('BINARY_CI'), ('BINARY_AI'), ('FRENCH'), ('FRENCH_CI'), ('FRENCH_AI'), ('XSPANISH_CI'), ('XSPANISH_AI')) v (s);
+    sort     | other_case | other_accent | other_sign 
+-------------+------------+--------------+------------
+ BINARY      | f          | f            | f
+ BINARY_CI   | t          | f            | f
+ BINARY_AI   | t          | t            | f
+ FRENCH      | f          | f            | f
+ FRENCH_CI   | t          | f            | f
+ FRENCH_AI   | t          | t            | f
+ XSPANISH_CI | t          | f            | f
+ XSPANISH_AI | t          | t            | f
+(8 rows)
+
+SELECT NLSSORT('ÄPFEL', 'NLS_SORT=BINARY_CI') AS ci, NLSSORT('ÄPFEL', 'NLS_SORT=BINARY_AI') AS ai FROM dual;
+        ci        |       ai       
+------------------+----------------
+ \xc3a47066656c00 | \x617066656c00
+(1 row)
+
+CREATE TABLE regress_sort_ci (id int, w varchar2(20));
+INSERT INTO regress_sort_ci SELECT level, CASE MOD(level, 4) WHEN 0 THEN 'B' WHEN 1 THEN 'a' WHEN 2 THEN 'Ä' ELSE 'b' END FROM dual CONNECT BY level <= 8;
+ALTER SESSION SET NLS_SORT = BINARY_CI;
+SHOW nls_sort;
+ nls_sort  
+-----------
+ BINARY_CI
+(1 row)
+
+SELECT LISTAGG(w, ' ') WITHIN GROUP (ORDER BY w, id) AS words FROM regress_sort_ci;
+      words      
+-----------------
+ a a b B b B Ä Ä
+(1 row)
+
+ALTER SESSION SET NLS_SORT = BINARY_AI;
+SELECT LISTAGG(w, ' ') WITHIN GROUP (ORDER BY w, id) AS words FROM regress_sort_ci;
+      words      
+-----------------
+ a Ä a Ä b B b B
+(1 row)
+
+ALTER SESSION SET NLS_SORT = swedish_ci;
+SELECT LISTAGG(w, ' ') WITHIN GROUP (ORDER BY w, id) AS words FROM regress_sort_ci;
+      words      
+-----------------
+ a a b B b B Ä Ä
+(1 row)
+
+ALTER SESSION SET NLS_SORT = swedish_ai;
+SELECT LISTAGG(w, ' ') WITHIN GROUP (ORDER BY w, id) AS words FROM regress_sort_ci;
+      words      
+-----------------
+ a a b B b B Ä Ä
+(1 row)
+
+-- an index
+SET nls_sort = xspanish_ci;
+CREATE INDEX regress_sort_ci_w ON regress_sort_ci (NLSSORT(w, 'NLS_SORT=XSPANISH_CI'));
+SET enable_seqscan = off;
+SET enable_sort = off;
+EXPLAIN (COSTS OFF) SELECT w FROM regress_sort_ci ORDER BY w;
+                      QUERY PLAN                       
+-------------------------------------------------------
+ Index Scan using regress_sort_ci_w on regress_sort_ci
+(1 row)
+
+RESET enable_seqscan;
+RESET enable_sort;
+-- its definition has the number of the sort, and so the order that it has now
+SELECT pg_get_indexdef('regress_sort_ci_w'::regclass) AS definition FROM dual;
+                                              definition                                               
+-------------------------------------------------------------------------------------------------------
+ CREATE INDEX regress_sort_ci_w ON public.regress_sort_ci USING btree (_ora_sort_key((w)::text, 4111))
+(1 row)
+
+CREATE INDEX regress_sort_ci_w2 ON regress_sort_ci (UPPER(NLSSORT(w, CAST('NLS_SORT=SWEDISH' AS varchar2(20))) || 'x'), id);
+CREATE INDEX regress_sort_ci_w3 ON regress_sort_ci (NLSSORT(w, 'NLS_SORT=BINARY'), NLSSORT(w));
+SELECT pg_get_indexdef('regress_sort_ci_w2'::regclass, 1, true) AS nested, pg_get_indexdef('regress_sort_ci_w3'::regclass, 1, true) AS bin,
+  pg_get_indexdef('regress_sort_ci_w3'::regclass, 2, true) AS none FROM dual;
+                                 nested                                 |                    bin                    |       none       
+------------------------------------------------------------------------+-------------------------------------------+------------------
+ upper(ora_raw_to_char(_ora_sort_key(w::text, 21)::bytea) || 'x'::text) | nlssort(w::text, 'NLS_SORT=BINARY'::text) | nlssort(w::text)
+(1 row)
+
+-- other names
+SET nls_sort = klingon;
+ERROR:  invalid value for parameter "nls_sort": "klingon"
+DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
+SET nls_sort = spanish_xx;
+ERROR:  invalid value for parameter "nls_sort": "spanish_xx"
+DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
+ALTER SESSION SET NLS_SORT = EBCDIC;
+ERROR:  value "ebcdic" of NLS_SORT is not supported
+DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
+SELECT NLSSORT('a', 'NLS_SORT=GBK') FROM dual;
+ERROR:  the sort "GBK" is not supported
+DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
+HINT:  Use COLLATE in ORDER BY for the order of another language.
+SELECT sys._ora_sort_key('a', 999) FROM dual;
+ERROR:  invalid sort 999
+SELECT sys._ora_sort_key('a', 12289) FROM dual;
+ERROR:  invalid sort 12289
+RESET nls_sort;
+DROP TABLE regress_sort_ci;
+DROP VIEW regress_sort_words;
+DROP TABLE regress_sorts;
+-- every language sets a sort that exists
+CREATE TABLE regress_language_sorts (language varchar2(64), wanted varchar2(64), sort varchar2(64));
+DO $$
+DECLARE
+  l record;
+BEGIN
+  FOR l IN SELECT name, value FROM sys.nls_locale_data WHERE kind = 'LANGUAGE' AND field = 'DEFAULT_SORT' ORDER BY name LOOP
+    EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_LANGUAGE = ''' || l.name || '''';
+    INSERT INTO regress_language_sorts VALUES (l.name, l.value, current_setting('nls_sort'));
+  END LOOP;
+END;
+$$ LANGUAGE plisql;
+ALTER SESSION SET NLS_LANGUAGE = AMERICAN;
+SELECT COUNT(*) AS languages, COUNT(CASE WHEN sort = wanted THEN 1 END) AS same,
+  COUNT(CASE WHEN sort NOT IN (SELECT value FROM v$nls_valid_values WHERE parameter = 'SORT') THEN 1 END) AS unknown FROM regress_language_sorts;
+ languages | same | unknown 
+-----------+------+---------
+        84 |   60 |       0
+(1 row)
+
+SELECT wanted, sort, COUNT(*) AS languages FROM regress_language_sorts WHERE sort <> wanted GROUP BY wanted, sort ORDER BY wanted;
+     wanted      |  sort  | languages 
+-----------------+--------+-----------
+ CANADIAN FRENCH | BINARY |         1
+ GENERIC_M       | BINARY |        23
+(2 rows)
+
+-- and each sort of the view can be used
+SELECT COUNT(*) AS sorts, COUNT(NLSSORT('a', 'NLS_SORT=' || value)) AS keys FROM v$nls_valid_values WHERE parameter = 'SORT';
+ sorts | keys 
+-------+------
+   171 |  171
+(1 row)
+
+DROP TABLE regress_language_sorts;
