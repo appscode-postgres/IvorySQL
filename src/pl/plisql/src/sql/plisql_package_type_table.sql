@@ -233,12 +233,13 @@ CREATE OR REPLACE PACKAGE test_reject_varray0 AS
 END test_reject_varray0;
 /
 
--- nested collection: element type is itself a collection/array type
+-- nested collection: that is possible, see plisql_nested_collections
 CREATE OR REPLACE PACKAGE test_reject_nested AS
     TYPE inner_t IS TABLE OF NUMBER;
     TYPE outer_t IS TABLE OF inner_t;
 END test_reject_nested;
 /
+DROP PACKAGE test_reject_nested;
 
 --
 -- Type-vs-variable confusion: using the collection type name where a

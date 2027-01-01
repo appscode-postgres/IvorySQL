@@ -25,6 +25,7 @@
 #include "miscadmin.h"
 #include "utils/array.h"
 #include "utils/lsyscache.h"
+#include "utils/memutils.h"
 
 static void check_record_datum(const PLiSQL_row * rectype, Datum value,
 							   bool isnull);
@@ -270,12 +271,13 @@ check_record_datum(const PLiSQL_row * rectype, Datum value, bool isnull)
 }
 
 /*
- * Check the elements of a collection that has the form of an array.
+ * Check the elements of a collection, which has the form of an array or, if it
+ * is an element of another collection, can have its internal form.
  */
 static void
 check_array_elements(const PLiSQL_tbl_type * tbltype, Datum value)
 {
-	ArrayType  *array = DatumGetArrayTypeP(value);
+	ArrayType  *array;
 	Datum	   *elems;
 	bool	   *nulls;
 	int			nelems;
@@ -285,6 +287,36 @@ check_array_elements(const PLiSQL_tbl_type * tbltype, Datum value)
 
 	check_stack_depth();
 
+	if (DatumIsExpandedCollection(value))
+	{
+		PLiSQL_expanded_collection *coll;
+
+		coll = (PLiSQL_expanded_collection *) DatumGetEOHP(value);
+		for (int i = 0; i < coll->nentries; i++)
+			plisql_check_type_constraints(tbltype->elemtype,
+										  coll->entries[i].value,
+										  coll->entries[i].isnull,
+										  PLISQL_TARGET_ELEMENT,
+										  tbltype->row.refname);
+		return;
+	}
+	if (tbltype->elemtypoid == PLISQL_COLLECTIONOID)
+	{
+		MemoryContext cxt = AllocSetContextCreate(CurrentMemoryContext,
+												  "PL/iSQL collection check",
+												  ALLOCSET_SMALL_SIZES);
+		PLiSQL_expanded_collection *coll;
+		PLiSQL_coll_meta meta;
+
+		/* an array of these has collections in their flat form */
+		plisql_coll_meta_from_tbltype(tbltype, &meta);
+		coll = plisql_collection_from_datum(value, false, &meta, cxt);
+		check_array_elements(tbltype, EOHPGetRODatum(&coll->hdr));
+		MemoryContextDelete(cxt);
+		return;
+	}
+
+	array = DatumGetArrayTypeP(value);
 	get_typlenbyvalalign(tbltype->elemtypoid, &typlen, &typbyval, &typalign);
 	deconstruct_array(array, tbltype->elemtypoid, typlen, typbyval, typalign,
 					  &elems, &nulls, &nelems);

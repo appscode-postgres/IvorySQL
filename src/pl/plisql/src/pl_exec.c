@@ -348,6 +348,17 @@ static int	exec_stmt_coll_assign(PLiSQL_execstate * estate,
 								  PLiSQL_stmt_coll_assign * stmt);
 static int	exec_stmt_coll_method(PLiSQL_execstate * estate,
 								  PLiSQL_stmt_coll_method * stmt);
+static int	exec_stmt_element_target(PLiSQL_execstate * estate,
+									 PLiSQL_stmt_element_target * stmt);
+static PLiSQL_expanded_collection *import_collection(PLiSQL_execstate * estate,
+													 PLiSQL_tbl_type * tbltype,
+													 Datum value,
+													 MemoryContext parent);
+static PLiSQL_rec *recfield_record(PLiSQL_execstate * estate,
+								   PLiSQL_recfield * field);
+static PLiSQL_expanded_collection *datum_collection(PLiSQL_execstate * estate,
+													PLiSQL_datum * datum);
+static void free_field_collections(PLiSQL_rec * rec);
 static int	exec_stmt_coll_copy(PLiSQL_execstate * estate,
 								PLiSQL_stmt_coll_copy * stmt);
 static int	exec_stmt_forall(PLiSQL_execstate * estate,
@@ -589,6 +600,8 @@ static char *format_expr_params(PLiSQL_execstate * estate,
 								const PLiSQL_expr * expr);
 static char *format_preparedparamsdata(PLiSQL_execstate * estate,
 									   ParamListInfo paramLI);
+static bool find_element_outargs(PLiSQL_execstate * estate, PLiSQL_expr * expr,
+								 bool *has_outargs);
 static PLiSQL_variable * make_callstmt_target(PLiSQL_execstate * estate,
 											  PLiSQL_expr * expr);
 static void plisql_out_param_setup(void *s);
@@ -3114,6 +3127,10 @@ exec_stmts(PLiSQL_execstate * estate, List *stmts)
 				rc = exec_stmt_coll_method(estate, (PLiSQL_stmt_coll_method *) stmt);
 				break;
 
+			case PLISQL_STMT_ELEMENT_TARGET:
+				rc = exec_stmt_element_target(estate, (PLiSQL_stmt_element_target *) stmt);
+				break;
+
 			case PLISQL_STMT_COLL_COPY:
 				rc = exec_stmt_coll_copy(estate, (PLiSQL_stmt_coll_copy *) stmt);
 				break;
@@ -3412,80 +3429,16 @@ check_collection_elements(PLiSQL_tbl_type * tbltype,
 }
 
 /*
- * Are the elements of a collection records with default values?
- */
-static bool
-element_has_defaults(PLiSQL_tbl_type * tbltype)
-{
-	return tbltype->elemtype != NULL &&
-		plisql_type_has_defaults(tbltype->elemtype);
-}
-
-/*
- * EXTEND without a value: add elements that are NULL, or have the default
- * values if they are records
- */
-static void
-extend_collection(PLiSQL_execstate * estate, PLiSQL_var * var, int32 count)
-{
-	PLiSQL_tbl_type *tbltype = var->datatype->tbltype;
-	MemoryContext mcontext;
-
-	/* this reports any error in the count, too */
-	plisql_collection_extend(var->collection, count);
-	var->collection_flat_valid = false;
-	if (count == 0 ||
-		(!tbltype->row.constrained && !element_has_defaults(tbltype)))
-		return;
-
-	PG_TRY();
-	{
-		if (!element_has_defaults(tbltype))
-			check_collection_element(tbltype, (Datum) 0, true);
-		else
-		{
-			PLiSQL_coll_key key = {.index = var->collection->ec_maxindex - count};
-
-			mcontext = AllocSetContextCreate(get_stmt_mcontext(estate),
-											 "PL/iSQL default element",
-											 ALLOCSET_SMALL_SIZES);
-			for (int32 i = 0; i < count; i++)
-			{
-				Datum		value;
-
-				CHECK_FOR_INTERRUPTS();
-				value = make_default_record(estate, tbltype->elemtype->rectype,
-											mcontext);
-				key.index++;
-				plisql_collection_set_key(var->collection, &key, value, false);
-				MemoryContextReset(mcontext);
-			}
-			MemoryContextDelete(mcontext);
-		}
-	}
-	PG_CATCH();
-	{
-		/* a statement that fails must not change the collection */
-		if (var->collection != NULL)
-			plisql_collection_trim(var->collection,
-								   Min(count, var->collection->nentries));
-		PG_RE_THROW();
-	}
-	PG_END_TRY();
-}
-
-/*
- * Evaluate a collection subscript, converted to the subscript type of var.
- * Returns false if it is null.
+ * Evaluate a collection subscript, converted to the subscript type of the
+ * collection.  Returns false if it is null.
  *
  * A string is copied into the statement-lifespan context, which the caller
  * has to reset.
  */
 static bool
-exec_eval_coll_key(PLiSQL_execstate * estate, PLiSQL_var * var,
-				   PLiSQL_expr * expr, PLiSQL_coll_key * key, bool check_range)
+exec_eval_coll_key(PLiSQL_execstate * estate, PLiSQL_tbl_type * tbltype,
+				   PLiSQL_expr * expr, PLiSQL_coll_key * key)
 {
-	PLiSQL_tbl_type *tbltype = var->datatype->tbltype;
 	bool		isnull;
 
 	key->index = 0;
@@ -3512,13 +3465,748 @@ exec_eval_coll_key(PLiSQL_execstate * estate, PLiSQL_var * var,
 	}
 	exec_eval_cleanup(estate);
 
-	if (!isnull && check_range && tbltype->keytype != NULL &&
-		tbltype->keytype->has_range)
-		plisql_check_type_constraints(tbltype->keytype,
-									  Int32GetDatum(key->index), false,
-									  PLISQL_TARGET_SUBSCRIPT, var->refname);
-
 	return !isnull;
+}
+
+/*
+ * The change of what a path leads to: a new value, or a method of the
+ * collection that it is.  See change_path().
+ */
+typedef struct PathChange
+{
+	PLiSQL_path *path;
+	PLiSQL_coll_key *keys;		/* the subscripts, by step */
+	Datum	   *defaults;		/* by step: value of a record that the change
+								 * creates, or 0 */
+	bool		check_only;		/* only look for errors */
+
+	/* the value, of the declared type; a collection is an expanded one */
+	Datum		value;
+	bool		isnull;
+
+	PLiSQL_stmt_coll_method *stmt;	/* if it is a method */
+	PLiSQL_coll_key key;		/* its arguments */
+	PLiSQL_coll_key key2;
+	Datum	   *newelems;		/* values for EXTEND, or NULL */
+
+	/* keys and defaults of most paths; so don't copy this struct */
+	PLiSQL_coll_key keybuf[2];
+	Datum		defaultbuf[2];
+}			PathChange;
+
+static char *path_prefix_name(PLiSQL_execstate * estate, PathChange * change,
+							  int nsteps);
+
+/*
+ * Evaluate the subscripts of a path.  The result is in the statement-lifespan
+ * context.
+ */
+static void
+start_path(PLiSQL_execstate * estate, PLiSQL_path * path, PathChange * change)
+{
+	PLiSQL_type *type = path->basetype;
+
+	memset(change, 0, sizeof(PathChange));
+	change->path = path;
+	change->keys = change->keybuf;
+	change->defaults = change->defaultbuf;
+	if (path->nsteps > lengthof(change->keybuf))
+	{
+		MemoryContext stmt_mcontext = get_stmt_mcontext(estate);
+
+		change->keys = MemoryContextAllocZero(stmt_mcontext,
+											  path->nsteps * sizeof(PLiSQL_coll_key));
+		change->defaults = MemoryContextAllocZero(stmt_mcontext,
+												  path->nsteps * sizeof(Datum));
+	}
+	for (int i = 0; i < path->nsteps; i++)
+	{
+		if (path->steps[i].subscript != NULL)
+		{
+			PLiSQL_type *keytype = type->tbltype->keytype;
+
+			if (!exec_eval_coll_key(estate, type->tbltype,
+									path->steps[i].subscript, &change->keys[i]))
+				ereport(ERROR,
+						(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+						 errmsg("collection subscript must not be null")));
+			if (keytype != NULL && keytype->has_range)
+				plisql_check_type_constraints(keytype,
+											  Int32GetDatum(change->keys[i].index),
+											  false, PLISQL_TARGET_SUBSCRIPT,
+											  path_prefix_name(estate, change, i));
+		}
+		type = path->steps[i].type;
+	}
+}
+
+/*
+ * Assigning to a field can create the record, which then has the default
+ * values in the other fields.  Evaluating them can run any code, so it is done
+ * before looking at the collection.
+ */
+static void
+eval_path_defaults(PLiSQL_execstate * estate, PathChange * change)
+{
+	PLiSQL_path *path = change->path;
+	PLiSQL_type *type = path->basetype;
+
+	for (int i = 0; i < path->nsteps; i++)
+	{
+		if (path->steps[i].fieldname != NULL && plisql_type_has_defaults(type))
+			change->defaults[i] = make_default_record(estate, type->rectype,
+													  get_stmt_mcontext(estate));
+		type = path->steps[i].type;
+	}
+}
+
+/*
+ * Describe what the first nsteps steps of a path lead to, for a message.
+ */
+static char *
+path_prefix_name(PLiSQL_execstate * estate, PathChange * change, int nsteps)
+{
+	PLiSQL_path *path = change->path;
+	PLiSQL_datum *datum = plisql_get_datum(estate, estate->datums[path->varno]);
+	StringInfoData name;
+
+	initStringInfo(&name);
+	if (datum->dtype == PLISQL_DTYPE_RECFIELD)
+	{
+		PLiSQL_recfield *field = (PLiSQL_recfield *) datum;
+
+		appendStringInfo(&name, "%s.%s", recfield_record(estate, field)->refname,
+						 field->fieldname);
+	}
+	else
+		appendStringInfoString(&name, ((PLiSQL_variable *) datum)->refname);
+
+	for (int i = 0; i < nsteps; i++)
+	{
+		if (path->steps[i].fieldname != NULL)
+			appendStringInfo(&name, ".%s", path->steps[i].fieldname);
+		else if (change->keys[i].string != NULL)
+			appendStringInfo(&name, "('%s')",
+							 text_to_cstring(change->keys[i].string));
+		else
+			appendStringInfo(&name, "(%d)", change->keys[i].index);
+	}
+
+	return name.data;
+}
+
+/*
+ * Convert an elem[] to a collection.
+ */
+static PLiSQL_expanded_collection *
+import_collection(PLiSQL_execstate * estate, PLiSQL_tbl_type * tbltype,
+				  Datum value, MemoryContext parent)
+{
+	PLiSQL_coll_meta meta;
+	PLiSQL_expanded_collection *coll;
+	MemoryContext oldcxt;
+
+	plisql_coll_meta_from_tbltype(tbltype, &meta);
+
+	oldcxt = MemoryContextSwitchTo(parent);
+	coll = plisql_collection_from_datum(value, false, &meta, parent);
+	MemoryContextSwitchTo(oldcxt);
+
+	/*
+	 * The elements of a record[] can have any shape, and the caller of a
+	 * routine can pass whatever it wants.
+	 */
+	if (meta.elemtypoid == RECORDOID)
+	{
+		for (int i = 0; i < coll->nentries; i++)
+		{
+			PLiSQL_collection_entry *entry = &coll->entries[i];
+			Datum		elem;
+
+			if (entry->isnull)
+				continue;
+			elem = coerce_to_coll_record_elem(estate, entry->value,
+											  meta.elemtypmod);
+			if (elem != entry->value)
+				plisql_collection_set_entry(coll, i, elem);
+		}
+	}
+	check_collection_elements(tbltype, coll);
+
+	return coll;
+}
+
+/*
+ * The record variable that a field belongs to
+ */
+static PLiSQL_rec *
+recfield_record(PLiSQL_execstate * estate, PLiSQL_recfield * field)
+{
+	if (OidIsValid(field->pkgoid))
+		return (PLiSQL_rec *) get_package_datum_bydno(estate, field->pkgoid,
+													  field->recparentno);
+	return (PLiSQL_rec *) estate->datums[field->recparentno];
+}
+
+/*
+ * Get the collection in a field of a record variable.
+ */
+static PLiSQL_field_coll *
+recfield_collection(PLiSQL_execstate * estate, PLiSQL_recfield * field)
+{
+	PLiSQL_rec *rec = recfield_record(estate, field);
+	MemoryContext mcontext = plisql_datum_context(estate, (PLiSQL_datum *) rec);
+	PLiSQL_field_coll *result = NULL;
+	Datum		value;
+	bool		isnull;
+	Oid			valtype;
+	int32		valtypmod;
+
+	foreach_ptr(PLiSQL_field_coll, entry, rec->field_colls)
+	{
+		if (entry->fieldno == field->dno)
+			result = entry;
+	}
+	if (result != NULL && rec->erh != NULL && result->version != 0 &&
+		result->version == rec->erh->er_version)
+		return result;
+
+	exec_eval_datum(estate, (PLiSQL_datum *) field, &valtype, &valtypmod,
+					&value, &isnull);
+	if (result == NULL)
+	{
+		MemoryContext oldcxt = MemoryContextSwitchTo(mcontext);
+
+		result = palloc0_object(PLiSQL_field_coll);
+		result->fieldno = field->dno;
+		rec->field_colls = lappend(rec->field_colls, result);
+		MemoryContextSwitchTo(oldcxt);
+	}
+	if (result->typoid != valtype)
+	{
+		MemoryContext oldcxt = MemoryContextSwitchTo(mcontext);
+		PLiSQL_type *type = plisql_record_field_type(rec, field->fieldname);
+
+		if (type == NULL || type->tbltype == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("record field \"%s\" is not a collection any more",
+							field->fieldname)));
+		plisql_coll_meta_from_tbltype(type->tbltype, &result->meta);
+		result->typoid = valtype;
+		MemoryContextSwitchTo(oldcxt);
+	}
+
+	result->version = 0;
+	plisql_collection_free(result->coll);
+	result->coll = NULL;
+	if (!isnull)
+		result->coll = plisql_collection_from_datum(value, false, &result->meta,
+													mcontext);
+	else if (PLISQL_TBL_IS_ASSOC(result->meta.tbl_kind))
+		result->coll = plisql_collection_new(&result->meta, mcontext);
+	result->version = rec->erh->er_version;
+
+	return result;
+}
+
+/*
+ * A field was assigned to, which doesn't matter for the collections in the
+ * other ones.
+ */
+static void
+keep_field_collections(PLiSQL_rec * rec, int fieldno, uint64 oldversion)
+{
+	foreach_ptr(PLiSQL_field_coll, entry, rec->field_colls)
+	{
+		if (entry->fieldno != fieldno && entry->version == oldversion)
+			entry->version = rec->erh->er_version;
+	}
+}
+
+static void
+free_field_collections(PLiSQL_rec * rec)
+{
+	foreach_ptr(PLiSQL_field_coll, entry, rec->field_colls)
+	{
+		entry->version = 0;
+		plisql_collection_free(entry->coll);
+		entry->coll = NULL;
+	}
+}
+
+/*
+ * Get the collection that a variable, or a field of a record variable, holds,
+ * or NULL if it is a NULL value.  It must not be changed, except by
+ * change_path().
+ */
+static PLiSQL_expanded_collection *
+datum_collection(PLiSQL_execstate * estate, PLiSQL_datum * datum)
+{
+	PLiSQL_var *var;
+
+	datum = plisql_get_datum(estate, datum);
+	if (datum->dtype == PLISQL_DTYPE_RECFIELD)
+		return recfield_collection(estate, (PLiSQL_recfield *) datum)->coll;
+
+	var = (PLiSQL_var *) datum;
+	Assert(var->dtype == PLISQL_DTYPE_VAR && var->datatype->tbltype != NULL);
+	plisql_var_collection_ensure(estate, var);
+	return var->isnull ? NULL : var->collection;
+}
+
+/*
+ * Get a collection as an expanded one, or NULL if it is null.  If copy is
+ * false, it can be the one that value refers to, which must not be changed.
+ */
+static PLiSQL_expanded_collection *
+expand_collection(PLiSQL_execstate * estate, PLiSQL_type * type, Datum value,
+				  bool isnull, bool copy)
+{
+	MemoryContext mcontext = get_eval_mcontext(estate);
+	PLiSQL_coll_meta meta;
+
+	if (!isnull && DatumIsExpandedCollection(value))
+	{
+		PLiSQL_expanded_collection *coll;
+
+		coll = (PLiSQL_expanded_collection *) DatumGetEOHP(value);
+		return copy ? plisql_collection_copy(coll, mcontext) : coll;
+	}
+
+	if (isnull && !PLISQL_TBL_IS_ASSOC(type->tbltype->tbl_kind))
+		return NULL;
+	plisql_coll_meta_from_tbltype(type->tbltype, &meta);
+	return isnull ? plisql_collection_new(&meta, mcontext) :
+		plisql_collection_from_datum(value, false, &meta, mcontext);
+}
+
+/*
+ * Convert a value for an assignment to an element, or to a field in one, of
+ * the given type.  A collection becomes an expanded one.  The result is
+ * allocated in the eval memory context.
+ */
+static Datum
+coerce_to_path_type(PLiSQL_execstate * estate, PLiSQL_type * type, Datum value,
+					bool *isnull, Oid valtype, int32 valtypmod)
+{
+	if (type->tbltype != NULL)
+	{
+		Datum		array;
+
+		/* a schema type for a type that is declared in PL/iSQL */
+		if (valtype != type->typoid && !OidIsValid(type->tbltype->schematypoid))
+			plisql_check_collection_type(plisql_schema_collection_type(valtype),
+										 type->tbltype);
+
+		array = exec_cast_value(estate, value, isnull, valtype, valtypmod,
+								type->typoid, type->atttypmod);
+		if (*isnull)
+			return (Datum) 0;
+		if (type_is_array_domain(valtype))
+			array = plisql_collection_array_keep_subscripts(array, value);
+		return EOHPGetRODatum(&import_collection(estate, type->tbltype, array,
+												 get_eval_mcontext(estate))->hdr);
+	}
+	if (type->typoid == RECORDOID && !*isnull && type_is_rowtype(valtype))
+		return coerce_to_coll_record_elem(estate, value, type->atttypmod);
+	return exec_cast_value(estate, value, isnull, valtype, valtypmod,
+						   type->typoid, type->atttypmod);
+}
+
+/*
+ * The same for an element of a collection.
+ */
+static Datum
+coerce_to_element(PLiSQL_execstate * estate, PLiSQL_tbl_type * tbltype,
+				  Datum value, bool *isnull, Oid valtype, int32 valtypmod)
+{
+	if (tbltype->elemtype != NULL && tbltype->elemtype->tbltype != NULL)
+		return coerce_to_path_type(estate, tbltype->elemtype, value, isnull,
+								   valtype, valtypmod);
+	if (tbltype->elemtypoid == RECORDOID && !*isnull && type_is_rowtype(valtype))
+		return coerce_to_coll_record_elem(estate, value, tbltype->elemtypmod);
+	return exec_cast_value(estate, value, isnull, valtype, valtypmod,
+						   tbltype->elemtypoid, tbltype->elemtypmod);
+}
+
+/*
+ * Do EXTEND, TRIM or DELETE.  All that can fail does so before the collection
+ * is changed.
+ */
+static void
+apply_coll_method(PathChange * change, PLiSQL_expanded_collection * coll,
+				  PLiSQL_tbl_type * tbltype)
+{
+	PLiSQL_stmt_coll_method *stmt = change->stmt;
+	PLiSQL_coll_key key = change->key;
+
+	switch (stmt->method)
+	{
+		case PLISQL_COLL_METHOD_EXTEND:
+			plisql_collection_check_initialized(coll, "EXTEND");
+			if (stmt->arg2 != NULL)
+			{
+				plisql_collection_extend_copy(coll, key.index, change->key2.index);
+				return;
+			}
+			if (key.index > 0 && change->newelems == NULL)
+				check_collection_element(tbltype, (Datum) 0, true);
+			plisql_collection_extend(coll, key.index);
+			if (change->newelems != NULL)
+			{
+				PLiSQL_coll_key newkey = {.index = coll->ec_maxindex - key.index};
+
+				for (int32 i = 0; i < key.index; i++)
+				{
+					newkey.index++;
+					plisql_collection_set_key(coll, &newkey, change->newelems[i],
+											  false);
+				}
+			}
+			break;
+		case PLISQL_COLL_METHOD_TRIM:
+			plisql_collection_trim(coll, key.index);
+			break;
+		case PLISQL_COLL_METHOD_DELETE_ALL:
+			plisql_collection_delete_all(coll);
+			break;
+		case PLISQL_COLL_METHOD_DELETE_AT:
+			plisql_collection_delete_key(coll, &key);
+			break;
+		case PLISQL_COLL_METHOD_DELETE_RANGE:
+			plisql_collection_delete_range(coll, &key, &change->key2);
+			break;
+	}
+}
+
+static Datum changed_value(PLiSQL_execstate * estate, PathChange * change,
+						   int step, PLiSQL_type * type, Datum value,
+						   bool *isnull);
+
+/*
+ * Follow the path from step on, which is a subscript of coll, and do the
+ * change there.
+ *
+ * What is inside of coll as an expanded collection is changed in place.
+ * Anything else is replaced by a changed copy.  That happens at only one
+ * place, as the last thing, so an error leaves everything as it was.
+ */
+static void
+change_collection(PLiSQL_execstate * estate, PathChange * change, int step,
+				  PLiSQL_type * type, PLiSQL_expanded_collection * coll)
+{
+	PLiSQL_path *path = change->path;
+	PLiSQL_coll_key *key = &change->keys[step];
+	PLiSQL_type *elemtype = path->steps[step].type;
+	PLiSQL_coll_meta meta;
+	bool		exists;
+	Datum		value = (Datum) 0;
+	bool		isnull = true;
+
+	plisql_collection_check_initialized(coll, "coll(i) := ...");
+	plisql_coll_meta_from_tbltype(type->tbltype, &meta);
+	plisql_collection_check_subscript(&meta, key->index);
+
+	/*
+	 * A nested table or VARRAY cannot be grown by assigning to a subscript it
+	 * does not have; that takes EXTEND.  A deleted element keeps its place,
+	 * though, and assigning to it brings it back.
+	 */
+	exists = plisql_collection_exists_key(coll, key);
+	if (!exists && !PLISQL_TBL_IS_ASSOC(meta.tbl_kind) &&
+		!plisql_collection_was_deleted(coll, key->index))
+		ereport(ERROR,
+				(errcode(ERRCODE_SUBSCRIPT_BEYOND_COUNT),
+				 errmsg("subscript %d is beyond the count of collection \"%s\"",
+						key->index, path_prefix_name(estate, change, step)),
+				 errdetail("The collection has %d element(s).",
+						   plisql_collection_count(coll)),
+				 errhint("Use EXTEND to add elements before assigning to them.")));
+
+	/*
+	 * What is not there can only be assigned to as a whole, except that an
+	 * associative array is empty then, and that a record is created.  This
+	 * raises NO_DATA_FOUND.
+	 */
+	if (exists ||
+		(elemtype->tbltype != NULL &&
+		 !PLISQL_TBL_IS_ASSOC(elemtype->tbltype->tbl_kind) &&
+		 (step + 1 < path->nsteps || change->stmt != NULL)))
+		value = plisql_collection_get_key(coll, key, &isnull);
+
+	/* there is no need to create an array only to delete from it */
+	if (!exists && change->stmt != NULL &&
+		change->stmt->method != PLISQL_COLL_METHOD_EXTEND &&
+		change->stmt->method != PLISQL_COLL_METHOD_TRIM)
+		return;
+
+	if (!isnull && elemtype->tbltype != NULL)
+	{
+		PLiSQL_expanded_collection *child;
+
+		child = (PLiSQL_expanded_collection *) DatumGetEOHP(value);
+		if (step + 1 < path->nsteps)
+			change_collection(estate, change, step + 1, elemtype, child);
+		else if (change->stmt != NULL)
+			apply_coll_method(change, child, elemtype->tbltype);
+		if (step + 1 < path->nsteps || change->stmt != NULL)
+		{
+			if (!change->check_only)
+				plisql_collection_child_changes(coll);
+			return;
+		}
+	}
+
+	value = changed_value(estate, change, step + 1, elemtype, value, &isnull);
+	check_collection_element(type->tbltype, value, isnull);
+	if (!change->check_only)
+		plisql_collection_set_key(coll, key, value, isnull);
+}
+
+/*
+ * Get the row type of a record, and the index of the field that a step of a
+ * path leads to.  The caller has to release the row type.
+ */
+static TupleDesc
+find_path_field(PLiSQL_type * type, PLiSQL_path_step * pathstep, int *fieldno)
+{
+	TupleDesc	tupdesc = lookup_rowtype_tupdesc(type->typoid, type->atttypmod);
+
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		Form_pg_attribute attr = TupleDescAttr(tupdesc, i);
+
+		if (!attr->attisdropped &&
+			attr->atttypid == pathstep->type->typoid &&
+			strcmp(NameStr(attr->attname), pathstep->fieldname) == 0)
+		{
+			*fieldno = i;
+			return tupdesc;
+		}
+	}
+
+	/* it was there when the function was compiled */
+	ereport(ERROR,
+			(errcode(ERRCODE_UNDEFINED_COLUMN),
+			 errmsg("type %s has been changed since this routine was compiled",
+					format_type_be(type->typoid))));
+}
+
+/*
+ * Follow the path from step on, which is a field of a record, and return the
+ * record with the change.
+ *
+ * A record that is NULL as a whole starts with its default values or with all
+ * fields NULL, as an Oracle record does.
+ */
+static Datum
+changed_record(PLiSQL_execstate * estate, PathChange * change, int step,
+			   PLiSQL_type * type, Datum value, bool isnull)
+{
+	PLiSQL_path_step *pathstep = &change->path->steps[step];
+	PLiSQL_type *fieldtype = pathstep->type;
+	MemoryContext oldcxt;
+	TupleDesc	tupdesc;
+	Datum	   *values;
+	bool	   *nulls;
+	int			fieldno;
+
+	tupdesc = find_path_field(type, pathstep, &fieldno);
+	oldcxt = MemoryContextSwitchTo(get_eval_mcontext(estate));
+	values = palloc0_array(Datum, tupdesc->natts);
+	nulls = palloc_array(bool, tupdesc->natts);
+	if (isnull && change->defaults[step] != (Datum) 0)
+	{
+		value = change->defaults[step];
+		isnull = false;
+	}
+	if (isnull)
+		memset(nulls, true, tupdesc->natts * sizeof(bool));
+	else
+	{
+		HeapTupleHeader td = DatumGetHeapTupleHeader(value);
+		HeapTupleData tuple;
+
+		tuple.t_len = HeapTupleHeaderGetDatumLength(td);
+		ItemPointerSetInvalid(&tuple.t_self);
+		tuple.t_tableOid = InvalidOid;
+		tuple.t_data = td;
+		heap_deform_tuple(&tuple, tupdesc, values, nulls);
+	}
+	MemoryContextSwitchTo(oldcxt);
+
+	values[fieldno] = changed_value(estate, change, step + 1, fieldtype,
+									values[fieldno], &nulls[fieldno]);
+
+	oldcxt = MemoryContextSwitchTo(get_eval_mcontext(estate));
+	if (fieldtype->tbltype != NULL && !nulls[fieldno])
+		values[fieldno] =
+			plisql_collection_flatten_sql((PLiSQL_expanded_collection *)
+										  DatumGetEOHP(values[fieldno]),
+										  &nulls[fieldno]);
+	value = HeapTupleGetDatum(heap_form_tuple(tupdesc, values, nulls));
+	MemoryContextSwitchTo(oldcxt);
+	ReleaseTupleDesc(tupdesc);
+
+	return value;
+}
+
+/*
+ * Return value, which the path up to step leads to, with the change.  It is of
+ * the given type; a collection is returned as an expanded one, which can be
+ * the argument.
+ */
+static Datum
+changed_value(PLiSQL_execstate * estate, PathChange * change, int step,
+			  PLiSQL_type * type, Datum value, bool *isnull)
+{
+	PLiSQL_expanded_collection *coll;
+
+	check_stack_depth();
+
+	if (step == change->path->nsteps && change->stmt == NULL)
+	{
+		*isnull = change->isnull;
+		return change->value;
+	}
+	if (step < change->path->nsteps &&
+		change->path->steps[step].fieldname != NULL)
+	{
+		value = changed_record(estate, change, step, type, value, *isnull);
+		*isnull = false;
+		return value;
+	}
+
+	coll = expand_collection(estate, type, value, *isnull, true);
+	if (step < change->path->nsteps)
+		change_collection(estate, change, step, type, coll);
+	else
+		apply_coll_method(change, coll, type->tbltype);
+	*isnull = false;
+	return EOHPGetRWDatum(&coll->hdr);
+}
+
+/*
+ * Do a change at the end of a path.
+ */
+static void
+change_path(PLiSQL_execstate * estate, PathChange * change)
+{
+	PLiSQL_path *path = change->path;
+	PLiSQL_datum *datum = plisql_get_datum(estate, estate->datums[path->varno]);
+	PLiSQL_expanded_collection *coll = NULL;
+	PLiSQL_field_coll *field_coll = NULL;
+	Datum		value;
+	bool		isnull;
+	Oid			valtype;
+	int32		valtypmod;
+
+	if (path->nsteps == 0 && change->stmt == NULL)
+	{
+		/* a whole collection in a field of a record variable */
+		Assert(datum->dtype == PLISQL_DTYPE_RECFIELD);
+		if (change->check_only)
+			return;
+		value = change->value;
+		isnull = change->isnull;
+		if (!isnull)
+			value = plisql_collection_flatten_sql((PLiSQL_expanded_collection *)
+												  DatumGetEOHP(value), &isnull);
+		exec_assign_value(estate, datum, value, isnull,
+						  path->basetype->typoid, path->basetype->atttypmod);
+		return;
+	}
+	if (path->basetype->tbltype == NULL)
+	{
+		/* a record in a field of a record variable */
+		exec_eval_datum(estate, datum, &valtype, &valtypmod, &value, &isnull);
+		value = changed_value(estate, change, 0, path->basetype, value, &isnull);
+		if (!change->check_only)
+			exec_assign_value(estate, datum, value, isnull,
+							  path->basetype->typoid, path->basetype->atttypmod);
+		return;
+	}
+
+	coll = datum_collection(estate, datum);
+	if (datum->dtype == PLISQL_DTYPE_RECFIELD)
+	{
+		field_coll = recfield_collection(estate, (PLiSQL_recfield *) datum);
+		/* until the change is in the record, too */
+		if (!change->check_only)
+			field_coll->version = 0;
+	}
+
+	if (path->nsteps > 0)
+		change_collection(estate, change, 0, path->basetype, coll);
+	else
+		apply_coll_method(change, coll, path->type->tbltype);
+	if (change->check_only)
+		return;
+
+	/*
+	 * The elem[] cache in var->value no longer reflects the collection.
+	 * Leaving it to exec_eval_datum() to rebuild on demand is the whole
+	 * point: refreshing it here would mean to go through all elements.
+	 */
+	if (field_coll == NULL)
+	{
+		((PLiSQL_var *) datum)->collection_flat_valid = false;
+		return;
+	}
+
+	/* a record only has the elem[] */
+	value = plisql_collection_flatten_sql(coll, &isnull);
+	exec_assign_value(estate, datum, value, isnull, path->basetype->typoid,
+					  path->basetype->atttypmod);
+	field_coll->version =
+		recfield_record(estate, (PLiSQL_recfield *) datum)->erh->er_version;
+}
+
+/*
+ * Get what a path leads to.  A collection can be an expanded one.  The result
+ * can refer to the storage of the variable.
+ */
+static Datum
+read_path_value(PLiSQL_execstate * estate, PathChange * change, bool *isnull)
+{
+	PLiSQL_path *path = change->path;
+	PLiSQL_datum *datum = estate->datums[path->varno];
+	PLiSQL_type *type = path->basetype;
+	Datum		value;
+	Oid			valtype;
+	int32		valtypmod;
+
+	if (type->tbltype != NULL)
+		value = plisql_collection_get_expanded_ro(datum_collection(estate, datum),
+												  isnull);
+	else
+		exec_eval_datum(estate, datum, &valtype, &valtypmod, &value, isnull);
+
+	for (int i = 0; i < path->nsteps; i++)
+	{
+		if (type->tbltype != NULL)
+		{
+			PLiSQL_expanded_collection *coll;
+
+			coll = expand_collection(estate, type, value, *isnull, false);
+			value = plisql_collection_get_key(coll, &change->keys[i], isnull);
+		}
+		else if (!*isnull)
+		{
+			MemoryContext oldcxt = MemoryContextSwitchTo(get_eval_mcontext(estate));
+			int			fieldno;
+			TupleDesc	tupdesc = find_path_field(type, &path->steps[i], &fieldno);
+
+			ReleaseTupleDesc(tupdesc);
+			value = GetAttributeByNum(DatumGetHeapTupleHeader(value),
+									  fieldno + 1, isnull);
+			MemoryContextSwitchTo(oldcxt);
+		}
+		type = path->steps[i].type;
+	}
+
+	return value;
 }
 
 /* ----------
@@ -3533,45 +4221,15 @@ exec_eval_coll_key(PLiSQL_execstate * estate, PLiSQL_var * var,
 static int
 exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 {
-	PLiSQL_var *var = (PLiSQL_var *) plisql_get_datum(estate, estate->datums[stmt->varno]);
-	PLiSQL_coll_meta meta;
-	PLiSQL_coll_key key;
-	bool		exists;
-	Datum		value;
-	bool		isnull;
+	PLiSQL_path *path = stmt->path;
+	PathChange	change;
 	Oid			valtype;
 	int32		valtypmod;
-	TupleDesc	elemdesc = NULL;
-	int			fieldidx = -1;
-	Datum		defaultelem = (Datum) 0;
-	MemoryContext defaultcxt = NULL;
 
-	Assert(var->dtype == PLISQL_DTYPE_VAR || var->dtype == PLISQL_DTYPE_PROMISE);
-	Assert(var->datatype->tbltype != NULL);
-
-	if (!exec_eval_coll_key(estate, var, stmt->idx, &key, true))
-		ereport(ERROR,
-				(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
-				 errmsg("collection subscript must not be null")));
-
-	plisql_coll_meta_from_tbltype(var->datatype->tbltype, &meta);
-
-	/*
-	 * Assigning to a field can create the record, which then has the default
-	 * values in the other fields.  Evaluating them can run any code, so do it
-	 * before looking at the collection.
-	 */
-	if (stmt->fieldname != NULL && element_has_defaults(var->datatype->tbltype))
-	{
-		defaultcxt = AllocSetContextCreate(get_stmt_mcontext(estate),
-										   "PL/iSQL default element",
-										   ALLOCSET_SMALL_SIZES);
-		defaultelem = make_default_record(estate,
-										  var->datatype->tbltype->elemtype->rectype,
-										  defaultcxt);
-	}
-
-	value = exec_eval_expr(estate, stmt->val, &isnull, &valtype, &valtypmod);
+	start_path(estate, path, &change);
+	eval_path_defaults(estate, &change);
+	change.value = exec_eval_expr(estate, stmt->val, &change.isnull, &valtype,
+								  &valtypmod);
 
 	/*
 	 * Oracle's error order: uninitialized first, then an out-of-range or
@@ -3581,155 +4239,66 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 	 * on an uninitialized or out-of-range v report the uninitialized/
 	 * subscript error rather than a coercion failure.
 	 */
-	plisql_var_collection_ensure(estate, var);
-	plisql_collection_check_initialized(var->collection, "coll(i) := ...");
-	plisql_collection_check_subscript(&meta, key.index);
-
-	/*
-	 * Coerce to the declared element type before the collection is touched.
-	 * A failed coercion must leave the collection exactly as it was, which
-	 * is why this happens here and not inside the runtime.
-	 */
-	if (stmt->fieldname == NULL)
+	if (path->basetype->tbltype != NULL)
 	{
-		if (meta.elemtypoid == RECORDOID && !isnull &&
-			type_is_rowtype(valtype))
-			value = coerce_to_coll_record_elem(estate, value, meta.elemtypmod);
-		else
-			value = exec_cast_value(estate, value, &isnull,
-									valtype, valtypmod,
-									meta.elemtypoid, meta.elemtypmod);
-	}
-	else
-	{
-		/*
-		 * "coll(i).field := value".  The row shape comes from the declared
-		 * element type, which for a "TYPE ... IS RECORD" element is RECORDOID
-		 * plus the blessed typmod recorded at compile time; every stored
-		 * element tuple carries that same (type, typmod) in its header.
-		 */
-		Form_pg_attribute attr;
+		PLiSQL_coll_meta meta;
 
-		elemdesc = lookup_rowtype_tupdesc_noerror(meta.elemtypoid,
-												  meta.elemtypmod, true);
-		if (elemdesc == NULL)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATATYPE_MISMATCH),
-					 errmsg("cannot assign to field \"%s\" of an element of collection \"%s\" because its element type %s is not a composite type",
-							stmt->fieldname, var->refname,
-							format_type_be(meta.elemtypoid))));
-
-		for (int i = 0; i < elemdesc->natts; i++)
-		{
-			attr = TupleDescAttr(elemdesc, i);
-			if (!attr->attisdropped &&
-				strcmp(NameStr(attr->attname), stmt->fieldname) == 0)
-			{
-				fieldidx = i;
-				break;
-			}
-		}
-		if (fieldidx < 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_UNDEFINED_COLUMN),
-					 errmsg("element of collection \"%s\" has no field \"%s\"",
-							var->refname, stmt->fieldname)));
-
-		attr = TupleDescAttr(elemdesc, fieldidx);
-		value = exec_cast_value(estate, value, &isnull,
-								valtype, valtypmod,
-								attr->atttypid, attr->atttypmod);
+		plisql_collection_check_initialized(datum_collection(estate,
+															 estate->datums[path->varno]),
+											"coll(i) := ...");
+		plisql_coll_meta_from_tbltype(path->basetype->tbltype, &meta);
+		plisql_collection_check_subscript(&meta, change.keys[0].index);
 	}
 
-	/*
-	 * A nested table or VARRAY cannot be grown by assigning to a subscript it
-	 * does not have; that takes EXTEND.  A deleted element keeps its place,
-	 * though, and assigning to it brings it back.
-	 */
-	exists = plisql_collection_exists_key(var->collection, &key);
-	if (!exists && !PLISQL_TBL_IS_ASSOC(meta.tbl_kind) &&
-		!plisql_collection_was_deleted(var->collection, key.index))
-		ereport(ERROR,
-				(errcode(ERRCODE_SUBSCRIPT_BEYOND_COUNT),
-				 errmsg("subscript %d is beyond the count of collection \"%s\"",
-						key.index, var->refname),
-				 errdetail("The collection has %d element(s).",
-						   plisql_collection_count(var->collection)),
-				 errhint("Use EXTEND to add elements before assigning to them.")));
-
-	if (elemdesc != NULL)
-	{
-		/*
-		 * Rebuild the element with just this field replaced.  An element
-		 * that is NULL as a whole (fresh from EXTEND, say) or that does not
-		 * exist yet starts from all fields NULL, as an Oracle record element
-		 * does.
-		 */
-		MemoryContext oldcxt = MemoryContextSwitchTo(get_eval_mcontext(estate));
-		Datum	   *values = palloc_array(Datum, elemdesc->natts);
-		bool	   *nulls = palloc_array(bool, elemdesc->natts);
-		bool		elemnull = true;
-		Datum		elem = (Datum) 0;
-		HeapTuple	tup;
-
-		if (exists)
-			elem = plisql_collection_get_key(var->collection, &key, &elemnull);
-		if (elemnull && defaultelem != (Datum) 0)
-		{
-			elem = defaultelem;
-			elemnull = false;
-		}
-		if (elemnull)
-			memset(nulls, true, elemdesc->natts * sizeof(bool));
-		else
-		{
-			HeapTupleHeader td = DatumGetHeapTupleHeader(elem);
-			HeapTupleData tmptup;
-
-			tmptup.t_len = HeapTupleHeaderGetDatumLength(td);
-			ItemPointerSetInvalid(&(tmptup.t_self));
-			tmptup.t_tableOid = InvalidOid;
-			tmptup.t_data = td;
-			heap_deform_tuple(&tmptup, elemdesc, values, nulls);
-		}
-
-		values[fieldidx] = value;
-		nulls[fieldidx] = isnull;
-		tup = heap_form_tuple(elemdesc, values, nulls);
-		value = HeapTupleGetDatum(tup);
-		isnull = false;
-
-		MemoryContextSwitchTo(oldcxt);
-		ReleaseTupleDesc(elemdesc);
-	}
-
-	check_collection_element(var->datatype->tbltype, value, isnull);
-	plisql_collection_set_key(var->collection, &key, value, isnull);
-	if (defaultcxt != NULL)
-		MemoryContextDelete(defaultcxt);
-
-	/*
-	 * The elem[] cache in var->value no longer reflects the collection.
-	 * Leaving it to exec_eval_datum() to rebuild on demand is the whole
-	 * point: refreshing it here would restore the per-element densification
-	 * this statement exists to avoid.
-	 */
-	var->collection_flat_valid = false;
+	/* This can run any code, so it comes before looking at the collection. */
+	change.value = coerce_to_path_type(estate, path->type, change.value,
+									   &change.isnull, valtype, valtypmod);
+	change_path(estate, &change);
 
 	exec_eval_cleanup(estate);
-	if (key.string != NULL)
-		MemoryContextReset(get_stmt_mcontext(estate));
+	if (estate->stmt_mcontext != NULL)
+		MemoryContextReset(estate->stmt_mcontext);
 
 	return PLISQL_RC_OK;
+}
+
+/*
+ * Evaluate the default values of the records that EXTEND adds.
+ */
+static void
+eval_extend_defaults(PLiSQL_execstate * estate, PathChange * change)
+{
+	PLiSQL_tbl_type *tbltype = change->path->type->tbltype;
+	int32		count = change->key.index;
+	MemoryContext stmt_mcontext = get_stmt_mcontext(estate);
+
+	if (change->stmt->arg2 != NULL || tbltype->elemtype == NULL ||
+		!plisql_type_has_defaults(tbltype->elemtype))
+		return;
+
+	/* there will be an error if the count is not valid */
+	if (count <= 0 || count > MaxArraySize ||
+		(tbltype->tbl_kind == PLISQL_TBL_VARRAY && count > tbltype->varray_limit))
+		return;
+
+	change->newelems = MemoryContextAllocHuge(stmt_mcontext,
+											  count * sizeof(Datum));
+	for (int32 i = 0; i < count; i++)
+	{
+		CHECK_FOR_INTERRUPTS();
+		change->newelems[i] = make_default_record(estate,
+												  tbltype->elemtype->rectype,
+												  stmt_mcontext);
+	}
 }
 
 /* ----------
  * exec_stmt_coll_method		EXTEND, TRIM and DELETE() as statements
  *
- * Calls the runtime directly on the variable's own collection.  That is what
- * makes EXTEND amortized O(1) instead of O(n) -- the previous route mutated
- * a copy and densified it back into elem[] on every call -- and it is what
- * lets holes survive a mutation at all.
+ * Calls the runtime directly on the collection that the path leads to.  That
+ * is what makes EXTEND amortized O(1) instead of O(n) -- the previous route
+ * mutated a copy and densified it back into elem[] on every call -- and it is
+ * what lets holes survive a mutation at all.
  *
  * Failure atomicity comes from the runtime rather than from copying: each of
  * these operations validates everything it can before it touches the
@@ -3742,75 +4311,233 @@ exec_stmt_coll_assign(PLiSQL_execstate * estate, PLiSQL_stmt_coll_assign * stmt)
 static int
 exec_stmt_coll_method(PLiSQL_execstate * estate, PLiSQL_stmt_coll_method * stmt)
 {
-	PLiSQL_var *var = (PLiSQL_var *) plisql_get_datum(estate, estate->datums[stmt->varno]);
+	PLiSQL_path *path = stmt->path;
+	PathChange	change;
 	bool		is_delete = (stmt->method != PLISQL_COLL_METHOD_EXTEND &&
 							 stmt->method != PLISQL_COLL_METHOD_TRIM);
-	PLiSQL_coll_key key = {.index = 1};
-	PLiSQL_coll_key key2 = {0};
 	bool		isnull = false;
 	bool		isnull2 = false;
 
-	Assert(var->dtype == PLISQL_DTYPE_VAR || var->dtype == PLISQL_DTYPE_PROMISE);
-	Assert(var->datatype->tbltype != NULL);
+	start_path(estate, path, &change);
+	change.stmt = stmt;
+	change.key.index = 1;
 
 	/* the count of EXTEND and TRIM is an integer just like a subscript */
 	if (stmt->arg != NULL)
-		isnull = !exec_eval_coll_key(estate, var, stmt->arg, &key, false);
+		isnull = !exec_eval_coll_key(estate, path->type->tbltype,
+									 stmt->arg, &change.key);
 	if (stmt->arg2 != NULL)
-		isnull2 = !exec_eval_coll_key(estate, var, stmt->arg2, &key2, false);
-
-	plisql_var_collection_ensure(estate, var);
+		isnull2 = !exec_eval_coll_key(estate, path->type->tbltype,
+									  stmt->arg2, &change.key2);
 
 	if (isnull || isnull2)
 	{
-		plisql_collection_check_initialized(var->collection,
+		Datum		value;
+		bool		collisnull;
+
+		value = read_path_value(estate, &change, &collisnull);
+		plisql_collection_check_initialized(expand_collection(estate, path->type,
+															  value, collisnull,
+															  false),
 											is_delete ? "DELETE" :
 											stmt->method == PLISQL_COLL_METHOD_EXTEND ?
 											"EXTEND" : "TRIM");
 
 		/* Oracle defines DELETE with a null subscript to do nothing */
-		if (is_delete)
-			return PLISQL_RC_OK;
-		if (isnull)
+		if (!is_delete && isnull)
 			ereport(ERROR,
 					(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
 					 errmsg("%s count must not be null",
 							stmt->method == PLISQL_COLL_METHOD_EXTEND ?
 							"EXTEND" : "TRIM")));
-		ereport(ERROR,
-				(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
-				 errmsg("collection subscript must not be null")));
+		if (!is_delete)
+			ereport(ERROR,
+					(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+					 errmsg("collection subscript must not be null")));
 	}
-
-	switch (stmt->method)
+	else
 	{
-		case PLISQL_COLL_METHOD_EXTEND:
-			if (stmt->arg2 != NULL)
-				plisql_collection_extend_copy(var->collection, key.index, key2.index);
-			else
-				extend_collection(estate, var, key.index);
-			break;
-		case PLISQL_COLL_METHOD_TRIM:
-			plisql_collection_trim(var->collection, key.index);
-			break;
-		case PLISQL_COLL_METHOD_DELETE_ALL:
-			plisql_collection_delete_all(var->collection);
-			break;
-		case PLISQL_COLL_METHOD_DELETE_AT:
-			plisql_collection_delete_key(var->collection, &key);
-			break;
-		case PLISQL_COLL_METHOD_DELETE_RANGE:
-			plisql_collection_delete_range(var->collection, &key, &key2);
-			break;
+		if (stmt->method == PLISQL_COLL_METHOD_EXTEND)
+			eval_extend_defaults(estate, &change);
+		change_path(estate, &change);
 	}
 
-	/* See exec_stmt_coll_assign(): the elem[] cache is refreshed on demand. */
-	var->collection_flat_valid = false;
-
-	if (key.string != NULL || key2.string != NULL)
-		MemoryContextReset(get_stmt_mcontext(estate));
+	exec_eval_cleanup(estate);
+	if (estate->stmt_mcontext != NULL)
+		MemoryContextReset(estate->stmt_mcontext);
 
 	return PLISQL_RC_OK;
+}
+
+/*
+ * Evaluate the subscripts of the paths that a statement assigns to, and
+ * initialize the hidden variables that it uses instead.
+ *
+ * The result is in the statement-lifespan context.
+ */
+static PathChange *
+start_element_targets(PLiSQL_execstate * estate, List *targets)
+{
+	PathChange *changes;
+	int			i = 0;
+
+	changes = MemoryContextAlloc(get_stmt_mcontext(estate),
+								 list_length(targets) * sizeof(PathChange));
+	foreach_ptr(PLiSQL_element_target, target, targets)
+	{
+		if (!target->is_input)
+			start_path(estate, target->path, &changes[i]);
+		i++;
+	}
+
+	/* as in Oracle, all subscripts come before any value */
+	i = 0;
+	foreach_ptr(PLiSQL_element_target, target, targets)
+	{
+		PLiSQL_datum *datum = estate->datums[target->varno];
+		PLiSQL_type *type = target->path->type;
+		Datum		value = (Datum) 0;
+		bool		isnull = true;
+
+		if (target->is_input)
+		{
+			i++;
+			continue;
+		}
+		if (target->copyin)
+			value = read_path_value(estate, &changes[i], &isnull);
+
+		/*
+		 * Do not check any constraint, which could be one that forbids NULL.
+		 */
+		if (type->tbltype != NULL)
+		{
+			PLiSQL_expanded_collection *coll;
+
+			coll = isnull ? NULL :
+				expand_collection(estate, type, value, false, false);
+			if (coll != NULL)
+				coll = plisql_collection_copy(coll,
+											  plisql_datum_context(estate, datum));
+			plisql_var_collection_assign(estate, (PLiSQL_var *) datum, coll);
+		}
+		else if (datum->dtype == PLISQL_DTYPE_VAR)
+		{
+			PLiSQL_var *var = (PLiSQL_var *) datum;
+			MemoryContext oldcxt;
+
+			oldcxt = MemoryContextSwitchTo(plisql_datum_context(estate, datum));
+			if (!isnull)
+				value = datumCopy(value, type->typbyval, type->typlen);
+			MemoryContextSwitchTo(oldcxt);
+			assign_simple_var(estate, var, value, isnull,
+							  !isnull && !type->typbyval);
+		}
+		else if (!isnull)
+			exec_move_row_from_datum(estate, (PLiSQL_variable *) datum, value);
+		else
+		{
+			PLiSQL_rec *rec = (PLiSQL_rec *) datum;
+
+			Assert(rec->dtype == PLISQL_DTYPE_REC);
+			if (rec->erh != NULL)
+				DeleteExpandedObject(ExpandedRecordGetDatum(rec->erh));
+			rec->erh = NULL;
+		}
+		exec_eval_cleanup(estate);
+		i++;
+	}
+
+	return changes;
+}
+
+/*
+ * Assign the values that the hidden variables have got to the paths.  Nothing
+ * is changed if that fails for any of them.
+ */
+static void
+finish_element_targets(PLiSQL_execstate * estate, List *targets,
+					   PathChange * changes)
+{
+	int			i = 0;
+
+	foreach_ptr(PLiSQL_element_target, target, targets)
+	{
+		if (!target->is_input)
+			eval_path_defaults(estate, &changes[i]);
+		i++;
+	}
+
+	/* the first pass is only a check */
+	for (int pass = list_length(targets) > 1 ? 0 : 1; pass < 2; pass++)
+	{
+		i = 0;
+		foreach_ptr(PLiSQL_element_target, target, targets)
+		{
+			PathChange *change = &changes[i++];
+			PLiSQL_datum *datum = estate->datums[target->varno];
+
+			if (target->is_input)
+				continue;
+			change->check_only = (pass == 0);
+			if (target->path->type->tbltype != NULL)
+				change->value =
+					plisql_collection_get_expanded_ro(((PLiSQL_var *) datum)->collection,
+													  &change->isnull);
+			else
+			{
+				Oid			valtype;
+				int32		valtypmod;
+
+				exec_eval_datum(estate, datum, &valtype, &valtypmod,
+								&change->value, &change->isnull);
+				change->value = coerce_to_path_type(estate, target->path->type,
+													change->value,
+													&change->isnull,
+													valtype, valtypmod);
+			}
+			change_path(estate, change);
+			exec_eval_cleanup(estate);
+		}
+	}
+}
+
+/* ----------
+ * exec_stmt_element_target		a statement that assigns to elements
+ *
+ * See PLiSQL_element_target.
+ * ----------
+ */
+static int
+exec_stmt_element_target(PLiSQL_execstate * estate,
+						 PLiSQL_stmt_element_target * stmt)
+{
+	PLiSQL_stmt *body = (PLiSQL_stmt *) linitial(stmt->body);
+	MemoryContext stmt_mcontext;
+	PathChange *changes;
+	int			rc;
+
+	/* A subscript can't be the index of the FORALL: that has no value yet. */
+	if (body->cmd_type == PLISQL_STMT_FORALL)
+		assign_simple_var(estate,
+						  (PLiSQL_var *) estate->datums[((PLiSQL_stmt_forall *) body)->var->dno],
+						  (Datum) 0, true, false);
+
+	changes = start_element_targets(estate, stmt->targets);
+	stmt_mcontext = get_stmt_mcontext(estate);
+	push_stmt_mcontext(estate);
+
+	estate->no_row_for_target = false;
+	rc = exec_stmts(estate, stmt->body);
+
+	pop_stmt_mcontext(estate);
+
+	/* without a row, the targets keep their values */
+	if (!estate->no_row_for_target)
+		finish_element_targets(estate, stmt->targets, changes);
+	MemoryContextReset(stmt_mcontext);
+
+	return rc;
 }
 
 /* ----------
@@ -3901,6 +4628,8 @@ exec_stmt_call(PLiSQL_execstate * estate, PLiSQL_stmt_call * stmt)
 	LocalTransactionId after_lxid;
 	ParamListInfo paramLI;
 	SPIExecuteOptions options;
+	MemoryContext stmt_mcontext = NULL;
+	PathChange *changes = NULL;
 	int			rc;
 
 	/*
@@ -3926,7 +4655,24 @@ exec_stmt_call(PLiSQL_execstate * estate, PLiSQL_stmt_call * stmt)
 	 * exec_move_row() to do the assignments.
 	 */
 	if (stmt->is_call && stmt->target == NULL)
+	{
+		if (expr->element_targets != NIL &&
+			find_element_outargs(estate, expr, &stmt->has_element_targets))
+		{
+			/* read the others where the arguments are evaluated */
+			SPI_freeplan(expr->plan);
+			expr->plan = NULL;
+			exec_prepare_plan(estate, expr, 0);
+		}
 		stmt->target = make_callstmt_target(estate, expr);
+	}
+
+	if (stmt->has_element_targets)
+	{
+		changes = start_element_targets(estate, expr->element_targets);
+		stmt_mcontext = get_stmt_mcontext(estate);
+		push_stmt_mcontext(estate);
+	}
 
 	paramLI = setup_param_list(estate, expr);
 
@@ -3980,10 +4726,85 @@ exec_stmt_call(PLiSQL_execstate * estate, PLiSQL_stmt_call * stmt)
 	else if (SPI_processed > 1)
 		elog(ERROR, "procedure call returned more than one row");
 
+	if (stmt->has_element_targets)
+	{
+		pop_stmt_mcontext(estate);
+		finish_element_targets(estate, expr->element_targets, changes);
+		MemoryContextReset(stmt_mcontext);
+	}
+
 	exec_eval_cleanup(estate);
 	SPI_freetuptable(SPI_tuptable);
 
 	return PLISQL_RC_OK;
+}
+
+/*
+ * Find out which elements of collections in a CALL are OUT arguments.  For the
+ * others, set is_input, and return true if there are any.
+ */
+static bool
+find_element_outargs(PLiSQL_execstate * estate, PLiSQL_expr * expr,
+					 bool *has_outargs)
+{
+	CachedPlan *cplan = SPI_plan_get_cached_plan(expr->plan);
+	CallStmt   *stmt;
+	FuncExpr   *funcexpr;
+	Oid		   *argtypes;
+	char	  **argnames;
+	char	   *argmodes;
+	int			numargs;
+	int			outargno = 0;
+	bool		any_input = false;
+
+	if (cplan == NULL || list_length(cplan->stmt_list) != 1)
+		elog(ERROR, "query for CALL statement is not a CallStmt");
+	stmt = (CallStmt *) linitial_node(PlannedStmt, cplan->stmt_list)->utilityStmt;
+	if (stmt == NULL || !IsA(stmt, CallStmt))
+		elog(ERROR, "query for CALL statement is not a CallStmt");
+	funcexpr = stmt->funcexpr;
+
+	if (FUNC_EXPR_FROM_PG_PROC(funcexpr->function_from))
+	{
+		HeapTuple	func_tuple = SearchSysCache1(PROCOID,
+												 ObjectIdGetDatum(funcexpr->funcid));
+
+		if (!HeapTupleIsValid(func_tuple))
+			elog(ERROR, "cache lookup failed for function %u",
+				 funcexpr->funcid);
+		numargs = get_func_arg_info(func_tuple, &argtypes, &argnames, &argmodes);
+		ReleaseSysCache(func_tuple);
+	}
+	else
+		numargs = get_subprocfunc_arg_info(funcexpr, &argtypes, &argnames, &argmodes);
+
+	foreach_ptr(PLiSQL_element_target, target, expr->element_targets)
+		target->is_input = true;
+	*has_outargs = false;
+	for (int i = 0; argmodes != NULL && i < numargs; i++)
+	{
+		Node	   *arg;
+
+		if (argmodes[i] != PROARGMODE_INOUT && argmodes[i] != PROARGMODE_OUT)
+			continue;
+		arg = strip_implicit_coercions(list_nth(stmt->outargs, outargno++));
+		if (!IsA(arg, Param))
+			continue;
+		foreach_ptr(PLiSQL_element_target, target, expr->element_targets)
+		{
+			if (target->varno == ((Param *) arg)->paramid - 1)
+			{
+				target->is_input = false;
+				target->copyin = (argmodes[i] == PROARGMODE_INOUT);
+				*has_outargs = true;
+			}
+		}
+	}
+	ReleaseCachedPlan(cplan, CurrentResourceOwner);
+
+	foreach_ptr(PLiSQL_element_target, target, expr->element_targets)
+		any_input |= target->is_input;
+	return any_input;
 }
 
 /*
@@ -6349,7 +7170,7 @@ bulk_add_rows(PLiSQL_execstate * estate, PLiSQL_bulk * bulk,
 
 			for (int i = 0; i < bulk->ntargets; i++, col++)
 			{
-				PLiSQL_coll_meta *meta = &bulk->colls[i]->meta;
+				PLiSQL_tbl_type *tbltype = bulk->vars[i]->datatype->tbltype;
 				Form_pg_attribute attr;
 				Datum		value;
 				bool		isnull;
@@ -6358,16 +7179,9 @@ bulk_add_rows(PLiSQL_execstate * estate, PLiSQL_bulk * bulk,
 					col++;
 				attr = TupleDescAttr(tupdesc, col);
 				isnull = nulls[col];
-				if (meta->elemtypoid == RECORDOID && !isnull &&
-					type_is_rowtype(attr->atttypid))
-					value = coerce_to_coll_record_elem(estate, values[col],
-													   meta->elemtypmod);
-				else
-					value = exec_cast_value(estate, values[col], &isnull,
-											attr->atttypid, attr->atttypmod,
-											meta->elemtypoid, meta->elemtypmod);
-				check_collection_element(bulk->vars[i]->datatype->tbltype,
-										 value, isnull);
+				value = coerce_to_element(estate, tbltype, values[col], &isnull,
+										  attr->atttypid, attr->atttypmod);
+				check_collection_element(tbltype, value, isnull);
 				plisql_collection_append(bulk->colls[i], value, isnull);
 			}
 		}
@@ -6446,15 +7260,15 @@ forall_indexes(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt,
 {
 	int32		lower = PG_INT32_MIN;
 	int32		upper = PG_INT32_MAX;
-	PLiSQL_var *var;
+	PathChange	path;
+	Datum		value;
+	bool		isnull;
 	PLiSQL_expanded_collection *coll;
 	int32	   *indexes;
 	int64		n = 0;
 
 	if (stmt->lower != NULL)
 	{
-		bool		isnull;
-
 		lower = exec_eval_integer(estate, stmt->lower, &isnull);
 		exec_eval_cleanup(estate);
 		if (isnull)
@@ -6475,15 +7289,14 @@ forall_indexes(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt,
 		return NULL;
 	}
 
-	var = (PLiSQL_var *) plisql_get_datum(estate,
-										  estate->datums[stmt->collvarno]);
-	plisql_var_collection_ensure(estate, var);
-	coll = var->collection;
+	start_path(estate, stmt->coll, &path);
+	value = read_path_value(estate, &path, &isnull);
+	coll = expand_collection(estate, stmt->coll->type, value, isnull, false);
 	plisql_collection_check_initialized(coll, "FORALL");
 	if (stmt->kind == PLISQL_FORALL_VALUES && coll->nentries == 0)
 		ereport(ERROR,
 				(errcode(errnum_to_oracle_class_sqlstate(-22166)),
-				 errmsg("collection \"%s\" is empty", var->refname),
+				 errmsg("collection \"%s\" is empty", stmt->coll->refname),
 				 errdetail("FORALL cannot use VALUES OF an empty collection.")));
 
 	/* The statement may change the collection, so this is a copy */
@@ -6504,11 +7317,12 @@ forall_indexes(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt,
 			ereport(ERROR,
 					(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
 					 errmsg("element %d of VALUES OF collection \"%s\" is null",
-							entry->index, var->refname)));
+							entry->index, stmt->coll->refname)));
 		indexes[n++] = coll->meta.elmlen == sizeof(int16) ?
 			DatumGetInt16(entry->value) : DatumGetInt32(entry->value);
 	}
 	*count = n;
+	exec_eval_cleanup(estate);
 
 	return indexes;
 }
@@ -7024,6 +7838,7 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 			}
 			/* set the target to NULL(s) */
 			exec_move_row(estate, target, NULL, tuptab->tupdesc);
+			estate->no_row_for_target = true;
 		}
 		else
 		{
@@ -7262,6 +8077,7 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 			}
 			/* set the target to NULL(s) */
 			exec_move_row(estate, target, NULL, tuptab->tupdesc);
+			estate->no_row_for_target = true;
 		}
 		else
 		{
@@ -8013,7 +8829,10 @@ exec_stmt_fetch(PLiSQL_execstate * estate, PLiSQL_stmt_fetch * stmt)
 													  estate->datums[stmt->target->dno]);
 
 		if (n == 0)
+		{
 			exec_move_row(estate, target, NULL, tuptab->tupdesc);
+			estate->no_row_for_target = true;
+		}
 		else
 			exec_move_row(estate, target, tuptab->vals[0], tuptab->tupdesc);
 
@@ -8471,6 +9290,7 @@ exec_assign_value(PLiSQL_execstate * estate,
 				PLiSQL_recfield *recfield = (PLiSQL_recfield *) target;
 				PLiSQL_rec *rec;
 				ExpandedRecordHeader *erh;
+				uint64		oldversion;
 
 				if (OidIsValid(recfield->pkgoid))
 					rec = (PLiSQL_rec *) get_package_datum_bydno(estate,
@@ -8534,8 +9354,11 @@ exec_assign_value(PLiSQL_execstate * estate,
 												  recfield->fieldname);
 
 				/* And assign it. */
+				oldversion = erh->er_version;
 				expanded_record_set_field(erh, recfield->finfo.fnumber,
 										  value, isNull, !estate->atomic);
+				if (rec->field_colls != NIL)
+					keep_field_collections(rec, recfield->dno, oldversion);
 				break;
 			}
 
@@ -9874,25 +10697,19 @@ plisql_param_fetch(ParamListInfo params,
 
 	if (collection)
 	{
-		PLiSQL_var *var = NULL;
-
 		/*
 		 * The planner cannot do anything with a collection, and must not: it
 		 * would evaluate "coll(i)" even if coll.EXISTS(i) is false.
 		 */
-		if (datum != NULL && !speculative && bms_is_member(dno, expr->paramnos))
-			var = plisql_datum_collection(datum);
 		prm->value = (Datum) 0;
 		prm->isnull = true;
 		prm->pflags = 0;
 		prm->ptype = InvalidOid;
-		if (var != NULL)
+		if (datum != NULL && !speculative &&
+			bms_is_member(dno, expr->collparamnos))
 		{
-			var = (PLiSQL_var *) plisql_get_datum(estate, datum);
-			plisql_var_collection_ensure(estate, var);
-			if (!var->isnull)
-				prm->value = plisql_collection_get_expanded_ro(var->collection,
-															   &prm->isnull);
+			prm->value = plisql_collection_get_expanded_ro(datum_collection(estate, datum),
+														   &prm->isnull);
 			prm->ptype = PLISQL_COLLECTIONOID;
 		}
 		return prm;
@@ -10077,8 +10894,7 @@ plisql_param_compile(ParamListInfo params, Param *param,
 	 * MakeExpandedObjectReadOnly() will be required.  Currently, only
 	 * VAR/PROMISE and REC datums could contain read/write expanded objects.
 	 */
-	if (datum->dtype == PLISQL_DTYPE_VAR &&
-		param->paramtype == PLISQL_COLLECTIONOID)
+	if (param->paramtype == PLISQL_COLLECTIONOID)
 	{
 		/*
 		 * A collection-context Param (PLISQL_PARAM_COLLECTION_VALUE),
@@ -10482,33 +11298,18 @@ plisql_param_eval_collection(ExprState *state, ExprEvalStep *op,
 	PLiSQL_execstate *estate;
 	int			dno = op->d.cparam.paramid - 1;
 	Oid			pkgoid = op->d.cparam.pkgoid;
-	PLiSQL_var *var;
+	PLiSQL_datum *datum;
 
 	params = econtext->ecxt_param_list_info;
 	estate = (PLiSQL_execstate *) params->paramFetchArg;
 
 	/* a package variable referenced from outside its package */
 	if (OidIsValid(pkgoid))
-		var = (PLiSQL_var *) get_package_datum_bydno(estate, pkgoid, dno);
+		datum = get_package_datum_bydno(estate, pkgoid, dno);
 	else
 	{
 		Assert(dno >= 0 && dno < estate->ndatums);
-		var = (PLiSQL_var *) estate->datums[dno];
-	}
-	Assert(var->dtype == PLISQL_DTYPE_VAR);
-	Assert(var->datatype->tbltype != NULL);
-
-	/*
-	 * An atomically NULL collection stays NULL: it is a different value from
-	 * an initialized empty one, and manufacturing an object here would erase
-	 * the distinction every collection method depends on.
-	 */
-	plisql_var_collection_ensure(estate, var);
-	if (var->isnull)
-	{
-		*op->resvalue = (Datum) 0;
-		*op->resnull = true;
-		return;
+		datum = estate->datums[dno];
 	}
 
 	/*
@@ -10532,9 +11333,13 @@ plisql_param_eval_collection(ExprState *state, ExprEvalStep *op,
 	 * The borrowed pointer outlives the expression -- the object belongs to
 	 * the variable, not to the eval context -- so no lifetime question
 	 * arises from not copying.
+	 *
+	 * An atomically NULL collection stays NULL: it is a different value from
+	 * an initialized empty one, and manufacturing an object here would erase
+	 * the distinction every collection method depends on.
 	 */
-	*op->resvalue = plisql_collection_get_expanded_ro(var->collection,
-													 op->resnull);
+	*op->resvalue = plisql_collection_get_expanded_ro(datum_collection(estate, datum),
+													  op->resnull);
 }
 
 static void
@@ -13299,46 +14104,13 @@ static PLiSQL_expanded_collection *
 plisql_var_collection_import(PLiSQL_execstate * estate, PLiSQL_var * var,
 							 Datum value, bool isnull)
 {
-	PLiSQL_coll_meta meta;
-	PLiSQL_expanded_collection *coll;
-	MemoryContext parent;
-	MemoryContext oldcxt;
-
 	Assert(var->datatype->tbltype != NULL);
 
 	if (isnull)
 		return NULL;
 
-	plisql_coll_meta_from_tbltype(var->datatype->tbltype, &meta);
-
-	parent = plisql_datum_context(estate, (PLiSQL_datum *) var);
-
-	oldcxt = MemoryContextSwitchTo(parent);
-	coll = plisql_collection_from_datum(value, false, &meta, parent);
-	MemoryContextSwitchTo(oldcxt);
-
-	/*
-	 * The elements of a record[] can have any shape, and the caller of a
-	 * routine can pass whatever it wants.
-	 */
-	if (meta.elemtypoid == RECORDOID)
-	{
-		for (int i = 0; i < coll->nentries; i++)
-		{
-			PLiSQL_collection_entry *entry = &coll->entries[i];
-			Datum		elem;
-
-			if (entry->isnull)
-				continue;
-			elem = coerce_to_coll_record_elem(estate, entry->value,
-											  meta.elemtypmod);
-			if (elem != entry->value)
-				plisql_collection_set_entry(coll, i, elem);
-		}
-	}
-	check_collection_elements(var->datatype->tbltype, coll);
-
-	return coll;
+	return import_collection(estate, var->datatype->tbltype, value,
+							 plisql_datum_context(estate, (PLiSQL_datum *) var));
 }
 
 /*
@@ -13380,6 +14152,8 @@ assign_record_var(PLiSQL_execstate * estate, PLiSQL_rec * rec,
 
 	/* Transfer new record object into the variable's context */
 	TransferExpandedRecord(erh, ctx);
+	if (rec->field_colls != NIL)
+		free_field_collections(rec);
 
 	/* Free the old value ... */
 	if (rec->erh)

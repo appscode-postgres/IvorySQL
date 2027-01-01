@@ -41,6 +41,9 @@ static const ExpandedObjectMethods ER_methods =
 	ER_flatten_into
 };
 
+/* The last er_version that was used */
+static uint64 er_version_counter = 0;
+
 /* Other local functions */
 static void ER_mc_callback(void *arg);
 static MemoryContext get_short_term_cxt(ExpandedRecordHeader *erh);
@@ -529,6 +532,7 @@ expanded_record_set_tuple(ExpandedRecordHeader *erh,
 	}
 
 	erh->flags = newflags;
+	erh->er_version = ++er_version_counter;
 
 	/* Reset flat-size info; we don't bother to make it valid now */
 	erh->flat_size = 0;
@@ -628,6 +632,7 @@ make_expanded_record_from_datum(Datum recorddatum, MemoryContext parentcontext)
 	erh->fstartptr = (char *) newtuple->t_data;
 	erh->fendptr = ((char *) newtuple->t_data) + newtuple->t_len;
 	erh->flags |= ER_FLAG_FVALUE_VALID;
+	erh->er_version = ++er_version_counter;
 
 	/* Shouldn't need to set ER_FLAG_HAVE_EXTERNAL */
 	Assert(!HeapTupleHeaderHasExternal(tuphdr));
@@ -1197,6 +1202,7 @@ expanded_record_set_field_internal(ExpandedRecordHeader *erh, int fnumber,
 
 	/* Flattened value will no longer represent record accurately */
 	erh->flags &= ~ER_FLAG_FVALUE_VALID;
+	erh->er_version = ++er_version_counter;
 	/* And we don't know the flattened size either */
 	erh->flat_size = 0;
 
@@ -1269,6 +1275,7 @@ expanded_record_set_fields(ExpandedRecordHeader *erh,
 
 	/* Flattened value will no longer represent record accurately */
 	erh->flags &= ~ER_FLAG_FVALUE_VALID;
+	erh->er_version = ++er_version_counter;
 	/* And we don't know the flattened size either */
 	erh->flat_size = 0;
 

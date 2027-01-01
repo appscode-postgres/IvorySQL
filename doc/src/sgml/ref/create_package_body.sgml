@@ -136,6 +136,52 @@ TYPE <replaceable>name</replaceable> IS { TABLE | VARRAY ( <replaceable>limit</r
   </para>
 
   <para>
+   The elements of a collection can be collections or records, and the fields of
+   a record can be collections, on any number of levels.  What is inside is
+   used like a variable, as in
+   <literal>a(i)(j)</literal>, <literal>r.list(i).name</literal>,
+   <literal>a(i).COUNT</literal> or <literal>r.list.EXTEND</literal>.  Such an
+   element or field can also be the target of an assignment, of
+   <literal>INTO</literal>, <literal>BULK COLLECT INTO</literal> and
+   <literal>RETURNING INTO</literal>, and the argument for an
+   <literal>OUT</literal> or <literal>IN OUT</literal> parameter of a procedure.
+   Its subscripts are evaluated once, before the statement, and if the statement
+   fails or finds no row, nothing is changed.  Subscripts and methods can also
+   follow the call of a function that returns a collection, as in
+   <literal>f(x)(i)</literal>.
+   <itemizedlist>
+    <listitem>
+     <para>
+      Assigning to an element of an associative array that does not exist
+      creates it, and also an associative array or record that it is in.  A
+      nested table or <literal>VARRAY</literal> has to be assigned first.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Nested tables are equal if they have the same elements in any order.
+      Associative arrays, and collections whose elements are collections, cannot
+      be compared.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Each change of a collection that is in a record copies this collection, so
+      it is faster to fill a big one in a variable of its own.  This does not
+      apply to collections that are directly in other collections.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      The <literal>OUT</literal> and <literal>IN OUT</literal> arguments of
+      functions that are called in expressions have to be variables or fields of
+      record variables.
+     </para>
+    </listitem>
+   </itemizedlist>
+  </para>
+
+  <para>
    The parameters of a cursor can have default values:
 <synopsis>
 CURSOR <replaceable>name</replaceable> ( <replaceable>parameter</replaceable> <replaceable>type</replaceable> [ { := | DEFAULT } <replaceable>expression</replaceable> ] [, ...] ) IS <replaceable>query</replaceable>;

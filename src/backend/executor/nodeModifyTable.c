@@ -64,6 +64,7 @@
 #include "executor/instrument.h"
 #include "executor/nodeModifyTable.h"
 #include "foreign/fdwapi.h"
+#include "funcapi.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
 #include "optimizer/optimizer.h"
@@ -82,6 +83,7 @@
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
 #include "utils/tuplestore.h"
+#include "utils/typcache.h"
 
 typedef struct MTTargetRelLookup
 {
@@ -509,6 +511,95 @@ ExecInitGenerated(ResultRelInfo *resultRelInfo,
 }
 
 /*
+ * Remove the subscripts of sparse collections from a value and from what it
+ * consists of.  Returns the value itself if there are none.
+ */
+static Datum
+drop_array_gaps(Datum value, Oid typid)
+{
+	Oid			basetype;
+	Oid			elemtype;
+	TypeCacheEntry *typentry;
+	Datum	   *values;
+	bool	   *nulls;
+	bool		changed = false;
+
+	/* what is compressed or toasted was in a table before */
+	if (VARATT_IS_COMPRESSED(DatumGetPointer(value)) ||
+		VARATT_IS_EXTERNAL_ONDISK(DatumGetPointer(value)))
+		return value;
+
+	check_stack_depth();
+
+	basetype = getBaseType(typid);
+	elemtype = get_element_type(basetype);
+	if (OidIsValid(elemtype))
+	{
+		ArrayType  *array = DatumGetArrayTypeP(value);
+		ArrayType  *result = array_drop_gap(array);
+		int			nelems;
+
+		if (result != array)
+			value = PointerGetDatum(result);
+		if (!type_is_array_domain(elemtype) && !type_is_rowtype(elemtype))
+			return value;
+
+		typentry = lookup_type_cache(elemtype, 0);
+		deconstruct_array(result, elemtype, typentry->typlen,
+						  typentry->typbyval, typentry->typalign,
+						  &values, &nulls, &nelems);
+		for (int i = 0; i < nelems; i++)
+		{
+			Datum		elem = values[i];
+
+			if (!nulls[i])
+				values[i] = drop_array_gaps(elem, elemtype);
+			changed |= (values[i] != elem);
+		}
+		if (changed)
+			value = PointerGetDatum(construct_md_array(values, nulls,
+													   ARR_NDIM(result),
+													   ARR_DIMS(result),
+													   ARR_LBOUND(result),
+													   elemtype,
+													   typentry->typlen,
+													   typentry->typbyval,
+													   typentry->typalign));
+	}
+	else if (type_is_rowtype(basetype))
+	{
+		HeapTupleHeader header = DatumGetHeapTupleHeader(value);
+		TupleDesc	tupdesc;
+		HeapTupleData tuple;
+
+		tupdesc = lookup_rowtype_tupdesc(HeapTupleHeaderGetTypeId(header),
+										 HeapTupleHeaderGetTypMod(header));
+		tuple.t_len = HeapTupleHeaderGetDatumLength(header);
+		ItemPointerSetInvalid(&tuple.t_self);
+		tuple.t_tableOid = InvalidOid;
+		tuple.t_data = header;
+		values = palloc_array(Datum, tupdesc->natts);
+		nulls = palloc_array(bool, tupdesc->natts);
+		heap_deform_tuple(&tuple, tupdesc, values, nulls);
+		for (int i = 0; i < tupdesc->natts; i++)
+		{
+			Form_pg_attribute att = TupleDescAttr(tupdesc, i);
+			Datum		field = values[i];
+
+			if (nulls[i] || att->attisdropped || att->attlen != -1)
+				continue;
+			values[i] = drop_array_gaps(field, att->atttypid);
+			changed |= (values[i] != field);
+		}
+		if (changed)
+			value = HeapTupleGetDatum(heap_form_tuple(tupdesc, values, nulls));
+		ReleaseTupleDesc(tupdesc);
+	}
+
+	return value;
+}
+
+/*
  * Before a tuple goes into a table, remove the subscripts that PL/iSQL adds to
  * the array of a sparse collection (see array_drop_gap).  The caller checks
  * array_gaps_used, so that this costs nothing where no such array exists.
@@ -529,16 +620,11 @@ ExecDropArrayGaps(TupleTableSlot *slot)
 	{
 		Form_pg_attribute att = TupleDescAttr(tupdesc, i);
 		Datum		value = slot->tts_values[i];
-		ArrayType  *array;
-		ArrayType  *result;
+		Datum		result;
 
-		if (slot->tts_isnull[i] || att->attisdropped || att->attlen != -1)
-			continue;
-
-		/* what is compressed or toasted was in a table before */
-		if (VARATT_IS_COMPRESSED(DatumGetPointer(value)) ||
-			VARATT_IS_EXTERNAL_ONDISK(DatumGetPointer(value)) ||
-			!type_is_array_domain(att->atttypid))
+		if (slot->tts_isnull[i] || att->attisdropped || att->attlen != -1 ||
+			(!type_is_array_domain(att->atttypid) &&
+			 !type_is_rowtype(att->atttypid)))
 			continue;
 
 		if (tmpcontext == NULL)
@@ -547,16 +633,15 @@ ExecDropArrayGaps(TupleTableSlot *slot)
 											   ALLOCSET_SMALL_SIZES);
 		MemoryContextSwitchTo(tmpcontext);
 
-		array = DatumGetArrayTypeP(value);
-		result = array_drop_gap(array);
-		if (result != array)
+		result = drop_array_gaps(value, att->atttypid);
+		if (result != value)
 		{
 			if (values == NULL)
 			{
 				values = palloc_array(Datum, natts);
 				memcpy(values, slot->tts_values, natts * sizeof(Datum));
 			}
-			values[i] = PointerGetDatum(result);
+			values[i] = result;
 		}
 		MemoryContextSwitchTo(oldcontext);
 	}

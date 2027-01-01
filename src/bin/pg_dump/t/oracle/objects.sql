@@ -303,6 +303,30 @@ CREATE PACKAGE decls AS
   CURSOR c(lo small := 1, n varchar2 DEFAULT 'x') IS SELECT lo, n FROM dual;
 END;
 /
+-- Collections of collections
+CREATE PACKAGE nested_colls AS
+  TYPE names IS TABLE OF varchar2(10);
+  TYPE lists IS TABLE OF names;
+  TYPE rec IS RECORD (id emp.id%TYPE, l lists);
+  TYPE by_key IS TABLE OF rec INDEX BY varchar2(10);
+  v lists := lists(names('a', 'b'), names());
+  PROCEDURE add_one(p IN OUT names, x varchar2);
+END;
+/
+CREATE PACKAGE BODY nested_colls AS
+  PROCEDURE add_one(p IN OUT names, x varchar2) IS BEGIN p.extend; p(p.last) := x; END;
+END;
+/
+CREATE FUNCTION aa_nested(p nested_colls.lists, n out varchar2) RETURN nested_colls.by_key IS r nested_colls.by_key; BEGIN
+  r('k').l := p; r('k').l.extend; r('k').l(r('k').l.last) := nested_colls.names('z');
+  nested_colls.add_one(r('k').l(1), 'new'); SELECT r('k').l(1)(1) INTO n FROM dual; RETURN r;
+END;
+/
+CREATE FUNCTION aa_lists(n NUMBER) RETURN nested_colls.lists IS r nested_colls.lists := nested_colls.lists(); BEGIN r.extend(n); r(1) := nested_colls.names('q'); RETURN r; END;
+/
+CREATE VIEW aa_lists_v AS SELECT CARDINALITY(aa_lists(3)) AS n, aa_lists(2) AS l FROM dual;
+CREATE TABLE aa_lists_t (a aa_c_nested DEFAULT aa_c_nested(c_nums(1, 2), c_nums()));
+INSERT INTO aa_lists_t VALUES (DEFAULT);
 CREATE FUNCTION aa_small(x decls.small, y decls.req) RETURN decls.small IS r decls.rec; BEGIN RETURN x + r.a; END;
 /
 

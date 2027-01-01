@@ -695,6 +695,8 @@ static bool oracleJoinOpExists(const Node *expr);
 
 %type <node>	func_application func_expr_common_subexpr exec_func_application
 %type <node>	func_expr func_expr_windowless
+%type <list>	element_path element_tail
+%type <node>	element_subscript
 %type <node>	common_table_expr
 %type <node>	plsql_declaration
 %type <list>	plsql_declarations
@@ -20815,6 +20817,20 @@ c_expr:		columnref								{ $$ = $1; }
 					else
 						$$ = (Node *) p;
 				}
+			| ORAPARAM opt_indirection element_tail
+				{
+					/* an element of a collection in :new or :old */
+					OraParamRef *p = makeNode(OraParamRef);
+					A_Indirection *n = makeNode(A_Indirection);
+
+					p->number = 0;
+					p->location = @1;
+					p->name = $1;
+					n->arg = (Node *) p;
+					n->indirection = check_indirection(list_concat($2, $3),
+													   yyscanner);
+					$$ = (Node *) n;
+				}
 			| '(' a_expr ')' opt_indirection
 				{
 					if ($4)
@@ -20832,14 +20848,13 @@ c_expr:		columnref								{ $$ = $1; }
 				{ $$ = $1; }
 			| func_expr
 				{ $$ = $1; }
-			| func_application '.' attr_name opt_indirection
+			| func_application element_path
 				{
-					/* a field of a function result or collection element */
+					/* part of a function result or collection element */
 					A_Indirection *n = makeNode(A_Indirection);
 
 					n->arg = $1;
-					n->indirection = check_indirection(lcons(makeString($3), $4),
-													   yyscanner);
+					n->indirection = check_indirection($2, yyscanner);
 					$$ = (Node *) n;
 				}
 			| select_with_parens			%prec UMINUS
@@ -21022,6 +21037,36 @@ func_application: func_name '(' ')'
 				}
 		;
 
+
+/*
+ * What can follow "coll(i)".  Another subscript, or the argument of a method,
+ * is a FuncCall without a name.
+ */
+element_path:
+			'.' attr_name
+				{ $$ = list_make1(makeString($2)); }
+			| element_subscript
+				{ $$ = list_make1($1); }
+			| element_path indirection_el
+				{ $$ = lappend($1, $2); }
+			| element_path element_subscript
+				{ $$ = lappend($1, $2); }
+		;
+
+/* the same after a field */
+element_tail:
+			element_subscript
+				{ $$ = list_make1($1); }
+			| element_tail indirection_el
+				{ $$ = lappend($1, $2); }
+			| element_tail element_subscript
+				{ $$ = lappend($1, $2); }
+		;
+
+element_subscript:
+			'(' func_arg_list ')'
+				{ $$ = (Node *) makeFuncCall(NIL, $2, COERCE_EXPLICIT_CALL, @1); }
+		;
 
 /*
  * func_expr and its cousin func_expr_windowless are split out from c_expr just

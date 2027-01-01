@@ -145,3 +145,13 @@ SELECT * FROM app.raws_view ORDER BY id;
 SELECT tableoid::regclass, r FROM app.raws_part;
 SELECT app.raw_arg(), app.raw_arg('ab') FROM dual;
 SELECT indexdef FROM pg_indexes WHERE schemaname = 'app' AND tablename = 'raws' ORDER BY indexname;
+
+-- Collections of collections
+DECLARE r nested_colls.by_key; n varchar2(10); t aa_lists_t%ROWTYPE;
+BEGIN
+  r := aa_nested(nested_colls.v, n); RAISE NOTICE '% % % %', n, r('k').l(1)(3), r('k').l.count, aa_lists(3)(1)(1);
+  SELECT * INTO t FROM aa_lists_t; t.a(2).extend; t.a(2)(1) := 5; RAISE NOTICE '% %', t, t.a(1).count;
+END;
+/
+SELECT * FROM aa_lists_v;
+\df aa_nested

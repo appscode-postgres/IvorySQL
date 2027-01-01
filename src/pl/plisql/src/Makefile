@@ -42,6 +42,7 @@ OBJS = \
 	pl_autonomous.o \
 	pl_comp.o \
 	pl_cursor_rowtype.o \
+	pl_element.o \
 	pl_subtype.o \
 	pl_exec.o \
 	pl_funcs.o \
@@ -78,7 +79,7 @@ REGRESS = plisql_array plisql_call plisql_control plisql_copy plisql_domain \
 	plisql_type_overload plisql_restore_depends plisql_division \
 	plisql_definer_names plisql_definer_attack plisql_package_rights plisql_sys_refcursor plisql_ref_cursor plisql_bind_scope \
 	plisql_cursor_rowtype plisql_schema_collection plisql_declarations plisql_pipelined \
-	plisql_type_strictness plisql_rowid
+	plisql_type_strictness plisql_rowid plisql_nested_collections plisql_element_target
 
 # where to find ora_gen_keywordlist.pl and subsidiary files
 TOOLSDIR = $(top_srcdir)/src/tools

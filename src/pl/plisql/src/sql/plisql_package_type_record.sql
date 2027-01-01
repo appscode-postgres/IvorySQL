@@ -446,23 +446,8 @@ DROP PACKAGE test_recfield_named_composite;
 DROP TYPE test_recfield_address_t;
 
 --
--- Known limitation: field-by-field WRITE into a field that is itself a
--- RECORDOID-typed package record type (as opposed to reading it, or
--- writing the whole field at once) is not supported. Core PostgreSQL's
--- FieldStore node -- used to build the "assign one field of a composite
--- value" expression -- has no slot to carry a typmod through to
--- execution time (its own comment: "Like RowExpr, we deliberately omit
--- a typmod and collation here"), and unconditionally looks the type up
--- with typmod -1 when the plan runs (execExpr.c). That's fine for named
--- composite types (typmod is always -1 for those anyway) but can never
--- resolve an anonymous/package record type, which is only ever
--- registered under a specific positive typmod. Fixing this for real
--- would mean adding a resulttypmod field to FieldStore itself and
--- threading it through core's parse and executor code shared by every
--- composite field assignment in the system -- out of scope here.
--- Whole-field assignment (not field-by-field) and reads both work fine
--- regardless; only this one combination is affected, and it fails with
--- a clean, non-crashing error rather than silently corrupting anything.
+-- A field that is itself a record of a type declared in a package can be
+-- assigned as a whole and field by field.
 --
 CREATE OR REPLACE PACKAGE test_recfield_pkgtype_nested AS
     TYPE inner_t IS RECORD(x NUMBER, y VARCHAR2(20));
@@ -490,8 +475,7 @@ END test_recfield_pkgtype_nested;
 
 SELECT test_recfield_pkgtype_nested.make_it();
 
--- field-by-field write into the nested package-record-type field:
--- fails cleanly (not a crash), per the known limitation above
+-- field-by-field write into the nested package-record-type field
 CREATE OR REPLACE PACKAGE BODY test_recfield_pkgtype_nested AS
     FUNCTION make_it RETURN NUMBER IS
         v outer_t;
@@ -505,7 +489,7 @@ END test_recfield_pkgtype_nested;
 
 SELECT test_recfield_pkgtype_nested.make_it();
 
--- session and package cache must stay usable after that error
+-- session and package cache must stay usable after that
 SELECT 1 AS session_still_usable_after_nested_write_error;
 
 DROP PACKAGE test_recfield_pkgtype_nested;

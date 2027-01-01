@@ -105,6 +105,12 @@ typedef char *(*ParseBindNameHook) (ParseState *pstate, const char *bindname);
 /* returns the replacement of a function call, or NULL to transform it */
 typedef Node *(*PreParseFuncCallHook) (ParseState *pstate, FuncCall *fn);
 
+/* the same, where *nresolved gets the number of items that it replaces */
+typedef Node *(*PreParseIndirectionHook) (ParseState *pstate, A_Indirection *ind, int *nresolved);
+
+/* is the value, whose type is an array, a nested table? */
+typedef bool (*NestedTableHook) (ParseState *pstate, Node *node);
+
 typedef int (*ParseSubprocFuncHook) (ParseState *pstate, List *funcname,
 				List **fargs, /* return value */
 				List *fargnames,
@@ -293,6 +299,8 @@ struct ParseState
 	ParseSubprocFuncHook p_subprocfunc_hook;
 	ParseBindNameHook p_bindname_hook;
 	PreParseFuncCallHook p_pre_funccall_hook;
+	PreParseIndirectionHook p_pre_indirection_hook;
+	NestedTableHook p_nested_table_hook;
 	void	   *p_ref_hook_state;	/* common passthrough link for above */
 	int			p_subprocfunc_location; /* of the call p_subprocfunc_hook is
 										 * called for, or -1 */

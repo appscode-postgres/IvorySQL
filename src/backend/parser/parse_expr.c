@@ -591,10 +591,22 @@ transformIndirection(ParseState *pstate, A_Indirection *ind)
 	ListCell   *i;
 
 	/*
+	 * A path to an element of a collection, like "coll(i).field(j)", is for
+	 * the procedural language to resolve, as far as it can.
+	 */
+	if (pstate->p_pre_indirection_hook != NULL)
+	{
+		result = pstate->p_pre_indirection_hook(pstate, ind, &first);
+		if (result != NULL && first == list_length(ind->indirection))
+			return result;
+	}
+
+	/*
 	 * ":name.field" may refer to the field of a record variable, which the
 	 * parser hooks for a ColumnRef know how to handle.
 	 */
-	if (pstate->p_bindname_hook != NULL && IsA(ind->arg, OraParamRef) &&
+	if (result == NULL &&
+		pstate->p_bindname_hook != NULL && IsA(ind->arg, OraParamRef) &&
 		IsA(linitial(ind->indirection), String))
 	{
 		OraParamRef *pref = (OraParamRef *) ind->arg;
@@ -633,6 +645,14 @@ transformIndirection(ParseState *pstate, A_Indirection *ind)
 					 errmsg("row expansion via \"*\" is not supported here"),
 					 parser_errposition(pstate, location)));
 		}
+		else if (IsA(n, FuncCall))
+		{
+			/* arguments in the Oracle grammar, which has no other use of them */
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("parentheses after a function call are only allowed for an element of a collection"),
+					 parser_errposition(pstate, ((FuncCall *) n)->location)));
+		}
 		else
 		{
 			Node	   *newresult;
@@ -652,16 +672,21 @@ transformIndirection(ParseState *pstate, A_Indirection *ind)
 			/*
 			 * In Oracle, "f(x).COUNT" is a method of the collection that f
 			 * returns.  Do not take it for the aggregate count(f(x)), which
-			 * would be a wrong result rather than an error.
+			 * would be a wrong result rather than an error.  The same applies
+			 * to :new.x and :old.x.
 			 */
-			if (compatible_db == ORA_PARSER && IsA(ind->arg, FuncCall) &&
-				type_is_array(exprType(result)) &&
+			if (compatible_db == ORA_PARSER &&
+				(IsA(ind->arg, FuncCall) || IsA(ind->arg, OraParamRef)) &&
+				type_is_array_domain(exprType(result)) &&
 				(strcmp(strVal(n), "count") == 0 ||
 				 strcmp(strVal(n), "first") == 0 ||
 				 strcmp(strVal(n), "last") == 0 ||
 				 strcmp(strVal(n), "limit") == 0))
 				ereport(ERROR,
 						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 IsA(ind->arg, OraParamRef) ?
+						 errmsg("collection method \"%s\" is not supported for this value",
+								strVal(n)) :
 						 errmsg("collection method \"%s\" is not supported for the result of a function",
 								strVal(n)),
 						 errhint("Assign the result to a collection variable first."),

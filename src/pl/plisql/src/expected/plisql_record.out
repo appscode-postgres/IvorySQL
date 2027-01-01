@@ -165,11 +165,9 @@ ERROR:  record "c" has no field "x"
 CONTEXT:  PL/iSQL assignment "b.c.x.q1 = 1"
 PL/iSQL function inline_code_block line 1 at assignment
 do $$ <<b>> declare c nested_int8s; begin b.c.c2.x = 1; end $$;
-ERROR:  cannot assign to field "x" of column "b" because there is no such column in data type two_int8s
-LINE 1: b.c.c2.x = 1
-        ^
-QUERY:  b.c.c2.x = 1
-CONTEXT:  PL/iSQL function inline_code_block line 1 at assignment
+ERROR:  record has no field "x"
+LINE 1: do $$ <<b>> declare c nested_int8s; begin b.c.c2.x = 1; end ...
+                                                  ^
 do $$ <<b>> declare c nested_int8s; begin b.d.c2.x = 1; end $$;
 ERROR:  "b.d.c2" is not a known variable
 LINE 1: do $$ <<b>> declare c nested_int8s; begin b.d.c2.x = 1; end ...

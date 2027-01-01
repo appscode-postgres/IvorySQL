@@ -157,7 +157,7 @@ static void check_packagedatum_assignable(PLiSQL_pkg_datum *datum,
 static	void			 check_assignable(PLiSQL_datum *datum, int location, yyscan_t yyscanner);
 static	void			 read_into_target(PLiSQL_variable **target, bool *strict,
 										  YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
-static	char			 read_using_mode(int *varno, YYSTYPE *yylvalp, YYLTYPE *yyllocp,
+static	char			 read_using_mode(int *varno, PLiSQL_expr **expr, YYSTYPE *yylvalp, YYLTYPE *yyllocp,
 										 yyscan_t yyscanner);
 static	PLiSQL_row		*read_into_scalar_list(char *initial_name,
 											   PLiSQL_datum *initial_datum,
@@ -182,12 +182,20 @@ static	List			*read_raise_options(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t y
 static	void			check_raise_parameters(PLiSQL_stmt_raise *stmt);
 static	PLiSQL_condition *read_condition(char *name, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
 static	PLiSQL_expr		*build_call_expr(int firsttoken, int location, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner);
-static	PLiSQL_stmt	*try_build_collection_indexed_assign(PLwdatum *wdatum, int location,
-															 YYSTYPE *yylvalp, YYLTYPE *yyllocp,
-															 yyscan_t yyscanner);
-static	PLiSQL_stmt	*try_build_collection_method_stmt(PLcword *cword, int location,
-														  YYSTYPE *yylvalp, YYLTYPE *yyllocp,
-														  yyscan_t yyscanner);
+static	PLiSQL_path		*read_path(int tok, int location, const char **method,
+									   bool *consumed, YYSTYPE *yylvalp,
+									   YYLTYPE *yyllocp, yyscan_t yyscanner);
+static	int				 yylex_target(bool want_collection, YYSTYPE *yylvalp,
+									  YYLTYPE *yyllocp, yyscan_t yyscanner);
+static	PLiSQL_stmt		*add_element_targets(PLiSQL_stmt *stmt);
+static	void			 find_call_targets(PLiSQL_expr *expr);
+static	PLiSQL_stmt		*try_build_path_stmt(int firsttok, int location,
+											 YYSTYPE *yylvalp, YYLTYPE *yyllocp,
+											 yyscan_t yyscanner);
+static	PLiSQL_stmt		*make_coll_method_stmt(PLiSQL_path *path,
+											   const char *name, int location,
+											   YYSTYPE *yylvalp, YYLTYPE *yyllocp,
+											   yyscan_t yyscanner);
 %}
 
 %parse-param {PLiSQL_stmt_block **plisql_parse_result_p}
@@ -1955,7 +1963,7 @@ proc_stmt		: pl_block ';'
 				| stmt_for
 						{ $$ = $1; }
 				| stmt_forall
-						{ $$ = $1; }
+						{ $$ = add_element_targets($1); }
 				| stmt_foreach_a
 						{ $$ = $1; }
 				| stmt_exit
@@ -1967,9 +1975,9 @@ proc_stmt		: pl_block ';'
 				| stmt_assert
 						{ $$ = $1; }
 				| stmt_execsql
-						{ $$ = $1; }
+						{ $$ = add_element_targets($1); }
 				| stmt_dynexecute
-						{ $$ = $1; }
+						{ $$ = add_element_targets($1); }
 				| stmt_perform
 						{ $$ = $1; }
 				| stmt_call
@@ -1979,7 +1987,7 @@ proc_stmt		: pl_block ';'
 				| stmt_open
 						{ $$ = $1; }
 				| stmt_fetch
-						{ $$ = $1; }
+						{ $$ = add_element_targets($1); }
 				| stmt_move
 						{ $$ = $1; }
 				| stmt_close
@@ -2060,6 +2068,7 @@ stmt_call		: K_DO
                                                 new->stmtid = ++plisql_curr_compile->nstatements;
                                                 plisql_push_back_token(K_CALL, &yylval, &yylloc, yyscanner);
                                                 new->expr = read_sql_stmt(&yylval, &yylloc, yyscanner);
+                                                find_call_targets(new->expr);
                                                 new->is_call = true;
 
                                                 /* Remember we may need a procedure resource owner */
@@ -2078,17 +2087,15 @@ stmt_assign		: T_DATUM
 						PLiSQL_stmt *collstmt;
 
 						/*
-						 * "coll(i) := value" on a declared collection
-						 * compiles to its own statement that writes through
+						 * "coll(i) := value" and "coll.EXTEND" on a declared
+						 * collection compile to their own statements that use
 						 * the collection runtime.  Returns NULL, having
-						 * restored the token stream, for everything else --
-						 * including a collection target that is not this
-						 * exact shape.
+						 * restored the token stream, for everything else.
 						 */
-						collstmt = try_build_collection_indexed_assign(&$1, @1,
-																	   &yylval,
-																	   &yylloc,
-																	   yyscanner);
+						yylval.wdatum = $1;
+						yylloc = @1;
+						collstmt = try_build_path_stmt(T_DATUM, @1, &yylval,
+													   &yylloc, yyscanner);
 						if (collstmt != NULL)
 							$$ = collstmt;
 						else
@@ -3266,14 +3273,18 @@ stmt_execsql	: K_IMPORT
 						int			tok;
 						PLiSQL_stmt *collstmt;
 
-						tok = yylex(&yylval, &yylloc, yyscanner);
-						plisql_push_back_token(tok, &yylval, &yylloc, yyscanner);
-						if (tok == '=' || tok == COLON_EQUALS ||
-							tok == '[' || tok == '.')
-							cword_is_not_variable(&($1), @1, yyscanner);
-
-						collstmt = try_build_collection_method_stmt(&($1), @1,
-																	&yylval, &yylloc, yyscanner);
+						yylval.cword = $1;
+						yylloc = @1;
+						collstmt = try_build_path_stmt(T_CWORD, @1, &yylval,
+													   &yylloc, yyscanner);
+						if (collstmt == NULL)
+						{
+							tok = yylex(&yylval, &yylloc, yyscanner);
+							plisql_push_back_token(tok, &yylval, &yylloc, yyscanner);
+							if (tok == '=' || tok == COLON_EQUALS ||
+								tok == '[' || tok == '.')
+								cword_is_not_variable(&($1), @1, yyscanner);
+						}
 						if (collstmt != NULL)
 						{
 							$$ = collstmt;
@@ -3398,20 +3409,27 @@ stmt_dynexecute : K_EXECUTE
 								{
 									char		mode = PROARGMODE_IN;
 									int			varno = -1;
+									PLiSQL_expr *outexpr = NULL;
 
 									if (immediate)
 									{
-										mode = read_using_mode(&varno, &yylval, &yylloc, yyscanner);
+										mode = read_using_mode(&varno, &outexpr, &yylval, &yylloc, yyscanner);
 										if (mode != PROARGMODE_IN)
 											outvarnos = lappend_int(outvarnos, varno);
 										new->parammodes = lappend_int(new->parammodes, mode);
 									}
-									expr = read_sql_construct_ext(',', ';', K_INTO,
-																  is_dynexecute_end,
-																  ", or ; or INTO",
-																  RAW_PARSE_PLISQL_EXPR,
-																  true, true,
-																  NULL, &endtoken, &yylval, &yylloc, yyscanner);
+									if (outexpr != NULL)
+									{
+										expr = outexpr;
+										endtoken = yylex(&yylval, &yylloc, yyscanner);
+									}
+									else
+										expr = read_sql_construct_ext(',', ';', K_INTO,
+																	  is_dynexecute_end,
+																	  ", or ; or INTO",
+																	  RAW_PARSE_PLISQL_EXPR,
+																	  true, true,
+																	  NULL, &endtoken, &yylval, &yylloc, yyscanner);
 									new->params = lappend(new->params, expr);
 								} while (endtoken == ',');
 							}
@@ -3519,7 +3537,7 @@ stmt_open		: K_OPEN cursor_variable
 									{
 										int			varno;
 
-										if (read_using_mode(&varno, &yylval, &yylloc, yyscanner) != PROARGMODE_IN)
+										if (read_using_mode(&varno, &expr, &yylval, &yylloc, yyscanner) != PROARGMODE_IN)
 											ereport(ERROR,
 													(errcode(ERRCODE_SYNTAX_ERROR),
 													 errmsg("OPEN can only have IN bind arguments"),
@@ -4521,7 +4539,6 @@ read_forall_header(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 
 	new->cmd_type = PLISQL_STMT_FORALL;
 	new->stmtid = ++plisql_curr_compile->nstatements;
-	new->collvarno = -1;
 
 	/* the index is new, whatever its name means outside */
 	plisql_IdentifierLookup = IDENTIFIER_LOOKUP_DECLARE;
@@ -4560,37 +4577,39 @@ read_forall_header(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 	}
 	else
 	{
-		PLiSQL_var *coll;
+		PLiSQL_path *coll;
+		int			location;
 
 		(void) yylex(yylvalp, yyllocp, yyscanner);	/* OF */
 		tok = yylex(yylvalp, yyllocp, yyscanner);
-		if (tok != T_DATUM)
+		location = *yyllocp;
+		coll = read_path(tok, location, NULL, NULL, yylvalp, yyllocp, yyscanner);
+		if (coll == NULL && tok != T_DATUM)
 			current_token_is_not_variable(tok, yylvalp, yyllocp, yyscanner);
-		coll = plisql_datum_collection(yylvalp->wdatum.datum);
-		if (coll == NULL)
+		if (coll == NULL || coll->type->tbltype == NULL)
 			ereport(ERROR,
 					(errcode(ERRCODE_DATATYPE_MISMATCH),
 					 errmsg("\"%s\" is not a collection variable",
-							NameOfDatum(&yylvalp->wdatum)),
-					 parser_errposition(*yyllocp)));
-		if (coll->datatype->tbltype->tbl_kind == PLISQL_TBL_ASSOC_STRING)
+							coll ? coll->refname : NameOfDatum(&yylvalp->wdatum)),
+					 parser_errposition(location)));
+		if (coll->type->tbltype->tbl_kind == PLISQL_TBL_ASSOC_STRING)
 			ereport(ERROR,
 					(errcode(ERRCODE_DATATYPE_MISMATCH),
 					 errmsg("FORALL cannot use associative array \"%s\" indexed by strings",
-							NameOfDatum(&yylvalp->wdatum)),
-					 parser_errposition(*yyllocp)));
+							coll->refname),
+					 parser_errposition(location)));
 		if (new->kind == PLISQL_FORALL_VALUES)
 		{
-			Oid			elemtype = getBaseType(coll->datatype->tbltype->elemtypoid);
+			Oid			elemtype = getBaseType(coll->type->tbltype->elemtypoid);
 
 			if (elemtype != INT4OID && elemtype != INT2OID)
 				ereport(ERROR,
 						(errcode(ERRCODE_DATATYPE_MISMATCH),
 						 errmsg("elements of VALUES OF collection \"%s\" must be of type PLS_INTEGER",
-								NameOfDatum(&yylvalp->wdatum)),
-						 parser_errposition(*yyllocp)));
+								coll->refname),
+						 parser_errposition(location)));
 		}
-		new->collvarno = yylvalp->wdatum.datum->dno;
+		new->coll = coll;
 
 		tok = yylex(yylvalp, yyllocp, yyscanner);
 		if (new->kind == PLISQL_FORALL_INDICES &&
@@ -4651,7 +4670,7 @@ read_bulk_targets(YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 	{
 		PLiSQL_var *var;
 
-		tok = yylex(yylvalp, yyllocp, yyscanner);
+		tok = yylex_target(true, yylvalp, yyllocp, yyscanner);
 		if (tok != T_DATUM)
 			current_token_is_not_variable(tok, yylvalp, yyllocp, yyscanner);
 
@@ -5362,6 +5381,7 @@ make_tbl_type(const char *typname, int lineno, char tbl_kind,
 			   PLiSQL_type *keytype, int location, yyscan_t yyscanner)
 {
 	PLiSQL_tbl_type *tbl;
+	Oid			elemtypoid = elemtype->typoid;
 	Oid			arraytypoid;
 	Oid			keytypoid = InvalidOid;
 	const char *kindstr = (tbl_kind == PLISQL_TBL_VARRAY) ? "VARRAY" : "TABLE";
@@ -5372,11 +5392,11 @@ make_tbl_type(const char *typname, int lineno, char tbl_kind,
 		elemtype->notnull = true;
 	}
 
-	/* Nested collections (TABLE OF an array/collection) are not supported. */
-	if (elemtype->typisarray)
+	/* A PostgreSQL array is not a collection. */
+	if (elemtype->typisarray && elemtype->tbltype == NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("collection element type cannot itself be an array or collection type"),
+				 errmsg("collection element type cannot be an array type"),
 				 errdetail("\"TYPE %s IS %s OF ...\" with an array element type is not supported.",
 						   typname, kindstr),
 				 parser_errposition(location)));
@@ -5398,6 +5418,13 @@ make_tbl_type(const char *typname, int lineno, char tbl_kind,
 							   typname, kindstr),
 					 parser_errposition(location)));
 		arraytypoid = RECORDARRAYOID;
+	}
+	else if (elemtype->tbltype != NULL &&
+			 !OidIsValid(elemtype->tbltype->schematypoid))
+	{
+		/* see "NESTED COLLECTIONS" in pl_collection.h */
+		elemtypoid = PLISQL_COLLECTIONOID;
+		arraytypoid = get_array_type(PLISQL_COLLECTIONOID);
 	}
 	else
 	{
@@ -5446,12 +5473,17 @@ make_tbl_type(const char *typname, int lineno, char tbl_kind,
 
 	tbl->tbl_kind = tbl_kind;
 	tbl->varray_limit = varray_limit;
-	tbl->elemtypoid = elemtype->typoid;
-	tbl->elemtypmod = elemtype->atttypmod;
-	tbl->elemcollation = elemtype->collation;
+	tbl->elemtypoid = elemtypoid;
+	if (elemtypoid == PLISQL_COLLECTIONOID)
+		tbl->elemtypmod = -1;
+	else
+	{
+		tbl->elemtypmod = elemtype->atttypmod;
+		tbl->elemcollation = elemtype->collation;
+	}
 	tbl->arraytypoid = arraytypoid;
 	/* the array type inherits the element's typmod (see plisql_build_datatype_arrayof) */
-	tbl->arraytypmod = elemtype->atttypmod;
+	tbl->arraytypmod = tbl->elemtypmod;
 	tbl->elemtype = elemtype;
 	tbl->row.constrained = plisql_type_has_constraints(elemtype);
 	if (keytype != NULL)
@@ -5765,54 +5797,433 @@ rebuild_plain_assignment(PLwdatum *wdatum, int location, int firsttok,
 }
 
 /*
- * Compile an assignment to a collection variable that does not need the
- * general path, which evaluates and stores a whole elem[]:
+ * Read a path to an element of a collection or to a field of a record, whose
+ * first token is tok.  See PLiSQL_path.
  *
- *	 coll(subscript) := value and coll(subscript).field := value become a
- *	 PLISQL_STMT_COLL_ASSIGN, which changes the collection in place.
+ * Returns NULL, having consumed no tokens, if this isn't one.  Otherwise
+ * *consumed tells if it took more than the first token, unless NULL.
+ *
+ * method is NULL unless a method of the collection that the path leads to can
+ * follow.  It is set to the method's name, which has been read then, or NULL.
+ */
+static PLiSQL_path *
+read_path(int tok, int location, const char **method, bool *consumed,
+		  YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
+{
+	PLiSQL_path *path;
+	PLiSQL_path_step steps[64];
+	PLiSQL_type *type;
+	List	   *names;
+	int			varno;
+	int			nsteps = 0;
+	int			endlocation = -1;
+	bool		first = true;
+
+	if (method != NULL)
+		*method = NULL;
+	if (consumed != NULL)
+		*consumed = false;
+
+	if (tok == T_DATUM)
+	{
+		varno = yylvalp->wdatum.datum->dno;
+		names = yylvalp->wdatum.subfield != NULL ?
+			list_make1(makeString(yylvalp->wdatum.subfield)) : NIL;
+	}
+	else if (tok == T_CWORD)
+	{
+		int			nused;
+
+		nused = plisql_lookup_path_base(plisql_ns_top(), plisql_Datums,
+										yylvalp->cword.idents, &varno);
+		if (nused == 0)
+			return NULL;
+		names = list_copy_tail(yylvalp->cword.idents, nused);
+	}
+	else
+		return NULL;
+
+	type = plisql_datum_type(plisql_Datums[varno], plisql_Datums);
+	if (type == NULL)
+		return NULL;
+
+	path = palloc0_object(PLiSQL_path);
+	path->varno = varno;
+	path->basetype = type;
+	if (tok == T_DATUM)
+		path->refname = names == NIL ? NameOfDatum(&yylvalp->wdatum) :
+			psprintf("%s.%s", NameOfDatum(&yylvalp->wdatum),
+					 yylvalp->wdatum.subfield);
+	else
+		path->refname = NameListToString(yylvalp->cword.idents);
+
+	for (;;)
+	{
+		int			next;
+
+		/* follow the names that were read */
+		foreach_node(String, name, names)
+		{
+			PLiSQL_type *fieldtype = NULL;
+
+			if (type->tbltype == NULL)
+				fieldtype = plisql_field_type(type, strVal(name));
+			else if (method != NULL && plisql_is_collection_method(strVal(name)) &&
+					 foreach_current_index(name) == list_length(names) - 1)
+			{
+				*method = strVal(name);
+				if (first)
+					path->refname = tok == T_DATUM ?
+						NameOfDatum(&yylvalp->wdatum) :
+						NameListToString(list_copy_head(yylvalp->cword.idents,
+														list_length(yylvalp->cword.idents) - 1));
+				break;
+			}
+
+			if (fieldtype == NULL)
+			{
+				if (first)
+					return NULL;
+				if (type->tbltype == NULL && !type_is_rowtype(type->typoid))
+					ereport(ERROR,
+							(errcode(ERRCODE_DATATYPE_MISMATCH),
+							 errmsg("cannot assign to field \"%s\" because type %s is not a composite type",
+									strVal(name), format_type_be(type->typoid)),
+							 parser_errposition(location)));
+				ereport(ERROR,
+						(errcode(ERRCODE_UNDEFINED_COLUMN),
+						 type->tbltype != NULL ?
+						 errmsg("collection has no field or method \"%s\" that can be used here",
+								strVal(name)) :
+						 errmsg("record has no field \"%s\"", strVal(name)),
+						 parser_errposition(location)));
+			}
+			if (nsteps >= lengthof(steps))
+				ereport(ERROR,
+						(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+						 errmsg("too many levels of collections and records"),
+						 parser_errposition(location)));
+			steps[nsteps].fieldname = strVal(name);
+			steps[nsteps].subscript = NULL;
+			steps[nsteps++].type = type = fieldtype;
+		}
+		if (method != NULL && *method != NULL)
+			break;
+		names = NIL;
+		first = false;
+
+		next = plisql_peek(yyscanner);
+		if (next == '(' && type->tbltype != NULL)
+		{
+			if (nsteps >= lengthof(steps))
+				ereport(ERROR,
+						(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+						 errmsg("too many levels of collections and records"),
+						 parser_errposition(location)));
+			(void) yylex(yylvalp, yyllocp, yyscanner);
+			if (plisql_peek(yyscanner) == ')')
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("collection subscript must not be empty"),
+						 parser_errposition(location)));
+			steps[nsteps].fieldname = NULL;
+			steps[nsteps].subscript = read_sql_expression(')', ")", yylvalp,
+														  yyllocp, yyscanner);
+			type = plisql_element_type(type->tbltype);
+			steps[nsteps++].type = type;
+			endlocation = *yyllocp + plisql_token_length(yyscanner);
+		}
+		else if (next == '(' && nsteps > 0 &&
+				 steps[nsteps - 1].subscript != NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("an element of this collection is not a collection"),
+					 parser_errposition(location)));
+		else if (next == '.' &&
+				 (type->tbltype != NULL || type_is_rowtype(type->typoid)))
+		{
+			IdentifierLookup save_IdentifierLookup = plisql_IdentifierLookup;
+
+			(void) yylex(yylvalp, yyllocp, yyscanner);
+
+			/* a field can have the same name as a variable */
+			plisql_IdentifierLookup = IDENTIFIER_LOOKUP_DECLARE;
+			tok = yylex(yylvalp, yyllocp, yyscanner);
+			plisql_IdentifierLookup = save_IdentifierLookup;
+			if (tok == T_WORD)
+				names = list_make1(makeString(yylvalp->word.ident));
+			else if (tok == T_CWORD)
+				names = yylvalp->cword.idents;
+			else if (plisql_token_is_unreserved_keyword(tok))
+				names = list_make1(makeString(pstrdup(yylvalp->keyword)));
+			else
+				yyerror(yyllocp, NULL, yyscanner, "syntax error");
+			if (method == NULL || !plisql_is_collection_method(strVal(llast(names))))
+				endlocation = *yyllocp + plisql_token_length(yyscanner);
+		}
+		else
+			break;
+		if (consumed != NULL)
+			*consumed = true;
+	}
+
+	if (endlocation >= 0)
+	{
+		StringInfoData ds;
+
+		initStringInfo(&ds);
+		plisql_append_source_text(&ds, location, endlocation, yyscanner);
+		path->refname = ds.data;
+	}
+	path->nsteps = nsteps;
+	path->steps = palloc_array(PLiSQL_path_step, nsteps);
+	memcpy(path->steps, steps, nsteps * sizeof(PLiSQL_path_step));
+	path->type = type;
+
+	return path;
+}
+
+/*
+ * Make the hidden variable for a path that something else than ":=" assigns
+ * to, and note it for the statement.
+ */
+static PLiSQL_variable *
+make_element_target(PLiSQL_path *path, int location, int query_location,
+					List **targets, yyscan_t yyscanner)
+{
+	PLiSQL_element_target *target = palloc0_object(PLiSQL_element_target);
+	PLiSQL_variable *var;
+
+	check_assignable(plisql_Datums[path->varno], location, yyscanner);
+	var = plisql_build_variable(path->refname,
+								location >= 0 ?
+								plisql_location_to_lineno(location, yyscanner) : 0,
+								path->type, false);
+	target->path = path;
+	target->varno = var->dno;
+	target->location = query_location;
+	*targets = lappend(*targets, target);
+
+	return var;
+}
+
+/*
+ * Read the first token of something that a statement assigns to.  If it starts
+ * a path, read all of that, and return the hidden variable that stands for it.
+ * So does a field of a record, if want_collection is set.
+ */
+static int
+yylex_target(bool want_collection, YYSTYPE *yylvalp, YYLTYPE *yyllocp,
+			 yyscan_t yyscanner)
+{
+	int			tok = yylex(yylvalp, yyllocp, yyscanner);
+	int			location = *yyllocp;
+	YYSTYPE		lval = *yylvalp;
+	IdentifierLookup save_IdentifierLookup = plisql_IdentifierLookup;
+	PLiSQL_path *path;
+	bool		consumed;
+
+	path = read_path(tok, location, NULL, &consumed, yylvalp, yyllocp, yyscanner);
+	plisql_IdentifierLookup = save_IdentifierLookup;
+	if (path != NULL &&
+		(path->nsteps > 0 ||
+		 (want_collection && path->type->tbltype != NULL &&
+		  plisql_datum_collection(plisql_Datums[path->varno]) == NULL)))
+	{
+		memset(&lval, 0, sizeof(lval));
+		lval.wdatum.datum = (PLiSQL_datum *)
+			make_element_target(path, location, -1,
+								&plisql_curr_compile->element_targets, yyscanner);
+		lval.wdatum.ident = path->refname;
+		lval.wdatum.nname_used = 1;
+		tok = T_DATUM;
+	}
+	else if (tok == T_DATUM && lval.wdatum.subfield != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("\"%s.%s\" is not a known variable",
+						NameOfDatum(&lval.wdatum), lval.wdatum.subfield),
+				 parser_errposition(location)));
+	*yylvalp = lval;
+	*yyllocp = location;
+
+	return tok;
+}
+
+/*
+ * If the statement that has just been read assigns to paths, make it part of a
+ * statement that takes care of these.
+ */
+static PLiSQL_stmt *
+add_element_targets(PLiSQL_stmt *stmt)
+{
+	PLiSQL_stmt_element_target *new;
+
+	if (plisql_curr_compile->element_targets == NIL)
+		return stmt;
+
+	new = palloc0_object(PLiSQL_stmt_element_target);
+	new->cmd_type = PLISQL_STMT_ELEMENT_TARGET;
+	new->lineno = stmt->lineno;
+	new->stmtid = ++plisql_curr_compile->nstatements;
+	new->targets = plisql_curr_compile->element_targets;
+	new->body = list_make1(stmt);
+	plisql_curr_compile->element_targets = NIL;
+
+	return (PLiSQL_stmt *) new;
+}
+
+/*
+ * check_assignable() for a path in a call, without an error
+ */
+static bool
+datum_is_assignable(PLiSQL_datum *datum, PLiSQL_datum **datums)
+{
+	switch (datum->dtype)
+	{
+		case PLISQL_DTYPE_VAR:
+			return !((PLiSQL_variable *) datum)->isconst &&
+				((PLiSQL_var *) datum)->info != PROARGMODE_IN;
+		case PLISQL_DTYPE_REC:
+			return !((PLiSQL_variable *) datum)->isconst &&
+				((PLiSQL_rec *) datum)->info != PROARGMODE_IN &&
+				!plisql_trigger_rec_is_readonly((PLiSQL_rec *) datum);
+		case PLISQL_DTYPE_RECFIELD:
+			return datum_is_assignable(datums[((PLiSQL_recfield *) datum)->recparentno],
+									   datums);
+		case PLISQL_DTYPE_PACKAGE_DATUM:
+			{
+				PLiSQL_pkg_datum *pkg_datum = (PLiSQL_pkg_datum *) datum;
+				PLiSQL_package *package = (PLiSQL_package *) pkg_datum->item->source;
+
+				return datum_is_assignable(pkg_datum->pkgvar,
+										   package->source.datums);
+			}
+		default:
+			return false;
+	}
+}
+
+/*
+ * Find the arguments of a call that are paths, and could be OUT arguments.
+ * The SQL parser will see a hidden variable in their place.
+ */
+static void
+find_call_targets(PLiSQL_expr *expr)
+{
+	IdentifierLookup save_IdentifierLookup = plisql_IdentifierLookup;
+	yyscan_t	yyscanner = plisql_scanner_init(expr->query);
+	YYSTYPE		lval;
+	YYLTYPE		lloc;
+	int			depth = 0;
+	bool		at_start = false;
+	int			tok;
+
+	for (;;)
+	{
+		/* simple names are only looked up where they can be of use */
+		plisql_IdentifierLookup = at_start ? IDENTIFIER_LOOKUP_NORMAL :
+			IDENTIFIER_LOOKUP_EXPR;
+		tok = yylex(&lval, &lloc, yyscanner);
+
+		if (at_start && (tok == T_DATUM || tok == T_CWORD))
+		{
+			int			start = lloc;
+			PLiSQL_path *path;
+
+			path = read_path(tok, start, NULL, NULL, &lval, &lloc, yyscanner);
+			if (path != NULL)
+			{
+				tok = yylex(&lval, &lloc, yyscanner);
+				if (path->nsteps > 0 && (tok == ',' || tok == ')'))
+				{
+					PLiSQL_datum *datum = plisql_Datums[path->varno];
+
+					/* an error, if any, has to wait until the modes are known */
+					if (datum_is_assignable(datum, plisql_Datums))
+						(void) make_element_target(path, -1, start,
+												   &expr->element_targets,
+												   yyscanner);
+				}
+			}
+			else
+				tok = yylex(&lval, &lloc, yyscanner);
+		}
+
+		if (tok == '(' || tok == '[')
+			depth++;
+		else if (tok == ')' || tok == ']')
+			depth--;
+		else if (tok == 0)
+			break;
+		at_start = depth == 1 &&
+			(tok == '(' || tok == ',' || tok == EQUALS_GREATER ||
+			 tok == COLON_EQUALS);
+	}
+	plisql_scanner_finish(yyscanner);
+	plisql_IdentifierLookup = save_IdentifierLookup;
+}
+
+/*
+ * Compile a statement that starts with a path:
+ *
+ *	 path := value becomes a PLISQL_STMT_COLL_ASSIGN, which changes the
+ *	 collection in place, if the path has a subscript or a field of a record in
+ *	 a record
+ *
+ *	 path.EXTEND, TRIM and DELETE become a PLISQL_STMT_COLL_METHOD
  *
  *	 coll := other, where other is just another collection variable of the
  *	 same type, becomes a PLISQL_STMT_COLL_COPY.
  *
- * Returns NULL, having consumed nothing, if the target is not a declared
- * collection or the statement is another kind of assignment.  A longer path
- * than coll(subscript).field is compiled the general way here, because by
- * then too much has been read to push back.
+ * Returns NULL, having consumed nothing, for anything else.
  */
 static PLiSQL_stmt *
-try_build_collection_indexed_assign(PLwdatum *wdatum, int location,
-									YYSTYPE *yylvalp, YYLTYPE *yyllocp,
-									yyscan_t yyscanner)
+try_build_path_stmt(int firsttok, int location, YYSTYPE *yylvalp,
+					YYLTYPE *yyllocp, yyscan_t yyscanner)
 {
-	int			tok;
-	char	   *fieldname = NULL;
-	PLiSQL_expr *idx;
-	PLiSQL_stmt_coll_assign *new;
 	YYSTYPE		headlval = *yylvalp;
 	YYLTYPE		headlloc = *yyllocp;
+	PLiSQL_path *path;
+	const char *method;
+	bool		consumed;
+	bool		generic;
+	int			tok;
+	PLiSQL_stmt_coll_assign *new;
 
-	if (wdatum->datum == NULL || plisql_datum_collection(wdatum->datum) == NULL)
+	path = read_path(firsttok, location, &method, &consumed, yylvalp, yyllocp,
+					 yyscanner);
+	if (path == NULL)
+	{
+		*yylvalp = headlval;
+		*yyllocp = headlloc;
 		return NULL;
+	}
+	if (method != NULL)
+		return make_coll_method_stmt(path, method, location, yylvalp, yyllocp,
+									 yyscanner);
 
 	tok = yylex(yylvalp, yyllocp, yyscanner);
-	if (tok == '=' || tok == COLON_EQUALS)
+	if (firsttok == T_DATUM && path->nsteps == 0 &&
+		(tok == '=' || tok == COLON_EQUALS) &&
+		plisql_datum_collection(headlval.wdatum.datum) != NULL)
 	{
 		YYSTYPE		assignlval = *yylvalp;
 		YYLTYPE		assignlloc = *yyllocp;
 		int			srctok = yylex(yylvalp, yyllocp, yyscanner);
 
 		if (srctok == T_DATUM && plisql_peek(yyscanner) == ';' &&
-			coll_types_match(wdatum->datum, yylvalp->wdatum.datum))
+			coll_types_match(headlval.wdatum.datum, yylvalp->wdatum.datum))
 		{
 			PLiSQL_stmt_coll_copy *cp;
 
-			check_assignable(wdatum->datum, location, yyscanner);
+			check_assignable(headlval.wdatum.datum, location, yyscanner);
 
 			cp = palloc0_object(PLiSQL_stmt_coll_copy);
 			cp->cmd_type = PLISQL_STMT_COLL_COPY;
 			cp->lineno = plisql_location_to_lineno(location, yyscanner);
 			cp->stmtid = ++plisql_curr_compile->nstatements;
-			cp->varno = wdatum->datum->dno;
+			cp->varno = headlval.wdatum.datum->dno;
 			cp->srcvarno = yylvalp->wdatum.datum->dno;
 			(void) yylex(yylvalp, yyllocp, yyscanner);	/* the semicolon */
 			return (PLiSQL_stmt *) cp;
@@ -5824,87 +6235,72 @@ try_build_collection_indexed_assign(PLwdatum *wdatum, int location,
 		*yyllocp = assignlloc;
 	}
 
-	if (tok != '(')
+	/*
+	 * The general way is good enough for the fields of a record variable,
+	 * except that the SQL parser doesn't know the fields of a record in it if
+	 * that is of a type declared in PL/iSQL.
+	 */
+	generic = !consumed;
+	if (path->nsteps > 0 && path->basetype->typoid == RECORDOID)
+		generic = false;
+	for (int i = 0; i < path->nsteps - 1; i++)
 	{
-		/* the caller goes on from the state it was in at the variable name */
+		if (path->steps[i].type->typoid == RECORDOID)
+			generic = false;
+	}
+	for (int i = 0; i < path->nsteps; i++)
+	{
+		if (path->steps[i].subscript != NULL)
+			generic = false;
+	}
+
+	if (generic && !consumed)
+	{
+		/* the caller goes on from the state it was in at the first name */
 		plisql_push_back_token(tok, yylvalp, yyllocp, yyscanner);
 		*yylvalp = headlval;
 		*yyllocp = headlloc;
 		return NULL;
 	}
-
-	if (plisql_peek(yyscanner) == ')')
-		ereport(ERROR,
-				(errcode(ERRCODE_SYNTAX_ERROR),
-				 errmsg("collection subscript must not be empty"),
-				 parser_errposition(location)));
-	idx = read_sql_expression(')', ")", yylvalp, yyllocp, yyscanner);
-
-	tok = yylex(yylvalp, yyllocp, yyscanner);
-	if (tok == '.')
+	if (generic || (tok != '=' && tok != COLON_EQUALS))
 	{
-		IdentifierLookup save_IdentifierLookup = plisql_IdentifierLookup;
-
-		/* a field can have the same name as a variable */
-		plisql_IdentifierLookup = IDENTIFIER_LOOKUP_DECLARE;
-		tok = yylex(yylvalp, yyllocp, yyscanner);
-		plisql_IdentifierLookup = save_IdentifierLookup;
-
-		if (tok == T_WORD)
-			fieldname = yylvalp->word.ident;
-		else if (plisql_token_is_unreserved_keyword(tok))
-			fieldname = pstrdup(yylvalp->keyword);
-		if (fieldname != NULL)
-			tok = yylex(yylvalp, yyllocp, yyscanner);
-		else
-			return rebuild_plain_assignment(wdatum, location, tok,
-											yylvalp, yyllocp, yyscanner);
-	}
-	if (tok != '=' && tok != COLON_EQUALS)
-		return rebuild_plain_assignment(wdatum, location, tok,
+		if (firsttok != T_DATUM)
+			yyerror(yyllocp, NULL, yyscanner, "syntax error");
+		return rebuild_plain_assignment(&headlval.wdatum, location, tok,
 										yylvalp, yyllocp, yyscanner);
+	}
 
-	check_assignable(wdatum->datum, location, yyscanner);
+	check_assignable(plisql_Datums[path->varno], location, yyscanner);
 
 	new = palloc0_object(PLiSQL_stmt_coll_assign);
 	new->cmd_type = PLISQL_STMT_COLL_ASSIGN;
 	new->lineno = plisql_location_to_lineno(location, yyscanner);
 	new->stmtid = ++plisql_curr_compile->nstatements;
-	new->varno = wdatum->datum->dno;
-	new->fieldname = fieldname;
-	new->idx = idx;
+	new->path = path;
 	new->val = read_sql_expression(';', ";", yylvalp, yyllocp, yyscanner);
+	if (path->type->tbltype != NULL)
+		new->val->target_tbltypes = list_make1(path->type->tbltype);
 
 	return (PLiSQL_stmt *) new;
 }
 
 /*
- * If cword is a call of EXTEND, TRIM or DELETE on a collection variable,
- * compile it into the statement that performs it.  Returns NULL, having
- * consumed no tokens, for anything else.
+ * Read the rest of a call of EXTEND, TRIM or DELETE, and make the statement
+ * that performs it.
  *
  * These work on the collection in place.  The argument-less forms can be
  * written with or without parentheses.
  */
 static PLiSQL_stmt *
-try_build_collection_method_stmt(PLcword *cword, int location,
-								 YYSTYPE *yylvalp, YYLTYPE *yyllocp,
-								 yyscan_t yyscanner)
+make_coll_method_stmt(PLiSQL_path *path, const char *name, int location,
+					  YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 {
-	int			nidents = list_length(cword->idents);
-	char	   *name;
-	PLiSQL_var *var;
-	int			varno;
 	PLiSQL_coll_method method;
 	int			tok;
 	PLiSQL_expr *arg = NULL;
 	PLiSQL_expr *arg2 = NULL;
 	PLiSQL_stmt_coll_method *new;
 
-	if (nidents != 2 && nidents != 3)
-		return NULL;
-
-	name = strVal(llast(cword->idents));
 	if (pg_strcasecmp(name, "extend") == 0)
 		method = PLISQL_COLL_METHOD_EXTEND;
 	else if (pg_strcasecmp(name, "trim") == 0)
@@ -5912,17 +6308,14 @@ try_build_collection_method_stmt(PLcword *cword, int location,
 	else if (pg_strcasecmp(name, "delete") == 0)
 		method = PLISQL_COLL_METHOD_DELETE_ALL;
 	else
-		return NULL;
-
-	var = plisql_lookup_collection(plisql_ns_top(), plisql_Datums,
-								   strVal(linitial(cword->idents)),
-								   nidents == 3 ? strVal(lsecond(cword->idents)) : NULL,
-								   &varno);
-	if (var == NULL)
-		return NULL;
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("collection method \"%s\" returns a value and cannot be used as a statement",
+						name),
+				 parser_errposition(location)));
 
 	if (method != PLISQL_COLL_METHOD_DELETE_ALL &&
-		PLISQL_TBL_IS_ASSOC(var->datatype->tbltype->tbl_kind))
+		PLISQL_TBL_IS_ASSOC(path->type->tbltype->tbl_kind))
 		ereport(ERROR,
 				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
 				 errmsg("collection method %s cannot be applied to an associative array",
@@ -5958,12 +6351,11 @@ try_build_collection_method_stmt(PLcword *cword, int location,
 				(errcode(ERRCODE_SYNTAX_ERROR),
 				 errmsg("collection method \"%s\" requires parentheses",
 						name),
-				 errhint("Write \"%s()\", with explicit parentheses, to pass an argument, or \"%s;\" with none.",
-						 NameListToString(cword->idents),
-						 NameListToString(cword->idents)),
+				 errhint("Write \"%s.%s()\", with explicit parentheses, to pass an argument, or \"%s.%s;\" with none.",
+						 path->refname, name, path->refname, name),
 				 parser_errposition(location)));
 
-	check_assignable(plisql_Datums[varno], location, yyscanner);
+	check_assignable(plisql_Datums[path->varno], location, yyscanner);
 
 	/*
 	 * DELETE with a subscript removes one element and leaves a hole, where
@@ -5977,7 +6369,7 @@ try_build_collection_method_stmt(PLcword *cword, int location,
 	new->cmd_type = PLISQL_STMT_COLL_METHOD;
 	new->lineno = plisql_location_to_lineno(location, yyscanner);
 	new->stmtid = ++plisql_curr_compile->nstatements;
-	new->varno = varno;
+	new->path = path;
 	new->method = method;
 	new->arg = arg;
 	new->arg2 = arg2;
@@ -6045,6 +6437,7 @@ build_call_expr(int firsttoken, int location, YYSTYPE *yylvalp, YYLTYPE *yyllocp
 	expr->parseMode		= RAW_PARSE_DEFAULT;
 	expr->plan			= NULL;
 	expr->paramnos		= NULL;
+	expr->collparamnos	= NULL;
 	expr->target_param	= -1;
 	expr->ns			= plisql_ns_top();
 	pfree(ds.data);
@@ -6058,6 +6451,7 @@ build_call_expr(int firsttoken, int location, YYSTYPE *yylvalp, YYLTYPE *yyllocp
 		expr->query = psprintf("CALL %s", rewritten.data);
 		pfree(rewritten.data);
 	}
+	find_call_targets(expr);
 
 	return expr;
 }
@@ -6668,11 +7062,11 @@ read_into_target(PLiSQL_variable **target, bool *strict, YYSTYPE *yylvalp, YYLTY
 	if (strict)
 		*strict = false;
 
-	tok = yylex(yylvalp, yyllocp, yyscanner);
+	tok = yylex_target(false, yylvalp, yyllocp, yyscanner);
 	if (strict && tok == K_STRICT)
 	{
 		*strict = true;
-		tok = yylex(yylvalp, yyllocp, yyscanner);
+		tok = yylex_target(false, yylvalp, yyllocp, yyscanner);
 	}
 
 	/*
@@ -6718,7 +7112,7 @@ read_into_target(PLiSQL_variable **target, bool *strict, YYSTYPE *yylvalp, YYLTY
  * expression.
  */
 static char
-read_using_mode(int *varno, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
+read_using_mode(int *varno, PLiSQL_expr **expr, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscanner)
 {
 	char		mode = PROARGMODE_IN;
 	bool		in = false;
@@ -6756,8 +7150,40 @@ read_using_mode(int *varno, YYSTYPE *yylvalp, YYLTYPE *yyllocp, yyscan_t yyscann
 		}
 	}
 
+	*expr = NULL;
 	if (mode != PROARGMODE_IN)
 	{
+		int			location = *yyllocp;
+		YYSTYPE		lval = *yylvalp;
+		PLiSQL_path *path;
+
+		path = read_path(tok, location, NULL, NULL, yylvalp, yyllocp, yyscanner);
+		if (path != NULL && path->nsteps > 0)
+		{
+			PLiSQL_variable *var;
+			PLiSQL_element_target *target;
+
+			next = plisql_peek(yyscanner);
+			if (next != ',' && next != ';' && next != K_INTO)
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("OUT and IN OUT bind arguments must be variables"),
+						 parser_errposition(location)));
+			var = make_element_target(path, location, 0,
+									  &plisql_curr_compile->element_targets,
+									  yyscanner);
+			target = llast(plisql_curr_compile->element_targets);
+			target->copyin = (mode == PROARGMODE_INOUT);
+			*varno = var->dno;
+
+			/* as an input it is the hidden variable, too */
+			*expr = make_plisql_expr(path->refname, RAW_PARSE_PLISQL_EXPR);
+			(*expr)->element_targets = list_make1(target);
+			return mode;
+		}
+		*yylvalp = lval;
+		*yyllocp = location;
+
 		if (tok != T_DATUM)
 			current_token_is_not_variable(tok, yylvalp, yyllocp, yyscanner);
 		next = plisql_peek(yyscanner);
@@ -6807,7 +7233,7 @@ read_into_scalar_list(char *initial_name,
 					 errmsg("too many INTO variables specified"),
 					 parser_errposition(*yyllocp)));
 
-		tok = yylex(yylvalp, yyllocp, yyscanner);
+		tok = yylex_target(false, yylvalp, yyllocp, yyscanner);
 		switch (tok)
 		{
 			case T_DATUM:

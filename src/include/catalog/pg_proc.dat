@@ -12792,6 +12792,27 @@
   provolatile => 'i', proparallel => 'r', prorettype => 'text',
   proargtypes => 'text plisql_collection',
   prosrc => 'plisql_coll_prior_string_internal', probin => '$libdir/plisql' },
+# For collections in collections and in records
+{ oid => '9153', descr => 'Oracle collection coll(i) that is a collection, internal type',
+  proname => 'plisql_coll_get_coll_internal', prolang => 'c', proisstrict => 'f',
+  provolatile => 'i', proparallel => 'r', prorettype => 'plisql_collection',
+  proargtypes => 'int4 plisql_collection',
+  prosrc => 'plisql_coll_get_coll_internal', probin => '$libdir/plisql' },
+{ oid => '9154', descr => 'Oracle collection coll(k) that is a collection with string subscripts, internal type',
+  proname => 'plisql_coll_get_coll_string_internal', prolang => 'c', proisstrict => 'f',
+  provolatile => 'i', proparallel => 'r', prorettype => 'plisql_collection',
+  proargtypes => 'text plisql_collection',
+  prosrc => 'plisql_coll_get_coll_string_internal', probin => '$libdir/plisql' },
+{ oid => '9155', descr => 'convert an Oracle collection to an array, internal type',
+  proname => 'plisql_coll_to_array_internal', prolang => 'c', proisstrict => 'f',
+  provolatile => 'i', proparallel => 'r', prorettype => 'anyarray',
+  proargtypes => 'plisql_collection anyarray',
+  prosrc => 'plisql_coll_to_array_internal', probin => '$libdir/plisql' },
+{ oid => '9156', descr => 'convert an array to an Oracle collection, internal type',
+  proname => 'plisql_coll_from_array_internal', prolang => 'c', proisstrict => 'f',
+  provolatile => 's', proparallel => 'r', prorettype => 'plisql_collection',
+  proargtypes => 'anyarray char int4 int4 oid',
+  prosrc => 'plisql_coll_from_array_internal', probin => '$libdir/plisql' },
 /*END Oracle Collection Method Support*/
 
 /*BEGIN Oracle Composite Type Constructor Support*/

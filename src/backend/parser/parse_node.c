@@ -63,6 +63,8 @@ make_parsestate(ParseState *parentParseState)
 		pstate->p_subprocfunc_hook = parentParseState->p_subprocfunc_hook;
 		pstate->p_bindname_hook = parentParseState->p_bindname_hook;
 		pstate->p_pre_funccall_hook = parentParseState->p_pre_funccall_hook;
+		pstate->p_pre_indirection_hook = parentParseState->p_pre_indirection_hook;
+		pstate->p_nested_table_hook = parentParseState->p_nested_table_hook;
 		pstate->p_isVarParamState = parentParseState->p_isVarParamState;
 	}
 

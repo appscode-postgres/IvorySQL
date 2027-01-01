@@ -163,6 +163,7 @@ typedef enum PLiSQL_stmt_type
 	PLISQL_STMT_COLL_ASSIGN,
 	PLISQL_STMT_COLL_METHOD,
 	PLISQL_STMT_COLL_COPY,
+	PLISQL_STMT_ELEMENT_TARGET,
 	PLISQL_STMT_FORALL,
 	PLISQL_STMT_PIPE_ROW
 }			PLiSQL_stmt_type;
@@ -336,7 +337,9 @@ typedef struct PLiSQL_expr
 	 */
 	SPIPlanPtr	plan;			/* plan, or NULL if not made yet */
 	Bitmapset  *paramnos;		/* all dnos referenced by this query */
+	Bitmapset  *collparamnos;	/* those with PLISQL_PARAM_COLLECTION_VALUE */
 	int			coll_param_base;	/* see PLISQL_PARAM_COLLECTION_VALUE */
+	List	   *element_targets;	/* PLiSQL_element_targets in the query */
 
 	/* only valid during the first analysis of the query, see pl_colltype.c */
 	List	   *constructors;
@@ -658,9 +661,14 @@ typedef struct PLiSQL_tbl_type
 	int32		keytypmod;
 	Oid			schematypoid;	/* type made by CREATE TYPE, else InvalidOid */
 	PLiSQL_type *elemtype;		/* element type as declared, with its
-								 * constraints and default values; can be NULL
-								 * if there are none */
+								 * constraints and default values.  For a
+								 * collection type declared in PL/iSQL, its
+								 * typoid is not elemtypoid, see
+								 * pl_collection.h. */
 	PLiSQL_type *keytype;		/* the same for the subscripts */
+
+	/* This is made when it is first needed. */
+	PLiSQL_coll_meta *meta;
 }			PLiSQL_tbl_type;
 
 /*
@@ -734,7 +742,23 @@ typedef struct PLiSQL_rec
 
 	/* We always store record variables as "expanded" records */
 	ExpandedRecordHeader *erh;
+
+	List	   *field_colls;	/* of PLiSQL_field_coll; see there */
 }			PLiSQL_rec;
+
+/*
+ * The expanded form of a collection in a field of a record variable.  It is
+ * kept, as making it for each access to an element would be expensive.  It is
+ * valid if version is the er_version of the record.
+ */
+typedef struct PLiSQL_field_coll
+{
+	int			fieldno;		/* datum number of the RECFIELD */
+	uint64		version;
+	Oid			typoid;			/* what meta is for */
+	PLiSQL_coll_meta meta;
+	PLiSQL_expanded_collection *coll;	/* NULL if it is a NULL value */
+}			PLiSQL_field_coll;
 
 /*
  * Field in record
@@ -754,6 +778,43 @@ typedef struct PLiSQL_recfield
 	ExpandedRecordFieldInfo finfo;	/* field's attnum and type info */
 	/* if rectupledescid == INVALID_TUPLEDESC_IDENTIFIER, finfo isn't valid */
 }			PLiSQL_recfield;
+
+/*
+ * A path to an element of a collection, or to a field of a record at any
+ * depth: "coll(i)", "rec.coll(i)(j).field".  It starts at a collection variable
+ * or at a field of a record variable.
+ */
+typedef struct PLiSQL_path_step
+{
+	char	   *fieldname;		/* NULL if it is a subscript */
+	PLiSQL_expr *subscript;
+	PLiSQL_type *type;			/* declared type of what it leads to */
+}			PLiSQL_path_step;
+
+typedef struct PLiSQL_path
+{
+	char	   *refname;		/* as it is written, for messages */
+	int			varno;
+	PLiSQL_type *basetype;		/* declared type of varno */
+	int			nsteps;			/* can be 0 */
+	PLiSQL_path_step *steps;
+	PLiSQL_type *type;			/* declared type of the whole path */
+}			PLiSQL_path;
+
+/*
+ * A path that a statement assigns to other than by ":=", such as in "INTO
+ * coll(i)" or as an OUT argument.  The statement uses a hidden variable, whose
+ * value is then assigned to the path.  The subscripts are evaluated once,
+ * before the statement.
+ */
+typedef struct PLiSQL_element_target
+{
+	PLiSQL_path *path;
+	int			varno;			/* the hidden variable */
+	int			location;		/* of the path in the query, or -1 */
+	bool		copyin;			/* also an input, so it must have a value */
+	bool		is_input;		/* only an input, so this is not needed */
+}			PLiSQL_element_target;
 
 /*
  * Item in the compilers namespace tree
@@ -861,20 +922,17 @@ typedef struct PLiSQL_stmt_assign
  * holes either.  Here the subscript and the value are two ordinary scalar
  * expressions and the write goes straight to plisql_collection_set().
  *
- * Two shapes compile to this: "name(subscript) := value", and
- * "name(subscript).field := value" on a collection of a composite or
- * "TYPE ... IS RECORD" element, which rewrites that one field of the
- * existing element.  Anything else about the target (a deeper field path,
- * say) still takes the general assignment path.
+ * The target can be any path to an element of a collection or to a field of an
+ * element.  A field of a record variable only needs this if it is in a nested
+ * record of a type declared in PL/iSQL; otherwise that takes the general
+ * assignment path.
  */
 typedef struct PLiSQL_stmt_coll_assign
 {
 	PLiSQL_stmt_type cmd_type;
 	int			lineno;
 	unsigned int stmtid;
-	int			varno;			/* the collection variable */
-	PLiSQL_expr *idx;			/* subscript */
-	char	   *fieldname;		/* element field to assign, or NULL */
+	PLiSQL_path *path;
 	PLiSQL_expr *val;			/* value to store */
 }			PLiSQL_stmt_coll_assign;
 
@@ -903,13 +961,26 @@ typedef struct PLiSQL_stmt_coll_method
 	PLiSQL_stmt_type cmd_type;
 	int			lineno;
 	unsigned int stmtid;
-	int			varno;			/* the collection variable */
+	PLiSQL_path *path;			/* the collection */
 	PLiSQL_coll_method method;
 	PLiSQL_expr *arg;			/* EXTEND/TRIM count or DELETE subscript;
 								 * NULL when omitted */
 	PLiSQL_expr *arg2;			/* EXTEND's element to copy or DELETE's upper
 								 * subscript; NULL when omitted */
 }			PLiSQL_stmt_coll_method;
+
+/*
+ * A statement that assigns to elements of collections, see
+ * PLiSQL_element_target.  A CALL has its own list of them.
+ */
+typedef struct PLiSQL_stmt_element_target
+{
+	PLiSQL_stmt_type cmd_type;
+	int			lineno;
+	unsigned int stmtid;
+	List	   *targets;
+	List	   *body;			/* the one statement */
+}			PLiSQL_stmt_element_target;
 
 /*
  * Whole-variable collection assignment, "target := source".
@@ -955,6 +1026,8 @@ typedef struct PLiSQL_stmt_call
 	PLiSQL_expr *expr;
 	bool		is_call;
 	PLiSQL_variable *target;
+	bool		has_element_targets;	/* any OUT argument in the
+										 * element_targets of expr? */
 }			PLiSQL_stmt_call;
 
 /*
@@ -1239,8 +1312,7 @@ typedef struct PLiSQL_stmt_forall
 	PLiSQL_forall_kind kind;
 	PLiSQL_expr *lower;
 	PLiSQL_expr *upper;
-	int			collvarno;		/* dno of the INDICES OF or VALUES OF
-								 * collection */
+	PLiSQL_path *coll;			/* the INDICES OF or VALUES OF collection */
 	bool		save_exceptions;
 	List	   *body;			/* the one DML statement */
 }			PLiSQL_stmt_forall;
@@ -1567,6 +1639,7 @@ typedef struct PLiSQL_function
 
 	/* data derived while parsing body */
 	unsigned int nstatements;	/* counter for assigning stmtids */
+	List	   *element_targets;	/* those of the statement being parsed */
 	bool		requires_procedure_resowner;	/* contains CALL or DO? */
 	bool		has_exception_block;	/* contains BEGIN...EXCEPTION? */
 	bool		fn_is_autonomous;	/* PRAGMA AUTONOMOUS_TRANSACTION? */
@@ -1689,6 +1762,7 @@ typedef struct PLiSQL_execstate
 	int64		sql_rowcount;
 
 	/* what RETURNING BULK COLLECT adds to while a FORALL is running */
+	bool		no_row_for_target;	/* did an INTO get no row? */
 	struct PLiSQL_bulk *forall_bulk;
 
 	/*
@@ -1796,6 +1870,7 @@ typedef struct PLwdatum
 	bool		quoted;
 	List	   *idents;			/* valid if composite name */
 	int			nname_used;		/* to find datum, we match n names */
+	char	   *subfield;		/* a third name that isn't part of datum */
 } PLwdatum;
 
 union YYSTYPE;
@@ -1932,10 +2007,18 @@ typedef enum PLiSQL_param_context
 extern Node *make_datum_param(PLiSQL_expr * expr, int dno, int location,
 							  PLiSQL_param_context context);
 extern PLiSQL_var *plisql_datum_collection(PLiSQL_datum * datum);
-extern PLiSQL_var *plisql_lookup_collection(PLiSQL_nsitem * ns,
-											PLiSQL_datum * *datums,
-											const char *name1,
-											const char *name2, int *dno);
+extern PLiSQL_type *plisql_field_type(PLiSQL_type * type, const char *fieldname);
+extern PLiSQL_type *plisql_element_type(PLiSQL_tbl_type * tbltype);
+extern PLiSQL_type *plisql_datum_type(PLiSQL_datum * datum, PLiSQL_datum * *datums);
+extern int	plisql_lookup_path_base(PLiSQL_nsitem * ns, PLiSQL_datum * *datums,
+									List *names, int *dno);
+extern Node *plisql_make_collection_expr(Node *array,
+										 const PLiSQL_tbl_type * tbltype);
+extern Node *plisql_element_target_param(ParseState *pstate, int location);
+extern Node *plisql_pre_funccall(ParseState *pstate, FuncCall *fn);
+extern Node *plisql_pre_indirection(ParseState *pstate, A_Indirection *ind,
+									int *nresolved);
+extern Node *plisql_transform_column_path(ParseState *pstate, ColumnRef *cref);
 extern bool plisql_is_collection_method(const char *name);
 
 /*
@@ -1999,6 +2082,12 @@ extern void plisql_set_collection_target(PLiSQL_expr * expr,
 										 PLiSQL_datum * *datums);
 extern void plisql_note_collection_constructor(ParseState *pstate,
 											   const PLiSQL_tbl_type * tbltype);
+extern void plisql_note_collection_element(ParseState *pstate,
+										   const PLiSQL_tbl_type * tbltype,
+										   int location);
+extern PLiSQL_type *plisql_record_field_type(PLiSQL_rec * rec, const char *fieldname);
+extern PLiSQL_type *plisql_value_type(ParseState *pstate, Node *node);
+extern bool plisql_is_nested_table(ParseState *pstate, Node *node);
 extern void plisql_check_collection_types(PLiSQL_execstate * estate,
 										  PLiSQL_expr * expr, SPIPlanPtr plan);
 
