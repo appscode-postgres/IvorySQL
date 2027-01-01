@@ -1,0 +1,433 @@
+/*-------------------------------------------------------------------------
+ *
+ * ora_ref.c
+ *	  References to the rows of object tables, as in Oracle
+ *
+ * A reference (sys.object_ref, or the domain over it for one object type) is
+ * the table and the number of the row in its ROWID.  The functions in this file
+ * read that row with an ordinary query, so they need the privileges
+ * of the user, and row-level security applies.
+ *
+ * In a view, the owner needs the privileges.  The functions for that have
+ * another argument, which setRuleCheckAsUser() adds.  The query gets this user
+ * in checkAsUser, like the query of the view.
+ *
+ * The names in a query for a reference must have the same meaning for everybody.
+ * So the query isn't made of a text.
+ *
+ * Portions Copyright (c) 2026, IvorySQL Global Development Team
+ *
+ * src/backend/utils/adt/ora_ref.c
+ *
+ *-------------------------------------------------------------------------
+ */
+#include "postgres.h"
+
+#include "access/htup_details.h"
+#include "access/relation.h"
+#include "access/sysattr.h"
+#include "access/xact.h"
+#include "catalog/namespace.h"
+#include "catalog/pg_class.h"
+#include "catalog/pg_operator.h"
+#include "catalog/pg_type.h"
+#include "executor/executor.h"
+#include "funcapi.h"
+#include "nodes/makefuncs.h"
+#include "nodes/nodeFuncs.h"
+#include "parser/analyze.h"
+#include "parser/parse_relation.h"
+#include "rewrite/rewriteHandler.h"
+#include "tcop/tcopprot.h"
+#include "utils/builtins.h"
+#include "utils/fmgrprotos.h"
+#include "utils/lsyscache.h"
+#include "utils/memutils.h"
+#include "utils/plancache.h"
+#include "utils/rel.h"
+#include "utils/snapmgr.h"
+#include "utils/syscache.h"
+#include "utils/typcache.h"
+
+/* The plan made for the last reference, which the next rows can use, too */
+typedef struct RefPlan
+{
+	CachedPlanSource *source;
+	Oid			relid;
+	Oid			userid;
+	TupleDesc	desc;
+	MemoryContextCallback callback;
+} RefPlan;
+
+/* This gets the object from the query */
+typedef struct RefReceiver
+{
+	DestReceiver pub;
+	MemoryContext context;		/* for the object */
+	bool		found;
+	HeapTupleHeader object;
+} RefReceiver;
+
+static void
+free_ref_plan(void *arg)
+{
+	RefPlan    *cache = (RefPlan *) arg;
+
+	if (cache->source != NULL)
+		DropCachedPlan(cache->source);
+	cache->source = NULL;
+}
+
+/* Get the plan of an earlier call.  It is empty in the first one. */
+static RefPlan *
+get_ref_plan(FunctionCallInfo fcinfo)
+{
+	RefPlan    *cache = (RefPlan *) fcinfo->flinfo->fn_extra;
+
+	if (cache == NULL)
+	{
+		MemoryContext fn_mcxt = fcinfo->flinfo->fn_mcxt;
+
+		cache = MemoryContextAllocZero(fn_mcxt, sizeof(RefPlan));
+		cache->callback.func = free_ref_plan;
+		cache->callback.arg = cache;
+		MemoryContextRegisterResetCallback(fn_mcxt, &cache->callback);
+		fcinfo->flinfo->fn_extra = cache;
+	}
+	return cache;
+}
+
+/*
+ * Check that the first argument is a reference.  Everybody can call these
+ * functions, and anyelement accepts all types.
+ */
+static void
+check_ref_argument(FunctionCallInfo fcinfo, const char *what)
+{
+	Oid			reftype = get_fn_expr_argtype(fcinfo->flinfo, 0);
+	Oid			basetype;
+
+	basetype = GetSysCacheOid2(TYPENAMENSP, Anum_pg_type_oid,
+							   CStringGetDatum("object_ref"),
+							   ObjectIdGetDatum(get_namespace_oid("sys", false)));
+	if (!OidIsValid(reftype) || !OidIsValid(basetype) ||
+		getBaseType(reftype) != basetype)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("%s requires an object reference", what)));
+}
+
+/* The same for the argument with an object.  Returns its type. */
+static Oid
+check_object_argument(FunctionCallInfo fcinfo, int argno, const char *what)
+{
+	Oid			objtype = get_fn_expr_argtype(fcinfo->flinfo, argno);
+
+	if (!OidIsValid(objtype) || !get_typisobject(objtype))
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("%s requires an Oracle object type", what)));
+	return objtype;
+}
+
+/*
+ * Get the table and the number of the row from the reference in the first
+ * argument.  Returns false if it is null.
+ */
+static bool
+get_ref(FunctionCallInfo fcinfo, Oid *tableid, int64 *rowno)
+{
+	HeapTupleHeader ref;
+	HeapTupleData tuple;
+	TupleDesc	desc;
+	Datum		table;
+	Datum		row;
+	bool		tablenull;
+	bool		rownull;
+
+	if (PG_ARGISNULL(0))
+		return false;
+
+	ref = PG_GETARG_HEAPTUPLEHEADER(0);
+	desc = lookup_rowtype_tupdesc(HeapTupleHeaderGetTypeId(ref),
+								  HeapTupleHeaderGetTypMod(ref));
+	if (desc->natts != 2 ||
+		TupleDescAttr(desc, 0)->atttypid != REGCLASSOID ||
+		TupleDescAttr(desc, 1)->atttypid != INT8OID)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("invalid object reference representation")));
+	tuple.t_len = HeapTupleHeaderGetDatumLength(ref);
+	tuple.t_data = ref;
+	tuple.t_tableOid = InvalidOid;
+	table = heap_getattr(&tuple, 1, desc, &tablenull);
+	row = heap_getattr(&tuple, 2, desc, &rownull);
+	ReleaseTupleDesc(desc);
+	if (tablenull || rownull)
+		return false;
+	*tableid = DatumGetObjectId(table);
+	*rowno = DatumGetInt64(row);
+	return true;
+}
+
+/*
+ * Open the table of the reference in the first argument and get the number of
+ * the row.
+ *
+ * Returns NULL for a null reference, and if there is no such table of objects.
+ */
+static Relation
+open_ref_table(FunctionCallInfo fcinfo, LOCKMODE lockmode, int64 *rowno)
+{
+	Oid			tableid;
+	Relation	relation;
+
+	if (!get_ref(fcinfo, &tableid, rowno))
+		return NULL;
+	relation = try_relation_open(tableid, lockmode);
+	if (relation == NULL)
+		return NULL;
+	if (!OidIsValid(relation->rd_rel->reloftype) ||
+		!relation->rd_rel->relhasrowid ||
+		relation->rd_rel->relkind != RELKIND_RELATION)
+	{
+		relation_close(relation, lockmode);
+		return NULL;
+	}
+	return relation;
+}
+
+/* The caller wants an object of this type; the reference can have any */
+static void
+check_object_type(Relation relation, Oid objtype)
+{
+	if (relation->rd_rel->reloftype != objtype)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("the reference is to an object of type %s, not %s",
+						format_type_be(relation->rd_rel->reloftype),
+						format_type_be(objtype))));
+}
+
+static bool
+ref_receive(TupleTableSlot *slot, DestReceiver *self)
+{
+	RefReceiver *receiver = (RefReceiver *) self;
+
+	receiver->found = true;
+	if (slot->tts_tupleDescriptor->natts > 0)
+	{
+		bool		isnull;
+		Datum		object = slot_getattr(slot, 1, &isnull);
+
+		if (!isnull)
+		{
+			MemoryContext oldcontext = MemoryContextSwitchTo(receiver->context);
+
+			receiver->object = DatumGetHeapTupleHeaderCopy(object);
+			MemoryContextSwitchTo(oldcontext);
+		}
+	}
+	return true;
+}
+
+static void
+ref_receiver_startup(DestReceiver *self, int operation, TupleDesc typeinfo)
+{
+}
+
+static void
+ref_receiver_end(DestReceiver *self)
+{
+}
+
+/*
+ * Make the query
+ *		SELECT VALUE(t) FROM table t WHERE t.rowid = $1 [FOR UPDATE]
+ * without the SELECT list if the object isn't wanted.  If userid is valid, this
+ * user needs the privileges.
+ */
+static Query *
+make_ref_query(Relation relation, bool want_object, bool lock, Oid userid)
+{
+	ParseState *pstate = make_parsestate(NULL);
+	Query	   *query = makeNode(Query);
+	ParseNamespaceItem *nsitem;
+	Var		   *row;
+	Var		   *rowid;
+	Param	   *param;
+	Expr	   *qual;
+
+	nsitem = addRangeTableEntryForRelation(pstate, relation,
+										   lock ? RowShareLock : AccessShareLock,
+										   NULL, false, true);
+	addNSItemToQuery(pstate, nsitem, true, false, false);
+
+	rowid = makeVar(nsitem->p_rtindex, RowIdAttributeNumber, ROWIDOID, -1,
+					InvalidOid, 0);
+	markVarForSelectPriv(pstate, rowid);
+	param = makeNode(Param);
+	param->paramkind = PARAM_EXTERN;
+	param->paramid = 1;
+	param->paramtype = ROWIDOID;
+	param->paramtypmod = -1;
+	param->location = -1;
+	qual = make_opclause(RowIdEqualOperator, BOOLOID, false, (Expr *) rowid,
+						 (Expr *) param, InvalidOid, InvalidOid);
+	set_opfuncid((OpExpr *) qual);
+
+	if (want_object)
+	{
+		ConvertRowtypeExpr *object = makeNode(ConvertRowtypeExpr);
+
+		row = makeWholeRowVar(nsitem->p_rte, nsitem->p_rtindex, 0, false);
+		markVarForSelectPriv(pstate, row);
+		object->arg = (Expr *) row;
+		object->resulttype = RelationGetForm(relation)->reloftype;
+		object->convertformat = COERCE_EXPLICIT_CAST;
+		object->location = -1;
+		query->targetList = list_make1(makeTargetEntry((Expr *) object, 1,
+													   pstrdup("value"), false));
+	}
+
+	query->commandType = CMD_SELECT;
+	query->querySource = QSRC_ORIGINAL;
+	query->canSetTag = true;
+	query->rtable = pstate->p_rtable;
+	query->rteperminfos = pstate->p_rteperminfos;
+	query->jointree = makeFromExpr(pstate->p_joinlist, (Node *) qual);
+	if (lock)
+	{
+		nsitem->p_perminfo->requiredPerms |= ACL_SELECT_FOR_UPDATE;
+		applyLockingClause(query, nsitem->p_rtindex, LCS_FORUPDATE,
+						   LockWaitBlock, 0, false);
+	}
+	nsitem->p_perminfo->checkAsUser = userid;
+	free_parsestate(pstate);
+	return query;
+}
+
+/*
+ * Look for the row that a reference to this table means, and return whether it
+ * exists.  Also return the object, if that is wanted.
+ *
+ * It is the current value of the row, a typed composite, not a copy cached in
+ * the reference.
+ */
+static bool
+read_object(FunctionCallInfo fcinfo, Relation relation, int64 rowno,
+			bool lock, Oid userid, HeapTupleHeader *object)
+{
+	RefPlan    *cache = get_ref_plan(fcinfo);
+	Oid			paramtype = ROWIDOID;
+	RefReceiver receiver = {{ref_receive, ref_receiver_startup,
+	ref_receiver_end, ref_receiver_end, DestNone}};
+	ParamListInfo params;
+	CachedPlan *plan;
+	QueryDesc  *querydesc;
+	bool		pushed = false;
+
+	if (cache->source == NULL || cache->relid != RelationGetRelid(relation) ||
+		cache->userid != userid ||
+		!equalTupleDescs(cache->desc, RelationGetDescr(relation)))
+	{
+		Query	   *query = make_ref_query(relation, object != NULL, lock, userid);
+		CachedPlanSource *source;
+		MemoryContext oldcontext;
+
+		free_ref_plan(cache);
+		source = CreateCachedPlanForQuery(query, "object of a reference",
+										  CMDTAG_SELECT);
+		AcquireRewriteLocks(query, true, false);
+		CompleteCachedPlan(source, pg_rewrite_query(query), NULL,
+						   &paramtype, NULL, 1, NULL, NULL,
+						   CURSOR_OPT_GENERIC_PLAN, true);
+		SaveCachedPlan(source);
+		cache->source = source;
+		cache->relid = RelationGetRelid(relation);
+		cache->userid = userid;
+		if (cache->desc != NULL)
+			FreeTupleDesc(cache->desc);
+		cache->desc = NULL;
+		oldcontext = MemoryContextSwitchTo(fcinfo->flinfo->fn_mcxt);
+		cache->desc = CreateTupleDescCopyConstr(RelationGetDescr(relation));
+		MemoryContextSwitchTo(oldcontext);
+	}
+
+	params = makeParamList(1);
+	params->params[0].value = DirectFunctionCall2(make_stored_rowid,
+												  ObjectIdGetDatum(RelationGetRelid(relation)),
+												  Int64GetDatum(rowno));
+	params->params[0].isnull = false;
+	params->params[0].pflags = PARAM_FLAG_CONST;
+	params->params[0].ptype = ROWIDOID;
+
+	/* A lock is for the newest version, which the snapshot has to show */
+	if (lock)
+		CommandCounterIncrement();
+	if (lock || !ActiveSnapshotSet())
+	{
+		PushActiveSnapshot(GetTransactionSnapshot());
+		pushed = true;
+	}
+
+	receiver.context = CurrentMemoryContext;
+	plan = GetCachedPlan(cache->source, params, CurrentResourceOwner, NULL);
+	querydesc = CreateQueryDesc(linitial_node(PlannedStmt, plan->stmt_list),
+								cache->source->query_string,
+								GetActiveSnapshot(), InvalidSnapshot,
+								(DestReceiver *) &receiver, params, NULL, 0);
+	ExecutorStart(querydesc, 0);
+	ExecutorRun(querydesc, ForwardScanDirection, 0);
+	ExecutorFinish(querydesc);
+	ExecutorEnd(querydesc);
+	FreeQueryDesc(querydesc);
+	ReleaseCachedPlan(plan, CurrentResourceOwner);
+	if (pushed)
+		PopActiveSnapshot();
+
+	if (object != NULL)
+		*object = receiver.object;
+	return receiver.found;
+}
+
+/*
+ * Get the object that the first argument refers to.  Returns NULL if there is
+ * none.
+ */
+static HeapTupleHeader
+fetch_object(FunctionCallInfo fcinfo, Oid objtype, bool lock, Oid userid)
+{
+	LOCKMODE	lockmode = lock ? RowShareLock : AccessShareLock;
+	Relation	relation;
+	int64		rowno;
+	HeapTupleHeader object;
+
+	relation = open_ref_table(fcinfo, lockmode, &rowno);
+	if (relation == NULL)
+		return NULL;
+	check_object_type(relation, objtype);
+	(void) read_object(fcinfo, relation, rowno, lock, userid, &object);
+	relation_close(relation, lock ? NoLock : lockmode);
+	return object;
+}
+
+/*
+ * DEREF(reference), with a null of the type of the object
+ */
+Datum
+ora_deref_internal(PG_FUNCTION_ARGS)
+{
+	HeapTupleHeader object;
+	Oid			objtype;
+	Oid			userid = InvalidOid;
+
+	check_ref_argument(fcinfo, "DEREF");
+	objtype = check_object_argument(fcinfo, 1, "DEREF");
+	if (PG_NARGS() > 2)
+		userid = DatumGetObjectId(PG_GETARG_DATUM(2));
+	object = fetch_object(fcinfo, objtype, false, userid);
+	if (object == NULL)
+		PG_RETURN_NULL();
+	PG_RETURN_HEAPTUPLEHEADER(object);
+}

@@ -1,0 +1,163 @@
+--
+-- Following references to objects
+--
+CREATE TYPE orf_address AS OBJECT (city varchar2(10), zip int);
+/
+CREATE TYPE orf_person AS OBJECT (id int, name varchar2(10), home orf_address, parent REF orf_person,
+  MEMBER FUNCTION label(mark varchar2) RETURN varchar2);
+/
+CREATE TYPE BODY orf_person AS
+  MEMBER FUNCTION label(mark varchar2) RETURN varchar2 IS BEGIN RETURN SELF.name || mark; END;
+END;
+/
+CREATE TABLE orf_people OF orf_person;
+INSERT INTO orf_people VALUES (1, 'root', orf_address('rome', 11), NULL);
+INSERT INTO orf_people SELECT 2, 'child', orf_address('oslo', 22), REF(p) FROM orf_people p WHERE id = 1;
+INSERT INTO orf_people SELECT 3, 'leaf', NULL, REF(p) FROM orf_people p WHERE id = 2;
+CREATE TABLE orf_orders (id int, buyer REF orf_person, saved orf_person);
+INSERT INTO orf_orders SELECT id, REF(p), VALUE(p) FROM orf_people p;
+INSERT INTO orf_orders VALUES (4, NULL, NULL);
+
+-- an attribute of the object, in one or several steps; a null reference has none
+SELECT p.name, p.parent.name AS parent, p.parent.home.city AS city, p.parent.parent.name AS grandparent
+  FROM orf_people p ORDER BY p.id;
+SELECT o.id, o.buyer.name AS buyer, o.buyer.parent.name AS parent, o.saved.parent.name AS saved_parent
+  FROM orf_orders o ORDER BY o.id;
+SELECT p.name FROM orf_people p WHERE p.parent.parent.home.zip = 11;
+SELECT o.buyer.home.city AS city, COUNT(*) FROM orf_orders o GROUP BY o.buyer.home.city ORDER BY city;
+-- after other expressions
+SELECT VALUE(p).parent.name AS a, DEREF(p.parent).parent.name AS b, REF(p).name AS c,
+       (p.parent).name AS d FROM orf_people p WHERE id = 3;
+-- references to objects of different tables
+CREATE TABLE orf_others OF orf_person;
+INSERT INTO orf_others SELECT 7, 'other', NULL, REF(p) FROM orf_people p WHERE id = 3;
+SELECT r.name, r.parent.name AS parent
+  FROM (SELECT REF(p) AS x FROM orf_people p UNION ALL SELECT REF(p) FROM orf_others p) q, LATERAL (SELECT q.x.name, q.x.parent) r
+  ORDER BY 1;
+DROP TABLE orf_others;
+-- methods
+SELECT p.parent.label('!') AS a, p.parent.parent.label('?') AS b, REF(p).label('.') AS c,
+       DEREF(p.parent).label('-') AS d FROM orf_people p WHERE id = 3;
+-- the whole object, also if it is small
+SELECT DEREF(p.parent) AS parent FROM orf_people p ORDER BY p.id;
+-- changes of the object are visible
+UPDATE orf_people SET name = 'kid' WHERE id = 2;
+SELECT o.buyer.name AS buyer, o.saved.name AS saved FROM orf_orders o WHERE id = 2;
+-- in PL/iSQL
+DECLARE
+  n orf_people.name%TYPE;
+  p orf_person;
+BEGIN
+  SELECT o.buyer.parent.name INTO n FROM orf_orders o WHERE o.id = 3;
+  SELECT DEREF(o.buyer) INTO p FROM orf_orders o WHERE o.id = 2;
+  RAISE INFO '% % %', n, p.name, p.home.city;
+  FOR r IN (SELECT o.id, o.buyer.home.city AS city FROM orf_orders o ORDER BY o.id) LOOP
+    RAISE INFO '% %', r.id, r.city;
+  END LOOP;
+END;
+/
+-- no such attribute; those of the reference itself are internal
+SELECT p.parent.nothing FROM orf_people p;
+SELECT p.parent.row_number FROM orf_people p;
+SELECT p.parent.nothing() FROM orf_people p;
+SELECT p.name.parent FROM orf_people p;
+
+-- the privilege to read the table of the object
+CREATE ROLE regress_orf_user;
+CREATE ROLE regress_orf_owner;
+GRANT USAGE ON SCHEMA public TO regress_orf_user, regress_orf_owner;
+GRANT SELECT ON orf_orders TO regress_orf_user, regress_orf_owner;
+GRANT SELECT ON orf_people TO regress_orf_owner;
+CREATE VIEW orf_view AS SELECT o.id, o.buyer.name AS buyer, DEREF(o.buyer).parent.name AS parent FROM orf_orders o;
+GRANT SELECT ON orf_view TO regress_orf_user;
+CREATE FUNCTION orf_definer(n int) RETURN varchar2 AUTHID DEFINER IS s varchar2(10);
+BEGIN SELECT o.buyer.name INTO s FROM orf_orders o WHERE o.id = n; RETURN s; END;
+/
+CREATE FUNCTION orf_invoker(n int) RETURN varchar2 AUTHID CURRENT_USER IS s varchar2(10);
+BEGIN SELECT o.buyer.name INTO s FROM orf_orders o WHERE o.id = n; RETURN s; END;
+/
+-- without the context, which has an OID
+\set VERBOSITY terse
+SET ROLE regress_orf_user;
+SELECT o.id, o.buyer IS NULL AS no_buyer FROM orf_orders o ORDER BY id;
+SELECT o.buyer.name FROM orf_orders o;
+SELECT DEREF(o.buyer) FROM orf_orders o;
+SELECT orf_definer(1) FROM dual;
+SELECT orf_invoker(1) FROM dual;
+-- in a view, the owner needs it
+SELECT * FROM orf_view ORDER BY id;
+SELECT * FROM (SELECT buyer, (SELECT MAX(v.buyer) FROM orf_view v) AS last FROM orf_view) ORDER BY buyer;
+SELECT USER AS still_the_user FROM dual;
+RESET ROLE;
+ALTER VIEW orf_view OWNER TO regress_orf_owner;
+SELECT buyer FROM orf_view WHERE id = 1;
+REVOKE SELECT ON orf_people FROM regress_orf_owner;
+SELECT buyer FROM orf_view WHERE id = 1;
+-- unless the view has the rights of the caller
+ALTER VIEW orf_view SET (security_invoker = true);
+SELECT buyer FROM orf_view WHERE id = 1;
+SET ROLE regress_orf_user;
+SELECT buyer FROM orf_view WHERE id = 1;
+RESET ROLE;
+-- nobody can choose whose rights they are
+SELECT sys.ora_deref_as_owner(buyer, NULL::orf_person, 10::oid) FROM orf_orders;
+SELECT sys.ora_deref_as_owner(buyer, NULL::orf_person, '10') FROM orf_orders;
+\set VERBOSITY default
+-- how the view is shown
+SELECT pg_get_viewdef('orf_view'::regclass);
+EXPLAIN (VERBOSE, COSTS OFF) SELECT parent FROM orf_view;
+
+-- the policies of the table are those for the owner of the view, and their
+-- functions have the user of the query
+ALTER VIEW orf_view RESET (security_invoker);
+GRANT SELECT ON orf_people TO regress_orf_user, regress_orf_owner;
+CREATE FUNCTION orf_called_by(name pg_catalog.text) RETURN boolean AUTHID CURRENT_USER IS
+BEGIN RETURN CURRENT_USER::pg_catalog.text = name; END;
+/
+CREATE POLICY orf_policy ON orf_people TO regress_orf_owner USING (orf_called_by('regress_orf_user') AND id <> 3);
+CREATE POLICY orf_direct ON orf_people TO regress_orf_user USING (orf_called_by('regress_orf_user') AND id = 1);
+ALTER TABLE orf_people ENABLE ROW LEVEL SECURITY;
+SET ROLE regress_orf_user;
+SELECT id, buyer FROM orf_view ORDER BY id;
+SELECT o.id, o.buyer.name AS buyer FROM orf_orders o ORDER BY id;
+SET ROLE regress_orf_owner;
+SELECT id, buyer FROM orf_view ORDER BY id;
+RESET ROLE;
+ALTER TABLE orf_people DISABLE ROW LEVEL SECURITY;
+
+-- other operators and functions in search_path don't matter
+CREATE SCHEMA orf_names;
+CREATE FUNCTION orf_names.same_row(a rowid, b rowid) RETURN boolean IS
+BEGIN RAISE INFO 'another operator'; RETURN false; END;
+/
+CREATE OPERATOR orf_names.= (LEFTARG = rowid, RIGHTARG = rowid, FUNCTION = orf_names.same_row);
+CREATE FUNCTION orf_names.make_stored_rowid(a oid, b int8) RETURN rowid IS
+BEGIN RAISE INFO 'another function'; RETURN NULL; END;
+/
+SET search_path = orf_names, pg_catalog, public;
+SELECT COUNT(*) FROM orf_people p WHERE p.rowid = p.rowid AND id = 1;
+SELECT o.id, o.buyer.name AS buyer, DEREF(o.buyer).parent.name AS parent FROM orf_orders o ORDER BY o.id;
+SELECT * FROM orf_view ORDER BY id;
+SELECT orf_definer(1), orf_invoker(2) FROM dual;
+SELECT VALUE(p).name AS name FROM orf_people p WHERE id = 3;
+RESET search_path;
+REVOKE SELECT ON orf_people FROM regress_orf_user, regress_orf_owner;
+DROP OPERATOR orf_names.= (rowid, rowid);
+DROP FUNCTION orf_names.same_row, orf_names.make_stored_rowid;
+DROP SCHEMA orf_names;
+
+-- a dangling reference has no attributes
+DELETE FROM orf_people WHERE id = 2;
+SELECT o.id, o.buyer.name AS buyer, o.buyer.parent.name AS parent, o.buyer IS NULL AS no_buyer
+  FROM orf_orders o ORDER BY o.id;
+
+DROP VIEW orf_view;
+DROP FUNCTION orf_definer;
+DROP FUNCTION orf_invoker;
+DROP TABLE orf_orders, orf_people;
+DROP FUNCTION orf_called_by;
+DROP TYPE orf_person;
+DROP TYPE orf_address;
+REVOKE USAGE ON SCHEMA public FROM regress_orf_user, regress_orf_owner;
+DROP ROLE regress_orf_user;
+DROP ROLE regress_orf_owner;

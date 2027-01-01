@@ -2209,6 +2209,17 @@ UPDATE orders o SET o.buyer.home.city = 'Bonn' WHERE o.buyer.name = 'Ann';
   </para>
 
   <para>
+   A <type>REF</type> column stands for its object, if an attribute or a method
+   follows:  <literal>o.buyer.parent.name</literal> is the same as
+   <literal>DEREF(DEREF(o.buyer).parent).name</literal>.  The result is null if
+   a reference is null or its object was deleted.  The user of the query needs
+   the privilege to select from the table of the object.  In a view, this is the
+   owner of the view, unless it has the option
+   <literal>security_invoker</literal>, and in a routine with
+   <literal>AUTHID DEFINER</literal> its owner.
+  </para>
+
+  <para>
    In PL/iSQL, a query with one column of an object type stores the object in the
    variable as a whole.  This holds for <literal>SELECT INTO</literal>,
    <literal>FETCH</literal>, <literal>RETURNING</literal>, <command>EXECUTE

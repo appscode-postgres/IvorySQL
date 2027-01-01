@@ -165,6 +165,27 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 }
 
 /*
+ * In Oracle, a reference to an object stands for the object in
+ * "reference.attribute" and "reference.method()".  Returns the object for a
+ * reference, and everything else as it is.
+ */
+Node *
+OraDereferenceObject(ParseState *pstate, Node *node, int location)
+{
+	Oid			objtype = get_typrefbase(exprType(node));
+	List	   *funcname;
+
+	if (!OidIsValid(objtype))
+		return node;
+	funcname = list_make2(makeString("sys"), makeString("ora_deref_internal"));
+	return ParseFuncOrColumn(pstate, funcname,
+							 list_make2(node, makeNullConst(objtype, -1, InvalidOid)),
+							 pstate->p_last_srf,
+							 makeFuncCall(funcname, NIL, COERCE_EXPLICIT_CALL, location),
+							 false, location);
+}
+
+/*
  * Parse "expression.name(arguments)" in Oracle mode, a call of a method of the
  * object or XML value that the expression returns.
  *
@@ -174,8 +195,10 @@ Node *
 ParseMethodCall(ParseState *pstate, Node *self, char *name, List *fargs,
 				Node *last_srf, FuncCall *fn, int location)
 {
-	Oid			type = exprType(self);
+	Oid			type;
 
+	self = OraDereferenceObject(pstate, self, location);
+	type = exprType(self);
 	if (!OraIsXmlType(type) && !get_typisobject(type))
 		ereport(ERROR,
 				(errcode(ERRCODE_UNDEFINED_FUNCTION),
@@ -640,6 +663,8 @@ ParseFuncOrColumnInternal(ParseState *pstate, List *funcname, List *fargs,
 											 list_length(funcname) - 1);
 			selfref->location = location;
 			self = transformColumnRefForObjectMethod(pstate, selfref);
+			if (self != NULL)
+				self = OraDereferenceObject(pstate, self, location);
 		}
 
 		/* XMLTYPE is not an object type here, so its methods are functions */
