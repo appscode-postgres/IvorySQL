@@ -38,9 +38,7 @@ hex_digit(char c)
 }
 
 /*
- * Report an error unless the string consists of pairs of hexadecimal digits.
- *
- * Oracle documents the result for an odd number of digits as undefined.
+ * Report an error unless the string only consists of hexadecimal digits.
  */
 static void
 check_hex_digits(const char *str, size_t len)
@@ -53,11 +51,6 @@ check_hex_digits(const char *str, size_t len)
 					 errmsg("ORA-01465: invalid hex number"),
 					 errdetail("A string that is converted to RAW or BLOB can only contain hexadecimal digits.")));
 	}
-	if (len % 2 != 0)
-		ereport(ERROR,
-				(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
-				 errmsg("ORA-01465: invalid hex number"),
-				 errdetail("The number of hexadecimal digits is odd.")));
 }
 
 /* Does the string have the hex format of bytea? */
@@ -67,18 +60,23 @@ has_bytea_prefix(const char *str, size_t len)
 	return len >= 2 && str[0] == '\\' && str[1] == 'x';
 }
 
+/* If the number of digits is odd, a zero is added before the first one */
 static bytea *
 hex_to_bytea(const char *str, size_t len)
 {
 	bytea	   *result;
 	char	   *dst;
+	size_t		size = (len + 1) / 2;
+	size_t		i = 0;
 
 	check_hex_digits(str, len);
 
-	result = (bytea *) palloc(VARHDRSZ + len / 2);
-	SET_VARSIZE(result, VARHDRSZ + len / 2);
+	result = (bytea *) palloc(VARHDRSZ + size);
+	SET_VARSIZE(result, VARHDRSZ + size);
 	dst = VARDATA(result);
-	for (size_t i = 0; i < len; i += 2)
+	if (len % 2 != 0)
+		*dst++ = (char) hex_digit(str[i++]);
+	for (; i < len; i += 2)
 		*dst++ = (char) (hex_digit(str[i]) << 4 | hex_digit(str[i + 1]));
 
 	return result;
@@ -101,7 +99,7 @@ OraHexToByteaInput(char *str)
 		return str;
 
 	check_hex_digits(str, len);
-	return psprintf("\\x%s", str);
+	return psprintf("\\x%s%s", len % 2 != 0 ? "0" : "", str);
 }
 
 /*
@@ -118,6 +116,11 @@ ora_char_to_raw(PG_FUNCTION_ARGS)
 	{
 		str += 2;
 		len -= 2;
+		if (len % 2 != 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
+					 errmsg("ORA-01465: invalid hex number"),
+					 errdetail("The number of hexadecimal digits after \\x is odd.")));
 	}
 	PG_RETURN_BYTEA_P(hex_to_bytea(str, len));
 }

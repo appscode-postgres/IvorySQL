@@ -288,3 +288,51 @@ select count(*) from (select level l from dual connect by level <= 2000) where t
 (1 row)
 
 \pset null ''
+-- CONVERT
+SELECT CONVERT('Ä Ê Í Õ Ø A B C D E €', 'US7ASCII') AS ascii, CONVERT('Ññ ç Ǻ Å', 'us7ascii', 'AL32UTF8') AS letters,
+  CONVERT('日本', 'US7ASCII') AS none, CONVERT('abc', 'WE8ISO8859P1') AS same, CONVERT('äöü', 'UTF8', 'AL32UTF8') AS utf8 FROM dual;
+         ascii         | letters  | none | same | utf8 
+-----------------------+----------+------+------+------
+ A E I ? ? A B C D E ? | Nn c A A | ??   | abc  | äöü
+(1 row)
+
+-- a string that was stored in a wrong character set
+SELECT CONVERT('ä', 'AL32UTF8', 'WE8ISO8859P1') AS twice, CONVERT('Ã¤', 'WE8ISO8859P1') AS repaired, CONVERT('grÃ¼n', 'WE8MSWIN1252', 'AL32UTF8') AS repaired2 FROM dual;
+ twice | repaired | repaired2 
+-------+----------+-----------
+ Ã¤    | ä        | grün
+(1 row)
+
+SELECT CONVERT('ä', 'WE8ISO8859P1') FROM dual;
+ERROR:  the result of CONVERT is not valid in the character set of the database
+HINT:  Use DBMS_LOB.CONVERTTOBLOB for a string in another character set.
+SELECT CONVERT('ä', 'KLINGON') FROM dual;
+ERROR:  ORA-01482: unsupported character set
+DETAIL:  The name is "KLINGON".
+SELECT CONVERT('ä', 'AL16UTF16') FROM dual;
+ERROR:  ORA-01482: unsupported character set
+DETAIL:  The name is "AL16UTF16".
+SELECT CONVERT(NULL, 'US7ASCII') AS a, CONVERT('a', NULL) AS b, CONVERT('a', 'UTF8', NULL) AS c, CONVERT('', 'UTF8') AS d FROM dual;
+ a | b | c | d 
+---+---+---+---
+   |   |   | 
+(1 row)
+
+CREATE TABLE regress_convert (v varchar2(20), c char(5), l clob, s varchar2(20));
+INSERT INTO regress_convert VALUES ('é', 'è', 'ê', 'US7ASCII');
+SELECT CONVERT(v, s) AS v, CONVERT(c, s) || '.' AS c, CONVERT(l, s) AS l, pg_typeof(CONVERT(v, s)) AS tv, pg_typeof(CONVERT(c, s)) AS tc, pg_typeof(CONVERT(l, s)) AS tl FROM regress_convert;
+ v |   c   | l |    tv    |    tc    |  tl  
+---+-------+---+----------+----------+------
+ e | e   . | e | varchar2 | varchar2 | clob
+(1 row)
+
+DECLARE
+  x varchar2(20) := CONVERT('Élan', 'US7ASCII');
+  y clob := 'Ünder';
+BEGIN
+  y := CONVERT(y, 'US7ASCII', 'UTF8');
+  RAISE NOTICE '% %', x, y;
+END;
+/
+NOTICE:  Elan Under
+DROP TABLE regress_convert;

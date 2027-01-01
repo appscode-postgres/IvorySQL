@@ -652,3 +652,61 @@ ora_in_range_datetime_interval(PG_FUNCTION_ARGS)
 													  IntervalPGetDatum(offset)));
 	PG_RETURN_BOOL(less ? val <= bound : val >= bound);
 }
+
+/*
+ * PERCENT_RANK and CUME_DIST as window functions: those of PostgreSQL return
+ * BINARY_DOUBLE, and Oracle's a NUMBER.
+ *
+ * The state is the rank of the current row, or the number of rows up to its
+ * last peer.
+ */
+static Datum
+number_ratio(int64 value, int64 total)
+{
+	return DirectFunctionCall2(ora_number_div,
+							   NumericGetDatum(int64_to_numeric(value)),
+							   NumericGetDatum(int64_to_numeric(total)));
+}
+
+PG_FUNCTION_INFO_V1(ora_window_percent_rank);
+Datum
+ora_window_percent_rank(PG_FUNCTION_ARGS)
+{
+	WindowObject winobj = PG_WINDOW_OBJECT();
+	int64		pos = WinGetCurrentPosition(winobj);
+	int64		total = WinGetPartitionRowCount(winobj);
+	int64	   *rank = WinGetPartitionLocalMemory(winobj, sizeof(int64));
+
+	WinCheckAndInitializeNullTreatment(winobj, false, fcinfo);
+
+	if (pos == 0 || !WinRowsArePeers(winobj, pos - 1, pos))
+		*rank = pos + 1;
+	WinSetMarkPosition(winobj, pos);
+
+	if (total <= 1)
+		PG_RETURN_NUMERIC(int64_to_numeric(0));
+	PG_RETURN_DATUM(number_ratio(*rank - 1, total - 1));
+}
+
+PG_FUNCTION_INFO_V1(ora_window_cume_dist);
+Datum
+ora_window_cume_dist(PG_FUNCTION_ARGS)
+{
+	WindowObject winobj = PG_WINDOW_OBJECT();
+	int64		pos = WinGetCurrentPosition(winobj);
+	int64		total = WinGetPartitionRowCount(winobj);
+	int64	   *count = WinGetPartitionLocalMemory(winobj, sizeof(int64));
+
+	WinCheckAndInitializeNullTreatment(winobj, false, fcinfo);
+
+	/* After the last peer that was counted, count those of this row */
+	if (pos >= *count)
+	{
+		*count = pos + 1;
+		while (*count < total && WinRowsArePeers(winobj, *count - 1, *count))
+			(*count)++;
+	}
+	WinSetMarkPosition(winobj, pos);
+
+	PG_RETURN_DATUM(number_ratio(*count, total));
+}

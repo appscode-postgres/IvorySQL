@@ -30,12 +30,53 @@ SELECT CAST('\xabcd' AS raw(4)), CAST(CAST('\xabcd' AS varchar2(10)) AS raw(4)),
 raw|raw|blob
 \xabcd|\xabcd|\x01
 (1 row)
+-- an odd number of digits gets a zero in front
+SELECT hextoraw('ABC'), hextoraw('1'), hextoraw('00102'), CAST('abc' AS raw(4)), CAST(CAST('abc' AS varchar2(10)) AS raw(2)), CAST('1' AS blob) FROM dual;
+hextoraw|hextoraw|hextoraw|raw|raw|blob
+\x0abc|\x01|\x000102|\x0abc|\x0abc|\x01
+(1 row)
+SELECT utl_raw.length('abc') AS length, utl_raw.concat('abc', '1') AS concat FROM dual;
+length|concat
+2|\x0abc01
+(1 row)
+INSERT INTO rx (id, r, b) VALUES (20, 'ABC', 'D');
+INSERT INTO rx (id, r) SELECT 21, '1' || id FROM rx WHERE id = 20;
+DECLARE
+  a raw(4) := 'abc';
+  b raw(4);
+BEGIN
+  b := '1' || 'ff';
+  INSERT INTO rx (id, r, l) VALUES (22, a, b);
+  b := hextoraw('12345');
+  INSERT INTO rx (id, r, l) VALUES (23, b, rawtohex(b));
+END;
+/
+SELECT id, r, l, b FROM rx WHERE id >= 20 ORDER BY id;
+id|r|l|b
+20|\x0abc||\x0d
+21|\x0120||
+22|\x0abc|\x01ff|
+23|\x012345|\x012345|
+(4 rows)
+DELETE FROM rx WHERE id >= 20;
+CREATE TABLE rx_odd AS SELECT hextoraw('ABC') AS r FROM dual;
+SELECT data_length FROM user_tab_columns WHERE table_name = 'RX_ODD';
+data_length
+2
+(1 row)
+DROP TABLE rx_odd;
 -- errors
-INSERT INTO rx (r) VALUES ('ABC');
+CREATE TABLE rx_short (r raw(1));
+INSERT INTO rx_short VALUES ('ABC');
+ERROR:  value too long for type raw(1)
+DROP TABLE rx_short;
+SELECT CAST('\xABC' AS raw(4)) FROM dual;
+ERROR:  invalid hexadecimal data: odd number of digits
+LINE 1: SELECT CAST('\xABC' AS raw(4)) FROM dual;
+                    ^
+SELECT CAST(CAST('\xABC' AS varchar2(10)) AS raw(4)) FROM dual;
 ERROR:  ORA-01465: invalid hex number
-LINE 1: INSERT INTO rx (r) VALUES ('ABC');
-                                   ^
-DETAIL:  The number of hexadecimal digits is odd.
+DETAIL:  The number of hexadecimal digits after \x is odd.
 INSERT INTO rx (r) VALUES ('A ');
 ERROR:  ORA-01465: invalid hex number
 LINE 1: INSERT INTO rx (r) VALUES ('A ');
@@ -56,9 +97,9 @@ ERROR:  ORA-01465: invalid hex number
 DETAIL:  A string that is converted to RAW or BLOB can only contain hexadecimal digits.
 INSERT INTO rx (r) VALUES ('0102030405060708090A0B');
 ERROR:  value too long for type raw(10)
-SELECT hextoraw('ABC');
+SELECT hextoraw('A C');
 ERROR:  ORA-01465: invalid hex number
-DETAIL:  The number of hexadecimal digits is odd.
+DETAIL:  A string that is converted to RAW or BLOB can only contain hexadecimal digits.
 SELECT hextoraw('\xAB');
 ERROR:  ORA-01465: invalid hex number
 DETAIL:  A string that is converted to RAW or BLOB can only contain hexadecimal digits.
@@ -228,9 +269,9 @@ INSERT INTO rx (id, r, b) VALUES ($1, $2, $3) RETURNING r, b \bind 20 'C0' 'DE' 
 r|b
 \xc0|\xde
 (1 row)
-INSERT INTO rx (id, r) VALUES ($1, $2) \bind 21 'C' \g
+INSERT INTO rx (id, r) VALUES ($1, $2) \bind 21 'G' \g
 ERROR:  ORA-01465: invalid hex number
-DETAIL:  The number of hexadecimal digits is odd.
+DETAIL:  A string that is converted to RAW or BLOB can only contain hexadecimal digits.
 CONTEXT:  unnamed portal parameter $2 = '...'
 SELECT $1::bytea \bind 'AB' \g
 bytea

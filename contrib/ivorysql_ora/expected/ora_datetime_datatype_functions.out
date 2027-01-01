@@ -382,10 +382,10 @@ ERROR:  trailing characters remain in input string after datetime format
 insert into datetest values (MONTHS_BETWEEN(date '1990-09-29',date '2018-07-13'));
 insert into datetest values (MONTHS_BETWEEN(TIMESTAMP '2018-08-09 08:30:00',TIMESTAMP '2018-08-1 09:00:00'));
 select * from datetest;
-        aa         
--------------------
- -333.483870967742
- 0.25739247311828
+                     aa                     
+--------------------------------------------
+ -333.483870967741935483870967741935483871
+ 0.2573924731182795698924731182795698924731
 (2 rows)
 
 drop table datetest;
