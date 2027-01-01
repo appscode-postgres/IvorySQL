@@ -778,6 +778,32 @@ ora_nls_input(Oid type, char *str, int32 typmod)
 	return call_input(session_settings(), &flinfo, type, ioparam, str, typmod);
 }
 
+/*
+ * ora_convert_literal(literal, null of the type)
+ *
+ * The parser makes a call of this function for a literal that can't be converted
+ * to the type of an expression, but may never be reached; see
+ * coerce_literal_later.  It is volatile so that the planner doesn't execute it.
+ */
+Datum
+ora_convert_literal(PG_FUNCTION_ARGS)
+{
+	Oid			type = get_fn_expr_argtype(fcinfo->flinfo, 1);
+	char	   *literal;
+	Oid			input;
+	Oid			ioparam;
+
+	if (!OidIsValid(type))
+		elog(ERROR, "could not determine data type of the literal");
+	if (PG_ARGISNULL(0))
+		PG_RETURN_NULL();
+	literal = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	if (ora_nls_converts(type) && ora_nls_in_use())
+		PG_RETURN_DATUM(ora_nls_input(type, literal, -1));
+	getTypeInputInfo(type, &input, &ioparam);
+	PG_RETURN_DATUM(OidInputFunctionCall(input, literal, ioparam, -1));
+}
+
 /* Settings as a string for the plan, and back */
 static char *
 write_settings(const OraNls *nls)

@@ -4753,12 +4753,10 @@ $$;
 /
 select fail();
 ERROR:  division by zero
-CONTEXT:  SQL expression "1/0"
-PL/pgSQL function fail() line 3 at RETURN
+CONTEXT:  PL/pgSQL function fail() line 3 at RETURN
 select fail();
 ERROR:  division by zero
-CONTEXT:  SQL expression "1/0"
-PL/pgSQL function fail() line 3 at RETURN
+CONTEXT:  PL/pgSQL function fail() line 3 at RETURN
 drop function fail();
 -- Test handling of string literals.
 create or replace function strtest() returns text as $$
