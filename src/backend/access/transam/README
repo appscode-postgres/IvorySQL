@@ -276,6 +276,23 @@ more than PGPROC_MAX_CACHED_SUBXIDS in a transaction, then other backends have
 to look into pg_subtrans, as with many savepoints.
 
 
+Autonomous Transactions
+-----------------------
+
+A PL/iSQL routine with PRAGMA AUTONOMOUS_TRANSACTION runs in a second top-level
+transaction of the same backend, while the transaction of its caller is set
+aside.  autonomous.c explains how.  Two rules matter for other code:
+
+* Static variables that belong to the current transaction have to be set aside,
+with an AtSuspend function of the module, or for XACT_EVENT_SUSPEND in its
+transaction callback.  Otherwise, the end of the autonomous transaction resets
+what the other one still needs.
+
+* MyProc can have a transaction without showing its XID:  while an autonomous
+transaction runs, the XID and the subtransactions of the other one are in a
+PGPROC that has no process.  Its xmin and virtual transaction ID stay in MyProc.
+
+
 Interlocking Transaction Begin, Transaction End, and Snapshots
 --------------------------------------------------------------
 

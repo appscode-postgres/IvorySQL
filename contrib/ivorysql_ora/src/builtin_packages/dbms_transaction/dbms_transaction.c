@@ -65,28 +65,7 @@
  * anything. check_not_nested_in_pl_call() below just refuses the
  * combination up front with an ordinary ERROR instead.)
  *
- * check_not_nested_in_pl_call() applies unconditionally, with no exemption
- * for PRAGMA AUTONOMOUS_TRANSACTION.  An earlier version tried to carve one
- * out by reading the plisql.inside_autonomous_transaction GUC (set by the
- * autonomous-transaction machinery, see pl_autonomous.c/pl_handler.c) and
- * skipping this check when it was "on" -- but that GUC is PGC_USERSET (it
- * has to be, so dblink's own separate connection can set it via plain SQL;
- * see the comment on its DefineCustomBoolVariable() call in pl_handler.c),
- * meaning any ordinary session can just "SET plisql.inside_autonomous_
- * transaction = true" before making a nested call and walk straight past
- * this guard into the unsafe DefineSavepoint()/RollbackToSavepoint() path
- * it exists to block.  There is no session-local state here that only the
- * real dblink machinery can set, so no such exemption can be made safely.
- *
- * The exemption was also unnecessary for the case it targeted: a genuine
- * autonomous-transaction call arrives over a fresh, single-use dblink
- * connection (dblink_exec()/dblink() with no connection name always open-
- * execute-close a brand new session) that never has an explicit transaction
- * block open, so RequireTransactionBlock(true, ...) -- which runs *before*
- * check_not_nested_in_pl_call() in both entry points below -- already
- * rejects it with "SAVEPOINT can only be used in transaction blocks" every
- * time, regardless of this check.  Removing the exemption changes nothing
- * for that legitimate case and closes the bypass for every other one.
+ * This applies to autonomous transactions as well.
  *
  * Portions Copyright (c) 2025-2026, IvorySQL Global Development Team
  *
@@ -137,8 +116,7 @@ get_savepoint_name(FunctionCallInfo fcinfo)
  * Reject SAVEPOINT/ROLLBACK_SAVEPOINT when this call is nested inside
  * another already-executing PL/iSQL routine, rather than being the direct
  * result of a top-level CALL to DBMS_TRANSACTION.SAVEPOINT/
- * ROLLBACK_SAVEPOINT itself.  See the file header comment for why, and for
- * why this has no exemption for PRAGMA AUTONOMOUS_TRANSACTION.
+ * ROLLBACK_SAVEPOINT itself.  See the file header comment for why.
  *
  * plisql_call_handler() (and every other PL/iSQL entry point) calls
  * SPI_connect_ext() once per invocation, so SPI_get_connected() reports 0

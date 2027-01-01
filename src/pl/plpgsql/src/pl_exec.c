@@ -17,6 +17,7 @@
 
 #include <ctype.h>
 
+#include "access/autonomous.h"
 #include "access/detoast.h"
 #include "access/htup_details.h"
 #include "access/tupconvert.h"
@@ -2263,7 +2264,7 @@ exec_stmt_call(PLpgSQL_execstate *estate, PLpgSQL_stmt_call *stmt)
 
 	paramLI = setup_param_list(estate, expr);
 
-	before_lxid = MyProc->vxid.lxid;
+	before_lxid = MyLocalTransactionId;
 
 	/*
 	 * If we have a procedure-lifespan resowner, use that to hold the refcount
@@ -2284,7 +2285,7 @@ exec_stmt_call(PLpgSQL_execstate *estate, PLpgSQL_stmt_call *stmt)
 		elog(ERROR, "SPI_execute_plan_extended failed executing query \"%s\": %s",
 			 expr->query, SPI_result_code_string(rc));
 
-	after_lxid = MyProc->vxid.lxid;
+	after_lxid = MyLocalTransactionId;
 
 	if (before_lxid != after_lxid)
 	{
@@ -6182,7 +6183,7 @@ exec_eval_simple_expr(PLpgSQL_execstate *estate,
 					  int32 *rettypmod)
 {
 	ExprContext *econtext = estate->eval_econtext;
-	LocalTransactionId curlxid = MyProc->vxid.lxid;
+	LocalTransactionId curlxid = MyLocalTransactionId;
 	ParamListInfo paramLI;
 	void	   *save_setup_arg;
 	bool		need_snapshot;
@@ -8329,7 +8330,7 @@ get_cast_hashentry(PLpgSQL_execstate *estate,
 	 * functions do; DO blocks have private simple_eval_estates, and private
 	 * cast hash tables to go with them.)
 	 */
-	curlxid = MyProc->vxid.lxid;
+	curlxid = MyLocalTransactionId;
 	if (cast_entry->cast_lxid != curlxid || cast_entry->cast_in_use)
 	{
 		oldcontext = MemoryContextSwitchTo(estate->simple_eval_estate->es_query_cxt);
@@ -8405,7 +8406,7 @@ exec_simple_check_plan(PLpgSQL_execstate *estate, PLpgSQL_expr *expr)
 		/* Remember that we have the refcount */
 		expr->expr_simple_plansource = plansource;
 		expr->expr_simple_plan = cplan;
-		expr->expr_simple_plan_lxid = MyProc->vxid.lxid;
+		expr->expr_simple_plan_lxid = MyLocalTransactionId;
 
 		/* Share the remaining work with the replan code path */
 		exec_save_simple_expr(expr, cplan);
@@ -8934,6 +8935,15 @@ plpgsql_destroy_econtext(PLpgSQL_execstate *estate)
 void
 plpgsql_xact_cb(XactEvent event, void *arg)
 {
+	/* An autonomous transaction of PL/iSQL needs its own. */
+	if (event == XACT_EVENT_SUSPEND)
+	{
+		SET_ASIDE(simple_econtext_stack);
+		SET_ASIDE(shared_simple_eval_estate);
+		SET_ASIDE(shared_simple_eval_resowner);
+		return;
+	}
+
 	/*
 	 * If we are doing a clean transaction shutdown, free the EState and tell
 	 * the resowner to release whatever plancache references it has, so that

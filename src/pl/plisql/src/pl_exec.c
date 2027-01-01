@@ -20,6 +20,7 @@
 
 #include <ctype.h>
 
+#include "access/autonomous.h"
 #include "access/detoast.h"
 #include "access/htup_details.h"
 #include "access/transam.h"
@@ -48,7 +49,6 @@
 #include "pl_subproc_function.h"
 #include "pl_package.h"
 #include "pl_exception_type.h"
-#include "pl_autonomous.h"
 #include "storage/proc.h"
 #include "tcop/cmdtag.h"
 #include "tcop/pquery.h"
@@ -637,7 +637,7 @@ static void plisql_anonymous_return_out_parameter(PLiSQL_execstate * estate, PLi
  *
  * Sets up execution state, initializes local datums from the function definition
  * and call arguments, executes the top-level PL/iSQL block (including support
- * for autonomous transactions and set-returning results), coerces the return
+ * for set-returning results), coerces the return
  * value to the declared result type as required, handles OUT/INOUT parameters
  * for anonymous blocks, and performs necessary cleanup of evaluation contexts
  * and temporary state.
@@ -694,8 +694,6 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 	plerrcontext.arg = &estate;
 	plerrcontext.previous = error_context_stack;
 	error_context_stack = &plerrcontext;
-
-	plisql_check_autonomous(func);
 
 	/*
 	 * Make local execution copies of all the datums
@@ -866,35 +864,6 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 	 */
 	if (*plisql_plugin_ptr && (*plisql_plugin_ptr)->func_beg)
 		((*plisql_plugin_ptr)->func_beg) (&estate, func);
-
-	/*
-	 * If this is an autonomous transaction function, delegate to dblink. Skip
-	 * if we're already inside an autonomous transaction (prevents recursion).
-	 * Also skip if we're being called during procedure
-	 * compilation/validation.
-	 */
-	if (func->fn_is_autonomous &&
-		!plisql_inside_autonomous_transaction &&
-		fcinfo != NULL &&
-		fcinfo->flinfo != NULL &&
-		fcinfo->flinfo->fn_oid == func->fn_oid) /* Real call, not validation */
-	{
-		Datum		result;
-
-		result = plisql_exec_autonomous_function(func, fcinfo,
-												 simple_eval_estate,
-												 simple_eval_resowner);
-
-		/* Let the instrumentation plugin see function end */
-		if (*plisql_plugin_ptr && (*plisql_plugin_ptr)->func_end)
-			((*plisql_plugin_ptr)->func_end) (&estate, func);
-
-		/* Clean up and return */
-		plisql_destroy_econtext(&estate);
-		exec_eval_cleanup(&estate);
-		error_context_stack = plerrcontext.previous;
-		return result;
-	}
 
 	init_out_records(&estate, func);
 
@@ -1424,8 +1393,6 @@ plisql_exec_trigger(PLiSQL_function * func,
 	plerrcontext.previous = error_context_stack;
 	error_context_stack = &plerrcontext;
 
-	plisql_check_autonomous(func);
-
 	/*
 	 * Make local execution copies of all the datums
 	 */
@@ -1901,8 +1868,6 @@ plisql_exec_event_trigger(PLiSQL_function * func, EventTriggerData *trigdata)
 	plerrcontext.arg = &estate;
 	plerrcontext.previous = error_context_stack;
 	error_context_stack = &plerrcontext;
-
-	plisql_check_autonomous(func);
 
 	/*
 	 * Make local execution copies of all the datums
@@ -2811,6 +2776,14 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 			 * inside the handler.
 			 */
 			estate->cur_error = edata;
+
+			/* A failed statement has processed no row. */
+			if (plisql_routine_state.sql_running)
+			{
+				plisql_sql_rowcount = plisql_routine_state.forall_rows;
+				plisql_routine_state.sql_running = false;
+			}
+			plisql_routine_state.forall_rows = 0;
 
 			estate->err_text = NULL;
 			estate->in_cast = false;
@@ -5299,6 +5272,8 @@ static struct
 } returned_lobs = {0};
 
 PLiSQL_routine_state plisql_routine_state = {0};
+int64		plisql_sql_rowcount = -1;
+uint64		plisql_blocks_run = 0;
 
 /* Has this session ever had a reference in a variable? */
 static bool lobs_used = false;
@@ -6135,6 +6110,25 @@ enter_routine(PLiSQL_execstate * estate, FunctionCallInfo fcinfo)
 		estate->chain_level = caller->chain_level;
 	plisql_routine_state.estate = estate;
 	plisql_routine_state.call = NULL;
+	plisql_routine_state.sql_running = false;
+	plisql_routine_state.forall_rows = 0;
+}
+
+/*
+ * A routine has ended, the caller goes on.  If it "failed" because of an SQL
+ * statement, a handler of the caller has to know that.
+ */
+void
+plisql_leave_routine(const PLiSQL_routine_state *caller, bool failed)
+{
+	PLiSQL_routine_state routine = plisql_routine_state;
+
+	plisql_routine_state = *caller;
+	if (failed && routine.sql_running && !caller->sql_running)
+	{
+		plisql_routine_state.sql_running = true;
+		plisql_routine_state.forall_rows = routine.forall_rows;
+	}
 }
 
 /* Is this argument the value that the variable still has? */
@@ -6733,7 +6727,7 @@ exec_stmt_call(PLiSQL_execstate * estate, PLiSQL_stmt_call * stmt)
 		paramLI->parserSetupArg = expr;
 	}
 
-	before_lxid = MyProc->vxid.lxid;
+	before_lxid = MyLocalTransactionId;
 
 	/*
 	 * If we have a procedure-lifespan resowner, use that to hold the refcount
@@ -6757,7 +6751,7 @@ exec_stmt_call(PLiSQL_execstate * estate, PLiSQL_stmt_call * stmt)
 	if (lob_call.writes_lob && lob_call.args != NULL && lob_call.active)
 		elog(ERROR, "reference to a LOB got lost");
 
-	after_lxid = MyProc->vxid.lxid;
+	after_lxid = MyLocalTransactionId;
 
 	if (before_lxid != after_lxid)
 	{
@@ -8970,7 +8964,6 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	estate->stmt_mcontext = NULL;
 	estate->stmt_mcontext_parent = CurrentMemoryContext;
 
-	estate->sql_rowcount = -1;
 	estate->forall_bulk = NULL;
 	estate->bulk_error = NULL;
 	estate->rows_piped = 0;
@@ -9488,6 +9481,7 @@ exec_forall_save_exceptions(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt
 		CurrentOraParamScope = save_oraparam_scope;
 		plisql_routine_state.call = NULL;
 		plisql_routine_state.estate = estate;
+		plisql_routine_state.sql_running = false;
 
 		MemoryContextSwitchTo(stmt_mcontext);
 		edata = CopyErrorData();
@@ -9645,7 +9639,8 @@ exec_stmt_forall(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt)
 
 		if (edata == NULL)
 			total += estate->eval_processed;
-		estate->sql_rowcount = total;
+		plisql_sql_rowcount = total;
+		plisql_routine_state.forall_rows = total;
 		if (rowcounts != NULL)
 		{
 			plisql_collection_set(rowcounts->collection, index,
@@ -9667,7 +9662,8 @@ exec_stmt_forall(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt)
 		}
 	}
 
-	estate->sql_rowcount = total;
+	plisql_sql_rowcount = total;
+	plisql_routine_state.forall_rows = 0;
 	estate->eval_processed = total;
 	exec_set_found(estate, total != 0);
 	if (estate->forall_bulk != NULL)
@@ -9803,9 +9799,11 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 				 * is no longer simple.  In such cases, fall through to the
 				 * SPI code below.
 				 */
+				plisql_routine_state.sql_running = true;
 				simple = exec_eval_simple_expr(estate, expr,
 											   &value, &isnull,
 											   &valtype, &valtypmod);
+				plisql_routine_state.sql_running = false;
 
 				/*
 				 * Pop the error context stack: the code below would not use
@@ -9827,7 +9825,7 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 					 */
 					exec_set_found(estate, true);
 					estate->eval_processed = 1;
-					estate->sql_rowcount = 1;
+					plisql_sql_rowcount = 1;
 
 					return PLISQL_RC_OK;
 				}
@@ -9866,8 +9864,10 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 	 * Execute the plan
 	 */
 	returned = table_lobs_returned;
+	plisql_routine_state.sql_running = true;
 	rc = SPI_execute_plan_with_paramlist(expr->plan, paramLI,
 										 estate->readonly_func, tcount);
+	plisql_routine_state.sql_running = false;
 
 	/*
 	 * Check for error, and set FOUND if appropriate (for historical reasons
@@ -9937,7 +9937,7 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 
 	/* All variants should save result info for GET DIAGNOSTICS */
 	estate->eval_processed = SPI_processed;
-	estate->sql_rowcount = SPI_processed;
+	plisql_sql_rowcount = SPI_processed;
 
 	/* Process INTO if present */
 	if (stmt->bulk_targets != NIL)
@@ -10002,6 +10002,8 @@ exec_stmt_execsql(PLiSQL_execstate * estate,
 					errdetail = NULL;
 
 				errlevel = (stmt->strict || stmt->mod_stmt || ora_select) ? ERROR : too_many_rows_level;
+				if (errlevel >= ERROR)
+					plisql_sql_rowcount = 1;
 
 				ereport(errlevel,
 						(errcode(ERRCODE_TOO_MANY_ROWS),
@@ -10105,6 +10107,7 @@ static int
 exec_stmt_dynexecute(PLiSQL_execstate * estate,
 					 PLiSQL_stmt_dynexecute * stmt)
 {
+	uint64		blocks_run;
 	uint64		returned;
 	Datum		query;
 	bool		isnull;
@@ -10184,7 +10187,10 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 
 	EnterOraParamScope(&scope, stmt_mcontext);
 	returned = table_lobs_returned;
+	blocks_run = plisql_blocks_run;
+	plisql_routine_state.sql_running = true;
 	exec_res = SPI_execute_extended(querystr, &options);
+	plisql_routine_state.sql_running = false;
 	CurrentOraParamScope = scope.prev;
 
 	switch (exec_res)
@@ -10253,7 +10259,11 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 
 	/* Save result info for GET DIAGNOSTICS */
 	estate->eval_processed = SPI_processed;
-	estate->sql_rowcount = SPI_processed;
+	plisql_sql_rowcount = SPI_processed;
+
+	/* A block counts as 1, whatever it does */
+	if (exec_res == SPI_OK_UTILITY && plisql_blocks_run != blocks_run)
+		plisql_sql_rowcount = 1;
 
 	/* Process INTO if present */
 	if (stmt->bulk_targets != NIL)
@@ -10314,6 +10324,7 @@ exec_stmt_dynexecute(PLiSQL_execstate * estate,
 					errdetail = format_preparedparamsdata(estate, paramLI);
 				else
 					errdetail = NULL;
+				plisql_sql_rowcount = 1;
 
 				ereport(ERROR,
 						(errcode(ERRCODE_TOO_MANY_ROWS),
@@ -11180,6 +11191,7 @@ static int
 exec_stmt_commit(PLiSQL_execstate * estate, PLiSQL_stmt_commit * stmt)
 {
 	plisql_release_savepoints(estate);
+	plisql_sql_rowcount = 0;
 	exec_transaction(true, stmt->chain);
 
 	/*
@@ -11202,6 +11214,7 @@ static int
 exec_stmt_rollback(PLiSQL_execstate * estate, PLiSQL_stmt_rollback * stmt)
 {
 	plisql_release_savepoints(estate);
+	plisql_sql_rowcount = 0;
 	exec_transaction(false, stmt->chain);
 
 	/*
@@ -11656,13 +11669,13 @@ exec_eval_cursor_attribute(PLiSQL_execstate * estate, const PLiSQL_var * attr,
 	/* the implicit cursor: it is closed whenever anyone can look at it */
 	if (attr->cursor_attr_dno < 0)
 	{
-		*isnull = (estate->sql_rowcount < 0 &&
+		*isnull = (plisql_sql_rowcount < 0 &&
 				   attr->cursor_attribute != PLISQL_CURSOR_ISOPEN);
 		if (attr->cursor_attribute == PLISQL_CURSOR_ISOPEN)
 			return BoolGetDatum(false);
 		if (attr->cursor_attribute == PLISQL_CURSOR_ROWCOUNT)
-			return Int64GetDatum(estate->sql_rowcount);
-		return BoolGetDatum((estate->sql_rowcount > 0) ==
+			return Int64GetDatum(plisql_sql_rowcount);
+		return BoolGetDatum((plisql_sql_rowcount > 0) ==
 							(attr->cursor_attribute == PLISQL_CURSOR_FOUND));
 	}
 
@@ -12665,7 +12678,7 @@ exec_eval_simple_expr(PLiSQL_execstate * estate,
 					  int32 *rettypmod)
 {
 	ExprContext *econtext = estate->eval_econtext;
-	LocalTransactionId curlxid = MyProc->vxid.lxid;
+	LocalTransactionId curlxid = MyLocalTransactionId;
 	ParamListInfo paramLI;
 	void	   *save_setup_arg;
 	bool		need_snapshot;
@@ -15496,7 +15509,7 @@ get_cast_hashentry(PLiSQL_execstate * estate,
 	 * functions do; DO blocks have private simple_eval_estates, and private
 	 * cast hash tables to go with them.)
 	 */
-	curlxid = MyProc->vxid.lxid;
+	curlxid = MyLocalTransactionId;
 	if (cast_entry->cast_lxid != curlxid || cast_entry->cast_in_use)
 	{
 		oldcontext = MemoryContextSwitchTo(estate->simple_eval_estate->es_query_cxt);
@@ -15625,7 +15638,7 @@ exec_simple_check_plan(PLiSQL_execstate * estate, PLiSQL_expr * expr)
 		/* Remember that we have the refcount */
 		expr->expr_simple_plansource = plansource;
 		expr->expr_simple_plan = cplan;
-		expr->expr_simple_plan_lxid = MyProc->vxid.lxid;
+		expr->expr_simple_plan_lxid = MyLocalTransactionId;
 
 		/* Share the remaining work with the replan code path */
 		exec_save_simple_expr(expr, cplan);
@@ -16172,6 +16185,16 @@ plisql_destroy_econtext(PLiSQL_execstate * estate)
 void
 plisql_xact_cb(XactEvent event, void *arg)
 {
+	if (event == XACT_EVENT_SUSPEND)
+	{
+		plisql_suspend_subxacts();
+		SET_ASIDE(simple_econtext_stack);
+		SET_ASIDE(shared_simple_eval_estate);
+		SET_ASIDE(shared_simple_eval_resowner);
+		SET_ASIDE(package_rollback);
+		return;
+	}
+
 	/* The savepoints and blocks of routines are gone in any case */
 	if (event != XACT_EVENT_PRE_COMMIT &&
 		event != XACT_EVENT_PARALLEL_PRE_COMMIT &&

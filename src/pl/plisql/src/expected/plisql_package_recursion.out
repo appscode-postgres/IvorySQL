@@ -761,8 +761,8 @@ NOTICE:  entry 3 f
 NOTICE:  entry 5 f
 NOTICE:  entry 7 f
 NOTICE:  exit 7 f 0
-NOTICE:  exit 5 t 1
-NOTICE:  exit 3 t 3
+NOTICE:  exit 5 t 0
+NOTICE:  exit 3 t 0
 --
 -- initialization of a package
 --

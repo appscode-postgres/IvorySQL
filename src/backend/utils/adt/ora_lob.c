@@ -42,6 +42,7 @@
  */
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/detoast.h"
 #include "access/heapam.h"
 #include "access/htup_details.h"
@@ -747,7 +748,7 @@ ora_lob_make_ref(PG_FUNCTION_ARGS)
 
 	ref = palloc0(sizeof(OraLobRef));
 	ref->id = ++last_id;
-	ref->lxid = MyProc->vxid.lxid;
+	ref->lxid = MyLocalTransactionId;
 	ref->queryrel = queryrel;
 	ref->relid = relid;
 	ref->relfilenumber = state->relfilenumber;
@@ -836,7 +837,7 @@ lob_init(void)
 	dlist_init(&lob_entries);
 	lob_memory = 0;
 	lob_last_version = 0;
-	lob_lxid = MyProc->vxid.lxid;
+	lob_lxid = MyLocalTransactionId;
 	ora_lob_pending = 0;
 	lob_versions = lob_writers = NULL;
 	lob_context = AllocSetContextCreate(TopTransactionContext, "LOB writes",
@@ -1592,10 +1593,12 @@ open_lob_table(const OraLobRef *ref, LOCKMODE lockmode, bool for_restore)
 				 errmsg("cannot write to a LOB that was not selected from a table directly"),
 				 errdetail("It comes from a deleted row, a view, a subquery, a query with UNION, DISTINCT or GROUP BY, a record in a record, or a collection that was passed between routines."),
 				 errhint("Select the column from the table itself.")));
-	if (ref->lxid != MyProc->vxid.lxid && !for_restore)
+	if (ref->lxid != MyLocalTransactionId && !for_restore)
 		ereport(ERROR,
 				(ora_errcode(-(ORAERR_NOT_LOCKED)),
 				 errmsg("row containing the LOB value is not locked"),
+				 MyProc->hasSuspendedXact ?
+				 errdetail("The LOB was not selected in this autonomous transaction.") :
 				 errdetail("The transaction in which the LOB was selected has ended.")));
 
 	/* the same order as the executor uses */
@@ -2386,7 +2389,7 @@ OraLobRestore(OraLobVar *var, const OraLobRollback *rollback)
 	HeapTupleData tuple;
 	Buffer		buffer;
 	bool		written = var->first_version < rollback->from &&
-		var->ref.lxid == MyProc->vxid.lxid;
+		var->ref.lxid == MyLocalTransactionId;
 
 	var->version = 0;
 	if (!written)
@@ -2943,4 +2946,20 @@ OraLobStmtNeedsFlush(PlannedStmt *stmt)
 		return true;
 	return needs_flush_walker((Node *) plan->targetlist, NULL) ||
 		needs_flush_walker((Node *) plan->qual, NULL);
+}
+
+void
+AtSuspend_OraLob(void)
+{
+	SET_ASIDE(lob_context);
+	SET_ASIDE(lob_entries);
+	SET_ASIDE(lob_versions);
+	SET_ASIDE(lob_writers);
+	SET_ASIDE(lob_last_version);
+	SET_ASIDE(lob_start_versions);
+	SET_ASIDE(lob_start_levels);
+	SET_ASIDE(lob_lxid);
+	SET_ASIDE(lob_memory);
+	SET_ASIDE(ora_lob_pending);
+	SET_ASIDE(ora_lob_rollback);
 }

@@ -96,6 +96,7 @@
 
 #include <limits.h>
 
+#include "access/autonomous.h"
 #include "access/xact.h"
 #include "common/hashfn.h"
 #include "lib/ilist.h"
@@ -1815,6 +1816,9 @@ static HTAB *seq_scan_tables[MAX_SEQ_SCANS];	/* tables being scanned */
 static int	seq_scan_level[MAX_SEQ_SCANS];	/* subtransaction nest level */
 static int	num_seq_scans = 0;
 
+/* The first ones belong to transactions that wait for an autonomous one */
+static int	suspended_seq_scans = 0;
+
 
 /* Register a table as having an active hash_seq_search scan */
 static void
@@ -1880,13 +1884,13 @@ AtEOXact_HashTables(bool isCommit)
 	{
 		int			i;
 
-		for (i = 0; i < num_seq_scans; i++)
+		for (i = suspended_seq_scans; i < num_seq_scans; i++)
 		{
 			elog(WARNING, "leaked hash_seq_search scan for hash table %p",
 				 seq_scan_tables[i]);
 		}
 	}
-	num_seq_scans = 0;
+	num_seq_scans = suspended_seq_scans;
 }
 
 /* Clean up any open scans at end of subtransaction */
@@ -1900,7 +1904,7 @@ AtEOSubXact_HashTables(bool isCommit, int nestDepth)
 	 * not only those at the end of the array, because deletion technique
 	 * doesn't keep them in order.
 	 */
-	for (i = num_seq_scans - 1; i >= 0; i--)
+	for (i = num_seq_scans - 1; i >= suspended_seq_scans; i--)
 	{
 		if (seq_scan_level[i] >= nestDepth)
 		{
@@ -1912,4 +1916,11 @@ AtEOSubXact_HashTables(bool isCommit, int nestDepth)
 			num_seq_scans--;
 		}
 	}
+}
+
+void
+AtSuspend_HashTables(void)
+{
+	SET_ASIDE(suspended_seq_scans);
+	suspended_seq_scans = num_seq_scans;
 }

@@ -17,6 +17,7 @@
  */
 #include "postgres.h"
 
+#include "access/autonomous.h"
 #include "access/reloptions.h"
 #include "access/twophase.h"
 #include "access/xact.h"
@@ -1114,6 +1115,19 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 	 * #15631).
 	 */
 	CommandCounterIncrement();
+
+	if (InAutonomousTransaction())
+	{
+		if (IsA(parsetree, LockStmt) ||
+			(IsA(parsetree, VariableSetStmt) &&
+			 castNode(VariableSetStmt, parsetree)->kind == VAR_SET_MULTI &&
+			 strcmp(castNode(VariableSetStmt, parsetree)->name, "TRANSACTION") == 0))
+			AutonomousTransactionNeedsEnd();
+		else if (IsA(parsetree, TruncateStmt) || IsA(parsetree, VacuumStmt) ||
+				 IsA(parsetree, RepackStmt) || IsA(parsetree, ReindexStmt) ||
+				 GetCommandLogLevel(parsetree) == LOGSTMT_DDL)
+			AutonomousTransactionIsClean();
+	}
 }
 
 /*

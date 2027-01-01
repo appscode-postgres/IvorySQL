@@ -769,6 +769,7 @@ ora_decl_sect: ora_first_opt_block_label opt_ora_decl_start
 				}
 				opt_ora_decl_stmts
 				{
+					plisql_curr_compile->fn_has_declarations = true;
 					if ($4)
 					{
 						plisql_IdentifierLookup = IDENTIFIER_LOOKUP_NORMAL;
@@ -874,6 +875,7 @@ decl_sect		: opt_block_label
 					{
 						/* done with decls, so resume identifier lookup */
 						plisql_IdentifierLookup = IDENTIFIER_LOOKUP_NORMAL;
+						plisql_curr_compile->fn_has_declarations = true;
 						$$.label	  = $1;
 						$$.n_initvars = 0;
 						$$.initvarnos = NULL;
@@ -881,6 +883,7 @@ decl_sect		: opt_block_label
 				| opt_block_label decl_start
 					{
 						plisql_IdentifierLookup = IDENTIFIER_LOOKUP_NORMAL;
+						plisql_curr_compile->fn_has_declarations = true;
 						$$.label	  = $1;
 						$$.n_initvars = 0;
 						$$.initvarnos = NULL;
@@ -888,6 +891,7 @@ decl_sect		: opt_block_label
 				| opt_block_label decl_start decl_stmts
 					{
 						plisql_IdentifierLookup = IDENTIFIER_LOOKUP_NORMAL;
+						plisql_curr_compile->fn_has_declarations = true;
 						$$.label	  = $1;
 						/* Remember variables declared in decl_stmts */
 						$$.n_initvars = plisql_add_initdatums(&($$.initvarnos));

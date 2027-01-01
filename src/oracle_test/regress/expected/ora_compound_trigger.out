@@ -385,7 +385,7 @@ CREATE TRIGGER x FOR INSERT ON ct_e COMPOUND TRIGGER
  AFTER STATEMENT IS BEGIN NULL; END AFTER STATEMENT;
 END;
 /
-ERROR:  PRAGMA AUTONOMOUS_TRANSACTION is not supported in a trigger
+ERROR:  PRAGMA AUTONOMOUS_TRANSACTION is not supported in a compound trigger
 LINE 2:  PRAGMA AUTONOMOUS_TRANSACTION;
          ^
 HINT:  Call a procedure with this pragma from the trigger.

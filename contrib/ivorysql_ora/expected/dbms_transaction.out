@@ -305,19 +305,13 @@ SQL statement "CALL dbms_transaction.commit()"
 PL/iSQL function dbms_tx_wrapper_commit() line 2 at CALL
 rollback;
 drop procedure dbms_tx_wrapper_commit();
--- SAVEPOINT/ROLLBACK_SAVEPOINT: the nested-call guard must not be bypassable
--- by setting plisql.inside_autonomous_transaction directly.  That GUC is
--- PGC_USERSET (dblink's own connection has to be able to set it), so an
--- ordinary session can set it to "on" without ever going through the
--- autonomous-transaction machinery -- the guard must still reject a nested
--- SAVEPOINT/ROLLBACK_SAVEPOINT call in that case, not fall through to
--- DefineSavepoint()/RollbackToSavepoint().
+-- SAVEPOINT/ROLLBACK_SAVEPOINT can't be called in another routine, which has
+-- the SAVEPOINT statement.
 create or replace procedure dbms_tx_wrapper_savepoint() as
 begin
     dbms_transaction.savepoint('should_not_be_reached');
 end;
 /
-set plisql.inside_autonomous_transaction = true;
 begin;
 call dbms_tx_wrapper_savepoint();
 ERROR:  DBMS_TRANSACTION.SAVEPOINT cannot be called from within another PL/iSQL routine
@@ -328,147 +322,70 @@ PL/iSQL function sys.dbms_transaction.savepoint line 13 at PERFORM
 SQL statement "CALL dbms_transaction.savepoint('should_not_be_reached')"
 PL/iSQL function dbms_tx_wrapper_savepoint() line 2 at CALL
 rollback;
-reset plisql.inside_autonomous_transaction;
 drop procedure dbms_tx_wrapper_savepoint();
 --
--- Skip the autonomous-transaction section entirely if dblink isn't even
--- installable in this environment, instead of letting CREATE EXTENSION
--- error out and cascade into a wall of unrelated failures below.
+-- In an autonomous transaction, COMMIT and ROLLBACK end only that, and
+-- READ_ONLY and READ_WRITE set its mode.
 --
-SELECT count(*) > 0 AS have_dblink
-FROM pg_available_extensions WHERE name = 'dblink' \gset
-\if :have_dblink
-    --
-    -- The autonomous-transaction tests below run PRAGMA AUTONOMOUS_TRANSACTION
-    -- procedures via dblink.  dblink's connection string (built in
-    -- pl_autonomous.c) has no explicit "user=", so libpq falls back to
-    -- whatever OS user the postgres server process itself is running as --
-    -- if no role of that name exists, every autonomous-transaction test below
-    -- would fail with an unrelated connection error instead of testing what
-    -- it's meant to.  Probe the same loopback connection here and create the
-    -- missing role up front if that's the problem.
-    --
-    CREATE EXTENSION IF NOT EXISTS dblink;
-    DO $$
-    DECLARE
-        missing_role text;
-        probe_connstr text;
-        err_detail    text;
-    BEGIN
-        -- mirror pl_autonomous.c's own connection string exactly: dbname + port,
-        -- no user=
-        probe_connstr := 'dbname=' || current_database()
-                        || ' port=' || current_setting('port');
-                        
-        PERFORM dblink_connect('dbms_tx_probe', probe_connstr);
-        PERFORM dblink_disconnect('dbms_tx_probe');
-    EXCEPTION
-        WHEN OTHERS THEN
-            GET STACKED DIAGNOSTICS err_detail = PG_EXCEPTION_DETAIL;
-            missing_role := substring(err_detail FROM 'role "([^"]+)" does not exist');
-            IF missing_role IS NOT NULL THEN
-                EXECUTE format('CREATE ROLE %I LOGIN SUPERUSER', missing_role);
-                -- record it so the cleanup block below knows to drop it again
-                PERFORM set_config('dbms_tx_test.created_role', missing_role, false);
-            ELSE
-                RAISE;  -- some other, unrelated connection problem -- don't hide it
-            END IF;
-    END;    
-    $$;
-    --
-    -- SAVEPOINT / ROLLBACK_SAVEPOINT / COMMIT / ROLLBACK inside an autonomous
-    -- transaction: the dblink call that executes the autonomous procedure is a
-    -- single bare "CALL proc();" with no surrounding BEGIN, so from that
-    -- session's point of view there is no explicit transaction block --
-    -- SAVEPOINT/ROLLBACK_SAVEPOINT there fail the same way a bare top-level
-    -- SAVEPOINT statement would (see "call dbms_transaction.savepoint('sp_outside')"
-    -- above).  COMMIT/ROLLBACK are still invoked from within the autonomous
-    -- procedure's own body (a nested CALL to dbms_transaction.commit()/rollback()),
-    -- so they hit the same "invalid transaction termination" restriction as any
-    -- other nested CALL -- PRAGMA AUTONOMOUS_TRANSACTION does not change either
-    -- restriction.
-    --
-    create or replace procedure dbms_tx_autonomous_savepoint() as
-    pragma autonomous_transaction;
-    begin
-        dbms_transaction.savepoint('autosp');
-    end;
-    /
-    call dbms_tx_autonomous_savepoint();
-    drop procedure dbms_tx_autonomous_savepoint();
-    create or replace procedure dbms_tx_autonomous_rbsp() as
-    pragma autonomous_transaction;
-    begin
-        dbms_transaction.rollback_savepoint('autosp');
-    end;
-    /
-    call dbms_tx_autonomous_rbsp();
-    drop procedure dbms_tx_autonomous_rbsp();
-    create or replace procedure dbms_tx_autonomous_commit() as
-    pragma autonomous_transaction;
-    begin
-        insert into dbms_tx_t values (900, 'should not be committed');
-        dbms_transaction.commit();
-    end;
-    /
-    call dbms_tx_autonomous_commit();
-    select * from dbms_tx_t where id = 900;
-    drop procedure dbms_tx_autonomous_commit();
-    create or replace procedure dbms_tx_autonomous_rollback() as
-    pragma autonomous_transaction;
-    begin
-        insert into dbms_tx_t values (901, 'should error before rollback runs');
-        dbms_transaction.rollback();
-    end;
-    /
-    call dbms_tx_autonomous_rollback();
-    select * from dbms_tx_t where id = 901;
-    drop procedure dbms_tx_autonomous_rollback();
-    --
-    -- READ_ONLY / READ_WRITE inside an autonomous transaction: these are plain
-    -- SET TRANSACTION statements and do not need an explicit transaction block,
-    -- so (unlike SAVEPOINT/COMMIT above) they work the same as at the top level.
-    --
-    create or replace procedure dbms_tx_autonomous_readonly() as
-    pragma autonomous_transaction;
-    begin
+create or replace procedure dbms_tx_autonomous(w int) as
+pragma autonomous_transaction;
+begin
+    insert into dbms_tx_t values (900 + w, 'autonomous');
+    case w
+        when 1 then dbms_transaction.commit();
+        when 2 then dbms_transaction.rollback();
+        when 3 then dbms_transaction.savepoint('autosp');
+        when 4 then dbms_transaction.rollback_savepoint('autosp');
+        when 5 then null;
+    end case;
+end;
+/
+create or replace procedure dbms_tx_autonomous_mode(w int) as
+pragma autonomous_transaction;
+begin
+    if w = 6 then
         dbms_transaction.read_only();
-        insert into dbms_tx_t values (902, 'blocked by autonomous read_only');
-    end;
-    /
-    call dbms_tx_autonomous_readonly();
-    select * from dbms_tx_t where id = 902;
-    drop procedure dbms_tx_autonomous_readonly();
-    create or replace procedure dbms_tx_autonomous_readwrite() as
-    pragma autonomous_transaction;
-    begin
+    else
         dbms_transaction.read_write();
-        insert into dbms_tx_t values (903, 'allowed by autonomous read_write, autocommitted');
-    end;
-    /
-    call dbms_tx_autonomous_readwrite();
-    select * from dbms_tx_t where id = 903;
-    drop procedure dbms_tx_autonomous_readwrite();
-    --
-    -- Clean up: drop the role again, but only if this script is the one that
-    -- created it -- never drop a role that already existed before we got here.
-    -- Note: no "<> ''" check alongside IS NOT NULL -- Oracle-compat mode's
-    -- empty-string-is-NULL semantics turns such a comparison into NULL, which
-    -- IF treats as not-satisfied, silently skipping the DROP.
-    --
-    DO $$
-    DECLARE
-        r text := current_setting('dbms_tx_test.created_role', true);
-    BEGIN 
-        IF r IS NOT NULL THEN
-            EXECUTE format('DROP ROLE %I', r);
-        END IF;
-    END;
-    $$;
-\else
-    \echo 'dblink is not available in this environment, skipping DBMS_TRANSACTION autonomous-transaction tests'
-dblink is not available in this environment, skipping DBMS_TRANSACTION autonomous-transaction tests
-\endif
+    end if;
+    insert into dbms_tx_t values (900 + w, 'autonomous');
+    dbms_transaction.commit();
+end;
+/
+begin;
+insert into dbms_tx_t values (900, 'caller');
+call dbms_tx_autonomous(1);
+call dbms_tx_autonomous(2);
+call dbms_tx_autonomous_mode(7);
+rollback;
+call dbms_tx_autonomous(3);
+ERROR:  SAVEPOINT can only be used in transaction blocks
+CONTEXT:  SQL statement "SELECT sys.ora_dbms_transaction_savepoint(savept)"
+PL/iSQL function sys.dbms_transaction.savepoint line 13 at PERFORM
+SQL statement "CALL dbms_transaction.savepoint('autosp')"
+PL/iSQL function dbms_tx_autonomous(integer) line 7 at CALL
+call dbms_tx_autonomous(4);
+ERROR:  ROLLBACK TO SAVEPOINT can only be used in transaction blocks
+CONTEXT:  SQL statement "SELECT sys.ora_dbms_transaction_rollback_savepoint(savept)"
+PL/iSQL function sys.dbms_transaction.rollback_savepoint line 18 at PERFORM
+SQL statement "CALL dbms_transaction.rollback_savepoint('autosp')"
+PL/iSQL function dbms_tx_autonomous(integer) line 8 at CALL
+call dbms_tx_autonomous(5);
+ERROR:  active autonomous transaction detected and rolled back
+HINT:  End the autonomous routine with COMMIT or ROLLBACK.
+call dbms_tx_autonomous_mode(6);
+ERROR:  cannot execute INSERT in a read-only transaction
+CONTEXT:  SQL statement "insert into dbms_tx_t values (900 + w, 'autonomous')"
+PL/iSQL function dbms_tx_autonomous_mode(integer) line 8 at SQL statement
+select * from dbms_tx_t where id >= 900 order by id;
+ id  |    val     
+-----+------------
+ 901 | autonomous
+ 907 | autonomous
+(2 rows)
+
+drop procedure dbms_tx_autonomous(int);
+drop procedure dbms_tx_autonomous_mode(int);
 --
 -- Cross-user execution: the package must be callable by any role, not just
 -- the owner/superuser that ran CREATE EXTENSION, and it must run with the

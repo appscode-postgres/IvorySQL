@@ -65,9 +65,6 @@ OBJS = \
 
 DATA = plisql.control plisql--1.0.sql
 
-# dblink extension is required for autonomous transactions
-# Install dblink into the test instance
-EXTRA_INSTALL = contrib/dblink
 
 ORACLE_REGRESS_OPTS = --dbname=$(PL_TESTDB)
 
