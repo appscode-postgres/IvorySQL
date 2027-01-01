@@ -126,6 +126,8 @@ typedef struct
 Oid			binary_upgrade_next_array_pg_type_oid = InvalidOid;
 Oid			binary_upgrade_next_mrng_pg_type_oid = InvalidOid;
 Oid			binary_upgrade_next_mrng_array_pg_type_oid = InvalidOid;
+Oid			binary_upgrade_next_ref_pg_type_oid = InvalidOid;
+Oid			binary_upgrade_next_ref_array_pg_type_oid = InvalidOid;
 
 static void makeRangeConstructors(const char *name, Oid namespace,
 								  Oid rangeOid, Oid subtype,
@@ -2966,7 +2968,24 @@ DefineCompositeType(RangeVar *typevar, List *coldeflist, bool is_object,
 			domain->typeName = makeTypeNameFromNameList(list_make2(
 										makeString("sys"),
 										makeString("object_ref")));
-			domainAddress = DefineDomain(NULL, domain);
+			if (IsBinaryUpgrade)
+			{
+				/* The preset OIDs are for the object type; the domain has its own */
+				Oid			type_oid = binary_upgrade_next_pg_type_oid;
+				Oid			array_oid = binary_upgrade_next_array_pg_type_oid;
+
+				binary_upgrade_next_pg_type_oid = binary_upgrade_next_ref_pg_type_oid;
+				binary_upgrade_next_array_pg_type_oid = binary_upgrade_next_ref_array_pg_type_oid;
+				binary_upgrade_next_ref_pg_type_oid = InvalidOid;
+				binary_upgrade_next_ref_array_pg_type_oid = InvalidOid;
+
+				domainAddress = DefineDomain(NULL, domain);
+
+				binary_upgrade_next_pg_type_oid = type_oid;
+				binary_upgrade_next_array_pg_type_oid = array_oid;
+			}
+			else
+				domainAddress = DefineDomain(NULL, domain);
 			refDomainOid = domainAddress.objectId;
 			CommandCounterIncrement();
 

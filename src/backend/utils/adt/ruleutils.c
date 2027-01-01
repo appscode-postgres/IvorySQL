@@ -4139,7 +4139,7 @@ print_function_rettype(StringInfo buf, HeapTuple proctup)
 		if (rettypename != NULL)
 		{
 			TypeName   *t = (TypeName *) stringToNode(rettypename);
-			char	   *tname = TypeNameToQuoteString(t);
+			char	   *tname = SignatureTypeNameToString(t);
 
 			appendStringInfoString(&rbuf, tname);
 			pfree(tname);
@@ -4293,7 +4293,7 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 		if (argtypenames != NULL && strcmp(argtypenames[i], "") != 0)
 		{
 			TypeName   *t = (TypeName *) stringToNode(argtypenames[i]);
-			char	   *tname = TypeNameToQuoteString(t);
+			char	   *tname = SignatureTypeNameToString(t);
 
 			appendStringInfoString(buf, tname);
 			pfree(t);

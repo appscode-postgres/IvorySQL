@@ -975,7 +975,12 @@ rewriteTargetListIU(List *targetList,
 				}
 			}
 
-			if (att_tup->attidentity == ATTRIBUTE_ORA_IDENTITY_ALWAYS && !apply_default)
+			/*
+			 * Likewise for Oracle's identity columns.  Oracle has no
+			 * OVERRIDING clause, but pg_dump --inserts needs it.
+			 */
+			if (att_tup->attidentity == ATTRIBUTE_ORA_IDENTITY_ALWAYS &&
+				!apply_default && override != OVERRIDING_SYSTEM_VALUE)
 				ereport(ERROR,
 							(errcode(ERRCODE_GENERATED_ALWAYS),
 							errmsg("cannot insert a generated always identity column \"%s\"",

@@ -1,0 +1,127 @@
+--
+-- With check_function_bodies off, as in a restore, routines and packages are
+-- stored without checks, but still record what they depend on as far as
+-- possible.  pg_dump needs that to put them into the right order.
+--
+CREATE SCHEMA restoredep;
+SET search_path = restoredep;
+CREATE VIEW refs AS
+  SELECT DISTINCT pg_describe_object(classid, objid, 0) AS object,
+         pg_describe_object(refclassid, refobjid, 0) AS needs
+  FROM pg_depend
+  WHERE refclassid IN ('pg_class'::regclass, 'pg_package'::regclass)
+    AND classid IN ('pg_proc'::regclass, 'pg_package'::regclass, 'pg_package_body'::regclass)
+    AND pg_describe_object(refclassid, refobjid, 0) LIKE '%rd_%';
+CREATE TABLE rd_tab (id NUMBER, name VARCHAR2(20));
+SET check_function_bodies = off;
+-- in the signature, and in the body
+CREATE FUNCTION rd_f1(x rd_tab.id%TYPE) RETURN rd_tab%ROWTYPE IS
+  r rd_tab%ROWTYPE;
+BEGIN
+  RETURN r;
+END;
+/
+NOTICE:  type reference rd_tab.id%TYPE converted to number
+CREATE FUNCTION rd_f2 RETURN int IS
+  v rd_tab.name%TYPE;
+BEGIN
+  RETURN 1;
+END;
+/
+CREATE PACKAGE rd_pkg IS
+  v rd_tab.name%TYPE;
+  FUNCTION g(x rd_tab.id%TYPE) RETURN int;
+END;
+/
+CREATE PACKAGE BODY rd_pkg IS
+  FUNCTION g(x rd_tab.id%TYPE) RETURN int IS r rd_tab%ROWTYPE; BEGIN RETURN 1; END;
+END;
+/
+CREATE FUNCTION rd_f3(x rd_pkg.v%TYPE) RETURN int IS
+BEGIN
+  RETURN 1;
+END;
+/
+-- a body that can't be compiled is accepted, and the signature still counts
+CREATE FUNCTION rd_f4(x rd_tab.id%TYPE) RETURN int IS
+  v rd_missing.id%TYPE;
+BEGIN
+  RETURN 1;
+END;
+/
+NOTICE:  type reference rd_tab.id%TYPE converted to number
+CREATE PACKAGE rd_bad IS
+  v rd_missing.id%TYPE;
+END;
+/
+SELECT * FROM refs ORDER BY object COLLATE "C", needs COLLATE "C";
+                  object                  |           needs           
+------------------------------------------+---------------------------
+ function rd_f1(rd_tab.id%TYPE)           | table rd_tab
+ function rd_f2()                         | table rd_tab
+ function rd_f3(restoredep.rd_pkg.v%TYPE) | package restoredep.rd_pkg
+ function rd_f4(rd_tab.id%TYPE)           | table rd_tab
+ package body restoredep.rd_pkg           | package restoredep.rd_pkg
+ package body restoredep.rd_pkg           | table rd_tab
+ package restoredep.rd_pkg                | table rd_tab
+(7 rows)
+
+-- the search_path of a restore is empty; packages find their own schema
+SET ivorysql.enable_emptystring_to_NULL = off;
+SET search_path = '';
+CREATE PACKAGE restoredep.rd_pkg2 IS
+  v rd_tab.name%TYPE;
+END;
+/
+RESET ivorysql.enable_emptystring_to_NULL;
+SET search_path = restoredep;
+SELECT * FROM refs WHERE object LIKE '%rd_pkg2%';
+           object           |    needs     
+----------------------------+--------------
+ package restoredep.rd_pkg2 | table rd_tab
+(1 row)
+
+-- an error that is swallowed must not leave anything behind
+SELECT rd_f4(1) FROM dual;
+ERROR:  relation "rd_missing" does not exist
+CONTEXT:  compilation of PL/iSQL function "rd_f4" near line 1
+SELECT rd_f2() FROM dual;
+ rd_f2 
+-------
+     1
+(1 row)
+
+RESET check_function_bodies;
+-- signatures keep the schema of the table, but show it only when needed
+SELECT 'rd_f1'::regproc::regprocedure;
+     regprocedure      
+-----------------------
+ rd_f1(rd_tab.id%TYPE)
+(1 row)
+
+SET search_path = public;
+SELECT pg_get_function_arguments('restoredep.rd_f1'::regproc);
+  pg_get_function_arguments  
+-----------------------------
+ x restoredep.rd_tab.id%TYPE
+(1 row)
+
+SET search_path = restoredep;
+SELECT pg_get_function_arguments('rd_f1'::regproc);
+ pg_get_function_arguments 
+---------------------------
+ x rd_tab.id%TYPE
+(1 row)
+
+RESET search_path;
+DROP SCHEMA restoredep CASCADE;
+NOTICE:  drop cascades to 9 other objects
+DETAIL:  drop cascades to view restoredep.refs
+drop cascades to table restoredep.rd_tab
+drop cascades to function restoredep.rd_f1(restoredep.rd_tab.id%TYPE)
+drop cascades to function restoredep.rd_f2()
+drop cascades to package restoredep.rd_pkg
+drop cascades to function restoredep.rd_f3(restoredep.rd_pkg.v%TYPE)
+drop cascades to function restoredep.rd_f4(restoredep.rd_tab.id%TYPE)
+drop cascades to package restoredep.rd_bad
+drop cascades to package restoredep.rd_pkg2

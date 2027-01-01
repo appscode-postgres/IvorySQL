@@ -125,15 +125,15 @@ PackageCacheIsValid(PackageCacheKey *key, bool check_body)
 
 
 /*
- * like validate function
- * we validate package
+ * We validate a package or a package body.  Without check, errors in the
+ * source are ignored, and only its dependencies are recorded.
  */
 void
-ValidatroPackage(Oid objectid, bool is_body)
+ValidatroPackage(Oid objectid, bool is_body, bool check)
 {
 	plisql_internel_funcs_init();
 
-	plisql_internal_funcs.package_validator(objectid, is_body);
+	plisql_internal_funcs.package_validator(objectid, is_body, check);
 }
 
 

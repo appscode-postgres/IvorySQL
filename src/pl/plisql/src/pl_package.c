@@ -102,6 +102,9 @@ static PLiSQL_variable *plisql_build_package_local_variable(const char *refname,
 					List *idents,
 					bool add2namespace,
 					bool missing_ok);
+static int	append_package_schema(Oid namespaceId);
+static void package_test_compile(void *arg);
+static void package_body_test_compile(void *arg);
 static void plisql_push_compile_global_proper(void);
 static void plisql_pop_compile_global_proper(void);
 
@@ -984,6 +987,44 @@ remember_used_synonyms(PackageCacheItem *item, uint64 use_count)
 
 
 /*
+ * Let the names in a package also refer to objects in the schema of the
+ * package, if the search path leads to nothing.
+ *
+ * In Oracle, the names in a package do not depend on who uses it.  Here they
+ * do, but at least a package that is created next to its tables can be used
+ * by everyone.  In particular pg_dump and pg_restore need this, because they
+ * work with an empty search path.
+ *
+ * Returns the GUC nest level to restore with AtEOXact_GUC(), or 0.  After an
+ * error, the end of the (sub)transaction restores the search path.
+ */
+static int
+append_package_schema(Oid namespaceId)
+{
+	List	   *path = fetch_search_path(false);
+	bool		found = list_member_oid(path, namespaceId);
+	char	   *nspname;
+	const char *newpath;
+	int			nestlevel;
+
+	list_free(path);
+	if (found || (nspname = get_namespace_name(namespaceId)) == NULL)
+		return 0;
+
+	/* the current setting can be empty */
+	newpath = quote_identifier(nspname);
+	if (namespace_search_path[strspn(namespace_search_path, " \t\n\r")] != '\0')
+		newpath = psprintf("%s, %s", namespace_search_path, newpath);
+
+	nestlevel = NewGUCNestLevel();
+	(void) set_config_option("search_path", newpath,
+							 PGC_USERSET, PGC_S_SESSION,
+							 GUC_ACTION_SAVE, true, 0, false);
+	return nestlevel;
+}
+
+
+/*
  * do compile for a package body
  */
 static void
@@ -1009,6 +1050,7 @@ package_body_doCompile(HeapTuple pkgbodyTup,
 	compile_error_callback_arg cbarg;
 	PLiSQL_stmt_block *plisql_parse_result;
 	uint64		synonym_use_count = GetSynonymUseCount();
+	int			nestlevel;
 
 	/*
 	 * Setup the scanner input and error info.  We assume that this package
@@ -1042,6 +1084,7 @@ package_body_doCompile(HeapTuple pkgbodyTup,
 		SetUserIdAndSecContext(define_useid,
 					save_sec_context | SECURITY_LOCAL_USERID_CHANGE);
 	}
+	nestlevel = append_package_schema(pkgStruct->pkgnamespace);
 	ReleaseSysCache(pkgTup);
 
 	plisql_error_funcname = pstrdup(function->fn_signature);
@@ -1095,92 +1138,10 @@ package_body_doCompile(HeapTuple pkgbodyTup,
 							plisql_parse_result);
 
 		/*
-		 * Have built a global list plisql_referenced_objects
-		 * to store the objects referenced by %TYPE and %ROWTYPE
-		 * in package. All the referenced objects are in
-		 * plisql_referenced_objects list, record the dependencies
-		 * between relation and package.
+		 * We have built a global list plisql_referenced_objects to store the
+		 * objects referenced by %TYPE and %ROWTYPE.
 		 */
-		if (check_referenced_objects &&
-			plisql_referenced_objects != NIL)
-		{
-			ListCell   	*x;
-			ObjectAddresses *addrs;
-			ObjectAddress 	myself;
-			Relation	depRel;
-
-			addrs = new_object_addresses();
-			ObjectAddressSet(myself, PackageBodyRelationId, bodyStruct->oid);
-
-			depRel = table_open(DependRelationId, RowExclusiveLock);
-
-			foreach(x, plisql_referenced_objects)
-			{
-				ObjectAddress 	*obj = (ObjectAddress *) lfirst(x);
-				ObjectAddress 	referenced;
-				ScanKeyData 	key[3];
-				int 		nkeys;
-				SysScanDesc 	scan;
-				HeapTuple	tup;
-				bool		isduplicate = false;
-
-				/* Check duplicate dependencies already been built in CREATE PACKAGE statement */
-				ScanKeyInit(&key[0],
-						Anum_pg_depend_refclassid,
-						BTEqualStrategyNumber, F_OIDEQ,
-						ObjectIdGetDatum(obj->classId));
-				ScanKeyInit(&key[1],
-						Anum_pg_depend_refobjid,
-						BTEqualStrategyNumber, F_OIDEQ,
-						ObjectIdGetDatum(obj->objectId));
-
-				if (obj->objectSubId != 0)
-				{
-					/* Consider dependencies of only this sub-object */
-					ScanKeyInit(&key[2],
-							Anum_pg_depend_refobjsubid,
-							BTEqualStrategyNumber, F_INT4EQ,
-							Int32GetDatum(obj->objectSubId));
-					nkeys = 3;
-				}
-				else
-				{
-					/* Consider dependencies of this object and any sub-objects */
-					nkeys = 2;
-				}
-
-				scan = systable_beginscan(depRel, DependReferenceIndexId, true,
-							  NULL, nkeys, key);
-
-				while (HeapTupleIsValid(tup = systable_getnext(scan)))
-				{
-					Form_pg_depend foundDep = (Form_pg_depend) GETSTRUCT(tup);
-					if (foundDep->objid == bodyStruct->oid)
-					{
-						isduplicate = true;
-						break;
-					}
-				}
-
-				systable_endscan(scan);
-
-				if (isduplicate)
-					continue;
-
-				/*
-				 * Record the dependencies between relation and package.
-				 */
-				ObjectAddressSet(referenced, obj->classId, obj->objectId);
-				referenced.objectSubId = obj->objectSubId;
-				add_exact_object_address(&referenced, addrs);
-			}
-
-			table_close(depRel, RowExclusiveLock);
-
-			record_object_address_dependencies(&myself, addrs, DEPENDENCY_TYPE);
-
-			free_object_addresses(addrs);
-		}
+		plisql_record_referenced_objects(PackageBodyRelationId, bodyStruct->oid);
 	}
 	PG_CATCH();
 	{
@@ -1226,6 +1187,8 @@ package_body_doCompile(HeapTuple pkgbodyTup,
 	MemoryContextSwitchTo(plisql_compile_tmp_cxt);
 	plisql_compile_tmp_cxt = NULL;
 
+	if (nestlevel > 0)
+		AtEOXact_GUC(true, nestlevel);
 	if (OidIsValid(define_useid))
 		SetUserIdAndSecContext(save_userid, save_sec_context);
 	return;
@@ -1258,6 +1221,7 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 	yyscan_t        scanner;
 	struct compile_error_callback_arg cbarg;
 	uint64		synonym_use_count = GetSynonymUseCount();
+	int			nestlevel;
 
 	/*
 	 * Setup the scanner input and error info.  We assume that this package
@@ -1283,6 +1247,7 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 		SetUserIdAndSecContext(define_useid,
 					save_sec_context | SECURITY_LOCAL_USERID_CHANGE);
 	}
+	nestlevel = append_package_schema(pkgStruct->pkgnamespace);
 
 	plisql_error_funcname = pstrdup(NameStr(pkgStruct->pkgname));
 
@@ -1390,91 +1355,10 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 			elog(ERROR, "plisql parser returned %d", parse_rc);
 
 		/*
-		 * Have built a global list plisql_referenced_objects
-		 * to store the objects referenced by %TYPE and %ROWTYPE
-		 * in package. All the referenced objects are in
-		 * plisql_referenced_objects list, record the dependencies
-		 * between relation and package.
+		 * We have built a global list plisql_referenced_objects to store the
+		 * objects referenced by %TYPE and %ROWTYPE.
 		 */
-		if (check_referenced_objects &&
-			plisql_referenced_objects != NIL)
-		{
-			ListCell   	*x;
-			ObjectAddresses *addrs;
-			ObjectAddress 	myself;
-			Relation	depRel;
-
-			addrs = new_object_addresses();
-			ObjectAddressSet(myself, PackageRelationId, pkgStruct->oid);
-			depRel = table_open(DependRelationId, RowExclusiveLock);
-
-			foreach(x, plisql_referenced_objects)
-			{
-				ObjectAddress *obj = (ObjectAddress *) lfirst(x);
-				ObjectAddress referenced;
-				ScanKeyData 	key[3];
-				int 		nkeys;
-				SysScanDesc 	scan;
-				HeapTuple	tup;
-				bool		isduplicate = false;
-
-				/* Check duplicate dependencies that already been built in CREATE PACKAGE statement */
-				ScanKeyInit(&key[0],
-						Anum_pg_depend_refclassid,
-						BTEqualStrategyNumber, F_OIDEQ,
-						ObjectIdGetDatum(obj->classId));
-				ScanKeyInit(&key[1],
-						Anum_pg_depend_refobjid,
-						BTEqualStrategyNumber, F_OIDEQ,
-						ObjectIdGetDatum(obj->objectId));
-
-				if (obj->objectSubId != 0)
-				{
-					/* Consider dependencies of only this sub-object */
-					ScanKeyInit(&key[2],
-							Anum_pg_depend_refobjsubid,
-							BTEqualStrategyNumber, F_INT4EQ,
-							Int32GetDatum(obj->objectSubId));
-					nkeys = 3;
-				}
-				else
-				{
-					/* Consider dependencies of this object and any sub-objects */
-					nkeys = 2;
-				}
-
-				scan = systable_beginscan(depRel, DependReferenceIndexId, true,
-							  NULL, nkeys, key);
-
-				while (HeapTupleIsValid(tup = systable_getnext(scan)))
-				{
-					Form_pg_depend foundDep = (Form_pg_depend) GETSTRUCT(tup);
-					if (foundDep->objid == pkgStruct->oid)
-					{
-						isduplicate = true;
-						break;
-					}
-				}
-
-				systable_endscan(scan);
-
-				if (isduplicate)
-					continue;
-
-				/*
-				 * Record the dependencies between relation and package.
-				 */
-				ObjectAddressSet(referenced, obj->classId, obj->objectId);
-				referenced.objectSubId = obj->objectSubId;
-				add_exact_object_address(&referenced, addrs);
-			}
-
-			table_close(depRel, RowExclusiveLock);
-
-			record_object_address_dependencies(&myself, addrs, DEPENDENCY_TYPE);
-
-			free_object_addresses(addrs);
-		}
+		plisql_record_referenced_objects(PackageRelationId, pkgStruct->oid);
 
 		plisql_scanner_finish(scanner);
 		pfree(pkg_source);
@@ -1522,6 +1406,8 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 	item->cachestatus = 0;
 	remember_used_synonyms(item, synonym_use_count);
 
+	if (nestlevel > 0)
+		AtEOXact_GUC(true, nestlevel);
 	if (OidIsValid(define_useid))
 		SetUserIdAndSecContext(save_userid, save_sec_context);
 
@@ -3055,14 +2941,106 @@ plisql_top_functin_oid(void *func, bool *is_package)
 
 
 /*
+ * Test-compile code that was created with check_function_bodies off, only to
+ * record its dependencies.  Returns false if there is an error in the code.
+ *
+ * pg_restore creates routines and packages that way, and without the
+ * dependencies the next pg_dump could put them before the tables they need.
+ * It is not an error if the code does not compile: maybe the objects that it
+ * needs are yet to be restored.
+ *
+ * If given, the schema is searched for names after the search path, like it
+ * always is for a package.
+ */
+bool
+plisql_try_compile(void (*compile) (void *arg), void *arg, Oid namespaceId)
+{
+	MemoryContext oldcontext = CurrentMemoryContext;
+	ResourceOwner oldowner = CurrentResourceOwner;
+	volatile bool success = true;
+
+	/* DDL is executed, so no compilation is in progress */
+	Assert(plisql_curr_global_proper_level == 0);
+
+	BeginInternalSubTransaction(NULL);
+	MemoryContextSwitchTo(oldcontext);
+	PG_TRY();
+	{
+		int			nestlevel = 0;
+
+		if (OidIsValid(namespaceId))
+			nestlevel = append_package_schema(namespaceId);
+		compile(arg);
+		if (nestlevel > 0)
+			AtEOXact_GUC(true, nestlevel);
+		ReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcontext);
+		CurrentResourceOwner = oldowner;
+	}
+	PG_CATCH();
+	{
+		ErrorData  *edata;
+
+		MemoryContextSwitchTo(oldcontext);
+		edata = CopyErrorData();
+		FlushErrorState();
+		RollbackAndReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcontext);
+		CurrentResourceOwner = oldowner;
+		while (plisql_curr_global_proper_level > 0)
+			plisql_pop_compile_global_proper();
+
+		/* Do not hide cancellation, resource exhaustion, or deadlocks. */
+		switch (ERRCODE_TO_CATEGORY(edata->sqlerrcode))
+		{
+			case ERRCODE_TRANSACTION_ROLLBACK:
+			case ERRCODE_INSUFFICIENT_RESOURCES:
+			case ERRCODE_OPERATOR_INTERVENTION:
+				ReThrowError(edata);
+				break;
+			default:
+				break;
+		}
+		FreeErrorData(edata);
+		success = false;
+	}
+	PG_END_TRY();
+
+	return success;
+}
+
+/* the callbacks for packages */
+static void
+package_test_compile(void *arg)
+{
+	plisql_free_package_function(plisql_package_compile(*(Oid *) arg, true, false));
+}
+
+static void
+package_body_test_compile(void *arg)
+{
+	plisql_free_package_function(plisql_package_body_compile(*(Oid *) arg, true, false));
+}
+
+/*
  * like plisql_validator
  * we handle only for package
  */
 void
-plisql_package_validator(Oid objectid, bool is_body)
+plisql_package_validator(Oid objectid, bool is_body, bool check)
 {
 	int 		rc;
 	PackageCacheItem *item;
+
+	/*
+	 * If the source is not to be checked, it must still get its dependencies.
+	 */
+	if (!check)
+	{
+		(void) plisql_try_compile(is_body ? package_body_test_compile :
+								  package_test_compile, &objectid, InvalidOid);
+		return;
+	}
 
 	/*
 	 * Connect to SPI manager (is this needed for compilation?)

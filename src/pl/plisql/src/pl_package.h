@@ -197,7 +197,9 @@ extern PLiSQL_package_status plisql_set_package_compile_status(void);
 extern void plisql_close_package_cursorvar(PLiSQL_var *var);
 extern PackageCacheItem *get_current_compile_package(PackageCacheKey key);
 extern Oid plisql_top_functin_oid(void *func, bool *is_package);
-extern void plisql_package_validator(Oid objectid, bool is_body);
+extern bool plisql_try_compile(void (*compile) (void *arg), void *arg,
+							   Oid namespaceId);
+extern void plisql_package_validator(Oid objectid, bool is_body, bool check);
 extern PackageCacheItem *plisql_package_handle(Oid objectid, bool is_body);
 extern bool plisql_cursor_is_open(PLiSQL_var *var);
 extern char *plisql_get_portal_from_var(PLiSQL_var *var);

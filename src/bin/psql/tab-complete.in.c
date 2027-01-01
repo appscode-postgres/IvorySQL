@@ -1364,7 +1364,6 @@ static const pgsql_thing_t words_after_create[] = {
 	{"POLICY", NULL, NULL, NULL},
 	{"PROCEDURE", NULL, NULL, Query_for_list_of_procedures},
 	{"PROPERTY GRAPH", NULL, NULL, &Query_for_list_of_propgraphs},
-	{"PUBLIC SYNONYM", NULL, NULL, NULL},
 	{"PUBLICATION", NULL, Query_for_list_of_publications},
 	{"ROLE", Query_for_list_of_roles},
 	{"ROUTINE", NULL, NULL, &Query_for_list_of_routines, NULL, THING_NO_CREATE},
@@ -2246,6 +2245,14 @@ match_previous_words(int pattern_id,
 	else if (TailMatches("CREATE", "OR", "REPLACE"))
 		COMPLETE_WITH("FUNCTION", "PROCEDURE", "LANGUAGE", "RULE", "VIEW",
 					  "AGGREGATE", "TRANSFORM", "TRIGGER", "PACKAGE");
+
+	/*
+	 * PUBLIC only has a meaning before SYNONYM.  It is not among the things
+	 * to create or drop, to not get in the way of completing PUBLICATION.
+	 */
+	else if (Matches("CREATE|ALTER|DROP", "PUBLIC") ||
+			 Matches("CREATE", "OR", "REPLACE", "PUBLIC"))
+		COMPLETE_WITH("SYNONYM");
 
 /* DROP, but not DROP embedded in other commands */
 	/* complete with something you can drop */

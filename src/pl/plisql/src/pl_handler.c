@@ -1005,6 +1005,84 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 	return retval;
 }
 
+/* a function for plisql_test_compile() */
+typedef struct plisql_test_function
+{
+	Oid			funcoid;
+	bool		is_dml_trigger;
+	bool		is_event_trigger;
+} plisql_test_function;
+
+/*
+ * Test-compile a function
+ */
+static void
+plisql_test_compile(void *arg)
+{
+	plisql_test_function *test = (plisql_test_function *) arg;
+	LOCAL_FCINFO(fake_fcinfo, 0);
+	FmgrInfo	flinfo;
+	int			rc;
+	int			save_nestlevel = -1;
+	TriggerData trigdata;
+	EventTriggerData etrigdata;
+
+	/*
+	 * Connect to SPI manager (is this needed for compilation?)
+	 */
+	if ((rc = SPI_connect()) != SPI_OK_CONNECT)
+		elog(ERROR, "SPI_connect failed: %s", SPI_result_code_string(rc));
+
+	/*
+	 * Set up a fake fcinfo with just enough info to satisfy
+	 * plisql_compile().
+	 */
+	MemSet(fake_fcinfo, 0, SizeForFunctionCallInfo(0));
+	MemSet(&flinfo, 0, sizeof(flinfo));
+	fake_fcinfo->flinfo = &flinfo;
+	flinfo.fn_oid = test->funcoid;
+	flinfo.fn_mcxt = CurrentMemoryContext;
+	if (test->is_dml_trigger)
+	{
+		MemSet(&trigdata, 0, sizeof(trigdata));
+		trigdata.type = T_TriggerData;
+		fake_fcinfo->context = (Node *) &trigdata;
+		save_nestlevel = plisql_begin_inline_trigger(test->funcoid);
+	}
+	else if (test->is_event_trigger)
+	{
+		MemSet(&etrigdata, 0, sizeof(etrigdata));
+		etrigdata.type = T_EventTriggerData;
+		fake_fcinfo->context = (Node *) &etrigdata;
+	}
+
+	PG_TRY();
+	{
+		/* Test-compile the function */
+		plisql_compile(fake_fcinfo, true);
+	}
+	PG_CATCH();
+	{
+		/*
+		 * Disconnect from SPI manager
+		 */
+		if ((rc = SPI_finish()) != SPI_OK_FINISH)
+			elog(ERROR, "SPI_finish failed: %s", SPI_result_code_string(rc));
+
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
+
+	/*
+	 * Disconnect from SPI manager
+	 */
+	if ((rc = SPI_finish()) != SPI_OK_FINISH)
+		elog(ERROR, "SPI_finish failed: %s", SPI_result_code_string(rc));
+
+	if (save_nestlevel > 0)
+		AtEOXact_GUC(true, save_nestlevel);
+}
+
 /* ----------
  * plisql_validator
  *
@@ -1028,6 +1106,7 @@ plisql_validator(PG_FUNCTION_ARGS)
 	char	  **argtypenames;
 	bool		is_dml_trigger = false;
 	bool		is_event_trigger = false;
+	plisql_test_function test;
 	int			i;
 
 	if (!CheckFunctionValidatorAccess(fcinfo->flinfo->fn_oid, funcoid))
@@ -1079,75 +1158,38 @@ plisql_validator(PG_FUNCTION_ARGS)
 		}
 	}
 
-	/* Postpone body checks if !check_function_bodies */
+	test.funcoid = funcoid;
+	test.is_dml_trigger = is_dml_trigger;
+	test.is_event_trigger = is_event_trigger;
+
+	/*
+	 * Postpone body checks if !check_function_bodies, but record what the
+	 * function depends on, as far as possible.  The function that belongs to
+	 * a trigger with an inline body is never dumped, so it doesn't matter.
+	 */
 	if (check_function_bodies)
 	{
-		LOCAL_FCINFO(fake_fcinfo, 0);
-		FmgrInfo	flinfo;
-		int			rc;
-		int			save_nestlevel = -1;
-		TriggerData trigdata;
-		EventTriggerData etrigdata;
-
-		/*
-		 * Connect to SPI manager (is this needed for compilation?)
-		 */
-		if ((rc = SPI_connect()) != SPI_OK_CONNECT)
-			elog(ERROR, "SPI_connect failed: %s", SPI_result_code_string(rc));
-
-		/*
-		 * Set up a fake fcinfo with just enough info to satisfy
-		 * plisql_compile().
-		 */
-		MemSet(fake_fcinfo, 0, SizeForFunctionCallInfo(0));
-		MemSet(&flinfo, 0, sizeof(flinfo));
-		fake_fcinfo->flinfo = &flinfo;
-		flinfo.fn_oid = funcoid;
-		flinfo.fn_mcxt = CurrentMemoryContext;
-		if (is_dml_trigger)
-		{
-			MemSet(&trigdata, 0, sizeof(trigdata));
-			trigdata.type = T_TriggerData;
-			fake_fcinfo->context = (Node *) &trigdata;
-			save_nestlevel = plisql_begin_inline_trigger(funcoid);
-		}
-		else if (is_event_trigger)
-		{
-			MemSet(&etrigdata, 0, sizeof(etrigdata));
-			etrigdata.type = T_EventTriggerData;
-			fake_fcinfo->context = (Node *) &etrigdata;
-		}
-
 		PG_TRY();
 		{
-			/* Test-compile the function */
-			plisql_compile(fake_fcinfo, true);
+			plisql_test_compile(&test);
 		}
-		PG_CATCH();
+		PG_FINALLY();
 		{
-			/*
-			 * Disconnect from SPI manager
-			 */
-			if ((rc = SPI_finish()) != SPI_OK_FINISH)
-				elog(ERROR, "SPI_finish failed: %s", SPI_result_code_string(rc));
-
 			ReleaseSysCache(tuple);
-
-			PG_RE_THROW();
 		}
 		PG_END_TRY();
-
-		/*
-		 * Disconnect from SPI manager
-		 */
-		if ((rc = SPI_finish()) != SPI_OK_FINISH)
-			elog(ERROR, "SPI_finish failed: %s", SPI_result_code_string(rc));
-
-		if (save_nestlevel > 0)
-			AtEOXact_GUC(true, save_nestlevel);
 	}
+	else
+	{
+		Oid			namespaceId = proc->pronamespace;
+		bool		is_inline = !heap_attisnull(tuple, Anum_pg_proc_probin, NULL);
 
-	ReleaseSysCache(tuple);
+		ReleaseSysCache(tuple);
+		if (!is_inline &&
+			!plisql_try_compile(plisql_test_compile, &test, namespaceId))
+			(void) plisql_try_compile(plisql_record_signature_dependencies,
+									  &funcoid, namespaceId);
+	}
 
 	PG_RETURN_VOID();
 }

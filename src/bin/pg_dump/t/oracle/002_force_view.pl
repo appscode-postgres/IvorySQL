@@ -81,23 +81,14 @@ for my $source_port ($node->port, $node->oraport)
 			if ($format eq 'plain')
 			{
 				my $mode = $target_port == $node->oraport ? 'oracle' : 'pg';
-				my ($restore_path) = slurp_file($dump) =~
-				  /^SELECT pg_catalog.set_config\('search_path', '([^']*)', false\);/m;
-				die 'dump has no search_path setting' unless defined $restore_path;
-				# An empty literal becomes NULL on the Oracle port, so obtain
-				# the effective value of the archive's initial setting there.
-				my %psql_opts = $target_port == $node->oraport
-				  ? (connect_to_oraport => 1) : ();
-				$restore_path = $node->safe_psql($dbname,
-					"SELECT pg_catalog.set_config('search_path', '$restore_path', false)",
-					%psql_opts);
-				$restore_path =~ s/'/''/g;
-				# Check before COMMIT, so SET LOCAL alone cannot hide a leaked
-				# parsing mode or search_path in a single-transaction restore.
+				# The script selects Oracle mode, but must leave the session in
+				# the mode of its port.  Check before COMMIT, so SET LOCAL alone
+				# cannot hide a leaked search_path in a single-transaction
+				# restore.
 				my $settings_check =
 				  "SELECT 1 / ((current_setting('ivorysql.compatible_mode') = '$mode' "
 				  . "AND current_setting('ivorysql.identifier_case_switch') = 'normal' "
-				  . "AND current_setting('search_path') = '$restore_path')::int)";
+				  . "AND COALESCE(length(current_setting('search_path')), 0) = 0)::int)";
 				$node->command_ok(
 					[
 						'psql', '-X', "--port=$target_port", "--dbname=$dbname",

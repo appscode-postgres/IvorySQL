@@ -357,12 +357,10 @@ CreatePackage_internal(const char *pkgname,
 	CommandCounterIncrement();
 
 	/*
-	 * pg_dump doesn't know the order of packages
-	 * so when we restore package, we doesn't check its
-	 * body and allow it to catalog
+	 * If check_function_bodies is off, this accepts any source, and only
+	 * tries to find out what it depends on.
 	 */
-	if (check_function_bodies)
-		ValidatroPackage(packageoid, false);
+	ValidatroPackage(packageoid, false, check_function_bodies);
 
 	table_close(rel, RowExclusiveLock);
 
@@ -534,12 +532,10 @@ CreatePackageBody_internal(const char *pkgname,
 	CommandCounterIncrement();
 
 	/*
-	 * pg_dump doesn't know the order of packages
-	 * so when we restore package, we don't check its
-	 * body and allow it to catalog
+	 * If check_function_bodies is off, this accepts any source, and only
+	 * tries to find out what it depends on.
 	 */
-	if (check_function_bodies)
-		ValidatroPackage(bodyid, true);
+	ValidatroPackage(bodyid, true, check_function_bodies);
 
 	table_close(rel, RowExclusiveLock);
 	table_close(pkgrel, AccessShareLock);
@@ -1129,9 +1125,9 @@ AlterPackage(AlterPackageStmt *stmt)
 				/* if has body, we cimpile include body */
 				bodyid = get_package_bodyid(pkgoid, true);
 				if (OidIsValid(bodyid))
-					ValidatroPackage(bodyid, true);
+					ValidatroPackage(bodyid, true, true);
 				else
-					ValidatroPackage(pkgoid, false);
+					ValidatroPackage(pkgoid, false, true);
 			}
 			break;
 		case alter_compile_body:
@@ -1151,7 +1147,7 @@ AlterPackage(AlterPackageStmt *stmt)
 				/* free package cache */
 				FreePackageCache(&pkgoid);
 				bodyid = ((Form_pg_package_body) GETSTRUCT(bodytup))->oid;
-				ValidatroPackage(bodyid, true);
+				ValidatroPackage(bodyid, true, true);
 
 				heap_freetuple(bodytup);
 				table_close(bodyrel, NoLock);
@@ -1593,9 +1589,9 @@ get_functup_bytypenames(Oid namespaceid,
 	/* Search syscache by name only */
 	catlist = SearchSysCacheList1(PROCNAMEARGSNSP, CStringGetDatum(func_name));
 
-	for (i = 0; i < catlist->n_members; i++)
+	for (int member = 0; member < catlist->n_members; member++)
 	{
-		HeapTuple	proctup = &catlist->members[i]->tuple;
+		HeapTuple	proctup = &catlist->members[member]->tuple;
 		Form_pg_proc procform = (Form_pg_proc) GETSTRUCT(proctup);
 		Oid 	   *proargtypes = procform->proargtypes.values;
 		int 		pronargs = procform->pronargs;

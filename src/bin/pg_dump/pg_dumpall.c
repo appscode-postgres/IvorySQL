@@ -204,6 +204,7 @@ main(int argc, char *argv[])
 	bool		globals_only = false;
 	bool		roles_only = false;
 	bool		tablespaces_only = false;
+	PGresult   *mode_res;
 	PGconn	   *conn;
 	int			encoding;
 	int			c,
@@ -543,9 +544,17 @@ main(int argc, char *argv[])
 			exit_nicely(1);
 		}
 	}
-#ifdef IvorySQL
-		getDbCompatibleMode(conn);
-#endif
+
+	/* Dump an Oracle-mode cluster in the same way through either port */
+	mode_res = executeQuery(conn, DATABASE_MODE_SQL);
+	if (PQntuples(mode_res) == 1 &&
+		strcmp(PQgetvalue(mode_res, 0, 0), "oracle") == 0)
+	{
+		executeCommand(conn, SET_ORACLE_MODE_SQL);
+		PQclear(executeQuery(conn, ALWAYS_SECURE_SEARCH_PATH_SQL));
+		db_mode = DB_ORACLE;
+	}
+	PQclear(mode_res);
 
 	/*
 	 * Get a list of database names that match the exclude patterns
@@ -623,6 +632,11 @@ main(int argc, char *argv[])
 	 * database.  Everything we're restoring here is a global, so whichever
 	 * database we're connected to at the moment is fine.
 	 */
+
+	if (db_mode == DB_ORACLE)
+		fprintf(OPF,
+				"-- The target must be a cluster in Oracle mode (initdb -m oracle).\n"
+				"%s\n", SET_ORACLE_MODE_SQL);
 
 	/* Restore will need to write to the target cluster */
 	fprintf(OPF, "SET default_transaction_read_only = off;\n\n");

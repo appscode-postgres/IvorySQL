@@ -149,6 +149,34 @@ replace_synonym_in_typename(TypeName *typeName)
 }
 
 /*
+ * Get the string for the catalog that stands for [schema.]relation.column%TYPE
+ * or [schema.]relation%ROWTYPE in the signature of a PL/iSQL function.
+ *
+ * The name will be looked up again with another search path, so it must have
+ * the schema.  Not so for a temporary table, though, because the name of its
+ * schema is of no use in other sessions.
+ */
+static char *
+relation_typename_to_string(TypeName *typeName)
+{
+	if (list_length(typeName->names) == (typeName->pct_type ? 2 : 1))
+	{
+		Oid			relid = RelnameGetRelid(strVal(linitial(typeName->names)));
+
+		if (OidIsValid(relid) &&
+			get_rel_persistence(relid) != RELPERSISTENCE_TEMP)
+		{
+			typeName = copyObject(typeName);
+			typeName->names =
+				lcons(makeString(get_namespace_name(get_rel_namespace(relid))),
+					  typeName->names);
+		}
+	}
+
+	return nodeToString(typeName);
+}
+
+/*
  *	 Examine the RETURNS clause of the CREATE FUNCTION statement
  *	 and return information about it as *prorettype_p and *returnsSet_p.
  *
@@ -226,7 +254,7 @@ compute_return_type(TypeName *returnType, Oid languageOid,
 			languageOid == LANG_PLISQL_OID &&
 			(returnType->pct_type || returnType->row_type))
 		{
-			*rettypename = nodeToString(returnType);
+			*rettypename = relation_typename_to_string(returnType);
 		}
 
 		ReleaseSysCache(typtup);
@@ -712,7 +740,7 @@ interpret_function_parameter_list(ParseState *pstate,
 			relid = RangeVarGetRelid(rel, NoLock, false);
 			if (OidIsValid(relid))
 			{
-				typeNames[i] = CStringGetTextDatum(nodeToString(t));
+				typeNames[i] = CStringGetTextDatum(relation_typename_to_string(t));
 				has_rel_type = true;
 			}
 		}
@@ -732,7 +760,7 @@ interpret_function_parameter_list(ParseState *pstate,
 			relid = RangeVarGetRelid(rel, NoLock, false);
 			if (OidIsValid(relid))
 			{
-				typeNames[i] = CStringGetTextDatum(nodeToString(t));
+				typeNames[i] = CStringGetTextDatum(relation_typename_to_string(t));
 				has_rel_type = true;
 			}
 		}

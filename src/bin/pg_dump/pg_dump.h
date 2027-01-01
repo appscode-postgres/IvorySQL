@@ -44,6 +44,7 @@ typedef enum
 	DO_TYPE,
 	DO_SHELL_TYPE,
 	DO_PACKAGE,
+	DO_PACKAGE_BODY,
 	DO_SYNONYM,
 	DO_FUNC,
 	DO_AGG,
@@ -244,13 +245,17 @@ typedef struct _shellTypeInfo
 typedef struct _pkgInfo
 {
 	DumpableObject dobj;
+	DumpableAcl dacl;
 	const char *rolname;		/* name of owner */
-	char		*pkgacl;
-	char		*rpkgacl;
-	char		*initpkgacl;
-	char		*initrpkgacl;
-	DumpableAcl	dacl;
 } PkgInfo;
+
+/* The body of a package, or the methods of an object type */
+typedef struct _pkgBodyInfo
+{
+	DumpableObject dobj;
+	const DumpableObject *parent;	/* the package or type */
+	const char *rolname;		/* name of owner */
+} PkgBodyInfo;
 
 typedef struct _synonymInfo
 {
@@ -821,7 +826,8 @@ extern void sortDumpableObjectsByTypeName(DumpableObject **objs, int numObjs);
  */
 extern void getNamespaces(Archive *fout);
 extern ExtensionInfo *getExtensions(Archive *fout, int *numExtensions);
-extern PkgInfo * getPackages(Archive *fout, int *numPkgs);
+extern PkgInfo *getPackages(Archive *fout, int *numPkgs);
+extern void getPackageBodies(Archive *fout);
 extern void getSynonyms(Archive *fout);
 extern void getTypes(Archive *fout);
 extern void getFuncs(Archive *fout);

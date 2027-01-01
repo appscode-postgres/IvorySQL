@@ -891,3 +891,5 @@ NOTICE:  test_types: num=1, str=test_value, extra=0
 NOTICE:  test_types: num=2, str=literal, extra=99
 NOTICE:  test_types: num=3, str=test_value, extra=0
 NOTICE:  test_types: num=99, str=test_value, extra=10
+-- other tests have a procedure of this name, too
+DROP PROCEDURE p1;

@@ -172,7 +172,8 @@ typedef struct
 													TupleDesc *resultTupleDesc);
 	List	   *(*get_internal_func_outargs) (FuncExpr *fexpr);
 	char	   *(*get_inernal_func_result_name) (FuncExpr *fexpr);
-	void		(*package_validator) (Oid objectId, bool is_body);
+	void		(*package_validator) (Oid objectId, bool is_body,
+									  bool check);
 	PackageCacheItem *(*package_handle) (Oid objectId, bool is_body);
 	void	   *(*package_parse) (ParseState *pstate,
 								  PackageCacheItem * item,

@@ -813,3 +813,6 @@ BEGIN
     test_types(p_num => v_num, p_str => v_str, p_extra => 10);
 END;
 $$ LANGUAGE plisql;
+
+-- other tests have a procedure of this name, too
+DROP PROCEDURE p1;

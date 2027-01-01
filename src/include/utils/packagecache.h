@@ -103,7 +103,7 @@ typedef enum
 
 extern PackageCacheItem *PackageCacheLookup(PackageCacheKey *key);
 extern bool PackageCacheIsValid(PackageCacheKey *key, bool check_body);
-extern void ValidatroPackage(Oid objectid, bool is_body);
+extern void ValidatroPackage(Oid objectid, bool is_body, bool check);
 extern PackageCacheItem *PackageHandle(Oid objectid, bool is_body);
 extern void FreePackageCache(PackageCacheKey *key);
 extern PackageCacheItem *PackageCacheDelete(PackageCacheKey *key);

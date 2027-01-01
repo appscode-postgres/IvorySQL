@@ -24,6 +24,7 @@
 #include "access/transam.h"
 #include "access/xact.h"
 #include "access/xloginsert.h"
+#include "catalog/binary_upgrade.h"
 #include "catalog/dependency.h"
 #include "catalog/indexing.h"
 #include "catalog/namespace.h"
@@ -45,6 +46,7 @@
 #include "storage/smgr.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
+#include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/pg_lsn.h"
 #include "utils/resowner.h"
@@ -55,6 +57,10 @@
 #include "catalog/pg_namespace_d.h"
 #include "common/fe_memutils.h"
 
+
+/* Potentially set by pg_upgrade_support functions */
+Oid			binary_upgrade_next_rowid_seq_pg_class_oid = InvalidOid;
+RelFileNumber binary_upgrade_next_rowid_seq_pg_class_relfilenumber = InvalidRelFileNumber;
 
 /*
  * We don't want to log each fetching of a value from a sequence,
@@ -211,7 +217,27 @@ DefineSequence(ParseState *pstate, CreateSeqStmt *seq)
 	stmt->if_not_exists = seq->if_not_exists;
 	stmt->with_rowid_seq = seq->with_rowid;
 
-	address = DefineRelation(stmt, RELKIND_SEQUENCE, seq->ownerId, NULL, NULL);
+	if (IsBinaryUpgrade && seq->with_rowid)
+	{
+		/*
+		 * This comes from a CREATE TABLE ... WITH ROWID, so the preset OIDs
+		 * are for the table.  The sequence has its own.
+		 */
+		Oid			table_oid = binary_upgrade_next_heap_pg_class_oid;
+		RelFileNumber table_relfilenumber = binary_upgrade_next_heap_pg_class_relfilenumber;
+
+		binary_upgrade_next_heap_pg_class_oid = binary_upgrade_next_rowid_seq_pg_class_oid;
+		binary_upgrade_next_heap_pg_class_relfilenumber = binary_upgrade_next_rowid_seq_pg_class_relfilenumber;
+		binary_upgrade_next_rowid_seq_pg_class_oid = InvalidOid;
+		binary_upgrade_next_rowid_seq_pg_class_relfilenumber = InvalidRelFileNumber;
+
+		address = DefineRelation(stmt, RELKIND_SEQUENCE, seq->ownerId, NULL, NULL);
+
+		binary_upgrade_next_heap_pg_class_oid = table_oid;
+		binary_upgrade_next_heap_pg_class_relfilenumber = table_relfilenumber;
+	}
+	else
+		address = DefineRelation(stmt, RELKIND_SEQUENCE, seq->ownerId, NULL, NULL);
 	seqoid = address.objectId;
 	Assert(seqoid != InvalidOid);
 
@@ -2515,6 +2541,10 @@ process_owned_by(Relation seqrel, List *owned_by, bool for_identity)
 		depobject.objectId = RelationGetRelid(seqrel);
 		depobject.objectSubId = 0;
 		recordDependencyOn(&depobject, &refobject, deptype);
+
+		/* the relcache entry of a table WITH ROWID has its sequence */
+		if (seqrel->rd_rel->relhasrowid)
+			CacheInvalidateRelcache(tablerel);
 	}
 
 	/* Done, but hold lock until commit */

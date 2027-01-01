@@ -384,7 +384,7 @@ format_procedure_extended(Oid procedure_oid, uint16 flags)
 				appendStringInfoString(&buf,
 								   (flags & FORMAT_PROC_FORCE_QUALIFY) != 0 ?
 								   TypeNameToQuoteString(tname):
-								   TypeNameToString(tname));
+								   SignatureTypeNameToString(tname));
 				pfree(tname);
 			}
 			else

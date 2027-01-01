@@ -5246,6 +5246,29 @@ command_fails_like(
 	'pg_dump: option --table rejects cross-database three part table names with embedded dots'
 );
 
+# The expected definitions are in PostgreSQL's spelling.  In an Oracle-mode
+# cluster, pg_dump writes some types and options as Oracle's grammar needs them.
+my $oracle_mode = $node->safe_psql('postgres',
+	"SELECT count(*) FROM pg_settings WHERE name = 'ivorysql.database_mode' AND setting = 'oracle'"
+);
+
+sub pg_spelling
+{
+	my ($dump) = @_;
+	my %name = (
+		'bool' => 'boolean',
+		'bit' => 'bit',
+		'date' => 'date',
+		'float8' => 'double precision',
+		'int8' => 'bigint',
+		'timestamptz' => 'timestamp with time zone');
+
+	$dump =~ s/\bpg_catalog\.(bool|bit|date|float8|int8|timestamptz)\b(?!')/$name{$1}/g;
+	$dump =~ s/^    NO(MINVALUE|MAXVALUE)$/    NO $1/mg;
+	$dump =~ s/^    NOCACHE ?/    CACHE 1/mg;
+	return $dump;
+}
+
 #########################################
 # Run all runs
 
@@ -5292,6 +5315,9 @@ foreach my $run (sort keys %pgdump_runs)
 	}
 
 	my $output_file = slurp_file("$tempdir/${run}.sql");
+
+	# An Oracle-mode cluster is dumped in Oracle's dialect.
+	$output_file = pg_spelling($output_file) if $oracle_mode;
 
 	#########################################
 	# Run all tests where this run is included

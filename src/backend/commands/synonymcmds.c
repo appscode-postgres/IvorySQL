@@ -33,6 +33,7 @@
 
 static Oid	get_synonym_creation_namespace(CreateSynonymStmt *stmt,
 										   char **name);
+static bool is_system_schema(Oid namespaceId);
 static char *get_target_schema(const char *name);
 
 /*
@@ -207,11 +208,24 @@ get_synonym_creation_namespace(CreateSynonymStmt *stmt, char **name)
 }
 
 /*
+ * Is this one of the schemas that are always in the search path?
+ */
+static bool
+is_system_schema(Oid namespaceId)
+{
+	return IsCatalogNamespace(namespaceId) || namespaceId == PG_SYS_NAMESPACE;
+}
+
+/*
  * Find the schema for a target that was given without one.
  *
  * If the search path leads to an object or a private synonym, that is what
  * the user means.  Otherwise it is an object yet to be created, or a public
  * synonym.  Oracle records the current schema then, and so do we.
+ *
+ * The system schemas are searched last, although they come first in the search
+ * path: they have functions and types of common names, which must not take the
+ * place of the user's own objects.
  */
 static char *
 get_target_schema(const char *name)
@@ -222,13 +236,12 @@ get_target_schema(const char *name)
 
 	foreach_oid(nspoid, path)
 	{
-		if (SynonymNameIsUsed(name, nspoid))
+		if (!is_system_schema(nspoid) && SynonymNameIsUsed(name, nspoid))
 		{
 			namespaceId = nspoid;
 			break;
 		}
 	}
-	list_free(path);
 
 	if (!OidIsValid(namespaceId) &&
 		OidIsValid(synonymOid = SynnameGetSynid(name)))
@@ -241,6 +254,19 @@ get_target_schema(const char *name)
 		namespaceId = ((Form_pg_synonym) GETSTRUCT(tuple))->synnamespace;
 		ReleaseSysCache(tuple);
 	}
+
+	if (!OidIsValid(namespaceId))
+	{
+		foreach_oid(nspoid, path)
+		{
+			if (is_system_schema(nspoid) && SynonymNameIsUsed(name, nspoid))
+			{
+				namespaceId = nspoid;
+				break;
+			}
+		}
+	}
+	list_free(path);
 
 	if (!OidIsValid(namespaceId))
 	{

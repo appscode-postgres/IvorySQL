@@ -52,6 +52,29 @@
 	"('nls_timestamp_tz_format', 'SYYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')) " \
 	"f(name, format) ON s.name = f.name"
 
+/*
+ * Is this an Oracle-mode cluster, i.e. one made by initdb -m oracle?  Returns
+ * no row if the server doesn't know the parameter.
+ */
+#define DATABASE_MODE_SQL \
+	"SELECT setting FROM pg_catalog.pg_settings " \
+	"WHERE name = 'ivorysql.database_mode'"
+
+/*
+ * Commands that give a session the settings on which the definitions in an
+ * Oracle-mode cluster depend.
+ *
+ * The port decides which grammar a session starts with, and the statements
+ * for synonyms, packages and the like exist in Oracle's only.  With these
+ * settings a dump is the same whichever port it is taken from, and can be
+ * restored through either.  They must come before the search_path is set,
+ * because Oracle mode would turn the empty string into NULL.
+ */
+#define SET_ORACLE_MODE_SQL \
+	"SET ivorysql.compatible_mode = oracle;\n" \
+	"SET ivorysql.enable_emptystring_to_NULL = off;\n" \
+	"SET nls_length_semantics = byte;\n"
+
 extern char *sanitize_line(const char *str, bool want_hyphen);
 extern bool buildACLCommands(const char *name, const char *subname, const char *nspname,
 							 const char *type, const char *acls, const char *baseacls,

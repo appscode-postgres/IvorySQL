@@ -241,6 +241,7 @@ HandleSlashCmds(PsqlScanState scan_state,
 	backslashResult status;
 	char	   *cmd = NULL;
 	char	   *arg = NULL;
+	DBMode		scan_mode = db_mode;
 
 	Assert(scan_state != NULL);
 	Assert(cstack != NULL);
@@ -281,6 +282,10 @@ HandleSlashCmds(PsqlScanState scan_state,
 		status = PSQL_CMD_ERROR;
 	}
 
+	/* \parser may have changed db_mode, but this line has the old scanner */
+	psql_scan_slash_option_parser = scan_mode == DB_ORACLE ?
+		ora_psql_scan_slash_option : pg_psql_scan_slash_option;
+
 	if (status != PSQL_CMD_ERROR)
 	{
 		/*
@@ -309,9 +314,9 @@ HandleSlashCmds(PsqlScanState scan_state,
 	}
 
 	/* if there is a trailing \\, swallow it */
-	if (db_mode == DB_PG)
+	if (scan_mode == DB_PG)
 		psql_scan_slash_command_end(scan_state);
-	else if (db_mode == DB_ORACLE)
+	else if (scan_mode == DB_ORACLE)
 		ora_psql_scan_slash_command_end(scan_state);
 
 	free(cmd);

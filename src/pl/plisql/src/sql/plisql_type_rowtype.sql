@@ -2392,7 +2392,7 @@ END;
 /
 SELECT prostatus FROM pg_proc WHERE proname like 'fun1'; --n
 SELECT count(*) FROM pg_depend d, pg_class c, pg_proc p 
-  WHERE d.refobjid = c.oid AND d.objid = p.oid; --0
+  WHERE d.refobjid = c.oid AND d.objid = p.oid; --2, recorded without check, too
 
 SELECT fun1(2,2);
 ALTER FUNCTION fun1 COMPILE;
@@ -2413,7 +2413,7 @@ END;
 SELECT prostatus FROM pg_proc WHERE proname like 'fun1'; --n
 
 SELECT count(*) FROM pg_depend d, pg_class c, pg_proc p 
-  WHERE d.refobjid = c.oid AND d.objid = p.oid; --0
+  WHERE d.refobjid = c.oid AND d.objid = p.oid; --1, the signature's
 
 SELECT fun1(2,2) FROM DUAL; --3
 

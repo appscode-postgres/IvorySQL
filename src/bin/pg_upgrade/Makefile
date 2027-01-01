@@ -69,8 +69,11 @@ check:
 installcheck:
 	$(prove_installcheck)
 
-#oracle-check:
-#	$(oracle_prove_check)
+# The other tests are written for PostgreSQL mode.
+oracle-check oracle-installcheck: PROVE_TESTS = t/oracle/*.pl
 
-#oracle-installcheck:
-#	$(oracle_prove_installcheck)
+oracle-check:
+	$(oracle_prove_check)
+
+oracle-installcheck:
+	$(oracle_prove_installcheck)

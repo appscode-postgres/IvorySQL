@@ -615,6 +615,42 @@ TypeNameToQuoteString(const TypeName *typeName)
 }
 
 /*
+ * Print the name of an argument or result type as it is kept in pg_proc.
+ *
+ * The relation in %TYPE and %ROWTYPE has been qualified with its schema when
+ * the function was created.  Leave the schema out if the relation is visible,
+ * like we do with any other type.
+ */
+char *
+SignatureTypeNameToString(const TypeName *typeName)
+{
+	int			nnames = list_length(typeName->names);
+
+	/* schema.relation, followed by a column in case of %TYPE */
+	if ((typeName->pct_type && nnames == 3) ||
+		(typeName->row_type && nnames == 2))
+	{
+		char	   *relname = strVal(lsecond(typeName->names));
+		Oid			namespaceId;
+		Oid			relid;
+
+		namespaceId = LookupNamespaceNoError(strVal(linitial(typeName->names)));
+		relid = OidIsValid(namespaceId) ?
+			get_relname_relid(relname, namespaceId) : InvalidOid;
+
+		if (OidIsValid(relid) && RelnameGetRelid(relname) == relid)
+		{
+			TypeName	unqualified = *typeName;
+
+			unqualified.names = list_copy_tail(typeName->names, 1);
+			return TypeNameToQuoteString(&unqualified);
+		}
+	}
+
+	return TypeNameToQuoteString(typeName);
+}
+
+/*
  * TypeNameListToString
  *		Produce a string representing the name(s) of a List of TypeNames
  */
