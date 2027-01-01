@@ -137,6 +137,7 @@ tests += {
       'plisql_rights',
       'plisql_unchanged',
       'plisql_statement_rollback',
+      'plisql_error_kept_rows',
       'plisql_package_rights',
       'plisql_package_state',
       'plisql_sys_refcursor',
