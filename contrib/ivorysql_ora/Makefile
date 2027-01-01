@@ -139,6 +139,7 @@ ORA_REGRESS = \
 	dbms_utility \
 	ora_dbms_output \
 	ora_ascii \
+	ora_chr \
 	ora_stragg \
 	dbms_lock \
 	utl_file \

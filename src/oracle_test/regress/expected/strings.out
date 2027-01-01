@@ -3125,13 +3125,13 @@ SELECT translate('12345', '134', 'a');
 SELECT ascii('x');
  ascii 
 -------
-   120
+ 120
 (1 row)
 
 SELECT ascii('');
  ascii 
 -------
-     0
+ 
 (1 row)
 
 SELECT chr(65);

@@ -21687,6 +21687,16 @@ func_application: func_name '(' a_expr DEFAULT a_expr ON CONVERSION_P ERROR_P ')
 				}
 			| func_name '(' a_expr USING ColId ')'
 				{
+					/* CHR(x USING NCHAR_CS) is NCHR(x) */
+					if (strcmp(strVal(llast($1)), "chr") == 0 &&
+						strcmp($5, "nchar_cs") == 0)
+					{
+						$$ = (Node *) makeFuncCall(OracleSystemFuncName("nchr"),
+												   list_make1($3),
+												   COERCE_EXPLICIT_CALL, @1);
+						break;
+					}
+
 					/* TRANSLATE(x USING CHAR_CS) has another character set in Oracle */
 					if (strcmp(strVal(llast($1)), "translate") != 0 ||
 						(strcmp($5, "char_cs") != 0 && strcmp($5, "nchar_cs") != 0))

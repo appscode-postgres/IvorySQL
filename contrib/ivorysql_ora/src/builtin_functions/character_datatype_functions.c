@@ -28,6 +28,9 @@
  */
 
 #include "postgres.h"
+
+#include <math.h>
+
 #include "fmgr.h"
 #include "varatt.h"
 
@@ -2086,8 +2089,10 @@ ora_asciistr(PG_FUNCTION_ARGS) {
 	
 	initStringInfo(&output);
 	str_arg = PG_GETARG_TEXT_PP(0);
-	str = VARDATA_ANY(str_arg);
-	end = str + VARSIZE_ANY_EXHDR(str_arg);
+	str = pg_server_to_any(VARDATA_ANY(str_arg), VARSIZE_ANY_EXHDR(str_arg),
+						   PG_UTF8);
+	end = str + (str == VARDATA_ANY(str_arg) ?
+				 VARSIZE_ANY_EXHDR(str_arg) : strlen(str));
 
     while (str < end) {
         unsigned char c = *str;
@@ -2736,6 +2741,125 @@ ora_ascii(PG_FUNCTION_ARGS)
 	}
 
     PG_RETURN_INT32((unsigned char) str[0]);
+}
+
+
+/*******************************************************************
+ * CHR, NCHR and ASCII
+ *
+ * For CHR and ASCII, the number of a character is its bytes in the encoding of
+ * the database, so that CHR(50089) is 'é' in UTF8 (0xC3A9), and ASCII('é') is
+ * 50089.  PostgreSQL has the code in Unicode, 233, instead.  NCHR takes a code
+ * unit of UTF-16, as the national character set of Oracle usually has.
+ *******************************************************************/
+PG_FUNCTION_INFO_V1(ora_chr);
+PG_FUNCTION_INFO_V1(ora_chr_int4);
+PG_FUNCTION_INFO_V1(ora_nchr);
+PG_FUNCTION_INFO_V1(ora_ascii_text);
+
+/* The argument of CHR and NCHR has 32 bits.  A fraction is cut off. */
+static uint32
+get_character_number(float8 arg)
+{
+	arg = trunc(arg);
+	if (isnan(arg) || arg < 0 || arg > (float8) PG_UINT32_MAX)
+		ereport(ERROR,
+				(errcode(ERRCODE_NUMERIC_VALUE_OUT_OF_RANGE),
+				 errmsg("ORA-01426: numeric overflow"),
+				 errdetail("The number of a character must be between 0 and 4294967295.")));
+	return (uint32) arg;
+}
+
+static text *
+character_from_number(uint32 number)
+{
+	char		buf[4];
+	int			len = 0;
+
+	/* a character has one byte only, and Oracle takes the last one */
+	if (pg_database_encoding_max_length() == 1)
+		number &= 0xFF;
+
+	for (int shift = 24; shift >= 0; shift -= 8)
+	{
+		char		byte = (char) ((number >> shift) & 0xFF);
+
+		if (len > 0 || byte != 0 || shift == 0)
+			buf[len++] = byte;
+	}
+
+	if (memchr(buf, 0, len) != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				 errmsg("null character not permitted")));
+
+	if (!pg_verifymbstr(buf, len, true))
+	{
+		char		hex[2 * sizeof(buf) + 1];
+
+		for (int i = 0; i < len; i++)
+			snprintf(hex + 2 * i, 3, "%02X", (unsigned char) buf[i]);
+		ereport(ERROR,
+				(errcode(ERRCODE_CHARACTER_NOT_IN_REPERTOIRE),
+				 errmsg("ORA-29275: partial multibyte character"),
+				 errdetail("CHR(%u) has the bytes 0x%s, which are no character in the encoding \"%s\".",
+						   number, hex, GetDatabaseEncodingName()),
+				 (number < 0xD800) ?
+				 errhint("Use NCHR(%u) for the character with this code in Unicode.",
+						 number) : 0));
+	}
+	return cstring_to_text_with_len(buf, len);
+}
+
+Datum
+ora_chr(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_TEXT_P(character_from_number(get_character_number(PG_GETARG_FLOAT8(0))));
+}
+
+Datum
+ora_chr_int4(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_TEXT_P(character_from_number(get_character_number(PG_GETARG_INT32(0))));
+}
+
+Datum
+ora_nchr(PG_FUNCTION_ARGS)
+{
+	char32_t	unit = get_character_number(PG_GETARG_FLOAT8(0)) & 0xFFFF;
+	unsigned char buf[MAX_UNICODE_EQUIVALENT_STRING + 1];
+
+	if (unit == 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				 errmsg("null character not permitted")));
+	if (is_utf16_surrogate_first(unit) || is_utf16_surrogate_second(unit))
+		ereport(ERROR,
+				(errcode(ERRCODE_CHARACTER_NOT_IN_REPERTOIRE),
+				 errmsg("ORA-29275: partial multibyte character"),
+				 errdetail("NCHR(%u) is only one half of a character in UTF-16.",
+						   (unsigned int) unit),
+				 errhint("Use UNISTR with both halves, as in UNISTR('\\D83D\\DE00').")));
+
+	pg_unicode_to_server(unit, buf);
+	PG_RETURN_TEXT_P(cstring_to_text((char *) buf));
+}
+
+Datum
+ora_ascii_text(PG_FUNCTION_ARGS)
+{
+	text	   *str = PG_GETARG_TEXT_PP(0);
+	const unsigned char *data = (const unsigned char *) VARDATA_ANY(str);
+	int			len = VARSIZE_ANY_EXHDR(str);
+	int64		result = 0;
+
+	if (len == 0)
+		PG_RETURN_NULL();
+
+	len = pg_mblen_with_len((const char *) data, len);
+	for (int i = 0; i < len; i++)
+		result = (result << 8) | data[i];
+	PG_RETURN_NUMERIC(int64_to_numeric(result));
 }
 
 

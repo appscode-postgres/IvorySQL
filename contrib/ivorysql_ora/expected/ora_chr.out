@@ -1,0 +1,161 @@
+--
+-- CHR, NCHR, ASCII, UNISTR and ASCIISTR
+--
+-- The number of a character is its bytes in the encoding of the database
+--
+SELECT CHR(65) AS a, CHR(65.7) AS cut, CHR('65') AS str, CHR(NULL) IS NULL AS null, CHR(50089) AS e_acute, CHR(14844588) AS euro, CHR(4036991104) AS emoji FROM dual;
+ a | cut | str | null | e_acute | euro | emoji 
+---+-----+-----+------+---------+------+-------
+ A | A   | A   | t    | é       | €    | 😀
+(1 row)
+
+SELECT LENGTH(CHR(50089)) AS len, LENGTHB(CHR(50089)) AS lenb, RAWTOHEX(UTL_RAW.CAST_TO_RAW(CHR(321))) AS two FROM dual;
+ len | lenb | two  
+-----+------+------
+   1 |    2 | 0141
+(1 row)
+
+SELECT ASCII('A') AS a, ASCII('é') AS e_acute, ASCII('€uro') AS euro, ASCII('😀') AS emoji, ASCII('') IS NULL AS null, ASCII(321) AS num FROM dual;
+ a  | e_acute |   euro   |   emoji    | null | num 
+----+---------+----------+------------+------+-----
+ 65 | 50089   | 14844588 | 4036991104 | t    |  51
+(1 row)
+
+-- these bytes are no character
+SELECT CHR(233) FROM dual;
+ERROR:  ORA-29275: partial multibyte character
+DETAIL:  CHR(233) has the bytes 0xE9, which are no character in the encoding "UTF8".
+HINT:  Use NCHR(233) for the character with this code in Unicode.
+SELECT CHR(8364) FROM dual;
+ERROR:  ORA-29275: partial multibyte character
+DETAIL:  CHR(8364) has the bytes 0x20AC, which are no character in the encoding "UTF8".
+HINT:  Use NCHR(8364) for the character with this code in Unicode.
+SELECT CHR(50000) FROM dual;
+ERROR:  ORA-29275: partial multibyte character
+DETAIL:  CHR(50000) has the bytes 0xC350, which are no character in the encoding "UTF8".
+HINT:  Use NCHR(50000) for the character with this code in Unicode.
+SELECT CHR(4294967295) FROM dual;
+ERROR:  ORA-29275: partial multibyte character
+DETAIL:  CHR(4294967295) has the bytes 0xFFFFFFFF, which are no character in the encoding "UTF8".
+SELECT CHR(0) FROM dual;
+ERROR:  null character not permitted
+SELECT CHR(256) FROM dual;
+ERROR:  null character not permitted
+-- and these no number of a character
+SELECT CHR(-1) FROM dual;
+ERROR:  ORA-01426: numeric overflow
+DETAIL:  The number of a character must be between 0 and 4294967295.
+SELECT CHR(4294967296) FROM dual;
+ERROR:  ORA-01426: numeric overflow
+DETAIL:  The number of a character must be between 0 and 4294967295.
+SELECT CHR(0d/0) FROM dual;
+ERROR:  ORA-01426: numeric overflow
+DETAIL:  The number of a character must be between 0 and 4294967295.
+-- NCHR has the code in UTF-16
+SELECT NCHR(65) AS a, NCHR(233) AS e_acute, NCHR(8364) AS euro, CHR(233 USING NCHAR_CS) AS chr_using, NCHR(65601) AS modulo, NCHR(NULL) IS NULL AS null FROM dual;
+ a | e_acute | euro | chr_using | modulo | null 
+---+---------+------+-----------+--------+------
+ A | é       | €    | é         | A      | t
+(1 row)
+
+SELECT NCHR(55357) FROM dual;
+ERROR:  ORA-29275: partial multibyte character
+DETAIL:  NCHR(55357) is only one half of a character in UTF-16.
+HINT:  Use UNISTR with both halves, as in UNISTR('\D83D\DE00').
+SELECT NCHR(65536) FROM dual;
+ERROR:  null character not permitted
+SELECT NCHR(-1) FROM dual;
+ERROR:  ORA-01426: numeric overflow
+DETAIL:  The number of a character must be between 0 and 4294967295.
+SELECT CHR(65 USING CHAR_CS) FROM dual;
+ERROR:  syntax error at or near ")"
+LINE 1: SELECT CHR(65 USING CHAR_CS) FROM dual;
+                                   ^
+SELECT UNISTR('\00e9\20AC') AS a, UNISTR('a\\b') AS b, UNISTR('\D83D\DE00') AS pair, UNISTR('é') AS c, UNISTR(NULL) IS NULL AS null FROM dual;
+ a  |  b  | pair | c | null 
+----+-----+------+---+------
+ é€ | a\b | 😀   | é | t
+(1 row)
+
+SELECT UNISTR('\D83D') FROM dual;
+ERROR:  invalid Unicode surrogate pair
+SELECT UNISTR('\00g1') FROM dual;
+ERROR:  invalid Unicode escape
+HINT:  Unicode escapes must be \XXXX, \+XXXXXX, \uXXXX, or \UXXXXXXXX.
+SELECT UNISTR('\12') FROM dual;
+ERROR:  invalid Unicode escape
+HINT:  Unicode escapes must be \XXXX, \+XXXXXX, \uXXXX, or \UXXXXXXXX.
+SELECT ASCIISTR('aé€') AS a, ASCIISTR('😀') AS pair, ASCIISTR('a\b') AS b, ASCIISTR(NULL) IS NULL AS null, UNISTR(ASCIISTR('a\é😀')) AS back FROM dual;
+      a      |    pair    |    b    | null | back  
+-------------+------------+---------+------+-------
+ a\00E9\20AC | \D83D\DE00 | a\005Cb | t    | a\é😀
+(1 row)
+
+-- Columns, parameters and views
+CREATE TABLE ct (id integer, v varchar2(10), c char(5), l clob, n number);
+INSERT INTO ct VALUES (1, 'é', '€', 'é', 50089), (2, 'Az', 'B', 'C', 66);
+CREATE VIEW ct_v AS SELECT id, ASCII(v) AS v, ASCII(c) AS c, ASCII(l) AS l, CHR(n) AS chr, CHR(id + 64) AS chr_int,
+  CHR(n USING NCHAR_CS) AS chr_using FROM ct;
+\d+ ct_v
+                              View "public.ct_v"
+  Column   |  Type   | Collation | Nullable | Default | Storage  | Description 
+-----------+---------+-----------+----------+---------+----------+-------------
+ id        | integer |           |          |         | plain    | 
+ v         | number  |           |          |         | main     | 
+ c         | number  |           |          |         | main     | 
+ l         | number  |           |          |         | main     | 
+ chr       | text    |           |          |         | extended | 
+ chr_int   | text    |           |          |         | extended | 
+ chr_using | text    |           |          |         | extended | 
+View definition:
+ SELECT id,
+    ascii(v::text) AS v,
+    ascii(c::text) AS c,
+    ascii(l::text) AS l,
+    chr(n::pg_catalog.float8) AS chr,
+    chr(id + 64) AS chr_int,
+    nchr(n::pg_catalog.float8) AS chr_using
+   FROM ct;
+
+SELECT * FROM ct_v ORDER BY id;
+ id |   v   |    c     |   l   | chr | chr_int | chr_using 
+----+-------+----------+-------+-----+---------+-----------
+  1 | 50089 | 14844588 | 50089 | é   | A       | 쎩
+  2 | 65    | 66       | 67    | B   | B       | B
+(2 rows)
+
+SELECT CHR($1) AS a, ASCII($2) AS b \bind 50089 é \g
+ a |   b   
+---+-------
+ é | 50089
+(1 row)
+
+-- there and back
+SELECT COUNT(*) AS n FROM (SELECT NCHR(LEVEL + 31) AS c FROM dual CONNECT BY LEVEL <= 2000) WHERE CHR(ASCII(c)) <> c;
+ n 
+---
+ 0
+(1 row)
+
+DECLARE
+  c varchar2(10) := CHR(50089) || CHR(10);
+BEGIN
+  RAISE NOTICE '% % %', LENGTH(c), ASCII(c), ASCII(SUBSTR(c, 2));
+  c := CHR(128);
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE '% %', SQLCODE, SQLERRM;
+END;
+/
+NOTICE:  2 50089 10
+NOTICE:  -29275 ORA-29275: partial multibyte character
+-- PostgreSQL mode has the code in Unicode
+SET ivorysql.compatible_mode TO pg;
+SELECT chr(233), ascii('é'), chr(8364), ascii('€');
+ chr | ascii | chr | ascii 
+-----+-------+-----+-------
+ é   |   233 | €   |  8364
+(1 row)
+
+RESET ivorysql.compatible_mode;
+DROP VIEW ct_v;
+DROP TABLE ct;

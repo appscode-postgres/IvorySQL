@@ -1179,6 +1179,29 @@ VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
    </listitem>
    <listitem>
     <para>
+     For <function>CHR</function> and <function>ASCII</function>, the number of a
+     character is its bytes in the encoding of the database: in
+     <literal>UTF8</literal>, <literal>CHR(50089)</literal> is
+     <literal>&eacute;</literal> (the bytes <literal>C3A9</literal>).
+     <function>NCHR</function> and <literal>CHR(n USING NCHAR_CS)</literal> take
+     the code in UTF-16, so <literal>NCHR(233)</literal> is the same character.
+     Oracle returns the bytes even if they are no character, as for
+     <literal>CHR(233)</literal>.  Here this raises
+     <literal>ORA-29275</literal>, and the number zero raises an error, too,
+     because strings cannot have such contents.  For the same reason,
+     <function>UNISTR</function> and <function>NCHR</function> do not return one
+     half of a surrogate pair.  <type>NVARCHAR2</type> has the encoding of the
+     database, so that <literal>ASCII(N'&eacute;')</literal> is also 50089 and not 233.
+    </para>
+    <para>
+     In PostgreSQL mode, <function>chr</function> and
+     <function>ascii</function> have the code in Unicode, unless the schema
+     <literal>sys</literal> is before <literal>pg_catalog</literal> in the
+     <varname>search_path</varname>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
      <function>SYS_GUID</function> returns <type>RAW(16)</type>.
     </para>
    </listitem>

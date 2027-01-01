@@ -159,10 +159,24 @@ RETURN sys.regexp_substr($1, $2, pg_catalog.trunc($3)::pg_catalog.int4,
 						 pg_catalog.trunc($4)::pg_catalog.int4, $5,
 						 pg_catalog.trunc($6)::pg_catalog.int4)::pg_catalog.text;
 
-CREATE FUNCTION sys.chr(pg_catalog.float8)
-RETURNS pg_catalog.text
-LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
-RETURN pg_catalog.chr(pg_catalog.trunc($1)::pg_catalog.int4);
+/*
+ * CHR and ASCII, where the number of a character is its bytes in the encoding
+ * of the database.  The old ASCII of a string returns an integer, and only the
+ * first byte.  It gets another name, as views can use it.
+ */
+CREATE FUNCTION sys.chr(pg_catalog.float8) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_chr'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.chr(pg_catalog.int4) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_chr_int4'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+ALTER FUNCTION sys.ascii(sys.oravarcharchar) RENAME TO _ascii_byte;
+
+CREATE FUNCTION sys.ascii(pg_catalog.text) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_ascii_text'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 /*
  * Mathematical functions of NUMBER.
@@ -1670,9 +1684,9 @@ CREATE FUNCTION sys.length4(pg_catalog.text) RETURNS pg_catalog.int4
 AS 'textlen' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
 
 /* The national character set is the one of the database. */
-CREATE FUNCTION sys.nchr(sys.number) RETURNS pg_catalog.text
-LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
-RETURN pg_catalog.chr(pg_catalog.trunc($1)::pg_catalog.int4);
+CREATE FUNCTION sys.nchr(pg_catalog.float8) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_nchr'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE FUNCTION sys.to_nchar(pg_catalog.text) RETURNS pg_catalog.text
 LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
