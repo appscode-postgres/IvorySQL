@@ -1,0 +1,114 @@
+--
+-- NUMBER and the other types of Oracle in parallel plans, in the estimates of
+-- the planner, and in JSON
+--
+CREATE TABLE par_agg AS
+  SELECT level / 3 AS n, level AS i, CAST(level AS varchar2(10)) AS v,
+         CAST(level / 4 AS binary_float) AS f, CAST(level / 4 AS binary_double) AS d,
+         DATE '2020-01-01' + level AS dt
+  FROM dual CONNECT BY level <= 1000;
+ANALYZE par_agg;
+-- every aggregate of these types is safe for parallel plans
+SELECT p.oid::regprocedure AS aggregate FROM pg_proc p
+WHERE p.pronamespace = 'sys'::regnamespace AND p.prokind = 'a' AND p.proparallel <> 's'
+ORDER BY p.oid;
+ aggregate 
+-----------
+(0 rows)
+
+SET parallel_setup_cost = 0;
+SET parallel_tuple_cost = 0;
+SET min_parallel_table_scan_size = 0;
+SET max_parallel_workers_per_gather = 2;
+EXPLAIN (COSTS OFF)
+SELECT sum(n), avg(n), min(n), max(n), stddev(n), variance(n), min(v), max(dt), min(f)
+FROM par_agg;
+                   QUERY PLAN                   
+------------------------------------------------
+ Finalize Aggregate
+   ->  Gather
+         Workers Planned: 2
+         ->  Partial Aggregate
+               ->  Parallel Seq Scan on par_agg
+(5 rows)
+
+SELECT sum(n), avg(n), min(n), max(n), min(v), max(v), min(dt), max(dt), min(f) FROM par_agg;
+                     sum                     |                     avg                     |                    min                     |                   max                    | min | max |    min     |    max     |   min    
+---------------------------------------------+---------------------------------------------+--------------------------------------------+------------------------------------------+-----+-----+------------+------------+----------
+ 166833.333333333333333333333333333333333333 | 166.833333333333333333333333333333333333333 | 0.3333333333333333333333333333333333333333 | 333.333333333333333333333333333333333333 | 1   | 999 | 2020-01-02 | 2022-09-27 | 2.5E-001
+(1 row)
+
+SELECT variance(n), var_pop(n), var_samp(n) FROM par_agg;
+                 variance                  | var_pop |                 var_samp                  
+-------------------------------------------+---------+-------------------------------------------
+ 9268.518518518518518518518518518518518518 | 9259.25 | 9268.518518518518518518518518518518518518
+(1 row)
+
+SELECT stddev(n), stddev_pop(n), stddev_samp(n) FROM par_agg;
+                  stddev                   |                stddev_pop                 |                stddev_samp                
+-------------------------------------------+-------------------------------------------+-------------------------------------------
+ 96.27314536524979725712245155255633845232 | 96.22499675240316681275556805498187893941 | 96.27314536524979725712245155255633845232
+(1 row)
+
+SET max_parallel_workers_per_gather = 0;
+SELECT sum(n), avg(n), min(n), max(n), min(v), max(v), min(dt), max(dt), min(f) FROM par_agg;
+                     sum                     |                     avg                     |                    min                     |                   max                    | min | max |    min     |    max     |   min    
+---------------------------------------------+---------------------------------------------+--------------------------------------------+------------------------------------------+-----+-----+------------+------------+----------
+ 166833.333333333333333333333333333333333333 | 166.833333333333333333333333333333333333333 | 0.3333333333333333333333333333333333333333 | 333.333333333333333333333333333333333333 | 1   | 999 | 2020-01-02 | 2022-09-27 | 2.5E-001
+(1 row)
+
+SELECT variance(n), var_pop(n), var_samp(n) FROM par_agg;
+                 variance                  | var_pop |                 var_samp                  
+-------------------------------------------+---------+-------------------------------------------
+ 9268.518518518518518518518518518518518518 | 9259.25 | 9268.518518518518518518518518518518518518
+(1 row)
+
+SELECT stddev(n), stddev_pop(n), stddev_samp(n) FROM par_agg;
+                  stddev                   |                stddev_pop                 |                stddev_samp                
+-------------------------------------------+-------------------------------------------+-------------------------------------------
+ 96.27314536524979725712245155255633845232 | 96.22499675240316681275556805498187893941 | 96.27314536524979725712245155255633845232
+(1 row)
+
+RESET max_parallel_workers_per_gather;
+RESET min_parallel_table_scan_size;
+RESET parallel_tuple_cost;
+RESET parallel_setup_cost;
+-- the histogram of a NUMBER is used inside of its steps, too
+CREATE FUNCTION estimated_rows(query text) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+  plan json;
+BEGIN
+  EXECUTE 'EXPLAIN (FORMAT JSON) ' || query INTO plan;
+  RETURN plan->0->'Plan'->>'Plan Rows';
+END $$;
+/
+ALTER TABLE par_agg ALTER COLUMN n SET STATISTICS 1;
+ANALYZE par_agg;
+SELECT estimated_rows('SELECT * FROM par_agg WHERE n < 33') BETWEEN 80 AND 120 AS ok,
+       estimated_rows('SELECT * FROM par_agg WHERE n > 300') BETWEEN 80 AND 120 AS ok;
+ ok | ok 
+----+----
+ t  | t
+(1 row)
+
+DROP FUNCTION estimated_rows(text);
+-- numbers are numbers in JSON
+SELECT row_to_json(x) FROM (SELECT n, i, f, d, v, dt FROM par_agg WHERE i = 2) x;
+                                                row_to_json                                                 
+------------------------------------------------------------------------------------------------------------
+ {"n":0.6666666666666666666666666666666666666667,"i":2,"f":5.0E-001,"d":5.0E-001,"v":"2","dt":"2020-01-03"}
+(1 row)
+
+SELECT to_jsonb(x) FROM (SELECT n, i, f, d, v, dt FROM par_agg WHERE i = 2) x;
+                                                   to_jsonb                                                    
+---------------------------------------------------------------------------------------------------------------
+ {"d": 0.50, "f": 0.50, "i": 2, "n": 0.6666666666666666666666666666666666666667, "v": "2", "dt": "2020-01-03"}
+(1 row)
+
+SELECT to_json(-0.5) AS a, to_json(CAST('NaN' AS binary_double)) AS b, to_json(1e30) AS c FROM dual;
+  a   |   b   |                c                
+------+-------+---------------------------------
+ -0.5 | "Nan" | 1000000000000000000000000000000
+(1 row)
+
+DROP TABLE par_agg;

@@ -4961,6 +4961,7 @@ convert_to_scalar(Datum value, Oid valuetypid, Oid collid, double *scaledvalue,
 		case FLOAT4OID:
 		case FLOAT8OID:
 		case NUMERICOID:
+		case NUMBEROID:
 		case OIDOID:
 		case REGPROCOID:
 		case REGPROCEDUREOID:
@@ -5090,6 +5091,7 @@ convert_numeric_to_scalar(Datum value, Oid typid, bool *failure)
 		case FLOAT8OID:
 			return (double) DatumGetFloat8(value);
 		case NUMERICOID:
+		case NUMBEROID:
 			/* Note: out-of-range values will be clamped to +-HUGE_VAL */
 			return (double)
 				DatumGetFloat8(DirectFunctionCall1(numeric_float8_no_overflow,
