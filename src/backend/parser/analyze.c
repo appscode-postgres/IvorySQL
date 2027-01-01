@@ -49,6 +49,7 @@
 #include "parser/parse_expr.h"
 #include "parser/parse_func.h"
 #include "parser/parse_merge.h"
+#include "parser/parse_ora_pivot.h"
 #include "parser/parse_ora_view.h"
 #include "parser/parse_oper.h"
 #include "parser/parse_param.h"
@@ -2192,6 +2193,8 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 {
 	Query	   *qry = makeNode(Query);
 	Node	   *qual;
+	Node	   *pivotqual = NULL;
+	List	   *pivotgroup = NIL;
 	ListCell   *l;
 
 	qry->commandType = CMD_SELECT;
@@ -2231,6 +2234,9 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 		transformFromClause(pstate, copyObject(stmt->fromClause));
 		transformOraJoinClause(pstate, stmt);
 	}
+	else if (stmt->pivot)
+		transformFromClause(pstate, OraPivotFromClause(pstate, stmt->pivot,
+													   stmt->fromClause));
 	else
 		transformFromClause(pstate, stmt->fromClause);
 
@@ -2245,8 +2251,12 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 	}
 
 	/* transform targetlist */
-	qry->targetList = transformTargetList(pstate, stmt->targetList,
-										  EXPR_KIND_SELECT_TARGET);
+	if (stmt->pivot)
+		qry->targetList = OraTransformPivot(pstate, stmt->pivot,
+											&pivotgroup, &pivotqual);
+	else
+		qry->targetList = transformTargetList(pstate, stmt->targetList,
+											  EXPR_KIND_SELECT_TARGET);
 
 	/*
 	 * If we're within a PLAssignStmt, do further transformation of the
@@ -2260,8 +2270,11 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 		markTargetListOrigins(pstate, qry->targetList);
 
 	/* transform WHERE */
-	qual = transformWhereClause(pstate, stmt->whereClause,
-								EXPR_KIND_WHERE, "WHERE");
+	if (stmt->pivot)
+		qual = pivotqual;
+	else
+		qual = transformWhereClause(pstate, stmt->whereClause,
+									EXPR_KIND_WHERE, "WHERE");
 
 	/* transform START WITH, CONNECT BY and ORDER SIBLINGS BY */
 	if (stmt->connectBy)
@@ -2300,6 +2313,8 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 											qry->sortClause,
 											EXPR_KIND_GROUP_BY,
 											false /* allow SQL92 rules */ );
+	if (stmt->pivot)
+		qry->groupClause = pivotgroup;
 	qry->groupDistinct = stmt->groupDistinct;
 	qry->groupByAll = stmt->groupByAll;
 

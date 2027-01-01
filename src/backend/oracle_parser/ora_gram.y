@@ -629,6 +629,9 @@ static bool oracleJoinOpExists(const Node *expr);
 %type <list>	opt_listagg_overflow
 %type <node>	opt_listagg_indicator
 %type <funccall> keep_clause
+%type <node>	pivot_clause pivot_in_item unpivot_in_item
+%type <list>	pivot_names pivot_in_list unpivot_in_list
+%type <boolean>	opt_include_nulls
 %type <list>	row explicit_row implicit_row type_list array_expr_list
 %type <node>	case_expr case_arg when_clause case_default
 %type <list>	when_clause_list
@@ -1046,7 +1049,7 @@ static bool oracleJoinOpExists(const Node *expr);
  * PARTITION FOR (...).
  */
 %token		CONNECT_BY_ROOT_LA CONNECT_LA CONSTRUCTOR_LA FORMAT_LA MEMBER_LA MEMBER_OF_LA
-%token		FROM_LA IGNORE_LA KEEP_LA RESPECT_LA
+%token		FROM_LA IGNORE_LA KEEP_LA PIVOT_LA RESPECT_LA UNPIVOT_LA
 %token		NOT_LA NULLS_LA ORDER_LA PARTITION_LA PRIOR_LA REF_LA START_LA
 			STATIC_LA SUBPARTITION_LA WITH_LA WITHOUT_LA PACKAGE_BODY TYPE_BODY
 
@@ -1158,6 +1161,8 @@ static bool oracleJoinOpExists(const Node *expr);
  * left-associativity among the JOIN rules themselves.
  */
 %left		JOIN CROSS LEFT FULL RIGHT INNER_P NATURAL ORAJOINOPR
+/* PIVOT belongs to the last table of a join */
+%nonassoc	PIVOT_LA UNPIVOT_LA
 /*
  * Precedences used to resolve the shift/reduce conflicts that arise from
  * "WITH plsql_declarations" when followed by an unreserved DML keyword
@@ -18053,6 +18058,24 @@ table_ref:	relation_expr opt_alias_clause
 					n->alias = $3;
 					$$ = (Node *) n;
 				}
+			| table_ref pivot_clause opt_alias_clause
+				{
+					SelectStmt *stmt = makeNode(SelectStmt);
+					RangeSubselect *n = makeNode(RangeSubselect);
+
+					if (IsA($1, JoinExpr))
+						ereport(ERROR,
+								(errcode(ERRCODE_SYNTAX_ERROR),
+								 errmsg("PIVOT and UNPIVOT cannot be used for a join"),
+								 errhint("Use a subquery with the join."),
+								 parser_errposition(@2)));
+					stmt->fromClause = list_make1($1);
+					stmt->pivot = (OraPivot *) $2;
+					n->lateral = false;
+					n->subquery = (Node *) stmt;
+					n->alias = $3;
+					$$ = (Node *) n;
+				}
 			| joined_table
 				{
 					$$ = (Node *) $1;
@@ -18079,6 +18102,119 @@ table_ref:	relation_expr opt_alias_clause
 				}
 		;
 
+
+/* PIVOT and UNPIVOT of Oracle, see parse_ora_pivot.c */
+pivot_clause:
+			PIVOT_LA '(' target_list FOR pivot_names IN_P '(' pivot_in_list ')' ')'
+				{
+					OraPivot   *n = makeNode(OraPivot);
+
+					/* the closing parenthesis ends the last item */
+					((OraPivotItem *) llast($8))->end = @9;
+					n->unpivot = false;
+					n->aggs = $3;
+					n->names = $5;
+					n->items = $8;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+			| PIVOT_LA '(' target_list FOR pivot_names IN_P select_with_parens ')'
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("a subquery is not supported in the IN list of PIVOT"),
+							 errhint("Use a list of constants."),
+							 parser_errposition(@7)));
+					$$ = NULL;
+				}
+			| PIVOT_LA pivot_xml '(' target_list FOR pivot_names IN_P '(' pivot_in_list ')' ')'
+				{
+					$$ = NULL;
+				}
+			| UNPIVOT_LA opt_include_nulls '(' pivot_names FOR pivot_names IN_P '(' unpivot_in_list ')' ')'
+				{
+					OraPivot   *n = makeNode(OraPivot);
+
+					n->unpivot = true;
+					n->include_nulls = $2;
+					n->measures = $4;
+					n->names = $6;
+					n->items = $9;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+		;
+
+pivot_xml:	XML_P
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("PIVOT XML is not supported"),
+							 parser_errposition(@1)));
+				}
+		;
+
+opt_include_nulls:
+			INCLUDE NULLS_P							{ $$ = true; }
+			| EXCLUDE NULLS_P						{ $$ = false; }
+			| /*EMPTY*/								{ $$ = false; }
+		;
+
+pivot_names:
+			ColId									{ $$ = list_make1(makeString($1)); }
+			| '(' name_list ')'						{ $$ = $2; }
+		;
+
+pivot_in_list:
+			pivot_in_item							{ $$ = list_make1($1); }
+			| pivot_in_list ',' pivot_in_item
+				{
+					((OraPivotItem *) llast($1))->end = @2;
+					$$ = lappend($1, $3);
+				}
+		;
+
+pivot_in_item:
+			target_el
+				{
+					ResTarget  *target = (ResTarget *) $1;
+					OraPivotItem *n = makeNode(OraPivotItem);
+
+					n->val = target->val;
+					n->isrow = IsA(target->val, RowExpr) &&
+						((RowExpr *) target->val)->row_format == COERCE_IMPLICIT_CAST;
+					n->name = target->name;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+		;
+
+unpivot_in_list:
+			unpivot_in_item							{ $$ = list_make1($1); }
+			| unpivot_in_list ',' unpivot_in_item	{ $$ = lappend($1, $3); }
+		;
+
+unpivot_in_item:
+			pivot_names
+				{
+					OraPivotItem *n = makeNode(OraPivotItem);
+
+					n->columns = $1;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+			| pivot_names AS a_expr
+				{
+					OraPivotItem *n = makeNode(OraPivotItem);
+
+					n->columns = $1;
+					n->val = $3;
+					n->isrow = IsA($3, RowExpr) &&
+						((RowExpr *) $3)->row_format == COERCE_IMPLICIT_CAST;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+		;
 
 /*
  * It may seem silly to separate joined_table from table_ref, but there is

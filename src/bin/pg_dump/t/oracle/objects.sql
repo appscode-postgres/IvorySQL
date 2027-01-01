@@ -479,6 +479,12 @@ CREATE VIEW agg_window_view AS
          COUNT(*) OVER (ORDER BY h RANGE BETWEEN 2 PRECEDING AND INTERVAL '1' DAY FOLLOWING) AS w
   FROM agg;
 
+-- PIVOT and UNPIVOT
+CREATE VIEW pivot_view AS SELECT * FROM (SELECT d, id, n FROM agg)
+  PIVOT (SUM(id) s, MAX(id) FOR n IN ('a', 'b' AS two, NULL AS n));
+CREATE VIEW unpivot_view AS SELECT * FROM (SELECT id, d, id * 2 AS v FROM agg)
+  UNPIVOT INCLUDE NULLS (val FOR n IN (d, v AS 'the value'));
+
 -- Conditional compilation: the source is dumped with all its directives.  The
 -- package with the constants can be restored later than what uses them.
 CREATE PACKAGE zz_config IS debug CONSTANT boolean := true; lvl CONSTANT int := 2; END;
