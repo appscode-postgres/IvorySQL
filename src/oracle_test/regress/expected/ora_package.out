@@ -3402,11 +3402,9 @@ DROP package pkg cascade;
 NOTICE:  drop cascades to view test_view_p
 --failed
 SELECT test_f(1.45) FROM dual;
-ERROR:  function test_f(pg_catalog.numeric) does not exist
+ERROR:  package, relation or view does not exist
 LINE 1: SELECT test_f(1.45) FROM dual;
                ^
-DETAIL:  No function of that name accepts the given argument types.
-HINT:  You might need to add explicit type casts.
 SELECT * FROM test_f_view_f;
 ERROR:  package, relation or view does not exist
 --clean data

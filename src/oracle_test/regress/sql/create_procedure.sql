@@ -210,7 +210,9 @@ CALL ptest9(NULL);
 -- you can write an expression, but it's not evaluated
 CALL ptest9(1/0);  -- no error
 -- ... and it had better match the type of the parameter
-CALL ptest9(1./0.);  -- error
+CALL ptest9(true);  -- error
+-- ... or be of a type that we can convert the value to
+CALL ptest9(1./0.);  -- no error
 
 -- check named-parameter matching
 CREATE PROCEDURE ptest10(OUT a int, IN b int, IN c int)
