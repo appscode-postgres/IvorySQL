@@ -1134,8 +1134,6 @@ IvyerrorMessage(const Ivyconn *tconn)
  *
  * A value that is longer than val_size is cut.
  *
- * A value that is longer than val_size is cut.
- *
  * replace_ok: this position can be binded repeatedly. 
  * if 1, it replaces original bind informations, 
  * if 0, then raise error.
