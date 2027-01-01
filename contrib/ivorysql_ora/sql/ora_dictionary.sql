@@ -304,7 +304,7 @@ SELECT count(*) FROM v$session s, v$process p WHERE s.paddr = p.addr AND s.sid =
 RESET SESSION AUTHORIZATION;
 
 -- the database
-SELECT regexp_replace(banner, '[0-9.]+(devel|beta[0-9]|rc[0-9])?', 'x', 1, 0) AS banner FROM v$version;
+SELECT regexp_replace(banner, '[0-9.]+(devel|beta[0-9]|rc[0-9])?(-[^, ]+)?', 'x', 1, 0) AS banner FROM v$version;
 SELECT version, status FROM product_component_version;
 SELECT status, database_status, instance_role FROM v$instance;
 SELECT open_mode, database_role FROM v$database WHERE name = upper(current_database());
