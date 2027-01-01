@@ -283,3 +283,9 @@ test: ora_user_schema
 # ----------
 
 test: ora_create_user
+
+# ----------
+# The owner of objects in the schema of another user
+# ----------
+
+test: ora_schema_owner

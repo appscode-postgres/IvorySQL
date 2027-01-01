@@ -233,7 +233,7 @@ CreatePackage_internal(const char *pkgname,
 			elog(ERROR, "A CREATE OR REPLACE command may not change the EDITIONABLE "
 						"property of an existing object");
 
-		if (!pg_package_ownercheck(oldpkg->oid, pkgowner))
+		if (!pg_package_ownercheck(oldpkg->oid, GetUserId()))
 			aclcheck_error(ACLCHECK_NOT_OWNER, OBJECT_PACKAGE,
 						   pkgname);
 		/* if no change, we doesn't update the pg_package */
@@ -637,8 +637,6 @@ CreatePackage(CreatePackageStmt *stmt)
 	char		*access_source = NULL;
 	Oid			ownerId;
 
-	ownerId = GetUserId();
-
 	/* Convert list of names to a name and namespace */
 	namespaceId = QualifiedNameGetCreationNamespace(stmt->pkgname,
 													&pkgname);
@@ -685,6 +683,8 @@ CreatePackage(CreatePackageStmt *stmt)
 	}
 
 	ReleaseSysCache(languageTuple);
+
+	ownerId = GetNewObjectOwner(namespaceId);
 
 	/* handle package proper */
 	handle_package_proper(stmt->propers, &define_invok, &access_source, &use_collation);

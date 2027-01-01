@@ -71,6 +71,7 @@ CreateStatistics(CreateStatsStmt *stmt, bool check_rights)
 	Oid			statoid;
 	Oid			namespaceId;
 	Oid			stxowner = GetUserId();
+	Oid			ownerId;
 	HeapTuple	htup;
 	Datum		values[Natts_pg_statistic_ext];
 	bool		nulls[Natts_pg_statistic_ext];
@@ -191,6 +192,7 @@ CreateStatistics(CreateStatsStmt *stmt, bool check_rights)
 			aclcheck_error(aclresult, OBJECT_SCHEMA,
 						   get_namespace_name(namespaceId));
 	}
+	ownerId = GetNewObjectOwner(namespaceId);
 
 	/*
 	 * Deal with the possibility that the statistics object already exists.
@@ -551,7 +553,7 @@ CreateStatistics(CreateStatsStmt *stmt, bool check_rights)
 	values[Anum_pg_statistic_ext_stxrelid - 1] = ObjectIdGetDatum(relid);
 	values[Anum_pg_statistic_ext_stxname - 1] = NameGetDatum(&stxname);
 	values[Anum_pg_statistic_ext_stxnamespace - 1] = ObjectIdGetDatum(namespaceId);
-	values[Anum_pg_statistic_ext_stxowner - 1] = ObjectIdGetDatum(stxowner);
+	values[Anum_pg_statistic_ext_stxowner - 1] = ObjectIdGetDatum(ownerId);
 	values[Anum_pg_statistic_ext_stxkeys - 1] = PointerGetDatum(stxkeys);
 	nulls[Anum_pg_statistic_ext_stxstattarget - 1] = true;
 	values[Anum_pg_statistic_ext_stxkind - 1] = PointerGetDatum(stxkind);
@@ -631,7 +633,7 @@ CreateStatistics(CreateStatsStmt *stmt, bool check_rights)
 	ObjectAddressSet(parentobject, NamespaceRelationId, namespaceId);
 	recordDependencyOn(&myself, &parentobject, DEPENDENCY_NORMAL);
 
-	recordDependencyOnOwner(StatisticExtRelationId, statoid, stxowner);
+	recordDependencyOnOwner(StatisticExtRelationId, statoid, ownerId);
 
 	/*
 	 * XXX probably there should be a recordDependencyOnCurrentExtension call

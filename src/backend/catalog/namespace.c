@@ -44,6 +44,7 @@
 #include "catalog/pg_ts_template.h"
 #include "catalog/pg_type.h"
 #include "catalog/pg_package.h"
+#include "commands/extension.h"
 #include "commands/packagecmds.h"
 #include "common/hashfn_unstable.h"
 #include "funcapi.h"
@@ -248,6 +249,28 @@ static uint64 packageOwnerChecks = 0;
 static uint64 currentSearchPathId = 0;
 static uint64 lastSearchPathId = 0;
 
+
+/*
+ * ivorysql.schema_object_owner, see GetNewObjectOwner()
+ *
+ * Besides the value, we need to know who has set it, as this is a parameter
+ * that the caller of a routine with owner's rights must not decide on.  The
+ * GUC machinery saves and restores that along with the value.
+ */
+typedef struct SchemaObjectOwnerExtra
+{
+	bool		is_default;		/* from the server or database settings? */
+	Oid			userid;			/* if not, who has set it? */
+} SchemaObjectOwnerExtra;
+
+int			schema_object_owner = SCHEMA_OBJECT_OWNER_SCHEMA_USER;
+static SchemaObjectOwnerExtra schemaObjectOwnerSetBy = {true, InvalidOid};
+
+/* What the server and database settings say, even if it is overridden */
+static int	schemaObjectOwnerServer = SCHEMA_OBJECT_OWNER_SCHEMA_USER;
+static GucSource schemaObjectOwnerServerSource = PGC_S_DEFAULT;
+static int	schemaObjectOwnerDatabase;
+static GucSource schemaObjectOwnerDatabaseSource = PGC_S_DEFAULT;
 
 /* Local functions */
 static bool RelationIsVisibleExt(Oid relid, bool *is_missing);
@@ -5154,6 +5177,7 @@ EnterRoutineSchema(RoutineSchemaFrame *frame, Oid namespaceId)
 {
 	frame->namespaceId = namespaceId;
 	frame->searchPathId = currentSearchPathId;
+	frame->userid = GetUserId();
 	frame->previous = currentRoutineSchema;
 	currentRoutineSchema = frame;
 }
@@ -5166,6 +5190,153 @@ LeaveRoutineSchema(RoutineSchemaFrame *frame)
 {
 	Assert(currentRoutineSchema == frame);
 	currentRoutineSchema = frame->previous;
+}
+
+/*
+ * schema_user_owns_objects - is it Oracle's rule that applies to new objects?
+ *
+ * At top level, and in a routine with the rights of the caller, this is up to
+ * the session.  In a routine with owner's rights it is up to the owner: if the
+ * callers could choose, they could make themselves the owner of something that
+ * the routine creates for its owner, or the other way round.  So a value only
+ * counts there if it was set with the rights of that owner, which is the case
+ * for the SET clause of the routine.  Otherwise, a PL/iSQL routine follows the
+ * settings of the server and the database, and a routine in another language
+ * the rule of PostgreSQL.  ivorysql.compatible_mode must not matter either, as
+ * it is also chosen by the caller.
+ */
+static bool
+schema_user_owns_objects(Oid userid)
+{
+	bool		in_plisql = currentRoutineSchema != NULL &&
+		OidIsValid(currentRoutineSchema->namespaceId) &&
+		currentRoutineSchema->userid == userid;
+	int			rule;
+
+	if (!in_plisql && userid == GetOuterUserId())
+	{
+		if (compatible_db != ORA_PARSER)
+			return false;
+		rule = schema_object_owner;
+	}
+	else if (!schemaObjectOwnerSetBy.is_default &&
+			 schemaObjectOwnerSetBy.userid == userid)
+		rule = schema_object_owner;
+	else if (!in_plisql)
+		return false;
+	else if (schemaObjectOwnerDatabaseSource != PGC_S_DEFAULT)
+		rule = schemaObjectOwnerDatabase;
+	else
+		rule = schemaObjectOwnerServer;
+
+	return rule == SCHEMA_OBJECT_OWNER_SCHEMA_USER;
+}
+
+/*
+ * GetNewObjectOwner - who will own an object that the current user is about to
+ * create in the given schema?
+ *
+ * In Oracle, this is the user whose schema it is.  We follow that for a schema
+ * that has the name of its owner, as those made by CREATE USER.
+ *
+ * This must not be a way to get at the rights of somebody else, by creating a
+ * function or a view, for example.  So the current user must be allowed to act
+ * as the owner anyway: by SET ROLE, and without, because what follows in the
+ * same command may need the ownership.  For anybody else the object belongs to
+ * its creator, even if there is the privilege to create it in this schema.
+ *
+ * The caller checks that privilege.
+ */
+Oid
+GetNewObjectOwner(Oid namespaceId)
+{
+	Oid			userid = GetUserId();
+	Oid			ownerId;
+	HeapTuple	tuple;
+	bool		own_name;
+
+	/*
+	 * Extension scripts and pg_upgrade give the same result whatever the
+	 * settings are.
+	 */
+	if (database_mode != DB_ORACLE || IsBootstrapProcessingMode() ||
+		IsBinaryUpgrade || creating_extension || !OidIsValid(namespaceId))
+		return userid;
+
+	tuple = SearchSysCache1(NAMESPACEOID, ObjectIdGetDatum(namespaceId));
+	if (!HeapTupleIsValid(tuple))
+		return userid;
+	ownerId = ((Form_pg_namespace) GETSTRUCT(tuple))->nspowner;
+	if (ownerId == userid)
+		own_name = false;		/* makes no difference */
+	else
+	{
+		char	   *ownername = GetUserNameFromId(ownerId, true);
+
+		own_name = ownername != NULL &&
+			strcmp(ownername,
+				   NameStr(((Form_pg_namespace) GETSTRUCT(tuple))->nspname)) == 0;
+	}
+	ReleaseSysCache(tuple);
+
+	if (own_name && schema_user_owns_objects(userid) &&
+		has_privs_of_role(userid, ownerId) &&
+		member_can_set_role(userid, ownerId))
+		return ownerId;
+	return userid;
+}
+
+/*
+ * check_hook for ivorysql.schema_object_owner: note where the value is from
+ */
+bool
+check_schema_object_owner(int *newval, void **extra, GucSource source)
+{
+	SchemaObjectOwnerExtra *setby;
+
+	setby = guc_malloc(LOG, sizeof(SchemaObjectOwnerExtra));
+	if (setby == NULL)
+		return false;
+	setby->is_default = source <= PGC_S_DATABASE;
+	setby->userid = InvalidOid;
+
+	/*
+	 * We are also called for a value that doesn't take effect because the
+	 * role or the client has chosen another one.
+	 */
+	if (source <= PGC_S_ARGV)
+	{
+		/* PGC_S_DEFAULT: it was removed from the configuration file */
+		if (source == PGC_S_DEFAULT || source >= schemaObjectOwnerServerSource)
+		{
+			schemaObjectOwnerServer = *newval;
+			schemaObjectOwnerServerSource = source;
+		}
+	}
+	else if (source <= PGC_S_DATABASE)
+	{
+		if (source >= schemaObjectOwnerDatabaseSource)
+		{
+			schemaObjectOwnerDatabase = *newval;
+			schemaObjectOwnerDatabaseSource = source;
+		}
+	}
+	else
+	{
+		int			sec_context;
+
+		GetUserIdAndSecContext(&setby->userid, &sec_context);
+	}
+
+	*extra = setby;
+	return true;
+}
+
+void
+assign_schema_object_owner(int newval, void *extra)
+{
+	if (extra != NULL)
+		schemaObjectOwnerSetBy = *(SchemaObjectOwnerExtra *) extra;
 }
 
 /*

@@ -1351,6 +1351,42 @@ getOwnerOfObject(const ObjectAddress *object)
 	parent.classId = InvalidOid;
 	parent.objectSubId = 0;
 
+	/*
+	 * The functions of a range type belong to the bootstrap superuser, and
+	 * its cast to nobody, but they are a part of the type.
+	 */
+	if (object->classId == ProcedureRelationId ||
+		object->classId == CastRelationId)
+	{
+		Relation	rel = table_open(DependRelationId, AccessShareLock);
+		ScanKeyData key[2];
+		SysScanDesc scan;
+		HeapTuple	tup;
+
+		ScanKeyInit(&key[0], Anum_pg_depend_classid, BTEqualStrategyNumber,
+					F_OIDEQ, ObjectIdGetDatum(object->classId));
+		ScanKeyInit(&key[1], Anum_pg_depend_objid, BTEqualStrategyNumber,
+					F_OIDEQ, ObjectIdGetDatum(object->objectId));
+		scan = systable_beginscan(rel, DependDependerIndexId, true, NULL, 2,
+								  key);
+		while (HeapTupleIsValid(tup = systable_getnext(scan)))
+		{
+			Form_pg_depend dep = (Form_pg_depend) GETSTRUCT(tup);
+
+			if (dep->deptype == DEPENDENCY_INTERNAL &&
+				dep->refclassid == TypeRelationId)
+			{
+				parent.classId = dep->refclassid;
+				parent.objectId = dep->refobjid;
+				break;
+			}
+		}
+		systable_endscan(scan);
+		table_close(rel, AccessShareLock);
+		if (OidIsValid(parent.classId))
+			return getOwnerOfObject(&parent);
+	}
+
 	for (int i = 0; i < lengthof(parts) && !OidIsValid(result); i++)
 	{
 		Relation	rel;

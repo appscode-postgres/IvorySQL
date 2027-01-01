@@ -89,10 +89,14 @@ CREATE SCHEMA <replaceable class="parameter">name</replaceable> AUTHORIZATION <r
   </para>
 
   <para>
-   An object that another user creates in the schema belongs to that other user,
-   and not to the owner of the schema as in Oracle.  Use <command>ALTER ...
-   OWNER TO</command> or <command>SET ROLE</command> if an administrator
-   creates objects for a user.
+   As in Oracle, an object that an administrator creates in the schema belongs
+   to the user.  A function, a view or a trigger there has the rights of the
+   user then, and not those of the administrator.  The same is true if a role
+   that is a member of the user's role creates the object, provided that it
+   inherits the privileges of the user and can use <command>SET ROLE</command>
+   to become the user.  If anybody else has the privilege
+   <literal>CREATE</literal> on the schema, they own what they create.  This
+   can be changed with <xref linkend="guc-ivorysql-schema-object-owner"/>.
   </para>
  </refsect1>
 

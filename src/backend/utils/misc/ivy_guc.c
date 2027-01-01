@@ -86,6 +86,12 @@ static const struct config_enum_entry case_conversion_mode[] = {
 	{NULL, 0, false}
 };
 
+static const struct config_enum_entry schema_object_owner_options[] = {
+	{"schema_user", SCHEMA_OBJECT_OWNER_SCHEMA_USER, false},
+	{"creator", SCHEMA_OBJECT_OWNER_CREATOR, false},
+	{NULL, 0, false}
+};
+
 static const struct config_enum_entry nls_length_options[] = {
 	{"byte", NLS_LENGTH_BYTE, false},
 	{"char", NLS_LENGTH_CHAR, false},

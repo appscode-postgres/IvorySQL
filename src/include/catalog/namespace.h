@@ -225,6 +225,7 @@ typedef struct RoutineSchemaFrame
 {
 	Oid			namespaceId;
 	uint64		searchPathId;	/* number of the search_path it applies to */
+	Oid			userid;			/* the owner of the routine */
 	struct RoutineSchemaFrame *previous;
 } RoutineSchemaFrame;
 
@@ -235,6 +236,16 @@ extern int	routine_schema_hint(const char *name, ObjectType objtype);
 extern uint64 GetSearchPathId(void);
 extern void ReplaceSearchPathId(uint64 oldId);
 extern void SetParallelRoutineSchema(Oid namespaceId);
+
+/* values of ivorysql.schema_object_owner */
+typedef enum SchemaObjectOwner
+{
+	SCHEMA_OBJECT_OWNER_SCHEMA_USER,
+	SCHEMA_OBJECT_OWNER_CREATOR,
+} SchemaObjectOwner;
+
+extern PGDLLIMPORT int schema_object_owner;
+extern Oid	GetNewObjectOwner(Oid namespaceId);
 
 /* stuff for search_path GUC variable */
 extern PGDLLIMPORT char *namespace_search_path;

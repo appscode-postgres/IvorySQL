@@ -3562,7 +3562,6 @@ var1 integer;
 end;
 /
 drop owned by DWXIAO cascade;
-NOTICE:  drop cascades to package dwxiao.mds
 drop user DWXIAO;
 --test
 create table test_row(id integer,name varchar(23));

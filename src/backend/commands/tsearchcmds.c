@@ -24,6 +24,7 @@
 #include "catalog/catalog.h"
 #include "catalog/dependency.h"
 #include "catalog/indexing.h"
+#include "catalog/namespace.h"
 #include "catalog/objectaccess.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_proc.h"
@@ -462,7 +463,7 @@ DefineTSDictionary(List *names, List *parameters)
 	namestrcpy(&dname, dictname);
 	values[Anum_pg_ts_dict_dictname - 1] = NameGetDatum(&dname);
 	values[Anum_pg_ts_dict_dictnamespace - 1] = ObjectIdGetDatum(namespaceoid);
-	values[Anum_pg_ts_dict_dictowner - 1] = ObjectIdGetDatum(GetUserId());
+	values[Anum_pg_ts_dict_dictowner - 1] = ObjectIdGetDatum(GetNewObjectOwner(namespaceoid));
 	values[Anum_pg_ts_dict_dicttemplate - 1] = ObjectIdGetDatum(templId);
 	if (dictoptions)
 		values[Anum_pg_ts_dict_dictinitoption - 1] =
@@ -995,7 +996,7 @@ DefineTSConfiguration(List *names, List *parameters, ObjectAddress *copied)
 	namestrcpy(&cname, cfgname);
 	values[Anum_pg_ts_config_cfgname - 1] = NameGetDatum(&cname);
 	values[Anum_pg_ts_config_cfgnamespace - 1] = ObjectIdGetDatum(namespaceoid);
-	values[Anum_pg_ts_config_cfgowner - 1] = ObjectIdGetDatum(GetUserId());
+	values[Anum_pg_ts_config_cfgowner - 1] = ObjectIdGetDatum(GetNewObjectOwner(namespaceoid));
 	values[Anum_pg_ts_config_cfgparser - 1] = ObjectIdGetDatum(prsOid);
 
 	tup = heap_form_tuple(cfgRel->rd_att, values, nulls);

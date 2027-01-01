@@ -41,6 +41,7 @@
 #include "catalog/binary_upgrade.h"
 #include "catalog/catalog.h"
 #include "catalog/heap.h"
+#include "catalog/namespace.h"
 #include "catalog/objectaccess.h"
 #include "catalog/pg_am.h"
 #include "catalog/pg_authid.h"
@@ -286,7 +287,8 @@ DefineType(ParseState *pstate, List *names, List *parameters)
 					(errcode(ERRCODE_DUPLICATE_OBJECT),
 					 errmsg("type \"%s\" already exists", typeName)));
 
-		address = TypeShellMake(typeName, typeNamespace, GetUserId());
+		address = TypeShellMake(typeName, typeNamespace,
+								GetNewObjectOwner(typeNamespace));
 		return address;
 	}
 
@@ -597,7 +599,7 @@ DefineType(ParseState *pstate, List *names, List *parameters)
 				   typeNamespace,	/* namespace */
 				   InvalidOid,	/* relation oid (n/a here) */
 				   0,			/* relation kind (ditto) */
-				   GetUserId(), /* owner's ID */
+				   GetNewObjectOwner(typeNamespace),	/* owner's ID */
 				   internalLength,	/* internal size */
 				   TYPTYPE_BASE,	/* type-type (base type) */
 				   category,	/* type-category */
@@ -641,7 +643,7 @@ DefineType(ParseState *pstate, List *names, List *parameters)
 			   typeNamespace,	/* namespace */
 			   InvalidOid,		/* relation oid (n/a here) */
 			   0,				/* relation kind (ditto) */
-			   GetUserId(),		/* owner's ID */
+			   GetNewObjectOwner(typeNamespace),	/* owner's ID */
 			   -1,				/* internal size (always varlena) */
 			   TYPTYPE_BASE,	/* type-type (base type) */
 			   TYPCATEGORY_ARRAY,	/* type-category (array) */
@@ -851,11 +853,8 @@ DefineCollectionType(ParseState *pstate, CreateCollectionTypeStmt *stmt)
 	if (OidIsValid(oldOwner))
 	{
 		CommandCounterIncrement();
-		if (oldOwner != GetUserId())
-		{
-			AlterTypeOwnerInternal(address.objectId, oldOwner);
-			CommandCounterIncrement();
-		}
+		AlterTypeOwnerInternal(address.objectId, oldOwner);
+		CommandCounterIncrement();
 		replace_type_acl(address.objectId, oldOwner, oldAcl);
 	}
 
@@ -1275,7 +1274,7 @@ DefineDomain(ParseState *pstate, CreateDomainStmt *stmt)
 				   domainNamespace, /* namespace */
 				   InvalidOid,	/* relation oid (n/a here) */
 				   0,			/* relation kind (ditto) */
-				   GetUserId(), /* owner's ID */
+				   GetNewObjectOwner(domainNamespace),	/* owner's ID */
 				   internalLength,	/* internal size */
 				   TYPTYPE_DOMAIN,	/* type-type (domain type) */
 				   category,	/* type-category */
@@ -1320,7 +1319,7 @@ DefineDomain(ParseState *pstate, CreateDomainStmt *stmt)
 			   domainNamespace, /* namespace */
 			   InvalidOid,		/* relation oid (n/a here) */
 			   0,				/* relation kind (ditto) */
-			   GetUserId(),		/* owner's ID */
+			   GetNewObjectOwner(domainNamespace),	/* owner's ID */
 			   -1,				/* internal size (always varlena) */
 			   TYPTYPE_BASE,	/* type-type (base type) */
 			   TYPCATEGORY_ARRAY,	/* type-category (array) */
@@ -1444,7 +1443,7 @@ DefineEnum(CreateEnumStmt *stmt)
 				   enumNamespace,	/* namespace */
 				   InvalidOid,	/* relation oid (n/a here) */
 				   0,			/* relation kind (ditto) */
-				   GetUserId(), /* owner's ID */
+				   GetNewObjectOwner(enumNamespace),	/* owner's ID */
 				   sizeof(Oid), /* internal size */
 				   TYPTYPE_ENUM,	/* type-type (enum type) */
 				   TYPCATEGORY_ENUM,	/* type-category (enum type) */
@@ -1487,7 +1486,7 @@ DefineEnum(CreateEnumStmt *stmt)
 			   enumNamespace,	/* namespace */
 			   InvalidOid,		/* relation oid (n/a here) */
 			   0,				/* relation kind (ditto) */
-			   GetUserId(),		/* owner's ID */
+			   GetNewObjectOwner(enumNamespace),	/* owner's ID */
 			   -1,				/* internal size (always varlena) */
 			   TYPTYPE_BASE,	/* type-type (base type) */
 			   TYPCATEGORY_ARRAY,	/* type-category (array) */
@@ -1803,7 +1802,7 @@ DefineRange(ParseState *pstate, CreateRangeStmt *stmt)
 				   typeNamespace,	/* namespace */
 				   InvalidOid,	/* relation oid (n/a here) */
 				   0,			/* relation kind (ditto) */
-				   GetUserId(), /* owner's ID */
+				   GetNewObjectOwner(typeNamespace),	/* owner's ID */
 				   -1,			/* internal size (always varlena) */
 				   TYPTYPE_RANGE,	/* type-type (range type) */
 				   TYPCATEGORY_RANGE,	/* type-category (range type) */
@@ -1872,7 +1871,7 @@ DefineRange(ParseState *pstate, CreateRangeStmt *stmt)
 				   multirangeNamespace, /* namespace */
 				   InvalidOid,	/* relation oid (n/a here) */
 				   0,			/* relation kind (ditto) */
-				   GetUserId(), /* owner's ID */
+				   GetNewObjectOwner(typeNamespace),	/* owner's ID */
 				   -1,			/* internal size (always varlena) */
 				   TYPTYPE_MULTIRANGE,	/* type-type (multirange type) */
 				   TYPCATEGORY_RANGE,	/* type-category (range type) */
@@ -1913,7 +1912,7 @@ DefineRange(ParseState *pstate, CreateRangeStmt *stmt)
 			   typeNamespace,	/* namespace */
 			   InvalidOid,		/* relation oid (n/a here) */
 			   0,				/* relation kind (ditto) */
-			   GetUserId(),		/* owner's ID */
+			   GetNewObjectOwner(typeNamespace),	/* owner's ID */
 			   -1,				/* internal size (always varlena) */
 			   TYPTYPE_BASE,	/* type-type (base type) */
 			   TYPCATEGORY_ARRAY,	/* type-category (array) */
@@ -1954,7 +1953,7 @@ DefineRange(ParseState *pstate, CreateRangeStmt *stmt)
 			   multirangeNamespace, /* namespace */
 			   InvalidOid,		/* relation oid (n/a here) */
 			   0,				/* relation kind (ditto) */
-			   GetUserId(),		/* owner's ID */
+			   GetNewObjectOwner(typeNamespace),	/* owner's ID */
 			   -1,				/* internal size (always varlena) */
 			   TYPTYPE_BASE,	/* type-type (base type) */
 			   TYPCATEGORY_ARRAY,	/* type-category (array) */

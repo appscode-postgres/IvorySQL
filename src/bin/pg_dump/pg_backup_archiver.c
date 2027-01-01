@@ -861,6 +861,7 @@ RestoreArchive(Archive *AHX)
 		ahprintf(AH,
 				 "RESET nls_length_semantics;\n"
 				 "RESET ivorysql.enable_emptystring_to_NULL;\n"
+				 "RESET ivorysql.schema_object_owner;\n"
 				 "RESET ivorysql.compatible_mode;\n"
 				 "\\parser\n\n");
 
@@ -3526,6 +3527,12 @@ _doSetFixedOutputState(ArchiveHandle *AH)
 		ahprintf(AH, "SET row_security = off;\n");
 
 	ahprintf(AH, "SET ivorysql.identifier_case_switch = normal;\n");
+
+	/*
+	 * Whoever creates an object owns it, until ALTER ... OWNER TO.  With
+	 * --no-owner there is none, and the result must not depend on settings.
+	 */
+	ahprintf(AH, "SET ivorysql.schema_object_owner = creator;\n");
 
 	if (AH->public.oraclemode == NULL)
 		ahprintf(AH, "SET ivorysql.enable_emptystring_to_NULL = off;\n");
