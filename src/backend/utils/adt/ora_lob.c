@@ -545,7 +545,8 @@ content_replace(LobContent *content, int64 pos, int64 amount, OraLobUnit unit,
 		LobChunk   *chunk = part.chunks[0];
 		int			rest = content->chunks[last]->len - last_offset;
 
-		memcpy(chunk->data + chunk->len, data, len);
+		if (len > 0)
+			memcpy(chunk->data + chunk->len, data, len);
 		memcpy(chunk->data + chunk->len + len, content->chunks[last]->data + last_offset, rest);
 		chunk->len += len + rest;
 		count_characters(chunk->data, chunk->len, content->is_clob,
