@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request makes the runs for the former one useless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   oracle_pg_regression:
     runs-on: ${{ matrix.os }}
