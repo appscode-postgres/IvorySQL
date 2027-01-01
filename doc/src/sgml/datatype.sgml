@@ -1703,6 +1703,84 @@ SELECT 'abc \153\154\155 \052\251\124'::bytea;
     automatically translates these.
    </para>
   </sect2>
+
+  <sect2 id="datatype-binary-oracle">
+   <title><type>raw</type>, <type>long raw</type> and <type>blob</type></title>
+
+   <para>
+    In <productname>IvorySQL</productname>, the types
+    <type>raw(<replaceable>n</replaceable>)</type>, <type>long raw</type> and
+    <type>blob</type> store binary strings as <type>bytea</type> does.  In
+    Oracle mode, character strings and these types are converted to each other
+    in hexadecimal wherever a value of the other type is needed: in
+    <command>INSERT</command>, <command>UPDATE</command> and column defaults,
+    in comparisons and other expressions, for parameters that are sent in text
+    format, and for variables, arguments and results in PL/iSQL:
+<programlisting>
+INSERT INTO t (r) VALUES ('AB');            -- stores one byte
+SELECT * FROM t WHERE r = 'ab';             -- finds it
+SELECT r || '', LENGTH(r) FROM t;           -- returns AB and 2
+</programlisting>
+   </para>
+
+   <itemizedlist>
+    <listitem>
+     <para>
+      A string can have upper-case and lower-case hexadecimal digits.  Other
+      characters, including blanks, and an odd number of digits raise the error
+      <literal>ORA-01465: invalid hex number</literal>.
+      (<productname>Oracle</productname> does not define the result for an odd
+      number of digits.)  So that data of applications and dump files can be
+      loaded, a string that begins with <literal>\x</literal> is accepted as
+      well, as in the hex format of <type>bytea</type>.
+      <function>HEXTORAW</function> does not accept that form.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      A <type>raw</type> or <type>long raw</type> value is converted to
+      upper-case digits without a prefix.  This happens in concatenation with a
+      string, <literal>LIKE</literal>, string functions such as
+      <function>SUBSTR</function> and <function>LENGTH</function>, casts, and
+      assignments.  If a <type>raw</type> value is compared with a string, the
+      string is converted to <type>raw</type>, so an index on the column can be
+      used.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <type>blob</type> can be made of a string, but is not converted to one in
+      hexadecimal.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      The text format of the types is that of <type>bytea</type>.  It is used
+      for values that are sent to the client, by <command>COPY</command>, in
+      the text form of arrays and rows such as <literal>'{\\xAB}'</literal>,
+      and by <literal>XMLELEMENT</literal> and similar functions as described
+      for <type>bytea</type>.  In <command>COPY</command> data,
+      <literal>AB</literal> without <literal>\x</literal> stands for the two
+      characters.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <type>bytea</type> itself is converted as in
+      <productname>PostgreSQL</productname>, in both modes.  In PostgreSQL mode
+      that is also true for the other three types.
+     </para>
+    </listitem>
+   </itemizedlist>
+
+   <para>
+    Earlier versions stored the characters of a string in a <type>raw</type>
+    column.  Values, defaults, constraints and views that were made then keep
+    their bytes; <literal>pg_catalog.convert_from(r::bytea, 'UTF8')</literal> returns the
+    characters.  Use <literal>utl_raw.cast_to_raw</literal> to store the
+    characters of a string.
+   </para>
+  </sect2>
  </sect1>
 
 

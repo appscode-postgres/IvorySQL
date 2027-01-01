@@ -2948,7 +2948,7 @@ select length(cast('ab' as raw(2))), lengthb(cast('ab' as raw(2))),
        lengthc(cast('ab' as raw(2))) from dual;
  length | lengthb | lengthc 
 --------+---------+---------
-      2 |       2 |       6
+      2 |       2 |       2
 (1 row)
 
 select length('abc'::bytea), lengthb('abc'::bytea), lengthc('abc'::bytea) from dual;

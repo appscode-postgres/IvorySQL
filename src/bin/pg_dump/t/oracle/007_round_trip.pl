@@ -67,6 +67,20 @@ is( slurp_file("$tempdir/pg.plain"),
 	slurp_file("$tempdir/oracle.plain"),
 	'the dump does not depend on the port');
 
+# RAW values don't depend on bytea_output in the source database.
+$node->safe_psql('postgres',
+	"ALTER DATABASE src SET bytea_output = 'escape'");
+$node->command_ok(
+	[
+		@pg_dump_plain, '--inserts', '--port' => $port{oracle},
+		'--file' => "$tempdir/escape.inserts", 'src'
+	],
+	'dump with bytea_output = escape');
+$node->safe_psql('postgres', 'ALTER DATABASE src RESET bytea_output');
+is( slurp_file("$tempdir/escape.inserts"),
+	slurp_file("$tempdir/oracle.inserts"),
+	'the dump does not depend on bytea_output');
+
 # The check changes the database, so it must come after the dumps.
 my $expected = check_database('src');
 like($expected, qr/ann lee/, 'check works');

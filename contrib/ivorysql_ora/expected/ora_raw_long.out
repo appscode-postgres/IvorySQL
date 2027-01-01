@@ -28,7 +28,7 @@ SELECT TO_BLOB(NULL::bytea) IS NULL AS null_result,
        pg_catalog.encode(TO_BLOB('ff')::bytea, 'hex') AS literal_value,
        pg_catalog.encode(TO_BLOB('ff'::varchar2)::bytea, 'hex') AS varchar2_value;
 null_result|literal_value|varchar2_value
-t|6666|6666
+t|ff|ff
 (1 row)
 \pset format aligned
 SELECT * FROM RW_TEXT WHERE a = '\xFFFF';
@@ -91,10 +91,10 @@ SELECT *FROM RW_TEXT;
 (6 rows)
 
 -- Arithmetic operator
-SELECT '123'::raw(3) + '123'::raw(3);
+SELECT '1234'::raw(3) + '1234'::raw(3);
 ERROR:  operator does not exist: raw + raw
-LINE 1: SELECT '123'::raw(3) + '123'::raw(3);
-                             ^
+LINE 1: SELECT '1234'::raw(3) + '1234'::raw(3);
+                              ^
 DETAIL:  No operator of that name accepts the given argument types.
 HINT:  You might need to add explicit type casts.
 SELECT '123'::bytea + '123'::bytea;
@@ -103,10 +103,10 @@ LINE 1: SELECT '123'::bytea + '123'::bytea;
                             ^
 DETAIL:  No operator of that name accepts the given argument types.
 HINT:  You might need to add explicit type casts.
-SELECT '123'::raw(3) - '123'::raw(3);
+SELECT '1234'::raw(3) - '1234'::raw(3);
 ERROR:  operator does not exist: raw - raw
-LINE 1: SELECT '123'::raw(3) - '123'::raw(3);
-                             ^
+LINE 1: SELECT '1234'::raw(3) - '1234'::raw(3);
+                              ^
 DETAIL:  No operator of that name accepts the given argument types.
 HINT:  You might need to add explicit type casts.
 SELECT '123'::bytea - '123'::bytea;
@@ -115,10 +115,10 @@ LINE 1: SELECT '123'::bytea - '123'::bytea;
                             ^
 DETAIL:  No operator of that name accepts the given argument types.
 HINT:  You might need to add explicit type casts.
-SELECT '123'::raw(3) * '123'::raw(3);
+SELECT '1234'::raw(3) * '1234'::raw(3);
 ERROR:  operator does not exist: raw * raw
-LINE 1: SELECT '123'::raw(3) * '123'::raw(3);
-                             ^
+LINE 1: SELECT '1234'::raw(3) * '1234'::raw(3);
+                              ^
 DETAIL:  No operator of that name accepts the given argument types.
 HINT:  You might need to add explicit type casts.
 SELECT '123'::bytea * '123'::bytea;
@@ -127,10 +127,10 @@ LINE 1: SELECT '123'::bytea * '123'::bytea;
                             ^
 DETAIL:  No operator of that name accepts the given argument types.
 HINT:  You might need to add explicit type casts.
-SELECT '123'::raw(3) / '123'::raw(3);
+SELECT '1234'::raw(3) / '1234'::raw(3);
 ERROR:  operator does not exist: raw / raw
-LINE 1: SELECT '123'::raw(3) / '123'::raw(3);
-                             ^
+LINE 1: SELECT '1234'::raw(3) / '1234'::raw(3);
+                              ^
 DETAIL:  No operator of that name accepts the given argument types.
 HINT:  You might need to add explicit type casts.
 SELECT '123'::bytea / '123'::bytea;
@@ -139,13 +139,13 @@ LINE 1: SELECT '123'::bytea / '123'::bytea;
                             ^
 DETAIL:  No operator of that name accepts the given argument types.
 HINT:  You might need to add explicit type casts.
-select '123'::raw = '123'::bytea;
+select '313233'::raw = '123'::bytea;
  ?column? 
 ----------
  t
 (1 row)
 
-select '123'::raw(2) = '123'::bytea;
+select '313233'::raw(2) = '123'::bytea;
  ?column? 
 ----------
  f

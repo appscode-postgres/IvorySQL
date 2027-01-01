@@ -1417,6 +1417,21 @@ BEGIN
 END
 $number_args$ LANGUAGE plpgsql;
 
+/*
+ * HEXTORAW returns RAW, so that its result is converted to a string as Oracle
+ * does it.  Its own argument can only have hexadecimal digits.
+ */
+UPDATE pg_catalog.pg_proc SET prorettype = 'sys.raw'::pg_catalog.regtype
+WHERE oid = 'sys.hextoraw(pg_catalog.text)'::pg_catalog.regprocedure;
+
+CREATE OR REPLACE FUNCTION sys.hextoraw(pg_catalog.text)
+RETURNS sys.raw
+AS 'ora_hextoraw'
+LANGUAGE internal
+PARALLEL SAFE
+STRICT
+IMMUTABLE;
+
 /* COLLECT makes a collection, usually as in CAST(COLLECT(x) AS type) */
 CREATE AGGREGATE sys.collect(pg_catalog.anynonarray) (
   SFUNC = pg_catalog.array_agg_transfn,

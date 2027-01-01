@@ -373,3 +373,23 @@ CREATE TABLE audited (id NUMBER, by_user VARCHAR2(128) DEFAULT user);
 CREATE FUNCTION out_default(a NUMBER, b OUT VARCHAR2, c NUMBER DEFAULT 10) RETURN NUMBER IS
 BEGIN b := 'x'; RETURN a * c; END;
 /
+
+-- RAW, LONG RAW and BLOB, with conversions from and to strings
+CREATE TABLE raws (id int PRIMARY KEY, r raw(8) DEFAULT 'AB', l long raw, b blob DEFAULT 'FF00', v varchar2(16),
+  h varchar2(16) GENERATED ALWAYS AS (r || '') STORED,
+  CONSTRAINT raws_check CHECK (r <> 'DEAD' AND r || '' <> 'BEEF'));
+INSERT INTO raws (id) VALUES (1);
+INSERT INTO raws (id, r, l, b, v) VALUES (2, '4142', '00', '5C78', 'ab'), (3, '5C78', NULL, NULL, '5c78');
+CREATE INDEX raws_r ON raws (r);
+CREATE INDEX raws_upper ON raws (upper(r));
+CREATE INDEX raws_partial ON raws (id) WHERE r = '4142';
+CREATE VIEW raws_view AS
+  SELECT id, r || '' AS s, r = v AS c, r = '4142' AS lit, CAST(v AS raw(8)) AS cv,
+         NVL(r, '11') AS n, LENGTH(r) AS len, SUBSTR(r, 1, 2) AS sub, r || b AS rb, HEXTORAW(v) AS hr,
+         r LIKE '41%' AS li, LISTAGG(r, ',') WITHIN GROUP (ORDER BY id) AS la
+  FROM raws GROUP BY id, r, b, v;
+CREATE TABLE raws_part (r raw(4)) PARTITION BY LIST (r);
+CREATE TABLE raws_part1 PARTITION OF raws_part FOR VALUES IN ('AB', 'CD');
+INSERT INTO raws_part VALUES ('cd');
+CREATE FUNCTION raw_arg(a raw DEFAULT 'C0DE') RETURN varchar2 IS BEGIN RETURN a; END;
+/

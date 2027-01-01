@@ -34,6 +34,7 @@
 #include "parser/parse_expr.h"
 #include "parser/parse_func.h"
 #include "parser/parse_ora_args.h"
+#include "parser/parse_ora_raw.h"
 #include "parser/parse_relation.h"
 #include "parser/parse_target.h"
 #include "oracle_parser/ora_with_function.h"
@@ -654,6 +655,18 @@ ParseFuncOrColumn(ParseState *pstate, List *funcname, List *fargs,
 			cancel_parser_errposition_callback(&pcbstate);
 			return BuildCollectionConstructor(pstate, collType, fargs, location);
 		}
+	}
+
+	/* Character functions take the hexadecimal digits of a RAW argument */
+	if ((fdresult == FUNCDETAIL_NORMAL || fdresult == FUNCDETAIL_AGGREGATE) &&
+		ORA_PARSER == compatible_db &&
+		!is_column && function_from == FUNC_FROM_PG_PROC && argnames == NIL &&
+		OraConvertRawArguments(pstate, funcname, funcid, fargs, nargs,
+							   declared_arg_types))
+	{
+		cancel_parser_errposition_callback(&pcbstate);
+		return ParseFuncOrColumn(pstate, funcname, fargs, last_srf, fn,
+								 proc_call, location);
 	}
 
 	/*

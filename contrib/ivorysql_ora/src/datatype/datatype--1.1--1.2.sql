@@ -125,3 +125,56 @@ BEGIN
 	END IF;
 END
 $char_blanks$ LANGUAGE plpgsql;
+
+/*
+ * RAW is converted to and from strings in hexadecimal now.  pg_upgrade reads
+ * the expressions of all objects with the new rules, but keeps stored data.
+ * Rebuild the indexes, and name other objects whose data can be out of date.
+ */
+DO $raw_hex$
+DECLARE
+	pattern CONSTANT pg_catalog.text := '\mora_(raw_to_char|char_to_raw)\(';
+	index_name pg_catalog.text;
+	objects pg_catalog.text;
+BEGIN
+	FOR index_name IN
+		SELECT c.oid::pg_catalog.regclass::pg_catalog.text
+		FROM pg_catalog.pg_class c
+		JOIN pg_catalog.pg_index i ON i.indexrelid = c.oid AND i.indisvalid
+		WHERE c.relkind = 'i' AND NOT pg_catalog.pg_is_other_temp_schema(c.relnamespace)
+			AND (i.indexprs IS NOT NULL OR i.indpred IS NOT NULL)
+			AND pg_catalog.pg_get_indexdef(c.oid) ~ pattern
+	LOOP
+		EXECUTE 'REINDEX INDEX ' || index_name;
+	END LOOP;
+
+	SELECT pg_catalog.string_agg(o.name, E'\n' ORDER BY o.name)
+	INTO objects
+	FROM (
+		SELECT pg_catalog.pg_describe_object('pg_catalog.pg_class'::pg_catalog.regclass, a.attrelid, a.attnum) AS name
+		FROM pg_catalog.pg_attrdef ad
+		JOIN pg_catalog.pg_attribute a
+			ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum AND a.attgenerated = 's'
+		WHERE pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) ~ pattern
+		UNION ALL
+		SELECT pg_catalog.pg_describe_object('pg_catalog.pg_class'::pg_catalog.regclass, c.oid, 0)
+		FROM pg_catalog.pg_class c
+		WHERE c.relkind = 'm' AND pg_catalog.pg_get_viewdef(c.oid) ~ pattern
+		UNION ALL
+		SELECT pg_catalog.pg_describe_object('pg_catalog.pg_constraint'::pg_catalog.regclass, c.oid, 0)
+		FROM pg_catalog.pg_constraint c
+		WHERE c.contype = 'c' AND pg_catalog.pg_get_constraintdef(c.oid) ~ pattern
+		UNION ALL
+		SELECT pg_catalog.pg_describe_object('pg_catalog.pg_class'::pg_catalog.regclass, p.partrelid, 0)
+		FROM pg_catalog.pg_partitioned_table p
+		WHERE p.partexprs IS NOT NULL AND pg_catalog.pg_get_partkeydef(p.partrelid) ~ pattern
+	) o;
+
+	IF objects IS NOT NULL THEN
+		RAISE WARNING USING
+			MESSAGE = 'some objects convert between RAW and strings, which is done in hexadecimal now',
+			DETAIL = objects,
+			HINT = 'Their stored data can still have the old values. Set the expressions of generated columns again with ALTER TABLE ... ALTER COLUMN ... SET EXPRESSION, refresh materialized views, and check that existing rows satisfy the check constraints and are in the right partitions.';
+	END IF;
+END
+$raw_hex$ LANGUAGE plpgsql;

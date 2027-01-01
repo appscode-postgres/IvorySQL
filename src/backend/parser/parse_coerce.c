@@ -25,6 +25,7 @@
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "parser/parse_coerce.h"
+#include "parser/parse_ora_raw.h"
 #include "parser/parse_relation.h"
 #include "parser/parse_type.h"
 #include "utils/builtins.h"
@@ -36,6 +37,7 @@
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_raw.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
 
@@ -263,6 +265,7 @@ coerce_type(ParseState *pstate, Node *node,
 		int32		inputTypeMod;
 		Type		baseType;
 		ParseCallbackState pcbstate;
+		char	   *literal;
 
 		/*
 		 * If the target type is a domain, we want to call its base type's
@@ -320,6 +323,16 @@ coerce_type(ParseState *pstate, Node *node,
 		 * an error.
 		 */
 		setup_parser_errposition_callback(&pcbstate, pstate, con->location);
+
+		/*
+		 * We assume here that UNKNOWN's internal representation is the same
+		 * as CSTRING.
+		 */
+		literal = con->constisnull ? NULL : DatumGetCString(con->constvalue);
+
+		/* the bytes of RAW and BLOB are written in hexadecimal in Oracle */
+		if (literal != NULL && OidIsValid(OraBinaryType(targetTypeId)))
+			literal = OraHexToByteaInput(literal);
 
 		/*
 		 * Compatible oracle fix input format of datetime literals.
@@ -547,38 +560,11 @@ coerce_type(ParseState *pstate, Node *node,
 				}
 			}
 			else
-			{
-				/*
-				 * We assume here that UNKNOWN's internal representation is the same
-				 * as CSTRING.
-				 */
-
-				if (!con->constisnull)
-					newcon->constvalue = stringTypeDatum(baseType,
-													DatumGetCString(con->constvalue),
-														 inputTypeMod);
-				else
-					newcon->constvalue = stringTypeDatum(baseType,
-														 NULL,
-														 inputTypeMod);
-			}
+				newcon->constvalue = stringTypeDatum(baseType, literal,
+													 inputTypeMod);
 		}
 		else
-		{
-			/*
-			 * We assume here that UNKNOWN's internal representation is the same
-			 * as CSTRING.
-			 */
-
-			if (!con->constisnull)
-				newcon->constvalue = stringTypeDatum(baseType,
-												DatumGetCString(con->constvalue),
-													 inputTypeMod);
-			else
-				newcon->constvalue = stringTypeDatum(baseType,
-													 NULL,
-													inputTypeMod);
-		}
+			newcon->constvalue = stringTypeDatum(baseType, literal, inputTypeMod);
 
 		/*
 		 * If it's a varlena value, force it to be in non-expanded
@@ -606,9 +592,7 @@ coerce_type(ParseState *pstate, Node *node,
 		{
 			Datum		val2;
 
-			val2 = stringTypeDatum(baseType,
-								   DatumGetCString(con->constvalue),
-								   inputTypeMod);
+			val2 = stringTypeDatum(baseType, literal, inputTypeMod);
 			if (newcon->constlen == -1)
 				val2 = PointerGetDatum(PG_DETOAST_DATUM(val2));
 			if (!datumIsEqual(newcon->constvalue, val2, false, newcon->constlen))
@@ -674,6 +658,13 @@ coerce_type(ParseState *pstate, Node *node,
 		}
 		return result;
 	}
+
+	/* The ordinary conversions would use the text format of bytea for RAW */
+	result = OraCoerceHex(pstate, node, inputTypeId, targetTypeId,
+						  targetTypeMod, ccontext, cformat, location);
+	if (result)
+		return result;
+
 	pathtype = find_coercion_pathway(targetTypeId, inputTypeId, ccontext,
 									 &funcId);
 	if (pathtype != COERCION_PATH_NONE)
@@ -861,6 +852,11 @@ can_coerce_type(int nargs, const Oid *input_typeids, const Oid *target_typeids,
 		pathtype = find_coercion_pathway(targetTypeId, inputTypeId, ccontext,
 										 &funcId);
 		if (pathtype != COERCION_PATH_NONE)
+			continue;
+
+		/* Oracle mode has an assignment cast between strings and RAW */
+		if (ccontext >= COERCION_ASSIGNMENT &&
+			OraIsHexConversion(inputTypeId, targetTypeId))
 			continue;
 
 		/*
@@ -1584,6 +1580,37 @@ parser_coercion_errposition(ParseState *pstate,
 
 
 /*
+ * Select RAW, LONG RAW or BLOB as the common type of the expressions, or
+ * return InvalidOid if the ordinary rules apply.
+ */
+static Oid
+select_common_raw_type(List *exprs, Node **which_expr)
+{
+	Oid		   *typeids = palloc_array(Oid, list_length(exprs));
+	Oid			result;
+	int			n = 0;
+
+	foreach_ptr(Node, expr, exprs)
+		typeids[n++] = exprType(expr);
+	result = OraSelectRawType(n, typeids);
+	pfree(typeids);
+
+	if (OidIsValid(result) && which_expr)
+	{
+		foreach_ptr(Node, expr, exprs)
+		{
+			if (OidIsValid(OraBinaryType(exprType(expr))))
+			{
+				*which_expr = expr;
+				break;
+			}
+		}
+	}
+
+	return result;
+}
+
+/*
  * select_common_type()
  *		Determine the common supertype of a list of input expressions.
  *		This is used for determining the output type of CASE, UNION,
@@ -1612,6 +1639,14 @@ select_common_type(ParseState *pstate, List *exprs, const char *context,
 	ListCell   *lc;
 
 	Assert(exprs != NIL);
+
+	if (compatible_db == ORA_PARSER)
+	{
+		ptype = select_common_raw_type(exprs, which_expr);
+		if (OidIsValid(ptype))
+			return ptype;
+	}
+
 	pexpr = (Node *) linitial(exprs);
 	lc = list_second_cell(exprs);
 	ptype = exprType(pexpr);
@@ -1758,6 +1793,14 @@ select_common_type_for_nvl(ParseState *pstate, List *exprs, const char *context,
 				{
 					TYPCATEGORY ncategory;
 					bool	   nispreferred;
+					Oid		   rawtype = OraBinaryType(exprType(nexpr));
+
+					if (OidIsValid(rawtype))
+					{
+						if (which_expr)
+							*which_expr = nexpr;
+						return rawtype;
+					}
 
 					get_type_category_preferred(ntype, &ncategory, &nispreferred);
 
@@ -1789,8 +1832,13 @@ select_common_type_for_nvl(ParseState *pstate, List *exprs, const char *context,
 	* points to the first list item with type different from pexpr's; we need
 	* not re-examine any items the previous loop advanced over.
 	*/
-	ptype = getBaseType(ptype);
-	ptype = get_preferred_type(ptype);
+	if (OidIsValid(OraBinaryType(ptype)))
+		ptype = OraBinaryType(ptype);
+	else
+	{
+		ptype = getBaseType(ptype);
+		ptype = get_preferred_type(ptype);
+	}
 
 	if (which_expr)
 		*which_expr = pexpr;
@@ -1824,6 +1872,11 @@ select_common_type_from_oids(int nargs, const Oid *typeids, bool noerror)
 	int			i = 1;
 
 	Assert(nargs > 0);
+
+	ptype = OraSelectRawType(nargs, typeids);
+	if (OidIsValid(ptype))
+		return ptype;
+
 	ptype = typeids[0];
 
 	/* If all input types are valid and exactly the same, pick that type. */
@@ -1917,7 +1970,8 @@ coerce_to_common_type(ParseState *pstate, Node *node,
 
 	if (inputTypeId == targetTypeId)
 		return node;			/* no work */
-	if (can_coerce_type(1, &inputTypeId, &targetTypeId, COERCION_IMPLICIT))
+	if (can_coerce_type(1, &inputTypeId, &targetTypeId, COERCION_IMPLICIT) ||
+		OraIsHexConversion(inputTypeId, targetTypeId))
 		node = coerce_type(pstate, node, inputTypeId, targetTypeId, -1,
 						   COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
 	else

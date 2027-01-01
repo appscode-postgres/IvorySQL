@@ -163,10 +163,8 @@ IMMUTABLE;
  * sys.oravarcharchar.
  *
  * RAW stays accepted, because Oracle accepts it -- LENGTHC(HEXTORAW(
- * '616263')) is 6, the length of the hex text.  We agree on the mechanism
- * but not on the number: PG's bytea output carries a "\x" prefix, so our
- * answers are Oracle's plus two.  That belongs to the extension-wide
- * bytea -> sys.oravarcharchar cast, not to lengthc.
+ * '616263')) is 6, the length of the hex text.  bytea is not an Oracle type,
+ * and its text has a "\x" prefix, which is counted too.
  */
 
 CREATE FUNCTION sys.lengthc(text)
