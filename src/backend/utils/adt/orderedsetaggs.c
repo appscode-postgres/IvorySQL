@@ -28,6 +28,7 @@
 #include "utils/lsyscache.h"
 #include "utils/numeric.h"
 #include "utils/ora_compatible.h"
+#include "utils/timestamp.h"
 #include "utils/tuplesort.h"
 
 
@@ -688,8 +689,6 @@ percentile_number_start(FunctionCallInfo fcinfo, Numeric *percentile,
 	if ((*osastate)->number_of_rows == 0)
 		return false;
 
-	Assert((*osastate)->qstate->sortColType == NUMBEROID);
-
 	/* Finish the sort, or rescan if we already did */
 	if (!(*osastate)->sort_done)
 	{
@@ -724,6 +723,8 @@ percentile_cont_number_final(PG_FUNCTION_ARGS)
 	if (!percentile_number_start(fcinfo, &percentile, &osastate))
 		PG_RETURN_NULL();
 
+	Assert(osastate->qstate->sortColType == NUMBEROID);
+
 	position = numeric_mul_safe(percentile,
 								int64_to_numeric(osastate->number_of_rows - 1),
 								NULL);
@@ -750,6 +751,70 @@ percentile_cont_number_final(PG_FUNCTION_ARGS)
 									   numeric_mul_safe(difference, proportion,
 														NULL),
 									   NULL));
+}
+
+/*
+ * percentile_cont for Oracle's DATE and TIMESTAMP types
+ *
+ * All of them are a number of microseconds.  A DATE has whole seconds only.
+ */
+Datum
+percentile_cont_datetime_final(PG_FUNCTION_ARGS)
+{
+	OSAPerGroupState *osastate;
+	Numeric		percentile;
+	Numeric		position;
+	Numeric		offset;
+	Datum		floor_position;
+	int64		first_row;
+	Timestamp	first_val;
+	Timestamp	second_val;
+	Timestamp	result;
+
+	if (!percentile_number_start(fcinfo, &percentile, &osastate))
+		PG_RETURN_NULL();
+
+	position = numeric_mul_safe(percentile,
+								int64_to_numeric(osastate->number_of_rows - 1),
+								NULL);
+	floor_position = DirectFunctionCall1(numeric_floor,
+										 NumericGetDatum(position));
+	first_row = DatumGetInt64(DirectFunctionCall1(numeric_int8,
+												  floor_position));
+	first_val = DatumGetTimestamp(get_number_row(osastate, first_row, 0));
+
+	if (DatumGetBool(DirectFunctionCall2(numeric_eq,
+										 NumericGetDatum(position),
+										 floor_position)))
+		PG_RETURN_TIMESTAMP(first_val);
+
+	second_val = DatumGetTimestamp(get_number_row(osastate, first_row + 1,
+												  first_row + 1));
+	if (second_val == first_val)
+		PG_RETURN_TIMESTAMP(first_val);
+	if (TIMESTAMP_NOT_FINITE(first_val) || TIMESTAMP_NOT_FINITE(second_val))
+		ereport(ERROR,
+				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+				 errmsg("timestamp out of range")));
+
+	/* interpolate between both rows; the difference is in the range of int64 */
+	offset = numeric_mul_safe(int64_to_numeric(second_val - first_val),
+							  numeric_sub_safe(position,
+											   DatumGetNumeric(floor_position),
+											   NULL),
+							  NULL);
+	if (osastate->qstate->sortColType == ORADATEOID)
+	{
+		offset = numeric_div_safe(offset, int64_to_numeric(USECS_PER_SEC), NULL);
+		result = first_val + USECS_PER_SEC *
+			DatumGetInt64(DirectFunctionCall1(numeric_int8,
+											  NumericGetDatum(offset)));
+	}
+	else
+		result = first_val +
+			DatumGetInt64(DirectFunctionCall1(numeric_int8,
+											  NumericGetDatum(offset)));
+	PG_RETURN_TIMESTAMP(result);
 }
 
 /*

@@ -1180,6 +1180,24 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 		case ORDER:
 			cur_token_length = 5;
 			break;
+		case IGNORE_P:
+			cur_token_length = 6;
+			break;
+		case RESPECT_P:
+			cur_token_length = 7;
+			break;
+		case FROM:
+			/* only f(...) FROM FIRST or LAST is of interest */
+			if (yyextra->prev_token != ')')
+				return cur_token;
+			cur_token_length = 4;
+			break;
+		case KEEP:
+			/* only f(...) KEEP is of interest */
+			if (yyextra->prev_token != ')')
+				return cur_token;
+			cur_token_length = 4;
+			break;
 		case START:
 		case PRIOR:
 			if (!source_has_connect_by(yyextra))
@@ -1209,11 +1227,13 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 	 * '\0' here, and will undo that when we call it again.  We need to redo
 	 * it to fully revert the lookahead call for error reporting purposes.
 	 * (There is no '\0' if a longer lookahead has read this token before, as
-	 * for the MEMBER in NOT MEMBER OF.)
+	 * for the MEMBER in NOT MEMBER OF, the NULLS in IGNORE NULLS, and the "("
+	 * in KEEP (DENSE_RANK.)
 	 */
 	yyextra->lookahead_end = yyextra->core_yy_extra.scanbuf +
 		*llocp + cur_token_length;
-	Assert(*(yyextra->lookahead_end) == '\0' || cur_token == MEMBER);
+	Assert(*(yyextra->lookahead_end) == '\0' || cur_token == MEMBER ||
+		   cur_token == NULLS_P || cur_token == '(');
 
 	/*
 	 * Save and restore *llocp around the call.  It might look like we could
@@ -1332,6 +1352,48 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 			/* ORDER SIBLINGS BY attaches at another place than ORDER BY */
 			if (next_token == SIBLINGS)
 				cur_token = ORDER_LA;
+			break;
+
+		case IGNORE_P:
+		case RESPECT_P:
+			/*
+			 * In LAG(f(x) IGNORE NULLS, 1) OVER (...), the clause belongs to
+			 * LAG, but in LAG(x) IGNORE NULLS OVER (...) to what is before it.
+			 */
+			if (next_token == NULLS_P)
+			{
+				next_token = ora_internal_yylex(yyscanner, llocp, &aux1);
+				push_back_token(yyscanner, next_token, &aux1);
+				*llocp = cur_yylloc;
+				if (next_token != ')' && next_token != ',')
+					cur_token = (cur_token == IGNORE_P) ? IGNORE_LA : RESPECT_LA;
+			}
+			break;
+
+		case FROM:
+			/* NTH_VALUE(...) FROM LAST OVER (...), not a table "last" */
+			if (next_token == FIRST_P || next_token == LAST_P)
+			{
+				next_token = ora_internal_yylex(yyscanner, llocp, &aux1);
+				push_back_token(yyscanner, next_token, &aux1);
+				*llocp = cur_yylloc;
+				if (next_token == OVER || next_token == RESPECT_P ||
+					next_token == IGNORE_P)
+					cur_token = FROM_LA;
+			}
+			break;
+
+		case KEEP:
+			/* MAX(...) KEEP (DENSE_RANK FIRST ...), not an alias "keep" */
+			if (next_token == '(')
+			{
+				next_token = ora_internal_yylex(yyscanner, llocp, &aux1);
+				push_back_token(yyscanner, next_token, &aux1);
+				*llocp = cur_yylloc;
+				if (next_token == IDENT &&
+					pg_strcasecmp(aux1.lval.str, "dense_rank") == 0)
+					cur_token = KEEP_LA;
+			}
 			break;
 
 		case START:

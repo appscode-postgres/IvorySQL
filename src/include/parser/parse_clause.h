@@ -51,6 +51,8 @@ extern void transformOnConflictArbiter(ParseState *pstate,
 									   List **arbiterExpr, Node **arbiterWhere,
 									   Oid *constraint);
 
+extern List *addTargetToGroupList(ParseState *pstate, TargetEntry *tle,
+								  List *grouplist, List *targetlist, int location);
 extern List *addTargetToSortList(ParseState *pstate, TargetEntry *tle,
 								 List *sortlist, List *targetlist, SortBy *sortby);
 extern Index assignSortGroupRef(TargetEntry *tle, List *tlist);

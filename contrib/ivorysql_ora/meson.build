@@ -26,6 +26,7 @@ ivorysql_ora_sources = files(
   'src/builtin_functions/number_math_functions.c',
   'src/builtin_functions/misc_functions.c',
   'src/builtin_functions/conversion_functions.c',
+  'src/builtin_functions/aggregate_functions.c',
   'src/builtin_packages/dbms_output/dbms_output.c',
   'src/builtin_packages/utl_file/utl_file.c',
   'src/merge/ora_merge.c',

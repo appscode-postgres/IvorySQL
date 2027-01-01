@@ -2251,6 +2251,10 @@ expression_tree_walker_impl(Node *node,
 				/* recurse directly on List */
 				if (LIST_WALK(expr->args))
 					return true;
+				if (LIST_WALK(expr->winorder))
+					return true;
+				if (LIST_WALK(expr->windistinct))
+					return true;
 				if (WALK(expr->aggfilter))
 					return true;
 				if (WALK(expr->runCondition))
@@ -3219,6 +3223,8 @@ expression_tree_mutator_impl(Node *node,
 
 				FLATCOPY(newnode, wfunc, WindowFunc);
 				MUTATE(newnode->args, wfunc->args, List *);
+				MUTATE(newnode->winorder, wfunc->winorder, List *);
+				MUTATE(newnode->windistinct, wfunc->windistinct, List *);
 				MUTATE(newnode->aggfilter, wfunc->aggfilter, Expr *);
 				return (Node *) newnode;
 			}

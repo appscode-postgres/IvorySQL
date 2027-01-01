@@ -462,6 +462,23 @@ INSERT INTO raws_part VALUES ('cd');
 CREATE FUNCTION raw_arg(a raw DEFAULT 'C0DE') RETURN varchar2 IS BEGIN RETURN a; END;
 /
 
+-- Aggregate and analytic functions
+CREATE TABLE agg (id NUMBER, d NUMBER, h DATE, n VARCHAR2(10));
+INSERT INTO agg VALUES (1, 1, NULL, 'a');
+INSERT INTO agg VALUES (2, 1, TO_DATE('2024-01-01', 'YYYY-MM-DD'), 'b');
+INSERT INTO agg VALUES (3, 2, TO_DATE('2024-01-03', 'YYYY-MM-DD'), 'b');
+CREATE VIEW agg_view AS
+  SELECT d, MAX(n) KEEP (DENSE_RANK LAST ORDER BY h NULLS FIRST, id DESC) AS k, MEDIAN(h) AS m, STATS_MODE(n) AS s,
+         GROUPING_ID(d) AS g, LISTAGG(DISTINCT id, ',' ON OVERFLOW TRUNCATE '..' WITHOUT COUNT) WITHIN GROUP (ORDER BY id) AS l,
+         LISTAGG(n) AS l1, BIT_OR_AGG(id) AS b, APPROX_COUNT_DISTINCT(n) AS a
+  FROM agg GROUP BY CUBE(d);
+CREATE VIEW agg_window_view AS
+  SELECT id, SUM(id) KEEP (DENSE_RANK FIRST ORDER BY h) OVER (PARTITION BY d) AS k, COUNT(DISTINCT n) OVER () AS c,
+         LISTAGG(n, '/') WITHIN GROUP (ORDER BY id DESC) OVER (PARTITION BY d) AS l, MEDIAN(id) OVER () AS m,
+         RATIO_TO_REPORT(id) OVER (PARTITION BY d) AS r, NTH_VALUE(n, 1) FROM LAST IGNORE NULLS OVER (ORDER BY id) AS v,
+         COUNT(*) OVER (ORDER BY h RANGE BETWEEN 2 PRECEDING AND INTERVAL '1' DAY FOLLOWING) AS w
+  FROM agg;
+
 -- Conditional compilation: the source is dumped with all its directives.  The
 -- package with the constants can be restored later than what uses them.
 CREATE PACKAGE zz_config IS debug CONSTANT boolean := true; lvl CONSTANT int := 2; END;

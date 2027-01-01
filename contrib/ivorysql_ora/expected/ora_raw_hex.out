@@ -102,7 +102,7 @@ upper|replace|lpad|trim|ltrim|rtrim|concat
 AB|xB|**AB|B|B|A|ABAB
 (1 row)
 SELECT LISTAGG(r, ',') WITHIN GROUP (ORDER BY id) FROM rx WHERE id < 5;
-ora_listagg_check
+listagg
 AB,FF01,0A,4142
 (1 row)
 SELECT LENGTH(b), LENGTH('AB'::bytea) FROM rx WHERE id = 1;

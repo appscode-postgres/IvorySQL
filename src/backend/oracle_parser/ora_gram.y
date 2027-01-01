@@ -291,6 +291,7 @@ static bool oracleJoinOpExists(const Node *expr);
 	ObjectType	objtype;
 	TypeName   *typnam;
 	FunctionParameter *fun_param;
+	FuncCall   *funccall;
 	FunctionParameterMode fun_param_mode;
 	ObjectWithArgs *objwithargs;
 	DefElem	   *defelt;
@@ -617,7 +618,10 @@ static bool oracleJoinOpExists(const Node *expr);
 %type <list>	ExclusionConstraintList ExclusionConstraintElem
 %type <list>	func_arg_list func_arg_list_opt
 %type <node>	func_arg_expr
-%type <boolean> opt_listagg_distinct
+%type <boolean> opt_listagg_distinct opt_listagg_count from_first_last
+%type <list>	opt_listagg_overflow
+%type <node>	opt_listagg_indicator
+%type <funccall> keep_clause
 %type <list>	row explicit_row implicit_row type_list array_expr_list
 %type <node>	case_expr case_arg when_clause case_default
 %type <list>	when_clause_list
@@ -1035,6 +1039,7 @@ static bool oracleJoinOpExists(const Node *expr);
  * PARTITION FOR (...).
  */
 %token		CONNECT_BY_ROOT_LA CONNECT_LA CONSTRUCTOR_LA FORMAT_LA MEMBER_LA MEMBER_OF_LA
+%token		FROM_LA IGNORE_LA KEEP_LA RESPECT_LA
 %token		NOT_LA NULLS_LA ORDER_LA PARTITION_LA PRIOR_LA REF_LA START_LA
 			STATIC_LA SUBPARTITION_LA WITH_LA WITHOUT_LA PACKAGE_BODY TYPE_BODY
 
@@ -21240,6 +21245,43 @@ func_application: func_name '(' a_expr DEFAULT a_expr ON CONVERSION_P ERROR_P ')
 					n->agg_distinct = true;
 					$$ = (Node *) n;
 				}
+			/* in Oracle, this can be here or after the parenthesis */
+			| func_name '(' a_expr IGNORE_P NULLS_P ')'
+				{
+					FuncCall   *n = makeFuncCall($1, list_make1($3),
+												 COERCE_EXPLICIT_CALL,
+												 @1);
+
+					n->ignore_nulls = PARSER_IGNORE_NULLS;
+					$$ = (Node *) n;
+				}
+			| func_name '(' a_expr IGNORE_P NULLS_P ',' func_arg_list ')'
+				{
+					FuncCall   *n = makeFuncCall($1, lcons($3, $7),
+												 COERCE_EXPLICIT_CALL,
+												 @1);
+
+					n->ignore_nulls = PARSER_IGNORE_NULLS;
+					$$ = (Node *) n;
+				}
+			| func_name '(' a_expr RESPECT_P NULLS_P ')'
+				{
+					FuncCall   *n = makeFuncCall($1, list_make1($3),
+												 COERCE_EXPLICIT_CALL,
+												 @1);
+
+					n->ignore_nulls = PARSER_RESPECT_NULLS;
+					$$ = (Node *) n;
+				}
+			| func_name '(' a_expr RESPECT_P NULLS_P ',' func_arg_list ')'
+				{
+					FuncCall   *n = makeFuncCall($1, lcons($3, $7),
+												 COERCE_EXPLICIT_CALL,
+												 @1);
+
+					n->ignore_nulls = PARSER_RESPECT_NULLS;
+					$$ = (Node *) n;
+				}
 			| func_name '(' '*' ')'
 				{
 					/*
@@ -21301,7 +21343,7 @@ element_subscript:
  * (Note that many of the special SQL functions wouldn't actually make any
  * sense as functional index entries, but we ignore that consideration here.)
  */
-func_expr: func_application within_group_clause filter_clause null_treatment over_clause
+func_expr: func_application within_group_clause keep_clause filter_clause null_treatment over_clause
 				{
 					FuncCall   *n = (FuncCall *) $1;
 
@@ -21333,9 +21375,37 @@ func_expr: func_application within_group_clause filter_clause null_treatment ove
 						n->agg_order = $2;
 						n->agg_within_group = true;
 					}
-					n->agg_filter = $3;
-					n->ignore_nulls = $4;
-					n->over = $5;
+					if ($3)
+					{
+						if (n->agg_order != NIL)
+							ereport(ERROR,
+									(errcode(ERRCODE_SYNTAX_ERROR),
+									 errmsg("cannot use another ORDER BY clause with KEEP"),
+									 parser_errposition(@3)));
+						n->agg_order = $3->agg_order;
+						n->agg_keep = $3->agg_keep;
+					}
+					n->agg_filter = $4;
+					/* it can also be after the argument */
+					if ($5 != NO_NULLTREATMENT)
+						n->ignore_nulls = $5;
+					n->over = $6;
+					$$ = (Node *) n;
+				}
+			| func_application from_first_last null_treatment over_clause
+				{
+					FuncCall   *n = (FuncCall *) $1;
+
+					if (strcmp(strVal(llast(n->funcname)), "nth_value") != 0)
+						ereport(ERROR,
+								(errcode(ERRCODE_SYNTAX_ERROR),
+								 errmsg("FROM FIRST and FROM LAST are only allowed for NTH_VALUE"),
+								 parser_errposition(@2)));
+					if ($2)
+						n->funcname = OracleSystemFuncName("nth_value_from_last");
+					if ($3 != NO_NULLTREATMENT)
+						n->ignore_nulls = $3;
+					n->over = $4;
 					$$ = (Node *) n;
 				}
 			| json_aggregate_func filter_clause over_clause
@@ -21350,40 +21420,78 @@ func_expr: func_application within_group_clause filter_clause null_treatment ove
 				}
 			| func_expr_common_subexpr
 				{ $$ = $1; }
-			| LISTAGG '(' opt_listagg_distinct func_arg_list ')' within_group_clause filter_clause over_clause
+			| LISTAGG '(' opt_listagg_distinct func_arg_list opt_listagg_overflow opt_sort_clause ')' within_group_clause filter_clause over_clause
 				{
-					FuncCall   *string_agg_n;
-					FuncCall   *check_n;
+					FuncCall   *n;
+					int			nargs = list_length($4);
 
-					if ($6 == NIL)
+					if ($6 != NIL && $8 != NIL)
 						ereport(ERROR,
 								(errcode(ERRCODE_SYNTAX_ERROR),
-								 errmsg("LISTAGG requires WITHIN GROUP (ORDER BY ...)"),
+								 errmsg("cannot use multiple ORDER BY clauses with WITHIN GROUP"),
+								 parser_errposition(@8)));
+
+					if (nargs > 2)
+						ereport(ERROR,
+								(errcode(ERRCODE_SYNTAX_ERROR),
+								 errmsg("ORA-00909: invalid number of arguments"),
 								 parser_errposition(@1)));
+					if (nargs == 1)
+						$4 = lappend($4, makeNullAConst(-1));
 
-					/* Supply an empty delimiter for the single-argument form. */
-					if (list_length($4) == 1)
-						$4 = lappend($4, makeStringConst("", @4));
-
-					string_agg_n = makeFuncCall(SystemFuncName("string_agg"),
-												$4, COERCE_EXPLICIT_CALL, @1);
-					string_agg_n->agg_distinct = $3;
-					string_agg_n->agg_order = $6;
-					string_agg_n->agg_filter = $7;
-					string_agg_n->over = $8;
-
-					/* Enforce Oracle's 4000-byte result limit. */
-					check_n = makeFuncCall(OracleSystemFuncName("ora_listagg_check"),
-										   list_make1((Node *) string_agg_n),
-										   COERCE_EXPLICIT_CALL, @1);
-					$$ = (Node *) check_n;
+					n = makeFuncCall(OracleSystemFuncName($5 == NIL ? "listagg" : "listagg_truncate"),
+									 list_concat($4, $5),
+									 COERCE_EXPLICIT_CALL, @1);
+					n->agg_distinct = $3;
+					n->agg_order = $8 != NIL ? $8 : $6;
+					n->agg_filter = $9;
+					n->over = $10;
+					$$ = (Node *) n;
 				}
-
 		;
 
 opt_listagg_distinct:
 			DISTINCT		{ $$ = true; }
 			| /*EMPTY*/		{ $$ = false; }
+		;
+
+/* ON OVERFLOW ERROR is the default, TRUNCATE adds two arguments. */
+opt_listagg_overflow:
+			ON IDENT ERROR_P
+				{
+					if (pg_strcasecmp($2, "overflow") != 0)
+						parser_yyerror("syntax error");
+					$$ = NIL;
+				}
+			| ON IDENT TRUNCATE opt_listagg_indicator opt_listagg_count
+				{
+					if (pg_strcasecmp($2, "overflow") != 0)
+						parser_yyerror("syntax error");
+					$$ = list_make2($4, makeBoolAConst($5, @5));
+				}
+			| /*EMPTY*/									{ $$ = NIL; }
+		;
+
+opt_listagg_indicator:
+			Sconst										{ $$ = makeStringConst($1, @1); }
+			| NULL_P									{ $$ = makeNullAConst(@1); }
+			| /*EMPTY*/									{ $$ = makeStringConst("...", -1); }
+		;
+
+opt_listagg_count:
+			WITH IDENT
+				{
+					if (pg_strcasecmp($2, "count") != 0)
+						parser_yyerror("syntax error");
+					$$ = true;
+				}
+			| WITHOUT IDENT
+				{
+					if (pg_strcasecmp($2, "count") != 0)
+						parser_yyerror("syntax error");
+					$$ = false;
+				}
+			| /*EMPTY*/									{ $$ = true; }
 		;
 
 /*
@@ -22134,6 +22242,29 @@ within_group_clause:
 			| /*EMPTY*/								{ $$ = NIL; }
 		;
 
+/* The lexer has made sure that the IDENT is DENSE_RANK. */
+keep_clause:
+			KEEP_LA '(' IDENT FIRST_P sort_clause ')'
+				{
+					$$ = makeNode(FuncCall);
+					$$->agg_keep = AGGKEEP_FIRST;
+					$$->agg_order = $5;
+				}
+			| KEEP_LA '(' IDENT LAST_P sort_clause ')'
+				{
+					$$ = makeNode(FuncCall);
+					$$->agg_keep = AGGKEEP_LAST;
+					$$->agg_order = $5;
+				}
+			| /*EMPTY*/								{ $$ = NULL; }
+		;
+
+/* of NTH_VALUE: is it FROM LAST? */
+from_first_last:
+			FROM_LA FIRST_P							{ $$ = false; }
+			| FROM_LA LAST_P						{ $$ = true; }
+		;
+
 filter_clause:
 			FILTER '(' WHERE a_expr ')'				{ $$ = $4; }
 			| /*EMPTY*/								{ $$ = NULL; }
@@ -22168,8 +22299,8 @@ window_definition:
  * Window Definitions
  */
 null_treatment:
-			IGNORE_P NULLS_P						{ $$ = PARSER_IGNORE_NULLS; }
-			| RESPECT_P NULLS_P						{ $$ = PARSER_RESPECT_NULLS; }
+			IGNORE_LA NULLS_P						{ $$ = PARSER_IGNORE_NULLS; }
+			| RESPECT_LA NULLS_P					{ $$ = PARSER_RESPECT_NULLS; }
 			| /*EMPTY*/								{ $$ = NO_NULLTREATMENT; }
 		;
 

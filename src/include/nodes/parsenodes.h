@@ -471,6 +471,8 @@ typedef struct RoleSpec
  * aggregate or some other kind of function.  However, if FILTER or OVER is
  * present it had better be an aggregate or window function.
  *
+ * If agg_keep is set, agg_order is that of Oracle's KEEP clause.
+ *
  * Normally, you'd initialize this via makeFuncCall() and then only change the
  * parts of the struct its defaults don't match afterwards, as needed.
  */
@@ -487,6 +489,7 @@ typedef struct FuncCall
 	bool		agg_star;		/* argument was really '*' */
 	bool		agg_distinct;	/* arguments were labeled DISTINCT */
 	bool		func_variadic;	/* last argument was labeled VARIADIC */
+	char		agg_keep;		/* KEEP clause? (AGGKEEP_xxx) */
 	CoercionForm funcformat;	/* how to display this node */
 	ParseLoc	location;		/* token location, or -1 if unknown */
 } FuncCall;

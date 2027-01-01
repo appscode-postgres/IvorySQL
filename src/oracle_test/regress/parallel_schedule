@@ -320,3 +320,9 @@ test: ora_lob_reference
 # ----------
 
 test: ora_inline_view
+
+# ----------
+# Aggregate and analytic functions of Oracle
+# ----------
+
+test: ora_aggregates

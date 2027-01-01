@@ -4011,6 +4011,21 @@ has_volatile_pathkey(List *keys)
 }
 
 /*
+ * Does the DISTINCT of an aggregate include expressions that are not arguments?
+ * That's only possible in Oracle mode, see transformOraAggDistinct().
+ */
+static bool
+distinct_on_non_argument(Aggref *aggref)
+{
+	foreach_node(SortGroupClause, sortcl, aggref->aggdistinct)
+	{
+		if (get_sortgroupclause_tle(sortcl, aggref->args)->resjunk)
+			return true;
+	}
+	return false;
+}
+
+/*
  * adjust_group_pathkeys_for_groupagg
  *		Add pathkeys to root->group_pathkeys to reflect the best set of
  *		pre-ordered input for ordered aggregates.
@@ -4073,6 +4088,14 @@ adjust_group_pathkeys_for_groupagg(PlannerInfo *root)
 
 		/* Skip unless there's a DISTINCT or ORDER BY clause */
 		if (aggref->aggdistinct == NIL && aggref->aggorder == NIL)
+			continue;
+
+		/*
+		 * KEEP always does its own sort, and so does a DISTINCT that is also
+		 * about an expression of the ORDER BY, which is not an argument.
+		 */
+		if (aggref->aggkeep != AGGKEEP_NONE ||
+			distinct_on_non_argument(aggref))
 			continue;
 
 		/* Additional safety checks are needed if there's a FILTER clause */

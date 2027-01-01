@@ -1865,3 +1865,196 @@ RETURN $1::pg_catalog.text;
 CREATE FUNCTION sys.chartorowid(pg_catalog.text) RETURNS sys.rowid
 LANGUAGE SQL STABLE STRICT PARALLEL SAFE
 RETURN $1::sys.rowid;
+
+
+/*
+ * LISTAGG.  The grammar always gives the delimiter.  For ON OVERFLOW TRUNCATE,
+ * it calls listagg_truncate, also with the indicator and whether to add the
+ * count.
+ */
+CREATE FUNCTION sys.listagg_transfn(internal, pg_catalog.text, pg_catalog.text)
+RETURNS internal
+AS 'MODULE_PATHNAME', 'ora_listagg_transfn'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.listagg_transfn(internal, pg_catalog.text, pg_catalog.text, pg_catalog.text, pg_catalog.bool)
+RETURNS internal
+AS 'MODULE_PATHNAME', 'ora_listagg_transfn'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.listagg_finalfn(internal)
+RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_listagg_finalfn'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.listagg(pg_catalog.text, pg_catalog.text) (
+  SFUNC = sys.listagg_transfn,
+  STYPE = internal,
+  FINALFUNC = sys.listagg_finalfn,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.listagg_truncate(pg_catalog.text, pg_catalog.text, pg_catalog.text, pg_catalog.bool) (
+  SFUNC = sys.listagg_transfn,
+  STYPE = internal,
+  FINALFUNC = sys.listagg_finalfn,
+  PARALLEL = SAFE
+);
+
+/* BIT_AND_AGG, BIT_OR_AGG and BIT_XOR_AGG */
+CREATE FUNCTION sys.bit_and_transfn(internal, sys.number) RETURNS internal
+AS 'MODULE_PATHNAME', 'ora_bit_and_transfn'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.bit_or_transfn(internal, sys.number) RETURNS internal
+AS 'MODULE_PATHNAME', 'ora_bit_or_transfn'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.bit_xor_transfn(internal, sys.number) RETURNS internal
+AS 'MODULE_PATHNAME', 'ora_bit_xor_transfn'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.bit_finalfn(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_bit_finalfn'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.bit_and_agg(sys.number) (
+  SFUNC = sys.bit_and_transfn,
+  STYPE = internal,
+  FINALFUNC = sys.bit_finalfn,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.bit_or_agg(sys.number) (
+  SFUNC = sys.bit_or_transfn,
+  STYPE = internal,
+  FINALFUNC = sys.bit_finalfn,
+  PARALLEL = SAFE
+);
+
+CREATE AGGREGATE sys.bit_xor_agg(sys.number) (
+  SFUNC = sys.bit_xor_transfn,
+  STYPE = internal,
+  FINALFUNC = sys.bit_finalfn,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.approx_count_transfn(internal, pg_catalog.anyelement) RETURNS internal
+AS 'MODULE_PATHNAME', 'ora_approx_count_transfn'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.approx_count_finalfn(internal) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_approx_count_finalfn'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.approx_count_distinct(pg_catalog.anyelement) (
+  SFUNC = sys.approx_count_transfn,
+  STYPE = internal,
+  SSPACE = 4200,
+  FINALFUNC = sys.approx_count_finalfn,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.ratio_to_report(sys.number) RETURNS sys.number
+AS 'MODULE_PATHNAME', 'ora_ratio_to_report_number'
+LANGUAGE C WINDOW IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys.ratio_to_report(pg_catalog.float8) RETURNS pg_catalog.float8
+AS 'MODULE_PATHNAME', 'ora_ratio_to_report_float8'
+LANGUAGE C WINDOW IMMUTABLE PARALLEL SAFE;
+
+/* NTH_VALUE(...) FROM LAST */
+CREATE FUNCTION sys.nth_value_from_last(anyelement, pg_catalog.int4) RETURNS anyelement
+AS 'MODULE_PATHNAME', 'ora_nth_value_from_last'
+LANGUAGE C WINDOW IMMUTABLE PARALLEL SAFE;
+
+/* MEDIAN and PERCENTILE_CONT of dates, timestamps and intervals */
+CREATE FUNCTION sys.datetime_percentile_cont(internal, sys.number)
+RETURNS sys.oradate
+AS 'MODULE_PATHNAME', 'ora_datetime_percentile_cont'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.percentile_cont(sys.number ORDER BY sys.oradate) (
+  SFUNC = pg_catalog.ordered_set_transition,
+  STYPE = internal,
+  FINALFUNC = sys.datetime_percentile_cont,
+  FINALFUNC_MODIFY = SHAREABLE,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.timestamp_percentile_cont(internal, sys.number)
+RETURNS sys.oratimestamp
+AS 'MODULE_PATHNAME', 'ora_datetime_percentile_cont'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.percentile_cont(sys.number ORDER BY sys.oratimestamp) (
+  SFUNC = pg_catalog.ordered_set_transition,
+  STYPE = internal,
+  FINALFUNC = sys.timestamp_percentile_cont,
+  FINALFUNC_MODIFY = SHAREABLE,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.timestamptz_percentile_cont(internal, sys.number)
+RETURNS sys.oratimestamptz
+AS 'MODULE_PATHNAME', 'ora_datetime_percentile_cont'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.percentile_cont(sys.number ORDER BY sys.oratimestamptz) (
+  SFUNC = pg_catalog.ordered_set_transition,
+  STYPE = internal,
+  FINALFUNC = sys.timestamptz_percentile_cont,
+  FINALFUNC_MODIFY = SHAREABLE,
+  PARALLEL = SAFE
+);
+
+CREATE FUNCTION sys.timestampltz_percentile_cont(internal, sys.number)
+RETURNS sys.oratimestampltz
+AS 'MODULE_PATHNAME', 'ora_datetime_percentile_cont'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE AGGREGATE sys.percentile_cont(sys.number ORDER BY sys.oratimestampltz) (
+  SFUNC = pg_catalog.ordered_set_transition,
+  STYPE = internal,
+  FINALFUNC = sys.timestampltz_percentile_cont,
+  FINALFUNC_MODIFY = SHAREABLE,
+  PARALLEL = SAFE
+);
+
+/* RANGE BETWEEN n PRECEDING ..., where n is a number of days or an interval */
+CREATE FUNCTION sys.in_range(sys.oradate, sys.oradate, sys.number, pg_catalog.bool, pg_catalog.bool)
+RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_in_range_date_number'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.in_range(sys.oradate, sys.oradate, sys.dsinterval, pg_catalog.bool, pg_catalog.bool)
+RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_in_range_datetime_interval'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.in_range(sys.oradate, sys.oradate, sys.yminterval, pg_catalog.bool, pg_catalog.bool)
+RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_in_range_datetime_interval'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.in_range(sys.oratimestamp, sys.oratimestamp, sys.dsinterval, pg_catalog.bool, pg_catalog.bool)
+RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_in_range_datetime_interval'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys.in_range(sys.oratimestamp, sys.oratimestamp, sys.yminterval, pg_catalog.bool, pg_catalog.bool)
+RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_in_range_datetime_interval'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+ALTER OPERATOR FAMILY sys.oradatetime_ops USING btree ADD
+  FUNCTION 3 (sys.oradate, sys.number)
+    sys.in_range(sys.oradate, sys.oradate, sys.number, pg_catalog.bool, pg_catalog.bool),
+  FUNCTION 3 (sys.oradate, sys.dsinterval)
+    sys.in_range(sys.oradate, sys.oradate, sys.dsinterval, pg_catalog.bool, pg_catalog.bool),
+  FUNCTION 3 (sys.oradate, sys.yminterval)
+    sys.in_range(sys.oradate, sys.oradate, sys.yminterval, pg_catalog.bool, pg_catalog.bool),
+  FUNCTION 3 (sys.oratimestamp, sys.dsinterval)
+    sys.in_range(sys.oratimestamp, sys.oratimestamp, sys.dsinterval, pg_catalog.bool, pg_catalog.bool),
+  FUNCTION 3 (sys.oratimestamp, sys.yminterval)
+    sys.in_range(sys.oratimestamp, sys.oratimestamp, sys.yminterval, pg_catalog.bool, pg_catalog.bool);

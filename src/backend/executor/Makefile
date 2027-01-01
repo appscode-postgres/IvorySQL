@@ -75,6 +75,7 @@ OBJS = \
 	nodeUnique.o \
 	nodeValuesscan.o \
 	nodeWindowAgg.o \
+	oraWindowAgg.o \
 	nodeWorktablescan.o \
 	spi.o \
 	tqueue.o \

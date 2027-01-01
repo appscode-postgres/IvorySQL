@@ -28,6 +28,7 @@ OBJS = \
 	src/builtin_functions/number_math_functions.o \
 	src/builtin_functions/misc_functions.o \
 	src/builtin_functions/conversion_functions.o \
+	src/builtin_functions/aggregate_functions.o \
 	src/builtin_packages/utl_raw/utl_raw.o \
 	src/builtin_packages/dbms_output/dbms_output.o \
 	src/builtin_packages/utl_file/utl_file.o \
