@@ -23,6 +23,13 @@
 #define ORA_ERR_CANNOT_CHANGE_NEW			(-4084)
 #define ORA_ERR_CANNOT_CHANGE_OLD			(-4085)
 
+/*
+ * A body that starts with CALL is an SQL statement.  PL/iSQL puts it into a
+ * block to compile it.
+ */
+#define INLINE_TRIGGER_CALL_PREFIX			"BEGIN "
+#define INLINE_TRIGGER_CALL_SUFFIX			"; END"
+
 extern ObjectAddress CreateInlineTrigger(const CreateTrigStmt *stmt,
 										 const char *queryString);
 extern void ExecOraTrigStmt(OraTrigStmt *stmt, PlannedStmt *pstmt,

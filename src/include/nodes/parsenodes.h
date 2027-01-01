@@ -3454,6 +3454,10 @@ typedef struct CreateTrigStmt
 	char	   *body;			/* PL/iSQL block, or NULL if funcname is used */
 	bool		disabled;		/* DISABLE was given */
 	ParseLoc	body_location;	/* start of body, or -1 if unknown */
+	/* TRIGGER_TYPE_INLINE and the bits for the sections of a compound trigger */
+	int16		bodytype;
+	List	   *follows;		/* names of triggers (see grammar), or NIL */
+	List	   *precedes;		/* likewise */
 } CreateTrigStmt;
 
 /* ----------------------

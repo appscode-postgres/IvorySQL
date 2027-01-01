@@ -2154,7 +2154,15 @@ transformColumnRefOrFunCall(ParseState *pstate, ColumnRefOrFuncCall *cref_func)
 		PG_CATCH();
 		{
 			StringInfoData str;
+			ErrorData  *edata;
 			int			sqlerrcode = geterrcode();
+			bool		bad_name;
+
+			MemoryContextSwitchTo(oldcontext);
+			edata = CopyErrorData();
+			/* Does it only complain that the name has too many parts? */
+			bad_name = edata->funcname != NULL &&
+				strcmp(edata->funcname, "DeconstructQualifiedName") == 0;
 
 			/*
 			 * Only replace the message that there is no such thing, or that
@@ -2162,7 +2170,8 @@ transformColumnRefOrFunCall(ParseState *pstate, ColumnRefOrFuncCall *cref_func)
 			 * the package that the name belongs to, is what the user has to
 			 * know.
 			 */
-			if (sqlerrcode != ERRCODE_UNDEFINED_FUNCTION &&
+			if (!bad_name &&
+				sqlerrcode != ERRCODE_UNDEFINED_FUNCTION &&
 				sqlerrcode != ERRCODE_UNDEFINED_TABLE &&
 				sqlerrcode != ERRCODE_UNDEFINED_COLUMN &&
 				sqlerrcode != ERRCODE_UNDEFINED_SCHEMA &&
@@ -2170,7 +2179,6 @@ transformColumnRefOrFunCall(ParseState *pstate, ColumnRefOrFuncCall *cref_func)
 				sqlerrcode != ERRCODE_INTERNAL_ERROR)
 				PG_RE_THROW();
 
-			MemoryContextSwitchTo(oldcontext);
 			FlushErrorState();
 
 			initStringInfo(&str);

@@ -72,6 +72,7 @@ ALTER TABLE [ IF EXISTS ] <replaceable class="parameter">name</replaceable>
     ENABLE TRIGGER [ <replaceable class="parameter">trigger_name</replaceable> | ALL | USER ]
     ENABLE REPLICA TRIGGER <replaceable class="parameter">trigger_name</replaceable>
     ENABLE ALWAYS TRIGGER <replaceable class="parameter">trigger_name</replaceable>
+    { DISABLE | ENABLE } ALL TRIGGERS
     DISABLE RULE <replaceable class="parameter">rewrite_rule_name</replaceable>
     ENABLE RULE <replaceable class="parameter">rewrite_rule_name</replaceable>
     ENABLE REPLICA RULE <replaceable class="parameter">rewrite_rule_name</replaceable>
@@ -678,6 +679,14 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       REPLICA</literal> will only fire if the session is in <quote>replica</quote>
       mode, and triggers configured as <literal>ENABLE ALWAYS</literal> will
       fire regardless of the current replication role.
+     </para>
+
+     <para>
+      In <productname>Oracle</productname> mode, <literal>DISABLE ALL
+      TRIGGERS</literal> and <literal>ENABLE ALL TRIGGERS</literal> do the same
+      as <literal>DISABLE TRIGGER USER</literal> and <literal>ENABLE TRIGGER
+      USER</literal>: as in <productname>Oracle</productname>, constraints
+      stay in effect.
      </para>
 
      <para>

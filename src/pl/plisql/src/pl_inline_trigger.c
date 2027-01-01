@@ -15,6 +15,9 @@
  * - It runs with the rights of the owner of the table, and looks up names in
  *   the schema of the table.
  *
+ * A compound trigger is one function with a block for each of its sections.
+ * See plisql_exec_compound_trigger for how it runs.
+ *
  * Portions Copyright (c) 2023-2026, IvorySQL Global Development Team
  *
  * IDENTIFICATION
@@ -35,6 +38,7 @@
 #include "commands/ora_trigger.h"
 #include "nodes/makefuncs.h"
 #include "parser/parse_expr.h"
+#include "port/pg_bitutils.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/formatting.h"
@@ -52,6 +56,7 @@
 #define OLD_RECORD_NAME			":old"
 #define UPDATED_COLUMNS_NAME	":updated_columns"
 
+static PLiSQL_trigrec_type new_record_type(int16 tgtype);
 static PLiSQL_rec *build_row_record(const char *name, const char *nsname,
 									Oid relid);
 static void build_promise(const char *name, PLiSQL_promise_type promise,
@@ -79,7 +84,8 @@ plisql_build_inline_trigger_vars(PLiSQL_function *function,
 	 * catalogs: the trigger of a partition shares the function of the parent,
 	 * but has its own row type (and compiled function).
 	 */
-	if (trigdata->tg_trigger != NULL)
+	if (trigdata->tg_trigger != NULL &&
+		!TRIGGER_IS_COMPOUND(trigdata->tg_trigger->tgtype))
 	{
 		refs->relid = RelationGetRelid(trigdata->tg_relation);
 		refs->tgtype = trigdata->tg_trigger->tgtype;
@@ -89,15 +95,22 @@ plisql_build_inline_trigger_vars(PLiSQL_function *function,
 		elog(ERROR, "could not find trigger of function %u",
 			 function->fn_oid);
 
+	/*
+	 * But the sections of a compound trigger share their variables, also if
+	 * they run for different partitions, so these all use the row type of the
+	 * parent.  It depends on the section what can be done with the rows.
+	 */
+	if (TRIGGER_IS_COMPOUND(refs->tgtype))
+	{
+		refs->sections = refs->tgtype & TRIGGER_TYPE_COMPOUND;
+		refs->tgtype &= TRIGGER_TYPE_EVENT_MASK;
+	}
+
 	function->trigrefs = refs;
 	function->fn_inline_trigger = true;
 
 	rec = build_row_record(newname, NEW_RECORD_NAME, refs->relid);
-	if ((refs->tgtype & TRIGGER_TYPE_TIMING_MASK) == TRIGGER_TYPE_BEFORE &&
-		(refs->tgtype & (TRIGGER_TYPE_INSERT | TRIGGER_TYPE_UPDATE)) != 0)
-		rec->trigrec = PLISQL_TRIGREC_NEW;
-	else
-		rec->trigrec = PLISQL_TRIGREC_NEW_READONLY;
+	rec->trigrec = new_record_type(refs->tgtype);
 	function->new_varno = rec->dno;
 
 	rec = build_row_record(oldname, OLD_RECORD_NAME, refs->relid);
@@ -109,6 +122,142 @@ plisql_build_inline_trigger_vars(PLiSQL_function *function,
 	build_promise("deleting", PLISQL_PROMISE_DELETING, BOOLOID, InvalidOid);
 	build_promise(UPDATED_COLUMNS_NAME, PLISQL_PROMISE_UPDATED_COLUMNS,
 				  TEXTARRAYOID, function->fn_input_collation);
+}
+
+/*
+ * Can a trigger of this type change the NEW row?
+ */
+static PLiSQL_trigrec_type
+new_record_type(int16 tgtype)
+{
+	if (TRIGGER_FOR_BEFORE(tgtype) &&
+		(tgtype & (TRIGGER_TYPE_INSERT | TRIGGER_TYPE_UPDATE)) != 0)
+		return PLISQL_TRIGREC_NEW;
+	return PLISQL_TRIGREC_NEW_READONLY;
+}
+
+/*
+ * Return the type of a simple trigger that fires when a section of a compound
+ * trigger does, without the events.
+ */
+static int16
+section_trigger_type(int section)
+{
+	switch (section)
+	{
+		case TRIGGER_TYPE_BEFORE_STATEMENT:
+			return TRIGGER_TYPE_BEFORE;
+		case TRIGGER_TYPE_BEFORE_EACH_ROW:
+			return TRIGGER_TYPE_BEFORE | TRIGGER_TYPE_ROW;
+		case TRIGGER_TYPE_AFTER_EACH_ROW:
+			return TRIGGER_TYPE_AFTER | TRIGGER_TYPE_ROW;
+		case TRIGGER_TYPE_AFTER_STATEMENT:
+			return TRIGGER_TYPE_AFTER;
+		case TRIGGER_TYPE_INSTEAD_EACH_ROW:
+			return TRIGGER_TYPE_INSTEAD | TRIGGER_TYPE_ROW;
+	}
+	elog(ERROR, "unrecognized trigger section: %d", section);
+	return 0;					/* keep compiler quiet */
+}
+
+/* Index of a section in PLiSQL_function.sections */
+#define SECTION_INDEX(section) \
+	(pg_rightmost_one_pos32(section) - pg_rightmost_one_pos32(TRIGGER_TYPE_BEFORE_STATEMENT))
+
+static const char *
+section_name(int section)
+{
+	static const char *const names[NUM_TRIGGER_SECTIONS] = {
+		"BEFORE STATEMENT",
+		"BEFORE EACH ROW",
+		"AFTER EACH ROW",
+		"AFTER STATEMENT",
+		"INSTEAD OF EACH ROW"
+	};
+
+	return names[SECTION_INDEX(section)];
+}
+
+/*
+ * Start to compile a section of a compound trigger.
+ */
+void
+plisql_begin_trigger_section(PLiSQL_function *function, int section,
+							 int location, yyscan_t yyscanner)
+{
+	PLiSQL_trigrefs *refs = function->trigrefs;
+	int16		events = refs->tgtype & TRIGGER_TYPE_EVENT_MASK;
+	PLiSQL_rec *rec;
+
+	if (function->sections[SECTION_INDEX(section)] != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("duplicate %s section", section_name(section)),
+				 plisql_scanner_errposition(location, yyscanner)));
+
+	refs->cur_section = section;
+	refs->tgtype = events | section_trigger_type(section);
+	rec = (PLiSQL_rec *) plisql_Datums[function->new_varno];
+	rec->trigrec = new_record_type(refs->tgtype);
+}
+
+/*
+ * The section ends.  Check whether the words after its END are right.
+ */
+void
+plisql_end_trigger_section(PLiSQL_function *function, PLiSQL_stmt_block *block,
+						   int section, int location, yyscan_t yyscanner)
+{
+	PLiSQL_trigrefs *refs = function->trigrefs;
+
+	if (section != refs->cur_section)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("END %s does not match %s", section_name(section),
+						section_name(refs->cur_section)),
+				 plisql_scanner_errposition(location, yyscanner)));
+
+	function->sections[SECTION_INDEX(section)] = block;
+	refs->cur_section = 0;
+	refs->tgtype &= TRIGGER_TYPE_EVENT_MASK;
+}
+
+/*
+ * The whole compound trigger is compiled.  Check whether the catalog agrees on
+ * the sections that it has, since this decides which of them fire.
+ */
+void
+plisql_check_trigger_sections(PLiSQL_function *function)
+{
+	for (int i = 0; i < NUM_TRIGGER_SECTIONS; i++)
+	{
+		int			section = TRIGGER_TYPE_BEFORE_STATEMENT << i;
+
+		if (((function->trigrefs->sections & section) != 0) !=
+			(function->sections[i] != NULL))
+			elog(ERROR, "sections of trigger function %u do not match its trigger",
+				 function->fn_oid);
+	}
+}
+
+/*
+ * Get the section that runs for an event, or NULL if there is none.
+ */
+PLiSQL_stmt_block *
+plisql_get_trigger_section(PLiSQL_function *function, TriggerEvent event)
+{
+	int			section;
+
+	if (TRIGGER_FIRED_INSTEAD(event))
+		section = TRIGGER_TYPE_INSTEAD_EACH_ROW;
+	else if (TRIGGER_FIRED_BEFORE(event))
+		section = TRIGGER_FIRED_FOR_ROW(event) ? TRIGGER_TYPE_BEFORE_EACH_ROW :
+			TRIGGER_TYPE_BEFORE_STATEMENT;
+	else
+		section = TRIGGER_FIRED_FOR_ROW(event) ? TRIGGER_TYPE_AFTER_EACH_ROW :
+			TRIGGER_TYPE_AFTER_STATEMENT;
+
+	return function->sections[SECTION_INDEX(section)];
 }
 
 /*
@@ -199,6 +348,8 @@ plisql_check_trigger_bind(PLiSQL_function *function, const char *bindname,
 		ereport(ERROR,
 				(errcode(errnum_to_oracle_class_sqlstate(ORA_ERR_ROW_REF_IN_TABLE_TRIGGER)),
 				 errmsg("NEW or OLD references not allowed in table level triggers"),
+				 refs->sections != 0 ?
+				 errhint("Only the sections for each row can use them.") :
 				 errhint("Add FOR EACH ROW."),
 				 plisql_scanner_errposition(location, yyscanner)));
 

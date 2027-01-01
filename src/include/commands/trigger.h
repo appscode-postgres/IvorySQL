@@ -153,6 +153,16 @@ extern PGDLLIMPORT int SessionReplicationRole;
 #define TRIGGER_FIRES_ON_REPLICA			'R'
 #define TRIGGER_DISABLED					'D'
 
+/*
+ * State of a compound trigger for one statement, see GetCompoundTriggerState
+ */
+typedef struct CompoundTriggerState
+{
+	Oid			funcoid;		/* function that holds the body */
+	MemoryContext cxt;			/* deleted at the end of the statement */
+	void	   *data;			/* belongs to the language, is in cxt */
+} CompoundTriggerState;
+
 extern ObjectAddress CreateTrigger(const CreateTrigStmt *stmt, const char *queryString,
 								   Oid relOid, Oid refRelOid, Oid constraintOid, Oid indexOid,
 								   Oid funcoid, Oid parentTriggerOid, Node *whenClause,
@@ -175,6 +185,11 @@ extern ObjectAddress renametrig(RenameStmt *stmt);
 extern void EnableDisableTrigger(Relation rel, const char *tgname, Oid tgparent,
 								 char fires_when, bool skip_system, bool recurse,
 								 LOCKMODE lockmode);
+
+extern List *get_trigger_names(Relation tgrel, HeapTuple tuple,
+							   AttrNumber attnum);
+extern bool TriggerOrderIsPossible(Oid relid);
+extern bool TriggerFiresAfterEachRow(Trigger *trigger);
 
 extern void RelationBuildTriggers(Relation relation);
 
@@ -260,6 +275,8 @@ extern void ExecASTruncateTriggers(EState *estate,
 								   ResultRelInfo *relinfo);
 
 extern void AfterTriggerBeginXact(void);
+extern CompoundTriggerState *GetCompoundTriggerState(Oid funcoid,
+												   bool create);
 extern void AfterTriggerBeginQuery(void);
 extern void AfterTriggerEndQuery(EState *estate);
 extern void AfterTriggerFireDeferred(void);

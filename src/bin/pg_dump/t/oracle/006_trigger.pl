@@ -57,6 +57,39 @@ BEGIN :NEW.b := 'partition'; END;
 /
 ALTER TABLE part ATTACH PARTITION part2 FOR VALUES FROM (10) TO (20);
 ALTER TABLE part1 DISABLE TRIGGER part_t;
+CREATE PROCEDURE write_log(m varchar2) IS
+BEGIN INSERT INTO app.log VALUES (m); END;
+/
+CREATE TABLE cmp (a int, b text) PARTITION BY RANGE (a);
+CREATE TABLE cmp1 (b text, a int);
+CREATE TRIGGER t3 BEFORE INSERT ON cmp FOR EACH ROW CALL write_log('t3 ' || :NEW.a || ';)')
+/
+CREATE TRIGGER t2 FOR INSERT OR UPDATE OF b ON cmp FOLLOWS t3 WHEN (NEW.a > 0)
+COMPOUND TRIGGER -- with a comment
+  cnt NUMBER := 0;
+  BEFORE EACH ROW IS
+  BEGIN
+    cnt := cnt + 1;
+    :NEW.b := 'row ' || cnt;
+    write_log('t2');
+  END BEFORE EACH ROW;
+  AFTER STATEMENT IS
+    /*
+/
+    */
+    v NUMBER := cnt;
+  BEGIN
+    write_log('rows ' || v);
+  END AFTER STATEMENT;
+END t2;
+/
+CREATE TRIGGER t1 BEFORE INSERT ON cmp FOR EACH ROW FOLLOWS t2
+BEGIN write_log('t1'); END;
+/
+CREATE TRIGGER t4 BEFORE INSERT ON cmp FOR EACH ROW PRECEDES t2, t3 DISABLE
+BEGIN write_log('t4'); END;
+/
+ALTER TABLE cmp ATTACH PARTITION cmp1 FOR VALUES FROM (0) TO (10);
 });
 $node->safe_psql('postgres', 'CREATE DATABASE trg_source');
 $node->command_ok(
@@ -70,7 +103,8 @@ $node->command_ok(
 # Every trigger with its state, comment, and function
 my $catalog_query = q{
 	SELECT c.relname, tgname, tgenabled, tgparentid <> 0,
-	       pg_get_triggerdef(t.oid), obj_description(t.oid, 'pg_trigger'),
+	       pg_get_triggerdef(t.oid), tgtype, tgfollows, tgprecedes,
+	       obj_description(t.oid, 'pg_trigger'),
 	       proname, prosrc, prosecdef, proowner::regrole, proacl, proconfig
 	  FROM pg_trigger t JOIN pg_class c ON c.oid = tgrelid
 	       JOIN pg_proc p ON p.oid = tgfoid
@@ -126,12 +160,16 @@ for my $port ($node->oraport, $node->port)
 		is( $node->safe_psql(
 				$db, q{INSERT INTO app.emp_v VALUES (1);
 					INSERT INTO app.emp_v2 VALUES (2);
+					INSERT INTO app.cmp VALUES (1, 'x'), (2, 'x');
+					SELECT * FROM app.cmp ORDER BY a;
 					INSERT INTO app.part VALUES (1, 'x'), (11, 'x');
 					SELECT * FROM app.emp ORDER BY id;
 					SELECT * FROM app.part ORDER BY a;
 					SELECT * FROM app.log},
 				connect_to_oraport => 1),
-			"1|VIEW it's \$\$ \\ \n2| it's \$\$ \\ \n1|x\n11|partition\n1\n1\n2\n2",
+			"1|row 1\n2|row 2\n"
+			  . "1|VIEW it's \$\$ \\ \n2| it's \$\$ \\ \n1|x\n11|partition\n1\n1\n2\n2\n"
+			  . "t3 1;)\nt2\nt1\nt3 2;)\nt2\nt1\nrows 2",
 			"triggers work in $db");
 	}
 }

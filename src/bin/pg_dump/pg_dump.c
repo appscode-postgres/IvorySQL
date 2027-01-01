@@ -21284,10 +21284,11 @@ dumpTrigger(Archive *fout, const TriggerInfo *tginfo)
 	appendPQExpBuffer(trigidentity, "ON %s", fmtQualifiedDumpable(tbinfo));
 
 	/*
-	 * An Oracle-style trigger ends with the END of its body instead of a
-	 * function call.  Like for a function, psql needs a slash after it.
+	 * An Oracle-style trigger ends with the END of its body, or has a CALL
+	 * statement on a line of its own, instead of a function call.  Like for a function, psql needs a slash after it.
 	 */
-	if (tginfo->tgdef[strlen(tginfo->tgdef) - 1] == ')')
+	if (tginfo->tgdef[strlen(tginfo->tgdef) - 1] == ')' &&
+		strstr(tginfo->tgdef, "\nCALL ") == NULL)
 		appendPQExpBuffer(query, "%s;\n", tginfo->tgdef);
 	else if (db_mode == DB_ORACLE)
 	{

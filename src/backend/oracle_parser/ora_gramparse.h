@@ -41,7 +41,9 @@ typedef enum OraBodyStyle
 	OraBody_TYPEBODY,
 	OraBody_MAYBE_ANONYMOUS_BLOCK_BEGIN,
 	OraBody_MAYBE_ANONYMOUS_BLOCK_DECLARE,
-	OraBody_TRIGGER
+	OraBody_TRIGGER,
+	OraBody_COMPOUND_TRIGGER,
+	OraBody_TRIGGER_CALL
 }OraBodyStyle;
 
 typedef enum OraInsertTargetState
@@ -107,6 +109,7 @@ typedef struct ora_base_yy_extra_type
 	OraBodyStyle body_style;
 	int          body_start;
 	int          body_level;
+	int			trigger_sections;	/* of the last OraBody_COMPOUND_TRIGGER */
 } ora_base_yy_extra_type;
 
 /*

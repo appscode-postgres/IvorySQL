@@ -3656,9 +3656,15 @@ describeOneTableDetails(const char *schemaname,
 					bodypos = strchr(tgdef, '\n');
 					while (bodypos && bodypos[1] == ' ')
 						bodypos = strchr(bodypos + 1, '\n');
-					if (bodypos)
-						printfPQExpBuffer(&buf, "    %.*s BEGIN ... END",
-										  (int) (bodypos - tgdef), tgdef);
+					if (bodypos && strncmp(bodypos + 1, "CALL ", 5) == 0)
+						printfPQExpBuffer(&buf, "    %.*s %s",
+										  (int) (bodypos - tgdef), tgdef,
+										  bodypos + 1);
+					else if (bodypos)
+						printfPQExpBuffer(&buf, "    %.*s %s ... END",
+										  (int) (bodypos - tgdef), tgdef,
+										  pg_strncasecmp(bodypos + 1, "compound", 8) == 0 ?
+										  "COMPOUND TRIGGER" : "BEGIN");
 					else
 						printfPQExpBuffer(&buf, "    %s", tgdef);
 

@@ -178,6 +178,8 @@ static Node *makeNullAConst(int location);
 static Node *makeAConst(Node *v, int location);
 static RoleSpec *makeRoleSpec(RoleSpecType type, int location);
 static void check_qualified_name(List *names, ora_core_yyscan_t yyscanner);
+static void check_all_triggers(const char *word, int location,
+							   ora_core_yyscan_t yyscanner);
 static List *check_func_name(List *names, ora_core_yyscan_t yyscanner);
 static List *check_indirection(List *indirection, ora_core_yyscan_t yyscanner);
 static List *extractArgTypes(List *parameters);
@@ -418,7 +420,7 @@ static bool oracleJoinOpExists(const Node *expr);
 %type <boolean> TriggerForType
 %type <ival>	TriggerActionTime
 %type <node>	TriggerAction
-%type <boolean>	TriggerBodyStart
+%type <ival>	TriggerBodyStart
 %type <str>		opt_trigger_end_name
 %type <defelt>	TriggerOption
 %type <list>	TriggerEvents TriggerOneEvent
@@ -827,7 +829,7 @@ static bool oracleJoinOpExists(const Node *expr);
 	CACHE CALL CALLED CASCADE CASCADED CASE CAST CATALOG_P CHAIN CHAR_P
 	CHARACTER CHARACTERISTICS CHECK CHECKPOINT CLASS CLOSE
 	CLUSTER COALESCE COLLATE COLLATION COLUMN COLUMNS COMMENT COMMENTS COMMIT
-	COMMITTED COMPRESSION CONCURRENTLY CONDITIONAL CONFIGURATION CONFLICT
+	COMMITTED COMPOUND COMPRESSION CONCURRENTLY CONDITIONAL CONFIGURATION CONFLICT
 	CONNECT CONNECTION CONNECT_BY_ROOT CONSTRAINT CONSTRAINTS CONSTRUCTOR CONTENT_P CONTINUE_P CONVERSION_P COPY
 	COST CREATE CROSS CSV CUBE CURRENT_P
 	CURRENT_CATALOG CURRENT_DATE CURRENT_ROLE CURRENT_SCHEMA
@@ -3856,6 +3858,24 @@ alter_table_cmd:
 					AlterTableCmd *n = makeNode(AlterTableCmd);
 
 					n->subtype = AT_EnableTrigUser;
+					$$ = (Node *) n;
+				}
+			/* Oracle: ALTER TABLE <name> ENABLE ALL TRIGGERS */
+			| ENABLE_P ALL IDENT
+				{
+					AlterTableCmd *n = makeNode(AlterTableCmd);
+
+					check_all_triggers($3, @3, yyscanner);
+					n->subtype = AT_EnableTrigUser;
+					$$ = (Node *) n;
+				}
+			/* Oracle: ALTER TABLE <name> DISABLE ALL TRIGGERS */
+			| DISABLE_P ALL IDENT
+				{
+					AlterTableCmd *n = makeNode(AlterTableCmd);
+
+					check_all_triggers($3, @3, yyscanner);
+					n->subtype = AT_DisableTrigUser;
 					$$ = (Node *) n;
 				}
 			/* ALTER TABLE <name> DISABLE TRIGGER <trig> */
@@ -7600,6 +7620,29 @@ CreateTrigStmt:
 									 parser_errposition(@5)));
 					}
 
+					/* FOR goes with a compound trigger, and only with that */
+					if (n->timing == TRIGGER_TYPE_COMPOUND)
+					{
+						if (!TRIGGER_IS_COMPOUND(n->bodytype))
+							ereport(ERROR,
+									(errcode(ERRCODE_SYNTAX_ERROR),
+									 errmsg("a trigger without BEFORE, AFTER or INSTEAD OF must be a compound trigger"),
+									 parser_errposition(@6)));
+						n->timing = 0;	/* CreateInlineTrigger sets it */
+						if ($11 != 0)
+							ereport(ERROR,
+									(errcode(ERRCODE_SYNTAX_ERROR),
+									 errmsg("a compound trigger cannot have a FOR EACH clause"),
+									 errdetail("Its sections are for a row or for the statement."),
+									 parser_errposition(@11)));
+					}
+					else if (TRIGGER_IS_COMPOUND(n->bodytype))
+						ereport(ERROR,
+								(errcode(ERRCODE_SYNTAX_ERROR),
+								 errmsg("a compound trigger cannot be BEFORE, AFTER or INSTEAD OF"),
+								 errhint("Use FOR before the events."),
+								 parser_errposition(@6)));
+
 					if (n->body == NULL)
 					{
 						if (n->trigschema != NULL)
@@ -7610,11 +7653,13 @@ CreateTrigStmt:
 						if ($12 != NIL)
 							ereport(ERROR,
 									(errcode(ERRCODE_SYNTAX_ERROR),
-									 errmsg("ENABLE and DISABLE are only allowed for a trigger with a PL/iSQL body"),
+									 errmsg("ENABLE, DISABLE, FOLLOWS and PRECEDES are only allowed for a trigger with a PL/iSQL body"),
 									 parser_errposition(@12)));
 					}
 					else
 					{
+						bool		enable_given = false;
+
 						/* The name after the last END is optional. */
 						if (end_name != NULL &&
 							strcmp(end_name->relname, n->trigname) != 0)
@@ -7624,13 +7669,32 @@ CreateTrigStmt:
 											end_name->relname, n->trigname),
 									 parser_errposition(end_name->location)));
 
-						if (list_length($12) > 1)
-							ereport(ERROR,
-									(errcode(ERRCODE_SYNTAX_ERROR),
-									 errmsg("conflicting or redundant options"),
-									 parser_errposition(@12)));
-						if ($12 != NIL)
-							n->disabled = !defGetBoolean(linitial($12));
+						foreach_node(DefElem, opt, $12)
+						{
+							bool		duplicate;
+
+							if (strcmp(opt->defname, "enable") == 0)
+							{
+								duplicate = enable_given;
+								enable_given = true;
+								n->disabled = !defGetBoolean(opt);
+							}
+							else if (strcmp(opt->defname, "follows") == 0)
+							{
+								duplicate = n->follows != NIL;
+								n->follows = (List *) opt->arg;
+							}
+							else
+							{
+								duplicate = n->precedes != NIL;
+								n->precedes = (List *) opt->arg;
+							}
+							if (duplicate)
+								ereport(ERROR,
+										(errcode(ERRCODE_SYNTAX_ERROR),
+										 errmsg("conflicting or redundant options"),
+										 parser_errposition(opt->location)));
+						}
 
 						/* INSTEAD OF triggers are always row triggers. */
 						if (n->timing == TRIGGER_TYPE_INSTEAD && $11 == 0)
@@ -7693,15 +7757,7 @@ TriggerActionTime:
 			BEFORE								{ $$ = TRIGGER_TYPE_BEFORE; }
 			| AFTER								{ $$ = TRIGGER_TYPE_AFTER; }
 			| INSTEAD OF						{ $$ = TRIGGER_TYPE_INSTEAD; }
-			| FOR
-				{
-					ereport(ERROR,
-							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-							 errmsg("compound triggers are not supported"),
-							 errhint("Create one trigger for each timing point."),
-							 parser_errposition(@1)));
-					$$ = 0;		/* keep compiler quiet */
-				}
+			| FOR								{ $$ = TRIGGER_TYPE_COMPOUND; }
 		;
 
 /*
@@ -7723,41 +7779,58 @@ TriggerAction:
 
 					n->body = $2;
 					n->body_location = @1;
+					n->bodytype = TRIGGER_TYPE_INLINE;
+					if ($1 == OraBody_COMPOUND_TRIGGER)
+					{
+						n->bodytype |= pg_yyget_extra(yyscanner)->trigger_sections;
+						if (!TRIGGER_IS_COMPOUND(n->bodytype))
+							ereport(ERROR,
+									(errcode(ERRCODE_SYNTAX_ERROR),
+									 errmsg("a compound trigger must have at least one section"),
+									 errhint("A section starts with BEFORE STATEMENT, BEFORE EACH ROW, AFTER EACH ROW, AFTER STATEMENT or INSTEAD OF EACH ROW, and IS."),
+									 parser_errposition(@1)));
+					}
 					/* the caller compares this with the trigger's name */
 					if ($3 != NULL)
 						n->constrrel = makeRangeVar(NULL, $3, @3);
 					$$ = (Node *) n;
 				}
-			| CALL
-				{
-					ereport(ERROR,
-							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-							 errmsg("CALL as the body of a trigger is not supported"),
-							 errhint("Use BEGIN ... END with the procedure call in it."),
-							 parser_errposition(@1)));
-					$$ = NULL;	/* keep compiler quiet */
-				}
 		;
 
-/* The Oracle lexer returns everything up to the last END as one Sconst. */
+/*
+ * The Oracle lexer returns everything up to the last END as one Sconst, or for
+ * CALL up to the semicolon.
+ */
 TriggerBodyStart:
 			BEGIN_P
 				{
 					set_oracle_plsql_body(yyscanner, OraBody_TRIGGER);
 					set_oracle_plsql_bodystart(yyscanner, @1, 1);
-					$$ = true;
+					$$ = OraBody_TRIGGER;
 				}
 			| DECLARE
 				{
 					set_oracle_plsql_body(yyscanner, OraBody_TRIGGER);
 					set_oracle_plsql_bodystart(yyscanner, @1, 0);
-					$$ = true;
+					$$ = OraBody_TRIGGER;
 				}
 			| LESS_LESS any_identifier GREATER_GREATER
 				{
 					set_oracle_plsql_body(yyscanner, OraBody_TRIGGER);
 					set_oracle_plsql_bodystart(yyscanner, @1, 0);
-					$$ = true;
+					$$ = OraBody_TRIGGER;
+				}
+			| COMPOUND
+				{
+					set_oracle_plsql_body(yyscanner, OraBody_COMPOUND_TRIGGER);
+					set_oracle_plsql_bodystart(yyscanner, @1, 0);
+					$$ = OraBody_COMPOUND_TRIGGER;
+				}
+			| CALL
+				{
+					set_oracle_plsql_body(yyscanner, OraBody_TRIGGER_CALL);
+					set_oracle_plsql_bodystart(yyscanner, @1, 0);
+					$$ = OraBody_TRIGGER_CALL;
 				}
 		;
 
@@ -7779,20 +7852,13 @@ TriggerOption:
 			| IDENT any_name_list
 				{
 					/* FOLLOWS and PRECEDES are not keywords */
-					if (strcmp($1, "follows") == 0 ||
-						strcmp($1, "precedes") == 0)
-						ereport(ERROR,
-								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-								 errmsg("the %s clause of CREATE TRIGGER is not supported",
-										asc_toupper($1, strlen($1))),
-								 errhint("Triggers of the same kind fire in alphabetical order of their names."),
-								 parser_errposition(@1)));
-					else
+					if (strcmp($1, "follows") != 0 &&
+						strcmp($1, "precedes") != 0)
 						ereport(ERROR,
 								(errcode(ERRCODE_SYNTAX_ERROR),
 								 errmsg("syntax error at or near \"%s\"", $1),
 								 parser_errposition(@1)));
-					$$ = NULL;	/* keep compiler quiet */
+					$$ = makeDefElem($1, (Node *) $2, @1);
 				}
 		;
 
@@ -23689,6 +23755,7 @@ unreserved_keyword:
 			| COMMIT
 			| COMMITTED
 			| COMPILE
+			| COMPOUND
 			| COMPRESSION
 			| CONDITIONAL
 			| CONFIGURATION
@@ -24376,6 +24443,7 @@ bare_label_keyword:
 			| COMMIT
 			| COMMITTED
 			| COMPILE
+			| COMPOUND
 			| COMPRESSION
 			| CONCURRENTLY
 			| CONDITIONAL
@@ -25205,6 +25273,19 @@ makeRoleSpec(RoleSpecType type, int location)
 	spec->location = location;
 
 	return spec;
+}
+
+/*
+ * check_all_triggers --- TRIGGERS is not a keyword
+ */
+static void
+check_all_triggers(const char *word, int location, ora_core_yyscan_t yyscanner)
+{
+	if (strcmp(word, "triggers") != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("syntax error at or near \"%s\"", word),
+				 parser_errposition(location)));
 }
 
 /* check_qualified_name --- check the result of qualified_name production

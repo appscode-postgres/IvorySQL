@@ -563,22 +563,12 @@ SELECT proname FROM pg_proc WHERE proname LIKE '%$trigger%';
 (0 rows)
 
 -- Not supported
-CREATE TRIGGER bad FOR UPDATE ON emp COMPOUND TRIGGER
-  BEFORE STATEMENT IS BEGIN NULL; END BEFORE STATEMENT;
-END bad;
-/
-ERROR:  compound triggers are not supported at character 20
 CREATE TRIGGER bad AFTER LOGON ON DATABASE BEGIN NULL; END;
 /
 ERROR:  triggers on DDL or database events are not supported in Oracle syntax at character 26
 CREATE TRIGGER bad BEFORE DROP OR TRUNCATE ON SCHEMA BEGIN NULL; END;
 /
 ERROR:  triggers on DDL or database events are not supported in Oracle syntax at character 27
-CREATE TRIGGER bad AFTER UPDATE ON emp FOLLOWS other BEGIN NULL; END;
-/
-ERROR:  the FOLLOWS clause of CREATE TRIGGER is not supported at character 40
-CREATE TRIGGER bad AFTER UPDATE ON emp CALL set_it(1);
-ERROR:  CALL as the body of a trigger is not supported at character 40
 CREATE TRIGGER bad AFTER UPDATE ON emp
 DECLARE
   PRAGMA AUTONOMOUS_TRANSACTION;
@@ -605,7 +595,7 @@ UPDATE emp SET id = id RETURNING *;
 CREATE TRIGGER trg.t2 BEFORE UPDATE ON emp FOR EACH ROW EXECUTE FUNCTION trigf('x');
 ERROR:  the name of a trigger that uses EXECUTE FUNCTION cannot be schema-qualified at character 16
 CREATE TRIGGER t2 BEFORE UPDATE ON emp FOR EACH ROW ENABLE EXECUTE FUNCTION trigf('x');
-ERROR:  ENABLE and DISABLE are only allowed for a trigger with a PL/iSQL body at character 53
+ERROR:  ENABLE, DISABLE, FOLLOWS and PRECEDES are only allowed for a trigger with a PL/iSQL body at character 53
 -- one form can replace the other
 CREATE OR REPLACE TRIGGER t BEFORE UPDATE ON emp FOR EACH ROW BEGIN :NEW.name := 'body'; END;
 /

@@ -71,6 +71,8 @@ CATALOG(pg_trigger,2620,TriggerRelationId)
 	pg_node_tree tgqual;		/* WHEN expression, or NULL if none */
 	NameData	tgoldtable;		/* old transition table, or NULL if none */
 	NameData	tgnewtable;		/* new transition table, or NULL if none */
+	text		tgfollows[1];	/* names of triggers to fire after, or NULL */
+	text		tgprecedes[1];	/* names of triggers to fire before, or NULL */
 #endif
 } FormData_pg_trigger;
 
@@ -101,6 +103,27 @@ DECLARE_ARRAY_FOREIGN_KEY((tgrelid, tgattr), pg_attribute, (attrelid, attnum));
 #define TRIGGER_TYPE_UPDATE				(1 << 4)
 #define TRIGGER_TYPE_TRUNCATE			(1 << 5)
 #define TRIGGER_TYPE_INSTEAD			(1 << 6)
+
+/*
+ * A trigger with a PL/iSQL body has this bit as well.  If it is a compound
+ * trigger, there is also a bit for each of its sections.  The entry of a
+ * compound trigger has TRIGGER_TYPE_ROW if it has a section for rows, and
+ * TRIGGER_TYPE_INSTEAD if that one is INSTEAD OF EACH ROW, but it tells nothing
+ * else about the timing.  RelationBuildTriggers makes one trigger for each
+ * section of it, whose type has the bits for the timing and level of the
+ * section, and only the bit of that section.
+ */
+#define TRIGGER_TYPE_INLINE				(1 << 7)
+#define TRIGGER_TYPE_BEFORE_STATEMENT	(1 << 8)
+#define TRIGGER_TYPE_BEFORE_EACH_ROW	(1 << 9)
+#define TRIGGER_TYPE_AFTER_EACH_ROW		(1 << 10)
+#define TRIGGER_TYPE_AFTER_STATEMENT	(1 << 11)
+#define TRIGGER_TYPE_INSTEAD_EACH_ROW	(1 << 12)
+
+#define TRIGGER_TYPE_ROW_SECTIONS \
+	(TRIGGER_TYPE_BEFORE_EACH_ROW | TRIGGER_TYPE_AFTER_EACH_ROW | TRIGGER_TYPE_INSTEAD_EACH_ROW)
+#define TRIGGER_TYPE_COMPOUND \
+	(TRIGGER_TYPE_ROW_SECTIONS | TRIGGER_TYPE_BEFORE_STATEMENT | TRIGGER_TYPE_AFTER_STATEMENT)
 
 #define TRIGGER_TYPE_LEVEL_MASK			(TRIGGER_TYPE_ROW)
 #define TRIGGER_TYPE_STATEMENT			0
@@ -134,6 +157,7 @@ DECLARE_ARRAY_FOREIGN_KEY((tgrelid, tgattr), pg_attribute, (attrelid, attnum));
 #define TRIGGER_FOR_DELETE(type)		((type) & TRIGGER_TYPE_DELETE)
 #define TRIGGER_FOR_UPDATE(type)		((type) & TRIGGER_TYPE_UPDATE)
 #define TRIGGER_FOR_TRUNCATE(type)		((type) & TRIGGER_TYPE_TRUNCATE)
+#define TRIGGER_IS_COMPOUND(type)		(((type) & TRIGGER_TYPE_COMPOUND) != 0)
 
 /*
  * Efficient macro for checking if tgtype matches a particular level

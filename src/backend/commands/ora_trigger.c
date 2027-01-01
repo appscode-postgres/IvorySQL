@@ -9,6 +9,10 @@
  * the trigger or its table, and cannot be dropped on its own; pg_dump skips
  * it for the same reason and dumps the body as part of the trigger.
  *
+ * The body can also be a CALL statement.  A compound trigger is one entry in
+ * pg_trigger, too; see pg_trigger.h for the representation of its sections, and
+ * plisql_exec_compound_trigger for how they share their variables.
+ *
  * pg_proc.probin marks such a function: no SQL command can set it for a
  * PL/iSQL function.  It holds the names that the REFERENCING clause gives to
  * the NEW and the OLD row.
@@ -70,6 +74,11 @@ typedef struct InlineTriggerErrorArg
 	int			body_location;
 } InlineTriggerErrorArg;
 
+static void prepare_compound_trigger(CreateTrigStmt *stmt, Relation rel);
+static List *get_trigger_order_names(List *names, Relation rel,
+									 const char *clause);
+static void check_trigger_order(Oid trigoid, Relation rel, List *names,
+								bool follow);
 static void get_row_names(const CreateTrigStmt *stmt, List **transitionRels,
 						  char **newname, char **oldname);
 static Node *transform_when_clause(const CreateTrigStmt *stmt, Relation rel,
@@ -143,14 +152,21 @@ CreateInlineTrigger(const CreateTrigStmt *stmt, const char *queryString)
 
 	get_row_names(stmt, &trigstmt->transitionRels, &newname, &oldname);
 
+	if (TRIGGER_IS_COMPOUND(stmt->bodytype))
+		prepare_compound_trigger(trigstmt, rel);
+	trigstmt->follows = get_trigger_order_names(stmt->follows, rel, "FOLLOWS");
+	trigstmt->precedes = get_trigger_order_names(stmt->precedes, rel, "PRECEDES");
+
 	if (stmt->whenClause != NULL)
 	{
-		if (!stmt->row)
+		if (!trigstmt->row)
 			ereport(ERROR,
 					(errcode(errnum_to_oracle_class_sqlstate(ORA_ERR_WHEN_IN_TABLE_TRIGGER)),
 					 errmsg("WHEN clause cannot be used with statement-level triggers"),
+					 TRIGGER_IS_COMPOUND(stmt->bodytype) ?
+					 errhint("It needs a section for each row.") :
 					 errhint("Add FOR EACH ROW.")));
-		whenClause = transform_when_clause(stmt, rel, newname, oldname,
+		whenClause = transform_when_clause(trigstmt, rel, newname, oldname,
 										   queryString, &whenRtable);
 	}
 
@@ -178,6 +194,24 @@ CreateInlineTrigger(const CreateTrigStmt *stmt, const char *queryString)
 	CommandCounterIncrement();
 
 	/*
+	 * When a dump is restored, a trigger can be created before one that it
+	 * has to follow.
+	 */
+	if (check_function_bodies)
+	{
+		check_trigger_order(trigaddr.objectId, rel, trigstmt->follows, true);
+		check_trigger_order(trigaddr.objectId, rel, trigstmt->precedes, false);
+	}
+	if ((trigstmt->follows != NIL || trigstmt->precedes != NIL) &&
+		!TriggerOrderIsPossible(relid))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
+				 errmsg("trigger \"%s\" would both follow and precede another trigger",
+						stmt->trigname),
+				 errdetail("There is a cycle in the FOLLOWS and PRECEDES clauses of the triggers of \"%s\".",
+						   RelationGetRelationName(rel))));
+
+	/*
 	 * Only now does the compiler find the table of the trigger, which it
 	 * needs to check the references to the columns of NEW and OLD.
 	 */
@@ -187,6 +221,157 @@ CreateInlineTrigger(const CreateTrigStmt *stmt, const char *queryString)
 	table_close(rel, NoLock);
 
 	return trigaddr;
+}
+
+/*
+ * Fill in the fields of a compound trigger that depend on its sections, and
+ * check whether the table can have it.  See TRIGGER_TYPE_COMPOUND.
+ */
+static void
+prepare_compound_trigger(CreateTrigStmt *stmt, Relation rel)
+{
+	int			sections = stmt->bodytype & TRIGGER_TYPE_COMPOUND;
+
+	stmt->row = (sections & TRIGGER_TYPE_ROW_SECTIONS) != 0;
+	stmt->timing = (sections & TRIGGER_TYPE_INSTEAD_EACH_ROW) != 0 ?
+		TRIGGER_TYPE_INSTEAD : TRIGGER_TYPE_AFTER;
+
+	if (stmt->timing == TRIGGER_TYPE_INSTEAD &&
+		(sections & (TRIGGER_TYPE_BEFORE_EACH_ROW | TRIGGER_TYPE_AFTER_EACH_ROW)) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
+				 errmsg("a compound trigger cannot have both an INSTEAD OF EACH ROW and a BEFORE or AFTER EACH ROW section"),
+				 errdetail("The first is for views, and the others are for tables.")));
+	if (TRIGGER_FOR_TRUNCATE(stmt->events))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("compound triggers for TRUNCATE are not supported")));
+	if (stmt->transitionRels != NIL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("compound triggers cannot have transition tables"),
+				 errhint("Collect the rows in a variable of the trigger.")));
+}
+
+/*
+ * Get the names in a FOLLOWS or PRECEDES clause without their schema, which
+ * has to be that of the table.
+ */
+static List *
+get_trigger_order_names(List *names, Relation rel, const char *clause)
+{
+	List	   *result = NIL;
+
+	foreach_node(List, name, names)
+	{
+		char	   *nspname;
+		char	   *trigname;
+
+		DeconstructQualifiedName(name, &nspname, &trigname);
+		if (nspname != NULL &&
+			LookupExplicitNamespace(nspname, false) != RelationGetNamespace(rel))
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_SCHEMA_NAME),
+					 errmsg("trigger \"%s\" in the %s clause must be in the same schema as table \"%s\"",
+							trigname, clause, RelationGetRelationName(rel))));
+		result = list_append_unique(result, makeString(trigname));
+	}
+	return result;
+}
+
+/*
+ * Get the points at which a trigger fires, as bits for the sections that a
+ * compound trigger would have.
+ */
+static int
+get_timing_points(int16 tgtype)
+{
+	if (TRIGGER_IS_COMPOUND(tgtype))
+		return tgtype & TRIGGER_TYPE_COMPOUND;
+	if (TRIGGER_FOR_INSTEAD(tgtype))
+		return TRIGGER_TYPE_INSTEAD_EACH_ROW;
+	if (TRIGGER_FOR_BEFORE(tgtype))
+		return TRIGGER_FOR_ROW(tgtype) ? TRIGGER_TYPE_BEFORE_EACH_ROW :
+			TRIGGER_TYPE_BEFORE_STATEMENT;
+	return TRIGGER_FOR_ROW(tgtype) ? TRIGGER_TYPE_AFTER_EACH_ROW :
+		TRIGGER_TYPE_AFTER_STATEMENT;
+}
+
+/*
+ * Check whether a trigger can follow (or precede) the named ones.
+ */
+static void
+check_trigger_order(Oid trigoid, Relation rel, List *names, bool follow)
+{
+	Trigger    *trigger = NULL;
+	TriggerDesc *trigdesc = rel->trigdesc;
+
+	if (names == NIL)
+		return;
+
+	for (int i = 0; i < trigdesc->numtriggers; i++)
+		if (trigdesc->triggers[i].tgoid == trigoid)
+			trigger = &trigdesc->triggers[i];
+	Assert(trigger != NULL);
+
+	foreach_node(String, name, names)
+	{
+		int			own_points = 0;
+		int			points = 0;
+		bool		own_queued = false;
+		bool		queued = false;
+		Trigger    *other = NULL;
+
+		if (strcmp(strVal(name), trigger->tgname) == 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
+					 errmsg("trigger \"%s\" cannot %s itself",
+							trigger->tgname, follow ? "follow" : "precede")));
+
+		/* A compound trigger has one entry for each section. */
+		for (int i = 0; i < trigdesc->numtriggers; i++)
+		{
+			Trigger    *t = &trigdesc->triggers[i];
+			int			point = get_timing_points(t->tgtype);
+			bool		is_queued = point == TRIGGER_TYPE_AFTER_EACH_ROW &&
+				!TriggerFiresAfterEachRow(t);
+
+			if (t->tgoid == trigoid)
+			{
+				own_points |= point;
+				own_queued |= is_queued;
+			}
+			else if (!t->tgisinternal && strcmp(t->tgname, strVal(name)) == 0)
+			{
+				other = t;
+				points |= point;
+				queued |= is_queued;
+			}
+		}
+
+		if (other == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_UNDEFINED_OBJECT),
+					 errmsg("trigger \"%s\" for table \"%s\" does not exist",
+							strVal(name), RelationGetRelationName(rel))));
+		if ((own_points & points) == 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
+					 errmsg("trigger \"%s\" cannot %s trigger \"%s\"",
+							trigger->tgname, follow ? "follow" : "precede",
+							other->tgname),
+					 errdetail("They have no timing point in common.")));
+
+		/* See TriggerFiresAfterEachRow */
+		if ((own_points & points & TRIGGER_TYPE_AFTER_EACH_ROW) != 0 &&
+			own_queued != queued && queued == follow)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("trigger \"%s\" cannot %s trigger \"%s\"",
+							trigger->tgname, follow ? "follow" : "precede",
+							other->tgname),
+					 errdetail("An AFTER EACH ROW trigger that uses EXECUTE FUNCTION or a transition table only fires at the end of the statement.")));
+	}
 }
 
 /*
@@ -284,7 +469,8 @@ transform_when_clause(const CreateTrigStmt *stmt, Relation rel,
 	assign_expr_collations(pstate, whenClause);
 
 	/* Not all of the NEW row is known before the statement ran. */
-	foreach(lc, stmt->timing == TRIGGER_TYPE_BEFORE ?
+	foreach(lc, (stmt->timing == TRIGGER_TYPE_BEFORE ||
+				 (stmt->bodytype & TRIGGER_TYPE_BEFORE_EACH_ROW) != 0) ?
 			pull_var_clause(whenClause, 0) : NIL)
 	{
 		Var		   *var = lfirst_node(Var, lc);
@@ -569,6 +755,10 @@ inline_trigger_error_callback(void *arg)
 
 	if (pos <= 0 || info->queryString == NULL || info->body_location < 0)
 		return;
+
+	/* The compiler doesn't see CALL alone, see INLINE_TRIGGER_CALL_PREFIX. */
+	if (pg_strncasecmp(info->queryString + info->body_location, "call", 4) == 0)
+		pos -= strlen(INLINE_TRIGGER_CALL_PREFIX);
 
 	errposition(pos + pg_mbstrlen_with_len(info->queryString,
 										   info->body_location));

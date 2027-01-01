@@ -48,6 +48,7 @@
 #include "commands/defrem.h"
 #include "commands/ora_trigger.h"
 #include "commands/tablespace.h"
+#include "commands/trigger.h"
 #include "commands/view.h"
 #include "common/keywords.h"
 #include "executor/spi.h"
@@ -967,6 +968,25 @@ get_inline_trigger_body(Oid funcid, char **newname, char **oldname)
 	return result;
 }
 
+/*
+ * Add a FOLLOWS or PRECEDES clause, if there are any names.
+ */
+static void
+append_trigger_order(StringInfo buf, const char *clause, List *names)
+{
+	const char *sep = " ";
+
+	if (names == NIL)
+		return;
+	appendStringInfoString(buf, clause);
+	foreach_node(String, name, names)
+	{
+		appendStringInfo(buf, "%s%s", sep, quote_identifier(strVal(name)));
+		sep = ", ";
+	}
+	appendStringInfoChar(buf, ' ');
+}
+
 static char *
 pg_get_triggerdef_worker(Oid trigid, bool pretty)
 {
@@ -1021,7 +1041,9 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 					 OidIsValid(trigrec->tgconstraint) ? "CONSTRAINT " : "",
 					 quote_identifier(tgname));
 
-	if (TRIGGER_FOR_BEFORE(trigrec->tgtype))
+	if (TRIGGER_IS_COMPOUND(trigrec->tgtype))
+		appendStringInfoString(&buf, "FOR");
+	else if (TRIGGER_FOR_BEFORE(trigrec->tgtype))
 		appendStringInfoString(&buf, "BEFORE");
 	else if (TRIGGER_FOR_AFTER(trigrec->tgtype))
 		appendStringInfoString(&buf, "AFTER");
@@ -1129,10 +1151,19 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 							 quote_identifier(tgnewtable));
 	}
 
-	if (TRIGGER_FOR_ROW(trigrec->tgtype))
+	if (TRIGGER_IS_COMPOUND(trigrec->tgtype))
+		 /* each section tells that itself */ ;
+	else if (TRIGGER_FOR_ROW(trigrec->tgtype))
 		appendStringInfoString(&buf, "FOR EACH ROW ");
 	else
 		appendStringInfoString(&buf, "FOR EACH STATEMENT ");
+
+	append_trigger_order(&buf, "FOLLOWS",
+						 get_trigger_names(tgrel, ht_trig,
+										   Anum_pg_trigger_tgfollows));
+	append_trigger_order(&buf, "PRECEDES",
+						 get_trigger_names(tgrel, ht_trig,
+										   Anum_pg_trigger_tgprecedes));
 
 	/* If the trigger has a WHEN qualification, add that */
 	value = fastgetattr(ht_trig, Anum_pg_trigger_tgqual,
@@ -1206,7 +1237,7 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 
 	/*
 	 * The body of an Oracle-style trigger starts on a line of its own.  Note
-	 * that pg_dump and psql recognize it by the END that it ends with.
+	 * that pg_dump recognizes it by that CALL or the END that it ends with.
 	 */
 	if (tgbody != NULL)
 	{

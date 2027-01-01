@@ -328,6 +328,8 @@ static	PLiSQL_stmt	*try_build_collection_method_stmt(PLcword *cword, int locatio
 %type <boolean> function_arg_nocopy
 
 %type <stmt> ora_outermost_pl_block
+%type <stmt>	compound_trigger trigger_section
+%type <list>	trigger_sections
 %type <declhdr> ora_decl_sect
 %type <boolean> opt_ora_decl_stmts
 
@@ -507,6 +509,9 @@ static	PLiSQL_stmt	*try_build_collection_method_stmt(PLcword *cword, int locatio
 %token <keyword>	K_WHEN
 %token <keyword>	K_WHILE
 %token				K_CURSOR_PREFIX
+%token				K_COMPOUND_TRIGGER
+%token <ival>		K_SECTION_START
+%token <ival>		K_SECTION_END
 
 %%
 
@@ -519,6 +524,69 @@ pl_function		: comp_options ora_outermost_pl_block opt_semi
 					{
 						*plisql_parse_result_p = (PLiSQL_stmt_block *) $2;
 						(void) yynerrs;		/* suppress compiler warning */
+					}
+				| K_COMPOUND_TRIGGER compound_trigger opt_semi
+					{
+						*plisql_parse_result_p = (PLiSQL_stmt_block *) $2;
+						(void) yynerrs;		/* suppress compiler warning */
+					}
+				;
+
+/*
+ * Body of a compound trigger.  The sections are the statements of a block that
+ * declares the common variables, but they don't run one after the other.
+ */
+compound_trigger	: ora_decl_sect trigger_sections K_END
+					{
+						PLiSQL_stmt_block *new = palloc0_object(PLiSQL_stmt_block);
+
+						new->cmd_type	= PLISQL_STMT_BLOCK;
+						new->lineno		= plisql_location_to_lineno(@1, yyscanner);
+						new->stmtid		= ++plisql_curr_compile->nstatements;
+						new->label		= $1.label;
+						new->n_initvars	= $1.n_initvars;
+						new->initvarnos	= $1.initvarnos;
+						new->body		= $2;
+
+						if ($1.popname)
+							plisql_ns_pop();
+						plisql_check_trigger_sections(plisql_curr_compile);
+
+						$$ = (PLiSQL_stmt *) new;
+					}
+				;
+
+trigger_sections	: trigger_section
+					{ $$ = list_make1($1); }
+				| trigger_sections trigger_section
+					{ $$ = lappend($1, $2); }
+				;
+
+trigger_section	: K_SECTION_START
+					{
+						plisql_begin_trigger_section(plisql_curr_compile, $1, @1,
+													 yyscanner);
+						plisql_ns_push(NULL, PLISQL_LABEL_BLOCK);
+					}
+				  ora_decl_sect K_BEGIN proc_sect exception_sect K_END K_SECTION_END ';'
+					{
+						PLiSQL_stmt_block *new = palloc0_object(PLiSQL_stmt_block);
+
+						new->cmd_type	= PLISQL_STMT_BLOCK;
+						new->lineno		= plisql_location_to_lineno(@4, yyscanner);
+						new->stmtid		= ++plisql_curr_compile->nstatements;
+						new->n_initvars	= $3.n_initvars;
+						new->initvarnos	= $3.initvarnos;
+						new->body		= $5;
+						new->exceptions	= $6;
+
+						if ($3.popname)
+							plisql_ns_pop();
+						plisql_ns_pop();
+						plisql_end_trigger_section(plisql_curr_compile, new, $8,
+												   @8, yyscanner);
+
+						$$ = (PLiSQL_stmt *) new;
 					}
 				;
 

@@ -2128,12 +2128,13 @@ CREATE VIEW triggers AS
              rank() OVER (PARTITION BY CAST(n.nspname AS sql_identifier),
                                        CAST(c.relname AS sql_identifier),
                                        em.num,
-                                       t.tgtype & 1,
-                                       t.tgtype & 66
+                                       s.type & 1,
+                                       s.type & 66
                                        ORDER BY t.tgname)
              AS cardinal_number) AS action_order,
            CAST(
-             CASE WHEN pg_has_role(c.relowner, 'USAGE')
+             -- The sections of a compound trigger for the statement ignore it.
+             CASE WHEN pg_has_role(c.relowner, 'USAGE') AND (t.tgtype & 7936 = 0 OR s.type & 1 = 1)
                THEN (CASE WHEN b.body IS NULL
                      THEN regexp_match(pg_get_triggerdef(t.oid), E'.{35,} WHEN \\((.+)\\) EXECUTE FUNCTION')
                      ELSE regexp_match(left(pg_get_triggerdef(t.oid), - length(b.body)), E'^.{35,}? WHEN \\((.+)\\)\\n$')
@@ -2148,11 +2149,11 @@ CREATE VIEW triggers AS
              AS character_data) AS action_statement,
            CAST(
              -- hard-wired reference to TRIGGER_TYPE_ROW
-             CASE t.tgtype & 1 WHEN 1 THEN 'ROW' ELSE 'STATEMENT' END
+             CASE s.type & 1 WHEN 1 THEN 'ROW' ELSE 'STATEMENT' END
              AS character_data) AS action_orientation,
            CAST(
              -- hard-wired refs to TRIGGER_TYPE_BEFORE, TRIGGER_TYPE_INSTEAD
-             CASE t.tgtype & 66 WHEN 2 THEN 'BEFORE' WHEN 64 THEN 'INSTEAD OF' ELSE 'AFTER' END
+             CASE s.type & 66 WHEN 2 THEN 'BEFORE' WHEN 64 THEN 'INSTEAD OF' ELSE 'AFTER' END
              AS character_data) AS action_timing,
            CAST(tgoldtable AS sql_identifier) AS action_reference_old_table,
            CAST(tgnewtable AS sql_identifier) AS action_reference_new_table,
@@ -2166,7 +2167,16 @@ CREATE VIEW triggers AS
          (SELECT p.oid, p.prosrc
           FROM pg_proc p JOIN pg_language l ON p.prolang = l.oid
           WHERE l.lanname = 'plisql' AND p.probin IS NOT NULL) AS b (oid, body)
-         ON b.oid = t.tgfoid,
+         ON b.oid = t.tgfoid
+         CROSS JOIN LATERAL
+         -- A compound trigger has one row for each of its sections:
+         -- hard-wired refs to TRIGGER_TYPE_BEFORE_STATEMENT and so on, with
+         -- the type of a simple trigger that fires at the same time
+         (SELECT t.tgtype WHERE t.tgtype & 7936 = 0
+          UNION ALL
+          SELECT v.type
+          FROM (VALUES (256, 2), (512, 3), (1024, 1), (2048, 0), (4096, 65)) AS v (section, type)
+          WHERE t.tgtype & v.section <> 0) AS s (type),
          -- hard-wired refs to TRIGGER_TYPE_INSERT, TRIGGER_TYPE_DELETE,
          -- TRIGGER_TYPE_UPDATE; we intentionally omit TRIGGER_TYPE_TRUNCATE
          (VALUES (4, 'INSERT'),
