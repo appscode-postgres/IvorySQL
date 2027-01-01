@@ -20,6 +20,9 @@
 #include "nodes/pathnodes.h"
 #include "utils/relcache.h"
 
+/* The remote server doesn't have ivorysql.identifier_case_switch. */
+#define quote_identifier(ident) quote_identifier_normal(ident)
+
 /*
  * FDW-specific planner information kept in RelOptInfo.fdw_private for a
  * postgres_fdw foreign table.  For a baserel, this struct is created by

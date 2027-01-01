@@ -1,0 +1,265 @@
+--
+-- A definition that is read as text and run again in the same session gives the
+-- same objects, for all values of ivorysql.identifier_case_switch and in both
+-- modes.
+--
+SET client_min_messages = warning;
+SET ivorysql.enable_case_switch = true;
+SET ivorysql.identifier_case_switch = normal;
+SET ivorysql.compatible_mode = pg;
+-- Names with capital letters, small letters and both, and key words
+CREATE SCHEMA "DEF S";
+SET search_path = "DEF S", public;
+CREATE TYPE "MY ENUM" AS ENUM ('a', 'B');
+CREATE DOMAIN "my domain" AS int CONSTRAINT "DOM CHECK" CHECK (VALUE > 0);
+CREATE SEQUENCE "MY SEQ";
+CREATE TABLE "MY T" ("MY COL" int DEFAULT nextval('"DEF S"."MY SEQ"'), "my col" "my domain",
+	"My Col" "MY ENUM", "ABC" text, abc text, "SELECT" int, "select" int, "A""B\C" int, "123" int,
+	"GEN" int GENERATED ALWAYS AS ("SELECT" + "select") STORED,
+	CONSTRAINT "MY PK" PRIMARY KEY ("MY COL"), CONSTRAINT "my unique" UNIQUE ("my col", "SELECT"),
+	CONSTRAINT "MY CHECK" CHECK ("ABC" <> abc AND "A""B\C" <> 1));
+CREATE TABLE "my t" ("MY COL" int, "my col" int,
+	CONSTRAINT "MY FK" FOREIGN KEY ("MY COL") REFERENCES "MY T" ("MY COL"));
+CREATE TABLE "MY P" ("KEY" int, "key" text) PARTITION BY RANGE ("KEY", lower("key"));
+CREATE TABLE "MY P1" PARTITION OF "MY P" FOR VALUES FROM (1, 'A') TO (10, 'b');
+CREATE TABLE "my p2" PARTITION OF "MY P" DEFAULT;
+CREATE INDEX "MY INDEX" ON "MY T" ("SELECT", ("ABC" || abc) COLLATE "C") INCLUDE ("select") WHERE "My Col" = 'B';
+CREATE INDEX "my index" ON "my t" ("MY COL");
+CREATE STATISTICS "MY STATS" ON "SELECT", "select" FROM "MY T";
+CREATE FUNCTION "MY F"("ARG" int, arg int DEFAULT 2, OUT "RES" int, OUT res "MY ENUM") LANGUAGE sql
+	SET search_path = "DEF S", public BEGIN ATOMIC SELECT "ARG" + arg, 'a'::"MY ENUM"; END;
+/
+CREATE FUNCTION "my f"(x "my domain") RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT "MY COL" FROM "MY T" WHERE "my col" = x; END;
+/
+CREATE FUNCTION "TRIG F"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN new; END $$;
+/
+CREATE TRIGGER "my trigger" AFTER UPDATE ON "my t" REFERENCING NEW TABLE AS "NEW T" OLD TABLE AS "old t" FOR EACH STATEMENT EXECUTE FUNCTION "TRIG F"();
+CREATE TRIGGER "MY TRIGGER" BEFORE UPDATE OF "ABC", abc ON "MY T" FOR EACH ROW WHEN (old."ABC" <> new.abc) EXECUTE FUNCTION "TRIG F"('ARG');
+CREATE VIEW "MY V" AS
+	WITH "CTE" AS (SELECT "MY COL" AS "K", "my col" AS k FROM "my t")
+	SELECT "A"."MY COL", "A"."my col" AS "ALIAS", a.k, "A"."My Col", "A"."ABC" COLLATE "C" AS abc,
+		rank() OVER "WIN" AS "RANK", ("MY F"("K"))."RES" AS "ROW", "S"."X", 'MY COL' AS "LIT"
+	FROM "MY T" "A" JOIN "CTE" a ON "A"."MY COL" = a."K", LATERAL (SELECT "A"."SELECT" AS "X") "S"
+	WINDOW "WIN" AS (PARTITION BY "A"."SELECT");
+CREATE VIEW "my v" ("C1", c1) AS SELECT "ALIAS", "RANK" FROM "MY V";
+-- ref is not reserved, but it can start a type
+CREATE TABLE "ref" ("ref" int, "prior" int);
+CREATE VIEW "REF V" AS SELECT r."ref", "ref"."prior" FROM "ref" r LEFT JOIN "ref" ON r."prior" = "ref"."ref";
+CREATE MATERIALIZED VIEW "MY MV" AS SELECT count(*) AS "N", "My Col" FROM "MY T" GROUP BY 2;
+CREATE RULE "MY RULE" AS ON INSERT TO "my v" DO INSTEAD INSERT INTO "my t" ("MY COL") VALUES (new."C1");
+
+CREATE FUNCTION public.def_ns() RETURNS oid LANGUAGE sql STABLE AS $$ SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = 'DEF S' $$;
+/
+-- What the catalogs have
+CREATE FUNCTION public.def_state() RETURNS TABLE (kind text, name text, detail text) LANGUAGE sql
+SET search_path = pg_catalog AS $$
+	SELECT 'relation', c.relname, c.relkind::text || c.relispartition
+		FROM pg_class c WHERE c.relnamespace = public.def_ns()
+	UNION ALL SELECT 'column', c.relname, concat_ws(' ', a.attnum, a.attname, t.typname, a.attnotnull, a.attgenerated, l.collname, pg_get_expr(d.adbin, d.adrelid))
+		FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid JOIN pg_type t ON t.oid = a.atttypid
+			LEFT JOIN pg_collation l ON l.oid = a.attcollation LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+		WHERE c.relnamespace = public.def_ns() AND a.attnum > 0
+	UNION ALL SELECT 'constraint', conname, concat_ws(' ', conrelid::regclass, contypid::regtype, pg_get_constraintdef(oid))
+		FROM pg_constraint WHERE connamespace = public.def_ns()
+	UNION ALL SELECT 'index', c.relname, pg_get_indexdef(c.oid)
+		FROM pg_class c WHERE c.relkind IN ('i', 'I') AND c.relnamespace = public.def_ns()
+	UNION ALL SELECT 'partition', c.relname, concat_ws(' ', pg_get_expr(c.relpartbound, c.oid), pg_get_partkeydef(c.oid))
+		FROM pg_class c WHERE c.relkind IN ('r', 'p') AND c.relnamespace = public.def_ns()
+	UNION ALL SELECT 'statistics', stxname, pg_get_statisticsobjdef(oid)
+		FROM pg_statistic_ext WHERE stxnamespace = public.def_ns()
+	UNION ALL SELECT 'type', typname, typtype::text || (SELECT string_agg(enumlabel, ',' ORDER BY enumsortorder) FROM pg_enum WHERE enumtypid = t.oid)
+		FROM pg_type t WHERE typnamespace = public.def_ns()
+	UNION ALL SELECT 'routine', proname, concat_ws(' ', proargnames, proargtypes::regtype[], prosrc, proconfig, pg_get_functiondef(oid))
+		FROM pg_proc WHERE pronamespace = public.def_ns()
+	UNION ALL SELECT 'trigger', tgname, concat_ws(' ', tgrelid::regclass, tgargs, pg_get_triggerdef(pg_trigger.oid))
+		FROM pg_trigger JOIN pg_class c ON c.oid = tgrelid WHERE NOT tgisinternal AND c.relnamespace = public.def_ns()
+	UNION ALL SELECT 'rule', rulename, pg_get_ruledef(r.oid)
+		FROM pg_rewrite r JOIN pg_class c ON c.oid = ev_class WHERE c.relnamespace = public.def_ns()
+$$;
+/
+-- The definitions, in an order in which they can be run
+CREATE FUNCTION public.def_text() RETURNS TABLE (step int, def text) LANGUAGE sql STABLE AS $$
+	SELECT 1, format('CREATE TYPE %I AS ENUM (%s)', typname, (SELECT string_agg(quote_literal(enumlabel), ', ' ORDER BY enumsortorder) FROM pg_enum WHERE enumtypid = t.oid))
+		FROM pg_type t WHERE typtype = 'e' AND typnamespace = public.def_ns()
+	UNION ALL SELECT 2, 'CREATE DOMAIN ' || quote_ident(typname) || ' AS ' || format_type(typbasetype, typtypmod) || ' CONSTRAINT ' || quote_ident(k.conname) || ' ' || pg_get_constraintdef(k.oid)
+		FROM pg_type t JOIN pg_constraint k ON k.contypid = t.oid WHERE typtype = 'd' AND typnamespace = public.def_ns()
+	UNION ALL SELECT 2, 'CREATE SEQUENCE ' || quote_ident(relname)
+		FROM pg_class WHERE relkind = 'S' AND relnamespace = public.def_ns()
+	UNION ALL SELECT 3, 'CREATE TABLE ' || quote_ident(c.relname) || ' (' || string_agg(quote_ident(a.attname) || ' ' || format_type(a.atttypid, a.atttypmod)
+			|| CASE WHEN a.attgenerated = 's' THEN ' GENERATED ALWAYS AS (' || pg_get_expr(d.adbin, d.adrelid) || ') STORED'
+				WHEN d.oid IS NOT NULL THEN ' DEFAULT ' || pg_get_expr(d.adbin, d.adrelid) ELSE ' ' END, ', ' ORDER BY a.attnum) || ')'
+			|| CASE c.relkind WHEN 'p' THEN ' PARTITION BY ' || pg_get_partkeydef(c.oid) ELSE ' ' END
+		FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+		WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND a.attnum > 0 AND c.relnamespace = public.def_ns()
+		GROUP BY c.oid, c.relname, c.relkind
+	UNION ALL SELECT 4, 'CREATE TABLE ' || quote_ident(c.relname) || ' PARTITION OF ' || quote_ident((SELECT relname FROM pg_class WHERE oid = i.inhparent)) || ' ' || pg_get_expr(c.relpartbound, c.oid)
+		FROM pg_class c JOIN pg_inherits i ON i.inhrelid = c.oid WHERE c.relkind = 'r' AND c.relnamespace = public.def_ns()
+	UNION ALL SELECT CASE contype WHEN 'f' THEN 6 ELSE 5 END, 'ALTER TABLE ' || quote_ident((SELECT relname FROM pg_class WHERE oid = conrelid)) || ' ADD CONSTRAINT ' || quote_ident(conname) || ' ' || pg_get_constraintdef(oid)
+		FROM pg_constraint WHERE conrelid <> 0 AND contype <> 'n' AND connamespace = public.def_ns()
+	UNION ALL SELECT 7, pg_get_indexdef(c.oid)
+		FROM pg_class c WHERE c.relkind = 'i' AND c.relnamespace = public.def_ns() AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conindid = c.oid)
+	UNION ALL SELECT 7, pg_get_statisticsobjdef(oid) FROM pg_statistic_ext WHERE stxnamespace = public.def_ns()
+	UNION ALL SELECT 7, pg_get_functiondef(oid) FROM pg_proc WHERE pronamespace = public.def_ns()
+	UNION ALL SELECT 8, pg_get_triggerdef(pg_trigger.oid) FROM pg_trigger JOIN pg_class c ON c.oid = tgrelid WHERE NOT tgisinternal AND c.relnamespace = public.def_ns()
+	UNION ALL SELECT 8 + row_number() OVER (ORDER BY c.oid)::int, CASE relkind WHEN 'v' THEN 'CREATE VIEW ' ELSE 'CREATE MATERIALIZED VIEW ' END || quote_ident(c.relname) || ' AS ' || pg_get_viewdef(c.oid)
+		FROM pg_class c WHERE relkind IN ('v', 'm') AND c.relnamespace = public.def_ns()
+	UNION ALL SELECT 100, pg_get_ruledef(r.oid)
+		FROM pg_rewrite r JOIN pg_class c ON c.oid = ev_class WHERE rulename <> '_RETURN' AND c.relnamespace = public.def_ns()
+	ORDER BY 1, 2
+$$;
+/
+-- Create everything again from the definitions, and compare
+CREATE FUNCTION public.def_round_trip() RETURNS SETOF text LANGUAGE plpgsql AS $$
+DECLARE
+	before text[];
+	defs text[];
+	d text;
+BEGIN
+	before := ARRAY(SELECT concat_ws('|', kind, name, detail) FROM public.def_state());
+	defs := ARRAY(SELECT def FROM public.def_text() ORDER BY step, def);
+	EXECUTE 'DROP SCHEMA ' || quote_ident('DEF S') || ' CASCADE';
+	EXECUTE 'CREATE SCHEMA ' || quote_ident('DEF S');
+	FOREACH d IN ARRAY defs LOOP
+		BEGIN
+			EXECUTE d;
+		EXCEPTION WHEN OTHERS THEN
+			RETURN NEXT SQLERRM || ': ' || d;
+		END;
+	END LOOP;
+	RETURN QUERY SELECT 'lost: ' || x FROM (SELECT unnest(before) AS x
+		EXCEPT ALL SELECT concat_ws('|', kind, name, detail) FROM public.def_state()) s ORDER BY 1;
+	RETURN QUERY SELECT 'new: ' || x FROM (SELECT concat_ws('|', kind, name, detail) AS x FROM public.def_state()
+		EXCEPT ALL SELECT unnest(before)) s ORDER BY 1;
+	RETURN NEXT cardinality(defs) || ' definitions, ' || cardinality(before) || ' rows compared';
+END $$;
+/
+SET ivorysql.compatible_mode = pg;
+SET ivorysql.identifier_case_switch = normal;
+SELECT public.def_round_trip() AS result;
+SET ivorysql.compatible_mode = pg;
+SET ivorysql.identifier_case_switch = lowercase;
+SELECT public.def_round_trip() AS result;
+SET ivorysql.compatible_mode = pg;
+SET ivorysql.identifier_case_switch = interchange;
+SELECT public.def_round_trip() AS result;
+SET ivorysql.compatible_mode = oracle;
+SET ivorysql.identifier_case_switch = normal;
+SELECT public.def_round_trip() AS result;
+SET ivorysql.compatible_mode = oracle;
+SET ivorysql.identifier_case_switch = lowercase;
+SELECT public.def_round_trip() AS result;
+SET ivorysql.compatible_mode = oracle;
+SET ivorysql.identifier_case_switch = interchange;
+SELECT public.def_round_trip() AS result;
+-- A view as it is read in each mode
+SELECT pg_get_viewdef(oid) FROM pg_class WHERE relname = 'my v';
+SET ivorysql.identifier_case_switch = lowercase;
+SELECT pg_get_viewdef(oid) FROM pg_class WHERE relname = 'my v';
+SET ivorysql.identifier_case_switch = normal;
+SELECT pg_get_viewdef(oid) FROM pg_class WHERE relname = 'my v';
+SET ivorysql.identifier_case_switch = interchange;
+SET ivorysql.compatible_mode = pg;
+SELECT pg_get_viewdef(oid) FROM pg_class WHERE relname = 'my v';
+SET ivorysql.compatible_mode = oracle;
+SELECT quote_ident('MY COL'), quote_ident('my col'), quote_ident('My Col'), quote_ident('abc'), quote_ident('select') FROM dual;
+DROP SCHEMA "def s" CASCADE;
+RESET search_path;
+
+-- Commands that run such text themselves
+CREATE SCHEMA "APP S";
+ALTER SESSION SET CURRENT_SCHEMA = "APP S";
+CREATE TABLE "PAR T" ("A COL" serial PRIMARY KEY, "b col" varchar2(10));
+CREATE TABLE "chi t" ("F COL" int REFERENCES "PAR T" ON DELETE CASCADE);
+CREATE INDEX "B IND" ON "PAR T" (upper("b col")) WHERE "b col" <> 'x';
+ALTER TABLE "PAR T" MODIFY "b col" varchar2(20);
+INSERT INTO "PAR T" ("b col") VALUES ('one');
+INSERT INTO "chi t" VALUES (1);
+INSERT INTO "chi t" VALUES (2);
+SELECT nextval(pg_get_serial_sequence('"PAR T"', 'a col')) FROM dual;
+CREATE VIEW "B VIEW" AS SELECT "A COL", "b col" FROM "PAR T" WHERE "b col" = 'one';
+CREATE MATERIALIZED VIEW "B MAT" AS SELECT "A COL", "b col" FROM "PAR T";
+CREATE UNIQUE INDEX "B UNI" ON "B MAT" ("A COL");
+REFRESH MATERIALIZED VIEW CONCURRENTLY "B MAT";
+CREATE TABLE "INV T" ("A COL" varchar2(10));
+CREATE VIEW "INV V" AS SELECT "A COL" AS "V COL" FROM "INV T";
+ALTER TABLE "INV T" MODIFY "A COL" varchar2(20);
+-- with another setting than when the constraint and the view were created
+ALTER TABLE "PAR T" ADD "C COL" int;
+ALTER TABLE "PAR T" DROP COLUMN "C COL";
+SET ivorysql.identifier_case_switch = lowercase;
+DELETE FROM U&"app s".U&"par t";
+SELECT count(*) AS n FROM U&"app s".U&"CHI T";
+SELECT count(U&"v col") AS n FROM U&"app s".U&"inv v";
+SET ivorysql.identifier_case_switch = interchange;
+
+-- an autonomous transaction has the setting of the session
+CREATE FUNCTION "AUT F" RETURN varchar2 IS
+	PRAGMA AUTONOMOUS_TRANSACTION;
+	n int;
+BEGIN
+	EXECUTE IMMEDIATE 'INSERT INTO ' || quote_ident('par t') || ' ("b col") VALUES (''auto'')';
+	COMMIT;
+	EXECUTE IMMEDIATE 'SELECT count(*) FROM "PAR T" WHERE ' || quote_ident('B COL') || ' = ''auto''' INTO n;
+	RETURN n || current_setting('ivorysql.identifier_case_switch');
+END;
+/
+SELECT "AUT F" FROM dual;
+DELETE FROM "PAR T";
+DROP FUNCTION "AUT F";
+
+-- Packages, object types, triggers and views as the dictionary shows them
+CREATE TYPE "OBJ T" AS OBJECT ("X COL" int, y int, MEMBER FUNCTION "SUM F" RETURN int);
+/
+CREATE TYPE BODY "OBJ T" AS MEMBER FUNCTION "SUM F" RETURN int IS BEGIN RETURN SELF."X COL" + SELF.y; END; END;
+/
+CREATE TYPE "TAB T" AS TABLE OF varchar2(10);
+/
+CREATE PACKAGE "PKG P" IS
+	"V VAR" int := 1;
+	FUNCTION "GET F"("P ARG" int DEFAULT 1) RETURN int;
+END;
+/
+CREATE PACKAGE BODY "PKG P" IS
+	FUNCTION "GET F"("P ARG" int DEFAULT 1) RETURN int IS BEGIN RETURN "P ARG" + "V VAR"; END;
+END;
+/
+CREATE FUNCTION "FUN F"("P ARG" int, q "OBJ T") RETURN int IS "L VAR" int; BEGIN "L VAR" := "P ARG" + q."SUM F"(); RETURN "L VAR"; END;
+/
+CREATE TRIGGER "TRI G" BEFORE INSERT ON "PAR T" FOR EACH ROW WHEN (new."b col" IS NULL)
+BEGIN
+	:new."b col" := "PKG P"."GET F"(2);
+END;
+/
+CREATE FUNCTION public.src_round_trip() RETURNS SETOF text LANGUAGE plpgsql AS $$
+DECLARE
+	before text[];
+	d text;
+BEGIN
+	before := ARRAY(SELECT concat_ws('|', type, name, text) FROM sys.user_source WHERE name LIKE '% %' ORDER BY type, name, line);
+	FOR d IN SELECT 'CREATE OR REPLACE ' || string_agg(text, '' ORDER BY line) FROM sys.user_source
+		WHERE name LIKE '% %' AND type <> 'TYPE' AND type <> 'TYPE BODY' GROUP BY type, name ORDER BY type, name LOOP
+		BEGIN
+			EXECUTE d;
+		EXCEPTION WHEN OTHERS THEN
+			RETURN NEXT SQLERRM || ': ' || d;
+		END;
+	END LOOP;
+	RETURN QUERY SELECT x FROM unnest(before) x EXCEPT SELECT concat_ws('|', type, name, text) FROM sys.user_source;
+	RETURN NEXT 'done';
+END $$;
+/
+SELECT type, name, line, text FROM user_source WHERE name LIKE '% %' ORDER BY type, name, line;
+SELECT view_name, text FROM user_views WHERE view_name LIKE '% %' ORDER BY view_name;
+SELECT trigger_name, when_clause FROM user_triggers WHERE trigger_name = 'TRI G';
+SELECT public.src_round_trip() AS result FROM dual;
+INSERT INTO "PAR T" ("A COL") VALUES (10);
+SELECT * FROM "PAR T";
+SELECT "FUN F"(1, "OBJ T"(2, 3)) AS r FROM dual;
+
+RESET search_path;
+DROP SCHEMA "APP S" CASCADE;
+DROP FUNCTION public.def_round_trip();
+DROP FUNCTION public.src_round_trip();
+DROP FUNCTION public.def_state();
+DROP FUNCTION public.def_text();
+DROP FUNCTION public.def_ns();

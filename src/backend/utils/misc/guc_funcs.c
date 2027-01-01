@@ -378,7 +378,7 @@ flatten_set_variable_args(const char *name, List *args)
 					 * quote it if it's not a vanilla identifier.
 					 */
 					if (flags & GUC_LIST_QUOTE)
-						appendStringInfoString(&buf, quote_identifier(val));
+						appendStringInfoString(&buf, quote_identifier_normal(val));
 					else
 						appendStringInfoString(&buf, val);
 				}

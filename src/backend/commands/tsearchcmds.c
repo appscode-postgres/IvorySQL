@@ -1577,7 +1577,7 @@ serialize_deflist(List *deflist)
 		char	   *val = defGetString(defel);
 
 		appendStringInfo(&buf, "%s = ",
-						 quote_identifier(defel->defname));
+						 quote_identifier_normal(defel->defname));
 
 		/*
 		 * If the value is a T_Integer or T_Float, emit it without quotes,

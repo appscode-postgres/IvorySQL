@@ -205,7 +205,7 @@ CreateSchemaCommand(ParseState *pstate, CreateSchemaStmt *stmt,
 	save_nestlevel = NewGUCNestLevel();
 
 	initStringInfo(&pathbuf);
-	appendStringInfoString(&pathbuf, quote_identifier(schemaName));
+	appendStringInfoString(&pathbuf, quote_identifier_normal(schemaName));
 
 	while (scanner_isspace(*nsp))
 		nsp++;

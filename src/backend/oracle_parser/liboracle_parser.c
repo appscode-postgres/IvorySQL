@@ -34,6 +34,7 @@
 #include "ora_gramparse.h"
 #include "parser/parser.h"
 #include "utils/builtins.h"
+#include "utils/guc.h"
 #include "oracle_parser/ora_parser_hook.h"
 #include "parser/parse_ora_condcomp.h"
 #include "parser/scansup.h"
@@ -60,7 +61,8 @@ static int	oracle_comp_location(const void *a, const void *b);
 static List * oracle_raw_parser(const char *str, RawParseMode mode, bool ora_names);
 static Datum oracle_pg_get_keywords(PG_FUNCTION_ARGS);
 static void oracle_fill_in_constant_lengths(void *jjstate, const char *query, int query_loc);
-static const char * oracle_quote_identifier(const char *ident);
+static const char *oracle_quote_identifier(const char *ident, int case_switch,
+										   bool quote_all);
 
 /*
  * Module load callback
@@ -2227,8 +2229,18 @@ oracle_fill_in_constant_lengths(void *jjstate, const char *query,
 	ora_scanner_finish(yyscanner);
 }
 
+/*
+ * Quote an identifier for Oracle mode, if necessary.
+ *
+ * The scanner converts a name in double quotes that has only capital letters,
+ * or only small ones, to the other case if ivorysql.identifier_case_switch is
+ * interchange.  So do the same here for the setting in case_switch, as the
+ * result has to be read as this name again.  If it is lowercase, the scanner converts a name with
+ * only capital letters, and there is no other way to write this name than
+ * U&"NAME", which the scanner never converts.
+ */
 static const char *
-oracle_quote_identifier(const char *ident)
+oracle_quote_identifier(const char *ident, int case_switch, bool quote_all)
 {
 	/*
 	 * Can avoid quoting if ident starts with a lowercase letter or underscore
@@ -2268,7 +2280,7 @@ oracle_quote_identifier(const char *ident)
 		}
 	}
 
-	if (quote_all_identifiers)
+	if (quote_all)
 		safe = false;
 
 	if (safe)
@@ -2283,19 +2295,43 @@ oracle_quote_identifier(const char *ident)
 		 *
 		 * PRIOR and CONNECT_BY_ROOT are unreserved, but next to a CONNECT BY
 		 * clause a column with such a name could be taken for the operator:
-		 * see token_begins_operand().
+		 * see token_begins_operand().  REF before a name, such as the alias of
+		 * a table, is taken for a type.
 		 */
 		int			kwnum = ScanKeywordLookup(ident, &OraScanKeywords);
 
 		if (kwnum >= 0 &&
 			(OraScanKeywordCategories[kwnum] != UNRESERVED_KEYWORD ||
 			 OraScanKeywordTokens[kwnum] == PRIOR ||
-			 OraScanKeywordTokens[kwnum] == CONNECT_BY_ROOT))
+			 OraScanKeywordTokens[kwnum] == CONNECT_BY_ROOT ||
+			 OraScanKeywordTokens[kwnum] == REF_P))
 			safe = false;
 	}
 
 	if (safe)
 		return ident;			/* no change needed */
+
+	if (enable_case_switch && !identifier_case_from_pg_dump)
+	{
+		if (case_switch == INTERCHANGE)
+			ident = identifier_case_transform(ident, strlen(ident));
+		else if (case_switch == LOWERCASE &&
+				 is_all_upper(ident, strlen(ident)))
+		{
+			StringInfoData buf;
+
+			initStringInfo(&buf);
+			appendStringInfoString(&buf, "U&\"");
+			for (ptr = ident; *ptr; ptr++)
+			{
+				if (*ptr == '"' || *ptr == '\\')
+					appendStringInfoChar(&buf, *ptr);
+				appendStringInfoChar(&buf, *ptr);
+			}
+			appendStringInfoChar(&buf, '"');
+			return buf.data;
+		}
+	}
 
 	result = (char *) palloc(strlen(ident) + nquotes + 2 + 1);
 

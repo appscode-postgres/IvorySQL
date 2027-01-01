@@ -665,7 +665,7 @@ check_default_text_search_config(char **newval, void **extra, GucSource source)
 				 cfgId);
 		cfg = (Form_pg_ts_config) GETSTRUCT(tuple);
 
-		buf = quote_qualified_identifier(get_namespace_name(cfg->cfgnamespace),
+		buf = quote_qualified_identifier_input(get_namespace_name(cfg->cfgnamespace),
 										 NameStr(cfg->cfgname));
 
 		ReleaseSysCache(tuple);

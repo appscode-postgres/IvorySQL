@@ -3030,7 +3030,9 @@ pg_get_serial_sequence(PG_FUNCTION_ARGS)
 	{
 		char	   *result;
 
-		result = generate_qualified_relation_name(sequenceId);
+		/* nextval() and others take this as a regclass */
+		result = quote_qualified_identifier_input(get_namespace_name_or_temp(get_rel_namespace(sequenceId)),
+												  get_rel_name(sequenceId));
 
 		PG_RETURN_TEXT_P(string_to_text(result));
 	}
@@ -14133,6 +14135,24 @@ printSubscripts(SubscriptingRef *sbsref, deparse_context *context)
 }
 
 /*
+ * quote_identifier_case	- Quote an identifier for the given value of
+ *							  ivorysql.identifier_case_switch
+ */
+static const char *
+quote_identifier_case(const char *ident, int case_switch)
+{
+	/*
+	 * Slove the issue of using the same global variable in static lib and
+	 * dynamic lib
+	 */
+	if (quote_identifier_hook && compatible_db != PG_PARSER)
+		return (*quote_identifier_hook) (ident, case_switch,
+										 quote_all_identifiers);
+
+	return standard_quote_identifier(ident);
+}
+
+/*
  * quote_identifier			- Quote an identifier only if needed
  *
  * When quotes are needed, we palloc the required space; slightly
@@ -14141,18 +14161,33 @@ printSubscripts(SubscriptingRef *sbsref, deparse_context *context)
 const char *
 quote_identifier(const char *ident)
 {
-	char	   *result;
+	return quote_identifier_case(ident, identifier_case_switch);
+}
 
-	/*
-	 * Slove the issue of using the same global variable in static lib and
-	 * dynamic lib
-	 */
-	if (quote_identifier_hook && compatible_db != PG_PARSER)
-		result = (char *) (*quote_identifier_hook) (ident);
-	else
-		result = (char *) standard_quote_identifier(ident);
+/*
+ * quote_identifier_normal	- Quote an identifier as it is in the catalogs
+ *
+ * This is for text that is stored, or read by something else than the parser of
+ * this session, such as search_path or another server.
+ */
+const char *
+quote_identifier_normal(const char *ident)
+{
+	return quote_identifier_case(ident, NORMAL);
+}
 
-	return result;
+/*
+ * quote_identifier_input	- Quote an identifier for SplitIdentifierString
+ *
+ * The input functions of regclass and similar types use it.  Unlike the scanner
+ * it knows no U&"NAME", and doesn't convert anything if
+ * ivorysql.identifier_case_switch is lowercase.
+ */
+const char *
+quote_identifier_input(const char *ident)
+{
+	return quote_identifier_case(ident, identifier_case_switch == LOWERCASE ?
+								 NORMAL : identifier_case_switch);
 }
 
 static const char *
@@ -14250,6 +14285,26 @@ quote_qualified_identifier(const char *qualifier,
 		appendStringInfo(&buf, "%s.", quote_identifier(qualifier));
 	appendStringInfoString(&buf, quote_identifier(ident));
 	return buf.data;
+}
+
+/* See quote_identifier_normal */
+char *
+quote_qualified_identifier_normal(const char *qualifier, const char *ident)
+{
+	if (qualifier)
+		return psprintf("%s.%s", quote_identifier_normal(qualifier),
+						quote_identifier_normal(ident));
+	return pstrdup(quote_identifier_normal(ident));
+}
+
+/* See quote_identifier_input */
+char *
+quote_qualified_identifier_input(const char *qualifier, const char *ident)
+{
+	if (qualifier)
+		return psprintf("%s.%s", quote_identifier_input(qualifier),
+						quote_identifier_input(ident));
+	return pstrdup(quote_identifier_input(ident));
 }
 
 /*

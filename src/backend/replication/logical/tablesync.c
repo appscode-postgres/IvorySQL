@@ -1111,7 +1111,7 @@ copy_table(Relation rel)
 		qual == NIL && !gencol_published)
 	{
 		appendStringInfo(&cmd, "COPY %s",
-						 quote_qualified_identifier(lrel.nspname, lrel.relname));
+						 quote_qualified_identifier_normal(lrel.nspname, lrel.relname));
 
 		/* If the table has columns, then specify the columns */
 		if (lrel.natts)
@@ -1127,7 +1127,7 @@ copy_table(Relation rel)
 				if (i > 0)
 					appendStringInfoString(&cmd, ", ");
 
-				appendStringInfoString(&cmd, quote_identifier(lrel.attnames[i]));
+				appendStringInfoString(&cmd, quote_identifier_normal(lrel.attnames[i]));
 			}
 
 			appendStringInfoChar(&cmd, ')');
@@ -1151,7 +1151,7 @@ copy_table(Relation rel)
 		appendStringInfoString(&cmd, "COPY (SELECT ");
 		for (int i = 0; i < lrel.natts; i++)
 		{
-			appendStringInfoString(&cmd, quote_identifier(lrel.attnames[i]));
+			appendStringInfoString(&cmd, quote_identifier_normal(lrel.attnames[i]));
 			if (i < lrel.natts - 1)
 				appendStringInfoString(&cmd, ", ");
 		}
@@ -1165,7 +1165,7 @@ copy_table(Relation rel)
 		if (lrel.relkind == RELKIND_RELATION)
 			appendStringInfoString(&cmd, "ONLY ");
 
-		appendStringInfoString(&cmd, quote_qualified_identifier(lrel.nspname, lrel.relname));
+		appendStringInfoString(&cmd, quote_qualified_identifier_normal(lrel.nspname, lrel.relname));
 		/* list of OR'ed filters */
 		if (qual != NIL)
 		{

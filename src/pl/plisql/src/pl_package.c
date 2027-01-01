@@ -1775,7 +1775,7 @@ append_package_schema(Oid namespaceId)
 		return 0;
 
 	/* the current setting can be empty */
-	newpath = quote_identifier(nspname);
+	newpath = quote_identifier_normal(nspname);
 	if (namespace_search_path[strspn(namespace_search_path, " \t\n\r")] != '\0')
 		newpath = psprintf("%s, %s", namespace_search_path, newpath);
 
@@ -4520,7 +4520,7 @@ plisql_package_compile_for_metadata(Oid pkgoid)
 	if (!HeapTupleIsValid(tup))
 		return NULL;
 	namespace = get_namespace_name(((Form_pg_package) GETSTRUCT(tup))->pkgnamespace);
-	path = psprintf("%s, sys, pg_catalog", quote_identifier(namespace));
+	path = psprintf("%s, sys, pg_catalog", quote_identifier_normal(namespace));
 	ReleaseSysCache(tup);
 
 	/* Preserve caller globals without treating them as an active compiler. */

@@ -81,7 +81,7 @@ pgpa_identifier_string(const pgpa_identifier *rid)
 	const char *result;
 
 	Assert(rid->alias_name != NULL);
-	result = quote_identifier(rid->alias_name);
+	result = quote_identifier_normal(rid->alias_name);
 
 	Assert(rid->occurrence >= 0);
 	if (rid->occurrence > 1)
@@ -90,11 +90,11 @@ pgpa_identifier_string(const pgpa_identifier *rid)
 	Assert((rid->partnsp == NULL) == (rid->partrel == NULL));
 	if (rid->partrel != NULL)
 		result = psprintf("%s/%s.%s", result,
-						  quote_identifier(rid->partnsp),
-						  quote_identifier(rid->partrel));
+						  quote_identifier_normal(rid->partnsp),
+						  quote_identifier_normal(rid->partrel));
 
 	if (rid->plan_name != NULL)
-		result = psprintf("%s@%s", result, quote_identifier(rid->plan_name));
+		result = psprintf("%s@%s", result, quote_identifier_normal(rid->plan_name));
 
 	return result;
 }
