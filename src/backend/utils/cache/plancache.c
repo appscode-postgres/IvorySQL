@@ -70,6 +70,7 @@
 #include "tcop/utility.h"
 #include "utils/inval.h"
 #include "utils/memutils.h"
+#include "utils/ora_nls.h"
 #include "utils/resowner.h"
 #include "utils/rls.h"
 #include "utils/snapmgr.h"
@@ -1858,6 +1859,7 @@ GetCachedExpression(Node *expr)
 	 * Everything built here is leaked in the caller's context; that's
 	 * intentional to minimize the size of the permanent data structure.
 	 */
+	expr = ora_nls_apply(expr);
 	expr = (Node *) expression_planner_with_deps((Expr *) expr,
 												 &relationOids,
 												 &invalItems);

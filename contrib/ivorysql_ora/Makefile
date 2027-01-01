@@ -151,6 +151,7 @@ ORA_REGRESS = \
 	alter_session \
 	client_login \
 	ora_context \
+	nls_german_french \
 	dbms_db_version
 
 TAP_TESTS = 1

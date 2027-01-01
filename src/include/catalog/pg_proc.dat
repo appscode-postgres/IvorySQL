@@ -13062,4 +13062,10 @@
   proargnames => '{ref,offset,amount,utf16,data,version}',
   prosrc => 'ora_lob_ref_read_blob' },
 
+# The planner makes calls of this with more arguments, see ora_nls.c
+{ oid => '9703', descr => 'call a function with other NLS settings',
+  proname => 'ora_nls_call', proisstrict => 'f', provolatile => 's',
+  prorettype => 'internal', proargtypes => 'internal',
+  prosrc => 'ora_nls_call' },
+
 ]

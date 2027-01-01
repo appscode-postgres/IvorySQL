@@ -128,8 +128,7 @@ SELECT to_char(to_date('31.12.2020')) AS d FROM dual;
 
 -- all or nothing
 ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY' TIME_ZONE = '+07:00' NLS_LANGUAGE = KLINGON;
-ERROR:  value "klingon" of NLS_LANGUAGE is not supported
-DETAIL:  The only supported value is "AMERICAN".
+ERROR:  unknown NLS_LANGUAGE "klingon"
 SELECT value, sessiontimezone FROM nls_session_parameters WHERE parameter = 'NLS_DATE_FORMAT';
    value    | sessiontimezone 
 ------------+-----------------
@@ -137,21 +136,21 @@ SELECT value, sessiontimezone FROM nls_session_parameters WHERE parameter = 'NLS
 (1 row)
 
 -- what is not supported is an error, or a warning if clients send it unasked
-ALTER SESSION SET NLS_TERRITORY = GERMANY;
-WARNING:  the formats of NLS_TERRITORY "germany" are not supported, so the current ones stay in effect
+ALTER SESSION SET NLS_TERRITORY = SPAIN;
+WARNING:  the formats of NLS_TERRITORY "spain" are not supported, so the current ones stay in effect
 HINT:  Set those that the application needs, such as NLS_DATE_FORMAT.
-ALTER SESSION SET NLS_NUMERIC_CHARACTERS = ',.';
-ERROR:  value ",." of NLS_NUMERIC_CHARACTERS is not supported
-DETAIL:  The only supported value is ".,".
+ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '1.';
+ERROR:  invalid value for parameter "nls_numeric_characters": "1."
+DETAIL:  These must be the decimal character and the group separator, two different characters that are not letters, digits or one of + - < >.
 ALTER SESSION SET NLS_SORT = BINARY_CI;
 ERROR:  value "binary_ci" of NLS_SORT is not supported
-DETAIL:  The only supported value is "BINARY".
+DETAIL:  The supported values are BINARY, GERMAN and FRENCH.
 ALTER SESSION SET NLS_COMP = LINGUISTIC;
 ERROR:  value "linguistic" of NLS_COMP is not supported
 DETAIL:  The only supported value is "BINARY".
-ALTER SESSION SET NLS_DATE_LANGUAGE = FRENCH;
-ERROR:  value "french" of NLS_DATE_LANGUAGE is not supported
-DETAIL:  The only supported value is "AMERICAN".
+ALTER SESSION SET NLS_DATE_LANGUAGE = DUTCH;
+ERROR:  invalid value for parameter "nls_date_language": "dutch"
+DETAIL:  The supported values are AMERICAN, ENGLISH, GERMAN and FRENCH.
 ALTER SESSION SET NLS_LANGUAGE = 'ENGLISH';
 -- clients send this when they connect: accepted, with a warning if the database
 -- has another order, and the view shows what really applies
@@ -666,33 +665,28 @@ DROP PROCEDURE regress_as_show();
 DROP SCHEMA regress_as;
 RESET ALL;
 -- clients send the language and the territory of their computer
-ALTER SESSION SET NLS_LANGUAGE='GERMAN' NLS_TERRITORY='GERMANY';
-WARNING:  the formats of NLS_TERRITORY "GERMANY" are not supported, so the current ones stay in effect
+ALTER SESSION SET NLS_LANGUAGE='DUTCH' NLS_TERRITORY='THE NETHERLANDS';
+WARNING:  NLS_LANGUAGE "DUTCH" is not supported, so messages and the names of days and months stay English
+WARNING:  the formats of NLS_TERRITORY "THE NETHERLANDS" are not supported, so the current ones stay in effect
 HINT:  Set those that the application needs, such as NLS_DATE_FORMAT.
-WARNING:  NLS_LANGUAGE "GERMAN" is not supported, so messages and the names of days and months stay English
 ALTER SESSION SET NLS_LANGUAGE = 'BRAZILIAN PORTUGUESE';
 WARNING:  NLS_LANGUAGE "BRAZILIAN PORTUGUESE" is not supported, so messages and the names of days and months stay English
 ALTER SESSION SET NLS_TERRITORY = 'UNITED KINGDOM' NLS_DATE_FORMAT = 'DD/MM/YYYY';
-WARNING:  the formats of NLS_TERRITORY "UNITED KINGDOM" are not supported, so the current ones stay in effect
-HINT:  Set those that the application needs, such as NLS_DATE_FORMAT.
 SELECT parameter, value FROM nls_session_parameters
   WHERE parameter IN ('NLS_LANGUAGE', 'NLS_TERRITORY', 'NLS_DATE_FORMAT', 'NLS_DATE_LANGUAGE') ORDER BY 1;
-     parameter     |   value    
--------------------+------------
+     parameter     |     value      
+-------------------+----------------
  NLS_DATE_FORMAT   | DD/MM/YYYY
  NLS_DATE_LANGUAGE | AMERICAN
  NLS_LANGUAGE      | AMERICAN
- NLS_TERRITORY     | AMERICA
+ NLS_TERRITORY     | UNITED KINGDOM
 (4 rows)
 
 ALTER SESSION SET NLS_LANGUAGE = 'KLINGON';
-ERROR:  value "KLINGON" of NLS_LANGUAGE is not supported
-DETAIL:  The only supported value is "AMERICAN".
+ERROR:  unknown NLS_LANGUAGE "KLINGON"
 ALTER SESSION SET NLS_TERRITORY = 'ATLANTIS';
 ERROR:  unknown NLS_TERRITORY "ATLANTIS"
 ALTER SESSION SET NLS_DATE_LANGUAGE = 'GERMAN';
-ERROR:  value "GERMAN" of NLS_DATE_LANGUAGE is not supported
-DETAIL:  The only supported value is "AMERICAN".
 RESET ALL;
 -- Oracle's SERIALIZABLE is REPEATABLE READ, unless the transaction is stricter
 BEGIN;

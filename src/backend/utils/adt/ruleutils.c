@@ -90,6 +90,7 @@
 #include "utils/varlena.h"
 #include "utils/xml.h"
 #include "parser/parse_package.h"
+#include "utils/ora_nls.h"
 
 /* ----------
  * Pretty formatting constants
@@ -12172,6 +12173,12 @@ get_func_expr(FuncExpr *expr, deparse_context *context,
 	List	   *argnames;
 	bool		use_variadic = false;
 	ListCell   *l;
+
+	if (funcoid == F_ORA_NLS_CALL)
+	{
+		get_rule_expr(ora_nls_original(expr), context, showimplicit);
+		return;
+	}
 
 	/*
 	 * If the function call came from an implicit coercion, then just show the

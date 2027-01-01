@@ -43,11 +43,11 @@ SELECT to_char(to_date('31.12.2020')) AS d FROM dual;
 ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY' TIME_ZONE = '+07:00' NLS_LANGUAGE = KLINGON;
 SELECT value, sessiontimezone FROM nls_session_parameters WHERE parameter = 'NLS_DATE_FORMAT';
 -- what is not supported is an error, or a warning if clients send it unasked
-ALTER SESSION SET NLS_TERRITORY = GERMANY;
-ALTER SESSION SET NLS_NUMERIC_CHARACTERS = ',.';
+ALTER SESSION SET NLS_TERRITORY = SPAIN;
+ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '1.';
 ALTER SESSION SET NLS_SORT = BINARY_CI;
 ALTER SESSION SET NLS_COMP = LINGUISTIC;
-ALTER SESSION SET NLS_DATE_LANGUAGE = FRENCH;
+ALTER SESSION SET NLS_DATE_LANGUAGE = DUTCH;
 ALTER SESSION SET NLS_LANGUAGE = 'ENGLISH';
 -- clients send this when they connect: accepted, with a warning if the database
 -- has another order, and the view shows what really applies
@@ -330,7 +330,7 @@ DROP SCHEMA regress_as;
 RESET ALL;
 
 -- clients send the language and the territory of their computer
-ALTER SESSION SET NLS_LANGUAGE='GERMAN' NLS_TERRITORY='GERMANY';
+ALTER SESSION SET NLS_LANGUAGE='DUTCH' NLS_TERRITORY='THE NETHERLANDS';
 ALTER SESSION SET NLS_LANGUAGE = 'BRAZILIAN PORTUGUESE';
 ALTER SESSION SET NLS_TERRITORY = 'UNITED KINGDOM' NLS_DATE_FORMAT = 'DD/MM/YYYY';
 SELECT parameter, value FROM nls_session_parameters

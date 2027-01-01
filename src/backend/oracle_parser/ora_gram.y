@@ -184,6 +184,7 @@ static Node *makeColumnRef(char *colname, List *indirection,
 static Node *makeTableCollection(Node *collection, Alias *alias);
 static Node *makeIsEmptyExpr(Node *collection, int location);
 static Node *makeTypeCast(Node *arg, TypeName *typename, int location);
+static Node *makeDefaultTypeCast(Node *arg, TypeName *typename, int location);
 /* location of the length of VARCHAR2 if none is given */
 #define DEFAULT_LENGTH_LOCATION		(-2)
 
@@ -21389,7 +21390,7 @@ JsonType:
  */
 a_expr:		c_expr									{ $$ = $1; }
 			| a_expr TYPECAST Typename
-					{ $$ = makeTypeCast($1, withoutDefaultLength($3), @2); }
+					{ $$ = makeDefaultTypeCast($1, withoutDefaultLength($3), @2); }
 			| a_expr COLLATE any_name
 				{
 					CollateClause *n = makeNode(CollateClause);
@@ -21983,7 +21984,7 @@ a_expr:		c_expr									{ $$ = $1; }
 b_expr:		c_expr
 				{ $$ = $1; }
 			| b_expr TYPECAST Typename
-				{ $$ = makeTypeCast($1, withoutDefaultLength($3), @2); }
+				{ $$ = makeDefaultTypeCast($1, withoutDefaultLength($3), @2); }
 			| '+' b_expr					%prec UMINUS
 				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "+", NULL, $2, @1); }
 			| PRIOR_LA b_expr				%prec UMINUS
@@ -26639,6 +26640,19 @@ makeTypeCast(Node *arg, TypeName *typename, int location)
 }
 
 /*
+ * ruleutils.c writes constants in this way, so their meaning must not depend on
+ * the settings of the session for numbers and languages.
+ */
+static Node *
+makeDefaultTypeCast(Node *arg, TypeName *typename, int location)
+{
+	TypeCast   *n = (TypeCast *) makeTypeCast(arg, typename, location);
+
+	n->nls_default = true;
+	return (Node *) n;
+}
+
+/*
  * The operator :: is not in Oracle, and ruleutils.c writes constants of the
  * type VARCHAR2 without a length with it.  So that they are the same when they
  * are read again, "::varchar2" has no length either.  CAST has the default,
@@ -26673,7 +26687,7 @@ makeStringConstCast(char *str, int location, TypeName *typename)
 {
 	Node	   *s = makeStringConst(str, location);
 
-	return makeTypeCast(s, typename, -1);
+	return makeDefaultTypeCast(s, typename, -1);
 }
 
 /* An element of an index, which is a column if the expression is only that */

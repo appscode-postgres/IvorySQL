@@ -270,7 +270,8 @@ env_language(const char *arg)
 			charset = pg_encoding_to_char(encoding);
 			break;
 	}
-	return psprintf("AMERICAN_%s.%s", GetConfigOption("nls_territory", false, false), charset);
+	return psprintf("%s_%s.%s", GetConfigOption("nls_language", false, false),
+					GetConfigOption("nls_territory", false, false), charset);
 }
 
 static char *
@@ -374,7 +375,7 @@ static const struct
 	{"NLS_CALENDAR", NULL, "GREGORIAN"},
 	{"NLS_CURRENCY", env_setting, "nls_currency"},
 	{"NLS_DATE_FORMAT", env_setting, "nls_date_format"},
-	{"NLS_DATE_LANGUAGE", NULL, "AMERICAN"},
+	{"NLS_DATE_LANGUAGE", env_setting, "nls_date_language"},
 	{"NLS_SORT", env_sort, NULL},
 	{"NLS_TERRITORY", env_setting, "nls_territory"},
 	{"ORACLE_HOME", env_home, NULL},

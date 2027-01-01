@@ -1321,6 +1321,18 @@ RETURNS pg_catalog.text
 AS 'MODULE_PATHNAME', 'ora_number_to_char'
 LANGUAGE C STABLE STRICT PARALLEL SAFE;
 
+/*
+ * In C, as its result depends on NLS_NUMERIC_CHARACTERS and the query of an SQL
+ * function can't know whether it belongs to an index
+ */
+CREATE OR REPLACE FUNCTION sys.to_char(sys.number)
+RETURNS sys.oravarcharchar
+AS 'MODULE_PATHNAME','ora_number_to_char_default'
+LANGUAGE C
+STRICT
+PARALLEL SAFE
+IMMUTABLE;
+
 CREATE FUNCTION sys.to_char(sys.number, pg_catalog.text, pg_catalog.text)
 RETURNS pg_catalog.text
 AS 'MODULE_PATHNAME', 'ora_number_to_char'

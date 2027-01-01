@@ -28,9 +28,21 @@ for my $db (qw(nls_source nls_plain nls_custom nls_directory))
 		ALTER DATABASE $db SET nls_timestamp_format = 'DD-MON-RR $time';
 		ALTER DATABASE $db SET nls_timestamp_tz_format = 'DD-MON-RR $time$zone';
 	}, connect_to_oraport => 1);
+	# German settings in two of them
+	$node->safe_psql(
+		$db, qq{
+		ALTER DATABASE $db SET nls_numeric_characters = ',.';
+		ALTER DATABASE $db SET nls_language = 'GERMAN';
+		ALTER DATABASE $db SET nls_date_language = 'GERMAN';
+		ALTER DATABASE $db SET nls_territory = 'GERMANY';
+	}, connect_to_oraport => 1)
+	  if $db =~ /source|plain/;
 }
 
 my $values = q{
+	SELECT id, n, g, v FROM numbers ORDER BY id;
+	SELECT pg_get_viewdef('numbers_view'::regclass);
+	SELECT indexdef FROM pg_indexes WHERE indexname = 'numbers_i';
 	SELECT to_char(d, 'SYYYY-MM-DD HH24:MI:SS'),
 	       to_char(ts, 'SYYYY-MM-DD HH24:MI:SS.FF6'),
 	       to_char(tz, 'SYYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')
@@ -48,11 +60,20 @@ $node->safe_psql(
 	CREATE TABLE part (d date) PARTITION BY RANGE (d) (
 	  PARTITION am VALUES LESS THAN (to_date('2024-01-01 12:30', 'YYYY-MM-DD HH24:MI')),
 	  PARTITION pm VALUES LESS THAN (to_date('2024-01-02', 'YYYY-MM-DD')));
+	CREATE TABLE numbers (id int, n number DEFAULT '2,5', v varchar2(20) DEFAULT 1.5,
+	  g varchar2(20) GENERATED ALWAYS AS (to_char(n) || v) STORED,
+	  CHECK (n > '0,5' AND n || '' <> '7.5'));
+	CREATE INDEX numbers_i ON numbers (to_char(n), (n || v));
+	INSERT INTO numbers VALUES (2, '1,5', 3.5);
+	INSERT INTO numbers (id) VALUES (11);
+	CREATE VIEW numbers_view AS SELECT to_char(n) AS c FROM numbers WHERE n < '9,5' AND v = '1,5';
 	INSERT INTO part VALUES (to_date('2024-01-01 12:29:59', 'YYYY-MM-DD HH24:MI:SS')),
 	  (to_date('2024-01-01 12:30', 'YYYY-MM-DD HH24:MI'));
 }, connect_to_oraport => 1);
 my $expected =
   $node->safe_psql('nls_source', $values, connect_to_oraport => 1);
+like($expected, qr/^2\|1\.5\|1\.53,5\|3,5\n11\|2\.5\|2\.51,5\|1,5$/m,
+	'numbers in the source');
 like($expected, qr/-0044-03-15 12:00:01/, 'year BC in the source');
 like($expected, qr/part_am\|12:29:59\npart_pm\|12:30:00/,
 	'partitions in the source');
@@ -90,6 +111,18 @@ for my $db (qw(nls_plain nls_custom nls_directory))
 {
 	is($node->safe_psql($db, $values, connect_to_oraport => 1),
 		$expected, "same values in $db");
+	is( $node->safe_psql(
+			$db,
+			"SELECT c FROM numbers_view",
+			connect_to_oraport => 1),
+		$db =~ /plain/ ? '2,5' : '2.5',
+		"settings of the session in $db");
+	$node->psql(
+		$db, "INSERT INTO numbers (id, n) VALUES (1, 7.5)",
+		on_error_stop => 0,
+		stderr => \my $err,
+		connect_to_oraport => 1);
+	like($err, qr/violates check constraint/, "constraint in $db");
 }
 
 # The formats must come from the archive.  One made by an older pg_dump has its

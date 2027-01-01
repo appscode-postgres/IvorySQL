@@ -37,6 +37,7 @@
 #include "utils/fmgrprotos.h"
 #include "utils/formatting.h"
 #include "utils/numeric.h"
+#include "utils/ora_nls.h"
 
 /* Functions implemented in contrib/ivorysql_ora/src/datatype/binary_float.c and contrib/ivorysql_ora/src/datatype/binary_double.c */
 extern Datum binary_float_in(PG_FUNCTION_ARGS);
@@ -56,6 +57,7 @@ PG_FUNCTION_INFO_V1(ora_to_binary_float);
 PG_FUNCTION_INFO_V1(ora_to_binary_double);
 
 PG_FUNCTION_INFO_V1(ora_number_to_char);
+PG_FUNCTION_INFO_V1(ora_number_to_char_default);
 
 static int ora_to_number_hex_width(text *fmt);
 static Numeric ora_to_number_hex(text *value, int width);
@@ -152,18 +154,6 @@ number_bitand(PG_FUNCTION_ARGS)
 	PG_RETURN_NUMERIC(numeric_bitand(arg1, arg2));
 }
 
-/*
- * The decimal character and the group separator that the formats D and G stand
- * for
- */
-typedef struct NumericChars
-{
-	char		decimal;
-	char		group;
-} NumericChars;
-
-static const NumericChars default_chars = {'.', ','};
-
 pg_noreturn static void
 invalid_number(void)
 {
@@ -178,85 +168,6 @@ invalid_number_format(void)
 	ereport(ERROR,
 			(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 			 errmsg("ORA-01481: invalid number format model")));
-}
-
-/*
- * Read the argument nlsparam of TO_NUMBER and TO_CHAR, which looks like
- * NLS_NUMERIC_CHARACTERS = ',.' NLS_CURRENCY = 'text'
- */
-static NumericChars
-parse_nlsparam(text *nlsparam, text *fmt)
-{
-	NumericChars result = default_chars;
-	char	   *p = text_to_cstring(nlsparam);
-
-	for (;;)
-	{
-		char	   *name;
-		StringInfoData value;
-
-		while (isspace((unsigned char) *p))
-			p++;
-		if (*p == '\0')
-			break;
-
-		name = p;
-		while (isalnum((unsigned char) *p) || *p == '_')
-			p++;
-		name = pnstrdup(name, p - name);
-		while (isspace((unsigned char) *p))
-			p++;
-		if (*p++ != '=')
-			break;
-		while (isspace((unsigned char) *p))
-			p++;
-
-		initStringInfo(&value);
-		if (*p == '\'')
-		{
-			for (p++; *p != '\0'; p++)
-			{
-				if (*p == '\'' && *++p != '\'')
-					break;
-				appendStringInfoChar(&value, *p);
-			}
-		}
-		else
-		{
-			while (*p != '\0' && !isspace((unsigned char) *p))
-				appendStringInfoChar(&value, *p++);
-		}
-
-		if (pg_strcasecmp(name, "nls_numeric_characters") == 0 &&
-			value.len == 2 && value.data[0] != value.data[1] &&
-			!isdigit((unsigned char) value.data[0]) &&
-			!isdigit((unsigned char) value.data[1]) &&
-			strpbrk(value.data, "+-<>") == NULL)
-		{
-			result.decimal = value.data[0];
-			result.group = value.data[1];
-			continue;
-		}
-		if (pg_strcasecmp(name, "nls_currency") == 0 ||
-			pg_strcasecmp(name, "nls_iso_currency") == 0 ||
-			pg_strcasecmp(name, "nls_dual_currency") == 0)
-		{
-			if (strpbrk(text_to_cstring(fmt), "LlCcUu") != NULL)
-				ereport(ERROR,
-						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-						 errmsg("parameter %s is not supported for a number format",
-								name)));
-			continue;
-		}
-		p = NULL;
-		break;
-	}
-
-	if (p == NULL || *p != '\0')
-		ereport(ERROR,
-				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-				 errmsg("ORA-12702: invalid NLS parameter string used in SQL function")));
-	return result;
 }
 
 /*
@@ -277,18 +188,102 @@ remove_dollar(char *fmt)
 }
 
 /*
+ * Remove a format element for a currency, which must be the first or the last
+ * one: L is the local currency, C the ISO currency and U the dual currency.
+ * Returns the currency, or NULL.  *width is set to the number of bytes that
+ * TO_CHAR reserves.
+ */
+static const char *
+remove_currency(char *fmt, const OraNls *nls, bool *trailing, int *width)
+{
+	char	   *start = fmt;
+	char	   *end;
+	char	   *p;
+	char		element;
+
+	if (pg_strncasecmp(start, "FM", 2) == 0)
+		start += 2;
+	if (*start == 'S' || *start == 's')
+		start++;
+	end = fmt + strlen(fmt);
+	if (end - start >= 2 && (pg_strcasecmp(end - 2, "MI") == 0 ||
+							 pg_strcasecmp(end - 2, "PR") == 0))
+		end -= 2;
+	else if (end > start && (end[-1] == 'S' || end[-1] == 's'))
+		end--;
+	if (end <= start)
+		return NULL;
+
+	if (strchr("LlCcUu", *start) != NULL)
+	{
+		p = start;
+		*trailing = false;
+	}
+	else if (strchr("LlCcUu", end[-1]) != NULL &&
+			 !(end[-1] != 'C' && end[-1] != 'c' && end - start >= 2 &&
+			   (end[-2] == 'P' || end[-2] == 'p')))
+	{
+		p = end - 1;
+		*trailing = true;
+	}
+	else
+		return NULL;
+
+	element = pg_ascii_toupper(*p);
+	memmove(p, p + 1, strlen(p));
+	*width = (element == 'C') ? 7 : 10;
+	return element == 'L' ? nls->currency :
+		element == 'C' ? nls->iso_currency->iso_currency : nls->dual_currency;
+}
+
+/*
+ * Remove the currency from a number that is a string.  Returns false if it is
+ * missing.
+ */
+static bool
+skip_currency(char *str, const char *currency, bool trailing)
+{
+	size_t		len = strlen(currency);
+	char	   *p = str;
+
+	if (trailing)
+	{
+		char	   *end = str + strlen(str);
+
+		if (end > str && strchr("+->", end[-1]) != NULL)
+			end--;
+		p = end - len;
+		if (p < str)
+			return false;
+	}
+	else if (*p == '-' || *p == '+' || *p == '<')
+		p++;
+	if (strncmp(p, currency, len) != 0)
+		return false;
+	memmove(p, p + len, strlen(p + len) + 1);
+	return true;
+}
+
+/*
  * Convert text to a NUMBER.  fmt can be NULL.
  */
 static Numeric
-text_to_number(text *value, text *fmt, NumericChars chars)
+text_to_number(text *value, text *fmt, const OraNls *nls)
 {
+	const char *currency;
+	bool		trailing;
+	int			width;
 	char	   *str;
 	char	   *fmtstr;
 	int			len;
 	int			hex_width;
 
 	if (fmt == NULL)
+	{
+		if (nls->decimal != '.')
+			value = cstring_to_text(ora_nls_number_in(text_to_cstring(value)));
 		return ora_to_number_internal(value, NULL);
+	}
 
 	hex_width = ora_to_number_hex_width(fmt);
 	if (hex_width > 0)
@@ -306,26 +301,32 @@ text_to_number(text *value, text *fmt, NumericChars chars)
 		str[--len] = '\0';
 
 	fmtstr = text_to_cstring(fmt);
+	currency = remove_currency(fmtstr, nls, &trailing, &width);
+	if (currency != NULL && !skip_currency(str, currency, trailing))
+		ereport(ERROR,
+				errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
+				errmsg("ORA-01722: invalid number"),
+				errdetail("The format has a currency, but the value doesn't have \"%s\" there.", currency));
 	if (remove_dollar(fmtstr))
 	{
 		char	   *p = str;
 
 		if (*p == '-' || *p == '+' || *p == '<')
 			p++;
-		if (*p != '$' || !(isdigit((unsigned char) p[1]) || p[1] == chars.decimal))
+		if (*p != '$' || !(isdigit((unsigned char) p[1]) || p[1] == nls->decimal))
 			invalid_number();
 		memmove(p, p + 1, strlen(p));
 	}
 
-	if (chars.decimal != '.' || chars.group != ',')
+	if (nls->decimal != '.' || nls->group != ',')
 	{
 		if (strpbrk(fmtstr, "DdGg") != NULL)
 		{
 			for (char *p = str; *p; p++)
 			{
-				if (*p == chars.decimal)
+				if (*p == nls->decimal)
 					*p = '.';
-				else if (*p == chars.group)
+				else if (*p == nls->group)
 					*p = ',';
 				else if (*p == '.' || *p == ',')
 					invalid_number();
@@ -345,15 +346,15 @@ ora_to_number(PG_FUNCTION_ARGS)
 {
 	text	   *value = PG_GETARG_TEXT_P(0);
 	text	   *fmt = NULL;
-	NumericChars chars = default_chars;
+	OraNls		nls = *ora_nls;
 	Numeric		result;
 
 	if (PG_NARGS() > 1)
 		fmt = PG_GETARG_TEXT_P(1);
 	if (PG_NARGS() > 2)
-		chars = parse_nlsparam(PG_GETARG_TEXT_PP(2), fmt);
+		ora_nls_parse_param(text_to_cstring(PG_GETARG_TEXT_PP(2)), true, &nls);
 
-	result = text_to_number(value, fmt, chars);
+	result = text_to_number(value, fmt, &nls);
 	if (result == NULL)
 		PG_RETURN_NULL();
 	else
@@ -420,6 +421,47 @@ number_to_hex(Numeric num, int width, bool upper, bool zeros, bool fill)
 }
 
 /*
+ * Put the currency before the first or after the last digit of a formatted
+ * number, and fill it with blanks on the left to "width" more characters.
+ */
+static char *
+add_currency(char *number, const char *currency, bool trailing, int width)
+{
+	StringInfoData buf;
+	char	   *start = number;
+	char	   *end = number + strlen(number);
+	char	   *pos;
+
+	while (*start == ' ')
+		start++;
+	width += start - number;
+
+	initStringInfo(&buf);
+	if (*start == '#')
+	{
+		/* the number doesn't fit */
+		for (int i = width + (end - start); i > 0; i--)
+			appendStringInfoChar(&buf, '#');
+		return buf.data;
+	}
+
+	if (trailing)
+	{
+		pos = end;
+		if (pos > start && strchr("+-> ", pos[-1]) != NULL)
+			pos--;
+	}
+	else
+		pos = (*start == '-' || *start == '+' || *start == '<') ? start + 1 : start;
+
+	appendStringInfoSpaces(&buf, Max(0, width - (int) strlen(currency)));
+	appendBinaryStringInfo(&buf, start, pos - start);
+	appendStringInfoString(&buf, currency);
+	appendStringInfoString(&buf, pos);
+	return buf.data;
+}
+
+/*
  * ora_number_to_char
  * TO_CHAR(number, fmt [, nlsparam])
  *
@@ -432,8 +474,12 @@ ora_number_to_char(PG_FUNCTION_ARGS)
 {
 	Numeric		num = PG_GETARG_NUMERIC(0);
 	char	   *fmt = text_to_cstring(PG_GETARG_TEXT_PP(1));
-	NumericChars chars = default_chars;
+	OraNls		param;
+	const OraNls *nls = ora_nls;
 	bool		dollar;
+	const char *currency;
+	bool		trailing = false;
+	int			width = 0;
 	char	   *result;
 	char	   *p;
 	size_t		len;
@@ -441,7 +487,10 @@ ora_number_to_char(PG_FUNCTION_ARGS)
 	bool		fill = true;
 
 	if (PG_NARGS() > 2)
-		chars = parse_nlsparam(PG_GETARG_TEXT_PP(2), PG_GETARG_TEXT_PP(1));
+	{
+		ora_nls_parse_param(text_to_cstring(PG_GETARG_TEXT_PP(2)), true, &param);
+		nls = &param;
+	}
 
 	p = fmt;
 	if (pg_strncasecmp(p, "FM", 2) == 0)
@@ -461,7 +510,11 @@ ora_number_to_char(PG_FUNCTION_ARGS)
 		result = DatumGetCString(DirectFunctionCall1(ora_number_out,
 													 NumericGetDatum(num)));
 		if (strlen(result) <= 64)
+		{
+			if ((p = strchr(result, '.')) != NULL)
+				*p = nls->decimal;
 			PG_RETURN_TEXT_P(cstring_to_text(result));
+		}
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("number format TM is not supported for more than 64 characters")));
@@ -471,6 +524,7 @@ ora_number_to_char(PG_FUNCTION_ARGS)
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("number format %s is not supported", "TME")));
 
+	currency = remove_currency(fmt, nls, &trailing, &width);
 	dollar = remove_dollar(fmt);
 	result = TextDatumGetCString(DirectFunctionCall2(numeric_to_char,
 													 NumericGetDatum(num),
@@ -482,16 +536,16 @@ ora_number_to_char(PG_FUNCTION_ARGS)
 		(p = strchr(result, 'e')) != NULL)
 		*p = 'E';
 
-	if (chars.decimal != '.' || chars.group != ',')
+	if (nls->decimal != '.' || nls->group != ',')
 	{
 		if (strpbrk(fmt, "DdGg") != NULL)
 		{
 			for (p = result; *p; p++)
 			{
 				if (*p == '.')
-					*p = chars.decimal;
+					*p = nls->decimal;
 				else if (*p == ',')
-					*p = chars.group;
+					*p = nls->group;
 			}
 		}
 	}
@@ -511,7 +565,20 @@ ora_number_to_char(PG_FUNCTION_ARGS)
 		result = buf.data;
 	}
 
+	if (currency != NULL)
+		result = add_currency(result, currency, trailing, fill ? width : 0);
+
 	PG_RETURN_TEXT_P(cstring_to_text(result));
+}
+
+/* TO_CHAR(number) */
+Datum
+ora_number_to_char_default(PG_FUNCTION_ARGS)
+{
+	char	   *result = DatumGetCString(DirectFunctionCall1(ora_number_out,
+															 PG_GETARG_DATUM(0)));
+
+	PG_RETURN_TEXT_P(cstring_to_text(ora_nls_number_out(result)));
 }
 
 /*
@@ -616,7 +683,7 @@ ora_to_binary_float_internal(text *value, text *fmt, bool *isnull)
 
 	if (fmt)
 	{
-		Numeric		num = text_to_number(value, fmt, default_chars);
+		Numeric		num = text_to_number(value, fmt, ora_nls);
 
 		if (num == NULL)
 		{
@@ -629,7 +696,7 @@ ora_to_binary_float_internal(text *value, text *fmt, bool *isnull)
 	}
 	else
 	{
-		char	   *numstr = text_to_cstring(value);
+		char	   *numstr = ora_nls_number_in(text_to_cstring(value));
 
 		result = DirectFunctionCall1(binary_float_in,
 									 CStringGetDatum(numstr));
@@ -657,7 +724,7 @@ ora_to_binary_double_internal(text *value, text *fmt, bool *isnull)
 
 	if (fmt)
 	{
-		Numeric		num = text_to_number(value, fmt, default_chars);
+		Numeric		num = text_to_number(value, fmt, ora_nls);
 
 		if (num == NULL)
 		{
@@ -670,7 +737,7 @@ ora_to_binary_double_internal(text *value, text *fmt, bool *isnull)
 	}
 	else
 	{
-		char	   *numstr = text_to_cstring(value);
+		char	   *numstr = ora_nls_number_in(text_to_cstring(value));
 
 		result = DirectFunctionCall1(binary_double_in,
 									 CStringGetDatum(numstr));

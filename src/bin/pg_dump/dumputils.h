@@ -40,7 +40,8 @@
  * Query that makes the output of Oracle's datetime types exact.
  *
  * Their text format depends on these settings, and the default for DATE leaves
- * out the time of day.  SYYYY rather than YYYY keeps the sign of years BC.  A
+ * out the time of day.  SYYYY rather than YYYY keeps the sign of years BC.
+ * Literals for numbers and dates also depend on the other settings.  A
  * dump must be restored with the same formats, so this query is also put into
  * the archive.  Servers that don't know the settings are left alone.
  */
@@ -48,6 +49,9 @@
 	"SELECT pg_catalog.set_config(s.name, f.format, false) " \
 	"FROM pg_catalog.pg_settings s JOIN (VALUES " \
 	"('nls_date_format', 'SYYYY-MM-DD HH24:MI:SS'), " \
+	"('nls_date_language', 'AMERICAN'), " \
+	"('nls_numeric_characters', '.,'), " \
+	"('nls_territory', 'AMERICA'), " \
 	"('nls_timestamp_format', 'SYYYY-MM-DD HH24:MI:SS.FF6'), " \
 	"('nls_timestamp_tz_format', 'SYYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')) " \
 	"f(name, format) ON s.name = f.name"

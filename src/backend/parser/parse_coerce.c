@@ -36,6 +36,7 @@
 #include "utils/formatting.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_nls.h"
 #include "utils/ora_compatible.h"
 #include "utils/ora_raw.h"
 #include "utils/syscache.h"
@@ -563,6 +564,9 @@ coerce_type(ParseState *pstate, Node *node,
 				newcon->constvalue = stringTypeDatum(baseType, literal,
 													 inputTypeMod);
 		}
+		else if (ora_nls_converts(baseTypeId) && ora_nls_in_use() &&
+				 pstate != NULL && !pstate->p_nls_default)
+			newcon->constvalue = ora_nls_input(baseTypeId, literal, inputTypeMod);
 		else
 			newcon->constvalue = stringTypeDatum(baseType, literal, inputTypeMod);
 

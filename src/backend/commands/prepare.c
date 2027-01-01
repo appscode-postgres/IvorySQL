@@ -35,6 +35,7 @@
 #include "tcop/utility.h"
 #include "utils/builtins.h"
 #include "utils/hsearch.h"
+#include "utils/ora_nls.h"
 #include "utils/snapmgr.h"
 #include "utils/timestamp.h"
 #include "utils/tuplestore.h"
@@ -345,7 +346,7 @@ EvaluateParams(ParseState *pstate, PreparedStatement *pstmt, List *params,
 	}
 
 	/* Prepare the expressions for execution */
-	exprstates = ExecPrepareExprList(params, estate);
+	exprstates = ExecPrepareExprList(ora_nls_prepare_exprs(params), estate);
 
 	paramLI = makeParamList(num_params);
 

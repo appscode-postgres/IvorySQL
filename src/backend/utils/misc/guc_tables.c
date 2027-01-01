@@ -104,6 +104,7 @@
 #include "utils/inval.h"
 #include "utils/memutils.h"
 #include "utils/ora_lob.h"
+#include "utils/ora_nls.h"
 #include "utils/pg_locale.h"
 #include "utils/plancache.h"
 #include "utils/ps_status.h"

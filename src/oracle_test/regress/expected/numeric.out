@@ -1885,18 +1885,18 @@ SELECT to_char(val, 'FM9999999990999999.099999999999999') 	FROM num_data;
 (10 rows)
 
 SELECT to_char(val, 'L9999999999999999.099999999999999')	FROM num_data;
-              to_char               
-------------------------------------
-                   .000000000000000
-                   .000000000000000
-          -34338492.215397047000000
-                  4.310000000000000
-            7799461.411900000000000
-              16397.038491000000000
-              93901.577630260000000
-          -83028485.000000000000000
-              74881.000000000000000
-          -24926804.045047420000000
+                   to_char                   
+---------------------------------------------
+                           $.000000000000000
+                           $.000000000000000
+                  -$34338492.215397047000000
+                          $4.310000000000000
+                    $7799461.411900000000000
+                      $16397.038491000000000
+                      $93901.577630260000000
+                  -$83028485.000000000000000
+                      $74881.000000000000000
+                  -$24926804.045047420000000
 (10 rows)
 
 SELECT to_char(val, 'FM9999999999999999.99999999999999')	FROM num_data;
@@ -2296,15 +2296,17 @@ ERROR:  ORA-01722: invalid number
 SELECT to_number('$1234.56','L99,999.99');
 ERROR:  ORA-01722: invalid number
 SELECT to_number('$1,234.56','L99,999.99');
-ERROR:  ORA-01722: invalid number
-SELECT to_number('1234.56','L99,999.99');
-ERROR:  ORA-01722: invalid number
-SELECT to_number('1,234.56','L99,999.99');
  to_number 
 -----------
  1234.56
 (1 row)
 
+SELECT to_number('1234.56','L99,999.99');
+ERROR:  ORA-01722: invalid number
+DETAIL:  The format has a currency, but the value doesn't have "$" there.
+SELECT to_number('1,234.56','L99,999.99');
+ERROR:  ORA-01722: invalid number
+DETAIL:  The format has a currency, but the value doesn't have "$" there.
 SELECT to_number('42nd', '99th');
 ERROR:  ORA-01722: invalid number
 SELECT to_number('123456', '99999V99');

@@ -22,6 +22,7 @@
 #include "utils/builtins.h"
 #include "utils/datum.h"
 #include "utils/guc.h"
+#include "utils/guc_tables.h"
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
@@ -29,6 +30,7 @@
 #include "plisql.h"
 #include "pl_subproc_function.h"
 #include "pl_autonomous.h"
+#include "utils/ora_nls.h"
 
 static Oid	dblink_exec_oid = InvalidOid;
 static Oid	dblink_oid = InvalidOid;
@@ -243,6 +245,100 @@ plisql_mark_autonomous_transaction(PLiSQL_function *func, int location, void *yy
 	func->fn_is_autonomous = true;
 }
 
+/*
+ * An autonomous transaction has the settings of the session for languages and
+ * formats.
+ */
+static char *
+nls_settings(void)
+{
+	static const char *const names[] = {
+		"nls_currency", "nls_date_format", "nls_date_language",
+		"nls_dual_currency", "nls_iso_currency", "nls_language",
+		"nls_length_semantics", "nls_numeric_characters", "nls_territory",
+		"nls_time_format", "nls_time_tz_format", "nls_timestamp_format",
+		"nls_timestamp_tz_format",
+	};
+	StringInfoData buf;
+
+	initStringInfo(&buf);
+	for (int i = 0; i < lengthof(names); i++)
+	{
+		struct config_generic *setting = find_option(names[i], false, false, ERROR);
+
+		/* the new session has the others anyway */
+		if (setting->source >= PGC_S_CLIENT)
+			appendStringInfo(&buf, "SET %s = %s; ", names[i],
+							 quote_literal_cstr(GetConfigOption(names[i], false, false)));
+	}
+	return buf.data;
+}
+
+/*
+ * Append a number or a date so that the other session gets the same value
+ * whatever its settings are.
+ */
+static void
+append_nls_argument(StringInfo buf, Oid type, Datum value)
+{
+	static const struct
+	{
+		Oid			type;
+		const char *setting;
+		const char *function;
+		const char *format;
+	}			dates[] = {
+		{ORADATEOID, "nls_date_format", "to_date",
+		"SYYYY-MM-DD HH24:MI:SS"},
+		{ORATIMESTAMPOID, "nls_timestamp_format", "to_timestamp",
+		"SYYYY-MM-DD HH24:MI:SS.FF6"},
+		{ORATIMESTAMPTZOID, "nls_timestamp_tz_format", "to_timestamp_tz",
+		"SYYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM"},
+		{ORATIMESTAMPLTZOID, "nls_timestamp_tz_format", "to_timestamp_tz",
+		"SYYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM"},
+	};
+	Oid			output;
+	bool		isvarlena;
+	char	   *str;
+	char	   *typename;
+	Form_pg_type form;
+	HeapTuple	tup;
+
+	/* not format_type: DATE can be read as the type of PostgreSQL */
+	tup = SearchSysCache1(TYPEOID, ObjectIdGetDatum(type));
+	if (!HeapTupleIsValid(tup))
+		elog(ERROR, "cache lookup failed for type %u", type);
+	form = (Form_pg_type) GETSTRUCT(tup);
+	typename = quote_qualified_identifier(get_namespace_name(form->typnamespace),
+										  NameStr(form->typname));
+	ReleaseSysCache(tup);
+
+	getTypeOutputInfo(type, &output, &isvarlena);
+	for (int i = 0; i < lengthof(dates); i++)
+	{
+		int			nestlevel;
+
+		if (dates[i].type != type)
+			continue;
+		nestlevel = NewGUCNestLevel();
+		(void) set_config_option(dates[i].setting, dates[i].format,
+								 PGC_USERSET, PGC_S_SESSION,
+								 GUC_ACTION_SAVE, true, 0, false);
+		str = OidOutputFunctionCall(output, value);
+		AtEOXact_GUC(true, nestlevel);
+		appendStringInfo(buf, "sys.%s(%s, '%s')::%s", dates[i].function,
+						 quote_literal_cstr(str), dates[i].format,
+						 typename);
+		return;
+	}
+
+	/* only NaN and infinities need quotes, and these have no decimal point */
+	str = OidOutputFunctionCall(output, value);
+	appendStringInfo(buf, "(%s)::%s",
+					 strspn(str, "+-.0123456789eE") == strlen(str) ? str : quote_literal_cstr(str),
+					 typename);
+}
+
 /**
  * Construct the SQL statement that invokes the specified function/procedure inside an autonomous session.
  *
@@ -313,9 +409,6 @@ build_autonomous_call(PLiSQL_function *func, FunctionCallInfo fcinfo, bool *is_f
 				case INT2OID:
 				case INT4OID:
 				case INT8OID:
-				case FLOAT4OID:
-				case FLOAT8OID:
-				case NUMERICOID:
 				case OIDOID:
 					/* Numeric types don't need quoting */
 					appendStringInfoString(&args, valstr);
@@ -329,7 +422,10 @@ build_autonomous_call(PLiSQL_function *func, FunctionCallInfo fcinfo, bool *is_f
 					break;
 				default:
 					/* Quote string literals and other types */
-					appendStringInfoString(&args, quote_literal_cstr(valstr));
+					if (ora_nls_converts(argtype))
+						append_nls_argument(&args, argtype, fcinfo->args[i].value);
+					else
+						appendStringInfoString(&args, quote_literal_cstr(valstr));
 					break;
 			}
 			pfree(valstr);
@@ -342,8 +438,10 @@ build_autonomous_call(PLiSQL_function *func, FunctionCallInfo fcinfo, bool *is_f
 		/* Functions: use SELECT to capture return value */
 		appendStringInfo(&sql,
 			"SET ivorysql.compatible_mode = oracle; "
+			"%s"
 			"SET plisql.inside_autonomous_transaction = true; "
 			"SELECT %s(%s);",
+			nls_settings(),
 			proc_name,
 			args.data);
 	}
@@ -352,8 +450,10 @@ build_autonomous_call(PLiSQL_function *func, FunctionCallInfo fcinfo, bool *is_f
 		/* Procedures: use CALL (no return value) */
 		appendStringInfo(&sql,
 			"SET ivorysql.compatible_mode = oracle; "
+			"%s"
 			"SET plisql.inside_autonomous_transaction = true; "
 			"CALL %s(%s);",
+			nls_settings(),
 			proc_name,
 			args.data);
 	}

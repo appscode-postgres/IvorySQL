@@ -49,6 +49,7 @@
 #include "tcop/tcopprot.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_nls.h"
 #include "utils/partcache.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
@@ -1604,6 +1605,8 @@ get_relation_constraints(PlannerInfo *root,
 			 * stuff involving subqueries, however, since we don't allow any
 			 * in check constraints.)
 			 */
+			if (ora_nls_in_use())
+				cexpr = eval_const_expressions(NULL, cexpr);	/* see ora_nls.c */
 			cexpr = eval_const_expressions(root, cexpr);
 
 			cexpr = (Node *) canonicalize_qual((Expr *) cexpr, true);
@@ -1844,6 +1847,8 @@ get_relation_statistics(PlannerInfo *root, RelOptInfo *rel,
 				 * We must not use canonicalize_qual, however, since these
 				 * aren't qual expressions.
 				 */
+				if (ora_nls_in_use())
+					exprs = (List *) eval_const_expressions(NULL, (Node *) exprs);
 				exprs = (List *) eval_const_expressions(root, (Node *) exprs);
 
 				/* May as well fix opfuncids too */

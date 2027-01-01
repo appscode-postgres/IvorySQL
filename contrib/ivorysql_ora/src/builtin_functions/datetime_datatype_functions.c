@@ -40,6 +40,7 @@
 #include "utils/numeric.h"
 #include "utils/snapmgr.h"
 #include "access/xact.h"
+#include "utils/ora_nls.h"
 
 #include "../include/common_datatypes.h"
 #include "../include/guc.h"
@@ -533,6 +534,8 @@ next_day_by_index(PG_FUNCTION_ARGS)
 	Timestamp	result;
 
 	CHECK_SEQ_SEARCH((idx < 1 || 7 < idx) ? -1 : 0, "DAY/Day/day");
+	if (ora_nls->territory->week_starts_monday)
+		idx = idx % 7 + 1;
 	TMODULO(day, date, USECS_PER_DAY);
 	if (day < INT64CONST(0))
 	{
@@ -568,6 +571,16 @@ next_day(PG_FUNCTION_ARGS)
 	int			off = 0;
 	Timestamp	result;
 	int			d = -1;
+
+	if (ora_nls->language != ORA_LANG_AMERICAN)
+	{
+		size_t		matchlen;
+
+		/* what follows the name is ignored */
+		d = ora_nls_match_day(text_to_cstring(day_txt), &matchlen);
+		CHECK_SEQ_SEARCH(d, "DAY/Day/day");
+		goto found;
+	}
 
 	if (len >= 3 && (d = ora_seq_prefix_search(str, ora_days, 3)) >= 0)
 		goto found;
@@ -884,24 +897,7 @@ to_oradate2(PG_FUNCTION_ARGS)
 Datum
 to_oradate3(PG_FUNCTION_ARGS)
 {
-	text	   *date_txt = PG_GETARG_TEXT_P(0);
-	text	   *fmt = PG_GETARG_TEXT_P(1);
-	Oid			collid = PG_GET_COLLATION();
-	Timestamp	result;
-	struct pg_tm tm;
-	fsec_t		fsec;
-
-	/* nlsparam is not interpreted yet, but must not affect parsing. */
-	ora_do_to_timestamp(date_txt, fmt, collid, false, &tm, &fsec, NULL, NULL, NULL, true);
-
-	/* no timezone and no fractional second */
-	fsec = 0;
-	if (tm2timestamp(&tm, fsec, NULL, &result) != 0)
-		ereport(ERROR,
-				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-				 errmsg("oradate out of range")));
-
-	PG_RETURN_TIMESTAMP(result);
+	return ora_nls_date_call(fcinfo, to_oradate2);
 }
 
 /*
@@ -953,23 +949,7 @@ to_oratimestamp2(PG_FUNCTION_ARGS)
 Datum
 to_oratimestamp3(PG_FUNCTION_ARGS)
 {
-	text	   *date_txt = PG_GETARG_TEXT_P(0);
-	text	   *fmt = PG_GETARG_TEXT_P(1);
-	Oid			collid = PG_GET_COLLATION();
-	Timestamp	result;
-	struct pg_tm tm;
-	fsec_t		fsec;
-
-	/* nlsparam is not interpreted yet, but must not affect parsing. */
-	ora_do_to_timestamp(date_txt, fmt, collid, false, &tm, &fsec, NULL, NULL, NULL, true);
-
-	/* no time zone */
-	if (tm2timestamp(&tm, fsec, NULL, &result) != 0)
-		ereport(ERROR,
-				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-				 errmsg("timestamp out of range")));
-
-	PG_RETURN_TIMESTAMP(result);
+	return ora_nls_date_call(fcinfo, to_oratimestamp2);
 }
 
 /*
@@ -1044,34 +1024,7 @@ to_oratimestamptz2(PG_FUNCTION_ARGS)
 Datum
 to_oratimestamptz3(PG_FUNCTION_ARGS)
 {
-	text	   *date_txt = PG_GETARG_TEXT_P(0);
-	text	   *fmt = PG_GETARG_TEXT_P(1);
-	Oid			collid = PG_GET_COLLATION();
-	Timestamp	result;
-	int			tz;
-	struct pg_tm tm;
-	fsec_t		fsec;
-	DateTimeErrorExtra extra;
-
-	/* nlsparam is not interpreted yet, but must not affect parsing. */
-	ora_do_to_timestamp(date_txt, fmt, collid, false, &tm, &fsec, NULL, NULL, NULL, true);
-
-	if (tm.tm_zone)
-	{
-		int			dterr = DecodeTimezone((char *) tm.tm_zone, &tz);
-
-		if (dterr)
-			DateTimeParseError(dterr, &extra, text_to_cstring(date_txt), "timestamptz", NULL);
-	}
-	else
-		tz = DetermineTimeZoneOffset(&tm, session_timezone);
-
-	if (tm2timestamp(&tm, fsec, &tz, &result) != 0)
-		ereport(ERROR,
-				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-				 errmsg("oratimestamptz out of range")));
-
-	PG_RETURN_TIMESTAMP(result);
+	return ora_nls_date_call(fcinfo, to_oratimestamptz2);
 }
 
 /*
@@ -1110,21 +1063,7 @@ oradate_to_char2(PG_FUNCTION_ARGS)
 Datum
 oradate_to_char3(PG_FUNCTION_ARGS)
 {
-	Timestamp	dt = PG_GETARG_TIMESTAMP(0);
-	text	   *fmt = PG_GETARG_TEXT_P(1);
-	VarChar    *res;
-
-	/*
-	 * ereport(WARNING, (errcode(ERRCODE_UNTERMINATED_C_STRING),
-	 * errmsg("function \"to_char\" not support the parameter of
-	 * \"nlsparam\".")));
-	 */
-
-	res = DatumGetVarCharP(DirectFunctionCall2(timestamp_to_char,
-											   TimestampGetDatum(dt),
-											   PointerGetDatum(fmt)));
-
-	PG_RETURN_VARCHAR_P(res);
+	return ora_nls_date_call(fcinfo, oradate_to_char2);
 }
 
 Datum
@@ -1203,37 +1142,7 @@ oratimestamp_to_char2(PG_FUNCTION_ARGS)
 Datum
 oratimestamp_to_char3(PG_FUNCTION_ARGS)
 {
-	Timestamp	dt = PG_GETARG_TIMESTAMP(0);
-	text	   *fmt = PG_GETARG_TEXT_P(1),
-			   *res;
-	TmToChar	tmtc;
-	struct pg_tm pgtm;
-	struct pg_tm *tm;
-	int			thisdate;
-	VarChar    *vres;
-
-	if ((VARSIZE(fmt) - VARHDRSZ) <= 0 || TIMESTAMP_NOT_FINITE(dt))
-		PG_RETURN_NULL();
-
-	ORA_ZERO_tmtc(&tmtc);
-	ORA_ZERO_tm(&pgtm);
-	tm = &pgtm;
-
-	if (timestamp2tm(dt, NULL, tm, &tmtcFsec(&tmtc), NULL, NULL) != 0)
-		ereport(ERROR,
-				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-				 errmsg("timestamp out of range")));
-
-	thisdate = date2j(tm->tm_year, tm->tm_mon, tm->tm_mday);
-	tm->tm_wday = (thisdate + 1) % 7;
-	tm->tm_yday = thisdate - date2j(tm->tm_year, 1, 1) + 1;
-
-	COPY_tm(tmtcTm(&tmtc), tm);
-	if (!(res = datetime_to_char_body(&tmtc, fmt, false, PG_GET_COLLATION())))
-		PG_RETURN_NULL();
-
-	vres = (VarChar *) res;
-	PG_RETURN_VARCHAR_P(vres);
+	return ora_nls_date_call(fcinfo, oratimestamp_to_char2);
 }
 
 Datum
@@ -1265,20 +1174,7 @@ oratimestamptz_to_char2(PG_FUNCTION_ARGS)
 Datum
 oratimestamptz_to_char3(PG_FUNCTION_ARGS)
 {
-	TimestampTz dt = PG_GETARG_TIMESTAMP(0);
-	text	   *fmt = PG_GETARG_TEXT_P(1);
-	VarChar    *res;
-
-	/*
-	 * ereport(WARNING, (errcode(ERRCODE_UNTERMINATED_C_STRING),
-	 * errmsg("function \"to_char\" not support the parameter of
-	 * \"nlsparam\".")));
-	 */
-
-	res = DatumGetVarCharP(DirectFunctionCall2(timestamptz_to_char,
-											   TimestampGetDatum(dt),
-											   PointerGetDatum(fmt)));
-	PG_RETURN_VARCHAR_P(res);
+	return ora_nls_date_call(fcinfo, oratimestamptz_to_char2);
 }
 
 Datum
@@ -1311,21 +1207,7 @@ oratimestampltz_to_char2(PG_FUNCTION_ARGS)
 Datum
 oratimestampltz_to_char3(PG_FUNCTION_ARGS)
 {
-	TimestampTz dt = PG_GETARG_TIMESTAMP(0);
-	text	   *fmt = PG_GETARG_TEXT_P(1);
-	text	   *res;
-
-	/*
-	 * ereport(WARNING, (errcode(ERRCODE_UNTERMINATED_C_STRING),
-	 * errmsg("function \"to_char\" not support the parameter of
-	 * \"nlsparam\".")));
-	 */
-
-	res = DatumGetTextP(DirectFunctionCall2(timestamptz_to_char,
-											TimestampGetDatum(dt),
-											PointerGetDatum(fmt)));
-
-	PG_RETURN_VARCHAR_P(res);
+	return ora_nls_date_call(fcinfo, oratimestampltz_to_char2);
 }
 
 Datum
@@ -1818,7 +1700,12 @@ ora_date_round(Timestamp day, int f)
 			break;
 			CASE_fmt_DAY
 				z = J2DAY(day);
-			if (y > 0)
+			if (ora_nls->territory->week_starts_monday)
+			{
+				z = (z + 6) % 7;
+				result = day - z + (z < 4 ? 0 : 7);
+			}
+			else if (y > 0)
 				result = day - z + (z < 4 ? 0 : 7);
 			else
 				result = day + (5 - (z > 0 ? (z > 1 ? z : z + 7) : 7));
@@ -1954,7 +1841,8 @@ ora_date_trunc(Timestamp day, int f)
 				result = day - (day - DATE2J(y, m, 1)) % 7;
 			break;
 			CASE_fmt_DAY
-				result = day - J2DAY(day);
+				result = day - (ora_nls->territory->week_starts_monday ?
+								(J2DAY(day) + 6) % 7 : J2DAY(day));
 			break;
 			CASE_fmt_Q
 				result = DATE2J(y, ((m - 1) / 3) * 3 + 1, 1);

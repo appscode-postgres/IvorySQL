@@ -62,6 +62,7 @@
 #include "utils/backend_status.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_nls.h"
 #include "utils/ora_compatible.h"
 #include "utils/rel.h"
 #include "utils/selfuncs.h"
@@ -337,6 +338,8 @@ planner(Query *parse, const char *query_string, int cursorOptions,
 		ParamListInfo boundParams, ExplainState *es)
 {
 	PlannedStmt *result;
+
+	parse = (Query *) ora_nls_apply((Node *) parse);
 
 	if (planner_hook)
 		result = (*planner_hook) (parse, query_string, cursorOptions,

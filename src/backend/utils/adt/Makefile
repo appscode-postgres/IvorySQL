@@ -83,6 +83,7 @@ OBJS = \
 	oracle_compat.o \
 	ora_collection.o \
 	ora_lob.o \
+	ora_nls.o \
 	orderedsetaggs.o \
 	partitionfuncs.o \
 	pg_dependencies.o \
