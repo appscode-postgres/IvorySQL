@@ -36,6 +36,7 @@
 #include "access/tableam.h"
 #include "catalog/binary_upgrade.h"
 #include "catalog/catalog.h"
+#include "catalog/global_temp.h"
 #include "catalog/heap.h"
 #include "catalog/index.h"
 #include "catalog/objectaccess.h"
@@ -368,6 +369,10 @@ heap_create(const char *relname,
 		 */
 		if (!RelFileNumberIsValid(relfilenumber))
 			relfilenumber = relid;
+
+		/* Each session creates its own files for global temporary tables */
+		if (relpersistence == RELPERSISTENCE_GLOBAL_TEMP)
+			create_storage = false;
 	}
 
 	/*
@@ -984,7 +989,7 @@ InsertPgClassTuple(Relation pg_class_desc,
 	values[Anum_pg_class_reltoastrelid - 1] = ObjectIdGetDatum(rd_rel->reltoastrelid);
 	values[Anum_pg_class_relhasindex - 1] = BoolGetDatum(rd_rel->relhasindex);
 	values[Anum_pg_class_relisshared - 1] = BoolGetDatum(rd_rel->relisshared);
-	values[Anum_pg_class_relpersistence - 1] = CharGetDatum(rd_rel->relpersistence);
+	values[Anum_pg_class_relpersistence - 1] = CharGetDatum(RelationGetPersistence(new_rel_desc));
 	values[Anum_pg_class_relkind - 1] = CharGetDatum(rd_rel->relkind);
 	values[Anum_pg_class_relnatts - 1] = Int16GetDatum(rd_rel->relnatts);
 	values[Anum_pg_class_relchecks - 1] = Int16GetDatum(rd_rel->relchecks);
@@ -1229,7 +1234,10 @@ heap_create_with_catalog(const char *relname,
 	if (existing_relid != InvalidOid)
 		ereport(ERROR,
 				(errcode(ERRCODE_DUPLICATE_TABLE),
-				 errmsg("relation \"%s\" already exists", relname)));
+				 errmsg("relation \"%s\" already exists", relname),
+				 relpersistence == RELPERSISTENCE_GLOBAL_TEMP ?
+				 errhint("The definition of a global temporary table is permanent.  Create it only once, or use CREATE GLOBAL TEMPORARY TABLE IF NOT EXISTS.") :
+				 0));
 
 	/*
 	 * Since we are going to create a rowtype as well, also check for
@@ -1908,6 +1916,7 @@ heap_drop_with_catalog(Oid relid)
 	 * our own session.
 	 */
 	CheckTableNotInUse(rel, "DROP TABLE");
+	GlobalTempCheckNotInUse(relid, false);
 
 	/*
 	 * This effectively deletes all rows in the table, and may be done in a

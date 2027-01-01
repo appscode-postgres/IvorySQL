@@ -25,6 +25,7 @@
 #include "access/tableam.h"
 #include "access/xact.h"
 #include "catalog/catalog.h"
+#include "catalog/global_temp.h"
 #include "catalog/index.h"
 #include "catalog/indexing.h"
 #include "catalog/namespace.h"
@@ -622,7 +623,9 @@ DefineIndex(ParseState *pstate,
 	 * is more efficient.  Do this before any use of the concurrent option is
 	 * done.
 	 */
-	if (stmt->concurrent && get_rel_persistence(tableId) != RELPERSISTENCE_TEMP)
+	if (stmt->concurrent &&
+		get_rel_persistence(tableId) != RELPERSISTENCE_TEMP &&
+		get_rel_persistence(tableId) != RELPERSISTENCE_GLOBAL_TEMP)
 		concurrent = true;
 	else
 		concurrent = false;
@@ -786,6 +789,7 @@ DefineIndex(ParseState *pstate,
 	 */
 	if (check_not_in_use)
 		CheckTableNotInUse(rel, "CREATE INDEX");
+	GlobalTempCheckNotInUse(tableId, false);
 
 	/*
 	 * Verify we (still) have CREATE rights in the rel's namespace.

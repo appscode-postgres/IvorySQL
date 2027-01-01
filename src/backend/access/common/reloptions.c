@@ -557,8 +557,27 @@ static relopt_enum_elt_def viewCheckOptValues[] =
 	{(const char *) NULL}		/* list terminator */
 };
 
+/* values from GlobalTempOption */
+static relopt_enum_elt_def globalTempOptValues[] =
+{
+	{"delete", GLOBAL_TEMP_DELETE},
+	{"preserve", GLOBAL_TEMP_PRESERVE},
+	{(const char *) NULL}		/* list terminator */
+};
+
 static relopt_enum enumRelOpts[] =
 {
+	{
+		{
+			"global_temporary",
+			"Makes this a global temporary table, and says what COMMIT does with its rows",
+			RELOPT_KIND_HEAP,
+			AccessExclusiveLock
+		},
+		globalTempOptValues,
+		GLOBAL_TEMP_NONE,
+		gettext_noop("Valid values are \"delete\" and \"preserve\".")
+	},
 	{
 		{
 			"vacuum_index_cleanup",
@@ -2054,7 +2073,9 @@ default_reloptions(Datum reloptions, bool validate, relopt_kind kind)
 		{"vacuum_max_eager_freeze_failure_rate", RELOPT_TYPE_REAL,
 		offsetof(StdRdOptions, vacuum_max_eager_freeze_failure_rate)},
 		{ORA_PARTITION_NAME_OPTION, RELOPT_TYPE_STRING,
-		offsetof(StdRdOptions, partition_name_offset)}
+		offsetof(StdRdOptions, partition_name_offset)},
+		{"global_temporary", RELOPT_TYPE_ENUM,
+		offsetof(StdRdOptions, global_temporary)}
 	};
 
 	return (bytea *) build_reloptions(reloptions, validate, kind,

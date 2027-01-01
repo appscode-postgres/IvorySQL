@@ -260,6 +260,8 @@ static List *getOraLobTablespaces(List *attrs);
 static bool isOraBuildDeferred(List *attrs);
 static void oraRefreshNotSupported(int location, ora_core_yyscan_t yyscanner);
 static OnCommitAction getOraOnCommit(List *attrs, ora_core_yyscan_t yyscanner);
+static char notGlobalTemp(int persistence, int location,
+						  ora_core_yyscan_t yyscanner);
 static void checkOraWord(const char *word, const char *expected, int location,
 						 ora_core_yyscan_t yyscanner);
 static int	mergeOraState(int state, int newstate, int location,
@@ -5530,31 +5532,15 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
  * Redundancy here is needed to avoid shift/reduce conflicts,
  * since TEMP is not a reserved word.  See also OptTempTableName.
  *
- * NOTE: we accept both GLOBAL and LOCAL options.  They currently do nothing,
- * but future versions might consider GLOBAL to request SQL-spec-compliant
- * temp table behavior, so warn about that.  Since we have no modules the
- * LOCAL keyword is really meaningless; furthermore, some other products
- * implement LOCAL as meaning the same as our default temp table behavior,
- * so we'll probably continue to treat LOCAL as a noise word.
+ * GLOBAL makes a table permanent, with rows for each session (see
+ * global_temp.c).  For other objects it is a noise word, and so is LOCAL.
  */
 OptTemp:	TEMPORARY					{ $$ = RELPERSISTENCE_TEMP; }
 			| TEMP						{ $$ = RELPERSISTENCE_TEMP; }
 			| LOCAL TEMPORARY			{ $$ = RELPERSISTENCE_TEMP; }
 			| LOCAL TEMP				{ $$ = RELPERSISTENCE_TEMP; }
-			| GLOBAL TEMPORARY
-				{
-					ereport(WARNING,
-							(errmsg("GLOBAL is deprecated in temporary table creation"),
-							 parser_errposition(@1)));
-					$$ = RELPERSISTENCE_TEMP;
-				}
-			| GLOBAL TEMP
-				{
-					ereport(WARNING,
-							(errmsg("GLOBAL is deprecated in temporary table creation"),
-							 parser_errposition(@1)));
-					$$ = RELPERSISTENCE_TEMP;
-				}
+			| GLOBAL TEMPORARY			{ $$ = RELPERSISTENCE_GLOBAL_TEMP; }
+			| GLOBAL TEMP				{ $$ = RELPERSISTENCE_GLOBAL_TEMP; }
 			| UNLOGGED					{ $$ = RELPERSISTENCE_UNLOGGED; }
 			| /*EMPTY*/					{ $$ = RELPERSISTENCE_PERMANENT; }
 		;
@@ -7273,7 +7259,7 @@ CreateSeqStmt:
 				{
 					CreateSeqStmt *n = makeNode(CreateSeqStmt);
 
-					$4->relpersistence = $2;
+					$4->relpersistence = notGlobalTemp($2, @2, yyscanner);
 					n->sequence = $4;
 					n->options = $6;
 					n->ownerId = InvalidOid;
@@ -7284,7 +7270,7 @@ CreateSeqStmt:
 				{
 					CreateSeqStmt *n = makeNode(CreateSeqStmt);
 
-					$7->relpersistence = $2;
+					$7->relpersistence = notGlobalTemp($2, @2, yyscanner);
 					n->sequence = $7;
 					n->options = $9;
 					n->ownerId = InvalidOid;
@@ -13310,7 +13296,7 @@ CreatePropGraphStmt: CREATE OptTemp PROPERTY GRAPH qualified_name opt_vertex_tab
 					CreatePropGraphStmt *n = makeNode(CreatePropGraphStmt);
 
 					n->pgname = $5;
-					n->pgname->relpersistence = $2;
+					n->pgname->relpersistence = notGlobalTemp($2, @2, yyscanner);
 					n->vertex_tables = $6;
 					n->edge_tables = $7;
 
@@ -15920,7 +15906,7 @@ ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list ora_vi
 
 					char	*stmt_iteral = NULL;
 					n->view = $5;
-					n->view->relpersistence = $2;
+					n->view->relpersistence = notGlobalTemp($2, @2, yyscanner);
 					n->aliases = $6;
 					n->query = $9;
 					n->replace = false;
@@ -16034,7 +16020,7 @@ ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list ora_vi
 					ViewStmt   *n = makeNode(ViewStmt);
 
 					n->view = $5;
-					n->view->relpersistence = $2;
+					n->view->relpersistence = notGlobalTemp($2, @2, yyscanner);
 					n->aliases = $7;
 					n->query = makeRecursiveViewSelect(n->view->relname, n->aliases, $11);
 					n->replace = false;
@@ -28205,6 +28191,21 @@ getOraOnCommit(List *attrs, ora_core_yyscan_t yyscanner)
 		result = (OnCommitAction) intVal(attr->arg);
 	}
 	return result;
+}
+
+/*
+ * Only tables can be global temporary ones.  For other objects, GLOBAL means
+ * nothing.
+ */
+static char
+notGlobalTemp(int persistence, int location, ora_core_yyscan_t yyscanner)
+{
+	if (persistence != RELPERSISTENCE_GLOBAL_TEMP)
+		return persistence;
+	ereport(WARNING,
+			(errmsg("GLOBAL has no effect on this temporary object"),
+			 parser_errposition(location)));
+	return RELPERSISTENCE_TEMP;
 }
 
 /* The tablespaces in the LOB clauses of a table */

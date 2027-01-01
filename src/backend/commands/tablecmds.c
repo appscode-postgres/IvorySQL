@@ -31,6 +31,7 @@
 #include "access/xlog.h"
 #include "access/xloginsert.h"
 #include "catalog/catalog.h"
+#include "catalog/global_temp.h"
 #include "catalog/heap.h"
 #include "catalog/index.h"
 #include "catalog/namespace.h"
@@ -409,6 +410,9 @@ typedef struct PartitionIndexExtDepEntry
 #define child_dependency_type(child_is_partition)	\
 	((child_is_partition) ? DEPENDENCY_AUTO : DEPENDENCY_NORMAL)
 
+static void setGlobalTempOption(CreateStmt *stmt, char relkind);
+pg_noreturn static void globalTempUnsupported(void);
+static void checkGlobalTempCmd(AlterTableCmd *cmd);
 static void truncate_check_rel(Oid relid, Form_pg_class reltuple);
 static void truncate_check_perms(Oid relid, Form_pg_class reltuple);
 static void truncate_check_activity(Relation rel);
@@ -820,6 +824,63 @@ static List *collectPartitionIndexExtDeps(List *partitionOids);
 static void applyPartitionIndexExtDeps(Oid newPartOid, List *extDepState);
 static void freePartitionIndexExtDeps(List *extDepState);
 
+/*
+ * A global temporary table has relpersistence 'g' and the storage option
+ * global_temporary, which says what COMMIT does with the rows.  Each of them
+ * implies the other one: in Oracle mode the grammar gives us the first, and
+ * pg_dump writes the second, as it works in all modes.
+ */
+static void
+setGlobalTempOption(CreateStmt *stmt, char relkind)
+{
+	bool		has_option = false;
+
+	foreach_node(DefElem, def, stmt->options)
+	{
+		if (def->defnamespace == NULL &&
+			strcmp(def->defname, "global_temporary") == 0)
+			has_option = true;
+	}
+
+	if (stmt->relation->relpersistence != RELPERSISTENCE_GLOBAL_TEMP)
+	{
+		if (!has_option)
+			return;
+		if (stmt->relation->relpersistence != RELPERSISTENCE_PERMANENT)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+					 errmsg("a temporary or unlogged table cannot have the option \"%s\"",
+							"global_temporary")));
+		stmt->relation->relpersistence = RELPERSISTENCE_GLOBAL_TEMP;
+	}
+	else if (!has_option)
+	{
+		if (stmt->oncommit == ONCOMMIT_DROP)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+					 errmsg("ON COMMIT DROP cannot be used with global temporary tables")));
+		stmt->options =
+			lappend(stmt->options,
+					makeDefElem("global_temporary",
+								(Node *) makeString(stmt->oncommit == ONCOMMIT_PRESERVE_ROWS ?
+													"preserve" : "delete"),
+								-1));
+	}
+	stmt->oncommit = ONCOMMIT_NOOP;
+
+	if (relkind != RELKIND_RELATION || stmt->inhRelations != NIL ||
+		stmt->partbound != NULL)
+		globalTempUnsupported();
+}
+
+static void
+globalTempUnsupported(void)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			 errmsg("ORA-14451: unsupported feature with temporary table")));
+}
+
 /* ----------------------------------------------------------------
  *		DefineRelation
  *				Creates a new relation.
@@ -880,7 +941,8 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 	 * Check consistency of arguments
 	 */
 	if (stmt->oncommit != ONCOMMIT_NOOP
-		&& stmt->relation->relpersistence != RELPERSISTENCE_TEMP)
+		&& stmt->relation->relpersistence != RELPERSISTENCE_TEMP
+		&& stmt->relation->relpersistence != RELPERSISTENCE_GLOBAL_TEMP)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
 				 errmsg("ON COMMIT can only be used on temporary tables")));
@@ -910,6 +972,8 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 	 */
 	namespaceId =
 		RangeVarGetAndCheckCreationNamespace(stmt->relation, NoLock, NULL);
+
+	setGlobalTempOption(stmt, relkind);
 
 	/*
 	 * Security check: disallow creating temp tables from security-restricted
@@ -1953,7 +2017,8 @@ RemoveRelations(DropStmt *drop)
 		 * callback retrieved the rel's persistence for us.
 		 */
 		if (drop->concurrent &&
-			state.actual_relpersistence != RELPERSISTENCE_TEMP)
+			state.actual_relpersistence != RELPERSISTENCE_TEMP &&
+			state.actual_relpersistence != RELPERSISTENCE_GLOBAL_TEMP)
 		{
 			Assert(list_length(drop->objects) == 1 &&
 				   drop->removeType == OBJECT_INDEX);
@@ -2120,6 +2185,9 @@ RangeVarCallbackForDropRelation(const RangeVar *rel, Oid relOid, Oid oldRelOid,
 
 	ReleaseSysCache(tuple);
 
+	/* Don't wait for the end of other sessions that have rows in it */
+	GlobalTempCheckNotInUse(relOid, false);
+
 	/*
 	 * In DROP INDEX, attempt to acquire lock on the parent table before
 	 * locking the index.  index_drop() will need this anyway, and since
@@ -2184,6 +2252,17 @@ ExecuteTruncate(TruncateStmt *stmt)
 		Oid			myrelid;
 		LOCKMODE	lockmode = AccessExclusiveLock;
 
+		/*
+		 * The rows of a global temporary table are our own, so there's no
+		 * need to keep other sessions away from theirs.
+		 */
+		myrelid = RangeVarGetRelidExtended(rv, NoLock,
+										   RVR_MISSING_OK | RVR_FOLLOW_SYNONYM,
+										   NULL, NULL);
+		if (OidIsValid(myrelid) &&
+			get_rel_persistence(myrelid) == RELPERSISTENCE_GLOBAL_TEMP)
+			lockmode = RowExclusiveLock;
+
 		myrelid = RangeVarGetRelidExtended(rv, lockmode,
 										   RVR_FOLLOW_SYNONYM,
 										   RangeVarCallbackForTruncate,
@@ -2192,6 +2271,14 @@ ExecuteTruncate(TruncateStmt *stmt)
 		/* don't throw error for "TRUNCATE foo, foo" */
 		if (list_member_oid(relids, myrelid))
 			continue;
+
+		/* If the name has got another meaning, we need the stronger lock */
+		if (lockmode != AccessExclusiveLock &&
+			get_rel_persistence(myrelid) != RELPERSISTENCE_GLOBAL_TEMP)
+		{
+			lockmode = AccessExclusiveLock;
+			LockRelationOid(myrelid, lockmode);
+		}
 
 		/* open the relation, we already hold a lock on it */
 		rel = table_open(myrelid, NoLock);
@@ -2503,6 +2590,14 @@ ExecuteTruncateGuts(List *explicit_rels,
 			 * foreign table belongs to.
 			 */
 			ft_info->rels = lappend(ft_info->rels, rel);
+			continue;
+		}
+
+		/* This is transaction-safe, too, but doesn't change the catalogs */
+		if (rel->rd_globaltemp)
+		{
+			GlobalTempTruncate(rel);
+			pgstat_count_truncate(rel);
 			continue;
 		}
 
@@ -2987,6 +3082,9 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 
 		/* caller already got lock */
 		relation = table_open(parent, NoLock);
+
+		if (relation->rd_globaltemp)
+			globalTempUnsupported();
 
 		/*
 		 * Check for active uses of the parent partitioned table in the
@@ -4893,6 +4991,7 @@ AlterTable(AlterTableStmt *stmt, LOCKMODE lockmode,
 	rel = relation_open(context->relid, NoLock);
 
 	CheckAlterTableIsSafe(rel);
+	GlobalTempCheckNotInUse(RelationGetRelid(rel), true);
 
 	ATController(stmt, rel, stmt->cmds, stmt->relation->inh, lockmode, context);
 }
@@ -5259,6 +5358,37 @@ ATController(AlterTableStmt *parsetree,
 }
 
 /*
+ * Is the subcommand possible for global temporary tables?
+ */
+static void
+checkGlobalTempCmd(AlterTableCmd *cmd)
+{
+	switch (cmd->subtype)
+	{
+		case AT_SetTableSpace:
+		case AT_SetLogged:
+		case AT_SetUnLogged:
+		case AT_SetAccessMethod:
+		case AT_ClusterOn:
+		case AT_AddInherit:
+			globalTempUnsupported();
+			break;
+		case AT_SetRelOptions:
+		case AT_ResetRelOptions:
+		case AT_ReplaceRelOptions:
+			foreach_node(DefElem, def, (List *) cmd->def)
+			{
+				if (def->defnamespace == NULL &&
+					strcmp(def->defname, "global_temporary") == 0)
+					globalTempUnsupported();
+			}
+			break;
+		default:
+			break;
+	}
+}
+
+/*
  * ATPrepCmd
  *
  * Traffic cop for ALTER TABLE Phase 1 operations, including simple
@@ -5290,6 +5420,9 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 				errmsg("cannot alter partition \"%s\" with an incomplete detach",
 					   RelationGetRelationName(rel)),
 				errhint("Use ALTER TABLE ... DETACH PARTITION ... FINALIZE to complete the pending detach operation."));
+
+	if (rel->rd_globaltemp)
+		checkGlobalTempCmd(cmd);
 
 	/*
 	 * Copy the original subcommand for each table, so we can scribble on it.
@@ -6390,6 +6523,10 @@ ATRewriteTables(AlterTableStmt *parsetree, List **wqueue, LOCKMODE lockmode,
 			find_composite_type_dependencies(rel->rd_rel->reltype, rel, NULL);
 			table_close(rel, NoLock);
 		}
+
+		/* No session has rows in a global temporary table, see AlterTable() */
+		if (get_rel_persistence(tab->relid) == RELPERSISTENCE_GLOBAL_TEMP)
+			continue;
 
 		/*
 		 * We only need to rewrite the table if at least one column needs to
@@ -10967,6 +11104,15 @@ ATAddForeignKeyConstraint(List **wqueue, AlteredTableInfo *tab, Relation rel,
 				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 				 errmsg("permission denied: \"%s\" is a system catalog",
 						RelationGetRelationName(pkrel))));
+
+	if (pkrel->rd_globaltemp && !RelationUsesLocalBuffers(rel))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+				 errmsg("ORA-14454: attempt to reference temporary table in a referential integrity constraint")));
+	if (rel->rd_globaltemp || pkrel->rd_globaltemp)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+				 errmsg("ORA-14455: attempt to create referential integrity constraint on temporary table")));
 
 	/*
 	 * References from permanent or unlogged tables to temp tables, and from
@@ -18917,6 +19063,9 @@ ATExecAddInherit(Relation child_rel, RangeVar *parent, LOCKMODE lockmode)
 	 */
 	parent_rel = table_openrv(parent, ShareUpdateExclusiveLock);
 
+	if (parent_rel->rd_globaltemp)
+		globalTempUnsupported();
+
 	/*
 	 * Must be owner of both parent and child -- child was checked by
 	 * ATSimplePermissions call in ATPrepCmd
@@ -21387,6 +21536,10 @@ RangeVarCallbackForAlterRelation(const RangeVar *rv, Oid relid, Oid oldrelid,
 							rv->relname),
 					 errhint("Change the schema of the table instead.")));
 	}
+
+	/* Don't wait for the end of other sessions that have rows in it */
+	if (IsA(stmt, AlterTableStmt))
+		GlobalTempCheckNotInUse(relid, true);
 
 	ReleaseSysCache(tuple);
 }

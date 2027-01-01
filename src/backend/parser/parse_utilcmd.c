@@ -604,7 +604,9 @@ generateSerialExtraStmts(CreateStmtContext *cxt, ColumnDef *column,
 	 * won't set cxt->relation->relpersistence, but we have cxt->rel as the
 	 * existing table, so we copy the persistence from there.
 	 */
-	seqpersistence = cxt->rel ? cxt->rel->rd_rel->relpersistence : cxt->relation->relpersistence;
+	seqpersistence = cxt->rel ? RelationGetPersistence(cxt->rel) : cxt->relation->relpersistence;
+	if (seqpersistence == RELPERSISTENCE_GLOBAL_TEMP)
+		seqpersistence = RELPERSISTENCE_PERMANENT;	/* all sessions share it */
 	if (loggedEl)
 	{
 		if (seqpersistence == RELPERSISTENCE_TEMP)

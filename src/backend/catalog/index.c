@@ -37,6 +37,7 @@
 #include "catalog/binary_upgrade.h"
 #include "catalog/catalog.h"
 #include "catalog/dependency.h"
+#include "catalog/global_temp.h"
 #include "catalog/heap.h"
 #include "catalog/index.h"
 #include "catalog/objectaccess.h"
@@ -798,7 +799,7 @@ index_create(Relation heapRelation,
 	namespaceId = RelationGetNamespace(heapRelation);
 	shared_relation = heapRelation->rd_rel->relisshared;
 	mapped_relation = RelationIsMapped(heapRelation);
-	relpersistence = heapRelation->rd_rel->relpersistence;
+	relpersistence = RelationGetPersistence(heapRelation);
 
 	/*
 	 * check parameters
@@ -1274,7 +1275,8 @@ index_create(Relation heapRelation,
 	{
 		index_register(heapRelationId, indexRelationId, indexInfo);
 	}
-	else if ((flags & INDEX_CREATE_SKIP_BUILD) != 0)
+	else if ((flags & INDEX_CREATE_SKIP_BUILD) != 0 ||
+			 indexRelation->rd_globaltemp)	/* see GlobalTempOpenStorage() */
 	{
 		/*
 		 * Caller is responsible for filling the index later on.  However,
@@ -2196,6 +2198,7 @@ index_drop(Oid indexId, bool concurrent, bool concurrent_lock_mode)
 	 * above locking won't prevent, so test explicitly.
 	 */
 	CheckTableNotInUse(userIndexRelation, "DROP INDEX");
+	GlobalTempCheckNotInUse(heapId, false);
 
 	/*
 	 * Drop Index Concurrently is more or less the reverse process of Create
