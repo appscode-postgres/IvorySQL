@@ -54,10 +54,15 @@ BEGIN
   SELECT count(*) INTO c FROM t WHERE id >= xmin AND id <= ctid; RAISE NOTICE '%', c;
 END;
 /
--- nor can a limit be a column
+-- a column is also preferred where it is an error
 DECLARE id int := 2; c int;
 BEGIN
   SELECT count(*) INTO c FROM (SELECT * FROM t ORDER BY id FETCH FIRST id ROWS ONLY); RAISE NOTICE '%', c;
+END;
+/
+DECLARE m int := 2; c int;
+BEGIN
+  SELECT count(*) INTO c FROM (SELECT * FROM t ORDER BY id OFFSET 1 ROWS FETCH FIRST m ROWS ONLY); RAISE NOTICE '%', c;
 END;
 /
 

@@ -1808,12 +1808,10 @@ plisql_pre_column_ref(ParseState *pstate, ColumnRef *cref)
 		 * A column is preferred to a variable, but the core parser also finds
 		 * things that Oracle doesn't have: a table name can stand for the
 		 * whole row, and there are more system columns.  Those must not hide
-		 * a variable, nor can there be a column in LIMIT and OFFSET.
+		 * a variable.
 		 */
 		if (expr->func->resolve_option == PLISQL_RESOLVE_COLUMN &&
-			(pstate->p_expr_kind == EXPR_KIND_LIMIT ||
-			 pstate->p_expr_kind == EXPR_KIND_OFFSET ||
-			 !column_is_visible(pstate, name1)))
+			!column_is_visible(pstate, name1))
 			return resolve_column_ref(pstate, expr, cref, false);
 	}
 
