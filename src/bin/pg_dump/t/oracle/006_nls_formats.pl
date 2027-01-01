@@ -19,11 +19,14 @@ for my $db (qw(nls_source nls_plain nls_custom nls_directory))
 {
 	$node->safe_psql('postgres', "CREATE DATABASE $db",
 		connect_to_oraport => 1);
+	# two with formats that lose something, and two with Oracle's defaults
+	my $time = $db =~ /source|custom/ ? 'HH.MI.SSXFF AM' : 'HH24:MI';
+	my $zone = $db =~ /source|custom/ ? ' TZR' : '';
 	$node->safe_psql(
 		$db, qq{
 		ALTER DATABASE $db SET nls_date_format = 'DD-MON-RR';
-		ALTER DATABASE $db SET nls_timestamp_format = 'DD-MON-RR HH24:MI';
-		ALTER DATABASE $db SET nls_timestamp_tz_format = 'DD-MON-RR HH24:MI';
+		ALTER DATABASE $db SET nls_timestamp_format = 'DD-MON-RR $time';
+		ALTER DATABASE $db SET nls_timestamp_tz_format = 'DD-MON-RR $time$zone';
 	}, connect_to_oraport => 1);
 }
 
