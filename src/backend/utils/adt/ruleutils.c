@@ -438,6 +438,7 @@ static void get_query_def(Query *query, StringInfo buf, List *parentnamespace,
 						  TupleDesc resultDesc, bool colNamesVisible,
 						  int prettyFlags, int wrapColumn, int startIndent);
 static void get_values_def(List *values_lists, deparse_context *context);
+static void get_ora_cycle_mark(Node *node, const char *keyword, StringInfo buf);
 static void get_with_clause(Query *query, deparse_context *context);
 static void get_select_query_def(Query *query, deparse_context *context);
 static void get_insert_query_def(Query *query, deparse_context *context);
@@ -6522,6 +6523,21 @@ get_values_def(List *values_lists, deparse_context *context)
 	}
 }
 
+/*
+ * get_ora_cycle_mark			- Parse back a mark of Oracle's CYCLE clause
+ */
+static void
+get_ora_cycle_mark(Node *node, const char *keyword, StringInfo buf)
+{
+	Const	   *con = castNode(Const, node);
+
+	appendStringInfoString(buf, keyword);
+	if (con->consttype == BOOLOID)
+		appendStringInfoString(buf, DatumGetBool(con->constvalue) ? "true" : "false");
+	else
+		simple_quote_literal(buf, TextDatumGetCString(con->constvalue));
+}
+
 /* ----------
  * get_with_clause			- Parse back a WITH clause
  * ----------
@@ -6608,6 +6624,35 @@ get_with_clause(Query *query, deparse_context *context)
 					appendStringInfoString(buf, ", ");
 				appendStringInfoString(buf,
 									   quote_identifier(strVal(lfirst(lc))));
+
+				/* Oracle's ASC, DESC and NULLS FIRST or LAST */
+				if (cte->search_clause->search_dirs != NIL)
+				{
+					int			i = foreach_current_index(lc);
+
+					switch ((SortByDir) list_nth_int(cte->search_clause->search_dirs, i))
+					{
+						case SORTBY_ASC:
+							appendStringInfoString(buf, " ASC");
+							break;
+						case SORTBY_DESC:
+							appendStringInfoString(buf, " DESC");
+							break;
+						default:
+							break;
+					}
+					switch ((SortByNulls) list_nth_int(cte->search_clause->search_nulls, i))
+					{
+						case SORTBY_NULLS_FIRST:
+							appendStringInfoString(buf, " NULLS FIRST");
+							break;
+						case SORTBY_NULLS_LAST:
+							appendStringInfoString(buf, " NULLS LAST");
+							break;
+						default:
+							break;
+					}
+				}
 			}
 
 			appendStringInfo(buf, " SET %s", quote_identifier(cte->search_clause->search_seq_column));
@@ -6632,6 +6677,13 @@ get_with_clause(Query *query, deparse_context *context)
 
 			appendStringInfo(buf, " SET %s", quote_identifier(cte->cycle_clause->cycle_mark_column));
 
+			if (cte->ora_recursive)
+			{
+				/* The grammar doesn't accept a cast here. */
+				get_ora_cycle_mark(cte->cycle_clause->cycle_mark_value, " TO ", buf);
+				get_ora_cycle_mark(cte->cycle_clause->cycle_mark_default, " DEFAULT ", buf);
+			}
+			else
 			{
 				Const	   *cmv = castNode(Const, cte->cycle_clause->cycle_mark_value);
 				Const	   *cmd = castNode(Const, cte->cycle_clause->cycle_mark_default);
@@ -6646,7 +6698,8 @@ get_with_clause(Query *query, deparse_context *context)
 				}
 			}
 
-			appendStringInfo(buf, " USING %s", quote_identifier(cte->cycle_clause->cycle_path_column));
+			if (cte->cycle_clause->cycle_path_column)
+				appendStringInfo(buf, " USING %s", quote_identifier(cte->cycle_clause->cycle_path_column));
 		}
 
 		sep = ", ";

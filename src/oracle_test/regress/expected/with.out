@@ -1021,7 +1021,10 @@ with recursive x(col) as (
 	 select * from x)
 ) search depth first by col set seq
 select * from x;
-ERROR:  with a SEARCH or CYCLE clause, the recursive reference to WITH query "x" must be at the top level of its right-hand SELECT
+ERROR:  ORA-32039: missing column alias list in recursive WITH clause element "x"
+LINE 4:  (with x as (select * from x)
+               ^
+HINT:  If a table with this name is meant, qualify it with its schema.
 -- test ruleutils and view expansion
 create temp view v_search as
 with recursive search_graph(f, t, label) as (
@@ -2522,11 +2525,9 @@ WITH outermost(x) AS (
          UNION SELECT * FROM innermost)
 )
 SELECT * FROM outermost ORDER BY 1;
-ERROR:  relation "outermost" does not exist
-LINE 4:          SELECT * FROM outermost  -- fail
-                               ^
-DETAIL:  There is a WITH item named "outermost", but it cannot be referenced from this part of the query.
-HINT:  Use WITH RECURSIVE, or re-order the WITH items to remove forward references.
+ERROR:  ORA-32040: missing UNION ALL in recursive WITH clause element "outermost"
+LINE 1: WITH outermost(x) AS (
+             ^
 WITH RECURSIVE outermost(x) AS (
   SELECT 1
   UNION (WITH innermost as (SELECT 2)

@@ -400,3 +400,6 @@ test: ora_statement_rollback
 
 test: ora_global_temp
 test: ora_private_temp
+
+# recursive WITH queries, and SEARCH and CYCLE
+test: ora_recursive_with

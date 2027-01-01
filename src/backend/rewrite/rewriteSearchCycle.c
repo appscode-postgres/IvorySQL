@@ -16,13 +16,18 @@
 #include "catalog/pg_operator_d.h"
 #include "catalog/pg_type_d.h"
 #include "nodes/makefuncs.h"
+#include "nodes/nodeFuncs.h"
 #include "nodes/parsenodes.h"
 #include "nodes/pg_list.h"
 #include "nodes/primnodes.h"
 #include "parser/analyze.h"
+#include "parser/parse_coerce.h"
+#include "parser/parse_collate.h"
+#include "parser/parse_oper.h"
 #include "parser/parsetree.h"
 #include "rewrite/rewriteManip.h"
 #include "rewrite/rewriteSearchCycle.h"
+#include "utils/builtins.h"
 #include "utils/fmgroids.h"
 
 
@@ -197,6 +202,298 @@ make_path_cat_expr(RowExpr *rowexpr, AttrNumber path_varattno)
 }
 
 /*
+ * Convert a column of a branch of a recursive query of Oracle to the type of
+ * the column.
+ *
+ * The planner would do it only if the types differ, but not for the length of
+ * strings.  If a string is too long, there is an error.
+ */
+static Expr *
+convert_ora_column(Expr *expr, CommonTableExpr *cte, int colno)
+{
+	Oid			type = list_nth_oid(cte->ctecoltypes, colno);
+	int32		typmod = list_nth_int(cte->ctecoltypmods, colno);
+	Node	   *result;
+
+	if (exprType((Node *) expr) == type &&
+		(typmod == -1 || exprTypmod((Node *) expr) == typmod))
+		return expr;
+
+	result = coerce_to_target_type(NULL, (Node *) expr, exprType((Node *) expr),
+								   type, typmod, COERCION_ASSIGNMENT,
+								   COERCE_IMPLICIT_CAST, -1);
+	if (result == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("column \"%s\" of recursive query \"%s\" has type %s, but type %s was expected",
+						strVal(list_nth(cte->ctecolnames, colno)),
+						cte->ctename,
+						format_type_be(exprType((Node *) expr)),
+						format_type_be(type))));
+	assign_expr_collations(NULL, result);
+	return (Expr *) result;
+}
+
+/*
+ * Rewrite a recursive query of Oracle.
+ *
+ * In contrast to the queries of PostgreSQL, the executor does most of the work
+ * for SEARCH and CYCLE, see nodeOraRecursion.c.  Here we only add the columns
+ * that it fills in, with constants in both branches.  The one with the number
+ * of the row goes from the recursive reference to the result of the recursive
+ * branch, which tells the executor the parent of each row.
+ */
+static CommonTableExpr *
+rewriteOraRecursion(CommonTableExpr *cte)
+{
+	OraRecursion *recursion = makeNode(OraRecursion);
+	CTESearchClause *search;
+	CTECycleClause *cycle;
+	Query	   *ctequery;
+	SetOperationStmt *sos;
+	int			rti1;
+	RangeTblEntry *rte1,
+			   *rte2,
+			   *newrte,
+			   *cterte = NULL;
+	Query	   *anchor,
+			   *branch;
+	RangeTblRef *rtr;
+	int			cte_rtindex = 0;
+	int			numcols;
+	List	   *newnames = NIL;
+	List	   *newtypes = NIL;
+	List	   *newtypmods = NIL;
+	List	   *newcollations = NIL;
+	List	   *newvalues = NIL;
+	List	   *targetlist = NIL;
+	List	   *junk = NIL;
+	ListCell   *lcn,
+			   *lct,
+			   *lcm,
+			   *lcc,
+			   *lcv;
+
+	/* Copy it, so we can scribble on it freely. */
+	cte = copyObject(cte);
+	search = cte->search_clause;
+	cycle = cte->cycle_clause;
+	numcols = list_length(cte->ctecolnames);
+
+	ctequery = castNode(Query, cte->ctequery);
+	sos = castNode(SetOperationStmt, ctequery->setOperations);
+	rti1 = castNode(RangeTblRef, sos->larg)->rtindex;
+	rte1 = rt_fetch(rti1, ctequery->rtable);
+	rte2 = rt_fetch(castNode(RangeTblRef, sos->rarg)->rtindex, ctequery->rtable);
+
+	recursion->colnames = list_copy(cte->ctecolnames);
+
+	if (search)
+	{
+		recursion->depthFirst = !search->search_breadth_first;
+		recursion->seqCol = numcols + list_length(newnames) + 1;
+		newnames = lappend(newnames, makeString(search->search_seq_column));
+		newtypes = lappend_oid(newtypes, NUMBEROID);
+		newtypmods = lappend_int(newtypmods, -1);
+		newcollations = lappend_oid(newcollations, InvalidOid);
+		newvalues = lappend(newvalues, makeNullConst(NUMBEROID, -1, InvalidOid));
+
+		foreach_node(String, colname, search->search_col_list)
+		{
+			int			i = foreach_current_index(colname);
+			int			colno;
+			Oid			ltop,
+						gtop;
+			SortByDir	dir = SORTBY_DEFAULT;
+			SortByNulls nulls = SORTBY_NULLS_DEFAULT;
+
+			for (colno = 0; colno < numcols; colno++)
+			{
+				if (equal(colname, list_nth(cte->ctecolnames, colno)))
+					break;
+			}
+			if (colno >= numcols)
+				elog(ERROR, "missing search column \"%s\"", strVal(colname));
+			if (search->search_dirs != NIL)
+			{
+				dir = (SortByDir) list_nth_int(search->search_dirs, i);
+				nulls = (SortByNulls) list_nth_int(search->search_nulls, i);
+			}
+
+			get_sort_group_operators(list_nth_oid(cte->ctecoltypes, colno),
+									 true, false, true,
+									 &ltop, NULL, &gtop, NULL);
+			recursion->searchCols = lappend_int(recursion->searchCols, colno + 1);
+			recursion->searchOperators =
+				lappend_oid(recursion->searchOperators,
+							dir == SORTBY_DESC ? gtop : ltop);
+			recursion->searchCollations =
+				lappend_oid(recursion->searchCollations,
+							list_nth_oid(cte->ctecolcollations, colno));
+			recursion->searchNullsFirst =
+				lappend_int(recursion->searchNullsFirst,
+							nulls == SORTBY_NULLS_DEFAULT ? dir == SORTBY_DESC :
+							nulls == SORTBY_NULLS_FIRST);
+		}
+	}
+
+	if (cycle)
+	{
+		recursion->markCol = numcols + list_length(newnames) + 1;
+		recursion->markValue = (Expr *) cycle->cycle_mark_value;
+		newnames = lappend(newnames, makeString(cycle->cycle_mark_column));
+		newtypes = lappend_oid(newtypes, cycle->cycle_mark_type);
+		newtypmods = lappend_int(newtypmods, cycle->cycle_mark_typmod);
+		newcollations = lappend_oid(newcollations, cycle->cycle_mark_collation);
+		newvalues = lappend(newvalues, cycle->cycle_mark_default);
+
+		foreach_node(String, colname, cycle->cycle_col_list)
+		{
+			for (int colno = 0; colno < numcols; colno++)
+			{
+				if (equal(colname, list_nth(cte->ctecolnames, colno)))
+					recursion->cycleCols =
+						list_append_unique_int(recursion->cycleCols, colno + 1);
+			}
+		}
+	}
+	else
+		recursion->cycleCols = list_copy(cte->ora_cycle_cols);
+
+	recursion->idCol = numcols + list_length(newnames) + 1;
+	newnames = lappend(newnames, makeString("*ROW*"));
+	newtypes = lappend_oid(newtypes, INT8OID);
+	newtypmods = lappend_int(newtypmods, -1);
+	newcollations = lappend_oid(newcollations, InvalidOid);
+	newvalues = lappend(newvalues, makeConst(INT8OID, -1, InvalidOid, sizeof(int64),
+											 Int64GetDatum(0), false, true));
+
+	/*
+	 * The first branch becomes a subquery, because it can have things like
+	 * DISTINCT, which more columns would disturb.
+	 */
+	anchor = makeNode(Query);
+	anchor->commandType = CMD_SELECT;
+	anchor->canSetTag = true;
+
+	newrte = makeNode(RangeTblEntry);
+	newrte->rtekind = RTE_SUBQUERY;
+	newrte->eref = makeAlias("*TLOCRN*", copyObject(cte->ctecolnames));
+	newrte->subquery = copyObject(rte1->subquery);
+	IncrementVarSublevelsUp((Node *) newrte->subquery, 1, 1);
+	newrte->inFromCl = true;
+	anchor->rtable = list_make1(newrte);
+
+	rtr = makeNode(RangeTblRef);
+	rtr->rtindex = 1;
+	anchor->jointree = makeFromExpr(list_make1(rtr), NULL);
+
+	foreach_node(TargetEntry, oldtle, rte1->subquery->targetList)
+	{
+		int			colno = list_length(anchor->targetList);
+		TargetEntry *tle;
+		Var		   *var;
+
+		if (oldtle->resjunk)
+			continue;
+		var = makeVarFromTargetEntry(1, oldtle);
+		tle = makeTargetEntry(convert_ora_column((Expr *) var, cte, colno),
+							  colno + 1,
+							  strVal(list_nth(cte->ctecolnames, colno)),
+							  false);
+		tle->resorigtbl = oldtle->resorigtbl;
+		tle->resorigcol = oldtle->resorigcol;
+		anchor->targetList = lappend(anchor->targetList, tle);
+	}
+	forboth(lcn, newnames, lcv, newvalues)
+		anchor->targetList =
+			lappend(anchor->targetList,
+					makeTargetEntry(copyObject((Expr *) lfirst(lcv)),
+									list_length(anchor->targetList) + 1,
+									strVal(lfirst(lcn)), false));
+	rte1->subquery = anchor;
+	rte1->eref->colnames = list_concat_copy(cte->ctecolnames, newnames);
+
+	/*
+	 * The recursive branch has no DISTINCT or GROUP BY.  Its reference to the
+	 * query itself is in its own range table, see checkOraRecursion().
+	 */
+	branch = rte2->subquery;
+	foreach_node(RangeTblEntry, rte, branch->rtable)
+	{
+		if (rte->rtekind == RTE_CTE && rte->self_reference &&
+			rte->ctelevelsup == 2 && strcmp(rte->ctename, cte->ctename) == 0)
+		{
+			cte_rtindex = foreach_current_index(rte) + 1;
+			cterte = rte;
+			break;
+		}
+	}
+	if (cterte == NULL)
+		elog(ERROR, "missing recursive reference");
+	cterte->eref->colnames = list_concat_copy(cterte->eref->colnames, newnames);
+	cterte->coltypes = list_concat_copy(cterte->coltypes, newtypes);
+	cterte->coltypmods = list_concat_copy(cterte->coltypmods, newtypmods);
+	cterte->colcollations = list_concat_copy(cterte->colcollations, newcollations);
+
+	foreach_node(TargetEntry, tle, branch->targetList)
+	{
+		if (tle->resjunk)
+		{
+			junk = lappend(junk, tle);
+			continue;
+		}
+		/* a column for ORDER BY has to stay as it is */
+		if (tle->ressortgroupref == 0)
+			tle->expr = convert_ora_column(tle->expr, cte,
+										   list_length(targetlist));
+		targetlist = lappend(targetlist, tle);
+	}
+	forboth(lcn, newnames, lcv, newvalues)
+	{
+		int			resno = list_length(targetlist) + 1;
+		Expr	   *expr = copyObject((Expr *) lfirst(lcv));
+
+		if (resno == recursion->idCol)
+			expr = (Expr *) makeVar(cte_rtindex, resno, INT8OID, -1, InvalidOid, 0);
+		targetlist = lappend(targetlist,
+							 makeTargetEntry(expr, resno, strVal(lfirst(lcn)),
+											 false));
+	}
+	foreach_node(TargetEntry, tle, junk)
+	{
+		tle->resno = list_length(targetlist) + 1;
+		targetlist = lappend(targetlist, tle);
+	}
+	branch->targetList = targetlist;
+	rte2->eref->colnames = list_concat_copy(cte->ctecolnames, newnames);
+
+	/* Add the columns to the union, the query and the WITH item, too. */
+	forfour(lcn, newnames, lct, newtypes, lcm, newtypmods, lcc, newcollations)
+	{
+		int			resno = list_length(ctequery->targetList) + 1;
+
+		ctequery->targetList =
+			lappend(ctequery->targetList,
+					makeTargetEntry((Expr *) makeVar(rti1, resno, lfirst_oid(lct),
+													 lfirst_int(lcm),
+													 lfirst_oid(lcc), 0),
+									resno, strVal(lfirst(lcn)), false));
+	}
+	sos->colTypes = list_concat_copy(sos->colTypes, newtypes);
+	sos->colTypmods = list_concat_copy(sos->colTypmods, newtypmods);
+	sos->colCollations = list_concat_copy(sos->colCollations, newcollations);
+	sos->oraRecursion = recursion;
+
+	cte->ctecolnames = list_concat_copy(cte->ctecolnames, newnames);
+	cte->ctecoltypes = list_concat_copy(cte->ctecoltypes, newtypes);
+	cte->ctecoltypmods = list_concat_copy(cte->ctecoltypmods, newtypmods);
+	cte->ctecolcollations = list_concat_copy(cte->ctecolcollations, newcollations);
+
+	return cte;
+}
+
+/*
  * The real work happens here.
  */
 CommonTableExpr *
@@ -225,6 +522,9 @@ rewriteSearchAndCycle(CommonTableExpr *cte)
 			   *nonjunk_tles;
 	ListCell   *lc;
 	int			cte_rtindex = -1;
+
+	if (cte->ora_recursive)
+		return rewriteOraRecursion(cte);
 
 	Assert(cte->search_clause || cte->cycle_clause);
 

@@ -554,7 +554,7 @@ markTargetListOrigin(ParseState *pstate, TargetEntry *tle,
 				if (cte->search_clause)
 					extra_cols += 1;
 				if (cte->cycle_clause)
-					extra_cols += 2;
+					extra_cols += cte->ora_recursive ? 1 : 2;
 				if (extra_cols &&
 					attnum > list_length(tl) &&
 					attnum <= list_length(tl) + extra_cols)

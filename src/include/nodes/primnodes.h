@@ -2235,6 +2235,39 @@ typedef struct NextValueExpr
 } NextValueExpr;
 
 /*
+ * OraRecursion - how to run a recursive WITH query with the rules of Oracle
+ *
+ * The rewriter attaches it to the UNION ALL of the query, and adds columns to
+ * both branches: the sequence column of SEARCH, the mark column of CYCLE, and
+ * always a number of the row, which the recursive branch takes over from its
+ * parent.  The executor fills them in.
+ *
+ * Columns are given by their numbers in the result of the union.
+ */
+typedef struct OraRecursion
+{
+	NodeTag		type;
+
+	/* names of the columns of the WITH query, for EXPLAIN */
+	List	   *colnames;
+
+	/* SEARCH; if searchCols is NIL, rows come as they are found */
+	bool		depthFirst;
+	List	   *searchCols;		/* integer list */
+	List	   *searchOperators;	/* OID list of the operators to sort by */
+	List	   *searchCollations;	/* OID list */
+	List	   *searchNullsFirst;	/* integer list of booleans */
+	AttrNumber	seqCol;			/* sequence column, or 0 */
+
+	/* A row with the same values as one of its ancestors is a loop */
+	List	   *cycleCols;		/* integer list */
+	AttrNumber	markCol;		/* mark column, or 0 to raise an error */
+	Expr	   *markValue;		/* Const, the mark of a loop */
+
+	AttrNumber	idCol;			/* number of the row, an int8 */
+} OraRecursion;
+
+/*
  * RownumExpr - Oracle ROWNUM pseudocolumn
  *
  * Returns a number indicating the order in which a row was selected from

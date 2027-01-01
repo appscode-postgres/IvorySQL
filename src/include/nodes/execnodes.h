@@ -1644,6 +1644,8 @@ typedef struct RecursiveUnionState
 	MemoryContext tempContext;	/* short-term context for comparisons */
 	TupleHashTable hashtable;	/* hash table for tuples already seen */
 	MemoryContext tuplesContext;	/* context containing hash table's tuples */
+	/* State of a recursion with the rules of Oracle, or NULL */
+	struct OraRecursionState *oraState;
 } RecursiveUnionState;
 
 /* ----------------

@@ -2548,6 +2548,7 @@ addRangeTableEntryForCTE(ParseState *pstate,
 	Alias	   *alias = rv->alias;
 	char	   *refname = alias ? alias->aliasname : cte->ctename;
 	Alias	   *eref;
+	List	   *colnames = cte->ctecolnames;
 	int			numaliases;
 	int			varattno;
 	ListCell   *lc;
@@ -2590,6 +2591,33 @@ addRangeTableEntryForCTE(ParseState *pstate,
 	rte->coltypmods = list_copy(cte->ctecoltypmods);
 	rte->colcollations = list_copy(cte->ctecolcollations);
 
+	/*
+	 * In Oracle, the columns of SEARCH and CYCLE are ordinary columns of the
+	 * query, except in the query itself, where they don't exist.
+	 */
+	if (cte->ora_recursive && !rte->self_reference)
+	{
+		colnames = list_copy(colnames);
+		if (cte->search_clause)
+		{
+			colnames = lappend(colnames,
+							   makeString(cte->search_clause->search_seq_column));
+			rte->coltypes = lappend_oid(rte->coltypes, NUMBEROID);
+			rte->coltypmods = lappend_int(rte->coltypmods, -1);
+			rte->colcollations = lappend_oid(rte->colcollations, InvalidOid);
+		}
+		if (cte->cycle_clause)
+		{
+			CTECycleClause *cycle = cte->cycle_clause;
+
+			colnames = lappend(colnames, makeString(cycle->cycle_mark_column));
+			rte->coltypes = lappend_oid(rte->coltypes, cycle->cycle_mark_type);
+			rte->coltypmods = lappend_int(rte->coltypmods, cycle->cycle_mark_typmod);
+			rte->colcollations = lappend_oid(rte->colcollations,
+											 cycle->cycle_mark_collation);
+		}
+	}
+
 	rte->alias = alias;
 	if (alias)
 		eref = copyObject(alias);
@@ -2599,7 +2627,7 @@ addRangeTableEntryForCTE(ParseState *pstate,
 
 	/* fill in any unspecified alias columns */
 	varattno = 0;
-	foreach(lc, cte->ctecolnames)
+	foreach(lc, colnames)
 	{
 		varattno++;
 		if (varattno > numaliases)
@@ -2613,7 +2641,7 @@ addRangeTableEntryForCTE(ParseState *pstate,
 
 	rte->eref = eref;
 
-	if (cte->search_clause)
+	if (cte->search_clause && !cte->ora_recursive)
 	{
 		rte->eref->colnames = lappend(rte->eref->colnames, makeString(cte->search_clause->search_seq_column));
 		if (cte->search_clause->search_breadth_first)
@@ -2626,7 +2654,7 @@ addRangeTableEntryForCTE(ParseState *pstate,
 		n_dontexpand_columns += 1;
 	}
 
-	if (cte->cycle_clause)
+	if (cte->cycle_clause && !cte->ora_recursive)
 	{
 		rte->eref->colnames = lappend(rte->eref->colnames, makeString(cte->cycle_clause->cycle_mark_column));
 		rte->coltypes = lappend_oid(rte->coltypes, cte->cycle_clause->cycle_mark_type);
