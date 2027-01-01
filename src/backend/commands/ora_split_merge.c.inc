@@ -427,6 +427,52 @@ createTableConstraints(List **wqueue, AlteredTableInfo *tab,
 }
 
 /*
+ * copyPartitionKey: partition a new table in the same way as another one.
+ */
+static void
+copyPartitionKey(Relation newRel, Relation model)
+{
+	PartitionKey key = RelationGetPartitionKey(model);
+	AttrNumber	partattrs[PARTITION_MAX_KEYS];
+	List	   *partexprs = NIL;
+	AttrMap    *attmap;
+	HeapTuple	tuple;
+	Datum		datum;
+	bool		isnull;
+	oidvector  *partclass;
+
+	attmap = build_attrmap_by_name(RelationGetDescr(newRel),
+								   RelationGetDescr(model), false);
+	for (int i = 0; i < key->partnatts; i++)
+		partattrs[i] = key->partattrs[i] == 0 ? 0 :
+			attmap->attnums[key->partattrs[i] - 1];
+
+	tuple = SearchSysCache1(PARTRELID, ObjectIdGetDatum(RelationGetRelid(model)));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for partition key of relation %u",
+			 RelationGetRelid(model));
+	datum = SysCacheGetAttr(PARTRELID, tuple,
+							Anum_pg_partitioned_table_partexprs, &isnull);
+	if (!isnull)
+	{
+		bool		found_whole_row;
+
+		partexprs = (List *) map_variable_attnos(stringToNode(TextDatumGetCString(datum)),
+												 1, 0, attmap, InvalidOid,
+												 &found_whole_row);
+		if (found_whole_row)
+			elog(ERROR, "cannot convert whole-row table reference");
+	}
+	partclass = (oidvector *)
+		DatumGetPointer(SysCacheGetAttrNotNull(PARTRELID, tuple,
+											   Anum_pg_partitioned_table_partclass));
+
+	StorePartitionKey(newRel, key->strategy, key->partnatts, partattrs,
+					  partexprs, partclass->values, key->partcollation);
+	ReleaseSysCache(tuple);
+}
+
+/*
  * createPartitionTable:
  *
  * Create a new partition (newPartName) for the partitioned table (parent_rel).
@@ -434,15 +480,17 @@ createTableConstraints(List **wqueue, AlteredTableInfo *tab,
  * so it is passed separately.  The new partition will inherit the access method
  * and persistence type from the parent table.  "options" are its reloptions,
  * and tablespacename is its tablespace or NULL for the default; Oracle's forms
- * of the commands use these.
+ * of the commands use these.  If "model" is a partitioned table, the new
+ * partition gets the same partition key; otherwise, this can be NULL.
  *
  * Returns the created relation (locked in AccessExclusiveLock mode).
  */
 static Relation
 createPartitionTable(List **wqueue, RangeVar *newPartName,
 					 Relation parent_rel, Oid ownerId,
-					 List *options, const char *tablespacename)
+					 List *options, const char *tablespacename, Relation model)
 {
+	char		relkind = RELKIND_RELATION;
 	Datum		reloptions;
 	Relation	newRel;
 	Oid			newRelId;
@@ -454,6 +502,9 @@ createPartitionTable(List **wqueue, RangeVar *newPartName,
 	Oid			namespaceId;
 	AlteredTableInfo *new_partrel_tab;
 	Form_pg_class parent_relform = parent_rel->rd_rel;
+
+	if (model != NULL && model->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
+		relkind = RELKIND_PARTITIONED_TABLE;
 
 	/* If the existing rel is temp, it must belong to this session. */
 	if (RELATION_IS_OTHER_TEMP(parent_rel))
@@ -468,7 +519,9 @@ createPartitionTable(List **wqueue, RangeVar *newPartName,
 	descriptor = BuildDescForRelation(colList);
 
 	/* Look up the access method for the new relation. */
-	relamId = (parent_relform->relam != InvalidOid) ? parent_relform->relam : HEAP_TABLE_AM_OID;
+	relamId = parent_relform->relam;
+	if (!OidIsValid(relamId) && relkind == RELKIND_RELATION)
+		relamId = HEAP_TABLE_AM_OID;
 
 	/* Look up the namespace in which we are supposed to create the relation. */
 	namespaceId =
@@ -535,7 +588,10 @@ createPartitionTable(List **wqueue, RangeVar *newPartName,
 
 	reloptions = transformRelOptions((Datum) 0, options, NULL, NULL,
 									 true, false);
-	(void) heap_reloptions(RELKIND_RELATION, reloptions, true);
+	if (relkind == RELKIND_PARTITIONED_TABLE)
+		(void) partitioned_table_reloptions(reloptions, true);
+	else
+		(void) heap_reloptions(relkind, reloptions, true);
 
 	/* Create the relation. */
 	newRelId = heap_create_with_catalog(newPartName->relname,
@@ -548,7 +604,7 @@ createPartitionTable(List **wqueue, RangeVar *newPartName,
 										relamId,
 										descriptor,
 										NIL,
-										RELKIND_RELATION,
+										relkind,
 										newPartName->relpersistence,
 										false,
 										false,
@@ -590,6 +646,9 @@ createPartitionTable(List **wqueue, RangeVar *newPartName,
 
 	/* Create constraints, default values, and generated values. */
 	createTableConstraints(wqueue, new_partrel_tab, parent_rel, newRel);
+
+	if (relkind == RELKIND_PARTITIONED_TABLE)
+		copyPartitionKey(newRel, model);
 
 	/*
 	 * Need to call CommandCounterIncrement, so a fresh relcache entry has
@@ -1141,7 +1200,7 @@ ATExecMergePartitions(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	 */
 	Assert(OidIsValid(ownerId));
 	newPartRel = createPartitionTable(wqueue, cmd->name, rel, ownerId,
-									  cmd->options, cmd->tablespacename);
+									  cmd->options, cmd->tablespacename, NULL);
 	CopyReplacedPartitionPrivileges(rel, mergingPartitions,
 									RelationGetRelid(newPartRel));
 
@@ -1582,7 +1641,7 @@ ATExecSplitPartition(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 		newPartRel = createPartitionTable(wqueue, sps->name, rel,
 										  splitRel->rd_rel->relowner,
-										  sps->options, sps->tablespacename);
+										  sps->options, sps->tablespacename, NULL);
 		CopyReplacedPartitionPrivileges(rel, list_make1_oid(splitRelOid),
 										RelationGetRelid(newPartRel));
 		newPartRels = lappend(newPartRels, newPartRel);
@@ -1647,4 +1706,62 @@ ATExecSplitPartition(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 	/* Restore the userid and security context. */
 	SetUserIdAndSecContext(save_userid, save_sec_context);
+}
+
+/*
+ * OraCreatePartition: create a table that can become a partition of "parent"
+ *
+ * This is for partitions that are created while rows are inserted, so unlike
+ * CREATE TABLE ... PARTITION OF, it does without a lock on the parent that
+ * conflicts with other insertions.  The parent can be open several times.
+ *
+ * If "model" is a partitioned table, the new one is partitioned likewise, but
+ * has no partitions yet.
+ */
+Relation
+OraCreatePartition(Relation parent, RangeVar *name, List *options,
+				   const char *tablespacename, Relation model)
+{
+	List	   *wqueue = NIL;	/* not used, as the table has no rows */
+	Relation	rel;
+
+	rel = createPartitionTable(&wqueue, name, parent,
+							   parent->rd_rel->relowner, options,
+							   tablespacename, model);
+
+	/* Make the index on ROWID under the same conditions as CREATE TABLE */
+	if (create_rowid_index && rel->rd_rel->relhasrowid &&
+		rel->rd_rel->relkind == RELKIND_RELATION)
+		CreateRowIdIndex(rel, false);
+
+	return rel;
+}
+
+/*
+ * OraAttachNewPartition: make a table from OraCreatePartition() a partition
+ *
+ * The caller must have a ShareUpdateExclusiveLock on the parent.
+ *
+ * ATTACH PARTITION locks the other tables of foreign keys against changes, as
+ * there can be rows that were not checked yet.  Here, all rows are still to be
+ * inserted, and will be checked as usual.  So we only keep others from changing
+ * the definition of these tables.  This matters, as transactions often insert
+ * rows into both tables, and several of them could not get a stronger lock.
+ */
+void
+OraAttachNewPartition(Relation parent, Relation part, PartitionBoundSpec *bound)
+{
+	List	   *wqueue = NIL;
+
+	/* This also finds partitions that are being detached */
+	check_new_partition_bound(RelationGetRelationName(part), parent, bound,
+							  make_parsestate(NULL));
+
+	CreateInheritance(part, parent, true);
+	StorePartitionBound(part, parent, bound);
+	AttachPartitionEnsureIndexes(&wqueue, parent, part);
+	CloneRowTriggersToPartition(parent, part);
+	CloneFkReferencing(&wqueue, parent, part, RowShareLock);
+	CloneFkReferenced(parent, part, RowShareLock);
+	CommandCounterIncrement();
 }

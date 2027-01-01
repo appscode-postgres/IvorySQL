@@ -1041,7 +1041,7 @@ static char *expression_name(Node *expr, int start, int end, ora_core_yyscan_t y
 
 %type <boolean> OptViewForce
 
-%type <node>	OptOraPartitionDefs ora_subpartition_by ora_subpartition_default
+%type <node>	ora_partition_interval OptOraPartitionDefs ora_subpartition_by ora_subpartition_default
 				ora_partition_def ora_partition_def_body ora_subpartition_def
 				ora_partition_bound ora_partition_values_clause OptOraSubpartitionDefs
 				ora_partition_ext ora_partition_ref ora_partition_target
@@ -3589,6 +3589,21 @@ ora_partition_cmd:
 				{
 					$$ = makeOraAlterPartition(ORA_PART_TRUNCATE,
 											   list_make1($2), NIL, @2);
+				}
+			/* ALTER TABLE <name> SET INTERVAL ([<expression>]) */
+			| SET INTERVAL '(' a_expr ')'
+				{
+					OraAlterPartitionStmt *n = (OraAlterPartitionStmt *)
+						makeOraAlterPartition(ORA_PART_SET_INTERVAL,
+											  NIL, NIL, @2);
+
+					n->interval = $4;
+					$$ = (Node *) n;
+				}
+			| SET INTERVAL '(' ')'
+				{
+					$$ = makeOraAlterPartition(ORA_PART_SET_INTERVAL,
+											   NIL, NIL, @2);
 				}
 		;
 
@@ -6465,16 +6480,37 @@ OptOraPartitionDefs:
 					n->count = checkOraPartitionCount($3, @3, yyscanner);
 					$$ = (Node *) n;
 				}
-			| INTERVAL '(' a_expr ')'
+			| ora_partition_interval '(' ora_partition_def_list ')'
 				{
-					ereport(ERROR,
-							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-							 errmsg("interval partitioning is not supported"),
-							 errhint("Define the partitions explicitly, and add new ones with ALTER TABLE ... ADD PARTITION."),
-							 parser_errposition(@1)));
-					$$ = NULL;	/* not reached */
+					OraPartitionDefs *n = makeNode(OraPartitionDefs);
+
+					n->parts = $3;
+					n->interval = $1;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+			| ora_partition_interval ora_subpartition_by '(' ora_partition_def_list ')'
+				{
+					OraPartitionDefs *n = (OraPartitionDefs *) $2;
+
+					n->parts = $4;
+					n->interval = $1;
+					$$ = (Node *) n;
 				}
 			| /*EMPTY*/								{ $$ = NULL; }
+		;
+
+ora_partition_interval:
+			INTERVAL '(' a_expr ')' opt_ora_store_in
+				{
+					if ($5 != NIL)
+						ereport(ERROR,
+								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+								 errmsg("STORE IN is not supported for partitions that are created automatically"),
+								 errdetail("They are stored in the tablespace of the table."),
+								 parser_errposition(@5)));
+					$$ = $3;
+				}
 		;
 
 ora_subpartition_by:

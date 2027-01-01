@@ -24,6 +24,7 @@ extern void ExecOraCreatePartitions(RangeVar *table, OraPartitionDefs *defs,
 extern void ExecOraAlterPartition(OraAlterPartitionStmt *stmt,
 								  PlannedStmt *pstmt, const char *queryString,
 								  ParamListInfo params);
+extern bool OraAddIntervalPartition(Relation rel, Datum *values, bool *isnull);
 extern void OraCheckPartitionTarget(Oid tableoid, AclMode perms);
 extern RTEPermissionInfo *OraTablePermissionInfo(RTEPermissionInfo *perminfo);
 extern Relation OraOpenPartition(ParseState *pstate, Relation rel,

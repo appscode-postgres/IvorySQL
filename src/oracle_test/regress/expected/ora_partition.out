@@ -267,13 +267,6 @@ CREATE TEMPORARY TABLE e (a NUMBER) PARTITION BY RANGE (a) (
 ERROR:  temporary tables cannot be created with a list of partitions
 LINE 1: CREATE TEMPORARY TABLE e (a NUMBER) PARTITION BY RANGE (a) (
                                                                    ^
-CREATE TABLE e (d DATE) PARTITION BY RANGE (d)
-  INTERVAL (NUMTOYMINTERVAL(1, 'MONTH'))
-  (PARTITION p1 VALUES LESS THAN (DATE '2025-01-01'));
-ERROR:  interval partitioning is not supported
-LINE 2:   INTERVAL (NUMTOYMINTERVAL(1, 'MONTH'))
-          ^
-HINT:  Define the partitions explicitly, and add new ones with ALTER TABLE ... ADD PARTITION.
 CREATE TABLE e (a NUMBER) PARTITION BY REFERENCE (fk);
 ERROR:  reference partitioning is not supported
 CREATE TABLE e (a NUMBER) PARTITION BY SYSTEM (PARTITION p1, PARTITION p2);
