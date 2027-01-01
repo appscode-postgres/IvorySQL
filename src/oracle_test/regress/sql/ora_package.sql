@@ -3189,7 +3189,16 @@ CREATE OR REPLACE package body pkg IS
 end;
 /
 
---ok
+--error, the query of the view has been made for the type integer
+SELECT * FROM test_view_p;
+--this must not show an address in place of the value
+SELECT id FROM test_view_p UNION ALL SELECT 5 FROM dual ORDER BY 1;
+--the definition can still be seen and dumped
+SELECT pg_get_viewdef('test_view_p'::regclass);
+
+--ok with a new view
+DROP VIEW test_view_p;
+CREATE VIEW test_view_p AS SELECT pkg.test(23) AS id FROM dual;
 SELECT * FROM test_view_p;
 
 

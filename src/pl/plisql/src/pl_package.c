@@ -104,7 +104,6 @@ static void plisql_check_package_status(PLiSQL_execstate *estate,
 
 static void plisql_check_subproc_define_recurse(PLiSQL_function *function, List **already_checks, yyscan_t yyscanner);
 static TupleDesc get_plisql_rec_tupdesc(PLiSQL_rec *rec, bool *tupdesc_needs_release);
-static void plisql_addpackage_references(PLiSQL_function *func, PackageCacheItem *item);
 static PLiSQL_variable *plisql_build_package_local_variable(const char *refname,
 					int lineno,
 					List *idents,
@@ -1247,6 +1246,7 @@ package_body_doCompile(HeapTuple pkgbodyTup,
 	Oid		current_user = GetUserId();
 	HeapTuple	pkgTup;
 	Form_pg_package pkgStruct;
+	bool		is_type;
 	yyscan_t	scanner;
 	compile_error_callback_arg cbarg;
 	PLiSQL_stmt_block *plisql_parse_result;
@@ -1275,6 +1275,7 @@ package_body_doCompile(HeapTuple pkgbodyTup,
 		elog(ERROR, "cache lookup failed for package %u", item->pkey);
 
 	pkgStruct = (Form_pg_package) GETSTRUCT(pkgTup);
+	is_type = OidIsValid(pkgStruct->pkgtypeoid);
 
 	if (current_user != pkgStruct->pkgowner)
 	{
@@ -1298,6 +1299,14 @@ package_body_doCompile(HeapTuple pkgbodyTup,
 	plerrcontext.arg =  &cbarg;
 	plerrcontext.previous = error_context_stack;
 	error_context_stack = &plerrcontext;
+
+	scanner = plisql_conditional_compile(body_source, scanner,
+										 function->fn_signature,
+										 is_type ? "TYPE BODY" : "PACKAGE BODY",
+										 get_package_namespace(item->pkey),
+										 InvalidOid);
+	cbarg.yyscanner = scanner;
+	plisql_reference_condition_packages(function);
 
 	/*
 	 * Do extra syntax checks when validating the package definition. We skip
@@ -1460,6 +1469,14 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 	plerrcontext.previous = error_context_stack;
 	error_context_stack = &plerrcontext;
 
+	scanner = plisql_conditional_compile(pkg_source, scanner,
+										 NameStr(pkgStruct->pkgname),
+										 OidIsValid(pkgStruct->pkgtypeoid) ?
+										 "TYPE" : "PACKAGE",
+										 pkgStruct->pkgnamespace,
+										 pkgStruct->oid);
+	cbarg.yyscanner = scanner;
+
 	/*
 	 * Do extra syntax checks when validating the package definition. We skip
 	 * this when actually compiling functions for execution, for performance
@@ -1511,6 +1528,7 @@ package_doCompile(HeapTuple pkgTup, bool forValidator)
 
 	plisql_curr_compile = (PLiSQL_function *) function;
 	plisql_curr_compile->item = item;
+	plisql_reference_condition_packages(function);
 
 	check_referenced_objects = true;
 	plisql_referenced_objects = NIL;
@@ -2153,9 +2171,9 @@ get_plisql_rec_tupdesc(PLiSQL_rec *rec, bool *tupdesc_needs_release)
  * when package rebuild or delete, we can set the
  * function or package invalid
  */
-static void
+void
 plisql_addpackage_references(PLiSQL_function *func,
-									PackageCacheItem *item)
+							 PackageCacheItem *item)
 {
 	List *pkgcachelist = func->pkgcachelist;
 	MemoryContext old;
@@ -2377,6 +2395,17 @@ plisql_push_compile_global_proper(void)
 	return;
 }
 
+
+/*
+ * The same for a caller that isn't compiling anything itself.  Then the
+ * information can be what the last compilation has left.
+ */
+void
+plisql_push_idle_compile_global_proper(void)
+{
+	plisql_push_compile_global_proper();
+	plisql_saved_compile_proper[plisql_curr_global_proper_level - 1].metadata_frame = true;
+}
 
 /*
  * pop global compile information
@@ -3868,9 +3897,8 @@ plisql_package_compile_for_metadata(Oid pkgoid)
 	path = psprintf("%s, sys, pg_catalog", quote_identifier(namespace));
 	ReleaseSysCache(tup);
 
-	plisql_push_compile_global_proper();
 	/* Preserve caller globals without treating them as an active compiler. */
-	plisql_saved_compile_proper[plisql_curr_global_proper_level - 1].metadata_frame = true;
+	plisql_push_idle_compile_global_proper();
 	BeginInternalSubTransaction(NULL);
 	PG_TRY();
 	{

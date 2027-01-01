@@ -316,6 +316,10 @@ plisql_stmt_typename(PLiSQL_stmt * stmt)
 			return "SAVEPOINT";
 		case PLISQL_STMT_ROLLBACK_TO:
 			return "ROLLBACK TO SAVEPOINT";
+		case PLISQL_STMT_LABEL:
+			return "label";
+		case PLISQL_STMT_GOTO:
+			return "GOTO";
 	}
 
 	return "unknown";
@@ -672,10 +676,14 @@ plisql_statement_tree_walker_impl(PLiSQL_stmt * stmt,
 		case PLISQL_STMT_ROLLBACK:
 		case PLISQL_STMT_SAVEPOINT:
 		case PLISQL_STMT_ROLLBACK_TO:
+		case PLISQL_STMT_GOTO:
 			{
 				/* no interesting sub-structure */
 				break;
 			}
+		case PLISQL_STMT_LABEL:
+			S_LIST_WALK(((PLiSQL_stmt_label *) stmt)->body);
+			break;
 		default:
 			elog(ERROR, "unrecognized cmd_type: %d", stmt->cmd_type);
 			break;
@@ -932,6 +940,7 @@ static int	dump_indent;
 
 static void dump_ind(void);
 static void dump_stmt(PLiSQL_stmt * stmt);
+static void dump_stmts(List *stmts);
 static void dump_block(PLiSQL_stmt_block * block);
 static void dump_assign(PLiSQL_stmt_assign * stmt);
 static void dump_path(PLiSQL_path * path);
@@ -1101,6 +1110,15 @@ dump_stmt(PLiSQL_stmt * stmt)
 			dump_ind();
 			printf("%s %s\n", plisql_stmt_typename(stmt),
 				   ((PLiSQL_stmt_savepoint *) stmt)->name);
+			break;
+		case PLISQL_STMT_LABEL:
+			dump_ind();
+			printf("<<%s>>\n", ((PLiSQL_stmt_label *) stmt)->label);
+			dump_stmts(((PLiSQL_stmt_label *) stmt)->body);
+			break;
+		case PLISQL_STMT_GOTO:
+			dump_ind();
+			printf("GOTO %s\n", ((PLiSQL_stmt_goto *) stmt)->label);
 			break;
 		default:
 			elog(ERROR, "unrecognized cmd_type: %d", stmt->cmd_type);

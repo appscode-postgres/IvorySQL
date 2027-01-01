@@ -297,8 +297,6 @@ SELECT * FROM srf();
 DECLARE v varchar2(20); BEGIN EXECUTE IMMEDIATE 'BEGIN SAVEPOINT s; INSERT INTO t VALUES (600); ROLLBACK TO s; :a := rows(); END;' USING OUT v; RAISE NOTICE '%', v; EXECUTE IMMEDIATE 'SAVEPOINT s'; END;
 /
 NOTICE:  9,11,12,13,77
-ERROR:  EXECUTE of transaction commands is not implemented
-CONTEXT:  PL/iSQL function inline_code_block line 1 at EXECUTE
 TRUNCATE t;
 -- statement_timeout in a savepoint, then the session goes on
 SET statement_timeout = '200ms';

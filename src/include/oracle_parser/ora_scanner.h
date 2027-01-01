@@ -82,6 +82,12 @@ typedef struct ora_core_yy_extra_type
 	Size		scanbuflen;
 
 	/*
+	 * The text that the user has written, if scanbuf has been made from it by
+	 * conditional compilation, or NULL.  The offsets are the same in both.
+	 */
+	const char *sourcetext;
+
+	/*
 	 * The keyword list to use, and the associated grammar token codes.
 	 */
 	const ScanKeywordList *keywordlist;

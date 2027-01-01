@@ -615,8 +615,6 @@ BEGIN
     EXECUTE 'COMMIT';
 END;
 $$;
-ERROR:  EXECUTE of transaction commands is not implemented
-CONTEXT:  PL/iSQL function inline_code_block line 3 at EXECUTE
 -- snapshot handling test
 TRUNCATE test2;
 CREATE PROCEDURE transaction_test9()

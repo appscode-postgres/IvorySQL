@@ -35,6 +35,7 @@
 #include "parser/parser.h"
 #include "utils/builtins.h"
 #include "oracle_parser/ora_parser_hook.h"
+#include "parser/parse_ora_condcomp.h"
 #include "parser/scansup.h"
 #include "utils/ora_compatible.h"
 #include "parser/parse_param.h"
@@ -114,6 +115,13 @@ static int	ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp,
 							   ora_core_yyscan_t yyscanner);
 
 
+/* Report the position of an error in a directive, for OraCondComp */
+static void
+condcomp_error_position(int location, void *arg)
+{
+	errposition(pg_mbstrlen_with_len((const char *) arg, location) + 1);
+}
+
 /*
  * oracle_raw_parser
  *		Given a query in string form, do lexical and grammatical analysis.
@@ -128,10 +136,26 @@ oracle_raw_parser(const char *str, RawParseMode mode)
 	ora_core_yyscan_t yyscanner;
 	ora_base_yy_extra_type yyextra;
 	int			yyresult;
+	OraCondComp condcomp = {.source = str,.result = unconstify(char *, str)};
+
+	/*
+	 * The expressions of PL/iSQL come from source that has been processed
+	 * already.
+	 */
+	if (mode == RAW_PARSE_DEFAULT && OraHasConditionalText(str))
+	{
+		condcomp.offsets_only = true;
+		condcomp.error_position = condcomp_error_position;
+		condcomp.error_arg = unconstify(char *, str);
+		OraConditionalCompile(&condcomp);
+	}
 
 	/* initialize the flex scanner */
-	yyscanner = ora_scanner_init(str, &yyextra.core_yy_extra,
+	yyscanner = ora_scanner_init(condcomp.result, &yyextra.core_yy_extra,
 							 &OraScanKeywords, OraScanKeywordTokens);
+	if (condcomp.result != str)
+		yyextra.core_yy_extra.sourcetext = str;
+	yyextra.unknown_conditions = condcomp.unknown;
 
 	yyextra.max_pushbacks = MAX_PUSHBACKS;
 	yyextra.pushback_token = palloc(sizeof(int)* MAX_PUSHBACKS);
@@ -141,6 +165,7 @@ oracle_raw_parser(const char *str, RawParseMode mode)
 	yyextra.lookahead_end = NULL;
 	yyextra.insert_target_state = ORA_INSERT_TARGET_NONE;
 	yyextra.prev_token = 0;
+	yyextra.prev_location = 0;
 	yyextra.prev_password = false;
 	yyextra.has_connect_by = -1;
 
@@ -188,6 +213,14 @@ oracle_raw_parser(const char *str, RawParseMode mode)
 
 	if (yyresult)				/* error */
 		return NIL;
+
+	/* The PL/iSQL compiler deals with those in the body of a unit. */
+	if (yyextra.unknown_conditions != NIL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("the value of this condition is not known here"),
+				 errdetail("Outside of the body of a unit, conditions can use only literals, the constants of DBMS_DB_VERSION, and inquiry directives that do not depend on the unit."),
+				 errposition(pg_mbstrlen_with_len(str, linitial_int(yyextra.unknown_conditions)) + 1)));
 
 	calculate_oraparamnumbers(yyextra.parsetree);
 
@@ -504,6 +537,50 @@ partition_follows_alter_action(int prev_token, int next_token)
 }
 
 /*
+ * Get the source text from beginpos up to endpos for the body of a unit, as
+ * the user has written it.  It is processed again when it is compiled.
+ */
+static char *
+unit_source(ora_base_yy_extra_type *yyextra, int beginpos, int endpos)
+{
+	const char *text = yyextra->core_yy_extra.sourcetext;
+
+	if (text == NULL)
+		text = yyextra->core_yy_extra.scanbuf;
+
+	foreach_int(location, yyextra->unknown_conditions)
+	{
+		if (location >= beginpos && location < endpos)
+			yyextra->unknown_conditions =
+				foreach_delete_current(yyextra->unknown_conditions, location);
+	}
+
+	return pnstrdup(text + beginpos, endpos - beginpos);
+}
+
+/*
+ * The body of a unit begins with the token at beginpos.  But if there is a
+ * directive for conditional compilation between that and the token before it,
+ * then the body begins there.
+ */
+static int
+unit_begin(ora_base_yy_extra_type *yyextra, int beginpos)
+{
+	const char *source = yyextra->core_yy_extra.sourcetext;
+	const char *scanbuf = yyextra->core_yy_extra.scanbuf;
+
+	if (source == NULL)
+		return beginpos;
+
+	for (int pos = yyextra->prev_location; pos < beginpos; pos++)
+	{
+		if (scanbuf[pos] != source[pos] && scanbuf[pos] != '\0')
+			return pos;
+	}
+	return beginpos;
+}
+
+/*
  * Return the body of a trigger, which starts at beginpos and ends before the
  * given token, as one string.
  *
@@ -526,8 +603,7 @@ return_trigger_body(ora_core_yyscan_t yyscanner, int next_token, int beginpos,
 	yyextra->lookahead_hold_char = *(yyextra->lookahead_end);
 	*(yyextra->lookahead_end) = '\0';
 
-	lvalp->core_yystype.str =
-		pnstrdup(yyextra->core_yy_extra.scanbuf + beginpos, endpos - beginpos);
+	lvalp->core_yystype.str = unit_source(yyextra, beginpos, endpos);
 	*llocp = beginpos;
 	set_oracle_plsql_body(yyscanner, OraBody_UNKOWN);
 	return SCONST;
@@ -661,6 +737,7 @@ ora_base_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 		yyextra->core_yy_extra.special_token = ORA_TOKEN_SIZE;
 
 	yyextra->prev_token = token;
+	yyextra->prev_location = *llocp;
 	return token;
 }
 
@@ -809,9 +886,11 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 		 */
 		if (yyextra->body_style == OraBody_FUNC && beginpos >= 0)
 		{
-			const char *scanbuf = yyextra->core_yy_extra.scanbuf;
+			const char *source = yyextra->core_yy_extra.sourcetext;
 
-			while (beginpos < *llocp && scanner_isspace(scanbuf[beginpos]))
+			if (source == NULL)
+				source = yyextra->core_yy_extra.scanbuf;
+			while (beginpos < *llocp && scanner_isspace(source[beginpos]))
 				beginpos++;
 		}
 
@@ -824,7 +903,7 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 		while (cur_token != 0)
 		{
 			if (beginpos < 0)
-				beginpos = *llocp;
+				beginpos = unit_begin(yyextra, *llocp);
 
 			if (cur_token == FUNCTION || cur_token == PROCEDURE)
 			{
@@ -910,7 +989,9 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 			*(yyextra->lookahead_end) = '\0';
 		}
 
-		lvalp->core_yystype.str = pstrdup(yyextra->core_yy_extra.scanbuf + beginpos);
+		lvalp->core_yystype.str =
+			unit_source(yyextra, beginpos,
+						beginpos + strlen(yyextra->core_yy_extra.scanbuf + beginpos));
 		*llocp = beginpos;
 		cur_token = SCONST;
 	}
@@ -928,7 +1009,7 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 		while (cur_token != 0)
 		{
 			if (beginpos < 0)
-				beginpos = *llocp;
+				beginpos = unit_begin(yyextra, *llocp);
 
 			if ((yyextra->body_style == OraBody_PACKAGEBODY ||
 				yyextra->body_style == OraBody_TYPEBODY) &&
@@ -1019,7 +1100,9 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 			*(yyextra->lookahead_end) = '\0';
 		}
 
-		lvalp->core_yystype.str = pstrdup(yyextra->core_yy_extra.scanbuf + beginpos);
+		lvalp->core_yystype.str =
+			unit_source(yyextra, beginpos,
+						beginpos + strlen(yyextra->core_yy_extra.scanbuf + beginpos));
 		*llocp = beginpos;
 		cur_token = SCONST;
 	}

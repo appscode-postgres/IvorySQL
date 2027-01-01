@@ -12815,6 +12815,12 @@
   prosrc => 'plisql_coll_from_array_internal', probin => '$libdir/plisql' },
 /*END Oracle Collection Method Support*/
 
+# The argument names the parameters after it, see make_default_argument()
+{ oid => '9157', descr => 'argument that a call in Oracle mode leaves out, internal type',
+  proname => 'plisql_default_argument', proisstrict => 'f',
+  prorettype => 'record', proargtypes => 'text',
+  prosrc => 'plisql_default_argument' },
+
 /*BEGIN Oracle Composite Type Constructor Support*/
 { oid => '9144', descr => 'Oracle implicit composite type_name(...) constructor',
   proname => 'plisql_row_construct_internal', prolang => 'c', proisstrict => 'f',

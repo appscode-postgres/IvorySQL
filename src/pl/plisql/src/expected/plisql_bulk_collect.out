@@ -234,7 +234,7 @@ NOTICE:  {51,52}
 NOTICE:  0 0
 NOTICE:  {1,2} {202,402}
 NOTICE:  101
-NOTICE:  <NULL>
+NOTICE:  101
 ERROR:  query returned more than one row
 CONTEXT:  PL/iSQL function inline_code_block line 29 at EXECUTE
 -- package variables, OUT parameters, function results

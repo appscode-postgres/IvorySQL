@@ -3299,8 +3299,8 @@ end;
 /
 --raise error
 SELECT * FROM test_view_p;
-ERROR:  subprogram or cursor 'test', is declared in a package specification and must be defined in the package body
-CONTEXT:  compilation of PL/iSQL package "pkg" near line 5
+ERROR:  result type of function "test" has changed
+HINT:  Create the view or other object that calls the function again.
 --replace package body
 CREATE OR REPLACE package body pkg IS
   FUNCTION test(id integer) RETURN varchar2 IS
@@ -3309,7 +3309,25 @@ CREATE OR REPLACE package body pkg IS
   end;
 end;
 /
---ok
+--error, the query of the view has been made for the type integer
+SELECT * FROM test_view_p;
+ERROR:  result type of function "test" has changed
+HINT:  Create the view or other object that calls the function again.
+--this must not show an address in place of the value
+SELECT id FROM test_view_p UNION ALL SELECT 5 FROM dual ORDER BY 1;
+ERROR:  result type of function "test" has changed
+HINT:  Create the view or other object that calls the function again.
+--the definition can still be seen and dumped
+SELECT pg_get_viewdef('test_view_p'::regclass);
+          pg_get_viewdef           
+-----------------------------------
+  SELECT public.pkg.test(23) AS id+
+    FROM dual;
+(1 row)
+
+--ok with a new view
+DROP VIEW test_view_p;
+CREATE VIEW test_view_p AS SELECT pkg.test(23) AS id FROM dual;
 SELECT * FROM test_view_p;
    id   
 --------

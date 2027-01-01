@@ -65,5 +65,5 @@ NOTICE:  no row: row 2 f
 NOTICE:  cannot assign a value of type tid to variable "r" of type rowid
 NOTICE:  number of source and target fields in assignment does not match
 NOTICE:  returning: row 1 f
-NOTICE:  nothing returned: row <NULL> t
+NOTICE:  nothing returned: row 1 f
 DROP TABLE rowid_var, rowid_log;

@@ -51,6 +51,7 @@
 #include "utils/ora_errnum.h"
 #include "utils/typcache.h"
 #include "commands/packagecmds.h"
+#include "utils/packagecache.h"
 #include "catalog/pg_package.h"
 #include "miscadmin.h"
 #include "utils/guc.h"
@@ -137,10 +138,8 @@ static TupleDesc build_subprocfunction_result_tupdesc_t(PLiSQL_subproc_function 
 static void plisql_subprocfunc_HashTableInsert(HTAB *hashp,
 											   PLiSQL_function * function,
 											   PLiSQL_func_hashkey * func_key);
-static Node *transform_argdefault(ParseState *pstate, Node *expr,
-								  PLiSQL_function *owner);
-static Node *plisql_get_subprocfunc_argdefaults(ParseState *pstate,
-												PLiSQL_subproc_function * subprocfunc, int argno);
+static Node *plisql_get_subprocfunc_argdefaults(PLiSQL_subproc_function * subprocfunc,
+												int argno);
 static void plisql_init_subprocfunc_compile(PLiSQL_subproc_function * subprocfunc);
 static bool plisql_object_method_has_self(ObjectTypeMethodKind method_kind);
 
@@ -2601,7 +2600,7 @@ plisql_expand_and_reorder_functionargs(ParseState *pstate, PLiSQL_subproc_functi
 
 			Assert(argarray[argno] == NULL);
 
-			argdefault = plisql_get_subprocfunc_argdefaults(pstate, subprocfunc, argno);
+			argdefault = plisql_get_subprocfunc_argdefaults(subprocfunc, argno);
 			argarray[argno] = (Node *) copyObject(argdefault);
 			if (argdefaults != NULL)
 				*argdefaults = lappend(*argdefaults, argdefault);
@@ -2928,82 +2927,46 @@ plisql_subprocfunc_HashTableInsert(HTAB *hashp, PLiSQL_function * function,
 }
 
 /*
- * Transform the default value of a parameter that is used for a call.  The
- * names in it are those that the package with the subprogram sees, so that
- * the caller's search_path can't make them refer to something else.
+ * Get what a call has for a parameter whose argument has been left out.
+ *
+ * Usually the subprogram computes the default value.  But if the type of the
+ * parameter depends on the call, the value has to be known here.  Then it can
+ * only use what is visible everywhere.
  */
 static Node *
-transform_argdefault(ParseState *pstate, Node *expr, PLiSQL_function *owner)
+plisql_get_subprocfunc_argdefaults(PLiSQL_subproc_function * subprocfunc, int argno)
 {
-	RoutineSchemaFrame schemaframe;
-	Node	   *volatile result = NULL;
-
-	if (owner == NULL || !OidIsValid(owner->fn_schema))
-		return transformExpr(pstate, expr, EXPR_KIND_FUNCTION_DEFAULT);
-
-	EnterRoutineSchema(&schemaframe, owner->fn_schema);
-	PG_TRY();
-	{
-		result = transformExpr(pstate, expr, EXPR_KIND_FUNCTION_DEFAULT);
-	}
-	PG_FINALLY();
-	{
-		LeaveRoutineSchema(&schemaframe);
-	}
-	PG_END_TRY();
-
-	return result;
-}
-
-/*
- * Retrieve the default expression for a subproc function argument.
- */
-static Node *
-plisql_get_subprocfunc_argdefaults(ParseState *pstate, PLiSQL_subproc_function * subprocfunc, int argno)
-{
-	Node	   *default_node;
 	PLiSQL_function_argitem *argitem = list_nth(subprocfunc->arg, argno);
+	RawStmt    *rawnode;
+	SelectStmt *selectnode;
+	ResTarget  *res;
 
 	Assert(argitem != NULL && argitem->defexpr != NULL);
 
-	if (argitem->default_sql_expr == NULL)
+	if (!IsPolymorphicType(argitem->type->typoid))
 	{
-		RawStmt    *rawnode;
-		List	   *rawlist;
-		SelectStmt *selectnode;
-		ResTarget  *res;
-		Node	   *sql_expr;
-		MemoryContext oldctx;
+		List	   *nextnames = NIL;
+		ListCell   *lc;
 
-		Assert(argitem->defexpr->query != NULL);
+		for_each_from(lc, subprocfunc->arg, argno + 1)
+		{
+			PLiSQL_function_argitem *next = lfirst(lc);
 
-		rawlist = raw_parser(argitem->defexpr->query, RAW_PARSE_PLISQL_EXPR);
-		if (list_length(rawlist) != 1)
-			elog(ERROR, "invalid argitem default expr '%s'", argitem->defexpr->query);
-
-		rawnode = (RawStmt *) linitial(rawlist);
-
-		selectnode = (SelectStmt *) rawnode->stmt;
-
-		Assert(nodeTag(selectnode) == T_SelectStmt);
-
-		if (list_length(selectnode->targetList) != 1)
-			elog(ERROR, "more than one target for argitem default expr '%s'", argitem->defexpr->query);
-
-		res = (ResTarget *) linitial(selectnode->targetList);
-
-		sql_expr = transform_argdefault(pstate, res->val, argitem->defexpr->func);
-		Assert(sql_expr != NULL);
-
-		/* Persist in the function's memory context */
-		oldctx = MemoryContextSwitchTo(subprocfunc->function->fn_cxt);
-		argitem->default_sql_expr = (Node *) copyObject(sql_expr);
-		MemoryContextSwitchTo(oldctx);
+			nextnames = lappend(nextnames, makeString(next->argname));
+		}
+		return make_default_argument(argitem->type->typoid, nextnames);
 	}
 
-	default_node = (Node *) copyObject(argitem->default_sql_expr);
+	rawnode = linitial_node(RawStmt, raw_parser(argitem->defexpr->query,
+												RAW_PARSE_PLISQL_EXPR));
+	selectnode = castNode(SelectStmt, rawnode->stmt);
+	if (list_length(selectnode->targetList) != 1)
+		elog(ERROR, "more than one target for argitem default expr '%s'",
+			 argitem->defexpr->query);
+	res = linitial_node(ResTarget, selectnode->targetList);
 
-	return default_node;
+	return transformExpr(make_parsestate(NULL), res->val,
+						 EXPR_KIND_FUNCTION_DEFAULT);
 }
 
 /*

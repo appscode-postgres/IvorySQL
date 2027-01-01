@@ -219,7 +219,7 @@ SELECT pr_app.pk.who_parallel() FROM dual;
 
 RESET debug_parallel_query;
 CALL pr_app.pk.defaults();
-NOTICE:  default from regress_pr_joe, run as regress_pr_app
+NOTICE:  default from regress_pr_app, run as regress_pr_app
 -- The caller's rights are back afterwards, however the call ends.
 SELECT pr_app.pk.who(), current_user FROM generate_series(1, 5) LIMIT 2;
                      who                      |  current_user  

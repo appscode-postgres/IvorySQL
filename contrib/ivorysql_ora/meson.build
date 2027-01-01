@@ -67,6 +67,7 @@ ivorysql_ora_sql_dependencies = {
     'src/sysview/dictionary--1.1--1.2.sql',
     'src/builtin_packages/dbms_lob/dbms_lob--1.1--1.2.sql',
     'src/builtin_packages/utl_raw/utl_raw--1.1--1.2.sql',
+    'src/builtin_packages/dbms_db_version/dbms_db_version--1.1--1.2.sql',
   ),
 }
 

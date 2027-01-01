@@ -297,6 +297,7 @@ static	PLiSQL_stmt		*make_coll_method_stmt(PLiSQL_path *path,
 %type <stmt>	stmt_dynexecute stmt_for stmt_perform stmt_call stmt_getdiag
 %type <stmt>	stmt_open stmt_fetch stmt_move stmt_close stmt_null
 %type <stmt>	stmt_commit stmt_rollback stmt_savepoint
+%type <stmt>	stmt_goto
 %type <stmt>	stmt_case stmt_foreach_a
 %type <stmt>	stmt_forall forall_header forall_body
 
@@ -434,6 +435,7 @@ static	PLiSQL_stmt		*make_coll_method_stmt(PLiSQL_path *path,
 %token <keyword>	K_FROM
 %token <keyword>	K_FUNCTION
 %token <keyword>	K_GET
+%token <keyword>	K_GOTO
 %token <keyword>	K_HINT
 %token <keyword>	K_IF
 %token <keyword>	K_IMMEDIATE
@@ -519,6 +521,7 @@ static	PLiSQL_stmt		*make_coll_method_stmt(PLiSQL_path *path,
 %token <keyword>	K_WHEN
 %token <keyword>	K_WHILE
 %token				K_CURSOR_PREFIX
+%token <str>		STMT_LABEL
 %token				K_COMPOUND_TRIGGER
 %token <ival>		K_SECTION_START
 %token <ival>		K_SECTION_END
@@ -589,6 +592,7 @@ trigger_section	: K_SECTION_START
 						new->initvarnos	= $3.initvarnos;
 						new->body		= $5;
 						new->exceptions	= $6;
+						plisql_resolve_gotos(new, yyscanner);
 
 						if ($3.popname)
 							plisql_ns_pop();
@@ -674,6 +678,7 @@ ora_outermost_pl_block		: ora_decl_sect K_BEGIN proc_sect exception_sect K_END o
 			new->initvarnos = $1.initvarnos;
 			new->body 	= $3;
 			new->exceptions = $4;
+			plisql_resolve_gotos(new, yyscanner);
 
 			check_labels($1.label, $6, @6, yyscanner);
 			/*
@@ -2021,6 +2026,22 @@ proc_stmt		: pl_block ';'
 						{ $$ = $1; }
 				| stmt_savepoint
 						{ $$ = $1; }
+				| stmt_goto
+						{ $$ = $1; }
+				| STMT_LABEL proc_stmt
+					{
+						PLiSQL_stmt_label *new = palloc0_object(PLiSQL_stmt_label);
+
+						new->cmd_type = PLISQL_STMT_LABEL;
+						new->lineno = plisql_location_to_lineno(@1, yyscanner);
+						new->stmtid = ++plisql_curr_compile->nstatements;
+						new->label = $1;
+						/* a statement NULL has no node */
+						if ($2 != NULL)
+							new->body = list_make1($2);
+
+						$$ = (PLiSQL_stmt *) new;
+					}
 				;
 
 stmt_perform	: K_PERFORM
@@ -3370,6 +3391,8 @@ stmt_dynexecute : K_EXECUTE
 
 						new = palloc0_object(PLiSQL_stmt_dynexecute);
 						new->cmd_type = PLISQL_STMT_DYNEXECUTE;
+						/* the text can be that of a SAVEPOINT */
+						plisql_curr_compile->has_savepoints = true;
 						new->lineno = plisql_location_to_lineno(@1, yyscanner);
 						new->stmtid = ++plisql_curr_compile->nstatements;
 						new->query = expr;
@@ -3713,6 +3736,20 @@ stmt_rollback	: K_ROLLBACK opt_work opt_transaction_chain ';'
 					}
 				;
 
+stmt_goto		: K_GOTO any_identifier ';'
+					{
+						PLiSQL_stmt_goto *new = palloc0_object(PLiSQL_stmt_goto);
+
+						new->cmd_type = PLISQL_STMT_GOTO;
+						new->lineno = plisql_location_to_lineno(@1, yyscanner);
+						new->stmtid = ++plisql_curr_compile->nstatements;
+						new->label = $2;
+						new->location = @2;
+
+						$$ = (PLiSQL_stmt *) new;
+					}
+				;
+
 stmt_savepoint	: K_SAVEPOINT any_identifier ';'
 					{
 						$$ = make_savepoint_stmt(PLISQL_STMT_SAVEPOINT, $2, @1, yyscanner);
@@ -4038,6 +4075,7 @@ unreserved_keyword	:
 				| K_FORALL
 				| K_FORWARD
 				| K_GET
+				| K_GOTO
 				| K_HINT
 				| K_IMMEDIATE
 				| K_IMPORT
@@ -4159,6 +4197,7 @@ unit_name_keyword:
 				| K_FORALL
 				| K_FORWARD
 				| K_GET
+				| K_GOTO
 				| K_HINT
 				| K_IMMEDIATE
 				| K_IMPORT
