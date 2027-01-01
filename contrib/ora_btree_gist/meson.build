@@ -33,3 +33,25 @@ install_data(
   'ora_btree_gist--1.0.sql',
   kwargs: contrib_data_args,
 )
+
+tests += {
+  'name': 'ora_btree_gist',
+  'sd': meson.current_source_dir(),
+  'bd': meson.current_build_dir(),
+  'oracle': true,
+  'regress': {
+    'sql': [
+      'init',
+      'number',
+      'varchar2',
+      'binary_float',
+      'binary_double',
+      'date',
+      'timestamp',
+      'timestamptz',
+      'timestampltz',
+      'yminterval',
+      'dsinterval',
+    ],
+  },
+}

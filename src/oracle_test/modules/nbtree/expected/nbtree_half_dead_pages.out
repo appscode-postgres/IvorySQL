@@ -35,20 +35,21 @@ CREATE PROCEDURE wait_prunable() LANGUAGE plpgsql AS $$
 		END LOOP;
 	END
 $$;
+/
 -- Make all injection points local to this process, for concurrency.
 SELECT injection_points_set_local();
- injection_points_set_local
+ injection_points_set_local 
 ----------------------------
-
+ 
 (1 row)
 
 -- Use the index for all the queries
 set enable_seqscan=off;
 -- Print a NOTICE whenever a half-dead page is deleted
 SELECT injection_points_attach('nbtree-finish-half-dead-page-vacuum', 'notice');
- injection_points_attach
+ injection_points_attach 
 -------------------------
-
+ 
 (1 row)
 
 create table nbtree_half_dead_pages(id bigint) with (autovacuum_enabled = off);
@@ -58,22 +59,22 @@ delete from nbtree_half_dead_pages where id > 100000 and id < 120000;
 -- Run VACUUM and interrupt it so that it leaves behind a half-dead page
 call wait_prunable();
 SELECT injection_points_attach('nbtree-leave-page-half-dead', 'error');
- injection_points_attach
+ injection_points_attach 
 -------------------------
-
+ 
 (1 row)
 
 vacuum nbtree_half_dead_pages;
 ERROR:  error triggered for injection point nbtree-leave-page-half-dead
 CONTEXT:  while vacuuming index "nbtree_half_dead_pages_id_idx" of relation "public.nbtree_half_dead_pages"
 SELECT injection_points_detach('nbtree-leave-page-half-dead');
- injection_points_detach
+ injection_points_detach 
 -------------------------
-
+ 
 (1 row)
 
 select * from nbtree_half_dead_pages where id > 99998 and id < 120002;
-   id
+   id   
 --------
   99999
  100000
@@ -83,16 +84,16 @@ select * from nbtree_half_dead_pages where id > 99998 and id < 120002;
 
 -- Also check the index with amcheck
 select bt_index_parent_check('nbtree_half_dead_pages_id_idx'::regclass, true, true);
- bt_index_parent_check
+ bt_index_parent_check 
 -----------------------
-
+ 
 (1 row)
 
 -- Finish the deletion and re-check
 vacuum nbtree_half_dead_pages;
 NOTICE:  notice triggered for injection point nbtree-finish-half-dead-page-vacuum
 select * from nbtree_half_dead_pages where id > 99998 and id < 120002;
-   id
+   id   
 --------
   99999
  100000
@@ -101,9 +102,9 @@ select * from nbtree_half_dead_pages where id > 99998 and id < 120002;
 (4 rows)
 
 select bt_index_parent_check('nbtree_half_dead_pages_id_idx'::regclass, true, true);
- bt_index_parent_check
+ bt_index_parent_check 
 -----------------------
-
+ 
 (1 row)
 
 drop extension amcheck;

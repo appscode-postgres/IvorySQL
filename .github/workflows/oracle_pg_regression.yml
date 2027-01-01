@@ -9,9 +9,10 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request makes the runs for the former one useless.
+# A new push to a pull request cancels the runs for the former one.  On master,
+# only the newest push waits for the run that is in progress.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -81,8 +82,13 @@ jobs:
       run: make check
 
     - name: oracle_pg_regression
-      # -k: show the failures of all directories, not only the first one
-      run: make -k oracle-pg-check-world
+      # -k: show the failures of all directories, not only the first one.  Don't
+      # use make -j: the servers of pg_regress would use the same Oracle port.
+      run: make -k PROVE_FLAGS="-j$(nproc)" oracle-pg-check-world
+
+    - name: show failures
+      if: failure()
+      run: src/tools/show_test_failures
 
     - name: collect files
       if: failure()

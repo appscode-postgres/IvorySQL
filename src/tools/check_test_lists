@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+#
+# Check that the tests for Oracle mode are listed in both build systems
+#
+# A test that is missing from one of the lists is never run there, and nobody
+# notices.  This compares the lists of the Makefiles with those in meson.build,
+# and both with the files that exist.
+#
+# The tests that the modules in contrib share with PostgreSQL run in Oracle mode
+# with make only ("make -C contrib oracle-check"), so this covers TAP tests
+# everywhere, but the SQL and isolation tests only in the directories below.
+#
+# Copyright (c) 2026, IvorySQL Global Development Team
+#
+# src/tools/check_test_lists
+
+import os
+import re
+import sys
+
+SQL_DIRS = ('contrib/ivorysql_ora', 'contrib/ora_btree_gin',
+            'contrib/ora_btree_gist', 'src/pl/plisql/src', 'src/oracle_test')
+
+# Not listed on purpose
+NOT_LISTED = {
+    # only run by "make bigcheck"
+    'src/oracle_test/regress: sql/numeric_big.sql',
+    # locks system catalogs, PostgreSQL doesn't run it by default either
+    'src/oracle_test/regress: sql/reindex_catalog.sql',
+    # MERGE in the syntax of PostgreSQL, ora_merge tests Oracle's
+    'src/oracle_test/regress: sql/merge.sql',
+    # only run by "make oracle-check-prepared-txns"
+    'src/oracle_test/isolation: specs/prepared-transactions.spec',
+    'src/oracle_test/isolation: specs/prepared-transactions-cic.spec',
+}
+
+# Directories without tests for these targets
+NOT_ENTERED = ('examples', 'locale')
+
+problems = []
+
+
+def read(path):
+    with open(path, encoding='utf-8') as f:
+        return f.read()
+
+
+def make_variables(path):
+    """Variables of a Makefile that are assigned once, as lists of words"""
+    text = re.sub(r'\\\n', ' ', read(path))
+    result = {}
+    for name, value in re.findall(r'^([A-Z_]+)[ \t]*\+?:?=[ \t]*(.*)$',
+                                  text, re.M):
+        for other in re.findall(r'\$\((\w+)\)', value):
+            value = value.replace('$(%s)' % other,
+                                  ' '.join(result.get(other, [])))
+        result.setdefault(name, []).extend(value.split('#')[0].split())
+    return result
+
+
+def meson_lists(path, key):
+    """All names in lists like 'sql': ['a', 'b'] of a meson.build"""
+    text = re.sub(r'#.*', '', read(path))
+    names = []
+    for body in re.findall(r"'%s':\s*(?:files\()?\[(.*?)\]" % key, text, re.S):
+        names += re.findall(r"'([^']+)'", body)
+    return set(names)
+
+
+def files(directory, suffix):
+    if not os.path.isdir(directory):
+        return set()
+    return {f[:-len(suffix)] for f in os.listdir(directory)
+            if f.endswith(suffix)}
+
+
+def compare(directory, kind, make, meson):
+    for name in sorted(make - meson):
+        problems.append('%s: %s test "%s" is missing in meson.build'
+                        % (directory, kind, name))
+    for name in sorted(meson - make):
+        problems.append('%s: %s test "%s" is missing in the Makefile'
+                        % (directory, kind, name))
+
+
+def check_sql(directory):
+    make = make_variables(directory + '/Makefile')
+    meson = directory + '/meson.build'
+    for kind, key, schedule in (('REGRESS', 'sql', 'parallel_schedule'),
+                                ('ISOLATION', 'specs', 'isolation_schedule')):
+        subdir, suffix = (('sql', '.sql') if key == 'sql'
+                          else ('specs', '.spec'))
+        existing = files('%s/%s' % (directory, subdir), suffix)
+        schedule = '%s/%s' % (directory, schedule)
+        if os.path.exists(schedule):
+            # both build systems use the schedule
+            used = set()
+            for line in re.findall(r'^test:(.*)$', read(schedule), re.M):
+                used.update(line.split())
+        else:
+            used = set(make.get('ORA_' + kind, make.get(kind, [])))
+            compare(directory, subdir, used, meson_lists(meson, key))
+            used |= meson_lists(meson, key)
+        for name in sorted(existing - used):
+            name = '%s: %s/%s%s' % (directory, subdir, name, suffix)
+            if name not in NOT_LISTED:
+                problems.append(name + ' is not listed')
+
+
+def check_tap(directory):
+    text = re.sub(r'#.*', '', read(directory + '/meson.build'))
+    for subdir in ('t', 't/oracle'):
+        for name in sorted(files('%s/%s' % (directory, subdir), '.pl')):
+            if "'%s/%s.pl'" % (subdir, name) not in text:
+                problems.append('%s: %s/%s.pl is missing in meson.build'
+                                % (directory, subdir, name))
+
+
+def check_modules(directory):
+    """Modules that only one of the build systems enters"""
+    make = make_variables(directory + '/Makefile')
+    make = set(make.get('SUBDIRS', []) + make.get('ALWAYS_SUBDIRS', []))
+    meson = set(re.findall(r"subdir\('([^']+)'\)",
+                           read(directory + '/meson.build')))
+    for name in sorted(os.listdir(directory)):
+        if (name in NOT_ENTERED or
+                not os.path.exists('%s/%s/Makefile' % (directory, name))):
+            continue
+        for system, entered in (('Makefile', make), ('meson.build', meson)):
+            if name not in entered:
+                problems.append('%s: %s is not in %s'
+                                % (directory, name, system))
+
+
+os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../..'))
+for top in ('contrib', 'src'):
+    for directory, subdirs, names in os.walk(top):
+        # skip the results of builds and tests
+        subdirs[:] = [d for d in subdirs if d not in ('tmp_check', 'results')]
+        if 'Makefile' not in names or 'meson.build' not in names:
+            continue
+        check_tap(directory)
+        if (directory + '/').startswith(tuple(d + '/' for d in SQL_DIRS)):
+            check_sql(directory)
+for directory in ('src/oracle_test', 'src/oracle_test/modules'):
+    check_modules(directory)
+
+for problem in problems:
+    print(problem)
+sys.exit(1 if problems else 0)

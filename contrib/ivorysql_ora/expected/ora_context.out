@@ -9,8 +9,14 @@ GRANT USAGE ON SCHEMA regress_ctx TO PUBLIC;
 GRANT EXECUTE ON PACKAGE dbms_session TO regress_ctx_app, regress_ctx_user;
 -- who may create one
 SET ROLE regress_ctx_app;
-CREATE CONTEXT Regress_Ctx_Hr USING regress_ctx.hr_pkg;
-ERROR:  permission denied for database contrib_regression
+-- without the name of the database, which depends on how the tests are run
+DO $$ BEGIN
+  EXECUTE 'CREATE CONTEXT Regress_Ctx_Hr USING regress_ctx.hr_pkg';
+EXCEPTION WHEN insufficient_privilege THEN
+  RAISE NOTICE '%', replace(SQLERRM, current_database(), 'this one');
+END $$;
+NOTICE:  permission denied for database this one
+/
 RESET ROLE;
 DO $$ BEGIN EXECUTE 'GRANT CREATE ON DATABASE ' || quote_ident(current_database()) || ' TO regress_ctx_app'; END $$;
 /
@@ -183,8 +189,14 @@ SELECT * FROM all_context;
  REGRESS_CTX_HR | REGRESS_CTX | HR_PKG
 (1 row)
 
-CREATE OR REPLACE CONTEXT regress_ctx_hr USING regress_ctx_user.mine;
-ERROR:  permission denied for database contrib_regression
+-- without the name of the database, which depends on how the tests are run
+DO $$ BEGIN
+  EXECUTE 'CREATE OR REPLACE CONTEXT regress_ctx_hr USING regress_ctx_user.mine';
+EXCEPTION WHEN insufficient_privilege THEN
+  RAISE NOTICE '%', replace(SQLERRM, current_database(), 'this one');
+END $$;
+NOTICE:  permission denied for database this one
+/
 DROP CONTEXT regress_ctx_hr;
 ERROR:  must be owner of context regress_ctx_hr
 RESET ROLE;
@@ -408,11 +420,12 @@ SELECT COUNT(*) FROM session_context;
      0
 (1 row)
 
+DO $$ BEGIN EXECUTE 'REVOKE CREATE ON DATABASE ' || quote_ident(current_database()) || ' FROM regress_ctx_app'; END $$;
+/
 SET client_min_messages = warning;
 DROP ROLE regress_ctx_app;
 ERROR:  role "regress_ctx_app" cannot be dropped because some objects depend on it
 DETAIL:  privileges for package sys.dbms_session
-privileges for database contrib_regression
 owner of schema regress_ctx
 owner of context regress_ctx_hr
 owner of package regress_ctx.hr_pkg
@@ -426,9 +439,7 @@ SELECT COUNT(*) FROM dba_context WHERE namespace LIKE 'REGRESS%';
      0
 (1 row)
 
-REVOKE ALL ON PACKAGE dbms_session FROM regress_ctx_app, regress_ctx_user;
+REVOKE ALL ON PACKAGE dbms_session FROM regress_ctx_app, regress_ctx_user, regress_ctx_role;
 DROP ROLE regress_ctx_app;
 DROP ROLE regress_ctx_user;
 DROP ROLE regress_ctx_role;
-ERROR:  role "regress_ctx_role" cannot be dropped because some objects depend on it
-DETAIL:  privileges for package sys.dbms_session

@@ -6,23 +6,30 @@ on:
   pull_request:
     branches: [ master , IVORY_REL_4_STABLE ]
 
-# A new push to a pull request makes the runs for the former one useless.
+# A new push to a pull request cancels the runs for the former one.  On master,
+# only the newest push waits for the run that is in progress.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   meson_build:
     runs-on: ${{ matrix.os }}
     strategy:
+      # Show the failures of both modes
+      fail-fast: false
       matrix:
         os: [ubuntu-24.04]
+        mode: [postgres, oracle]
       
     env:
       PG_TEST_EXTRA: oauth
 
     steps:
     - uses: actions/checkout@v4
+    - name: compare the lists of tests for make and meson
+      run: src/tools/check_test_lists
+
     - name: dependency - linux
       run: |
         sudo apt-get update
@@ -68,21 +75,22 @@ jobs:
 
     - name: run postgres test
       id: test_postgres
+      if: matrix.mode == 'postgres'
       run: |
         cd build
         meson test --verbose --no-rebuild
       timeout-minutes: 30
 
-    - name: run oracle meson smoke test
+    - name: run oracle test
+      if: matrix.mode == 'oracle'
       run: |
         cd build
-        # The aggregate oracle suite still contains modules with pre-existing
-        # Oracle-mode drift, so CI runs the shared setup and the postmaster
-        # scope that this change registers.
-        meson test --verbose --no-rebuild --setup oracle \
-          --suite oracle_setup \
-          --suite oracle_postmaster
+        meson test --verbose --no-rebuild --setup oracle
       timeout-minutes: 30
+
+    - name: show failures
+      if: failure()
+      run: src/tools/show_test_failures
 
     - name: collect test logs
       if: always()
@@ -127,6 +135,6 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@v4
       with:
-        name: meson-test-failures-${{ github.sha }}
+        name: meson-test-failures-${{ github.sha }}-${{ matrix.mode }}
         path: test-logs.tar.gz
         retention-days: 30

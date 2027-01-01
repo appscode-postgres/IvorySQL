@@ -249,6 +249,7 @@ test: rownum_join
 # Sequences of ROWID tables
 # ----------
 
+test: ora_rowid
 test: ora_rowid_sequence ora_rowid_insert ora_rowid_index ora_rowid_copy ora_rowid_create
 
 # ----------
