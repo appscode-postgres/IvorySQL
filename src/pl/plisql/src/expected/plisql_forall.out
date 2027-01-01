@@ -283,8 +283,8 @@ EXCEPTION
     RAISE NOTICE 'got %', got;
 END;
 /
-NOTICE:  duplicate key value violates unique constraint "fa_t_pkey", completed 2, got {0}
-NOTICE:  got {100}
+NOTICE:  duplicate key value violates unique constraint "fa_t_pkey", completed 4, got {0}
+NOTICE:  got {100,301,302}
 -- RETURNING collects the rows of all iterations; also dynamic SQL
 TRUNCATE fa_t;
 DECLARE

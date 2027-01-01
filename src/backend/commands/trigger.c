@@ -5899,6 +5899,20 @@ AfterTriggerBeginSubXact(void)
 }
 
 /*
+ * AfterTriggerStateSavedInSubXact()
+ *
+ *	Has SET CONSTRAINTS been used in the current subtransaction?
+ */
+bool
+AfterTriggerStateSavedInSubXact(void)
+{
+	int			my_level = GetCurrentTransactionNestLevel();
+
+	return my_level < afterTriggers.maxtransdepth &&
+		afterTriggers.trans_stack[my_level].state != NULL;
+}
+
+/*
  * AfterTriggerEndSubXact()
  *
  *	The current subtransaction is ending.

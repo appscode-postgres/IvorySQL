@@ -4060,6 +4060,7 @@ typedef struct CallContext
 
 	NodeTag		type;
 	bool		atomic;
+	struct ParamListInfoData *params;	/* of the CALL, tells who called */
 } CallContext;
 
 /* ----------------------

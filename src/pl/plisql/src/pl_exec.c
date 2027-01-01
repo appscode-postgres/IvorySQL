@@ -367,7 +367,7 @@ static int	exec_stmt_coll_copy(PLiSQL_execstate * estate,
 								PLiSQL_stmt_coll_copy * stmt);
 static int	exec_stmt_forall(PLiSQL_execstate * estate,
 							 PLiSQL_stmt_forall * stmt);
-static void enter_routine(PLiSQL_execstate * estate);
+static void enter_routine(PLiSQL_execstate * estate, FunctionCallInfo fcinfo);
 static void take_lob_arguments(PLiSQL_execstate * estate,
 							   PLiSQL_function * func, FunctionCallInfo fcinfo);
 static void return_lob_arguments(PLiSQL_execstate * estate,
@@ -1412,8 +1412,8 @@ plisql_exec_trigger(PLiSQL_function * func,
 	 * Setup the execution state
 	 */
 	plisql_estate_setup(&estate, func, NULL, NULL, NULL);
-	enter_routine(&estate);
 	estate.trigdata = trigdata;
+	enter_routine(&estate, NULL);
 
 	/*
 	 * Setup error traceback support for ereport()
@@ -1789,6 +1789,7 @@ plisql_exec_compound_trigger(PLiSQL_function * func, TriggerData *trigdata)
 	 */
 	plisql_estate_setup(&estate, func, NULL, NULL, NULL);
 	estate.trigdata = trigdata;
+	enter_routine(&estate, NULL);
 	estate.datum_context = state->cxt;
 
 	plerrcontext.callback = plisql_exec_error_callback;
@@ -1889,7 +1890,7 @@ plisql_exec_event_trigger(PLiSQL_function * func, EventTriggerData *trigdata)
 	 * Setup the execution state
 	 */
 	plisql_estate_setup(&estate, func, NULL, NULL, NULL);
-	enter_routine(&estate);
+	enter_routine(&estate, NULL);
 	estate.evtrigdata = trigdata;
 
 	/*
@@ -2977,7 +2978,6 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 		MemoryContext oldcontext = CurrentMemoryContext;
 		ErrorData  *save_cur_error = estate->cur_error;
 		PLiSQL_subxact *subxact;
-		int			level;
 		volatile bool block_kept = false;
 		OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 		volatile bool bulk_error = false;
@@ -2997,7 +2997,6 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 		stmt_mcontext = get_stmt_mcontext(estate);
 
 		subxact = plisql_begin_block(estate);
-		level = plisql_block_level(subxact);
 
 		PG_TRY();
 		{
@@ -3029,7 +3028,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			if (bulk_error)
 				block_kept = plisql_keep_block(estate, subxact);
 			if (!block_kept)
-				plisql_release_subxacts(estate, level);
+				plisql_release_block(estate, subxact);
 
 			/* Assert that the stmt_mcontext stack is unchanged */
 			Assert(stmt_mcontext == estate->stmt_mcontext);
@@ -3044,6 +3043,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			CurrentOraParamScope = save_oraparam_scope;
 			plisql_routine_state.call = NULL;
 			plisql_routine_state.estate = estate;
+			estate->running_expr = NULL;
 
 			estate->err_text = gettext_noop("during exception cleanup");
 
@@ -3053,11 +3053,12 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			FlushErrorState();
 
 			/*
-			 * Abort the inner transaction.  This also reverts to the outer
-			 * eval_econtext and cleans it up.
+			 * Abort the inner transaction, which undoes the statement that
+			 * failed.  This also reverts to the outer eval_econtext and cleans
+			 * it up, except if the handler needs the savepoints of the block.
 			 */
 			MemoryContextSwitchTo(oldcontext);
-			plisql_abort_block(estate, subxact);
+			block_kept = plisql_abort_block(estate, subxact);
 
 			/*
 			 * Set up the stmt_mcontext stack as though we had restored our
@@ -3091,6 +3092,12 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 				ReThrowError(edata);
 			rc = handler_rc;
 
+			if (block_kept)
+			{
+				keep_return_value(estate, rc);
+				plisql_release_block(estate, subxact);
+			}
+
 			/* Restore stmt_mcontext stack and release the error data */
 			pop_stmt_mcontext(estate);
 			MemoryContextReset(stmt_mcontext);
@@ -3116,7 +3123,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 			if (block_kept)
 			{
 				keep_return_value(estate, rc);
-				plisql_release_subxacts(estate, level);
+				plisql_release_block(estate, subxact);
 			}
 			pop_stmt_mcontext(estate);
 			MemoryContextReset(stmt_mcontext);
@@ -3167,6 +3174,22 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 	return PLISQL_RC_OK;
 }
 
+
+/*
+ * Is it an assignment that calls no function that could change something?  In
+ * loops that only calculate, looking for changes would take a part of the time
+ * that can be noticed.
+ */
+static inline bool
+only_calculates(PLiSQL_stmt * stmt)
+{
+	PLiSQL_expr *expr;
+
+	if (stmt->cmd_type != PLISQL_STMT_ASSIGN)
+		return false;
+	expr = ((PLiSQL_stmt_assign *) stmt)->expr;
+	return expr->expr_simple_expr != NULL && !expr->expr_simple_mutable;
+}
 
 /* ----------
  * exec_stmts			Iterate over a list of statements
@@ -3366,6 +3389,9 @@ exec_stmts(PLiSQL_execstate * estate, List *stmts)
 		/* Let the plugin know that we have finished executing this statement */
 		if (*plisql_plugin_ptr && (*plisql_plugin_ptr)->stmt_end)
 			((*plisql_plugin_ptr)->stmt_end) (estate, stmt);
+
+		if (!only_calculates(stmt))
+			plisql_keep_statement(estate);
 
 		if (rc == PLISQL_RC_GOTO &&
 			list_member_ptr(stmts, estate->goto_target))
@@ -6043,11 +6069,52 @@ set_returned_lobs(PLiSQL_execstate * estate, PLiSQL_row * row, LobCall * call)
 	returned_lobs.valid = false;
 }
 
-/* A routine starts.  The handlers restore plisql_routine_state at the end. */
-static void
-enter_routine(PLiSQL_execstate * estate)
+static bool
+contains_node(Node *node, void *wanted)
 {
-	estate->caller = plisql_routine_state.estate;
+	if (node == NULL)
+		return false;
+	if (node == wanted)
+		return true;
+	return expression_tree_walker(node, contains_node, wanted);
+}
+
+/*
+ * Is it PL/iSQL that calls this routine, and not SQL or another language that
+ * the PL/iSQL routine "caller" has called?
+ *
+ * That's the case if it's the procedure of the CALL statement that runs in the
+ * caller, or if the call is in the expression that the caller is evaluating.
+ * Not so functions in the arguments of a CALL, which are evaluated by SQL.
+ */
+static bool
+is_called_by(PLiSQL_execstate * caller, FunctionCallInfo fcinfo)
+{
+	Node	   *call = fcinfo->flinfo ? fcinfo->flinfo->fn_expr : NULL;
+
+	if (fcinfo->context != NULL && IsA(fcinfo->context, CallContext))
+		return castNode(CallContext, fcinfo->context)->params == caller->paramLI;
+
+	return call != NULL && caller->running_expr != NULL &&
+		contains_node((Node *) caller->running_expr, call);
+}
+
+/*
+ * A routine starts.  The handlers restore plisql_routine_state at the end.
+ * fcinfo is NULL for triggers and anonymous blocks.
+ */
+static void
+enter_routine(PLiSQL_execstate * estate, FunctionCallInfo fcinfo)
+{
+	PLiSQL_execstate *caller = plisql_routine_state.estate;
+
+	estate->caller = caller;
+
+	/* If the levels are the same, it makes no difference */
+	if (caller != NULL && fcinfo != NULL &&
+		caller->chain_level < estate->chain_level &&
+		is_called_by(caller, fcinfo))
+		estate->chain_level = caller->chain_level;
 	plisql_routine_state.estate = estate;
 	plisql_routine_state.call = NULL;
 }
@@ -6179,7 +6246,7 @@ take_lob_arguments(PLiSQL_execstate * estate, PLiSQL_function * func,
 	Node	   *expr = fcinfo->flinfo ? (Node *) fcinfo->flinfo->fn_expr : NULL;
 	LobCall    *call = plisql_routine_state.call;
 
-	enter_routine(estate);
+	enter_routine(estate, fcinfo);
 	if (call == NULL || !call->active || expr == NULL || !IsA(expr, FuncExpr) ||
 		!same_call((FuncExpr *) expr, &call->func))
 	{
@@ -6614,7 +6681,16 @@ exec_stmt_call(PLiSQL_execstate * estate, PLiSQL_stmt_call * stmt)
 
 	start_call_statement(estate, stmt, &lob_call);
 
+	/*
+	 * Always pass our own to CALL, so that the procedure knows who calls it.
+	 * DO would take them for the parameters of the block.
+	 */
 	paramLI = setup_param_list(estate, expr);
+	if (paramLI == NULL && stmt->is_call)
+	{
+		paramLI = estate->paramLI;
+		paramLI->parserSetupArg = expr;
+	}
 
 	before_lxid = MyProc->vxid.lxid;
 
@@ -8723,6 +8799,9 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	/* this link will be restored at exit from plisql_call_handler */
 	func->cur_estate = estate;
 	estate->caller = NULL;
+	estate->chain_level = GetCurrentTransactionNestLevel();
+	estate->running_expr = NULL;
+	estate->statement_rollback = plisql_rolls_back_statements(func);
 	estate->lob_rollback.from = 0;
 	estate->written_lob = NULL;
 	estate->lob_argument = NULL;
@@ -9488,6 +9567,19 @@ exec_stmt_forall(PLiSQL_execstate * estate, PLiSQL_stmt_forall * stmt)
 	if (bulk_targets != NIL)
 		estate->forall_bulk = bulk_start(estate, bulk_targets, stmt_mcontext);
 	push_stmt_mcontext(estate);
+
+	/*
+	 * If an iteration fails, a handler sees the rows of those before it, and
+	 * can find out here which ones these are.  The others have changed 0 rows.
+	 */
+	if (rowcounts != NULL && estate->statement_rollback)
+	{
+		for (int64 i = 0; i < count; i++)
+			plisql_collection_set(rowcounts->collection,
+								  indexes ? indexes[i] : (int32) (first + i),
+								  Int64GetDatum(0), false);
+		rowcounts->collection_flat_valid = false;
+	}
 
 	for (int64 i = 0; i < count; i++)
 	{
@@ -10334,6 +10426,7 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 										   stmt->params,
 										   curname,
 										   stmt->cursor_options);
+		plisql_remember_cursor();
 
 		/*
 		 * If cursor variable was NULL, store the generated portal name in it.
@@ -10361,6 +10454,7 @@ exec_stmt_open(PLiSQL_execstate * estate, PLiSQL_stmt_open * stmt)
 
 	portal = exec_open_cursor_query(estate, query, query_pkgoid, curname,
 									cursor_options);
+	plisql_remember_cursor();
 	check_cursor_rowtype(curvar, portal);
 	plisql_check_cursor_rowdesc(curvar, PortalVisibleTupleDesc(portal));
 
@@ -12502,6 +12596,9 @@ exec_eval_simple_expr(PLiSQL_execstate * estate,
 	ParamListInfo paramLI;
 	void	   *save_setup_arg;
 	bool		need_snapshot;
+	bool		in_use;
+	ExprState  *exprstate;
+	Expr	   *save_running_expr;
 	MemoryContext oldcontext;
 
 	/*
@@ -12511,11 +12608,11 @@ exec_eval_simple_expr(PLiSQL_execstate * estate,
 		return false;
 
 	/*
-	 * If expression is in use in current xact, don't touch it.
+	 * If the expression is in use in the current xact, because this is a
+	 * recursive call, don't touch it.  We can use the same plan with our own
+	 * ExprState, if we don't have to replan.
 	 */
-	if (unlikely(expr->expr_simple_in_use) &&
-		expr->expr_simple_lxid == curlxid)
-		return false;
+	in_use = expr->expr_simple_in_use && expr->expr_simple_lxid == curlxid;
 
 	/*
 	 * Neither use the eval tree of another user, because that user can have
@@ -12554,6 +12651,8 @@ exec_eval_simple_expr(PLiSQL_execstate * estate,
 		 */
 		expr->expr_simple_plan_lxid = curlxid;
 	}
+	else if (in_use)
+		return false;
 	else
 	{
 		/* Need to replan */
@@ -12686,6 +12785,12 @@ exec_eval_simple_expr(PLiSQL_execstate * estate,
 		PushActiveSnapshot(GetTransactionSnapshot());
 	}
 
+	if (unlikely(in_use))
+		exprstate = ExecInitExprWithParams(expr->expr_simple_expr,
+										   econtext->ecxt_param_list_info);
+	else
+		exprstate = expr->expr_simple_state;
+
 	/*
 	 * Mark expression as busy for the duration of the ExecEvalExpr call.
 	 */
@@ -12694,12 +12799,15 @@ exec_eval_simple_expr(PLiSQL_execstate * estate,
 	/*
 	 * Finally we can call the executor to evaluate the expression
 	 */
-	*result = ExecEvalExpr(expr->expr_simple_state,
+	save_running_expr = estate->running_expr;
+	estate->running_expr = expr->expr_simple_expr;
+	*result = ExecEvalExpr(exprstate,
 						   econtext,
 						   isNull);
+	estate->running_expr = save_running_expr;
 
 	/* Assorted cleanup */
-	expr->expr_simple_in_use = false;
+	expr->expr_simple_in_use = in_use;
 
 	econtext->ecxt_param_list_info = NULL;
 
@@ -15971,6 +16079,10 @@ void
 plisql_subxact_cb(SubXactEvent event, SubTransactionId mySubid,
 				  SubTransactionId parentSubid, void *arg)
 {
+	/* The routines that are running still need them, see pl_savepoint.c */
+	if (SubTransactionGoesOn())
+		return;
+
 	if (event == SUBXACT_EVENT_COMMIT_SUB || event == SUBXACT_EVENT_ABORT_SUB)
 	{
 		while (simple_econtext_stack != NULL &&

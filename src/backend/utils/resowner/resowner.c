@@ -1056,6 +1056,44 @@ ReleaseAuxProcessResourcesCallback(int code, Datum arg)
 }
 
 /*
+ * Does the owner have locks that somebody can rely on until the end of the
+ * transaction?  AccessShareLock, which all queries take, is not one of them,
+ * unless it is an advisory lock.
+ */
+bool
+ResourceOwnerHasLastingLocks(ResourceOwner owner)
+{
+	if (owner->nlocks > MAX_RESOWNER_LOCKS)
+		return true;			/* we don't know */
+	for (int i = 0; i < owner->nlocks; i++)
+	{
+		LOCALLOCKTAG *tag = &owner->locks[i]->tag;
+
+		if (tag->mode > AccessShareLock ||
+			tag->lock.locktag_type == LOCKTAG_ADVISORY)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Transfer the locks of a subtransaction's owner to its parent, as at the end
+ * of the subtransaction, but without ending it.
+ */
+void
+ResourceOwnerReassignLocks(ResourceOwner owner)
+{
+	ResourceOwner save = CurrentResourceOwner;
+	bool		overflowed = owner->nlocks > MAX_RESOWNER_LOCKS;
+
+	CurrentResourceOwner = owner;
+	LockReassignCurrentOwner(overflowed ? NULL : owner->locks,
+							 overflowed ? 0 : owner->nlocks);
+	CurrentResourceOwner = save;
+	owner->nlocks = 0;
+}
+
+/*
  * Remember that a Local Lock is owned by a ResourceOwner
  *
  * This is different from the generic ResourceOwnerRemember in that the list of

@@ -162,6 +162,8 @@ extern void ReleaseAuxProcessResources(bool isCommit);
 /* special support for local lock management */
 struct LOCALLOCK;
 extern void ResourceOwnerRememberLock(ResourceOwner owner, struct LOCALLOCK *locallock);
+extern void ResourceOwnerReassignLocks(ResourceOwner owner);
+extern bool ResourceOwnerHasLastingLocks(ResourceOwner owner);
 extern void ResourceOwnerForgetLock(ResourceOwner owner, struct LOCALLOCK *locallock);
 
 /* special support for AIO */

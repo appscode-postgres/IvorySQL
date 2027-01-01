@@ -230,14 +230,9 @@ ROLLBACK [ WORK ] TO [ SAVEPOINT ] <replaceable>savepoint_name</replaceable>;
     </listitem>
     <listitem>
      <para>
-      When an exception is handled, all changes of the block have been rolled
-      back already.  The handler can roll back to a savepoint that was set in
-      the block only if the block had changed nothing before it.
-     </para>
-    </listitem>
-    <listitem>
-     <para>
-      A routine cannot commit while one of its callers has a savepoint.
+      If <varname>plisql.statement_rollback</varname> is off for a routine, a
+      handler can roll back to a savepoint that was set in the block only if the
+      block had changed nothing before it.
      </para>
     </listitem>
     <listitem>
@@ -253,6 +248,65 @@ ROLLBACK [ WORK ] TO [ SAVEPOINT ] <replaceable>savepoint_name</replaceable>;
    statements in a trigger.  <literal>EXECUTE IMMEDIATE</literal> can run these
    statements too, and <command>COMMIT</command> and
    <command>ROLLBACK</command>.
+  </para>
+
+  <para>
+   An error in a block with exception handlers undoes only the statement that
+   failed.  The handler sees what the block has done before, and if it does not
+   raise an exception, those changes stay:
+<programlisting>
+BEGIN
+  INSERT INTO emp VALUES (1);
+  INSERT INTO emp VALUES (1);     -- violates the primary key
+EXCEPTION WHEN DUP_VAL_ON_INDEX THEN
+  NULL;                           -- the first row is still there
+END;
+</programlisting>
+   A procedure or function that <application>PL/iSQL</application> calls is not
+   a statement in this sense, but each of the statements in it is.  Undone as a
+   whole are SQL statements with all triggers and functions that they call, which
+   includes functions in the arguments of a procedure, and the blocks and calls
+   that <literal>EXECUTE IMMEDIATE</literal> runs.  <literal>FORALL</literal>
+   keeps the changes of the iterations before the one that failed.  An error that
+   no block handles undoes everything since the last <command>COMMIT</command>.
+   Settings, cursors, and locks are kept like changes of rows: a row that was
+   changed or locked before the error stays locked until the transaction ends.
+   To undo a whole block, set a savepoint at its start and roll back to it in the
+   handler.
+  </para>
+
+  <para>
+   <command>COMMIT</command> and <command>ROLLBACK</command> are allowed in
+   blocks with exception handlers, in the handlers, and in the procedures that
+   are called there, but not in triggers, in functions, and in blocks that
+   <literal>EXECUTE IMMEDIATE</literal> runs.  They end all savepoints.
+  </para>
+
+  <para>
+   In such a block, each statement that changes something needs its own
+   transaction ID, and so does each iteration of <literal>FORALL</literal>.
+   When there are more than 64 of them, other sessions need much more time to
+   read the rows that the transaction has written, until it ends, and a standby
+   server that is started meanwhile accepts no connections before that.  A
+   program that changes many rows one by one should use a single statement
+   instead, or <command>COMMIT</command> after every few hundred rows.
+  </para>
+
+  <para>
+   In <productname>PostgreSQL</productname> and its
+   <application>PL/pgSQL</application>, an error undoes the whole block, and a
+   block with exception handlers cannot commit.  For programs that rely on this,
+   <varname>plisql.statement_rollback</varname> can be set to
+   <literal>off</literal>.  The default is <literal>on</literal>.  Only
+   superusers, and users with the <literal>SET</literal> privilege on the
+   parameter, can change it.  It can also be set for a single function or
+   procedure, with <literal>ALTER PROCEDURE ... SET plisql.statement_rollback =
+   off</literal>.  The line <literal>#statement_rollback off</literal> before the
+   declarations has the same effect for an anonymous block, a function or
+   procedure that is not in a package, or a package body, including everything in
+   it, and needs no privilege.  What counts is the setting of the routine that
+   has the block, and not that of its callers.  But a procedure cannot commit if
+   one of its callers is in a block that is to be undone as a whole.
   </para>
 
   <para>

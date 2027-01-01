@@ -465,17 +465,35 @@ NOTICE:  rows: 3
 NOTICE:  total: 10
 NOTICE:  duplicate
 SELECT id, v FROM mi_small;
- id | v 
-----+---
- 1  | e
- 2  | e
- 3  | e
-(3 rows)
+ id  | v 
+-----+---
+ 1   | a
+ 2   | a
+ 3   | a
+ 2   | b
+ 100 | d
+ 200 | d
+ 300 | d
+ 1   | C
+ 2   | C
+ 3   | B
+ 1   | e
+ 2   | e
+ 3   | e
+(13 rows)
 
 SELECT id FROM mi_dates;
- id 
-----
-(0 rows)
+ id  
+-----
+ 2
+ 2
+ 2
+ 3
+ 4
+ 100
+ 200
+ 300
+(8 rows)
 
 -- a routine keeps working when a sequence or table is replaced
 CREATE PROCEDURE mi_proc AS

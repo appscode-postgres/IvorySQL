@@ -99,7 +99,8 @@ SELECT a FROM nr WHERE a >= 20;
  a  
 ----
  20
-(1 row)
+ 21
+(2 rows)
 
 -- errors
 CREATE FUNCTION nr_f RETURN int IS BEGIN EXECUTE IMMEDIATE 'COMMIT'; RETURN 1; END;

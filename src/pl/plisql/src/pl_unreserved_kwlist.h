@@ -136,6 +136,7 @@ PG_KEYWORD("self", K_SELF)
 PG_KEYWORD("slice", K_SLICE)
 PG_KEYWORD("sqlstate", K_SQLSTATE)
 PG_KEYWORD("stacked", K_STACKED)
+PG_KEYWORD("statement_rollback", K_STATEMENT_ROLLBACK)
 PG_KEYWORD("static", K_STATIC)
 /* absent from unreserved_keyword for the same reason as "type" below */
 PG_KEYWORD("subtype", K_SUBTYPE)
