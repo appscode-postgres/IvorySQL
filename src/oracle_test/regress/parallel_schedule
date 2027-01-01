@@ -368,6 +368,9 @@ test: ora_rename
 
 test: ora_view_properties
 
+# changes the types of columns behind views
+test: ora_view_column_types
+
 # binds without types, and to statements made with PREPARE
 test: ora_bind_modes
 

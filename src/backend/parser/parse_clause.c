@@ -45,6 +45,7 @@
 #include "parser/parse_type.h"
 #include "parser/parser.h"
 #include "parser/parsetree.h"
+#include "rewrite/rewriteHandler.h"
 #include "rewrite/rewriteManip.h"
 #include "utils/builtins.h"
 #include "utils/catcache.h"
@@ -225,6 +226,10 @@ setTargetTable(ParseState *pstate, RangeVar *relation,
 
 	if(rel_is_force_view(RelationGetRelid(pstate->p_target_relation)))
 	{
+		/* The stored text can only be read by the Oracle parser */
+		if (compatible_db != ORA_PARSER)
+			report_invalid_view(pstate->p_target_relation);
+
 		relation_close(pstate->p_target_relation, RowExclusiveLock);
 		compile_force_view(RelationGetRelid(pstate->p_target_relation));
 		pstate->p_target_relation = parserOpenTable(pstate, relation,

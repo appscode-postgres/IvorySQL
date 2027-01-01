@@ -60,6 +60,7 @@
 #include "utils/packagecache.h"
 #include "utils/catcache.h"
 #include "commands/packagecmds.h"
+#include "commands/view.h"
 #include "commands/proclang.h"
 #include "commands/extension.h"
 #include "parser/parse_type.h"
@@ -360,6 +361,9 @@ CreatePackage_internal(const char *pkgname,
 
 	/* compile a package */
 	CommandCounterIncrement();
+
+	if (is_update)
+		invalidate_views_of_package_types(packageoid);
 
 	/*
 	 * If check_function_bodies is off, this accepts any source, and only

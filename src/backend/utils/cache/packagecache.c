@@ -692,12 +692,17 @@ set_pkgtype_from_funcexpr(FuncExpr *expr)
 			funcexpr->funcid != expr->funcid)
 			elog(ERROR, "maybe search_path has changed from view create");
 
-		/* PIPELINED can have been added or removed */
-		if (funcexpr->funcretset != expr->funcretset)
+		/*
+		 * PIPELINED can have been added or removed.  The query around the
+		 * call has been made for the type that the function had.
+		 */
+		if (funcexpr->funcretset != expr->funcretset ||
+			funcexpr->funcresulttype != expr->funcresulttype)
 			ereport(ERROR,
 					(errcode(ERRCODE_DATATYPE_MISMATCH),
 					 errmsg("result type of function \"%s\" has changed",
-							strVal(llast(fn->funcname)))));
+							strVal(llast(fn->funcname))),
+					 errhint("Create the view or other object that calls the function again.")));
 
 		/*
 		 * maybe out parameter has change its resulttype

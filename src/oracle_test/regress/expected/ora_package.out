@@ -3424,7 +3424,7 @@ ERROR:  package, relation or view does not exist
 LINE 1: SELECT test_f(1.45) FROM dual;
                ^
 SELECT * FROM test_f_view_f;
-ERROR:  package, relation or view does not exist
+ERROR:  view "public.test_f_view_f" has errors
 --clean data
 DROP VIEW test_f_view_f;
 DROP FUNCTION test_f;

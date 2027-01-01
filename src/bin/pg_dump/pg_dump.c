@@ -18753,7 +18753,7 @@ appendForceViewStmt(Archive *fout, PQExpBuffer q, const TableInfo *tbinfo)
 	}
 
 	appendPQExpBuffer(query,
-		"SELECT source, EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a "
+		"SELECT COALESCE(pg_catalog.pg_get_viewdef(fvoid), source), EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a "
 		"WHERE a.attrelid = fvoid AND a.attnum > 0 AND (a.attacl IS NOT NULL "
 		"OR EXISTS (SELECT 1 FROM pg_catalog.pg_attrdef d "
 		"WHERE d.adrelid = fvoid AND d.adnum = a.attnum) "
@@ -18791,7 +18791,7 @@ appendForceViewStmt(Archive *fout, PQExpBuffer q, const TableInfo *tbinfo)
 		"    PERFORM pg_catalog.set_config('ivorysql.identifier_case_switch', ");
 	appendStringLiteralAH(body, ident_case, fout);
 	appendPQExpBufferStr(body, ", true);\n    EXECUTE ");
-	source = PQgetvalue(res, 0, 0);
+	source = PQgetvalue(res, 0, 0);	/* with the present name of the view, if the server knows it */
 	header_len = tbinfo->forceview_case == 'u' ? forceViewHeaderLength(source) : 0;
 	if (header_len > 0 &&
 		(nonemptyReloptions(tbinfo->reloptions) || tbinfo->checkoption ||

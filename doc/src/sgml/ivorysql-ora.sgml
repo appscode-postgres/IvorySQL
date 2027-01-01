@@ -1702,6 +1702,74 @@ ALTER TABLE <replaceable>table</replaceable> MODIFY { CONSTRAINT <replaceable>na
 SELECT fvoid::regclass FROM pg_force_view;
 </programlisting>
   </para>
+
+  <para>
+   All views that depend on an invalid view are invalid, too, also over several
+   levels, because its columns can have other types when it is compiled again.
+   The same is true for views that call a function or package with a
+   <literal>%TYPE</literal> or <literal>%ROWTYPE</literal> of a changed table.
+   Some changes are refused instead:
+  </para>
+
+  <itemizedlist>
+   <listitem><para>The type of a column can't be changed if a materialized view
+    uses it, directly or through other views.</para></listitem>
+   <listitem><para>A view isn't compiled if the name or the type of one of its
+    columns has changed, and a rule, a policy or another object apart from views
+    depends on that column, or a column of a table has the row type of the
+    view.  Drop that object, and create it again afterwards.</para></listitem>
+   <listitem><para>An object that was made for the former type of a column of a
+    view, or of a result or parameter of a <application>PL/iSQL</application>
+    function, raises an error when it is used.  This can be a default value, an
+    index expression or a materialized view that calls a function with a
+    <literal>%TYPE</literal>.  Create the object again.</para></listitem>
+   <listitem><para>Functions with a <literal>%TYPE</literal> of an invalid view
+    in their result or parameters can be called when the view has been compiled
+    again.</para></listitem>
+   <listitem><para>The options of a view can't be changed while it is
+    invalid.</para></listitem>
+   <listitem><para>In PostgreSQL mode, for example on the PostgreSQL port,
+    invalid views can't be used, and the type of a column that a view uses can't
+    be changed.</para></listitem>
+  </itemizedlist>
+
+  <para>
+   Earlier versions did not invalidate the views on further levels, so a database
+   can have views with columns of a former type.  Using them raises an error now.
+   Before such a database is upgraded with <application>pg_upgrade</application>,
+   drop and create again all views that the following block names, on the Oracle
+   port and as a superuser, together with the materialized views that depend on
+   them.  A dump that is restored with <application>psql</application> or
+   <application>pg_restore</application> doesn't need it.
+<programlisting>
+SET search_path = pg_catalog, sys;
+SET ivorysql.identifier_case_switch = normal;
+DECLARE
+  def text;
+  diff text;
+BEGIN
+  FOR r IN (SELECT c.oid, c.oid::regclass AS name FROM pg_class c JOIN pg_rewrite w ON w.ev_class = c.oid
+      WHERE c.relkind IN ('v', 'm') AND w.rulename = '_RETURN' AND c.oid &gt;= 16384
+      AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+      ORDER BY c.oid) LOOP
+    BEGIN
+      def := rtrim(pg_get_viewdef(r.oid), ';');
+      EXECUTE IMMEDIATE 'CREATE TEMPORARY VIEW checked_view AS ' || def;
+      SELECT string_agg(a.attname, ', ') INTO diff FROM pg_attribute a JOIN pg_attribute n ON n.attnum = a.attnum
+        WHERE a.attrelid = r.oid AND n.attrelid = 'pg_temp.checked_view'::regclass
+        AND a.attnum &gt; 0 AND a.atttypid &lt;&gt; n.atttypid;
+      EXECUTE IMMEDIATE 'DROP VIEW pg_temp.checked_view';
+      IF diff IS NOT NULL THEN
+        RAISE NOTICE 'create % again, its columns have other types now: %', r.name, diff;
+      END IF;
+    EXCEPTION WHEN OTHERS THEN
+      RAISE NOTICE 'check %: %', r.name, SQLERRM;
+    END;
+  END LOOP;
+END;
+/
+</programlisting>
+  </para>
  </sect2>
 
  <sect2 id="ivorysql-ora-split-merge">

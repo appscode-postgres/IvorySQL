@@ -27,8 +27,11 @@
 #include "catalog/pg_attrdef.h"
 #include "catalog/pg_depend.h"
 #include "catalog/pg_force_view.h"
-#include "catalog/pg_rewrite.h"		
+#include "catalog/pg_package.h"
+#include "catalog/pg_proc.h"
+#include "catalog/pg_rewrite.h"
 #include "catalog/pg_seclabel.h"
+#include "catalog/pg_type.h"
 #include "commands/comment.h"
 #include "commands/defrem.h"
 #include "commands/seclabel.h"
@@ -40,13 +43,17 @@
 #include "nodes/pg_list.h"
 #include "parser/analyze.h"
 #include "parser/parse_coerce.h"
+#include "parser/parse_package.h"
+#include "parser/parse_type.h"
 #include "parser/parser.h"
+#include "parser/scansup.h"
 #include "rewrite/rewriteDefine.h"
 #include "rewrite/rewriteHandler.h"
 #include "rewrite/rewriteSupport.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
+#include "utils/formatting.h"
 #include "utils/memutils.h"
 #include "utils/syscache.h"
 #include "utils/lsyscache.h"
@@ -58,6 +65,7 @@
 
 static void checkViewColumns(TupleDesc newdesc, TupleDesc olddesc);
 static List *get_view_options(Oid viewid);
+static Oid	get_select_rule_relation(Oid ruleid);
 
 /*
  * What belongs to a column of an invalid view.  The columns are still in
@@ -884,9 +892,115 @@ rel_is_force_view(Oid relid)
 }
 
 /*
+ * Parse the stored text of a force view.  Quoted names mean what they meant
+ * when the text was stored.
+ */
+static ViewStmt *
+parse_force_view_def(Oid viewoid, const char *source, char ident_case)
+{
+	volatile int save_case_switch = identifier_case_switch;
+	List	   *volatile parsetree_list = NIL;
+	Node	   *stmt;
+
+	PG_TRY();
+	{
+		identifier_case_switch =
+			ident_case == IDENT_CASE_INTERCHANGE ? INTERCHANGE :
+			ident_case == IDENT_CASE_LOWERCASE ? LOWERCASE : NORMAL;
+		parsetree_list = ora_raw_parser(source, RAW_PARSE_DEFAULT);
+	}
+	PG_FINALLY();
+	{
+		identifier_case_switch = save_case_switch;
+	}
+	PG_END_TRY();
+
+	if (list_length(parsetree_list) != 1)
+		elog(ERROR, "The definition of force view is wrong");
+	stmt = linitial_node(RawStmt, parsetree_list)->stmt;
+	if (!IsA(stmt, ViewStmt))
+		elog(ERROR, "force view %u compile fail due to metadata wrong", viewoid);
+	return (ViewStmt *) stmt;
+}
+
+/*
+ * Skip spaces and comments
+ */
+static const char *
+skip_spaces(const char *p)
+{
+	for (;;)
+	{
+		if (scanner_isspace(*p))
+			p++;
+		else if (p[0] == '-' && p[1] == '-')
+			p += strcspn(p, "\n\r");
+		else if (p[0] == '/' && p[1] == '*')
+		{
+			const char *end = strstr(p + 2, "*/");
+
+			if (end == NULL)
+				return p;
+			p = end + 2;
+		}
+		else
+			return p;
+	}
+}
+
+/*
+ * Skip a name with or without quotes
+ */
+static const char *
+skip_name(const char *p)
+{
+	if (*p != '"')
+	{
+		while (IS_HIGHBIT_SET(*p) || isalnum((unsigned char) *p) ||
+			   *p == '_' || *p == '$' || *p == '#')
+			p++;
+		return p;
+	}
+	for (p++; *p != '\0'; p++)
+	{
+		if (*p == '"' && *++p != '"')
+			break;
+	}
+	return p;
+}
+
+/*
+ * Append a name in quotes, in such a way that it is read back as the same with
+ * this setting of ivorysql.identifier_case_switch.
+ */
+static void
+append_name_for_case(StringInfo buf, const char *name, char ident_case)
+{
+	char	   *lower = asc_tolower(name, strlen(name));
+	char	   *upper = asc_toupper(name, strlen(name));
+
+	if (ident_case == IDENT_CASE_INTERCHANGE)
+	{
+		if (strcmp(name, lower) == 0)
+			name = upper;
+		else if (strcmp(name, upper) == 0)
+			name = lower;
+	}
+	appendStringInfoChar(buf, '"');
+	for (; *name != '\0'; name++)
+	{
+		if (*name == '"')
+			appendStringInfoChar(buf, '"');
+		appendStringInfoChar(buf, *name);
+	}
+	appendStringInfoChar(buf, '"');
+}
+
+/*
  * get_force_view_def
  *
- * Retrieve the SQL definition string for a force view from pg_force_view.
+ * Retrieve the SQL definition of a force view.  This is the text as it was
+ * stored, but with the schema and the name that the view has now.
  */
 char *
 get_force_view_def(Oid viewoid)
@@ -894,7 +1008,14 @@ get_force_view_def(Oid viewoid)
 	HeapTuple	tup;
 	Datum		view_source;
 	bool		isnull;
-	char		*source;
+	char	   *source;
+	char	   *nspname = get_namespace_name(get_rel_namespace(viewoid));
+	char	   *relname = get_rel_name(viewoid);
+	char		ident_case;
+	RangeVar   *view;
+	const char *start;
+	const char *end;
+	StringInfoData buf;
 
 	tup = SearchSysCache1(FORCEVIEWOID, ObjectIdGetDatum(viewoid));
 	if (!HeapTupleIsValid(tup))
@@ -907,8 +1028,30 @@ get_force_view_def(Oid viewoid)
 		elog(ERROR, "the definition of force view %u is lost", viewoid);
 
 	source = TextDatumGetCString(view_source);
+	ident_case = ((Form_pg_force_view) GETSTRUCT(tup))->ident_case;
 	ReleaseSysCache(tup);
-	return source;
+
+	view = parse_force_view_def(viewoid, source, ident_case)->view;
+	if (nspname == NULL || relname == NULL ||
+		(strcmp(view->relname, relname) == 0 &&
+		 (view->schemaname == NULL || strcmp(view->schemaname, nspname) == 0)))
+		return source;
+
+	/* The view or its schema has another name now, or it was moved */
+	if (view->location < 0 || view->location > strlen(source))
+		return source;
+	start = source + view->location;
+	end = skip_name(start);
+	while (*skip_spaces(end) == '.')
+		end = skip_name(skip_spaces(skip_spaces(end) + 1));
+
+	initStringInfo(&buf);
+	appendBinaryStringInfo(&buf, source, start - source);
+	append_name_for_case(&buf, nspname, ident_case);
+	appendStringInfoChar(&buf, '.');
+	append_name_for_case(&buf, relname, ident_case);
+	appendStringInfoString(&buf, end);
+	return buf.data;
 }
 
 /*
@@ -1482,12 +1625,442 @@ append_view_options(StringInfo buf, Oid viewid)
 		appendStringInfoChar(buf, ')');
 }
 
+/*
+ * Find the views and materialized views with a query that uses this view or
+ * table.  Each is returned once.
+ */
+static List *
+find_dependent_views(Oid relid)
+{
+	List	   *result = NIL;
+	Relation	depRel;
+	ScanKeyData key[2];
+	SysScanDesc scan;
+	HeapTuple	tup;
+
+	depRel = table_open(DependRelationId, AccessShareLock);
+	ScanKeyInit(&key[0],
+				Anum_pg_depend_refclassid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(RelationRelationId));
+	ScanKeyInit(&key[1],
+				Anum_pg_depend_refobjid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(relid));
+	scan = systable_beginscan(depRel, DependReferenceIndexId, true,
+							  NULL, 2, key);
+	while (HeapTupleIsValid(tup = systable_getnext(scan)))
+	{
+		Form_pg_depend dep = (Form_pg_depend) GETSTRUCT(tup);
+		Oid			viewid;
+
+		if (dep->classid != RewriteRelationId)
+			continue;
+		viewid = get_select_rule_relation(dep->objid);
+		if (OidIsValid(viewid) && viewid != relid)
+			result = list_append_unique_oid(result, viewid);
+	}
+	systable_endscan(scan);
+	table_close(depRel, AccessShareLock);
+	return result;
+}
+
+/*
+ * If the rule is the query of a view or a materialized view, return the OID of
+ * that, otherwise InvalidOid.
+ */
+static Oid
+get_select_rule_relation(Oid ruleid)
+{
+	Oid			result = InvalidOid;
+	Relation	ruleRel;
+	ScanKeyData key[1];
+	SysScanDesc scan;
+	HeapTuple	tup;
+
+	ruleRel = table_open(RewriteRelationId, AccessShareLock);
+	ScanKeyInit(&key[0],
+				Anum_pg_rewrite_oid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(ruleid));
+	scan = systable_beginscan(ruleRel, RewriteOidIndexId, true,
+							  NULL, 1, key);
+	tup = systable_getnext(scan);
+	if (HeapTupleIsValid(tup) &&
+		strcmp(NameStr(((Form_pg_rewrite) GETSTRUCT(tup))->rulename),
+			   ViewSelectRuleName) == 0)
+		result = ((Form_pg_rewrite) GETSTRUCT(tup))->ev_class;
+	systable_endscan(scan);
+	table_close(ruleRel, AccessShareLock);
+	return result;
+}
+
+/*
+ * The type of something that this view uses is about to change.  A materialized
+ * view has stored values of the old type, so that isn't possible if there is
+ * one that depends on the view.
+ */
+static void
+check_no_dependent_matview(Oid viewid)
+{
+	check_stack_depth();
+
+	foreach_oid(depid, find_dependent_views(viewid))
+	{
+		if (get_rel_relkind(depid) == RELKIND_MATVIEW)
+		{
+			ObjectAddress matview;
+			ObjectAddress view;
+
+			ObjectAddressSet(matview, RelationRelationId, depid);
+			ObjectAddressSet(view, RelationRelationId, viewid);
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("cannot alter type of a column used by a view or rule"),
+					 errdetail("%s depends on %s.",
+							   getObjectDescription(&matview, false),
+							   getObjectDescription(&view, false))));
+		}
+		check_no_dependent_matview(depid);
+	}
+}
+
+/*
+ * Does a materialized view depend on this view, directly or through others?
+ */
+static bool
+has_dependent_matview(Oid viewid)
+{
+	check_stack_depth();
+
+	foreach_oid(depid, find_dependent_views(viewid))
+	{
+		if (get_rel_relkind(depid) == RELKIND_MATVIEW ||
+			has_dependent_matview(depid))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * invalidate_view_of_rule
+ *
+ * The type of a column or function that this rule uses is about to change.  If
+ * it is the query of a view, make the view invalid, and all views that depend
+ * on it.  Returns false if it is another rule, or the query of a materialized
+ * view.
+ */
+bool
+invalidate_view_of_rule(Oid ruleid)
+{
+	Oid			viewid = get_select_rule_relation(ruleid);
+
+	if (!OidIsValid(viewid))
+	{
+		/*
+		 * If the rule is gone, its view has become invalid together with
+		 * another one.
+		 */
+		ObjectAddress rule;
+
+		ObjectAddressSet(rule, RewriteRelationId, ruleid);
+		return getObjectDescription(&rule, true) == NULL;
+	}
+	if (get_rel_relkind(viewid) != RELKIND_VIEW)
+		return false;
+
+	check_no_dependent_matview(viewid);
+	make_view_invalid(viewid);
+	return true;
+}
+
+/*
+ * Find the rules that call this function, or one of this package
+ */
+static List *
+find_rules_of_routine(Oid classid, Oid objid)
+{
+	List	   *rules = NIL;
+	Relation	depRel;
+	ScanKeyData key[2];
+	SysScanDesc scan;
+	HeapTuple	tup;
+
+	depRel = table_open(DependRelationId, AccessShareLock);
+	ScanKeyInit(&key[0],
+				Anum_pg_depend_refclassid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(classid));
+	ScanKeyInit(&key[1],
+				Anum_pg_depend_refobjid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(objid));
+	scan = systable_beginscan(depRel, DependReferenceIndexId, true,
+							  NULL, 2, key);
+	while (HeapTupleIsValid(tup = systable_getnext(scan)))
+	{
+		Form_pg_depend dep = (Form_pg_depend) GETSTRUCT(tup);
+
+		if (dep->classid == RewriteRelationId)
+			rules = list_append_unique_oid(rules, dep->objid);
+	}
+	systable_endscan(scan);
+	table_close(depRel, AccessShareLock);
+	return rules;
+}
+
+/*
+ * invalidate_views_of_routine
+ *
+ * The same for all views that call this function, or one of this package.
+ * Other objects are left alone: PL/iSQL checks the types when the function is
+ * called.
+ */
+void
+invalidate_views_of_routine(Oid classid, Oid objid)
+{
+	foreach_oid(ruleid, find_rules_of_routine(classid, objid))
+		(void) invalidate_view_of_rule(ruleid);
+}
+
+typedef struct changed_call_context
+{
+	Oid			funcid;
+	int			nargs;
+	Oid		   *argtypes;		/* present types */
+	Oid			rettype;
+} changed_call_context;
+
+static bool
+changed_call_walker(Node *node, changed_call_context *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, Query))
+		return query_tree_walker((Query *) node, changed_call_walker, context, 0);
+	if (IsA(node, FuncExpr) &&
+		((FuncExpr *) node)->function_from == FUNC_FROM_PG_PROC &&
+		((FuncExpr *) node)->funcid == context->funcid)
+	{
+		FuncExpr   *call = (FuncExpr *) node;
+		int			i = 0;
+
+		if (call->funcresulttype != context->rettype)
+			return true;
+		foreach_ptr(Node, arg, call->args)
+		{
+			if (i < context->nargs &&
+				!IsBinaryCoercible(exprType(arg), context->argtypes[i]))
+				return true;
+			i++;
+		}
+	}
+	return expression_tree_walker(node, changed_call_walker, context);
+}
+
+/*
+ * The present type for the name of a type that pg_proc has for a function, or
+ * InvalidOid if it doesn't exist any more
+ */
+static Oid
+present_type(const char *name, Oid declared)
+{
+	TypeName   *tname;
+	PkgType    *pkgtype;
+	Oid			result = InvalidOid;
+	Type		typtup;
+
+	if (name == NULL || name[0] == '\0')
+		return declared;
+	tname = (TypeName *) stringToNode(name);
+	pkgtype = LookupPkgTypeByTypename(tname, true);
+	if (pkgtype != NULL)
+		return pkgtype->basetypid;
+	typtup = LookupOraTypeName(NULL, tname, NULL, true);
+	if (typtup != NULL)
+	{
+		if (((Form_pg_type) GETSTRUCT(typtup))->typisdefined)
+			result = typeTypeId(typtup);
+		ReleaseSysCache(typtup);
+	}
+	return result;
+}
+
+/*
+ * invalidate_views_of_package_types
+ *
+ * A package has been replaced, and functions can have a %TYPE of its variables.
+ * Make the views invalid that call such a function, if its types are other ones
+ * now.  If a type is gone, the function can't be called, which is an error when
+ * the view is used.
+ */
+void
+invalidate_views_of_package_types(Oid pkgoid)
+{
+	List	   *funcs = NIL;
+	Relation	depRel;
+	ScanKeyData key[2];
+	SysScanDesc scan;
+	HeapTuple	tup;
+
+	depRel = table_open(DependRelationId, AccessShareLock);
+	ScanKeyInit(&key[0],
+				Anum_pg_depend_refclassid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(PackageRelationId));
+	ScanKeyInit(&key[1],
+				Anum_pg_depend_refobjid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(pkgoid));
+	scan = systable_beginscan(depRel, DependReferenceIndexId, true,
+							  NULL, 2, key);
+	while (HeapTupleIsValid(tup = systable_getnext(scan)))
+	{
+		Form_pg_depend dep = (Form_pg_depend) GETSTRUCT(tup);
+
+		if (dep->deptype == DEPENDENCY_TYPE &&
+			dep->classid == ProcedureRelationId)
+			funcs = list_append_unique_oid(funcs, dep->objid);
+	}
+	systable_endscan(scan);
+	table_close(depRel, AccessShareLock);
+
+	foreach_oid(funcid, funcs)
+	{
+		changed_call_context context;
+		List	   *rules = find_rules_of_routine(ProcedureRelationId, funcid);
+		Form_pg_proc proc;
+		char	  **argnames = NULL;
+		char	   *retname = NULL;
+		bool		gone;
+
+		if (rules == NIL)
+			continue;
+		tup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
+		if (!HeapTupleIsValid(tup))
+			continue;
+		proc = (Form_pg_proc) GETSTRUCT(tup);
+		get_func_typename_info(tup, &argnames, &retname);
+		context.funcid = funcid;
+		context.rettype = present_type(retname, proc->prorettype);
+		context.nargs = 0;
+		gone = !OidIsValid(context.rettype);
+		context.argtypes = palloc0_array(Oid, proc->pronargs + 1);
+
+		/* If there are OUT parameters, the names are those of all parameters */
+		if (heap_attisnull(tup, Anum_pg_proc_proallargtypes, NULL))
+		{
+			context.nargs = proc->pronargs;
+			for (int i = 0; i < proc->pronargs; i++)
+			{
+				context.argtypes[i] = present_type(argnames ? argnames[i] : NULL,
+												   proc->proargtypes.values[i]);
+				gone |= !OidIsValid(context.argtypes[i]);
+			}
+		}
+		ReleaseSysCache(tup);
+		if (gone)
+			continue;
+
+		foreach_oid(ruleid, rules)
+		{
+			Oid			viewid = get_select_rule_relation(ruleid);
+			Relation	view;
+			bool		changed = false;
+
+			if (!OidIsValid(viewid) || get_rel_relkind(viewid) != RELKIND_VIEW)
+				continue;
+			view = relation_open(viewid, AccessShareLock);
+			if (view->rd_rules != NULL)
+				changed = changed_call_walker((Node *) get_view_query(view), &context);
+			relation_close(view, AccessShareLock);
+			if (changed && !has_dependent_matview(viewid))
+				make_view_invalid(viewid);
+		}
+	}
+}
+
+/*
+ * Check whether a view that became invalid can have these columns now.
+ *
+ * Views that used it have become invalid, too, but there can be other objects
+ * that have been made for the old columns, such as rules and policies.
+ */
+static void
+check_changed_columns(Relation rel, TupleDesc newdesc)
+{
+	TupleDesc	olddesc = RelationGetDescr(rel);
+	Bitmapset  *changed = NULL;
+	Relation	depRel;
+	ScanKeyData key[2];
+	SysScanDesc scan;
+	HeapTuple	tup;
+
+	for (int i = 0; i < olddesc->natts; i++)
+	{
+		Form_pg_attribute oldattr = TupleDescAttr(olddesc, i);
+		Form_pg_attribute newattr = i < newdesc->natts ?
+			TupleDescAttr(newdesc, i) : NULL;
+
+		if (newattr == NULL ||
+			strcmp(NameStr(newattr->attname), NameStr(oldattr->attname)) != 0 ||
+			newattr->atttypid != oldattr->atttypid ||
+			newattr->attcollation != oldattr->attcollation)
+			changed = bms_add_member(changed, i + 1);
+	}
+	if (changed == NULL)
+		return;
+
+	/* A column of a table can have the row type of the view */
+	find_composite_type_dependencies(rel->rd_rel->reltype, rel, NULL);
+
+	depRel = table_open(DependRelationId, AccessShareLock);
+	ScanKeyInit(&key[0],
+				Anum_pg_depend_refclassid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(RelationRelationId));
+	ScanKeyInit(&key[1],
+				Anum_pg_depend_refobjid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(RelationGetRelid(rel)));
+	scan = systable_beginscan(depRel, DependReferenceIndexId, true,
+							  NULL, 2, key);
+	while (HeapTupleIsValid(tup = systable_getnext(scan)))
+	{
+		Form_pg_depend dep = (Form_pg_depend) GETSTRUCT(tup);
+		ObjectAddress dependent;
+
+		/*
+		 * Objects that refer to the view as a whole may still work.  If not,
+		 * the rewriter finds out when they are used.
+		 */
+		if (dep->deptype != DEPENDENCY_NORMAL ||
+			dep->classid == AttrDefaultRelationId ||
+			!bms_is_member(dep->refobjsubid, changed))
+			continue;
+
+		ObjectAddressSubSet(dependent, dep->classid, dep->objid, dep->objsubid);
+		ereport(ERROR,
+				(errcode(ERRCODE_DEPENDENT_OBJECTS_STILL_EXIST),
+				 errmsg("cannot change the columns of view \"%s\" because other objects depend on them",
+						RelationGetRelationName(rel)),
+				 errdetail("%s depends on column \"%s\", which has another type or name now.",
+						   getObjectDescription(&dependent, false),
+						   NameStr(TupleDescAttr(olddesc, dep->refobjsubid - 1)->attname)),
+				 errhint("Drop the object, and create it again after the view has been compiled.")));
+	}
+	systable_endscan(scan);
+	table_close(depRel, AccessShareLock);
+}
+
 /* 
  * make_view_invalid
  *
  *		Make a view to force view, which is an invalid state.
  *		Currently, the invalidation of a view cannot be issued explicitly. 
  *		In most cases, it is caused by the deletion of dependent objects.
+ *		The views that use this view become invalid, too, because its columns
+ *		can have other types when it is compiled again.
  */
 bool
 make_view_invalid(Oid viewid)
@@ -1503,6 +2076,16 @@ make_view_invalid(Oid viewid)
 
 	if (rel_is_force_view(viewid))
 		return true;
+
+	check_stack_depth();
+	foreach_oid(depid, find_dependent_views(viewid))
+	{
+		if (get_rel_relkind(depid) == RELKIND_VIEW)
+			make_view_invalid(depid);
+	}
+
+	/* Routines that use its type have to be compiled again */
+	check_function_depend_on_relation(viewid);
 
 	/*
 	 * TODO:
@@ -1667,13 +2250,10 @@ make_view_valid(List *tlist, Oid viewOid, List *options, Query *viewParse)
 	/* Ensure the view is not currently in use. */
 	CheckTableNotInUse(rel, "COMPILE FORCE VIEW");
 
-	oldcolumns = take_hidden_columns(rel);
-
-	/*
-	 * Compare the new and old column lists.
-	 */
+	/* Compare the columns with those that the view had before */
 	descriptor = BuildDescForRelation(attrList);
-	checkViewColumns(descriptor, rel->rd_att);
+	check_changed_columns(rel, descriptor);
+	oldcolumns = take_hidden_columns(rel);
 
 	/*
 	 * Add new columns if needed using ALTER TABLE infrastructure.
