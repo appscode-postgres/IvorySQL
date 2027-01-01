@@ -101,7 +101,7 @@ SELECT syn_hr.emp_seq.CURRVAL FROM dual;
 BEGIN;
 LOCK TABLE emp IN EXCLUSIVE MODE;
 SELECT relation::regclass, mode FROM pg_locks
-  WHERE relation = 'syn_hr.emp'::regclass;
+  WHERE relation = 'syn_hr.emp'::regclass AND pid = pg_backend_pid();
 ROLLBACK;
 -- a view stands on the target, and survives the synonym
 CREATE VIEW v_emp AS SELECT emp.id, name FROM emp;

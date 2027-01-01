@@ -264,7 +264,7 @@ SELECT "Abc" FROM t_48; -- ERROR
 ERROR:  "Abc": invalid identifier
 LINE 1: SELECT "Abc" FROM t_48;
                ^
-SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48');
+SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48') ORDER BY attname;
  attname  
 ----------
  abc
@@ -299,7 +299,7 @@ SELECT "Abc" FROM t_48;
 -----
 (0 rows)
 
-SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48');
+SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48') ORDER BY attname;
  attname  
 ----------
  Abc
@@ -334,7 +334,7 @@ SELECT "Abc" FROM t_48; -- ERROR
 ERROR:  "Abc": invalid identifier
 LINE 1: SELECT "Abc" FROM t_48;
                ^
-SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48');
+SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48') ORDER BY attname;
  attname  
 ----------
  ABC
@@ -846,7 +846,7 @@ SELECT "Abc" FROM t_48;
 -----
 (0 rows)
 
-SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48');
+SELECT attname FROM pg_attribute WHERE attrelid = (SELECT oid FROM pg_class WHERE relname = 't_48') ORDER BY attname;
  attname  
 ----------
  Abc

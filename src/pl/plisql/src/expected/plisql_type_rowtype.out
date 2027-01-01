@@ -3368,7 +3368,7 @@ SELECT prostatus FROM PG_PROC WHERE PRONAME LIKE 'fun1';
  v
 (1 row)
 
-SELECT TEXT FROM SYS.ALL_SOURCE WHERE NAME LIKE 'FUN1';
+SELECT TEXT FROM SYS.ALL_SOURCE WHERE NAME LIKE 'FUN1' ORDER BY LINE;
                text               
 ----------------------------------
  FUNCTION public.fun1(id integer)+
@@ -3387,7 +3387,7 @@ SELECT TEXT FROM SYS.ALL_SOURCE WHERE NAME LIKE 'FUN1';
 (7 rows)
 
 SELECT object_name,package_name,subprogram_id,argument_name,position,sequence,data_level,data_type,defaulted,default_value,default_length,in_out,data_length,data_precision,data_scale,
-  radix,type_name,type_subname,type_object_type,pls_type,char_length,char_used,origin_con_id FROM SYS.ALL_ARGUMENTS where OBJECT_NAME like 'FUN1';
+  radix,type_name,type_subname,type_object_type,pls_type,char_length,char_used,origin_con_id FROM SYS.ALL_ARGUMENTS where OBJECT_NAME like 'FUN1' ORDER BY POSITION;
  object_name | package_name | subprogram_id | argument_name | position | sequence | data_level | data_type | defaulted | default_value | default_length | in_out | data_length | data_precision | data_scale | radix | type_name | type_subname | type_object_type | pls_type | char_length | char_used | origin_con_id 
 -------------+--------------+---------------+---------------+----------+----------+------------+-----------+-----------+---------------+----------------+--------+-------------+----------------+------------+-------+-----------+--------------+------------------+----------+-------------+-----------+---------------
  FUN1        |              | 1             |               | 0        | 1        | 0          | NUMBER    | N         |               |                | OUT    | 22          | 38             |            | 10    |           |              |                  | INTEGER  | 0           | 0         | 0
@@ -3412,7 +3412,7 @@ SELECT prostatus FROM PG_PROC WHERE PRONAME LIKE 'fun2';
  v
 (1 row)
 
-SELECT TEXT FROM SYS.ALL_SOURCE WHERE NAME LIKE 'FUN2';
+SELECT TEXT FROM SYS.ALL_SOURCE WHERE NAME LIKE 'FUN2' ORDER BY LINE;
                text               
 ----------------------------------
  FUNCTION public.fun2(id integer)+
@@ -3431,7 +3431,7 @@ SELECT TEXT FROM SYS.ALL_SOURCE WHERE NAME LIKE 'FUN2';
 (7 rows)
 
 SELECT object_name,package_name,subprogram_id,argument_name,position,sequence,data_level,data_type,defaulted,default_value,default_length,in_out,data_length,data_precision,data_scale,
-  radix,type_name,type_subname,type_object_type,pls_type,char_length,char_used,origin_con_id FROM SYS.ALL_ARGUMENTS where OBJECT_NAME like 'FUN2';
+  radix,type_name,type_subname,type_object_type,pls_type,char_length,char_used,origin_con_id FROM SYS.ALL_ARGUMENTS where OBJECT_NAME like 'FUN2' ORDER BY POSITION;
  object_name | package_name | subprogram_id | argument_name | position | sequence | data_level | data_type | defaulted | default_value | default_length | in_out | data_length | data_precision | data_scale | radix | type_name | type_subname | type_object_type | pls_type | char_length | char_used | origin_con_id 
 -------------+--------------+---------------+---------------+----------+----------+------------+-----------+-----------+---------------+----------------+--------+-------------+----------------+------------+-------+-----------+--------------+------------------+----------+-------------+-----------+---------------
  FUN2        |              | 1             |               | 0        | 1        | 0          | NUMBER    | N         |               |                | OUT    | 22          | 38             |            | 10    |           |              |                  | INTEGER  | 0           | 0         | 0
@@ -3458,7 +3458,7 @@ SELECT prostatus FROM PG_PROC WHERE PRONAME LIKE 'fun2';
  i
 (1 row)
 
-SELECT TEXT FROM ALL_SOURCE WHERE NAME LIKE 'FUN2';
+SELECT TEXT FROM ALL_SOURCE WHERE NAME LIKE 'FUN2' ORDER BY LINE;
                text               
 ----------------------------------
  FUNCTION public.fun2(id integer)+
@@ -3479,7 +3479,7 @@ SELECT TEXT FROM ALL_SOURCE WHERE NAME LIKE 'FUN2';
 (8 rows)
 
 SELECT object_name,package_name,subprogram_id,argument_name,position,sequence,data_level,data_type,defaulted,default_value,default_length,in_out,data_length,data_precision,data_scale,
-  radix,type_name,type_subname,type_object_type,pls_type,char_length,char_used,origin_con_id FROM SYS.ALL_ARGUMENTS where OBJECT_NAME like 'FUN2';
+  radix,type_name,type_subname,type_object_type,pls_type,char_length,char_used,origin_con_id FROM SYS.ALL_ARGUMENTS where OBJECT_NAME like 'FUN2' ORDER BY POSITION;
  object_name | package_name | subprogram_id | argument_name | position | sequence | data_level | data_type | defaulted | default_value | default_length | in_out | data_length | data_precision | data_scale | radix | type_name | type_subname | type_object_type | pls_type | char_length | char_used | origin_con_id 
 -------------+--------------+---------------+---------------+----------+----------+------------+-----------+-----------+---------------+----------------+--------+-------------+----------------+------------+-------+-----------+--------------+------------------+----------+-------------+-----------+---------------
  FUN2        |              | 1             |               | 0        | 1        | 0          | NUMBER    | N         |               |                | OUT    | 22          | 38             |            | 10    |           |              |                  | INTEGER  | 0           | 0         | 0
