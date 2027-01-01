@@ -195,6 +195,7 @@ suspend_modules(SuspendedTransaction *s)
 	AtSuspend_Trigger();
 	AtSuspend_SPI();
 	AtSuspend_Notify();
+	AtSuspend_GlobalTemp();
 	AtSuspend_Storage();
 	AtSuspend_LargeObject();
 	AtSuspend_LargeObjectAPI();
@@ -342,6 +343,7 @@ resume_transaction(bool aborted)
 	if (s->depth > 1)
 		ReleaseSuspendedXactProc(s->depth);
 	MyXactFlags |= XACT_FLAGS_HADAUTONOMOUSXACT;
+	AtResume_GlobalTemp();
 	AtResume_Snapshot();
 	AtResume_PgStat();
 	MemoryContextSwitchTo(s->memcontext);

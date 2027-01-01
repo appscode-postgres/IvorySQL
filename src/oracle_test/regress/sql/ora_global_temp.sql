@@ -207,3 +207,134 @@ DROP PACKAGE gt_pkg;
 TRUNCATE TABLE gt_keep;
 DROP TABLE gt_del, gt_keep;
 DROP ROLE regress_gt_user;
+
+-- An autonomous transaction has rows of its own in a table with ON COMMIT
+-- DELETE ROWS
+CREATE GLOBAL TEMPORARY TABLE gt_ad (id int PRIMARY KEY, c clob) ON COMMIT DELETE ROWS;
+CREATE GLOBAL TEMPORARY TABLE gt_ap (id int PRIMARY KEY, c clob) ON COMMIT PRESERVE ROWS;
+CREATE PROCEDURE gt_auto_d(x int) IS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  n1 int; n2 int; l int; n3 int;
+BEGIN
+  SELECT count(*) INTO n1 FROM gt_ad;
+  INSERT INTO gt_ad VALUES (x, rpad('i', 9000, 'n'));
+  SELECT count(*), max(length(c)) INTO n2, l FROM gt_ad;
+  COMMIT;
+  SELECT count(*) INTO n3 FROM gt_ad;
+  RAISE NOTICE 'inner: % rows, then % with length %, after COMMIT %', n1, n2, l, n3;
+END;
+/
+BEGIN
+  INSERT INTO gt_ad VALUES (1, rpad('o', 8000, 'u')), (2, 'two');
+  FOR r IN (SELECT id, length(c) AS l, substr(c, 1, 2) AS s FROM gt_ad ORDER BY id) LOOP
+    gt_auto_d(r.id);
+    RAISE NOTICE 'outer: % % %', r.id, r.l, r.s;
+  END LOOP;
+  INSERT INTO gt_ad VALUES (3, 'three');
+  RAISE NOTICE 'outer: % rows', (SELECT count(*) FROM gt_ad);
+  COMMIT;
+  RAISE NOTICE 'outer: % rows after COMMIT', (SELECT count(*) FROM gt_ad);
+END;
+/
+START TRANSACTION;
+CALL gt_auto_d(1);
+INSERT INTO gt_ad VALUES (1, 'a');
+SAVEPOINT s;
+TRUNCATE TABLE gt_ad;
+CALL gt_auto_d(1);
+INSERT INTO gt_ad VALUES (9, 'nine');
+CALL gt_auto_d(2);
+SELECT id FROM gt_ad;
+ROLLBACK TO s;
+SELECT id FROM gt_ad;
+COMMIT;
+
+-- With ON COMMIT PRESERVE ROWS, each of them sees what the other one has
+-- committed
+CREATE PROCEDURE gt_auto_p(x int, undo boolean DEFAULT false) IS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  n int;
+BEGIN
+  SELECT count(*) INTO n FROM gt_ap;
+  RAISE NOTICE 'inner: % rows', n;
+  INSERT INTO gt_ap VALUES (x, rpad('i', 9000, 'n'));
+  IF undo THEN ROLLBACK; ELSE COMMIT; END IF;
+END;
+/
+START TRANSACTION;
+INSERT INTO gt_ap VALUES (1, rpad('o', 8000, 'u'));
+CALL gt_auto_p(2);
+SELECT id, length(c) FROM gt_ap ORDER BY id;
+ROLLBACK;
+SELECT id, length(c) FROM gt_ap ORDER BY id;
+START TRANSACTION;
+INSERT INTO gt_ap VALUES (1, 'a');
+CALL gt_auto_p(3, true);
+CALL gt_auto_p(4);
+ROLLBACK;
+SELECT id FROM gt_ap ORDER BY id;
+TRUNCATE TABLE gt_ap;
+START TRANSACTION;
+CALL gt_auto_p(1);
+ROLLBACK;
+SELECT id FROM gt_ap ORDER BY id;
+-- rows would get lost here
+START TRANSACTION;
+TRUNCATE TABLE gt_ap;
+CALL gt_auto_p(2);
+ROLLBACK;
+SELECT id FROM gt_ap ORDER BY id;
+
+-- DDL there while the caller uses the tables
+CREATE PROCEDURE gt_auto_ddl(s varchar2) IS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  EXECUTE IMMEDIATE s;
+  COMMIT;
+  RAISE NOTICE 'done: %', s;
+EXCEPTION WHEN OTHERS THEN
+  ROLLBACK;
+  RAISE NOTICE '%: %', s, SQLERRM;
+END;
+/
+START TRANSACTION;
+INSERT INTO gt_ad VALUES (1, 'a');
+INSERT INTO gt_ap VALUES (8, 'a');
+CALL gt_auto_ddl('TRUNCATE TABLE gt_ad');
+CALL gt_auto_ddl('TRUNCATE TABLE gt_ap');
+CALL gt_auto_ddl('CREATE INDEX gt_ad_c ON gt_ad (substr(c, 1, 10))');
+CALL gt_auto_ddl('DROP TABLE gt_ap');
+CALL gt_auto_ddl('ALTER TABLE gt_ad ADD x int');
+SELECT id FROM gt_ad;
+SELECT id FROM gt_ap ORDER BY id;
+COMMIT;
+CALL gt_auto_ddl('TRUNCATE TABLE gt_ap');
+CALL gt_auto_ddl('ALTER TABLE gt_ap ADD x int');
+
+-- Nested ones
+CREATE PROCEDURE gt_nest(d int) IS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  INSERT INTO gt_ad (id) VALUES (d), (100 + d);
+  INSERT INTO gt_ap (id) VALUES (d);
+  IF d < 4 THEN gt_nest(d + 1); END IF;
+  RAISE NOTICE 'level %: %, %', d,
+    (SELECT string_agg(id::text, ' ' ORDER BY id) FROM gt_ad),
+    (SELECT string_agg(id::text, ' ' ORDER BY id) FROM gt_ap);
+  IF mod(d, 2) = 0 THEN COMMIT; ELSE ROLLBACK; END IF;
+END;
+/
+START TRANSACTION;
+INSERT INTO gt_ad (id) VALUES (0);
+INSERT INTO gt_ap (id) VALUES (0);
+CALL gt_nest(1);
+SELECT id FROM gt_ad;
+SELECT id FROM gt_ap ORDER BY id;
+ROLLBACK;
+SELECT id FROM gt_ap ORDER BY id;
+TRUNCATE TABLE gt_ap;
+DROP PROCEDURE gt_nest;
+DROP PROCEDURE gt_auto_ddl;
+DROP PROCEDURE gt_auto_p;
+DROP PROCEDURE gt_auto_d;
+DROP TABLE gt_ad, gt_ap;

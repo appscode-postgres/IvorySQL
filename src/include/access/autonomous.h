@@ -49,6 +49,8 @@ extern void AtSuspend_Enum(void);
 extern void AtSuspend_Index(void);
 extern void AtSuspend_Namespace(void);
 extern void AtSuspend_Storage(void);
+extern void AtSuspend_GlobalTemp(void);
+extern void AtResume_GlobalTemp(void);
 extern void AtSuspend_Notify(void);
 extern void AtSuspend_Trigger(void);
 extern void AtSuspend_SPI(void);

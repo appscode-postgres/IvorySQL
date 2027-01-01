@@ -1249,6 +1249,16 @@ CREATE GLOBAL TEMPORARY TABLE [ IF NOT EXISTS ] <replaceable>table_name</replace
   </para>
 
   <para>
+   A routine with <literal>PRAGMA AUTONOMOUS_TRANSACTION</literal> has its own rows
+   in a table with <literal>ON COMMIT DELETE ROWS</literal>, and doesn't see those
+   of its caller.  In a table with <literal>ON COMMIT PRESERVE ROWS</literal> it sees
+   the rows that were committed in the session, and the caller sees the rows that the
+   routine commits.  It can't <command>TRUNCATE</command> such a table while the
+   caller uses it (<literal>ORA-14462</literal>), and can't use one that the caller
+   has truncated in its transaction (<literal>ORA-14450</literal>).
+  </para>
+
+  <para>
    <application>pg_dump</application> writes the table with the storage parameter
    <literal>global_temporary</literal>, which is <literal>delete</literal> or
    <literal>preserve</literal>.  <command>CREATE TABLE ... WITH (global_temporary =
