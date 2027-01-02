@@ -212,8 +212,8 @@ SELECT CASE WHEN NLSSORT('côte', 'NLS_SORT = ''Canadian French'' ') = NLSSORT('
 
 ALTER SESSION SET NLS_SORT = BINARY;
 -- not supported
-SELECT NLSSORT('a', 'NLS_SORT=JAPANESE_M') FROM dual;
-ERROR:  the sort "JAPANESE_M" is not supported
+SELECT NLSSORT('a', 'NLS_SORT=UCA1210_ROOT') FROM dual;
+ERROR:  the sort "UCA1210_ROOT" is not supported
 DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
 HINT:  Use COLLATE in ORDER BY for the order of another language.
 SELECT NLSSORT('a', 'NLS_SORT=UCA1210_DUCET_S4_VS_BY_NY_EN_FN_HN_DN_MN') FROM dual;
@@ -230,12 +230,10 @@ DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
 HINT:  Use COLLATE in ORDER BY for the order of another language.
 SELECT sys._ora_sort_key('a', 106) FROM dual;
 ERROR:  invalid sort 106
-HINT:  If this is the number in an index, its sort has another table now. Create the index again.
 SELECT sys._ora_sort_key('a', 100 + 4096 * 12) FROM dual;
 ERROR:  invalid sort 49252
-HINT:  If this is the number in an index, its sort has another table now. Create the index again.
-ALTER SESSION SET NLS_SORT = SCHINESE_PINYIN_M;
-ERROR:  value "schinese_pinyin_m" of NLS_SORT is not supported
+ALTER SESSION SET NLS_SORT = EBCDIC;
+ERROR:  value "ebcdic" of NLS_SORT is not supported
 DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
 DROP TABLE regress_multi, regress_names, regress_punct;
 DROP FUNCTION regress_multi_f(varchar2);

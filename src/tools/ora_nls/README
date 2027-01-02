@@ -32,6 +32,18 @@ Then run the tests, and look at the differences in the generated file.  For a
 new version of the CLDR change CLDR_VERSION and the SHA-256 sums in the
 Makefile, and LICENSE.cldr if it has changed.
 
+The orders of ideographs for sorts such as SCHINESE_PINYIN_M are in
+contrib/ivorysql_ora/src/builtin_functions/nls_han_*.txt.  They are from the
+collations of the CLDR as well, and
+
+    make update-nls-han
+
+makes them again.  Indexes have keys in these orders.  So if a file changes, also
+if it only gets new characters, give its sorts other numbers, as
+nls_uca_rules.txt describes it, and write the former numbers into renewed_sorts[] in
+src/backend/utils/adt/ora_sort.c.  Then REINDEX builds the indexes with the new
+order, and until then they raise an error that says so.
+
 A site can have values of its own in the file ora_nls.conf of the data
 directory, which has nearly the same format as ora_names.txt.  See
 src/backend/utils/adt/ora_nls_file.c and the documentation.

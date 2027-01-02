@@ -255,10 +255,8 @@ DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
 HINT:  Use COLLATE in ORDER BY for the order of another language.
 SELECT sys._ora_sort_key('a', 999) FROM dual;
 ERROR:  invalid sort 999
-HINT:  If this is the number in an index, its sort has another table now. Create the index again.
 SELECT sys._ora_sort_key('a', 12289) FROM dual;
 ERROR:  invalid sort 12289
-HINT:  If this is the number in an index, its sort has another table now. Create the index again.
 RESET nls_sort;
 DROP TABLE regress_sort_ci;
 DROP VIEW regress_sort_words;
@@ -292,7 +290,7 @@ SELECT wanted, sort, COUNT(*) AS languages FROM regress_language_sorts WHERE sor
 SELECT COUNT(*) AS sorts, COUNT(NLSSORT('a', 'NLS_SORT=' || value)) AS keys FROM v$nls_valid_values WHERE parameter = 'SORT';
  sorts | keys 
 -------+------
-   252 |  252
+   336 |  336
 (1 row)
 
 DROP TABLE regress_language_sorts;

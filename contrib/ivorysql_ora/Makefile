@@ -69,6 +69,8 @@ uninstall: uninstall-data
 
 clean: cleansql
 
+EXTRA_CLEAN = src/builtin_functions/nls_han_table.h
+
 # SQL(s) merge using perl
 ivorysql_ora--1.1--1.2.sql: src/datatype/datatype--1.1--1.2.sql \
 	src/builtin_functions/builtin_functions--1.1--1.2.sql \
@@ -145,6 +147,7 @@ ORA_REGRESS = \
 	nls_regexp \
 	nls_sort_languages \
 	nls_sort_multilingual \
+	nls_sort_ideographs \
 	ora_character_datatype_functions \
 	ora_regexp_like \
 	ora_regexp_instr \
@@ -217,6 +220,8 @@ TAP_TESTS = 1
 
 # Include path for plisql.h (needed by dbms_utility)
 PG_CPPFLAGS += -I$(top_srcdir)/src/pl/plisql/src
+# and for nls_han_table.h in a build outside the source tree
+PG_CPPFLAGS += -Isrc/builtin_functions
 
 ifdef USE_PGXS
 PG_CONFIG = pg_config
@@ -228,6 +233,16 @@ top_builddir = ../..
 include $(top_builddir)/src/Makefile.global
 include $(top_srcdir)/contrib/contrib-global.mk
 endif
+
+# The orders of ideographs for NLS_SORT
+NLS_HAN_FILES = $(addprefix $(srcdir)/src/builtin_functions/nls_han_, \
+	radical.txt stroke.txt pinyin.txt japanese.txt korean.txt)
+
+src/builtin_functions/nls_uca.o src/builtin_functions/nls_uca.bc: src/builtin_functions/nls_han_table.h
+
+src/builtin_functions/nls_han_table.h: src/builtin_functions/generate-nls_han_table.pl $(NLS_HAN_FILES)
+	@$(MKDIR_P) $(@D)
+	$(PERL) $< $@ $(NLS_HAN_FILES)
 
 ifeq ($(with_libxml),yes)
 SHLIB_LINK += -lxml2

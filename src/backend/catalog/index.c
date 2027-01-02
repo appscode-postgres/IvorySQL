@@ -78,6 +78,7 @@
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_nls.h"
 #include "utils/pg_rusage.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
@@ -1398,7 +1399,7 @@ index_create_copy(Relation heapRelation, uint16 flags,
 		exprDatum = SysCacheGetAttrNotNull(INDEXRELID, indexTuple,
 										   Anum_pg_index_indexprs);
 		exprString = TextDatumGetCString(exprDatum);
-		indexExprs = (List *) stringToNode(exprString);
+		indexExprs = (List *) ora_renew_sorts(stringToNode(exprString));
 		pfree(exprString);
 	}
 	if (oldInfo->ii_Predicate != NIL)
@@ -1409,7 +1410,7 @@ index_create_copy(Relation heapRelation, uint16 flags,
 		predDatum = SysCacheGetAttrNotNull(INDEXRELID, indexTuple,
 										   Anum_pg_index_indpred);
 		predString = TextDatumGetCString(predDatum);
-		indexPreds = (List *) stringToNode(predString);
+		indexPreds = (List *) ora_renew_sorts(stringToNode(predString));
 
 		/* Also convert to implicit-AND format */
 		indexPreds = make_ands_implicit((Expr *) indexPreds);
@@ -4017,6 +4018,9 @@ reindex_index(const ReindexStmt *stmt, Oid indexId,
 	 * don't want to reindex underneath an open indexscan.
 	 */
 	CheckTableNotInUse(iRel, "REINDEX INDEX");
+
+	/* A sort of NLS_SORT can have another table now, and another number */
+	ora_renew_index_sorts(indexId);
 
 	/* Set new tablespace, if requested */
 	if (set_tablespace)

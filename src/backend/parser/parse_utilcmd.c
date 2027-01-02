@@ -2086,7 +2086,7 @@ generateClonedIndexStmt(RangeVar *heapRel, Relation source_idx,
 		char	   *exprsString;
 
 		exprsString = TextDatumGetCString(datum);
-		indexprs = (List *) stringToNode(exprsString);
+		indexprs = (List *) ora_renew_sorts(stringToNode(exprsString));
 	}
 	else
 		indexprs = NIL;
@@ -2238,7 +2238,7 @@ generateClonedIndexStmt(RangeVar *heapRel, Relation source_idx,
 
 		/* Convert text string to node tree */
 		pred_str = TextDatumGetCString(datum);
-		pred_tree = (Node *) stringToNode(pred_str);
+		pred_tree = (Node *) ora_renew_sorts(stringToNode(pred_str));
 
 		/* Adjust Vars to match new table's column numbering */
 		pred_tree = map_variable_attnos(pred_tree,
@@ -3438,6 +3438,9 @@ transformIndexStmt(Oid relid, IndexStmt *stmt, const char *queryString)
 												 "WHERE");
 		/* we have to fix its collations too */
 		assign_expr_collations(pstate, stmt->whereClause);
+
+		/* NLSSORT keeps the order that the sort has now */
+		stmt->whereClause = ora_sort_index_expr(stmt->whereClause);
 	}
 
 	/* take care of any index expressions */

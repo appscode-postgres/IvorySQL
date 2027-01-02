@@ -57,6 +57,21 @@ ivorysql_ora_sources = files(
   'src/builtin_packages/dbms_assert/dbms_assert.c'
 )
 
+# The orders of ideographs for NLS_SORT
+nls_han_table_h = custom_target('nls_han_table.h',
+  input: files(
+    'src/builtin_functions/nls_han_radical.txt',
+    'src/builtin_functions/nls_han_stroke.txt',
+    'src/builtin_functions/nls_han_pinyin.txt',
+    'src/builtin_functions/nls_han_japanese.txt',
+    'src/builtin_functions/nls_han_korean.txt',
+  ),
+  output: 'nls_han_table.h',
+  command: [perl, files('src/builtin_functions/generate-nls_han_table.pl'), '@OUTPUT@', '@INPUT@'],
+)
+generated_sources += nls_han_table_h
+ivorysql_ora_sources += nls_han_table_h
+
 if host_system == 'windows'
   ivorysql_ora_sources += rc_lib_gen.process(win32ver_rc, extra_args: [
     '--NAME', 'ivorysql_ora',
@@ -107,6 +122,7 @@ endforeach
 
 ivorysql_ora = shared_module('ivorysql_ora',
   ivorysql_ora_sources,
+  include_directories: include_directories('.'),
   kwargs: contrib_mod_args,
 )
 contrib_targets += ivorysql_ora
@@ -156,6 +172,7 @@ tests += {
       'nls_regexp',
       'nls_sort_languages',
       'nls_sort_multilingual',
+      'nls_sort_ideographs',
       'ora_character_datatype_functions',
       'ora_regexp_like',
       'ora_regexp_instr',
