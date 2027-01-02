@@ -37,6 +37,7 @@
 #include "utils/guc.h"
 #include "utils/memutils.h"
 #include "utils/ora_compatible.h"
+#include "utils/syscache.h"
 
 
 typedef struct FixedParamState
@@ -124,8 +125,21 @@ setup_parse_variable_parameters(ParseState *pstate,
 
 	for (i = 0; i < *numParams; i++)
 	{
-		paramTypeWithMask[i] = (*paramTypes)[i];
+		Oid			type = (*paramTypes)[i];
+
+		paramTypeWithMask[i] = type;
 		UnSetModeOut((*paramTypes)[i]);
+
+		/* Say so if the client means a type whose OID has these bits itself. */
+		if (type != (*paramTypes)[i] && OidIsValid((*paramTypes)[i]) &&
+			!SearchSysCacheExists1(TYPEOID, ObjectIdGetDatum((*paramTypes)[i])) &&
+			SearchSysCacheExists1(TYPEOID, ObjectIdGetDatum(type)))
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("type %s cannot be the type of a parameter",
+							format_type_be(type)),
+					 errdetail("Its OID is %u, but only OIDs below %u can be used there.",
+							   type, (Oid) FirstOidWithModeBits)));
 	}
 	parstate->paramTypeWithMask = paramTypeWithMask;
 	pstate->p_isVarParamState = true;

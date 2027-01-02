@@ -2734,7 +2734,7 @@ ora_ascii(PG_FUNCTION_ARGS)
 		default: {
 	    	ereport(ERROR,
             	   	(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-		 				errmsg("Data type oid=%d not yet implemented", argtype)));
+		 				errmsg("Data type oid=%u not yet implemented", argtype)));
 	    	break;
 	 	}
     }

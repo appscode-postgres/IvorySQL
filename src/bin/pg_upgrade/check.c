@@ -320,10 +320,10 @@ static DataTypesUsageChecks data_types_usage_checks[] =
 		"JOIN pg_catalog.pg_namespace n ON t.typnamespace = n.oid "
 		"LEFT JOIN pg_catalog.pg_type e ON e.typarray = t.oid "
 		" WHERE n.nspname = 'sys' AND "
-		"  ((t.typname = 'object_ref' AND t.oid <> 2100999900) OR "
+		"  ((t.typname = 'object_ref' AND t.oid <> 500999900) OR "
 		"   (e.oid >= 12000 AND e.typtype <> 'c' AND "
 		"    (e.typname, e.oid::pg_catalog.int8) NOT IN "
-		"     (('xmltype', 2100999902), ('ora_name_list_t', 2100999904))))",
+		"     (('xmltype', 500999902), ('ora_name_list_t', 500999904))))",
 		.report_text =
 		gettext_noop("Your installation contains references (REF), or arrays and collections of\n"
 					 "a type such as XMLTYPE, in user tables.  In the old version, their values\n"
@@ -1595,7 +1595,7 @@ process_objects_with_initdb_oids(DbInfo *dbinfo, PGresult *res, void *arg)
  *	find_objects_with_initdb_oids()
  *
  *	In Oracle mode, initdb also uses OIDs from FirstExtraInitdbObjectId.  The OID
- *	counter of a cluster only gets there after two billion OIDs, but then the
+ *	counter of a cluster only gets there after 500 million OIDs, but then the
  *	objects of users can have the same ones.  Remember those whose OIDs must be
  *	kept, for check_new_cluster_initdb_oids().
  */
