@@ -423,6 +423,7 @@ MarkPortalActive(Portal portal)
 	/* Perform the state transition */
 	portal->status = PORTAL_ACTIVE;
 	portal->activeSubid = GetCurrentSubTransactionId();
+	portal->activeLevel = GetCurrentTransactionNestLevel();
 }
 
 /*
@@ -1147,7 +1148,10 @@ AtSubCommit_Portals(SubTransactionId mySubid,
 				ResourceOwnerNewParent(portal->resowner, parentXactOwner);
 		}
 		if (portal->activeSubid == mySubid)
+		{
 			portal->activeSubid = parentSubid;
+			portal->activeLevel = parentLevel;
+		}
 	}
 }
 
@@ -1262,6 +1266,12 @@ AtSubAbort_Portals(SubTransactionId mySubid,
 				 */
 				if (portal->status == PORTAL_ACTIVE)
 					MarkPortalFailed(portal);
+
+				/*
+				 * Its snapshot belongs to the current subtransaction, see
+				 * PortalRunUtility(), and is about to go away.
+				 */
+				portal->portalSnapshot = NULL;
 
 				/*
 				 * Also, if we failed it during the current subtransaction
@@ -1554,6 +1564,7 @@ MoveActivePortals(void)
 			portal->createSubid = GetCurrentSubTransactionId();
 			portal->activeSubid = portal->createSubid;
 			portal->createLevel = GetCurrentTransactionNestLevel();
+			portal->activeLevel = portal->createLevel;
 		}
 	}
 }

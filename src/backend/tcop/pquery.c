@@ -1278,10 +1278,13 @@ PortalRunUtility(Portal portal, PlannedStmt *pstmt,
 		/*
 		 * In any case, make the snapshot active and remember it in portal.
 		 * Because the portal now references the snapshot, we must tell
-		 * snapmgr.c that the snapshot belongs to the portal's transaction
-		 * level, else we risk portalSnapshot becoming a dangling pointer.
+		 * snapmgr.c that the snapshot belongs to the transaction level that
+		 * the portal runs in, else we risk portalSnapshot becoming a dangling
+		 * pointer.  That is not always the level that has created the portal:
+		 * with ivorysql.statement_rollback, Bind and Execute have their own.
+		 * If this one is aborted, the snapshot has to go as well.
 		 */
-		PushActiveSnapshotWithLevel(snapshot, portal->createLevel);
+		PushActiveSnapshotWithLevel(snapshot, portal->activeLevel);
 		/* PushActiveSnapshotWithLevel might have copied the snapshot */
 		portal->portalSnapshot = GetActiveSnapshot();
 	}
@@ -1968,10 +1971,10 @@ EnsurePortalSnapshotExists(void)
 	/*
 	 * Create a new snapshot, make it active, and remember it in portal.
 	 * Because the portal now references the snapshot, we must tell snapmgr.c
-	 * that the snapshot belongs to the portal's transaction level, else we
-	 * risk portalSnapshot becoming a dangling pointer.
+	 * that the snapshot belongs to the transaction level that the portal runs
+	 * in, as in PortalRunUtility().
 	 */
-	PushActiveSnapshotWithLevel(GetTransactionSnapshot(), portal->createLevel);
+	PushActiveSnapshotWithLevel(GetTransactionSnapshot(), portal->activeLevel);
 	/* PushActiveSnapshotWithLevel might have copied the snapshot */
 	portal->portalSnapshot = GetActiveSnapshot();
 }
