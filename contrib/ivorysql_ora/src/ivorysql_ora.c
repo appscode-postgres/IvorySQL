@@ -42,6 +42,7 @@
 
 #include "include/guc.h"
 #include "include/ivorysql_ora.h"
+#include "builtin_functions/nls_sort.h"
 #include "builtin_packages/dbms_scheduler/dbms_scheduler.h"
 
 /* Only include it once in any C file */
@@ -116,6 +117,9 @@ _PG_init(void)
 	ora_updatexml_hook = updatexml;
 	/* End - ReqID:SRS-SQL-XML */
 
+	/* NLS_SORT in regular expressions */
+	ora_regex_letters_hook = ora_regexp_letters;
+
 	/* ProcessUtility hook for DISCARD ALL/PACKAGES */
 	prev_ProcessUtility_hook = ProcessUtility_hook;
 	ProcessUtility_hook = ivorysql_ora_ProcessUtility;
@@ -152,6 +156,8 @@ _PG_fini(void)
 	/* Begin - ReqID:SRS-SQL-XML */
 	ora_updatexml_hook = pre_ora_updatexml_hook;
 	/* End - ReqID:SRS-SQL-XML */
+
+	ora_regex_letters_hook = NULL;
 
 	/* ProcessUtility hook */
 	ProcessUtility_hook = prev_ProcessUtility_hook;

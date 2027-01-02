@@ -214,6 +214,7 @@ pg_regexec(regex_t *re,
 
 	/* Initialize locale-dependent support */
 	pg_set_regex_collation(re->re_collation);
+	(void) pg_set_regex_sort_options(((struct guts *) re->re_guts)->cflags);
 
 	/* setup */
 	v->re = re;

@@ -574,13 +574,6 @@ compare_in_function(FuncExpr *expr, OraCompareContext *context)
 	if (!in_sys && expr->funcid != F_TRANSLATE)
 		return (Node *) expr;
 	name = get_func_name(expr->funcid);
-	if (strncmp(name, "regexp_", 7) == 0)
-	{
-		if (nargs > 1 && expr->inputcollid == DEFAULT_COLLATION_OID &&
-			!ora_sort_is_exact(context->sort))
-			not_supported(asc_toupper(name, strlen(name)));
-		return (Node *) expr;
-	}
 	if (strcmp(name, "instr") != 0 && strcmp(name, "instrb") != 0 &&
 		strcmp(name, "replace") != 0 && strcmp(name, "translate") != 0 &&
 		strcmp(name, "trim") != 0 && strcmp(name, "ltrim") != 0 &&

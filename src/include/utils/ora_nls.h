@@ -14,6 +14,7 @@
 
 #include "datatype/timestamp.h"
 #include "fmgr.h"
+#include "mb/pg_wchar.h"
 #include "nodes/parsenodes.h"
 
 /* Fields with a source of their own, see ora_nls_file.c */
@@ -309,12 +310,30 @@ extern const char *ora_find_sort(const char *name, OraSort *sort);
 extern const char *ora_get_sort(int index);
 extern bool ora_sort_supported(void);
 extern OraSort ora_collation_sort(Oid collation);
+
+/* The same sort with another suffix: 4 is none, 2 is _CI and 1 is _AI */
+static inline OraSort
+ora_sort_with_strength(OraSort sort, int strength)
+{
+	return (sort & ~ORA_SORT_STRENGTH_3) |
+		(strength == 2 ? ORA_SORT_CI : strength == 1 ? ORA_SORT_AI : 0);
+}
+
+/*
+ * For regular expressions: get the characters that are in the range from first to
+ * last, and those that are equal to one of them, in the order of their codes.
+ * Returns their number, or -1 if last is before first.
+ */
+typedef int (*ora_regex_letters_hook_type) (pg_wchar first, pg_wchar last,
+											OraSort sort, const pg_wchar **chars);
+extern PGDLLIMPORT ora_regex_letters_hook_type ora_regex_letters_hook;
 extern Node *ora_string_function_expr(const char *name, Node *arg, OraSort sort);
 extern Node *ora_sort_key_expr(Node *arg, OraSort sort);
 extern bool ora_is_sort_key_function(Oid funcid);
 extern bool ora_is_key_equality(Oid opno);
 extern Oid	ora_sort_collation(OraSort sort);
 extern void ora_distinct_aggref(Aggref *agg, OraSort sort);
+extern void ora_sort_regexp(FuncExpr *expr, OraSort sort);
 extern void ora_group_query(Query *query, OraSort sort);
 extern Node *ora_sort_index_expr(Node *node);
 extern void ora_sort_aggref(Aggref *agg, OraSort sort);
