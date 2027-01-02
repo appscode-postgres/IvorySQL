@@ -3172,11 +3172,18 @@ UPDATE orders o SET o.buyer.home.city = 'Bonn' WHERE o.buyer.name = 'Ann';
   </para>
 
   <para>
-   The collection type <type>ORA_NAME_LIST_T</type> in the schema
-   <literal>sys</literal> is <literal>TABLE OF VARCHAR2(64)</literal>.  If
+   The schema <literal>sys</literal> has these collection types, which everybody
+   can use: <type>ODCIVARCHAR2LIST</type>, <type>ODCINUMBERLIST</type>,
+   <type>ODCIDATELIST</type> and <type>ODCIRAWLIST</type> are
+   <literal>VARRAY(32767)</literal> of <type>VARCHAR2(4000)</type>,
+   <type>NUMBER</type>, <type>DATE</type> and <type>RAW(2000)</type>.
+   <type>DBMSOUTPUT_LINESARRAY</type>, for <literal>DBMS_OUTPUT.GET_LINES</literal>,
+   is <literal>VARRAY(2147483647) OF VARCHAR2(32767)</literal>, and
+   <type>ORA_NAME_LIST_T</type> is <literal>TABLE OF VARCHAR2(64)</literal>.  If
    <varname>search_path</varname> has another type, or a synonym, of the same name,
    a name without a schema means that one, wherever <literal>sys</literal> is in
-   the path.  The type in <literal>sys</literal> is always shown with its schema.
+   the path.  The types in <literal>sys</literal> are always shown with their
+   schema.
   </para>
 
   <para>

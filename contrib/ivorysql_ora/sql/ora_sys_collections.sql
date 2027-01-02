@@ -78,6 +78,76 @@ END;
 DROP SYNONYM ora_name_list_t;
 DROP TYPE names_t;
 
+-- The types for programs
+SELECT typname, typcolllimit, format_type(e.typelem, t.typtypmod) AS element
+FROM pg_type t JOIN (SELECT oid AS arr, typelem FROM pg_type) e ON e.arr = t.typbasetype
+WHERE typnamespace = 'sys'::regnamespace AND typcollkind = 'v' ORDER BY typname;
+
+SELECT column_value FROM TABLE(odcivarchar2list('b', 'a')) ORDER BY 1;
+SELECT SUM(column_value) AS total FROM TABLE(SYS.ODCINUMBERLIST(1, 2.5, NULL));
+SELECT TO_CHAR(column_value, 'YYYY-MM-DD') AS day FROM TABLE(odcidatelist(DATE '2026-01-02'));
+SELECT RAWTOHEX(column_value) AS hex FROM TABLE(odcirawlist(HEXTORAW('BEEF')));
+SELECT COUNT(*) AS n FROM dual WHERE 2 IN (SELECT column_value FROM TABLE(odcinumberlist(1, 2)));
+
+CREATE TABLE more_lists (id number, v odcivarchar2list, n sys.odcinumberlist, d odcidatelist, r odcirawlist,
+	l dbmsoutput_linesarray);
+INSERT INTO more_lists VALUES (1, odcivarchar2list('x', NULL), odcinumberlist(), NULL, odcirawlist('FF'),
+	dbmsoutput_linesarray('y'));
+SELECT * FROM more_lists;
+
+-- limits of the elements and of their number
+INSERT INTO more_lists (id, v) VALUES (2, odcivarchar2list(RPAD('x', 4000, 'x')));
+INSERT INTO more_lists (id, v) VALUES (3, odcivarchar2list(RPAD('x', 4000, 'x') || 'y'));
+DECLARE
+  l odcinumberlist := odcinumberlist();
+BEGIN
+  l.EXTEND(32767);
+  RAISE NOTICE '% of %', l.COUNT, l.LIMIT;
+  l.EXTEND;
+END;
+/
+
+-- as the type of parameters and with BULK COLLECT
+CREATE FUNCTION total(l odcinumberlist) RETURN number IS
+  t number := 0;
+BEGIN
+  FOR i IN 1 .. l.COUNT LOOP t := t + l(i); END LOOP;
+  RETURN t;
+END;
+/
+SELECT total(odcinumberlist(1, 2, 3)) AS total FROM dual;
+DECLARE
+  names odcivarchar2list;
+BEGIN
+  SELECT 'n' || LEVEL BULK COLLECT INTO names FROM dual CONNECT BY LEVEL <= 3;
+  RAISE NOTICE '% %', names.COUNT, names(3);
+END;
+/
+
+-- GET_LINES
+DECLARE
+  lines dbmsoutput_linesarray;
+  numlines INTEGER := 2;
+BEGIN
+  DBMS_OUTPUT.ENABLE;
+  DBMS_OUTPUT.PUT_LINE('one');
+  DBMS_OUTPUT.PUT_LINE('');
+  DBMS_OUTPUT.PUT_LINE('three');
+  DBMS_OUTPUT.GET_LINES(lines, numlines);
+  RAISE NOTICE '% lines: % %', numlines, lines(1), lines(2);
+  numlines := 10;
+  DBMS_OUTPUT.GET_LINES(lines, numlines);
+  RAISE NOTICE '% line: %', numlines, lines(1);
+  numlines := 10;
+  DBMS_OUTPUT.GET_LINES(lines, numlines);
+  RAISE NOTICE '% lines: %', numlines, lines.COUNT;
+END;
+/
+
+CREATE TYPE dbmsoutput_linesarray AS TABLE OF number;
+SELECT dbmsoutput_linesarray(1.5) AS own, sys.dbmsoutput_linesarray('x') AS in_sys FROM dual;
+DROP TYPE dbmsoutput_linesarray;
+
 RESET ROLE;
 DROP SCHEMA regress_lists CASCADE;
 DROP USER regress_list_user;

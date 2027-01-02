@@ -61,6 +61,11 @@ static const struct
 	{"object_ref", 500999900, 500999901},
 	{"xmltype", 500999902, 500999903},
 	{"ora_name_list_t", 500999904, 500999905},
+	{"odcivarchar2list", 500999906, 500999907},
+	{"odcinumberlist", 500999908, 500999909},
+	{"odcidatelist", 500999910, 500999911},
+	{"odcirawlist", 500999912, 500999913},
+	{"dbmsoutput_linesarray", 500999914, 500999915},
 };
 
 /*
