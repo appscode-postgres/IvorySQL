@@ -1801,6 +1801,7 @@ typedef struct PLiSQL_execstate
 								 * or the PL/iSQL routines that called it */
 	Expr	   *running_expr;	/* simple expression that is being evaluated */
 	LocalTransactionId eval_lxid;	/* transaction of eval_econtext */
+	LocalTransactionId start_lxid;	/* transaction that it was called in */
 	bool		statement_rollback; /* does an error that is handled undo
 									 * only the statement? */
 	OraLobRollback lob_rollback;	/* variables may have LOBs with writes
