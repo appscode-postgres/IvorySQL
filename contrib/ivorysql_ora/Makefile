@@ -138,6 +138,7 @@ ORA_REGRESS = \
 	nls_sort \
 	nls_sort_char \
 	nls_comp \
+	nls_comp_groups \
 	nls_sort_languages \
 	nls_sort_multilingual \
 	ora_character_datatype_functions \

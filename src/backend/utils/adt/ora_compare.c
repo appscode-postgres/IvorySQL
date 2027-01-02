@@ -27,6 +27,7 @@
 
 #include "access/genam.h"
 #include "access/relation.h"
+#include "catalog/pg_aggregate.h"
 #include "catalog/pg_collation.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_type.h"
@@ -64,7 +65,6 @@
 static bool is_like(Oid opno, bool *negated);
 static Node *string_to_text(Node *arg);
 static Node *sort_const(OraSort sort);
-static void check_aggregate(Aggref *agg, OraCompareContext *context);
 
 pg_noreturn static void
 not_supported(const char *what)
@@ -96,12 +96,12 @@ is_string(Node *expr)
 		!IsA(expr, CollateExpr);
 }
 
-pg_noreturn static void
-old_extension(void)
+pg_noreturn void
+ora_old_extension(void)
 {
 	ereport(ERROR,
 			(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-			 errmsg("NLS_COMP = LINGUISTIC needs a newer version of the extension \"%s\"",
+			 errmsg("this NLS_SORT or NLS_COMP needs a newer version of the extension \"%s\"",
 					"ivorysql_ora"),
 			 errhint("Use ALTER EXTENSION ivorysql_ora UPDATE.")));
 }
@@ -112,7 +112,7 @@ string_key(const char *function, Node *arg, OraSort sort)
 	Node	   *result = ora_string_function_expr(function, arg, sort);
 
 	if (result == NULL)
-		old_extension();
+		ora_old_extension();
 	return result;
 }
 
@@ -523,7 +523,7 @@ call_function(const char *name, List *args, Oid result_type, Oid collation)
 	funcid = LookupFuncName(list_make2(makeString("sys"), makeString(pstrdup(name))),
 							list_length(args), argtypes, true);
 	if (!OidIsValid(funcid))
-		old_extension();
+		ora_old_extension();
 	result = makeFuncExpr(funcid, get_func_rettype(funcid), args,
 						  OidIsValid(collation) ? DEFAULT_COLLATION_OID : InvalidOid,
 						  DEFAULT_COLLATION_OID, COERCE_EXPLICIT_CALL);
@@ -636,6 +636,121 @@ compare_in_function(FuncExpr *expr, OraCompareContext *context)
 						 expr->funcresulttype, expr->funccollid);
 }
 
+/* The type of a string that the functions for keys have: CHAR types or TEXT */
+static Oid
+key_type(Oid type)
+{
+	type = getBaseType(type);
+	return type == ORACHARCHAROID || type == ORACHARBYTEOID || type == BPCHAROID ?
+		type : TEXTOID;
+}
+
+static Node *
+relabel(Node *expr, Oid type, int32 typmod, Oid collation)
+{
+	if (exprType(expr) == type && exprCollation(expr) == collation)
+		return expr;
+	return (Node *) makeRelabelType((Expr *) expr, type, typmod, collation,
+									COERCE_IMPLICIT_CAST);
+}
+
+/*
+ * Aggregates, also with OVER: DISTINCT, and MIN and MAX, where others that take
+ * the sort from their collation take their place.
+ */
+static Node *
+compare_in_aggregate(Node *node, OraCompareContext *context)
+{
+	Aggref	   *agg = (Aggref *) node;
+	WindowFunc *wfunc = (WindowFunc *) node;
+	bool		over = IsA(node, WindowFunc);
+	Oid			funcid = over ? wfunc->winfnoid : agg->aggfnoid;
+	char	   *name;
+	Node	   *string;
+	Oid			argtype;
+	Oid			type;
+	Oid			collation;
+
+	if (!over)
+		ora_distinct_aggref(agg, context->sort);	/* for OVER, see ora_sort.c */
+
+	if ((over ? wfunc->inputcollid : agg->inputcollid) != DEFAULT_COLLATION_OID ||
+		(over ? !wfunc->winagg : agg->aggkind != AGGKIND_NORMAL))
+		return node;
+	name = get_func_name(funcid);
+	if (name == NULL || (strcmp(name, "min") != 0 && strcmp(name, "max") != 0) ||
+		get_func_nargs(funcid) != 1 || !ora_is_system_schema(get_func_namespace(funcid)))
+		return node;
+	string = over ? linitial(wfunc->args) :
+		(Node *) linitial_node(TargetEntry, agg->args)->expr;
+	if (!is_string(string))
+		return node;
+
+	type = exprType(node);
+	argtype = key_type(exprType(string));
+	string = relabel(string, argtype, -1, DEFAULT_COLLATION_OID);
+	funcid = LookupFuncName(list_make2(makeString("sys"),
+									   makeString(strcmp(name, "min") == 0 ?
+												  "_ora_min" : "_ora_max")),
+							1, &argtype, true);
+	collation = ora_sort_collation(context->sort);
+	if (!OidIsValid(funcid) || !OidIsValid(collation))
+		ora_old_extension();
+	if (over)
+	{
+		wfunc->winfnoid = funcid;
+		wfunc->wintype = argtype;
+		wfunc->inputcollid = collation;
+		wfunc->args = lcons(string, list_copy_tail(wfunc->args, 1));
+	}
+	else
+	{
+		agg->aggfnoid = funcid;
+		agg->aggtype = argtype;
+		agg->inputcollid = collation;
+		agg->aggargtypes = list_make1_oid(argtype);
+		linitial_node(TargetEntry, agg->args)->expr = (Expr *) string;
+	}
+	return relabel(node, type, -1, DEFAULT_COLLATION_OID);
+}
+
+/* GREATEST and LEAST */
+static Node *
+compare_greatest(MinMaxExpr *expr, OraCompareContext *context)
+{
+	ArrayExpr  *strings = makeNode(ArrayExpr);
+	Oid			type = expr->minmaxtype;
+	FuncExpr   *result;
+	Node	   *call;
+
+	if (expr->inputcollid != DEFAULT_COLLATION_OID ||
+		TypeCategory(type) != TYPCATEGORY_STRING)
+		return (Node *) expr;
+	foreach_ptr(Node, arg, expr->args)
+	{
+		if (!is_string(arg))
+			return (Node *) expr;
+		strings->elements = lappend(strings->elements, string_to_text(arg));
+	}
+	strings->array_typeid = TEXTARRAYOID;
+	strings->array_collid = DEFAULT_COLLATION_OID;
+	strings->element_typeid = TEXTOID;
+	strings->location = -1;
+	call = call_function("_ora_greatest",
+						 list_make4(strings,
+									makeBoolConst(expr->op == IS_GREATEST ||
+												  expr->op == IS_ORACLE_GREATEST, false),
+									makeBoolConst(expr->op == IS_GREATEST ||
+												  expr->op == IS_LEAST, false),
+									makeBoolConst(key_type(type) != TEXTOID, false)),
+						 TEXTOID, DEFAULT_COLLATION_OID);
+	result = castNode(FuncExpr, call);
+	result->inputcollid = ora_sort_collation(context->sort);
+	if (!OidIsValid(result->inputcollid))
+		ora_old_extension();
+	return relabel(call, type, -1, DEFAULT_COLLATION_OID);
+}
+
 /*
  * Compare strings in an expression by NLS_SORT.  Its arguments are already
  * changed.  Returns the same node if it stays.
@@ -678,87 +793,14 @@ ora_compare_expr(Node *node, OraCompareContext *context)
 			return compare_in_function((FuncExpr *) node, context);
 
 		case T_MinMaxExpr:
-			if (((MinMaxExpr *) node)->inputcollid == DEFAULT_COLLATION_OID &&
-				TypeCategory(((MinMaxExpr *) node)->minmaxtype) == TYPCATEGORY_STRING)
-				not_supported("GREATEST or LEAST");
-			break;
+			return compare_greatest((MinMaxExpr *) node, context);
 
 		case T_Aggref:
-			check_aggregate((Aggref *) node, context);
-			break;
+		case T_WindowFunc:
+			return compare_in_aggregate(node, context);
 
 		default:
 			break;
 	}
 	return node;
-}
-
-/* Do these clauses look for equal strings? */
-static bool
-has_strings(List *clauses, List *tlist)
-{
-	foreach_node(SortGroupClause, clause, clauses)
-	{
-		if (is_string((Node *) get_sortgroupclause_tle(clause, tlist)->expr))
-			return true;
-	}
-	return false;
-}
-
-static void
-check_aggregate(Aggref *agg, OraCompareContext *context)
-{
-	char	   *name;
-
-	if (agg->inputcollid != DEFAULT_COLLATION_OID)
-		return;
-	if (!ora_sort_is_exact(context->sort) && has_strings(agg->aggdistinct, agg->args))
-		not_supported("DISTINCT in an aggregate");
-	name = get_func_name(agg->aggfnoid);
-	if (list_length(agg->args) == 1 &&
-		(strcmp(name, "min") == 0 || strcmp(name, "max") == 0) &&
-		is_string((Node *) linitial_node(TargetEntry, agg->args)->expr))
-		not_supported("MIN or MAX");
-}
-
-static void
-check_set_operation(Node *node)
-{
-	SetOperationStmt *stmt = (SetOperationStmt *) node;
-
-	if (!IsA(node, SetOperationStmt))
-		return;
-	if (!stmt->all || stmt->op != SETOP_UNION)
-	{
-		ListCell   *type;
-		ListCell   *collation;
-
-		forboth(type, stmt->colTypes, collation, stmt->colCollations)
-		{
-			if (TypeCategory(lfirst_oid(type)) == TYPCATEGORY_STRING &&
-				lfirst_oid(collation) == DEFAULT_COLLATION_OID)
-				not_supported("UNION, INTERSECT or MINUS");
-		}
-	}
-	check_set_operation(stmt->larg);
-	check_set_operation(stmt->rarg);
-}
-
-/* What a query does with equal strings */
-void
-ora_compare_query(Query *query, OraCompareContext *context)
-{
-	if (ora_sort_is_exact(context->sort))
-		return;
-	if (has_strings(query->groupClause, query->targetList))
-		not_supported("GROUP BY");
-	if (has_strings(query->distinctClause, query->targetList))
-		not_supported("DISTINCT");
-	foreach_node(WindowClause, window, query->windowClause)
-	{
-		if (has_strings(window->partitionClause, query->targetList))
-			not_supported("PARTITION BY");
-	}
-	if (query->setOperations != NULL)
-		check_set_operation(query->setOperations);
 }

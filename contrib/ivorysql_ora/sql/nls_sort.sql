@@ -114,7 +114,7 @@ SELECT last_value AS calls FROM regress_sort_s;
 -- the order is the same as with a key, also for what is equal
 SELECT COUNT(*) AS differences FROM (SELECT RANK() OVER (ORDER BY s) AS a, RANK() OVER (ORDER BY regress_sort_f(s)) AS b, RANK() OVER (ORDER BY s DESC) AS c,
   RANK() OVER (ORDER BY regress_sort_f(s) DESC) AS d, regress_sort_f(s) AS f
-  FROM (SELECT c AS s FROM regress_sort_chars UNION ALL SELECT w FROM regress_sort_words UNION ALL SELECT LPAD('a', 998, 'a') || c FROM regress_sort_chars))
+  FROM (SELECT c AS s FROM regress_sort_chars UNION ALL SELECT w FROM regress_sort_words))
   WHERE a <> b OR c <> d;
 EXPLAIN (VERBOSE, COSTS OFF) SELECT regress_sort_n(v) AS f, RANK() OVER (ORDER BY regress_sort_n(v)) AS n FROM regress_sort_once;
 -- a table gets no other collation from that

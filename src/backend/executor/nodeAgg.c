@@ -4361,13 +4361,16 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 							&pertrans->inputtypeByVal);
 		}
 
-		if (numDistinctCols > 1)
+		if (numDistinctCols > 1 ||
+			(numDistinctCols == 1 && numInputs > 1 && pertrans->aggsortrequired))
 		{
 			/*
 			 * With more than one DISTINCT column we'll need an extra slot to
 			 * store the prior values.  Note that this can happen even with a
 			 * single input, since the aggregate's ORDER BY may list the same
-			 * argument more than once with different sort operators.
+			 * argument more than once with different sort operators.  In Oracle
+			 * mode the only column can also be the key of a string, which is
+			 * another input than the string, see ora_distinct_aggref().
 			 */
 			pertrans->uniqslot =
 				ExecInitExtraTupleSlot(estate, pertrans->sortdesc,
@@ -4441,7 +4444,8 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 			ops[i++] = ((SortGroupClause *) lfirst(lc))->eqop;
 
 		/* lookup / build the necessary comparators */
-		if (numDistinctCols == 1 && pertrans->numKeepCols == 0)
+		if (numDistinctCols == 1 && pertrans->numKeepCols == 0 &&
+			(numInputs == 1 || !pertrans->aggsortrequired))
 			fmgr_info(get_opcode(ops[0]), &pertrans->equalfnOne);
 		else
 			pertrans->equalfnMulti =
