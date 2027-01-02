@@ -384,6 +384,9 @@ static void determineNotNullFlags(Archive *fout, PGresult *res, int r,
 								  int i_notnull_noinherit,
 								  int i_notnull_islocal,
 								  PQExpBuffer *invalidnotnulloids);
+static void checkArgumentDefaults(void);
+static char *correct_argument_defaults(Archive *fout, const FuncInfo *finfo, const char *funcargs,
+									   const char *argmodes, const char *defaults);
 static char *format_function_arguments(const FuncInfo *finfo, const char *funcargs,
 									   bool is_agg);
 static char *format_function_signature(Archive *fout,
@@ -1282,6 +1285,7 @@ main(int argc, char **argv)
 	/* Now the rearrangeable objects. */
 	for (i = 0; i < numObjs; i++)
 		dumpDumpableObject(fout, dobjs[i]);
+	checkArgumentDefaults();
 
 	/*
 	 * Set up options info to ensure we dump what we want.
@@ -14833,6 +14837,191 @@ dumpProcLang(Archive *fout, const ProcLangInfo *plang)
 	destroyPQExpBuffer(delqry);
 }
 
+/* Defaults that correct_argument_defaults() could not get */
+static PQExpBuffer unknown_defaults = NULL;
+
+/*
+ * Stop if there are procedures that would get wrong definitions.  This is before
+ * anything is written to the output.
+ */
+static void
+checkArgumentDefaults(void)
+{
+	if (unknown_defaults == NULL)
+		return;
+
+	pg_log_error("could not get the defaults of some arguments from this server:%s",
+				 unknown_defaults->data);
+	pg_log_error_detail("Nothing was dumped.  This server shows wrong defaults if OUT arguments follow an argument with a default, and these can't be corrected.");
+	pg_log_error_hint("Drop these procedures, repeat the dump or upgrade, and create them from their source in the new database.");
+	exit_nicely(1);
+}
+
+/*
+ * Find the next character of a list of arguments that is not in quotes or
+ * parentheses and that starts one of the delimiters, or the end of the list.
+ */
+static const char *
+find_in_arguments(const char *str, const char *delimiter)
+{
+	int			depth = 0;
+	char		quote = '\0';
+
+	for (; *str; str++)
+	{
+		if (quote)
+		{
+			if (*str == quote)
+				quote = '\0';
+		}
+		else if (depth == 0 && strncmp(str, delimiter, strlen(delimiter)) == 0)
+			break;
+		else if (*str == '\'' || *str == '"')
+			quote = *str;
+		else if (*str == '(' || *str == '[')
+			depth++;
+		else if (*str == ')' || *str == ']')
+			depth--;
+	}
+	return str;
+}
+
+/*
+ * correct_argument_defaults: put the defaults on the right arguments
+ *
+ * In Oracle mode, an OUT argument can follow an argument with a default.
+ * proargdefaults has an element for it then, as for all arguments after the
+ * first one with a default.  For procedures, pg_get_function_arguments() of
+ * older servers took these elements for those of the input arguments only, and
+ * so it returns defaults of other arguments.
+ *
+ * argmodes has one character for each argument, and defaults is the text of
+ * proargdefaults.  Returns funcargs if it is right, as it is in newer servers.
+ */
+static char *
+correct_argument_defaults(Archive *fout, const FuncInfo *finfo, const char *funcargs,
+						  const char *argmodes, const char *defaults)
+{
+	int			nargs = strlen(argmodes);
+	int			ninputs = 0;
+	int			nelems = 0;
+	int			nprinted = 0;
+	int			next = 0;
+	char	  **args = pg_malloc0_array(char *, nargs);
+	char	  **printed = pg_malloc0_array(char *, nargs);	/* in their order */
+	bool	   *has_default = pg_malloc0_array(bool, nargs);	/* as printed */
+	bool	   *is_default = pg_malloc0_array(bool, nargs); /* what is right */
+	bool		correct = true;
+	const char *pos = funcargs;
+	PQExpBufferData result;
+
+	/* the arguments in the text of the server */
+	for (int i = 0; i < nargs; i++)
+	{
+		const char *end = find_in_arguments(pos, ", ");
+		const char *def = find_in_arguments(pos, " DEFAULT ");
+
+		if (*pos == '\0' || (*end == '\0') != (i == nargs - 1))
+			pg_fatal("could not parse the arguments of routine \"%s\".\"%s\": %s",
+					 finfo->dobj.namespace->dobj.name, finfo->dobj.name, funcargs);
+		if (def < end)
+		{
+			args[i] = pnstrdup(pos, def - pos);
+			def += strlen(" DEFAULT ");
+			printed[nprinted++] = pnstrdup(def, end - def);
+			has_default[i] = true;
+		}
+		else
+			args[i] = pnstrdup(pos, end - pos);
+		if (argmodes[i] != 'o')
+			ninputs++;
+		pos = *end ? end + strlen(", ") : end;
+	}
+
+	/* the elements of the list, which are in braces */
+	for (int pass = 0; pass < 2; pass++)
+	{
+		int			depth = 0;
+		int			elem = 0;
+
+		for (const char *p = defaults; *p; p++)
+		{
+			if (*p == '\\' && p[1])
+				p++;
+			else if (*p == '{' && depth++ == 0)
+			{
+				if (pass == 1)
+					is_default[nargs - nelems + elem] =
+						strncmp(p, "{NONDEFVALNODE}", strlen("{NONDEFVALNODE}")) != 0;
+				elem++;
+			}
+			else if (*p == '}')
+				depth--;
+		}
+		nelems = elem;
+		if (nelems > nargs)
+			pg_fatal("unexpected defaults of routine \"%s\".\"%s\"",
+					 finfo->dobj.namespace->dobj.name, finfo->dobj.name);
+	}
+
+	for (int i = 0; i < nargs; i++)
+		if (has_default[i] != is_default[i])
+			correct = false;
+	if (correct)
+		return pg_strdup(funcargs);
+
+	/*
+	 * The server has printed the first elements of the list, in their order,
+	 * for the input arguments.  Its function for a single argument counts
+	 * from the end of the list instead.  If there are so many OUT arguments
+	 * that neither of them returns an element, we can't get it.
+	 */
+	initPQExpBuffer(&result);
+	for (int i = 0; i < nargs; i++)
+	{
+		char	   *expr = NULL;
+
+		if (is_default[i] && next < nprinted)
+			expr = printed[next++];
+		else if (is_default[i])
+		{
+			/* the number of the input argument that it returns this one for */
+			int			input = i - (nargs - nelems) + 1 + ninputs - nelems;
+
+			for (int j = 0; j < nargs && input > 0; j++)
+			{
+				if (argmodes[j] != 'o' && --input == 0)
+				{
+					PQExpBuffer query = createPQExpBuffer();
+					PGresult   *res;
+
+					appendPQExpBuffer(query,
+									  "SELECT pg_catalog.pg_get_function_arg_default('%u'::pg_catalog.oid, %d)",
+									  finfo->dobj.catId.oid, j + 1);
+					res = ExecuteSqlQueryForSingleRow(fout, query->data);
+					if (!PQgetisnull(res, 0, 0))
+						expr = pg_strdup(PQgetvalue(res, 0, 0));
+					PQclear(res);
+					destroyPQExpBuffer(query);
+				}
+			}
+			if (expr == NULL)
+			{
+				/* go on, to report all of them together */
+				if (unknown_defaults == NULL)
+					unknown_defaults = createPQExpBuffer();
+				appendPQExpBuffer(unknown_defaults, "\n  argument %d of %s.%s(%s)", i + 1,
+								  finfo->dobj.namespace->dobj.name, finfo->dobj.name, funcargs);
+			}
+		}
+
+		appendPQExpBuffer(&result, "%s%s", i > 0 ? ", " : "", args[i]);
+		if (expr)
+			appendPQExpBuffer(&result, " DEFAULT %s", expr);
+	}
+	return result.data;
+}
+
 /*
  * format_function_arguments: generate function name and argument list
  *
@@ -15232,6 +15421,16 @@ dumpFunc(Archive *fout, const FuncInfo *finfo)
 							 "pg_catalog.pg_get_function_result(p.oid) AS funcresult,\n"
 							 "proleakproof,\n");
 
+		/* See correct_argument_defaults() */
+		if (fout->oraclemode != NULL)
+			appendPQExpBufferStr(query,
+								 "CASE WHEN 'o' = ANY (proargmodes) AND proargdefaults::pg_catalog.text LIKE '%{NONDEFVALNODE}%' "
+								 "THEN proargdefaults::pg_catalog.text END AS argdefaults,\n"
+								 "pg_catalog.array_to_string(proargmodes, '') AS argmodes,\n");
+		else
+			appendPQExpBufferStr(query,
+								 "NULL AS argdefaults,\nNULL AS argmodes,\n");
+
 		if (fout->remoteVersion >= 90500)
 			appendPQExpBufferStr(query,
 								 "array_to_string(protrftypes, ' ') AS protrftypes,\n");
@@ -15297,6 +15496,10 @@ dumpFunc(Archive *fout, const FuncInfo *finfo)
 		prosqlbody = PQgetvalue(res, 0, PQfnumber(res, "prosqlbody"));
 	}
 	funcargs = PQgetvalue(res, 0, PQfnumber(res, "funcargs"));
+	if (!PQgetisnull(res, 0, PQfnumber(res, "argdefaults")))
+		funcargs = correct_argument_defaults(fout, finfo, funcargs,
+											 PQgetvalue(res, 0, PQfnumber(res, "argmodes")),
+											 PQgetvalue(res, 0, PQfnumber(res, "argdefaults")));
 	funciargs = PQgetvalue(res, 0, PQfnumber(res, "funciargs"));
 	funcresult = PQgetvalue(res, 0, PQfnumber(res, "funcresult"));
 	protrftypes = PQgetvalue(res, 0, PQfnumber(res, "protrftypes"));

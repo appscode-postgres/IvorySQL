@@ -1,0 +1,271 @@
+--
+-- Defaults of arguments if arguments without a default follow, also OUT
+-- arguments: what the server prints must be what was created.
+--
+CREATE SCHEMA ad;
+SET search_path = ad;
+CREATE PROCEDURE ad1 (a IN NUMBER, d VARCHAR2 DEFAULT 'x, y) DEFAULT 1', e OUT NUMBER) IS BEGIN e := a * 100 + LENGTH(d); END;
+/
+CREATE PROCEDURE ad2 (a IN NUMBER, b OUT VARCHAR2, c IN OUT NUMBER, d NUMBER DEFAULT 5, e OUT NUMBER) IS BEGIN b := 'b'; c := c + 1; e := a * 10 + d; END;
+/
+CREATE PROCEDURE ad3 (a IN NUMBER, c NUMBER DEFAULT 1, d NUMBER DEFAULT 2, e OUT NUMBER) IS BEGIN e := a * 100 + c * 10 + d; END;
+/
+CREATE PROCEDURE ad4 (d NUMBER DEFAULT 1, e OUT NUMBER, o1 OUT NUMBER, o2 OUT NUMBER, f NUMBER DEFAULT 7, g OUT NUMBER) IS BEGIN e := d; o1 := f; o2 := 0; g := 0; END;
+/
+CREATE FUNCTION ad5 (a IN NUMBER, d NUMBER DEFAULT 5, e OUT NUMBER, f NUMBER DEFAULT 7) RETURN NUMBER IS BEGIN e := a; RETURN a * 100 + d * 10 + f; END;
+/
+CREATE PROCEDURE ad6 (o OUT NUMBER, a IN NUMBER, d NUMBER DEFAULT 5) IS BEGIN o := a * 10 + d; END;
+/
+CREATE PROCEDURE ad7 (d NUMBER DEFAULT 5, a IN NUMBER) IS BEGIN RAISE NOTICE '% %', d, a; END;
+/
+CREATE PROCEDURE ad8 (a IN NUMBER, e OUT NUMBER) IS BEGIN e := a; END;
+/
+CREATE PACKAGE adp IS
+  PROCEDURE p (a IN NUMBER, d NUMBER DEFAULT 5, e OUT NUMBER, f NUMBER DEFAULT 7, g OUT NUMBER);
+END;
+/
+CREATE PACKAGE BODY adp IS
+  PROCEDURE p (a IN NUMBER, d NUMBER DEFAULT 5, e OUT NUMBER, f NUMBER DEFAULT 7, g OUT NUMBER) IS BEGIN e := a * 10 + d; g := f; END;
+END;
+/
+SELECT proname, pg_get_function_arguments(oid) FROM pg_proc WHERE pronamespace = 'ad'::regnamespace ORDER BY proname COLLATE "C";
+ proname |                                       pg_get_function_arguments                                        
+---------+--------------------------------------------------------------------------------------------------------
+ ad1     | IN a number, IN d varchar2 DEFAULT 'x, y) DEFAULT 1'::varchar2, OUT e number
+ ad2     | IN a number, OUT b varchar2, INOUT c number, IN d number DEFAULT 5, OUT e number
+ ad3     | IN a number, IN c number DEFAULT 1, IN d number DEFAULT 2, OUT e number
+ ad4     | IN d number DEFAULT 1, OUT e number, OUT o1 number, OUT o2 number, IN f number DEFAULT 7, OUT g number
+ ad5     | a number, d number DEFAULT 5, OUT e number, f number DEFAULT 7
+ ad6     | OUT o number, IN a number, IN d number DEFAULT 5
+ ad7     | IN d number DEFAULT 5, IN a number
+ ad8     | IN a number, OUT e number
+(8 rows)
+
+SELECT proname, pg_get_function_identity_arguments(oid) FROM pg_proc WHERE pronamespace = 'ad'::regnamespace AND proname IN ('ad3', 'ad4') ORDER BY proname;
+ proname |                         pg_get_function_identity_arguments                         
+---------+------------------------------------------------------------------------------------
+ ad3     | IN a number, IN c number, IN d number, OUT e number
+ ad4     | IN d number, OUT e number, OUT o1 number, OUT o2 number, IN f number, OUT g number
+(2 rows)
+
+SELECT p.proname, n, pg_get_function_arg_default(p.oid, n) FROM pg_proc p, generate_series(1, 6) n
+  WHERE p.pronamespace = 'ad'::regnamespace AND pg_get_function_arg_default(p.oid, n) IS NOT NULL ORDER BY p.proname COLLATE "C", n;
+ proname | n | pg_get_function_arg_default 
+---------+---+-----------------------------
+ ad1     | 2 | 'x, y) DEFAULT 1'::varchar2
+ ad2     | 4 | 5
+ ad3     | 2 | 1
+ ad3     | 3 | 2
+ ad4     | 1 | 1
+ ad4     | 5 | 7
+ ad5     | 2 | 5
+ ad5     | 4 | 7
+ ad6     | 3 | 5
+ ad7     | 1 | 5
+(10 rows)
+
+SELECT specific_name::text ~ 'ad4' AS ad4, ordinal_position, parameter_mode, parameter_name, parameter_default FROM information_schema.parameters
+  WHERE specific_schema = 'ad' AND (specific_name LIKE 'ad3%' OR specific_name LIKE 'ad4%') ORDER BY 1, 2;
+ ad4 | ordinal_position | parameter_mode | parameter_name | parameter_default 
+-----+------------------+----------------+----------------+-------------------
+ f   |                1 | IN             | a              | 
+ f   |                2 | IN             | c              | 1
+ f   |                3 | IN             | d              | 2
+ f   |                4 | OUT            | e              | 
+ t   |                1 | IN             | d              | 1
+ t   |                2 | OUT            | e              | 
+ t   |                3 | OUT            | o1             | 
+ t   |                4 | OUT            | o2             | 
+ t   |                5 | IN             | f              | 7
+ t   |                6 | OUT            | g              | 
+(10 rows)
+
+SELECT object_name, package_name, argument_name, in_out, defaulted FROM user_arguments
+  WHERE object_name IN ('AD1', 'AD2', 'AD3', 'AD4', 'AD5', 'AD6', 'AD7') OR package_name = 'ADP' ORDER BY object_name, sequence;
+ object_name | package_name | argument_name | in_out | defaulted 
+-------------+--------------+---------------+--------+-----------
+ AD1         |              | A             | IN     | N
+ AD1         |              | D             | IN     | Y
+ AD1         |              | E             | OUT    | N
+ AD2         |              | A             | IN     | N
+ AD2         |              | B             | OUT    | N
+ AD2         |              | C             | IN/OUT | N
+ AD2         |              | D             | IN     | Y
+ AD2         |              | E             | OUT    | N
+ AD3         |              | A             | IN     | N
+ AD3         |              | C             | IN     | Y
+ AD3         |              | D             | IN     | Y
+ AD3         |              | E             | OUT    | N
+ AD4         |              | D             | IN     | Y
+ AD4         |              | E             | OUT    | N
+ AD4         |              | O1            | OUT    | N
+ AD4         |              | O2            | OUT    | N
+ AD4         |              | F             | IN     | Y
+ AD4         |              | G             | OUT    | N
+ AD5         |              |               | OUT    | N
+ AD5         |              | A             | IN     | N
+ AD5         |              | D             | IN     | Y
+ AD5         |              | E             | OUT    | N
+ AD5         |              | F             | IN     | Y
+ AD6         |              | O             | OUT    | N
+ AD6         |              | A             | IN     | N
+ AD6         |              | D             | IN     | Y
+ AD7         |              | D             | IN     | Y
+ AD7         |              | A             | IN     | N
+ P           | ADP          | A             | IN     | N
+ P           | ADP          | D             | IN     | Y
+ P           | ADP          | E             | OUT    | N
+ P           | ADP          | F             | IN     | Y
+ P           | ADP          | G             | OUT    | N
+(33 rows)
+
+SELECT text FROM user_source WHERE name = 'AD4' AND line = 1;
+                                                           text                                                           
+--------------------------------------------------------------------------------------------------------------------------
+ PROCEDURE ad.ad4(IN d number DEFAULT 1, OUT e number, OUT o1 number, OUT o2 number, IN f number DEFAULT 7, OUT g number)+
+ 
+(1 row)
+
+SELECT pg_get_functiondef('ad.ad1'::regproc);
+                                                pg_get_functiondef                                                
+------------------------------------------------------------------------------------------------------------------
+ CREATE OR REPLACE PROCEDURE ad.ad1(IN a number, IN d varchar2 DEFAULT 'x, y) DEFAULT 1'::varchar2, OUT e number)+
+  AUTHID DEFINER                                                                                                 +
+ IS                                                                                                              +
+ BEGIN e := a * 100 + LENGTH(d); END;
+(1 row)
+
+\df ad.ad3
+                                                 List of functions
+ Schema | Name | Result data type |                           Argument data types                           | Type 
+--------+------+------------------+-------------------------------------------------------------------------+------
+ ad     | ad3  |                  | IN a number, IN c number DEFAULT 1, IN d number DEFAULT 2, OUT e number | proc
+(1 row)
+
+-- calls by position and by name, from PL/iSQL, SQL and dynamic SQL
+DECLARE
+  n NUMBER; m NUMBER; c NUMBER := 1; b VARCHAR2(10);
+BEGIN
+  ad1(1, e => n); RAISE NOTICE 'ad1: 115 = %', n;
+  ad1(e => n, a => 2, d => 'z'); RAISE NOTICE 'ad1: 201 = %', n;
+  ad2(1, b, c, e => n); RAISE NOTICE 'ad2: 15 = %, 2 = %', n, c;
+  ad3(5, d => 9, e => n); RAISE NOTICE 'ad3: 519 = %', n;
+  ad3(5, 8, e => n); RAISE NOTICE 'ad3: 582 = %', n;
+  ad3(5, e => n); RAISE NOTICE 'ad3: 512 = %', n;
+  ad4(e => n, o1 => m, o2 => c, g => c); RAISE NOTICE 'ad4: 1 = %, 7 = %', n, m;
+  n := ad5(1, e => m); RAISE NOTICE 'ad5: 157 = %', n;
+  ad6(n, 1); RAISE NOTICE 'ad6: 15 = %', n;
+  ad7(a => 1);
+  adp.p(1, e => n, g => m); RAISE NOTICE 'adp: 15 = %, 7 = %', n, m;
+  EXECUTE IMMEDIATE 'BEGIN ad3(5, d => 9, e => :1); END;' USING OUT n; RAISE NOTICE 'dynamic: 519 = %', n;
+END;
+/
+NOTICE:  ad1: 115 = 115
+NOTICE:  ad1: 201 = 201
+NOTICE:  ad2: 15 = 15, 2 = 2
+NOTICE:  ad3: 519 = 519
+NOTICE:  ad3: 582 = 582
+NOTICE:  ad3: 512 = 512
+NOTICE:  ad4: 1 = 1, 7 = 7
+NOTICE:  ad5: 157 = 157
+NOTICE:  ad6: 15 = 15
+NOTICE:  5 1
+NOTICE:  adp: 15 = 15, 7 = 7
+NOTICE:  dynamic: 519 = 519
+CALL ad7(a => 2);
+NOTICE:  5 2
+-- the argument without a default is necessary
+DECLARE n NUMBER; BEGIN ad1(d => 'x', e => n); END;
+/
+ERROR:  procedure ad1(d => unknown, e => number) does not exist
+LINE 1: CALL ad1(d => 'x', e => n)
+             ^
+DETAIL:  In the closest available match, not all required arguments were supplied.
+QUERY:  CALL ad1(d => 'x', e => n)
+CONTEXT:  PL/iSQL function inline_code_block line 1 at CALL
+DECLARE n NUMBER; BEGIN ad3(d => 9, e => n); END;
+/
+ERROR:  procedure ad3(d => integer, e => number) does not exist
+LINE 1: CALL ad3(d => 9, e => n)
+             ^
+DETAIL:  In the closest available match, not all required arguments were supplied.
+QUERY:  CALL ad3(d => 9, e => n)
+CONTEXT:  PL/iSQL function inline_code_block line 1 at CALL
+-- CREATE OR REPLACE can add and change defaults, but not remove them
+CREATE OR REPLACE PROCEDURE ad3 (a IN NUMBER, c NUMBER DEFAULT 1, d NUMBER DEFAULT 3, e OUT NUMBER) IS BEGIN e := a * 100 + c * 10 + d; END;
+/
+CREATE OR REPLACE PROCEDURE ad7 (d NUMBER DEFAULT 5, a IN NUMBER DEFAULT 6) IS BEGIN RAISE NOTICE '% %', d, a; END;
+/
+CREATE OR REPLACE PROCEDURE ad3 (a IN NUMBER, c NUMBER DEFAULT 1, d NUMBER, e OUT NUMBER) IS BEGIN e := 0; END;
+/
+ERROR:  cannot remove parameter defaults from existing function
+HINT:  Use DROP PROCEDURE ad.ad3(number,number,number) first.
+CREATE OR REPLACE PROCEDURE ad3 (a IN NUMBER, c NUMBER, d NUMBER DEFAULT 2, e OUT NUMBER) IS BEGIN e := 0; END;
+/
+ERROR:  cannot remove parameter defaults from existing function
+HINT:  Use DROP PROCEDURE ad.ad3(number,number,number) first.
+SELECT proname, pg_get_function_arguments(oid) FROM pg_proc WHERE pronamespace = 'ad'::regnamespace AND proname IN ('ad3', 'ad7') ORDER BY proname;
+ proname |                        pg_get_function_arguments                        
+---------+-------------------------------------------------------------------------
+ ad3     | IN a number, IN c number DEFAULT 1, IN d number DEFAULT 3, OUT e number
+ ad7     | IN d number DEFAULT 5, IN a number DEFAULT 6
+(2 rows)
+
+-- what is printed can be created again, with the same result
+CREATE TABLE ad_before AS SELECT proname, pg_get_functiondef(oid) AS def FROM pg_proc WHERE pronamespace = 'ad'::regnamespace AND prolang = (SELECT oid FROM pg_language WHERE lanname = 'plisql');
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN SELECT p.proname, p.prokind, pg_get_functiondef(p.oid) AS def FROM pg_proc p JOIN ad_before b ON b.proname = p.proname WHERE p.pronamespace = 'ad'::regnamespace LOOP
+    EXECUTE 'DROP ' || CASE r.prokind WHEN 'p' THEN 'PROCEDURE ' ELSE 'FUNCTION ' END || 'ad.' || r.proname;
+    EXECUTE r.def;
+  END LOOP;
+END;
+/
+SELECT b.proname FROM ad_before b LEFT JOIN pg_proc p ON p.proname = b.proname AND p.pronamespace = 'ad'::regnamespace WHERE b.def <> COALESCE(pg_get_functiondef(p.oid), 'none');
+ proname 
+---------
+(0 rows)
+
+SELECT count(*) FROM ad_before;
+ count 
+-------
+     8
+(1 row)
+
+-- other languages, and PL/iSQL in PostgreSQL mode, have no elements for OUT arguments
+SET ivorysql.compatible_mode = pg;
+CREATE FUNCTION ad_sql (a int, b int DEFAULT 2, OUT c int, INOUT d int DEFAULT 4) LANGUAGE sql AS $$SELECT a + b, d$$;
+CREATE PROCEDURE ad_sqlp (OUT c int, a int, b int DEFAULT 2) LANGUAGE sql AS $$SELECT a + b$$;
+CREATE FUNCTION ad_table (a int, b int DEFAULT 2) RETURNS TABLE (c int, d int) LANGUAGE sql AS $$SELECT a, b$$;
+CREATE FUNCTION ad_plisql (a int DEFAULT 1, OUT c int) LANGUAGE plisql AS $$BEGIN c := a; END;$$;
+SET ivorysql.compatible_mode = oracle;
+SELECT proname, pg_get_function_arguments(oid), pg_get_function_arg_default(oid, 1) AS d1, pg_get_function_arg_default(oid, 2) AS d2,
+  pg_get_function_arg_default(oid, 3) AS d3, pg_get_function_arg_default(oid, 4) AS d4
+  FROM pg_proc WHERE proname LIKE 'ad\_%' AND pronamespace = 'ad'::regnamespace ORDER BY proname COLLATE "C";
+-- the query of the documentation for the procedures concerned
+SELECT p.oid::regprocedure FROM pg_proc p
+  WHERE p.prokind = 'p'
+    AND 'o' = ANY (p.proargmodes[cardinality(p.proargmodes) - p.pronargdefaults + 2 : ])
+    AND p.proargdefaults::text LIKE '%{NONDEFVALNODE}%'
+  ORDER BY p.proname COLLATE "C";
+SET client_min_messages = warning;
+DROP SCHEMA ad CASCADE;
+RESET client_min_messages;
+RESET search_path;
+  proname  |                        pg_get_function_arguments                         | d1 | d2 | d3 | d4 
+-----------+--------------------------------------------------------------------------+----+----+----+----
+ ad_plisql | a integer DEFAULT 1, OUT c integer                                       | 1  |    |    | 
+ ad_sql    | a integer, b integer DEFAULT 2, OUT c integer, INOUT d integer DEFAULT 4 |    | 2  |    | 4
+ ad_sqlp   | OUT c integer, IN a integer, IN b integer DEFAULT 2                      |    |    | 2  | 
+ ad_table  | a integer, b integer DEFAULT 2                                           |    | 2  |    | 
+(4 rows)
+
+             oid              
+------------------------------
+ ad.ad1(number,varchar2)
+ ad.ad2(number,number,number)
+ ad.ad3(number,number,number)
+ ad.ad4(number,number)
+(4 rows)
+
