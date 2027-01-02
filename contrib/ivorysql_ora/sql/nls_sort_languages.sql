@@ -89,6 +89,11 @@ SELECT s AS sort, NLSSORT('Éa-b', 'NLS_SORT=' || s) = NLSSORT('éA-B', 'NLS_SOR
   NLSSORT('Éa-b', 'NLS_SORT=' || s) = NLSSORT('Éa+b', 'NLS_SORT=' || s) AS other_sign
   FROM (VALUES ('BINARY'), ('BINARY_CI'), ('BINARY_AI'), ('FRENCH'), ('FRENCH_CI'), ('FRENCH_AI'), ('XSPANISH_CI'), ('XSPANISH_AI')) v (s);
 SELECT NLSSORT('ÄPFEL', 'NLS_SORT=BINARY_CI') AS ci, NLSSORT('ÄPFEL', 'NLS_SORT=BINARY_AI') AS ai FROM dual;
+-- also with many marks, whose order doesn't matter if they have different places
+SELECT CASE WHEN NLSSORT(RPAD('a', 31, 'a') || UNISTR('\D834\DD65\D834\DD6D') || 'b', 'NLS_SORT=BINARY_AI')
+    = NLSSORT(RPAD('a', 31, 'a') || UNISTR('\D834\DD6D\D834\DD65') || 'b', 'NLS_SORT=BINARY_AI') THEN 1 END AS same,
+  CASE WHEN NLSSORT('a' || RPAD(UNISTR('\0301\0323'), 600, UNISTR('\0301\0323')) || 'b', 'NLS_SORT=BINARY_AI')
+    = NLSSORT('ab', 'NLS_SORT=BINARY_AI') THEN 1 END AS without FROM dual;
 CREATE TABLE regress_sort_ci (id int, w varchar2(20));
 INSERT INTO regress_sort_ci SELECT level, CASE MOD(level, 4) WHEN 0 THEN 'B' WHEN 1 THEN 'a' WHEN 2 THEN 'Ä' ELSE 'b' END FROM dual CONNECT BY level <= 8;
 ALTER SESSION SET NLS_SORT = BINARY_CI;
