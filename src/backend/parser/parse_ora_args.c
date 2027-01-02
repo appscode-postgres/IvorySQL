@@ -328,7 +328,10 @@ conversion_distance(Oid source, Oid target, bool *crosses, bool *narrows)
  *	3. has the closer type for at least one argument, and not the farther
  *	   one for any other argument, or else
  *	4. has NUMBER where the other one has numeric, if that is the only
- *	   difference.
+ *	   difference, or else
+ *	5. has the very type of more arguments, if the other one has a domain over
+ *	   that type, or the base type of it.  A collection type of a schema is
+ *	   such a domain.
  *
  * If one of the numbers is a floating-point one, the other ones are converted
  * to that type rather than to NUMBER, as in Oracle.
@@ -346,6 +349,7 @@ compare_candidates(int nargs, const Oid *argtypes,
 	bool		numeric_first = false;
 	bool		other_types = false;
 	bool		floating = false;
+	int			nexact = 0;
 
 	for (int i = 0; i < nargs; i++)
 	{
@@ -374,6 +378,8 @@ compare_candidates(int nargs, const Oid *argtypes,
 		rank2 = conversion_distance(argtype, declared2[i],
 									&crosses2, &narrows2);
 
+		nexact += (int) (argtypes[i] == declared1[i]) -
+			(int) (argtypes[i] == declared2[i]);
 		ncrosses += (int) crosses1 - (int) crosses2;
 		nnarrows += (int) narrows1 - (int) narrows2;
 		if (rank1 != rank2)
@@ -414,6 +420,8 @@ compare_candidates(int nargs, const Oid *argtypes,
 		return MATCH_BETTER;
 	if (farther)
 		return MATCH_WORSE;
+	if (nexact != 0)
+		return nexact > 0 ? MATCH_BETTER : MATCH_WORSE;
 	return MATCH_SAME;
 }
 
