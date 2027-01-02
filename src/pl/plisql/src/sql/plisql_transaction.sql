@@ -42,7 +42,7 @@ $$;
 SELECT * FROM test1;
 
 
--- transaction commands not allowed when called in transaction block
+-- transaction commands when called in transaction block
 START TRANSACTION;
 CALL transaction_test1(9, 'error');
 COMMIT;

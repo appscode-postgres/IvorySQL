@@ -559,6 +559,69 @@ query($c, 'COMMIT');
 is(query($other, 'SELECT count(*) FROM t WHERE a > 1000'), 'D:134 SELECT 1 I',
 	'after COMMIT');
 
+# --------
+# A routine ends the transaction block of the client
+# --------
+
+query($other, 'CREATE PROCEDURE ends(n int) AS BEGIN INSERT INTO t VALUES (n); COMMIT; INSERT INTO t VALUES (n + 1); END;');
+query($other, 'CREATE PROCEDURE undoes(n int) AS BEGIN INSERT INTO t VALUES (n); ROLLBACK; INSERT INTO t VALUES (n + 1); END;');
+
+for my $setting ('on', 'off')
+{
+	$c = client($primary, $setting);
+	query($other, 'TRUNCATE t');
+
+	# as drivers do it with autocommit off
+	put($c, parse('BEGIN', 'b'), bind_portal('', 'b'), execute(''),
+		parse('CALL ends(1)', 'c1'), bind_portal('', 'c1'), describe_portal(''), execute(''), sync());
+	is(answer($c), '1 2 BEGIN 1 2 CALL T', "CALL after BEGIN, $setting");
+	is(rows($other), '1', 'the first row is committed');
+	put($c, parse('CALL ends(3)'), bind_portal('', ''), describe_portal(''), execute(''), sync());
+	is(answer($c), '1 2 CALL T', 'another CALL');
+	is(rows($other), '1,2,3', 'it has committed the row before it');
+	put($c, bind_portal('', 'c1'), execute(''), sync());
+	is(answer($c), $setting eq 'on' ? '2 23505 T' : '2 23505 E', 'an error before COMMIT');
+	is(query($c, 'COMMIT'), $setting eq 'on' ? 'COMMIT I' : 'ROLLBACK I', 'COMMIT');
+	is(rows($other), $setting eq 'on' ? '1,2,3,4' : '1,2,3', 'what is left');
+
+	# queries that are not read completely
+	query($other, 'TRUNCATE t; INSERT INTO t SELECT generate_series(1, 5)');
+	query($c, 'BEGIN');
+	put($c, parse('SELECT a FROM t ORDER BY a', 'q'), bind_portal('p1', 'q'), execute('p1', 2),
+		parse('SELECT a FROM t ORDER BY a FOR UPDATE', 'l'), bind_portal('p2', 'l'), execute('p2', 2), sync());
+	is(answer($c), '1 2 D:1 D:2 s 1 2 D:1 D:2 s T', 'two portals');
+	put($c, parse('CALL ends(11)'), bind_portal('', ''), execute(''), execute('p1', 1), sync());
+	is(answer($c), '1 2 CALL D:3 s T', 'FETCH goes on after COMMIT');
+	put($c, parse('CALL undoes(21)'), bind_portal('', ''), execute(''), execute('p1', 0), sync());
+	is(answer($c), '1 2 CALL D:4 D:5 SELECT 2 T', 'and after ROLLBACK');
+	put($c, execute('p2', 1), sync());
+	like(answer($c), qr/^O01TN [TE]$/, 'but not if it locks rows');
+	query($c, 'ROLLBACK');
+	put($c, execute('p1', 1), sync());
+	is(answer($c), '34000 I', 'the portals end with the transaction');
+
+	# an implicit transaction block
+	query($other, 'TRUNCATE t');
+	is(query($c, 'INSERT INTO t VALUES (1); CALL ends(11); INSERT INTO t VALUES (2); SELECT 1/0'),
+		'INSERT 0 1 CALL INSERT 0 1 22012 I', 'several statements in a query');
+	is(rows($other), '1,11', 'those before COMMIT stay');
+	put($c, pbe('INSERT INTO t VALUES (3)'), pbe('CALL undoes(21)'), pbe('INSERT INTO t VALUES (4)'), sync());
+	is(answer($c), '1 2 INSERT 0 1 1 2 CALL 1 2 INSERT 0 1 I', 'a pipeline');
+	is(rows($other), '1,4,11,22', 'the one before ROLLBACK is gone');
+	put($c, pbe('CALL ends(31)'), pbe('INSERT INTO t VALUES (5)'), pbe('CALL ends(41)'), pbe('SELECT 1/0'), pbe('SELECT 1'), sync());
+	like(answer($c), qr/22012 I$/, 'a pipeline with an error');
+	is(rows($other), '1,4,5,11,22,31,32,41', 'what was committed before stays');
+
+	# PL/pgSQL is as in PostgreSQL
+	query($c, 'BEGIN');
+	is(query($c, "DO LANGUAGE plpgsql 'BEGIN COMMIT; END'"), $setting eq 'on' ? '2D000 T' : '2D000 E', 'PL/pgSQL');
+	query($c, 'ROLLBACK');
+}
+query($other, 'TRUNCATE t; INSERT INTO t VALUES (1), (2)');
+query($other, "SELECT count(*) FROM pg_logical_slot_get_changes('slot', NULL, NULL)");
+query($other, 'INSERT INTO t SELECT 1000 + generate_series(1, 134)');
+$c = client($primary, 'on');
+
 # In recovery the setting has no effect
 $primary->wait_for_replay_catchup($standby);
 my $s = client($standby, 'on');

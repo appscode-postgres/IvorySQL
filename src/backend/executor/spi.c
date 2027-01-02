@@ -263,7 +263,7 @@ renewed_subid(SubTransactionId subid, int n, const SubTransactionId *oldids,
 		if (subid >= oldids[i])
 			return newids[i];
 	}
-	return GetTopSubTransactionId();
+	return GetClientSubTransactionId();
 }
 
 void
@@ -292,6 +292,7 @@ _SPI_commit(bool chain)
 	MemoryContext oldcontext = CurrentMemoryContext;
 	SavedTransactionCharacteristics savetc;
 	bool		renew;
+	ClientBlock block;
 
 	/*
 	 * Complain if we are in a context that doesn't permit transaction
@@ -323,6 +324,11 @@ _SPI_commit(bool chain)
 				(errcode(ERRCODE_INVALID_TRANSACTION_TERMINATION),
 				 errmsg("cannot commit while a subtransaction is active")));
 
+	/* The level of the client's command can change in the next transaction */
+	block = GetClientBlock();
+	if (block != CLIENT_BLOCK_NONE && SPI_renew_subxacts != NULL)
+		renew = true;
+
 	if (chain)
 		SaveTransactionCharacteristics(&savetc);
 
@@ -336,6 +342,10 @@ _SPI_commit(bool chain)
 		if (renew)
 			SPI_renew_subxacts->end();
 
+		/* Then there are only the savepoints of the client */
+		while (IsSubTransaction())
+			ReleaseCurrentSubTransaction();
+
 		/*
 		 * Hold any pinned portals that any PLs might be using.  We have to do
 		 * this before changing transaction state, since this will run
@@ -347,12 +357,13 @@ _SPI_commit(bool chain)
 		ForgetPortalSnapshots();
 
 		/* Do the deed */
-		CommitTransactionCommand();
+		EndClientBlock(block, true);
 
 		/* Immediately start a new transaction */
 		StartTransactionCommand();
 		if (chain)
 			RestoreTransactionCharacteristics(&savetc);
+		RestartClientBlock(block);
 		if (renew)
 			SPI_renew_subxacts->begin();
 
@@ -382,6 +393,7 @@ _SPI_commit(bool chain)
 		StartTransactionCommand();
 		if (chain)
 			RestoreTransactionCharacteristics(&savetc);
+		RestartClientBlock(block);
 		if (renew)
 			SPI_renew_subxacts->begin();
 
@@ -413,6 +425,7 @@ _SPI_rollback(bool chain)
 	MemoryContext oldcontext = CurrentMemoryContext;
 	SavedTransactionCharacteristics savetc;
 	bool		renew;
+	ClientBlock block;
 
 	/* see comments in _SPI_commit() */
 	if (_SPI_current->atomic)
@@ -427,6 +440,11 @@ _SPI_rollback(bool chain)
 				(errcode(ERRCODE_INVALID_TRANSACTION_TERMINATION),
 				 errmsg("cannot roll back while a subtransaction is active")));
 
+	/* The level of the client's command can change in the next transaction */
+	block = GetClientBlock();
+	if (block != CLIENT_BLOCK_NONE && SPI_renew_subxacts != NULL)
+		renew = true;
+
 	if (chain)
 		SaveTransactionCharacteristics(&savetc);
 
@@ -440,6 +458,10 @@ _SPI_rollback(bool chain)
 		if (renew)
 			SPI_renew_subxacts->end();
 
+		/* Then there are only the savepoints of the client */
+		while (IsSubTransaction())
+			ReleaseCurrentSubTransaction();
+
 		/*
 		 * Hold any pinned portals that any PLs might be using.  We have to do
 		 * this before changing transaction state, since this will run
@@ -452,12 +474,13 @@ _SPI_rollback(bool chain)
 		ForgetPortalSnapshots();
 
 		/* Do the deed */
-		AbortCurrentTransaction();
+		EndClientBlock(block, false);
 
 		/* Immediately start a new transaction */
 		StartTransactionCommand();
 		if (chain)
 			RestoreTransactionCharacteristics(&savetc);
+		RestartClientBlock(block);
 		if (renew)
 			SPI_renew_subxacts->begin();
 
@@ -488,6 +511,7 @@ _SPI_rollback(bool chain)
 		StartTransactionCommand();
 		if (chain)
 			RestoreTransactionCharacteristics(&savetc);
+		RestartClientBlock(block);
 		if (renew)
 			SPI_renew_subxacts->begin();
 
@@ -586,6 +610,18 @@ AtEOSubXact_SPI(bool isCommit, SubTransactionId mySubid)
 			break;
 
 		found = true;
+
+		/*
+		 * If the client's command runs in this subtransaction, its portal was
+		 * created in it as well, and has released the memory of nonatomic
+		 * connections already.
+		 */
+		if (!isCommit && !connection->atomic &&
+			mySubid == GetClientSubTransactionId())
+		{
+			connection->execCxt = NULL;
+			connection->procCxt = NULL;
+		}
 
 		/*
 		 * Release procedure memory explicitly (see note in SPI_connect)

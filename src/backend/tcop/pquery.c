@@ -803,6 +803,7 @@ PortalRun(Portal portal, long count, bool isTopLevel,
 	bool		result;
 	uint64		nprocessed;
 	OraLobFilter lob_filter;
+	LocalTransactionId lxid;
 	ResourceOwner saveTopTransactionResourceOwner;
 	MemoryContext saveTopTransactionContext;
 	Portal		saveActivePortal;
@@ -848,6 +849,7 @@ PortalRun(Portal portal, long count, bool isTopLevel,
 	 * CurrentMemoryContext has a similar problem, but the other pointers we
 	 * save here will be NULL or pointing to longer-lived objects.
 	 */
+	lxid = MyLocalTransactionId;
 	saveTopTransactionResourceOwner = TopTransactionResourceOwner;
 	saveTopTransactionContext = TopTransactionContext;
 	saveActivePortal = ActivePortal;
@@ -942,7 +944,9 @@ PortalRun(Portal portal, long count, bool isTopLevel,
 		else
 			MemoryContextSwitchTo(saveMemoryContext);
 		ActivePortal = saveActivePortal;
-		if (saveResourceOwner == saveTopTransactionResourceOwner)
+		if (MyLocalTransactionId != lxid)
+			CurrentResourceOwner = CurTransactionResourceOwner;
+		else if (saveResourceOwner == saveTopTransactionResourceOwner)
 			CurrentResourceOwner = TopTransactionResourceOwner;
 		else
 			CurrentResourceOwner = saveResourceOwner;
@@ -957,7 +961,12 @@ PortalRun(Portal portal, long count, bool isTopLevel,
 	else
 		MemoryContextSwitchTo(saveMemoryContext);
 	ActivePortal = saveActivePortal;
-	if (saveResourceOwner == saveTopTransactionResourceOwner)
+	if (MyLocalTransactionId != lxid)
+	{
+		/* The command has ended the transaction and its subtransactions */
+		CurrentResourceOwner = CurTransactionResourceOwner;
+	}
+	else if (saveResourceOwner == saveTopTransactionResourceOwner)
 		CurrentResourceOwner = TopTransactionResourceOwner;
 	else
 		CurrentResourceOwner = saveResourceOwner;
