@@ -312,22 +312,28 @@ extern OraSort ora_collation_sort(Oid collation);
 extern Node *ora_string_function_expr(const char *name, Node *arg, OraSort sort);
 extern Node *ora_sort_key_expr(Node *arg, OraSort sort);
 extern bool ora_is_sort_key_function(Oid funcid);
+extern bool ora_is_key_equality(Oid opno);
+extern Oid	ora_sort_collation(OraSort sort);
+extern void ora_distinct_aggref(Aggref *agg, OraSort sort);
+extern void ora_group_query(Query *query, OraSort sort);
 extern Node *ora_sort_index_expr(Node *node);
 extern void ora_sort_aggref(Aggref *agg, OraSort sort);
-extern void ora_sort_windowfunc(WindowFunc *wfunc, OraSort sort);
-extern Query *ora_sort_query(Query *query, OraSort sort);
+extern void ora_sort_windowfunc(WindowFunc *wfunc, OraSort sort, bool fixed);
+extern Query *ora_sort_query(Query *query, OraSort sort, bool fixed);
 
 /* NLS_COMP, see ora_compare.c */
 typedef struct OraCompareContext
 {
 	OraSort		sort;
-	bool		linguistic;		/* or else only other things are changed */
+	bool		linguistic;		/* is NLS_COMP = LINGUISTIC? */
+	bool		fixed;			/* must equal strings be the same in all sessions?
+								 * Then linguistic is false. */
 	List	   *queries;		/* those around an expression, the innermost one
 								 * first */
 } OraCompareContext;
 
 extern bool ora_sort_is_exact(OraSort sort);
 extern Node *ora_compare_expr(Node *node, OraCompareContext *context);
-extern void ora_compare_query(Query *query, OraCompareContext *context);
+pg_noreturn extern void ora_old_extension(void);
 
 #endif							/* ORA_NLS_H */

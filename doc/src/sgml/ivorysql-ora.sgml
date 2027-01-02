@@ -966,12 +966,17 @@ ALTER SESSION SET NLS_SORT = BINARY;
    <function>LISTAGG</function> and other aggregates, <literal>KEEP</literal>
    and <literal>ORDER SIBLINGS BY</literal>, to the <literal>SEARCH</literal>
    clause of <literal>WITH</literal>, to <literal>WITH TIES</literal>,
-   and to <function>NLSSORT</function> with one argument.  Everything else stays
+   and to <function>NLSSORT</function> with one argument.  It also decides which
+   strings are equal in <literal>PARTITION BY</literal>, and in
+   <literal>DISTINCT</literal> of functions with <literal>OVER</literal>:
+   <literal>COUNT(*) OVER (PARTITION BY name)</literal> counts
+   <literal>Anna</literal> and <literal>ANNA</literal> together if
+   <literal>NLS_SORT</literal> is <literal>BINARY_CI</literal>.  Everything else stays
    as it is, unless <literal>NLS_COMP</literal> is <literal>LINGUISTIC</literal>:
    conditions such as <literal>name &lt; 'b'</literal>,
    <function>MIN</function> and <function>MAX</function>, and which strings are
    equal in <literal>DISTINCT</literal>, <literal>GROUP BY</literal>,
-   <literal>PARTITION BY</literal>, <literal>UNION</literal> and joins.  It
+   <literal>UNION</literal> and joins.  It
    doesn't apply to LOBs, to expressions with <literal>COLLATE</literal>, to
    <function>PERCENTILE_DISC</function> and the like, to
    <productname>PostgreSQL</productname>'s <literal>DISTINCT ON</literal>, and in
@@ -1059,8 +1064,12 @@ SELECT * FROM emp WHERE name = 'm&#252;ller' OR name LIKE 'mei%';
    <literal>&gt;=</literal>, <literal>BETWEEN</literal>, <literal>IN</literal>,
    <literal>ANY</literal> and <literal>ALL</literal>, also in joins, to
    <literal>CASE</literal>, <function>DECODE</function> and
-   <function>NULLIF</function>, to <literal>LIKE</literal>, and to
-   <function>INSTR</function>, <function>INSTRB</function>,
+   <function>NULLIF</function>, to <literal>GROUP BY</literal>,
+   <literal>DISTINCT</literal>, <literal>UNION</literal>,
+   <literal>INTERSECT</literal> and <literal>MINUS</literal>, to
+   <function>MIN</function>, <function>MAX</function>,
+   <function>GREATEST</function> and <function>LEAST</function>, to
+   <literal>LIKE</literal>, and to <function>INSTR</function>, <function>INSTRB</function>,
    <function>REPLACE</function>, <function>TRIM</function>,
    <function>LTRIM</function>, <function>RTRIM</function> and
    <function>TRANSLATE</function>, in queries and in
@@ -1077,6 +1086,25 @@ SELECT * FROM emp WHERE name = 'm&#252;ller' OR name LIKE 'mei%';
      character.  Characters that don't count in a sort, such as punctuation in
      <literal>GENERIC_M_CI</literal>, are skipped before a letter, but
      <literal>LIKE '%-%'</literal> finds them.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>GROUP BY</literal>, <literal>DISTINCT</literal>,
+     <literal>UNION</literal>, <literal>INTERSECT</literal> and
+     <literal>MINUS</literal> return one of the strings that are equal; which one
+     can change from one execution to the next.  <function>MIN</function>,
+     <function>MAX</function>, <function>GREATEST</function> and
+     <function>LEAST</function> choose by the binary order among equal strings.
+     LOBs can't be grouped by a linguistic sort, which is an error.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>PARTITION BY</literal> and <literal>DISTINCT</literal> in functions
+     with <literal>OVER</literal> follow <literal>NLS_SORT</literal> even with
+     <literal>NLS_COMP = BINARY</literal>, as in
+     <productname>Oracle</productname>.
     </para>
    </listitem>
    <listitem>
@@ -1111,17 +1139,11 @@ SELECT * FROM emp WHERE name = 'm&#252;ller' OR name LIKE 'mei%';
    </listitem>
    <listitem>
     <para>
-     These aren't supported yet, and raise an error if the sort has different
-     strings that are equal, as all those with <literal>_CI</literal> and
-     <literal>_AI</literal> and the multilingual ones have:
-     <literal>GROUP BY</literal>, <literal>DISTINCT</literal>,
-     <literal>PARTITION BY</literal>, <literal>UNION</literal>,
-     <literal>INTERSECT</literal> and <literal>MINUS</literal> with strings.
-     <function>MIN</function>, <function>MAX</function>,
-     <function>GREATEST</function>, <function>LEAST</function>,
      <literal>REGEXP_LIKE</literal> and the other functions for regular
-     expressions raise an error with each <literal>NLS_SORT</literal> other than
-     <literal>BINARY</literal>.
+     expressions aren't supported yet, and raise an error with each
+     <literal>NLS_SORT</literal> other than <literal>BINARY</literal>.  So does
+     <literal>DISTINCT ON</literal>, if the sort has different strings that are
+     equal.
     </para>
    </listitem>
    <listitem>
