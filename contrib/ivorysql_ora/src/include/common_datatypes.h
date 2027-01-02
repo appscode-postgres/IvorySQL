@@ -54,6 +54,9 @@
 
 #define INTERVAL_SECOND_PRECISION(t) ((t) & DSINTERVAL_PRECISION_MASK)
 
+/* character_datatype_functions.c */
+extern int32 get_integer_arg(Datum num);
+
 /* common_datatypes.c */
 extern text *ora_dotrim(const char *string, int stringlen, const char *set, int setlen, bool doltrim, bool dortrim);
 extern char *ora_binary_float_to_cstring(double value, int precision);

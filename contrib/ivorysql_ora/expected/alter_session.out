@@ -146,9 +146,9 @@ DETAIL:  These must be the decimal character and the group separator, two differ
 ALTER SESSION SET NLS_SORT = EBCDIC;
 ERROR:  value "ebcdic" of NLS_SORT is not supported
 DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
-ALTER SESSION SET NLS_COMP = LINGUISTIC;
-ERROR:  value "linguistic" of NLS_COMP is not supported
-DETAIL:  The only supported value is "BINARY".
+ALTER SESSION SET NLS_COMP = ANSI;
+ERROR:  value "ansi" of NLS_COMP is not supported
+DETAIL:  The supported values are: BINARY, LINGUISTIC.
 ALTER SESSION SET NLS_DATE_LANGUAGE = KLINGON;
 ERROR:  invalid value for parameter "nls_date_language": "klingon"
 DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".

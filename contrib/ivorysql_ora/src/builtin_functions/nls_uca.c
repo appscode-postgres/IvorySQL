@@ -29,6 +29,7 @@
 #include "common/unicode_norm_table.h"
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
+#include "utils/memutils.h"
 #include "varatt.h"
 
 #include "nls_uca.h"
@@ -97,10 +98,12 @@ typedef struct UcaTable
 
 typedef struct KeyBuilder
 {
-	uint8		primary[MAX_KEY_LENGTH];
-	uint8		secondary[MAX_KEY_LENGTH];
-	uint8		tertiary[MAX_KEY_LENGTH];
-	uint8		rest[MAX_KEY_LENGTH];
+	bool		whole;			/* no limit? */
+	int			allocated;		/* bytes in each of the parts */
+	uint8	   *primary;
+	uint8	   *secondary;
+	uint8	   *tertiary;
+	uint8	   *rest;
 	int			nprimary;
 	int			nsecondary;
 	int			ntertiary;
@@ -248,8 +251,25 @@ add_elements(KeyBuilder *key, const uint32 *elements, int nelements,
 {
 	int			variable = ORA_SORT_VARIABLE(sort);
 
+	if (key->whole)
+	{
+		/* four bytes of an element are the most for a part */
+		if (Max(key->nprimary, Max(key->nsecondary, Max(key->ntertiary, key->nrest))) +
+			nelements * 4 > key->allocated)
+		{
+			if (key->allocated > MaxAllocSize / 8)
+				ereport(ERROR,
+						(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+						 errmsg("string is too long to compare it by NLS_SORT")));
+			key->allocated *= 2;
+			key->primary = repalloc(key->primary, key->allocated);
+			key->secondary = repalloc(key->secondary, key->allocated);
+			key->tertiary = repalloc(key->tertiary, key->allocated);
+			key->rest = repalloc(key->rest, key->allocated);
+		}
+	}
 	/* three separators, and the largest "rest" */
-	if (key->nprimary + key->nsecondary + key->ntertiary + key->nrest +
+	else if (key->nprimary + key->nsecondary + key->ntertiary + key->nrest +
 		nelements * 8 + 8 > MAX_KEY_LENGTH)
 	{
 		int			size = key->nprimary + key->nsecondary + key->ntertiary + key->nrest + 8;
@@ -275,8 +295,9 @@ add_elements(KeyBuilder *key, const uint32 *elements, int nelements,
 				if (variable != ORA_SORT_BLANKED)
 				{
 					/* How many elements are before it, and its weight */
-					key->rest[key->nrest++] = key->skipped >> 8;
-					key->rest[key->nrest++] = key->skipped & 0xFF;
+					/* A key with a limit has less than 2000 elements */
+					key->rest[key->nrest++] = (Min(key->skipped, 0xFFFF)) >> 8;
+					key->rest[key->nrest++] = Min(key->skipped, 0xFFFF) & 0xFF;
 					key->rest[key->nrest++] = primary >> 8;
 					key->rest[key->nrest++] = primary & 0xFF;
 					key->skipped = 0;
@@ -431,10 +452,11 @@ read_letter(CharReader *reader)
 }
 
 /*
- * Make the key of a string in UTF-8.
+ * Make the key of a string in UTF-8.  If "whole" is false, it gets 2000 bytes at
+ * most.
  */
 bytea *
-ora_uca_sort_key(const char *str, int len, OraSort sort)
+ora_uca_sort_key(const char *str, int len, OraSort sort, bool whole)
 {
 	int			number = ORA_SORT_NUMBER(sort);
 	const UcaTable *table = &uca_tables[number - FIRST_UCA_SORT];
@@ -453,6 +475,12 @@ ora_uca_sort_key(const char *str, int len, OraSort sort)
 	reader.classes = palloc_array(uint8, reader.allocated);
 	reader.same = palloc_array(int, reader.allocated);
 
+	key->whole = whole;
+	key->allocated = MAX_KEY_LENGTH;
+	key->primary = palloc(key->allocated);
+	key->secondary = palloc(key->allocated);
+	key->tertiary = palloc(key->allocated);
+	key->rest = palloc(key->allocated);
 	key->nprimary = key->nsecondary = key->ntertiary = key->nrest = 0;
 	key->skipped = 0;
 	key->after_variable = false;
@@ -597,13 +625,43 @@ ora_uca_sort_key(const char *str, int len, OraSort sort)
 		if (!table->trimmed)
 		{
 			/* The string ends here, which is less than another character */
-			*dest++ = key->skipped >> 8;
-			*dest++ = key->skipped & 0xFF;
+			*dest++ = Min(key->skipped, 0xFFFF) >> 8;
+			*dest++ = Min(key->skipped, 0xFFFF) & 0xFF;
 		}
 	}
 	SET_VARSIZE(result, dest - (uint8 *) result);
+	pfree(key->primary);
+	pfree(key->secondary);
+	pfree(key->tertiary);
+	pfree(key->rest);
 	pfree(key);
 	return result;
+}
+
+/*
+ * How many bytes are the letter that a string starts with?  This is the longest
+ * one of up to three characters, and the marks after it.  No language has more
+ * than a few marks, but other strings can, so their number has a limit.
+ */
+int
+ora_uca_letter_length(const unsigned char *p, const unsigned char *end, OraSort sort)
+{
+	const UcaTable *table = &uca_tables[ORA_SORT_NUMBER(sort) - FIRST_UCA_SORT];
+	char32_t	letter[MAX_LETTER_CHARS] = {utf8_to_unicode(p)};
+	int			len = pg_utf_mblen(p);
+	const unsigned char *next = p + len;
+
+	for (int n = 1; n < MAX_LETTER_CHARS && next < end; n++)
+	{
+		letter[n] = utf8_to_unicode(next);
+		next += pg_utf_mblen(next);
+		if (find_contraction(table, letter) != NULL)
+			len = next - p;
+	}
+	for (int n = 0; n < 32 && p + len < end &&
+		 combining_class(utf8_to_unicode(p + len)) != 0; n++)
+		len += pg_utf_mblen(p + len);
+	return len;
 }
 
 /* Does nls_uca_rules.txt have this sort? */

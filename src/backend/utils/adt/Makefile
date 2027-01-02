@@ -91,6 +91,7 @@ OBJS = \
 	ora_number.o \
 	ora_ref.o \
 	ora_sort.o \
+	ora_compare.o \
 	orderedsetaggs.o \
 	partitionfuncs.o \
 	pg_dependencies.o \

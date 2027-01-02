@@ -47,6 +47,7 @@
 #include "varatt.h"
 
 PG_FUNCTION_INFO_V1(ora_sort_key);
+PG_FUNCTION_INFO_V1(ora_whole_key);
 PG_FUNCTION_INFO_V1(ora_sort_lt);
 PG_FUNCTION_INFO_V1(ora_sort_le);
 PG_FUNCTION_INFO_V1(ora_sort_eq);
@@ -71,6 +72,9 @@ PG_FUNCTION_INFO_V1(ora_check_nls_case);
 /* The letters of a sort: nls_sort_rules.txt says what they are */
 #define MAX_LETTER_CHARS	3
 
+/* Two units of UTF-16 and a byte before them */
+#define MAX_CHAR_WEIGHTS	5
+
 typedef struct SortLetter
 {
 	char32_t	chars[MAX_LETTER_CHARS];	/* the letter, filled up with 0 */
@@ -89,6 +93,7 @@ typedef struct SortTable
 								 * accents, not after them */
 } SortTable;
 
+#include "nls_sort.h"
 #include "nls_sort_table.h"
 #include "nls_uca.h"
 
@@ -224,16 +229,22 @@ surrogate_second(char32_t c)
 	return 0xDC00 + ((c - 0x10000) & 0x3FF);
 }
 
+/*
+ * Make the key of a string.  It has 2000 bytes at most, and then only belongs to
+ * the beginning of the string, unless "whole" is true.
+ */
 static bytea *
-make_sort_key(text *arg, OraSort sort)
+make_sort_key(text *arg, OraSort sort, bool whole)
 {
 	const char *str = VARDATA_ANY(arg);
 	int			len = VARSIZE_ANY_EXHDR(arg);
 	const unsigned char *p;
 	const unsigned char *end;
 	char	   *utf8;
-	uint8		first[MAX_WEIGHTS];
-	uint8		second[MAX_WEIGHTS];
+	uint8		first_buf[MAX_WEIGHTS];
+	uint8		second_buf[MAX_WEIGHTS];
+	uint8	   *first = first_buf;
+	uint8	   *second = second_buf;
 	int			nfirst = 0;
 	int			nsecond = 0;
 	int			number = ORA_SORT_NUMBER(sort);
@@ -252,7 +263,7 @@ make_sort_key(text *arg, OraSort sort)
 		utf8 = pg_server_to_any(str, len, PG_UTF8);
 		if (utf8 != str)
 			len = strlen(utf8);
-		result = ora_uca_sort_key(utf8, len, sort);
+		result = ora_uca_sort_key(utf8, len, sort, whole);
 		if (utf8 != str)
 			pfree(utf8);
 		return result;
@@ -268,18 +279,25 @@ make_sort_key(text *arg, OraSort sort)
 	table = &sort_tables[number];
 
 	/* Each letter has at least a byte in the second part */
-	if (len > MAX_WEIGHTS * MAX_LETTER_CHARS)
+	if (!whole && len > MAX_WEIGHTS * MAX_LETTER_CHARS)
 		len = pg_mbcharcliplen(str, len, MAX_WEIGHTS * MAX_LETTER_CHARS);
 	utf8 = pg_server_to_any(str, len, PG_UTF8);
 	if (utf8 != str)
 		len = strlen(utf8);
+
+	/* No character has more weights than this in one of the parts */
+	if (whole && (Size) len * MAX_CHAR_WEIGHTS > MAX_WEIGHTS)
+	{
+		first = palloc_extended((Size) len * MAX_CHAR_WEIGHTS, MCXT_ALLOC_HUGE);
+		second = palloc_extended((Size) len * MAX_CHAR_WEIGHTS, MCXT_ALLOC_HUGE);
+	}
 
 	p = (const unsigned char *) utf8;
 	end = p + len;
 	while (p < end)
 	{
 		char32_t	c = utf8_to_unicode(p);
-		uint8		weights[5];
+		uint8		weights[MAX_CHAR_WEIGHTS];
 		int			nweights = 1;
 		int			ncounts = 0;
 		int			char_len = pg_utf_mblen(p);
@@ -323,7 +341,7 @@ make_sort_key(text *arg, OraSort sort)
 			}
 		}
 
-		if (nfirst + nsecond + nweights + ncounts > MAX_WEIGHTS)
+		if (!whole && nfirst + nsecond + nweights + ncounts > MAX_WEIGHTS)
 			break;
 		for (int i = 0; i < ncounts; i++)
 			first[nfirst++] = letter->first[i];
@@ -333,12 +351,43 @@ make_sort_key(text *arg, OraSort sort)
 	if (utf8 != str)
 		pfree(utf8);
 
-	result = palloc(VARHDRSZ + nfirst + 1 + nsecond);
+	result = palloc(VARHDRSZ + (Size) nfirst + 1 + nsecond);
 	SET_VARSIZE(result, VARHDRSZ + nfirst + 1 + nsecond);
 	memcpy(VARDATA(result), first, nfirst);
 	VARDATA(result)[nfirst] = 0;
 	memcpy(VARDATA(result) + nfirst + 1, second, nsecond);
+	if (first != first_buf)
+	{
+		pfree(first);
+		pfree(second);
+	}
 	return result;
+}
+
+/* The same for other files: the whole key */
+bytea *
+ora_make_sort_key(text *arg, OraSort sort)
+{
+	return make_sort_key(arg, sort, true);
+}
+
+/*
+ * How many bytes of a string in UTF-8 are the letter that it starts with?
+ * In the multilingual sorts the marks after it, such as accents, belong to it.
+ * The binary sorts compare characters.
+ */
+int
+ora_letter_length(const unsigned char *p, const unsigned char *end, OraSort sort)
+{
+	int			number = ORA_SORT_NUMBER(sort);
+	int			len = pg_utf_mblen(p);
+
+	if (ora_uca_sort_exists(sort))
+		len = ora_uca_letter_length(p, end, sort);
+	else if (number > 0 && number < lengthof(sort_tables) &&
+			 sort_tables[number].letters != NULL)
+		(void) find_letter(&sort_tables[number], p, end, &len);
+	return len;
 }
 
 /* Is the type that the operator or function is declared with a kind of CHAR? */
@@ -389,7 +438,20 @@ string_arg(FunctionCallInfo fcinfo)
 Datum
 ora_sort_key(PG_FUNCTION_ARGS)
 {
-	PG_RETURN_BYTEA_P(make_sort_key(string_arg(fcinfo), (OraSort) PG_GETARG_INT32(1)));
+	PG_RETURN_BYTEA_P(make_sort_key(string_arg(fcinfo), (OraSort) PG_GETARG_INT32(1),
+									false));
+}
+
+/*
+ * _ora_whole_key(string, sort): the same without a limit, to compare strings with
+ * NLS_COMP = LINGUISTIC, see ora_compare.c.  Strings that only differ far from
+ * their beginning have the same _ora_sort_key().
+ */
+Datum
+ora_whole_key(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_BYTEA_P(make_sort_key(string_arg(fcinfo), (OraSort) PG_GETARG_INT32(1),
+									true));
 }
 
 /*
@@ -433,7 +495,7 @@ datum_sort_key(Datum value, OraSort sort, bool is_char)
 			pfree(str);
 		str = stripped;
 	}
-	key = make_sort_key(str, sort);
+	key = make_sort_key(str, sort, false);
 	if ((Pointer) str != DatumGetPointer(value))
 		pfree(str);
 	return key;
@@ -612,7 +674,7 @@ ora_nlssort(PG_FUNCTION_ARGS)
 	size_t		len;
 
 	if (name != NULL && known != ORA_SORT_BINARY)
-		PG_RETURN_BYTEA_P(make_sort_key(string_arg(fcinfo), known));
+		PG_RETURN_BYTEA_P(make_sort_key(string_arg(fcinfo), known, false));
 
 	if (name == NULL)
 		ereport(ERROR,

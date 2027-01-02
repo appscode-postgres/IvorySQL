@@ -400,7 +400,10 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
       <literal>NLS_SORT</literal> can be <literal>BINARY</literal>, the
       default, or a sort such as <literal>GERMAN</literal>; see
       <xref linkend="ivorysql-ora-nls-sort"/>.  <literal>NLS_COMP</literal> can
-      only be <literal>BINARY</literal>.
+      be <literal>BINARY</literal>, the default, or
+      <literal>LINGUISTIC</literal>, so that comparisons follow
+      <literal>NLS_SORT</literal>, too; see
+      <xref linkend="ivorysql-ora-nls-comp"/>.
      </para>
      <para>
       <literal>BINARY</literal> stands for the locale of the database.  If that
@@ -964,7 +967,7 @@ ALTER SESSION SET NLS_SORT = BINARY;
    and <literal>ORDER SIBLINGS BY</literal>, to the <literal>SEARCH</literal>
    clause of <literal>WITH</literal>, to <literal>WITH TIES</literal>,
    and to <function>NLSSORT</function> with one argument.  Everything else stays
-   as it is, as <literal>NLS_COMP</literal> is <literal>BINARY</literal>:
+   as it is, unless <literal>NLS_COMP</literal> is <literal>LINGUISTIC</literal>:
    conditions such as <literal>name &lt; 'b'</literal>,
    <function>MIN</function> and <function>MAX</function>, and which strings are
    equal in <literal>DISTINCT</literal>, <literal>GROUP BY</literal>,
@@ -1029,6 +1032,112 @@ SELECT DISTINCT f.objid::regclass AS index, a.attrelid::regclass AS table,
    encoding of the strings.  In a database with the encoding
    <literal>SQL_ASCII</literal>, <command>ALTER SESSION</command> accepts them
    with a warning, and the order stays binary.
+  </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-nls-comp">
+  <title>Comparing Strings by <literal>NLS_SORT</literal>: <literal>NLS_COMP</literal></title>
+
+  <para>
+   With <literal>NLS_COMP = LINGUISTIC</literal>, strings are also compared by
+   <literal>NLS_SORT</literal>.  The most frequent use are searches without the
+   case, or also without accents:
+<programlisting>
+ALTER SESSION SET NLS_COMP = LINGUISTIC;
+ALTER SESSION SET NLS_SORT = BINARY_CI;
+SELECT * FROM emp WHERE name = 'm&#252;ller' OR name LIKE 'mei%';
+</programlisting>
+   <literal>nls_comp</literal> is also a setting of the server, which
+   <command>SET</command>, <command>ALTER DATABASE</command> and
+   <command>ALTER ROLE</command> can change.  With
+   <literal>NLS_SORT = BINARY</literal> it changes nothing.
+  </para>
+
+  <para>
+   This applies to <literal>=</literal>, <literal>&lt;&gt;</literal>,
+   <literal>&lt;</literal>, <literal>&lt;=</literal>, <literal>&gt;</literal>,
+   <literal>&gt;=</literal>, <literal>BETWEEN</literal>, <literal>IN</literal>,
+   <literal>ANY</literal> and <literal>ALL</literal>, also in joins, to
+   <literal>CASE</literal>, <function>DECODE</function> and
+   <function>NULLIF</function>, to <literal>LIKE</literal>, and to
+   <function>INSTR</function>, <function>INSTRB</function>,
+   <function>REPLACE</function>, <function>TRIM</function>,
+   <function>LTRIM</function>, <function>RTRIM</function> and
+   <function>TRANSLATE</function>, in queries and in
+   <application>PL/iSQL</application>.
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     <literal>LIKE</literal> and the functions compare letters of the sort, which
+     can have several characters.  With <literal>NLS_SORT = XSPANISH</literal>,
+     <literal>ch</literal> is a letter, so <literal>LIKE 'C%'</literal> doesn't
+     find <literal>Chad</literal>.  The wildcard <literal>_</literal> is one
+     character.  Characters that don't count in a sort, such as punctuation in
+     <literal>GENERIC_M_CI</literal>, are skipped before a letter, but
+     <literal>LIKE '%-%'</literal> finds them.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Strings of any length are compared as a whole, so the error ORA-12742 doesn't
+     occur.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>NLSSORT</function> with the name of a sort, and
+     <literal>COLLATE</literal> in an expression or in the definition of a column,
+     come before the setting.  The names in the dictionary views have such a
+     collation and are always compared in binary order.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     The setting applies to the queries of a session, and to those of views and of
+     functions in SQL and <application>PL/iSQL</application> that it uses.  It
+     doesn't apply to constraints, foreign keys, partitions, the expressions and
+     conditions of indexes, generated columns, materialized views,
+     conditions of policies for row-level security, and views with
+     <literal>security_barrier</literal>, as their results must not depend on the
+     session.  A function that such a condition calls does follow the session;
+     use <literal>SET nls_comp = binary</literal> in its definition if that
+     matters.  Queries of extensions and of other procedural languages are
+     binary, too, as are the keys of associative arrays and the operators of
+     <productname>PostgreSQL</productname> for regular expressions, and
+     <literal>ILIKE</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     These aren't supported yet, and raise an error if the sort has different
+     strings that are equal, as all those with <literal>_CI</literal> and
+     <literal>_AI</literal> and the multilingual ones have:
+     <literal>GROUP BY</literal>, <literal>DISTINCT</literal>,
+     <literal>PARTITION BY</literal>, <literal>UNION</literal>,
+     <literal>INTERSECT</literal> and <literal>MINUS</literal> with strings.
+     <function>MIN</function>, <function>MAX</function>,
+     <function>GREATEST</function>, <function>LEAST</function>,
+     <literal>REGEXP_LIKE</literal> and the other functions for regular
+     expressions raise an error with each <literal>NLS_SORT</literal> other than
+     <literal>BINARY</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     The value <literal>ANSI</literal> isn't supported.
+    </para>
+   </listitem>
+  </itemizedlist>
+
+  <para>
+   An index on a column doesn't help with these comparisons.  One with the keys
+   of the sort does for <literal>=</literal>, <literal>IN</literal> and joins, but
+   not for <literal>LIKE</literal>, <literal>&lt;</literal> and the like:
+<programlisting>
+CREATE INDEX emp_name_ci ON emp (NLSSORT(name, 'NLS_SORT=BINARY_CI'));
+</programlisting>
   </para>
  </sect2>
 
