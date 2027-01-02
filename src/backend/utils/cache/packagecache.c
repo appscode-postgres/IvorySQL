@@ -57,12 +57,15 @@
 #include "commands/packagecmds.h"
 #include "commands/extension.h"
 #include "nodes/makefuncs.h"
+#include "nodes/nodeFuncs.h"
 #include "parser/parse_func.h"
 #include "storage/lmgr.h"
 #include "utils/fmgroids.h"
 
 
 static HTAB *PackageCache = NULL;
+
+uint64		package_cache_removals = 0;
 MemoryContext PackageCacheContext = NULL;
 
 static void BuildPackageCache(void);
@@ -247,6 +250,7 @@ PackageCacheDelete(PackageCacheKey *key)
 	 if (entry != NULL)
 	 {
 		 elog(DEBUG1, "PackCache Delete %u", entry->item->pkey);
+		 package_cache_removals++;
 		 setPlanCacheInvalidForPackage(*key);
 		 return entry->item;
 	 }
@@ -309,6 +313,7 @@ ResetPackageCaches(void)
 		pkglist = lappend(pkglist, entry->item);
 		/* Now we can remove the hash table entry */
 		hash_search(PackageCache, (void *) &entry->key, HASH_REMOVE, NULL);
+		package_cache_removals++;
 	}
 	plisql_internel_funcs_init();
 	plisql_internal_funcs.package_free_list(pkglist);
@@ -695,72 +700,131 @@ remove_default_arguments(List *args)
 }
 
 /*
- * construct funcexpr maybe it is from a view
+ * resolve_package_call
+ *
+ * A call of a package function in a stored expression only has the name of the
+ * function.  Look that up, and return a copy of the call that refers to the
+ * package in this session.  If the call does already, return it as it is.
+ *
+ * The package can be replaced, and then such a reference is only valid until the
+ * end of the transaction, see keep_package() in pl_package.c.  So this never
+ * changes the call itself: it can be in a cache that lives longer.
  */
-void
-set_pkginfo_from_funcexpr(FuncExpr *expr)
+FuncExpr *
+resolve_package_call(FuncExpr *expr)
 {
+	ParseState *pstate;
+	FuncCall   *fn;
+	FuncExpr   *funcexpr;
+	FuncExpr   *result;
+	int			nestlevel;
+
 	Assert(expr->function_from == FUNC_FROM_PACKAGE);
 
-	/*
-	 * expr maybe from a view and doesn't transform
-	 * we should according function name to reconstruct
-	 * funcexpr
-	 */
-	if (expr->parent_func == NULL && expr->function_name != NULL)
+	if (expr->parent_func != NULL || expr->function_name == NULL)
+		return expr;
+
+	/* only Oracle mode looks for the name in packages */
+	nestlevel = enter_oracle_mode();
+	fn = makeNode(FuncCall);
+	pstate = make_parsestate(NULL);
+	if (expr->funcretset)
 	{
-		ParseState *pstate;
-		FuncCall	 *fn;
-		FuncExpr	 *funcexpr;
-		int			nestlevel;
-
-		/* only Oracle mode looks for the name in packages */
-		nestlevel = enter_oracle_mode();
-		fn = makeNode(FuncCall);
-		pstate = make_parsestate(NULL);
-		if (expr->funcretset)
-		{
-			pstate->p_expr_kind = EXPR_KIND_FROM_FUNCTION;
-			pstate->p_from_function = (Node *) fn;
-		}
-
-		fn->funcname = (List *) stringToNode(expr->function_name);
-		funcexpr = (FuncExpr *) ParseFuncOrColumn(pstate,
-							 fn->funcname,
-							 list_copy(remove_default_arguments(expr->args)),
-							 NULL,
-							 fn,
-							 false,
-							 fn->location);
-		if (funcexpr->function_from != FUNC_FROM_PACKAGE)
-			elog(ERROR, "maybe search_path has changed from view create");
-
-		/*
-		 * PIPELINED can have been added or removed.  The query around the
-		 * call has been made for the type that the function had.
-		 */
-		if (funcexpr->funcretset != expr->funcretset ||
-			funcexpr->funcresulttype != expr->funcresulttype)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATATYPE_MISMATCH),
-					 errmsg("result type of function \"%s\" has changed",
-							strVal(llast(fn->funcname))),
-					 errhint("Create the view or other object that calls the function again.")));
-
-		expr->parent_func = funcexpr->parent_func;
-		expr->funcid = funcexpr->funcid;
-		expr->funcvariadic = funcexpr->funcvariadic;
-		expr->pkgoid = funcexpr->pkgoid;
-
-		/* The parameters can have changed too */
-		expr->args = funcexpr->args;
-		list_free(fn->funcname);
-		pfree(fn);
-		pfree(pstate);
-		pfree(funcexpr);
-		leave_oracle_mode(nestlevel);
+		pstate->p_expr_kind = EXPR_KIND_FROM_FUNCTION;
+		pstate->p_from_function = (Node *) fn;
 	}
-	return;
+
+	fn->funcname = (List *) stringToNode(expr->function_name);
+	funcexpr = (FuncExpr *) ParseFuncOrColumn(pstate,
+											  fn->funcname,
+											  copyObject(remove_default_arguments(expr->args)),
+											  NULL,
+											  fn,
+											  false,
+											  fn->location);
+	if (funcexpr->function_from != FUNC_FROM_PACKAGE)
+		elog(ERROR, "maybe search_path has changed from view create");
+
+	/*
+	 * PIPELINED can have been added or removed.  The query around the call has
+	 * been made for the type that the function had.
+	 */
+	if (funcexpr->funcretset != expr->funcretset ||
+		funcexpr->funcresulttype != expr->funcresulttype)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("result type of function \"%s\" has changed",
+						strVal(llast(fn->funcname))),
+				 errhint("Create the view or other object that calls the function again.")));
+
+	result = makeNode(FuncExpr);
+	memcpy(result, expr, sizeof(FuncExpr));
+	result->parent_func = funcexpr->parent_func;
+	result->funcid = funcexpr->funcid;
+	result->funcvariadic = funcexpr->funcvariadic;
+	result->pkgoid = funcexpr->pkgoid;
+	/* The parameters can have changed too */
+	result->args = funcexpr->args;
+	free_parsestate(pstate);
+	leave_oracle_mode(nestlevel);
+	return result;
+}
+
+static bool
+resolve_calls_walker(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, FuncExpr) && FUNC_EXPR_FROM_PACKAGE(((FuncExpr *) node)->function_from))
+	{
+		FuncExpr   *resolved = resolve_package_call((FuncExpr *) node);
+
+		if (resolved != (FuncExpr *) node)
+			memcpy(node, resolved, sizeof(FuncExpr));
+	}
+	return expression_tree_walker(node, resolve_calls_walker, context);
+}
+
+/*
+ * resolve_package_calls
+ *
+ * The same for all calls in an expression.  This changes the tree, so it must be
+ * one that nobody else uses, and it must not be kept.
+ */
+void
+resolve_package_calls(Node *node)
+{
+	(void) resolve_calls_walker(node, NULL);
+}
+
+static bool
+forget_calls_walker(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, FuncExpr) && FUNC_EXPR_FROM_PACKAGE(((FuncExpr *) node)->function_from) &&
+		((FuncExpr *) node)->function_name != NULL)
+	{
+		((FuncExpr *) node)->parent_func = NULL;
+		*(bool *) context = true;
+	}
+	return expression_tree_walker(node, forget_calls_walker, context);
+}
+
+/*
+ * forget_package_calls
+ *
+ * Before an expression is stored in a cache: make all calls of package functions
+ * look as in the catalog, so that resolve_package_call() finds the function that
+ * the package has by then.  Returns whether there are any.
+ */
+bool
+forget_package_calls(Node *node)
+{
+	bool		found = false;
+
+	(void) forget_calls_walker(node, &found);
+	return found;
 }
 
 /*
@@ -851,7 +915,7 @@ get_top_function_info(FuncExpr *fexpr, bool *is_package)
 	plisql_internel_funcs_init();
 
 	if (FUNC_EXPR_FROM_PACKAGE(fexpr->function_from))
-		set_pkginfo_from_funcexpr(fexpr);
+		fexpr = resolve_package_call(fexpr);
 
 	if (fexpr->parent_func == NULL)
 		return InvalidOid;

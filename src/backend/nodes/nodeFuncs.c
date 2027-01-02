@@ -82,19 +82,13 @@ exprType(const Node *expr)
 			type = ((const SubscriptingRef *) expr)->refrestype;
 			break;
 		case T_FuncExpr:
-			{
-				FuncExpr   *funcexpr = (FuncExpr *) expr;
-
-				if (FUNC_EXPR_FROM_PACKAGE(funcexpr->function_from))
-					set_pkginfo_from_funcexpr(funcexpr);
-
-				/*
-				 * The type of a function with a %TYPE can have changed since
-				 * then, but the expression was made for this one.  The planner
-				 * and PL/iSQL make sure that it is still the same.
-				 */
-				type = funcexpr->funcresulttype;
-			}
+			/*
+			 * The type of a function of a package, or of one with a %TYPE, can
+			 * have changed since then, but the expression was made for this
+			 * one.  The planner and PL/iSQL make sure that it is still the
+			 * same.
+			 */
+			type = ((const FuncExpr *) expr)->funcresulttype;
 			break;
 		case T_NamedArgExpr:
 			type = exprType((Node *) ((const NamedArgExpr *) expr)->arg);

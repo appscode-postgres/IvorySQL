@@ -58,8 +58,12 @@
 #include "catalog/pg_type.h"
 #include "funcapi.h"
 #include "utils/guc.h"
+#include "utils/ora_errnum.h"
 #include "utils/resowner.h"
 #include "utils/tuplestore.h"
+
+/* error number of Oracle */
+#define ORAERR_PACKAGE_STATE	4068
 
 
 PLiSQL_package *plisql_compile_packageitem;
@@ -138,6 +142,18 @@ static void free_package_function(PackageCacheItem *items, bool keep);
 static void package_test_compile(void *arg);
 static void package_body_test_compile(void *arg);
 
+
+/*
+ * The state of a package, such as the values of its variables, is gone because
+ * the package was replaced.  A program can handle this error and try again.
+ */
+static pg_noreturn void
+package_state_discarded(void)
+{
+	ereport(ERROR,
+			(ora_errcode(ORAERR_PACKAGE_STATE),
+			 errmsg("existing state of packages has been discarded")));
+}
 
 /*
  * How many attributes does this object type have?
@@ -1150,7 +1166,7 @@ plisql_check_package_versions(PLiSQL_function *caller, PLiSQL_function *callee)
 		foreach_ptr(PackageCacheItem, other, callee_packages)
 		{
 			if (item->pkey == other->pkey && !package_has_same_types(item, other))
-				elog(ERROR, "existing state of packages has been discarded");
+				package_state_discarded();
 		}
 	}
 	list_free(caller_packages);
@@ -1222,7 +1238,7 @@ plisql_get_valid_package(PackageCacheKey pkey)
 	foreach_ptr(PackageCacheItem, item, packages)
 	{
 		if (item->pkey == pkey && !package_has_same_types(item, result))
-			elog(ERROR, "existing state of packages has been discarded");
+			package_state_discarded();
 	}
 	list_free(packages);
 	return result;
@@ -2592,7 +2608,7 @@ plisql_prepare_package(PackageCacheItem *item, bool isconst)
 			newpsource->status  == PLISQL_PACKAGE_REBUILD_INIT)
 		{
 			newpsource->status = PLISQL_PACKAGE_NO_INIT;
-			elog(ERROR, "existing state of packages has been discarded");
+			package_state_discarded();
 		}
 	}
 	else
@@ -3457,7 +3473,7 @@ plisql_get_package_func(FunctionCallInfo fcinfo, bool forValidator)
 		elog(ERROR, "funcexpr include invalid pkgoid");
 	item = PackageCacheLookup(&(funcexpr->pkgoid));
 	if (item == NULL)
-		elog(ERROR, "package %u cache is not found", funcexpr->pkgoid);
+		package_state_discarded();
 	psource = (PLiSQL_package *) item->source;
 	/*
 	 * maybe others already rebuild
@@ -3465,7 +3481,7 @@ plisql_get_package_func(FunctionCallInfo fcinfo, bool forValidator)
 	if (psource->status == PLISQL_PACKAGE_REBUILD)
 	{
 		psource->status = PLISQL_PACKAGE_NO_INIT;
-		elog(ERROR, "existing state of packages has been discarded");
+		package_state_discarded();
 	}
 	pfunc = (PLiSQL_function *) funcexpr->parent_func;
 	fno = (int) funcexpr->funcid;
@@ -3508,7 +3524,7 @@ plisql_get_package_func(FunctionCallInfo fcinfo, bool forValidator)
 			newpsource->status == PLISQL_PACKAGE_REBUILD_INIT)
 		{
 			newpsource->status = PLISQL_PACKAGE_NO_INIT;
-			elog(ERROR, "existing state of packages has been discarded");
+			package_state_discarded();
 		}
 	}
 
@@ -3519,7 +3535,7 @@ plisql_get_package_func(FunctionCallInfo fcinfo, bool forValidator)
 		psource->status == PLISQL_PACKAGE_REBUILD_INIT)
 	{
 		psource->status = PLISQL_PACKAGE_NO_INIT;
-		elog(ERROR, "existing state of packages has been discarded");
+		package_state_discarded();
 	}
 
 	if (subprocfunc->caller_picks_type)
@@ -5339,7 +5355,7 @@ plisql_package_reset_context(Oid pkg_oid)
 	 */
 	if (psource->status == PLISQL_PACKAGE_REBUILD ||
 		psource->status == PLISQL_PACKAGE_REBUILD_INIT)
-		elog(ERROR, "existing state of packages has been discarded");
+		package_state_discarded();
 
 	/* nothing to reset if package has no status */
 	if (psource->status <= PLISQL_PACKAGE_NO_STATUS_INIT)

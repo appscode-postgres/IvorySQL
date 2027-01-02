@@ -1905,7 +1905,7 @@ get_internal_function_name(FuncExpr *fexpr)
 	}
 
 	if (FUNC_EXPR_FROM_PACKAGE(fexpr->function_from))
-		set_pkginfo_from_funcexpr(fexpr);
+		fexpr = resolve_package_call(fexpr);
 
 	return plisql_internal_funcs.get_internal_func_name(fexpr);
 }
@@ -1937,7 +1937,7 @@ get_internal_function_result_type(FuncExpr *fexpr,
 	plisql_internel_funcs_init();
 
 	if (FUNC_EXPR_FROM_PACKAGE(fexpr->function_from))
-		set_pkginfo_from_funcexpr(fexpr);
+		fexpr = resolve_package_call(fexpr);
 
 	return plisql_internal_funcs.get_internal_func_result_type(fexpr,
 															   NULL,
@@ -2051,7 +2051,7 @@ subproc_is_deterministic(FuncExpr *fexpr)
 		return false;
 
 	plisql_internel_funcs_init();
-	set_pkginfo_from_funcexpr(fexpr);
+	fexpr = resolve_package_call(fexpr);
 
 	return plisql_internal_funcs.subproc_is_deterministic(fexpr);
 }

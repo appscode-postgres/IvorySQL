@@ -425,6 +425,9 @@ test: ora_package_expr
 # ----------
 test: ora_package_number
 
+# Expressions with functions of packages in the caches of a session
+test: ora_package_caches
+
 # ----------
 # Defaults of arguments before others without one
 # ----------

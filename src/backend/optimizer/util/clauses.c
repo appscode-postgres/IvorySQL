@@ -3384,7 +3384,7 @@ eval_const_expressions_mutator(Node *node,
 				if (FUNC_EXPR_FROM_PACKAGE(expr->function_from))
 				{
 					/* this can change the arguments */
-					set_pkginfo_from_funcexpr(expr);
+					expr = resolve_package_call(expr);
 					args = expr->args;
 				}
 

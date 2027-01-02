@@ -144,6 +144,7 @@ test: drop-owned-grant
 test: replace-collection-type
 test: ora_rowid
 test: ora_rowid_subquery
+test: ora_package_caches
 test: for-update-wait
 test: cursor-expression
 test: ora-view-use

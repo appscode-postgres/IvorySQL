@@ -29,6 +29,7 @@
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/packagecache.h"
 #include "utils/partcache.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
@@ -162,6 +163,7 @@ RelationBuildPartitionKey(Relation relation)
 
 		oldcxt = MemoryContextSwitchTo(partkeycxt);
 		key->partexprs = (List *) copyObject(expr);
+		(void) forget_package_calls((Node *) key->partexprs);
 		MemoryContextSwitchTo(oldcxt);
 	}
 
@@ -418,6 +420,7 @@ generate_partition_qual(Relation rel)
 										  RelationGetRelationName(rel));
 		oldcxt = MemoryContextSwitchTo(rel->rd_partcheckcxt);
 		rel->rd_partcheck = copyObject(result);
+		(void) forget_package_calls((Node *) rel->rd_partcheck);
 		MemoryContextSwitchTo(oldcxt);
 	}
 	else
