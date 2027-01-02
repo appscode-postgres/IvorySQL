@@ -84,7 +84,11 @@ group_column(split_context *context, Node *expr)
 		IncrementVarSublevelsUp(expr, -context->sublevels_up,
 								context->sublevels_up);
 
-	tle = tlist_member((Expr *) expr, context->groups->targetList);
+	/* As in other queries, each volatile aggregate is calculated for itself */
+	if (IsA(expr, Aggref) && contain_volatile_functions(expr))
+		tle = NULL;
+	else
+		tle = tlist_member((Expr *) expr, context->groups->targetList);
 	if (tle == NULL)
 	{
 		tle = makeTargetEntry((Expr *) expr,
