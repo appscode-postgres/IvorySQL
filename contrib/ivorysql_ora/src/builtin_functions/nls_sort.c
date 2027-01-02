@@ -33,7 +33,9 @@
 #include "common/unicode_category.h"
 #include "common/unicode_norm.h"
 #include "fmgr.h"
+#include "lib/stringinfo.h"
 #include "mb/pg_wchar.h"
+#include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
 #include "nodes/supportnodes.h"
 #include "port/pg_bswap.h"
@@ -89,6 +91,15 @@ typedef struct SortTable
 
 #include "nls_sort_table.h"
 
+static bool
+is_mark(char32_t c)
+{
+	pg_unicode_category category = unicode_category(c);
+
+	return category == PG_U_NONSPACING_MARK || category == PG_U_SPACING_MARK ||
+		category == PG_U_ENCLOSING_MARK;
+}
+
 /*
  * The key for BINARY_CI, which is the string in small letters, or BINARY_AI,
  * where accents and other marks are also removed.  This doesn't depend on the
@@ -105,30 +116,43 @@ make_binary_key(text *arg, OraSort sort)
 
 	if (sort == ORA_SORT_AI)
 	{
-		char32_t   *chars = palloc((strlen(str) + 1) * sizeof(char32_t));
-		char32_t   *decomposed;
-		char	   *p;
-		int			n;
+		StringInfoData buf;
 
-		for (n = 0; *str; n++)
+		initStringInfo(&buf);
+		while (*str)
 		{
-			chars[n] = utf8_to_unicode((const unsigned char *) str);
-			str += pg_utf_mblen((const unsigned char *) str);
-		}
-		chars[n] = 0;
+			/*
+			 * In parts, as unicode_normalize() is slow with many marks.  Marks
+			 * that it may put in another order stay together.
+			 */
+			char32_t	part[65];
+			char32_t   *decomposed;
+			int			n = 0;
 
-		decomposed = unicode_normalize(UNICODE_NFKD, chars);
-		for (n = 0; decomposed[n]; n++)
-			;
-		str = p = palloc(n * MAX_UNICODE_EQUIVALENT_STRING + 1);
-		for (int i = 0; i < n; i++)
-		{
-			if (unicode_category(decomposed[i]) == PG_U_NONSPACING_MARK)
-				continue;
-			unicode_to_utf8(decomposed[i], (unsigned char *) p);
-			p += pg_utf_mblen((unsigned char *) p);
+			CHECK_FOR_INTERRUPTS();
+			while (*str && n < lengthof(part) - 1)
+			{
+				char32_t	c = utf8_to_unicode((const unsigned char *) str);
+
+				if (n >= 32 && !is_mark(c))
+					break;
+				part[n++] = c;
+				str += pg_utf_mblen((const unsigned char *) str);
+			}
+			part[n] = 0;
+			decomposed = unicode_normalize(UNICODE_NFKD, part);
+			for (n = 0; decomposed[n]; n++)
+			{
+				unsigned char c[MAX_UNICODE_EQUIVALENT_STRING];
+
+				if (unicode_category(decomposed[n]) == PG_U_NONSPACING_MARK)
+					continue;
+				unicode_to_utf8(decomposed[n], c);
+				appendBinaryStringInfo(&buf, c, pg_utf_mblen(c));
+			}
+			pfree(decomposed);
 		}
-		*p = '\0';
+		str = buf.data;
 	}
 
 	size = strlen(str) + 1;
