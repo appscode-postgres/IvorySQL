@@ -1804,8 +1804,13 @@ typedef struct PLiSQL_execstate
 	int			chain_level;	/* nesting level where SQL called this routine,
 								 * or the PL/iSQL routines that called it */
 	Expr	   *running_expr;	/* simple expression that is being evaluated */
+	int			eval_guc_level; /* nesting level of settings in that */
 	LocalTransactionId eval_lxid;	/* transaction of eval_econtext */
 	LocalTransactionId start_lxid;	/* transaction that it was called in */
+	struct PLiSQL_kept_evaluation *kept_evaluations;	/* in which a function
+														 * has ended the transaction */
+	struct PLiSQL_loop_rows *loop_rows; /* rows that loops have fetched, for
+										 * the innermost one first */
 	bool		statement_rollback; /* does an error that is handled undo
 									 * only the statement? */
 	OraLobRollback lob_rollback;	/* variables may have LOBs with writes
@@ -2319,6 +2324,7 @@ extern void plisql_keep_statement(PLiSQL_execstate * estate);
 extern void plisql_remember_cursor(Portal portal);
 extern void plisql_keep_cursor(Datum value);
 extern PLiSQL_subxact *plisql_begin_block(PLiSQL_execstate * estate);
+extern PLiSQL_subxact *plisql_begin_dynamic(PLiSQL_execstate * estate);
 extern void plisql_abort_block(PLiSQL_execstate * estate,
 							   PLiSQL_subxact * block);
 extern void plisql_release_block(PLiSQL_execstate * estate,
@@ -2332,6 +2338,7 @@ extern bool plisql_has_savepoints(PLiSQL_execstate * estate);
 extern void plisql_end_savepoints(PLiSQL_execstate * estate);
 extern PLiSQL_execstate *plisql_direct_caller(PLiSQL_execstate * estate);
 extern bool plisql_called_by_client(PLiSQL_execstate * estate);
+extern bool plisql_is_nonatomic_call(FunctionCallInfo fcinfo);
 extern void plisql_forget_subxacts(void);
 extern int	plisql_exec_savepoint(PLiSQL_execstate * estate,
 								  PLiSQL_stmt_savepoint * stmt);

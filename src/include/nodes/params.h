@@ -137,6 +137,13 @@ typedef struct ParamListInfoData
 	void	  **paramlobs;
 
 	/*
+	 * For PL/iSQL: the execution of the routine that runs the statement, and
+	 * the argument of CALL that is being evaluated.  NULL in a copy.
+	 */
+	void	   *plCaller;
+	void	   *callArg;
+
+	/*
 	 * params[] may be of length zero if paramFetch is supplied; otherwise it
 	 * must be of length numParams.
 	 */

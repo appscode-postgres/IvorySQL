@@ -396,7 +396,7 @@ END;
 /
 INSERT INTO ct_e VALUES (7);
 NOTICE:  count 1
-ERROR:  invalid transaction termination
+ERROR:  ORA-04092: COMMIT is not allowed in a trigger
 CONTEXT:  PL/iSQL function x$trigger() line 3 at COMMIT
 DROP TRIGGER x ON ct_e;
 -- the words are not reserved

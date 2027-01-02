@@ -2036,7 +2036,17 @@ ROLLBACK;                     -- only 3 is undone
       The client can go on reading from queries that it has not read completely,
       and from cursors.  The server stores the remaining rows for that.  If a
       query has <literal>FOR UPDATE</literal> or <literal>FOR SHARE</literal>,
-      the next <command>FETCH</command> raises an error.
+      the next <command>FETCH</command> raises an error.  After
+      <command>ROLLBACK</command> in the routine, or a <command>COMMIT</command>
+      that failed, the stored rows can include changes that were undone.
+      <productname>Oracle</productname> raises <literal>ORA-01002</literal> then.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <xref linkend="guc-transaction-timeout"/> begins again with each new
+      transaction, so it doesn't limit the time of a routine that commits.
+      <xref linkend="guc-statement-timeout"/> does.
      </para>
     </listitem>
    </itemizedlist>
