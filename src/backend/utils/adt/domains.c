@@ -36,7 +36,9 @@
 #include "lib/stringinfo.h"
 #include "utils/builtins.h"
 #include "utils/expandeddatum.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_nls.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
 
@@ -163,6 +165,8 @@ domain_check_input(Datum value, bool isnull, DomainIOData *my_extra,
 				break;
 			case DOM_CONSTRAINT_CHECK:
 				{
+					bool		valid;
+
 					/* Make the econtext if we didn't already */
 					if (econtext == NULL)
 					{
@@ -189,7 +193,23 @@ domain_check_input(Datum value, bool isnull, DomainIOData *my_extra,
 												   my_extra->constraint_ref.tcache->typlen);
 					econtext->domainValue_isNull = isnull;
 
-					if (!ExecCheck(con->check_exprstate, econtext))
+					/*
+					 * If the value has come from another server, only its own
+					 * conversion has the formats of that, see
+					 * ora_set_iso_datetime_io.
+					 */
+					if (iso_datetime_io != ISO_DATETIME_OFF)
+					{
+						int			nestlevel = NewGUCNestLevel();
+
+						ora_set_iso_datetime_io(ISO_DATETIME_OFF);
+						valid = ExecCheck(con->check_exprstate, econtext);
+						AtEOXact_GUC(true, nestlevel);
+					}
+					else
+						valid = ExecCheck(con->check_exprstate, econtext);
+
+					if (!valid)
 					{
 						errsave(escontext,
 								(errcode(ERRCODE_CHECK_VIOLATION),

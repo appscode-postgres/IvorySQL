@@ -216,7 +216,8 @@ ora_calendar_to_day(OraCalendar calendar, const OraCalendarDate *date)
 	if (check.era != date->era || check.year != date->year)
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
-				 errmsg("the date is not in this era of the calendar \"%s\"",
-						info->name)));
+				 errmsg("ORA-01864: the date is out of range for the current calendar"),
+				 errdetail("The date is not in this era of the calendar \"%s\".",
+						   info->name)));
 	return jd;
 }
