@@ -6291,7 +6291,9 @@ inline_function(Oid funcid, Oid result_type, int32 result_typmod,
 	 */
 	usecounts = (int *) palloc0(funcform->pronargs * sizeof(int));
 	if (context->root != NULL)
-		newexpr = ora_nls_apply(newexpr);	/* the rest of the query has it */
+		newexpr = ora_nls_apply(newexpr,	/* the rest of the query has it */
+								context->root->glob->ora_binary ||
+								ora_is_system_schema(funcform->pronamespace));
 	newexpr = substitute_actual_parameters(newexpr, funcform->pronargs,
 										   args, usecounts,
 										   funcform->pronamespace != PG_SYS_NAMESPACE &&
@@ -6727,7 +6729,9 @@ inline_function_in_from(PlannerInfo *root, RangeTblEntry *rte)
 	/*
 	 * Looks good --- substitute parameters into the query.
 	 */
-	querytree = (Query *) ora_nls_apply((Node *) querytree);
+	querytree = (Query *) ora_nls_apply((Node *) querytree,
+										root->glob->ora_binary ||
+										ora_is_system_schema(funcform->pronamespace));
 	querytree = substitute_actual_parameters_in_from(querytree,
 													 funcform->pronargs,
 													 fexpr->args);

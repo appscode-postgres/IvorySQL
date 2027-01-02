@@ -75,7 +75,15 @@ typedef struct OraLanguage
  */
 typedef int OraSort;
 
+/* Values of NLS_COMP */
+typedef enum OraComp
+{
+	ORA_COMP_BINARY,
+	ORA_COMP_LINGUISTIC,
+} OraComp;
+
 #define ORA_SORT_BINARY	0
+#define ORA_SORT_BENGALI 55
 #define ORA_SORT_CI		0x1000	/* the case doesn't count */
 #define ORA_SORT_AI		0x2000	/* nor do accents */
 /*
@@ -243,6 +251,7 @@ extern PGDLLIMPORT char *nls_currency;
 extern PGDLLIMPORT char *nls_iso_currency;
 extern PGDLLIMPORT char *nls_dual_currency;
 extern PGDLLIMPORT char *nls_sort;
+extern PGDLLIMPORT int nls_comp;
 extern PGDLLIMPORT char *nls_time_format;
 extern PGDLLIMPORT char *nls_time_tz_format;
 
@@ -287,7 +296,8 @@ extern Datum ora_nls_io_call(FunctionCallInfo fcinfo, PGFunction function);
 /* use of the settings of the session */
 extern bool ora_nls_in_use(void);
 extern OraSort ora_session_sort(void);
-extern Node *ora_nls_apply(Node *node);
+extern Node *ora_nls_apply(Node *node, bool binary);
+extern bool ora_is_system_schema(Oid namespace);
 extern Node *ora_nls_original(FuncExpr *expr);
 extern Expr *ora_nls_prepare_expr(Expr *expr);
 extern List *ora_nls_prepare_exprs(List *exprs);
@@ -299,10 +309,25 @@ extern const char *ora_find_sort(const char *name, OraSort *sort);
 extern const char *ora_get_sort(int index);
 extern bool ora_sort_supported(void);
 extern OraSort ora_collation_sort(Oid collation);
+extern Node *ora_string_function_expr(const char *name, Node *arg, OraSort sort);
 extern Node *ora_sort_key_expr(Node *arg, OraSort sort);
+extern bool ora_is_sort_key_function(Oid funcid);
 extern Node *ora_sort_index_expr(Node *node);
 extern void ora_sort_aggref(Aggref *agg, OraSort sort);
 extern void ora_sort_windowfunc(WindowFunc *wfunc, OraSort sort);
 extern Query *ora_sort_query(Query *query, OraSort sort);
+
+/* NLS_COMP, see ora_compare.c */
+typedef struct OraCompareContext
+{
+	OraSort		sort;
+	bool		linguistic;		/* or else only other things are changed */
+	List	   *queries;		/* those around an expression, the innermost one
+								 * first */
+} OraCompareContext;
+
+extern bool ora_sort_is_exact(OraSort sort);
+extern Node *ora_compare_expr(Node *node, OraCompareContext *context);
+extern void ora_compare_query(Query *query, OraCompareContext *context);
 
 #endif							/* ORA_NLS_H */

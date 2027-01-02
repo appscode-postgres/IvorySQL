@@ -87,6 +87,7 @@ backend_sources += files(
   'ora_number.c',
   'ora_ref.c',
   'ora_sort.c',
+  'ora_compare.c',
   'orderedsetaggs.c',
   'partitionfuncs.c',
   'pg_dependencies.c',

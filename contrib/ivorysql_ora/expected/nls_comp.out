@@ -1,0 +1,638 @@
+--
+-- NLS_COMP = LINGUISTIC: strings are compared by NLS_SORT, see ora_compare.c
+--
+SET client_min_messages = error;	-- not every database has a binary locale
+ALTER SESSION SET NLS_COMP = ANSI;
+ERROR:  value "ansi" of NLS_COMP is not supported
+DETAIL:  The supported values are: BINARY, LINGUISTIC.
+ALTER SESSION SET NLS_SORT = BINARY_CI NLS_COMP = LINGUISTIC;
+SHOW nls_comp;
+  nls_comp  
+------------
+ LINGUISTIC
+(1 row)
+
+SELECT parameter, value FROM nls_session_parameters WHERE parameter IN ('NLS_SORT', 'NLS_COMP') ORDER BY LENGTH(value);
+ parameter |   value    
+-----------+------------
+ NLS_SORT  | BINARY_CI
+ NLS_COMP  | LINGUISTIC
+(2 rows)
+
+CREATE TABLE regress_comp (id int PRIMARY KEY, name varchar2(40), code char(8), txt varchar2(4000));
+INSERT INTO regress_comp VALUES (1, 'Müller', 'AB', 'x'), (2, 'MÜLLER', 'ab', 'X'), (3, 'muller', 'Ab ', 'y'), (4, 'Mueller', 'b', NULL),
+  (5, NULL, NULL, NULL), (6, 'Straße', 'a', 'ß'), (7, 'STRASSE', 'A', 'SS'), (8, 'Chad', 'ch', 'ch'), (9, 'cindy', 'c', 'C');
+-- comparisons
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE name = 'müller';
+ ids 
+-----
+ 1,2
+(1 row)
+
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE name <> 'müller';
+     ids     
+-------------
+ 3,4,6,7,8,9
+(1 row)
+
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE name IN ('CINDY', 'strasse', NULL);
+ ids 
+-----
+ 7,9
+(1 row)
+
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE name NOT IN ('CINDY', 'strasse');
+     ids     
+-------------
+ 1,2,3,4,6,8
+(1 row)
+
+SELECT COUNT(*) AS n FROM regress_comp WHERE name NOT IN ('CINDY', NULL);
+ n 
+---
+ 0
+(1 row)
+
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE name BETWEEN 'CH' AND 'MUELLER';
+  ids  
+-------
+ 4,8,9
+(1 row)
+
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE (name, txt) IN (('MÜLLER', 'x'), ('CHAD', 'CH'));
+  ids  
+-------
+ 1,2,8
+(1 row)
+
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE name = ANY (ARRAY['CHAD', 'cindy']::varchar2[]);
+ ids 
+-----
+ 8,9
+(1 row)
+
+SELECT id, CASE name WHEN 'MÜLLER' THEN 'm' WHEN 'CINDY' THEN 'c' ELSE '-' END AS c, DECODE(name, 'MÜLLER', 1, 'chad', 2, NULL, 3, 0) AS d,
+  NULLIF(name, 'CHAD') AS n FROM regress_comp ORDER BY id;
+ id | c | d |    n    
+----+---+---+---------
+  1 | m | 1 | Müller
+  2 | m | 1 | MÜLLER
+  3 | - | 0 | muller
+  4 | - | 0 | Mueller
+  5 | - | 3 | 
+  6 | - | 0 | Straße
+  7 | - | 0 | STRASSE
+  8 | - | 2 | 
+  9 | c | 0 | cindy
+(9 rows)
+
+SELECT NVL2(NULLIF('a', 'A'), 'different', 'same') AS n, CASE WHEN 'a' = 'A' THEN 'same' END AS c FROM dual;
+  n   |  c   
+------+------
+ same | same
+(1 row)
+
+-- CHAR: blanks at the end don't count
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE code = 'AB';
+  ids  
+-------
+ 1,2,3
+(1 row)
+
+SELECT LISTAGG(a.id || b.id, ',') WITHIN GROUP (ORDER BY a.id, b.id) AS ids FROM regress_comp a, regress_comp b WHERE a.code = CAST(b.code AS char(20)) AND a.id < b.id;
+     ids     
+-------------
+ 12,13,23,67
+(1 row)
+
+SELECT CASE WHEN CAST(' ' AS char(3)) = ' ' THEN 1 END AS y FROM dual;
+ y 
+---
+ 1
+(1 row)
+
+-- LIKE, where wildcards and the escape character stay
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE name LIKE 'MÜ%';
+ ids 
+-----
+ 1,2
+(1 row)
+
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE name LIKE '_ÜLLER';
+ ids 
+-----
+ 1,2
+(1 row)
+
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE name NOT LIKE '%L%ER';
+   ids   
+---------
+ 6,7,8,9
+(1 row)
+
+SELECT 'A%B' LIKE 'a\%b' ESCAPE '\' AS y, 'AxB' LIKE 'a\%b' ESCAPE '\' AS n, 'A_b' LIKE 'aX_B' ESCAPE 'X' AS y, 'aab' LIKE '%AB' AS y,
+  'abcabd' LIKE '%ABD%' AS y, '' LIKE '%' AS u, 'a' LIKE 'A_' AS n, 'mississippi' LIKE '%ISS%IP%I' AS y, 'a' LIKE '%%_%%' AS y FROM dual;
+ y | n | y | y | y | u | n | y | y 
+---+---+---+---+---+---+---+---+---
+ t | f | t | t | t |   | f | t | t
+(1 row)
+
+SELECT 'a' LIKE 'b\' ESCAPE '\' FROM dual;
+ERROR:  missing or illegal character following the escape character
+SELECT COUNT(CASE WHEN code LIKE 'AB' THEN 1 END) AS n0, COUNT(CASE WHEN code LIKE 'AB%' THEN 1 END) AS n3, COUNT(CASE WHEN code LIKE 'AB      ' THEN 1 END) AS n3 FROM regress_comp;
+ n0 | n3 | n3 
+----+----+----
+  0 |  3 |  3
+(1 row)
+
+-- INSTR, REPLACE, TRIM and TRANSLATE
+SELECT INSTR('abcABC', 'B') AS i2, INSTR('abcABC', 'B', 3) AS i5, INSTR('abcABC', 'b', 1, 2) AS i5, INSTR('abcABC', 'b', -1) AS i5,
+  INSTR('abcABC', 'B', -3) AS i2, INSTR('äÄab', 'Ä', 2) AS i2, INSTRB('äÄab', 'Ä', 2) AS i3, INSTR('abc', 'X') AS i0, INSTR('aaaa', 'AA', 1, 3) AS i3 FROM dual;
+ i2 | i5 | i5 | i5 | i2 | i2 | i3 | i0 | i3 
+----+----+----+----+----+----+----+----+----
+  2 |  5 |  5 |  5 |  2 |  2 |  3 |  0 |  3
+(1 row)
+
+SELECT REPLACE('Abcab', 'AB', 'x') AS r, REPLACE('Abcab', 'AB') AS r2, REPLACE('abc', NULL, 'x') AS r3, REPLACE('aA', 'a') IS NULL AS r4,
+  TRIM('X' FROM 'xXaXx') AS t, LTRIM('xXaXx', 'X') AS l, RTRIM('xXaXx', 'X') AS r, TRANSLATE('Hello', 'EL', 'ip') AS tr, TRANSLATE('Hello', 'Lo', '0') AS tr2 FROM dual;
+  r  | r2 | r3  | r4 | t |  l  |  r  |  tr   | tr2  
+-----+----+-----+----+---+-----+-----+-------+------
+ xcx | c  | abc | t  | a | aXx | xXa | Hippo | He00
+(1 row)
+
+SELECT RTRIM(CAST('abA' AS char(5)), ' a') AS r, REPLACE('aBc', 'b', '') AS e, TRIM('a' FROM 'AaA') IS NULL AS n, TRIM(' a ') AS b FROM dual;
+ r  | e  | n | b 
+----+----+---+---
+ ab | ac | t | a
+(1 row)
+
+CREATE TABLE regress_comp_types (v varchar2(20), c char(10), n nvarchar2(20), l clob);
+INSERT INTO regress_comp_types VALUES ('xaBa', 'xaBa', 'xaBa', 'xaBa');
+SELECT INSTR(v, 'b') AS v3, INSTR(c, 'b') AS c3, INSTR(n, 'b') AS n3, INSTR(l, 'b') AS l3,
+  REPLACE(v, 'A', '-') AS v, REPLACE(c, 'A', '-') AS c, REPLACE(n, 'A', '-') AS n, REPLACE(l, 'A', '-') AS l,
+  LTRIM(v, 'X') AS v, LTRIM(c, 'X') AS c, LTRIM(n, 'X') AS n, LTRIM(l, 'X') AS l, TRANSLATE(v, 'A', '-') AS v, TRANSLATE(c, 'A', '-') AS c FROM regress_comp_types;
+ v3 | c3 | n3 | l3 |  v   |     c      |  n   |  l   |  v  |     c     |  n  |  l  |  v   |     c      
+----+----+----+----+------+------------+------+------+-----+-----------+-----+-----+------+------------
+  3 |  3 |  3 |  3 | x-B- | x-B-       | x-B- | x-B- | aBa | aBa       | aBa | aBa | x-B- | x-B-      
+(1 row)
+
+SELECT COUNT(CASE WHEN v LIKE '%AB%' THEN 1 END) AS v1, COUNT(CASE WHEN c LIKE '%AB%' THEN 1 END) AS c1, COUNT(CASE WHEN n LIKE '%AB%' THEN 1 END) AS n1,
+  COUNT(CASE WHEN l LIKE '%AB%' THEN 1 END) AS l1, COUNT(CASE WHEN v = n THEN 1 END) AS vn1, COUNT(CASE WHEN UPPER(v) = n THEN 1 END) AS un1 FROM regress_comp_types;
+ v1 | c1 | n1 | l1 | vn1 | un1 
+----+----+----+----+-----+-----
+  1 |  1 |  1 |  1 |   1 |   1
+(1 row)
+
+DROP TABLE regress_comp_types;
+-- PL/iSQL and prepared statements follow a change of the setting
+CREATE FUNCTION regress_comp_same(a varchar2, b varchar2) RETURN varchar2 IS
+  n int;
+BEGIN
+  SELECT COUNT(*) INTO n FROM regress_comp WHERE name = a;
+  RETURN CASE WHEN a = b THEN 'same' ELSE 'different' END || n;
+END;
+/
+PREPARE regress_comp_p (varchar2) AS SELECT COUNT(*) AS n FROM regress_comp WHERE name = $1;
+SELECT regress_comp_same('müller', 'MÜLLER') AS f FROM dual;
+   f   
+-------
+ same2
+(1 row)
+
+EXPLAIN (COSTS OFF) EXECUTE regress_comp_p('müller');
+                                   QUERY PLAN                                    
+---------------------------------------------------------------------------------
+ Aggregate
+   ->  Seq Scan on regress_comp
+         Filter: (_ora_sort_key((name)::text, 4096) = '\x6dc3bc6c6c657200'::raw)
+(3 rows)
+
+ALTER SESSION SET NLS_COMP = BINARY;
+SELECT regress_comp_same('müller', 'MÜLLER') AS f FROM dual;
+     f      
+------------
+ different0
+(1 row)
+
+EXPLAIN (COSTS OFF) EXECUTE regress_comp_p('müller');
+                 QUERY PLAN                  
+---------------------------------------------
+ Aggregate
+   ->  Seq Scan on regress_comp
+         Filter: (name = 'müller'::varchar2)
+(3 rows)
+
+ALTER SESSION SET NLS_COMP = LINGUISTIC NLS_SORT = BINARY_AI;
+SELECT regress_comp_same('müller', 'MÜLLER') AS f FROM dual;
+   f   
+-------
+ same3
+(1 row)
+
+EXPLAIN (COSTS OFF) EXECUTE regress_comp_p('müller');
+                                  QUERY PLAN                                   
+-------------------------------------------------------------------------------
+ Aggregate
+   ->  Seq Scan on regress_comp
+         Filter: (_ora_sort_key((name)::text, 8192) = '\x6d756c6c657200'::raw)
+(3 rows)
+
+DEALLOCATE regress_comp_p;
+-- joins: the same as with NLSSORT
+CREATE TABLE regress_comp_b AS SELECT id + 10 AS id, CASE WHEN MOD(id, 2) = 0 THEN UPPER(name) ELSE LOWER(name) END AS name FROM regress_comp WHERE id <> 9;
+CREATE PROCEDURE regress_comp_joins IS
+  TYPE names IS TABLE OF varchar2(400);
+  queries names := names(
+    'SELECT COUNT(*) || ''.'' || SUM(a.id * b.id) FROM regress_comp a JOIN regress_comp_b b ON {a.name} = {b.name}',
+    'SELECT COUNT(*) || ''.'' || SUM(a.id * NVL(b.id, 1)) FROM regress_comp a LEFT JOIN regress_comp_b b ON {a.name} = {b.name}',
+    'SELECT COUNT(*) || ''.'' || SUM(NVL(a.id, 3) * NVL(b.id, 1)) FROM regress_comp a FULL JOIN regress_comp_b b ON {a.name} = {b.name}',
+    'SELECT COUNT(*) || ''.'' || SUM(a.id) FROM regress_comp a WHERE EXISTS (SELECT 1 FROM regress_comp_b b WHERE {a.name} = {b.name})',
+    'SELECT COUNT(*) || ''.'' || SUM(a.id) FROM regress_comp a WHERE NOT EXISTS (SELECT 1 FROM regress_comp_b b WHERE {a.name} = {b.name})',
+    'SELECT COUNT(*) || ''.'' || SUM(a.id) FROM regress_comp a WHERE {a.name} IN (SELECT {b.name} FROM regress_comp_b b)',
+    'SELECT COUNT(*) || ''.'' || SUM(a.id) FROM regress_comp a WHERE {a.name} NOT IN (SELECT {b.name} FROM regress_comp_b b)',
+    'SELECT COUNT(*) || ''.'' || SUM(a.id) FROM regress_comp a WHERE {a.name} NOT IN (SELECT {b.name} FROM regress_comp_b b WHERE b.name IS NOT NULL)',
+    'SELECT COUNT(*) || ''.'' || SUM(a.id * b.id) FROM regress_comp a JOIN regress_comp_b b ON {a.name} < {b.name}',
+    'SELECT COUNT(*) || ''.'' || SUM(a.id) FROM regress_comp a WHERE {a.name} >= ALL (SELECT {b.name} FROM regress_comp_b b WHERE b.name IS NOT NULL)');
+  sorts names := names('BINARY_CI', 'BINARY_AI', 'GERMAN', 'GERMAN_CI', 'GERMAN_AI', 'XSPANISH', 'GENERIC_M', 'GENERIC_M_AI');
+  methods names := names('enable_hashjoin', 'enable_mergejoin', 'enable_nestloop');
+  results varchar2(400);
+  expected varchar2(100);
+  result varchar2(100);
+BEGIN
+  FOR s IN 1 .. sorts.COUNT LOOP
+    EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_SORT = ' || sorts(s);
+    results := NULL;
+    FOR q IN 1 .. queries.COUNT LOOP
+      EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_COMP = BINARY';
+      EXECUTE IMMEDIATE REGEXP_REPLACE(queries(q), '{([^}]*)}', 'NLSSORT(\1, ''NLS_SORT=' || sorts(s) || ''')') INTO expected;
+      EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_COMP = LINGUISTIC';
+      FOR m IN 1 .. methods.COUNT LOOP
+        EXECUTE IMMEDIATE 'SET ' || methods(1) || ' = ' || CASE m WHEN 1 THEN 'on' ELSE 'off' END;
+        EXECUTE IMMEDIATE 'SET ' || methods(2) || ' = ' || CASE m WHEN 2 THEN 'on' ELSE 'off' END;
+        EXECUTE IMMEDIATE 'SET ' || methods(3) || ' = ' || CASE m WHEN 3 THEN 'on' ELSE 'off' END;
+        EXECUTE IMMEDIATE TRANSLATE(queries(q), '.{}', '.') INTO result;
+        IF NLSSORT(result || '-', 'NLS_SORT=BINARY') <> NLSSORT(expected || '-', 'NLS_SORT=BINARY') THEN
+          RAISE INFO '% query % method %: % instead of %', sorts(s), q, m, result, expected;
+        END IF;
+      END LOOP;
+      results := results || ' ' || result;
+    END LOOP;
+    RAISE INFO '%:%', sorts(s), results;
+  END LOOP;
+END;
+/
+CALL regress_comp_joins();
+INFO:  BINARY_CI: 9.523 11.537 12.582 7.31 2.14 7.31 0. 1.9 26.2066 1.6
+INFO:  BINARY_AI: 13.631 15.645 16.690 7.31 2.14 7.31 0. 1.9 24.1997 1.6
+INFO:  GERMAN: 2.63 9.103 15.376 2.5 7.40 2.5 0. 6.35 30.2364 1.7
+INFO:  GERMAN_CI: 9.523 11.537 12.582 7.31 2.14 7.31 0. 1.9 26.2056 1.7
+INFO:  GERMAN_AI: 13.631 15.645 16.690 7.31 2.14 7.31 0. 1.9 24.1987 1.7
+INFO:  XSPANISH: 2.63 9.103 15.376 2.5 7.40 2.5 0. 6.35 31.2526 1.7
+INFO:  GENERIC_M: 2.63 9.103 15.376 2.5 7.40 2.5 0. 6.35 30.2374 0.
+INFO:  GENERIC_M_AI: 15.845 17.859 18.904 7.31 2.14 7.31 0. 1.9 23.1885 2.13
+RESET enable_hashjoin;
+RESET enable_mergejoin;
+RESET enable_nestloop;
+-- letters of a sort
+ALTER SESSION SET NLS_SORT = XSPANISH NLS_COMP = LINGUISTIC;
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE name LIKE 'C%';
+ ids 
+-----
+ 
+(1 row)
+
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE name LIKE 'Ch%';
+ ids 
+-----
+ 8
+(1 row)
+
+SELECT 'Chad' LIKE '%h%' AS y, 'Chad' LIKE '__ad' AS y, 'Chad' LIKE '_ad' AS n, 'Chad' LIKE 'C_ad' AS n FROM dual;
+ y | y | n | n 
+---+---+---+---
+ t | t | f | f
+(1 row)
+
+SELECT REPLACE('character', 'c', 't') AS r, INSTR('chico', 'c') AS i4, INSTR('chico', 'h') AS i2, 'cz' < 'ch' AS less, LTRIM('chad', 'c') AS chad,
+  LTRIM('cad', 'c') AS ad, RTRIM('ach', 'h') AS ac, RTRIM('ach', 'ch') AS a, TRANSLATE('character', 'c', 't') AS t FROM dual;
+     r     | i4 | i2 | less | chad | ad | ac | a |     t     
+-----------+----+----+------+------+----+----+---+-----------
+ charatter |  4 |  2 | t    | chad | ad | ac | a | charatter
+(1 row)
+
+ALTER SESSION SET NLS_SORT = UCA1210_TSPANISH;
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE name LIKE 'C%';
+ ids 
+-----
+ 
+(1 row)
+
+SELECT REPLACE('character', 'c', 't') AS r FROM dual;
+     r     
+-----------
+ charatter
+(1 row)
+
+ALTER SESSION SET NLS_SORT = GERMAN_AI;
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE name LIKE 'mu%';
+   ids   
+---------
+ 1,2,3,4
+(1 row)
+
+SELECT INSTR('Café' || UNISTR('e\0301'), 'E', 1, 2) AS i5, 'E' || UNISTR('\0301') LIKE 'e%' AS y FROM dual;
+ i5 | y 
+----+---
+  5 | t
+(1 row)
+
+ALTER SESSION SET NLS_SORT = GENERIC_M_AI;
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE name LIKE 'mu%';
+   ids   
+---------
+ 1,2,3,4
+(1 row)
+
+SELECT 'Cafe' || UNISTR('\0301') LIKE 'CAFE' AS y, 'Cafe' || UNISTR('\0301') LIKE 'CAF_' AS n, 'Cafe' || UNISTR('\0301') LIKE 'CAF__' AS y,
+  RTRIM('cafe' || UNISTR('\0301'), 'E') AS caf FROM dual;
+ y | n | y | caf 
+---+---+---+-----
+ t | f | t | caf
+(1 row)
+
+ALTER SESSION SET NLS_SORT = BINARY_AI;
+SELECT 'Café' LIKE 'CAFE' AS y, 'Café' LIKE 'CAF_' AS y, 'Cafe' || UNISTR('\0301') LIKE 'CAFE' AS n, 'Cafe' || UNISTR('\0301') LIKE 'CAF__' AS y FROM dual;
+ y | y | n | y 
+---+---+---+---
+ t | t | f | t
+(1 row)
+
+-- characters that don't count are skipped before a letter, but can be searched
+ALTER SESSION SET NLS_SORT = GENERIC_M_CI;
+SELECT CASE WHEN 'black-bird' = 'BLACKBIRD' THEN 1 END AS y, 'black-bird' LIKE 'BLACK_BIRD' AS y, 'black-bird' LIKE 'BLACKBIRD' AS y, 'black-bird' LIKE '%-%' AS y,
+  'blackbird' LIKE '%-%' AS n, '-blackbird' LIKE 'BLACKBIRD' AS y, 'blackbird-' LIKE 'BLACKBIRD' AS n, 'blackbird-' LIKE 'BLACKBIRD%' AS y,
+  'blackbird' LIKE 'BLACK-BIRD' AS y, '-blackbird' LIKE '%BLACKBIRD' AS y FROM dual;
+ y | y | y | y | n | y | n | y | y | y 
+---+---+---+---+---+---+---+---+---+---
+ 1 | t | t | t | f | t | f | t | t | t
+(1 row)
+
+SELECT INSTR('black-bird', 'KB') AS i5, INSTR('black-bird', '-') AS i6, INSTR('-blackbird', 'BL') AS i2, INSTR('blackbird', 'K-B') AS i5,
+  REPLACE('black-bird', 'KB', '+') AS r, REPLACE('black-bird', '-') AS r2, LTRIM('-black', 'B') AS lack, LTRIM('-black', '-') AS black, RTRIM('black-', 'K') AS blac FROM dual;
+ i5 | i6 | i2 | i5 |    r     |    r2     | lack | black | blac 
+----+----+----+----+----------+-----------+------+-------+------
+  5 |  6 |  2 |  5 | blac+ird | blackbird | lack | black | blac
+(1 row)
+
+-- long strings are only equal if all of them is
+CREATE TABLE regress_comp_long AS SELECT level AS id, RPAD('a', 3000, 'b') || CASE WHEN level < 3 THEN 'x' ELSE 'y' END AS s FROM dual CONNECT BY level < 5;
+ALTER SESSION SET NLS_SORT = GERMAN_CI;
+SELECT COUNT(*) AS n8 FROM regress_comp_long a, regress_comp_long b WHERE a.s = UPPER(b.s);
+ n8 
+----
+  8
+(1 row)
+
+CREATE INDEX regress_comp_long_i ON regress_comp_long (NLSSORT(s, 'NLS_SORT=GERMAN_CI'));
+SELECT COUNT(*) AS n8 FROM regress_comp_long a, regress_comp_long b WHERE a.s = UPPER(b.s);
+ n8 
+----
+  8
+(1 row)
+
+SELECT COUNT(*) AS n4 FROM regress_comp_long a, regress_comp_long b WHERE a.s < UPPER(b.s);
+ n4 
+----
+  4
+(1 row)
+
+ALTER SESSION SET NLS_SORT = GENERIC_M_CI;
+SELECT COUNT(*) AS n8 FROM regress_comp_long a, regress_comp_long b WHERE a.s = UPPER(b.s);
+ n8 
+----
+  8
+(1 row)
+
+ALTER SESSION SET NLS_SORT = BINARY_CI;
+SELECT COUNT(*) AS n8 FROM regress_comp_long a, regress_comp_long b WHERE a.s = UPPER(b.s);
+ n8 
+----
+  8
+(1 row)
+
+-- indexes
+CREATE INDEX regress_comp_i ON regress_comp (NLSSORT(name, 'NLS_SORT=BINARY_CI'));
+CREATE INDEX regress_comp_j ON regress_comp (NLSSORT(name, 'NLS_SORT=GERMAN_CI'));
+CREATE INDEX regress_comp_k ON regress_comp (NLSSORT(code, 'NLS_SORT=BINARY_CI'));
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT id FROM regress_comp WHERE name = 'CINDY';
+                                QUERY PLAN                                 
+---------------------------------------------------------------------------
+ Index Scan using regress_comp_i on regress_comp
+   Index Cond: (_ora_sort_key((name)::text, 4096) = '\x63696e647900'::raw)
+(2 rows)
+
+EXPLAIN (COSTS OFF) SELECT id FROM regress_comp WHERE name IN ('CINDY', 'chad');
+                                               QUERY PLAN                                               
+--------------------------------------------------------------------------------------------------------
+ Index Scan using regress_comp_i on regress_comp
+   Index Cond: (_ora_sort_key((name)::text, 4096) = ANY ('{"\\x63696e647900","\\x6368616400"}'::raw[]))
+(2 rows)
+
+EXPLAIN (COSTS OFF) SELECT id FROM regress_comp WHERE code = 'AB';
+                         QUERY PLAN                          
+-------------------------------------------------------------
+ Index Scan using regress_comp_k on regress_comp
+   Index Cond: (_ora_sort_key(code, 4096) = '\x616200'::raw)
+(2 rows)
+
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE name IN ('CINDY', 'chad');
+ ids 
+-----
+ 8,9
+(1 row)
+
+ALTER SESSION SET NLS_SORT = GERMAN_CI;
+EXPLAIN (COSTS OFF) SELECT id FROM regress_comp WHERE name = 'CINDY';
+                                     QUERY PLAN                                      
+-------------------------------------------------------------------------------------
+ Index Scan using regress_comp_j on regress_comp
+   Index Cond: (_ora_sort_key((name)::text, 4097) = '\x060c11071c00c0c0c0c0c0'::raw)
+(2 rows)
+
+SELECT LISTAGG(id, ',') WITHIN GROUP (ORDER BY id) AS ids FROM regress_comp WHERE name = 'CINDY';
+ ids 
+-----
+ 9
+(1 row)
+
+RESET enable_seqscan;
+-- an explicit NLSSORT or COLLATE decides
+ALTER SESSION SET NLS_SORT = BINARY_CI;
+SELECT COUNT(*) AS n FROM regress_comp WHERE NLSSORT(name, 'NLS_SORT=BINARY') = NLSSORT('CINDY', 'NLS_SORT=BINARY');
+ n 
+---
+ 0
+(1 row)
+
+SELECT COUNT(*) AS n FROM regress_comp WHERE name = 'CINDY' COLLATE pg_catalog."C";
+ n 
+---
+ 0
+(1 row)
+
+-- only the statements of the user: not foreign keys, constraints and partitions
+CREATE TABLE regress_comp_pk (k varchar2(10) PRIMARY KEY, CHECK (k <> 'BAD'));
+INSERT INTO regress_comp_pk VALUES ('a'), ('A'), ('b');
+INSERT INTO regress_comp_pk VALUES ('a');
+ERROR:  duplicate key value violates unique constraint "regress_comp_pk_pkey"
+DETAIL:  Key (k)=(a) already exists.
+INSERT INTO regress_comp_pk VALUES ('bad');
+INSERT INTO regress_comp_pk VALUES ('BAD');
+ERROR:  new row for relation "regress_comp_pk" violates check constraint "regress_comp_pk_k_check"
+DETAIL:  Failing row contains (BAD).
+CREATE TABLE regress_comp_fk (k varchar2(10) REFERENCES regress_comp_pk ON DELETE CASCADE);
+INSERT INTO regress_comp_fk VALUES ('a'), ('A');
+INSERT INTO regress_comp_fk VALUES ('B');
+ERROR:  insert or update on table "regress_comp_fk" violates foreign key constraint "regress_comp_fk_k_fkey"
+DETAIL:  Key (k)=(B) is not present in table "regress_comp_pk".
+DELETE FROM regress_comp_pk WHERE NLSSORT(k, 'NLS_SORT=BINARY') = NLSSORT('A', 'NLS_SORT=BINARY');
+SELECT k FROM regress_comp_fk;
+ k 
+---
+ a
+(1 row)
+
+ALTER TABLE regress_comp_fk ADD CONSTRAINT regress_comp_fk2 FOREIGN KEY (k) REFERENCES regress_comp_pk;
+CREATE TABLE regress_comp_part (k varchar2(10)) PARTITION BY LIST (k) (PARTITION p1 VALUES ('a'), PARTITION p2 VALUES ('A'), PARTITION p3 VALUES ('b'));
+INSERT INTO regress_comp_part VALUES ('a'), ('A'), ('b');
+SELECT COUNT(*) AS n2 FROM regress_comp_part WHERE k = 'A';
+ n2 
+----
+  2
+(1 row)
+
+SELECT COUNT(*) AS n1 FROM regress_comp_part WHERE k COLLATE pg_catalog."C" = 'A';
+ n1 
+----
+  1
+(1 row)
+
+-- a materialized view is the same whoever refreshes it
+CREATE MATERIALIZED VIEW regress_comp_mv AS SELECT COUNT(*) AS n0 FROM regress_comp WHERE name = 'CINDY';
+SELECT n0 FROM regress_comp_mv;
+ n0 
+----
+  0
+(1 row)
+
+REFRESH MATERIALIZED VIEW regress_comp_mv;
+SELECT n0 FROM regress_comp_mv;
+ n0 
+----
+  0
+(1 row)
+
+-- a view has the setting of the session that uses it, and nothing of it is stored
+CREATE VIEW regress_comp_v AS SELECT id FROM regress_comp WHERE name = 'CINDY';
+SELECT pg_get_viewdef('regress_comp_v'::regclass) AS definition FROM dual;
+             definition              
+-------------------------------------
+  SELECT id                         +
+    FROM regress_comp               +
+   WHERE (name = 'CINDY'::varchar2);
+(1 row)
+
+SELECT COUNT(*) AS n1 FROM regress_comp_v;
+ n1 
+----
+  1
+(1 row)
+
+ALTER SESSION SET NLS_COMP = BINARY;
+SELECT COUNT(*) AS n0 FROM regress_comp_v;
+ n0 
+----
+  0
+(1 row)
+
+ALTER SESSION SET NLS_COMP = LINGUISTIC;
+-- but not conditions that protect rows, nor views of the system
+CREATE VIEW regress_comp_sb WITH (security_barrier) AS SELECT id FROM regress_comp WHERE name = 'CINDY';
+SELECT COUNT(*) AS n0 FROM regress_comp_sb;
+ n0 
+----
+  0
+(1 row)
+
+CREATE USER regress_comp_u;
+GRANT SELECT, INSERT ON regress_comp_pk TO regress_comp_u;
+ALTER TABLE regress_comp_pk ENABLE ROW LEVEL SECURITY;
+CREATE POLICY regress_comp_policy ON regress_comp_pk USING (k = 'B' OR k IN ('a', 'X')) WITH CHECK (k = 'c');
+SET ROLE regress_comp_u;
+SELECT k FROM regress_comp_pk;
+ k 
+---
+ a
+(1 row)
+
+SELECT k FROM regress_comp_pk WHERE k = 'A';
+ k 
+---
+ a
+(1 row)
+
+INSERT INTO regress_comp_pk VALUES ('c');
+INSERT INTO regress_comp_pk VALUES ('C');
+ERROR:  new row violates row-level security policy for table "regress_comp_pk"
+RESET ROLE;
+SELECT COUNT(*) AS n FROM user_tables WHERE table_name = 'regress_comp_pk';
+ n 
+---
+ 0
+(1 row)
+
+-- what isn't supported
+SELECT COUNT(*) FROM regress_comp GROUP BY name;
+ERROR:  GROUP BY is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
+HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
+SELECT DISTINCT name FROM regress_comp;
+ERROR:  DISTINCT is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
+HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
+SELECT name FROM regress_comp UNION SELECT name FROM regress_comp;
+ERROR:  UNION, INTERSECT or MINUS is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
+HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
+SELECT MAX(name) FROM regress_comp;
+ERROR:  MIN or MAX is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
+HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
+SELECT COUNT(DISTINCT name) FROM regress_comp;
+ERROR:  DISTINCT in an aggregate is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
+HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
+SELECT ROW_NUMBER() OVER (PARTITION BY name ORDER BY id) FROM regress_comp;
+ERROR:  PARTITION BY is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
+HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
+SELECT GREATEST(name, 'a') FROM regress_comp;
+ERROR:  GREATEST or LEAST is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
+HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
+SELECT COUNT(*) FROM regress_comp WHERE REGEXP_LIKE(name, 'a');
+ERROR:  REGEXP_LIKE is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
+HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
+SELECT name FROM regress_comp UNION ALL SELECT name FROM regress_comp ORDER BY 1 FETCH FIRST 1 ROWS ONLY;
+ name 
+------
+ Chad
+(1 row)
+
+SELECT id FROM regress_comp GROUP BY id ORDER BY id FETCH FIRST 1 ROWS ONLY;
+ id 
+----
+  1
+(1 row)
+
+ALTER SESSION SET NLS_COMP = BINARY NLS_SORT = BINARY;
+DROP VIEW regress_comp_v, regress_comp_sb;
+DROP MATERIALIZED VIEW regress_comp_mv;
+DROP TABLE regress_comp, regress_comp_b, regress_comp_long, regress_comp_fk, regress_comp_pk, regress_comp_part;
+DROP FUNCTION regress_comp_same(varchar2, varchar2);
+DROP PROCEDURE regress_comp_joins();
+DROP USER regress_comp_u;

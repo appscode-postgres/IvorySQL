@@ -35,6 +35,8 @@ for my $db (qw(nls_source nls_plain nls_custom nls_directory))
 		ALTER DATABASE $db SET nls_language = 'GERMAN';
 		ALTER DATABASE $db SET nls_date_language = 'GERMAN';
 		ALTER DATABASE $db SET nls_territory = 'GERMANY';
+		ALTER DATABASE $db SET nls_sort = 'BINARY_CI';
+		ALTER DATABASE $db SET nls_comp = 'LINGUISTIC';
 	}, connect_to_oraport => 1)
 	  if $db =~ /source|plain/;
 }

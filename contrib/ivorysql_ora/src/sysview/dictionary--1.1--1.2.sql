@@ -2002,6 +2002,8 @@ CREATE VIEW sys._ora_nls_parameter_list AS
 SELECT p.pos, p.parameter, p.session_value,
 	COALESCE((SELECT CASE WHEN s.name = 'nls_sort' AND s.reset_val = 'BINARY'
 			THEN (SELECT COALESCE(o.locale, 'BINARY') FROM sys._ora_database_order o)
+			WHEN s.name = 'nls_comp' AND s.reset_val = 'BINARY'
+			THEN (SELECT CASE WHEN o.locale IS NULL THEN 'BINARY' ELSE 'LINGUISTIC' END FROM sys._ora_database_order o)
 			ELSE s.reset_val END
 		FROM pg_catalog.pg_settings s WHERE s.name = p.setting), p.session_value) AS initial_value
 FROM (VALUES
@@ -2021,7 +2023,9 @@ FROM (VALUES
 	(12, 'NLS_TIME_TZ_FORMAT', 'nls_time_tz_format', pg_catalog.current_setting('nls_time_tz_format')),
 	(13, 'NLS_TIMESTAMP_TZ_FORMAT', 'nls_timestamp_tz_format', pg_catalog.current_setting('nls_timestamp_tz_format')),
 	(14, 'NLS_DUAL_CURRENCY', 'nls_dual_currency', pg_catalog.current_setting('nls_dual_currency')),
-	(15, 'NLS_COMP', NULL, (SELECT CASE WHEN o.locale IS NULL THEN 'BINARY' ELSE 'LINGUISTIC' END FROM sys._ora_database_order o)),
+	(15, 'NLS_COMP', 'nls_comp', CASE WHEN pg_catalog.current_setting('nls_comp') <> 'BINARY'
+		THEN pg_catalog.current_setting('nls_comp')
+		ELSE (SELECT CASE WHEN o.locale IS NULL THEN 'BINARY' ELSE 'LINGUISTIC' END FROM sys._ora_database_order o) END),
 	(16, 'NLS_LENGTH_SEMANTICS', 'nls_length_semantics', pg_catalog.upper(pg_catalog.current_setting('nls_length_semantics'))),
 	(17, 'NLS_NCHAR_CONV_EXCP', NULL, 'FALSE')
 	) p(pos, parameter, setting, session_value);

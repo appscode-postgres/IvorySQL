@@ -262,6 +262,9 @@ typedef struct PlannerGlobal
 	/* mask of allowed path generation strategies */
 	uint64		default_pgs_mask;
 
+	/* is this a query of the server, which NLS_COMP doesn't change? */
+	bool		ora_binary;
+
 	/* partition descriptors */
 	PartitionDirectory partition_directory pg_node_attr(read_write_ignore);
 

@@ -125,6 +125,12 @@ static const struct config_enum_entry iso_datetime_io_options[] = {
 	{NULL, 0, false}
 };
 
+static const struct config_enum_entry nls_comp_options[] = {
+	{"BINARY", ORA_COMP_BINARY, false},
+	{"LINGUISTIC", ORA_COMP_LINGUISTIC, false},
+	{NULL, 0, false}
+};
+
 /* The names must be those in ora_calendars[] */
 static const struct config_enum_entry nls_calendar_options[] = {
 	{"GREGORIAN", ORA_GREGORIAN, false},

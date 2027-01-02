@@ -24,6 +24,7 @@
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "access/transam.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_collation.h"
@@ -298,6 +299,13 @@ has_sort_key(Node *expr)
 Node *
 ora_sort_key_expr(Node *arg, OraSort sort)
 {
+	return ora_string_function_expr("_ora_sort_key", arg, sort);
+}
+
+/* The same for other functions with these arguments */
+Node *
+ora_string_function_expr(const char *name, Node *arg, OraSort sort)
+{
 	Oid			argtypes[2] = {InvalidOid, INT4OID};
 	Oid			funcid;
 	Oid			collation = exprCollation(arg);
@@ -316,7 +324,7 @@ ora_sort_key_expr(Node *arg, OraSort sort)
 	if (argtypes[0] != ORACHARCHAROID && argtypes[0] != ORACHARBYTEOID &&
 		argtypes[0] != BPCHAROID)
 		argtypes[0] = TEXTOID;
-	funcid = LookupFuncName(list_make2(makeString("sys"), makeString("_ora_sort_key")),
+	funcid = LookupFuncName(list_make2(makeString("sys"), makeString(pstrdup(name))),
 							2, argtypes, true);
 	if (!OidIsValid(funcid))
 		return NULL;
@@ -338,6 +346,21 @@ ora_sort_key_expr(Node *arg, OraSort sort)
 													  Int32GetDatum((int32) sort),
 													  false, true)),
 								 InvalidOid, collation, COERCE_EXPLICIT_CALL);
+}
+
+/* Does a function make a key of its first argument? */
+bool
+ora_is_sort_key_function(Oid funcid)
+{
+	char	   *name;
+
+	/* The functions of the extension have no fixed numbers */
+	if (funcid < FirstUnpinnedObjectId)
+		return false;
+	name = get_func_name(funcid);
+	return name != NULL &&
+		(strcmp(name, "_ora_sort_key") == 0 || strcmp(name, "_ora_whole_key") == 0) &&
+		get_func_namespace(funcid) == get_namespace_oid("sys", true);
 }
 
 /*
