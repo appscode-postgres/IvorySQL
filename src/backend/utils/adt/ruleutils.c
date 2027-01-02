@@ -63,6 +63,7 @@
 #include "parser/parse_oper.h"
 #include "parser/parse_ora_columns.h"
 #include "parser/parse_relation.h"
+#include "parser/parse_utilcmd.h"
 #include "parser/parser.h"
 #include "parser/parsetree.h"
 #include "parser/parse_type.h"
@@ -12061,11 +12062,21 @@ get_func_expr(FuncExpr *expr, deparse_context *context,
 	List	   *args = expr->args;
 	List	   *argnames;
 	bool		use_variadic = false;
+	bool		for_update;
 	ListCell   *l;
 
 	if (funcoid == F_ORA_NLS_CALL)
 	{
 		get_rule_expr(ora_nls_original(expr), context, showimplicit);
+		return;
+	}
+	if (getDefaultOnNull((Node *) expr, &for_update) != NULL)
+	{
+		/* only in the default of a column, after the word DEFAULT */
+		appendStringInfoString(buf, "ON NULL ");
+		if (for_update)
+			appendStringInfoString(buf, "FOR INSERT AND UPDATE ");
+		get_rule_expr_paren(linitial(args), context, showimplicit, (Node *) expr);
 		return;
 	}
 	if (funcoid == F_ORA_DEREF_AS_OWNER ||
