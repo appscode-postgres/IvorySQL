@@ -869,7 +869,8 @@ HINT:  To initiate replication, you must manually create the replication slot, e
    <para>
     The <literal>WHERE</literal> clause allows only simple expressions. It
     cannot contain user-defined functions, operators, types, and collations,
-    system column references or non-immutable built-in functions.
+    functions of packages, system column references or non-immutable built-in
+    functions.
    </para>
 
    <para>
