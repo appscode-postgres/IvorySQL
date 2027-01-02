@@ -299,6 +299,120 @@ ERROR:  query returned no rows
 CONTEXT:  PL/iSQL function pe_rows(varchar2) line 12 at SQL statement
 PL/iSQL function pe_auto() line 7 at assignment
 PL/iSQL function inline_code_block line 1 at assignment
+-- it can end its transaction between the rows, also if NO_DATA_FOUND follows
+CREATE TABLE pe_writelog (id NUMBER, t VARCHAR2(20));
+CREATE FUNCTION pe_writes (what VARCHAR2) RETURN pe_num PIPELINED IS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  n NUMBER;
+BEGIN
+  INSERT INTO pe_writelog VALUES (1, what);
+  IF what = 'open' THEN
+    RETURN;
+  END IF;
+  COMMIT;
+  PIPE ROW (1);
+  IF what = 'commit' THEN
+    INSERT INTO pe_writelog VALUES (2, what);
+    COMMIT;
+  ELSIF what = 'rollback' THEN
+    INSERT INTO pe_writelog VALUES (3, what);
+    ROLLBACK;
+  ELSIF what = 'savepoint' THEN
+    INSERT INTO pe_writelog VALUES (4, what);
+    SAVEPOINT s;
+    INSERT INTO pe_writelog VALUES (5, what);
+    ROLLBACK TO s;
+    COMMIT;
+  ELSIF what = 'no data' THEN
+    SELECT 1 INTO n FROM dual WHERE 1 = 0;
+  ELSIF what = 'no data, open' THEN
+    INSERT INTO pe_writelog VALUES (6, what);
+    SAVEPOINT s;
+    INSERT INTO pe_writelog VALUES (7, what);
+    SELECT 1 INTO n FROM dual WHERE 1 = 0;
+  ELSIF what = 'error' THEN
+    INSERT INTO pe_writelog VALUES (8, what);
+    n := 1 / 0;
+  END IF;
+  PIPE ROW (2);
+  RETURN;
+END;
+/
+SELECT * FROM TABLE(pe_writes('commit'));
+ column_value 
+--------------
+ 1
+ 2
+(2 rows)
+
+SELECT * FROM TABLE(pe_writes('rollback'));
+ column_value 
+--------------
+ 1
+ 2
+(2 rows)
+
+SELECT * FROM TABLE(pe_writes('savepoint'));
+ column_value 
+--------------
+ 1
+ 2
+(2 rows)
+
+SELECT * FROM TABLE(pe_writes('no data'));
+ column_value 
+--------------
+ 1
+(1 row)
+
+-- an exception that leaves it rolls back what was not committed
+SELECT * FROM TABLE(pe_writes('no data, open'));
+ column_value 
+--------------
+ 1
+(1 row)
+
+SELECT * FROM TABLE(pe_writes('error'));
+ERROR:  division by zero
+CONTEXT:  PL/iSQL function pe_writes(varchar2) line 31 at assignment
+SELECT * FROM TABLE(pe_writes('open'));
+ERROR:  active autonomous transaction detected and rolled back
+HINT:  End the autonomous routine with COMMIT or ROLLBACK.
+SELECT * FROM pe_writelog ORDER BY t, id;
+ id |       t       
+----+---------------
+ 1  | commit
+ 2  | commit
+ 1  | error
+ 1  | no data
+ 1  | no data, open
+ 1  | rollback
+ 1  | savepoint
+ 4  | savepoint
+(8 rows)
+
+DELETE FROM pe_writelog;
+-- what it has committed doesn't depend on the query
+BEGIN;
+INSERT INTO pe_writelog VALUES (9, 'caller');
+SELECT a.COLUMN_VALUE AS a, b.COLUMN_VALUE AS b FROM TABLE(pe_writes('commit')) a, TABLE(pe_writes('no data')) b;
+ a | b 
+---+---
+ 1 | 1
+ 2 | 1
+(2 rows)
+
+ROLLBACK;
+SELECT * FROM pe_writelog ORDER BY t, id;
+ id |    t    
+----+---------
+ 1  | commit
+ 2  | commit
+ 1  | no data
+(3 rows)
+
+DROP FUNCTION pe_writes;
+DROP TABLE pe_writelog;
 -- a query calls a function, and that the pipelined one
 CREATE FUNCTION pe_nested RETURN NUMBER IS v pe_num; BEGIN v := pe_rows('into'); RETURN v.COUNT; END;
 /
