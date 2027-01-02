@@ -748,6 +748,20 @@ rewriteRuleAction(Query *parsetree,
 	}
 
 	/*
+	 * The rule action can contain calls of the functions in the WITH clause of
+	 * the original query, too.  DefineQueryRewrite() makes sure that the
+	 * action has no functions of its own, but older versions didn't.
+	 */
+	if (parsetree->withFuncDefs != NIL && rule_action->commandType != CMD_UTILITY)
+	{
+		if (rule_action->withFuncDefs != NIL)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("rule has a function or procedure in its WITH clause, which is not supported")));
+		rule_action->withFuncDefs = copyObject(parsetree->withFuncDefs);
+	}
+
+	/*
 	 * If the original query has any CTEs, copy them into the rule action. But
 	 * we don't need them for a utility action.
 	 */
