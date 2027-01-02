@@ -214,6 +214,7 @@ typedef struct
 					char **p_argmodes);
 	char (*get_subproc_prokind) (FuncExpr *fexpr);
 	Oid			(*get_subproc_collection_type) (void *parent_func, int fno);
+	bool		(*subproc_is_deterministic) (FuncExpr *fexpr);
 	bool (*subproc_should_change_return_type) (FuncExpr *fexpr,
 							Oid *rettype,
 							int32 *typmod,
@@ -289,6 +290,7 @@ extern void get_func_typename_info(HeapTuple procTup,
 								   char ***p_argtypeNames,
 								   char **rettypeName);
 extern char get_subproc_kind(FuncExpr *fexpr);
+extern bool subproc_is_deterministic(FuncExpr *fexpr);
 extern int get_subproc_arg_info(FuncExpr *fexpr,
 					Oid **p_argtypes,
 					char ***p_argnames,

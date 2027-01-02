@@ -33,6 +33,7 @@ static void check_for_incompatible_polymorphics(ClusterInfo *cluster);
 static void check_for_tables_with_oids(ClusterInfo *cluster);
 static void check_for_not_null_inheritance(ClusterInfo *cluster);
 static void check_for_gist_inet_ops(ClusterInfo *cluster);
+static void check_for_functions_in_expressions(ClusterInfo *cluster);
 static void check_for_pg_role_prefix(ClusterInfo *cluster);
 static void check_for_new_tablespace_dir(void);
 static void check_for_user_defined_encoding_conversions(ClusterInfo *cluster);
@@ -730,6 +731,9 @@ check_and_dump_old_cluster(void)
 
 	/* In Oracle mode, all letters of names without quotes are converted. */
 	check_for_identifier_names(&old_cluster);
+
+	/* Virtual columns and row filters don't take package functions anymore. */
+	check_for_functions_in_expressions(&old_cluster);
 
 	/* B-tree indexes on character don't use deduplication anymore. */
 	if (user_opts.check)
@@ -2175,6 +2179,95 @@ check_for_gist_inet_ops(ClusterInfo *cluster)
 				 "binary-upgraded.  Replace them with indexes that use the built-in GiST\n"
 				 "inet_ops operator class.\n"
 				 "A list of indexes with the problem is in the file:\n"
+				 "    %s", report.path);
+	}
+	else
+		check_ok();
+}
+
+/*
+ * Callback function for processing results of query for
+ * check_for_functions_in_expressions()'s UpgradeTask.
+ */
+static void
+process_functions_in_expressions(DbInfo *dbinfo, PGresult *res, void *arg)
+{
+	UpgradeTaskReport *report = (UpgradeTaskReport *) arg;
+	int			ntups = PQntuples(res);
+
+	if (ntups == 0)
+		return;
+
+	if (report->file == NULL &&
+		(report->file = fopen_priv(report->path, "w")) == NULL)
+		pg_fatal("could not open file \"%s\": %m", report->path);
+
+	fprintf(report->file, "In database: %s\n", dbinfo->db_name);
+	for (int rowno = 0; rowno < ntups; rowno++)
+		fprintf(report->file, "  %s uses %s\n",
+				PQgetvalue(res, rowno, 0), PQgetvalue(res, rowno, 1));
+}
+
+/*
+ * check_for_functions_in_expressions()
+ *
+ *	In Oracle mode, virtual generated columns and row filters of publications
+ *	can't call functions of packages anymore.  The new cluster would refuse their
+ *	definitions.
+ */
+static void
+check_for_functions_in_expressions(ClusterInfo *cluster)
+{
+	UpgradeTaskReport report;
+	UpgradeTask *task;
+	const char *query =
+		"WITH functions AS ( "
+		"  SELECT p.tableoid, p.oid, "
+		"         pg_catalog.format('package %I.%I', n.nspname, p.pkgname) AS name "
+		"  FROM pg_catalog.pg_package p "
+		"  JOIN pg_catalog.pg_namespace n ON n.oid = p.pkgnamespace "
+		") "
+		"SELECT pg_catalog.format('column %I of table %s', a.attname, "
+		"                         a.attrelid::pg_catalog.regclass), f.name "
+		"FROM functions f "
+		"JOIN pg_catalog.pg_depend d ON d.refclassid = f.tableoid AND d.refobjid = f.oid "
+		"JOIN pg_catalog.pg_attrdef ad ON ad.oid = d.objid "
+		"JOIN pg_catalog.pg_attribute a ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum "
+		"WHERE d.classid = 'pg_catalog.pg_attrdef'::pg_catalog.regclass AND "
+		"      a.attgenerated = 'v' "
+		"UNION "
+		"SELECT pg_catalog.format('row filter of publication %I for table %s', "
+		"                         pub.pubname, pr.prrelid::pg_catalog.regclass), f.name "
+		"FROM functions f "
+		"JOIN pg_catalog.pg_depend d ON d.refclassid = f.tableoid AND d.refobjid = f.oid "
+		"JOIN pg_catalog.pg_publication_rel pr ON pr.oid = d.objid "
+		"JOIN pg_catalog.pg_publication pub ON pub.oid = pr.prpubid "
+		"WHERE d.classid = 'pg_catalog.pg_publication_rel'::pg_catalog.regclass "
+		"ORDER BY 1, 2";
+
+	if (!cluster->controldata.database_mode_is_oracle)
+		return;
+
+	prep_status("Checking for functions in virtual columns and row filters");
+
+	report.file = NULL;
+	snprintf(report.path, sizeof(report.path), "%s/%s",
+			 log_opts.basedir, "functions_in_expressions.txt");
+
+	task = upgrade_task_create();
+	upgrade_task_add_step(task, query, process_functions_in_expressions,
+						  true, &report);
+	upgrade_task_run(task, cluster);
+	upgrade_task_free(task);
+
+	if (report.file)
+	{
+		fclose(report.file);
+		pg_log(PG_REPORT, "fatal");
+		pg_fatal("Your installation contains virtual generated columns or row filters of\n"
+				 "publications with functions that can't be used there anymore.  Drop or change\n"
+				 "them, for example to a stored generated column, and run pg_upgrade again.\n"
+				 "A list of them is in the file:\n"
 				 "    %s", report.path);
 	}
 	else

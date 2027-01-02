@@ -397,9 +397,9 @@ CREATE PUBLICATION <replaceable class="parameter">name</replaceable>
    to be published. For publication of <command>INSERT</command> operations,
    any column may be used in the <literal>WHERE</literal> expression. The
    row filter allows simple expressions that don't have
-   user-defined functions, user-defined operators, user-defined types,
-   user-defined collations, non-immutable built-in functions, or references to
-   system columns.
+   user-defined functions, functions of packages, user-defined operators,
+   user-defined types, user-defined collations, non-immutable built-in
+   functions, or references to system columns.
   </para>
 
   <para>

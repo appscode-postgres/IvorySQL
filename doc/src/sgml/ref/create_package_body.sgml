@@ -603,6 +603,19 @@ END;
   </para>
 
   <para>
+   A function of a package needs this clause for the expression or condition of
+   an index, a stored generated column and a partition key.  It has to be in the
+   declaration in the package; in the body alone it isn't enough.  Virtual
+   generated columns and row filters of publications can't call functions of
+   packages at all.  Former versions didn't check this.  If a database has such
+   indexes, stored columns or partition keys with a function without the clause,
+   <application>pg_upgrade</application> keeps them, but a dump can only be
+   restored after the clause has been added to the declaration of the function.
+   <application>pg_upgrade</application> stops if it finds such virtual columns
+   or row filters, and lists them.
+  </para>
+
+  <para>
    The planner does not know the value of such a function when it estimates how
    many rows a condition selects.  It uses an index on the column as with any
    other value, but for a range like <literal>d &gt;= first_day(2026)</literal> it

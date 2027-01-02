@@ -3749,7 +3749,10 @@ check_virtual_generated_security_walker(Node *node, void *context)
 
 	if (!IsA(node, List))
 	{
-		if (check_functions_in_node(node, contains_user_functions_checker, NULL))
+		/* check_functions_in_node() only reports functions in pg_proc */
+		if (check_functions_in_node(node, contains_user_functions_checker, NULL) ||
+			(IsA(node, FuncExpr) &&
+			 !FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) node)->function_from)))
 			ereport(ERROR,
 					errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 					errmsg("generation expression uses user-defined function"),
@@ -3820,7 +3823,9 @@ cookDefault(ParseState *pstate,
 		if (contain_mutable_functions_after_planning((Expr *) expr))
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
-					 errmsg("generation expression is not immutable")));
+					 errmsg("generation expression is not immutable"),
+					 contain_undeclared_package_functions(expr) ?
+					 errhint("A function of a package or an object type needs DETERMINISTIC in its declaration, not only in the body.") : 0));
 
 		/* Check security of expressions for virtual generated column */
 		if (attgenerated == ATTRIBUTE_GENERATED_VIRTUAL)
