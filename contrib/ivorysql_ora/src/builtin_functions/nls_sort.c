@@ -279,10 +279,16 @@ make_sort_key(text *arg, OraSort sort, bool whole)
 		sort_tables[number].letters == NULL ||
 		(sort & ~(ORA_SORT_CI | ORA_SORT_AI)) != number ||
 		sort == (number | ORA_SORT_CI | ORA_SORT_AI))
+	{
+		if (ora_renewed_sort(sort) >= 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("the order of sort %d has changed", number),
+					 errhint("Indexes whose definition has this number must be built again with REINDEX.")));
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-				 errmsg("invalid sort %d", sort),
-				 errhint("If this is the number in an index, its sort has another table now. Create the index again.")));
+				 errmsg("invalid sort %d", sort)));
+	}
 	table = &sort_tables[number];
 
 	/* Each letter has at least a byte in the second part */

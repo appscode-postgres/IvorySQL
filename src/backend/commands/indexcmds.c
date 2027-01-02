@@ -69,6 +69,7 @@
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_nls.h"
 #include "utils/partcache.h"
 #include "utils/pg_rusage.h"
 #include "utils/regproc.h"
@@ -3951,7 +3952,26 @@ ReindexPartitions(const ReindexStmt *stmt, Oid relid, const ReindexParams *param
 		 * tables.
 		 */
 		if (!RELKIND_HAS_STORAGE(partkind))
+		{
+			/* The partitioned indexes have the same sorts as those below them */
+			if (partkind == RELKIND_PARTITIONED_INDEX)
+			{
+				LockRelationOid(partoid, ShareUpdateExclusiveLock);
+				ora_renew_index_sorts(partoid);
+			}
+			else if (partkind == RELKIND_PARTITIONED_TABLE)
+			{
+				Relation	rel = table_open(partoid, NoLock);
+
+				foreach_oid(indexoid, RelationGetIndexList(rel))
+				{
+					LockRelationOid(indexoid, ShareUpdateExclusiveLock);
+					ora_renew_index_sorts(indexoid);
+				}
+				table_close(rel, NoLock);
+			}
 			continue;
+		}
 
 		Assert(partkind == RELKIND_INDEX ||
 			   partkind == RELKIND_RELATION);

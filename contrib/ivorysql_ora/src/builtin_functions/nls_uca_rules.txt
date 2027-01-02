@@ -10,7 +10,8 @@
 # sort NUMBER NAME [NAME ...]
 #	Starts a sort.  The number is in the keys that indexes are made of, so it
 #	stands for exactly this table.  If a table has to change, it gets a new
-#	number, and the old one stays for the indexes that have it.
+#	number, and the old one goes into renewed_sorts[] in ora_sort.c, so that
+#	REINDEX can give the new one to the indexes that have it.
 # punctuation trimmed | shifted
 #	Blanks and punctuation only count if strings don't differ in anything else.
 #	With "trimmed", a string without them is then the first one; "shifted" is
@@ -25,6 +26,18 @@
 #	Like the letter, but with another accent.
 # like LETTER NEW-LETTER ...
 #	Like the letter, with a smaller difference than that of accents.
+# ideographs radical | stroke | pinyin | japanese | korean
+#	The order of ideographs is that of nls_han_radical.txt and so on.  They come
+#	after the letters of all alphabets, and those that the file doesn't have
+#	after the others, by their radicals.  Without this line they have the order
+#	of their codes, as in the DUCET.
+# kana japanese
+#	The rules for Hiragana and Katakana of the CLDR, which has them from JIS X
+#	4061: a length mark counts like the vowel before it, and an iteration mark
+#	like the letter before it.  If strings don't differ in anything else, length
+#	marks come before small letters, then iteration marks, and then the other
+#	letters, and after that Hiragana comes before Katakana, and wide letters
+#	before narrow ones.
 
 # The order of ISO 14651
 sort 100 GENERIC_M
@@ -51,6 +64,28 @@ after c ch
 after l ll
 sort 105 THAI_M
 punctuation trimmed
+sort 120 JAPANESE_M
+punctuation trimmed
+ideographs japanese
+kana japanese
+sort 121 KOREAN_M
+punctuation trimmed
+ideographs korean
+sort 122 SCHINESE_PINYIN_M
+punctuation trimmed
+ideographs pinyin
+sort 123 SCHINESE_RADICAL_M
+punctuation trimmed
+ideographs radical
+sort 124 SCHINESE_STROKE_M
+punctuation trimmed
+ideographs stroke
+sort 125 TCHINESE_RADICAL_M
+punctuation trimmed
+ideographs radical
+sort 126 TCHINESE_STROKE_M
+punctuation trimmed
+ideographs stroke
 
 # The Unicode Collation Algorithm.  The sorts of its versions 6.2 and 7.0 have the
 # table of version 12.1, too.
@@ -78,3 +113,25 @@ after c ch
 after l ll
 sort 115 UCA1210_THAI UCA0700_THAI UCA0620_THAI
 punctuation shifted
+sort 130 UCA1210_JAPANESE UCA0700_JAPANESE UCA0620_JAPANESE
+punctuation shifted
+ideographs japanese
+kana japanese
+sort 131 UCA1210_KOREAN UCA0700_KOREAN UCA0620_KOREAN
+punctuation shifted
+ideographs korean
+sort 132 UCA1210_SCHINESE UCA0700_SCHINESE UCA0620_SCHINESE
+punctuation shifted
+ideographs pinyin
+sort 133 UCA1210_SCHINESE1 UCA0700_SCHINESE1 UCA0620_SCHINESE1
+punctuation shifted
+ideographs radical
+sort 134 UCA1210_SCHINESE2 UCA0700_SCHINESE2 UCA0620_SCHINESE2
+punctuation shifted
+ideographs stroke
+sort 135 UCA1210_TCHINESE UCA0700_TCHINESE UCA0620_TCHINESE
+punctuation shifted
+ideographs stroke
+sort 136 UCA1210_TCHINESE1 UCA0700_TCHINESE1 UCA0620_TCHINESE1
+punctuation shifted
+ideographs radical
