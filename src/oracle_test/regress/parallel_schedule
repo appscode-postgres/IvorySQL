@@ -421,3 +421,8 @@ test: ora_package_expr
 # Functions of packages whose number is that of a built-in function
 # ----------
 test: ora_package_number
+
+# ----------
+# Defaults of arguments before others without one
+# ----------
+test: ora_argument_defaults

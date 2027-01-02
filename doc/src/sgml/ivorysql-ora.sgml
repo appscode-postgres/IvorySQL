@@ -3016,6 +3016,66 @@ SYS_CONTEXT(<replaceable>namespace</replaceable>, <replaceable>attribute</replac
   </variablelist>
  </sect2>
 
+ <sect2 id="ivorysql-ora-argument-defaults">
+  <title>Defaults of Arguments Followed by <literal>OUT</literal> Arguments</title>
+
+  <para>
+   This concerns databases that were restored from a dump, or upgraded, with a version
+   whose programs are older than this one, and in them only procedures outside of
+   packages that have an <literal>OUT</literal> argument after an argument with a
+   default:
+<programlisting>
+CREATE PROCEDURE price (item NUMBER, amount NUMBER DEFAULT 1, rebate NUMBER DEFAULT 0, total OUT NUMBER) ...
+</programlisting>
+   Such a procedure can have the defaults of other arguments now, for example that of
+   <literal>amount</literal> for <literal>item</literal>.  Then some calls that leave
+   out arguments fail, and others use a wrong value.
+  </para>
+
+  <para>
+   The reason is that older servers showed these defaults for other arguments,
+   although calls used the right ones, and dumps have what the server shows.  The
+   restore only reports an error if an <literal>IN OUT</literal> argument gets a
+   default, and then the procedure is missing.  Functions are not concerned.
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     Use <application>pg_dump</application> and <application>pg_upgrade</application>
+     of this version, also for an older server.  They correct the definitions.  If the
+     older server doesn't show a default at all, which takes many
+     <literal>OUT</literal> arguments, <application>pg_dump</application> writes
+     nothing and names all these procedures.  Drop them before the dump or upgrade
+     then, and create them from their source afterwards.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     This query finds the procedures concerned.  In a database that was never restored
+     or upgraded with an older version, their definitions are right.  In another one
+     they can be wrong, and nothing in the database tells if they are.  Compare these
+     with their source code:
+<programlisting>
+SELECT p.oid::regprocedure, pg_get_function_arguments(p.oid)
+FROM pg_proc p
+WHERE p.prokind = 'p'
+  AND 'o' = ANY (p.proargmodes[cardinality(p.proargmodes) - p.pronargdefaults + 2 : ])
+  AND p.proargdefaults::text LIKE '%{NONDEFVALNODE}%';
+</programlisting>
+     (An older server shows the defaults for other arguments in the second column.)
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     To correct a procedure, drop it and create it from its source, since
+     <command>CREATE OR REPLACE</command> can't remove a default.  Also look for
+     procedures that are missing because of an error in the restore.
+    </para>
+   </listitem>
+  </itemizedlist>
+ </sect2>
+
  <sect2 id="ivorysql-ora-code-mode">
   <title>Functions Called in PostgreSQL Mode</title>
 

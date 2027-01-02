@@ -3972,6 +3972,36 @@ print_function_rettype(StringInfo buf, HeapTuple proctup)
 }
 
 /*
+ * Does a list of defaults have placeholders for arguments without one?
+ *
+ * In Oracle mode, arguments without a default can follow one that has a
+ * default.  Then CREATE FUNCTION adds a placeholder for each of them, also for
+ * OUT arguments, which the list doesn't count otherwise.
+ */
+static bool
+defaults_have_placeholders(List *argdefaults)
+{
+	foreach_ptr(Node, def, argdefaults)
+	{
+		if (IsA(def, NonDefValNode))
+			return true;
+	}
+	return false;
+}
+
+/* The number of arguments that such a list can have elements for */
+static int
+count_default_args(int numargs, const char *argmodes)
+{
+	int			result = 0;
+
+	for (int i = 0; i < numargs; i++)
+		if (argmodes == NULL || argmodes[i] != PROARGMODE_TABLE)
+			result++;
+	return result;
+}
+
+/*
  * Common code for pg_get_function_arguments and pg_get_function_result:
  * append the desired subset of arguments to buf.  We print only TABLE
  * arguments when print_table_args is true, and all the others when it's false.
@@ -3996,6 +4026,7 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 	int			i;
 	char	  **argtypenames;
 	bool		count_out;
+	bool		default_out_args;
 
 	/* Print stored type references without looking them up in search_path. */
 	numargs = get_func_arg_info_raw(proctup, &argtypes, &argnames, &argmodes);
@@ -4004,6 +4035,7 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 
 	count_out = signature_has_out_args(proc, numargs, argmodes);
 
+	default_out_args = count_out;
 	nlackdefaults = numargs;
 	if (print_defaults && proc->pronargdefaults > 0)
 	{
@@ -4023,6 +4055,14 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 			nextargdefault = list_head(argdefaults);
 			/* nlackdefaults counts only *input* arguments lacking defaults */
 			nlackdefaults = proc->pronargs - list_length(argdefaults);
+
+			/* ... unless the list has elements for all arguments */
+			if (defaults_have_placeholders(argdefaults))
+			{
+				default_out_args = true;
+				nlackdefaults = count_default_args(numargs, argmodes) -
+					list_length(argdefaults);
+			}
 		}
 	}
 
@@ -4089,7 +4129,7 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 				isinput = false;
 				break;
 		}
-		can_default = isinput || (count_out && argmode == PROARGMODE_OUT);
+		can_default = isinput || (default_out_args && argmode == PROARGMODE_OUT);
 		if (can_default)
 			inputargno++;		/* this is a 1-based counter */
 
@@ -4234,6 +4274,7 @@ pg_get_function_arg_default(PG_FUNCTION_ARGS)
 	Datum		proargdefaults;
 	bool		isnull;
 	int			nth_default;
+	int			nargs;
 	bool		count_out;
 
 	proctup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
@@ -4251,12 +4292,6 @@ pg_get_function_arg_default(PG_FUNCTION_ARGS)
 	proc = (Form_pg_proc) GETSTRUCT(proctup);
 	count_out = signature_has_out_args(proc, numargs, argmodes);
 
-	nth_inputarg = 0;
-	for (i = 0; i < nth_arg; i++)
-		if (is_input_argument(i, argmodes) ||
-			(count_out && argmodes[i] == PROARGMODE_OUT))
-			nth_inputarg++;
-
 	proargdefaults = SysCacheGetAttr(PROCOID, proctup,
 									 Anum_pg_proc_proargdefaults,
 									 &isnull);
@@ -4272,9 +4307,21 @@ pg_get_function_arg_default(PG_FUNCTION_ARGS)
 
 	/*
 	 * Calculate index into proargdefaults: proargdefaults corresponds to the
-	 * last N input arguments, where N = pronargdefaults.
+	 * last N input arguments, where N = pronargdefaults, or to the last N
+	 * arguments if it has placeholders.
 	 */
-	nth_default = nth_inputarg - 1 - (proc->pronargs - proc->pronargdefaults);
+	nargs = proc->pronargs;
+	if (defaults_have_placeholders(argdefaults))
+	{
+		count_out = true;
+		nargs = count_default_args(numargs, argmodes);
+	}
+	nth_inputarg = 0;
+	for (i = 0; i < nth_arg; i++)
+		if (is_input_argument(i, argmodes) ||
+			(count_out && argmodes[i] == PROARGMODE_OUT))
+			nth_inputarg++;
+	nth_default = nth_inputarg - 1 - (nargs - proc->pronargdefaults);
 
 	if (nth_default < 0 || nth_default >= list_length(argdefaults))
 	{

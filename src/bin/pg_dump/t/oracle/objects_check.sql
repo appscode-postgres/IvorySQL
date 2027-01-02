@@ -347,3 +347,8 @@ REFRESH MATERIALIZED VIEW pipe_mv;
 SELECT * FROM pipe_mv;
 INSERT INTO pipe_tab (id) VALUES (4) RETURNING l;
 \d+ pipe_view
+
+-- Defaults of arguments before OUT arguments
+SELECT proname, pg_get_function_arguments(oid) FROM pg_proc WHERE proname LIKE 'defaults_%' ORDER BY proname;
+DECLARE n NUMBER; m NUMBER; BEGIN app.defaults_out(5, d => 9, e => n); RAISE NOTICE '%', n; n := app.defaults_func(5, m, p => m, d => 9); RAISE NOTICE '%', n; END;
+/

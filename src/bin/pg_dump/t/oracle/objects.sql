@@ -830,3 +830,11 @@ CREATE PACKAGE BODY rf_pkg IS
   BEGIN UTL_REF.SELECT_OBJECT(p, o); RETURN o.name; END;
 END;
 /
+
+-- Defaults of arguments before OUT arguments
+SET ROLE ora_app;
+CREATE PROCEDURE app.defaults_out (a IN NUMBER, c NUMBER DEFAULT 1, d NUMBER DEFAULT 2, e OUT NUMBER) IS BEGIN e := a * 100 + c * 10 + d; END;
+/
+CREATE FUNCTION app.defaults_func (a IN NUMBER, o OUT NUMBER, c NUMBER DEFAULT 1, p OUT NUMBER, d NUMBER DEFAULT 2) RETURN NUMBER IS BEGIN o := 0; p := 0; RETURN a * 100 + c * 10 + d; END;
+/
+RESET ROLE;
