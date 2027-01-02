@@ -232,6 +232,8 @@ tests += {
       'nls_names',
       'to_date_fields',
       'ora_timestamp_digits',
+      'ora_timestamptz_zone',
+      'ora_timestamptz_catalog',
       'ora_number_text',
       'ora_number_parallel',
       'ora_driver_sql',

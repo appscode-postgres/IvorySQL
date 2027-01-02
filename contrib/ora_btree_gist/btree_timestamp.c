@@ -5,12 +5,17 @@
 
 #include <limits.h>
 
+#include "access/genam.h"
+#include "access/gist_private.h"
 #include "btree_gist.h"
 #include "btree_utils_num.h"
 #include "common/int.h"
 #include "utils/builtins.h"
 #include "utils/datetime.h"
 #include "utils/fmgrprotos.h"
+#include "utils/lsyscache.h"
+#include "utils/ora_timestamptz.h"
+#include "utils/rel.h"
 #include "utils/timestamp.h"
 #include "utils/float.h"
 
@@ -25,6 +30,7 @@ typedef struct
 */
 PG_FUNCTION_INFO_V1(gbt_ts_compress);
 PG_FUNCTION_INFO_V1(gbt_tstz_compress);
+PG_FUNCTION_INFO_V1(gbt_oratimestamptz_compress);
 PG_FUNCTION_INFO_V1(gbt_ts_fetch);
 PG_FUNCTION_INFO_V1(gbt_ts_union);
 PG_FUNCTION_INFO_V1(gbt_ts_picksplit);
@@ -202,12 +208,58 @@ ts_dist(PG_FUNCTION_ARGS)
 	PG_RETURN_INTERVAL_P(abs_interval(r));
 }
 
+/*
+ * The functions for timestamps with a time zone are for two types: the values of
+ * TIMESTAMP WITH LOCAL TIME ZONE are moments, and those of TIMESTAMP WITH TIME
+ * ZONE have their time zone too.  The keys in the index are moments.
+ */
+static TimestampTz
+tstz_argument(FunctionCallInfo fcinfo, int argno)
+{
+	Oid		   *type = (Oid *) fcinfo->flinfo->fn_extra;
+
+	if (type == NULL)
+	{
+		Oid		   *argtypes;
+		int			nargs;
+
+		(void) get_func_signature(fcinfo->flinfo->fn_oid, &argtypes, &nargs);
+		Assert(argno < nargs);
+		type = MemoryContextAlloc(fcinfo->flinfo->fn_mcxt, sizeof(Oid));
+		*type = argtypes[argno];
+		pfree(argtypes);
+		fcinfo->flinfo->fn_extra = type;
+	}
+	return *type == ORATIMESTAMPTZOID ? PG_GETARG_ORATZ_MOMENT(argno) :
+		PG_GETARG_TIMESTAMPTZ(argno);
+}
+
+/* The type of the columns of an index that use this support function */
+static Oid
+index_column_type(Relation index, Oid funcid, int procnum)
+{
+	Oid			type = InvalidOid;
+
+	for (int i = 0; i < IndexRelationGetNumberOfKeyAttributes(index); i++)
+	{
+		if (index_getprocid(index, i + 1, procnum) != funcid)
+			continue;
+		if (OidIsValid(type) && type != index->rd_opcintype[i])
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("an index with both TIMESTAMP WITH TIME ZONE and TIMESTAMP WITH LOCAL TIME ZONE needs a newer version of the extension"),
+					 errhint("Run ALTER EXTENSION ora_btree_gist UPDATE.")));
+		type = index->rd_opcintype[i];
+	}
+	return type;
+}
+
 PG_FUNCTION_INFO_V1(tstz_dist);
 Datum
 tstz_dist(PG_FUNCTION_ARGS)
 {
-	TimestampTz a = PG_GETARG_TIMESTAMPTZ(0);
-	TimestampTz b = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz a = tstz_argument(fcinfo, 0);
+	TimestampTz b = tstz_argument(fcinfo, 1);
 	Interval   *r;
 
 	if (TIMESTAMP_NOT_FINITE(a) || TIMESTAMP_NOT_FINITE(b))
@@ -232,8 +284,8 @@ tstz_dist(PG_FUNCTION_ARGS)
 	}
 
 	r = DatumGetIntervalP(DirectFunctionCall2(timestamp_mi,
-											  PG_GETARG_DATUM(0),
-											  PG_GETARG_DATUM(1)));
+											  TimestampTzGetDatum(a),
+											  TimestampTzGetDatum(b)));
 	PG_RETURN_INTERVAL_P(abs_interval(r));
 }
 
@@ -260,16 +312,16 @@ gbt_ts_compress(PG_FUNCTION_ARGS)
 }
 
 
-Datum
-gbt_tstz_compress(PG_FUNCTION_ARGS)
+static GISTENTRY *
+compress_tstz(GISTENTRY *entry, bool has_zone)
 {
-	GISTENTRY  *entry = (GISTENTRY *) PG_GETARG_POINTER(0);
 	GISTENTRY  *retval;
 
 	if (entry->leafkey)
 	{
 		tsKEY	   *r = (tsKEY *) palloc(sizeof(tsKEY));
-		TimestampTz ts = DatumGetTimestampTz(entry->key);
+		TimestampTz ts = has_zone ? OraTimestampTzMoment(entry->key) :
+			DatumGetTimestampTz(entry->key);
 		Timestamp	gmt;
 
 		gmt = tstz_to_ts_gmt(ts);
@@ -283,13 +335,42 @@ gbt_tstz_compress(PG_FUNCTION_ARGS)
 	else
 		retval = entry;
 
-	PG_RETURN_POINTER(retval);
+	return retval;
+}
+
+Datum
+gbt_tstz_compress(PG_FUNCTION_ARGS)
+{
+	GISTENTRY  *entry = (GISTENTRY *) PG_GETARG_POINTER(0);
+	bool		has_zone = false;
+
+	/* Version 1.0 of the extension also has this for TIMESTAMP WITH TIME ZONE */
+	if (entry->leafkey)
+		has_zone = index_column_type(entry->rel, fcinfo->flinfo->fn_oid,
+									 GIST_COMPRESS_PROC) == ORATIMESTAMPTZOID;
+	PG_RETURN_POINTER(compress_tstz(entry, has_zone));
+}
+
+Datum
+gbt_oratimestamptz_compress(PG_FUNCTION_ARGS)
+{
+	GISTENTRY  *entry = (GISTENTRY *) PG_GETARG_POINTER(0);
+
+	PG_RETURN_POINTER(compress_tstz(entry, true));
 }
 
 Datum
 gbt_ts_fetch(PG_FUNCTION_ARGS)
 {
 	GISTENTRY  *entry = (GISTENTRY *) PG_GETARG_POINTER(0);
+
+	/* The keys don't have the time zone of the values */
+	if (index_column_type(entry->rel, fcinfo->flinfo->fn_oid,
+						  GIST_FETCH_PROC) == ORATIMESTAMPTZOID)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("index-only scans of TIMESTAMP WITH TIME ZONE need a newer version of the extension"),
+				 errhint("Run ALTER EXTENSION ora_btree_gist UPDATE.")));
 
 	PG_RETURN_POINTER(gbt_num_fetch(entry, &tinfo));
 }
@@ -337,7 +418,7 @@ Datum
 gbt_tstz_consistent(PG_FUNCTION_ARGS)
 {
 	GISTENTRY  *entry = (GISTENTRY *) PG_GETARG_POINTER(0);
-	TimestampTz query = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz query = tstz_argument(fcinfo, 1);
 	StrategyNumber strategy = (StrategyNumber) PG_GETARG_UINT16(2);
 
 	/* Oid		subtype = PG_GETARG_OID(3); */
@@ -361,7 +442,7 @@ Datum
 gbt_tstz_distance(PG_FUNCTION_ARGS)
 {
 	GISTENTRY  *entry = (GISTENTRY *) PG_GETARG_POINTER(0);
-	TimestampTz query = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz query = tstz_argument(fcinfo, 1);
 
 	/* Oid		subtype = PG_GETARG_OID(3); */
 	char	   *kkk = (char *) DatumGetPointer(entry->key);

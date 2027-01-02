@@ -41,6 +41,10 @@
  *
  * Their text format depends on these settings, and the default for DATE leaves
  * out the time of day.  SYYYY rather than YYYY keeps the sign of years BC.
+ * ivorysql.iso_datetime_io is for TIMESTAMP WITH TIME ZONE, whose values have
+ * both the offset and the region then.  An older server doesn't show it, and
+ * with "on" the other formats can be read, too.
+ *
  * Literals for numbers and dates also depend on the other settings.  A
  * dump must be restored with the same formats, so this query is also put into
  * the archive.  Servers that don't know the settings are left alone.
@@ -48,6 +52,7 @@
 #define SET_EXACT_NLS_FORMATS_SQL \
 	"SELECT pg_catalog.set_config(s.name, f.format, false) " \
 	"FROM pg_catalog.pg_settings s JOIN (VALUES " \
+	"('ivorysql.iso_datetime_io', 'on'), " \
 	"('nls_calendar', 'GREGORIAN'), " \
 	"('nls_comp', 'BINARY'), " \
 	"('nls_date_format', 'SYYYY-MM-DD HH24:MI:SS'), " \

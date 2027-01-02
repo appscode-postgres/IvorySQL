@@ -28,150 +28,150 @@ SET SESSION AUTHORIZATION regress_dbms_scheduler;
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=DAILY;BYHOUR=9;BYMINUTE=30',
   '2026-01-01 00:00:00+00', '2026-07-01 12:00:00+00') AS daily_930;
-             daily_930             
------------------------------------
- 2026-07-02 09:30:00.000000 +00:00
+           daily_930            
+--------------------------------
+ 2026-07-02 09:30:00.000000 UTC
 (1 row)
 
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=DAILY;INTERVAL=3',
   '2026-01-01 08:30:45+00', '2026-07-01 00:00:00+00') AS every3days_inherits_time;
-     every3days_inherits_time      
------------------------------------
- 2026-07-03 08:30:45.000000 +00:00
+    every3days_inherits_time    
+--------------------------------
+ 2026-07-03 08:30:45.000000 UTC
 (1 row)
 
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=WEEKLY;BYDAY=MON,WED,FRI;BYHOUR=6;BYMINUTE=0;BYSECOND=0',
   '2026-01-05 00:00:00+00', '2026-07-01 12:00:00+00') AS weekly_mwf;
-            weekly_mwf             
------------------------------------
- 2026-07-03 06:00:00.000000 +00:00
+           weekly_mwf           
+--------------------------------
+ 2026-07-03 06:00:00.000000 UTC
 (1 row)
 
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=MONTHLY;BYMONTHDAY=31;BYHOUR=12;BYMINUTE=0;BYSECOND=0',
   '2026-01-01 00:00:00+00', '2026-01-31 13:00:00+00') AS monthly_31st_skips_feb;
-      monthly_31st_skips_feb       
------------------------------------
- 2026-03-31 12:00:00.000000 +00:00
+     monthly_31st_skips_feb     
+--------------------------------
+ 2026-03-31 12:00:00.000000 UTC
 (1 row)
 
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=MONTHLY;BYMONTHDAY=-1;BYHOUR=23;BYMINUTE=0;BYSECOND=0',
   '2026-01-01 00:00:00+00', '2026-02-01 00:00:00+00') AS monthly_last_day;
-         monthly_last_day          
------------------------------------
- 2026-02-28 23:00:00.000000 +00:00
+        monthly_last_day        
+--------------------------------
+ 2026-02-28 23:00:00.000000 UTC
 (1 row)
 
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=MONTHLY;BYDAY=2FRI;BYHOUR=10;BYMINUTE=0;BYSECOND=0',
   '2026-01-01 00:00:00+00', '2026-07-01 00:00:00+00') AS second_friday;
-           second_friday           
------------------------------------
- 2026-07-10 10:00:00.000000 +00:00
+         second_friday          
+--------------------------------
+ 2026-07-10 10:00:00.000000 UTC
 (1 row)
 
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=MONTHLY;BYDAY=-1SUN;BYHOUR=10;BYMINUTE=0;BYSECOND=0',
   '2026-01-01 00:00:00+00', '2026-07-01 00:00:00+00') AS last_sunday;
-            last_sunday            
------------------------------------
- 2026-07-26 10:00:00.000000 +00:00
+          last_sunday           
+--------------------------------
+ 2026-07-26 10:00:00.000000 UTC
 (1 row)
 
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=YEARLY;BYMONTH=FEB;BYMONTHDAY=29;BYHOUR=0;BYMINUTE=0;BYSECOND=0',
   '2026-01-01 00:00:00+00', '2026-07-01 00:00:00+00') AS next_feb29_leap;
-          next_feb29_leap          
------------------------------------
- 2028-02-29 00:00:00.000000 +00:00
+        next_feb29_leap         
+--------------------------------
+ 2028-02-29 00:00:00.000000 UTC
 (1 row)
 
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=HOURLY;INTERVAL=6',
   '2026-01-01 01:15:00+00', '2026-07-01 03:00:00+00') AS hourly6;
-              hourly6              
------------------------------------
- 2026-07-01 07:15:00.000000 +00:00
+            hourly6             
+--------------------------------
+ 2026-07-01 07:15:00.000000 UTC
 (1 row)
 
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=MINUTELY;INTERVAL=30',
   '2026-01-01 00:05:00+00', '2026-07-01 00:20:00+00') AS minutely30;
-            minutely30             
------------------------------------
- 2026-07-01 00:35:00.000000 +00:00
+           minutely30           
+--------------------------------
+ 2026-07-01 00:35:00.000000 UTC
 (1 row)
 
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=SECONDLY;INTERVAL=15',
   '2026-01-01 00:00:00+00', '2026-07-01 00:00:05+00') AS secondly15;
-            secondly15             
------------------------------------
- 2026-07-01 00:00:15.000000 +00:00
+           secondly15           
+--------------------------------
+ 2026-07-01 00:00:15.000000 UTC
 (1 row)
 
 -- lower case and embedded blanks are accepted
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   ' freq = daily ; byhour = 7 ; byminute = 0 ; bysecond = 0 ',
   '2026-01-01 00:00:00+00', '2026-07-01 12:00:00+00') AS case_blank_insensitive;
-      case_blank_insensitive       
------------------------------------
- 2026-07-02 07:00:00.000000 +00:00
+     case_blank_insensitive     
+--------------------------------
+ 2026-07-02 07:00:00.000000 UTC
 (1 row)
 
 -- BYDATE: MMDD repeats every year, YYYYMMDD pins one absolute date
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=YEARLY;BYDATE=0101;BYHOUR=0;BYMINUTE=0;BYSECOND=0',
   '2026-01-01 00:00:00+00', '2026-07-01 00:00:00+00') AS bydate_mmdd;
-            bydate_mmdd            
------------------------------------
- 2027-01-01 00:00:00.000000 +00:00
+          bydate_mmdd           
+--------------------------------
+ 2027-01-01 00:00:00.000000 UTC
 (1 row)
 
 -- a second date in another month must be reached even without BYMONTH
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=YEARLY;BYDATE=0101,0701;BYHOUR=2;BYMINUTE=0;BYSECOND=0',
   '2026-01-01 00:00:00+00', '2026-03-01 00:00:00+00') AS bydate_two_months;
-         bydate_two_months         
------------------------------------
- 2026-07-01 02:00:00.000000 +00:00
+       bydate_two_months        
+--------------------------------
+ 2026-07-01 02:00:00.000000 UTC
 (1 row)
 
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=YEARLY;BYDATE=20270315;BYHOUR=9;BYMINUTE=30;BYSECOND=0',
   '2026-01-01 00:00:00+00', '2026-07-01 00:00:00+00') AS bydate_absolute;
-          bydate_absolute          
------------------------------------
- 2027-03-15 09:30:00.000000 +00:00
+        bydate_absolute         
+--------------------------------
+ 2027-03-15 09:30:00.000000 UTC
 (1 row)
 
 -- 0229 is accepted and simply skips non-leap years
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=DAILY;BYDATE=0229;BYHOUR=0;BYMINUTE=0;BYSECOND=0',
   '2026-01-01 00:00:00+00', '2026-07-01 00:00:00+00') AS bydate_leap_day;
-          bydate_leap_day          
------------------------------------
- 2028-02-29 00:00:00.000000 +00:00
+        bydate_leap_day         
+--------------------------------
+ 2028-02-29 00:00:00.000000 UTC
 (1 row)
 
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=MONTHLY;BYDATE=0115;BYHOUR=8;BYMINUTE=0;BYSECOND=0',
   '2026-01-01 00:00:00+00', '2026-07-01 00:00:00+00') AS bydate_monthly;
-          bydate_monthly           
------------------------------------
- 2027-01-15 08:00:00.000000 +00:00
+         bydate_monthly         
+--------------------------------
+ 2027-01-15 08:00:00.000000 UTC
 (1 row)
 
 -- BY clauses intersect: only 0102 also satisfies BYMONTHDAY=2
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=YEARLY;BYDATE=0101,0102;BYMONTHDAY=2;BYHOUR=0;BYMINUTE=0;BYSECOND=0',
   '2026-01-01 00:00:00+00', '2026-07-01 00:00:00+00') AS bydate_intersects;
-         bydate_intersects         
------------------------------------
- 2027-01-02 00:00:00.000000 +00:00
+       bydate_intersects        
+--------------------------------
+ 2027-01-02 00:00:00.000000 UTC
 (1 row)
 
 -- an ordinal on BYDAY narrows a BYMONTHDAY candidate set as well: the second
@@ -180,44 +180,44 @@ SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=MONTHLY;BYMONTHDAY=1,8,15;BYDAY=2MON;BYHOUR=0;BYMINUTE=0;BYSECOND=0',
   '2026-01-01 00:00:00+00', '2026-07-01 00:00:00+00') AS byday_ord_with_monthday;
-      byday_ord_with_monthday      
------------------------------------
- 2027-02-08 00:00:00.000000 +00:00
+    byday_ord_with_monthday     
+--------------------------------
+ 2027-02-08 00:00:00.000000 UTC
 (1 row)
 
 -- a negative ordinal counts back from the last such weekday of the month
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=MONTHLY;BYMONTHDAY=1,8,15,22,29;BYDAY=-1WED;BYHOUR=0;BYMINUTE=0;BYSECOND=0',
   '2026-01-01 00:00:00+00', '2026-07-01 00:00:00+00') AS byday_negative_ord;
-        byday_negative_ord         
------------------------------------
- 2026-07-29 00:00:00.000000 +00:00
+       byday_negative_ord       
+--------------------------------
+ 2026-07-29 00:00:00.000000 UTC
 (1 row)
 
 -- BYMONTH also accepts the numeric form
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29;BYHOUR=0;BYMINUTE=0;BYSECOND=0',
   '2026-01-01 00:00:00+00', '2026-07-01 00:00:00+00') AS bymonth_numeric;
-          bymonth_numeric          
------------------------------------
- 2028-02-29 00:00:00.000000 +00:00
+        bymonth_numeric         
+--------------------------------
+ 2028-02-29 00:00:00.000000 UTC
 (1 row)
 
 -- BYDAY also accepts the numeric form, 1 = Monday .. 7 = Sunday
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=WEEKLY;BYDAY=1;BYHOUR=6;BYMINUTE=0;BYSECOND=0',
   '2026-01-05 00:00:00+00', '2026-07-01 00:00:00+00') AS byday_numeric_monday;
-       byday_numeric_monday        
------------------------------------
- 2026-07-06 06:00:00.000000 +00:00
+      byday_numeric_monday      
+--------------------------------
+ 2026-07-06 06:00:00.000000 UTC
 (1 row)
 
 SELECT sys.ora_dbms_scheduler_evaluate_calendar_string(
   'FREQ=WEEKLY;BYDAY=7;BYHOUR=6;BYMINUTE=0;BYSECOND=0',
   '2026-01-05 00:00:00+00', '2026-07-01 00:00:00+00') AS byday_numeric_sunday;
-       byday_numeric_sunday        
------------------------------------
- 2026-07-05 06:00:00.000000 +00:00
+      byday_numeric_sunday      
+--------------------------------
+ 2026-07-05 06:00:00.000000 UTC
 (1 row)
 
 -- calendar errors
@@ -302,7 +302,7 @@ BEGIN
   RAISE NOTICE 'next: %', next_d;
 END;
 /
-NOTICE:  next: 2026-07-02 09:30:00.000000 +00:00
+NOTICE:  next: 2026-07-02 09:30:00.000000 UTC
 --
 -- test fixtures
 --

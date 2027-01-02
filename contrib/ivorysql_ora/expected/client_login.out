@@ -58,7 +58,7 @@ nv  | n-text
 d   | 01-MAR-26
 ts  | 01-MAR-26 12.11.12.123456 AM
 ts3 | 01-MAR-26 12.11.12.123 PM
-tz  | 01-MAR-26 05.41.12.500000 PM +00:00
+tz  | 01-MAR-26 11.11.12.500000 PM +05:30
 ltz | 01-MAR-26 11.59.59.000000 AM
 ym  | +01-02
 ds  | +03 04:05:06.700000
@@ -76,7 +76,7 @@ SELECT SYSTIMESTAMP IS NOT NULL AS a, CURRENT_TIMESTAMP IS NOT NULL AS b FROM du
 
 -- COPY, in both directions
 COPY regress_login (id, d, ts, ts3, tz, ltz) TO STDOUT;
-1	01-MAR-26	01-MAR-26 12.11.12.123456 AM	01-MAR-26 12.11.12.123000 PM	01-MAR-26 05.41.12.500000 PM +00:00	01-MAR-26 11.59.59.000000 AM
+1	01-MAR-26	01-MAR-26 12.11.12.123456 AM	01-MAR-26 12.11.12.123000 PM	01-MAR-26 11.11.12.500000 PM +05:30	01-MAR-26 11.59.59.000000 AM
 COPY regress_login (id, d, ts, ts3, tz, ltz) FROM STDIN;
 SELECT count(*) FROM regress_login a, regress_login b
   WHERE a.id = 1 AND b.id = 2 AND a.d = b.d AND a.ts = b.ts AND a.ts3 = b.ts3 AND a.tz = b.tz AND a.ltz = b.ltz;
@@ -94,7 +94,7 @@ INFO:  JDBC: ok
 SELECT d, ts, ts3, tz, ltz FROM regress_login;
      d     |              ts              |            ts3            |                 tz                  |             ltz              
 -----------+------------------------------+---------------------------+-------------------------------------+------------------------------
- 01-MAR-26 | 01-MAR-26 12.11.12.123456 AM | 01-MAR-26 12.11.12.123 PM | 01-MAR-26 06.41.12.500000 PM +01:00 | 01-MAR-26 11.59.59.000000 AM
+ 01-MAR-26 | 01-MAR-26 12.11.12.123456 AM | 01-MAR-26 12.11.12.123 PM | 01-MAR-26 11.11.12.500000 PM +05:30 | 01-MAR-26 11.59.59.000000 AM
 (1 row)
 
 RESET ALL;
@@ -155,15 +155,15 @@ SELECT to_char(to_timestamp('2026-03-01 10:11:12.123456', 'YYYY-MM-DD HH24:MI:SS
 SELECT to_char(to_timestamp_tz('2026-03-01 10:11:12 -08:00', 'YYYY-MM-DD HH24:MI:SS TZR'), 'DD HH24:MI TZR|TZD|tzr') AS result FROM dual;
          result          
 -------------------------
- 01 20:11 +02:00||+02:00
+ 01 10:11 -08:00||-08:00
 (1 row)
 
 ALTER SESSION SET TIME_ZONE = 'America/Los_Angeles';
 SELECT to_char(to_timestamp_tz('2026-07-01 10:11:12 Europe/Berlin', 'YYYY-MM-DD HH24:MI:SS TZR'), 'DD HH24:MI TZR TZD') AS summer,
   to_char(to_timestamp_tz('2026-01-01 10:11:12 europe/berlin', 'YYYY-MM-DD HH24:MI:SS TZR'), 'DD HH24:MI TZR TZD') AS winter FROM dual;
-       summer        |       winter        
----------------------+---------------------
- 01 01:11 -07:00 PDT | 01 01:11 -08:00 PST
+           summer            |           winter           
+-----------------------------+----------------------------
+ 01 10:11 EUROPE/BERLIN CEST | 01 10:11 EUROPE/BERLIN CET
 (1 row)
 
 ALTER SESSION SET TIME_ZONE = '+00:00';
@@ -172,7 +172,7 @@ SELECT to_timestamp('01-MAR-26 11.00.00 AM', 'DD-MON-RR HH.MI.SSXFF AM') AS a, t
   to_timestamp('01-MAR-26', 'DD-MON-RR HH.MI.SSXFF AM') AS c, to_timestamp_tz('01-MAR-26 11.00.00 PM +01:00', 'DD-MON-RR HH.MI.SSXFF AM TZR') AS d FROM dual;
              a              |             b              |             c              |                 d                 
 ----------------------------+----------------------------+----------------------------+-----------------------------------
- 2026-03-01 11:00:00.000000 | 2026-03-01 23:00:00.500000 | 2026-03-01 00:00:00.000000 | 2026-03-01 22:00:00.000000 +00:00
+ 2026-03-01 11:00:00.000000 | 2026-03-01 23:00:00.500000 | 2026-03-01 00:00:00.000000 | 2026-03-01 23:00:00.000000 +01:00
 (1 row)
 
 SELECT to_timestamp('10:11:12,5', 'HH24:MI:SSXFF') FROM dual;
@@ -196,7 +196,7 @@ ERROR:  ORA-01882: timezone region not found
 SELECT to_timestamp_tz('10:11:12 +25:00', 'HH24:MI:SS TZR') FROM dual;
 ERROR:  time zone displacement out of range: "10:11:12 +25:00"
 SELECT to_timestamp_tz('10:11:12 PST', 'HH24:MI:SS TZD') FROM dual;
-ERROR:  the format element TZD is only supported in TO_CHAR
+ERROR:  ORA-01857: not a valid time zone
 -- a format with an unknown element is an error at once
 ALTER SESSION SET NLS_DATE_FORMAT = 'DD.MM.YYYY KK';
 ERROR:  ORA-01821: date format not recognized

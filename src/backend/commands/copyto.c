@@ -39,6 +39,8 @@
 #include "utils/json.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
+#include "utils/ora_timestamptz.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
 #include "utils/wait_event.h"
@@ -276,6 +278,8 @@ CopyToTextLikeOutFunc(CopyToState cstate, Oid atttypid, FmgrInfo *finfo)
 	/* Set output function for an attribute */
 	getTypeOutputInfo(atttypid, &func_oid, &is_varlena);
 	fmgr_info(func_oid, finfo);
+	if (database_mode == DB_ORACLE)
+		ora_copy_output_function(atttypid, finfo);
 }
 
 /* Implementation of the per-row callback for text format */

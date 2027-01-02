@@ -23,6 +23,7 @@
 #include "fmgr.h"
 #include "utils/numeric.h"
 #include "nodes/nodes.h"
+#include "utils/ora_timestamptz.h"
 
 /* ----------
  * Datetime to char conversion
@@ -52,6 +53,8 @@ typedef struct TmToChar
 	fsec_t		fsec;			/* fractional seconds */
 	const char *tzn;			/* timezone */
 	int			fsec_digits;	/* digits that FF of Oracle stands for */
+	const char *region;			/* what TZR stands for, or NULL for the offset */
+	bool		ora_type;		/* a value of a type of Oracle? */
 	int			era;			/* of a calendar of Oracle, from 0 */
 	int			day;			/* as date2j() gives it, only with a calendar */
 } TmToChar;
@@ -80,6 +83,8 @@ do { \
 	tmtcFsec(_X) = 0; \
 	tmtcTzn(_X) = NULL; \
 	(_X)->fsec_digits = MAX_TIMESTAMP_PRECISION; \
+	(_X)->region = NULL; \
+	(_X)->ora_type = false; \
 } while(0)
 
 extern char *str_tolower(const char *buff, size_t nbytes, Oid collid);
@@ -99,8 +104,10 @@ extern bool datetime_format_has_tz(const char *fmt_str);
 /* export datetime_to_char_body from formatting.c used in ivorysql_ora */
 extern text *ora_timestamp_to_char(int64 value, bool tz, const text *fmt,
 								   int digits, Oid collid);
+extern text *ora_timestamptz_to_char(OraTimestampTz value, const text *fmt,
+									 int digits, bool show_region, Oid collid);
 extern int	ora_argument_digits(FunctionCallInfo fcinfo);
-extern char *ora_timestamp_output(FunctionCallInfo fcinfo, bool tz, const char *fmt);
+extern char *ora_timestamp_output(FunctionCallInfo fcinfo, Oid type, const char *fmt);
 extern text *datetime_to_char_body(TmToChar *tmtc, const text *fmt,
 											bool is_interval, Oid collid);
 
@@ -108,6 +115,7 @@ extern void
 ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 				struct pg_tm *tm, fsec_t *fsec, int *fprec,
 				uint32 *flags, Node *escontext);
+extern int	GetOraSystemOffset(TimestampTz moment);
 extern void GetOraSysdate(struct pg_tm *tm);
 extern Numeric ora_to_number_internal(text *value, text *fmt);
 extern void ora_check_datetime_format(const char *fmt);

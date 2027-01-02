@@ -37,13 +37,13 @@ CREATE INDEX timestamptzidx ON timestamptztest USING gin ( a );
 SET enable_seqscan=off;
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM timestamptztest WHERE a <  '2018-12-18 10:59:54'::timestamp with time zone;
-                                            QUERY PLAN                                            
---------------------------------------------------------------------------------------------------
+                                                  QUERY PLAN                                                   
+---------------------------------------------------------------------------------------------------------------
  Aggregate
    ->  Bitmap Heap Scan on timestamptztest
-         Recheck Cond: (a < '2018-12-18 10:59:54.000000 -08:00'::timestamp(6) with time zone)
+         Recheck Cond: (a < '2018-12-18 10:59:54.000000 AMERICA/LOS_ANGELES'::timestamp(6) with time zone)
          ->  Bitmap Index Scan on timestamptzidx
-               Index Cond: (a < '2018-12-18 10:59:54.000000 -08:00'::timestamp(6) with time zone)
+               Index Cond: (a < '2018-12-18 10:59:54.000000 AMERICA/LOS_ANGELES'::timestamp(6) with time zone)
 (5 rows)
 
 SELECT count(*) FROM timestamptztest WHERE a <  '2018-12-18 10:59:54'::timestamp with time zone;
@@ -54,13 +54,13 @@ SELECT count(*) FROM timestamptztest WHERE a <  '2018-12-18 10:59:54'::timestamp
 
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM timestamptztest WHERE a <= '2018-12-18 10:59:54'::timestamp with time zone;
-                                            QUERY PLAN                                             
----------------------------------------------------------------------------------------------------
+                                                   QUERY PLAN                                                   
+----------------------------------------------------------------------------------------------------------------
  Aggregate
    ->  Bitmap Heap Scan on timestamptztest
-         Recheck Cond: (a <= '2018-12-18 10:59:54.000000 -08:00'::timestamp(6) with time zone)
+         Recheck Cond: (a <= '2018-12-18 10:59:54.000000 AMERICA/LOS_ANGELES'::timestamp(6) with time zone)
          ->  Bitmap Index Scan on timestamptzidx
-               Index Cond: (a <= '2018-12-18 10:59:54.000000 -08:00'::timestamp(6) with time zone)
+               Index Cond: (a <= '2018-12-18 10:59:54.000000 AMERICA/LOS_ANGELES'::timestamp(6) with time zone)
 (5 rows)
 
 SELECT count(*) FROM timestamptztest WHERE a <= '2018-12-18 10:59:54'::timestamp with time zone;
@@ -71,13 +71,13 @@ SELECT count(*) FROM timestamptztest WHERE a <= '2018-12-18 10:59:54'::timestamp
 
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM timestamptztest WHERE a  = '2018-12-18 10:59:54'::timestamp with time zone;
-                                            QUERY PLAN                                            
---------------------------------------------------------------------------------------------------
+                                                  QUERY PLAN                                                   
+---------------------------------------------------------------------------------------------------------------
  Aggregate
    ->  Bitmap Heap Scan on timestamptztest
-         Recheck Cond: (a = '2018-12-18 10:59:54.000000 -08:00'::timestamp(6) with time zone)
+         Recheck Cond: (a = '2018-12-18 10:59:54.000000 AMERICA/LOS_ANGELES'::timestamp(6) with time zone)
          ->  Bitmap Index Scan on timestamptzidx
-               Index Cond: (a = '2018-12-18 10:59:54.000000 -08:00'::timestamp(6) with time zone)
+               Index Cond: (a = '2018-12-18 10:59:54.000000 AMERICA/LOS_ANGELES'::timestamp(6) with time zone)
 (5 rows)
 
 SELECT count(*) FROM timestamptztest WHERE a  = '2018-12-18 10:59:54'::timestamp with time zone;
@@ -88,13 +88,13 @@ SELECT count(*) FROM timestamptztest WHERE a  = '2018-12-18 10:59:54'::timestamp
 
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM timestamptztest WHERE a >= '2018-12-18 10:59:54'::timestamp with time zone;
-                                            QUERY PLAN                                             
----------------------------------------------------------------------------------------------------
+                                                   QUERY PLAN                                                   
+----------------------------------------------------------------------------------------------------------------
  Aggregate
    ->  Bitmap Heap Scan on timestamptztest
-         Recheck Cond: (a >= '2018-12-18 10:59:54.000000 -08:00'::timestamp(6) with time zone)
+         Recheck Cond: (a >= '2018-12-18 10:59:54.000000 AMERICA/LOS_ANGELES'::timestamp(6) with time zone)
          ->  Bitmap Index Scan on timestamptzidx
-               Index Cond: (a >= '2018-12-18 10:59:54.000000 -08:00'::timestamp(6) with time zone)
+               Index Cond: (a >= '2018-12-18 10:59:54.000000 AMERICA/LOS_ANGELES'::timestamp(6) with time zone)
 (5 rows)
 
 SELECT count(*) FROM timestamptztest WHERE a >= '2018-12-18 10:59:54'::timestamp with time zone;
@@ -105,13 +105,13 @@ SELECT count(*) FROM timestamptztest WHERE a >= '2018-12-18 10:59:54'::timestamp
 
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM timestamptztest WHERE a >  '2018-12-18 10:59:54'::timestamp with time zone;
-                                            QUERY PLAN                                            
---------------------------------------------------------------------------------------------------
+                                                  QUERY PLAN                                                   
+---------------------------------------------------------------------------------------------------------------
  Aggregate
    ->  Bitmap Heap Scan on timestamptztest
-         Recheck Cond: (a > '2018-12-18 10:59:54.000000 -08:00'::timestamp(6) with time zone)
+         Recheck Cond: (a > '2018-12-18 10:59:54.000000 AMERICA/LOS_ANGELES'::timestamp(6) with time zone)
          ->  Bitmap Index Scan on timestamptzidx
-               Index Cond: (a > '2018-12-18 10:59:54.000000 -08:00'::timestamp(6) with time zone)
+               Index Cond: (a > '2018-12-18 10:59:54.000000 AMERICA/LOS_ANGELES'::timestamp(6) with time zone)
 (5 rows)
 
 SELECT count(*) FROM timestamptztest WHERE a >  '2018-12-18 10:59:54'::timestamp with time zone;
