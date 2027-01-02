@@ -712,8 +712,9 @@ compare_in_aggregate(Node *node, OraCompareContext *context)
 	Oid			type;
 	Oid			collation;
 
+	/* ora_sort.c does this for OVER */
 	if (!over)
-		ora_distinct_aggref(agg, context->sort);	/* for OVER, see ora_sort.c */
+		ora_distinct_aggref(agg, context->sort);
 
 	if ((over ? wfunc->inputcollid : agg->inputcollid) != DEFAULT_COLLATION_OID ||
 		(over ? !wfunc->winagg : agg->aggkind != AGGKIND_NORMAL))
