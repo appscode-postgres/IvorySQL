@@ -907,7 +907,18 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 	if (func->ret_datatype != NULL && !estate.retisset)
 		check_result(&estate, func);
 
-	if (estate.retisset)
+	if (estate.piped_elements != NULL)
+	{
+		Oid			colltype = func->fn_rowcoll->schematypoid;
+		Datum		result;
+
+		/* No rows are an empty collection and not NULL. */
+		result = makeArrayResult(estate.piped_elements, CurrentMemoryContext);
+		domain_check(result, false, colltype, NULL, NULL);
+		estate.retval = SPI_datumTransfer(result, false, -1);
+		fcinfo->isnull = false;
+	}
+	else if (estate.retisset)
 	{
 		ReturnSetInfo *rsi = estate.rsi;
 
@@ -8861,6 +8872,40 @@ no_data_needed(PLiSQL_execstate * estate)
 	return PLISQL_RC_BULK_ERROR;
 }
 
+/*
+ * Make an object of this type from a record, for a collection of the rows.
+ * The fields are converted by position, like in put_result_row().
+ */
+static Datum
+make_piped_object(PLiSQL_execstate * estate, Datum value, Oid valtype,
+				  Oid objtype)
+{
+	MemoryContext oldcontext;
+	HeapTupleData tmptup;
+	HeapTuple	tuple = &tmptup;
+	TupleDesc	valdesc;
+	TupleDesc	objdesc;
+	TupleConversionMap *tupmap;
+	Datum		result;
+
+	if (getBaseType(valtype) == getBaseType(objtype))
+		return value;
+
+	oldcontext = MemoryContextSwitchTo(get_eval_mcontext(estate));
+	valdesc = deconstruct_composite_datum(value, &tmptup);
+	objdesc = lookup_rowtype_tupdesc(getBaseType(objtype), -1);
+	tupmap = convert_tuples_by_position(valdesc, objdesc,
+										gettext_noop("returned record type does not match expected record type"));
+	if (tupmap)
+		tuple = execute_attr_map_tuple(tuple, tupmap);
+	result = heap_copy_tuple_as_datum(tuple, objdesc);
+	ReleaseTupleDesc(objdesc);
+	ReleaseTupleDesc(valdesc);
+	MemoryContextSwitchTo(oldcontext);
+
+	return result;
+}
+
 /* ----------
  * exec_stmt_pipe_row		Return a row from a pipelined function
  * ----------
@@ -8875,7 +8920,7 @@ exec_stmt_pipe_row(PLiSQL_execstate * estate, PLiSQL_stmt_pipe_row * stmt)
 	int64		max_rows;
 	PLiSQL_tbl_type *tbltype = estate->func->fn_rowcoll;
 
-	if (estate->tuple_store == NULL)
+	if (estate->piped_elements == NULL && estate->tuple_store == NULL)
 		exec_init_tuple_store(estate);
 
 	/* A handler for NO_DATA_NEEDED may have gone on. */
@@ -8913,6 +8958,18 @@ exec_stmt_pipe_row(PLiSQL_execstate * estate, PLiSQL_stmt_pipe_row * stmt)
 		rettypmod = -1;
 	}
 	check_collection_element(tbltype, retval, isNull);
+
+	if (estate->piped_elements != NULL)
+	{
+		if (estate->retistuple && !isNull)
+			retval = make_piped_object(estate, retval, rettype,
+									   tbltype->elemtypoid);
+		accumArrayResult(estate->piped_elements, retval, isNull,
+						 tbltype->elemtypoid, CurrentMemoryContext);
+		exec_eval_cleanup(estate);
+
+		return PLISQL_RC_OK;
+	}
 
 	put_result_row(estate, retval, isNull, rettype, rettypmod);
 	exec_eval_cleanup(estate);
@@ -9757,6 +9814,11 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	estate->bulk_error = NULL;
 	estate->rows_piped = 0;
 	estate->rows_done = false;
+	estate->piped_elements = NULL;
+	if (func->fn_pipelined && rsi == NULL &&
+		OidIsValid(func->fn_rowcoll->schematypoid))
+		estate->piped_elements = initArrayResult(func->fn_rowcoll->elemtypoid,
+												 CurrentMemoryContext, false);
 	estate->eval_tuptable = NULL;
 	estate->eval_processed = 0;
 	estate->eval_econtext = NULL;

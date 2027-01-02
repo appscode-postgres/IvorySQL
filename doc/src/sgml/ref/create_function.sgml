@@ -805,11 +805,37 @@ SELECT COLUMN_VALUE FROM TABLE(squares(3));
   </para>
 
   <para>
-   A pipelined function can only be called in the <literal>FROM</literal>
-   clause of a query, with or without <literal>TABLE()</literal>.  Declaring
-   the result of a <application>PL/iSQL</application> function as
+   In the <literal>FROM</literal> clause of a query, with or without
+   <literal>TABLE()</literal>, a pipelined function returns rows.  Everywhere else
+   its value is the collection of these rows, which is empty if there are none:
+<programlisting>
+SELECT squares(3) FROM dual;
+
+ squares
+---------
+ {1,4,9}
+
+SELECT * FROM TABLE(squares(CARDINALITY(squares(2))));
+</programlisting>
+   This needs a type made by <command>CREATE TYPE</command>; a function whose type
+   is declared in a package can only be called in <literal>FROM</literal>.  A
+   collection of all rows has to fit the limit of a varray type.  Unlike in
+   <productname>Oracle</productname>, <application>PL/iSQL</application> code can
+   also assign the result to a variable.
+  </para>
+
+  <para>
+   The exception <literal>NO_DATA_FOUND</literal>, if the function doesn't handle it,
+   is an error, as in other functions.  In <productname>Oracle</productname> the
+   function would just end, and the missing rows would not be noticed.
+  </para>
+
+  <para>
+   Declaring the result of a <application>PL/iSQL</application> function as
    <literal>SETOF</literal> a collection type means the same as
-   <literal>PIPELINED</literal>.
+   <literal>PIPELINED</literal>.  Outside <literal>FROM</literal>, such a function
+   must use <literal>PIPE ROW</literal> and not <command>RETURN NEXT</command> or
+   <command>RETURN QUERY</command>.
   </para>
 
   <para>

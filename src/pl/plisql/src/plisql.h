@@ -1896,6 +1896,9 @@ typedef struct PLiSQL_execstate
 	int64		rows_piped;
 	bool		rows_done;
 
+	/* the same rows if the caller wants a collection and not a set */
+	ArrayBuildState *piped_elements;
+
 	ExprContext *eval_econtext; /* for executing simple expressions */
 
 	/* names of the savepoints that were set, see pl_savepoint.c */

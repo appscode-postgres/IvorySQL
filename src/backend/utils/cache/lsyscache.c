@@ -2115,6 +2115,25 @@ get_func_pipelined_rowtype(HeapTuple proc_tup, int32 *typmod)
 }
 
 /*
+ * get_func_ispipelined
+ *		Is this function of pg_proc a pipelined table function?
+ */
+bool
+get_func_ispipelined(Oid funcid)
+{
+	HeapTuple	tup = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
+	int32		typmod;
+	bool		result;
+
+	if (!HeapTupleIsValid(tup))
+		elog(ERROR, "cache lookup failed for function %u", funcid);
+	result = OidIsValid(get_func_pipelined_rowtype(tup, &typmod));
+	ReleaseSysCache(tup);
+
+	return result;
+}
+
+/*
  * get_func_real_rettype
  *		Return the type of the values that a function returns: its result type
  *		as it is now, or for a pipelined function the type of its rows
