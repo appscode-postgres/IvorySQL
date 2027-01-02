@@ -1370,6 +1370,12 @@ contain_nonstrict_functions_walker(Node *node, void *context)
 		return true;
 	else if (IsA(node, JsonConstructorExpr))
 		return true;
+	else if (IsA(node, FuncExpr) &&
+			 !FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) node)->function_from))
+	{
+		/* functions of packages and other routines are called with NULL, too */
+		return true;
+	}
 	else
 	{
 		/* Check other function-containing nodes */
@@ -1563,6 +1569,12 @@ full_join_expr_nonstrict_walker(Node *node, bool *found_nullable)
 		return true;
 	else if (IsA(node, JsonConstructorExpr))
 		return true;
+	else if (IsA(node, FuncExpr) &&
+			 !FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) node)->function_from))
+	{
+		/* functions of packages and other routines are called with NULL, too */
+		return true;
+	}
 	else
 	{
 		/* Check other function-containing nodes */
